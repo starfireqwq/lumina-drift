@@ -1,4 +1,4 @@
-import JSZip from 'jszip';
+import type JSZip from 'jszip';
 import agPsd, {
   getCompositeImageData,
   getLayerImageData,
@@ -29,6 +29,7 @@ import {
   type KraTileBlock,
   type SupportedProjectFormat,
 } from './kraDecoder';
+import { loadSafeZipArchive, ZipSafetyError, type ZipReadBudget } from './zipSafeGuard';
 
 async function toUint8Array(data: Blob | ArrayBuffer | Uint8Array): Promise<Uint8Array> {
   if (data instanceof Uint8Array) return data;
@@ -465,6 +466,7 @@ async function decodeKraBlobToPreview(blob: Blob, maxSide = 512): Promise<string
 }
 
 async function decodeKraLayerTiles(
+  budget: ZipReadBudget,
   entry: JSZip.JSZipObject,
   defaultPixel: JSZip.JSZipObject | null,
   { offsetX, offsetY, colorSpace, isMask, inverted, srcW, srcH, width, height, scale }: {
@@ -472,8 +474,8 @@ async function decodeKraLayerTiles(
     srcW: number; srcH: number; width: number; height: number; scale: number;
   },
 ): Promise<TileData[]> {
-  const { tiles, tileWidth, tileHeight, pixelSize } = parseKraTileStream(await entry.async('uint8array'));
-  const defaults = await defaultPixel?.async('uint8array');
+  const { tiles, tileWidth, tileHeight, pixelSize } = parseKraTileStream(await budget.readUint8Array(entry));
+  const defaults = defaultPixel ? await budget.readUint8Array(defaultPixel) : undefined;
   const gray = defaults?.[pixelSize === 2 && defaults.length >= 2 ? 1 : 0] ?? 255;
   const background = inverted ? 255 - gray : gray;
   const scaleX = Math.max(1, Math.round(srcW * scale)) / srcW;
@@ -587,11 +589,12 @@ export async function unpackKraProject(
   data: Blob | ArrayBuffer | Uint8Array,
   fileName?: string
 ): Promise<UnpackedLuminaProject> {
-  const bytes = await toUint8Array(data);
   let zip: JSZip;
+  let budget: ZipReadBudget;
   try {
-    zip = await JSZip.loadAsync(bytes);
+    ({ zip, budget } = await loadSafeZipArchive(data));
   } catch (err: any) {
+    if (err instanceof ZipSafetyError) throw err;
     throw new Error(`無法解壓縮 .kra 檔案：${err?.message || String(err)}`);
   }
 
@@ -600,7 +603,7 @@ export async function unpackKraProject(
     throw new Error('此 .kra 檔案缺少 maindoc.xml，無法開啟。');
   }
 
-  const xmlText = await mainDocFile.async('string');
+  const xmlText = await budget.readString(mainDocFile);
   const parser = new DOMParser();
   const doc = parser.parseFromString(xmlText, 'application/xml');
   const imageEl = doc.querySelector('IMAGE') || doc.getElementsByTagName('IMAGE')[0];
@@ -637,7 +640,7 @@ export async function unpackKraProject(
     colorSpace: string, defaultPixel: JSZip.JSZipObject | null = null, isMask = false, inverted = false,
   ) => {
     let pending: Promise<TileData[]> | undefined;
-    layerTileProviders[id] = () => pending ??= decodeKraLayerTiles(entry, defaultPixel, {
+    layerTileProviders[id] = () => pending ??= decodeKraLayerTiles(budget, entry, defaultPixel, {
       offsetX, offsetY, colorSpace, isMask, inverted, srcW, srcH, width, height, scale,
     }).finally(() => { pending = undefined; });
   };
@@ -772,6 +775,8 @@ export async function unpackKraProject(
 
   // Lumina exports may contain only empty layers. Native files still use the merged fallback.
   const mergedEntry = zip.file('mergedimage.png');
+  let mergedBlob: Blob | undefined;
+  let mergedBase64: string | undefined;
   let decodedAnyRaster = false;
   if (!hasLuminaLayers && mergedEntry) {
     for (const id of rasterIds) {
@@ -794,8 +799,8 @@ export async function unpackKraProject(
   }
   if (!decodedAnyRaster && !hasLuminaLayers && mergedEntry) {
     const mergedUrl = typeof document === 'undefined'
-      ? `data:image/png;base64,${await mergedEntry.async('base64')}`
-      : await decodeKraImageBlobToDataUrl(await mergedEntry.async('blob'), width, height);
+      ? `data:image/png;base64,${mergedBase64 = await budget.readBase64(mergedEntry)}`
+      : await decodeKraImageBlobToDataUrl(mergedBlob = new Blob([await budget.readUint8Array(mergedEntry)]), width, height);
     if (mergedUrl) {
       const id = nextId('kra_merged');
       layers.push(
@@ -839,8 +844,9 @@ export async function unpackKraProject(
   for (const entry of [zip.file('preview.png'), mergedEntry]) {
     if (!entry) continue;
     previewDataUrl = typeof document === 'undefined'
-      ? `data:image/png;base64,${await entry.async('base64')}`
-      : await decodeKraBlobToPreview(await entry.async('blob'), 512);
+      ? `data:image/png;base64,${(entry === mergedEntry ? mergedBase64 : undefined) ?? await budget.readBase64(entry)}`
+      : await decodeKraBlobToPreview((entry === mergedEntry ? mergedBlob : undefined) ??
+        new Blob([await budget.readUint8Array(entry)]), 512);
     if (previewDataUrl) break;
   }
 
@@ -880,7 +886,7 @@ export async function unpackSupportedProject(
   fileName?: string,
   filePath?: string
 ): Promise<{ format: SupportedProjectFormat; project: UnpackedLuminaProject }> {
-  const effectiveName = fileName || (data instanceof File ? data.name : undefined) || filePath;
+  const effectiveName = fileName || (typeof File !== 'undefined' && data instanceof File ? data.name : undefined) || filePath;
   let format = detectProjectFormatFromName(effectiveName);
   const bytes = await toUint8Array(data);
 
@@ -890,7 +896,7 @@ export async function unpackSupportedProject(
     if (bytes[0] === 0x38 && bytes[1] === 0x42 && bytes[2] === 0x50 && bytes[3] === 0x53) {
       format = 'psd';
     } else if (bytes[0] === 0x50 && bytes[1] === 0x4b) {
-      const zip = await JSZip.loadAsync(bytes);
+      const { zip } = await loadSafeZipArchive(bytes);
       if (zip.file('maindoc.xml')) format = 'kra';
       else if (zip.file('project.json')) format = 'lumina';
     }

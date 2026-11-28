@@ -43,6 +43,17 @@ const IDB_STORE = 'offline_canvases';
 const IDB_TILE_STORE = 'offline_tiles';
 const IDB_OPS_STORE = 'offline_ops';
 const DRAW_TIME_MAX_GAP_MS = 180_000;
+const QUOTA_CHECK_INTERVAL_MS = 30_000;
+const MIN_FREE_STORAGE_BYTES = 50 * 1024 * 1024;
+
+export type StorageQuotaInfo = { usage: number; quota: number; ratio: number; persisted: boolean; lowSpace: boolean };
+export type StorageQuotaWarning = { kind: 'quota_exceeded' | 'low_space'; usage: number; quota: number };
+
+export function isQuotaExceededError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const { name, code } = error as { name?: unknown; code?: unknown };
+  return name === 'QuotaExceededError' || name === 'NS_ERROR_DOM_QUOTA_REACHED' || code === 22 || code === 1014;
+}
 
 export interface OfflineCanvasRecord {
   canvas: CanvasModel;
@@ -351,6 +362,10 @@ class OfflineSessionStoreImpl {
   private pendingOpsByCanvas = new Map<string, OfflineOpRow[]>();
   private loadedOpsFromDb = new Set<string>();
   private drawClocks = new Map<string, { lastOpAt: number; drawTimeMs: number }>();
+  private lastQuotaCheck = -Infinity;
+  private quotaWarnings = new Map<StorageQuotaWarning['kind'], number>();
+  private quotaChecks = new Set<StorageQuotaWarning['kind']>();
+  private quotaRetryCanvases = new Set<string>();
 
   constructor() {
     this.loadFilePaths();
@@ -460,7 +475,7 @@ class OfflineSessionStoreImpl {
       this.initPromise = (async () => {
         const db = await this.getDB();
         if (!db) return;
-        await new Promise<void>((resolve) => {
+        const initialized = await new Promise<boolean>((resolve) => {
           try {
             const tx = db.transaction([IDB_STORE], 'readonly');
             const metaReq = tx.objectStore(IDB_STORE).getAll();
@@ -503,16 +518,55 @@ class OfflineSessionStoreImpl {
                   void this.deleteRecordFromDB(pid).catch(() => {});
                 }
               }
-              resolve();
+              resolve(true);
             };
-            tx.onerror = () => resolve();
+            tx.onabort = () => resolve(false);
           } catch {
-            resolve();
+            resolve(false);
           }
         });
+        if (initialized) {
+          void Promise.resolve().then(() => globalThis.navigator?.storage?.persist?.()).catch(() => {});
+          void this.checkStorageQuota();
+        }
       })();
     }
     return this.initPromise;
+  }
+
+  public async getStorageQuota(): Promise<StorageQuotaInfo | null> {
+    try {
+      const storage = globalThis.navigator?.storage;
+      const estimate = await storage?.estimate?.();
+      const { usage, quota } = estimate ?? {};
+      if (usage === undefined || quota === undefined || !Number.isFinite(usage) || !Number.isFinite(quota)) return null;
+      let persisted = false;
+      try { persisted = (await storage?.persisted?.()) ?? false; } catch { /* Optional browser API. */ }
+      const ratio = quota > 0 ? usage / quota : 0;
+      return { usage, quota, ratio, persisted, lowSpace: quota > 0 && (ratio >= 0.9 || quota - usage < MIN_FREE_STORAGE_BYTES) };
+    } catch {
+      return null;
+    }
+  }
+
+  private async checkStorageQuota(kind: StorageQuotaWarning['kind'] = 'low_space'): Promise<void> {
+    if (typeof window === 'undefined' || this.quotaChecks.has(kind)) return;
+    const now = Date.now();
+    if (now - (this.quotaWarnings.get(kind) ?? -Infinity) < QUOTA_CHECK_INTERVAL_MS) return;
+    if (kind === 'low_space' && now - this.lastQuotaCheck < QUOTA_CHECK_INTERVAL_MS) return;
+    this.lastQuotaCheck = now;
+    this.quotaChecks.add(kind);
+    try {
+      const quota = await this.getStorageQuota();
+      if (kind === 'quota_exceeded' || quota?.lowSpace) {
+        this.quotaWarnings.set(kind, Date.now());
+        window.dispatchEvent(new CustomEvent<StorageQuotaWarning>('atelier:storage-quota-warning', {
+          detail: { kind, usage: quota?.usage ?? 0, quota: quota?.quota ?? 0 },
+        }));
+      }
+    } finally {
+      this.quotaChecks.delete(kind);
+    }
   }
 
   private async ensureCanvasTilesLoaded(canvasId: string): Promise<void> {
@@ -592,8 +646,8 @@ class OfflineSessionStoreImpl {
   }
 
   public async flushPendingWrites(): Promise<void> {
-    const queued = new Set([...this.saveTimers.keys(), ...this.dirtyFullRewrite]);
-    for (const id of queued) void this.persistRecordNow(id);
+    const queued = new Set([...this.saveTimers.keys(), ...this.dirtyFullRewrite, ...this.quotaRetryCanvases]);
+    for (const id of queued) this.persistRecordNow(id);
     await Promise.all(this.writesInProgress.values());
   }
 
@@ -601,14 +655,56 @@ class OfflineSessionStoreImpl {
     clearTimeout(this.saveTimers.get(canvasId));
     this.saveTimers.delete(canvasId);
     const prior = this.writesInProgress.get(canvasId);
-    const write = (prior ?? Promise.resolve()).catch(() => {}).then(() => this.writeRecord(canvasId)).finally(() => {
+    const write = (prior ?? Promise.resolve()).catch(() => {}).then(async () => {
+      try {
+        await this.writeRecord(canvasId);
+      } catch (error) {
+        if (!isQuotaExceededError(error)) throw error;
+        await this.pruneOfflineHistory().catch(() => {});
+        try {
+          await this.writeRecord(canvasId, false);
+        } catch (retryError) {
+          if (this.records.has(canvasId)) this.quotaRetryCanvases.add(canvasId);
+          void this.checkStorageQuota('quota_exceeded');
+          if (!isQuotaExceededError(retryError)) throw retryError;
+          return;
+        }
+      }
+      this.quotaRetryCanvases.delete(canvasId);
+      void this.checkStorageQuota();
+    }).finally(() => {
       if (this.writesInProgress.get(canvasId) === write) this.writesInProgress.delete(canvasId);
     });
     this.writesInProgress.set(canvasId, write);
     return write;
   }
 
-  private async writeRecord(canvasId: string): Promise<void> {
+  private async pruneOfflineHistory(): Promise<void> {
+    const db = await this.getDB();
+    if (!db?.objectStoreNames.contains(IDB_OPS_STORE)) return;
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(IDB_OPS_STORE, 'readwrite');
+      const store = tx.objectStore(IDB_OPS_STORE);
+      // The durable canvas checkpoint holds the pixels. Trim older replay rows by key.
+      const request = store.openKeyCursor();
+      let removed = 0;
+      request.onsuccess = () => {
+        const cursor = request.result;
+        if (!cursor || removed >= 1000) return;
+        const [canvasId, sequence] = String(cursor.primaryKey).split('\0');
+        const record = this.records.get(canvasId);
+        if (record && sequence && Number(sequence) <= record.seq - 100) {
+          store.delete(cursor.primaryKey);
+          removed++;
+        }
+        cursor.continue();
+      };
+      tx.oncomplete = () => resolve();
+      tx.onabort = () => reject(tx.error);
+    });
+  }
+
+  private async writeRecord(canvasId: string, includeHistory = true): Promise<void> {
     const db = await this.getDB();
     const rec = this.records.get(canvasId);
     if (!rec) return;
@@ -628,6 +724,7 @@ class OfflineSessionStoreImpl {
     const pendingOps = this.pendingOpsByCanvas.get(canvasId);
     const hasTileStore = db.objectStoreNames.contains(IDB_TILE_STORE);
     const hasOpsStore = db.objectStoreNames.contains(IDB_OPS_STORE);
+    const writeHistory = includeHistory && hasOpsStore && Boolean(pendingOps?.length);
 
     this.dirtyFullRewrite.delete(canvasId);
     this.dirtyTileOps.delete(canvasId);
@@ -653,67 +750,87 @@ class OfflineSessionStoreImpl {
     await new Promise<void>((resolve, reject) => {
       const stores = [IDB_STORE];
       if (hasTileStore) stores.push(IDB_TILE_STORE);
-      if (hasOpsStore && pendingOps && pendingOps.length > 0) stores.push(IDB_OPS_STORE);
+      if (writeHistory) stores.push(IDB_OPS_STORE);
       const tx = db.transaction(stores, 'readwrite');
-      tx.objectStore(IDB_STORE).put(metaRecord);
+      let requestError: unknown;
+      tx.onerror = (event) => {
+        const error = (event.target as IDBRequest).error;
+        if (isQuotaExceededError(error) || !requestError) requestError = error;
+      };
+      tx.oncomplete = () => resolve();
+      tx.onabort = () => reject(requestError ?? tx.error ?? new Error('Offline canvas storage was interrupted.'));
+      const abort = (error: unknown) => {
+        requestError = error;
+        tx.abort();
+      };
+      try {
+        tx.objectStore(IDB_STORE).put(metaRecord);
 
-      if (hasOpsStore && pendingOps && pendingOps.length > 0) {
-        const opsStore = tx.objectStore(IDB_OPS_STORE);
-        for (const opRow of pendingOps) {
-          opsStore.put(opRow);
+        if (writeHistory && pendingOps) {
+          const opsStore = tx.objectStore(IDB_OPS_STORE);
+          for (const opRow of pendingOps) {
+            opsStore.put(opRow);
+          }
         }
-      }
 
-      if (hasTileStore) {
-        const tileStore = tx.objectStore(IDB_TILE_STORE);
-        const removePrefix = (prefix: string) => {
-          tileStore.delete(IDBKeyRange.bound(`${prefix}\0`, `${prefix}\u0001`, false, true));
-        };
-        if (fullRewrite) {
-          removePrefix(canvasId);
-        } else {
-          for (const id of deletedLayerIds) removePrefix(`${canvasId}\0${id}`);
-        }
-        const fullTileSnapshot = fullRewrite
-          ? Object.entries(rec.tilesByLayer).map(([layerId, tiles]) => [layerId, Object.entries(tiles)] as const)
-          : null;
-        function* tileRows(): Generator<OfflineTileRow> {
-          if (fullTileSnapshot) {
-            for (const [layerId, tiles] of fullTileSnapshot) {
-              for (const [tileKey, tile] of tiles) {
-                yield { id: `${canvasId}\0${layerId}\0${tileKey}`, canvasId, layerId, tileKey, tile };
+        if (hasTileStore) {
+          const tileStore = tx.objectStore(IDB_TILE_STORE);
+          const removePrefix = (prefix: string) => {
+            tileStore.delete(IDBKeyRange.bound(`${prefix}\0`, `${prefix}\u0001`, false, true));
+          };
+          if (fullRewrite) {
+            removePrefix(canvasId);
+          } else {
+            for (const id of deletedLayerIds) removePrefix(`${canvasId}\0${id}`);
+          }
+          const fullTileSnapshot = fullRewrite
+            ? Object.entries(rec.tilesByLayer).map(([layerId, tiles]) => [layerId, Object.entries(tiles)] as const)
+            : null;
+          function* tileRows(): Generator<OfflineTileRow> {
+            if (fullTileSnapshot) {
+              for (const [layerId, tiles] of fullTileSnapshot) {
+                for (const [tileKey, tile] of tiles) {
+                  yield { id: `${canvasId}\0${layerId}\0${tileKey}`, canvasId, layerId, tileKey, tile };
+                }
+              }
+            } else {
+              for (const [compositeId, { layerId, key, tile }] of dirtyMap ?? []) {
+                yield { id: `${canvasId}\0${compositeId}`, canvasId, layerId, tileKey: key, tile };
               }
             }
-          } else {
-            for (const [compositeId, { layerId, key, tile }] of dirtyMap ?? []) {
-              yield { id: `${canvasId}\0${compositeId}`, canvasId, layerId, tileKey: key, tile };
-            }
           }
+          const rows = tileRows();
+          // Queue small groups of structured clones while keeping one atomic transaction.
+          const writeBatch = () => {
+            try {
+              let tail: IDBRequest | undefined;
+              for (let i = 0; i < 64; i++) {
+                const entry = rows.next();
+                if (entry.done) return;
+                tail = tileStore.put(entry.value);
+              }
+              if (tail) tail.onsuccess = writeBatch;
+            } catch (error) {
+              abort(error);
+            }
+          };
+          writeBatch();
         }
-        const rows = tileRows();
-        // Queue small groups of structured clones while keeping one atomic transaction.
-        const writeBatch = () => {
-          try {
-            let tail: IDBRequest | undefined;
-            for (let i = 0; i < 64; i++) {
-              const entry = rows.next();
-              if (entry.done) return;
-              tail = tileStore.put(entry.value);
-            }
-            if (tail) tail.onsuccess = writeBatch;
-          } catch (error) {
-            reject(error);
-            tx.abort();
-          }
-        };
-        writeBatch();
+      } catch (error) {
+        abort(error);
       }
-
-      tx.oncomplete = () => resolve();
-      tx.onabort = () => reject(tx.error ?? new Error('Offline canvas storage was interrupted.'));
     }).catch((error: unknown) => {
       if (this.records.get(canvasId) === rec) {
-        this.dirtyFullRewrite.add(canvasId);
+        if (fullRewrite || !isQuotaExceededError(error)) {
+          this.dirtyFullRewrite.add(canvasId);
+        } else if (dirtyMap && !this.dirtyFullRewrite.has(canvasId)) {
+          const current = this.dirtyTileOps.get(canvasId) ?? new Map();
+          const removed = this.deletedLayersByCanvas.get(canvasId);
+          for (const [key, entry] of dirtyMap) {
+            if (!current.has(key) && !removed?.has(entry.layerId)) current.set(key, entry);
+          }
+          this.dirtyTileOps.set(canvasId, current);
+        }
         if (pendingOps && pendingOps.length > 0) {
           const cur = this.pendingOpsByCanvas.get(canvasId) ?? [];
           this.pendingOpsByCanvas.set(canvasId, [...pendingOps, ...cur]);
@@ -721,6 +838,11 @@ class OfflineSessionStoreImpl {
       }
       throw error;
     });
+    if (!includeHistory && pendingOps?.length && this.records.get(canvasId) === rec) {
+      const cached = this.opsByCanvas.get(canvasId) ?? [];
+      const bySeq = new Map([...pendingOps, ...cached].map((row) => [row.seq, row]));
+      this.opsByCanvas.set(canvasId, Array.from(bySeq.values()).sort((a, b) => a.seq - b.seq));
+    }
     // In-flight tile loads may still see rows until the deletion transaction commits.
     if (deletedLayers && this.deletedLayersByCanvas.get(canvasId) === deletedLayers) {
       for (const id of deletedLayerIds) deletedLayers.delete(id);
@@ -729,6 +851,7 @@ class OfflineSessionStoreImpl {
   }
 
   private async deleteRecordFromDB(canvasId: string): Promise<void> {
+    this.quotaRetryCanvases.delete(canvasId);
     this.dirtyTileOps.delete(canvasId);
     this.dirtyFullRewrite.delete(canvasId);
     this.deletedLayersByCanvas.delete(canvasId);

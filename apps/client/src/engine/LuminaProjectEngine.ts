@@ -14,6 +14,7 @@ import { getProjectSavePicker, pickProjectFile, writeProjectFile } from '../serv
 import { compressTiles } from './commitWorkers';
 import { compositeLayers, type LayerCanvasItem } from './layerComposite';
 import { decodeLayerTilesBinary, encodeLayerTilesBinary } from './luminaTilePack';
+import { loadSafeZipArchive, ZipSafetyError } from './zipSafeGuard';
 import type { CroppedLayerPixels } from './LayerManager';
 
 export const LUMINA_MIMETYPE = 'application/x-lumina-drift-project';
@@ -377,27 +378,28 @@ export class LuminaProjectEngine {
     input: Blob | ArrayBuffer | Uint8Array,
     filePath?: string
   ): Promise<UnpackedLuminaProject> {
-    const zip = await JSZip.loadAsync(input);
+    const { zip, budget } = await loadSafeZipArchive(input);
 
     const projectFile = zip.file('project.json');
     if (!projectFile) {
       throw new Error('此檔案不包含 project.json，不是有效的 .lumina 專案檔。');
     }
-    const rawMeta = JSON.parse(await projectFile.async('string'));
+    const rawMeta = JSON.parse(await budget.readString(projectFile));
     const meta = migrateLuminaProject(rawMeta);
 
     const hierarchyFile = zip.file('layers/hierarchy.json');
     if (!hierarchyFile) {
       throw new Error('此 .lumina 專案檔缺少 layers/hierarchy.json 圖層結構資料。');
     }
-    const layers = normalizeLuminaLayers(JSON.parse(await hierarchyFile.async('string')));
+    const layers = normalizeLuminaLayers(JSON.parse(await budget.readString(hierarchyFile)));
 
     let vectorStrokes: Record<string, VectorStroke[]> = {};
     const vectorsFile = zip.file('vectors.json');
     if (vectorsFile) {
       try {
-        vectorStrokes = JSON.parse(await vectorsFile.async('string')) || {};
-      } catch {
+        vectorStrokes = JSON.parse(await budget.readString(vectorsFile)) || {};
+      } catch (error) {
+        if (error instanceof ZipSafetyError) throw error;
         vectorStrokes = {};
       }
     }
@@ -408,12 +410,12 @@ export class LuminaProjectEngine {
       if (layer.layerType === 'adjustment') continue;
       const tileEntry = zip.file(`tiles/layer_${layer.id}.ltiles`);
       if (tileEntry) {
-        layerTileProviders[layer.id] = async () => decodeLayerTilesBinary(await tileEntry.async('uint8array'));
+        layerTileProviders[layer.id] = async () => decodeLayerTilesBinary(await budget.readUint8Array(tileEntry));
         continue;
       }
       const pngEntry = zip.file(`layers/layer_${layer.id}.png`);
       if (pngEntry) {
-        layerPngDataUrls[layer.id] = `data:image/png;base64,${await pngEntry.async('base64')}`;
+        layerPngDataUrls[layer.id] = `data:image/png;base64,${await budget.readBase64(pngEntry)}`;
       }
     }
 
@@ -421,8 +423,9 @@ export class LuminaProjectEngine {
     const previewEntry = zip.file('preview.png');
     if (previewEntry) {
       try {
-        previewDataUrl = `data:image/png;base64,${await previewEntry.async('base64')}`;
-      } catch {
+        previewDataUrl = `data:image/png;base64,${await budget.readBase64(previewEntry)}`;
+      } catch (error) {
+        if (error instanceof ZipSafetyError) throw error;
         previewDataUrl = null;
       }
     }

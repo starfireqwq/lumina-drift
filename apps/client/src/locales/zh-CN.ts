@@ -2732,6 +2732,16 @@ export const zhCN: Translations = {
   },
 
   alerts: {
+    zipSlipBlocked: '压缩包包含不安全的路径（例如 .. 或绝对路径），已停止打开。',
+    zipTooManyEntries: '压缩包包含过多文件条目，超过安全上限。',
+    zipFileTooLarge: '压缩包中有单个文件解压后超过 256 MB 安全上限。',
+    zipTotalTooLarge: '压缩包解压后的总大小超过此设备的安全上限。',
+    zipInvalidArchive: '压缩包结构无效，无法打开。',
+    clipboardQuotaWarning: '本地存储空间不足，剪贴板仅暂存在当前标签页的内存中。',
+    layersCopied: '已复制 {count} 个图层。按 Ctrl+Alt+V 粘贴，可跨画布使用。',
+    layersCopiedPersisted: '已复制 {count} 个图层并保存剪贴板，刷新后仍可粘贴。',
+    storageQuotaExceeded: '本地离线存储空间已满，无法自动保存。画布仍保留在内存中，请立即导出 .lumina 项目文件并清理浏览器存储空间。',
+    storageLowSpace: '本地离线存储空间即将用尽，建议定期导出 .lumina 项目文件备份。',
     canvasSaved: '画布已成功保存至本地！',
     autoSaved: '自动存档完成',
     saveFailed: '保存画布时发生错误',

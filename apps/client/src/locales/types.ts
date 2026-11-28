@@ -2734,6 +2734,16 @@ export interface Translations {
     invalidImage: string;
     fileTooLarge: string;
     clipboardPasted: string;
+    zipSlipBlocked: string;
+    zipTooManyEntries: string;
+    zipFileTooLarge: string;
+    zipTotalTooLarge: string;
+    zipInvalidArchive: string;
+    clipboardQuotaWarning: string;
+    layersCopied: string;
+    layersCopiedPersisted: string;
+    storageQuotaExceeded: string;
+    storageLowSpace: string;
     undoLimitReached: string;
   };
 

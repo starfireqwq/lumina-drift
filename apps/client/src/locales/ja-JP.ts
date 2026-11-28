@@ -2733,6 +2733,16 @@ export const jaJP: Translations = {
   },
 
   alerts: {
+    zipSlipBlocked: 'アーカイブに .. や絶対パスなどの危険なパスが含まれているため、読み込みを中止しました。',
+    zipTooManyEntries: 'アーカイブ内のファイル項目数が安全上限を超えています。',
+    zipFileTooLarge: '展開後に 256 MB の安全上限を超えるファイルがアーカイブ内にあります。',
+    zipTotalTooLarge: 'アーカイブの展開後の合計サイズが、この端末の安全上限を超えています。',
+    zipInvalidArchive: 'アーカイブの構造が無効なため、開けませんでした。',
+    clipboardQuotaWarning: 'ローカルストレージの空き容量が不足しています。クリップボードはこのタブのメモリにのみ保持されます。',
+    layersCopied: 'レイヤーを {count} 枚コピーしました。Ctrl+Alt+V で別のキャンバスにも貼り付けられます。',
+    layersCopiedPersisted: 'レイヤーを {count} 枚コピーし、クリップボードを保存しました。再読み込み後も貼り付けられます。',
+    storageQuotaExceeded: 'ローカルのオフラインストレージに空き容量がなく、自動保存できませんでした。キャンバスはメモリに保持されています。すぐに .lumina プロジェクトを書き出し、ブラウザーの空き容量を確保してください。',
+    storageLowSpace: 'ローカルのオフラインストレージの空き容量が少なくなっています。.lumina プロジェクトを定期的に書き出してバックアップしてください。',
     canvasSaved: 'キャンバスをローカルに保存しました！',
     autoSaved: '自動保存完了',
     saveFailed: 'キャンバス保存中にエラーが発生しました',

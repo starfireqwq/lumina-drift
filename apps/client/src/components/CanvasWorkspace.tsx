@@ -125,7 +125,8 @@ import { StrokePipeline } from '../engine/StrokePipeline';
 import type { QuickShapeCandidate } from '../engine/quickShape';
 import { normalizeTileBytes, TileEngine } from '../engine/TileEngine';
 import { OFFLINE_UNDO_LIMIT, ONLINE_UNDO_LIMIT, ScopedUndoManager } from '../engine/ScopedUndoManager';
-import { OfflineSessionStore } from '../services/offlineStore';
+import { OfflineSessionStore, type StorageQuotaWarning } from '../services/offlineStore';
+import { ClipboardStore, type CopiedLayer, type LayerClipboard } from '../services/clipboardStore';
 import { recordUsedColor } from '../services/colorHistoryStore';
 import { getImportedFonts, subscribeFontLibrary } from '../services/fontLibrary';
 import { SelectionEngine } from '../engine/SelectionEngine';
@@ -352,7 +353,6 @@ const LayerAlignWindow = lazy(() => import('./LayerAlignWindow'));
 const ColorCurvesModal = lazy(() => import('./ColorCurvesModal').then((m) => ({ default: m.ColorCurvesModal })));
 const GradientMapModal = lazy(() => import('./GradientMapModal').then((m) => ({ default: m.GradientMapModal })));
 
-/** A copied layer (複製圖層) with everything needed to paste it, here or on another canvas */
 type WebglRecoveryState = 'idle' | 'lost' | 'restoring' | 'failed';
 type WebglRecoveryBackup = LayerContextRecoverySnapshot & {
   canvasId: string;
@@ -362,17 +362,7 @@ type WebglRecoveryBackup = LayerContextRecoverySnapshot & {
   interruptedReplay: boolean;
 };
 
-interface CopiedLayer {
-  model: LayerModel;
-  tiles: TileData[];
-  mask?: { model: LayerModel; tiles: TileData[] };
-  strokes?: VectorStroke[];
-  children: CopiedLayer[];
-}
-type LayerClipboard = { items: CopiedLayer[]; width: number; height: number };
 type DeletedLayers = { deleted: string[]; lifted: string[] };
-// This tab's memory; with 「重新整理後保留」 also localStorage (tile bytes as base64)
-let layerClipboard: LayerClipboard | null = null;
 /** While an animation plays, the cels of this many upcoming frames are decoded ahead (in workers) */
 const ANIM_PREFETCH_FRAMES = 6;
 /** A filter preview still working after this long shows the filter window's light sweep */
@@ -391,40 +381,12 @@ const ORIGINAL_POSITION_TOOLS: ReadonlySet<ToolType> = new Set<ToolType>([
   'text', 'vector_pen', 'vector_eraser', 'vector_reshape', 'vector_width', 'vector_bezier', 'vector_edit',
 ]);
 const KEEP_CLIPBOARD_KEY = 'atelier_keep_layer_clipboard';
-const CLIPBOARD_KEY = 'atelier_layer_clipboard';
 const keepsLayerClipboard = () => {
   try {
     return localStorage.getItem(KEEP_CLIPBOARD_KEY) === '1';
   } catch {
     return false;
   }
-};
-/** Saves the clipboard; false when it does not fit (localStorage holds about 5 MB) */
-const saveLayerClipboard = (clip: LayerClipboard | null): boolean => {
-  try {
-    if (!clip) {
-      localStorage.removeItem(CLIPBOARD_KEY);
-      return true;
-    }
-    localStorage.setItem(CLIPBOARD_KEY, JSON.stringify(clip, (_k, v) => (v instanceof Uint8Array ? { b64: bytesToBase64(v) } : v)));
-    return true;
-  } catch {
-    try { localStorage.removeItem(CLIPBOARD_KEY); } catch { /* storage unavailable */ }
-    return false;
-  }
-};
-const loadLayerClipboard = (): LayerClipboard | null => {
-  try {
-    const text = keepsLayerClipboard() ? localStorage.getItem(CLIPBOARD_KEY) : null;
-    return text ? JSON.parse(text, (_k, v) => (v && typeof v.b64 === 'string' ? Uint8Array.from(atob(v.b64), (c) => c.charCodeAt(0)) : v)) : null;
-  } catch {
-    return null;
-  }
-};
-const bytesToBase64 = (bytes: Uint8Array) => {
-  let s = '';
-  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-  return btoa(s);
 };
 
 export interface CanvasProjectAccess {
@@ -1609,10 +1571,22 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   const [historyBusyKind, setHistoryBusyKind] = useState<'undo' | 'redo' | null>(null);
   const historyBusyCountRef = useRef(0);
   const historyBusyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const warn = (message: string, ms = 3000) => {
+  const warningTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const warn = useCallback((message: string, ms = 3000) => {
+    clearTimeout(warningTimer.current);
     setPermissionWarning(message);
-    setTimeout(() => setPermissionWarning(null), ms);
-  };
+    warningTimer.current = setTimeout(() => setPermissionWarning(null), ms);
+  }, []);
+  useEffect(() => () => clearTimeout(warningTimer.current), []);
+  useEffect(() => {
+    const onStorageQuotaWarning = (event: Event) => {
+      const kind = (event as CustomEvent<StorageQuotaWarning>).detail?.kind;
+      if (kind === 'quota_exceeded') warn(t.alerts.storageQuotaExceeded, 8000);
+      if (kind === 'low_space') warn(t.alerts.storageLowSpace, 6000);
+    };
+    window.addEventListener('atelier:storage-quota-warning', onStorageQuotaWarning);
+    return () => window.removeEventListener('atelier:storage-quota-warning', onStorageQuotaWarning);
+  }, [t, warn]);
 
   const scopedUndoRef = useRef(new ScopedUndoManager());
   const autoActionBusyRef = useRef(false);
@@ -2456,6 +2430,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         softProof,
         rulerManager: RulerManager.getInstance(),
         undo: scopedUndoRef.current, tileToRgba,
+        clipboardStore: ClipboardStore,
         autoActions: autoActionsDebug,
         get webglRecoveryCount() { return webglRecoveryCountRef.current; },
         get filterWorker() { return filterWorkerRef.current; },
@@ -5126,9 +5101,11 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     if (!created || !(await waitForLayerItem(created.id))) return;
     startFloatingPaste(source, x, y, created);
   };
-  const pasteClipboard = () => {
-    const clip = selection.clipboardRef.current;
-    if (clip) void pasteImage(clip.source, clip.x, clip.y);
+  const pasteClipboard = async () => {
+    const clip = selection.clipboardRef.current ?? await selection.loadClipboard();
+    if (!clip) return false;
+    await pasteImage(clip.source, clip.x, clip.y);
+    return true;
   };
   const pasteImageRef = useRef(pasteImage);
   pasteImageRef.current = pasteImage;
@@ -5266,7 +5243,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     selectionKey: selection.handleSelectionKey,
     selection: {
       has: () => Boolean(selectionEngineRef.current?.hasSelection()),
-      canPaste: () => Boolean(selection.clipboardRef.current),
+      canPaste: () => selection.hasClipboard,
       invert: () => editSelectionFromUser('selection.invert'),
       copy: () => { selection.copySelection(); },
       cut: selection.cutSelection,
@@ -6926,21 +6903,50 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     return { items: await Promise.all(roots.map(snap)), width: canvas.width, height: canvas.height };
   };
   const pendingCopyRef = useRef<Promise<LayerClipboard | null> | null>(null);
+  const [keepLayerClipboard, setKeepLayerClipboard] = useState(keepsLayerClipboard);
+  const [hasLayerClipboard, setHasLayerClipboard] = useState(() => ClipboardStore.hasLayerClipboard());
+  const [hasPersistedClipboard, setHasPersistedClipboard] = useState(false);
+  const clipboardRevision = useRef(0);
+  useEffect(() => {
+    if (!keepLayerClipboard) return;
+    let active = true;
+    const revision = clipboardRevision.current;
+    void (async () => {
+      let persisted = await ClipboardStore.hasPersistedLayerClipboard();
+      if (!active || revision !== clipboardRevision.current) return;
+      if (!persisted) {
+        await ClipboardStore.loadLayerClipboard(true);
+        persisted = await ClipboardStore.hasPersistedLayerClipboard();
+      }
+      if (active && revision === clipboardRevision.current) {
+        setHasLayerClipboard(ClipboardStore.hasLayerClipboard());
+        setHasPersistedClipboard(persisted);
+      }
+    })();
+    return () => { active = false; };
+  }, [keepLayerClipboard]);
+
+  const updateLayerClipboard = (clip: LayerClipboard | null, keep: boolean, announceCopy = false) => {
+    const revision = ++clipboardRevision.current;
+    setHasLayerClipboard(Boolean(clip));
+    setHasPersistedClipboard(false);
+    void ClipboardStore.saveLayerClipboard(clip, keep).then(({ persisted, quotaExceeded }) => {
+      if (revision !== clipboardRevision.current) return;
+      setHasPersistedClipboard(persisted);
+      if (quotaExceeded) warn(t.alerts.clipboardQuotaWarning, 4500);
+      else if (announceCopy && clip) {
+        const message = persisted ? t.alerts.layersCopiedPersisted : t.alerts.layersCopied;
+        warn(message.replace('{count}', String(clip.items.length)), 2500);
+      }
+    });
+  };
   const copyLayers = (ids: string[]) => {
     const work = snapshotCopiedLayers(ids).then((clip) => {
-      if (!clip) return null;
-      layerClipboard = clip;
-      const keep = keepsLayerClipboard();
-      const kept = keep && saveLayerClipboard(clip);
-      warn(
-        keep && !kept
-          ? `已複製 ${clip.items.length} 個圖層；內容太大，存不進瀏覽器（約 5MB 上限），重新整理後就沒了`
-          : `已複製 ${clip.items.length} 個圖層（Ctrl+Alt+V 貼上，可以貼到其他畫布${kept ? '，重新整理後也還在' : ''}）`,
-        kept || !keep ? 2500 : 4500
-      );
+      if (clip && pendingCopyRef.current === work) updateLayerClipboard(clip, keepsLayerClipboard(), true);
       return clip;
     }).catch((err) => {
-      warn(`複製圖層失敗：${String(err)}`);
+      console.warn('[layers] Could not copy layers:', err);
+      warn(t.alerts.operationFailed);
       return null;
     }).finally(() => {
       if (pendingCopyRef.current === work) pendingCopyRef.current = null;
@@ -6948,17 +6954,17 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     pendingCopyRef.current = work;
     return work;
   };
-  const [keepLayerClipboard, setKeepLayerClipboard] = useState(keepsLayerClipboard);
-  const toggleKeepLayerClipboard = () => {
+  const toggleKeepLayerClipboard = async () => {
     const next = !keepLayerClipboard;
     try {
       localStorage.setItem(KEEP_CLIPBOARD_KEY, next ? '1' : '0');
     } catch {
-      return warn('這個瀏覽器不能保存資料（私密模式？）。');
+      return warn(t.alerts.operationFailed);
     }
     setKeepLayerClipboard(next);
-    if (!next) saveLayerClipboard(null);
-    else if (layerClipboard && !saveLayerClipboard(layerClipboard)) warn('目前複製的圖層太大，存不進瀏覽器（約 5MB 上限）。', 4000);
+    const revision = ++clipboardRevision.current;
+    const clip = await ClipboardStore.loadLayerClipboard(false);
+    if (revision === clipboardRevision.current) updateLayerClipboard(clip, next);
   };
   /** 貼上圖層: new layers of this painter, right above the active layer, in its group */
   const pasteCopiedLayers = async (clip: LayerClipboard | null, duplicateAnchor?: LayerModel): Promise<string | null> => {
@@ -7076,7 +7082,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     if (autoActionBusyRef.current) return;
     return trackAutoActionEdit((async () => {
       if (pendingCopyRef.current) await pendingCopyRef.current;
-      await pasteCopiedLayers(layerClipboard ?? (layerClipboard = loadLayerClipboard()));
+      await pasteCopiedLayers(await ClipboardStore.loadLayerClipboard(keepsLayerClipboard()));
     })());
   };
 
@@ -8199,11 +8205,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
 
   const handleTouchPaste = () => {
     if (autoActionBusyRef.current) return;
-    if (selection.clipboardRef.current) {
-      pasteClipboard();
-      return;
-    }
-    void pasteLayers();
+    void pasteClipboard().then((pasted) => { if (!pasted) void pasteLayers(); });
   };
 
   const waitForSelectedLayer = (id: string) =>
@@ -9938,7 +9940,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         <TouchClipboardMenu
           isOpen
           canEdit={Boolean(activeLayer && (activeLayer.layerType === 'adjustment' || canEditPixels(activeLayer)) && !isCanvasViewer)}
-          canPaste={Boolean(selection.hasClipboard || layerClipboard || loadLayerClipboard())}
+          canPaste={selection.hasClipboard || hasLayerClipboard || hasPersistedClipboard}
           hasSelection={hasSelectionState}
           onClose={() => setIsClipboardMenuOpen(false)}
           onCut={handleTouchCut}

@@ -2732,6 +2732,16 @@ export const enUS: Translations = {
   },
 
   alerts: {
+    zipSlipBlocked: 'The archive contains an unsafe path, such as a .. segment or an absolute path. Opening was stopped.',
+    zipTooManyEntries: 'The archive contains more entries than the safety limit allows.',
+    zipFileTooLarge: 'A file in the archive exceeds the 256 MB safety limit after extraction.',
+    zipTotalTooLarge: 'The total extracted size exceeds this device’s safety limit.',
+    zipInvalidArchive: 'The archive is malformed and could not be opened.',
+    clipboardQuotaWarning: 'Local storage space is full. The clipboard is only available in this tab’s memory.',
+    layersCopied: 'Copied {count} layer(s). Press Ctrl+Alt+V to paste them here or on another canvas.',
+    layersCopiedPersisted: 'Copied {count} layer(s) and saved the clipboard for use after reloading.',
+    storageQuotaExceeded: 'Local offline storage is full, so autosave could not finish. Your canvas is still in memory. Export a .lumina project now and free up browser storage.',
+    storageLowSpace: 'Local offline storage is nearly full. Export .lumina project files regularly to keep backups.',
     canvasSaved: 'Canvas successfully saved locally!',
     autoSaved: 'Auto-save complete',
     saveFailed: 'Error saving canvas file',

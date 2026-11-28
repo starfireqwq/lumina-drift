@@ -1,6 +1,7 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { hexToRgb, rasterizeLassoMask, type LayerModel, type SelectionSnapshot, type ToolType } from '@atelier/shared';
 import { useI18n } from '../../../context/I18nContext';
+import { ClipboardStore } from '../../../services/clipboardStore';
 import type { SelectionMode } from '../ToolOptionsBar';
 import type { Point, ToolContext } from './toolContext';
 import { commitInOrder, diffTilesAsync } from './asyncTiles';
@@ -161,6 +162,30 @@ export function useSelectionTools(ctx: ToolContext) {
   // Copy also puts a PNG on the system clipboard, so other apps can paste it.
   const clipboardRef = useRef<{ source: HTMLCanvasElement; x: number; y: number } | null>(null);
   const [hasClipboard, setHasClipboard] = useState(false);
+  useEffect(() => {
+    let active = true;
+    void ClipboardStore.hasSelectionClipboard().then((has) => {
+      if (active && !clipboardRef.current) setHasClipboard(has);
+    });
+    return () => { active = false; };
+  }, []);
+
+  const loadClipboard = async () => {
+    if (clipboardRef.current) return clipboardRef.current;
+    const clip = await ClipboardStore.loadSelectionClipboard();
+    if (clipboardRef.current || !clip) return clipboardRef.current;
+    const source = document.createElement('canvas');
+    source.width = clip.width;
+    source.height = clip.height;
+    const c2d = source.getContext('2d');
+    if (!c2d) return null;
+    const image = c2d.createImageData(clip.width, clip.height);
+    image.data.set(clip.rgba);
+    c2d.putImageData(image, 0, 0);
+    clipboardRef.current = { source, x: clip.x, y: clip.y };
+    setHasClipboard(true);
+    return clipboardRef.current;
+  };
 
   /** The selected part of the active layer; null (with a notice) when there is nothing to take */
   const selectedRegion = () => {
@@ -220,6 +245,8 @@ export function useSelectionTools(ctx: ToolContext) {
     c2d.putImageData(img, 0, 0);
     clipboardRef.current = { source, x: r.x, y: r.y };
     setHasClipboard(true);
+    void ClipboardStore.saveSelectionClipboard({ width: r.w, height: r.h, x: r.x, y: r.y,
+      rgba: new Uint8Array(img.data.buffer, img.data.byteOffset, img.data.byteLength) });
     // Best effort: needs a secure context (localhost / https) and clipboard permission
     try {
       source.toBlob((blob) => {
@@ -249,6 +276,7 @@ export function useSelectionTools(ctx: ToolContext) {
     source.height = h;
     const c2d = source.getContext('2d');
     if (!c2d) return false;
+    const rgba = new Uint8Array(w * h * 4);
     const side = Math.min(2048, lm.maxTextureSize);
     const version = lm.getVisibleCompositeVersion();
     for (let dy = 0; dy < h; dy += side) {
@@ -273,11 +301,15 @@ export function useSelectionTools(ctx: ToolContext) {
             img.data[i + 3] = sel ? Math.round(a * sel.mask[(y + dy + row) * canvas.width + x + dx + col] / 255) : a;
           }
         }
+        for (let row = 0; row < ph; row++) {
+          rgba.set(img.data.subarray(row * pw * 4, (row + 1) * pw * 4), ((dy + row) * w + dx) * 4);
+        }
         c2d.putImageData(img, dx, dy);
       }
     }
     clipboardRef.current = { source, x, y };
     setHasClipboard(true);
+    void ClipboardStore.saveSelectionClipboard({ width: w, height: h, x, y, rgba });
     try {
       source.toBlob((blob) => {
         if (blob && typeof ClipboardItem !== 'undefined') {
@@ -595,6 +627,7 @@ export function useSelectionTools(ctx: ToolContext) {
     deleteSelection,
     clipboardRef,
     hasClipboard,
+    loadClipboard,
     growSelection,
     refreshSelection: syncSelection,
     featherSelection,

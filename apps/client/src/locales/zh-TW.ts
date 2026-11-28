@@ -2732,6 +2732,16 @@ export const zhTW: Translations = {
   },
 
   alerts: {
+    zipSlipBlocked: '壓縮檔包含不安全的路徑（例如 .. 或絕對路徑），已中止開啟。',
+    zipTooManyEntries: '壓縮檔包含過多檔案條目，超過安全上限。',
+    zipFileTooLarge: '壓縮檔內有單一檔案解壓後超過 256 MB 安全上限。',
+    zipTotalTooLarge: '壓縮檔解壓後的總大小超過此裝置的安全上限。',
+    zipInvalidArchive: '壓縮檔結構無效，無法開啟。',
+    clipboardQuotaWarning: '本機儲存空間不足，剪貼簿僅暫存於目前分頁記憶體中。',
+    layersCopied: '已複製 {count} 個圖層。按 Ctrl+Alt+V 貼上，可跨畫布使用。',
+    layersCopiedPersisted: '已複製 {count} 個圖層並保存剪貼簿，重新整理後仍可貼上。',
+    storageQuotaExceeded: '本機離線儲存空間已滿，無法自動存檔。畫布仍保留在記憶體中，請立即匯出 .lumina 專案檔並清理瀏覽器儲存空間。',
+    storageLowSpace: '本機離線儲存空間即將用盡，建議定期匯出 .lumina 專案檔備份。',
     canvasSaved: '畫布已成功儲存至本機！',
     autoSaved: '自動存檔完成',
     saveFailed: '儲存畫布時發生錯誤',
