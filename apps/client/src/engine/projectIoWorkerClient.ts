@@ -93,13 +93,15 @@ function detachTilesForTransfer(tiles: TileData[]): { cloned: TileData[]; transf
 
 class ProjectIoWorkerClient {
   private worker: Worker | null = null;
+  private workerInit: Promise<Worker | null> | null = null;
+  private broken = false;
   private seq = 0;
   private pending = new Map<number, PendingIoJob>();
   private idleTimer: ReturnType<typeof setTimeout> | null = null;
   public started = 0;
 
   private canUseWorker(): boolean {
-    return typeof Worker !== 'undefined';
+    return !this.broken && typeof Worker !== 'undefined';
   }
 
   private clearIdle() {
@@ -120,62 +122,91 @@ class ProjectIoWorkerClient {
 
   private stop() {
     this.clearIdle();
+    this.workerInit = null;
     if (this.worker) {
       this.worker.terminate();
       this.worker = null;
     }
   }
 
-  private ensureWorker(): Worker {
+  private async ensureWorker(): Promise<Worker | null> {
     if (this.worker) return this.worker;
-    const worker = new Worker(new URL('../workers/project-io.worker.ts', import.meta.url), { type: 'module' });
-    worker.onmessage = ({ data }: MessageEvent<ProjectIoMessage>) => {
-      const job = this.pending.get(data.id);
-      if (!job) return;
-      if (data.type === 'progress') {
-        job.onProgress?.(data.progress);
-        return;
+    if (this.broken || typeof Worker === 'undefined') return null;
+    if (this.workerInit) return this.workerInit;
+
+    this.workerInit = (async () => {
+      try {
+        // Inline blob worker loads reliably across Electron file://, Android WebView, and HTTPS web under worker-src 'self' blob:
+        const mod = await import('../workers/project-io.worker.ts?worker&inline');
+        const worker = new mod.default();
+        worker.onmessage = ({ data }: MessageEvent<ProjectIoMessage>) => {
+          const job = this.pending.get(data.id);
+          if (!job) return;
+          if (data.type === 'progress') {
+            job.onProgress?.(data.progress);
+            return;
+          }
+          this.pending.delete(data.id);
+          job.cleanup?.();
+          if (data.ok) job.resolve(data.result);
+          else if (data.aborted) job.reject(createAbortError(data.error));
+          else job.reject(new Error(data.error || 'Project IO worker error'));
+          this.scheduleIdle();
+        };
+        worker.onerror = (event) => {
+          event.preventDefault();
+          this.broken = true;
+          const err = new Error(event.message || 'Project IO worker crashed');
+          for (const job of this.pending.values()) {
+            job.cleanup?.();
+            job.reject(err);
+          }
+          this.pending.clear();
+          this.stop();
+        };
+        this.worker = worker;
+        this.started++;
+        return worker;
+      } catch {
+        this.broken = true;
+        return null;
+      } finally {
+        this.workerInit = null;
       }
-      this.pending.delete(data.id);
-      job.cleanup?.();
-      if (data.ok) job.resolve(data.result);
-      else if (data.aborted) job.reject(createAbortError(data.error));
-      else job.reject(new Error(data.error || 'Project IO worker error'));
-      this.scheduleIdle();
-    };
-    worker.onerror = (event) => {
-      event.preventDefault();
-      const err = new Error(event.message || 'Project IO worker crashed');
-      for (const job of this.pending.values()) {
-        job.cleanup?.();
-        job.reject(err);
-      }
-      this.pending.clear();
-      this.stop();
-    };
-    this.worker = worker;
-    this.started++;
-    return worker;
+    })();
+
+    return this.workerInit;
   }
 
-  private run<K extends ProjectIoPayload['kind']>(
+  private async run<K extends ProjectIoPayload['kind']>(
     payload: Extract<ProjectIoPayload, { kind: K }>,
     transfer: ArrayBuffer[],
     options?: { signal?: AbortSignal; onProgress?: (progress: ProjectIoProgress) => void },
   ): Promise<ProjectIoResultMap[K]> {
     const signal = options?.signal;
-    if (signal?.aborted) return Promise.reject(createAbortError());
+    if (signal?.aborted) throw createAbortError();
 
     if (!this.canUseWorker()) {
-      return executeProjectIoTask(payload, {
+      const res = await executeProjectIoTask(payload, {
         inWorker: false,
         isCancelled: () => Boolean(signal?.aborted),
         onProgress: options?.onProgress,
-      }).then((res) => res.result as ProjectIoResultMap[K]);
+      });
+      return res.result as ProjectIoResultMap[K];
     }
 
     this.clearIdle();
-    const worker = this.ensureWorker();
+    const worker = await this.ensureWorker();
+    if (signal?.aborted) throw createAbortError();
+    if (!worker) {
+      const res = await executeProjectIoTask(payload, {
+        inWorker: false,
+        isCancelled: () => Boolean(signal?.aborted),
+        onProgress: options?.onProgress,
+      });
+      return res.result as ProjectIoResultMap[K];
+    }
+
     const id = ++this.seq;
     return new Promise<ProjectIoResultMap[K]>((resolve, reject) => {
       let onAbort: (() => void) | undefined;

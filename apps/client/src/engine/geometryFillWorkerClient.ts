@@ -32,13 +32,15 @@ function createAbortError(): Error {
 
 class GeometryFillWorkerClient {
   private worker: Worker | null = null;
+  private workerInit: Promise<Worker | null> | null = null;
+  private broken = false;
   private seq = 0;
   private pending = new Map<number, PendingJob>();
   private idleTimer: ReturnType<typeof setTimeout> | null = null;
   public started = 0;
 
   private canUseWorker(): boolean {
-    return typeof Worker !== 'undefined';
+    return !this.broken && typeof Worker !== 'undefined';
   }
 
   private clearIdle() {
@@ -59,55 +61,74 @@ class GeometryFillWorkerClient {
 
   private stop() {
     this.clearIdle();
+    this.workerInit = null;
     if (this.worker) {
       this.worker.terminate();
       this.worker = null;
     }
   }
 
-  private ensureWorker(): Worker {
+  private async ensureWorker(): Promise<Worker | null> {
     if (this.worker) return this.worker;
-    const worker = new Worker(new URL('../workers/geometry-fill.worker.ts', import.meta.url), { type: 'module' });
-    worker.onmessage = ({ data }: MessageEvent<GeometryFillResponse>) => {
-      const job = this.pending.get(data.id);
-      if (!job) return;
-      this.pending.delete(data.id);
-      job.cleanup?.();
-      if (data.ok) job.resolve(data.result);
-      else job.reject(new Error(data.error || 'Geometry fill worker error'));
-      this.scheduleIdle();
-    };
-    worker.onerror = (event) => {
-      event.preventDefault();
-      const err = new Error(event.message || 'Geometry fill worker crashed');
-      for (const job of this.pending.values()) {
-        job.cleanup?.();
-        job.reject(err);
+    if (this.broken || typeof Worker === 'undefined') return null;
+    if (this.workerInit) return this.workerInit;
+
+    this.workerInit = (async () => {
+      try {
+        // Inline blob worker loads reliably across Electron file://, Android WebView, and HTTPS web under worker-src 'self' blob:
+        const mod = await import('../workers/geometry-fill.worker.ts?worker&inline');
+        const worker = new mod.default();
+        worker.onmessage = ({ data }: MessageEvent<GeometryFillResponse>) => {
+          const job = this.pending.get(data.id);
+          if (!job) return;
+          this.pending.delete(data.id);
+          job.cleanup?.();
+          if (data.ok) job.resolve(data.result);
+          else job.reject(new Error(data.error || 'Geometry fill worker error'));
+          this.scheduleIdle();
+        };
+        worker.onerror = (event) => {
+          event.preventDefault();
+          this.broken = true;
+          const err = new Error(event.message || 'Geometry fill worker crashed');
+          for (const job of this.pending.values()) {
+            job.cleanup?.();
+            job.reject(err);
+          }
+          this.pending.clear();
+          this.stop();
+        };
+        this.worker = worker;
+        this.started++;
+        return worker;
+      } catch {
+        this.broken = true;
+        return null;
+      } finally {
+        this.workerInit = null;
       }
-      this.pending.clear();
-      this.stop();
-    };
-    this.worker = worker;
-    this.started++;
-    return worker;
+    })();
+
+    return this.workerInit;
   }
 
-  public runInWorker<K extends GeometryFillPayload['kind']>(
+  public async runInWorker<K extends GeometryFillPayload['kind']>(
     payload: Extract<GeometryFillPayload, { kind: K }>,
     transfer: ArrayBuffer[],
     signal?: AbortSignal,
   ): Promise<GeometryFillResultMap[K]> {
-    if (signal?.aborted) return Promise.reject(createAbortError());
+    if (signal?.aborted) throw createAbortError();
     if (!this.canUseWorker()) {
-      try {
-        return Promise.resolve(executeGeometryFillTask(payload).result as GeometryFillResultMap[K]);
-      } catch (err) {
-        return Promise.reject(err instanceof Error ? err : new Error(String(err)));
-      }
+      return executeGeometryFillTask(payload).result as GeometryFillResultMap[K];
     }
 
     this.clearIdle();
-    const worker = this.ensureWorker();
+    const worker = await this.ensureWorker();
+    if (signal?.aborted) throw createAbortError();
+    if (!worker) {
+      return executeGeometryFillTask(payload).result as GeometryFillResultMap[K];
+    }
+
     const id = ++this.seq;
     return new Promise<GeometryFillResultMap[K]>((resolve, reject) => {
       let onAbort: (() => void) | undefined;

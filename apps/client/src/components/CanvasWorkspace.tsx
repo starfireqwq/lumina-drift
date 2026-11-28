@@ -134,6 +134,8 @@ import {
   type MemoryPressureEventDetail,
 } from '../services/performanceSettings';
 import { PerformanceStatusBar } from './workspace/PerformanceStatusBar';
+import { geometryFillWorkerClient } from '../engine/geometryFillWorkerClient';
+import { projectIoWorkerClient } from '../engine/projectIoWorkerClient';
 import {
   WorkspaceAnimPlayingConsumer,
   WorkspaceAnimRuntimeConsumer,
@@ -2534,6 +2536,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         get webglRecoveryCount() { return webglRecoveryCountRef.current; },
         get filterWorker() { return filterWorkerRef.current; },
         get pluginFilterWorker() { return pluginFilterWorkerRef.current; },
+        geometryFillWorker: geometryFillWorkerClient,
+        projectIoWorker: projectIoWorkerClient,
       };
 
       // 6.1 Initialize Rulers
