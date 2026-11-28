@@ -4,22 +4,21 @@ import {
   encodeCmykPsd,
   encodeCmykTiff,
   hasActiveLayerEffects,
-  hexToRgb01,
   normalizeAdjustment,
   separateRgbaToCmykBuffer,
   type CmykPsdLayerInput,
   type CmykSeparationOptions,
   type CmykSeparationResult,
   type CmykTacStats,
-  type LayerEffectsMeta,
 } from '@atelier/shared';
 import JSZip from 'jszip';
-import { writePsd, Psd, Layer as PsdLayer, type LayerEffectsInfo } from 'ag-psd';
+import { writePsd, Psd, Layer as PsdLayer } from 'ag-psd';
 
 import { canEmbedIccInRgbImage, embedIccInJpeg, embedIccInPng, type IccEmbedChoice } from './color/iccEmbed';
 import { applyLayerEffectsToCanvas, LayerCanvasItem, LayerTree, compositeLayers, isAdjustmentItem, maskCoverage } from './layerComposite';
 import { encodeKraDocument, KRA_MIMETYPE, type KraNodeInput } from './kraEncoder';
 import { luminaToPsdAdjustment, psdIsolatedGroupIds } from './psdAdjustmentMapping';
+import { exportPhotoshopPsdFromTiles, mapPsdEffects, mapToPsdBlendMode } from './psdTileExporter';
 import {
   binarizeLineArt,
   cropAndScaleCanvas,
@@ -1226,7 +1225,7 @@ ${await stackXml(null, '    ')}  </stack>
     width: number,
     height: number,
     bgColor: string = '#FFFFFF',
-    options: { icc?: IccEmbedChoice | null } = {}
+    options: { icc?: IccEmbedChoice | null; onPreview?: (url: string) => void } = {}
   ): Promise<Blob> {
     const { icc } = options;
     if (icc && !canEmbedIccInRgbImage(icc.bytes)) throw new Error('icc_not_rgb');
@@ -1234,75 +1233,16 @@ ${await stackXml(null, '    ')}  </stack>
     const tree = new LayerTree(layerItems);
     const isolatedGroups = psdIsolatedGroupIds(layerItems.map((i) => i.layer));
 
-    const toPsdColor = (hex: string) => {
-      const [r, g, b] = hexToRgb01(hex);
-      return { r: Math.round(r * 255), g: Math.round(g * 255), b: Math.round(b * 255) };
-    };
-    const mapPsdEffects = (fx: LayerEffectsMeta | null | undefined): LayerEffectsInfo | undefined => {
-      if (!hasActiveLayerEffects(fx) || !fx) return undefined;
-      const out: LayerEffectsInfo = { scale: 1 };
-      if (fx.border?.enabled && fx.border.mode === 'edge' && fx.border.width > 0 && fx.border.opacity > 0) {
-        out.stroke = [{
-          enabled: true,
-          present: true,
-          position: 'outside',
-          fillType: 'color',
-          blendMode: 'normal',
-          size: { value: fx.border.width, units: 'Pixels' },
-          opacity: fx.border.opacity,
-          color: toPsdColor(fx.border.color),
-        }];
-      }
-      if (fx.dropShadow?.enabled && fx.dropShadow.opacity > 0) {
-        const dist = Math.hypot(fx.dropShadow.offsetX, fx.dropShadow.offsetY);
-        const angle = dist > 0 ? Math.round((Math.atan2(-fx.dropShadow.offsetY, -fx.dropShadow.offsetX) * 180) / Math.PI) : 120;
-        out.dropShadow = [{
-          enabled: true,
-          present: true,
-          blendMode: 'multiply',
-          color: toPsdColor(fx.dropShadow.color),
-          opacity: fx.dropShadow.opacity,
-          distance: { value: Math.round(dist), units: 'Pixels' },
-          angle,
-          size: { value: Math.max(0, fx.dropShadow.blur), units: 'Pixels' },
-          choke: { value: Math.max(0, fx.dropShadow.spread ?? 0), units: 'Pixels' },
-          useGlobalLight: false,
-          antialiased: true,
-        }];
-      }
-      if (fx.outerGlow?.enabled && fx.outerGlow.opacity > 0) {
-        out.outerGlow = {
-          enabled: true,
-          present: true,
-          blendMode: 'screen',
-          color: toPsdColor(fx.outerGlow.color),
-          opacity: fx.outerGlow.opacity,
-          size: { value: Math.max(0, fx.outerGlow.radius), units: 'Pixels' },
-          choke: { value: Math.max(0, fx.outerGlow.spread ?? 0), units: 'Pixels' },
-          antialiased: true,
-        };
-      }
-      if (fx.colorOverlay?.enabled && fx.colorOverlay.opacity > 0) {
-        out.solidFill = [{
-          enabled: true,
-          present: true,
-          blendMode: this.mapToPsdBlendMode(fx.colorOverlay.blendMode ?? 'normal') as any,
-          color: toPsdColor(fx.colorOverlay.color),
-          opacity: fx.colorOverlay.opacity,
-        }];
-      }
-      return (out.stroke || out.dropShadow || out.outerGlow || out.solidFill) ? out : undefined;
-    };
 
     const toPsd = (item: LayerCanvasItem): PsdLayer | null => {
       const isGroup = tree.isGroup(item);
-      const blend = this.mapToPsdBlendMode(item.layer.blendMode);
+      const blend = mapToPsdBlendMode(item.layer.blendMode);
       const psdEffects = mapPsdEffects(item.layer.meta?.effects);
       const layer: PsdLayer = {
         name: item.layer.name,
         opacity: item.layer.opacity,
         blendMode: (isGroup && blend === 'normal' &&
-          !isolatedGroups.has(item.layer.id) && !tree.isolatedGroups.has(item.layer.id) ? 'pass through' : blend) as any,
+          !isolatedGroups.has(item.layer.id) && !tree.isolatedGroups.has(item.layer.id) ? 'pass through' : blend),
         hidden: !item.layer.isVisible,
         clipping: Boolean(item.layer.clipToBelow),
         ...(psdEffects ? { effects: psdEffects } : {}),
@@ -1334,9 +1274,26 @@ ${await stackXml(null, '    ')}  </stack>
       ...(icc ? { imageResources: { iccProfile: icc.bytes } } : {}),
     };
 
-    const psdBuffer = writePsd(psdDoc);
-    return new Blob([psdBuffer], { type: 'image/vnd.adobe.photoshop' });
+    try {
+      if (options.onPreview) {
+        const preview = document.createElement('canvas');
+        const scale = Math.min(1, 512 / Math.max(width, height));
+        preview.width = Math.max(1, Math.round(width * scale));
+        preview.height = Math.max(1, Math.round(height * scale));
+        try {
+          preview.getContext('2d')!.drawImage(compositeCanvas, 0, 0, preview.width, preview.height);
+          options.onPreview(preview.toDataURL('image/png'));
+        } finally {
+          preview.width = preview.height = 0;
+        }
+      }
+      return new Blob([writePsd(psdDoc, { trimImageData: true })], { type: 'image/vnd.adobe.photoshop' });
+    } finally {
+      compositeCanvas.width = compositeCanvas.height = 0;
+    }
   }
+
+  public static exportPhotoshopPsdFromTiles = exportPhotoshopPsdFromTiles;
 
   /**
    * Phase 6.2: Fast downsampled CMYK TAC preview analysis for the Export dialog.
@@ -1533,61 +1490,4 @@ ${await stackXml(null, '    ')}  </stack>
     }
   }
 
-  private static mapToPsdBlendMode(mode: BlendMode): string {
-    switch (mode) {
-      case 'multiply':
-        return 'multiply';
-      case 'linear_burn':
-        return 'linear burn';
-      case 'screen':
-        return 'screen';
-      case 'overlay':
-        return 'overlay';
-      case 'darken':
-        return 'darken';
-      case 'darker_color':
-        return 'darker color';
-      case 'lighten':
-        return 'lighten';
-      case 'lighter_color':
-        return 'lighter color';
-      case 'color_dodge':
-        return 'color dodge';
-      case 'color_burn':
-        return 'color burn';
-      case 'hard_light':
-        return 'hard light';
-      case 'soft_light':
-        return 'soft light';
-      case 'vivid_light':
-        return 'vivid light';
-      case 'linear_light':
-        return 'linear light';
-      case 'pin_light':
-        return 'pin light';
-      case 'hard_mix':
-        return 'hard mix';
-      case 'difference':
-        return 'difference';
-      case 'exclusion':
-        return 'exclusion';
-      case 'subtract':
-        return 'subtract';
-      case 'divide':
-        return 'divide';
-      case 'add':
-      case 'glow':
-        return 'linear dodge';
-      case 'hue':
-        return 'hue';
-      case 'saturation':
-        return 'saturation';
-      case 'color':
-        return 'color';
-      case 'luminosity':
-        return 'luminosity';
-      default:
-        return 'normal';
-    }
-  }
 }

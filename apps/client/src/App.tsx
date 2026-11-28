@@ -3,7 +3,12 @@ import { BlendMode, CanvasMemberModel, CanvasModel, CanvasUnit, CreateCanvasDto,
 import { ApiService } from './services/api';
 import { OfflineSessionStore } from './services/offlineStore';
 import { restoreImportedFonts } from './services/fontLibrary';
-import { LuminaProjectEngine } from './engine/LuminaProjectEngine';
+import { LuminaProjectEngine, detectProjectSaveFormat } from './engine/LuminaProjectEngine';
+import {
+  buildAutoSaveFilename,
+  getAutoSaveSettings,
+  subscribeAutoSaveSettings,
+} from './services/autosaveSettings';
 import { isSupportedProjectFileName } from './engine/kraDecoder';
 import { useAuth } from './context/AuthContext';
 import { useI18n } from './context/I18nContext';
@@ -30,6 +35,7 @@ import { ShortcutManager, type ParsedPluginShortcutId } from './engine/ShortcutM
 import type { PluginPanelValues } from './components/PluginPanelWindow';
 import { ConnectionGateway, InitialCanvasOptions } from './components/ConnectionGateway';
 import { DeleteCanvasConfirmModal } from './components/DeleteCanvasConfirmModal';
+import { UnsavedCloseModal } from './components/UnsavedCloseModal';
 import { LiveChatDrawer } from './components/LiveChatDrawer';
 import { OverlayPresence } from './components/OverlayPresence';
 import { CreateMyLayerModal } from './components/CreateMyLayerModal';
@@ -336,8 +342,53 @@ export const App: React.FC = () => {
   const registerProjectAccess = useCallback((access: CanvasProjectAccess | null) => {
     projectAccessRef.current = access;
   }, []);
-  const savingProjectRef = useRef<Promise<void> | null>(null);
-  const [storageInfo, setStorageInfo] = useState<{ desktopFolder?: string } | null>(null);
+  const savingProjectRef = useRef<Promise<boolean> | null>(null);
+  const autoSavingRef = useRef(false);
+  const autoSaveSettings = useSyncExternalStore(
+    subscribeAutoSaveSettings,
+    getAutoSaveSettings,
+    getAutoSaveSettings
+  );
+  const dirtyRevRef = useRef<Map<string, number>>(new Map());
+  const savedRevRef = useRef<Map<string, number>>(new Map());
+  const autoSavedRevRef = useRef<Map<string, number>>(new Map());
+  const [dirtyCanvasIds, setDirtyCanvasIds] = useState<Set<string>>(() => new Set());
+  const markCanvasDirty = useCallback((canvasId: string | null | undefined) => {
+    if (!canvasId) return;
+    const nextRev = (dirtyRevRef.current.get(canvasId) ?? 0) + 1;
+    dirtyRevRef.current.set(canvasId, nextRev);
+    setDirtyCanvasIds((prev) => {
+      if (prev.has(canvasId)) return prev;
+      const next = new Set(prev);
+      next.add(canvasId);
+      return next;
+    });
+  }, []);
+  const markCanvasClean = useCallback((canvasId: string | null | undefined, upToRev?: number) => {
+    if (!canvasId) return;
+    const currentRev = dirtyRevRef.current.get(canvasId) ?? 0;
+    const targetRev = upToRev === undefined ? currentRev : Math.min(currentRev, upToRev);
+    savedRevRef.current.set(canvasId, Math.max(savedRevRef.current.get(canvasId) ?? 0, targetRev));
+    autoSavedRevRef.current.set(canvasId, Math.max(autoSavedRevRef.current.get(canvasId) ?? 0, targetRev));
+    if (currentRev <= (savedRevRef.current.get(canvasId) ?? 0)) {
+      setDirtyCanvasIds((prev) => {
+        if (!prev.has(canvasId)) return prev;
+        const next = new Set(prev);
+        next.delete(canvasId);
+        return next;
+      });
+    }
+  }, []);
+  const isCanvasDirty = useCallback((canvasId: string | null | undefined): boolean => {
+    if (!canvasId) return false;
+    return (dirtyRevRef.current.get(canvasId) ?? 0) > (savedRevRef.current.get(canvasId) ?? 0);
+  }, []);
+  const [unsavedClosePrompt, setUnsavedClosePrompt] = useState<{
+    titles: string[];
+    saving: boolean;
+    resolve: (decision: 'close' | 'cancel') => void;
+  } | null>(null);
+  const [storageInfo, setStorageInfo] = useState<{ desktopFolder?: string; autosaveDir?: string } | null>(null);
   const luminaInputRef = useRef<HTMLInputElement>(null);
   const [projectStatusMsg, setProjectStatusMsg] = useState<string | null>(null);
   const projectToastTimeout = useRef<number | null>(null);
@@ -858,6 +909,7 @@ export const App: React.FC = () => {
       setCanvases((prev) => prev.map((canvas) => canvas.id === canvasId && canvas.updatedAt <= updatedAt
         ? { ...canvas, title, bgColor: savedColor, accessMode, updatedAt }
         : canvas));
+      markCanvasDirty(canvasId);
     } catch (error) {
       console.warn('[canvas] Could not update paper color:', error);
     }
@@ -954,6 +1006,7 @@ export const App: React.FC = () => {
       });
       if (extra?.select !== false) setActiveLayerId(newLayer.id);
       await fetchLayers(activeCanvasId, extra?.select !== false ? newLayer.id : undefined);
+      markCanvasDirty(activeCanvasId);
       return newLayer;
     } catch (err: any) {
       alert(err.message || '建立圖層失敗');
@@ -1122,6 +1175,7 @@ export const App: React.FC = () => {
         const next = left.find((l) => target && l.sortOrder < target.sortOrder && !lifted.includes(l.id)) ?? left[0];
         if (next) setActiveLayerId(next.id);
       }
+      markCanvasDirty(activeCanvasId);
       return { deleted, lifted };
     } catch (err: any) {
       alert(err.message || '無權限刪除該圖層');
@@ -1226,6 +1280,7 @@ export const App: React.FC = () => {
     } else {
       reorderLayer(layerId, newSortOrder);
     }
+    if (activeCanvasId) markCanvasDirty(activeCanvasId);
   };
 
   const handleUpdateLayerProps = async (layerId: string, props: Partial<LayerModel>) => {
@@ -1238,6 +1293,7 @@ export const App: React.FC = () => {
           ? tidyLayerModels(next).layers
           : next;
       });
+      markCanvasDirty(activeCanvasId);
     } catch (err: any) {
       console.error('Update layer props error:', err);
     }
@@ -1258,6 +1314,7 @@ export const App: React.FC = () => {
           : c
       )
     );
+    markCanvasDirty(activeCanvasId);
   };
 
   const handleGetLayerCanvases = async (): Promise<LayerCanvasItem[]> => {
@@ -1274,28 +1331,36 @@ export const App: React.FC = () => {
     });
   };
 
-  const handleSaveLuminaProject = (saveAs = false) => {
-    if (!currentCanvas || showGateway || roomLocked || savingProjectRef.current) return;
+  const handleSaveLuminaProject = (saveAs = false): Promise<boolean> => {
+    if (!currentCanvas || showGateway || roomLocked) return Promise.resolve(false);
+    if (savingProjectRef.current) return savingProjectRef.current;
     const access = projectAccessRef.current;
     if (!access?.ready || access.canvasId !== currentCanvas.id) {
       showProjectToast(t.navbar.projectLoading);
-      return;
+      return Promise.resolve(false);
     }
-    const savingLabel = `⏳ 正在${saveAs ? '另存' : '儲存'}專案「${currentCanvas.title}」`;
+    const existingPath = OfflineSessionStore.getCanvasFilePath(currentCanvas.id);
+    const initialFormat = detectProjectSaveFormat(existingPath);
+    const initialFormatLabel = initialFormat === 'psd' ? 'PSD' : '專案';
+    const savingLabel = `⏳ 正在${saveAs ? '另存' : '儲存'}${initialFormatLabel}「${currentCanvas.title}」`;
     showProjectToast(`${savingLabel}…`, true);
     let lastStage = 'prepare';
     let lastProgressAt = performance.now();
-    const job = (async () => {
+    const canvasId = currentCanvas.id;
+    let startRev = dirtyRevRef.current.get(canvasId) ?? 0;
+    const job = (async (): Promise<boolean> => {
       const res = await LuminaProjectEngine.saveProject(
         currentCanvas,
         layers,
-        async () => {
-          await access.flushEdits();
-          if (projectAccessRef.current?.canvasId !== access.canvasId) throw new Error(t.navbar.projectLoading);
-          return access.readLayers();
-        },
+        access.readLayers,
         {
           saveAs,
+          fastAccess: access,
+          prepare: async () => {
+            await access.flushEdits();
+            if (projectAccessRef.current?.canvasId !== access.canvasId) throw new Error(t.navbar.projectLoading);
+            startRev = dirtyRevRef.current.get(canvasId) ?? startRev;
+          },
           onProgress: ({ stage, done, total, percent }) => {
             const now = performance.now();
             if (stage === lastStage && now - lastProgressAt < 120) return;
@@ -1306,10 +1371,15 @@ export const App: React.FC = () => {
                 showProjectToast(`${savingLabel}（圖層 ${done}/${total}）…`, true);
                 break;
               case 'preview':
-                showProjectToast('⏳ 正在產生專案預覽…', true);
+                showProjectToast('⏳ 正在產生預覽合成…', true);
                 break;
               case 'zip':
-                showProjectToast(`⏳ 正在封裝專案檔（${percent}%）…`, true);
+                showProjectToast(
+                  initialFormat === 'psd' && !saveAs
+                    ? `⏳ 正在編碼 PSD（${percent}%）…`
+                    : `⏳ 正在封裝檔案（${percent}%）…`,
+                  true
+                );
                 break;
               case 'write':
                 showProjectToast('⏳ 正在寫入磁碟…', true);
@@ -1319,38 +1389,128 @@ export const App: React.FC = () => {
         }
       );
       if (res.saved) {
+        markCanvasClean(canvasId, startRev);
         if (res.previewDataUrl) {
-          handleCanvasThumbnail(currentCanvas.id, res.previewDataUrl);
+          handleCanvasThumbnail(canvasId, res.previewDataUrl);
         }
-        showProjectToast(`✅ 已儲存專案：${res.filePath || res.filename || currentCanvas.title}`);
-      } else {
-        showProjectToast(null);
+        const savedLabel = res.format === 'psd' ? 'PSD' : '專案';
+        showProjectToast(`✅ 已儲存${savedLabel}：${res.filePath || res.filename || currentCanvas.title}`);
+        return true;
       }
+      showProjectToast(null);
+      return false;
     })().catch((error: unknown) => {
       showProjectToast(null);
       alert(error instanceof Error ? error.message : t.navbar.projectSaveFailed);
+      return false;
     }).finally(() => { savingProjectRef.current = null; });
     savingProjectRef.current = job;
+    return job;
   };
 
   const readStorageInfo = async () => {
     const desktop = (window as any).atelierDesktop ?? (window as any).atelierMobile;
     const desktopFolder = await desktop?.getStorageDirectory?.().catch(() => undefined);
-    setStorageInfo({ desktopFolder });
+    const defaultAutosaveDir = await desktop?.autosave?.getDefaultDir?.().catch(() => undefined);
+    const configured = getAutoSaveSettings().directory;
+    setStorageInfo({ desktopFolder, autosaveDir: configured || defaultAutosaveDir });
   };
 
-  const closeSaveRef = useRef<() => Promise<void>>(async () => {});
-  closeSaveRef.current = async () => {
-    await savingProjectRef.current;
+  // Periodic background auto-save to the configured desktop auto-save directory (non-destructive .lumina backup)
+  const runAutoSaveRef = useRef<() => Promise<void>>(async () => {});
+  runAutoSaveRef.current = async () => {
+    const cfg = getAutoSaveSettings();
+    if (!cfg.enabled || autoSavingRef.current || savingProjectRef.current) return;
+    if (!currentCanvas || showGateway || roomLocked) return;
     const access = projectAccessRef.current;
-    const editable = !showGateway && !roomLocked && currentCanvas && access?.canvasId === currentCanvas.id;
-    if (editable) await access.flushEdits();
-    await OfflineSessionStore.flushPendingWrites();
-    const snapshot = projectAccessRef.current;
-    if (editable && snapshot?.ready && snapshot.canvasId === currentCanvas.id) {
-      await LuminaProjectEngine.saveProject(currentCanvas, layers, snapshot.readLayers, { onlyExisting: true });
+    if (!access?.ready || access.canvasId !== currentCanvas.id) return;
+    const canvasId = currentCanvas.id;
+    const dirtyRev = dirtyRevRef.current.get(canvasId) ?? 0;
+    const lastAutoRev = autoSavedRevRef.current.get(canvasId) ?? 0;
+    if (dirtyRev <= lastAutoRev) return;
+    if (access.isActivelyDrawing()) return;
+    const desktopAutosave = (window as any).atelierDesktop?.autosave;
+    if (!desktopAutosave?.writeBackup) {
+      await OfflineSessionStore.flushPendingWrites().catch(() => {});
+      autoSavedRevRef.current.set(canvasId, dirtyRev);
+      return;
     }
+    autoSavingRef.current = true;
+    try {
+      await access.flushEdits();
+      if (projectAccessRef.current?.canvasId !== canvasId) return;
+      const revSnapshot = dirtyRevRef.current.get(canvasId) ?? dirtyRev;
+      const packed = await LuminaProjectEngine.packProject(
+        currentCanvas,
+        access.readExportLayers?.() ?? layers,
+        access.readLayers,
+        undefined,
+        access
+      );
+      const fileName = buildAutoSaveFilename(currentCanvas.title, canvasId);
+      const res = await desktopAutosave.writeBackup({
+        directory: cfg.directory || undefined,
+        fileName,
+        data: packed.uint8,
+      });
+      if (res?.saved) {
+        autoSavedRevRef.current.set(canvasId, Math.max(autoSavedRevRef.current.get(canvasId) ?? 0, revSnapshot));
+        showProjectToast(`💾 已自動備份：${fileName}`);
+      }
+    } catch (error) {
+      console.warn('[AutoSave] Background backup failed:', error);
+    } finally {
+      autoSavingRef.current = false;
+    }
+  };
+  useEffect(() => {
+    if (!autoSaveSettings.enabled) return;
+    const intervalMs = Math.max(1, autoSaveSettings.intervalMinutes) * 60_000;
+    const timer = window.setInterval(() => {
+      void runAutoSaveRef.current();
+    }, intervalMs);
+    return () => window.clearInterval(timer);
+  }, [autoSaveSettings.enabled, autoSaveSettings.intervalMinutes]);
+
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    if (!currentCanvas || showGateway) {
+      document.title = 'Lumina Drift';
+      return;
+    }
+    const prefix = dirtyCanvasIds.has(currentCanvas.id) ? '* ' : '';
+    document.title = `${prefix}${currentCanvas.title} - Lumina Drift`;
+  }, [currentCanvas?.id, currentCanvas?.title, showGateway, dirtyCanvasIds]);
+
+  const flushAndPrepareClose = useCallback(async () => {
+    await OfflineSessionStore.flushPendingWrites();
     await flushCanvasWrites();
+  }, [flushCanvasWrites]);
+
+  const closeSaveRef = useRef<() => Promise<'close' | 'cancel'>>(async () => 'close');
+  closeSaveRef.current = async (): Promise<'close' | 'cancel'> => {
+    if (savingProjectRef.current) await savingProjectRef.current;
+    const access = projectAccessRef.current;
+    const editable = !showGateway && !roomLocked && Boolean(currentCanvas) && access?.canvasId === currentCanvas?.id;
+    if (editable && access) {
+      await access.flushEdits();
+    }
+    const dirtyTitles: string[] = [];
+    if (currentCanvas && isCanvasDirty(currentCanvas.id)) {
+      dirtyTitles.push(currentCanvas.title || '未命名畫布');
+    }
+    for (const c of canvases) {
+      if (c.id !== currentCanvas?.id && isCanvasDirty(c.id)) {
+        dirtyTitles.push(c.title || '未命名畫布');
+      }
+    }
+    if (dirtyTitles.length === 0) {
+      await flushAndPrepareClose();
+      return 'close';
+    }
+    return new Promise<'close' | 'cancel'>((resolve) => {
+      setUnsavedClosePrompt({ titles: dirtyTitles, saving: false, resolve });
+    });
   };
   useEffect(() => {
     const desktop = (window as any).atelierDesktop ?? (window as any).atelierMobile;
@@ -1359,12 +1519,29 @@ export const App: React.FC = () => {
     const onVisibility = () => {
       if (document.hidden) flush();
     };
+    const onBeforeUnload = (event: BeforeUnloadEvent) => {
+      flush();
+      if ((window as any).atelierDesktop?.isElectron) return;
+      let hasUnsaved = false;
+      for (const [id, rev] of dirtyRevRef.current.entries()) {
+        if (rev > (savedRevRef.current.get(id) ?? 0)) {
+          hasUnsaved = true;
+          break;
+        }
+      }
+      if (hasUnsaved) {
+        event.preventDefault();
+        event.returnValue = '';
+      }
+    };
     document.addEventListener('visibilitychange', onVisibility);
     window.addEventListener('pagehide', flush);
+    window.addEventListener('beforeunload', onBeforeUnload);
     return () => {
       unsubscribe?.();
       document.removeEventListener('visibilitychange', onVisibility);
       window.removeEventListener('pagehide', flush);
+      window.removeEventListener('beforeunload', onBeforeUnload);
     };
   }, []);
 
@@ -1409,6 +1586,7 @@ export const App: React.FC = () => {
         joinCanvas(restored.id);
         setShowGateway(false);
         await fetchLayers(restored.id, null, () => false, false);
+        markCanvasClean(restored.id);
         showProjectToast(
           collaborative
             ? `📂 已匯入多人 ${formatLabel} 畫布：${restored.title}`
@@ -1715,6 +1893,7 @@ export const App: React.FC = () => {
               layersLoaded={settledLayerListId === currentCanvas?.id}
               onCanvasResized={handleCanvasResized}
               onCanvasThumbnail={handleCanvasThumbnail}
+              onCanvasDirty={markCanvasDirty}
               resizeRequest={resizeRequest}
               importImagesRequest={importImagesRequest}
               onRequestCreateMyLayer={() => setIsCreateMyLayerModalOpen(true)}
@@ -1820,9 +1999,53 @@ export const App: React.FC = () => {
               </dd>
               {!ApiService.isDesktopEnv() && <dd className="mt-1 text-neutral-400">{t.navbar.browserSaveLocation}</dd>}
             </div>
+            {storageInfo.autosaveDir && (
+              <div>
+                <dt className="font-semibold text-neutral-200">{t.settings.autosaveDirLabel}</dt>
+                <dd className="mt-1 break-all font-mono text-indigo-200 select-text">{storageInfo.autosaveDir}</dd>
+              </div>
+            )}
           </dl>
         </AtelierModal>
       )}
+
+      <UnsavedCloseModal
+        isOpen={Boolean(unsavedClosePrompt)}
+        canvasTitles={unsavedClosePrompt?.titles ?? []}
+        saving={Boolean(unsavedClosePrompt?.saving)}
+        onCancel={() => {
+          const prompt = unsavedClosePrompt;
+          if (!prompt || prompt.saving) return;
+          setUnsavedClosePrompt(null);
+          prompt.resolve('cancel');
+        }}
+        onDiscardAndClose={() => {
+          const prompt = unsavedClosePrompt;
+          if (!prompt || prompt.saving) return;
+          setUnsavedClosePrompt(null);
+          void flushAndPrepareClose()
+            .catch((err) => console.warn('[Close] Flush failed:', err))
+            .finally(() => prompt.resolve('close'));
+        }}
+        onSaveAndClose={() => {
+          const prompt = unsavedClosePrompt;
+          if (!prompt || prompt.saving) return;
+          setUnsavedClosePrompt({ ...prompt, saving: true });
+          void (async () => {
+            const saved = currentCanvas && isCanvasDirty(currentCanvas.id)
+              ? await handleSaveLuminaProject(false)
+              : true;
+            if (!saved) {
+              setUnsavedClosePrompt(null);
+              prompt.resolve('cancel');
+              return;
+            }
+            await flushAndPrepareClose().catch((err) => console.warn('[Close] Flush failed:', err));
+            setUnsavedClosePrompt(null);
+            prompt.resolve('close');
+          })();
+        }}
+      />
 
       <DeleteCanvasConfirmModal
         isOpen={Boolean(canvasToDelete)}

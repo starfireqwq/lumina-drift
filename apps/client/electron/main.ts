@@ -56,9 +56,12 @@ pendingLuminaPath = extractLuminaPathFromArgs(process.argv.slice(1));
 /**
  * Atomically writes binary data to targetPath via a temporary `.tmp` file + fsync + rename.
  */
-async function writeLuminaAtomically(targetPath: string, data: Uint8Array): Promise<void> {
-  if (!data || data.byteLength < 4 || data[0] !== 0x50 || data[1] !== 0x4b) {
-    throw new Error('Invalid .lumina archive header (expected ZIP PK signature)');
+type ProjectSaveFormat = 'lumina' | 'psd';
+
+async function writeProjectAtomically(targetPath: string, data: Uint8Array, format: ProjectSaveFormat): Promise<void> {
+  const signature = format === 'psd' ? [0x38, 0x42, 0x50, 0x53] : [0x50, 0x4b, 0x03, 0x04];
+  if (!data || !signature.every((byte, index) => data[index] === byte)) {
+    throw new Error(`Invalid .${format} file header`);
   }
   const tmpPath = `${targetPath}.${process.pid}.${Date.now()}.tmp`;
   let handle: fs.promises.FileHandle | null = null;
@@ -361,23 +364,31 @@ function createWindow() {
     preparingClose = true;
     window.webContents.send('lumina:prepare-close');
   });
-  window.webContents.ipc.on('lumina:close-ready', async (_event, error?: string) => {
-    if (!preparingClose || window.isDestroyed()) return;
-    if (error) {
-      const { response } = await dialog.showMessageBox(window, {
-        type: 'warning',
-        message: '關閉前的儲存尚未完成',
-        detail: error,
-        buttons: ['返回畫布', '仍要關閉'],
-        defaultId: 0,
-        cancelId: 0,
-      });
-      preparingClose = false;
-      if (response === 0 || window.isDestroyed()) return;
+  window.webContents.ipc.on(
+    'lumina:close-ready',
+    async (_event, payload?: string | { action?: 'close' | 'cancel'; error?: string }) => {
+      if (!preparingClose || window.isDestroyed()) return;
+      if (payload && typeof payload === 'object' && payload.action === 'cancel') {
+        preparingClose = false;
+        return;
+      }
+      const error = typeof payload === 'string' ? payload : payload?.error;
+      if (error) {
+        const { response } = await dialog.showMessageBox(window, {
+          type: 'warning',
+          message: '關閉前的儲存尚未完成',
+          detail: error,
+          buttons: ['返回畫布', '仍要關閉'],
+          defaultId: 0,
+          cancelId: 0,
+        });
+        preparingClose = false;
+        if (response === 0 || window.isDestroyed()) return;
+      }
+      readyToClose = true;
+      window.close();
     }
-    readyToClose = true;
-    window.close();
-  });
+  );
 
   window.on('closed', () => {
     mainWindow = null;
@@ -551,36 +562,138 @@ ipcMain.handle(
 
 ipcMain.handle('lumina:storage-directory', () => path.join(app.getPath('sessionData'), 'IndexedDB'));
 
+function getDefaultAutoSaveDirectory(): string {
+  try {
+    const docs = app.getPath('documents');
+    if (docs) return path.join(docs, 'Lumina Drift', 'AutoSave');
+  } catch {
+    // Fall back to userData below
+  }
+  return path.join(app.getPath('userData'), 'AutoSave');
+}
+
+function resolveAutoSaveDirectory(rawDir?: unknown): string {
+  if (typeof rawDir === 'string' && rawDir.trim()) {
+    const trimmed = rawDir.trim();
+    if (path.isAbsolute(trimmed)) return path.resolve(trimmed);
+  }
+  return getDefaultAutoSaveDirectory();
+}
+
+ipcMain.handle('atelier:autosave-get-default-dir', (event) => {
+  if (!isAuthorizedMainSender(event)) return '';
+  return getDefaultAutoSaveDirectory();
+});
+
+ipcMain.handle(
+  'atelier:autosave-pick-dir',
+  async (event, payload?: { currentDir?: string }): Promise<{ canceled: boolean; dirPath?: string }> => {
+    if (!isAuthorizedMainSender(event) || !mainWindow || mainWindow.isDestroyed()) {
+      return { canceled: true };
+    }
+    const defaultPath = resolveAutoSaveDirectory(payload?.currentDir);
+    const result = await dialog.showOpenDialog(mainWindow, {
+      title: '選擇自動保存資料夾',
+      defaultPath: fs.existsSync(defaultPath) ? defaultPath : undefined,
+      properties: ['openDirectory', 'createDirectory'],
+    });
+    if (result.canceled || result.filePaths.length === 0) {
+      return { canceled: true };
+    }
+    return { canceled: false, dirPath: path.resolve(result.filePaths[0]) };
+  }
+);
+
+ipcMain.handle(
+  'atelier:autosave-open-dir',
+  async (event, rawDir?: unknown): Promise<{ ok: boolean; dirPath?: string; error?: string }> => {
+    if (!isAuthorizedMainSender(event)) return { ok: false, error: 'Unauthorized IPC sender' };
+    try {
+      const targetDir = resolveAutoSaveDirectory(rawDir);
+      await fs.promises.mkdir(targetDir, { recursive: true });
+      const errMsg = await shell.openPath(targetDir);
+      if (errMsg) return { ok: false, dirPath: targetDir, error: errMsg };
+      return { ok: true, dirPath: targetDir };
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : String(error) };
+    }
+  }
+);
+
+ipcMain.handle(
+  'atelier:autosave-write',
+  async (
+    event,
+    payload: { directory?: string; fileName?: string; data?: Uint8Array }
+  ): Promise<{ saved: boolean; filePath?: string; error?: string }> => {
+    if (!isAuthorizedMainSender(event)) {
+      return { saved: false, error: 'Unauthorized IPC sender' };
+    }
+    const fileName = payload?.fileName;
+    if (!isSafeFlatFileName(fileName) || !fileName.toLowerCase().endsWith('.lumina')) {
+      return { saved: false, error: 'Invalid autosave filename' };
+    }
+    if (!(payload?.data instanceof Uint8Array) || payload.data.byteLength < 4) {
+      return { saved: false, error: 'Invalid autosave payload' };
+    }
+    try {
+      const targetDir = resolveAutoSaveDirectory(payload?.directory);
+      await fs.promises.mkdir(targetDir, { recursive: true });
+      const targetPath = path.join(targetDir, fileName);
+      await writeProjectAtomically(targetPath, payload.data, 'lumina');
+      return { saved: true, filePath: targetPath };
+    } catch (error) {
+      return { saved: false, error: error instanceof Error ? error.message : String(error) };
+    }
+  }
+);
+
+const projectSaveFilters = {
+  lumina: { name: 'Lumina Drift Project (.lumina)', extensions: ['lumina'] },
+  psd: { name: 'Adobe Photoshop (.psd)', extensions: ['psd'] },
+};
+
+async function pickProjectSavePath(defaultName: string, format: ProjectSaveFormat, chooseFormat: boolean) {
+  const filters = [projectSaveFilters[format]];
+  if (chooseFormat) filters.push(projectSaveFilters[format === 'psd' ? 'lumina' : 'psd']);
+  const result = await dialog.showSaveDialog(mainWindow!, {
+    title: '儲存繪圖專案',
+    defaultPath: defaultName || `artwork.${format}`,
+    filters,
+  });
+  if (result.canceled || !result.filePath) return { canceled: true };
+  const suffix = path.extname(result.filePath).toLowerCase();
+  const matches = chooseFormat ? suffix === '.psd' || suffix === '.lumina' : suffix === `.${format}`;
+  return { canceled: false, filePath: matches ? result.filePath : `${result.filePath}.${format}` };
+}
+
+ipcMain.handle('lumina:pick-save-path', (_event, payload: {
+  defaultName: string; preferredFormat?: ProjectSaveFormat;
+}) => pickProjectSavePath(payload.defaultName, payload.preferredFormat === 'psd' ? 'psd' : 'lumina', true));
+
 ipcMain.handle(
   'lumina:save-file',
   async (
     _event,
-    payload: { defaultName: string; existingFilePath?: string; onlyExisting?: boolean; data: Uint8Array }
+    payload: { defaultName: string; existingFilePath?: string; onlyExisting?: boolean; format?: ProjectSaveFormat; data: Uint8Array }
   ): Promise<{ saved: boolean; filePath?: string }> => {
+    const format = payload.format === 'psd' ? 'psd' : 'lumina';
     let targetPath = payload.existingFilePath;
     if (targetPath) {
-      const validPath = path.isAbsolute(targetPath) && path.extname(targetPath).toLowerCase() === '.lumina';
+      const validPath = path.isAbsolute(targetPath) && path.extname(targetPath).toLowerCase() === `.${format}`;
       const dir = validPath ? await fs.promises.stat(path.dirname(targetPath)).catch(() => null) : null;
       if (!dir?.isDirectory()) targetPath = undefined;
     }
     if (!targetPath) {
-      if (payload.onlyExisting) throw new Error('上次的 .lumina 儲存資料夾已無法存取，請另存新檔。');
-      const result = await dialog.showSaveDialog(mainWindow!, {
-        title: '儲存流光專案 (.lumina)',
-        defaultPath: payload.defaultName || 'artwork.lumina',
-        filters: [
-          { name: 'Lumina Drift Project (.lumina)', extensions: ['lumina'] },
-        ],
-      });
+      if (payload.onlyExisting) throw new Error('上次的專案儲存資料夾已無法存取，請另存新檔。');
+      const result = await pickProjectSavePath(payload.defaultName, format, false);
       if (result.canceled || !result.filePath) {
         return { saved: false };
       }
-      targetPath = result.filePath.toLowerCase().endsWith('.lumina')
-        ? result.filePath
-        : `${result.filePath}.lumina`;
+      targetPath = result.filePath;
     }
 
-    await writeLuminaAtomically(targetPath, payload.data);
+    await writeProjectAtomically(targetPath, payload.data, format);
     return { saved: true, filePath: targetPath };
   }
 );

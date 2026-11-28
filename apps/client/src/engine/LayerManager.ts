@@ -245,7 +245,7 @@ const HIDDEN_TILE_BUDGET = (() => {
 })();
 
 /** Soft budget of active GPU tiles across visible warm layers before offscreen tiles spill to CPU LRU */
-const SOFT_GPU_TILE_LIMIT = { constrained: 768, moderate: 2048, desktop: 4096 };
+const SOFT_GPU_TILE_LIMIT = { constrained: 768, moderate: 4096, desktop: 8192 };
 
 /** Large cold layer tile count threshold above which thaw only uploads tiles intersecting the viewport */
 const VIEW_THAW_TILE_THRESHOLD = 192;
@@ -253,6 +253,25 @@ const VIEW_THAW_TILE_THRESHOLD = 192;
 /** A warm tile: its pixels in an atlas slot, shown by a sprite at its canvas position */
 interface GpuTile { col: number; row: number; slot: Slot; sprite: Sprite; w: number; h: number; lastSeenMs?: number }
 interface CpuTile { data: Uint8Array; compression: 'lz4' | 'raw'; w: number; h: number }
+export interface CroppedLayerPixels {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+  width: number;
+  height: number;
+  data: Uint8ClampedArray;
+}
+
+interface ExportTile extends TileData {
+  data: Uint8Array;
+  compression: 'raw' | 'lz4';
+}
+
+interface CanvasThumbnailOptions {
+  mimeType?: 'image/jpeg' | 'image/png';
+  quality?: number;
+}
 function packCpuTile(raw: Uint8Array, w: number, h: number): CpuTile {
   const { data, compression } = compressTileBuffer(raw);
   return { data, compression: compression === 'lz4' ? 'lz4' : 'raw', w, h };
@@ -443,6 +462,9 @@ type Job =
   | { kind: 'freeze'; item: LayerItem; version: number; next: number; keys: string[]; tiles: Map<string, CpuTile>; reading?: boolean };
 
 type HydrateTile = TileCoord & { item: LayerItem; key: string; cpu: CpuTile };
+type TilePreview = { canvas: HTMLCanvasElement; ctx: CanvasRenderingContext2D };
+type SparsePreview = TilePreview & { sprite: Sprite; version: number; count: number; dirty: boolean };
+type NavigatorLayerPreview = TilePreview & { image: ImageData; keys: Set<string> };
 
 interface StackCache {
   activeId: string | null;
@@ -469,6 +491,7 @@ export class LayerManager {
   public onThumbnail: ((layerId: string, url: string) => void) | null = null;
   /** Called when visible stage contents or layer textures change so an on-demand renderer can present a frame */
   public onStageChange: (() => void) | null = null;
+  public onNavigatorChange: (() => void) | null = null;
 
   private renderer: Renderer;
   private canvasWidth: number;
@@ -1283,6 +1306,16 @@ export class LayerManager {
       view.scopeSprite = sprite;
     }
     view.filter.scopeSprite = view.scopeSprite;
+    const draw = () => this.renderer.render({ container: this.layersContainer, target: view.scopeRT!, clear: true, clearColor: [0, 0, 0, 0] });
+    this.withAdjustmentScopeSource(item, memberIds, () => {
+      if (full && !this.allowFullCanvasTextures) {
+        this.renderCompositeChunk(view.scopeRT!, { x: 0, y: 0, w: this.canvasWidth, h: this.canvasHeight }, false, undefined, false);
+      } else if (full) this.withAllTilesVisible(draw, true);
+      else draw();
+    });
+  }
+
+  private withAdjustmentScopeSource(item: LayerItem, memberIds: readonly string[], draw: () => void) {
     const members = new Set(memberIds);
     const left: Container[] = [];
     for (const other of this.layersMap.values()) {
@@ -1295,16 +1328,9 @@ export class LayerManager {
     const overlayRenderable = overlay?.renderable ?? false;
     if (overlay) overlay.renderable = false;
     try {
-      const draw = () => this.renderer.render({ container: this.layersContainer, target: view.scopeRT!, clear: true, clearColor: [0, 0, 0, 0] });
-      const renderScope = () => {
-        if (full && !this.allowFullCanvasTextures) {
-          this.renderCompositeChunk(view.scopeRT!, { x: 0, y: 0, w: this.canvasWidth, h: this.canvasHeight }, false, undefined, false);
-        } else if (full) this.withAllTilesVisible(draw, true);
-        else draw();
-      };
       const boundary = [...this.hierarchy.ancestors(item.model)].find(({ id }) => this.isolatedGroups.has(id));
-      if (boundary) this.withGroupSource(boundary.id, renderScope, 'adjustment');
-      else renderScope();
+      if (boundary) this.withGroupSource(boundary.id, draw, 'adjustment');
+      else draw();
     } finally {
       for (const d of left) d.renderable = true;
       if (overlay) overlay.renderable = overlayRenderable;
@@ -1670,15 +1696,17 @@ export class LayerManager {
     this.viewBounds = bounds;
     const now = performance.now();
     this.lastInteractionAt = now;
-    const c0 = bounds ? Math.max(0, Math.floor((bounds.x0 - TS) / TS)) : 0;
+    const c0 = bounds ? Math.max(0, Math.ceil((bounds.x0 - TS) / TS) - 1) : 0;
     const c1 = bounds ? Math.min(this.cols - 1, Math.floor((bounds.x1 + TS) / TS)) : this.cols - 1;
-    const r0 = bounds ? Math.max(0, Math.floor((bounds.y0 - TS) / TS)) : 0;
+    const r0 = bounds ? Math.max(0, Math.ceil((bounds.y0 - TS) / TS) - 1) : 0;
     const r1 = bounds ? Math.min(this.rows - 1, Math.floor((bounds.y1 + TS) / TS)) : this.rows - 1;
     const gridKey = bounds ? `${c0},${r0},${c1},${r1}:${this.cullSuspended}:${this.tileStructureVersion}` : `all:${this.cullSuspended}:${this.tileStructureVersion}`;
     if (this.lastViewGridKey === gridKey) {
       if (!this.hydrateInFlight && !this.hydrateRaf && this.hydrateTimer === null) {
+        const global = this.hasGlobalHydrateBudget();
         for (const item of this.layersMap.values()) {
-          if (item.shown && item.gpu && !this.coldTilesInView(item, TS).next().done) {
+          if (item.gpu && item.coldTiles.size && (item.shown || this.keepWarm(item)) &&
+              (global || !this.coldTilesInView(item, TS).next().done)) {
             this.scheduleHydrate();
             break;
           }
@@ -1881,17 +1909,29 @@ export class LayerManager {
     }
   }
 
-  private collectHydrateBatch(): HydrateTile[] {
+  private *globalColdTiles(item: LayerItem): Generator<HydrateTile> {
+    for (const [key, cpu] of item.coldTiles) {
+      const [col, row] = key.split('_').map(Number);
+      yield { item, key, cpu, col, row };
+    }
+  }
+
+  private collectHydrateBatch(): { tiles: HydrateTile[]; isGlobal: boolean } {
     const batch: HydrateTile[] = [];
     const items = [...this.layersMap.values()].filter((item) => item.gpu && item.coldTiles.size);
     const visible = items.filter((item) => item.shown).sort((a, b) => b.display.zIndex - a.display.zIndex);
     const hidden = items.filter((item) => !item.shown && this.keepWarm(item));
-    for (const layers of [visible, hidden]) {
-      if (!layers.length) continue;
-      const start = this.hydrateLayerOffset % layers.length;
-      const order = [...layers.slice(start), ...layers.slice(0, start)];
-      for (const margin of this.viewBounds ? [0, TS] : [0]) {
-        let pending = order.map((item, index) => ({ index, tiles: this.coldTilesInView(item, margin) }));
+    for (const margin of [0, TS, null]) {
+      if (margin === TS && !this.viewBounds) continue;
+      const isGlobal = margin === null;
+      if (isGlobal && !this.hasGlobalHydrateBudget()) break;
+      for (const layers of isGlobal ? [[...visible, ...hidden]] : [visible, hidden]) {
+        if (!layers.length) continue;
+        const start = this.hydrateLayerOffset % layers.length;
+        const order = [...layers.slice(start), ...layers.slice(0, start)];
+        let pending = order.map((item, index) => ({
+          index, tiles: isGlobal ? this.globalColdTiles(item) : this.coldTilesInView(item, margin),
+        }));
         while (pending.length) {
           const nextRound: typeof pending = [];
           for (const entry of pending) {
@@ -1900,32 +1940,37 @@ export class LayerManager {
             batch.push(tile.value);
             if (batch.length === HYDRATE_BATCH_SIZE) {
               this.hydrateLayerOffset = (start + entry.index + 1) % layers.length;
-              return batch;
+              return { tiles: batch, isGlobal };
             }
             nextRound.push(entry);
           }
           pending = nextRound;
         }
-        if (batch.length) return batch;
+        if (batch.length) return { tiles: batch, isGlobal };
       }
     }
-    return batch;
+    return { tiles: batch, isGlobal: false };
   }
 
   private hasHydrateBudget() {
-    return this.allowFullCanvasTextures || this.hasTileBudget(this.deviceProfile.isConstrained ? 0.8 : 1);
+    return this.hasTileBudget(this.deviceProfile.isConstrained ? 0.8 : 1);
+  }
+
+  private hasGlobalHydrateBudget(): boolean {
+    return !this.deviceProfile.isConstrained && this.hasTileBudget(0.82);
   }
 
   private pumpHydrate = () => {
     this.hydrateRaf = 0;
     if (this.destroyed || this.deferHydrateWhileDrawing(this.pumpHydrate)) return;
-    if (!this.hasHydrateBudget()) {
+    const { tiles: batch, isGlobal } = this.collectHydrateBatch();
+    if (!batch.length) return;
+    if (!isGlobal && !this.hasHydrateBudget()) {
       if (!this.evictingOffscreen) this.evictOffscreenGpuTiles(16);
       if (!this.hasHydrateBudget()) return;
     }
-    const batch = this.collectHydrateBatch();
-    if (!batch.length) return;
     const epoch = ++this.hydrateEpoch;
+    const viewGridAtDecode = this.lastViewGridKey;
     const current = () => !this.destroyed && epoch === this.hydrateEpoch;
     this.hydrateInFlight = true;
     this.hydrateProgressAt = performance.now();
@@ -1947,22 +1992,23 @@ export class LayerManager {
         do {
           const { item, key, cpu, col, row } = batch[index];
           const raw = raws[index++];
-          if (!this.hasHydrateBudget()) {
+          if (
+            item.destroyed || this.layersMap.get(item.model.id) !== item || !item.gpu ||
+            (!item.shown && !this.keepWarm(item)) ||
+            item.coldTiles.get(key) !== cpu
+          ) continue;
+          const inView = this.isTileInView(col, row);
+          if (raw && !(inView ? this.hasHydrateBudget() : this.hasGlobalHydrateBudget())) {
             finishBatch();
-            this.scheduleHydrate();
+            // Recheck local priorities on the next frame, including after a move during decode.
+            if (!isGlobal || inView || viewGridAtDecode !== this.lastViewGridKey) this.scheduleHydrate();
             if (changed) this.onStageChange?.();
             return;
           }
-          if (
-            item.destroyed || this.layersMap.get(item.model.id) !== item || !item.gpu ||
-            (!item.shown && !this.keepWarm(item)) || !this.isTileInView(col, row) ||
-            item.coldTiles.get(key) !== cpu
-          ) continue;
-          if (raw) {
-            this.uploadColdTile(item, key, col, row, cpu, raw);
-            changed = true;
-          }
-          item.coldTiles.delete(key);
+          const hadPreview = this.sparsePreviews.has(item);
+          if (raw) this.uploadColdTile(item, key, col, row, cpu, raw);
+          this.removeColdTile(item, key, col, row, cpu);
+          changed ||= inView && (item.shown || item.model.layerType === 'mask') && (raw !== null || hadPreview);
         } while (index < batch.length && performance.now() < deadline);
         if (index < batch.length) {
           this.hydrateRaf = requestAnimationFrame(upload);
@@ -1970,7 +2016,7 @@ export class LayerManager {
           finishBatch();
           this.scheduleHydrate();
         }
-        if (changed || index === batch.length) this.onStageChange?.();
+        if (changed) this.onStageChange?.();
       };
       this.hydrateUpload = upload;
       this.hydrateRaf = requestAnimationFrame(upload);
@@ -1994,7 +2040,7 @@ export class LayerManager {
     if (!cpu) return undefined;
     const raw = decodeTile(cpu, SCRATCH);
     const tile = raw && !isEmpty(raw) ? this.uploadColdTile(item, key, col, row, cpu, raw) : undefined;
-    item.coldTiles.delete(key);
+    this.removeColdTile(item, key, col, row, cpu);
     return tile;
   }
 
@@ -2006,6 +2052,19 @@ export class LayerManager {
     item.stackRevision++;
     this.lruReheatHits++;
     return tile;
+  }
+
+  private removeColdTile(item: LayerItem, key: string, col: number, row: number, cpu: CpuTile) {
+    item.coldTiles.delete(key);
+    if (!item.coldTiles.size) {
+      this.dropSparsePreview(item);
+      return;
+    }
+    const entry = this.sparsePreviews.get(item);
+    if (!entry) return;
+    this.clearTilePreview(entry, col, row, cpu.w, cpu.h);
+    entry.count = Math.max(0, entry.count - 1);
+    entry.dirty = true;
   }
 
   /**
@@ -2024,28 +2083,12 @@ export class LayerManager {
 
   private renderWithAllTilesVisible<T>(fn: () => T, includeColdTiles: boolean): T {
     this.cullSuspended++;
-    const tempCold: Array<{ item: LayerItem; key: string; cpu: CpuTile; tile: GpuTile }> = [];
+    const tempCold: Array<{ item: LayerItem; key: string; tile: GpuTile }> = [];
+    const hiddenProxies: Sprite[] = [];
     for (const item of this.layersMap.values()) {
       if (item.gpu) {
         for (const t of item.gpu.values()) {
           if (!t.sprite.visible) t.sprite.visible = true;
-        }
-      }
-    }
-    if (includeColdTiles) {
-      let totalCold = 0;
-      for (const item of this.layersMap.values()) {
-        if (item.shown || item.model.layerType === 'mask') totalCold += item.coldTiles.size;
-      }
-      // Cap synchronous GPU cold reheat during composite/export so atlas stays under WebGL memory limits
-      if (totalCold > 0 && totalCold <= FULL_COMPOSITE_COLD_LIMIT) {
-        for (const item of this.layersMap.values()) {
-          if (!item.shown && item.model.layerType !== 'mask') continue;
-          for (const [key, cpu] of [...item.coldTiles]) {
-            const [col, row] = key.split('_').map(Number);
-            const tile = this.reheatTile(item, col, row);
-            if (tile) tempCold.push({ item, key, cpu, tile });
-          }
         }
       }
     }
@@ -2059,16 +2102,41 @@ export class LayerManager {
     if (shapeOverlay) shapeOverlay.visible = false;
     if (checker) checker.visible = false;
     try {
+      if (includeColdTiles) {
+        let totalCold = 0;
+        for (const item of this.layersMap.values()) {
+          if (item.shown || item.model.layerType === 'mask') totalCold += item.coldTiles.size;
+        }
+        // Cap temporary atlas allocations for exact full-canvas composites.
+        if (totalCold > 0 && totalCold <= FULL_COMPOSITE_COLD_LIMIT) {
+          for (const item of this.layersMap.values()) {
+            if ((!item.shown && item.model.layerType !== 'mask') || !item.gpu || !item.coldTiles.size) continue;
+            const proxy = this.sparsePreviews.get(item)?.sprite;
+            if (proxy?.visible) {
+              proxy.visible = false;
+              hiddenProxies.push(proxy);
+            }
+            for (const [key, cpu] of item.coldTiles) {
+              if (item.gpu.has(key)) continue;
+              const raw = decodeTile(cpu, SCRATCH);
+              if (!raw || isEmpty(raw)) continue;
+              const [col, row] = key.split('_').map(Number);
+              const tile = this.uploadColdTile(item, key, col, row, cpu, raw);
+              tempCold.push({ item, key, tile });
+            }
+          }
+        }
+      }
       return fn();
     } finally {
       if (repeats) repeats.visible = repeatsVisible;
       if (shapeOverlay) shapeOverlay.visible = shapeVisible;
       if (checker) checker.visible = checkerVisible;
+      for (const proxy of hiddenProxies) proxy.visible = true;
       for (let i = tempCold.length - 1; i >= 0; i--) {
-        const { item, key, cpu, tile } = tempCold[i];
+        const { item, key, tile } = tempCold[i];
         if (item.gpu?.get(key) === tile) {
           item.cleanCache.delete(key);
-          item.coldTiles.set(key, cpu);
           this.freeTile(tile);
           item.gpu.delete(key);
         }
@@ -2118,9 +2186,10 @@ export class LayerManager {
 
   private hasTileBudget(ratio = 1) {
     const atlas = this.atlas.stats();
-    return atlas.slots < this.softGpuTileLimit * ratio &&
+    const byteBudget = this.softGpuByteLimit * ratio;
+    return atlas.slots < this.softGpuTileLimit * ratio && atlas.activeBytes <= byteBudget &&
       (atlas.slots < atlas.capacitySlots ||
-        atlas.bytes + (atlas.pooledPages > 0 ? 0 : atlas.pageBytes) <= this.softGpuByteLimit * ratio);
+        atlas.bytes + (atlas.pooledPages > 0 ? 0 : atlas.pageBytes) <= byteBudget);
   }
 
   private spillDrawnTile(item: LayerItem, key: string, tile: GpuTile) {
@@ -2958,6 +3027,7 @@ export class LayerManager {
     }
     if (this.job?.item === item) this.abortJob();
     this.dropGpuTiles(item);
+    this.dropSparsePreview(item);
     item.coldTiles.clear();
     item.cpu = null;
     if (this.magFilter !== 'linear') applyMagFilter(rt, this.magFilter);
@@ -2971,6 +3041,7 @@ export class LayerManager {
 
   /** Puts decoded tiles of a cold layer on the GPU (warm); raws[i] belongs to entries[i], null = empty */
   private warmFrom(item: LayerItem, entries: Array<[string, CpuTile]>, raws: Array<Uint8Array | null>) {
+    this.dropSparsePreview(item);
     item.coldTiles.clear();
     item.cleanCache.clear();
     const gpu = new Map<string, GpuTile>();
@@ -3004,6 +3075,7 @@ export class LayerManager {
 
   /** Cold → warm now (a layer that comes on screen; prefetch() does this ahead, off the main thread) */
   private thaw(item: LayerItem) {
+    this.dropSparsePreview(item);
     item.coldTiles.clear();
     item.cleanCache.clear();
     const gpu = new Map<string, GpuTile>();
@@ -3431,7 +3503,7 @@ export class LayerManager {
       const pendingAfter = this.pendingAfterSlots.get(item.model.id);
       for (const [key, tile] of item.gpu) {
         if (item.bak?.has(key) || pendingAfter?.has(tile.slot)) continue;
-        if (item.shown && this.isTileInView(tile.col, tile.row)) continue;
+        if ((item.shown || this.keepWarm(item)) && this.isTileInView(tile.col, tile.row)) continue;
         candidates.push({
           item,
           key,
@@ -3497,7 +3569,7 @@ export class LayerManager {
             ) {
               return;
             }
-            if (p.item.shown && this.isTileInView(p.tile.col, p.tile.row)) return;
+            if ((p.item.shown || this.keepWarm(p.item)) && this.isTileInView(p.tile.col, p.tile.row)) return;
             if (raw && !isEmpty(raw)) {
               const compressed = compressTileBuffer(raw, 'lz4');
               p.item.coldTiles.set(p.key, {
@@ -3519,7 +3591,7 @@ export class LayerManager {
           this.releaseAfterSlots(b.item.model.id, [b.slot]);
         }
         this.evictingOffscreen = false;
-        if (!this.allowFullCanvasTextures && this.hasHydrateBudget()) this.scheduleHydrate();
+        if (this.hasHydrateBudget()) this.scheduleHydrate();
       });
     return evictedClean;
   }
@@ -4172,6 +4244,12 @@ export class LayerManager {
 
   private thumbRT: RenderTexture | null = null;
   private navigatorRT: RenderTexture | null = null;
+  private navigatorCacheCanvas: HTMLCanvasElement | null = null;
+  private navigatorCacheKey = '';
+  private navigatorCacheComplete = false;
+  private navigatorBuildEpoch = 0;
+  private navigatorBuildKey = '';
+  private navigatorLastTarget = new WeakMap<HTMLCanvasElement, string>();
 
   private compositeRT: RenderTexture | null = null;
   private compositeScale = 1;
@@ -4179,7 +4257,7 @@ export class LayerManager {
   /** Temporary overlay sprite shown during "Apply Filter to New Layer" live preview */
   private filterOverlaySprite: Sprite | null = null;
   private filterUnderlay = new Set<Container>();
-  private sparsePreviews = new Map<LayerItem, { sprite: Sprite; version: number; count: number }>();
+  private sparsePreviews = new Map<LayerItem, SparsePreview>();
   private sparseMaskSamples = new Map<LayerItem, { sprite: Sprite; target: RenderTexture; version: number }>();
 
   private maskSample(item: LayerItem): Sprite {
@@ -4331,33 +4409,47 @@ export class LayerManager {
     const entry = this.sparsePreviews.get(item);
     if (!entry) return;
     this.sparsePreviews.delete(item);
+    this.filterUnderlay.delete(entry.sprite);
     entry.sprite.destroy({ texture: true, textureSource: true });
+    entry.canvas.width = entry.canvas.height = 0;
+    item.stackRevision++;
   }
 
   /** A bounded fallback for visible tiles waiting for atlas space at low zoom. */
   private refreshSparsePreviews() {
-    if (this.allowFullCanvasTextures) return;
+    let buildsLeft = 2;
+    let pending = false;
     for (const item of this.layersMap.values()) {
-      const cold = item.gpu ? item.coldTiles : item.cpu;
+      const cold = this.getColdPreviewTiles(item);
       if (!item.shown || item.adjust || item.model.layerType === 'mask' || !cold?.size) {
         this.dropSparsePreview(item);
         continue;
       }
       const entry = this.sparsePreviews.get(item);
-      if (entry?.version === item.version && entry.count === cold.size) continue;
-      this.dropSparsePreview(item);
-      const size = computeSafeTextureScale(this.canvasWidth, this.canvasHeight, Math.min(this.maxTextureSize, 384));
-      const canvas = this.rasterizeCpuTilesToCanvas(cold, size.width, size.height);
-      if (!canvas) continue;
-      const sprite = new Sprite(new Texture({ source: new CanvasSource({ resource: canvas }) }));
-      sprite.width = this.canvasWidth;
-      sprite.height = this.canvasHeight;
-      item.display.addChildAt(sprite, 0);
-      this.sparsePreviews.set(item, { sprite, version: item.version, count: cold.size });
-      // Large checkpoint restores arrive in bulk. Build at most one fallback per animation frame.
-      this.onStageChange?.();
-      break;
+      if (!entry || entry.version !== item.version || cold.size > entry.count) {
+        if (buildsLeft > 0) {
+          buildsLeft--;
+          const size = computeSafeTextureScale(this.canvasWidth, this.canvasHeight, Math.min(this.maxTextureSize, 384));
+          const canvas = this.rasterizeCpuTilesToCanvas(cold, size.width, size.height);
+          const ctx = canvas?.getContext('2d');
+          if (!canvas || !ctx) continue;
+          this.dropSparsePreview(item);
+          const sprite = new Sprite(new Texture({ source: new CanvasSource({ resource: canvas }) }));
+          sprite.width = this.canvasWidth;
+          sprite.height = this.canvasHeight;
+          item.display.addChildAt(sprite, 0);
+          this.sparsePreviews.set(item, { sprite, canvas, ctx, version: item.version, count: cold.size, dirty: false });
+          item.stackRevision++;
+          continue;
+        }
+        pending = true;
+      }
+      if (entry?.dirty) {
+        entry.sprite.texture.source.update();
+        entry.dirty = false;
+      }
     }
+    if (pending) this.onStageChange?.();
   }
 
   public setFilterOverlay(texture: RenderTexture | null, zIndex = 1e6, replaceLayerId?: string) {
@@ -4411,16 +4503,28 @@ export class LayerManager {
 
   /** Lightweight fingerprint of all visible layers' pixel versions & display props, for filter source caching */
   public getVisibleCompositeVersion(): string {
-    let acc = `${this.lastBgColor}:${this.stackFilterRevision}`;
+    let acc = `${this.canvasWidth}x${this.canvasHeight}:${this.lastBgColor}:${this.paperVisible}:${this.stackFilterRevision}`;
     for (const item of this.layersMap.values()) {
-      if (!item.shown && item.model.layerType !== 'mask') continue;
-      acc += `|${item.model.id}:${item.version}:${item.model.sortOrder}:${item.display.alpha}:${item.model.blendMode}`;
+      const { model, display } = item;
+      if (!item.shown && model.layerType !== 'mask') continue;
+      acc += `|${model.id}:${item.version}:${model.parentId}:${model.sortOrder}:${display.zIndex}:${display.alpha}:`;
+      acc += `${model.blendMode}:${model.clipToBelow}:${item.shown}:${model.isVisible}:${model.meta?.maskInverted}`;
+      if (item.maskFilters) acc += `:${[...item.maskFilters.keys()].join(',')}`;
+      if (item.hasAnimatedTransform) {
+        acc += `:${display.x},${display.y},${display.scale.x},${display.scale.y},${display.rotation},${display.skew.x},${display.skew.y}`;
+      }
+      if (model.screentoneEnabled) {
+        acc += `:tone=${model.screentoneLpi},${model.screentoneAngle},${model.screentoneDotScale}`;
+      }
+      if (item.onionFilter) acc += `:onion=${item.onionFilter.uid}`;
       if (item.adjust) acc += `:${item.adjust.paramsKey}`;
       if (item.layerColorKey) acc += `:${item.layerColorKey}`;
       if (item.layerEffectsKey) acc += `:fx=${item.layerEffectsKey}`;
     }
     for (const [gid, entry] of this.isolatedGroups) {
-      acc += `|gfx:${gid}:${entry.effectsKey}`;
+      const model = this.hierarchy.byId.get(gid);
+      acc += `|gfx:${gid}:${model?.parentId}:${model?.clipToBelow}:${entry.container.zIndex}:`;
+      acc += `${entry.container.visible}:${entry.opacity.alpha}:${entry.blend?.mode}:${entry.effectsKey}:${[...entry.masks.keys()].join(',')}`;
     }
     return acc;
   }
@@ -4860,7 +4964,10 @@ export class LayerManager {
       this.backgroundGraphic.renderable = false;
       for (const item of items) {
         const temporary: Array<[string, CpuTile, GpuTile]> = [];
+        const proxy = this.sparsePreviews.get(item)?.sprite;
+        const proxyVisible = proxy?.visible ?? false;
         item.display.renderable = true;
+        if (proxy) proxy.visible = false;
         try {
           for (const [key, cpu] of item.coldTiles) {
             const [col, row] = key.split('_').map(Number);
@@ -4872,6 +4979,7 @@ export class LayerManager {
           this.renderer.render({ container: includeBackground ? this.rootContainer : this.layersContainer, target, clear: false });
         } finally {
           item.display.renderable = false;
+          if (proxy) proxy.visible = proxyVisible;
           for (const [key, cpu, tile] of temporary) {
             if (item.cleanCache.get(key) === cpu) item.cleanCache.delete(key);
             item.gpu?.delete(key);
@@ -5099,42 +5207,68 @@ export class LayerManager {
     const ctx = c.getContext('2d', { willReadFrequently: true });
     if (!ctx) return c;
     const img = ctx.createImageData(thumbWidth, thumbHeight);
-    const dst = img.data;
     const placement = fit ? this.getThumbPlacement(thumbWidth, thumbHeight) : null;
-    const sx = placement?.scale ?? thumbWidth / this.canvasWidth;
-    const sy = placement?.scale ?? thumbHeight / this.canvasHeight;
-    const x = placement?.x ?? 0;
-    const y = placement?.y ?? 0;
-    const stepY = Math.max(1, Math.floor(1 / sy));
-    const stepX = Math.max(1, Math.floor(1 / sx));
     for (const [key, t] of entries) {
       const raw = decodeTile(t, SCRATCH);
       if (!raw) continue;
       const [col, row] = key.split('_').map(Number);
-      const tx = col * TS;
-      const ty = row * TS;
-      const px0 = Math.max(0, Math.floor(x + tx * sx));
-      const py0 = Math.max(0, Math.floor(y + ty * sy));
-      const px1 = Math.min(thumbWidth, Math.ceil(x + (tx + t.w) * sx));
-      const py1 = Math.min(thumbHeight, Math.ceil(y + (ty + t.h) * sy));
-      for (let py = py0; py < py1; py++) {
-        const ly = Math.min(t.h - 1, Math.max(0, Math.floor((py - y) / sy - ty + stepY * 0.25)));
-        for (let px = px0; px < px1; px++) {
-          const lx = Math.min(t.w - 1, Math.max(0, Math.floor((px - x) / sx - tx + stepX * 0.25)));
-          const si = (ly * t.w + lx) * 4;
-          const a = raw[si + 3];
-          if (!a) continue;
-          const di = (py * thumbWidth + px) * 4;
-          const k = 255 / a;
-          dst[di] = Math.min(255, Math.round(raw[si] * k));
-          dst[di + 1] = Math.min(255, Math.round(raw[si + 1] * k));
-          dst[di + 2] = Math.min(255, Math.round(raw[si + 2] * k));
-          dst[di + 3] = a;
-        }
-      }
+      this.rasterizePreviewTile(img, col, row, t, raw, placement);
     }
     ctx.putImageData(img, 0, 0);
     return c;
+  }
+
+  private tilePreviewBounds(col: number, row: number, w: number, h: number, width: number, height: number) {
+    const sx = width / this.canvasWidth;
+    const sy = height / this.canvasHeight;
+    // Assign each proxy pixel to one tile so clearing a warmed tile can't erase its neighbor.
+    return {
+      left: Math.ceil(col * TS * sx - 0.5),
+      top: Math.ceil(row * TS * sy - 0.5),
+      right: Math.ceil((col * TS + w) * sx - 0.5),
+      bottom: Math.ceil((row * TS + h) * sy - 0.5),
+    };
+  }
+
+  private clearTilePreview(preview: TilePreview, col: number, row: number, w: number, h: number) {
+    const { left, top, right, bottom } = this.tilePreviewBounds(col, row, w, h, preview.canvas.width, preview.canvas.height);
+    preview.ctx.clearRect(left, top, right - left, bottom - top);
+  }
+
+  private rasterizePreviewTile(
+    image: ImageData, col: number, row: number, tile: CpuTile, raw: Uint8Array,
+    placement: { x: number; y: number; scale: number } | null = null,
+  ) {
+    const { width, height, data } = image;
+    const sx = placement?.scale ?? width / this.canvasWidth;
+    const sy = placement?.scale ?? height / this.canvasHeight;
+    const x = placement?.x ?? 0;
+    const y = placement?.y ?? 0;
+    const tx = col * TS;
+    const ty = row * TS;
+    const { left, top, right, bottom } = placement ? {
+      left: Math.max(0, Math.floor(x + tx * sx)),
+      top: Math.max(0, Math.floor(y + ty * sy)),
+      right: Math.min(width, Math.ceil(x + (tx + tile.w) * sx)),
+      bottom: Math.min(height, Math.ceil(y + (ty + tile.h) * sy)),
+    } : this.tilePreviewBounds(col, row, tile.w, tile.h, width, height);
+    const offsetX = placement ? Math.max(1, Math.floor(1 / sx)) * 0.25 : 0.5 / sx;
+    const offsetY = placement ? Math.max(1, Math.floor(1 / sy)) * 0.25 : 0.5 / sy;
+    for (let py = top; py < bottom; py++) {
+      const ly = Math.min(tile.h - 1, Math.max(0, Math.floor((py - y) / sy - ty + offsetY)));
+      for (let px = left; px < right; px++) {
+        const lx = Math.min(tile.w - 1, Math.max(0, Math.floor((px - x) / sx - tx + offsetX)));
+        const si = (ly * tile.w + lx) * 4;
+        const a = raw[si + 3];
+        if (!a) continue;
+        const di = (py * width + px) * 4;
+        const k = 255 / a;
+        data[di] = Math.min(255, Math.round(raw[si] * k));
+        data[di + 1] = Math.min(255, Math.round(raw[si + 1] * k));
+        data[di + 2] = Math.min(255, Math.round(raw[si + 2] * k));
+        data[di + 3] = a;
+      }
+    }
   }
 
   private renderThumbAsync(item: LayerItem, thumbWidth: number, thumbHeight: number): Promise<HTMLCanvasElement | null> {
@@ -5251,6 +5385,169 @@ export class LayerManager {
     return canvas;
   }
 
+  /** Read only stored tiles, yielding bounded batches of newly read pixels. */
+  private async *readExportTileBatches(item: LayerItem): AsyncGenerator<{
+    stored: ExportTile[]; raw: ExportTile[];
+  }> {
+    const id = item.model.id;
+    const version = item.version;
+    const canvasWidth = this.canvasWidth;
+    const canvasHeight = this.canvasHeight;
+    const cols = this.cols;
+    const rows = this.rows;
+    const checkCurrent = () => {
+      if (this.destroyed || this.layersMap.get(id) !== item || item.version !== version ||
+          this.canvasWidth !== canvasWidth || this.canvasHeight !== canvasHeight) {
+        throw new Error('Layer changed while its pixels were being exported');
+      }
+    };
+    const reader: RegionReader = this.reader ?? (async (texture, rects) =>
+      rects.map(({ x, y, w, h }) => this.read(texture, x, y, w, h)));
+    const tile = (col: number, row: number, w: number, h: number, data: Uint8Array,
+      compression: ExportTile['compression'] = 'raw'): ExportTile =>
+      ({ col, row, width: w, height: h, data, compression, byteLength: data.byteLength });
+    const coords: TileCoord[] = [];
+    if (item.rt) {
+      for (let row = 0; row < rows; row++) {
+        for (let col = 0; col < cols; col++) coords.push({ col, row });
+      }
+    } else {
+      for (const key of new Set([...this.getColdPreviewTiles(item).keys(), ...(item.gpu?.keys() ?? [])])) {
+        const [col, row] = key.split('_').map(Number);
+        coords.push({ col, row });
+      }
+    }
+
+    for (let i = 0; i < coords.length;) {
+      checkCurrent();
+      const stored: ExportTile[] = [];
+      const raw: ExportTile[] = [];
+      if (item.rt) {
+        const first = coords[i];
+        let end = i + 1;
+        while (end < coords.length && end - i < 32 && coords[end].row === first.row &&
+            coords[end].col === first.col + end - i) end++;
+        const x = first.col * TS;
+        const y = first.row * TS;
+        const { h } = this.tileSize(first.col, first.row);
+        const w = (end - i - 1) * TS + this.tileSize(coords[end - 1].col, first.row).w;
+        this.pendingReadCount++;
+        let strip: Uint8Array;
+        try {
+          [strip] = await reader(item.rt, [{ x, y, w, h }]);
+        } finally {
+          this.pendingReadCount = Math.max(0, this.pendingReadCount - 1);
+        }
+        for (let j = i; j < end; j++) {
+          const { col, row } = coords[j];
+          const { w: tileWidth } = this.tileSize(col, row);
+          const offset = (col - first.col) * TS;
+          if (isEmpty(strip, w, offset, tileWidth, h)) continue;
+          const data = end === i + 1 ? strip : new Uint8Array(tileWidth * h * 4);
+          if (data !== strip) {
+            for (let line = 0; line < h; line++) {
+              const start = (line * w + offset) * 4;
+              data.set(strip.subarray(start, start + tileWidth * 4), line * tileWidth * 4);
+            }
+          }
+          raw.push(tile(col, row, tileWidth, h, data));
+        }
+        i = end;
+      } else {
+        const resident: Rect[] = [];
+        const cold = this.getColdPreviewTiles(item);
+        for (const { col, row } of coords.slice(i, i + 32)) {
+          const key = keyOf(col, row);
+          const gpu = item.gpu?.get(key);
+          const cpu = cold.get(key);
+          if (gpu) resident.push({ x: col * TS, y: row * TS, w: gpu.w, h: gpu.h });
+          else if (cpu) stored.push(tile(col, row, cpu.w, cpu.h, cpu.data, cpu.compression));
+        }
+        if (resident.length) {
+          const pixels = await this.readTiles(item, resident, 'after', reader);
+          for (const [index, { x, y, w, h }] of resident.entries()) {
+            const data = pixels[index];
+            if (!isEmpty(data)) raw.push(tile(x / TS, y / TS, w, h, data));
+          }
+        }
+        i += 32;
+      }
+      checkCurrent();
+      yield { stored, raw };
+    }
+    checkCurrent();
+  }
+
+  public async exportLayerTilesAsync(layerId: string): Promise<TileData[]> {
+    const item = this.layersMap.get(layerId);
+    if (!item || item.model.layerType === 'adjustment' || item.model.layerType === 'group') return [];
+    if (!item.rt && !item.gpu) {
+      return Array.from(this.getColdPreviewTiles(item), ([key, { w, h, data, compression }]) => {
+        const [col, row] = key.split('_').map(Number);
+        return { col, row, width: w, height: h, data, compression, byteLength: data.byteLength };
+      });
+    }
+    const tiles: TileData[] = [];
+    for await (const { stored, raw } of this.readExportTileBatches(item)) {
+      tiles.push(...stored);
+      if (raw.length) tiles.push(...await compressTiles(raw));
+    }
+    return tiles;
+  }
+
+  public async readLayerCroppedPixelsAsync(layerId: string): Promise<CroppedLayerPixels | null> {
+    const item = this.layersMap.get(layerId);
+    if (!item || item.model.layerType === 'adjustment' || item.model.layerType === 'group') return null;
+    const tiles: ExportTile[] = [];
+    let left = this.canvasWidth, top = this.canvasHeight, right = 0, bottom = 0;
+    const include = (tile: ExportTile, data: Uint8Array) => {
+      const { col, row, width, height } = tile;
+      const x0 = col * TS, y0 = row * TS;
+      let nonempty = false;
+      for (let y = 0; y < height; y++) {
+        const alpha = y * width * 4 + 3;
+        let first = 0;
+        while (first < width && !data[alpha + first * 4]) first++;
+        if (first === width) continue;
+        let last = width - 1;
+        while (!data[alpha + last * 4]) last--;
+        nonempty = true;
+        left = Math.min(left, x0 + first);
+        top = Math.min(top, y0 + y);
+        right = Math.max(right, x0 + last + 1);
+        bottom = Math.max(bottom, y0 + y + 1);
+      }
+      if (nonempty) tiles.push({ ...tile, data, compression: 'raw' });
+    };
+    for await (const { stored, raw } of this.readExportTileBatches(item)) {
+      for (const tile of raw) include(tile, tile.data);
+      if (!stored.length) continue;
+      const decoded = await decodeTiles(stored.map(({ data, compression, width: w, height: h }) =>
+        ({ data, compression, w, h })));
+      decoded.forEach((data, index) => { if (data) include(stored[index], data); });
+    }
+    if (!tiles.length) return null;
+    const width = right - left, height = bottom - top;
+    const data = new Uint8ClampedArray(width * height * 4);
+    for (const { col, row, width: w, height: h, data: pixels } of tiles) {
+      const x0 = col * TS - left, y0 = row * TS - top;
+      for (let y = Math.max(0, -y0); y < Math.min(h, height - y0); y++) {
+        for (let x = Math.max(0, -x0); x < Math.min(w, width - x0); x++) {
+          const src = (y * w + x) * 4;
+          const alpha = pixels[src + 3];
+          if (!alpha) continue;
+          const dst = ((y0 + y) * width + x0 + x) * 4;
+          const factor = 255 / alpha;
+          data[dst] = Math.round(pixels[src] * factor);
+          data[dst + 1] = Math.round(pixels[src + 1] * factor);
+          data[dst + 2] = Math.round(pixels[src + 2] * factor);
+          data[dst + 3] = alpha;
+        }
+      }
+    }
+    return { left, top, right, bottom, width, height, data };
+  }
+
   public clearLayer(layerId: string) {
     const item = this.layersMap.get(layerId);
     if (!item) return;
@@ -5273,118 +5570,357 @@ export class LayerManager {
    * getCanvasThumbnail read back without stalling the page (the synchronous extract waited for the
    * GPU to finish all queued work: a long frame a second after each stroke on a big canvas)
    */
-  public getCanvasThumbnailAsync(maxSide = 220): Promise<string | null> {
-    this.updateAdjustmentScopes(true); // whole-canvas scope composites for adjustment layers
+  public isHydrating(): boolean {
+    return this.hydrateInFlight || this.hydrateRaf !== 0 || this.hydrateTimer !== null;
+  }
+
+  public async getCanvasThumbnailAsync(
+    maxSide = 220, options: CanvasThumbnailOptions = {},
+  ): Promise<string | null> {
+    const startVersion = this.getVisibleCompositeVersion();
+    const current = () => !this.destroyed && this.getVisibleCompositeVersion() === startVersion;
+    if (!current() || typeof document === 'undefined' || !Number.isFinite(maxSide) || maxSide < 1) return null;
+    const { mimeType = 'image/jpeg', quality = 0.82 } = options;
+    const w = this.canvasWidth;
+    const h = this.canvasHeight;
+    const scale = Math.min(1, maxSide / Math.max(w, h));
+    const tw = Math.max(1, Math.round(w * scale));
+    const th = Math.max(1, Math.round(h * scale));
     const reader = this.reader;
-    if (!reader || typeof document === 'undefined') return Promise.resolve(this.getCanvasThumbnail(maxSide));
-    const previewVisible = this.previewContainer.visible;
     let small: RenderTexture | null = null;
+    let canvas: HTMLCanvasElement | null = null;
     try {
-      const w = this.canvasWidth;
-      const h = this.canvasHeight;
-      const scale = Math.min(1, maxSide / Math.max(w, h));
-      const tw = Math.max(1, Math.round(w * scale));
-      const th = Math.max(1, Math.round(h * scale));
+      if (this.hasVisibleColdTiles()) {
+        canvas = await this.buildColdPreview(tw, th, scale, current);
+        return canvas && current() ? canvas.toDataURL(mimeType, quality) : null;
+      }
+      if (!reader) return this.getCanvasThumbnail(maxSide, options);
+      this.updateAdjustmentScopes(true);
       small = RenderTexture.create({ width: tw, height: th, resolution: 1 });
-      this.previewContainer.visible = false;
-      this.withAllTilesVisible(() => {
-        this.refreshGroupSamples({ x: 0, y: 0, w, h }, scale, true);
-        this.renderer.render({ container: this.rootContainer, target: small!, clear: true, clearColor: [0, 0, 0, 0], transform: new Matrix().scale(scale, scale) });
-      });
-      const own = small;
-      const read = reader(own, [{ x: 0, y: 0, w: tw, h: th }]);
-      return read
-        .then(([px]) => {
-          own.destroy(true);
-          // The background is opaque, so premultiplied = straight here; un-premultiply anyway for safety
-          const out = new Uint8ClampedArray(tw * th * 4);
-          for (let i = 0; i < out.length; i += 4) {
-            const a = px[i + 3];
-            if (!a) continue;
-            out[i] = Math.min(255, Math.round((px[i] * 255) / a));
-            out[i + 1] = Math.min(255, Math.round((px[i + 1] * 255) / a));
-            out[i + 2] = Math.min(255, Math.round((px[i + 2] * 255) / a));
-            out[i + 3] = a;
-          }
-          const c = document.createElement('canvas');
-          c.width = tw;
-          c.height = th;
-          c.getContext('2d', { willReadFrequently: true })?.putImageData(new ImageData(out, tw, th), 0, 0);
-          return c.toDataURL('image/jpeg', 0.82);
-        })
-        .catch((err) => {
-          console.warn('[LayerManager] Canvas thumbnail failed:', err);
-          if (!own.destroyed) own.destroy(true);
-          return null;
+      const previewVisible = this.previewContainer.visible;
+      try {
+        this.previewContainer.visible = false;
+        this.withAllTilesVisible(() => {
+          this.refreshGroupSamples({ x: 0, y: 0, w, h }, scale, true);
+          this.renderer.render({ container: this.rootContainer, target: small!, clear: true, clearColor: [0, 0, 0, 0], transform: new Matrix().scale(scale, scale) });
         });
+      } finally {
+        this.previewContainer.visible = previewVisible;
+      }
+      const [px] = await reader(small, [{ x: 0, y: 0, w: tw, h: th }]);
+      if (!current()) return null;
+      canvas = document.createElement('canvas');
+      canvas.width = tw;
+      canvas.height = th;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return null;
+      putPremultipliedPixels(ctx, { x: 0, y: 0, w: tw, h: th }, px);
+      return canvas.toDataURL(mimeType, quality);
     } catch (err) {
-      console.warn('[LayerManager] Canvas thumbnail failed:', err);
-      small?.destroy(true);
-      return Promise.resolve(null);
+      if (current()) console.warn('[LayerManager] Canvas thumbnail failed:', err);
+      return null;
     } finally {
-      this.previewContainer.visible = previewVisible;
+      if (small && !small.destroyed) small.destroy(true);
+      if (canvas) canvas.width = canvas.height = 0;
+    }
+  }
+
+  private getColdPreviewTiles(item: LayerItem): Map<string, CpuTile> {
+    return (!item.rt && !item.gpu ? item.cpu : null) ?? item.coldTiles;
+  }
+
+  private hasVisibleColdTiles(): boolean {
+    for (const item of this.layersMap.values()) {
+      if ((item.shown || item.model.layerType === 'mask') &&
+          (item.coldTiles.size || (!item.rt && !item.gpu && item.cpu?.size))) return true;
+    }
+    return false;
+  }
+
+  private copyNavigatorFrame(target: HTMLCanvasElement, source: HTMLCanvasElement, key: string): boolean {
+    if (target.width === source.width && target.height === source.height && this.navigatorLastTarget.get(target) === key) return true;
+    const ctx = target.getContext('2d');
+    if (!ctx) return false;
+    if (target.width !== source.width) target.width = source.width;
+    if (target.height !== source.height) target.height = source.height;
+    ctx.clearRect(0, 0, target.width, target.height);
+    ctx.drawImage(source, 0, 0);
+    this.navigatorLastTarget.set(target, key);
+    return true;
+  }
+
+  private storeNavigatorFrame(frame: HTMLCanvasElement, key: string, complete: boolean) {
+    const cache = this.navigatorCacheCanvas ??= document.createElement('canvas');
+    if (!this.copyNavigatorFrame(cache, frame, key)) throw new Error('Navigator preview requires a 2D canvas context');
+    this.navigatorCacheKey = key;
+    this.navigatorCacheComplete = complete;
+  }
+
+  private async buildColdPreview(
+    tw: number, th: number, scale: number, current: () => boolean,
+  ): Promise<HTMLCanvasElement | null> {
+    const previews = new Map<LayerItem, NavigatorLayerPreview>();
+    const nextFrame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    try {
+      let readyToRender = false;
+      while (current()) {
+        const pending: HydrateTile[] = [];
+        for (const item of this.layersMap.values()) {
+          if (!item.shown && item.model.layerType !== 'mask') continue;
+          const preview = previews.get(item);
+          for (const [key, cpu] of this.getColdPreviewTiles(item)) {
+            if (preview?.keys.has(key)) continue;
+            const [col, row] = key.split('_').map(Number);
+            pending.push({ item, key, cpu, col, row });
+          }
+        }
+        if (!pending.length && readyToRender) return this.renderNavigatorFrame(tw, th, scale, true, previews);
+        let deadline = performance.now() + STEP_BUDGET_MS;
+        for (let i = 0; i < pending.length; i += HYDRATE_BATCH_SIZE) {
+          const batch = pending.slice(i, i + HYDRATE_BATCH_SIZE);
+          const raws = await decodeTiles(batch.map(({ cpu }) => cpu));
+          if (!current()) return null;
+          batch.forEach(({ item, key, cpu, col, row }, index) => {
+            let preview = previews.get(item);
+            if (!preview) {
+              const canvas = document.createElement('canvas');
+              canvas.width = tw;
+              canvas.height = th;
+              const ctx = canvas.getContext('2d');
+              if (!ctx) throw new Error('Navigator layer preview requires a 2D canvas context');
+              preview = { canvas, ctx, image: ctx.createImageData(tw, th), keys: new Set() };
+              previews.set(item, preview);
+            }
+            preview.keys.add(key);
+            const raw = raws[index];
+            if (raw) this.rasterizePreviewTile(preview.image, col, row, cpu, raw);
+          });
+          if (performance.now() >= deadline) {
+            await nextFrame();
+            if (!current()) return null;
+            deadline = performance.now() + STEP_BUDGET_MS;
+          }
+        }
+        // Recheck cold residency on the render frame, since a tile may have moved in either direction.
+        await nextFrame();
+        readyToRender = true;
+      }
+      return null;
+    } finally {
+      for (const { canvas } of previews.values()) canvas.width = canvas.height = 0;
+    }
+  }
+
+  private scheduleNavigatorFullBuild(key: string, tw: number, th: number, scale: number) {
+    const epoch = ++this.navigatorBuildEpoch;
+    this.navigatorBuildKey = key;
+    const current = () => !this.destroyed && epoch === this.navigatorBuildEpoch &&
+      key === `${tw}x${th}:${this.getVisibleCompositeVersion()}`;
+    void this.buildColdPreview(tw, th, scale, current).then((frame) => {
+      if (!frame) return;
+      try {
+        if (!current()) return;
+        this.storeNavigatorFrame(frame, key, true);
+        this.onNavigatorChange?.();
+      } finally {
+        frame.width = frame.height = 0;
+      }
+    }).catch((error) => {
+      if (current()) console.warn('[LayerManager] Navigator preview failed:', error);
+    }).finally(() => {
+      if (epoch === this.navigatorBuildEpoch) this.navigatorBuildKey = '';
+    });
+  }
+
+  private prepareNavigatorMaskSamples(tw: number, th: number, coldSprites: Map<LayerItem, Sprite>, restore: (() => void)[]) {
+    const filters = [
+      ...[...this.layersMap.values()].flatMap((item) => [...(item.maskFilters?.values() ?? [])]),
+      ...[...this.isolatedGroups.values()].flatMap((entry) => [...entry.masks.values()]),
+    ];
+    const sources = new Set(filters.map((filter) => filter.sprite));
+    const samples = new Map<Sprite, Sprite>();
+    const newSample = (source: Sprite, parent: Container) => {
+      const target = RenderTexture.create({ width: tw, height: th, resolution: 1 });
+      const sprite = new Sprite(target);
+      restore.push(() => {
+        sprite.destroy();
+        target.destroy(true);
+      });
+      sprite.renderable = false;
+      sprite.width = this.canvasWidth;
+      sprite.height = this.canvasHeight;
+      parent.addChild(sprite);
+      samples.set(source, sprite);
+      return { target, sprite };
+    };
+    for (const entry of this.isolatedGroups.values()) {
+      const original = entry.sample;
+      if (!original) continue;
+      entry.sample = { ...newSample(original.sprite, this.layersContainer), key: '' };
+      restore.push(() => { entry.sample = original; });
+    }
+    for (const item of this.layersMap.values()) {
+      const source = this.maskSample(item);
+      if (item.rt || !sources.has(source)) continue;
+      const { target } = newSample(source, item.display);
+      const holder = new Container();
+      try {
+        const cold = coldSprites.get(item);
+        if (cold) holder.addChild(new Sprite({ texture: cold.texture, width: cold.width, height: cold.height }));
+        for (const { sprite } of item.gpu?.values() ?? []) {
+          const tile = new Sprite(sprite.texture);
+          tile.position.copyFrom(sprite.position);
+          holder.addChild(tile);
+        }
+        this.renderer.render({
+          container: holder, target, clear: true, clearColor: [0, 0, 0, 0],
+          transform: new Matrix().scale(tw / this.canvasWidth, th / this.canvasHeight),
+        });
+      } finally {
+        holder.destroy({ children: true });
+      }
+    }
+    for (const filter of filters) {
+      const original = filter.sprite;
+      const sample = samples.get(original);
+      if (!sample) continue;
+      restore.push(() => filter.setSprite(original));
+      filter.setSprite(sample);
+    }
+  }
+
+  private renderNavigatorFrame(
+    tw: number, th: number, scale: number, complete: boolean, previews?: Map<LayerItem, NavigatorLayerPreview>,
+  ): HTMLCanvasElement {
+    if (this.navigatorRT?.width !== tw || this.navigatorRT.height !== th) {
+      this.navigatorRT?.destroy(true);
+      this.navigatorRT = RenderTexture.create({ width: tw, height: th, resolution: 1 });
+    }
+    const restore: (() => void)[] = [];
+    const coldSprites = new Map<LayerItem, Sprite>();
+    const transform = new Matrix().scale(tw / this.canvasWidth, th / this.canvasHeight);
+    const rect = { x: 0, y: 0, w: this.canvasWidth, h: this.canvasHeight };
+    try {
+      for (const display of [this.previewContainer, this.filterOverlaySprite, this.wrapAroundContainer,
+        this.wrapShapeOverlay, this.belowCacheSprite, this.aboveCacheSprite]) {
+        if (!display?.visible) continue;
+        display.visible = false;
+        restore.push(() => { display.visible = true; });
+      }
+      // The stack cache is tied to the main viewport. Render its source layers directly.
+      for (const display of [...this.stackHidden, ...this.filterUnderlay]) {
+        if (display.destroyed || display.renderable) continue;
+        display.renderable = true;
+        restore.push(() => { display.renderable = false; });
+      }
+      for (const item of this.layersMap.values()) {
+        if (!item.shown && item.model.layerType !== 'mask') continue;
+        for (const { sprite } of item.gpu?.values() ?? []) {
+          if (sprite.visible) continue;
+          sprite.visible = true;
+          restore.push(() => { sprite.visible = false; });
+        }
+        if (!complete) continue;
+        const sparse = this.sparsePreviews.get(item)?.sprite;
+        if (sparse?.visible) {
+          sparse.visible = false;
+          restore.push(() => { sparse.visible = true; });
+        }
+        const preview = previews?.get(item);
+        const cold = this.getColdPreviewTiles(item);
+        if (!preview || !cold.size) continue;
+        preview.ctx.putImageData(preview.image, 0, 0);
+        for (const key of preview.keys) {
+          if (cold.has(key)) continue;
+          const [col, row] = key.split('_').map(Number);
+          const { w, h } = this.tileSize(col, row);
+          this.clearTilePreview(preview, col, row, w, h);
+        }
+        const sprite = new Sprite(new Texture({ source: new CanvasSource({ resource: preview.canvas }) }));
+        restore.push(() => sprite.destroy({ texture: true, textureSource: true }));
+        sprite.width = this.canvasWidth;
+        sprite.height = this.canvasHeight;
+        sprite.renderable = item.model.layerType !== 'mask';
+        item.display.addChildAt(sprite, 0);
+        coldSprites.set(item, sprite);
+      }
+      if (complete) {
+        this.prepareNavigatorMaskSamples(tw, th, coldSprites, restore);
+        this.refreshGroupSamples(rect, scale, true);
+        let updatedScopes = false;
+        for (const id of this.adjustmentOrder) {
+          const item = this.layersMap.get(id);
+          const view = item?.adjust;
+          if (!item?.shown || !view?.paramsKey || (view.scope.kind !== 'clip' && view.scope.kind !== 'group')) continue;
+          const target = RenderTexture.create({ width: tw, height: th, resolution: 1 });
+          const sprite = new Sprite(target);
+          const previous = view.filter.scopeSprite;
+          restore.push(() => {
+            view.filter.clearScope();
+            view.filter.scopeSprite = previous;
+            sprite.destroy();
+            target.destroy(true);
+          });
+          sprite.renderable = false;
+          sprite.width = this.canvasWidth;
+          sprite.height = this.canvasHeight;
+          item.display.addChild(sprite);
+          view.filter.scopeSprite = sprite;
+          this.withAdjustmentScopeSource(item, view.scope.memberIds, () => {
+            this.renderer.render({ container: this.layersContainer, target, clear: true, clearColor: [0, 0, 0, 0], transform });
+          });
+          updatedScopes = true;
+        }
+        if (updatedScopes) this.refreshGroupSamples(rect, scale, true);
+      }
+      this.renderer.render({
+        container: this.rootContainer, target: this.navigatorRT, clear: true, clearColor: [0, 0, 0, 0], transform,
+      });
+      return this.renderer.extract.canvas({ target: this.navigatorRT }) as HTMLCanvasElement;
+    } finally {
+      while (restore.length) restore.pop()!();
     }
   }
 
   public renderNavigatorPreview(targetCanvas: HTMLCanvasElement, maxSide = 280): boolean {
     if (this.destroyed || !Number.isFinite(maxSide) || maxSide < 1) return false;
-
     try {
-      const ctx = targetCanvas.getContext('2d');
-      if (!ctx) return false;
       const scale = Math.min(1, maxSide / Math.max(this.canvasWidth, this.canvasHeight));
       const tw = Math.max(1, Math.round(this.canvasWidth * scale));
       const th = Math.max(1, Math.round(this.canvasHeight * scale));
-      if (this.navigatorRT?.width !== tw || this.navigatorRT.height !== th) {
-        this.navigatorRT?.destroy(true);
-        this.navigatorRT = null;
-        this.navigatorRT = RenderTexture.create({ width: tw, height: th, resolution: 1 });
+      const key = `${tw}x${th}:${this.getVisibleCompositeVersion()}`;
+      if (this.navigatorBuildKey && this.navigatorBuildKey !== key) {
+        this.navigatorBuildEpoch++;
+        this.navigatorBuildKey = '';
       }
-
-      const hidden: Container[] = [];
-      for (const display of [this.previewContainer, this.filterOverlaySprite, this.wrapAroundContainer,
-        this.wrapShapeOverlay, this.belowCacheSprite, this.aboveCacheSprite]) {
-        if (display?.visible) hidden.push(display);
+      if (this.navigatorCacheCanvas && this.navigatorCacheComplete && this.navigatorCacheKey === key) {
+        return this.copyNavigatorFrame(targetCanvas, this.navigatorCacheCanvas, key);
       }
-      // The stack cache represents the main viewport. Draw its source layers and any offscreen
-      // warm sprites directly, without requesting residency or decoding cold tiles.
-      const warmSprites: Sprite[] = [];
-      try {
-        for (const display of hidden) display.visible = false;
-        for (const display of this.stackHidden) display.renderable = true;
-        for (const item of this.layersMap.values()) {
-          if (!item.shown && item.model.layerType !== 'mask') continue;
-          if (!item.gpu) continue;
-          for (const { sprite } of item.gpu.values()) {
-            if (sprite.visible) continue;
-            warmSprites.push(sprite);
-            sprite.visible = true;
-          }
+      if (!this.hasVisibleColdTiles()) {
+        if (this.navigatorBuildKey) {
+          this.navigatorBuildEpoch++;
+          this.navigatorBuildKey = '';
         }
-        this.refreshGroupSamples({ x: 0, y: 0, w: this.canvasWidth, h: this.canvasHeight }, scale, true);
-        this.renderer.render({
-          container: this.rootContainer, target: this.navigatorRT, clear: true,
-          clearColor: [0, 0, 0, 0], transform: new Matrix().scale(scale, scale),
-        });
-      } finally {
-        for (const sprite of warmSprites) sprite.visible = false;
-        for (const display of this.stackHidden) display.renderable = false;
-        for (const display of hidden) display.visible = true;
+        this.storeNavigatorFrame(this.renderNavigatorFrame(tw, th, scale, true), key, true);
+        return this.copyNavigatorFrame(targetCanvas, this.navigatorCacheCanvas!, key);
       }
-
-      const preview = this.renderer.extract.canvas({ target: this.navigatorRT }) as HTMLCanvasElement;
-      if (targetCanvas.width !== tw) targetCanvas.width = tw;
-      if (targetCanvas.height !== th) targetCanvas.height = th;
-      ctx.clearRect(0, 0, tw, th);
-      ctx.drawImage(preview, 0, 0);
-      return true;
+      if (!this.navigatorBuildKey) this.scheduleNavigatorFullBuild(key, tw, th, scale);
+      const cache = this.navigatorCacheCanvas;
+      if (cache?.width === tw && cache.height === th && this.navigatorCacheComplete) {
+        return this.copyNavigatorFrame(targetCanvas, cache, this.navigatorCacheKey);
+      }
+      const partialKey = `partial:${key}`;
+      if (this.navigatorCacheKey !== partialKey) {
+        this.storeNavigatorFrame(this.renderNavigatorFrame(tw, th, scale, false), partialKey, false);
+      }
+      return this.copyNavigatorFrame(targetCanvas, this.navigatorCacheCanvas!, partialKey);
     } catch {
       return false;
     }
   }
 
   /** Small JPEG of the whole canvas (background + visible layers) for the canvas switcher. */
-  public getCanvasThumbnail(maxSide = 220): string | null {
+  public getCanvasThumbnail(maxSide = 220, options: CanvasThumbnailOptions = {}): string | null {
     this.updateAdjustmentScopes(true); // whole-canvas scope composites for adjustment layers
     const previewVisible = this.previewContainer.visible;
     try {
@@ -5402,7 +5938,7 @@ export class LayerManager {
         this.renderer.render({ container: this.rootContainer, target: small, clear: true, clearColor: [0, 0, 0, 0], transform: new Matrix().scale(scale, scale) });
       });
       const out = this.renderer.extract.canvas({ target: small }) as HTMLCanvasElement;
-      const url = out.toDataURL('image/jpeg', 0.82);
+      const url = out.toDataURL(options.mimeType ?? 'image/jpeg', options.quality ?? 0.82);
       small.destroy(true);
       return url;
     } catch (err) {
@@ -5588,6 +6124,13 @@ export class LayerManager {
     this.thumbRT?.destroy(true);
     this.navigatorRT?.destroy(true);
     this.navigatorRT = null;
+    if (this.navigatorCacheCanvas) this.navigatorCacheCanvas.width = this.navigatorCacheCanvas.height = 0;
+    this.navigatorCacheCanvas = null;
+    this.navigatorCacheKey = '';
+    this.navigatorCacheComplete = false;
+    this.navigatorBuildEpoch++;
+    this.navigatorBuildKey = '';
+    this.onNavigatorChange = null;
     for (const item of this.layersMap.values()) this.destroyItem(item);
     this.layersMap.clear();
     for (const entry of this.isolatedGroups.values()) this.destroyGroupView(entry);

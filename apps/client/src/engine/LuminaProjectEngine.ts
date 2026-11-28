@@ -13,21 +13,30 @@ import { OfflineSessionStore } from '../services/offlineStore';
 import { getProjectSavePicker, pickProjectFile, writeProjectFile } from '../services/projectFileHandles';
 import { compressTiles } from './commitWorkers';
 import { compositeLayers, type LayerCanvasItem } from './layerComposite';
+import { decodeLayerTilesBinary, encodeLayerTilesBinary } from './luminaTilePack';
+import type { CroppedLayerPixels } from './LayerManager';
 
 export const LUMINA_MIMETYPE = 'application/x-lumina-drift-project';
 // Adjustment metadata fits schema 1. Older apps will see an unknown layer type.
 export const LUMINA_SCHEMA_VERSION = 1;
 export const LUMINA_APP_VERSION = '1.5.0';
 
-function projectFilename(canvas: CanvasModel): string {
+type ProjectSaveFormat = 'lumina' | 'psd';
+
+export function detectProjectSaveFormat(filePath?: string | null): ProjectSaveFormat {
+  return filePath && /\.psd$/i.test(filePath) ? 'psd' : 'lumina';
+}
+
+export function projectFilename(canvas: CanvasModel, format: ProjectSaveFormat = 'lumina'): string {
   const title = (canvas.title || 'artwork').replace(/[\\/:*?"<>|]/g, '_');
-  return /\.lumina$/i.test(title) ? title : `${title}.lumina`;
+  return title.toLowerCase().endsWith(`.${format}`) ? title : `${title.replace(/\.(lumina|psd)$/i, '')}.${format}`;
 }
 
 export interface LuminaProjectMeta {
   schemaVersion: number;
   appVersion: string;
   format: 'lumina-drift-project';
+  pixelEncoding?: 'png' | 'ltiles-v1';
   createdAt: number;
   updatedAt: number;
   canvas: {
@@ -89,15 +98,6 @@ function canvasToBlob(canvas: HTMLCanvasElement, type = 'image/png', quality?: n
   });
 }
 
-async function blobToDataUrl(blob: Blob): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result));
-    reader.onerror = () => reject(reader.error);
-    reader.readAsDataURL(blob);
-  });
-}
-
 /** Converts a straight-alpha layer PNG data URL into premultiplied 256×256 LZ4 tiles */
 export async function pngDataUrlToTiles(url: string, width: number, height: number): Promise<TileData[]> {
   const img = new Image();
@@ -150,6 +150,7 @@ export function migrateLuminaProject(raw: any): LuminaProjectMeta {
     schemaVersion: typeof raw.schemaVersion === 'number' ? raw.schemaVersion : LUMINA_SCHEMA_VERSION,
     appVersion: typeof raw.appVersion === 'string' ? raw.appVersion : LUMINA_APP_VERSION,
     format: 'lumina-drift-project',
+    ...(raw.pixelEncoding === 'png' || raw.pixelEncoding === 'ltiles-v1' ? { pixelEncoding: raw.pixelEncoding } : {}),
     createdAt: typeof raw.createdAt === 'number' ? raw.createdAt : now,
     updatedAt: typeof raw.updatedAt === 'number' ? raw.updatedAt : now,
     canvas: {
@@ -189,6 +190,50 @@ export interface LuminaProjectProgress {
 
 type OnProjectProgress = (progress: LuminaProjectProgress) => void;
 
+interface TilePackAccess {
+  readLayerTiles: (layerId: string) => Promise<TileData[]>;
+  readVectorStrokes?: (layerId: string) => VectorStroke[] | undefined;
+  renderPreviewDataUrl?: (maxSide: number) => Promise<string | null>;
+}
+
+export interface ProjectFastAccess extends TilePackAccess {
+  readLayerCroppedPixels?: (layerId: string) => Promise<CroppedLayerPixels | null>;
+  readExportLayers?: () => LayerModel[];
+}
+
+interface SaveProjectOptions {
+  saveAs?: boolean;
+  onlyExisting?: boolean;
+  onProgress?: OnProjectProgress;
+  fastAccess?: ProjectFastAccess;
+  preferredFormat?: ProjectSaveFormat;
+  targetFilePath?: string;
+  prepare?: () => Promise<void>;
+}
+
+async function packPngLayers(
+  zip: JSZip, layerCanvases: LayerCanvasItem[], vectorStrokes: Record<string, VectorStroke[]>,
+  reportLayers: (done: number, total: number) => void,
+) {
+  const pngLayers: { id: string; canvas: HTMLCanvasElement }[] = [];
+  for (const item of layerCanvases) {
+    if (item.layer.layerType !== 'group' && item.layer.layerType !== 'adjustment') {
+      pngLayers.push({ id: item.layer.id, canvas: item.canvas });
+    }
+    if (item.layer.layerType === 'vector' && item.vectorStrokes?.length) {
+      vectorStrokes[item.layer.id] = item.vectorStrokes;
+    }
+    if (item.mask?.id && item.mask.canvas) pngLayers.push({ id: item.mask.id, canvas: item.mask.canvas });
+  }
+  reportLayers(0, pngLayers.length);
+  for (const [index, layer] of pngLayers.entries()) {
+    const pngBlob = await canvasToBlob(layer.canvas, 'image/png');
+    zip.file(`layers/layer_${layer.id}.png`, await pngBlob.arrayBuffer(), { compression: 'STORE' });
+    reportLayers(index + 1, pngLayers.length);
+    if ((index + 1) % 2 === 0) await new Promise<void>((resolve) => setTimeout(resolve, 0));
+  }
+}
+
 export class LuminaProjectEngine {
   /**
    * Packages the current canvas, layer hierarchy, layer pixels, masks, vectors, animation metadata,
@@ -198,7 +243,8 @@ export class LuminaProjectEngine {
     canvas: CanvasModel,
     layers: LayerModel[],
     getLayerCanvases: () => Promise<LayerCanvasItem[]>,
-    onProgress?: OnProjectProgress
+    onProgress?: OnProjectProgress,
+    fastAccess?: TilePackAccess,
   ): Promise<{
     blob: Blob;
     uint8: Uint8Array;
@@ -213,52 +259,55 @@ export class LuminaProjectEngine {
 
     onProgress?.({ stage: 'prepare', done: 0, total: 1, percent: 0 });
     if (onProgress) await new Promise<void>((resolve) => setTimeout(resolve, 0));
-    const layerCanvases = await getLayerCanvases();
+    const layerCanvases = fastAccess ? null : await getLayerCanvases();
     const vectorStrokes: Record<string, VectorStroke[]> = {};
     const layersFolder = zip.folder('layers')!;
 
-    // 2. Save lossless PNGs for pixel layers and their masks
-    const pngLayers: { id: string; canvas: HTMLCanvasElement }[] = [];
-    for (const item of layerCanvases) {
-      if (item.layer.layerType !== 'group' && item.layer.layerType !== 'adjustment') {
-        pngLayers.push({ id: item.layer.id, canvas: item.canvas });
+    const reportLayers = (done: number, total: number) =>
+      onProgress?.({ stage: 'layers', done, total, percent: total ? Math.round(100 * done / total) : 100 });
+    if (fastAccess) {
+      const pixelLayers = layers.filter(({ layerType }) => layerType !== 'group' && layerType !== 'adjustment');
+      reportLayers(0, pixelLayers.length);
+      for (const [index, layer] of pixelLayers.entries()) {
+        const tiles = await fastAccess.readLayerTiles(layer.id);
+        if (tiles.length) zip.file(`tiles/layer_${layer.id}.ltiles`, encodeLayerTilesBinary(tiles), { compression: 'STORE' });
+        if (layer.layerType === 'vector') {
+          const strokes = fastAccess.readVectorStrokes?.(layer.id);
+          if (strokes?.length) vectorStrokes[layer.id] = strokes;
+        }
+        reportLayers(index + 1, pixelLayers.length);
+        if ((index + 1) % 2 === 0) await new Promise<void>((resolve) => setTimeout(resolve, 0));
       }
-      if (item.layer.layerType === 'vector' && item.vectorStrokes?.length) {
-        vectorStrokes[item.layer.id] = item.vectorStrokes;
-      }
-      if (item.mask?.id && item.mask.canvas) pngLayers.push({ id: item.mask.id, canvas: item.mask.canvas });
-    }
-    const total = pngLayers.length;
-    onProgress?.({ stage: 'layers', done: 0, total, percent: total ? 0 : 100 });
-    for (const [index, layer] of pngLayers.entries()) {
-      const pngBlob = await canvasToBlob(layer.canvas, 'image/png');
-      layersFolder.file(`layer_${layer.id}.png`, await pngBlob.arrayBuffer(), { compression: 'STORE' });
-      const done = index + 1;
-      onProgress?.({ stage: 'layers', done, total, percent: Math.round(100 * done / total) });
-      if (done % 2 === 0) await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    } else if (layerCanvases) {
+      await packPngLayers(zip, layerCanvases, vectorStrokes, reportLayers);
     }
 
     // 3. Generate composite 512x512 max preview.png for Windows Explorer IThumbnailProvider & in-app cards
     onProgress?.({ stage: 'preview', done: 0, total: 1, percent: 0 });
     if (onProgress) await new Promise<void>((resolve) => setTimeout(resolve, 0));
-    const maxThumbDim = 512;
-    const scale = Math.min(1, maxThumbDim / Math.max(canvas.width, canvas.height));
-    const thumbW = Math.max(1, Math.round(canvas.width * scale));
-    const thumbH = Math.max(1, Math.round(canvas.height * scale));
-    const thumbCanvas = document.createElement('canvas');
-    thumbCanvas.width = thumbW;
-    thumbCanvas.height = thumbH;
-    const thumbCtx = thumbCanvas.getContext('2d')!;
-    const fullComposite = compositeLayers(
-      layerCanvases,
-      canvas.width,
-      canvas.height,
-      canvas.bgColor || '#FFFFFF'
-    );
-    thumbCtx.drawImage(fullComposite, 0, 0, thumbW, thumbH);
-    const previewBlob = await canvasToBlob(thumbCanvas, 'image/png');
-    const previewDataUrl = thumbCanvas.toDataURL('image/png');
-    zip.file('preview.png', await previewBlob.arrayBuffer(), { compression: 'STORE' });
+    let previewDataUrl = '';
+    if (fastAccess) {
+      const url = await fastAccess.renderPreviewDataUrl?.(512);
+      const png = /^data:image\/png;base64,(.+)$/i.exec(url ?? '');
+      if (url && png) {
+        zip.file('preview.png', png[1], { base64: true, compression: 'STORE' });
+        previewDataUrl = url;
+      }
+    } else if (layerCanvases) {
+      const scale = Math.min(1, 512 / Math.max(canvas.width, canvas.height));
+      const thumb = document.createElement('canvas');
+      thumb.width = Math.max(1, Math.round(canvas.width * scale));
+      thumb.height = Math.max(1, Math.round(canvas.height * scale));
+      const full = compositeLayers(layerCanvases, canvas.width, canvas.height, canvas.bgColor || '#FFFFFF');
+      try {
+        thumb.getContext('2d')!.drawImage(full, 0, 0, thumb.width, thumb.height);
+        const preview = await canvasToBlob(thumb, 'image/png');
+        previewDataUrl = thumb.toDataURL('image/png');
+        zip.file('preview.png', await preview.arrayBuffer(), { compression: 'STORE' });
+      } finally {
+        thumb.width = thumb.height = full.width = full.height = 0;
+      }
+    }
 
     // 4. Hierarchy, vectors, and animation metadata
     const orderedLayers = [...layers].sort((a, b) => a.sortOrder - b.sortOrder);
@@ -290,6 +339,7 @@ export class LuminaProjectEngine {
       schemaVersion: LUMINA_SCHEMA_VERSION,
       appVersion: LUMINA_APP_VERSION,
       format: 'lumina-drift-project',
+      ...(fastAccess ? { pixelEncoding: 'ltiles-v1' as const } : {}),
       createdAt: canvas.createdAt || now,
       updatedAt: now,
       canvas: {
@@ -349,14 +399,17 @@ export class LuminaProjectEngine {
     }
 
     const layerPngDataUrls: Record<string, string> = {};
+    const layerTileProviders: NonNullable<UnpackedLuminaProject['layerTileProviders']> = Object.create(null);
     for (const layer of layers) {
       if (layer.layerType === 'adjustment') continue;
+      const tileEntry = zip.file(`tiles/layer_${layer.id}.ltiles`);
+      if (tileEntry) {
+        layerTileProviders[layer.id] = async () => decodeLayerTilesBinary(await tileEntry.async('uint8array'));
+        continue;
+      }
       const pngEntry = zip.file(`layers/layer_${layer.id}.png`);
       if (pngEntry) {
-        const pngBlob = await pngEntry.async('blob');
-        layerPngDataUrls[layer.id] = await blobToDataUrl(
-          new Blob([pngBlob], { type: 'image/png' })
-        );
+        layerPngDataUrls[layer.id] = `data:image/png;base64,${await pngEntry.async('base64')}`;
       }
     }
 
@@ -364,8 +417,7 @@ export class LuminaProjectEngine {
     const previewEntry = zip.file('preview.png');
     if (previewEntry) {
       try {
-        const previewBlob = await previewEntry.async('blob');
-        previewDataUrl = await blobToDataUrl(new Blob([previewBlob], { type: 'image/png' }));
+        previewDataUrl = `data:image/png;base64,${await previewEntry.async('base64')}`;
       } catch {
         previewDataUrl = null;
       }
@@ -375,6 +427,7 @@ export class LuminaProjectEngine {
       meta,
       layers,
       layerPngDataUrls,
+      ...(Object.keys(layerTileProviders).length ? { layerTileProviders } : {}),
       vectorStrokes,
       previewDataUrl,
       filePath,
@@ -524,7 +577,7 @@ export class LuminaProjectEngine {
         await ApiService.reorderLayers(canvas.id, ascendingNewIds).catch(() => undefined);
       }
 
-      if (filePath && /\.lumina$/i.test(filePath) && !shareEditableLayers) {
+      if (filePath && /\.(lumina|psd)$/i.test(filePath) && !shareEditableLayers) {
         OfflineSessionStore.setCanvasFilePath(canvas.id, filePath);
       }
       return canvas;
@@ -539,78 +592,105 @@ export class LuminaProjectEngine {
   }
 
   /**
-   * Saves the active canvas as a `.lumina` file (via Electron native atomic save dialog if available,
-   * or browser file download otherwise).
+   * Saves the active canvas to its associated project format or a newly selected destination.
    */
   public static async saveProject(
     canvas: CanvasModel,
     layers: LayerModel[],
     getLayerCanvases: () => Promise<LayerCanvasItem[]>,
-    options?: { saveAs?: boolean; onlyExisting?: boolean; onProgress?: OnProjectProgress }
-  ): Promise<{ saved: boolean; filename?: string; filePath?: string; previewDataUrl?: string }> {
+    options?: SaveProjectOptions,
+  ): Promise<{ saved: boolean; filename?: string; filePath?: string; previewDataUrl?: string; format?: ProjectSaveFormat }> {
     const desktop = typeof window !== 'undefined' ? ((window as any).atelierDesktop ?? (window as any).atelierMobile) : undefined;
-    const existingPath = options?.saveAs ? null : OfflineSessionStore.getCanvasFilePath(canvas.id);
-    if (options?.onlyExisting && (!desktop?.saveLuminaFile || !existingPath)) return { saved: false };
-    const onProgress = options?.onProgress;
+    const previousPath = OfflineSessionStore.getCanvasFilePath(canvas.id);
+    const existingPath = options?.saveAs ? null : previousPath;
+    let targetPath = options?.targetFilePath || existingPath || undefined;
+    if (options?.onlyExisting && (!desktop?.saveLuminaFile || !targetPath)) return { saved: false };
+    let format = targetPath ? detectProjectSaveFormat(targetPath)
+      : options?.preferredFormat ?? detectProjectSaveFormat(previousPath);
+    const { onProgress, fastAccess } = options ?? {};
     const reportWrite = () => onProgress?.({ stage: 'write', done: 0, total: 1, percent: 0 });
 
-    if (desktop?.saveLuminaFile) {
-      const packed = await this.packProject(canvas, layers, getLayerCanvases, onProgress);
-      reportWrite();
-      const res = await desktop.saveLuminaFile({
-        defaultName: packed.filename,
-        existingFilePath: existingPath || undefined,
-        onlyExisting: options?.onlyExisting,
-        data: packed.uint8,
-      });
-      if (!res?.saved) {
-        return { saved: false };
-      }
-      if (res.filePath) {
-        OfflineSessionStore.setCanvasFilePath(canvas.id, res.filePath);
-      }
-      return {
-        saved: true,
-        filename: packed.filename,
-        filePath: res.filePath,
-        previewDataUrl: packed.previewDataUrl,
-      };
+    if (desktop?.saveLuminaFile && desktop.pickProjectSavePath && !targetPath && !options?.onlyExisting) {
+      const picked = await desktop.pickProjectSavePath({ defaultName: projectFilename(canvas, format), preferredFormat: format });
+      if (picked?.canceled || !picked?.filePath) return { saved: false };
+      targetPath = picked.filePath;
+      format = detectProjectSaveFormat(targetPath);
     }
 
-    const picker = getProjectSavePicker();
+    const picker = desktop?.saveLuminaFile ? undefined : getProjectSavePicker();
+    let handle: Awaited<ReturnType<typeof pickProjectFile>> | undefined;
     if (picker) {
-      let handle;
       try {
         // The browser needs user activation to open a picker, so choose the file
         // before asynchronous canvas extraction and archive compression.
-        handle = await pickProjectFile(picker, canvas.id, projectFilename(canvas), Boolean(existingPath));
+        handle = await pickProjectFile(picker, canvas.id, projectFilename(canvas, format), Boolean(existingPath), format);
       } catch (error) {
         if (error instanceof DOMException && error.name === 'AbortError') return { saved: false };
         throw error;
       }
-      const packed = await this.packProject(canvas, layers, getLayerCanvases, onProgress);
-      reportWrite();
-      await writeProjectFile(canvas.id, handle, packed.blob);
+    }
+
+    await options?.prepare?.();
+    const filename = projectFilename(canvas, format);
+    let packed: { blob?: Blob; uint8: Uint8Array; previewDataUrl?: string };
+    if (format === 'psd') {
+      onProgress?.({ stage: 'prepare', done: 0, total: 1, percent: 0 });
+      const { ExportEngine } = await import('./ExportEngine');
+      const bgColor = canvas.bgColor || '#FFFFFF';
+      if (fastAccess?.readLayerCroppedPixels) {
+        const { uint8, previewDataUrl } = await ExportEngine.exportPhotoshopPsdFromTiles({
+          layers: fastAccess.readExportLayers?.() ?? layers,
+          width: canvas.width,
+          height: canvas.height,
+          bgColor,
+          readLayerCropped: fastAccess.readLayerCroppedPixels,
+          options: { onProgress: ({ stage, ...progress }) => onProgress?.({
+            ...progress, stage: stage === 'layers' ? 'layers' : stage === 'composite' ? 'preview' : 'zip',
+          }) },
+        });
+        packed = { uint8, previewDataUrl };
+      } else {
+        let previewDataUrl: string | undefined;
+        const blob = await ExportEngine.exportPhotoshopPsd(await getLayerCanvases(), canvas.width, canvas.height, bgColor, {
+          onPreview: (url) => { previewDataUrl = url; },
+        });
+        packed = { blob, uint8: new Uint8Array(await blob.arrayBuffer()), previewDataUrl };
+      }
+    } else {
+      packed = await this.packProject(canvas, layers, getLayerCanvases, onProgress, fastAccess);
+    }
+    const { previewDataUrl } = packed;
+    reportWrite();
+    if (desktop?.saveLuminaFile) {
+      const res = await desktop.saveLuminaFile({
+        defaultName: filename,
+        existingFilePath: targetPath,
+        onlyExisting: options?.onlyExisting,
+        format,
+        data: packed.uint8,
+      });
+      if (!res?.saved) return { saved: false };
+      if (res.filePath) OfflineSessionStore.setCanvasFilePath(canvas.id, res.filePath);
+      return { saved: true, filename, filePath: res.filePath, previewDataUrl, format };
+    }
+
+    const blob = packed.blob ?? new Blob([packed.uint8 as BlobPart], { type: 'image/vnd.adobe.photoshop' });
+    if (handle) {
+      await writeProjectFile(canvas.id, handle, blob);
       OfflineSessionStore.setCanvasFilePath(canvas.id, handle.name);
-      return { saved: true, filename: handle.name, previewDataUrl: packed.previewDataUrl };
+      return { saved: true, filename: handle.name, filePath: handle.name, previewDataUrl, format };
     }
 
     // Web browser download fallback
-    const packed = await this.packProject(canvas, layers, getLayerCanvases, onProgress);
-    reportWrite();
-    const url = URL.createObjectURL(packed.blob);
+    const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = packed.filename;
+    a.download = filename;
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
     setTimeout(() => URL.revokeObjectURL(url), 5000);
 
-    return {
-      saved: true,
-      filename: packed.filename,
-      previewDataUrl: packed.previewDataUrl,
-    };
+    return { saved: true, filename, previewDataUrl, format };
   }
 }

@@ -1,9 +1,10 @@
-import React, { useEffect, useId, useRef, useState } from 'react';
+import React, { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { ToolType } from '@atelier/shared';
 import {
   Check,
   Columns,
   Grid,
+  GripVertical,
   Maximize2,
   MessageCircle,
   MessageSquare,
@@ -38,6 +39,7 @@ import {
   renderBalloonToCanvas,
   resolveBalloonTailParams,
 } from '../utils/comicBubbleGeometry';
+import { clampFloatingToolbarPosition, type FloatingToolbarPosition } from '../utils/floatingToolbar';
 
 export type { BalloonShape, TextOrientation, ComicBalloonItem };
 
@@ -159,6 +161,80 @@ export const ComicStudioOverlay: React.FC<ComicStudioOverlayProps> = ({
   // Text is a text layer of its own now (the text tool in CanvasWorkspace), not part of this overlay
   const isTextActive = false;
   const isActive = isPanelActive || isBalloonActive;
+
+  const [toolbarPos, setToolbarPos] = useState<FloatingToolbarPosition | null>(null);
+  const overlayRef = useRef<HTMLDivElement>(null);
+  const toolbarRef = useRef<HTMLDivElement>(null);
+  const toolbarGripRef = useRef<HTMLButtonElement>(null);
+  const toolbarDragRef = useRef<{ pointerId: number; offsetX: number; offsetY: number } | null>(null);
+
+  useLayoutEffect(() => {
+    const overlay = overlayRef.current;
+    const toolbar = toolbarRef.current;
+    if (!isActive || !overlay || !toolbar) return;
+
+    const reclamp = () => {
+      const { width: toolbarW, height: toolbarH } = toolbar.getBoundingClientRect();
+      const { width: containerW, height: containerH } = overlay.getBoundingClientRect();
+      setToolbarPos((current) => {
+        if (!current) return current;
+        const next = clampFloatingToolbarPosition(current.x, current.y, toolbarW, toolbarH, containerW, containerH);
+        return next.x === current.x && next.y === current.y ? current : next;
+      });
+    };
+    const observer = new ResizeObserver(reclamp);
+    observer.observe(overlay, { box: 'border-box' });
+    observer.observe(toolbar, { box: 'border-box' });
+    reclamp();
+
+    return () => {
+      observer.disconnect();
+      toolbarDragRef.current = null;
+    };
+  }, [isActive]);
+
+  const startToolbarDrag = (e: React.PointerEvent<HTMLDivElement>) => {
+    const { currentTarget: toolbar, target } = e;
+    const overlay = overlayRef.current;
+    if (!overlay || toolbarDragRef.current || e.button !== 0 || !e.isPrimary) return;
+    if (!(target instanceof Element) || !toolbar.contains(target)) return;
+    const grip = toolbarGripRef.current;
+    const captureTarget = grip?.contains(target) ? grip : toolbar;
+    if (captureTarget === toolbar && target.closest('button, input, select, textarea, label, a, [role="slider"]')) return;
+
+    const bounds = overlay.getBoundingClientRect();
+    const rect = toolbar.getBoundingClientRect();
+    captureTarget.setPointerCapture(e.pointerId);
+    toolbarDragRef.current = {
+      pointerId: e.pointerId,
+      offsetX: e.clientX - rect.left,
+      offsetY: e.clientY - rect.top,
+    };
+    e.stopPropagation();
+    setToolbarPos(clampFloatingToolbarPosition(
+      rect.left - bounds.left, rect.top - bounds.top, rect.width, rect.height, bounds.width, bounds.height,
+    ));
+  };
+
+  const moveToolbarDrag = (e: React.PointerEvent<HTMLDivElement>) => {
+    const drag = toolbarDragRef.current;
+    const overlay = overlayRef.current;
+    if (!overlay || drag?.pointerId !== e.pointerId) return;
+    const bounds = overlay.getBoundingClientRect();
+    const { width, height } = e.currentTarget.getBoundingClientRect();
+    e.stopPropagation();
+    setToolbarPos(clampFloatingToolbarPosition(
+      e.clientX - bounds.left - drag.offsetX,
+      e.clientY - bounds.top - drag.offsetY,
+      width, height, bounds.width, bounds.height,
+    ));
+  };
+
+  const endToolbarDrag = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (toolbarDragRef.current?.pointerId !== e.pointerId) return;
+    toolbarDragRef.current = null;
+    e.stopPropagation();
+  };
 
   // Comic Panels state
   // Starts empty: pick a layout or draw panels (the demo frames used to appear on every canvas)
@@ -657,7 +733,7 @@ export const ComicStudioOverlay: React.FC<ComicStudioOverlayProps> = ({
   const currentBalloon = balloons.find((b) => b.id === activeBalloonId);
 
   return (
-    <div className="absolute inset-0 pointer-events-none z-30 select-none overflow-hidden">
+    <div ref={overlayRef} className="absolute inset-0 pointer-events-none z-30 select-none overflow-hidden">
       {/* 1. Comic Panels Overlay (what is shown is what gets baked) */}
       {isPanelActive && panels.map((p, idx) => {
         const screenPos = canvasToScreen(p.x, p.y);
@@ -1101,11 +1177,37 @@ export const ComicStudioOverlay: React.FC<ComicStudioOverlayProps> = ({
         })()}
 
       {/* Floating Comic / Balloon Tool Options Bar */}
-      <div className="absolute top-14 left-1/2 -translate-x-1/2 pointer-events-auto atelier-popover atelier-menu-in p-1.5 flex flex-wrap items-center gap-1.5 text-xs text-neutral-200 animate-in slide-in-from-top-2 duration-150 max-w-[94vw] overflow-x-auto no-scrollbar">
+      <div
+        ref={toolbarRef}
+        data-testid="comic-floating-toolbar"
+        onPointerDown={startToolbarDrag}
+        onPointerMove={moveToolbarDrag}
+        onPointerUp={endToolbarDrag}
+        onPointerCancel={endToolbarDrag}
+        onLostPointerCapture={endToolbarDrag}
+        style={toolbarPos ? { left: toolbarPos.x, top: toolbarPos.y } : undefined}
+        className={`absolute z-40 pointer-events-auto atelier-popover p-1.5 flex w-max max-w-[calc(100%-16px)] flex-wrap items-center gap-1.5 overflow-y-auto overflow-x-hidden text-xs text-neutral-200 ${
+          toolbarPos
+            ? 'max-h-[calc(100%-24px)]'
+            : 'left-1/2 top-[min(3.5rem,25%)] -translate-x-1/2 max-h-[min(calc(100%-24px),calc(100%-min(3.5rem,25%)-8px))]'
+        }`}
+      >
+        <button
+          ref={toolbarGripRef}
+          type="button"
+          data-testid="comic-floating-toolbar-drag-handle"
+          aria-label={t.comic.toolbarDrag}
+          title={t.comic.toolbarDrag}
+          onDoubleClick={() => setToolbarPos(null)}
+          onClick={(e) => { if (e.detail === 0) setToolbarPos(null); }}
+          className="shrink-0 touch-none cursor-grab active:cursor-grabbing rounded-lg p-1 text-neutral-400 hover:bg-neutral-800 hover:text-white focus-visible:outline focus-visible:outline-indigo-400"
+        >
+          <GripVertical aria-hidden="true" className="h-3.5 w-3.5" />
+        </button>
         {isPanelActive && (
           <>
-            <span className="font-bold text-indigo-400 flex items-center gap-1 shrink-0 px-1">
-              <Columns className="w-3.5 h-3.5" />
+            <span className="font-bold text-indigo-400 flex items-center gap-1 min-w-0 max-w-full px-1">
+              <Columns className="w-3.5 h-3.5 shrink-0" />
               <span>{t.comic.panelSplit}：</span>
             </span>
             {[
@@ -1136,7 +1238,7 @@ export const ComicStudioOverlay: React.FC<ComicStudioOverlayProps> = ({
               type="button"
               onClick={handleAddPanel}
               className="px-2.5 py-1 rounded-xl bg-neutral-800 hover:bg-neutral-700 text-indigo-300 hover:text-white font-medium transition flex items-center gap-1 shrink-0 border border-indigo-500/30"
-              title="Add frame"
+              title={t.common.add}
             >
               <Plus className="w-3.5 h-3.5" />
               <span>{t.common.add}</span>
@@ -1144,7 +1246,7 @@ export const ComicStudioOverlay: React.FC<ComicStudioOverlayProps> = ({
 
             {activePanelId && (
               <>
-                <div className="flex items-center gap-1 bg-neutral-900/80 px-2 py-0.5 rounded-xl border border-neutral-700 shrink-0">
+                <div className="flex flex-wrap items-center gap-1 bg-neutral-900/80 px-2 py-0.5 rounded-xl border border-neutral-700 min-w-0 max-w-full">
                   <span className="text-[11px] text-neutral-400">{t.comic.panelBorderWidth}:</span>
                   <button
                     type="button"
@@ -1181,17 +1283,17 @@ export const ComicStudioOverlay: React.FC<ComicStudioOverlayProps> = ({
 
         {(isBalloonActive || isTextActive) && (
           <>
-            <span className="font-bold text-yellow-400 flex items-center gap-1 shrink-0 px-1">
+            <span className="font-bold text-yellow-400 flex items-center gap-1 min-w-0 max-w-full px-1">
               {isBalloonActive ? <MessageCircle className="w-3.5 h-3.5" /> : <Type className="w-3.5 h-3.5" />}
               <span>{isBalloonActive ? t.comic.speechBalloon : t.tools.text}：</span>
             </span>
             {isBalloonActive && (
-              <div className="flex items-center gap-1 shrink-0">
+              <div className="flex flex-wrap items-center gap-1 min-w-0 max-w-full">
                 <button
                   type="button"
                   onClick={() => handleAddBalloon('oval')}
                   title={t.comic.balloonOval}
-                  className="px-2 py-1 rounded-xl bg-neutral-800 hover:bg-neutral-700 text-white transition flex items-center gap-1 shrink-0"
+                  className="px-2 py-1 rounded-xl bg-neutral-800 hover:bg-neutral-700 text-white transition flex items-center gap-1 whitespace-nowrap shrink-0"
                 >
                   <MessageCircle className="w-3.5 h-3.5" />
                   <span>+ {t.comic.balloonOval.split(' (')[0]}</span>
@@ -1200,7 +1302,7 @@ export const ComicStudioOverlay: React.FC<ComicStudioOverlayProps> = ({
                   type="button"
                   onClick={() => handleAddBalloon('rect')}
                   title={t.comic.balloonRounded}
-                  className="px-2 py-1 rounded-xl bg-neutral-800 hover:bg-neutral-700 text-white transition flex items-center gap-1 shrink-0"
+                  className="px-2 py-1 rounded-xl bg-neutral-800 hover:bg-neutral-700 text-white transition flex items-center gap-1 whitespace-nowrap shrink-0"
                 >
                   <MessageSquare className="w-3.5 h-3.5" />
                   <span>+ {t.comic.balloonRounded.split(' (')[0]}</span>
@@ -1209,7 +1311,7 @@ export const ComicStudioOverlay: React.FC<ComicStudioOverlayProps> = ({
                   type="button"
                   onClick={() => handleAddBalloon('spiky')}
                   title={t.comic.balloonSpiky}
-                  className="px-2 py-1 rounded-xl bg-neutral-800 hover:bg-neutral-700 text-white transition flex items-center gap-1 shrink-0"
+                  className="px-2 py-1 rounded-xl bg-neutral-800 hover:bg-neutral-700 text-white transition flex items-center gap-1 whitespace-nowrap shrink-0"
                 >
                   <Zap className="w-3.5 h-3.5" />
                   <span>+ {t.comic.balloonSpiky.split(' (')[0]}</span>
@@ -1218,7 +1320,7 @@ export const ComicStudioOverlay: React.FC<ComicStudioOverlayProps> = ({
                   type="button"
                   onClick={() => handleAddBalloon('thought')}
                   title={t.comic.balloonThought}
-                  className="px-2 py-1 rounded-xl bg-neutral-800 hover:bg-neutral-700 text-white transition flex items-center gap-1 shrink-0"
+                  className="px-2 py-1 rounded-xl bg-neutral-800 hover:bg-neutral-700 text-white transition flex items-center gap-1 whitespace-nowrap shrink-0"
                 >
                   <Sparkles className="w-3.5 h-3.5" />
                   <span>+ {t.comic.balloonThought.split(' (')[0]}</span>
@@ -1242,16 +1344,16 @@ export const ComicStudioOverlay: React.FC<ComicStudioOverlayProps> = ({
               const bgAlpha = parseColorAlpha(currentBalloon.bgColor);
               const isTransparentBg = bgAlpha <= 0.001;
               return (
-                <div className="flex flex-wrap items-center gap-1.5 ml-1 pl-1.5 border-l border-neutral-700">
+                <div className="flex flex-wrap items-center gap-1.5 pl-1.5 border-l border-neutral-700 min-w-0 max-w-full">
                   {/* Shape Switcher */}
-                  <label className="flex items-center gap-1 shrink-0" title={t.comic.balloonType}>
+                  <label className="flex flex-wrap items-center gap-1 min-w-0 max-w-full" title={t.comic.balloonType}>
                     <span className="text-[11px] text-neutral-400">{t.comic.balloonType}:</span>
                     <select
                       value={currentBalloon.shape}
                       onChange={(e) =>
                         updateBalloon(currentBalloon.id, { shape: e.target.value as BalloonShape })
                       }
-                      className="bg-neutral-900 border border-neutral-700 rounded-lg px-1.5 py-0.5 text-xs text-white"
+                      className="min-w-0 max-w-full bg-neutral-900 border border-neutral-700 rounded-lg px-1.5 py-0.5 text-xs text-white"
                     >
                       <option value="oval">{t.comic.balloonOval}</option>
                       <option value="rect">{t.comic.balloonRounded}</option>
@@ -1261,7 +1363,7 @@ export const ComicStudioOverlay: React.FC<ComicStudioOverlayProps> = ({
                   </label>
 
                   {currentBalloon.shape === 'rect' && (
-                    <label className="flex items-center gap-1 shrink-0">
+                    <label className="flex flex-wrap items-center gap-1 min-w-0 max-w-full">
                       <span className="text-[11px] text-neutral-400">{t.toolOptions.shapeCornerRadius}:</span>
                       <input
                         type="range"
@@ -1296,7 +1398,7 @@ export const ComicStudioOverlay: React.FC<ComicStudioOverlayProps> = ({
                   </button>
 
                   {currentBalloon.tailEnabled && (
-                    <div className="flex items-center gap-1.5 bg-neutral-900/70 px-1.5 py-0.5 rounded-lg border border-neutral-700/80 shrink-0">
+                    <div className="flex flex-wrap items-center gap-1.5 bg-neutral-900/70 px-1.5 py-0.5 rounded-lg border border-neutral-700/80 min-w-0 max-w-full">
                       {/* Base Angle */}
                       <label className="flex items-center gap-1" title={t.comic.tailDirect}>
                         <span className="text-[11px] text-emerald-300">⌖</span>
@@ -1384,7 +1486,7 @@ export const ComicStudioOverlay: React.FC<ComicStudioOverlayProps> = ({
                   )}
 
                   {/* Border & Fill Colors */}
-                  <div className="flex items-center gap-1.5 bg-neutral-900/70 px-1.5 py-0.5 rounded-lg border border-neutral-700/80 shrink-0">
+                  <div className="flex flex-wrap items-center gap-1.5 bg-neutral-900/70 px-1.5 py-0.5 rounded-lg border border-neutral-700/80 min-w-0 max-w-full">
                     <label className="flex items-center gap-1" title={t.comic.borderWidth}>
                       <span className="text-[11px] text-neutral-400">{t.comic.borderWidth}:</span>
                       <input
@@ -1460,7 +1562,7 @@ export const ComicStudioOverlay: React.FC<ComicStudioOverlayProps> = ({
                   </div>
 
                   {/* Text Direction, Font Size, Line Height, Family & Color */}
-                  <div className="flex items-center gap-1.5 shrink-0">
+                  <div className="flex flex-wrap items-center gap-1.5 min-w-0 max-w-full">
                     <button
                       type="button"
                       onClick={() =>
@@ -1557,7 +1659,8 @@ export const ComicStudioOverlay: React.FC<ComicStudioOverlayProps> = ({
             type="button"
             onClick={onClose}
             className="p-1 text-neutral-400 hover:text-white hover:bg-neutral-800 rounded-lg transition shrink-0"
-            title="關閉漫畫分鏡模式"
+            aria-label={t.common.close}
+            title={t.common.close}
           >
             <X className="w-4 h-4" />
           </button>

@@ -3,8 +3,10 @@ import {
   AlertCircle,
   Check,
   Crosshair,
+  FolderOpen,
   Globe,
   Hand,
+  HardDrive,
   Keyboard,
   Minus,
   Moon,
@@ -77,6 +79,14 @@ import {
   subscribeWheelRotationSettings,
   WHEEL_ROTATION_STEP_LIMITS,
 } from '../utils/navigatorMath';
+import {
+  AUTOSAVE_MAX_MINUTES,
+  AUTOSAVE_MIN_MINUTES,
+  AUTOSAVE_PRESET_MINUTES,
+  getAutoSaveSettings,
+  setAutoSaveSettings,
+  subscribeAutoSaveSettings,
+} from '../services/autosaveSettings';
 import { ALL_SUB_TOOLS, TOOL_CATEGORIES, getLocalizedCategoryLabel, getLocalizedSubTool } from './workspace/toolCatalog';
 
 type SettingsTab = 'shortcuts' | 'general' | 'pressure' | 'server';
@@ -226,6 +236,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const touchSimulatedPressure = useSyncExternalStore(subscribeTouchSimulatedPressure, getTouchSimulatedPressure, getTouchSimulatedPressure);
   const touchGestures = useSyncExternalStore(subscribeTouchGestureSettings, getTouchGestureSettings, getTouchGestureSettings);
   const wheelRotation = useSyncExternalStore(subscribeWheelRotationSettings, getWheelRotationSettings, getWheelRotationSettings);
+  const autoSave = useSyncExternalStore(subscribeAutoSaveSettings, getAutoSaveSettings, getAutoSaveSettings);
+  const desktopAutosave = typeof window !== 'undefined' ? (window as any).atelierDesktop?.autosave : undefined;
+  const [defaultAutoSaveDir, setDefaultAutoSaveDir] = useState<string>('');
+  useEffect(() => {
+    if (!isOpen || !desktopAutosave?.getDefaultDir) return;
+    let cancelled = false;
+    void desktopAutosave.getDefaultDir().then((dir: string) => {
+      if (!cancelled && typeof dir === 'string') setDefaultAutoSaveDir(dir);
+    }).catch(() => {});
+    return () => { cancelled = true; };
+  }, [isOpen, desktopAutosave]);
   const settings = t.settings;
   const modeLabel = { browser: settings.tabletBrowser, ink: settings.tabletInk, wintab: 'WinTab' };
   const driverMessage = {
@@ -1154,6 +1175,123 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     className="self-start rounded-md border border-neutral-700 px-2 py-1 hover:bg-neutral-800">
                     {settings.wheelRotationReset}
                   </button>
+                </div>
+              </div>
+
+              {/* Auto-Save & Recovery Backup */}
+              <div className="flex flex-col gap-2.5">
+                <h3 className="flex items-center gap-1.5 text-xs font-bold text-neutral-300 uppercase tracking-wider">
+                  <HardDrive className="h-3.5 w-3.5 text-indigo-400" aria-hidden />
+                  {settings.autosaveTitle}
+                </h3>
+                <div className="flex flex-col gap-3 rounded-xl border border-neutral-800 bg-neutral-900/60 px-3 py-2.5 text-xs text-neutral-200">
+                  <label className="flex cursor-pointer items-start justify-between gap-3">
+                    <span className="flex flex-col gap-0.5">
+                      <span className="font-medium text-white">{settings.autosaveEnabled}</span>
+                      <span className="text-[11px] text-neutral-400">{settings.autosaveEnabledDesc}</span>
+                    </span>
+                    <input
+                      type="checkbox"
+                      data-setting="autosave-enabled"
+                      checked={autoSave.enabled}
+                      onChange={(event) => setAutoSaveSettings({ enabled: event.target.checked })}
+                      className="mt-0.5 shrink-0"
+                    />
+                  </label>
+
+                  <div className="flex flex-col gap-2 border-t border-neutral-800 pt-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span>{settings.autosaveIntervalLabel}</span>
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="number"
+                          data-setting="autosave-interval"
+                          min={AUTOSAVE_MIN_MINUTES}
+                          max={AUTOSAVE_MAX_MINUTES}
+                          step={1}
+                          disabled={!autoSave.enabled}
+                          value={autoSave.intervalMinutes}
+                          onChange={(event) => {
+                            const val = event.target.valueAsNumber;
+                            if (Number.isFinite(val)) setAutoSaveSettings({ intervalMinutes: val });
+                          }}
+                          className="atelier-field w-20 rounded-md px-2 py-1 text-right tabular-nums disabled:opacity-50"
+                        />
+                        <span className="text-neutral-400">{settings.autosaveIntervalUnit}</span>
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {AUTOSAVE_PRESET_MINUTES.map((mins) => (
+                        <button
+                          key={mins}
+                          type="button"
+                          disabled={!autoSave.enabled}
+                          aria-pressed={autoSave.intervalMinutes === mins}
+                          onClick={() => setAutoSaveSettings({ intervalMinutes: mins })}
+                          className="rounded-md border border-neutral-700 px-2 py-1 text-[11px] tabular-nums hover:bg-neutral-800 disabled:opacity-50 aria-pressed:border-indigo-500 aria-pressed:bg-indigo-500/20 aria-pressed:text-indigo-100"
+                        >
+                          {mins} {settings.autosaveIntervalUnit}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="flex flex-col gap-2 border-t border-neutral-800 pt-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span>{settings.autosaveDirLabel}</span>
+                      {!autoSave.directory && desktopAutosave && (
+                        <span className="rounded bg-neutral-800 px-1.5 py-0.5 text-[10px] text-indigo-300">
+                          {settings.autosaveDirDefaultTag}
+                        </span>
+                      )}
+                    </div>
+                    {desktopAutosave ? (
+                      <>
+                        <div
+                          data-setting="autosave-directory"
+                          className="break-all rounded-lg border border-neutral-800 bg-neutral-950/70 px-2.5 py-1.5 font-mono text-[11px] text-indigo-200 select-text"
+                        >
+                          {autoSave.directory || defaultAutoSaveDir || '…'}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            data-testid="autosave-pick-dir"
+                            onClick={async () => {
+                              const picked = await desktopAutosave.pickDir(autoSave.directory || defaultAutoSaveDir);
+                              if (!picked?.canceled && picked?.dirPath) {
+                                setAutoSaveSettings({ directory: picked.dirPath });
+                              }
+                            }}
+                            className="inline-flex items-center gap-1.5 rounded-md border border-neutral-700 px-2.5 py-1 text-[11px] text-neutral-200 hover:bg-neutral-800"
+                          >
+                            <FolderOpen className="h-3.5 w-3.5 text-indigo-400" />
+                            {settings.autosaveDirPick}
+                          </button>
+                          <button
+                            type="button"
+                            data-testid="autosave-open-dir"
+                            onClick={() => void desktopAutosave.openDir(autoSave.directory || undefined)}
+                            className="rounded-md border border-neutral-700 px-2.5 py-1 text-[11px] text-neutral-300 hover:bg-neutral-800"
+                          >
+                            {settings.autosaveDirOpen}
+                          </button>
+                          {autoSave.directory && (
+                            <button
+                              type="button"
+                              data-testid="autosave-reset-dir"
+                              onClick={() => setAutoSaveSettings({ directory: '' })}
+                              className="rounded-md border border-neutral-700 px-2.5 py-1 text-[11px] text-neutral-300 hover:bg-neutral-800"
+                            >
+                              {settings.autosaveDirReset}
+                            </button>
+                          )}
+                        </div>
+                      </>
+                    ) : (
+                      <p className="text-[11px] text-neutral-400">{settings.autosaveWebNote}</p>
+                    )}
+                  </div>
                 </div>
               </div>
 

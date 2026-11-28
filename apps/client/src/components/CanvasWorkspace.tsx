@@ -116,7 +116,7 @@ import { useAuth } from '../context/AuthContext';
 import { useSocket } from '../context/SocketContext';
 import { useI18n } from '../context/I18nContext';
 import { CanvasViewport, ViewportState } from '../engine/Viewport';
-import { LayerManager, type TileConcurrencyContext } from '../engine/LayerManager';
+import { LayerManager, type CroppedLayerPixels, type TileConcurrencyContext } from '../engine/LayerManager';
 import { buildTiledFilterPatch, filterUsesLocalPixels, readFilterMask, scaleFilterJob } from '../engine/tiledLayerFilter';
 import { compressTiles, decodeTiles, warmUpCommitWorkers } from '../engine/commitWorkers';
 import { commitInOrder, diffTilesAsync, tilesAsync, whenToolCommitsDone } from './workspace/tools/asyncTiles';
@@ -421,6 +421,12 @@ export interface CanvasProjectAccess {
   canvasId: string;
   ready: boolean;
   readLayers: () => Promise<LayerCanvasItem[]>;
+  readExportLayers: () => LayerModel[];
+  readLayerTiles: (layerId: string) => Promise<TileData[]>;
+  readLayerCroppedPixels: (layerId: string) => Promise<CroppedLayerPixels | null>;
+  readVectorStrokes: (layerId: string) => VectorStroke[] | undefined;
+  renderPreviewDataUrl: (maxSide?: number) => Promise<string | null>;
+  isActivelyDrawing: () => boolean;
   flushEdits: () => Promise<void>;
 }
 
@@ -454,6 +460,8 @@ interface CanvasWorkspaceProps {
   onUpdateCanvasBgColor?: (bgColor: string) => void | Promise<void>;
   /** Small composite preview of the canvas, for the canvas switcher */
   onCanvasThumbnail?: (canvasId: string, dataUrl: string) => void;
+  /** Called whenever a local edit modifies pixels/vectors on this canvas */
+  onCanvasDirty?: (canvasId: string) => void;
   /** Bumped by the parent to request "open the canvas resize dialog" (menu item) */
   resizeRequest?: number;
   /** 檔案 → 匯入圖片: files picked there, each becomes a new layer (a new id = a new request) */
@@ -501,6 +509,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   onCanvasResized,
   onUpdateCanvasBgColor,
   onCanvasThumbnail,
+  onCanvasDirty,
   resizeRequest = 0,
   importImagesRequest = null,
   onRegisterPluginAccess,
@@ -1003,22 +1012,32 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   const getThumbnailsSnapshot = useCallback(() => thumbnailsRef.current, []);
 
   const canvasThumbTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const canvasThumbReqSeqRef = useRef(0);
   const onCanvasThumbnailRef = useRef(onCanvasThumbnail);
   onCanvasThumbnailRef.current = onCanvasThumbnail;
+  const onCanvasDirtyRef = useRef(onCanvasDirty);
+  onCanvasDirtyRef.current = onCanvasDirty;
   // Whole-canvas preview for the canvas switcher, debounced and deferred while actively drawing
   const scheduleCanvasThumbnail = useCallback(() => {
     const lm = layerManagerRef.current;
     const canvasId = canvas?.id;
     if (!lm || !canvasId) return;
+    const seq = ++canvasThumbReqSeqRef.current;
+    const isCurrent = () => canvasThumbReqSeqRef.current === seq && layerManagerRef.current === lm;
+    const busy = () => isReplayingRef.current || lm.isActivelyDrawing() || strokePipelineRef.current?.getIsDrawing();
     if (canvasThumbTimerRef.current) clearTimeout(canvasThumbTimerRef.current);
     canvasThumbTimerRef.current = setTimeout(() => {
-      if (layerManagerRef.current !== lm) return; // canvas switched or engine rebuilt
-      if (lm.isActivelyDrawing() || strokePipelineRef.current?.getIsDrawing()) {
+      canvasThumbTimerRef.current = null;
+      if (!isCurrent()) return;
+      if (busy()) {
         scheduleCanvasThumbnail();
         return;
       }
+      const version = lm.getVisibleCompositeVersion();
       void lm.getCanvasThumbnailAsync().then((url) => {
-        if (url && layerManagerRef.current === lm) onCanvasThumbnailRef.current?.(canvasId, url);
+        if (!isCurrent()) return;
+        if (busy() || lm.getVisibleCompositeVersion() !== version) scheduleCanvasThumbnail();
+        else if (url) onCanvasThumbnailRef.current?.(canvasId, url);
       });
     }, 1200);
   }, [canvas?.id]);
@@ -1118,6 +1137,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     // copy the stroke that may have started since into the next stroke's before-state
     if (!alreadySynced) layerManagerRef.current?.syncPingPong(layerId);
     refreshLayerThumbnail(layerId);
+    if (!isReplayingRef.current && canvas?.id) onCanvasDirtyRef.current?.(canvas.id);
     const pObj = payload && typeof payload === 'object' ? (payload as Record<string, unknown>) : null;
     const clientOpId = typeof pObj?.clientOpId === 'string'
       ? pObj.clientOpId
@@ -1151,6 +1171,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     // (an edit committed off the main thread synced when it queued its reads, like the brush)
     if (!alreadySynced) layerManagerRef.current?.syncPingPong(layerId);
     refreshLayerThumbnail(layerId);
+    if (!isReplayingRef.current && canvas?.id) onCanvasDirtyRef.current?.(canvas.id);
     const clientOpId = `cop_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
     if (!OfflineSessionStore.isOfflineCanvas(canvas?.id)) rememberOpId(localClientOpsRef.current, clientOpId);
     const baseSeq = getLatestSeq();
@@ -2083,6 +2104,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       let pipelineForRender: StrokePipeline | null = null;
       let syncViewportPending: (() => void) | null = null;
       let prepareLayerView: (() => void) | null = null;
+      let lastNavigatorVersion = '';
       const scheduleRender = () => {
         if (destroyed || renderRaf) return;
         renderRaf = requestAnimationFrame(() => {
@@ -2092,7 +2114,13 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
           pipelineForRender?.renderFrame();
           prepareLayerView?.();
           app.render();
-          notifyNavigatorDirty();
+          if (navigatorSubsRef.current.size) {
+            const version = layerManagerRef.current?.getVisibleCompositeVersion() ?? '';
+            if (version !== lastNavigatorVersion) {
+              lastNavigatorVersion = version;
+              notifyNavigatorDirty();
+            }
+          }
           if (pipelineForRender?.hasPendingWork()) scheduleRender();
         });
       };
@@ -2231,6 +2259,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       vpBoundsDirty = true;
       flushViewportBoundsAndZoom();
       layerManager.onStageChange = scheduleRender;
+      layerManager.onNavigatorChange = notifyNavigatorDirty;
       handleWorkspaceResume = () => {
         if (destroyed || document.hidden) return;
         layerManager.resumeViewHydration();
@@ -3020,6 +3049,18 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   // The active workspace supplies both the layer snapshot and its pending edits.
   useEffect(() => {
     if (onRegisterGetLayerCanvases && canvas) {
+      const manager = layerManagerRef.current;
+      const saveManager = () => {
+        if (!manager || layerManagerRef.current !== manager) throw new Error('Canvas changed during project save');
+        return manager;
+      };
+      const readExportLayers = () => {
+        // Exports use the displayed animation frame and ignore personal visibility.
+        const shown = new Map(displayLayersFor(layers, { personal: false, time: animEngineRef.current?.getTime() ?? 0 })
+          .map((layer) => [layer.id, layer.isVisible]));
+        return layers.map((layer) => layer.layerType === 'mask' ? layer
+          : { ...layer, isVisible: shown.get(layer.id) ?? layer.isVisible });
+      };
       const getLayerCanvases = async (): Promise<LayerCanvasItem[]> => {
         const results: LayerCanvasItem[] = [];
         // Parked layers come straight from their tiles: exporting never makes every layer resident at once
@@ -3030,9 +3071,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
             return undefined;
           }
         };
-        // An animation folder exports the frame on screen (personal eyes do not change exports)
-        const shown = new Map(displayLayersFor(layers, { personal: false, time: animEngineRef.current?.getTime() ?? 0 }).map((l) => [l.id, l.isVisible]));
-        for (const layer of layers) {
+        for (const layer of readExportLayers()) {
           if (layer.layerType === 'mask') continue;
           const maskLayer = layers.find((m) => m.layerType === 'mask' && m.parentId === layer.id);
           const maskCanvas = maskLayer ? extract(maskLayer.id) : undefined;
@@ -3051,7 +3090,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
             }
           }
           const vectorStrokes = layer.layerType === 'vector' ? vectorEngineRef.current?.getStrokes(layer.id) : undefined;
-          results.push({ layer: { ...layer, isVisible: shown.get(layer.id) ?? layer.isVisible }, canvas: extractedCanvas, mask, vectorStrokes });
+          results.push({ layer, canvas: extractedCanvas, mask, vectorStrokes });
         }
         return results;
       };
@@ -3060,6 +3099,12 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         canvasId: canvas.id,
         ready: isCanvasPresented && isEngineReady,
         readLayers: getLayerCanvases,
+        readExportLayers,
+        readLayerTiles: (id) => saveManager().exportLayerTilesAsync(id),
+        readLayerCroppedPixels: (id) => saveManager().readLayerCroppedPixelsAsync(id),
+        readVectorStrokes: (id) => vectorEngineRef.current?.getStrokes(id),
+        renderPreviewDataUrl: (maxSide) => saveManager().getCanvasThumbnailAsync(maxSide, { mimeType: 'image/png' }),
+        isActivelyDrawing: () => Boolean(manager?.isActivelyDrawing() || strokePipelineRef.current?.getIsDrawing()),
         flushEdits: async () => {
           strokePipelineRef.current?.finishPendingRelease();
           await undoQueueRef.current;

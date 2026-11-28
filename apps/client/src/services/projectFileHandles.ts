@@ -6,6 +6,7 @@ type ProjectHandle = FileSystemFileHandle & {
 type SavePicker = (options: {
   id: string;
   suggestedName: string;
+  excludeAcceptAllOption?: boolean;
   types: Array<{ description: string; accept: Record<string, string[]> }>;
 }) => Promise<ProjectHandle>;
 
@@ -37,6 +38,7 @@ async function getHandle(canvasId: string): Promise<ProjectHandle | undefined> {
 }
 
 export function getProjectSavePicker() {
+  if (typeof window === 'undefined') return undefined;
   return (window as Window & { showSaveFilePicker?: SavePicker }).showSaveFilePicker?.bind(window);
 }
 
@@ -45,16 +47,21 @@ export async function pickProjectFile(
   canvasId: string,
   filename: string,
   hasPreviousFile: boolean,
+  format: 'lumina' | 'psd' = 'lumina',
 ) {
   const previous = hasPreviousFile ? await getHandle(canvasId) : undefined;
   const access = { mode: 'readwrite' } as const;
-  if (previous && (await previous.queryPermission(access) === 'granted' || await previous.requestPermission(access) === 'granted')) {
+  if (previous?.name.toLowerCase().endsWith(`.${format}`) &&
+      (await previous.queryPermission(access) === 'granted' || await previous.requestPermission(access) === 'granted')) {
     return previous;
   }
   return picker({
     id: 'lumina-project',
     suggestedName: filename,
-    types: [{ description: 'Lumina Drift Project', accept: { 'application/x-lumina-drift-project': ['.lumina'] } }],
+    excludeAcceptAllOption: true,
+    types: format === 'psd'
+      ? [{ description: 'Adobe Photoshop', accept: { 'image/vnd.adobe.photoshop': ['.psd'] } }]
+      : [{ description: 'Lumina Drift Project', accept: { 'application/x-lumina-drift-project': ['.lumina'] } }],
   });
 }
 

@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import {
   ADJUSTMENT_KINDS,
@@ -27,6 +27,7 @@ import {
   CheckSquare,
   ChevronDown,
   ChevronRight,
+  ChevronUp,
   CornerDownRight,
   Crown,
   Edit2,
@@ -78,6 +79,7 @@ import { ADJUSTMENT_KIND_ICONS, mergeIncludesAdjustment } from './adjustmentLaye
 import { LayerPaletteColorControl, LayerPaperRow, LayerTintControls, LayerTintSwatch, type ColorScope } from './LayerColorControls';
 import { LayerEffectsPopover } from './LayerEffectsPopover';
 import { getPaletteContrastColor } from '../utils/layerColorDisplay';
+import { parseLayerOpacityPercent, stepLayerOpacityPercent } from '../utils/layerOpacity';
 import { resolveLayerClipBases } from '../engine/layerHierarchy';
 
 /** Public / ownerless layers: neutral, so they never look like one painter's (every user colour is saturated) */
@@ -151,7 +153,7 @@ const LayerOpacityRange: React.FC<{
           onChange(e.key === 'End' ? 1 : 0);
         }
       }}
-      className={`relative h-5 min-w-[64px] flex-1 max-w-[104px] overflow-hidden rounded border border-neutral-700 outline-none ${
+      className={`relative h-5 min-w-[48px] flex-1 max-w-[104px] overflow-hidden rounded border border-neutral-700 outline-none ${
         disabled ? 'cursor-not-allowed opacity-40' : 'cursor-ew-resize'
       }`}
     >
@@ -166,6 +168,114 @@ const LayerOpacityRange: React.FC<{
         className="pointer-events-none absolute inset-y-0 w-1 -translate-x-1/2 bg-neutral-100 shadow"
         style={{ left: `${pct}%` }}
       />
+    </div>
+  );
+};
+
+const LayerOpacityStepper: React.FC<{
+  disabled: boolean;
+  opacity: number;
+  onChange: (nextOpacity: number) => void;
+  labels: Pick<Translations['layers'], 'opacityAria' | 'opacityIncrease' | 'opacityDecrease'>;
+}> = ({ disabled, opacity, onChange, labels }) => {
+  const pct = Math.max(0, Math.min(100, Math.round(opacity * 100)));
+  const [draft, setDraft] = useState<string | null>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const latestPct = useRef(pct);
+  const onChangeRef = useRef(onChange);
+  const repeatTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const stopRepeat = useCallback(() => {
+    if (repeatTimer.current !== null) clearTimeout(repeatTimer.current);
+    repeatTimer.current = null;
+  }, []);
+
+  useLayoutEffect(() => { latestPct.current = pct; }, [pct, opacity]);
+  useLayoutEffect(() => { onChangeRef.current = onChange; }, [onChange]);
+  useLayoutEffect(() => stopRepeat, [disabled, stopRepeat]);
+
+  const applyPercent = (next: number) => {
+    setDraft(null);
+    if (next === latestPct.current) return;
+    latestPct.current = next;
+    onChangeRef.current(next / 100);
+  };
+
+  const step = (direction: -1 | 1, shiftKey: boolean) => {
+    applyPercent(stepLayerOpacityPercent(latestPct.current, direction, shiftKey));
+  };
+
+  useWheelStep(inputRef, disabled ? undefined : (steps, e) => step(steps > 0 ? 1 : -1, e.shiftKey));
+
+  const startRepeat = (e: React.PointerEvent<HTMLButtonElement>, direction: -1 | 1) => {
+    if (disabled || e.button !== 0 || !e.isPrimary) return;
+    e.preventDefault();
+    const { shiftKey } = e;
+    stopRepeat();
+    const repeat = () => {
+      repeatTimer.current = setTimeout(repeat, 60);
+      step(direction, shiftKey);
+    };
+    repeatTimer.current = setTimeout(repeat, 350);
+    step(direction, shiftKey);
+  };
+
+  return (
+    <div className={`flex h-5 shrink-0 items-center rounded border border-neutral-700 bg-neutral-900/80 ${disabled ? 'opacity-40' : ''}`}>
+      <input
+        ref={inputRef}
+        type="text"
+        inputMode="numeric"
+        data-testid="layer-opacity-input"
+        aria-label={labels.opacityAria}
+        disabled={disabled}
+        value={draft ?? pct}
+        onFocus={(e) => e.currentTarget.select()}
+        onChange={(e) => setDraft(e.target.value)}
+        onBlur={() => {
+          if (!disabled && draft !== null) applyPercent(parseLayerOpacityPercent(draft, latestPct.current));
+        }}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') {
+            e.preventDefault();
+            e.stopPropagation();
+            e.currentTarget.blur();
+          } else if (e.key === 'Escape') {
+            e.preventDefault();
+            e.stopPropagation();
+            setDraft(null);
+          } else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+            e.preventDefault();
+            e.stopPropagation();
+            step(e.key === 'ArrowUp' ? 1 : -1, e.shiftKey);
+          }
+        }}
+        className="h-full w-[3ch] rounded-sm bg-transparent text-right font-mono text-[11px] tabular-nums text-neutral-200 focus-visible:outline focus-visible:outline-1 focus-visible:outline-indigo-400"
+      />
+      <span aria-hidden="true" className="pr-0.5 font-mono text-[11px] text-neutral-400">%</span>
+      <div className="flex h-full flex-col border-l border-neutral-700">
+        {([
+          [1, ChevronUp, labels.opacityIncrease, 'layer-opacity-inc'],
+          [-1, ChevronDown, labels.opacityDecrease, 'layer-opacity-dec'],
+        ] as const).map(([direction, Icon, label, testId]) => (
+          <button
+            key={testId}
+            type="button"
+            data-testid={testId}
+            aria-label={label}
+            title={label}
+            disabled={disabled}
+            onPointerDown={(e) => startRepeat(e, direction)}
+            onPointerUp={stopRepeat}
+            onPointerCancel={stopRepeat}
+            onPointerLeave={stopRepeat}
+            onLostPointerCapture={stopRepeat}
+            onClick={(e) => { if (e.detail === 0) step(direction, e.shiftKey); }}
+            className="grid min-h-0 flex-1 touch-none place-items-center px-0.5 text-neutral-300 enabled:hover:bg-neutral-700 enabled:hover:text-white focus-visible:z-10 focus-visible:outline focus-visible:outline-1 focus-visible:outline-indigo-400"
+          >
+            <Icon aria-hidden="true" className="h-2 w-2.5" />
+          </button>
+        ))}
+      </div>
     </div>
   );
 };
@@ -1213,7 +1323,13 @@ export const LayerPanel: React.FC<LayerPanelProps> = ({
             ariaLabel={t.layers.opacityAria}
             onChange={(next) => active && onUpdateLayerProps?.(active.id, { opacity: next })}
           />
-          <span className="w-8 shrink-0 text-right font-mono text-[11px] tabular-nums text-neutral-200">{Math.round((active?.opacity ?? 1) * 100)}%</span>
+          <LayerOpacityStepper
+            key={active?.id}
+            disabled={!canEditActive || !onUpdateLayerProps}
+            opacity={active?.opacity ?? 1}
+            labels={t.layers}
+            onChange={(next) => active && onUpdateLayerProps?.(active.id, { opacity: next })}
+          />
         </div>
 
         {/* Row 2: Compact icon-only layer attribute, mask & ownership toggles */}

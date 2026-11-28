@@ -719,6 +719,8 @@ export interface Translations {
     readOnlyTooltip: string;
     dragReorderTooltip: string;
     opacityAria: string;
+    opacityIncrease: string;
+    opacityDecrease: string;
     requestFolderAccess: string;
     folderRequestPending: string;
     folderAccessGranted: string;
@@ -1615,6 +1617,7 @@ export interface Translations {
   comic: {
     studioTitle: string;
     speechBalloon: string;
+    toolbarDrag: string;
     balloonType: string;
     balloonOval: string;
     balloonRounded: string;
@@ -2209,6 +2212,23 @@ export interface Translations {
     shiftWheelRotation: string;
     ctrlShiftWheelRotation: string;
     wheelRotationReset: string;
+    autosaveTitle: string;
+    autosaveEnabled: string;
+    autosaveEnabledDesc: string;
+    autosaveIntervalLabel: string;
+    autosaveIntervalUnit: string;
+    autosaveDirLabel: string;
+    autosaveDirDefaultTag: string;
+    autosaveDirPick: string;
+    autosaveDirOpen: string;
+    autosaveDirReset: string;
+    autosaveWebNote: string;
+    unsavedCloseTitle: string;
+    unsavedCloseDesc: string;
+    unsavedCloseSave: string;
+    unsavedCloseSaving: string;
+    unsavedCloseDiscard: string;
+    unsavedCloseCancel: string;
     showBrushCrosshair: string;
     showBrushCrosshairDesc: string;
     touchSimulatedPressure: string;

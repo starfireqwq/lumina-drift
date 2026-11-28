@@ -2,13 +2,20 @@ import { contextBridge, ipcRenderer } from 'electron';
 import type { WinTabUpdate } from './tabletProtocol';
 
 const tabletListeners = new Set<(update: WinTabUpdate) => void>();
-let beforeClose: (() => Promise<void>) | undefined;
+let beforeClose: (() => Promise<'close' | 'cancel' | void>) | undefined;
 ipcRenderer.on('lumina:prepare-close', async () => {
   try {
-    await beforeClose?.();
-    ipcRenderer.send('lumina:close-ready');
+    const decision = await beforeClose?.();
+    if (decision === 'cancel') {
+      ipcRenderer.send('lumina:close-ready', { action: 'cancel' });
+    } else {
+      ipcRenderer.send('lumina:close-ready', { action: 'close' });
+    }
   } catch (error) {
-    ipcRenderer.send('lumina:close-ready', error instanceof Error ? error.message : String(error));
+    ipcRenderer.send('lumina:close-ready', {
+      action: 'close',
+      error: error instanceof Error ? error.message : String(error),
+    });
   }
 });
 if (process.platform === 'win32') {
@@ -59,14 +66,26 @@ contextBridge.exposeInMainWorld('atelierDesktop', {
       return () => ipcRenderer.removeListener('atelier:tunnel-status', handler);
     },
   },
+  pickProjectSavePath: (payload: { defaultName: string; preferredFormat?: 'lumina' | 'psd' }) =>
+    ipcRenderer.invoke('lumina:pick-save-path', payload) as Promise<{ canceled: boolean; filePath?: string }>,
   saveLuminaFile: (payload: {
     defaultName: string;
     existingFilePath?: string;
     onlyExisting?: boolean;
+    format?: 'lumina' | 'psd';
     data: Uint8Array;
   }) => ipcRenderer.invoke('lumina:save-file', payload),
   getStorageDirectory: () => ipcRenderer.invoke('lumina:storage-directory') as Promise<string>,
-  onBeforeClose: (callback: () => Promise<void>) => {
+  autosave: {
+    getDefaultDir: () => ipcRenderer.invoke('atelier:autosave-get-default-dir') as Promise<string>,
+    pickDir: (currentDir?: string) =>
+      ipcRenderer.invoke('atelier:autosave-pick-dir', { currentDir }) as Promise<{ canceled: boolean; dirPath?: string }>,
+    openDir: (dirPath?: string) =>
+      ipcRenderer.invoke('atelier:autosave-open-dir', dirPath) as Promise<{ ok: boolean; dirPath?: string; error?: string }>,
+    writeBackup: (payload: { directory?: string; fileName: string; data: Uint8Array }) =>
+      ipcRenderer.invoke('atelier:autosave-write', payload) as Promise<{ saved: boolean; filePath?: string; error?: string }>,
+  },
+  onBeforeClose: (callback: () => Promise<'close' | 'cancel' | void>) => {
     beforeClose = callback;
     return () => {
       if (beforeClose === callback) beforeClose = undefined;

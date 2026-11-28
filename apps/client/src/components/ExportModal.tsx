@@ -274,7 +274,9 @@ export const ExportModal: React.FC<ExportModalProps> = ({
 
       switch (selectedFormat) {
         case 'lumina': {
-          const saved = await LuminaProjectEngine.saveProject(canvas, layers, getLayerCanvases, { saveAs: true });
+          const saved = await LuminaProjectEngine.saveProject(canvas, layers, async () => items, {
+            saveAs: true, preferredFormat: 'lumina',
+          });
           if (!saved.saved) {
             setIsExporting(false);
             return;

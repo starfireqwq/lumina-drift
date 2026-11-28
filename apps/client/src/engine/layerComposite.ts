@@ -28,12 +28,15 @@ export interface LayerCanvasItem {
   layer: LayerModel;
   /** Groups carry an empty canvas: they only hold children */
   canvas: HTMLCanvasElement;
+  pixelOrigin?: { x: number; y: number };
+  releasePixels?: () => void;
   vectorStrokes?: VectorStroke[];
   /** The layer's (or group's) mask (straight RGBA; coverage = red × alpha), whether it is on, and inverted (white hides) */
-  mask?: { id?: string; canvas: HTMLCanvasElement; enabled: boolean; inverted?: boolean };
+  mask?: MaskSource & { id?: string; enabled: boolean };
 }
 
-type MaskSource = { canvas: HTMLCanvasElement; inverted?: boolean };
+type MaskSource = { canvas: HTMLCanvasElement; inverted?: boolean; origin?: { x: number; y: number } };
+type CompositeRegion = { x: number; y: number; documentWidth: number; documentHeight: number };
 
 /** Mask coverage (0–255) per pixel: white shows, black or empty hides (the other way round when inverted) */
 export function maskCoverage(mask: HTMLCanvasElement, inverted = false): Uint8ClampedArray {
@@ -60,7 +63,26 @@ export function combineMaskCoverages(coverages: readonly Uint8ClampedArray[], pi
 }
 
 /** A mask drawn onto a width × height canvas first when its own canvas has another size */
-function maskCoverageSized(mask: MaskSource, width: number, height: number): Uint8ClampedArray {
+function maskCoverageSized(mask: MaskSource, width: number, height: number, x = 0, y = 0): Uint8ClampedArray {
+  if (mask.origin) {
+    const out = new Uint8ClampedArray(width * height);
+    if (mask.inverted) out.fill(255);
+    const left = Math.max(x, mask.origin.x);
+    const top = Math.max(y, mask.origin.y);
+    const right = Math.min(x + width, mask.origin.x + mask.canvas.width);
+    const bottom = Math.min(y + height, mask.origin.y + mask.canvas.height);
+    if (right <= left || bottom <= top) return out;
+    const w = right - left;
+    const pixels = mask.canvas.getContext('2d')!.getImageData(left - mask.origin.x, top - mask.origin.y, w, bottom - top).data;
+    for (let row = top; row < bottom; row++) {
+      for (let col = left; col < right; col++) {
+        const i = ((row - top) * w + col - left) * 4;
+        const value = (pixels[i] * pixels[i + 3]) / 255;
+        out[(row - y) * width + col - x] = mask.inverted ? 255 - value : value;
+      }
+    }
+    return out;
+  }
   if (mask.canvas.width === width && mask.canvas.height === height) return maskCoverage(mask.canvas, mask.inverted);
   const sized = document.createElement('canvas');
   sized.width = width;
@@ -73,7 +95,7 @@ function maskCoverageSized(mask: MaskSource, width: number, height: number): Uin
 }
 
 /** An adjustment layer as a clip base: opaque white where its own mask shows (everywhere without one) */
-function adjustmentBaseCanvas(item: LayerCanvasItem, width: number, height: number): HTMLCanvasElement {
+function adjustmentBaseCanvas(tree: LayerTree, item: LayerCanvasItem, width: number, height: number): HTMLCanvasElement {
   const white = document.createElement('canvas');
   white.width = width;
   white.height = height;
@@ -82,7 +104,7 @@ function adjustmentBaseCanvas(item: LayerCanvasItem, width: number, height: numb
   ctx.fillRect(0, 0, width, height);
   if (!item.mask?.enabled) return white;
   const img = ctx.getImageData(0, 0, width, height);
-  const cov = maskCoverageSized(item.mask, width, height);
+  const cov = tree.coverage(item.mask, width, height);
   for (let i = 0; i < cov.length; i++) img.data[i * 4 + 3] = cov[i];
   ctx.putImageData(img, 0, 0);
   return white;
@@ -121,7 +143,7 @@ export function maskedLayerCanvas(item: LayerCanvasItem, extra: MaskSource[] = [
   const img = ctx.getImageData(0, 0, width, height);
   if (color?.enabled) applyLayerColorToImageData(img.data, color.mainColor, color.subColor);
   for (const m of masks) {
-    const cov = maskCoverageSized(m, width, height);
+    const cov = maskCoverageSized(m, width, height, item.pixelOrigin?.x, item.pixelOrigin?.y);
     for (let i = 0; i < cov.length; i++) img.data[i * 4 + 3] = (img.data[i * 4 + 3] * cov[i]) / 255;
   }
   ctx.putImageData(img, 0, 0);
@@ -133,7 +155,7 @@ export class LayerTree {
   readonly byId: Map<string, LayerCanvasItem>;
   readonly hierarchy: LayerHierarchy;
   readonly isolatedGroups: ReadonlySet<string>;
-  constructor(readonly items: LayerCanvasItem[]) {
+  constructor(readonly items: LayerCanvasItem[], readonly region?: CompositeRegion) {
     this.byId = new Map(items.map((i) => [i.layer.id, i]));
     this.hierarchy = new LayerHierarchy(items.map(({ layer }) => layer));
     this.isolatedGroups = this.hierarchy.isolatedGroups(new Set(items.filter((i) => i.mask?.enabled).map((i) => i.layer.id)));
@@ -180,10 +202,13 @@ export class LayerTree {
   };
   groupMasks = (i: LayerCanvasItem, boundary?: string): MaskSource[] =>
     this.ancestors(i, boundary).flatMap((a) => (a.mask?.enabled ? [a.mask] : []));
+  coverage(mask: MaskSource, width: number, height: number) {
+    return maskCoverageSized(mask, width, height, this.region?.x, this.region?.y);
+  }
   /** Where an adjustment layer acts (0–255): its own mask × every enclosing group mask; null = everywhere */
   adjustmentCoverage(item: LayerCanvasItem, width: number, height: number, boundary?: string): Uint8ClampedArray | null {
     const masks: MaskSource[] = [...(item.mask?.enabled ? [item.mask] : []), ...this.groupMasks(item, boundary)];
-    return combineMaskCoverages(masks.map((m) => maskCoverageSized(m, width, height)), width * height);
+    return combineMaskCoverages(masks.map((m) => this.coverage(m, width, height)), width * height);
   }
   /** Drawable layers bottom to top, each with the base it clips to (if any) */
   drawables(): Array<{ item: LayerCanvasItem; clipBase: LayerCanvasItem | null }> {
@@ -294,7 +319,8 @@ export function compositeLayers(
   width: number,
   height: number,
   bgColor: string | null = '#FFFFFF',
-  target?: HTMLCanvasElement
+  target?: HTMLCanvasElement,
+  region?: CompositeRegion,
 ): HTMLCanvasElement {
   const merged = target ?? document.createElement('canvas');
   if (merged.width !== width) merged.width = width;
@@ -304,13 +330,12 @@ export function compositeLayers(
   ctx.save();
   ctx.globalAlpha = 1;
   ctx.globalCompositeOperation = 'source-over';
+  if (region || !bgColor) ctx.clearRect(0, 0, width, height);
   if (bgColor) {
     ctx.fillStyle = bgColor;
     ctx.fillRect(0, 0, width, height);
-  } else {
-    ctx.clearRect(0, 0, width, height);
   }
-  const tree = new LayerTree(layerItems);
+  const tree = new LayerTree(layerItems, region);
   drawLayerList(ctx, tree, null, width, height);
   ctx.restore();
   return merged;
@@ -326,25 +351,26 @@ function scratchCanvas(width: number, height: number): HTMLCanvasElement {
 function drawTransformed(ctx: CanvasRenderingContext2D, tree: LayerTree, item: LayerCanvasItem, source: HTMLCanvasElement) {
   if (!source.width || !source.height) return;
   ctx.save();
-  const m = tree.transformMatrix(item, ctx.canvas.width, ctx.canvas.height);
-  if (!m.isIdentity) ctx.transform(m.a, m.b, m.c, m.d, m.tx, m.ty);
-  ctx.drawImage(source, 0, 0);
+  const region = tree.region;
+  const m = tree.transformMatrix(item, region?.documentWidth ?? ctx.canvas.width, region?.documentHeight ?? ctx.canvas.height);
+  if (!m.isIdentity || region) ctx.transform(m.a, m.b, m.c, m.d, m.tx - (region?.x ?? 0), m.ty - (region?.y ?? 0));
+  ctx.drawImage(source, item.pixelOrigin?.x ?? 0, item.pixelOrigin?.y ?? 0);
   ctx.restore();
 }
 
-function applyMasks(ctx: CanvasRenderingContext2D, masks: MaskSource[]) {
+function applyMasks(ctx: CanvasRenderingContext2D, tree: LayerTree, masks: MaskSource[]) {
   if (masks.length === 0) return;
   const { width, height } = ctx.canvas;
   const img = ctx.getImageData(0, 0, width, height);
   for (const mask of masks) {
-    const coverage = maskCoverageSized(mask, width, height);
+    const coverage = tree.coverage(mask, width, height);
     for (let i = 0; i < coverage.length; i++) img.data[4 * i + 3] *= coverage[i] / 255;
   }
   ctx.putImageData(img, 0, 0);
 }
 
 function clipBaseCanvas(tree: LayerTree, base: LayerCanvasItem, width: number, height: number, boundary?: string): HTMLCanvasElement {
-  if (isAdjustmentItem(base)) return adjustmentBaseCanvas(base, width, height);
+  if (isAdjustmentItem(base)) return adjustmentBaseCanvas(tree, base, width, height);
   const canvas = scratchCanvas(width, height);
   if (!tree.visible(base)) return canvas;
   const ctx = canvas.getContext('2d')!;
@@ -354,9 +380,13 @@ function clipBaseCanvas(tree: LayerTree, base: LayerCanvasItem, width: number, h
     ctx.drawImage(body, 0, 0);
     body.width = body.height = 0;
   } else {
-    const source = maskedLayerCanvas(base);
-    drawTransformed(ctx, tree, base, source);
-    if (source !== base.canvas) source.width = source.height = 0;
+    try {
+      const source = maskedLayerCanvas(base);
+      drawTransformed(ctx, tree, base, source);
+      if (source !== base.canvas) source.width = source.height = 0;
+    } finally {
+      base.releasePixels?.();
+    }
   }
   return canvas;
 }
@@ -393,7 +423,7 @@ function isolatedGroupCanvas(
   drawLayerList(ctx, tree, group.layer.id, width, height, group.layer.id, members);
   const masks = tree.groupMasks(group, boundary);
   if (group.mask?.enabled) masks.unshift(group.mask);
-  applyMasks(ctx, masks);
+  applyMasks(ctx, tree, masks);
   applyClip(ctx, tree, group, samples, boundary);
   return applyEffects(body, group);
 }
@@ -435,25 +465,30 @@ function drawLayerList(
         applyAdjustmentItem(ctx, tree, item, width, height, boundary);
         continue;
       }
-      const colored = tree.coloredCanvas(item);
-      const outerMasks = tree.groupMasks(item, boundary);
-      ctx.save();
-      ctx.globalAlpha = tree.opacity(item, 0, boundary);
-      ctx.globalCompositeOperation = canvasCompositeOp(blendMode);
-      if (tree.clipBase(item) || outerMasks.length || hasActiveLayerEffects(item.layer.meta?.effects)) {
-        const local = scratchCanvas(width, height);
-        const localCtx = local.getContext('2d')!;
-        drawTransformed(localCtx, tree, item, colored);
-        applyMasks(localCtx, outerMasks);
-        applyClip(localCtx, tree, item, samples, boundary);
-        const styled = applyEffects(local, item);
-        ctx.drawImage(styled, 0, 0);
-        styled.width = styled.height = 0;
-      } else {
-        drawTransformed(ctx, tree, item, colored);
+      try {
+        if (tree.region && (!item.canvas.width || !item.canvas.height)) continue;
+        const colored = tree.coloredCanvas(item);
+        const outerMasks = tree.groupMasks(item, boundary);
+        ctx.save();
+        ctx.globalAlpha = tree.opacity(item, 0, boundary);
+        ctx.globalCompositeOperation = canvasCompositeOp(blendMode);
+        if (tree.clipBase(item) || outerMasks.length || hasActiveLayerEffects(item.layer.meta?.effects)) {
+          const local = scratchCanvas(width, height);
+          const localCtx = local.getContext('2d')!;
+          drawTransformed(localCtx, tree, item, colored);
+          applyMasks(localCtx, tree, outerMasks);
+          applyClip(localCtx, tree, item, samples, boundary);
+          const styled = applyEffects(local, item);
+          ctx.drawImage(styled, 0, 0);
+          styled.width = styled.height = 0;
+        } else {
+          drawTransformed(ctx, tree, item, colored);
+        }
+        ctx.restore();
+        if (colored !== item.canvas) colored.width = colored.height = 0;
+      } finally {
+        item.releasePixels?.();
       }
-      ctx.restore();
-      if (colored !== item.canvas) colored.width = colored.height = 0;
     }
   } finally {
     if (ownsSamples) for (const sample of samples.values()) sample.width = sample.height = 0;

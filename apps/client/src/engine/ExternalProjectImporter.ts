@@ -160,7 +160,8 @@ function buildCompositePreview(
  */
 export async function unpackPsdProject(
   data: Blob | ArrayBuffer | Uint8Array,
-  fileName?: string
+  fileName?: string,
+  filePath?: string,
 ): Promise<UnpackedLuminaProject> {
   const bytes = await toUint8Array(data);
   if (bytes.byteLength < 26) {
@@ -432,7 +433,7 @@ export async function unpackPsdProject(
     previewDataUrl,
     ...(importNotes.length || partialNotes.length ? { adjustmentNotes: { skipped: importNotes, partial: partialNotes } } : {}),
     // Never bind .psd path as .lumina autosave target
-    filePath: undefined,
+    filePath: filePath && /\.psd$/i.test(filePath) ? filePath : undefined,
   };
 }
 
@@ -905,7 +906,7 @@ export async function unpackSupportedProject(
   }
 
   if (format === 'psd') {
-    return { format: 'psd', project: await unpackPsdProject(bytes, effectiveName) };
+    return { format: 'psd', project: await unpackPsdProject(bytes, effectiveName, filePath) };
   }
   if (format === 'kra') {
     return { format: 'kra', project: await unpackKraProject(bytes, effectiveName) };
