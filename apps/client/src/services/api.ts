@@ -56,11 +56,26 @@ const applyUnitMeta = (canvas: CanvasModel): CanvasModel => {
   };
 };
 
+export function getJwtRemainingMs(token: string): number | null {
+  const parts = token.split('.');
+  if (parts.length !== 3 || !/^[A-Za-z0-9_-]+$/.test(parts[1])) return null;
+  try {
+    const base64 = parts[1].replaceAll('-', '+').replaceAll('_', '/');
+    const decoded = Uint8Array.from(atob(base64), (char) => char.charCodeAt(0));
+    const payload = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(decoded));
+    const remaining = typeof payload?.exp === 'number' ? payload.exp * 1000 - Date.now() : NaN;
+    return Number.isFinite(remaining) ? remaining : null;
+  } catch {
+    return null;
+  }
+}
+
 export class ApiService {
   private static serverUrl: string | undefined;
   private static roomPasswords = new Map<string, string>();
   private static canvasGroupIds = new Map<string, string>();
   private static groupPasswords = new Map<string, string>();
+  private static refreshInFlight = new Map<string, Promise<AuthResponse>>();
 
   /** Remembers (or with null forgets) the password a user unlocked a room with, for its REST reads */
   static setRoomPassword(canvasId: string, password: string | null) {
@@ -221,6 +236,7 @@ export class ApiService {
   ): Promise<Response> {
     const origin = this.getServerOrigin(base);
     const isPublicAuth = ['/auth/login', '/auth/register', '/auth/guest'].includes(endpoint);
+    const isRefresh = endpoint === '/auth/refresh';
     const token = isPublicAuth ? null : this.getToken(origin);
     const headers: Record<string, string> = {
       ...(options.headers as Record<string, string>),
@@ -233,6 +249,12 @@ export class ApiService {
 
     if (token) {
       headers['Authorization'] = `Bearer ${token}`;
+      if (!isRefresh && !this.refreshInFlight.has(origin)) {
+        const remainingMs = getJwtRemainingMs(token);
+        if (remainingMs !== null && remainingMs > 0 && remainingMs < 7 * 24 * 60 * 60 * 1000) {
+          void this.refreshToken(base).catch(() => {});
+        }
+      }
     }
     // Password rooms: guests (no membership) prove access to /layers, /snapshot, /ops with it
     const roomId = /^\/canvases\/([^/?]+)/.exec(endpoint)?.[1];
@@ -248,7 +270,7 @@ export class ApiService {
 
     if (!res.ok) {
       const data = await res.json().catch(() => ({}));
-      if (res.status === 401 && token && this.getToken(origin) === token) {
+      if (res.status === 401 && !isRefresh && token && this.getToken(origin) === token) {
         this.setToken(null, origin);
         if (origin === this.getServerOrigin()) window.dispatchEvent(new Event('atelier:auth-expired'));
       }
@@ -296,6 +318,28 @@ export class ApiService {
 
   static async getMe(): Promise<{ user: UserPayload }> {
     return this.request<{ user: UserPayload }>('/auth/me');
+  }
+
+  static refreshToken(base = this.getServerUrl()): Promise<AuthResponse> {
+    const origin = this.getServerOrigin(base);
+    const inFlight = this.refreshInFlight.get(origin);
+    if (inFlight) return inFlight;
+
+    const previousToken = this.getToken(origin);
+    const refresh = this.request<AuthResponse>('/auth/refresh', { method: 'POST' }, base).then((updated) => {
+      if (typeof updated?.token !== 'string' || !updated.token || !updated.user?.id) {
+        throw new Error(currentTranslations().server.apiBadResponse);
+      }
+      if (previousToken && this.getToken(origin) === previousToken) {
+        this.setToken(updated.token, origin);
+        if (origin === this.getServerOrigin()) {
+          window.dispatchEvent(new CustomEvent('atelier:auth-updated', { detail: updated }));
+        }
+      }
+      return updated;
+    }).finally(() => this.refreshInFlight.delete(origin));
+    this.refreshInFlight.set(origin, refresh);
+    return refresh;
   }
 
   static async updateProfile(dto: { displayName?: string; avatarUrl?: string | null }): Promise<AuthResponse> {

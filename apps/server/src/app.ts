@@ -13,7 +13,9 @@ import { canvasRoutes } from './routes/canvas.routes';
 import { layerRoutes } from './routes/layer.routes';
 import { adminRoutes } from './routes/admin.routes';
 import { RealtimeRoomManager } from './realtime/room-manager';
-import { findUserById, toUserPayload } from './services/auth.service';
+import { cleanupExpiredGuests, findUserById, toUserPayload } from './services/auth.service';
+import { corsOptionsForOrigin, parseCorsAllowlist } from './utils/cors';
+import { SlidingWindowRateLimiter } from './utils/rate-limiter';
 import { createSharePreviews } from './services/share-preview.service';
 import { IDENTITY_CHALLENGE, signIdentityChallenge } from './services/server-identity.service';
 import { UserPayload } from '@atelier/shared';
@@ -22,6 +24,7 @@ declare module 'fastify' {
   interface FastifyInstance {
     authenticate: (request: FastifyRequest, reply: FastifyReply) => Promise<void>;
     roomManager: RealtimeRoomManager;
+    roomPasswordLimiter: SlidingWindowRateLimiter;
   }
 }
 
@@ -42,21 +45,26 @@ function isHostMachineRequest(request: FastifyRequest): boolean {
   return LOOPBACK_HOST_HEADER.test(String(request.headers.host ?? ''));
 }
 
-export async function buildApp(): Promise<FastifyInstance> {
+export async function buildApp(options: { corsOrigin?: string } = {}): Promise<FastifyInstance> {
   const app = Fastify({
     logger: false,
-    trustProxy: true,
+    // Remote clients cannot choose a limiter key through X-Forwarded-For.
+    trustProxy: process.env.TRUST_PROXY?.trim() || 'loopback',
   });
 
-  // Enable CORS (including Private Network Access preflight for Android WebView -> LAN hosts)
+  const corsAllowlist = parseCorsAllowlist(options.corsOrigin ?? process.env.CORS_ORIGIN ?? config.corsOrigin);
   await app.register(cors, {
-    origin: true,
-    credentials: true,
     methods: ['GET', 'POST', 'PATCH', 'PUT', 'DELETE', 'OPTIONS'],
+    exposedHeaders: ['Retry-After'],
+    delegator: async (request: FastifyRequest) => corsOptionsForOrigin(request.headers.origin, corsAllowlist),
   });
   app.addHook('onSend', async (request, reply, payload) => {
-    if (request.headers['access-control-request-private-network'] === 'true') {
-      reply.header('Access-Control-Allow-Private-Network', 'true');
+    if (corsOptionsForOrigin(request.headers.origin, corsAllowlist).credentials) {
+      const vary = reply.getHeader('Vary');
+      reply.header('Vary', vary ? `${vary}, Access-Control-Request-Private-Network` : 'Access-Control-Request-Private-Network');
+      if (request.headers['access-control-request-private-network'] === 'true') {
+        reply.header('Access-Control-Allow-Private-Network', 'true');
+      }
     }
     return payload;
   });
@@ -64,6 +72,7 @@ export async function buildApp(): Promise<FastifyInstance> {
   // Register Fastify JWT
   await app.register(jwt, {
     secret: config.jwtSecret,
+    sign: { expiresIn: process.env.JWT_EXPIRES_IN || config.jwtExpiresIn },
   });
 
   // Decorate fastify with authentication preHandler
@@ -73,8 +82,7 @@ export async function buildApp(): Promise<FastifyInstance> {
     } catch (err) {
       return reply.code(401).send({ error: '未授權或登入憑證已過期，請重新登入' });
     }
-    // Tokens never expire and only carry a snapshot of the account: re-read it so frozen or
-    // deleted users are locked out and role changes apply at once.
+    // Re-read the account so frozen or deleted users are locked out and role changes apply at once.
     const current = findUserById((request.user as UserPayload).id);
     if (!current || !current.isActive) {
       return reply.code(401).send({ error: '帳號不存在或已被停用，請重新登入' });
@@ -140,15 +148,24 @@ export async function buildApp(): Promise<FastifyInstance> {
   // Initialize DB and Seed data
   initDatabase();
   await seedDatabase();
+  const guestCleanup = setInterval(() => {
+    try {
+      cleanupExpiredGuests();
+    } catch (err) {
+      app.log.error({ err }, 'Expired guest cleanup failed');
+    }
+  }, 30 * 60_000).unref();
+  app.addHook('onClose', async () => clearInterval(guestCleanup));
 
   // Register REST Routes
+  app.decorate('roomPasswordLimiter', new SlidingWindowRateLimiter({ windowMs: 5 * 60_000, max: 12 }));
   await app.register(authRoutes, { prefix: '/api/auth' });
   await app.register(canvasRoutes, { prefix: '/api/canvases' });
   await app.register(layerRoutes, { prefix: '/api/canvases' });
   await app.register(adminRoutes, { prefix: '/api/admin' });
 
   // Initialize Socket.io Realtime Room Manager attached to Fastify server
-  const roomManager = new RealtimeRoomManager(app);
+  const roomManager = new RealtimeRoomManager(app, corsAllowlist);
   app.decorate('roomManager', roomManager);
 
   // Register static file serving for client React SPA if dist exists

@@ -2,6 +2,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const tests = [
   'test-e2e', 'test-phase2-layers', 'test-phase3-tiles', 'test-phase4-engine',
@@ -12,11 +13,13 @@ const tests = [
   'test-phase17-timelapse-replay',
   'test-phase18-adjustment-layers',
   'test-phase19-collab-v2',
+  'test-v16-phase0-security',
 ];
 
 for (const test of tests) {
   const dataDir = mkdtempSync(join(tmpdir(), 'lumina-server-test-'));
   const result = spawnSync(process.execPath, ['--import', 'tsx', 'tests/' + test + '.ts'], {
+    cwd: fileURLToPath(new URL('..', import.meta.url)),
     stdio: 'inherit',
     timeout: 60_000,
     env: { ...process.env, DATA_DIR: dataDir, DATABASE_PATH: join(dataDir, 'test.db'), PORT: '0',

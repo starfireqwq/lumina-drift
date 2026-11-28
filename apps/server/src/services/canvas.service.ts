@@ -229,6 +229,12 @@ export function deleteCanvas(canvasId: string): void {
   }
 }
 
+export class InvalidRoomPasswordError extends Error {
+  constructor() {
+    super('畫布房間密碼錯誤');
+  }
+}
+
 export async function joinCanvas(
   canvasId: string,
   userId: string,
@@ -245,7 +251,7 @@ export async function joinCanvas(
       throw new Error('此畫布房間已設有密碼保護，請輸入房間密碼');
     }
     const valid = await verifyPassword(password, canvas.roomPassHash);
-    if (!valid) throw new Error('畫布房間密碼錯誤');
+    if (!valid) throw new InvalidRoomPasswordError();
   }
 
   const now = Date.now();

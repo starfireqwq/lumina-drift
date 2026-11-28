@@ -30,7 +30,7 @@ import {
   updateLayer,
 } from '../services/layer.service';
 import { getCanvasById, getCanvasMembership } from '../services/canvas.service';
-import { canReadCanvas, ROOM_LOCKED } from './canvas.routes';
+import { canReadCanvas } from './canvas.routes';
 import { canAddToFolder, listFolderAccess, requestFolderAccess, resolveFolderAccess } from '../services/folder-access';
 
 /** True when the user is server admin OR creator/owner/admin of this canvas room */
@@ -79,7 +79,7 @@ export const layerRoutes: FastifyPluginAsync = async (fastify) => {
     const { id } = request.params;
     const canvas = getCanvasById(id);
     if (!canvas) return reply.code(404).send({ error: '畫布不存在' });
-    if (!(await canReadCanvas(fastify, request, canvas))) return reply.code(403).send(ROOM_LOCKED);
+    if (!(await canReadCanvas(fastify, request, reply, canvas))) return reply;
 
     // Canvases saved before groups kept their content right below them get put in order once
     if (tidyLayerTree(id)) fastify.roomManager.broadcastLayers(id);
@@ -436,7 +436,7 @@ export const layerRoutes: FastifyPluginAsync = async (fastify) => {
     const { id } = request.params as { id: string };
     const canvas = getCanvasById(id);
     if (!canvas) return reply.code(404).send({ error: '畫布不存在。' });
-    if (!(await canReadCanvas(fastify, request, canvas))) return reply.code(403).send(ROOM_LOCKED);
+    if (!(await canReadCanvas(fastify, request, reply, canvas))) return reply;
     if ((request.user as UserPayload).serverRole === 'guest') return reply.code(403).send({ error: '請先登入。' });
   }];
 

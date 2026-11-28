@@ -1,10 +1,9 @@
 import crypto from 'node:crypto';
 import { hash, verify } from '@node-rs/argon2';
-import { eq } from 'drizzle-orm';
-import { db } from '../db';
+import { eq, lt } from 'drizzle-orm';
+import { db, sqlite } from '../db';
 import { users } from '../db/schema';
 import {
-  LoginDto,
   RegisterDto,
   UserModel,
   UserPayload,
@@ -25,6 +24,35 @@ export async function verifyPassword(password: string, passwordHash: string): Pr
   } catch {
     return false;
   }
+}
+
+export function sanitizeDisplayName(raw: string): string {
+  if (typeof raw !== 'string') throw new Error('顯示名稱必須是文字');
+  const name = raw.replace(/[\u0000-\u001F\u007F-\u009F]/g, '').trim();
+  if (!name || Array.from(name).length > 40) throw new Error('顯示名稱長度須為 1～40 個字元');
+  return name;
+}
+
+export function validateAvatarUrl(raw: string | null): string | null {
+  if (raw === null || raw === '') return null;
+  if (typeof raw !== 'string') throw new Error('頭像網址必須是文字');
+  if (raw.length > 256 * 1024) throw new Error('頭像網址不可超過 256 KiB');
+  if (!/[\s\u0000-\u001F\u007F-\u009F]/u.test(raw)) {
+    if (/^https:\/\//i.test(raw)) {
+      try {
+        if (new URL(raw).protocol === 'https:') return raw;
+      } catch {
+        // Invalid URL.
+      }
+    }
+    const image = /^data:image\/(?:png|jpeg|webp);base64,([a-z0-9+/]+)(={0,2})$/i.exec(raw);
+    if (image) {
+      const [, data, padding] = image;
+      const remainder = data.length % 4;
+      if (remainder !== 1 && (!padding || remainder + padding.length === 4)) return raw;
+    }
+  }
+  throw new Error('頭像必須使用有效的 HTTPS 網址或 PNG、JPEG、WebP Base64 圖片');
 }
 
 export function findUserByUsername(username: string): UserModel | null {
@@ -61,6 +89,7 @@ export function findUserById(id: string): UserModel | null {
 
 export async function registerUser(dto: RegisterDto): Promise<UserPayload> {
   const normalizedUsername = dto.username.trim().toLowerCase();
+  const displayName = sanitizeDisplayName(dto.displayName);
   const existing = findUserByUsername(normalizedUsername);
   if (existing) {
     throw new Error('該使用者帳號已存在，請使用其他帳號');
@@ -73,7 +102,7 @@ export async function registerUser(dto: RegisterDto): Promise<UserPayload> {
   const newUser = {
     id,
     username: normalizedUsername,
-    displayName: dto.displayName.trim() || normalizedUsername,
+    displayName,
     passwordHash,
     avatarUrl: null,
     serverRole: dto.serverRole || 'member',
@@ -96,7 +125,7 @@ export async function registerUser(dto: RegisterDto): Promise<UserPayload> {
 export async function registerGuestUser(displayName?: string): Promise<UserPayload> {
   const id = crypto.randomUUID();
   const shortId = id.substring(0, 6);
-  const name = displayName?.trim() || `訪客畫師 #${shortId}`;
+  const name = sanitizeDisplayName(displayName === undefined ? `訪客畫師 #${shortId}` : displayName);
   const now = Date.now();
   const dummyHash = await hashPassword(crypto.randomUUID());
 
@@ -143,6 +172,30 @@ export function removeGuestIdentity(userId: string, keepArtwork = false): boolea
   return true;
 }
 
+export function cleanupExpiredGuests(maxAgeMs = 24 * 60 * 60 * 1000): number {
+  return sqlite.transaction(() => {
+    const expired = db.select().from(users).where(lt(users.updatedAt, Date.now() - maxAgeMs)).all()
+      .filter((row) => !row.guestRemovedAt && isTemporaryGuest(row));
+    if (!expired.length) return 0;
+
+    // SQLite also permits cascading user references. Check those before attempting deletion.
+    const quote = (identifier: string) => `"${identifier.replaceAll('"', '""')}"`;
+    const references = sqlite.prepare(`
+      SELECT s.name AS tableName, fk."from" AS columnName
+      FROM sqlite_schema AS s JOIN pragma_foreign_key_list(s.name) AS fk
+      WHERE s.type = 'table' AND fk."table" = 'users' AND (fk."to" = 'id' OR fk."to" IS NULL)
+    `).all() as { tableName: string; columnName: string }[];
+    const checks = references.map(({ tableName, columnName }) => sqlite.prepare(
+      `SELECT 1 FROM ${quote(tableName)} WHERE ${quote(columnName)} = ? LIMIT 1`,
+    ));
+    let deleted = 0;
+    for (const guest of expired) {
+      if (!checks.some((check) => check.get(guest.id)) && removeGuestIdentity(guest.id, false)) deleted++;
+    }
+    return deleted;
+  }).immediate();
+}
+
 export function toUserPayload(user: UserModel): UserPayload {
   return {
     id: user.id,
@@ -160,12 +213,12 @@ export function updateUserProfile(
   const user = findUserById(userId);
   if (!user) throw new Error('使用者不存在');
 
-  const patch: Record<string, any> = { updatedAt: Date.now() };
-  if (updates.displayName !== undefined && updates.displayName.trim()) {
-    patch.displayName = updates.displayName.trim();
+  const patch: Partial<typeof users.$inferInsert> = { updatedAt: Date.now() };
+  if (updates.displayName !== undefined) {
+    patch.displayName = sanitizeDisplayName(updates.displayName);
   }
   if (updates.avatarUrl !== undefined) {
-    patch.avatarUrl = updates.avatarUrl;
+    patch.avatarUrl = validateAvatarUrl(updates.avatarUrl);
   }
 
   db.update(users).set(patch).where(eq(users.id, userId)).run();

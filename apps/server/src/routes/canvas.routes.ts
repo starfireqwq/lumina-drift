@@ -19,6 +19,7 @@ import {
   getCanvasById,
   getCanvasMembership,
   hasCanvasGroupAccess,
+  InvalidRoomPasswordError,
   joinCanvas,
   listCanvasMembers,
   listCanvases,
@@ -36,16 +37,20 @@ import {
   getOpsSince,
   saveSnapshot,
 } from '../services/snapshot.service';
+import { getClientIp, sendRateLimit } from '../utils/http-rate-limit';
 
 // Clients only need to know a room is locked, never the password hash itself
 const toPublic = (c: CanvasModel) => ({ ...c, roomPassHash: null, hasPassword: Boolean(c.roomPassHash) });
+const ROOM_LOCKED = { error: '此畫布已設有房間密碼，請先輸入密碼', code: 'PASSWORD_REQUIRED' };
 
 /**
  * Reads of a password room's content (layers, snapshot, ops): its owner, a server admin or a member
  * (signed in), or anyone sending the room password in `X-Room-Password` (URI-encoded; guests have no
  * membership). The same rule as join_canvas on the socket.
  */
-export async function canReadCanvas(fastify: FastifyInstance, request: FastifyRequest, canvas: CanvasModel): Promise<boolean> {
+export async function canReadCanvas(
+  fastify: FastifyInstance, request: FastifyRequest, reply: FastifyReply, canvas: CanvasModel, allowMetadata = false,
+): Promise<boolean> {
   if (!canvas.roomPassHash) return true;
   const auth = request.headers.authorization;
   if (auth) {
@@ -62,17 +67,39 @@ export async function canReadCanvas(fastify: FastifyInstance, request: FastifyRe
     }
   }
   const header = request.headers['x-room-password'];
-  if (typeof header !== 'string' || !header) return false;
-  let password = header;
-  try {
-    password = decodeURIComponent(header);
-  } catch {
-    // not encoded: use as sent
+  const limiter = fastify.roomPasswordLimiter;
+  const key = `${getClientIp(request)}:${canvas.id}`;
+  const limit = limiter.check(key);
+  if (!limit.allowed) {
+    sendRateLimit(reply, limit.retryAfterSeconds);
+    return false;
   }
-  return verifyPassword(password, canvas.roomPassHash);
-}
 
-export const ROOM_LOCKED = { error: '此畫布已設有房間密碼，請先輸入密碼', code: 'PASSWORD_REQUIRED' };
+  if (typeof header === 'string') {
+    const attempt = limiter.reserve(key);
+    if (!attempt.allowed) {
+      sendRateLimit(reply, attempt.retryAfterSeconds);
+      return false;
+    }
+    try {
+      let password = header;
+      try {
+        password = decodeURIComponent(header);
+      } catch {
+        // Use the original password when it is not URI-encoded.
+      }
+      if (await verifyPassword(password, canvas.roomPassHash)) {
+        limiter.clear(key);
+        return true;
+      }
+      limiter.record(key);
+    } finally {
+      attempt.release();
+    }
+  }
+  if (!allowMetadata) reply.code(403).send(ROOM_LOCKED);
+  return false;
+}
 
 export const canvasRoutes: FastifyPluginAsync = async (fastify) => {
   // GET /api/canvases - List all canvases (accessible by everyone or guests)
@@ -127,7 +154,9 @@ export const canvasRoutes: FastifyPluginAsync = async (fastify) => {
     }
 
     // A locked room's details stay public (title, size, hasPassword), its layers do not
-    const layers = (await canReadCanvas(fastify, request, canvas)) ? getLayersByCanvasId(id) : [];
+    const canRead = await canReadCanvas(fastify, request, reply, canvas, true);
+    if (reply.sent) return reply;
+    const layers = canRead ? getLayersByCanvasId(id) : [];
 
     // Optional user membership check if authorization header is present
     let myMembership = null;
@@ -227,17 +256,29 @@ export const canvasRoutes: FastifyPluginAsync = async (fastify) => {
         targetCanvasId = found.id;
       }
 
-      if (!targetCanvasId) {
+      if (typeof targetCanvasId !== 'string' || !targetCanvasId) {
         return reply.code(400).send({ error: '請提供畫布 ID 或邀請碼' });
       }
 
+      const target = getCanvasById(targetCanvasId);
+      const checksPassword = target?.roomPassHash && !getCanvasMembership(target.id, user.id) &&
+        !hasCanvasGroupAccess(target.group?.id, user.id);
+      const key = `${getClientIp(request)}:${targetCanvasId}`;
+      const limiter = fastify.roomPasswordLimiter;
+      const attempt = checksPassword ? limiter.reserve(key) : null;
+      if (attempt && !attempt.allowed) return sendRateLimit(reply, attempt.retryAfterSeconds);
+
       try {
         const member = await joinCanvas(targetCanvasId, user.id, roomPassword);
+        if (attempt) limiter.clear(key);
         const canvas = getCanvasById(targetCanvasId)!;
         const layers = getLayersByCanvasId(targetCanvasId);
         return reply.send({ canvas: toPublic(canvas), layers, myMembership: member });
       } catch (err: any) {
+        if (attempt && err instanceof InvalidRoomPasswordError) limiter.record(key);
         return reply.code(400).send({ error: err.message });
+      } finally {
+        attempt?.release();
       }
     },
   });
@@ -247,7 +288,7 @@ export const canvasRoutes: FastifyPluginAsync = async (fastify) => {
     const { id } = request.params;
     const canvas = getCanvasById(id);
     if (!canvas) return reply.code(404).send({ error: '畫布不存在' });
-    if (!(await canReadCanvas(fastify, request, canvas))) return reply.code(403).send(ROOM_LOCKED);
+    if (!(await canReadCanvas(fastify, request, reply, canvas))) return reply;
 
     let latest = getLatestSnapshot(id);
     // Canvases that predate folded checkpoints (or fell 50+ ops behind) get one on first load,
@@ -316,7 +357,7 @@ export const canvasRoutes: FastifyPluginAsync = async (fastify) => {
       const { id } = request.params;
       const canvas = getCanvasById(id);
       if (!canvas) return reply.code(404).send({ error: '畫布不存在' });
-      if (!(await canReadCanvas(fastify, request, canvas))) return reply.code(403).send(ROOM_LOCKED);
+      if (!(await canReadCanvas(fastify, request, reply, canvas))) return reply;
 
       // `since` is what shipped clients send; ignoring it silently replayed the entire history
       const parsed = parseInt(request.query.sinceSeq ?? request.query.since ?? '0', 10);
@@ -412,7 +453,7 @@ export const canvasRoutes: FastifyPluginAsync = async (fastify) => {
     const { id } = request.params;
     const canvas = getCanvasById(id);
     if (!canvas) return reply.code(404).send({ error: '畫布不存在' });
-    if (!(await canReadCanvas(fastify, request, canvas))) return reply.code(403).send(ROOM_LOCKED);
+    if (!(await canReadCanvas(fastify, request, reply, canvas))) return reply;
 
     const onlineIds = fastify.roomManager.getOnlineUserIds(id);
     const members = listCanvasMembers(id, onlineIds);
@@ -424,7 +465,7 @@ export const canvasRoutes: FastifyPluginAsync = async (fastify) => {
     const { id } = request.params;
     const canvas = getCanvasById(id);
     if (!canvas) return reply.code(404).send({ error: '畫布不存在' });
-    if (!(await canReadCanvas(fastify, request, canvas))) return reply.code(403).send(ROOM_LOCKED);
+    if (!(await canReadCanvas(fastify, request, reply, canvas))) return reply;
 
     const state = getCanvasCollabState(id);
     return reply.send({ canvasId: id, ...state });

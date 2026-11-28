@@ -64,6 +64,8 @@ import {
 import { db, sqlite } from '../db';
 import { canvasOps } from '../db/schema';
 import { findUserById, verifyPassword } from '../services/auth.service';
+import { corsOptionsForOrigin, type CorsAllowlist } from '../utils/cors';
+import { SlidingWindowRateLimiter, TokenBucketRateLimiter } from '../utils/rate-limiter';
 import { createCheckpointInBackground } from '../services/snapshot.service';
 import { addMemberDrawTime, getMemberDrawTime, listCanvasRoster, loadStrokeTotals, touchMembersLastSeen } from '../services/presence.service';
 import {
@@ -105,8 +107,16 @@ const LAYER_MANAGE_EVENTS = new Set([
   'reorder_layers',
 ]);
 
+const MAX_BINARY_PACKET_BYTES = 32 * 1024 * 1024;
+const MAX_GUEST_BINARY_PACKET_BYTES = 256 * 1024;
+
 export class RealtimeRoomManager {
   private io: SocketIOServer;
+  private socketLimits = new Map<string, {
+    binary: TokenBucketRateLimiter;
+    join: SlidingWindowRateLimiter;
+    nextBinaryWarningAt: number;
+  }>();
   // canvasId -> Map<socketId, RoomMemberInfo>
   private roomMembers = new Map<string, Map<string, RoomMemberInfo>>();
   // canvasId -> Map<stickerId, CanvasSticker>
@@ -125,17 +135,22 @@ export class RealtimeRoomManager {
   // of the user's drawing ops is credited, so a long pause (or an open but idle tab) adds nothing
   private drawClocks = new Map<string, { lastOpAt: number; drawTimeMs: number }>();
 
-  constructor(server: FastifyInstance) {
+  constructor(server: FastifyInstance, corsAllowlist: CorsAllowlist) {
     this.restoreStrokeTotals();
     this.io = new SocketIOServer(server.server, {
-      cors: {
-        origin: '*',
+      cors: (request, callback) => callback(null, {
+        ...corsOptionsForOrigin(request.headers.origin, corsAllowlist),
         methods: ['GET', 'POST'],
+      }),
+      allowRequest: (request, callback) => {
+        const origin = request.headers.origin;
+        // WebSocket upgrades also need an origin check because browsers apply CORS to polling.
+        callback(null, !origin || corsOptionsForOrigin(origin, corsAllowlist).origin !== false);
       },
       parser: tileSocketParser(socketParser), // more than 10 tiles per op, see tileSocketParser
       // A message over this limit also drops the connection: a full repaint of a 2048px canvas
       // is up to 16MB of tiles before compression
-      maxHttpBufferSize: 1e8, // 100MB
+      maxHttpBufferSize: MAX_BINARY_PACKET_BYTES,
       // Live previews and room state are repetitive JSON: compressed with the connection's running
       // dictionary they shrink several times (what decides whether a weak 4G link keeps up)
       // Level 1 and more parallel zlib jobs: the default level and limit of 10 queued previews (+20 ms on a LAN)
@@ -144,7 +159,9 @@ export class RealtimeRoomManager {
 
     this.setupAuthMiddleware(server);
     this.setupConnectionHandlers();
-    setInterval(() => this.refreshLastSeen(), LAST_SEEN_REFRESH_MS).unref();
+    const lastSeenTimer = setInterval(() => this.refreshLastSeen(), LAST_SEEN_REFRESH_MS).unref();
+    server.addHook('preClose', async () => { this.io.engine.close(); });
+    server.addHook('onClose', async () => clearInterval(lastSeenTimer));
   }
 
   private restoreStrokeTotals() {
@@ -241,6 +258,11 @@ export class RealtimeRoomManager {
 
   private setupConnectionHandlers() {
     this.io.on('connection', (socket: Socket) => {
+      this.socketLimits.set(socket.id, {
+        binary: new TokenBucketRateLimiter({ capacity: 120, refillPerSecond: 120 }),
+        join: new SlidingWindowRateLimiter({ windowMs: 60_000, max: 20, maxKeys: 1 }),
+        nextBinaryWarningAt: 0,
+      });
       const user = socket.data.user as UserPayload;
       const isGuest = Boolean(socket.data.isGuest);
       const color = PALETTE[Math.floor(Math.random() * PALETTE.length)];
@@ -343,7 +365,7 @@ export class RealtimeRoomManager {
       });
 
       // Generic Binary MessagePack Packet Handler
-      socket.on('binary_packet', (rawBuffer: Buffer | Uint8Array) => {
+      socket.on('binary_packet', (rawBuffer: unknown) => {
         this.handleBinaryPacket(socket, rawBuffer);
       });
 
@@ -560,6 +582,7 @@ export class RealtimeRoomManager {
 
       // Disconnect cleanup
       socket.on('disconnect', () => {
+        this.socketLimits.delete(socket.id);
         const out = this.previewOutbox.get(socket.id);
         if (out?.timer) clearTimeout(out.timer);
         this.previewOutbox.delete(socket.id);
@@ -577,6 +600,16 @@ export class RealtimeRoomManager {
   }
 
   private async handleJoinCanvas(socket: Socket, canvasId: string, password?: string) {
+    const limit = this.socketLimits.get(socket.id)?.join.consume(socket.id);
+    if (!limit) return;
+    if (!limit.allowed) {
+      socket.emit('error', {
+        code: 'RATE_LIMITED',
+        message: '加入畫布的嘗試次數過多，請稍後再試',
+        retryAfterSeconds: limit.retryAfterSeconds,
+      });
+      return;
+    }
     const canvas = typeof canvasId === 'string' ? getCanvasById(canvasId) : null;
     if (!canvas) {
       socket.emit('error', { code: 'CANVAS_NOT_FOUND', message: '畫布不存在' });
@@ -1299,17 +1332,36 @@ export class RealtimeRoomManager {
     });
   }
 
-  private handleBinaryPacket(socket: Socket, rawBuffer: Buffer | Uint8Array) {
+  private handleBinaryPacket(socket: Socket, rawBuffer: unknown) {
+    if (!(rawBuffer instanceof Uint8Array)) {
+      socket.emit('error', { code: 'INVALID_PACKET', message: '二進位封包格式無效' });
+      return;
+    }
+    const maxBytes = socket.data.isGuest ? MAX_GUEST_BINARY_PACKET_BYTES : MAX_BINARY_PACKET_BYTES;
+    if (rawBuffer.byteLength > maxBytes) {
+      socket.emit('error', { code: 'PACKET_TOO_LARGE', message: '二進位封包超過大小上限' });
+      return;
+    }
+    const limits = this.socketLimits.get(socket.id);
+    if (!limits) return;
+    const now = Date.now();
+    if (!limits.binary.consume(1, now)) {
+      if (now >= limits.nextBinaryWarningAt) {
+        limits.nextBinaryWarningAt = now + 1000;
+        socket.emit('error', { code: 'RATE_LIMITED', message: '二進位封包傳送太快，請稍後再試' });
+      }
+      return;
+    }
     try {
       const packet = decodePacket(rawBuffer) as AtelierPacket;
 
-      // Binary packets bypass the socket.use gate, so repeat its room check here
+      // Binary packets dispatch separately from the room event handlers.
       const canvasId = (packet as { canvasId?: string }).canvasId;
       if (packet.type !== 'JOIN_CANVAS' && !socket.rooms.has(`canvas_${canvasId}`)) return;
 
       switch (packet.type) {
         case 'JOIN_CANVAS':
-          this.handleJoinCanvas(socket, packet.canvasId);
+          void this.handleJoinCanvas(socket, packet.canvasId, packet.roomPassword);
           break;
         case 'LEAVE_CANVAS':
           this.handleLeaveCanvas(socket, packet.canvasId);

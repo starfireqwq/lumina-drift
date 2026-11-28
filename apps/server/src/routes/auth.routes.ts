@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { FastifyPluginAsync, FastifyRequest } from 'fastify';
 import {
   AuthResponse,
@@ -15,12 +16,20 @@ import {
   updateUserProfile,
   verifyPassword,
 } from '../services/auth.service';
+import { getClientIp, sendRateLimit } from '../utils/http-rate-limit';
+import { SlidingWindowRateLimiter } from '../utils/rate-limiter';
 
 export const authRoutes: FastifyPluginAsync = async (fastify) => {
+  const loginLimiter = new SlidingWindowRateLimiter({ windowMs: 10 * 60_000, max: 10 });
+  const registerLimiter = new SlidingWindowRateLimiter({ windowMs: 60 * 60_000, max: 10 });
+  const guestLimiter = new SlidingWindowRateLimiter({ windowMs: 60_000, max: 15 });
+
   // avatarUrl is a data URL: inside the token it pushes every request past Node's 16KB header limit.
   // `authenticate` re-reads the account anyway, so the token only needs identity.
   const signToken = (u: UserPayload) =>
-    fastify.jwt.sign({ id: u.id, username: u.username, displayName: u.displayName, serverRole: u.serverRole });
+    fastify.jwt.sign({
+      id: u.id, username: u.username, displayName: u.displayName, serverRole: u.serverRole, jti: randomUUID(),
+    });
 
   const clearUnusedGuest = async (request: FastifyRequest, userId: string) => {
     if (!request.headers.authorization) return;
@@ -34,6 +43,8 @@ export const authRoutes: FastifyPluginAsync = async (fastify) => {
 
   // POST /api/auth/guest - Instantly create guest identity with valid JWT
   fastify.post<{ Body: { displayName?: string } }>('/guest', async (request, reply) => {
+    const limit = guestLimiter.consume(getClientIp(request));
+    if (!limit.allowed) return sendRateLimit(reply, limit.retryAfterSeconds);
     try {
       const user = await registerGuestUser(request.body?.displayName);
       const token = signToken(user);
@@ -45,6 +56,8 @@ export const authRoutes: FastifyPluginAsync = async (fastify) => {
   });
   // POST /api/auth/register
   fastify.post<{ Body: RegisterDto }>('/register', async (request, reply) => {
+    const limit = registerLimiter.consume(getClientIp(request));
+    if (!limit.allowed) return sendRateLimit(reply, limit.retryAfterSeconds);
     const { username, password, displayName } = request.body || ({} as RegisterDto);
 
     if (typeof username !== 'string' || typeof password !== 'string' || !username.trim() || !password) {
@@ -59,7 +72,7 @@ export const authRoutes: FastifyPluginAsync = async (fastify) => {
       const user = await registerUser({
         username,
         password,
-        displayName: typeof displayName === 'string' && displayName.trim() ? displayName : username,
+        displayName: displayName === undefined ? username : displayName,
         serverRole: 'member',
       });
 
@@ -80,24 +93,36 @@ export const authRoutes: FastifyPluginAsync = async (fastify) => {
       return reply.code(400).send({ error: '請輸入帳號與密碼' });
     }
 
-    const user = findUserByUsername(username);
-    if (!user || !user.passwordHash) {
-      return reply.code(401).send({ error: '帳號或密碼錯誤' });
-    }
+    const key = `${getClientIp(request)}:${username.trim().toLowerCase()}`;
+    const attempt = loginLimiter.reserve(key);
+    if (!attempt.allowed) return sendRateLimit(reply, attempt.retryAfterSeconds);
+    try {
+      const user = findUserByUsername(username);
+      if (!user?.passwordHash || !(await verifyPassword(password, user.passwordHash))) {
+        loginLimiter.record(key);
+        return reply.code(401).send({ error: '帳號或密碼錯誤' });
+      }
+      if (!user.isActive) {
+        return reply.code(403).send({ error: '此帳號已被管理員停用' });
+      }
 
-    const isMatch = await verifyPassword(password, user.passwordHash);
-    if (!isMatch) {
-      return reply.code(401).send({ error: '帳號或密碼錯誤' });
+      loginLimiter.clear(key);
+      const payload = toUserPayload(user);
+      const token = signToken(payload);
+      await clearUnusedGuest(request, payload.id);
+      const res: AuthResponse = { token, user: payload };
+      return reply.send(res);
+    } finally {
+      attempt.release();
     }
-    if (!user.isActive) {
-      return reply.code(403).send({ error: '此帳號已被管理員停用' });
-    }
+  });
 
-    const payload = toUserPayload(user);
-    const token = signToken(payload);
-    await clearUnusedGuest(request, payload.id);
-    const res: AuthResponse = { token, user: payload };
-    return reply.send(res);
+  fastify.post('/refresh', {
+    preHandler: [fastify.authenticate],
+    handler: async (request): Promise<AuthResponse> => {
+      const user = request.user as UserPayload;
+      return { token: signToken(user), user };
+    },
   });
 
   // GET /api/auth/me
