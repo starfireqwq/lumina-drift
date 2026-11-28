@@ -1,0 +1,255 @@
+# Lumina Drift（流光）v1.6.0 全平台安全加固、效能優化與專業工作流實作藍圖（Phase 0 ～ Phase 6）
+
+> **文件用途**：作為跨聊天室接續開發的唯一事實來源（Single Source of Truth）。每次切換聊天室開始或結束一個 Phase 時，請更新本文件的「總覽進度表」與對應 Phase 的核取方塊（`- [x]`）及交接紀錄，確保不會遺漏任何需求與已驗證脈絡。
+>
+> **基準版本**：`v1.5.0`（`main` 分支 commit `f01738d`）
+> **適用專案**：`C:\Users\KHUser\Downloads\lumina-drift-open-source`
+> **適用平台**：桌面端（Windows / macOS / Linux Electron）、Web 瀏覽器、行動端（Android 原生 WebView App / iPadOS & 手機觸控瀏覽器）
+> **明確排除項目**：本藍圖**不包含**「3D 基礎幾何／3D 人偶參考」功能（依專案方向刻意略過，請勿自行加回）。
+
+---
+
+## 一、總覽進度表（跨聊天室追蹤）
+
+| 階段 | 優先級 | 主題 | 對應版本目標 | 建議執行模式 | 狀態 | 最後更新 / Commit |
+| :--- | :---: | :--- | :---: | :---: | :---: | :--- |
+| **Phase 0** | **P0 急件** | 安全加固、WebGL 斷線自癒與資料完整性防護（Electron IPC／後端安全／WebGL Context 復原／ZIP 與剪貼簿防護） | `v1.6.0-alpha.1` | 單聊天室 | `待開始` | — |
+| **Phase 1** | **P0 效能** | 記憶體防線、Worker 化架構瘦身與 `CanvasWorkspace` 渲染隔離（Undo Byte Budget／IO & 填色 Worker／單體拆解） | `v1.6.0-alpha.2` | `/teamwork` 或 `/swarm` | `待開始` | — |
+| **Phase 2** | **P0 行動端** | 行動端與觸控大躍進（Android 零阻塞串流存檔、高頻採樣＋筆觸預測、智慧防誤觸、ColorDrop 拖色調容差與純粹模式） | `v1.6.0-beta.1` | `/teamwork` | `待開始` | — |
+| **Phase 3** | **P1 效率 UI** | 繪師高頻工作流三大件（圖層搜尋多維篩選、同畫布獨立檢視窗 New View、可視化歷史面板與 Dock 工作區預設集） | `v1.6.0-beta.2` | `/teamwork` | `待開始` | — |
+| **Phase 4** | **P1 手感／調色** | 筆觸手感與視覺專業化（起收筆收尖／後修正、非破壞性用紙紋理、色域遮罩、即時直方圖、濾鏡分屏與防盜浮水印匯出） | `v1.6.0-rc.1` | `/teamwork` | `待開始` | — |
+| **Phase 5** | **P2 動畫專業** | TVPaint 級逐格動畫與向量深化（RAM Proxy 24fps 預快取、透光台 Out-of-Pegs 離位描繪、高速翻頁鍵與向量線簡化） | `v1.6.0-rc.2` | 單聊天室 或 `/teamwork` | `待開始` | — |
+| **Phase 6** | **P2 收尾發布** | 全平台回歸驗證、效能壓測、四語系 100% 覆蓋、文件更新與 `v1.6.0` 發布收尾 | `v1.6.0` | 單聊天室 | `待開始` | — |
+
+---
+
+## 二、共通開發與驗證紀律（所有 Phase 皆須遵守）
+
+1. **遵守 [AGENTS.md](../AGENTS.md)**：先定位再讀取（單次最多 150 行，禁止從頭到尾或連續分段讀取大型檔案）、禁止任何丟棄工作樹的 git 指令、絕對保留本機 `AGENTS.md` 修改與 `apps/server/data/` 且禁止納入 `git add`、嚴格保護 Port 3000 常駐伺服器、PowerShell 禁止使用 `&&`（改用 `; if ($LASTEXITCODE -eq 0) { ... }`）。
+2. **雙模型協作（Orchestrator + Codex CLI）**：
+   - 主代理負責符號定位、依賴分析、拆解明確規格（Spec）、`git status` / `git diff` Code Review、隔離式 Electron 實測、更新本文件與分批提交。
+   - 程式碼實作、重構、四語系翻譯與單元測試一律派發給 `codex exec -m gpt-6.2-sol -c project_doc_max_bytes=0 -c model_reasoning_effort="xhigh" -s workspace-write -C C:\Users\KHUser\Downloads\lumina-drift-open-source -o <暫存摘要檔>`。
+   - **鐵律**：呼叫 `codex exec` 時務必在 Prompt 開頭明確聲明其為 **Worker 角色並禁止遞迴呼叫 codex CLI**，且僅輸出 5 行內精簡摘要避免燒額度。
+3. **隔離 Electron 實測**：每次桌面端自動化測試必須設定獨立的 `APPDATA`、`LOCALAPPDATA` 與 `--user-data-dir`，以及 `PORT=0` 的臨時伺服器，絕不可影響本機日常環境。
+4. **四語系同步**：所有新增 UI 文字與錯誤訊息必須同步補齊 `zh-TW`、`zh-CN`、`en-US`、`ja-JP`（`apps/client/src/locales/`），並通過 `npx tsx apps/client/scripts/i18n-coverage.check.ts`。
+5. **單機與多人一致性**：所有畫布／圖層／工具狀態變更須明確區分離線單機（`offlineStore.ts`）與多人房間（Socket + Server ACL）；純本機檢視功能（New View、Predicted Stroke、紙紋預覽、色域遮罩、RAM Proxy）不得干擾多人房間隊友。
+6. **公開操作前確認**：涉及遠端 `git push`、建立 tag 或公開發布前，必須先徵詢使用者同意。
+
+---
+
+## 三、分階段詳細實作規格
+
+### Phase 0（P0 急件）：安全加固、WebGL 斷線自癒與資料完整性防護
+> **建議執行模式**：單聊天室（主代理拆 4 張單一模組工單依序派發給 Codex `xhigh`，逐張審查與實測最穩）
+> **目標**：徹底消除靜態稽核發現的 8 項高／中風險安全漏洞與穩定性隱患（Electron IPC 權限、後端 CORS／Rate Limit／頭像注入／Socket 封包上限、全平台 WebGL Context Lost 黑屏、ZIP 炸彈與 `localStorage` 剪貼簿崩潰）。
+
+#### 任務清單
+- [ ] **0.1 Electron IPC 權限閉環、路徑授權表與視窗沙盒強化**
+  - 目標檔案：`apps/client/electron/main.ts`、`apps/client/electron/preload.ts`、`apps/client/index.html`
+  - 補齊 `isAuthorizedMainSender(event)` 檢查：`lumina:pick-save-path`、`lumina:save-file`、`lumina:open-file`、`lumina:consume-pending`、`atelier:get-server-status`、`atelier:start-server`、`atelier:stop-server`、`fonts:listLocal`。
+  - 建立工作階段授權路徑白名單 `authorizedProjectPaths = new Set<string>()`：僅 `showOpenDialog`、`showSaveDialog`、`second-instance` 命令列與 `pendingLuminaPath` 可註冊路徑；`lumina:save-file` 收到 `existingFilePath` 若未命中白名單，一律降級彈出另存新檔對話框。
+  - `BrowserWindow.webPreferences` 顯式啟用 `sandbox: true`；監聽 `will-navigate` 攔截非打包本機頁或非開發伺服器的外部跳轉（合法 `http:`/`https:` 轉 `shell.openExternal`）；生產環境透過 `webRequest.onHeadersReceived` 注入嚴格 CSP（禁止 `unsafe-eval`，限制 `script-src 'self'`，保留 `blob:`/`data:` 供圖片與 Worker）。
+- [ ] **0.2 伺服端安全加固（CORS、Rate Limiting、認證與輸入驗證、Socket 限流）**
+  - 目標檔案：`apps/server/src/utils/rate-limiter.ts`（新增）、`apps/server/src/app.ts`、`apps/server/src/config.ts`、`apps/server/src/routes/auth.routes.ts`、`apps/server/src/routes/canvas.routes.ts`、`apps/server/src/services/auth.service.ts`、`apps/server/src/realtime/room-manager.ts`
+  - **嚴格 CORS**：`app.ts` 尊重 `config.corsOrigin`；當設定為 `*` 時不再對任意來源反射 `credentials: true`，改以明確信任來源白名單＋自動放行 `https://appassets.androidplatform.net`、`capacitor://localhost`、區網 RFC1918／Tailscale 與 `localhost`；僅針對受信任來源回應 `Access-Control-Allow-Private-Network: true`。
+  - **輕量滑動視窗 Rate Limiter**（不增加重依賴）：
+    - `POST /api/auth/login`：每 IP + username 10 分鐘內最多 10 次失敗，超過回 `429` 與 `Retry-After`。
+    - `POST /api/auth/register`：每 IP 每小時最多 10 次。
+    - `POST /api/auth/guest`：每 IP 每分鐘最多 15 次，並定時清理超過 24 小時無活動且無畫布關聯之過期訪客記錄。
+    - `POST /api/canvases/join` 與 `X-Room-Password` 驗證失敗：每 IP + canvasId 每 5 分鐘最多 12 次。
+  - **Socket.IO 限流與封包上限分級**：per-socket 令牌桶限流（`binary_packet` 每秒上限 120 封包、`join_canvas` 每分鐘 20 次）；單一 `binary_packet` 上限收斂至 32MB（防止單包 100MB 耗盡記憶體 DoS），拒絕異常體積未認證封包。
+  - **個人資料驗證（`auth.service.ts`）**：`displayName` 去除控制字元且限 1–40 字元；`avatarUrl` 僅接受 `null`、`https://...` 或 `data:image/(png|jpeg|webp);base64,...`（嚴禁 `svg+xml` 與 `javascript:`），長度上限 256 KB。
+  - **JWT 過期與無感續期**：預設 `expiresIn: process.env.JWT_EXPIRES_IN || '30d'`，新增 `POST /api/auth/refresh` 供前端於剩餘 < 7 天時無感續期，並於 `apps/client/src/services/api.ts` 串接自動續期。
+- [ ] **0.3 全平台 WebGL Context Lost / Restored 完整無損自癒管線**
+  - 目標檔案：`apps/client/src/components/CanvasWorkspace.tsx`、`apps/client/src/engine/LayerManager.ts`、`apps/client/src/engine/TileEngine.ts`、`apps/client/src/engine/TileAtlas.ts`、`apps/client/src/engine/MipmapView.ts`
+  - 在 PixiJS `app.canvas` 監聽 `webglcontextlost`（呼叫 `event.preventDefault()`）與 `webglcontextrestored`。
+  - **Lost**：立即安全中斷進行中筆觸與 rAF、釋放失效 PBO/Sync 物件，顯示四語系非破壞性復原遮罩，禁止髒寫入。
+  - **Restored**：重建 PixiJS Renderer / `TileAtlas` / Filter 管線（含 Layer Color、Layer Effects、Soft Proof LUT），從 CPU 壓縮冷瓦片與 `offlineStore` 優先重新上傳可視區瓦片並恢復互動狀態。
+- [ ] **0.4 ZIP 炸彈與 Zip Slip 防禦、剪貼簿遷移 IndexedDB 與儲存空間配額保護**
+  - 目標檔案：`apps/client/src/engine/zipSafeGuard.ts`（新增）、`apps/client/src/engine/ExternalProjectImporter.ts`、`apps/client/src/engine/LuminaProjectEngine.ts`、`apps/client/src/services/clipboardStore.ts`（新增）、`apps/client/src/components/CanvasWorkspace.tsx`、`apps/client/src/services/offlineStore.ts`
+  - **ZIP 防禦**：解壓 `.lumina` / `.kra` 前驗證條目路徑不含 `..` 或絕對路徑、條目數 ≤ 10,000、單檔解壓 ≤ 256MB、總解壓 ≤ 1.5GB（受限／行動裝置 512MB），超限優雅中止並回報四語系錯誤訊息。
+  - **剪貼簿遷移**：將 `CanvasWorkspace.tsx` 寫入 `localStorage` 的 Base64 點陣剪貼簿改為「記憶體熱快取 + IndexedDB（`lumina_clipboard_v1`）存 LZ4 壓縮瓦片」，徹底根治 5MB `QuotaExceededError` 與主執行緒同步卡頓。
+  - **儲存配額監控**：`offlineStore.ts` 呼叫 `navigator.storage?.persist?.()` 與 `estimate?.()`；空間不足或捕獲 `QuotaExceededError` 時安全降級並於 UI 提示使用者。
+- [ ] **0.5 四語系補齊與全套驗證**
+  - 補齊 `zh-TW` / `zh-CN` / `en-US` / `ja-JP` 錯誤提示與復原遮罩文字，擴充後端安全測試與前端單元測試，執行隔離式 Electron 實測（主動呼叫 `WEBGL_lose_context` 驗證自癒）。
+
+#### 驗收標準
+- `pnpm -r build`、`pnpm --filter @atelier/client build:electron` 全數通過。
+- `npx tsx apps/client/scripts/ui-logic.check.ts`、`npx tsx apps/client/scripts/i18n-coverage.check.ts` 通過。
+- `pnpm --filter @atelier/server test` 全數通過（含新增 Rate Limit 429、CORS 限制、頭像 XSS/超長攔截、JWT refresh 與 Socket 封包上限測試）。
+- 新增隔離式 Electron 煙霧測試 `apps/client/scripts/v16-phase0-security-webgl-recovery-electron-smoke.check.cjs` 全過（`0 console errors, 0 page errors`；驗證 `WEBGL_lose_context` → `restoreContext` 畫布無損復原、未授權路徑寫入保護與大選區 IndexedDB 剪貼簿複製貼上）。
+
+#### 交接紀錄
+- **狀態**：`待開始`
+- **相關提交**：—
+- **實際驗證結果**：—
+- **下一階段接續點**：Phase 1（記憶體防線、Worker 化架構瘦身與 `CanvasWorkspace` 渲染隔離）。
+
+---
+
+### Phase 1（P0 效能）：記憶體防線、Worker 化架構瘦身與渲染隔離
+> **建議執行模式**：`/teamwork` 或 `/swarm`（1.1 記憶體上限、1.2 Worker 化、1.3 元件與引擎拆解可低衝突並行）
+> **目標**：根治手機／平板大畫布 OOM、消除大檔開檔／填色主執行緒長任務，並解除 `CanvasWorkspace.tsx`（492KB）頂層整樹重渲染瓶頸。
+
+#### 任務清單
+- [ ] **1.1 `ScopedUndoManager` 記憶體位元組上限（Byte Budget）與效能監控列**
+  - 目標檔案：`apps/client/src/engine/ScopedUndoManager.ts`、`apps/client/src/engine/gpuProfile.ts`、`apps/client/src/components/SettingsModal.tsx`
+  - 為 `ScopedUndoOp` 計算 `estimatedBytes`；依裝置記憶體動態設定上限（受限裝置 128MB／平板 256MB／桌面 768MB，支援設定 256MB–2GB）。
+  - 新增 `trimToByteBudget(targetBytes)` 與 `emergencyTrim(ratio)`（保留最近至少 5 步，其餘釋放記憶體），並串接全域 `lumina-memory-pressure` 事件。
+  - 於設定視窗效能頁與可選狀態列顯示即時「GPU Tile VRAM / Undo 記憶體 / 儲存空間」指標。
+- [ ] **1.2 核心重運算 Worker 化（`project-io.worker.ts` & `geometry-fill.worker.ts`）**
+  - 目標檔案：`apps/client/src/workers/project-io.worker.ts`（新增）、`apps/client/src/engine/projectIoWorkerClient.ts`（新增）、`apps/client/src/workers/geometry-fill.worker.ts`（新增）、`apps/client/src/engine/geometryFillWorkerClient.ts`（新增）、`ExternalProjectImporter.ts`、`LuminaProjectEngine.ts`、`useFillTools.ts`、`PuppetWarpEngine.ts`
+  - 將 `.lumina`（`ltiles-v1` LZ4）、`.psd`（`psdTileDecoder` / `psdTileExporter`）、`.kra`（`kraDecoder` / `kraEncoder`）移至背景 Worker 並使用 `ArrayBuffer` Transferable 零拷貝傳輸與取消訊號（AbortSignal）。
+  - 將大範圍（> 1024×1024 px）油漆桶、圍住塗抹、間隙填充筆與操控變形網格計算移至 `geometry-fill.worker.ts`（小區域維持主執行緒直跑以保極低延遲）。
+- [ ] **1.3 `CanvasWorkspace.tsx` 高頻狀態切片與 `LayerManager.ts` 模組拆解**
+  - 目標檔案：`apps/client/src/components/workspace/workspaceRuntimeStore.ts`（新增）、`apps/client/src/components/CanvasWorkspace.tsx`、`apps/client/src/engine/LayerManager.ts`、`apps/client/src/engine/LayerThumbnailService.ts`（新增）、`apps/client/src/engine/LayerContextRecovery.ts`（新增）
+  - 使用 `useSyncExternalStore` 抽出高頻狀態（`animFrame`、`animPlaying`、`cursorTelemetry`、`saveProgress`、`memoryStats`），搭配關鍵子面板 `React.memo` 穩定化，大幅降低畫筆繪製與動畫播放期間的 DOM reconciliation。
+  - 將 `LayerManager.ts`（277KB）依職責拆分出縮圖服務與 Context 復原模組，維持 100% 公開 API 向後相容。
+
+#### 驗收標準
+- `pnpm -r build`、`ui-logic.check.ts`、`i18n-coverage.check.ts`、`@atelier/server test` 全數通過。
+- 新增單元測試驗證 Undo Byte Budget 精準裁切與 `emergencyTrim`、Worker 編解碼與大面積填色結果與同步版本逐像素一致。
+- 隔離式 Electron 實測驗證 5100×8500 大檔開檔／存檔與間隙填充期間 UI 進度條流暢可操作且無長凍結。
+
+#### 交接紀錄
+- **狀態**：`待開始`
+- **相關提交**：—
+- **實際驗證結果**：—
+
+---
+
+### Phase 2（P0 行動端）：行動端與觸控大躍進（Android 原生升級 + Procreate 級手感）
+> **建議執行模式**：`/teamwork`（Android Java 原生層、Pointer/Stroke 低延遲管線、觸控 UI/ColorDrop 可並行推進）
+> **目標**：徹底根治 Android 大檔存檔凍結 ANR、導入 120Hz 高頻採樣＋筆觸預測＋智慧手掌防誤觸，並落地 Procreate 級 ColorDrop 拖色調容差、滑桿記憶刻度與行動端純粹模式。
+
+#### 任務清單
+- [ ] **2.1 Android 原生層重構（零阻塞本機串流存檔、網段安全、原生防誤觸與記憶體事件）**
+  - 目標檔案：`apps/client/android/AndroidManifest.xml`、`apps/client/android/res/xml/network_security_config.xml`（新增）、`apps/client/android/src/com/luminadrift/paint/MainActivity.java`、`ProjectFiles.java`、`LuminaWebView.java`（新增）、`apps/client/android/android-bridge.js`
+  - **廢除同步 `window.prompt()` 32KB Base64 傳輸**：改於 Java 啟動僅綁定 `127.0.0.1:0` 的輕量本機串流接收端，搭配隨機 256-bit `X-Lumina-Bridge-Token`；前端 `fetch` 直接串流傳送 `Blob`（零 Base64、零主執行緒阻塞），再由 SAF 非同步寫入目標 Uri 並回報進度。
+  - **原生手掌防誤觸（`LuminaWebView.java`）**：攔截 `MotionEvent.TOOL_TYPE_PALM` 與觸控筆活動 500ms 內大接觸面單指誤觸（保留 2/3/4 指手勢）。
+  - **安全與生命週期**：啟用 `android:largeHeap="true"` 與 `network_security_config.xml`（僅區網／Tailscale／localhost 允許 HTTP，公網強制 HTTPS）；將 `MIXED_CONTENT_ALWAYS_ALLOW` 收斂為 `MIXED_CONTENT_COMPATIBILITY_MODE`；實作 `onTrimMemory` 通知前端釋放快取與 `onPause` 暫停動畫並 flush 離線儲存。
+- [ ] **2.2 高頻採樣（`getCoalescedEvents`）、筆觸預測疊層（`getPredictedEvents`）與跨平台智慧防誤觸**
+  - 目標檔案：`apps/client/src/components/workspace/tools/useCanvasPointer.ts`、`apps/client/src/engine/StrokePipeline.ts`、`apps/client/src/engine/BrushRenderer.ts`、`apps/client/src/engine/touchGestures.ts`
+  - 完整串接 `getCoalescedEvents()` 保留所有幀間壓力／傾斜／旋轉點。
+  - 於 PixiJS 建立輕量 `predictedStrokeContainer` 繪製 `getPredictedEvents()`（最多前 2 點），下一幀即清空重繪（不汙染真實瓦片與多人封包），並於設定提供開關。
+  - `touchGestures.ts` 升級 `palmRejectionMode: 'off' | 'smart' | 'stylus-only'`（相容舊設定遷移）：觸控筆懸浮／落筆後 650ms 內智慧忽略單指繪圖與 `width/height > 38px` 大面積接觸。
+- [ ] **2.3 Procreate 級互動：ColorDrop 拖色填滿＋滑動調容差、滑桿記憶刻度與「純粹模式」**
+  - 目標檔案：`apps/client/src/components/workspace/ColorDropController.ts`（新增）、`apps/client/src/components/workspace/TouchCanvasChrome.tsx`、`apps/client/src/components/workspace/BrushSideSliders.tsx`、`apps/client/src/components/ColorWheelStudio.tsx`
+  - **ColorDrop**：從色球拖曳色塊至畫布放開即填色；停留 > 350ms 不鬆手即進入即時填色預覽與頂部「容差閾值條（0%–100%）」，左右滑動即時調容差、鬆手提交單步 Undo 與多人同步。
+  - **滑桿記憶刻度（Bookmarks）**：筆刷大小與不透明度側邊滑桿支援釘選最多 4 組常用值（持久化至 `localStorage`），輕點即跳轉。
+  - **行動端純粹模式（Simple Mode）與慣用手翻轉**：一鍵切換「專業模式 ↔ 純粹模式」（畫布可視面積 > 90%）與左右手側邊滑桿翻轉。
+
+#### 驗收標準
+- Android Gradle / `scripts/package-android.mjs` 編譯打包無錯誤，驗證本機串流存檔零 `prompt()` 阻塞。
+- 前端單元測試涵蓋 Coalesced/Predicted 點過濾、Smart Palm Rejection 狀態機、ColorDrop 容差計算與滑桿記憶點持久化。
+- 隔離式 Electron（模擬行動／觸控裝置）實測 `v16-phase2-mobile-touch-colordrop-electron-smoke.check.cjs` 全過，四語系 100% 覆蓋。
+
+#### 交接紀錄
+- **狀態**：`待開始`
+- **相關提交**：—
+- **實際驗證結果**：—
+
+---
+
+### Phase 3（P1 效率 UI）：繪師高頻工作流三大件
+> **建議執行模式**：`/teamwork`（圖層篩選、New View 面板、歷史面板與工作區預設集完全模組化）
+> **目標**：大幅提升大專案（90+ 圖層）與日常完稿效率，補齊 CSP／Krita／Photoshop 繪師最常用的三大核心面板。
+
+#### 任務清單
+- [ ] **3.1 圖層面板搜尋與多維篩選列（對齊 CSP）**
+  - 目標檔案：`apps/client/src/components/workspace/layerFilterUtils.ts`（新增）、`apps/client/src/components/LayerPanel.tsx`
+  - 頂部可折疊搜尋列（`Ctrl+Shift+F`）：支援關鍵字模糊搜尋（自動展開命中資料夾路徑）、多維篩選膠囊（僅可見／圖層類型／CSP 8 種標籤色／草稿染色／圖層效果／參照層／多人模式「僅我的圖層」），顯示匹配計數與一鍵清除；篩選中安全鎖定跨層拖曳重排。
+- [ ] **3.2 同畫布即時同步檢視窗（New View / 灰階明度檢查窗）**
+  - 目標檔案：`apps/client/src/components/CanvasMirrorViewPanel.tsx`（新增）、`apps/client/src/components/workspace/dockStore.ts`、`panelIcons.tsx`、`LayerManager.ts`
+  - 註冊新 Dock 面板 `mirrorView`（支援停靠、懸浮、縮小球，`dockStore` 平滑遷移 `v5 → v6`）。
+  - 採節流低解析代理合成（15–20fps，零重複重跑 Pixi 場景），支援獨立縮放／平移、**一鍵水平翻轉**、**一鍵 Rec.709 灰階明度檢查**、切換用紙與輔助線；純本機視圖不佔多人頻寬。
+- [ ] **3.3 可視化歷史紀錄面板（History Panel）與 Dock 工作區佈局預設集**
+  - 目標檔案：`apps/client/src/components/HistoryPanel.tsx`（新增）、`apps/client/src/engine/ScopedUndoManager.ts`、`apps/client/src/components/WorkspacePresetsMenu.tsx`（新增）、`apps/client/src/components/workspace/dockStore.ts`
+  - `ScopedUndoOp` 擴充四語系動作標籤（`labelKey`）、時間戳、目標圖層名與 `estimatedBytes`；`HistoryPanel` 支援視覺化時間線一鍵多步跳轉（Undo/Redo）與底部記憶體佔用顯示。
+  - `dockStore.ts` 新增 4 套內建工作區預設集（插畫標準／漫畫分鏡／逐格動畫／多人繪茶），並支援儲存自訂預設、還原預設與 `.lumina-workspace.json` 匯出入。
+
+#### 驗收標準
+- 單元測試涵蓋圖層多維篩選、New View 灰階計算、`dockStore` `v5 → v6` 遷移與工作區匯出入、HistoryPanel 跳步一致性。
+- 四語系 100% 覆蓋；隔離式 Electron 實測驗證 3 大面板與多工作區切換零報錯。
+
+#### 交接紀錄
+- **狀態**：`待開始`
+- **相關提交**：—
+- **實際驗證結果**：—
+
+---
+
+### Phase 4（P1 手感／調色）：筆觸手感與視覺專業化
+> **建議執行模式**：`/teamwork`
+> **目標**：補齊 SAI／CSP／Krita／Photoshop 標竿級手繪筆感、紙紋肌理、專業調色輔助與社群發布作品保護能力。
+
+#### 任務清單
+- [ ] **4.1 筆刷「起收筆自動收尖（Start/End Taper）」與「筆劃後修正（Post-Correction）」**
+  - 目標檔案：`packages/shared/src/brush/brush-dynamics.ts`、`packages/shared/src/brush/stabilizer.ts`、`apps/client/src/workers/stroke.worker.ts`、`apps/client/src/components/BrushEnginePanel.tsx`
+  - 新增 `taperStartPx`、`taperEndPx`、`taperMinSizeRatio`、`taperOpacity` 與 `postCorrection (0–10)`；落筆結束時對點串執行可調平滑重採樣並經 ping-pong 預覽緩衝無損重繪提交。
+- [ ] **4.2 非破壞性「用紙紋理質感（Canvas Paper Texture）」系統**
+  - 目標檔案：`packages/shared/src/types/canvas.ts`、`apps/client/src/engine/paperTexture.ts`（新增）、`LayerManager.ts`、`ExportEngine.ts`、`LayerPanel.tsx`
+  - 內建 6 種程式化無縫 256×256 紙紋（冷壓水彩紙／細紋素描紙／粗麻畫布／和紙纖維／牛皮紙／網點紙基），於底部「用紙」彈窗控制紋理、縮放（25%–400%）、強度（0%–100%）與混合模式，非破壞性渲染並支援匯出烘焙。
+- [ ] **4.3 色域遮罩（Gamut Mask）、色階／曲線即時直方圖與濾鏡分屏拉桿**
+  - 目標檔案：`apps/client/src/engine/color/gamutMask.ts`（新增）、`ColorWheelStudio.tsx`、`AdjustmentLayerDialog.tsx`、`ColorCurvesModal.tsx`、`LayerFilterDialog.tsx`
+  - HSV 色輪疊加可旋轉多邊形色域遮罩（含互補／類比／三元組／氣氛主色預設與取色吸附開關）。
+  - 色階與曲線彈窗即時繪製 Luminance / R / G / B 256-bin 直方圖（耗時 < 3ms）。
+  - 濾鏡預覽新增可拖曳「處理前｜處理後」分屏對比拉桿。
+- [ ] **4.4 作品保護匯出：自訂浮水印與抗 AI 微擾（Noise Shield）**
+  - 目標檔案：`apps/client/src/engine/exportWatermark.ts`（新增）、`apps/client/src/components/ExportModal.tsx`、`apps/client/src/engine/ExportEngine.ts`
+  - 匯出影像支援文字／PNG 簽名浮水印（單角或斜向平鋪、角度／不透明度可調與預設保存）及可調強度（低／中／高）高頻微擾保護雜訊。
+
+#### 驗收標準
+- `@atelier/shared` 與 `@atelier/client` 單元測試涵蓋 Taper 曲線、Post-Correction 座標收斂、無縫紙紋生成、色域遮罩點吸附、256-bin 直方圖統計與浮水印合成。
+- 四語系 100% 覆蓋；隔離式 Electron 實測全數通過。
+
+#### 交接紀錄
+- **狀態**：`待開始`
+- **相關提交**：—
+- **實際驗證結果**：—
+
+---
+
+### Phase 5（P2 動畫專業）：TVPaint 級逐格動畫與向量工具深化
+> **建議執行模式**：單聊天室 或 `/teamwork`
+> **目標**：讓 Lumina Drift 的逐格動畫流程邁向獨立動畫師與工作室級順滑度，並補齊向量線簡化與自動接線。
+
+#### 任務清單
+- [ ] **5.1 動畫 RAM Proxy 預渲染快取（Smooth 24fps Playback）**
+  - 目標檔案：`apps/client/src/engine/AnimationFrameCache.ts`（新增）、`AnimationEngine.ts`、`AnimationTimelineBar.tsx`
+  - 依 `frameSignature()` 建立受記憶體上限約束的 LRU 幀快取（行動端 64MB／桌面端 256MB），播放命中快取直接貼圖，背景以 `requestIdleCallback` 預渲染後續幀，並於時間軸頂部呈現綠色快取條與異動自動失效。
+- [ ] **5.2 透光台「離位描繪（Out-of-Pegs）」與高速翻頁鍵（Flipping）**
+  - 目標檔案：`apps/client/src/engine/lightTable.ts`、`LightTableOverlay.tsx`、`LightTableWindow.tsx`、`ShortcutManager.ts`
+  - 支援在畫布直接暫時平移／旋轉／縮放前後參考原畫幀、一鍵歸位（Reset Pegs）與開關偏移，完全不修改原畫像素。
+  - 新增按住熱鍵＋水平拖曳／滾輪在前後 ±3 有畫面原畫格間高速往復翻閱（Flipping），放開自動歸位回當前格。
+- [ ] **5.3 向量線段簡化（Simplify）與自動連接（Connect Lines）**
+  - 目標檔案：`packages/shared/src/vector/vector-math.ts`、`apps/client/src/engine/vectorEditing.ts`、`apps/client/src/components/workspace/tools/useVectorTools.ts`
+  - 實作 RDP＋曲率／筆壓保留向量簡化演算法（點數精簡 40%–70%）與相鄰向量端點容差自動連接。
+
+#### 驗收標準
+- 單元測試涵蓋 `AnimationFrameCache` 命中／失效／LRU 回收、Out-of-Pegs 矩陣變換與歸位、RDP 向量簡化與端點連接。
+- 四語系 100% 覆蓋；隔離式 Electron 實測驗證動畫 RAM Proxy 快取播放、離位描繪與向量簡化零報錯。
+
+#### 交接紀錄
+- **狀態**：`待開始`
+- **相關提交**：—
+- **實際驗證結果**：—
+
+---
+
+### Phase 6（P2 收尾發布）：全平台回歸驗證、壓測與 v1.6.0 發布收尾
+> **建議執行模式**：單聊天室
+> **目標**：完成全工作區整合回歸、效能基準對比、四語系審查與發布文件準備。
+
+#### 任務清單
+- [ ] **6.1 全平台測試矩陣與效能基準比對**
+  - 執行 `pnpm -r build`、`pnpm --filter @atelier/client build:electron`、`ui-logic.check.ts`、`i18n-coverage.check.ts`、`pnpm --filter @atelier/server test` 與所有 `v16-*` 隔離式 Electron 煙霧測試。
+  - 記錄 5100×8500 / 93 層大檔開檔、間隙填充與 Android 串流存檔效能實測數據（與 v1.5.0 對比）。
+- [ ] **6.2 版本號與發布文件收尾（公開發布前徵詢使用者確認）**
+  - 新增 `docs/CHANGELOG-v1.5.0-to-v1.6.0.md`、`docs/RELEASE-NOTES-v1.6.0.md`，更新 `docs/CHANGELOG.md` 與 `README*.md`。
+  - 經使用者明確同意後再執行升版 commit、建立 `v1.6.0` tag 與遠端 `git push`。
+
+#### 交接紀錄
+- **狀態**：`待開始`
+- **相關提交**：—
+- **實際驗證結果**：—
