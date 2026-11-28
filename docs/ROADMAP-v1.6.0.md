@@ -13,7 +13,7 @@
 
 | 階段 | 優先級 | 主題 | 對應版本目標 | 建議執行模式 | 狀態 | 最後更新 / Commit |
 | :--- | :---: | :--- | :---: | :---: | :---: | :--- |
-| **Phase 0** | **P0 急件** | 安全加固、WebGL 斷線自癒與資料完整性防護（Electron IPC／後端安全／WebGL Context 復原／ZIP 與剪貼簿防護） | `v1.6.0-alpha.1` | 單聊天室 | `待開始` | — |
+| **Phase 0** | **P0 急件** | 安全加固、WebGL 斷線自癒與資料完整性防護（Electron IPC／後端安全／WebGL Context 復原／ZIP 與剪貼簿防護） | `v1.6.0-alpha.1` | 單聊天室 | `已完成` | `cc4f905`～`c98d06c`（已本機驗證，待推送） |
 | **Phase 1** | **P0 效能** | 記憶體防線、Worker 化架構瘦身與 `CanvasWorkspace` 渲染隔離（Undo Byte Budget／IO & 填色 Worker／單體拆解） | `v1.6.0-alpha.2` | `/teamwork` 或 `/swarm` | `待開始` | — |
 | **Phase 2** | **P0 行動端** | 行動端與觸控大躍進（Android 零阻塞串流存檔、高頻採樣＋筆觸預測、智慧防誤觸、ColorDrop 拖色調容差與純粹模式） | `v1.6.0-beta.1` | `/teamwork` | `待開始` | — |
 | **Phase 3** | **P1 效率 UI** | 繪師高頻工作流三大件（圖層搜尋多維篩選、同畫布獨立檢視窗 New View、可視化歷史面板與 Dock 工作區預設集） | `v1.6.0-beta.2` | `/teamwork` | `待開始` | — |
@@ -44,13 +44,13 @@
 > **目標**：徹底消除靜態稽核發現的 8 項高／中風險安全漏洞與穩定性隱患（Electron IPC 權限、後端 CORS／Rate Limit／頭像注入／Socket 封包上限、全平台 WebGL Context Lost 黑屏、ZIP 炸彈與 `localStorage` 剪貼簿崩潰）。
 
 #### 任務清單
-- [ ] **0.1 Electron IPC 權限閉環、路徑授權表與視窗沙盒強化**
-  - 目標檔案：`apps/client/electron/main.ts`、`apps/client/electron/preload.ts`、`apps/client/index.html`
-  - 補齊 `isAuthorizedMainSender(event)` 檢查：`lumina:pick-save-path`、`lumina:save-file`、`lumina:open-file`、`lumina:consume-pending`、`atelier:get-server-status`、`atelier:start-server`、`atelier:stop-server`、`fonts:listLocal`。
+- [x] **0.1 Electron IPC 權限閉環、路徑授權表與視窗沙盒強化**
+  - 目標檔案：`apps/client/electron/main.ts`、`apps/client/electron/preload.ts`、`apps/client/index.html`、`apps/client/vite.config.ts`、`apps/client/src/main.tsx`
+  - 補齊 `isAuthorizedMainSender(event)` 檢查：`lumina:pick-save-path`、`lumina:save-file`、`lumina:open-file`、`lumina:consume-pending`、`atelier:get-server-status`、`atelier:start-server`、`atelier:stop-server`、`fonts:listLocal`（及全數主程序 IPC handlers）。
   - 建立工作階段授權路徑白名單 `authorizedProjectPaths = new Set<string>()`：僅 `showOpenDialog`、`showSaveDialog`、`second-instance` 命令列與 `pendingLuminaPath` 可註冊路徑；`lumina:save-file` 收到 `existingFilePath` 若未命中白名單（包含重啟後由 `OfflineSessionStore` 帶入的舊路徑，即使傳入 `onlyExisting: true`），一律優雅降級彈出另存新檔對話框，並於使用者確認後註冊進白名單。
-  - `BrowserWindow.webPreferences` 顯式啟用 `sandbox: true`（`preload.ts` 僅依賴 `electron`，完全相容）；監聽 `will-navigate` 攔截非打包本機頁或非開發伺服器的外部跳轉（合法 `http:`/`https:` 轉 `shell.openExternal`）；透過 `index.html` `<meta http-equiv="Content-Security-Policy">`（兼顧打包版 `file://` 協定，開發模式維持兼容）注入嚴格 CSP：禁止 `unsafe-eval`，限制 `script-src 'self' 'wasm-unsafe-eval'`（**保留 `'wasm-unsafe-eval'` 供 QuickJS 插件沙盒執行**），`connect-src` 放行 `http: https: ws: wss:`（支援自訂區網／Tailscale／Cloudflare Tunnel 多人伺服器），並保留 `blob:`/`data:` 供圖片與 Worker。
-- [ ] **0.2 伺服端安全加固（CORS、Rate Limiting、認證與輸入驗證、Socket 限流）**
-  - 目標檔案：`apps/server/src/utils/rate-limiter.ts`（新增）、`apps/server/src/app.ts`、`apps/server/src/config.ts`、`apps/server/src/routes/auth.routes.ts`、`apps/server/src/routes/canvas.routes.ts`、`apps/server/src/services/auth.service.ts`、`apps/server/src/realtime/room-manager.ts`
+  - `BrowserWindow.webPreferences` 顯式啟用 `sandbox: true`（`preload.ts` 僅依賴 `electron`，完全相容）；監聽 `will-navigate`／`will-redirect` 攔截非打包本機頁或非開發伺服器的外部跳轉（合法 `http:`/`https:` 轉 `shell.openExternal`）；透過 `index.html` `<meta http-equiv="Content-Security-Policy">`（兼顧打包版 `file://` 協定，開發模式維持兼容）注入嚴格 CSP：禁止 `unsafe-eval`，限制 `script-src 'self' 'wasm-unsafe-eval'`（**保留 `'wasm-unsafe-eval'` 供 QuickJS 插件沙盒執行**），`connect-src` 放行 `http: https: ws: wss:`（支援自訂區網／Tailscale／Cloudflare Tunnel 多人伺服器），並保留 `blob:`/`data:` 供圖片與 Worker，並於 `src/main.tsx` 引入 `pixi.js/unsafe-eval` 相容層。
+- [x] **0.2 伺服端安全加固（CORS、Rate Limiting、認證與輸入驗證、Socket 限流）**
+  - 目標檔案：`apps/server/src/utils/rate-limiter.ts`（新增）、`apps/server/src/utils/cors.ts`（新增）、`apps/server/src/utils/http-rate-limit.ts`（新增）、`apps/server/src/app.ts`、`apps/server/src/config.ts`、`apps/server/src/routes/auth.routes.ts`、`apps/server/src/routes/canvas.routes.ts`、`apps/server/src/routes/layer.routes.ts`、`apps/server/src/services/auth.service.ts`、`apps/server/src/services/canvas.service.ts`、`apps/server/src/realtime/room-manager.ts`、`apps/client/src/services/api.ts`、`apps/server/tests/test-v16-phase0-security.ts`（新增）
   - **嚴格 CORS**：`app.ts` 尊重 `config.corsOrigin`；因本專案採 `Authorization: Bearer <JWT>` 不依賴 Cookie，當 `CORS_ORIGIN=*` 時改為 `credentials: false`（停止對任意來源反射 `Access-Control-Allow-Credentials: true`，同時保留遠端網頁端連線 Cloudflare Tunnel 繪茶房的能力）；僅在明確設定非 `*` 信任來源白名單（及自動放行 `https://appassets.androidplatform.net`、`capacitor://localhost`、區網 RFC1918／Tailscale 與 `localhost`）時才開啟 `credentials: true` 與 `Access-Control-Allow-Private-Network: true`。
   - **輕量滑動視窗 Rate Limiter**（不增加重依賴）：
     - `POST /api/auth/login`：每 IP + username 10 分鐘內最多 10 次失敗，超過回 `429` 與 `Retry-After`。
@@ -60,18 +60,18 @@
   - **Socket.IO 限流與封包上限分級**：per-socket 令牌桶限流（`binary_packet` 每秒上限 120 封包、`join_canvas` 每分鐘 20 次）；單一 `binary_packet` 上限收斂至 32MB（防止單包 100MB 耗盡記憶體 DoS），拒絕異常體積未認證封包。
   - **個人資料驗證（`auth.service.ts`）**：`displayName` 去除控制字元且限 1–40 字元；`avatarUrl` 僅接受 `null`、`https://...` 或 `data:image/(png|jpeg|webp);base64,...`（嚴禁 `svg+xml` 與 `javascript:`），長度上限 256 KB。
   - **JWT 過期與無感續期**：預設 `expiresIn: process.env.JWT_EXPIRES_IN || '30d'`，新增 `POST /api/auth/refresh` 供前端於剩餘 < 7 天時無感續期，並於 `apps/client/src/services/api.ts` 串接自動續期。
-- [ ] **0.3 全平台 WebGL Context Lost / Restored 完整無損自癒管線**
+- [x] **0.3 全平台 WebGL Context Lost / Restored 完整無損自癒管線**
   - 目標檔案：`apps/client/src/components/CanvasWorkspace.tsx`、`apps/client/src/engine/LayerManager.ts`、`apps/client/src/engine/TileEngine.ts`、`apps/client/src/engine/TileAtlas.ts`、`apps/client/src/engine/MipmapView.ts`
   - 在 PixiJS `app.canvas` 監聽 `webglcontextlost`（呼叫 `event.preventDefault()`）與 `webglcontextrestored`。
-  - **Lost**：立即安全中斷進行中筆觸與 rAF、釋放失效 PBO/Sync 物件，顯示四語系非破壞性復原遮罩，禁止髒寫入。
+  - **Lost**：立即安全中斷進行中筆觸與 rAF、釋放失效 PBO/Sync 物件，顯示四語系非破壞性復原遮罩，禁止髒寫入（並修補 `LayerManager.clearPreview`／`clearPreviewRegion` 於 `preview.gpu` 釋放後之空值防呆）。
   - **Restored**：重建 PixiJS Renderer / `TileAtlas` / Filter 管線（含 Layer Color、Layer Effects、Soft Proof LUT），優先從 `LayerManager` 既有 `coldTiles`/`cpu`/`cleanCache` 重新上傳可視區瓦片；若仍有進行中未回寫的遺失瓦片，則依模式分別由單機 `offlineStore.getSnapshot` 或多人 `ApiService.getSnapshot` + `getOpsSince` 補齊，確保單機與多人畫布皆無損復原。
-- [ ] **0.4 ZIP 炸彈與 Zip Slip 防禦、剪貼簿遷移 IndexedDB 與儲存空間配額保護**
-  - 目標檔案：`apps/client/src/engine/zipSafeGuard.ts`（新增）、`apps/client/src/engine/ExternalProjectImporter.ts`、`apps/client/src/engine/LuminaProjectEngine.ts`、`apps/client/src/services/clipboardStore.ts`（新增）、`apps/client/src/components/CanvasWorkspace.tsx`、`apps/client/src/services/offlineStore.ts`
+- [x] **0.4 ZIP 炸彈與 Zip Slip 防禦、剪貼簿遷移 IndexedDB 與儲存空間配額保護**
+  - 目標檔案：`apps/client/src/engine/zipSafeGuard.ts`（新增）、`apps/client/src/engine/ExternalProjectImporter.ts`、`apps/client/src/engine/LuminaProjectEngine.ts`、`apps/client/src/services/clipboardStore.ts`（新增）、`apps/client/src/components/CanvasWorkspace.tsx`、`apps/client/src/components/workspace/tools/useSelectionTools.ts`、`apps/client/src/services/offlineStore.ts`、`apps/client/tests/v16-phase0-zip-clipboard-quota.test.mts`（新增）
   - **ZIP 防禦**：解壓 `.lumina` / `.kra` 前驗證條目路徑不含 `..` 或絕對路徑、條目數 ≤ 10,000、單檔解壓 ≤ 256MB、總解壓 ≤ 1.5GB（受限／行動裝置 512MB），超限優雅中止並回報四語系錯誤訊息。
   - **剪貼簿遷移**：將 `CanvasWorkspace.tsx` 寫入 `localStorage` 的 Base64 點陣剪貼簿改為「記憶體熱快取 + IndexedDB（`lumina_clipboard_v1`）存 LZ4 壓縮瓦片」，徹底根治 5MB `QuotaExceededError` 與主執行緒同步卡頓。
   - **儲存配額監控**：`offlineStore.ts` 呼叫 `navigator.storage?.persist?.()` 與 `estimate?.()`；空間不足或捕獲 `QuotaExceededError` 時安全降級並於 UI 提示使用者。
-- [ ] **0.5 四語系補齊與全套驗證**
-  - 補齊 `zh-TW` / `zh-CN` / `en-US` / `ja-JP` 錯誤提示與復原遮罩文字，擴充後端安全測試與前端單元測試，執行隔離式 Electron 實測（主動呼叫 `WEBGL_lose_context` 驗證自癒）。
+- [x] **0.5 四語系補齊與全套驗證**
+  - 補齊 `zh-TW` / `zh-CN` / `en-US` / `ja-JP` 錯誤提示與復原遮罩文字（2637 鍵 100% 覆蓋），擴充後端安全測試與前端單元測試，完成隔離式 Electron 煙霧測試 `apps/client/scripts/v16-phase0-security-webgl-recovery-electron-smoke.check.cjs`。
 
 #### 驗收標準
 - `pnpm -r build`、`pnpm --filter @atelier/client build:electron` 全數通過。
@@ -80,9 +80,22 @@
 - 新增隔離式 Electron 煙霧測試 `apps/client/scripts/v16-phase0-security-webgl-recovery-electron-smoke.check.cjs` 全過（`0 console errors, 0 page errors`；驗證 `WEBGL_lose_context` → `restoreContext` 畫布無損復原、未授權路徑降級另存保護、嚴格 CSP 下 QuickJS 插件沙盒正常執行與大選區 IndexedDB 剪貼簿複製貼上）。
 
 #### 交接紀錄
-- **狀態**：`待開始`
-- **相關提交**：—
-- **實際驗證結果**：—
+- **狀態**：`已完成`（本機尚未 `git push`）
+- **相關提交**：
+  - `cc4f905`：`security(electron): harden IPC sender checks, project path allowlist, sandbox, and strict CSP`（0.1）
+  - `5afd742`：`security(server): harden CORS, rate limiting, profile validation, socket limits, and JWT refresh`（0.2）
+  - `bab890c`：`fix(blend): align shared CPU and adjustment GLSL soft_light with W3C standard`（額外依使用者確認統一柔光 W3C 標準公式）
+  - `cdf976c`：`feat(webgl): add lossless WebGL context lost/restored recovery pipeline`（0.3）
+  - `c4009e2`：`security(storage): add ZIP bomb/slip guard, IndexedDB LZ4 clipboard, and storage quota protection`（0.4）
+  - `c98d06c`：`test(phase0): add isolated Electron security & WebGL recovery smoke test and guard preview.gpu cleanup`（0.5）
+- **實際驗證結果**（皆於最終修改 `c98d06c` 後實際執行通過）：
+  - `pnpm -r build`：通過（`@atelier/shared`、`@atelier/client`、`@atelier/server` 全數建置成功）
+  - `pnpm --filter @atelier/client build:electron`：通過（含內嵌伺服器封裝與嚴格 CSP 輸出）
+  - `node --import ./apps/server/node_modules/tsx/dist/loader.mjs apps/client/scripts/ui-logic.check.ts`：全套通過
+  - `node --import ./apps/server/node_modules/tsx/dist/loader.mjs apps/client/scripts/i18n-coverage.check.ts`：四語系各 2637 鍵 100% 覆蓋率通過
+  - `node --import ./apps/server/node_modules/tsx/dist/loader.mjs --test apps/client/tests/v16-phase0-zip-clipboard-quota.test.mts`：9/9 通過
+  - `pnpm --filter @atelier/server test`：全部 20 支伺服器自動化測試套件通過（含 `test-v16-phase0-security.ts`）
+  - `node apps/client/scripts/v16-phase0-security-webgl-recovery-electron-smoke.check.cjs`：隔離式 Electron 實測通過（`0 console errors, 0 page errors`；完整驗證嚴格 CSP 下 QuickJS 插件執行、IPC 未授權路徑降級另存保護、`WEBGL_lose_context` → `restoreContext` 畫布無損復原與視口保持、1200×1200 IndexedDB LZ4 剪貼簿與 Ctrl+C／Ctrl+V 複製貼上）
 - **下一階段接續點**：Phase 1（記憶體防線、Worker 化架構瘦身與 `CanvasWorkspace` 渲染隔離）。
 
 ---
