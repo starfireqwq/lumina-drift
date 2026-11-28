@@ -4127,7 +4127,8 @@ export class LayerManager {
 
   /** Clears a rectangle of the preview (a painter's stroke was committed); emptied tiles are freed */
   public clearPreviewRegion(x: number, y: number, w: number, h: number) {
-    const gpu = this.preview.gpu!;
+    const gpu = this.preview.gpu;
+    if (!gpu || this.isContextLost()) return;
     for (const [key, t] of [...gpu]) {
       const tx = t.sprite.x;
       const ty = t.sprite.y;
@@ -4243,8 +4244,10 @@ export class LayerManager {
       e.container.destroy();
     }
     this.previewPainters.clear();
-    for (const t of this.preview.gpu!.values()) this.freeTile(t);
-    this.preview.gpu!.clear();
+    if (this.preview.gpu) {
+      for (const t of this.preview.gpu.values()) this.freeTile(t);
+      this.preview.gpu.clear();
+    }
     this.onStageChange?.();
   }
 
