@@ -1,6 +1,8 @@
 import {
   LayerModel,
   BlendMode,
+  applyLayerEffectsToRgba,
+  computeLayerEffectsPadding,
   encodeCmykPsd,
   encodeCmykTiff,
   hasActiveLayerEffects,
@@ -14,10 +16,13 @@ import {
 import JSZip from 'jszip';
 import { writePsd, Psd, Layer as PsdLayer } from 'ag-psd';
 
-import { canEmbedIccInRgbImage, embedIccInJpeg, embedIccInPng, type IccEmbedChoice } from './color/iccEmbed';
+import { canEmbedIccInRgbImage, crc32, embedIccInJpeg, embedIccInPng, type IccEmbedChoice } from './color/iccEmbed';
 import { applyLayerEffectsToCanvas, LayerCanvasItem, LayerTree, compositeLayers, isAdjustmentItem, maskCoverage } from './layerComposite';
-import { encodeKraDocument, KRA_MIMETYPE, type KraNodeInput } from './kraEncoder';
+import { encodeKraDocument, KRA_MIMETYPE, type KraMaskCrop, type KraNodeInput } from './kraEncoder';
+import { LayerHierarchy } from './layerHierarchy';
+import type { CroppedLayerPixels } from './LayerManager';
 import { luminaToPsdAdjustment, psdIsolatedGroupIds } from './psdAdjustmentMapping';
+import { compositeCroppedLayers } from './psdTileComposite';
 import { exportPhotoshopPsdFromTiles, mapPsdEffects, mapToPsdBlendMode } from './psdTileExporter';
 import {
   binarizeLineArt,
@@ -146,6 +151,100 @@ function greyMaskCanvas(mask: HTMLCanvasElement, inverted = false): HTMLCanvasEl
   }
   ctx.putImageData(img, 0, 0);
   return out;
+}
+
+function bakeKraLayerEffects(
+  crop: CroppedLayerPixels, layer: LayerModel, width: number, height: number,
+): CroppedLayerPixels {
+  const effects = layer.meta?.effects;
+  if (!hasActiveLayerEffects(effects)) return crop;
+  const padding = computeLayerEffectsPadding(effects);
+  const left = Math.max(0, crop.left - padding);
+  const top = Math.max(0, crop.top - padding);
+  const right = Math.min(width, crop.right + padding);
+  const bottom = Math.min(height, crop.bottom + padding);
+  const w = right - left, h = bottom - top;
+  const data = new Uint8ClampedArray(w * h * 4);
+  for (let y = 0; y < crop.height; y++) {
+    const start = y * crop.width * 4;
+    const offset = ((y + crop.top - top) * w + crop.left - left) * 4;
+    data.set(crop.data.subarray(start, start + crop.width * 4), offset);
+  }
+  return { left, top, right, bottom, width: w, height: h, data: applyLayerEffectsToRgba(data, w, h, effects) };
+}
+
+type KraImage = { width: number; height: number; data: Uint8ClampedArray };
+
+async function encodeKraPng({ width, height, data }: KraImage): Promise<Uint8Array> {
+  const stride = width * 4;
+  let row = 0;
+  const rows = new ReadableStream<Uint8Array<ArrayBuffer>>({
+    pull(controller) {
+      const count = Math.min(64, height - row);
+      const bytes = new Uint8Array((stride + 1) * count);
+      for (let i = 0; i < count; i++, row++) {
+        bytes.set(data.subarray(row * stride, (row + 1) * stride), i * (stride + 1) + 1);
+      }
+      controller.enqueue(bytes);
+      if (row === height) controller.close();
+    },
+  });
+  const idat = new Uint8Array(await new Response(rows.pipeThrough(new CompressionStream('deflate'))).arrayBuffer());
+  const header = new Uint8Array(13);
+  const dimensions = new DataView(header.buffer);
+  dimensions.setUint32(0, width);
+  dimensions.setUint32(4, height);
+  header[8] = 8;
+  header[9] = 6;
+  const png = new Uint8Array(8 + 3 * 12 + header.length + idat.length);
+  png.set([137, 80, 78, 71, 13, 10, 26, 10]);
+  const view = new DataView(png.buffer);
+  let offset = 8;
+  const chunk = (type: string, bytes: Uint8Array) => {
+    view.setUint32(offset, bytes.length);
+    png.set(new TextEncoder().encode(type), offset + 4);
+    png.set(bytes, offset + 8);
+    view.setUint32(offset + 8 + bytes.length, crc32(png, offset + 4, offset + 8 + bytes.length));
+    offset += 12 + bytes.length;
+  };
+  chunk('IHDR', header);
+  chunk('IDAT', idat);
+  chunk('IEND', new Uint8Array());
+  return png;
+}
+
+function downsampleKraPreview(image: KraImage): KraImage {
+  const scale = Math.min(1, 256 / Math.max(image.width, image.height));
+  if (scale === 1) return image;
+  const width = Math.max(1, Math.round(image.width * scale));
+  const height = Math.max(1, Math.round(image.height * scale));
+  const data = new Uint8ClampedArray(width * height * 4);
+  for (let y = 0; y < height; y++) {
+    const top = Math.floor(y * image.height / height);
+    const bottom = Math.floor((y + 1) * image.height / height);
+    for (let x = 0; x < width; x++) {
+      const left = Math.floor(x * image.width / width);
+      const right = Math.floor((x + 1) * image.width / width);
+      let r = 0, g = 0, b = 0, alpha = 0;
+      for (let sy = top; sy < bottom; sy++) {
+        let i = (sy * image.width + left) * 4;
+        for (let sx = left; sx < right; sx++, i += 4) {
+          const a = image.data[i + 3];
+          r += image.data[i] * a;
+          g += image.data[i + 1] * a;
+          b += image.data[i + 2] * a;
+          alpha += a;
+        }
+      }
+      if (!alpha) continue;
+      const offset = (y * width + x) * 4;
+      data[offset] = r / alpha;
+      data[offset + 1] = g / alpha;
+      data[offset + 2] = b / alpha;
+      data[offset + 3] = alpha / ((right - left) * (bottom - top));
+    }
+  }
+  return { width, height, data };
 }
 
 export type ExportFormat =
@@ -1214,6 +1313,95 @@ ${await stackXml(null, '    ')}  </stack>
       previewPng: new Uint8Array(await previewBlob.arrayBuffer()),
     });
     return new Blob([bytes.buffer as ArrayBuffer], { type: KRA_MIMETYPE });
+  }
+
+  public static async exportKritaFromTiles({
+    layers, width, height, bgColor, title, dpi, readLayerCropped, renderPreviewDataUrl,
+  }: {
+    layers: LayerModel[];
+    width: number;
+    height: number;
+    bgColor: string | null;
+    title: string;
+    dpi: number;
+    readLayerCropped: (layerId: string) => Promise<CroppedLayerPixels | null>;
+    renderPreviewDataUrl?: (maxSide: number) => Promise<string | null>;
+  }): Promise<Blob> {
+    const hierarchy = new LayerHierarchy(layers.filter((layer) => layer.layerType !== 'mask'));
+    const masks = new Map<string, LayerModel>();
+    for (const layer of layers) {
+      if (layer.layerType === 'mask' && layer.parentId && !masks.has(layer.parentId)) masks.set(layer.parentId, layer);
+    }
+    const compositePixels = new Map<string, CroppedLayerPixels>();
+    const headless = typeof document === 'undefined';
+    const readMask = async (mask: LayerModel, owner: LayerModel) => {
+      const crop = await readLayerCropped(mask.id);
+      if (crop && mask.isVisible && hierarchy.visible(owner)) compositePixels.set(mask.id, crop);
+      return crop;
+    };
+    const nodesOf = (parentId: string | null): KraNodeInput[] => {
+      const nodes: KraNodeInput[] = [];
+      for (const layer of hierarchy.childrenOf(parentId)) {
+        if (layer.layerType === 'adjustment') continue;
+        const mask = masks.get(layer.id);
+        const properties = {
+          name: layer.name, opacity: layer.opacity, visible: layer.isVisible,
+          locked: layer.isLocked, blendMode: layer.blendMode,
+          mask: mask && {
+            name: mask.name, enabled: mask.isVisible, inverted: Boolean(mask.meta?.maskInverted),
+            readCropped: async (): Promise<KraMaskCrop | null> => {
+              const crop = await readMask(mask, layer);
+              if (!crop) return null;
+              const coverage = new Uint8ClampedArray(crop.width * crop.height);
+              for (let i = 0; i < coverage.length; i++) coverage[i] = crop.data[i * 4] * crop.data[i * 4 + 3] / 255;
+              return { left: crop.left, top: crop.top, width: crop.width, height: crop.height,
+                coverage: new Uint8Array(coverage.buffer) };
+            },
+          },
+        };
+        nodes.push(layer.layerType === 'group'
+          ? { ...properties, kind: 'group', children: nodesOf(layer.id) }
+          : {
+              ...properties, kind: 'paint', alphaLocked: layer.alphaLocked, clipToBelow: layer.clipToBelow,
+              readCropped: async () => {
+                const crop = await readLayerCropped(layer.id);
+                if (!crop) return null;
+                const baked = bakeKraLayerEffects(crop, layer, width, height);
+                if (hierarchy.visible(layer)) compositePixels.set(layer.id, headless ? baked : crop);
+                return baked;
+              },
+            });
+      }
+      return nodes;
+    };
+
+    const bytes = await encodeKraDocument({
+      width, height, bgColor, title, dpi, roots: nodesOf(null),
+      renderImages: async () => {
+        for (const [ownerId, mask] of masks) {
+          const owner = hierarchy.byId.get(ownerId);
+          if (owner?.layerType === 'adjustment' && mask.isVisible && hierarchy.visible(owner)) await readMask(mask, owner);
+        }
+        const merged = await compositeCroppedLayers(hierarchy, masks, compositePixels, width, height, bgColor || 'transparent');
+        compositePixels.clear();
+        let previewPng: Uint8Array | undefined;
+        try {
+          const url = await renderPreviewDataUrl?.(256);
+          const base64 = url?.match(/^data:image\/png;base64,(.+)$/i)?.[1];
+          if (base64) {
+            const png = Uint8Array.from(atob(base64), (char) => char.charCodeAt(0));
+            if (png.length >= 24 && new DataView(png.buffer).getUint32(0) === 0x89504e47) previewPng = png;
+          }
+        } catch {
+          // The merged raster can supply a preview if the live renderer is unavailable.
+        }
+        return {
+          previewPng: previewPng ?? await encodeKraPng(downsampleKraPreview(merged)),
+          mergedPng: await encodeKraPng(merged),
+        };
+      },
+    });
+    return new Blob([bytes as BlobPart], { type: KRA_MIMETYPE });
   }
 
   /**

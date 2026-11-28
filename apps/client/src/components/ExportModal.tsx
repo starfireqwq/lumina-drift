@@ -25,6 +25,7 @@ import { LuminaProjectEngine } from '../engine/LuminaProjectEngine';
 import { getSoftProofStore, useSoftProof } from '../engine/color/softProofStore';
 import { useI18n } from '../context/I18nContext';
 import { AtelierModal, modalButton } from './AtelierModal';
+import type { CanvasProjectAccess } from './CanvasWorkspace';
 import {
   EXPORT_ICC_STORAGE_KEY, hasAdjustmentLayers, ICC_EMBED_FORMATS, normalizeIccEmbedValue, resolveIccEmbedChoice,
 } from './phase8Ui';
@@ -38,6 +39,7 @@ interface ExportModalProps {
   onClose: () => void;
   canvas: CanvasModel | null;
   layers: LayerModel[];
+  fastAccess?: CanvasProjectAccess | null;
   getLayerCanvases: () => Promise<LayerCanvasItem[]>;
 }
 
@@ -46,6 +48,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   onClose,
   canvas,
   layers,
+  fastAccess,
   getLayerCanvases,
 }) => {
   const { t } = useI18n();
@@ -257,15 +260,17 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   ];
 
   const handleExport = async () => {
+    const activeFastAccess = fastAccess && fastAccess.ready && fastAccess.canvasId === canvas.id ? fastAccess : null;
     try {
       setIsExporting(true);
       setExportSuccess(false);
       setError(null);
 
-      const items = await getLayerCanvases();
-      if (!items || items.length === 0) {
-        throw new Error(t.export.noValidData);
-      }
+      const readCanvasItems = async () => {
+        const items = await getLayerCanvases();
+        if (!items?.length) throw new Error(t.export.noValidData);
+        return items;
+      };
 
       const safeTitle = (canvas.title || 'atelier_artwork').replace(/[\\/:*?"<>|]/g, '_');
       const icc = ICC_EMBED_FORMATS.has(selectedFormat) ? resolveIccEmbedChoice(iccValue, rgbProfiles) : null;
@@ -274,9 +279,15 @@ export const ExportModal: React.FC<ExportModalProps> = ({
 
       switch (selectedFormat) {
         case 'lumina': {
-          const saved = await LuminaProjectEngine.saveProject(canvas, layers, async () => items, {
-            saveAs: true, preferredFormat: 'lumina',
-          });
+          const saved = await LuminaProjectEngine.saveProject(
+            canvas, activeFastAccess?.readExportLayers() ?? layers, activeFastAccess ? getLayerCanvases : readCanvasItems,
+            {
+              saveAs: true,
+              preferredFormat: 'lumina',
+              fastAccess: activeFastAccess ?? undefined,
+              prepare: activeFastAccess?.flushEdits,
+            },
+          );
           if (!saved.saved) {
             setIsExporting(false);
             return;
@@ -287,19 +298,28 @@ export const ExportModal: React.FC<ExportModalProps> = ({
         }
 
         case 'psd':
-          blob = await ExportEngine.exportPhotoshopPsd(
-            items,
-            canvas.width,
-            canvas.height,
-            canvas.bgColor,
-            { icc }
-          );
+          if (activeFastAccess) {
+            await activeFastAccess.flushEdits();
+            const { uint8 } = await ExportEngine.exportPhotoshopPsdFromTiles({
+              layers: activeFastAccess.readExportLayers(),
+              width: canvas.width,
+              height: canvas.height,
+              bgColor: canvas.bgColor || '#FFFFFF',
+              readLayerCropped: activeFastAccess.readLayerCroppedPixels,
+              options: { icc },
+            });
+            blob = new Blob([uint8 as BlobPart], { type: 'image/vnd.adobe.photoshop' });
+          } else {
+            blob = await ExportEngine.exportPhotoshopPsd(
+              await readCanvasItems(), canvas.width, canvas.height, canvas.bgColor, { icc },
+            );
+          }
           filename = `${safeTitle}.psd`;
           break;
 
         case 'cmyk_tiff': {
           const res = await ExportEngine.exportCmykTiff(
-            items,
+            await readCanvasItems(),
             canvas.width,
             canvas.height,
             canvas.bgColor || '#FFFFFF',
@@ -316,7 +336,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
 
         case 'cmyk_psd': {
           const res = await ExportEngine.exportCmykPsd(
-            items,
+            await readCanvasItems(),
             canvas.width,
             canvas.height,
             canvas.bgColor || '#FFFFFF',
@@ -334,7 +354,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
 
         case 'ora':
           blob = await ExportEngine.exportOpenRasterOra(
-            items,
+            await readCanvasItems(),
             canvas.width,
             canvas.height,
             canvas.bgColor
@@ -342,17 +362,27 @@ export const ExportModal: React.FC<ExportModalProps> = ({
           filename = `${safeTitle}.ora`;
           break;
 
-        case 'kra':
-          blob = await ExportEngine.exportKrita(items, canvas.width, canvas.height, canvas.bgColor, {
-            title: canvas.title || 'Lumina',
-            dpi: canvas.dpi || 300,
-          });
+        case 'kra': {
+          const { width, height, bgColor } = canvas;
+          const opts = { title: canvas.title || 'Lumina', dpi: canvas.dpi || 300 };
+          if (activeFastAccess) {
+            await activeFastAccess.flushEdits();
+            blob = await ExportEngine.exportKritaFromTiles({
+              ...opts, width, height, bgColor,
+              layers: activeFastAccess.readExportLayers(),
+              readLayerCropped: activeFastAccess.readLayerCroppedPixels,
+              renderPreviewDataUrl: activeFastAccess.renderPreviewDataUrl,
+            });
+          } else {
+            blob = await ExportEngine.exportKrita(await readCanvasItems(), width, height, bgColor, opts);
+          }
           filename = `${safeTitle}.kra`;
           break;
+        }
 
         case 'merged_png':
           blob = await ExportEngine.exportPng(
-            items,
+            await readCanvasItems(),
             canvas.width,
             canvas.height,
             canvas.bgColor,
@@ -364,7 +394,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
 
         case 'jpeg':
           blob = await ExportEngine.exportJpeg(
-            items,
+            await readCanvasItems(),
             canvas.width,
             canvas.height,
             canvas.bgColor || '#FFFFFF',
@@ -376,7 +406,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
 
         case 'webp':
           blob = await ExportEngine.exportWebp(
-            items,
+            await readCanvasItems(),
             canvas.width,
             canvas.height,
             canvas.bgColor,
@@ -387,7 +417,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
 
         case 'transparent_png':
           blob = await ExportEngine.exportPng(
-            items,
+            await readCanvasItems(),
             canvas.width,
             canvas.height,
             null, // Transparent
@@ -399,7 +429,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
 
         case 'layers_zip':
           blob = await ExportEngine.exportLayersZip(
-            items,
+            await readCanvasItems(),
             canvas.width,
             canvas.height,
             canvas.bgColor,

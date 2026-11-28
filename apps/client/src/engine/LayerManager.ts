@@ -5373,7 +5373,11 @@ export class LayerManager {
         const [col, row] = key.split('_').map(Number);
         put(col * TS, row * TS, t.w, t.h, raw);
       }
-      for (const t of item.gpu.values()) put(t.sprite.x, t.sprite.y, t.w, t.h, this.read(this.atlas.texture(t.slot), t.slot.x, t.slot.y, t.w, t.h));
+      for (const [key, t] of item.gpu) {
+        const clean = !item.bak?.has(key) ? item.cleanCache.get(key) : undefined;
+        const raw = clean && clean.w === t.w && clean.h === t.h ? decodeTile(clean) : null;
+        put(t.sprite.x, t.sprite.y, t.w, t.h, raw ?? this.read(this.atlas.texture(t.slot), t.slot.x, t.slot.y, t.w, t.h));
+      }
     } else {
       for (const [key, t] of item.cpu ?? []) {
         const raw = decodeTile(t);
@@ -5460,8 +5464,14 @@ export class LayerManager {
           const key = keyOf(col, row);
           const gpu = item.gpu?.get(key);
           const cpu = cold.get(key);
-          if (gpu) resident.push({ x: col * TS, y: row * TS, w: gpu.w, h: gpu.h });
-          else if (cpu) stored.push(tile(col, row, cpu.w, cpu.h, cpu.data, cpu.compression));
+          const clean = !item.bak?.has(key) ? item.cleanCache.get(key) : undefined;
+          if (gpu && clean && clean.w === gpu.w && clean.h === gpu.h) {
+            stored.push(tile(col, row, clean.w, clean.h, clean.data, clean.compression));
+          } else if (gpu) {
+            resident.push({ x: col * TS, y: row * TS, w: gpu.w, h: gpu.h });
+          } else if (cpu) {
+            stored.push(tile(col, row, cpu.w, cpu.h, cpu.data, cpu.compression));
+          }
         }
         if (resident.length) {
           const pixels = await this.readTiles(item, resident, 'after', reader);
@@ -5503,7 +5513,7 @@ export class LayerManager {
     const include = (tile: ExportTile, data: Uint8Array) => {
       const { col, row, width, height } = tile;
       const x0 = col * TS, y0 = row * TS;
-      let nonempty = false;
+      let tileLeft = width, tileTop = height, tileRight = 0, tileBottom = 0;
       for (let y = 0; y < height; y++) {
         const alpha = y * width * 4 + 3;
         let first = 0;
@@ -5511,13 +5521,17 @@ export class LayerManager {
         if (first === width) continue;
         let last = width - 1;
         while (!data[alpha + last * 4]) last--;
-        nonempty = true;
-        left = Math.min(left, x0 + first);
-        top = Math.min(top, y0 + y);
-        right = Math.max(right, x0 + last + 1);
-        bottom = Math.max(bottom, y0 + y + 1);
+        tileLeft = Math.min(tileLeft, first);
+        tileTop = Math.min(tileTop, y);
+        tileRight = Math.max(tileRight, last + 1);
+        tileBottom = y + 1;
       }
-      if (nonempty) tiles.push({ ...tile, data, compression: 'raw' });
+      if (!tileRight) return;
+      left = Math.min(left, x0 + tileLeft);
+      top = Math.min(top, y0 + tileTop);
+      right = Math.max(right, x0 + tileRight);
+      bottom = Math.max(bottom, y0 + tileBottom);
+      tiles.push({ ...tile, data, compression: 'raw' });
     };
     for await (const { stored, raw } of this.readExportTileBatches(item)) {
       for (const tile of raw) include(tile, tile.data);
@@ -5529,18 +5543,35 @@ export class LayerManager {
     if (!tiles.length) return null;
     const width = right - left, height = bottom - top;
     const data = new Uint8ClampedArray(width * height * 4);
+    const outputPixels = new Uint32Array(data.buffer);
     for (const { col, row, width: w, height: h, data: pixels } of tiles) {
       const x0 = col * TS - left, y0 = row * TS - top;
-      for (let y = Math.max(0, -y0); y < Math.min(h, height - y0); y++) {
-        for (let x = Math.max(0, -x0); x < Math.min(w, width - x0); x++) {
-          const src = (y * w + x) * 4;
+      const alignedPixels = pixels.byteOffset % 4 === 0
+        ? new Uint32Array(pixels.buffer, pixels.byteOffset, pixels.byteLength >>> 2)
+        : null;
+      const firstX = Math.max(0, -x0), endX = Math.min(w, width - x0);
+      const endY = Math.min(h, height - y0);
+      for (let y = Math.max(0, -y0); y < endY; y++) {
+        const start = (y * w + firstX) * 4;
+        const end = (y * w + endX) * 4;
+        let dst = ((y0 + y) * width + x0 + firstX) * 4;
+        for (let src = start; src < end; src += 4, dst += 4) {
           const alpha = pixels[src + 3];
           if (!alpha) continue;
-          const dst = ((y0 + y) * width + x0 + x) * 4;
-          const factor = 255 / alpha;
-          data[dst] = Math.round(pixels[src] * factor);
-          data[dst + 1] = Math.round(pixels[src + 1] * factor);
-          data[dst + 2] = Math.round(pixels[src + 2] * factor);
+          if (alpha === 255) {
+            if (alignedPixels) {
+              outputPixels[dst / 4] = alignedPixels[src / 4];
+              continue;
+            }
+            data[dst] = pixels[src];
+            data[dst + 1] = pixels[src + 1];
+            data[dst + 2] = pixels[src + 2];
+          } else {
+            const factor = 255 / alpha;
+            data[dst] = Math.round(pixels[src] * factor);
+            data[dst + 1] = Math.round(pixels[src + 1] * factor);
+            data[dst + 2] = Math.round(pixels[src + 2] * factor);
+          }
           data[dst + 3] = alpha;
         }
       }

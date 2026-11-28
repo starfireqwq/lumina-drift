@@ -41,6 +41,7 @@ import { OverlayPresence } from './components/OverlayPresence';
 import { CreateMyLayerModal } from './components/CreateMyLayerModal';
 import { RoomPasswordModal } from './components/RoomPasswordModal';
 import { getNextCanvasTitle } from './utils/canvasName';
+import { findOpenCanvasByFilePath } from './utils/projectOpenGuard';
 import { sharedRoomFromLocation } from './utils/serverLinks';
 import { recordRecentVisit } from './utils/recentVisits';
 import {
@@ -221,6 +222,9 @@ export const App: React.FC = () => {
   } : undefined;
 
   const [canvases, setCanvases] = useState<CanvasModel[]>([]);
+  const canvasesRef = useRef(canvases);
+  canvasesRef.current = canvases;
+  const openedProjectPathByCanvasIdRef = useRef<Map<string, string>>(new Map());
   const [wrapAroundEnabled, setWrapAroundEnabled] = useState(false);
   const toggleWrapAround = useCallback(() => setWrapAroundEnabled((enabled) => !enabled), []);
   const canvasIdRef = useRef(activeCanvasId);
@@ -919,6 +923,7 @@ export const App: React.FC = () => {
     try {
       const nextId = activeCanvasId === canvasId ? resolveNextCanvasAfterClose(canvases, canvasId) : null;
       await ApiService.deleteCanvas(canvasId);
+      openedProjectPathByCanvasIdRef.current.delete(canvasId);
       uncloseOfflineCanvas(canvasId);
       const remaining = canvases.filter((c) => c.id !== canvasId);
       setCanvases(remaining);
@@ -943,6 +948,7 @@ export const App: React.FC = () => {
     await OfflineSessionStore.flushPendingWrites().catch(console.error);
     const nextId = activeCanvasId === canvas.id ? resolveNextCanvasAfterClose(canvases, canvas.id) : null;
     closedOfflineTabsRef.current.add(canvas.id);
+    openedProjectPathByCanvasIdRef.current.delete(canvas.id);
     saveClosedOfflineCanvasIds(closedOfflineTabsRef.current);
     const remaining = canvases.filter((c) => c.id !== canvas.id);
     setCanvases(remaining);
@@ -1389,6 +1395,7 @@ export const App: React.FC = () => {
         }
       );
       if (res.saved) {
+        if (res.filePath) openedProjectPathByCanvasIdRef.current.set(canvasId, res.filePath);
         markCanvasClean(canvasId, startRev);
         if (res.previewDataUrl) {
           handleCanvasThumbnail(canvasId, res.previewDataUrl);
@@ -1550,8 +1557,37 @@ export const App: React.FC = () => {
       if (importingLumina.current) return;
       importingLumina.current = true;
       try {
-        const collaborative = !OfflineSessionStore.canUseOfflineMode() || (!locally && !showGateway && !OfflineSessionStore.isOfflineMode());
-        const fileName = (data instanceof File ? data.name : undefined) || filePath;
+        const offline = OfflineSessionStore.isOfflineMode();
+        const collaborative = !OfflineSessionStore.canUseOfflineMode() || (!locally && !showGateway && !offline);
+        const file = data instanceof File ? data : undefined;
+        if (file && !filePath) {
+          const { atelierDesktop } = window as Window & {
+            atelierDesktop?: { getPathForFile?: (file: File) => string };
+          };
+          filePath = atelierDesktop?.getPathForFile?.(file) || (file as File & { path?: string }).path;
+        }
+        if (!collaborative && filePath) {
+          const openCandidates = offline && canvasesRef.current.length > 0
+            ? canvasesRef.current.filter((canvas) => canvas.id.startsWith('local_') && !closedOfflineTabsRef.current.has(canvas.id))
+            : filterVisibleOfflineCanvases(await OfflineSessionStore.listCanvases(), closedOfflineTabsRef.current);
+          const existing = findOpenCanvasByFilePath(openCandidates, filePath, (id) =>
+            openedProjectPathByCanvasIdRef.current.get(id) ?? OfflineSessionStore.getCanvasFilePath(id),
+          );
+          if (existing) {
+            if (!OfflineSessionStore.isOfflineMode()) {
+              clearActiveCanvas();
+              OfflineSessionStore.setSessionMode('offline');
+              reconnectServer('offline');
+            }
+            setCanvases(openCandidates);
+            uncloseOfflineCanvas(existing.id);
+            joinCanvas(existing.id);
+            setShowGateway(false);
+            showProjectToast(`📂 已切換至開啟中的畫布：${existing.title}`);
+            return;
+          }
+        }
+        const fileName = file?.name || filePath;
         const displayName = (fileName?.split(/[/\\]/).pop() || '專案檔').trim();
         showProjectToast(`⏳ 正在解析「${displayName}」…`);
         const { unpackSupportedProject } = await import('./engine/ExternalProjectImporter');
@@ -1578,6 +1614,7 @@ export const App: React.FC = () => {
             groupId: collaborative && group?.ownerId === user?.id ? group?.id : undefined,
           }
         );
+        if (filePath) openedProjectPathByCanvasIdRef.current.set(restored.id, filePath);
         uncloseOfflineCanvas(restored.id);
         if (unpacked.previewDataUrl) {
           handleCanvasThumbnail(restored.id, unpacked.previewDataUrl);
@@ -1659,8 +1696,7 @@ export const App: React.FC = () => {
       if (!projectFile) return;
       e.preventDefault();
       e.stopPropagation();
-      const filePath = (projectFile as any).path as string | undefined;
-      void loadLuminaRef.current(projectFile, filePath);
+      void loadLuminaRef.current(projectFile);
     };
     window.addEventListener('dragover', onDragOver);
     window.addEventListener('drop', onDropCapture, true);
@@ -1718,7 +1754,7 @@ export const App: React.FC = () => {
           onChange={(e) => {
             const file = e.target.files?.[0];
             e.target.value = '';
-            if (file) void handleLoadLuminaData(file, (file as any).path);
+            if (file) void handleLoadLuminaData(file);
           }}
         />
         <ConnectionGateway
@@ -1777,7 +1813,7 @@ export const App: React.FC = () => {
         onChange={(e) => {
           const file = e.target.files?.[0];
           e.target.value = '';
-          if (file) void handleLoadLuminaData(file, (file as any).path);
+          if (file) void handleLoadLuminaData(file);
         }}
       />
       {projectStatusMsg && (
@@ -2073,6 +2109,7 @@ export const App: React.FC = () => {
             onClose={() => setIsExportModalOpen(false)}
             canvas={currentCanvas}
             layers={layers}
+            fastAccess={projectAccessRef.current}
             getLayerCanvases={handleGetLayerCanvases}
           />
             </Suspense>

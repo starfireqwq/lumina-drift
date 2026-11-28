@@ -1,4 +1,4 @@
-import { contextBridge, ipcRenderer } from 'electron';
+import { contextBridge, ipcRenderer, webUtils } from 'electron';
 import type { WinTabUpdate } from './tabletProtocol';
 
 const tabletListeners = new Set<(update: WinTabUpdate) => void>();
@@ -92,6 +92,7 @@ contextBridge.exposeInMainWorld('atelierDesktop', {
     };
   },
   openLuminaFile: () => ipcRenderer.invoke('lumina:open-file'),
+  getPathForFile: (file: File) => webUtils.getPathForFile(file),
   exportFolder: {
     pickDirectory: (title?: string) =>
       ipcRenderer.invoke('atelier:export-pick-directory', { title }) as Promise<{

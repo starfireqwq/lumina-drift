@@ -3,11 +3,12 @@ import { test } from 'node:test';
 import JSZip from 'jszip';
 import { initializeCanvas, readPsd } from 'ag-psd';
 import { compressTileBuffer, decompressTileBuffer, type CanvasModel, type LayerModel, type TileData } from '@atelier/shared';
-import { LuminaProjectEngine, detectProjectSaveFormat, projectFilename } from '../src/engine/LuminaProjectEngine.ts';
+import { LuminaProjectEngine, detectProjectSaveFormat, projectFilename, type LuminaProjectProgress } from '../src/engine/LuminaProjectEngine.ts';
+import { LayerManager } from '../src/engine/LayerManager.ts';
 import { decodeLayerTilesBinary, encodeLayerTilesBinary } from '../src/engine/luminaTilePack.ts';
 import { exportPhotoshopPsdFromTiles } from '../src/engine/psdTileExporter.ts';
 import { unpackPsdProject, unpackSupportedProject } from '../src/engine/ExternalProjectImporter.ts';
-import { OfflineSessionStore } from '../src/services/offlineStore.ts';
+import { detachTileBytes, OfflineSessionStore } from '../src/services/offlineStore.ts';
 import {
   AUTOSAVE_MAX_MINUTES,
   AUTOSAVE_MIN_MINUTES,
@@ -20,6 +21,35 @@ import {
   setAutoSaveSettings,
   subscribeAutoSaveSettings,
 } from '../src/services/autosaveSettings.ts';
+import { findOpenCanvasByFilePath, normalizeProjectFilePath } from '../src/utils/projectOpenGuard.ts';
+import { filterVisibleOfflineCanvases } from '../src/utils/roomJoinGuard.ts';
+
+test('normalizes project paths while preserving roots and POSIX case', () => {
+  assert.equal(normalizeProjectFilePath(undefined), null);
+  assert.equal(normalizeProjectFilePath(null), null);
+  assert.equal(normalizeProjectFilePath('  '), null);
+  assert.equal(normalizeProjectFilePath('  C:\\Users\\KHUser/Downloads\\fido.lumina//  '), 'c:/users/khuser/downloads/fido.lumina');
+  assert.equal(normalizeProjectFilePath('C:\\\\'), 'c:/');
+  assert.equal(normalizeProjectFilePath('/'), '/');
+  assert.equal(normalizeProjectFilePath('\\\\Server\\Share\\Fido.psd\\'), '//server/share/fido.psd');
+  assert.equal(normalizeProjectFilePath('/Projects/Fido.kra/'), '/Projects/Fido.kra');
+});
+
+test('matches open Lumina, PSD and KRA tabs by path and ignores closed tabs', () => {
+  const formats = ['lumina', 'psd', 'kra'];
+  const canvases = formats.map((format) => ({ id: `local_${format}`, format }));
+  const paths = new Map(canvases.map(({ id, format }) => [id, `C:\\Users\\KHUser\\Downloads\\fido.${format}`]));
+  const getCanvasPath = (id: string) => paths.get(id);
+  const openCanvases = filterVisibleOfflineCanvases(canvases, new Set(['local_psd']));
+
+  for (const canvas of canvases) {
+    const path = `c:/users/khuser/downloads/fido.${canvas.format}`;
+    assert.equal(findOpenCanvasByFilePath(canvases, path, getCanvasPath), canvas);
+    assert.equal(findOpenCanvasByFilePath(openCanvases, path, getCanvasPath), canvas.id === 'local_psd' ? null : canvas);
+    assert.equal(findOpenCanvasByFilePath(canvases, `c:/other/fido.${canvas.format}`, getCanvasPath), null);
+  }
+  assert.equal(findOpenCanvasByFilePath(canvases, undefined, getCanvasPath), null);
+});
 
 function makeCanvas(overrides: Partial<CanvasModel> = {}): CanvasModel {
   return {
@@ -79,9 +109,19 @@ test('luminaTilePack encodes and decodes mixed raw/lz4 tiles losslessly', () => 
   const lz4Tile = makeSolidTile(3, 5, 200, 100, 50, 255);
   const rawData = new Uint8Array(16 * 16 * 4).fill(128);
   const rawTile: TileData = { col: 1, row: 2, width: 16, height: 16, compression: 'raw', data: rawData };
-  const packed = encodeLayerTilesBinary([lz4Tile, rawTile]);
+  const encoded = encodeLayerTilesBinary([lz4Tile, rawTile]);
+  const packed = Buffer.alloc(encoded.length + 2).subarray(1, -1);
+  packed.set(encoded);
   const decoded = decodeLayerTilesBinary(packed);
   assert.equal(decoded.length, 2);
+  const buffers = new Set<ArrayBufferLike>([packed.buffer]);
+  for (const tile of decoded) {
+    assert.ok(tile.data instanceof Uint8Array);
+    assert.equal(tile.data.byteOffset, 0);
+    assert.equal(tile.data.byteLength, tile.data.buffer.byteLength);
+    assert.equal(buffers.has(tile.data.buffer), false);
+    buffers.add(tile.data.buffer);
+  }
   assert.equal(decoded[0].col, 3);
   assert.equal(decoded[0].row, 5);
   assert.equal(decoded[0].compression, lz4Tile.compression);
@@ -89,6 +129,89 @@ test('luminaTilePack encodes and decodes mixed raw/lz4 tiles losslessly', () => 
   assert.deepEqual([...px0.subarray(0, 4)], [200, 100, 50, 255]);
   assert.equal(decoded[1].compression, 'raw');
   assert.deepEqual(decoded[1].data, rawData);
+});
+
+test('offline tile writes and op history keep only the bytes of each tile', async (t) => {
+  const backing = new Uint8Array(1024 * 1024);
+  const view = backing.subarray(1025, 1029);
+  view.set([20, 40, 60, 255]);
+  const detached = detachTileBytes(view);
+  assert.notEqual(detached.buffer, backing.buffer);
+  assert.equal(detached.byteOffset, 0);
+  assert.equal(detached.byteLength, detached.buffer.byteLength);
+  assert.deepEqual(detached, view);
+  assert.equal(detachTileBytes(detached), detached);
+  const bufferView = Buffer.from(view.buffer, view.byteOffset, view.byteLength);
+  const detachedBuffer = detachTileBytes(bufferView);
+  assert.notEqual(detachedBuffer.buffer, bufferView.buffer);
+  assert.equal(detachedBuffer.byteOffset, 0);
+  assert.equal(detachedBuffer.buffer.byteLength, view.byteLength);
+
+  t.mock.method(OfflineSessionStore, 'persistRecordNow', async () => {});
+  const { canvas, layers: [layer] } = await OfflineSessionStore.createCanvas({ title: 'Tile buffers', width: 8, height: 8 });
+  t.after(() => OfflineSessionStore.deleteCanvas(canvas.id));
+  const tile: TileData = { col: 0, row: 0, width: 1, height: 1, compression: 'raw', byteLength: backing.byteLength, data: view };
+  await OfflineSessionStore.writeLayerTiles(canvas.id, layer.id, [tile]);
+  OfflineSessionStore.commitLocalOp(canvas.id, layer.id, 'STROKE', { tiles: [{ ...tile, col: 1 }] });
+  OfflineSessionStore.commitLocalTilePatch(canvas.id, layer.id, [{ ...tile, col: 2 }]);
+  view.fill(0);
+
+  const { bundle } = await OfflineSessionStore.getSnapshot(canvas.id);
+  const { ops } = await OfflineSessionStore.getOpsSince(canvas.id);
+  assert.equal(bundle.layers[0].tiles.length, 3);
+  assert.equal(ops.length, 2);
+  for (const stored of [...bundle.layers[0].tiles, ...ops.flatMap((op) => op.payload.tiles as TileData[])]) {
+    assert.ok(stored.data instanceof Uint8Array);
+    assert.deepEqual(stored.data, detached);
+    assert.equal(stored.data.byteOffset, 0);
+    assert.equal(stored.data.buffer.byteLength, detached.byteLength);
+    assert.equal(stored.byteLength, detached.byteLength);
+  }
+});
+
+test('LayerManager reuses clean GPU tiles and reads back pixels after the cache is cleared', async () => {
+  const w = 4, h = 2;
+  const pixels = new Uint8Array(w * h * 4 + 1).subarray(1);
+  pixels.set([1, 2, 3, 0, 9, 20, 31, 255, 17, 18, 19, 0]);
+  pixels.set([64, 32, 16, 128, 90, 80, 70, 255], (w + 1) * 4);
+  const clean = { w, h, data: pixels.slice(), compression: 'raw' as const };
+  const slot = { x: 2, y: 2 };
+  const item = {
+    model: makeLayer('paint', 'Paint'), version: 0,
+    gpu: new Map([['0_0', { w, h, slot }]]),
+    cleanCache: new Map([['0_0', clean]]),
+    coldTiles: new Map(),
+  };
+  const manager: LayerManager = Object.assign(Object.create(LayerManager.prototype), {
+    canvasWidth: w, canvasHeight: h, cols: 1, rows: 1,
+    layersMap: new Map([['paint', item]]),
+    atlas: { texture: () => ({}) },
+    pendingReadCount: 0, pendingAfterSlots: new Map(), heldAfterSlots: new Map(),
+  });
+  let reads = 0;
+  manager.setReader(async (_texture, rects) => {
+    reads++;
+    assert.deepEqual(rects, [{ ...slot, w, h }]);
+    return [pixels];
+  });
+
+  const [cached] = await manager.exportLayerTilesAsync('paint');
+  assert.equal(reads, 0);
+  assert.equal(cached.data, clean.data);
+  assert.equal(cached.compression, clean.compression);
+  const crop = {
+    left: 1, top: 0, right: 3, bottom: 2, width: 2, height: 2,
+    data: new Uint8ClampedArray([9, 20, 31, 255, 0, 0, 0, 0, 128, 64, 32, 128, 90, 80, 70, 255]),
+  };
+  assert.deepEqual(await manager.readLayerCroppedPixelsAsync('paint'), crop);
+  assert.equal(reads, 0);
+
+  item.cleanCache.clear();
+  const [exported] = await manager.exportLayerTilesAsync('paint');
+  assert.equal(reads, 1);
+  assert.deepEqual(decompressTileBuffer(exported.data as Uint8Array, exported.compression, pixels.length), pixels);
+  assert.deepEqual(await manager.readLayerCroppedPixelsAsync('paint'), crop);
+  assert.equal(reads, 2);
 });
 
 test('LuminaProjectEngine packs ltiles-v1 without full canvases and unpacks deferred tile providers', async () => {
@@ -101,18 +224,32 @@ test('LuminaProjectEngine packs ltiles-v1 without full canvases and unpacks defe
   const l1Tiles = [makeSolidTile(2, 3, 255, 0, 0, 255)];
   const m1Tiles = [makeSolidTile(2, 3, 255, 255, 255, 255)];
   const previewPng = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/XCcAAAAASUVORK5CYII=';
+  const progress: LuminaProjectProgress[] = [];
 
   const packed = await LuminaProjectEngine.packProject(
     canvas,
     layers,
     async () => { throw new Error('must not allocate full-canvas HTMLCanvasElements on fast tile path'); },
-    undefined,
+    (event) => progress.push(event),
     {
       readLayerTiles: async (id) => (id === 'l1' ? l1Tiles : id === 'm1' ? m1Tiles : []),
       renderPreviewDataUrl: async () => previewPng,
     }
   );
   assert.equal(packed.meta.pixelEncoding, 'ltiles-v1');
+  const headers = new DataView(packed.uint8.buffer, packed.uint8.byteOffset, packed.uint8.byteLength);
+  const entryName = (offset: number) => {
+    assert.equal(headers.getUint32(offset, true), 0x04034b50);
+    return new TextDecoder().decode(packed.uint8.subarray(offset + 30, offset + 30 + headers.getUint16(offset + 26, true)));
+  };
+  assert.equal(entryName(0), 'mimetype');
+  const previewOffset = 30 + headers.getUint16(26, true) + headers.getUint16(28, true) + headers.getUint32(18, true);
+  assert.equal(entryName(previewOffset), 'preview.png');
+  assert.equal(headers.getUint16(previewOffset + 8, true), 0);
+  assert.deepEqual(progress.slice(0, 4).map(({ stage, done }) => [stage, done]), [
+    ['prepare', 0], ['preview', 0], ['preview', 1], ['layers', 0],
+  ]);
+  assert.equal(progress.at(-1)?.percent, 100);
   const zip = await JSZip.loadAsync(packed.uint8);
   assert.ok(zip.file('tiles/layer_l1.ltiles'));
   assert.ok(zip.file('tiles/layer_m1.ltiles'));
@@ -121,13 +258,12 @@ test('LuminaProjectEngine packs ltiles-v1 without full canvases and unpacks defe
   const unpacked = await LuminaProjectEngine.unpackProject(packed.uint8, 'C:\\art\\fido.lumina');
   assert.equal(unpacked.meta.pixelEncoding, 'ltiles-v1');
   assert.equal(unpacked.filePath, 'C:\\art\\fido.lumina');
+  assert.equal(unpacked.previewDataUrl, previewPng);
   assert.ok(unpacked.layerTileProviders?.l1);
   assert.ok(unpacked.layerTileProviders?.m1);
   assert.equal(unpacked.layerTileProviders?.l2, undefined);
-  const restoredL1 = await unpacked.layerTileProviders!.l1();
-  assert.equal(restoredL1.length, 1);
-  assert.equal(restoredL1[0].col, 2);
-  assert.equal(restoredL1[0].row, 3);
+  assert.deepEqual(await unpacked.layerTileProviders!.l1(), l1Tiles);
+  assert.deepEqual(await unpacked.layerTileProviders!.m1(), m1Tiles);
 });
 
 test('opening a PSD preserves its path and Ctrl+S writes back valid PSD (8BPS) instead of .lumina', async (t) => {

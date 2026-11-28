@@ -1,22 +1,23 @@
 import JSZip from 'jszip';
-import {
+import agPsd, {
   getCompositeImageData,
   getLayerImageData,
   getLayerMaskImageData,
-  readPsd,
   type Layer as PsdLayer,
   type Psd,
 } from 'ag-psd';
 import { psdToLuminaAdjustment } from './psdAdjustmentMapping';
 import { extractPsdLayerTiles, extractPsdMaskTiles, renderPsdPreviewDataUrl } from './psdTileDecoder';
-import { clampDpi, tidyLayerModels, type BlendMode, type LayerModel } from '@atelier/shared';
+import {
+  clampDpi, compressTileBuffer, DEFAULT_TILE_SIZE, getTileBounds, tidyLayerModels,
+  type BlendMode, type LayerModel, type TileData,
+} from '@atelier/shared';
 import {
   LuminaProjectEngine,
   LUMINA_APP_VERSION,
   LUMINA_SCHEMA_VERSION,
   type UnpackedLuminaProject,
 } from './LuminaProjectEngine';
-import { compositeLayers, type LayerCanvasItem } from './layerComposite';
 import {
   clampImportedCanvasDimensions,
   convertKraTileToRgba8,
@@ -25,6 +26,7 @@ import {
   mapPsdBlendMode,
   parseKraInheritAlpha,
   parseKraTileStream,
+  type KraTileBlock,
   type SupportedProjectFormat,
 } from './kraDecoder';
 
@@ -90,66 +92,14 @@ function createPreviewDataUrlFromSource(source: HTMLCanvasElement | HTMLImageEle
   preview.width = pw;
   preview.height = ph;
   const ctx = preview.getContext('2d');
-  if (!ctx) return null;
-  ctx.fillStyle = '#FFFFFF';
-  ctx.fillRect(0, 0, pw, ph);
-  ctx.drawImage(source, 0, 0, pw, ph);
-  return preview.toDataURL('image/png');
-}
-
-function canvasHasNonZeroAlpha(canvas: HTMLCanvasElement): boolean {
-  const ctx = canvas.getContext('2d', { willReadFrequently: true });
-  if (!ctx) return false;
-  const data = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
-  for (let i = 3; i < data.length; i += 4) {
-    if (data[i] !== 0) return true;
-  }
-  return false;
-}
-
-function buildCompositePreview(
-  layers: LayerModel[],
-  canvasesById: Map<string, HTMLCanvasElement>,
-  width: number,
-  height: number
-): string | null {
   try {
-    const maskByOwner = new Map<string, LayerModel>();
-    for (const l of layers) {
-      if (l.layerType === 'mask' && l.parentId) {
-        maskByOwner.set(l.parentId, l);
-      }
-    }
-    const items: LayerCanvasItem[] = [];
-    for (const l of layers) {
-      if (l.layerType === 'mask') continue;
-      const ownCanvas = canvasesById.get(l.id) ?? (() => {
-        const empty = document.createElement('canvas');
-        empty.width = width;
-        empty.height = height;
-        return empty;
-      })();
-      const maskLayer = maskByOwner.get(l.id);
-      const maskCanvas = maskLayer ? canvasesById.get(maskLayer.id) : undefined;
-      items.push({
-        layer: l,
-        canvas: ownCanvas,
-        ...(maskLayer && maskCanvas
-          ? {
-              mask: {
-                id: maskLayer.id,
-                canvas: maskCanvas,
-                enabled: maskLayer.isVisible,
-                inverted: Boolean(maskLayer.meta?.maskInverted),
-              },
-            }
-          : {}),
-      });
-    }
-    const composite = compositeLayers(items, width, height, '#FFFFFF');
-    return createPreviewDataUrlFromSource(composite, 512);
-  } catch {
-    return null;
+    if (!ctx) return null;
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(0, 0, pw, ph);
+    ctx.drawImage(source, 0, 0, pw, ph);
+    return preview.toDataURL('image/png');
+  } finally {
+    preview.width = preview.height = 0;
   }
 }
 
@@ -170,7 +120,7 @@ export async function unpackPsdProject(
 
   let psd: Psd;
   try {
-    psd = readPsd(bytes, { useRawData: true, skipThumbnail: true, skipLinkedFilesData: true });
+    psd = agPsd.readPsd(bytes, { useRawData: true, skipThumbnail: true, skipLinkedFilesData: true });
   } catch (err: any) {
     throw new Error(`無法解析 PSD 檔案：${err?.message || String(err)}`);
   }
@@ -485,10 +435,14 @@ async function decodeKraImageBlobToDataUrl(blob: Blob, targetW: number, targetH:
     const c = document.createElement('canvas');
     c.width = targetW;
     c.height = targetH;
-    const ctx = c.getContext('2d');
-    if (!ctx) return null;
-    ctx.drawImage(img, 0, 0, targetW, targetH);
-    return c.toDataURL('image/png');
+    try {
+      const ctx = c.getContext('2d');
+      if (!ctx) return null;
+      ctx.drawImage(img, 0, 0, targetW, targetH);
+      return c.toDataURL('image/png');
+    } finally {
+      c.width = c.height = 0;
+    }
   } catch {
     return null;
   } finally {
@@ -508,6 +462,120 @@ async function decodeKraBlobToPreview(blob: Blob, maxSide = 512): Promise<string
   } finally {
     URL.revokeObjectURL(url);
   }
+}
+
+async function decodeKraLayerTiles(
+  entry: JSZip.JSZipObject,
+  defaultPixel: JSZip.JSZipObject | null,
+  { offsetX, offsetY, colorSpace, isMask, inverted, srcW, srcH, width, height, scale }: {
+    offsetX: number; offsetY: number; colorSpace: string; isMask: boolean; inverted: boolean;
+    srcW: number; srcH: number; width: number; height: number; scale: number;
+  },
+): Promise<TileData[]> {
+  const { tiles, tileWidth, tileHeight, pixelSize } = parseKraTileStream(await entry.async('uint8array'));
+  const defaults = await defaultPixel?.async('uint8array');
+  const gray = defaults?.[pixelSize === 2 && defaults.length >= 2 ? 1 : 0] ?? 255;
+  const background = inverted ? 255 - gray : gray;
+  const scaleX = Math.max(1, Math.round(srcW * scale)) / srcW;
+  const scaleY = Math.max(1, Math.round(srcH * scale)) / srcH;
+  const scaled = scaleX !== 1 || scaleY !== 1;
+  const size = DEFAULT_TILE_SIZE;
+  const columns = Math.ceil(width / size);
+  const rows = Math.ceil(height / size);
+  const blocksByTile = new Map<number, KraTileBlock[]>();
+  for (const block of tiles) {
+    const x = block.left + offsetX, y = block.top + offsetY;
+    const left = Math.floor(Math.max(0, x) * scaleX), right = Math.ceil(Math.min(srcW, x + tileWidth) * scaleX);
+    const top = Math.floor(Math.max(0, y) * scaleY), bottom = Math.ceil(Math.min(srcH, y + tileHeight) * scaleY);
+    if (left >= right || top >= bottom) continue;
+    for (let row = Math.floor(top / size); row < Math.ceil(bottom / size); row++) {
+      for (let col = Math.floor(left / size); col < Math.ceil(right / size); col++) {
+        const key = row * columns + col;
+        const blocks = blocksByTile.get(key);
+        if (blocks) blocks.push(block);
+        else blocksByTile.set(key, [block]);
+      }
+    }
+  }
+
+  const output: TileData[] = [];
+  const solidMasks = new Map<number, ReturnType<typeof compressTileBuffer>>();
+  const tileKeys = isMask ? Array.from({ length: rows * columns }, (_, key) => key) : [...blocksByTile.keys()].sort((a, b) => a - b);
+  for (const key of tileKeys) {
+    const col = key % columns, row = Math.floor(key / columns);
+    const bounds = getTileBounds(col, row, size, width, height);
+    const pixelCount = bounds.width * bounds.height;
+    const blocks = blocksByTile.get(key);
+    let compressed = isMask && !blocks ? solidMasks.get(pixelCount) : undefined;
+    if (!compressed) {
+      const pixels = new Uint8Array(pixelCount * 4);
+      if (isMask) {
+        pixels.fill(background);
+        for (let i = 3; i < pixels.length; i += 4) pixels[i] = 255;
+      }
+      const sums = scaled && blocks ? new Float32Array(pixels.length) : undefined;
+      for (const block of blocks ?? []) {
+        const rgba = convertKraTileToRgba8(block.raw, tileWidth * tileHeight, pixelSize, colorSpace, isMask);
+        const x = block.left + offsetX, y = block.top + offsetY;
+        const fromX = Math.max(x, 0, Math.floor(bounds.x / scaleX));
+        const fromY = Math.max(y, 0, Math.floor(bounds.y / scaleY));
+        const toX = Math.min(x + tileWidth, srcW, Math.ceil((bounds.x + bounds.width) / scaleX));
+        const toY = Math.min(y + tileHeight, srcH, Math.ceil((bounds.y + bounds.height) / scaleY));
+        for (let sy = fromY; sy < toY; sy++) {
+          for (let sx = fromX; sx < toX; sx++) {
+            const src = ((sy - y) * tileWidth + sx - x) * 4;
+            const alpha = rgba[src + 3];
+            const value = isMask && inverted ? 255 - rgba[src] : rgba[src];
+            if (!sums) {
+              const dst = ((sy - bounds.y) * bounds.width + sx - bounds.x) * 4;
+              pixels[dst] = isMask ? value : Math.round(value * alpha / 255);
+              pixels[dst + 1] = isMask ? value : Math.round(rgba[src + 1] * alpha / 255);
+              pixels[dst + 2] = isMask ? value : Math.round(rgba[src + 2] * alpha / 255);
+              pixels[dst + 3] = alpha;
+              continue;
+            }
+
+            // Area-weighted downsampling shares coverage across Krita tile boundaries.
+            const l = sx * scaleX, r = (sx + 1) * scaleX;
+            const t = sy * scaleY, b = (sy + 1) * scaleY;
+            for (let dy = Math.max(bounds.y, Math.floor(t)); dy < Math.min(bounds.y + bounds.height, Math.ceil(b)); dy++) {
+              const weightY = Math.min(b, dy + 1) - Math.max(t, dy);
+              for (let dx = Math.max(bounds.x, Math.floor(l)); dx < Math.min(bounds.x + bounds.width, Math.ceil(r)); dx++) {
+                const weight = weightY * (Math.min(r, dx + 1) - Math.max(l, dx));
+                const dst = ((dy - bounds.y) * bounds.width + dx - bounds.x) * 4;
+                if (isMask) sums[dst] += (value - background) * weight;
+                else {
+                  const coverage = alpha * weight / 255;
+                  sums[dst] += value * coverage;
+                  sums[dst + 1] += rgba[src + 1] * coverage;
+                  sums[dst + 2] += rgba[src + 2] * coverage;
+                  sums[dst + 3] += alpha * weight;
+                }
+              }
+            }
+          }
+        }
+      }
+      if (sums) {
+        for (let i = 0; i < pixels.length; i += 4) {
+          if (isMask) pixels[i] = pixels[i + 1] = pixels[i + 2] = Math.round(background + sums[i]);
+          else {
+            pixels[i + 3] = Math.round(sums[i + 3]);
+            if (!pixels[i + 3]) continue;
+            pixels[i] = Math.round(sums[i]);
+            pixels[i + 1] = Math.round(sums[i + 1]);
+            pixels[i + 2] = Math.round(sums[i + 2]);
+          }
+        }
+      }
+      if (!isMask && !pixels.some((byte, index) => index % 4 === 3 && byte !== 0)) continue;
+      compressed = compressTileBuffer(pixels, 'lz4');
+      if (isMask && !blocks) solidMasks.set(pixelCount, compressed);
+    }
+    const data = compressed.data.slice();
+    output.push({ col, row, width: bounds.width, height: bounds.height, compression: compressed.compression, data, byteLength: data.byteLength });
+  }
+  return output;
 }
 
 /**
@@ -556,119 +624,25 @@ export async function unpackKraProject(
 
   const layers: LayerModel[] = [];
   const layerPngDataUrls: Record<string, string> = {};
-  const canvasesById = new Map<string, HTMLCanvasElement>();
+  const layerTileProviders: NonNullable<UnpackedLuminaProject['layerTileProviders']> = {};
+  const rasterIds: string[] = [];
   let seq = 0;
   let sortCounter = 10;
-  let decodedAnyRaster = false;
   let hasLuminaLayers = false;
 
   const nextId = (prefix: string) => `${prefix}_${++seq}`;
 
-  const renderTileLayerCanvas = async (
-    layerFileName: string,
-    offsetX: number,
-    offsetY: number,
-    colorSpace: string,
-    isMask: boolean,
-    inverted = false
-  ): Promise<HTMLCanvasElement | null> => {
-    const entry = findKraZipEntry(zip, imageName, layerFileName);
-    if (!entry) return null;
-    const rawStream = await entry.async('uint8array');
-    const decoded = parseKraTileStream(rawStream);
-
-    let defaultMaskByte: number | null = null;
-    if (isMask) {
-      const defEntry = findKraZipEntry(zip, imageName, `${layerFileName}.defaultpixel`);
-      if (defEntry) {
-        const defBytes = await defEntry.async('uint8array');
-        if (defBytes.length > 0) {
-          defaultMaskByte = decoded.pixelSize === 2 && defBytes.length >= 2 ? defBytes[1] : defBytes[0];
-        }
-      }
-      if (defaultMaskByte === null) defaultMaskByte = 255;
-      if (inverted) defaultMaskByte = 255 - defaultMaskByte;
-    }
-
-    if (decoded.tiles.length === 0 && !isMask) return null;
-
-    // Render onto source-resolution RGBA buffer first, then blit/scale onto final canvas
-    const srcCanvas = document.createElement('canvas');
-    srcCanvas.width = srcW;
-    srcCanvas.height = srcH;
-    const srcCtx = srcCanvas.getContext('2d', { willReadFrequently: true });
-    if (!srcCtx) return null;
-
-    const imgData = srcCtx.createImageData(srcW, srcH);
-    const dst = imgData.data;
-
-    if (isMask && defaultMaskByte !== null) {
-      const v = defaultMaskByte;
-      for (let i = 0; i < dst.length; i += 4) {
-        dst[i] = v;
-        dst[i + 1] = v;
-        dst[i + 2] = v;
-        dst[i + 3] = 255;
-      }
-    }
-
-    const tw = decoded.tileWidth;
-    const th = decoded.tileHeight;
-    const tilePixels = tw * th;
-
-    for (const tile of decoded.tiles) {
-      const rgba = convertKraTileToRgba8(tile.raw, tilePixels, decoded.pixelSize, colorSpace, isMask);
-      if (inverted) {
-        for (let i = 0; i < rgba.length; i += 4) {
-          rgba[i] = rgba[i + 1] = rgba[i + 2] = 255 - rgba[i];
-        }
-      }
-      const baseX = tile.left + offsetX;
-      const baseY = tile.top + offsetY;
-      const startY = Math.max(0, -baseY);
-      const endY = Math.min(th, srcH - baseY);
-      const startX = Math.max(0, -baseX);
-      const endX = Math.min(tw, srcW - baseX);
-      if (startX >= endX || startY >= endY) continue;
-
-      for (let ty = startY; ty < endY; ty++) {
-        const dy = baseY + ty;
-        let srcIdx = (ty * tw + startX) * 4;
-        let dstIdx = (dy * srcW + (baseX + startX)) * 4;
-        const rowBytes = (endX - startX) * 4;
-        dst.set(rgba.subarray(srcIdx, srcIdx + rowBytes), dstIdx);
-      }
-    }
-
-    srcCtx.putImageData(imgData, 0, 0);
-
-    if (srcW === width && srcH === height && scale === 1) {
-      if (!isMask && !canvasHasNonZeroAlpha(srcCanvas)) return null;
-      return srcCanvas;
-    }
-
-    const targetCanvas = document.createElement('canvas');
-    targetCanvas.width = width;
-    targetCanvas.height = height;
-    const targetCtx = targetCanvas.getContext('2d', { willReadFrequently: true });
-    if (!targetCtx) return null;
-    if (isMask && defaultMaskByte !== null) {
-      const v = defaultMaskByte;
-      targetCtx.fillStyle = `rgb(${v},${v},${v})`;
-      targetCtx.fillRect(0, 0, width, height);
-    }
-    targetCtx.drawImage(
-      srcCanvas,
-      0,
-      0,
-      Math.max(1, Math.round(srcW * scale)),
-      Math.max(1, Math.round(srcH * scale))
-    );
-    if (!isMask && !canvasHasNonZeroAlpha(targetCanvas)) return null;
-    return targetCanvas;
+  const addTileProvider = (
+    id: string, entry: JSZip.JSZipObject, offsetX: number, offsetY: number,
+    colorSpace: string, defaultPixel: JSZip.JSZipObject | null = null, isMask = false, inverted = false,
+  ) => {
+    let pending: Promise<TileData[]> | undefined;
+    layerTileProviders[id] = () => pending ??= decodeKraLayerTiles(entry, defaultPixel, {
+      offsetX, offsetY, colorSpace, isMask, inverted, srcW, srcH, width, height, scale,
+    }).finally(() => { pending = undefined; });
   };
 
-  const attachMasks = async (layerEl: Element, ownerId: string) => {
+  const attachMasks = (layerEl: Element, ownerId: string) => {
     const masksContainer = directChildElementsByTag(layerEl, 'masks')[0];
     const maskEls = masksContainer ? directChildElementsByTag(masksContainer, 'mask') : [];
     const nestedLayers = directChildElementsByTag(layerEl, 'layers')[0];
@@ -679,12 +653,11 @@ export async function unpackKraProject(
       const maskFile = maskEl.getAttribute('filename') || '';
       if (!maskFile) continue;
       const selectionFile = `${maskFile}.pixelselection`;
-      const baseFile = findKraZipEntry(zip, imageName, selectionFile) ? selectionFile : maskFile;
+      const entry = findKraZipEntry(zip, imageName, selectionFile) ?? findKraZipEntry(zip, imageName, maskFile);
+      if (!entry) continue;
       const mx = Number.parseInt(maskEl.getAttribute('x') || '0', 10) || 0;
       const my = Number.parseInt(maskEl.getAttribute('y') || '0', 10) || 0;
       const inverted = maskEl.getAttribute('lumina-maskinverted') === '1';
-      const maskCanvas = await renderTileLayerCanvas(baseFile, mx, my, 'ALPHA', true, inverted);
-      if (!maskCanvas) continue;
       const maskId = nextId('kra_mask');
       const maskLayer = makeLayerModel({
         id: maskId,
@@ -701,14 +674,14 @@ export async function unpackKraProject(
       if (inverted) maskLayer.meta = { maskInverted: true };
       layers.push(maskLayer);
       sortCounter += 10;
-      canvasesById.set(maskId, maskCanvas);
-      layerPngDataUrls[maskId] = maskCanvas.toDataURL('image/png');
+      const defaultPixel = findKraZipEntry(zip, imageName, `${entry.name.split('/').pop()}.defaultpixel`);
+      addTileProvider(maskId, entry, mx, my, 'ALPHA', defaultPixel, true, inverted);
       break; // Lumina supports one mask per layer
     }
   };
 
   // Krita's <layers> lists top-to-bottom; reverse so Lumina's ascending order is bottom-to-top
-  const walkLayersContainer = async (containerEl: Element, parentId: string | null) => {
+  const walkLayersContainer = (containerEl: Element, parentId: string | null) => {
     const childLayers = directChildElementsByTag(containerEl, 'layer').reverse();
     for (const layerEl of childLayers) {
       const nodeType = (layerEl.getAttribute('nodetype') || 'paintlayer').toLowerCase();
@@ -729,7 +702,7 @@ export async function unpackKraProject(
         const groupId = nextId('kra_group');
         const nestedContainer = directChildElementsByTag(layerEl, 'layers')[0];
         if (nestedContainer) {
-          await walkLayersContainer(nestedContainer, groupId);
+          walkLayersContainer(nestedContainer, groupId);
         }
         layers.push(
           makeLayerModel({
@@ -749,14 +722,14 @@ export async function unpackKraProject(
           })
         );
         sortCounter += 10;
-        await attachMasks(layerEl, groupId);
+        attachMasks(layerEl, groupId);
         continue;
       }
 
       // Skip pure non-visual filter/adjustment layers with no pixel file
       const fileAttr = layerEl.getAttribute('filename') || '';
-      const hasTileFile = Boolean(fileAttr && findKraZipEntry(zip, imageName, fileAttr));
-      if (nodeType !== 'paintlayer' && !hasTileFile) {
+      const entry = fileAttr ? findKraZipEntry(zip, imageName, fileAttr) : null;
+      if (nodeType !== 'paintlayer' && !entry) {
         continue;
       }
 
@@ -780,32 +753,49 @@ export async function unpackKraProject(
       );
       sortCounter += 10;
 
-      if (hasTileFile) {
+      if (entry) {
         const lx = Number.parseInt(layerEl.getAttribute('x') || '0', 10) || 0;
         const ly = Number.parseInt(layerEl.getAttribute('y') || '0', 10) || 0;
         const layerCs = layerEl.getAttribute('colorspacename') || docColorSpace;
-        const layerCanvas = await renderTileLayerCanvas(fileAttr, lx, ly, layerCs, false);
-        if (layerCanvas) {
-          decodedAnyRaster = true;
-          canvasesById.set(layerId, layerCanvas);
-          layerPngDataUrls[layerId] = layerCanvas.toDataURL('image/png');
-        }
+        addTileProvider(layerId, entry, lx, ly, layerCs);
+        rasterIds.push(layerId);
       }
 
-      await attachMasks(layerEl, layerId);
+      attachMasks(layerEl, layerId);
     }
   };
 
   const rootLayersEl = directChildElementsByTag(imageEl, 'layers')[0];
   if (rootLayersEl) {
-    await walkLayersContainer(rootLayersEl, null);
+    walkLayersContainer(rootLayersEl, null);
   }
 
   // Lumina exports may contain only empty layers. Native files still use the merged fallback.
   const mergedEntry = zip.file('mergedimage.png');
+  let decodedAnyRaster = false;
+  if (!hasLuminaLayers && mergedEntry) {
+    for (const id of rasterIds) {
+      const decode = layerTileProviders[id];
+      const tiles = await decode();
+      if (!tiles.length) {
+        layerTileProviders[id] = async () => [];
+        continue;
+      }
+      let prefetched: TileData[] | undefined = tiles;
+      layerTileProviders[id] = async () => {
+        if (!prefetched) return decode();
+        const result = prefetched;
+        prefetched = undefined;
+        return result;
+      };
+      decodedAnyRaster = true;
+      break;
+    }
+  }
   if (!decodedAnyRaster && !hasLuminaLayers && mergedEntry) {
-    const mergedBlob = await mergedEntry.async('blob');
-    const mergedUrl = await decodeKraImageBlobToDataUrl(mergedBlob, width, height);
+    const mergedUrl = typeof document === 'undefined'
+      ? `data:image/png;base64,${await mergedEntry.async('base64')}`
+      : await decodeKraImageBlobToDataUrl(await mergedEntry.async('blob'), width, height);
     if (mergedUrl) {
       const id = nextId('kra_merged');
       layers.push(
@@ -846,12 +836,12 @@ export async function unpackKraProject(
   const tidied = tidyLayerModels(layers).layers;
 
   let previewDataUrl: string | null = null;
-  const previewEntry = zip.file('preview.png') || mergedEntry;
-  if (previewEntry) {
-    previewDataUrl = await decodeKraBlobToPreview(await previewEntry.async('blob'), 512);
-  }
-  if (!previewDataUrl) {
-    previewDataUrl = buildCompositePreview(tidied, canvasesById, width, height);
+  for (const entry of [zip.file('preview.png'), mergedEntry]) {
+    if (!entry) continue;
+    previewDataUrl = typeof document === 'undefined'
+      ? `data:image/png;base64,${await entry.async('base64')}`
+      : await decodeKraBlobToPreview(await entry.async('blob'), 512);
+    if (previewDataUrl) break;
   }
 
   return {
@@ -874,6 +864,7 @@ export async function unpackKraProject(
     },
     layers: tidied,
     layerPngDataUrls,
+    layerTileProviders,
     vectorStrokes: {},
     previewDataUrl,
     // Never bind .kra path as .lumina autosave target

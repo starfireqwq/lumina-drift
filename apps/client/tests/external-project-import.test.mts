@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import { after, mock, test } from 'node:test';
-import { decompressTileBuffer, type TileData } from '@atelier/shared';
+import { after, mock, test, type TestContext } from 'node:test';
+import { inflateSync } from 'node:zlib';
+import { decompressTileBuffer, type LayerModel, type TileData } from '@atelier/shared';
 import type { PixelData } from 'ag-psd';
 import JSZip from 'jszip';
 import {
@@ -23,11 +24,14 @@ import {
   renderPsdPreviewDataUrl,
 } from '../src/engine/psdTileDecoder.ts';
 import { LuminaProjectEngine } from '../src/engine/LuminaProjectEngine.ts';
+import { ExportEngine } from '../src/engine/ExportEngine.ts';
+import { encodeKraTileStream } from '../src/engine/kraEncoder.ts';
 import { ApiService } from '../src/services/api.ts';
 import { OfflineSessionStore } from '../src/services/offlineStore.ts';
 
 // Keep the real parser and observe its output before the importer consumes it.
-const agPsd = createRequire(import.meta.url)('ag-psd') as typeof import('ag-psd');
+const require = createRequire(import.meta.url);
+const agPsd = require('ag-psd') as typeof import('ag-psd');
 const { initializeCanvas, writePsdBuffer, readPsd } = agPsd;
 const trackedReadPsd = mock.method(agPsd, 'readPsd');
 after(() => trackedReadPsd.mock.restore());
@@ -56,6 +60,64 @@ function tilePixel(tile: TileData, x: number, y: number): number[] {
 
 function imageBytes(width: number, height: number): PixelData & { data: Uint8ClampedArray } {
   return { width, height, data: new Uint8ClampedArray(width * height * 4) };
+}
+
+function installKraXmlParser(t: TestContext) {
+  const { DOMParser } = createRequire(require.resolve('pixi.js'))('@xmldom/xmldom') as { DOMParser: typeof globalThis.DOMParser };
+  const wrap = (element: Element) => ({
+    tagName: element.tagName,
+    getAttribute: (name: string) => element.hasAttribute(name) ? element.getAttribute(name) : null,
+    children: Array.from(element.childNodes).filter((child): child is Element => child.nodeType === 1).map(wrap),
+  });
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'DOMParser');
+  t.after(() => {
+    if (previous) Object.defineProperty(globalThis, 'DOMParser', previous);
+    else Reflect.deleteProperty(globalThis, 'DOMParser');
+  });
+  Object.defineProperty(globalThis, 'DOMParser', {
+    configurable: true,
+    value: class {
+      parseFromString(source: string, type: DOMParserSupportedType) {
+        const image = new DOMParser().parseFromString(source, type).getElementsByTagName('IMAGE')[0];
+        return { querySelector: (tag: string) => tag === 'IMAGE' && image ? wrap(image) : null };
+      }
+    },
+  });
+}
+
+function kraLayer(id: string, attrs: Partial<LayerModel> = {}): LayerModel {
+  return {
+    id, name: id, canvasId: 'test', parentId: null, ownerId: 'artist', ownerDisplayName: 'Artist',
+    layerType: 'raster', blendMode: 'normal', opacity: 1, sortOrder: 10,
+    isVisible: true, isLocked: false, alphaLocked: false, clipToBelow: false,
+    aclMode: 'owner_only', isPublic: true, createdAt: 0, updatedAt: 0, ...attrs,
+  };
+}
+
+function onePixelCrop(left: number, top: number, rgba: number[]) {
+  return { left, top, right: left + 1, bottom: top + 1, width: 1, height: 1, data: Uint8ClampedArray.from(rgba) };
+}
+
+function readKraPng(png: Uint8Array) {
+  const view = new DataView(png.buffer, png.byteOffset, png.byteLength);
+  assert.equal(view.getUint32(0), 0x89504e47);
+  const width = view.getUint32(16), height = view.getUint32(20);
+  const chunks: Uint8Array[] = [];
+  for (let offset = 8; offset < png.length;) {
+    const size = view.getUint32(offset);
+    if (view.getUint32(offset + 4) === 0x49444154) chunks.push(png.subarray(offset + 8, offset + 8 + size));
+    offset += 12 + size;
+  }
+  const pixels = inflateSync(Buffer.concat(chunks));
+  assert.equal(pixels.length, (width * 4 + 1) * height);
+  return {
+    width, height,
+    pixel(x: number, y: number) {
+      const row = y * (width * 4 + 1);
+      assert.equal(pixels[row], 0);
+      return [...pixels.subarray(row + x * 4 + 1, row + x * 4 + 5)];
+    },
+  };
 }
 
 test('project format detection accepts .lumina, .psd, and .kra case-insensitively', () => {
@@ -117,6 +179,189 @@ test('KRA layer alpha-inheritance attributes map to clipToBelow', async (t) => {
     Object.fromEntries(project.layers.map(({ name, clipToBelow }) => [name, clipToBelow])),
     Object.fromEntries(cases.map(({ name, clipped }) => [name, clipped])),
   );
+});
+
+test('KRA cropped export round-trips grouped paint, masks, empty layers and premultiplied tiles', async (t) => {
+  installKraXmlParser(t);
+  const layers = [
+    kraLayer('Group & Paint', { layerType: 'group', opacity: 0.625, blendMode: 'multiply' }),
+    kraLayer('Paint', { parentId: 'Group & Paint', opacity: 0.67, alphaLocked: true, isLocked: true }),
+    kraLayer('Clipped vector', { parentId: 'Group & Paint', layerType: 'vector', clipToBelow: true, sortOrder: 20, isVisible: false }),
+    kraLayer('Mask', { parentId: 'Paint', layerType: 'mask' }),
+    kraLayer('Inverted', { parentId: 'Group & Paint', layerType: 'mask', isVisible: false, meta: { maskInverted: true } }),
+    kraLayer('Empty layer', { sortOrder: 30 }),
+    kraLayer('Empty inverted', { parentId: 'Empty layer', layerType: 'mask', meta: { maskInverted: true } }),
+    kraLayer('Adjustment', { layerType: 'adjustment', sortOrder: 40 }),
+  ];
+  const crop = {
+    left: 255, top: 63, right: 257, bottom: 65, width: 2, height: 2,
+    data: Uint8ClampedArray.of(200, 100, 50, 128, 10, 20, 30, 255, 255, 255, 255, 0, 5, 15, 25, 255),
+  };
+  const crops = new Map([
+    ['Paint', crop],
+    ['Clipped vector', onePixelCrop(63, 64, [40, 80, 120, 255])],
+    ['Mask', onePixelCrop(255, 63, [128, 128, 128, 128])],
+    ['Inverted', onePixelCrop(256, 64, [224, 224, 224, 255])],
+  ]);
+  const blob = await ExportEngine.exportKritaFromTiles({
+    layers, width: 257, height: 91, bgColor: null, title: 'Tiles', dpi: 144,
+    readLayerCropped: async (id) => crops.get(id) ?? null,
+  });
+  assert.equal(blob.type, 'application/x-krita');
+  const zip = await JSZip.loadAsync(await blob.arrayBuffer());
+  const [merged, preview] = await Promise.all(['mergedimage.png', 'preview.png'].map(async (name) =>
+    readKraPng(await zip.file(name)!.async('uint8array'))));
+  assert.deepEqual([merged.width, merged.height, preview.width, preview.height], [257, 91, 256, 91]);
+  assert.deepEqual(merged.pixel(255, 63), [200, 100, 50, 14]);
+
+  const project = await unpackKraProject(blob, 'Tiles.kra');
+  assert.equal(project.meta.canvas.dpi, 144);
+  assert.deepEqual(project.layerPngDataUrls, {});
+  assert.match(project.previewDataUrl!, /^data:image\/png;base64,/);
+  const byName = new Map(project.layers.map((layer) => [layer.name, layer]));
+  assert.equal(byName.size, 7);
+  const group = byName.get('Group & Paint')!;
+  const paint = byName.get('Paint')!;
+  const clipped = byName.get('Clipped vector')!;
+  const mask = byName.get('Mask')!;
+  const inverted = byName.get('Inverted')!;
+  const empty = byName.get('Empty layer')!;
+  const emptyMask = byName.get('Empty inverted')!;
+  assert.equal(group.parentId, null);
+  assert.equal(group.layerType, 'group');
+  assert.equal(group.opacity, 0.625);
+  assert.equal(group.blendMode, 'multiply');
+  assert.equal(paint.parentId, group.id);
+  assert.equal(paint.opacity, 0.67);
+  assert.equal(paint.alphaLocked, true);
+  assert.equal(paint.isLocked, true);
+  assert.equal(clipped.parentId, group.id);
+  assert.equal(clipped.clipToBelow, true);
+  assert.equal(clipped.isVisible, false);
+  assert.equal(mask.parentId, paint.id);
+  assert.equal(mask.layerType, 'mask');
+  assert.equal(inverted.parentId, group.id);
+  assert.equal(inverted.meta?.maskInverted, true);
+  assert.equal(inverted.isVisible, false);
+  assert.equal(emptyMask.parentId, empty.id);
+  assert.equal(emptyMask.meta?.maskInverted, true);
+  const providers = project.layerTileProviders!;
+  const [paintTiles, clippedTiles, maskTiles, invertedTiles, emptyTiles, emptyMaskTiles] =
+    await Promise.all([paint, clipped, mask, inverted, empty, emptyMask].map(({ id }) => providers[id]()));
+  assert.deepEqual(paintTiles.map(({ col, row, width, height }) => [col, row, width, height]), [[0, 0, 256, 91], [1, 0, 1, 91]]);
+  assert.deepEqual(tilePixel(paintTiles[0], 255, 63), [100, 50, 25, 128]);
+  assert.deepEqual(tilePixel(paintTiles[0], 255, 64), [0, 0, 0, 0]);
+  assert.deepEqual(tilePixel(paintTiles[1], 0, 63), [10, 20, 30, 255]);
+  assert.deepEqual(tilePixel(paintTiles[1], 0, 64), [5, 15, 25, 255]);
+  assert.deepEqual(tilePixel(clippedTiles[0], 63, 64), [40, 80, 120, 255]);
+  assert.deepEqual(tilePixel(maskTiles[0], 255, 63), [64, 64, 64, 255]);
+  assert.deepEqual(tilePixel(maskTiles[1], 0, 63), [0, 0, 0, 255]);
+  assert.deepEqual(tilePixel(invertedTiles[1], 0, 64), [224, 224, 224, 255]);
+  assert.deepEqual(tilePixel(invertedTiles[1], 0, 63), [0, 0, 0, 255]);
+  assert.deepEqual(emptyTiles, []);
+  assert.deepEqual(tilePixel(emptyMaskTiles[0], 0, 0), [0, 0, 0, 255]);
+  const buffers = new Set<ArrayBufferLike>();
+  for (const tile of [...paintTiles, ...clippedTiles, ...maskTiles, ...invertedTiles, ...emptyMaskTiles]) {
+    assert.equal(tile.compression, 'lz4');
+    assert.ok(tile.data instanceof Uint8Array);
+    assert.equal(tile.data.byteOffset, 0);
+    assert.equal(tile.data.byteLength, tile.data.buffer.byteLength);
+    assert.equal(buffers.has(tile.data.buffer), false);
+    buffers.add(tile.data.buffer);
+  }
+
+  t.mock.method(OfflineSessionStore, 'persistRecordNow', async () => {});
+  const created = await OfflineSessionStore.createCanvas(project.meta.canvas);
+  t.after(() => OfflineSessionStore.deleteCanvas(created.canvas.id));
+  t.mock.method(ApiService, 'createCanvas', async () => created);
+  const write = t.mock.method(ApiService, 'writeLayerTiles', async () => 0);
+  await LuminaProjectEngine.restoreToCanvas(project);
+  const restored = (await OfflineSessionStore.listLayers(created.canvas.id)).find((layer) => layer.name === paint.name)!;
+  const restoredTiles = write.mock.calls.find(({ arguments: args }) => args[1] === restored.id)!.arguments[2];
+  assert.deepEqual(tilePixel(restoredTiles[0], 255, 63), [100, 50, 25, 128]);
+});
+
+test('KRA sparse 5100 x 8500 export round-trips a local stroke and 92 empty layers', async (t) => {
+  installKraXmlParser(t);
+  const width = 5100, height = 8500;
+  const layers = [
+    kraLayer('Stroke'),
+    ...Array.from({ length: 92 }, (_, i) => kraLayer(`Empty ${i}`, { sortOrder: 20 + 10 * i })),
+  ];
+  const crop = {
+    left: width - 32, top: height - 32, right: width, bottom: height, width: 32, height: 32,
+    data: new Uint8ClampedArray(32 * 32 * 4),
+  };
+  for (let i = 0; i < crop.data.length; i += 4) crop.data.set([48, 96, 192, 255], i);
+  const reads = new Set<string>();
+  const blob = await ExportEngine.exportKritaFromTiles({
+    layers, width, height, bgColor: '#FFFFFF', title: 'Large sparse', dpi: 300,
+    readLayerCropped: async (id) => {
+      assert.equal(reads.has(id), false);
+      reads.add(id);
+      return id === 'Stroke' ? crop : null;
+    },
+  });
+  assert.equal(reads.size, layers.length);
+  const zip = await JSZip.loadAsync(await blob.arrayBuffer());
+  const merged = readKraPng(await zip.file('mergedimage.png')!.async('uint8array'));
+  assert.deepEqual([merged.width, merged.height], [width, height]);
+  assert.deepEqual(merged.pixel(width - 1, height - 1), [48, 96, 192, 255]);
+  const preview = readKraPng(await zip.file('preview.png')!.async('uint8array'));
+  assert.deepEqual([preview.width, preview.height], [154, 256]);
+  assert.deepEqual(preview.pixel(0, 0), [255, 255, 255, 255]);
+  assert.ok(preview.pixel(153, 255)[0] < 80);
+  assert.equal(parseKraTileStream(await zip.file('Lumina/layers/layer1')!.async('uint8array')).tiles.length, 1);
+  assert.equal(parseKraTileStream(await zip.file('Lumina/layers/layer93')!.async('uint8array')).tiles.length, 0);
+
+  const project = await unpackKraProject(blob);
+  assert.equal(project.layers.length, 93);
+  assert.deepEqual([project.meta.canvas.width, project.meta.canvas.height], [width, height]);
+  const stroke = project.layers.find(({ name }) => name === 'Stroke')!;
+  const [tile] = await project.layerTileProviders![stroke.id]();
+  assert.deepEqual([tile.col, tile.row, tile.width, tile.height], [19, 33, 236, 52]);
+  assert.deepEqual(tilePixel(tile, 235, 51), [48, 96, 192, 255]);
+  const empty = project.layers.find(({ name }) => name === 'Empty 91')!;
+  assert.deepEqual(await project.layerTileProviders![empty.id](), []);
+});
+
+test('KRA native tiles preserve offset and premultiplied coverage while scaling an oversized canvas', async (t) => {
+  installKraXmlParser(t);
+  const zip = new JSZip();
+  zip.file('maindoc.xml', '<DOC><IMAGE name="Native" width="32768" height="128"><layers><layer name="Offset" filename="layer" x="-1" y="1"/></layers></IMAGE></DOC>');
+  zip.file('Native/layers/layer', encodeKraTileStream({
+    width: 32768, height: 128, pixelSize: 4, defaultPixel: new Uint8Array(4),
+    cropped: onePixelCrop(64, 63, [200, 100, 40, 128]),
+  }));
+  const project = await unpackKraProject(await zip.generateAsync({ type: 'uint8array' }));
+  assert.deepEqual([project.meta.canvas.width, project.meta.canvas.height], [16384, 64]);
+  const [tile] = await project.layerTileProviders![project.layers[0].id]();
+  assert.deepEqual(tilePixel(tile, 31, 32), [25, 13, 5, 32]);
+  assert.deepEqual(tilePixel(tile, 32, 32), [0, 0, 0, 0]);
+});
+
+test('KRA uses the live PNG preview and keeps the merged fallback for an empty native file', async (t) => {
+  installKraXmlParser(t);
+  const previewBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aE1sAAAAASUVORK5CYII=';
+  const renderPreviewDataUrl = t.mock.fn(async () => `data:image/png;base64,${previewBase64}`);
+  const blob = await ExportEngine.exportKritaFromTiles({
+    layers: [kraLayer('Empty')], width: 64, height: 64, bgColor: '#FFFFFF', title: 'Untitled', dpi: 300,
+    readLayerCropped: async () => null, renderPreviewDataUrl,
+  });
+  assert.deepEqual(renderPreviewDataUrl.mock.calls[0].arguments, [256]);
+  const zip = await JSZip.loadAsync(await blob.arrayBuffer());
+  assert.equal(await zip.file('preview.png')!.async('base64'), previewBase64);
+
+  const xml = await zip.file('maindoc.xml')!.async('string');
+  zip.file('maindoc.xml', xml.replace(/ lumina-opacity="[^"]*"/g, ''));
+  zip.remove('preview.png');
+  const project = await unpackKraProject(await zip.generateAsync({ type: 'uint8array' }));
+  const [empty, fallback] = project.layers;
+  assert.equal(empty.name, 'Empty');
+  assert.deepEqual(await project.layerTileProviders![empty.id](), []);
+  assert.equal(fallback.layerType, 'raster');
+  assert.equal(project.layerPngDataUrls[fallback.id], project.previewDataUrl);
+  assert.ok(project.previewDataUrl);
 });
 
 test('clampImportedCanvasDimensions enforces [64, 16384] bounds cleanly', () => {

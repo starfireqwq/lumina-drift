@@ -11,8 +11,10 @@
 #include <wincodec.h>
 #include <shlobj.h>
 #include <unknwn.h>
+#include <climits>
 #include <cstdint>
 #include <cstring>
+#include <new>
 #include <vector>
 #include <algorithm>
 
@@ -71,74 +73,113 @@ struct ZipEndOfCentralDir {
 };
 #pragma pack(pop)
 
-static bool ExtractPreviewPngFromZip(const uint8_t* data, size_t size, const uint8_t** outPng, size_t* outPngSize) {
-    if (!data || size < sizeof(ZipLocalFileHeader) || !outPng || !outPngSize) {
+static constexpr uint64_t kMaxArchiveBytes = 4ULL * 1024 * 1024 * 1024;
+static constexpr size_t kMaxZipTailBytes = 65557;
+static constexpr uint32_t kMaxCentralDirectoryBytes = 16 * 1024 * 1024;
+static constexpr uint32_t kMaxPreviewBytes = 16 * 1024 * 1024;
+static constexpr size_t kMaxLocalEntries = 2048;
+static constexpr char kPreviewName[] = "preview.png";
+static constexpr size_t kPreviewNameLength = sizeof(kPreviewName) - 1;
+
+static bool SeekTo(IStream* stream, uint64_t offset) {
+    LARGE_INTEGER position = {};
+    position.QuadPart = static_cast<LONGLONG>(offset);
+    return SUCCEEDED(stream->Seek(position, STREAM_SEEK_SET, nullptr));
+}
+
+static bool ReadExact(IStream* stream, void* buffer, size_t size) {
+    auto* bytes = static_cast<uint8_t*>(buffer);
+    while (size > 0) {
+        const ULONG requested = static_cast<ULONG>(std::min<size_t>(size, ULONG_MAX));
+        ULONG bytesRead = 0;
+        if (FAILED(stream->Read(bytes, requested, &bytesRead)) || bytesRead == 0 || bytesRead > requested) {
+            return false;
+        }
+        bytes += bytesRead;
+        size -= bytesRead;
+    }
+    return true;
+}
+
+static bool ReadPreviewPayload(IStream* stream, uint64_t fileSize, uint64_t payloadOffset,
+                               uint32_t payloadSize, std::vector<uint8_t>& pngBuf) {
+    if (payloadSize <= 8 || payloadSize > kMaxPreviewBytes || payloadOffset + payloadSize > fileSize ||
+        !SeekTo(stream, payloadOffset)) {
         return false;
     }
+    pngBuf.resize(payloadSize);
+    return ReadExact(stream, pngBuf.data(), pngBuf.size());
+}
 
-    // 1. Try Central Directory lookup from end of archive
-    if (size >= sizeof(ZipEndOfCentralDir)) {
-        size_t maxBack = std::min<size_t>(size, 65557);
-        for (size_t back = sizeof(ZipEndOfCentralDir); back <= maxBack; ++back) {
-            size_t pos = size - back;
-            const auto* eocd = reinterpret_cast<const ZipEndOfCentralDir*>(data + pos);
-            if (eocd->signature == 0x06054b50) {
-                size_t cdOffset = eocd->centralDirOffset;
-                size_t cdEnd = cdOffset + eocd->centralDirSize;
-                if (cdEnd <= size) {
-                    size_t cursor = cdOffset;
-                    for (uint16_t i = 0; i < eocd->totalEntries && cursor + sizeof(ZipCentralDirFileHeader) <= cdEnd; ++i) {
-                        const auto* cd = reinterpret_cast<const ZipCentralDirFileHeader*>(data + cursor);
-                        if (cd->signature != 0x02014b50) break;
-                        const char* namePtr = reinterpret_cast<const char*>(data + cursor + sizeof(ZipCentralDirFileHeader));
-                        size_t nextCursor = cursor + sizeof(ZipCentralDirFileHeader) + cd->fileNameLength + cd->extraFieldLength + cd->fileCommentLength;
-                        if (nextCursor > cdEnd) break;
+static bool ReadPreviewFromCentralDirectory(IStream* stream, uint64_t fileSize, std::vector<uint8_t>& pngBuf) {
+    const size_t tailSize = static_cast<size_t>(std::min<uint64_t>(fileSize, kMaxZipTailBytes));
+    std::vector<uint8_t> tail(tailSize);
+    if (!SeekTo(stream, fileSize - tailSize) || !ReadExact(stream, tail.data(), tail.size())) return false;
 
-                        if (cd->fileNameLength == 11 && _strnicmp(namePtr, "preview.png", 11) == 0 && cd->compression == 0) {
-                            size_t lfhOffset = cd->localHeaderOffset;
-                            if (lfhOffset + sizeof(ZipLocalFileHeader) <= size) {
-                                const auto* lfh = reinterpret_cast<const ZipLocalFileHeader*>(data + lfhOffset);
-                                if (lfh->signature == 0x04034b50) {
-                                    size_t payloadOffset = lfhOffset + sizeof(ZipLocalFileHeader) + lfh->fileNameLength + lfh->extraFieldLength;
-                                    size_t payloadSize = cd->uncompressedSize;
-                                    if (payloadSize > 0 && payloadOffset + payloadSize <= size) {
-                                        *outPng = data + payloadOffset;
-                                        *outPngSize = payloadSize;
-                                        return true;
-                                    }
-                                }
-                            }
-                        }
-                        cursor = nextCursor;
-                    }
-                }
-                break;
-            }
-        }
-    }
-
-    // 2. Fallback: Linear scan of Local File Headers for uncompressed preview.png
-    size_t offset = 0;
-    while (offset + sizeof(ZipLocalFileHeader) <= size) {
-        const auto* hdr = reinterpret_cast<const ZipLocalFileHeader*>(data + offset);
-        if (hdr->signature != 0x04034b50) {
+    ZipEndOfCentralDir eocd = {};
+    size_t back = sizeof(eocd);
+    for (; back <= tailSize; ++back) {
+        std::memcpy(&eocd, tail.data() + tailSize - back, sizeof(eocd));
+        const uint64_t cdEnd = static_cast<uint64_t>(eocd.centralDirOffset) + eocd.centralDirSize;
+        if (eocd.signature == 0x06054b50 && eocd.commentLength <= back - sizeof(eocd) &&
+            eocd.centralDirSize > 0 && eocd.centralDirSize <= kMaxCentralDirectoryBytes && cdEnd <= fileSize - back) {
             break;
         }
-        const char* name = reinterpret_cast<const char*>(data + offset + sizeof(ZipLocalFileHeader));
-        size_t dataOffset = offset + sizeof(ZipLocalFileHeader) + hdr->fileNameLength + hdr->extraFieldLength;
-        if (dataOffset > size) break;
+    }
+    if (back > tailSize || !SeekTo(stream, eocd.centralDirOffset)) return false;
 
-        if (hdr->fileNameLength == 11 && _strnicmp(name, "preview.png", 11) == 0 && hdr->compression == 0 && hdr->uncompressedSize > 8) {
-            if (dataOffset + hdr->uncompressedSize <= size) {
-                *outPng = data + dataOffset;
-                *outPngSize = hdr->uncompressedSize;
+    std::vector<uint8_t> directory(eocd.centralDirSize);
+    if (!ReadExact(stream, directory.data(), directory.size())) return false;
+
+    size_t cursor = 0;
+    while (directory.size() - cursor >= sizeof(ZipCentralDirFileHeader)) {
+        ZipCentralDirFileHeader entry = {};
+        std::memcpy(&entry, directory.data() + cursor, sizeof(entry));
+        const size_t nameOffset = cursor + sizeof(entry);
+        const size_t nextCursor = nameOffset + entry.fileNameLength + entry.extraFieldLength + entry.fileCommentLength;
+        if (entry.signature != 0x02014b50 || nextCursor > directory.size()) break;
+
+        const char* name = reinterpret_cast<const char*>(directory.data() + nameOffset);
+        if (entry.compression == 0 && entry.fileNameLength == kPreviewNameLength &&
+            _strnicmp(name, kPreviewName, kPreviewNameLength) == 0 &&
+            entry.uncompressedSize > 8 && entry.uncompressedSize <= kMaxPreviewBytes) {
+            // ZIP offsets are 32-bit. Widen before adding header and payload lengths.
+            const uint64_t localOffset = entry.localHeaderOffset;
+            ZipLocalFileHeader localHeader = {};
+            if (localOffset + sizeof(localHeader) <= fileSize && SeekTo(stream, localOffset) &&
+                ReadExact(stream, &localHeader, sizeof(localHeader)) && localHeader.signature == 0x04034b50) {
+                const uint64_t payloadOffset = localOffset + sizeof(localHeader) +
+                    localHeader.fileNameLength + localHeader.extraFieldLength;
+                if (ReadPreviewPayload(stream, fileSize, payloadOffset, entry.uncompressedSize, pngBuf)) return true;
+            }
+        }
+        cursor = nextCursor;
+    }
+    return false;
+}
+
+static bool ReadPreviewFromLocalHeaders(IStream* stream, uint64_t fileSize, std::vector<uint8_t>& pngBuf) {
+    uint64_t offset = 0;
+    ZipLocalFileHeader header = {};
+    for (size_t i = 0; i < kMaxLocalEntries && offset + sizeof(header) <= fileSize; ++i) {
+        if (!SeekTo(stream, offset) || !ReadExact(stream, &header, sizeof(header)) || header.signature != 0x04034b50) {
+            return false;
+        }
+
+        const uint64_t payloadOffset = offset + sizeof(header) + header.fileNameLength + header.extraFieldLength;
+        if (payloadOffset > fileSize) return false;
+        if (header.compression == 0 && header.fileNameLength == kPreviewNameLength) {
+            char name[kPreviewNameLength];
+            if (!ReadExact(stream, name, sizeof(name))) return false;
+            if (_strnicmp(name, kPreviewName, kPreviewNameLength) == 0 &&
+                ReadPreviewPayload(stream, fileSize, payloadOffset, header.uncompressedSize, pngBuf)) {
                 return true;
             }
         }
-        if (hdr->compressedSize == 0) break;
-        offset = dataOffset + hdr->compressedSize;
+        // The central directory supplies sizes for entries with a data descriptor.
+        if (header.flags & 0x0008) return false;
+        offset = payloadOffset + header.compressedSize;
     }
-
     return false;
 }
 
@@ -205,29 +246,17 @@ public:
         HRESULT hr = m_pStream->Stat(&stat, STATFLAG_NONAME);
         if (FAILED(hr)) return hr;
 
-        // Safety cap: 64 MB max read for shell thumbnail generation
-        const ULONGLONG kMaxArchiveBytes = 64ULL * 1024ULL * 1024ULL;
-        if (stat.cbSize.QuadPart == 0 || stat.cbSize.QuadPart > kMaxArchiveBytes) {
-            return E_FAIL;
-        }
+        const uint64_t fileSize = stat.cbSize.QuadPart;
+        if (fileSize < sizeof(ZipLocalFileHeader) || fileSize > kMaxArchiveBytes) return E_FAIL;
 
-        size_t fileSize = static_cast<size_t>(stat.cbSize.QuadPart);
-        std::vector<uint8_t> buffer(fileSize);
-
-        LARGE_INTEGER liZero = {};
-        hr = m_pStream->Seek(liZero, STREAM_SEEK_SET, nullptr);
-        if (FAILED(hr)) return hr;
-
-        ULONG bytesRead = 0;
-        hr = m_pStream->Read(buffer.data(), static_cast<ULONG>(fileSize), &bytesRead);
-        if (FAILED(hr) || bytesRead < sizeof(ZipLocalFileHeader)) {
-            return E_FAIL;
-        }
-
-        const uint8_t* pngData = nullptr;
-        size_t pngSize = 0;
-        if (!ExtractPreviewPngFromZip(buffer.data(), bytesRead, &pngData, &pngSize)) {
-            return E_FAIL;
+        std::vector<uint8_t> pngBuf;
+        try {
+            if (!ReadPreviewFromCentralDirectory(m_pStream, fileSize, pngBuf) &&
+                !ReadPreviewFromLocalHeaders(m_pStream, fileSize, pngBuf)) {
+                return E_FAIL;
+            }
+        } catch (const std::bad_alloc&) {
+            return E_OUTOFMEMORY;
         }
 
         // Decode PNG via Windows Imaging Component (WIC)
@@ -240,7 +269,7 @@ public:
         );
         if (FAILED(hr)) return hr;
 
-        IStream* pPngStream = SHCreateMemStream(pngData, static_cast<UINT>(pngSize));
+        IStream* pPngStream = SHCreateMemStream(pngBuf.data(), static_cast<UINT>(pngBuf.size()));
         if (!pPngStream) {
             pFactory->Release();
             return E_OUTOFMEMORY;

@@ -38,7 +38,9 @@ export function encodeLayerTilesBinary(tiles: TileData[]): Uint8Array {
   return bytes;
 }
 
-export function decodeLayerTilesBinary(bytes: Uint8Array): TileData[] {
+export function decodeLayerTilesBinary(packed: Uint8Array): TileData[] {
+  // Use Uint8Array.slice even when the input is a Node Buffer.
+  const bytes = new Uint8Array(packed.buffer, packed.byteOffset, packed.byteLength);
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   if (bytes.length < HEADER_SIZE || view.getUint32(0, true) !== MAGIC || view.getUint16(4, true) !== VERSION) {
     throw new Error('Invalid Lumina layer tile header');
@@ -63,7 +65,7 @@ export function decodeLayerTilesBinary(bytes: Uint8Array): TileData[] {
         (kind === 0 && byteLength !== width * height * 4)) {
       throw new Error('Invalid Lumina layer tile payload');
     }
-    const data = bytes.subarray(offset, offset + byteLength);
+    const data = bytes.slice(offset, offset + byteLength);
     tiles.push({ col, row, width, height, compression: kind === 1 ? 'lz4' : 'raw', byteLength, data });
     offset += byteLength;
   }

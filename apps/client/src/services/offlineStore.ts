@@ -94,14 +94,18 @@ function slimOfflineOpPayload(payload: any): any {
   if (Array.isArray(payload.tiles) && payload.tiles.length > 0) {
     slim.tiles = payload.tiles
       .filter((t: any) => t && Number.isInteger(t.col) && Number.isInteger(t.row))
-      .map((t: TileData) => ({
-        col: t.col,
-        row: t.row,
-        width: t.width,
-        height: t.height,
-        compression: t.compression || 'lz4',
-        data: toUint8Array(t.data),
-      }));
+      .map((t: TileData) => {
+        const data = detachTileBytes(t.data);
+        return {
+          col: t.col,
+          row: t.row,
+          width: t.width,
+          height: t.height,
+          compression: t.compression || 'lz4',
+          data,
+          byteLength: data.byteLength,
+        };
+      });
   }
   const pts = Array.isArray(payload.samplePoints) && payload.samplePoints.length > 0
     ? payload.samplePoints
@@ -142,6 +146,20 @@ function toUint8Array(data: unknown): Uint8Array {
   }
   if (Array.isArray(data)) return new Uint8Array(data);
   return new Uint8Array(0);
+}
+
+export function detachTileBytes(data: unknown): Uint8Array {
+  const u8 = toUint8Array(data);
+  if (u8.byteOffset !== 0 || u8.byteLength !== u8.buffer.byteLength) {
+    // IndexedDB clones the whole backing buffer. Buffer.slice would keep a view into it.
+    return Uint8Array.prototype.slice.call(u8);
+  }
+  return u8;
+}
+
+function detachOfflineTile(tile: TileData): TileData {
+  const data = detachTileBytes(tile.data);
+  return { ...tile, data, byteLength: data.byteLength };
 }
 
 function decodeRawTile(tile: TileData): Uint8Array | null {
@@ -459,14 +477,18 @@ class OfflineSessionStoreImpl {
                   continue;
                 }
                 if (!this.records.has(cid)) {
-                  const hasLegacyInlineTiles = item.tilesByLayer && Object.keys(item.tilesByLayer).length > 0;
+                  const tilesByLayer = item.tilesByLayer || {};
+                  const inlineLayers = Object.values(tilesByLayer);
+                  for (const tiles of inlineLayers) {
+                    for (const [key, tile] of Object.entries(tiles)) tiles[key] = detachOfflineTile(tile);
+                  }
                   this.records.set(cid, {
                     ...item,
-                    tilesByLayer: item.tilesByLayer || {},
+                    tilesByLayer,
                     vectorsByLayer: item.vectorsByLayer || {},
                   });
                   if (item.filePath) this.filePaths.set(cid, item.filePath);
-                  if (hasLegacyInlineTiles && item.storageV !== 2) {
+                  if (inlineLayers.length && item.storageV !== 2) {
                     this.loadedTilesFromDb.add(cid);
                     this.dirtyFullRewrite.add(cid);
                     this.schedulePersist(cid);
@@ -518,7 +540,7 @@ class OfflineSessionStoreImpl {
         for (const row of rows) {
           if (row.canvasId !== canvasId || deletedLayers?.has(row.layerId)) continue;
           const layerTiles = rec.tilesByLayer[row.layerId] || (rec.tilesByLayer[row.layerId] = {});
-          if (!Object.hasOwn(layerTiles, row.tileKey)) layerTiles[row.tileKey] = row.tile;
+          if (!Object.hasOwn(layerTiles, row.tileKey)) layerTiles[row.tileKey] = detachOfflineTile(row.tile);
         }
       }
       this.loadedTilesFromDb.add(canvasId);
@@ -527,6 +549,19 @@ class OfflineSessionStoreImpl {
     });
     this.loadingTilesByCanvas.set(canvasId, load);
     return load;
+  }
+
+  private storeLayerTiles(rec: OfflineCanvasRecord, layerId: string, tiles: TileData[]): TileData[] {
+    const map = rec.tilesByLayer[layerId] || (rec.tilesByLayer[layerId] = {});
+    const stored: TileData[] = [];
+    for (const tile of tiles) {
+      if (!tile) continue;
+      const detached = detachOfflineTile(tile);
+      map[`${tile.col}_${tile.row}`] = detached;
+      stored.push(detached);
+    }
+    this.markDirtyTiles(rec.canvas.id, layerId, stored);
+    return stored;
   }
 
   private markDirtyTiles(canvasId: string, layerId: string, tiles: TileData[]) {
@@ -542,7 +577,7 @@ class OfflineSessionStoreImpl {
       map.set(`${layerId}\0${key}`, {
         layerId,
         key,
-        tile: { ...t, data: toUint8Array(t.data) },
+        tile: detachOfflineTile(t),
       });
     }
   }
@@ -1026,7 +1061,7 @@ class OfflineSessionStoreImpl {
         );
         const nextMap: Record<string, TileData> = {};
         for (const t of shifted.tiles) {
-          nextMap[`${t.col}_${t.row}`] = t;
+          nextMap[`${t.col}_${t.row}`] = detachOfflineTile(t);
         }
         rec.tilesByLayer[layer.id] = nextMap;
         rec.vectorsByLayer[layer.id] = shifted.vectorStrokes || [];
@@ -1263,15 +1298,7 @@ class OfflineSessionStoreImpl {
     await this.ensureInitialized();
     const rec = this.ensureRecord(canvasId);
     if (rec.layers.find((l) => l.id === layerId)?.layerType === 'adjustment') throw new Error(ADJUSTMENT_PIXEL_WRITE_ERROR);
-    const map = rec.tilesByLayer[layerId] || (rec.tilesByLayer[layerId] = {});
-    for (const t of tiles) {
-      if (!t) continue;
-      map[`${t.col}_${t.row}`] = {
-        ...t,
-        data: toUint8Array(t.data),
-      };
-    }
-    this.markDirtyTiles(canvasId, layerId, tiles);
+    this.storeLayerTiles(rec, layerId, tiles);
     rec.seq += 1;
     rec.canvas.latestSeq = rec.seq;
     rec.updatedAt = Date.now();
@@ -1392,17 +1419,10 @@ class OfflineSessionStoreImpl {
     if (layerType === 'adjustment' && isPixelOrVectorOp(opType || 'STROKE', payload)) {
       throw new Error(ADJUSTMENT_PIXEL_WRITE_ERROR);
     }
+    let storedPayload = payload;
     if (layerType !== 'adjustment' && payload && typeof payload === 'object') {
       if (Array.isArray(payload.tiles)) {
-        const map = rec.tilesByLayer[layerId] || (rec.tilesByLayer[layerId] = {});
-        for (const t of payload.tiles as TileData[]) {
-          if (!t) continue;
-          map[`${t.col}_${t.row}`] = {
-            ...t,
-            data: toUint8Array(t.data),
-          };
-        }
-        this.markDirtyTiles(canvasId, layerId, payload.tiles as TileData[]);
+        storedPayload = { ...payload, tiles: this.storeLayerTiles(rec, layerId, payload.tiles) };
       }
       if (Array.isArray(payload.vectorReplaced)) {
         rec.vectorsByLayer[layerId] = [...payload.vectorReplaced];
@@ -1427,10 +1447,9 @@ class OfflineSessionStoreImpl {
     rec.seq += 1;
     rec.canvas.latestSeq = rec.seq;
     rec.updatedAt = now;
-    const storedPayload =
-      layerType === 'mask' && payload && typeof payload === 'object' && !Array.isArray(payload)
-        ? { ...(payload as Record<string, unknown>), layerType: 'mask' }
-        : payload;
+    if (layerType === 'mask' && storedPayload && typeof storedPayload === 'object' && !Array.isArray(storedPayload)) {
+      storedPayload = { ...storedPayload, layerType: 'mask' };
+    }
     this.recordOfflineOp(canvasId, rec.seq, layerId, opType || 'STROKE', storedPayload, now);
     this.schedulePersist(canvasId);
     return rec.seq;
@@ -1448,15 +1467,7 @@ class OfflineSessionStoreImpl {
     const rec = this.ensureRecord(canvasId);
     const targetType = rec.layers.find((l) => l.id === layerId)?.layerType;
     if (targetType === 'adjustment') throw new Error(ADJUSTMENT_PIXEL_WRITE_ERROR);
-    const map = rec.tilesByLayer[layerId] || (rec.tilesByLayer[layerId] = {});
-    for (const t of tiles) {
-      if (!t) continue;
-      map[`${t.col}_${t.row}`] = {
-        ...t,
-        data: toUint8Array(t.data),
-      };
-    }
-    this.markDirtyTiles(canvasId, layerId, tiles);
+    const storedTiles = this.storeLayerTiles(rec, layerId, tiles);
     const now = Date.now();
     rec.seq += 1;
     rec.canvas.latestSeq = rec.seq;
@@ -1468,7 +1479,7 @@ class OfflineSessionStoreImpl {
       layerId,
       'TILE_PATCH',
       {
-        tiles,
+        tiles: storedTiles,
         ...(typeof actionDesc === 'string' ? { actionDesc } : {}),
         ...(typeof isUndo === 'boolean' ? { isUndo } : {}),
         ...(isMask ? { layerType: 'mask' } : {}),

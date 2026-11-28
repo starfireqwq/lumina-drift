@@ -2,12 +2,23 @@ import type { BlendMode } from '@atelier/shared';
 import JSZip from 'jszip';
 import { linearizeBytes } from './kraDecoder';
 
-export interface KraMaskInput {
-  coverage: Uint8Array;
+interface KraCropBounds {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
+export type KraPaintCrop = KraCropBounds & { data: Uint8Array | Uint8ClampedArray };
+export type KraMaskCrop = KraCropBounds & { coverage: Uint8Array };
+
+type KraCroppedSource<T> = { cropped: T | null } | { readCropped: () => Promise<T | null> };
+
+export type KraMaskInput = {
   inverted: boolean;
   enabled: boolean;
   name?: string;
-}
+} & ({ coverage: Uint8Array } | KraCroppedSource<KraMaskCrop>);
 
 interface KraNodeProperties {
   name: string;
@@ -19,21 +30,25 @@ interface KraNodeProperties {
 }
 
 export type KraNodeInput = KraNodeProperties & (
-  | { kind: 'paint'; alphaLocked: boolean; clipToBelow: boolean; rgba: Uint8Array | Uint8ClampedArray }
+  | ({ kind: 'paint'; alphaLocked: boolean; clipToBelow: boolean } &
+      ({ rgba: Uint8Array | Uint8ClampedArray } | KraCroppedSource<KraPaintCrop>))
   | { kind: 'group'; children: KraNodeInput[] }
 );
 
-export interface KraDocumentInput {
+interface KraPngPreviews {
+  mergedPng: Uint8Array;
+  previewPng: Uint8Array;
+}
+
+export type KraDocumentInput = {
   width: number;
   height: number;
   dpi: number;
   title: string;
   bgColor: string | null;
   roots: KraNodeInput[];
-  mergedPng: Uint8Array;
-  previewPng: Uint8Array;
   uuid?: () => string;
-}
+} & (KraPngPreviews | { renderImages: () => Promise<KraPngPreviews> });
 
 export type KraLayerFilePlan = ReadonlyMap<KraNodeInput, string>;
 
@@ -146,32 +161,60 @@ export function rgbaToKritaBgra(rgba: Uint8Array | Uint8ClampedArray): Uint8Arra
   return bgra;
 }
 
-export function encodeKraTileStream(opts: {
-  width: number;
-  height: number;
+type KraTileInput = {
   pixelSize: 1 | 4;
-  data: Uint8Array;
   defaultPixel: Uint8Array;
-}): Uint8Array {
-  const { width, height, pixelSize, data, defaultPixel } = opts;
-  if (data.length !== width * height * pixelSize || defaultPixel.length !== pixelSize) {
+} & ({ data: Uint8Array } | { cropped: KraPaintCrop | KraMaskCrop | null; invertMask?: boolean });
+
+export function encodeKraTileStream(opts: KraTileInput & { width: number; height: number }): Uint8Array {
+  const { width, height, pixelSize, defaultPixel } = opts;
+  const crop = 'cropped' in opts ? opts.cropped : { left: 0, top: 0, width, height };
+  const data = 'data' in opts ? opts.data : opts.cropped && (
+    'coverage' in opts.cropped ? opts.cropped.coverage : opts.cropped.data
+  );
+  const header = (count: number) =>
+    utf8.encode(`VERSION 2\nTILEWIDTH ${TILE_SIZE}\nTILEHEIGHT ${TILE_SIZE}\nPIXELSIZE ${pixelSize}\nDATA ${count}\n`);
+  if (defaultPixel.length !== pixelSize || (crop && data?.length !== crop.width * crop.height * pixelSize)) {
     throw new RangeError('KRA tile data does not match its dimensions or pixel size');
   }
+  if (!crop || !data) return header(0);
 
   const tile = new Uint8Array(TILE_PIXELS * pixelSize);
   const defaultTile = new Uint8Array(tile.length);
   for (let i = 0; i < defaultTile.length; i += pixelSize) defaultTile.set(defaultPixel, i);
   const chunks: Uint8Array[] = [];
   let count = 0;
+  const packed = 'data' in opts;
+  const invert = 'invertMask' in opts && opts.invertMask;
+  const startX = Math.max(0, crop.left);
+  const startY = Math.max(0, crop.top);
+  const endX = Math.min(width, crop.left + crop.width);
+  const endY = Math.min(height, crop.top + crop.height);
+  if (startX >= endX || startY >= endY) return header(0);
 
-  for (let top = 0; top < height; top += TILE_SIZE) {
-    const rows = Math.min(TILE_SIZE, height - top);
-    for (let left = 0; left < width; left += TILE_SIZE) {
-      const cols = Math.min(TILE_SIZE, width - left);
-      if (rows < TILE_SIZE || cols < TILE_SIZE) tile.set(defaultTile);
-      for (let row = 0; row < rows; row++) {
-        const start = ((top + row) * width + left) * pixelSize;
-        tile.set(data.subarray(start, start + cols * pixelSize), row * TILE_SIZE * pixelSize);
+  for (let top = Math.floor(startY / TILE_SIZE) * TILE_SIZE; top < endY; top += TILE_SIZE) {
+    const bottom = Math.min(top + TILE_SIZE, endY);
+    for (let left = Math.floor(startX / TILE_SIZE) * TILE_SIZE; left < endX; left += TILE_SIZE) {
+      const fromX = Math.max(left, startX);
+      const right = Math.min(left + TILE_SIZE, endX);
+      tile.set(defaultTile);
+      for (let y = Math.max(top, startY); y < bottom; y++) {
+        const src = ((y - crop.top) * crop.width + fromX - crop.left) * pixelSize;
+        const dst = ((y - top) * TILE_SIZE + fromX - left) * pixelSize;
+        if (packed || (pixelSize === 1 && !invert)) {
+          tile.set(data.subarray(src, src + (right - fromX) * pixelSize), dst);
+        } else if (pixelSize === 1) {
+          for (let x = 0; x < right - fromX; x++) tile[dst + x] = 255 - data[src + x];
+        } else {
+          for (let offset = 0; offset < (right - fromX) * 4; offset += 4) {
+            const alpha = data[src + offset + 3];
+            if (!alpha) continue;
+            tile[dst + offset] = data[src + offset + 2];
+            tile[dst + offset + 1] = data[src + offset + 1];
+            tile[dst + offset + 2] = data[src + offset];
+            tile[dst + offset + 3] = alpha;
+          }
+        }
       }
       if (tile.every((value, i) => value === defaultTile[i])) continue;
 
@@ -188,10 +231,10 @@ export function encodeKraTileStream(opts: {
     }
   }
 
-  const header = utf8.encode(`VERSION 2\nTILEWIDTH ${TILE_SIZE}\nTILEHEIGHT ${TILE_SIZE}\nPIXELSIZE ${pixelSize}\nDATA ${count}\n`);
-  const output = new Uint8Array(chunks.reduce((length, chunk) => length + chunk.length, header.length));
-  output.set(header);
-  let offset = header.length;
+  const streamHeader = header(count);
+  const output = new Uint8Array(chunks.reduce((length, chunk) => length + chunk.length, streamHeader.length));
+  output.set(streamHeader);
+  let offset = streamHeader.length;
   for (const chunk of chunks) {
     output.set(chunk, offset);
     offset += chunk.length;
@@ -314,23 +357,40 @@ export async function encodeKraDocument(doc: KraDocumentInput): Promise<Uint8Arr
   <about><title>${escapeXml(doc.title)}</title><initial-creator>Lumina Drift</initial-creator><editing-cycles>1</editing-cycles><creation-date>${date}</creation-date><date>${date}</date></about>
   <author/>
 </document-info>`, { compression: 'DEFLATE' });
-  zip.file('mergedimage.png', doc.mergedPng);
-  zip.file('preview.png', doc.previewPng);
-
-  const addTiles = (filename: string, pixelSize: 1 | 4, data: Uint8Array, defaultPixel: Uint8Array) => {
+  const deferredImages = 'renderImages' in doc;
+  // Reserve the preview entries before the layer files, including for deferred images.
+  zip.file('mergedimage.png', deferredImages ? new Uint8Array() : doc.mergedPng);
+  zip.file('preview.png', deferredImages ? new Uint8Array() : doc.previewPng);
+  const addTiles = (filename: string, params: KraTileInput) => {
     const path = `${IMAGE_NAME}/layers/${filename}`;
-    zip.file(path, encodeKraTileStream({ width, height, pixelSize, data, defaultPixel }), { createFolders: false });
-    zip.file(`${path}.defaultpixel`, defaultPixel, { createFolders: false });
+    zip.file(path, encodeKraTileStream({ width, height, ...params }), { createFolders: false });
+    zip.file(`${path}.defaultpixel`, params.defaultPixel, { createFolders: false });
   };
   for (const [node, filename] of plan) {
-    if (node.kind === 'paint') addTiles(filename, 4, rgbaToKritaBgra(node.rgba), new Uint8Array(4));
-    if (node.mask) {
-      const { coverage, inverted } = node.mask;
-      const data = inverted ? coverage.map((value) => 255 - value) : coverage;
-      const defaultPixel = Uint8Array.of(chooseMaskDefault(data, width, height));
-      addTiles(`${filename}-mask.pixelselection`, 1, data, defaultPixel);
+    if (node.kind === 'paint') {
+      const cropped = 'rgba' in node ? { left: 0, top: 0, width, height, data: node.rgba }
+        : 'readCropped' in node ? await node.readCropped() : node.cropped;
+      addTiles(filename, { pixelSize: 4, cropped, defaultPixel: new Uint8Array(4) });
+    }
+    const mask = node.mask;
+    if (mask) {
+      const path = `${filename}-mask.pixelselection`;
+      if ('coverage' in mask) {
+        const data = mask.inverted ? mask.coverage.map((value) => 255 - value) : mask.coverage;
+        const defaultPixel = Uint8Array.of(chooseMaskDefault(data, width, height));
+        addTiles(path, { pixelSize: 1, data, defaultPixel });
+      } else {
+        const cropped = 'readCropped' in mask ? await mask.readCropped() : mask.cropped;
+        const defaultPixel = Uint8Array.of(mask.inverted ? 255 : 0);
+        addTiles(path, { pixelSize: 1, cropped, defaultPixel, invertMask: mask.inverted });
+      }
     }
   }
 
+  if (deferredImages) {
+    const { mergedPng, previewPng } = await doc.renderImages();
+    zip.file('mergedimage.png', mergedPng);
+    zip.file('preview.png', previewPng);
+  }
   return zip.generateAsync({ type: 'uint8array', compression: 'STORE' });
 }

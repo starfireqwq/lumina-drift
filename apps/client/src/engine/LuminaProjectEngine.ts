@@ -261,11 +261,24 @@ export class LuminaProjectEngine {
     if (onProgress) await new Promise<void>((resolve) => setTimeout(resolve, 0));
     const layerCanvases = fastAccess ? null : await getLayerCanvases();
     const vectorStrokes: Record<string, VectorStroke[]> = {};
-    const layersFolder = zip.folder('layers')!;
+    let previewDataUrl = '';
+    const reportPreview = (done: 0 | 1) =>
+      onProgress?.({ stage: 'preview', done, total: 1, percent: done * 100 });
 
     const reportLayers = (done: number, total: number) =>
       onProgress?.({ stage: 'layers', done, total, percent: total ? Math.round(100 * done / total) : 100 });
     if (fastAccess) {
+      // Place the thumbnail immediately after mimetype for linear ZIP scans.
+      reportPreview(0);
+      if (onProgress) await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      const url = await fastAccess.renderPreviewDataUrl?.(512);
+      const png = /^data:image\/png;base64,(.+)$/i.exec(url ?? '');
+      if (url && png) {
+        zip.file('preview.png', png[1], { base64: true, compression: 'STORE' });
+        previewDataUrl = url;
+      }
+      reportPreview(1);
+
       const pixelLayers = layers.filter(({ layerType }) => layerType !== 'group' && layerType !== 'adjustment');
       reportLayers(0, pixelLayers.length);
       for (const [index, layer] of pixelLayers.entries()) {
@@ -279,21 +292,11 @@ export class LuminaProjectEngine {
         if ((index + 1) % 2 === 0) await new Promise<void>((resolve) => setTimeout(resolve, 0));
       }
     } else if (layerCanvases) {
+      zip.folder('layers');
       await packPngLayers(zip, layerCanvases, vectorStrokes, reportLayers);
-    }
 
-    // 3. Generate composite 512x512 max preview.png for Windows Explorer IThumbnailProvider & in-app cards
-    onProgress?.({ stage: 'preview', done: 0, total: 1, percent: 0 });
-    if (onProgress) await new Promise<void>((resolve) => setTimeout(resolve, 0));
-    let previewDataUrl = '';
-    if (fastAccess) {
-      const url = await fastAccess.renderPreviewDataUrl?.(512);
-      const png = /^data:image\/png;base64,(.+)$/i.exec(url ?? '');
-      if (url && png) {
-        zip.file('preview.png', png[1], { base64: true, compression: 'STORE' });
-        previewDataUrl = url;
-      }
-    } else if (layerCanvases) {
+      reportPreview(0);
+      if (onProgress) await new Promise<void>((resolve) => setTimeout(resolve, 0));
       const scale = Math.min(1, 512 / Math.max(canvas.width, canvas.height));
       const thumb = document.createElement('canvas');
       thumb.width = Math.max(1, Math.round(canvas.width * scale));
@@ -307,12 +310,13 @@ export class LuminaProjectEngine {
       } finally {
         thumb.width = thumb.height = full.width = full.height = 0;
       }
+      reportPreview(1);
     }
 
     // 4. Hierarchy, vectors, and animation metadata
     const orderedLayers = [...layers].sort((a, b) => a.sortOrder - b.sortOrder);
     const hierarchyJson = JSON.stringify(orderedLayers, null, 2);
-    layersFolder.file('hierarchy.json', hierarchyJson, { compression: 'DEFLATE' });
+    zip.folder('layers')!.file('hierarchy.json', hierarchyJson, { compression: 'DEFLATE' });
 
     zip.file('vectors.json', JSON.stringify(vectorStrokes, null, 2), { compression: 'DEFLATE' });
 
