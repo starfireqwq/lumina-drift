@@ -582,7 +582,7 @@ const LayerThumbImg: React.FC<{
   );
 };
 
-export const LayerPanel: React.FC<LayerPanelProps> = ({
+export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
   layers: allLayers,
   canvasWidth = 1,
   canvasHeight = 1,
@@ -2246,7 +2246,8 @@ export const LayerPanel: React.FC<LayerPanelProps> = ({
       />
     </div>
   );
-};
+});
+LayerPanel.displayName = 'LayerPanel';
 
 const MenuItem: React.FC<{ label: string; onClick: () => void; disabledReason?: string | null; danger?: boolean; hint?: string; icon?: React.ReactNode; testId?: string }> = ({ label, onClick, disabledReason, danger, hint, icon, testId }) => (
   <button type="button" role="menuitem" data-testid={testId} disabled={Boolean(disabledReason)} onClick={onClick} title={disabledReason || hint}

@@ -10,6 +10,7 @@ import {
   subscribeAutoSaveSettings,
 } from './services/autosaveSettings';
 import { isSupportedProjectFileName } from './engine/kraDecoder';
+import { workspaceRuntimeStore } from './components/workspace/workspaceRuntimeStore';
 import { useAuth } from './context/AuthContext';
 import { useI18n } from './context/I18nContext';
 import { useSocket } from './context/SocketContext';
@@ -1372,28 +1373,39 @@ export const App: React.FC = () => {
             if (stage === lastStage && now - lastProgressAt < 120) return;
             lastStage = stage;
             lastProgressAt = now;
+            let label: string | undefined;
             switch (stage) {
               case 'layers':
-                showProjectToast(`${savingLabel}（圖層 ${done}/${total}）…`, true);
+                label = `${savingLabel}（圖層 ${done}/${total}）…`;
+                showProjectToast(label, true);
                 break;
               case 'preview':
-                showProjectToast('⏳ 正在產生預覽合成…', true);
+                label = '⏳ 正在產生預覽合成…';
+                showProjectToast(label, true);
                 break;
               case 'zip':
-                showProjectToast(
-                  initialFormat === 'psd' && !saveAs
-                    ? `⏳ 正在編碼 PSD（${percent}%）…`
-                    : `⏳ 正在封裝檔案（${percent}%）…`,
-                  true
-                );
+                label = initialFormat === 'psd' && !saveAs
+                  ? `⏳ 正在編碼 PSD（${percent}%）…`
+                  : `⏳ 正在封裝檔案（${percent}%）…`;
+                showProjectToast(label, true);
                 break;
               case 'write':
-                showProjectToast('⏳ 正在寫入磁碟…', true);
+                label = '⏳ 正在寫入磁碟…';
+                showProjectToast(label, true);
                 break;
             }
+            workspaceRuntimeStore.setSaveProgress({
+              active: true,
+              stage,
+              done,
+              total,
+              percent,
+              label,
+            });
           },
         }
       );
+      workspaceRuntimeStore.setSaveProgress(null);
       if (res.saved) {
         if (res.filePath) openedProjectPathByCanvasIdRef.current.set(canvasId, res.filePath);
         markCanvasClean(canvasId, startRev);
@@ -1407,6 +1419,7 @@ export const App: React.FC = () => {
       showProjectToast(null);
       return false;
     })().catch((error: unknown) => {
+      workspaceRuntimeStore.setSaveProgress(null);
       showProjectToast(null);
       alert(error instanceof Error ? error.message : t.navbar.projectSaveFailed);
       return false;

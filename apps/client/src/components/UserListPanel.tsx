@@ -187,7 +187,7 @@ const MemberRoleControl: React.FC<MemberRoleControlProps> = ({
   );
 };
 
-export const UserListPanel: React.FC<UserListPanelProps> = ({
+export const UserListPanel: React.FC<UserListPanelProps> = React.memo(({
   members,
   totalCanvasStrokes: propTotalCanvasStrokes,
   canvasId,
@@ -461,7 +461,8 @@ export const UserListPanel: React.FC<UserListPanelProps> = ({
       </div>
     </div>
   );
-};
+});
+UserListPanel.displayName = 'UserListPanel';
 
 interface OfflineRowProps {
   member: OfflineMemberInfo;

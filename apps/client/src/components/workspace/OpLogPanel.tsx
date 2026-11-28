@@ -3,7 +3,7 @@ import { Activity, Trash2 } from 'lucide-react';
 import { PreviewLatencyStat, useSocket, useSocketTelemetry } from '../../context/SocketContext';
 
 /** Live operation log (dockable panel), with how late other painters' live strokes arrive. */
-export const OpLogPanel: React.FC = () => {
+export const OpLogPanel: React.FC = React.memo(() => {
   const { getPreviewLatency, members } = useSocket();
   const { eventLogs, clearLogs } = useSocketTelemetry();
   // Polled once a second: previews arrive far too often to push through React state
@@ -64,4 +64,5 @@ export const OpLogPanel: React.FC = () => {
       </div>
     </div>
   );
-};
+});
+OpLogPanel.displayName = 'OpLogPanel';

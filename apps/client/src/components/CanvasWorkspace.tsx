@@ -134,6 +134,11 @@ import {
   type MemoryPressureEventDetail,
 } from '../services/performanceSettings';
 import { PerformanceStatusBar } from './workspace/PerformanceStatusBar';
+import {
+  WorkspaceAnimPlayingConsumer,
+  WorkspaceAnimRuntimeConsumer,
+  workspaceRuntimeStore,
+} from './workspace/workspaceRuntimeStore';
 import { OfflineSessionStore, type StorageQuotaWarning } from '../services/offlineStore';
 import { ClipboardStore, type CopiedLayer, type LayerClipboard } from '../services/clipboardStore';
 import { recordUsedColor } from '../services/colorHistoryStore';
@@ -1422,9 +1427,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       return next;
     });
   }, []);
-  const [animFrame, setAnimFrame] = useState(0);
   const [liveKeyframePreview, setLiveKeyframePreview] = useState<{ layerId: string; frame: number; evaluated: EvaluatedTransform } | null>(null);
-  const [animPlaying, setAnimPlaying] = useState(false);
   const activeMovedByKeyframes = useMemo(() => movedByKeyframes(layers, activeLayer?.id), [layers, activeLayer?.id]);
   const originalEditId = activeLayer && activeMovedByKeyframes && ORIGINAL_POSITION_TOOLS.has(currentTool) && !(isAnimationTimelineOpen && keyframePanelOpen)
     ? activeLayer.id
@@ -1888,6 +1891,14 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     const previous = brushPointerRef.current;
     if (previous?.inside && previous.x === lx && previous.y === ly) return;
     brushPointerRef.current = { x: lx, y: ly, inside: true };
+    if (viewportRef.current) {
+      const local = viewportRef.current.screenToCanvas(x, y);
+      workspaceRuntimeStore.setCursorTelemetry({
+        x: Math.round(local.x),
+        y: Math.round(local.y),
+        visible: true,
+      });
+    }
     if (!brushCursorRef.current || brushCursorFrameRef.current) return;
     brushCursorFrameRef.current = requestAnimationFrame(() => {
       brushCursorFrameRef.current = 0;
@@ -1901,6 +1912,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   const hideBrushCursor = () => {
     if (brushPointerRef.current) brushPointerRef.current.inside = false;
     if (brushCursorRef.current) brushCursorRef.current.style.visibility = 'hidden';
+    workspaceRuntimeStore.setCursorTelemetry({ visible: false });
   };
 
   // High-frequency raw pointer cursor updates so cursor stays locked at full hardware polling rate (up to 1000Hz)
@@ -5877,7 +5889,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         }
         prevPlayFrame = t;
       } else {
-        setAnimFrame(t);
+        workspaceRuntimeStore.setAnimFrame(t);
         if (byUser) {
           selectShown();
           if (audioScrubEnabledRef.current) {
@@ -5903,7 +5915,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         slowFrames = 0;
         reducedPreview = false;
         lastSyncSig = '';
-        setAnimFrame(engine.getTime());
+        workspaceRuntimeStore.setAnimFrame(engine.getTime());
       }
       show();
       if (cameraPreviewActiveRef.current) syncCameraPreviewViewportRef.current(engine.getTime());
@@ -6444,9 +6456,14 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   }, [originalEditId, isEngineReady]);
   // Playback shows the motion: the 原位作畫 chip hides meanwhile
   useEffect(() => {
-    if (!animationEngine) return;
-    setAnimPlaying(animationEngine.getIsPlaying());
-    return animationEngine.onPlaybackStateChange(setAnimPlaying);
+    if (!animationEngine) {
+      workspaceRuntimeStore.setAnimPlaying(false);
+      workspaceRuntimeStore.setAnimFrame(0);
+      return;
+    }
+    workspaceRuntimeStore.setAnimPlaying(animationEngine.getIsPlaying());
+    workspaceRuntimeStore.setAnimFrame(animationEngine.getTime());
+    return animationEngine.onPlaybackStateChange(workspaceRuntimeStore.setAnimPlaying);
   }, [animationEngine]);
   /** A click on a track: its cel at that frame becomes the active layer (that folder becomes the edited one) */
   const selectAnimationCell = (folderId: string, time: number) => {
@@ -6812,7 +6829,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
 
   const handleKeyframePreviewChange = (next: EvaluatedTransform | null) => {
     const layer = activeLayerRef.current;
-    const preview = next && layer ? { layerId: layer.id, frame: animFrame, evaluated: next } : null;
+    const preview = next && layer ? { layerId: layer.id, frame: workspaceRuntimeStore.getAnimFrame(), evaluated: next } : null;
     liveKeyframePreviewRef.current = preview;
     setLiveKeyframePreview(preview);
     const lm = layerManagerRef.current;
@@ -6823,10 +6840,19 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   };
 
   useEffect(() => {
-    if (!liveKeyframePreviewRef.current) return;
-    liveKeyframePreviewRef.current = null;
-    setLiveKeyframePreview(null);
-  }, [activeLayer?.id, animFrame, keyframePanelOpen, isAnimationTimelineOpen, animPlaying]);
+    const clearPreview = () => {
+      if (!liveKeyframePreviewRef.current) return;
+      liveKeyframePreviewRef.current = null;
+      setLiveKeyframePreview(null);
+    };
+    clearPreview();
+    const unsubFrame = workspaceRuntimeStore.subscribeAnimFrame(clearPreview);
+    const unsubPlaying = workspaceRuntimeStore.subscribeAnimPlaying(clearPreview);
+    return () => {
+      unsubFrame();
+      unsubPlaying();
+    };
+  }, [activeLayer?.id, keyframePanelOpen, isAnimationTimelineOpen]);
   /** 向下合併: the layer (with its opacity, blend mode and mask) is drawn into the one below, then removed */
   const getMergeBelow = (top: LayerModel) =>
     layersRef.current.filter((layer) => layer.layerType !== 'mask' && (layer.parentId ?? null) === (top.parentId ?? null) && layer.sortOrder < top.sortOrder)
@@ -7407,8 +7433,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     const timelineBridge: PluginTimelineBridge = {
       getFps: () => animEngineRef.current?.getFps() ?? animFolder?.meta?.animation?.fps ?? 12,
       getLength: () => animEngineRef.current?.getLength() ?? animTimelineLength,
-      getCurrentFrame: () => animEngineRef.current?.getTime() ?? animFrame,
-      getIsPlaying: () => animEngineRef.current?.getIsPlaying() ?? animPlaying,
+      getCurrentFrame: () => animEngineRef.current?.getTime() ?? workspaceRuntimeStore.getAnimFrame(),
+      getIsPlaying: () => animEngineRef.current?.getIsPlaying() ?? workspaceRuntimeStore.getAnimPlaying(),
       getLoop: () => animEngineRef.current?.getLoop() ?? true,
       getRange: () => animEngineRef.current?.getRange() ?? null,
       setCurrentFrame: (frame) => {
@@ -7416,7 +7442,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         if (engine) {
           engine.goTo(frame);
         } else {
-          setAnimFrame(frame);
+          workspaceRuntimeStore.setAnimFrame(frame);
         }
       },
       setLoop: (loop) => {
@@ -8013,7 +8039,6 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     isAnimationTimelineOpen &&
     keyframePanelOpen &&
     showKeyframeHandles &&
-    !animPlaying &&
     !isTransformActive &&
     !textEdit &&
     !isResizeModalOpen &&
@@ -8088,7 +8113,6 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     if (
       !isAnimationTimelineOpen ||
       !showMotionPath ||
-      animPlaying ||
       isTransformActive ||
       textEdit ||
       isResizeModalOpen ||
@@ -8106,7 +8130,6 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   }, [
     isAnimationTimelineOpen,
     showMotionPath,
-    animPlaying,
     isTransformActive,
     textEdit,
     isResizeModalOpen,
@@ -9231,61 +9254,67 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
               {/* Dedicated Pixi Canvas Host Layer (isolated from React DOM reconciler) */}
               <div ref={canvasMountRef} data-canvas-presented={isCanvasPresented}
                 className="atelier-canvas-surface pointer-events-none absolute inset-0 z-0 select-none" />
-              <OverlayPresence open={Boolean(originalEditId) && !animPlaying} kind="popover">
-                <div role="status" data-original-edit
-                  className="atelier-popover atelier-original-chip pointer-events-none absolute left-1/2 top-3 z-20 flex -translate-x-1/2 items-center gap-2 overflow-hidden whitespace-nowrap px-3 py-1.5 text-[11px]">
-                  <span aria-hidden className="text-amber-300">◆</span>
-                  <b className="font-semibold text-white">{t.animation.originalEdit}</b>
-                  <span className="text-neutral-400">{t.animation.originalEditHint}</span>
-                </div>
-              </OverlayPresence>
-              <OverlayPresence open={isCanvasViewer} kind="popover">
-                <div
-                  role="status"
-                  data-viewer-readonly
-                  className={`atelier-popover pointer-events-none absolute left-1/2 z-20 flex max-w-[calc(100%-16px)] -translate-x-1/2 items-center gap-1.5 overflow-hidden whitespace-nowrap rounded-full border border-sky-500/50 bg-sky-950/90 px-3 py-1 text-[11px] font-medium text-sky-100 shadow-lg ${
-                    Boolean(originalEditId) && !animPlaying ? 'top-12' : 'top-3'
-                  }`}
-                >
-                  <Eye className="h-3.5 w-3.5 shrink-0 text-sky-300" />
-                  <span className="truncate">{t.collab.viewerReadOnlyBadge}</span>
-                </div>
-              </OverlayPresence>
-              <OverlayPresence open={Boolean(followingUserId)} kind="popover">
-                {(() => {
-                  const target = members.find((m) => m.userId === followingUserId);
-                  const targetName = target?.displayName || followingUserId || '';
-                  return (
-                    <div
-                      role="status"
-                      data-testid="follow-camera-banner"
-                      data-following-user-id={followingUserId ?? ''}
-                      className={`atelier-popover absolute left-1/2 z-30 flex max-w-[calc(100%-16px)] -translate-x-1/2 items-center gap-2 rounded-full border border-indigo-400/70 bg-indigo-950/95 px-3 py-1 text-[11px] font-medium text-indigo-100 shadow-xl backdrop-blur-md ${
-                        isCanvasViewer || (Boolean(originalEditId) && !animPlaying) ? 'top-12' : 'top-3'
-                      }`}
-                    >
-                      <span
-                        className="inline-block h-2 w-2 shrink-0 rounded-full animate-pulse"
-                        style={{ backgroundColor: target?.color || '#818cf8' }}
-                      />
-                      <span className="truncate">
-                        {t.collab.followingBanner.replace('{name}', targetName)}
-                      </span>
-                      <span className="hidden sm:inline text-[10px] text-indigo-300/80">
-                        {t.collab.followingHint}
-                      </span>
-                      <button
-                        type="button"
-                        data-testid="follow-camera-stop-btn"
-                        onClick={() => setFollowTarget(null)}
-                        className="shrink-0 rounded-full border border-indigo-400/60 bg-indigo-700/80 px-2 py-0.5 text-[10px] font-semibold text-white hover:bg-indigo-600"
+              <WorkspaceAnimPlayingConsumer>
+                {(animPlaying) => (
+                  <>
+                    <OverlayPresence open={Boolean(originalEditId) && !animPlaying} kind="popover">
+                      <div role="status" data-original-edit
+                        className="atelier-popover atelier-original-chip pointer-events-none absolute left-1/2 top-3 z-20 flex -translate-x-1/2 items-center gap-2 overflow-hidden whitespace-nowrap px-3 py-1.5 text-[11px]">
+                        <span aria-hidden className="text-amber-300">◆</span>
+                        <b className="font-semibold text-white">{t.animation.originalEdit}</b>
+                        <span className="text-neutral-400">{t.animation.originalEditHint}</span>
+                      </div>
+                    </OverlayPresence>
+                    <OverlayPresence open={isCanvasViewer} kind="popover">
+                      <div
+                        role="status"
+                        data-viewer-readonly
+                        className={`atelier-popover pointer-events-none absolute left-1/2 z-20 flex max-w-[calc(100%-16px)] -translate-x-1/2 items-center gap-1.5 overflow-hidden whitespace-nowrap rounded-full border border-sky-500/50 bg-sky-950/90 px-3 py-1 text-[11px] font-medium text-sky-100 shadow-lg ${
+                          Boolean(originalEditId) && !animPlaying ? 'top-12' : 'top-3'
+                        }`}
                       >
-                        {t.collab.stopFollowing}
-                      </button>
-                    </div>
-                  );
-                })()}
-              </OverlayPresence>
+                        <Eye className="h-3.5 w-3.5 shrink-0 text-sky-300" />
+                        <span className="truncate">{t.collab.viewerReadOnlyBadge}</span>
+                      </div>
+                    </OverlayPresence>
+                    <OverlayPresence open={Boolean(followingUserId)} kind="popover">
+                      {(() => {
+                        const target = members.find((m) => m.userId === followingUserId);
+                        const targetName = target?.displayName || followingUserId || '';
+                        return (
+                          <div
+                            role="status"
+                            data-testid="follow-camera-banner"
+                            data-following-user-id={followingUserId ?? ''}
+                            className={`atelier-popover absolute left-1/2 z-30 flex max-w-[calc(100%-16px)] -translate-x-1/2 items-center gap-2 rounded-full border border-indigo-400/70 bg-indigo-950/95 px-3 py-1 text-[11px] font-medium text-indigo-100 shadow-xl backdrop-blur-md ${
+                              isCanvasViewer || (Boolean(originalEditId) && !animPlaying) ? 'top-12' : 'top-3'
+                            }`}
+                          >
+                            <span
+                              className="inline-block h-2 w-2 shrink-0 rounded-full animate-pulse"
+                              style={{ backgroundColor: target?.color || '#818cf8' }}
+                            />
+                            <span className="truncate">
+                              {t.collab.followingBanner.replace('{name}', targetName)}
+                            </span>
+                            <span className="hidden sm:inline text-[10px] text-indigo-300/80">
+                              {t.collab.followingHint}
+                            </span>
+                            <button
+                              type="button"
+                              data-testid="follow-camera-stop-btn"
+                              onClick={() => setFollowTarget(null)}
+                              className="shrink-0 rounded-full border border-indigo-400/60 bg-indigo-700/80 px-2 py-0.5 text-[10px] font-semibold text-white hover:bg-indigo-600"
+                            >
+                              {t.collab.stopFollowing}
+                            </button>
+                          </div>
+                        );
+                      })()}
+                    </OverlayPresence>
+                  </>
+                )}
+              </WorkspaceAnimPlayingConsumer>
               <ViewportConsumer subscribe={subscribeViewportZoom} getSnapshot={getViewportZoomSnapshot}>
                 {(viewportState) => (
                   <>
@@ -9323,7 +9352,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                   keyframeHandlesActive ||
                   activeMotionPath ||
                   (isAnimationTimelineOpen && cameraLayer?.isVisible && cameraLayer.meta?.camera) ||
-                  (isAnimationTimelineOpen && !animPlaying && lightTable.enabled && (lightCanvasDragMode || lightTable.externalRefs.length > 0))
+                  (isAnimationTimelineOpen && lightTable.enabled && (lightCanvasDragMode || lightTable.externalRefs.length > 0))
                 )}
                 subscribe={subscribeViewport}
                 getSnapshot={getViewportSnapshot}
@@ -9403,98 +9432,106 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                       </Suspense>
                     )}
 
-                    {activeMotionPath && (
-                      <Suspense fallback={null}>
-                        <KeyframeMotionPathOverlay
-                          path={activeMotionPath}
-                          currentFrame={animFrame}
-                          canvasToScreen={(cx, cy) => (viewportRef.current ? viewportRef.current.canvasToScreen(cx, cy) : { x: cx, y: cy })}
-                          onSelectFrame={(frame) => {
-                            skipSelectShownRef.current = true;
-                            animationEngine?.goTo(frame);
-                            skipSelectShownRef.current = false;
-                          }}
-                        />
-                      </Suspense>
-                    )}
+                    {(activeMotionPath || keyframeHandlesActive || (isAnimationTimelineOpen && (lightTable.enabled || (cameraLayer?.isVisible && cameraLayer.meta?.camera)))) && (
+                      <WorkspaceAnimRuntimeConsumer>
+                        {({ animFrame, animPlaying }) => (
+                          <>
+                            {activeMotionPath && !animPlaying && (
+                              <Suspense fallback={null}>
+                                <KeyframeMotionPathOverlay
+                                  path={activeMotionPath}
+                                  currentFrame={animFrame}
+                                  canvasToScreen={(cx, cy) => (viewportRef.current ? viewportRef.current.canvasToScreen(cx, cy) : { x: cx, y: cy })}
+                                  onSelectFrame={(frame) => {
+                                    skipSelectShownRef.current = true;
+                                    animationEngine?.goTo(frame);
+                                    skipSelectShownRef.current = false;
+                                  }}
+                                />
+                              </Suspense>
+                            )}
 
-                    {keyframeHandlesActive && activeLayer && (
-                      <Suspense fallback={null}>
-                        <KeyframeTransformOverlay
-                          isActive
-                          baseRect={activeKeyframeBaseRect}
-                          evaluated={
-                            liveKeyframePreview && liveKeyframePreview.layerId === activeLayer.id && liveKeyframePreview.frame === animFrame
-                              ? liveKeyframePreview.evaluated
-                              : evaluateTransformKeyframes(activeLayer.meta?.keyframes, animFrame, canvas.width / 2, canvas.height / 2)
-                          }
-                          parentWorld={resolveParentWorldAffine(layers, activeLayer.id, animFrame, canvas.width, canvas.height)}
-                          frame={animFrame}
-                          canvasToScreen={(cx, cy) => (viewportRef.current ? viewportRef.current.canvasToScreen(cx, cy) : { x: cx, y: cy })}
-                          screenToCanvas={(sx, sy) => (viewportRef.current ? viewportRef.current.screenToCanvas(sx, sy) : { x: sx, y: sy })}
-                          onPreviewChange={handleKeyframePreviewChange}
-                          onCommit={(nextEval) => {
-                            const kfs = activeLayer.meta?.keyframes ?? [];
-                            const nextKf = buildKeyframeFromEval(kfs, animFrame, nextEval);
-                            updateLayerKeyframes(activeLayer.id, upsertTransformKeyframe(kfs, nextKf));
-                          }}
-                        />
-                      </Suspense>
-                    )}
+                            {keyframeHandlesActive && !animPlaying && activeLayer && (
+                              <Suspense fallback={null}>
+                                <KeyframeTransformOverlay
+                                  isActive
+                                  baseRect={activeKeyframeBaseRect}
+                                  evaluated={
+                                    liveKeyframePreview && liveKeyframePreview.layerId === activeLayer.id && liveKeyframePreview.frame === animFrame
+                                      ? liveKeyframePreview.evaluated
+                                      : evaluateTransformKeyframes(activeLayer.meta?.keyframes, animFrame, canvas.width / 2, canvas.height / 2)
+                                  }
+                                  parentWorld={resolveParentWorldAffine(layers, activeLayer.id, animFrame, canvas.width, canvas.height)}
+                                  frame={animFrame}
+                                  canvasToScreen={(cx, cy) => (viewportRef.current ? viewportRef.current.canvasToScreen(cx, cy) : { x: cx, y: cy })}
+                                  screenToCanvas={(sx, sy) => (viewportRef.current ? viewportRef.current.screenToCanvas(sx, sy) : { x: sx, y: sy })}
+                                  onPreviewChange={handleKeyframePreviewChange}
+                                  onCommit={(nextEval) => {
+                                    const kfs = activeLayer.meta?.keyframes ?? [];
+                                    const nextKf = buildKeyframeFromEval(kfs, animFrame, nextEval);
+                                    updateLayerKeyframes(activeLayer.id, upsertTransformKeyframe(kfs, nextKf));
+                                  }}
+                                />
+                              </Suspense>
+                            )}
 
-                    {/* Phase E2: Light Table local external reference images & interactive reference drag */}
-                    {isAnimationTimelineOpen && !animPlaying && lightTable.enabled && (
-                      lightCanvasDragMode ||
-                      externalRefsFor(
-                        lightTable,
-                        animFolder?.id ?? null,
-                        celLayerOf(animEntries[entryIndexAt(animEntries, animFrame)]),
-                        { visibleOnly: true }
-                      ).length > 0
-                    ) && (
-                      <Suspense fallback={null}>
-                        <LightTableOverlay
-                          lightTable={lightTable}
-                          activeFolderId={animFolder?.id ?? null}
-                          currentCelId={celLayerOf(animEntries[entryIndexAt(animEntries, animFrame)])}
-                          canvasWidth={canvas.width}
-                          canvasHeight={canvas.height}
-                          dragMode={lightCanvasDragMode}
-                          selectedRefId={selectedLightRefId}
-                          canvasToScreen={(cx, cy) => (viewportRef.current ? viewportRef.current.canvasToScreen(cx, cy) : { x: cx, y: cy })}
-                          screenToCanvas={(sx, sy) => (viewportRef.current ? viewportRef.current.screenToCanvas(sx, sy) : { x: sx, y: sy })}
-                          onUpdateLightTable={updateLightTable}
-                        />
-                      </Suspense>
-                    )}
+                            {/* Phase E2: Light Table local external reference images & interactive reference drag */}
+                            {isAnimationTimelineOpen && !animPlaying && lightTable.enabled && (
+                              lightCanvasDragMode ||
+                              externalRefsFor(
+                                lightTable,
+                                animFolder?.id ?? null,
+                                celLayerOf(animEntries[entryIndexAt(animEntries, animFrame)]),
+                                { visibleOnly: true }
+                              ).length > 0
+                            ) && (
+                              <Suspense fallback={null}>
+                                <LightTableOverlay
+                                  lightTable={lightTable}
+                                  activeFolderId={animFolder?.id ?? null}
+                                  currentCelId={celLayerOf(animEntries[entryIndexAt(animEntries, animFrame)])}
+                                  canvasWidth={canvas.width}
+                                  canvasHeight={canvas.height}
+                                  dragMode={lightCanvasDragMode}
+                                  selectedRefId={selectedLightRefId}
+                                  canvasToScreen={(cx, cy) => (viewportRef.current ? viewportRef.current.canvasToScreen(cx, cy) : { x: cx, y: cy })}
+                                  screenToCanvas={(sx, sy) => (viewportRef.current ? viewportRef.current.screenToCanvas(sx, sy) : { x: sx, y: sy })}
+                                  onUpdateLightTable={updateLightTable}
+                                />
+                              </Suspense>
+                            )}
 
-                    {/* Phase E1: 2D Camera framing box overlay & Look Through Camera preview matte */}
-                    {isAnimationTimelineOpen && cameraLayer && cameraLayer.isVisible && cameraLayer.meta?.camera && (
-                      <Suspense fallback={null}>
-                        <CameraFrameOverlay
-                          cameraMeta={cameraLayer.meta.camera}
-                          keyframes={cameraLayer.meta.keyframes}
-                          currentFrame={animFrame}
-                          canvasWidth={canvas.width}
-                          canvasHeight={canvas.height}
-                          interactive={Boolean((cameraWindowOpen || activeLayer?.id === cameraLayer.id) && canManageLayer(cameraLayer) && !animPlaying)}
-                          previewActive={cameraPreviewActive}
-                          previewFrameRect={cameraPreviewRect}
-                          canvasToScreen={(cx, cy) => (viewportRef.current ? viewportRef.current.canvasToScreen(cx, cy) : { x: cx, y: cy })}
-                          screenToCanvas={(sx, sy) => (viewportRef.current ? viewportRef.current.screenToCanvas(sx, sy) : { x: sx, y: sy })}
-                          onExitPreview={() => setCameraPreviewMode(false)}
-                          onSelectFrame={(frame) => {
-                            skipSelectShownRef.current = true;
-                            animationEngine?.goTo(frame);
-                            skipSelectShownRef.current = false;
-                          }}
-                          onCommitKeyframes={
-                            canManageLayer(cameraLayer)
-                              ? (nextKfs) => updateLayerKeyframes(cameraLayer.id, nextKfs)
-                              : undefined
-                          }
-                        />
-                      </Suspense>
+                            {/* Phase E1: 2D Camera framing box overlay & Look Through Camera preview matte */}
+                            {isAnimationTimelineOpen && cameraLayer && cameraLayer.isVisible && cameraLayer.meta?.camera && (
+                              <Suspense fallback={null}>
+                                <CameraFrameOverlay
+                                  cameraMeta={cameraLayer.meta.camera}
+                                  keyframes={cameraLayer.meta.keyframes}
+                                  currentFrame={animFrame}
+                                  canvasWidth={canvas.width}
+                                  canvasHeight={canvas.height}
+                                  interactive={Boolean((cameraWindowOpen || activeLayer?.id === cameraLayer.id) && canManageLayer(cameraLayer) && !animPlaying)}
+                                  previewActive={cameraPreviewActive}
+                                  previewFrameRect={cameraPreviewRect}
+                                  canvasToScreen={(cx, cy) => (viewportRef.current ? viewportRef.current.canvasToScreen(cx, cy) : { x: cx, y: cy })}
+                                  screenToCanvas={(sx, sy) => (viewportRef.current ? viewportRef.current.screenToCanvas(sx, sy) : { x: sx, y: sy })}
+                                  onExitPreview={() => setCameraPreviewMode(false)}
+                                  onSelectFrame={(frame) => {
+                                    skipSelectShownRef.current = true;
+                                    animationEngine?.goTo(frame);
+                                    skipSelectShownRef.current = false;
+                                  }}
+                                  onCommitKeyframes={
+                                    canManageLayer(cameraLayer)
+                                      ? (nextKfs) => updateLayerKeyframes(cameraLayer.id, nextKfs)
+                                      : undefined
+                                  }
+                                />
+                              </Suspense>
+                            )}
+                          </>
+                        )}
+                      </WorkspaceAnimRuntimeConsumer>
                     )}
                   </>
                 )}
@@ -9798,70 +9835,78 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
               />
             </Suspense>
           )}
-          {isAnimationTimelineOpen && cameraWindowOpen && (
-            <Suspense fallback={null}>
-              <CameraToolWindow
-                open={cameraWindowOpen}
-                onClose={() => setCameraWindowOpen(false)}
-                cameraLayer={cameraLayer}
-                canEdit={Boolean(!isGuest && !isCanvasViewer && (!cameraLayer || canManageLayer(cameraLayer)))}
-                currentFrame={animFrame}
-                canvasWidth={canvas.width}
-                canvasHeight={canvas.height}
-                previewActive={cameraPreviewActive}
-                onTogglePreview={() => setCameraPreviewMode(!cameraPreviewActive)}
-                onCreateCamera={(meta) => void createCameraLayer(meta)}
-                onUpdateCameraMeta={updateCameraMeta}
-                onUpdateCameraKeyframes={(kfs) => {
-                  if (cameraLayer) updateLayerKeyframes(cameraLayer.id, kfs);
-                }}
-                onDeleteCamera={() => void deleteCameraLayer()}
-                onGoToFrame={(f) => animationEngine?.goTo(f)}
-              />
-            </Suspense>
-          )}
-          {isAnimationTimelineOpen && lightWindowOpen && (
-            <Suspense fallback={null}>
-              <LightTableWindow
-                open={lightWindowOpen}
-                onClose={() => {
-                  setLightWindowOpen(false);
-                  setLightCanvasDragMode(false);
-                }}
-                lightTable={lightTable}
-                activeFolderId={animFolder?.id ?? null}
-                currentCelId={celLayerOf(animEntries[entryIndexAt(animEntries, animFrame)])}
-                celOptions={animTracks.flatMap((tr) =>
-                  tr.entries
-                    .filter((e) => e.ref === undefined)
-                    .map((e) => ({ id: e.id, label: e.label, folderId: tr.folderId, folderName: tr.name }))
-                )}
-                selectedRefId={selectedLightRefId}
-                onSelectRefId={setSelectedLightRefId}
-                canvasDragMode={lightCanvasDragMode}
-                onToggleCanvasDragMode={() => setLightCanvasDragMode((v) => !v)}
-                onUpdateLightTable={updateLightTable}
-              />
-            </Suspense>
-          )}
-          {isAnimationTimelineOpen && audioWindowOpen && (
-            <Suspense fallback={null}>
-              <AudioTrackWindow
-                open={audioWindowOpen}
-                onClose={() => setAudioWindowOpen(false)}
-                audioLayers={audioLayers}
-                assetSummaries={audioAssetSummaries}
-                fps={animationEngine?.getFps() ?? 12}
-                currentFrame={animFrame}
-                canCreate={!isGuest && !isCanvasViewer && Boolean(onCreateLayer)}
-                canEditLayer={canManageLayer}
-                scrubEnabled={audioScrubEnabled}
-                onToggleScrub={() => setAudioScrubEnabled((v) => !v)}
-                onCreateAudioTrack={(name, meta) => void createAudioTrack(name, meta)}
-                onUpdateAudioTrack={updateAudioTrack}
-                onDeleteAudioTrack={(id) => void deleteAudioTrack(id)}
-              />
-            </Suspense>
+          {isAnimationTimelineOpen && (cameraWindowOpen || lightWindowOpen || audioWindowOpen) && (
+            <WorkspaceAnimRuntimeConsumer>
+              {({ animFrame }) => (
+                <>
+                  {cameraWindowOpen && (
+                    <Suspense fallback={null}>
+                      <CameraToolWindow
+                        open={cameraWindowOpen}
+                        onClose={() => setCameraWindowOpen(false)}
+                        cameraLayer={cameraLayer}
+                        canEdit={Boolean(!isGuest && !isCanvasViewer && (!cameraLayer || canManageLayer(cameraLayer)))}
+                        currentFrame={animFrame}
+                        canvasWidth={canvas.width}
+                        canvasHeight={canvas.height}
+                        previewActive={cameraPreviewActive}
+                        onTogglePreview={() => setCameraPreviewMode(!cameraPreviewActive)}
+                        onCreateCamera={(meta) => void createCameraLayer(meta)}
+                        onUpdateCameraMeta={updateCameraMeta}
+                        onUpdateCameraKeyframes={(kfs) => {
+                          if (cameraLayer) updateLayerKeyframes(cameraLayer.id, kfs);
+                        }}
+                        onDeleteCamera={() => void deleteCameraLayer()}
+                        onGoToFrame={(f) => animationEngine?.goTo(f)}
+                      />
+                    </Suspense>
+                  )}
+                  {lightWindowOpen && (
+                    <Suspense fallback={null}>
+                      <LightTableWindow
+                        open={lightWindowOpen}
+                        onClose={() => {
+                          setLightWindowOpen(false);
+                          setLightCanvasDragMode(false);
+                        }}
+                        lightTable={lightTable}
+                        activeFolderId={animFolder?.id ?? null}
+                        currentCelId={celLayerOf(animEntries[entryIndexAt(animEntries, animFrame)])}
+                        celOptions={animTracks.flatMap((tr) =>
+                          tr.entries
+                            .filter((e) => e.ref === undefined)
+                            .map((e) => ({ id: e.id, label: e.label, folderId: tr.folderId, folderName: tr.name }))
+                        )}
+                        selectedRefId={selectedLightRefId}
+                        onSelectRefId={setSelectedLightRefId}
+                        canvasDragMode={lightCanvasDragMode}
+                        onToggleCanvasDragMode={() => setLightCanvasDragMode((v) => !v)}
+                        onUpdateLightTable={updateLightTable}
+                      />
+                    </Suspense>
+                  )}
+                  {audioWindowOpen && (
+                    <Suspense fallback={null}>
+                      <AudioTrackWindow
+                        open={audioWindowOpen}
+                        onClose={() => setAudioWindowOpen(false)}
+                        audioLayers={audioLayers}
+                        assetSummaries={audioAssetSummaries}
+                        fps={animationEngine?.getFps() ?? 12}
+                        currentFrame={animFrame}
+                        canCreate={!isGuest && !isCanvasViewer && Boolean(onCreateLayer)}
+                        canEditLayer={canManageLayer}
+                        scrubEnabled={audioScrubEnabled}
+                        onToggleScrub={() => setAudioScrubEnabled((v) => !v)}
+                        onCreateAudioTrack={(name, meta) => void createAudioTrack(name, meta)}
+                        onUpdateAudioTrack={updateAudioTrack}
+                        onDeleteAudioTrack={(id) => void deleteAudioTrack(id)}
+                      />
+                    </Suspense>
+                  )}
+                </>
+              )}
+            </WorkspaceAnimRuntimeConsumer>
           )}
           {isBrushSettingsOpen && isBrushTool(currentTool) && (
             <Suspense fallback={null}>

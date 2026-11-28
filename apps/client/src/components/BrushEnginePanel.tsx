@@ -90,7 +90,7 @@ const readImageAsDataUrl = (file: File): Promise<string> =>
   });
 
 /** Brush engine options with live sample stroke, per-channel dynamics, wet mix, paper texture, and dual brush */
-export const BrushEnginePanel: React.FC<BrushEnginePanelProps> = ({ brushProps: p, onChange, renderPreview }) => {
+export const BrushEnginePanel: React.FC<BrushEnginePanelProps> = React.memo(({ brushProps: p, onChange, renderPreview }) => {
   const { t } = useI18n();
   const [preview, setPreview] = useState<string | null>(null);
   const textureFileRef = useRef<HTMLInputElement>(null);
@@ -759,4 +759,5 @@ export const BrushEnginePanel: React.FC<BrushEnginePanelProps> = ({ brushProps: 
       </div>
     </div>
   );
-};
+});
+BrushEnginePanel.displayName = 'BrushEnginePanel';

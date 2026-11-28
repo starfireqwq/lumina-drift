@@ -74,7 +74,7 @@ function isEmptyAcoPalette(bytes: ArrayBuffer): boolean {
   return view.byteLength === 8 && view.getUint32(0) === 0x00010000 && view.getUint32(4) === 0x00020000;
 }
 
-export const ColorWheelStudio: React.FC<ColorWheelStudioProps> = ({
+export const ColorWheelStudio: React.FC<ColorWheelStudioProps> = React.memo(({
   isOpen,
   onClose,
   brushProps,
@@ -863,4 +863,5 @@ export const ColorWheelStudio: React.FC<ColorWheelStudioProps> = ({
       {innerContent}
     </ToolWindow>
   );
-};
+});
+ColorWheelStudio.displayName = 'ColorWheelStudio';

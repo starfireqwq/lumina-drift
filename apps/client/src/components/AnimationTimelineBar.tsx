@@ -221,7 +221,7 @@ const AnimThumbImg: React.FC<{
   return url ? <img src={url} alt="" loading="lazy" decoding="async" className={className} /> : null;
 };
 
-export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = ({
+export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.memo(({
   engine, isOpen, onClose, tracks, activeFolderId, thumbnails = EMPTY_THUMBS, subscribeThumbnails, getThumbnailsSnapshot, ownerNames, can,
   onCreateFolder, onAddFrame, onDuplicateFrame, onReuseCel, onAddBlank, onKeyframePanelChange, onDeleteFrame, onMoveFrame, onSetHold, onUpdateCelMeta, onUpdateLabels, onRepeatEntries, onRenameInOrder, onJumpKeyframe, onToggleShared, onFpsChange,
   onSelectCell, planExport, planCelExport, onPlaceEntries, onCopyEntries, onPasteEntries, onSetEntryHold, ripple, onToggleRipple,
@@ -2201,4 +2201,5 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = ({
       />
     </div>
   );
-};
+});
+AnimationTimelineBar.displayName = 'AnimationTimelineBar';
