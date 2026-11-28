@@ -27,6 +27,7 @@ import crypto from 'node:crypto';
 import { ChildProcess, execFile, fork, spawn } from 'node:child_process';
 import http from 'node:http';
 import { createInterface } from 'node:readline';
+import { fileURLToPath } from 'node:url';
 
 type TunnelStartResult = { success: boolean; url?: string; error?: string };
 
@@ -39,6 +40,20 @@ let tunnelUrl: string | null = null;
 let tunnelStart: Promise<TunnelStartResult> | null = null;
 let pendingLuminaPath: string | null = null;
 const SERVER_PORT = 3000;
+const authorizedProjectPaths = new Set<string>();
+
+function normalizeProjectPathKey(filePath: string): string {
+  const resolvedPath = path.resolve(filePath);
+  return process.platform === 'win32' ? resolvedPath.toLowerCase() : resolvedPath;
+}
+
+function registerAuthorizedProjectPath(filePath: string | null | undefined): void {
+  if (filePath) authorizedProjectPaths.add(normalizeProjectPathKey(filePath));
+}
+
+function isAuthorizedProjectPath(filePath: string | null | undefined): filePath is string {
+  return typeof filePath === 'string' && filePath.length > 0 && authorizedProjectPaths.has(normalizeProjectPathKey(filePath));
+}
 
 function extractLuminaPathFromArgs(args: string[]): string | null {
   for (const arg of args) {
@@ -52,6 +67,7 @@ function extractLuminaPathFromArgs(args: string[]): string | null {
 }
 
 pendingLuminaPath = extractLuminaPathFromArgs(process.argv.slice(1));
+registerAuthorizedProjectPath(pendingLuminaPath);
 
 /**
  * Atomically writes binary data to targetPath via a temporary `.tmp` file + fsync + rename.
@@ -63,7 +79,7 @@ async function writeProjectAtomically(targetPath: string, data: Uint8Array, form
   if (!data || !signature.every((byte, index) => data[index] === byte)) {
     throw new Error(`Invalid .${format} file header`);
   }
-  const tmpPath = `${targetPath}.${process.pid}.${Date.now()}.tmp`;
+  const tmpPath = `${targetPath}.${process.pid}.${crypto.randomUUID()}.tmp`;
   let handle: fs.promises.FileHandle | null = null;
   try {
     handle = await fs.promises.open(tmpPath, 'w');
@@ -332,6 +348,7 @@ function createWindow() {
       preload: path.join(__dirname, 'preload.js'),
       nodeIntegration: false,
       contextIsolation: true,
+      sandbox: true,
     },
   });
 
@@ -346,12 +363,34 @@ function createWindow() {
   });
 
   const builtIndex = path.join(__dirname, '../dist/index.html');
-  if (process.env.VITE_DEV_SERVER_URL) {
-    void mainWindow.loadURL(process.env.VITE_DEV_SERVER_URL);
-  } else if (fs.existsSync(builtIndex)) {
-    void mainWindow.loadFile(builtIndex);
+  const hasBuiltIndex = fs.existsSync(builtIndex);
+  const builtIndexKey = normalizeProjectPathKey(builtIndex);
+  const devServerUrl = process.env.VITE_DEV_SERVER_URL || (hasBuiltIndex ? undefined : 'http://localhost:5173');
+  const devServerOrigin = devServerUrl ? URL.parse(devServerUrl)?.origin : undefined;
+  const guardNavigation = (event: Electron.Event<{ url: string }>) => {
+    const target = URL.parse(event.url);
+    if (hasBuiltIndex && target?.protocol === 'file:') {
+      try {
+        if (normalizeProjectPathKey(fileURLToPath(target)) === builtIndexKey) return;
+      } catch {
+        // Invalid file paths are blocked below.
+      }
+    }
+
+    const isWebUrl = target?.protocol === 'http:' || target?.protocol === 'https:';
+    if (isWebUrl && target.origin === devServerOrigin) return;
+    event.preventDefault();
+    if (isWebUrl) void shell.openExternal(event.url);
+  };
+  mainWindow.webContents.on('will-navigate', guardNavigation);
+  mainWindow.webContents.on('will-redirect', (event) => {
+    if (event.isMainFrame) guardNavigation(event);
+  });
+
+  if (devServerUrl) {
+    void mainWindow.loadURL(devServerUrl);
   } else {
-    void mainWindow.loadURL('http://localhost:5173');
+    void mainWindow.loadFile(builtIndex);
   }
 
   const window = mainWindow;
@@ -406,6 +445,7 @@ if (!gotSingleLock) {
       mainWindow.focus();
       const luminaFile = extractLuminaPathFromArgs(commandLine.slice(1));
       if (luminaFile) {
+        registerAuthorizedProjectPath(luminaFile);
         try {
           const buf = await fs.promises.readFile(luminaFile);
           mainWindow.webContents.send('lumina:open-file-event', {
@@ -485,7 +525,8 @@ let desktopFontCache: { families: string[]; expiresAt: number } | undefined;
 let desktopFontScan: Promise<string[]> | undefined;
 
 // IPC Handlers
-ipcMain.handle('fonts:listLocal', (_event, force?: unknown) => {
+ipcMain.handle('fonts:listLocal', (event, force?: unknown) => {
+  if (!isAuthorizedMainSender(event)) return [];
   if (desktopFontScan) return desktopFontScan;
   if (force !== true && desktopFontCache && desktopFontCache.expiresAt > Date.now()) return desktopFontCache.families;
   desktopFontScan = scanDesktopFonts().catch(() => []).then((names) => {
@@ -501,7 +542,8 @@ ipcMain.handle('fonts:listLocal', (_event, force?: unknown) => {
   return desktopFontScan;
 });
 
-ipcMain.handle('atelier:get-server-status', async () => {
+ipcMain.handle('atelier:get-server-status', async (event) => {
+  if (!isAuthorizedMainSender(event)) return { isRunning: false, port: SERVER_PORT, addresses: [] };
   const healthy = await checkServerHealth(SERVER_PORT);
   return {
     isRunning: healthy || isServerRunning,
@@ -510,29 +552,33 @@ ipcMain.handle('atelier:get-server-status', async () => {
   };
 });
 
-ipcMain.handle('atelier:start-server', async () => {
+ipcMain.handle('atelier:start-server', async (event) => {
+  if (!isAuthorizedMainSender(event)) return false;
   return await startLocalServer();
 });
 
-ipcMain.handle('atelier:stop-server', async () => {
+ipcMain.handle('atelier:stop-server', async (event) => {
+  if (!isAuthorizedMainSender(event)) return false;
   return stopLocalServer();
 });
 
-ipcMain.handle('atelier:get-network-ips', () => {
+ipcMain.handle('atelier:get-network-ips', (event) => {
+  if (!isAuthorizedMainSender(event)) return [];
   return getLocalNetworkAddresses();
 });
 
 ipcMain.handle('atelier:start-tunnel', async (event) => {
-  if (event.sender !== mainWindow?.webContents || event.senderFrame !== event.sender.mainFrame) return { success: false };
+  if (!isAuthorizedMainSender(event)) return { success: false };
   return startCloudflareTunnel();
 });
 
 ipcMain.handle('atelier:stop-tunnel', (event) => {
-  if (event.sender !== mainWindow?.webContents || event.senderFrame !== event.sender.mainFrame) return false;
+  if (!isAuthorizedMainSender(event)) return false;
   return stopCloudflareTunnel();
 });
 
-ipcMain.handle('atelier:get-tunnel-status', () => {
+ipcMain.handle('atelier:get-tunnel-status', (event) => {
+  if (!isAuthorizedMainSender(event)) return { isRunning: false, url: null };
   return {
     isRunning: Boolean(tunnelProcess && tunnelUrl),
     url: tunnelUrl,
@@ -541,8 +587,8 @@ ipcMain.handle('atelier:get-tunnel-status', () => {
 
 ipcMain.handle(
   'atelier:set-titlebar-theme',
-  (_event, payload: { color: string; symbolColor: string; backgroundColor?: string }) => {
-    if (!mainWindow || mainWindow.isDestroyed()) return;
+  (event, payload: { color: string; symbolColor: string; backgroundColor?: string }) => {
+    if (!isAuthorizedMainSender(event) || !mainWindow) return;
     try {
       if (payload?.backgroundColor || payload?.color) {
         mainWindow.setBackgroundColor(payload.backgroundColor || payload.color);
@@ -560,7 +606,10 @@ ipcMain.handle(
   }
 );
 
-ipcMain.handle('lumina:storage-directory', () => path.join(app.getPath('sessionData'), 'IndexedDB'));
+ipcMain.handle('lumina:storage-directory', (event) => {
+  if (!isAuthorizedMainSender(event)) return '';
+  return path.join(app.getPath('sessionData'), 'IndexedDB');
+});
 
 function getDefaultAutoSaveDirectory(): string {
   try {
@@ -664,28 +713,36 @@ async function pickProjectSavePath(defaultName: string, format: ProjectSaveForma
   if (result.canceled || !result.filePath) return { canceled: true };
   const suffix = path.extname(result.filePath).toLowerCase();
   const matches = chooseFormat ? suffix === '.psd' || suffix === '.lumina' : suffix === `.${format}`;
-  return { canceled: false, filePath: matches ? result.filePath : `${result.filePath}.${format}` };
+  const filePath = matches ? result.filePath : `${result.filePath}.${format}`;
+  registerAuthorizedProjectPath(filePath);
+  return { canceled: false, filePath };
 }
 
-ipcMain.handle('lumina:pick-save-path', (_event, payload: {
+ipcMain.handle('lumina:pick-save-path', (event, payload: {
   defaultName: string; preferredFormat?: ProjectSaveFormat;
-}) => pickProjectSavePath(payload.defaultName, payload.preferredFormat === 'psd' ? 'psd' : 'lumina', true));
+}) => {
+  if (!isAuthorizedMainSender(event)) return { canceled: true };
+  return pickProjectSavePath(payload.defaultName, payload.preferredFormat === 'psd' ? 'psd' : 'lumina', true);
+});
 
 ipcMain.handle(
   'lumina:save-file',
   async (
-    _event,
+    event,
     payload: { defaultName: string; existingFilePath?: string; onlyExisting?: boolean; format?: ProjectSaveFormat; data: Uint8Array }
   ): Promise<{ saved: boolean; filePath?: string }> => {
+    if (!isAuthorizedMainSender(event)) return { saved: false };
     const format = payload.format === 'psd' ? 'psd' : 'lumina';
-    let targetPath = payload.existingFilePath;
+    const existingPath = payload.existingFilePath;
+    const existingPathAuthorized = isAuthorizedProjectPath(existingPath);
+    let targetPath = existingPathAuthorized && path.isAbsolute(existingPath) ? path.resolve(existingPath) : undefined;
     if (targetPath) {
-      const validPath = path.isAbsolute(targetPath) && path.extname(targetPath).toLowerCase() === `.${format}`;
+      const validPath = path.extname(targetPath).toLowerCase() === `.${format}`;
       const dir = validPath ? await fs.promises.stat(path.dirname(targetPath)).catch(() => null) : null;
       if (!dir?.isDirectory()) targetPath = undefined;
     }
     if (!targetPath) {
-      if (payload.onlyExisting) throw new Error('上次的專案儲存資料夾已無法存取，請另存新檔。');
+      if (existingPathAuthorized && payload.onlyExisting) throw new Error('上次的專案儲存資料夾已無法存取，請另存新檔。');
       const result = await pickProjectSavePath(payload.defaultName, format, false);
       if (result.canceled || !result.filePath) {
         return { saved: false };
@@ -700,7 +757,8 @@ ipcMain.handle(
 
 ipcMain.handle(
   'lumina:open-file',
-  async (): Promise<{ opened: boolean; filePath?: string; data?: Uint8Array }> => {
+  async (event): Promise<{ opened: boolean; filePath?: string; data?: Uint8Array }> => {
+    if (!isAuthorizedMainSender(event)) return { opened: false };
     const result = await dialog.showOpenDialog(mainWindow!, {
       title: '開啟專案 (.lumina / .psd / .kra)',
       properties: ['openFile'],
@@ -715,6 +773,7 @@ ipcMain.handle(
       return { opened: false };
     }
     const filePath = result.filePaths[0];
+    registerAuthorizedProjectPath(filePath);
     const buf = await fs.promises.readFile(filePath);
     return {
       opened: true,
@@ -726,10 +785,11 @@ ipcMain.handle(
 
 ipcMain.handle(
   'lumina:consume-pending',
-  async (): Promise<{ filePath: string; data: Uint8Array } | null> => {
-    if (!pendingLuminaPath) return null;
+  async (event): Promise<{ filePath: string; data: Uint8Array } | null> => {
+    if (!isAuthorizedMainSender(event) || !pendingLuminaPath) return null;
     const target = pendingLuminaPath;
     pendingLuminaPath = null;
+    registerAuthorizedProjectPath(target);
     try {
       const buf = await fs.promises.readFile(target);
       return {
@@ -745,7 +805,9 @@ ipcMain.handle(
 const AUTH_STORE_FILE = 'auth-credentials.json';
 
 function isAuthorizedMainSender(event: Electron.IpcMainInvokeEvent): boolean {
-  return Boolean(mainWindow && event.sender === mainWindow.webContents && event.senderFrame === event.sender.mainFrame);
+  return Boolean(
+    mainWindow && !mainWindow.isDestroyed() && event.sender === mainWindow.webContents && event.senderFrame === event.sender.mainFrame
+  );
 }
 
 function normalizeCredentialOrigin(raw: unknown): string | null {

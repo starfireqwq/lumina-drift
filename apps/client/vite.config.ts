@@ -10,7 +10,17 @@ export default defineConfig({
   define: {
     __APP_VERSION__: JSON.stringify(clientPkg.version),
   },
-  plugins: [react()],
+  plugins: [
+    react(),
+    {
+      name: 'dev-csp',
+      apply: 'serve',
+      transformIndexHtml(html) {
+        // Vite preview serves the built policy unchanged.
+        return html.replace("script-src 'self' 'wasm-unsafe-eval';", "script-src 'self' 'wasm-unsafe-eval' 'unsafe-inline';");
+      },
+    },
+  ],
   worker: {
     // Keep the plugin runtime self-contained for the desktop file origin and Android's embedded page.
     rollupOptions: { output: { inlineDynamicImports: true } },
