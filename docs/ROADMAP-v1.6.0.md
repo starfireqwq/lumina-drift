@@ -14,7 +14,7 @@
 | 階段 | 優先級 | 主題 | 對應版本目標 | 建議執行模式 | 狀態 | 最後更新 / Commit |
 | :--- | :---: | :--- | :---: | :---: | :---: | :--- |
 | **Phase 0** | **P0 急件** | 安全加固、WebGL 斷線自癒與資料完整性防護（Electron IPC／後端安全／WebGL Context 復原／ZIP 與剪貼簿防護） | `v1.6.0-alpha.1` | 單聊天室 | `已完成` | `cc4f905`～`c98d06c`（已本機驗證，待推送） |
-| **Phase 1** | **P0 效能** | 記憶體防線、Worker 化架構瘦身與 `CanvasWorkspace` 渲染隔離（Undo Byte Budget／IO & 填色 Worker／單體拆解） | `v1.6.0-alpha.2` | `/teamwork` 或 `/swarm` | `待開始` | — |
+| **Phase 1** | **P0 效能** | 記憶體防線、Worker 化架構瘦身與 `CanvasWorkspace` 渲染隔離（Undo Byte Budget／IO & 填色 Worker／單體拆解） | `v1.6.0-alpha.2` | `/teamwork` 或 `/swarm` | `已完成` | `9c8ad3c`～`c37d46c`（已本機驗證，待推送） |
 | **Phase 2** | **P0 行動端** | 行動端與觸控大躍進（Android 零阻塞串流存檔、高頻採樣＋筆觸預測、智慧防誤觸、ColorDrop 拖色調容差與純粹模式） | `v1.6.0-beta.1` | `/teamwork` | `待開始` | — |
 | **Phase 3** | **P1 效率 UI** | 繪師高頻工作流三大件（圖層搜尋多維篩選、同畫布獨立檢視窗 New View、可視化歷史面板與 Dock 工作區預設集） | `v1.6.0-beta.2` | `/teamwork` | `待開始` | — |
 | **Phase 4** | **P1 手感／調色** | 筆觸手感與視覺專業化（起收筆收尖／後修正、非破壞性用紙紋理、色域遮罩、即時直方圖、濾鏡分屏與防盜浮水印匯出） | `v1.6.0-rc.1` | `/teamwork` | `待開始` | — |
@@ -105,19 +105,19 @@
 > **目標**：根治手機／平板大畫布 OOM、消除大檔開檔／填色主執行緒長任務，並解除 `CanvasWorkspace.tsx`（492KB）頂層整樹重渲染瓶頸。
 
 #### 任務清單
-- [ ] **1.1 `ScopedUndoManager` 記憶體位元組上限（Byte Budget）與效能監控列**
-  - 目標檔案：`apps/client/src/engine/ScopedUndoManager.ts`、`apps/client/src/engine/gpuProfile.ts`、`apps/client/src/components/SettingsModal.tsx`
+- [x] **1.1 `ScopedUndoManager` 記憶體位元組上限（Byte Budget）與效能監控列**
+  - 目標檔案：`packages/shared/src/types/tiles.ts`、`apps/client/src/engine/ScopedUndoManager.ts`、`apps/client/src/engine/gpuProfile.ts`、`apps/client/src/services/performanceSettings.ts`（新增）、`apps/client/src/components/workspace/PerformanceStatusBar.tsx`（新增）、`apps/client/src/components/SettingsModal.tsx`、`apps/client/src/components/CanvasWorkspace.tsx`、`apps/client/src/engine/LayerManager.ts`、四語系檔、`apps/client/tests/v16-phase1-undo-budget.test.mts`（新增）
   - 為 `ScopedUndoOp` 計算 `estimatedBytes`；依裝置記憶體動態設定上限（受限裝置 128MB／平板 256MB／桌面 768MB，支援設定 256MB–2GB）。
   - 新增 `trimToByteBudget(targetBytes)` 與 `emergencyTrim(ratio)`（保留最近至少 5 步，其餘釋放記憶體），並串接全域 `lumina-memory-pressure` 事件。
   - 於設定視窗效能頁與可選狀態列顯示即時「GPU Tile VRAM / Undo 記憶體 / 儲存空間」指標。
-- [ ] **1.2 核心重運算 Worker 化（`project-io.worker.ts` & `geometry-fill.worker.ts`）**
-  - 目標檔案：`apps/client/src/workers/project-io.worker.ts`（新增）、`apps/client/src/engine/projectIoWorkerClient.ts`（新增）、`apps/client/src/workers/geometry-fill.worker.ts`（新增）、`apps/client/src/engine/geometryFillWorkerClient.ts`（新增）、`ExternalProjectImporter.ts`、`LuminaProjectEngine.ts`、`useFillTools.ts`、`PuppetWarpEngine.ts`
-  - 基於 `238eacc` 已完成的瓦片串流與緊密獨立緩衝區架構，將 `.lumina`（`ltiles-v1` LZ4）、`.psd`（`psdTileDecoder` / `psdTileExporter`）、`.kra`（`kraDecoder` / `kraEncoder`）搬入背景 Worker，以 `ArrayBuffer` Transferable 零拷貝傳輸並支援取消訊號（`AbortSignal`），消除數秒級開存檔期間的主執行緒微卡頓（不得退回舊版全幅畫布編解碼）。
+- [x] **1.2 核心重運算 Worker 化（`project-io.worker.ts` & `geometry-fill.worker.ts`）**
+  - 目標檔案：`apps/client/src/workers/project-io.worker.ts`（新增）、`apps/client/src/engine/projectIoWorkerCore.ts`（新增）、`apps/client/src/engine/projectIoWorkerClient.ts`（新增）、`apps/client/src/workers/geometry-fill.worker.ts`（新增）、`apps/client/src/engine/geometryFillWorkerCore.ts`（新增）、`apps/client/src/engine/geometryFillWorkerClient.ts`（新增）、`apps/client/src/vite-env.d.ts`（新增）、`ExternalProjectImporter.ts`、`LuminaProjectEngine.ts`、`ExportEngine.ts`、`psdTileDecoder.ts`、`psdTileExporter.ts`、`useFillTools.ts`、`PuppetWarpEngine.ts`、`PuppetWarpOverlay.tsx`、`apps/client/tests/v16-phase1-workers.test.mts`（新增）
+  - 基於 `238eacc` 已完成的瓦片串流與緊密獨立緩衝區架構，將 `.lumina`（`ltiles-v1` LZ4）、`.psd`（`psdTileDecoder` / `psdTileExporter`）、`.kra`（`kraDecoder` / `kraEncoder`）搬入背景 Worker，以 `ArrayBuffer` Transferable 零拷貝傳輸並支援取消訊號（`AbortSignal`），並以按需 inline Blob Worker 相容 Electron `file://` 沙盒與 `worker-src 'self' blob:` CSP（未退回全幅畫布編解碼）。
   - 將大範圍（> 1024×1024 px）油漆桶、圍住塗抹、間隙填充筆與操控變形網格計算移至 `geometry-fill.worker.ts`（小區域維持主執行緒直跑以保極低延遲）。
-- [ ] **1.3 `CanvasWorkspace.tsx` 高頻狀態切片與 `LayerManager.ts` 模組拆解**
-  - 目標檔案：`apps/client/src/components/workspace/workspaceRuntimeStore.ts`（新增）、`apps/client/src/components/CanvasWorkspace.tsx`、`apps/client/src/engine/LayerManager.ts`、`apps/client/src/engine/LayerThumbnailService.ts`（新增）、`apps/client/src/engine/LayerContextRecovery.ts`（新增）
+- [x] **1.3 `CanvasWorkspace.tsx` 高頻狀態切片與 `LayerManager.ts` 模組拆解**
+  - 目標檔案：`apps/client/src/components/workspace/workspaceRuntimeStore.ts`（新增）、`apps/client/src/components/workspace/PerformanceStatusBar.tsx`、`apps/client/src/components/CanvasWorkspace.tsx`、`apps/client/src/App.tsx`、`LayerPanel.tsx`、`BrushEnginePanel.tsx`、`ColorWheelStudio.tsx`、`AnimationTimelineBar.tsx`、`UserListPanel.tsx`、`OpLogPanel.tsx`、`apps/client/src/engine/LayerManager.ts`、`apps/client/src/engine/LayerThumbnailService.ts`（新增）、`apps/client/src/engine/LayerContextRecovery.ts`（新增）、`apps/client/tests/v16-phase1-runtime-store-recovery.test.mts`（新增）
   - 使用 `useSyncExternalStore` 抽出高頻狀態（`animFrame`、`animPlaying`、`cursorTelemetry`、`saveProgress`、`memoryStats`），搭配關鍵子面板 `React.memo` 穩定化，大幅降低畫筆繪製與動畫播放期間的 DOM reconciliation。
-  - 將 `LayerManager.ts`（277KB）依職責拆分出縮圖服務與 Context 復原模組，維持 100% 公開 API 向後相容。
+  - 將 `LayerManager.ts` 依職責拆分出縮圖服務（`LayerThumbnailService.ts`）與 WebGL Context 復原模組（`LayerContextRecovery.ts`），維持 100% 公開 API 向後相容。
 
 #### 驗收標準
 - `pnpm -r build`、`ui-logic.check.ts`、`i18n-coverage.check.ts`、`@atelier/server test` 全數通過。
@@ -125,9 +125,22 @@
 - 隔離式 Electron 實測驗證 5100×8500 大檔開檔／存檔與間隙填充期間 UI 進度條流暢可操作且無長凍結。
 
 #### 交接紀錄
-- **狀態**：`待開始`
-- **相關提交**：—
-- **實際驗證結果**：—
+- **狀態**：`已完成`（本機尚未 `git push`）
+- **相關提交**：
+  - `9c8ad3c`：`feat(perf): add ScopedUndoManager byte budget, memory pressure trim, and performance monitor UI`（1.1）
+  - `1ab5194`：`feat(perf): offload project IO and large-area fill/puppet warp to Web Workers`（1.2）
+  - `e2a3adc`：`refactor(perf): isolate CanvasWorkspace runtime slices, memoize panels, and split LayerManager services`（1.3）
+  - `c37d46c`：`fix(workers): load inline blob workers on Electron file:// origin and add Phase 1 5100x8500 smoke test`（Electron 沙盒 inline Blob Worker 適配與 5100×8500 隔離實測）
+- **實際驗證結果**（皆於最終修改 `c37d46c` 後實際執行通過）：
+  - `pnpm -r build`：通過（`@atelier/shared`、`@atelier/client`、`@atelier/server` 全數建置成功）
+  - `pnpm --filter @atelier/client build:electron`：通過（含內嵌伺服器封裝與 inline Blob Worker 產出）
+  - `node --import ./apps/server/node_modules/tsx/dist/loader.mjs --test apps/client/tests/v16-phase1-undo-budget.test.mts apps/client/tests/v16-phase1-workers.test.mts apps/client/tests/v16-phase1-runtime-store-recovery.test.mts`：11/11 通過（涵蓋動態裝置上限 128MB/256MB/768MB、`trimToByteBudget`、`emergencyTrim` 保底 5 步、`.lumina` `ltiles-v1`／`.psd`／`.kra` Worker 逐位元組與逐像素一致性、`> 1024×1024` 門檻路由與 `AbortSignal` 取消、油漆桶／圍住塗抹／間隙填充／操控變形逐像素一致、`WorkspaceRuntimeStore` 切片隔離與 `LayerContextRecovery`）
+  - `node --import ./apps/server/node_modules/tsx/dist/loader.mjs apps/client/scripts/i18n-coverage.check.ts`：四語系各 2664 鍵 100% 覆蓋率通過
+  - `node --import ./apps/server/node_modules/tsx/dist/loader.mjs apps/client/scripts/ui-logic.check.ts`：全套通過
+  - `pnpm --filter @atelier/server test`：全部 20 支伺服器自動化測試套件通過
+  - `node apps/client/scripts/v16-phase1-perf-workers-electron-smoke.check.cjs`：隔離式 Electron 5100×8500 實測通過（`0 console errors, 0 page errors`；驗證效能設定分頁、`lumina-memory-pressure` 釋放與底部效能監控列、`> 1024×1024 px` 間隙填充筆於真實 `geometry-fill.worker` 執行 `maxGap=34ms / frames=23`、5100×8500 `.lumina` `ltiles-v1` 經真實 `project-io.worker` 存檔 `57972B / maxGap=17ms` 與重新開檔像素無損 `maxGap=50ms`）
+  - `node apps/client/scripts/v16-phase0-security-webgl-recovery-electron-smoke.check.cjs`：隔離式 Electron 回歸測試通過（`0 console errors, 0 page errors`；確認 `LayerContextRecovery.ts` 拆解後 WebGL 斷線自癒與 CSP／QuickJS／IndexedDB 剪貼簿全數無回歸）
+- **下一階段接續點**：Phase 2（行動端與觸控大躍進：Android 原生層零阻塞串流存檔與防誤觸、120Hz 高頻採樣＋筆觸預測＋智慧防誤觸、ColorDrop 拖色調容差、滑桿記憶刻度與行動端純粹模式）。
 
 ---
 
