@@ -135,7 +135,7 @@
   - 保存與另存專案顯示即時階段與封裝進度，且對 PNG 改採 ZIP `STORE` 大幅減輕停頓；改善連續縮放 Mipmap 卡頓並於切回視窗時自動預載視口瓦片；圖層預覽縮圖改為免點擊自動載入且仿 CSP 依畫布長寬比顯示不拉伸變形；色彩面板切換列移至最近使用色彩下方；修復合併懸浮視窗拖曳並支援左右側停靠面板合併分頁。
 - **大畫布完整預覽、PSD 原格式回存、極速瓦片存檔、自動保存設定與未保存關閉提示**：
   - **大畫布完整縮圖與導覽器冷瓦片補全**：畫布分頁預覽（`getCanvasThumbnailAsync`）與導覽器改採分幀非同步冷瓦片解碼與完整合成，確保超大畫布（即使部分瓦片仍在冷瓦片或超過 GPU 軟上限）不會提前擷取殘缺預覽或覆蓋既有縮圖。
-  - **PSD 原格式回存與大畫布秒級存檔**：開啟 `.psd` 保留來源路徑，按 `Ctrl+S` 直接原地寫回原 `.psd`（不再強制轉存 `.lumina`），`Ctrl+Shift+S` 另存新檔支援 `.psd`／`.lumina` 雙格式切換且先選路徑避免取消白做工；導入原生 LZ4 瓦片封裝（`ltiles-v1`，向下相容舊版 PNG `.lumina`）與每層緊密邊界裁切＋1024×1024 分區合成 PSD 輸出（`psdTileExporter.ts`），消除一次配置數十張全畫布 Canvas 的記憶體瓶頸，將 5100×8500 / 93 層大專案存檔耗時從數分鐘大幅壓低至秒級。
+  - **PSD/KRA/Lumina 極速瓦片讀寫、縮圖修復與重複開檔防呆**：開啟 `.psd` 保留來源路徑，按 `Ctrl+S` 直接原地寫回原 `.psd`（`Ctrl+Shift+S` 支援 `.psd`／`.lumina` 雙格式切換且先選路徑）；導入原生 LZ4 瓦片封裝（`ltiles-v1`，向下相容舊版 PNG `.lumina`）與獨立緊密瓦片緩衝（修復共享 `ArrayBuffer` 造成 IndexedDB 爆量與重開後圖層遺失）、存檔重用未修改 `cleanCache` 免回讀 GPU、`ExportModal` 全面接軌 `.lumina`／`.psd`／`.kra` 瓦片串流（含 `.kra` 裁切編碼與延遲瓦片解碼），實測 5100×8500 / 93 層大專案存 `.lumina` 約 7 秒、回存 `.psd` 約 13.6 秒、重開 `.lumina` 約 2.6 秒、重開 `.kra` 約 3.8 秒；重編 `LuminaThumbProvider.dll` 為分段直讀（支援最高 4 GiB，修復 >64 MB `.lumina` 縮圖）並將 `preview.png` 置前寫入；重複點擊開啟相同路徑檔案時自動切換至既有畫布分頁、不重複新建畫布。
   - **自動保存間隔與目錄設定（設定 → 一般與外觀）**：新增定期背景自動備份開關、1–120 分鐘間隔調整（含常用檔位）與自動保存目錄設定（預設 `Documents\Lumina Drift\AutoSave`，支援自訂資料夾、開啟資料夾與恢復預設），以非破壞性 `.lumina` 復原檔寫入備份目錄，不覆寫原 PSD。
   - **未保存變更追蹤與關閉應用程式提示**：精準追蹤畫布像素、向量與圖層結構變更（視窗標題顯示 `* ` 標記）；關閉視窗時若有未保存修改，彈出確認視窗提供「儲存並關閉」、「不儲存直接關閉」與「取消」按鈕（網頁版同步支援 `beforeunload` 提示）。
   - **操作細節微調**：圖層不透明度新增快速增減控制與精準輸入；漫畫分鏡與對話氣泡懸浮工具列支援自由拖曳移動與雙擊重設位置。
@@ -147,9 +147,10 @@
 
 - **自動化與實機回歸驗證**：全工作區建置（`pnpm -r build`）、Electron 主程式與內嵌伺服端建置（`build:electron`）、前端邏輯自檢（`ui-logic.check.ts`、`navigator-panel.checks.ts`）、四語系覆蓋率檢查（`i18n-coverage.check.ts`）、後端整合測試（`pnpm --filter @atelier/server test`）以及各階段隔離式 Electron 桌面端煙霧測試均已完成驗證。
 - **v1.5.0 最終版發佈產物（2026-11-28 實測建置驗證）**：
+  - Windows 縮圖擴充元件：`apps/client/resources/LuminaThumbProvider.dll`（`420,864 bytes` / `0.40 MB`，x64 COM Shell Extension，支援最高 4 GiB `.lumina`）
   - Windows 安裝精靈元件：`apps/client/resources/installer/LuminaGlassUI.dll`（`471,552 bytes` / `0.45 MB`，x86 PE32 DLL）
-  - Windows 安裝版：`Lumina-Drift-Paint-Setup-1.5.0.exe`（`139,735,947 bytes` / `133.26 MB`）
-  - Windows 免安裝可攜版：`Lumina-Drift-Paint-Portable-1.5.0.exe`（`127,485,826 bytes` / `121.58 MB`）
+  - Windows 安裝版：`Lumina-Drift-Paint-Setup-1.5.0.exe`（`139,738,845 bytes` / `133.27 MB`）
+  - Windows 免安裝可攜版：`Lumina-Drift-Paint-Portable-1.5.0.exe`（`127,500,577 bytes` / `121.59 MB`）
   - Android 已簽章安裝包：`Lumina-Drift-Paint-Android-1.5.0.apk`（`2,583,535 bytes` / `2.46 MB`，已通過 `apksigner` v2／v3 簽章驗證）
-  - Web 靜態與自架部署包：`Lumina-Drift-Paint-Web-1.5.0.zip`（`5,451,281 bytes` / `5.20 MB`）
+  - Web 靜態與自架部署包：`Lumina-Drift-Paint-Web-1.5.0.zip`（`5,501,468 bytes` / `5.25 MB`）
   - macOS 安裝包（Apple Silicon `arm64`／Intel `x64`）：由 GitHub Actions `macos-packages.yml` 隨 `v1.5.0` 標籤自動建置並附加至 Release。
