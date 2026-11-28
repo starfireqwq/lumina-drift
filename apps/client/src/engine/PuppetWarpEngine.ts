@@ -721,3 +721,66 @@ export function renderPuppetWarpToCanvas(
     bounds: { ...bounds, minX: bounds.minX + initialBounds.minX, minY: bounds.minY + initialBounds.minY },
   };
 }
+
+export async function renderPuppetWarpToCanvasAsync(
+  sourceCanvas: HTMLCanvasElement,
+  mesh: PuppetMesh,
+  deformedVertices: Float32Array,
+  initialBounds: Bounds,
+  { sourceRgba, previewPixelBudget, clipBounds, signal }: CanvasRenderOptions & { signal?: AbortSignal } = {},
+): Promise<{ canvas: HTMLCanvasElement; bounds: Bounds }> {
+  const { width, height } = sourceCanvas;
+  if (width * height <= 1024 * 1024 || previewPixelBudget !== undefined) {
+    return renderPuppetWarpToCanvas(sourceCanvas, mesh, deformedVertices, initialBounds, {
+      sourceRgba,
+      previewPixelBudget,
+      clipBounds,
+    });
+  }
+  const source = sourceRgba ?? sourceCanvas.getContext('2d')?.getImageData(0, 0, width, height).data;
+  if (!source) throw new Error('Puppet Warp requires a 2D source canvas');
+  const { rasterizePuppetWarpOffload } = await import('./geometryFillWorkerClient');
+  const clip = clipBounds && {
+    ...clipBounds,
+    minX: clipBounds.minX - initialBounds.minX,
+    minY: clipBounds.minY - initialBounds.minY,
+  };
+  const raster = await rasterizePuppetWarpOffload(source, width, height, mesh, deformedVertices, 2, { signal });
+  let outMinX = raster.minX;
+  let outMinY = raster.minY;
+  let outWidth = raster.width;
+  let outHeight = raster.height;
+  let outRgba = raster.rgba;
+  if (clip) {
+    const left = Math.max(raster.minX, Math.floor(clip.minX));
+    const top = Math.max(raster.minY, Math.floor(clip.minY));
+    const right = Math.min(raster.minX + raster.width, Math.ceil(clip.minX + clip.width));
+    const bottom = Math.min(raster.minY + raster.height, Math.ceil(clip.minY + clip.height));
+    const cw = Math.max(1, right - left);
+    const ch = Math.max(1, bottom - top);
+    if (left !== raster.minX || top !== raster.minY || cw !== raster.width || ch !== raster.height) {
+      const clipped = new Uint8ClampedArray(cw * ch * 4);
+      if (right > left && bottom > top) {
+        for (let y = 0; y < ch; y++) {
+          const srcOff = ((top - raster.minY + y) * raster.width + (left - raster.minX)) * 4;
+          clipped.set(raster.rgba.subarray(srcOff, srcOff + cw * 4), y * cw * 4);
+        }
+      }
+      outMinX = left;
+      outMinY = top;
+      outWidth = cw;
+      outHeight = ch;
+      outRgba = clipped;
+    }
+  }
+  const canvas = document.createElement('canvas');
+  canvas.width = outWidth;
+  canvas.height = outHeight;
+  const context = canvas.getContext('2d');
+  if (!context) throw new Error('Could not allocate the Puppet Warp output canvas');
+  context.putImageData(new ImageData(new Uint8ClampedArray(outRgba), outWidth, outHeight), 0, 0);
+  return {
+    canvas,
+    bounds: { minX: outMinX + initialBounds.minX, minY: outMinY + initialBounds.minY, width: outWidth, height: outHeight },
+  };
+}

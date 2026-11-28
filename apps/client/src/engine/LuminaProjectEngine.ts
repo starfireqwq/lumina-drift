@@ -13,7 +13,7 @@ import { OfflineSessionStore } from '../services/offlineStore';
 import { getProjectSavePicker, pickProjectFile, writeProjectFile } from '../services/projectFileHandles';
 import { compressTiles } from './commitWorkers';
 import { compositeLayers, type LayerCanvasItem } from './layerComposite';
-import { decodeLayerTilesBinary, encodeLayerTilesBinary } from './luminaTilePack';
+import { projectIoWorkerClient } from './projectIoWorkerClient';
 import { loadSafeZipArchive, ZipSafetyError } from './zipSafeGuard';
 import type { CroppedLayerPixels } from './LayerManager';
 
@@ -210,6 +210,7 @@ interface SaveProjectOptions {
   preferredFormat?: ProjectSaveFormat;
   targetFilePath?: string;
   prepare?: () => Promise<void>;
+  signal?: AbortSignal;
 }
 
 async function packPngLayers(
@@ -246,6 +247,7 @@ export class LuminaProjectEngine {
     getLayerCanvases: () => Promise<LayerCanvasItem[]>,
     onProgress?: OnProjectProgress,
     fastAccess?: TilePackAccess,
+    signal?: AbortSignal,
   ): Promise<{
     blob: Blob;
     uint8: Uint8Array;
@@ -253,74 +255,17 @@ export class LuminaProjectEngine {
     previewDataUrl: string;
     meta: LuminaProjectMeta;
   }> {
-    const zip = new JSZip();
-
-    // 1. Standard mimetype header first (uncompressed STORE, like OpenRaster / EPUB)
-    zip.file('mimetype', LUMINA_MIMETYPE, { compression: 'STORE' });
-
-    onProgress?.({ stage: 'prepare', done: 0, total: 1, percent: 0 });
-    if (onProgress) await new Promise<void>((resolve) => setTimeout(resolve, 0));
-    const layerCanvases = fastAccess ? null : await getLayerCanvases();
-    const vectorStrokes: Record<string, VectorStroke[]> = {};
-    let previewDataUrl = '';
-    const reportPreview = (done: 0 | 1) =>
-      onProgress?.({ stage: 'preview', done, total: 1, percent: done * 100 });
-
-    const reportLayers = (done: number, total: number) =>
-      onProgress?.({ stage: 'layers', done, total, percent: total ? Math.round(100 * done / total) : 100 });
-    if (fastAccess) {
-      // Place the thumbnail immediately after mimetype for linear ZIP scans.
-      reportPreview(0);
-      if (onProgress) await new Promise<void>((resolve) => setTimeout(resolve, 0));
-      const url = await fastAccess.renderPreviewDataUrl?.(512);
-      const png = /^data:image\/png;base64,(.+)$/i.exec(url ?? '');
-      if (url && png) {
-        zip.file('preview.png', png[1], { base64: true, compression: 'STORE' });
-        previewDataUrl = url;
+    const assertNotAborted = () => {
+      if (signal?.aborted) {
+        throw typeof DOMException !== 'undefined'
+          ? new DOMException('Project packing aborted.', 'AbortError')
+          : Object.assign(new Error('Project packing aborted.'), { name: 'AbortError' });
       }
-      reportPreview(1);
+    };
+    assertNotAborted();
 
-      const pixelLayers = layers.filter(({ layerType }) => layerType !== 'group' && layerType !== 'adjustment');
-      reportLayers(0, pixelLayers.length);
-      for (const [index, layer] of pixelLayers.entries()) {
-        const tiles = await fastAccess.readLayerTiles(layer.id);
-        if (tiles.length) zip.file(`tiles/layer_${layer.id}.ltiles`, encodeLayerTilesBinary(tiles), { compression: 'STORE' });
-        if (layer.layerType === 'vector') {
-          const strokes = fastAccess.readVectorStrokes?.(layer.id);
-          if (strokes?.length) vectorStrokes[layer.id] = strokes;
-        }
-        reportLayers(index + 1, pixelLayers.length);
-        if ((index + 1) % 2 === 0) await new Promise<void>((resolve) => setTimeout(resolve, 0));
-      }
-    } else if (layerCanvases) {
-      zip.folder('layers');
-      await packPngLayers(zip, layerCanvases, vectorStrokes, reportLayers);
-
-      reportPreview(0);
-      if (onProgress) await new Promise<void>((resolve) => setTimeout(resolve, 0));
-      const scale = Math.min(1, 512 / Math.max(canvas.width, canvas.height));
-      const thumb = document.createElement('canvas');
-      thumb.width = Math.max(1, Math.round(canvas.width * scale));
-      thumb.height = Math.max(1, Math.round(canvas.height * scale));
-      const full = compositeLayers(layerCanvases, canvas.width, canvas.height, canvas.bgColor || '#FFFFFF');
-      try {
-        thumb.getContext('2d')!.drawImage(full, 0, 0, thumb.width, thumb.height);
-        const preview = await canvasToBlob(thumb, 'image/png');
-        previewDataUrl = thumb.toDataURL('image/png');
-        zip.file('preview.png', await preview.arrayBuffer(), { compression: 'STORE' });
-      } finally {
-        thumb.width = thumb.height = full.width = full.height = 0;
-      }
-      reportPreview(1);
-    }
-
-    // 4. Hierarchy, vectors, and animation metadata
     const orderedLayers = [...layers].sort((a, b) => a.sortOrder - b.sortOrder);
     const hierarchyJson = JSON.stringify(orderedLayers, null, 2);
-    zip.folder('layers')!.file('hierarchy.json', hierarchyJson, { compression: 'DEFLATE' });
-
-    zip.file('vectors.json', JSON.stringify(vectorStrokes, null, 2), { compression: 'DEFLATE' });
-
     const animFolders = orderedLayers
       .filter((l) => l.layerType === 'group' && l.meta?.animation)
       .map((l) => ({
@@ -331,11 +276,7 @@ export class LuminaProjectEngine {
           .filter((c) => c.parentId === l.id)
           .map((c) => ({ id: c.id, name: c.name, cel: c.meta?.cel })),
       }));
-    zip.file('animation.json', JSON.stringify({ tracks: animFolders }, null, 2), {
-      compression: 'DEFLATE',
-    });
-
-    // 5. Project metadata & integrity checksum
+    const animationJson = JSON.stringify({ tracks: animFolders }, null, 2);
     const now = Date.now();
     const checksum = await computeSha256Hex(
       `${canvas.width}x${canvas.height}:${orderedLayers.length}:${hierarchyJson}`
@@ -358,7 +299,99 @@ export class LuminaProjectEngine {
       layerCount: orderedLayers.length,
       checksum,
     };
-    zip.file('project.json', JSON.stringify(meta, null, 2), { compression: 'DEFLATE' });
+    const projectJson = JSON.stringify(meta, null, 2);
+
+    onProgress?.({ stage: 'prepare', done: 0, total: 1, percent: 0 });
+    if (onProgress) await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    assertNotAborted();
+
+    const vectorStrokes: Record<string, VectorStroke[]> = {};
+    let previewDataUrl = '';
+    const reportPreview = (done: 0 | 1) =>
+      onProgress?.({ stage: 'preview', done, total: 1, percent: done * 100 });
+    const reportLayers = (done: number, total: number) =>
+      onProgress?.({ stage: 'layers', done, total, percent: total ? Math.round(100 * done / total) : 100 });
+
+    if (fastAccess) {
+      reportPreview(0);
+      if (onProgress) await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      assertNotAborted();
+      let previewPngBytes: Uint8Array | undefined;
+      const url = await fastAccess.renderPreviewDataUrl?.(512);
+      const png = /^data:image\/png;base64,(.+)$/i.exec(url ?? '');
+      if (url && png) {
+        previewDataUrl = url;
+        previewPngBytes = Uint8Array.from(atob(png[1]), (ch) => ch.charCodeAt(0));
+      }
+      reportPreview(1);
+
+      const pixelLayers = layers.filter(({ layerType }) => layerType !== 'group' && layerType !== 'adjustment');
+      const layersTiles: Array<{ layerId: string; tiles: TileData[] }> = [];
+      reportLayers(0, pixelLayers.length);
+      for (const [index, layer] of pixelLayers.entries()) {
+        assertNotAborted();
+        const tiles = await fastAccess.readLayerTiles(layer.id);
+        if (tiles.length) layersTiles.push({ layerId: layer.id, tiles });
+        if (layer.layerType === 'vector') {
+          const strokes = fastAccess.readVectorStrokes?.(layer.id);
+          if (strokes?.length) vectorStrokes[layer.id] = strokes;
+        }
+        reportLayers(index + 1, pixelLayers.length);
+        if ((index + 1) % 2 === 0) await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      }
+      assertNotAborted();
+
+      const vectorsJson = JSON.stringify(vectorStrokes, null, 2);
+      const uint8 = await projectIoWorkerClient.packLuminaZip(
+        {
+          mimetype: LUMINA_MIMETYPE,
+          previewPngBytes,
+          layersTiles,
+          hierarchyJson,
+          vectorsJson,
+          animationJson,
+          projectJson,
+        },
+        {
+          signal,
+          onProgress: (p) => {
+            if (p.stage === 'zip') onProgress?.({ stage: 'zip', done: p.done, total: p.total, percent: p.percent });
+          },
+        },
+      );
+      const blob = new Blob([uint8 as unknown as BlobPart], { type: LUMINA_MIMETYPE });
+      return { blob, uint8, filename: projectFilename(canvas), previewDataUrl, meta };
+    }
+
+    const zip = new JSZip();
+    zip.file('mimetype', LUMINA_MIMETYPE, { compression: 'STORE' });
+    const layerCanvases = await getLayerCanvases();
+    if (layerCanvases) {
+      zip.folder('layers');
+      await packPngLayers(zip, layerCanvases, vectorStrokes, reportLayers);
+
+      reportPreview(0);
+      if (onProgress) await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      const scale = Math.min(1, 512 / Math.max(canvas.width, canvas.height));
+      const thumb = document.createElement('canvas');
+      thumb.width = Math.max(1, Math.round(canvas.width * scale));
+      thumb.height = Math.max(1, Math.round(canvas.height * scale));
+      const full = compositeLayers(layerCanvases, canvas.width, canvas.height, canvas.bgColor || '#FFFFFF');
+      try {
+        thumb.getContext('2d')!.drawImage(full, 0, 0, thumb.width, thumb.height);
+        const preview = await canvasToBlob(thumb, 'image/png');
+        previewDataUrl = thumb.toDataURL('image/png');
+        zip.file('preview.png', await preview.arrayBuffer(), { compression: 'STORE' });
+      } finally {
+        thumb.width = thumb.height = full.width = full.height = 0;
+      }
+      reportPreview(1);
+    }
+
+    zip.folder('layers')!.file('hierarchy.json', hierarchyJson, { compression: 'DEFLATE' });
+    zip.file('vectors.json', JSON.stringify(vectorStrokes, null, 2), { compression: 'DEFLATE' });
+    zip.file('animation.json', animationJson, { compression: 'DEFLATE' });
+    zip.file('project.json', projectJson, { compression: 'DEFLATE' });
 
     const uint8 = await zip.generateAsync({
       type: 'uint8array',
@@ -376,7 +409,8 @@ export class LuminaProjectEngine {
    */
   public static async unpackProject(
     input: Blob | ArrayBuffer | Uint8Array,
-    filePath?: string
+    filePath?: string,
+    signal?: AbortSignal,
   ): Promise<UnpackedLuminaProject> {
     const { zip, budget } = await loadSafeZipArchive(input);
 
@@ -410,7 +444,8 @@ export class LuminaProjectEngine {
       if (layer.layerType === 'adjustment') continue;
       const tileEntry = zip.file(`tiles/layer_${layer.id}.ltiles`);
       if (tileEntry) {
-        layerTileProviders[layer.id] = async () => decodeLayerTilesBinary(await budget.readUint8Array(tileEntry));
+        layerTileProviders[layer.id] = async () =>
+          projectIoWorkerClient.decodeLuminaTiles(await budget.readUint8Array(tileEntry), signal);
         continue;
       }
       const pngEntry = zip.file(`layers/layer_${layer.id}.png`);
@@ -651,9 +686,12 @@ export class LuminaProjectEngine {
           height: canvas.height,
           bgColor,
           readLayerCropped: fastAccess.readLayerCroppedPixels,
-          options: { onProgress: ({ stage, ...progress }) => onProgress?.({
-            ...progress, stage: stage === 'layers' ? 'layers' : stage === 'composite' ? 'preview' : 'zip',
-          }) },
+          options: {
+            signal: options?.signal,
+            onProgress: ({ stage, ...progress }) => onProgress?.({
+              ...progress, stage: stage === 'layers' ? 'layers' : stage === 'composite' ? 'preview' : 'zip',
+            }),
+          },
         });
         packed = { uint8, previewDataUrl };
       } else {
@@ -664,7 +702,7 @@ export class LuminaProjectEngine {
         packed = { blob, uint8: new Uint8Array(await blob.arrayBuffer()), previewDataUrl };
       }
     } else {
-      packed = await this.packProject(canvas, layers, getLayerCanvases, onProgress, fastAccess);
+      packed = await this.packProject(canvas, layers, getLayerCanvases, onProgress, fastAccess, options?.signal);
     }
     const { previewDataUrl } = packed;
     reportWrite();

@@ -19,6 +19,7 @@ import { writePsd, Psd, Layer as PsdLayer } from 'ag-psd';
 import { canEmbedIccInRgbImage, crc32, embedIccInJpeg, embedIccInPng, type IccEmbedChoice } from './color/iccEmbed';
 import { applyLayerEffectsToCanvas, LayerCanvasItem, LayerTree, compositeLayers, isAdjustmentItem, maskCoverage } from './layerComposite';
 import { encodeKraDocument, KRA_MIMETYPE, type KraMaskCrop, type KraNodeInput } from './kraEncoder';
+import { projectIoWorkerClient } from './projectIoWorkerClient';
 import { LayerHierarchy } from './layerHierarchy';
 import type { CroppedLayerPixels } from './LayerManager';
 import { luminaToPsdAdjustment, psdIsolatedGroupIds } from './psdAdjustmentMapping';
@@ -1316,7 +1317,7 @@ ${await stackXml(null, '    ')}  </stack>
   }
 
   public static async exportKritaFromTiles({
-    layers, width, height, bgColor, title, dpi, readLayerCropped, renderPreviewDataUrl,
+    layers, width, height, bgColor, title, dpi, readLayerCropped, renderPreviewDataUrl, signal,
   }: {
     layers: LayerModel[];
     width: number;
@@ -1326,7 +1327,13 @@ ${await stackXml(null, '    ')}  </stack>
     dpi: number;
     readLayerCropped: (layerId: string) => Promise<CroppedLayerPixels | null>;
     renderPreviewDataUrl?: (maxSide: number) => Promise<string | null>;
+    signal?: AbortSignal;
   }): Promise<Blob> {
+    if (signal?.aborted) {
+      throw typeof DOMException !== 'undefined'
+        ? new DOMException('KRA export aborted.', 'AbortError')
+        : Object.assign(new Error('KRA export aborted.'), { name: 'AbortError' });
+    }
     const hierarchy = new LayerHierarchy(layers.filter((layer) => layer.layerType !== 'mask'));
     const masks = new Map<string, LayerModel>();
     for (const layer of layers) {
@@ -1339,68 +1346,93 @@ ${await stackXml(null, '    ')}  </stack>
       if (crop && mask.isVisible && hierarchy.visible(owner)) compositePixels.set(mask.id, crop);
       return crop;
     };
-    const nodesOf = (parentId: string | null): KraNodeInput[] => {
+    const buildNodesAsync = async (parentId: string | null): Promise<KraNodeInput[]> => {
       const nodes: KraNodeInput[] = [];
       for (const layer of hierarchy.childrenOf(parentId)) {
+        if (signal?.aborted) {
+          throw typeof DOMException !== 'undefined'
+            ? new DOMException('KRA export aborted.', 'AbortError')
+            : Object.assign(new Error('KRA export aborted.'), { name: 'AbortError' });
+        }
         if (layer.layerType === 'adjustment') continue;
         const mask = masks.get(layer.id);
+        let maskInput: KraNodeInput['mask'];
+        if (mask) {
+          const crop = await readMask(mask, layer);
+          let maskCrop: KraMaskCrop | null = null;
+          if (crop) {
+            const coverage = new Uint8ClampedArray(crop.width * crop.height);
+            for (let i = 0; i < coverage.length; i++) coverage[i] = crop.data[i * 4] * crop.data[i * 4 + 3] / 255;
+            maskCrop = {
+              left: crop.left,
+              top: crop.top,
+              width: crop.width,
+              height: crop.height,
+              coverage: new Uint8Array(coverage.buffer),
+            };
+          }
+          maskInput = {
+            name: mask.name,
+            enabled: mask.isVisible,
+            inverted: Boolean(mask.meta?.maskInverted),
+            cropped: maskCrop,
+          };
+        }
         const properties = {
-          name: layer.name, opacity: layer.opacity, visible: layer.isVisible,
-          locked: layer.isLocked, blendMode: layer.blendMode,
-          mask: mask && {
-            name: mask.name, enabled: mask.isVisible, inverted: Boolean(mask.meta?.maskInverted),
-            readCropped: async (): Promise<KraMaskCrop | null> => {
-              const crop = await readMask(mask, layer);
-              if (!crop) return null;
-              const coverage = new Uint8ClampedArray(crop.width * crop.height);
-              for (let i = 0; i < coverage.length; i++) coverage[i] = crop.data[i * 4] * crop.data[i * 4 + 3] / 255;
-              return { left: crop.left, top: crop.top, width: crop.width, height: crop.height,
-                coverage: new Uint8Array(coverage.buffer) };
-            },
-          },
+          name: layer.name,
+          opacity: layer.opacity,
+          visible: layer.isVisible,
+          locked: layer.isLocked,
+          blendMode: layer.blendMode,
+          ...(maskInput ? { mask: maskInput } : {}),
         };
-        nodes.push(layer.layerType === 'group'
-          ? { ...properties, kind: 'group', children: nodesOf(layer.id) }
-          : {
-              ...properties, kind: 'paint', alphaLocked: layer.alphaLocked, clipToBelow: layer.clipToBelow,
-              readCropped: async () => {
-                const crop = await readLayerCropped(layer.id);
-                if (!crop) return null;
-                const baked = bakeKraLayerEffects(crop, layer, width, height);
-                if (hierarchy.visible(layer)) compositePixels.set(layer.id, headless ? baked : crop);
-                return baked;
-              },
-            });
+        if (layer.layerType === 'group') {
+          nodes.push({ ...properties, kind: 'group', children: await buildNodesAsync(layer.id) });
+        } else {
+          const crop = await readLayerCropped(layer.id);
+          const baked = crop ? bakeKraLayerEffects(crop, layer, width, height) : null;
+          if (crop && hierarchy.visible(layer)) compositePixels.set(layer.id, headless ? baked! : crop);
+          nodes.push({
+            ...properties,
+            kind: 'paint',
+            alphaLocked: layer.alphaLocked,
+            clipToBelow: layer.clipToBelow,
+            cropped: baked,
+          });
+        }
       }
       return nodes;
     };
 
-    const bytes = await encodeKraDocument({
-      width, height, bgColor, title, dpi, roots: nodesOf(null),
-      renderImages: async () => {
-        for (const [ownerId, mask] of masks) {
-          const owner = hierarchy.byId.get(ownerId);
-          if (owner?.layerType === 'adjustment' && mask.isVisible && hierarchy.visible(owner)) await readMask(mask, owner);
-        }
-        const merged = await compositeCroppedLayers(hierarchy, masks, compositePixels, width, height, bgColor || 'transparent');
-        compositePixels.clear();
-        let previewPng: Uint8Array | undefined;
-        try {
-          const url = await renderPreviewDataUrl?.(256);
-          const base64 = url?.match(/^data:image\/png;base64,(.+)$/i)?.[1];
-          if (base64) {
-            const png = Uint8Array.from(atob(base64), (char) => char.charCodeAt(0));
-            if (png.length >= 24 && new DataView(png.buffer).getUint32(0) === 0x89504e47) previewPng = png;
-          }
-        } catch {
-          // The merged raster can supply a preview if the live renderer is unavailable.
-        }
-        return {
-          previewPng: previewPng ?? await encodeKraPng(downsampleKraPreview(merged)),
-          mergedPng: await encodeKraPng(merged),
-        };
-      },
-    });
+    const roots = await buildNodesAsync(null);
+    for (const [ownerId, mask] of masks) {
+      const owner = hierarchy.byId.get(ownerId);
+      if (owner?.layerType === 'adjustment' && mask.isVisible && hierarchy.visible(owner)) await readMask(mask, owner);
+    }
+    const merged = await compositeCroppedLayers(hierarchy, masks, compositePixels, width, height, bgColor || 'transparent');
+    compositePixels.clear();
+    let previewPng: Uint8Array | undefined;
+    try {
+      const url = await renderPreviewDataUrl?.(256);
+      const base64 = url?.match(/^data:image\/png;base64,(.+)$/i)?.[1];
+      if (base64) {
+        const png = Uint8Array.from(atob(base64), (char) => char.charCodeAt(0));
+        if (png.length >= 24 && new DataView(png.buffer).getUint32(0) === 0x89504e47) previewPng = png;
+      }
+    } catch {
+      // The merged raster can supply a preview if the live renderer is unavailable.
+    }
+    const resolvedPreviewPng = previewPng ?? await encodeKraPng(downsampleKraPreview(merged));
+    const mergedPng = await encodeKraPng(merged);
+
+    const bytes = typeof Worker !== 'undefined'
+      ? await projectIoWorkerClient.encodeKraDocument(
+          { width, height, bgColor, title, dpi, roots, mergedPng, previewPng: resolvedPreviewPng },
+          signal,
+        )
+      : await encodeKraDocument({
+          width, height, bgColor, title, dpi, roots, mergedPng, previewPng: resolvedPreviewPng,
+        });
     return new Blob([bytes as BlobPart], { type: KRA_MIMETYPE });
   }
 

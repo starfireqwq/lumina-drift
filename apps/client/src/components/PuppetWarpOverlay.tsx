@@ -5,11 +5,17 @@ import {
   attachPinToMesh,
   buildPuppetMeshFromAlpha,
   renderPuppetWarpToCanvas,
+  renderPuppetWarpToCanvasAsync,
   solvePuppetWarp,
   type PuppetMesh,
   type PuppetMeshDensity,
   type PuppetPin,
 } from '../engine/PuppetWarpEngine';
+import {
+  buildPuppetMeshOffload,
+  shouldUseGeometryWorker,
+  solvePuppetWarpOffload,
+} from '../engine/geometryFillWorkerClient';
 import { getDistortModeOptions, type DistortMode } from '../utils/distortModes';
 import { BarSelect } from './workspace/CanvasActionBar';
 
@@ -72,18 +78,39 @@ export function PuppetWarpOverlay({
   const density = image?.density ?? 'normal';
   const deformed = useMemo(() => mesh && solvePuppetWarp(mesh, pins), [mesh, pins]);
 
+  const meshAbortRef = useRef<AbortController | null>(null);
+
   useLayoutEffect(() => {
     if (!isActive || !sourceCanvas) return;
+    meshAbortRef.current?.abort();
+    const controller = new AbortController();
+    meshAbortRef.current = controller;
     try {
       const context = sourceCanvas.getContext('2d');
       if (!context) throw new Error('Puppet Warp requires a 2D source canvas');
       const { data: rgba } = context.getImageData(0, 0, sourceCanvas.width, sourceCanvas.height);
-      const mesh = buildPuppetMeshFromAlpha(rgba, sourceCanvas.width, sourceCanvas.height);
-      setSourceImage({ canvas: sourceCanvas, rgba, mesh, density: 'normal' });
-      setRenderFailed(false);
+      if (shouldUseGeometryWorker(sourceCanvas.width, sourceCanvas.height)) {
+        void buildPuppetMeshOffload(rgba, sourceCanvas.width, sourceCanvas.height, undefined, { signal: controller.signal })
+          .then((built) => {
+            if (controller.signal.aborted) return;
+            setSourceImage({ canvas: sourceCanvas, rgba, mesh: built, density: 'normal' });
+            setRenderFailed(false);
+          })
+          .catch((err) => {
+            if (controller.signal.aborted || err?.name === 'AbortError') return;
+            setRenderFailed(true);
+          });
+      } else {
+        const built = buildPuppetMeshFromAlpha(rgba, sourceCanvas.width, sourceCanvas.height);
+        setSourceImage({ canvas: sourceCanvas, rgba, mesh: built, density: 'normal' });
+        setRenderFailed(false);
+      }
     } catch {
       setRenderFailed(true);
     }
+    return () => {
+      controller.abort();
+    };
   }, [isActive, sourceCanvas]);
 
   useLayoutEffect(() => {
@@ -143,14 +170,27 @@ export function PuppetWarpOverlay({
 
   function changeDensity(next: PuppetMeshDensity) {
     if (next === density || !sourceCanvas || !sourceRgba) return;
-    const nextMesh = buildPuppetMeshFromAlpha(sourceRgba, sourceCanvas.width, sourceCanvas.height, { density: next });
-    updatePins(pendingPins.current.map((pin) => {
-      const rest = attachPinToMesh(nextMesh, pin.restX, pin.restY, pin.id, pin.weight);
-      return {
-        ...rest, x: rest.restX + pin.x - pin.restX, y: rest.restY + pin.y - pin.restY, rotation: pin.rotation,
-      };
-    }));
-    setSourceImage({ canvas: sourceCanvas, rgba: sourceRgba, mesh: nextMesh, density: next });
+    const applyNextMesh = (nextMesh: PuppetMesh) => {
+      updatePins(pendingPins.current.map((pin) => {
+        const rest = attachPinToMesh(nextMesh, pin.restX, pin.restY, pin.id, pin.weight);
+        return {
+          ...rest, x: rest.restX + pin.x - pin.restX, y: rest.restY + pin.y - pin.restY, rotation: pin.rotation,
+        };
+      }));
+      setSourceImage({ canvas: sourceCanvas, rgba: sourceRgba, mesh: nextMesh, density: next });
+    };
+    if (shouldUseGeometryWorker(sourceCanvas.width, sourceCanvas.height)) {
+      meshAbortRef.current?.abort();
+      const controller = new AbortController();
+      meshAbortRef.current = controller;
+      void buildPuppetMeshOffload(sourceRgba, sourceCanvas.width, sourceCanvas.height, { density: next }, { signal: controller.signal })
+        .then((nextMesh) => {
+          if (!controller.signal.aborted) applyNextMesh(nextMesh);
+        })
+        .catch(() => {});
+      return;
+    }
+    applyNextMesh(buildPuppetMeshFromAlpha(sourceRgba, sourceCanvas.width, sourceCanvas.height, { density: next }));
   }
 
   function apply() {
@@ -158,6 +198,23 @@ export function PuppetWarpOverlay({
     const latest = pendingPins.current;
     if (!hasDeformation(latest)) {
       onCancel();
+      return;
+    }
+    if (shouldUseGeometryWorker(sourceCanvas.width, sourceCanvas.height)) {
+      meshAbortRef.current?.abort();
+      const controller = new AbortController();
+      meshAbortRef.current = controller;
+      void solvePuppetWarpOffload(mesh, latest, 6, { signal: controller.signal })
+        .then((solved) => renderPuppetWarpToCanvasAsync(sourceCanvas, mesh, solved, initialBounds, {
+          sourceRgba, clipBounds, signal: controller.signal,
+        }))
+        .then((result) => {
+          if (!controller.signal.aborted) onApply(result.canvas, result.bounds);
+        })
+        .catch((err) => {
+          if (controller.signal.aborted || err?.name === 'AbortError') return;
+          setRenderFailed(true);
+        });
       return;
     }
     let result: ReturnType<typeof renderPuppetWarpToCanvas>;

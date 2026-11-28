@@ -7,6 +7,8 @@ type TileOptions = {
   canvasHeight: number;
   scale: number;
   tileSize?: number;
+  /** True when already executing inside project-io.worker.ts to avoid nested workers. */
+  inWorker?: boolean;
 };
 
 type Bounds = { left: number; top: number; right: number; bottom: number };
@@ -94,7 +96,24 @@ function createSampler({ data, width, height }: PixelData, targetWidth: number, 
   };
 }
 
-async function compressTileBatches(tiles: Iterable<TileData>): Promise<TileData[]> {
+async function compressTileBatches(tiles: Iterable<TileData>, inWorker = false): Promise<TileData[]> {
+  if (inWorker) {
+    const result: TileData[] = [];
+    for (const tile of tiles) {
+      const compressed = compressTileBuffer(tile.data as Uint8Array, 'lz4');
+      const tight = compressed.data.slice();
+      result.push({
+        col: tile.col,
+        row: tile.row,
+        width: tile.width,
+        height: tile.height,
+        compression: compressed.compression,
+        data: tight,
+        byteLength: tight.byteLength,
+      });
+    }
+    return result;
+  }
   const result: TileData[] = [];
   let batch: TileData[] = [];
   for (const tile of tiles) {
@@ -110,7 +129,7 @@ async function compressTileBatches(tiles: Iterable<TileData>): Promise<TileData[
 
 export async function extractPsdLayerTiles(
   pixelData: PixelData,
-  { left, top, canvasWidth, canvasHeight, scale, tileSize = DEFAULT_TILE_SIZE }: TileOptions & {
+  { left, top, canvasWidth, canvasHeight, scale, tileSize = DEFAULT_TILE_SIZE, inWorker = false }: TileOptions & {
     left: number;
     top: number;
   },
@@ -161,7 +180,7 @@ export async function extractPsdLayerTiles(
     }
   }
 
-  return compressTileBatches(rawTiles());
+  return compressTileBatches(rawTiles(), inWorker);
 }
 
 function opaqueGrayPixels(width: number, height: number, gray: number): Uint8Array {
@@ -174,7 +193,7 @@ function opaqueGrayPixels(width: number, height: number, gray: number): Uint8Arr
 export async function extractPsdMaskTiles(
   mask: { left?: number; top?: number; defaultColor?: number },
   maskPixelData: PixelData | undefined,
-  { canvasWidth, canvasHeight, scale, tileSize = DEFAULT_TILE_SIZE }: TileOptions,
+  { canvasWidth, canvasHeight, scale, tileSize = DEFAULT_TILE_SIZE, inWorker = false }: TileOptions,
 ): Promise<TileData[]> {
   const pixels = hasPixels(maskPixelData) ? maskPixelData : undefined;
   if (!pixels && mask.defaultColor === undefined) return [];
@@ -230,7 +249,7 @@ export async function extractPsdMaskTiles(
     }
   }
 
-  const tiles = await compressTileBatches(rawTiles());
+  const tiles = await compressTileBatches(rawTiles(), inWorker);
   return tiles.concat(solidTiles).sort((a, b) => a.row - b.row || a.col - b.col);
 }
 

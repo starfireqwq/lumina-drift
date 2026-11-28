@@ -2,8 +2,6 @@ import { useEffect, useRef, useState } from 'react';
 import { Container, Graphics, RenderTexture, Sprite, Texture } from 'pixi.js';
 import {
   compressTileBuffer,
-  computePaintUnfilledAreaMask,
-  computeSmartEncloseFillMask,
   getPaintUnfilledAreaBounds,
   getTileBounds,
   hexToRgb,
@@ -13,8 +11,12 @@ import {
   ToolType,
 } from '@atelier/shared';
 import { applyColorOutline, type OutlineSettings } from '../../../engine/colorOutline';
-import { calculateBucketMask } from '../../../engine/commitWorkers';
 import { tiledBucketFill } from '../../../engine/tiledBucketFill';
+import {
+  computeBucketMaskOffload,
+  computePaintUnfilledOffload,
+  computeSmartEncloseFillOffload,
+} from '../../../engine/geometryFillWorkerClient';
 import { wrapPoint } from '../../../engine/wrapAround';
 import { RulerManager } from '../../../engine/RulerManager';
 import type { AntiAliasLevel } from '../../../engine/BrushRenderer';
@@ -319,9 +321,18 @@ export function useFillTools(ctx: ToolContext) {
           : refLayerId === layerId ? readEdit : lm.readAsync(refLayerId, rects);
       const [[refPixels], [editPixels]] = await Promise.all([readReference, readEdit]);
       if (!isTargetReady() || (groupReference && version !== lm.getGroupCompositeVersion(refLayerId))) return null;
-      const mask = computePaintUnfilledAreaMask(points.map((p) => ({ x: p.x - x, y: p.y - y })), refPixels, w, h, {
-        ...options, editPixels: reference === 'current' ? undefined : editPixels,
-      });
+      const mask = await computePaintUnfilledOffload(
+        points.map((p) => ({ x: p.x - x, y: p.y - y })),
+        refPixels,
+        w,
+        h,
+        {
+          ...options,
+          editPixels: reference === 'current' ? undefined : editPixels,
+        },
+        { transferRef: reference !== 'current' },
+      );
+      if (!isTargetReady() || (groupReference && version !== lm.getGroupCompositeVersion(refLayerId))) return null;
       if (!mask.activePixelCount) return null;
 
       const alphaLocked = Boolean(item.model.alphaLocked);
@@ -451,11 +462,15 @@ export function useFillTools(ctx: ToolContext) {
       const current = () => layerManagerRef.current === lm && lm.getLayerItem(layerId) === activeItem &&
         (!groupId || version === lm.getGroupCompositeVersion(groupId));
       if (!current()) return null;
-      const fill = computeSmartEncloseFillMask(
+      const fill = await computeSmartEncloseFillOffload(
         pts.map((p) => ({ x: p.x - minX, y: p.y - minY })),
-        refPixels, w, h, { gapClosingRadius, expandRadius, lineThreshold: 180, isWhiteBackgroundLineart: refLayerId ? undefined : true },
+        refPixels,
+        w,
+        h,
+        { gapClosingRadius, expandRadius, lineThreshold: 180, isWhiteBackgroundLineart: refLayerId ? undefined : true },
+        { transferInput: true },
       );
-      if (!fill.activePixelCount) return null;
+      if (!current() || !fill.activePixelCount) return null;
       const bounds = {
         minX: fill.bounds.minX + minX, minY: fill.bounds.minY + minY,
         maxX: fill.bounds.maxX + minX, maxY: fill.bounds.maxY + minY,
@@ -562,7 +577,9 @@ export function useFillTools(ctx: ToolContext) {
         } else {
           const [pixels] = await read([{ x: 0, y: 0, w: W, h: H }]);
           if (!current()) return null;
-          const fill = await calculateBucketMask(pixels, W, H, seeds, bucketTolerance, bucketExpand, wrap);
+          const fill = await computeBucketMaskOffload(pixels, W, H, seeds, bucketTolerance, bucketExpand, wrap, {
+            transferInput: true,
+          });
           if (!fill || !current()) return null;
           maskArray = fill.data;
           bounds = fill.bounds;

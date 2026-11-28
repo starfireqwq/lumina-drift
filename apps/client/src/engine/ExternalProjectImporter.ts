@@ -7,9 +7,10 @@ import agPsd, {
   type Psd,
 } from 'ag-psd';
 import { psdToLuminaAdjustment } from './psdAdjustmentMapping';
-import { extractPsdLayerTiles, extractPsdMaskTiles, renderPsdPreviewDataUrl } from './psdTileDecoder';
+import { renderPsdPreviewDataUrl } from './psdTileDecoder';
+import { projectIoWorkerClient } from './projectIoWorkerClient';
 import {
-  clampDpi, compressTileBuffer, DEFAULT_TILE_SIZE, getTileBounds, tidyLayerModels,
+  clampDpi, tidyLayerModels,
   type BlendMode, type LayerModel, type TileData,
 } from '@atelier/shared';
 import {
@@ -20,13 +21,10 @@ import {
 } from './LuminaProjectEngine';
 import {
   clampImportedCanvasDimensions,
-  convertKraTileToRgba8,
   detectProjectFormatFromName,
   mapKraBlendMode,
   mapPsdBlendMode,
   parseKraInheritAlpha,
-  parseKraTileStream,
-  type KraTileBlock,
   type SupportedProjectFormat,
 } from './kraDecoder';
 import { loadSafeZipArchive, ZipSafetyError, type ZipReadBudget } from './zipSafeGuard';
@@ -113,6 +111,7 @@ export async function unpackPsdProject(
   data: Blob | ArrayBuffer | Uint8Array,
   fileName?: string,
   filePath?: string,
+  signal?: AbortSignal,
 ): Promise<UnpackedLuminaProject> {
   const bytes = await toUint8Array(data);
   if (bytes.byteLength < 26) {
@@ -198,7 +197,12 @@ export async function unpackPsdProject(
     );
     sortCounter += 10;
     addTileProvider(maskId, async () => (
-      extractPsdMaskTiles(mask, hasMaskPixels ? getLayerMaskImageData(node) : undefined, tileOptions)
+      projectIoWorkerClient.extractPsdMaskTiles(
+        mask,
+        hasMaskPixels ? getLayerMaskImageData(node) : undefined,
+        tileOptions,
+        signal,
+      )
     ), retainRawData(node));
   };
 
@@ -288,7 +292,7 @@ export async function unpackPsdProject(
         if (node.rawData && (node.right ?? 0) > left && (node.bottom ?? 0) > top) {
           addTileProvider(id, async () => {
             const pixels = getLayerImageData(node);
-            return pixels ? extractPsdLayerTiles(pixels, { ...tileOptions, left, top }) : [];
+            return pixels ? projectIoWorkerClient.extractPsdLayerTiles(pixels, { ...tileOptions, left, top }, signal) : [];
           }, retainRawData(node));
         }
 
@@ -336,7 +340,7 @@ export async function unpackPsdProject(
     );
     addTileProvider(id, async () => {
       const pixels = getCompositeImageData(psd);
-      return pixels ? extractPsdLayerTiles(pixels, { ...tileOptions, left: 0, top: 0 }) : [];
+      return pixels ? projectIoWorkerClient.extractPsdLayerTiles(pixels, { ...tileOptions, left: 0, top: 0 }, signal) : [];
     }, releaseComposite);
   }
 
@@ -469,115 +473,15 @@ async function decodeKraLayerTiles(
   budget: ZipReadBudget,
   entry: JSZip.JSZipObject,
   defaultPixel: JSZip.JSZipObject | null,
-  { offsetX, offsetY, colorSpace, isMask, inverted, srcW, srcH, width, height, scale }: {
+  options: {
     offsetX: number; offsetY: number; colorSpace: string; isMask: boolean; inverted: boolean;
     srcW: number; srcH: number; width: number; height: number; scale: number;
   },
+  signal?: AbortSignal,
 ): Promise<TileData[]> {
-  const { tiles, tileWidth, tileHeight, pixelSize } = parseKraTileStream(await budget.readUint8Array(entry));
-  const defaults = defaultPixel ? await budget.readUint8Array(defaultPixel) : undefined;
-  const gray = defaults?.[pixelSize === 2 && defaults.length >= 2 ? 1 : 0] ?? 255;
-  const background = inverted ? 255 - gray : gray;
-  const scaleX = Math.max(1, Math.round(srcW * scale)) / srcW;
-  const scaleY = Math.max(1, Math.round(srcH * scale)) / srcH;
-  const scaled = scaleX !== 1 || scaleY !== 1;
-  const size = DEFAULT_TILE_SIZE;
-  const columns = Math.ceil(width / size);
-  const rows = Math.ceil(height / size);
-  const blocksByTile = new Map<number, KraTileBlock[]>();
-  for (const block of tiles) {
-    const x = block.left + offsetX, y = block.top + offsetY;
-    const left = Math.floor(Math.max(0, x) * scaleX), right = Math.ceil(Math.min(srcW, x + tileWidth) * scaleX);
-    const top = Math.floor(Math.max(0, y) * scaleY), bottom = Math.ceil(Math.min(srcH, y + tileHeight) * scaleY);
-    if (left >= right || top >= bottom) continue;
-    for (let row = Math.floor(top / size); row < Math.ceil(bottom / size); row++) {
-      for (let col = Math.floor(left / size); col < Math.ceil(right / size); col++) {
-        const key = row * columns + col;
-        const blocks = blocksByTile.get(key);
-        if (blocks) blocks.push(block);
-        else blocksByTile.set(key, [block]);
-      }
-    }
-  }
-
-  const output: TileData[] = [];
-  const solidMasks = new Map<number, ReturnType<typeof compressTileBuffer>>();
-  const tileKeys = isMask ? Array.from({ length: rows * columns }, (_, key) => key) : [...blocksByTile.keys()].sort((a, b) => a - b);
-  for (const key of tileKeys) {
-    const col = key % columns, row = Math.floor(key / columns);
-    const bounds = getTileBounds(col, row, size, width, height);
-    const pixelCount = bounds.width * bounds.height;
-    const blocks = blocksByTile.get(key);
-    let compressed = isMask && !blocks ? solidMasks.get(pixelCount) : undefined;
-    if (!compressed) {
-      const pixels = new Uint8Array(pixelCount * 4);
-      if (isMask) {
-        pixels.fill(background);
-        for (let i = 3; i < pixels.length; i += 4) pixels[i] = 255;
-      }
-      const sums = scaled && blocks ? new Float32Array(pixels.length) : undefined;
-      for (const block of blocks ?? []) {
-        const rgba = convertKraTileToRgba8(block.raw, tileWidth * tileHeight, pixelSize, colorSpace, isMask);
-        const x = block.left + offsetX, y = block.top + offsetY;
-        const fromX = Math.max(x, 0, Math.floor(bounds.x / scaleX));
-        const fromY = Math.max(y, 0, Math.floor(bounds.y / scaleY));
-        const toX = Math.min(x + tileWidth, srcW, Math.ceil((bounds.x + bounds.width) / scaleX));
-        const toY = Math.min(y + tileHeight, srcH, Math.ceil((bounds.y + bounds.height) / scaleY));
-        for (let sy = fromY; sy < toY; sy++) {
-          for (let sx = fromX; sx < toX; sx++) {
-            const src = ((sy - y) * tileWidth + sx - x) * 4;
-            const alpha = rgba[src + 3];
-            const value = isMask && inverted ? 255 - rgba[src] : rgba[src];
-            if (!sums) {
-              const dst = ((sy - bounds.y) * bounds.width + sx - bounds.x) * 4;
-              pixels[dst] = isMask ? value : Math.round(value * alpha / 255);
-              pixels[dst + 1] = isMask ? value : Math.round(rgba[src + 1] * alpha / 255);
-              pixels[dst + 2] = isMask ? value : Math.round(rgba[src + 2] * alpha / 255);
-              pixels[dst + 3] = alpha;
-              continue;
-            }
-
-            // Area-weighted downsampling shares coverage across Krita tile boundaries.
-            const l = sx * scaleX, r = (sx + 1) * scaleX;
-            const t = sy * scaleY, b = (sy + 1) * scaleY;
-            for (let dy = Math.max(bounds.y, Math.floor(t)); dy < Math.min(bounds.y + bounds.height, Math.ceil(b)); dy++) {
-              const weightY = Math.min(b, dy + 1) - Math.max(t, dy);
-              for (let dx = Math.max(bounds.x, Math.floor(l)); dx < Math.min(bounds.x + bounds.width, Math.ceil(r)); dx++) {
-                const weight = weightY * (Math.min(r, dx + 1) - Math.max(l, dx));
-                const dst = ((dy - bounds.y) * bounds.width + dx - bounds.x) * 4;
-                if (isMask) sums[dst] += (value - background) * weight;
-                else {
-                  const coverage = alpha * weight / 255;
-                  sums[dst] += value * coverage;
-                  sums[dst + 1] += rgba[src + 1] * coverage;
-                  sums[dst + 2] += rgba[src + 2] * coverage;
-                  sums[dst + 3] += alpha * weight;
-                }
-              }
-            }
-          }
-        }
-      }
-      if (sums) {
-        for (let i = 0; i < pixels.length; i += 4) {
-          if (isMask) pixels[i] = pixels[i + 1] = pixels[i + 2] = Math.round(background + sums[i]);
-          else {
-            pixels[i + 3] = Math.round(sums[i + 3]);
-            if (!pixels[i + 3]) continue;
-            pixels[i] = Math.round(sums[i]);
-            pixels[i + 1] = Math.round(sums[i + 1]);
-            pixels[i + 2] = Math.round(sums[i + 2]);
-          }
-        }
-      }
-      if (!isMask && !pixels.some((byte, index) => index % 4 === 3 && byte !== 0)) continue;
-      compressed = compressTileBuffer(pixels, 'lz4');
-      if (isMask && !blocks) solidMasks.set(pixelCount, compressed);
-    }
-    const data = compressed.data.slice();
-    output.push({ col, row, width: bounds.width, height: bounds.height, compression: compressed.compression, data, byteLength: data.byteLength });
-  }
-  return output;
+  const rawTileStream = await budget.readUint8Array(entry);
+  const defaultPixelBytes = defaultPixel ? await budget.readUint8Array(defaultPixel) : undefined;
+  return projectIoWorkerClient.decodeKraLayerTiles(rawTileStream, defaultPixelBytes, options, signal);
 }
 
 /**
@@ -587,7 +491,8 @@ async function decodeKraLayerTiles(
  */
 export async function unpackKraProject(
   data: Blob | ArrayBuffer | Uint8Array,
-  fileName?: string
+  fileName?: string,
+  signal?: AbortSignal,
 ): Promise<UnpackedLuminaProject> {
   let zip: JSZip;
   let budget: ZipReadBudget;
@@ -642,7 +547,7 @@ export async function unpackKraProject(
     let pending: Promise<TileData[]> | undefined;
     layerTileProviders[id] = () => pending ??= decodeKraLayerTiles(budget, entry, defaultPixel, {
       offsetX, offsetY, colorSpace, isMask, inverted, srcW, srcH, width, height, scale,
-    }).finally(() => { pending = undefined; });
+    }, signal).finally(() => { pending = undefined; });
   };
 
   const attachMasks = (layerEl: Element, ownerId: string) => {
@@ -884,7 +789,8 @@ export async function unpackKraProject(
 export async function unpackSupportedProject(
   data: Blob | ArrayBuffer | Uint8Array,
   fileName?: string,
-  filePath?: string
+  filePath?: string,
+  signal?: AbortSignal,
 ): Promise<{ format: SupportedProjectFormat; project: UnpackedLuminaProject }> {
   const effectiveName = fileName || (typeof File !== 'undefined' && data instanceof File ? data.name : undefined) || filePath;
   let format = detectProjectFormatFromName(effectiveName);
@@ -903,13 +809,13 @@ export async function unpackSupportedProject(
   }
 
   if (format === 'psd') {
-    return { format: 'psd', project: await unpackPsdProject(bytes, effectiveName, filePath) };
+    return { format: 'psd', project: await unpackPsdProject(bytes, effectiveName, filePath, signal) };
   }
   if (format === 'kra') {
-    return { format: 'kra', project: await unpackKraProject(bytes, effectiveName) };
+    return { format: 'kra', project: await unpackKraProject(bytes, effectiveName, signal) };
   }
   return {
     format: 'lumina',
-    project: await LuminaProjectEngine.unpackProject(bytes, filePath),
+    project: await LuminaProjectEngine.unpackProject(bytes, filePath, signal),
   };
 }

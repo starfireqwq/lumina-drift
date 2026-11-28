@@ -12,6 +12,7 @@ import { writePsd, type BlendMode as PsdBlendMode, type Layer, type LayerEffects
 import type { CroppedLayerPixels } from './LayerManager';
 import { canEmbedIccInRgbImage, type IccEmbedChoice } from './color/iccEmbed';
 import { LayerHierarchy } from './layerHierarchy';
+import { projectIoWorkerClient } from './projectIoWorkerClient';
 import { luminaToPsdAdjustment, psdIsolatedGroupIds } from './psdAdjustmentMapping';
 import { compositeCroppedLayers, psdPreviewDataUrl } from './psdTileComposite';
 
@@ -143,6 +144,7 @@ export interface PsdTileExportParams {
     icc?: IccEmbedChoice | null;
     onProgress?: (progress: { stage: 'layers' | 'composite' | 'encode'; done: number; total: number; percent: number }) => void;
     skipComposite?: boolean;
+    signal?: AbortSignal;
   };
 }
 
@@ -187,7 +189,12 @@ const nextTurn = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
 export async function exportPhotoshopPsdFromTiles({
   layers, width, height, bgColor, readLayerCropped, options = {},
 }: PsdTileExportParams): Promise<{ uint8: Uint8Array; previewDataUrl: string }> {
-  const { icc, onProgress, skipComposite } = options;
+  const { icc, onProgress, skipComposite, signal } = options;
+  if (signal?.aborted) {
+    throw typeof DOMException !== 'undefined'
+      ? new DOMException('PSD export aborted.', 'AbortError')
+      : Object.assign(new Error('PSD export aborted.'), { name: 'AbortError' });
+  }
   if (icc && !canEmbedIccInRgbImage(icc.bytes)) throw new Error('icc_not_rgb');
   const masks = new Map<string, LayerModel>();
   for (const layer of layers) {
@@ -258,15 +265,32 @@ export async function exportPhotoshopPsdFromTiles({
   if (!skipComposite) {
     report('composite', 0, 1);
     await nextTurn();
+    if (signal?.aborted) {
+      throw typeof DOMException !== 'undefined'
+        ? new DOMException('PSD export aborted.', 'AbortError')
+        : Object.assign(new Error('PSD export aborted.'), { name: 'AbortError' });
+    }
     const composite = await compositeCroppedLayers(hierarchy, masks, pixels, width, height, bgColor);
     psdDoc.imageData = composite;
     pixels.clear();
-    previewDataUrl = await psdPreviewDataUrl(composite);
+    if (typeof Worker === 'undefined') {
+      previewDataUrl = await psdPreviewDataUrl(composite);
+    }
     report('composite', 1, 1);
   }
   report('encode', 0, 1);
   await nextTurn();
-  const uint8 = new Uint8Array(writePsd(psdDoc, { noBackground: true }));
+  const encoded = typeof Worker !== 'undefined'
+    ? await projectIoWorkerClient.writePsdDocument(psdDoc, {
+        noBackground: true,
+        generatePreview: !skipComposite && !previewDataUrl,
+        signal,
+        onProgress: (p) => {
+          if (p.stage === 'encode') report('encode', p.done, p.total);
+        },
+      })
+    : { uint8: new Uint8Array(writePsd(psdDoc, { noBackground: true })), previewDataUrl };
+  if (encoded.previewDataUrl) previewDataUrl = encoded.previewDataUrl;
   report('encode', 1, 1);
-  return { uint8, previewDataUrl };
+  return { uint8: encoded.uint8, previewDataUrl };
 }
