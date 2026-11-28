@@ -100,6 +100,10 @@ vec3 lumAdjSetSat(vec3 c, float s) {
     return (c - lo) * s / range;
 }
 
+float lumAdjSoftCurve(float d) {
+    return d <= 0.25 ? ((16.0 * d - 12.0) * d + 4.0) * d : sqrt(d);
+}
+
 float lumAdjBlendComponent(float src, float dst, int mode) {
     float s = clamp(src, 0.0, 1.0);
     float d = clamp(dst, 0.0, 1.0);
@@ -123,7 +127,11 @@ float lumAdjBlendComponent(float src, float dst, int mode) {
     if (mode == ${blend.hard_mix}) return s + d >= 1.0 ? 1.0 : 0.0;
     if (mode == ${blend.divide}) return s <= 0.0 ? 1.0 : min(1.0, d / s);
     if (mode == ${blend.hard_light}) return s < 0.5 ? 2.0 * s * d : 1.0 - 2.0 * (1.0 - s) * (1.0 - d);
-    if (mode == ${blend.soft_light}) return (1.0 - 2.0 * s) * d * d + 2.0 * s * d;
+    if (mode == ${blend.soft_light}) {
+        return s <= 0.5
+            ? d - (1.0 - 2.0 * s) * d * (1.0 - d)
+            : d + (2.0 * s - 1.0) * (lumAdjSoftCurve(d) - d);
+    }
     if (mode == ${blend.difference}) return abs(s - d);
     if (mode == ${blend.exclusion}) return s + d - 2.0 * s * d;
     if (mode == ${blend.subtract}) return max(0.0, d - s);

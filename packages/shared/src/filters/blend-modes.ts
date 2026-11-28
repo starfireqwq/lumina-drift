@@ -90,8 +90,14 @@ export function blendComponent(src: number, dst: number, mode: BlendMode): numbe
     case 'hard_light':
       return s < 0.5 ? 2.0 * s * d : 1.0 - 2.0 * (1.0 - s) * (1.0 - d);
 
-    case 'soft_light':
-      return (1.0 - 2.0 * s) * d * d + 2.0 * s * d;
+    case 'soft_light': {
+      // W3C / PDF / Photoshop standard Soft Light
+      if (s <= 0.5) {
+        return d - (1.0 - 2.0 * s) * d * (1.0 - d);
+      }
+      const g = d <= 0.25 ? ((16.0 * d - 12.0) * d + 4.0) * d : Math.sqrt(d);
+      return d + (2.0 * s - 1.0) * (g - d);
+    }
 
     case 'difference':
       // 差值
