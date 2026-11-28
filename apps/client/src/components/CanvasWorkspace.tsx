@@ -125,6 +125,15 @@ import { StrokePipeline } from '../engine/StrokePipeline';
 import type { QuickShapeCandidate } from '../engine/quickShape';
 import { normalizeTileBytes, TileEngine } from '../engine/TileEngine';
 import { OFFLINE_UNDO_LIMIT, ONLINE_UNDO_LIMIT, ScopedUndoManager } from '../engine/ScopedUndoManager';
+import {
+  getPerformanceSettings,
+  LUMINA_MEMORY_PRESSURE_EVENT,
+  publishMemoryTelemetry,
+  resolveUndoMemoryBudgetBytes,
+  subscribePerformanceSettings,
+  type MemoryPressureEventDetail,
+} from '../services/performanceSettings';
+import { PerformanceStatusBar } from './workspace/PerformanceStatusBar';
 import { OfflineSessionStore, type StorageQuotaWarning } from '../services/offlineStore';
 import { ClipboardStore, type CopiedLayer, type LayerClipboard } from '../services/clipboardStore';
 import { recordUsedColor } from '../services/colorHistoryStore';
@@ -1602,11 +1611,87 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     return tracked;
   };
 
+  const syncMemoryTelemetry = useCallback((includeStorage = false) => {
+    const undoStats = scopedUndoRef.current.getMemoryStats();
+    const texStats = layerManagerRef.current?.getTextureStats();
+    publishMemoryTelemetry({
+      gpuVramBytes: texStats?.gpuBytes ?? 0,
+      gpuVramBudgetBytes: texStats?.lruBudgetBytes ?? 0,
+      gpuActiveTiles: texStats?.tiles ?? 0,
+      gpuBudgetTiles: texStats?.lruBudgetTiles ?? 0,
+      gpuColdTiles: texStats?.coldTiles ?? 0,
+      undoBytes: undoStats.usedBytes,
+      undoBudgetBytes: undoStats.budgetBytes,
+      undoSteps: undoStats.undoSteps,
+      redoSteps: undoStats.redoSteps,
+    });
+    if (includeStorage) {
+      void OfflineSessionStore.getStorageQuota().then((quota) => {
+        if (!quota) return;
+        publishMemoryTelemetry({
+          storageUsageBytes: quota.usage,
+          storageQuotaBytes: quota.quota,
+          storageLowSpace: quota.lowSpace,
+        });
+      }).catch(() => {});
+    }
+  }, []);
+
   const updateUndoRedoState = () => {
     const effectiveUserId = userRef.current?.id || user?.id || 'guest';
     setCanUndoState(scopedUndoRef.current.canUndo(effectiveUserId));
     setCanRedoState(scopedUndoRef.current.canRedo(effectiveUserId));
+    syncMemoryTelemetry(false);
   };
+
+  useEffect(() => {
+    const applyUndoBudget = () => {
+      const budgetBytes = resolveUndoMemoryBudgetBytes(getPerformanceSettings());
+      scopedUndoRef.current.setMaxByteBudget(budgetBytes);
+      for (const mgr of undoByCanvasRef.current.values()) {
+        mgr.setMaxByteBudget(budgetBytes);
+      }
+      const effectiveUserId = userRef.current?.id || user?.id || 'guest';
+      setCanUndoState(scopedUndoRef.current.canUndo(effectiveUserId));
+      setCanRedoState(scopedUndoRef.current.canRedo(effectiveUserId));
+      syncMemoryTelemetry(false);
+    };
+    applyUndoBudget();
+    const unsubBudget = subscribePerformanceSettings(applyUndoBudget);
+
+    const onMemoryPressure = (event: Event) => {
+      const detail = (event as CustomEvent<MemoryPressureEventDetail>).detail;
+      const ratio = typeof detail?.ratio === 'number' && Number.isFinite(detail.ratio)
+        ? detail.ratio
+        : detail?.level === 'critical' ? 0.75 : 0.5;
+      const seen = new Set<ScopedUndoManager>();
+      for (const mgr of undoByCanvasRef.current.values()) {
+        seen.add(mgr);
+        mgr.emergencyTrim(ratio);
+      }
+      if (!seen.has(scopedUndoRef.current)) {
+        scopedUndoRef.current.emergencyTrim(ratio);
+      }
+      layerManagerRef.current?.enforceTileLruBudgetNow(true);
+      const effectiveUserId = userRef.current?.id || user?.id || 'guest';
+      setCanUndoState(scopedUndoRef.current.canUndo(effectiveUserId));
+      setCanRedoState(scopedUndoRef.current.canRedo(effectiveUserId));
+      syncMemoryTelemetry(true);
+    };
+    window.addEventListener(LUMINA_MEMORY_PRESSURE_EVENT, onMemoryPressure);
+
+    syncMemoryTelemetry(true);
+    let tick = 0;
+    const timer = window.setInterval(() => {
+      tick++;
+      syncMemoryTelemetry(tick % 7 === 0);
+    }, 2000);
+    return () => {
+      unsubBudget();
+      window.removeEventListener(LUMINA_MEMORY_PRESSURE_EVENT, onMemoryPressure);
+      window.clearInterval(timer);
+    };
+  }, [syncMemoryTelemetry, user?.id]);
 
   const rejectAdjustmentPixels = (layer: LayerModel | null | undefined) => {
     if (layer?.layerType !== 'adjustment') return false;
@@ -2058,8 +2143,10 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     setIsCanvasPresented(false);
 
     const undoLimit = OfflineSessionStore.isOfflineCanvas(canvas.id) ? OFFLINE_UNDO_LIMIT : ONLINE_UNDO_LIMIT;
-    const undoManager = undoByCanvasRef.current.get(canvas.id) ?? new ScopedUndoManager(undoLimit);
+    const undoByteBudget = resolveUndoMemoryBudgetBytes(getPerformanceSettings());
+    const undoManager = undoByCanvasRef.current.get(canvas.id) ?? new ScopedUndoManager(undoLimit, undoByteBudget);
     undoManager.setMaxStackSize(undoLimit);
+    undoManager.setMaxByteBudget(undoByteBudget);
     undoByCanvasRef.current.set(canvas.id, undoManager);
     scopedUndoRef.current = undoManager;
     updateUndoRedoState();
@@ -9219,6 +9306,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                 )}
               </ViewportConsumer>
 
+              <PerformanceStatusBar />
               <RemoteCursorsLayer
                 viewport={viewportRef.current}
                 subscribeViewport={subscribeViewport}

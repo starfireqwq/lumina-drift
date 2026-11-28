@@ -3996,6 +3996,7 @@ export class LayerManager {
       constrained: this.deviceProfile.isConstrained,
       /** canvas-sized textures (resident layers, their ping-pong copies, the composite) */
       textures: resident + pingPong + scratch,
+      gpuBytes,
       megabytes: mb(gpuBytes),
       resident,
       pingPong,
@@ -4006,6 +4007,7 @@ export class LayerManager {
       scratch,
       /** atlas pages (64 tiles each, 17 MB) holding warm tiles, backups and previews */
       atlasPages: atlas.pages,
+      atlasBytes: atlas.activeBytes,
       atlasMegabytes: mb(atlas.activeBytes),
       atlasPooledPages: atlas.pooledPages,
       atlasPooledMegabytes: mb(atlas.pooledBytes),
@@ -4019,6 +4021,7 @@ export class LayerManager {
       previewTiles: this.preview.gpu?.size ?? 0,
       cpuMegabytes: mb(cpuBytes),
       lruBudgetTiles: this.softGpuTileLimit,
+      lruBudgetBytes: this.softGpuByteLimit,
       lruBudgetMegabytes: mb(this.softGpuByteLimit),
       lruEvictions: this.lruCleanEvictions + this.lruDirtyEvictions,
       lruCleanEvictions: this.lruCleanEvictions,

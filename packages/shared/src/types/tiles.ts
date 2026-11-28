@@ -120,6 +120,8 @@ export interface ScopedUndoOp {
    * Undo / redo of this op keeps them; edits made before the op are never in here.
    */
   foreign?: Map<string, Uint8Array>;
+  /** Client only: cached heap byte estimate used by ScopedUndoManager byte-budget enforcement. */
+  estimatedBytes?: number;
 }
 
 export type ToolType =

@@ -32,6 +32,14 @@ export function queryMaxTextureSize(renderer?: unknown): number {
   return Math.floor(positive(forced) ? Math.min(forced, limit) : positive(actual) ? actual : 4096);
 }
 
+export type DeviceMemoryTier = 'constrained' | 'tablet' | 'desktop';
+
+export const UNDO_BUDGET_CONSTRAINED_BYTES = 128 * 1024 * 1024;
+export const UNDO_BUDGET_TABLET_BYTES = 256 * 1024 * 1024;
+export const UNDO_BUDGET_DESKTOP_BYTES = 768 * 1024 * 1024;
+export const UNDO_BUDGET_MIN_MB = 256;
+export const UNDO_BUDGET_MAX_MB = 2048;
+
 export function detectConstrainedDevice(env?: DeviceEnvironment) {
   const nav = globalThis.navigator as (Navigator & { deviceMemory?: number }) | undefined;
   const screen = globalThis.screen;
@@ -45,11 +53,31 @@ export function detectConstrainedDevice(env?: DeviceEnvironment) {
   };
   const ua = device.userAgent ?? '';
   const isAndroid = /Android/i.test(ua);
-  const isMobileOrTablet = /Android|iPhone|iPad|iPod|Mobile/i.test(ua) ||
-    ((device.platform === 'MacIntel' || /Macintosh/i.test(ua)) && (device.maxTouchPoints ?? 0) > 1) ||
+  const isIPadOs = (device.platform === 'MacIntel' || /Macintosh/i.test(ua)) && (device.maxTouchPoints ?? 0) > 1;
+  const isMobileOrTablet = /Android|iPhone|iPod|iPad|Mobile|Tablet/i.test(ua) ||
+    isIPadOs ||
     Boolean(device.coarsePointer) || (positive(device.screenMinSide) && device.screenMinSide < 768);
+  const isTablet = /iPad|Tablet/i.test(ua) ||
+    isIPadOs ||
+    (isMobileOrTablet && !/iPhone|iPod/i.test(ua) && positive(device.screenMinSide) && device.screenMinSide >= 600);
   const deviceMemoryGb = positive(device.deviceMemory) ? device.deviceMemory : 8;
-  return { isMobileOrTablet, isAndroid, isConstrained: isMobileOrTablet || deviceMemoryGb <= 4, deviceMemoryGb };
+  const isConstrained = isMobileOrTablet || deviceMemoryGb <= 4;
+  const memoryTier: DeviceMemoryTier = deviceMemoryGb <= 4
+    ? 'constrained'
+    : isTablet
+      ? 'tablet'
+      : isMobileOrTablet
+        ? 'constrained'
+        : 'desktop';
+  return { isMobileOrTablet, isTablet, isAndroid, isConstrained, deviceMemoryGb, memoryTier };
+}
+
+export function computeDefaultUndoMemoryBudgetBytes(
+  profile: Pick<ReturnType<typeof detectConstrainedDevice>, 'memoryTier'> = detectConstrainedDevice(),
+): number {
+  if (profile.memoryTier === 'constrained') return UNDO_BUDGET_CONSTRAINED_BYTES;
+  if (profile.memoryTier === 'tablet') return UNDO_BUDGET_TABLET_BYTES;
+  return UNDO_BUDGET_DESKTOP_BYTES;
 }
 
 export function computeSafeDisplayResolution(

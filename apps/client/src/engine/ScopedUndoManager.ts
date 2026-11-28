@@ -1,7 +1,96 @@
-import { compressTileBuffer, mergeUndoPixels, RemovedLayer, ScopedUndoOp, TileData, tileToRgba } from '@atelier/shared';
+import {
+  compressTileBuffer,
+  mergeUndoPixels,
+  RemovedLayer,
+  ScopedUndoOp,
+  SelectionSnapshot,
+  TileData,
+  tileToRgba,
+} from '@atelier/shared';
+import { computeDefaultUndoMemoryBudgetBytes } from './gpuProfile';
 
 export const ONLINE_UNDO_LIMIT = 30;
 export const OFFLINE_UNDO_LIMIT = 100;
+export const MIN_RETAINED_UNDO_STEPS = 5;
+
+export interface UndoMemoryStats {
+  usedBytes: number;
+  undoBytes: number;
+  redoBytes: number;
+  budgetBytes: number;
+  undoSteps: number;
+  redoSteps: number;
+  utilization: number;
+}
+
+export interface EmergencyTrimResult {
+  freedBytes: number;
+  remainingBytes: number;
+  droppedOps: number;
+}
+
+function estimateTileDataBytes(tile: TileData | undefined): number {
+  if (!tile) return 0;
+  const payloadBytes = typeof tile.data === 'string'
+    ? tile.data.length * 2
+    : (tile.data?.byteLength ?? tile.byteLength ?? 0);
+  return payloadBytes + 64;
+}
+
+function estimateTileListBytes(tiles?: readonly TileData[]): number {
+  if (!tiles?.length) return 0;
+  let total = 32;
+  for (let i = 0; i < tiles.length; i++) total += estimateTileDataBytes(tiles[i]);
+  return total;
+}
+
+function estimateSelectionBytes(sel?: SelectionSnapshot | null): number {
+  if (!sel) return 0;
+  return (sel.data?.byteLength ?? 0) + 96;
+}
+
+function estimateVectorStrokeBytes(stroke: any): number {
+  if (!stroke || typeof stroke !== 'object') return 0;
+  const pts = Array.isArray(stroke.points) ? stroke.points.length : 0;
+  return 256 + pts * 48;
+}
+
+function estimateRemovedLayerBytes(removed?: RemovedLayer): number {
+  if (!removed) return 0;
+  let total = 256 + estimateTileListBytes(removed.tiles);
+  if (removed.mask) total += 128 + estimateTileListBytes(removed.mask.tiles);
+  if (removed.strokes?.length) {
+    for (const s of removed.strokes) total += estimateVectorStrokeBytes(s);
+  }
+  if (removed.children?.length) {
+    for (const child of removed.children) total += estimateRemovedLayerBytes(child);
+  }
+  return total;
+}
+
+export function estimateScopedUndoOpBytes(op: ScopedUndoOp): number {
+  let total = 256;
+  total += estimateTileListBytes(op.beforeTiles);
+  total += estimateTileListBytes(op.afterTiles);
+  total += estimateTileListBytes(op.inkTiles);
+  total += estimateRemovedLayerBytes(op.layerRemoved);
+  total += estimateSelectionBytes(op.selectionBefore);
+  total += estimateSelectionBytes(op.selectionAfter);
+  if (op.vectorStroke) total += estimateVectorStrokeBytes(op.vectorStroke);
+  if (op.vectorAddedStrokes?.length) {
+    for (const s of op.vectorAddedStrokes) total += estimateVectorStrokeBytes(s);
+  }
+  if (op.vectorRemovedStrokes?.length) {
+    for (const s of op.vectorRemovedStrokes) total += estimateVectorStrokeBytes(s);
+  }
+  if (op.foreign) {
+    for (const mask of op.foreign.values()) total += (mask?.byteLength ?? 0) + 48;
+  }
+  if (op.metaBefore !== undefined) total += 128;
+  if (op.metaAfter !== undefined) total += 128;
+  op.estimatedBytes = total;
+  return total;
+}
 
 interface ForeignEdit {
   seq: number;
@@ -37,15 +126,183 @@ export class ScopedUndoManager {
   private foreignTiles = new WeakMap<ScopedUndoOp, Map<string, ForeignTileEdit[]>>();
   private originalTiles = new WeakMap<ScopedUndoOp, Map<string, { before: TileData; after: TileData }>>();
   private maxStackSize: number;
+  private maxByteBudget: number;
   private activeGroup: { id: string; depth: number } | null = null;
 
-  constructor(maxStackSize: number = ONLINE_UNDO_LIMIT) {
+  constructor(
+    maxStackSize: number = ONLINE_UNDO_LIMIT,
+    maxByteBudget: number = computeDefaultUndoMemoryBudgetBytes(),
+  ) {
     this.maxStackSize = maxStackSize;
+    this.maxByteBudget = Math.max(1024 * 1024, Math.floor(maxByteBudget));
   }
 
   public setMaxStackSize(size: number) {
-    this.maxStackSize = Math.max(5, Math.min(100, size));
+    this.maxStackSize = Math.max(MIN_RETAINED_UNDO_STEPS, Math.min(100, size));
     this.trimStacks();
+  }
+
+  public getMaxByteBudget(): number {
+    return this.maxByteBudget;
+  }
+
+  public setMaxByteBudget(bytes: number): number {
+    if (!Number.isFinite(bytes) || bytes <= 0) return 0;
+    this.maxByteBudget = Math.max(1024 * 1024, Math.floor(bytes));
+    return this.trimToByteBudget(this.maxByteBudget);
+  }
+
+  private getOpBytes(op: ScopedUndoOp): number {
+    const base = typeof op.estimatedBytes === 'number' && Number.isFinite(op.estimatedBytes) && op.estimatedBytes > 0
+      ? op.estimatedBytes
+      : estimateScopedUndoOpBytes(op);
+    let extra = 0;
+    const foreignMap = this.foreignTiles.get(op);
+    if (foreignMap) {
+      for (const entries of foreignMap.values()) {
+        for (const entry of entries) {
+          extra += (entry.changed?.byteLength ?? 0) + 48;
+          if (entry.ink) {
+            extra += estimateTileDataBytes(entry.ink.source)
+              + estimateTileDataBytes(entry.ink.before)
+              + estimateTileDataBytes(entry.ink.after);
+          }
+        }
+      }
+    }
+    const origMap = this.originalTiles.get(op);
+    if (origMap) {
+      for (const pair of origMap.values()) {
+        extra += estimateTileDataBytes(pair.before) + estimateTileDataBytes(pair.after);
+      }
+    }
+    return base + extra;
+  }
+
+  private releaseOp(op: ScopedUndoOp): number {
+    const freed = this.getOpBytes(op);
+    op.beforeTiles = [];
+    op.afterTiles = [];
+    op.inkTiles = undefined;
+    op.layerRemoved = undefined;
+    op.selectionBefore = undefined;
+    op.selectionAfter = undefined;
+    op.vectorStroke = undefined;
+    op.vectorAddedStrokes = undefined;
+    op.vectorRemovedStrokes = undefined;
+    op.foreign = undefined;
+    op.estimatedBytes = 0;
+    this.foreignTiles.delete(op);
+    this.originalTiles.delete(op);
+    return freed;
+  }
+
+  private shiftLogicalGroup(stack: ScopedUndoOp[]): { freedBytes: number; droppedOps: number } {
+    if (stack.length === 0) return { freedBytes: 0, droppedOps: 0 };
+    const gid = stack[0].groupId || undefined;
+    let freedBytes = 0;
+    let droppedOps = 0;
+    do {
+      const dropped = stack.shift();
+      if (dropped) {
+        freedBytes += this.releaseOp(dropped);
+        droppedOps++;
+      }
+    } while (gid && stack.length > 0 && stack[0].groupId === gid);
+    return { freedBytes, droppedOps };
+  }
+
+  public getUndoBytes(): number {
+    let total = 0;
+    for (let i = 0; i < this.undoStack.length; i++) total += this.getOpBytes(this.undoStack[i]);
+    return total;
+  }
+
+  public getRedoBytes(): number {
+    let total = 0;
+    for (let i = 0; i < this.redoStack.length; i++) total += this.getOpBytes(this.redoStack[i]);
+    return total;
+  }
+
+  public getTotalBytes(): number {
+    return this.getUndoBytes() + this.getRedoBytes();
+  }
+
+  public getMemoryStats(): UndoMemoryStats {
+    const undoBytes = this.getUndoBytes();
+    const redoBytes = this.getRedoBytes();
+    const usedBytes = undoBytes + redoBytes;
+    return {
+      usedBytes,
+      undoBytes,
+      redoBytes,
+      budgetBytes: this.maxByteBudget,
+      undoSteps: this.countLogicalSteps(this.undoStack),
+      redoSteps: this.countLogicalSteps(this.redoStack),
+      utilization: this.maxByteBudget > 0 ? usedBytes / this.maxByteBudget : 0,
+    };
+  }
+
+  /**
+   * Drops oldest redo steps first, then oldest undo steps until total memory fits within
+   * `targetBytes`, always retaining at least `minRetainedSteps` (default 5) logical undo steps.
+   */
+  public trimToByteBudget(targetBytes: number, minRetainedSteps: number = MIN_RETAINED_UNDO_STEPS): number {
+    const budget = Math.max(0, Math.floor(targetBytes));
+    const minSteps = Math.max(MIN_RETAINED_UNDO_STEPS, Math.floor(minRetainedSteps));
+    let totalBytes = this.getTotalBytes();
+    let freedBytes = 0;
+
+    while (totalBytes > budget && this.redoStack.length > 0) {
+      const { freedBytes: freed } = this.shiftLogicalGroup(this.redoStack);
+      freedBytes += freed;
+      totalBytes = Math.max(0, totalBytes - freed);
+    }
+
+    let undoSteps = this.countLogicalSteps(this.undoStack);
+    while (totalBytes > budget && undoSteps > minSteps && this.undoStack.length > 0) {
+      const { freedBytes: freed } = this.shiftLogicalGroup(this.undoStack);
+      freedBytes += freed;
+      totalBytes = Math.max(0, totalBytes - freed);
+      undoSteps--;
+    }
+
+    return freedBytes;
+  }
+
+  /**
+   * Releases `ratio` (default 0.5 = 50%, clamped 0.1..1.0) of current undo/redo memory under
+   * memory pressure, always preserving at least `minRetainedSteps` (default 5) most recent undo steps.
+   */
+  public emergencyTrim(ratio: number = 0.5, minRetainedSteps: number = MIN_RETAINED_UNDO_STEPS): EmergencyTrimResult {
+    const clampedRatio = Number.isFinite(ratio) ? Math.max(0.1, Math.min(1, ratio)) : 0.5;
+    const minSteps = Math.max(MIN_RETAINED_UNDO_STEPS, Math.floor(minRetainedSteps));
+    const beforeBytes = this.getTotalBytes();
+    if (beforeBytes <= 0) {
+      return { freedBytes: 0, remainingBytes: 0, droppedOps: 0 };
+    }
+    const targetBytes = Math.floor(beforeBytes * (1 - clampedRatio));
+    let remainingBytes = beforeBytes;
+    let freedBytes = 0;
+    let droppedOps = 0;
+
+    while (remainingBytes > targetBytes && this.redoStack.length > 0) {
+      const res = this.shiftLogicalGroup(this.redoStack);
+      freedBytes += res.freedBytes;
+      droppedOps += res.droppedOps;
+      remainingBytes = Math.max(0, remainingBytes - res.freedBytes);
+    }
+
+    let undoSteps = this.countLogicalSteps(this.undoStack);
+    while (remainingBytes > targetBytes && undoSteps > minSteps && this.undoStack.length > 0) {
+      const res = this.shiftLogicalGroup(this.undoStack);
+      freedBytes += res.freedBytes;
+      droppedOps += res.droppedOps;
+      remainingBytes = Math.max(0, remainingBytes - res.freedBytes);
+      undoSteps--;
+    }
+
+    return { freedBytes, remainingBytes: this.getTotalBytes(), droppedOps };
   }
 
   public beginGroup(groupId: string): void {
@@ -78,15 +335,25 @@ export class ScopedUndoManager {
   }
 
   public discardRedoGroup(groupId: string): void {
-    this.redoStack = this.redoStack.filter((op) => op.groupId !== groupId);
+    const kept: ScopedUndoOp[] = [];
+    for (const op of this.redoStack) {
+      if (op.groupId === groupId) {
+        this.releaseOp(op);
+      } else {
+        kept.push(op);
+      }
+    }
+    this.redoStack = kept;
   }
 
   public push(op: ScopedUndoOp) {
     if (this.activeGroup) op.groupId = this.activeGroup.id;
+    estimateScopedUndoOpBytes(op);
     this.undoStack.push(op);
-    this.trimStacks();
-    // Any new action clears the redo stack
+    // Any new action clears the redo stack first so its bytes are freed before budget trimming
+    for (const dropped of this.redoStack) this.releaseOp(dropped);
     this.redoStack = [];
+    this.trimStacks();
   }
 
   private countLogicalSteps(stack: ScopedUndoOp[], userId?: string): number {
@@ -113,15 +380,7 @@ export class ScopedUndoManager {
   private trimStack(stack: ScopedUndoOp[]) {
     let steps = this.countLogicalSteps(stack);
     while (steps > this.maxStackSize && stack.length > 0) {
-      const gid = stack[0].groupId || undefined;
-      do {
-        const dropped = stack.shift();
-        if (dropped) {
-          dropped.beforeTiles = [];
-          dropped.afterTiles = [];
-          dropped.foreign = undefined;
-        }
-      } while (gid && stack.length > 0 && stack[0].groupId === gid);
+      this.shiftLogicalGroup(stack);
       steps--;
     }
   }
@@ -129,6 +388,7 @@ export class ScopedUndoManager {
   private trimStacks() {
     this.trimStack(this.undoStack);
     this.trimStack(this.redoStack);
+    this.trimToByteBudget(this.maxByteBudget);
   }
 
   /** A layer came back under a new id (undo of a merge / of a deletion): its history follows it */
@@ -491,10 +751,15 @@ export class ScopedUndoManager {
         const { compression, data } = compressTileBuffer(new Uint8Array(afterView.buffer, afterView.byteOffset, length), 'lz4');
         op.afterTiles[afterIndex] = { ...after, compression, data, byteLength: data.byteLength };
       }
+      if (changed || paintedChanged) {
+        estimateScopedUndoOpBytes(op);
+      }
     }
   }
 
   public clear() {
+    for (const op of this.undoStack) this.releaseOp(op);
+    for (const op of this.redoStack) this.releaseOp(op);
     this.undoStack = [];
     this.redoStack = [];
     this.foreignEdits.clear();

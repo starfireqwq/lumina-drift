@@ -1,12 +1,15 @@
 import React, { useCallback, useRef, useState, useEffect, useSyncExternalStore } from 'react';
 import {
+  Activity,
   AlertCircle,
   Check,
+  Cpu,
   Crosshair,
   FolderOpen,
   Globe,
   Hand,
   HardDrive,
+  History,
   Keyboard,
   Minus,
   Moon,
@@ -88,8 +91,26 @@ import {
   subscribeAutoSaveSettings,
 } from '../services/autosaveSettings';
 import { ALL_SUB_TOOLS, TOOL_CATEGORIES, getLocalizedCategoryLabel, getLocalizedSubTool } from './workspace/toolCatalog';
+import {
+  computeDefaultUndoMemoryBudgetBytes,
+  detectConstrainedDevice,
+  UNDO_BUDGET_MAX_MB,
+  UNDO_BUDGET_MIN_MB,
+} from '../engine/gpuProfile';
+import {
+  dispatchMemoryPressure,
+  formatMegabytes,
+  getMemoryTelemetrySnapshot,
+  getPerformanceSettings,
+  publishMemoryTelemetry,
+  setPerformanceSettings,
+  subscribeMemoryTelemetry,
+  subscribePerformanceSettings,
+  UNDO_MEMORY_BUDGET_PRESETS_MB,
+} from '../services/performanceSettings';
+import { OfflineSessionStore } from '../services/offlineStore';
 
-type SettingsTab = 'shortcuts' | 'general' | 'pressure' | 'server';
+type SettingsTab = 'shortcuts' | 'general' | 'pressure' | 'performance' | 'server';
 
 /**
  * 介面縮放 50–200 %. The slider applies when let go (the interface would otherwise resize under the
@@ -237,6 +258,25 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const touchGestures = useSyncExternalStore(subscribeTouchGestureSettings, getTouchGestureSettings, getTouchGestureSettings);
   const wheelRotation = useSyncExternalStore(subscribeWheelRotationSettings, getWheelRotationSettings, getWheelRotationSettings);
   const autoSave = useSyncExternalStore(subscribeAutoSaveSettings, getAutoSaveSettings, getAutoSaveSettings);
+  const perfSettings = useSyncExternalStore(subscribePerformanceSettings, getPerformanceSettings, getPerformanceSettings);
+  const memoryTelemetry = useSyncExternalStore(subscribeMemoryTelemetry, getMemoryTelemetrySnapshot, getMemoryTelemetrySnapshot);
+  const [memoryTrimNotice, setMemoryTrimNotice] = useState(false);
+  const deviceProfile = detectConstrainedDevice();
+  const autoUndoBudgetBytes = computeDefaultUndoMemoryBudgetBytes(deviceProfile);
+  useEffect(() => {
+    if (!isOpen || activeTab !== 'performance') return;
+    let cancelled = false;
+    void OfflineSessionStore.getStorageQuota().then((quota) => {
+      if (!cancelled && quota) {
+        publishMemoryTelemetry({
+          storageUsageBytes: quota.usage,
+          storageQuotaBytes: quota.quota,
+          storageLowSpace: quota.lowSpace,
+        });
+      }
+    }).catch(() => {});
+    return () => { cancelled = true; };
+  }, [isOpen, activeTab]);
   const desktopAutosave = typeof window !== 'undefined' ? (window as any).atelierDesktop?.autosave : undefined;
   const [defaultAutoSaveDir, setDefaultAutoSaveDir] = useState<string>('');
   useEffect(() => {
@@ -581,6 +621,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     { id: 'general', icon: <Sun className="h-4 w-4" />, label: t.settings.tabAppearance },
     { id: 'shortcuts', icon: <Keyboard className="h-4 w-4" />, label: t.settings.tabShortcuts },
     { id: 'pressure', icon: <PenTool className="h-4 w-4" />, label: t.settings.tabStylus },
+    { id: 'performance', icon: <Activity className="h-4 w-4" />, label: t.settings.tabPerformance },
     { id: 'server', icon: <Server className="h-4 w-4" />, label: t.settings.tabServer },
   ];
 
@@ -1579,7 +1620,208 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
           )}
 
-          {/* TAB 4: SERVER CONNECTION */}
+          {/* TAB 4: PERFORMANCE & MEMORY */}
+          {activeTab === 'performance' && (() => {
+            const tierLabel = deviceProfile.memoryTier === 'constrained'
+              ? settings.perfTierConstrained
+              : deviceProfile.memoryTier === 'tablet'
+                ? settings.perfTierTablet
+                : settings.perfTierDesktop;
+            const vramPct = memoryTelemetry.gpuVramBudgetBytes > 0
+              ? Math.min(100, Math.round((memoryTelemetry.gpuVramBytes / memoryTelemetry.gpuVramBudgetBytes) * 100))
+              : 0;
+            const undoPct = memoryTelemetry.undoBudgetBytes > 0
+              ? Math.min(100, Math.round((memoryTelemetry.undoBytes / memoryTelemetry.undoBudgetBytes) * 100))
+              : 0;
+            const storagePct = memoryTelemetry.storageQuotaBytes && memoryTelemetry.storageUsageBytes !== null
+              ? Math.min(100, Math.round((memoryTelemetry.storageUsageBytes / memoryTelemetry.storageQuotaBytes) * 100))
+              : 0;
+            return (
+              <div className="flex flex-col gap-4" data-testid="settings-performance-tab">
+                {/* Live Resource Monitor */}
+                <section className="rounded-xl border border-neutral-800 bg-neutral-900/60 p-3.5 text-xs">
+                  <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h4 className="flex items-center gap-1.5 font-bold text-white">
+                        <Activity className="h-4 w-4 text-indigo-400" />
+                        {settings.perfMonitorTitle}
+                      </h4>
+                      <p className="mt-0.5 text-[11px] text-neutral-400">{settings.perfMonitorDesc}</p>
+                    </div>
+                    <button
+                      type="button"
+                      data-testid="perf-trim-memory-btn"
+                      onClick={() => {
+                        dispatchMemoryPressure({ level: 'moderate', ratio: 0.5, source: 'settings-manual' });
+                        setMemoryTrimNotice(true);
+                        window.setTimeout(() => setMemoryTrimNotice(false), 3000);
+                      }}
+                      className="rounded-lg border border-indigo-500/40 bg-indigo-500/15 px-3 py-1.5 text-[11px] font-medium text-indigo-200 transition hover:bg-indigo-500/25"
+                    >
+                      {settings.perfTrimMemoryBtn}
+                    </button>
+                  </div>
+                  {memoryTrimNotice && (
+                    <p role="status" className="mb-2.5 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1.5 text-[11px] text-emerald-300">
+                      {settings.perfTrimMemoryDone}
+                    </p>
+                  )}
+                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                    <div className="rounded-lg border border-neutral-800 bg-neutral-950/70 p-2.5" data-testid="perf-card-vram">
+                      <div className="flex items-center justify-between text-[11px] text-neutral-400">
+                        <span className="inline-flex items-center gap-1"><Cpu className="h-3.5 w-3.5 text-indigo-400" />{settings.perfVramLabel}</span>
+                        <span className="font-mono tabular-nums">{vramPct}%</span>
+                      </div>
+                      <div className="mt-1 font-mono text-sm font-semibold tabular-nums text-white">
+                        {formatMegabytes(memoryTelemetry.gpuVramBytes)}
+                        {memoryTelemetry.gpuVramBudgetBytes > 0 ? ` / ${formatMegabytes(memoryTelemetry.gpuVramBudgetBytes)}` : ''}
+                      </div>
+                      <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-neutral-800">
+                        <div className={`h-full transition-all ${vramPct >= 85 ? 'bg-amber-400' : 'bg-indigo-500'}`} style={{ width: `${vramPct}%` }} />
+                      </div>
+                      <p className="mt-1.5 text-[10px] text-neutral-400">
+                        {settings.perfTilesDetail
+                          .replace('{active}', String(memoryTelemetry.gpuActiveTiles))
+                          .replace('{budget}', String(memoryTelemetry.gpuBudgetTiles))
+                          .replace('{cold}', String(memoryTelemetry.gpuColdTiles))}
+                      </p>
+                    </div>
+
+                    <div className="rounded-lg border border-neutral-800 bg-neutral-950/70 p-2.5" data-testid="perf-card-undo">
+                      <div className="flex items-center justify-between text-[11px] text-neutral-400">
+                        <span className="inline-flex items-center gap-1"><History className="h-3.5 w-3.5 text-emerald-400" />{settings.perfUndoLabel}</span>
+                        <span className="font-mono tabular-nums">{undoPct}%</span>
+                      </div>
+                      <div className="mt-1 font-mono text-sm font-semibold tabular-nums text-white">
+                        {formatMegabytes(memoryTelemetry.undoBytes)} / {formatMegabytes(memoryTelemetry.undoBudgetBytes)}
+                      </div>
+                      <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-neutral-800">
+                        <div className={`h-full transition-all ${undoPct >= 85 ? 'bg-amber-400' : 'bg-emerald-500'}`} style={{ width: `${undoPct}%` }} />
+                      </div>
+                      <p className="mt-1.5 text-[10px] text-neutral-400">
+                        {settings.perfStepsDetail
+                          .replace('{undo}', String(memoryTelemetry.undoSteps))
+                          .replace('{redo}', String(memoryTelemetry.redoSteps))}
+                      </p>
+                    </div>
+
+                    <div className="rounded-lg border border-neutral-800 bg-neutral-950/70 p-2.5" data-testid="perf-card-storage">
+                      <div className="flex items-center justify-between text-[11px] text-neutral-400">
+                        <span className="inline-flex items-center gap-1"><HardDrive className="h-3.5 w-3.5 text-sky-400" />{settings.perfStorageLabel}</span>
+                        <span className="font-mono tabular-nums">{memoryTelemetry.storageQuotaBytes ? `${storagePct}%` : '—'}</span>
+                      </div>
+                      <div className="mt-1 font-mono text-sm font-semibold tabular-nums text-white">
+                        {memoryTelemetry.storageUsageBytes !== null && memoryTelemetry.storageQuotaBytes !== null
+                          ? `${formatMegabytes(memoryTelemetry.storageUsageBytes)} / ${formatMegabytes(memoryTelemetry.storageQuotaBytes)}`
+                          : '—'}
+                      </div>
+                      <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-neutral-800">
+                        <div className={`h-full transition-all ${memoryTelemetry.storageLowSpace ? 'bg-rose-500' : 'bg-sky-500'}`} style={{ width: `${storagePct}%` }} />
+                      </div>
+                      <p className={`mt-1.5 text-[10px] ${memoryTelemetry.storageLowSpace ? 'text-rose-300' : 'text-neutral-400'}`}>
+                        {memoryTelemetry.storageLowSpace
+                          ? settings.perfStorageLow
+                          : memoryTelemetry.storageQuotaBytes === null
+                            ? settings.perfStorageUnavailable
+                            : settings.perfStorageFree.replace(
+                                '{size}',
+                                formatMegabytes(Math.max(0, memoryTelemetry.storageQuotaBytes - (memoryTelemetry.storageUsageBytes ?? 0))),
+                              )}
+                      </p>
+                    </div>
+                  </div>
+                </section>
+
+                {/* Undo Byte Budget */}
+                <section className="flex flex-col gap-3 rounded-xl border border-neutral-800 bg-neutral-900/60 p-3.5 text-xs">
+                  <div>
+                    <h4 className="font-bold text-white">{settings.perfUndoBudgetTitle}</h4>
+                    <p className="mt-0.5 text-[11px] text-neutral-400">{settings.perfUndoBudgetDesc}</p>
+                  </div>
+
+                  <label className="flex cursor-pointer items-start justify-between gap-3 rounded-lg border border-neutral-800 bg-neutral-950/50 px-3 py-2">
+                    <span className="flex flex-col gap-0.5">
+                      <span className="font-medium text-neutral-100">{settings.perfUndoBudgetAuto}</span>
+                      <span className="text-[11px] text-neutral-400">
+                        {settings.perfUndoBudgetAutoDesc
+                          .replace('{tier}', tierLabel)
+                          .replace('{size}', formatMegabytes(autoUndoBudgetBytes))}
+                      </span>
+                    </span>
+                    <input
+                      type="checkbox"
+                      data-testid="perf-undo-budget-auto"
+                      checked={perfSettings.undoMemoryBudgetMode === 'auto'}
+                      onChange={(e) => setPerformanceSettings({ undoMemoryBudgetMode: e.target.checked ? 'auto' : 'custom' })}
+                    />
+                  </label>
+
+                  <div className={`flex flex-col gap-2.5 ${perfSettings.undoMemoryBudgetMode === 'auto' ? 'opacity-50' : ''}`}>
+                    <div className="flex items-center justify-between gap-2">
+                      <span>{settings.perfUndoBudgetCustomLabel}</span>
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="number"
+                          data-testid="perf-undo-budget-input"
+                          min={UNDO_BUDGET_MIN_MB}
+                          max={UNDO_BUDGET_MAX_MB}
+                          step={64}
+                          disabled={perfSettings.undoMemoryBudgetMode === 'auto'}
+                          value={perfSettings.undoMemoryBudgetMb}
+                          onChange={(e) => {
+                            const val = e.target.valueAsNumber;
+                            if (Number.isFinite(val)) setPerformanceSettings({ undoMemoryBudgetMode: 'custom', undoMemoryBudgetMb: val });
+                          }}
+                          className="atelier-field w-24 rounded-md px-2 py-1 text-right font-mono tabular-nums disabled:opacity-50"
+                        />
+                        <span className="text-neutral-400">MB</span>
+                      </div>
+                    </div>
+                    <input
+                      type="range"
+                      min={UNDO_BUDGET_MIN_MB}
+                      max={UNDO_BUDGET_MAX_MB}
+                      step={64}
+                      disabled={perfSettings.undoMemoryBudgetMode === 'auto'}
+                      value={perfSettings.undoMemoryBudgetMb}
+                      onChange={(e) => setPerformanceSettings({ undoMemoryBudgetMode: 'custom', undoMemoryBudgetMb: e.target.valueAsNumber })}
+                      className="w-full accent-indigo-500"
+                    />
+                    <div className="flex flex-wrap gap-1.5">
+                      {UNDO_MEMORY_BUDGET_PRESETS_MB.map((mb) => (
+                        <button
+                          key={mb}
+                          type="button"
+                          disabled={perfSettings.undoMemoryBudgetMode === 'auto'}
+                          aria-pressed={perfSettings.undoMemoryBudgetMode === 'custom' && perfSettings.undoMemoryBudgetMb === mb}
+                          onClick={() => setPerformanceSettings({ undoMemoryBudgetMode: 'custom', undoMemoryBudgetMb: mb })}
+                          className="rounded-md border border-neutral-700 px-2.5 py-1 text-[11px] font-mono tabular-nums hover:bg-neutral-800 disabled:opacity-50 aria-pressed:border-indigo-500 aria-pressed:bg-indigo-500/20 aria-pressed:text-indigo-100"
+                        >
+                          {mb >= 1024 ? `${(mb / 1024).toFixed(mb % 1024 === 0 ? 0 : 1)} GB` : `${mb} MB`}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </section>
+
+                {/* Optional Canvas Status Bar */}
+                <label className="flex cursor-pointer items-start justify-between gap-3 rounded-xl border border-neutral-800 bg-neutral-900/60 p-3.5 text-xs">
+                  <span className="flex flex-col gap-0.5">
+                    <span className="font-bold text-white">{settings.perfStatusBarToggle}</span>
+                    <span className="text-[11px] text-neutral-400">{settings.perfStatusBarDesc}</span>
+                  </span>
+                  <input
+                    type="checkbox"
+                    data-testid="perf-status-bar-toggle"
+                    checked={perfSettings.showPerformanceStatusBar}
+                    onChange={(e) => setPerformanceSettings({ showPerformanceStatusBar: e.target.checked })}
+                  />
+                </label>
+              </div>
+            );
+          })()}
+
+          {/* TAB 5: SERVER CONNECTION */}
           {activeTab === 'server' && (
             <div className="flex flex-col gap-3">
               <div>
