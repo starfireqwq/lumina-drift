@@ -97,6 +97,11 @@ export interface PixiLayerItem {
 }
 
 /** Something a brush draws into: given the batch's box, it renders the batch where it lands */
+export interface LayerContextRecoverySnapshot {
+  tilesByLayer: Map<string, TileData[]>;
+  dirtyLayerIds: Set<string>;
+}
+
 export interface DrawTarget {
   draw(container: Container, x: number, y: number, w: number, h: number, regions?: readonly Rect[]): void;
 }
@@ -446,6 +451,7 @@ class LayerItem implements PixiLayerItem {
   /** Unallocated means "same as renderTexture", so creating it copies the layer */
   get pingPongTexture(): RenderTexture {
     const rt = this.host.use(this);
+    if (this.host.isContextLost()) return rt;
     if (!this.pp) this.pp = this.host.copyTexture(rt);
     return this.pp;
   }
@@ -577,6 +583,8 @@ export class LayerManager {
   };
   private evictingOffscreen = false;
   private thumbsPaused = false;
+  private contextLost = false;
+  private lostTexture: RenderTexture | null = null;
   private destroyed = false;
   private readonly hiddenTileBudget: number;
   private softGpuTileLimit: number;
@@ -672,6 +680,7 @@ export class LayerManager {
   }
 
   private flushPendingReads() {
+    if (this.isContextLost()) return;
     if (this.pendingReadCount > 0) this.onFlushReads?.();
   }
 
@@ -684,6 +693,7 @@ export class LayerManager {
   }
 
   public updateBackground(bgColor?: string, visible = this.paperVisible) {
+    if (this.isContextLost()) return;
     const color = bgColor && bgColor.trim() !== '' ? bgColor : this.lastBgColor;
     this.lastBgColor = color;
     this.paperVisible = visible;
@@ -745,6 +755,7 @@ export class LayerManager {
   }
 
   public syncLayers(layers: LayerModel[]) {
+    if (this.isContextLost()) return;
     this.deactivateStackCache();
     this.stackFilterRevision++;
     this.lastSyncedLayers = layers;
@@ -1211,6 +1222,7 @@ export class LayerManager {
    * this screen only — nothing is saved or sent); null goes back to the layer's parameters.
    */
   public setAdjustmentPreview(layerId: string, adjustment: LayerAdjustment | null) {
+    if (this.isContextLost()) return;
     const normalized = adjustment ? normalizeAdjustment(adjustment) : null;
     if (normalized) this.adjustmentPreviews.set(layerId, normalized);
     else if (!this.adjustmentPreviews.delete(layerId)) return;
@@ -1273,6 +1285,7 @@ export class LayerManager {
    * every tile, cold ones too; otherwise what the current view needs.
    */
   public updateAdjustmentScopes(full = false): boolean {
+    if (this.isContextLost()) return false;
     if (full || this.adjustmentOrder.length > 0) this.deactivateStackCache();
     if (this.adjustmentOrder.length === 0) return false;
     const mode = full ? 'full' : `view:${this.lastViewGridKey}`;
@@ -1353,6 +1366,7 @@ export class LayerManager {
    * Applies to the atlas pages (warm tiles, previews, masks) and resident layer textures.
    */
   public setPixelated(on: boolean, notify = true) {
+    if (this.isContextLost()) return;
     const mode: MagFilter = on ? 'nearest' : 'linear';
     if (this.magFilter === mode) return;
     this.magFilter = mode;
@@ -1369,6 +1383,7 @@ export class LayerManager {
    * levels; they are rebuilt after writes and freed a while after zooming back in.
    */
   public prepareView(scale: number) {
+    if (this.isContextLost()) return;
     this.refreshSparsePreviews();
     if (this.filterOverlayLayerId) this.setFilterUnderlayVisible(false);
     this.refreshSparseMaskSamples();
@@ -1440,10 +1455,15 @@ export class LayerManager {
 
   private releaseStackCache() {
     this.deactivateStackCache();
-    this.belowCacheSprite?.destroy();
-    this.aboveCacheSprite?.destroy();
-    this.belowCacheRT?.destroy(true);
-    this.aboveCacheRT?.destroy(true);
+    if (this.isContextLost()) {
+      try { this.belowCacheSprite?.destroy(); } catch {}
+      try { this.aboveCacheSprite?.destroy(); } catch {}
+    } else {
+      this.belowCacheSprite?.destroy();
+      this.aboveCacheSprite?.destroy();
+      this.belowCacheRT?.destroy(true);
+      this.aboveCacheRT?.destroy(true);
+    }
     this.belowCacheSprite = this.aboveCacheSprite = null;
     this.belowCacheRT = this.aboveCacheRT = null;
     this.stackCache.belowSig = this.stackCache.aboveSig = '';
@@ -1478,7 +1498,7 @@ export class LayerManager {
   private syncStackCache(useMips: boolean, fastMip: boolean) {
     const active = this.activeId ? this.layersMap.get(this.activeId) : undefined;
     if (
-      this.destroyed || this.wrapAroundEnabled || this.stackCacheSuspended || this.adjustmentOrder.length ||
+      this.destroyed || this.isContextLost() || this.wrapAroundEnabled || this.stackCacheSuspended || this.adjustmentOrder.length ||
       this.filterOverlaySprite || this.isolatedGroups.size ||
       !active?.shown || active.adjust || active.display.parent !== this.layersContainer || active.model.clipToBelow ||
       this.rootContainer.getGlobalAlpha() !== 1 || this.rootContainer.getGlobalTint() !== 0xffffff
@@ -1610,6 +1630,7 @@ export class LayerManager {
   }
 
   public setActiveLayer(layerId: string | null) {
+    if (this.isContextLost()) return;
     if (this.activeId !== layerId) this.deactivateStackCache();
     this.activeId = layerId;
     const item = layerId ? this.layersMap.get(layerId) : undefined;
@@ -1619,6 +1640,7 @@ export class LayerManager {
 
   /** Keeps layers in GPU storage until pinned to null. A single ID also requests a whole texture. */
   public pin(reason: string, ids: string | readonly string[] | null) {
+    if (this.isContextLost()) return;
     if (ids === null) {
       this.pins.delete(reason);
       return;
@@ -1649,6 +1671,7 @@ export class LayerManager {
 
   /** @internal Every outside read of a layer's texture: resident from now, possibly written */
   use(item: LayerItem): RenderTexture {
+    if (this.isContextLost()) return this.inactiveTexture();
     if (!this.allowFullCanvasTextures) throw new RangeError('This layer requires a sparse drawing target');
     this.flushPendingReads();
     item.lastUsed = performance.now();
@@ -1689,6 +1712,7 @@ export class LayerManager {
    * scene traversal and cold offscreen tiles reheat smoothly within a per-frame time budget.
    */
   public setViewportBounds(viewportBounds: LayerManager['viewBounds']) {
+    if (this.isContextLost()) return;
     this.viewportBounds = viewportBounds;
     const bounds = this.wrapAroundEnabled
       ? { x0: 0, y0: 0, x1: this.canvasWidth, y1: this.canvasHeight }
@@ -1740,6 +1764,7 @@ export class LayerManager {
   }
 
   public setWrapAround(enabled: boolean): void {
+    if (this.isContextLost()) return;
     if (this.wrapAroundEnabled === enabled) return;
     this.deactivateStackCache();
     this.wrapAroundEnabled = enabled;
@@ -1769,6 +1794,7 @@ export class LayerManager {
   }
 
   public refreshWrapAroundView(): void {
+    if (this.isContextLost()) return;
     if (!this.wrapAroundEnabled) return;
     this.deactivateStackCache();
     const width = this.canvasWidth;
@@ -1827,7 +1853,7 @@ export class LayerManager {
   }
 
   public startProgressiveHydrate() {
-    if (this.destroyed) return;
+    if (this.destroyed || this.isContextLost()) return;
     for (const item of this.layersMap.values()) {
       if (!item.rt && !item.gpu && (item.shown || this.keepWarm(item))) this.stageColdLayer(item);
     }
@@ -1835,7 +1861,7 @@ export class LayerManager {
   }
 
   public resumeViewHydration() {
-    if (this.destroyed) return;
+    if (this.destroyed || this.isContextLost()) return;
     this.clearHydrateSchedule();
     if (this.hydrateInFlight && performance.now() - this.hydrateProgressAt >= HYDRATE_STALL_MS) {
       this.hydrateEpoch++;
@@ -1867,7 +1893,7 @@ export class LayerManager {
 
   private scheduleHydrate() {
     if (
-      this.destroyed || this.hydrateInFlight || this.hydrateRaf || this.hydrateTimer !== null ||
+      this.destroyed || this.isContextLost() || this.hydrateInFlight || this.hydrateRaf || this.hydrateTimer !== null ||
       typeof requestAnimationFrame !== 'function'
     ) return;
     if (!this.deferHydrateWhileDrawing(this.pumpHydrate)) {
@@ -1962,7 +1988,7 @@ export class LayerManager {
 
   private pumpHydrate = () => {
     this.hydrateRaf = 0;
-    if (this.destroyed || this.deferHydrateWhileDrawing(this.pumpHydrate)) return;
+    if (this.destroyed || this.isContextLost() || this.deferHydrateWhileDrawing(this.pumpHydrate)) return;
     const { tiles: batch, isGlobal } = this.collectHydrateBatch();
     if (!batch.length) return;
     if (!isGlobal && !this.hasHydrateBudget()) {
@@ -1971,7 +1997,7 @@ export class LayerManager {
     }
     const epoch = ++this.hydrateEpoch;
     const viewGridAtDecode = this.lastViewGridKey;
-    const current = () => !this.destroyed && epoch === this.hydrateEpoch;
+    const current = () => !this.destroyed && !this.isContextLost() && epoch === this.hydrateEpoch;
     this.hydrateInFlight = true;
     this.hydrateProgressAt = performance.now();
     const finishBatch = () => {
@@ -2040,6 +2066,7 @@ export class LayerManager {
     if (!cpu) return undefined;
     const raw = decodeTile(cpu, SCRATCH);
     const tile = raw && !isEmpty(raw) ? this.uploadColdTile(item, key, col, row, cpu, raw) : undefined;
+    if (this.isContextLost()) return undefined;
     this.removeColdTile(item, key, col, row, cpu);
     return tile;
   }
@@ -2047,6 +2074,7 @@ export class LayerManager {
   private uploadColdTile(item: LayerItem, key: string, col: number, row: number, cpu: CpuTile, raw: Uint8Array) {
     const { w, h } = this.tileSize(col, row);
     const tile = this.addTile(item, col, row, cpu.w < w || cpu.h < h);
+    if (!tile) return undefined;
     this.atlas.writePixels(tile.slot, raw, 0, 0, cpu.w, cpu.h, w, h);
     if (cpu.w === w && cpu.h === h) item.cleanCache.set(key, cpu);
     item.stackRevision++;
@@ -2122,7 +2150,7 @@ export class LayerManager {
               if (!raw || isEmpty(raw)) continue;
               const [col, row] = key.split('_').map(Number);
               const tile = this.uploadColdTile(item, key, col, row, cpu, raw);
-              tempCold.push({ item, key, tile });
+              if (tile) tempCold.push({ item, key, tile });
             }
           }
         }
@@ -2153,10 +2181,11 @@ export class LayerManager {
     }
   }
 
-  private makeTile(item: LayerItem, col: number, row: number, slot?: Slot): GpuTile {
+  private makeTile(item: LayerItem, col: number, row: number, slot?: Slot): GpuTile | undefined {
     this.tileStructureVersion++;
     const { w, h } = this.tileSize(col, row);
     const s = slot ?? this.atlas.alloc(item.lastPage >= 0 ? [item.lastPage] : undefined);
+    if (!s) return undefined;
     item.lastPage = s.page;
     const sprite = new Sprite(this.atlas.view(s, w, h));
     sprite.renderable = item.model.layerType !== 'mask';
@@ -2176,8 +2205,9 @@ export class LayerManager {
   }
 
   /** A new, transparent tile in a warm layer, shown below any previews in its display */
-  private addTile(item: LayerItem, col: number, row: number, clear = true): GpuTile {
+  private addTile(item: LayerItem, col: number, row: number, clear = true): GpuTile | undefined {
     const t = this.makeTile(item, col, row);
+    if (!t) return undefined;
     if (clear) this.atlas.writePixels(t.slot, null, 0, 0, t.w, t.h, t.w, t.h);
     item.gpu!.set(keyOf(col, row), t);
     item.display.addChildAt(t.sprite, 0);
@@ -2228,6 +2258,7 @@ export class LayerManager {
       return;
     }
     const s = this.atlas.alloc([tile.slot.page]);
+    if (!s) return;
     this.atlas.copy(tile.slot, s);
     bak.set(key, s);
     if (clean) bakClean.set(key, clean);
@@ -2284,6 +2315,7 @@ export class LayerManager {
       } else {
         const [col, row] = key.split('_').map(Number);
         const nt = this.makeTile(item, col, row, s);
+        if (!nt) return;
         gpu.set(key, nt);
         item.display.addChildAt(nt.sprite, 0);
       }
@@ -2328,6 +2360,7 @@ export class LayerManager {
     if (!pending?.has(t.slot)) return;
     const oldSlot = t.slot;
     const fresh = this.atlas.alloc([oldSlot.page]);
+    if (!fresh) return;
     this.atlas.copy(oldSlot, fresh);
     let held = this.heldAfterSlots.get(id);
     if (!held) {
@@ -2347,6 +2380,7 @@ export class LayerManager {
   private drawSparse(item: LayerItem, container: Container, x: number, y: number, w: number, h: number,
     ink?: StrokeInk, regions?: readonly Rect[],
   ) {
+    if (this.isContextLost()) return;
     const x0 = Math.max(0, Math.floor(x));
     const y0 = Math.max(0, Math.floor(y));
     const x1 = Math.min(this.canvasWidth, Math.ceil(x + w));
@@ -2392,6 +2426,7 @@ export class LayerManager {
           if (!overlaps) continue; // only its gutter: no tile for that
           this.backup(item, key, undefined);
           t = this.addTile(item, col, row);
+          if (!t) return;
         } else {
           if (item !== this.preview) this.detachIfPendingAfter(item, t);
           this.backup(item, key, t);
@@ -2411,6 +2446,7 @@ export class LayerManager {
    * a mixer brush reading under the dabs, a selection mask), otherwise tile by tile.
    */
   public drawTarget(layerId: string, opts?: { whole?: boolean; ink?: StrokeInk }): BrushTarget | null {
+    if (this.isContextLost()) return null;
     const item = this.layersMap.get(layerId);
     // Adjustment layers have no pixels to draw on (their mask layer does)
     if (!item || item.adjust) return null;
@@ -2445,7 +2481,9 @@ export class LayerManager {
     const tile: { col: number; row: number; slot?: Slot; cpu?: CpuTile } = ink.get(key) ?? { col, row };
     const { w, h } = this.tileSize(col, row);
     if (!tile.slot) {
-      tile.slot = this.atlas.alloc();
+      const slot = this.atlas.alloc();
+      if (!slot) return;
+      tile.slot = slot;
       this.atlas.writePixels(tile.slot, tile.cpu ? decodeTile(tile.cpu, SCRATCH) : null, 0, 0, w, h);
       tile.cpu = undefined;
     }
@@ -2464,6 +2502,7 @@ export class LayerManager {
   }
 
   public async readStrokeInk(ink: StrokeInk): Promise<TileData[]> {
+    if (this.isContextLost()) return [];
     const reader = this.reader;
     try {
       if (!reader) return [];
@@ -2500,6 +2539,7 @@ export class LayerManager {
    * with the drawing: they hold the pixels as of this call). `before` reads the pre-edit state.
    */
   public readAsync(layerId: string, rects: Rect[], which: 'after' | 'before' = 'after'): Promise<Uint8Array[]> {
+    if (this.isContextLost()) return Promise.resolve(rects.map(() => new Uint8Array(0)));
     const item = this.layersMap.get(layerId);
     const reader = this.reader;
     if (!item || !reader) return Promise.resolve(rects.map((r) => new Uint8Array(Math.max(0, r.w * r.h * 4))));
@@ -2701,6 +2741,7 @@ export class LayerManager {
 
   /** Raw tiles (premultiplied) of a layer, read without stalling; `before` = as of the last sync */
   public readTilesAsync(layerId: string, coords: TileCoord[], which: 'after' | 'before' = 'after'): Promise<TileData[]> {
+    if (this.isContextLost()) return Promise.resolve([]);
     const sizes = coords.map((c) => (c.col >= 0 && c.row >= 0 && c.col < this.cols && c.row < this.rows ? this.tileSize(c.col, c.row) : { w: 0, h: 0 }));
     const rects = coords.map((c, i) => ({ x: c.col * TS, y: c.row * TS, w: sizes[i].w, h: sizes[i].h }));
     const item = this.layersMap.get(layerId);
@@ -2711,6 +2752,7 @@ export class LayerManager {
         col: c.col, row: c.row, width: sizes[i].w, height: sizes[i].h,
         compression: 'raw' as const, data: pxs[i], byteLength: pxs[i].byteLength,
       }));
+      if (this.isContextLost()) return [];
       if (writingBack && !this.cleanWritebackInFlight && item.version === version && !item.bak && !item.destroyed) {
         // The caller owns the returned buffers and may transfer them to its commit worker.
         const copy = tiles.filter((t) => item.gpu?.has(keyOf(t.col, t.row)) && !item.cleanCache.has(keyOf(t.col, t.row)))
@@ -2733,6 +2775,7 @@ export class LayerManager {
    * snapshots without making huge sparse layers resident). Returns null when tile is empty.
    */
   public readTileSync(layerId: string, col: number, row: number, which: 'after' | 'before' = 'before'): Uint8Array | null {
+    if (this.isContextLost()) return null;
     if (col < 0 || row < 0 || col >= this.cols || row >= this.rows) return null;
     const item = this.layersMap.get(layerId);
     if (!item) return null;
@@ -2778,6 +2821,7 @@ export class LayerManager {
   }
 
   public stampCanvasOnLayer(layerId: string, source: HTMLCanvasElement, x: number, y: number): boolean {
+    if (this.isContextLost()) return false;
     const item = this.layersMap.get(layerId);
     if (!item || item.adjust || this.destroyed) return false;
     this.stampCanvas(item, source, x, y);
@@ -2792,7 +2836,7 @@ export class LayerManager {
     const layers = [sourceId, targetId, ...(maskId ? [maskId] : [])].map((id) => ({ id, item: this.layersMap.get(id) }));
     if (layers.some(({ item }) => !item)) return false;
     const versions = layers.map(({ item }) => item!.version);
-    const current = () => !this.destroyed && layers.every(({ id, item }, index) =>
+    const current = () => !this.destroyed && !this.isContextLost() && layers.every(({ id, item }, index) =>
       this.layersMap.get(id) === item && item!.version === versions[index]);
     const create = () => RenderTexture.create({ width: TS, height: TS, resolution: 1 });
     const source = create();
@@ -2833,6 +2877,7 @@ export class LayerManager {
   }
 
   private writeInto(item: LayerItem, x: number, y: number, w: number, h: number, px: Uint8Array | null) {
+    if (this.isContextLost()) return;
     if (w <= 0 || h <= 0) return;
     if (item.rt && item !== this.preview) {
       this.upload(this.use(item), [{ x, y, w, h, raw: px ?? new Uint8Array(w * h * 4) }]);
@@ -2862,6 +2907,7 @@ export class LayerManager {
           if (!sub) continue; // transparent onto nothing
           this.backup(item, key, undefined);
           t = this.addTile(item, col, row);
+          if (!t) return;
         } else {
           if (item !== this.preview) this.detachIfPendingAfter(item, t);
           this.backup(item, key, t);
@@ -2879,6 +2925,7 @@ export class LayerManager {
 
   /** Replaces rectangles of a texture with premultiplied RGBA (no blending) */
   private upload(target: RenderTexture, parts: Array<{ x: number; y: number; w: number; h: number; raw: Uint8Array }>, clear = false) {
+    if (this.isContextLost()) return;
     if (!parts.length && !clear) return;
     if (clear) this.clearTexture(target);
     if (!parts.length) return;
@@ -2934,6 +2981,7 @@ export class LayerManager {
   }
 
   private read(texture: RenderTexture, x: number, y: number, w: number, h: number): Uint8Array {
+    if (this.isContextLost()) return new Uint8Array(0);
     const view = new Texture({ source: texture.source, frame: new Rectangle(x, y, w, h) });
     const { pixels } = this.renderer.extract.pixels({ target: view });
     view.destroy(false);
@@ -2962,7 +3010,7 @@ export class LayerManager {
 
   /** Sparse → one canvas-sized texture (GPU copy of the tiles, or decoded from the CPU) */
   private makeResident(item: LayerItem) {
-    if (item.rt || item.destroyed) return;
+    if (item.rt || item.destroyed || this.isContextLost()) return;
     if (!this.allowFullCanvasTextures) {
       if (!item.gpu) this.stageColdLayer(item);
       return;
@@ -3056,6 +3104,7 @@ export class LayerManager {
       const raw = raws[i] ?? (viewCullWarm ? decodeTile(t, SCRATCH) : null);
       if (!raw || isEmpty(raw)) return;
       const tile = this.makeTile(item, col, row);
+      if (!tile) return;
       tile.lastSeenMs = now;
       this.atlas.writePixels(tile.slot, raw, 0, 0, t.w, t.h, tile.w, tile.h);
       gpu.set(key, tile);
@@ -3090,6 +3139,7 @@ export class LayerManager {
       const raw = decodeTile(t, SCRATCH); // uploaded right away (writePixels renders before the next decode)
       if (!raw || isEmpty(raw)) continue;
       const tile = this.makeTile(item, col, row);
+      if (!tile) return;
       tile.lastSeenMs = now;
       this.atlas.writePixels(tile.slot, raw, 0, 0, t.w, t.h, tile.w, tile.h);
       gpu.set(key, tile);
@@ -3106,6 +3156,7 @@ export class LayerManager {
    * next animation frames). A layer shown before its decode lands is thawed on the spot instead.
    */
   public prefetch(layerIds: string[]) {
+    if (this.isContextLost()) return;
     let available = this.prefetchLayers;
     for (const item of this.layersMap.values()) if (item.decoding) available--;
     for (const id of layerIds) {
@@ -3124,7 +3175,7 @@ export class LayerManager {
       void decodeTiles(selected.map(([, t]) => ({ data: t.data, compression: t.compression, w: t.w, h: t.h })))
         .then((raws) => {
           item.decoding = false;
-          if (item.destroyed || item.rt || item.gpu || item.version !== version) return;
+          if (item.destroyed || this.isContextLost() || item.rt || item.gpu || item.version !== version) return;
           if (byViewport) {
             const decoded = new Map(selected.map(([key], index) => [key, raws[index]]));
             this.warmFrom(item, entries, entries.map(([key]) => decoded.get(key) ?? null));
@@ -3140,6 +3191,7 @@ export class LayerManager {
   }
 
   public ingestSnapshotTiles(layerId: string, tiles: TileData[]) {
+    if (this.isContextLost()) return;
     const item = this.layersMap.get(layerId);
     if (!item || item.adjust || !tiles?.length) return;
     if (item.rt || item.gpu?.size || item.bak?.size) {
@@ -3171,6 +3223,7 @@ export class LayerManager {
     concurrency?: TileConcurrencyContext,
     predecoded?: WeakMap<TileData, Uint8Array | null>
   ) {
+    if (this.isContextLost()) return;
     const item = this.layersMap.get(layerId);
     if (!item || item.adjust || !tiles?.length) return;
     // Checkpoint and replay callers use applyTiles too. A full tile can replace the cold
@@ -3282,6 +3335,7 @@ export class LayerManager {
             let nextBak = bakSlot;
             if (!nextBak) {
               nextBak = this.atlas.alloc(tile ? [tile.slot.page] : item.lastPage >= 0 ? [item.lastPage] : undefined);
+              if (!nextBak) return;
               item.bak.set(key, nextBak);
               if (t.width < w || t.height < h) {
                 this.atlas.writePixels(nextBak, null, 0, 0, w, h, w, h);
@@ -3341,6 +3395,7 @@ export class LayerManager {
         item.coldTiles.delete(key);
         const created = !tile;
         if (!tile) tile = this.addTile(item, t.col, t.row, false);
+        if (!tile) return;
         if (created && (t.width < tile.w || t.height < tile.h)) {
           this.atlas.writePixels(tile.slot, null, 0, 0, tile.w, tile.h, tile.w, tile.h);
         }
@@ -3384,6 +3439,7 @@ export class LayerManager {
   }
 
   private tick = () => {
+    if (this.isContextLost()) return;
     const now = performance.now();
     if ((this.belowCacheRT || this.aboveCacheRT) && now - this.stackCache.lastUsedMs > SCRATCH_IDLE_MS) {
       this.releaseStackCache();
@@ -3472,7 +3528,7 @@ export class LayerManager {
    * offscreen tiles down to 85% low-water target (clean-first, zero-readPixels prioritized).
    */
   public enforceTileLruBudgetNow(trimAllPooledPages = true): number {
-    if (this.destroyed || this.wrapAroundEnabled || this.evictingOffscreen || !this.viewBounds) return 0;
+    if (this.destroyed || this.isContextLost() || this.wrapAroundEnabled || this.evictingOffscreen || !this.viewBounds) return 0;
     let totalGpuTiles = 0;
     for (const item of this.layersMap.values()) totalGpuTiles += item.gpu?.size ?? 0;
     const atlasBytes = this.atlas.stats().activeBytes;
@@ -3496,6 +3552,7 @@ export class LayerManager {
 
   /** Evicts least-recently-viewed offscreen tiles from warm layers into `coldTiles` without blocking */
   private evictOffscreenGpuTiles(excess: number): number {
+    if (this.isContextLost()) return 0;
     if (excess <= 0 || !this.viewBounds) return 0;
     const candidates: Array<{ item: LayerItem; key: string; tile: GpuTile; lastSeen: number; clean: boolean }> = [];
     for (const item of this.layersMap.values()) {
@@ -3558,7 +3615,7 @@ export class LayerManager {
           parts.forEach((p, idx) => {
             const raw = pxs[idx];
             if (
-              this.destroyed ||
+              this.destroyed || this.isContextLost() ||
               p.item.destroyed ||
               p.item.rt ||
               !p.item.gpu ||
@@ -3599,7 +3656,7 @@ export class LayerManager {
   private pump = () => {
     this.jobTimer = null;
     const job = this.job;
-    if (!job || this.destroyed) return;
+    if (!job || this.destroyed || this.isContextLost()) return;
     if (job.reading) return;
     if (this.isActivelyDrawing() || performance.now() - this.lastInteractionAt < 1200) {
       this.jobTimer = setTimeout(this.pump, 350);
@@ -3615,7 +3672,9 @@ export class LayerManager {
     this.job = null;
     if (this.jobTimer) clearTimeout(this.jobTimer);
     this.jobTimer = null;
-    if (job?.kind === 'park') for (const t of job.tiles.values()) this.freeTile(t);
+    if (job?.kind === 'park' && !this.isContextLost()) {
+      for (const t of job.tiles.values()) this.freeTile(t);
+    }
   }
 
   private finishPark(job: Extract<Job, { kind: 'park' }>) {
@@ -3680,6 +3739,7 @@ export class LayerManager {
                 const w = Math.min(TS, chunkW - localX);
                 if (isEmpty(strip, chunkW, localX, w, h)) continue;
                 const tile = this.makeTile(item, col, row);
+                if (!tile) return;
                 let tileBuf: Uint8Array;
                 if (w === chunkW) {
                   tileBuf = strip;
@@ -3725,6 +3785,7 @@ export class LayerManager {
         const w = Math.min(TS, W - x);
         if (isEmpty(strip, W, x, w, h)) continue;
         const tile = this.makeTile(item, col, job.next);
+        if (!tile) return;
         const view = new Texture({ source: item.rt.source, frame: new Rectangle(x, y, w, h) });
         this.atlas.write(tile.slot, view, 0, 0, w, h, w, h);
         view.destroy(false);
@@ -3848,6 +3909,7 @@ export class LayerManager {
 
   /** Copies every pixel of `src` into same-sized `dst` without linear sampling drift on large canvases */
   private copyInto(src: RenderTexture, dst: RenderTexture) {
+    if (this.isContextLost()) return;
     const r = this.renderer as unknown as {
       gl?: WebGLRenderingContext;
       texture?: { _activateLocation?: (loc: number) => void; _activeTextureLocation?: number };
@@ -3892,6 +3954,7 @@ export class LayerManager {
   /** A new texture holding a copy of src */
   /** @internal */
   copyTexture(src: RenderTexture): RenderTexture {
+    if (this.isContextLost()) return this.inactiveTexture();
     const rt = RenderTexture.create({ width: src.width, height: src.height, resolution: 1 });
     this.copyInto(src, rt);
     return rt;
@@ -4011,6 +4074,7 @@ export class LayerManager {
   }
 
   public getLayerItem(layerId: string): PixiLayerItem | undefined {
+    if (this.isContextLost()) return undefined;
     return this.layersMap.get(layerId);
   }
 
@@ -4031,6 +4095,7 @@ export class LayerManager {
   }
 
   private stampCanvas(item: LayerItem, canvas: HTMLCanvasElement, x: number, y: number) {
+    if (this.isContextLost()) return;
     const rect = this.clipCompositeRect({ x, y, w: canvas.width, h: canvas.height });
     if (!rect.w || !rect.h) return;
     if (!item.rt && !item.gpu) this.stageColdLayer(item);
@@ -4197,6 +4262,7 @@ export class LayerManager {
    * up during the edit (nothing is copied: only tiles changed since are ever copied, on first write).
    */
   public syncPingPong(layerId: string) {
+    if (this.isContextLost()) return;
     const item = this.layersMap.get(layerId);
     if (!item) return;
     if (!item.rt) {
@@ -4228,6 +4294,7 @@ export class LayerManager {
 
   /** Back to the state of the last sync (a cancelled stroke or transform) */
   public revertToPingPong(layerId: string) {
+    if (this.isContextLost()) return;
     const item = this.layersMap.get(layerId);
     if (!item) return;
     if (!item.rt) {
@@ -4453,6 +4520,7 @@ export class LayerManager {
   }
 
   public setFilterOverlay(texture: RenderTexture | null, zIndex = 1e6, replaceLayerId?: string) {
+    if (this.isContextLost()) return;
     this.deactivateStackCache();
     this.setFilterUnderlayVisible(true);
     if (!texture) {
@@ -4594,6 +4662,7 @@ export class LayerManager {
    * creating redundant full-size 2D canvas copies when WebGL PBO readback is available.
    */
   public async readVisibleCompositeAsync(includeBackground = false, releaseCompositeAfter = false): Promise<Uint8Array> {
+    if (this.isContextLost()) return new Uint8Array(0);
     const canReadWhole = this.allowFullCanvasTextures && !this.isolatedGroups.size && this.reader &&
       [...this.layersMap.values()].reduce((total, item) =>
         total + (item.shown || item.model.layerType === 'mask' ? item.coldTiles.size : 0), 0) <= FULL_COMPOSITE_COLD_LIMIT;
@@ -4643,6 +4712,7 @@ export class LayerManager {
    * (freed when idle). Live previews are not part of it.
    */
   public getCompositeTexture(includeBackground = false): RenderTexture {
+    if (this.isContextLost()) return this.inactiveTexture();
     this.updateAdjustmentScopes(true); // whole-canvas scope composites for adjustment layers
     const target = this.ensureComposite();
     if (this.compositeScale < 1 || this.isolatedGroups.size) {
@@ -4848,6 +4918,7 @@ export class LayerManager {
             const raw = decodeTile(cpu, SCRATCH);
             if (!raw || isEmpty(raw)) continue;
             const slot = this.atlas.alloc();
+            if (!slot) continue;
             this.atlas.writePixels(slot, raw, 0, 0, cpu.w, cpu.h);
             const sprite = new Sprite(this.atlas.view(slot, cpu.w, cpu.h));
             sprite.label = TILE_LABEL;
@@ -4908,6 +4979,7 @@ export class LayerManager {
   }
 
   private async readStackRegions(rects: readonly Rect[], includeBackground: boolean, groupId?: string): Promise<Uint8Array[]> {
+    if (this.isContextLost()) return rects.map(() => new Uint8Array(0));
     const clipped = rects.map((rect) => this.clipCompositeRect(rect));
     const bytes = clipped.reduce((sum, rect) => sum + rect.w * rect.h * 4, 0);
     if (bytes > (this.deviceProfile.isConstrained ? 64 : 512) * 1048576) {
@@ -4929,11 +5001,12 @@ export class LayerManager {
       this.pendingReadCount++;
       try {
         for (const part of chunks) {
-          if (this.destroyed) break;
+          if (this.destroyed || this.isContextLost()) return rects.map(() => new Uint8Array(0));
           if (target.width !== part.w || target.height !== part.h) target.resize(part.w, part.h);
           this.renderCompositeChunk(target, part, includeBackground, groupId);
           const local = { x: 0, y: 0, w: part.w, h: part.h };
           const pixels = this.reader ? (await this.reader(target, [local]))[0] : this.read(target, 0, 0, part.w, part.h);
+          if (this.isContextLost()) return rects.map(() => new Uint8Array(0));
           if (!output) { result.push(pixels); break; }
           for (let row = 0; row < part.h; row++) {
             const offset = ((part.y - rect.y + row) * rect.w + part.x - rect.x) * 4;
@@ -4941,8 +5014,8 @@ export class LayerManager {
           }
         }
       } finally {
-        this.pendingReadCount--;
-        target.destroy(true);
+        this.pendingReadCount = Math.max(0, this.pendingReadCount - 1);
+        if (!this.isContextLost()) target.destroy(true);
       }
       if (output) result.push(output);
       else if (this.destroyed) return [];
@@ -4974,7 +5047,7 @@ export class LayerManager {
             const raw = decodeTile(cpu, SCRATCH);
             if (!raw || isEmpty(raw)) continue;
             const tile = this.uploadColdTile(item, key, col, row, cpu, raw);
-            temporary.push([key, cpu, tile]);
+            if (tile) temporary.push([key, cpu, tile]);
           }
           this.renderer.render({ container: includeBackground ? this.rootContainer : this.layersContainer, target, clear: false });
         } finally {
@@ -5007,6 +5080,7 @@ export class LayerManager {
    * layer (tiles only on the CPU) is decoded when the page is idle and reported via onThumbnail.
    */
   public getLayerThumbnail(layerId: string, maxSide = 64, fromRemote = false): string | null {
+    if (this.isContextLost()) return null;
     const item = this.layersMap.get(layerId);
     // Adjustment layers have no pixels: the layer panel shows their kind's icon
     if (!item || item.adjust) return null;
@@ -5057,7 +5131,7 @@ export class LayerManager {
   }
 
   private scheduleThumbDrain(local: boolean, delay = LOCAL_THUMB_INTERVAL_MS) {
-    if (this.thumbsPaused || this.destroyed) return;
+    if (this.thumbsPaused || this.destroyed || this.isContextLost()) return;
     if (this.thumbTimer) {
       if (this.thumbTimerLocal || !local) return;
       clearTimeout(this.thumbTimer);
@@ -5068,7 +5142,7 @@ export class LayerManager {
 
   private drainThumbs = () => {
     this.thumbTimer = null;
-    if (this.destroyed) return;
+    if (this.destroyed || this.isContextLost()) return;
     if (this.thumbsPaused) return;
     const now = performance.now();
     // Pick a local/active item first so user feedback stays snappy while remote thumbs yield
@@ -5110,7 +5184,7 @@ export class LayerManager {
   private async generateThumbnail(id: string, item: LayerItem, thumb: ThumbVersion) {
     item.thumbPending = thumb;
     const current = () =>
-      !this.destroyed && this.layersMap.get(id) === item && item.thumbPending === thumb &&
+      !this.destroyed && !this.isContextLost() && this.layersMap.get(id) === item && item.thumbPending === thumb &&
       (item.thumb?.version ?? -1) <= thumb.version;
     try {
       const canvas = await this.renderThumbAsync(item, thumb.width, thumb.height);
@@ -5286,6 +5360,7 @@ export class LayerManager {
       const own = rt;
       return read
         .then(([px]) => {
+          if (this.isContextLost()) return null;
           own.destroy(true);
           if (typeof document === 'undefined') return null;
           const out = new Uint8ClampedArray(thumbWidth * thumbHeight * 4);
@@ -5304,6 +5379,7 @@ export class LayerManager {
           return canvas;
         })
         .catch((err) => {
+          if (this.isContextLost()) return null;
           console.warn('[LayerManager] Thumbnail read error:', err);
           if (!own.destroyed) own.destroy(true);
           return null;
@@ -5353,6 +5429,7 @@ export class LayerManager {
    * resident: ten sparse 10000×8000 layers exported one by one never need ten full textures.
    */
   public layerToCanvas(layerId: string): HTMLCanvasElement | null {
+    if (this.isContextLost()) return null;
     const item = this.layersMap.get(layerId);
     if (!item || item.adjust) return null;
     const canvas = document.createElement('canvas');
@@ -5400,7 +5477,7 @@ export class LayerManager {
     const cols = this.cols;
     const rows = this.rows;
     const checkCurrent = () => {
-      if (this.destroyed || this.layersMap.get(id) !== item || item.version !== version ||
+      if (this.destroyed || this.isContextLost() || this.layersMap.get(id) !== item || item.version !== version ||
           this.canvasWidth !== canvasWidth || this.canvasHeight !== canvasHeight) {
         throw new Error('Layer changed while its pixels were being exported');
       }
@@ -5489,6 +5566,7 @@ export class LayerManager {
   }
 
   public async exportLayerTilesAsync(layerId: string): Promise<TileData[]> {
+    if (this.isContextLost()) return [];
     const item = this.layersMap.get(layerId);
     if (!item || item.model.layerType === 'adjustment' || item.model.layerType === 'group') return [];
     if (!item.rt && !item.gpu) {
@@ -5506,6 +5584,7 @@ export class LayerManager {
   }
 
   public async readLayerCroppedPixelsAsync(layerId: string): Promise<CroppedLayerPixels | null> {
+    if (this.isContextLost()) return null;
     const item = this.layersMap.get(layerId);
     if (!item || item.model.layerType === 'adjustment' || item.model.layerType === 'group') return null;
     const tiles: ExportTile[] = [];
@@ -5580,6 +5659,7 @@ export class LayerManager {
   }
 
   public clearLayer(layerId: string) {
+    if (this.isContextLost()) return;
     const item = this.layersMap.get(layerId);
     if (!item) return;
     this.flushPendingReads();
@@ -5609,7 +5689,7 @@ export class LayerManager {
     maxSide = 220, options: CanvasThumbnailOptions = {},
   ): Promise<string | null> {
     const startVersion = this.getVisibleCompositeVersion();
-    const current = () => !this.destroyed && this.getVisibleCompositeVersion() === startVersion;
+    const current = () => !this.destroyed && !this.isContextLost() && this.getVisibleCompositeVersion() === startVersion;
     if (!current() || typeof document === 'undefined' || !Number.isFinite(maxSide) || maxSide < 1) return null;
     const { mimeType = 'image/jpeg', quality = 0.82 } = options;
     const w = this.canvasWidth;
@@ -5651,7 +5731,7 @@ export class LayerManager {
       if (current()) console.warn('[LayerManager] Canvas thumbnail failed:', err);
       return null;
     } finally {
-      if (small && !small.destroyed) small.destroy(true);
+      if (small && !small.destroyed && !this.isContextLost()) small.destroy(true);
       if (canvas) canvas.width = canvas.height = 0;
     }
   }
@@ -5745,7 +5825,7 @@ export class LayerManager {
   private scheduleNavigatorFullBuild(key: string, tw: number, th: number, scale: number) {
     const epoch = ++this.navigatorBuildEpoch;
     this.navigatorBuildKey = key;
-    const current = () => !this.destroyed && epoch === this.navigatorBuildEpoch &&
+    const current = () => !this.destroyed && !this.isContextLost() && epoch === this.navigatorBuildEpoch &&
       key === `${tw}x${th}:${this.getVisibleCompositeVersion()}`;
     void this.buildColdPreview(tw, th, scale, current).then((frame) => {
       if (!frame) return;
@@ -5914,7 +5994,7 @@ export class LayerManager {
   }
 
   public renderNavigatorPreview(targetCanvas: HTMLCanvasElement, maxSide = 280): boolean {
-    if (this.destroyed || !Number.isFinite(maxSide) || maxSide < 1) return false;
+    if (this.destroyed || this.isContextLost() || !Number.isFinite(maxSide) || maxSide < 1) return false;
     try {
       const scale = Math.min(1, maxSide / Math.max(this.canvasWidth, this.canvasHeight));
       const tw = Math.max(1, Math.round(this.canvasWidth * scale));
@@ -5952,6 +6032,7 @@ export class LayerManager {
 
   /** Small JPEG of the whole canvas (background + visible layers) for the canvas switcher. */
   public getCanvasThumbnail(maxSide = 220, options: CanvasThumbnailOptions = {}): string | null {
+    if (this.isContextLost()) return null;
     this.updateAdjustmentScopes(true); // whole-canvas scope composites for adjustment layers
     const previewVisible = this.previewContainer.visible;
     try {
@@ -5990,6 +6071,7 @@ export class LayerManager {
     includeBackground = false,
     maxSide = 96,
   ): Promise<{ pixels: Uint8Array; width: number; height: number; origWidth: number; origHeight: number } | null> {
+    if (this.isContextLost()) return null;
     this.updateAdjustmentScopes(true);
     const w = this.canvasWidth;
     const h = this.canvasHeight;
@@ -6045,6 +6127,7 @@ export class LayerManager {
 
   /** Full-size picture as shown (background, masks, current animation frames), for GIF / video / sequence / cel export */
   public renderCompositeCanvas(options?: { transparent?: boolean }): HTMLCanvasElement {
+    if (this.isContextLost()) return document.createElement('canvas');
     const w = this.canvasWidth;
     const h = this.canvasHeight;
     if (this.deviceProfile.isConstrained && w * h > 16_777_216) {
@@ -6134,21 +6217,114 @@ export class LayerManager {
     item.display.destroy({ children: true });
   }
 
-  public destroy() {
-    this.flushPendingReads();
-    this.destroyed = true;
+  public isContextLost(): boolean {
+    return this.contextLost || Boolean((this.renderer as { gl?: WebGLRenderingContext }).gl?.isContextLost());
+  }
+
+  // Some texture getters are non-nullable. This placeholder is never submitted to the retired renderer.
+  private inactiveTexture(): RenderTexture {
+    return this.lostTexture ??= RenderTexture.create({ width: 1, height: 1, resolution: 1 });
+  }
+
+  private stopBackgroundWork() {
     this.hydrateEpoch++;
     this.clearHydrateSchedule();
     this.hydrateUpload = null;
     this.hydrateInFlight = false;
-    if (this.sharpMipTimer) clearTimeout(this.sharpMipTimer);
-    this.releaseStackCache();
-    this.releaseWrapAroundView();
+    if (this.sharpMipTimer !== null) clearTimeout(this.sharpMipTimer);
+    this.sharpMipTimer = null;
     clearInterval(this.tickTimer);
-    if (this.thumbTimer) clearTimeout(this.thumbTimer);
+    if (this.thumbTimer !== null) clearTimeout(this.thumbTimer);
+    this.thumbTimer = null;
+    this.thumbQueue.clear();
+    this.navigatorBuildEpoch++;
+    this.navigatorBuildKey = '';
+    this.abortJob();
+  }
+
+  public handleContextLost(): LayerContextRecoverySnapshot {
+    this.contextLost = true;
+    this.stopBackgroundWork();
+    const tilesByLayer = new Map<string, TileData[]>();
+    const dirtyLayerIds = new Set<string>();
+    const releaseItem = (item: LayerItem) => {
+      const filters = [
+        item.layerColorFilter, item.layerEffectsFilter, item.blendFilter?.filter,
+        item.screentoneFilter, item.onionFilter, item.adjust?.filter,
+        ...(item.maskFilters?.values() ?? []),
+      ];
+      item.display.filters = null;
+      for (const filter of filters) {
+        try { filter?.destroy(); } catch {}
+      }
+      item.layerColorFilter = item.layerEffectsFilter = item.blendFilter = null;
+      item.screentoneFilter = item.onionFilter = null;
+      item.maskFilters = undefined;
+      item.gpu = item.rt = item.pp = item.bak = item.bakClean = item.adjust = null;
+      item.sprite.texture = Texture.EMPTY;
+      // Tile sprites and adjustment scopes still reference the old renderer's textures.
+      item.display.removeChildren();
+    };
+
+    for (const [layerId, item] of this.layersMap) {
+      const tiles = new Map<string, TileData>();
+      for (const cache of [item.cleanCache, item.coldTiles, item.cpu, item.bakClean]) {
+        for (const [key, tile] of cache ?? []) {
+          if (!tile || tiles.has(key)) continue;
+          const [col, row] = key.split('_').map(Number);
+          // Cache entries own their payload; clearing the maps leaves these buffers valid.
+          tiles.set(key, {
+            col, row, width: tile.w, height: tile.h, compression: tile.compression,
+            data: tile.data, byteLength: tile.data.byteLength,
+          });
+        }
+      }
+      tilesByLayer.set(layerId, [...tiles.values()]);
+      const hadUncachedGpu = Boolean(item.rt) ||
+        (item.gpu ? Array.from(item.gpu.keys()).some((key) => !item.cleanCache.has(key)) : false);
+      if (hadUncachedGpu || item.bak?.size) dirtyLayerIds.add(layerId);
+      releaseItem(item);
+    }
+    releaseItem(this.preview);
+    this.releaseStackCache();
+    this.mips.handleContextLost();
+    this.atlas.handleContextLost();
+    return { tilesByLayer, dirtyLayerIds };
+  }
+
+  public destroy() {
+    if (this.destroyed) return;
+    if (!this.contextLost && this.isContextLost()) this.handleContextLost();
+    this.flushPendingReads();
+    this.destroyed = true;
+    this.stopBackgroundWork();
     for (const url of this.thumbBlobUrls) URL.revokeObjectURL(url);
     this.thumbBlobUrls.clear();
-    this.abortJob();
+    if (this.contextLost) {
+      this.layersMap.clear();
+      this.isolatedGroups.clear();
+      this.sparseMaskSamples.clear();
+      this.sparsePreviews.clear();
+      this.previewPainters.clear();
+      this.previewParticlePool = [];
+      this.filterUnderlay.clear();
+      this.heldBakSlots.clear();
+      this.pendingBakReads.clear();
+      this.heldAfterSlots.clear();
+      this.pendingAfterSlots.clear();
+      this.pendingReadCount = 0;
+      this.reader = null;
+      this.onFlushReads = undefined;
+      this.onThumbnail = this.onStageChange = this.onNavigatorChange = null;
+      this.compositeRT = this.thumbRT = this.navigatorRT = this.wrapRT = this.lostTexture = null;
+      this.filterOverlaySprite = this.paperCheckerGraphic = null;
+      if (this.navigatorCacheCanvas) this.navigatorCacheCanvas.width = this.navigatorCacheCanvas.height = 0;
+      this.navigatorCacheCanvas = null;
+      try { this.rootContainer.destroy({ children: true }); } catch {}
+      return;
+    }
+    this.releaseStackCache();
+    this.releaseWrapAroundView();
     this.setFilterOverlay(null);
     this.compositeRT?.destroy(true);
     this.compositeRT = null;

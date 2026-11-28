@@ -74,6 +74,7 @@ export class TileAtlas {
   private uploadSprite: Sprite | null = null;
   private uploadHolder: Container | null = null;
   private magFilter: MagFilter = 'linear';
+  private contextLost = false;
 
   constructor(
     private renderer: Renderer,
@@ -91,6 +92,7 @@ export class TileAtlas {
 
   /** Releases idle pooled atlas RenderTextures back to GPU VRAM */
   public trimPool(maxIdleMs = 0, targetCount = 0): number {
+    if (this.isContextLost()) return 0;
     const now = performance.now();
     let freed = 0;
     while (this.pagePool.length > targetCount) {
@@ -112,6 +114,7 @@ export class TileAtlas {
 
   /** Zoomed in far, pages are sampled 'nearest' (sharp pixels); copies are 1:1 and unaffected */
   setMagFilter(mode: MagFilter) {
+    if (this.isContextLost()) return;
     if (this.magFilter === mode) return;
     this.magFilter = mode;
     for (const p of this.pages) if (p) applyMagFilter(p.rt, mode);
@@ -119,7 +122,8 @@ export class TileAtlas {
   }
 
   /** A free slot, from one of `prefer` (the layer's pages) if any has room */
-  alloc(prefer?: Iterable<number>): Slot {
+  alloc(prefer?: Iterable<number>): Slot | null {
+    if (this.isContextLost()) return null;
     let pageIndex = -1;
     for (const p of prefer ?? []) {
       if (this.pages[p]?.free.length) {
@@ -153,6 +157,7 @@ export class TileAtlas {
 
   /** The slot goes back to its page; an empty page is returned to the warm reuse pool or freed */
   free(slot: Slot) {
+    if (this.isContextLost()) return;
     const page = this.pages[slot.page];
     if (!page) return;
     page.free.push(slot.index);
@@ -186,6 +191,7 @@ export class TileAtlas {
    * pixel is (tx, ty). The gutter receives what falls just outside the tile, as a neighbour would.
    */
   draw(slot: Slot, container: Container, tx: number, ty: number) {
+    if (this.isContextLost()) return;
     const target = this.target(slot);
     this.renderer.render({ container, target, clear: false, transform: new Matrix().translate(GUTTER - tx, GUTTER - ty) });
     target.destroy(false);
@@ -197,6 +203,7 @@ export class TileAtlas {
    * are also copied into the gutter: exactly one texel out, the edge row or column stretched beyond.
    */
   write(slot: Slot, source: Texture, ox: number, oy: number, w: number, h: number, tileW = TS, tileH = TS) {
+    if (this.isContextLost()) return;
     const holder = new Container();
     const views: Texture[] = [];
     const add = (tex: Texture, x: number, y: number, sw: number, sh: number) => {
@@ -251,6 +258,7 @@ export class TileAtlas {
 
   /** write() for premultiplied RGBA bytes; null clears to transparent */
   writePixels(slot: Slot, px: Uint8Array | null, ox: number, oy: number, w: number, h: number, tileW = TS, tileH = TS) {
+    if (this.isContextLost()) return;
     // Fast zero-alloc path for full-tile uploads (including clamped edge/corner tiles <= TS): packs
     // the whole slot on CPU (tile, clamped gutter, the rest of a canvas-edge tile's slot cleared)
     // and streams it directly via gl.texSubImage2D (no FBO switch or shader draw).
@@ -366,6 +374,7 @@ export class TileAtlas {
 
   /** dst becomes a copy of src, gutter included (through a scratch texture: both may share a page) */
   copy(src: Slot, dst: Slot) {
+    if (this.isContextLost()) return;
     this.scratch ??= RenderTexture.create({ width: PITCH, height: PITCH, resolution: 1 });
     const from = this.target(src);
     const s = new Sprite(from);
@@ -420,16 +429,27 @@ export class TileAtlas {
     };
   }
 
+  public isContextLost(): boolean {
+    return this.contextLost || Boolean((this.renderer as { gl?: WebGLRenderingContext }).gl?.isContextLost());
+  }
+
+  public handleContextLost(): void {
+    this.contextLost = true;
+    this.destroy();
+  }
+
   destroy() {
-    for (const p of this.pages) p?.rt.destroy(true);
+    if (!this.isContextLost()) {
+      for (const page of this.pages) page?.rt.destroy(true);
+      for (const pooled of this.pagePool) pooled.rt.destroy(true);
+      this.zero?.destroy(true);
+      this.zeroGutter?.destroy(true);
+      this.paddedTex?.destroy(true);
+      this.scratch?.destroy(true);
+    }
+    try { this.uploadHolder?.destroy({ children: true }); } catch {}
     this.pages = [];
-    for (const pooled of this.pagePool) pooled.rt.destroy(true);
     this.pagePool = [];
-    this.zero?.destroy(true);
-    this.zeroGutter?.destroy(true);
-    this.paddedTex?.destroy(true);
-    this.uploadHolder?.destroy({ children: true });
-    this.scratch?.destroy(true);
     this.zero = null;
     this.zeroGutter = null;
     this.zeroGutterBytes = null;

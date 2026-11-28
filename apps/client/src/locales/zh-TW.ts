@@ -408,6 +408,12 @@ export const zhTW: Translations = {
   },
 
   canvas: {
+    webglContextLostTitle: '畫布的圖形連線已中斷',
+    webglContextLostDesc: '正在等待系統恢復圖形連線。',
+    webglContextRestoringTitle: '正在復原畫布',
+    webglContextRestoringDesc: '正在還原視角和圖層內容。',
+    webglContextRecoverFailed: '無法復原畫布。',
+    webglContextRetry: '重新啟動畫布',
     quickShapeHint: '拖曳調整・Shift 對齊角度・放開確認',
     quickShapeKinds: {
       line: '直線',

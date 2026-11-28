@@ -116,7 +116,7 @@ import { useAuth } from '../context/AuthContext';
 import { useSocket } from '../context/SocketContext';
 import { useI18n } from '../context/I18nContext';
 import { CanvasViewport, ViewportState } from '../engine/Viewport';
-import { LayerManager, type CroppedLayerPixels, type TileConcurrencyContext } from '../engine/LayerManager';
+import { LayerManager, type CroppedLayerPixels, type LayerContextRecoverySnapshot, type TileConcurrencyContext } from '../engine/LayerManager';
 import { buildTiledFilterPatch, filterUsesLocalPixels, readFilterMask, scaleFilterJob } from '../engine/tiledLayerFilter';
 import { compressTiles, decodeTiles, warmUpCommitWorkers } from '../engine/commitWorkers';
 import { commitInOrder, diffTilesAsync, tilesAsync, whenToolCommitsDone } from './workspace/tools/asyncTiles';
@@ -266,6 +266,7 @@ import {
   GradientPresetName,
   GradientStop,
   isAudioLayer,
+  type LayerTileSnapshot,
   LayerType,
   normalizeAudioTrackMeta,
   normalizeCameraMeta,
@@ -352,6 +353,15 @@ const ColorCurvesModal = lazy(() => import('./ColorCurvesModal').then((m) => ({ 
 const GradientMapModal = lazy(() => import('./GradientMapModal').then((m) => ({ default: m.GradientMapModal })));
 
 /** A copied layer (複製圖層) with everything needed to paste it, here or on another canvas */
+type WebglRecoveryState = 'idle' | 'lost' | 'restoring' | 'failed';
+type WebglRecoveryBackup = LayerContextRecoverySnapshot & {
+  canvasId: string;
+  viewportState: ViewportState;
+  vectorStrokesByLayer: Map<string, VectorStroke[]>;
+  replayedSeq: number;
+  interruptedReplay: boolean;
+};
+
 interface CopiedLayer {
   model: LayerModel;
   tiles: TileData[];
@@ -696,6 +706,12 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   }, [notifyNavigatorDirty]);
   const [engineError, setEngineError] = useState(false);
   const [engineAttempt, setEngineAttempt] = useState(0);
+  const [webglRecoveryState, setWebglRecoveryState] = useState<WebglRecoveryState>('idle');
+  const webglRecoveryBackupRef = useRef<WebglRecoveryBackup | null>(null);
+  const webglRecoveryCanvasIdRef = useRef<string | null>(null);
+  const webglRecoveryCountRef = useRef(0);
+  const recoveredSeqByLayerRef = useRef(new Map<string, number>());
+  const pendingRecoveryOpsRef = useRef<OpBroadcastPacket[]>([]);
 
   // References to keep callbacks fresh and avoid stale closures
   const activeLayerRef = useRef(activeLayer);
@@ -1084,6 +1100,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   };
   useEffect(() => {
     recentLocalCommitsRef.current = [];
+    pendingRecoveryOpsRef.current = [];
     localClientOpsRef.current.clear();
     appliedClientOpsRef.current.clear();
     appliedVectorOpsRef.current.clear();
@@ -1133,6 +1150,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   // buffer (the "before" state of the next stroke) stale, so the next undo or two-finger gesture
   // wiped what they had just done; the layer thumbnail went stale the same way.
   const commitOp = (layerId: string, opType: string, payload: unknown, alreadySynced = false) => {
+    if (webglRecoveryCanvasIdRef.current === canvas?.id || layerManagerRef.current?.isContextLost()) return;
     // A brush commit finished off the main thread synced when it read its tiles; syncing now would
     // copy the stroke that may have started since into the next stroke's before-state
     if (!alreadySynced) layerManagerRef.current?.syncPingPong(layerId);
@@ -1168,6 +1186,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     explicitBeforeTiles?: TileData[],
     history?: Pick<TilePatchPacket, 'targetOpSeq' | 'historyTiles'>
   ) => {
+    if (webglRecoveryCanvasIdRef.current === canvas?.id || layerManagerRef.current?.isContextLost()) return;
     // (an edit committed off the main thread synced when it queued its reads, like the brush)
     if (!alreadySynced) layerManagerRef.current?.syncPingPong(layerId);
     refreshLayerThumbnail(layerId);
@@ -1621,6 +1640,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     return true;
   };
   const canEditPixels = (raw: LayerModel) => {
+    if (webglRecoveryCanvasIdRef.current === canvas?.id || layerManagerRef.current?.isContextLost()) return false;
     if (raw.layerType === 'group' || raw.layerType === 'adjustment') return false;
     // Masks use their owner's permissions, including owners that have no pixels.
     const owner = (raw.layerType === 'mask' && layersRef.current.find((l) => l.id === raw.parentId)) || raw;
@@ -1857,13 +1877,52 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     return () => { if (brushSizeTimerRef.current) clearTimeout(brushSizeTimerRef.current); };
   }, [brushProps.size, liquifyRadius]);
 
+  const replayCheckpointOp = (layerManager: LayerManager, op: { layerId: string; opType: string; payload: any }, restoreVectors = true) => {
+    const { layerId, opType, payload } = op;
+    if (!layerManager.getLayerItem(layerId)) return;
+    // Prefer authoritative pixels. Legacy strokes can still rebuild pixels from their samples.
+    if (Array.isArray(payload?.tiles) && payload.tiles.length > 0) {
+      layerManager.applyTiles(layerId, payload.tiles);
+    } else if ((opType === 'STROKE' || opType === 'ERASE') && payload?.samplePoints && brushRendererRef.current) {
+      const points = payload.samplePoints;
+      const flat = new Float32Array(points.length * 7);
+      for (let i = 0; i < points.length; i++) {
+        const offset = i * 7;
+        flat[offset] = points[i].x;
+        flat[offset + 1] = points[i].y;
+        flat[offset + 2] = (payload.size || 16) * (points[i].pressure || 0.5);
+        flat[offset + 3] = points[i].pressure || 0.5;
+        flat[offset + 4] = (payload.flow || 1.0) * (payload.opacity || 1.0);
+      }
+      const target = layerManager.drawTarget(layerId);
+      if (target) {
+        brushRendererRef.current.stampDabs(target, flat, points.length, payload.color, payload.isEraser);
+        layerManager.syncPingPong(layerId);
+      }
+    }
+    if (restoreVectors) applyVectorPayload(layerId, payload);
+  };
+
+  const finishCheckpointReplay = (layerManager: LayerManager) => {
+    layerManager.startProgressiveHydrate();
+    for (const layer of layersRef.current) layerManager.refreshPingPong(layer.id);
+    const activeLayerId = activeLayerRef.current?.id;
+    const visibleLayers = displayLayersRef.current.filter((layer) => layer.isVisible);
+    if (activeLayerId && visibleLayers.some((layer) => layer.id === activeLayerId)) {
+      refreshLayerThumbnail(activeLayerId);
+    } else {
+      scheduleCanvasThumbnail();
+    }
+    for (const layer of visibleLayers) if (layer.id !== activeLayerId) refreshLayerThumbnail(layer.id, false);
+    if (activeLayerId) setVectorStrokesList(vectorEngineRef.current?.getStrokes(activeLayerId) ?? []);
+  };
+
   // Load Checkpoint Snapshot & Replay Ops
   const loadCheckpointAndReplay = async (
     canvasId: string,
-    layerManager: LayerManager,
-    tileEngine: TileEngine
+    layerManager: LayerManager
   ) => {
-    const isCurrent = () => layerManagerRef.current === layerManager;
+    const isCurrent = () => layerManagerRef.current === layerManager && !layerManager.isContextLost();
     isReplayingRef.current = true;
     replayedSeqRef.current = 0;
     try {
@@ -1889,60 +1948,10 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       if (opsRes?.ops && opsRes.ops.length > 0) {
         for (const op of opsRes.ops) {
           replayedSeqRef.current = Math.max(replayedSeqRef.current, op.seq || 0);
-          if (!op.layerId) continue;
-          const layerItem = layerManager.getLayerItem(op.layerId);
-          if (!layerItem) continue;
-
-          // Prefer direct authoritative pixel-perfect tile restoration whenever tiles are present
-          if (op.payload?.tiles && Array.isArray(op.payload.tiles) && op.payload.tiles.length > 0) {
-            layerManager.applyTiles(op.layerId, op.payload.tiles);
-          } else if (
-            (op.opType === 'STROKE' || op.opType === 'ERASE') &&
-            op.payload?.samplePoints &&
-            brushRendererRef.current
-          ) {
-            const pts = op.payload.samplePoints;
-            const flat = new Float32Array(pts.length * 7);
-            for (let i = 0; i < pts.length; i++) {
-              const off = i * 7;
-              flat[off] = pts[i].x;
-              flat[off + 1] = pts[i].y;
-              flat[off + 2] = (op.payload.size || 16) * (pts[i].pressure || 0.5);
-              flat[off + 3] = pts[i].pressure || 0.5;
-              flat[off + 4] = (op.payload.flow || 1.0) * (op.payload.opacity || 1.0);
-              flat[off + 5] = 0;
-              flat[off + 6] = 0;
-            }
-            const target = layerManager.drawTarget(op.layerId);
-            if (target) brushRendererRef.current.stampDabs(
-              target,
-              flat,
-              pts.length,
-              op.payload.color,
-              op.payload.isEraser
-            );
-            if (target) layerManager.syncPingPong(op.layerId);
-          }
-
-          // Replay the vector stroke list changes too (erased strokes must stay erased)
-          applyVectorPayload(op.layerId, op.payload);
+          if (op.layerId) replayCheckpointOp(layerManager, op);
         }
       }
-
-      layerManager.startProgressiveHydrate();
-      for (const l of layersRef.current) layerManager.refreshPingPong(l.id);
-      const activeLayerId = activeLayerRef.current?.id;
-      const visibleLayers = displayLayersRef.current.filter((l) => l.isVisible);
-      if (activeLayerId && visibleLayers.some((l) => l.id === activeLayerId)) {
-        refreshLayerThumbnail(activeLayerId);
-      } else {
-        scheduleCanvasThumbnail();
-      }
-      for (const l of visibleLayers) if (l.id !== activeLayerId) refreshLayerThumbnail(l.id, false);
-
-      if (vectorEngineRef.current && activeLayerRef.current) {
-        setVectorStrokesList(vectorEngineRef.current.getStrokes(activeLayerRef.current.id));
-      }
+      finishCheckpointReplay(layerManager);
     } catch (err) {
       if (isCurrent()) console.warn('[CanvasWorkspace] Checkpoint / Op Replay failed:', err);
     } finally {
@@ -1953,6 +1962,71 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         presentCanvas();
       }
     }
+  };
+
+  const restoreFromWebglRecovery = async (
+    backup: WebglRecoveryBackup,
+    layerManager: LayerManager,
+    vectorEngine: VectorEngine,
+    isCurrent: () => boolean,
+  ) => {
+    const { canvasId, tilesByLayer, vectorStrokesByLayer } = backup;
+    for (const [layerId, strokes] of vectorStrokesByLayer) vectorEngine.setStrokes(layerId, strokes);
+    for (const [layerId, tiles] of tilesByLayer) layerManager.ingestSnapshotTiles(layerId, tiles);
+    layerManager.startProgressiveHydrate();
+
+    const needsAuthority = (layer: LayerModel) =>
+      layer.layerType !== 'group' && layer.layerType !== 'folder' && layer.layerType !== 'adjustment' &&
+      !isAudioLayer(layer) && (backup.interruptedReplay || backup.dirtyLayerIds.has(layer.id) || !tilesByLayer.get(layer.id)?.length);
+    if (!layersRef.current.some(needsAuthority)) return new Map<string, number>();
+
+    const offline = OfflineSessionStore.isOfflineCanvas(canvasId);
+    const snapshot: { bundle?: { seq: number; layers: LayerTileSnapshot[] } } = offline
+      ? await OfflineSessionStore.getSnapshot(canvasId)
+      : await ApiService.getSnapshot(canvasId);
+    if (!isCurrent()) return null;
+    const checkpointSeq = snapshot?.bundle?.seq ?? 0;
+    const ops = offline ? [] : (await ApiService.getOpsSince(canvasId, checkpointSeq)).ops;
+    if (!isCurrent()) return null;
+
+    layerManager.syncLayers(displayLayersRef.current);
+    const missing = new Set(layersRef.current.filter(needsAuthority).map((layer) => layer.id));
+    const checkpointLayers = snapshot?.bundle?.layers ?? [];
+    const resetLayerIds = new Set(checkpointLayers.map((layer) => layer.layerId));
+    // A complete checkpoint replaces the tile set. A legacy stroke history needs a blank baseline.
+    for (const op of ops) {
+      if ((op.opType === 'STROKE' || op.opType === 'ERASE') && op.payload?.samplePoints?.length &&
+          !op.payload.tiles?.length) resetLayerIds.add(op.layerId);
+    }
+    for (const layerId of missing) if (resetLayerIds.has(layerId)) layerManager.clearLayer(layerId);
+    for (const layer of checkpointLayers) {
+      if (missing.has(layer.layerId)) layerManager.ingestSnapshotTiles(layer.layerId, layer.tiles ?? []);
+      if (!vectorStrokesByLayer.has(layer.layerId) || backup.interruptedReplay) {
+        vectorEngine.setStrokes(layer.layerId, layer.vectorStrokes ?? []);
+      }
+    }
+
+    const recoveredSeq = new Map<string, number>();
+    const committedIds = new Set<string>();
+    for (const layerId of missing) {
+      if (layerManager.getLayerItem(layerId)) recoveredSeq.set(layerId, checkpointSeq);
+    }
+    // getOpsSince returns all pages in server sequence order.
+    for (const op of ops) {
+      if (op.payload?.clientOpId) committedIds.add(op.payload.clientOpId);
+      if (!recoveredSeq.has(op.layerId)) continue;
+      replayCheckpointOp(layerManager, op, backup.interruptedReplay || !vectorStrokesByLayer.has(op.layerId) ||
+        (op.seq > backup.replayedSeq && !appliedVectorOpsRef.current.has(op.payload?.clientOpId) &&
+          !localClientOpsRef.current.has(op.payload?.clientOpId)));
+      recoveredSeq.set(op.layerId, Math.max(recoveredSeq.get(op.layerId)!, op.seq || 0));
+    }
+    // The server may still be acknowledging edits whose pixels were already committed locally.
+    for (const edit of recentLocalCommitsRef.current) {
+      if (!recoveredSeq.has(edit.layerId) || committedIds.has(edit.clientOpId) ||
+          (edit.seq !== null && edit.seq <= recoveredSeq.get(edit.layerId)!)) continue;
+      layerManager.applyTiles(edit.layerId, [...edit.afterTiles.values()], { baseTiles: edit.beforeTiles });
+    }
+    return recoveredSeq;
   };
 
   const fitViewport = (fit = true) => {
@@ -1999,6 +2073,13 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     const container = containerRef.current;
     const mount = canvasMountRef.current;
     if (!container || !mount || !canvas) return;
+    if (webglRecoveryCanvasIdRef.current && webglRecoveryCanvasIdRef.current !== canvas.id) {
+      webglRecoveryCanvasIdRef.current = null;
+      webglRecoveryBackupRef.current = null;
+      pendingRecoveryOpsRef.current = [];
+      recoveredSeqByLayerRef.current.clear();
+      setWebglRecoveryState('idle');
+    }
     setEngineError(false);
     setIsCanvasPresented(false);
 
@@ -2014,6 +2095,10 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     setTimelineState({ canvasId: canvas.id, engine: timeline });
 
     let destroyed = false;
+    let contextLost = false;
+    let restoreRequested = false;
+    let recoveryBackup: WebglRecoveryBackup | null = null;
+    let unbindContextEvents: (() => void) | null = null;
     let resizeObserver: ResizeObserver | null = null;
     let syncDisplayResolution: ((nextWidth?: number, nextHeight?: number) => void) | null = null;
     let unbindDprWatcher: (() => void) | null = null;
@@ -2034,9 +2119,26 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     window.addEventListener('resize', handleWindowResize, { passive: true });
     window.addEventListener('scroll', invalidateContainerRect, { capture: true, passive: true });
     let app = new Application();
+    let appCanvas: HTMLCanvasElement | null = null;
+    const renderBlocked = () => destroyed || contextLost ||
+      Boolean((app.renderer as { gl?: WebGLRenderingContext } | undefined)?.gl?.isContextLost());
+    const destroyApp = () => {
+      try {
+        const renderer = app.renderer;
+        if (!renderer) return;
+        if ('gl' in renderer && renderer.gl?.isContextLost()) {
+          // Pixi forces a loss during disposal, even when the browser already lost this context.
+          delete renderer.context.extensions.loseContext;
+        }
+        app.destroy({ removeView: true }, { children: true });
+      } catch {
+        appCanvas?.remove();
+      }
+    };
 
     const handleWheel = (event: WheelEvent) => {
       event.preventDefault();
+      if (renderBlocked() || webglRecoveryCanvasIdRef.current === canvas.id) return;
       if (event.shiftKey) {
         const { shiftStepDeg, ctrlShiftStepDeg } = getWheelRotationSettings();
         const stepDegrees = event.ctrlKey || event.metaKey ? ctrlShiftStepDeg : shiftStepDeg;
@@ -2063,6 +2165,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
           width: viewWidth,
           height: viewHeight,
           preference: 'webgl',
+          preferWebGLVersion: 2,
           backgroundColor: initialBgColor,
           backgroundAlpha: 1,
           // 覆蓋／柔光／加亮… are blend filters, and on WebGL they silently fall back to normal without
@@ -2076,12 +2179,16 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         });
       } catch (err) {
         if (destroyed) return;
-        console.warn('Pixi WebGL init with antialias failed, retrying basic WebGL:', err);
+        if (webglRecoveryCanvasIdRef.current !== canvas.id) {
+          console.warn('Pixi WebGL init failed, retrying basic WebGL:', err);
+        }
+        destroyApp();
         app = new Application();
         await app.init({
           width: viewWidth,
           height: viewHeight,
           preference: 'webgl',
+          preferWebGLVersion: 2,
           backgroundColor: initialBgColor,
           backgroundAlpha: 1,
           useBackBuffer: true,
@@ -2093,9 +2200,25 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       }
 
       if (destroyed) {
-        app.destroy({ removeView: true }, { children: true });
+        destroyApp();
         return;
       }
+      const glCanvas = app.canvas;
+      appCanvas = glCanvas;
+      if (webglRecoveryBackupRef.current?.canvasId === canvas.id) {
+        if (!('gl' in app.renderer) || app.renderer.context.webGLVersion !== 2) {
+          throw new Error('WebGL 2 is unavailable during canvas recovery');
+        }
+        recoveryBackup = webglRecoveryBackupRef.current;
+        webglRecoveryBackupRef.current = null;
+        isReplayingRef.current = true;
+      }
+
+      const renderer = app.renderer;
+      const render = renderer.render;
+      renderer.render = (target, options?: Parameters<typeof render>[1]) => {
+        if (!renderBlocked()) Reflect.apply(render, renderer, options ? [target, options] : [target]);
+      };
 
       // Render WebGL on demand so idle time, menus, and window dragging use 0% GPU/CPU.
       app.ticker.autoStart = false;
@@ -2106,10 +2229,10 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       let prepareLayerView: (() => void) | null = null;
       let lastNavigatorVersion = '';
       const scheduleRender = () => {
-        if (destroyed || renderRaf) return;
+        if (renderBlocked() || renderRaf) return;
         renderRaf = requestAnimationFrame(() => {
           renderRaf = 0;
-          if (destroyed) return;
+          if (renderBlocked()) return;
           syncViewportPending?.();
           pipelineForRender?.renderFrame();
           prepareLayerView?.();
@@ -2136,22 +2259,22 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       setPlaybackResolutionRef.current = (reduced) => {
         playbackReduced = reduced;
         const resolution = reduced ? Math.min(editingResolution, Math.max(0.75, editingResolution * 0.75)) : editingResolution;
-        if (destroyed || Math.abs(resolution - app.renderer.resolution) <= 1e-4) return;
+        if (renderBlocked() || Math.abs(resolution - app.renderer.resolution) <= 1e-4) return;
         app.renderer.resize(viewWidth, viewHeight, resolution);
         scheduleRender();
       };
-      mount.replaceChildren(app.canvas);
-      app.canvas.style.touchAction = 'none';
-      app.canvas.style.width = '100%';
-      app.canvas.style.height = '100%';
-      app.canvas.style.display = 'block';
-      app.canvas.style.pointerEvents = 'none';
+      mount.replaceChildren(glCanvas);
+      glCanvas.style.touchAction = 'none';
+      glCanvas.style.width = '100%';
+      glCanvas.style.height = '100%';
+      glCanvas.style.display = 'block';
+      glCanvas.style.pointerEvents = 'none';
 
       pixiAppRef.current = app;
 
       let currentBgColor = initialBgColor;
       const syncWorkspaceBackground = () => {
-        if (destroyed) return;
+        if (renderBlocked()) return;
         const nextBg = parseWorkspaceBgColor(getComputedStyle(container).getPropertyValue('--workspace-bg'));
         if (currentBgColor !== nextBg) {
           currentBgColor = nextBg;
@@ -2165,13 +2288,14 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       // 1. Viewport
       const viewport = new CanvasViewport(canvas.width, canvas.height);
       viewport.setDisplayScale(editingResolution);
-      viewport.setDomElement(app.canvas);
+      viewport.setDomElement(glCanvas);
       viewportRef.current = viewport;
       app.stage.eventMode = 'none';
       app.stage.interactiveChildren = false;
       app.renderer.events?.setTargetElement?.(null as unknown as HTMLElement);
       app.stage.addChild(viewport.rootContainer);
-      viewport.centerInView(viewWidth, viewHeight, true);
+      if (recoveryBackup) viewport.setState(recoveryBackup.viewportState);
+      else viewport.centerInView(viewWidth, viewHeight, true);
 
       // 2. Layer Manager
       const { effectivePaperColor, paperVisible, localLayerColors } = colorPreviewRef.current;
@@ -2193,7 +2317,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         layerManager.refreshWrapAroundView();
       };
       const syncViewportBounds = () => {
-        if (destroyed) return;
+        if (renderBlocked()) return;
         const w = app.screen.width || viewWidth;
         const h = app.screen.height || viewHeight;
         layerManager.setViewportBounds(computeViewportBounds(viewport, w, h));
@@ -2203,7 +2327,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       let lastDispatchedZoom = -1;
       let lastDispatchedDisplayScale = -1;
       const flushViewportBoundsAndZoom = () => {
-        if (destroyed || !vpBoundsDirty) return;
+        if (renderBlocked() || !vpBoundsDirty) return;
         vpBoundsDirty = false;
         syncViewportBounds();
         const st = pendingVpState ?? viewport.getState();
@@ -2223,13 +2347,14 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       syncViewportPending = flushViewportBoundsAndZoom;
       const flushViewportSync = () => {
         vpSyncRaf = 0;
-        if (destroyed || !pendingVpState) return;
+        if (renderBlocked() || !pendingVpState) return;
         const st = pendingVpState;
         pendingVpState = null;
         flushViewportBoundsAndZoom();
         notifyViewportSubs(st);
       };
       viewport.setOnChange((st) => {
+        if (renderBlocked()) return;
         layerManager.markInteractive();
         pendingVpState = st;
         vpBoundsDirty = true;
@@ -2261,7 +2386,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       layerManager.onStageChange = scheduleRender;
       layerManager.onNavigatorChange = notifyNavigatorDirty;
       handleWorkspaceResume = () => {
-        if (destroyed || document.hidden) return;
+        if (renderBlocked() || document.hidden) return;
         layerManager.resumeViewHydration();
         vpBoundsDirty = true;
         flushViewportBoundsAndZoom();
@@ -2275,7 +2400,6 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         if (layerManagerRef.current === layerManager) publishThumbnail(layerId, url);
       };
       viewport.canvasContainer.addChild(layerManager.rootContainer);
-      (window as any).__debugPixi = { app, viewport, layerManager };
 
       // 3. Selection Engine Overlay
       const selectionEngine = new SelectionEngine(canvas.width, canvas.height);
@@ -2297,7 +2421,6 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         () => tileEngine.flushReads()
       );
       warmUpCommitWorkers();
-      (window as any).__debugPixi = { app, viewport, layerManager, tileEngine };
 
       // 5. Brush Renderer
       const brushRenderer = new BrushRenderer(app.renderer);
@@ -2334,6 +2457,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         rulerManager: RulerManager.getInstance(),
         undo: scopedUndoRef.current, tileToRgba,
         autoActions: autoActionsDebug,
+        get webglRecoveryCount() { return webglRecoveryCountRef.current; },
         get filterWorker() { return filterWorkerRef.current; },
         get pluginFilterWorker() { return pluginFilterWorkerRef.current; },
       };
@@ -2373,7 +2497,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       scheduleRender();
 
       syncDisplayResolution = (nextWidth = viewWidth, nextHeight = viewHeight) => {
-        if (destroyed) return;
+        if (renderBlocked()) return;
         const w = Math.max(1, nextWidth);
         const h = Math.max(1, nextHeight);
         const nextEditingRes = displayResolution(w, h, maxTextureSize);
@@ -2441,7 +2565,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
 
       // Keep the point at the center in place when a dock changes the workspace size, or when DPR changes across monitors.
       resizeObserver = new ResizeObserver(([entry]) => {
-        if (destroyed || !entry) return;
+        if (renderBlocked() || !entry) return;
         containerRectRef.current = null;
         viewport.invalidateRect();
         const { width, height } = entry.contentRect;
@@ -2452,7 +2576,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
 
       // Keyboard listeners for shortcuts
       handleKeyDown = (ev: KeyboardEvent) => {
-        if (autoActionBusyRef.current) return;
+        if (renderBlocked() || webglRecoveryCanvasIdRef.current === canvas.id || autoActionBusyRef.current) return;
         // An open dialog owns the keyboard: B, Ctrl+Z, Space... must not edit the canvas behind it
         if (document.querySelector('[aria-modal="true"]')) return;
         // Space pans wherever the focus is, except while typing or inside a dialog / menu: the
@@ -2875,27 +2999,101 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       window.addEventListener('keyup', handleKeyUp);
       window.addEventListener('blur', handleWindowBlur);
 
-      // Synchronize layers and replay operations if layers are already loaded
-      const currentLayers = layersRef.current;
-      if (currentLayers && currentLayers.length > 0) {
-        layerManager.syncLayers(displayLayersRef.current);
-        if (canvas && tileEngine && lastReplayedCanvasIdRef.current !== canvas.id) {
-          lastReplayedCanvasIdRef.current = canvas.id;
-          loadCheckpointAndReplay(canvas.id, layerManager, tileEngine);
-        }
-      }
+      const handleContextLost = (event: Event) => {
+        event.preventDefault();
+        if (destroyed || contextLost) return;
+        contextLost = true;
+        webglRecoveryCanvasIdRef.current = canvas.id;
+        setWebglRecoveryState('lost');
+        setIsEngineReady(false);
+        if (renderRaf) cancelAnimationFrame(renderRaf);
+        if (vpSyncRaf) cancelAnimationFrame(vpSyncRaf);
+        renderRaf = vpSyncRaf = 0;
+        app.ticker.stop();
 
+        const viewportState = viewport.getState();
+        const vectorStrokesByLayer = new Map<string, VectorStroke[]>();
+        for (const layer of layersRef.current) {
+          const strokes = vectorEngine.getStrokes(layer.id);
+          if (strokes.length || layer.layerType === 'vector') vectorStrokesByLayer.set(layer.id, structuredClone(strokes));
+        }
+        tileEngine.handleContextLost();
+        const snapshot = layerManager.handleContextLost();
+        // If this renderer was already restoring, keep the original backup for the next attempt.
+        webglRecoveryBackupRef.current = recoveryBackup ?? {
+          ...snapshot, canvasId: canvas.id, viewportState, vectorStrokesByLayer,
+          replayedSeq: replayedSeqRef.current,
+          interruptedReplay: isReplayingRef.current,
+        };
+        isReplayingRef.current = true;
+
+        strokePipelineRef.current?.cancelStroke();
+        pluginToolControllerRef.current.cancelStroke();
+        pointer.reset();
+        autoActionPointersRef.current.clear();
+        shapes.cancel();
+        liquify.cancel();
+        transform.reset();
+        selection.toggleQuickMask(false);
+        setHasSelectionState(false);
+        cancelFilterWork();
+        showFilterRefining(false);
+        clearFilterPreview();
+        activeFlipKeyCode = null;
+        timeline.endFlip();
+        timeline.pause();
+      };
+      const handleContextRestored = () => {
+        if (destroyed || !contextLost || restoreRequested) return;
+        restoreRequested = true;
+        setWebglRecoveryState('restoring');
+        setEngineAttempt((attempt) => attempt + 1);
+      };
+      glCanvas.addEventListener('webglcontextlost', handleContextLost);
+      glCanvas.addEventListener('webglcontextrestored', handleContextRestored);
+      unbindContextEvents = () => {
+        glCanvas.removeEventListener('webglcontextlost', handleContextLost);
+        glCanvas.removeEventListener('webglcontextrestored', handleContextRestored);
+      };
+
+      layerManager.syncLayers(displayLayersRef.current);
+      if (recoveryBackup) {
+        const recoveredSeq = await restoreFromWebglRecovery(recoveryBackup, layerManager, vectorEngine, () => !renderBlocked());
+        if (!recoveredSeq || renderBlocked()) return;
+        replayedSeqRef.current = recoveryBackup.replayedSeq;
+        for (const [layerId, seq] of recoveredSeq) recoveredSeqByLayerRef.current.set(layerId, seq);
+        finishCheckpointReplay(layerManager);
+        lastReplayedCanvasIdRef.current = canvas.id;
+        isReplayingRef.current = false;
+        scheduleRender();
+        presentCanvas();
+        pendingRecoveryOpsRef.current.push(...takeBroadcastOps());
+        recoveryBackup = null;
+        webglRecoveryCanvasIdRef.current = null;
+        webglRecoveryCountRef.current += 1;
+        setWebglRecoveryState('idle');
+      } else if (layersRef.current.length && lastReplayedCanvasIdRef.current !== canvas.id) {
+        lastReplayedCanvasIdRef.current = canvas.id;
+        void loadCheckpointAndReplay(canvas.id, layerManager);
+      }
       setIsEngineReady(true);
     };
 
     void initEngine().catch((err) => {
-      if (destroyed) return;
+      if (destroyed || contextLost) return;
+      if (webglRecoveryCanvasIdRef.current === canvas.id) {
+        if (recoveryBackup) webglRecoveryBackupRef.current = recoveryBackup;
+        setWebglRecoveryState('failed');
+        return;
+      }
       console.error('[CanvasWorkspace] Failed to initialize the canvas:', err);
       setEngineError(true);
     });
 
     return () => {
       destroyed = true;
+      unbindContextEvents?.();
+      if (recoveryBackup && !webglRecoveryBackupRef.current) webglRecoveryBackupRef.current = recoveryBackup;
       if (historyBusyTimerRef.current !== null) {
         clearTimeout(historyBusyTimerRef.current);
         historyBusyTimerRef.current = null;
@@ -2906,8 +3104,12 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       clearFilterPreview();
       setIsEngineReady(false);
       lastReplayedCanvasIdRef.current = null;
-      isReplayingRef.current = false;
-      replayedSeqRef.current = 0;
+      const recovering = webglRecoveryCanvasIdRef.current === canvas.id;
+      isReplayingRef.current = recovering;
+      if (!recovering) {
+        replayedSeqRef.current = 0;
+        recoveredSeqByLayerRef.current.clear();
+      }
       if (vpSyncRaf) cancelAnimationFrame(vpSyncRaf);
       if (renderRaf) cancelAnimationFrame(renderRaf);
       renderRaf = 0;
@@ -2934,7 +3136,10 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       autoActionPointersRef.current.clear();
       brush.reset();
       container.style.cursor = '';
-      if (pixiAppRef.current !== app) return;
+      if (pixiAppRef.current !== app) {
+        destroyApp();
+        return;
+      }
       const pipeline = strokePipelineRef.current;
       const selection = selectionEngineRef.current;
       const layerManager = layerManagerRef.current;
@@ -2961,7 +3166,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       layerManager?.destroy();
       viewport?.destroy();
       // The retired renderer owns its view, while Pixi assets can be in use by the next one.
-      app.destroy({ removeView: true }, { children: true });
+      destroyApp();
     };
     // Every engine (layers, tiles, selection, filters) is sized at init: a resize, ours or a
     // remote painter's (canvas_resized), rebuilds them and reloads the canvas like opening it
@@ -2982,7 +3187,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     remoteThumbAtRef.current.clear();
     shapes.cancel();
     liquify.cancel();
-  }, [canvas?.id, canvas?.width, canvas?.height, engineAttempt]);
+  }, [canvas?.id, canvas?.width, canvas?.height]);
 
   // Sync Layers whenever layers list changes or engine becomes ready & Trigger Op Replay
   useEffect(() => {
@@ -2992,7 +3197,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       // Trigger Op Replay only after layers are fully initialized in layerManager
       if (canvas && layers.length > 0 && tileEngineRef.current && lastReplayedCanvasIdRef.current !== canvas.id) {
         lastReplayedCanvasIdRef.current = canvas.id;
-        loadCheckpointAndReplay(canvas.id, layerManagerRef.current, tileEngineRef.current);
+        void loadCheckpointAndReplay(canvas.id, layerManagerRef.current);
       } else if (!isReplayingRef.current) {
         for (const l of layers) refreshLayerThumbnail(l.id, false);
       }
@@ -3571,13 +3776,14 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     filterSourceRef.current = null;
     const preview = filterPreviewRef.current;
     if (!preview) return;
+    filterPreviewRef.current = null;
+    if (layerManagerRef.current?.isContextLost()) return;
     if (preview.kind === 'layer') {
       if (!preview.item.sprite.destroyed) preview.item.sprite.texture = preview.item.renderTexture;
     } else {
       layerManagerRef.current?.setFilterOverlay(null);
     }
     preview.texture.destroy(true);
-    filterPreviewRef.current = null;
     requestRenderRef.current();
   };
 
@@ -5174,8 +5380,13 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   // Remote Broadcast Ops & Incremental Tile Diff Patching.
   // Ops come from another socket (our own echo is dropped in SocketContext), which may well be
   // this same account on a second device.
+  const wasCheckpointReplayed = (op: OpBroadcastPacket) => op.seq > 0 && op.seq <= Math.max(
+    replayedSeqRef.current, op.layerId ? recoveredSeqByLayerRef.current.get(op.layerId) ?? 0 : 0,
+  );
+
   const applyRemoteOp = (latestBroadcastOp: OpBroadcastPacket, predecoded?: WeakMap<TileData, Uint8Array | null>) => {
-    if (latestBroadcastOp.canvasId !== canvas?.id || !layerManagerRef.current || !brushRendererRef.current) return;
+    if (latestBroadcastOp.canvasId !== canvas?.id || !layerManagerRef.current || !brushRendererRef.current ||
+        layerManagerRef.current.isContextLost()) return;
     // Their stroke is final now: the live preview of it goes
     const painter = latestBroadcastOp.socketId || latestBroadcastOp.userId;
     const previewId = (latestBroadcastOp.payload as { quickShapePreviewId?: number } | null)?.quickShapePreviewId;
@@ -5190,7 +5401,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     } else {
       dropRemotePreview(painter);
     }
-    if (latestBroadcastOp.seq > 0 && latestBroadcastOp.seq <= replayedSeqRef.current) return; // drawn by the initial replay
+    if (wasCheckpointReplayed(latestBroadcastOp)) return;
 
     if (latestBroadcastOp.layerId) {
       const layerItem = layerManagerRef.current.getLayerItem(latestBroadcastOp.layerId);
@@ -5385,7 +5596,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     let cancelled = false;
     let rafId: number | null = null;
     let fallbackTimer: ReturnType<typeof setTimeout> | null = null;
-    const queuedOps: OpBroadcastPacket[] = [];
+    const queuedOps = pendingRecoveryOpsRef.current;
     let processing = false;
 
     const pump = async () => {
@@ -5395,11 +5606,12 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         while (queuedOps.length > 0 && !cancelled) {
           if (!layerManagerRef.current || !brushRendererRef.current) break;
           if (isReplayingRef.current || lastReplayedCanvasIdRef.current !== canvas?.id) break;
-          const batch = queuedOps.splice(0, queuedOps.length);
+          const manager = layerManagerRef.current;
+          const batch = queuedOps.slice();
           const tilesToDecode: TileData[] = [];
           const decodeReqs: Array<{ data: Uint8Array; compression: 'lz4' | 'raw'; w: number; h: number }> = [];
           for (const op of batch) {
-            if (op.canvasId !== canvas?.id || (op.seq > 0 && op.seq <= replayedSeqRef.current)) continue;
+            if (op.canvasId !== canvas?.id || wasCheckpointReplayed(op)) continue;
             const payload = op.payload as { tiles?: TileData[] } | undefined;
             if ((op.opType === 'TILE_PATCH' || payload?.tiles) && Array.isArray(payload?.tiles)) {
               for (const t of payload.tiles) {
@@ -5430,7 +5642,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
           // concurrency record yet: a remote tile applied in that window replaced our stroke's
           // pixels wholesale. Wait the few ms until those commits are tracked, then merge 3-way.
           await new Promise<void>((resolve) => whenLocalCommitsTrackedRef.current(resolve));
-          if (cancelled || !layerManagerRef.current || !brushRendererRef.current) break;
+          if (cancelled || layerManagerRef.current !== manager || manager.isContextLost() || isReplayingRef.current) break;
+          queuedOps.splice(0, batch.length);
           for (const op of batch) applyRemoteOpRef.current(op, predecoded);
         }
       } finally {
@@ -5452,7 +5665,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       // tiles would land on top of them afterwards. loadCheckpointAndReplay drains the queue.
       if (isReplayingRef.current || lastReplayedCanvasIdRef.current !== canvas?.id) return;
       const incoming = takeBroadcastOps();
-      if (!incoming.length) return;
+      if (!incoming.length && !queuedOps.length) return;
       queuedOps.push(...incoming);
       void pump();
     };
@@ -8230,7 +8443,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   const { handlePointerDown, handlePointerMove, handlePointerUp } = pointer;
   const finishCanvasPointer = (event: React.PointerEvent<HTMLDivElement>) => {
     autoActionPointersRef.current.delete(event.pointerId);
-    if (!autoActionBusyRef.current) handlePointerUp(event);
+    if (!autoActionBusyRef.current && !webglRecoveryCanvasIdRef.current) handlePointerUp(event);
   };
   const blockCanvasInputDuringAutoAction = (event: React.SyntheticEvent) => {
     if (!autoActionBusyRef.current) return;
@@ -8823,7 +9036,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
               if (!isImageDrag(e.dataTransfer)) return;
               e.preventDefault();
               setImageDragOver(false);
-              if (autoActionBusyRef.current) return;
+              if (autoActionBusyRef.current || webglRecoveryCanvasIdRef.current) return;
               void trackAutoActionEdit(importImages(readDroppedImages(e.dataTransfer), { at: { x: e.clientX, y: e.clientY } }));
             }}
           >
@@ -8850,7 +9063,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
               onPointerDownCapture={blockCanvasInputDuringAutoAction}
               onClickCapture={blockCanvasInputDuringAutoAction}
               onPointerDown={(event) => {
-                if (autoActionBusyRef.current) return;
+                if (autoActionBusyRef.current || webglRecoveryCanvasIdRef.current) return;
                 lastPointerPosRef.current = { x: event.clientX, y: event.clientY };
                 contextPointerRef.current = { type: event.pointerType, rightButton: event.button === 2 || (event.buttons & 2) !== 0 };
                 if (!isCanvasPresented) return;
@@ -8872,7 +9085,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                 handlePointerDown(event);
               }}
               onPointerMove={(event) => {
-                if (autoActionBusyRef.current) return;
+                if (autoActionBusyRef.current || webglRecoveryCanvasIdRef.current) return;
                 lastPointerPosRef.current = { x: event.clientX, y: event.clientY };
                 handlePointerMove(event);
               }}
@@ -8888,13 +9101,13 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                 if (!autoActionBusyRef.current) pointer.handleLostPointerCapture(event);
               }}
               onDoubleClick={(event) => {
-                if (autoActionBusyRef.current) return;
+                if (autoActionBusyRef.current || webglRecoveryCanvasIdRef.current) return;
                 const local = viewportRef.current?.screenToCanvas(event.clientX, event.clientY);
                 const hit = local && textHitAt(local);
                 if (hit && !textEdit) editTextLayer(hit);
               }}
               onContextMenu={(event) => {
-                if (autoActionBusyRef.current) {
+                if (autoActionBusyRef.current || webglRecoveryCanvasIdRef.current) {
                   event.preventDefault();
                   return;
                 }
@@ -9315,6 +9528,40 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                 />
               )}
             </ConditionalViewportConsumer>
+            {webglRecoveryState !== 'idle' && (
+              <div
+                data-webgl-recovery={webglRecoveryState}
+                role={webglRecoveryState === 'failed' ? 'alert' : 'status'}
+                onPointerDown={(event) => event.stopPropagation()}
+                className="absolute inset-0 z-50 flex flex-col items-center justify-center gap-3 bg-neutral-950/60 px-6 text-center text-sm text-neutral-100 backdrop-blur-sm"
+              >
+                {webglRecoveryState === 'failed' ? (
+                  <>
+                    <p className="font-semibold">{t.canvas.webglContextRecoverFailed}</p>
+                    <button
+                      type="button"
+                      className="rounded bg-indigo-600 px-3 py-1.5 text-white hover:bg-indigo-500"
+                      onClick={() => {
+                        setWebglRecoveryState('restoring');
+                        setEngineAttempt((attempt) => attempt + 1);
+                      }}
+                    >
+                      {t.canvas.webglContextRetry}
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <Loader2 aria-hidden="true" className="h-6 w-6 text-indigo-300 motion-safe:animate-spin" />
+                    <p className="font-semibold">
+                      {webglRecoveryState === 'lost' ? t.canvas.webglContextLostTitle : t.canvas.webglContextRestoringTitle}
+                    </p>
+                    <p className="max-w-sm text-neutral-300">
+                      {webglRecoveryState === 'lost' ? t.canvas.webglContextLostDesc : t.canvas.webglContextRestoringDesc}
+                    </p>
+                  </>
+                )}
+              </div>
+            )}
             {engineError && (
               <div role="alert" className="absolute inset-0 z-30 flex flex-col items-center justify-center gap-3 bg-neutral-950 text-sm text-neutral-200">
                 <p>無法載入畫布。</p>

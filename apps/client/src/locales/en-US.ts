@@ -408,6 +408,12 @@ export const enUS: Translations = {
   },
 
   canvas: {
+    webglContextLostTitle: 'Canvas graphics were interrupted',
+    webglContextLostDesc: 'Waiting for the graphics connection to return.',
+    webglContextRestoringTitle: 'Restoring canvas',
+    webglContextRestoringDesc: 'Restoring your view and layer content.',
+    webglContextRecoverFailed: 'Could not restore the canvas.',
+    webglContextRetry: 'Restart canvas',
     quickShapeHint: 'Drag to adjust · Shift to snap angles · Release to confirm',
     quickShapeKinds: {
       line: 'Line',

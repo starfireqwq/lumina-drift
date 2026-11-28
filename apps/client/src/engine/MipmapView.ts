@@ -199,7 +199,8 @@ export function fullMipLevels(width: number, height: number) {
  * WebGL2 only (TEXTURE_MAX_LEVEL, non-power-of-two mips); elsewhere nothing changes.
  */
 export class MipmapView {
-  readonly supported: boolean;
+  supported: boolean;
+  private contextLost = false;
   private gl: WebGL2RenderingContext | null = null;
   private states = new Map<TextureSource, MipState>();
   /** Written while fresh: invalidate the mip chain before the next render */
@@ -245,9 +246,9 @@ export class MipmapView {
 
   /** Prepares zoomed-out sampling, returning false when the frame budget defers this source. */
   ensure(source: TextureSource, levels: number, slotPitch = 0, fastMode = false, deadline = Infinity): boolean {
-    if (!this.supported || source.destroyed || levels < 2) return true;
+    const gl = this.gl;
+    if (!this.supported || !gl || this.contextLost || gl.isContextLost() || source.destroyed || levels < 2) return true;
     this.lastUsed = performance.now();
-    const gl = this.gl!;
     let s = this.states.get(source);
     if (s?.fresh && !this.dirty.has(source) && s.slotPitch === slotPitch && (fastMode || s.sharp)) {
       if (!s.enabled) {
@@ -295,7 +296,10 @@ export class MipmapView {
 
   /** Temporarily clamp sampling to mip level 0 without freeing mip storage (sharp 85%–100% view) */
   suspend() {
-    if (!this.gl || !this.states.size) return;
+    if (!this.gl || this.contextLost || this.gl.isContextLost()) {
+      this.handleContextLost();
+      return;
+    }
     const gl = this.gl;
     for (const [source, s] of this.states) {
       if (!s.enabled || source.destroyed) continue;
@@ -312,7 +316,10 @@ export class MipmapView {
   }
 
   releaseAll() {
-    if (!this.gl) return;
+    if (!this.gl || this.contextLost || this.gl.isContextLost()) {
+      this.handleContextLost();
+      return;
+    }
     const gl = this.gl;
     for (const [source, s] of [...this.states]) {
       if (!source.destroyed) {
@@ -343,22 +350,36 @@ export class MipmapView {
     return total;
   }
 
+  public handleContextLost(): void {
+    this.contextLost = true;
+    this.supported = false;
+    this.unhook?.();
+    this.unhook = null;
+    for (const source of this.states.keys()) this.forget(source);
+    this.dirty.clear();
+    this.resampler = null;
+    this.gl = null;
+  }
+
   destroy() {
     this.releaseAll();
-    if (this.gl && this.resampler) {
+    if (this.gl && !this.gl.isContextLost() && this.resampler) {
       this.gl.deleteFramebuffer(this.resampler.fbo);
       this.gl.deleteTexture(this.resampler.scratchTex);
       this.gl.deleteVertexArray(this.resampler.vao);
       this.gl.deleteProgram(this.resampler.program);
       this.resampler = null;
     }
-    this.unhook?.();
-    this.unhook = null;
+    this.handleContextLost();
   }
 
   /** Written since their levels were built: sampled from level 0 until ensure() rebuilds them */
   private flush() {
-    const gl = this.gl!;
+    const gl = this.gl;
+    if (!gl || this.contextLost || gl.isContextLost()) {
+      this.handleContextLost();
+      return;
+    }
     for (const source of this.dirty) {
       const s = this.states.get(source);
       if (!s || source.destroyed) continue;

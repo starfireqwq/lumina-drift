@@ -408,6 +408,12 @@ export const jaJP: Translations = {
   },
 
   canvas: {
+    webglContextLostTitle: 'キャンバスの描画が中断されました',
+    webglContextLostDesc: 'グラフィックス接続の復旧を待っています。',
+    webglContextRestoringTitle: 'キャンバスを復元しています',
+    webglContextRestoringDesc: '表示位置とレイヤーの内容を復元しています。',
+    webglContextRecoverFailed: 'キャンバスを復元できませんでした。',
+    webglContextRetry: 'キャンバスを再起動',
     quickShapeHint: 'ドラッグで調整・Shift で角度を固定・離して確定',
     quickShapeKinds: {
       line: '直線',

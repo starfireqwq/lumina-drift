@@ -87,7 +87,7 @@ interface ReadJob {
 
 interface ActiveWave {
   gl: WebGL2RenderingContext;
-  sync: WebGLSync;
+  sync: WebGLSync | null;
   entries: Array<{ job: ReadJob; idx: number; buf: WebGLBuffer; pooled: boolean }>;
   readCursor: number;
   ready: boolean;
@@ -118,6 +118,7 @@ export class TileEngine {
   private waveDrainTimer: ReturnType<typeof setTimeout> | null = null;
   private pollTimers = new Set<ReturnType<typeof setTimeout>>();
   private destroyed = false;
+  private contextLost = false;
 
   constructor(
     renderer: Renderer,
@@ -208,6 +209,7 @@ export class TileEngine {
    * so a framed view of the same source is read instead. Callers pass integer, in-bounds rects.
    */
   public readRegion(renderTexture: RenderTexture, x: number, y: number, width: number, height: number): Uint8Array {
+    if (this.destroyed || this.isContextLost()) return new Uint8Array(0);
     const view = new Texture({ source: renderTexture.source, frame: new Rectangle(x, y, width, height) });
     const { pixels } = this.renderer.extract.pixels({ target: view });
     view.destroy(false);
@@ -226,6 +228,7 @@ export class TileEngine {
     height: number,
     premultiplied: Uint8Array
   ) {
+    if (this.destroyed || this.isContextLost()) return;
     const source = new BufferImageSource({
       resource: premultiplied,
       width,
@@ -249,6 +252,7 @@ export class TileEngine {
 
   /** Erases a sub-rectangle to fully transparent */
   public clearRegion(renderTexture: RenderTexture, x: number, y: number, width: number, height: number) {
+    if (this.destroyed || this.isContextLost()) return;
     this.writeRegion(renderTexture, x, y, width, height, new Uint8Array(width * height * 4));
   }
 
@@ -282,6 +286,7 @@ export class TileEngine {
 
   /** Composites a 2D canvas onto a layer at (x, y) with normal alpha blending */
   public stampCanvas(renderTexture: RenderTexture, canvas: HTMLCanvasElement, x: number, y: number) {
+    if (this.destroyed || this.isContextLost()) return;
     // Not Texture.from: it caches per canvas, and the destroy below would poison that cache
     const texture = new Texture({ source: new CanvasSource({ resource: canvas }) });
     const sprite = new Sprite(texture);
@@ -296,7 +301,8 @@ export class TileEngine {
     row: number,
     compression: TileCompression = 'lz4'
   ): TileData {
-    return this.extractTilesBatch(renderTexture, [{ col, row }], compression)[0];
+    return this.extractTilesBatch(renderTexture, [{ col, row }], compression)[0] ??
+      { col, row, width: 0, height: 0, compression: 'raw', data: new Uint8Array(0) };
   }
 
   /** Packs one tile's premultiplied RGBA */
@@ -318,7 +324,7 @@ export class TileEngine {
     coords: TileCoord[],
     compression: TileCompression = 'lz4'
   ): TileData[] {
-    if (coords.length === 0) return [];
+    if (this.destroyed || this.isContextLost() || coords.length === 0) return [];
     const ts = this.tileSize;
     const out = new Map<string, TileData>();
     const byRow = new Map<number, TileCoord[]>();
@@ -360,6 +366,10 @@ export class TileEngine {
    * Windows/ANGLE); a long stroke's commit made ~150 of them. WebGL1 falls back to readRegion.
    */
   public readRegionsAsync(renderTexture: RenderTexture, rects: Array<{ x: number; y: number; w: number; h: number }>): Promise<Uint8Array[]> {
+    if (this.isContextLost()) {
+      this.handleContextLost();
+      return Promise.resolve(rects.map(() => new Uint8Array(0)));
+    }
     if (this.destroyed || !rects.length || renderTexture.destroyed) {
       return Promise.resolve(rects.map((r) => new Uint8Array(Math.max(0, r.w * r.h * 4))));
     }
@@ -391,7 +401,8 @@ export class TileEngine {
 
   /** Submits any remaining unqueued GPU reads before a subsequent tool mutates atlas slots */
   public flushReads() {
-    if (!this.destroyed && this.readJobs.length > 0) this.submitWave(Infinity);
+    if (this.isContextLost()) this.handleContextLost();
+    else if (!this.destroyed && this.readJobs.length > 0) this.submitWave(Infinity);
   }
 
   public setUrgentReads(active: boolean): void {
@@ -425,17 +436,17 @@ export class TileEngine {
   }
 
   private tryStartWave() {
-    while (!this.destroyed && this.activeWaves.length < MAX_IN_FLIGHT_WAVES && this.readJobs.length > 0) {
+    while (!this.destroyed && !this.contextLost && this.activeWaves.length < MAX_IN_FLIGHT_WAVES && this.readJobs.length > 0) {
       this.submitWave(READ_WAVE_RECTS);
     }
   }
 
   private submitWave(maxRects: number) {
-    if (this.destroyed || !this.readJobs.length) return;
+    if (this.destroyed || this.contextLost || !this.readJobs.length) return;
     const entries: ActiveWave['entries'] = [];
     const gl = this.readJobs[0].gl;
     if (gl.isContextLost()) {
-      this.destroy();
+      this.handleContextLost();
       return;
     }
     let boundTex: RenderTexture | null = null;
@@ -471,19 +482,34 @@ export class TileEngine {
     if (!entries.length) return;
     this.readWavesSubmitted++;
     this.totalRectsRead += entries.length;
-    const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0)!;
-    gl.flush();
+    const sync = gl.isContextLost() ? null : gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
     const wave: ActiveWave = { gl, sync, entries, readCursor: 0, ready: false };
     this.activeWaves.push(wave);
+    if (gl.isContextLost()) {
+      this.handleContextLost();
+      return;
+    }
+    gl.flush();
+    if (!sync) {
+      // Without a fence, getBufferSubData will wait for the queued readbacks.
+      wave.ready = true;
+      this.scheduleWaveDrain();
+      return;
+    }
     let timerId: ReturnType<typeof setTimeout>;
     const poll = () => {
       this.pollTimers.delete(timerId);
       if (this.destroyed) return;
       if (gl.isContextLost()) {
-        this.destroy();
+        this.handleContextLost();
         return;
       }
-      if (gl.clientWaitSync(sync, 0, 0) === gl.TIMEOUT_EXPIRED) {
+      const status = gl.clientWaitSync(sync, 0, 0);
+      if (gl.isContextLost()) {
+        this.handleContextLost();
+        return;
+      }
+      if (status === gl.TIMEOUT_EXPIRED) {
         timerId = setTimeout(poll, 1);
         this.pollTimers.add(timerId);
         return;
@@ -497,7 +523,7 @@ export class TileEngine {
   }
 
   private scheduleWaveDrain() {
-    if (this.destroyed || this.waveDrainScheduled || !this.activeWaves[0]?.ready) return;
+    if (this.destroyed || this.contextLost || this.waveDrainScheduled || !this.activeWaves[0]?.ready) return;
     this.waveDrainScheduled = true;
     if (this.waveDrainChannel) {
       this.waveDrainChannel.port2.postMessage(null);
@@ -518,7 +544,7 @@ export class TileEngine {
       const wave = this.activeWaves[0];
       const { gl, entries } = wave;
       if (gl.isContextLost()) {
-        this.destroy();
+        this.handleContextLost();
         return;
       }
       while (wave.readCursor < entries.length) {
@@ -544,14 +570,30 @@ export class TileEngine {
     }
   };
 
-  /** Cancels pending async GPU read-backs and frees PBO/sync resources before the Pixi renderer is destroyed. */
+  public isContextLost(): boolean {
+    return this.contextLost || Boolean((this.renderer as { gl?: WebGLRenderingContext }).gl?.isContextLost());
+  }
+
+  public handleContextLost(): void {
+    if (this.contextLost) return;
+    this.contextLost = true;
+    this.cancelReads();
+  }
+
+  /** Cancels pending async GPU readbacks before the Pixi renderer is destroyed. */
   public destroy() {
     if (this.destroyed) return;
+    this.contextLost = this.isContextLost();
     this.destroyed = true;
+    this.cancelReads();
+  }
+
+  private cancelReads() {
     if (this.waveDrainChannel) {
       this.waveDrainChannel.port1.close();
       this.waveDrainChannel.port2.close();
     }
+    this.submitScheduled = false;
     this.waveDrainScheduled = false;
     if (this.waveDrainTimer !== null) {
       clearTimeout(this.waveDrainTimer);
@@ -562,11 +604,11 @@ export class TileEngine {
     const gl = (this.renderer as any)?.gl as WebGL2RenderingContext | undefined;
     const pendingJobs = new Set<ReadJob>(this.readJobs);
     for (const wave of this.activeWaves) {
-      try { if (!wave.ready && !wave.gl.isContextLost()) wave.gl.deleteSync(wave.sync); } catch {}
+      try { if (!this.contextLost && !wave.ready && wave.sync && !wave.gl.isContextLost()) wave.gl.deleteSync(wave.sync); } catch {}
       for (let idx = wave.readCursor; idx < wave.entries.length; idx++) {
         const entry = wave.entries[idx];
         pendingJobs.add(entry.job);
-        try { if (!wave.gl.isContextLost()) wave.gl.deleteBuffer(entry.buf); } catch {}
+        try { if (!this.contextLost && !wave.gl.isContextLost()) wave.gl.deleteBuffer(entry.buf); } catch {}
       }
     }
     this.activeWaves.length = 0;
@@ -574,19 +616,19 @@ export class TileEngine {
     for (const job of pendingJobs) {
       if (job.remaining > 0) {
         job.remaining = 0;
-        job.resolve(job.rects.map((r, i) => job.out[i] ?? new Uint8Array(Math.max(0, r.w * r.h * 4))));
+        job.resolve(this.contextLost ? job.rects.map(() => new Uint8Array(0)) :
+          job.rects.map((r, i) => job.out[i] ?? new Uint8Array(Math.max(0, r.w * r.h * 4))));
       }
     }
-    if (gl && !gl.isContextLost()) {
-      for (const buf of this.pboPool) {
-        try { gl.deleteBuffer(buf); } catch {}
-      }
+    for (const buf of this.pboPool) {
+      try { if (!this.contextLost && gl && !gl.isContextLost()) gl.deleteBuffer(buf); } catch {}
     }
     this.pboPool.length = 0;
   }
 
   /** extractTilesBatch(…, 'raw') read with readRegionsAsync: one strip per tile row, cut into tiles */
   public async extractTilesRawAsync(renderTexture: RenderTexture, coords: TileCoord[]): Promise<TileData[]> {
+    if (this.destroyed || this.isContextLost()) return [];
     const ts = this.tileSize;
     const byRow = new Map<number, TileCoord[]>();
     for (const c of coords) byRow.set(c.row, [...(byRow.get(c.row) ?? []), c]);
@@ -602,6 +644,7 @@ export class TileEngine {
       strips.push({ x, y, w: Math.min(this.canvasWidth, (Math.max(...valid.map((c) => c.col)) + 1) * ts) - x, h: Math.min(this.canvasHeight, y + ts) - y, tiles: valid });
     }
     const data = await this.readRegionsAsync(renderTexture, strips);
+    if (this.destroyed || this.isContextLost()) return [];
     const out = new Map<string, TileData>();
     strips.forEach((s, i) => {
       for (const c of s.tiles) {
@@ -700,6 +743,7 @@ export class TileEngine {
    * Stitches/restores a tile back onto a layer's RenderTexture
    */
   public applyTileData(renderTexture: RenderTexture, tile: TileData) {
+    if (this.destroyed || this.isContextLost()) return;
     // One code path: rendering the tile sprite as the root (as this used to) ignores its
     // 'none' blend mode, so transparent pixels never replaced what was underneath
     this.applyTileBatch(renderTexture, [tile]);
@@ -709,6 +753,7 @@ export class TileEngine {
    * Applies a full batch of tile updates onto a layer's RenderTexture with zero glitching
    */
   public applyTileBatch(renderTexture: RenderTexture, tiles: TileData[]) {
+    if (this.destroyed || this.isContextLost()) return;
     if (!tiles || tiles.length === 0) return;
 
     const batchContainer = new Container();

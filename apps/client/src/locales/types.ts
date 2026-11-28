@@ -419,6 +419,12 @@ export interface Translations {
   };
 
   canvas: {
+    webglContextLostTitle: string;
+    webglContextLostDesc: string;
+    webglContextRestoringTitle: string;
+    webglContextRestoringDesc: string;
+    webglContextRecoverFailed: string;
+    webglContextRetry: string;
     quickShapeHint: string;
     quickShapeKinds: Record<import('../engine/quickShape').QuickShapeKind, string>;
     resizeTitle: string;
