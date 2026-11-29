@@ -29,6 +29,8 @@ fs.cpSync(web, path.join(stage, 'assets/web'), { recursive: true });
 fs.copyFileSync(path.join(native, 'android-bridge.js'), path.join(stage, 'assets/web/android-bridge.js'));
 const indexPath = path.join(stage, 'assets/web/index.html');
 fs.writeFileSync(indexPath, fs.readFileSync(indexPath, 'utf8').replace('<head>', '<head>\n    <script src="./android-bridge.js"></script>'));
+// Native resources (e.g. res/xml/network_security_config.xml) live beside the Java sources.
+if (fs.existsSync(path.join(native, 'res'))) fs.cpSync(path.join(native, 'res'), path.join(stage, 'res'), { recursive: true });
 fs.copyFileSync(path.join(root, 'apps/client/resources/icon.png'), path.join(stage, 'res/drawable/icon.png'));
 run(path.join(tools, 'aapt2.exe'), ['compile', '--dir', path.join(stage, 'res'), '-o', path.join(stage, 'resources.zip')]);
 const resources = path.join(stage, 'resources.apk');

@@ -1,50 +1,263 @@
 (() => {
-  const call = (action, payload = {}) => {
-    const response = JSON.parse(prompt('lumina:' + JSON.stringify({ action, ...payload })) || '{}');
-    if (response.error) throw new Error(response.error);
-    return response;
+  'use strict';
+  // Lumina Drift Android bridge. Loaded before the app bundle by scripts/package-android.mjs.
+  // Saving streams the Blob with fetch() to a loopback receiver started by MainActivity
+  // (LocalBridgeServer.java): no window.prompt(), no Base64, no main-thread blocking.
+  const BRIDGE = '/__lumina/bridge/';
+  const TOKEN_HEADER = 'X-Lumina-Bridge-Token';
+  const nativeFetch = window.fetch.bind(window);
+
+  // ---- Network policy (mirrors NetworkPolicy.java) --------------------------------------------
+  const LOCAL_SUFFIXES = ['.localhost', '.local', '.lan', '.home.arpa', '.internal', '.ts.net'];
+  const parseIpv4 = (host) => {
+    const parts = host.split('.');
+    if (parts.length !== 4) return null;
+    const out = [];
+    for (const part of parts) {
+      if (!/^\d{1,3}$/.test(part)) return null;
+      const value = Number(part);
+      if (value > 255) return null;
+      out.push(value);
+    }
+    return out;
   };
-  let beforeClose;
+  const normalizeHost = (raw) => {
+    let host = String(raw || '').trim().toLowerCase();
+    if (host.startsWith('[') && host.endsWith(']')) host = host.slice(1, -1);
+    const zone = host.indexOf('%');
+    if (zone >= 0) host = host.slice(0, zone);
+    return host.replace(/\.+$/, '');
+  };
+  const isLoopbackHost = (raw) => {
+    const host = normalizeHost(raw);
+    if (host === 'localhost' || host.endsWith('.localhost') || host === '::1') return true;
+    const ip = parseIpv4(host);
+    return Boolean(ip && ip[0] === 127);
+  };
+  const isLocalHost = (raw) => {
+    const host = normalizeHost(raw);
+    if (!host) return false;
+    if (isLoopbackHost(host)) return true;
+    const ip = parseIpv4(host);
+    if (ip) {
+      return ip[0] === 10 || (ip[0] === 172 && ip[1] >= 16 && ip[1] <= 31) || (ip[0] === 192 && ip[1] === 168)
+        || (ip[0] === 169 && ip[1] === 254) || (ip[0] === 100 && ip[1] >= 64 && ip[1] <= 127);
+    }
+    if (host.includes(':')) {
+      const head = host.split(':')[0];
+      if (!/^[0-9a-f]{1,4}$/.test(head)) return false;
+      const value = parseInt(head, 16);
+      return (value & 0xfe00) === 0xfc00 || (value & 0xffc0) === 0xfe80;
+    }
+    if (!/^[a-z0-9_-]+(\.[a-z0-9_-]+)*$/.test(host)) return false;
+    if (!host.includes('.')) return true;
+    return LOCAL_SUFFIXES.some((suffix) => host.endsWith(suffix));
+  };
+  /** kind: 'secure' | 'loopback' | 'lan' | 'public-insecure' | 'other' */
+  const classify = (input) => {
+    let url;
+    try {
+      url = new URL(String(input), window.location.href);
+    } catch {
+      return { kind: 'other' };
+    }
+    if (url.protocol === 'https:' || url.protocol === 'wss:') return { kind: 'secure', url };
+    if (url.protocol !== 'http:' && url.protocol !== 'ws:') return { kind: 'other', url };
+    if (isLoopbackHost(url.hostname)) return { kind: 'loopback', url };
+    return { kind: isLocalHost(url.hostname) ? 'lan' : 'public-insecure', url };
+  };
+  const insecureMessage = '公網伺服器必須使用 HTTPS／WSS 連線。';
+
+  // ---- On-demand LAN mixed-content unlock -------------------------------------------------------
+  let lanOpen = false;
+  let lanPending;
+  const unlockLan = (url) => {
+    if (lanOpen) return Promise.resolve();
+    if (!lanPending) {
+      lanPending = nativeFetch(`${BRIDGE}network?url=${encodeURIComponent(url.origin)}`, { cache: 'no-store' })
+        .then((response) => response.json().then((body) => {
+          if (!response.ok || body.error) throw new Error(body.error || `HTTP ${response.status}`);
+          if (body.mode === 'lan') lanOpen = true;
+        }))
+        .finally(() => { lanPending = undefined; });
+    }
+    return lanPending;
+  };
+  const urlOf = (input) => (typeof input === 'string' ? input : input instanceof URL ? input.href : input?.url);
+  window.fetch = function luminaFetch(input, init) {
+    const target = classify(urlOf(input));
+    if (target.kind === 'public-insecure') return Promise.reject(new TypeError(insecureMessage));
+    if (target.kind === 'lan' && !lanOpen) {
+      return unlockLan(target.url).then(() => nativeFetch(input, init).catch((error) => {
+        // The renderer may apply the new mixed-content setting a moment after the unlock reply.
+        if (!(error instanceof TypeError)) throw error;
+        return new Promise((resolve) => setTimeout(resolve, 60)).then(() => nativeFetch(input, init));
+      }));
+    }
+    return nativeFetch(input, init);
+  };
+  const xhrOpen = XMLHttpRequest.prototype.open;
+  const xhrSend = XMLHttpRequest.prototype.send;
+  XMLHttpRequest.prototype.open = function luminaOpen(method, url, ...rest) {
+    this.__luminaTarget = classify(url);
+    return xhrOpen.call(this, method, url, ...rest);
+  };
+  XMLHttpRequest.prototype.send = function luminaSend(body) {
+    const target = this.__luminaTarget;
+    if (target?.kind === 'public-insecure') throw new DOMException(insecureMessage, 'NetworkError');
+    if (target?.kind === 'lan' && !lanOpen) {
+      unlockLan(target.url).then(() => xhrSend.call(this, body), () => {
+        this.dispatchEvent(new ProgressEvent('error'));
+        this.dispatchEvent(new ProgressEvent('loadend'));
+      });
+      return undefined;
+    }
+    return xhrSend.call(this, body);
+  };
+  const NativeWebSocket = window.WebSocket;
+  if (NativeWebSocket) {
+    const LuminaWebSocket = function WebSocket(url, protocols) {
+      const target = classify(url);
+      if (target.kind === 'public-insecure') throw new DOMException(insecureMessage, 'SecurityError');
+      // socket.io reconnects automatically if this first attempt races the unlock.
+      if (target.kind === 'lan' && !lanOpen) unlockLan(target.url).catch(() => {});
+      return protocols === undefined ? new NativeWebSocket(url) : new NativeWebSocket(url, protocols);
+    };
+    LuminaWebSocket.prototype = NativeWebSocket.prototype;
+    for (const key of ['CONNECTING', 'OPEN', 'CLOSING', 'CLOSED']) {
+      Object.defineProperty(LuminaWebSocket, key, { value: NativeWebSocket[key] });
+    }
+    window.WebSocket = LuminaWebSocket;
+  }
+  try {
+    // Unlock early for the last room server so the first socket connection does not race.
+    const stored = classify(window.localStorage.getItem('atelier_server_url') || '');
+    if (stored.kind === 'lan') unlockLan(stored.url).catch(() => {});
+  } catch {
+    // localStorage unavailable
+  }
+
+  // ---- Loopback streaming save ------------------------------------------------------------------
+  let configPromise;
+  const loadConfig = () => {
+    if (!configPromise) {
+      configPromise = nativeFetch(`${BRIDGE}config`, { cache: 'no-store' })
+        .then((response) => response.json().then((body) => {
+          if (!response.ok || body.error || !body.port || !body.token) throw new Error(body.error || '本機傳輸通道無法使用。');
+          return body;
+        }))
+        .catch((error) => {
+          configPromise = undefined;
+          throw error;
+        });
+    }
+    return configPromise;
+  };
+  const readJson = async (response) => {
+    const text = await response.text();
+    let body;
+    try {
+      body = text ? JSON.parse(text) : {};
+    } catch {
+      throw new Error(`本機傳輸通道回應異常（HTTP ${response.status}）。`);
+    }
+    if (!response.ok && !body.error) body.error = `HTTP ${response.status}`;
+    if (body.error) throw new Error(body.error);
+    return body;
+  };
+  const bridgeRequest = async (path, init = {}) => {
+    const config = await loadConfig();
+    const headers = new Headers(init.headers || {});
+    headers.set(TOKEN_HEADER, config.token);
+    const response = await nativeFetch(`http://127.0.0.1:${config.port}${path}`, {
+      ...init, headers, cache: 'no-store', credentials: 'omit', mode: 'cors', redirect: 'error',
+    });
+    return readJson(response);
+  };
+  const progressListeners = new Map();
+  window.addEventListener('lumina-native-save-progress', (event) => {
+    const detail = event.detail || {};
+    const listener = progressListeners.get(detail.session);
+    if (!listener) return;
+    const total = Math.max(1, Number(detail.total) || 1);
+    const done = Math.min(total, Math.max(0, Number(detail.done) || 0));
+    const fraction = done / total;
+    // Streaming into native staging is the first half, the SAF write the second half.
+    const percent = Math.round(detail.phase === 'write' ? 50 + fraction * 50 : fraction * 50);
+    try {
+      listener({ phase: detail.phase, done, total, percent });
+    } catch {
+      // Progress UI must never break the save.
+    }
+  });
   let saving = false;
-  const save = async (blob, payload) => {
+  const save = async (blob, payload = {}) => {
     if (saving) throw new Error('請等待目前的檔案儲存完成。');
     saving = true;
+    let session;
     try {
-      call('begin');
-      const bytes = new Uint8Array(await blob.arrayBuffer());
-      for (let start = 0; start < bytes.length; start += 32768) {
-        const chunk = bytes.subarray(start, start + 32768);
-        call('chunk', { data: btoa(String.fromCharCode(...chunk)) });
-      }
-      return call('save', payload);
+      const params = new URLSearchParams({ name: payload.defaultName || 'artwork.lumina', size: String(blob.size) });
+      if (payload.existingFilePath) params.set('existing', payload.existingFilePath);
+      if (payload.onlyExisting) params.set('onlyExisting', '1');
+      const prepared = await bridgeRequest(`/v1/save/prepare?${params}`, { method: 'POST' });
+      if (!prepared.session) return { saved: false };
+      session = prepared.session;
+      if (typeof payload.onProgress === 'function') progressListeners.set(session, payload.onProgress);
+      const result = await bridgeRequest(`/v1/save/${encodeURIComponent(session)}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/octet-stream' },
+        body: blob,
+      });
+      session = undefined;
+      return { saved: Boolean(result.saved), filePath: result.filePath };
     } finally {
-      call('discard');
+      if (session) {
+        bridgeRequest(`/v1/save/${encodeURIComponent(session)}`, { method: 'DELETE' }).catch(() => {});
+      }
+      progressListeners.clear();
       saving = false;
     }
   };
+
+  let beforeClose;
   window.atelierMobile = {
     isAndroid: true,
-    getStorageDirectory: async () => call('storage').path,
-    saveLuminaFile: async ({ data, ...payload }) => save(new Blob([data]), payload),
+    bridgeVersion: 2,
+    getStorageDirectory: async () => {
+      const response = await nativeFetch(`${BRIDGE}storage`, { cache: 'no-store' });
+      return (await readJson(response)).path;
+    },
+    saveLuminaFile: async ({ data, onProgress, ...payload }) =>
+      save(data instanceof Blob ? data : new Blob([data]), { ...payload, onProgress }),
+    prepareServerOrigin: async (url) => {
+      const target = classify(url);
+      if (target.kind === 'public-insecure') throw new Error(insecureMessage);
+      if (target.kind === 'lan') await unlockLan(target.url);
+    },
     onBeforeClose(callback) {
       beforeClose = callback;
       return () => { if (beforeClose === callback) beforeClose = undefined; };
     },
   };
+  Object.defineProperty(window, '__luminaAndroidBridgePolicy', {
+    value: Object.freeze({ isLocalHost, isLoopbackHost, classify: (url) => classify(url).kind }),
+  });
   window.addEventListener('lumina-prepare-close', async () => {
+    let error;
     try {
       await beforeClose?.();
-      call('close');
-    } catch (error) {
-      call('close', { error: error instanceof Error ? error.message : String(error) });
+    } catch (failure) {
+      error = failure instanceof Error ? failure.message : String(failure);
     }
+    const query = error === undefined ? '' : `?error=${encodeURIComponent(error)}`;
+    nativeFetch(`${BRIDGE}close${query}`, { method: 'POST', cache: 'no-store' }).catch(() => {});
   });
   document.addEventListener('click', async (event) => {
     const anchor = event.target.closest?.('a[download]');
     if (!anchor || !/^(blob:|data:)/.test(anchor.href)) return;
     event.preventDefault();
     try {
-      const response = await fetch(anchor.href);
+      const response = await nativeFetch(anchor.href);
       await save(await response.blob(), { defaultName: anchor.download || 'artwork.png' });
     } catch (error) {
       alert(error instanceof Error ? error.message : String(error));

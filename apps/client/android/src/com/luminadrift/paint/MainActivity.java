@@ -10,7 +10,6 @@ import android.os.Bundle;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
-import android.webkit.JsPromptResult;
 import android.webkit.PermissionRequest;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
@@ -23,26 +22,37 @@ import android.widget.FrameLayout;
 import java.io.ByteArrayInputStream;
 import java.io.InputStream;
 import java.net.URLConnection;
-import org.json.JSONObject;
+import java.nio.charset.StandardCharsets;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 public final class MainActivity extends Activity {
     private static final String ORIGIN = "https://appassets.androidplatform.net";
+    private static final String BRIDGE_PREFIX = "/__lumina/bridge/";
     private static final int OPEN_DOCUMENT = 202;
     private static final int AUDIO_PERMISSION = 203;
+    /** Upper bound for one streamed save (PSD exports of very large canvases stay well below it). */
+    private static final long MAX_SAVE_BYTES = 6L * 1024 * 1024 * 1024;
     private WebView web;
     private ProjectFiles files;
+    private LocalBridgeServer bridge;
     private ValueCallback<Uri[]> openFiles;
     private PermissionRequest audioRequest;
     private boolean closing;
+    private volatile boolean lanMixedContent;
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         files = new ProjectFiles(this);
+        bridge = new LocalBridgeServer(ORIGIN, files, this::postSaveProgress, MAX_SAVE_BYTES);
+        bridge.start();
         // Wrap WebView inside a padded FrameLayout because WebView ignores View.setPadding() for HTML viewport bounds;
         // on Android 15+ (edge-to-edge) this keeps the status bar, camera cutout, and nav bar clear of app buttons.
         FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(0xFF0A0A0D);
-        web = new WebView(this);
+        web = new LuminaWebView(this);
         root.addView(web, new FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         setContentView(root);
@@ -67,19 +77,32 @@ public final class MainActivity extends Activity {
             getWindow().setStatusBarColor(0xFF0A0A0D);
             getWindow().setNavigationBarColor(0xFF0A0A0D);
         }
+        if ((getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
+            WebView.setWebContentsDebuggingEnabled(true);
+        }
         WebSettings settings = web.getSettings();
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
         settings.setAllowFileAccess(false);
         settings.setAllowContentAccess(true);
-        // Hosts can serve rooms over HTTP or HTTPS.
-        settings.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
+        // HTTPS pages may not load active HTTP content. A room server on the LAN / Tailscale is
+        // unlocked on demand through /__lumina/bridge/network after NetworkPolicy validates its host;
+        // public HTTP stays blocked by shouldInterceptRequest and the JS bridge guard.
+        settings.setMixedContentMode(WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE);
         settings.setMediaPlaybackRequiresUserGesture(false);
         web.setWebViewClient(new WebViewClient() {
             @Override public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
                 Uri uri = request.getUrl();
-                if (!trusted(uri.toString())) return null;
+                if (!trusted(uri.toString())) {
+                    if (!NetworkPolicy.isAllowed(uri.getScheme(), uri.getHost())) {
+                        return text(403, "Forbidden", "Public hosts must use HTTPS.");
+                    }
+                    return null;
+                }
                 String path = uri.getPath();
+                if (path != null && path.startsWith(BRIDGE_PREFIX)) {
+                    return bridgeEndpoint(path.substring(BRIDGE_PREFIX.length()), uri);
+                }
                 if (path == null || path.contains("..") || path.contains("\\")
                     || !path.startsWith("/assets/")) return missing();
                 String asset = path.substring("/assets/".length());
@@ -107,32 +130,6 @@ public final class MainActivity extends Activity {
             }
         });
         web.setWebChromeClient(new WebChromeClient() {
-            @Override public boolean onJsPrompt(WebView view, String url, String message, String value, JsPromptResult result) {
-                if (!trusted(url) || !message.startsWith("lumina:")) return false;
-                try {
-                    JSONObject payload = new JSONObject(message.substring("lumina:".length()));
-                    switch (payload.getString("action")) {
-                        case "begin": files.begin(); break;
-                        case "chunk": files.chunk(payload.getString("data")); break;
-                        case "discard": files.discard(); break;
-                        case "save": files.save(payload, result); return true;
-                        case "storage":
-                            result.confirm(new JSONObject().put("path", getDataDir() + "/app_webview/Default/IndexedDB").toString());
-                            return true;
-                        case "close":
-                            result.confirm("{}");
-                            if (payload.has("error")) closeFailed(payload.optString("error"));
-                            else finish();
-                            return true;
-                        default: throw new Exception("Unknown native operation");
-                    }
-                    result.confirm("{}");
-                } catch (Exception error) {
-                    result.confirm("{\"error\":" + JSONObject.quote(error.getMessage()) + "}");
-                }
-                return true;
-            }
-
             @Override public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback, FileChooserParams params) {
                 if (openFiles != null) openFiles.onReceiveValue(null);
                 openFiles = callback;
@@ -166,14 +163,89 @@ public final class MainActivity extends Activity {
         web.loadUrl(ORIGIN + "/assets/index.html");
     }
 
+    /** Same-origin control endpoints served by the WebView itself (never reachable from other apps). */
+    private WebResourceResponse bridgeEndpoint(String name, Uri uri) {
+        try {
+            switch (name) {
+                case "config": {
+                    int port = bridge.awaitPort(3000);
+                    if (port <= 0) return json(503, "{\"error\":\"本機傳輸通道無法啟動。\"}");
+                    return json(200, "{\"version\":1,\"port\":" + port + ",\"token\":" + NativeEvents.quote(bridge.token()) + "}");
+                }
+                case "storage":
+                    return json(200, "{\"path\":" + NativeEvents.quote(getDataDir() + "/app_webview/Default/IndexedDB") + "}");
+                case "network": {
+                    Uri target = Uri.parse(String.valueOf(uri.getQueryParameter("url")));
+                    String scheme = target.getScheme() == null ? "" : target.getScheme();
+                    if ("https".equals(scheme) || "wss".equals(scheme)) return json(200, "{\"mode\":\"secure\"}");
+                    boolean cleartext = "http".equals(scheme) || "ws".equals(scheme);
+                    if (!cleartext || !NetworkPolicy.isLocalHost(target.getHost())) {
+                        return json(403, "{\"error\":\"公網伺服器必須使用 HTTPS。\"}");
+                    }
+                    enableLanMixedContent();
+                    return json(200, "{\"mode\":\"lan\"}");
+                }
+                case "close": {
+                    final String error = uri.getQueryParameter("error");
+                    runOnUiThread(() -> {
+                        if (error != null) closeFailed(error);
+                        else finish();
+                    });
+                    return json(200, "{}");
+                }
+                default:
+                    return json(404, "{\"error\":\"Unknown bridge endpoint\"}");
+            }
+        } catch (Exception error) {
+            return json(500, "{\"error\":" + NativeEvents.quote(String.valueOf(error.getMessage())) + "}");
+        }
+    }
+
+    /** Switches to MIXED_CONTENT_ALWAYS_ALLOW once a validated LAN / Tailscale room server is used. */
+    private void enableLanMixedContent() throws InterruptedException {
+        if (lanMixedContent) return;
+        final CountDownLatch applied = new CountDownLatch(1);
+        runOnUiThread(() -> {
+            try {
+                if (web != null) web.getSettings().setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
+                lanMixedContent = true;
+            } finally {
+                applied.countDown();
+            }
+        });
+        applied.await(2, TimeUnit.SECONDS);
+    }
+
+    private void postSaveProgress(String session, String phase, long done, long total) {
+        String script = NativeEvents.progressScript(session, phase, done, total);
+        runOnUiThread(() -> evaluate(script));
+    }
+
+    private void evaluate(String script) {
+        if (web != null && script != null) web.evaluateJavascript(script, null);
+    }
+
     private static boolean trusted(String url) {
         Uri uri = Uri.parse(url);
         return "https".equals(uri.getScheme()) && "appassets.androidplatform.net".equals(uri.getHost());
     }
 
     private static WebResourceResponse missing() {
-        return new WebResourceResponse("text/plain", "UTF-8", 404, "Not Found",
-            java.util.Collections.emptyMap(), new ByteArrayInputStream(new byte[0]));
+        return text(404, "Not Found", "");
+    }
+
+    private static WebResourceResponse text(int status, String reason, String body) {
+        return new WebResourceResponse("text/plain", "UTF-8", status, reason,
+            java.util.Collections.emptyMap(), new ByteArrayInputStream(body.getBytes(StandardCharsets.UTF_8)));
+    }
+
+    private static WebResourceResponse json(int status, String body) {
+        Map<String, String> headers = new HashMap<>();
+        headers.put("Cache-Control", "no-store");
+        headers.put("X-Content-Type-Options", "nosniff");
+        String reason = status == 200 ? "OK" : status == 403 ? "Forbidden" : status == 404 ? "Not Found" : "Error";
+        return new WebResourceResponse("application/json", "UTF-8", status, reason, headers,
+            new ByteArrayInputStream(body.getBytes(StandardCharsets.UTF_8)));
     }
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
@@ -197,7 +269,7 @@ public final class MainActivity extends Activity {
     @Override public void onBackPressed() {
         if (closing) return;
         closing = true;
-        web.evaluateJavascript("window.dispatchEvent(new Event('lumina-prepare-close'))", null);
+        evaluate("window.dispatchEvent(new Event('lumina-prepare-close'))");
     }
 
     private void closeFailed(String error) {
@@ -207,7 +279,37 @@ public final class MainActivity extends Activity {
     }
 
     @Override protected void onPause() {
-        web.evaluateJavascript("window.dispatchEvent(new Event('pagehide'))", null);
+        // Stop animation playback and flush offline storage before the process can be frozen.
+        evaluate(NativeEvents.pauseScript());
+        if (web != null) web.onPause();
         super.onPause();
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        if (web != null) {
+            web.onResume();
+            evaluate(NativeEvents.resumeScript());
+        }
+    }
+
+    @Override public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        evaluate(NativeEvents.memoryPressureScript(level));
+    }
+
+    @Override public void onLowMemory() {
+        super.onLowMemory();
+        evaluate(NativeEvents.lowMemoryScript());
+    }
+
+    @Override protected void onDestroy() {
+        if (bridge != null) bridge.stop();
+        if (files != null) files.shutdown();
+        if (web != null) {
+            web.destroy();
+            web = null;
+        }
+        super.onDestroy();
     }
 }

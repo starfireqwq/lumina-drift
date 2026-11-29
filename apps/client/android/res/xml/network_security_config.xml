@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Lumina Drift network security policy.
+
+  Rule: HTTP / WS only for localhost, private LAN (10/8, 172.16/12, 192.168/16, 169.254/16),
+  Tailscale (100.64/10, fd7a:115c:a1e0::/48, *.ts.net) and local-only names; public hosts
+  must use HTTPS / WSS.
+
+  Network security config matches host names only and cannot express IP ranges, while room
+  servers on a LAN are usually reached by raw IP (e.g. http://192.168.1.20:3000). Cleartext is
+  therefore permitted at this layer and the per-host rule is enforced by NetworkPolicy.java in
+  MainActivity#shouldInterceptRequest (403 for public HTTP), by the on-demand mixed-content unlock
+  (/__lumina/bridge/network accepts LAN / Tailscale hosts only) and by the WebSocket / fetch guard
+  in android-bridge.js. Only system CAs are trusted (user-installed CAs cannot intercept HTTPS).
+-->
+<network-security-config>
+  <base-config cleartextTrafficPermitted="true">
+    <trust-anchors>
+      <certificates src="system" />
+    </trust-anchors>
+  </base-config>
+  <domain-config cleartextTrafficPermitted="true">
+    <domain includeSubdomains="false">localhost</domain>
+    <domain includeSubdomains="false">127.0.0.1</domain>
+    <domain includeSubdomains="true">ts.net</domain>
+    <domain includeSubdomains="true">local</domain>
+    <domain includeSubdomains="true">home.arpa</domain>
+    <trust-anchors>
+      <certificates src="system" />
+    </trust-anchors>
+  </domain-config>
+</network-security-config>

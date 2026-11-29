@@ -6469,6 +6469,15 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     workspaceRuntimeStore.setAnimFrame(animationEngine.getTime());
     return animationEngine.onPlaybackStateChange(workspaceRuntimeStore.setAnimPlaying);
   }, [animationEngine]);
+  // Android MainActivity#onPause: stop playback so a backgrounded app does not keep rendering frames
+  useEffect(() => {
+    if (!animationEngine) return;
+    const onAppPause = () => {
+      if (animationEngine.getIsPlaying()) animationEngine.pause();
+    };
+    window.addEventListener('lumina-app-pause', onAppPause);
+    return () => window.removeEventListener('lumina-app-pause', onAppPause);
+  }, [animationEngine]);
   /** A click on a track: its cel at that frame becomes the active layer (that folder becomes the edited one) */
   const selectAnimationCell = (folderId: string, time: number) => {
     const engine = animationEngine;

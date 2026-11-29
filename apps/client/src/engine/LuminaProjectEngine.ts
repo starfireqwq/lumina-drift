@@ -713,6 +713,12 @@ export class LuminaProjectEngine {
         onlyExisting: options?.onlyExisting,
         format,
         data: packed.uint8,
+        // Android streams the file to a native loopback receiver and reports transfer + SAF write
+        // progress (Electron IPC payloads must stay structured-cloneable, so no callback there).
+        ...(desktop.isAndroid && onProgress ? {
+          onProgress: (p: { done: number; total: number; percent: number }) =>
+            onProgress({ stage: 'write', done: p.done, total: p.total, percent: p.percent }),
+        } : {}),
       });
       if (!res?.saved) return { saved: false };
       if (res.filePath) OfflineSessionStore.setCanvasFilePath(canvas.id, res.filePath);

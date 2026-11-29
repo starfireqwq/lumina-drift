@@ -1,0 +1,337 @@
+package com.luminadrift.paint;
+
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.Socket;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
+
+/**
+ * JDK-only self test for the Android native layer pieces that do not depend on the
+ * Android framework: NetworkPolicy, NativeEvents, PalmRejectionFilter and
+ * LocalBridgeServer. Run by apps/client/tests/v16-phase2-android-bridge.test.mts.
+ *
+ *   java NativeBridgeSelfTest          → unit assertions, prints "PASS <n>"
+ *   java NativeBridgeSelfTest serve D  → starts a bridge server writing into folder D and
+ *                                         prints "READY <port> <token>" for the JS bridge test
+ */
+public final class NativeBridgeSelfTest {
+    private static int checks;
+    static final String ORIGIN = "https://appassets.androidplatform.net";
+
+    public static void main(String[] args) throws Exception {
+        if (args.length >= 2 && "serve".equals(args[0])) {
+            serve(new File(args[1]));
+            return;
+        }
+        networkPolicy();
+        nativeEvents();
+        palmFilter();
+        bridgeServer();
+        System.out.println("PASS " + checks);
+    }
+
+    static void check(boolean condition, String label) {
+        checks++;
+        if (!condition) throw new AssertionError("FAILED: " + label);
+    }
+
+    // ---------------------------------------------------------------- NetworkPolicy
+    static void networkPolicy() {
+        String[] local = {
+            "localhost", "127.0.0.1", "127.8.9.10", "::1", "[::1]", "10.0.0.5", "172.16.0.1", "172.31.255.255",
+            "192.168.1.20", "169.254.3.4", "100.64.0.1", "100.127.255.254", "fd7a:115c:a1e0::1", "fe80::1%wlan0",
+            "my-pc", "studio.local", "box.lan", "nas.home.arpa", "srv.internal", "pc.tailnet-abc.ts.net", "a.localhost",
+        };
+        for (String host : local) check(NetworkPolicy.isLocalHost(host), "local " + host);
+        String[] publicHosts = {
+            "example.com", "8.8.8.8", "172.32.0.1", "172.15.0.1", "100.128.0.1", "100.63.0.1", "192.169.0.1",
+            "192.168.1.1.evil.com", "local.example.com", "2001:4860::8888", "evil.com.", "", "1.2.3", "256.1.1.1",
+            "ts.net.evil.com",
+        };
+        for (String host : publicHosts) check(!NetworkPolicy.isLocalHost(host), "public " + host);
+        check(NetworkPolicy.isLoopbackHost("127.0.0.1") && !NetworkPolicy.isLoopbackHost("192.168.0.1"), "loopback");
+        check(NetworkPolicy.isAllowed("https", "example.com"), "https public allowed");
+        check(NetworkPolicy.isAllowed("wss", "example.com"), "wss public allowed");
+        check(!NetworkPolicy.isAllowed("http", "example.com"), "http public blocked");
+        check(!NetworkPolicy.isAllowed("ws", "example.com"), "ws public blocked");
+        check(NetworkPolicy.isAllowed("http", "192.168.0.8"), "http lan allowed");
+        check(NetworkPolicy.isAllowed("data", null), "data allowed");
+    }
+
+    // ---------------------------------------------------------------- NativeEvents
+    static void nativeEvents() {
+        check(NativeEvents.memoryPressureDetail(NativeEvents.TRIM_MEMORY_UI_HIDDEN) == null, "ui hidden ignored");
+        check(NativeEvents.memoryPressureDetail(0) == null, "level 0 ignored");
+        String complete = NativeEvents.memoryPressureDetail(NativeEvents.TRIM_MEMORY_COMPLETE);
+        check(complete.contains("\"critical\"") && complete.contains("0.75"), "complete critical");
+        String background = NativeEvents.memoryPressureDetail(NativeEvents.TRIM_MEMORY_BACKGROUND);
+        check(background.contains("\"moderate\"") && background.contains("0.35"), "background moderate");
+        String running = NativeEvents.memoryPressureDetail(NativeEvents.TRIM_MEMORY_RUNNING_CRITICAL);
+        check(running.contains("\"critical\""), "running critical");
+        check(NativeEvents.memoryPressureDetail(NativeEvents.TRIM_MEMORY_RUNNING_LOW).contains("0.50"), "running low ratio");
+        String script = NativeEvents.memoryPressureScript(NativeEvents.TRIM_MEMORY_MODERATE);
+        check(script.startsWith("window.dispatchEvent(new CustomEvent(\"lumina-memory-pressure\""), "pressure event name");
+        check(NativeEvents.lowMemoryScript().contains("android-low-memory"), "low memory source");
+        check(NativeEvents.pauseScript().contains("lumina-app-pause") && NativeEvents.pauseScript().contains("pagehide"), "pause script");
+        check(NativeEvents.quote("a\"b\\c\n</script> ").equals("\"a\\\"b\\\\c\\n\\u003c/script\\u003e\\u2028\""), "quote escapes");
+        String progress = NativeEvents.progressScript("abc", "write", 50, 100);
+        check(progress.contains("\"session\":\"abc\"") && progress.contains("\"done\":50") && progress.contains("\"total\":100"), "progress detail");
+    }
+
+    // ---------------------------------------------------------------- PalmRejectionFilter
+    static final int F = PalmRejectionFilter.TOOL_FINGER;
+    static final int S = PalmRejectionFilter.TOOL_STYLUS;
+    static final int P = PalmRejectionFilter.TOOL_PALM;
+
+    static List<PalmRejectionFilter.Emit> ev(PalmRejectionFilter f, int action, int index, int[] ids, int[] tools,
+                                              float[] majors, long t) {
+        return f.onEvent(action, index, ids.length, ids, tools, majors, t, false);
+    }
+
+    static void palmFilter() {
+        final int DOWN = PalmRejectionFilter.ACTION_DOWN, UP = PalmRejectionFilter.ACTION_UP;
+        final int MOVE = PalmRejectionFilter.ACTION_MOVE, PDOWN = PalmRejectionFilter.ACTION_POINTER_DOWN;
+        final int PUP = PalmRejectionFilter.ACTION_POINTER_UP, CANCEL = PalmRejectionFilter.ACTION_CANCEL;
+        float large = 120f, small = 20f;
+
+        // 1. Plain finger stroke without stylus: zero-copy pass-through.
+        PalmRejectionFilter f = new PalmRejectionFilter(76f);
+        check(ev(f, DOWN, 0, new int[] {0}, new int[] {F}, new float[] {large}, 1000) == PalmRejectionFilter.PASS, "finger down pass");
+        check(ev(f, MOVE, 0, new int[] {0}, new int[] {F}, new float[] {large}, 1010) == PalmRejectionFilter.PASS, "finger move pass");
+        check(ev(f, UP, 0, new int[] {0}, new int[] {F}, new float[] {large}, 1020) == PalmRejectionFilter.PASS, "finger up pass");
+
+        // 2. TOOL_TYPE_PALM is always withheld.
+        f = new PalmRejectionFilter(76f);
+        check(ev(f, DOWN, 0, new int[] {3}, new int[] {P}, new float[] {small}, 0) == PalmRejectionFilter.DROP, "palm down drop");
+        check(ev(f, MOVE, 0, new int[] {3}, new int[] {P}, new float[] {small}, 10) == PalmRejectionFilter.DROP, "palm move drop");
+        check(ev(f, UP, 0, new int[] {3}, new int[] {P}, new float[] {small}, 20) == PalmRejectionFilter.DROP, "palm up drop");
+        check(f.rejectedPalms() == 1, "palm counted");
+
+        // 3. Large single finger within 500 ms of stylus hover is withheld; after the window it passes.
+        f = new PalmRejectionFilter(76f);
+        f.noteStylus(1000);
+        check(ev(f, DOWN, 0, new int[] {0}, new int[] {F}, new float[] {large}, 1300) == PalmRejectionFilter.DROP, "large finger in window drop");
+        check(ev(f, UP, 0, new int[] {0}, new int[] {F}, new float[] {large}, 1350) == PalmRejectionFilter.DROP, "large finger up drop");
+        check(ev(f, DOWN, 0, new int[] {1}, new int[] {F}, new float[] {large}, 1501) == PalmRejectionFilter.PASS, "large finger after window pass");
+        ev(f, UP, 0, new int[] {1}, new int[] {F}, new float[] {large}, 1510);
+        f.noteStylus(2000);
+        check(ev(f, DOWN, 0, new int[] {2}, new int[] {F}, new float[] {small}, 2100) == PalmRejectionFilter.PASS, "small finger in window pass");
+        ev(f, UP, 0, new int[] {2}, new int[] {F}, new float[] {small}, 2110);
+
+        // 4. Palm rests first, then the pen lands: only the pen reaches the WebView (re-packed events).
+        f = new PalmRejectionFilter(76f);
+        check(ev(f, DOWN, 0, new int[] {0}, new int[] {P}, new float[] {large}, 0) == PalmRejectionFilter.DROP, "palm first drop");
+        List<PalmRejectionFilter.Emit> out = ev(f, PDOWN, 1, new int[] {0, 1}, new int[] {P, S}, new float[] {large, 2}, 50);
+        check(out.size() == 1 && out.get(0).action == DOWN && out.get(0).pointerIds.length == 1 && out.get(0).pointerIds[0] == 1, "pen becomes DOWN");
+        out = ev(f, MOVE, 0, new int[] {0, 1}, new int[] {P, S}, new float[] {large, 2}, 60);
+        check(out.size() == 1 && out.get(0).action == MOVE && out.get(0).pointerIds.length == 1 && out.get(0).pointerIds[0] == 1, "move keeps pen only");
+        out = ev(f, PUP, 1, new int[] {0, 1}, new int[] {P, S}, new float[] {large, 2}, 70);
+        check(out.size() == 1 && out.get(0).action == UP && out.get(0).pointerIds[0] == 1, "pen up becomes UP");
+        check(ev(f, UP, 0, new int[] {0}, new int[] {P}, new float[] {large}, 80) == PalmRejectionFilter.DROP, "palm up after pen drop");
+
+        // 5. Two-finger gesture keeps working even when the first finger is large in the stylus window.
+        f = new PalmRejectionFilter(76f);
+        f.noteStylus(0);
+        check(ev(f, DOWN, 0, new int[] {0}, new int[] {F}, new float[] {large}, 100) == PalmRejectionFilter.DROP, "pinch first held");
+        out = ev(f, PDOWN, 1, new int[] {0, 1}, new int[] {F, F}, new float[] {large, small}, 150);
+        check(out.size() == 2 && out.get(0).action == DOWN && out.get(0).pointerIds[0] == 0
+            && out.get(1).action == PDOWN && out.get(1).pointerIds.length == 2 && out.get(1).actionIndex() == 1, "held finger restored for pinch");
+        check(ev(f, MOVE, 0, new int[] {0, 1}, new int[] {F, F}, new float[] {large, small}, 160) == PalmRejectionFilter.PASS, "pinch move pass");
+        check(ev(f, PDOWN, 2, new int[] {0, 1, 2}, new int[] {F, F, F}, new float[] {large, small, small}, 170) == PalmRejectionFilter.PASS, "third finger pass");
+        check(ev(f, PUP, 2, new int[] {0, 1, 2}, new int[] {F, F, F}, new float[] {large, small, small}, 180) == PalmRejectionFilter.PASS, "third finger up pass");
+
+        // 6. A resting large contact that is joined much later stays withheld (palm + tap).
+        f = new PalmRejectionFilter(76f);
+        f.noteStylus(0);
+        ev(f, DOWN, 0, new int[] {0}, new int[] {F}, new float[] {large}, 100);
+        out = ev(f, PDOWN, 1, new int[] {0, 1}, new int[] {F, F}, new float[] {large, small}, 800);
+        check(out.size() == 1 && out.get(0).action == DOWN && out.get(0).pointerIds.length == 1 && out.get(0).pointerIds[0] == 1, "late finger alone");
+
+        // 7. Digitizer re-classifies a delivered finger as palm mid-gesture → cancel.
+        f = new PalmRejectionFilter(76f);
+        ev(f, DOWN, 0, new int[] {0}, new int[] {F}, new float[] {small}, 0);
+        out = ev(f, MOVE, 0, new int[] {0}, new int[] {P}, new float[] {large}, 16);
+        check(out.size() == 1 && out.get(0).action == CANCEL, "reclassified palm cancels");
+        check(ev(f, MOVE, 0, new int[] {0}, new int[] {P}, new float[] {large}, 32) == PalmRejectionFilter.DROP, "after cancel drop");
+
+        // 8. Four-finger tap without stylus is untouched.
+        f = new PalmRejectionFilter(76f);
+        check(ev(f, DOWN, 0, new int[] {0}, new int[] {F}, new float[] {small}, 0) == PalmRejectionFilter.PASS, "4f down");
+        for (int n = 2; n <= 4; n++) {
+            int[] ids = new int[n];
+            int[] tools = new int[n];
+            float[] majors = new float[n];
+            for (int i = 0; i < n; i++) { ids[i] = i; tools[i] = F; majors[i] = small; }
+            check(ev(f, PDOWN, n - 1, ids, tools, majors, n) == PalmRejectionFilter.PASS, "4f pointer down " + n);
+        }
+    }
+
+    // ---------------------------------------------------------------- LocalBridgeServer
+    static final class FolderTarget implements LocalBridgeServer.SaveTarget {
+        final File folder;
+        final Map<String, File> sessions = new ConcurrentHashMap<>();
+        final AtomicInteger counter = new AtomicInteger();
+        volatile boolean cancelNext;
+
+        FolderTarget(File folder) { this.folder = folder; }
+
+        @Override public String prepare(String name, String existing, boolean onlyExisting, long size) throws Exception {
+            if (onlyExisting && (existing == null || existing.isEmpty())) throw new Exception("上次的儲存位置已無法存取，請另存新檔。");
+            if (cancelNext) { cancelNext = false; return null; }
+            String id = "session" + counter.incrementAndGet() + "abcdef";
+            sessions.put(id, new File(folder, existing != null && !existing.isEmpty() ? new File(existing).getName() : name));
+            return id;
+        }
+
+        @Override public String store(String session, InputStream body, long length, LocalBridgeServer.Progress progress) throws Exception {
+            File file = sessions.remove(session);
+            if (file == null) throw new Exception("儲存工作已失效，請重新儲存。");
+            byte[] buffer = new byte[8192];
+            long done = 0;
+            try (OutputStream out = new FileOutputStream(file)) {
+                int n;
+                while ((n = body.read(buffer)) != -1) {
+                    out.write(buffer, 0, n);
+                    done += n;
+                    progress.report("receive", done, length);
+                }
+            }
+            progress.report("write", length, length);
+            return file.getAbsolutePath();
+        }
+
+        @Override public void discard(String session) { sessions.remove(session); }
+    }
+
+    static final class Reply {
+        int status;
+        Map<String, String> headers = new ConcurrentHashMap<>();
+        String body;
+    }
+
+    static Reply http(int port, String method, String path, Map<String, String> headers, byte[] body) throws Exception {
+        try (Socket socket = new Socket("127.0.0.1", port)) {
+            socket.setSoTimeout(10000);
+            StringBuilder head = new StringBuilder(method + " " + path + " HTTP/1.1\r\n");
+            boolean hasHost = false;
+            for (Map.Entry<String, String> h : headers.entrySet()) {
+                head.append(h.getKey()).append(": ").append(h.getValue()).append("\r\n");
+                if (h.getKey().equalsIgnoreCase("host")) hasHost = true;
+            }
+            if (!hasHost) head.append("Host: 127.0.0.1:").append(port).append("\r\n");
+            if (body != null) head.append("Content-Length: ").append(body.length).append("\r\n");
+            head.append("\r\n");
+            OutputStream out = socket.getOutputStream();
+            out.write(head.toString().getBytes(StandardCharsets.ISO_8859_1));
+            if (body != null) out.write(body);
+            out.flush();
+            ByteArrayOutputStream raw = new ByteArrayOutputStream();
+            InputStream in = socket.getInputStream();
+            byte[] buffer = new byte[4096];
+            int n;
+            while ((n = in.read(buffer)) != -1) raw.write(buffer, 0, n);
+            String text = new String(raw.toByteArray(), StandardCharsets.UTF_8);
+            int split = text.indexOf("\r\n\r\n");
+            Reply reply = new Reply();
+            String[] lines = text.substring(0, split).split("\r\n");
+            reply.status = Integer.parseInt(lines[0].split(" ")[1]);
+            for (int i = 1; i < lines.length; i++) {
+                int colon = lines[i].indexOf(':');
+                reply.headers.put(lines[i].substring(0, colon).trim().toLowerCase(), lines[i].substring(colon + 1).trim());
+            }
+            reply.body = text.substring(split + 4);
+            return reply;
+        }
+    }
+
+    static Map<String, String> headers(String... pairs) {
+        Map<String, String> map = new java.util.LinkedHashMap<>();
+        for (int i = 0; i + 1 < pairs.length; i += 2) map.put(pairs[i], pairs[i + 1]);
+        return map;
+    }
+
+    static void bridgeServer() throws Exception {
+        File folder = Files.createTempDirectory("lumina-bridge-test").toFile();
+        FolderTarget target = new FolderTarget(folder);
+        final AtomicInteger progressEvents = new AtomicInteger();
+        LocalBridgeServer server = new LocalBridgeServer(ORIGIN, target,
+            (session, phase, done, total) -> progressEvents.incrementAndGet(), 1024 * 1024);
+        server.start();
+        int port = server.awaitPort(3000);
+        String token = server.token();
+        check(port > 0, "server port");
+        check(token.matches("[0-9a-f]{64}"), "256-bit token");
+        try {
+            Reply preflight = http(port, "OPTIONS", "/v1/save/prepare", headers("Origin", ORIGIN,
+                "Access-Control-Request-Method", "POST", "Access-Control-Request-Headers", "x-lumina-bridge-token",
+                "Access-Control-Request-Private-Network", "true"), null);
+            check(preflight.status == 204, "preflight 204");
+            check(ORIGIN.equals(preflight.headers.get("access-control-allow-origin")), "preflight allow origin");
+            check("true".equals(preflight.headers.get("access-control-allow-private-network")), "preflight PNA");
+            check(preflight.headers.get("access-control-allow-headers").toLowerCase().contains("x-lumina-bridge-token"), "preflight headers");
+
+            check(http(port, "OPTIONS", "/v1/ping", headers("Origin", "https://evil.example"), null).status == 403, "foreign preflight 403");
+            check(http(port, "GET", "/v1/ping", headers("Origin", ORIGIN), null).status == 401, "missing token 401");
+            check(http(port, "GET", "/v1/ping", headers("Origin", ORIGIN, "X-Lumina-Bridge-Token", token.substring(1) + "0"), null).status == 401, "wrong token 401");
+            check(http(port, "GET", "/v1/ping", headers("Origin", "https://evil.example", "X-Lumina-Bridge-Token", token), null).status == 403, "foreign origin 403");
+            check(http(port, "GET", "/v1/ping", headers("X-Lumina-Bridge-Token", token), null).status == 403, "no origin 403");
+            check(http(port, "GET", "/v1/ping", headers("Host", "evil.example:" + port, "Origin", ORIGIN, "X-Lumina-Bridge-Token", token), null).status == 421, "dns rebinding host 421");
+            Reply ping = http(port, "GET", "/v1/ping", headers("Origin", ORIGIN, "X-Lumina-Bridge-Token", token), null);
+            check(ping.status == 200 && ping.body.contains("\"ok\":true"), "ping ok");
+            check(ORIGIN.equals(ping.headers.get("access-control-allow-origin")), "ping cors");
+
+            Map<String, String> auth = headers("Origin", ORIGIN, "X-Lumina-Bridge-Token", token);
+            Reply tooBig = http(port, "POST", "/v1/save/prepare?name=a.lumina&size=" + (2 * 1024 * 1024), auth, null);
+            check(tooBig.status == 413, "oversize 413");
+            Reply onlyExisting = http(port, "POST", "/v1/save/prepare?name=a.lumina&size=3&onlyExisting=1", auth, null);
+            check(onlyExisting.status == 500 && onlyExisting.body.contains("另存新檔"), "onlyExisting error message");
+            target.cancelNext = true;
+            Reply canceled = http(port, "POST", "/v1/save/prepare?name=a.lumina&size=3", auth, null);
+            check(canceled.status == 200 && canceled.body.contains("\"saved\":false"), "picker canceled");
+
+            byte[] payload = new byte[300_000];
+            for (int i = 0; i < payload.length; i++) payload[i] = (byte) (i * 31 + 7);
+            Reply prepared = http(port, "POST", "/v1/save/prepare?name=%E6%B5%81%E5%85%89.lumina&size=" + payload.length, auth, null);
+            check(prepared.status == 200 && prepared.body.contains("\"session\""), "prepare session");
+            String session = prepared.body.replaceAll(".*\"session\":\"([^\"]+)\".*", "$1");
+            Map<String, String> put = headers("Origin", ORIGIN, "X-Lumina-Bridge-Token", token, "Content-Type", "application/octet-stream");
+            Reply stored = http(port, "PUT", "/v1/save/" + session, put, payload);
+            check(stored.status == 200 && stored.body.contains("\"saved\":true"), "put saved");
+            File written = new File(folder, "流光.lumina");
+            check(written.isFile() && java.util.Arrays.equals(Files.readAllBytes(written.toPath()), payload), "bytes identical");
+            check(progressEvents.get() >= 2, "progress reported");
+            Reply replay = http(port, "PUT", "/v1/save/" + session, put, new byte[] {1, 2, 3});
+            check(replay.status == 500 && replay.body.contains("失效"), "session single use");
+            check(http(port, "PUT", "/v1/save/bad", put, new byte[] {1}).status == 404, "malformed session 404");
+            Reply prepared2 = http(port, "POST", "/v1/save/prepare?name=b.lumina&size=1", auth, null);
+            String session2 = prepared2.body.replaceAll(".*\"session\":\"([^\"]+)\".*", "$1");
+            check(http(port, "DELETE", "/v1/save/" + session2, auth, null).status == 200, "delete ok");
+            check(!target.sessions.containsKey(session2), "delete discards session");
+            check(http(port, "GET", "/nope", auth, null).status == 404, "unknown route 404");
+        } finally {
+            server.stop();
+        }
+    }
+
+    // ---------------------------------------------------------------- serve mode for the JS bridge test
+    static void serve(File folder) throws Exception {
+        folder.mkdirs();
+        LocalBridgeServer server = new LocalBridgeServer(ORIGIN, new FolderTarget(folder),
+            (session, phase, done, total) -> System.out.println("PROGRESS " + session + " " + phase + " " + done + " " + total),
+            64L * 1024 * 1024);
+        server.start();
+        System.out.println("READY " + server.awaitPort(3000) + " " + server.token());
+        System.out.flush();
+        // Exit when stdin closes (the Node test ends).
+        while (System.in.read() != -1) { /* keep serving */ }
+        server.stop();
+    }
+}

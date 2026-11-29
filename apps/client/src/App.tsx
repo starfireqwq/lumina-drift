@@ -1390,7 +1390,7 @@ export const App: React.FC = () => {
                 showProjectToast(label, true);
                 break;
               case 'write':
-                label = '⏳ 正在寫入磁碟…';
+                label = percent > 0 ? `⏳ 正在寫入磁碟（${percent}%）…` : '⏳ 正在寫入磁碟…';
                 showProjectToast(label, true);
                 break;
             }
@@ -1556,11 +1556,14 @@ export const App: React.FC = () => {
     };
     document.addEventListener('visibilitychange', onVisibility);
     window.addEventListener('pagehide', flush);
+    // Android MainActivity#onPause: flush offline writes before the process can be frozen.
+    window.addEventListener('lumina-app-pause', flush);
     window.addEventListener('beforeunload', onBeforeUnload);
     return () => {
       unsubscribe?.();
       document.removeEventListener('visibilitychange', onVisibility);
       window.removeEventListener('pagehide', flush);
+      window.removeEventListener('lumina-app-pause', flush);
       window.removeEventListener('beforeunload', onBeforeUnload);
     };
   }, []);
