@@ -16,7 +16,7 @@
 | **Phase 0** | **P0 急件** | 安全加固、WebGL 斷線自癒與資料完整性防護（Electron IPC／後端安全／WebGL Context 復原／ZIP 與剪貼簿防護） | `v1.6.0-alpha.1` | 單聊天室 | `已完成` | `cc4f905`～`c98d06c`（已本機驗證，待推送） |
 | **Phase 1** | **P0 效能** | 記憶體防線、Worker 化架構瘦身與 `CanvasWorkspace` 渲染隔離（Undo Byte Budget／IO & 填色 Worker／單體拆解） | `v1.6.0-alpha.2` | `/teamwork` 或 `/swarm` | `已完成` | `9c8ad3c`～`c37d46c`（已本機驗證，待推送） |
 | **Phase 2** | **P0 行動端** | 行動端與觸控大躍進（Android 零阻塞串流存檔、高頻採樣＋筆觸預測、智慧防誤觸、ColorDrop 拖色調容差與純粹模式） | `v1.6.0-beta.1` | `/teamwork` | `已完成` | `a892859`～`5fba595`（已本機驗證，待推送） |
-| **Phase 3** | **P1 效率 UI** | 繪師高頻工作流三大件（圖層搜尋多維篩選、同畫布獨立檢視窗 New View、可視化歷史面板與 Dock 工作區預設集） | `v1.6.0-beta.2` | `/teamwork` | `待開始` | — |
+| **Phase 3** | **P1 效率 UI** | 繪師高頻工作流三大件（圖層搜尋多維篩選、同畫布獨立檢視窗 New View、可視化歷史面板與 Dock 工作區預設集） | `v1.6.0-beta.2` | `/teamwork` | `已完成` | `de08b53`～`3d51afb`（已本機驗證，待推送） |
 | **Phase 4** | **P1 手感／調色** | 筆觸手感與視覺專業化（起收筆收尖／後修正、非破壞性用紙紋理、色域遮罩、即時直方圖、濾鏡分屏與防盜浮水印匯出） | `v1.6.0-rc.1` | `/teamwork` | `待開始` | — |
 | **Phase 5** | **P2 動畫專業** | TVPaint 級逐格動畫與向量深化（RAM Proxy 24fps 預快取、透光台 Out-of-Pegs 離位描繪、高速翻頁鍵與向量線簡化） | `v1.6.0-rc.2` | 單聊天室 或 `/teamwork` | `待開始` | — |
 | **Phase 6** | **P2 收尾發布** | 全平台回歸驗證、效能壓測、四語系 100% 覆蓋、文件更新與 `v1.6.0` 發布收尾 | `v1.6.0` | 單聊天室 | `待開始` | — |
@@ -201,14 +201,14 @@
 > **目標**：大幅提升大專案（90+ 圖層）與日常完稿效率，補齊 CSP／Krita／Photoshop 繪師最常用的三大核心面板。
 
 #### 任務清單
-- [ ] **3.1 圖層面板搜尋與多維篩選列（對齊 CSP）**
+- [x] **3.1 圖層面板搜尋與多維篩選列（對齊 CSP）**
   - 目標檔案：`apps/client/src/components/workspace/layerFilterUtils.ts`（新增）、`apps/client/src/components/LayerPanel.tsx`
   - 頂部可折疊搜尋列（`Ctrl+Shift+F`）：支援關鍵字模糊搜尋（自動展開命中資料夾路徑）、多維篩選膠囊（僅可見／圖層類型／CSP 8 種標籤色／草稿染色／圖層效果／參照層／多人模式「僅我的圖層」），顯示匹配計數與一鍵清除；篩選中安全鎖定跨層拖曳重排。
-- [ ] **3.2 同畫布即時同步檢視窗（New View / 灰階明度檢查窗）**
+- [x] **3.2 同畫布即時同步檢視窗（New View / 灰階明度檢查窗）**
   - 目標檔案：`apps/client/src/components/CanvasMirrorViewPanel.tsx`（新增）、`apps/client/src/components/workspace/dockStore.ts`、`panelIcons.tsx`、`LayerManager.ts`
   - 註冊新 Dock 面板 `mirrorView`（支援停靠、懸浮、縮小球，`dockStore` 平滑遷移 `v5 → v6`）。
   - 採節流低解析代理合成（15–20fps，零重複重跑 Pixi 場景），支援獨立縮放／平移、**一鍵水平翻轉**、**一鍵 Rec.709 灰階明度檢查**、切換用紙與輔助線；純本機視圖不佔多人頻寬。
-- [ ] **3.3 可視化歷史紀錄面板（History Panel）與 Dock 工作區佈局預設集**
+- [x] **3.3 可視化歷史紀錄面板（History Panel）與 Dock 工作區佈局預設集**
   - 目標檔案：`apps/client/src/components/HistoryPanel.tsx`（新增）、`apps/client/src/engine/ScopedUndoManager.ts`、`apps/client/src/components/WorkspacePresetsMenu.tsx`（新增）、`apps/client/src/components/workspace/dockStore.ts`
   - `ScopedUndoOp` 擴充四語系動作標籤（`labelKey`）、時間戳、目標圖層名與 `estimatedBytes`；`HistoryPanel` 支援視覺化時間線一鍵多步跳轉（Undo/Redo）與底部記憶體佔用顯示。
   - `dockStore.ts` 新增 4 套內建工作區預設集（插畫標準／漫畫分鏡／逐格動畫／多人繪茶），並支援儲存自訂預設、還原預設與 `.lumina-workspace.json` 匯出入。
@@ -218,9 +218,29 @@
 - 四語系 100% 覆蓋；隔離式 Electron 實測驗證 3 大面板與多工作區切換零報錯。
 
 #### 交接紀錄
-- **狀態**：`待開始`
-- **相關提交**：—
-- **實際驗證結果**：—
+- **狀態**：`已完成`（本機尚未 `git push`）
+- **執行方式**：依使用者指示，本階段未派工給 Codex CLI，由主代理規劃後直接實作。
+- **相關提交**：
+  - `de08b53`：`feat(layers): add a collapsible layer search bar with fuzzy match and multi-filter chips`（3.1）
+  - `af26e84`：`feat(view): add the local Mirror View panel sharing the navigator's low-res proxy`（3.2）
+  - `72a8eb4`：`feat(workspace): add the visual History panel and dock workspace presets`（3.3）
+  - `cbe0eca`：`style(layers): show the layer-type filter chips as icons to keep the search bar short`（3.1 目視後的版面修整）
+  - `3d51afb`：`test(phase3): add isolated Electron smoke test for layer search, Mirror View, History and workspaces`
+- **實作要點與規格差異說明**：
+  - 3.1：`layerFilterUtils.ts` 為純邏輯（NFKC 正規化、字元依序即符合、多關鍵字皆須命中）；篩選膠囊之間為 AND，類型與標籤色內部為 OR。「8 種標籤色」即現有的 `CSP_PALETTE_COLOR_PRESETS` 面板標籤色；「草稿染色」採有效圖層顏色（含資料夾繼承）；「效果」不計調整圖層；「僅我的」只在多人房間出現。命中圖層的資料夾路徑以「顯示層級強制展開」呈現（不改使用者的摺疊狀態），按 Enter 或點選命中列時才把路徑真正展開。收起搜尋列會一併清除篩選（避免隱藏的篩選讓列表少列）。篩選期間 HTML5 拖曳、觸控把手與放下動作都鎖住。快捷鍵 `action_layer_search`（`Ctrl+Shift+F`）；在搜尋欄內也能用同一快捷鍵收起。
+  - 3.2：面板名稱為「同步檢視窗／Mirror View」。不另建 Pixi 場景：`LayerManager.renderNavigatorPreview` 的快取依用紙模式分槽（`asIs`／`on`／`off`），並新增 `retainPreviewResolution()`，面板開啟時代理圖以 512 px 建一次、導覽器改從同一份快取縮小取用；只在可見合成版本變動時刷新，節流 60 ms（約 16.7 fps）。縮放、平移、翻轉與輔助線只重畫 2D 畫面。Rec.709 灰階採線性光亮度（sRGB → 線性 → 0.2126/0.7152/0.0722 → 再編碼），純紅＝127、純藍＝76。「用紙」為面板本地開關（關閉時以獨立快取槽渲染無紙版本並畫棋盤格）；「輔助線」為三分線＋中心線構圖線。偏好存於 `atelier_mirror_view_v1`，不送任何多人封包。`dockStore` v6：`mirrorView` 面板，v5 版面連同縮成小球的狀態平滑保留（舊程式碼只有同版號才保留 floatGroups）。快捷鍵 `Alt+Shift+M`。
+  - 3.3：`ScopedUndoOp` 新增 `labelKey`、`layerName`（時間戳與 `estimatedBytes` 沿用既有欄位並在 `push` 時補齊）；16 種動作標籤由 op 內容推導、四語系翻譯。`ScopedUndoManager` 新增 `subscribe`／`getRevision`／`getHistorySnapshot`（只列本人步驟、groupId 連續段算一步、重做清單以下一步為首）。跳步逐步執行，每步把預期的步驟 id 傳給 `undoGroup`／`redoGroup`，遇到已無權限的步驟就停下，不會跳過它去復原更早的步驟，堆疊順序不變。歷史面板快捷鍵為 `Alt+Shift+H`，id 為 `action_studio_history_panel`（`action_studio_history` 已是「時光膠囊」的 Ctrl+Shift+H）。工作區：4 套內建（插畫標準、漫畫分鏡、逐格動畫〔套用時開啟時間軸〕、多人繪茶），套用時保留使用者的工具列左右側與滑桿寬度；自訂預設最多 20 套、同名覆蓋，存於 `atelier_workspace_presets_v1`；`.lumina-workspace.json`（`format`／`version: 1`／`uiScale`／`layout`，上限 256 KB）匯入時逐欄清理（未知面板與鍵、`__proto__` 類鍵丟棄、數值夾限、`desktopMode` 一律沿用本機），匯入後自動套用。管理介面為 `AtelierModal`，也可從「視窗」選單一鍵切換。
+  - 四語系新增 `layerSearch`、`mirrorView`、`workspacePresets`、`history` 段落與 `dock.panelNames` 兩鍵，說明中心新增 4 個主題；開關都有 OverlayPresence／流光掃線動畫。
+- **實際驗證結果**（皆於最後一次程式修改 `3d51afb` 後實際執行通過）：
+  - `pnpm -r build`：通過；`pnpm --filter @atelier/client build:electron`：通過（含內嵌伺服器封裝）
+  - `node --import ./apps/server/node_modules/tsx/dist/loader.mjs apps/client/scripts/i18n-coverage.check.ts`：四語系各 2804 鍵 100% 對齊（Phase 2 為 2685 鍵）
+  - `node --import ./apps/server/node_modules/tsx/dist/loader.mjs apps/client/scripts/ui-logic.check.ts`：全套通過（`dock-pill.checks.ts` 依 v6 更新面板清單與 v4 遷移後的版號）
+  - `pnpm --filter @atelier/server test`：20 支伺服器測試全數通過
+  - 全部前端單元測試 `apps/client/tests/*.test.mts`（29 檔）：231/231 通過；新增 `v16-phase3-layer-filter.test.mts` 11/11（模糊搜尋、各膠囊、AND／OR 組合、資料夾路徑、拖曳鎖原始碼契約）、`v16-phase3-mirror-view.test.mts` 8/8（Rec.709 灰階、15–20 fps 節流、視圖變換與翻轉、輔助線、偏好、dockStore v5→v6 遷移、導覽器與 New View 共用一次渲染與無紙分槽）、`v16-phase3-history-workspace.test.mts` 12/12（labelKey／圖層名／時間戳、快照分組、跳步雙向一致與遇到無權限步驟不越過、快捷鍵 id 唯一、4 套內建、自訂預設、匯出入與惡意檔案清理）
+  - `node apps/client/scripts/v16-phase3-efficiency-ui-electron-smoke.check.cjs`：隔離式 Electron 17 項通過（`0 console errors, 0 page errors`）：圖層搜尋（`Ctrl+Shift+F`、模糊「inkln」命中 1/5 並展開摺疊資料夾、類型／可見／參照膠囊、拖曳鎖、Enter、清除、收起動畫）；同步檢視窗（代理圖 512×384、即時像素、翻轉不動主畫面、灰階紅＝127、無紙棋盤格、連續編輯 1.57 秒 24 次刷新＝15.3 fps、同期間代理圖渲染 28 次〔導覽器同時開啟〕、縮放／平移／翻轉／輔助線 0 次 Pixi 渲染、停靠／懸浮／縮球）；歷史（4 筆真實筆劃、一鍵跳回 2 步與重做並以像素確認、Ctrl+Z／Ctrl+Y 同步、記憶體 86 KB / 768 MB）；工作區（視窗選單切換逐格動畫與多人繪茶、儲存／套用／刪除自訂、匯出 `.lumina-workspace.json`、匯入並套用、錯誤檔被拒、還原預設）；日文 1024×700 下搜尋列、檢視窗工具列、歷史底部與工作區對話框均無裁切。
+  - `node apps/client/scripts/v16-phase0-security-webgl-recovery-electron-smoke.check.cjs`、`v16-phase1-perf-workers-electron-smoke.check.cjs`、`v16-phase2-mobile-touch-colordrop-electron-smoke.check.cjs`：回歸通過（皆 `0 console errors, 0 page errors`；Phase 1 間隙填充 `maxGap=45ms`、5100×8500 存檔 `maxGap=20ms`、重新開檔 `maxGap=70ms`；Phase 2 共 9 項）。
+  - 未涵蓋：「僅我的」膠囊只有單元測試（未做多人房間實測）；新面板在觸控／手機抽屜模式的開啟未做 Electron 實測；本階段未重跑 Android 模擬器。
+- **下一階段接續點**：Phase 4（起收筆收尖與後修正、非破壞性用紙紋理、色域遮罩與即時直方圖、濾鏡分屏、作品保護匯出）。
 
 ---
 
