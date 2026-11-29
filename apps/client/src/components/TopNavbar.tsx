@@ -14,6 +14,7 @@ import {
   HelpCircle,
   ImagePlus,
   Keyboard,
+  LayoutDashboard,
   LayoutPanelLeft,
   Lock,
   LogIn,
@@ -49,6 +50,7 @@ import { ThemePicker } from './ThemePicker';
 import { OverlayPresence } from './OverlayPresence';
 import { ADJUSTMENT_KIND_ICONS } from './adjustmentLayerMenu';
 import { SoftProofSettingsModal } from './SoftProofSettingsModal';
+import { WorkspacePresetsMenu } from './WorkspacePresetsMenu';
 import { getSoftProofStore, useSoftProof } from '../engine/color/softProofStore';
 const ConnectGuideModal = React.lazy(() => import('./ConnectGuideModal'));
 import { WorkspaceCloudflareToggle } from './WorkspaceCloudflareToggle';
@@ -64,7 +66,10 @@ import {
 import { getPluginToolIcon } from './workspace/pluginToolIcons';
 import { makePluginToolKey } from '../plugins/pluginTools';
 import { getUserColor } from '../utils/userColors';
-import { dockActions, PANEL_IDS, PANEL_TITLES, PanelId, useDesktopModeAvailable, useDockLayout, usePhoneLayout } from './workspace/dockStore';
+import {
+  BUILTIN_WORKSPACE_IDS, dockActions, PANEL_IDS, PANEL_TITLES, PanelId, useCustomWorkspaces, useDesktopModeAvailable, useDockLayout,
+  usePhoneLayout, workspaceActions,
+} from './workspace/dockStore';
 import { useAnchoredPopover } from '../utils/popoverPosition';
 import { useEffectiveWidth } from '../hooks/useEffectiveWidth';
 
@@ -123,6 +128,7 @@ const getPanelTitle = (id: PanelId, t: Translations): string => {
     case 'color': return t.studio.colorWheel;
     case 'subView': return t.subView.title;
     case 'mirrorView': return t.mirrorView.title;
+    case 'history': return t.history.title;
     case 'autoActions': return t.autoActions.title;
     case 'toolProps': return t.studio.brushSettings;
     case 'brushToolset': return t.brushPreset.toolset;
@@ -286,6 +292,8 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({
   // 檢視: soft proof and gamut warning only recolour this screen (see SoftProofController)
   const softProof = useSoftProof();
   const [proofSettingsOpen, setProofSettingsOpen] = useState(false);
+  const [workspaceMenuOpen, setWorkspaceMenuOpen] = useState(false);
+  const customWorkspaces = useCustomWorkspaces();
   const proofProfileLabel = softProof.profiles.find((p) => p.id === softProof.settings.profileId)?.label;
   const viewItems: MenuItem[] = currentCanvas ? [
     { kind: 'item', label: t.softProof.menuProof, icon: <Printer />, checked: softProof.settings.enabled, title: proofProfileLabel,
@@ -337,6 +345,26 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({
       onSelect: () => dockActions.setDesktopMode(!layout.desktopMode),
     }] : []),
     { kind: 'item', label: t.common.reset, icon: <RotateCcw />, onSelect: () => dockActions.reset() },
+    // 工作區預設集: one click per workspace, the manager for saving / files
+    { kind: 'sep' },
+    { kind: 'title', label: t.workspacePresets.title },
+    ...BUILTIN_WORKSPACE_IDS.map((id) => ({
+      kind: 'item' as const,
+      label: t.workspacePresets.presets[id].name,
+      icon: <LayoutDashboard />,
+      checked: layout.workspaceId === id,
+      title: t.workspacePresets.presets[id].desc,
+      testId: `window-workspace-${id}`,
+      onSelect: () => { workspaceActions.apply(id); },
+    })),
+    ...customWorkspaces.map((preset) => ({
+      kind: 'item' as const,
+      label: preset.name,
+      icon: <LayoutDashboard />,
+      checked: layout.workspaceId === preset.id,
+      onSelect: () => { workspaceActions.apply(preset.id); },
+    })),
+    { kind: 'item', label: t.workspacePresets.manage, icon: <LayoutDashboard />, testId: 'window-workspace-manage', onSelect: () => setWorkspaceMenuOpen(true) },
     { kind: 'sep' },
     { kind: 'item', label: `${t.settings.uiScale}…`, icon: <ZoomIn />, onSelect: () => onOpenSettings?.('general') },
   ];
@@ -683,6 +711,9 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({
     </header>
     <OverlayPresence open={proofSettingsOpen && Boolean(currentCanvas)}>
       <SoftProofSettingsModal onClose={() => setProofSettingsOpen(false)} />
+    </OverlayPresence>
+    <OverlayPresence open={workspaceMenuOpen}>
+      <WorkspacePresetsMenu onClose={() => setWorkspaceMenuOpen(false)} />
     </OverlayPresence>
     <OverlayPresence open={connectGuideOpen}>
       <React.Suspense fallback={null}>

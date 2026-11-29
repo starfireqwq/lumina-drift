@@ -122,6 +122,10 @@ export interface ScopedUndoOp {
   foreign?: Map<string, Uint8Array>;
   /** Client only: cached heap byte estimate used by ScopedUndoManager byte-budget enforcement. */
   estimatedBytes?: number;
+  /** Client only: history label id (`t.history.ops[labelKey]`), stamped when the op is pushed. */
+  labelKey?: string;
+  /** Client only: the target layer's name when the op was pushed (shown in the history panel). */
+  layerName?: string;
 }
 
 export type ToolType =

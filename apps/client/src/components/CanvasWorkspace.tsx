@@ -167,6 +167,8 @@ import { ColorWheelStudio } from './ColorWheelStudio';
 import { SubViewPanel } from './SubViewPanel';
 import { NavigatorPanel } from './NavigatorPanel';
 import { CanvasMirrorViewPanel } from './CanvasMirrorViewPanel';
+import { HistoryPanel } from './HistoryPanel';
+import { runHistoryJump, type HistoryJumpPlan } from './workspace/historyTimeline';
 import { computeWheelRotationRadians, getWheelRotationSettings } from '../utils/navigatorMath';
 import { AutoActionsPanel } from './AutoActionsPanel';
 import { UserListPanel } from './UserListPanel';
@@ -174,7 +176,10 @@ import { ToolRail } from './workspace/ToolRail';
 import { BrushSideSliders, MobileBrushSliders } from './workspace/BrushSideSliders';
 import { BezierMode, SelectionMode, ToolOptionsBar } from './workspace/ToolOptionsBar';
 import { DockColumn, DockRow, FloatingPanels, MobilePanelSheet, type MobilePanelDef, PanelDef, ToolDockSlot } from './workspace/DockSystem';
-import { dockActions, PanelId, PANEL_TITLES, useDockLayout, useFloatsAllowed, usePhoneLayout, useTouchTabletLayout } from './workspace/dockStore';
+import {
+  dockActions, PanelId, PANEL_TITLES, subscribeWorkspaceApplied, TIMELINE_WORKSPACE_IDS, useDockLayout, useFloatsAllowed,
+  usePhoneLayout, useTouchTabletLayout,
+} from './workspace/dockStore';
 import { getPanelDisplayTitle, renderPanelIcon } from './workspace/panelIcons';
 import { ColorDropOverlay, SimpleModePill, TouchSideIsland, TouchToolIsland } from './workspace/TouchCanvasChrome';
 import { ColorDropController, registerColorDropController } from './workspace/ColorDropController';
@@ -624,6 +629,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     else if (dockLayout.panels.autoActions.visible) dockActions.hide('autoActions');
     if (id === 'mirrorView') dockActions.show('mirrorView');
     else if (dockLayout.panels.mirrorView.visible) dockActions.hide('mirrorView');
+    if (id === 'history') dockActions.show('history');
+    else if (dockLayout.panels.history.visible) dockActions.hide('history');
     setMobileSheet(id);
   };
   const openBrushToolset = () => {
@@ -654,6 +661,12 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     if (autoActionsPanelVisible) setMobileSheet('autoActions');
     else setMobileSheet((curr) => (curr === 'autoActions' ? null : curr));
   }, [isTouchCanvasMode, autoActionsPanelVisible]);
+  const historyPanelVisible = dockLayout.panels.history.visible;
+  useEffect(() => {
+    if (!isTouchCanvasMode) return;
+    if (historyPanelVisible) setMobileSheet('history');
+    else setMobileSheet((curr) => (curr === 'history' ? null : curr));
+  }, [isTouchCanvasMode, historyPanelVisible]);
   const mirrorViewPanelVisible = dockLayout.panels.mirrorView.visible;
   useEffect(() => {
     if (!isTouchCanvasMode) return;
@@ -1432,6 +1445,10 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
 
   // Hand-drawn animation state
   const [isAnimationTimelineOpen, setIsAnimationTimelineOpen] = useState<boolean>(false);
+  // 逐格動畫 workspace: applying it opens the timeline too
+  useEffect(() => subscribeWorkspaceApplied((id) => {
+    if (TIMELINE_WORKSPACE_IDS.has(id)) setIsAnimationTimelineOpen(true);
+  }), []);
   animTimelineOpenRef.current = isAnimationTimelineOpen;
   // 原位作畫: with a drawing tool on a layer moved by keyframes, that layer (and the groups around
   // it) shows where it is drawn, so a stroke lands under the pen; playback and the keyframe panel
@@ -2228,6 +2245,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     undoManager.setMaxByteBudget(undoByteBudget);
     undoByCanvasRef.current.set(canvas.id, undoManager);
     scopedUndoRef.current = undoManager;
+    // 歷史紀錄 shows each step with the name its layer had when the step was made
+    undoManager.setLayerNameResolver((layerId) => layersRef.current.find((layer) => layer.id === layerId)?.name);
     updateUndoRedoState();
 
     const timeline = animationByCanvasRef.current.get(canvas.id) ?? new AnimationEngine();
@@ -3006,6 +3025,11 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
           if (hit('action_studio_subview')) {
             ev.preventDefault();
             if (!ev.repeat) dockActions.toggle('subView');
+            return;
+          }
+          if (hit('action_studio_history_panel')) {
+            ev.preventDefault();
+            if (!ev.repeat) dockActions.toggle('history');
             return;
           }
           if (hit('action_studio_mirror_view')) {
@@ -4968,6 +4992,15 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   };
   const handleScopedUndo = () => { if (!autoActionBusyRef.current) void queueHistoryAction(undoNow, 'undo'); };
   const handleScopedRedo = () => { if (!autoActionBusyRef.current) void queueHistoryAction(redoNow, 'redo'); };
+  /** 歷史紀錄: undo / redo step by step up to the clicked row (each step checked, see runHistoryJump) */
+  const handleHistoryJump = (plan: HistoryJumpPlan) => {
+    if (autoActionBusyRef.current || plan.direction === 'none' || plan.steps <= 0) return;
+    const userId = userRef.current?.id || user?.id || 'guest';
+    void queueHistoryAction(async () => {
+      await runHistoryJump(plan, () => scopedUndoRef.current.getHistorySnapshot(userId),
+        (direction, expectedId) => (direction === 'undo' ? undoNow(undefined, expectedId) : redoNow(expectedId)));
+    }, plan.direction);
+  };
   const deleteLayerWithUndo = async (layerId: string): Promise<boolean> =>
     (await queueHistoryAction(async () => {
       const target = layersRef.current.find((l) => l.id === layerId);
@@ -5030,7 +5063,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   };
   const isPropsOnlyOp = (op: ScopedUndoOp) => !op.beforeTiles.length && !op.afterTiles.length &&
     !op.layerCreated && !op.layerRemoved && op.metaBefore === undefined && op.metaAfter === undefined;
-  const undoNow = async (requiredGroupId?: string) => {
+  const undoNow = async (requiredGroupId?: string, expectedStepId?: string) => {
     const effectiveUserId = userRef.current?.id || user?.id || 'guest';
     const ops = scopedUndoRef.current.undoGroup(effectiveUserId, (layerId, candidate, group) => {
       if (
@@ -5047,7 +5080,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       if (candidate?.opType === 'ADJUSTMENT') return Boolean(target?.layerType === 'adjustment' && canManageLayer(target));
       if (candidate?.opType === 'LAYER_PROPS') return Boolean(target && canManageLayer(target));
       return Boolean(target && (target.ownerId === effectiveUserId || (candidate?.layerCreated && isAdmin) || canEditPixels(target)));
-    }, requiredGroupId);
+    }, requiredGroupId, expectedStepId);
 
     let totalConflicts = 0;
     const undoSingleOp = async (op: ScopedUndoOp) => {
@@ -5161,7 +5194,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   };
 
   // Personal Scoped Redo
-  const redoNow = async () => {
+  const redoNow = async (expectedStepId?: string) => {
     const effectiveUserId = userRef.current?.id || user?.id || 'guest';
     const ops = scopedUndoRef.current.redoGroup(effectiveUserId, (layerId, candidate) => {
       if (undoneLayerIdsRef.current.has(layerId)) return true; // a layer undo took away
@@ -5178,7 +5211,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       if (candidate?.opType === 'ADJUSTMENT') return Boolean(target?.layerType === 'adjustment' && canManageLayer(target));
       if (candidate?.opType === 'LAYER_PROPS') return Boolean(target && canManageLayer(target));
       return Boolean(target && (target.ownerId === effectiveUserId || (candidate?.layerCreated && isAdmin) || canEditPixels(target)));
-    });
+    }, expectedStepId);
 
     let totalConflicts = 0;
     const redoSingleOp = async (op: ScopedUndoOp) => {
@@ -8853,6 +8886,20 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       ),
     },
     {
+      id: 'history',
+      title: getPanelDisplayTitle('history', t),
+      icon: renderPanelIcon('history'),
+      render: () => (
+        <HistoryPanel
+          manager={scopedUndoRef.current}
+          userId={userRef.current?.id || user?.id || 'guest'}
+          busy={historyBusyKind !== null}
+          disabled={isCanvasViewer}
+          onJump={handleHistoryJump}
+        />
+      ),
+    },
+    {
       id: 'autoActions',
       title: getPanelDisplayTitle('autoActions', t),
       icon: renderPanelIcon('autoActions'),
@@ -10130,7 +10177,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         onSelectTab={openMobileSheet}
         onClose={() => {
           if (mobileSheet === 'members' || mobileSheet === 'oplog' || mobileSheet === 'subView' || mobileSheet === 'autoActions'
-            || mobileSheet === 'mirrorView') dockActions.hide(mobileSheet);
+            || mobileSheet === 'mirrorView' || mobileSheet === 'history') dockActions.hide(mobileSheet);
           setMobileSheet(null);
         }}
       />

@@ -119,6 +119,63 @@ function paintOver(source: DataView, offset: number, base: number) {
 const viewOf = (pixels: Uint8Array) => new DataView(pixels.buffer, pixels.byteOffset, pixels.byteLength);
 const viewOfTile = (tile: TileData) => viewOf(tileToRgba(tile));
 
+/** History panel labels: `t.history.ops[labelKey]` */
+export const UNDO_LABEL_KEYS = [
+  'stroke', 'vector', 'text', 'fill', 'smartFill', 'filter', 'adjustment', 'transform', 'selection',
+  'layerCreate', 'layerDelete', 'layerProps', 'pixelEdit', 'plugin', 'timeline', 'edit',
+] as const;
+export type UndoLabelKey = typeof UNDO_LABEL_KEYS[number];
+
+const hasTiles = (op: ScopedUndoOp) => op.beforeTiles.length > 0 || op.afterTiles.length > 0;
+
+/** The history label of an op from what it holds (ops do not carry a translated text themselves) */
+export function deriveUndoLabelKey(op: ScopedUndoOp): UndoLabelKey {
+  if (op.layerCreated || op.opType === 'LAYER_CREATE' || op.opType === 'PLUGIN_LAYER_CREATE') return 'layerCreate';
+  if (op.layerRemoved || op.opType === 'LAYER_DELETE') return 'layerDelete';
+  switch (op.opType) {
+    case 'FILL': return 'fill';
+    case 'SMART_FILL': return 'smartFill';
+    case 'FILTER': return 'filter';
+    case 'ADJUSTMENT': return 'adjustment';
+    case 'TRANSFORM': return 'transform';
+    case 'SELECTION':
+    case 'PLUGIN_SELECTION': return 'selection';
+    case 'LAYER_PROPS': return 'layerProps';
+    case 'TILE_PATCH': return 'pixelEdit';
+    case 'PLUGIN_PIXEL_EDIT': return 'plugin';
+    case 'PLUGIN_TIMELINE': return 'timeline';
+    default: break;
+  }
+  if (op.vectorStroke || op.vectorAddedStrokes?.length || op.vectorRemovedStrokes?.length) return 'vector';
+  if (op.metaAfter?.text || op.metaBefore?.text) return 'text';
+  if (op.propsAfter && !hasTiles(op)) return 'layerProps';
+  if (op.selectionAfter !== undefined && !hasTiles(op)) return 'selection';
+  return op.opType === 'STROKE' ? 'stroke' : 'edit';
+}
+
+/** One logical step (a single op or a contiguous groupId run) as the history panel lists it */
+export interface UndoHistoryEntry {
+  /** opId of the step's first op: stays the same while the step moves between the stacks */
+  id: string;
+  labelKey: string;
+  layerName: string | null;
+  layerId: string;
+  /** Time of the step's last op */
+  timestamp: number;
+  bytes: number;
+  opCount: number;
+  desc: string | null;
+}
+
+export interface UndoHistorySnapshot {
+  revision: number;
+  /** Applied steps, oldest first (the last one is the current state) */
+  undo: UndoHistoryEntry[];
+  /** Undone steps, the next redo first */
+  redo: UndoHistoryEntry[];
+  memory: UndoMemoryStats;
+}
+
 export class ScopedUndoManager {
   private undoStack: ScopedUndoOp[] = [];
   private redoStack: ScopedUndoOp[] = [];
@@ -128,6 +185,29 @@ export class ScopedUndoManager {
   private maxStackSize: number;
   private maxByteBudget: number;
   private activeGroup: { id: string; depth: number } | null = null;
+  private revision = 0;
+  private listeners = new Set<() => void>();
+  private layerNameOf: ((layerId: string) => string | null | undefined) | null = null;
+
+  /** Bumps on every change of the stacks (useSyncExternalStore snapshot for the history panel) */
+  public readonly getRevision = () => this.revision;
+
+  public readonly subscribe = (listener: () => void) => {
+    this.listeners.add(listener);
+    return () => { this.listeners.delete(listener); };
+  };
+
+  private changed() {
+    this.revision++;
+    for (const listener of [...this.listeners]) {
+      try { listener(); } catch (error) { console.warn('[ScopedUndo] history listener failed:', error); }
+    }
+  }
+
+  /** Names pushed ops after their layer (the history panel shows the name the layer had then) */
+  public setLayerNameResolver(resolver: ((layerId: string) => string | null | undefined) | null) {
+    this.layerNameOf = resolver;
+  }
 
   constructor(
     maxStackSize: number = ONLINE_UNDO_LIMIT,
@@ -149,7 +229,9 @@ export class ScopedUndoManager {
   public setMaxByteBudget(bytes: number): number {
     if (!Number.isFinite(bytes) || bytes <= 0) return 0;
     this.maxByteBudget = Math.max(1024 * 1024, Math.floor(bytes));
-    return this.trimToByteBudget(this.maxByteBudget);
+    const freed = this.trimToByteBudget(this.maxByteBudget);
+    this.changed(); // the budget the history panel shows
+    return freed;
   }
 
   private getOpBytes(op: ScopedUndoOp): number {
@@ -267,6 +349,7 @@ export class ScopedUndoManager {
       undoSteps--;
     }
 
+    if (freedBytes > 0) this.changed();
     return freedBytes;
   }
 
@@ -302,6 +385,7 @@ export class ScopedUndoManager {
       undoSteps--;
     }
 
+    if (droppedOps > 0) this.changed();
     return { freedBytes, remainingBytes: this.getTotalBytes(), droppedOps };
   }
 
@@ -344,16 +428,25 @@ export class ScopedUndoManager {
       }
     }
     this.redoStack = kept;
+    this.changed();
   }
 
   public push(op: ScopedUndoOp) {
     if (this.activeGroup) op.groupId = this.activeGroup.id;
+    // History panel: what the step was, on which layer, when (estimatedBytes is set just below)
+    op.labelKey ??= deriveUndoLabelKey(op);
+    if (op.layerName === undefined && this.layerNameOf) {
+      const name = this.layerNameOf(op.layerId) ?? op.layerCreated?.model?.name ?? op.layerRemoved?.model?.name;
+      if (typeof name === 'string' && name) op.layerName = name;
+    }
+    if (!Number.isFinite(op.timestamp)) op.timestamp = Date.now();
     estimateScopedUndoOpBytes(op);
     this.undoStack.push(op);
     // Any new action clears the redo stack first so its bytes are freed before budget trimming
     for (const dropped of this.redoStack) this.releaseOp(dropped);
     this.redoStack = [];
     this.trimStacks();
+    this.changed();
   }
 
   private countLogicalSteps(stack: ScopedUndoOp[], userId?: string): number {
@@ -464,6 +557,7 @@ export class ScopedUndoManager {
         this.undoStack.splice(i, 1);
         this.redoStack.push(op);
         this.trimStacks();
+        this.changed();
         return op;
       }
     }
@@ -494,6 +588,7 @@ export class ScopedUndoManager {
         this.redoStack.splice(i, 1);
         this.undoStack.push(op);
         this.trimStacks();
+        this.changed();
         return op;
       }
     }
@@ -508,6 +603,7 @@ export class ScopedUndoManager {
     if (index < 0) return;
     movedTo.splice(index, 1);
     from.push(op);
+    this.changed();
   }
 
   private popGroup(
@@ -517,6 +613,8 @@ export class ScopedUndoManager {
     userId?: string,
     checkPermission?: (layerId: string, op: ScopedUndoOp, group: readonly ScopedUndoOp[]) => boolean,
     requiredGroupId?: string,
+    /** History panel jumps: only this step (UndoHistoryEntry.id) may move; anything else (or a denied step) moves nothing */
+    expectedStepId?: string,
   ): ScopedUndoOp[] {
     for (let i = from.length - 1; i >= 0; i--) {
       const op = from[i];
@@ -537,6 +635,8 @@ export class ScopedUndoManager {
           start--;
         }
       }
+      // The step's id as getHistorySnapshot names it: its first op in execution order
+      if (expectedStepId !== undefined && (label === 'ScopedUndo' ? from[start] : from[i]).opId !== expectedStepId) return [];
 
       let denied: ScopedUndoOp | undefined;
       if (checkPermission) {
@@ -550,7 +650,7 @@ export class ScopedUndoManager {
       }
       if (denied) {
         console.warn(`[${label}] User does not have permission on layer ${denied.layerId}`);
-        if (requiredGroupId !== undefined) return [];
+        if (requiredGroupId !== undefined || expectedStepId !== undefined) return [];
         i = start;
         continue;
       }
@@ -558,6 +658,7 @@ export class ScopedUndoManager {
       const moved = from.splice(start, i - start + 1).reverse();
       to.push(...moved);
       this.trimStacks();
+      this.changed();
       return moved;
     }
     return [];
@@ -571,8 +672,9 @@ export class ScopedUndoManager {
     userId?: string,
     checkPermission?: (layerId: string, op: ScopedUndoOp, group: readonly ScopedUndoOp[]) => boolean,
     requiredGroupId?: string,
+    expectedStepId?: string,
   ): ScopedUndoOp[] {
-    return this.popGroup(this.undoStack, this.redoStack, 'ScopedUndo', userId, checkPermission, requiredGroupId);
+    return this.popGroup(this.undoStack, this.redoStack, 'ScopedUndo', userId, checkPermission, requiredGroupId, expectedStepId);
   }
 
   /**
@@ -581,9 +683,10 @@ export class ScopedUndoManager {
    */
   public redoGroup(
     userId?: string,
-    checkPermission?: (layerId: string, op?: ScopedUndoOp) => boolean
+    checkPermission?: (layerId: string, op?: ScopedUndoOp) => boolean,
+    expectedStepId?: string,
   ): ScopedUndoOp[] {
-    return this.popGroup(this.redoStack, this.undoStack, 'ScopedRedo', userId, checkPermission);
+    return this.popGroup(this.redoStack, this.undoStack, 'ScopedRedo', userId, checkPermission, undefined, expectedStepId);
   }
 
   /**
@@ -604,6 +707,7 @@ export class ScopedUndoManager {
     }
     if (!removed) return;
     from.push(...[...ops].reverse());
+    this.changed();
   }
 
   /** My undo / redo steps that restore this tile: another painter's edit arriving now is marked on them */
@@ -763,6 +867,55 @@ export class ScopedUndoManager {
     this.undoStack = [];
     this.redoStack = [];
     this.foreignEdits.clear();
+    this.changed();
+  }
+
+  /**
+   * The logical steps of `userId` (others' steps are not theirs to undo), grouped the way
+   * undoGroup / redoGroup pop them: applied steps oldest first, undone steps next-redo first.
+   */
+  public getHistorySnapshot(userId?: string): UndoHistorySnapshot {
+    const mine = (op: ScopedUndoOp) => userId === undefined || op.userId === userId;
+    const entryOf = (ops: ScopedUndoOp[]): UndoHistoryEntry => {
+      const first = ops[0];
+      const last = ops[ops.length - 1];
+      const named = ops.find((op) => op.layerName);
+      return {
+        id: first.opId,
+        labelKey: first.labelKey ?? deriveUndoLabelKey(first),
+        layerName: named?.layerName ?? null,
+        layerId: first.layerId,
+        timestamp: Math.max(...ops.map((op) => (Number.isFinite(op.timestamp) ? op.timestamp : 0))) || last.timestamp,
+        bytes: ops.reduce((sum, op) => sum + this.getOpBytes(op), 0),
+        opCount: ops.length,
+        desc: first.desc ?? null,
+      };
+    };
+    // Applied steps: a group is a contiguous run of one painter's ops with the same groupId
+    const undo: UndoHistoryEntry[] = [];
+    for (let i = 0; i < this.undoStack.length;) {
+      const op = this.undoStack[i];
+      if (!mine(op)) { i++; continue; }
+      const run = [op];
+      i++;
+      if (op.groupId) {
+        while (i < this.undoStack.length && this.undoStack[i].groupId === op.groupId && mine(this.undoStack[i])) run.push(this.undoStack[i++]);
+      }
+      undo.push(entryOf(run));
+    }
+    // Undone steps: popGroup pushed each group reversed, the next redo is at the end
+    const redo: UndoHistoryEntry[] = [];
+    for (let i = this.redoStack.length - 1; i >= 0;) {
+      const op = this.redoStack[i];
+      if (!mine(op)) { i--; continue; }
+      const run = [op];
+      i--;
+      if (op.groupId) {
+        while (i >= 0 && this.redoStack[i].groupId === op.groupId && mine(this.redoStack[i])) run.push(this.redoStack[i--]);
+      }
+      redo.push(entryOf(run));
+    }
+    return { revision: this.revision, undo, redo, memory: this.getMemoryStats() };
   }
 
   /** Test hook: the stacks as they are (oldest first) */

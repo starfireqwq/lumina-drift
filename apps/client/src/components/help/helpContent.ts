@@ -74,6 +74,31 @@ export function getMirrorViewHelpTopic(t: Translations): HelpTopic {
   };
 }
 
+export function getHistoryHelpTopic(t: Translations): HelpTopic {
+  const h = t.history;
+  return {
+    id: 'history-panel',
+    category: 'start',
+    title: h.title,
+    summary: h.help.summary,
+    steps: [h.help.jump, h.help.memory, h.help.collab],
+    keys: [{ action: 'action_studio_history_panel', label: h.title }],
+    keywords: [h.title, h.origin, h.memory.replace(/\{\w+\}/g, '').trim(), '歷史', '復原', '跳步', 'history', 'undo', 'redo', 'timeline'],
+  };
+}
+
+export function getWorkspacePresetsHelpTopic(t: Translations): HelpTopic {
+  const w = t.workspacePresets;
+  return {
+    id: 'workspace-presets',
+    category: 'ui',
+    title: w.title,
+    summary: w.help.summary,
+    steps: [w.help.builtin, w.help.custom, w.help.files],
+    keywords: [w.title, ...Object.values(w.presets).map((p) => p.name), w.saveCurrent, w.restoreDefault, '工作區', '佈局', 'workspace', 'layout', '.lumina-workspace.json'],
+  };
+}
+
 export function getAutoActionsHelpTopic(t: Translations): HelpTopic {
   const { title, help, record, play, builtinBadge } = t.autoActions;
   return {
@@ -806,7 +831,7 @@ export function getHelpTopics(t: Translations): HelpTopic[] {
   return [
     ...HELP_TOPICS.map((topic) => topic.id === 'text' ? { ...topic, steps: t.textEditor.helpSteps } : topic),
     getAdjustmentHelpTopic(t), getAutoActionsHelpTopic(t), getSoftProofHelpTopic(t), getKraExportHelpTopic(t),
-    getLayerSearchHelpTopic(t), getMirrorViewHelpTopic(t),
+    getLayerSearchHelpTopic(t), getMirrorViewHelpTopic(t), getHistoryHelpTopic(t), getWorkspacePresetsHelpTopic(t),
   ];
 }
 

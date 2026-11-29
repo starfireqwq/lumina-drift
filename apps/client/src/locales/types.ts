@@ -1838,6 +1838,52 @@ export interface Translations {
       filters: string;
       align: string;
       mirrorView: string;
+      history: string;
+    };
+  };
+
+  workspacePresets: {
+    title: string;
+    manage: string;
+    subtitle: string;
+    builtinTitle: string;
+    customTitle: string;
+    presets: {
+      illustration: { name: string; desc: string };
+      comic: { name: string; desc: string };
+      animation: { name: string; desc: string };
+      collab: { name: string; desc: string };
+    };
+    namePlaceholder: string;
+    defaultName: string;
+    saveCurrent: string;
+    exportCurrent: string;
+    exportPreset: string;
+    import: string;
+    restoreDefault: string;
+    remove: string;
+    confirmRemove: string;
+    emptyCustom: string;
+    active: string;
+    applied: string;
+    saved: string;
+    imported: string;
+    exported: string;
+    errors: {
+      tooLarge: string;
+      invalidJson: string;
+      wrongFormat: string;
+      unsupportedVersion: string;
+      invalidLayout: string;
+      full: string;
+      readFailed: string;
+      nameRequired: string;
+    };
+    help: {
+      summary: string;
+      builtin: string;
+      custom: string;
+      files: string;
     };
   };
 
@@ -1897,6 +1943,44 @@ export interface Translations {
     pickedColor: string;
     emptyTitle: string;
     emptyHint: string;
+  };
+
+  history: {
+    title: string;
+    origin: string;
+    empty: string;
+    jumpHint: string;
+    current: string;
+    undoneTag: string;
+    steps: string;
+    memory: string;
+    busy: string;
+    listAria: string;
+    shortcutDesc: string;
+    ops: {
+      stroke: string;
+      vector: string;
+      text: string;
+      fill: string;
+      smartFill: string;
+      filter: string;
+      adjustment: string;
+      transform: string;
+      selection: string;
+      layerCreate: string;
+      layerDelete: string;
+      layerProps: string;
+      pixelEdit: string;
+      plugin: string;
+      timeline: string;
+      edit: string;
+    };
+    help: {
+      summary: string;
+      jump: string;
+      memory: string;
+      collab: string;
+    };
   };
 
   autoActions: {

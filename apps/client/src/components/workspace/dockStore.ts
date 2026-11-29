@@ -7,7 +7,7 @@ import { getUiScale, onUiRescale } from '../../theme/uiScale';
  * or floats as a resizable window. Shared by the top bar's 視窗 menu and the workspace.
  */
 export type ToolDockPanelId = 'filters' | 'align';
-export type PanelId = 'navigator' | 'color' | 'subView' | 'mirrorView' | 'autoActions' | 'brushToolset' | 'toolProps' | 'layers' | 'members' | 'oplog' | 'quickKeys' | ToolDockPanelId;
+export type PanelId = 'navigator' | 'color' | 'subView' | 'mirrorView' | 'history' | 'autoActions' | 'brushToolset' | 'toolProps' | 'layers' | 'members' | 'oplog' | 'quickKeys' | ToolDockPanelId;
 export const isToolDockPanel = (id: PanelId): id is ToolDockPanelId => id === 'filters' || id === 'align';
 export type DockSide = 'left' | 'right' | 'bottom';
 export type PanelPlace = DockSide | 'float';
@@ -54,6 +54,8 @@ export interface DockLayoutState {
   slidersWidth: number;
   /** Width in pixels of the vertical tool rail (buttons reflow into more/fewer columns) */
   toolRailWidth: number;
+  /** The workspace preset last applied (built-in id or a custom preset id), null when none */
+  workspaceId: string | null;
 }
 
 export const SLIDERS_WIDTH_MIN = 36;
@@ -63,12 +65,12 @@ export const TOOL_RAIL_WIDTH_MAX = 220;
 
 const clampNum = (v: number, min: number, max: number) => Math.max(min, Math.min(max, Math.round(v)));
 
-export const PANEL_IDS: PanelId[] = ['navigator', 'color', 'subView', 'mirrorView', 'autoActions', 'brushToolset', 'toolProps', 'layers', 'members', 'oplog', 'quickKeys'];
+export const PANEL_IDS: PanelId[] = ['navigator', 'color', 'subView', 'mirrorView', 'history', 'autoActions', 'brushToolset', 'toolProps', 'layers', 'members', 'oplog', 'quickKeys'];
 const LAYOUT_PANEL_IDS: PanelId[] = [...PANEL_IDS, 'filters', 'align'];
 
 /**
- * v6 (v1.6 Phase 3): adds the New View panel (mirrorView). v4 / v5 layouts load as they were (v5's
- * minimized pills included), new panels get their defaults.
+ * v6 (v1.6 Phase 3): adds the New View (mirrorView) and history panels and the applied workspace
+ * preset. v4 / v5 layouts load as they were (v5's minimized pills included), new panels get their defaults.
  */
 export const LAYOUT_VERSION = 6;
 const MIGRATABLE_VERSIONS = new Set([4, 5, LAYOUT_VERSION]);
@@ -88,6 +90,8 @@ const defaultLayout = (): DockLayoutState => ({
     subView: { visible: false, place: 'left', collapsed: false, weight: 1, float: { x: 100, y: 120, w: 300, h: 360 }, group: 'subView' },
     // New View: opens floating near the top right, off until opened from 視窗
     mirrorView: { visible: false, place: 'float', collapsed: false, weight: 1, float: { x: -332, y: 112, w: 320, h: 300 }, group: 'mirrorView' },
+    // 歷史紀錄: docks left under the navigator when opened
+    history: { visible: false, place: 'left', collapsed: false, weight: 1.1, float: { x: 120, y: 150, w: 280, h: 400 }, group: 'history' },
     autoActions: { visible: false, place: 'left', collapsed: false, weight: 1, float: { x: 120, y: 140, w: 300, h: 420 }, group: 'autoActions' },
     brushToolset: { visible: true, place: 'right', collapsed: false, weight: 1, float: { x: 160, y: 140, w: 280, h: 420 }, group: 'toolProps' },
     toolProps: { visible: true, place: 'right', collapsed: false, weight: 1, float: { x: 160, y: 140, w: 280, h: 420 }, group: 'toolProps' },
@@ -107,10 +111,14 @@ const defaultLayout = (): DockLayoutState => ({
   railSide: 'left',
   slidersWidth: 44,
   toolRailWidth: 46,
+  workspaceId: null,
 });
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
+
+const normalizeWorkspaceId = (value: unknown): string | null =>
+  typeof value === 'string' && value.length > 0 && value.length <= 80 ? value : null;
 
 const roundPillPos = ({ x, y }: FloatPillPos): FloatPillPos => ({ x: Math.round(x), y: Math.round(y) });
 
@@ -181,6 +189,7 @@ export const loadDockLayout = (storage?: Pick<Storage, 'getItem'>): DockLayoutSt
       toolRailWidth: Number.isFinite(parsed.toolRailWidth)
         ? clampNum(parsed.toolRailWidth, TOOL_RAIL_WIDTH_MIN * scale, TOOL_RAIL_WIDTH_MAX * scale)
         : Math.round(base.toolRailWidth * scale),
+      workspaceId: normalizeWorkspaceId(parsed.workspaceId),
     };
   } catch {
     return scaledLayout(defaultLayout(), getUiScale());
@@ -560,6 +569,7 @@ export const PANEL_TITLES: Record<PanelId, string> = {
   color: '色彩',
   subView: '子視圖',
   mirrorView: '同步檢視窗',
+  history: '歷史紀錄',
   autoActions: '自動動作',
   toolProps: '工具屬性',
   layers: '圖層',
@@ -568,4 +578,317 @@ export const PANEL_TITLES: Record<PanelId, string> = {
   quickKeys: '快捷鍵面板',
   filters: '濾鏡',
   align: '對齊',
+};
+
+// ---------------------------------------------------------------- workspace presets (工作區預設集)
+
+/** Built-in workspaces: 插畫標準 / 漫畫分鏡 / 逐格動畫 / 多人繪茶 */
+export const BUILTIN_WORKSPACE_IDS = ['illustration', 'comic', 'animation', 'collab'] as const;
+export type BuiltinWorkspaceId = typeof BUILTIN_WORKSPACE_IDS[number];
+export const isBuiltinWorkspaceId = (id: unknown): id is BuiltinWorkspaceId =>
+  typeof id === 'string' && (BUILTIN_WORKSPACE_IDS as readonly string[]).includes(id);
+/** Built-ins that also open the animation timeline when applied */
+export const TIMELINE_WORKSPACE_IDS: ReadonlySet<string> = new Set<BuiltinWorkspaceId>(['animation']);
+
+/** The built-in layout at 100 % UI scale (painter's own rail side / slider widths are kept on apply) */
+export function builtinWorkspaceLayout(id: BuiltinWorkspaceId): DockLayoutState {
+  const base = defaultLayout();
+  const panels = base.panels;
+  const set = (panel: PanelId, patch: Partial<PanelLayout>) => { panels[panel] = { ...panels[panel], ...patch }; };
+  switch (id) {
+    case 'illustration':
+      break; // the standard arrangement: navigator left; colour, tool settings and layers right
+    case 'comic':
+      // Storyboards: references beside the page, a taller layer list for many panels and balloons
+      set('navigator', { visible: true, place: 'left', weight: 0.8 });
+      set('subView', { visible: true, place: 'left', weight: 1.2 });
+      set('layers', { weight: 1.5 });
+      base.dockSize = { ...base.dockSize, left: 280 };
+      break;
+    case 'animation':
+      // Frame by frame: the timeline opens, history under the navigator, the layer (cel) list grows
+      set('navigator', { visible: true, place: 'left', weight: 0.8 });
+      set('history', { visible: true, place: 'left', weight: 1.2 });
+      set('layers', { weight: 1.4 });
+      set('brushToolset', { visible: false });
+      break;
+    case 'collab':
+      // Drawing together: who is here on the right, the room's activity at the bottom
+      set('members', { visible: true, place: 'right', weight: 0.9 });
+      set('oplog', { visible: true, place: 'bottom' });
+      set('brushToolset', { visible: false });
+      break;
+  }
+  return { ...base, workspaceId: id };
+}
+
+const PANEL_PLACES: readonly PanelPlace[] = ['left', 'right', 'bottom', 'float'];
+const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const finiteOr = (value: unknown, fallback: number) => (typeof value === 'number' && Number.isFinite(value) ? value : fallback);
+const clampTo = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value));
+
+function sanitizePanel(id: PanelId, raw: unknown, base: PanelLayout): PanelLayout {
+  if (!isRecord(raw)) return base;
+  const float = isRecord(raw.float) ? raw.float : {};
+  let place = PANEL_PLACES.includes(raw.place as PanelPlace) ? raw.place as PanelPlace : base.place;
+  if (isToolDockPanel(id) && place === 'bottom') place = base.place; // tool windows never dock at the bottom
+  const group = typeof raw.group === 'string' && raw.group.trim() && raw.group.length <= 64 && !UNSAFE_KEYS.has(raw.group) ? raw.group : base.group;
+  return {
+    visible: typeof raw.visible === 'boolean' ? raw.visible : base.visible,
+    place,
+    collapsed: typeof raw.collapsed === 'boolean' ? raw.collapsed : base.collapsed,
+    weight: clampTo(finiteOr(raw.weight, base.weight), 0.2, 6),
+    float: {
+      x: Math.round(clampTo(finiteOr(float.x, base.float.x), -4000, 8000)),
+      y: Math.round(clampTo(finiteOr(float.y, base.float.y), -200, 8000)),
+      w: Math.round(clampTo(finiteOr(float.w, base.float.w), 160, 4000)),
+      h: Math.round(clampTo(finiteOr(float.h, base.float.h), 120, 4000)),
+    },
+    group,
+  };
+}
+
+/**
+ * A layout from outside the app's own storage (an imported .lumina-workspace.json or a saved preset),
+ * checked field by field: unknown panels and keys are dropped, numbers clamped, missing panels get
+ * their defaults. Returns null when it is not a layout at all. desktopMode always stays the device's.
+ */
+export function sanitizeDockLayout(raw: unknown): DockLayoutState | null {
+  if (!isRecord(raw) || !isRecord(raw.panels)) return null;
+  const base = defaultLayout();
+  const rawPanels = raw.panels;
+  if (!LAYOUT_PANEL_IDS.some((id) => isRecord(ownValue(rawPanels, id)))) return null;
+  const panels = { ...base.panels };
+  for (const id of LAYOUT_PANEL_IDS) panels[id] = sanitizePanel(id, ownValue(rawPanels, id), base.panels[id]);
+  const order: PanelId[] = [];
+  for (const id of Array.isArray(raw.order) ? raw.order : []) {
+    if (typeof id === 'string' && LAYOUT_PANEL_IDS.includes(id as PanelId) && !order.includes(id as PanelId)) order.push(id as PanelId);
+  }
+  order.push(...LAYOUT_PANEL_IDS.filter((id) => !order.includes(id)));
+  const dockSize = isRecord(raw.dockSize) ? raw.dockSize : {};
+  const activeTab = Object.fromEntries(Object.entries(isRecord(raw.activeTab) ? raw.activeTab : {})
+    .filter(([group, id]) => !UNSAFE_KEYS.has(group) && group.length <= 64 && typeof id === 'string' && LAYOUT_PANEL_IDS.includes(id as PanelId))) as Record<string, PanelId>;
+  const floatGroups = Object.fromEntries(Object.entries(normalizeFloatGroups(raw.floatGroups))
+    .filter(([group]) => !UNSAFE_KEYS.has(group) && group.length <= 64));
+  return {
+    ...base,
+    panels,
+    order,
+    dockSize: {
+      left: Math.round(clampTo(finiteOr(dockSize.left, base.dockSize.left), 160, 900)),
+      right: Math.round(clampTo(finiteOr(dockSize.right, base.dockSize.right), 160, 900)),
+      bottom: Math.round(clampTo(finiteOr(dockSize.bottom, base.dockSize.bottom), 100, 700)),
+    },
+    activeTab,
+    floatGroups,
+    desktopMode: state.desktopMode,
+    railSide: raw.railSide === 'right' ? 'right' : 'left',
+    slidersWidth: Math.round(clampTo(finiteOr(raw.slidersWidth, base.slidersWidth), SLIDERS_WIDTH_MIN, SLIDERS_WIDTH_MAX * 3)),
+    toolRailWidth: Math.round(clampTo(finiteOr(raw.toolRailWidth, base.toolRailWidth), TOOL_RAIL_WIDTH_MIN, TOOL_RAIL_WIDTH_MAX * 3)),
+    workspaceId: null,
+  };
+}
+
+export interface CustomWorkspacePreset {
+  id: string;
+  name: string;
+  createdAt: number;
+  /** UI scale the layout's pixel sizes were saved at (re-scaled to the current one on apply) */
+  uiScale: number;
+  layout: DockLayoutState;
+}
+
+const WORKSPACES_KEY = 'atelier_workspace_presets_v1';
+export const MAX_CUSTOM_WORKSPACES = 20;
+export const WORKSPACE_NAME_MAX = 40;
+export const WORKSPACE_FILE_FORMAT = 'lumina-workspace';
+export const WORKSPACE_FILE_VERSION = 1;
+export const WORKSPACE_FILE_EXTENSION = '.lumina-workspace.json';
+export const WORKSPACE_FILE_MAX_BYTES = 256 * 1024;
+
+export const normalizeWorkspaceName = (name: unknown): string =>
+  typeof name === 'string' ? name.normalize('NFC').replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, WORKSPACE_NAME_MAX) : '';
+
+const normalizeUiScale = (value: unknown) => clampTo(finiteOr(value, 1), 0.5, 3);
+
+function sanitizeCustomWorkspace(raw: unknown): CustomWorkspacePreset | null {
+  if (!isRecord(raw) || typeof raw.id !== 'string' || !raw.id.startsWith('custom-') || raw.id.length > 80) return null;
+  const name = normalizeWorkspaceName(raw.name);
+  const layout = sanitizeDockLayout(raw.layout);
+  if (!name || !layout) return null;
+  return { id: raw.id, name, createdAt: finiteOr(raw.createdAt, 0), uiScale: normalizeUiScale(raw.uiScale), layout };
+}
+
+export function loadCustomWorkspaces(storage?: Pick<Storage, 'getItem'> | null): CustomWorkspacePreset[] {
+  try {
+    const raw = (storage === undefined ? localStorage : storage)?.getItem(WORKSPACES_KEY);
+    if (!raw) return [];
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const seen = new Set<string>();
+    const out: CustomWorkspacePreset[] = [];
+    for (const entry of parsed) {
+      const preset = sanitizeCustomWorkspace(entry);
+      if (!preset || seen.has(preset.id)) continue;
+      seen.add(preset.id);
+      out.push(preset);
+      if (out.length >= MAX_CUSTOM_WORKSPACES) break;
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+let customWorkspaces: CustomWorkspacePreset[] = typeof window === 'undefined' ? [] : loadCustomWorkspaces();
+const customListeners = new Set<() => void>();
+const appliedListeners = new Set<(id: string) => void>();
+
+const commitCustomWorkspaces = (next: CustomWorkspacePreset[]) => {
+  customWorkspaces = next;
+  try {
+    localStorage.setItem(WORKSPACES_KEY, JSON.stringify(next));
+  } catch {
+    // storage blocked: the presets last until the app closes
+  }
+  customListeners.forEach((listener) => listener());
+};
+
+export const getCustomWorkspaces = () => customWorkspaces;
+const subscribeCustomWorkspaces = (listener: () => void) => {
+  customListeners.add(listener);
+  return () => { customListeners.delete(listener); };
+};
+export const useCustomWorkspaces = () => useSyncExternalStore(subscribeCustomWorkspaces, getCustomWorkspaces, getCustomWorkspaces);
+
+/** Called with the preset id each time a workspace is applied (the workspace opens the timeline for 逐格動畫) */
+export const subscribeWorkspaceApplied = (listener: (id: string) => void) => {
+  appliedListeners.add(listener);
+  return () => { appliedListeners.delete(listener); };
+};
+
+const uniqueWorkspaceName = (name: string) => {
+  const taken = new Set(customWorkspaces.map((p) => p.name));
+  if (!taken.has(name)) return name;
+  for (let i = 2; i < 100; i++) {
+    const suffix = ` (${i})`;
+    const candidate = `${name.slice(0, WORKSPACE_NAME_MAX - suffix.length)}${suffix}`;
+    if (!taken.has(candidate)) return candidate;
+  }
+  return `${name.slice(0, WORKSPACE_NAME_MAX - 6)} (${Date.now() % 1000})`;
+};
+
+const newWorkspaceId = () => `custom-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+const snapshotLayout = (layout: DockLayoutState): DockLayoutState => JSON.parse(JSON.stringify(layout)) as DockLayoutState;
+
+export type WorkspaceFileErrorCode = 'tooLarge' | 'invalidJson' | 'wrongFormat' | 'unsupportedVersion' | 'invalidLayout' | 'full';
+export class WorkspaceFileError extends Error {
+  constructor(public readonly code: WorkspaceFileErrorCode) {
+    super(`Workspace file: ${code}`);
+    this.name = 'WorkspaceFileError';
+  }
+}
+
+export interface WorkspaceFileContent {
+  name: string;
+  uiScale: number;
+  layout: DockLayoutState;
+}
+
+export function serializeWorkspaceFile(name: string, layout: DockLayoutState, uiScale = getUiScale()): string {
+  const { desktopMode: _device, workspaceId: _applied, ...portable } = snapshotLayout(layout);
+  return JSON.stringify({
+    format: WORKSPACE_FILE_FORMAT,
+    version: WORKSPACE_FILE_VERSION,
+    app: 'Lumina Drift',
+    name: normalizeWorkspaceName(name),
+    exportedAt: new Date().toISOString(),
+    uiScale: normalizeUiScale(uiScale),
+    layout: portable,
+  }, null, 2);
+}
+
+export function parseWorkspaceFile(text: string): WorkspaceFileContent {
+  if (typeof text !== 'string' || text.length > WORKSPACE_FILE_MAX_BYTES) throw new WorkspaceFileError('tooLarge');
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text.replace(/^﻿/, ''));
+  } catch {
+    throw new WorkspaceFileError('invalidJson');
+  }
+  if (!isRecord(parsed) || parsed.format !== WORKSPACE_FILE_FORMAT) throw new WorkspaceFileError('wrongFormat');
+  if (typeof parsed.version !== 'number' || !Number.isInteger(parsed.version)) throw new WorkspaceFileError('wrongFormat');
+  if (parsed.version > WORKSPACE_FILE_VERSION || parsed.version < 1) throw new WorkspaceFileError('unsupportedVersion');
+  const layout = sanitizeDockLayout(parsed.layout);
+  if (!layout) throw new WorkspaceFileError('invalidLayout');
+  return { name: normalizeWorkspaceName(parsed.name), uiScale: normalizeUiScale(parsed.uiScale), layout };
+}
+
+/** A safe file name for an exported workspace */
+export const workspaceFileName = (name: string) =>
+  `${(normalizeWorkspaceName(name) || 'workspace').replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_')}${WORKSPACE_FILE_EXTENSION}`;
+
+export const workspaceActions = {
+  /** Applies a built-in or custom preset; false when the id is unknown */
+  apply: (id: string): boolean => {
+    let next: DockLayoutState | null = null;
+    if (isBuiltinWorkspaceId(id)) {
+      const layout = scaledLayout(builtinWorkspaceLayout(id), getUiScale());
+      // Built-ins arrange panels; the painter's rail side and strip widths stay theirs
+      next = { ...layout, desktopMode: state.desktopMode, railSide: state.railSide, slidersWidth: state.slidersWidth, toolRailWidth: state.toolRailWidth };
+    } else {
+      const preset = customWorkspaces.find((p) => p.id === id);
+      const layout = preset && sanitizeDockLayout(preset.layout);
+      if (preset && layout) next = { ...scaledLayout(layout, getUiScale() / preset.uiScale), desktopMode: state.desktopMode, workspaceId: id };
+    }
+    if (!next) return false;
+    commit(next);
+    appliedListeners.forEach((listener) => listener(id));
+    return true;
+  },
+  /** Saves the current layout as a custom preset (a preset with the same name is updated) */
+  saveCurrent: (name: string): CustomWorkspacePreset | null => {
+    const clean = normalizeWorkspaceName(name);
+    if (!clean) return null;
+    const existing = customWorkspaces.find((p) => p.name === clean);
+    if (!existing && customWorkspaces.length >= MAX_CUSTOM_WORKSPACES) return null;
+    const preset: CustomWorkspacePreset = {
+      id: existing?.id ?? newWorkspaceId(),
+      name: clean,
+      createdAt: Date.now(),
+      uiScale: normalizeUiScale(getUiScale()),
+      layout: { ...snapshotLayout(state), workspaceId: null },
+    };
+    commitCustomWorkspaces(existing ? customWorkspaces.map((p) => (p.id === existing.id ? preset : p)) : [...customWorkspaces, preset]);
+    commit({ ...state, workspaceId: preset.id });
+    return preset;
+  },
+  remove: (id: string) => {
+    if (!customWorkspaces.some((p) => p.id === id)) return;
+    commitCustomWorkspaces(customWorkspaces.filter((p) => p.id !== id));
+    if (state.workspaceId === id) commit({ ...state, workspaceId: null });
+  },
+  /** The file text for a preset (or the current layout when id is null) */
+  exportFile: (id: string | null, name = 'workspace'): { fileName: string; text: string } | null => {
+    if (id === null) return { fileName: workspaceFileName(name), text: serializeWorkspaceFile(name, state) };
+    const preset = customWorkspaces.find((p) => p.id === id);
+    if (preset) return { fileName: workspaceFileName(preset.name), text: serializeWorkspaceFile(preset.name, preset.layout, preset.uiScale) };
+    if (isBuiltinWorkspaceId(id)) return { fileName: workspaceFileName(name), text: serializeWorkspaceFile(name, builtinWorkspaceLayout(id), 1) };
+    return null;
+  },
+  /** Adds an imported workspace file as a custom preset and applies it (throws WorkspaceFileError) */
+  importFile: (text: string, fallbackName: string): CustomWorkspacePreset => {
+    const content = parseWorkspaceFile(text);
+    if (customWorkspaces.length >= MAX_CUSTOM_WORKSPACES) throw new WorkspaceFileError('full');
+    const preset: CustomWorkspacePreset = {
+      id: newWorkspaceId(),
+      name: uniqueWorkspaceName(content.name || normalizeWorkspaceName(fallbackName) || 'Workspace'),
+      createdAt: Date.now(),
+      uiScale: content.uiScale,
+      layout: content.layout,
+    };
+    commitCustomWorkspaces([...customWorkspaces, preset]);
+    workspaceActions.apply(preset.id);
+    return preset;
+  },
 };

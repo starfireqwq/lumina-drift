@@ -437,6 +437,17 @@ html[data-motion="on"] [data-overlay-phase="closing"] > .atelier-layer-search {
   opacity: 0; transform: translateY(-5px); transition: opacity var(--overlay-duration) ease-in, transform var(--overlay-duration) ease-in;
 }
 [data-filter-state='path'] { opacity: .55; }
+/* 歷史紀錄: new steps rise into the timeline; 工作區: the streak runs under the workspace just applied */
+html[data-motion="on"] .atelier-history-row { animation: atelierRowIn .18s cubic-bezier(.2, .8, .3, 1) both; }
+.atelier-history-footer::before, .atelier-preset-card::after {
+  content: ''; position: absolute; left: 0; right: 0; height: 1px; pointer-events: none; z-index: 30;
+  background: linear-gradient(90deg, transparent, rgb(var(--a-400) / .9) 40%, rgb(251 113 133 / .9) 60%, transparent) no-repeat;
+  background-size: 40% 100%; background-position: -60% 0; opacity: 0;
+}
+.atelier-history-footer::before { top: 0; }
+.atelier-preset-card::after { bottom: 0; }
+html[data-motion="on"] .atelier-history-footer::before { animation: atelierLightSweep .9s cubic-bezier(.3, .1, .2, 1) .08s; }
+html[data-motion="on"] .atelier-preset-card:is([aria-pressed='true'], [data-active='true'])::after { animation: atelierLightSweep .8s cubic-bezier(.3, .1, .2, 1) .04s; }
 html[data-motion="off"] .atelier-filter-refine[data-on='true'] { opacity: .8; background-position: 50% 0; }
 .atelier-filter-point { transition: opacity .18s ease-out, scale .18s ease-out; }
 .atelier-filter-point[data-closing='true'] { opacity: 0; scale: .8; }

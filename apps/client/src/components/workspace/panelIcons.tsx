@@ -1,6 +1,6 @@
 import { createElement, type ReactNode } from 'react';
 import {
-  AlignCenter, Compass, Image, Keyboard, Layers, ListVideo, Paintbrush, Palette, PictureInPicture2,
+  AlignCenter, Compass, History, Image, Keyboard, Layers, ListVideo, Paintbrush, Palette, PictureInPicture2,
   SlidersHorizontal, Sparkles, Terminal, Users, type LucideIcon,
 } from 'lucide-react';
 import type { Translations as Translation } from '../../locales/types';
@@ -11,6 +11,7 @@ export const PANEL_ICON_COMPONENTS: Record<PanelId, LucideIcon> = {
   color: Palette,
   subView: Image,
   mirrorView: PictureInPicture2,
+  history: History,
   autoActions: ListVideo,
   brushToolset: Paintbrush,
   toolProps: SlidersHorizontal,

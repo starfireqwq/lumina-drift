@@ -628,6 +628,14 @@ export const DEFAULT_SHORTCUTS: ShortcutItem[] = [
     currentCombo: 'Alt+Shift+KeyM',
   },
   {
+    id: 'action_studio_history_panel',
+    category: 'studio',
+    name: '歷史紀錄 (History)',
+    description: '開關歷史紀錄面板',
+    defaultCombo: 'Alt+Shift+KeyH',
+    currentCombo: 'Alt+Shift+KeyH',
+  },
+  {
     id: 'action_studio_popup_palette',
     category: 'studio',
     name: '快顯輪盤 (Pop-up Palette)',
