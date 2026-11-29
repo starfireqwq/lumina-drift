@@ -232,6 +232,7 @@ import { TouchEyedropperLoupe, type TouchEyedropperState } from './TouchEyedropp
 import {
   getCanvasFullscreen,
   getTouchGestureSettings,
+  palmRejector,
   setCanvasFullscreen,
   subscribeCanvasFullscreen,
   subscribeTouchGestureSettings,
@@ -2625,6 +2626,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       viewport.canvasContainer.addChild(predictedOverlay.container);
       pipeline.setPredictedOverlay(predictedOverlay);
       (window as any).__debugPixi.predictedStroke = predictedOverlay;
+      (window as any).__debugPixi.palmRejector = palmRejector;
+      (window as any).__debugPixi.colorDrop = colorDrop;
       pipeline.setActiveLayer(activeLayerRef.current?.id || null);
       scheduleRender();
 
