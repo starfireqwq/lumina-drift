@@ -601,15 +601,17 @@ const LayerThumbImg: React.FC<{
 let handledLayerSearchSignal = 0;
 
 /** One toggle chip of the layer search bar */
-const LayerFilterChip: React.FC<{ on: boolean; label: string; icon: React.ReactNode; onClick: () => void; testId: string }> = ({
-  on, label, icon, onClick, testId,
+const LayerFilterChip: React.FC<{ on: boolean; label: string; icon: React.ReactNode; onClick: () => void; testId: string; iconOnly?: boolean }> = ({
+  on, label, icon, onClick, testId, iconOnly = false,
 }) => (
-  <button type="button" data-testid={testId} aria-pressed={on} onClick={onClick} title={label}
-    className={`atelier-filter-chip inline-flex h-5 max-w-full items-center gap-1 rounded-full border px-1.5 text-[10px] leading-none transition ${
+  <button type="button" data-testid={testId} aria-pressed={on} onClick={onClick} title={label} aria-label={iconOnly ? label : undefined}
+    className={`atelier-filter-chip inline-flex h-5 max-w-full items-center justify-center gap-1 rounded-full border text-[10px] leading-none transition ${
+      iconOnly ? 'w-6 px-0' : 'px-1.5'
+    } ${
       on ? 'border-indigo-400/70 bg-indigo-500/25 text-indigo-100' : 'border-neutral-700/80 text-neutral-400 hover:border-neutral-500 hover:text-neutral-200'
     }`}>
     {icon}
-    <span className="truncate">{label}</span>
+    {!iconOnly && <span className="truncate">{label}</span>}
   </button>
 );
 
@@ -1851,7 +1853,7 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
               icon={<Eye className="h-2.5 w-2.5" aria-hidden />} onClick={() => setFilterPatch({ visibleOnly: !layerFilter.visibleOnly })} />
             {LAYER_FILTER_TYPES.map((type) => (
               <LayerFilterChip key={type} testId={`layer-filter-type-${type}`} on={layerFilter.types.includes(type)} label={filterTypeLabels[type]}
-                icon={filterTypeIcons[type]} onClick={() => setFilterPatch({ types: toggleLayerFilterValue(layerFilter.types, type) })} />
+                icon={filterTypeIcons[type]} iconOnly onClick={() => setFilterPatch({ types: toggleLayerFilterValue(layerFilter.types, type) })} />
             ))}
             <LayerFilterChip testId="layer-filter-tint" on={layerFilter.draftTint} label={t.layerSearch.draftTint}
               icon={<span aria-hidden className="h-2 w-2 rounded-[2px] bg-gradient-to-br from-sky-400 to-indigo-500" />}
