@@ -15,7 +15,7 @@
 | :--- | :---: | :--- | :---: | :---: | :---: | :--- |
 | **Phase 0** | **P0 急件** | 安全加固、WebGL 斷線自癒與資料完整性防護（Electron IPC／後端安全／WebGL Context 復原／ZIP 與剪貼簿防護） | `v1.6.0-alpha.1` | 單聊天室 | `已完成` | `cc4f905`～`c98d06c`（已本機驗證，待推送） |
 | **Phase 1** | **P0 效能** | 記憶體防線、Worker 化架構瘦身與 `CanvasWorkspace` 渲染隔離（Undo Byte Budget／IO & 填色 Worker／單體拆解） | `v1.6.0-alpha.2` | `/teamwork` 或 `/swarm` | `已完成` | `9c8ad3c`～`c37d46c`（已本機驗證，待推送） |
-| **Phase 2** | **P0 行動端** | 行動端與觸控大躍進（Android 零阻塞串流存檔、高頻採樣＋筆觸預測、智慧防誤觸、ColorDrop 拖色調容差與純粹模式） | `v1.6.0-beta.1` | `/teamwork` | `待開始` | — |
+| **Phase 2** | **P0 行動端** | 行動端與觸控大躍進（Android 零阻塞串流存檔、高頻採樣＋筆觸預測、智慧防誤觸、ColorDrop 拖色調容差與純粹模式） | `v1.6.0-beta.1` | `/teamwork` | `已完成` | `a892859`～`5fba595`（已本機驗證，待推送） |
 | **Phase 3** | **P1 效率 UI** | 繪師高頻工作流三大件（圖層搜尋多維篩選、同畫布獨立檢視窗 New View、可視化歷史面板與 Dock 工作區預設集） | `v1.6.0-beta.2` | `/teamwork` | `待開始` | — |
 | **Phase 4** | **P1 手感／調色** | 筆觸手感與視覺專業化（起收筆收尖／後修正、非破壞性用紙紋理、色域遮罩、即時直方圖、濾鏡分屏與防盜浮水印匯出） | `v1.6.0-rc.1` | `/teamwork` | `待開始` | — |
 | **Phase 5** | **P2 動畫專業** | TVPaint 級逐格動畫與向量深化（RAM Proxy 24fps 預快取、透光台 Out-of-Pegs 離位描繪、高速翻頁鍵與向量線簡化） | `v1.6.0-rc.2` | 單聊天室 或 `/teamwork` | `待開始` | — |
@@ -149,17 +149,17 @@
 > **目標**：徹底根治 Android 大檔存檔凍結 ANR、導入 120Hz 高頻採樣＋筆觸預測＋智慧手掌防誤觸，並落地 Procreate 級 ColorDrop 拖色調容差、滑桿記憶刻度與行動端純粹模式。
 
 #### 任務清單
-- [ ] **2.1 Android 原生層重構（零阻塞本機串流存檔、網段安全、原生防誤觸與記憶體事件）**
+- [x] **2.1 Android 原生層重構（零阻塞本機串流存檔、網段安全、原生防誤觸與記憶體事件）**
   - 目標檔案：`apps/client/android/AndroidManifest.xml`、`apps/client/android/res/xml/network_security_config.xml`（新增）、`apps/client/android/src/com/luminadrift/paint/MainActivity.java`、`ProjectFiles.java`、`LuminaWebView.java`（新增）、`apps/client/android/android-bridge.js`
   - **廢除同步 `window.prompt()` 32KB Base64 傳輸**：改於 Java 啟動僅綁定 `127.0.0.1:0` 的輕量本機串流接收端，搭配隨機 256-bit `X-Lumina-Bridge-Token`；前端 `fetch` 直接串流傳送 `Blob`（零 Base64、零主執行緒阻塞），再由 SAF 非同步寫入目標 Uri 並回報進度。
   - **原生手掌防誤觸（`LuminaWebView.java`）**：攔截 `MotionEvent.TOOL_TYPE_PALM` 與觸控筆活動 500ms 內大接觸面單指誤觸（保留 2/3/4 指手勢）。
   - **安全與生命週期**：啟用 `android:largeHeap="true"` 與 `network_security_config.xml`（僅區網／Tailscale／localhost 允許 HTTP，公網強制 HTTPS）；將 `MIXED_CONTENT_ALWAYS_ALLOW` 收斂為 `MIXED_CONTENT_COMPATIBILITY_MODE`；實作 `onTrimMemory` 通知前端釋放快取與 `onPause` 暫停動畫並 flush 離線儲存。
-- [ ] **2.2 高頻採樣（`getCoalescedEvents`）、筆觸預測疊層（`getPredictedEvents`）與跨平台智慧防誤觸**
+- [x] **2.2 高頻採樣（`getCoalescedEvents`）、筆觸預測疊層（`getPredictedEvents`）與跨平台智慧防誤觸**
   - 目標檔案：`apps/client/src/components/workspace/tools/useCanvasPointer.ts`、`apps/client/src/engine/StrokePipeline.ts`、`apps/client/src/engine/BrushRenderer.ts`、`apps/client/src/engine/touchGestures.ts`
   - 確認行動端與觸控筆事件皆完整走既有 [tabletInput.ts](../apps/client/src/engine/tabletInput.ts) 的 `getCoalescedEvents()` 高頻採樣管線（不重複造輪子），保留所有幀間壓力／傾斜／旋轉點。
   - 於 PixiJS 建立輕量 `predictedStrokeContainer` 繪製 `getPredictedEvents()`（最多前 2 點），下一幀即清空重繪（不汙染真實瓦片與多人封包），並於設定提供開關。
   - `touchGestures.ts` 升級 `palmRejectionMode: 'off' | 'smart' | 'stylus-only'`（相容舊設定遷移）：觸控筆懸浮／落筆後 650ms 內智慧忽略單指繪圖與 `width/height > 38px` 大面積接觸。
-- [ ] **2.3 Procreate 級互動：ColorDrop 拖色填滿＋滑動調容差、滑桿記憶刻度與「純粹模式」**
+- [x] **2.3 Procreate 級互動：ColorDrop 拖色填滿＋滑動調容差、滑桿記憶刻度與「純粹模式」**
   - 目標檔案：`apps/client/src/components/workspace/ColorDropController.ts`（新增）、`apps/client/src/components/workspace/TouchCanvasChrome.tsx`、`apps/client/src/components/workspace/BrushSideSliders.tsx`、`apps/client/src/components/ColorWheelStudio.tsx`
   - **ColorDrop**：從色球拖曳色塊至畫布放開即填色；停留 > 350ms 不鬆手即進入即時填色預覽與頂部「容差閾值條（0%–100%）」，左右滑動即時調容差、鬆手提交單步 Undo 與多人同步。
   - **滑桿記憶刻度（Bookmarks）**：筆刷大小與不透明度側邊滑桿支援釘選最多 4 組常用值（持久化至 `localStorage`），輕點即跳轉。
@@ -171,9 +171,28 @@
 - 隔離式 Electron（模擬行動／觸控裝置）實測 `v16-phase2-mobile-touch-colordrop-electron-smoke.check.cjs` 全過，四語系 100% 覆蓋。
 
 #### 交接紀錄
-- **狀態**：`待開始`
-- **相關提交**：—
-- **實際驗證結果**：—
+- **狀態**：`已完成`（本機尚未 `git push`）
+- **相關提交**：
+  - `a892859`：`feat(android): stream saves over a token-guarded loopback bridge and add native palm rejection`（2.1）
+  - `acc06be`：`feat(input): add predicted stroke overlay and smart palm rejection for touch and stylus`（2.2）
+  - `d48022f`：`feat(touch): add ColorDrop fill with live threshold, slider bookmarks and mobile Simple Mode`（2.3）
+  - `5fba595`：`test(phase2): add isolated Electron smoke test for prediction, palm rejection, ColorDrop and Simple Mode`
+- **實作要點與規格差異說明**：
+  - 2.1：`LocalBridgeServer.java` 只綁 `127.0.0.1:0`、256-bit 權杖、僅允許 `https://appassets.androidplatform.net` 的 CORS／PNA 預檢與 Host 檢查；`android-bridge.js` 以 `fetch(Blob)` 串流，`ProjectFiles.java` 先暫存於私有快取再由獨立執行緒寫入 SAF Uri（傳輸中斷不會截斷原檔），`receive`／`write` 兩段進度寫入 `workspaceRuntimeStore.setSaveProgress`；`storage`／`close` 改走同源 `/__lumina/bridge/*` 端點，App 端已無任何 `prompt()`。`LuminaWebView` + `PalmRejectionFilter` 原生攔截 `TOOL_TYPE_PALM` 與觸控筆 500ms 內 >38dp 單指接觸，2/3/4 指手勢保留，改寫事件保留全部 coalesced 歷史點。`onTrimMemory`／`onLowMemory` → `lumina-memory-pressure`；`onPause` → `lumina-app-pause`（暫停動畫播放、flush 離線儲存）+ `pagehide`。
+  - 網段安全：Network Security Config 只能比對主機名稱、無法表達 IP 網段，而區網伺服器通常以 IP 連線，因此 NSC 層允許明文並僅信任系統 CA，「僅區網／Tailscale／localhost 可用 HTTP、公網強制 HTTPS」由 `NetworkPolicy.java`（`shouldInterceptRequest` 對公網 HTTP 回 403）與 `android-bridge.js`（fetch／XHR／WebSocket 防護）落實。混合內容預設 `MIXED_CONTENT_COMPATIBILITY_MODE`；首次連到經驗證的區網／Tailscale HTTP 伺服器時才由 `/__lumina/bridge/network` 切換為允許（否則現有區網連線會全部被擋）。
+  - 2.2：觸控與觸控筆皆沿用 `tabletInput.ts` 的 `getCoalescedEvents()`／`pointerrawupdate`；`predictedStroke.ts` 的 `predictedStrokeContainer` 只畫最多 2 個預測點、下一幀清除，不寫入瓦片、復原或多人封包，橡皮擦／穩定器 >3／尺規吸附／無縫拼接時停用。`palmRejectionMode` 預設 `smart`，舊 `singleFingerMode: 'ignore'` 自動遷移為 `stylus-only`。
+  - 2.3：ColorDrop 共用油漆桶遮罩計算（大畫布沿用分塊／`geometry-fill.worker`），按住 >350ms 顯示即時預覽與頂部容差條，鬆手才提交一步復原並同步房間；滑桿記憶刻度每滑桿最多 4 個（`atelier_slider_bookmarks_v1`）；純粹模式隱藏工具選項列、工具島、視圖工具列、時間軸與 App 頂列。
+- **實際驗證結果**（皆於最終修改 `5fba595` 後實際執行通過）：
+  - `pnpm -r build`：通過；`pnpm --filter @atelier/client build:electron`：通過（含內嵌伺服器封裝）
+  - `node --import ./apps/server/node_modules/tsx/dist/loader.mjs apps/client/scripts/i18n-coverage.check.ts`：四語系各 2685 鍵 100% 對齊（Phase 1 為 2664 鍵）
+  - `node --import ./apps/server/node_modules/tsx/dist/loader.mjs apps/client/scripts/ui-logic.check.ts`：全套通過
+  - `pnpm --filter @atelier/server test`：20 支伺服器測試全數通過
+  - 新增前端單元測試：`v16-phase2-android-bridge.test.mts` 6/6（含 JDK 自我測試 108 項、JS 橋接以真實 `fetch` 串流 3 MiB Blob 到 Java `LocalBridgeServer` 位元組一致、零 `prompt()`）、`v16-phase2-input-palm.test.mts` 13/13（Coalesced/Predicted 過濾、疊層幀生命週期、預測不汙染瓦片與預覽封包、Smart Palm Rejection 狀態機與舊設定遷移）、`v16-phase2-colordrop-bookmarks.test.mts` 10/10（ColorDrop 狀態機與容差換算、記憶刻度持久化、純粹模式／左右手偏好）
+  - 全部前端單元測試 `apps/client/tests/*.test.mts`（26 檔）：200 項中 188 通過、12 失敗；這 12 項（LayerManager 圖集／導覽器、index.css 主題、MipmapView 契約、D3 原始碼契約、offset workspace 縮放）在基準點 `0848162` 以同名失敗（當時 171 項中 17 失敗），屬既有問題、非本階段造成；另 `tablet-continuity.test.mts` 的 5 項既有失敗（測試假視埠缺 `getState`）已於 `acc06be` 修正。
+  - Android：本機 JDK（Zulu 26）＋ Android SDK（android-36、build-tools 36.0.0）下 `node scripts/package-android.mjs <暫存輸出> apps/client/dist` 打包、簽章與 `apksigner verify` 通過，`aapt2 dump` 確認 `largeHeap=true` 與 `networkSecurityConfig` 已編入。另以暫存腳本加 `--debug-mode` 打包測試版，於唯讀模式 Android 16 模擬器（WebView 133）端到端實測 21/21：HTTPS 頁面 fetch 回環埠（CORS／PNA）、錯誤權杖 401、相容模式在解鎖前擋下區網 HTTP、解鎖後可連、公網 HTTP／ws 被擋、`onTrimMemory`／`onPause`／`onResume` 事件、SAF 存檔 3 MiB SHA-256 一致、進度轉發、既有 Uri 免選檔覆寫並截斷、零 `prompt()`、0 page errors。`TOOL_TYPE_PALM` 無法以 adb 注入，手掌過濾由 JDK 單元測試涵蓋。
+  - `node apps/client/scripts/v16-phase2-mobile-touch-colordrop-electron-smoke.check.cjs`：隔離式 Electron 9 項通過（`0 console errors, 0 page errors`；設定頁、預測疊層、桌面滑鼠 ColorDrop 13%→63% 閾值與單步復原、桌面記憶刻度、手機版左右手翻轉與島嶼記憶刻度、純粹模式 390×844 畫布可視 91.4%、手指 ColorDrop、觸控智慧防誤觸與雙指復原）。Electron 以 CDP 合成的滑鼠事件不帶瀏覽器預測點，測試改以 `PointerEvent.getPredictedEvents` 注入固定預測點驗證同一條管線。
+  - `node apps/client/scripts/v16-phase0-security-webgl-recovery-electron-smoke.check.cjs`、`node apps/client/scripts/v16-phase1-perf-workers-electron-smoke.check.cjs`：回歸通過（皆 `0 console errors, 0 page errors`；Phase 1 間隙填充 `maxGap=35ms`、5100×8500 存檔 `maxGap=20ms`、重新開檔 `maxGap=65ms`）。
+- **下一階段接續點**：Phase 3（圖層搜尋多維篩選、同畫布獨立檢視窗 New View、可視化歷史面板與 Dock 工作區預設集）。
 
 ---
 
