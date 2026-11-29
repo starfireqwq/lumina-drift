@@ -22,6 +22,7 @@ import { AtelierModal } from './components/AtelierModal';
 import type { CanvasPluginAccess, CanvasProjectAccess } from './components/CanvasWorkspace';
 import { getPlugins, subscribePlugins } from './plugins/pluginStore';
 import { getCanvasFullscreen, setCanvasFullscreen, subscribeCanvasFullscreen } from './engine/touchGestures';
+import { getSimpleModeActive, subscribeSimpleModeActive } from './components/workspace/touchCanvasPrefs';
 import { getPluginLabels } from './plugins/pluginLabels';
 import { isModernPluginManifest, resolvePluginName, type PluginManifestModern } from './plugins/pluginApi';
 import {
@@ -97,6 +98,9 @@ export const App: React.FC = () => {
   useEffect(() => { void restoreImportedFonts(); }, []);
   const plugins = useSyncExternalStore(subscribePlugins, getPlugins);
   const canvasFullscreen = useSyncExternalStore(subscribeCanvasFullscreen, getCanvasFullscreen, getCanvasFullscreen);
+  // Touch canvas Simple Mode (v1.6.0 Phase 2.3) folds the app bars away too
+  const simpleModeActive = useSyncExternalStore(subscribeSimpleModeActive, getSimpleModeActive, getSimpleModeActive);
+  const chromeHidden = canvasFullscreen || simpleModeActive;
   useEffect(() => {
     if (!canvasFullscreen) return;
     const onKey = (e: KeyboardEvent) => {
@@ -1880,7 +1884,7 @@ export const App: React.FC = () => {
           </button>
         </div>
       )}
-      {!canvasFullscreen && (
+      {!chromeHidden && (
         <TopNavbar
           currentCanvas={currentCanvas}
           wrapAroundEnabled={wrapAroundEnabled}
@@ -1917,7 +1921,7 @@ export const App: React.FC = () => {
         />
       )}
 
-      {!canvasFullscreen && tabsPlacement === 'top' && canvasTabs}
+      {!chromeHidden && tabsPlacement === 'top' && canvasTabs}
       <div key="canvas-workspace" data-canvas-workspace="" className="relative flex min-h-0 flex-1 overflow-hidden">
         {roomLocked ? (
           <div className="atelier-workspace flex flex-1 items-center justify-center">
@@ -2001,7 +2005,7 @@ export const App: React.FC = () => {
         )}
       </div>
 
-      {!canvasFullscreen && tabsPlacement === 'bottom' && canvasTabs}
+      {!chromeHidden && tabsPlacement === 'bottom' && canvasTabs}
 
       {currentCanvas && roomLocked && !checkingMembership && promptHiddenFor !== currentCanvas.id && (
         <RoomPasswordModal

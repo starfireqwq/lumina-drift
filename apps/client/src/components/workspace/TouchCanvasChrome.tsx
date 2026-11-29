@@ -1,9 +1,11 @@
-import React, { useRef, useState } from 'react';
+import React, { useRef, useState, useSyncExternalStore } from 'react';
 import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
   ChevronUp,
+  Eraser,
+  Focus,
   Grid2x2,
   GripHorizontal,
   Keyboard,
@@ -21,6 +23,9 @@ import { MAX_BRUSH_SIZE, TOOL_CATEGORIES, findCategory, findSubTool, findSubTool
 import type { SubToolId, ToolCategoryId } from './toolCatalog';
 import type { MobilePanelDef } from './DockSystem';
 import { useI18n } from '../../context/I18nContext';
+import { OverlayPresence } from '../OverlayPresence';
+import { startColorDrop, type ColorDropController, type ColorDropState } from './ColorDropController';
+import { getSliderBookmarks, isSliderBookmarked, sortedBookmarks, subscribeSliderBookmarks, toggleSliderBookmark } from './touchCanvasPrefs';
 
 const SIDE_COLLAPSED_KEY = 'atelier_touch_side_collapsed';
 const DOCK_COLLAPSED_KEY = 'atelier_touch_dock_collapsed';
@@ -74,6 +79,9 @@ interface FloatingTrackProps {
   previewColor?: string;
   onChange: (pos: number) => void;
   onDragChange?: (dragging: boolean) => void;
+  /** Pinned values (slider bookmarks): a tap on a notch jumps there */
+  bookmarks?: Array<{ position: number; valueText: string; onJump: () => void }>;
+  jumpLabel?: string;
 }
 
 const FloatingVerticalTrack: React.FC<FloatingTrackProps> = ({
@@ -86,6 +94,8 @@ const FloatingVerticalTrack: React.FC<FloatingTrackProps> = ({
   previewColor,
   onChange,
   onDragChange,
+  bookmarks,
+  jumpLabel,
 }) => {
   const trackRef = useRef<HTMLDivElement>(null);
   const [dragging, setDragging] = useState(false);
@@ -165,6 +175,22 @@ const FloatingVerticalTrack: React.FC<FloatingTrackProps> = ({
           style={{ bottom: `${Math.max(4, Math.min(96, position * 100))}%` }}
         />
       </div>
+      {bookmarks?.map((mark) => (
+        // Siblings above the track (not children): a tap on a notch never starts a drag
+        <button
+          key={mark.valueText}
+          type="button"
+          data-slider-bookmark={mark.valueText}
+          aria-label={`${jumpLabel ?? label} ${mark.valueText}`}
+          title={`${jumpLabel ?? label} ${mark.valueText}`}
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={mark.onJump}
+          className="absolute left-1/2 z-10 flex h-3.5 w-8 -translate-x-1/2 translate-y-1/2 items-center justify-center"
+          style={{ bottom: `${Math.max(4, Math.min(96, mark.position * 100))}%` }}
+        >
+          <span className="h-1 w-full rounded-full bg-amber-300 shadow ring-1 ring-black/40" />
+        </button>
+      ))}
     </div>
   );
 };
@@ -211,6 +237,19 @@ export const TouchSideIsland: React.FC<TouchSideIslandProps> = ({
   const [collapsed, setCollapsed] = useState(() => readBool(SIDE_COLLAPSED_KEY));
   const [posY, setPosY] = useState(() => readSidePosY());
   const dragGripRef = useRef<{ pointerId: number; startY: number; startPct: number } | null>(null);
+  const bookmarkList = useSyncExternalStore(subscribeSliderBookmarks, getSliderBookmarks, getSliderBookmarks);
+  const sizePinned = isSliderBookmarked('size', size, bookmarkList);
+  const opacityPinned = isSliderBookmarked('opacity', opacity, bookmarkList);
+  const sizeMarks = sortedBookmarks('size', bookmarkList).map((value) => ({
+    position: sizeToPos(value), valueText: `${value} px`, onJump: () => onSize(value),
+  }));
+  const opacityMarks = sortedBookmarks('opacity', bookmarkList).map((value) => ({
+    position: value, valueText: `${Math.round(value * 100)}%`, onJump: () => onOpacity(value),
+  }));
+  const pinClass = (pinned: boolean) =>
+    `rounded-md px-1 text-[10px] font-mono tabular-nums transition ${
+      pinned ? 'bg-amber-300/20 text-amber-200 ring-1 ring-amber-300/60' : 'text-neutral-300 hover:bg-white/10'
+    }`;
 
   const toggleCollapsed = () => {
     setCollapsed((prev) => {
@@ -307,7 +346,18 @@ export const TouchSideIsland: React.FC<TouchSideIslandProps> = ({
         </span>
       )}
 
-      <span className="text-[10px] font-mono tabular-nums text-neutral-300">{size}</span>
+      {/* Tap the value to pin / unpin it as a bookmark notch on the track */}
+      <button
+        type="button"
+        data-bookmark-toggle="size"
+        aria-pressed={sizePinned}
+        aria-label={`${sizePinned ? t.sliderBookmarks.unpin : t.sliderBookmarks.pin} ${t.studio.brushSize} ${size} px`}
+        title={sizePinned ? t.sliderBookmarks.unpin : t.sliderBookmarks.pin}
+        onClick={() => toggleSliderBookmark('size', size)}
+        className={pinClass(sizePinned)}
+      >
+        {size}
+      </button>
       <FloatingVerticalTrack
         label={t.studio.brushSize}
         side={side}
@@ -318,6 +368,8 @@ export const TouchSideIsland: React.FC<TouchSideIslandProps> = ({
         previewColor={color}
         onChange={(pos) => onSize(posToSize(pos))}
         onDragChange={onSizeDrag}
+        bookmarks={sizeMarks}
+        jumpLabel={t.sliderBookmarks.jump}
       />
 
       <button
@@ -342,8 +394,20 @@ export const TouchSideIsland: React.FC<TouchSideIslandProps> = ({
         valueText={`${Math.round(opacity * 100)}%`}
         fill={`linear-gradient(to top, transparent, ${color})`}
         onChange={(pos) => onOpacity(Math.max(0.01, Math.min(1, Math.round(pos * 100) / 100)))}
+        bookmarks={opacityMarks}
+        jumpLabel={t.sliderBookmarks.jump}
       />
-      <span className="text-[10px] font-mono tabular-nums text-neutral-400">{Math.round(opacity * 100)}%</span>
+      <button
+        type="button"
+        data-bookmark-toggle="opacity"
+        aria-pressed={opacityPinned}
+        aria-label={`${opacityPinned ? t.sliderBookmarks.unpin : t.sliderBookmarks.pin} ${t.studio.opacity} ${Math.round(opacity * 100)}%`}
+        title={opacityPinned ? t.sliderBookmarks.unpin : t.sliderBookmarks.pin}
+        onClick={() => toggleSliderBookmark('opacity', opacity)}
+        className={pinClass(opacityPinned)}
+      >
+        {Math.round(opacity * 100)}%
+      </button>
 
       <div className="my-0.5 h-px w-6 bg-white/15" />
 
@@ -385,7 +449,15 @@ export interface TouchToolIslandProps {
   onOpenSheet: (id: MobilePanelDef['id']) => void;
   onOpenBrushToolset: () => void;
   onToggleMembers: () => void;
+  /** Professional ↔ Simple Mode (v1.6.0 Phase 2.3) */
+  onToggleSimpleMode?: () => void;
 }
+
+/** The color ball: tap opens the color sheet, drag onto the canvas is ColorDrop. */
+const colorBallPointerDown = (color: string) => (e: React.PointerEvent<HTMLElement>) => {
+  e.stopPropagation(); // the dock's swipe-to-collapse must not see a ColorDrop drag
+  startColorDrop(e.nativeEvent, color, { source: e.currentTarget });
+};
 
 /**
  * Procraft-inspired floating bottom tool island for phones & non-desktop touch tablets.
@@ -406,6 +478,7 @@ export const TouchToolIsland: React.FC<TouchToolIslandProps> = ({
   onOpenSheet,
   onOpenBrushToolset,
   onToggleMembers,
+  onToggleSimpleMode,
 }) => {
   const { t } = useI18n();
   const [collapsed, setCollapsed] = useState(() => readBool(DOCK_COLLAPSED_KEY));
@@ -468,8 +541,12 @@ export const TouchToolIsland: React.FC<TouchToolIslandProps> = ({
           </button>
           <button
             type="button"
+            data-color-drop-source="dock-collapsed"
             onClick={() => onOpenSheet('color')}
+            onPointerDown={colorBallPointerDown(color)}
             aria-label="色彩"
+            title={t.colorDrop.hint}
+            style={{ touchAction: 'none' }}
             className="atelier-icon-btn h-8 w-8 rounded-full"
           >
             <span className="h-5 w-5 rounded-full border-2 border-white/85 shadow" style={{ backgroundColor: color }} />
@@ -580,8 +657,12 @@ export const TouchToolIsland: React.FC<TouchToolIslandProps> = ({
         {/* Slide-out Drawer Panel Triggers */}
         <button
           type="button"
+          data-color-drop-source="dock"
           onClick={() => onOpenSheet('color')}
+          onPointerDown={colorBallPointerDown(color)}
           aria-label="色彩"
+          title={t.colorDrop.hint}
+          style={{ touchAction: 'none' }}
           className={toolBtnClass(activeSheet === 'color')}
         >
           <span className={`${isTablet ? 'h-6 w-6' : 'h-5 w-5'} rounded-full border-2 border-white/85 shadow`} style={{ backgroundColor: color }} />
@@ -631,6 +712,18 @@ export const TouchToolIsland: React.FC<TouchToolIslandProps> = ({
 
         <div className="mx-0.5 h-6 w-px shrink-0 bg-white/15" />
 
+        {onToggleSimpleMode && (
+          <button
+            type="button"
+            data-simple-mode-toggle="enter"
+            onClick={onToggleSimpleMode}
+            aria-label={t.simpleMode.enter}
+            title={t.simpleMode.enter}
+            className={toolBtnClass(false)}
+          >
+            <Focus className="h-4 w-4" />
+          </button>
+        )}
         <button
           type="button"
           onClick={toggleCollapsed}
@@ -639,6 +732,120 @@ export const TouchToolIsland: React.FC<TouchToolIslandProps> = ({
           className={`atelier-icon-btn h-9 ${isTablet ? 'w-8' : 'w-7'} shrink-0 rounded-xl text-neutral-400 hover:bg-white/10 hover:text-white`}
         >
           <ChevronDown className="h-4 w-4" />
+        </button>
+      </div>
+    </div>
+  );
+};
+
+/**
+ * ColorDrop feedback: a color drop follows the finger; in threshold mode a bar at the top shows
+ * the tolerance (0–100%) that sliding left / right changes. Purely visual (pointer-events: none).
+ */
+export const ColorDropOverlay: React.FC<{ controller: ColorDropController }> = ({ controller }) => {
+  const { t } = useI18n();
+  const state = useSyncExternalStore(controller.subscribe, controller.getState, controller.getState);
+  // The bar keeps its last values while it fades out after release.
+  const lastThreshold = useRef<ColorDropState | null>(null);
+  if (state.phase === 'threshold') lastThreshold.current = state;
+  const shown = lastThreshold.current;
+  const dragging = state.phase === 'dragging' || state.phase === 'threshold';
+  const blobX = state.phase === 'threshold' ? state.dropX : state.x;
+  const blobY = state.phase === 'threshold' ? state.dropY : state.y;
+  return (
+    <div className="pointer-events-none fixed inset-0 z-[90]" data-color-drop-overlay={state.phase} aria-hidden={!dragging}>
+      <div className="absolute inset-x-0 flex justify-center px-3" style={{ top: 'max(0.75rem, env(safe-area-inset-top, 0px))' }}>
+      <OverlayPresence open={state.phase === 'threshold'} kind="popover">
+        <div
+          data-color-drop-threshold={shown?.thresholdPercent ?? 0}
+          role="status"
+          aria-live="polite"
+          className="atelier-popover atelier-colordrop-bar w-[min(22rem,100%)] rounded-2xl px-3 py-2 shadow-2xl"
+        >
+          <div className="flex items-center justify-between gap-3 text-[11px] font-semibold text-white">
+            <span className="min-w-0 break-words">{t.colorDrop.threshold}</span>
+            <span className="shrink-0 tabular-nums">{shown?.thresholdPercent ?? 0}%</span>
+          </div>
+          <div className="relative mt-1.5 h-2 overflow-hidden rounded-full bg-neutral-800">
+            <div
+              className="absolute inset-y-0 left-0 rounded-full transition-[width] duration-75"
+              style={{ width: `${shown?.thresholdPercent ?? 0}%`, background: `linear-gradient(90deg, rgba(255,255,255,0.35), ${shown?.color ?? '#fff'})` }}
+            />
+          </div>
+          <p className="mt-1 text-[10px] leading-snug text-neutral-400">{t.colorDrop.slideHint}</p>
+        </div>
+      </OverlayPresence>
+      </div>
+      {dragging && (
+        <div
+          data-color-drop-blob={state.phase}
+          className="atelier-colordrop-blob absolute h-9 w-9 rounded-full border-2 border-white shadow-xl"
+          style={{
+            left: blobX,
+            top: blobY,
+            backgroundColor: state.color,
+            opacity: state.overCanvas || state.phase === 'threshold' ? 1 : 0.7,
+            transform: `translate(-50%, -50%) scale(${state.phase === 'threshold' ? 1.25 : 1})`,
+          }}
+        />
+      )}
+    </div>
+  );
+};
+
+export interface SimpleModePillProps {
+  color: string;
+  currentTool: ToolType;
+  onSelectTool: (tool: ToolType) => void;
+  onOpenColor: () => void;
+  onExit: () => void;
+}
+
+/**
+ * Simple Mode: everything but the side sliders folds away and this small pill keeps the color ball
+ * (ColorDrop source), brush / eraser and the way back to the professional layout.
+ */
+export const SimpleModePill: React.FC<SimpleModePillProps> = ({ color, currentTool, onSelectTool, onOpenColor, onExit }) => {
+  const { t } = useI18n();
+  const btn = (active: boolean) =>
+    `atelier-icon-btn h-9 w-9 shrink-0 rounded-full transition ${active ? 'bg-indigo-500/30 text-white ring-1 ring-indigo-400/80' : 'text-neutral-200 hover:bg-white/10'}`;
+  return (
+    <div
+      data-workspace-entry="simple-mode"
+      data-touch-island="simple-pill"
+      className="pointer-events-none absolute inset-x-0 z-30 flex justify-center px-3"
+      style={{ bottom: 'max(0.5rem, env(safe-area-inset-bottom, 0px))' }}
+    >
+      <div
+        role="toolbar"
+        aria-label={t.simpleMode.title}
+        className="atelier-popover atelier-simple-pill pointer-events-auto flex items-center gap-1 rounded-full px-1.5 py-1 shadow-2xl"
+        onPointerDown={(e) => e.stopPropagation()}
+      >
+        <button
+          type="button"
+          data-color-drop-source="simple"
+          onClick={onOpenColor}
+          onPointerDown={colorBallPointerDown(color)}
+          aria-label="色彩"
+          title={t.colorDrop.hint}
+          style={{ touchAction: 'none' }}
+          className={btn(false)}
+        >
+          <span className="h-6 w-6 rounded-full border-2 border-white/85 shadow" style={{ backgroundColor: color }} />
+        </button>
+        <button type="button" onClick={() => onSelectTool('brush')} aria-label={t.tools.brush} title={t.tools.brush}
+          aria-pressed={currentTool === 'brush'} className={btn(currentTool === 'brush')}>
+          <Paintbrush className="h-4 w-4" />
+        </button>
+        <button type="button" onClick={() => onSelectTool('eraser')} aria-label={t.tools.eraser} title={t.tools.eraser}
+          aria-pressed={currentTool === 'eraser'} className={btn(currentTool === 'eraser')}>
+          <Eraser className="h-4 w-4" />
+        </button>
+        <div className="mx-0.5 h-5 w-px bg-white/15" />
+        <button type="button" data-simple-mode-toggle="exit" onClick={onExit} aria-label={t.simpleMode.exit} title={t.simpleMode.exit}
+          className={btn(false)}>
+          <Focus className="h-4 w-4 text-indigo-300" />
         </button>
       </div>
     </div>

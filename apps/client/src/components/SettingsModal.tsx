@@ -69,6 +69,14 @@ import {
 } from '../engine/touchGestures';
 import { getPredictedStrokeEnabled, setPredictedStrokeEnabled, subscribePredictedStroke } from '../engine/predictedStroke';
 import {
+  getSimpleMode,
+  getSliderSideFlip,
+  setSimpleMode,
+  setSliderSideFlip,
+  subscribeSimpleMode,
+  subscribeSliderSideFlip,
+} from './workspace/touchCanvasPrefs';
+import {
   getTabletSnapshot, hasNativeTabletModes, setTabletPreference, startTabletStroke, subscribeTablet, type TabletMotion, type TabletPoint, type TabletStroke,
 } from '../engine/tabletInput';
 import type { TabletPreference } from '../../electron/tabletProtocol';
@@ -259,6 +267,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const touchSimulatedPressure = useSyncExternalStore(subscribeTouchSimulatedPressure, getTouchSimulatedPressure, getTouchSimulatedPressure);
   const touchGestures = useSyncExternalStore(subscribeTouchGestureSettings, getTouchGestureSettings, getTouchGestureSettings);
   const predictedStroke = useSyncExternalStore(subscribePredictedStroke, getPredictedStrokeEnabled, getPredictedStrokeEnabled);
+  const simpleModePref = useSyncExternalStore(subscribeSimpleMode, getSimpleMode, getSimpleMode);
+  const sliderSideFlip = useSyncExternalStore(subscribeSliderSideFlip, getSliderSideFlip, getSliderSideFlip);
   const wheelRotation = useSyncExternalStore(subscribeWheelRotationSettings, getWheelRotationSettings, getWheelRotationSettings);
   const autoSave = useSyncExternalStore(subscribeAutoSaveSettings, getAutoSaveSettings, getAutoSaveSettings);
   const perfSettings = useSyncExternalStore(subscribePerformanceSettings, getPerformanceSettings, getPerformanceSettings);
@@ -1591,6 +1601,34 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       data-setting="predicted-stroke"
                       checked={predictedStroke}
                       onChange={(e) => setPredictedStrokeEnabled(e.target.checked)}
+                      className="mt-0.5 shrink-0"
+                    />
+                  </label>
+
+                  <label className="flex items-start justify-between gap-3 cursor-pointer">
+                    <span className="flex flex-col gap-0.5">
+                      <span className="font-medium text-neutral-100">{t.simpleMode.setting}</span>
+                      <span className="text-[11px] text-neutral-400">{t.simpleMode.settingDesc}</span>
+                    </span>
+                    <input
+                      type="checkbox"
+                      data-setting="touch-simple-mode"
+                      checked={simpleModePref}
+                      onChange={(e) => setSimpleMode(e.target.checked)}
+                      className="mt-0.5 shrink-0"
+                    />
+                  </label>
+
+                  <label className="flex items-start justify-between gap-3 cursor-pointer">
+                    <span className="flex flex-col gap-0.5">
+                      <span className="font-medium text-neutral-100">{t.simpleMode.handFlip}</span>
+                      <span className="text-[11px] text-neutral-400">{t.simpleMode.handFlipDesc}</span>
+                    </span>
+                    <input
+                      type="checkbox"
+                      data-setting="touch-slider-flip"
+                      checked={sliderSideFlip}
+                      onChange={(e) => setSliderSideFlip(e.target.checked)}
                       className="mt-0.5 shrink-0"
                     />
                   </label>

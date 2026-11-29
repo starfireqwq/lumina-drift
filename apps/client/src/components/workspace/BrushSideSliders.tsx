@@ -1,4 +1,5 @@
-import React, { useRef } from 'react';
+import React, { useRef, useSyncExternalStore } from 'react';
+import { Pin } from 'lucide-react';
 import { MAX_BRUSH_SIZE } from './toolCatalog';
 import { NumberBox } from './ToolOptionsBar';
 import { startDrag } from './DockSystem';
@@ -6,6 +7,20 @@ import { SLIDERS_WIDTH_MAX, SLIDERS_WIDTH_MIN } from './dockStore';
 import { useWheelStep } from '../../hooks/useWheelStep';
 import { useUiScale } from '../../theme/uiScale';
 import { useI18n } from '../../context/I18nContext';
+import {
+  getSliderBookmarks,
+  isSliderBookmarked,
+  sortedBookmarks,
+  subscribeSliderBookmarks,
+  toggleSliderBookmark,
+  type SliderBookmarkKind,
+} from './touchCanvasPrefs';
+
+interface SliderBookmarkMark {
+  position: number;
+  valueText: string;
+  onJump: () => void;
+}
 
 interface VerticalSliderProps {
   label: string;
@@ -19,10 +34,25 @@ interface VerticalSliderProps {
   fill: string;
   wide?: boolean;
   children?: React.ReactNode;
+  /** Slider bookmarks (v1.6.0 Phase 2.3): notches beside the track and a pin toggle */
+  bookmark?: { kind: SliderBookmarkKind; marks: SliderBookmarkMark[]; pinned: boolean; onToggle: () => void };
+}
+
+/** Pinned values of one slider, as notches / chips, plus whether the current value is pinned. */
+function useSliderBookmarks(kind: SliderBookmarkKind, value: number, toPosition: (value: number) => number,
+  format: (value: number) => string, onJump: (value: number) => void) {
+  const list = useSyncExternalStore(subscribeSliderBookmarks, getSliderBookmarks, getSliderBookmarks);
+  return {
+    kind,
+    pinned: isSliderBookmarked(kind, value, list),
+    marks: sortedBookmarks(kind, list).map((v) => ({ position: toPosition(v), valueText: format(v), onJump: () => onJump(v) })),
+    onToggle: () => { toggleSliderBookmark(kind, value); },
+  };
 }
 
 /** A tall slider made for pens and fingers: drag anywhere on the track, arrow keys or mouse wheel step it */
-const VerticalSlider: React.FC<VerticalSliderProps> = ({ label, position, valueText, exact, onChange, onDragChange, fill, wide, children }) => {
+const VerticalSlider: React.FC<VerticalSliderProps> = ({ label, position, valueText, exact, onChange, onDragChange, fill, wide, children, bookmark }) => {
+  const { t } = useI18n();
   const wrapRef = useRef<HTMLDivElement>(null);
   const trackRef = useRef<HTMLDivElement>(null);
   useWheelStep(wrapRef, (steps) => {
@@ -39,6 +69,37 @@ const VerticalSlider: React.FC<VerticalSliderProps> = ({ label, position, valueT
     <div ref={wrapRef} className="flex min-h-0 flex-1 flex-col items-center gap-1 px-1 py-1">
       <NumberBox label={`${label}（輸入數值）`} value={exact.value} min={exact.min} max={exact.max} onCommit={exact.onCommit} width="!h-5 w-full max-w-[60px] !px-0.5 text-[10px]" />
       {children}
+      {bookmark && (
+        <button
+          type="button"
+          data-bookmark-toggle={bookmark.kind}
+          aria-pressed={bookmark.pinned}
+          aria-label={`${bookmark.pinned ? t.sliderBookmarks.unpin : t.sliderBookmarks.pin} ${label} ${valueText}`}
+          title={bookmark.pinned ? t.sliderBookmarks.unpin : t.sliderBookmarks.pin}
+          onClick={bookmark.onToggle}
+          className={`flex h-5 w-6 items-center justify-center rounded-md transition ${
+            bookmark.pinned ? 'bg-amber-300/20 text-amber-200 ring-1 ring-amber-300/60' : 'text-neutral-500 hover:bg-white/10 hover:text-neutral-200'
+          }`}
+        >
+          <Pin className="h-3 w-3" />
+        </button>
+      )}
+      <div className="relative flex min-h-[60px] w-full flex-1 flex-col items-center">
+      {bookmark?.marks.map((mark) => (
+        <button
+          key={mark.valueText}
+          type="button"
+          data-slider-bookmark={mark.valueText}
+          aria-label={`${t.sliderBookmarks.jump} ${mark.valueText}`}
+          title={`${t.sliderBookmarks.jump} ${mark.valueText}`}
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={mark.onJump}
+          className="absolute left-1/2 z-10 flex h-3.5 w-[calc(100%-4px)] max-w-9 -translate-x-1/2 translate-y-1/2 items-center justify-center"
+          style={{ bottom: `${Math.max(3, Math.min(97, mark.position * 100))}%` }}
+        >
+          <span className="h-1 w-full rounded-full bg-amber-300 shadow ring-1 ring-black/40" />
+        </button>
+      ))}
       <div
         ref={trackRef}
         role="slider"
@@ -75,9 +136,48 @@ const VerticalSlider: React.FC<VerticalSliderProps> = ({ label, position, valueT
         <div className="absolute inset-x-0 bottom-0 rounded-full" style={{ height: `${position * 100}%`, background: fill }} />
         <div className="absolute left-1/2 h-3 w-[calc(100%+4px)] -translate-x-1/2 translate-y-1/2 rounded-full border border-white bg-neutral-200 shadow" style={{ bottom: `${position * 100}%` }} />
       </div>
+      </div>
     </div>
   );
 };
+
+/** Mobile sheet: pinned values as chips under a slider, plus the pin toggle for the current value. */
+function BookmarkChips({ bookmark, label, valueText }: {
+  bookmark: ReturnType<typeof useSliderBookmarks>;
+  label: string;
+  valueText: string;
+}) {
+  const { t } = useI18n();
+  return (
+    <div className="col-span-2 flex min-w-0 flex-wrap items-center gap-1 pb-2" data-bookmark-chips={bookmark.kind}>
+      <button
+        type="button"
+        data-bookmark-toggle={bookmark.kind}
+        aria-pressed={bookmark.pinned}
+        aria-label={`${bookmark.pinned ? t.sliderBookmarks.unpin : t.sliderBookmarks.pin} ${label} ${valueText}`}
+        onClick={bookmark.onToggle}
+        className={`flex h-7 items-center gap-1 rounded-full px-2 text-[11px] transition ${
+          bookmark.pinned ? 'bg-amber-300/20 text-amber-200 ring-1 ring-amber-300/60' : 'border border-neutral-700 text-neutral-300 hover:bg-white/10'
+        }`}
+      >
+        <Pin className="h-3 w-3 shrink-0" />
+        <span className="min-w-0 break-words">{bookmark.pinned ? t.sliderBookmarks.unpin : t.sliderBookmarks.pin}</span>
+      </button>
+      {bookmark.marks.map((mark) => (
+        <button
+          key={mark.valueText}
+          type="button"
+          data-slider-bookmark={mark.valueText}
+          aria-label={`${t.sliderBookmarks.jump} ${mark.valueText}`}
+          onClick={mark.onJump}
+          className="h-7 rounded-full bg-amber-300/15 px-2.5 text-[11px] font-medium tabular-nums text-amber-100 ring-1 ring-amber-300/40 transition hover:bg-amber-300/25"
+        >
+          {mark.valueText}
+        </button>
+      ))}
+    </div>
+  );
+}
 
 interface BrushSideSlidersProps {
   size: number;
@@ -101,6 +201,8 @@ export function MobileBrushSliders({ size, onSize, opacity, onOpacity, onSizeDra
 >) {
   const { t } = useI18n();
   const percent = Math.round(opacity * 100);
+  const sizeBookmarks = useSliderBookmarks('size', size, sizeToPos, (v) => `${v} px`, onSize);
+  const opacityBookmarks = useSliderBookmarks('opacity', opacity, (v) => v, (v) => `${Math.round(v * 100)}%`, onOpacity);
   return (
     <div data-mobile-brush-sliders="" className="grid min-w-0 gap-2 pb-2 landscape:grid-cols-2">
       <label className="grid min-w-0 grid-cols-[1fr_auto] items-center gap-x-2 rounded-lg border border-neutral-700 px-3 pt-2 text-xs">
@@ -125,6 +227,7 @@ export function MobileBrushSliders({ size, onSize, opacity, onOpacity, onSizeDra
           onPointerUp={() => onSizeDrag(false)} onPointerCancel={() => onSizeDrag(false)}
           onLostPointerCapture={() => onSizeDrag(false)}
           onBlur={() => onSizeDrag(false)} />
+        <BookmarkChips bookmark={sizeBookmarks} label={t.studio.brushSize} valueText={`${size} px`} />
       </label>
       <label className="grid min-w-0 grid-cols-[1fr_auto] items-center gap-x-2 rounded-lg border border-neutral-700 px-3 pt-2 text-xs">
         <span className="min-w-0 break-words">{t.studio.opacity}</span>
@@ -132,6 +235,7 @@ export function MobileBrushSliders({ size, onSize, opacity, onOpacity, onSizeDra
         <input type="range" aria-label={t.studio.opacity} min={1} max={100} value={percent}
           className="col-span-2 h-9 w-full min-w-0 touch-none accent-indigo-400"
           onChange={(e) => onOpacity(e.currentTarget.valueAsNumber / 100)} />
+        <BookmarkChips bookmark={opacityBookmarks} label={t.studio.opacity} valueText={`${percent}%`} />
       </label>
     </div>
   );
@@ -143,6 +247,8 @@ export const BrushSideSliders: React.FC<BrushSideSlidersProps> = ({ size, onSize
   const actualWidth = width ?? Math.round(44 * ui);
   const wide = actualWidth >= 68 * ui;
   const dot = Math.max(2, Math.min(wide ? 26 : 22, Math.sqrt(size) * 2.2));
+  const sizeBookmarks = useSliderBookmarks('size', size, sizeToPos, (v) => `${v}`, onSize);
+  const opacityBookmarks = useSliderBookmarks('opacity', opacity, (v) => v, (v) => `${Math.round(v * 100)}%`, onOpacity);
   return (
     <div
       className="atelier-chrome relative flex shrink-0 select-none flex-col border-r py-1"
@@ -151,7 +257,7 @@ export const BrushSideSliders: React.FC<BrushSideSlidersProps> = ({ size, onSize
       aria-label="筆刷大小與不透明度"
     >
       <VerticalSlider label="筆刷大小" position={sizeToPos(size)} valueText={`${size}`} onChange={(p) => onSize(posToSize(p))} onDragChange={onSizeDrag}
-        wide={wide}
+        wide={wide} bookmark={sizeBookmarks}
         exact={{ value: size, min: 1, max: MAX_BRUSH_SIZE, onCommit: onSize, wheelStep: (v) => (v >= 100 ? Math.max(5, Math.round(v * 0.08)) : v >= 20 ? 2 : 1) }}
         fill="linear-gradient(to top, #4f46e5, #818cf8)">
         <span className="flex h-6 w-6 items-center justify-center" aria-hidden="true">
@@ -160,7 +266,7 @@ export const BrushSideSliders: React.FC<BrushSideSlidersProps> = ({ size, onSize
       </VerticalSlider>
       <div className="mx-1.5 my-1 h-px bg-neutral-700" />
       <VerticalSlider label="筆刷不透明度" position={opacity} valueText={`${Math.round(opacity * 100)}%`} onChange={(p) => onOpacity(Math.max(0.01, Math.round(p * 100) / 100))}
-        wide={wide}
+        wide={wide} bookmark={opacityBookmarks}
         exact={{ value: Math.round(opacity * 100), min: 1, max: 100, onCommit: (n) => onOpacity(n / 100), wheelStep: () => 2 }}
         fill={`linear-gradient(to top, transparent, ${color})`}>
         <span className="h-5 w-5 rounded-full border border-neutral-600" aria-hidden="true"

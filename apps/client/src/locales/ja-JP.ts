@@ -2287,6 +2287,26 @@ export const jaJP: Translations = {
     moveSideIsland: '上下にドラッグしてサイドバーの位置を調整',
   },
 
+  colorDrop: {
+    hint: 'キャンバスへドラッグで ColorDrop 塗りつぶし',
+    threshold: 'ColorDrop しきい値',
+    slideHint: '左右にスライドで調整、離すと塗りつぶし',
+    noEditableLayer: '編集できるレイヤーを選んでから ColorDrop してください。',
+  },
+  sliderBookmarks: {
+    pin: 'この値をピン留め',
+    unpin: 'ピン留めを解除',
+    jump: 'ジャンプ',
+  },
+  simpleMode: {
+    title: 'シンプルモード',
+    enter: 'シンプルモード',
+    exit: 'プロ表示に戻る',
+    setting: 'シンプルモード',
+    settingDesc: 'タッチキャンバスはサイドスライダーと小さなツールバーだけになり、画面の 9 割以上をキャンバスに使えます。',
+    handFlip: '左右の持ち替え',
+    handFlipDesc: 'タッチのサイドスライダーを反対側へ移します。',
+  },
   touchGestures: {
     sectionTitle: 'タッチジェスチャーとペン専用描画',
     sectionDesc: 'Procraft風のマルチタッチ操作をキャンバスへ即時反映します。',

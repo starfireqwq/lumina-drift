@@ -2286,6 +2286,26 @@ export const zhCN: Translations = {
     moveSideIsland: '上下拖动调整侧边控制条高度',
   },
 
+  colorDrop: {
+    hint: '拖到画布可 ColorDrop 填色',
+    threshold: 'ColorDrop 容差',
+    slideHint: '左右滑动调整，松开即填色',
+    noEditableLayer: '请先选择可编辑的图层再 ColorDrop。',
+  },
+  sliderBookmarks: {
+    pin: '钉选此值',
+    unpin: '取消钉选',
+    jump: '跳到',
+  },
+  simpleMode: {
+    title: '纯粹模式',
+    enter: '纯粹模式',
+    exit: '回到专业模式',
+    setting: '纯粹模式',
+    settingDesc: '触控画布只保留侧边滑杆与小工具栏，画布可视面积超过九成。',
+    handFlip: '左右手翻转',
+    handFlipDesc: '把触控侧边滑杆移到另一侧。',
+  },
   touchGestures: {
     sectionTitle: '触控手势与仅触控笔作画',
     sectionDesc: '参考 Procraft 专业平板手势设计，立即应用于画布触控操作。',

@@ -175,7 +175,17 @@ import { BezierMode, SelectionMode, ToolOptionsBar } from './workspace/ToolOptio
 import { DockColumn, DockRow, FloatingPanels, MobilePanelSheet, type MobilePanelDef, PanelDef, ToolDockSlot } from './workspace/DockSystem';
 import { dockActions, PanelId, PANEL_TITLES, useDockLayout, useFloatsAllowed, usePhoneLayout, useTouchTabletLayout } from './workspace/dockStore';
 import { getPanelDisplayTitle, renderPanelIcon } from './workspace/panelIcons';
-import { TouchSideIsland, TouchToolIsland } from './workspace/TouchCanvasChrome';
+import { ColorDropOverlay, SimpleModePill, TouchSideIsland, TouchToolIsland } from './workspace/TouchCanvasChrome';
+import { ColorDropController, registerColorDropController } from './workspace/ColorDropController';
+import {
+  getSimpleMode,
+  getSliderSideFlip,
+  publishSimpleModeActive,
+  resolveSliderSide,
+  setSimpleMode,
+  subscribeSimpleMode,
+  subscribeSliderSideFlip,
+} from './workspace/touchCanvasPrefs';
 import { ALL_SUB_TOOLS, ALL_TOOLS, TOOL_CATEGORIES, findSubTool, getLocalizedCategoryLabel, MAX_BRUSH_SIZE, nextSizeStep } from './workspace/toolCatalog';
 import type { SubToolDef, SubToolId, SubToolParams, ToolCategoryId } from './workspace/toolCatalog';
 import { subToolStore, useSubToolStore } from './workspace/subToolStore';
@@ -1493,6 +1503,14 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   const [touchEyedropper, setTouchEyedropper] = useState<TouchEyedropperState | null>(null);
   const canvasFullscreen = useSyncExternalStore(subscribeCanvasFullscreen, getCanvasFullscreen, getCanvasFullscreen);
   const touchGestureSettings = useSyncExternalStore(subscribeTouchGestureSettings, getTouchGestureSettings, getTouchGestureSettings);
+  // v1.6.0 Phase 2.3: Simple Mode (touch canvas only) and the left/right-hand flip of the side sliders
+  const simpleModePref = useSyncExternalStore(subscribeSimpleMode, getSimpleMode, getSimpleMode);
+  const sliderSideFlip = useSyncExternalStore(subscribeSliderSideFlip, getSliderSideFlip, getSliderSideFlip);
+  const simpleModeActive = simpleModePref && isTouchCanvasMode && !canvasFullscreen;
+  useEffect(() => {
+    publishSimpleModeActive(simpleModeActive);
+  }, [simpleModeActive]);
+  useEffect(() => () => publishSimpleModeActive(false), []);
 
   // Undo / Redo availability
   const [canUndoState, setCanUndoState] = useState<boolean>(false);
@@ -1773,6 +1791,36 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     selection.cancelMarquee();
   }, [activePluginToolKey]);
   const fill = useFillTools(toolCtx);
+  // ColorDrop (v1.6.0 Phase 2.3): drag the color ball onto the canvas; hold for the threshold bar
+  // The controller lives for the whole workspace; it reads the current render's helpers through this ref.
+  const colorDropDepsRef = useRef({ fill, canEditPixels, warn, t });
+  colorDropDepsRef.current = { fill, canEditPixels, warn, t };
+  const [colorDrop] = useState(() => new ColorDropController({
+    isOverCanvas: (x, y) => {
+      const host = containerRef.current;
+      if (!host) return false;
+      const rect = host.getBoundingClientRect();
+      if (x < rect.left || x > rect.right || y < rect.top || y > rect.bottom) return false;
+      const hit = document.elementFromPoint(x, y);
+      return Boolean(hit && host.contains(hit));
+    },
+    preview: (x, y, tolerance, color) => {
+      const deps = colorDropDepsRef.current;
+      const layer = activeLayerRef.current;
+      if (layer && deps.canEditPixels(layer)) deps.fill.previewBucketFill(x, y, layer, { color, tolerance });
+    },
+    clearPreview: () => colorDropDepsRef.current.fill.clearBucketPreview(),
+    commit: (x, y, tolerance, color) => {
+      const deps = colorDropDepsRef.current;
+      const layer = activeLayerRef.current;
+      if (!layer || !deps.canEditPixels(layer)) {
+        deps.warn(deps.t.colorDrop.noEditableLayer, 2600);
+        return;
+      }
+      deps.fill.handleBucketFill(x, y, layer, { color, tolerance, opacity: 1, fromColorDrop: true });
+    },
+  }));
+  useEffect(() => registerColorDropController(colorDrop, () => colorDropDepsRef.current.fill.bucketTolerance), [colorDrop]);
   const { bucketReference, setBucketReference, bucketRefLayerId, setBucketRefLayerId, bucketTolerance, setBucketTolerance, bucketExpand, setBucketExpand, bucketMode, setBucketMode, referenceLayerId, setReferenceLayerId, gapClosingRadius, setGapClosingRadius, expandRadius, setExpandRadius } = fill;
   const { lassoFillErase, setLassoFillErase } = fill;
   const vector = useVectorTools(toolCtx);
@@ -9121,7 +9169,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
           <span>{historyBusyKind === 'undo' ? t.common.undoing : t.common.redoing}</span>
         </div>
       )}
-      {!canvasFullscreen && renderToolOptions()}
+      {!canvasFullscreen && !simpleModeActive && renderToolOptions()}
       <div className="flex min-h-0 min-w-0 flex-1" data-dock-root="">
         {/* The size / opacity strip and the tool rail sit on the left, or on the right for left-handed painters */}
         {!canvasFullscreen && !isTouchCanvasMode && (
@@ -9733,7 +9781,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
             {!canvasFullscreen && isTouchCanvasMode && (
               <>
                 <TouchSideIsland
-                  side={dockLayout.railSide === 'right' ? 'right' : 'left'}
+                  side={resolveSliderSide(dockLayout.railSide === 'right' ? 'right' : 'left', sliderSideFlip)}
                   size={sizeValue}
                   opacity={brushProps.opacity}
                   color={brushProps.color}
@@ -9748,27 +9796,38 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                   onUndo={handleScopedUndo}
                   onRedo={handleScopedRedo}
                 />
-                <TouchToolIsland
-                  isTablet={isTouchTablet}
-                  currentTool={currentTool}
-                  color={brushProps.color}
-                  activeSheet={mobileSheet}
-                  showMembers={!OfflineSessionStore.isOfflineCanvas(canvas.id)}
-                  onSelectTool={handleSelectTool}
-                  activeCategoryId={subToolState.activeCategoryId}
-                  activeSubToolId={subToolState.activeSubToolId}
-                  onSelectCategory={handleSelectCategory}
-                  onSelectSubTool={handleSelectSubTool}
-                  onOpenSheet={openMobileSheet}
-                  onOpenBrushToolset={openBrushToolset}
-                  onToggleMembers={() => dockActions.toggle('members')}
-                />
+                {simpleModeActive ? (
+                  <SimpleModePill
+                    color={brushProps.color}
+                    currentTool={currentTool}
+                    onSelectTool={handleSelectTool}
+                    onOpenColor={() => openMobileSheet('color')}
+                    onExit={() => setSimpleMode(false)}
+                  />
+                ) : (
+                  <TouchToolIsland
+                    isTablet={isTouchTablet}
+                    currentTool={currentTool}
+                    color={brushProps.color}
+                    activeSheet={mobileSheet}
+                    showMembers={!OfflineSessionStore.isOfflineCanvas(canvas.id)}
+                    onSelectTool={handleSelectTool}
+                    activeCategoryId={subToolState.activeCategoryId}
+                    activeSubToolId={subToolState.activeSubToolId}
+                    onSelectCategory={handleSelectCategory}
+                    onSelectSubTool={handleSelectSubTool}
+                    onOpenSheet={openMobileSheet}
+                    onOpenBrushToolset={openBrushToolset}
+                    onToggleMembers={() => dockActions.toggle('members')}
+                    onToggleSimpleMode={() => setSimpleMode(true)}
+                  />
+                )}
               </>
             )}
           </div>
 
           {/* Timeline sits in the layout (not over the canvas or the canvas switcher) */}
-          {!canvasFullscreen && animationEngine && (
+          {!canvasFullscreen && !simpleModeActive && animationEngine && (
             <Suspense fallback={null}>
               <AnimationTimelineBar
                 key={canvas.id}
@@ -9958,7 +10017,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
             />
           )}
 
-          {!canvasFullscreen && (
+          {!canvasFullscreen && !simpleModeActive && (
             <ViewportConsumer subscribe={subscribeViewportZoom} getSnapshot={getViewportZoomSnapshot}>
               {(viewportState) => (
                 <ViewportToolbar
@@ -10003,6 +10062,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
 
       {/* Floating windows: phones & non-desktop touch tablets use frosted slide-out drawers; desktops float */}
       <FloatingPanels panels={canvasFullscreen || isTouchCanvasMode ? [] : panelDefs} />
+      <ColorDropOverlay controller={colorDrop} />
       <MobilePanelSheet
         def={!canvasFullscreen && isTouchCanvasMode ? mobilePanel : null}
         placement={isTouchTablet ? 'right' : 'bottom'}

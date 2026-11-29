@@ -652,6 +652,12 @@ export const HELP_TOPICS: HelpTopic[] = [
     art: 'long-press',
     keywords: ['防誤觸', '手掌', '誤觸', '觸控筆', '僅觸控筆', '筆觸預測', '延遲', '預測', 'palm rejection', 'palm', 'prediction', 'latency', 'stylus', 'apple pencil', 's pen'],
   },
+  {
+    id: 'colordrop-bookmarks-simple', category: 'touch', title: 'ColorDrop、滑桿記憶刻度與純粹模式',
+    summary: 'ColorDrop：按住色球（觸控工具列、純粹模式膠囊或色彩面板的前景／背景色）拖到畫布放開，就以油漆桶的參照設定填滿手指下的區域。拖到定點後不放手超過 0.35 秒，會出現即時填色預覽與頂部的容差條（0%–100%），左右滑動調整，放開才真正填色；整個動作只算一步復原，也會同步給房間成員，拖回畫布外放開則取消。滑桿記憶刻度：點筆刷大小或不透明度的數值（桌面版點滑桿上方的圖釘）即可釘選，每個滑桿最多 4 個，第 5 個會取代最舊的；滑桿旁的琥珀色刻度點一下就跳到該值，只存在這台裝置。純粹模式：觸控工具列的對焦圖示或「設定 → 觸控與筆壓」開啟，只保留側邊滑桿與底部小膠囊（色球、筆刷、橡皮擦、返回），畫布可視面積超過九成；「左右手翻轉」把側邊滑桿移到另一側。',
+    art: 'long-press',
+    keywords: ['colordrop', '拖色', '填色', '容差', '閾值', '記憶刻度', '釘選', '書籤', '滑桿', '純粹模式', '專注', '左右手', '慣用手', 'bookmark', 'pin', 'simple mode', 'left handed', 'threshold', 'procreate'],
+  },
 
   // ---- 介面
   {

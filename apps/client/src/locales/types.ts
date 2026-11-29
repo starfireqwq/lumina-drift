@@ -2320,6 +2320,26 @@ export interface Translations {
     moveSideIsland: string;
   };
 
+  colorDrop: {
+    hint: string;
+    threshold: string;
+    slideHint: string;
+    noEditableLayer: string;
+  };
+  sliderBookmarks: {
+    pin: string;
+    unpin: string;
+    jump: string;
+  };
+  simpleMode: {
+    title: string;
+    enter: string;
+    exit: string;
+    setting: string;
+    settingDesc: string;
+    handFlip: string;
+    handFlipDesc: string;
+  };
   touchGestures: {
     sectionTitle: string;
     sectionDesc: string;

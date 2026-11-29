@@ -2286,6 +2286,26 @@ export const enUS: Translations = {
     moveSideIsland: 'Drag up or down to reposition side bar',
   },
 
+  colorDrop: {
+    hint: 'Drag onto the canvas to ColorDrop',
+    threshold: 'ColorDrop threshold',
+    slideHint: 'Slide left or right, release to fill',
+    noEditableLayer: 'Select an editable layer before using ColorDrop.',
+  },
+  sliderBookmarks: {
+    pin: 'Pin this value',
+    unpin: 'Unpin',
+    jump: 'Jump to',
+  },
+  simpleMode: {
+    title: 'Simple Mode',
+    enter: 'Simple Mode',
+    exit: 'Back to Pro layout',
+    setting: 'Simple Mode',
+    settingDesc: 'The touch canvas keeps only the side sliders and a small toolbar, so over 90% of the screen is canvas.',
+    handFlip: 'Left/right-hand flip',
+    handFlipDesc: 'Moves the touch side sliders to the other edge.',
+  },
   touchGestures: {
     sectionTitle: 'Touch Gestures & Stylus-Only Mode',
     sectionDesc: 'Procraft-inspired multi-touch controls applied immediately to the canvas.',

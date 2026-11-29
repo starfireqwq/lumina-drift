@@ -2286,6 +2286,26 @@ export const zhTW: Translations = {
     moveSideIsland: '上下拖曳調整側邊控制條高度',
   },
 
+  colorDrop: {
+    hint: '拖到畫布可 ColorDrop 填色',
+    threshold: 'ColorDrop 容差',
+    slideHint: '左右滑動調整，放開即填色',
+    noEditableLayer: '請先選取可編輯的圖層再 ColorDrop。',
+  },
+  sliderBookmarks: {
+    pin: '釘選此值',
+    unpin: '取消釘選',
+    jump: '跳到',
+  },
+  simpleMode: {
+    title: '純粹模式',
+    enter: '純粹模式',
+    exit: '回到專業模式',
+    setting: '純粹模式',
+    settingDesc: '觸控畫布只留側邊滑桿與小工具列，畫布可視面積超過九成。',
+    handFlip: '左右手翻轉',
+    handFlipDesc: '把觸控側邊滑桿移到另一側。',
+  },
   touchGestures: {
     sectionTitle: '觸控手勢與僅觸控筆作畫',
     sectionDesc: '參考 Procraft 專業平板手勢設計，立即套用於畫布觸控操作。',

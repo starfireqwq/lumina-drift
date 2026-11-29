@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { ColorMixingPad } from './ColorMixingPad';
 import { ToolWindow } from './workspace/ToolWindow';
+import { startColorDrop } from './workspace/ColorDropController';
 import { BrushProperties } from '../engine/BrushRenderer';
 import { useUiScale } from '../theme/uiScale';
 import { useI18n } from '../context/I18nContext';
@@ -186,6 +187,11 @@ export const ColorWheelStudio: React.FC<ColorWheelStudioProps> = React.memo(({
   }, [applyLiveColor]);
 
   // Swap FG / BG (Key X)
+  /** ColorDrop: drag a color swatch onto the canvas to fill there (a plain click still selects the slot). */
+  const colorDropDown = (hex: string) => (e: React.PointerEvent<HTMLElement>) => {
+    if (startColorDrop(e.nativeEvent, hex, { source: e.currentTarget })) e.stopPropagation();
+  };
+
   const handleSwapSlots = useCallback(() => {
     const { fg, bg } = slotHueRef.current;
     slotHueRef.current = { fg: bg, bg: fg };
@@ -601,23 +607,28 @@ export const ColorWheelStudio: React.FC<ColorWheelStudioProps> = React.memo(({
         {(
           <div className="flex items-center gap-1.5 flex-wrap">
             {single ? (
-              <span className="h-7 w-7 shrink-0 rounded-md border-2 border-neutral-600" style={{ backgroundColor: fgColor }} aria-hidden />
+              <span data-color-drop-source="studio" onPointerDown={colorDropDown(fgColor)} title={t.colorDrop.hint}
+                className="h-7 w-7 shrink-0 cursor-grab rounded-md border-2 border-neutral-600" style={{ backgroundColor: fgColor, touchAction: 'none' }} aria-hidden />
             ) : (
               <>
                 <div className="relative h-9 w-9 shrink-0">
                   <button
                     type="button"
+                    data-color-drop-source="studio-bg"
                     onClick={() => { setActiveSlot('bg'); onUpdateBrushProps({ isEraser: false }); }}
-                    style={{ backgroundColor: bgColor }}
-                    title={studio.backgroundColor}
+                    onPointerDown={colorDropDown(bgColor)}
+                    style={{ backgroundColor: bgColor, touchAction: 'none' }}
+                    title={`${studio.backgroundColor} · ${t.colorDrop.hint}`}
                     aria-label={studio.backgroundColor}
                     className={`absolute bottom-0 right-0 h-5 w-5 rounded border-2 ${!isTransparent && activeSlot === 'bg' ? 'z-10 border-indigo-400' : 'border-neutral-600'}`}
                   />
                   <button
                     type="button"
+                    data-color-drop-source="studio"
                     onClick={() => { setActiveSlot('fg'); onUpdateBrushProps({ isEraser: false }); }}
-                    style={{ backgroundColor: fgColor }}
-                    title={studio.foregroundColor}
+                    onPointerDown={colorDropDown(fgColor)}
+                    style={{ backgroundColor: fgColor, touchAction: 'none' }}
+                    title={`${studio.foregroundColor} · ${t.colorDrop.hint}`}
                     aria-label={studio.foregroundColor}
                     className={`absolute left-0 top-0 h-6 w-6 rounded-md border-2 ${!isTransparent && activeSlot === 'fg' ? 'z-10 border-indigo-400' : 'border-neutral-600'}`}
                   />
