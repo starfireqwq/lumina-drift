@@ -273,6 +273,21 @@ interface CanvasThumbnailOptions {
   mimeType?: 'image/jpeg' | 'image/png';
   quality?: number;
 }
+
+/** How the preview proxy shows what is under the layers (see renderNavigatorPreview) */
+type NavigatorPaperMode = 'asIs' | 'on' | 'off';
+interface NavigatorSlot {
+  canvas: HTMLCanvasElement | null;
+  key: string;
+  complete: boolean;
+  buildEpoch: number;
+  buildKey: string;
+}
+
+export interface NavigatorPreviewOptions {
+  /** true: paper on, false: no paper or checkerboard (transparent); left out: as the main view shows it */
+  paper?: boolean;
+}
 function packCpuTile(raw: Uint8Array, w: number, h: number): CpuTile {
   const { data, compression } = compressTileBuffer(raw);
   return { data, compression: compression === 'lz4' ? 'lz4' : 'raw', w, h };
@@ -4320,12 +4335,48 @@ export class LayerManager {
   }
 
   private navigatorRT: RenderTexture | null = null;
-  private navigatorCacheCanvas: HTMLCanvasElement | null = null;
-  private navigatorCacheKey = '';
-  private navigatorCacheComplete = false;
-  private navigatorBuildEpoch = 0;
-  private navigatorBuildKey = '';
+  /**
+   * Low-res composite proxies shared by the navigator and the New View panel, one cache per paper
+   * mode: 'asIs' = the paper / checkerboard as the main view shows them, 'on' / 'off' = paper forced
+   * on / everything under the layers left transparent. Consumers asking for the same mode share one
+   * render (a smaller request is scaled down from the cached frame).
+   */
+  private navigatorSlots = new Map<NavigatorPaperMode, NavigatorSlot>();
   private navigatorLastTarget = new WeakMap<HTMLCanvasElement, string>();
+  /** Minimum proxy sizes asked for by open views (the largest one wins, see retainPreviewResolution) */
+  private previewSideHolds = new Map<number, number>();
+  private previewSideHoldSeq = 0;
+
+  private navigatorSlot(mode: NavigatorPaperMode): NavigatorSlot {
+    let slot = this.navigatorSlots.get(mode);
+    if (!slot) {
+      slot = { canvas: null, key: '', complete: false, buildEpoch: 0, buildKey: '' };
+      this.navigatorSlots.set(mode, slot);
+    }
+    return slot;
+  }
+
+  private resetNavigatorSlots() {
+    for (const slot of this.navigatorSlots.values()) {
+      if (slot.canvas) slot.canvas.width = slot.canvas.height = 0;
+      slot.canvas = null;
+      slot.key = '';
+      slot.complete = false;
+      slot.buildEpoch++;
+      slot.buildKey = '';
+    }
+  }
+
+  /**
+   * Keeps the shared preview proxy at least `maxSide` pixels on its long side while the returned
+   * release function is not called (the New View panel needs more pixels than the navigator).
+   */
+  public retainPreviewResolution(maxSide: number): () => void {
+    if (!Number.isFinite(maxSide) || maxSide < 1) return () => {};
+    const id = ++this.previewSideHoldSeq;
+    this.previewSideHolds.set(id, Math.round(maxSide));
+    return () => { this.previewSideHolds.delete(id); };
+  }
 
   private compositeRT: RenderTexture | null = null;
   private compositeScale = 1;
@@ -5456,27 +5507,33 @@ export class LayerManager {
     return false;
   }
 
-  private copyNavigatorFrame(target: HTMLCanvasElement, source: HTMLCanvasElement, key: string): boolean {
-    if (target.width === source.width && target.height === source.height && this.navigatorLastTarget.get(target) === key) return true;
+  /** Copies a cached proxy frame into a consumer's canvas, scaled down to `width` × `height` when smaller */
+  private copyNavigatorFrame(
+    target: HTMLCanvasElement, source: HTMLCanvasElement, key: string,
+    width = source.width, height = source.height,
+  ): boolean {
+    const targetKey = `${key}@${width}x${height}`;
+    if (target.width === width && target.height === height && this.navigatorLastTarget.get(target) === targetKey) return true;
     const ctx = target.getContext('2d');
     if (!ctx) return false;
-    if (target.width !== source.width) target.width = source.width;
-    if (target.height !== source.height) target.height = source.height;
+    if (target.width !== width) target.width = width;
+    if (target.height !== height) target.height = height;
     ctx.clearRect(0, 0, target.width, target.height);
-    ctx.drawImage(source, 0, 0);
-    this.navigatorLastTarget.set(target, key);
+    if (width === source.width && height === source.height) ctx.drawImage(source, 0, 0);
+    else ctx.drawImage(source, 0, 0, width, height);
+    this.navigatorLastTarget.set(target, targetKey);
     return true;
   }
 
-  private storeNavigatorFrame(frame: HTMLCanvasElement, key: string, complete: boolean) {
-    const cache = this.navigatorCacheCanvas ??= document.createElement('canvas');
+  private storeNavigatorFrame(slot: NavigatorSlot, frame: HTMLCanvasElement, key: string, complete: boolean) {
+    const cache = slot.canvas ??= document.createElement('canvas');
     if (!this.copyNavigatorFrame(cache, frame, key)) throw new Error('Navigator preview requires a 2D canvas context');
-    this.navigatorCacheKey = key;
-    this.navigatorCacheComplete = complete;
+    slot.key = key;
+    slot.complete = complete;
   }
 
   private async buildColdPreview(
-    tw: number, th: number, scale: number, current: () => boolean,
+    tw: number, th: number, scale: number, current: () => boolean, paper: NavigatorPaperMode = 'asIs',
   ): Promise<HTMLCanvasElement | null> {
     const previews = new Map<LayerItem, NavigatorLayerPreview>();
     const nextFrame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
@@ -5493,7 +5550,7 @@ export class LayerManager {
             pending.push({ item, key, cpu, col, row });
           }
         }
-        if (!pending.length && readyToRender) return this.renderNavigatorFrame(tw, th, scale, true, previews);
+        if (!pending.length && readyToRender) return this.renderNavigatorFrame(tw, th, scale, true, previews, paper);
         let deadline = performance.now() + STEP_BUDGET_MS;
         for (let i = 0; i < pending.length; i += HYDRATE_BATCH_SIZE) {
           const batch = pending.slice(i, i + HYDRATE_BATCH_SIZE);
@@ -5530,16 +5587,21 @@ export class LayerManager {
     }
   }
 
-  private scheduleNavigatorFullBuild(key: string, tw: number, th: number, scale: number) {
-    const epoch = ++this.navigatorBuildEpoch;
-    this.navigatorBuildKey = key;
-    const current = () => !this.destroyed && !this.isContextLost() && epoch === this.navigatorBuildEpoch &&
-      key === `${tw}x${th}:${this.getVisibleCompositeVersion()}`;
-    void this.buildColdPreview(tw, th, scale, current).then((frame) => {
+  private navigatorKey(mode: NavigatorPaperMode, tw: number, th: number) {
+    return `${mode}:${tw}x${th}:${this.getVisibleCompositeVersion()}`;
+  }
+
+  private scheduleNavigatorFullBuild(mode: NavigatorPaperMode, key: string, tw: number, th: number, scale: number) {
+    const slot = this.navigatorSlot(mode);
+    const epoch = ++slot.buildEpoch;
+    slot.buildKey = key;
+    const current = () => !this.destroyed && !this.isContextLost() && epoch === slot.buildEpoch &&
+      key === this.navigatorKey(mode, tw, th);
+    void this.buildColdPreview(tw, th, scale, current, mode).then((frame) => {
       if (!frame) return;
       try {
         if (!current()) return;
-        this.storeNavigatorFrame(frame, key, true);
+        this.storeNavigatorFrame(slot, frame, key, true);
         this.onNavigatorChange?.();
       } finally {
         frame.width = frame.height = 0;
@@ -5547,7 +5609,7 @@ export class LayerManager {
     }).catch((error) => {
       if (current()) console.warn('[LayerManager] Navigator preview failed:', error);
     }).finally(() => {
-      if (epoch === this.navigatorBuildEpoch) this.navigatorBuildKey = '';
+      if (epoch === slot.buildEpoch) slot.buildKey = '';
     });
   }
 
@@ -5610,6 +5672,7 @@ export class LayerManager {
 
   private renderNavigatorFrame(
     tw: number, th: number, scale: number, complete: boolean, previews?: Map<LayerItem, NavigatorLayerPreview>,
+    paper: NavigatorPaperMode = 'asIs',
   ): HTMLCanvasElement {
     if (this.navigatorRT?.width !== tw || this.navigatorRT.height !== th) {
       this.navigatorRT?.destroy(true);
@@ -5625,6 +5688,16 @@ export class LayerManager {
         if (!display?.visible) continue;
         display.visible = false;
         restore.push(() => { display.visible = true; });
+      }
+      // A view that shows the paper its own way: the paper rectangle forced on, or nothing under the layers
+      if (paper !== 'asIs') {
+        const setShown = (display: { visible: boolean } | null | undefined, shown: boolean) => {
+          if (!display || display.visible === shown) return;
+          display.visible = shown;
+          restore.push(() => { display.visible = !shown; });
+        };
+        setShown(this.backgroundGraphic, paper === 'on');
+        setShown(this.paperCheckerGraphic, false);
       }
       // The stack cache is tied to the main viewport. Render its source layers directly.
       for (const display of [...this.stackHidden, ...this.filterUnderlay]) {
@@ -5701,38 +5774,50 @@ export class LayerManager {
     }
   }
 
-  public renderNavigatorPreview(targetCanvas: HTMLCanvasElement, maxSide = 280): boolean {
+  /**
+   * Draws the low-res composite proxy into `targetCanvas` (long side `maxSide`). The frame is cached per
+   * paper mode and only re-rendered when the visible layers change; it is built at the largest size an
+   * open view holds (retainPreviewResolution), so the navigator and the New View share one render.
+   */
+  public renderNavigatorPreview(targetCanvas: HTMLCanvasElement, maxSide = 280, options: NavigatorPreviewOptions = {}): boolean {
     if (this.destroyed || this.isContextLost() || !Number.isFinite(maxSide) || maxSide < 1) return false;
     try {
-      const scale = Math.min(1, maxSide / Math.max(this.canvasWidth, this.canvasHeight));
-      const tw = Math.max(1, Math.round(this.canvasWidth * scale));
-      const th = Math.max(1, Math.round(this.canvasHeight * scale));
-      const key = `${tw}x${th}:${this.getVisibleCompositeVersion()}`;
-      if (this.navigatorBuildKey && this.navigatorBuildKey !== key) {
-        this.navigatorBuildEpoch++;
-        this.navigatorBuildKey = '';
+      const longSide = Math.max(this.canvasWidth, this.canvasHeight);
+      const fit = (side: number) => {
+        const s = Math.min(1, side / longSide);
+        return { scale: s, w: Math.max(1, Math.round(this.canvasWidth * s)), h: Math.max(1, Math.round(this.canvasHeight * s)) };
+      };
+      let buildSide = maxSide;
+      for (const held of this.previewSideHolds.values()) buildSide = Math.max(buildSide, held);
+      const { scale, w: tw, h: th } = fit(buildSide);
+      const out = fit(maxSide);
+      const mode: NavigatorPaperMode = options.paper === undefined
+        ? 'asIs'
+        : options.paper ? (this.paperVisible ? 'asIs' : 'on') : 'off';
+      const slot = this.navigatorSlot(mode);
+      const key = this.navigatorKey(mode, tw, th);
+      const copy = (source: HTMLCanvasElement, frameKey: string) => this.copyNavigatorFrame(targetCanvas, source, frameKey, out.w, out.h);
+      if (slot.buildKey && slot.buildKey !== key) {
+        slot.buildEpoch++;
+        slot.buildKey = '';
       }
-      if (this.navigatorCacheCanvas && this.navigatorCacheComplete && this.navigatorCacheKey === key) {
-        return this.copyNavigatorFrame(targetCanvas, this.navigatorCacheCanvas, key);
-      }
+      if (slot.canvas && slot.complete && slot.key === key) return copy(slot.canvas, key);
       if (!this.hasVisibleColdTiles()) {
-        if (this.navigatorBuildKey) {
-          this.navigatorBuildEpoch++;
-          this.navigatorBuildKey = '';
+        if (slot.buildKey) {
+          slot.buildEpoch++;
+          slot.buildKey = '';
         }
-        this.storeNavigatorFrame(this.renderNavigatorFrame(tw, th, scale, true), key, true);
-        return this.copyNavigatorFrame(targetCanvas, this.navigatorCacheCanvas!, key);
+        this.storeNavigatorFrame(slot, this.renderNavigatorFrame(tw, th, scale, true, undefined, mode), key, true);
+        return copy(slot.canvas!, key);
       }
-      if (!this.navigatorBuildKey) this.scheduleNavigatorFullBuild(key, tw, th, scale);
-      const cache = this.navigatorCacheCanvas;
-      if (cache?.width === tw && cache.height === th && this.navigatorCacheComplete) {
-        return this.copyNavigatorFrame(targetCanvas, cache, this.navigatorCacheKey);
-      }
+      if (!slot.buildKey) this.scheduleNavigatorFullBuild(mode, key, tw, th, scale);
+      const cache = slot.canvas;
+      if (cache?.width === tw && cache.height === th && slot.complete) return copy(cache, slot.key);
       const partialKey = `partial:${key}`;
-      if (this.navigatorCacheKey !== partialKey) {
-        this.storeNavigatorFrame(this.renderNavigatorFrame(tw, th, scale, false), partialKey, false);
+      if (slot.key !== partialKey) {
+        this.storeNavigatorFrame(slot, this.renderNavigatorFrame(tw, th, scale, false, undefined, mode), partialKey, false);
       }
-      return this.copyNavigatorFrame(targetCanvas, this.navigatorCacheCanvas!, partialKey);
+      return copy(slot.canvas!, partialKey);
     } catch {
       return false;
     }
@@ -5943,8 +6028,10 @@ export class LayerManager {
     this.sharpMipTimer = null;
     clearInterval(this.tickTimer);
     this.thumbnailService.stop();
-    this.navigatorBuildEpoch++;
-    this.navigatorBuildKey = '';
+    for (const slot of this.navigatorSlots.values()) {
+      slot.buildEpoch++;
+      slot.buildKey = '';
+    }
     this.abortJob();
   }
 
@@ -5983,8 +6070,7 @@ export class LayerManager {
       this.compositeRT = this.navigatorRT = this.wrapRT = null;
       this.contextRecovery.resetOnDestroy();
       this.filterOverlaySprite = this.paperCheckerGraphic = null;
-      if (this.navigatorCacheCanvas) this.navigatorCacheCanvas.width = this.navigatorCacheCanvas.height = 0;
-      this.navigatorCacheCanvas = null;
+      this.resetNavigatorSlots();
       try { this.rootContainer.destroy({ children: true }); } catch {}
       return;
     }
@@ -5995,12 +6081,7 @@ export class LayerManager {
     this.compositeRT = null;
     this.navigatorRT?.destroy(true);
     this.navigatorRT = null;
-    if (this.navigatorCacheCanvas) this.navigatorCacheCanvas.width = this.navigatorCacheCanvas.height = 0;
-    this.navigatorCacheCanvas = null;
-    this.navigatorCacheKey = '';
-    this.navigatorCacheComplete = false;
-    this.navigatorBuildEpoch++;
-    this.navigatorBuildKey = '';
+    this.resetNavigatorSlots();
     this.onNavigatorChange = null;
     for (const item of this.layersMap.values()) this.destroyItem(item);
     this.layersMap.clear();

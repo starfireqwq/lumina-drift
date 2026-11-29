@@ -1848,6 +1848,7 @@ export const jaJP: Translations = {
       quickKeys: 'ショートカットパネル',
       filters: 'フィルター',
       align: '整列',
+      mirrorView: '同期ビュー',
     },
   },
 
@@ -1866,6 +1867,28 @@ export const jaJP: Translations = {
     mirrorX: '左右反転',
     mirrorY: '上下反転',
   },
+  mirrorView: {
+    title: '同期ビュー',
+    canvasAria: '同期ビュー：ホイールで拡大縮小、ドラッグで移動、ダブルクリックで全体表示',
+    flip: '左右反転',
+    grayscale: '明度チェック',
+    paper: '用紙',
+    guides: 'ガイド',
+    fit: 'パネルに合わせる',
+    zoomIn: '拡大',
+    zoomOut: '縮小',
+    zoomValue: '{pct}%',
+    localOnly: 'この端末だけに表示され、ほかの描き手には送られません',
+    shortcutDesc: '同期ビューパネルを開閉',
+    help: {
+      summary: '同じキャンバスをパネル内にもう一つ表示し、全体の確認や明暗、反転した形のチェックに使えます。',
+      view: 'ホイールで拡大縮小、ドラッグで移動、ダブルクリックで全体表示。メインの表示には影響しません。',
+      gray: '「明度チェック」は Rec.709 の輝度でグレーに変換し、明暗のバランスを確認できます。',
+      paper: '「用紙」で用紙を隠して透明部分を確認し、「ガイド」で三分割線と中心線を表示します。',
+      local: '同期ビューはこの端末だけで処理され、共同ルームの通信帯域を使いません。',
+    },
+  },
+
   subView: {
     title: 'サブビュー',
     importImages: '画像を読み込む',

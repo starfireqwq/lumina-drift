@@ -7,7 +7,7 @@ import { getUiScale, onUiRescale } from '../../theme/uiScale';
  * or floats as a resizable window. Shared by the top bar's 視窗 menu and the workspace.
  */
 export type ToolDockPanelId = 'filters' | 'align';
-export type PanelId = 'navigator' | 'color' | 'subView' | 'autoActions' | 'brushToolset' | 'toolProps' | 'layers' | 'members' | 'oplog' | 'quickKeys' | ToolDockPanelId;
+export type PanelId = 'navigator' | 'color' | 'subView' | 'mirrorView' | 'autoActions' | 'brushToolset' | 'toolProps' | 'layers' | 'members' | 'oplog' | 'quickKeys' | ToolDockPanelId;
 export const isToolDockPanel = (id: PanelId): id is ToolDockPanelId => id === 'filters' || id === 'align';
 export type DockSide = 'left' | 'right' | 'bottom';
 export type PanelPlace = DockSide | 'float';
@@ -63,10 +63,15 @@ export const TOOL_RAIL_WIDTH_MAX = 220;
 
 const clampNum = (v: number, min: number, max: number) => Math.max(min, Math.min(max, Math.round(v)));
 
-export const PANEL_IDS: PanelId[] = ['navigator', 'color', 'subView', 'autoActions', 'brushToolset', 'toolProps', 'layers', 'members', 'oplog', 'quickKeys'];
+export const PANEL_IDS: PanelId[] = ['navigator', 'color', 'subView', 'mirrorView', 'autoActions', 'brushToolset', 'toolProps', 'layers', 'members', 'oplog', 'quickKeys'];
 const LAYOUT_PANEL_IDS: PanelId[] = [...PANEL_IDS, 'filters', 'align'];
 
-const LAYOUT_VERSION = 5;
+/**
+ * v6 (v1.6 Phase 3): adds the New View panel (mirrorView). v4 / v5 layouts load as they were (v5's
+ * minimized pills included), new panels get their defaults.
+ */
+export const LAYOUT_VERSION = 6;
+const MIGRATABLE_VERSIONS = new Set([4, 5, LAYOUT_VERSION]);
 const STORAGE_KEY = 'atelier_dock_layout';
 
 const ownValue = <T,>(record: Record<string, T>, key: string): T | undefined =>
@@ -81,6 +86,8 @@ const defaultLayout = (): DockLayoutState => ({
     navigator: { visible: true, place: 'left', collapsed: false, weight: 0.9, float: { x: 100, y: 120, w: 280, h: 320 }, group: 'navigator' },
     color: { visible: true, place: 'right', collapsed: false, weight: 1.28, float: { x: 120, y: 120, w: 280, h: 430 }, group: 'color' },
     subView: { visible: false, place: 'left', collapsed: false, weight: 1, float: { x: 100, y: 120, w: 300, h: 360 }, group: 'subView' },
+    // New View: opens floating near the top right, off until opened from 視窗
+    mirrorView: { visible: false, place: 'float', collapsed: false, weight: 1, float: { x: -332, y: 112, w: 320, h: 300 }, group: 'mirrorView' },
     autoActions: { visible: false, place: 'left', collapsed: false, weight: 1, float: { x: 120, y: 140, w: 300, h: 420 }, group: 'autoActions' },
     brushToolset: { visible: true, place: 'right', collapsed: false, weight: 1, float: { x: 160, y: 140, w: 280, h: 420 }, group: 'toolProps' },
     toolProps: { visible: true, place: 'right', collapsed: false, weight: 1, float: { x: 160, y: 140, w: 280, h: 420 }, group: 'toolProps' },
@@ -133,7 +140,7 @@ export const loadDockLayout = (storage?: Pick<Storage, 'getItem'>): DockLayoutSt
     const raw = (storage ?? localStorage).getItem(STORAGE_KEY);
     if (!raw) return scaledLayout(defaultLayout(), getUiScale());
     const parsed = JSON.parse(raw) as Omit<DockLayoutState, 'floatGroups'> & { floatGroups?: unknown };
-    if (parsed.version !== 4 && parsed.version !== LAYOUT_VERSION) return scaledLayout(defaultLayout(), getUiScale());
+    if (!MIGRATABLE_VERSIONS.has(parsed.version)) return scaledLayout(defaultLayout(), getUiScale());
     const base = defaultLayout();
     const scale = getUiScale();
     const mergedPanels = { ...base.panels, ...parsed.panels };
@@ -164,7 +171,8 @@ export const loadDockLayout = (storage?: Pick<Storage, 'getItem'>): DockLayoutSt
       order: [...order, ...LAYOUT_PANEL_IDS.filter((id) => !order.includes(id))],
       dockSize: { ...base.dockSize, ...parsed.dockSize },
       activeTab: parsed.activeTab ?? {},
-      floatGroups: parsed.version === LAYOUT_VERSION ? normalizeFloatGroups(parsed.floatGroups) : {},
+      // Minimized pills came with v5: v5 → v6 keeps them
+      floatGroups: parsed.version >= 5 ? normalizeFloatGroups(parsed.floatGroups) : {},
       desktopMode: Boolean(parsed.desktopMode),
       railSide: parsed.railSide === 'right' ? 'right' : 'left',
       slidersWidth: Number.isFinite(parsed.slidersWidth)
@@ -551,6 +559,7 @@ export const PANEL_TITLES: Record<PanelId, string> = {
   brushToolset: '輔助工具集',
   color: '色彩',
   subView: '子視圖',
+  mirrorView: '同步檢視窗',
   autoActions: '自動動作',
   toolProps: '工具屬性',
   layers: '圖層',

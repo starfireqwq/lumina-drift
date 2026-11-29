@@ -166,6 +166,7 @@ import { CanvasStickersOverlay } from './CanvasStickersOverlay';
 import { ColorWheelStudio } from './ColorWheelStudio';
 import { SubViewPanel } from './SubViewPanel';
 import { NavigatorPanel } from './NavigatorPanel';
+import { CanvasMirrorViewPanel } from './CanvasMirrorViewPanel';
 import { computeWheelRotationRadians, getWheelRotationSettings } from '../utils/navigatorMath';
 import { AutoActionsPanel } from './AutoActionsPanel';
 import { UserListPanel } from './UserListPanel';
@@ -621,6 +622,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     else if (dockLayout.panels.subView.visible) dockActions.hide('subView');
     if (id === 'autoActions') dockActions.show('autoActions');
     else if (dockLayout.panels.autoActions.visible) dockActions.hide('autoActions');
+    if (id === 'mirrorView') dockActions.show('mirrorView');
+    else if (dockLayout.panels.mirrorView.visible) dockActions.hide('mirrorView');
     setMobileSheet(id);
   };
   const openBrushToolset = () => {
@@ -651,6 +654,12 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     if (autoActionsPanelVisible) setMobileSheet('autoActions');
     else setMobileSheet((curr) => (curr === 'autoActions' ? null : curr));
   }, [isTouchCanvasMode, autoActionsPanelVisible]);
+  const mirrorViewPanelVisible = dockLayout.panels.mirrorView.visible;
+  useEffect(() => {
+    if (!isTouchCanvasMode) return;
+    if (mirrorViewPanelVisible) setMobileSheet('mirrorView');
+    else setMobileSheet((curr) => (curr === 'mirrorView' ? null : curr));
+  }, [isTouchCanvasMode, mirrorViewPanelVisible]);
 
   const workspaceRef = useRef<HTMLDivElement>(null);
   const hasCanvas = Boolean(canvas);
@@ -685,8 +694,11 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     return () => { navigatorSubsRef.current.delete(refresh); };
   }, []);
   const notifyNavigatorDirty = useCallback(() => navigatorSubsRef.current.forEach((refresh) => refresh()), []);
-  const renderNavigatorPreview = useCallback((target: HTMLCanvasElement, maxSide: number) =>
-    layerManagerRef.current?.renderNavigatorPreview(target, maxSide) ?? false, []);
+  const renderNavigatorPreview = useCallback((target: HTMLCanvasElement, maxSide: number, options?: { paper?: boolean }) =>
+    layerManagerRef.current?.renderNavigatorPreview(target, maxSide, options) ?? false, []);
+  /** 同步檢視窗: keeps the shared proxy sharp enough for the panel (the navigator scales it down) */
+  const retainPreviewResolution = useCallback((maxSide: number) =>
+    layerManagerRef.current?.retainPreviewResolution(maxSide) ?? (() => {}), []);
   const setPlaybackResolutionRef = useRef<(reduced: boolean) => void>(() => {});
   const presentCanvas = useCallback(() => {
     layerManagerRef.current?.refreshWrapAroundView();
@@ -2994,6 +3006,11 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
           if (hit('action_studio_subview')) {
             ev.preventDefault();
             if (!ev.repeat) dockActions.toggle('subView');
+            return;
+          }
+          if (hit('action_studio_mirror_view')) {
+            ev.preventDefault();
+            if (!ev.repeat) dockActions.toggle('mirrorView');
             return;
           }
           if (hit('action_studio_navigator')) {
@@ -8820,6 +8837,22 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       }} />,
     },
     {
+      id: 'mirrorView',
+      title: getPanelDisplayTitle('mirrorView', t),
+      icon: renderPanelIcon('mirrorView'),
+      render: () => (
+        <CanvasMirrorViewPanel
+          key={`${canvas.id}:${canvas.width}:${canvas.height}`}
+          canvasWidth={canvas.width}
+          canvasHeight={canvas.height}
+          renderPreview={renderNavigatorPreview}
+          subscribePreview={subscribeNavigatorTick}
+          retainResolution={retainPreviewResolution}
+          previewRevision={isEngineReady ? engineAttempt + 1 : 0}
+        />
+      ),
+    },
+    {
       id: 'autoActions',
       title: getPanelDisplayTitle('autoActions', t),
       icon: renderPanelIcon('autoActions'),
@@ -10096,7 +10129,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         ]}
         onSelectTab={openMobileSheet}
         onClose={() => {
-          if (mobileSheet === 'members' || mobileSheet === 'oplog' || mobileSheet === 'subView' || mobileSheet === 'autoActions') dockActions.hide(mobileSheet);
+          if (mobileSheet === 'members' || mobileSheet === 'oplog' || mobileSheet === 'subView' || mobileSheet === 'autoActions'
+            || mobileSheet === 'mirrorView') dockActions.hide(mobileSheet);
           setMobileSheet(null);
         }}
       />

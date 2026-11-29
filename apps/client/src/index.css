@@ -423,8 +423,10 @@ html[data-motion="on"] .atelier-colordrop-blob { transition: transform .14s cubi
 html[data-motion="on"] .atelier-simple-pill { animation: atelierRowIn .22s cubic-bezier(.2, .8, .3, 1) both; }
 /* 圖層搜尋列: it unfolds under the layer header with the streak of light and folds away when closed;
    rows shown only as the path to a match are dimmed */
-.atelier-layer-search { position: relative; overflow: hidden; }
-.atelier-layer-search::before {
+.atelier-layer-search, .atelier-mirror-bar { position: relative; overflow: hidden; }
+/* 同步檢視窗: the streak runs along its toolbar each time the panel opens */
+html[data-motion="on"] .atelier-mirror-bar::before { animation: atelierLightSweep .9s cubic-bezier(.3, .1, .2, 1) .1s; }
+.atelier-layer-search::before, .atelier-mirror-bar::before {
   content: ''; position: absolute; left: 0; right: 0; top: 0; height: 1px; pointer-events: none; z-index: 30;
   background: linear-gradient(90deg, transparent, rgb(var(--a-400) / .9) 40%, rgb(251 113 133 / .9) 60%, transparent) no-repeat;
   background-size: 40% 100%; background-position: -60% 0; opacity: 0;

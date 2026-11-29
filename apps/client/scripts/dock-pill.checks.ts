@@ -6,6 +6,7 @@ import {
   dockActions,
   getDockLayout,
   getFloatGroupState,
+  LAYOUT_VERSION,
   loadDockLayout,
   type PanelId,
 } from '../src/components/workspace/dockStore';
@@ -13,7 +14,7 @@ import { getPanelDisplayTitle, PANEL_ICON_COMPONENTS, renderPanelIcon } from '..
 import { translations, type Language } from '../src/locales';
 
 const allPanelIds: readonly PanelId[] = [
-  'navigator', 'color', 'subView', 'autoActions', 'brushToolset', 'toolProps', 'layers',
+  'navigator', 'color', 'subView', 'mirrorView', 'autoActions', 'brushToolset', 'toolProps', 'layers',
   'members', 'oplog', 'quickKeys', 'filters', 'align',
 ];
 
@@ -64,7 +65,8 @@ function checkLayoutStorage() {
   };
 
   const migrated = loadDockLayout({ getItem: () => JSON.stringify(version4) });
-  assert.deepEqual(migrated, { ...version4, version: 5, floatGroups: {} });
+  // v4 had no minimized pills: it migrates to the current version with none
+  assert.deepEqual(migrated, { ...version4, version: LAYOUT_VERSION, floatGroups: {} });
 
   const { navigator, ...legacyPanels } = version4.panels;
   for (const version of [4, 5]) {

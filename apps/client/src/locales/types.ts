@@ -1837,6 +1837,7 @@ export interface Translations {
       quickKeys: string;
       filters: string;
       align: string;
+      mirrorView: string;
     };
   };
 
@@ -1855,6 +1856,28 @@ export interface Translations {
     mirrorX: string;
     mirrorY: string;
   };
+  mirrorView: {
+    title: string;
+    canvasAria: string;
+    flip: string;
+    grayscale: string;
+    paper: string;
+    guides: string;
+    fit: string;
+    zoomIn: string;
+    zoomOut: string;
+    zoomValue: string;
+    localOnly: string;
+    shortcutDesc: string;
+    help: {
+      summary: string;
+      view: string;
+      gray: string;
+      paper: string;
+      local: string;
+    };
+  };
+
   subView: {
     title: string;
     importImages: string;

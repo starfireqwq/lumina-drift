@@ -577,6 +577,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         return { label: getPanelDisplayTitle('navigator', t), hint: t.settings.shortcutNavigatorDesc };
       case 'action_studio_subview':
         return { label: t.subView.title, hint: t.settings.shortcutSubViewDesc };
+      case 'action_studio_mirror_view':
+        return { label: t.mirrorView.title, hint: t.mirrorView.shortcutDesc };
       case 'action_studio_popup_palette':
         return { label: t.studio.popupPaletteTitle, hint: t.settings.shortcutPopupPaletteDesc };
       default:

@@ -620,6 +620,14 @@ export const DEFAULT_SHORTCUTS: ShortcutItem[] = [
     currentCombo: 'Control+Shift+KeyR',
   },
   {
+    id: 'action_studio_mirror_view',
+    category: 'studio',
+    name: '同步檢視窗 (Mirror View)',
+    description: '開關同步檢視窗面板',
+    defaultCombo: 'Alt+Shift+KeyM',
+    currentCombo: 'Alt+Shift+KeyM',
+  },
+  {
     id: 'action_studio_popup_palette',
     category: 'studio',
     name: '快顯輪盤 (Pop-up Palette)',

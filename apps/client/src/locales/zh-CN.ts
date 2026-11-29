@@ -1848,6 +1848,7 @@ export const zhCN: Translations = {
       quickKeys: '快捷键面板',
       filters: '滤镜',
       align: '对齐',
+      mirrorView: '同步视图窗',
     },
   },
 
@@ -1866,6 +1867,28 @@ export const zhCN: Translations = {
     mirrorX: '水平翻转',
     mirrorY: '垂直翻转',
   },
+  mirrorView: {
+    title: '同步视图窗',
+    canvasAria: '同步视图画面，滚轮缩放、拖拽平移、双击适合面板',
+    flip: '水平翻转',
+    grayscale: '灰度明度',
+    paper: '用纸',
+    guides: '辅助线',
+    fit: '适合面板',
+    zoomIn: '放大',
+    zoomOut: '缩小',
+    zoomValue: '{pct}%',
+    localOnly: '仅本机显示，不会发送给其他画师',
+    shortcutDesc: '开关同步视图窗',
+    help: {
+      summary: '在面板里同步显示同一张画布，用来对照整体、检查明暗与翻转后的形。',
+      view: '滚轮缩放、拖拽平移、双击回到整张画布；缩放与翻转不影响主画面。',
+      gray: '“灰度明度”以 Rec.709 亮度换算灰度，用来检查明暗层次。',
+      paper: '“用纸”可隐藏纸张检查透明区域；“辅助线”显示三分线与中心线。',
+      local: '同步视图只在你的设备上计算，不会占用多人房间的网络带宽。',
+    },
+  },
+
   subView: {
     title: '子视图',
     importImages: '导入图片',

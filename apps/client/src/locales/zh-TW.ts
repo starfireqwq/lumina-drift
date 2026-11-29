@@ -1848,6 +1848,7 @@ export const zhTW: Translations = {
       quickKeys: '快捷鍵面板',
       filters: '濾鏡',
       align: '對齊',
+      mirrorView: '同步檢視窗',
     },
   },
 
@@ -1866,6 +1867,28 @@ export const zhTW: Translations = {
     mirrorX: '水平翻轉',
     mirrorY: '垂直翻轉',
   },
+  mirrorView: {
+    title: '同步檢視窗',
+    canvasAria: '同步檢視畫面，滾輪縮放、拖曳平移、雙擊符合面板',
+    flip: '水平翻轉',
+    grayscale: '灰階明度',
+    paper: '用紙',
+    guides: '輔助線',
+    fit: '符合面板',
+    zoomIn: '放大',
+    zoomOut: '縮小',
+    zoomValue: '{pct}%',
+    localOnly: '僅本機顯示，不會傳給其他畫師',
+    shortcutDesc: '開關同步檢視窗',
+    help: {
+      summary: '在面板裡同步顯示同一張畫布，用來對照整體、檢查明暗與翻轉後的形。',
+      view: '滾輪縮放、拖曳平移、雙擊回到整張畫布；縮放與翻轉不影響主畫面。',
+      gray: '「灰階明度」以 Rec.709 亮度換算灰階，用來檢查明暗層次。',
+      paper: '「用紙」可隱藏紙張檢查透明區域；「輔助線」顯示三分線與中心線。',
+      local: '同步檢視只在你的裝置上計算，不會佔用多人房間的網路頻寬。',
+    },
+  },
+
   subView: {
     title: '子視圖',
     importImages: '匯入圖片',

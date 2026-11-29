@@ -61,6 +61,19 @@ export function getLayerSearchHelpTopic(t: Translations): HelpTopic {
   };
 }
 
+export function getMirrorViewHelpTopic(t: Translations): HelpTopic {
+  const m = t.mirrorView;
+  return {
+    id: 'mirror-view',
+    category: 'ui',
+    title: m.title,
+    summary: m.help.summary,
+    steps: [m.help.view, m.help.gray, m.help.paper, m.help.local],
+    keys: [{ action: 'action_studio_mirror_view', label: m.title }],
+    keywords: [m.title, m.flip, m.grayscale, m.paper, m.guides, 'New View', 'Rec.709', 'value', '明度', '灰階', '翻轉', 'flip', 'mirror'],
+  };
+}
+
 export function getAutoActionsHelpTopic(t: Translations): HelpTopic {
   const { title, help, record, play, builtinBadge } = t.autoActions;
   return {
@@ -793,7 +806,7 @@ export function getHelpTopics(t: Translations): HelpTopic[] {
   return [
     ...HELP_TOPICS.map((topic) => topic.id === 'text' ? { ...topic, steps: t.textEditor.helpSteps } : topic),
     getAdjustmentHelpTopic(t), getAutoActionsHelpTopic(t), getSoftProofHelpTopic(t), getKraExportHelpTopic(t),
-    getLayerSearchHelpTopic(t),
+    getLayerSearchHelpTopic(t), getMirrorViewHelpTopic(t),
   ];
 }
 

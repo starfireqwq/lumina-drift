@@ -1848,6 +1848,7 @@ export const enUS: Translations = {
       quickKeys: 'Quick Keys',
       filters: 'Filters',
       align: 'Align',
+      mirrorView: 'Mirror View',
     },
   },
 
@@ -1866,6 +1867,28 @@ export const enUS: Translations = {
     mirrorX: 'Flip horizontally',
     mirrorY: 'Flip vertically',
   },
+  mirrorView: {
+    title: 'Mirror View',
+    canvasAria: 'Mirror view: scroll to zoom, drag to pan, double-click to fit',
+    flip: 'Flip horizontally',
+    grayscale: 'Value check',
+    paper: 'Paper',
+    guides: 'Guides',
+    fit: 'Fit to panel',
+    zoomIn: 'Zoom in',
+    zoomOut: 'Zoom out',
+    zoomValue: '{pct}%',
+    localOnly: 'Only on this device, never sent to other painters',
+    shortcutDesc: 'Show or hide the Mirror View panel',
+    help: {
+      summary: 'A second live view of the same canvas in a panel, for checking the whole picture, values and the flipped shape.',
+      view: 'Scroll to zoom, drag to pan, double-click to fit the canvas; zoom and flip never change the main view.',
+      gray: 'Value check turns the view grey using Rec.709 luminance, so you can read light and dark.',
+      paper: 'Paper hides the paper to check transparent areas; Guides shows thirds and centre lines.',
+      local: 'The view is computed on your device only and uses no bandwidth in online rooms.',
+    },
+  },
+
   subView: {
     title: 'Sub View',
     importImages: 'Import images',
