@@ -57,8 +57,21 @@ import {
   Camera,
   Music,
   Repeat,
+  Search,
   Type as TypeIcon,
 } from 'lucide-react';
+import {
+  EMPTY_LAYER_FILTER,
+  LAYER_FILTER_LABEL_COLORS,
+  LAYER_FILTER_TYPES,
+  computeLayerFilterResult,
+  layerAncestorFolderIds,
+  toggleLayerFilterValue,
+  type LayerFilterState,
+  type LayerFilterType,
+} from './workspace/layerFilterUtils';
+import { ShortcutManager } from '../engine/ShortcutManager';
+import { OverlayPresence } from './OverlayPresence';
 import { useAuth } from '../context/AuthContext';
 import { useI18n } from '../context/I18nContext';
 import type { Translations } from '../locales';
@@ -363,6 +376,8 @@ interface LayerPanelProps {
   onOpenAuth?: () => void;
   /** Opens the ruler controls modal from a layer ruler badge or context menu */
   onOpenRulerModal?: () => void;
+  /** Bumped by the 圖層搜尋 shortcut: each change opens / closes the search bar */
+  searchToggleSignal?: number;
 }
 
 export interface BlendModeGroup {
@@ -582,6 +597,22 @@ const LayerThumbImg: React.FC<{
   );
 };
 
+/** The last 圖層搜尋 shortcut press a LayerPanel acted on (see searchToggleSignal) */
+let handledLayerSearchSignal = 0;
+
+/** One toggle chip of the layer search bar */
+const LayerFilterChip: React.FC<{ on: boolean; label: string; icon: React.ReactNode; onClick: () => void; testId: string }> = ({
+  on, label, icon, onClick, testId,
+}) => (
+  <button type="button" data-testid={testId} aria-pressed={on} onClick={onClick} title={label}
+    className={`atelier-filter-chip inline-flex h-5 max-w-full items-center gap-1 rounded-full border px-1.5 text-[10px] leading-none transition ${
+      on ? 'border-indigo-400/70 bg-indigo-500/25 text-indigo-100' : 'border-neutral-700/80 text-neutral-400 hover:border-neutral-500 hover:text-neutral-200'
+    }`}>
+    {icon}
+    <span className="truncate">{label}</span>
+  </button>
+);
+
 export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
   layers: allLayers,
   canvasWidth = 1,
@@ -645,6 +676,7 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
   onChangeLocalLayerColor,
   onOpenAuth,
   onOpenRulerModal,
+  searchToggleSignal,
 }) => {
   const { t } = useI18n();
   const thumbAspectRatio = Math.min(3, Math.max(1 / 3, canvasWidth / canvasHeight));
@@ -708,6 +740,54 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
 
   // Group folding state
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(new Set());
+
+  // 圖層搜尋列: a name search plus filter chips. Closing the bar drops the filter (a hidden filter would hide rows)
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [layerFilter, setLayerFilter] = useState<LayerFilterState>(EMPTY_LAYER_FILTER);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const closeSearch = () => {
+    setSearchOpen(false);
+    setLayerFilter(EMPTY_LAYER_FILTER);
+  };
+  const toggleSearch = () => {
+    if (searchOpen) closeSearch();
+    else setSearchOpen(true);
+  };
+  useEffect(() => {
+    // The panel may mount on the very press that showed it, so presses are counted outside the component
+    if (!searchToggleSignal || searchToggleSignal <= handledLayerSearchSignal) return;
+    handledLayerSearchSignal = searchToggleSignal;
+    // Shortcut while the bar is open but the focus is elsewhere: jump into the field instead of closing
+    if (searchOpen && document.activeElement !== searchInputRef.current) searchInputRef.current?.focus();
+    else toggleSearch();
+  });
+  useEffect(() => {
+    if (searchOpen) searchInputRef.current?.focus();
+  }, [searchOpen]);
+  const isOnlineRoom = !isOfflineCanvas;
+  const filterResult = computeLayerFilterResult(layers, layerFilter, {
+    isShownForMe: (layer) => localVisibility[layer.id] ?? layer.isVisible,
+    paletteColorOf: (id) => paletteColorOf(id),
+    hasDraftTint: (id) => Boolean(tintOf(id).config?.enabled),
+    hasEffects: (layer) => layer.layerType !== 'adjustment' && hasActiveLayerEffects(layer.meta?.effects),
+    referenceLayerId,
+    currentUserId: user?.id ?? null,
+    isOnline: isOnlineRoom,
+  });
+  const filterActive = filterResult.active;
+  const setFilterPatch = (patch: Partial<LayerFilterState>) => setLayerFilter((prev) => ({ ...prev, ...patch }));
+  // Picking a match keeps the folders above it open after the search is cleared
+  useEffect(() => {
+    if (!filterActive || !activeLayerId || !filterResult.matchIds.has(activeLayerId)) return;
+    const path = layerAncestorFolderIds(activeLayerId, layers);
+    if (!path.some((id) => collapsedGroups.has(id))) return;
+    setCollapsedGroups((prev) => {
+      const next = new Set(prev);
+      for (const id of path) next.delete(id);
+      return next;
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeLayerId, filterActive]);
 
   // Transfer Ownership popover state: layerId -> boolean
   const [transferLayerId, setTransferLayerId] = useState<string | null>(null);
@@ -788,6 +868,13 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
   const visibleDescendingIdsRef = useRef<string[]>([]);
   const listContainerRef = useRef<HTMLDivElement | null>(null);
   const [listScroll, setListScroll] = useState({ top: 0, height: 600 });
+  // A new search starts at the top of the (shorter) list
+  useEffect(() => {
+    const list = listContainerRef.current;
+    if (!list || list.scrollTop === 0) return;
+    list.scrollTop = 0;
+    setListScroll((prev) => ({ ...prev, top: 0 }));
+  }, [layerFilter]);
   React.useEffect(() => {
     const el = listContainerRef.current;
     if (!el || typeof ResizeObserver === 'undefined') return;
@@ -935,7 +1022,8 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
 
   // Desktop HTML5 Drag & Drop handlers
   const handleDragStart = (e: React.DragEvent, layerId: string) => {
-    if (e.shiftKey || isShiftDragSelectingRef.current) {
+    // While filtering, rows next to each other are not neighbours in the stack: no drag reordering
+    if (e.shiftKey || isShiftDragSelectingRef.current || filterActive) {
       e.preventDefault();
       return;
     }
@@ -977,7 +1065,7 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
       e.stopPropagation();
       // From the drop itself: the last dragover's state may not have rendered yet
       onImportImages!(readDroppedImages(e.dataTransfer), { layerId: targetId, pos: rowDropPos(e, targetId) });
-    } else if (draggedLayerId && draggedLayerId !== targetId && dropPosition) {
+    } else if (draggedLayerId && draggedLayerId !== targetId && dropPosition && !filterActive) {
       executeReorder(draggedLayerId, targetId, dropPosition);
     }
     setDraggedLayerId(null);
@@ -993,6 +1081,7 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
 
   // Mobile Touch / Pointer Drag Reorder Handler
   const startTouchDrag = (e: React.PointerEvent | PointerEvent, layerId: string) => {
+    if (filterActive) return;
     isTouchDraggingRef.current = true;
     activeDraggedIdRef.current = layerId;
     activeOverIdRef.current = null;
@@ -1246,6 +1335,24 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
     }
     return mode;
   };
+  const searchShortcut = (() => {
+    const shortcuts = ShortcutManager.getInstance();
+    return shortcuts.getDisplayLabel(shortcuts.getComboForAction('action_layer_search'));
+  })();
+  const filterTypeLabels: Record<LayerFilterType, string> = {
+    raster: t.layerSearch.typeRaster,
+    vector: t.layerSearch.typeVector,
+    text: t.layerSearch.typeText,
+    folder: t.layerSearch.typeFolder,
+    adjustment: t.layerSearch.typeAdjustment,
+  };
+  const filterTypeIcons: Record<LayerFilterType, React.ReactNode> = {
+    raster: <Square className="h-2.5 w-2.5" aria-hidden />,
+    vector: <Spline className="h-2.5 w-2.5" aria-hidden />,
+    text: <TypeIcon className="h-2.5 w-2.5" aria-hidden />,
+    folder: <Folder className="h-2.5 w-2.5" aria-hidden />,
+    adjustment: <SlidersHorizontal className="h-2.5 w-2.5" aria-hidden />,
+  };
   const iconBtn = (on: boolean, extra = '') =>
     `atelier-icon-btn h-6 w-6 shrink-0 border ${
       on ? 'border-transparent' : 'border-neutral-700/70'
@@ -1450,6 +1557,12 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
 
           {/* Ownership icons: compact CSP style instead of full-width banners */}
           <div className="ml-auto flex items-center gap-0.5">
+            <button type="button" data-testid="layer-search-toggle" onClick={toggleSearch}
+              aria-pressed={searchOpen} aria-expanded={searchOpen}
+              title={searchShortcut ? `${t.layerSearch.toggle} (${searchShortcut})` : t.layerSearch.toggle}
+              aria-label={t.layerSearch.toggle} className={iconBtn(searchOpen || filterActive)}>
+              <Search className="h-3.5 w-3.5" />
+            </button>
             {!isOfflineCanvas && active && !activeIsOwner && (active.isPublic || !active.ownerId) && !readOnly && (
               <button type="button" onClick={() => onClaimLayer(active.id, false)} title={t.layers.claimTooltip} aria-label={t.layers.claim}
                 className={iconBtn(false, '!border-emerald-500/40 !text-emerald-400 hover:!bg-emerald-500/15')}>
@@ -1685,6 +1798,88 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
         </div>
       )}
 
+      {/* 圖層搜尋列: name search, filter chips, match count and one-click clear */}
+      <OverlayPresence open={searchOpen} kind="popover">
+        <div className="atelier-layer-search shrink-0 space-y-1 border-b border-atelier-border bg-neutral-950/35 px-2 py-1.5"
+          data-testid="layer-search-bar" role="search" aria-label={t.layerSearch.title}>
+          <div className="flex min-w-0 items-center gap-1">
+            <div className="relative min-w-0 flex-1">
+              <Search aria-hidden className="pointer-events-none absolute left-1.5 top-1/2 h-3 w-3 -translate-y-1/2 text-neutral-500" />
+              <input ref={searchInputRef} type="search" data-testid="layer-search-input" value={layerFilter.query}
+                placeholder={t.layerSearch.placeholder} aria-label={t.layerSearch.placeholder} spellCheck={false}
+                onChange={(e) => setFilterPatch({ query: e.target.value })}
+                onKeyDown={(e) => {
+                  const shortcuts = ShortcutManager.getInstance();
+                  if (shortcuts.matchesEvent(shortcuts.getComboForAction('action_layer_search'), e.nativeEvent)) {
+                    // The canvas shortcuts skip text fields, so the toggle is handled here too
+                    e.preventDefault();
+                    closeSearch();
+                  } else if (e.key === 'Escape') {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    if (layerFilter.query) setFilterPatch({ query: '' });
+                    else closeSearch();
+                  } else if (e.key === 'Enter' && filterActive) {
+                    // Enter picks the top match
+                    const first = descending.find((layer) => filterResult.matchIds.has(layer.id));
+                    if (first) onSelectLayer(first.id);
+                  }
+                }}
+                className="h-6 w-full min-w-0 rounded-md border border-neutral-700/80 bg-neutral-900/80 pl-6 pr-1.5 text-[11px] text-neutral-100 outline-none placeholder:text-neutral-500 focus:border-indigo-400/80" />
+            </div>
+            <span data-testid="layer-search-count" aria-live="polite"
+              aria-label={t.layerSearch.matchCountAria.replace('{count}', String(filterResult.matchCount)).replace('{total}', String(filterResult.totalCount))}
+              className={`shrink-0 tabular-nums text-[10px] ${filterActive ? 'text-indigo-200' : 'text-neutral-500'}`}>
+              {t.layerSearch.matchCount.replace('{count}', String(filterResult.matchCount)).replace('{total}', String(filterResult.totalCount))}
+            </span>
+            {filterActive && (
+              <span data-testid="layer-search-drag-locked" title={t.layerSearch.dragLocked} aria-label={t.layerSearch.dragLocked} className="shrink-0 text-amber-300/80">
+                <Lock className="h-3 w-3" />
+              </span>
+            )}
+            <button type="button" data-testid="layer-search-clear" disabled={!filterActive} onClick={() => setLayerFilter(EMPTY_LAYER_FILTER)}
+              title={t.layerSearch.clearAll} aria-label={t.layerSearch.clearAll}
+              className="h-6 shrink-0 rounded-md border border-neutral-700/80 px-1.5 text-[10px] text-neutral-300 transition enabled:hover:bg-neutral-800 disabled:opacity-40">
+              {t.layerSearch.clear}
+            </button>
+            <button type="button" onClick={closeSearch} title={t.layerSearch.close} aria-label={t.layerSearch.close} className="atelier-icon-btn h-6 w-6 shrink-0">
+              <X className="h-3 w-3" />
+            </button>
+          </div>
+          <div className="flex flex-wrap items-center gap-1" role="group" aria-label={t.layerSearch.toggle}>
+            <LayerFilterChip testId="layer-filter-visible" on={layerFilter.visibleOnly} label={t.layerSearch.visibleOnly}
+              icon={<Eye className="h-2.5 w-2.5" aria-hidden />} onClick={() => setFilterPatch({ visibleOnly: !layerFilter.visibleOnly })} />
+            {LAYER_FILTER_TYPES.map((type) => (
+              <LayerFilterChip key={type} testId={`layer-filter-type-${type}`} on={layerFilter.types.includes(type)} label={filterTypeLabels[type]}
+                icon={filterTypeIcons[type]} onClick={() => setFilterPatch({ types: toggleLayerFilterValue(layerFilter.types, type) })} />
+            ))}
+            <LayerFilterChip testId="layer-filter-tint" on={layerFilter.draftTint} label={t.layerSearch.draftTint}
+              icon={<span aria-hidden className="h-2 w-2 rounded-[2px] bg-gradient-to-br from-sky-400 to-indigo-500" />}
+              onClick={() => setFilterPatch({ draftTint: !layerFilter.draftTint })} />
+            <LayerFilterChip testId="layer-filter-effects" on={layerFilter.effects} label={t.layerSearch.effects}
+              icon={<Sparkles className="h-2.5 w-2.5" aria-hidden />} onClick={() => setFilterPatch({ effects: !layerFilter.effects })} />
+            <LayerFilterChip testId="layer-filter-reference" on={layerFilter.reference} label={t.layerSearch.reference}
+              icon={<Lightbulb className="h-2.5 w-2.5" aria-hidden />} onClick={() => setFilterPatch({ reference: !layerFilter.reference })} />
+            {isOnlineRoom && (
+              <LayerFilterChip testId="layer-filter-mine" on={layerFilter.mineOnly} label={t.layerSearch.mineOnly}
+                icon={<UserCheck className="h-2.5 w-2.5" aria-hidden />} onClick={() => setFilterPatch({ mineOnly: !layerFilter.mineOnly })} />
+            )}
+            <div className="flex items-center gap-0.5" role="group" aria-label={t.layerSearch.labelColors}>
+              {LAYER_FILTER_LABEL_COLORS.map((hex, index) => {
+                const on = layerFilter.labelColors.includes(hex);
+                const label = t.layerSearch.labelColor.replace('{index}', String(index + 1));
+                return (
+                  <button key={hex} type="button" data-testid={`layer-filter-color-${index}`} aria-pressed={on} title={label} aria-label={label}
+                    onClick={() => setFilterPatch({ labelColors: toggleLayerFilterValue(layerFilter.labelColors, hex) })}
+                    className={`h-4 w-4 shrink-0 rounded-full border transition ${on ? 'scale-110 border-white ring-1 ring-indigo-300' : 'border-black/30 opacity-70 hover:opacity-100'}`}
+                    style={{ backgroundColor: hex }} />
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      </OverlayPresence>
+
       {/* 2. Compact CSP-style layer rows */}
       <div ref={listContainerRef} role="listbox" aria-label={t.layers.title} className="min-h-0 min-w-0 flex-1 overflow-y-auto py-0.5"
         onScroll={(e) => {
@@ -1723,7 +1918,21 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
             )}
           </div>
         ) : (() => {
-          const visibleDescending = descending.filter((layer) => !ancestorsOf(layer).some((a) => collapsedGroups.has(a.id)));
+          // Filtering: the matches and the folders holding them, those folders shown open
+          const visibleDescending = filterActive
+            ? descending.filter((layer) => filterResult.visibleIds.has(layer.id))
+            : descending.filter((layer) => !ancestorsOf(layer).some((a) => collapsedGroups.has(a.id)));
+          if (filterActive && visibleDescending.length === 0) {
+            return (
+              <div data-testid="layer-search-empty" className="flex flex-col items-center gap-1.5 py-6 text-center text-neutral-500">
+                <span>{t.layerSearch.noMatch}</span>
+                <button type="button" onClick={() => setLayerFilter(EMPTY_LAYER_FILTER)}
+                  className="rounded-md border border-neutral-700 px-2.5 py-1 text-[11px] text-neutral-200 hover:bg-neutral-800">
+                  {t.layerSearch.clearAll}
+                </button>
+              </div>
+            );
+          }
           const visibleDescendingIds = visibleDescending.map((l) => l.id);
           visibleDescendingIdsRef.current = visibleDescendingIds;
           const ROW_H = 36;
@@ -1745,7 +1954,8 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
             const adjustmentKind = isAdjustment ? layer.meta?.adjustment?.kind : undefined;
             const adjustmentLabel = adjustmentKind ? t.layers.adjustment.kinds[adjustmentKind] : t.layers.adjustment.title;
             const AdjustmentIcon = adjustmentKind ? ADJUSTMENT_KIND_ICONS[adjustmentKind] : SlidersHorizontal;
-            const isCollapsed = collapsedGroups.has(layer.id);
+            const isCollapsed = collapsedGroups.has(layer.id) && !(filterActive && filterResult.expandIds.has(layer.id));
+            const filterState = filterActive ? (filterResult.matchIds.has(layer.id) ? 'match' : 'path') : undefined;
             const isChild = Boolean(layer.parentId);
             const isClipped = Boolean(layer.clipToBelow);
             const isClippingBase = baseClippingIds.has(layer.id);
@@ -1795,7 +2005,9 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
                   aria-selected={isActive}
                   data-layer-id={layer.id}
                   data-is-group={isGroup ? 'true' : 'false'}
-                  draggable={canMove && !isBatchMode && editingLayerId !== layer.id}
+                  data-filter-state={filterState}
+                  title={filterState === 'path' ? t.layerSearch.pathOnly : undefined}
+                  draggable={canMove && !isBatchMode && !filterActive && editingLayerId !== layer.id}
                   onDragStart={(e) => handleDragStart(e, layer.id)}
                   onDragOver={(e) => handleDragOver(e, layer.id)}
                   onDragLeave={handleDragLeave}
@@ -2085,7 +2297,7 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
                     {showReadOnlyBadge && (
                       <span title={t.layers.readOnlyTooltip} className="text-[10px] text-neutral-500"><Lock className="h-2.5 w-2.5 opacity-60" /></span>
                     )}
-                    {canMove && !isBatchMode && (
+                    {canMove && !isBatchMode && !filterActive && (
                       <span title={t.layers.dragReorderTooltip} style={{ touchAction: 'none' }}
                         className="cursor-grab rounded p-0.5 opacity-35 hover:bg-neutral-700 group-hover:opacity-100"
                         onClick={(e) => e.stopPropagation()}

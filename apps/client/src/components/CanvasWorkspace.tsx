@@ -1586,8 +1586,11 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     animAddCel: async () => {},
     animAddBlank: async () => {},
     animJumpKeyframe: (_dir: -1 | 1) => {},
+    openLayerSearch: () => {},
     selection: { has: (): boolean => false, canPaste: (): boolean => false, invert: () => {}, copy: () => {}, cut: () => {}, clear: () => {}, paste: () => {} },
   });
+  /** Bumped by the 圖層搜尋 shortcut (LayerPanel toggles its search bar on each change) */
+  const [layerSearchSignal, setLayerSearchSignal] = useState(0);
   const brushCursorRef = useRef<HTMLDivElement>(null);
   const brushPointerRef = useRef<{ x: number; y: number; inside: boolean } | null>(null);
   const [showBrushSize, setShowBrushSize] = useState(false);
@@ -2832,6 +2835,11 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
             return;
           }
           // --- 1. Layer & Group Management Hotkeys ---
+          if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_layer_search'), ev)) {
+            ev.preventDefault();
+            if (!ev.repeat) shortcutActionsRef.current.openLayerSearch();
+            return;
+          }
           if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_layer_rename'), ev) || ev.code === 'F2') {
             ev.preventDefault();
             window.dispatchEvent(new CustomEvent('atelier:rename-layer', { detail: { layerId: activeLayerRef.current?.id } }));
@@ -5401,6 +5409,12 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     },
     vectorKey: handleVectorKey,
     selectionKey: selection.handleSelectionKey,
+    // 圖層搜尋: bring the Layers panel up, then the panel opens / closes its search bar
+    openLayerSearch: () => {
+      if (isTouchCanvasMode) openMobileSheet('layers');
+      else dockActions.activate('layers');
+      setLayerSearchSignal((n) => n + 1);
+    },
     selection: {
       has: () => Boolean(selectionEngineRef.current?.hasSelection()),
       canPaste: () => selection.hasClipboard,
@@ -8987,6 +9001,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
           }))}
           onOpenAuth={onOpenAuth}
           onOpenRulerModal={() => setIsRulerModalOpen(true)}
+          searchToggleSignal={layerSearchSignal}
           onLoadLayerSelection={(id) => {
             if (autoActionBusyRef.current) return;
             const layer = layersRef.current.find((l) => l.id === id);

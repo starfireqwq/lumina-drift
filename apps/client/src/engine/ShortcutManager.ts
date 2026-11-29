@@ -368,6 +368,14 @@ export const DEFAULT_SHORTCUTS: ShortcutItem[] = [
     currentCombo: 'F2',
   },
   {
+    id: 'action_layer_search',
+    category: 'layers',
+    name: '圖層搜尋 (Layer Search)',
+    description: '開關圖層面板的搜尋與篩選列',
+    defaultCombo: 'Control+Shift+KeyF',
+    currentCombo: 'Control+Shift+KeyF',
+  },
+  {
     id: 'action_layer_new_raster',
     category: 'layers',
     name: '新建點陣圖層 (New Raster Layer)',

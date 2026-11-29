@@ -47,6 +47,20 @@ export function getAdjustmentHelpTopic(t: Translations): HelpTopic {
   };
 }
 
+export function getLayerSearchHelpTopic(t: Translations): HelpTopic {
+  const s = t.layerSearch;
+  return {
+    id: 'layer-search',
+    category: 'layers',
+    title: s.title,
+    summary: s.help.summary,
+    steps: [s.help.open, s.help.fuzzy, s.help.chips, s.help.lock],
+    keys: [{ action: 'action_layer_search', label: s.title }],
+    keywords: [s.title, s.placeholder, s.visibleOnly, s.labelColors, s.draftTint, s.effects, s.reference, s.mineOnly,
+      '搜尋', '篩選', 'search', 'filter', 'find layer'],
+  };
+}
+
 export function getAutoActionsHelpTopic(t: Translations): HelpTopic {
   const { title, help, record, play, builtinBadge } = t.autoActions;
   return {
@@ -779,6 +793,7 @@ export function getHelpTopics(t: Translations): HelpTopic[] {
   return [
     ...HELP_TOPICS.map((topic) => topic.id === 'text' ? { ...topic, steps: t.textEditor.helpSteps } : topic),
     getAdjustmentHelpTopic(t), getAutoActionsHelpTopic(t), getSoftProofHelpTopic(t), getKraExportHelpTopic(t),
+    getLayerSearchHelpTopic(t),
   ];
 }
 

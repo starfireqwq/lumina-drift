@@ -757,6 +757,40 @@ export interface Translations {
     guidanceCreateMyLayerBtn: string;
   };
 
+  layerSearch: {
+    title: string;
+    toggle: string;
+    placeholder: string;
+    matchCount: string;
+    matchCountAria: string;
+    clear: string;
+    clearAll: string;
+    close: string;
+    noMatch: string;
+    visibleOnly: string;
+    typeRaster: string;
+    typeVector: string;
+    typeText: string;
+    typeFolder: string;
+    typeAdjustment: string;
+    labelColors: string;
+    labelColor: string;
+    draftTint: string;
+    effects: string;
+    reference: string;
+    mineOnly: string;
+    dragLocked: string;
+    pathOnly: string;
+    shortcutDesc: string;
+    help: {
+      summary: string;
+      open: string;
+      fuzzy: string;
+      chips: string;
+      lock: string;
+    };
+  };
+
   blendModes: {
     groupNormal: string;
     groupDarken: string;

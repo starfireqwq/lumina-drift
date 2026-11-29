@@ -421,6 +421,20 @@ html[data-motion="on"] .atelier-colordrop-bar::before,
 html[data-motion="on"] .atelier-simple-pill::before { animation: atelierLightSweep .9s cubic-bezier(.3, .1, .2, 1) .06s; }
 html[data-motion="on"] .atelier-colordrop-blob { transition: transform .14s cubic-bezier(.2, .8, .3, 1.2), opacity .12s ease-out; }
 html[data-motion="on"] .atelier-simple-pill { animation: atelierRowIn .22s cubic-bezier(.2, .8, .3, 1) both; }
+/* 圖層搜尋列: it unfolds under the layer header with the streak of light and folds away when closed;
+   rows shown only as the path to a match are dimmed */
+.atelier-layer-search { position: relative; overflow: hidden; }
+.atelier-layer-search::before {
+  content: ''; position: absolute; left: 0; right: 0; top: 0; height: 1px; pointer-events: none; z-index: 30;
+  background: linear-gradient(90deg, transparent, rgb(var(--a-400) / .9) 40%, rgb(251 113 133 / .9) 60%, transparent) no-repeat;
+  background-size: 40% 100%; background-position: -60% 0; opacity: 0;
+}
+html[data-motion="on"] [data-overlay-phase="open"] > .atelier-layer-search { animation: atelierRowIn .22s cubic-bezier(.2, .8, .3, 1) both; }
+html[data-motion="on"] [data-overlay-phase="open"] > .atelier-layer-search::before { animation: atelierLightSweep .9s cubic-bezier(.3, .1, .2, 1) .06s; }
+html[data-motion="on"] [data-overlay-phase="closing"] > .atelier-layer-search {
+  opacity: 0; transform: translateY(-5px); transition: opacity var(--overlay-duration) ease-in, transform var(--overlay-duration) ease-in;
+}
+[data-filter-state='path'] { opacity: .55; }
 html[data-motion="off"] .atelier-filter-refine[data-on='true'] { opacity: .8; background-position: 50% 0; }
 .atelier-filter-point { transition: opacity .18s ease-out, scale .18s ease-out; }
 .atelier-filter-point[data-closing='true'] { opacity: 0; scale: .8; }
