@@ -278,10 +278,22 @@ test('index.css defines paired dark/light rules for all 6 surface styles, chroma
   const cssPath = path.resolve(import.meta.dirname, '..', 'src', 'index.css');
   const css = fs.readFileSync(cssPath, 'utf8');
 
-  assert.ok(css.includes('@property --atelier-rgb-angle'), 'index.css must register --atelier-rgb-angle @property');
-  assert.ok(css.includes('@keyframes atelierChromaticFlow'), 'index.css must define @keyframes atelierChromaticFlow');
-  assert.ok(css.includes('html[data-surface="chromatic-glass"][data-motion="on"]'),
-    'chromatic-glass RGB animation must be gated by html[data-motion="on"]');
+  // fb41467 removed the root-level @property --atelier-rgb-angle animation (it restyled the whole page
+  // every frame and caused the chromatic-glass stutter). Flowing light now runs only on 2px edge strips.
+  assert.ok(css.includes('@keyframes atelierNeonWaveA') && css.includes('@keyframes atelierNeonWaveB'),
+    'index.css must define the edge-strip flowing light keyframes atelierNeonWaveA / atelierNeonWaveB');
+  const flowRules = [...css.matchAll(/([^{}]+)\{[^{}]*animation\s*:\s*atelierNeonWave[AB]\b/g)].map((m) => m[1]);
+  assert.ok(flowRules.length >= 2, 'the flowing light keyframes must be used');
+  for (const selector of flowRules) {
+    assert.ok(selector.includes('[data-motion="on"]'), `flowing light must be gated by html[data-motion="on"]: ${selector.trim()}`);
+  }
+  const cssWithoutComments = css.replace(/\/\*[\s\S]*?\*\//g, ''); // a comment before a rule must not hide it
+  const rootRules = [...cssWithoutComments.matchAll(/(?<=^|\})\s*((?:html(?:\.light)?(?:\[[^\]]+\])*\s*,?\s*)+)\{([^{}]*)\}/g)];
+  assert.ok(rootRules.length >= SURFACE_STYLES.length * 2, `expected the dark and light <html> surface rules, found ${rootRules.length}`);
+  for (const [, selector, body] of rootRules) {
+    assert.equal(/\banimation(?:-name)?\s*:/.test(body), false,
+      `no rule may animate the <html> element itself (full-page restyle every frame): ${selector.trim()}`);
+  }
 
   for (const surface of SURFACE_STYLES) {
     const darkRe = new RegExp(`html\\[data-surface="${surface.id}"\\]\\s*\\{([\\s\\S]*?)\\}`);
@@ -296,30 +308,40 @@ test('index.css defines paired dark/light rules for all 6 surface styles, chroma
   assert.ok(luminaHeaderDecl, 'Expected --surface-header-bg in html.light[data-surface="lumina-glow"]');
   assert.equal(/--a-50\b/.test(luminaHeaderDecl[1]), false,
     `html.light[data-surface="lumina-glow"] must not use flipped dark --a-50 for --surface-header-bg: ${luminaHeaderDecl[1]}`);
-  assert.ok(/--a-950\b/.test(luminaHeaderDecl[1]),
-    `html.light[data-surface="lumina-glow"] should use light --a-950 for --surface-header-bg: ${luminaHeaderDecl[1]}`);
+  // The header is a translucent tint (fb41467 moved it from --a-950 to a --glow-c1 → --glow-c4 gradient).
+  // Every color stop is checked below, so any future tint stays readable.
+  const headerStops = [...luminaHeaderDecl[1].matchAll(/rgb\(var\((--[\w-]+)\)\s*\/\s*(\.?\d+(?:\.\d+)?)\)/g)]
+    .map((m) => ({ name: m[1], alpha: Number(m[2]) }));
+  assert.ok(headerStops.length >= 1,
+    `html.light[data-surface="lumina-glow"] --surface-header-bg must be built from rgb(var(--x) / alpha) stops: ${luminaHeaderDecl[1]}`);
+  const glowBlock = css.match(/html\[data-surface="lumina-glow"\]\s*\{([\s\S]*?)\}/)?.[1] ?? '';
+  const surfaceVar = (name: string) =>
+    luminaLightMatch[1].match(new RegExp(`${name}\\s*:\\s*([^;]+);`))?.[1] ?? glowBlock.match(new RegExp(`${name}\\s*:\\s*([^;]+);`))?.[1];
 
-  // Verify computed WCAG contrast >= 4.5:1 across all light presets when composited over --n-900
+  // Verify computed WCAG contrast >= 4.5:1 across all light presets, each stop composited over --n-900
   const parseChannels = (s: string) => s.trim().split(/\s+/).map(Number) as [number, number, number];
   const toHex = (rgb: [number, number, number]) =>
     `#${rgb.map((v) => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, '0')).join('')}`;
 
   for (const preset of THEME_PRESETS.filter((p) => p.base === 'light')) {
     const { vars } = resolveTheme(preset.id, DEFAULT_CUSTOM_THEME);
-    const a950 = parseChannels(vars['--a-950']);
     const n900 = parseChannels(vars['--n-900']);
-    const alphaMatch = luminaHeaderDecl[1].match(/\/\s*(\.?\d+(?:\.\d+)?)/);
-    const alpha = alphaMatch ? Number(alphaMatch[1]) : 1;
-    const headerBg: [number, number, number] = [
-      a950[0] * alpha + n900[0] * (1 - alpha),
-      a950[1] * alpha + n900[1] * (1 - alpha),
-      a950[2] * alpha + n900[2] * (1 - alpha),
-    ];
-    const headerHex = toHex(headerBg);
-    for (const fgVar of ['--n-200', '--n-300'] as const) {
-      const fgHex = toHex(parseChannels(vars[fgVar]));
-      const ratio = contrastRatio(fgHex, headerHex);
-      assert.ok(ratio >= 4.5, `Expected ${preset.id} lumina-glow header contrast (${fgVar}) >= 4.5, got ${ratio.toFixed(2)}`);
+    for (const stop of headerStops) {
+      const raw = (vars as Record<string, string | undefined>)[stop.name] ?? surfaceVar(stop.name);
+      assert.ok(raw, `Unknown color ${stop.name} in the lumina-glow light header`);
+      const color = parseChannels(raw);
+      const headerBg: [number, number, number] = [
+        color[0] * stop.alpha + n900[0] * (1 - stop.alpha),
+        color[1] * stop.alpha + n900[1] * (1 - stop.alpha),
+        color[2] * stop.alpha + n900[2] * (1 - stop.alpha),
+      ];
+      const headerHex = toHex(headerBg);
+      for (const fgVar of ['--n-200', '--n-300'] as const) {
+        const fgHex = toHex(parseChannels(vars[fgVar]));
+        const ratio = contrastRatio(fgHex, headerHex);
+        assert.ok(ratio >= 4.5,
+          `Expected ${preset.id} lumina-glow header contrast (${fgVar} on ${stop.name} / ${stop.alpha}) >= 4.5, got ${ratio.toFixed(2)}`);
+      }
     }
   }
 });

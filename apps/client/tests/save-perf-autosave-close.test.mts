@@ -5,6 +5,7 @@ import { initializeCanvas, readPsd } from 'ag-psd';
 import { compressTileBuffer, decompressTileBuffer, type CanvasModel, type LayerModel, type TileData } from '@atelier/shared';
 import { LuminaProjectEngine, detectProjectSaveFormat, projectFilename, type LuminaProjectProgress } from '../src/engine/LuminaProjectEngine.ts';
 import { LayerManager } from '../src/engine/LayerManager.ts';
+import { LayerContextRecovery } from '../src/engine/LayerContextRecovery.ts';
 import { decodeLayerTilesBinary, encodeLayerTilesBinary } from '../src/engine/luminaTilePack.ts';
 import { exportPhotoshopPsdFromTiles } from '../src/engine/psdTileExporter.ts';
 import { unpackPsdProject, unpackSupportedProject } from '../src/engine/ExternalProjectImporter.ts';
@@ -187,6 +188,9 @@ test('LayerManager reuses clean GPU tiles and reads back pixels after the cache 
     layersMap: new Map([['paint', item]]),
     atlas: { texture: () => ({}) },
     pendingReadCount: 0, pendingAfterSlots: new Map(), heldAfterSlots: new Map(),
+    // isContextLost() reads the recovery service (split out in e2a3adc) and the live GL context (cdf976c)
+    contextRecovery: new LayerContextRecovery(),
+    renderer: { gl: { isContextLost: () => false } },
   });
   let reads = 0;
   manager.setReader(async (_texture, rects) => {

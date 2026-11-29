@@ -9,6 +9,7 @@ import {
 } from '../src/engine/MipmapView.ts';
 import { ATLAS_MIP_LEVELS, PITCH } from '../src/engine/TileAtlas.ts';
 import { LayerManager } from '../src/engine/LayerManager.ts';
+import { LayerContextRecovery } from '../src/engine/LayerContextRecovery.ts';
 import { BRUSH_TOOL_DEFAULTS, loadBrushTool } from '../src/engine/brushToolSettings.ts';
 import { generatePencilTipPixels } from '../src/engine/BrushRenderer.ts';
 import { FLOATS_PER_DAB, StrokeWorkerEngine } from '../src/workers/stroke.worker.ts';
@@ -171,6 +172,8 @@ test('A1 MipmapView & LayerManager WebGL2 contract configures sharp resampler, s
     CULL_FACE: 0x0b44,
     TRIANGLES: 0x0004,
     getError: () => 0,
+    // MipmapView skips work on a lost context (cdf976c)
+    isContextLost: () => false,
     activeTexture: () => {},
     createTexture: () => ({}),
     bindTexture: () => {},
@@ -306,6 +309,9 @@ test('A1 MipmapView & LayerManager WebGL2 contract configures sharp resampler, s
     updateAdjustmentScopes: () => false,
     syncStackCache: () => {},
     onStageChange: () => { stageChanges++; },
+    // prepareView checks isContextLost(): recovery service (e2a3adc) + live GL context (cdf976c)
+    contextRecovery: new LayerContextRecovery(),
+    renderer: mockRenderer,
   });
 
   manager.prepareView(0.5);

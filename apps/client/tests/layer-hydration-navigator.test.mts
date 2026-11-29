@@ -69,7 +69,8 @@ function fixture(t: TestContext, columns: number, deviceMemory = 8) {
   let navigatorRenders = 0;
   let frame = new TestCanvas();
   const renderer = {
-    gl: { MAX_TEXTURE_SIZE: 0, getParameter: () => 16384 },
+    // isContextLost: WebGL context loss checks (cdf976c) query the live context
+    gl: { MAX_TEXTURE_SIZE: 0, getParameter: () => 16384, isContextLost: () => false },
     render({ container, target }: { container: Container; target: RenderTexture }) {
       if (container !== manager.rootContainer) return;
       navigatorRenders++;
