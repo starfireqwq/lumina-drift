@@ -636,7 +636,7 @@ export const HELP_TOPICS: HelpTopic[] = [
   },
   {
     id: 'gesture-long', category: 'touch', title: '長按：輪盤或吸色環',
-    summary: '預設長按畫布叫出快捷輪盤；可在「設定 → 觸控與筆壓」改為長按吸色（附雙色對比色環），也可切換僅觸控筆作畫模式（單指平移或防誤觸）。',
+    summary: '預設長按畫布叫出快捷輪盤；可在「設定 → 觸控與筆壓」改為長按吸色（附雙色對比色環），也可把單指改為平移畫布，或在「防誤觸」選擇僅觸控筆作畫。',
     art: 'long-press',
     keywords: ['長按', '輪盤', '吸色', '滴管', '僅觸控筆', '防誤觸', '單指平移', 'long press', 'radial', 'eyedropper', 'stylus'],
   },
@@ -645,6 +645,12 @@ export const HELP_TOPICS: HelpTopic[] = [
     summary: '三指同時下滑喚出剪貼選單（剪下、複製、複製全部、再製、貼上、清除圖層）；四指輕點切換純畫布全螢幕（再四指輕點或點右上按鈕恢復）。',
     art: 'three-finger-tap',
     keywords: ['三指下滑', '剪貼', '複製全部', '清除圖層', '四指', '全螢幕', '隱藏介面', 'fullscreen', 'clipboard', 'procraft'],
+  },
+  {
+    id: 'palm-rejection-prediction', category: 'touch', title: '防誤觸與筆觸預測',
+    summary: '「設定 → 觸控與筆壓 → 防誤觸」：智慧模式在觸控筆懸浮或落筆後 0.65 秒內不讓單指作畫，用過觸控筆後也會忽略寬或高超過 38px 的手掌接觸；僅觸控筆作畫則讓單指完全不畫。兩種模式都保留雙指復原、三指重做、捏合縮放等多指手勢。Android App 另在原生層攔截系統判定的手掌（TOOL_TYPE_PALM）。「筆觸預測」用瀏覽器提供的預測點（最多 2 點）在筆尖前方畫出淡色筆觸，下一幀就清除重畫；只在本機顯示，不寫入圖層、不傳給隊友，使用橡皮擦、強穩定器（4 以上）、尺規吸附或無縫拼接時自動停用。',
+    art: 'long-press',
+    keywords: ['防誤觸', '手掌', '誤觸', '觸控筆', '僅觸控筆', '筆觸預測', '延遲', '預測', 'palm rejection', 'palm', 'prediction', 'latency', 'stylus', 'apple pencil', 's pen'],
   },
 
   // ---- 介面

@@ -63,9 +63,11 @@ import {
   resetTouchGestureSettings,
   subscribeTouchGestureSettings,
   updateTouchGestureSettings,
+  type PalmRejectionMode,
   type TouchLongPressAction,
   type TouchSingleFingerMode,
 } from '../engine/touchGestures';
+import { getPredictedStrokeEnabled, setPredictedStrokeEnabled, subscribePredictedStroke } from '../engine/predictedStroke';
 import {
   getTabletSnapshot, hasNativeTabletModes, setTabletPreference, startTabletStroke, subscribeTablet, type TabletMotion, type TabletPoint, type TabletStroke,
 } from '../engine/tabletInput';
@@ -256,6 +258,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const quickShapeDelayMs = useSyncExternalStore(subscribeQuickShapeDelayMs, getQuickShapeDelayMs, getQuickShapeDelayMs);
   const touchSimulatedPressure = useSyncExternalStore(subscribeTouchSimulatedPressure, getTouchSimulatedPressure, getTouchSimulatedPressure);
   const touchGestures = useSyncExternalStore(subscribeTouchGestureSettings, getTouchGestureSettings, getTouchGestureSettings);
+  const predictedStroke = useSyncExternalStore(subscribePredictedStroke, getPredictedStrokeEnabled, getPredictedStrokeEnabled);
   const wheelRotation = useSyncExternalStore(subscribeWheelRotationSettings, getWheelRotationSettings, getWheelRotationSettings);
   const autoSave = useSyncExternalStore(subscribeAutoSaveSettings, getAutoSaveSettings, getAutoSaveSettings);
   const perfSettings = useSyncExternalStore(subscribePerformanceSettings, getPerformanceSettings, getPerformanceSettings);
@@ -1556,10 +1559,40 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       >
                         <option value="draw">{t.touchGestures.singleFingerDraw}</option>
                         <option value="pan">{t.touchGestures.singleFingerPan}</option>
-                        <option value="ignore">{t.touchGestures.singleFingerIgnore}</option>
                       </select>
                     </div>
                     <span className="text-[11px] text-neutral-400">{t.touchGestures.singleFingerModeDesc}</span>
+                  </label>
+
+                  <label className="flex flex-col gap-1">
+                    <div className="flex items-center justify-between gap-3">
+                      <span className="font-medium text-neutral-100">{t.touchGestures.palmRejection}</span>
+                      <select
+                        data-setting="touch-palm-rejection"
+                        value={touchGestures.palmRejectionMode}
+                        onChange={(e) => updateTouchGestureSettings({ palmRejectionMode: e.target.value as PalmRejectionMode })}
+                        className="min-w-0 max-w-[60%] rounded-lg border border-neutral-700 bg-neutral-900 px-2 py-1 text-white"
+                      >
+                        <option value="smart">{t.touchGestures.palmRejectionSmart}</option>
+                        <option value="stylus-only">{t.touchGestures.palmRejectionStylusOnly}</option>
+                        <option value="off">{t.touchGestures.palmRejectionOff}</option>
+                      </select>
+                    </div>
+                    <span className="text-[11px] text-neutral-400">{t.touchGestures.palmRejectionDesc}</span>
+                  </label>
+
+                  <label className="flex items-start justify-between gap-3 cursor-pointer">
+                    <span className="flex flex-col gap-0.5">
+                      <span className="font-medium text-neutral-100">{t.touchGestures.predictedStroke}</span>
+                      <span className="text-[11px] text-neutral-400">{t.touchGestures.predictedStrokeDesc}</span>
+                    </span>
+                    <input
+                      type="checkbox"
+                      data-setting="predicted-stroke"
+                      checked={predictedStroke}
+                      onChange={(e) => setPredictedStrokeEnabled(e.target.checked)}
+                      className="mt-0.5 shrink-0"
+                    />
                   </label>
                 </div>
               </section>

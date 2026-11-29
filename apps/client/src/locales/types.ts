@@ -2340,6 +2340,13 @@ export interface Translations {
     singleFingerPan: string;
     singleFingerIgnore: string;
     singleFingerModeDesc: string;
+    palmRejection: string;
+    palmRejectionDesc: string;
+    palmRejectionOff: string;
+    palmRejectionSmart: string;
+    palmRejectionStylusOnly: string;
+    predictedStroke: string;
+    predictedStrokeDesc: string;
     stylusOnlyActiveHint: string;
     resetDefaults: string;
     fullscreenEntered: string;

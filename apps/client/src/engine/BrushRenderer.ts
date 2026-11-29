@@ -753,6 +753,15 @@ export class BrushRenderer {
   }
 
   /**
+   * Tip for the local predicted-stroke overlay (v1.6.0 Phase 2.2): the current brush hardness and
+   * anti-aliasing, drawn on a separate PixiJS container and never stamped into layer tiles.
+   */
+  public getPredictedTipTexture(): Texture {
+    const props = this.getProperties();
+    return this.getPreviewTipTexture(props.hardness ?? 0.8, props.antiAlias ?? 'medium');
+  }
+
+  /**
    * Generates a size-bucketed procedural graphite pencil tip texture with paper grain & pixel-space AA
    */
   private getOrCreatePencilTipEntry(

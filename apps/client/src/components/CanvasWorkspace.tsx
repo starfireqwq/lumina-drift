@@ -122,6 +122,7 @@ import { compressTiles, decodeTiles, warmUpCommitWorkers } from '../engine/commi
 import { commitInOrder, diffTilesAsync, tilesAsync, whenToolCommitsDone } from './workspace/tools/asyncTiles';
 import { BrushProperties, BrushRenderer } from '../engine/BrushRenderer';
 import { StrokePipeline } from '../engine/StrokePipeline';
+import { PredictedStrokeOverlay } from '../engine/predictedStroke';
 import type { QuickShapeCandidate } from '../engine/quickShape';
 import { normalizeTileBytes, TileEngine } from '../engine/TileEngine';
 import { OFFLINE_UNDO_LIMIT, ONLINE_UNDO_LIMIT, ScopedUndoManager } from '../engine/ScopedUndoManager';
@@ -2571,6 +2572,11 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       pipeline.setWrapAround(wrapAroundRef.current);
       pipelineForRender = pipeline;
       pipeline.setOnNeedsRender(scheduleRender);
+      // 6.2 Predicted stroke overlay (getPredictedEvents): local view only, above the layers
+      const predictedOverlay = new PredictedStrokeOverlay(() => brushRenderer.getPredictedTipTexture(), scheduleRender);
+      viewport.canvasContainer.addChild(predictedOverlay.container);
+      pipeline.setPredictedOverlay(predictedOverlay);
+      (window as any).__debugPixi.predictedStroke = predictedOverlay;
       pipeline.setActiveLayer(activeLayerRef.current?.id || null);
       scheduleRender();
 
@@ -9734,7 +9740,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                   currentTool={currentTool}
                   canUndo={canUndoState}
                   canRedo={canRedoState}
-                  stylusOnlyActive={touchGestureSettings.singleFingerMode !== 'draw'}
+                  stylusOnlyActive={touchGestureSettings.singleFingerMode !== 'draw' || touchGestureSettings.palmRejectionMode === 'stylus-only'}
                   onSize={setSizeValue}
                   onOpacity={(opacity) => handleBrushPropsChange({ opacity })}
                   onSizeDrag={setSizeDragging}

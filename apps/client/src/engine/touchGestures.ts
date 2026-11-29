@@ -1,5 +1,12 @@
 export type TouchLongPressAction = 'radial' | 'eyedropper';
+/** 'ignore' is the pre-v1.6 stylus-only switch; it now migrates to palmRejectionMode 'stylus-only'. */
 export type TouchSingleFingerMode = 'draw' | 'pan' | 'ignore';
+/**
+ * off: every finger may paint. smart: a finger is ignored for painting within 650 ms of stylus
+ * hover / contact, and large contacts (> 38 px) are treated as a resting palm once a stylus has been
+ * used. stylus-only: single fingers never paint. Multi-finger gestures always keep working.
+ */
+export type PalmRejectionMode = 'off' | 'smart' | 'stylus-only';
 
 export interface TouchGestureSettings {
   quickPinchToFit: boolean;
@@ -9,6 +16,7 @@ export interface TouchGestureSettings {
   longPressDelayMs: number;
   threeFingerSwipeCopyPaste: boolean;
   singleFingerMode: TouchSingleFingerMode;
+  palmRejectionMode: PalmRejectionMode;
 }
 
 export const TOUCH_GESTURES_KEY = 'atelier_touch_gestures_v1';
@@ -25,6 +33,7 @@ export const DEFAULT_TOUCH_GESTURE_SETTINGS: TouchGestureSettings = {
   longPressDelayMs: 450,
   threeFingerSwipeCopyPaste: true,
   singleFingerMode: 'draw',
+  palmRejectionMode: 'smart',
 };
 
 const clampDelay = (ms: unknown): number => {
@@ -34,9 +43,13 @@ const clampDelay = (ms: unknown): number => {
 
 const isLongPressAction = (v: unknown): v is TouchLongPressAction => v === 'radial' || v === 'eyedropper';
 const isSingleFingerMode = (v: unknown): v is TouchSingleFingerMode => v === 'draw' || v === 'pan' || v === 'ignore';
+const isPalmRejectionMode = (v: unknown): v is PalmRejectionMode => v === 'off' || v === 'smart' || v === 'stylus-only';
 
 export function normalizeTouchGestureSettings(raw: Partial<TouchGestureSettings> | null | undefined): TouchGestureSettings {
   const s = raw ?? {};
+  // Pre-v1.6 "stylus only" lived in singleFingerMode: 'ignore'. It becomes palmRejectionMode
+  // 'stylus-only' (single fingers still never paint) and the finger mode returns to 'draw'.
+  const legacyStylusOnly = s.singleFingerMode === 'ignore';
   return {
     quickPinchToFit: typeof s.quickPinchToFit === 'boolean' ? s.quickPinchToFit : DEFAULT_TOUCH_GESTURE_SETTINGS.quickPinchToFit,
     fourFingerTapFullscreen: typeof s.fourFingerTapFullscreen === 'boolean' ? s.fourFingerTapFullscreen : DEFAULT_TOUCH_GESTURE_SETTINGS.fourFingerTapFullscreen,
@@ -44,9 +57,103 @@ export function normalizeTouchGestureSettings(raw: Partial<TouchGestureSettings>
     longPressAction: isLongPressAction(s.longPressAction) ? s.longPressAction : DEFAULT_TOUCH_GESTURE_SETTINGS.longPressAction,
     longPressDelayMs: clampDelay(s.longPressDelayMs),
     threeFingerSwipeCopyPaste: typeof s.threeFingerSwipeCopyPaste === 'boolean' ? s.threeFingerSwipeCopyPaste : DEFAULT_TOUCH_GESTURE_SETTINGS.threeFingerSwipeCopyPaste,
-    singleFingerMode: isSingleFingerMode(s.singleFingerMode) ? s.singleFingerMode : DEFAULT_TOUCH_GESTURE_SETTINGS.singleFingerMode,
+    singleFingerMode: legacyStylusOnly
+      ? 'draw'
+      : isSingleFingerMode(s.singleFingerMode) ? s.singleFingerMode : DEFAULT_TOUCH_GESTURE_SETTINGS.singleFingerMode,
+    palmRejectionMode: legacyStylusOnly
+      ? 'stylus-only'
+      : isPalmRejectionMode(s.palmRejectionMode) ? s.palmRejectionMode : DEFAULT_TOUCH_GESTURE_SETTINGS.palmRejectionMode,
   };
 }
+
+// ---------- Smart palm rejection (v1.6.0 Phase 2.2) ----------
+
+/** Stylus hover / contact keeps single-finger painting disabled for this long. */
+export const PALM_STYLUS_WINDOW_MS = 650;
+/** Touch contacts wider or taller than this (CSS px) are a resting palm or the side of the hand. */
+export const PALM_LARGE_CONTACT_PX = 38;
+
+export type PalmDecision = 'allow' | 'stylus-recent' | 'large-contact' | 'stylus-only';
+
+export interface PalmPointerSample {
+  pointerType: string;
+  timeStamp: number;
+  width?: number;
+  height?: number;
+  buttons?: number;
+}
+
+/**
+ * Decides whether a single-finger touch may start painting. Pen events (hover, down, move, up)
+ * feed `noteStylus`; touches are checked with `decide`. Callers keep multi-finger gestures on the
+ * normal path: a 'stylus-recent' finger still counts toward 2/3/4-finger taps and pinches, while a
+ * 'large-contact' palm should not join gestures at all.
+ */
+export class SmartPalmRejector {
+  private lastStylusAt = Number.NEGATIVE_INFINITY;
+  private stylusContact = false;
+  private stylusUsed = false;
+  private rejected = { stylusRecent: 0, largeContact: 0, stylusOnly: 0 };
+
+  noteStylus(sample: Pick<PalmPointerSample, 'timeStamp' | 'buttons'>, phase: 'hover' | 'down' | 'move' | 'up' = 'move'): void {
+    this.stylusUsed = true;
+    if (Number.isFinite(sample.timeStamp)) this.lastStylusAt = Math.max(this.lastStylusAt, sample.timeStamp);
+    if (phase === 'down') this.stylusContact = true;
+    else if (phase === 'up') this.stylusContact = false;
+    else if (phase === 'move' && sample.buttons !== undefined) this.stylusContact = (sample.buttons & 1) !== 0;
+  }
+
+  get hasSeenStylus(): boolean {
+    return this.stylusUsed;
+  }
+
+  get stats(): Readonly<{ stylusRecent: number; largeContact: number; stylusOnly: number }> {
+    return this.rejected;
+  }
+
+  /** Contact area (CSS px) larger than the palm threshold. */
+  static isLargeContact(sample: Pick<PalmPointerSample, 'width' | 'height'>): boolean {
+    const width = Number(sample.width) || 0;
+    const height = Number(sample.height) || 0;
+    return width > PALM_LARGE_CONTACT_PX || height > PALM_LARGE_CONTACT_PX;
+  }
+
+  decide(sample: PalmPointerSample, mode: PalmRejectionMode, now = sample.timeStamp): PalmDecision {
+    if (sample.pointerType !== 'touch' || mode === 'off') return 'allow';
+    if (mode === 'stylus-only') {
+      this.rejected.stylusOnly++;
+      return 'stylus-only';
+    }
+    // A pen resting on the glass blocks fingers; a lost pen-up stops counting after 2 s of silence.
+    const sinceStylus = now - this.lastStylusAt;
+    if ((this.stylusContact && sinceStylus <= 2000) || sinceStylus <= PALM_STYLUS_WINDOW_MS) {
+      this.rejected.stylusRecent++;
+      return 'stylus-recent';
+    }
+    if (this.stylusUsed && SmartPalmRejector.isLargeContact(sample)) {
+      this.rejected.largeContact++;
+      return 'large-contact';
+    }
+    return 'allow';
+  }
+
+  /** Large contacts are palms only in smart mode once a stylus has been used on this device. */
+  isPalm(sample: PalmPointerSample, mode: PalmRejectionMode): boolean {
+    const palm = sample.pointerType === 'touch' && mode === 'smart' && this.stylusUsed && SmartPalmRejector.isLargeContact(sample);
+    if (palm) this.rejected.largeContact++;
+    return palm;
+  }
+
+  reset(): void {
+    this.lastStylusAt = Number.NEGATIVE_INFINITY;
+    this.stylusContact = false;
+    this.stylusUsed = false;
+    this.rejected = { stylusRecent: 0, largeContact: 0, stylusOnly: 0 };
+  }
+}
+
+/** One rejector per page: stylus activity anywhere on the canvas arms it for every finger. */
+export const palmRejector = new SmartPalmRejector();
 
 function readStoredSettings(): TouchGestureSettings {
   try {

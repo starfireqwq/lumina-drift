@@ -9,6 +9,13 @@ import { getQuickShapeDelayMs, getQuickShapeEnabled } from './inputPreferences';
 import { adjustQuickShapeByPointer, buildQuickShapeDabs, recognizeQuickShape, sampleQuickShapePoints,
   type QuickShapeCandidate, type QuickShapeKind, type QuickShapePoint } from './quickShape';
 import { getWrappedStampPoints } from './wrapAround';
+import {
+  filterPredictedSamples,
+  getPredictedStrokeEnabled,
+  MAX_PREDICTION_STABILIZER_LEVEL,
+  readPredictedEvents,
+  type PredictedStrokeOverlay,
+} from './predictedStroke';
 
 /** When the pen was there (same clock as performance.now); some synthetic events report 0 */
 const eventTime = (e: { timeStamp?: number }) => (e.timeStamp && e.timeStamp > 0 ? e.timeStamp : performance.now());
@@ -118,6 +125,11 @@ export class StrokePipeline {
   private lastPreviewEmitTime: number = 0;
   private previewIntervalMs: number = 24; // ~40Hz streaming for smooth live preview
 
+  /** Local-only getPredictedEvents() overlay (never stamped into tiles or sent to other painters) */
+  private predictedOverlay: PredictedStrokeOverlay | null = null;
+  /** Diameter of the latest emitted dab: the predicted overlay continues the stroke at that width */
+  private lastDabSize = 0;
+
   constructor(
     brushRenderer: BrushRenderer,
     layerManager: LayerManager,
@@ -128,6 +140,42 @@ export class StrokePipeline {
     this.layerManager = layerManager;
     this.viewport = viewport;
     this.callbacks = callbacks;
+  }
+
+  public setPredictedOverlay(overlay: PredictedStrokeOverlay | null) {
+    this.predictedOverlay?.clear();
+    this.predictedOverlay = overlay;
+  }
+
+  /**
+   * Draws up to two getPredictedEvents() samples ahead of the latest real contact sample.
+   * Skipped for erasers, strong stabilizers, ruler snapping and wrap-around painting, where the
+   * committed stroke does not follow the raw pointer.
+   */
+  private updatePrediction(event: PointerEvent, motion: TabletMotion) {
+    const overlay = this.predictedOverlay;
+    if (!overlay) return;
+    const props = this.strokeProps;
+    const last = motion.runs.at(-1)?.at(-1);
+    const ruler = RulerManager.getInstance().state;
+    const rulerSnaps = props?.snapToRuler !== false && ruler.mode !== 'off' && ruler.mode !== 'symmetry' &&
+      ruler.boundSource?.enabled !== false;
+    if (!last || motion.lifted || !props || props.isEraser || this.eraserProps || this.strokeWrapAroundEnabled ||
+        (props.stabilizerLevel ?? 0) > MAX_PREDICTION_STABILIZER_LEVEL || rulerSnaps || !getPredictedStrokeEnabled()) {
+      overlay.clear();
+      return;
+    }
+    const predicted = filterPredictedSamples(last, readPredictedEvents(event));
+    if (!predicted.length) {
+      overlay.clear();
+      return;
+    }
+    const from = this.viewport.screenToCanvas(last.clientX, last.clientY);
+    overlay.show(from, predicted.map((p) => this.viewport.screenToCanvas(p.clientX, p.clientY)), {
+      color: props.color,
+      size: this.lastDabSize > 0 ? this.lastDabSize : props.size,
+      opacity: props.opacity,
+    });
   }
 
   public setActiveLayer(layerId: string | null) {
@@ -197,6 +245,8 @@ export class StrokePipeline {
 
     const count = Math.floor(dabsArray.length / FLOATS_PER_DAB);
     const props = this.eraserProps ?? this.brushRenderer.getProperties();
+    if (count > 0) this.lastDabSize = dabsArray[(count - 1) * FLOATS_PER_DAB + 2];
+    else if (isStart) this.lastDabSize = 0;
 
     if (count > 0 && this.activeLayerId) {
       const layerItem = this.layerManager.getLayerItem(this.activeLayerId);
@@ -593,8 +643,11 @@ export class StrokePipeline {
     if (!this.isDrawing || !tablet || tablet.pointerId !== e.pointerId) return;
 
     this.quickShapeShift = e.shiftKey;
-    const motion = tablet.contactPoints('nativeEvent' in e ? e.nativeEvent : e);
+    const native = 'nativeEvent' in e ? e.nativeEvent : e;
+    // Every contact sample between frames (getCoalescedEvents / pointerrawupdate, pen and touch alike)
+    const motion = tablet.contactPoints(native);
     if (this.quickShapeCurrent) {
+      this.predictedOverlay?.clear();
       if (motion.lifted) this.finishInterruptedStroke(tablet.pointerId);
       else this.adjustQuickShape(e.clientX, e.clientY);
       return;
@@ -608,10 +661,13 @@ export class StrokePipeline {
         this.touchMotion.push(...samples);
         this.onNeedsRender?.();
       }
+      this.updatePrediction(native, motion);
       return;
     }
     this.flushTouchMotion();
     this.applyMotion(tablet, motion);
+    if (this.isDrawing) this.updatePrediction(native, motion);
+    else this.predictedOverlay?.clear();
   }
 
   private flushTouchMotion() {
@@ -788,6 +844,7 @@ export class StrokePipeline {
   public finishInterruptedStroke(pointerId: number) {
     const tablet = this.tabletStroke;
     if (!this.isDrawing || !tablet || tablet.pointerId !== pointerId) return;
+    this.predictedOverlay?.clear();
     this.flushTouchMotion();
     this.isDrawing = false;
     this.clearPendingRelease();
@@ -852,6 +909,7 @@ export class StrokePipeline {
   }
 
   private completePointerUp(tablet: TabletStroke, e: PointerEvent) {
+    this.predictedOverlay?.clear();
     this.clearPendingRelease();
     const motion = tablet.contactPoints(e);
     if (tablet.hasNativeMotion) {
@@ -925,6 +983,7 @@ export class StrokePipeline {
   }
 
   public cancelStroke() {
+    this.predictedOverlay?.clear();
     this.clearQuickShape(true);
     this.touchMotion.length = 0;
     if (this.strokeInk) this.layerManager.releaseStrokeInk(this.strokeInk);

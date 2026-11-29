@@ -10,6 +10,7 @@ import {
   classifyMultiFingerTap,
   detectThreeFingerSwipeDown,
   getTouchGestureSettings,
+  palmRejector,
   QuickPinchTracker,
   RAPID_UNDO_HOLD_DELAY_MS,
   RAPID_UNDO_REPEAT_MS,
@@ -148,6 +149,8 @@ export function useCanvasPointer(ctx: ToolContext, tools: CanvasTools, deps: Poi
   // Long press opens the radial menu or live eyedropper loupe; the press is held back until it moves or lifts
   const radialLongPressTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const pendingTouchDownRef = useRef<PointerEvent | null>(null);
+  /** Touch pointers smart palm rejection kept from painting (they may still join multi-finger gestures) */
+  const palmPointersRef = useRef<Set<number>>(new Set());
   const pendingSingleFingerPanRef = useRef<{ pointerId: number; x: number; y: number } | null>(null);
   const radialTouchRef = useRef<number | null>(null);
   const eyedropperTouchRef = useRef<{
@@ -299,6 +302,7 @@ export function useCanvasPointer(ctx: ToolContext, tools: CanvasTools, deps: Poi
     if ((isTransformActive || resizeModalOpenRef?.current) && e.button !== 1 && !isSpacePressedRef.current && currentTool !== 'hand') return;
     if (e.pointerType === 'mouse' && e.button === 2) return;
     if (e.pointerType === 'pen' && e.button !== 0 && e.button !== 5 && !hasDrawingContact(e)) return;
+    if (e.pointerType === 'pen') palmRejector.noteStylus(e.nativeEvent, 'down');
     const tail = tailRef.current;
     if (tail) finishTail(tail.id);
     if (e.button === 0 || e.button === 5) updateBrushCursor(e.clientX, e.clientY);
@@ -324,6 +328,14 @@ export function useCanvasPointer(ctx: ToolContext, tools: CanvasTools, deps: Poi
       eyedropperTouchRef.current = null;
       quickPinchRef.current = null;
       clearRapidTimers();
+      palmPointersRef.current.clear();
+    }
+
+    // Smart palm rejection: a large contact after stylus use is a resting palm. It never paints and
+    // never joins a multi-finger gesture (a palm plus a finger must not become a pinch).
+    if (e.pointerType === 'touch' && palmRejector.isPalm(e.nativeEvent, getTouchGestureSettings().palmRejectionMode)) {
+      palmPointersRef.current.add(e.pointerId);
+      return;
     }
 
     // Stylus / Samsung S-Pen is a dedicated drawing instrument
@@ -427,6 +439,12 @@ export function useCanvasPointer(ctx: ToolContext, tools: CanvasTools, deps: Poi
       const gestures = getTouchGestureSettings();
       // Stylus-only mode: ignore single-finger touch completely (multi-finger gestures still work above)
       if (gestures.singleFingerMode === 'ignore') {
+        return;
+      }
+      // Palm rejection (smart: within 650 ms of stylus activity; stylus-only: always). The finger stays
+      // listed, so a second finger still turns it into a two-finger undo / pinch.
+      if (gestures.singleFingerMode !== 'pan' && palmRejector.decide(e.nativeEvent, gestures.palmRejectionMode) !== 'allow') {
+        palmPointersRef.current.add(e.pointerId);
         return;
       }
       const down = e.nativeEvent;
@@ -667,6 +685,8 @@ export function useCanvasPointer(ctx: ToolContext, tools: CanvasTools, deps: Poi
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    // Pen hover and contact both arm smart palm rejection
+    if (e.pointerType === 'pen') palmRejector.noteStylus(e.nativeEvent, 'move');
     const tail = tailRef.current;
     if (tail?.id === e.pointerId) {
       if (!hasDrawingContact(e) || filterModalOpenRef.current || radialMenuOpenRef.current || desktopPopupOpenRef.current) {
@@ -786,6 +806,9 @@ export function useCanvasPointer(ctx: ToolContext, tools: CanvasTools, deps: Poi
         return;
       }
 
+      // A finger kept from painting by palm rejection never drives a tool (lasso points, strokes…)
+      if (palmPointersRef.current.has(e.pointerId)) return;
+
       // Stylus-only single-finger pan mode: promote to pan once moved past slop
       const pendingPan = pendingSingleFingerPanRef.current;
       if (pendingPan?.pointerId === e.pointerId) {
@@ -887,6 +910,8 @@ export function useCanvasPointer(ctx: ToolContext, tools: CanvasTools, deps: Poi
   };
 
   const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.pointerType === 'pen') palmRejector.noteStylus(e.nativeEvent, 'up');
+    palmPointersRef.current.delete(e.pointerId);
     if (finishTail(e.pointerId, e.nativeEvent)) return;
     if (!activePointersRef.current.has(e.pointerId)) return;
     const cancelled = e.type === 'pointercancel';

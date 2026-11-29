@@ -127,6 +127,8 @@ function createPipelineFixture(stabilizerLevel = 4, size = 36) {
   };
   const viewport = {
     screenToCanvas: (x: number, y: number) => ({ x, y }),
+    // QuickShape hold tracking reads the zoom (added after this fixture was written)
+    getState: () => ({ zoom: 1 }),
   };
   const pipeline = new StrokePipeline(brushRenderer as any, layerManager as any, viewport as any, {
     onCommitStroke: (data) => {
