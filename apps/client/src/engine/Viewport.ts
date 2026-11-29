@@ -198,10 +198,12 @@ export class CanvasViewport {
     const x = clientX - (rect?.left ?? 0);
     const y = clientY - (rect?.top ?? 0);
     const ratio = newZoom / this.state.zoom;
-    const position = this.canvasContainer.position;
-    // Scaling about the pointer also preserves its anchor when rotated or mirrored.
-    this.state.panX = x + (position.x - x) * ratio;
-    this.state.panY = y + (position.y - y) * ratio;
+    // Scaling about the pointer also preserves its anchor when rotated or mirrored. Scale the stored
+    // pan, not the displayed position: at 1:1 updateTransform rounds the display origin to the pixel
+    // grid, and feeding that rounding back into the state shifted the anchor (up to half a canvas
+    // pixel per pass through 100%, i.e. ~16 screen px at 3200%).
+    this.state.panX = x + (this.state.panX - x) * ratio;
+    this.state.panY = y + (this.state.panY - y) * ratio;
     this.state.zoom = newZoom;
     this.updateTransform();
   }
