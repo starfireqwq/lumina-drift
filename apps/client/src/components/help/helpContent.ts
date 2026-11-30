@@ -123,6 +123,18 @@ export function getFilterCompareHelpTopic(t: Translations): HelpTopic {
   };
 }
 
+export function getExportProtectHelpTopic(t: Translations): HelpTopic {
+  const p = t.exportProtect;
+  return {
+    id: 'export-protect',
+    category: 'files',
+    title: p.title,
+    summary: p.help.summary,
+    steps: [p.help.watermark, p.help.presets, p.help.noise],
+    keywords: [p.title, p.watermark, p.noise, p.layoutTile, 'watermark', 'signature', 'noise', 'AI', '浮水印', '水印', '透かし'],
+  };
+}
+
 export function getHistoryHelpTopic(t: Translations): HelpTopic {
   const h = t.history;
   return {
@@ -882,6 +894,7 @@ export function getHelpTopics(t: Translations): HelpTopic[] {
     getAdjustmentHelpTopic(t), getAutoActionsHelpTopic(t), getSoftProofHelpTopic(t), getKraExportHelpTopic(t),
     getLayerSearchHelpTopic(t), getMirrorViewHelpTopic(t), getHistoryHelpTopic(t), getWorkspacePresetsHelpTopic(t),
     getStrokeTaperHelpTopic(t), getPaperTextureHelpTopic(t), getGamutMaskHelpTopic(t), getFilterCompareHelpTopic(t),
+    getExportProtectHelpTopic(t),
   ];
 }
 

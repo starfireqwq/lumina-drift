@@ -3055,6 +3055,55 @@ export interface Translations {
     };
   };
 
+  exportProtect: {
+    title: string;
+    watermark: string;
+    watermarkHint: string;
+    kindText: string;
+    kindImage: string;
+    text: string;
+    textPlaceholder: string;
+    color: string;
+    chooseImage: string;
+    clearImage: string;
+    imageHint: string;
+    imageTooLarge: string;
+    imageInvalid: string;
+    layout: string;
+    layoutCorner: string;
+    layoutTile: string;
+    corners: {
+      topLeft: string;
+      topRight: string;
+      bottomLeft: string;
+      bottomRight: string;
+    };
+    angle: string;
+    opacity: string;
+    size: string;
+    spacing: string;
+    preview: string;
+    presets: string;
+    presetNone: string;
+    presetName: string;
+    savePreset: string;
+    deletePreset: string;
+    noise: string;
+    noiseHint: string;
+    noiseLevels: {
+      off: string;
+      low: string;
+      medium: string;
+      high: string;
+    };
+    help: {
+      summary: string;
+      watermark: string;
+      presets: string;
+      noise: string;
+    };
+  };
+
   help: {
     centerTitle: string;
     shortcuts: string;

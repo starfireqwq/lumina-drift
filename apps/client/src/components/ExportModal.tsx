@@ -25,6 +25,10 @@ import { usePaperTexture } from '../engine/paperTexture';
 import { isPaperTextureVisible } from '@atelier/shared';
 import { AtelierSwitch } from './AtelierSwitch';
 import { OverlayPresence } from './OverlayPresence';
+import { ExportProtectionPanel } from './ExportProtectionPanel';
+import {
+  isWatermarkActive, loadExportProtection, prepareWatermarkMark, saveExportProtection, type ExportProtectionSettings,
+} from '../engine/exportWatermark';
 import { LuminaProjectEngine } from '../engine/LuminaProjectEngine';
 import { getSoftProofStore, useSoftProof } from '../engine/color/softProofStore';
 import { useI18n } from '../context/I18nContext';
@@ -63,6 +67,12 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   // 用紙紋理: flat exports can bake this viewer's paper grain in (on by default when a grain is shown)
   const paperTexture = usePaperTexture(canvas?.id);
   const [bakePaper, setBakePaper] = useState(true);
+  // 作品保護: watermark and Noise Shield for flat exports (remembered on this device)
+  const [protection, setProtection] = useState<ExportProtectionSettings>(loadExportProtection);
+  const updateProtection = (next: ExportProtectionSettings) => {
+    setProtection(next);
+    saveExportProtection(next);
+  };
   const [isExporting, setIsExporting] = useState<boolean>(false);
   const [exportSuccess, setExportSuccess] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
@@ -285,7 +295,15 @@ export const ExportModal: React.FC<ExportModalProps> = ({
 
       const safeTitle = (canvas.title || 'atelier_artwork').replace(/[\\/:*?"<>|]/g, '_');
       const icc = ICC_EMBED_FORMATS.has(selectedFormat) ? resolveIccEmbedChoice(iccValue, rgbProfiles) : null;
-      const finish: ExportImageFinish = { paper: canBakePaper && bakePaper ? paperTexture : null };
+      const flat = FLAT_IMAGE_FORMATS.has(selectedFormat);
+      const mark = flat && isWatermarkActive(protection.watermark)
+        ? await prepareWatermarkMark(protection.watermark, canvas.width, canvas.height) : null;
+      const seed = crypto.getRandomValues(new Uint32Array(1))[0] | 0;
+      const finish: ExportImageFinish = {
+        paper: canBakePaper && bakePaper ? paperTexture : null,
+        watermark: mark ? { settings: protection.watermark, mark } : null,
+        noise: flat && protection.noise !== 'off' ? { level: protection.noise, seed } : null,
+      };
       let blob: Blob;
       let filename: string;
 
@@ -732,6 +750,9 @@ export const ExportModal: React.FC<ExportModalProps> = ({
             </span>
             <AtelierSwitch testId="export-paper-bake-toggle" checked={bakePaper} label={t.paperTexture.exportBake} onChange={setBakePaper} />
           </div>
+        </OverlayPresence>
+        <OverlayPresence open={FLAT_IMAGE_FORMATS.has(selectedFormat)} kind="popover">
+          <ExportProtectionPanel value={protection} onChange={updateProtection} aspect={canvas.width / Math.max(1, canvas.height)} />
         </OverlayPresence>
         {error && <p role="alert" className="rounded-md border border-rose-700 bg-rose-950/60 px-2.5 py-2 text-rose-200">{t.export.exportFailed}：{error}</p>}
       </div>

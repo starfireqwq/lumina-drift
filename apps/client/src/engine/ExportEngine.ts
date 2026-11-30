@@ -18,6 +18,7 @@ import { writePsd, Psd, Layer as PsdLayer } from 'ag-psd';
 
 import { canEmbedIccInRgbImage, crc32, embedIccInJpeg, embedIccInPng, type IccEmbedChoice } from './color/iccEmbed';
 import { bakePaperTextureIntoCanvas } from './paperTexture';
+import { applyExportProtection, type NoiseShieldLevel, type WatermarkRaster, type WatermarkSettings } from './exportWatermark';
 import type { CanvasPaperTexture } from '@atelier/shared';
 import { applyLayerEffectsToCanvas, LayerCanvasItem, LayerTree, compositeLayers, isAdjustmentItem, maskCoverage } from './layerComposite';
 import { encodeKraDocument, KRA_MIMETYPE, type KraMaskCrop, type KraNodeInput } from './kraEncoder';
@@ -70,6 +71,10 @@ export type { LayerCanvasItem } from './layerComposite';
 export interface ExportImageFinish {
   /** 用紙紋理 to bake (this viewer's setting), or null / left out for none */
   paper?: Partial<CanvasPaperTexture> | null;
+  /** 浮水印: the settings and the mark already rasterised at its final size */
+  watermark?: { settings: WatermarkSettings; mark: WatermarkRaster } | null;
+  /** 抗 AI 微擾 (Noise Shield), applied last so it also covers the watermark */
+  noise?: { level: NoiseShieldLevel; seed: number } | null;
 }
 
 export interface AnimationVideoExportOptions {
@@ -303,6 +308,7 @@ export class ExportEngine {
   public static applyImageFinish(canvas: HTMLCanvasElement, finish?: ExportImageFinish | null): void {
     if (!finish) return;
     if (finish.paper) bakePaperTextureIntoCanvas(canvas, finish.paper);
+    if (finish.watermark || finish.noise) applyExportProtection(canvas, { watermark: finish.watermark, noise: finish.noise });
   }
 
   /** Merges the layers into one picture the way the editor draws them (see layerComposite) */
