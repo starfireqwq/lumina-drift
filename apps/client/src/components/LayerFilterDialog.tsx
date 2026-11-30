@@ -1,6 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react';
 import { ArrowLeft, ArrowUpRight, Check, ChevronDown, Crosshair, Puzzle, RotateCcw, SlidersHorizontal, Star, X } from 'lucide-react';
-import type { FilterValues } from '@atelier/shared';
+import { levelsLut, type FilterValues } from '@atelier/shared';
 import {
   defaultFilterValues, filterFitsLayer, filterGroupLabel, filterGroupsInUse, filterLabel, filterParamLabel, filterPointParam,
   filterSectionLabel, filtersInGroup, getFilter, getFilterRegistryVersion, loadFilterValues, paramShown, saveFilterValues, snapRange,
@@ -14,6 +14,10 @@ import { FilterTargetBar, type FilterTargetOptions } from './FilterTargetBar';
 import { ToolWindow } from './workspace/ToolWindow';
 import { usePhoneLayout } from './workspace/dockStore';
 import { useI18n } from '../context/I18nContext';
+import { ChannelHistogram } from './ChannelHistogram';
+import { AtelierSwitch } from './AtelierSwitch';
+import type { HistogramSample } from '../engine/color/histogram';
+import { filterSplit, useFilterSplit } from '../engine/filterSplit';
 
 interface Props {
   filterId: string | null;
@@ -22,6 +26,8 @@ interface Props {
   layerType?: string;
   /** The layer's tone counts (levels), once the first preview has counted them */
   histogram?: Uint32Array | null;
+  /** A ≤ 65 536-pixel sample of the layer: the levels window draws live L / R / G / B histograms from it */
+  histogramSample?: HistogramSample | null;
   busy: boolean;
   /** The preview is still being worked out (a quick draft shows meanwhile on a big layer) */
   refining?: boolean;
@@ -55,7 +61,7 @@ const readGroup = (groups: FilterGroup[]) => {
 };
 
 export function LayerFilterDialog({
-  filterId, layerName, layerType, histogram, busy, refining = false, target,
+  filterId, layerName, layerType, histogram, histogramSample, busy, refining = false, target,
   onReadThumbnail, onStartPoint, onChoose, onBack, onPreview, onPreviewJob, onApply, onApplyJob, onClose, embedded,
 }: Props) {
   const { t, language } = useI18n();
@@ -397,11 +403,14 @@ export function LayerFilterDialog({
               </button>
             </div>
           )}
+          <FilterSplitRow />
           {definition.hint && <p className="text-neutral-300">{t.filters[definition.hint]}</p>}
           {definition.id === 'colorAdjust' && (
             <ColorPresetStrip values={values} busy={busy} phone={phone} onPick={(next) => setValues((current) => ({ ...current, ...next }))} />
           )}
-          {definition.histogram && <ToneHistogram data={histogram ?? null} values={values} />}
+          {definition.histogram && (histogramSample
+            ? <LevelsChannelHistogram sample={histogramSample} values={values} />
+            : <ToneHistogram data={histogram ?? null} values={values} />)}
           {definition.params.filter((param) => paramShown(param, values)).map((param, index, shown) => {
             const sectionText = filterSectionLabel(param, t);
             const prevSectionText = index > 0 ? filterSectionLabel(shown[index - 1], t) : '';
@@ -515,6 +524,34 @@ function ColorPresetStrip({ values, busy, phone, onPick }: {
       </div>
     </div>
   );
+}
+
+/** 處理前｜處理後: the switch for the draggable split line on the canvas preview */
+function FilterSplitRow() {
+  const { t } = useI18n();
+  const split = useFilterSplit();
+  return (
+    <div className="flex min-w-0 items-center justify-between gap-2 text-[11px] text-neutral-300" data-testid="filter-split-row">
+      <span className="min-w-0 truncate" title={t.filterSplit.toggleHint}>{t.filterSplit.toggle}</span>
+      <AtelierSwitch testId="filter-split-toggle" checked={split.enabled} label={t.filterSplit.toggle} title={t.filterSplit.toggleHint}
+        onChange={(enabled) => filterSplit.set({ enabled })} />
+    </div>
+  );
+}
+
+/** Levels: the layer's L / R / G / B tones (bars) and, live, the result of the current settings (line) */
+function LevelsChannelHistogram({ sample, values }: { sample: HistogramSample; values: FilterValues }) {
+  const lo = numberOr(values.inBlack, 0);
+  const hi = Math.max(lo + 1, numberOr(values.inWhite, 255));
+  const mid = numberOr(values.midtones, 0);
+  const outBlack = numberOr(values.outBlack, 0);
+  const outWhite = numberOr(values.outWhite, 255);
+  const luts = useMemo(() => {
+    const lut = levelsLut(lo, hi, mid, outBlack, outWhite);
+    return { r: lut, g: lut, b: lut };
+  }, [lo, hi, mid, outBlack, outWhite]);
+  const markers = useMemo(() => ({ lo, hi, mid: lo + (hi - lo) * Math.pow(0.5, Math.pow(3, mid / 100)) }), [lo, hi, mid]);
+  return <ChannelHistogram sample={sample} luts={luts} markers={markers} testId="filter-histogram" />;
 }
 
 /**

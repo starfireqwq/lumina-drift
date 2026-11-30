@@ -2996,6 +2996,65 @@ export interface Translations {
     };
   };
 
+  gamutMask: {
+    title: string;
+    toggleHint: string;
+    preset: string;
+    presets: {
+      complementary: string;
+      analogous: string;
+      triad: string;
+      splitComplementary: string;
+      atmosphere: string;
+    };
+    rotation: string;
+    snap: string;
+    snapHint: string;
+    mapAria: string;
+    outside: string;
+    help: {
+      summary: string;
+      use: string;
+      snap: string;
+      local: string;
+    };
+  };
+
+  channelHistogram: {
+    title: string;
+    channel: string;
+    channels: {
+      luminance: string;
+      r: string;
+      g: string;
+      b: string;
+    };
+    short: {
+      luminance: string;
+      r: string;
+      g: string;
+      b: string;
+    };
+    liveHint: string;
+    help: {
+      summary: string;
+      live: string;
+    };
+  };
+
+  filterSplit: {
+    toggle: string;
+    toggleHint: string;
+    before: string;
+    after: string;
+    handle: string;
+    helpTitle: string;
+    help: {
+      summary: string;
+      use: string;
+    };
+  };
+
   help: {
     centerTitle: string;
     shortcuts: string;

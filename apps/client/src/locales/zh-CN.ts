@@ -3007,6 +3007,65 @@ export const zhCN: Translations = {
     },
   },
 
+  gamutMask: {
+    title: '色域遮罩',
+    toggleHint: '在色轮上框出这张画要用的色彩范围，范围外会调暗',
+    preset: '形状',
+    presets: {
+      complementary: '互补',
+      analogous: '类比',
+      triad: '三元组',
+      splitComplementary: '分割互补',
+      atmosphere: '氛围主色',
+    },
+    rotation: '旋转',
+    snap: '取色吸附',
+    snapHint: '在色轮上选到范围外的颜色时，自动移到最接近的范围内颜色',
+    mapAria: '色域遮罩：色相与饱和度圆盘',
+    outside: '当前颜色在遮罩外',
+    help: {
+      summary: '在色相／饱和度圆盘上用多边形框出可用的颜色，帮助整张画的配色统一。',
+      use: '在色轮下方打开「色域遮罩」，选择互补、类比、三元组、分割互补或氛围主色，再拖动「旋转」把范围转到想要的色相；色环与色块中范围外的部分会调暗。',
+      snap: '打开「取色吸附」后，在色轮上点到范围外的颜色会自动移到最近的范围内颜色，明度不变；在方块里拖动时只调整饱和度，色相不会跳动。',
+      local: '色域遮罩只保存在这台设备，不会改动画布，也不会传给房间里的其他人。',
+    },
+  },
+
+  channelHistogram: {
+    title: '直方图',
+    channel: '通道',
+    channels: {
+      luminance: '明度',
+      r: '红',
+      g: '绿',
+      b: '蓝',
+    },
+    short: {
+      luminance: 'L',
+      r: 'R',
+      g: 'G',
+      b: 'B',
+    },
+    liveHint: '线条是当前设置应用后的结果',
+    help: {
+      summary: '色阶与曲线窗口会显示图层的明度／红／绿／蓝 256 阶直方图。',
+      live: '柱条是图层原本的分布，线条是当前设置应用后的结果；拖动滑块或曲线时实时更新。',
+    },
+  },
+
+  filterSplit: {
+    toggle: '分屏对比',
+    toggleHint: '在画布上用一条可拖动的线比较处理前与处理后',
+    before: '处理前',
+    after: '处理后',
+    handle: '拖动比较处理前后',
+    helpTitle: '直方图与滤镜分屏对比',
+    help: {
+      summary: '调整滤镜时，可以看实时直方图，也能在画布上左右对比处理前后。',
+      use: '在滤镜或曲线窗口打开「分屏对比」，拖动画布上的线（或用方向键）移动分界；左边是处理前、右边是处理后，应用时不受影响。',
+    },
+  },
+
   help: {
     centerTitle: '帮助中心与操作指南',
     shortcuts: '键盘快捷键指南',

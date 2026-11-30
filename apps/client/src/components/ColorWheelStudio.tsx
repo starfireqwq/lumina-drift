@@ -1,4 +1,18 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { gamutMaxSaturation, gamutSaturationRanges, snapHsvToGamut, useGamutMask } from '../engine/color/gamutMask';
+import { GamutMaskControls } from './GamutMaskControls';
+
+/** Saturation spans NOT allowed for a hue: the gaps between the mask's ranges inside 0..1 */
+function gamutGaps(ranges: Array<[number, number]>): Array<[number, number]> {
+  const gaps: Array<[number, number]> = [];
+  let at = 0;
+  for (const [lo, hi] of ranges) {
+    if (lo > at + 1e-6) gaps.push([at, lo]);
+    at = Math.max(at, hi);
+  }
+  if (at < 1 - 1e-6) gaps.push([at, 1]);
+  return gaps;
+}
 import {
   Pipette,
   RotateCcw,
@@ -139,6 +153,10 @@ export const ColorWheelStudio: React.FC<ColorWheelStudioProps> = React.memo(({
   const showWheel = single || tab === 'wheel';
 
   const wheelCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  // 色域遮罩 (this viewer's setting): dims what is outside it and, with snap on, pulls wheel picks in
+  const gamut = useGamutMask();
+  const gamutRef = useRef(gamut);
+  gamutRef.current = gamut;
   const isDraggingWheel = useRef(false);
   const isDraggingSquare = useRef(false);
 
@@ -269,6 +287,19 @@ export const ColorWheelStudio: React.FC<ColorWheelStudioProps> = React.memo(({
       ctx.fill();
     }
 
+    // Gamut mask: each hue on the ring darkens by how little saturation the mask leaves it
+    if (gamut.enabled) {
+      for (let angle = 0; angle < 360; angle += 2) {
+        const dim = 0.72 * (1 - gamutMaxSaturation(angle + 1, gamut));
+        if (dim < 0.01) continue;
+        ctx.beginPath();
+        ctx.arc(CENTER, CENTER, OUTER_R + 0.5, ((angle - 0.2) * Math.PI) / 180, ((angle + 2.2) * Math.PI) / 180);
+        ctx.arc(CENTER, CENTER, INNER_R - 0.5, ((angle + 2.2) * Math.PI) / 180, ((angle - 0.2) * Math.PI) / 180, true);
+        ctx.fillStyle = `rgba(0,0,0,${dim.toFixed(3)})`;
+        ctx.fill();
+      }
+    }
+
     // Indicator for current Hue on outer ring
     const curHue = hsv[0];
     const hueRad = (curHue * Math.PI) / 180;
@@ -337,6 +368,23 @@ export const ColorWheelStudio: React.FC<ColorWheelStudioProps> = React.memo(({
       ctx.strokeStyle = 'rgba(255,255,255,0.22)';
       ctx.stroke();
 
+      // Gamut mask: saturation is constant along lines from the black corner, so each disallowed
+      // span is a wedge from black to the pure-hue / white edge
+      if (gamut.enabled) {
+        const at = (s: number) => [tri.w[0] + (tri.c[0] - tri.w[0]) * s, tri.w[1] + (tri.c[1] - tri.w[1]) * s];
+        ctx.fillStyle = 'rgba(0,0,0,0.62)';
+        for (const [lo, hi] of gamutGaps(gamutSaturationRanges(curHue, gamut))) {
+          const [ax, ay] = at(lo);
+          const [bx, by] = at(hi);
+          ctx.beginPath();
+          ctx.moveTo(tri.k[0], tri.k[1]);
+          ctx.lineTo(ax, ay);
+          ctx.lineTo(bx, by);
+          ctx.closePath();
+          ctx.fill();
+        }
+      }
+
       // Cursor dot from barycentric weights
       const [wc, ww, wk] = hsvToBarycentric(hsv[1], hsv[2]);
       const tx = wc * tri.c[0] + ww * tri.w[0] + wk * tri.k[0];
@@ -375,6 +423,24 @@ export const ColorWheelStudio: React.FC<ColorWheelStudioProps> = React.memo(({
       ctx.strokeStyle = 'rgba(255,255,255,0.2)';
       ctx.strokeRect(sx, sy, SQUARE_SIZE, SQUARE_SIZE);
 
+      // Gamut mask: columns (saturations) this hue may not use are dimmed, the edges marked
+      if (gamut.enabled) {
+        const ranges = gamutSaturationRanges(curHue, gamut);
+        ctx.fillStyle = 'rgba(0,0,0,0.62)';
+        for (const [lo, hi] of gamutGaps(ranges)) ctx.fillRect(sx + lo * SQUARE_SIZE, sy, (hi - lo) * SQUARE_SIZE, SQUARE_SIZE);
+        ctx.strokeStyle = 'rgba(255,255,255,0.85)';
+        ctx.lineWidth = 1;
+        for (const [lo, hi] of ranges) {
+          for (const edge of [lo, hi]) {
+            if (edge <= 1e-6 || edge >= 1 - 1e-6) continue;
+            ctx.beginPath();
+            ctx.moveTo(sx + edge * SQUARE_SIZE, sy);
+            ctx.lineTo(sx + edge * SQUARE_SIZE, sy + SQUARE_SIZE);
+            ctx.stroke();
+          }
+        }
+      }
+
       // Indicator for current S, V in square
       const svX = sx + hsv[1] * SQUARE_SIZE;
       const svY = sy + (1 - hsv[2]) * SQUARE_SIZE;
@@ -387,7 +453,7 @@ export const ColorWheelStudio: React.FC<ColorWheelStudioProps> = React.memo(({
       ctx.strokeStyle = '#000000';
       ctx.stroke();
     }
-  }, [hsv, wheelMode, isOpen, showWheel, uiScale, WHEEL_SIZE]);
+  }, [hsv, wheelMode, isOpen, showWheel, uiScale, WHEEL_SIZE, gamut]);
 
   // Pointer interactions on Canvas with accurate CSS-to-Canvas coordinate projection
   const handleCanvasPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
@@ -470,8 +536,8 @@ export const ColorWheelStudio: React.FC<ColorWheelStudioProps> = React.memo(({
     if (angle < 0) angle += 360;
 
     const cur = hsvRef.current;
-    const newHsv: [number, number, number] = [angle, cur[1], cur[2]];
-    slotHueRef.current[activeSlot] = angle;
+    const newHsv = snapHsvToGamut([angle, cur[1], cur[2]], gamutRef.current);
+    slotHueRef.current[activeSlot] = newHsv[0];
     hsvRef.current = newHsv;
     setHsv(newHsv);
     const [r, g, b] = hsvToRgb(newHsv[0], newHsv[1], newHsv[2]);
@@ -496,6 +562,7 @@ export const ColorWheelStudio: React.FC<ColorWheelStudioProps> = React.memo(({
       const v = 1 - (clampedY - sy) / SQUARE_SIZE;
       newHsv = [cur[0], s, v];
     }
+    newHsv = snapHsvToGamut(newHsv, gamutRef.current, { keepHue: true });
 
     hsvRef.current = newHsv;
     setHsv(newHsv);
@@ -739,6 +806,8 @@ export const ColorWheelStudio: React.FC<ColorWheelStudioProps> = React.memo(({
             ))}
           </div>
         )}
+
+        {showWheel && !single && <GamutMaskControls hsv={hsv} />}
 
         {showWheel && !single && (
           <>

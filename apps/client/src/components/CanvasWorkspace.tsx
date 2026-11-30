@@ -251,6 +251,9 @@ import { ApiService } from '../services/api';
 import type { LayerCanvasItem } from '../engine/layerComposite';
 import { LayerPanel } from './LayerPanel';
 import { PaperTextureControls } from './PaperTextureControls';
+import { FilterSplitOverlay } from './FilterSplitOverlay';
+import { FilterSplitView, filterSplit, useFilterSplit } from '../engine/filterSplit';
+import { sampleHistogramSource, type HistogramSample } from '../engine/color/histogram';
 import { loadPaperTexture, usePaperTexture } from '../engine/paperTexture';
 import { isPaperTextureVisible } from '@atelier/shared';
 import { getEffectivePaperColor, readLayerColorPreferences, updateColorOverrides } from '../utils/layerColorDisplay';
@@ -1262,6 +1265,11 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   /** The layer's tone counts for the levels window (counted by the filter worker on the first preview) */
   const [filterHistogram, setFilterHistogram] = useState<Uint32Array | null>(null);
   const filterHistogramRef = useRef<Uint32Array | null>(null);
+  /** ≤ 65 536-pixel sample of the same pixels: the levels window's live L / R / G / B histograms */
+  const [filterHistogramSample, setFilterHistogramSample] = useState<HistogramSample | null>(null);
+  /** 處理前｜處理後 split of the filter preview on the canvas */
+  const filterSplitViewRef = useRef<FilterSplitView | null>(null);
+  const filterSplitState = useFilterSplit();
   /** Apply filter onto a new composited raster layer directly above the active layer */
   const [filterApplyNewLayer, setFilterApplyNewLayer] = useState(false);
   const filterApplyNewLayerRef = useRef(false);
@@ -1273,7 +1281,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   const filterMemoryConfirmedRef = useRef<string | null>(null);
   const filterPreviewRef = useRef<
     | { kind: 'layer'; item: NonNullable<ReturnType<LayerManager['getLayerItem']>>; texture: RenderTexture }
-    | { kind: 'overlay'; texture: RenderTexture }
+    | { kind: 'overlay'; texture: RenderTexture; beforePixels?: Uint8Array; before?: RenderTexture }
     | null
   >(null);
   /**
@@ -3409,6 +3417,11 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   }, [isEngineReady, paperTexture]);
 
   useEffect(() => {
+    syncFilterSplit();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [filterSplitState]);
+
+  useEffect(() => {
     if (isEngineReady) layerManagerRef.current?.setLocalLayerColors(isOffline ? {} : localLayerColors);
   }, [isEngineReady, isOffline, localLayerColors]);
 
@@ -3970,9 +3983,11 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
 
   const clearFilterPreview = () => {
     filterSourceRef.current = null;
+    filterSplitViewRef.current?.detach();
     const preview = filterPreviewRef.current;
     if (!preview) return;
     filterPreviewRef.current = null;
+    if (preview.kind === 'overlay' && preview.before) preview.before.destroy(true);
     if (layerManagerRef.current?.isContextLost()) return;
     if (preview.kind === 'layer') {
       if (!preview.item.sprite.destroyed) preview.item.sprite.texture = preview.item.renderTexture;
@@ -3980,6 +3995,44 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       layerManagerRef.current?.setFilterOverlay(null);
     }
     preview.texture.destroy(true);
+    requestRenderRef.current();
+  };
+
+  /**
+   * Shows / moves / removes the before | after split on the current preview: the preview sprite is
+   * masked to the right of the line and the untouched pixels shown left of it.
+   */
+  const syncFilterSplit = () => {
+    const lm = layerManagerRef.current;
+    const preview = filterPreviewRef.current;
+    const split = filterSplit.get();
+    const view = (filterSplitViewRef.current ??= new FilterSplitView());
+    if (!lm || lm.isContextLost() || !preview || !split.enabled) {
+      if (view.attached) {
+        view.detach();
+        requestRenderRef.current();
+      }
+      return;
+    }
+    const after = preview.kind === 'layer' ? preview.item.sprite : lm.getFilterOverlaySprite();
+    if (!after || after.destroyed) {
+      view.detach();
+      return;
+    }
+    let before: RenderTexture | null = null;
+    if (preview.kind === 'layer') {
+      before = preview.item.renderTexture;
+    } else if (preview.beforePixels) {
+      const { width: w, height: h } = preview.texture;
+      if (!preview.before || preview.before.destroyed || preview.before.width !== w || preview.before.height !== h) {
+        preview.before?.destroy(true);
+        preview.before = RenderTexture.create({ width: w, height: h, resolution: 1 });
+        tileEngineRef.current?.writeRegion(preview.before, 0, 0, w, h, preview.beforePixels);
+      }
+      before = preview.before;
+    }
+    if (!canvas) return;
+    view.attach(after, before, split.ratio, canvas.width, canvas.height);
     requestRenderRef.current();
   };
 
@@ -4009,6 +4062,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   const forgetFilterHistogram = () => {
     filterHistogramRef.current = null;
     setFilterHistogram(null);
+    setFilterHistogramSample(null);
   };
 
   const closeFilters = () => {
@@ -4388,16 +4442,24 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
           if (result.histogram) {
             filterHistogramRef.current = result.histogram;
             setFilterHistogram(result.histogram);
+            setFilterHistogramSample(sampleHistogramSource(sample.pixels, sample.width, sample.height, item?.model.alphaLocked ? undefined : localMask));
           }
           if (item?.model.alphaLocked) preserveFilteredAlpha(sample.pixels, result.output, localMask);
           const existing = filterPreviewRef.current;
           const texture = existing?.kind === 'overlay' && existing.texture.width === sample.width && existing.texture.height === sample.height
             ? existing.texture : RenderTexture.create({ width: sample.width, height: sample.height, resolution: 1 });
           if (texture !== existing?.texture) clearFilterPreview();
-          filterPreviewRef.current = { kind: 'overlay', texture };
+          const previous = filterPreviewRef.current?.kind === 'overlay' ? filterPreviewRef.current : null;
+          // The untouched thumbnail is kept for the before | after split (its texture is made on demand)
+          filterPreviewRef.current = { kind: 'overlay', texture, beforePixels: item ? sample.pixels : undefined, before: previous?.before };
+          if (previous?.before && previous.beforePixels !== sample.pixels) {
+            previous.before.destroy(true);
+            filterPreviewRef.current.before = undefined;
+          }
           engine.writeRegion(texture, 0, 0, sample.width, sample.height, result.output);
           const placement = filterNewLayerPlacement(activeLayerRef.current, layersRef.current);
           lm.setFilterOverlay(texture, placement.overlayZIndex, item?.model.id);
+          syncFilterSplit();
           requestRenderRef.current();
           return true;
         }
@@ -4448,6 +4510,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
           wantHistogram = false;
           filterHistogramRef.current = result.histogram;
           setFilterHistogram(result.histogram);
+          setFilterHistogramSample(sampleHistogramSource(source, width, height, alphaLocked ? undefined : mask));
         }
         if (result && alphaLocked) preserveFilteredAlpha(source, result.output, mask);
         return result?.output ?? null;
@@ -4460,6 +4523,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
           engine.writeRegion(texture, 0, 0, width, height, filtered);
           const placement = filterNewLayerPlacement(activeLayerRef.current, layersRef.current);
           lm.setFilterOverlay(texture, placement.overlayZIndex);
+          syncFilterSplit();
           filterSourceRef.current = { kind: 'composite', version: compVersion, includeBg, width, height, pixels: source };
           requestRenderRef.current();
           return;
@@ -4473,6 +4537,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         const unchanged = sourceVersion !== null && item!.version === sourceVersion;
         void item!.renderTexture; // resident while previewing: its one sprite shows the preview texture
         item!.sprite.texture = texture;
+        syncFilterSplit();
         // Once something else changed the layer, the read is never kept again
         sourceVersion = unchanged ? item!.version : null;
         filterSourceRef.current = unchanged ? { kind: 'layer', item: item!, version: item!.version, width, height, pixels: source } : null;
@@ -6935,6 +7000,26 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   };
 
   const readAdjustmentHistogram = async (sequence: number) => {
+    const data = await readAdjustmentSource(sequence);
+    return data ? toneHistogram(data.pixels, data.width, data.height) : null;
+  };
+
+  const readAdjustmentHistogramSample = async (sequence: number) => {
+    const data = await readAdjustmentSource(sequence);
+    return data ? sampleHistogramSource(data.pixels, data.width, data.height) : null;
+  };
+
+  /** ≤ 65 536-pixel sample of the active layer for the curves window's live histogram */
+  const readActiveLayerHistogramSample = async () => {
+    const lm = layerManagerRef.current;
+    const layer = activeLayerRef.current;
+    if (!lm || !layer) return null;
+    const data = await lm.readFilterThumbnailPixels(layer.id, false, 512);
+    return data ? sampleHistogramSource(data.pixels, data.width, data.height) : null;
+  };
+
+  /** What is under the adjustment layer (it and everything above hidden), as a small thumbnail */
+  const readAdjustmentSource = async (sequence: number) => {
     const layer = liveAdjustmentEditorLayer(sequence);
     const lm = layerManagerRef.current;
     if (!layer || !lm) return null;
@@ -6948,8 +7033,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       lm.syncLayers(displayed);
       requestRenderRef.current();
     }
-    const data = await sample;
-    return data ? toneHistogram(data.pixels, data.width, data.height) : null;
+    return await sample;
   };
 
   const updateLayerKeyframes = (layerId: string, keyframes: TransformKeyframe[]) => {
@@ -9758,6 +9842,16 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                 getViewportSnapshot={getViewportSnapshot}
               />
 
+              <FilterSplitOverlay
+                active={(filterMenuOpen && Boolean(layerFilterId)) || isColorCurvesOpen}
+                canvasWidth={canvas.width}
+                canvasHeight={canvas.height}
+                canvasToScreen={(cx, cy) => viewportRef.current?.canvasToScreen(cx, cy) ?? { x: cx, y: cy }}
+                screenToCanvas={(sx, sy) => viewportRef.current?.screenToCanvas(sx, sy) ?? { x: sx, y: sy }}
+                subscribeViewport={subscribeViewport}
+                getViewportSnapshot={getViewportSnapshot}
+              />
+
               <FilterPointOverlay
                 canvasToScreen={(cx, cy) => viewportRef.current?.canvasToScreen(cx, cy) ?? { x: cx, y: cy }}
                 screenToCanvas={(sx, sy) => viewportRef.current?.screenToCanvas(sx, sy) ?? { x: sx, y: sy }}
@@ -10334,7 +10428,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       </OverlayPresence>, toolDockHosts.align)}
       {createPortal(<OverlayPresence open={filterMenuOpen} kind="popover">
         <Suspense fallback={null}><LayerFilterDialog embedded={filterDocked} key={layerFilterId ?? 'list'} filterId={layerFilterId} busy={filterBusy} refining={filterRefining}
-          layerName={activeLayer?.name ?? ''} layerType={activeLayer?.layerType} histogram={filterHistogram} target={filterTargetOptions}
+          layerName={activeLayer?.name ?? ''} layerType={activeLayer?.layerType} histogram={filterHistogram} histogramSample={filterHistogramSample} target={filterTargetOptions}
           onReadThumbnail={filterCallbacks.readThumbnail} onStartPoint={filterCallbacks.startPoint}
           onChoose={chooseFilter} onBack={() => chooseFilter(null)} onClose={closeFilters}
           onPreview={filterCallbacks.parameters} onPreviewJob={filterCallbacks.libraryPreview}
@@ -10348,6 +10442,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
           onCancel={() => closeAdjustmentDialog()}
           onCommit={(adjustment) => commitAdjustmentDialog(adjustmentEditor.sequence, adjustment)}
           getHistogram={() => readAdjustmentHistogram(adjustmentEditor.sequence)}
+          getHistogramSample={() => readAdjustmentHistogramSample(adjustmentEditor.sequence)}
           onPreview={(adjustment) => {
             const layer = liveAdjustmentEditorLayer(adjustmentEditor.sequence);
             if (layer && canManageLayer(layer)) setAdjustmentPreview(layer.id, adjustment);
@@ -10359,6 +10454,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         target={filterTargetOptions}
         onClose={closeFilters}
         onPreview={filterCallbacks.curves}
+        getHistogramSample={readActiveLayerHistogramSample}
         onApply={(options) => runLayerFilter({ id: 'curves', values: { options } }, false)}
       /></Suspense>}
 

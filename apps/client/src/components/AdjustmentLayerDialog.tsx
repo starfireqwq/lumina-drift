@@ -1,12 +1,14 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { SlidersHorizontal } from 'lucide-react';
 import {
-  buildCurveLUT, createDefaultAdjustment, GRADIENT_PRESETS, normalizeAdjustment,
+  buildCurveLUT, compileAdjustment, createDefaultAdjustment, GRADIENT_PRESETS, normalizeAdjustment,
   type AdjustmentCurvePoint, type GradientMapStop, type GradientPresetName, type LayerAdjustment, type LayerModel,
 } from '@atelier/shared';
 import { useI18n } from '../context/I18nContext';
 import { editCurvePoint, editGradientStop } from './workspace/adjustmentEditing';
 import { ToolWindow } from './workspace/ToolWindow';
+import { ChannelHistogram } from './ChannelHistogram';
+import { lutsFromRgba, type HistogramChannel, type HistogramSample } from '../engine/color/histogram';
 
 interface Props {
   layer: LayerModel;
@@ -17,7 +19,13 @@ interface Props {
   onCommit(adj: LayerAdjustment): void;
   onCancel(): void;
   getHistogram?: () => Promise<Uint32Array | null>;
+  /** ≤ 65 536-pixel sample of what is under the adjustment: live L / R / G / B histograms for levels and curves */
+  getHistogramSample?: () => Promise<HistogramSample | null>;
 }
+
+const HISTOGRAM_CHANNEL_OF: Record<'master' | 'red' | 'green' | 'blue', HistogramChannel> = {
+  master: 'luminance', red: 'r', green: 'g', blue: 'b',
+};
 
 const channels = ['master', 'red', 'green', 'blue'] as const;
 type Channel = typeof channels[number];
@@ -26,13 +34,14 @@ type Tone = typeof tones[number];
 const actionClass = 'atelier-btn atelier-btn--ghost disabled:opacity-40';
 const inputClass = 'min-w-0 rounded border border-neutral-700 bg-neutral-950 px-2 py-1 text-neutral-100';
 
-export function AdjustmentLayerDialog({ layer, open, readOnly = false, embedded, onPreview, onCommit, onCancel, getHistogram }: Props) {
+export function AdjustmentLayerDialog({ layer, open, readOnly = false, embedded, onPreview, onCommit, onCancel, getHistogram, getHistogramSample }: Props) {
   const { t } = useI18n();
   const labels = t.studio.adjustment;
   const [draft, setDraft] = useState(() => normalizeAdjustment(layer.meta?.adjustment) ?? createDefaultAdjustment('hsl'));
   const draftRef = useRef(draft);
-  const callbacks = useRef({ onPreview, onCommit, onCancel, getHistogram });
-  callbacks.current = { onPreview, onCommit, onCancel, getHistogram };
+  const callbacks = useRef({ onPreview, onCommit, onCancel, getHistogram, getHistogramSample });
+  callbacks.current = { onPreview, onCommit, onCancel, getHistogram, getHistogramSample };
+  const [histogramSample, setHistogramSample] = useState<HistogramSample | null>(null);
   const [channel, setChannel] = useState<Channel>('master');
   const [tone, setTone] = useState<Tone>('midtones');
   const [histogram, setHistogram] = useState<Uint32Array | null>(null);
@@ -55,6 +64,23 @@ export function AdjustmentLayerDialog({ layer, open, readOnly = false, embedded,
     if (frame.current !== null) cancelAnimationFrame(frame.current);
     frame.current = null;
   }, [open, readOnly]);
+
+  useEffect(() => {
+    if (!open || (kind !== 'levels' && kind !== 'curves') || !callbacks.current.getHistogramSample) return;
+    let active = true;
+    void callbacks.current.getHistogramSample().then((sample) => {
+      if (active) setHistogramSample(sample);
+    }).catch(() => {});
+    return () => { active = false; };
+  }, [open, kind, layer.id]);
+
+  // The live result of the current levels / curves settings, recounted from the sample on each change
+  const liveLuts = useMemo(() => (kind === 'levels' || kind === 'curves' ? lutsFromRgba(compileAdjustment(draft).lut) : null), [draft, kind]);
+  const liveHistogram = histogramSample && liveLuts
+    ? <ChannelHistogram sample={histogramSample} luts={liveLuts} channel={HISTOGRAM_CHANNEL_OF[channel]}
+      onChannelChange={(next) => setChannel((Object.keys(HISTOGRAM_CHANNEL_OF) as Channel[]).find((id) => HISTOGRAM_CHANNEL_OF[id] === next) ?? 'master')}
+      testId="adjustment-histogram" />
+    : null;
 
   useEffect(() => {
     if (!open || kind !== 'levels' || !callbacks.current.getHistogram) return;
@@ -120,7 +146,7 @@ export function AdjustmentLayerDialog({ layer, open, readOnly = false, embedded,
             {channels.map((id) => <option key={id} value={id}>{channelLabels[id]}</option>)}
           </select>
         </label>
-        {histogram && <ToneHistogram bins={histogram} label={labels.histogram} />}
+        {liveHistogram ?? (histogram && <ToneHistogram bins={histogram} label={labels.histogram} />)}
         {slider('inBlack', values.inBlack, 0, values.inWhite - 2, (v) => set('inBlack', v))}
         {slider('gamma', values.gamma, 0.1, 9.99, (v) => set('gamma', v), 0.01)}
         {slider('inWhite', values.inWhite, values.inBlack + 2, 255, (v) => set('inWhite', v))}
@@ -140,6 +166,7 @@ export function AdjustmentLayerDialog({ layer, open, readOnly = false, embedded,
             </button>
           ))}
         </div>
+        {liveHistogram}
         <CurveEditor key={channel} points={params[channel]} readOnly={readOnly}
           onChange={(points) => update({ kind, params: { ...params, [channel]: points } })} />
       </>;

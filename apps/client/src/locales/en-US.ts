@@ -3007,6 +3007,65 @@ export const enUS: Translations = {
     },
   },
 
+  gamutMask: {
+    title: 'Gamut mask',
+    toggleHint: 'Marks the colour range this picture uses on the wheel; colours outside it are dimmed',
+    preset: 'Shape',
+    presets: {
+      complementary: 'Complementary',
+      analogous: 'Analogous',
+      triad: 'Triad',
+      splitComplementary: 'Split complementary',
+      atmosphere: 'Atmosphere',
+    },
+    rotation: 'Rotate',
+    snap: 'Snap picks',
+    snapHint: 'A colour picked on the wheel outside the mask moves to the nearest colour inside it',
+    mapAria: 'Gamut mask on the hue and saturation disk',
+    outside: 'The current colour is outside the mask',
+    help: {
+      summary: 'A polygon on the hue / saturation disk marks the colours the picture may use, keeping the palette unified.',
+      use: 'Under the colour wheel, turn on "Gamut mask", pick Complementary, Analogous, Triad, Split complementary or Atmosphere, and drag Rotate to turn it to the hues you want. Parts of the ring and square outside the mask are dimmed.',
+      snap: 'With "Snap picks" on, a colour picked on the wheel outside the mask moves to the nearest colour inside it, keeping its value. Dragging in the square only changes saturation, so the hue never jumps.',
+      local: 'The mask stays on this device. It never changes the canvas and is not sent to others in the room.',
+    },
+  },
+
+  channelHistogram: {
+    title: 'Histogram',
+    channel: 'Channel',
+    channels: {
+      luminance: 'Luminance',
+      r: 'Red',
+      g: 'Green',
+      b: 'Blue',
+    },
+    short: {
+      luminance: 'L',
+      r: 'R',
+      g: 'G',
+      b: 'B',
+    },
+    liveHint: 'The line shows the result of the current settings',
+    help: {
+      summary: 'The levels and curves windows show the layer\'s 256-level luminance, red, green and blue histograms.',
+      live: 'Bars are the layer as it is; the line is the result of the current settings, updated live as you drag a slider or the curve.',
+    },
+  },
+
+  filterSplit: {
+    toggle: 'Split compare',
+    toggleHint: 'Compare before and after on the canvas with a draggable line',
+    before: 'Before',
+    after: 'After',
+    handle: 'Drag to compare before and after',
+    helpTitle: 'Histogram and before / after split',
+    help: {
+      summary: 'While adjusting a filter you can watch a live histogram and compare before and after side by side on the canvas.',
+      use: 'In the filter or curves window, turn on "Split compare" and drag the line on the canvas (or use the arrow keys). Left is before, right is after; applying is not affected.',
+    },
+  },
+
   help: {
     centerTitle: 'Help Center & Guides',
     shortcuts: 'Keyboard Shortcuts Guide',

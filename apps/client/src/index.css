@@ -450,6 +450,11 @@ html[data-motion="on"] [data-overlay-phase="closing"] > .atelier-layer-search {
 html[data-motion="on"] .atelier-p4-switch[aria-checked='true']::after { animation: atelierLightSweep .8s cubic-bezier(.3, .1, .2, 1) .04s; }
 html[data-motion="on"] [data-overlay-phase="open"] > .atelier-p4-reveal { animation: atelierRowIn .22s cubic-bezier(.2, .8, .3, 1) both; }
 html[data-motion="on"] [data-overlay-phase="open"] > .atelier-p4-reveal::before { animation: atelierLightSweep .9s cubic-bezier(.3, .1, .2, 1) .06s; }
+/* 濾鏡分屏: the line draws itself top to bottom like a streak of light, then stays; it fades when closed */
+@keyframes atelierSplitDraw { from { stroke-dasharray: 0 4000; } to { stroke-dasharray: 4000 0; } }
+html[data-motion="on"] [data-overlay-phase="open"] > .atelier-split-overlay { animation: atelierRowIn .2s cubic-bezier(.2, .8, .3, 1) both; }
+html[data-motion="on"] [data-overlay-phase="open"] > .atelier-split-overlay .atelier-split-line { animation: atelierSplitDraw .9s cubic-bezier(.3, .1, .2, 1) both; }
+html[data-motion="on"] [data-overlay-phase="closing"] > .atelier-split-overlay { opacity: 0; transition: opacity var(--overlay-duration) ease-in; }
 html[data-motion="on"] [data-overlay-phase="closing"] > .atelier-p4-reveal {
   opacity: 0; transform: translateY(-5px); transition: opacity var(--overlay-duration) ease-in, transform var(--overlay-duration) ease-in;
 }

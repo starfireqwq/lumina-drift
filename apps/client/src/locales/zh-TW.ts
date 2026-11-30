@@ -3007,6 +3007,65 @@ export const zhTW: Translations = {
     },
   },
 
+  gamutMask: {
+    title: '色域遮罩',
+    toggleHint: '在色輪上框出這張畫要用的色彩範圍，範圍外會調暗',
+    preset: '形狀',
+    presets: {
+      complementary: '互補',
+      analogous: '類比',
+      triad: '三元組',
+      splitComplementary: '分割互補',
+      atmosphere: '氣氛主色',
+    },
+    rotation: '旋轉',
+    snap: '取色吸附',
+    snapHint: '在色輪上選到範圍外的顏色時，自動移到最接近的範圍內顏色',
+    mapAria: '色域遮罩：色相與飽和度圓盤',
+    outside: '目前顏色在遮罩外',
+    help: {
+      summary: '在色相／飽和度圓盤上用多邊形框出可用的顏色，幫助整張畫的配色統一。',
+      use: '在色輪下方打開「色域遮罩」，選擇互補、類比、三元組、分割互補或氣氛主色，再拖「旋轉」把範圍轉到想要的色相；色環與色塊中範圍外的部分會調暗。',
+      snap: '打開「取色吸附」後，在色輪上點到範圍外的顏色會自動移到最近的範圍內顏色，明度不變；在方塊裡拖曳時只調整飽和度，色相不會跳動。',
+      local: '色域遮罩只存在這台裝置，不會改動畫布，也不會傳給房間裡的其他人。',
+    },
+  },
+
+  channelHistogram: {
+    title: '直方圖',
+    channel: '色版',
+    channels: {
+      luminance: '明度',
+      r: '紅',
+      g: '綠',
+      b: '藍',
+    },
+    short: {
+      luminance: 'L',
+      r: 'R',
+      g: 'G',
+      b: 'B',
+    },
+    liveHint: '線條是目前設定套用後的結果',
+    help: {
+      summary: '色階與曲線視窗會顯示圖層的明度／紅／綠／藍 256 階直方圖。',
+      live: '長條是圖層原本的分布，線條是目前設定套用後的結果；拖動滑桿或曲線時即時更新。',
+    },
+  },
+
+  filterSplit: {
+    toggle: '分屏對比',
+    toggleHint: '在畫布上用一條可拖曳的線比較處理前與處理後',
+    before: '處理前',
+    after: '處理後',
+    handle: '拖曳比較處理前後',
+    helpTitle: '直方圖與濾鏡分屏對比',
+    help: {
+      summary: '調整濾鏡時，可以看即時直方圖，也能在畫布上左右對比處理前後。',
+      use: '在濾鏡或曲線視窗打開「分屏對比」，拖曳畫布上的線（或用方向鍵）移動分界；左邊是處理前、右邊是處理後，套用時不受影響。',
+    },
+  },
+
   help: {
     centerTitle: '說明中心與操作指引',
     shortcuts: '鍵盤快捷鍵指南',

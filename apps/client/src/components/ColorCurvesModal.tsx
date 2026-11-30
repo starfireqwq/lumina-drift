@@ -8,6 +8,10 @@ import { Sliders, Check, RotateCcw, Eye } from 'lucide-react';
 import { ToolWindow } from './workspace/ToolWindow';
 import { FilterTargetBar, type FilterTargetOptions } from './FilterTargetBar';
 import { useI18n } from '../context/I18nContext';
+import { ChannelHistogram } from './ChannelHistogram';
+import { AtelierSwitch } from './AtelierSwitch';
+import { curvesLuts, type HistogramChannel, type HistogramSample } from '../engine/color/histogram';
+import { filterSplit, useFilterSplit } from '../engine/filterSplit';
 
 interface ColorCurvesModalProps {
   isOpen: boolean;
@@ -16,7 +20,13 @@ interface ColorCurvesModalProps {
   onClose: () => void;
   onApply: (options: ColorCurvesOptions) => Promise<boolean>;
   onPreview?: (options: ColorCurvesOptions | null) => void;
+  /** ≤ 65 536-pixel sample of the layer for the live L / R / G / B histogram */
+  getHistogramSample?: () => Promise<HistogramSample | null>;
 }
+
+const HISTOGRAM_CHANNEL: Record<'master' | 'red' | 'green' | 'blue', HistogramChannel> = {
+  master: 'luminance', red: 'r', green: 'g', blue: 'b',
+};
 
 type ChannelType = 'master' | 'red' | 'green' | 'blue';
 
@@ -27,8 +37,19 @@ export const ColorCurvesModal: React.FC<ColorCurvesModalProps> = ({
   onClose,
   onApply,
   onPreview,
+  getHistogramSample,
 }) => {
   const { t } = useI18n();
+  const split = useFilterSplit();
+  const [histogramSample, setHistogramSample] = useState<HistogramSample | null>(null);
+  const sampleReader = useRef(getHistogramSample);
+  sampleReader.current = getHistogramSample;
+  useEffect(() => {
+    if (!isOpen || !sampleReader.current) return;
+    let active = true;
+    void sampleReader.current().then((sample) => { if (active) setHistogramSample(sample); }).catch(() => {});
+    return () => { active = false; };
+  }, [isOpen]);
   const [activeChannel, setActiveChannel] = useState<ChannelType>('master');
   const [livePreview, setLivePreview] = useState(true);
 
@@ -77,6 +98,10 @@ export const ColorCurvesModal: React.FC<ColorCurvesModalProps> = ({
   const currentLut = useMemo(() => {
     return buildCurveLUT(currentPoints);
   }, [currentPoints]);
+
+  // Live histogram: what the four curves make of the layer (channel curve first, then master)
+  const liveLuts = useMemo(() => curvesLuts(buildCurveLUT(masterCurve), buildCurveLUT(redCurve),
+    buildCurveLUT(greenCurve), buildCurveLUT(blueCurve)), [masterCurve, redCurve, greenCurve, blueCurve]);
 
   const curveSvgPath = useMemo(() => {
     let d = `M 0 ${255 - currentLut[0]}`;
@@ -260,6 +285,15 @@ export const ColorCurvesModal: React.FC<ColorCurvesModalProps> = ({
             ))}
           </div>
 
+          {histogramSample && (
+            <ChannelHistogram sample={histogramSample} luts={liveLuts} channel={HISTOGRAM_CHANNEL[activeChannel]}
+              onChannelChange={(next) => {
+                const id = (Object.keys(HISTOGRAM_CHANNEL) as ChannelType[]).find((c) => HISTOGRAM_CHANNEL[c] === next) ?? 'master';
+                setActiveChannel(id);
+                setSelectedPointIndex(null);
+              }} testId="curves-histogram" />
+          )}
+
           {/* SVG Bézier Curve Editor Area */}
           <div className="relative w-full aspect-square bg-neutral-950 rounded-lg border border-neutral-800 overflow-hidden flex items-center justify-center">
             {/* Background Grid (Quarters) */}
@@ -335,6 +369,11 @@ export const ColorCurvesModal: React.FC<ColorCurvesModalProps> = ({
               <input type="checkbox" checked={livePreview} onChange={(e) => setLivePreview(e.target.checked)} />
               <Eye className="h-3.5 w-3.5 text-neutral-400" />{t.common.preview}
             </label>
+          </div>
+          <div className="flex min-w-0 items-center justify-between gap-2 text-[11px] text-neutral-300" data-testid="curves-split-row">
+            <span className="min-w-0 truncate" title={t.filterSplit.toggleHint}>{t.filterSplit.toggle}</span>
+            <AtelierSwitch testId="curves-split-toggle" checked={split.enabled} label={t.filterSplit.toggle} title={t.filterSplit.toggleHint}
+              onChange={(enabled) => filterSplit.set({ enabled })} />
           </div>
           <FilterTargetBar target={target} busy={busy} />
         </div>

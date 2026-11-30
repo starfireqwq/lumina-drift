@@ -4604,6 +4604,11 @@ export class LayerManager {
     if (pending) this.onStageChange?.();
   }
 
+  /** The sprite showing an overlay filter preview (for the before | after split), if any */
+  public getFilterOverlaySprite(): Sprite | null {
+    return this.filterOverlaySprite && !this.filterOverlaySprite.destroyed ? this.filterOverlaySprite : null;
+  }
+
   public setFilterOverlay(texture: RenderTexture | null, zIndex = 1e6, replaceLayerId?: string) {
     if (this.isContextLost()) return;
     this.deactivateStackCache();

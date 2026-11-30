@@ -98,6 +98,31 @@ export function getPaperTextureHelpTopic(t: Translations): HelpTopic {
   };
 }
 
+export function getGamutMaskHelpTopic(t: Translations): HelpTopic {
+  const g = t.gamutMask;
+  return {
+    id: 'gamut-mask',
+    category: 'draw',
+    title: g.title,
+    summary: g.help.summary,
+    steps: [g.help.use, g.help.snap, g.help.local],
+    keywords: [g.title, g.snap, g.rotation, ...Object.values(g.presets), 'gamut mask', '色域', '遮罩', 'マスク'],
+  };
+}
+
+export function getFilterCompareHelpTopic(t: Translations): HelpTopic {
+  const h = t.channelHistogram;
+  const s = t.filterSplit;
+  return {
+    id: 'filter-compare',
+    category: 'layers',
+    title: s.helpTitle,
+    summary: s.help.summary,
+    steps: [h.help.summary, h.help.live, s.help.use],
+    keywords: [h.title, s.toggle, s.before, s.after, 'histogram', 'levels', 'curves', 'before', 'after', '直方圖', '直方图', 'ヒストグラム'],
+  };
+}
+
 export function getHistoryHelpTopic(t: Translations): HelpTopic {
   const h = t.history;
   return {
@@ -856,7 +881,7 @@ export function getHelpTopics(t: Translations): HelpTopic[] {
     ...HELP_TOPICS.map((topic) => topic.id === 'text' ? { ...topic, steps: t.textEditor.helpSteps } : topic),
     getAdjustmentHelpTopic(t), getAutoActionsHelpTopic(t), getSoftProofHelpTopic(t), getKraExportHelpTopic(t),
     getLayerSearchHelpTopic(t), getMirrorViewHelpTopic(t), getHistoryHelpTopic(t), getWorkspacePresetsHelpTopic(t),
-    getStrokeTaperHelpTopic(t), getPaperTextureHelpTopic(t),
+    getStrokeTaperHelpTopic(t), getPaperTextureHelpTopic(t), getGamutMaskHelpTopic(t), getFilterCompareHelpTopic(t),
   ];
 }
 
