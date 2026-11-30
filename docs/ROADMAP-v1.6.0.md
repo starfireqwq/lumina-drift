@@ -13,12 +13,12 @@
 
 | 階段 | 優先級 | 主題 | 對應版本目標 | 建議執行模式 | 狀態 | 最後更新 / Commit |
 | :--- | :---: | :--- | :---: | :---: | :---: | :--- |
-| **Phase 0** | **P0 急件** | 安全加固、WebGL 斷線自癒與資料完整性防護（Electron IPC／後端安全／WebGL Context 復原／ZIP 與剪貼簿防護） | `v1.6.0-alpha.1` | 單聊天室 | `已完成` | `cc4f905`～`c98d06c`（已本機驗證，待推送） |
-| **Phase 1** | **P0 效能** | 記憶體防線、Worker 化架構瘦身與 `CanvasWorkspace` 渲染隔離（Undo Byte Budget／IO & 填色 Worker／單體拆解） | `v1.6.0-alpha.2` | `/teamwork` 或 `/swarm` | `已完成` | `9c8ad3c`～`c37d46c`（已本機驗證，待推送） |
-| **Phase 2** | **P0 行動端** | 行動端與觸控大躍進（Android 零阻塞串流存檔、高頻採樣＋筆觸預測、智慧防誤觸、ColorDrop 拖色調容差與純粹模式） | `v1.6.0-beta.1` | `/teamwork` | `已完成` | `a892859`～`5fba595`（已本機驗證，待推送） |
-| **Phase 3** | **P1 效率 UI** | 繪師高頻工作流三大件（圖層搜尋多維篩選、同畫布獨立檢視窗 New View、可視化歷史面板與 Dock 工作區預設集） | `v1.6.0-beta.2` | `/teamwork` | `已完成` | `de08b53`～`3d51afb`（已本機驗證，待推送） |
-| **Phase 4** | **P1 手感／調色** | 筆觸手感與視覺專業化（起收筆收尖／後修正、非破壞性用紙紋理、色域遮罩、即時直方圖、濾鏡分屏與防盜浮水印匯出） | `v1.6.0-rc.1` | `/teamwork` | `已完成` | `82990f3`～`5f62dc8`（已本機驗證，待推送） |
-| **Phase 5** | **P2 動畫專業** | TVPaint 級逐格動畫與向量深化（RAM Proxy 24fps 預快取、透光台 Out-of-Pegs 離位描繪、高速翻頁鍵與向量線簡化） | `v1.6.0-rc.2` | 單聊天室 或 `/teamwork` | `待開始` | — |
+| **Phase 0** | **P0 急件** | 安全加固、WebGL 斷線自癒與資料完整性防護（Electron IPC／後端安全／WebGL Context 復原／ZIP 與剪貼簿防護） | `v1.6.0-alpha.1` | 單聊天室 | `已完成` | `cc4f905`～`c98d06c`（已推送） |
+| **Phase 1** | **P0 效能** | 記憶體防線、Worker 化架構瘦身與 `CanvasWorkspace` 渲染隔離（Undo Byte Budget／IO & 填色 Worker／單體拆解） | `v1.6.0-alpha.2` | `/teamwork` 或 `/swarm` | `已完成` | `9c8ad3c`～`c37d46c`（已推送） |
+| **Phase 2** | **P0 行動端** | 行動端與觸控大躍進（Android 零阻塞串流存檔、高頻採樣＋筆觸預測、智慧防誤觸、ColorDrop 拖色調容差與純粹模式） | `v1.6.0-beta.1` | `/teamwork` | `已完成` | `a892859`～`5fba595`（已推送） |
+| **Phase 3** | **P1 效率 UI** | 繪師高頻工作流三大件（圖層搜尋多維篩選、同畫布獨立檢視窗 New View、可視化歷史面板與 Dock 工作區預設集） | `v1.6.0-beta.2` | `/teamwork` | `已完成` | `de08b53`～`3d51afb`（已推送） |
+| **Phase 4** | **P1 手感／調色** | 筆觸手感與視覺專業化（起收筆收尖／後修正、非破壞性用紙紋理、色域遮罩、即時直方圖、濾鏡分屏與防盜浮水印匯出） | `v1.6.0-rc.1` | `/teamwork` | `已完成` | `82990f3`～`38fc398`（已推送） |
+| **Phase 5** | **P2 動畫專業** | TVPaint 級逐格動畫與向量深化（RAM Proxy 24fps 預快取、透光台 Out-of-Pegs 離位描繪、高速翻頁鍵與向量線簡化） | `v1.6.0-rc.2` | 單聊天室 或 `/teamwork` | `已完成` | `fcf33b5`～`7e569dc`（已本機驗證，待推送） |
 | **Phase 6** | **P2 收尾發布** | 全平台回歸驗證、效能壓測、多人匯入／房間權限／外部網址延遲與手機多人大畫布驗收、四語系 100% 覆蓋、文件更新與 `v1.6.0` 發布收尾 | `v1.6.0` | 單聊天室 | `待開始` | — |
 
 ---
@@ -80,7 +80,7 @@
 - 新增隔離式 Electron 煙霧測試 `apps/client/scripts/v16-phase0-security-webgl-recovery-electron-smoke.check.cjs` 全過（`0 console errors, 0 page errors`；驗證 `WEBGL_lose_context` → `restoreContext` 畫布無損復原、未授權路徑降級另存保護、嚴格 CSP 下 QuickJS 插件沙盒正常執行與大選區 IndexedDB 剪貼簿複製貼上）。
 
 #### 交接紀錄
-- **狀態**：`已完成`（本機尚未 `git push`）
+- **狀態**：`已完成`（已推送至 `origin/main`）
 - **相關提交**：
   - `cc4f905`：`security(electron): harden IPC sender checks, project path allowlist, sandbox, and strict CSP`（0.1）
   - `5afd742`：`security(server): harden CORS, rate limiting, profile validation, socket limits, and JWT refresh`（0.2）
@@ -125,7 +125,7 @@
 - 隔離式 Electron 實測驗證 5100×8500 大檔開檔／存檔與間隙填充期間 UI 進度條流暢可操作且無長凍結。
 
 #### 交接紀錄
-- **狀態**：`已完成`（本機尚未 `git push`）
+- **狀態**：`已完成`（已推送至 `origin/main`）
 - **相關提交**：
   - `9c8ad3c`：`feat(perf): add ScopedUndoManager byte budget, memory pressure trim, and performance monitor UI`（1.1）
   - `1ab5194`：`feat(perf): offload project IO and large-area fill/puppet warp to Web Workers`（1.2）
@@ -171,7 +171,7 @@
 - 隔離式 Electron（模擬行動／觸控裝置）實測 `v16-phase2-mobile-touch-colordrop-electron-smoke.check.cjs` 全過，四語系 100% 覆蓋。
 
 #### 交接紀錄
-- **狀態**：`已完成`（本機尚未 `git push`）
+- **狀態**：`已完成`（已推送至 `origin/main`）
 - **相關提交**：
   - `a892859`：`feat(android): stream saves over a token-guarded loopback bridge and add native palm rejection`（2.1）
   - `acc06be`：`feat(input): add predicted stroke overlay and smart palm rejection for touch and stylus`（2.2）
@@ -218,7 +218,7 @@
 - 四語系 100% 覆蓋；隔離式 Electron 實測驗證 3 大面板與多工作區切換零報錯。
 
 #### 交接紀錄
-- **狀態**：`已完成`（本機尚未 `git push`）
+- **狀態**：`已完成`（已推送至 `origin/main`）
 - **執行方式**：依使用者指示，本階段未派工給 Codex CLI，由主代理規劃後直接實作。
 - **相關提交**：
   - `de08b53`：`feat(layers): add a collapsible layer search bar with fuzzy match and multi-filter chips`（3.1）
@@ -269,7 +269,7 @@
 - 四語系 100% 覆蓋；隔離式 Electron 實測全數通過。
 
 #### 交接紀錄
-- **狀態**：`已完成`（本機尚未 `git push`）
+- **狀態**：`已完成`（已推送至 `origin/main`）
 - **執行方式**：依使用者指示，本階段未派工給 Codex CLI，由主代理規劃後直接實作。
 - **相關提交**：
   - `82990f3`：`feat(brush): add start/end taper and post-correction redrawn from the ping-pong before-state`（4.1）
@@ -301,15 +301,15 @@
 > **目標**：讓 Lumina Drift 的逐格動畫流程邁向獨立動畫師與工作室級順滑度，並補齊向量線簡化與自動接線。
 
 #### 任務清單
-- [ ] **5.1 動畫 RAM Proxy 預渲染快取（Smooth 24fps Playback）**
+- [x] **5.1 動畫 RAM Proxy 預渲染快取（Smooth 24fps Playback）**
   - 目標檔案：`apps/client/src/engine/AnimationFrameCache.ts`（新增）、`AnimationEngine.ts`、`AnimationTimelineBar.tsx`
   - 依 `frameSignature()` 建立受記憶體上限約束的 LRU 幀快取（行動端 64MB／桌面端 256MB），播放命中快取直接貼圖，背景以 `requestIdleCallback` 預渲染後續幀，並於時間軸頂部呈現綠色快取條與異動自動失效。
-- [ ] **5.2 透光台進階：洋蔥皮一鍵「離位描繪（Out-of-Pegs）」與高速翻頁鍵（Flipping）**
+- [x] **5.2 透光台進階：洋蔥皮一鍵「離位描繪（Out-of-Pegs）」與高速翻頁鍵（Flipping）**
   - 目標檔案：`apps/client/src/engine/lightTable.ts`、`LightTableOverlay.tsx`、`LightTableWindow.tsx`、`ShortcutManager.ts`
   - **設計前提（禁止重複造輪子）**：既有 CSP 風格透光桌（`lightTable.ts` Phase E2）**已支援**手動登記賽璐珞／外部參考圖、單項平移／縮放／旋轉／翻轉／透明度／著色與一鍵重置（`resetLightTableTransform`）。本任務**直接擴充既有 `lightTable.ts` 引擎**，補齊 TVPaint 級動畫師還缺少的兩項高頻能力：
     1. **洋蔥皮一鍵離位（Onion-Skin Out-of-Pegs）**：免手動打開視窗登記，直接對當前格的前一張／後一張洋蔥皮相鄰原畫格施加暫時離位平移／旋轉／縮放（支援可拖曳自訂旋轉樞紐點），並新增「全域暫停／恢復全部離位偏移（Toggle Pegs，**保留偏移值不歸零**，方便瞬間對照原位與離位中割）」與「一鍵歸位全部離位」。
     2. **高速翻頁（Flipping）**：按住熱鍵＋水平拖曳／滾輪在前後 ±3 個有畫面的原畫格間高速往復翻閱，放開即自動歸位回當前繪製格（模擬紙上動畫師翻紙檢查動作流暢度）。
-- [ ] **5.3 向量線段簡化（Simplify）與自動連接（Connect Lines）**
+- [x] **5.3 向量線段簡化（Simplify）與自動連接（Connect Lines）**
   - 目標檔案：`packages/shared/src/vector/vector-math.ts`、`apps/client/src/engine/vectorEditing.ts`、`apps/client/src/components/workspace/tools/useVectorTools.ts`
   - 實作 RDP＋曲率／筆壓保留向量簡化演算法（點數精簡 40%–70%）與相鄰向量端點容差自動連接。
 
@@ -318,9 +318,29 @@
 - 四語系 100% 覆蓋；隔離式 Electron 實測驗證動畫 RAM Proxy 快取播放、離位描繪與向量簡化零報錯。
 
 #### 交接紀錄
-- **狀態**：`待開始`
-- **相關提交**：—
-- **實際驗證結果**：—
+- **狀態**：`已完成`（本機尚未 `git push`）
+- **執行方式**：依使用者指示未派工給 Codex CLI，由主代理規劃後直接實作。使用者途中追加兩項要求並已落實：「動畫播放時導航器不需要跟著刷新，只在停下來的靜態畫面刷新」（併入 5.1）、「做完全部再進行煙霧測試」（三個子任務各自以單元測試、型別檢查、ui-logic、四語系檢查驗證並提交後，才統一跑 Electron 煙霧測試；煙霧測試找到的問題另以修正提交處理）。
+- **相關提交**：
+  - `eab56a5`：`docs(roadmap): add Phase 6.2 multiplayer import, room permission and external-URL performance acceptance`（使用者追加的 Phase 6.2 多人驗收項目）
+  - `fcf33b5`：`feat(animation): add a RAM Proxy playback cache with idle pre-render and a green cache bar`（5.1）
+  - `a0b8d88`：`feat(animation): add onion-skin Out-of-Pegs offsets and drawing-aware fast flipping`（5.2）
+  - `32cac4d`：`feat(vector): add Bezier-merge line simplify and endpoint connect with auto-connect`（5.3）
+  - `be7e72e`：`fix(animation): declare the Flip button drag ref before the timeline's early return`（煙霧測試抓到的 5.2 回歸：React #310）
+  - `7e569dc`：`test(phase5): add isolated Electron smoke test for RAM proxy, out-of-pegs, fast flip and vector cleanup`
+- **實作要點與規格差異說明**：
+  - 5.1：`AnimationFrameCache` 是依位元組計算的 LRU（受限裝置 64 MB、桌面 256 MB），每格大小依畫面實際縮放（以 √2 為級距、最長邊 1280／2048 px、至少放得下 12 格）。快取鍵是 `frameSignature`（新增可選的每圖層附加欄位）＋每個顯示圖層的像素版本與圖層模型序號＋紙色／本機圖層色／效果預覽；同一張停留多格的畫面共用一張貼圖，任何修改（自己或隊友）都會換鍵，舊圖在重新檢查時立即釋放。規格差異：未使用 `stackFilterRevision`（每次 `syncLayers` 都會遞增，會讓快取永遠不命中）。播放命中時只畫一張精靈，圖層與紙色只在「螢幕繪製那一次」略過，匯出、讀圖、導覽器看到的仍是真實圖層；播放中快取滿了就不再擷取（避免 LRU 來回覆蓋）。暫停、時間軸開著、1.2 秒內無輸入、沒在畫也沒在載入時，以 `requestIdleCallback` 每次預渲染 1 格並在下一次繪製前切回編輯中的格（閒置片段連續 3 次太短也照樣執行）。尺規上方綠色快取條、「範圍」面板的「播放預快取」開關與已快取格數（手機經抽屜進入同一面板）。播放中導覽器與同步檢視窗不再逐格重畫，停止播放後重畫一次；循環拼貼（wrap-around）開啟時不使用快取。
+  - 5.2：離位資料存在透光台本機狀態（`lightTable.pegs`，依畫布分開，不送房間；沒有離位時欄位不存在，舊資料與既有斷言不受影響），以「膠片」為單位記錄平移／旋轉／縮放與可拖曳的旋轉中心，只在該膠片當洋蔥皮時套用，自己那一格、播放與匯出都在原位。「套用離位」（Shift+O）一鍵暫停／恢復且保留數值，「全部歸位」清除全部。規格差異：控制放在時間軸「洋蔥皮」面板（桌面與手機抽屜），免開視窗；透光台視窗另列離位數量、開關與全部歸位。畫布控制框可移動、旋轉（Shift 每 15°）、四角縮放、拖曳粉紅十字改旋轉中心（圖不動）。高速翻頁（Shift+`）：按住後左右移動滑鼠（每 24 px 一張）或滾輪，只停在前後 3 張「有畫面的原畫」（空白格與停留格略過、連續重複算一張），翻看時按筆或滑鼠不會畫到圖，放開回原格；時間軸「手翻書」按鈕按住後左右拖曳也能依原畫翻頁（觸控可用），原本按住自動來回翻看的手翻書（`）保留。新增快捷鍵 id `action_anim_flip_scrub`、`action_anim_toggle_pegs` 已確認與 `DEFAULT_SHORTCUTS` 的 id、按鍵都不重複。
+  - 5.3：規格差異：簡化不是單純 RDP，而是「合併相鄰貝茲線段」：以固定的切線方向用最小平方法求控制桿長度（Schneider），合併後曲線與原線距離不超過容差、線寬差不超過線寬容差才接受，保留下來的錨點切線方向不變（平順處仍平順）；轉角（把手夾角 > 28°、前後連線轉折 > 65°、或被拆在兩個相鄰錨點的尖點）與筆壓起伏一定保留。容差＝線寬 × 0.2（0.8–3 px）× 強度（低 0.6／中 1／高 1.8）。實測（中）平順手繪線錨點少 55%–88%，超過規格的 40%–70%，但最大偏移都在容差內；折線因轉角保留只少 13%–35%。接線：同顏色、同圖層的線端點在「接線距離」（預設 8 px，2–40）內就接成一條，由最近的一對開始、在中點相接並保留兩側把手；一條線頭尾相接會閉合；自動接線只接「剛畫的線」那一端，不會順勢把兩條舊線接起來。每次操作是一個 `VECTOR_EDIT` op 與一個復原步驟，結果使用新的線 id；設定只存本機（`atelier_vector_cleanup_v1`）。介面：「節點編輯」工具選項列有強度、「簡化」「接線」與接線距離；向量筆與鋼筆有「自動接線」開關。附註：V 同時是向量分類鍵，會回到該分類上次用的子工具（既有 CSP 式行為，未更動）。
+  - 介面與語系：新開關一律用 `AtelierSwitch`；離位前後張選擇以 `OverlayPresence` + `.atelier-p4-reveal` 展開。四語系新增 `animPro` 段落與 `animation.ramProxy*` 三個鍵（每語系 2922 → 2978 鍵），說明中心新增 4 個主題（播放預快取、離位描繪、高速翻頁、向量線簡化與自動接線）。
+- **實際驗證結果**（皆於最後一次程式修改 `be7e72e` 之後實際執行通過）：
+  - `pnpm -r build`：通過；`pnpm --filter @atelier/client build:electron`：通過（含內嵌伺服器封裝）
+  - `i18n-coverage.check.ts`：四語系各 2978 鍵 100% 對齊；`ui-logic.check.ts`：全套通過
+  - `pnpm --filter @atelier/server test`：20 支伺服器測試全數通過
+  - 全部前端單元測試 `apps/client/tests/*.test.mts`（36 檔）：285/285 通過；新增 `v16-phase5-ram-proxy.test.mts` 8/8（LRU 命中／未命中／淘汰與預算、停留格共用與修改後只失效變動格、64／256 MB 與幀尺寸、快取條與預渲染順序、`frameSignature` 附加欄位、引擎開關與通知、LayerManager 只在螢幕繪製時以快取取代圖層、四語系）、`v16-phase5-pegs-flip.test.mts` 8/8（樞紐旋轉縮放矩陣、移動樞紐圖不動、Toggle Pegs 保留數值／上限／載入清理、只在洋蔥皮時套用、原畫停點與 24 px 步距、`flipTo` 停止播放與手翻迴圈、快捷鍵 id／按鍵不重複、四語系與說明）、`v16-phase5-vector-simplify-connect.test.mts` 6/6（9 條手繪測試線精簡 55%–88% 且偏移 ≤ 容差、每條 ≤ 10 ms、轉角與筆壓保留、接線／反向接線／三段串接／閉合、自動接線只接新線、設定與四語系）
+  - `node apps/client/scripts/v16-phase5-animation-pro-electron-smoke.check.cjs`：隔離式 Electron 5 項通過（`0 console errors, 0 page errors`）：向量（滑鼠畫的波浪線 29 → 7 錨點、少 76%、最大偏移 0.66 px、一次復原還原、接線 1 處、自動接線後 Ctrl+Z 只撤銷接線）；RAM Proxy（6 格全部快取、16 次命中、12.36 MB、每格快取圖的六個色塊都正確、修改第 2 格只換第 2 格的鍵並釋放舊圖、關閉即清空、重開後閒置約 3.8 秒預渲染完 6 格、播放中導覽器重畫 0 次、停止後 1 次；1200×900／6 格的簡單畫面 `app.render` CPU 時間快取 0.18 ms、即時 0.22 ms，GPU 時間未量測）；離位描繪（移動 (0, 200)、Shift+O 暫停保留數值並恢復、樞紐拖到色塊上 (290, 420) 圖不動、轉 90°、自己那一格在原位、切到後一張、全部歸位）；高速翻頁（Shift+` 依序翻到 5 → 0 → 1、翻看時按住拖曳沒有畫到任何膠片、放開回第 3 格、按鈕拖曳 60 px 翻到第 5 格）；日文 1024×700 與 390×844 下播放預快取開關、離位控制與手機抽屜都沒有裁切。
+  - Phase 0～4 煙霧測試回歸通過（皆 `0 console errors, 0 page errors`；Phase 1 間隙填充 `maxGap=35ms`、5100×8500 存檔 `maxGap=20ms`、重新開檔 `maxGap=65ms`；Phase 2 共 9 項；Phase 3 共 17 項；Phase 4 共 6 項）。
+  - 未涵蓋：多人房間未實測（快取、離位、翻頁都只在本機；向量簡化／接線走既有 `VECTOR_EDIT` op，留待 6.2 的多人驗收一起量）；未跑 Android 模擬器，手機上的閒置預渲染與 64 MB 預算只有單元測試；RAM Proxy 在多圖層大畫布上的實際加速沒有量測（本次測試畫面很輕，兩種繪製時間相近）；自動接線只用向量筆實測，鋼筆路徑只有程式碼路徑相同；手機抽屜只在「離位」關閉時檢查版面。
+- **下一階段接續點**：Phase 6（6.1 全平台測試矩陣與效能基準、6.2 使用者追加的多人匯入／房間權限／外部網址延遲與手機多人大畫布驗收、6.3 版本號與發布文件收尾）。
 
 ---
 
