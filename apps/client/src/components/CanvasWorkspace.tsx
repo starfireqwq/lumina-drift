@@ -261,6 +261,7 @@ import { getUserColor } from '../utils/userColors';
 import {
   AnimationEngine, AnimationTrack, animationDisplay, BLANK_CEL_NAME, celEntriesOf, celInsertAt, celLayerOf, celOfLayer, entryIndexAt, entryStart, exportSegments, findAdjacentKeyframe, frameSignature, isAnimationFolder, MAX_HOLD, MAX_TIMELINE_FRAMES, movedByKeyframes,
   normalizeTimelineLabels, placeEntries, planRepeatCels, planSequentialCelRenames, trackLength, upsertTransformKeyframe,
+  drawingStops, FLIP_SCRUB_SPAN, FLIP_SCRUB_STEP_PX, onionNeighbour, scrubStopIndex,
   type LightTableDisplayItem,
 } from '../engine/AnimationEngine';
 import { AnimationFrameCache, prerenderOrder, proxyFrameSize, ramProxyBudgetBytes } from '../engine/AnimationFrameCache';
@@ -277,6 +278,11 @@ import {
   lightTableTransformToAffine,
   loadLightTable,
   saveLightTable,
+  getPegOffset,
+  pegCount,
+  pegTransformsFor,
+  pegsOf,
+  setPegsEnabled,
   type LightTableState,
 } from '../engine/lightTable';
 import { renderCameraFrameCanvas } from '../engine/animationExport';
@@ -893,6 +899,17 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   const [lightWindowOpen, setLightWindowOpen] = useState(false);
   const [selectedLightRefId, setSelectedLightRefId] = useState<string | null>(null);
   const [lightCanvasDragMode, setLightCanvasDragMode] = useState(false);
+  // Out-of-Pegs (離位描繪): handles on the canvas for the previous / next onion-skin drawing
+  const [pegEdit, setPegEdit] = useState(false);
+  const [pegSide, setPegSide] = useState<'prev' | 'next'>('prev');
+  /** Animation keys handled outside the engine effect: Toggle Pegs and 高速翻頁 (drawing-aware flip) */
+  const animProKeysRef = useRef({
+    togglePegs: () => {},
+    startScrub: (_code: string) => {},
+    endScrub: (_code?: string) => {},
+  });
+  const animProTextRef = useRef(t.animPro);
+  animProTextRef.current = t.animPro;
   const [audioWindowOpen, setAudioWindowOpen] = useState(false);
   const [audioScrubEnabled, setAudioScrubEnabled] = useState(true);
   const audioScrubEnabledRef = useRef(true);
@@ -1026,6 +1043,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         onion: aids ? engine.getOnionSkinConfig() : null,
         only: opts.only ?? null,
         light: aids ? lightViewFor(local, engine.getTime()) : null,
+        // Out-of-Pegs: onion-skin drawings this viewer moved off their pegs
+        pegs: aids ? pegTransformsFor(lightTableRef.current, canvas?.width ?? 0, canvas?.height ?? 0) : null,
         // Drawing on a keyframed layer: shown where it is drawn (never in playback or in files)
         original: !exporting && !engine?.getIsPlaying() ? originalEditRef.current : null,
       },
@@ -3172,6 +3191,12 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
               activeFlipKeyCode = ev.code;
               animEngineRef.current.startFlipLoop();
             }
+          } else if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_anim_flip_scrub'), ev)) {
+            ev.preventDefault();
+            if (!ev.repeat) animProKeysRef.current.startScrub(ev.code);
+          } else if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_anim_toggle_pegs'), ev)) {
+            ev.preventDefault();
+            if (!ev.repeat) animProKeysRef.current.togglePegs();
           } else if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_reset_view'), ev)) {
             fitViewport(false);
           } else if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_zoom_in'), ev)) {
@@ -3203,9 +3228,11 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
           activeFlipKeyCode = null;
           animEngineRef.current?.endFlip();
         }
+        animProKeysRef.current.endScrub(ev.code);
       };
 
       handleWindowBlur = () => {
+        animProKeysRef.current.endScrub();
         if (activeFlipKeyCode || animEngineRef.current?.isFlipping()) {
           activeFlipKeyCode = null;
           animEngineRef.current?.endFlip();
@@ -6865,6 +6892,119 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     if (lm && animationEngine) lm.syncLayers(displayLayersFor(layersRef.current));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [lightTable, animationEngine]);
+  // Toggle Pegs: every offset paused or back (the values stay)
+  animProKeysRef.current.togglePegs = () => {
+    if (!pegCount(lightTableRef.current)) {
+      warn(t.animPro.pegs.none, 1600);
+      return;
+    }
+    const on = !pegsOf(lightTableRef.current).enabled;
+    updateLightTable((s) => setPegsEnabled(s, on));
+    warn(on ? t.animPro.pegs.on : t.animPro.pegs.off, 1200);
+  };
+  const changePegEdit = (on: boolean) => {
+    const engine = animEngineRef.current;
+    if (on && engine) {
+      const onion = engine.getOnionSkinConfig();
+      // The moved drawing is onion skin: make sure it shows
+      if (!onion.enabled || (pegSide === 'prev' ? onion.prevFramesCount : onion.nextFramesCount) < 1) {
+        engine.setOnionSkinConfig({ enabled: true, ...(pegSide === 'prev' ? { prevFramesCount: Math.max(1, onion.prevFramesCount) } : { nextFramesCount: Math.max(1, onion.nextFramesCount) }) });
+      }
+      if (!pegsOf(lightTableRef.current).enabled) updateLightTable((s) => setPegsEnabled(s, true));
+    }
+    setPegEdit(on);
+  };
+  const changePegSide = (side: 'prev' | 'next') => {
+    const engine = animEngineRef.current;
+    const onion = engine?.getOnionSkinConfig();
+    if (engine && onion && (side === 'prev' ? onion.prevFramesCount : onion.nextFramesCount) < 1) {
+      engine.setOnionSkinConfig(side === 'prev' ? { prevFramesCount: 1 } : { nextFramesCount: 1 });
+    }
+    setPegSide(side);
+  };
+  useEffect(() => {
+    if (!isAnimationTimelineOpen) setPegEdit(false);
+  }, [isAnimationTimelineOpen]);
+  // 高速翻頁: hold the key, move the pointer sideways (or turn the wheel) to flip through the ±3
+  // drawings around the frame being drawn; letting go returns to it. Strokes are held off meanwhile
+  useEffect(() => {
+    const engine = animationEngine;
+    if (!engine) return;
+    let scrub: { code: string; frames: number[]; origin: number; index: number; dx: number; lastX: number | null } | null = null;
+    // Where the pointer is when the key goes down: the first move already counts
+    let pointerX: number | null = null;
+    const trackPointer = (e: PointerEvent) => { pointerX = e.clientX; };
+    window.addEventListener('pointermove', trackPointer, { capture: true, passive: true });
+    const exposeDebug = () => {
+      const debug = (window as unknown as { __debugPixi?: Record<string, unknown> }).__debugPixi;
+      if (debug) debug.flipScrub = { isActive: () => scrub !== null, stops: () => scrub?.frames ?? null };
+    };
+    const go = (index: number) => {
+      if (!scrub || index === scrub.index) return;
+      scrub.index = index;
+      engine.flipTo(scrub.frames[index]);
+    };
+    const onMove = (e: PointerEvent) => {
+      if (!scrub) return;
+      if (scrub.lastX !== null) scrub.dx += e.clientX - scrub.lastX;
+      scrub.lastX = e.clientX;
+      go(scrubStopIndex(scrub.origin, scrub.dx, scrub.frames.length));
+    };
+    const onWheel = (e: WheelEvent) => {
+      if (!scrub) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const delta = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+      if (!delta) return;
+      const index = Math.max(0, Math.min(scrub.frames.length - 1, scrub.index + Math.sign(delta)));
+      scrub.dx = (index - scrub.origin) * FLIP_SCRUB_STEP_PX; // the pointer carries on from here
+      go(index);
+    };
+    const onDown = (e: PointerEvent) => {
+      if (!scrub) return;
+      e.preventDefault();
+      e.stopPropagation();
+    };
+    const end = (code?: string) => {
+      if (!scrub || (code !== undefined && code !== scrub.code)) return;
+      scrub = null;
+      window.removeEventListener('pointermove', onMove, true);
+      window.removeEventListener('wheel', onWheel, true);
+      window.removeEventListener('pointerdown', onDown, true);
+      engine.endFlip();
+    };
+    const start = (code: string) => {
+      if (scrub) return;
+      const time = engine.getTime();
+      let { frames, origin } = drawingStops(animEntriesRef.current, time);
+      if (frames.length < 2) {
+        // No drawings to stop on in this track: the frames around this one
+        const lo = Math.max(0, time - FLIP_SCRUB_SPAN);
+        const hi = Math.min(engine.getLength() - 1, time + FLIP_SCRUB_SPAN);
+        frames = [];
+        for (let f = lo; f <= hi; f++) frames.push(f);
+        origin = time - lo;
+        if (frames.length < 2 || origin < 0 || origin >= frames.length) {
+          warn(animProTextRef.current.flipScrub.none, 1600);
+          return;
+        }
+      }
+      scrub = { code, frames, origin, index: origin, dx: 0, lastX: pointerX };
+      exposeDebug();
+      engine.flipTo(time); // remembers where to come back to (playback / a flip loop stop)
+      window.addEventListener('pointermove', onMove, true);
+      window.addEventListener('wheel', onWheel, { capture: true, passive: false });
+      window.addEventListener('pointerdown', onDown, true);
+    };
+    animProKeysRef.current.startScrub = start;
+    animProKeysRef.current.endScrub = end;
+    exposeDebug();
+    return () => {
+      end();
+      window.removeEventListener('pointermove', trackPointer, true);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [animationEngine]);
   // 原位作畫 started or ended (tool, layer or keyframe panel changed): the layer moves there now
   useEffect(() => {
     const lm = layerManagerRef.current;
@@ -9830,7 +9970,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                   keyframeHandlesActive ||
                   activeMotionPath ||
                   (isAnimationTimelineOpen && cameraLayer?.isVisible && cameraLayer.meta?.camera) ||
-                  (isAnimationTimelineOpen && lightTable.enabled && (lightCanvasDragMode || lightTable.externalRefs.length > 0))
+                  (isAnimationTimelineOpen && lightTable.enabled && (lightCanvasDragMode || lightTable.externalRefs.length > 0)) ||
+                  (isAnimationTimelineOpen && pegEdit)
                 )}
                 subscribe={subscribeViewport}
                 getSnapshot={getViewportSnapshot}
@@ -9910,7 +10051,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                       </Suspense>
                     )}
 
-                    {(activeMotionPath || keyframeHandlesActive || (isAnimationTimelineOpen && (lightTable.enabled || (cameraLayer?.isVisible && cameraLayer.meta?.camera)))) && (
+                    {(activeMotionPath || keyframeHandlesActive || (isAnimationTimelineOpen && (lightTable.enabled || pegEdit || (cameraLayer?.isVisible && cameraLayer.meta?.camera)))) && (
                       <WorkspaceAnimRuntimeConsumer>
                         {({ animFrame, animPlaying }) => (
                           <>
@@ -9954,7 +10095,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                             )}
 
                             {/* Phase E2: Light Table local external reference images & interactive reference drag */}
-                            {isAnimationTimelineOpen && !animPlaying && lightTable.enabled && (
+                            {isAnimationTimelineOpen && !animPlaying && ((lightTable.enabled && (
                               lightCanvasDragMode ||
                               externalRefsFor(
                                 lightTable,
@@ -9962,7 +10103,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                                 celLayerOf(animEntries[entryIndexAt(animEntries, animFrame)]),
                                 { visibleOnly: true }
                               ).length > 0
-                            ) && (
+                            )) || pegEdit) && (
                               <Suspense fallback={null}>
                                 <LightTableOverlay
                                   lightTable={lightTable}
@@ -9975,6 +10116,13 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                                   canvasToScreen={(cx, cy) => (viewportRef.current ? viewportRef.current.canvasToScreen(cx, cy) : { x: cx, y: cy })}
                                   screenToCanvas={(sx, sy) => (viewportRef.current ? viewportRef.current.screenToCanvas(sx, sy) : { x: sx, y: sy })}
                                   onUpdateLightTable={updateLightTable}
+                                  pegTarget={(() => {
+                                    if (!pegEdit || !pegsOf(lightTable).enabled) return null;
+                                    const celId = onionNeighbour(animEntries, animFrame, pegSide === 'prev' ? -1 : 1);
+                                    return celId ? { celId, offset: getPegOffset(lightTable, celId) } : null;
+                                  })()}
+                                  pegLabel={t.animPro.pegs.handles}
+                                  pivotLabel={t.animPro.pegs.pivot}
                                 />
                               </Suspense>
                             )}
@@ -10296,6 +10444,10 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                 onSetLength={setAnimationLength}
                 lightTable={lightTable}
                 onUpdateLightTable={updateLightTable}
+                pegEdit={pegEdit}
+                onPegEditChange={changePegEdit}
+                pegSide={pegSide}
+                onPegSideChange={changePegSide}
                 onSetEntryHold={setEntryHold}
                 onCreateFolder={() => void createAnimationFolder()}
                 onAddFrame={() => void addAnimationFrame()}

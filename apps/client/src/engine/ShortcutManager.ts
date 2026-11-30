@@ -904,6 +904,22 @@ export const DEFAULT_SHORTCUTS: ShortcutItem[] = [
     defaultCombo: 'Backquote',
     currentCombo: 'Backquote',
   },
+  {
+    id: 'action_anim_flip_scrub',
+    category: 'studio',
+    name: '動畫：高速翻頁（按住＋左右移動／滾輪） (Fast Flip)',
+    description: '按住時左右移動滑鼠或轉滾輪，在前後 3 張原畫間翻看，放開回原格',
+    defaultCombo: 'Shift+Backquote',
+    currentCombo: 'Shift+Backquote',
+  },
+  {
+    id: 'action_anim_toggle_pegs',
+    category: 'studio',
+    name: '動畫：套用／暫停離位 (Toggle Pegs)',
+    description: '一鍵暫停或恢復全部洋蔥皮離位，數值保留',
+    defaultCombo: 'Shift+KeyO',
+    currentCombo: 'Shift+KeyO',
+  },
 
   // 7. Voice Chat (WebRTC 即時語音)
   {

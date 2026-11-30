@@ -3115,6 +3115,41 @@ export interface Translations {
       idle: string;
       memory: string;
     };
+    pegs: {
+      title: string;
+      edit: string;
+      editTooltip: string;
+      target: string;
+      prev: string;
+      next: string;
+      apply: string;
+      applyTooltip: string;
+      resetAll: string;
+      count: string;
+      none: string;
+      noNeighbour: string;
+      on: string;
+      off: string;
+      pivot: string;
+      handles: string;
+    };
+    flipScrub: {
+      tooltip: string;
+      none: string;
+    };
+    pegsHelp: {
+      title: string;
+      summary: string;
+      use: string;
+      toggle: string;
+      local: string;
+    };
+    flipHelp: {
+      title: string;
+      summary: string;
+      keys: string;
+      touch: string;
+    };
   };
 
   help: {

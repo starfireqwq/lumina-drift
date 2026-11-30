@@ -51,7 +51,36 @@ export interface LightTableState {
   externalRefs: LightTableExternalRef[];
   /** Pinned edit target cel id: keeps this cel's light table active even when scrubbing/inspecting */
   pinnedTargetId: string | null;
+  /** Out-of-Pegs (離位描繪): onion-skin drawings moved off their pegs; absent = none */
+  pegs?: OnionPegsState;
 }
+
+/**
+ * One onion-skin drawing moved off its pegs (TVPaint style): shifted, rotated and scaled about its
+ * own pivot while it shows as onion skin, so an in-between can be traced against it. Never in the
+ * file, playback or export; its own frame always shows it in place.
+ */
+export interface OnionPegOffset {
+  /** Offset in canvas pixels */
+  x: number;
+  y: number;
+  /** Degrees (-180..180) about the pivot */
+  rotation: number;
+  /** Uniform scale (0.1–5) about the pivot */
+  scale: number;
+  /** Rotation / scale pivot in canvas pixels; null = the canvas centre */
+  pivotX: number | null;
+  pivotY: number | null;
+}
+
+export interface OnionPegsState {
+  /** Toggle Pegs: off shows every drawing on its pegs again, keeping the offsets */
+  enabled: boolean;
+  /** Cel id → its offset */
+  offsets: Record<string, OnionPegOffset>;
+}
+
+export const MAX_PEG_OFFSETS = 64;
 
 export type LightTableScope = { kind: 'cel' | 'track'; id: string };
 
@@ -173,6 +202,7 @@ export function cleanLightTable(v: unknown): LightTableState {
     typeof o.pinnedTargetId === 'string' && o.pinnedTargetId.trim().length > 0 && o.pinnedTargetId.length <= 100
       ? o.pinnedTargetId
       : null;
+  const pegs = cleanPegs(o.pegs);
   return {
     enabled: o.enabled === undefined ? base.enabled : Boolean(o.enabled),
     opacity: Number.isFinite(opacity) ? Math.max(0.05, Math.min(1, opacity)) : base.opacity,
@@ -181,6 +211,7 @@ export function cleanLightTable(v: unknown): LightTableState {
     transforms: cleanTransforms(o.transforms),
     externalRefs: cleanExternalRefs(o.externalRefs),
     pinnedTargetId,
+    ...(pegs ? { pegs } : {}),
   };
 }
 
@@ -372,3 +403,120 @@ export function clearLightTable(state: LightTableState, scope: LightTableScope):
 }
 
 export const lightTableHas = (state: LightTableState, scope: LightTableScope, celId: string) => listOf(state, scope).includes(celId);
+
+// ── Out-of-Pegs (離位描繪) ───────────────────────────────────────────────────────────────────────
+
+export const defaultPegOffset = (): OnionPegOffset => ({ x: 0, y: 0, rotation: 0, scale: 1, pivotX: null, pivotY: null });
+
+export const pegsOf = (state: LightTableState): OnionPegsState => state.pegs ?? { enabled: true, offsets: {} };
+
+const isIdentityPeg = (o: OnionPegOffset) =>
+  Math.abs(o.x) < 1e-6 && Math.abs(o.y) < 1e-6 && Math.abs(o.rotation) < 1e-6 && Math.abs(o.scale - 1) < 1e-6;
+
+export function cleanPegOffset(v: unknown): OnionPegOffset {
+  const base = defaultPegOffset();
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return base;
+  const o = v as Record<string, unknown>;
+  const pivot = (p: unknown) => (p === null || p === undefined || !Number.isFinite(Number(p)) ? null : clampNum(p, 0, -16384, 32768));
+  let rotation = clampNum(o.rotation, 0, -360, 360);
+  if (rotation > 180) rotation -= 360;
+  if (rotation < -180) rotation += 360;
+  return {
+    x: clampNum(o.x, 0, -16384, 16384),
+    y: clampNum(o.y, 0, -16384, 16384),
+    rotation,
+    scale: clampNum(o.scale, 1, 0.1, 5),
+    pivotX: pivot(o.pivotX),
+    pivotY: pivot(o.pivotY),
+  };
+}
+
+function cleanPegs(v: unknown): OnionPegsState | undefined {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return undefined;
+  const o = v as Record<string, unknown>;
+  const offsets: Record<string, OnionPegOffset> = {};
+  if (o.offsets && typeof o.offsets === 'object' && !Array.isArray(o.offsets)) {
+    for (const [id, raw] of Object.entries(o.offsets as Record<string, unknown>)) {
+      if (!id || id.length > 100) continue;
+      const peg = cleanPegOffset(raw);
+      if (!isIdentityPeg(peg)) offsets[id] = peg;
+      if (Object.keys(offsets).length >= MAX_PEG_OFFSETS) break;
+    }
+  }
+  const enabled = o.enabled === undefined ? true : Boolean(o.enabled);
+  return enabled && Object.keys(offsets).length === 0 ? undefined : { enabled, offsets };
+}
+
+/** The pivot used for an offset (its own, or the canvas centre) */
+export function pegPivot(o: OnionPegOffset, canvasWidth: number, canvasHeight: number): { x: number; y: number } {
+  return { x: o.pivotX ?? canvasWidth / 2, y: o.pivotY ?? canvasHeight / 2 };
+}
+
+/** p → pivot + offset + R·S·(p − pivot) */
+export function pegOffsetToAffine(o: OnionPegOffset, canvasWidth: number, canvasHeight: number): Affine2D {
+  if (isIdentityPeg(o)) return IDENTITY_AFFINE;
+  const rad = (o.rotation * Math.PI) / 180;
+  const a = Math.cos(rad) * o.scale;
+  const b = Math.sin(rad) * o.scale;
+  const c = -b;
+  const d = a;
+  const p = pegPivot(o, canvasWidth, canvasHeight);
+  return { a, b, c, d, tx: p.x + o.x - (a * p.x + c * p.y), ty: p.y + o.y - (b * p.x + d * p.y), isIdentity: false };
+}
+
+export const getPegOffset = (state: LightTableState, celId: string): OnionPegOffset =>
+  pegsOf(state).offsets[celId] ?? defaultPegOffset();
+
+/** Moves one drawing off (or back towards) its pegs; an offset back at rest is dropped */
+export function setPegOffset(state: LightTableState, celId: string, patch: Partial<OnionPegOffset>): LightTableState {
+  const pegs = pegsOf(state);
+  const next = cleanPegOffset({ ...getPegOffset(state, celId), ...patch });
+  const offsets = { ...pegs.offsets };
+  if (isIdentityPeg(next)) delete offsets[celId];
+  else offsets[celId] = next;
+  const ids = Object.keys(offsets);
+  if (ids.length > MAX_PEG_OFFSETS) delete offsets[ids[0]];
+  return { ...state, pegs: { ...pegs, offsets } };
+}
+
+/**
+ * Moves the pivot without moving the drawing: the offset absorbs (I − R·S)(old − new), so the next
+ * rotation / scale turns about the new point.
+ */
+export function movePegPivot(o: OnionPegOffset, pivot: { x: number; y: number }, canvasWidth: number, canvasHeight: number): OnionPegOffset {
+  const rad = (o.rotation * Math.PI) / 180;
+  const a = Math.cos(rad) * o.scale;
+  const b = Math.sin(rad) * o.scale;
+  const old = pegPivot(o, canvasWidth, canvasHeight);
+  const dx = old.x - pivot.x;
+  const dy = old.y - pivot.y;
+  // (I − A)(old − new) with A = [a −b; b a]
+  return { ...o, x: o.x + dx - (a * dx - b * dy), y: o.y + dy - (b * dx + a * dy), pivotX: pivot.x, pivotY: pivot.y };
+}
+
+/** Toggle Pegs: on / off for every offset at once, the values kept */
+export function setPegsEnabled(state: LightTableState, enabled: boolean): LightTableState {
+  return { ...state, pegs: { ...pegsOf(state), enabled } };
+}
+
+/** Every drawing back on its pegs (the offsets are gone) */
+export function resetAllPegs(state: LightTableState): LightTableState {
+  if (!state.pegs) return state;
+  const next = { ...state };
+  delete next.pegs;
+  return next;
+}
+
+export const pegCount = (state: LightTableState) => Object.keys(pegsOf(state).offsets).length;
+
+/** Display transforms of the drawings off their pegs (none while Toggle Pegs is off) */
+export function pegTransformsFor(state: LightTableState, canvasWidth: number, canvasHeight: number): Map<string, Affine2D> {
+  const pegs = pegsOf(state);
+  const out = new Map<string, Affine2D>();
+  if (!pegs.enabled) return out;
+  for (const [id, o] of Object.entries(pegs.offsets)) {
+    const m = pegOffsetToAffine(o, canvasWidth, canvasHeight);
+    if (!m.isIdentity) out.set(id, m);
+  }
+  return out;
+}

@@ -1,12 +1,17 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { applyAffinePoint } from '@atelier/shared';
+import { applyAffinePoint, invertAffine } from '@atelier/shared';
 import {
   LightTableExternalRef,
   LightTableItemTransform,
   LightTableState,
+  OnionPegOffset,
   externalRefsFor,
   getLightTableTransform,
   lightTableTransformToAffine,
+  movePegPivot,
+  pegOffsetToAffine,
+  pegPivot,
+  setPegOffset,
   updateLightTableTransform,
 } from '../engine/lightTable';
 import { getLightTableAssetUrl } from '../engine/lightTableAssets';
@@ -23,9 +28,26 @@ export interface LightTableOverlayProps {
   canvasToScreen: (cx: number, cy: number) => { x: number; y: number };
   screenToCanvas: (sx: number, sy: number) => { x: number; y: number };
   onUpdateLightTable: (fn: (s: LightTableState) => LightTableState) => void;
+  /** Out-of-Pegs (離位描繪): the onion-skin drawing whose handles are shown (null = none) */
+  pegTarget?: { celId: string; offset: OnionPegOffset } | null;
+  /** Accessible name of the out-of-pegs handles */
+  pegLabel?: string;
+  pivotLabel?: string;
 }
 
 type DragKind = 'move' | 'scale' | 'rotate';
+
+interface PegDrag {
+  kind: DragKind | 'pivot';
+  pointerId: number;
+  celId: string;
+  start: OnionPegOffset;
+  startCanvas: { x: number; y: number };
+  /** Where the pivot shows (it stays put while rotating / scaling) */
+  center: { x: number; y: number };
+  startDist: number;
+  startAngle: number;
+}
 
 interface DragState {
   kind: DragKind;
@@ -56,6 +78,9 @@ export const LightTableOverlay: React.FC<LightTableOverlayProps> = ({
   canvasToScreen,
   screenToCanvas,
   onUpdateLightTable,
+  pegTarget = null,
+  pegLabel,
+  pivotLabel,
 }) => {
   const visibleExternalRefs = useMemo(
     () => externalRefsFor(lightTable, activeFolderId, currentCelId, { visibleOnly: true }),
@@ -64,6 +89,7 @@ export const LightTableOverlay: React.FC<LightTableOverlayProps> = ({
 
   const [assetUrls, setAssetUrls] = useState<Record<string, string>>({});
   const dragRef = useRef<DragState | null>(null);
+  const pegDragRef = useRef<PegDrag | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -87,7 +113,41 @@ export const LightTableOverlay: React.FC<LightTableOverlayProps> = ({
   }, [visibleExternalRefs, assetUrls]);
 
   useEffect(() => {
+    const onPegMove = (e: PointerEvent) => {
+      const drag = pegDragRef.current;
+      if (!drag || e.pointerId !== drag.pointerId) return false;
+      const cur = screenToCanvas(e.clientX, e.clientY);
+      const base = drag.start;
+      let next: OnionPegOffset = base;
+      if (drag.kind === 'move') {
+        next = {
+          ...base,
+          x: Math.round((base.x + cur.x - drag.startCanvas.x) * 10) / 10,
+          y: Math.round((base.y + cur.y - drag.startCanvas.y) * 10) / 10,
+        };
+      } else if (drag.kind === 'scale') {
+        const dist = Math.hypot(cur.x - drag.center.x, cur.y - drag.center.y);
+        const factor = Math.max(0.05, dist / Math.max(12, drag.startDist));
+        next = { ...base, scale: Math.max(0.1, Math.min(5, Math.round(base.scale * factor * 100) / 100)) };
+      } else if (drag.kind === 'rotate') {
+        const angle = Math.atan2(cur.y - drag.center.y, cur.x - drag.center.x);
+        let deg = base.rotation + ((angle - drag.startAngle) * 180) / Math.PI;
+        while (deg > 180) deg -= 360;
+        while (deg < -180) deg += 360;
+        if (e.shiftKey) deg = Math.round(deg / 15) * 15;
+        next = { ...base, rotation: Math.round(deg * 10) / 10 };
+      } else {
+        // The pivot goes where the pointer is, on the drawing as it shows: the drawing stays put
+        const m = pegOffsetToAffine(base, canvasWidth, canvasHeight);
+        const inv = m.isIdentity ? null : invertAffine(m);
+        const local = inv ? applyAffinePoint(inv, cur.x, cur.y) : cur;
+        next = movePegPivot(base, { x: Math.round(local.x * 10) / 10, y: Math.round(local.y * 10) / 10 }, canvasWidth, canvasHeight);
+      }
+      onUpdateLightTable((s) => setPegOffset(s, drag.celId, next));
+      return true;
+    };
     const onMove = (e: PointerEvent) => {
+      if (onPegMove(e)) return;
       const drag = dragRef.current;
       if (!drag || e.pointerId !== drag.pointerId) return;
       const cur = screenToCanvas(e.clientX, e.clientY);
@@ -121,6 +181,7 @@ export const LightTableOverlay: React.FC<LightTableOverlayProps> = ({
       if (dragRef.current && dragRef.current.pointerId === e.pointerId) {
         dragRef.current = null;
       }
+      if (pegDragRef.current && pegDragRef.current.pointerId === e.pointerId) pegDragRef.current = null;
     };
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
@@ -130,10 +191,10 @@ export const LightTableOverlay: React.FC<LightTableOverlayProps> = ({
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onUp);
     };
-  }, [screenToCanvas, onUpdateLightTable]);
+  }, [screenToCanvas, onUpdateLightTable, canvasWidth, canvasHeight]);
 
-  if (!lightTable.enabled) return null;
-  if (visibleExternalRefs.length === 0 && (!dragMode || !selectedRefId)) return null;
+  const showRefs = lightTable.enabled && (visibleExternalRefs.length > 0 || (dragMode && Boolean(selectedRefId)));
+  if (!showRefs && !pegTarget) return null;
 
   // Compute canvas->screen 2D affine matrix from 3 basis points (0,0), (1,0), (0,1)
   const o = canvasToScreen(0, 0);
@@ -197,9 +258,70 @@ export const LightTableOverlay: React.FC<LightTableOverlayProps> = ({
     );
   };
 
+  // Out-of-Pegs handles: the moved onion-skin drawing's box, rotate dot, scale corners and pivot
+  let pegNode: React.ReactNode = null;
+  if (pegTarget) {
+    const off = pegTarget.offset;
+    const m = pegOffsetToAffine(off, canvasWidth, canvasHeight);
+    const corners = [[0, 0], [canvasWidth, 0], [canvasWidth, canvasHeight], [0, canvasHeight]]
+      .map(([x, y]) => applyAffinePoint(m, x, y))
+      .map((p) => canvasToScreen(p.x, p.y));
+    const piv = pegPivot(off, canvasWidth, canvasHeight);
+    const centerCanvas = { x: piv.x + off.x, y: piv.y + off.y };
+    const center = canvasToScreen(centerCanvas.x, centerCanvas.y);
+    const topMid = { x: (corners[0].x + corners[1].x) / 2, y: (corners[0].y + corners[1].y) / 2 };
+    const midCanvas = applyAffinePoint(m, canvasWidth / 2, canvasHeight / 2);
+    const boxMid = canvasToScreen(midCanvas.x, midCanvas.y);
+    const dx = topMid.x - boxMid.x;
+    const dy = topMid.y - boxMid.y;
+    const len = Math.max(1, Math.hypot(dx, dy));
+    const rot = { x: topMid.x + (dx / len) * 26, y: topMid.y + (dy / len) * 26 };
+    const begin = (kind: PegDrag['kind']) => (e: React.PointerEvent) => {
+      e.stopPropagation();
+      e.preventDefault();
+      const startCanvas = screenToCanvas(e.clientX, e.clientY);
+      pegDragRef.current = {
+        kind,
+        pointerId: e.pointerId,
+        celId: pegTarget.celId,
+        start: { ...off },
+        startCanvas,
+        center: centerCanvas,
+        startDist: Math.hypot(startCanvas.x - centerCanvas.x, startCanvas.y - centerCanvas.y),
+        startAngle: Math.atan2(startCanvas.y - centerCanvas.y, startCanvas.x - centerCanvas.x),
+      };
+    };
+    const poly = corners.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
+    pegNode = (
+      <g data-testid="onion-pegs-handles" data-peg-cel={pegTarget.celId} aria-label={pegLabel} className="atelier-pegs-handles">
+        <polygon points={poly} fill="rgba(56, 189, 248, 0.05)" stroke="#38bdf8" strokeWidth={1.75} strokeDasharray="7 4"
+          data-testid="onion-pegs-move" className="pointer-events-auto cursor-move touch-none" onPointerDown={begin('move')} />
+        <line x1={topMid.x} y1={topMid.y} x2={rot.x} y2={rot.y} stroke="#38bdf8" strokeWidth={1.5} />
+        <g transform={`translate(${rot.x}, ${rot.y})`} data-testid="onion-pegs-rotate" className="pointer-events-auto cursor-grab touch-none" onPointerDown={begin('rotate')}>
+          <circle r={13} fill="transparent" />
+          <circle r={5.5} fill="#0f172a" stroke="#38bdf8" strokeWidth={2} />
+        </g>
+        {corners.map((pt, idx) => (
+          <g key={`peg-c-${idx}`} transform={`translate(${pt.x}, ${pt.y})`} data-testid={`onion-pegs-scale-${idx}`}
+            className="pointer-events-auto cursor-nwse-resize touch-none" onPointerDown={begin('scale')}>
+            <circle r={13} fill="transparent" />
+            <rect x={-5} y={-5} width={10} height={10} rx={2} fill="#0f172a" stroke="#38bdf8" strokeWidth={2} />
+          </g>
+        ))}
+        <g transform={`translate(${center.x}, ${center.y})`} data-testid="onion-pegs-pivot" aria-label={pivotLabel}
+          className="pointer-events-auto cursor-crosshair touch-none" onPointerDown={begin('pivot')}>
+          <circle r={14} fill="transparent" />
+          <circle r={7} fill="rgba(15, 23, 42, 0.65)" stroke="#f472b6" strokeWidth={2} />
+          <line x1={-11} y1={0} x2={11} y2={0} stroke="#f472b6" strokeWidth={1.5} />
+          <line x1={0} y1={-11} x2={0} y2={11} stroke="#f472b6" strokeWidth={1.5} />
+        </g>
+      </g>
+    );
+  }
+
   // Interactive reference handle box when dragMode is enabled
   let handleNode: React.ReactNode = null;
-  if (dragMode && selectedRefId) {
+  if (showRefs && dragMode && selectedRefId) {
     const tr = getLightTableTransform(lightTable, selectedRefId);
     const m = lightTableTransformToAffine(tr, canvasWidth, canvasHeight);
     const ext = visibleExternalRefs.find((r) => r.id === selectedRefId);
@@ -286,10 +408,13 @@ export const LightTableOverlay: React.FC<LightTableOverlayProps> = ({
       data-testid="light-table-overlay"
     >
       <svg className="h-full w-full overflow-visible">
-        <g transform={`matrix(${c2s.a} ${c2s.b} ${c2s.c} ${c2s.d} ${c2s.tx} ${c2s.ty})`}>
-          {visibleExternalRefs.map(renderExternalRef)}
-        </g>
+        {showRefs && (
+          <g transform={`matrix(${c2s.a} ${c2s.b} ${c2s.c} ${c2s.d} ${c2s.tx} ${c2s.ty})`}>
+            {visibleExternalRefs.map(renderExternalRef)}
+          </g>
+        )}
         {handleNode}
+        {pegNode}
       </svg>
     </div>
   );

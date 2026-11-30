@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import {
+  drawingStops, scrubStopIndex,
   AnimationEngine, AnimationTrack, MAX_FLIP_SPAN, MAX_HOLD, MAX_ONION, MAX_TIMELINE_FRAMES, ONION_MODES, OnionSkinConfig, TIMELINE_SLACK, celLayerOf, entryIndexAt, entryStart,
   formatTimecode, parseTimecode, planRepeatCels, removeTimelineLabel, trackLength, upsertTimelineLabel, upsertTransformKeyframe, removeTransformKeyframe, type OnionMode, type TimecodeMode,
 } from '../engine/AnimationEngine';
@@ -9,6 +10,10 @@ import {
   externalRefsFor,
   lightIdsFor,
   lightTableHas,
+  pegCount,
+  pegsOf,
+  resetAllPegs,
+  setPegsEnabled,
   toggleLightCel,
   type LightTableScope,
   type LightTableState,
@@ -127,6 +132,11 @@ interface AnimationTimelineBarProps {
   /** Light table (透光桌): reference cels this viewer picked */
   lightTable: LightTableState;
   onUpdateLightTable: (fn: (state: LightTableState) => LightTableState) => void;
+  /** Out-of-Pegs (離位描繪): handles on the canvas for the previous / next onion-skin drawing */
+  pegEdit?: boolean;
+  onPegEditChange?: (on: boolean) => void;
+  pegSide?: 'prev' | 'next';
+  onPegSideChange?: (side: 'prev' | 'next') => void;
   /** Drag of an entry's right edge */
   onSetEntryHold: (entryId: string, hold: number) => void;
   onCreateFolder: () => void;
@@ -228,6 +238,7 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
   onCreateFolder, onAddFrame, onDuplicateFrame, onReuseCel, onAddBlank, onKeyframePanelChange, onDeleteFrame, onMoveFrame, onSetHold, onUpdateCelMeta, onUpdateLabels, onRepeatEntries, onRenameInOrder, onJumpKeyframe, onToggleShared, onFpsChange,
   onSelectCell, planExport, planCelExport, onPlaceEntries, onCopyEntries, onPasteEntries, onSetEntryHold, ripple, onToggleRipple,
   timelineLength, lengthIsSet, onSetLength, lightTable, onUpdateLightTable,
+  pegEdit = false, onPegEditChange, pegSide = 'prev', onPegSideChange,
   activeLayer, canvasWidth = 1920, canvasHeight = 1080, onUpdateLayerKeyframes,
   liveKeyframeEval, showKeyframeHandles, onToggleKeyframeHandles, showMotionPath, onToggleMotionPath,
   cameraLayer = null, cameraWindowOpen = false, onToggleCameraWindow, cameraPreviewActive = false, onToggleCameraPreview,
@@ -649,6 +660,39 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
     engine.endFlip();
     setFlipping(false);
   };
+  // 手翻書 button: held = the flip loop; dragged sideways while held = flip drawing by drawing (高速翻頁)
+  const flipDragRef = useRef<{ pointerId: number; x: number; frames: number[]; origin: number; scrubbing: boolean } | null>(null);
+  const flipPointer = {
+    down: (e: React.PointerEvent<HTMLButtonElement>) => {
+      if (e.button > 0) return;
+      e.preventDefault();
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      } catch {
+        // capture unavailable: leaving the button still ends the flip (lostpointercapture / up)
+      }
+      const { frames, origin } = drawingStops(active?.entries ?? [], engine.getTime());
+      flipDragRef.current = { pointerId: e.pointerId, x: e.clientX, frames, origin, scrubbing: false };
+      startHoldFlip();
+    },
+    move: (e: React.PointerEvent<HTMLButtonElement>) => {
+      const drag = flipDragRef.current;
+      if (!drag || drag.pointerId !== e.pointerId || drag.frames.length < 2) return;
+      const dx = e.clientX - drag.x;
+      if (!drag.scrubbing && Math.abs(dx) < 10) return;
+      drag.scrubbing = true;
+      engine.flipTo(drag.frames[scrubStopIndex(drag.origin, dx, drag.frames.length)]);
+      setFlipping(true);
+    },
+    end: (e: React.PointerEvent<HTMLButtonElement>) => {
+      const drag = flipDragRef.current;
+      if (!drag || drag.pointerId !== e.pointerId) return;
+      flipDragRef.current = null;
+      stopHoldFlip();
+    },
+  };
+  const pegState = pegsOf(lightTable);
+  const pegTotal = pegCount(lightTable);
 
   return (
     <div ref={rootRef} tabIndex={-1} onKeyDown={onTimelineKey} data-anim-timeline data-phone={isPhone ? '1' : undefined} data-phase={isOpen ? 'open' : 'closing'} style={{ touchAction: 'none' }}
@@ -721,16 +765,13 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
               data-flip-btn
               disabled={length < 2}
               aria-pressed={flipping}
-              title={t.animation.flipbookTooltip}
-              onPointerDown={(e) => {
-                if (e.button > 0) return;
-                e.preventDefault();
-                startHoldFlip();
-              }}
-              onPointerUp={stopHoldFlip}
-              onPointerLeave={stopHoldFlip}
-              onPointerCancel={stopHoldFlip}
-              className={`${chip(flipping)} h-8 px-2`}
+              title={`${t.animation.flipbookTooltip}\n${t.animPro.flipScrub.tooltip}`}
+              onPointerDown={flipPointer.down}
+              onPointerMove={flipPointer.move}
+              onPointerUp={flipPointer.end}
+              onPointerCancel={flipPointer.end}
+              onLostPointerCapture={flipPointer.end}
+              className={`${chip(flipping)} h-8 px-2 touch-none`}
             >
               {t.animation.flipbook}
             </button>
@@ -802,16 +843,13 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
               data-flip-btn
               disabled={length < 2}
               aria-pressed={flipping}
-              title={t.animation.flipbookTooltip}
-              onPointerDown={(e) => {
-                if (e.button > 0) return;
-                e.preventDefault();
-                startHoldFlip();
-              }}
-              onPointerUp={stopHoldFlip}
-              onPointerLeave={stopHoldFlip}
-              onPointerCancel={stopHoldFlip}
-              className={chip(flipping)}
+              title={`${t.animation.flipbookTooltip}\n${t.animPro.flipScrub.tooltip}`}
+              onPointerDown={flipPointer.down}
+              onPointerMove={flipPointer.move}
+              onPointerUp={flipPointer.end}
+              onPointerCancel={flipPointer.end}
+              onLostPointerCapture={flipPointer.end}
+              className={`${chip(flipping)} touch-none`}
             >
               {t.animation.flipbook} ±{flipSpan}
             </button>
@@ -822,7 +860,7 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
                 {[6, 8, 12, 15, 24, 30].map((f) => <option key={f} value={f}>{f}</option>)}
               </select>
             </label>
-            <button type="button" onClick={() => setPanel(panel === 'onion' ? null : 'onion')} aria-pressed={panel === 'onion'}
+            <button type="button" data-testid="timeline-onion-btn" onClick={() => setPanel(panel === 'onion' ? null : 'onion')} aria-pressed={panel === 'onion'}
               title={t.animation.onionSkinTooltip} className={chip(onionSkin.enabled)}>
               <Eye className="h-3.5 w-3.5" />{t.animation.onionSkin}
               {onionSkin.enabled && <span className="font-mono text-[10px]">-{onionSkin.prevFramesCount}/+{onionSkin.nextFramesCount}</span>}
@@ -953,6 +991,30 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
                   engine.setFlipSpan(n);
                   setFlipSpan(engine.getFlipSpan());
                 }, 1, MAX_FLIP_SPAN)}
+                <span className="mx-1 h-4 w-px shrink-0 bg-neutral-800" />
+                <span className="flex shrink-0 items-center gap-1.5" data-anim-pegs>
+                  <AtelierSwitch checked={pegEdit} label={t.animPro.pegs.edit} title={t.animPro.pegs.editTooltip} showLabel testId="anim-pegs-edit"
+                    disabled={!onPegEditChange} onChange={(on) => onPegEditChange?.(on)} />
+                  <OverlayPresence open={pegEdit} kind="popover">
+                    <span role="radiogroup" aria-label={t.animPro.pegs.target} className="atelier-p4-reveal flex shrink-0 overflow-hidden rounded-lg border border-neutral-700/70">
+                      {(['prev', 'next'] as const).map((side) => (
+                        <button key={side} type="button" role="radio" aria-checked={pegSide === side} data-testid={`anim-pegs-${side}`}
+                          onClick={() => onPegSideChange?.(side)}
+                          className={`flex h-7 items-center px-2 text-[11px] font-bold transition-colors ${pegSide === side ? 'bg-sky-500/15 text-sky-300' : 'text-neutral-300 hover:bg-neutral-800'}`}>
+                          {side === 'prev' ? t.animPro.pegs.prev : t.animPro.pegs.next}
+                        </button>
+                      ))}
+                    </span>
+                  </OverlayPresence>
+                  <AtelierSwitch checked={pegState.enabled} disabled={pegTotal === 0} label={t.animPro.pegs.apply} title={t.animPro.pegs.applyTooltip} showLabel
+                    testId="anim-pegs-apply" onChange={(on) => onUpdateLightTable((s) => setPegsEnabled(s, on))} />
+                  <button type="button" data-testid="anim-pegs-reset" disabled={pegTotal === 0} onClick={() => onUpdateLightTable(resetAllPegs)} className={chip(false)}>
+                    {t.animPro.pegs.resetAll}
+                  </button>
+                  {pegTotal > 0 && (
+                    <span className="shrink-0 font-mono text-[10px] text-sky-300" data-anim-pegs-count>{t.animPro.pegs.count.replace('{count}', String(pegTotal))}</span>
+                  )}
+                </span>
                 <button type="button" onClick={() => setPanel(null)} className={`${iconBtn} ml-auto`}>{t.common.done}</button>
               </>
             )}
@@ -2124,6 +2186,32 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
                 {stepper(t.animation.onionPrev, onionSkin.prevFramesCount, (n) => updateOnion({ prevFramesCount: n }), 0, MAX_ONION)}
                 {stepper(t.animation.onionNext, onionSkin.nextFramesCount, (n) => updateOnion({ nextFramesCount: n }), 0, MAX_ONION)}
                 {stepper(t.animation.flipbookSpan, flipSpan, (n) => { engine.setFlipSpan(n); setFlipSpan(engine.getFlipSpan()); }, 1, MAX_FLIP_SPAN)}
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                
+                <span className="flex flex-wrap items-center gap-1.5" data-anim-pegs-phone>
+                  <AtelierSwitch checked={pegEdit} label={t.animPro.pegs.edit} title={t.animPro.pegs.editTooltip} showLabel testId="anim-pegs-edit-phone"
+                    disabled={!onPegEditChange} onChange={(on) => onPegEditChange?.(on)} />
+                  <OverlayPresence open={pegEdit} kind="popover">
+                    <span role="radiogroup" aria-label={t.animPro.pegs.target} className="atelier-p4-reveal flex shrink-0 overflow-hidden rounded-lg border border-neutral-700/70">
+                      {(['prev', 'next'] as const).map((side) => (
+                        <button key={side} type="button" role="radio" aria-checked={pegSide === side} data-testid={`anim-pegs-${side}-phone`}
+                          onClick={() => onPegSideChange?.(side)}
+                          className={`flex h-7 items-center px-2 text-[11px] font-bold transition-colors ${pegSide === side ? 'bg-sky-500/15 text-sky-300' : 'text-neutral-300 hover:bg-neutral-800'}`}>
+                          {side === 'prev' ? t.animPro.pegs.prev : t.animPro.pegs.next}
+                        </button>
+                      ))}
+                    </span>
+                  </OverlayPresence>
+                  <AtelierSwitch checked={pegState.enabled} disabled={pegTotal === 0} label={t.animPro.pegs.apply} title={t.animPro.pegs.applyTooltip} showLabel
+                    testId="anim-pegs-apply-phone" onChange={(on) => onUpdateLightTable((s) => setPegsEnabled(s, on))} />
+                  <button type="button" data-testid="anim-pegs-reset-phone" disabled={pegTotal === 0} onClick={() => onUpdateLightTable(resetAllPegs)} className={chip(false)}>
+                    {t.animPro.pegs.resetAll}
+                  </button>
+                  {pegTotal > 0 && (
+                    <span className="shrink-0 font-mono text-[10px] text-sky-300" data-anim-pegs-count>{t.animPro.pegs.count.replace('{count}', String(pegTotal))}</span>
+                  )}
+                </span>
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 <span role="radiogroup" aria-label={t.animation.onionMode} className="flex overflow-hidden rounded-lg border border-neutral-700/70">

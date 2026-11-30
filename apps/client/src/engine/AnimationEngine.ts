@@ -527,6 +527,8 @@ export interface AnimationView {
    * keyframes left out), so a stroke lands under the pen; playback and export still move them
    */
   original?: string | null;
+  /** Out-of-Pegs (離位描繪): cel id → where it shows while it is onion skin (never on its own frame) */
+  pegs?: ReadonlyMap<string, Affine2D> | null;
 }
 
 /** The layer, or a group around it, has keyframes: on screen it may sit somewhere else than where it is drawn */
@@ -655,10 +657,12 @@ export function animationDisplay<T extends AnimLayer>(
         // The nearest drawing at the set opacity, each one further away fainter (1, 0.8, 0.6… of 5).
         // 'original' only fades it: no colour, so no filter to run
         if (!celState.has(id)) {
+          const peg = view?.pegs?.get(id);
           celState.set(id, {
             tint: onion.mode === 'original' ? undefined : tint(color),
             tintShade: onion.mode === 'shade',
             fade: 1 - (distance - 1) / count,
+            ...(peg && !peg.isIdentity ? { lightTransform: peg } : {}),
           });
         }
       }
@@ -802,6 +806,58 @@ export function exportSegments<T extends AnimLayer>(
     last = key;
   }
   return segments;
+}
+
+/** 高速翻頁: drawings on each side of the frame being drawn that a scrub flips through */
+export const FLIP_SCRUB_SPAN = 3;
+/** Horizontal pointer travel (CSS px) from one drawing to the next while scrubbing */
+export const FLIP_SCRUB_STEP_PX = 24;
+
+/**
+ * The frames a drawing-aware flip stops on: where each drawing of the track starts (blank frames
+ * and the rest of a hold skipped, a drawing repeated right after itself counted once), up to
+ * `span` drawings on each side of the one at `time`. `origin` is that drawing's index in `frames`.
+ */
+export function drawingStops(entries: ReadonlyArray<CelEntry>, time: number, span = FLIP_SCRUB_SPAN): { frames: number[]; origin: number } {
+  const stops: Array<{ start: number; end: number }> = [];
+  let start = 0;
+  let last: string | null = null;
+  for (const e of entries) {
+    const id = celLayerOf(e);
+    if (id && id === last && stops.length) stops[stops.length - 1].end = start + e.hold - 1;
+    else if (id) stops.push({ start, end: start + e.hold - 1 });
+    last = id;
+    start += e.hold;
+  }
+  if (!stops.length) return { frames: [], origin: -1 };
+  let at = stops.findIndex((s) => time >= s.start && time <= s.end);
+  if (at < 0) {
+    // On a blank frame (or past the end): the drawing before it, else the first one after
+    for (let i = stops.length - 1; i >= 0; i--) if (stops[i].start <= time) { at = i; break; }
+    if (at < 0) at = 0;
+  }
+  const lo = Math.max(0, at - Math.max(0, span));
+  const hi = Math.min(stops.length - 1, at + Math.max(0, span));
+  return { frames: stops.slice(lo, hi + 1).map((s) => s.start), origin: at - lo };
+}
+
+/** The stop a scrub has reached after `dx` CSS px of horizontal travel (clamped to the ends) */
+export function scrubStopIndex(origin: number, dx: number, count: number, stepPx = FLIP_SCRUB_STEP_PX): number {
+  if (count <= 0) return -1;
+  const steps = Math.trunc(dx / Math.max(1, stepPx));
+  return Math.max(0, Math.min(count - 1, origin + steps));
+}
+
+/** The nearest other drawing before (-1) or after (1) the frame (the first onion skin on that side) */
+export function onionNeighbour(entries: ReadonlyArray<CelEntry>, time: number, step: -1 | 1): string | null {
+  const idx = entryIndexAt(entries as CelEntry[], time);
+  if (idx < 0) return null;
+  const shown = celLayerOf(entries[idx]);
+  for (let i = idx + step; i >= 0 && i < entries.length; i += step) {
+    const id = celLayerOf(entries[i]);
+    if (id && id !== shown) return id;
+  }
+  return null;
 }
 
 const ONION_KEY = 'atelier_onion_skin';
@@ -1097,6 +1153,29 @@ export class AnimationEngine {
     step();
     const intervalMs = Math.max(40, Math.round(1000 / Math.max(1, this.fps)));
     this.flipTimer = setInterval(step, intervalMs);
+  }
+
+  /**
+   * 高速翻頁: shows `frame` while a flip key or the flip button is held (a running flip loop
+   * stops); `endFlip()` returns to the frame flipping started on.
+   */
+  public flipTo(frame: number) {
+    if (this.flipTimer !== null) {
+      clearInterval(this.flipTimer);
+      this.flipTimer = null;
+    }
+    if (this.playing) this.pause();
+    if (this.flipOrigin === null) this.flipOrigin = this.time;
+    const target = Math.max(0, Math.min(Math.round(frame) || 0, this.length - 1 + TIMELINE_SLACK));
+    if (target !== this.time) {
+      this.time = target;
+      this.notifyFrameChange(true);
+    }
+  }
+
+  /** The frame flipping started on (null when not flipping) */
+  public getFlipOrigin(): number | null {
+    return this.flipOrigin;
   }
 
   /** End flipbook preview and snap playhead back to where flipping started (no undo record) */

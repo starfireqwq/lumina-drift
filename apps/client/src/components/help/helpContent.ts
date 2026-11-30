@@ -891,6 +891,32 @@ export function getRamProxyHelpTopic(t: Translations): HelpTopic {
   };
 }
 
+export function getOutOfPegsHelpTopic(t: Translations): HelpTopic {
+  const h = t.animPro.pegsHelp;
+  return {
+    id: 'anim-out-of-pegs',
+    category: 'anim',
+    title: h.title,
+    summary: h.summary,
+    steps: [h.use, h.toggle, h.local],
+    keys: [{ action: 'action_anim_toggle_pegs', label: t.animPro.pegs.apply }],
+    keywords: [h.title, t.animPro.pegs.edit, t.animPro.pegs.resetAll, 'out of pegs', 'pegs', 'onion', 'in-between', '離位', '离位', '中割', 'タップ外し', '中割り'],
+  };
+}
+
+export function getFastFlipHelpTopic(t: Translations): HelpTopic {
+  const h = t.animPro.flipHelp;
+  return {
+    id: 'anim-fast-flip',
+    category: 'anim',
+    title: h.title,
+    summary: h.summary,
+    steps: [h.keys, h.touch],
+    keys: [{ action: 'action_anim_flip_scrub', label: h.title }, { action: 'action_anim_flip', label: t.animation.flipbook }],
+    keywords: [h.title, t.animation.flipbook, 'flip', 'flipping', 'scrub', '翻頁', '翻页', '手翻書', '手翻书', 'パラパラ', 'フリップ'],
+  };
+}
+
 /* ---------------- search ---------------- */
 
 /** Lowercase, full-width → half-width, no spaces: 「Ｃｔｒｌ＋Ｚ」 matches "ctrl+z" */
@@ -906,7 +932,7 @@ export function getHelpTopics(t: Translations): HelpTopic[] {
     getAdjustmentHelpTopic(t), getAutoActionsHelpTopic(t), getSoftProofHelpTopic(t), getKraExportHelpTopic(t),
     getLayerSearchHelpTopic(t), getMirrorViewHelpTopic(t), getHistoryHelpTopic(t), getWorkspacePresetsHelpTopic(t),
     getStrokeTaperHelpTopic(t), getPaperTextureHelpTopic(t), getGamutMaskHelpTopic(t), getFilterCompareHelpTopic(t),
-    getExportProtectHelpTopic(t), getRamProxyHelpTopic(t),
+    getExportProtectHelpTopic(t), getRamProxyHelpTopic(t), getOutOfPegsHelpTopic(t), getFastFlipHelpTopic(t),
   ];
 }
 
