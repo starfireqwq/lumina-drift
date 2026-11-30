@@ -409,7 +409,10 @@ export function useBrushTool(ctx: ToolContext) {
       return tiles.values();
     };
     for (const c of tilesForPoints(pts, reach)) dirtyCoordsMap.set(`${c.col}_${c.row}`, c);
-    if (strokeData.quickShapeKind) {
+    // QuickShape and a stroke redrawn at pen-up (taper / post-correction) replaced what was drawn live:
+    // the tiles the live stroke touched are part of the op too (they went back to the before-state)
+    const replacedLiveStroke = Boolean(strokeData.quickShapeKind || strokeData.redrawn);
+    if (replacedLiveStroke) {
       for (const c of tilesForPoints(strokeData.originalPoints ?? [], reach)) dirtyCoordsMap.set(`${c.col}_${c.row}`, c);
       for (const c of strokeData.originalTiles ?? []) dirtyCoordsMap.set(`${c.col}_${c.row}`, c);
     }
@@ -426,10 +429,10 @@ export function useBrushTool(ctx: ToolContext) {
     /** Reads before / after (GPU, here), makes this the next stroke's baseline, compresses off the thread, sends in order */
     const takeTiles = () => {
       const sparseTiles = lm.editedSparseTiles(layerId);
-      if (strokeData.quickShapeKind) {
+      if (replacedLiveStroke) {
         for (const c of sparseTiles ?? []) dirtyCoordsMap.set(`${c.col}_${c.row}`, c);
       }
-      const dirtyCoords = strokeData.quickShapeKind || !sparseTiles
+      const dirtyCoords = replacedLiveStroke || !sparseTiles
         ? Array.from(dirtyCoordsMap.values()) : sparseTiles;
       // Queue reads for the current pixels and any uncached pre-stroke tiles before freeing backups.
       const before = readBeforeTilesAsync(lm, layerId, dirtyCoords, 'before');
@@ -462,7 +465,7 @@ export function useBrushTool(ctx: ToolContext) {
           scopedUndoRef.current.push(undoOp);
           ctx.updateUndoRedoState();
           // The ping-pong copy was synced when the tiles were read (a newer stroke may be under way now)
-          const { originalPoints: _originalPoints, originalTiles: _originalTiles, wrapAround: _wrapAround, ...roomPayload } = strokeData;
+          const { originalPoints: _originalPoints, originalTiles: _originalTiles, wrapAround: _wrapAround, redrawn: _redrawn, ...roomPayload } = strokeData;
           const { allPoints: _allPoints, quickShapePreviewId: _previewId, ...offlinePayload } = roomPayload;
           const commitPayload = OfflineSessionStore.isOfflineCanvas(canvas.id) ? offlinePayload : roomPayload;
           ctx.commitOp(layerId, opType, { ...commitPayload, tiles: afterTiles, inkTiles }, true);

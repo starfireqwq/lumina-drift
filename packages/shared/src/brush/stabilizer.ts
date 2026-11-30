@@ -288,3 +288,122 @@ export class DynamicStabilizer {
     return samples;
   }
 }
+
+/** 筆劃後修正 strength range: 0 = off, 10 = strongest */
+export const MAX_POST_CORRECTION = 10;
+/** Gaussian width (canvas px) per post-correction level */
+export const POST_CORRECTION_SIGMA_PX_PER_LEVEL = 1.8;
+/** Most samples one corrected stroke is resampled to (bounds the cost of a very long stroke) */
+const POST_CORRECTION_MAX_SAMPLES = 6000;
+
+export function clampPostCorrection(level: unknown): number {
+  const n = typeof level === 'number' && Number.isFinite(level) ? level : 0;
+  return Math.max(0, Math.min(MAX_POST_CORRECTION, Math.round(n)));
+}
+
+const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
+const lerpOpt = (a: number | undefined, b: number | undefined, t: number) =>
+  a === undefined || b === undefined ? (t < 0.5 ? a : b) : lerp(a, b, t);
+
+/** Evenly spaced samples (by arc length) along a polyline, carrying pressure / tilt / time along */
+export function resampleStrokeByArcLength<T extends StrokePoint>(points: readonly T[], step: number): T[] {
+  if (points.length < 2) return points.map((p) => ({ ...p }));
+  const lengths = [0];
+  for (let i = 1; i < points.length; i++) {
+    lengths.push(lengths[i - 1] + Math.hypot(points[i].x - points[i - 1].x, points[i].y - points[i - 1].y));
+  }
+  const total = lengths[lengths.length - 1];
+  if (total <= 1e-6) return [{ ...points[0] }, { ...points[points.length - 1] }];
+  const count = Math.max(2, Math.min(POST_CORRECTION_MAX_SAMPLES, Math.round(total / Math.max(1e-3, step)) + 1));
+  const out: T[] = [];
+  let seg = 1;
+  for (let i = 0; i < count; i++) {
+    const at = (total * i) / (count - 1);
+    while (seg < points.length - 1 && lengths[seg] < at) seg++;
+    const a = points[seg - 1];
+    const b = points[seg];
+    const span = lengths[seg] - lengths[seg - 1];
+    const t = span > 1e-9 ? Math.max(0, Math.min(1, (at - lengths[seg - 1]) / span)) : 1;
+    out.push({
+      ...b,
+      x: lerp(a.x, b.x, t),
+      y: lerp(a.y, b.y, t),
+      pressure: lerp(a.pressure, b.pressure, t),
+      tiltX: lerpOpt(a.tiltX, b.tiltX, t),
+      tiltY: lerpOpt(a.tiltY, b.tiltY, t),
+      time: lerpOpt(a.time, b.time, t),
+    });
+  }
+  out[0] = { ...out[0], x: points[0].x, y: points[0].y };
+  out[count - 1] = { ...out[count - 1], x: points[points.length - 1].x, y: points[points.length - 1].y };
+  return out;
+}
+
+/**
+ * 筆劃後修正 (post-correction): once the pen lifts, the whole recorded path is smoothed again with
+ * a Gaussian whose width grows with `level`, then the stroke is redrawn from it. Unlike the live
+ * stabilizer it can look ahead, so it removes wobble without lag or cutting corners short of the
+ * pen. The window shrinks symmetrically near each end: both ends stay exactly where the pen went
+ * down and lifted, and a straight, evenly drawn line comes back unchanged.
+ */
+export function applyPostCorrection<T extends StrokePoint>(points: readonly T[], level: number): T[] {
+  const strength = clampPostCorrection(level);
+  if (strength === 0 || points.length < 3) return points.map((p) => ({ ...p }));
+  const sigma = strength * POST_CORRECTION_SIGMA_PX_PER_LEVEL;
+  let total = 0;
+  for (let i = 1; i < points.length; i++) total += Math.hypot(points[i].x - points[i - 1].x, points[i].y - points[i - 1].y);
+  if (total < 1) return points.map((p) => ({ ...p }));
+  const step = Math.max(1, Math.min(sigma / 2, total / (POST_CORRECTION_MAX_SAMPLES - 1)));
+  const samples = resampleStrokeByArcLength(points, step);
+  const n = samples.length;
+  const radius = Math.max(1, Math.ceil((3 * sigma) / step));
+  const weights = Array.from({ length: radius + 1 }, (_, k) => Math.exp(-0.5 * ((k * step) / sigma) ** 2));
+  // Pressure is smoothed less: its shape (the taper a pen draws) matters more than its jitter
+  const pressureSigma = sigma * 0.5;
+  const pressureWeights = Array.from({ length: radius + 1 }, (_, k) => Math.exp(-0.5 * ((k * step) / pressureSigma) ** 2));
+  const out: T[] = new Array(n);
+  for (let i = 0; i < n; i++) {
+    const reach = Math.min(radius, i, n - 1 - i);
+    let sx = samples[i].x * weights[0];
+    let sy = samples[i].y * weights[0];
+    let sp = samples[i].pressure * pressureWeights[0];
+    let w = weights[0];
+    let wp = pressureWeights[0];
+    for (let k = 1; k <= reach; k++) {
+      const a = samples[i - k];
+      const b = samples[i + k];
+      sx += (a.x + b.x) * weights[k];
+      sy += (a.y + b.y) * weights[k];
+      sp += (a.pressure + b.pressure) * pressureWeights[k];
+      w += 2 * weights[k];
+      wp += 2 * pressureWeights[k];
+    }
+    out[i] = { ...samples[i], x: sx / w, y: sy / w, pressure: sp / wp };
+  }
+  return out;
+}
+
+/**
+ * What the finished stroke gets redrawn with. One switch (`taper.enabled`) turns the whole
+ * feature on or off, so a painter who is not used to it is never surprised by either part.
+ */
+export interface StrokeFinishingPlan {
+  /** End taper length to apply on the redraw (0 = none) */
+  taperEndPx: number;
+  /** Post-correction level (0 = none) */
+  postCorrection: number;
+  /** True when the finished stroke has to be redrawn at all */
+  redraw: boolean;
+}
+
+export function resolveStrokeFinishing(
+  taper: { enabled?: boolean; taperEndPx?: number } | null | undefined,
+  postCorrection: unknown,
+  opts: { allowPostCorrection?: boolean } = {},
+): StrokeFinishingPlan {
+  if (!taper || taper.enabled !== true) return { taperEndPx: 0, postCorrection: 0, redraw: false };
+  const taperEndPx = typeof taper.taperEndPx === 'number' && Number.isFinite(taper.taperEndPx)
+    ? Math.max(0, taper.taperEndPx) : 0;
+  const level = opts.allowPostCorrection === false ? 0 : clampPostCorrection(postCorrection);
+  return { taperEndPx, postCorrection: level, redraw: taperEndPx > 0 || level > 0 };
+}

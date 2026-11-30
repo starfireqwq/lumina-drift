@@ -1,6 +1,12 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  DEFAULT_STROKE_TAPER,
+  MAX_POST_CORRECTION,
+  STROKE_TAPER_MAX_PX,
+  clampPostCorrection,
+  normalizeStrokeTaper,
   resolveDefaultBrushDynamics,
+  type StrokeTaperConfig,
   type BrushColorDynamicsConfig,
   type BrushDynamicChannel,
   type BrushDynamicsConfig,
@@ -16,6 +22,8 @@ import { Plus, Upload, X } from 'lucide-react';
 import type { BrushProperties } from '../engine/BrushRenderer';
 import { useWheelStep } from '../hooks/useWheelStep';
 import { useI18n } from '../context/I18nContext';
+import { AtelierSwitch } from './AtelierSwitch';
+import { OverlayPresence } from './OverlayPresence';
 
 interface BrushEnginePanelProps {
   brushProps: BrushProperties;
@@ -156,6 +164,11 @@ export const BrushEnginePanel: React.FC<BrushEnginePanelProps> = React.memo(({ b
     fgBgMix: p.colorDynamics?.fgBgMix ?? p.fgBgMix ?? 0,
     fgBgGradient: p.colorDynamics?.fgBgGradient ?? false,
   };
+  const taper = normalizeStrokeTaper(p.strokeTaper ?? DEFAULT_STROKE_TAPER);
+  const patchTaper = (patch: Partial<StrokeTaperConfig>) => onChange({ strokeTaper: { ...taper, ...patch } });
+  const postCorrection = clampPostCorrection(p.postCorrection);
+  const tt = t.strokeTaper;
+
   const patchColorDyn = (patch: Partial<BrushColorDynamicsConfig>) => {
     const next: BrushColorDynamicsConfig = { ...colorDyn, ...patch };
     const extra: Partial<BrushProperties> = { colorDynamics: next };
@@ -175,6 +188,33 @@ export const BrushEnginePanel: React.FC<BrushEnginePanelProps> = React.memo(({ b
           <div className="h-[72px]" />
         )}
       </div>
+
+      {/* 起收筆自動收尖 + 筆劃後修正, behind one switch (off by default) */}
+      {!p.isEraser && (
+        <div className={section} data-testid="brush-taper-section">
+          <div className="flex min-w-0 items-center justify-between gap-2">
+            <span className={`${head} min-w-0 truncate`} title={tt.toggleHint}>{tt.title}</span>
+            <AtelierSwitch testId="brush-taper-toggle" checked={taper.enabled} label={tt.title} title={tt.toggleHint}
+              onChange={(enabled) => patchTaper({ enabled })} />
+          </div>
+          <OverlayPresence open={taper.enabled} kind="popover">
+            <div className="atelier-p4-reveal space-y-1.5 pt-0.5" data-testid="brush-taper-options">
+              <Row label={tt.start} hint={tt.startHint} value={taper.taperStartPx} min={0} max={STROKE_TAPER_MAX_PX}
+                step={1} unit="px" onChange={(taperStartPx) => patchTaper({ taperStartPx })} />
+              <Row label={tt.end} hint={tt.endHint} value={taper.taperEndPx} min={0} max={STROKE_TAPER_MAX_PX}
+                step={1} unit="px" onChange={(taperEndPx) => patchTaper({ taperEndPx })} />
+              <Row label={tt.tipSize} hint={tt.tipSizeHint} value={taper.taperMinSizeRatio} min={0} max={1}
+                step={0.01} onChange={(taperMinSizeRatio) => patchTaper({ taperMinSizeRatio })} />
+              <Row label={tt.postCorrection} hint={tt.postCorrectionHint} value={postCorrection} min={0}
+                max={MAX_POST_CORRECTION} step={1} unit="" onChange={(next) => onChange({ postCorrection: clampPostCorrection(next) })} />
+              <div className="flex flex-wrap gap-1">
+                <Pill testId="brush-taper-fade" active={taper.taperOpacity} label={tt.fadeOpacity}
+                  onClick={() => patchTaper({ taperOpacity: !taper.taperOpacity })} />
+              </div>
+            </div>
+          </OverlayPresence>
+        </div>
+      )}
 
       {/* Per-channel Stroke Dynamics (Size / Opacity / Flow / Angle / Scatter) */}
       <div className={section} data-testid="brush-dynamics-section">

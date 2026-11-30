@@ -74,6 +74,18 @@ export function getMirrorViewHelpTopic(t: Translations): HelpTopic {
   };
 }
 
+export function getStrokeTaperHelpTopic(t: Translations): HelpTopic {
+  const s = t.strokeTaper;
+  return {
+    id: 'stroke-taper',
+    category: 'draw',
+    title: s.title,
+    summary: s.help.summary,
+    steps: [s.help.taper, s.help.correction, s.help.mobile],
+    keywords: [s.title, s.start, s.end, s.tipSize, s.postCorrection, 'taper', 'post-correction', '入り抜き', '收尖', '后修正', '後修正'],
+  };
+}
+
 export function getHistoryHelpTopic(t: Translations): HelpTopic {
   const h = t.history;
   return {
@@ -832,6 +844,7 @@ export function getHelpTopics(t: Translations): HelpTopic[] {
     ...HELP_TOPICS.map((topic) => topic.id === 'text' ? { ...topic, steps: t.textEditor.helpSteps } : topic),
     getAdjustmentHelpTopic(t), getAutoActionsHelpTopic(t), getSoftProofHelpTopic(t), getKraExportHelpTopic(t),
     getLayerSearchHelpTopic(t), getMirrorViewHelpTopic(t), getHistoryHelpTopic(t), getWorkspacePresetsHelpTopic(t),
+    getStrokeTaperHelpTopic(t),
   ];
 }
 

@@ -52,6 +52,8 @@ const COMMON: Partial<BrushProperties> = {
   pigmentStrength: 0.85,
   chargeDepletion: 0,
   dynamics: undefined,
+  strokeTaper: undefined,
+  postCorrection: 0,
 };
 
 export const BRUSH_TOOL_DEFAULTS: Record<BrushToolId, Partial<BrushProperties>> = {
@@ -94,6 +96,9 @@ export const eraserStrokeProperties = (props: BrushProperties): BrushProperties 
   pigmentBlendMode: 'rgb',
   pigmentStrength: 0,
   chargeDepletion: 0,
+  // The eraser keeps a plain round tip: no start / end taper and no redraw at pen-up
+  strokeTaper: undefined,
+  postCorrection: 0,
 });
 
 const KEY = 'atelier_brush_tools';

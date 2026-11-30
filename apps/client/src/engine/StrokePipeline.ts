@@ -1,8 +1,16 @@
 import { BrushProperties, BrushRenderer } from './BrushRenderer';
 import { CanvasViewport } from './Viewport';
-import type { TileCoord, TileData } from '@atelier/shared';
+import {
+  applyPostCorrection,
+  isStrokeTaperActive,
+  normalizeStrokeTaper,
+  resolveStrokeFinishing,
+  type StrokeFinishingPlan,
+  type TileCoord,
+  type TileData,
+} from '@atelier/shared';
 import { LayerManager, type BrushTarget, type StrokeInk } from './LayerManager';
-import { FLOATS_PER_DAB, RawPoint, StrokeWorkerEngine } from '../workers/stroke.worker';
+import { FLOATS_PER_DAB, RawPoint, StrokeWorkerEngine, type WorkerBrushConfig } from '../workers/stroke.worker';
 import { RulerManager } from './RulerManager';
 import { startTabletStroke, type TabletMotion, type TabletPoint, type TabletStroke } from './tabletInput';
 import { getQuickShapeDelayMs, getQuickShapeEnabled } from './inputPreferences';
@@ -43,6 +51,8 @@ export interface StrokeCommitData {
   originalTiles?: TileCoord[];
   originalPoints?: StrokePoint[];
   wrapAround?: boolean;
+  /** Redrawn at pen-up (end taper / post-correction): originalTiles / originalPoints hold the live stroke */
+  redrawn?: boolean;
 }
 
 export interface StrokePipelineCallbacks {
@@ -119,6 +129,14 @@ export class StrokePipeline {
   private taperLowPressure = 1;
   private taperLowTime = 0;
   private pendingSpikePoints: RawPoint[] = [];
+  /** Every point fed to the stroke engine, so the finished stroke can be redrawn (taper / post-correction) */
+  private strokeRawPoints: RawPoint[] = [];
+  private strokeEngineConfig?: WorkerBrushConfig;
+  /** The stroke was split by a contact gap: its segments are not redrawn as one path */
+  private strokeHadGap = false;
+  /** While redrawing a finished stroke: its dabs are not streamed to the room again */
+  private redrawingStroke = false;
+  private redrawOriginal?: { tiles: TileCoord[]; points: StrokePoint[] };
 
   // Throttled preview dab buffer for socket streaming
   private pendingPreviewDabs: StrokePoint[] = [];
@@ -282,7 +300,7 @@ export class StrokePipeline {
                   pressure: Math.round(dabsArray[offset + 3] * 100) / 100,
                 };
                 this.currentStrokePoints.push(origPt);
-                if (this.callbacks.onEmitPreviewDabs) this.pendingPreviewDabs.push(origPt);
+                if (this.callbacks.onEmitPreviewDabs && !this.redrawingStroke) this.pendingPreviewDabs.push(origPt);
 
                 const symPts = rulerMgr.getSymmetryPoints(origPt);
                 // symPts[0] is the original point; subsequent entries are mirrored counterparts
@@ -290,7 +308,7 @@ export class StrokePipeline {
                   const sp = symPts[s];
                   const symDab = { x: sp.x, y: sp.y, pressure: origPt.pressure };
                   this.currentStrokePoints.push(symDab);
-                  if (this.callbacks.onEmitPreviewDabs) this.pendingPreviewDabs.push(symDab);
+                  if (this.callbacks.onEmitPreviewDabs && !this.redrawingStroke) this.pendingPreviewDabs.push(symDab);
 
                   extraDabs.push(
                     sp.x,
@@ -325,7 +343,7 @@ export class StrokePipeline {
                   pressure: Math.round(dabsArray[offset + 3] * 100) / 100,
                 };
                 this.currentStrokePoints.push(pt);
-                if (this.callbacks.onEmitPreviewDabs) this.pendingPreviewDabs.push(pt);
+                if (this.callbacks.onEmitPreviewDabs && !this.redrawingStroke) this.pendingPreviewDabs.push(pt);
               }
             }
           }
@@ -363,6 +381,11 @@ export class StrokePipeline {
           samplePoints: this.currentStrokePoints.filter((_, i, all) => i % Math.ceil(all.length / 400) === 0 || i === all.length - 1),
           allPoints: [...this.currentStrokePoints],
           ...(this.strokeWrapAroundEnabled && { wrapAround: true }),
+          ...(this.redrawOriginal && {
+            redrawn: true,
+            originalTiles: this.redrawOriginal.tiles,
+            originalPoints: this.redrawOriginal.points,
+          }),
           ...(this.quickShapeCurrent && {
             quickShapeKind: this.quickShapeCurrent.kind,
             quickShapePreviewId: this.quickShapePreviewId,
@@ -607,31 +630,35 @@ export class StrokePipeline {
     this.trackQuickShapePoint({ ...localPt, pressure });
     this.resetTailTaperState(initialPoint);
 
-    const dabs = this.engine.initStroke(
-      {
-        size: props.size,
-        minSize: props.minSize,
-        hardness: props.hardness,
-        flow: props.flow,
-        spacing: props.spacing,
-        isEraser: props.isEraser,
-        eraserMode: this.eraserProps?.eraserMode,
-        opacity: props.opacity,
-        stabilizerLevel: props.stabilizerLevel,
-        // Pen points already pass through the stabilizer. A midpoint spline would add half a packet of lag.
-        followSamples: tablet.isPen || (props.stabilizerLevel === 0 && isDesktopInput() && initial.pointerType !== 'touch'),
-        lowRateInput: !tablet.isPen && !tablet.hasNativeMotion && !isDesktopInput(),
-        scatter: props.scatter,
-        pressureCurve: tablet.curve ?? props.pressureCurve,
-        colorMixing: props.colorMixing,
-        paintAmount: props.paintAmount,
-        brushType: props.brushType,
-        antiAlias: props.antiAlias,
-        angleMode: props.angleMode,
-        dynamics: props.dynamics,
-      },
-      initialPoint
-    );
+    const isEraserStroke = Boolean(this.eraserProps || props.isEraser);
+    const taper = !isEraserStroke && isStrokeTaperActive(props.strokeTaper) ? normalizeStrokeTaper(props.strokeTaper) : undefined;
+    this.strokeEngineConfig = {
+      size: props.size,
+      minSize: props.minSize,
+      hardness: props.hardness,
+      flow: props.flow,
+      spacing: props.spacing,
+      isEraser: props.isEraser,
+      eraserMode: this.eraserProps?.eraserMode,
+      opacity: props.opacity,
+      stabilizerLevel: props.stabilizerLevel,
+      // Pen points already pass through the stabilizer. A midpoint spline would add half a packet of lag.
+      followSamples: tablet.isPen || (props.stabilizerLevel === 0 && isDesktopInput() && initial.pointerType !== 'touch'),
+      lowRateInput: !tablet.isPen && !tablet.hasNativeMotion && !isDesktopInput(),
+      scatter: props.scatter,
+      pressureCurve: tablet.curve ?? props.pressureCurve,
+      colorMixing: props.colorMixing,
+      paintAmount: props.paintAmount,
+      brushType: props.brushType,
+      antiAlias: props.antiAlias,
+      angleMode: props.angleMode,
+      dynamics: props.dynamics,
+      // Live drawing knows only the start; the end shrinks when the finished stroke is redrawn
+      taper,
+    };
+    this.strokeRawPoints = [initialPoint];
+    this.strokeHadGap = false;
+    const dabs = this.engine.initStroke(this.strokeEngineConfig, initialPoint);
     this.emitDabs(dabs, this.strokeId, true, false);
   }
 
@@ -727,6 +754,7 @@ export class StrokePipeline {
       }
 
       if (index > 0) {
+        this.strokeHadGap = true;
         // Finish the last known path without drawing across the location gap. Both runs stay in one undo step.
         this.flushPendingSpikePoints(true);
         this.flushFrameDabs();
@@ -739,6 +767,7 @@ export class StrokePipeline {
       const filteredPoints = this.filterPenTailPoints(index > 0 ? points.slice(1) : points, tablet.isPen);
       if (filteredPoints.length > 0) {
         this.lastValidPoint = filteredPoints[filteredPoints.length - 1];
+        this.recordRawPoints(filteredPoints);
         this.queueFrameDabs(this.engine.addRawPoints(filteredPoints));
       }
     });
@@ -838,6 +867,7 @@ export class StrokePipeline {
     this.pendingSpikePoints = [];
     this.lastValidPoint = toFlush[toFlush.length - 1];
     this.lastEventTime = this.lastValidPoint.time ?? this.lastEventTime;
+    this.recordRawPoints(toFlush);
     this.queueFrameDabs(this.engine.addRawPoints(toFlush));
   }
 
@@ -867,8 +897,7 @@ export class StrokePipeline {
     const endPt = tablet.isPen && !tablet.hasNativeMotion && props.brushType !== 'pen' && props.minSize > 0
       ? { ...this.lastValidPoint, pressure: Math.min(this.lastValidPoint.pressure, Math.max(0.04, this.lastValidPoint.pressure * 0.55)) }
       : this.lastValidPoint;
-    this.flushFrameDabs();
-    this.emitDabs(this.engine.finishStroke(endPt), this.strokeId, false, true);
+    this.finishStrokeDabs(endPt);
   }
 
   /**
@@ -977,9 +1006,98 @@ export class StrokePipeline {
     }
 
     tablet.finish();
-    const dabs = this.engine.finishStroke(finishPoint);
+    this.finishStrokeDabs(finishPoint);
+  }
+
+  private recordRawPoints(points: RawPoint[]) {
+    // A runaway stroke (minutes of scribbling) is not kept for a redraw: it is just committed as drawn
+    if (this.strokeRawPoints.length + points.length > 200_000) {
+      this.strokeHadGap = true;
+      return;
+    }
+    for (const point of points) this.strokeRawPoints.push(point);
+  }
+
+  /** What the finished stroke is redrawn with, or a plan with redraw = false to commit it as drawn */
+  private finishingPlan(): StrokeFinishingPlan {
+    const props = this.strokeProps;
+    const none = { taperEndPx: 0, postCorrection: 0, redraw: false };
+    if (!props || this.eraserProps || props.isEraser || this.quickShapeCurrent || this.strokeWrapAroundEnabled ||
+      this.strokeHadGap || this.strokeRawPoints.length < 2 || !this.strokeEngineConfig || !this.activeLayerId) return none;
+    const mode = RulerManager.getInstance().state.mode;
+    // Smoothing the path again would pull a ruler-snapped line off its guide
+    const snapping = props.snapToRuler !== false && mode !== 'off' && mode !== 'symmetry';
+    return resolveStrokeFinishing(props.strokeTaper, props.postCorrection, { allowPostCorrection: !snapping });
+  }
+
+  /** Ends the engine's stroke and stamps its last dabs, redrawing the whole stroke first if asked */
+  private finishStrokeDabs(endPoint: RawPoint | undefined) {
+    const plan = this.finishingPlan();
+    const tail = this.engine.finishStroke(endPoint);
     this.flushFrameDabs();
-    this.emitDabs(dabs, this.strokeId, false, true);
+    const raw = endPoint ? [...this.strokeRawPoints, endPoint] : this.strokeRawPoints;
+    this.strokeRawPoints = [];
+    if (!plan.redraw || !this.redrawFinishedStroke(raw, plan)) {
+      this.emitDabs(tail, this.strokeId, false, true);
+    }
+  }
+
+  /**
+   * 筆劃後修正 + 收尾收尖: smooth the recorded path (post-correction), measure it, put the layer
+   * back to its ping-pong before-state and draw the stroke again with the end taper, all before
+   * the stroke is committed. Nothing is lost: the before-state is the copy every stroke keeps.
+   */
+  private redrawFinishedStroke(rawPoints: RawPoint[], plan: StrokeFinishingPlan): boolean {
+    const layerId = this.activeLayerId;
+    const config = this.strokeEngineConfig;
+    if (!layerId || !config || rawPoints.length < 2) return false;
+    const points = plan.postCorrection > 0 ? applyPostCorrection(rawPoints, plan.postCorrection) : rawPoints;
+    if (points.length < 2) return false;
+    const measure = new StrokeWorkerEngine();
+    measure.initStroke({ ...config, taper: undefined, scatter: 0 }, points[0]);
+    measure.addRawPoints(points.slice(1, -1));
+    measure.finishStroke(points[points.length - 1]);
+    const totalLength = measure.getPathLength();
+    if (!(totalLength > 0.5)) return false;
+
+    // Stream what the room has not seen yet; the redraw itself is not sent again (the commit replaces it)
+    const props = this.eraserProps ?? this.brushRenderer.getProperties();
+    if (this.pendingPreviewDabs.length && this.callbacks.onEmitPreviewDabs) {
+      this.emitFreehandPreview(props.isEraser, performance.now());
+    }
+    this.redrawOriginal = {
+      tiles: this.layerManager.editedSparseTiles(layerId) ?? [],
+      points: this.currentStrokePoints,
+    };
+    this.layerManager.revertToPingPong(layerId);
+    if (this.strokeInk) this.layerManager.releaseStrokeInk(this.strokeInk);
+    this.strokeInk = this.captureInkForStroke ? new Map() : undefined;
+    this.brushRenderer.resetStrokeState();
+    this.currentStrokePoints = [];
+    this.pendingPreviewDabs = [];
+    this.redrawingStroke = true;
+    try {
+      const taper = config.taper ? { ...config.taper, taperEndPx: plan.taperEndPx, totalLength } : undefined;
+      const emit = (dabs: Float32Array, isFinish = false) => {
+        if (!dabs.length) {
+          if (isFinish) this.emitDabs(dabs, this.strokeId, false, true);
+          return;
+        }
+        for (let i = 0; i < dabs.length; i += maxFrameDabFloats) {
+          const end = Math.min(i + maxFrameDabFloats, dabs.length);
+          this.emitDabs(dabs.subarray(i, end), this.strokeId, false, isFinish && end === dabs.length);
+        }
+      };
+      emit(this.engine.initStroke({ ...config, taper }, points[0]));
+      for (let i = 1; i < points.length - 1; i += 256) {
+        emit(this.engine.addRawPoints(points.slice(i, Math.min(points.length - 1, i + 256))));
+      }
+      emit(this.engine.finishStroke(points[points.length - 1]), true);
+    } finally {
+      this.redrawingStroke = false;
+      this.redrawOriginal = undefined;
+    }
+    return true;
   }
 
   public cancelStroke() {
@@ -1000,6 +1118,8 @@ export class StrokePipeline {
     this.pendingPreviewDabs = [];
     this.lastValidPoint = null;
     this.eraserProps = undefined;
+    this.strokeRawPoints = [];
+    this.strokeHadGap = false;
     this.resetTailTaperState();
   }
 

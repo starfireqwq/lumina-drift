@@ -2953,6 +2953,27 @@ export const zhTW: Translations = {
     undoLimitReached: '已達歷史復原上限。',
   },
 
+  strokeTaper: {
+    title: '收尖與後修正',
+    toggleHint: '開啟後，起筆與收筆自動變尖，放開筆後再把線修順；不習慣可隨時關閉',
+    start: '起筆長度',
+    startHint: '從落筆起，筆尖要經過多長的距離才長到完整粗細（畫布像素）',
+    end: '收筆長度',
+    endHint: '收筆前多長的距離開始變細（畫布像素）；放開筆後才套用',
+    tipSize: '筆尖粗細',
+    tipSizeHint: '最尖端的粗細，佔筆刷大小的比例',
+    fadeOpacity: '同時淡出',
+    fadeOpacityHint: '收尖時一併降低不透明度',
+    postCorrection: '後修正',
+    postCorrectionHint: '放開筆後把整條線再修順一次（0 為關閉）；尺規吸附時不修正',
+    help: {
+      summary: '讓滑鼠、手指或觸控筆畫的線，起筆與收筆都自動變尖，還能在放開筆後把整條線修順。',
+      taper: '在筆刷設定的「筆刷引擎」打開「收尖與後修正」，再調整起筆、收筆長度與筆尖粗細。長度以畫布像素計算，跟筆壓無關。',
+      correction: '「後修正」會在放開筆後重畫整條線：數值越大越平順，兩端位置不變。收筆收尖也在這時套用，整條線仍是一個復原步驟。',
+      mobile: '「手指繪圖模擬感壓」可以同時使用；橡皮擦、無縫拼接與尺規吸附的線條不會重畫。',
+    },
+  },
+
   help: {
     centerTitle: '說明中心與操作指引',
     shortcuts: '鍵盤快捷鍵指南',

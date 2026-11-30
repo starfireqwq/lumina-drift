@@ -437,6 +437,22 @@ html[data-motion="on"] [data-overlay-phase="closing"] > .atelier-layer-search {
   opacity: 0; transform: translateY(-5px); transition: opacity var(--overlay-duration) ease-in, transform var(--overlay-duration) ease-in;
 }
 [data-filter-state='path'] { opacity: .55; }
+/* v1.6 Phase 4 switches and the setting blocks they open: the knob slides, the streak of light runs
+   under a switch as it turns on, and a block unfolds with the streak and folds away when closed */
+.atelier-p4-switch, .atelier-p4-reveal { position: relative; overflow: hidden; }
+.atelier-p4-switch::after, .atelier-p4-reveal::before {
+  content: ''; position: absolute; left: 0; right: 0; height: 1px; pointer-events: none; z-index: 30;
+  background: linear-gradient(90deg, transparent, rgb(var(--a-400) / .9) 40%, rgb(251 113 133 / .9) 60%, transparent) no-repeat;
+  background-size: 40% 100%; background-position: -60% 0; opacity: 0;
+}
+.atelier-p4-switch::after { bottom: 0; }
+.atelier-p4-reveal::before { top: 0; }
+html[data-motion="on"] .atelier-p4-switch[aria-checked='true']::after { animation: atelierLightSweep .8s cubic-bezier(.3, .1, .2, 1) .04s; }
+html[data-motion="on"] [data-overlay-phase="open"] > .atelier-p4-reveal { animation: atelierRowIn .22s cubic-bezier(.2, .8, .3, 1) both; }
+html[data-motion="on"] [data-overlay-phase="open"] > .atelier-p4-reveal::before { animation: atelierLightSweep .9s cubic-bezier(.3, .1, .2, 1) .06s; }
+html[data-motion="on"] [data-overlay-phase="closing"] > .atelier-p4-reveal {
+  opacity: 0; transform: translateY(-5px); transition: opacity var(--overlay-duration) ease-in, transform var(--overlay-duration) ease-in;
+}
 /* 歷史紀錄: new steps rise into the timeline; 工作區: the streak runs under the workspace just applied */
 html[data-motion="on"] .atelier-history-row { animation: atelierRowIn .18s cubic-bezier(.2, .8, .3, 1) both; }
 .atelier-history-footer::before, .atelier-preset-card::after {

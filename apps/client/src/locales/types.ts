@@ -2942,6 +2942,27 @@ export interface Translations {
     undoLimitReached: string;
   };
 
+  strokeTaper: {
+    title: string;
+    toggleHint: string;
+    start: string;
+    startHint: string;
+    end: string;
+    endHint: string;
+    tipSize: string;
+    tipSizeHint: string;
+    fadeOpacity: string;
+    fadeOpacityHint: string;
+    postCorrection: string;
+    postCorrectionHint: string;
+    help: {
+      summary: string;
+      taper: string;
+      correction: string;
+      mobile: string;
+    };
+  };
+
   help: {
     centerTitle: string;
     shortcuts: string;

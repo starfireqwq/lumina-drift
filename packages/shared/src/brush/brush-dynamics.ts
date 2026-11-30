@@ -441,3 +441,74 @@ export function resolveDefaultBrushDynamics(opts: {
     colorMix: { pressure: false, random: 0 },
   };
 }
+
+/**
+ * 起收筆自動收尖 (start / end taper). The tip grows from `taperMinSizeRatio` to full size over the
+ * first `taperStartPx` of the stroke's path and shrinks back over its last `taperEndPx`, whatever
+ * the pen pressure (a mouse or a finger gets the same pointed ends as a pen). The end is only
+ * known at pen-up, so the stroke engine applies it when the stroke is redrawn at the finish.
+ */
+export interface StrokeTaperConfig {
+  enabled: boolean;
+  /** Path length (canvas px) over which the start grows to full size; 0 = no start taper */
+  taperStartPx: number;
+  /** Path length (canvas px) over which the end shrinks; 0 = no end taper */
+  taperEndPx: number;
+  /** Size at the very tip as a share of the tip size, 0–1 */
+  taperMinSizeRatio: number;
+  /** Fade opacity together with the size */
+  taperOpacity: boolean;
+}
+
+export const STROKE_TAPER_MAX_PX = 300;
+
+export const DEFAULT_STROKE_TAPER: StrokeTaperConfig = {
+  enabled: false,
+  taperStartPx: 24,
+  taperEndPx: 48,
+  taperMinSizeRatio: 0.06,
+  taperOpacity: false,
+};
+
+export function normalizeStrokeTaper(raw?: Partial<StrokeTaperConfig> | null): StrokeTaperConfig {
+  if (!raw || typeof raw !== 'object') return { ...DEFAULT_STROKE_TAPER };
+  return {
+    enabled: raw.enabled === true,
+    taperStartPx: Math.max(0, Math.min(STROKE_TAPER_MAX_PX, finiteOr(raw.taperStartPx, DEFAULT_STROKE_TAPER.taperStartPx))),
+    taperEndPx: Math.max(0, Math.min(STROKE_TAPER_MAX_PX, finiteOr(raw.taperEndPx, DEFAULT_STROKE_TAPER.taperEndPx))),
+    taperMinSizeRatio: clamp01(finiteOr(raw.taperMinSizeRatio, DEFAULT_STROKE_TAPER.taperMinSizeRatio)),
+    taperOpacity: raw.taperOpacity === true,
+  };
+}
+
+export function isStrokeTaperActive(cfg?: Partial<StrokeTaperConfig> | null): boolean {
+  if (!cfg || cfg.enabled !== true) return false;
+  const n = normalizeStrokeTaper(cfg);
+  return n.taperStartPx > 0 || n.taperEndPx > 0;
+}
+
+/** Ease-out (quadratic): a cone at the very tip that joins the full width without a kink */
+export function taperEase(t: number): number {
+  const u = clamp01(t);
+  return u * (2 - u);
+}
+
+/**
+ * Size multiplier (taperMinSizeRatio … 1) for a dab `distanceFromStart` px along the path and
+ * `distanceToEnd` px before its end (null while the end is not known yet: only the start applies).
+ * A stroke shorter than both tapers gets the smaller of the two, so it never bulges in the middle.
+ */
+export function evaluateStrokeTaper(
+  distanceFromStart: number,
+  distanceToEnd: number | null,
+  cfg: StrokeTaperConfig,
+): number {
+  if (!cfg.enabled) return 1;
+  let k = 1;
+  if (cfg.taperStartPx > 0) k = Math.min(k, taperEase(Math.max(0, distanceFromStart) / cfg.taperStartPx));
+  if (cfg.taperEndPx > 0 && distanceToEnd !== null) {
+    k = Math.min(k, taperEase(Math.max(0, distanceToEnd) / cfg.taperEndPx));
+  }
+  const min = clamp01(cfg.taperMinSizeRatio);
+  return min + (1 - min) * k;
+}

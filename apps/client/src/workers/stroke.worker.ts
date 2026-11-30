@@ -11,9 +11,13 @@ import {
   evaluatePressureCurve,
   evaluateDynamicChannel,
   evaluateAngleJitterRadians,
+  evaluateStrokeTaper,
+  isStrokeTaperActive,
+  normalizeStrokeTaper,
   PressureCurveConfig,
   PressureCurveType,
   type BrushDynamicsConfig,
+  type StrokeTaperConfig,
 } from '@atelier/shared';
 
 export interface RawPoint {
@@ -49,6 +53,11 @@ export interface WorkerBrushConfig {
   angleMode?: 'direction' | 'pen' | 'fixed';
   /** Brush Engine v2 per-channel dynamics (pressure / tilt / velocity / random + min floor) */
   dynamics?: BrushDynamicsConfig;
+  /**
+   * 起收筆自動收尖. Without `totalLength` only the start applies (live drawing); the finished
+   * stroke is redrawn with its measured path length so the end shrinks too.
+   */
+  taper?: Partial<StrokeTaperConfig> & { totalLength?: number };
 }
 
 // Float count per dab: [x, y, size, pressure, alpha, rotation, tilt (0 upright … 1 flat)]
@@ -89,6 +98,9 @@ export class StrokeWorkerEngine {
   private recentRawPeak = 0;
   private rawTailLow = 1;
   private isSettling = false;
+  /** Path length (px) from the segment start to the current position, for the start / end taper */
+  private pathLength = 0;
+  private taper: (StrokeTaperConfig & { totalLength?: number }) | null = null;
 
   private isTaperCapable(): boolean {
     const isSolidBrush =
@@ -142,6 +154,11 @@ export class StrokeWorkerEngine {
     this.stabilizer.reset(initialPoint);
 
     this.distanceToNextDab = 0;
+    this.pathLength = 0;
+    const taper = config.taper;
+    this.taper = taper && isStrokeTaperActive(taper)
+      ? { ...normalizeStrokeTaper(taper), totalLength: taper.totalLength }
+      : null;
     this.prevAnchor = { ...initialPoint };
     this.lastControl = { ...initialPoint };
     this.hasFirstSegment = false;
@@ -167,6 +184,29 @@ export class StrokeWorkerEngine {
 
   public startSegment(point: RawPoint): Float32Array {
     return this.initStroke(this.config, point);
+  }
+
+  /** Length of the smoothed path drawn since the stroke (segment) started, in canvas px */
+  public getPathLength(): number {
+    return this.pathLength;
+  }
+
+  /** Start / end taper multiplier for a dab `distance` px along the path (1 = untouched) */
+  private taperFactor(distance: number): number {
+    const taper = this.taper;
+    if (!taper) return 1;
+    const total = taper.totalLength;
+    return evaluateStrokeTaper(distance, total === undefined ? null : Math.max(0, total - distance), taper);
+  }
+
+  /** Applies the taper to one dab's size / alpha; spacing then follows the smaller tip (no beads) */
+  private taperDab(size: number, alpha: number, distance: number): { size: number; alpha: number } {
+    const factor = this.taperFactor(distance);
+    if (factor >= 1 || size <= 0) return { size, alpha };
+    const tapered = this.config.antiAlias === 'none'
+      ? Math.max(1, Math.round(size * factor))
+      : Math.max(0.15, size * factor);
+    return { size: tapered, alpha: this.taper?.taperOpacity ? alpha * factor : alpha };
   }
 
   private computeDabSizeAndAlpha(mappedPressure: number): { size: number; alpha: number } {
@@ -271,7 +311,8 @@ export class StrokeWorkerEngine {
     const dabs = new Float32Array(FLOATS_PER_DAB);
     const rawP = Math.max(0, Math.min(1.0, pt.pressure ?? 0.02));
     const mappedPressure = evaluatePressureCurve(rawP, this.config.pressureCurve ?? 'linear');
-    const { size, alpha } = this.computeDabSizeAndAlpha(mappedPressure);
+    const base = this.computeDabSizeAndAlpha(mappedPressure);
+    const { size, alpha } = this.taperDab(base.size, base.alpha, 0);
 
     dabs[0] = pt.x;
     dabs[1] = pt.y;
@@ -504,7 +545,10 @@ export class StrokeWorkerEngine {
           const pressure = evaluatePressureCurve(interpP, this.config.pressureCurve ?? 'linear');
           const dab = this.computeDabSizeAndAlpha(pressure);
           const taper = taperStrength * Math.max(0, 1 - pressure / taperCeiling);
-          const size = dab.size - Math.max(0, dab.size - minimumSize) * taper;
+          const tapered = this.taperDab(
+            dab.size - Math.max(0, dab.size - minimumSize) * taper, dab.alpha, this.pathLength + travelled,
+          );
+          const size = tapered.size;
           let x = previous.x + dx * u;
           let y = previous.y + dy * u;
           let rotation = this.penAngle(angle);
@@ -529,10 +573,11 @@ export class StrokeWorkerEngine {
             rotation += (Math.random() - 0.5) * Math.PI * effScatter;
           }
 
-          outputDabs.push(x, y, size, pressure, dab.alpha, rotation, this.pen.tilt);
+          outputDabs.push(x, y, size, pressure, tapered.alpha, rotation, this.pen.tilt);
           this.distanceToNextDab = this.spacingForSize(size);
         }
         this.distanceToNextDab -= length - travelled;
+        this.pathLength += length;
       }
       previous = { x: cx, y: cy, pressure: cp };
     }

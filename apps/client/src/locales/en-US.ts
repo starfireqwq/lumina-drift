@@ -2953,6 +2953,27 @@ export const enUS: Translations = {
     undoLimitReached: 'Undo history limit reached.',
   },
 
+  strokeTaper: {
+    title: 'Taper & correction',
+    toggleHint: 'Strokes start and end in a point, then get smoothed once you lift the pen. Turn it off any time.',
+    start: 'Start',
+    startHint: 'Distance (canvas px) over which the tip grows to full size after the pen goes down',
+    end: 'End',
+    endHint: 'Distance (canvas px) before the end where the tip starts to thin; applied when you lift the pen',
+    tipSize: 'Tip size',
+    tipSizeHint: 'Size at the very tip, as a share of the brush size',
+    fadeOpacity: 'Fade',
+    fadeOpacityHint: 'Lower the opacity together with the size',
+    postCorrection: 'Correction',
+    postCorrectionHint: 'Smooths the whole line again after you lift the pen (0 = off); skipped while snapping to a ruler',
+    help: {
+      summary: 'Lines drawn with a mouse, finger or pen start and end in a point, and can be smoothed once you lift the pen.',
+      taper: 'In Brush settings, open the Brush Engine and turn on "Taper & correction", then set the start and end lengths and the tip size. Lengths are in canvas pixels and do not depend on pressure.',
+      correction: 'Correction redraws the whole line when you lift the pen: higher values give smoother lines and both ends stay where they were. The end taper is applied at the same time, and the line is still one undo step.',
+      mobile: 'Simulated Pressure for Finger Drawing still works alongside it. Eraser strokes, wrap-around strokes and ruler-snapped lines are not redrawn.',
+    },
+  },
+
   help: {
     centerTitle: 'Help Center & Guides',
     shortcuts: 'Keyboard Shortcuts Guide',

@@ -17,7 +17,10 @@ import {
   computeWetEdgeParams,
   evaluateColorDynamics,
   evaluateDynamicChannel,
+  evaluateStrokeTaper,
   getSelectionMaskFactor,
+  isStrokeTaperActive,
+  normalizeStrokeTaper,
   hasActiveColorDynamics,
   MIN_BRUSH_SPACING,
   hexToRgb,
@@ -35,6 +38,7 @@ import {
   type DualBrushBlendMode,
   type DualTipShape,
   type PigmentBlendModel,
+  type StrokeTaperConfig,
 } from '@atelier/shared';
 import { RulerManager } from './RulerManager';
 import { wrapCoord } from './wrapAround';
@@ -98,6 +102,8 @@ export interface BrushProperties {
   pigmentStrength?: number;
   chargeDepletion?: number;
   dynamics?: BrushDynamicsConfig; // 細項動態控制（大小／不透明度／流量／角度／散佈／主副色）
+  strokeTaper?: StrokeTaperConfig; // 起收筆自動收尖（enabled 也是筆劃後修正的總開關）
+  postCorrection?: number; // 筆劃後修正 0–10
 }
 
 const TIP_BUCKETS = [4, 6, 8, 12, 16, 24, 32, 48, 64, 96, 128, 192, 256] as const;
@@ -1443,17 +1449,40 @@ export class BrushRenderer {
       const minSize = Math.min(props.minSize, maxSize);
       const dabs: number[] = [];
       const steps = 220;
+      const samplePath = (t: number) => ({
+        x: 12 + t * (width - 24),
+        y: height / 2 + Math.sin(t * Math.PI * 2) * height * 0.22,
+      });
+      // Start / end taper on the sample stroke, scaled so both ends show on the short preview
+      const taperCfg = !props.isEraser && isStrokeTaperActive(props.strokeTaper) ? normalizeStrokeTaper(props.strokeTaper) : null;
+      let pathTotal = 0;
+      for (let i = 1; i <= steps; i++) {
+        const a = samplePath((i - 1) / steps);
+        const b = samplePath(i / steps);
+        pathTotal += Math.hypot(b.x - a.x, b.y - a.y);
+      }
+      const taperScale = taperCfg
+        ? Math.min(1, (pathTotal * 0.4) / Math.max(1, taperCfg.taperStartPx, taperCfg.taperEndPx)) : 1;
+      const previewTaper = taperCfg && {
+        ...taperCfg,
+        taperStartPx: taperCfg.taperStartPx * taperScale,
+        taperEndPx: taperCfg.taperEndPx * taperScale,
+      };
+      let pathAt = 0;
+      let pathPrev = samplePath(0);
       let prev = { x: 10, y: height / 2 };
       for (let i = 0; i <= steps; i++) {
         const t = i / steps;
-        const x = 12 + t * (width - 24);
-        const y = height / 2 + Math.sin(t * Math.PI * 2) * height * 0.22;
+        const { x, y } = samplePath(t);
+        pathAt += Math.hypot(x - pathPrev.x, y - pathPrev.y);
+        pathPrev = { x, y };
+        const taperFactor = previewTaper ? evaluateStrokeTaper(pathAt, Math.max(0, pathTotal - pathAt), previewTaper) : 1;
         const pressure = Math.sin(t * Math.PI) * 0.85 + 0.15;
         const dynInput = { pressure, tilt: 0.5 * t, velocity: Math.sin(t * Math.PI), rand: (i * 0.6180339) % 1 };
         const dyn = props.dynamics;
-        const size = dyn?.size
+        const size = (dyn?.size
           ? Math.max(1, maxSize * evaluateDynamicChannel({ ...dyn.size, min: dyn.size.min ?? (maxSize > 0 ? minSize / maxSize : 0) }, dynInput, 1))
-          : minSize + (maxSize - minSize) * pressure;
+          : minSize + (maxSize - minSize) * pressure) * taperFactor;
         const isPencilPreview = props.brushType === 'pencil';
         const minStep = isPencilPreview ? (size < 4 ? Math.max(0.25, size * 0.2) : 0.8) : (size < 4 ? 0.35 : 0.8);
         const effectiveSpacing = isPencilPreview
@@ -1477,7 +1506,8 @@ export class BrushRenderer {
           const opMult = dyn?.opacity ? evaluateDynamicChannel(dyn.opacity, dynInput, 1) : (0.2 + 0.8 * pressure);
           dabAlpha = props.flow * flowMult * props.opacity * opMult;
         }
-        dabs.push(x, y, size, pressure, dabAlpha, angle, 0.5 * t);
+        if (previewTaper?.taperOpacity) dabAlpha *= taperFactor;
+        dabs.push(x, y, Math.max(0.15, size), pressure, dabAlpha, angle, 0.5 * t);
         prev = { x, y };
       }
       this.canvasWidth = width;
