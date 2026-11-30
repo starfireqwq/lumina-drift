@@ -326,6 +326,8 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
   const [ramProxy, setRamProxy] = useState(() => engine.getRamProxyEnabled());
   const [cachedFrames, setCachedFrames] = useState<readonly number[]>(() => engine.getCachedFrames());
   const cacheRuns = useMemo(() => frameRuns(cachedFrames), [cachedFrames]);
+  // 手翻書 button drag (高速翻頁): declared with the other hooks, before the early return below
+  const flipDragRef = useRef<{ pointerId: number; x: number; frames: number[]; origin: number; scrubbing: boolean } | null>(null);
   const [lightKind, setLightKind] = useState<LightTableScope['kind']>('cel');
   const [bezierDragIdx, setBezierDragIdx] = useState<null | 1 | 2>(null);
   const [gridViewport, setGridViewport] = useState({ left: 0, width: 960 });
@@ -661,7 +663,6 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
     setFlipping(false);
   };
   // 手翻書 button: held = the flip loop; dragged sideways while held = flip drawing by drawing (高速翻頁)
-  const flipDragRef = useRef<{ pointerId: number; x: number; frames: number[]; origin: number; scrubbing: boolean } | null>(null);
   const flipPointer = {
     down: (e: React.PointerEvent<HTMLButtonElement>) => {
       if (e.button > 0) return;
