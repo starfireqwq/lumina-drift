@@ -226,6 +226,9 @@ import {
   PenPoint,
   toggleCorner,
   VectorHit,
+  getVectorCleanup,
+  setVectorCleanup,
+  subscribeVectorCleanup,
 } from '../engine/vectorEditing';
 import type { TransformBox } from './TransformOverlay';
 import { RulerManager } from '../engine/RulerManager';
@@ -899,6 +902,24 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   const [lightWindowOpen, setLightWindowOpen] = useState(false);
   const [selectedLightRefId, setSelectedLightRefId] = useState<string | null>(null);
   const [lightCanvasDragMode, setLightCanvasDragMode] = useState(false);
+  // 線條簡化・自動接線 (Phase 5.3): this painter's settings; the actions report what they did
+  const vectorCleanup = useSyncExternalStore(subscribeVectorCleanup, getVectorCleanup);
+  const runVectorSimplify = async () => {
+    const v = t.animPro.vector;
+    const res = await vector.simplifyVectorLines(getVectorCleanup().strength);
+    if (!res) return;
+    if (!res.lines) return warn(v.noLines, 1600);
+    if (res.after >= res.before) return warn(v.nothingToSimplify, 1600);
+    const percent = Math.round((1 - res.after / res.before) * 100);
+    warn(v.simplified.replace('{lines}', String(res.lines)).replace('{before}', String(res.before)).replace('{after}', String(res.after)).replace('{percent}', String(percent)), 2600);
+  };
+  const runVectorConnect = () => {
+    const v = t.animPro.vector;
+    const res = vector.connectVectorLines(getVectorCleanup().connectTolerance);
+    if (!res) return;
+    if (!res.joins && !res.closed) return warn(v.nothingToConnect, 1600);
+    warn(v.connected.replace('{joins}', String(res.joins)).replace('{closed}', String(res.closed)), 2200);
+  };
   // Out-of-Pegs (離位描繪): handles on the canvas for the previous / next onion-skin drawing
   const [pegEdit, setPegEdit] = useState(false);
   const [pegSide, setPegSide] = useState<'prev' | 'next'>('prev');
@@ -9681,6 +9702,10 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         vectorAnchorSelected={selectedAnchorExists}
         onVectorToggleCorner={toggleSelectedAnchorCorner}
         onVectorDeleteAnchor={deleteSelectedAnchor}
+        vectorCleanup={vectorCleanup}
+        onVectorCleanupChange={setVectorCleanup}
+        onVectorSimplify={() => void runVectorSimplify()}
+        onVectorConnect={runVectorConnect}
         onStartTransform={() => startTransformMode()}
         onStartPuppetWarp={() => startTransformMode('puppet')}
         isTransformActive={isTransformActive}

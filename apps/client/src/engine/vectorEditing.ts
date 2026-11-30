@@ -1,4 +1,4 @@
-import { computeStrokeBounds, VectorAnchor, VectorStroke } from '@atelier/shared';
+import { computeStrokeBounds, VectorAnchor, VectorStroke, type VectorSimplifyStrength } from '@atelier/shared';
 
 /**
  * Node-level vector editing (pen tool / direct selection), kept free of rendering so it is
@@ -209,3 +209,62 @@ export const buildPenStroke = (
     createdAt: Date.now(),
   });
 };
+
+// ── Simplify / Connect lines settings (線條簡化・自動接線) — this painter's own, on this device ──────
+
+export interface VectorCleanupSettings {
+  strength: VectorSimplifyStrength;
+  /** Join a newly drawn line to an end it finishes near */
+  autoConnect: boolean;
+  /** Ends this close (canvas px) are joined */
+  connectTolerance: number;
+}
+
+export const VECTOR_CLEANUP_KEY = 'atelier_vector_cleanup_v1';
+export const VECTOR_CONNECT_TOLERANCE = { min: 2, max: 40, default: 8 } as const;
+export const DEFAULT_VECTOR_CLEANUP: VectorCleanupSettings = { strength: 'medium', autoConnect: false, connectTolerance: VECTOR_CONNECT_TOLERANCE.default };
+
+export function cleanVectorCleanup(v: unknown): VectorCleanupSettings {
+  const o = v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
+  const strength = o.strength === 'low' || o.strength === 'high' || o.strength === 'medium' ? o.strength : DEFAULT_VECTOR_CLEANUP.strength;
+  const tol = Number(o.connectTolerance);
+  return {
+    strength,
+    autoConnect: Boolean(o.autoConnect),
+    connectTolerance: Number.isFinite(tol)
+      ? Math.max(VECTOR_CONNECT_TOLERANCE.min, Math.min(VECTOR_CONNECT_TOLERANCE.max, Math.round(tol)))
+      : DEFAULT_VECTOR_CLEANUP.connectTolerance,
+  };
+}
+
+let cleanupCache: VectorCleanupSettings | null = null;
+const cleanupListeners = new Set<() => void>();
+
+export function getVectorCleanup(): VectorCleanupSettings {
+  if (cleanupCache) return cleanupCache;
+  try {
+    cleanupCache = cleanVectorCleanup(JSON.parse(globalThis.localStorage?.getItem(VECTOR_CLEANUP_KEY) || 'null'));
+  } catch {
+    cleanupCache = { ...DEFAULT_VECTOR_CLEANUP };
+  }
+  return cleanupCache;
+}
+
+export function setVectorCleanup(patch: Partial<VectorCleanupSettings>): VectorCleanupSettings {
+  cleanupCache = cleanVectorCleanup({ ...getVectorCleanup(), ...patch });
+  try {
+    globalThis.localStorage?.setItem(VECTOR_CLEANUP_KEY, JSON.stringify(cleanupCache));
+  } catch {
+    // storage blocked: kept for this session
+  }
+  for (const cb of [...cleanupListeners]) cb();
+  return cleanupCache;
+}
+
+export function subscribeVectorCleanup(cb: () => void): () => void {
+  cleanupListeners.add(cb);
+  return () => cleanupListeners.delete(cb);
+}
+
+/** A new line id in the app's own format (a joined or simplified line is a new line) */
+export const newVectorStrokeId = () => `vec_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;

@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
-import { evaluatePressureCurve, hitTestVectorStroke, LayerModel, TileData, ToolType, VectorEraserMode, VectorStroke, VectorWidthMode } from '@atelier/shared';
+import { connectVectorStrokes, evaluatePressureCurve, hitTestVectorStroke, LayerModel, simplifyVectorStroke, TileData, ToolType, VectorEraserMode, vectorSimplifyTolerance, VectorStroke, VectorWidthMode, type VectorSimplifyStrength } from '@atelier/shared';
 import { VectorEditResult } from '../../../engine/VectorEngine';
 import { RulerManager } from '../../../engine/RulerManager';
 import { startTabletStroke, type TabletStroke } from '../../../engine/tabletInput';
-import { buildPenStroke, deleteAnchor, hitTestNodes, moveAnchor, moveHandle, PenPoint, toggleCorner, VectorHit } from '../../../engine/vectorEditing';
+import { buildPenStroke, deleteAnchor, getVectorCleanup, hitTestNodes, moveAnchor, moveHandle, newVectorStrokeId, PenPoint, toggleCorner, VectorHit } from '../../../engine/vectorEditing';
 import type { BezierMode } from '../ToolOptionsBar';
 import type { Point, ToolContext } from './toolContext';
 import { commitInOrder, tilesAsync } from './asyncTiles';
@@ -147,6 +147,70 @@ export function useVectorTools(ctx: ToolContext) {
     return item && vectorEngineRef.current && tileEngineRef.current && canEditPixels(layer!) ? item : null;
   };
 
+  /* ---------- Simplify / Connect lines (線條簡化・自動接線) ---------- */
+
+  /** The selected lines, or every line on the layer when none is selected */
+  const cleanupTargets = (layerId: string) => {
+    const all = vectorEngineRef.current?.getStrokes(layerId) ?? [];
+    const sel = new Set(selectedStrokeIdsRef.current);
+    return { all, sel, targets: sel.size ? all.filter((s) => sel.has(s.id)) : all };
+  };
+
+  /** Fewer anchors on the chosen lines (bends, corners and pressure kept), one undo step */
+  const simplifyVectorLines = async (strength: VectorSimplifyStrength): Promise<{ lines: number; before: number; after: number } | null> => {
+    const layer = activeLayerRef.current;
+    const engine = vectorEngineRef.current;
+    if (!layer || !engine || !editableVectorTarget(layer)) return null;
+    const { sel, targets } = cleanupTargets(layer.id);
+    let before = 0;
+    let after = 0;
+    const replaced: Array<[string, VectorStroke]> = [];
+    let sliceAt = performance.now();
+    for (const s of targets) {
+      before += s.anchors.length;
+      const out = simplifyVectorStroke(s, { tolerance: vectorSimplifyTolerance(s.baseWidth, strength) });
+      after += out.anchors.length;
+      if (out !== s) replaced.push([s.id, { ...out, id: newVectorStrokeId() }]);
+      // A layer of many lines: let the page breathe between slices
+      if (performance.now() - sliceAt > 24) {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        sliceAt = performance.now();
+      }
+    }
+    if (activeLayerRef.current?.id !== layer.id || !editableVectorTarget(layer)) return null;
+    const still = new Set(engine.getStrokes(layer.id).map((s) => s.id));
+    const valid = replaced.filter(([id]) => still.has(id));
+    if (valid.length) {
+      const res = engine.replaceStrokes(engine.targetForLayer(layerManagerRef.current!, layer.id), layer.id, valid.map(([id]) => id), valid.map(([, s]) => s));
+      commitVectorEditResult(layer.id, res, '向量線條簡化 (Simplify Lines)');
+      finishVectorGesture();
+      if (sel.size) setSelectedStrokeIds(engine.getStrokes(layer.id).filter((s) => valid.some(([, n]) => n.id === s.id) || sel.has(s.id)).map((s) => s.id));
+    }
+    return { lines: targets.length, before, after };
+  };
+
+  /** Joins line ends that lie within `tolerance` (and closes lines whose own ends meet), one undo step */
+  const connectVectorLines = (tolerance: number, onlyIds?: ReadonlySet<string>): { joins: number; closed: number } | null => {
+    const layer = activeLayerRef.current;
+    const engine = vectorEngineRef.current;
+    if (!layer || !engine || !editableVectorTarget(layer)) return null;
+    const { all, sel } = cleanupTargets(layer.id);
+    const res = connectVectorStrokes(all, { tolerance, onlyIds: onlyIds ?? (sel.size ? sel : undefined), newId: () => newVectorStrokeId() });
+    if (!res.joins && !res.closed) return { joins: 0, closed: 0 };
+    const edit = engine.replaceStrokes(engine.targetForLayer(layerManagerRef.current!, layer.id), layer.id, res.removedIds, res.added);
+    commitVectorEditResult(layer.id, edit, '向量自動接線 (Connect Lines)');
+    finishVectorGesture();
+    if (!onlyIds && sel.size) setSelectedStrokeIds(res.added.map((s) => s.id));
+    return { joins: res.joins, closed: res.closed };
+  };
+
+  /** 自動接線: a line just drawn joins an end it finished near (its own undo step after the stroke) */
+  const autoConnectNew = (layerId: string, created: VectorStroke[]) => {
+    const settings = getVectorCleanup();
+    if (!settings.autoConnect || !created.length || activeLayerRef.current?.id !== layerId) return;
+    connectVectorLines(settings.connectTolerance, new Set(created.map((s) => s.id)));
+  };
+
   /* ---------- Bézier pen (vector_bezier) ---------- */
 
   const finishPenPath = (closed: boolean) => {
@@ -178,6 +242,7 @@ export function useVectorTools(ctx: ToolContext) {
     commitOp(layer.id, 'STROKE', { tool: 'vector_bezier', vectorStroke: stroke, vectorAdded: [stroke], tiles: res.dirtyTiles });
     recordUsedColor(stroke.color);
     setVectorStrokesList(vectorEngineRef.current!.getStrokes(layer.id));
+    if (!closed) autoConnectNew(layer.id, [stroke]);
   };
 
   const penPointerDown = (local: { x: number; y: number }, e: PointerEvent, layer: LayerModel) => {
@@ -498,6 +563,7 @@ export function useVectorTools(ctx: ToolContext) {
         commitOp(layer.id, 'STROKE', { tool: 'vector_pen', vectorStroke: createdStrokes[0], vectorAdded: createdStrokes, tiles: allDirtyTiles });
         recordUsedColor(createdStrokes[0].color);
         setVectorStrokesList(engine.getStrokes(layer.id));
+        autoConnectNew(layer.id, createdStrokes);
       }
     }
     // Eraser / reshape / width drags become one undo step
@@ -548,6 +614,8 @@ export function useVectorTools(ctx: ToolContext) {
     penPreview,
     selectedAnchorExists,
     applyVectorPayload,
+    simplifyVectorLines,
+    connectVectorLines,
     finishPenPath,
     cancelPenPath,
     penPointerDown,

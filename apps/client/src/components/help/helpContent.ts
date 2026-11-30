@@ -917,6 +917,19 @@ export function getFastFlipHelpTopic(t: Translations): HelpTopic {
   };
 }
 
+export function getVectorCleanupHelpTopic(t: Translations): HelpTopic {
+  const h = t.animPro.vectorHelp;
+  const v = t.animPro.vector;
+  return {
+    id: 'vector-simplify-connect',
+    category: 'vector',
+    title: h.title,
+    summary: h.summary,
+    steps: [h.simplify, h.connect, h.auto],
+    keywords: [h.title, v.simplify, v.connect, v.autoConnect, v.tolerance, 'simplify', 'connect', 'anchor', 'vector', '簡化', '简化', '接線', '接线', '錨點', '锚点', '簡略化', 'アンカー'],
+  };
+}
+
 /* ---------------- search ---------------- */
 
 /** Lowercase, full-width → half-width, no spaces: 「Ｃｔｒｌ＋Ｚ」 matches "ctrl+z" */
@@ -933,6 +946,7 @@ export function getHelpTopics(t: Translations): HelpTopic[] {
     getLayerSearchHelpTopic(t), getMirrorViewHelpTopic(t), getHistoryHelpTopic(t), getWorkspacePresetsHelpTopic(t),
     getStrokeTaperHelpTopic(t), getPaperTextureHelpTopic(t), getGamutMaskHelpTopic(t), getFilterCompareHelpTopic(t),
     getExportProtectHelpTopic(t), getRamProxyHelpTopic(t), getOutOfPegsHelpTopic(t), getFastFlipHelpTopic(t),
+    getVectorCleanupHelpTopic(t),
   ];
 }
 

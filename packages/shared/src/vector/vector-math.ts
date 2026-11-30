@@ -771,3 +771,412 @@ export function renderVectorStrokeToCanvas(
 
   ctx.restore();
 }
+
+
+// ── Simplify (線條簡化) and Connect lines (自動接線) ─────────────────────────────────────────────
+
+export type VectorSimplifyStrength = 'low' | 'medium' | 'high';
+
+/** Interior anchors whose handles turn by more than this are corners: never merged away */
+export const VECTOR_CORNER_ANGLE_DEG = 28;
+/**
+ * ...or where the line itself turns this much between the neighbouring anchors (a freehand tip
+ * gets smooth handles from the pen, but it is still a corner of the drawing)
+ */
+export const VECTOR_CORNER_CHORD_DEG = 65;
+
+/**
+ * How far (canvas px) a simplified line may move from the original: about a fifth of the line
+ * width (0.8–3 px), scaled by the strength.
+ */
+export function vectorSimplifyTolerance(baseWidth: number, strength: VectorSimplifyStrength = 'medium'): number {
+  const base = Math.max(0.8, Math.min(3, (Number(baseWidth) || 4) * 0.2));
+  return base * (strength === 'low' ? 0.6 : strength === 'high' ? 1.8 : 1);
+}
+
+export interface SimplifyVectorOptions {
+  /** Max distance (canvas px) between the new line and the original */
+  tolerance: number;
+  /** Max change of the drawn width (px) anywhere along it: pressure swells are kept */
+  widthTolerance?: number;
+  cornerAngleDeg?: number;
+}
+
+interface WSample { x: number; y: number; w: number }
+
+const bezierAt = (p0: Point2D, p1: Point2D, p2: Point2D, p3: Point2D, t: number): Point2D => {
+  const u = 1 - t;
+  const a = u * u * u;
+  const b = 3 * u * u * t;
+  const c = 3 * u * t * t;
+  const d = t * t * t;
+  return { x: a * p0.x + b * p1.x + c * p2.x + d * p3.x, y: a * p0.y + b * p1.y + c * p2.y + d * p3.y };
+};
+
+const segmentOf = (a0: VectorAnchor, a1: VectorAnchor): [Point2D, Point2D, Point2D, Point2D] => [
+  { x: a0.x, y: a0.y },
+  { x: a0.cp2x ?? a0.x, y: a0.cp2y ?? a0.y },
+  { x: a1.cp1x ?? a1.x, y: a1.cp1y ?? a1.y },
+  { x: a1.x, y: a1.y },
+];
+
+/** The anchor turns (its two handles are not opposite) or lacks a handle in the middle of a line */
+export function isVectorCorner(anchors: VectorAnchor[], i: number, cornerAngleDeg = VECTOR_CORNER_ANGLE_DEG): boolean {
+  const a = anchors[i];
+  if (i === 0 || i === anchors.length - 1) return true;
+  {
+    const p = anchors[i - 1];
+    const n = anchors[i + 1];
+    const ax = a.x - p.x;
+    const ay = a.y - p.y;
+    const bx = n.x - a.x;
+    const by = n.y - a.y;
+    const la = Math.hypot(ax, ay);
+    const lb = Math.hypot(bx, by);
+    if (la > 1e-6 && lb > 1e-6) {
+      const turn = Math.acos(Math.max(-1, Math.min(1, (ax * bx + ay * by) / (la * lb)))) * (180 / Math.PI);
+      if (turn > Math.max(cornerAngleDeg, VECTOR_CORNER_CHORD_DEG)) return true;
+    }
+  }
+  if (a.cp1x === undefined || a.cp1y === undefined || a.cp2x === undefined || a.cp2y === undefined) return true;
+  const inX = a.x - a.cp1x;
+  const inY = a.y - a.cp1y;
+  const outX = a.cp2x - a.x;
+  const outY = a.cp2y - a.y;
+  const li = Math.hypot(inX, inY);
+  const lo = Math.hypot(outX, outY);
+  if (li < 1e-6 || lo < 1e-6) {
+    // A zero handle: the direction comes from the neighbouring anchors
+    const p = anchors[i - 1];
+    const n = anchors[i + 1];
+    const ax = a.x - p.x;
+    const ay = a.y - p.y;
+    const bx = n.x - a.x;
+    const by = n.y - a.y;
+    const la = Math.hypot(ax, ay);
+    const lb = Math.hypot(bx, by);
+    if (la < 1e-6 || lb < 1e-6) return false;
+    const cos = (ax * bx + ay * by) / (la * lb);
+    return Math.acos(Math.max(-1, Math.min(1, cos))) * (180 / Math.PI) > cornerAngleDeg;
+  }
+  const cos = (inX * outX + inY * outY) / (li * lo);
+  return Math.acos(Math.max(-1, Math.min(1, cos))) * (180 / Math.PI) > cornerAngleDeg;
+}
+
+/** Dense samples of one original segment with the width drawn there (linear along it, as rendered) */
+function sampleSegmentWidths(a0: VectorAnchor, a1: VectorAnchor, steps: number): WSample[] {
+  const [p0, p1, p2, p3] = segmentOf(a0, a1);
+  const out: WSample[] = [];
+  for (let k = 0; k <= steps; k++) {
+    const t = k / steps;
+    const p = bezierAt(p0, p1, p2, p3, t);
+    out.push({ x: p.x, y: p.y, w: a0.width + (a1.width - a0.width) * t });
+  }
+  return out;
+}
+
+/**
+ * One cubic from p0 to p3 through `pts` with fixed end tangents (unit t1 out of p0, unit t2 into
+ * p3 pointing back): least-squares handle lengths (Schneider), chord-length parameters.
+ */
+function fitHandleLengths(pts: WSample[], t1: Point2D, t2: Point2D): { a1: number; a2: number; params: number[] } {
+  const n = pts.length;
+  const params = [0];
+  for (let i = 1; i < n; i++) params.push(params[i - 1] + Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y));
+  const total = params[n - 1] || 1;
+  for (let i = 0; i < n; i++) params[i] /= total;
+  const p0 = pts[0];
+  const p3 = pts[n - 1];
+  let c00 = 0, c01 = 0, c11 = 0, x0 = 0, x1 = 0;
+  for (let i = 0; i < n; i++) {
+    const u = params[i];
+    const v = 1 - u;
+    const b0 = v * v * v;
+    const b1 = 3 * u * v * v;
+    const b2 = 3 * u * u * v;
+    const b3 = u * u * u;
+    const A1x = t1.x * b1, A1y = t1.y * b1;
+    const A2x = t2.x * b2, A2y = t2.y * b2;
+    c00 += A1x * A1x + A1y * A1y;
+    c01 += A1x * A2x + A1y * A2y;
+    c11 += A2x * A2x + A2y * A2y;
+    const tx = pts[i].x - (p0.x * (b0 + b1) + p3.x * (b2 + b3));
+    const ty = pts[i].y - (p0.y * (b0 + b1) + p3.y * (b2 + b3));
+    x0 += A1x * tx + A1y * ty;
+    x1 += A2x * tx + A2y * ty;
+  }
+  const det = c00 * c11 - c01 * c01;
+  const chord = Math.hypot(p3.x - p0.x, p3.y - p0.y);
+  let a1 = Math.abs(det) > 1e-12 ? (x0 * c11 - x1 * c01) / det : 0;
+  let a2 = Math.abs(det) > 1e-12 ? (c00 * x1 - c01 * x0) / det : 0;
+  const eps = 1e-6 * Math.max(1, chord);
+  if (!(a1 > eps) || !(a2 > eps) || !Number.isFinite(a1) || !Number.isFinite(a2)) a1 = a2 = chord / 3;
+  return { a1, a2, params };
+}
+
+const unit = (x: number, y: number): Point2D | null => {
+  const l = Math.hypot(x, y);
+  return l > 1e-9 ? { x: x / l, y: y / l } : null;
+};
+
+/** Squared distance from p to the polyline */
+function distSqToPolyline(p: Point2D, line: Point2D[]): number {
+  let best = Infinity;
+  for (let i = 0; i < line.length - 1; i++) {
+    const a = line[i];
+    const b = line[i + 1];
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const l2 = dx * dx + dy * dy;
+    const t = l2 > 0 ? Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / l2)) : 0;
+    const ex = p.x - (a.x + t * dx);
+    const ey = p.y - (a.y + t * dy);
+    const d = ex * ex + ey * ey;
+    if (d < best) best = d;
+  }
+  return best;
+}
+
+interface MergeFit { cp2: Point2D; cp1: Point2D; error: number; widthError: number }
+
+/**
+ * Simplify (線條簡化): merges neighbouring Bézier segments while the merged curve stays within
+ * `tolerance` of the original and its width within `widthTolerance` of the drawn width, so bends
+ * (curvature) and pressure swells keep their anchors. Corners and both ends are never removed; the
+ * kept anchors keep their handle directions (smooth joins stay smooth). Returns a new stroke (same
+ * id: the caller decides) or the original when nothing could go.
+ */
+export function simplifyVectorStroke(stroke: VectorStroke, opts: SimplifyVectorOptions): VectorStroke {
+  const src = stroke.anchors;
+  if (src.length <= 2) return stroke;
+  const tol = Math.max(0.05, opts.tolerance);
+  const wTol = Math.max(0.05, opts.widthTolerance ?? Math.max(0.5, tol * 0.75));
+  const cornerDeg = opts.cornerAngleDeg ?? VECTOR_CORNER_ANGLE_DEG;
+  // Original samples per original segment (the reference every merge is measured against)
+  const STEPS = 10;
+  const segSamples: WSample[][] = [];
+  for (let i = 0; i < src.length - 1; i++) segSamples.push(sampleSegmentWidths(src[i], src[i + 1], STEPS));
+  const samplesBetween = (from: number, to: number): WSample[] => {
+    const out: WSample[] = [];
+    for (let s = from; s < to; s++) {
+      const part = segSamples[s];
+      for (let k = s === from ? 0 : 1; k < part.length; k++) out.push(part[k]);
+    }
+    return out;
+  };
+  const anchors = src.map((a) => ({ ...a }));
+  const corner = src.map((_, i) => isVectorCorner(src, i, cornerDeg));
+  // A tip the pen split over two close anchors (each turning less than a corner, together more)
+  const signedTurn = (i: number) => {
+    const p = src[i - 1];
+    const a = src[i];
+    const n = src[i + 1];
+    const ax = a.x - p.x;
+    const ay = a.y - p.y;
+    const bx = n.x - a.x;
+    const by = n.y - a.y;
+    return Math.hypot(ax, ay) > 1e-6 && Math.hypot(bx, by) > 1e-6 ? Math.atan2(ax * by - ay * bx, ax * bx + ay * by) * (180 / Math.PI) : 0;
+  };
+  const near = Math.max(6, (stroke.baseWidth || 4) * 2.5);
+  for (let i = 1; i + 2 < src.length; i++) {
+    if (Math.hypot(src[i + 1].x - src[i].x, src[i + 1].y - src[i].y) > near) continue;
+    const t1 = signedTurn(i);
+    const t2 = signedTurn(i + 1);
+    if (Math.sign(t1) === Math.sign(t2) && Math.abs(t1 + t2) > VECTOR_CORNER_CHORD_DEG) corner[i] = corner[i + 1] = true;
+  }
+  // Linked list of the anchors still there
+  const prev = src.map((_, i) => i - 1);
+  const next = src.map((_, i) => (i + 1 < src.length ? i + 1 : -1));
+  const alive = src.map(() => true);
+
+  const tryMerge = (i: number): MergeFit | null => {
+    const l = prev[i];
+    const r = next[i];
+    if (l < 0 || r < 0 || corner[i]) return null;
+    const A = anchors[l];
+    const B = anchors[r];
+    const pts = samplesBetween(l, r);
+    if (pts.length < 3) return null;
+    const t1 = unit((A.cp2x ?? A.x) - A.x, (A.cp2y ?? A.y) - A.y) ?? unit(pts[1].x - A.x, pts[1].y - A.y);
+    const t2 = unit((B.cp1x ?? B.x) - B.x, (B.cp1y ?? B.y) - B.y) ?? unit(pts[pts.length - 2].x - B.x, pts[pts.length - 2].y - B.y);
+    if (!t1 || !t2) return null;
+    const { a1, a2, params } = fitHandleLengths(pts, t1, t2);
+    const p0 = { x: A.x, y: A.y };
+    const p3 = { x: B.x, y: B.y };
+    const cp2 = { x: A.x + t1.x * a1, y: A.y + t1.y * a1 };
+    const cp1 = { x: B.x + t2.x * a2, y: B.y + t2.y * a2 };
+    const line: Point2D[] = [];
+    const steps = Math.min(64, Math.max(16, pts.length * 2));
+    for (let k = 0; k <= steps; k++) line.push(bezierAt(p0, cp2, cp1, p3, k / steps));
+    let err = 0;
+    let wErr = 0;
+    for (let k = 0; k < pts.length; k++) {
+      err = Math.max(err, distSqToPolyline(pts[k], line));
+      wErr = Math.max(wErr, Math.abs(pts[k].w - (A.width + (B.width - A.width) * params[k])));
+    }
+    // ...and the merged curve may not stray from the original either (a loop of handles)
+    for (let k = 0; k < line.length; k += 2) err = Math.max(err, distSqToPolyline(line[k], pts));
+    return { cp2, cp1, error: Math.sqrt(err), widthError: wErr };
+  };
+
+  const cost = new Map<number, MergeFit>();
+  const refresh = (i: number) => {
+    if (i < 0 || !alive[i]) return;
+    const fit = tryMerge(i);
+    if (fit && fit.error <= tol && fit.widthError <= wTol) cost.set(i, fit);
+    else cost.delete(i);
+  };
+  for (let i = 1; i < src.length - 1; i++) refresh(i);
+  while (cost.size) {
+    let best = -1;
+    let bestErr = Infinity;
+    for (const [i, fit] of cost) {
+      const e = fit.error / tol + fit.widthError / wTol;
+      if (e < bestErr) { bestErr = e; best = i; }
+    }
+    const fit = cost.get(best)!;
+    const l = prev[best];
+    const r = next[best];
+    anchors[l].cp2x = fit.cp2.x;
+    anchors[l].cp2y = fit.cp2.y;
+    anchors[r].cp1x = fit.cp1.x;
+    anchors[r].cp1y = fit.cp1.y;
+    alive[best] = false;
+    cost.delete(best);
+    next[l] = r;
+    prev[r] = l;
+    refresh(l);
+    refresh(r);
+  }
+  const kept = anchors.filter((_, i) => alive[i]);
+  if (kept.length === src.length) return stroke;
+  return { ...stroke, anchors: kept, bounds: computeStrokeBounds(kept) };
+}
+
+export interface ConnectVectorOptions {
+  /** Ends closer than this (canvas px) are joined */
+  tolerance: number;
+  /** Only joins that involve one of these strokes (or a line already joined) — default: any */
+  onlyIds?: ReadonlySet<string>;
+  /** Close a line whose own two ends meet (default true) */
+  closeLoops?: boolean;
+  /** Id for a joined line (default: the first line's id + a suffix) */
+  newId?: (base: VectorStroke) => string;
+}
+
+export interface ConnectVectorResult {
+  /** The whole list after joining */
+  strokes: VectorStroke[];
+  removedIds: string[];
+  added: VectorStroke[];
+  joins: number;
+  closed: number;
+}
+
+const reverseAnchors = (anchors: VectorAnchor[]): VectorAnchor[] =>
+  anchors.slice().reverse().map((a) => ({ ...a, cp1x: a.cp2x, cp1y: a.cp2y, cp2x: a.cp1x, cp2y: a.cp1y }));
+
+const shiftAnchor = (a: VectorAnchor, dx: number, dy: number): VectorAnchor => ({
+  ...a,
+  x: a.x + dx,
+  y: a.y + dy,
+  ...(a.cp1x !== undefined && a.cp1y !== undefined ? { cp1x: a.cp1x + dx, cp1y: a.cp1y + dy } : {}),
+  ...(a.cp2x !== undefined && a.cp2y !== undefined ? { cp2x: a.cp2x + dx, cp2y: a.cp2y + dy } : {}),
+});
+
+const sameInk = (a: VectorStroke, b: VectorStroke) =>
+  a.color.toLowerCase() === b.color.toLowerCase() && Math.abs(a.opacity - b.opacity) < 1e-3 && a.layerId === b.layerId;
+
+/**
+ * Connect lines (自動接線): open lines of the same colour whose ends lie within `tolerance` are
+ * joined into one line (the nearest pair first), meeting halfway with both handles kept; a line
+ * whose own ends meet is closed. Joined lines get new ids.
+ */
+export function connectVectorStrokes(strokes: VectorStroke[], opts: ConnectVectorOptions): ConnectVectorResult {
+  const tol = Math.max(0, opts.tolerance);
+  const closeLoops = opts.closeLoops !== false;
+  let serial = 0;
+  const makeId = opts.newId ?? ((base: VectorStroke) => base.id + '_join' + Date.now().toString(36) + (serial++).toString(36));
+  const list = strokes.slice();
+  const originalIds = new Set(strokes.map((s) => s.id));
+  const removed = new Set<string>();
+  let joins = 0;
+  let closed = 0;
+  const eligible = (s: VectorStroke) => !s.closed && s.anchors.length >= 2;
+  // Which ends may be joined: both ends of a chosen line; a joined line keeps what its two free ends had
+  // (so joining a new line to an old one never goes on to join two old lines)
+  const wantedEnds = new Map<VectorStroke, [boolean, boolean]>();
+  const wantedEnd = (s: VectorStroke, end: 0 | 1) => wantedEnds.get(s)?.[end] ?? (!opts.onlyIds || opts.onlyIds.has(s.id));
+  for (let guard = 0; guard < 4096; guard++) {
+    let best: { i: number; j: number; ei: 0 | 1; ej: 0 | 1; d: number } | null = null;
+    for (let i = 0; i < list.length; i++) {
+      const a = list[i];
+      if (!eligible(a)) continue;
+      const ends: Point2D[] = [a.anchors[0], a.anchors[a.anchors.length - 1]];
+      // Its own two ends
+      if (closeLoops && a.anchors.length >= 3) {
+        const d = Math.hypot(ends[0].x - ends[1].x, ends[0].y - ends[1].y);
+        let length = 0;
+        for (let k = 1; k < a.anchors.length; k++) length += Math.hypot(a.anchors[k].x - a.anchors[k - 1].x, a.anchors[k].y - a.anchors[k - 1].y);
+        if ((wantedEnd(a, 0) || wantedEnd(a, 1)) && d <= tol && length > tol * 4 && (!best || d < best.d)) best = { i, j: i, ei: 1, ej: 0, d };
+      }
+      for (let j = i + 1; j < list.length; j++) {
+        const b = list[j];
+        if (!eligible(b) || !sameInk(a, b)) continue;
+        const bEnds: Point2D[] = [b.anchors[0], b.anchors[b.anchors.length - 1]];
+        for (const ei of [0, 1] as const) {
+          for (const ej of [0, 1] as const) {
+            if (!wantedEnd(a, ei) && !wantedEnd(b, ej)) continue;
+            const d = Math.hypot(ends[ei].x - bEnds[ej].x, ends[ei].y - bEnds[ej].y);
+            if (d <= tol && (!best || d < best.d)) best = { i, j, ei, ej, d };
+          }
+        }
+      }
+    }
+    if (!best) break;
+    const a = list[best.i];
+    if (best.i === best.j) {
+      // Close: both ends meet halfway, the last anchor lands on the first
+      const first = a.anchors[0];
+      const last = a.anchors[a.anchors.length - 1];
+      const mx = (first.x + last.x) / 2;
+      const my = (first.y + last.y) / 2;
+      const anchors = a.anchors.slice();
+      anchors[0] = shiftAnchor(first, mx - first.x, my - first.y);
+      anchors[anchors.length - 1] = shiftAnchor(last, mx - last.x, my - last.y);
+      const joined: VectorStroke = { ...a, id: makeId(a), anchors, closed: true, bounds: computeStrokeBounds(anchors) };
+      if (originalIds.has(a.id)) removed.add(a.id);
+      list[best.i] = joined;
+      closed++;
+      continue;
+    }
+    const b = list[best.j];
+    // a ... → joint → ... b
+    const aAnchors = best.ei === 1 ? a.anchors.slice() : reverseAnchors(a.anchors);
+    const bAnchors = best.ej === 0 ? b.anchors.slice() : reverseAnchors(b.anchors);
+    const aEnd = aAnchors[aAnchors.length - 1];
+    const bStart = bAnchors[0];
+    const mx = (aEnd.x + bStart.x) / 2;
+    const my = (aEnd.y + bStart.y) / 2;
+    const left = shiftAnchor(aEnd, mx - aEnd.x, my - aEnd.y);
+    const right = shiftAnchor(bStart, mx - bStart.x, my - bStart.y);
+    const joint: VectorAnchor = {
+      x: mx,
+      y: my,
+      ...(left.cp1x !== undefined ? { cp1x: left.cp1x, cp1y: left.cp1y } : {}),
+      ...(right.cp2x !== undefined ? { cp2x: right.cp2x, cp2y: right.cp2y } : {}),
+      pressure: (left.pressure + right.pressure) / 2,
+      width: (left.width + right.width) / 2,
+    };
+    const anchors = [...aAnchors.slice(0, -1), joint, ...bAnchors.slice(1)];
+    const keep = a.anchors.length >= b.anchors.length ? a : b;
+    const joined: VectorStroke = { ...keep, id: makeId(keep), anchors, closed: false, bounds: computeStrokeBounds(anchors) };
+    for (const s of [a, b]) if (originalIds.has(s.id)) removed.add(s.id);
+    wantedEnds.set(joined, [wantedEnd(a, best.ei === 1 ? 0 : 1), wantedEnd(b, best.ej === 0 ? 1 : 0)]);
+    list.splice(best.j, 1);
+    list[best.i] = joined;
+    joins++;
+  }
+  const added = list.filter((s) => !originalIds.has(s.id));
+  return { strokes: list, removedIds: [...removed], added, joins, closed };
+}

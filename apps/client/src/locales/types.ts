@@ -3150,6 +3150,31 @@ export interface Translations {
       keys: string;
       touch: string;
     };
+    vector: {
+      simplify: string;
+      simplifyTooltip: string;
+      strength: string;
+      low: string;
+      medium: string;
+      high: string;
+      connect: string;
+      connectTooltip: string;
+      tolerance: string;
+      autoConnect: string;
+      autoConnectTooltip: string;
+      simplified: string;
+      nothingToSimplify: string;
+      connected: string;
+      nothingToConnect: string;
+      noLines: string;
+    };
+    vectorHelp: {
+      title: string;
+      summary: string;
+      simplify: string;
+      connect: string;
+      auto: string;
+    };
   };
 
   help: {

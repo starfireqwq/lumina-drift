@@ -36,6 +36,8 @@ import { isPluginToolOptionVisible, type RegisteredPluginTool } from '../../plug
 import { getPluginToolIcon } from './pluginToolIcons';
 import { getUiScale } from '../../theme/uiScale';
 import { useI18n } from '../../context/I18nContext';
+import { AtelierSwitch } from '../AtelierSwitch';
+import { VECTOR_CONNECT_TOLERANCE, type VectorCleanupSettings } from '../../engine/vectorEditing';
 import { useAnchoredPopover } from '../../utils/popoverPosition';
 import { useEffectiveWidth } from '../../hooks/useEffectiveWidth';
 
@@ -355,6 +357,11 @@ export interface ToolOptionsBarProps {
   vectorAnchorSelected: boolean;
   onVectorToggleCorner: () => void;
   onVectorDeleteAnchor: () => void;
+  /** 線條簡化・自動接線: this painter's settings and the two actions */
+  vectorCleanup?: VectorCleanupSettings;
+  onVectorCleanupChange?: (patch: Partial<VectorCleanupSettings>) => void;
+  onVectorSimplify?: () => void;
+  onVectorConnect?: () => void;
   // transform
   onStartTransform: () => void;
   onStartPuppetWarp: () => void;
@@ -927,6 +934,42 @@ export const ToolOptionsBar: React.FC<ToolOptionsBarProps> = (p) => {
           <Sep />
           <button type="button" onClick={p.onVectorToggleCorner} className="shrink-0 rounded-md border border-neutral-700 px-2 py-1 text-[11px] text-neutral-200 hover:bg-neutral-800">{tr.toolOptions.vectorToggleCorner}</button>
           <button type="button" onClick={p.onVectorDeleteAnchor} className="shrink-0 rounded-md border border-neutral-700 px-2 py-1 text-[11px] text-rose-300 hover:bg-rose-950/40">{tr.toolOptions.vectorDeleteAnchor}</button>
+        </>
+      )}
+      {t === 'vector_edit' && p.vectorCleanup && (
+        <>
+          <Sep />
+          <span className="flex shrink-0 items-center gap-1.5" data-vector-cleanup>
+            <Segmented label={tr.animPro.vector.strength} value={p.vectorCleanup.strength} onChange={(strength) => p.onVectorCleanupChange?.({ strength })}
+              options={[
+                { id: 'low', label: tr.animPro.vector.low },
+                { id: 'medium', label: tr.animPro.vector.medium },
+                { id: 'high', label: tr.animPro.vector.high },
+              ]} />
+            <button type="button" data-testid="vector-simplify" title={tr.animPro.vector.simplifyTooltip} onClick={p.onVectorSimplify} className="shrink-0 rounded-md border border-neutral-700 px-2 py-1 text-[11px] text-neutral-200 hover:bg-neutral-800">
+              {tr.animPro.vector.simplify}
+            </button>
+            <button type="button" data-testid="vector-connect" title={tr.animPro.vector.connectTooltip} onClick={p.onVectorConnect} className="shrink-0 rounded-md border border-neutral-700 px-2 py-1 text-[11px] text-neutral-200 hover:bg-neutral-800">
+              {tr.animPro.vector.connect}
+            </button>
+            <StepNumberField label={tr.animPro.vector.tolerance} value={p.vectorCleanup.connectTolerance} min={VECTOR_CONNECT_TOLERANCE.min} max={VECTOR_CONNECT_TOLERANCE.max}
+              onCommit={(connectTolerance) => p.onVectorCleanupChange?.({ connectTolerance })} suffix="px" />
+          </span>
+        </>
+      )}
+      {(t === 'vector_pen' || t === 'vector_bezier') && p.vectorCleanup && (
+        <>
+          <Sep />
+          <span className="flex shrink-0 items-center gap-1.5" data-vector-autoconnect>
+            <AtelierSwitch checked={p.vectorCleanup.autoConnect} label={tr.animPro.vector.autoConnect} title={tr.animPro.vector.autoConnectTooltip} showLabel
+              testId="vector-auto-connect" onChange={(autoConnect) => p.onVectorCleanupChange?.({ autoConnect })} />
+            {p.vectorCleanup.autoConnect && (
+              <span className="atelier-p4-reveal flex shrink-0 items-center">
+                <StepNumberField label={tr.animPro.vector.tolerance} value={p.vectorCleanup.connectTolerance} min={VECTOR_CONNECT_TOLERANCE.min} max={VECTOR_CONNECT_TOLERANCE.max}
+                  onCommit={(connectTolerance) => p.onVectorCleanupChange?.({ connectTolerance })} suffix="px" />
+              </span>
+            )}
+          </span>
         </>
       )}
 
