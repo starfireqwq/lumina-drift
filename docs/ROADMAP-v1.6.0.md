@@ -17,7 +17,7 @@
 | **Phase 1** | **P0 效能** | 記憶體防線、Worker 化架構瘦身與 `CanvasWorkspace` 渲染隔離（Undo Byte Budget／IO & 填色 Worker／單體拆解） | `v1.6.0-alpha.2` | `/teamwork` 或 `/swarm` | `已完成` | `9c8ad3c`～`c37d46c`（已本機驗證，待推送） |
 | **Phase 2** | **P0 行動端** | 行動端與觸控大躍進（Android 零阻塞串流存檔、高頻採樣＋筆觸預測、智慧防誤觸、ColorDrop 拖色調容差與純粹模式） | `v1.6.0-beta.1` | `/teamwork` | `已完成` | `a892859`～`5fba595`（已本機驗證，待推送） |
 | **Phase 3** | **P1 效率 UI** | 繪師高頻工作流三大件（圖層搜尋多維篩選、同畫布獨立檢視窗 New View、可視化歷史面板與 Dock 工作區預設集） | `v1.6.0-beta.2` | `/teamwork` | `已完成` | `de08b53`～`3d51afb`（已本機驗證，待推送） |
-| **Phase 4** | **P1 手感／調色** | 筆觸手感與視覺專業化（起收筆收尖／後修正、非破壞性用紙紋理、色域遮罩、即時直方圖、濾鏡分屏與防盜浮水印匯出） | `v1.6.0-rc.1` | `/teamwork` | `待開始` | — |
+| **Phase 4** | **P1 手感／調色** | 筆觸手感與視覺專業化（起收筆收尖／後修正、非破壞性用紙紋理、色域遮罩、即時直方圖、濾鏡分屏與防盜浮水印匯出） | `v1.6.0-rc.1` | `/teamwork` | `已完成` | `82990f3`～`5f62dc8`（已本機驗證，待推送） |
 | **Phase 5** | **P2 動畫專業** | TVPaint 級逐格動畫與向量深化（RAM Proxy 24fps 預快取、透光台 Out-of-Pegs 離位描繪、高速翻頁鍵與向量線簡化） | `v1.6.0-rc.2` | 單聊天室 或 `/teamwork` | `待開始` | — |
 | **Phase 6** | **P2 收尾發布** | 全平台回歸驗證、效能壓測、四語系 100% 覆蓋、文件更新與 `v1.6.0` 發布收尾 | `v1.6.0` | 單聊天室 | `待開始` | — |
 
@@ -249,18 +249,18 @@
 > **目標**：補齊 SAI／CSP／Krita／Photoshop 標竿級手繪筆感、紙紋肌理、專業調色輔助與社群發布作品保護能力。
 
 #### 任務清單
-- [ ] **4.1 筆刷「起收筆自動收尖（Start/End Taper）」與「筆劃後修正（Post-Correction）」**
+- [x] **4.1 筆刷「起收筆自動收尖（Start/End Taper）」與「筆劃後修正（Post-Correction）」**
   - 目標檔案：`packages/shared/src/brush/brush-dynamics.ts`、`packages/shared/src/brush/stabilizer.ts`、`apps/client/src/workers/stroke.worker.ts`、`apps/client/src/components/BrushEnginePanel.tsx`
   - 新增 `taperStartPx`、`taperEndPx`、`taperMinSizeRatio`、`taperOpacity` 與 `postCorrection (0–10)`；落筆結束時對點串執行可調平滑重採樣並經 ping-pong 預覽緩衝無損重繪提交。
-- [ ] **4.2 非破壞性「用紙紋理質感（Canvas Paper Texture）」系統**
+- [x] **4.2 非破壞性「用紙紋理質感（Canvas Paper Texture）」系統**
   - 目標檔案：`packages/shared/src/types/canvas.ts`、`apps/client/src/engine/paperTexture.ts`（新增）、`LayerManager.ts`、`ExportEngine.ts`、`LayerPanel.tsx`
   - 內建 6 種程式化無縫 256×256 紙紋（冷壓水彩紙／細紋素描紙／粗麻畫布／和紙纖維／牛皮紙／網點紙基），於底部「用紙」彈窗控制紋理、縮放（25%–400%）、強度（0%–100%）與混合模式，非破壞性渲染並支援匯出烘焙。
-- [ ] **4.3 色域遮罩（Gamut Mask）、色階／曲線即時直方圖與濾鏡分屏拉桿**
+- [x] **4.3 色域遮罩（Gamut Mask）、色階／曲線即時直方圖與濾鏡分屏拉桿**
   - 目標檔案：`apps/client/src/engine/color/gamutMask.ts`（新增）、`ColorWheelStudio.tsx`、`AdjustmentLayerDialog.tsx`、`ColorCurvesModal.tsx`、`LayerFilterDialog.tsx`
   - HSV 色輪疊加可旋轉多邊形色域遮罩（含互補／類比／三元組／氣氛主色預設與取色吸附開關）。
   - 色階與曲線彈窗即時繪製 Luminance / R / G / B 256-bin 直方圖（耗時 < 3ms）。
   - 濾鏡預覽新增可拖曳「處理前｜處理後」分屏對比拉桿。
-- [ ] **4.4 作品保護匯出：自訂浮水印與抗 AI 微擾（Noise Shield）**
+- [x] **4.4 作品保護匯出：自訂浮水印與抗 AI 微擾（Noise Shield）**
   - 目標檔案：`apps/client/src/engine/exportWatermark.ts`（新增）、`apps/client/src/components/ExportModal.tsx`、`apps/client/src/engine/ExportEngine.ts`
   - 匯出影像支援文字／PNG 簽名浮水印（單角或斜向平鋪、角度／不透明度可調與預設保存）及可調強度（低／中／高）高頻微擾保護雜訊。
 
@@ -269,9 +269,30 @@
 - 四語系 100% 覆蓋；隔離式 Electron 實測全數通過。
 
 #### 交接紀錄
-- **狀態**：`待開始`
-- **相關提交**：—
-- **實際驗證結果**：—
+- **狀態**：`已完成`（本機尚未 `git push`）
+- **執行方式**：依使用者指示，本階段未派工給 Codex CLI，由主代理規劃後直接實作。
+- **相關提交**：
+  - `82990f3`：`feat(brush): add start/end taper and post-correction redrawn from the ping-pong before-state`（4.1）
+  - `3c7b9c7`：`feat(paper): add a non-destructive paper texture overlay with six seamless grains and export baking`（4.2）
+  - `a040944`：`feat(color): add a rotatable gamut mask, live 256-bin channel histograms and a before/after filter split`（4.3）
+  - `3ebc69a`：`feat(export): add text / PNG watermarks with presets and a three-level AI noise shield`（4.4）
+  - `5f62dc8`：`test(phase4): add isolated Electron smoke test for taper, paper texture, gamut mask, histograms, split and protection`
+- **實作要點與規格差異說明**：
+  - 4.1：原本只有手機「手指繪圖模擬感壓」會依速度產生類似收尖的壓力，滑鼠與電腦端沒有；本階段改成與壓力無關、以路徑長度計算的收尖，滑鼠、手指、觸控筆都適用（模擬感壓仍可同時使用）。shared 新增 `StrokeTaperConfig`（`taperStartPx`／`taperEndPx`／`taperMinSizeRatio`／`taperOpacity`，緩出曲線）、`applyPostCorrection`（0–10，σ＝1.8 px × 等級的前瞻高斯平滑，兩端固定、等速直線不變）與 `resolveStrokeFinishing`。筆劃引擎在每個筆尖依路徑距離縮放，間距跟著變小、尖端不斷珠；起筆即時套用，收筆在放開筆後重畫時套用。`StrokePipeline` 記錄送進引擎的原始點，收筆時先後修正、量路徑長度，再 `revertToPingPong` 後重畫並一次提交（一個復原步驟），重畫不再重送房間預覽，原筆畫碰過的圖塊一併進 op。依使用者要求加了總開關（筆刷引擎面板「收尖與後修正」，預設關閉），收尖與後修正共用這個開關；橡皮擦、無縫拼接、接觸中斷的筆畫不重畫，尺規吸附時只收尖不修正。
+  - 4.2：6 種程式化 256×256 灰階紙紋（冷壓水彩紙、細紋素描紙、粗麻畫布、和紙纖維、牛皮紙、網點紙基），以週期性雜訊生成、接縫無縫；混合模式提供色彩增值／覆蓋／柔光／線性加深（W3C 公式），縮放 25%–400%、強度 0%–100%。紙紋放在 LayerManager 自己的容器、掛在畫面 `rootContainer` 之上，不在圖層合成裡，所以取色、縮圖、導覽器、同步檢視窗與一般匯出都讀不到它（規格差異：導覽器與同步檢視窗不顯示紙紋）。設定依共通紀律第 5 條只存本機（`atelier_paper_texture_v1`，依畫布分開，最多 64 張），不送房間。控制放在圖層面板底部「用紙」彈窗；PNG／透明 PNG／JPEG／WebP 匯出可烘焙（分段處理大圖），PSD／KRA 等分層格式不烘焙。
+  - 4.3：色域遮罩有 5 種預設（規格的互補、類比、三元組、氣氛主色，另加分割互補）、0–359° 旋轉、取色吸附（預設開）；在方塊／三角內拖曳只夾飽和度、色相不跳，點色環才做 2D 最近點吸附。色輪外框是圓形裁切，角落放不下多邊形，所以改成色環依可用飽和度調暗、方塊／三角把不可用的飽和度調暗，控制區另放色相／飽和度小地圖顯示多邊形。直方圖：圖層取樣最多 65,536 個上色像素，L／R／G／B 四個 256-bin 直方圖隨設定經 LUT 即時重算（長條＝原圖，線＝套用後），用在色階濾鏡、色階／曲線調整圖層與色調曲線視窗。濾鏡分屏：預覽精靈遮到線的右側、左側疊未處理的像素，三條預覽路徑（一般圖層、新圖層、大畫布縮圖疊層）都適用；可拖曳把手或用方向鍵／Home／End 移動，開關在濾鏡視窗與曲線視窗，只記住開關、線每次從中間開始。
+  - 4.4：文字或 PNG 簽名（≤ 1.5 MB）浮水印，單角（四角可選）或斜向平鋪，角度 −90～90°、不透明度 5%–100%、大小、平鋪間距可調，具名預設最多 12 組（`atelier_watermark_presets_v1`），上次設定記在本機；浮水印先光柵化再以軟體合成（旋轉、預乘雙線性取樣、source-over），大圖分段處理。抗 AI 微擾分低／中／高（每色版最多 2／4／7 階），零平均高頻雜訊、每次匯出新種子，透明像素與 alpha 不動；介面與說明都註明「能提高被直接拿去訓練或模仿的難度，但無法保證完全防止」。只用在平面格式，順序是紙紋烘焙 → 浮水印 → 微擾。
+  - 介面：新開關統一用 `AtelierSwitch`（滑動動畫，開啟時流光掃線）；展開的設定區用 `OverlayPresence` + `.atelier-p4-reveal`（展開／收合動畫與掃線），分屏線出現時由上而下畫出。四語系新增 `strokeTaper`、`paperTexture`、`gamutMask`、`channelHistogram`、`filterSplit`、`exportProtect` 六段，說明中心新增 5 個主題。本階段沒有新增快捷鍵（`DEFAULT_SHORTCUTS` 未變動）。
+- **實際驗證結果**（皆於最後一次程式修改後實際執行通過）：
+  - `pnpm -r build`：通過；`pnpm --filter @atelier/client build:electron`：通過（含內嵌伺服器封裝）
+  - `node --import ./apps/server/node_modules/tsx/dist/loader.mjs apps/client/scripts/i18n-coverage.check.ts`：四語系各 2922 鍵 100% 對齊（Phase 3 為 2804 鍵）
+  - `node --import ./apps/server/node_modules/tsx/dist/loader.mjs apps/client/scripts/ui-logic.check.ts`：全套通過
+  - `pnpm --filter @atelier/server test`：20 支伺服器測試全數通過
+  - 全部前端單元測試 `apps/client/tests/*.test.mts`（33 檔）：263/263 通過；新增 `v16-phase4-taper-correction.test.mts` 8/8（收尖曲線、引擎起收筆與間距不斷珠、後修正座標收斂與兩端固定、單一開關、ping-pong 重畫一次提交且不重送預覽、預設與四語系）、`v16-phase4-paper-texture.test.mts` 8/8（6 種紙紋可重現、接縫非異常值、W3C 混合、烘焙與畫面取樣一致與分段相接、25%–400% 週期、本機設定與上限、LayerManager 容器不在合成內）、`v16-phase4-gamut-histogram-split.test.mts` 9/9（預設多邊形與旋轉、飽和度區間、吸附為最近點且冪等、256-bin 計數、LUT 重算、4096×4096 取樣後重算中位數約 0.31 ms、分屏遮罩與還原）、`v16-phase4-watermark-noise.test.mts` 7/7（設定清理、單角與平鋪配置、source-over 合成與 90° 旋轉、透明邊緣不變暗與分段相接、微擾上限／零平均／PSNR 低 48.4、中 42.9、高 38.1 dB／高頻比例、預設集）
+  - `node apps/client/scripts/v16-phase4-feel-color-electron-smoke.check.cjs`：隔離式 Electron 6 項通過（`0 console errors, 0 page errors`）：收尖（預設關、ping-pong 重畫 1 次、兩端寬度為中段的 0.2、未收尖 0.92、後修正把抖動從 2.90 降到 0.80）；紙紋（螢幕有紋理、圖層合成沒有、匯出烘焙與 GPU 畫面最大差 1 階、關閉烘焙無紋理、關閉後恢復白紙）；色域遮罩（三元組 60° 色環變暗、0° 維持亮度、方塊點選夾到 s≈0.597、色環 60° 吸附到 s≈0.476、關閉吸附可選到 s≈0.97 並提示在遮罩外）；色階（取樣 18,994 像素、重算 1.3 ms／0.2 ms、分屏左 128 右 255、Home 全部處理後、End 全部處理前、關閉後恢復、取消不改圖層）；作品保護（平鋪浮水印四個象限都有、中強度微擾最大 4 階且平均 0.001、單角只在右下角、預設儲存與套用）；日文 1024×700 與 390×844 下收尖區塊、紙紋控制、色域遮罩區塊、作品保護面板與匯出視窗均無裁切。
+  - `node apps/client/scripts/v16-phase0-security-webgl-recovery-electron-smoke.check.cjs`、`v16-phase1-perf-workers-electron-smoke.check.cjs`、`v16-phase2-mobile-touch-colordrop-electron-smoke.check.cjs`、`v16-phase3-efficiency-ui-electron-smoke.check.cjs`：回歸通過（皆 `0 console errors, 0 page errors`；Phase 1 間隙填充 `maxGap=30ms`、5100×8500 存檔 `maxGap=20ms`、重新開檔 `maxGap=60ms`；Phase 2 共 9 項；Phase 3 共 17 項）。
+  - 未涵蓋：多人房間未實測（紙紋與色域遮罩只存本機、收尖重畫不重送預覽，皆由單元測試涵蓋）；調整圖層視窗的即時直方圖只有單元測試；漸層對應視窗沒有分屏開關；新介面在手機抽屜模式只實測了 390 px 寬的匯出視窗；本階段未重跑 Android 模擬器。
+- **下一階段接續點**：Phase 5（RAM Proxy 24fps 預快取、透光台 Out-of-Pegs 離位描繪、高速翻頁鍵與向量線簡化）。
 
 ---
 
