@@ -2963,6 +2963,39 @@ export interface Translations {
     };
   };
 
+  paperTexture: {
+    title: string;
+    toggleHint: string;
+    kind: string;
+    kinds: {
+      coldPress: string;
+      sketch: string;
+      linen: string;
+      washi: string;
+      kraft: string;
+      halftone: string;
+    };
+    scale: string;
+    strength: string;
+    blendMode: string;
+    blendModes: {
+      multiply: string;
+      overlay: string;
+      softLight: string;
+      linearBurn: string;
+    };
+    localHint: string;
+    activeBadge: string;
+    exportBake: string;
+    exportBakeHint: string;
+    help: {
+      summary: string;
+      use: string;
+      export: string;
+      local: string;
+    };
+  };
+
   help: {
     centerTitle: string;
     shortcuts: string;

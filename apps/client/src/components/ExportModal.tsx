@@ -20,7 +20,11 @@ import {
   type CmykPrintPresetId,
   type CmykSeparationOptions,
 } from '@atelier/shared';
-import { ExportEngine, ExportFormat, LayerCanvasItem } from '../engine/ExportEngine';
+import { ExportEngine, ExportFormat, LayerCanvasItem, type ExportImageFinish } from '../engine/ExportEngine';
+import { usePaperTexture } from '../engine/paperTexture';
+import { isPaperTextureVisible } from '@atelier/shared';
+import { AtelierSwitch } from './AtelierSwitch';
+import { OverlayPresence } from './OverlayPresence';
 import { LuminaProjectEngine } from '../engine/LuminaProjectEngine';
 import { getSoftProofStore, useSoftProof } from '../engine/color/softProofStore';
 import { useI18n } from '../context/I18nContext';
@@ -43,6 +47,9 @@ interface ExportModalProps {
   getLayerCanvases: () => Promise<LayerCanvasItem[]>;
 }
 
+/** Flat single-image formats: they get the finishing passes (paper texture bake, …) */
+const FLAT_IMAGE_FORMATS: ReadonlySet<ExportFormat> = new Set(['merged_png', 'transparent_png', 'jpeg', 'webp']);
+
 export const ExportModal: React.FC<ExportModalProps> = ({
   isOpen,
   onClose,
@@ -53,6 +60,9 @@ export const ExportModal: React.FC<ExportModalProps> = ({
 }) => {
   const { t } = useI18n();
   const [selectedFormat, setSelectedFormat] = useState<ExportFormat>('lumina');
+  // 用紙紋理: flat exports can bake this viewer's paper grain in (on by default when a grain is shown)
+  const paperTexture = usePaperTexture(canvas?.id);
+  const [bakePaper, setBakePaper] = useState(true);
   const [isExporting, setIsExporting] = useState<boolean>(false);
   const [exportSuccess, setExportSuccess] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
@@ -157,6 +167,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
 
   if (!isOpen || !canvas) return null;
 
+  const canBakePaper = FLAT_IMAGE_FORMATS.has(selectedFormat) && isPaperTextureVisible(paperTexture);
   const rgbProfiles = softProof.profiles.length ? getSoftProofStore().listRgbEmbedProfiles() : [];
   const iccValue = normalizeIccEmbedValue(storedIcc, rgbProfiles);
   const chooseIcc = (value: string) => {
@@ -274,6 +285,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
 
       const safeTitle = (canvas.title || 'atelier_artwork').replace(/[\\/:*?"<>|]/g, '_');
       const icc = ICC_EMBED_FORMATS.has(selectedFormat) ? resolveIccEmbedChoice(iccValue, rgbProfiles) : null;
+      const finish: ExportImageFinish = { paper: canBakePaper && bakePaper ? paperTexture : null };
       let blob: Blob;
       let filename: string;
 
@@ -387,7 +399,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
             canvas.height,
             canvas.bgColor,
             `${safeTitle}.png`,
-            { icc }
+            { icc, finish }
           );
           filename = `${safeTitle}.png`;
           break;
@@ -399,7 +411,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
             canvas.height,
             canvas.bgColor || '#FFFFFF',
             0.92,
-            { icc }
+            { icc, finish }
           );
           filename = `${safeTitle}.jpg`;
           break;
@@ -410,7 +422,8 @@ export const ExportModal: React.FC<ExportModalProps> = ({
             canvas.width,
             canvas.height,
             canvas.bgColor,
-            0.92
+            0.92,
+            { finish }
           );
           filename = `${safeTitle}.webp`;
           break;
@@ -422,7 +435,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
             canvas.height,
             null, // Transparent
             `${safeTitle}_transparent.png`,
-            { icc }
+            { icc, finish }
           );
           filename = `${safeTitle}_transparent.png`;
           break;
@@ -710,6 +723,16 @@ export const ExportModal: React.FC<ExportModalProps> = ({
             <span className="basis-full text-neutral-500">{t.export.iccHint}</span>
           </label>
         )}
+        <OverlayPresence open={canBakePaper} kind="popover">
+          <div className="atelier-p4-reveal flex min-w-0 items-center justify-between gap-3 rounded-md border border-neutral-800 bg-neutral-900/50 px-2.5 py-1.5"
+            data-testid="export-paper-bake">
+            <span className="min-w-0 text-[11px] text-neutral-300">
+              <span className="block truncate font-semibold">{t.paperTexture.exportBake}</span>
+              <span className="block text-neutral-500">{t.paperTexture.exportBakeHint}</span>
+            </span>
+            <AtelierSwitch testId="export-paper-bake-toggle" checked={bakePaper} label={t.paperTexture.exportBake} onChange={setBakePaper} />
+          </div>
+        </OverlayPresence>
         {error && <p role="alert" className="rounded-md border border-rose-700 bg-rose-950/60 px-2.5 py-2 text-rose-200">{t.export.exportFailed}：{error}</p>}
       </div>
     </AtelierModal>

@@ -364,6 +364,9 @@ interface LayerPanelProps {
   canvasBgColor: string;
   paperVisible: boolean;
   onTogglePaperVisible: () => void;
+  /** 用紙紋理 controls for the paper popover (this viewer's setting for this canvas) */
+  paperTextureSlot?: React.ReactNode;
+  paperTextureActiveLabel?: string | null;
   localPaperColor: string | null;
   onChangePaperColor: (color: string | null, scope: ColorScope) => void;
   paletteColorMode: PaletteColorDisplayMode;
@@ -668,6 +671,8 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
   canvasBgColor,
   paperVisible,
   onTogglePaperVisible,
+  paperTextureSlot,
+  paperTextureActiveLabel,
   localPaperColor,
   onChangePaperColor,
   paletteColorMode,
@@ -2333,6 +2338,8 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
         canSync={isAdmin && !readOnly}
         onToggleVisible={onTogglePaperVisible}
         onChangeColor={onChangePaperColor}
+        textureSlot={paperTextureSlot}
+        textureActiveLabel={paperTextureActiveLabel}
       />
 
       {menu && (() => {

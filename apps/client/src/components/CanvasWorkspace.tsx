@@ -250,6 +250,9 @@ import { BlurSmudgeEngine } from '../engine/BlurSmudgeEngine';
 import { ApiService } from '../services/api';
 import type { LayerCanvasItem } from '../engine/layerComposite';
 import { LayerPanel } from './LayerPanel';
+import { PaperTextureControls } from './PaperTextureControls';
+import { loadPaperTexture, usePaperTexture } from '../engine/paperTexture';
+import { isPaperTextureVisible } from '@atelier/shared';
 import { getEffectivePaperColor, readLayerColorPreferences, updateColorOverrides } from '../utils/layerColorDisplay';
 import { getUserColor } from '../utils/userColors';
 import {
@@ -803,6 +806,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     try { localStorage.setItem(colorPreferencesKey, JSON.stringify(colorPreferences.values)); } catch { /* Keep the session values. */ }
   }, [colorPreferencesKey, colorPreferences]);
   const { paletteColorMode, localPaletteColors, localLayerColors, localPaperColor, paperVisible } = colorPreferences.values;
+  // 用紙紋理: this viewer's grain for this canvas (never sent to the room)
+  const paperTexture = usePaperTexture(canvas?.id);
   const setPaletteColorMode = (mode: PaletteColorDisplayMode) => setColorPreferences((prev) => ({
     ...prev, values: { ...prev.values, paletteColorMode: mode },
   }));
@@ -2559,6 +2564,9 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         if (layerManagerRef.current === layerManager) publishThumbnail(layerId, url);
       };
       viewport.canvasContainer.addChild(layerManager.rootContainer);
+      // Paper texture over the picture, outside the layer composite (colour picking / exports read it without the grain)
+      viewport.canvasContainer.addChild(layerManager.paperTextureContainer);
+      layerManager.setPaperTexture(loadPaperTexture(canvas.id));
 
       // 3. Selection Engine Overlay
       const selectionEngine = new SelectionEngine(canvas.width, canvas.height);
@@ -3395,6 +3403,10 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   useEffect(() => {
     if (isEngineReady) layerManagerRef.current?.updateBackground(effectivePaperColor, paperVisible);
   }, [isEngineReady, effectivePaperColor, paperVisible]);
+
+  useEffect(() => {
+    if (isEngineReady) layerManagerRef.current?.setPaperTexture(paperTexture);
+  }, [isEngineReady, paperTexture]);
 
   useEffect(() => {
     if (isEngineReady) layerManagerRef.current?.setLocalLayerColors(isOffline ? {} : localLayerColors);
@@ -9064,6 +9076,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
           isOfflineCanvas={isOffline}
           canvasBgColor={canvas.bgColor || '#FFFFFF'}
           paperVisible={paperVisible}
+          paperTextureSlot={<PaperTextureControls canvasId={canvas.id} />}
+          paperTextureActiveLabel={isPaperTextureVisible(paperTexture) ? t.paperTexture.activeBadge : null}
           onTogglePaperVisible={() => setColorPreferences((prev) => ({
             ...prev, values: { ...prev.values, paperVisible: !prev.values.paperVisible },
           }))}

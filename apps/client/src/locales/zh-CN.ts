@@ -2974,6 +2974,39 @@ export const zhCN: Translations = {
     },
   },
 
+  paperTexture: {
+    title: '用纸纹理',
+    toggleHint: '在画面上叠一层纸张质感，不会改动任何图层',
+    kind: '纸纹',
+    kinds: {
+      coldPress: '冷压水彩纸',
+      sketch: '细纹素描纸',
+      linen: '粗麻画布',
+      washi: '和纸纤维',
+      kraft: '牛皮纸',
+      halftone: '网点纸基',
+    },
+    scale: '缩放',
+    strength: '强度',
+    blendMode: '混合',
+    blendModes: {
+      multiply: '正片叠底',
+      overlay: '叠加',
+      softLight: '柔光',
+      linearBurn: '线性加深',
+    },
+    localHint: '只在这台设备显示，不影响房间里的其他人。',
+    activeBadge: '已应用用纸纹理',
+    exportBake: '烘焙用纸纹理',
+    exportBakeHint: '把当前的纸纹一起输出到平面图像',
+    help: {
+      summary: '在整张画上叠一层纸张质感，像画在真的纸上；图层像素完全不变。',
+      use: '点击图层面板底部的「用纸」，打开「用纸纹理」后选择 6 种纸纹之一，再调整缩放（25%–400%）、强度与混合模式。',
+      export: '导出 PNG、JPEG 或 WebP 时可以打开「烘焙用纸纹理」，把纸纹一起写进图像；PSD、KRA 等分层格式不受影响。',
+      local: '纸纹设置只保存在这台设备，按画布分开记住，多人房间的队友看不到，也不占连接带宽。',
+    },
+  },
+
   help: {
     centerTitle: '帮助中心与操作指南',
     shortcuts: '键盘快捷键指南',

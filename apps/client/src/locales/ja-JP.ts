@@ -2975,6 +2975,39 @@ export const jaJP: Translations = {
     },
   },
 
+  paperTexture: {
+    title: '用紙テクスチャ',
+    toggleHint: '画面全体に紙の質感を重ねます。レイヤーは変更しません',
+    kind: '紙目',
+    kinds: {
+      coldPress: 'コールドプレス水彩紙',
+      sketch: '細目スケッチ紙',
+      linen: '粗目リネン',
+      washi: '和紙の繊維',
+      kraft: 'クラフト紙',
+      halftone: '網点の下地',
+    },
+    scale: '拡大率',
+    strength: '強さ',
+    blendMode: '合成',
+    blendModes: {
+      multiply: '乗算',
+      overlay: 'オーバーレイ',
+      softLight: 'ソフトライト',
+      linearBurn: '焼き込み（リニア）',
+    },
+    localHint: 'この端末だけに表示され、ルームの他の人には影響しません。',
+    activeBadge: '用紙テクスチャ適用中',
+    exportBake: '用紙テクスチャを焼き込む',
+    exportBakeHint: '現在の紙目を一枚画像に含めて書き出します',
+    help: {
+      summary: '絵全体に紙の質感を重ね、本物の紙に描いたように見せます。レイヤーのピクセルは変わりません。',
+      use: 'レイヤーパネル下部の「用紙」を開き、「用紙テクスチャ」をオンにして 6 種類の紙目から選び、拡大率（25%〜400%）・強さ・合成モードを調整します。',
+      export: 'PNG・JPEG・WebP の書き出しで「用紙テクスチャを焼き込む」をオンにすると、紙目も画像に書き込まれます。PSD・KRA などのレイヤー形式には影響しません。',
+      local: '設定はこの端末にキャンバスごとに保存されます。ルームのメンバーには見えず、通信量も増えません。',
+    },
+  },
+
   help: {
     centerTitle: 'ヘルプセンター＆操作マニュアル',
     shortcuts: 'キーボードショートカット一覧',

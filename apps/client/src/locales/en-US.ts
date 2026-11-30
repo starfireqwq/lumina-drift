@@ -2974,6 +2974,39 @@ export const enUS: Translations = {
     },
   },
 
+  paperTexture: {
+    title: 'Paper texture',
+    toggleHint: 'Lays a paper grain over the picture on screen; no layer is changed',
+    kind: 'Grain',
+    kinds: {
+      coldPress: 'Cold-press watercolor',
+      sketch: 'Fine sketch paper',
+      linen: 'Coarse linen canvas',
+      washi: 'Washi fibers',
+      kraft: 'Kraft paper',
+      halftone: 'Halftone base',
+    },
+    scale: 'Scale',
+    strength: 'Strength',
+    blendMode: 'Blend',
+    blendModes: {
+      multiply: 'Multiply',
+      overlay: 'Overlay',
+      softLight: 'Soft light',
+      linearBurn: 'Linear burn',
+    },
+    localHint: 'Shown on this device only; others in the room do not see it.',
+    activeBadge: 'Paper texture on',
+    exportBake: 'Bake paper texture',
+    exportBakeHint: 'Include the current paper grain in the flat image',
+    help: {
+      summary: 'Lays a paper grain over the whole picture, as if drawn on real paper. Layer pixels never change.',
+      use: 'Click Paper at the bottom of the layer panel, turn on "Paper texture" and pick one of the 6 grains, then set the scale (25%–400%), strength and blend mode.',
+      export: 'When exporting PNG, JPEG or WebP, turn on "Bake paper texture" to write the grain into the image. Layered formats such as PSD and KRA are not affected.',
+      local: 'The setting is kept on this device, per canvas. Teammates in a room never see it and it uses no bandwidth.',
+    },
+  },
+
   help: {
     centerTitle: 'Help Center & Guides',
     shortcuts: 'Keyboard Shortcuts Guide',

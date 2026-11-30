@@ -86,6 +86,18 @@ export function getStrokeTaperHelpTopic(t: Translations): HelpTopic {
   };
 }
 
+export function getPaperTextureHelpTopic(t: Translations): HelpTopic {
+  const p = t.paperTexture;
+  return {
+    id: 'paper-texture',
+    category: 'layers',
+    title: p.title,
+    summary: p.help.summary,
+    steps: [p.help.use, p.help.export, p.help.local],
+    keywords: [p.title, p.exportBake, ...Object.values(p.kinds), 'paper', 'texture', 'grain', '紙紋', '纸纹', '紙目'],
+  };
+}
+
 export function getHistoryHelpTopic(t: Translations): HelpTopic {
   const h = t.history;
   return {
@@ -844,7 +856,7 @@ export function getHelpTopics(t: Translations): HelpTopic[] {
     ...HELP_TOPICS.map((topic) => topic.id === 'text' ? { ...topic, steps: t.textEditor.helpSteps } : topic),
     getAdjustmentHelpTopic(t), getAutoActionsHelpTopic(t), getSoftProofHelpTopic(t), getKraExportHelpTopic(t),
     getLayerSearchHelpTopic(t), getMirrorViewHelpTopic(t), getHistoryHelpTopic(t), getWorkspacePresetsHelpTopic(t),
-    getStrokeTaperHelpTopic(t),
+    getStrokeTaperHelpTopic(t), getPaperTextureHelpTopic(t),
   ];
 }
 

@@ -64,6 +64,8 @@ import { applyMagFilter, ATLAS_MIP_LEVELS, GUTTER, PITCH, TileAtlas, type MagFil
 import { computeProportionalThumbSize } from './layerThumb';
 import { fullMipLevels, MipmapView } from './MipmapView';
 import { compressTiles, decodeTiles } from './commitWorkers';
+import { PaperTextureOverlay } from './paperTexture';
+import type { CanvasPaperTexture } from '@atelier/shared';
 import { canAllocateFullCanvasTexture, computeSafeTextureScale, detectConstrainedDevice, queryMaxTextureSize } from './gpuProfile';
 import { LayerContextRecovery, type LayerContextRecoverySnapshot } from './LayerContextRecovery';
 import { LayerThumbnailService } from './LayerThumbnailService';
@@ -517,6 +519,8 @@ export class LayerManager {
   private rows: number;
   private lastBgColor: string = '#FFFFFF';
   private paperVisible = true;
+  /** 用紙紋理: the grain over the picture on the main view only (never part of the layer composite) */
+  private paperTextureOverlay: PaperTextureOverlay | null = null;
   private paperCheckerGraphic: TilingSprite | null = null;
   private localLayerColors: Record<string, LayerColorMeta | null> = {};
   private layersMap = new Map<string, LayerItem>();
@@ -709,6 +713,27 @@ export class LayerManager {
 
   public isPaperVisible(): boolean {
     return this.paperVisible;
+  }
+
+  /**
+   * The paper texture's own container. The workspace adds it to the viewport right above
+   * `rootContainer`, so composites read from `rootContainer` (colour picking, thumbnails, the
+   * navigator, exports) never include the grain.
+   */
+  public get paperTextureContainer(): Container {
+    this.paperTextureOverlay ??= new PaperTextureOverlay();
+    return this.paperTextureOverlay.container;
+  }
+
+  /** Shows / updates / hides the non-destructive paper texture over the whole canvas */
+  public setPaperTexture(settings: Partial<CanvasPaperTexture>): void {
+    if (this.destroyed || this.isContextLost()) return;
+    this.paperTextureOverlay ??= new PaperTextureOverlay();
+    if (this.paperTextureOverlay.apply(settings, this.canvasWidth, this.canvasHeight)) this.onStageChange?.();
+  }
+
+  public getPaperTexture(): CanvasPaperTexture | null {
+    return this.paperTextureOverlay?.visible ? { ...this.paperTextureOverlay.settings } : null;
   }
 
   public updateBackground(bgColor?: string, visible = this.paperVisible) {
@@ -6046,6 +6071,8 @@ export class LayerManager {
 
   public destroy() {
     if (this.destroyed) return;
+    try { this.paperTextureOverlay?.destroy(); } catch {}
+    this.paperTextureOverlay = null;
     if (!this.contextRecovery.lost && this.isContextLost()) this.handleContextLost();
     this.flushPendingReads();
     this.destroyed = true;

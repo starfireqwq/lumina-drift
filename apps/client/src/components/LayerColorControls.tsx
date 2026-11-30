@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState, type ReactNode, type Ref } from 'react';
 import { createPortal } from 'react-dom';
-import { ChevronDown, Eye, EyeOff, RotateCcw } from 'lucide-react';
+import { ChevronDown, Eye, EyeOff, RotateCcw, Waves } from 'lucide-react';
 import {
   CSP_PALETTE_COLOR_PRESETS,
   CSP_PAPER_COLOR_PRESETS,
@@ -249,7 +249,8 @@ export function LayerTintControls({ labels, layer, isOffline, canSync, localConf
   </div>;
 }
 
-export function LayerPaperRow({ labels, canvasColor, localColor, visible, isOffline, canSync, onToggleVisible, onChangeColor }: {
+export function LayerPaperRow({ labels, canvasColor, localColor, visible, isOffline, canSync, onToggleVisible, onChangeColor,
+  textureSlot, textureActiveLabel }: {
   labels: ColorLabels;
   canvasColor: string;
   localColor: string | null;
@@ -258,6 +259,10 @@ export function LayerPaperRow({ labels, canvasColor, localColor, visible, isOffl
   canSync: boolean;
   onToggleVisible: () => void;
   onChangeColor: (color: string | null, scope: ColorScope) => void;
+  /** 用紙紋理 controls shown under the colours in the same popover */
+  textureSlot?: ReactNode;
+  /** Set while a paper texture is shown: a small mark on the row says so */
+  textureActiveLabel?: string | null;
 }) {
   const [scope, setScope] = useState<ColorScope>('synced');
   const target = isOffline || (canSync && scope === 'synced') ? 'synced' : 'local';
@@ -278,6 +283,11 @@ export function LayerPaperRow({ labels, canvasColor, localColor, visible, isOffl
           backgroundColor: effectiveColor, backgroundImage: visible ? undefined : PAPER_CHECKER, backgroundSize: '8px 8px',
         }} />
         <span className="truncate font-medium text-neutral-200">{labels.paper}</span>
+        {textureActiveLabel && (
+          <span role="img" aria-label={textureActiveLabel} title={textureActiveLabel} data-testid="layer-paper-texture-badge" className="shrink-0">
+            <Waves aria-hidden className="h-3 w-3 text-indigo-300" />
+          </span>
+        )}
         <span className="shrink-0 font-mono text-[10px] text-neutral-400">{effectiveColor.toUpperCase()}</span>
         <ChevronDown aria-hidden className="ml-auto mr-0.5 h-3 w-3 shrink-0 text-neutral-400" />
       </button>
@@ -287,6 +297,7 @@ export function LayerPaperRow({ labels, canvasColor, localColor, visible, isOffl
       ]} /> : <p className="text-[11px] text-neutral-300">{labels.paperLocalHint}</p>)}
       <ColorPresets colors={CSP_PAPER_COLOR_PRESETS} current={targetColor} label={labels.presets} columns="grid-cols-6" onChange={apply} />
       <ColorInput color={targetColor} label={labels.custom} onChange={apply} />
+      {textureSlot}
     </ColorPopover>
     {!isOffline && localColor && <>
       <span className="max-w-[5rem] truncate rounded bg-indigo-500/20 px-1 py-0.5 text-[10px] text-indigo-100" title={labels.localPreview}>{labels.localPreview}</span>

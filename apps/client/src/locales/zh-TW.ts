@@ -2974,6 +2974,39 @@ export const zhTW: Translations = {
     },
   },
 
+  paperTexture: {
+    title: '用紙紋理',
+    toggleHint: '在畫面上疊一層紙張質感，不會改動任何圖層',
+    kind: '紙紋',
+    kinds: {
+      coldPress: '冷壓水彩紙',
+      sketch: '細紋素描紙',
+      linen: '粗麻畫布',
+      washi: '和紙纖維',
+      kraft: '牛皮紙',
+      halftone: '網點紙基',
+    },
+    scale: '縮放',
+    strength: '強度',
+    blendMode: '混合',
+    blendModes: {
+      multiply: '色彩增值',
+      overlay: '覆蓋',
+      softLight: '柔光',
+      linearBurn: '線性加深',
+    },
+    localHint: '只在這台裝置顯示，不影響房間裡的其他人。',
+    activeBadge: '已套用用紙紋理',
+    exportBake: '烘焙用紙紋理',
+    exportBakeHint: '把目前的紙紋一起輸出到平面圖檔',
+    help: {
+      summary: '在整張畫上疊一層紙張質感，像畫在真的紙上；圖層像素完全不變。',
+      use: '點圖層面板底部的「用紙」，打開「用紙紋理」後選擇 6 種紙紋之一，再調整縮放（25%–400%）、強度與混合模式。',
+      export: '匯出 PNG、JPEG 或 WebP 時可以打開「烘焙用紙紋理」，把紙紋一起寫進圖檔；PSD、KRA 等分層格式不受影響。',
+      local: '紙紋設定只存在這台裝置，依畫布分開記住，多人房間的隊友看不到，也不佔連線頻寬。',
+    },
+  },
+
   help: {
     centerTitle: '說明中心與操作指引',
     shortcuts: '鍵盤快捷鍵指南',

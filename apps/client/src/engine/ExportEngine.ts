@@ -17,6 +17,8 @@ import JSZip from 'jszip';
 import { writePsd, Psd, Layer as PsdLayer } from 'ag-psd';
 
 import { canEmbedIccInRgbImage, crc32, embedIccInJpeg, embedIccInPng, type IccEmbedChoice } from './color/iccEmbed';
+import { bakePaperTextureIntoCanvas } from './paperTexture';
+import type { CanvasPaperTexture } from '@atelier/shared';
 import { applyLayerEffectsToCanvas, LayerCanvasItem, LayerTree, compositeLayers, isAdjustmentItem, maskCoverage } from './layerComposite';
 import { encodeKraDocument, KRA_MIMETYPE, type KraMaskCrop, type KraNodeInput } from './kraEncoder';
 import { projectIoWorkerClient } from './projectIoWorkerClient';
@@ -60,6 +62,15 @@ import {
   type WebCodecsVideoCandidate,
 } from './videoExport';
 export type { LayerCanvasItem } from './layerComposite';
+
+/**
+ * Finishing passes for flat exports (PNG / JPEG / WebP), applied to the merged picture before it is
+ * encoded. v1.6 Phase 4: the paper texture can be baked in.
+ */
+export interface ExportImageFinish {
+  /** 用紙紋理 to bake (this viewer's setting), or null / left out for none */
+  paper?: Partial<CanvasPaperTexture> | null;
+}
 
 export interface AnimationVideoExportOptions {
   signal?: AbortSignal;
@@ -288,6 +299,12 @@ export class ExportEngine {
     setTimeout(() => URL.revokeObjectURL(url), 2000);
   }
 
+  /** Runs the finishing passes on a merged export canvas in place */
+  public static applyImageFinish(canvas: HTMLCanvasElement, finish?: ExportImageFinish | null): void {
+    if (!finish) return;
+    if (finish.paper) bakePaperTextureIntoCanvas(canvas, finish.paper);
+  }
+
   /** Merges the layers into one picture the way the editor draws them (see layerComposite) */
   public static compositeLayers(layerItems: LayerCanvasItem[], width: number, height: number, bgColor: string | null = '#FFFFFF'): HTMLCanvasElement {
     return compositeLayers(layerItems, width, height, bgColor);
@@ -302,11 +319,12 @@ export class ExportEngine {
     height: number,
     bgColor: string | null,
     filename: string = 'canvas.png',
-    options: { icc?: IccEmbedChoice | null } = {}
+    options: { icc?: IccEmbedChoice | null; finish?: ExportImageFinish | null } = {}
   ): Promise<Blob> {
     const { icc } = options;
     if (icc && !canEmbedIccInRgbImage(icc.bytes)) throw new Error('icc_not_rgb');
     const mergedCanvas = this.compositeLayers(layerItems, width, height, bgColor);
+    this.applyImageFinish(mergedCanvas, options.finish);
     const blob = await this.canvasToBlob(mergedCanvas, 'image/png');
     if (!icc) return blob;
     const bytes = await embedIccInPng(new Uint8Array(await blob.arrayBuffer()), icc.bytes, icc.name);
@@ -322,11 +340,12 @@ export class ExportEngine {
     height: number,
     bgColor: string = '#FFFFFF',
     quality: number = 0.92,
-    options: { icc?: IccEmbedChoice | null } = {}
+    options: { icc?: IccEmbedChoice | null; finish?: ExportImageFinish | null } = {}
   ): Promise<Blob> {
     const { icc } = options;
     if (icc && !canEmbedIccInRgbImage(icc.bytes)) throw new Error('icc_not_rgb');
     const mergedCanvas = this.compositeLayers(layerItems, width, height, bgColor || '#FFFFFF');
+    this.applyImageFinish(mergedCanvas, options.finish);
     const blob = await new Promise<Blob>((resolve, reject) => {
       mergedCanvas.toBlob(
         (blob) => {
@@ -351,8 +370,10 @@ export class ExportEngine {
     height: number,
     bgColor: string | null = '#FFFFFF',
     quality: number = 0.92,
+    options: { finish?: ExportImageFinish | null } = {},
   ): Promise<Blob> {
     const mergedCanvas = this.compositeLayers(layerItems, width, height, bgColor);
+    this.applyImageFinish(mergedCanvas, options.finish);
     return await new Promise<Blob>((resolve, reject) => {
       mergedCanvas.toBlob(
         (blob) => {
