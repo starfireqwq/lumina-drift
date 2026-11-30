@@ -879,6 +879,18 @@ export const HELP_TOPICS: HelpTopic[] = [
   },
 ];
 
+export function getRamProxyHelpTopic(t: Translations): HelpTopic {
+  const h = t.animPro.ramProxyHelp;
+  return {
+    id: 'anim-ram-proxy',
+    category: 'anim',
+    title: h.title,
+    summary: h.summary,
+    steps: [h.use, h.idle, h.memory],
+    keywords: [h.title, t.animation.ramProxy, 'RAM', 'proxy', 'cache', 'preview', '24fps', '快取', '缓存', '預覽', 'キャッシュ', 'プレビュー'],
+  };
+}
+
 /* ---------------- search ---------------- */
 
 /** Lowercase, full-width → half-width, no spaces: 「Ｃｔｒｌ＋Ｚ」 matches "ctrl+z" */
@@ -894,7 +906,7 @@ export function getHelpTopics(t: Translations): HelpTopic[] {
     getAdjustmentHelpTopic(t), getAutoActionsHelpTopic(t), getSoftProofHelpTopic(t), getKraExportHelpTopic(t),
     getLayerSearchHelpTopic(t), getMirrorViewHelpTopic(t), getHistoryHelpTopic(t), getWorkspacePresetsHelpTopic(t),
     getStrokeTaperHelpTopic(t), getPaperTextureHelpTopic(t), getGamutMaskHelpTopic(t), getFilterCompareHelpTopic(t),
-    getExportProtectHelpTopic(t),
+    getExportProtectHelpTopic(t), getRamProxyHelpTopic(t),
   ];
 }
 

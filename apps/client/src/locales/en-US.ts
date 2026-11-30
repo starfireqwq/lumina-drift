@@ -1603,6 +1603,9 @@ export const enUS: Translations = {
     flipbook: 'Flip',
     flipbookTooltip: 'Hold to flip nearby frames, release to return',
     flipbookSpan: 'Flip span',
+    ramProxy: 'RAM preview',
+    ramProxyTooltip: 'Frames rendered during playback or idle time stay in memory and replay directly (this device only)',
+    ramProxyCached: '{count} cached',
     moreOptions: 'More',
     celActions: 'Cel actions',
     playbackAndExport: 'Playback & tools',
@@ -3112,6 +3115,16 @@ export const enUS: Translations = {
       watermark: 'Turn on "Watermark", choose text or a PNG signature, place it in one corner or tile it diagonally, then set the angle, opacity, size and spacing. The preview shows the real layout.',
       presets: 'Name and save watermarks you reuse as presets (up to 12) and bring one back with "Apply a preset". Settings stay on this device.',
       noise: 'The AI noise shield has Low / Medium / High levels that move each channel by at most 2 / 4 / 7 steps, barely visible. It makes direct reuse for training or mimicry harder but cannot guarantee full protection.',
+    },
+  },
+
+  animPro: {
+    ramProxyHelp: {
+      title: 'RAM preview (playback cache)',
+      summary: 'Animation frames rendered during playback or idle time stay in memory and replay directly, so even large canvases play smoothly at 24 fps.',
+      use: 'Turn on "RAM preview" in the timeline Range panel (on by default). The thin green bar above the ruler marks cached frames; they play without compositing the layers again.',
+      idle: 'While paused and idle, the next frames are rendered in the background. Any change to the picture (yours or a teammate’s) re-renders the affected frames automatically.',
+      memory: 'Uses up to 64 MB on phones and tablets and 256 MB on computers; zooming in stores sharper frames. The cache stays on this device and is never sent to the room.',
     },
   },
 

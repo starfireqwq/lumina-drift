@@ -4659,6 +4659,105 @@ export class LayerManager {
     }
   }
 
+  // ── RAM Proxy (播放預快取) ─────────────────────────────────────────────────────────────────────
+  private playbackProxySprite: Sprite | null = null;
+
+  /**
+   * Everything outside the layers that changes a finished frame's picture (paper colour, local
+   * layer colours, effect previews): part of every RAM Proxy key. Not `stackFilterRevision`: it
+   * counts every sync (each played frame), while a changed layer model is in the key already.
+   */
+  public getPlaybackProxyContextKey(): string {
+    let acc = `${this.canvasWidth}x${this.canvasHeight}:${this.lastBgColor}:${this.paperVisible}`;
+    for (const [id, color] of Object.entries(this.localLayerColors)) acc += `|c:${id}:${color ? JSON.stringify(color) : '-'}`;
+    for (const id of this.layerEffectsPreviews.keys()) acc += `|fx:${id}`;
+    return acc;
+  }
+
+  /**
+   * The picture as synced now (paper colour included while the paper shows), drawn at `width` ×
+   * `height` into a new texture the caller owns. Null when the GPU can't (context lost / destroyed).
+   */
+  public renderPlaybackProxy(width: number, height: number): RenderTexture | null {
+    if (this.destroyed || this.isContextLost()) return null;
+    const w = Math.max(1, Math.min(this.maxTextureSize, Math.round(width)));
+    const h = Math.max(1, Math.min(this.maxTextureSize, Math.round(height)));
+    const rt = RenderTexture.create({ width: w, height: h, resolution: 1 });
+    try {
+      this.updateAdjustmentScopes(true);
+      this.renderCompositeChunk(rt, { x: 0, y: 0, w: this.canvasWidth, h: this.canvasHeight }, this.paperVisible);
+      return rt;
+    } catch (err) {
+      console.warn('[LayerManager] RAM proxy frame failed:', err);
+      rt.destroy(true);
+      return null;
+    }
+  }
+
+  /**
+   * Shows a finished frame's picture instead of the layers (null = the layers again). Only the
+   * screen draw uses it: wrap that draw in `presentPlaybackProxy()`, so exports, reads and the
+   * navigator still see the real layers.
+   */
+  public setPlaybackProxy(texture: Texture | null) {
+    if (this.destroyed) return;
+    if (!texture) {
+      if (this.playbackProxySprite?.visible) {
+        this.playbackProxySprite.visible = false;
+        this.onStageChange?.();
+      }
+      return;
+    }
+    let sprite = this.playbackProxySprite;
+    if (!sprite || sprite.destroyed) {
+      sprite = new Sprite(texture);
+      sprite.label = 'atelier-ram-proxy';
+      sprite.renderable = false;
+      this.playbackProxySprite = sprite;
+      this.rootContainer.addChildAt(sprite, this.rootContainer.getChildIndex(this.layersContainer) + 1);
+    } else if (sprite.texture !== texture) {
+      sprite.texture = texture;
+    }
+    sprite.width = this.canvasWidth;
+    sprite.height = this.canvasHeight;
+    sprite.visible = true;
+    this.onStageChange?.();
+  }
+
+  /** Before a cached picture is freed: stop showing it if it is the one on screen */
+  public releasePlaybackProxyTexture(texture: Texture) {
+    const sprite = this.playbackProxySprite;
+    if (!sprite || sprite.destroyed || sprite.texture !== texture) return;
+    sprite.texture = Texture.EMPTY;
+    if (sprite.visible) {
+      sprite.visible = false;
+      this.onStageChange?.();
+    }
+  }
+
+  public isPlaybackProxyShown(): boolean {
+    return Boolean(this.playbackProxySprite && !this.playbackProxySprite.destroyed && this.playbackProxySprite.visible);
+  }
+
+  /**
+   * Call right before the screen draw: while a proxy picture shows, the layers (and the paper under
+   * them) are skipped for that one draw. Returns the undo to call right after it.
+   */
+  public presentPlaybackProxy(): (() => void) | null {
+    const sprite = this.playbackProxySprite;
+    if (!sprite || sprite.destroyed || !sprite.visible) return null;
+    sprite.renderable = true;
+    const layersWere = this.layersContainer.renderable;
+    const paperWas = this.backgroundGraphic.renderable;
+    this.layersContainer.renderable = false;
+    if (this.paperVisible) this.backgroundGraphic.renderable = false; // the proxy has the paper colour
+    return () => {
+      this.layersContainer.renderable = layersWere;
+      this.backgroundGraphic.renderable = paperWas;
+      sprite.renderable = false;
+    };
+  }
+
   /** Lightweight fingerprint of all visible layers' pixel versions & display props, for filter source caching */
   public getVisibleCompositeVersion(): string {
     let acc = `${this.canvasWidth}x${this.canvasHeight}:${this.lastBgColor}:${this.paperVisible}:${this.stackFilterRevision}`;

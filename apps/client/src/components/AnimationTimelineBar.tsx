@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import React, { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import {
   AnimationEngine, AnimationTrack, MAX_FLIP_SPAN, MAX_HOLD, MAX_ONION, MAX_TIMELINE_FRAMES, ONION_MODES, OnionSkinConfig, TIMELINE_SLACK, celLayerOf, entryIndexAt, entryStart,
@@ -34,6 +34,8 @@ import {
   Repeat, Repeat2, SkipBack, SkipForward, SlidersHorizontal, Tag, Trash2, Users, Volume2, VolumeX, X,
 } from 'lucide-react';
 import { AtelierModal, modalButton } from './AtelierModal';
+import { AtelierSwitch } from './AtelierSwitch';
+import { frameRuns } from '../engine/AnimationFrameCache';
 import { AnimationExportModal } from './AnimationExportModal';
 import { AudioWaveformCanvas } from './AudioWaveformCanvas';
 import { OverlayPresence } from './OverlayPresence';
@@ -309,6 +311,10 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
   const [jumpDraft, setJumpDraft] = useState<string | null>(null);
   const [flipSpan, setFlipSpan] = useState(() => engine.getFlipSpan());
   const [flipping, setFlipping] = useState(false);
+  // RAM Proxy: the personal switch and the frames whose picture is cached (green bar on the ruler)
+  const [ramProxy, setRamProxy] = useState(() => engine.getRamProxyEnabled());
+  const [cachedFrames, setCachedFrames] = useState<readonly number[]>(() => engine.getCachedFrames());
+  const cacheRuns = useMemo(() => frameRuns(cachedFrames), [cachedFrames]);
   const [lightKind, setLightKind] = useState<LightTableScope['kind']>('cel');
   const [bezierDragIdx, setBezierDragIdx] = useState<null | 1 | 2>(null);
   const [gridViewport, setGridViewport] = useState({ left: 0, width: 960 });
@@ -347,9 +353,16 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
       setIsPlaying(playing);
       setLoop(engine.getLoop());
     });
+    setRamProxy(engine.getRamProxyEnabled());
+    setCachedFrames(engine.getCachedFrames());
+    const unsubCache = engine.onCacheChange((frames) => {
+      setCachedFrames(frames);
+      setRamProxy(engine.getRamProxyEnabled());
+    });
     return () => {
       unsubFrame();
       unsubPlay();
+      unsubCache();
     };
   }, [engine, isOpen]);
 
@@ -863,7 +876,7 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
                 {audioLayers.length > 0 && <span className="font-mono text-[10px]">{audioLayers.length}</span>}
               </button>
             )}
-            <button type="button" onClick={() => setPanel(panel === 'range' ? null : 'range')} aria-pressed={panel === 'range'}
+            <button type="button" data-testid="timeline-range-btn" onClick={() => setPanel(panel === 'range' ? null : 'range')} aria-pressed={panel === 'range'}
               title={t.animation.rangeTooltip} className={chip(Boolean(range))}>
               <Repeat className="h-3.5 w-3.5" />{t.animation.range} <span className="font-mono text-[10px]">{rangeText}</span>
             </button>
@@ -957,6 +970,16 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
                     className="atelier-field h-6 w-16 px-1 font-mono text-[11px]" />
                 </label>
                 <button type="button" className={chip(!lengthIsSet)} disabled={!can.editFolder || !lengthIsSet} onClick={() => onSetLength(null)}>{t.animation.lengthAuto}</button>
+                <span className="mx-1 h-4 w-px shrink-0 bg-neutral-800" />
+                <span className="flex shrink-0 items-center gap-1.5" data-anim-ram-proxy>
+                  <AtelierSwitch checked={ramProxy} label={t.animation.ramProxy} title={t.animation.ramProxyTooltip} showLabel testId="anim-ram-proxy-switch"
+                    onChange={(next) => { engine.setRamProxyEnabled(next); setRamProxy(next); }} />
+                  {ramProxy && (
+                    <span className="shrink-0 font-mono text-[10px] text-emerald-300" data-anim-ram-proxy-count>
+                      {t.animation.ramProxyCached.replace('{count}', String(cachedFrames.length))}
+                    </span>
+                  )}
+                </span>
                 <button type="button" onClick={() => setPanel(null)} className={`${iconBtn} ml-auto`}>{t.common.done}</button>
               </>
             )}
@@ -1333,6 +1356,12 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
                   }}
                   className="relative cursor-pointer" style={{ width: shownLength * CELL }}>
                   {range && <div className="absolute inset-y-0 bg-amber-500/20" style={{ left: range.start * CELL, width: (range.end - range.start + 1) * CELL }} />}
+                  {/* RAM Proxy: frames that play back from the cache */}
+                  {ramProxy && cacheRuns.map((r) => (
+                    <div key={r.start} aria-hidden data-anim-cache-run={`${r.start}-${r.end}`}
+                      className="atelier-ram-cache-run pointer-events-none absolute top-0 z-[1] h-[3px] rounded-b-sm bg-emerald-400/90"
+                      style={{ left: r.start * CELL, width: (r.end - r.start + 1) * CELL }} />
+                  ))}
                   {visFrames.map((f) => {
                     // Seconds + frames: each second starts with a bright "s+1", the frames after it count up
                     const second = timecode === 'sf' ? f % fps === 0 : f % 6 === 0;

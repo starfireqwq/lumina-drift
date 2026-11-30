@@ -1592,6 +1592,9 @@ export interface Translations {
     flipbook: string;
     flipbookTooltip: string;
     flipbookSpan: string;
+    ramProxy: string;
+    ramProxyTooltip: string;
+    ramProxyCached: string;
     moreOptions: string;
     celActions: string;
     playbackAndExport: string;
@@ -3101,6 +3104,16 @@ export interface Translations {
       watermark: string;
       presets: string;
       noise: string;
+    };
+  };
+
+  animPro: {
+    ramProxyHelp: {
+      title: string;
+      summary: string;
+      use: string;
+      idle: string;
+      memory: string;
     };
   };
 

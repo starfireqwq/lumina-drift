@@ -8,6 +8,7 @@ import {
   multiplyAffine,
   transformToAffineMatrix,
 } from '@atelier/shared';
+import { loadRamProxyEnabled, saveRamProxyEnabled } from './AnimationFrameCache';
 
 /**
  * CSP-style animation. An animation folder is a track; each child layer is an entry on it (a cel,
@@ -742,7 +743,11 @@ export function animationDisplay<T extends AnimLayer>(
  * One frame's picture as a string, for telling frames apart: every layer really on screen (it and
  * every group around it shown) with its opacity and keyframe transform. Same string = same picture.
  */
-export function frameSignature(list: ReadonlyArray<AnimLayer & { renderTransform?: Affine2D }>): string {
+export function frameSignature(
+  list: ReadonlyArray<AnimLayer & { renderTransform?: Affine2D }>,
+  /** More per shown layer (RAM Proxy: its pixel version), so a repaint changes the string too */
+  extra?: (layer: AnimLayer) => string
+): string {
   const byId = new Map<string, AnimLayer>();
   for (const l of list) byId.set(l.id, l);
   const shown = new Map<string, boolean>();
@@ -760,6 +765,7 @@ export function frameSignature(list: ReadonlyArray<AnimLayer & { renderTransform
     s += `${l.id}:${l.opacity.toFixed(3)}`;
     const m = l.renderTransform;
     if (m && !m.isIdentity) s += `@${m.a.toFixed(4)},${m.b.toFixed(4)},${m.c.toFixed(4)},${m.d.toFixed(4)},${m.tx.toFixed(2)},${m.ty.toFixed(2)}`;
+    if (extra) s += `#${extra(l)}`;
     s += '|';
   }
   return s;
@@ -828,6 +834,10 @@ export class AnimationEngine {
   private flipOrigin: number | null = null;
   private flipSpan = 2;
   private flipTimer: ReturnType<typeof setInterval> | null = null;
+  /** RAM Proxy: personal switch and the frames cached now */
+  private ramProxy = loadRamProxyEnabled();
+  private cachedFrames: readonly number[] = [];
+  private onCacheChangeListeners: Array<(frames: readonly number[]) => void> = [];
 
   private onionSkinConfig: OnionSkinConfig = {
     enabled: true,
@@ -1104,6 +1114,38 @@ export class AnimationEngine {
     }
   }
 
+  /** RAM Proxy (播放預快取) on for this viewer: playback reuses finished frames' pictures */
+  public getRamProxyEnabled(): boolean {
+    return this.ramProxy;
+  }
+
+  public setRamProxyEnabled(on: boolean) {
+    if (on === this.ramProxy) return;
+    this.ramProxy = on;
+    saveRamProxyEnabled(on);
+    if (!on) this.cachedFrames = [];
+    for (const cb of [...this.onCacheChangeListeners]) cb(this.cachedFrames);
+  }
+
+  /** Frames whose picture is in the RAM Proxy cache now (ascending), for the ruler's green bar */
+  public getCachedFrames(): readonly number[] {
+    return this.cachedFrames;
+  }
+
+  public setCachedFrames(frames: readonly number[]) {
+    const prev = this.cachedFrames;
+    if (prev.length === frames.length && prev.every((f, i) => f === frames[i])) return;
+    this.cachedFrames = frames.slice();
+    for (const cb of [...this.onCacheChangeListeners]) cb(this.cachedFrames);
+  }
+
+  public onCacheChange(cb: (frames: readonly number[]) => void) {
+    this.onCacheChangeListeners.push(cb);
+    return () => {
+      this.onCacheChangeListeners = this.onCacheChangeListeners.filter((l) => l !== cb);
+    };
+  }
+
   public onFrameChange(cb: (time: number, byUser: boolean) => void) {
     this.onFrameChangeListeners.push(cb);
     return () => {
@@ -1131,5 +1173,6 @@ export class AnimationEngine {
     this.pause();
     this.onFrameChangeListeners = [];
     this.onPlaybackStateChangeListeners = [];
+    this.onCacheChangeListeners = [];
   }
 }

@@ -259,10 +259,11 @@ import { isPaperTextureVisible } from '@atelier/shared';
 import { getEffectivePaperColor, readLayerColorPreferences, updateColorOverrides } from '../utils/layerColorDisplay';
 import { getUserColor } from '../utils/userColors';
 import {
-  AnimationEngine, AnimationTrack, animationDisplay, BLANK_CEL_NAME, celEntriesOf, celInsertAt, celLayerOf, celOfLayer, entryIndexAt, entryStart, exportSegments, findAdjacentKeyframe, isAnimationFolder, MAX_HOLD, MAX_TIMELINE_FRAMES, movedByKeyframes,
+  AnimationEngine, AnimationTrack, animationDisplay, BLANK_CEL_NAME, celEntriesOf, celInsertAt, celLayerOf, celOfLayer, entryIndexAt, entryStart, exportSegments, findAdjacentKeyframe, frameSignature, isAnimationFolder, MAX_HOLD, MAX_TIMELINE_FRAMES, movedByKeyframes,
   normalizeTimelineLabels, placeEntries, planRepeatCels, planSequentialCelRenames, trackLength, upsertTransformKeyframe,
   type LightTableDisplayItem,
 } from '../engine/AnimationEngine';
+import { AnimationFrameCache, prerenderOrder, proxyFrameSize, ramProxyBudgetBytes } from '../engine/AnimationFrameCache';
 import {
   buildKeyframeFromEval,
   resolveParentWorldAffine,
@@ -712,7 +713,17 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     navigatorSubsRef.current.add(refresh);
     return () => { navigatorSubsRef.current.delete(refresh); };
   }, []);
-  const notifyNavigatorDirty = useCallback(() => navigatorSubsRef.current.forEach((refresh) => refresh()), []);
+  // While an animation plays, the navigator (and the mirror view) keep their picture: the frame
+  // playback stops on is drawn once (a redraw per played frame only cost time)
+  const navigatorPendingRef = useRef(false);
+  const notifyNavigatorDirty = useCallback(() => {
+    if (animEngineRef.current?.getIsPlaying()) {
+      navigatorPendingRef.current = true;
+      return;
+    }
+    navigatorPendingRef.current = false;
+    navigatorSubsRef.current.forEach((refresh) => refresh());
+  }, []);
   const renderNavigatorPreview = useCallback((target: HTMLCanvasElement, maxSide: number, options?: { paper?: boolean }) =>
     layerManagerRef.current?.renderNavigatorPreview(target, maxSide, options) ?? false, []);
   /** 同步檢視窗: keeps the shared proxy sharp enough for the panel (the navigator scales it down) */
@@ -2408,8 +2419,14 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
           syncViewportPending?.();
           pipelineForRender?.renderFrame();
           prepareLayerView?.();
-          app.render();
-          if (navigatorSubsRef.current.size) {
+          // RAM Proxy: a cached frame's picture stands in for the layers on this draw only
+          const restoreProxy = layerManagerRef.current?.presentPlaybackProxy() ?? null;
+          try {
+            app.render();
+          } finally {
+            restoreProxy?.();
+          }
+          if (navigatorSubsRef.current.size && !animEngineRef.current?.getIsPlaying()) {
             const version = layerManagerRef.current?.getVisibleCompositeVersion() ?? '';
             if (version !== lastNavigatorVersion) {
               lastNavigatorVersion = version;
@@ -6019,16 +6036,117 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       }
       return s;
     };
+    // RAM Proxy (播放預快取): each finished frame kept as one small picture (LRU under 64 MB on
+    // phones / 256 MB on desktops), so a frame already seen plays back as a single texture. Keys
+    // carry every shown layer's pixel version: an edit (yours or a teammate's) never shows stale.
+    const constrainedDevice = detectConstrainedDevice().isConstrained;
+    const proxyCache = new AnimationFrameCache<RenderTexture>({
+      budgetBytes: ramProxyBudgetBytes({ isConstrained: constrainedDevice }),
+      dispose: (rt) => {
+        layerManagerRef.current?.releasePlaybackProxyTexture(rt);
+        if (!rt.destroyed) rt.destroy(true);
+      },
+    });
+    const debugHandle = (window as unknown as { __debugPixi?: Record<string, unknown> }).__debugPixi;
+    if (debugHandle) debugHandle.ramProxy = proxyCache;
+    const proxyOn = () => engine.getRamProxyEnabled() && !liveKeyframePreviewRef.current &&
+      !layerManagerRef.current?.isWrapAroundEnabled();
+    let proxyDims = '';
+    const proxySize = () => {
+      const app = pixiAppRef.current;
+      const size = proxyFrameSize(canvas?.width ?? 1, canvas?.height ?? 1, {
+        displayScale: (viewportRef.current?.getState().zoom ?? 1) * (app?.renderer.resolution ?? 1),
+        budgetBytes: proxyCache.budgetBytes,
+        maxTextureSize: layerManagerRef.current?.maxTextureSize ?? 4096,
+        constrained: constrainedDevice,
+      });
+      const dims = `${size.width}x${size.height}`;
+      if (dims !== proxyDims) {
+        if (proxyDims) proxyCache.clear(); // zoomed: pictures of the new size from now on
+        proxyDims = dims;
+      }
+      return size;
+    };
+    const modelSerials = new WeakMap<object, number>();
+    let nextModelSerial = 1;
+    const serialOf = (o: object) => {
+      let s = modelSerials.get(o);
+      if (s === undefined) {
+        s = nextModelSerial++;
+        modelSerials.set(o, s);
+      }
+      return s;
+    };
+    let proxySourceFor: LayerModel[] | null = null;
+    let proxySourceById = new Map<string, LayerModel>();
+    const proxyKeyFor = (displayed: ReturnType<typeof displayLayersFor>, size: { width: number; height: number }) => {
+      const lm = layerManagerRef.current!;
+      if (proxySourceFor !== layersRef.current) {
+        proxySourceFor = layersRef.current;
+        proxySourceById = new Map(proxySourceFor.map((l) => [l.id, l]));
+      }
+      // A changed layer model (blend, mask, effects…) is a new object: a new serial
+      const sig = frameSignature(displayed, (l) => `${lm.getLayerVersion(l.id)}.${serialOf(proxySourceById.get(l.id) ?? l)}`);
+      return `${size.width}x${size.height}|${lm.getPlaybackProxyContextKey()}|${sig}`;
+    };
+    const captureProxy = (frame: number, key: string, size: { width: number; height: number; bytes: number }) => {
+      const lm = layerManagerRef.current;
+      // Full: keep what is cached (evicting during playback would only thrash)
+      if (!lm || proxyCache.usedBytes + size.bytes > proxyCache.budgetBytes) return false;
+      const rt = lm.renderPlaybackProxy(size.width, size.height);
+      if (!rt) return false;
+      if (!proxyCache.put(key, rt, size.bytes)) return false;
+      proxyCache.bindFrame(frame, key);
+      return true;
+    };
+    let publishTimer: ReturnType<typeof setTimeout> | null = null;
+    const unsubProxyCache = proxyCache.subscribe(() => {
+      if (publishTimer !== null) return;
+      publishTimer = setTimeout(() => {
+        publishTimer = null;
+        engine.setCachedFrames(engine.getRamProxyEnabled() ? proxyCache.cachedFrames() : []);
+      }, 120);
+    });
+    const unsubProxySwitch = engine.onCacheChange(() => {
+      if (engine.getRamProxyEnabled() || !proxyCache.size) return;
+      layerManagerRef.current?.setPlaybackProxy(null);
+      proxyCache.clear();
+    });
     const show = () => {
       const lm = layerManagerRef.current;
       if (!lm) return;
       const playing = engine.getIsPlaying();
       const displayed = solo && playing && !liveKeyframePreviewRef.current
         ? playbackDisplay(engine.getTime()) : displayLayersFor(layersRef.current);
-      const sig = buildDisplaySig(displayed);
-      if (!playing || sig !== lastSyncSig) {
-        lastSyncSig = sig;
-        lm.syncLayers(displayed);
+      let proxied = false;
+      if (playing && proxyOn()) {
+        const t = engine.getTime();
+        const size = proxySize();
+        const key = proxyKeyFor(displayed, size);
+        const hit = proxyCache.get(key);
+        if (hit) {
+          proxyCache.bindFrame(t, key);
+          lm.setPlaybackProxy(hit);
+          proxied = true;
+        } else {
+          lm.setPlaybackProxy(null);
+          const sig = buildDisplaySig(displayed);
+          if (sig !== lastSyncSig) {
+            lastSyncSig = sig;
+            lm.syncLayers(displayed);
+          }
+          proxyCache.revalidateFrames([t], () => key); // its old picture (before an edit) is freed
+          captureProxy(t, key, size);
+          proxied = true;
+        }
+      }
+      if (!proxied) {
+        lm.setPlaybackProxy(null);
+        const sig = buildDisplaySig(displayed);
+        if (!playing || sig !== lastSyncSig) {
+          lastSyncSig = sig;
+          lm.syncLayers(displayed);
+        }
       }
       if (!playing) {
         lastPrefetchSig = '';
@@ -6063,6 +6181,87 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       if (active.id === shown || celOfLayer(layersRef.current, active.id)?.celId === shown) return; // already on it (or inside its cel folder)
       onSelectLayer?.(shown);
     };
+    // RAM Proxy in the background: while paused with the timeline open and nobody touching the
+    // canvas, idle time renders the next frames into the cache (one per idle slice), then puts
+    // the frame being edited back before anything is painted. Known frames are re-checked too.
+    let proxyDisposed = false;
+    let idleId = 0;
+    let idleTimer: ReturnType<typeof setTimeout> | null = null;
+    let revalidateCursor = 0;
+    let shortIdleSlices = 0;
+    let lastInputAt = 0;
+    let pointerPressed = false;
+    const onInputDown = () => { pointerPressed = true; lastInputAt = performance.now(); };
+    const onInputUp = () => { pointerPressed = false; lastInputAt = performance.now(); };
+    const onKeyInput = () => { lastInputAt = performance.now(); };
+    window.addEventListener('pointerdown', onInputDown, true);
+    window.addEventListener('pointerup', onInputUp, true);
+    window.addEventListener('pointercancel', onInputUp, true);
+    window.addEventListener('keydown', onKeyInput, true);
+    type IdleDeadlineLike = { didTimeout: boolean; timeRemaining: () => number };
+    const idleApi = window as unknown as {
+      requestIdleCallback?: (cb: (d: IdleDeadlineLike) => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    const scheduleIdle = (delay: number) => {
+      if (proxyDisposed || idleTimer !== null || idleId) return;
+      idleTimer = setTimeout(() => {
+        idleTimer = null;
+        if (proxyDisposed) return;
+        if (idleApi.requestIdleCallback) idleId = idleApi.requestIdleCallback(idleStep, { timeout: 1500 });
+        else idleStep();
+      }, delay);
+    };
+    /** Next idle slice after `delay` ms; the reason is kept for diagnostics (__debugPixi.ramProxyIdle) */
+    const idleWait = (reason: string, delay: number) => {
+      if (debugHandle) debugHandle.ramProxyIdle = reason;
+      scheduleIdle(delay);
+    };
+    const idleStep = (deadline?: IdleDeadlineLike) => {
+      idleId = 0;
+      if (proxyDisposed) return;
+      const lm = layerManagerRef.current;
+      if (!lm || !proxyOn()) return idleWait('off', 1500);
+      const busy = engine.getIsPlaying() ? 'playing' : engine.isFlipping() ? 'flipping'
+        : !animTimelineOpenRef.current ? 'timeline-closed' : document.hidden ? 'hidden'
+        : pointerPressed || performance.now() - lastInputAt < 1200 ? 'input'
+        : lm.isActivelyDrawing(1500) ? 'drawing' : lm.isHydrating() ? 'hydrating' : '';
+      if (busy) return idleWait(busy, 700);
+      // Short idle slices (the page is lively): wait a few, then render one frame anyway
+      if (deadline && !deadline.didTimeout && deadline.timeRemaining() < 6 && shortIdleSlices < 3) {
+        shortIdleSlices++;
+        return idleWait('short-idle', 120);
+      }
+      shortIdleSlices = 0;
+      const size = proxySize();
+      proxyCache.trimFrames(engine.getLength());
+      const known = proxyCache.knownFrames();
+      if (known.length) {
+        const batch: number[] = [];
+        for (let i = 0; i < Math.min(8, known.length); i++) batch.push(known[(revalidateCursor + i) % known.length]);
+        revalidateCursor = (revalidateCursor + batch.length) % known.length;
+        proxyCache.revalidateFrames(batch, (f) => proxyKeyFor(playbackDisplay(f), size));
+      }
+      const range = engine.getRange();
+      const start = range?.start ?? 0;
+      const end = range?.end ?? engine.getLength() - 1;
+      if (end <= start) return idleWait('single-frame', 1500);
+      const [next] = prerenderOrder(engine.getTime(), start, end, true, 1, (f) => proxyCache.isFrameCached(f));
+      if (next === undefined) return idleWait('all-cached', 1000);
+      const displayed = playbackDisplay(next);
+      const key = proxyKeyFor(displayed, size);
+      if (proxyCache.has(key)) {
+        proxyCache.bindFrame(next, key); // a held cel: same picture as a frame already cached
+        return idleWait('shared', 16);
+      }
+      if (proxyCache.usedBytes + size.bytes > proxyCache.budgetBytes) return idleWait('full', 2000);
+      const t0 = performance.now();
+      lm.syncLayers(displayed);
+      captureProxy(next, key, size);
+      show(); // the frame being edited again, before the next paint
+      idleWait('rendered', performance.now() - t0 > 40 ? 250 : 30);
+    };
+    scheduleIdle(1000);
     let prevPlayFrame = engine.getTime();
     let lastPlaybackAt = 0;
     let slowFrames = 0;
@@ -6120,6 +6319,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         workspaceRuntimeStore.setAnimFrame(engine.getTime());
       }
       show();
+      // Navigator / mirror view: one redraw for the frame playback stopped on
+      if (!playing && navigatorPendingRef.current) notifyNavigatorDirty();
       if (cameraPreviewActiveRef.current) syncCameraPreviewViewportRef.current(engine.getTime());
       if (!playing) selectShown();
     });
@@ -6127,6 +6328,20 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       unsubFrame();
       unsubPlay();
       if (reducedPreview) setPlaybackResolutionRef.current(false);
+      proxyDisposed = true;
+      if (idleTimer !== null) clearTimeout(idleTimer);
+      if (idleId) idleApi.cancelIdleCallback?.(idleId);
+      if (publishTimer !== null) clearTimeout(publishTimer);
+      window.removeEventListener('pointerdown', onInputDown, true);
+      window.removeEventListener('pointerup', onInputUp, true);
+      window.removeEventListener('pointercancel', onInputUp, true);
+      window.removeEventListener('keydown', onKeyInput, true);
+      unsubProxyCache();
+      unsubProxySwitch();
+      layerManagerRef.current?.setPlaybackProxy(null);
+      proxyCache.clear();
+      engine.setCachedFrames([]);
+      if (debugHandle?.ramProxy === proxyCache) delete debugHandle.ramProxy;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [animationEngine, isEngineReady]);
