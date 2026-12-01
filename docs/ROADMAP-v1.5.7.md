@@ -19,7 +19,7 @@
 | **Phase 2.5** | **P0 行動端聯機** | **四語系聯機教學防呆改寫 ＋ 純手機無伺服器 WebRTC P2P 一鍵開房（路線 A 強化版）**（6 位房間碼星狀直連、64KB 分片重組、ICE Restart 與斷線自動保檔） | `v1.5.7` | `/teamwork` 或單聊天室 | `已完成` | 2026-12-02 / `5731c15`、`4dbe0c4` |
 | **Phase 3** | **P1 動畫分鏡** | 動畫分鏡表（Storyboard）＋律表（X-Sheet）視圖、時間軸進階片段剪輯，以及**說明中心「動畫與繪圖實戰知識／工作流技巧與推薦做法」專章** | `v1.5.7` | `/teamwork` | `已完成` | 2026-12-02 / `a2b9021`、`0ea51d4`、`1abd689` |
 | **Phase 4** | **P1 寫出與瘦身** | CSP 影像寫出預設集／批次寫出，以及 `CanvasWorkspace`、`LayerManager`、`room-manager` 漸進式架構拆解 | `v1.5.7` | `/teamwork` | `已完成` | 2026-12-02 / `3804ce0`、`2ea2e0a` |
-| **Phase 5** | **P2 驗證發布** | 全平台回歸、`4000×4000`／`8000×4500`／`8000×8000` 單機與多人大畫布串流極限壓測、`4000×3000`（1,600 格時間軸×400 張圖）長動畫壓測、四語系 100% 覆蓋與 `v1.5.7` 發布收尾 | `v1.5.7` | 單聊天室 | `待開始` | — |
+| **Phase 5** | **P2 驗證發布** | 全平台回歸、`4000×4000`／`8000×4500`／`8000×8000` 單機與多人大畫布串流極限壓測、`4000×3000`（1,600 格時間軸×400 張圖）長動畫壓測、四語系 100% 覆蓋與 `v1.5.7` 發布收尾 | `v1.5.7` | 單聊天室 | `驗證完成（待確認升版與推送）` | 2026-12-02 / 本輪壓測與文件草擬完成 |
 
 ---
 
@@ -180,9 +180,9 @@
 
 ### Phase 5（P2 驗證發布）：全平台壓測、四語系對齊與 `v1.5.7` 發布收尾
 #### 任務清單
-- [ ] **5.1 全工作區建置與自動化測試矩陣**
+- [x] **5.1 全工作區建置與自動化測試矩陣**
   - 執行 `pnpm -r build`、`pnpm --filter @atelier/client build:electron`、`ui-logic.check.ts`、`i18n-coverage.check.ts`、`pnpm --filter @atelier/server test` 與新增之 `v157-*` 隔離式 Electron 煙霧測試。
-- [ ] **5.2 極限大畫布、400 幀動畫與多人大畫布串流基準壓測**
+- [x] **5.2 極限大畫布、400 幀動畫與多人大畫布串流基準壓測**
   - **單機大畫布壓力矩陣**（桌面 Electron ＋ 行動端受限模式／Android）：
     - `4000×4000`（1,600 萬像素，多圖層繪製與開關檔基準）
     - `8000×4500`（3,600 萬像素，16:9 寬幅大圖繪製、縮放平移與 Sandwich Cache 基準）
@@ -193,7 +193,7 @@
     - 分別針對 `4000×4000`、`8000×4500`、`8000×8000` 實測多人開房初始串流耗時、Phase 0 載入鎖定期間零誤操作、視口優先瓦片水合時間、多端並發落筆往返延遲（`p50`/`p95`）、行動端多人雙軌渲染 FPS／`maxGap`、伺服器 CPU／Peak RSS 與行動端記憶體（Total PSS / JS Heap）。
   - 同步記錄首屏 Bundle 體積對比（`v1.5.5` vs `v1.5.7`）。
 - [ ] **5.3 發布文件與升版（須經使用者明確確認）**
-  - 產出 `docs/CHANGELOG-v1.5.5-to-v1.5.7.md`、`docs/RELEASE-NOTES-v1.5.7.md`、更新 `docs/CHANGELOG.md` 與四語系 `README*.md`，經使用者同意後升版至 `1.5.7`、建立 tag 並推送。
+  - 已產出 `docs/CHANGELOG-v1.5.5-to-v1.5.7.md`、`docs/RELEASE-NOTES-v1.5.7.md`、更新 `docs/CHANGELOG.md` 與四語系 `README*.md`；待使用者審閱實測數據並明確確認後，再執行升版至 `1.5.7`、建立 git tag 與推送。
 
 ---
 
@@ -230,3 +230,15 @@
     - `apps/client/src/components/CanvasWorkspace.tsx`：`11,594` → **`11,041` 行**（**-553 行**），抽出 `apps/client/src/components/workspace/useWorkspaceBusyLockGuard.ts`、`useWorkspaceKeyboardShortcuts.ts` 與 `useWorkspaceProjectBridge.ts`（專案存取匯出、剪貼簿貼圖與多圖匯入橋接）。
     - `apps/server/src/realtime/room-manager.ts`：`2,205` → **`2,025` 行**（**-180 行**），抽出 `apps/server/src/realtime/room-access.ts`（JWT／訪客驗證中介軟體、零微任務競態同步快路徑進房授權、角色判定與房間驅離）與 `apps/server/src/realtime/room-broadcast.ts`（房間狀態、圖層／畫布與操作廣播）。
   - **實測驗證全數通過**：`i18n-coverage.check.ts`（四語系各 3,316 keys 100% 覆蓋）、`v157-phase0-busy-lock.checks.ts`、`v157-phase2-mobile-render-anim.checks.ts`、`v157-phase25-p2p-star.checks.ts`、`v157-phase3-storyboard-xsheet.checks.ts`、`ui-logic.check.ts`、`v157-phase4-export-refactor.checks.ts`（預設集 CRUD／持久化、命名規則／去重、20×100KB 批次打包 `265.2 ms`、取消中止與拆解模組邊界檢查全過）、`pnpm -r build`、`pnpm --filter @atelier/client build:electron`、`pnpm --filter @atelier/server test`（22/22 全過）；以及 **7 支隔離式 Electron 煙霧測試全過**（全數 0 console/page errors）：`v157-phase4-export-refactor-electron-smoke.check.cjs`（重構快捷鍵 `Ctrl+Shift+N` 與繪製、預設集 CRUD／持久化／套用／刪除、多畫布 2 張批次寫出 `263 ms` 產出 `400×300 @ 300 PPI` 且 `CanvasBusyLock` 解鎖、頂層圖層 2 目標批次寫出 `153 ms`、重構 `LayerManager` telemetry 全過）、`v155-csp-export-timeline-electron-smoke.check.cjs`（3/3 無回歸）、`v157-phase0-busy-lock-electron-smoke.check.cjs`（`unlock=5.1ms`，無回歸）、`v157-phase1-bundle-i18n-electron-smoke.check.cjs`（無回歸）、`v157-phase2-mobile-render-electron-smoke.check.cjs`（54 層 `diffPixels=0` / `maxChannelDelta=0`，無回歸）、`v157-phase25-p2p-star-electron-smoke.check.cjs`（無回歸）與 `v157-phase3-storyboard-xsheet-electron-smoke.check.cjs`（無回歸）。可接續啟動 **Phase 5（全平台壓測、四語系對齊與 `v1.5.7` 發布收尾）**。
+- **2026-12-02（Phase 5 壓測與發布文件草擬完成，待使用者確認升版與推送）**：完成 **Phase 5.1 全工作區建置與自動化測試矩陣**、**Phase 5.2 單機 4K–8K／1,600 格長動畫／多人大畫布串流極限基準壓測**（新增 `v157-phase5-solo-anim-bench.check.cjs` 與 `v157-phase5-multiplayer-stream-bench.check.cjs`）與 **Phase 5.3 發布文件草擬**（產出 `docs/CHANGELOG-v1.5.5-to-v1.5.7.md`、`docs/RELEASE-NOTES-v1.5.7.md`，更新 `docs/CHANGELOG.md` 與四語系 `README*.md`）。
+  - **5.1 建置與全套測試矩陣**：`pnpm -r build`、`pnpm --filter @atelier/client build:electron`、`i18n-coverage.check.ts`（四語系各 **3,316 keys** 100% 覆蓋＋動態載入驗證）、`ui-logic.check.ts`、全套 5 支 `v157-phase*.checks.ts` 單測、`pnpm --filter @atelier/server test`（**22/22** 全過）與 **6 支 `v157-*` 隔離式 Electron 煙霧測試**全數通過（0 console/page errors）。首屏 Bundle 對比：入口 `index-*.js` 由 `v1.5.5` 的 `1,403.66 kB`（gzip `481.40 kB`）降至最終 **`742.35 kB`（gzip `244.83 kB`，-47.1% raw / -49.1% gzip）**，`CanvasWorkspace-*.js` 由 `1,291.89 kB`（gzip `402.40 kB`）降至 **`1,266.46 kB`（gzip `394.90 kB`）**，且四語系、`vendor-pixi`（`665.18 kB`）、`vendor-export`（`497.47 kB`）與 `runPlugin`（`847.03 kB`）嚴格按需隔離。
+  - **5.2a 單機大畫布與 1,600 格長動畫壓測（`v157-phase5-solo-anim-bench.check.cjs`，真實隔離 Electron WebGL2 + OPFS）**：
+    - `4000×4000`（Desktop / Mobile 受限，20 層）：`panZoomFps = 61.6 / 60.8`（`maxGap = 19.4 / 21.6 ms`）、開關檔重載 `1,028 / 495 ms`、OPFS 冷瓦片交換 `64` 瓦片（`16 MiB`）無損回讀、GPU `68 / 45 MiB`、JS Heap `69.2 / 70.9 MiB`。
+    - `8000×4500`（Desktop / Mobile 受限，24 層）：`panZoomFps = 60.8 / 62.6`（`maxGap = 18.0 / 19.1 ms`）、行動端強制禁用全畫布貼圖（`allowFullCanvasTextures=false`）、OPFS 冷瓦片交換 `64 / 88` 瓦片（`16 / 22 MiB`）無損回讀、GPU `68 / 62 MiB`、JS Heap `77.0 / 69.5 MiB`。
+    - `8000×8000`（Desktop / Mobile 受限，20 層）：`textures = 0` 全程稀疏瓦片、OPFS 冷瓦片交換 `64` 瓦片（`16 MiB`）無損回讀、`panZoomFps = 59.9 / 60.9`（`maxGap = 18.4 / 22.7 ms`）、GPU `45 / 40 MiB`、JS Heap `102.6 / 98.8 MiB`、0 OOM。
+    - `4000×3000` 長動畫（1,600 格 × 400 張獨立膠片 ＋ 60 張遮色片，Mobile 受限 64 MiB）：完整開檔 `811 ms`、停格去重節省 `75%`、遮色片休眠第 0 格 `1 活躍 / 59 休眠`（無遮色片格 `0 活躍 / 60 休眠`）、OPFS 卸載 `320` 冷瓦片（`80 MiB`）、24fps 播放 `60.5 FPS`（`maxGap = 20.7 ms`，RAM Proxy `0.72 MiB / 64 MiB`，單測滿載峰值 `60.9 MiB / 64 MiB` 命中 `1600/1600`）、全段 1,600 格大跳轉最大延遲 `3.2 ms`、`58,536 px` 寬時間軸實機捲動 **`61.5 FPS`（`maxGap = 18.8 ms`）**、GPU `6 MiB`、JS Heap `254 MiB`、0 OOM / 0 Errors。
+  - **5.2b 多人大畫布串流壓力實測（`v157-phase5-multiplayer-stream-bench.check.cjs`，隔離伺服器 ＋ 模擬外網 70ms RTT / 20M↓ 5M↑ / ±5ms Jitter，Desktop Host + Mobile 受限 Guest）**：
+    - `4000×4000`（6 層 / 96 瓦片）：MessagePack 節省 **`-72.9%`**（`122 KB` vs JSON `451 KB`，WAN `141 ms` vs `273 ms`）、分塊首塊 `11 ms` LAN / `189 ms` WAN、Mobile 進房水合 **`975 ms`**（Phase 0 鎖定 0 誤觸）、跨端 `TILE_PATCH`→`OP_BROADCAST` 往返 **`p50 = 93.2 ms / p95 = 109.7 ms`**、Mobile 多人雙軌 `59.8 FPS`（`maxGap = 33.4 ms`，Sandwich Cache 自動 bypass）、GPU `40 MiB` / JS Heap `27.9 MiB`、Server CPU `9.4%` / Peak RSS `157.6 MiB`。
+    - `8000×4500`（6 層 / 120 瓦片）：MessagePack 節省 **`-72.9%`**（`153 KB` vs `564 KB`，WAN `154 ms` vs `310 ms`）、分塊首塊 `14 ms` LAN / `201 ms` WAN、Mobile 進房水合 **`1,020 ms`**、跨端落筆往返 **`p50 = 93.1 ms / p95 = 94.2 ms`**、Mobile 多人雙軌 `59.6 FPS`（`maxGap = 33.4 ms`）、GPU `56 MiB` / JS Heap `81.7 MiB`、Server CPU `7.4%` / Peak RSS `160.8 MiB`。
+    - `8000×8000`（6 層 / 144 瓦片）：MessagePack 節省 **`-72.9%`**（`183 KB` vs `676 KB`，WAN `171 ms` vs `360 ms`）、分塊首塊 `13 ms` LAN / `202 ms` WAN、Mobile 進房水合 **`1,028 ms`**、跨端落筆往返 **`p50 = 93.3 ms / p95 = 95.1 ms`**、Mobile 多人雙軌 `59.7 FPS`（`maxGap = 33.4 ms`）、GPU `68 MiB` / JS Heap `27.9 MiB`、Server CPU `7.1%` / Peak RSS `179.5 MiB`。
+  - **待使用者確認**：本機壓測與發布文件皆已完成，尚未修改版號至 `1.5.7`、尚未建立 `v1.5.7` tag、亦未執行 `git push`，靜候使用者確認後再執行升版、建 tag 與推送。
