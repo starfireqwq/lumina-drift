@@ -1,6 +1,6 @@
 {
   "name": "@atelier/server",
-  "version": "1.5.5",
+  "version": "1.5.7",
   "license": "MIT",
   "private": true,
   "description": "AtelierSync Fastify + WebSocket + SQLite backend",

@@ -19,7 +19,7 @@
 | **Phase 2.5** | **P0 行動端聯機** | **四語系聯機教學防呆改寫 ＋ 純手機無伺服器 WebRTC P2P 一鍵開房（路線 A 強化版）**（6 位房間碼星狀直連、64KB 分片重組、ICE Restart 與斷線自動保檔） | `v1.5.7` | `/teamwork` 或單聊天室 | `已完成` | 2026-12-02 / `5731c15`、`4dbe0c4` |
 | **Phase 3** | **P1 動畫分鏡** | 動畫分鏡表（Storyboard）＋律表（X-Sheet）視圖、時間軸進階片段剪輯，以及**說明中心「動畫與繪圖實戰知識／工作流技巧與推薦做法」專章** | `v1.5.7` | `/teamwork` | `已完成` | 2026-12-02 / `a2b9021`、`0ea51d4`、`1abd689` |
 | **Phase 4** | **P1 寫出與瘦身** | CSP 影像寫出預設集／批次寫出，以及 `CanvasWorkspace`、`LayerManager`、`room-manager` 漸進式架構拆解 | `v1.5.7` | `/teamwork` | `已完成` | 2026-12-02 / `3804ce0`、`2ea2e0a` |
-| **Phase 5** | **P2 驗證發布** | 全平台回歸、`4000×4000`／`8000×4500`／`8000×8000` 單機與多人大畫布串流極限壓測、`4000×3000`（1,600 格時間軸×400 張圖）長動畫壓測、四語系 100% 覆蓋與 `v1.5.7` 發布收尾 | `v1.5.7` | 單聊天室 | `驗證完成（待確認升版與推送）` | 2026-12-02 / 本輪壓測與文件草擬完成 |
+| **Phase 5** | **P2 驗證發布** | 全平台回歸、`4000×4000`／`8000×4500`／`8000×8000` 單機與多人大畫布串流極限壓測、`4000×3000`（1,600 格時間軸×400 張圖）長動畫壓測、四語系 100% 覆蓋與 `v1.5.7` 發布收尾 | `v1.5.7` | 單聊天室 | `已完成` | 2026-12-02 / `0927311`、`074e446`（升版 `v1.5.7` 發布） |
 
 ---
 
@@ -192,8 +192,8 @@
   - **多人大畫布串流壓力實測**（區網 IP ＋ `net-proxy.ts` 外部網路 70ms RTT / 20M↓ 5M↑ 條件，桌面＋Android）：
     - 分別針對 `4000×4000`、`8000×4500`、`8000×8000` 實測多人開房初始串流耗時、Phase 0 載入鎖定期間零誤操作、視口優先瓦片水合時間、多端並發落筆往返延遲（`p50`/`p95`）、行動端多人雙軌渲染 FPS／`maxGap`、伺服器 CPU／Peak RSS 與行動端記憶體（Total PSS / JS Heap）。
   - 同步記錄首屏 Bundle 體積對比（`v1.5.5` vs `v1.5.7`）。
-- [ ] **5.3 發布文件與升版（須經使用者明確確認）**
-  - 已產出 `docs/CHANGELOG-v1.5.5-to-v1.5.7.md`、`docs/RELEASE-NOTES-v1.5.7.md`、更新 `docs/CHANGELOG.md` 與四語系 `README*.md`；待使用者審閱實測數據並明確確認後，再執行升版至 `1.5.7`、建立 git tag 與推送。
+- [x] **5.3 發布文件與升版（須經使用者明確確認）**
+  - 已產出 `docs/CHANGELOG-v1.5.5-to-v1.5.7.md`、`docs/RELEASE-NOTES-v1.5.7.md`、更新 `docs/CHANGELOG.md` 與四語系 `README*.md`，經使用者明確確認後完成升版至 `1.5.7`、本機多平台打包（Windows Setup/Portable、Android APK、Web ZIP）、建立 `v1.5.7` tag 並推送至 GitHub（觸發 macOS CI 自動附掛）。
 
 ---
 
@@ -241,4 +241,4 @@
     - `4000×4000`（6 層 / 96 瓦片）：MessagePack 節省 **`-72.9%`**（`122 KB` vs JSON `451 KB`，WAN `141 ms` vs `273 ms`）、分塊首塊 `11 ms` LAN / `189 ms` WAN、Mobile 進房水合 **`975 ms`**（Phase 0 鎖定 0 誤觸）、跨端 `TILE_PATCH`→`OP_BROADCAST` 往返 **`p50 = 93.2 ms / p95 = 109.7 ms`**、Mobile 多人雙軌 `59.8 FPS`（`maxGap = 33.4 ms`，Sandwich Cache 自動 bypass）、GPU `40 MiB` / JS Heap `27.9 MiB`、Server CPU `9.4%` / Peak RSS `157.6 MiB`。
     - `8000×4500`（6 層 / 120 瓦片）：MessagePack 節省 **`-72.9%`**（`153 KB` vs `564 KB`，WAN `154 ms` vs `310 ms`）、分塊首塊 `14 ms` LAN / `201 ms` WAN、Mobile 進房水合 **`1,020 ms`**、跨端落筆往返 **`p50 = 93.1 ms / p95 = 94.2 ms`**、Mobile 多人雙軌 `59.6 FPS`（`maxGap = 33.4 ms`）、GPU `56 MiB` / JS Heap `81.7 MiB`、Server CPU `7.4%` / Peak RSS `160.8 MiB`。
     - `8000×8000`（6 層 / 144 瓦片）：MessagePack 節省 **`-72.9%`**（`183 KB` vs `676 KB`，WAN `171 ms` vs `360 ms`）、分塊首塊 `13 ms` LAN / `202 ms` WAN、Mobile 進房水合 **`1,028 ms`**、跨端落筆往返 **`p50 = 93.3 ms / p95 = 95.1 ms`**、Mobile 多人雙軌 `59.7 FPS`（`maxGap = 33.4 ms`）、GPU `68 MiB` / JS Heap `27.9 MiB`、Server CPU `7.1%` / Peak RSS `179.5 MiB`。
-  - **待使用者確認**：本機壓測與發布文件皆已完成，尚未修改版號至 `1.5.7`、尚未建立 `v1.5.7` tag、亦未執行 `git push`，靜候使用者確認後再執行升版、建 tag 與推送。
+  - **正式發布完成**：經使用者明確確認後升版全工作區至 `1.5.7`，完成本機 Windows Setup／Portable、Android APK 與 Web ZIP 打包，推送 `main` 與 `v1.5.7` tag 並建立 GitHub Release（同步觸發 macOS `arm64`/`x64` `.pkg` CI 附掛）。
