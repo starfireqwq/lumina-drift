@@ -14,7 +14,7 @@
 | 階段 | 優先級 | 主題 | 對應目標 | 建議執行模式 | 狀態 | 最後更新 / Commit |
 | :--- | :---: | :--- | :---: | :---: | :---: | :--- |
 | **Phase 0** | **P0 穩定防呆** | 全域圖片／檔案／多人房間載入操作鎖定屏障（Loading Input Guard，嚴防載入中誤操作導致檔案異常） | `v1.5.7` | 單聊天室 | `已完成` | 2026-12-01 / `09ddda3`、`5da2ec4`、`2ad9ae8` |
-| **Phase 1** | **P0 載入瘦身** | 首屏與前端 Bundle 瘦身（四語系動態按需載入、修復混合匯入警告、外掛與重型面板分包） | `v1.5.7` | 單聊天室 | `待開始` | — |
+| **Phase 1** | **P0 載入瘦身** | 首屏與前端 Bundle 瘦身（四語系動態按需載入、修復混合匯入警告、外掛與重型面板分包） | `v1.5.7` | 單聊天室 | `已完成` | 2026-12-01 / `d1e2701`、`4f85633` |
 | **Phase 2** | **P0 行動端效能** | 行動端**本機 vs. 多人雙軌無損 GPU 渲染方案**（本機 Sandwich Cache／冷瓦片磁碟交換／遮色片休眠／1,600 格×400 張去重滑動視窗 RAM Proxy；多人視口優先串流／遠端筆畫隔離批次合併與大畫布串流優化） | `v1.5.7` | `/teamwork` 或單聊天室 | `待開始` | — |
 | **Phase 2.5** | **P0 行動端聯機** | **四語系聯機教學防呆改寫 ＋ 純手機無伺服器 WebRTC P2P 一鍵開房（路線 A 強化版）**（6 位房間碼星狀直連、64KB 分片重組、ICE Restart 與斷線自動保檔） | `v1.5.7` | `/teamwork` 或單聊天室 | `待開始` | — |
 | **Phase 3** | **P1 動畫分鏡** | 動畫分鏡表（Storyboard）＋律表（X-Sheet）視圖、時間軸進階片段剪輯，以及**說明中心「動畫與繪圖實戰知識／工作流技巧與推薦做法」專章** | `v1.5.7` | `/teamwork` | `待開始` | — |
@@ -60,13 +60,16 @@
 > **現況數據（`v1.5.5` 建置實測）**：入口 `index-*.js` 為 **1,403.66 kB**（gzip `481.40 kB`）、`CanvasWorkspace-*.js` 為 **1,291.89 kB**（gzip `402.40 kB`）；`locales/index.ts` 靜態一次匯入四套語系共 **13,017 行**；`geometryFillWorkerClient.ts` 存在靜態／動態混合匯入警告。
 
 #### 任務清單
-- [ ] **1.1 四語系動態按需載入（Locale Code-Splitting）**
+- [x] **1.1 四語系動態按需載入（Locale Code-Splitting）**
   - 將 `apps/client/src/locales/index.ts` 改為動態載入目前語系 chunk（啟動僅下載 1 套語系，切換語系時非同步載入並快取），同步維持 `i18n-coverage.check.ts` 與測試環境相容性。
-- [ ] **1.2 修復混合匯入警告與重型模組拆包**
+- [x] **1.2 修復混合匯入警告與重型模組拆包**
   - 統一 `geometryFillWorkerClient.ts` 匯入方式，消除 Vite 打包警告。
   - 檢查並延遲載入非首屏模組（外掛執行環境 QuickJS `runPlugin`、漫畫網點幾何、高階濾鏡與說明中心），縮減首屏 JS 解析時間。
-- [ ] **1.3 打包體積基準記錄**
-  - 記錄改造前後 `index-*.js` 與 `CanvasWorkspace-*.js` 的原始與 gzip 體積對比。
+- [x] **1.3 打包體積基準記錄**
+  - 實際 `vite build` 體積對比（`v1.5.5` → Phase 0 後 `a64c6e5` → Phase 1 完成 `4f85633`）：
+    - 入口 `index-*.js`：`1,403.66 kB`（gzip `481.40 kB`）→ `1,420.59 kB`（gzip `486.41 kB`）→ **`663.48 kB`（gzip `222.36 kB`）**（較 `v1.5.5` 減少 **-52.7% raw / -53.8% gzip**）。
+    - `CanvasWorkspace-*.js`：`1,291.89 kB`（gzip `402.40 kB`）→ `1,294.78 kB`（gzip `403.34 kB`）→ **`1,241.79 kB`（gzip `387.44 kB`）**（較 `v1.5.5` 減少 **-3.9% raw / -3.7% gzip**），並徹底斷開對 `runPlugin-*.js`（`847.03 kB` / gzip `287.95 kB`）的靜態依賴。
+    - 獨立按需語系 chunk：`zh-TW` `121.55 kB`（gzip `50.03 kB`）、`zh-CN` `121.75 kB`（gzip `49.85 kB`）、`en-US` `122.16 kB`（gzip `44.13 kB`）、`ja-JP` `154.80 kB`（gzip `52.05 kB`）；入口 `index-*.js` 亦已斷開 `vendor-pixi`（`665.18 kB` / gzip `185.35 kB`）與 `vendor-export`（`497.47 kB` / gzip `155.01 kB`）靜態依賴。
 
 #### 驗收標準
 - `pnpm -r build` 零 `geometryFillWorkerClient` 混合匯入警告；入口 `index-*.js` gzip 體積較 `v1.5.5` 明顯下降；四語系即時切換正常且離線／Electron `file://` 環境完全可用。
@@ -198,3 +201,4 @@
 
 - **2026-12-01**：於 `v1.5.5` 正式推送後建立並修訂本規劃藍圖，目標版本定名為 **`v1.5.7`**；納入「全域載入操作鎖定屏障、首屏 Bundle 瘦身、行動端本機 vs. 多人雙軌無損 GPU 渲染方案、**Phase 2.5 四語系聯機教學防呆改寫與純手機無伺服器 WebRTC P2P 一鍵開房（路線 A 強化版）**、`4000×4000`／`8000×4500`／`8000×8000` 單機與多人大畫布串流極限壓測、`4000×3000`（1,600 格時間軸 × 400 張獨立圖片）長動畫去重快取與記憶體防護、動畫分鏡表＋律表、說明中心動畫與繪圖實戰教學專章、寫出預設集／批次寫出與核心架構瘦身」。待使用者指示後啟動 Phase 0。
 - **2026-12-01（Phase 0 完成）**：完成 **Phase 0.1～0.4 全域載入操作鎖定屏障（`CanvasBusyLock`）**（commits `09ddda3`、`5da2ec4`、`2ad9ae8`）。建立可重入狀態機 `CanvasBusyLock`、`useCanvasBusyLock` / `useIsCanvasBusyLocked` Hook、`CanvasBusyOverlay` 防誤觸進度遮罩與逾時重試／取消逃生機制，並串接至開檔（`.lumina`/`.psd`/`.kra`）、拖放／匯入圖片、切換畫布、多人房間初始同步／瓦片水合、專案存檔與匯出（含動畫匯出），且同步鎖定畫布指標／滾輪／拖放／右鍵輪盤、捕獲層全域快捷鍵、圖層面板、時間軸、頂部選單與分頁列。實際驗證全數通過：`v157-phase0-busy-lock.checks.ts`、`i18n-coverage.check.ts`（四語系各 3,048 keys 100% 覆蓋）、`ui-logic.check.ts`、`pnpm -r build`、`pnpm --filter @atelier/client build:electron`、`pnpm --filter @atelier/server test`、隔離式 Electron 煙霧測試 `v157-phase0-busy-lock-electron-smoke.check.cjs`（解鎖耗時 `11.3 ms` < `100 ms`，鎖定中 0 誤觸筆畫／圖層／Undo／縮放，逾時安全重試／取消與真實圖片拖放匯入皆通過，0 console errors / 0 page errors）。可接續啟動 **Phase 1（首屏與前端 Bundle 瘦身）**。
+- **2026-12-01（Phase 1 完成）**：完成 **Phase 1.1～1.3 首屏與前端 Bundle 瘦身**（commits `d1e2701`、`4f85633`）。將 `apps/client/src/locales/index.ts` 改為動態按需載入與快取並由 `main.tsx` 啟動前預載單套活躍語系（零首繪白屏／閃爍）；統一 `PuppetWarpEngine.ts` 的 `geometryFillWorkerClient` 匯入消除 Vite 混合匯入警告；透過將 `pixi.js/unsafe-eval` 移至 `CanvasWorkspace.tsx`、將 `vite/preload-helper` 導向 `vendor-react`、將 `@msgpack` 移出 `vendor-export` 至 `vendor-socket`、動態載入 `qrcode` 與 `LuminaProjectEngine`（抽離輕量 `projectFileFormat.ts`）、以及將非首屏彈窗／抽屜／重型面板改為 `React.lazy` 並以 `lazyPluginToolSession.ts` 延遲載入 QuickJS `runPlugin`，使入口 `index-*.js` 由 `v1.5.5` 的 `1,403.66 kB`（gzip `481.40 kB`）降至 **`663.48 kB`（gzip `222.36 kB`，-52.7% raw / -53.8% gzip）**、`CanvasWorkspace-*.js` 由 `1,291.89 kB`（gzip `402.40 kB`）降至 **`1,241.79 kB`（gzip `387.44 kB`）**，且入口首屏徹底斷開 `vendor-pixi`（`665.18 kB`）與 `vendor-export`（`497.47 kB`），進入工作區亦不提前下載 `runPlugin`（`847.03 kB`）。實際驗證全數通過：`i18n-coverage.check.ts`（四語系各 3,048 keys 100% 覆蓋＋動態載入／快取／零靜態匯入驗證）、`v157-phase0-busy-lock.checks.ts`、`ui-logic.check.ts`、`v16-phase0-zip-clipboard-quota.test.mts`（9/9）、`pnpm -r build`（零 `geometryFillWorkerClient` 混合匯入警告）、`pnpm --filter @atelier/client build:electron`、`pnpm --filter @atelier/server test`、隔離式 Electron 煙霧測試 `v157-phase1-bundle-i18n-electron-smoke.check.cjs`（啟動僅載入單套語系且未載入 `vendor-pixi`/`vendor-export`/`runPlugin`，四語系即時切換與快取命中零白屏，0 console/page errors）與 `v157-phase0-busy-lock-electron-smoke.check.cjs`（`unlock=9.4ms`，無回歸）。可接續啟動 **Phase 2（行動端雙軌無損 GPU 渲染與大畫布／1,600 格長動畫加速）**。
