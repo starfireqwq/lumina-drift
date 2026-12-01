@@ -16,7 +16,7 @@
 | **Phase 0** | **P0 穩定防呆** | 全域圖片／檔案／多人房間載入操作鎖定屏障（Loading Input Guard，嚴防載入中誤操作導致檔案異常） | `v1.5.7` | 單聊天室 | `已完成` | 2026-12-01 / `09ddda3`、`5da2ec4`、`2ad9ae8` |
 | **Phase 1** | **P0 載入瘦身** | 首屏與前端 Bundle 瘦身（四語系動態按需載入、修復混合匯入警告、外掛與重型面板分包） | `v1.5.7` | 單聊天室 | `已完成` | 2026-12-01 / `d1e2701`、`4f85633` |
 | **Phase 2** | **P0 行動端效能** | 行動端**本機 vs. 多人雙軌無損 GPU 渲染方案**（本機 Sandwich Cache／冷瓦片磁碟交換／遮色片休眠／1,600 格×400 張去重滑動視窗 RAM Proxy；多人視口優先串流／遠端筆畫隔離批次合併與大畫布串流優化） | `v1.5.7` | `/teamwork` 或單聊天室 | `已完成` | 2026-12-02 / `e126bbd`、`b025ccb`、`e3a371b` |
-| **Phase 2.5** | **P0 行動端聯機** | **四語系聯機教學防呆改寫 ＋ 純手機無伺服器 WebRTC P2P 一鍵開房（路線 A 強化版）**（6 位房間碼星狀直連、64KB 分片重組、ICE Restart 與斷線自動保檔） | `v1.5.7` | `/teamwork` 或單聊天室 | `待開始` | — |
+| **Phase 2.5** | **P0 行動端聯機** | **四語系聯機教學防呆改寫 ＋ 純手機無伺服器 WebRTC P2P 一鍵開房（路線 A 強化版）**（6 位房間碼星狀直連、64KB 分片重組、ICE Restart 與斷線自動保檔） | `v1.5.7` | `/teamwork` 或單聊天室 | `已完成` | 2026-12-02 / `5731c15`、`4dbe0c4` |
 | **Phase 3** | **P1 動畫分鏡** | 動畫分鏡表（Storyboard）＋律表（X-Sheet）視圖、時間軸進階片段剪輯，以及**說明中心「動畫與繪圖實戰知識／工作流技巧與推薦做法」專章** | `v1.5.7` | `/teamwork` | `待開始` | — |
 | **Phase 4** | **P1 寫出與瘦身** | CSP 影像寫出預設集／批次寫出，以及 `CanvasWorkspace`、`LayerManager`、`room-manager` 漸進式架構拆解 | `v1.5.7` | `/teamwork` | `待開始` | — |
 | **Phase 5** | **P2 驗證發布** | 全平台回歸、`4000×4000`／`8000×4500`／`8000×8000` 單機與多人大畫布串流極限壓測、`4000×3000`（1,600 格時間軸×400 張圖）長動畫壓測、四語系 100% 覆蓋與 `v1.5.7` 發布收尾 | `v1.5.7` | 單聊天室 | `待開始` | — |
@@ -112,22 +112,22 @@
 > **使用者回饋背景（2026-12-01 群友「六月の雪狐」實測回報）**：純手機用戶依現有聯機教學下載 Tailscale／ZeroTier 後，才發現手機 App 沒有內建 Port 3000 伺服器而無法產生虛擬 IP 開房給朋友。考量不維護高成本公共中轉伺服器（排除路線 B），本階段基於既有 `P2PTileManager.ts` WebRTC DataChannel 基礎，打造**純手機免自架伺服器一鍵開房**並修正教學引導。
 
 #### 任務清單
-- [ ] **2.5.1 四語系聯機教學與手機端防呆提示重寫**
+- [x] **2.5.1 四語系聯機教學與手機端防呆提示重寫**
   - 在 `ServerModal`、聯機教學彈窗與四語系 `locales/*.ts` 最上方明確分流三種情境：
     1. **純手機免伺服器快速開房（WebRTC P2P 房間碼）**：不需電腦、不需 Tailscale／ZeroTier，手機直接建立房間給朋友輸入 6 位碼加入。
     2. **自架／電腦當主機（完整常駐伺服器）**：明確標註「主持人需使用電腦桌面版或已部署伺服器」，純手機僅作為「加入端」輸入網址或掃 QR。
     3. **加入朋友的伺服器**：提供網址輸入、QR 掃描與常見連線排錯。
   - 在 Android／手機介面隱藏或標註僅限桌面主機的按鈕，避免純手機用戶誤下載虛擬區網工具白忙一場。
-- [ ] **2.5.2 零畫布流量雙軌信令層（Signaling）**
+- [x] **2.5.2 零畫布流量雙軌信令層（Signaling）**
   - **免費輕量信令（推薦預設）**：規劃極簡 Cloudflare Worker（含 Durable Object 免費額度）或可自填信令網址，僅傳遞數 KB 的純文字 SDP／ICE 握手資料（**完全不經手畫布像素與筆畫流量，零儲存與頻寬成本**），房主按「建立 P2P 房間」立即產生 **6 位房間碼／分享連結／QR Code**。
   - **零外部伺服器離線保底模式**：支援將壓縮後之 SDP 邀請碼／應答碼複製貼上或掃 QR Code 完成純離線 WebRTC 握手，即便無信令伺服器也能直連。
-- [ ] **2.5.3 星狀拓撲（Host-Authoritative Star）＋ 64 KB 瓦片分片重組器**
+- [x] **2.5.3 星狀拓撲（Host-Authoritative Star）＋ 64 KB 瓦片分片重組器**
   - 採**房主手機為權威節點之星狀拓撲**（建議 2～6 人即時同畫）：每位成員僅與房主維護 1 條雙向加密 `RTCDataChannel`，由房主統一序列化圖層編號、新增／刪除與筆畫順序，省電且避免全網狀（Mesh）狀態衝突。
   - 擴充 `P2PTileManager` 新增 **64 KB 分片重組器（Chunker / Reassembler）＋ LZ4 壓縮 ＋ `bufferedAmountLowThreshold` 背壓流控**，突破現有 240 KB 單包上限，讓新加入的朋友也能完整接收初始畫布與圖層瓦片（載入過程與 Phase 0 `CanvasBusyLock` 整合，防載入未完成即誤觸）。
-- [ ] **2.5.4 行動網路穿透強化、斷線重連與防白畫保檔**
+- [x] **2.5.4 行動網路穿透強化、斷線重連與防白畫保檔**
   - 內建多組公共 STUN ＋ **Trickle ICE** 加速握手，並於設定頁開放進階自填 TURN（如免費額度 Cloudflare Calls / Metered TURN）；遇到嚴格對稱 NAT 阻擋時顯示清晰中文診斷與建議（如切換 Wi-Fi 或由另一人開房）。
   - 支援房主切背景短暫斷線後的 **15 秒 ICE Restart 自動重連**；若房主徹底離開，成員端自動將目前畫布保留於本機並提示「一鍵另存為本機 `.lumina` 檔案」，絕不丟失作品。
-- [ ] **2.5.5 單元測試與雙端 P2P 隔離驗證**
+- [x] **2.5.5 單元測試與雙端 P2P 隔離驗證**
   - 補齊 64 KB 分片重組、亂序／背壓、權威序號同步與離線 SDP 編解碼單元測試；於雙開隔離式 Electron 實測「零後端伺服器純 P2P 建房 → 6 位碼／SDP 加入 → 初始畫布同步（含載入鎖定）→ 雙方即時繪製與圖層同步 → 房主離線自動保檔」。
 
 #### 驗收標準
@@ -210,3 +210,9 @@
   - **2.5 可選超大畫布極速導航預覽**：於 `performanceSettings.ts`、`SettingsModal.tsx` 與四語系（各 3,050 keys）新增預設關閉的 `navigationDraftPreview` 開關，僅於 `4000×4000+` 超大畫布快速拖曳縮放瞬間使用快速 Mipmap、鬆手自動切回 1:1，作畫期間強制關閉。
   - **2.6 多人大畫布串流優化**：於 `packages/shared/src/tiles/tile-stream.ts`、`apps/server/src/routes/canvas.routes.ts`、`api.ts`、`SocketContext.tsx` 與 `CanvasWorkspace.tsx` 實作視口優先瓦片排序、LZ4 分批串流、`TileStreamBackpressureController` 背壓滑動視窗，以及 `/snapshot?format=msgpack`（實測 `106,058 B` vs JSON `385,999 B`，**-72.5%**）與 `/snapshot/manifest`＋`/snapshot/chunk` 二進位分塊串流。
   - **實測驗證全數通過**：`i18n-coverage.check.ts`（四語系各 3,050 keys 100% 覆蓋）、`v157-phase0-busy-lock.checks.ts`、`ui-logic.check.ts`、`v157-phase2-mobile-render-anim.checks.ts`（2.1～2.6 全過）、`pnpm -r build`、`pnpm --filter @atelier/client build:electron`、`pnpm --filter @atelier/server test`（22/22 全過，含 `test-v157-phase2-snapshot-stream.ts`）、隔離式 Electron 煙霧測試 `v157-phase2-mobile-render-electron-smoke.check.cjs`（54 層真實 WebGL2 561,690 像素比對 `diffPixels=0` / `maxChannelDelta=0`，多人 bypass 與設定聯動通過，0 console/page errors）、`v157-phase0-busy-lock-electron-smoke.check.cjs`（`unlock=6.8ms`，無回歸）與 `v157-phase1-bundle-i18n-electron-smoke.check.cjs`（無回歸）。可接續啟動 **Phase 2.5（四語系聯機教學防呆改寫 ＋ 純手機無伺服器 WebRTC P2P 一鍵開房）**。
+- **2026-12-02（Phase 2.5 完成）**：完成 **Phase 2.5.1～2.5.5 四語系聯機教學防呆改寫 ＋ 純手機無伺服器 WebRTC P2P 一鍵開房（路線 A 強化版）**（commits `5731c15`、`4dbe0c4`）。
+  - **2.5.1 四語系聯機教學與手機防呆分流**：改寫 `ServerModal.tsx`、`ConnectGuideModal.tsx`、`ConnectionGateway.tsx` 與四套語系檔（`zh-TW` / `zh-CN` / `en-US` / `ja-JP`，各 **3,136 keys** 100% 覆蓋），最上方明確分流「純手機免伺服器快速開房（WebRTC P2P）」、「自架／電腦當主機（明確標註僅限桌面版 Port 3000 主機）」、「加入朋友的伺服器」，手機端隱藏本地伺服器啟停按鈕並顯示防呆引導避免誤裝 Tailscale／ZeroTier。
+  - **2.5.2 零畫布流量雙軌信令層**：新增 `p2pSignalingClient.ts`（6 位防混淆房間碼、分享連結、WebSocket 輕量信令且強制上限 `<= 32 KB` 純文字）、`offlineSdpCodec.ts`（DataChannel SDP 精簡化＋MessagePack＋LZ4＋CRC32 校驗之離線 `LD1O:` / `LD1A:` 邀請碼／應答碼），並於 `infra/p2p-signaling-worker/` 提供免費額度 Cloudflare Worker + Durable Object 參考範本。
+  - **2.5.3 星狀拓撲 ＋ 64 KB 瓦片分片重組器**：新增 `p2pChunker.ts`（`<= 64 KB` 二進位分片＋LZ4＋亂序／遲到重複分片冪等保護＋`bufferedAmountLowThreshold` 背壓流控）、`p2pStarProtocol.ts`（`HostAuthoritySequencer`，2～6 人上限、嚴格遞增 `hostSeq` 與圖層 CRUD 權威定序）與 `P2PStarSession.ts`（每條 Peer 具備嚴格 FIFO `inboundQueue`/`outboundQueue`/`signalQueue`，並與 `OfflineSessionStore`、`SocketContext`、`App.tsx` 及 Phase 0 `CanvasBusyLock` 整合）；同步升級既有 `P2PTileManager.ts` 突破 240 KB 單包限制。
+  - **2.5.4 行動網路穿透強化、斷線重連與防白畫保檔**：於 `p2pSettings.ts`、`SettingsModal.tsx`、`P2PRoomPanel.tsx` 與 `P2PRoomStatusBanner.tsx` 內建 5 組公共 STUN ＋ Trickle ICE ＋ 自填 TURN 設定與嚴格對稱 NAT 診斷建議；支援 15 秒 ICE Restart 自動重連與背景切回前景自動重試，房主徹底離線時成員端完整保留本機畫布並彈出「一鍵另存 `.lumina` 檔案」保檔橫幅。
+  - **2.5.5 實測驗證全數通過**：`i18n-coverage.check.ts`（四語系各 3,136 keys 100% 覆蓋）、`v157-phase0-busy-lock.checks.ts`、`v157-phase2-mobile-render-anim.checks.ts`、`ui-logic.check.ts`、`v157-phase25-p2p-star.checks.ts`（64 KB 8 片亂序重組＋背壓＋離線 SDP＋32 KB 信令上限＋6 人星狀權威定序＋NAT 診斷＋四語系防呆全過）、`pnpm -r build`、`pnpm --filter @atelier/client build:electron`、`pnpm --filter @atelier/server test`；以及 4 支隔離式 Electron 煙霧測試全過：`v157-phase25-p2p-star-electron-smoke.check.cjs`（零 Port 3000 雙開 Electron，Host 初始 `6,536 px` 經 Phase 0 `CanvasBusyLock` 鎖定與自動解鎖無損同步至 Guest `6,536 px`，房主權威新增圖層 2 層同步、雙向即時繪製 Region B `6,976 px` / Region C `7,416 px`、零畫布信令 26 則最大 `631 B`、房主離線自動保檔 `.lumina` 橫幅與像素 100% 完好、關閉信令後離線 SDP `LD1O:`/`LD1A:` 直連成功，0 console/page errors）、`v157-phase0-busy-lock-electron-smoke.check.cjs`（`unlock=7.3ms`，無回歸）、`v157-phase1-bundle-i18n-electron-smoke.check.cjs`（無回歸）與 `v157-phase2-mobile-render-electron-smoke.check.cjs`（54 層 `diffPixels=0`，無回歸）。可接續啟動 **Phase 3（動畫分鏡表 Storyboard、律表 X-Sheet、時間軸進階剪輯與說明中心實戰教學專章）**。
