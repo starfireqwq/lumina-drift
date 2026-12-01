@@ -1,0 +1,601 @@
+import type { Dispatch, MutableRefObject, SetStateAction } from 'react';
+import type { LayerModel, LayerType, BlendMode, ToolType } from '@atelier/shared';
+import { ShortcutManager } from '../../engine/ShortcutManager';
+import { canvasBusyLock } from '../../services/canvasBusyLock';
+import { ALL_SUB_TOOLS, ALL_TOOLS, TOOL_CATEGORIES, type ToolCategoryId } from './toolCatalog';
+import { getDesktopPopupPaletteEnabled } from '../../engine/inputPreferences';
+
+export interface WorkspaceKeyboardShortcutActions {
+  undo: () => void;
+  redo: () => void;
+  clearSelection: () => void;
+  selectionKey: (ev: KeyboardEvent) => boolean;
+  vectorKey: (ev: KeyboardEvent) => boolean;
+  selection: {
+    has: () => boolean;
+    canPaste: () => boolean;
+    invert: () => void;
+    copy: () => void;
+    cut: () => void;
+    clear: () => void;
+    paste: () => void;
+  };
+  toggleQuickMask: () => void;
+  openLayerSearch: () => void;
+  createLayer?: (name: string, blendMode?: BlendMode, layerType?: LayerType, aboveLayerId?: string) => unknown;
+  groupLayers: (ids: string[]) => Promise<unknown> | void;
+  copyLayers: (ids: string[]) => void;
+  pasteLayers: () => Promise<unknown> | void;
+  duplicateLayers: (ids: string[]) => void;
+  mergeDown: (id: string) => void;
+  deleteLayer: (id: string) => Promise<unknown> | void;
+  transform: (mode: 'mesh' | 'puppet') => void;
+  activateCategoryShortcut: (categoryId: ToolCategoryId) => void;
+  selectSubTool: (subToolId: string) => void;
+  selectTool: (tool: ToolType) => void;
+  stepSize: (delta: 1 | -1) => void;
+  stepOpacity: (delta: 1 | -1) => void;
+  animAddCel: () => Promise<unknown> | void;
+  animAddBlank: () => Promise<unknown> | void;
+  animJumpKeyframe: (dir: -1 | 1) => void;
+}
+
+export interface WorkspaceKeyboardContext {
+  canvasId: string;
+  renderBlocked: () => boolean;
+  webglRecoveryCanvasIdRef: MutableRefObject<string | null>;
+  autoActionBusyRef: MutableRefObject<boolean>;
+  filterModalOpenRef: MutableRefObject<boolean>;
+  radialMenuOpenRef: MutableRefObject<boolean>;
+  desktopPopupOpenRef: MutableRefObject<boolean>;
+  clipboardMenuOpenRef: MutableRefObject<boolean>;
+  resizeModalOpenRef: MutableRefObject<boolean>;
+  followingUserIdRef: MutableRefObject<string | null>;
+  setFollowTargetRef: MutableRefObject<(userId: string | null) => void>;
+  transformLayerIdRef: MutableRefObject<string | null>;
+  currentToolRef: MutableRefObject<ToolType>;
+  activeLayerRef: MutableRefObject<LayerModel | null>;
+  layersRef: MutableRefObject<LayerModel[]>;
+  containerRef: MutableRefObject<HTMLDivElement | null>;
+  lastPointerPosRef: MutableRefObject<{ x: number; y: number } | null>;
+  activePluginToolRef: MutableRefObject<{ tool: { cursor?: string } } | null>;
+  toggleWrapAroundRef: MutableRefObject<(() => void) | null | undefined>;
+  viewportRef: MutableRefObject<{
+    rotateBy: (rad: number) => void;
+    toggleMirrorX: () => void;
+  } | null>;
+  animEngineRef: MutableRefObject<{
+    goToPrevFrame: () => void;
+    goToNextFrame: () => void;
+    togglePlay: () => void;
+    getOnionSkinConfig: () => { enabled: boolean };
+    setOnionSkinConfig: (patch: { enabled: boolean }) => void;
+    goToStart: () => void;
+    goToEnd: () => void;
+    startFlipLoop: () => void;
+    endFlip: () => void;
+    isFlipping: () => boolean;
+  } | null>;
+  animProKeysRef: MutableRefObject<{
+    startScrub: (code: string) => void;
+    endScrub: (code?: string) => void;
+    togglePegs: () => void;
+  }>;
+  pointer: {
+    isSpacePressedRef: MutableRefObject<boolean>;
+  };
+  transform: {
+    applyingGroupRef: MutableRefObject<boolean>;
+    cancelPendingTransform: () => boolean;
+  };
+  shortcutActionsRef: MutableRefObject<WorkspaceKeyboardShortcutActions>;
+  dockActions: {
+    toggle: (id: 'subView' | 'history' | 'mirrorView' | 'navigator') => void;
+  };
+  isTypingTarget: (target: EventTarget | null) => boolean;
+  setIsResizeModalOpen: Dispatch<SetStateAction<boolean>>;
+  setIsDesktopPopupOpen: Dispatch<SetStateAction<boolean>>;
+  setIsRulerModalOpen: Dispatch<SetStateAction<boolean>>;
+  setIsAnimationTimelineOpen: Dispatch<SetStateAction<boolean>>;
+  setIsColorStudioOpen: Dispatch<SetStateAction<boolean>>;
+  cancelTransform: () => void;
+  openFilterFromShortcut: (kind: 'curves' | 'gradient') => void;
+  rejectAdjustmentPixels: (layer: LayerModel | null | undefined) => boolean;
+  onUpdateLayerProps?: (layerId: string, props: Partial<LayerModel>) => unknown;
+  onToggleVisibility?: (layer: LayerModel) => unknown;
+  onToggleLock?: (layer: LayerModel) => unknown;
+  onSelectLayer?: (layerId: string) => unknown;
+  openDesktopPopupAt: (pos: { x: number; y: number }) => void;
+  getViewCenter: () => { x: number; y: number } | null | undefined;
+  fitViewport: (animate: boolean) => void;
+  zoomAtViewCenter: (factor: number) => void;
+  toggleVoiceMute: () => void;
+  warn: (msg: string, ms?: number) => void;
+  getActiveFlipKeyCode: () => string | null;
+  setActiveFlipKeyCode: (code: string | null) => void;
+}
+
+export interface WorkspaceKeyboardHandlers {
+  handleKeyDown: (ev: KeyboardEvent) => void;
+  handleKeyUp: (ev: KeyboardEvent) => void;
+  handleWindowBlur: () => void;
+}
+
+/**
+ * Creates keyboard shortcut dispatchers (keydown, keyup, window blur) for CanvasWorkspace,
+ * keeping Phase 0 `canvasBusyLock`, modal guards, transform mode, tool/layer/filter/animation
+ * shortcuts and Space-pan handling in a dedicated testable module.
+ */
+export function createWorkspaceKeyboardHandlers(
+  ctx: WorkspaceKeyboardContext,
+): WorkspaceKeyboardHandlers {
+  const handleKeyDown = (ev: KeyboardEvent) => {
+    if (
+      ctx.renderBlocked() ||
+      ctx.webglRecoveryCanvasIdRef.current === ctx.canvasId ||
+      ctx.autoActionBusyRef.current ||
+      canvasBusyLock.isLocked()
+    ) {
+      return;
+    }
+    if (document.querySelector('[aria-modal="true"]')) return;
+
+    if (
+      ev.code === 'Space' &&
+      !ctx.filterModalOpenRef.current &&
+      !ctx.radialMenuOpenRef.current &&
+      !ctx.desktopPopupOpenRef.current &&
+      !ctx.isTypingTarget(ev.target) &&
+      !(ev.target as HTMLElement | null)?.closest?.('[role="dialog"], [role="menu"]')
+    ) {
+      ev.preventDefault();
+      if (!ev.repeat) {
+        (document.activeElement as HTMLElement | null)?.blur?.();
+        ctx.pointer.isSpacePressedRef.current = true;
+        if (ctx.containerRef.current) ctx.containerRef.current.style.cursor = 'grab';
+      }
+      return;
+    }
+
+    const textEditingTarget = (ev.target as HTMLElement | null)?.closest?.(
+      'textarea, [contenteditable], input:not([type]), input[type="text"], input[type="search"], input[type="number"], input[type="email"], input[type="password"], input[type="url"]',
+    );
+    if (ctx.filterModalOpenRef.current || ctx.radialMenuOpenRef.current || textEditingTarget) return;
+
+    if (ctx.resizeModalOpenRef.current) {
+      if (ev.key === 'Escape') {
+        ev.preventDefault();
+        ctx.setIsResizeModalOpen(false);
+      }
+      return;
+    }
+
+    if (ev.key === 'Escape' && ctx.followingUserIdRef.current) {
+      ev.preventDefault();
+      ctx.setFollowTargetRef.current(null);
+      return;
+    }
+
+    const shortcutMgr = ShortcutManager.getInstance();
+    const hit = (id: string) => shortcutMgr.matchesEvent(shortcutMgr.getComboForAction(id), ev);
+
+    if (ctx.desktopPopupOpenRef.current) {
+      if (!ctx.transformLayerIdRef.current && getDesktopPopupPaletteEnabled() && hit('action_studio_popup_palette')) {
+        ev.preventDefault();
+        if (!ev.repeat) ctx.setIsDesktopPopupOpen(false);
+      }
+      return;
+    }
+
+    const categoryHit = TOOL_CATEGORIES.find(
+      (category) => category.shortcutId && shortcutMgr.matchesEvent(shortcutMgr.getComboForAction(category.shortcutId), ev),
+    );
+
+    if (ctx.transformLayerIdRef.current) {
+      if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'z' && !ev.shiftKey) {
+        ev.preventDefault();
+        if (ctx.transform.applyingGroupRef.current) ctx.shortcutActionsRef.current.undo();
+        else ctx.cancelTransform();
+      } else if (
+        ctx.transform.applyingGroupRef.current &&
+        (hit('action_redo') ||
+          ((ev.ctrlKey || ev.metaKey) &&
+            (ev.key.toLowerCase() === 'y' || (ev.key.toLowerCase() === 'z' && ev.shiftKey))))
+      ) {
+        ev.preventDefault();
+        ctx.shortcutActionsRef.current.redo();
+      } else if (hit('action_filter_puppet_warp')) {
+        ev.preventDefault();
+        if (!ev.repeat) ctx.shortcutActionsRef.current.transform('puppet');
+      } else if (
+        ctx.currentToolRef.current === 'transform' &&
+        (categoryHit?.id === 'transform' || hit('action_filter_free_transform'))
+      ) {
+        ev.preventDefault();
+        if (!ev.repeat) ctx.shortcutActionsRef.current.activateCategoryShortcut('transform');
+      }
+      return;
+    }
+
+    if (ev.key === 'Escape' && ctx.transform.cancelPendingTransform()) {
+      ev.preventDefault();
+      return;
+    }
+
+    if (ctx.shortcutActionsRef.current.selectionKey(ev) || ctx.shortcutActionsRef.current.vectorKey(ev)) {
+      ev.preventDefault();
+      return;
+    }
+
+    if (
+      shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_undo'), ev) ||
+      ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'z' && !ev.shiftKey)
+    ) {
+      ev.preventDefault();
+      ctx.shortcutActionsRef.current.undo();
+      return;
+    }
+
+    if (
+      shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_redo'), ev) ||
+      ((ev.ctrlKey || ev.metaKey) && (ev.key.toLowerCase() === 'y' || (ev.key.toLowerCase() === 'z' && ev.shiftKey)))
+    ) {
+      ev.preventDefault();
+      ctx.shortcutActionsRef.current.redo();
+      return;
+    }
+
+    if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_clear_selection'), ev)) {
+      ev.preventDefault();
+      ctx.shortcutActionsRef.current.clearSelection();
+      return;
+    }
+
+    const sel = ctx.shortcutActionsRef.current.selection;
+    const selectionCommand =
+      hit('action_selection_invert')
+        ? sel.invert
+        : sel.has() && hit('action_selection_copy')
+          ? sel.copy
+          : sel.has() && hit('action_selection_cut')
+            ? sel.cut
+            : sel.has() && hit('action_selection_delete')
+              ? sel.clear
+              : sel.canPaste() && hit('action_selection_paste')
+                ? sel.paste
+                : null;
+    if (selectionCommand) {
+      ev.preventDefault();
+      selectionCommand();
+      return;
+    }
+
+    const targetTag = (ev.target as HTMLElement)?.tagName?.toLowerCase();
+    if (targetTag === 'input' || targetTag === 'textarea') return;
+
+    if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_toggle_quick_mask'), ev)) {
+      ev.preventDefault();
+      if (!ev.repeat) ctx.shortcutActionsRef.current.toggleQuickMask();
+      return;
+    }
+
+    // --- 1. Layer & Group Management Hotkeys ---
+    if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_layer_search'), ev)) {
+      ev.preventDefault();
+      if (!ev.repeat) ctx.shortcutActionsRef.current.openLayerSearch();
+      return;
+    }
+    if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_layer_rename'), ev) || ev.code === 'F2') {
+      ev.preventDefault();
+      window.dispatchEvent(new CustomEvent('atelier:rename-layer', { detail: { layerId: ctx.activeLayerRef.current?.id } }));
+      return;
+    }
+    if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_layer_new_raster'), ev)) {
+      ev.preventDefault();
+      const currentLayers = ctx.layersRef.current || [];
+      const count = currentLayers.filter((l) => l.layerType !== 'vector' && l.layerType !== 'group').length + 1;
+      ctx.shortcutActionsRef.current.createLayer?.(`圖層 ${count}`, 'normal', 'raster', ctx.activeLayerRef.current?.id);
+      return;
+    }
+    if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_layer_new_vector'), ev)) {
+      ev.preventDefault();
+      const currentLayers = ctx.layersRef.current || [];
+      const count = currentLayers.filter((l) => l.layerType === 'vector').length + 1;
+      ctx.shortcutActionsRef.current.createLayer?.(`向量線稿 ${count}`, 'normal', 'vector', ctx.activeLayerRef.current?.id);
+      return;
+    }
+    if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_layer_new_group'), ev)) {
+      ev.preventDefault();
+      const handled = !window.dispatchEvent(new CustomEvent('atelier:group-layers', { cancelable: true }));
+      if (!handled && ctx.activeLayerRef.current) void ctx.shortcutActionsRef.current.groupLayers([ctx.activeLayerRef.current.id]);
+      return;
+    }
+    if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_layer_copy'), ev)) {
+      ev.preventDefault();
+      if (ctx.activeLayerRef.current) ctx.shortcutActionsRef.current.copyLayers([ctx.activeLayerRef.current.id]);
+      return;
+    }
+    if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_layer_paste'), ev)) {
+      ev.preventDefault();
+      void ctx.shortcutActionsRef.current.pasteLayers();
+      return;
+    }
+    if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_layer_duplicate'), ev)) {
+      ev.preventDefault();
+      if (ctx.activeLayerRef.current) ctx.shortcutActionsRef.current.duplicateLayers([ctx.activeLayerRef.current.id]);
+      return;
+    }
+    if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_layer_merge_down'), ev)) {
+      ev.preventDefault();
+      if (ctx.activeLayerRef.current) ctx.shortcutActionsRef.current.mergeDown(ctx.activeLayerRef.current.id);
+      return;
+    }
+    if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_layer_toggle_clip'), ev)) {
+      ev.preventDefault();
+      if (ctx.activeLayerRef.current) {
+        ctx.onUpdateLayerProps?.(ctx.activeLayerRef.current.id, { clipToBelow: !ctx.activeLayerRef.current.clipToBelow });
+      }
+      return;
+    }
+    if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_layer_toggle_alpha'), ev)) {
+      ev.preventDefault();
+      if (ctx.activeLayerRef.current) {
+        ctx.onUpdateLayerProps?.(ctx.activeLayerRef.current.id, { alphaLocked: !ctx.activeLayerRef.current.alphaLocked });
+      }
+      return;
+    }
+    if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_layer_toggle_vis'), ev)) {
+      ev.preventDefault();
+      if (ctx.activeLayerRef.current) ctx.onToggleVisibility?.(ctx.activeLayerRef.current);
+      return;
+    }
+    if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_layer_toggle_lock'), ev)) {
+      ev.preventDefault();
+      if (ctx.activeLayerRef.current) ctx.onToggleLock?.(ctx.activeLayerRef.current);
+      return;
+    }
+    if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_layer_delete'), ev)) {
+      ev.preventDefault();
+      const cur = ctx.activeLayerRef.current;
+      if (cur && (cur.layerType === 'mask' || ctx.layersRef.current.filter((l) => l.layerType !== 'mask').length > 1)) {
+        void ctx.shortcutActionsRef.current.deleteLayer(cur.id);
+      }
+      return;
+    }
+    if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_layer_select_above'), ev)) {
+      ev.preventDefault();
+      const sorted = [...(ctx.layersRef.current || [])].sort((a, b) => b.sortOrder - a.sortOrder);
+      const idx = sorted.findIndex((l) => l.id === ctx.activeLayerRef.current?.id);
+      if (idx > 0) ctx.onSelectLayer?.(sorted[idx - 1].id);
+      return;
+    }
+    if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_layer_select_below'), ev)) {
+      ev.preventDefault();
+      const sorted = [...(ctx.layersRef.current || [])].sort((a, b) => b.sortOrder - a.sortOrder);
+      const idx = sorted.findIndex((l) => l.id === ctx.activeLayerRef.current?.id);
+      if (idx !== -1 && idx < sorted.length - 1) ctx.onSelectLayer?.(sorted[idx + 1].id);
+      return;
+    }
+
+    // --- 2. Advanced Filters & Tone Hotkeys ---
+    if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_filter_curves'), ev)) {
+      ev.preventDefault();
+      ctx.openFilterFromShortcut('curves');
+      return;
+    }
+    if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_filter_gradient_map'), ev)) {
+      ev.preventDefault();
+      ctx.openFilterFromShortcut('gradient');
+      return;
+    }
+    if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_filter_mesh_warp'), ev)) {
+      ev.preventDefault();
+      ctx.shortcutActionsRef.current.transform('mesh');
+      return;
+    }
+    if (hit('action_filter_puppet_warp')) {
+      ev.preventDefault();
+      if (!ev.repeat) ctx.shortcutActionsRef.current.transform('puppet');
+      return;
+    }
+    if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_filter_screentone'), ev)) {
+      ev.preventDefault();
+      if (ctx.rejectAdjustmentPixels(ctx.activeLayerRef.current)) return;
+      if (ctx.activeLayerRef.current) {
+        ctx.onUpdateLayerProps?.(ctx.activeLayerRef.current.id, {
+          screentoneEnabled: !ctx.activeLayerRef.current.screentoneEnabled,
+        });
+      }
+      return;
+    }
+
+    // --- 3. Studio & Auxiliary Views ---
+    if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_studio_ruler'), ev)) {
+      ev.preventDefault();
+      ctx.setIsRulerModalOpen((prev) => !prev);
+      return;
+    }
+    if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_studio_timeline'), ev)) {
+      ev.preventDefault();
+      ctx.setIsAnimationTimelineOpen((prev) => !prev);
+      return;
+    }
+    if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_studio_color_wheel'), ev)) {
+      ev.preventDefault();
+      ctx.setIsColorStudioOpen((prev) => !prev);
+      return;
+    }
+    if (hit('action_studio_subview')) {
+      ev.preventDefault();
+      if (!ev.repeat) ctx.dockActions.toggle('subView');
+      return;
+    }
+    if (hit('action_studio_history_panel')) {
+      ev.preventDefault();
+      if (!ev.repeat) ctx.dockActions.toggle('history');
+      return;
+    }
+    if (hit('action_studio_mirror_view')) {
+      ev.preventDefault();
+      if (!ev.repeat) ctx.dockActions.toggle('mirrorView');
+      return;
+    }
+    if (hit('action_studio_navigator')) {
+      ev.preventDefault();
+      if (!ev.repeat) ctx.dockActions.toggle('navigator');
+      return;
+    }
+    if (hit('action_studio_popup_palette') && getDesktopPopupPaletteEnabled() && !ctx.clipboardMenuOpenRef.current) {
+      ev.preventDefault();
+      if (!ev.repeat) {
+        ctx.openDesktopPopupAt(
+          ctx.lastPointerPosRef.current ?? ctx.getViewCenter() ?? { x: window.innerWidth / 2, y: window.innerHeight / 2 },
+        );
+      }
+      return;
+    }
+
+    // --- 4. Toolbox Tools & Navigation / Animation ---
+    if (categoryHit) {
+      ev.preventDefault();
+      if (!ev.repeat) ctx.shortcutActionsRef.current.activateCategoryShortcut(categoryHit.id);
+      return;
+    }
+    const subToolHit = ALL_SUB_TOOLS.find(
+      (sub) => sub.shortcutId && shortcutMgr.matchesEvent(shortcutMgr.getComboForAction(sub.shortcutId), ev),
+    );
+    if (subToolHit) {
+      ev.preventDefault();
+      ctx.shortcutActionsRef.current.selectSubTool(subToolHit.id);
+      return;
+    }
+    const toolHit = ALL_TOOLS.find(
+      (tool) => tool.shortcutId && shortcutMgr.matchesEvent(shortcutMgr.getComboForAction(tool.shortcutId), ev),
+    );
+    if (toolHit) {
+      ev.preventDefault();
+      ctx.shortcutActionsRef.current.selectTool(toolHit.id);
+    } else if (hit('action_filter_free_transform')) {
+      ev.preventDefault();
+      if (!ev.repeat) ctx.shortcutActionsRef.current.activateCategoryShortcut('transform');
+    } else if (hit('action_filter_liquify')) {
+      ev.preventDefault();
+      ctx.shortcutActionsRef.current.selectSubTool('liquify');
+    } else if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('tool_resize'), ev)) {
+      ctx.setIsResizeModalOpen(true);
+    } else if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_brush_larger'), ev)) {
+      ev.preventDefault();
+      ctx.shortcutActionsRef.current.stepSize(1);
+    } else if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_brush_smaller'), ev)) {
+      ev.preventDefault();
+      ctx.shortcutActionsRef.current.stepSize(-1);
+    } else if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_brush_opacity_up'), ev)) {
+      ev.preventDefault();
+      ctx.shortcutActionsRef.current.stepOpacity(1);
+    } else if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_brush_opacity_down'), ev)) {
+      ev.preventDefault();
+      ctx.shortcutActionsRef.current.stepOpacity(-1);
+    } else if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_view_rotate_left'), ev)) {
+      ev.preventDefault();
+      ctx.viewportRef.current?.rotateBy(-Math.PI / 12);
+    } else if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_view_rotate_right'), ev)) {
+      ev.preventDefault();
+      ctx.viewportRef.current?.rotateBy(Math.PI / 12);
+    } else if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_view_flip'), ev)) {
+      ev.preventDefault();
+      ctx.viewportRef.current?.toggleMirrorX();
+    } else if (hit('action_view_wrap_around') && ctx.toggleWrapAroundRef.current) {
+      ev.preventDefault();
+      if (!ev.repeat) ctx.toggleWrapAroundRef.current();
+    } else if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_anim_prev_frame'), ev)) {
+      ev.preventDefault();
+      ctx.animEngineRef.current?.goToPrevFrame();
+    } else if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_anim_next_frame'), ev)) {
+      ev.preventDefault();
+      ctx.animEngineRef.current?.goToNextFrame();
+    } else if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_anim_play'), ev)) {
+      ev.preventDefault();
+      ctx.animEngineRef.current?.togglePlay();
+    } else if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_anim_onion'), ev)) {
+      ev.preventDefault();
+      const engine = ctx.animEngineRef.current;
+      if (engine) {
+        const on = !engine.getOnionSkinConfig().enabled;
+        engine.setOnionSkinConfig({ enabled: on });
+        ctx.warn(on ? '洋蔥皮：開' : '洋蔥皮：關', 1200);
+      }
+    } else if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_anim_add_cel'), ev)) {
+      ev.preventDefault();
+      if (!ev.repeat) void ctx.shortcutActionsRef.current.animAddCel();
+    } else if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_anim_add_blank'), ev)) {
+      ev.preventDefault();
+      if (!ev.repeat) void ctx.shortcutActionsRef.current.animAddBlank();
+    } else if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_anim_first_frame'), ev)) {
+      ev.preventDefault();
+      ctx.animEngineRef.current?.goToStart();
+    } else if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_anim_last_frame'), ev)) {
+      ev.preventDefault();
+      ctx.animEngineRef.current?.goToEnd();
+    } else if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_anim_prev_keyframe'), ev)) {
+      ev.preventDefault();
+      ctx.shortcutActionsRef.current.animJumpKeyframe(-1);
+    } else if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_anim_next_keyframe'), ev)) {
+      ev.preventDefault();
+      ctx.shortcutActionsRef.current.animJumpKeyframe(1);
+    } else if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_anim_flip'), ev)) {
+      ev.preventDefault();
+      if (!ev.repeat && ctx.animEngineRef.current) {
+        ctx.setActiveFlipKeyCode(ev.code);
+        ctx.animEngineRef.current.startFlipLoop();
+      }
+    } else if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_anim_flip_scrub'), ev)) {
+      ev.preventDefault();
+      if (!ev.repeat) ctx.animProKeysRef.current.startScrub(ev.code);
+    } else if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_anim_toggle_pegs'), ev)) {
+      ev.preventDefault();
+      if (!ev.repeat) ctx.animProKeysRef.current.togglePegs();
+    } else if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_reset_view'), ev)) {
+      ctx.fitViewport(false);
+    } else if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_zoom_in'), ev)) {
+      ev.preventDefault();
+      ctx.zoomAtViewCenter(1.2);
+    } else if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_zoom_out'), ev)) {
+      ev.preventDefault();
+      ctx.zoomAtViewCenter(1 / 1.2);
+    } else if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_toggle_mic'), ev)) {
+      ctx.toggleVoiceMute();
+    } else if (!ev.repeat) {
+      const pluginHit = shortcutMgr.findPluginActionForEvent(ev);
+      if (pluginHit) {
+        ev.preventDefault();
+        window.dispatchEvent(new CustomEvent('atelier:plugin-shortcut', { detail: pluginHit }));
+      }
+    }
+  };
+
+  const handleKeyUp = (ev: KeyboardEvent) => {
+    if (ev.code === 'Space') {
+      if (ctx.pointer.isSpacePressedRef.current) ev.preventDefault();
+      ctx.pointer.isSpacePressedRef.current = false;
+      if (ctx.containerRef.current) {
+        ctx.containerRef.current.style.cursor = ctx.activePluginToolRef.current?.tool.cursor ?? '';
+      }
+    }
+    const activeFlipKeyCode = ctx.getActiveFlipKeyCode();
+    if (activeFlipKeyCode && ev.code === activeFlipKeyCode) {
+      ctx.setActiveFlipKeyCode(null);
+      ctx.animEngineRef.current?.endFlip();
+    }
+    ctx.animProKeysRef.current.endScrub(ev.code);
+  };
+
+  const handleWindowBlur = () => {
+    ctx.animProKeysRef.current.endScrub();
+    if (ctx.getActiveFlipKeyCode() || ctx.animEngineRef.current?.isFlipping()) {
+      ctx.setActiveFlipKeyCode(null);
+      ctx.animEngineRef.current?.endFlip();
+    }
+  };
+
+  return { handleKeyDown, handleKeyUp, handleWindowBlur };
+}

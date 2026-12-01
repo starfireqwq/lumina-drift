@@ -145,6 +145,13 @@ import {
   workspaceRuntimeStore,
 } from './workspace/workspaceRuntimeStore';
 import { canvasBusyLock, type CanvasBusyHandle } from '../services/canvasBusyLock';
+import { useWorkspaceBusyLockGuard } from './workspace/useWorkspaceBusyLockGuard';
+import { createWorkspaceKeyboardHandlers } from './workspace/useWorkspaceKeyboardShortcuts';
+import {
+  useWorkspaceClipboardImagePaste,
+  useWorkspaceImageImportBridge,
+  useWorkspaceProjectAccessBridge,
+} from './workspace/useWorkspaceProjectBridge';
 import { OfflineSessionStore, type StorageQuotaWarning } from '../services/offlineStore';
 import { ClipboardStore, type CopiedLayer, type LayerClipboard } from '../services/clipboardStore';
 import { recordUsedColor } from '../services/colorHistoryStore';
@@ -2964,449 +2971,61 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       });
       resizeObserver.observe(container);
 
-      // Keyboard listeners for shortcuts
-      handleKeyDown = (ev: KeyboardEvent) => {
-        if (renderBlocked() || webglRecoveryCanvasIdRef.current === canvas.id || autoActionBusyRef.current || canvasBusyLock.isLocked()) return;
-        // An open dialog owns the keyboard: B, Ctrl+Z, Space... must not edit the canvas behind it
-        if (document.querySelector('[aria-modal="true"]')) return;
-        // Space pans wherever the focus is, except while typing or inside a dialog / menu: the
-        // button clicked last kept the focus and was pressed again instead of the canvas panning
-        if (ev.code === 'Space' && !filterModalOpenRef.current && !radialMenuOpenRef.current && !desktopPopupOpenRef.current && !isTypingTarget(ev.target)
-          && !(ev.target as HTMLElement | null)?.closest?.('[role="dialog"], [role="menu"]')) {
-          ev.preventDefault();
-          if (!ev.repeat) {
-            (document.activeElement as HTMLElement | null)?.blur?.();
-            pointer.isSpacePressedRef.current = true;
-            if (containerRef.current) containerRef.current.style.cursor = 'grab';
-          }
-          return;
-        }
-        const textEditingTarget = (ev.target as HTMLElement | null)?.closest?.(
-          'textarea, [contenteditable], input:not([type]), input[type="text"], input[type="search"], input[type="number"], input[type="email"], input[type="password"], input[type="url"]'
-        );
-        if (filterModalOpenRef.current || radialMenuOpenRef.current || textEditingTarget) return;
-        if (resizeModalOpenRef.current) {
-          if (ev.key === 'Escape') {
-            ev.preventDefault();
-            setIsResizeModalOpen(false);
-          }
-          return;
-        }
-        if (ev.key === 'Escape' && followingUserIdRef.current) {
-          ev.preventDefault();
-          setFollowTargetRef.current(null);
-          return;
-        }
-        const shortcutMgr = ShortcutManager.getInstance();
-        const hit = (id: string) => shortcutMgr.matchesEvent(shortcutMgr.getComboForAction(id), ev);
-        if (desktopPopupOpenRef.current) {
-          if (!transformLayerIdRef.current && getDesktopPopupPaletteEnabled() && hit('action_studio_popup_palette')) {
-            ev.preventDefault();
-            if (!ev.repeat) setIsDesktopPopupOpen(false);
-          }
-          return;
-        }
-        const categoryHit = TOOL_CATEGORIES.find((category) => category.shortcutId && shortcutMgr.matchesEvent(shortcutMgr.getComboForAction(category.shortcutId), ev));
-        if (transformLayerIdRef.current) {
-          if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'z' && !ev.shiftKey) {
-            ev.preventDefault();
-            if (transform.applyingGroupRef.current) shortcutActionsRef.current.undo();
-            else cancelTransform();
-          } else if (transform.applyingGroupRef.current &&
-              (hit('action_redo') || ((ev.ctrlKey || ev.metaKey) &&
-                (ev.key.toLowerCase() === 'y' || (ev.key.toLowerCase() === 'z' && ev.shiftKey))))) {
-            ev.preventDefault();
-            shortcutActionsRef.current.redo();
-          } else if (hit('action_filter_puppet_warp')) {
-            ev.preventDefault();
-            if (!ev.repeat) shortcutActionsRef.current.transform('puppet');
-          } else if (currentToolRef.current === 'transform' && (categoryHit?.id === 'transform' || hit('action_filter_free_transform'))) {
-            ev.preventDefault();
-            if (!ev.repeat) shortcutActionsRef.current.activateCategoryShortcut('transform');
-          }
-          return;
-        }
-        if (ev.key === 'Escape' && transform.cancelPendingTransform()) {
-          ev.preventDefault();
-          return;
-        }
-        // Pen path in progress / selected vector node: Enter, Esc, Backspace, Delete belong to them
-        if (shortcutActionsRef.current.selectionKey(ev) || shortcutActionsRef.current.vectorKey(ev)) {
-          ev.preventDefault();
-          return;
-        }
-
-        // Check undo (Ctrl+Z / Cmd+Z)
-        if (
-          shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_undo'), ev) ||
-          ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'z' && !ev.shiftKey)
-        ) {
-          ev.preventDefault();
-          shortcutActionsRef.current.undo();
-          return;
-        }
-
-        // Check redo (Ctrl+Shift+Z / Cmd+Shift+Z / Ctrl+Y)
-        if (
-          shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_redo'), ev) ||
-          ((ev.ctrlKey || ev.metaKey) && (ev.key.toLowerCase() === 'y' || (ev.key.toLowerCase() === 'z' && ev.shiftKey)))
-        ) {
-          ev.preventDefault();
-          shortcutActionsRef.current.redo();
-          return;
-        }
-
-        // Check clear selection
-        if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_clear_selection'), ev)) {
-          ev.preventDefault();
-          shortcutActionsRef.current.clearSelection();
-          return;
-        }
-
-        // Selection commands; copy / cut / clear only with a selection (else the keys keep their usual meaning)
-        const sel = shortcutActionsRef.current.selection;
-        const selectionCommand =
-          hit('action_selection_invert') ? sel.invert
-          : sel.has() && hit('action_selection_copy') ? sel.copy
-          : sel.has() && hit('action_selection_cut') ? sel.cut
-          : sel.has() && hit('action_selection_delete') ? sel.clear
-          : sel.canPaste() && hit('action_selection_paste') ? sel.paste
-          : null;
-        if (selectionCommand) {
-          ev.preventDefault();
-          selectionCommand();
-          return;
-        }
-
-        // Tool, Layer, Filter & Navigation hotkeys (when not in an input)
-        const targetTag = (ev.target as HTMLElement)?.tagName?.toLowerCase();
-        if (targetTag !== 'input' && targetTag !== 'textarea') {
-          if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_toggle_quick_mask'), ev)) {
-            ev.preventDefault();
-            if (!ev.repeat) shortcutActionsRef.current.toggleQuickMask();
-            return;
-          }
-          // --- 1. Layer & Group Management Hotkeys ---
-          if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_layer_search'), ev)) {
-            ev.preventDefault();
-            if (!ev.repeat) shortcutActionsRef.current.openLayerSearch();
-            return;
-          }
-          if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_layer_rename'), ev) || ev.code === 'F2') {
-            ev.preventDefault();
-            window.dispatchEvent(new CustomEvent('atelier:rename-layer', { detail: { layerId: activeLayerRef.current?.id } }));
-            return;
-          }
-          if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_layer_new_raster'), ev)) {
-            ev.preventDefault();
-            const currentLayers = layersRef.current || [];
-            const count = currentLayers.filter((l) => l.layerType !== 'vector' && l.layerType !== 'group').length + 1;
-            shortcutActionsRef.current.createLayer?.(`圖層 ${count}`, 'normal', 'raster', activeLayerRef.current?.id);
-            return;
-          }
-          if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_layer_new_vector'), ev)) {
-            ev.preventDefault();
-            const currentLayers = layersRef.current || [];
-            const count = currentLayers.filter((l) => l.layerType === 'vector').length + 1;
-            shortcutActionsRef.current.createLayer?.(`向量線稿 ${count}`, 'normal', 'vector', activeLayerRef.current?.id);
-            return;
-          }
-          if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_layer_new_group'), ev)) {
-            ev.preventDefault();
-            // The layer panel groups its multi-selection; without the panel on screen, the active layer
-            const handled = !window.dispatchEvent(new CustomEvent('atelier:group-layers', { cancelable: true }));
-            if (!handled && activeLayerRef.current) void shortcutActionsRef.current.groupLayers([activeLayerRef.current.id]);
-            return;
-          }
-          if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_layer_copy'), ev)) {
-            ev.preventDefault();
-            if (activeLayerRef.current) shortcutActionsRef.current.copyLayers([activeLayerRef.current.id]);
-            return;
-          }
-          if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_layer_paste'), ev)) {
-            ev.preventDefault();
-            void shortcutActionsRef.current.pasteLayers();
-            return;
-          }
-          if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_layer_duplicate'), ev)) {
-            ev.preventDefault();
-            if (activeLayerRef.current) shortcutActionsRef.current.duplicateLayers([activeLayerRef.current.id]);
-            return;
-          }
-          if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_layer_merge_down'), ev)) {
-            ev.preventDefault();
-            if (activeLayerRef.current) shortcutActionsRef.current.mergeDown(activeLayerRef.current.id);
-            return;
-          }
-          if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_layer_toggle_clip'), ev)) {
-            ev.preventDefault();
-            if (activeLayerRef.current) {
-              onUpdateLayerProps?.(activeLayerRef.current.id, { clipToBelow: !activeLayerRef.current.clipToBelow });
-            }
-            return;
-          }
-          if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_layer_toggle_alpha'), ev)) {
-            ev.preventDefault();
-            if (activeLayerRef.current) {
-              onUpdateLayerProps?.(activeLayerRef.current.id, { alphaLocked: !activeLayerRef.current.alphaLocked });
-            }
-            return;
-          }
-          if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_layer_toggle_vis'), ev)) {
-            ev.preventDefault();
-            if (activeLayerRef.current) {
-              onToggleVisibility?.(activeLayerRef.current);
-            }
-            return;
-          }
-          if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_layer_toggle_lock'), ev)) {
-            ev.preventDefault();
-            if (activeLayerRef.current) {
-              onToggleLock?.(activeLayerRef.current);
-            }
-            return;
-          }
-          if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_layer_delete'), ev)) {
-            ev.preventDefault();
-            const cur = activeLayerRef.current;
-            if (cur && (cur.layerType === 'mask' || layersRef.current.filter((l) => l.layerType !== 'mask').length > 1)) {
-              void shortcutActionsRef.current.deleteLayer(cur.id);
-            }
-            return;
-          }
-          if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_layer_select_above'), ev)) {
-            ev.preventDefault();
-            const currentLayers = layersRef.current || [];
-            const sorted = [...currentLayers].sort((a, b) => b.sortOrder - a.sortOrder);
-            const idx = sorted.findIndex((l) => l.id === activeLayerRef.current?.id);
-            if (idx > 0) {
-              onSelectLayer?.(sorted[idx - 1].id);
-            }
-            return;
-          }
-          if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_layer_select_below'), ev)) {
-            ev.preventDefault();
-            const currentLayers = layersRef.current || [];
-            const sorted = [...currentLayers].sort((a, b) => b.sortOrder - a.sortOrder);
-            const idx = sorted.findIndex((l) => l.id === activeLayerRef.current?.id);
-            if (idx !== -1 && idx < sorted.length - 1) {
-              onSelectLayer?.(sorted[idx + 1].id);
-            }
-            return;
-          }
-
-          // --- 2. Advanced Filters & Tone Hotkeys ---
-          if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_filter_curves'), ev)) {
-            ev.preventDefault();
-            openFilterFromShortcut('curves');
-            return;
-          }
-          if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_filter_gradient_map'), ev)) {
-            ev.preventDefault();
-            openFilterFromShortcut('gradient');
-            return;
-          }
-          if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_filter_mesh_warp'), ev)) {
-            ev.preventDefault();
-            shortcutActionsRef.current.transform('mesh');
-            return;
-          }
-          if (hit('action_filter_puppet_warp')) {
-            ev.preventDefault();
-            if (!ev.repeat) shortcutActionsRef.current.transform('puppet');
-            return;
-          }
-          if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_filter_screentone'), ev)) {
-            ev.preventDefault();
-            if (rejectAdjustmentPixels(activeLayerRef.current)) return;
-            if (activeLayerRef.current) {
-              onUpdateLayerProps?.(activeLayerRef.current.id, {
-                screentoneEnabled: !activeLayerRef.current.screentoneEnabled,
-              });
-            }
-            return;
-          }
-
-          // --- 3. Studio & Auxiliary Views ---
-          if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_studio_ruler'), ev)) {
-            ev.preventDefault();
-            setIsRulerModalOpen((prev) => !prev);
-            return;
-          }
-          if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_studio_timeline'), ev)) {
-            ev.preventDefault();
-            setIsAnimationTimelineOpen((prev) => !prev);
-            return;
-          }
-          if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_studio_color_wheel'), ev)) {
-            ev.preventDefault();
-            setIsColorStudioOpen((prev) => !prev);
-            return;
-          }
-          if (hit('action_studio_subview')) {
-            ev.preventDefault();
-            if (!ev.repeat) dockActions.toggle('subView');
-            return;
-          }
-          if (hit('action_studio_history_panel')) {
-            ev.preventDefault();
-            if (!ev.repeat) dockActions.toggle('history');
-            return;
-          }
-          if (hit('action_studio_mirror_view')) {
-            ev.preventDefault();
-            if (!ev.repeat) dockActions.toggle('mirrorView');
-            return;
-          }
-          if (hit('action_studio_navigator')) {
-            ev.preventDefault();
-            if (!ev.repeat) dockActions.toggle('navigator');
-            return;
-          }
-          if (hit('action_studio_popup_palette') && getDesktopPopupPaletteEnabled() && !clipboardMenuOpenRef.current) {
-            ev.preventDefault();
-            if (!ev.repeat) {
-              openDesktopPopupAt(lastPointerPosRef.current ?? getViewCenter() ?? { x: window.innerWidth / 2, y: window.innerHeight / 2 });
-            }
-            return;
-          }
-
-          // --- 4. Toolbox Tools: the same bindings the tool rail shows ---
-          if (categoryHit) {
-            ev.preventDefault();
-            if (!ev.repeat) shortcutActionsRef.current.activateCategoryShortcut(categoryHit.id);
-            return;
-          }
-          const subToolHit = ALL_SUB_TOOLS.find((sub) => sub.shortcutId && shortcutMgr.matchesEvent(shortcutMgr.getComboForAction(sub.shortcutId), ev));
-          if (subToolHit) {
-            ev.preventDefault();
-            shortcutActionsRef.current.selectSubTool(subToolHit.id);
-            return;
-          }
-          const toolHit = ALL_TOOLS.find((tool) => tool.shortcutId && shortcutMgr.matchesEvent(shortcutMgr.getComboForAction(tool.shortcutId), ev));
-          if (toolHit) {
-            ev.preventDefault();
-            shortcutActionsRef.current.selectTool(toolHit.id);
-          } else if (hit('action_filter_free_transform')) {
-            ev.preventDefault();
-            if (!ev.repeat) shortcutActionsRef.current.activateCategoryShortcut('transform');
-          } else if (hit('action_filter_liquify')) {
-            ev.preventDefault();
-            shortcutActionsRef.current.selectSubTool('liquify');
-          } else if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('tool_resize'), ev)) {
-            setIsResizeModalOpen(true);
-          } else if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_brush_larger'), ev)) {
-            ev.preventDefault();
-            shortcutActionsRef.current.stepSize(1);
-          } else if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_brush_smaller'), ev)) {
-            ev.preventDefault();
-            shortcutActionsRef.current.stepSize(-1);
-          } else if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_brush_opacity_up'), ev)) {
-            ev.preventDefault();
-            shortcutActionsRef.current.stepOpacity(1);
-          } else if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_brush_opacity_down'), ev)) {
-            ev.preventDefault();
-            shortcutActionsRef.current.stepOpacity(-1);
-          } else if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_view_rotate_left'), ev)) {
-            ev.preventDefault();
-            viewportRef.current?.rotateBy(-Math.PI / 12);
-          } else if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_view_rotate_right'), ev)) {
-            ev.preventDefault();
-            viewportRef.current?.rotateBy(Math.PI / 12);
-          } else if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_view_flip'), ev)) {
-            ev.preventDefault();
-            viewportRef.current?.toggleMirrorX();
-          } else if (hit('action_view_wrap_around') && toggleWrapAroundRef.current) {
-            ev.preventDefault();
-            if (!ev.repeat) toggleWrapAroundRef.current();
-          } else if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_anim_prev_frame'), ev)) {
-            ev.preventDefault();
-            animEngineRef.current?.goToPrevFrame();
-          } else if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_anim_next_frame'), ev)) {
-            ev.preventDefault();
-            animEngineRef.current?.goToNextFrame();
-          } else if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_anim_play'), ev)) {
-            ev.preventDefault();
-            animEngineRef.current?.togglePlay();
-          } else if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_anim_onion'), ev)) {
-            ev.preventDefault();
-            const engine = animEngineRef.current;
-            if (engine) {
-              const on = !engine.getOnionSkinConfig().enabled;
-              engine.setOnionSkinConfig({ enabled: on });
-              warn(on ? '洋蔥皮：開' : '洋蔥皮：關', 1200);
-            }
-          } else if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_anim_add_cel'), ev)) {
-            ev.preventDefault();
-            if (!ev.repeat) void shortcutActionsRef.current.animAddCel();
-          } else if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_anim_add_blank'), ev)) {
-            ev.preventDefault();
-            if (!ev.repeat) void shortcutActionsRef.current.animAddBlank();
-          } else if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_anim_first_frame'), ev)) {
-            ev.preventDefault();
-            animEngineRef.current?.goToStart();
-          } else if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_anim_last_frame'), ev)) {
-            ev.preventDefault();
-            animEngineRef.current?.goToEnd();
-          } else if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_anim_prev_keyframe'), ev)) {
-            ev.preventDefault();
-            shortcutActionsRef.current.animJumpKeyframe(-1);
-          } else if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_anim_next_keyframe'), ev)) {
-            ev.preventDefault();
-            shortcutActionsRef.current.animJumpKeyframe(1);
-          } else if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_anim_flip'), ev)) {
-            ev.preventDefault();
-            if (!ev.repeat && animEngineRef.current) {
-              activeFlipKeyCode = ev.code;
-              animEngineRef.current.startFlipLoop();
-            }
-          } else if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_anim_flip_scrub'), ev)) {
-            ev.preventDefault();
-            if (!ev.repeat) animProKeysRef.current.startScrub(ev.code);
-          } else if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_anim_toggle_pegs'), ev)) {
-            ev.preventDefault();
-            if (!ev.repeat) animProKeysRef.current.togglePegs();
-          } else if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_reset_view'), ev)) {
-            fitViewport(false);
-          } else if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_zoom_in'), ev)) {
-            ev.preventDefault();
-            zoomAtViewCenter(1.2);
-          } else if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_zoom_out'), ev)) {
-            ev.preventDefault();
-            zoomAtViewCenter(1 / 1.2);
-          } else if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_toggle_mic'), ev)) {
-            toggleVoiceMute();
-          } else if (!ev.repeat) {
-            const pluginHit = shortcutMgr.findPluginActionForEvent(ev);
-            if (pluginHit) {
-              ev.preventDefault();
-              window.dispatchEvent(new CustomEvent('atelier:plugin-shortcut', { detail: pluginHit }));
-            }
-          }
-        }
-      };
-
-      handleKeyUp = (ev: KeyboardEvent) => {
-        if (ev.code === 'Space') {
-          // Some browsers press a focused button on the key's release
-          if (pointer.isSpacePressedRef.current) ev.preventDefault();
-          pointer.isSpacePressedRef.current = false;
-          if (containerRef.current) containerRef.current.style.cursor = activePluginToolRef.current?.tool.cursor ?? '';
-        }
-        if (activeFlipKeyCode && ev.code === activeFlipKeyCode) {
-          activeFlipKeyCode = null;
-          animEngineRef.current?.endFlip();
-        }
-        animProKeysRef.current.endScrub(ev.code);
-      };
-
-      handleWindowBlur = () => {
-        animProKeysRef.current.endScrub();
-        if (activeFlipKeyCode || animEngineRef.current?.isFlipping()) {
-          activeFlipKeyCode = null;
-          animEngineRef.current?.endFlip();
-        }
-      };
+      // Keyboard listeners for shortcuts (delegated to workspace keyboard bridge)
+      const keyboardHandlers = createWorkspaceKeyboardHandlers({
+        canvasId: canvas.id,
+        renderBlocked,
+        webglRecoveryCanvasIdRef,
+        autoActionBusyRef,
+        filterModalOpenRef,
+        radialMenuOpenRef,
+        desktopPopupOpenRef,
+        clipboardMenuOpenRef,
+        resizeModalOpenRef,
+        followingUserIdRef,
+        setFollowTargetRef,
+        transformLayerIdRef,
+        currentToolRef,
+        activeLayerRef,
+        layersRef,
+        containerRef,
+        lastPointerPosRef,
+        activePluginToolRef,
+        toggleWrapAroundRef,
+        viewportRef,
+        animEngineRef,
+        animProKeysRef,
+        pointer,
+        transform,
+        shortcutActionsRef,
+        dockActions,
+        isTypingTarget,
+        setIsResizeModalOpen,
+        setIsDesktopPopupOpen,
+        setIsRulerModalOpen,
+        setIsAnimationTimelineOpen,
+        setIsColorStudioOpen,
+        cancelTransform,
+        openFilterFromShortcut,
+        rejectAdjustmentPixels,
+        onUpdateLayerProps,
+        onToggleVisibility,
+        onToggleLock,
+        onSelectLayer,
+        openDesktopPopupAt,
+        getViewCenter,
+        fitViewport,
+        zoomAtViewCenter,
+        toggleVoiceMute,
+        warn,
+        getActiveFlipKeyCode: () => activeFlipKeyCode,
+        setActiveFlipKeyCode: (code) => {
+          activeFlipKeyCode = code;
+        },
+      });
+      handleKeyDown = keyboardHandlers.handleKeyDown;
+      handleKeyUp = keyboardHandlers.handleKeyUp;
+      handleWindowBlur = keyboardHandlers.handleWindowBlur;
 
       window.addEventListener('keydown', handleKeyDown);
       window.addEventListener('keyup', handleKeyUp);
@@ -3682,73 +3301,21 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   };
 
   // The active workspace supplies both the layer snapshot and its pending edits.
-  useEffect(() => {
-    if (onRegisterGetLayerCanvases && canvas) {
-      const manager = layerManagerRef.current;
-      const saveManager = () => {
-        if (!manager || layerManagerRef.current !== manager) throw new Error('Canvas changed during project save');
-        return manager;
-      };
-      const readExportLayers = () => {
-        // Exports use the displayed animation frame and ignore personal visibility.
-        const shown = new Map(displayLayersFor(layers, { personal: false, time: animEngineRef.current?.getTime() ?? 0 })
-          .map((layer) => [layer.id, layer.isVisible]));
-        return layers.map((layer) => layer.layerType === 'mask' ? layer
-          : { ...layer, isVisible: shown.get(layer.id) ?? layer.isVisible });
-      };
-      const getLayerCanvases = async (): Promise<LayerCanvasItem[]> => {
-        const results: LayerCanvasItem[] = [];
-        // Parked layers come straight from their tiles: exporting never makes every layer resident at once
-        const extract = (layerId: string) => {
-          try {
-            return layerManagerRef.current?.layerToCanvas(layerId) ?? undefined;
-          } catch {
-            return undefined;
-          }
-        };
-        for (const layer of readExportLayers()) {
-          if (layer.layerType === 'mask') continue;
-          const maskLayer = layers.find((m) => m.layerType === 'mask' && m.parentId === layer.id);
-          const maskCanvas = maskLayer ? extract(maskLayer.id) : undefined;
-          const mask = maskLayer && maskCanvas ? { id: maskLayer.id, canvas: maskCanvas, enabled: maskLayer.isVisible, inverted: Boolean(maskLayer.meta?.maskInverted) } : undefined;
-          // Adjustment layers own no pixels: a 1×1 placeholder (compositeLayers never draws it)
-          const isAdjustment = layer.layerType === 'adjustment';
-          let extractedCanvas: HTMLCanvasElement | null = isAdjustment ? null : extract(layer.id) ?? null;
-          if (!extractedCanvas) {
-            extractedCanvas = document.createElement('canvas');
-            if (isAdjustment) {
-              extractedCanvas.width = 1;
-              extractedCanvas.height = 1;
-            } else if (layer.layerType !== 'group') {
-              extractedCanvas.width = canvas.width;
-              extractedCanvas.height = canvas.height;
-            }
-          }
-          const vectorStrokes = layer.layerType === 'vector' ? vectorEngineRef.current?.getStrokes(layer.id) : undefined;
-          results.push({ layer, canvas: extractedCanvas, mask, vectorStrokes });
-        }
-        return results;
-      };
-
-      onRegisterGetLayerCanvases({
-        canvasId: canvas.id,
-        ready: isCanvasPresented && isEngineReady,
-        readLayers: getLayerCanvases,
-        readExportLayers,
-        readLayerTiles: (id) => saveManager().exportLayerTilesAsync(id),
-        readLayerCroppedPixels: (id) => saveManager().readLayerCroppedPixelsAsync(id),
-        readVectorStrokes: (id) => vectorEngineRef.current?.getStrokes(id),
-        renderPreviewDataUrl: (maxSide) => saveManager().getCanvasThumbnailAsync(maxSide, { mimeType: 'image/png' }),
-        isActivelyDrawing: () => Boolean(manager?.isActivelyDrawing() || strokePipelineRef.current?.getIsDrawing()),
-        flushEdits: async () => {
-          strokePipelineRef.current?.finishPendingRelease();
-          await undoQueueRef.current;
-          await brush.withHistory(() => new Promise<void>(whenToolCommitsDone));
-        },
-      });
-      return () => onRegisterGetLayerCanvases(null);
-    }
-  }, [layers, canvas?.id, canvas?.width, canvas?.height, isCanvasPresented, isEngineReady, onRegisterGetLayerCanvases]);
+  useWorkspaceProjectAccessBridge({
+    canvas,
+    layers,
+    isCanvasPresented,
+    isEngineReady,
+    onRegisterGetLayerCanvases,
+    layerManagerRef,
+    vectorEngineRef,
+    animEngineRef,
+    strokePipelineRef,
+    getUndoQueue: () => undoQueueRef.current,
+    displayLayersFor,
+    flushWithHistory: (fn) => brush.withHistory(fn),
+    whenToolCommitsDone,
+  });
 
   useEffect(() => {
     if (onRegisterBakeScreentone) {
@@ -5626,37 +5193,15 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   const pasteImageRef = useRef(pasteImage);
   pasteImageRef.current = pasteImage;
   // Ctrl+V of an image copied in another app (or in this one: same size = ours, keep its place)
-  useEffect(() => {
-    const onPaste = (e: ClipboardEvent) => {
-      if (autoActionBusyRef.current || canvasBusyLock.isLocked() || isTypingTarget(e.target) || document.querySelector('[aria-modal="true"]')) return;
-      const file = Array.from(e.clipboardData?.items || []).find((i) => i.type.startsWith('image/'))?.getAsFile();
-      if (!file || !canvas) return;
-      e.preventDefault();
-      const url = URL.createObjectURL(file);
-      const img = new Image();
-      img.onload = () => {
-        URL.revokeObjectURL(url);
-        if (autoActionBusyRef.current || canvasBusyLock.isLocked()) return;
-        const ours = selection.clipboardRef.current;
-        if (ours && ours.source.width === img.naturalWidth && ours.source.height === img.naturalHeight) {
-          void pasteImageRef.current(ours.source, ours.x, ours.y);
-          return;
-        }
-        const scale = Math.min(1, canvas.width / img.naturalWidth, canvas.height / img.naturalHeight);
-        const source = document.createElement('canvas');
-        source.width = Math.max(1, Math.round(img.naturalWidth * scale));
-        source.height = Math.max(1, Math.round(img.naturalHeight * scale));
-        source.getContext('2d')!.drawImage(img, 0, 0, source.width, source.height);
-        const center = getViewCenter();
-        const c = center && viewportRef.current ? viewportRef.current.screenToCanvas(center.x, center.y) : { x: canvas.width / 2, y: canvas.height / 2 };
-        void pasteImageRef.current(source, Math.round(c.x - source.width / 2), Math.round(c.y - source.height / 2));
-      };
-      img.onerror = () => URL.revokeObjectURL(url);
-      img.src = url;
-    };
-    window.addEventListener('paste', onPaste);
-    return () => window.removeEventListener('paste', onPaste);
-  }, [canvas?.id, canvas?.width, canvas?.height]);
+  useWorkspaceClipboardImagePaste({
+    canvas,
+    autoActionBusyRef,
+    isTypingTarget,
+    selectionClipboardRef: selection.clipboardRef,
+    viewportRef,
+    getViewCenter,
+    pasteImageRef,
+  });
 
   /** 新增圖層／圖層組 (buttons, shortcuts, 群組): Ctrl+Z takes it away again, redo brings it back */
   const recordLayerCreation = (created: LayerModel, afterTiles: TileData[] = [], opts?: { groupId?: string; desc?: string; strokes?: VectorStroke[] }) => {
@@ -8383,126 +7928,35 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     return { aboveId, parentId, toBottom: aboveId === null };
   };
 
-  /** Draws the picture into its new layer; the undo step takes the whole layer away (redo brings it back with the picture) */
-  const stampImportedImage = (layer: LayerModel, source: HTMLCanvasElement, x: number, y: number) => {
-    const te = tileEngineRef.current!;
-    const lm = layerManagerRef.current!;
-    const coords = te.getDirtyTilesForBounds(x, y, x + source.width, y + source.height);
-    const diff = diffTilesAsync(lm, layer.id, coords, () => lm.stampCanvasOnLayer(layer.id, source, x, y));
-    lm.syncPingPong(layer.id);
-    const userId = userRef.current?.id || user?.id || 'guest';
-    commitInOrder(diff, ({ beforeTiles, afterTiles }) => {
-      scopedUndoRef.current.push({
-        opId: `op_import_image_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-        userId,
-        layerId: layer.id,
-        opType: 'STROKE',
-        beforeTiles,
-        afterTiles,
-        timestamp: Date.now(),
-        desc: '匯入圖片',
-        layerCreated: { model: layer },
-      });
-      updateUndoRedoState();
-      commitTilePatch(layer.id, afterTiles, false, '匯入圖片', true, beforeTiles);
-    });
-    return diff;
-  };
-
   const importingRef = useRef(false);
-  /**
-   * Each image becomes a new layer of this painter, centred on `at` (a screen point) or on the view,
-   * scaled down to fit the canvas. A single image then sits in the transform box (Enter / Esc both keep it).
-   */
-  const importImages = async (dropped: DroppedImages, opts: { at?: { x: number; y: number }; target?: ImageDropTarget } = {}) => {
-    const lm = layerManagerRef.current;
-    if (!canvas || !onCreateLayer || !lm || !tileEngineRef.current) return;
-    if (isGuest) return warn('訪客不能匯入圖片，請先登入。');
-    if (isCanvasViewer) return warn(t.collab.viewerReadOnlyWarn);
-    const { entries, skipped, tooMany } = imageEntries(dropped);
-    if (!entries.length) return warn(skipped ? '只能匯入圖片檔（PNG、JPG、WebP、GIF、SVG…）。' : '沒有可匯入的圖片。');
-    if (transformLayerIdRef.current) return warn('請先按 Enter 確定或 Esc 取消目前的變形，再匯入圖片。', 3500);
-    if (textEdit) return warn('請先完成文字輸入，再匯入圖片。');
-    if (importingRef.current || canvasBusyLock.isLocked()) return warn('上一批圖片還在匯入中。');
-    importingRef.current = true;
-    const importBusy = canvasBusyLock.acquire({
-      reason: 'image-import',
-      messageKey: 'imageImport',
-      progress: 0,
-      detail: `0/${entries.length}`,
-      timeoutMs: 25_000,
-    });
-    try {
-      const screen = opts.at ?? getViewCenter();
-      const c = screen && viewportRef.current ? viewportRef.current.screenToCanvas(screen.x, screen.y) : { x: canvas.width / 2, y: canvas.height / 2 };
-      let { aboveId, parentId, toBottom } = importPlacement(opts.target);
-      let failed = 0;
-      let fromWeb = false;
-      let last: { layer: LayerModel; stamped: Promise<unknown> } | null = null;
-      const stampedAll: Promise<unknown>[] = [];
-      for (let idx = 0; idx < entries.length; idx++) {
-        const entry = entries[idx];
-        importBusy.update({
-          progress: Math.round(((idx + 0.25) / entries.length) * 100),
-          detail: `${idx + 1}/${entries.length} · ${entry.name}`,
-        });
-        let source: HTMLCanvasElement;
-        try {
-          source = await loadImageEntry(entry, canvas.width, canvas.height);
-        } catch (err) {
-          failed++;
-          if (err instanceof ImageImportError && err.fromWeb) fromWeb = true;
-          continue;
-        }
-        if (layerManagerRef.current !== lm) return; // switched canvas meanwhile
-        const created = (await onCreateLayer(entry.name, 'normal', 'raster', aboveId, parentId)) || null;
-        const item = created && (await waitForLayerItem(created.id));
-        if (!created || !item || layerManagerRef.current !== lm) break;
-        let undoModel = created;
-        if (toBottom) {
-          const others = layersRef.current.filter((l) => l.id !== created.id);
-          const asc = [...others].sort((a, b) => a.sortOrder - b.sortOrder).map((l) => l.id);
-          await onReorderLayer?.(created.id, 0, [created.id, ...asc]);
-          // Redo puts the layer back by its sortOrder: remember it under every layer, not on top where it was made
-          if (others.length) undoModel = { ...created, sortOrder: Math.min(...others.map((l) => l.sortOrder)) - 1 };
-          toBottom = false;
-        }
-        const x = Math.max(0, Math.min(canvas.width - source.width, Math.round(c.x - source.width / 2)));
-        const y = Math.max(0, Math.min(canvas.height - source.height, Math.round(c.y - source.height / 2)));
-        const stamped = stampImportedImage(undoModel, source, x, y);
-        stampedAll.push(stamped);
-        last = { layer: created, stamped };
-        importBusy.update({
-          progress: Math.round(((idx + 1) / entries.length) * 100),
-          detail: `${idx + 1}/${entries.length}`,
-        });
-        // The next picture goes right on top of this one, in the same group
-        aboveId = created.id;
-        parentId = created.parentId ?? null;
-      }
-      if (stampedAll.length) {
-        await Promise.allSettled(stampedAll);
-      }
-      if (last && entries.length === 1) {
-        const fresh = layersRef.current.find((l) => l.id === last!.layer.id);
-        if (fresh && activeLayerRef.current?.id === fresh.id && !transformLayerIdRef.current) void startTransformMode('transform', fresh);
-      }
-      const notes = [
-        failed ? (fromWeb ? '網頁圖片讀不到（對方網站不允許），請先存到電腦再拖進來。' : `${failed} 張圖片無法讀取。`) : '',
-        skipped ? `略過 ${skipped} 個非圖片檔。` : '',
-        tooMany ? `一次最多 ${entries.length} 張，其餘沒有匯入。` : '',
-      ].filter(Boolean);
-      if (notes.length) warn(notes.join(' '), 4500);
-    } finally {
-      importBusy.release();
-      importingRef.current = false;
-    }
-  };
-  const importImagesRef = useRef(importImages);
-  importImagesRef.current = importImages;
-  useEffect(() => {
-    if (importImagesRequest?.files.length) void importImagesRef.current({ files: importImagesRequest.files, url: null });
-  }, [importImagesRequest?.id]);
+  const { stampImportedImage, importImages } = useWorkspaceImageImportBridge<ImageDropTarget>({
+    canvas,
+    isGuest,
+    isCanvasViewer,
+    viewerReadOnlyWarn: t.collab.viewerReadOnlyWarn,
+    isTextEditing: () => Boolean(textEdit),
+    importImagesRequest,
+    layerManagerRef,
+    tileEngineRef,
+    viewportRef,
+    layersRef,
+    activeLayerRef,
+    transformLayerIdRef,
+    importingRef,
+    userId: userRef.current?.id || user?.id || 'guest',
+    getViewCenter,
+    importPlacement,
+    onCreateLayer,
+    onReorderLayer,
+    waitForLayerItem,
+    diffTilesAsync,
+    commitInOrder,
+    pushUndoEntry: (entry) => scopedUndoRef.current.push(entry),
+    updateUndoRedoState,
+    commitTilePatch,
+    startTransformMode,
+    warn,
+  });
 
   const applyPluginAction: CanvasPluginAccess['apply'] = async (action) => {
     const manager = layerManagerRef.current;
@@ -9703,30 +9157,23 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     autoActionPointersRef.current.delete(event.pointerId);
     if (!autoActionBusyRef.current && !webglRecoveryCanvasIdRef.current && !canvasBusyLock.isLocked()) handlePointerUp(event);
   };
-  const blockCanvasInputDuringAutoAction = (event: React.SyntheticEvent) => {
-    if (!autoActionBusyRef.current && !canvasBusyLock.isLocked()) return;
-    event.preventDefault();
-    event.stopPropagation();
-  };
-  useEffect(() => {
-    let wasLocked = canvasBusyLock.isLocked();
-    return canvasBusyLock.subscribe(() => {
-      const locked = canvasBusyLock.isLocked();
-      if (locked && !wasLocked) {
-        strokePipelineRef.current?.cancelStroke();
-        pluginToolControllerRef.current.cancelStroke();
-        pointer.isSpacePressedRef.current = false;
-        pointer.reset();
-        autoActionPointersRef.current.clear();
-        setIsDesktopPopupOpen(false);
-        setIsRadialMenuOpen(false);
-        animProKeysRef.current.endScrub();
-        animEngineRef.current?.pause();
-        setImageDragOver(false);
-      }
-      wasLocked = locked;
-    });
-  }, [pointer]);
+  const { blockCanvasInputDuringBusy: blockCanvasInputDuringAutoAction } = useWorkspaceBusyLockGuard({
+    autoActionBusyRef,
+    webglRecoveryCanvasIdRef,
+    activeCanvasId: canvas?.id ?? null,
+    onLockEntered: useCallback(() => {
+      strokePipelineRef.current?.cancelStroke();
+      pluginToolControllerRef.current.cancelStroke();
+      pointer.isSpacePressedRef.current = false;
+      pointer.reset();
+      autoActionPointersRef.current.clear();
+      setIsDesktopPopupOpen(false);
+      setIsRadialMenuOpen(false);
+      animProKeysRef.current.endScrub();
+      animEngineRef.current?.pause();
+      setImageDragOver(false);
+    }, [pointer]),
+  });
 
   // Errors propagate to ResizeCanvasModal, which shows them in the dialog
   const handleResizeCanvas = async (

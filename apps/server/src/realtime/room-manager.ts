@@ -49,7 +49,7 @@ import {
   UserPayload,
   ViewportCameraState,
 } from '@atelier/shared';
-import { getCanvasById, getCanvasMembership, hasCanvasGroupAccess, incrementCanvasSeq, joinCanvas } from '../services/canvas.service';
+import { getCanvasById, getCanvasMembership, incrementCanvasSeq } from '../services/canvas.service';
 import {
   claimLayer,
   getAclLayer,
@@ -63,17 +63,37 @@ import {
 } from '../services/layer.service';
 import { db, sqlite } from '../db';
 import { canvasOps } from '../db/schema';
-import { findUserById, verifyPassword } from '../services/auth.service';
 import { corsOptionsForOrigin, type CorsAllowlist } from '../utils/cors';
 import { SlidingWindowRateLimiter, TokenBucketRateLimiter } from '../utils/rate-limiter';
 import { createCheckpointInBackground } from '../services/snapshot.service';
-import { addMemberDrawTime, getMemberDrawTime, listCanvasRoster, loadStrokeTotals, touchMembersLastSeen } from '../services/presence.service';
+import { addMemberDrawTime, getMemberDrawTime, loadStrokeTotals, touchMembersLastSeen } from '../services/presence.service';
 import {
   getCanvasCollabState,
   saveCanvasGridConfig,
   saveCanvasReferenceBoard,
   saveCanvasRoomSwatches,
 } from '../services/collab-room.service';
+import {
+  authorizeCanvasRoomJoin,
+  enforceCanvasRoomAccess,
+  evictUserFromCanvasRoom,
+  isSocketCanvasReadOnly,
+  isUserCanvasAdmin,
+  resolveCollabActorRole,
+  setupRoomAuthMiddleware,
+  syncRoomMemberRole,
+} from './room-access';
+import {
+  broadcastCanvasCreatedEvent,
+  broadcastCanvasFollowState,
+  broadcastCanvasLayersSync,
+  broadcastCanvasLayerUpdated,
+  broadcastCanvasResizedEvent,
+  broadcastCanvasRoomState,
+  broadcastCanvasUpdatedEvent,
+  buildCanvasFollowersByTarget,
+  emitCanvasOpBroadcast,
+} from './room-broadcast';
 
 /** Connected members' last-seen time is refreshed this often, so a crashed server loses at most this much */
 const LAST_SEEN_REFRESH_MS = 60_000;
@@ -211,49 +231,7 @@ export class RealtimeRoomManager {
   }
 
   private setupAuthMiddleware(server: FastifyInstance) {
-    this.io.use(async (socket, next) => {
-      try {
-        const token =
-          socket.handshake.auth?.token ||
-          socket.handshake.headers?.authorization?.replace('Bearer ', '') ||
-          socket.handshake.query?.token;
-
-        if (token && typeof token === 'string') {
-          try {
-            const decoded = server.jwt.verify<UserPayload>(token);
-            // Verify user still exists in DB
-            const user = findUserById(decoded.id);
-            if (user && user.isActive) {
-              socket.data.user = {
-                id: user.id,
-                username: user.username,
-                displayName: user.displayName,
-                serverRole: user.serverRole,
-                avatarUrl: user.avatarUrl,
-              };
-              socket.data.isGuest = false;
-              return next();
-            }
-          } catch (jwtErr) {
-            console.warn(`[Socket.io] JWT verification failed for socket ${socket.id}:`, (jwtErr as Error).message);
-          }
-        }
-
-        // Guest / Anonymous user fallback
-        const guestNick = socket.handshake.auth?.displayName || `訪客 ${socket.id.slice(0, 4)}`;
-        socket.data.user = {
-          id: `guest_${socket.id}`,
-          username: `guest_${socket.id.slice(0, 5)}`,
-          displayName: guestNick,
-          serverRole: 'member',
-          avatarUrl: null,
-        };
-        socket.data.isGuest = true;
-        next();
-      } catch (err) {
-        next(err as Error);
-      }
-    });
+    setupRoomAuthMiddleware(this.io, server);
   }
 
   private setupConnectionHandlers() {
@@ -610,37 +588,15 @@ export class RealtimeRoomManager {
       });
       return;
     }
-    const canvas = typeof canvasId === 'string' ? getCanvasById(canvasId) : null;
-    if (!canvas) {
-      socket.emit('error', { code: 'CANVAS_NOT_FOUND', message: '畫布不存在' });
-      return;
-    }
-
     const user = socket.data.user as UserPayload;
     const isGuest = Boolean(socket.data.isGuest);
-    const membership = !isGuest ? getCanvasMembership(canvasId, user.id) : null;
-    const groupAccess = !isGuest && hasCanvasGroupAccess(canvas.group?.id, user.id);
-
-    // Whitelist access verification: only owner, server admin, or explicit canvas members
-    if (canvas.accessMode === 'whitelist' && !membership && user.id !== canvas.ownerId && user.serverRole !== 'admin') {
-      socket.emit('error', { canvasId, code: 'WHITELIST_REQUIRED', message: '此畫布僅限白名單成員進入' });
+    const authMaybe = authorizeCanvasRoomJoin({ canvasId, user, isGuest, password });
+    const authResult = authMaybe instanceof Promise ? await authMaybe : authMaybe;
+    if (!authResult.ok) {
+      socket.emit('error', authResult.error);
       return;
     }
-
-    // Room password lock verification (members already proved the password via REST /join)
-    if (canvas.roomPassHash && !membership && !groupAccess && user.id !== canvas.ownerId && user.serverRole !== 'admin') {
-      if (typeof password !== 'string' || !password) {
-        socket.emit('error', { canvasId, code: 'PASSWORD_REQUIRED', message: '此畫布已設有房間密碼，請輸入密碼進入' });
-        return;
-      }
-      const valid = await verifyPassword(password, canvas.roomPassHash);
-      if (!valid) {
-        socket.emit('error', { canvasId, code: 'PASSWORD_INVALID', message: '畫布房間密碼錯誤' });
-        return;
-      }
-    }
-
-    if (groupAccess && !membership) await joinCanvas(canvasId, user.id);
+    const { canvas, membership } = authResult;
     const roomName = `canvas_${canvasId}`;
     socket.join(roomName);
 
@@ -943,20 +899,11 @@ export class RealtimeRoomManager {
   }
 
   private isCanvasAdmin(canvasId: string, user: UserPayload): boolean {
-    if (user.serverRole === 'admin') return true;
-    const canvas = getCanvasById(canvasId);
-    if (canvas && canvas.ownerId === user.id) return true;
-    const membership = getCanvasMembership(canvasId, user.id);
-    return Boolean(membership && (membership.role === 'owner' || membership.role === 'admin'));
+    return isUserCanvasAdmin(canvasId, user);
   }
 
   private isCanvasReadOnly(socket: Socket, canvasId: string): boolean {
-    if (socket.data.isGuest) return true;
-    const user = socket.data.user as UserPayload | undefined;
-    if (!user || user.serverRole === 'guest') return true;
-    if (user.serverRole === 'admin') return false;
-    const membership = getCanvasMembership(canvasId, user.id);
-    return membership?.role === 'viewer';
+    return isSocketCanvasReadOnly(socket, canvasId);
   }
 
   private handleReleaseLayer(socket: Socket, data: { canvasId: string; layerId: string }) {
@@ -1259,7 +1206,7 @@ export class RealtimeRoomManager {
       timestamp: now,
     };
 
-    this.io.to(`canvas_${data.canvasId}`).emit('op_broadcast', broadcastPacket);
+    emitCanvasOpBroadcast(this.io, broadcastPacket);
 
     // Track stroke counts & gamification level for all brush, eraser, lasso, and fill operations
     const isCountableStroke = DRAW_OP_TYPES.includes(data.opType.toUpperCase());
@@ -1572,55 +1519,21 @@ export class RealtimeRoomManager {
    * of that user, invalidates cached preview ACLs, and broadcasts the updated room state.
    */
   public syncMemberRole(canvasId: string, userId: string, role: CanvasRole): void {
-    const membersMap = this.roomMembers.get(canvasId);
-    if (membersMap) {
-      for (const [socketId, member] of membersMap.entries()) {
-        if (member.userId === userId) {
-          member.canvasRole = role;
-          const sock = this.io.sockets.sockets.get(socketId);
-          if (sock) {
-            sock.data.previewAcl = undefined;
-          }
-        }
-      }
-    }
+    syncRoomMemberRole(this.io, this.roomMembers, canvasId, userId, role);
     this.broadcastRoomState(canvasId);
   }
 
   private broadcastRoomState(canvasId: string) {
-    const membersMap = this.roomMembers.get(canvasId);
-    const followMap = this.roomFollowTargets.get(canvasId);
-    const followersByTarget = this.buildFollowersByTarget(canvasId);
-    const members = Array.from(membersMap?.values() ?? [], (member) => {
-      const strokeCount = this.userStrokes.get(member.userId) ?? 0;
-      return {
-        ...member,
-        strokeCount,
-        level: calculatePainterLevel(strokeCount).level,
-        followingUserId: followMap?.get(member.socketId) ?? null,
-        followerCount: followersByTarget[member.userId]?.length ?? 0,
-      };
-    });
-    const canvas = getCanvasById(canvasId);
-    const onlineIds = new Set(members.map((m) => m.userId));
-    let offlineMembers: RoomStatePacket['offlineMembers'] = [];
-    try {
-      const publicRoom = canvas?.accessMode === 'invite' && !canvas.roomPassHash;
-      offlineMembers = listCanvasRoster(canvasId, publicRoom).filter((m) => !onlineIds.has(m.userId));
-    } catch (err) {
-      console.error('[Presence] Failed to list canvas members:', err);
-    }
-
-    const roomState: RoomStatePacket & { totalCanvasStrokes: number } = {
-      type: 'ROOM_STATE',
+    broadcastCanvasRoomState(
+      this.io,
+      {
+        roomMembers: this.roomMembers,
+        roomFollowTargets: this.roomFollowTargets,
+        userStrokes: this.userStrokes,
+        canvasTotalStrokes: this.canvasTotalStrokes,
+      },
       canvasId,
-      latestSeq: canvas ? canvas.latestSeq : 0,
-      members,
-      offlineMembers,
-      totalCanvasStrokes: this.canvasTotalStrokes.get(canvasId) || 0,
-    };
-
-    this.io.to(`canvas_${canvasId}`).emit('room_state', roomState);
+    );
   }
 
   /**
@@ -1628,90 +1541,39 @@ export class RealtimeRoomManager {
    * changes otherwise, and ops on a layer a client has never heard of are silently dropped there.
    */
   public broadcastLayers(canvasId: string) {
-    // To everyone, the requester included: their other devices and tabs need it too
-    this.io.to(`canvas_${canvasId}`).emit('layers_sync', {
-      canvasId,
-      layers: getLayersByCanvasId(canvasId),
-    });
+    broadcastCanvasLayersSync(this.io, canvasId);
   }
 
   public broadcastLayerUpdated(layer: LayerModel, action: 'create' | 'update', byUser: string) {
-    this.io.to(`canvas_${layer.canvasId}`).emit('layer_updated', { canvasId: layer.canvasId, layer, action, byUser });
+    broadcastCanvasLayerUpdated(this.io, layer, action, byUser);
   }
 
   public broadcastCanvasCreated(canvas: CanvasModel, byUser: string) {
-    this.io.emit('canvas_created', { canvas, byUser });
+    broadcastCanvasCreatedEvent(this.io, canvas, byUser);
   }
 
   public broadcastCanvasUpdated(
     canvas: Pick<CanvasModel, 'id' | 'title' | 'bgColor' | 'accessMode' | 'updatedAt'>,
     byUser: string
   ) {
-    this.io.emit('canvas_updated', {
-      canvasId: canvas.id,
-      title: canvas.title,
-      bgColor: canvas.bgColor,
-      accessMode: canvas.accessMode,
-      updatedAt: canvas.updatedAt,
-      byUser,
-    });
+    broadcastCanvasUpdatedEvent(this.io, canvas, byUser);
   }
 
   public enforceRoomAccess(canvas: CanvasModel) {
-    const membersMap = this.roomMembers.get(canvas.id);
-    if (!membersMap) return;
-    const roomName = `canvas_${canvas.id}`;
-    const isWhitelist = canvas.accessMode === 'whitelist';
-    const hasPasswordLock = Boolean(canvas.roomPassHash) || canvas.accessMode === 'password';
-    if (!isWhitelist && !hasPasswordLock) return;
-
-    let changed = false;
-    for (const [socketId, info] of Array.from(membersMap.entries())) {
-      if (info.userId === canvas.ownerId || info.serverRole === 'admin') continue;
-      const membership = !info.isGuest ? getCanvasMembership(canvas.id, info.userId) : null;
-      const groupAccess = !info.isGuest && !isWhitelist && hasCanvasGroupAccess(canvas.group?.id, info.userId);
-      if (membership || groupAccess) continue;
-
-      const sock = this.io.sockets.sockets.get(socketId);
-      if (sock) {
-        sock.leave(roomName);
-        const joined = sock.data.joinedCanvases as Set<string> | undefined;
-        joined?.delete(canvas.id);
-        sock.emit('error', {
-          canvasId: canvas.id,
-          code: isWhitelist ? 'WHITELIST_REQUIRED' : 'PASSWORD_REQUIRED',
-          message: isWhitelist ? '此畫布已改為僅限白名單成員進入' : '此畫布已設為密碼保護，請輸入房間密碼',
-        });
-      }
-      membersMap.delete(socketId);
-      changed = true;
+    if (enforceCanvasRoomAccess(this.io, this.roomMembers, canvas)) {
+      this.broadcastRoomState(canvas.id);
     }
-    if (changed) this.broadcastRoomState(canvas.id);
   }
 
   public evictUserFromRoom(canvasId: string, targetUserId: string, code: string, message: string) {
-    const membersMap = this.roomMembers.get(canvasId);
-    if (!membersMap) return;
-    const roomName = `canvas_${canvasId}`;
-    let changed = false;
-    for (const [socketId, info] of Array.from(membersMap.entries())) {
-      if (info.userId !== targetUserId) continue;
-      const sock = this.io.sockets.sockets.get(socketId);
-      if (sock) {
-        sock.leave(roomName);
-        const joined = sock.data.joinedCanvases as Set<string> | undefined;
-        joined?.delete(canvasId);
-        sock.emit('error', { canvasId, code, message });
-      }
-      membersMap.delete(socketId);
-      changed = true;
+    if (evictUserFromCanvasRoom(this.io, this.roomMembers, canvasId, targetUserId, code, message)) {
+      this.broadcastRoomState(canvasId);
     }
-    if (changed) this.broadcastRoomState(canvasId);
   }
 
   /** Tells everyone in the room (the resizer's other tabs too) to rebuild the canvas at its new size */
   public broadcastCanvasResized(canvasId: string, width: number, height: number, shifted: boolean = false) {
-    this.io.to(`canvas_${canvasId}`).emit('canvas_resized', shifted ? { canvasId, width, height, shifted: true } : { canvasId, width, height });
+    broadcastCanvasResizedEvent(this.io, canvasId, width, height, shifted);
   }
 
   /** Drops all realtime state of a deleted canvas */
@@ -1732,56 +1594,15 @@ export class RealtimeRoomManager {
   // ============================================================================
 
   private getCollabActorRole(canvasId: string, socket: Socket): RoomCollabActorRole {
-    const user = socket.data.user as UserPayload | undefined;
-    const isGuest = Boolean(socket.data.isGuest);
-    if (!user || isGuest) {
-      return { serverRole: 'guest', isGuest: true };
-    }
-    const canvas = getCanvasById(canvasId);
-    const membership = getCanvasMembership(canvasId, user.id);
-    const isOwner = Boolean(canvas && canvas.ownerId === user.id);
-    return {
-      serverRole: user.serverRole,
-      canvasRole: membership?.role ?? (isOwner ? 'owner' : undefined),
-      isCanvasOwner: isOwner,
-      isGuest: false,
-    };
+    return resolveCollabActorRole(canvasId, socket);
   }
 
   private buildFollowersByTarget(canvasId: string): Record<string, string[]> {
-    const followMap = this.roomFollowTargets.get(canvasId);
-    const membersMap = this.roomMembers.get(canvasId);
-    const result: Record<string, string[]> = {};
-    if (!followMap || !membersMap) return result;
-    const sets = new Map<string, Set<string>>();
-    for (const [followerSockId, targetUserId] of followMap.entries()) {
-      const follower = membersMap.get(followerSockId);
-      if (!follower || follower.userId === targetUserId) continue;
-      let set = sets.get(targetUserId);
-      if (!set) {
-        set = new Set<string>();
-        sets.set(targetUserId, set);
-      }
-      set.add(follower.userId);
-    }
-    for (const [targetUserId, set] of sets.entries()) {
-      if (set.size > 0) result[targetUserId] = Array.from(set);
-    }
-    return result;
+    return buildCanvasFollowersByTarget(this.roomFollowTargets, this.roomMembers, canvasId);
   }
 
   private broadcastFollowState(canvasId: string): void {
-    const followersByTarget = this.buildFollowersByTarget(canvasId);
-    const followMap = this.roomFollowTargets.get(canvasId);
-    const membersMap = this.roomMembers.get(canvasId);
-    if (membersMap) {
-      for (const member of membersMap.values()) {
-        member.followingUserId = followMap?.get(member.socketId) ?? null;
-        member.followerCount = followersByTarget[member.userId]?.length ?? 0;
-      }
-    }
-    const packet: FollowStatePacket = { canvasId, followersByTarget };
-    this.io.to(`canvas_${canvasId}`).emit('follow_state', packet);
+    broadcastCanvasFollowState(this.io, this.roomFollowTargets, this.roomMembers, canvasId);
   }
 
   private handleViewportSync(

@@ -70,16 +70,19 @@ import { canAllocateFullCanvasTexture, computeSafeTextureScale, detectConstraine
 import { LayerContextRecovery, type LayerContextRecoverySnapshot } from './LayerContextRecovery';
 import { LayerThumbnailService } from './LayerThumbnailService';
 import {
-  ColdTileSwapManager,
   computeColdTileRamBudgetBytes,
   getColdTileRamBytes,
   isSwappedColdTile,
-  type ColdTileSwapLayerSource,
   type ColdTileSwapStats,
   type SwappableColdTile,
   type TileSwapBackend,
 } from './ColdTileDiskSwap';
 import { computeRemoteActiveTileQuota } from './RemoteStrokeCoalescer';
+import {
+  SandwichCacheController,
+  sortOffscreenEvictionCandidates,
+} from './layerManager/SandwichCacheController';
+import { AnimationCelController } from './layerManager/AnimationCelController';
 export type { LayerContextRecoverySnapshot } from './LayerContextRecovery';
 export type { ColdTileSwapStats } from './ColdTileDiskSwap';
 export type RenderPipelineMode = 'local' | 'multiplayer';
@@ -499,22 +502,6 @@ type TilePreview = { canvas: HTMLCanvasElement; ctx: CanvasRenderingContext2D };
 type SparsePreview = TilePreview & { sprite: Sprite; version: number; count: number; dirty: boolean };
 type NavigatorLayerPreview = TilePreview & { image: ImageData; keys: Set<string> };
 
-interface StackCache {
-  activeId: string | null;
-  belowIds: string[];
-  aboveIds: string[];
-  belowSig: string;
-  aboveSig: string;
-  viewKey: string;
-  width: number;
-  height: number;
-  scaleX: number;
-  scaleY: number;
-  lastUsedMs: number;
-  hits: number;
-  rebuilds: number;
-}
-
 export class LayerManager {
   public rootContainer: Container;
   public layersContainer: Container;
@@ -593,20 +580,8 @@ export class LayerManager {
   private hydrateTimer: ReturnType<typeof setTimeout> | null = null;
   private cleanWritebackInFlight = false;
   private sharpMipTimer: ReturnType<typeof setTimeout> | null = null;
-  private belowCacheRT: RenderTexture | null = null;
-  private belowCacheSprite: Sprite | null = null;
-  private aboveCacheRT: RenderTexture | null = null;
-  private aboveCacheSprite: Sprite | null = null;
   private stackCacheSuspended = 0;
-  private stackHidden: Container[] = [];
   private stackFilterRevision = 0;
-  private stackFailedViewKey = '';
-  private stackBelowSharp = false;
-  private stackAboveSharp = false;
-  private stackCache: StackCache = {
-    activeId: null, belowIds: [], aboveIds: [], belowSig: '', aboveSig: '',
-    viewKey: '', width: 0, height: 0, scaleX: 1, scaleY: 1, lastUsedMs: 0, hits: 0, rebuilds: 0,
-  };
   private evictingOffscreen = false;
   private destroyed = false;
   private readonly hiddenTileBudget: number;
@@ -619,17 +594,9 @@ export class LayerManager {
   private readonly prefetchLayers: number;
   private readonly scratchIdleMs: number;
   private readonly visiblePages = new Set<number>();
-  private coldTileSwap: ColdTileSwapManager;
+  private readonly sandwichCache: SandwichCacheController;
+  private readonly animCel = new AnimationCelController();
   private activeMaskIds = new Set<string>();
-  private renderPipelineMode: RenderPipelineMode;
-  private sandwichCacheEnabled = true;
-  private remoteActiveTileQuota: number;
-  private lastRemoteActivityAt = 0;
-  private remoteActiveLayerIds = new Map<string, number>();
-  private navigationDraftEnabled = false;
-  private navigationDraftActive = false;
-  private navigationDraftIdleTimer: ReturnType<typeof setTimeout> | null = null;
-  private navigationDraftActivations = 0;
 
   constructor(renderer: Renderer, width: number, height: number, bgColor: string = '#FFFFFF', solo = false) {
     this.renderer = renderer;
@@ -666,10 +633,10 @@ export class LayerManager {
       constrained ? 1 : recBudget.maxPooledAtlasPages
     );
     this.scratchIdleMs = constrained ? 3000 : SCRATCH_IDLE_MS;
-    this.renderPipelineMode = solo ? 'local' : 'multiplayer';
-    this.remoteActiveTileQuota = computeRemoteActiveTileQuota(this.softGpuTileLimit, constrained);
-    this.coldTileSwap = new ColdTileSwapManager({
-      ramBudgetBytes: computeColdTileRamBudgetBytes(this.deviceProfile),
+    this.sandwichCache = new SandwichCacheController({
+      renderPipelineMode: solo ? 'local' : 'multiplayer',
+      remoteActiveTileQuota: computeRemoteActiveTileQuota(this.softGpuTileLimit, constrained),
+      coldTileRamBudgetBytes: computeColdTileRamBudgetBytes(this.deviceProfile),
     });
 
     this.rootContainer = new Container();
@@ -1495,10 +1462,10 @@ export class LayerManager {
     if (this.updateAdjustmentScopes(false)) this.refreshViewGroupSamples(true);
     const now = performance.now();
     const drawing = this.isActivelyDrawing(0);
-    if (drawing && this.navigationDraftActive) {
+    if (drawing && this.sandwichCache.isNavigationDraftActiveRaw()) {
       this.setNavigationDraftActive(false, false);
     }
-    const navDraftActive = !drawing && this.navigationDraftEnabled && this.navigationDraftActive && this.isLargeCanvasForNavigationDraft();
+    const navDraftActive = !drawing && this.sandwichCache.isNavigationDraftActive(this.canvasWidth, this.canvasHeight, false);
     // Bilinear already covers all texels cleanly near 100%; enabling trilinear mip level 1 between
     // 85% and 99% needlessly blurs crisp lineart, so only activate mipmaps below 85% unless the
     // opt-in large-canvas rapid navigation draft is actively triggered while panning/zooming.
@@ -1580,310 +1547,131 @@ export class LayerManager {
   }
 
   private deactivateStackCache() {
-    for (const display of this.stackHidden) display.renderable = true;
-    this.stackHidden.length = 0;
-    if (this.belowCacheSprite) this.belowCacheSprite.visible = false;
-    if (this.aboveCacheSprite) this.aboveCacheSprite.visible = false;
-    this.stackCache.activeId = null;
+    this.sandwichCache.deactivate();
   }
 
   private releaseStackCache() {
-    this.deactivateStackCache();
-    if (this.isContextLost()) {
-      try { this.belowCacheSprite?.destroy(); } catch {}
-      try { this.aboveCacheSprite?.destroy(); } catch {}
-    } else {
-      this.belowCacheSprite?.destroy();
-      this.aboveCacheSprite?.destroy();
-      this.belowCacheRT?.destroy(true);
-      this.aboveCacheRT?.destroy(true);
-    }
-    this.belowCacheSprite = this.aboveCacheSprite = null;
-    this.belowCacheRT = this.aboveCacheRT = null;
-    this.stackCache.belowSig = this.stackCache.aboveSig = '';
+    this.sandwichCache.release(this.isContextLost());
   }
 
   public getStackCacheStats() {
-    const cachedBelowCount = this.belowCacheSprite?.visible ? this.stackCache.belowIds.length : 0;
-    const cachedAboveCount = this.aboveCacheSprite?.visible ? this.stackCache.aboveIds.length : 0;
-    return {
-      active: cachedBelowCount + cachedAboveCount > 0,
-      cachedBelowCount, cachedAboveCount,
-      hits: this.stackCache.hits, rebuilds: this.stackCache.rebuilds,
-      mode: this.renderPipelineMode,
-      enabled: this.sandwichCacheEnabled,
-      width: this.stackCache.width,
-      height: this.stackCache.height,
-    };
+    return this.sandwichCache.getStats();
   }
 
   /** Phase 2.1: Switches between Local Mode (lossless Sandwich Cache) and Multiplayer Mode (remote-isolated pipeline). */
   public setRenderPipelineMode(mode: RenderPipelineMode) {
-    if (this.renderPipelineMode === mode) return;
-    this.renderPipelineMode = mode;
-    if (mode === 'multiplayer') this.deactivateStackCache();
+    this.sandwichCache.setRenderPipelineMode(mode);
   }
 
   public getRenderPipelineMode(): RenderPipelineMode {
-    return this.renderPipelineMode;
+    return this.sandwichCache.getRenderPipelineMode();
   }
 
   public setSandwichCacheEnabled(enabled: boolean) {
-    this.sandwichCacheEnabled = Boolean(enabled);
-    if (!this.sandwichCacheEnabled) this.deactivateStackCache();
+    this.sandwichCache.setSandwichCacheEnabled(enabled);
   }
 
   /** Phase 2.1 Track B: Marks remote painter activity on a layer/tiles for multiplayer VRAM quota & cache bypass. */
   public markRemoteActivity(layerId: string, tiles?: ReadonlyArray<{ col: number; row: number }>) {
-    const now = performance.now();
-    const ttl = 8000;
-    this.lastRemoteActivityAt = now;
-    this.remoteActiveLayerIds.set(layerId, now + ttl);
-    if (this.renderPipelineMode === 'multiplayer') {
-      this.deactivateStackCache();
-    }
-    if (tiles?.length) {
-      const item = this.layersMap.get(layerId);
-      if (item?.gpu) {
-        for (const t of tiles) {
-          const g = item.gpu.get(keyOf(t.col, t.row));
-          if (g) g.remoteActiveUntilMs = now + ttl;
-        }
-      }
-    }
+    this.sandwichCache.markRemoteActivity(layerId, this.layersMap.get(layerId), tiles, keyOf);
   }
 
   /** Phase 2.5: True when canvas is 4000x4000+ (16MP+) where opt-in rapid navigation draft applies. */
   public isLargeCanvasForNavigationDraft(): boolean {
-    return this.canvasWidth * this.canvasHeight >= 16_000_000;
+    return this.sandwichCache.isLargeCanvasForNavigationDraft(this.canvasWidth, this.canvasHeight);
   }
 
   /** Phase 2.5: Enables/disables the opt-in rapid navigation draft preview (default OFF). Never affects drawing. */
   public setNavigationDraftEnabled(enabled: boolean) {
-    this.navigationDraftEnabled = Boolean(enabled);
-    if (!this.navigationDraftEnabled) this.setNavigationDraftActive(false);
+    this.sandwichCache.setNavigationDraftEnabled(
+      enabled,
+      this.canvasWidth,
+      this.canvasHeight,
+      this.isActivelyDrawing(0),
+      () => this.snapBackNavigationDraft(true),
+    );
   }
 
   public isNavigationDraftEnabled(): boolean {
-    return this.navigationDraftEnabled;
+    return this.sandwichCache.isNavigationDraftEnabled();
   }
 
   public isNavigationDraftActive(): boolean {
-    return this.navigationDraftEnabled && this.navigationDraftActive && this.isLargeCanvasForNavigationDraft() && !this.isActivelyDrawing(0);
+    return this.sandwichCache.isNavigationDraftActive(
+      this.canvasWidth,
+      this.canvasHeight,
+      this.isActivelyDrawing(0),
+    );
   }
 
-  public setNavigationDraftActive(active: boolean, notify = true) {
-    if (this.navigationDraftIdleTimer !== null) {
-      clearTimeout(this.navigationDraftIdleTimer);
-      this.navigationDraftIdleTimer = null;
-    }
-    const next = Boolean(active) && this.navigationDraftEnabled && this.isLargeCanvasForNavigationDraft() && !this.isActivelyDrawing(0);
-    if (this.navigationDraftActive === next) return;
-    this.navigationDraftActive = next;
-    if (next) {
-      this.navigationDraftActivations++;
-    } else if (!this.destroyed && !this.isContextLost()) {
-      // Snap back to 1:1 immediately on gesture release
+  private snapBackNavigationDraft(notify: boolean) {
+    if (!this.destroyed && !this.isContextLost()) {
       this.scheduleHydrate();
       if (notify) this.onStageChange?.();
     }
   }
 
+  public setNavigationDraftActive(active: boolean, notify = true) {
+    this.sandwichCache.setNavigationDraftActive(
+      active,
+      this.canvasWidth,
+      this.canvasHeight,
+      this.isActivelyDrawing(0),
+      () => this.snapBackNavigationDraft(notify),
+    );
+  }
+
   /** Phase 2.5: Pulses opt-in rapid navigation draft during continuous pan/zoom and snaps back to 1:1 when idle. */
   public pulseNavigationDraft(idleMs = 140) {
-    if (!this.navigationDraftEnabled || !this.isLargeCanvasForNavigationDraft() || this.isActivelyDrawing(0)) {
-      if (this.navigationDraftActive) this.setNavigationDraftActive(false);
-      return;
-    }
-    if (!this.navigationDraftActive) {
-      this.navigationDraftActive = true;
-      this.navigationDraftActivations++;
-    }
-    if (this.navigationDraftIdleTimer !== null) clearTimeout(this.navigationDraftIdleTimer);
-    this.navigationDraftIdleTimer = setTimeout(() => {
-      this.navigationDraftIdleTimer = null;
-      this.setNavigationDraftActive(false);
-    }, Math.max(40, idleMs));
+    this.sandwichCache.pulseNavigationDraft(
+      idleMs,
+      this.canvasWidth,
+      this.canvasHeight,
+      () => this.isActivelyDrawing(0),
+      () => this.snapBackNavigationDraft(true),
+    );
   }
 
   public getRenderPipelineStats() {
-    const now = performance.now();
-    let protectedRemoteTiles = 0;
-    for (const item of this.layersMap.values()) {
-      for (const t of item.gpu?.values() ?? []) {
-        if ((t.remoteActiveUntilMs ?? 0) > now) protectedRemoteTiles++;
-      }
-    }
-    return {
-      mode: this.renderPipelineMode,
-      sandwichCache: this.getStackCacheStats(),
-      remoteActiveTileQuota: this.remoteActiveTileQuota,
-      protectedRemoteTiles,
-      lastRemoteActivityAt: this.lastRemoteActivityAt,
-      navigationDraftEnabled: this.navigationDraftEnabled,
-      navigationDraftActive: this.isNavigationDraftActive(),
-      navigationDraftActivations: this.navigationDraftActivations,
-    };
-  }
-
-  private stackSegmentSignature(items: readonly LayerItem[]): string {
-    return JSON.stringify(items.map((item) => {
-      const d = item.display;
-      const masks = Array.from(item.maskFilters?.keys() ?? [], (key) => {
-        const dependency = this.layersMap.get(key.slice(key.indexOf(':') + 1));
-        return [key, dependency?.version, dependency?.stackRevision, dependency?.sprite.texture.uid];
-      });
-      return [
-        item.model.id, item.version, item.stackRevision, d.alpha, item.model.blendMode, d.visible,
-        item.rt ? item.sprite.texture.uid : 0, item.gpu?.size ?? 0,
-        d.x, d.y, d.scale.x, d.scale.y, d.rotation, d.skew.x, d.skew.y,
-        d.filters?.length ? this.stackFilterRevision : 0, masks,
-      ];
-    }));
+    return this.sandwichCache.getRenderPipelineStats(
+      this.layersMap,
+      this.canvasWidth,
+      this.canvasHeight,
+      this.isActivelyDrawing(0),
+    );
   }
 
   private syncStackCache(useMips: boolean, fastMip: boolean) {
-    const active = this.activeId ? this.layersMap.get(this.activeId) : undefined;
-    const multiplayerBypass =
-      this.renderPipelineMode === 'multiplayer' &&
-      (this.deviceProfile.isConstrained || performance.now() - this.lastRemoteActivityAt < 10_000);
-    if (
-      !this.sandwichCacheEnabled || multiplayerBypass ||
-      this.destroyed || this.isContextLost() || this.wrapAroundEnabled || this.stackCacheSuspended || this.adjustmentOrder.length ||
-      this.filterOverlaySprite || this.isolatedGroups.size ||
-      !active?.shown || active.adjust || active.display.parent !== this.layersContainer || active.model.clipToBelow ||
-      this.rootContainer.getGlobalAlpha() !== 1 || this.rootContainer.getGlobalTint() !== 0xffffff
-    ) return this.deactivateStackCache();
-
-    const layers = [...this.layersMap.values()].filter((item) =>
-      item.shown && item.display.visible && !item.adjust && item.display.parent === this.layersContainer);
-    const minLayerCount = this.renderPipelineMode === 'local' ? 4 : 5;
-    if (layers.length < minLayerCount) return this.deactivateStackCache();
-    layers.sort((a, b) => a.display.zIndex - b.display.zIndex);
-    const index = layers.indexOf(active);
-    if (index < 0 || layers[index + 1]?.model.clipToBelow) return this.deactivateStackCache();
-    const below = layers.slice(0, index);
-    const above = layers.slice(index + 1);
-    const canBake = (item: LayerItem) => !item.rt || item.ppClean;
-    const hasBelow = below.length >= 2 && below.every(canBake);
-    const hasAbove = above.length >= 2 && above.every((item) =>
-      canBake(item) && item.model.blendMode === 'normal' && !item.maskFilters?.size);
-    if (!hasBelow && !hasAbove) return this.deactivateStackCache();
-
-    const { width: screenW, height: screenH } = this.renderer.screen;
-    const resolution = this.renderer.resolution;
-    // prepareView runs before Pixi has updated the render groups for this frame.
-    const world = this.rootContainer.getGlobalTransform();
-    const { a, b, c, d, tx, ty } = world;
-    if (!screenW || !screenH || !Number.isFinite(a * d - b * c) || a * d === b * c) {
-      return this.deactivateStackCache();
-    }
-    const viewKey = `${a},${b},${c},${d},${tx},${ty}:${screenW},${screenH},${resolution}`;
-    const cache = this.stackCache;
-    if (viewKey === this.stackFailedViewKey) return this.deactivateStackCache();
-    if (viewKey !== cache.viewKey) {
-      cache.viewKey = viewKey;
-      this.deactivateStackCache();
-      this.onStageChange?.();
-      return;
-    }
-
-    // Phase 2.1 Lossless 1:1 Guarantee: match exact physical screen pixels without silent downsampling.
-    // If viewport exceeds GPU maxTextureSize, fall back to direct rendering rather than degrading quality.
-    const width = Math.max(1, Math.round(screenW * resolution));
-    const height = Math.max(1, Math.round(screenH * resolution));
-    if (width > this.maxTextureSize || height > this.maxTextureSize) {
-      return this.deactivateStackCache();
-    }
-    if (width !== cache.width || height !== cache.height) this.releaseStackCache();
-    cache.width = width;
-    cache.height = height;
-    cache.scaleX = width / screenW;
-    cache.scaleY = height / screenH;
-
-    const sampling = `${viewKey}:${useMips}:${this.magFilter}`;
-    const belowSig = hasBelow
-      ? `${sampling}:${this.lastBgColor}:${this.paperVisible}:${this.stackSegmentSignature(below)}` : '';
-    const aboveSig = hasAbove ? `${sampling}:${this.stackSegmentSignature(above)}` : '';
-    const rebuildBelow = hasBelow && (cache.belowSig !== belowSig || (useMips && !fastMip && !this.stackBelowSharp));
-    const rebuildAbove = hasAbove && (cache.aboveSig !== aboveSig || (useMips && !fastMip && !this.stackAboveSharp));
-    if (rebuildBelow || rebuildAbove || cache.activeId !== this.activeId ||
-        hasBelow !== !!this.belowCacheSprite?.visible || hasAbove !== !!this.aboveCacheSprite?.visible) {
-      this.deactivateStackCache();
-      const transform = world.clone().scale(cache.scaleX, cache.scaleY);
-      try {
-        if (rebuildBelow) {
-          this.bakeStackSegment(below, true, transform);
-          this.stackBelowSharp = !fastMip;
-        }
-        if (rebuildAbove) {
-          this.bakeStackSegment(above, false, transform);
-          this.stackAboveSharp = !fastMip;
-        }
-      } catch (error) {
-        this.stackFailedViewKey = viewKey;
-        this.releaseStackCache();
-        console.warn('[LayerManager] Viewport stack cache failed:', error);
-        return;
-      }
-
-      const hide = (display: Container) => {
-        if (!display.renderable) return;
-        display.renderable = false;
-        this.stackHidden.push(display);
-      };
-      if (hasBelow) {
-        hide(this.backgroundGraphic);
-        if (this.paperCheckerGraphic) hide(this.paperCheckerGraphic);
-        for (const item of below) hide(item.display);
-        this.belowCacheSprite!.visible = true;
-      }
-      if (hasAbove) {
-        for (const item of above) hide(item.display);
-        this.aboveCacheSprite!.visible = true;
-      }
-      cache.activeId = this.activeId;
-      cache.belowIds = hasBelow ? below.map((item) => item.model.id) : [];
-      cache.aboveIds = hasAbove ? above.map((item) => item.model.id) : [];
-      cache.belowSig = belowSig;
-      cache.aboveSig = aboveSig;
-    }
-    if (!rebuildBelow && !rebuildAbove) cache.hits++;
-    cache.lastUsedMs = performance.now();
-  }
-
-  private bakeStackSegment(items: readonly LayerItem[], below: boolean, transform: Matrix) {
-    let rt = below ? this.belowCacheRT : this.aboveCacheRT;
-    let sprite = below ? this.belowCacheSprite : this.aboveCacheSprite;
-    if (!rt || !sprite) {
-      rt = RenderTexture.create({ width: this.stackCache.width, height: this.stackCache.height, resolution: 1 });
-      sprite = new Sprite(rt);
-      sprite.eventMode = 'none';
-      sprite.visible = false;
-      this.rootContainer.addChildAt(sprite, this.rootContainer.getChildIndex(this.layersContainer) + (below ? 0 : 1));
-      if (below) {
-        this.belowCacheRT = rt;
-        this.belowCacheSprite = sprite;
-      } else {
-        this.aboveCacheRT = rt;
-        this.aboveCacheSprite = sprite;
-      }
-    }
-    const members = new Set(items.map((item) => item.display));
-    const excluded = this.layersContainer.children.filter((display) => !members.has(display) && display.renderable);
-    if (this.previewContainer.renderable) excluded.push(this.previewContainer);
-    if (!below) {
-      if (this.backgroundGraphic.renderable) excluded.push(this.backgroundGraphic);
-      if (this.paperCheckerGraphic?.renderable) excluded.push(this.paperCheckerGraphic);
-    }
-    for (const display of excluded) display.renderable = false;
-    try {
-      this.renderer.render({ container: this.rootContainer, target: rt, clear: true, clearColor: [0, 0, 0, 0], transform });
-      sprite.setFromMatrix(transform.clone().invert());
-      this.stackCache.rebuilds++;
-    } finally {
-      for (const display of excluded) display.renderable = true;
-    }
+    this.sandwichCache.sync(
+      {
+        renderer: this.renderer,
+        rootContainer: this.rootContainer,
+        layersContainer: this.layersContainer,
+        previewContainer: this.previewContainer,
+        backgroundGraphic: this.backgroundGraphic,
+        paperCheckerGraphic: this.paperCheckerGraphic,
+        layersMap: this.layersMap,
+        activeId: this.activeId,
+        destroyed: this.destroyed,
+        wrapAroundEnabled: this.wrapAroundEnabled,
+        stackCacheSuspended: this.stackCacheSuspended,
+        adjustmentCount: this.adjustmentOrder.length,
+        hasFilterOverlay: Boolean(this.filterOverlaySprite),
+        hasIsolatedGroups: this.isolatedGroups.size > 0,
+        isConstrainedDevice: this.deviceProfile.isConstrained,
+        maxTextureSize: this.maxTextureSize,
+        magFilter: this.magFilter,
+        lastBgColor: this.lastBgColor,
+        paperVisible: this.paperVisible,
+        stackFilterRevision: this.stackFilterRevision,
+        isContextLost: () => this.isContextLost(),
+        onStageChange: () => {
+          this.onStageChange?.();
+        },
+      },
+      useMips,
+      fastMip,
+    );
   }
 
   public setActiveLayer(layerId: string | null) {
@@ -2212,14 +2000,12 @@ export class LayerManager {
   private collectHydrateBatch(): { tiles: HydrateTile[]; isGlobal: boolean } {
     const batch: HydrateTile[] = [];
     const now = performance.now();
-    for (const [lid, exp] of this.remoteActiveLayerIds) {
-      if (exp <= now) this.remoteActiveLayerIds.delete(lid);
-    }
+    this.sandwichCache.pruneExpiredRemoteLayers(now);
     const items = [...this.layersMap.values()].filter((item) => item.gpu && item.coldTiles.size);
     const visible = items.filter((item) => item.shown).sort((a, b) => {
-      if (this.renderPipelineMode === 'multiplayer') {
-        const aPrio = (a.model.id === this.activeId ? 2 : 0) + (this.remoteActiveLayerIds.has(a.model.id) ? 1 : 0);
-        const bPrio = (b.model.id === this.activeId ? 2 : 0) + (this.remoteActiveLayerIds.has(b.model.id) ? 1 : 0);
+      if (this.sandwichCache.getRenderPipelineMode() === 'multiplayer') {
+        const aPrio = (a.model.id === this.activeId ? 2 : 0) + (this.sandwichCache.isLayerRemoteActive(a.model.id) ? 1 : 0);
+        const bPrio = (b.model.id === this.activeId ? 2 : 0) + (this.sandwichCache.isLayerRemoteActive(b.model.id) ? 1 : 0);
         if (aPrio !== bPrio) return bPrio - aPrio;
       }
       return b.display.zIndex - a.display.zIndex;
@@ -2283,7 +2069,7 @@ export class LayerManager {
       this.hydrateUpload = null;
     };
     const restoreSwapped = batch.some(({ cpu }) => isSwappedColdTile(cpu))
-      ? this.coldTileSwap.restoreTiles(batch.map(({ cpu }) => cpu))
+      ? this.sandwichCache.getColdTileSwap().restoreTiles(batch.map(({ cpu }) => cpu))
       : Promise.resolve(0);
     void restoreSwapped
       .then(() => {
@@ -2359,7 +2145,7 @@ export class LayerManager {
     const cpu = item.coldTiles.get(key);
     if (!cpu) return undefined;
     if (isSwappedColdTile(cpu)) {
-      void this.coldTileSwap.restoreTile(cpu).then((ok) => {
+      void this.sandwichCache.getColdTileSwap().restoreTile(cpu).then((ok) => {
         if (ok && !this.destroyed && !item.destroyed) this.scheduleHydrate();
       });
       return undefined;
@@ -3485,7 +3271,7 @@ export class LayerManager {
         return this.isTileInView(col, row);
       }) : entries;
       const restoreSelected = selected.some(([, t]) => isSwappedColdTile(t))
-        ? this.coldTileSwap.restoreTiles(selected.map(([, t]) => t))
+        ? this.sandwichCache.getColdTileSwap().restoreTiles(selected.map(([, t]) => t))
         : Promise.resolve(0);
       void restoreSelected
         .then(() => {
@@ -3543,7 +3329,7 @@ export class LayerManager {
       const { w, h } = this.tileSize(t.col, t.row);
       if (!Number.isInteger(t.col) || !Number.isInteger(t.row) || t.width > w || t.height > h) continue;
       const prev = cold.get(key);
-      if (prev?.swapKey) this.coldTileSwap.forgetTile(prev);
+      if (prev?.swapKey) this.sandwichCache.getColdTileSwap().forgetTile(prev);
       cold.set(key, {
         data: normalizeTileBytes(t.data),
         compression: t.compression === 'lz4' ? 'lz4' : 'raw',
@@ -3786,9 +3572,7 @@ export class LayerManager {
   private tick = () => {
     if (this.isContextLost()) return;
     const now = performance.now();
-    if ((this.belowCacheRT || this.aboveCacheRT) && now - this.stackCache.lastUsedMs > SCRATCH_IDLE_MS) {
-      this.releaseStackCache();
-    }
+    this.sandwichCache.releaseIfIdle(now, SCRATCH_IDLE_MS, this.isContextLost());
     if (this.compositeRT && !this.pendingReadCount && now - this.compositeUsed > this.scratchIdleMs) {
       this.compositeRT.destroy(true);
       this.compositeRT = null;
@@ -3863,115 +3647,54 @@ export class LayerManager {
   /** Phase 2.2: Immediately parks/freezes hidden animation cel masks when under memory pressure. */
   public hibernateHiddenMasksNow(): number {
     if (this.destroyed || this.isContextLost()) return 0;
-    let hibernated = 0;
-    for (const item of this.layersMap.values()) {
-      if (item.model.layerType !== 'mask') continue;
-      if (this.activeMaskIds.has(item.model.id) || this.isPinned(item) || this.keepWarm(item)) continue;
-      if (!item.rt && !item.gpu) continue;
-      if (item.gpu) {
-        if (item.cpu) {
-          this.dropGpuTiles(item);
-          this.rebuildDisplay(item);
-          hibernated++;
-          continue;
-        }
-        // If all GPU tiles have clean compressed copies (or GPU map is empty after stageColdLayer),
-        // fold cleanCache + coldTiles back into `item.cpu` with zero GPU readPixels stall.
-        let allClean = true;
-        for (const key of item.gpu.keys()) {
-          if (!item.cleanCache.has(key)) {
-            allClean = false;
-            break;
-          }
-        }
-        if (allClean) {
-          const merged = new Map<string, CpuTile>(item.coldTiles);
-          for (const [key, tile] of item.cleanCache) merged.set(key, tile);
-          item.coldTiles.clear();
-          this.dropGpuTiles(item);
-          item.cpu = merged;
-          this.rebuildDisplay(item);
-          hibernated++;
-          continue;
-        }
-      }
-      if (item.rt) {
-        this.dropSparseMaskSample(item);
-        // Zero-readPixels instant hibernation for unedited resident masks (e.g. animation cel masks)
-        if (item.ppClean && !item.bak?.size && (item.cleanCache.size > 0 || item.version === 0)) {
-          const restored = new Map<string, CpuTile>(item.cleanCache);
-          item.cleanCache.clear();
-          const oldRt = item.rt;
-          const oldPp = item.pp;
-          item.rt = null;
-          item.pp = null;
-          item.ppReleased = false;
-          item.cpu = restored;
-          item.sprite.texture = Texture.EMPTY;
-          this.rebuildDisplay(item);
-          oldRt.destroy(true);
-          oldPp?.destroy(true);
-          hibernated++;
-          continue;
-        }
-        item.lastUsed = 0;
-        hibernated++;
-      }
-    }
-    return hibernated;
+    return this.animCel.hibernateHiddenMasks({
+      layers: this.layersMap.values(),
+      activeMaskIds: this.activeMaskIds,
+      isPinned: (item) => this.isPinned(item),
+      keepWarm: (item) => this.keepWarm(item),
+      dropGpuTiles: (item) => this.dropGpuTiles(item),
+      dropSparseMaskSample: (item) => this.dropSparseMaskSample(item),
+      rebuildDisplay: (item) => this.rebuildDisplay(item),
+    });
   }
 
   /** Phase 2.3: Configures cold-tile RAM ceiling before LRU spill to OPFS / IndexedDB. */
   public setColdTileSwapBudget(ramBudgetBytes: number) {
-    this.coldTileSwap.setRamBudgetBytes(ramBudgetBytes);
+    this.sandwichCache.setColdTileSwapBudget(ramBudgetBytes);
   }
 
   /** Phase 2.3: Injects a custom backend (e.g. InMemoryTileSwapBackend) for tests & benchmarks. */
   public setColdTileSwapBackendForTesting(backend: TileSwapBackend, ramBudgetBytes?: number) {
-    void this.coldTileSwap.dispose();
-    this.coldTileSwap = new ColdTileSwapManager({
-      backend,
-      ramBudgetBytes: ramBudgetBytes ?? this.coldTileSwap.budgetBytes,
-    });
+    this.sandwichCache.setColdTileSwapBackendForTesting(backend, ramBudgetBytes);
   }
 
   /** Phase 2.3: Returns current cold-tile disk swap telemetry. */
   public getColdTileSwapStats(): ColdTileSwapStats {
-    return this.coldTileSwap.getStats();
+    return this.sandwichCache.getColdTileSwapStats();
   }
 
   /** Phase 2.3: Evaluates cold-tile RAM usage and spills LRU tiles to OPFS/IndexedDB asynchronously. */
   public async enforceColdTileRamBudgetNow(force = false): Promise<number> {
     if (this.destroyed) return 0;
-    const sources: ColdTileSwapLayerSource[] = [];
-    for (const item of this.layersMap.values()) {
-      if ((!item.cpu || item.cpu.size === 0) && item.coldTiles.size === 0) continue;
-      sources.push({
-        layerId: item.model.id,
-        version: item.version,
-        protected: item.shown || this.keepWarm(item) || this.activeMaskIds.has(item.model.id),
-        maps: [item.cpu, item.coldTiles],
-      });
-    }
-    return this.coldTileSwap.enforceBudget(sources, { force });
+    return this.sandwichCache.enforceColdTileRamBudget(
+      this.layersMap.values(),
+      (item) => item.shown || this.keepWarm(item as LayerItem) || this.activeMaskIds.has(item.model.id),
+      force,
+    );
   }
 
   /** Phase 2.3: Losslessly restores any disk-swapped cold tiles of `layerId` back into RAM. */
   public async ensureLayerColdTilesResident(layerId: string): Promise<number> {
-    const item = this.layersMap.get(layerId);
-    if (!item) return 0;
-    const swapped: CpuTile[] = [];
-    for (const t of item.cpu?.values() ?? []) if (isSwappedColdTile(t)) swapped.push(t);
-    for (const t of item.coldTiles.values()) if (isSwappedColdTile(t)) swapped.push(t);
-    if (!swapped.length) return 0;
-    return this.coldTileSwap.restoreTiles(swapped);
+    return this.sandwichCache.ensureLayerColdTilesResident(this.layersMap.get(layerId));
   }
 
   /** Phase 6.3: Dynamically updates GPU tile/VRAM LRU ceiling and atlas pool retention */
   public setGpuTileBudget(patch: { maxTiles?: number; maxMegabytes?: number; maxPooledAtlasPages?: number }) {
     if (patch.maxTiles !== undefined && Number.isFinite(patch.maxTiles)) {
       this.softGpuTileLimit = Math.max(16, Math.round(patch.maxTiles));
-      this.remoteActiveTileQuota = computeRemoteActiveTileQuota(this.softGpuTileLimit, this.deviceProfile.isConstrained);
+      this.sandwichCache.setRemoteActiveTileQuota(
+        computeRemoteActiveTileQuota(this.softGpuTileLimit, this.deviceProfile.isConstrained),
+      );
     }
     if (patch.maxMegabytes !== undefined && Number.isFinite(patch.maxMegabytes)) {
       this.softGpuByteLimit = Math.max(8, patch.maxMegabytes) * 1048576;
@@ -4015,7 +3738,8 @@ export class LayerManager {
     const now = performance.now();
     const candidates: Array<{ item: LayerItem; key: string; tile: GpuTile; lastSeen: number; clean: boolean; remoteProtected: boolean }> = [];
     let remoteProtectedKept = 0;
-    const isMultiplayer = this.renderPipelineMode === 'multiplayer';
+    const isMultiplayer = this.sandwichCache.getRenderPipelineMode() === 'multiplayer';
+    const remoteQuota = this.sandwichCache.getRemoteActiveTileQuota();
     for (const item of this.layersMap.values()) {
       if (!item.gpu || item.rt || this.isPinned(item) || (this.pendingBakReads.get(item.model.id) ?? 0) > 0) continue;
       const pendingAfter = this.pendingAfterSlots.get(item.model.id);
@@ -4023,7 +3747,7 @@ export class LayerManager {
         if (item.bak?.has(key) || pendingAfter?.has(tile.slot)) continue;
         if ((item.shown || this.keepWarm(item)) && this.isTileInView(tile.col, tile.row)) continue;
         const isRemoteActive = isMultiplayer && (tile.remoteActiveUntilMs ?? 0) > now;
-        if (isRemoteActive && remoteProtectedKept < this.remoteActiveTileQuota) {
+        if (isRemoteActive && remoteProtectedKept < remoteQuota) {
           remoteProtectedKept++;
           candidates.push({
             item,
@@ -4046,13 +3770,7 @@ export class LayerManager {
       }
     }
     if (!candidates.length) return 0;
-    // Prioritize non-protected tiles first (preserving multiplayer remote-active tile quota),
-    // then clean tiles (zero GPU readPixels stall) before dirty tiles, both in LRU order.
-    candidates.sort((a, b) => {
-      if (a.remoteProtected !== b.remoteProtected) return a.remoteProtected ? 1 : -1;
-      if (a.clean !== b.clean) return a.clean ? -1 : 1;
-      return a.lastSeen - b.lastSeen;
-    });
+    sortOffscreenEvictionCandidates(candidates);
 
     const dirtyBatchCap = excess > this.softGpuTileLimit * 0.25 ? 16 : 12;
     let remaining = excess;
@@ -4467,7 +4185,7 @@ export class LayerManager {
       if (this.activeMaskIds.has(item.model.id)) activeMasks++;
       else if (!item.rt && !item.gpu) hibernatedMasks++;
     }
-    const coldSwap = this.coldTileSwap.getStats();
+    const coldSwap = this.sandwichCache.getColdTileSwapStats();
     const scratch = this.compositeRT ? 1 : 0;
     const atlas = this.atlas.stats();
     const mipBytes = this.mips.bytes();
@@ -4521,50 +4239,8 @@ export class LayerManager {
     };
   }
 
-  /** One filter per colour and way of drawing (key: colour, plus 0x1000000 when shaded) */
-  private onionFilters = new Map<number, Filter>();
-
   private getOnionFilter(tint: number, shade: boolean): Filter {
-    const key = tint + (shade ? 0x1000000 : 0);
-    let filter = this.onionFilters.get(key);
-    if (!filter) this.onionFilters.set(key, (filter = this.createOnionFilter(tint, shade)));
-    return filter;
-  }
-
-  /**
-   * uMode 0: the drawing in one flat colour. uMode 1: the colour keeps the drawing's lights and
-   * darks (dark lines a deep shade of it, light fills a pale one), so shading still reads.
-   */
-  private createOnionFilter(tint: number, shade: boolean): Filter {
-    return Filter.from({
-      gl: {
-        vertex: defaultFilterVert,
-        fragment: `#version 300 es
-          precision highp float;
-          in vec2 vTextureCoord;
-          out vec4 finalColor;
-          uniform sampler2D uTexture;
-          uniform vec3 uTint;
-          uniform float uMode;
-          void main() {
-            vec4 src = texture(uTexture, vTextureCoord);
-            float a = src.a;
-            vec3 col = uTint;
-            if (uMode > 0.5 && a > 0.0) {
-              float lum = dot(src.rgb / a, vec3(0.299, 0.587, 0.114));
-              col = lum < 0.5 ? mix(uTint * 0.3, uTint, lum * 2.0) : mix(uTint, vec3(1.0), (lum - 0.5) * 1.5);
-            }
-            finalColor = vec4(col * a, a);
-          }
-        `,
-      },
-      resources: {
-        onionUniforms: {
-          uTint: { value: [((tint >> 16) & 255) / 255, ((tint >> 8) & 255) / 255, (tint & 255) / 255], type: 'vec3<f32>' },
-          uMode: { value: shade ? 1 : 0, type: 'f32' },
-        },
-      },
-    });
+    return this.animCel.getOnionFilter(tint, shade);
   }
 
   public getLayerItem(layerId: string): PixiLayerItem | undefined {
@@ -5107,102 +4783,62 @@ export class LayerManager {
   }
 
   // ── RAM Proxy (播放預快取) ─────────────────────────────────────────────────────────────────────
-  private playbackProxySprite: Sprite | null = null;
 
-  /**
-   * Everything outside the layers that changes a finished frame's picture (paper colour, local
-   * layer colours, effect previews): part of every RAM Proxy key. Not `stackFilterRevision`: it
-   * counts every sync (each played frame), while a changed layer model is in the key already.
-   */
   public getPlaybackProxyContextKey(): string {
-    let acc = `${this.canvasWidth}x${this.canvasHeight}:${this.lastBgColor}:${this.paperVisible}`;
-    for (const [id, color] of Object.entries(this.localLayerColors)) acc += `|c:${id}:${color ? JSON.stringify(color) : '-'}`;
-    for (const id of this.layerEffectsPreviews.keys()) acc += `|fx:${id}`;
-    return acc;
+    return this.animCel.buildPlaybackProxyContextKey({
+      canvasWidth: this.canvasWidth,
+      canvasHeight: this.canvasHeight,
+      lastBgColor: this.lastBgColor,
+      paperVisible: this.paperVisible,
+      localLayerColors: this.localLayerColors,
+      layerEffectsPreviewIds: this.layerEffectsPreviews.keys(),
+    });
   }
 
-  /**
-   * The picture as synced now (paper colour included while the paper shows), drawn at `width` ×
-   * `height` into a new texture the caller owns. Null when the GPU can't (context lost / destroyed).
-   */
   public renderPlaybackProxy(width: number, height: number): RenderTexture | null {
     if (this.destroyed || this.isContextLost()) return null;
-    const w = Math.max(1, Math.min(this.maxTextureSize, Math.round(width)));
-    const h = Math.max(1, Math.min(this.maxTextureSize, Math.round(height)));
-    const rt = RenderTexture.create({ width: w, height: h, resolution: 1 });
-    try {
-      this.updateAdjustmentScopes(true);
-      this.renderCompositeChunk(rt, { x: 0, y: 0, w: this.canvasWidth, h: this.canvasHeight }, this.paperVisible);
-      return rt;
-    } catch (err) {
-      console.warn('[LayerManager] RAM proxy frame failed:', err);
-      rt.destroy(true);
-      return null;
-    }
+    return this.animCel.renderPlaybackProxy({
+      width,
+      height,
+      maxTextureSize: this.maxTextureSize,
+      canvasWidth: this.canvasWidth,
+      canvasHeight: this.canvasHeight,
+      paperVisible: this.paperVisible,
+      updateAdjustmentScopes: (force) => {
+        this.updateAdjustmentScopes(force);
+      },
+      renderCompositeChunk: (rt, rect, includePaper) => {
+        this.renderCompositeChunk(rt, rect, includePaper);
+      },
+    });
   }
 
-  /**
-   * Shows a finished frame's picture instead of the layers (null = the layers again). Only the
-   * screen draw uses it: wrap that draw in `presentPlaybackProxy()`, so exports, reads and the
-   * navigator still see the real layers.
-   */
   public setPlaybackProxy(texture: Texture | null) {
     if (this.destroyed) return;
-    if (!texture) {
-      if (this.playbackProxySprite?.visible) {
-        this.playbackProxySprite.visible = false;
-        this.onStageChange?.();
-      }
-      return;
-    }
-    let sprite = this.playbackProxySprite;
-    if (!sprite || sprite.destroyed) {
-      sprite = new Sprite(texture);
-      sprite.label = 'atelier-ram-proxy';
-      sprite.renderable = false;
-      this.playbackProxySprite = sprite;
-      this.rootContainer.addChildAt(sprite, this.rootContainer.getChildIndex(this.layersContainer) + 1);
-    } else if (sprite.texture !== texture) {
-      sprite.texture = texture;
-    }
-    sprite.width = this.canvasWidth;
-    sprite.height = this.canvasHeight;
-    sprite.visible = true;
-    this.onStageChange?.();
+    this.animCel.setPlaybackProxy({
+      texture,
+      canvasWidth: this.canvasWidth,
+      canvasHeight: this.canvasHeight,
+      rootContainer: this.rootContainer,
+      layersContainer: this.layersContainer,
+      onStageChange: this.onStageChange,
+    });
   }
 
-  /** Before a cached picture is freed: stop showing it if it is the one on screen */
   public releasePlaybackProxyTexture(texture: Texture) {
-    const sprite = this.playbackProxySprite;
-    if (!sprite || sprite.destroyed || sprite.texture !== texture) return;
-    sprite.texture = Texture.EMPTY;
-    if (sprite.visible) {
-      sprite.visible = false;
-      this.onStageChange?.();
-    }
+    this.animCel.releasePlaybackProxyTexture(texture, this.onStageChange);
   }
 
   public isPlaybackProxyShown(): boolean {
-    return Boolean(this.playbackProxySprite && !this.playbackProxySprite.destroyed && this.playbackProxySprite.visible);
+    return this.animCel.isPlaybackProxyShown();
   }
 
-  /**
-   * Call right before the screen draw: while a proxy picture shows, the layers (and the paper under
-   * them) are skipped for that one draw. Returns the undo to call right after it.
-   */
   public presentPlaybackProxy(): (() => void) | null {
-    const sprite = this.playbackProxySprite;
-    if (!sprite || sprite.destroyed || !sprite.visible) return null;
-    sprite.renderable = true;
-    const layersWere = this.layersContainer.renderable;
-    const paperWas = this.backgroundGraphic.renderable;
-    this.layersContainer.renderable = false;
-    if (this.paperVisible) this.backgroundGraphic.renderable = false; // the proxy has the paper colour
-    return () => {
-      this.layersContainer.renderable = layersWere;
-      this.backgroundGraphic.renderable = paperWas;
-      sprite.renderable = false;
-    };
+    return this.animCel.presentPlaybackProxy({
+      layersContainer: this.layersContainer,
+      backgroundGraphic: this.backgroundGraphic,
+      paperVisible: this.paperVisible,
+    });
   }
 
   /** Lightweight fingerprint of all visible layers' pixel versions & display props, for filter source caching */
@@ -6260,7 +5896,7 @@ export class LayerManager {
     const rect = { x: 0, y: 0, w: this.canvasWidth, h: this.canvasHeight };
     try {
       for (const display of [this.previewContainer, this.filterOverlaySprite, this.wrapAroundContainer,
-        this.wrapShapeOverlay, this.belowCacheSprite, this.aboveCacheSprite]) {
+        this.wrapShapeOverlay, ...this.sandwichCache.getOverlaySprites()]) {
         if (!display?.visible) continue;
         display.visible = false;
         restore.push(() => { display.visible = true; });
@@ -6276,7 +5912,7 @@ export class LayerManager {
         setShown(this.paperCheckerGraphic, false);
       }
       // The stack cache is tied to the main viewport. Render its source layers directly.
-      for (const display of [...this.stackHidden, ...this.filterUnderlay]) {
+      for (const display of [...this.sandwichCache.getStackHidden(), ...this.filterUnderlay]) {
         if (display.destroyed || display.renderable) continue;
         display.renderable = true;
         restore.push(() => { display.renderable = false; });
@@ -6552,8 +6188,8 @@ export class LayerManager {
     this.dropSparseMaskSample(item);
     if (this.job?.item === item) this.abortJob();
     item.destroyed = true;
-    this.coldTileSwap.forgetMap(item.coldTiles);
-    this.coldTileSwap.forgetMap(item.cpu);
+    this.sandwichCache.getColdTileSwap().forgetMap(item.coldTiles);
+    this.sandwichCache.getColdTileSwap().forgetMap(item.cpu);
     item.coldTiles.clear();
     item.cleanCache.clear();
     item.display.parent?.removeChild(item.display);
@@ -6604,9 +6240,7 @@ export class LayerManager {
     this.hydrateInFlight = false;
     if (this.sharpMipTimer !== null) clearTimeout(this.sharpMipTimer);
     this.sharpMipTimer = null;
-    if (this.navigationDraftIdleTimer !== null) clearTimeout(this.navigationDraftIdleTimer);
-    this.navigationDraftIdleTimer = null;
-    this.navigationDraftActive = false;
+    this.sandwichCache.clearNavigationDraftTimer();
     clearInterval(this.tickTimer);
     this.thumbnailService.stop();
     for (const slot of this.navigatorSlots.values()) {
@@ -6635,7 +6269,8 @@ export class LayerManager {
     this.stopBackgroundWork();
     this.thumbnailService.destroy(this.contextRecovery.lost);
     if (this.contextRecovery.lost) {
-      void this.coldTileSwap.dispose();
+      this.animCel.resetOnDestroy();
+      void this.sandwichCache.disposeSwap();
       this.layersMap.clear();
       this.isolatedGroups.clear();
       this.sparseMaskSamples.clear();
@@ -6669,7 +6304,8 @@ export class LayerManager {
     this.onNavigatorChange = null;
     for (const item of this.layersMap.values()) this.destroyItem(item);
     this.layersMap.clear();
-    void this.coldTileSwap.dispose();
+    this.animCel.resetOnDestroy();
+    void this.sandwichCache.disposeSwap();
     for (const entry of this.isolatedGroups.values()) this.destroyGroupView(entry);
     this.isolatedGroups.clear();
     this.previewParticlePool = [];
