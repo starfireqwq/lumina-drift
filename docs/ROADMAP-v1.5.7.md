@@ -17,7 +17,7 @@
 | **Phase 1** | **P0 載入瘦身** | 首屏與前端 Bundle 瘦身（四語系動態按需載入、修復混合匯入警告、外掛與重型面板分包） | `v1.5.7` | 單聊天室 | `已完成` | 2026-12-01 / `d1e2701`、`4f85633` |
 | **Phase 2** | **P0 行動端效能** | 行動端**本機 vs. 多人雙軌無損 GPU 渲染方案**（本機 Sandwich Cache／冷瓦片磁碟交換／遮色片休眠／1,600 格×400 張去重滑動視窗 RAM Proxy；多人視口優先串流／遠端筆畫隔離批次合併與大畫布串流優化） | `v1.5.7` | `/teamwork` 或單聊天室 | `已完成` | 2026-12-02 / `e126bbd`、`b025ccb`、`e3a371b` |
 | **Phase 2.5** | **P0 行動端聯機** | **四語系聯機教學防呆改寫 ＋ 純手機無伺服器 WebRTC P2P 一鍵開房（路線 A 強化版）**（6 位房間碼星狀直連、64KB 分片重組、ICE Restart 與斷線自動保檔） | `v1.5.7` | `/teamwork` 或單聊天室 | `已完成` | 2026-12-02 / `5731c15`、`4dbe0c4` |
-| **Phase 3** | **P1 動畫分鏡** | 動畫分鏡表（Storyboard）＋律表（X-Sheet）視圖、時間軸進階片段剪輯，以及**說明中心「動畫與繪圖實戰知識／工作流技巧與推薦做法」專章** | `v1.5.7` | `/teamwork` | `待開始` | — |
+| **Phase 3** | **P1 動畫分鏡** | 動畫分鏡表（Storyboard）＋律表（X-Sheet）視圖、時間軸進階片段剪輯，以及**說明中心「動畫與繪圖實戰知識／工作流技巧與推薦做法」專章** | `v1.5.7` | `/teamwork` | `已完成` | 2026-12-02 / `a2b9021`、`0ea51d4`、`1abd689` |
 | **Phase 4** | **P1 寫出與瘦身** | CSP 影像寫出預設集／批次寫出，以及 `CanvasWorkspace`、`LayerManager`、`room-manager` 漸進式架構拆解 | `v1.5.7` | `/teamwork` | `待開始` | — |
 | **Phase 5** | **P2 驗證發布** | 全平台回歸、`4000×4000`／`8000×4500`／`8000×8000` 單機與多人大畫布串流極限壓測、`4000×3000`（1,600 格時間軸×400 張圖）長動畫壓測、四語系 100% 覆蓋與 `v1.5.7` 發布收尾 | `v1.5.7` | 單聊天室 | `待開始` | — |
 
@@ -139,20 +139,20 @@
 > **目標**：補齊動畫前製到中割的完整 2D 動畫工作流，從「分鏡構思 → 轉時間軸動起來 → 律表管理 → 片段精修」一條龍串聯。
 
 #### 任務清單
-- [ ] **3.1 動畫分鏡表（Storyboard）資料模型與面板**
+- [x] **3.1 動畫分鏡表（Storyboard）資料模型與面板**
   - 擴充專案動畫中繼資料（完全向下相容舊 `.lumina` 檔），新增 `storyboard` 結構：
     - 每張分鏡卡（Cut / Shot）包含：`cutNumber`（卡號，如 `C001`）、`sceneNumber`（場次）、`title`、預覽縮圖（可從當前畫布／指定幀擷取，或直接於分鏡卡開小型草稿畫布繪製）、`durationFrames`（同步換算顯示「秒 + 格」，如 `2+12` @ 24fps）、`actionNotes`（畫面／運鏡指示）、`dialogue`（台詞）、`sfxNotes`（音效／BGM 備註）、`cameraHint`（PAN / ZOOM / FIX 等鏡頭標籤）與色標。
   - 新增獨立可停靠／彈出之**分鏡表面板（Storyboard View）**，支援網格卡片檢視與直式劇本表格檢視（仿日本動畫分鏡表／故事板格式）。
   - 支援拖曳重排卡號、插入／複製／刪除分鏡卡、依場次或關鍵字篩選，以及一鍵自動重編卡號（`C001`, `C002`…）。
-- [ ] **3.2 分鏡表 ↔ 時間軸雙向聯動**
+- [x] **3.2 分鏡表 ↔ 時間軸雙向聯動**
   - **一鍵套用至時間軸**：依分鏡表各卡的 `durationFrames`，在時間軸上自動建立對應長度的卡號標記區間（Shot Markers）與動畫資料夾片段，並可選擇將分鏡草稿圖直接匯入為第一張底稿膠片。
   - **分鏡動畫預演（Animatic Preview）**：不需先切膠片即可直接在分鏡表內依每卡秒數＋音軌連續播放動態分鏡（Animatic）。
-- [ ] **3.3 分鏡表匯出**
+- [x] **3.3 分鏡表匯出**
   - 支援匯出標準多格排版之 **分鏡表長圖 / 分頁 PNG** 與 **可列印 PDF / HTML 排版**（含卡號、縮圖、畫面、台詞、秒數欄位），以及 **CSV 律表／分鏡清單**。
-- [ ] **3.4 時間軸進階片段剪輯與律表（X-Sheet）輔助**
+- [x] **3.4 時間軸進階片段剪輯與律表（X-Sheet）輔助**
   - 延續 `v1.5.5` 的動畫資料夾片段分割／組合與拖移：新增**多選片段批次平移**、**片段頭尾修剪（Trim）**、**動畫資料夾膠片編號一鍵重整**。
   - 新增精簡版**直式律表檢視（X-Sheet Drawer）**：與時間軸即時同步顯示影格號、各軌道膠片編號與秒數刻度。
-- [ ] **3.5 說明中心（Help Center）新增「動畫與繪圖基礎知識、技巧與工作流推薦」（四語系同步）**
+- [x] **3.5 說明中心（Help Center）新增「動畫與繪圖基礎知識、技巧與工作流推薦」（四語系同步）**
   - 在 `HelpCenter` 增設獨立教學分類，涵蓋實務創作觀念與官方建議：
     - **動畫製作推薦工作流（依卡分檔＋後期合成）**：說明正式動畫一般建議依「卡（Cut）／鏡頭（Shot）」拆成多個獨立專案檔繪製（降低單檔體積與風險、方便多人分工），完成後匯出 PNG 序列或影片至剪輯／合成軟體進行總剪接與後期。
     - **長段草稿／動態分鏡（Animatic）單檔繪製技巧**：針對習慣在同一檔案裡一氣呵成畫完長段分鏡草稿或動畫草稿（例如 1,600 格以上）的使用者，提供實戰建議（例如先用較低草稿解析度如 1920×1080 畫動態分鏡、善用分鏡表與色標／一拍二或一拍三停格、啟用 RAM Proxy 預快取、定稿時再拆卡精繪）。
@@ -216,3 +216,10 @@
   - **2.5.3 星狀拓撲 ＋ 64 KB 瓦片分片重組器**：新增 `p2pChunker.ts`（`<= 64 KB` 二進位分片＋LZ4＋亂序／遲到重複分片冪等保護＋`bufferedAmountLowThreshold` 背壓流控）、`p2pStarProtocol.ts`（`HostAuthoritySequencer`，2～6 人上限、嚴格遞增 `hostSeq` 與圖層 CRUD 權威定序）與 `P2PStarSession.ts`（每條 Peer 具備嚴格 FIFO `inboundQueue`/`outboundQueue`/`signalQueue`，並與 `OfflineSessionStore`、`SocketContext`、`App.tsx` 及 Phase 0 `CanvasBusyLock` 整合）；同步升級既有 `P2PTileManager.ts` 突破 240 KB 單包限制。
   - **2.5.4 行動網路穿透強化、斷線重連與防白畫保檔**：於 `p2pSettings.ts`、`SettingsModal.tsx`、`P2PRoomPanel.tsx` 與 `P2PRoomStatusBanner.tsx` 內建 5 組公共 STUN ＋ Trickle ICE ＋ 自填 TURN 設定與嚴格對稱 NAT 診斷建議；支援 15 秒 ICE Restart 自動重連與背景切回前景自動重試，房主徹底離線時成員端完整保留本機畫布並彈出「一鍵另存 `.lumina` 檔案」保檔橫幅。
   - **2.5.5 實測驗證全數通過**：`i18n-coverage.check.ts`（四語系各 3,136 keys 100% 覆蓋）、`v157-phase0-busy-lock.checks.ts`、`v157-phase2-mobile-render-anim.checks.ts`、`ui-logic.check.ts`、`v157-phase25-p2p-star.checks.ts`（64 KB 8 片亂序重組＋背壓＋離線 SDP＋32 KB 信令上限＋6 人星狀權威定序＋NAT 診斷＋四語系防呆全過）、`pnpm -r build`、`pnpm --filter @atelier/client build:electron`、`pnpm --filter @atelier/server test`；以及 4 支隔離式 Electron 煙霧測試全過：`v157-phase25-p2p-star-electron-smoke.check.cjs`（零 Port 3000 雙開 Electron，Host 初始 `6,536 px` 經 Phase 0 `CanvasBusyLock` 鎖定與自動解鎖無損同步至 Guest `6,536 px`，房主權威新增圖層 2 層同步、雙向即時繪製 Region B `6,976 px` / Region C `7,416 px`、零畫布信令 26 則最大 `631 B`、房主離線自動保檔 `.lumina` 橫幅與像素 100% 完好、關閉信令後離線 SDP `LD1O:`/`LD1A:` 直連成功，0 console/page errors）、`v157-phase0-busy-lock-electron-smoke.check.cjs`（`unlock=7.3ms`，無回歸）、`v157-phase1-bundle-i18n-electron-smoke.check.cjs`（無回歸）與 `v157-phase2-mobile-render-electron-smoke.check.cjs`（54 層 `diffPixels=0`，無回歸）。可接續啟動 **Phase 3（動畫分鏡表 Storyboard、律表 X-Sheet、時間軸進階剪輯與說明中心實戰教學專章）**。
+- **2026-12-02（Phase 3 完成）**：完成 **Phase 3.1～3.5 動畫分鏡表（Storyboard）、直式律表（X-Sheet）、時間軸進階片段剪輯與說明中心實戰教學專章**（commits `a2b9021`、`0ea51d4`、`1abd689`）。
+  - **3.1 分鏡表資料模型與面板**：於 `packages/shared/src/animation/storyboard.ts`、`models.ts`、`storyboardStore.ts` 與 `LuminaProjectEngine.ts` 新增 `StoryboardDocument` / `StoryboardCut` 結構、IndexedDB 本機持久化與 `.lumina` `animation.json` 讀寫（完全向下相容舊版無 `storyboard`／無 `animation.json` 之 `.lumina` 檔）；並新增按需分包 `StoryboardPanel.tsx`（`37.67 kB` / gzip `8.31 kB`）與 `StoryboardMiniSketchModal.tsx`，支援網格卡片檢視＋直式日系分鏡表檢視、停靠／彈出切換、拖曳重排、插入／複製／刪除、場次／色標／關鍵字篩選、一鍵自動重編卡號（`C001` 起）、當前畫布縮圖擷取與內建三分格線草稿畫布。
+  - **3.2 分鏡表 ↔ 時間軸雙向聯動**：於 `CanvasWorkspace.tsx` 與 `StoryboardMiniSketchModal.tsx` 實作「一鍵套用至時間軸」（於 `CanvasBusyLock` 保護下依每卡 `durationFrames` 建立 Shot Markers、動畫資料夾片段，並可將分鏡草稿縮圖透過 `stampImportedImage` 匯入為各卡第一張底稿膠片）以及「分鏡動畫預演（Animatic Preview）」（依每卡秒數＋畫布音軌 `AudioTrackPlayer` 同步連續播放）。
+  - **3.3 分鏡表多格式匯出**：新增 `apps/client/src/engine/storyboardExport.ts`，支援長圖 PNG、分頁 PNG（每頁 5 卡）、可列印 HTML／PDF（`@media print` 日系分鏡表格排版與 HTML 安全跳脫）以及含 UTF-8 BOM 與公式前綴防注入保護之 CSV 律表／分鏡清單。
+  - **3.4 時間軸進階片段剪輯與直式律表（X-Sheet Drawer）**：於 `AnimationEngine.ts`、`AnimationTimelineBar.tsx`、`CanvasWorkspace.tsx` 與 lazy `XSheetDrawer.tsx` 新增 `planBatchMoveTrackClips`（Ctrl 多選片段批次平移＋批次微調工具列）、`planTrimTrackClip`（片段左右端點非破壞性頭尾修剪把柄）、膠片編號一鍵重整按鈕，以及與時間軸播放頭即時同步、支援原畫 `○`／中割 `●` 切換與 CSV 匯出之直式律表抽屜。
+  - **3.5 說明中心四語系實戰教學專章**：於 `helpContent.ts`、`HelpCenter.tsx` 與四語系（`zh-TW` / `zh-CN` / `en-US` / `ja-JP`，各 **3,286 keys** 100% 覆蓋）新增獨立分類 `workflow`（「實戰工作流與技巧」／「实战工作流与技巧」／「Workflow & Pro Tips」／「実践ワークフローとコツ」），完整收錄依卡分檔＋後期合成、1,600+ 格長段草稿／Animatic 單檔繪製、印刷 DPI/Bleed 與圖層整理、大畫布效能與多人協作規劃、以及分鏡表／律表／片段修剪共 5 篇實戰指南。
+  - **實測驗證全數通過**：`i18n-coverage.check.ts`（四語系各 3,286 keys 100% 覆蓋）、`v157-phase0-busy-lock.checks.ts`、`v157-phase2-mobile-render-anim.checks.ts`、`v157-phase25-p2p-star.checks.ts`、`ui-logic.check.ts`、`v157-phase3-storyboard-xsheet.checks.ts`（分鏡 CRUD／排序／篩選／秒+格／Animatic／轉時間軸／PNG 版面與 CSV/HTML 匯出／舊 `.lumina` 相容＋新版往復／多選批次平移／頭尾修剪／膠片重整編號／律表／四語系實戰專章全過）、`pnpm -r build`、`pnpm --filter @atelier/client build:electron`、`pnpm --filter @atelier/server test`；以及 5 支隔離式 Electron 煙霧測試全過：`v157-phase3-storyboard-xsheet-electron-smoke.check.cjs`（分鏡 CRUD、卡片／日系表與停靠／彈出切換、草稿畫布繪製、Animatic 預演、CSV/長圖 PNG 匯出、一鍵套用時間軸產出 3 片段且首格底稿匯入 `230,400 px`、Ctrl 多選批次右移、片段結尾修剪、膠片一鍵重整為 `1,2,3`、X-Sheet 抽屜同步與說明中心 5 篇實戰專章，0 console/page errors）、`v157-phase0-busy-lock-electron-smoke.check.cjs`（`unlock=5.0ms`，無回歸）、`v157-phase1-bundle-i18n-electron-smoke.check.cjs`（無回歸）、`v157-phase2-mobile-render-electron-smoke.check.cjs`（54 層 `diffPixels=0`，無回歸）與 `v157-phase25-p2p-star-electron-smoke.check.cjs`（無回歸）。可接續啟動 **Phase 4（寫出預設集／批次寫出與核心巨石模組拆解）**。
