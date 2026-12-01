@@ -1,0 +1,12 @@
+name = "lumina-p2p-signaling"
+main = "worker.ts"
+compatibility_date = "2026-01-01"
+
+[durable_objects]
+bindings = [
+  { name = "SIGNAL_ROOMS", class_name = "SignalRoomDO" }
+]
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["SignalRoomDO"]

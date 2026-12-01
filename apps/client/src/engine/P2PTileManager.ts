@@ -10,6 +10,12 @@
 
 import { Socket } from 'socket.io-client';
 import { TileData } from '@atelier/shared';
+import { buildRtcConfiguration } from './p2p/p2pSettings';
+import {
+  P2PChunkReassembler,
+  isChunkedP2PFrame,
+  sendChunkedWithBackpressure,
+} from './p2p/p2pChunker';
 
 export interface P2PStats {
   peersConnected: number;
@@ -36,16 +42,8 @@ export interface P2PTilePacket {
   size?: number;
 }
 
-/** Under the smallest common RTCDataChannel message limit (Chrome/Safari 256 KB); bigger packets go by socket only */
-const P2P_MAX_PACKET_BYTES = 240 * 1024;
-
-const ICE_SERVERS: RTCConfiguration = {
-  iceServers: [
-    { urls: 'stun:stun.l.google.com:19302' },
-    { urls: 'stun:stun1.l.google.com:19302' },
-    { urls: 'stun:stun2.l.google.com:19302' },
-  ],
-};
+/** Phase 2.5.3: 64 KB 分片 + LZ4 + 背壓流控，單次瓦片封包上限提升至 16 MiB（突破舊版 240 KB 限制） */
+const P2P_MAX_PACKET_BYTES = 16 * 1024 * 1024;
 
 export class P2PTileManager {
   private socket: Socket | null = null;
@@ -57,6 +55,9 @@ export class P2PTileManager {
   private peerConnections = new Map<string, RTCPeerConnection>();
   // Data channels: targetSocketId -> RTCDataChannel
   private dataChannels = new Map<string, RTCDataChannel>();
+  // Per-peer 64 KB chunk reassembler
+  private reassemblers = new Map<string, P2PChunkReassembler>();
+  private nextMessageId = 1;
 
   // Telemetry stats
   private bytesSent: number = 0;
@@ -157,8 +158,9 @@ export class P2PTileManager {
 
   private setupPeer(targetSocketId: string, shouldInitiate: boolean) {
     try {
-      const pc = new RTCPeerConnection(ICE_SERVERS);
+      const pc = new RTCPeerConnection(buildRtcConfiguration());
       this.peerConnections.set(targetSocketId, pc);
+      this.reassemblers.set(targetSocketId, new P2PChunkReassembler());
 
       pc.onicecandidate = (event) => {
         if (event.candidate && this.socket && this.canvasId) {
@@ -219,16 +221,34 @@ export class P2PTileManager {
 
     dc.onmessage = (event) => {
       try {
-        let text: string;
         if (event.data instanceof ArrayBuffer) {
-          const dec = new TextDecoder();
-          text = dec.decode(event.data);
-          this.bytesReceived += event.data.byteLength;
-        } else {
-          text = String(event.data);
-          this.bytesReceived += text.length;
+          const bytes = new Uint8Array(event.data);
+          this.bytesReceived += bytes.byteLength;
+          if (isChunkedP2PFrame(bytes)) {
+            let reassembler = this.reassemblers.get(targetSocketId);
+            if (!reassembler) {
+              reassembler = new P2PChunkReassembler();
+              this.reassemblers.set(targetSocketId, reassembler);
+            }
+            const assembled = reassembler.pushChunk<P2PTilePacket>(bytes);
+            if (assembled?.payload?.type === 'TILE_PATCH_P2P') {
+              this.tilesReceived += assembled.payload.tiles.length;
+              this.onRemoteTilesCallback?.(assembled.payload);
+              this.notify();
+            }
+            return;
+          }
+          const text = new TextDecoder().decode(bytes);
+          const packet: P2PTilePacket = JSON.parse(text);
+          if (packet.type === 'TILE_PATCH_P2P') {
+            this.tilesReceived += packet.tiles.length;
+            this.onRemoteTilesCallback?.(packet);
+            this.notify();
+          }
+          return;
         }
-
+        const text = String(event.data);
+        this.bytesReceived += text.length;
         const packet: P2PTilePacket = JSON.parse(text);
         if (packet.type === 'TILE_PATCH_P2P') {
           this.tilesReceived += packet.tiles.length;
@@ -286,13 +306,15 @@ export class P2PTileManager {
     strokeMeta?: { samplePoints?: Array<{ x: number; y: number; pressure?: number }>; size?: number }
   ): number {
     if (!this.canvasId || tiles.length === 0) return 0;
-    // The socket op always carries these tiles too. With no peer connected, encoding them was pure
-    // cost (~25 ms after every long stroke); a packet past the data channel's size limit only failed.
-    if (![...this.dataChannels.values()].some((dc) => dc.readyState === 'open')) return 0;
+    const openChannels: Array<[string, RTCDataChannel]> = [];
+    for (const [sid, dc] of this.dataChannels) {
+      if (dc.readyState === 'open') openChannels.push([sid, dc]);
+    }
+    if (openChannels.length === 0) return 0;
+
     const hasFootprint = Boolean(strokeMeta?.samplePoints?.length && strokeMeta.size);
-    // JSON writes each byte as "123,": about 4× the binary size
     const estimate =
-      tiles.reduce((n, t) => n + (t.byteLength ?? (t.data as Uint8Array)?.byteLength ?? 0) * 4, 0) +
+      tiles.reduce((n, t) => n + (t.byteLength ?? (t.data as Uint8Array)?.byteLength ?? 0), 0) +
       (hasFootprint ? strokeMeta!.samplePoints!.length * 36 : 0);
     if (estimate > P2P_MAX_PACKET_BYTES) return 0;
 
@@ -309,35 +331,34 @@ export class P2PTileManager {
       ...(hasFootprint ? { samplePoints: strokeMeta!.samplePoints, size: strokeMeta!.size } : {}),
     };
 
-    const json = JSON.stringify(packet);
-    const enc = new TextEncoder();
-    const encoded = enc.encode(json);
-    if (encoded.byteLength > P2P_MAX_PACKET_BYTES) return 0;
-
+    const messageId = this.nextMessageId++;
     let sentPeers = 0;
-    for (const [sid, dc] of this.dataChannels) {
-      if (dc.readyState === 'open') {
-        try {
-          dc.send(encoded);
-          sentPeers++;
-        } catch (err) {
-          console.warn('[P2P] Failed to send tile packet to peer', sid, err);
-        }
-      }
+    for (const [sid, dc] of openChannels) {
+      sentPeers++;
+      void sendChunkedWithBackpressure(dc, messageId, packet)
+        .then((res) => {
+          this.bytesSent += res.wireBytesSent;
+          this.tilesSent += tiles.length;
+          this.notify();
+        })
+        .catch((err) => {
+          console.warn('[P2P] Failed to stream chunked tile packet to peer', sid, err);
+        });
     }
 
-    if (sentPeers > 0) {
-      this.bytesSent += encoded.byteLength * sentPeers;
-      this.tilesSent += tiles.length * sentPeers;
-      this.notify();
-    } else {
-      this.serverBytesSent += encoded.byteLength;
+    if (sentPeers === 0) {
+      this.serverBytesSent += estimate;
     }
 
     return sentPeers;
   }
 
   private closePeer(sid: string) {
+    const reassembler = this.reassemblers.get(sid);
+    if (reassembler) {
+      reassembler.clear();
+      this.reassemblers.delete(sid);
+    }
     const dc = this.dataChannels.get(sid);
     if (dc) {
       dc.close();

@@ -1,0 +1,1709 @@
+/**
+ * 純前端無伺服器 WebRTC P2P 星狀房間引擎（v1.5.7 Phase 2.5.2 ～ 2.5.4）
+ *
+ * 完整涵蓋：
+ * 1. 雙軌信令：免費輕量 WebSocket 信令（6 位房間碼／分享連結／QR）＋ 零伺服器離線壓縮 SDP（Offer / Answer）
+ * 2. 星狀拓撲（Host-Authoritative Star，建議 2～6 人）：房主統一序列化 hostSeq 與圖層增刪，每位成員僅連房主
+ * 3. 64 KB 分片重組 ＋ LZ4 壓縮 ＋ bufferedAmountLowThreshold 背壓流控，完整同步新成員初始畫布與圖層瓦片
+ * 4. 嚴格與 Phase 0 CanvasBusyLock 銜接（客端同步初始畫布全程鎖定防誤觸，完成立即解鎖）
+ * 5. 多組公共 STUN ＋ Trickle ICE ＋ 自填 TURN ＋ 嚴格對稱 NAT 診斷
+ * 6. 房主切背景 15 秒 ICE Restart 自動重連，與房主徹底離線時成員端保留本機畫布＋一鍵另存 .lumina 防白畫保檔
+ */
+
+import type { CanvasModel, LayerModel, TileData } from '@atelier/shared';
+import { canvasBusyLock, type CanvasBusyHandle } from '../../services/canvasBusyLock';
+import {
+  buildRtcConfiguration,
+  diagnoseNatFailure,
+  extractIceCandidateType,
+  getP2PNetworkSettings,
+  type NatDiagnosisResult,
+} from './p2pSettings';
+import { decodeOfflineSignal, encodeOfflineSignal } from './offlineSdpCodec';
+import {
+  generateRoomCode,
+  normalizeRoomCode,
+  WebSocketSignalingTransport,
+  type P2PSignalingTransport,
+  type SignalingMessage,
+} from './p2pSignalingClient';
+import {
+  P2PChunkReassembler,
+  sendChunkedWithBackpressure,
+  isChunkedP2PFrame,
+} from './p2pChunker';
+import {
+  HostAuthoritySequencer,
+  MAX_P2P_STAR_MEMBERS,
+  P2P_STAR_PROTOCOL_VERSION,
+  type P2PCreateLayerRequest,
+  type P2PMemberInfo,
+  type P2PStarPacket,
+  type P2PUpdateLayerRequest,
+} from './p2pStarProtocol';
+
+export type P2PRoomRole = 'idle' | 'host' | 'guest';
+export type P2PRoomMode = 'signaling' | 'offline';
+export type P2PConnectionStatus =
+  | 'idle'
+  | 'connecting'
+  | 'syncing'
+  | 'connected'
+  | 'reconnecting'
+  | 'host_left'
+  | 'failed';
+
+export interface P2PRoomSnapshot {
+  active: boolean;
+  role: P2PRoomRole;
+  mode: P2PRoomMode;
+  status: P2PConnectionStatus;
+  roomCode: string;
+  signalingUrl: string;
+  localPeerId: string;
+  hostPeerId: string | null;
+  canvasId: string | null;
+  hostSeq: number;
+  members: P2PMemberInfo[];
+  maxMembers: number;
+  syncProgress: { received: number; total: number } | null;
+  reconnectSecondsLeft: number | null;
+  natDiagnosis: NatDiagnosisResult | null;
+  errorMessage: string | null;
+  /** 房主徹底離線後為 true，提示成員端畫布已保留於本機並可一鍵另存 .lumina */
+  hostLeftPreservedBanner: boolean;
+  bytesSent: number;
+  bytesReceived: number;
+}
+
+export interface P2PCanvasBridge {
+  /** 讀取目前畫布與圖層（房主開房或新成員加入時調用） */
+  getCurrentCanvas: () => CanvasModel | null;
+  getCurrentLayers: () => LayerModel[];
+  /** 匯出指定圖層所有非空瓦片（房主初始同步用） */
+  exportLayerTiles: (layerId: string) => Promise<TileData[]>;
+  /** 成員端收到 WELCOME_MANIFEST 時建立／切換到對應的本機 P2P 畫布並回傳本地 canvasId */
+  prepareGuestCanvas: (canvas: CanvasModel, layers: LayerModel[]) => Promise<string>;
+  /** 同步完整圖層清單到 App state + OfflineSessionStore */
+  applyRemoteLayersSync: (
+    canvasId: string,
+    layers: LayerModel[],
+    meta: { action: string; affectedLayerId?: string; deletedIds?: string[]; liftedIds?: string[] }
+  ) => Promise<void> | void;
+  /** 套用遠端瓦片修補（含寫入 OfflineSessionStore 與推進渲染管線） */
+  applyRemoteTilePatch: (packet: Extract<P2PStarPacket, { type: 'OP_TILE_PATCH' }>, localCanvasId: string) => void;
+  /** 套用初始同步瓦片（寫入 OfflineSessionStore 與推進渲染管線） */
+  applyInitialSyncTiles: (localCanvasId: string, layerId: string, tiles: TileData[]) => void;
+  /** 收到遠端游標 */
+  onRemoteCursor?: (packet: Extract<P2PStarPacket, { type: 'CURSOR' }>) => void;
+  /** 收到遠端即時預覽筆畫 */
+  onRemotePreviewDab?: (packet: Extract<P2PStarPacket, { type: 'PREVIEW_DAB' }>) => void;
+  /** 房主離線時強制將本地畫布落盤，確保防白畫保檔 */
+  flushLocalBackup: () => Promise<void>;
+}
+
+interface PeerLink {
+  peerId: string;
+  userId: string;
+  displayName: string;
+  role: 'host' | 'guest';
+  pc: RTCPeerConnection;
+  dc: RTCDataChannel | null;
+  reassembler: P2PChunkReassembler;
+  localCandidateTypes: string[];
+  remoteCandidateTypes: string[];
+  pendingRemoteIce: RTCIceCandidateInit[];
+  remoteDescriptionSet: boolean;
+  syncing: boolean;
+  queuedDuringSync: P2PStarPacket[];
+  reconnectTimer: ReturnType<typeof setInterval> | null;
+  reconnectDeadline: number | null;
+  inboundQueue: Promise<void>;
+  outboundQueue: Promise<void>;
+  signalQueue: Promise<void>;
+}
+
+export const P2P_RECONNECT_GRACE_MS = 15_000;
+const INITIAL_SYNC_BATCH_TILES = 8;
+
+const EMPTY_SNAPSHOT: P2PRoomSnapshot = {
+  active: false,
+  role: 'idle',
+  mode: 'signaling',
+  status: 'idle',
+  roomCode: '',
+  signalingUrl: '',
+  localPeerId: '',
+  hostPeerId: null,
+  canvasId: null,
+  hostSeq: 0,
+  members: [],
+  maxMembers: MAX_P2P_STAR_MEMBERS,
+  syncProgress: null,
+  reconnectSecondsLeft: null,
+  natDiagnosis: null,
+  errorMessage: null,
+  hostLeftPreservedBanner: false,
+  bytesSent: 0,
+  bytesReceived: 0,
+};
+
+function makePeerId(): string {
+  return `peer_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+}
+
+/**
+ * 等待 ICE Gathering 完成或達到短上限（供離線壓縮 SDP 模式收集候選位址）
+ */
+function waitForIceGathering(pc: RTCPeerConnection, timeoutMs = 2200): Promise<void> {
+  if (pc.iceGatheringState === 'complete') return Promise.resolve();
+  return new Promise<void>((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      pc.removeEventListener('icegatheringstatechange', onChange);
+      clearTimeout(timer);
+      resolve();
+    };
+    const onChange = () => {
+      if (pc.iceGatheringState === 'complete') finish();
+    };
+    const timer = setTimeout(finish, timeoutMs);
+    pc.addEventListener('icegatheringstatechange', onChange);
+  });
+}
+
+export class P2PStarSession {
+  private snapshot: P2PRoomSnapshot = { ...EMPTY_SNAPSHOT };
+  private listeners = new Set<(snap: P2PRoomSnapshot) => void>();
+  private bridge: P2PCanvasBridge | null = null;
+
+  private transport: P2PSignalingTransport | null = null;
+  private unsubTransportMsg: (() => void) | null = null;
+  private unsubTransportClose: (() => void) | null = null;
+
+  private authority: HostAuthoritySequencer | null = null;
+  private peers = new Map<string, PeerLink>();
+  private nextMessageId = 1;
+
+  // 客端狀態
+  private localCanvasId: string | null = null;
+  private hostCanvasId: string | null = null;
+  private localUserId = 'local-artist';
+  private localDisplayName = 'Painter';
+  private syncBusyHandle: CanvasBusyHandle | null = null;
+  private guestPendingOutbound: P2PStarPacket[] = [];
+  private guestSyncReceivedTiles = 0;
+  private guestSyncTotalTiles = 0;
+  private pendingOfflineHostPeerId: string | null = null;
+  private visibilityListenerBound = false;
+  private readonly reconnectGraceMs: number;
+
+  // 客端等待房主回應圖層新增的 Promise Map
+  private pendingCreateLayerResolvers = new Map<
+    string,
+    { resolve: (layer: LayerModel | null) => void; timer: ReturnType<typeof setTimeout> }
+  >();
+
+  constructor(opts?: { reconnectGraceMs?: number }) {
+    this.reconnectGraceMs = opts?.reconnectGraceMs ?? P2P_RECONNECT_GRACE_MS;
+  }
+
+  public registerBridge(bridge: P2PCanvasBridge | null): void {
+    this.bridge = bridge;
+  }
+
+  public getSnapshot(): P2PRoomSnapshot {
+    return this.snapshot;
+  }
+
+  public isActive(): boolean {
+    return this.snapshot.active;
+  }
+
+  public subscribe(cb: (snap: P2PRoomSnapshot) => void): () => void {
+    this.listeners.add(cb);
+    cb(this.snapshot);
+    return () => this.listeners.delete(cb);
+  }
+
+  private emitSnapshot(patch: Partial<P2PRoomSnapshot>): void {
+    this.snapshot = {
+      ...this.snapshot,
+      ...patch,
+    };
+    for (const cb of this.listeners) {
+      cb(this.snapshot);
+    }
+  }
+
+  private ensureVisibilityHook(): void {
+    if (this.visibilityListenerBound || typeof document === 'undefined') return;
+    this.visibilityListenerBound = true;
+    document.addEventListener('visibilitychange', this.handleVisibilityChange);
+  }
+
+  private removeVisibilityHook(): void {
+    if (!this.visibilityListenerBound || typeof document === 'undefined') return;
+    this.visibilityListenerBound = false;
+    document.removeEventListener('visibilitychange', this.handleVisibilityChange);
+  }
+
+  private handleVisibilityChange = () => {
+    if (typeof document === 'undefined' || document.visibilityState !== 'visible') return;
+    if (!this.snapshot.active) return;
+    // 手機切回前景時，立即對中斷的 Peer 發起 ICE Restart（Phase 2.5.4）
+    for (const link of this.peers.values()) {
+      const iceState = link.pc.iceConnectionState;
+      const connState = link.pc.connectionState;
+      if (iceState === 'disconnected' || iceState === 'failed' || connState === 'disconnected' || connState === 'failed') {
+        if (this.snapshot.role === 'host') {
+          void this.triggerHostIceRestart(link);
+        }
+      }
+    }
+  };
+
+  /**
+   * 房主建立 P2P 房間（支援 Track A 輕量信令 6 位房間碼，或 Track B 零伺服器離線保底模式）
+   */
+  public async createHostRoom(params: {
+    userId: string;
+    displayName: string;
+    mode: P2PRoomMode;
+    signalingUrl?: string;
+    customTransport?: P2PSignalingTransport;
+    roomCode?: string;
+  }): Promise<{ roomCode: string }> {
+    const bridge = this.bridge;
+    const canvas = bridge?.getCurrentCanvas();
+    const layers = bridge?.getCurrentLayers() ?? [];
+    if (!bridge || !canvas) {
+      throw new Error('請先開啟一張畫布再建立 P2P 房間');
+    }
+
+    await this.leaveRoom({ notifyPeers: false, preserveBanner: false });
+
+    const roomCode = params.roomCode ? normalizeRoomCode(params.roomCode) : generateRoomCode();
+    const localPeerId = makePeerId();
+    const sigUrl = (params.signalingUrl ?? getP2PNetworkSettings().signalingUrl ?? '').trim();
+
+    this.localUserId = params.userId;
+    this.localDisplayName = params.displayName || 'Host';
+    this.localCanvasId = canvas.id;
+    this.hostCanvasId = canvas.id;
+
+    this.authority = new HostAuthoritySequencer({
+      canvas,
+      layers,
+      hostPeerId: localPeerId,
+      hostUserId: this.localUserId,
+      hostDisplayName: this.localDisplayName,
+      maxMembers: MAX_P2P_STAR_MEMBERS,
+    });
+
+    this.emitSnapshot({
+      active: true,
+      role: 'host',
+      mode: params.mode,
+      status: 'connected',
+      roomCode,
+      signalingUrl: sigUrl,
+      localPeerId,
+      hostPeerId: localPeerId,
+      canvasId: canvas.id,
+      hostSeq: 0,
+      members: this.authority.getMembers(),
+      syncProgress: null,
+      reconnectSecondsLeft: null,
+      natDiagnosis: null,
+      errorMessage: null,
+      hostLeftPreservedBanner: false,
+      bytesSent: 0,
+      bytesReceived: 0,
+    });
+
+    this.ensureVisibilityHook();
+
+    if (params.mode === 'signaling') {
+      const transport = params.customTransport ?? new WebSocketSignalingTransport(sigUrl);
+      this.bindSignalingTransport(transport);
+      try {
+        await transport.connect({
+          roomCode,
+          peerId: localPeerId,
+          role: 'host',
+          displayName: this.localDisplayName,
+        });
+      } catch (err) {
+        const msg = (err as Error)?.message || 'Failed to connect signaling server';
+        this.emitSnapshot({
+          status: 'failed',
+          errorMessage: msg,
+          natDiagnosis: diagnoseNatFailure({
+            iceConnectionState: 'failed',
+            localCandidateTypes: [],
+            remoteCandidateTypes: [],
+            hasTurnConfigured: getP2PNetworkSettings().turnServers.length > 0,
+            signalingFailed: true,
+          }),
+        });
+        throw err;
+      }
+    }
+
+    return { roomCode };
+  }
+
+  /**
+   * 房主於零伺服器離線保底模式：為下一位朋友產生壓縮 SDP 邀請碼（LD1O:...）
+   */
+  public async createOfflineOfferForGuest(guestLabel = 'Friend'): Promise<{
+    offerCode: string;
+    guestPeerId: string;
+  }> {
+    if (!this.snapshot.active || this.snapshot.role !== 'host' || !this.authority) {
+      throw new Error('請先以房主身分建立 P2P 房間');
+    }
+    if (this.authority.getMembers().length >= this.snapshot.maxMembers) {
+      throw new Error('房間人數已達上限（最多 6 人）');
+    }
+
+    const guestPeerId = makePeerId();
+    const link = this.createPeerLink(guestPeerId, guestPeerId, guestLabel, 'guest', true);
+    this.pendingOfflineHostPeerId = guestPeerId;
+
+    const offer = await link.pc.createOffer();
+    await link.pc.setLocalDescription(offer);
+    await waitForIceGathering(link.pc, 2200);
+
+    const sdp = link.pc.localDescription?.sdp || offer.sdp || '';
+    const offerCode = encodeOfflineSignal({
+      kind: 'offer',
+      roomCode: this.snapshot.roomCode,
+      peerId: this.snapshot.localPeerId,
+      displayName: this.localDisplayName,
+      sdp,
+      createdAt: Date.now(),
+    });
+
+    return { offerCode, guestPeerId };
+  }
+
+  /**
+   * 房主貼上成員回傳的離線應答碼（LD1A:...）完成直連
+   */
+  public async acceptOfflineAnswer(answerCode: string, targetGuestPeerId?: string): Promise<void> {
+    if (!this.snapshot.active || this.snapshot.role !== 'host') {
+      throw new Error('目前非房主模式');
+    }
+    const decoded = decodeOfflineSignal(answerCode, 'answer');
+    const peerId = targetGuestPeerId || this.pendingOfflineHostPeerId;
+    if (!peerId) {
+      throw new Error('尚未產生對應的離線邀請碼');
+    }
+    const link = this.peers.get(peerId);
+    if (!link) {
+      throw new Error('找不到待配對的邀請連線');
+    }
+
+    link.displayName = decoded.displayName || link.displayName;
+    await link.pc.setRemoteDescription(new RTCSessionDescription({ type: 'answer', sdp: decoded.sdp }));
+    link.remoteDescriptionSet = true;
+    if (decoded.candidates) {
+      for (const c of decoded.candidates) {
+        const typ = extractIceCandidateType(c.candidate);
+        if (typ) link.remoteCandidateTypes.push(typ);
+        await link.pc.addIceCandidate(new RTCIceCandidate(c)).catch(() => {});
+      }
+    }
+    this.pendingOfflineHostPeerId = null;
+  }
+
+  /**
+   * 成員透過 6 位房間碼（Track A 輕量信令）加入 P2P 房間
+   */
+  public async joinRoomByCode(params: {
+    roomCode: string;
+    userId: string;
+    displayName: string;
+    signalingUrl?: string;
+    customTransport?: P2PSignalingTransport;
+  }): Promise<void> {
+    if (!this.bridge) {
+      throw new Error('畫布橋接尚未就緒');
+    }
+    const roomCode = normalizeRoomCode(params.roomCode);
+    if (roomCode.length !== 6) {
+      throw new Error('請輸入 6 位房間碼');
+    }
+
+    await this.leaveRoom({ notifyPeers: false, preserveBanner: false });
+
+    const localPeerId = makePeerId();
+    const sigUrl = (params.signalingUrl ?? getP2PNetworkSettings().signalingUrl ?? '').trim();
+
+    this.localUserId = params.userId;
+    this.localDisplayName = params.displayName || 'Guest';
+
+    this.emitSnapshot({
+      active: true,
+      role: 'guest',
+      mode: 'signaling',
+      status: 'connecting',
+      roomCode,
+      signalingUrl: sigUrl,
+      localPeerId,
+      hostPeerId: null,
+      canvasId: null,
+      hostSeq: 0,
+      members: [],
+      syncProgress: null,
+      reconnectSecondsLeft: null,
+      natDiagnosis: null,
+      errorMessage: null,
+      hostLeftPreservedBanner: false,
+      bytesSent: 0,
+      bytesReceived: 0,
+    });
+
+    this.ensureVisibilityHook();
+
+    const transport = params.customTransport ?? new WebSocketSignalingTransport(sigUrl);
+    this.bindSignalingTransport(transport);
+
+    try {
+      await transport.connect({
+        roomCode,
+        peerId: localPeerId,
+        role: 'guest',
+        displayName: this.localDisplayName,
+      });
+    } catch (err) {
+      const msg = (err as Error)?.message || 'Failed to connect signaling server';
+      this.emitSnapshot({
+        status: 'failed',
+        errorMessage: msg,
+        natDiagnosis: diagnoseNatFailure({
+          iceConnectionState: 'failed',
+          localCandidateTypes: [],
+          remoteCandidateTypes: [],
+          hasTurnConfigured: getP2PNetworkSettings().turnServers.length > 0,
+          signalingFailed: true,
+        }),
+      });
+      throw err;
+    }
+  }
+
+  /**
+   * 成員透過離線邀請碼（LD1O:...）加入房主房間，並產生回傳給房主的應答碼（LD1A:...）
+   */
+  public async joinOfflineByOffer(params: {
+    offerCode: string;
+    userId: string;
+    displayName: string;
+  }): Promise<{ answerCode: string; roomCode: string }> {
+    if (!this.bridge) {
+      throw new Error('畫布橋接尚未就緒');
+    }
+    const decoded = decodeOfflineSignal(params.offerCode, 'offer');
+
+    await this.leaveRoom({ notifyPeers: false, preserveBanner: false });
+
+    const localPeerId = makePeerId();
+    this.localUserId = params.userId;
+    this.localDisplayName = params.displayName || 'Guest';
+
+    this.emitSnapshot({
+      active: true,
+      role: 'guest',
+      mode: 'offline',
+      status: 'connecting',
+      roomCode: decoded.roomCode,
+      signalingUrl: '',
+      localPeerId,
+      hostPeerId: decoded.peerId,
+      canvasId: null,
+      hostSeq: 0,
+      members: [],
+      syncProgress: null,
+      reconnectSecondsLeft: null,
+      natDiagnosis: null,
+      errorMessage: null,
+      hostLeftPreservedBanner: false,
+      bytesSent: 0,
+      bytesReceived: 0,
+    });
+
+    this.ensureVisibilityHook();
+
+    const link = this.createPeerLink(
+      decoded.peerId,
+      decoded.peerId,
+      decoded.displayName || 'Host',
+      'host',
+      false
+    );
+
+    await link.pc.setRemoteDescription(new RTCSessionDescription({ type: 'offer', sdp: decoded.sdp }));
+    link.remoteDescriptionSet = true;
+    if (decoded.candidates) {
+      for (const c of decoded.candidates) {
+        const typ = extractIceCandidateType(c.candidate);
+        if (typ) link.remoteCandidateTypes.push(typ);
+        await link.pc.addIceCandidate(new RTCIceCandidate(c)).catch(() => {});
+      }
+    }
+
+    const answer = await link.pc.createAnswer();
+    await link.pc.setLocalDescription(answer);
+    await waitForIceGathering(link.pc, 2200);
+
+    const answerSdp = link.pc.localDescription?.sdp || answer.sdp || '';
+    const answerCode = encodeOfflineSignal({
+      kind: 'answer',
+      roomCode: decoded.roomCode,
+      peerId: localPeerId,
+      displayName: this.localDisplayName,
+      sdp: answerSdp,
+      createdAt: Date.now(),
+    });
+
+    return { answerCode, roomCode: decoded.roomCode };
+  }
+
+  /**
+   * 關閉防白畫保檔提示條
+   */
+  public dismissHostLeftBanner(): void {
+    this.emitSnapshot({ hostLeftPreservedBanner: false });
+  }
+
+  /**
+   * 離開或結束目前 P2P 房間
+   */
+  public async leaveRoom(opts?: { notifyPeers?: boolean; preserveBanner?: boolean }): Promise<void> {
+    const notifyPeers = opts?.notifyPeers !== false;
+
+    if (notifyPeers && this.snapshot.active && this.snapshot.role === 'host') {
+      const leavingPacket: P2PStarPacket = {
+        type: 'HOST_LEAVING',
+        reason: 'closed',
+        hostSeq: this.authority?.getSeq() ?? this.snapshot.hostSeq,
+      };
+      await Promise.all(
+        Array.from(this.peers.values()).map((link) => this.sendPacketToLink(link, leavingPacket).catch(() => {}))
+      );
+    }
+
+    this.releaseSyncBusyLock();
+    this.removeVisibilityHook();
+
+    for (const entry of this.pendingCreateLayerResolvers.values()) {
+      clearTimeout(entry.timer);
+      entry.resolve(null);
+    }
+    this.pendingCreateLayerResolvers.clear();
+
+    for (const link of this.peers.values()) {
+      this.cleanupPeerLink(link);
+    }
+    this.peers.clear();
+
+    this.unsubTransportMsg?.();
+    this.unsubTransportMsg = null;
+    this.unsubTransportClose?.();
+    this.unsubTransportClose = null;
+    this.transport?.close();
+    this.transport = null;
+
+    this.authority = null;
+    this.localCanvasId = null;
+    this.hostCanvasId = null;
+    this.guestPendingOutbound = [];
+    this.pendingOfflineHostPeerId = null;
+
+    const keepBanner = Boolean(opts?.preserveBanner);
+    this.emitSnapshot({
+      ...EMPTY_SNAPSHOT,
+      status: keepBanner ? 'host_left' : 'idle',
+      hostLeftPreservedBanner: keepBanner,
+    });
+  }
+
+  // ==================== 繪圖與圖層同步 API ====================
+
+  /**
+   * 發送本地筆畫／橡皮擦／局部修改瓦片
+   */
+  public sendTilePatch(params: {
+    canvasId: string;
+    layerId: string;
+    tiles: TileData[];
+    isUndo?: boolean;
+    actionDesc?: string;
+    clientOpId?: string;
+    baseSeq?: number;
+    layerType?: LayerModel['layerType'];
+    samplePoints?: Array<{ x: number; y: number; pressure?: number }>;
+    size?: number;
+  }): void {
+    if (!this.snapshot.active || params.tiles.length === 0) return;
+
+    if (this.snapshot.role === 'host' && this.authority) {
+      const sequenced = this.authority.assignTilePatchSeq({
+        type: 'OP_TILE_PATCH',
+        canvasId: this.hostCanvasId ?? params.canvasId,
+        layerId: params.layerId,
+        tiles: params.tiles,
+        senderPeerId: this.snapshot.localPeerId,
+        senderUserId: this.localUserId,
+        senderName: this.localDisplayName,
+        timestamp: Date.now(),
+        isUndo: params.isUndo,
+        actionDesc: params.actionDesc,
+        clientOpId: params.clientOpId,
+        baseSeq: params.baseSeq,
+        layerType: params.layerType,
+        samplePoints: params.samplePoints,
+        size: params.size,
+      });
+      this.emitSnapshot({ hostSeq: sequenced.seq });
+      this.broadcastFromHost(sequenced);
+      return;
+    }
+
+    if (this.snapshot.role === 'guest') {
+      const packet: Extract<P2PStarPacket, { type: 'OP_TILE_PATCH' }> = {
+        type: 'OP_TILE_PATCH',
+        seq: 0,
+        canvasId: this.hostCanvasId ?? params.canvasId,
+        layerId: params.layerId,
+        tiles: params.tiles,
+        senderPeerId: this.snapshot.localPeerId,
+        senderUserId: this.localUserId,
+        senderName: this.localDisplayName,
+        timestamp: Date.now(),
+        isUndo: params.isUndo,
+        actionDesc: params.actionDesc,
+        clientOpId: params.clientOpId,
+        baseSeq: params.baseSeq,
+        layerType: params.layerType,
+        samplePoints: params.samplePoints,
+        size: params.size,
+      };
+      this.sendFromGuestToHost(packet);
+    }
+  }
+
+  /**
+   * 房主或成員建立圖層（皆經房主權威定序並廣播）
+   */
+  public async requestCreateLayer(req: Omit<P2PCreateLayerRequest, 'requestId'>): Promise<LayerModel | null> {
+    if (!this.snapshot.active) return null;
+    const requestId = `lreq_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    const fullReq: P2PCreateLayerRequest = { ...req, requestId };
+
+    if (this.snapshot.role === 'host' && this.authority) {
+      const { created, syncPacket } = this.authority.applyCreateLayer(
+        this.localUserId,
+        this.localDisplayName,
+        fullReq
+      );
+      this.emitSnapshot({ hostSeq: syncPacket.seq });
+      if (this.localCanvasId && this.bridge) {
+        await this.bridge.applyRemoteLayersSync(this.localCanvasId, syncPacket.layers, {
+          action: 'add',
+          affectedLayerId: created.id,
+        });
+      }
+      this.broadcastFromHost(syncPacket);
+      return created;
+    }
+
+    if (this.snapshot.role === 'guest') {
+      return new Promise<LayerModel | null>((resolve) => {
+        const timer = setTimeout(() => {
+          this.pendingCreateLayerResolvers.delete(requestId);
+          resolve(null);
+        }, 10_000);
+        this.pendingCreateLayerResolvers.set(requestId, { resolve, timer });
+        this.sendFromGuestToHost({
+          type: 'OP_LAYER_ADD_REQ',
+          senderPeerId: this.snapshot.localPeerId,
+          senderUserId: this.localUserId,
+          request: fullReq,
+        });
+      });
+    }
+
+    return null;
+  }
+
+  /**
+   * 房主或成員刪除圖層（經房主權威驗證並廣播）
+   */
+  public async requestDeleteLayer(
+    layerId: string,
+    opts?: { keepContents?: boolean }
+  ): Promise<{ deleted: string[]; lifted: string[] } | false> {
+    if (!this.snapshot.active) return false;
+
+    if (this.snapshot.role === 'host' && this.authority) {
+      const res = this.authority.applyDeleteLayer(
+        this.localUserId,
+        this.localDisplayName,
+        layerId,
+        opts?.keepContents
+      );
+      if (!res) return false;
+      this.emitSnapshot({ hostSeq: res.syncPacket.seq });
+      if (this.localCanvasId && this.bridge) {
+        await this.bridge.applyRemoteLayersSync(this.localCanvasId, res.syncPacket.layers, {
+          action: 'delete',
+          affectedLayerId: layerId,
+          deletedIds: res.deletedIds,
+          liftedIds: res.liftedIds,
+        });
+      }
+      this.broadcastFromHost(res.syncPacket);
+      return { deleted: res.deletedIds, lifted: res.liftedIds };
+    }
+
+    if (this.snapshot.role === 'guest') {
+      this.sendFromGuestToHost({
+        type: 'OP_LAYER_DELETE_REQ',
+        senderPeerId: this.snapshot.localPeerId,
+        senderUserId: this.localUserId,
+        layerId,
+        keepContents: opts?.keepContents,
+      });
+      return { deleted: [layerId], lifted: [] };
+    }
+
+    return false;
+  }
+
+  /**
+   * 同步圖層屬性更新（可見度、不透明度、名稱、混合模式等）
+   */
+  public async requestUpdateLayer(req: P2PUpdateLayerRequest): Promise<void> {
+    if (!this.snapshot.active) return;
+
+    if (this.snapshot.role === 'host' && this.authority) {
+      const syncPacket = this.authority.applyUpdateLayer(this.localUserId, this.localDisplayName, req);
+      if (!syncPacket) return;
+      this.emitSnapshot({ hostSeq: syncPacket.seq });
+      if (this.localCanvasId && this.bridge) {
+        await this.bridge.applyRemoteLayersSync(this.localCanvasId, syncPacket.layers, {
+          action: 'update',
+          affectedLayerId: req.layerId,
+        });
+      }
+      this.broadcastFromHost(syncPacket);
+      return;
+    }
+
+    if (this.snapshot.role === 'guest') {
+      this.sendFromGuestToHost({
+        type: 'OP_LAYER_UPDATE_REQ',
+        senderPeerId: this.snapshot.localPeerId,
+        senderUserId: this.localUserId,
+        request: req,
+      });
+    }
+  }
+
+  public sendCursor(x: number, y: number, isDrawing: boolean, brushSize: number): void {
+    if (!this.snapshot.active || this.snapshot.status !== 'connected') return;
+    const packet: Extract<P2PStarPacket, { type: 'CURSOR' }> = {
+      type: 'CURSOR',
+      senderPeerId: this.snapshot.localPeerId,
+      senderUserId: this.localUserId,
+      displayName: this.localDisplayName,
+      x,
+      y,
+      isDrawing,
+      brushSize,
+    };
+    if (this.snapshot.role === 'host') {
+      this.broadcastFromHost(packet);
+    } else if (this.snapshot.role === 'guest') {
+      this.sendFromGuestToHost(packet, false);
+    }
+  }
+
+  public sendPreviewDab(params: {
+    layerId: string;
+    dabs: Array<{ x: number; y: number; pressure: number }>;
+    color: string;
+    brushSize: number;
+    opacity?: number;
+    isEraser?: boolean;
+    quickShapePreviewId?: number;
+  }): void {
+    if (!this.snapshot.active || this.snapshot.status !== 'connected') return;
+    const packet: Extract<P2PStarPacket, { type: 'PREVIEW_DAB' }> = {
+      type: 'PREVIEW_DAB',
+      senderPeerId: this.snapshot.localPeerId,
+      senderUserId: this.localUserId,
+      displayName: this.localDisplayName,
+      ...params,
+    };
+    if (this.snapshot.role === 'host') {
+      this.broadcastFromHost(packet);
+    } else if (this.snapshot.role === 'guest') {
+      this.sendFromGuestToHost(packet, false);
+    }
+  }
+
+  // ==================== 信令與 WebRTC Peer 管理 ====================
+
+  private bindSignalingTransport(transport: P2PSignalingTransport): void {
+    this.transport = transport;
+    this.unsubTransportMsg = transport.onMessage((msg) => {
+      void this.handleSignalingMessage(msg);
+    });
+    this.unsubTransportClose = transport.onClose(() => {
+      // DataChannel 已建立後，信令關閉不會中斷繪圖；僅於尚未連線時標記錯誤
+      if (this.snapshot.active && this.snapshot.status === 'connecting') {
+        this.emitSnapshot({
+          status: 'failed',
+          errorMessage: '信令連線中斷，無法完成房間握手',
+        });
+      }
+    });
+  }
+
+  private async handleSignalingMessage(msg: SignalingMessage): Promise<void> {
+    if (!this.snapshot.active) return;
+
+    if (msg.type === 'room_error') {
+      this.emitSnapshot({
+        status: 'failed',
+        errorMessage: msg.message,
+      });
+      return;
+    }
+
+    if (msg.type === 'peer_joined') {
+      if (msg.peerId === this.snapshot.localPeerId) return;
+
+      // 星狀拓撲：僅由房主與每位客端建立單條連線
+      if (this.snapshot.role === 'host' && msg.role === 'guest' && this.authority) {
+        if (this.peers.has(msg.peerId)) return;
+        if (this.authority.getMembers().length >= this.snapshot.maxMembers) return;
+
+        const link = this.createPeerLink(msg.peerId, msg.peerId, msg.displayName, 'guest', true);
+        const offer = await link.pc.createOffer();
+        await link.pc.setLocalDescription(offer);
+        this.transport?.send({
+          type: 'signal',
+          roomCode: this.snapshot.roomCode,
+          fromPeerId: this.snapshot.localPeerId,
+          toPeerId: msg.peerId,
+          sdp: link.pc.localDescription?.toJSON?.() ?? offer,
+        });
+      } else if (this.snapshot.role === 'guest' && msg.role === 'host') {
+        this.emitSnapshot({ hostPeerId: msg.peerId });
+      }
+      return;
+    }
+
+    if (msg.type === 'peer_left') {
+      if (this.snapshot.role === 'host') {
+        const link = this.peers.get(msg.peerId);
+        if (link && link.dc?.readyState !== 'open') {
+          this.removeGuestFromHost(msg.peerId);
+        }
+      }
+      return;
+    }
+
+    if (msg.type === 'signal') {
+      if (msg.toPeerId !== this.snapshot.localPeerId) return;
+      await this.handleIncomingWebRtcSignal(msg.fromPeerId, msg);
+    }
+  }
+
+  private createPeerLink(
+    peerId: string,
+    userId: string,
+    displayName: string,
+    role: 'host' | 'guest',
+    shouldCreateDataChannel: boolean
+  ): PeerLink {
+    const settings = getP2PNetworkSettings();
+    const pc = new RTCPeerConnection(buildRtcConfiguration(settings));
+    const link: PeerLink = {
+      peerId,
+      userId,
+      displayName,
+      role,
+      pc,
+      dc: null,
+      reassembler: new P2PChunkReassembler(),
+      localCandidateTypes: [],
+      remoteCandidateTypes: [],
+      pendingRemoteIce: [],
+      remoteDescriptionSet: false,
+      syncing: false,
+      queuedDuringSync: [],
+      reconnectTimer: null,
+      reconnectDeadline: null,
+      inboundQueue: Promise.resolve(),
+      outboundQueue: Promise.resolve(),
+      signalQueue: Promise.resolve(),
+    };
+
+    this.peers.set(peerId, link);
+
+    // Trickle ICE（Phase 2.5.4）：每收集一個候選位址立即透過輕量信令送出
+    pc.onicecandidate = (event) => {
+      if (!event.candidate) return;
+      const typ = extractIceCandidateType(event.candidate.candidate);
+      if (typ) link.localCandidateTypes.push(typ);
+
+      if (this.snapshot.mode === 'signaling' && settings.trickleIce && this.transport?.isConnected()) {
+        this.transport.send({
+          type: 'signal',
+          roomCode: this.snapshot.roomCode,
+          fromPeerId: this.snapshot.localPeerId,
+          toPeerId: peerId,
+          candidate: event.candidate.toJSON(),
+        });
+      }
+    };
+
+    pc.oniceconnectionstatechange = () => {
+      this.handleIceStateChange(link);
+    };
+
+    pc.onconnectionstatechange = () => {
+      if (pc.connectionState === 'failed' || pc.connectionState === 'disconnected') {
+        this.handleIceStateChange(link);
+      }
+    };
+
+    if (shouldCreateDataChannel) {
+      const dc = pc.createDataChannel('lumina-p2p-star', { ordered: true });
+      this.bindDataChannel(link, dc);
+    } else {
+      pc.ondatachannel = (event) => {
+        this.bindDataChannel(link, event.channel);
+      };
+    }
+
+    return link;
+  }
+
+  private bindDataChannel(link: PeerLink, dc: RTCDataChannel): void {
+    dc.binaryType = 'arraybuffer';
+    link.dc = dc;
+
+    let openHandled = false;
+    const handleOpen = () => {
+      if (openHandled) return;
+      openHandled = true;
+      this.clearReconnectCountdown(link);
+
+      if (this.snapshot.role === 'guest') {
+        // 連上房主後送出 HELLO 並準備接收初始同步
+        this.emitSnapshot({
+          status: this.localCanvasId ? 'connected' : 'syncing',
+          natDiagnosis: null,
+          errorMessage: null,
+          reconnectSecondsLeft: null,
+        });
+        void this.sendPacketToLink(link, {
+          type: 'HELLO',
+          protocolVersion: P2P_STAR_PROTOCOL_VERSION,
+          peerId: this.snapshot.localPeerId,
+          userId: this.localUserId,
+          displayName: this.localDisplayName,
+        });
+        // 若是 15 秒內重連恢復，立即續傳暫存的未送出操作
+        if (this.localCanvasId && this.guestPendingOutbound.length > 0) {
+          const queued = this.guestPendingOutbound.splice(0);
+          for (const pkt of queued) {
+            void this.sendPacketToLink(link, pkt).catch(() => {});
+          }
+        }
+      } else if (this.snapshot.role === 'host') {
+        this.authority?.markMemberConnected(link.peerId, true);
+        if (this.authority) {
+          this.emitSnapshot({ members: this.authority.getMembers() });
+        }
+      }
+    };
+
+    dc.onopen = handleOpen;
+
+    dc.onclose = () => {
+      if (!this.snapshot.active) return;
+      if (this.snapshot.role === 'guest') {
+        this.startGuestReconnectGrace(link);
+      } else if (this.snapshot.role === 'host') {
+        this.authority?.markMemberConnected(link.peerId, false);
+        if (this.authority) {
+          this.emitSnapshot({ members: this.authority.getMembers() });
+        }
+        this.startHostReconnectGrace(link);
+      }
+    };
+
+    dc.onerror = () => {
+      // 由 iceconnectionstatechange / onclose 統一處理診斷與重連
+    };
+
+    dc.onmessage = (event) => {
+      const bytes =
+        event.data instanceof ArrayBuffer
+          ? new Uint8Array(event.data)
+          : ArrayBuffer.isView(event.data)
+            ? new Uint8Array(event.data.buffer, event.data.byteOffset, event.data.byteLength)
+            : null;
+      if (!bytes || !isChunkedP2PFrame(bytes)) return;
+
+      this.emitSnapshot({ bytesReceived: this.snapshot.bytesReceived + bytes.byteLength });
+
+      try {
+        const assembled = link.reassembler.pushChunk<P2PStarPacket>(bytes);
+        if (assembled) {
+          // 嚴格 FIFO 序列化處理，防止 WELCOME_MANIFEST 非同步建畫布被 SYNC_LAYER_TILES / SYNC_COMPLETE 搶跑
+          link.inboundQueue = link.inboundQueue
+            .then(() => this.handleStarPacket(link, assembled.payload))
+            .catch((err) => console.warn('[P2PStar] Failed to handle packet:', err));
+        }
+      } catch (err) {
+        console.warn('[P2PStar] Failed to reassemble incoming chunk:', err);
+      }
+    };
+
+    // 若 ondatachannel 觸發時通道已經處於 open 狀態，立即執行握手
+    if (dc.readyState === 'open') {
+      handleOpen();
+    }
+  }
+
+  private async handleIncomingWebRtcSignal(
+    fromPeerId: string,
+    msg: Extract<SignalingMessage, { type: 'signal' }>
+  ): Promise<void> {
+    let link = this.peers.get(fromPeerId);
+    if (!link) {
+      const remoteRole: 'host' | 'guest' = this.snapshot.role === 'host' ? 'guest' : 'host';
+      link = this.createPeerLink(fromPeerId, fromPeerId, remoteRole === 'host' ? 'Host' : 'Guest', remoteRole, false);
+    }
+    const targetLink = link;
+
+    targetLink.signalQueue = targetLink.signalQueue
+      .then(async () => {
+        if (msg.sdp) {
+          await targetLink.pc.setRemoteDescription(new RTCSessionDescription(msg.sdp));
+          targetLink.remoteDescriptionSet = true;
+          if (targetLink.pendingRemoteIce.length > 0) {
+            const queued = targetLink.pendingRemoteIce.splice(0);
+            for (const cand of queued) {
+              await targetLink.pc.addIceCandidate(new RTCIceCandidate(cand)).catch(() => {});
+            }
+          }
+          if (msg.sdp.type === 'offer') {
+            const answer = await targetLink.pc.createAnswer();
+            await targetLink.pc.setLocalDescription(answer);
+            this.transport?.send({
+              type: 'signal',
+              roomCode: this.snapshot.roomCode,
+              fromPeerId: this.snapshot.localPeerId,
+              toPeerId: fromPeerId,
+              sdp: targetLink.pc.localDescription?.toJSON?.() ?? answer,
+            });
+          }
+        } else if (msg.candidate) {
+          const typ = extractIceCandidateType(msg.candidate.candidate);
+          if (typ) targetLink.remoteCandidateTypes.push(typ);
+          if (targetLink.remoteDescriptionSet) {
+            await targetLink.pc.addIceCandidate(new RTCIceCandidate(msg.candidate));
+          } else {
+            targetLink.pendingRemoteIce.push(msg.candidate);
+          }
+        }
+      })
+      .catch((err) => {
+        console.warn('[P2PStar] Signal handling error:', err);
+      });
+    await targetLink.signalQueue;
+  }
+
+  // ==================== 星狀拓撲封包分派 ====================
+
+  private async handleStarPacket(link: PeerLink, packet: P2PStarPacket): Promise<void> {
+    if (!this.snapshot.active) return;
+
+    if (packet.type === 'PING') {
+      void this.sendPacketToLink(link, { type: 'PONG', ts: packet.ts }).catch(() => {});
+      return;
+    }
+    if (packet.type === 'PONG') return;
+
+    // ---- 房主側處理 ----
+    if (this.snapshot.role === 'host' && this.authority) {
+      switch (packet.type) {
+        case 'HELLO': {
+          link.userId = packet.userId;
+          link.displayName = packet.displayName || 'Painter';
+          const added = this.authority.addMember({
+            peerId: link.peerId,
+            userId: link.userId,
+            displayName: link.displayName,
+            role: 'guest',
+            connected: true,
+          });
+          if (!added.ok) {
+            this.cleanupPeerLink(link);
+            this.peers.delete(link.peerId);
+            return;
+          }
+          const members = this.authority.getMembers();
+          this.emitSnapshot({ members });
+          this.broadcastFromHost({ type: 'MEMBERS_UPDATE', members });
+          await this.streamInitialCanvasToGuest(link);
+          return;
+        }
+        case 'OP_TILE_PATCH': {
+          const sequenced = this.authority.assignTilePatchSeq({
+            type: 'OP_TILE_PATCH',
+            canvasId: this.hostCanvasId ?? packet.canvasId,
+            layerId: packet.layerId,
+            tiles: packet.tiles,
+            senderPeerId: link.peerId,
+            senderUserId: packet.senderUserId,
+            senderName: packet.senderName || link.displayName,
+            timestamp: packet.timestamp || Date.now(),
+            isUndo: packet.isUndo,
+            actionDesc: packet.actionDesc,
+            clientOpId: packet.clientOpId,
+            baseSeq: packet.baseSeq,
+            layerType: packet.layerType,
+            samplePoints: packet.samplePoints,
+            size: packet.size,
+          });
+          this.emitSnapshot({ hostSeq: sequenced.seq });
+          // 套用到房主自己本地畫布
+          if (this.localCanvasId && this.bridge) {
+            this.bridge.applyRemoteTilePatch(sequenced, this.localCanvasId);
+          }
+          // 轉發給其他所有已連線成員（排除原發送者避免重複套用）
+          this.broadcastFromHost(sequenced, link.peerId);
+          return;
+        }
+        case 'OP_LAYER_ADD_REQ': {
+          const { created, syncPacket } = this.authority.applyCreateLayer(
+            packet.senderUserId,
+            link.displayName,
+            packet.request
+          );
+          this.emitSnapshot({ hostSeq: syncPacket.seq });
+          if (this.localCanvasId && this.bridge) {
+            await this.bridge.applyRemoteLayersSync(this.localCanvasId, syncPacket.layers, {
+              action: 'add',
+              affectedLayerId: created.id,
+            });
+          }
+          this.broadcastFromHost(syncPacket);
+          return;
+        }
+        case 'OP_LAYER_DELETE_REQ': {
+          const res = this.authority.applyDeleteLayer(
+            packet.senderUserId,
+            link.displayName,
+            packet.layerId,
+            packet.keepContents
+          );
+          if (!res) return;
+          this.emitSnapshot({ hostSeq: res.syncPacket.seq });
+          if (this.localCanvasId && this.bridge) {
+            await this.bridge.applyRemoteLayersSync(this.localCanvasId, res.syncPacket.layers, {
+              action: 'delete',
+              affectedLayerId: packet.layerId,
+              deletedIds: res.deletedIds,
+              liftedIds: res.liftedIds,
+            });
+          }
+          this.broadcastFromHost(res.syncPacket);
+          return;
+        }
+        case 'OP_LAYER_UPDATE_REQ': {
+          const syncPacket = this.authority.applyUpdateLayer(
+            packet.senderUserId,
+            link.displayName,
+            packet.request
+          );
+          if (!syncPacket) return;
+          this.emitSnapshot({ hostSeq: syncPacket.seq });
+          if (this.localCanvasId && this.bridge) {
+            await this.bridge.applyRemoteLayersSync(this.localCanvasId, syncPacket.layers, {
+              action: 'update',
+              affectedLayerId: packet.request.layerId,
+            });
+          }
+          this.broadcastFromHost(syncPacket);
+          return;
+        }
+        case 'OP_LAYER_REORDER_REQ': {
+          const syncPacket = this.authority.applyReorderLayers(
+            packet.senderUserId,
+            link.displayName,
+            packet.layerIds
+          );
+          this.emitSnapshot({ hostSeq: syncPacket.seq });
+          if (this.localCanvasId && this.bridge) {
+            await this.bridge.applyRemoteLayersSync(this.localCanvasId, syncPacket.layers, {
+              action: 'reorder',
+            });
+          }
+          this.broadcastFromHost(syncPacket);
+          return;
+        }
+        case 'CURSOR': {
+          this.bridge?.onRemoteCursor?.(packet);
+          this.broadcastFromHost(packet, link.peerId);
+          return;
+        }
+        case 'PREVIEW_DAB': {
+          this.bridge?.onRemotePreviewDab?.(packet);
+          this.broadcastFromHost(packet, link.peerId);
+          return;
+        }
+        default:
+          return;
+      }
+    }
+
+    // ---- 成員側處理 ----
+    if (this.snapshot.role === 'guest') {
+      switch (packet.type) {
+        case 'WELCOME_MANIFEST': {
+          // 嚴格銜接 Phase 0 CanvasBusyLock：新成員初始畫布同步期間全程防誤觸
+          this.acquireSyncBusyLock(packet.canvas.title, packet.totalTileCount);
+          this.hostCanvasId = packet.canvas.id;
+          this.guestSyncReceivedTiles = 0;
+          this.guestSyncTotalTiles = packet.totalTileCount;
+
+          if (this.bridge) {
+            this.localCanvasId = await this.bridge.prepareGuestCanvas(packet.canvas, packet.layers);
+          }
+          this.emitSnapshot({
+            status: 'syncing',
+            hostPeerId: packet.hostPeerId,
+            canvasId: this.localCanvasId,
+            hostSeq: packet.hostSeq,
+            members: packet.members,
+            syncProgress: { received: 0, total: packet.totalTileCount },
+          });
+          return;
+        }
+        case 'SYNC_LAYER_TILES': {
+          if (this.localCanvasId && this.bridge && packet.tiles.length > 0) {
+            this.bridge.applyInitialSyncTiles(this.localCanvasId, packet.layerId, packet.tiles);
+          }
+          this.guestSyncReceivedTiles = Math.max(this.guestSyncReceivedTiles + packet.tiles.length, packet.sentTilesSoFar);
+          const total = Math.max(1, packet.totalTileCount || this.guestSyncTotalTiles);
+          const pct = Math.min(99, Math.round((this.guestSyncReceivedTiles / total) * 100));
+          this.syncBusyHandle?.update({
+            progress: pct,
+            detail: `P2P ${this.guestSyncReceivedTiles}/${total}`,
+          });
+          this.emitSnapshot({
+            syncProgress: { received: this.guestSyncReceivedTiles, total },
+          });
+          return;
+        }
+        case 'SYNC_COMPLETE': {
+          this.emitSnapshot({
+            status: 'connected',
+            hostSeq: packet.hostSeq,
+            syncProgress: null,
+          });
+          this.releaseSyncBusyLock();
+          return;
+        }
+        case 'OP_TILE_PATCH': {
+          if (packet.seq > this.snapshot.hostSeq) {
+            this.emitSnapshot({ hostSeq: packet.seq });
+          }
+          if (this.localCanvasId && this.bridge && packet.senderPeerId !== this.snapshot.localPeerId) {
+            this.bridge.applyRemoteTilePatch(packet, this.localCanvasId);
+          }
+          return;
+        }
+        case 'LAYERS_SYNC': {
+          if (packet.seq > this.snapshot.hostSeq) {
+            this.emitSnapshot({ hostSeq: packet.seq });
+          }
+          if (this.localCanvasId && this.bridge) {
+            await this.bridge.applyRemoteLayersSync(this.localCanvasId, packet.layers, {
+              action: packet.action,
+              affectedLayerId: packet.affectedLayerId,
+              deletedIds: packet.deletedIds,
+              liftedIds: packet.liftedIds,
+            });
+          }
+          if (packet.requestId && this.pendingCreateLayerResolvers.has(packet.requestId)) {
+            const pending = this.pendingCreateLayerResolvers.get(packet.requestId)!;
+            clearTimeout(pending.timer);
+            this.pendingCreateLayerResolvers.delete(packet.requestId);
+            const created = packet.layers.find((l) => l.id === packet.affectedLayerId) ?? null;
+            pending.resolve(created);
+          }
+          return;
+        }
+        case 'MEMBERS_UPDATE': {
+          this.emitSnapshot({ members: packet.members });
+          return;
+        }
+        case 'CURSOR': {
+          if (packet.senderPeerId !== this.snapshot.localPeerId) {
+            this.bridge?.onRemoteCursor?.(packet);
+          }
+          return;
+        }
+        case 'PREVIEW_DAB': {
+          if (packet.senderPeerId !== this.snapshot.localPeerId) {
+            this.bridge?.onRemotePreviewDab?.(packet);
+          }
+          return;
+        }
+        case 'HOST_LEAVING': {
+          await this.handleHostPermanentlyLeft();
+          return;
+        }
+        default:
+          return;
+      }
+    }
+  }
+
+  /**
+   * 房主為新加入的成員串流初始畫布清單與所有圖層瓦片（64 KB 分片＋LZ4＋背壓）
+   */
+  private async streamInitialCanvasToGuest(link: PeerLink): Promise<void> {
+    if (!this.bridge || !this.authority) return;
+
+    link.syncing = true;
+    link.queuedDuringSync = [];
+
+    try {
+      // 更新權威圖層清單至最新
+      const latestLayers = this.bridge.getCurrentLayers();
+      if (latestLayers.length > 0) {
+        this.authority.setLayersSnapshot(latestLayers);
+      }
+      const canvas = this.authority.getCanvas();
+      const layers = this.authority.getLayers();
+
+      const tilesByLayer = new Map<string, TileData[]>();
+      const layerTileCounts: Record<string, number> = {};
+      let totalTileCount = 0;
+
+      for (const layer of layers) {
+        if (layer.layerType === 'group' || layer.layerType === 'adjustment') continue;
+        const tiles = await this.bridge.exportLayerTiles(layer.id).catch(() => []);
+        tilesByLayer.set(layer.id, tiles);
+        layerTileCounts[layer.id] = tiles.length;
+        totalTileCount += tiles.length;
+      }
+
+      // 1. 先發送 WELCOME_MANIFEST（客端收到立即啟動 CanvasBusyLock）
+      await this.sendPacketToLink(link, {
+        type: 'WELCOME_MANIFEST',
+        protocolVersion: P2P_STAR_PROTOCOL_VERSION,
+        roomCode: this.snapshot.roomCode,
+        hostPeerId: this.snapshot.localPeerId,
+        hostSeq: this.authority.getSeq(),
+        canvas,
+        layers,
+        members: this.authority.getMembers(),
+        totalTileCount,
+        layerTileCounts,
+      });
+
+      // 2. 分批串流各圖層瓦片（每批交給 64 KB 分片器 + LZ4 + 背壓發送）
+      let sentSoFar = 0;
+      for (const [layerId, tiles] of tilesByLayer) {
+        if (tiles.length === 0) continue;
+        const batchTotal = Math.ceil(tiles.length / INITIAL_SYNC_BATCH_TILES);
+        for (let b = 0; b < batchTotal; b++) {
+          if (link.dc?.readyState !== 'open') return;
+          const batch = tiles.slice(b * INITIAL_SYNC_BATCH_TILES, (b + 1) * INITIAL_SYNC_BATCH_TILES);
+          sentSoFar += batch.length;
+          await this.sendPacketToLink(link, {
+            type: 'SYNC_LAYER_TILES',
+            layerId,
+            tiles: batch,
+            batchIndex: b,
+            batchTotal,
+            sentTilesSoFar: sentSoFar,
+            totalTileCount,
+          });
+        }
+      }
+
+      // 3. 補送同步期間產生的增量操作，確保不遺漏任何即時筆畫
+      const queued = link.queuedDuringSync.splice(0);
+      for (const op of queued) {
+        if (link.dc?.readyState !== 'open') return;
+        await this.sendPacketToLink(link, op);
+      }
+
+      // 4. 宣告初始同步完成，解鎖客端 CanvasBusyLock
+      await this.sendPacketToLink(link, {
+        type: 'SYNC_COMPLETE',
+        hostSeq: this.authority.getSeq(),
+        syncedTiles: sentSoFar,
+      });
+    } finally {
+      link.syncing = false;
+      link.queuedDuringSync = [];
+    }
+  }
+
+  // ==================== ICE Restart 自動重連與防白畫保檔（Phase 2.5.4） ====================
+
+  private handleIceStateChange(link: PeerLink): void {
+    if (!this.snapshot.active) return;
+    const state = link.pc.iceConnectionState;
+
+    if (state === 'connected' || state === 'completed') {
+      this.clearReconnectCountdown(link);
+      if (this.snapshot.role === 'guest' && this.snapshot.status === 'reconnecting') {
+        this.emitSnapshot({ status: 'connected', reconnectSecondsLeft: null, natDiagnosis: null });
+      }
+      return;
+    }
+
+    if (state === 'disconnected' || state === 'failed') {
+      const diag = diagnoseNatFailure({
+        iceConnectionState: state,
+        localCandidateTypes: link.localCandidateTypes,
+        remoteCandidateTypes: link.remoteCandidateTypes,
+        hasTurnConfigured: getP2PNetworkSettings().turnServers.length > 0,
+      });
+
+      // 尚未建立過任何畫布就失敗 → 直接回報 NAT 診斷
+      if (this.snapshot.role === 'guest' && !this.localCanvasId && state === 'failed') {
+        this.releaseSyncBusyLock();
+        this.emitSnapshot({
+          status: 'failed',
+          natDiagnosis: diag,
+          errorMessage: 'P2P 直連穿透失敗',
+        });
+        return;
+      }
+
+      if (this.snapshot.role === 'host') {
+        this.startHostReconnectGrace(link);
+      } else if (this.snapshot.role === 'guest') {
+        this.emitSnapshot({ natDiagnosis: diag });
+        this.startGuestReconnectGrace(link);
+      }
+    }
+  }
+
+  private async triggerHostIceRestart(link: PeerLink): Promise<void> {
+    if (this.snapshot.mode !== 'signaling' || !this.transport?.isConnected()) return;
+    try {
+      const offer = await link.pc.createOffer({ iceRestart: true });
+      await link.pc.setLocalDescription(offer);
+      this.transport.send({
+        type: 'signal',
+        roomCode: this.snapshot.roomCode,
+        fromPeerId: this.snapshot.localPeerId,
+        toPeerId: link.peerId,
+        sdp: link.pc.localDescription?.toJSON?.() ?? offer,
+        iceRestart: true,
+      });
+    } catch {
+      // 重試將於下次重連檢查或逾時結束
+    }
+  }
+
+  private startHostReconnectGrace(link: PeerLink): void {
+    if (link.reconnectTimer) return;
+    link.reconnectDeadline = Date.now() + this.reconnectGraceMs;
+    void this.triggerHostIceRestart(link);
+
+    link.reconnectTimer = setInterval(() => {
+      if (!this.snapshot.active || !this.peers.has(link.peerId)) {
+        this.clearReconnectCountdown(link);
+        return;
+      }
+      if (link.dc?.readyState === 'open' && (link.pc.iceConnectionState === 'connected' || link.pc.iceConnectionState === 'completed')) {
+        this.clearReconnectCountdown(link);
+        return;
+      }
+      if (Date.now() >= (link.reconnectDeadline ?? 0)) {
+        this.clearReconnectCountdown(link);
+        this.removeGuestFromHost(link.peerId);
+      }
+    }, 1000);
+  }
+
+  private startGuestReconnectGrace(link: PeerLink): void {
+    if (link.reconnectTimer) return;
+    const deadline = Date.now() + this.reconnectGraceMs;
+    link.reconnectDeadline = deadline;
+    this.emitSnapshot({
+      status: 'reconnecting',
+      reconnectSecondsLeft: Math.ceil(this.reconnectGraceMs / 1000),
+    });
+
+    link.reconnectTimer = setInterval(() => {
+      if (!this.snapshot.active) {
+        this.clearReconnectCountdown(link);
+        return;
+      }
+      if (link.dc?.readyState === 'open' && (link.pc.iceConnectionState === 'connected' || link.pc.iceConnectionState === 'completed')) {
+        this.clearReconnectCountdown(link);
+        this.emitSnapshot({ status: 'connected', reconnectSecondsLeft: null });
+        return;
+      }
+      const remainingMs = deadline - Date.now();
+      if (remainingMs <= 0) {
+        this.clearReconnectCountdown(link);
+        void this.handleHostPermanentlyLeft();
+      } else {
+        this.emitSnapshot({
+          status: 'reconnecting',
+          reconnectSecondsLeft: Math.ceil(remainingMs / 1000),
+        });
+      }
+    }, 1000);
+  }
+
+  private clearReconnectCountdown(link: PeerLink): void {
+    if (link.reconnectTimer) {
+      clearInterval(link.reconnectTimer);
+      link.reconnectTimer = null;
+    }
+    link.reconnectDeadline = null;
+  }
+
+  /**
+   * 房主徹底離線：保留成員本機畫布（絕不清空、絕不踢出）並立即觸發一鍵另存 .lumina 提示
+   */
+  private async handleHostPermanentlyLeft(): Promise<void> {
+    this.releaseSyncBusyLock();
+    try {
+      await this.bridge?.flushLocalBackup();
+    } catch {
+      // ignore flush errors
+    }
+    await this.leaveRoom({ notifyPeers: false, preserveBanner: true });
+  }
+
+  private removeGuestFromHost(peerId: string): void {
+    const link = this.peers.get(peerId);
+    if (link) {
+      this.cleanupPeerLink(link);
+      this.peers.delete(peerId);
+    }
+    if (this.authority) {
+      this.authority.removeMember(peerId);
+      const members = this.authority.getMembers();
+      this.emitSnapshot({ members });
+      this.broadcastFromHost({ type: 'MEMBERS_UPDATE', members });
+    }
+  }
+
+  // ==================== 底層發送與鎖定管理 ====================
+
+  private broadcastFromHost(packet: P2PStarPacket, excludePeerId?: string): void {
+    for (const [peerId, link] of this.peers) {
+      if (peerId === excludePeerId) continue;
+      if (link.syncing && (packet.type === 'OP_TILE_PATCH' || packet.type === 'LAYERS_SYNC')) {
+        link.queuedDuringSync.push(packet);
+        continue;
+      }
+      if (link.dc?.readyState === 'open') {
+        void this.sendPacketToLink(link, packet).catch(() => {});
+      }
+    }
+  }
+
+  private sendFromGuestToHost(packet: P2PStarPacket, queueIfReconnecting = true): void {
+    const hostLink =
+      (this.snapshot.hostPeerId ? this.peers.get(this.snapshot.hostPeerId) : null) ??
+      Array.from(this.peers.values())[0] ??
+      null;
+    if (hostLink?.dc?.readyState === 'open') {
+      void this.sendPacketToLink(hostLink, packet).catch(() => {
+        if (queueIfReconnecting && this.guestPendingOutbound.length < 120) {
+          this.guestPendingOutbound.push(packet);
+        }
+      });
+    } else if (queueIfReconnecting && this.snapshot.status === 'reconnecting' && this.guestPendingOutbound.length < 120) {
+      this.guestPendingOutbound.push(packet);
+    }
+  }
+
+  private async sendPacketToLink(link: PeerLink, packet: P2PStarPacket): Promise<void> {
+    const job = link.outboundQueue.then(async () => {
+      if (!link.dc || link.dc.readyState !== 'open') return;
+      const msgId = this.nextMessageId++;
+      const result = await sendChunkedWithBackpressure(link.dc, msgId, packet);
+      this.emitSnapshot({ bytesSent: this.snapshot.bytesSent + result.wireBytesSent });
+    });
+    link.outboundQueue = job.catch(() => {});
+    await job;
+  }
+
+  private acquireSyncBusyLock(canvasTitle: string, totalTiles: number): void {
+    this.releaseSyncBusyLock();
+    this.syncBusyHandle = canvasBusyLock.acquire({
+      reason: 'room-hydrate',
+      messageKey: 'roomHydrate',
+      progress: totalTiles > 0 ? 0 : null,
+      detail: canvasTitle || 'P2P',
+      timeoutMs: 30_000,
+      onCancel: () => {
+        void this.leaveRoom({ notifyPeers: false, preserveBanner: false });
+      },
+    });
+  }
+
+  private releaseSyncBusyLock(): void {
+    if (this.syncBusyHandle) {
+      this.syncBusyHandle.release();
+      this.syncBusyHandle = null;
+    }
+  }
+
+  private cleanupPeerLink(link: PeerLink): void {
+    this.clearReconnectCountdown(link);
+    link.reassembler.clear();
+    if (link.dc) {
+      link.dc.onopen = null;
+      link.dc.onclose = null;
+      link.dc.onerror = null;
+      link.dc.onmessage = null;
+      try {
+        link.dc.close();
+      } catch {
+        // ignore
+      }
+      link.dc = null;
+    }
+    link.pc.onicecandidate = null;
+    link.pc.oniceconnectionstatechange = null;
+    link.pc.onconnectionstatechange = null;
+    link.pc.ondatachannel = null;
+    try {
+      link.pc.close();
+    } catch {
+      // ignore
+    }
+  }
+}

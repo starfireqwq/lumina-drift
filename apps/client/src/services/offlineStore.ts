@@ -1056,6 +1056,72 @@ class OfflineSessionStoreImpl {
     return { canvas: { ...canvas }, layers: layers.map((l) => ({ ...l })) };
   }
 
+  /**
+   * 建立／同步 P2P 成員端本機畫布（保留與房主 1:1 一致的圖層 ID，並天然受本機 IndexedDB 防白畫保檔）
+   */
+  public async createP2PGuestCanvas(
+    hostCanvas: CanvasModel,
+    hostLayers: LayerModel[]
+  ): Promise<{ canvas: CanvasModel; layers: LayerModel[] }> {
+    await this.ensureInitialized();
+    const now = Date.now();
+    const canvasId = `local_p2p_${now}_${Math.random().toString(36).slice(2, 8)}`;
+    const canvas: CanvasModel = {
+      ...hostCanvas,
+      id: canvasId,
+      ownerId: LOCAL_ARTIST_ID,
+      latestSeq: hostCanvas.latestSeq || 1,
+      createdAt: now,
+      updatedAt: now,
+    };
+    const layers: LayerModel[] = hostLayers.map((l) => ({
+      ...l,
+      canvasId,
+      ownerId: LOCAL_ARTIST_ID,
+      isPublic: true,
+      aclMode: 'shared_all',
+    }));
+    const record: OfflineCanvasRecord = {
+      canvas,
+      layers,
+      tilesByLayer: {},
+      vectorsByLayer: {},
+      seq: canvas.latestSeq,
+      updatedAt: now,
+    };
+    this.records.set(canvasId, record);
+    this.loadedTilesFromDb.add(canvasId);
+    await this.persistRecordNow(canvasId);
+    return { canvas: { ...canvas }, layers: layers.map((l) => ({ ...l })) };
+  }
+
+  /**
+   * 套用房主權威廣播的完整圖層樹至本機離線畫布
+   */
+  public replaceP2PLayers(canvasId: string, remoteLayers: LayerModel[]): LayerModel[] {
+    if (!isLocalOfflineCanvasId(canvasId)) return remoteLayers;
+    const rec = this.records.get(canvasId);
+    if (!rec) return remoteLayers;
+    const mapped: LayerModel[] = remoteLayers.map((l) => ({
+      ...l,
+      canvasId,
+      ownerId: LOCAL_ARTIST_ID,
+      isPublic: true,
+      aclMode: 'shared_all',
+    }));
+    const validIds = new Set(mapped.map((l) => l.id));
+    for (const lid of Object.keys(rec.tilesByLayer)) {
+      if (!validIds.has(lid)) {
+        delete rec.tilesByLayer[lid];
+        delete rec.vectorsByLayer[lid];
+      }
+    }
+    rec.layers = mapped;
+    rec.updatedAt = Date.now();
+    this.schedulePersist(canvasId);
+    return mapped.map((l) => ({ ...l }));
+  }
+
   private ensureRecord(canvasId: string): OfflineCanvasRecord {
     if (!isLocalOfflineCanvasId(canvasId)) {
       throw new Error(`Refusing to create offline canvas record for non-local id: ${canvasId}`);

@@ -55,6 +55,7 @@ import { ApiService } from '../services/api';
 import { LOCAL_ARTIST_ID, OfflineSessionStore } from '../services/offlineStore';
 import { VoiceChatManager, VoiceChatState } from '../engine/VoiceChatManager';
 import { P2PTileManager, P2PStats } from '../engine/P2PTileManager';
+import { P2PStarSession, type P2PRoomSnapshot } from '../engine/p2p/P2PStarSession';
 import { getUserColor } from '../utils/userColors';
 import { sharedRoomFromLocation } from '../utils/serverLinks';
 import { resolveInitialActiveCanvasId, sanitizeOnlineGuestName } from '../utils/roomJoinGuard';
@@ -211,6 +212,13 @@ interface SocketContextType {
   updateRoomRefItem: (itemId: string, updates: Partial<RoomReferenceItem>) => void;
   removeRoomRefItem: (itemId: string) => void;
   setRoomRefBoardLocked: (lockedByAdmin: boolean) => void;
+  // Phase 2.5: Serverless WebRTC P2P Star Room
+  p2pStarSession: P2PStarSession;
+  p2pRoom: P2PRoomSnapshot;
+  enqueueP2PRemoteOp: (op: OpBroadcastPacket) => void;
+  emitP2PRemoteCursor: (cursor: CursorPacket) => void;
+  emitP2PRemotePreviewDab: (packet: PreviewDabPacket) => void;
+  emitP2PLayersSync: (canvasId: string, layers: LayerModel[]) => void;
 }
 
 const SocketContext = createContext<SocketContextType | undefined>(undefined);
@@ -334,6 +342,17 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   // Status that follows every op (log lines, stroke stats, P2P) lives outside SocketContext React
   // state so busy multi-painter rooms only re-render the tiny panels that actually show telemetry.
   const p2pManagerRef = useRef<P2PTileManager>(new P2PTileManager());
+  const p2pStarSessionRef = useRef<P2PStarSession>(new P2PStarSession());
+  const [p2pRoom, setP2PRoom] = useState<P2PRoomSnapshot>(() => p2pStarSessionRef.current.getSnapshot());
+
+  useEffect(() => {
+    const session = p2pStarSessionRef.current;
+    const unsub = session.subscribe((snap) => setP2PRoom(snap));
+    (window as unknown as { __atelierP2P?: P2PStarSession }).__atelierP2P = session;
+    return () => {
+      unsub();
+    };
+  }, []);
   const telemetryListenersRef = useRef(new Set<() => void>());
   const telemetryRef = useRef<SocketTelemetrySnapshot>({
     eventLogs: [],
@@ -1092,7 +1111,11 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
   const emitCursor = (x: number, y: number, isDrawing: boolean = false, brushSize: number = 8) => {
     const canvasId = activeCanvasIdRef.current;
-    if (!socketRef.current || !canvasId) return;
+    if (!canvasId) return;
+    if (p2pStarSessionRef.current.isActive()) {
+      p2pStarSessionRef.current.sendCursor(x, y, isDrawing, brushSize);
+    }
+    if (!socketRef.current) return;
     socketRef.current.volatile.emit('cursor', {
       canvasId,
       x,
@@ -1113,7 +1136,19 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     quickShapePreviewId?: number
   ) => {
     const canvasId = activeCanvasIdRef.current;
-    if (!socketRef.current || !canvasId || isGuestRef.current) return;
+    if (!canvasId) return;
+    if (p2pStarSessionRef.current.isActive()) {
+      p2pStarSessionRef.current.sendPreviewDab({
+        layerId,
+        dabs: dabs.map((d) => ({ x: Math.round(d.x * 10) / 10, y: Math.round(d.y * 10) / 10, pressure: Math.round(d.pressure * 100) / 100 })),
+        color,
+        brushSize,
+        opacity,
+        isEraser,
+        quickShapePreviewId,
+      });
+    }
+    if (!socketRef.current || isGuestRef.current) return;
     // Reliable, not volatile: dropped previews showed up as gaps in other painters' live strokes
     socketRef.current.emit('preview_dab', {
       canvasId,
@@ -1138,6 +1173,28 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           ? (payload as any).clientOpId
           : `cop_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
       const seq = OfflineSessionStore.commitLocalOp(canvasId, layerId, opType, payload);
+      if (
+        p2pStarSessionRef.current.isActive() &&
+        payload &&
+        typeof payload === 'object' &&
+        Array.isArray((payload as any).tiles) &&
+        (payload as any).tiles.length > 0
+      ) {
+        const p = payload as Record<string, any>;
+        p2pStarSessionRef.current.sendTilePatch({
+          canvasId,
+          layerId,
+          tiles: p.tiles,
+          isUndo: false,
+          actionDesc: opType,
+          clientOpId,
+          baseSeq: typeof p.baseSeq === 'number' ? p.baseSeq : latestSeqRef.current,
+          layerType: p.layerType,
+          ...(Array.isArray(p.samplePoints) && typeof p.size === 'number'
+            ? { samplePoints: p.samplePoints, size: p.size }
+            : {}),
+        });
+      }
       const tel = OfflineSessionStore.recordLocalStroke(canvasId, true);
       const lvl = calculatePainterLevel(tel.strokeCount).level;
       latestSeqRef.current = seq;
@@ -1219,6 +1276,18 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         isUndo,
         meta?.layerType
       );
+      if (p2pStarSessionRef.current.isActive()) {
+        p2pStarSessionRef.current.sendTilePatch({
+          canvasId,
+          layerId,
+          tiles,
+          isUndo,
+          actionDesc,
+          clientOpId,
+          baseSeq: meta?.baseSeq ?? latestSeqRef.current,
+          layerType: meta?.layerType,
+        });
+      }
       latestSeqRef.current = seq;
       ownOpSeqListenersRef.current.forEach((cb) => cb(clientOpId, seq, layerId));
       if (!isUndo) {
@@ -1764,6 +1833,19 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           updateRoomRefItem,
           removeRoomRefItem,
           setRoomRefBoardLocked,
+          p2pStarSession: p2pStarSessionRef.current,
+          p2pRoom,
+          enqueueP2PRemoteOp: enqueueOp,
+          emitP2PRemoteCursor: (cursor) => {
+            remoteCursorsRef.current.set(cursor.userId, cursor);
+            cursorListenersRef.current.forEach((l) => l());
+          },
+          emitP2PRemotePreviewDab: (packet) => {
+            previewListenersRef.current.forEach((l) => l(packet));
+          },
+          emitP2PLayersSync: (canvasId, syncedLayers) => {
+            setLayersSyncEvent({ canvasId, layers: syncedLayers });
+          },
         }}
       >
         {children}

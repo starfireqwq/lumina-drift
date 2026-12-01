@@ -1,0 +1,419 @@
+/**
+ * 零畫布流量雙軌信令層（v1.5.7 Phase 2.5.2）
+ *
+ * - 只傳遞純文字 SDP / ICE 握手信令（單筆 <= 32 KB），完全不經手任何畫布像素與筆畫
+ * - 6 位防混淆房間碼（排除 0/O/1/I）＋ 分享連結組裝與解析
+ * - 支援 WebSocket 輕量信令（搭配 Cloudflare Worker Durable Object 免費額度或自填網址）
+ * - 支援可插拔自訂 Transport（供單元測試與同機雙視窗隔離驗證）
+ */
+
+export const ROOM_CODE_ALPHABET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
+export const ROOM_CODE_LENGTH = 6;
+export const MAX_SIGNAL_TEXT_BYTES = 32 * 1024;
+
+export type SignalingMessage =
+  | {
+      type: 'register';
+      roomCode: string;
+      peerId: string;
+      role: 'host' | 'guest';
+      displayName: string;
+    }
+  | {
+      type: 'peer_joined';
+      roomCode: string;
+      peerId: string;
+      role: 'host' | 'guest';
+      displayName: string;
+    }
+  | {
+      type: 'peer_left';
+      roomCode: string;
+      peerId: string;
+    }
+  | {
+      type: 'signal';
+      roomCode: string;
+      fromPeerId: string;
+      toPeerId: string;
+      sdp?: RTCSessionDescriptionInit;
+      candidate?: RTCIceCandidateInit;
+      iceRestart?: boolean;
+    }
+  | {
+      type: 'room_error';
+      code: 'ROOM_NOT_FOUND' | 'ROOM_FULL' | 'HOST_EXISTS' | 'PAYLOAD_TOO_LARGE' | 'UNKNOWN';
+      message: string;
+    }
+  | {
+      type: 'ping' | 'pong';
+    };
+
+export interface P2PSignalingTransport {
+  connect(params: {
+    roomCode: string;
+    peerId: string;
+    role: 'host' | 'guest';
+    displayName: string;
+  }): Promise<void>;
+  send(msg: SignalingMessage): void;
+  onMessage(cb: (msg: SignalingMessage) => void): () => void;
+  onClose(cb: (reason?: string) => void): () => void;
+  close(): void;
+  isConnected(): boolean;
+}
+
+/**
+ * 產生 6 位大寫防混淆房間碼（例：K7M9P2）
+ */
+export function generateRoomCode(): string {
+  const bytes = new Uint8Array(ROOM_CODE_LENGTH);
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < ROOM_CODE_LENGTH; i++) {
+      bytes[i] = Math.floor(Math.random() * 256);
+    }
+  }
+  let code = '';
+  for (let i = 0; i < ROOM_CODE_LENGTH; i++) {
+    code += ROOM_CODE_ALPHABET[bytes[i] % ROOM_CODE_ALPHABET.length];
+  }
+  return code;
+}
+
+/**
+ * 規範化使用者輸入的 6 位房間碼（去空白、轉大寫、過濾非字母數字）
+ */
+export function normalizeRoomCode(input: string): string {
+  return (input || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, ROOM_CODE_LENGTH);
+}
+
+export function isValidRoomCode(code: string): boolean {
+  const norm = normalizeRoomCode(code);
+  return norm.length === ROOM_CODE_LENGTH;
+}
+
+/**
+ * 產生 P2P 房間分享連結（僅帶 6 位房間碼與選用信令網址）
+ */
+export function buildP2PShareUrl(
+  roomCode: string,
+  signalingUrl?: string,
+  baseOrigin?: string
+): string {
+  const norm = normalizeRoomCode(roomCode);
+  const origin =
+    baseOrigin ||
+    (typeof window !== 'undefined' &&
+    window.location.origin &&
+    window.location.origin !== 'null' &&
+    !window.location.origin.startsWith('file:')
+      ? window.location.origin
+      : 'https://lumina-drift.local');
+  const url = new URL(origin);
+  url.searchParams.set('p2p', norm);
+  if (signalingUrl && signalingUrl.trim()) {
+    url.searchParams.set('sig', signalingUrl.trim());
+  }
+  return url.toString();
+}
+
+/**
+ * 從 URL 查詢參數解析 P2P 房間分享連結
+ */
+export function parseP2PShareParams(search: string): {
+  roomCode: string;
+  signalingUrl?: string;
+} | null {
+  try {
+    const params = new URLSearchParams(search.startsWith('?') ? search : `?${search}`);
+    const rawCode = params.get('p2p');
+    if (!rawCode) return null;
+    const roomCode = normalizeRoomCode(rawCode);
+    if (!isValidRoomCode(roomCode)) return null;
+    const sig = params.get('sig')?.trim() || undefined;
+    return { roomCode, ...(sig ? { signalingUrl: sig } : {}) };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 將使用者輸入的信令伺服器網址轉換成對應房間的 WebSocket URL
+ */
+export function buildSignalingWebSocketUrl(
+  baseUrl: string,
+  roomCode: string,
+  peerId: string,
+  role: 'host' | 'guest',
+  displayName: string
+): string {
+  const trimmed = baseUrl.trim().replace(/\/+$/, '');
+  if (!trimmed) {
+    throw new Error('Signaling URL is required');
+  }
+  let wsBase = trimmed;
+  if (/^https:\/\//i.test(wsBase)) {
+    wsBase = 'wss://' + wsBase.slice('https://'.length);
+  } else if (/^http:\/\//i.test(wsBase)) {
+    wsBase = 'ws://' + wsBase.slice('http://'.length);
+  } else if (!/^wss?:\/\//i.test(wsBase)) {
+    wsBase = `wss://${wsBase}`;
+  }
+  const url = new URL(`${wsBase}/room/${encodeURIComponent(normalizeRoomCode(roomCode))}`);
+  url.searchParams.set('peerId', peerId);
+  url.searchParams.set('role', role);
+  url.searchParams.set('name', displayName.slice(0, 32));
+  return url.toString();
+}
+
+/**
+ * 免費輕量信令 WebSocket 實作（搭配 Cloudflare Worker Durable Object 或任意相容 WS 信令服務）
+ */
+export class WebSocketSignalingTransport implements P2PSignalingTransport {
+  private ws: WebSocket | null = null;
+  private messageListeners = new Set<(msg: SignalingMessage) => void>();
+  private closeListeners = new Set<(reason?: string) => void>();
+  private pingTimer: ReturnType<typeof setInterval> | null = null;
+  private connected = false;
+
+  constructor(private readonly signalingUrl: string, private readonly connectTimeoutMs = 10_000) {}
+
+  public connect(params: {
+    roomCode: string;
+    peerId: string;
+    role: 'host' | 'guest';
+    displayName: string;
+  }): Promise<void> {
+    return new Promise((resolve, reject) => {
+      let wsUrl: string;
+      try {
+        wsUrl = buildSignalingWebSocketUrl(
+          this.signalingUrl,
+          params.roomCode,
+          params.peerId,
+          params.role,
+          params.displayName
+        );
+      } catch (err) {
+        reject(err);
+        return;
+      }
+
+      let settled = false;
+      const ws = new WebSocket(wsUrl);
+      this.ws = ws;
+
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        try {
+          ws.close();
+        } catch {
+          // ignore
+        }
+        reject(new Error('Signaling server connection timeout'));
+      }, this.connectTimeoutMs);
+
+      ws.onopen = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        this.connected = true;
+        this.send({
+          type: 'register',
+          roomCode: normalizeRoomCode(params.roomCode),
+          peerId: params.peerId,
+          role: params.role,
+          displayName: params.displayName,
+        });
+        this.pingTimer = setInterval(() => {
+          if (this.ws?.readyState === WebSocket.OPEN) {
+            this.send({ type: 'ping' });
+          }
+        }, 25_000);
+        resolve();
+      };
+
+      ws.onmessage = (event) => {
+        try {
+          const text = typeof event.data === 'string' ? event.data : '';
+          if (!text || text.length > MAX_SIGNAL_TEXT_BYTES) return;
+          const msg = JSON.parse(text) as SignalingMessage;
+          if (msg.type === 'pong') return;
+          for (const cb of this.messageListeners) cb(msg);
+        } catch {
+          // ignore malformed signaling packet
+        }
+      };
+
+      ws.onerror = () => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          reject(new Error('Failed to connect to signaling server'));
+        }
+      };
+
+      ws.onclose = (ev) => {
+        this.connected = false;
+        if (this.pingTimer) {
+          clearInterval(this.pingTimer);
+          this.pingTimer = null;
+        }
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          reject(new Error(ev.reason || 'Signaling socket closed'));
+          return;
+        }
+        for (const cb of this.closeListeners) cb(ev.reason || 'closed');
+      };
+    });
+  }
+
+  public send(msg: SignalingMessage): void {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    const text = JSON.stringify(msg);
+    // 嚴格確保零畫布流量：信令層禁止發送大於 32 KB 的封包
+    if (text.length > MAX_SIGNAL_TEXT_BYTES) {
+      throw new Error(`Signaling payload exceeded ${MAX_SIGNAL_TEXT_BYTES} bytes`);
+    }
+    this.ws.send(text);
+  }
+
+  public onMessage(cb: (msg: SignalingMessage) => void): () => void {
+    this.messageListeners.add(cb);
+    return () => this.messageListeners.delete(cb);
+  }
+
+  public onClose(cb: (reason?: string) => void): () => void {
+    this.closeListeners.add(cb);
+    return () => this.closeListeners.delete(cb);
+  }
+
+  public close(): void {
+    this.connected = false;
+    if (this.pingTimer) {
+      clearInterval(this.pingTimer);
+      this.pingTimer = null;
+    }
+    if (this.ws) {
+      try {
+        this.ws.close();
+      } catch {
+        // ignore
+      }
+      this.ws = null;
+    }
+  }
+
+  public isConnected(): boolean {
+    return this.connected && this.ws?.readyState === WebSocket.OPEN;
+  }
+}
+
+/**
+ * 輕量記憶體內信令匯流排（用於單元測試與同程序雙實例驗證，不需任何網路）
+ */
+export class InMemorySignalingHub {
+  private rooms = new Map<
+    string,
+    Map<string, { role: 'host' | 'guest'; displayName: string; deliver: (msg: SignalingMessage) => void }>
+  >();
+
+  public createTransport(maxPeers = 6): P2PSignalingTransport {
+    const hub = this;
+    let joinedRoom: string | null = null;
+    let joinedPeerId: string | null = null;
+    let connected = false;
+    const msgListeners = new Set<(msg: SignalingMessage) => void>();
+    const closeListeners = new Set<(reason?: string) => void>();
+
+    const deliver = (msg: SignalingMessage) => {
+      for (const cb of msgListeners) cb(msg);
+    };
+
+    return {
+      async connect(params) {
+        const roomCode = normalizeRoomCode(params.roomCode);
+        let room = hub.rooms.get(roomCode);
+        if (params.role === 'host') {
+          if (!room) {
+            room = new Map();
+            hub.rooms.set(roomCode, room);
+          }
+        } else if (!room || room.size === 0) {
+          deliver({ type: 'room_error', code: 'ROOM_NOT_FOUND', message: 'Room not found' });
+          throw new Error('Room not found');
+        }
+        if (room.size >= maxPeers) {
+          deliver({ type: 'room_error', code: 'ROOM_FULL', message: 'Room is full' });
+          throw new Error('Room is full');
+        }
+        joinedRoom = roomCode;
+        joinedPeerId = params.peerId;
+        connected = true;
+
+        // 通知既有成員有新成員加入，也告知新成員既有房主資訊
+        for (const [existingId, info] of room) {
+          info.deliver({
+            type: 'peer_joined',
+            roomCode,
+            peerId: params.peerId,
+            role: params.role,
+            displayName: params.displayName,
+          });
+          deliver({
+            type: 'peer_joined',
+            roomCode,
+            peerId: existingId,
+            role: info.role,
+            displayName: info.displayName,
+          });
+        }
+        room.set(params.peerId, { role: params.role, displayName: params.displayName, deliver });
+      },
+      send(msg) {
+        if (!connected || !joinedRoom) return;
+        const text = JSON.stringify(msg);
+        if (text.length > MAX_SIGNAL_TEXT_BYTES) {
+          throw new Error(`Signaling payload exceeded ${MAX_SIGNAL_TEXT_BYTES} bytes`);
+        }
+        const room = hub.rooms.get(joinedRoom);
+        if (!room) return;
+        if (msg.type === 'signal') {
+          const target = room.get(msg.toPeerId);
+          target?.deliver(msg);
+        }
+      },
+      onMessage(cb) {
+        msgListeners.add(cb);
+        return () => msgListeners.delete(cb);
+      },
+      onClose(cb) {
+        closeListeners.add(cb);
+        return () => closeListeners.delete(cb);
+      },
+      close() {
+        if (!connected) return;
+        connected = false;
+        if (joinedRoom && joinedPeerId) {
+          const room = hub.rooms.get(joinedRoom);
+          if (room) {
+            room.delete(joinedPeerId);
+            for (const info of room.values()) {
+              info.deliver({ type: 'peer_left', roomCode: joinedRoom, peerId: joinedPeerId });
+            }
+            if (room.size === 0) hub.rooms.delete(joinedRoom);
+          }
+        }
+        for (const cb of closeListeners) cb('closed');
+      },
+      isConnected() {
+        return connected;
+      },
+    };
+  }
+}
