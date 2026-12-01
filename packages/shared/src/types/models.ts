@@ -83,8 +83,17 @@ export interface LayerMeta {
    * On a cel (a child of an animation folder): how many timeline frames it stays on screen, and
    * ref = the cel it shows instead of itself (reusing one drawing; such entries are empty groups).
    * mark = key (○) / inbetween (●) cel badge; note = short per-cel memo shown in tooltips.
+   * gapBefore = empty timeline frames before this cel starts (shifts this clip/folder right).
+   * clipBreak = explicit CSP-style track clip split boundary immediately before this cel.
    */
-  cel?: { hold?: number; ref?: string; mark?: CelMark; note?: string };
+  cel?: {
+    hold?: number;
+    ref?: string;
+    mark?: CelMark;
+    note?: string;
+    gapBefore?: number;
+    clipBreak?: boolean;
+  };
   /** Non-destructive keyframe transform track (supports interpolation & joint pivot) */
   keyframes?: TransformKeyframe[];
   /** On a group: 2D camera framing box whose motion is driven by `keyframes` */

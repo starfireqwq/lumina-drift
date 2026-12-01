@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import {
   drawingStops, scrubStopIndex,
   AnimationEngine, AnimationTrack, MAX_FLIP_SPAN, MAX_HOLD, MAX_ONION, MAX_TIMELINE_FRAMES, ONION_MODES, OnionSkinConfig, TIMELINE_SLACK, celLayerOf, entryIndexAt, entryStart,
-  formatTimecode, parseTimecode, planRepeatCels, removeTimelineLabel, trackLength, upsertTimelineLabel, upsertTransformKeyframe, removeTransformKeyframe, type OnionMode, type TimecodeMode,
+  formatTimecode, parseTimecode, planMergeTrackClips, planMoveTrackClip, planRepeatCels, planSplitTrackClip, removeTimelineLabel, trackClipsOf, trackLength, upsertTimelineLabel, upsertTransformKeyframe, removeTransformKeyframe, type AnimationClip, type OnionMode, type TimecodeMode,
 } from '../engine/AnimationEngine';
 import {
   clearLightTable,
@@ -35,8 +35,8 @@ import {
   type TransformKeyframe,
 } from '@atelier/shared';
 import {
-  Camera, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Copy, Download, Eye, EyeOff, Film, Folder, Headphones, Lamp, ListOrdered, Loader2, MessageSquare, Minus, Music, Pause, Play, Plus,
-  Repeat, Repeat2, SkipBack, SkipForward, SlidersHorizontal, Tag, Trash2, Users, Volume2, VolumeX, X,
+  Camera, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Copy, Download, Eye, EyeOff, Film, Folder, Headphones, Lamp, Link2, ListOrdered, Loader2, MessageSquare, Minus, Music, Pause, Play, Plus,
+  Repeat, Repeat2, Scissors, SkipBack, SkipForward, SlidersHorizontal, Tag, Trash2, Users, Volume2, VolumeX, X,
 } from 'lucide-react';
 import { AtelierModal, modalButton } from './AtelierModal';
 import { AtelierSwitch } from './AtelierSwitch';
@@ -46,6 +46,7 @@ import { AudioWaveformCanvas } from './AudioWaveformCanvas';
 import { OverlayPresence } from './OverlayPresence';
 import { usePhoneLayout } from './workspace/dockStore';
 import { getUserColor } from '../utils/userColors';
+import { getPaletteContrastColor } from '../utils/layerColorDisplay';
 import { useI18n } from '../context/I18nContext';
 import { isReducedMotion } from '../theme/motion';
 
@@ -116,6 +117,14 @@ interface AnimationTimelineBarProps {
    * later (earlier if negative). Other cels keep their frames; a gap shows the drawing before it.
    */
   onPlaceEntries: (entryIds: string[], folderId: string, delta: number) => void;
+  /** Drag an entire animation folder clip (or the whole unsplit animation folder) left/right on the timeline */
+  onMoveTrackClip?: (folderId: string, clipIndex: number, delta: number) => void;
+  /** Split a track clip at `frame` into two independently draggable clips (CSP-style) */
+  onSplitTrackClip?: (folderId: string, frame: number) => void;
+  /** Merge a split clip with its preceding clip */
+  onMergeTrackClips?: (folderId: string, rightClipIndex: number) => void;
+  /** Effective per-cel palette color tags (resolved from cel or parent animation folder) */
+  celPaletteColors?: Record<string, string | null>;
   /** Ctrl+C on the timeline: these entries of that track */
   onCopyEntries: (folderId: string, entryIds: string[]) => void;
   /** Ctrl+V on the timeline: the copied entries, the first one on `frame` of that track */
@@ -199,7 +208,7 @@ interface AnimationTimelineBarProps {
 const TRACK_LABEL_WIDTH = 96;
 const CELL = 36; // px per timeline frame
 const RULER_HEIGHT = 20;
-const ROW = 50;
+const ROW = 58;
 const PANEL_LEAVE_MS = 110;
 const TIMELINE_LEAVE_MS = 200;
 /** The chip beside each onion skin look, in the "before" colour: flat, shaded light to dark, or the drawing's own greys */
@@ -236,7 +245,7 @@ const AnimThumbImg: React.FC<{
 export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.memo(({
   engine, isOpen, onClose, tracks, activeFolderId, thumbnails = EMPTY_THUMBS, subscribeThumbnails, getThumbnailsSnapshot, ownerNames, can,
   onCreateFolder, onAddFrame, onDuplicateFrame, onReuseCel, onAddBlank, onKeyframePanelChange, onDeleteFrame, onMoveFrame, onSetHold, onUpdateCelMeta, onUpdateLabels, onRepeatEntries, onRenameInOrder, onJumpKeyframe, onToggleShared, onFpsChange,
-  onSelectCell, planExport, planCelExport, onPlaceEntries, onCopyEntries, onPasteEntries, onSetEntryHold, ripple, onToggleRipple,
+  onSelectCell, planExport, planCelExport, onPlaceEntries, onMoveTrackClip, onSplitTrackClip, onMergeTrackClips, celPaletteColors, onCopyEntries, onPasteEntries, onSetEntryHold, ripple, onToggleRipple,
   timelineLength, lengthIsSet, onSetLength, lightTable, onUpdateLightTable,
   pegEdit = false, onPegEditChange, pegSide = 'prev', onPegSideChange,
   activeLayer, canvasWidth = 1920, canvasHeight = 1080, onUpdateLayerKeyframes,
@@ -249,11 +258,12 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
   const isPhone = usePhoneLayout();
   const trackLabelWidth = isPhone ? 72 : TRACK_LABEL_WIDTH;
   const [phoneDrawerOpen, setPhoneDrawerOpen] = useState(false);
-  // Drag a cel (or the selected cels) to other frames or another track, or its right edge to change how long it stays
+  // Drag a cel (or the selected cels), drag a cel's right edge to change hold, or drag a track clip bar to move the whole clip/folder
   const [drag, setDrag] = useState<null | {
-    entryId: string; ids: string[]; fromFolderId: string; mode: 'move' | 'hold'; startX: number; startY: number; started: boolean;
-    /** Frame under the pointer when the drag began; the cels move by (frame under the pointer − this) */
+    entryId: string; ids: string[]; fromFolderId: string; mode: 'move' | 'hold' | 'clip'; startX: number; startY: number; started: boolean;
+    /** Frame under the pointer when the drag began; the cels/clip move by (frame under the pointer − this) */
     downFrame: number; folderId: string; delta: number; hold: number; origHold: number; origStart: number;
+    clipIndex: number; clipStartFrame: number; clipEndFrame: number;
   }>(null);
   const rootRef = useRef<HTMLDivElement>(null);
   // Multi-selection (one track): Ctrl / ⌘ / Shift + click, or the 多選 toggle on touch screens
@@ -332,7 +342,7 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
   const [bezierDragIdx, setBezierDragIdx] = useState<null | 1 | 2>(null);
   const [gridViewport, setGridViewport] = useState({ left: 0, width: 960 });
   const [showExportModal, setShowExportModal] = useState(false);
-  const [celMenu, setCelMenu] = useState<{ entryId: string; x: number; y: number } | null>(null);
+  const [celMenu, setCelMenu] = useState<{ entryId: string; folderId: string; frame: number; clipIndex: number; x: number; y: number } | null>(null);
   const [noteModal, setNoteModal] = useState<{ entryId: string; label: string; text: string } | null>(null);
   const [labelModal, setLabelModal] = useState<{ frame: number; text: string; existing: boolean } | null>(null);
   const [repeatModal, setRepeatModal] = useState<{ folderId: string; entryIds: string[]; mode: 'count' | 'toEnd'; count: number; busy: boolean } | null>(null);
@@ -421,6 +431,18 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
       if (!d) return;
       if (!d.started && Math.hypot(e.clientX - d.startX, e.clientY - d.startY) < 5) return;
       const { t, row } = at(e);
+      if (d.mode === 'clip') {
+        const el = gridRef.current!;
+        const r = el.getBoundingClientRect();
+        if (e.clientX > r.right - 28) el.scrollLeft += CELL;
+        else if (e.clientX < r.left + trackLabelWidth + 28) el.scrollLeft = Math.max(0, el.scrollLeft - CELL);
+        const fromEntries = tracks.find((tr) => tr.folderId === d.fromFolderId)?.entries ?? [];
+        const rawDelta = Math.floor(t) - d.downFrame;
+        const planned = planMoveTrackClip(fromEntries, d.clipIndex, rawDelta);
+        const clampedDelta = planned ? planned.clampedDelta : 0;
+        setDrag({ ...d, started: true, delta: clampedDelta });
+        return;
+      }
       if (d.mode === 'hold') {
         // Long holds: the grid scrolls on when the edge is dragged near its sides
         const el = gridRef.current!;
@@ -449,6 +471,10 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
       // is no click at all, so the flag must not wait for one (it used to eat the next real click)
       suppressClickRef.current = true;
       setTimeout(() => { suppressClickRef.current = false; }, 0);
+      if (d.mode === 'clip') {
+        if (d.delta !== 0) onMoveTrackClip?.(d.fromFolderId, d.clipIndex, d.delta);
+        return;
+      }
       if (d.mode === 'hold') {
         if (d.hold !== d.origHold) onSetEntryHold(d.entryId, d.hold);
         return;
@@ -463,7 +489,7 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onUp);
     };
-  }, [dragging, tracks, can.addableFolderIds, onPlaceEntries, onSetEntryHold, showLabelRow, showKfRow, trackLabelWidth]);
+  }, [dragging, tracks, can.addableFolderIds, onPlaceEntries, onMoveTrackClip, onSetEntryHold, showLabelRow, showKfRow, trackLabelWidth]);
 
   // Dismiss cel context menu on outside click or Escape
   useEffect(() => {
@@ -508,6 +534,35 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
       entryId: entry.id, ids: group, fromFolderId: track.folderId, folderId: track.folderId, delta: 0, downFrame,
       mode, startX: e.clientX, startY: e.clientY, started: false,
       hold: entry.hold, origHold: entry.hold, origStart: entryStart(track.entries, index),
+      clipIndex: -1, clipStartFrame: 0, clipEndFrame: 0,
+    });
+  };
+
+  const startClipDrag = (e: React.PointerEvent, track: AnimationTrack, clip: AnimationClip) => {
+    if (e.button > 0) return;
+    if (!can.editableEntryIds.has(clip.firstEntryId)) return;
+    e.stopPropagation();
+    const grid = gridRef.current;
+    const downFrame = grid
+      ? Math.floor((e.clientX - grid.getBoundingClientRect().left + grid.scrollLeft - trackLabelWidth) / CELL)
+      : clip.startFrame;
+    setDrag({
+      entryId: clip.firstEntryId,
+      ids: clip.entryIds,
+      fromFolderId: track.folderId,
+      folderId: track.folderId,
+      delta: 0,
+      downFrame,
+      mode: 'clip',
+      startX: e.clientX,
+      startY: e.clientY,
+      started: false,
+      hold: 1,
+      origHold: 1,
+      origStart: clip.startFrame,
+      clipIndex: clip.clipIndex,
+      clipStartFrame: clip.startFrame,
+      clipEndFrame: clip.endFrame,
     });
   };
 
@@ -593,7 +648,13 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
 
   // Frames shown: the timeline plus room after it to put cels on (Krita shows empty frames too);
   // a cel's edge dragged past the end makes room as it goes
-  const dragEnd = drag?.started && drag.mode === 'hold' ? drag.origStart + drag.hold : 0;
+  const dragEnd = drag?.started
+    ? drag.mode === 'hold'
+      ? drag.origStart + drag.hold
+      : drag.mode === 'clip'
+        ? Math.max(0, drag.clipEndFrame + drag.delta)
+        : 0
+    : 0;
   const shownLength = Math.min(MAX_TIMELINE_FRAMES, Math.max(length, dragEnd)) + TIMELINE_SLACK;
   const timeAt = (e: React.MouseEvent<HTMLElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
@@ -1329,6 +1390,37 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
                 >
                   <ListOrdered className="h-3.5 w-3.5" />{t.animation.renameInOrder}
                 </button>
+                {(() => {
+                  const canSplitAtTime = Boolean(activeFolderId && onSplitTrackClip && planSplitTrackClip(entries, time));
+                  const activeClips = trackClipsOf(entries);
+                  const activeClipIdx = activeClips.findIndex((c) => time >= c.startFrame && time < c.endFrame);
+                  const mergeTargetIdx = activeClipIdx > 0 ? activeClipIdx : activeClipIdx === 0 && activeClips.length > 1 ? 1 : -1;
+                  const canMergeAtTime = Boolean(activeFolderId && onMergeTrackClips && mergeTargetIdx > 0);
+                  return (
+                    <>
+                      <button
+                        type="button"
+                        data-testid="timeline-split-clip-btn"
+                        disabled={!canSplitAtTime}
+                        title={t.animation.splitClipTooltip}
+                        onClick={() => activeFolderId && onSplitTrackClip?.(activeFolderId, time)}
+                        className={iconBtn}
+                      >
+                        <Scissors className="h-3.5 w-3.5" />{t.animation.splitClip}
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="timeline-merge-clips-btn"
+                        disabled={!canMergeAtTime}
+                        title={t.animation.mergeClipsTooltip}
+                        onClick={() => activeFolderId && mergeTargetIdx > 0 && onMergeTrackClips?.(activeFolderId, mergeTargetIdx)}
+                        className={iconBtn}
+                      >
+                        <Link2 className="h-3.5 w-3.5" />{t.animation.mergeClips}
+                      </button>
+                    </>
+                  );
+                })()}
                 <span className="mx-1 h-4 w-px shrink-0 bg-neutral-800" />
                 {current
                   ? holdStepper(t.animation.celHoldFrames, current.hold, (n) => onSetHold(Math.max(1, Math.min(MAX_HOLD, n))), canEditEntry)
@@ -1521,14 +1613,31 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
               {tracks.map((track) => {
                 const isActive = track.folderId === activeFolderId;
                 const owner = ownerNames[track.ownerId ?? ''] ?? '';
-                const color = getUserColor(track.ownerId).hex;
+                const folderPaletteColor = track.paletteColor || null;
+                const color = folderPaletteColor || getUserColor(track.ownerId).hex;
+                const clips = trackClipsOf(track.entries);
+                const clipIndexOfEntry = new Map<string, number>();
+                for (const c of clips) {
+                  for (const eid of c.entryIds) clipIndexOfEntry.set(eid, c.clipIndex);
+                }
                 return (
                   <div key={track.folderId} className={`flex border-b border-neutral-800/70 ${isActive ? 'bg-rose-950/20' : ''}`} style={{ height: ROW }}>
                     <button type="button" onClick={() => onSelectCell(track.folderId, time)} aria-pressed={isActive}
                       aria-label={`${track.name} (${owner}${track.shared ? ` · ${t.animation.trackShared}` : ''})`}
-                      className={`sticky left-0 z-10 flex shrink-0 flex-col justify-center border-r border-l-2 border-neutral-800 bg-neutral-950 px-1.5 text-left ${isActive ? 'text-white' : 'text-neutral-400'}`}
-                      style={{ width: trackLabelWidth, borderLeftColor: color }}>
-                      <span className="truncate text-[11px] font-bold">{track.name}</span>
+                      data-testid={`timeline-track-label-${track.folderId}`}
+                      data-palette-color={folderPaletteColor ?? ''}
+                      className={`sticky left-0 z-10 flex shrink-0 flex-col justify-center border-r border-l-4 border-neutral-800 bg-neutral-950 px-1.5 text-left ${isActive ? 'text-white' : 'text-neutral-400'}`}
+                      style={{
+                        width: trackLabelWidth,
+                        borderLeftColor: color,
+                        backgroundColor: folderPaletteColor ? `${folderPaletteColor}18` : undefined,
+                      }}>
+                      <span className="flex items-center gap-1 truncate text-[11px] font-bold">
+                        {folderPaletteColor && (
+                          <span aria-hidden className="h-2 w-2 shrink-0 rounded-full ring-1 ring-black/40" style={{ backgroundColor: folderPaletteColor }} />
+                        )}
+                        <span className="truncate">{track.name}</span>
+                      </span>
                       <span className="truncate text-[9px] text-neutral-500">{owner}{track.shared ? `・${t.animation.trackShared}` : ''}・{trackLength(track.entries)}</span>
                     </button>
                     <div className="relative" style={{ width: shownLength * CELL }}
@@ -1538,20 +1647,109 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
                           return;
                         }
                         // An empty frame (not a cel) clears the selection
-                        if (!(e.target as HTMLElement).closest('[data-entry]')) setSelection(null);
+                        if (!(e.target as HTMLElement).closest('[data-entry], [data-clip-bar]')) setSelection(null);
                         onSelectCell(track.folderId, timeAt(e));
                       }}>
+                      {/* CSP-style Track Clip containers & draggable top header bars (moves the entire folder/clip on the timeline) */}
+                      {clips.map((clip) => {
+                        if (clip.endFrame - 1 < visFrameStart || clip.startFrame > visFrameEnd) return null;
+                        const clipSpan = Math.max(1, clip.endFrame - clip.startFrame);
+                        const clipEditable = can.editableEntryIds.has(clip.firstEntryId);
+                        const isDraggingThisClip =
+                          drag?.started &&
+                          drag.mode === 'clip' &&
+                          drag.fromFolderId === track.folderId &&
+                          drag.clipIndex === clip.clipIndex;
+                        const clipAccent = folderPaletteColor || '#6366F1';
+                        const headerText = getPaletteContrastColor(clipAccent);
+                        const leftPx = clip.startFrame * CELL + (clip.clipIndex > 0 ? 1 : 0);
+                        const widthPx = Math.max(CELL - 2, clipSpan * CELL - (clip.clipIndex > 0 ? 2 : 1));
+                        return (
+                          <React.Fragment key={`clip-${track.folderId}-${clip.clipIndex}-${clip.firstEntryId}`}>
+                            <div
+                              data-clip-bar
+                              data-testid={`timeline-clip-${track.folderId}-${clip.clipIndex}`}
+                              data-clip-start={clip.startFrame}
+                              data-clip-end={clip.endFrame}
+                              style={{
+                                left: leftPx,
+                                width: widthPx,
+                                backgroundColor: folderPaletteColor ? `${folderPaletteColor}24` : 'rgba(99, 102, 241, 0.12)',
+                                borderColor: folderPaletteColor ? `${folderPaletteColor}80` : 'rgba(115, 115, 115, 0.5)',
+                              }}
+                              className={`pointer-events-none absolute top-0.5 bottom-0.5 rounded-md border transition-opacity ${
+                                isDraggingThisClip ? 'opacity-40' : ''
+                              }`}
+                            />
+                            <div
+                              data-clip-bar
+                              data-clip-drag-handle
+                              data-testid={`timeline-clip-handle-${track.folderId}-${clip.clipIndex}`}
+                              title={t.animation.dragClipHint}
+                              onPointerDown={(ev) => startClipDrag(ev, track, clip)}
+                              onContextMenu={(ev) => {
+                                ev.preventDefault();
+                                ev.stopPropagation();
+                                const grid = gridRef.current;
+                                const clickedFrame = grid
+                                  ? Math.max(clip.startFrame, Math.min(clip.endFrame - 1, Math.floor((ev.clientX - grid.getBoundingClientRect().left + grid.scrollLeft - trackLabelWidth) / CELL)))
+                                  : clip.startFrame;
+                                const hitIdx = entryIndexAt(track.entries, clickedFrame);
+                                const hitEntry = track.entries[hitIdx] ?? track.entries[clip.startIndex];
+                                if (!hitEntry) return;
+                                onSelectCell(track.folderId, clickedFrame);
+                                setCelMenu({
+                                  entryId: hitEntry.id,
+                                  folderId: track.folderId,
+                                  frame: clickedFrame,
+                                  clipIndex: clip.clipIndex,
+                                  x: ev.clientX,
+                                  y: ev.clientY,
+                                });
+                              }}
+                              style={{
+                                left: leftPx,
+                                width: widthPx,
+                                backgroundColor: folderPaletteColor ? `${folderPaletteColor}CC` : 'rgba(99, 102, 241, 0.55)',
+                                color: folderPaletteColor ? headerText : '#F5F5F5',
+                                touchAction: clipEditable ? 'none' : undefined,
+                              }}
+                              className={`absolute top-0.5 z-10 flex h-3.5 items-center gap-1 overflow-hidden rounded-t-[5px] px-1.5 text-[9px] font-bold leading-none select-none ${
+                                clipEditable ? 'cursor-grab active:cursor-grabbing hover:brightness-110' : 'opacity-75'
+                              } ${isDraggingThisClip ? 'opacity-40' : ''}`}
+                            >
+                              <span className="truncate">{clips.length > 1 ? `${track.name} #${clip.clipIndex + 1}` : track.name}</span>
+                            </div>
+                          </React.Fragment>
+                        );
+                      })}
+                      {/* Ghost drop target while dragging an entire animation folder clip */}
+                      {drag?.started && drag.mode === 'clip' && drag.fromFolderId === track.folderId && (
+                        <div
+                          aria-hidden
+                          data-testid="timeline-clip-drag-ghost"
+                          className="pointer-events-none absolute top-0.5 bottom-0.5 z-20 flex items-start justify-end rounded-md border-2 border-dashed border-amber-400 bg-amber-400/20 px-1 pt-0.5"
+                          style={{
+                            left: Math.max(0, (drag.clipStartFrame + drag.delta) * CELL),
+                            width: Math.max(CELL, (drag.clipEndFrame - drag.clipStartFrame) * CELL),
+                          }}
+                        >
+                          <span className="rounded bg-amber-500 px-1 font-mono text-[9px] font-bold text-black">
+                            {drag.delta > 0 ? `+${drag.delta}f` : `${drag.delta}f`}
+                          </span>
+                        </div>
+                      )}
                       {/* Where the dragged cels will land */}
                       {drag?.started && drag.mode === 'move' && drag.folderId === track.folderId && (() => {
                         const from = tracks.find((tr) => tr.folderId === drag.fromFolderId)?.entries ?? [];
                         return from.map((x, i) => (drag.ids.includes(x.id) ? (
-                          <div key={`drop-${x.id}`} aria-hidden className="pointer-events-none absolute top-1 bottom-1 z-20 rounded-md border-2 border-dashed border-amber-400 bg-amber-400/15"
+                          <div key={`drop-${x.id}`} aria-hidden className="pointer-events-none absolute top-[15px] bottom-1 z-20 rounded-md border-2 border-dashed border-amber-400 bg-amber-400/15"
                             style={{ left: (entryStart(from, i) + drag.delta) * CELL + 1, width: x.hold * CELL - 2 }} />
                         ) : null));
                       })()}
                       {track.entries.map((e, i) => {
                         const start = entryStart(track.entries, i);
-                        const isDragged = drag?.started && drag.ids.includes(e.id);
+                        const isDragged = drag?.started && drag.mode !== 'clip' && drag.ids.includes(e.id);
                         const hold = isDragged && drag.mode === 'hold' ? drag.hold : e.hold;
                         if (!isDragged && (start + hold - 1 < visFrameStart || start > visFrameEnd)) return null;
                         const shownId = celLayerOf(e);
@@ -1559,6 +1757,8 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
                         const onion = isActive ? onionMarks.get(e.id) : undefined;
                         const editable = can.editableEntryIds.has(e.id);
                         const isSelected = selection?.folderId === track.folderId && selection.ids.has(e.id);
+                        const celPaletteColor = celPaletteColors?.[e.id] ?? folderPaletteColor;
+                        const entryClipIdx = clipIndexOfEntry.get(e.id) ?? 0;
                         // A reuse whose drawing was deleted shows nothing too, but by accident: it is flagged
                         const broken = e.ref === '' && !e.blank;
                         const tooltipParts: string[] = [];
@@ -1568,21 +1768,38 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
                         if (broken) tooltipParts.push(t.animation.missingCel);
                         const celTooltip = tooltipParts.length > 0 ? tooltipParts.join(' · ') : undefined;
                         return (
-                          <div key={e.id} data-entry data-entry-id={e.id} data-blank={e.blank ? '' : undefined} data-mark={e.mark ?? undefined} onPointerDown={(ev) => startDrag(ev, track, i)}
+                          <div key={e.id} data-entry data-entry-id={e.id} data-blank={e.blank ? '' : undefined} data-mark={e.mark ?? undefined}
+                            data-palette-color={celPaletteColor ?? ''}
+                            onPointerDown={(ev) => startDrag(ev, track, i)}
                             onClick={(ev) => { if (!suppressClickRef.current && pickForSelection(ev, track, e.id)) ev.stopPropagation(); }}
                             onContextMenu={(ev) => {
                               ev.preventDefault();
                               ev.stopPropagation();
-                              onSelectCell(track.folderId, start);
-                              setCelMenu({ entryId: e.id, x: ev.clientX, y: ev.clientY });
+                              const grid = gridRef.current;
+                              const clickedFrame = grid
+                                ? Math.max(start, Math.min(start + hold - 1, Math.floor((ev.clientX - grid.getBoundingClientRect().left + grid.scrollLeft - trackLabelWidth) / CELL)))
+                                : start;
+                              onSelectCell(track.folderId, clickedFrame);
+                              setCelMenu({
+                                entryId: e.id,
+                                folderId: track.folderId,
+                                frame: clickedFrame,
+                                clipIndex: entryClipIdx,
+                                x: ev.clientX,
+                                y: ev.clientY,
+                              });
                             }}
                             aria-selected={isSelected}
                             aria-label={`${track.name} #${start + 1}: ${e.blank ? t.animation.blankFrame : broken ? t.animation.missingCel : e.label} (${e.hold})${e.mark === 'key' ? ` ${t.animation.celMarkKey}` : e.mark === 'inbetween' ? ` ${t.animation.celMarkInbetween}` : ''}${e.note ? ` · ${e.note}` : ''}`}
                             title={celTooltip}
-                            className={`absolute top-1 bottom-1 flex flex-col overflow-hidden rounded-md border ${
+                            className={`absolute top-[15px] bottom-1 flex flex-col overflow-hidden rounded-md border ${
                               isSelected ? 'border-sky-400 ring-2 ring-sky-400/70' : isCurrent ? 'border-rose-400 ring-2 ring-rose-500/70' : broken ? 'border-amber-500/80' : onion === 'prev' ? 'border-red-500/70' : onion === 'next' ? 'border-emerald-500/70' : 'border-neutral-700'
                             } ${e.blank ? 'atelier-blank-cel border-dashed' : e.ref !== undefined ? 'border-dashed bg-neutral-800/60' : 'bg-neutral-900'} ${editable ? 'cursor-grab' : ''} ${isDragged && drag.mode === 'move' ? 'opacity-40' : ''}`}
-                            style={{ left: start * CELL + 1, width: hold * CELL - 2 }}>
+                            style={{
+                              left: start * CELL + 1,
+                              width: hold * CELL - 2,
+                              backgroundColor: !e.blank && celPaletteColor ? `${celPaletteColor}22` : undefined,
+                            }}>
                             {editable && (
                               <span data-hold-handle title={t.animation.celHoldFrames} aria-hidden style={{ touchAction: 'none' }}
                                 className={`absolute inset-y-0 right-0 z-10 cursor-ew-resize hover:bg-amber-400/40 ${
@@ -1593,7 +1810,7 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
                               <span className="absolute right-2 top-3.5 z-10 rounded bg-amber-500 px-1 font-mono text-[9px] font-bold text-black">{hold}</span>
                             )}
                             <span data-drag-handle style={editable ? { touchAction: 'none' } : undefined}
-                              className="flex h-3.5 shrink-0 items-center gap-0.5 truncate px-0.5 text-[9px] font-bold text-neutral-300">
+                              className="flex h-3.5 shrink-0 items-center gap-0.5 truncate px-0.5 text-[9px] font-bold text-neutral-200">
                               {e.ref !== undefined && !e.blank && <Repeat className={`h-2.5 w-2.5 shrink-0 ${broken ? 'text-amber-400' : 'text-sky-300'}`} />}
                               {e.isGroup && e.ref === undefined && <Folder className="h-2.5 w-2.5 shrink-0" />}
                               {isActive && lightTable.enabled && shownId && lightNow.has(shownId) && <Lamp aria-label={t.animation.lightTable} className="h-2.5 w-2.5 shrink-0 text-amber-300" />}
@@ -1617,7 +1834,7 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
                                 {shownId && <AnimThumbImg layerId={shownId} thumbnails={thumbnails} subscribeThumbnails={subscribeThumbnails} getThumbnailsSnapshot={getThumbnailsSnapshot} className="pointer-events-none h-full w-full object-contain" />}
                               </span>
                             )}
-                            <span className="h-1 shrink-0" style={{ backgroundColor: onion === 'prev' ? onionSkin.prevColor : onion === 'next' ? onionSkin.nextColor : getUserColor(e.ownerId).hex, opacity: onion ? 1 : 0.7 }} />
+                            <span className="h-1 shrink-0" style={{ backgroundColor: onion === 'prev' ? onionSkin.prevColor : onion === 'next' ? onionSkin.nextColor : (celPaletteColor || getUserColor(e.ownerId).hex), opacity: onion || celPaletteColor ? 1 : 0.7 }} />
                           </div>
                         );
                       })}
@@ -1820,19 +2037,43 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
       <OverlayPresence open={Boolean(celMenu)}>
         {(() => {
           if (!celMenu) return null;
-          const menuEntry = tracks.flatMap((tr) => tr.entries).find((x) => x.id === celMenu.entryId);
-          if (!menuEntry) return null;
+          const menuTrack = tracks.find((tr) => tr.folderId === celMenu.folderId);
+          const menuEntry = menuTrack?.entries.find((x) => x.id === celMenu.entryId);
+          if (!menuTrack || !menuEntry) return null;
           const menuEditable = can.editableEntryIds.has(menuEntry.id);
-          const left = typeof window !== 'undefined' ? Math.min(window.innerWidth - 184, Math.max(8, celMenu.x)) : celMenu.x;
-          const top = typeof window !== 'undefined' ? Math.min(window.innerHeight - 196, Math.max(8, celMenu.y)) : celMenu.y;
+          const menuClips = trackClipsOf(menuTrack.entries);
+          const canSplitHere = Boolean(menuEditable && onSplitTrackClip && planSplitTrackClip(menuTrack.entries, celMenu.frame));
+          const mergeTargetIdx = celMenu.clipIndex > 0 ? celMenu.clipIndex : celMenu.clipIndex === 0 && menuClips.length > 1 ? 1 : -1;
+          const canMergeHere = Boolean(menuEditable && onMergeTrackClips && mergeTargetIdx > 0);
+          const left = typeof window !== 'undefined' ? Math.min(window.innerWidth - 196, Math.max(8, celMenu.x)) : celMenu.x;
+          const top = typeof window !== 'undefined' ? Math.min(window.innerHeight - 280, Math.max(8, celMenu.y)) : celMenu.y;
           const itemCls = 'flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-neutral-200 hover:bg-neutral-800 disabled:opacity-40 disabled:hover:bg-transparent';
           return (
             <div
               data-cel-menu
               role="menu"
               style={{ left, top }}
-              className="atelier-tl-row fixed z-50 w-44 rounded-xl border border-neutral-700/90 bg-neutral-900/95 p-1 shadow-2xl backdrop-blur"
+              className="atelier-tl-row fixed z-50 w-48 rounded-xl border border-neutral-700/90 bg-neutral-900/95 p-1 shadow-2xl backdrop-blur"
             >
+              <button type="button" role="menuitem" disabled={!canSplitHere} className={itemCls}
+                data-testid="cel-menu-split-clip"
+                onClick={() => {
+                  onSplitTrackClip?.(menuTrack.folderId, celMenu.frame);
+                  setCelMenu(null);
+                }}>
+                <Scissors className="h-3.5 w-3.5 shrink-0 text-amber-300" />
+                <span className="flex-1 truncate">{t.animation.splitClip}</span>
+              </button>
+              <button type="button" role="menuitem" disabled={!canMergeHere} className={itemCls}
+                data-testid="cel-menu-merge-clips"
+                onClick={() => {
+                  if (mergeTargetIdx > 0) onMergeTrackClips?.(menuTrack.folderId, mergeTargetIdx);
+                  setCelMenu(null);
+                }}>
+                <Link2 className="h-3.5 w-3.5 shrink-0 text-sky-300" />
+                <span className="flex-1 truncate">{t.animation.mergeClips}</span>
+              </button>
+              <div className="my-1 h-px bg-neutral-800" />
               <button type="button" role="menuitem" disabled={!menuEditable} className={itemCls}
                 onClick={() => {
                   onUpdateCelMeta(menuEntry.id, { mark: menuEntry.mark === 'key' ? null : 'key' });

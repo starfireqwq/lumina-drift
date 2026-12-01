@@ -2,7 +2,10 @@ import {
   hexToRgb01,
   normalizeHexColor,
   normalizeLayerColorMeta,
+  resolveEffectivePaletteColor,
   type LayerColorMeta,
+  type LayerMeta,
+  type LayerModel,
   type PaletteColorDisplayMode,
 } from '@atelier/shared';
 
@@ -66,4 +69,31 @@ const CONTRAST_THRESHOLD = Math.sqrt((relativeLuminance(DARK_FOREGROUND) + 0.05)
 
 export function getPaletteContrastColor(background: string): string {
   return relativeLuminance(background) + 0.05 >= CONTRAST_THRESHOLD ? DARK_FOREGROUND : LIGHT_FOREGROUND;
+}
+
+/**
+ * Resolves the color tag (`paletteColor`) and optional active `layerColor` that a newly created
+ * animation cel should inherit from its source cel / template or its parent animation folder.
+ */
+export function resolveInheritedCelColorMeta(
+  folder: Pick<LayerModel, 'id' | 'parentId' | 'ownerId' | 'meta'>,
+  sourceLayer: Pick<LayerModel, 'id' | 'parentId' | 'ownerId' | 'meta'> | null | undefined,
+  layersById: ReadonlyMap<string, Pick<LayerModel, 'id' | 'parentId' | 'ownerId' | 'meta'>>,
+): Pick<LayerMeta, 'paletteColor' | 'layerColor'> {
+  const sourcePalette = normalizeHexColor(sourceLayer?.meta?.paletteColor);
+  const inheritedPalette =
+    sourcePalette ??
+    resolveEffectivePaletteColor(folder.id, layersById, { displayMode: 'shared' }).color;
+  const sourceLayerColor = normalizeLayerColorMeta(sourceLayer?.meta?.layerColor);
+  const folderLayerColor = normalizeLayerColorMeta(folder.meta?.layerColor);
+  const inheritedLayerColor = sourceLayerColor?.enabled
+    ? sourceLayerColor
+    : folderLayerColor?.enabled
+      ? folderLayerColor
+      : null;
+
+  const out: Pick<LayerMeta, 'paletteColor' | 'layerColor'> = {};
+  if (inheritedPalette) out.paletteColor = inheritedPalette;
+  if (inheritedLayerColor) out.layerColor = inheritedLayerColor;
+  return out;
 }

@@ -24,6 +24,10 @@ export interface CelEntry {
   label: string;
   /** Timeline frames it stays on screen (1 = one frame) */
   hold: number;
+  /** Empty frames before this cel starts (shifts this clip/folder on the timeline) */
+  gapBefore?: number;
+  /** Explicit CSP-style clip split boundary before this cel */
+  clipBreak?: boolean;
   /** A reused cel: the layer it shows ('' = nothing: a blank frame, or its cel was deleted) */
   ref?: string;
   /** A blank frame put on the timeline on purpose (meta.cel.ref = ''), not a reuse of a deleted cel */
@@ -36,6 +40,43 @@ export interface CelEntry {
   isGroup: boolean;
 }
 
+export interface AnimationClip {
+  clipIndex: number;
+  startIndex: number;
+  endIndex: number;
+  startFrame: number;
+  endFrame: number;
+  firstEntryId: string;
+  entryIds: string[];
+}
+
+export interface ClipMoveUpdate {
+  entryId: string;
+  gapBefore: number;
+  ensureClipBreak?: boolean;
+}
+
+export type SplitClipPlan =
+  | { kind: 'mark_break'; entryId: string }
+  | {
+      kind: 'split_entry';
+      entryId: string;
+      keepHold: number;
+      rightHold: number;
+      refTargetId: string;
+      refName: string;
+      blank: boolean;
+      insertAfterId: string;
+    };
+
+export interface MergeClipPlan {
+  rightFirstEntryId: string;
+  /** If set, absorb the right entry into leftLast and delete the redundant right ref entry */
+  absorbIntoPrevEntryId?: string;
+  newPrevHold?: number;
+  removeRightEntryId?: string;
+}
+
 export interface AnimationTrack {
   folderId: string;
   name: string;
@@ -44,6 +85,8 @@ export interface AnimationTrack {
   entries: CelEntry[];
   /** Shared timeline frame labels stored on the folder's meta.animation.labels */
   labels?: TimelineLabel[];
+  /** Effective folder palette color tag (synced with layer panel paletteColor) */
+  paletteColor?: string | null;
 }
 
 /**
@@ -86,8 +129,9 @@ type AnimLayer = {
   name?: string;
   ownerId?: string | null;
   meta?: {
+    paletteColor?: string | null;
     animation?: { fps?: number; shared?: boolean; length?: number; labels?: TimelineLabel[] } | unknown;
-    cel?: { hold?: number; ref?: string; mark?: CelMark; note?: string };
+    cel?: { hold?: number; ref?: string; mark?: CelMark; note?: string; gapBefore?: number; clipBreak?: boolean };
     keyframes?: TransformKeyframe[];
   } | null;
 };
@@ -339,6 +383,9 @@ export function celEntriesOf(layers: AnimLayer[], folderId: string): CelEntry[] 
   return children.map((l) => {
     const cel = l.meta?.cel;
     const hold = Math.max(1, Math.min(MAX_HOLD, Math.round(Number(cel?.hold) || 1)));
+    const rawGap = Math.round(Number(cel?.gapBefore) || 0);
+    const gapBefore = Number.isFinite(rawGap) && rawGap > 0 ? Math.min(MAX_TIMELINE_FRAMES, rawGap) : 0;
+    const clipBreak = Boolean(cel?.clipBreak);
     let ref: string | undefined;
     if (cel?.ref !== undefined) {
       const target = byId.get(cel.ref);
@@ -352,6 +399,8 @@ export function celEntriesOf(layers: AnimLayer[], folderId: string): CelEntry[] 
       id: l.id,
       label: l.name ?? '',
       hold,
+      ...(gapBefore > 0 ? { gapBefore } : null),
+      ...(clipBreak ? { clipBreak: true } : null),
       ref,
       ...blank,
       ...(mark ? { mark } : null),
@@ -365,19 +414,222 @@ export function celEntriesOf(layers: AnimLayer[], folderId: string): CelEntry[] 
 /** The layer an entry puts on screen: itself, the cel it reuses, or nothing */
 export const celLayerOf = (e: CelEntry | undefined): string | null => (!e ? null : e.ref === undefined ? e.id : e.ref || null);
 
-export const trackLength = (entries: CelEntry[]) => entries.reduce((n, e) => n + e.hold, 0);
+export const trackLength = (entries: ReadonlyArray<Pick<CelEntry, 'hold' | 'gapBefore'>>) =>
+  entries.reduce((n, e) => n + (e.gapBefore ?? 0) + e.hold, 0);
 
 /** Timeline frame where entry i starts */
-export const entryStart = (entries: CelEntry[], i: number) => entries.slice(0, i).reduce((n, e) => n + e.hold, 0);
+export function entryStart(entries: ReadonlyArray<Pick<CelEntry, 'hold' | 'gapBefore'>>, i: number): number {
+  let t = 0;
+  for (let k = 0; k <= i && k < entries.length; k++) {
+    t += entries[k].gapBefore ?? 0;
+    if (k === i) return t;
+    t += entries[k].hold;
+  }
+  return t;
+}
 
-/** The entry on screen at frame t, -1 past the end of the track */
-export function entryIndexAt(entries: CelEntry[], t: number): number {
-  let end = 0;
+/** The entry on screen at frame t, -1 inside a clip gap or past the end of the track */
+export function entryIndexAt(entries: ReadonlyArray<Pick<CelEntry, 'hold' | 'gapBefore'>>, t: number): number {
+  if (t < 0) return -1;
+  let cursor = 0;
   for (let i = 0; i < entries.length; i++) {
-    end += entries[i].hold;
-    if (t < end) return t >= 0 ? i : -1;
+    const start = cursor + (entries[i].gapBefore ?? 0);
+    const end = start + entries[i].hold;
+    if (t < start) return -1;
+    if (t < end) return i;
+    cursor = end;
   }
   return -1;
+}
+
+/**
+ * Derives contiguous CSP-style track clips from a track's cel entries.
+ * A new clip begins at entry 0, at any entry with `clipBreak: true`, or after any positive `gapBefore`.
+ */
+export function trackClipsOf(entries: ReadonlyArray<CelEntry>): AnimationClip[] {
+  if (entries.length === 0) return [];
+  const clips: AnimationClip[] = [];
+  let clipStartIdx = 0;
+  let cursor = 0;
+  let clipStartFrame = entries[0].gapBefore ?? 0;
+
+  for (let i = 0; i < entries.length; i++) {
+    const e = entries[i];
+    const gap = e.gapBefore ?? 0;
+    const isNewClip = i > 0 && (Boolean(e.clipBreak) || gap > 0);
+    if (isNewClip) {
+      clips.push({
+        clipIndex: clips.length,
+        startIndex: clipStartIdx,
+        endIndex: i - 1,
+        startFrame: clipStartFrame,
+        endFrame: cursor,
+        firstEntryId: entries[clipStartIdx].id,
+        entryIds: entries.slice(clipStartIdx, i).map((x) => x.id),
+      });
+      clipStartIdx = i;
+      clipStartFrame = cursor + gap;
+    }
+    cursor += gap + e.hold;
+  }
+
+  clips.push({
+    clipIndex: clips.length,
+    startIndex: clipStartIdx,
+    endIndex: entries.length - 1,
+    startFrame: clipStartFrame,
+    endFrame: cursor,
+    firstEntryId: entries[clipStartIdx].id,
+    entryIds: entries.slice(clipStartIdx).map((x) => x.id),
+  });
+  return clips;
+}
+
+/**
+ * Plans dragging an entire animation folder clip (or the whole unsplit animation folder)
+ * horizontally on the timeline by `rawDelta` frames without overlapping adjacent clips.
+ */
+export function planMoveTrackClip(
+  entries: ReadonlyArray<CelEntry>,
+  clipIndex: number,
+  rawDelta: number,
+): { clampedDelta: number; updates: ClipMoveUpdate[] } | null {
+  const clips = trackClipsOf(entries);
+  if (clipIndex < 0 || clipIndex >= clips.length) return null;
+  const clip = clips[clipIndex];
+  const firstEntry = entries[clip.startIndex];
+  const origGap = firstEntry.gapBefore ?? 0;
+  const rounded = Math.round(rawDelta);
+  if (!Number.isFinite(rounded) || rounded === 0) return null;
+
+  const minDelta = -origGap;
+  const maxDelta = Math.max(0, MAX_TIMELINE_FRAMES - clip.endFrame);
+  const clampedDelta = Math.max(minDelta, Math.min(maxDelta, rounded));
+  if (clampedDelta === 0) return null;
+
+  const updates: ClipMoveUpdate[] = [];
+  const nextClip = clips[clipIndex + 1];
+
+  if (clampedDelta < 0) {
+    updates.push({ entryId: firstEntry.id, gapBefore: origGap + clampedDelta });
+    if (nextClip) {
+      const nextEntry = entries[nextClip.startIndex];
+      const nextGap = nextEntry.gapBefore ?? 0;
+      updates.push({
+        entryId: nextEntry.id,
+        gapBefore: nextGap - clampedDelta,
+        ensureClipBreak: true,
+      });
+    }
+    return { clampedDelta, updates };
+  }
+
+  // Moving right
+  updates.push({ entryId: firstEntry.id, gapBefore: origGap + clampedDelta });
+  if (nextClip) {
+    const nextEntry = entries[nextClip.startIndex];
+    const nextGap = nextEntry.gapBefore ?? 0;
+    if (nextGap > 0) {
+      const consumed = Math.min(nextGap, clampedDelta);
+      updates.push({
+        entryId: nextEntry.id,
+        gapBefore: nextGap - consumed,
+        ensureClipBreak: true,
+      });
+    }
+  }
+  return { clampedDelta, updates };
+}
+
+/**
+ * Plans splitting a track clip at `frame` (CSP-style "Split Clip").
+ * - If `frame` lands on the start of an interior cel, marks `clipBreak: true` on that cel.
+ * - If `frame` lands inside a multi-frame cel, splits its hold and inserts a ref/blank entry with `clipBreak: true`.
+ */
+export function planSplitTrackClip(
+  entries: ReadonlyArray<CelEntry>,
+  frame: number,
+): SplitClipPlan | null {
+  const idx = entryIndexAt(entries, frame);
+  if (idx < 0) return null;
+  const entry = entries[idx];
+  const start = entryStart(entries, idx);
+
+  if (frame === start) {
+    if (idx === 0 || entry.clipBreak || (entry.gapBefore ?? 0) > 0) return null;
+    return { kind: 'mark_break', entryId: entry.id };
+  }
+
+  const end = start + entry.hold;
+  if (frame <= start || frame >= end) return null;
+  const keepHold = frame - start;
+  const rightHold = end - frame;
+  const targetId = celLayerOf(entry);
+  if (!targetId) {
+    return {
+      kind: 'split_entry',
+      entryId: entry.id,
+      keepHold,
+      rightHold,
+      refTargetId: '',
+      refName: BLANK_CEL_NAME,
+      blank: true,
+      insertAfterId: entry.id,
+    };
+  }
+  const targetEntry = entries.find((e) => e.id === targetId);
+  const baseLabel = targetEntry?.label || entry.label.replace(/^↻\s*/, '') || '1';
+  return {
+    kind: 'split_entry',
+    entryId: entry.id,
+    keepHold,
+    rightHold,
+    refTargetId: targetId,
+    refName: `↻ ${baseLabel}`,
+    blank: false,
+    insertAfterId: entry.id,
+  };
+}
+
+/**
+ * Plans merging clip `rightClipIndex` with the preceding clip `rightClipIndex - 1`.
+ */
+export function planMergeTrackClips(
+  entries: ReadonlyArray<CelEntry>,
+  rightClipIndex: number,
+): MergeClipPlan | null {
+  const clips = trackClipsOf(entries);
+  if (rightClipIndex < 1 || rightClipIndex >= clips.length) return null;
+  const leftClip = clips[rightClipIndex - 1];
+  const rightClip = clips[rightClipIndex];
+  const leftLast = entries[leftClip.endIndex];
+  const rightFirst = entries[rightClip.startIndex];
+  const gap = rightFirst.gapBefore ?? 0;
+
+  const sameDrawingRef =
+    gap === 0 &&
+    rightFirst.ref !== undefined &&
+    ((Boolean(rightFirst.blank) && Boolean(leftLast.blank)) ||
+      (celLayerOf(rightFirst) !== null && celLayerOf(rightFirst) === celLayerOf(leftLast)));
+
+  if (sameDrawingRef) {
+    return {
+      rightFirstEntryId: rightFirst.id,
+      absorbIntoPrevEntryId: leftLast.id,
+      newPrevHold: Math.min(MAX_HOLD, leftLast.hold + rightFirst.hold),
+      removeRightEntryId: rightFirst.id,
+    };
+  }
+
+  return {
+    rightFirstEntryId: rightFirst.id,
+    ...(gap > 0
+      ? {
+          absorbIntoPrevEntryId: leftLast.id,
+          newPrevHold: Math.min(MAX_HOLD, leftLast.hold + gap),
+        }
+      : null),
+  };
 }
 
 /** The animation cel holding a layer (the layer itself, or the cel folder it sits in) */
@@ -444,18 +696,20 @@ export function timeOfCel(entries: CelEntry[], celId: string): number {
  * one-frame cel under the playhead) or the playhead is past the track.
  */
 export function celInsertAt(
-  entries: ReadonlyArray<{ hold: number }>,
+  entries: ReadonlyArray<Pick<CelEntry, 'hold' | 'gapBefore'>>,
   time: number
 ): { index: number; keep: number; hold: number; start: number } | null {
   if (time < 0) return null;
-  let start = 0;
+  let cursor = 0;
   for (let i = 0; i < entries.length; i++) {
+    const start = cursor + (entries[i].gapBefore ?? 0);
     const end = start + entries[i].hold;
+    if (time < start) return null;
     if (time < end) {
       const at = time > start ? time : start + 1;
       return at < end ? { index: i, keep: at - start, hold: end - at, start: at } : null;
     }
-    start = end;
+    cursor = end;
   }
   return null;
 }
@@ -823,6 +1077,11 @@ export function drawingStops(entries: ReadonlyArray<CelEntry>, time: number, spa
   let start = 0;
   let last: string | null = null;
   for (const e of entries) {
+    const gap = e.gapBefore ?? 0;
+    if (gap > 0) {
+      start += gap;
+      last = null;
+    }
     const id = celLayerOf(e);
     if (id && id === last && stops.length) stops[stops.length - 1].end = start + e.hold - 1;
     else if (id) stops.push({ start, end: start + e.hold - 1 });

@@ -69,6 +69,19 @@ function writeLauncher(userDataDir) {
     ipcMain.handle('atelier:start-server', () => false);
     ipcMain.removeHandler('atelier:start-tunnel');
     ipcMain.handle('atelier:start-tunnel', () => ({ success: false }));
+    ipcMain.removeHandler('atelier:export-save-file');
+    ipcMain.handle('atelier:export-save-file', async (event, payload) => {
+      const b64 = Buffer.from(payload.data.buffer, payload.data.byteOffset, payload.data.byteLength).toString('base64');
+      const name = String(payload.defaultName || 'export.png');
+      await event.sender.executeJavaScript(\`(() => {
+        const bin = atob(\${JSON.stringify(b64)});
+        const arr = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+        window.__p4Downloads = window.__p4Downloads || [];
+        window.__p4Downloads.push({ name: \${JSON.stringify(name)}, blob: Promise.resolve(new Blob([arr], { type: 'image/png' })) });
+      })()\`);
+      return { saved: true, filePath: ${JSON.stringify(userDataDir)} + '/' + name };
+    });
   `);
   return launcher;
 }

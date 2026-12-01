@@ -984,6 +984,138 @@ ipcMain.handle('atelier:export-close-directory', (event, dirId: unknown): boolea
   return exportDirectories.delete(dirId);
 });
 
+// CSP-style single-file export picker & atomic writer (authorized via session token)
+const ALLOWED_EXPORT_EXTENSIONS = new Set([
+  'png', 'jpg', 'jpeg', 'webp', 'bmp', 'tga', 'psd', 'tif', 'tiff', 'ora', 'kra', 'zip',
+]);
+const exportFileSessions = new Map<string, { filePath: string; extension: string }>();
+const MAX_EXPORT_FILE_SESSIONS = 16;
+
+function normalizeExportExt(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const cleaned = raw.trim().replace(/^\./, '').toLowerCase();
+  return ALLOWED_EXPORT_EXTENSIONS.has(cleaned) ? cleaned : null;
+}
+
+async function writeBinaryAtomically(targetPath: string, data: Uint8Array): Promise<void> {
+  const dir = path.dirname(targetPath);
+  const tmpPath = path.join(dir, `.${path.basename(targetPath)}.${process.pid}.${Date.now()}.tmp`);
+  try {
+    await fs.promises.writeFile(
+      tmpPath,
+      Buffer.from(data.buffer, data.byteOffset, data.byteLength)
+    );
+    await fs.promises.rename(tmpPath, targetPath);
+  } catch (err) {
+    await fs.promises.unlink(tmpPath).catch(() => {});
+    throw err;
+  }
+}
+
+async function showExportSaveDialog(payload: {
+  title?: unknown;
+  defaultName?: unknown;
+  extension?: unknown;
+  filterName?: unknown;
+}): Promise<{ canceled: boolean; filePath?: string; extension?: string }> {
+  const ext = normalizeExportExt(payload?.extension) ?? 'png';
+  const rawName = typeof payload?.defaultName === 'string' && payload.defaultName.trim()
+    ? path.basename(payload.defaultName.trim())
+    : `artwork.${ext}`;
+  const defaultPath = rawName.toLowerCase().endsWith(`.${ext}`) ? rawName : `${rawName}.${ext}`;
+  const filterName = typeof payload?.filterName === 'string' && payload.filterName.trim()
+    ? payload.filterName.trim()
+    : `${ext.toUpperCase()} (*.${ext})`;
+  const extList = ext === 'jpg' ? ['jpg', 'jpeg'] : ext === 'tif' ? ['tif', 'tiff'] : [ext];
+  const result = await dialog.showSaveDialog(mainWindow!, {
+    title: typeof payload?.title === 'string' && payload.title.trim() ? payload.title.trim() : '寫出檔案',
+    defaultPath,
+    filters: [{ name: filterName, extensions: extList }],
+  });
+  if (result.canceled || !result.filePath) return { canceled: true };
+  let chosen = path.resolve(result.filePath);
+  const actualExt = path.extname(chosen).replace(/^\./, '').toLowerCase();
+  if (!extList.includes(actualExt)) {
+    chosen = `${chosen}.${ext}`;
+  }
+  return { canceled: false, filePath: chosen, extension: ext };
+}
+
+ipcMain.handle(
+  'atelier:export-pick-save-file',
+  async (
+    event,
+    payload?: { title?: unknown; defaultName?: unknown; extension?: unknown; filterName?: unknown }
+  ): Promise<{ canceled: boolean; fileId?: string; filePath?: string }> => {
+    if (!isAuthorizedMainSender(event) || !mainWindow || mainWindow.isDestroyed()) {
+      return { canceled: true };
+    }
+    const picked = await showExportSaveDialog(payload ?? {});
+    if (picked.canceled || !picked.filePath || !picked.extension) return { canceled: true };
+    const fileId = crypto.randomUUID();
+    if (exportFileSessions.size >= MAX_EXPORT_FILE_SESSIONS) {
+      const oldest = exportFileSessions.keys().next().value;
+      if (oldest) exportFileSessions.delete(oldest);
+    }
+    exportFileSessions.set(fileId, { filePath: picked.filePath, extension: picked.extension });
+    return { canceled: false, fileId, filePath: picked.filePath };
+  }
+);
+
+ipcMain.handle(
+  'atelier:export-write-picked-file',
+  async (
+    event,
+    payload: { fileId?: unknown; data?: unknown }
+  ): Promise<{ saved: boolean; filePath?: string; error?: string }> => {
+    if (!isAuthorizedMainSender(event)) {
+      return { saved: false, error: 'Unauthorized IPC sender' };
+    }
+    if (typeof payload?.fileId !== 'string') {
+      return { saved: false, error: 'Invalid export file session' };
+    }
+    const session = exportFileSessions.get(payload.fileId);
+    if (!session) {
+      return { saved: false, error: 'Export file session expired or unknown' };
+    }
+    if (!(payload.data instanceof Uint8Array)) {
+      return { saved: false, error: 'Invalid binary payload' };
+    }
+    try {
+      await writeBinaryAtomically(session.filePath, payload.data);
+      exportFileSessions.delete(payload.fileId);
+      return { saved: true, filePath: session.filePath };
+    } catch (err) {
+      return { saved: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+);
+
+ipcMain.handle(
+  'atelier:export-save-file',
+  async (
+    event,
+    payload: { title?: unknown; defaultName?: unknown; extension?: unknown; filterName?: unknown; data?: unknown }
+  ): Promise<{ saved: boolean; canceled?: boolean; filePath?: string; error?: string }> => {
+    if (!isAuthorizedMainSender(event) || !mainWindow || mainWindow.isDestroyed()) {
+      return { saved: false, error: 'Unauthorized IPC sender' };
+    }
+    if (!(payload?.data instanceof Uint8Array)) {
+      return { saved: false, error: 'Invalid binary payload' };
+    }
+    const picked = await showExportSaveDialog(payload);
+    if (picked.canceled || !picked.filePath) {
+      return { saved: false, canceled: true };
+    }
+    try {
+      await writeBinaryAtomically(picked.filePath, payload.data);
+      return { saved: true, filePath: picked.filePath };
+    } catch (err) {
+      return { saved: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+);
+
 // Plugin API v3.0: Isolated desktop bridge & local loopback MCP server/client
 const pluginV3Bridge = new PluginV3BridgeManager();
 const pendingMcpCanvasCalls = new Map<

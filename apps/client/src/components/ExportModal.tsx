@@ -20,7 +20,20 @@ import {
   type CmykPrintPresetId,
   type CmykSeparationOptions,
 } from '@atelier/shared';
-import { ExportEngine, ExportFormat, LayerCanvasItem, type ExportImageFinish } from '../engine/ExportEngine';
+import {
+  ExportEngine,
+  ExportFormat,
+  getDesktopExportFileBridge,
+  LayerCanvasItem,
+  type ExportImageFinish,
+  type ExportImageTransform,
+} from '../engine/ExportEngine';
+import { computeExportDimensions } from '../engine/imageExportMetadata';
+import {
+  createDefaultExportImageOptions,
+  ExportImageSettingsPanel,
+  type ExportImageOptionsState,
+} from './ExportImageSettingsPanel';
 import { usePaperTexture } from '../engine/paperTexture';
 import { isPaperTextureVisible } from '@atelier/shared';
 import { AtelierSwitch } from './AtelierSwitch';
@@ -51,8 +64,13 @@ interface ExportModalProps {
   getLayerCanvases: () => Promise<LayerCanvasItem[]>;
 }
 
-/** Flat single-image formats: they get the finishing passes (paper texture bake, …) */
-const FLAT_IMAGE_FORMATS: ReadonlySet<ExportFormat> = new Set(['merged_png', 'transparent_png', 'jpeg', 'webp']);
+/** Flat single-image formats: they get the finishing passes (paper texture bake, resize/PPI, …) */
+const FLAT_IMAGE_FORMATS: ReadonlySet<ExportFormat> = new Set([
+  'merged_png', 'transparent_png', 'jpeg', 'webp', 'bmp', 'tga',
+]);
+const DPI_CAPABLE_FORMATS: ReadonlySet<ExportFormat> = new Set([
+  'merged_png', 'transparent_png', 'jpeg', 'webp', 'bmp', 'tga', 'cmyk_tiff', 'cmyk_psd', 'kra',
+]);
 
 export const ExportModal: React.FC<ExportModalProps> = ({
   isOpen,
@@ -75,7 +93,88 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   };
   const [isExporting, setIsExporting] = useState<boolean>(false);
   const [exportSuccess, setExportSuccess] = useState<boolean>(false);
+  const [savedFilePath, setSavedFilePath] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [imageOpts, setImageOpts] = useState<ExportImageOptionsState>(() =>
+    createDefaultExportImageOptions(canvas?.width ?? 1920, canvas?.height ?? 1080, canvas?.dpi ?? 300, false)
+  );
+  const [pickedSave, setPickedSave] = useState<{ fileId: string; filePath: string; format: ExportFormat } | null>(null);
+  const [renderPreviewUrl, setRenderPreviewUrl] = useState<string | null>(null);
+  const [renderPreviewLoading, setRenderPreviewLoading] = useState(false);
+  const desktopExportFile = getDesktopExportFileBridge();
+
+  useEffect(() => {
+    if (!isOpen || !canvas) return;
+    setImageOpts(
+      createDefaultExportImageOptions(
+        canvas.width,
+        canvas.height,
+        canvas.dpi || 300,
+        selectedFormat === 'transparent_png',
+      )
+    );
+    setPickedSave(null);
+    setSavedFilePath(null);
+    setRenderPreviewUrl(null);
+  }, [isOpen, canvas?.id, canvas?.width, canvas?.height, canvas?.dpi]);
+
+  const handleSelectFormat = (next: ExportFormat) => {
+    setSelectedFormat(next);
+    setPickedSave(null);
+    setSavedFilePath(null);
+    if (next === 'transparent_png') {
+      setImageOpts((prev) => ({ ...prev, transparent: true }));
+    } else if (next === 'merged_png') {
+      setImageOpts((prev) => ({ ...prev, transparent: false }));
+    }
+  };
+
+  useEffect(() => {
+    if (!isOpen || !canvas || !FLAT_IMAGE_FORMATS.has(selectedFormat) || !imageOpts.showPreview) return;
+    let cancelled = false;
+    setRenderPreviewLoading(true);
+    (async () => {
+      try {
+        const items = await getLayerCanvasesRef.current();
+        if (cancelled || !items?.length) return;
+        const transparentBg =
+          (selectedFormat === 'merged_png' ||
+            selectedFormat === 'transparent_png' ||
+            selectedFormat === 'webp' ||
+            selectedFormat === 'tga') &&
+          imageOpts.transparent;
+        const merged = ExportEngine.compositeLayers(
+          items,
+          canvas.width,
+          canvas.height,
+          transparentBg ? null : canvas.bgColor || '#FFFFFF',
+        );
+        const scale = Math.min(1, 220 / Math.max(1, merged.width, merged.height));
+        const pw = Math.max(1, Math.round(merged.width * scale));
+        const ph = Math.max(1, Math.round(merged.height * scale));
+        const tmp = document.createElement('canvas');
+        tmp.width = pw;
+        tmp.height = ph;
+        const ctx = tmp.getContext('2d');
+        if (ctx) {
+          ctx.imageSmoothingEnabled = imageOpts.resample === 'smooth';
+          ctx.drawImage(merged, 0, 0, pw, ph);
+          if (!cancelled) setRenderPreviewUrl(tmp.toDataURL('image/png'));
+        }
+        tmp.width = 0;
+        tmp.height = 0;
+        merged.width = 0;
+        merged.height = 0;
+      } catch {
+        if (!cancelled) setRenderPreviewUrl(null);
+      } finally {
+        if (!cancelled) setRenderPreviewLoading(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, canvas?.id, canvas?.width, canvas?.height, canvas?.bgColor, selectedFormat, imageOpts.showPreview, imageOpts.transparent, imageOpts.resample]);
   // Embedded ICC (PNG / JPEG / PSD): none, the built-in sRGB, or an imported RGB profile (assigned)
   const softProof = useSoftProof();
   const [storedIcc, setStoredIcc] = useState<string | null>(readStoredIccChoice);
@@ -272,6 +371,22 @@ export const ExportModal: React.FC<ExportModalProps> = ({
       ext: '.png',
     },
     {
+      id: 'bmp',
+      title: t.export.bmp,
+      desc: t.export.bmpDesc,
+      icon: <FileImage className="w-5 h-5 text-lime-400" />,
+      ext: '.bmp',
+      badge: 'BMP',
+    },
+    {
+      id: 'tga',
+      title: t.export.tga,
+      desc: t.export.tgaDesc,
+      icon: <FileImage className="w-5 h-5 text-orange-400" />,
+      ext: '.tga',
+      badge: 'TGA',
+    },
+    {
       id: 'layers_zip',
       title: t.export.layersZip,
       desc: t.export.layersZipDesc,
@@ -279,6 +394,32 @@ export const ExportModal: React.FC<ExportModalProps> = ({
       ext: '.zip',
     },
   ];
+
+  const selectedFormatMeta = formats.find((f) => f.id === selectedFormat);
+  const safeTitle = (canvas.title || 'atelier_artwork').replace(/[\\/:*?"<>|]/g, '_');
+  const defaultExportFilename = (() => {
+    switch (selectedFormat) {
+      case 'cmyk_tiff': return `${safeTitle}_CMYK.tif`;
+      case 'cmyk_psd': return `${safeTitle}_CMYK.psd`;
+      case 'transparent_png': return `${safeTitle}_transparent.png`;
+      case 'layers_zip': return `${safeTitle}_layers.zip`;
+      default: return `${safeTitle}${selectedFormatMeta?.ext ?? '.png'}`;
+    }
+  })();
+
+  const handlePickSaveLocation = async () => {
+    if (!desktopExportFile || selectedFormat === 'lumina') return;
+    const ext = (selectedFormatMeta?.ext ?? '.png').replace(/^\./, '');
+    const picked = await desktopExportFile.pickSavePath({
+      title: t.export.chooseSaveLocation,
+      defaultName: defaultExportFilename,
+      extension: ext,
+      filterName: selectedFormatMeta?.title,
+    });
+    if (!picked.canceled && picked.fileId && picked.filePath) {
+      setPickedSave({ fileId: picked.fileId, filePath: picked.filePath, format: selectedFormat });
+    }
+  };
 
   const handleExport = async () => {
     const activeFastAccess = fastAccess && fastAccess.ready && fastAccess.canvasId === canvas.id ? fastAccess : null;
@@ -293,9 +434,26 @@ export const ExportModal: React.FC<ExportModalProps> = ({
         return items;
       };
 
-      const safeTitle = (canvas.title || 'atelier_artwork').replace(/[\\/:*?"<>|]/g, '_');
       const icc = ICC_EMBED_FORMATS.has(selectedFormat) ? resolveIccEmbedChoice(iccValue, rgbProfiles) : null;
       const flat = FLAT_IMAGE_FORMATS.has(selectedFormat);
+      const computedDims = computeExportDimensions({
+        sourceWidth: canvas.width,
+        sourceHeight: canvas.height,
+        sourceDpi: canvas.dpi || 300,
+        mode: flat ? imageOpts.resizeMode : 'scale',
+        scalePercent: flat ? imageOpts.scalePercent : 100,
+        targetWidthValue: imageOpts.widthValue,
+        targetHeightValue: imageOpts.heightValue,
+        unit: imageOpts.unit,
+        targetDpi: imageOpts.dpi,
+      });
+      const transform: ExportImageTransform = {
+        targetWidth: computedDims.width,
+        targetHeight: computedDims.height,
+        dpi: computedDims.dpi,
+        resample: imageOpts.resample,
+      };
+      const quality = Math.max(0.1, Math.min(1, imageOpts.quality / 100));
       const mark = flat && isWatermarkActive(protection.watermark)
         ? await prepareWatermarkMark(protection.watermark, canvas.width, canvas.height) : null;
       const seed = crypto.getRandomValues(new Uint32Array(1))[0] | 0;
@@ -355,7 +513,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
             canvas.bgColor || '#FFFFFF',
             {
               separation: cmykOpts,
-              dpi: canvas.dpi || 300,
+              dpi: computedDims.dpi,
               compression: 'packbits',
             }
           );
@@ -372,7 +530,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
             canvas.bgColor || '#FFFFFF',
             {
               separation: cmykOpts,
-              dpi: canvas.dpi || 300,
+              dpi: computedDims.dpi,
               compression: 'rle',
               includeLayers: true,
             }
@@ -394,7 +552,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
 
         case 'kra': {
           const { width, height, bgColor } = canvas;
-          const opts = { title: canvas.title || 'Lumina', dpi: canvas.dpi || 300 };
+          const opts = { title: canvas.title || 'Lumina', dpi: computedDims.dpi };
           if (activeFastAccess) {
             await activeFastAccess.flushEdits();
             blob = await ExportEngine.exportKritaFromTiles({
@@ -415,9 +573,9 @@ export const ExportModal: React.FC<ExportModalProps> = ({
             await readCanvasItems(),
             canvas.width,
             canvas.height,
-            canvas.bgColor,
+            imageOpts.transparent ? null : canvas.bgColor,
             `${safeTitle}.png`,
-            { icc, finish }
+            { icc, finish, transform }
           );
           filename = `${safeTitle}.png`;
           break;
@@ -428,8 +586,8 @@ export const ExportModal: React.FC<ExportModalProps> = ({
             canvas.width,
             canvas.height,
             canvas.bgColor || '#FFFFFF',
-            0.92,
-            { icc, finish }
+            quality,
+            { icc, finish, transform }
           );
           filename = `${safeTitle}.jpg`;
           break;
@@ -439,9 +597,9 @@ export const ExportModal: React.FC<ExportModalProps> = ({
             await readCanvasItems(),
             canvas.width,
             canvas.height,
-            canvas.bgColor,
-            0.92,
-            { finish }
+            imageOpts.transparent ? null : canvas.bgColor,
+            quality,
+            { finish, transform }
           );
           filename = `${safeTitle}.webp`;
           break;
@@ -451,11 +609,33 @@ export const ExportModal: React.FC<ExportModalProps> = ({
             await readCanvasItems(),
             canvas.width,
             canvas.height,
-            null, // Transparent
+            imageOpts.transparent ? null : canvas.bgColor,
             `${safeTitle}_transparent.png`,
-            { icc, finish }
+            { icc, finish, transform }
           );
           filename = `${safeTitle}_transparent.png`;
+          break;
+
+        case 'bmp':
+          blob = await ExportEngine.exportBmp(
+            await readCanvasItems(),
+            canvas.width,
+            canvas.height,
+            canvas.bgColor || '#FFFFFF',
+            { finish, transform }
+          );
+          filename = `${safeTitle}.bmp`;
+          break;
+
+        case 'tga':
+          blob = await ExportEngine.exportTga(
+            await readCanvasItems(),
+            canvas.width,
+            canvas.height,
+            imageOpts.transparent ? null : canvas.bgColor || '#FFFFFF',
+            { bitsPerPixel: imageOpts.transparent ? 32 : 24, finish, transform }
+          );
+          filename = `${safeTitle}.tga`;
           break;
 
         case 'layers_zip':
@@ -473,7 +653,19 @@ export const ExportModal: React.FC<ExportModalProps> = ({
           throw new Error(t.export.unsupportedFormat);
       }
 
-      ExportEngine.downloadBlob(blob, filename);
+      const ext = (selectedFormatMeta?.ext ?? '.png').replace(/^\./, '');
+      const activePicked = pickedSave && pickedSave.format === selectedFormat ? pickedSave : null;
+      const saveResult = await ExportEngine.saveExportBlob(blob, filename, {
+        extension: ext,
+        filterName: selectedFormatMeta?.title,
+        title: t.export.title,
+        pickedFileId: activePicked?.fileId ?? null,
+      });
+      if (saveResult.canceled) {
+        return;
+      }
+      setPickedSave(null);
+      setSavedFilePath(saveResult.filePath ?? null);
       setExportSuccess(true);
       setTimeout(() => setExportSuccess(false), 4000);
     } catch (err: any) {
@@ -494,9 +686,14 @@ export const ExportModal: React.FC<ExportModalProps> = ({
         <>
           <span role="status" className="mr-auto text-[11px] text-neutral-400">
             {exportSuccess ? (
-              <span className="flex items-center gap-1.5 font-medium text-emerald-400"><CheckCircle2 className="h-4 w-4" /> {t.export.downloadStarted}</span>
+              <span className="flex items-center gap-1.5 font-medium text-emerald-400">
+                <CheckCircle2 className="h-4 w-4 shrink-0" />
+                <span className="truncate">
+                  {savedFilePath ? `${t.export.savedToPath}: ${savedFilePath}` : t.export.downloadStarted}
+                </span>
+              </span>
             ) : (
-              <>{canvas.width} × {canvas.height} px · {layers.length} {t.export.layersCount}</>
+              <>{canvas.width} × {canvas.height} px · {canvas.dpi || 300} PPI · {layers.length} {t.export.layersCount}</>
             )}
           </span>
           <button type="button" onClick={onClose} disabled={isExporting} className={modalButton.secondary}>{t.common.cancel}</button>
@@ -511,7 +708,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
         {formats.map((f) => {
           const isSelected = selectedFormat === f.id;
           return (
-            <button key={f.id} type="button" role="radio" aria-checked={isSelected} data-testid={`export-format-${f.id}`} onClick={() => setSelectedFormat(f.id)}
+            <button key={f.id} type="button" role="radio" aria-checked={isSelected} data-testid={`export-format-${f.id}`} onClick={() => handleSelectFormat(f.id)}
               className={`flex items-start gap-3 rounded-lg border p-3 text-left transition ${isSelected ? 'border-indigo-500 bg-indigo-600/15' : 'border-neutral-800 hover:border-neutral-700 hover:bg-neutral-800/40'}`}>
               <span className="mt-0.5 shrink-0 rounded-md bg-neutral-800 p-1.5">{f.icon}</span>
               <span className="min-w-0 flex-1">
@@ -527,6 +724,23 @@ export const ExportModal: React.FC<ExportModalProps> = ({
             </button>
           );
         })}
+        {(DPI_CAPABLE_FORMATS.has(selectedFormat) || (Boolean(desktopExportFile) && selectedFormat !== 'lumina')) && (
+          <ExportImageSettingsPanel
+            format={selectedFormat}
+            isFlatImage={FLAT_IMAGE_FORMATS.has(selectedFormat)}
+            sourceWidth={canvas.width}
+            sourceHeight={canvas.height}
+            sourceDpi={canvas.dpi || 300}
+            value={imageOpts}
+            onChange={setImageOpts}
+            canPickSaveLocation={Boolean(desktopExportFile) && selectedFormat !== 'lumina'}
+            pickedFilePath={pickedSave && pickedSave.format === selectedFormat ? pickedSave.filePath : null}
+            onPickSaveLocation={() => void handlePickSaveLocation()}
+            onClearSaveLocation={() => setPickedSave(null)}
+            previewDataUrl={renderPreviewUrl}
+            previewLoading={renderPreviewLoading}
+          />
+        )}
         {isCmykFormat && (
           <div
             data-testid="export-cmyk-panel"

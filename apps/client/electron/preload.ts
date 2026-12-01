@@ -109,6 +109,27 @@ contextBridge.exposeInMainWorld('atelierDesktop', {
     closeDirectory: (dirId: string) =>
       ipcRenderer.invoke('atelier:export-close-directory', dirId) as Promise<boolean>,
   },
+  exportFile: {
+    pickSavePath: (payload: { title?: string; defaultName: string; extension: string; filterName?: string }) =>
+      ipcRenderer.invoke('atelier:export-pick-save-file', payload) as Promise<{
+        canceled: boolean;
+        fileId?: string;
+        filePath?: string;
+      }>,
+    writePickedFile: (payload: { fileId: string; data: Uint8Array }) =>
+      ipcRenderer.invoke('atelier:export-write-picked-file', payload) as Promise<{
+        saved: boolean;
+        filePath?: string;
+        error?: string;
+      }>,
+    save: (payload: { title?: string; defaultName: string; extension: string; filterName?: string; data: Uint8Array }) =>
+      ipcRenderer.invoke('atelier:export-save-file', payload) as Promise<{
+        saved: boolean;
+        canceled?: boolean;
+        filePath?: string;
+        error?: string;
+      }>,
+  },
   pluginV3: {
     listProfiles: () => ipcRenderer.invoke('atelier:plugin-v3-list-profiles'),
     pickExecutable: () => ipcRenderer.invoke('atelier:plugin-v3-pick-exe'),

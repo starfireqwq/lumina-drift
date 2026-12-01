@@ -76,6 +76,7 @@ import {
   type LayerColorMeta,
   type LayerRulerMeta,
   type PaletteColorDisplayMode,
+  resolveEffectivePaletteColor,
   LayerTextMeta,
   tileToRgba,
   type TransformKeyframe,
@@ -259,11 +260,11 @@ import { FilterSplitView, filterSplit, useFilterSplit } from '../engine/filterSp
 import { sampleHistogramSource, type HistogramSample } from '../engine/color/histogram';
 import { loadPaperTexture, usePaperTexture } from '../engine/paperTexture';
 import { isPaperTextureVisible } from '@atelier/shared';
-import { getEffectivePaperColor, readLayerColorPreferences, updateColorOverrides } from '../utils/layerColorDisplay';
+import { getEffectivePaperColor, readLayerColorPreferences, resolveInheritedCelColorMeta, updateColorOverrides } from '../utils/layerColorDisplay';
 import { getUserColor } from '../utils/userColors';
 import {
   AnimationEngine, AnimationTrack, animationDisplay, BLANK_CEL_NAME, celEntriesOf, celInsertAt, celLayerOf, celOfLayer, entryIndexAt, entryStart, exportSegments, findAdjacentKeyframe, frameSignature, isAnimationFolder, MAX_HOLD, MAX_TIMELINE_FRAMES, movedByKeyframes,
-  normalizeTimelineLabels, placeEntries, planRepeatCels, planSequentialCelRenames, trackLength, upsertTransformKeyframe,
+  normalizeTimelineLabels, placeEntries, planMergeTrackClips, planMoveTrackClip, planRepeatCels, planSequentialCelRenames, planSplitTrackClip, trackLength, upsertTransformKeyframe,
   drawingStops, FLIP_SCRUB_SPAN, FLIP_SCRUB_STEP_PX, onionNeighbour, scrubStopIndex,
   type LightTableDisplayItem,
 } from '../engine/AnimationEngine';
@@ -1554,6 +1555,14 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   const animFolder = animFolders.find((f) => f.id === (activeAnimFolderId ?? lastAnimFolderRef.current)) ?? animFolders[0] ?? null;
   lastAnimFolderRef.current = animFolder?.id ?? null;
   animFolderIdRef.current = animFolder?.id ?? null;
+  const animLayersById = new Map(layers.map((l) => [l.id, l]));
+  const effectiveAnimPaletteMode: PaletteColorDisplayMode = isOffline ? 'shared' : paletteColorMode;
+  const resolveAnimPaletteColor = (layerId: string) =>
+    resolveEffectivePaletteColor(layerId, animLayersById, {
+      displayMode: effectiveAnimPaletteMode,
+      localOverrides: isOffline ? undefined : localPaletteColors,
+      ownerColorOf: (layer) => (layer.ownerId ? getUserColor(layer.ownerId).hex : null),
+    }).color;
   const animTracks: AnimationTrack[] = animFolders.map((f) => ({
     folderId: f.id,
     name: f.name,
@@ -1561,7 +1570,14 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     shared: Boolean(f.meta?.animation?.shared),
     entries: celEntriesOf(layers, f.id),
     labels: normalizeTimelineLabels(f.meta?.animation?.labels),
+    paletteColor: resolveAnimPaletteColor(f.id),
   }));
+  const animCelPaletteColors: Record<string, string | null> = {};
+  for (const tr of animTracks) {
+    for (const e of tr.entries) {
+      animCelPaletteColors[e.id] = resolveAnimPaletteColor(e.id);
+    }
+  }
   const animEntries = animTracks.find((t) => t.folderId === animFolder?.id)?.entries ?? [];
   const animEntriesRef = useRef(animEntries);
   animEntriesRef.current = animEntries;
@@ -1569,7 +1585,9 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   const animAutoLength = Math.max(1, ...animTracks.map((t) => trackLength(t.entries)));
   const animSetLength = Number(animFolder?.meta?.animation?.length ?? animFolders.find((f) => f.meta?.animation?.length)?.meta?.animation?.length) || 0;
   const animTimelineLength = animSetLength > 0 ? Math.max(1, Math.min(MAX_TIMELINE_FRAMES, Math.round(animSetLength))) : animAutoLength;
-  const animTrackKey = animTracks.map((t) => `${t.folderId}:${t.shared}:${t.entries.map((e) => `${e.id}/${e.hold}/${e.ref ?? ''}`).join(',')}`).join('|');
+  const animTrackKey = animTracks
+    .map((t) => `${t.folderId}:${t.shared}:${t.entries.map((e) => `${e.id}/${e.hold}/${e.gapBefore ?? 0}/${e.clipBreak ? 1 : 0}/${e.ref ?? ''}`).join(',')}`)
+    .join('|');
 
 
   // Ruler & Guidelines Modal
@@ -6472,6 +6490,31 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     warn('前後沒有可以借的格數（或是別人的格），後面的格往後移。', 3000);
     return null;
   };
+  /** Builds meta for a newly created cel, inheriting the folder/source cel palette color tag (CSP-style). */
+  const buildNewCelMeta = (
+    folder: LayerModel,
+    sourceLayer: LayerModel | null | undefined,
+    celMeta?: LayerMeta['cel'] | null,
+  ): LayerMeta | null => {
+    const byId = new Map(layersRef.current.map((l) => [l.id, l]));
+    const inherited = resolveInheritedCelColorMeta(folder, sourceLayer, byId);
+    const meta: LayerMeta = { ...inherited };
+    if (celMeta && Object.keys(celMeta).length > 0) meta.cel = celMeta;
+    return Object.keys(meta).length > 0 ? meta : null;
+  };
+  /** Syncs personal local palette color override to newly created cel layers in online personal mode */
+  const mirrorPersonalCelColor = (createdIds: string[], folder: LayerModel, sourceLayer?: LayerModel | null) => {
+    if (isOffline || paletteColorMode !== 'personal' || createdIds.length === 0) return;
+    const byId = new Map(layersRef.current.map((l) => [l.id, l]));
+    const localColor =
+      (sourceLayer ? localPaletteColors[sourceLayer.id] : undefined) ??
+      resolveEffectivePaletteColor(folder.id, byId, { displayMode: 'personal', localOverrides: localPaletteColors }).color;
+    if (!localColor) return;
+    setColorPreferences((prev) => ({
+      ...prev,
+      values: { ...prev.values, localPaletteColors: updateColorOverrides(prev.values.localPaletteColors, createdIds, localColor) },
+    }));
+  };
   /** The meta of a cel inserted after the current one, holding `hold` frames (default 1) */
   const insertedCelMeta = (hold: number | null) => (hold && hold > 1 ? { cel: { hold } } : null);
   /**
@@ -6493,7 +6536,13 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         const group = k.layerType === 'group' || k.layerType === 'folder';
         const type: LayerType | null = group ? 'group' : k.layerType === 'raster' || k.layerType === 'vector' ? k.layerType : null;
         if (!type) continue; // masks, text and adjustment layers are not part of the drawing structure
-        const made = await createLayerWithUndo(k.name, k.blendMode, type, last, toId, { select: false });
+        const childMeta: LayerMeta = {};
+        if (k.meta?.paletteColor) childMeta.paletteColor = k.meta.paletteColor;
+        if (k.meta?.layerColor?.enabled) childMeta.layerColor = k.meta.layerColor;
+        const made = await createLayerWithUndo(k.name, k.blendMode, type, last, toId, {
+          meta: Object.keys(childMeta).length > 0 ? childMeta : null,
+          select: false,
+        });
         if (!made) return;
         copies.set(k.id, made.id);
         last = made.id;
@@ -6514,10 +6563,16 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     // A folder cel (the one on screen, else the last one) is copied as a whole structure
     const here = currentAnimEntry().entry;
     const templateId = celLayerOf(here ?? animEntries[animEntries.length - 1]);
-    const template = templateId ? layersRef.current.find((l) => l.id === templateId && l.layerType === 'group' && l.meta?.cel?.ref === undefined) : undefined;
-    const make = (after: string, meta: LayerMeta | null) => (template
-      ? createCelLike(template, nextCelName(), after, folderId, meta)
-      : createLayerWithUndo(nextCelName(), 'normal', 'raster', after, folderId, { meta }));
+    const sourceLayer = templateId ? layersRef.current.find((l) => l.id === templateId) : undefined;
+    const template = sourceLayer && sourceLayer.layerType === 'group' && sourceLayer.meta?.cel?.ref === undefined ? sourceLayer : undefined;
+    const make = async (after: string, hold: number | null) => {
+      const meta = buildNewCelMeta(animFolder, sourceLayer, hold && hold > 1 ? { hold } : null);
+      const created = template
+        ? await createCelLike(template, nextCelName(), after, folderId, meta)
+        : await createLayerWithUndo(nextCelName(), 'normal', 'raster', after, folderId, { meta });
+      if (created) mirrorPersonalCelColor([created.id], animFolder, sourceLayer);
+      return created;
+    };
     if (animEntries.length > 0 && time >= trackLength(animEntries)) {
       // Past the end of the track: the new cel goes on that frame and the last drawing holds until it
       const created = await make(animEntries[animEntries.length - 1].id, null);
@@ -6529,7 +6584,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     }
     const after = here?.id ?? animEntries[animEntries.length - 1]?.id ?? folderId;
     const hold = animRipple ? null : roomWithoutRipple();
-    await make(after, insertedCelMeta(hold));
+    await make(after, hold);
   };
   const duplicateAnimationFrame = async () => {
     const src = currentAnimEntry().entry;
@@ -6542,9 +6597,11 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     const copyCoords = lm.occupiedTiles(srcLayer.id) ?? te.getAllTileCoords();
     const tiles = copyCoords.length ? await tilesAsync(lm, srcLayer.id, copyCoords) : [];
     const hold = animRipple ? src.hold : roomWithoutRipple();
-    const created = await onCreateLayer(nextCelName(), srcLayer.blendMode, 'raster', src.id, animFolder.id, { meta: insertedCelMeta(hold) });
+    const meta = buildNewCelMeta(animFolder, srcLayer, hold && hold > 1 ? { hold } : null);
+    const created = await onCreateLayer(nextCelName(), srcLayer.blendMode, 'raster', src.id, animFolder.id, { meta });
     const item = created && (await waitForLayerItem(created.id));
     if (!created || !item) return;
+    mirrorPersonalCelColor([created.id], animFolder, srcLayer);
     if (tiles.length) lm.applyTiles(created.id, tiles);
     recordLayerCreation(created, tiles);
     commitTilePatch(created.id, tiles, false, '動畫：複製影格');
@@ -6555,7 +6612,9 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     if (!onCreateLayer || !animFolder || !target || !canAddCel(animFolder)) return;
     const after = currentAnimEntry().entry?.id ?? animEntries[animEntries.length - 1]?.id ?? animFolder.id;
     const hold = animRipple ? null : roomWithoutRipple();
-    await createLayerWithUndo(`↻ ${target.name}`, 'normal', 'group', after, animFolder.id, { meta: { cel: { ref: celId, ...(hold && hold > 1 ? { hold } : {}) } } });
+    const meta = buildNewCelMeta(animFolder, target, { ref: celId, ...(hold && hold > 1 ? { hold } : {}) });
+    const created = await createLayerWithUndo(`↻ ${target.name}`, 'normal', 'group', after, animFolder.id, { meta });
+    if (created) mirrorPersonalCelColor([created.id], animFolder, target);
   };
   /**
    * A blank frame: an empty group with ref '' (no textures), so this track shows nothing there, in
@@ -6782,6 +6841,91 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   };
   const setAnimationFps = (fps: number) => {
     if (animFolder && canManageLayer(animFolder)) onUpdateLayerProps?.(animFolder.id, { meta: { ...animFolder.meta, animation: { ...animFolder.meta?.animation, fps } } });
+  };
+  /** Move an entire animation folder clip (or the whole unsplit animation folder) horizontally on the timeline */
+  const moveAnimationTrackClip = (folderId: string, clipIndex: number, delta: number) => {
+    const ls = layersRef.current;
+    const entries = celEntriesOf(ls, folderId);
+    const plan = planMoveTrackClip(entries, clipIndex, delta);
+    if (!plan) return;
+    for (const u of plan.updates) {
+      const layer = ls.find((l) => l.id === u.entryId);
+      if (!layer || !canManageLayer(layer)) {
+        return warn('這個片段包含其他畫師的影格，無法整體移動。');
+      }
+    }
+    for (const u of plan.updates) {
+      const layer = ls.find((l) => l.id === u.entryId);
+      if (!layer) continue;
+      const nextCel: NonNullable<LayerMeta['cel']> = { ...layer.meta?.cel };
+      if (u.gapBefore > 0) nextCel.gapBefore = u.gapBefore;
+      else delete nextCel.gapBefore;
+      if (u.ensureClipBreak) nextCel.clipBreak = true;
+      const nextMeta: LayerMeta = { ...layer.meta };
+      if (Object.keys(nextCel).length > 0) nextMeta.cel = nextCel;
+      else delete nextMeta.cel;
+      onUpdateLayerProps?.(layer.id, { meta: nextMeta });
+    }
+  };
+  /** Split a track clip at `frame` (CSP-style "Split Clip") */
+  const splitAnimationTrackClip = async (folderId: string, frame: number) => {
+    const ls = layersRef.current;
+    const folder = ls.find((l) => l.id === folderId);
+    if (!folder) return;
+    const entries = celEntriesOf(ls, folderId);
+    const plan = planSplitTrackClip(entries, frame);
+    if (!plan) return;
+    const targetLayer = ls.find((l) => l.id === plan.entryId);
+    if (!targetLayer || !canManageLayer(targetLayer)) {
+      return warn('這一格是其他畫師的，無法分割片段。');
+    }
+    if (plan.kind === 'mark_break') {
+      const nextCel: NonNullable<LayerMeta['cel']> = { ...targetLayer.meta?.cel, clipBreak: true };
+      onUpdateLayerProps?.(targetLayer.id, { meta: { ...targetLayer.meta, cel: nextCel } });
+      return;
+    }
+    if (!onCreateLayer || !canAddCel(folder)) {
+      return warn('這個動畫資料夾沒有共用，只有建立者能分割片段。');
+    }
+    const leftCel: NonNullable<LayerMeta['cel']> = { ...targetLayer.meta?.cel, hold: plan.keepHold };
+    onUpdateLayerProps?.(targetLayer.id, { meta: { ...targetLayer.meta, cel: leftCel } });
+    const rightMeta = buildNewCelMeta(folder, targetLayer, {
+      ref: plan.refTargetId,
+      hold: plan.rightHold,
+      clipBreak: true,
+    });
+    const created = await createLayerWithUndo(plan.refName, 'normal', 'group', plan.insertAfterId, folderId, {
+      meta: rightMeta,
+      select: false,
+    });
+    if (created) mirrorPersonalCelColor([created.id], folder, targetLayer);
+  };
+  /** Merge a split clip with the preceding clip on the same track */
+  const mergeAnimationTrackClips = (folderId: string, rightClipIndex: number) => {
+    const ls = layersRef.current;
+    const entries = celEntriesOf(ls, folderId);
+    const plan = planMergeTrackClips(entries, rightClipIndex);
+    if (!plan) return;
+    const rightLayer = ls.find((l) => l.id === plan.rightFirstEntryId);
+    const prevLayer = plan.absorbIntoPrevEntryId ? ls.find((l) => l.id === plan.absorbIntoPrevEntryId) : undefined;
+    if (!rightLayer || !canManageLayer(rightLayer) || (prevLayer && !canManageLayer(prevLayer))) {
+      return warn('這個片段包含其他畫師的影格，無法組合片段。');
+    }
+    if (prevLayer && plan.newPrevHold !== undefined) {
+      const prevCel: NonNullable<LayerMeta['cel']> = { ...prevLayer.meta?.cel, hold: plan.newPrevHold };
+      onUpdateLayerProps?.(prevLayer.id, { meta: { ...prevLayer.meta, cel: prevCel } });
+    }
+    if (plan.removeRightEntryId) {
+      void deleteLayerWithUndo(plan.removeRightEntryId);
+      return;
+    }
+    const nextCel: NonNullable<LayerMeta['cel']> = { ...rightLayer.meta?.cel };
+    delete nextCel.clipBreak;
+    delete nextCel.gapBefore;
+    const nextMeta: LayerMeta = { ...rightLayer.meta };
+    if (Object.keys(nextCel).length > 0) nextMeta.cel = nextCel;
+    else delete nextMeta.cel;
+    onUpdateLayerProps?.(rightLayer.id, { meta: nextMeta });
   };
   /** Update key/inbetween mark (○/●) or memo note on a single cel */
   const updateAnimationCelMeta = (entryId: string, patch: { mark?: CelMark | null; note?: string | null }) => {
@@ -10460,6 +10604,10 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                   addableFolderIds: new Set(animFolders.filter((f) => canAddCel(f)).map((f) => f.id)),
                 }}
                 onPlaceEntries={placeAnimationEntries}
+                onMoveTrackClip={moveAnimationTrackClip}
+                onSplitTrackClip={(folderId, frame) => void splitAnimationTrackClip(folderId, frame)}
+                onMergeTrackClips={mergeAnimationTrackClips}
+                celPaletteColors={animCelPaletteColors}
                 onCopyEntries={copyAnimationEntries}
                 onPasteEntries={(folderId, frame) => void pasteAnimationEntries(folderId, frame)}
                 ripple={animRipple}

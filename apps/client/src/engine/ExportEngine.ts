@@ -17,6 +17,13 @@ import JSZip from 'jszip';
 import { writePsd, Psd, Layer as PsdLayer } from 'ag-psd';
 
 import { canEmbedIccInRgbImage, crc32, embedIccInJpeg, embedIccInPng, type IccEmbedChoice } from './color/iccEmbed';
+import {
+  embedDpiInBmp,
+  embedDpiInJpeg,
+  embedDpiInPng,
+  resampleCanvas,
+  type ExportResampleMethod,
+} from './imageExportMetadata';
 import { bakePaperTextureIntoCanvas } from './paperTexture';
 import { applyExportProtection, type NoiseShieldLevel, type WatermarkRaster, type WatermarkSettings } from './exportWatermark';
 import type { CanvasPaperTexture } from '@atelier/shared';
@@ -75,6 +82,39 @@ export interface ExportImageFinish {
   watermark?: { settings: WatermarkSettings; mark: WatermarkRaster } | null;
   /** 抗 AI 微擾 (Noise Shield), applied last so it also covers the watermark */
   noise?: { level: NoiseShieldLevel; seed: number } | null;
+}
+
+export interface ExportImageTransform {
+  targetWidth?: number;
+  targetHeight?: number;
+  dpi?: number;
+  resample?: ExportResampleMethod;
+}
+
+export interface DesktopExportFileBridge {
+  pickSavePath: (payload: {
+    title?: string;
+    defaultName: string;
+    extension: string;
+    filterName?: string;
+  }) => Promise<{ canceled: boolean; fileId?: string; filePath?: string }>;
+  writePickedFile: (payload: {
+    fileId: string;
+    data: Uint8Array;
+  }) => Promise<{ saved: boolean; filePath?: string; error?: string }>;
+  save: (payload: {
+    title?: string;
+    defaultName: string;
+    extension: string;
+    filterName?: string;
+    data: Uint8Array;
+  }) => Promise<{ saved: boolean; canceled?: boolean; filePath?: string; error?: string }>;
+}
+
+export function getDesktopExportFileBridge(): DesktopExportFileBridge | undefined {
+  if (typeof window === 'undefined') return undefined;
+  return (window as unknown as { atelierDesktop?: { exportFile?: DesktopExportFileBridge } })
+    .atelierDesktop?.exportFile;
 }
 
 export interface AnimationVideoExportOptions {
@@ -270,6 +310,8 @@ export type ExportFormat =
   | 'transparent_png'
   | 'jpeg'
   | 'webp'
+  | 'bmp'
+  | 'tga'
   | 'psd'
   | 'cmyk_tiff'
   | 'cmyk_psd'
@@ -304,6 +346,79 @@ export class ExportEngine {
     setTimeout(() => URL.revokeObjectURL(url), 2000);
   }
 
+  /**
+   * CSP-style save location picker + file write:
+   * - In Electron desktop: uses a pre-picked session `pickedFileId` or opens native `showSaveDialog`
+   * - In supporting browsers: opens `showSaveFilePicker` when available
+   * - Otherwise falls back to browser download
+   */
+  public static async saveExportBlob(
+    blob: Blob,
+    filename: string,
+    opts: {
+      extension: string;
+      filterName?: string;
+      title?: string;
+      pickedFileId?: string | null;
+    },
+  ): Promise<{ saved: boolean; canceled?: boolean; filePath?: string; fallbackDownload?: boolean }> {
+    const ext = opts.extension.replace(/^\./, '').toLowerCase();
+    const bridge = getDesktopExportFileBridge();
+    if (bridge) {
+      const data = new Uint8Array(await blob.arrayBuffer());
+      if (opts.pickedFileId) {
+        const res = await bridge.writePickedFile({ fileId: opts.pickedFileId, data });
+        if (!res.saved) throw new Error(res.error || 'Failed to save exported file');
+        return { saved: true, filePath: res.filePath };
+      }
+      const res = await bridge.save({
+        title: opts.title,
+        defaultName: filename,
+        extension: ext,
+        filterName: opts.filterName,
+        data,
+      });
+      if (res.canceled) return { saved: false, canceled: true };
+      if (!res.saved) throw new Error(res.error || 'Failed to save exported file');
+      return { saved: true, filePath: res.filePath };
+    }
+
+    const picker = typeof window !== 'undefined'
+      ? (window as unknown as {
+          showSaveFilePicker?: (options?: {
+            suggestedName?: string;
+            types?: Array<{ description?: string; accept: Record<string, string[]> }>;
+          }) => Promise<{
+            name?: string;
+            createWritable: () => Promise<{ write: (data: Blob) => Promise<void>; close: () => Promise<void> }>;
+          }>;
+        }).showSaveFilePicker
+      : undefined;
+    if (typeof picker === 'function') {
+      try {
+        const mime = blob.type || 'application/octet-stream';
+        const handle = await picker({
+          suggestedName: filename,
+          types: [{ description: opts.filterName || ext.toUpperCase(), accept: { [mime]: [`.${ext}`] } }],
+        });
+        const writable = await handle.createWritable();
+        try {
+          await writable.write(blob);
+        } finally {
+          await writable.close();
+        }
+        return { saved: true, filePath: handle.name || filename };
+      } catch (err: unknown) {
+        if ((err as { name?: string })?.name === 'AbortError') {
+          return { saved: false, canceled: true };
+        }
+      }
+    }
+
+    this.downloadBlob(blob, filename);
+    return { saved: true, fallbackDownload: true };
+  }
+
   /** Runs the finishing passes on a merged export canvas in place */
   public static applyImageFinish(canvas: HTMLCanvasElement, finish?: ExportImageFinish | null): void {
     if (!finish) return;
@@ -316,6 +431,37 @@ export class ExportEngine {
     return compositeLayers(layerItems, width, height, bgColor);
   }
 
+  private static prepareFlatCanvas(
+    layerItems: LayerCanvasItem[],
+    width: number,
+    height: number,
+    bgColor: string | null,
+    finish?: ExportImageFinish | null,
+    transform?: ExportImageTransform | null,
+  ): HTMLCanvasElement {
+    const mergedCanvas = this.compositeLayers(layerItems, width, height, bgColor);
+    this.applyImageFinish(mergedCanvas, finish);
+    if (
+      transform &&
+      transform.targetWidth &&
+      transform.targetHeight &&
+      (transform.targetWidth !== mergedCanvas.width || transform.targetHeight !== mergedCanvas.height)
+    ) {
+      const resized = resampleCanvas(
+        mergedCanvas,
+        transform.targetWidth,
+        transform.targetHeight,
+        transform.resample ?? 'smooth',
+      );
+      if (resized !== mergedCanvas) {
+        mergedCanvas.width = 0;
+        mergedCanvas.height = 0;
+      }
+      return resized;
+    }
+    return mergedCanvas;
+  }
+
   /**
    * 1. Export Merged PNG (with or without background color)
    */
@@ -325,16 +471,21 @@ export class ExportEngine {
     height: number,
     bgColor: string | null,
     filename: string = 'canvas.png',
-    options: { icc?: IccEmbedChoice | null; finish?: ExportImageFinish | null } = {}
+    options: { icc?: IccEmbedChoice | null; finish?: ExportImageFinish | null; transform?: ExportImageTransform | null } = {}
   ): Promise<Blob> {
-    const { icc } = options;
+    const { icc, transform } = options;
     if (icc && !canEmbedIccInRgbImage(icc.bytes)) throw new Error('icc_not_rgb');
-    const mergedCanvas = this.compositeLayers(layerItems, width, height, bgColor);
-    this.applyImageFinish(mergedCanvas, options.finish);
+    const mergedCanvas = this.prepareFlatCanvas(layerItems, width, height, bgColor, options.finish, transform);
     const blob = await this.canvasToBlob(mergedCanvas, 'image/png');
-    if (!icc) return blob;
-    const bytes = await embedIccInPng(new Uint8Array(await blob.arrayBuffer()), icc.bytes, icc.name);
-    return new Blob([bytes], { type: blob.type });
+    mergedCanvas.width = 0;
+    mergedCanvas.height = 0;
+    let bytes: Uint8Array<ArrayBuffer> | null = null;
+    if (icc || transform?.dpi) {
+      bytes = new Uint8Array(await blob.arrayBuffer());
+      if (icc) bytes = await embedIccInPng(bytes, icc.bytes, icc.name);
+      if (transform?.dpi) bytes = embedDpiInPng(bytes, transform.dpi);
+    }
+    return bytes ? new Blob([bytes], { type: 'image/png' }) : blob;
   }
 
   /**
@@ -346,25 +497,30 @@ export class ExportEngine {
     height: number,
     bgColor: string = '#FFFFFF',
     quality: number = 0.92,
-    options: { icc?: IccEmbedChoice | null; finish?: ExportImageFinish | null } = {}
+    options: { icc?: IccEmbedChoice | null; finish?: ExportImageFinish | null; transform?: ExportImageTransform | null } = {}
   ): Promise<Blob> {
-    const { icc } = options;
+    const { icc, transform } = options;
     if (icc && !canEmbedIccInRgbImage(icc.bytes)) throw new Error('icc_not_rgb');
-    const mergedCanvas = this.compositeLayers(layerItems, width, height, bgColor || '#FFFFFF');
-    this.applyImageFinish(mergedCanvas, options.finish);
+    const mergedCanvas = this.prepareFlatCanvas(layerItems, width, height, bgColor || '#FFFFFF', options.finish, transform);
     const blob = await new Promise<Blob>((resolve, reject) => {
       mergedCanvas.toBlob(
-        (blob) => {
-          if (blob) resolve(blob);
+        (b) => {
+          if (b) resolve(b);
           else reject(new Error('JPEG conversion failed'));
         },
         'image/jpeg',
         quality
       );
     });
-    if (!icc) return blob;
-    const bytes = embedIccInJpeg(new Uint8Array(await blob.arrayBuffer()), icc.bytes);
-    return new Blob([bytes], { type: blob.type });
+    mergedCanvas.width = 0;
+    mergedCanvas.height = 0;
+    let bytes: Uint8Array<ArrayBuffer> | null = null;
+    if (icc || transform?.dpi) {
+      bytes = new Uint8Array(await blob.arrayBuffer());
+      if (icc) bytes = embedIccInJpeg(bytes, icc.bytes);
+      if (transform?.dpi) bytes = embedDpiInJpeg(bytes, transform.dpi);
+    }
+    return bytes ? new Blob([bytes], { type: 'image/jpeg' }) : blob;
   }
 
   /**
@@ -376,20 +532,67 @@ export class ExportEngine {
     height: number,
     bgColor: string | null = '#FFFFFF',
     quality: number = 0.92,
-    options: { finish?: ExportImageFinish | null } = {},
+    options: { finish?: ExportImageFinish | null; transform?: ExportImageTransform | null } = {},
   ): Promise<Blob> {
-    const mergedCanvas = this.compositeLayers(layerItems, width, height, bgColor);
-    this.applyImageFinish(mergedCanvas, options.finish);
-    return await new Promise<Blob>((resolve, reject) => {
+    const mergedCanvas = this.prepareFlatCanvas(layerItems, width, height, bgColor, options.finish, options.transform);
+    const blob = await new Promise<Blob>((resolve, reject) => {
       mergedCanvas.toBlob(
-        (blob) => {
-          if (blob) resolve(blob);
+        (b) => {
+          if (b) resolve(b);
           else reject(new Error('WebP conversion failed'));
         },
         'image/webp',
         quality,
       );
     });
+    mergedCanvas.width = 0;
+    mergedCanvas.height = 0;
+    return blob;
+  }
+
+  /**
+   * 1.3 Export Merged 24-bit BMP (.bmp) with embedded PPI/DPI metadata
+   */
+  public static async exportBmp(
+    layerItems: LayerCanvasItem[],
+    width: number,
+    height: number,
+    bgColor: string = '#FFFFFF',
+    options: { finish?: ExportImageFinish | null; transform?: ExportImageTransform | null } = {},
+  ): Promise<Blob> {
+    const mergedCanvas = this.prepareFlatCanvas(layerItems, width, height, bgColor || '#FFFFFF', options.finish, options.transform);
+    const ctx = mergedCanvas.getContext('2d');
+    if (!ctx) throw new Error('BMP canvas context failed');
+    const imgData = ctx.getImageData(0, 0, mergedCanvas.width, mergedCanvas.height);
+    let bytes = encodeBmp24(imgData.data, mergedCanvas.width, mergedCanvas.height);
+    mergedCanvas.width = 0;
+    mergedCanvas.height = 0;
+    if (options.transform?.dpi) {
+      bytes = embedDpiInBmp(bytes, options.transform.dpi);
+    }
+    return new Blob([bytes as BlobPart], { type: 'image/bmp' });
+  }
+
+  /**
+   * 1.4 Export Merged Targa (.tga, 24-bit opaque or 32-bit RGBA)
+   */
+  public static async exportTga(
+    layerItems: LayerCanvasItem[],
+    width: number,
+    height: number,
+    bgColor: string | null = '#FFFFFF',
+    options: { bitsPerPixel?: 24 | 32; finish?: ExportImageFinish | null; transform?: ExportImageTransform | null } = {},
+  ): Promise<Blob> {
+    const bpp = options.bitsPerPixel ?? (bgColor === null ? 32 : 24);
+    const effectiveBg = bpp === 24 ? bgColor || '#FFFFFF' : bgColor;
+    const mergedCanvas = this.prepareFlatCanvas(layerItems, width, height, effectiveBg, options.finish, options.transform);
+    const ctx = mergedCanvas.getContext('2d');
+    if (!ctx) throw new Error('TGA canvas context failed');
+    const imgData = ctx.getImageData(0, 0, mergedCanvas.width, mergedCanvas.height);
+    const bytes = encodeTga(imgData.data, mergedCanvas.width, mergedCanvas.height, bpp);
+    mergedCanvas.width = 0;
+    mergedCanvas.height = 0;
+    return new Blob([bytes as BlobPart], { type: 'image/x-tga' });
   }
 
   /**
