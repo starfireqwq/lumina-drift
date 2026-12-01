@@ -621,15 +621,21 @@ export class RealtimeRoomManager {
     const membership = !isGuest ? getCanvasMembership(canvasId, user.id) : null;
     const groupAccess = !isGuest && hasCanvasGroupAccess(canvas.group?.id, user.id);
 
+    // Whitelist access verification: only owner, server admin, or explicit canvas members
+    if (canvas.accessMode === 'whitelist' && !membership && user.id !== canvas.ownerId && user.serverRole !== 'admin') {
+      socket.emit('error', { canvasId, code: 'WHITELIST_REQUIRED', message: '此畫布僅限白名單成員進入' });
+      return;
+    }
+
     // Room password lock verification (members already proved the password via REST /join)
     if (canvas.roomPassHash && !membership && !groupAccess && user.id !== canvas.ownerId && user.serverRole !== 'admin') {
       if (typeof password !== 'string' || !password) {
-        socket.emit('error', { code: 'PASSWORD_REQUIRED', message: '此畫布已設有房間密碼，請輸入密碼進入' });
+        socket.emit('error', { canvasId, code: 'PASSWORD_REQUIRED', message: '此畫布已設有房間密碼，請輸入密碼進入' });
         return;
       }
       const valid = await verifyPassword(password, canvas.roomPassHash);
       if (!valid) {
-        socket.emit('error', { code: 'PASSWORD_INVALID', message: '畫布房間密碼錯誤' });
+        socket.emit('error', { canvasId, code: 'PASSWORD_INVALID', message: '畫布房間密碼錯誤' });
         return;
       }
     }
@@ -1633,8 +1639,15 @@ export class RealtimeRoomManager {
     this.io.to(`canvas_${layer.canvasId}`).emit('layer_updated', { canvasId: layer.canvasId, layer, action, byUser });
   }
 
-  public broadcastCanvasUpdated(canvas: Pick<CanvasModel, 'id' | 'title' | 'bgColor' | 'accessMode' | 'updatedAt'>, byUser: string) {
-    this.io.to(`canvas_${canvas.id}`).emit('canvas_updated', {
+  public broadcastCanvasCreated(canvas: CanvasModel, byUser: string) {
+    this.io.emit('canvas_created', { canvas, byUser });
+  }
+
+  public broadcastCanvasUpdated(
+    canvas: Pick<CanvasModel, 'id' | 'title' | 'bgColor' | 'accessMode' | 'updatedAt'>,
+    byUser: string
+  ) {
+    this.io.emit('canvas_updated', {
       canvasId: canvas.id,
       title: canvas.title,
       bgColor: canvas.bgColor,
@@ -1644,6 +1657,58 @@ export class RealtimeRoomManager {
     });
   }
 
+  public enforceRoomAccess(canvas: CanvasModel) {
+    const membersMap = this.roomMembers.get(canvas.id);
+    if (!membersMap) return;
+    const roomName = `canvas_${canvas.id}`;
+    const isWhitelist = canvas.accessMode === 'whitelist';
+    const hasPasswordLock = Boolean(canvas.roomPassHash) || canvas.accessMode === 'password';
+    if (!isWhitelist && !hasPasswordLock) return;
+
+    let changed = false;
+    for (const [socketId, info] of Array.from(membersMap.entries())) {
+      if (info.userId === canvas.ownerId || info.serverRole === 'admin') continue;
+      const membership = !info.isGuest ? getCanvasMembership(canvas.id, info.userId) : null;
+      const groupAccess = !info.isGuest && !isWhitelist && hasCanvasGroupAccess(canvas.group?.id, info.userId);
+      if (membership || groupAccess) continue;
+
+      const sock = this.io.sockets.sockets.get(socketId);
+      if (sock) {
+        sock.leave(roomName);
+        const joined = sock.data.joinedCanvases as Set<string> | undefined;
+        joined?.delete(canvas.id);
+        sock.emit('error', {
+          canvasId: canvas.id,
+          code: isWhitelist ? 'WHITELIST_REQUIRED' : 'PASSWORD_REQUIRED',
+          message: isWhitelist ? '此畫布已改為僅限白名單成員進入' : '此畫布已設為密碼保護，請輸入房間密碼',
+        });
+      }
+      membersMap.delete(socketId);
+      changed = true;
+    }
+    if (changed) this.broadcastRoomState(canvas.id);
+  }
+
+  public evictUserFromRoom(canvasId: string, targetUserId: string, code: string, message: string) {
+    const membersMap = this.roomMembers.get(canvasId);
+    if (!membersMap) return;
+    const roomName = `canvas_${canvasId}`;
+    let changed = false;
+    for (const [socketId, info] of Array.from(membersMap.entries())) {
+      if (info.userId !== targetUserId) continue;
+      const sock = this.io.sockets.sockets.get(socketId);
+      if (sock) {
+        sock.leave(roomName);
+        const joined = sock.data.joinedCanvases as Set<string> | undefined;
+        joined?.delete(canvasId);
+        sock.emit('error', { canvasId, code, message });
+      }
+      membersMap.delete(socketId);
+      changed = true;
+    }
+    if (changed) this.broadcastRoomState(canvasId);
+  }
+
   /** Tells everyone in the room (the resizer's other tabs too) to rebuild the canvas at its new size */
   public broadcastCanvasResized(canvasId: string, width: number, height: number, shifted: boolean = false) {
     this.io.to(`canvas_${canvasId}`).emit('canvas_resized', shifted ? { canvasId, width, height, shifted: true } : { canvasId, width, height });
@@ -1651,6 +1716,7 @@ export class RealtimeRoomManager {
 
   /** Drops all realtime state of a deleted canvas */
   public closeRoom(canvasId: string) {
+    this.io.emit('canvas_deleted', { canvasId });
     this.io.in(`canvas_${canvasId}`).socketsLeave(`canvas_${canvasId}`);
     this.roomMembers.delete(canvasId);
     this.canvasStickers.delete(canvasId);

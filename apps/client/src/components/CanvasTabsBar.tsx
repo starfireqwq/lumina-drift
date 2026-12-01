@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ChevronDown, ChevronRight, ChevronUp, Folder, FolderOpen, GripHorizontal, ImageOff, Lock, Pencil, Plus, Trash2, X } from 'lucide-react';
+import { ChevronDown, ChevronRight, ChevronUp, Folder, FolderOpen, GripHorizontal, ImageOff, Lock, Pencil, Plus, Shield, Trash2, X } from 'lucide-react';
 import { CanvasModel } from '@atelier/shared';
 import { useAuth } from '../context/AuthContext';
 import { getUserColor } from '../utils/userColors';
@@ -27,6 +27,7 @@ interface CanvasTabsBarProps {
   onOpenCreateModal: () => void;
   onRenameCanvas: (canvasId: string, newTitle: string) => void;
   onRequestDeleteCanvas: (canvas: CanvasModel) => void;
+  onOpenRoomAccess?: (canvas: CanvasModel) => void;
   isOfflineMode?: boolean;
   onCloseCanvas?: (canvas: CanvasModel) => void;
 }
@@ -46,6 +47,7 @@ export const CanvasTabsBar: React.FC<CanvasTabsBarProps> = ({
   onOpenCreateModal,
   onRenameCanvas,
   onRequestDeleteCanvas,
+  onOpenRoomAccess,
   isOfflineMode = false,
   onCloseCanvas,
 }) => {
@@ -175,13 +177,48 @@ export const CanvasTabsBar: React.FC<CanvasTabsBarProps> = ({
         </span>
       );
     }
-    return canManage(canvas) && (
-      <span className="flex shrink-0 items-center opacity-0 transition group-hover:opacity-100 group-focus-within:opacity-100">
-        <button type="button" onClick={(e) => startRename(canvas, e)} title={t.canvas.renameCanvas} aria-label={`${t.canvas.renameCanvas} ${canvas.title}`}
-          className="atelier-icon-btn h-6 w-6"><Pencil className="h-3 w-3" /></button>
-        {canvases.length > 1 && (
-          <button type="button" onClick={(e) => { e.stopPropagation(); onRequestDeleteCanvas(canvas); }} title={t.canvas.deleteCanvas} aria-label={`${t.canvas.deleteCanvas} ${canvas.title}`}
-            className="atelier-icon-btn h-6 w-6 hover:!text-rose-400"><X className="h-3.5 w-3.5" /></button>
+    const manageable = canManage(canvas);
+    return (
+      <span className="flex shrink-0 items-center">
+        {manageable && (
+          <span className="flex shrink-0 items-center opacity-0 transition group-hover:opacity-100 group-focus-within:opacity-100">
+            <button type="button" onClick={(e) => startRename(canvas, e)} title={t.canvas.renameCanvas} aria-label={`${t.canvas.renameCanvas} ${canvas.title}`}
+              className="atelier-icon-btn h-6 w-6"><Pencil className="h-3 w-3" /></button>
+            {onOpenRoomAccess && (
+              <button
+                type="button"
+                data-room-access-canvas={canvas.id}
+                onClick={(e) => { e.stopPropagation(); onOpenRoomAccess(canvas); }}
+                title={t.canvas.roomAccessSettings}
+                aria-label={`${t.canvas.roomAccessSettings} ${canvas.title}`}
+                className="atelier-icon-btn h-6 w-6 hover:!text-indigo-300"
+              >
+                <Shield className="h-3 w-3" />
+              </button>
+            )}
+            <button
+              type="button"
+              data-delete-canvas={canvas.id}
+              onClick={(e) => { e.stopPropagation(); onRequestDeleteCanvas(canvas); }}
+              title={t.canvas.deleteCanvas}
+              aria-label={`${t.canvas.deleteCanvas} ${canvas.title}`}
+              className="atelier-icon-btn h-6 w-6 hover:!text-rose-400"
+            >
+              <Trash2 className="h-3 w-3" />
+            </button>
+          </span>
+        )}
+        {onCloseCanvas && (
+          <button
+            type="button"
+            data-close-online-canvas={canvas.id}
+            onClick={(e) => { e.stopPropagation(); onCloseCanvas(canvas); }}
+            title={t.canvas.closeRoomTabHint}
+            aria-label={`${t.canvas.closeCanvas} ${canvas.title}`}
+            className={`atelier-icon-btn h-6 w-6 hover:!text-amber-300 ${active ? 'opacity-90' : 'opacity-65 group-hover:opacity-100 group-focus-within:opacity-100'}`}
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
         )}
       </span>
     );
@@ -201,6 +238,7 @@ export const CanvasTabsBar: React.FC<CanvasTabsBarProps> = ({
           ? <img src={thumbnails[canvas.id]} alt="" className="h-4 w-4 shrink-0 rounded-sm object-cover ring-1 ring-neutral-600" />
           : <span className="h-4 w-4 shrink-0 rounded-sm ring-1 ring-neutral-600" style={{ background: canvas.bgColor || '#fff' }} />}
         {canvas.hasPassword && <Lock className="h-3 w-3 shrink-0 text-amber-400" aria-label="密碼房" />}
+        {canvas.accessMode === 'whitelist' && !canvas.hasPassword && <Shield className="h-3 w-3 shrink-0 text-rose-400" aria-label={t.canvas.roomWhitelistBadge} />}
         {!inGroup && canvas.group && <span className="max-w-16 shrink-0 truncate text-[10px] text-indigo-300" title={canvas.group.title}>{canvas.group.title}</span>}
         {editingId === canvas.id ? renameInput(canvas, 'w-32') : <span className="truncate">{canvas.title}</span>}
         {editingId !== canvas.id && actions(canvas, active)}
@@ -226,6 +264,7 @@ export const CanvasTabsBar: React.FC<CanvasTabsBarProps> = ({
               </div>
             )}
           {canvas.hasPassword && <span className="absolute left-1 top-1 rounded bg-black/60 p-0.5"><Lock className="h-3 w-3 text-amber-400" /></span>}
+          {canvas.accessMode === 'whitelist' && !canvas.hasPassword && <span className="absolute left-1 top-1 rounded bg-black/60 p-0.5"><Shield className="h-3 w-3 text-rose-400" /></span>}
         </div>
         <div className="flex items-center gap-1 bg-neutral-900 px-1.5 py-1" style={ownerStyle(canvas)} title={ownerTitle(canvas)} onDoubleClick={(e) => startRename(canvas, e)}>
           {editingId === canvas.id

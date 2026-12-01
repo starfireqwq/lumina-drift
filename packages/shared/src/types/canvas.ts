@@ -30,7 +30,13 @@ export interface UpdateCanvasDto {
   title?: string;
   bgColor?: string;
   accessMode?: AccessMode;
-  roomPassword?: string;
+  roomPassword?: string | null;
+}
+
+export interface AddCanvasMemberDto {
+  username?: string;
+  userId?: string;
+  role?: AssignableCanvasRole;
 }
 
 export interface JoinCanvasDto {

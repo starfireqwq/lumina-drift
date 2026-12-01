@@ -1,6 +1,7 @@
 import { FastifyInstance, FastifyPluginAsync, FastifyReply, FastifyRequest } from 'fastify';
-import { findUserById, promoteGuestToMember, verifyPassword } from '../services/auth.service';
+import { findUserById, findUserByUsername, promoteGuestToMember, verifyPassword } from '../services/auth.service';
 import {
+  AddCanvasMemberDto,
   canManageCanvasMemberRole,
   CanvasModel,
   CanvasSnapshotBundle,
@@ -23,9 +24,11 @@ import {
   joinCanvas,
   listCanvasMembers,
   listCanvases,
+  removeCanvasMember,
   resizeCanvasWithShift,
   updateCanvas,
   updateCanvasMemberRole,
+  WhitelistRequiredError,
 } from '../services/canvas.service';
 import { getLayersByCanvasId } from '../services/layer.service';
 import { getCanvasCollabState } from '../services/collab-room.service';
@@ -42,16 +45,19 @@ import { getClientIp, sendRateLimit } from '../utils/http-rate-limit';
 // Clients only need to know a room is locked, never the password hash itself
 const toPublic = (c: CanvasModel) => ({ ...c, roomPassHash: null, hasPassword: Boolean(c.roomPassHash) });
 const ROOM_LOCKED = { error: '此畫布已設有房間密碼，請先輸入密碼', code: 'PASSWORD_REQUIRED' };
+const ROOM_WHITELIST = { error: '此畫布僅限白名單成員進入', code: 'WHITELIST_REQUIRED' };
 
 /**
- * Reads of a password room's content (layers, snapshot, ops): its owner, a server admin or a member
- * (signed in), or anyone sending the room password in `X-Room-Password` (URI-encoded; guests have no
- * membership). The same rule as join_canvas on the socket.
+ * Reads of a restricted room's content (layers, snapshot, ops):
+ * - Whitelist room: only its owner, a server admin, or a listed canvas member.
+ * - Password room: its owner, a server admin, a member, or anyone sending the room password in `X-Room-Password`.
  */
 export async function canReadCanvas(
   fastify: FastifyInstance, request: FastifyRequest, reply: FastifyReply, canvas: CanvasModel, allowMetadata = false,
 ): Promise<boolean> {
-  if (!canvas.roomPassHash) return true;
+  const isWhitelist = canvas.accessMode === 'whitelist';
+  const hasPasswordLock = Boolean(canvas.roomPassHash) || canvas.accessMode === 'password';
+  if (!isWhitelist && !hasPasswordLock) return true;
   const auth = request.headers.authorization;
   if (auth) {
     try {
@@ -59,12 +65,16 @@ export async function canReadCanvas(
       // Re-read the account like `authenticate`: a frozen or demoted user loses access at once
       const user = findUserById(id);
       if (user?.isActive && (user.serverRole === 'admin' || canvas.ownerId === user.id ||
-        getCanvasMembership(canvas.id, user.id) || hasCanvasGroupAccess(canvas.group?.id, user.id))) {
+        getCanvasMembership(canvas.id, user.id) || (!isWhitelist && hasCanvasGroupAccess(canvas.group?.id, user.id)))) {
         return true;
       }
     } catch {
       // bad token: fall through to the password header
     }
+  }
+  if (isWhitelist) {
+    if (!allowMetadata) reply.code(403).send(ROOM_WHITELIST);
+    return false;
   }
   const header = request.headers['x-room-password'];
   const limiter = fastify.roomPasswordLimiter;
@@ -88,7 +98,7 @@ export async function canReadCanvas(
       } catch {
         // Use the original password when it is not URI-encoded.
       }
-      if (await verifyPassword(password, canvas.roomPassHash)) {
+      if (canvas.roomPassHash && await verifyPassword(password, canvas.roomPassHash)) {
         limiter.clear(key);
         return true;
       }
@@ -131,8 +141,10 @@ export const canvasRoutes: FastifyPluginAsync = async (fastify) => {
         const canvas = await createCanvas(user.id, dto);
         const layers = getLayersByCanvasId(canvas.id);
         const membership = getCanvasMembership(canvas.id, user.id);
+        const publicCanvas = toPublic(canvas);
+        fastify.roomManager.broadcastCanvasCreated(publicCanvas, user.id);
         return reply.code(201).send({
-          canvas: toPublic(canvas),
+          canvas: publicCanvas,
           layers,
           myMembership: membership,
           ...(promotedToken ? { token: promotedToken, user } : {}),
@@ -193,20 +205,33 @@ export const canvasRoutes: FastifyPluginAsync = async (fastify) => {
       const canvas = getCanvasById(id);
       if (!canvas) return reply.code(404).send({ error: '畫布不存在' });
 
+      const body = request.body || {};
       const membership = getCanvasMembership(id, user.id);
-      const isAllowed =
+      const isOwnerOrServerAdmin =
         user.serverRole === 'admin' ||
         canvas.ownerId === user.id ||
-        (membership && (membership.role === 'owner' || membership.role === 'admin'));
+        (membership && membership.role === 'owner');
+      const modifiesPrivacy = body.accessMode !== undefined || body.roomPassword !== undefined;
+      const isAllowed = modifiesPrivacy
+        ? isOwnerOrServerAdmin
+        : (isOwnerOrServerAdmin || (membership && membership.role === 'admin'));
 
       if (!isAllowed) {
-        return reply.code(403).send({ error: '僅畫布擁有者或系統管理員可修改畫布設定' });
+        return reply.code(403).send({
+          error: modifiesPrivacy
+            ? '僅畫布房主或伺服器管理員可調整房間公開／私人與存取設定'
+            : '僅畫布擁有者或系統管理員可修改畫布設定',
+        });
       }
 
       try {
-        const updated = await updateCanvas(id, request.body || {});
-        fastify.roomManager.broadcastCanvasUpdated(updated, user.id);
-        return reply.send({ canvas: toPublic(updated) });
+        const updated = await updateCanvas(id, body);
+        const publicUpdated = toPublic(updated);
+        fastify.roomManager.broadcastCanvasUpdated(publicUpdated, user.id);
+        if (updated.accessMode === 'whitelist' || updated.accessMode === 'password' || Boolean(updated.roomPassHash)) {
+          fastify.roomManager.enforceRoomAccess(updated);
+        }
+        return reply.send({ canvas: publicUpdated });
       } catch (err: any) {
         return reply.code(400).send({ error: err.message });
       }
@@ -275,6 +300,9 @@ export const canvasRoutes: FastifyPluginAsync = async (fastify) => {
         const layers = getLayersByCanvasId(targetCanvasId);
         return reply.send({ canvas: toPublic(canvas), layers, myMembership: member });
       } catch (err: any) {
+        if (err instanceof WhitelistRequiredError) {
+          return reply.code(403).send({ error: err.message, code: 'WHITELIST_REQUIRED' });
+        }
         if (attempt && err instanceof InvalidRoomPasswordError) limiter.record(key);
         return reply.code(400).send({ error: err.message });
       } finally {
@@ -534,6 +562,86 @@ export const canvasRoutes: FastifyPluginAsync = async (fastify) => {
         const member = updateCanvasMemberRole(id, targetUser.id, nextRole);
         fastify.roomManager.syncMemberRole(id, targetUser.id, member.role);
         return reply.send({ member });
+      },
+    }
+  );
+
+  // POST /api/canvases/:id/members - Add a registered user to room members / whitelist (owner or server admin only)
+  fastify.post<{ Params: { id: string }; Body: AddCanvasMemberDto }>(
+    '/:id/members',
+    {
+      preHandler: [fastify.authenticate],
+      handler: async (request, reply) => {
+        const { id } = request.params;
+        const actor = request.user as UserPayload;
+        const canvas = getCanvasById(id);
+        if (!canvas) return reply.code(404).send({ error: '畫布不存在' });
+
+        const actorMembership = getCanvasMembership(id, actor.id);
+        const isOwnerOrServerAdmin =
+          actor.serverRole === 'admin' ||
+          canvas.ownerId === actor.id ||
+          actorMembership?.role === 'owner';
+        if (!isOwnerOrServerAdmin) {
+          return reply.code(403).send({ error: '僅畫布房主或伺服器管理員可管理白名單成員' });
+        }
+
+        const { username, userId, role } = request.body || {};
+        const nextRole = role ?? 'editor';
+        if (!isAssignableCanvasRole(nextRole)) {
+          return reply.code(400).send({ error: '無效的目標角色' });
+        }
+
+        const targetUser = userId
+          ? findUserById(userId)
+          : (typeof username === 'string' && username.trim() ? findUserByUsername(username.trim()) : null);
+        if (!targetUser || !targetUser.isActive || targetUser.serverRole === 'guest') {
+          return reply.code(404).send({ error: '找不到該註冊帳號' });
+        }
+        if (targetUser.id === canvas.ownerId) {
+          return reply.send({ member: getCanvasMembership(id, targetUser.id) });
+        }
+
+        const member = updateCanvasMemberRole(id, targetUser.id, nextRole);
+        fastify.roomManager.syncMemberRole(id, targetUser.id, member.role);
+        return reply.code(201).send({ member });
+      },
+    }
+  );
+
+  // DELETE /api/canvases/:id/members/:userId - Remove a user from room members / whitelist (owner or server admin only)
+  fastify.delete<{ Params: { id: string; userId: string } }>(
+    '/:id/members/:userId',
+    {
+      preHandler: [fastify.authenticate],
+      handler: async (request, reply) => {
+        const { id, userId: targetUserId } = request.params;
+        const actor = request.user as UserPayload;
+        const canvas = getCanvasById(id);
+        if (!canvas) return reply.code(404).send({ error: '畫布不存在' });
+
+        const actorMembership = getCanvasMembership(id, actor.id);
+        const isOwnerOrServerAdmin =
+          actor.serverRole === 'admin' ||
+          canvas.ownerId === actor.id ||
+          actorMembership?.role === 'owner';
+        if (!isOwnerOrServerAdmin) {
+          return reply.code(403).send({ error: '僅畫布房主或伺服器管理員可移除白名單成員' });
+        }
+        if (targetUserId === canvas.ownerId) {
+          return reply.code(403).send({ error: '無法移除畫布房主' });
+        }
+
+        const removed = removeCanvasMember(id, targetUserId);
+        if (canvas.accessMode === 'whitelist' || canvas.accessMode === 'password' || Boolean(canvas.roomPassHash)) {
+          fastify.roomManager.evictUserFromRoom(
+            id,
+            targetUserId,
+            canvas.accessMode === 'whitelist' ? 'WHITELIST_REQUIRED' : 'PASSWORD_REQUIRED',
+            canvas.accessMode === 'whitelist' ? '您已不再於此畫布的白名單中' : '您的房間存取權限已變更，請重新驗證'
+          );
+        }
+        return reply.send({ success: true, removed });
       },
     }
   );

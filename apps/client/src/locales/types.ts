@@ -517,6 +517,29 @@ export interface Translations {
     verifying: string;
     chooseAnotherCanvas: string;
     loginAccount: string;
+    closeRoomTabHint: string;
+    roomAccessSettings: string;
+    roomAccessTitle: string;
+    roomAccessModeLabel: string;
+    roomAccessPublic: string;
+    roomAccessPublicDesc: string;
+    roomAccessPassword: string;
+    roomAccessPasswordDesc: string;
+    roomAccessWhitelist: string;
+    roomAccessWhitelistDesc: string;
+    roomAccessPasswordKeepHint: string;
+    roomAccessPasswordMissing: string;
+    roomAccessSaveFailed: string;
+    roomWhitelistMembersTitle: string;
+    roomWhitelistUsernamePlaceholder: string;
+    roomWhitelistAdd: string;
+    roomWhitelistRemove: string;
+    roomWhitelistEmpty: string;
+    roomWhitelistAddFailed: string;
+    roomWhitelistRemoveFailed: string;
+    roomWhitelistRequired: string;
+    roomWhitelistDesc: string;
+    roomWhitelistBadge: string;
   };
 
   layers: {

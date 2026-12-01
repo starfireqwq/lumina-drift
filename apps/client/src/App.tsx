@@ -42,6 +42,7 @@ import { LiveChatDrawer } from './components/LiveChatDrawer';
 import { OverlayPresence } from './components/OverlayPresence';
 import { CreateMyLayerModal } from './components/CreateMyLayerModal';
 import { RoomPasswordModal } from './components/RoomPasswordModal';
+import { RoomAccessModal } from './components/RoomAccessModal';
 import { getNextCanvasTitle } from './utils/canvasName';
 import { findOpenCanvasByFilePath } from './utils/projectOpenGuard';
 import { sharedRoomFromLocation } from './utils/serverLinks';
@@ -49,16 +50,19 @@ import { recordRecentVisit } from './utils/recentVisits';
 import {
   type CanvasTargetContext,
   filterVisibleOfflineCanvases,
+  filterVisibleOnlineCanvases,
   isCanvasViewerForUser,
   isLayerDrawableForUser,
   isLocalArtistUser,
   loadClosedOfflineCanvasIds,
+  loadClosedOnlineCanvasIds,
   pickBestInitialLayer,
   resolveAutoSelectCanvasId,
   resolveNextCanvasAfterClose,
   resolveTargetCanvasId,
   sanitizeOnlineGuestName,
   saveClosedOfflineCanvasIds,
+  saveClosedOnlineCanvasIds,
   shouldCommitCanvasFetch,
   shouldCommitGatewayResolve,
   shouldSkipAutoAssign,
@@ -176,7 +180,9 @@ export const App: React.FC = () => {
     layerUpdateEvent,
     layersSyncEvent,
     canvasResizedEvent,
+    canvasCreatedEvent,
     canvasUpdatedEvent,
+    canvasDeletedEvent,
     reconnectServer,
     flushCanvasWrites,
     roomAccessError,
@@ -245,10 +251,18 @@ export const App: React.FC = () => {
   const layersRef = useRef<LayerModel[]>(layers);
   layersRef.current = layers;
   const closedOfflineTabsRef = useRef<Set<string>>(loadClosedOfflineCanvasIds());
+  const [canvasForAccessModal, setCanvasForAccessModal] = useState<CanvasModel | null>(null);
   const uncloseOfflineCanvas = useCallback((canvasId: string | null | undefined) => {
     if (!canvasId || !canvasId.startsWith('local_')) return;
     if (closedOfflineTabsRef.current.delete(canvasId)) {
       saveClosedOfflineCanvasIds(closedOfflineTabsRef.current);
+    }
+  }, []);
+  const uncloseOnlineCanvas = useCallback((canvasId: string | null | undefined, origin = ApiService.getServerOrigin()) => {
+    if (!canvasId || canvasId.startsWith('local_')) return;
+    const closed = loadClosedOnlineCanvasIds(origin);
+    if (closed.delete(canvasId)) {
+      saveClosedOnlineCanvasIds(origin, closed);
     }
   }, []);
   const recordLayerCreationRef = useRef<((created: LayerModel) => void) | null>(null);
@@ -451,6 +465,12 @@ export const App: React.FC = () => {
           uncloseOfflineCanvas(fallback.id);
           list = [fallback];
         }
+      } else {
+        const sharedId = sharedRoomFromLocation();
+        if (picked) uncloseOnlineCanvas(picked, requestTarget.serverOrigin);
+        if (sharedId) uncloseOnlineCanvas(sharedId, requestTarget.serverOrigin);
+        const closedOnline = loadClosedOnlineCanvasIds(requestTarget.serverOrigin);
+        list = filterVisibleOnlineCanvases(rawList, closedOnline);
       }
       setCanvases(list);
 
@@ -465,6 +485,11 @@ export const App: React.FC = () => {
           savedCanvasId,
         });
         if (targetId) joinCanvas(targetId);
+      } else if (!requestTarget.isOfflineMode && rawList.length > 0) {
+        // User explicitly closed all server room tabs (e.g. default welcome room): do not force-reopen them
+        clearActiveCanvas();
+        returningToGateway.current = true;
+        setShowGateway(true);
       } else if (!isGuest && !(!requestTarget.isOfflineMode && isLocalArtistUser(user))) {
         try {
           const res = await ApiService.createCanvas({
@@ -473,6 +498,7 @@ export const App: React.FC = () => {
             height: 2048,
           });
           if (!canCommit()) return;
+          uncloseOnlineCanvas(res.canvas.id, requestTarget.serverOrigin);
           setCanvases([res.canvas]);
           joinCanvas(res.canvas.id);
         } catch (e) {
@@ -572,7 +598,7 @@ export const App: React.FC = () => {
     if (nextOrigin !== previous || wasOffline) {
       setCanvases([]);
       clearActiveCanvas();
-    } else if (!canvasOptions?.canvasId && canvasOptions?.title) {
+    } else if ((!canvasOptions?.canvasId && canvasOptions?.title) || (canvasOptions?.canvasId && canvasOptions.canvasId !== getActiveCanvasId())) {
       clearActiveCanvas();
     }
     reconnectServer(targetServerUrl);
@@ -601,8 +627,10 @@ export const App: React.FC = () => {
       try {
         if (opts?.openLogin) setIsAuthModalOpen(true);
         if (opts?.canvasId) {
-          const list = await ApiService.listCanvases();
+          uncloseOnlineCanvas(opts.canvasId, requestTarget.serverOrigin);
+          const rawList = await ApiService.listCanvases();
           if (!stillCurrent()) return;
+          const list = filterVisibleOnlineCanvases(rawList, loadClosedOnlineCanvasIds(requestTarget.serverOrigin));
           setCanvases(list);
           const savedCanvasId = typeof window !== 'undefined' ? localStorage.getItem('atelier_active_canvas_id') : null;
           const targetId = resolveTargetCanvasId({
@@ -619,7 +647,7 @@ export const App: React.FC = () => {
           }
         } else if (opts?.title) {
           // 建立新房間 / 建立畫布組房間 is explicit now (the name starts empty), so it always makes a new room and promotes the creator to room owner/admin
-          const list = await ApiService.listCanvases();
+          const rawList = await ApiService.listCanvases();
           if (!stillCurrent()) return;
           const res = await ApiService.createCanvas({
             title: opts.title,
@@ -632,6 +660,8 @@ export const App: React.FC = () => {
             ApiService.setRoomPassword(res.canvas.id, opts.password);
           }
           if (!stillCurrent()) return;
+          uncloseOnlineCanvas(res.canvas.id, requestTarget.serverOrigin);
+          const list = filterVisibleOnlineCanvases(rawList, loadClosedOnlineCanvasIds(requestTarget.serverOrigin));
           gatewayCanvasRef.current = null;
           setCanvases(list.some((c) => c.id === res.canvas.id) ? list : [...list, res.canvas]);
           joinCanvas(res.canvas.id);
@@ -656,6 +686,7 @@ export const App: React.FC = () => {
 
   // Ensure valid canvas is auto-selected when canvases load
   useEffect(() => {
+    if (importingLumina.current) return;
     const savedCanvasId = typeof window !== 'undefined' ? localStorage.getItem('atelier_active_canvas_id') : null;
     const fallbackId = resolveAutoSelectCanvasId({
       showGateway,
@@ -679,23 +710,30 @@ export const App: React.FC = () => {
   const canBypassPassword = Boolean(currentCanvas && user && (user.serverRole === 'admin' || currentCanvas.ownerId === user.id));
   useEffect(() => {
     const canvas = currentCanvas;
-    if (!canvas?.hasPassword || isGuest || canBypassPassword || memberOf[canvas.id] !== undefined) return;
+    const restricted = Boolean(canvas && (canvas.hasPassword || canvas.accessMode === 'whitelist'));
+    if (!restricted || !canvas || isGuest || canBypassPassword || memberOf[canvas.id] !== undefined) return;
     let cancelled = false;
     ApiService.getCanvas(canvas.id)
       .then(async (res) => {
         if (cancelled) return;
-        if (res.hasGroupAccess && !res.myMembership) await ApiService.joinCanvas({ canvasId: canvas.id });
-        if (!cancelled) setMemberOf((prev) => ({ ...prev, [canvas.id]: Boolean(res.myMembership || res.hasGroupAccess) }));
+        const allowGroup = canvas.accessMode !== 'whitelist' && res.hasGroupAccess;
+        if (allowGroup && !res.myMembership) await ApiService.joinCanvas({ canvasId: canvas.id });
+        if (!cancelled) setMemberOf((prev) => ({ ...prev, [canvas.id]: Boolean(res.myMembership || allowGroup) }));
       })
       .catch(() => { if (!cancelled) setMemberOf((prev) => ({ ...prev, [canvas.id]: false })); });
     return () => { cancelled = true; };
-  }, [currentCanvas?.id, currentCanvas?.hasPassword, isGuest, canBypassPassword, user?.id]);
+  }, [currentCanvas?.id, currentCanvas?.hasPassword, currentCanvas?.accessMode, isGuest, canBypassPassword, user?.id]);
 
   const groupUnlocked = Boolean(currentCanvas?.group && ApiService.getRoomPassword(currentCanvas.id));
+  const whitelistGate = Boolean(currentCanvas && currentCanvas.accessMode === 'whitelist') && !canBypassPassword
+    && (isGuest || memberOf[currentCanvas!.id] !== true);
   const passwordGate = Boolean(currentCanvas?.hasPassword) && !canBypassPassword && !groupUnlocked
     && !unlockedRooms.has(currentCanvas!.id) && memberOf[currentCanvas!.id] !== true;
   const serverRefused = Boolean(currentCanvas && roomAccessError?.canvasId === currentCanvas.id);
-  const roomLocked = Boolean(currentCanvas) && (passwordGate || serverRefused);
+  const isWhitelistLocked = Boolean(
+    currentCanvas && (currentCanvas.accessMode === 'whitelist' || (serverRefused && roomAccessError?.code === 'WHITELIST_REQUIRED'))
+  );
+  const roomLocked = Boolean(currentCanvas) && (whitelistGate || passwordGate || serverRefused);
   const canCreateAdjustmentLayer = Boolean(currentCanvas && !roomLocked && !authLoading && user && !isGuest
     && !isCanvasViewerForUser({ user, isGuest, members, canvasOwnerId: currentCanvas.ownerId }));
   // Remember the canvas that actually opened, for the gateway's "continue" card and room preselection.
@@ -714,7 +752,7 @@ export const App: React.FC = () => {
     const timer = window.setTimeout(() => recordRecentVisit(visit), 1500);
     return () => window.clearTimeout(timer);
   }, [showGateway, roomLocked, currentCanvas?.id, currentCanvas?.title, currentCanvas?.width, currentCanvas?.height]);
-  const checkingMembership = passwordGate && !isGuest && memberOf[currentCanvas!.id] === undefined;
+  const checkingMembership = (passwordGate || whitelistGate) && !isGuest && memberOf[currentCanvas!.id] === undefined;
   // "Choose another canvas" hides the prompt so the canvas bar below can be used
   const [promptHiddenFor, setPromptHiddenFor] = useState<string | null>(null);
 
@@ -858,14 +896,66 @@ export const App: React.FC = () => {
   }, [canvasResizedEvent]);
 
   useEffect(() => {
+    if (!canvasCreatedEvent?.canvas || OfflineSessionStore.isOfflineMode()) return;
+    const created = canvasCreatedEvent.canvas;
+    const closed = loadClosedOnlineCanvasIds(ApiService.getServerOrigin());
+    if (closed.has(created.id)) return;
+    setCanvases((prev) => (prev.some((c) => c.id === created.id) ? prev : [...prev, created]));
+  }, [canvasCreatedEvent]);
+
+  useEffect(() => {
     if (!canvasUpdatedEvent) return;
-    const { canvasId, title, bgColor, accessMode, updatedAt } = canvasUpdatedEvent;
+    const { canvasId, title, bgColor, accessMode, hasPassword, updatedAt } = canvasUpdatedEvent;
     setCanvases((prev) => prev.map((canvas) => {
       if (canvas.id !== canvasId || canvas.updatedAt > updatedAt) return canvas;
       const validMode = accessMode === 'invite' || accessMode === 'password' || accessMode === 'whitelist';
-      return { ...canvas, title, bgColor, accessMode: validMode ? accessMode : canvas.accessMode, updatedAt };
+      return {
+        ...canvas,
+        title,
+        bgColor,
+        accessMode: validMode ? accessMode : canvas.accessMode,
+        hasPassword: typeof hasPassword === 'boolean'
+          ? hasPassword
+          : (validMode && !canvas.group ? accessMode === 'password' : canvas.hasPassword),
+        updatedAt,
+      };
     }));
+    // Re-evaluate membership / unlock cache when access mode changes
+    setMemberOf((prev) => {
+      if (!(canvasId in prev)) return prev;
+      const next = { ...prev };
+      delete next[canvasId];
+      return next;
+    });
+    if (accessMode === 'invite') {
+      if (activeCanvasId === canvasId) joinCanvas(canvasId);
+    } else {
+      setUnlockedRooms((prev) => {
+        if (!prev.has(canvasId)) return prev;
+        const next = new Set(prev);
+        next.delete(canvasId);
+        return next;
+      });
+    }
   }, [canvasUpdatedEvent]);
+
+  useEffect(() => {
+    if (!canvasDeletedEvent?.canvasId || OfflineSessionStore.isOfflineMode()) return;
+    const deletedId = canvasDeletedEvent.canvasId;
+    const remaining = canvasesRef.current.filter((c) => c.id !== deletedId);
+    if (remaining.length === canvasesRef.current.length) return;
+    setCanvases(remaining);
+    if (activeCanvasId === deletedId) {
+      const nextId = resolveNextCanvasAfterClose(canvasesRef.current, deletedId);
+      if (nextId) {
+        joinCanvas(nextId);
+      } else {
+        clearActiveCanvas();
+        returningToGateway.current = true;
+        setShowGateway(true);
+      }
+    }
+  }, [canvasDeletedEvent]);
 
   // Real-time synchronization of Layer updates from Socket
   useEffect(() => {
@@ -899,7 +989,8 @@ export const App: React.FC = () => {
     }
     const res = await ApiService.createCanvas(dto);
     uncloseOfflineCanvas(res.canvas.id);
-    setCanvases((prev) => [...prev, res.canvas]);
+    uncloseOnlineCanvas(res.canvas.id);
+    setCanvases((prev) => (prev.some((c) => c.id === res.canvas.id) ? prev : [...prev, res.canvas]));
     joinCanvas(res.canvas.id);
   };
 
@@ -937,7 +1028,7 @@ export const App: React.FC = () => {
           joinCanvas(nextId);
         } else if (remaining.length > 0) {
           joinCanvas(remaining[0].id);
-        } else if (OfflineSessionStore.isOfflineMode()) {
+        } else {
           clearActiveCanvas();
           returningToGateway.current = true;
           setShowGateway(true);
@@ -955,6 +1046,26 @@ export const App: React.FC = () => {
     closedOfflineTabsRef.current.add(canvas.id);
     openedProjectPathByCanvasIdRef.current.delete(canvas.id);
     saveClosedOfflineCanvasIds(closedOfflineTabsRef.current);
+    const remaining = canvases.filter((c) => c.id !== canvas.id);
+    setCanvases(remaining);
+    if (activeCanvasId === canvas.id) {
+      if (nextId) {
+        joinCanvas(nextId);
+      } else {
+        clearActiveCanvas();
+        returningToGateway.current = true;
+        setShowGateway(true);
+      }
+    }
+  };
+
+  const handleCloseOnlineCanvas = (canvas: CanvasModel) => {
+    if (OfflineSessionStore.isOfflineMode() || OfflineSessionStore.isOfflineCanvas(canvas.id)) return;
+    const nextId = activeCanvasId === canvas.id ? resolveNextCanvasAfterClose(canvases, canvas.id) : null;
+    const origin = ApiService.getServerOrigin();
+    const closedOnline = loadClosedOnlineCanvasIds(origin);
+    closedOnline.add(canvas.id);
+    saveClosedOnlineCanvasIds(origin, closedOnline);
     const remaining = canvases.filter((c) => c.id !== canvas.id);
     setCanvases(remaining);
     if (activeCanvasId === canvas.id) {
@@ -1636,6 +1747,7 @@ export const App: React.FC = () => {
         );
         if (filePath) openedProjectPathByCanvasIdRef.current.set(restored.id, filePath);
         uncloseOfflineCanvas(restored.id);
+        uncloseOnlineCanvas(restored.id);
         if (unpacked.previewDataUrl) {
           handleCanvasThumbnail(restored.id, unpacked.previewDataUrl);
         }
@@ -1810,8 +1922,12 @@ export const App: React.FC = () => {
       onOpenCreateModal={() => setIsCreateModalOpen(true)}
       onRenameCanvas={handleRenameCanvas}
       onRequestDeleteCanvas={(canvas) => setCanvasToDelete(canvas)}
+      onOpenRoomAccess={OfflineSessionStore.isOfflineMode() ? undefined : (canvas) => setCanvasForAccessModal(canvas)}
       isOfflineMode={OfflineSessionStore.isOfflineMode()}
-      onCloseCanvas={(canvas) => void handleCloseOfflineCanvas(canvas)}
+      onCloseCanvas={(canvas) => {
+        if (OfflineSessionStore.isOfflineMode()) void handleCloseOfflineCanvas(canvas);
+        else handleCloseOnlineCanvas(canvas);
+      }}
     />
   );
 
@@ -1927,8 +2043,14 @@ export const App: React.FC = () => {
           <div className="atelier-workspace flex flex-1 items-center justify-center">
             <div className="flex flex-col items-center gap-3 text-sm text-neutral-400">
               <span className="text-4xl" aria-hidden>🔒</span>
-              <span>{checkingMembership ? '正在確認房間權限…' : '這是密碼房，輸入密碼後即可進入'}</span>
-              {!checkingMembership && promptHiddenFor === currentCanvas?.id && (
+              <span>
+                {checkingMembership
+                  ? '正在確認房間權限…'
+                  : isWhitelistLocked
+                    ? t.canvas.roomWhitelistRequired
+                    : '這是密碼房，輸入密碼後即可進入'}
+              </span>
+              {!checkingMembership && !isWhitelistLocked && promptHiddenFor === currentCanvas?.id && (
                 <button type="button" onClick={() => setPromptHiddenFor(null)}
                   className="rounded-lg bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-500">
                   輸入房間密碼
@@ -2011,7 +2133,8 @@ export const App: React.FC = () => {
         <RoomPasswordModal
           key={currentCanvas.id}
           canvasTitle={currentCanvas.title}
-          error={serverRefused && roomAccessError?.code === 'PASSWORD_INVALID' ? roomAccessError.message : null}
+          isWhitelistOnly={isWhitelistLocked}
+          error={serverRefused && (roomAccessError?.code === 'PASSWORD_INVALID' || roomAccessError?.code === 'WHITELIST_REQUIRED') ? roomAccessError.message : null}
           isGuest={isGuest}
           onSubmit={handleUnlockRoom}
           onChooseAnother={() => {
@@ -2019,6 +2142,16 @@ export const App: React.FC = () => {
             if (!tabsExpanded) toggleTabsExpanded();
           }}
           onLogin={() => setIsAuthModalOpen(true)}
+        />
+      )}
+
+      {canvasForAccessModal && (
+        <RoomAccessModal
+          canvas={canvasForAccessModal}
+          onClose={() => setCanvasForAccessModal(null)}
+          onUpdated={(updated) => {
+            setCanvases((prev) => prev.map((c) => (c.id === updated.id ? { ...c, ...updated } : c)));
+          }}
         />
       )}
 

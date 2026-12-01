@@ -1,4 +1,5 @@
 import {
+  AddCanvasMemberDto,
   AssignableCanvasRole,
   AuthResponse,
   CanvasDetailResponse,
@@ -504,6 +505,26 @@ export class ApiService {
       }
     );
     return res.member;
+  }
+
+  static async addCanvasMember(canvasId: string, dto: AddCanvasMemberDto): Promise<CanvasMemberModel> {
+    if (OfflineSessionStore.isOfflineCanvas(canvasId)) {
+      throw new Error('單機模式不支援白名單管理');
+    }
+    const res = await this.request<{ member: CanvasMemberModel }>(`/canvases/${canvasId}/members`, {
+      method: 'POST',
+      body: JSON.stringify(dto),
+    });
+    return res.member;
+  }
+
+  static async removeCanvasMember(canvasId: string, userId: string): Promise<void> {
+    if (OfflineSessionStore.isOfflineCanvas(canvasId)) {
+      throw new Error('單機模式不支援白名單管理');
+    }
+    await this.request(`/canvases/${canvasId}/members/${encodeURIComponent(userId)}`, {
+      method: 'DELETE',
+    });
   }
 
   // Layers

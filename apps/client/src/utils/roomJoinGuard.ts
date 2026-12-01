@@ -685,3 +685,62 @@ export function resolveNextCanvasAfterClose<T extends Pick<CanvasModel, 'id'>>(
   const nextIdx = Math.min(idx, remaining.length - 1);
   return remaining[nextIdx].id;
 }
+
+// ============================================================================
+// D4: 多人房間分頁關閉管理（依伺服器位址持久化，關閉後重啟不殘留）
+// ============================================================================
+
+export const CLOSED_ONLINE_TABS_KEY = 'atelier_closed_online_tabs';
+
+function normalizeOriginKey(serverOrigin: string | null | undefined): string {
+  return (serverOrigin || 'default').trim().replace(/\/+$/, '').toLowerCase() || 'default';
+}
+
+export function parseClosedOnlineTabsMap(raw: string | null | undefined): Record<string, string[]> {
+  if (!raw) return {};
+  try {
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const out: Record<string, string[]> = {};
+    for (const [origin, list] of Object.entries(parsed)) {
+      if (!Array.isArray(list)) continue;
+      const ids = Array.from(
+        new Set(list.filter((id): id is string => typeof id === 'string' && id.length > 0 && !isLocalCanvasId(id)))
+      );
+      if (ids.length > 0) out[normalizeOriginKey(origin)] = ids;
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+export function loadClosedOnlineCanvasIds(serverOrigin: string): Set<string> {
+  if (typeof window === 'undefined') return new Set();
+  const map = parseClosedOnlineTabsMap(localStorage.getItem(CLOSED_ONLINE_TABS_KEY));
+  return new Set(map[normalizeOriginKey(serverOrigin)] ?? []);
+}
+
+export function saveClosedOnlineCanvasIds(serverOrigin: string, ids: ReadonlySet<string>): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const key = normalizeOriginKey(serverOrigin);
+    const map = parseClosedOnlineTabsMap(localStorage.getItem(CLOSED_ONLINE_TABS_KEY));
+    const valid = Array.from(ids).filter((id) => typeof id === 'string' && id.length > 0 && !isLocalCanvasId(id));
+    if (valid.length > 0) {
+      map[key] = valid;
+    } else {
+      delete map[key];
+    }
+    localStorage.setItem(CLOSED_ONLINE_TABS_KEY, JSON.stringify(map));
+  } catch {
+    // Ignore storage quota error
+  }
+}
+
+export function filterVisibleOnlineCanvases<T extends Pick<CanvasModel, 'id'>>(
+  allCanvases: ReadonlyArray<T>,
+  closedIds: ReadonlySet<string>
+): T[] {
+  return allCanvases.filter((c) => !isLocalCanvasId(c.id) && !closedIds.has(c.id));
+}

@@ -6,6 +6,7 @@ import {
   tileSocketParser,
   calculatePainterLevel,
   CanvasGridConfig,
+  CanvasModel,
   CanvasSticker,
   ChatMessage,
   claimGridSlot as claimGridSlotHelper,
@@ -152,7 +153,9 @@ interface SocketContextType {
   layersSyncEvent: { canvasId: string; layers: LayerModel[] } | null;
   /** Someone in the room resized the canvas: the workspace rebuilds at this size */
   canvasResizedEvent: { canvasId: string; width: number; height: number; shifted?: boolean } | null;
-  canvasUpdatedEvent: { canvasId: string; title: string; bgColor: string; accessMode: string; updatedAt: number; byUser: string } | null;
+  canvasCreatedEvent: { canvas: CanvasModel; byUser: string } | null;
+  canvasUpdatedEvent: { canvasId: string; title: string; bgColor: string; accessMode: string; hasPassword?: boolean; updatedAt: number; byUser: string } | null;
+  canvasDeletedEvent: { canvasId: string } | null;
   addSticker: (sticker: Omit<CanvasSticker, 'id' | 'createdAt'>) => void;
   updateSticker: (stickerId: string, updates: Partial<CanvasSticker>) => void;
   removeSticker: (stickerId: string) => void;
@@ -168,7 +171,7 @@ interface SocketContextType {
   serverUrl: string;
   reconnectServer: (newServerUrl?: string) => void;
   /** Set when the server refused the active canvas for a missing / wrong room password */
-  roomAccessError: { canvasId: string; code: 'PASSWORD_REQUIRED' | 'PASSWORD_INVALID'; message: string } | null;
+  roomAccessError: { canvasId: string; code: 'PASSWORD_REQUIRED' | 'PASSWORD_INVALID' | 'WHITELIST_REQUIRED'; message: string } | null;
   /** Retries joining a password room; the password is kept for reconnects in this tab */
   unlockRoom: (canvasId: string, password: string) => void;
   // Phase 5 (Collab 2.0): Follow Camera, Tool Presence, Grid Slots, Room Swatches & Reference Board
@@ -414,7 +417,9 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const [layerUpdateEvent, setLayerUpdateEvent] = useState<{ layer: LayerModel; action: string; byUser: string } | null>(null);
   const [layersSyncEvent, setLayersSyncEvent] = useState<{ canvasId: string; layers: LayerModel[] } | null>(null);
   const [canvasResizedEvent, setCanvasResizedEvent] = useState<SocketContextType['canvasResizedEvent']>(null);
+  const [canvasCreatedEvent, setCanvasCreatedEvent] = useState<SocketContextType['canvasCreatedEvent']>(null);
   const [canvasUpdatedEvent, setCanvasUpdatedEvent] = useState<SocketContextType['canvasUpdatedEvent']>(null);
+  const [canvasDeletedEvent, setCanvasDeletedEvent] = useState<SocketContextType['canvasDeletedEvent']>(null);
 
   // Phase 6: Stickers & Voice state
   const [stickers, setStickers] = useState<CanvasSticker[]>([]);
@@ -909,16 +914,18 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       addLog('LAYER', `[畫布] 尺寸已調整為 ${data.width}×${data.height}`, '#10B981');
     });
 
+    socket.on('canvas_created', setCanvasCreatedEvent);
     socket.on('canvas_updated', setCanvasUpdatedEvent);
+    socket.on('canvas_deleted', setCanvasDeletedEvent);
 
     socket.on('op_rejected', (rej: OpRejectedPacket) => {
       addLog('ERROR', `操作遭拒絕: ${rej.reason}`, '#EF4444');
     });
 
-    socket.on('error', (err: { code: string; message: string }) => {
-      if (err.code === 'PASSWORD_REQUIRED' || err.code === 'PASSWORD_INVALID') {
-        const canvasId = activeCanvasIdRef.current;
-        if (canvasId) {
+    socket.on('error', (err: { canvasId?: string; code: string; message: string }) => {
+      if (err.code === 'PASSWORD_REQUIRED' || err.code === 'PASSWORD_INVALID' || err.code === 'WHITELIST_REQUIRED') {
+        const canvasId = err.canvasId || activeCanvasIdRef.current;
+        if (canvasId && canvasId === activeCanvasIdRef.current) {
           if (err.code === 'PASSWORD_INVALID') {
             ApiService.setRoomPassword(canvasId, null);
           }
@@ -930,7 +937,9 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     });
 
     return () => {
+      socket.off('canvas_created', setCanvasCreatedEvent);
       socket.off('canvas_updated', setCanvasUpdatedEvent);
+      socket.off('canvas_deleted', setCanvasDeletedEvent);
       socket.disconnect();
       if (socketRef.current === socket) {
         socketRef.current = null;
@@ -1659,7 +1668,9 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           reorderLayersList,
           layersSyncEvent,
           canvasResizedEvent,
+          canvasCreatedEvent,
           canvasUpdatedEvent,
+          canvasDeletedEvent,
           addSticker,
           updateSticker,
           removeSticker,

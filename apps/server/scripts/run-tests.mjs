@@ -14,6 +14,7 @@ const tests = [
   'test-phase18-adjustment-layers',
   'test-phase19-collab-v2',
   'test-v16-phase0-security',
+  'test-v16-phase6-room-permissions',
 ];
 
 for (const test of tests) {

@@ -5,7 +5,7 @@ import { nanoid } from 'nanoid';
 import { and, eq, gt, sql } from 'drizzle-orm';
 import { db, sqlite } from '../db';
 import { config } from '../config';
-import { canvases, canvasGroups, canvasGroupMembers, canvasMembers, layers, canvasOps, canvasSnapshots } from '../db/schema';
+import { canvases, canvasGroups, canvasGroupMembers, canvasMembers, layers, canvasOps, canvasSnapshots, users } from '../db/schema';
 import {
   AssignableCanvasRole,
   CanvasMemberInfo,
@@ -93,9 +93,18 @@ export async function createCanvas(userId: string, dto: CreateCanvasDto): Promis
   }
   if (dto.groupId && dto.roomPassword) throw new Error('組內畫布沿用畫布組的密碼');
 
+  const VALID_ACCESS_MODES = new Set(['invite', 'password', 'whitelist']);
+  if (dto.accessMode !== undefined && !VALID_ACCESS_MODES.has(dto.accessMode)) {
+    throw new Error('無效的房間存取模式');
+  }
+
   let roomPassHash: string | null = null;
   if (dto.roomPassword && dto.roomPassword.trim()) {
     roomPassHash = await hashPassword(dto.roomPassword.trim());
+  }
+  const resolvedAccessMode = dto.accessMode ?? (roomPassHash ? 'password' : 'invite');
+  if (resolvedAccessMode === 'password' && !roomPassHash && !dto.groupId) {
+    throw new Error('密碼房間必須設定房間密碼');
   }
 
   const width = dto.width || 2048;
@@ -119,9 +128,9 @@ export async function createCanvas(userId: string, dto: CreateCanvasDto): Promis
       height,
       dpi: clampDpi(dto.dpi),
       bgColor: dto.bgColor || '#FFFFFF',
-      accessMode: dto.accessMode || 'invite',
+      accessMode: resolvedAccessMode,
       inviteCode,
-      roomPassHash: groupId ? null : roomPassHash,
+      roomPassHash: groupId ? null : (resolvedAccessMode === 'password' ? roomPassHash : null),
       groupId,
       latestSeq: 0,
       createdAt: now,
@@ -203,10 +212,36 @@ export async function updateCanvas(
     if (!bgColor) throw new Error('背景色格式無效');
     updates.bgColor = bgColor;
   }
-  if (dto.accessMode !== undefined) updates.accessMode = dto.accessMode;
-  if (dto.roomPassword !== undefined) {
-    if (current.group) throw new Error('組內畫布共用畫布組的密碼');
-    updates.roomPassHash = dto.roomPassword ? await hashPassword(dto.roomPassword) : null;
+  const VALID_ACCESS_MODES = new Set(['invite', 'password', 'whitelist']);
+  if (dto.accessMode !== undefined && !VALID_ACCESS_MODES.has(dto.accessMode)) {
+    throw new Error('無效的房間存取模式');
+  }
+  const hasPasswordInput = dto.roomPassword !== undefined;
+  const trimmedPass = typeof dto.roomPassword === 'string' ? dto.roomPassword.trim() : dto.roomPassword;
+  if (hasPasswordInput && current.group) {
+    throw new Error('組內畫布共用畫布組的密碼');
+  }
+
+  let nextMode = current.accessMode;
+  if (dto.accessMode !== undefined) {
+    nextMode = dto.accessMode;
+  } else if (typeof trimmedPass === 'string' && trimmedPass.length > 0) {
+    nextMode = 'password';
+  } else if ((trimmedPass === null || trimmedPass === '') && current.accessMode === 'password') {
+    nextMode = 'invite';
+  }
+
+  if (dto.accessMode !== undefined || hasPasswordInput) {
+    updates.accessMode = nextMode;
+    if (nextMode === 'password') {
+      if (typeof trimmedPass === 'string' && trimmedPass.length > 0) {
+        updates.roomPassHash = await hashPassword(trimmedPass);
+      } else if (!current.roomPassHash) {
+        throw new Error('切換為密碼房間時請設定房間密碼');
+      }
+    } else if (!current.group) {
+      updates.roomPassHash = null;
+    }
   }
 
   db.update(canvases).set(updates).where(eq(canvases.id, canvasId)).run();
@@ -235,6 +270,12 @@ export class InvalidRoomPasswordError extends Error {
   }
 }
 
+export class WhitelistRequiredError extends Error {
+  constructor() {
+    super('此畫布僅限白名單成員進入');
+  }
+}
+
 export async function joinCanvas(
   canvasId: string,
   userId: string,
@@ -246,7 +287,14 @@ export async function joinCanvas(
   const existingMember = getCanvasMembership(canvasId, userId);
   if (existingMember) return existingMember;
 
-  if (canvas.roomPassHash && !hasCanvasGroupAccess(canvas.group?.id, userId)) {
+  const joiningUser = db.select({ serverRole: users.serverRole }).from(users).where(eq(users.id, userId)).get();
+  const canBypassLock = userId === canvas.ownerId || joiningUser?.serverRole === 'admin';
+
+  if (canvas.accessMode === 'whitelist' && !canBypassLock) {
+    throw new WhitelistRequiredError();
+  }
+
+  if (canvas.roomPassHash && !canBypassLock && !hasCanvasGroupAccess(canvas.group?.id, userId)) {
     if (!password) {
       throw new Error('此畫布房間已設有密碼保護，請輸入房間密碼');
     }
@@ -409,6 +457,17 @@ export function updateCanvasMemberRole(
     });
 
   return getCanvasMembership(canvasId, targetUserId)!;
+}
+
+export function removeCanvasMember(canvasId: string, targetUserId: string): boolean {
+  const canvas = getCanvasById(canvasId);
+  if (!canvas) throw new Error('畫布不存在');
+  if (canvas.ownerId === targetUserId) throw new Error('無法移除畫布房主');
+  const res = db
+    .delete(canvasMembers)
+    .where(and(eq(canvasMembers.canvasId, canvasId), eq(canvasMembers.userId, targetUserId)))
+    .run();
+  return res.changes > 0;
 }
 
 export function incrementCanvasSeq(canvasId: string): number {
