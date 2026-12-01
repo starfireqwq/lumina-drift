@@ -1,11 +1,12 @@
 import { FastifyPluginAsync } from 'fastify';
 import { UserPayload, ServerRole } from '@atelier/shared';
-import { removeGuestIdentity } from '../services/auth.service';
 import {
   listAllUsers,
   adminResetUserPassword,
   adminUpdateUserRole,
   adminToggleUserStatus,
+  adminDeleteUser,
+  adminPurgeEmptyShellUsers,
 } from '../services/admin.service';
 
 export const adminRoutes: FastifyPluginAsync = async (fastify) => {
@@ -32,11 +33,27 @@ export const adminRoutes: FastifyPluginAsync = async (fastify) => {
     preHandler: [requireAdmin],
     handler: async (request, reply) => {
       const { id } = request.params;
-      if (id === (request.user as UserPayload).id || !removeGuestIdentity(id, true)) {
-        return reply.code(400).send({ error: '只能移除訪客帳號' });
+      const actor = request.user as UserPayload;
+      try {
+        const result = adminDeleteUser(id, actor.id);
+        fastify.roomManager.disconnectUser(id);
+        return { success: true, ...result };
+      } catch (err: any) {
+        return reply.code(400).send({ error: err?.message || '刪除帳號失敗' });
       }
-      fastify.roomManager.disconnectUser(id);
-      return { success: true };
+    },
+  });
+
+  fastify.post<{ Body?: { includeInactive?: boolean } }>('/users/purge-empty', {
+    preHandler: [requireAdmin],
+    handler: async (request) => {
+      const actor = request.user as UserPayload;
+      const includeInactive = request.body?.includeInactive !== false;
+      const result = adminPurgeEmptyShellUsers(actor.id, { includeInactive });
+      for (const removed of result.deletedUsers) {
+        fastify.roomManager.disconnectUser(removed.id);
+      }
+      return { success: true, ...result };
     },
   });
 

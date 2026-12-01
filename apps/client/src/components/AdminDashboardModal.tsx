@@ -27,6 +27,10 @@ interface AdminUserItem {
   serverRole: 'admin' | 'member' | 'guest';
   isActive: boolean;
   isTemporaryGuest: boolean;
+  ownedCanvasCount?: number;
+  ownedLayerCount?: number;
+  opCount?: number;
+  isEmptyShell?: boolean;
   createdAt: number;
   updatedAt: number;
 }
@@ -48,6 +52,12 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({ isOpen
   const [selectedUser, setSelectedUser] = useState<AdminUserItem | null>(null);
   const [newPassword, setNewPassword] = useState('');
   const [isResetting, setIsResetting] = useState(false);
+
+  // Selected user for account deletion & bulk purge empty shells
+  const [deleteTarget, setDeleteTarget] = useState<AdminUserItem | null>(null);
+  const [isDeleting, setIsDeleting] = useState(false);
+  const [showPurgeConfirm, setShowPurgeConfirm] = useState(false);
+  const [isPurging, setIsPurging] = useState(false);
 
   const fetchUsers = async () => {
     setLoading(true);
@@ -124,18 +134,46 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({ isOpen
     }
   };
 
-  const handleRemoveGuest = async (target: AdminUserItem) => {
-    if (!window.confirm(t.admin.removeGuestConfirm.replace('{name}', target.displayName))) return;
+  const handleConfirmDeleteUser = async () => {
+    if (!deleteTarget || isDeleting) return;
+    setIsDeleting(true);
     try {
-      await ApiService.adminRemoveGuest(target.id);
-      setUsers((prev) => prev.filter((item) => item.id !== target.id));
-      setStatusMsg({ type: 'success', text: t.admin.guestRemoved });
+      await ApiService.adminDeleteUser(deleteTarget.id);
+      const removedName = deleteTarget.displayName || deleteTarget.username;
+      setDeleteTarget(null);
+      setStatusMsg({ type: 'success', text: t.admin.accountRemoved.replace('{name}', removedName) });
+      await fetchUsers();
     } catch (err) {
-      setStatusMsg({ type: 'error', text: err instanceof Error ? err.message : t.admin.removeGuest });
+      setStatusMsg({ type: 'error', text: err instanceof Error ? err.message : t.admin.deleteAccount });
+    } finally {
+      setIsDeleting(false);
+    }
+  };
+
+  const handleConfirmPurgeEmpty = async () => {
+    if (isPurging) return;
+    setIsPurging(true);
+    try {
+      const res = await ApiService.adminPurgeEmptyUsers(true);
+      setShowPurgeConfirm(false);
+      setStatusMsg({
+        type: 'success',
+        text: res.deletedCount > 0
+          ? t.admin.purgeEmptyDone.replace('{count}', String(res.deletedCount))
+          : t.admin.purgeEmptyNone,
+      });
+      await fetchUsers();
+    } catch (err) {
+      setStatusMsg({ type: 'error', text: err instanceof Error ? err.message : t.admin.purgeEmptyTitle });
+    } finally {
+      setIsPurging(false);
     }
   };
 
   if (!isOpen) return null;
+
+  const emptyShellUsers = users.filter((u) => Boolean(u.isEmptyShell) && u.id !== user?.id);
+  const activeAdminCount = users.filter((u) => u.serverRole === 'admin' && u.isActive).length;
 
   const filteredUsers = users.filter(
     (u) =>
@@ -219,15 +257,27 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({ isOpen
             </span>
           </div>
 
-          <div className="relative w-full sm:w-64">
-            <Search className="w-3.5 h-3.5 text-neutral-500 absolute left-2.5 top-2.5" />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder={t.admin.searchPlaceholder}
-              className="w-full bg-neutral-900 text-xs text-white pl-8 pr-3 py-1.5 rounded-lg border border-neutral-700/80 outline-none focus:border-indigo-500 transition"
-            />
+          <div className="flex items-center gap-2 w-full sm:w-auto justify-end">
+            <button
+              type="button"
+              onClick={() => setShowPurgeConfirm(true)}
+              disabled={emptyShellUsers.length === 0 || loading}
+              title={t.admin.purgeEmptyTitle}
+              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-rose-600/20 hover:bg-rose-600/30 text-rose-300 border border-rose-500/40 text-xs font-semibold transition disabled:opacity-35 disabled:cursor-not-allowed shrink-0"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>{t.admin.purgeEmptyButton.replace('{count}', String(emptyShellUsers.length))}</span>
+            </button>
+            <div className="relative flex-1 sm:w-64 sm:flex-none">
+              <Search className="w-3.5 h-3.5 text-neutral-500 absolute left-2.5 top-2.5" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder={t.admin.searchPlaceholder}
+                className="w-full bg-neutral-900 text-xs text-white pl-8 pr-3 py-1.5 rounded-lg border border-neutral-700/80 outline-none focus:border-indigo-500 transition"
+              />
+            </div>
           </div>
         </div>
 
@@ -280,17 +330,28 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({ isOpen
                             您自己
                           </span>
                         )}
+                        {item.isEmptyShell && item.id !== user?.id && (
+                          <span className="px-1.5 py-0.2 rounded text-[10px] bg-rose-500/15 text-rose-300 border border-rose-500/30 font-semibold">
+                            {t.admin.emptyShellBadge}
+                          </span>
+                        )}
                       </div>
 
-                      <div className="flex items-center gap-2 mt-0.5 text-[10px] text-neutral-500">
+                      <div className="flex flex-wrap items-center gap-2 mt-0.5 text-[10px] text-neutral-500">
                         <span>註冊時間: {createdDate}</span>
                         <span>•</span>
                         <span className={item.isActive ? 'text-emerald-400' : 'text-rose-400 font-bold'}>
-                          {item.isActive ? '帳號正常' : '已凍結'}
+                          {item.isActive ? t.admin.statusActive : t.admin.statusFrozen}
                         </span>
                         <span>•</span>
                         <span className={isAdmin ? 'text-amber-400 font-semibold' : 'text-neutral-400'}>
-                          {isAdmin ? '管理員 (Admin)' : item.isTemporaryGuest ? t.admin.guestRole : '一般畫友 (Member)'}
+                          {isAdmin ? t.admin.roleAdmin : item.isTemporaryGuest ? t.admin.guestRole : t.admin.rolePainter}
+                        </span>
+                        <span>•</span>
+                        <span className="text-neutral-400">
+                          {t.admin.statsLabel
+                            .replace('{canvases}', String(item.ownedCanvasCount ?? 0))
+                            .replace('{layers}', String(item.ownedLayerCount ?? 0))}
                         </span>
                       </div>
                     </div>
@@ -338,10 +399,14 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({ isOpen
                     >
                       {item.isActive ? <UserX className="w-3.5 h-3.5" /> : <UserCheck className="w-3.5 h-3.5 text-emerald-400" />}
                     </button>
-                    {item.isTemporaryGuest && item.id !== user?.id && (
-                      <button type="button" onClick={() => void handleRemoveGuest(item)}
-                        title={t.admin.removeGuest} aria-label={t.admin.removeGuest}
-                        className="rounded-lg bg-neutral-800 p-1.5 text-rose-300 transition hover:bg-rose-600/20">
+                    {item.id !== user?.id && !(isAdmin && item.isActive && activeAdminCount <= 1) && (
+                      <button
+                        type="button"
+                        onClick={() => setDeleteTarget(item)}
+                        title={t.admin.deleteAccount}
+                        aria-label={t.admin.deleteAccount}
+                        className="rounded-lg bg-neutral-800 p-1.5 text-rose-300 transition hover:bg-rose-600/20"
+                      >
                         <Trash2 className="h-3.5 w-3.5" />
                       </button>
                     )}
@@ -419,6 +484,104 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({ isOpen
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Single Account Deletion Confirm Dialog */}
+      {deleteTarget && (
+        <div className="fixed inset-0 z-60 flex items-center justify-center bg-black/80 backdrop-blur-md p-4 animate-in fade-in duration-100">
+          <div className="w-full max-w-md bg-neutral-900 border border-rose-500/60 rounded-2xl shadow-2xl p-5 flex flex-col gap-4 animate-in zoom-in-95 duration-150">
+            <div className="flex items-center gap-2.5 text-white">
+              <div className="p-2 rounded-xl bg-rose-600/20 text-rose-400 border border-rose-500/40">
+                <Trash2 className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="text-sm font-bold">{t.admin.deleteAccountTitle}</h3>
+                <p className="text-[11px] text-neutral-400">
+                  {t.admin.deleteAccountDesc
+                    .replace('{name}', deleteTarget.displayName)
+                    .replace('{username}', deleteTarget.username)}
+                </p>
+              </div>
+            </div>
+
+            <div className="rounded-xl bg-neutral-950/80 border border-neutral-800 p-3 text-xs text-neutral-300 leading-relaxed">
+              {(deleteTarget.ownedCanvasCount ?? 0) > 0 || (deleteTarget.ownedLayerCount ?? 0) > 0 || (deleteTarget.opCount ?? 0) > 0
+                ? t.admin.deleteAccountTransferNote
+                    .replace('{canvases}', String(deleteTarget.ownedCanvasCount ?? 0))
+                    .replace('{layers}', String(deleteTarget.ownedLayerCount ?? 0))
+                    .replace('{ops}', String(deleteTarget.opCount ?? 0))
+                : t.admin.deleteAccountEmptyNote}
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setDeleteTarget(null)}
+                disabled={isDeleting}
+                className="px-3 py-1.5 rounded-xl bg-neutral-800 text-neutral-300 hover:text-white text-xs font-medium transition disabled:opacity-50"
+              >
+                {t.common.cancel}
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleConfirmDeleteUser()}
+                disabled={isDeleting}
+                className="px-4 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold shadow-md transition disabled:opacity-50"
+              >
+                {isDeleting ? t.common.processing : t.admin.confirmDelete}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Bulk Purge Empty Shell Accounts Dialog */}
+      {showPurgeConfirm && (
+        <div className="fixed inset-0 z-60 flex items-center justify-center bg-black/80 backdrop-blur-md p-4 animate-in fade-in duration-100">
+          <div className="w-full max-w-md bg-neutral-900 border border-rose-500/60 rounded-2xl shadow-2xl p-5 flex flex-col gap-4 animate-in zoom-in-95 duration-150">
+            <div className="flex items-center gap-2.5 text-white">
+              <div className="p-2 rounded-xl bg-rose-600/20 text-rose-400 border border-rose-500/40">
+                <Trash2 className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="text-sm font-bold">{t.admin.purgeEmptyTitle}</h3>
+                <p className="text-[11px] text-neutral-400">
+                  {t.admin.purgeEmptyDesc.replace('{count}', String(emptyShellUsers.length))}
+                </p>
+              </div>
+            </div>
+
+            <div className="max-h-48 overflow-y-auto rounded-xl bg-neutral-950/80 border border-neutral-800 divide-y divide-neutral-800/70">
+              {emptyShellUsers.map((u) => (
+                <div key={u.id} className="px-3 py-2 flex items-center justify-between text-xs">
+                  <span className="text-white font-medium truncate">{u.displayName}</span>
+                  <span className="font-mono text-[11px] text-neutral-400 ml-2 shrink-0">@{u.username}</span>
+                </div>
+              ))}
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setShowPurgeConfirm(false)}
+                disabled={isPurging}
+                className="px-3 py-1.5 rounded-xl bg-neutral-800 text-neutral-300 hover:text-white text-xs font-medium transition disabled:opacity-50"
+              >
+                {t.common.cancel}
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleConfirmPurgeEmpty()}
+                disabled={isPurging || emptyShellUsers.length === 0}
+                className="px-4 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold shadow-md transition disabled:opacity-50"
+              >
+                {isPurging
+                  ? t.common.processing
+                  : t.admin.purgeEmptyConfirm.replace('{count}', String(emptyShellUsers.length))}
+              </button>
+            </div>
           </div>
         </div>
       )}

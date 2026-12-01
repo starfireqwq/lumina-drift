@@ -816,6 +816,10 @@ export class ApiService {
       serverRole: any;
       isActive: boolean;
       isTemporaryGuest: boolean;
+      ownedCanvasCount: number;
+      ownedLayerCount: number;
+      opCount: number;
+      isEmptyShell: boolean;
       createdAt: number;
       updatedAt: number;
     }>;
@@ -844,7 +848,30 @@ export class ApiService {
     });
   }
 
+  static async adminDeleteUser(userId: string): Promise<{
+    success: boolean;
+    id: string;
+    username: string;
+    displayName: string;
+    transferredCanvases: number;
+    releasedLayers: number;
+    transferredOps: number;
+  }> {
+    return this.request(`/admin/users/${encodeURIComponent(userId)}`, { method: 'DELETE' });
+  }
+
+  static async adminPurgeEmptyUsers(includeInactive = true): Promise<{
+    success: boolean;
+    deletedCount: number;
+    deletedUsers: Array<{ id: string; username: string; displayName: string }>;
+  }> {
+    return this.request('/admin/users/purge-empty', {
+      method: 'POST',
+      body: JSON.stringify({ includeInactive }),
+    });
+  }
+
   static async adminRemoveGuest(userId: string): Promise<void> {
-    await this.request(`/admin/users/${encodeURIComponent(userId)}`, { method: 'DELETE' });
+    await this.adminDeleteUser(userId);
   }
 }

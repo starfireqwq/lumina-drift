@@ -16,6 +16,7 @@ const tests = [
   'test-v16-phase0-security',
   'test-v16-phase6-room-permissions',
   'test-v157-phase2-snapshot-stream',
+  'test-v158-admin-delete-purge',
 ];
 
 for (const test of tests) {
