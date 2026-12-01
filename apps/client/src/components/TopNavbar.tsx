@@ -43,6 +43,7 @@ import { useSocket, useSocketTelemetry } from '../context/SocketContext';
 import { memberCardKey, roomMemberCards } from '../utils/roomMembers';
 import { useI18n } from '../context/I18nContext';
 import { OfflineSessionStore } from '../services/offlineStore';
+import { useIsCanvasBusyLocked } from '../hooks/useCanvasBusyLock';
 import { ApiService } from '../services/api';
 import type { Translations } from '../locales';
 import { VoiceChatBar } from './VoiceChatBar';
@@ -119,7 +120,7 @@ interface TopNavbarProps {
 }
 
 type MenuItem =
-  | { kind: 'item'; label: string; icon: React.ReactNode; onSelect: () => void; checked?: boolean; hint?: string; title?: string; testId?: string }
+  | { kind: 'item'; label: string; icon: React.ReactNode; onSelect: () => void; checked?: boolean; hint?: string; title?: string; testId?: string; disabled?: boolean }
   | { kind: 'sep' }
   | { kind: 'title'; label: string };
 
@@ -141,14 +142,18 @@ const getPanelTitle = (id: PanelId, t: Translations): string => {
 };
 
 /** A small dropdown menu (click to open, Esc / outside click to close). Portaled so horizontal scroll never clips it. */
-const DropdownMenu: React.FC<{ label: React.ReactNode; title: string; items?: MenuItem[]; children?: React.ReactNode; align?: 'left' | 'right'; width?: string; buttonClass?: string; protectCanvas?: boolean; testId?: string }> = ({
-  label, title, items, children, align = 'left', width = 'w-56', buttonClass = 'atelier-icon-btn h-8 gap-1 px-2 text-xs font-medium', protectCanvas, testId,
+const DropdownMenu: React.FC<{ label: React.ReactNode; title: string; items?: MenuItem[]; children?: React.ReactNode; align?: 'left' | 'right'; width?: string; buttonClass?: string; protectCanvas?: boolean; testId?: string; disabled?: boolean }> = ({
+  label, title, items, children, align = 'left', width = 'w-56', buttonClass = 'atelier-icon-btn h-8 gap-1 px-2 text-xs font-medium', protectCanvas, testId, disabled = false,
 }) => {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const fallbackWidth = width === 'w-80' ? 320 : width === 'w-64' ? 256 : 224;
-  const pos = useAnchoredPopover(open, ref, menuRef, { align, gap: 4, margin: 8, fallbackWidth });
+  const pos = useAnchoredPopover(open && !disabled, ref, menuRef, { align, gap: 4, margin: 8, fallbackWidth });
+
+  useEffect(() => {
+    if (disabled && open) setOpen(false);
+  }, [disabled, open]);
 
   useEffect(() => {
     if (!open) return;
@@ -171,11 +176,11 @@ const DropdownMenu: React.FC<{ label: React.ReactNode; title: string; items?: Me
   }, [open, protectCanvas]);
   return (
     <div ref={ref} className="relative shrink-0">
-      <button type="button" title={title} aria-haspopup="menu" aria-expanded={open} data-testid={testId} onClick={() => setOpen((v) => !v)} className={buttonClass}>
+      <button type="button" title={title} disabled={disabled} aria-haspopup="menu" aria-expanded={open && !disabled} data-testid={testId} onClick={() => { if (!disabled) setOpen((v) => !v); }} className={`${buttonClass} disabled:pointer-events-none disabled:opacity-45`}>
         {label}
       </button>
       {typeof document !== 'undefined' && createPortal(
-        <OverlayPresence open={open} kind="popover">
+        <OverlayPresence open={open && !disabled} kind="popover">
           <div ref={pos.setPopoverEl} role="menu"
             style={{ top: pos.top, left: pos.left, maxHeight: pos.maxHeight }}
             className={`atelier-popover fixed z-[85] ${width} max-w-[calc(100vw-16px)] overflow-y-auto p-1.5`}>
@@ -185,9 +190,10 @@ const DropdownMenu: React.FC<{ label: React.ReactNode; title: string; items?: Me
               if (item.kind === 'title') return <div key={i} className="px-2 pb-1 pt-1.5 text-[10px] font-bold uppercase tracking-wider text-neutral-500">{item.label}</div>;
               return (
                 <button key={i} type="button" role={item.checked === undefined ? 'menuitem' : 'menuitemcheckbox'} aria-checked={item.checked}
+                  disabled={item.disabled}
                   title={item.title} data-testid={item.testId}
-                  onClick={() => { item.onSelect(); setOpen(false); }}
-                  className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs text-neutral-200 hover:bg-neutral-800">
+                  onClick={() => { if (item.disabled) return; item.onSelect(); setOpen(false); }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs text-neutral-200 hover:bg-neutral-800 disabled:pointer-events-none disabled:opacity-45">
                   <span className="flex h-4 w-4 items-center justify-center text-neutral-400 [&>svg]:h-3.5 [&>svg]:w-3.5">{item.icon}</span>
                   <span className="flex-1">{item.label}</span>
                   {item.hint && <kbd className="atelier-kbd">{item.hint}</kbd>}
@@ -245,6 +251,7 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({
   const layout = useDockLayout();
   const desktopModeAvailable = useDesktopModeAvailable();
   const phoneLayout = usePhoneLayout();
+  const busyLocked = useIsCanvasBusyLocked();
   const importInputRef = useRef<HTMLInputElement>(null);
   const headerRef = useRef<HTMLElement>(null);
   const { effectiveWidth, viewportWidth } = useEffectiveWidth(headerRef);
@@ -265,27 +272,27 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({
   const showHelpIcon = effectiveWidth >= 680;
 
   const fileItems: MenuItem[] = [
-    ...(onOpenCreateCanvas ? [{ kind: 'item' as const, label: t.navbar.newCanvas, icon: <FilePlus2 />, onSelect: onOpenCreateCanvas }] : []),
-    ...(onOpenProject ? [{ kind: 'item' as const, label: isOffline ? t.navbar.openProject : t.navbar.importCollaborativeProject, icon: <FolderOpen />, hint: 'Ctrl+O', onSelect: onOpenProject }] : []),
-    ...(onSaveProject && currentCanvas ? [{ kind: 'item' as const, label: t.navbar.saveProject, icon: <Save />, hint: 'Ctrl+S', onSelect: onSaveProject }] : []),
-    ...(onSaveProjectAs && currentCanvas ? [{ kind: 'item' as const, label: t.navbar.saveProjectAs, icon: <Download />, hint: 'Ctrl+Shift+S', onSelect: onSaveProjectAs }] : []),
-    ...(onShowStorage && currentCanvas ? [{ kind: 'item' as const, label: t.navbar.projectStorage, icon: <FolderOpen />, onSelect: onShowStorage }] : []),
-    ...(onOpenResize && currentCanvas ? [{ kind: 'item' as const, label: `${t.canvas.resizeTitle}…`, icon: <Crop />, onSelect: onOpenResize }] : []),
+    ...(onOpenCreateCanvas ? [{ kind: 'item' as const, label: t.navbar.newCanvas, icon: <FilePlus2 />, onSelect: onOpenCreateCanvas, disabled: busyLocked }] : []),
+    ...(onOpenProject ? [{ kind: 'item' as const, label: isOffline ? t.navbar.openProject : t.navbar.importCollaborativeProject, icon: <FolderOpen />, hint: 'Ctrl+O', onSelect: onOpenProject, disabled: busyLocked }] : []),
+    ...(onSaveProject && currentCanvas ? [{ kind: 'item' as const, label: t.navbar.saveProject, icon: <Save />, hint: 'Ctrl+S', onSelect: onSaveProject, disabled: busyLocked, testId: 'navbar-save-project' }] : []),
+    ...(onSaveProjectAs && currentCanvas ? [{ kind: 'item' as const, label: t.navbar.saveProjectAs, icon: <Download />, hint: 'Ctrl+Shift+S', onSelect: onSaveProjectAs, disabled: busyLocked }] : []),
+    ...(onShowStorage && currentCanvas ? [{ kind: 'item' as const, label: t.navbar.projectStorage, icon: <FolderOpen />, onSelect: onShowStorage, disabled: busyLocked }] : []),
+    ...(onOpenResize && currentCanvas ? [{ kind: 'item' as const, label: `${t.canvas.resizeTitle}…`, icon: <Crop />, onSelect: onOpenResize, disabled: busyLocked }] : []),
     { kind: 'sep' },
-    ...(onImportImages && currentCanvas && !isGuest ? [{ kind: 'item' as const, label: `${t.reference.openImage}…`, icon: <ImagePlus />, onSelect: () => importInputRef.current?.click() }] : []),
-    ...(onOpenExport ? [{ kind: 'item' as const, label: `${t.navbar.export} (PNG/PSD/ORA/KRA)…`, icon: <Download />, onSelect: onOpenExport }] : []),
-    ...(onOpenReplay ? [{ kind: 'item' as const, label: t.navbar.replay, icon: <Film />, onSelect: onOpenReplay }] : []),
-    ...(onOpenCapsule ? [{ kind: 'item' as const, label: t.navbar.timeCapsule, icon: <Archive />, onSelect: onOpenCapsule }] : []),
+    ...(onImportImages && currentCanvas && !isGuest ? [{ kind: 'item' as const, label: `${t.reference.openImage}…`, icon: <ImagePlus />, onSelect: () => importInputRef.current?.click(), disabled: busyLocked }] : []),
+    ...(onOpenExport ? [{ kind: 'item' as const, label: `${t.navbar.export} (PNG/PSD/ORA/KRA)…`, icon: <Download />, onSelect: onOpenExport, disabled: busyLocked }] : []),
+    ...(onOpenReplay ? [{ kind: 'item' as const, label: t.navbar.replay, icon: <Film />, onSelect: onOpenReplay, disabled: busyLocked }] : []),
+    ...(onOpenCapsule ? [{ kind: 'item' as const, label: t.navbar.timeCapsule, icon: <Archive />, onSelect: onOpenCapsule, disabled: busyLocked }] : []),
     { kind: 'sep' },
-    ...(onOpenGateway ? [{ kind: 'item' as const, label: t.server.switchMode, icon: <ArrowLeftRight />, onSelect: onOpenGateway }] : []),
-    ...(onOpenServer ? [{ kind: 'item' as const, label: t.server.title, icon: <Server />, onSelect: onOpenServer }] : []),
+    ...(onOpenGateway ? [{ kind: 'item' as const, label: t.server.switchMode, icon: <ArrowLeftRight />, onSelect: onOpenGateway, disabled: busyLocked }] : []),
+    ...(onOpenServer ? [{ kind: 'item' as const, label: t.server.title, icon: <Server />, onSelect: onOpenServer, disabled: busyLocked }] : []),
   ];
 
   const layerItems: MenuItem[] = onCreateAdjustmentLayer ? [
     { kind: 'title', label: t.layers.adjustment.add },
     ...ADJUSTMENT_KINDS.map((kind): MenuItem => {
       const Icon = ADJUSTMENT_KIND_ICONS[kind];
-      return { kind: 'item', label: t.layers.adjustment.kinds[kind], icon: <Icon aria-hidden />, onSelect: () => onCreateAdjustmentLayer(kind) };
+      return { kind: 'item', label: t.layers.adjustment.kinds[kind], icon: <Icon aria-hidden />, onSelect: () => onCreateAdjustmentLayer(kind), disabled: busyLocked };
     }),
   ] : [];
 
@@ -534,13 +541,13 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({
           </div>
         </div>
       )}
-    <header ref={headerRef} className={`atelier-chrome relative z-40 flex shrink-0 select-none items-center gap-1 border-b px-2 ${isNarrowMobile ? 'h-11' : 'min-h-11 flex-wrap py-0.5'}`}>
+    <header ref={headerRef} data-busy-locked={busyLocked ? 'true' : undefined} aria-busy={busyLocked || undefined} className={`atelier-chrome relative z-40 flex shrink-0 select-none items-center gap-1 border-b px-2 ${isNarrowMobile ? 'h-11' : 'min-h-11 flex-wrap py-0.5'} ${busyLocked ? 'pointer-events-none opacity-75' : ''}`}>
       {onImportImages && (
-        <input ref={importInputRef} type="file" accept="image/*,.svg" multiple hidden
+        <input ref={importInputRef} type="file" accept="image/*,.svg" multiple hidden disabled={busyLocked}
           onChange={(e) => {
             const files = Array.from(e.target.files ?? []);
             e.target.value = ''; // the same file can be picked again
-            if (files.length) onImportImages(files);
+            if (files.length && !busyLocked) onImportImages(files);
           }} />
       )}
       {/* Brand */}
@@ -549,20 +556,20 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({
       {/* Menus: full on wide layout, compact ☰ when narrow or heavily scaled */}
       {showDesktopMenus ? (
         <div className="flex shrink-0 items-center">
-          <DropdownMenu label={<>{t.navbar.file}<ChevronDown className="h-3 w-3" /></>} title={t.navbar.file} items={fileItems} />
+          <DropdownMenu label={<>{t.navbar.file}<ChevronDown className="h-3 w-3" /></>} title={t.navbar.file} items={fileItems} disabled={busyLocked} testId="navbar-file-menu" />
           {layerItems.length > 0 && (
-            <DropdownMenu label={<>{t.navbar.layerMenu}<ChevronDown className="h-3 w-3" /></>} title={t.navbar.layerMenu} items={layerItems} />
+            <DropdownMenu label={<>{t.navbar.layerMenu}<ChevronDown className="h-3 w-3" /></>} title={t.navbar.layerMenu} items={layerItems} disabled={busyLocked} />
           )}
           {viewItems.length > 0 && (
-            <DropdownMenu label={<>{t.navbar.view}<ChevronDown className="h-3 w-3" /></>} title={t.navbar.view} items={viewItems} testId="navbar-view-menu" />
+            <DropdownMenu label={<>{t.navbar.view}<ChevronDown className="h-3 w-3" /></>} title={t.navbar.view} items={viewItems} testId="navbar-view-menu" disabled={busyLocked} />
           )}
-          <DropdownMenu label={<>{t.navbar.window}<ChevronDown className="h-3 w-3" /></>} title={t.navbar.window} items={windowItems} />
-          <DropdownMenu label={<>{pluginText.menu}<ChevronDown className="h-3 w-3" /></>} title={pluginText.menu} items={pluginItems} width="w-64" />
-          <DropdownMenu label={<>{t.navbar.help}<ChevronDown className="h-3 w-3" /></>} title={t.navbar.help} items={helpItems} />
+          <DropdownMenu label={<>{t.navbar.window}<ChevronDown className="h-3 w-3" /></>} title={t.navbar.window} items={windowItems} disabled={busyLocked} />
+          <DropdownMenu label={<>{pluginText.menu}<ChevronDown className="h-3 w-3" /></>} title={pluginText.menu} items={pluginItems} width="w-64" disabled={busyLocked} />
+          <DropdownMenu label={<>{t.navbar.help}<ChevronDown className="h-3 w-3" /></>} title={t.navbar.help} items={helpItems} disabled={busyLocked} />
         </div>
       ) : (
         <div className="shrink-0">
-          <DropdownMenu label={<Menu className="h-4 w-4" />} title={t.navbar.file} buttonClass="atelier-icon-btn h-8 w-8"
+          <DropdownMenu label={<Menu className="h-4 w-4" />} title={t.navbar.file} buttonClass="atelier-icon-btn h-8 w-8" disabled={busyLocked}
             items={[
               ...(!isOffline && !isLocalDesktop ? [{
                 kind: 'title' as const,

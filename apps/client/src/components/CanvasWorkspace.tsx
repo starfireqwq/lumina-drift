@@ -143,6 +143,7 @@ import {
   WorkspaceAnimRuntimeConsumer,
   workspaceRuntimeStore,
 } from './workspace/workspaceRuntimeStore';
+import { canvasBusyLock, type CanvasBusyHandle } from '../services/canvasBusyLock';
 import { OfflineSessionStore, type StorageQuotaWarning } from '../services/offlineStore';
 import { ClipboardStore, type CopiedLayer, type LayerClipboard } from '../services/clipboardStore';
 import { recordUsedColor } from '../services/colorHistoryStore';
@@ -740,12 +741,21 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   const retainPreviewResolution = useCallback((maxSide: number) =>
     layerManagerRef.current?.retainPreviewResolution(maxSide) ?? (() => {}), []);
   const setPlaybackResolutionRef = useRef<(reduced: boolean) => void>(() => {});
+  const hydrateBusyRef = useRef<CanvasBusyHandle | null>(null);
+  const releaseHydrateBusy = useCallback(() => {
+    const handle = hydrateBusyRef.current;
+    if (!handle) return;
+    hydrateBusyRef.current = null;
+    handle.update({ progress: 100 });
+    handle.release();
+  }, []);
   const presentCanvas = useCallback(() => {
     layerManagerRef.current?.refreshWrapAroundView();
     pixiAppRef.current?.render();
     notifyNavigatorDirty();
     setIsCanvasPresented(true);
-  }, [notifyNavigatorDirty]);
+    releaseHydrateBusy();
+  }, [notifyNavigatorDirty, releaseHydrateBusy]);
   const [engineError, setEngineError] = useState(false);
   const [engineAttempt, setEngineAttempt] = useState(0);
   const [webglRecoveryState, setWebglRecoveryState] = useState<WebglRecoveryState>('idle');
@@ -2162,6 +2172,11 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     const isCurrent = () => layerManagerRef.current === layerManager && !layerManager.isContextLost();
     isReplayingRef.current = true;
     replayedSeqRef.current = 0;
+    const isOfflineCanvas = OfflineSessionStore.isOfflineCanvas(canvasId);
+    hydrateBusyRef.current?.update({
+      messageKey: isOfflineCanvas ? 'canvasSwitch' : 'roomHydrate',
+      progress: 20,
+    });
     try {
       const snapRes = await ApiService.getSnapshot(canvasId);
       if (!isCurrent()) return;
@@ -2169,23 +2184,39 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
 
       if (snapRes?.bundle?.layers) {
         sinceSeq = snapRes.bundle.seq || 0;
-        for (const layerSnap of snapRes.bundle.layers) {
+        const totalSnapLayers = Math.max(1, snapRes.bundle.layers.length);
+        for (let i = 0; i < snapRes.bundle.layers.length; i++) {
+          const layerSnap = snapRes.bundle.layers[i];
           if (layerSnap.tiles?.length) layerManager.ingestSnapshotTiles(layerSnap.layerId, layerSnap.tiles);
           // The checkpoint replaces the ops that carried these, so restore them from it
           for (const vectorStroke of layerSnap.vectorStrokes || []) {
             vectorEngineRef.current?.addStroke(layerSnap.layerId, vectorStroke);
           }
+          hydrateBusyRef.current?.update({
+            progress: 25 + Math.round(((i + 1) / totalSnapLayers) * 45),
+          });
         }
       }
       replayedSeqRef.current = sinceSeq;
 
       // Replay incremental operations after snapshot seq
+      hydrateBusyRef.current?.update({
+        messageKey: isOfflineCanvas ? 'canvasSwitch' : 'roomReplay',
+        progress: 75,
+      });
       const opsRes = await ApiService.getOpsSince(canvasId, sinceSeq);
       if (!isCurrent()) return;
       if (opsRes?.ops && opsRes.ops.length > 0) {
-        for (const op of opsRes.ops) {
+        const totalOps = opsRes.ops.length;
+        for (let i = 0; i < totalOps; i++) {
+          const op = opsRes.ops[i];
           replayedSeqRef.current = Math.max(replayedSeqRef.current, op.seq || 0);
           if (op.layerId) replayCheckpointOp(layerManager, op);
+          if (i === totalOps - 1 || i % 16 === 0) {
+            hydrateBusyRef.current?.update({
+              progress: 75 + Math.round(((i + 1) / totalOps) * 20),
+            });
+          }
         }
       }
       finishCheckpointReplay(layerManager);
@@ -2319,6 +2350,23 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     }
     setEngineError(false);
     setIsCanvasPresented(false);
+    const isOfflineCanvas = OfflineSessionStore.isOfflineCanvas(canvas.id);
+    releaseHydrateBusy();
+    const currentHydrateHandle = canvasBusyLock.acquire({
+      reason: isOfflineCanvas ? 'canvas-switch' : 'room-hydrate',
+      messageKey: isOfflineCanvas ? 'canvasSwitch' : 'roomHydrate',
+      progress: 10,
+      detail: canvas.title,
+      timeoutMs: isOfflineCanvas ? 12_000 : 15_000,
+      onRetry: () => {
+        lastReplayedCanvasIdRef.current = null;
+        setEngineAttempt((attempt) => attempt + 1);
+      },
+      onCancel: () => {
+        presentCanvas();
+      },
+    });
+    hydrateBusyRef.current = currentHydrateHandle;
 
     const undoLimit = OfflineSessionStore.isOfflineCanvas(canvas.id) ? OFFLINE_UNDO_LIMIT : ONLINE_UNDO_LIMIT;
     const undoByteBudget = resolveUndoMemoryBudgetBytes(getPerformanceSettings());
@@ -2379,7 +2427,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
 
     const handleWheel = (event: WheelEvent) => {
       event.preventDefault();
-      if (renderBlocked() || webglRecoveryCanvasIdRef.current === canvas.id) return;
+      if (renderBlocked() || webglRecoveryCanvasIdRef.current === canvas.id || canvasBusyLock.isLocked()) return;
       if (event.shiftKey) {
         const { shiftStepDeg, ctrlShiftStepDeg } = getWheelRotationSettings();
         const stepDegrees = event.ctrlKey || event.metaKey ? ctrlShiftStepDeg : shiftStepDeg;
@@ -2753,6 +2801,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       (window as any).__debugPixi.predictedStroke = predictedOverlay;
       (window as any).__debugPixi.palmRejector = palmRejector;
       (window as any).__debugPixi.colorDrop = colorDrop;
+      (window as any).__debugPixi.busyLock = canvasBusyLock;
       pipeline.setActiveLayer(activeLayerRef.current?.id || null);
       scheduleRender();
 
@@ -2836,7 +2885,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
 
       // Keyboard listeners for shortcuts
       handleKeyDown = (ev: KeyboardEvent) => {
-        if (renderBlocked() || webglRecoveryCanvasIdRef.current === canvas.id || autoActionBusyRef.current) return;
+        if (renderBlocked() || webglRecoveryCanvasIdRef.current === canvas.id || autoActionBusyRef.current || canvasBusyLock.isLocked()) return;
         // An open dialog owns the keyboard: B, Ctrl+Z, Space... must not edit the canvas behind it
         if (document.querySelector('[aria-modal="true"]')) return;
         // Space pans wherever the focus is, except while typing or inside a dialog / menu: the
@@ -3364,6 +3413,10 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
 
     void initEngine().catch((err) => {
       if (destroyed || contextLost) return;
+      if (hydrateBusyRef.current === currentHydrateHandle) {
+        hydrateBusyRef.current = null;
+      }
+      currentHydrateHandle.release();
       if (webglRecoveryCanvasIdRef.current === canvas.id) {
         if (recoveryBackup) webglRecoveryBackupRef.current = recoveryBackup;
         setWebglRecoveryState('failed');
@@ -3375,6 +3428,10 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
 
     return () => {
       destroyed = true;
+      if (hydrateBusyRef.current === currentHydrateHandle) {
+        hydrateBusyRef.current = null;
+      }
+      currentHydrateHandle.release();
       unbindContextEvents?.();
       if (recoveryBackup && !webglRecoveryBackupRef.current) webglRecoveryBackupRef.current = recoveryBackup;
       if (historyBusyTimerRef.current !== null) {
@@ -5150,11 +5207,11 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     undoQueueRef.current = queued.then(() => {}, (error) => console.warn('[undo] Could not apply history action:', error));
     return queued;
   };
-  const handleScopedUndo = () => { if (!autoActionBusyRef.current) void queueHistoryAction(undoNow, 'undo'); };
-  const handleScopedRedo = () => { if (!autoActionBusyRef.current) void queueHistoryAction(redoNow, 'redo'); };
+  const handleScopedUndo = () => { if (!autoActionBusyRef.current && !canvasBusyLock.isLocked()) void queueHistoryAction(undoNow, 'undo'); };
+  const handleScopedRedo = () => { if (!autoActionBusyRef.current && !canvasBusyLock.isLocked()) void queueHistoryAction(redoNow, 'redo'); };
   /** 歷史紀錄: undo / redo step by step up to the clicked row (each step checked, see runHistoryJump) */
   const handleHistoryJump = (plan: HistoryJumpPlan) => {
-    if (autoActionBusyRef.current || plan.direction === 'none' || plan.steps <= 0) return;
+    if (autoActionBusyRef.current || canvasBusyLock.isLocked() || plan.direction === 'none' || plan.steps <= 0) return;
     const userId = userRef.current?.id || user?.id || 'guest';
     void queueHistoryAction(async () => {
       await runHistoryJump(plan, () => scopedUndoRef.current.getHistorySnapshot(userId),
@@ -5207,7 +5264,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       return true;
     })) ?? false;
   const deleteLayerFromUser = (layerId: string) => {
-    if (autoActionBusyRef.current) return;
+    if (autoActionBusyRef.current || canvasBusyLock.isLocked()) return;
     void trackAutoActionEdit(deleteLayerWithUndo(layerId)).then((deleted) => {
       if (deleted) autoActionRecorder.record({ kind: 'layer.delete' });
     }).catch(() => {});
@@ -5490,7 +5547,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   // Ctrl+V of an image copied in another app (or in this one: same size = ours, keep its place)
   useEffect(() => {
     const onPaste = (e: ClipboardEvent) => {
-      if (autoActionBusyRef.current || isTypingTarget(e.target) || document.querySelector('[aria-modal="true"]')) return;
+      if (autoActionBusyRef.current || canvasBusyLock.isLocked() || isTypingTarget(e.target) || document.querySelector('[aria-modal="true"]')) return;
       const file = Array.from(e.clipboardData?.items || []).find((i) => i.type.startsWith('image/'))?.getAsFile();
       if (!file || !canvas) return;
       e.preventDefault();
@@ -5498,7 +5555,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       const img = new Image();
       img.onload = () => {
         URL.revokeObjectURL(url);
-        if (autoActionBusyRef.current) return;
+        if (autoActionBusyRef.current || canvasBusyLock.isLocked()) return;
         const ours = selection.clipboardRef.current;
         if (ours && ours.source.width === img.naturalWidth && ours.source.height === img.naturalHeight) {
           void pasteImageRef.current(ours.source, ours.x, ours.y);
@@ -5546,7 +5603,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   };
 
   const createLayerFromUser = (...args: Parameters<NonNullable<typeof onCreateLayer>>) => {
-    if (autoActionBusyRef.current) return;
+    if (autoActionBusyRef.current || canvasBusyLock.isLocked()) return;
     void trackAutoActionEdit(createLayerWithUndo(...args)).then((created) => {
       if (created?.layerType === 'raster') {
         autoActionRecorder.record({ kind: 'layer.new', params: { blendMode: created.blendMode, opacity: created.opacity } });
@@ -5555,7 +5612,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   };
 
   const updateLayerPropsFromPanel = (layerId: string, props: Partial<LayerModel>) => {
-    if (autoActionBusyRef.current || !onUpdateLayerProps) return;
+    if (autoActionBusyRef.current || canvasBusyLock.isLocked() || !onUpdateLayerProps) return;
     const layer = layersRef.current.find((entry) => entry.id === layerId);
     const result = onUpdateLayerProps(layerId, props);
     if (layer && canManageLayer(layer)) {
@@ -6441,7 +6498,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   };
   const canAddCel = (folder: LayerModel | null) => Boolean(folder && !isGuest && !isCanvasViewer && folderAccess.canAdd(folder));
   const createAnimationFolder = async () => {
-    if (!onCreateLayer) return;
+    if (!onCreateLayer || canvasBusyLock.isLocked()) return;
     const fps = animationEngine?.getFps() ?? 12; // a new track plays at the same speed as the others
     const folder = await onCreateLayer(`動畫 ${animFolders.length + 1}`, 'normal', 'group', null, null, { meta: { animation: { fps } }, select: false });
     if (folder) await onCreateLayer('1', 'normal', 'raster', folder.id, folder.id);
@@ -6701,6 +6758,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   };
   /** Drag and drop on the timeline: the cels move `delta` frames (into another track too); every other cel keeps its frames */
   const placeAnimationEntries = (entryIds: string[], folderId: string, delta: number) => {
+    if (canvasBusyLock.isLocked()) return;
     const ls = layersRef.current;
     const moving = entryIds.map((id) => entryLayer(id)).filter((l): l is LayerModel => Boolean(l?.parentId));
     const target = ls.find((l) => l.id === folderId);
@@ -6844,6 +6902,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   };
   /** Move an entire animation folder clip (or the whole unsplit animation folder) horizontally on the timeline */
   const moveAnimationTrackClip = (folderId: string, clipIndex: number, delta: number) => {
+    if (canvasBusyLock.isLocked()) return;
     const ls = layersRef.current;
     const entries = celEntriesOf(ls, folderId);
     const plan = planMoveTrackClip(entries, clipIndex, delta);
@@ -7716,7 +7775,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     }
   };
   const mergeDownFromUser = (layerId: string) => {
-    if (autoActionBusyRef.current) return;
+    if (autoActionBusyRef.current || canvasBusyLock.isLocked()) return;
     void queueHistoryAction(async () => {
       if (await mergeDown(layerId)) autoActionRecorder.record({ kind: 'layer.merge_down' });
     });
@@ -7950,7 +8009,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   };
 
   const duplicateLayersFromUser = (ids: string[]) => {
-    if (autoActionBusyRef.current) return;
+    if (autoActionBusyRef.current || canvasBusyLock.isLocked()) return;
     void trackAutoActionEdit((async () => {
       const clip = await copyLayers(ids);
       if (clip && await pasteCopiedLayers(clip)) autoActionRecorder.record({ kind: 'layer.duplicate' });
@@ -8049,8 +8108,15 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     if (!entries.length) return warn(skipped ? '只能匯入圖片檔（PNG、JPG、WebP、GIF、SVG…）。' : '沒有可匯入的圖片。');
     if (transformLayerIdRef.current) return warn('請先按 Enter 確定或 Esc 取消目前的變形，再匯入圖片。', 3500);
     if (textEdit) return warn('請先完成文字輸入，再匯入圖片。');
-    if (importingRef.current) return warn('上一批圖片還在匯入中。');
+    if (importingRef.current || canvasBusyLock.isLocked()) return warn('上一批圖片還在匯入中。');
     importingRef.current = true;
+    const importBusy = canvasBusyLock.acquire({
+      reason: 'image-import',
+      messageKey: 'imageImport',
+      progress: 0,
+      detail: `0/${entries.length}`,
+      timeoutMs: 25_000,
+    });
     try {
       const screen = opts.at ?? getViewCenter();
       const c = screen && viewportRef.current ? viewportRef.current.screenToCanvas(screen.x, screen.y) : { x: canvas.width / 2, y: canvas.height / 2 };
@@ -8058,7 +8124,13 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       let failed = 0;
       let fromWeb = false;
       let last: { layer: LayerModel; stamped: Promise<unknown> } | null = null;
-      for (const entry of entries) {
+      const stampedAll: Promise<unknown>[] = [];
+      for (let idx = 0; idx < entries.length; idx++) {
+        const entry = entries[idx];
+        importBusy.update({
+          progress: Math.round(((idx + 0.25) / entries.length) * 100),
+          detail: `${idx + 1}/${entries.length} · ${entry.name}`,
+        });
         let source: HTMLCanvasElement;
         try {
           source = await loadImageEntry(entry, canvas.width, canvas.height);
@@ -8082,13 +8154,21 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         }
         const x = Math.max(0, Math.min(canvas.width - source.width, Math.round(c.x - source.width / 2)));
         const y = Math.max(0, Math.min(canvas.height - source.height, Math.round(c.y - source.height / 2)));
-        last = { layer: created, stamped: stampImportedImage(undoModel, source, x, y) };
+        const stamped = stampImportedImage(undoModel, source, x, y);
+        stampedAll.push(stamped);
+        last = { layer: created, stamped };
+        importBusy.update({
+          progress: Math.round(((idx + 1) / entries.length) * 100),
+          detail: `${idx + 1}/${entries.length}`,
+        });
         // The next picture goes right on top of this one, in the same group
         aboveId = created.id;
         parentId = created.parentId ?? null;
       }
+      if (stampedAll.length) {
+        await Promise.allSettled(stampedAll);
+      }
       if (last && entries.length === 1) {
-        await last.stamped.catch(() => {});
         const fresh = layersRef.current.find((l) => l.id === last!.layer.id);
         if (fresh && activeLayerRef.current?.id === fresh.id && !transformLayerIdRef.current) void startTransformMode('transform', fresh);
       }
@@ -8099,6 +8179,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       ].filter(Boolean);
       if (notes.length) warn(notes.join(' '), 4500);
     } finally {
+      importBusy.release();
       importingRef.current = false;
     }
   };
@@ -9305,13 +9386,32 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   const { handlePointerDown, handlePointerMove, handlePointerUp } = pointer;
   const finishCanvasPointer = (event: React.PointerEvent<HTMLDivElement>) => {
     autoActionPointersRef.current.delete(event.pointerId);
-    if (!autoActionBusyRef.current && !webglRecoveryCanvasIdRef.current) handlePointerUp(event);
+    if (!autoActionBusyRef.current && !webglRecoveryCanvasIdRef.current && !canvasBusyLock.isLocked()) handlePointerUp(event);
   };
   const blockCanvasInputDuringAutoAction = (event: React.SyntheticEvent) => {
-    if (!autoActionBusyRef.current) return;
+    if (!autoActionBusyRef.current && !canvasBusyLock.isLocked()) return;
     event.preventDefault();
     event.stopPropagation();
   };
+  useEffect(() => {
+    let wasLocked = canvasBusyLock.isLocked();
+    return canvasBusyLock.subscribe(() => {
+      const locked = canvasBusyLock.isLocked();
+      if (locked && !wasLocked) {
+        strokePipelineRef.current?.cancelStroke();
+        pluginToolControllerRef.current.cancelStroke();
+        pointer.isSpacePressedRef.current = false;
+        pointer.reset();
+        autoActionPointersRef.current.clear();
+        setIsDesktopPopupOpen(false);
+        setIsRadialMenuOpen(false);
+        animProKeysRef.current.endScrub();
+        animEngineRef.current?.pause();
+        setImageDragOver(false);
+      }
+      wasLocked = locked;
+    });
+  }, [pointer]);
 
   // Errors propagate to ResizeCanvasModal, which shows them in the dialog
   const handleResizeCanvas = async (
@@ -9391,7 +9491,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   }
 
   const createLayerFromDock = (type: 'raster' | 'vector' | 'group') => {
-    if (!onCreateLayer || autoActionBusyRef.current) return;
+    if (!onCreateLayer || autoActionBusyRef.current || canvasBusyLock.isLocked()) return;
     if (type === 'group') {
       // In an animation folder a new folder stays there (CSP): a folder cel, or a folder inside a cel
       const inAnimation = Boolean(activeLayer && (isAnimationFolder(activeLayer) || celOfLayer(layers, activeLayer.id)));
@@ -9640,7 +9740,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
           subscribeThumbnails={subscribeThumbnails}
           getThumbnailsSnapshot={getThumbnailsSnapshot}
           onRequestThumbnail={isEngineReady && isCanvasPresented ? requestLayerPanelThumbnail : undefined}
-          onSelectLayer={(id) => { if (!autoActionBusyRef.current) onSelectLayer?.(id); }}
+          onSelectLayer={(id) => { if (!autoActionBusyRef.current && !canvasBusyLock.isLocked()) onSelectLayer?.(id); }}
           onCreateLayer={onCreateLayer ? createLayerFromUser : (() => {})}
           onCreateRaster={() => createLayerFromDock('raster')}
           onCreateVector={() => createLayerFromDock('vector')}
@@ -9648,29 +9748,40 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
           onCreateAdjustmentLayer={onCreateLayer ? createAdjustmentLayer : undefined}
           onEditAdjustmentLayer={openAdjustmentDialog}
           onRequestCreateMyLayer={isOffline ? undefined : onRequestCreateMyLayer}
-          onToggleLock={isOffline ? (layer) => updateLayerPropsFromPanel(layer.id, { isLocked: !layer.isLocked }) : onToggleLock || (() => {})}
-          onToggleVisibility={isOffline ? (layer) => updateLayerPropsFromPanel(layer.id, { isVisible: !layer.isVisible }) : onToggleVisibility || (() => {})}
+          onToggleLock={(layer) => {
+            if (canvasBusyLock.isLocked()) return;
+            if (isOffline) updateLayerPropsFromPanel(layer.id, { isLocked: !layer.isLocked });
+            else onToggleLock?.(layer);
+          }}
+          onToggleVisibility={(layer) => {
+            if (canvasBusyLock.isLocked()) return;
+            if (isOffline) updateLayerPropsFromPanel(layer.id, { isVisible: !layer.isVisible });
+            else onToggleVisibility?.(layer);
+          }}
           onDeleteLayer={deleteLayerFromUser}
-          onReleaseLayer={onReleaseLayer || (() => {})}
+          onReleaseLayer={(id) => { if (!canvasBusyLock.isLocked()) onReleaseLayer?.(id); }}
           roomMembers={roomMembers && roomMembers.length > 0 ? roomMembers : members}
           onTransferLayer={onTransferLayer}
-          onClaimLayer={onClaimLayer || (() => {})}
-          onReorderLayer={onReorderLayer || (() => {})}
+          onClaimLayer={(id) => { if (!canvasBusyLock.isLocked()) onClaimLayer?.(id); }}
+          onReorderLayer={(layerId, newSortOrder, ascendingIds) => {
+            if (canvasBusyLock.isLocked()) return;
+            return onReorderLayer?.(layerId, newSortOrder, ascendingIds);
+          }}
           onUpdateLayerProps={updateLayerPropsFromPanel}
           onPreviewLayerEffects={(layerId, effects) => layerManagerRef.current?.setLayerEffectsPreview(layerId, effects)}
           onBakeScreentone={(layerId, params) => handleBakeScreentone(layerId, params)}
           localVisibility={localVisibility}
           onToggleLocalVisibility={toggleLocalVisibility}
-          onAddMask={(id) => { if (!autoActionBusyRef.current) void trackAutoActionEdit(addLayerMask(id)); }}
+          onAddMask={(id) => { if (!autoActionBusyRef.current && !canvasBusyLock.isLocked()) void trackAutoActionEdit(addLayerMask(id)); }}
           onMergeDown={mergeDownFromUser}
           onOpenAlign={openAlign}
           selectedLayerIds={selectedLayerIds}
           onSelectedLayerIdsChange={setSelectedLayerIds}
-          onGroupLayers={(ids) => { if (!autoActionBusyRef.current) void trackAutoActionEdit(groupLayers(ids)); }}
+          onGroupLayers={(ids) => { if (!autoActionBusyRef.current && !canvasBusyLock.isLocked()) void trackAutoActionEdit(groupLayers(ids)); }}
           onCopyLayers={copyLayers}
-          onPasteLayers={() => void pasteLayers()}
+          onPasteLayers={() => { if (!canvasBusyLock.isLocked()) void pasteLayers(); }}
           onDuplicateLayers={duplicateLayersFromUser}
-          onImportImages={(dropped, target) => { if (!autoActionBusyRef.current) void trackAutoActionEdit(importImages(dropped, { target })); }}
+          onImportImages={(dropped, target) => { if (!autoActionBusyRef.current && !canvasBusyLock.isLocked()) void trackAutoActionEdit(importImages(dropped, { target })); }}
           keepLayerClipboard={keepLayerClipboard}
           onToggleKeepLayerClipboard={toggleKeepLayerClipboard}
           canManage={canManageLayer}
@@ -9924,6 +10035,12 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
           <div className="relative isolate flex min-h-0 min-w-0 flex-1 overflow-hidden"
             onDragOver={(e) => {
               if (!isImageDrag(e.dataTransfer)) return;
+              if (autoActionBusyRef.current || webglRecoveryCanvasIdRef.current || canvasBusyLock.isLocked()) {
+                e.preventDefault();
+                e.dataTransfer.dropEffect = 'none';
+                if (imageDragOver) setImageDragOver(false);
+                return;
+              }
               e.preventDefault();
               e.dataTransfer.dropEffect = 'copy';
               if (!imageDragOver) setImageDragOver(true);
@@ -9935,7 +10052,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
               if (!isImageDrag(e.dataTransfer)) return;
               e.preventDefault();
               setImageDragOver(false);
-              if (autoActionBusyRef.current || webglRecoveryCanvasIdRef.current) return;
+              if (autoActionBusyRef.current || webglRecoveryCanvasIdRef.current || canvasBusyLock.isLocked()) return;
               void trackAutoActionEdit(importImages(readDroppedImages(e.dataTransfer), { at: { x: e.clientX, y: e.clientY } }));
             }}
           >
@@ -9962,7 +10079,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
               onPointerDownCapture={blockCanvasInputDuringAutoAction}
               onClickCapture={blockCanvasInputDuringAutoAction}
               onPointerDown={(event) => {
-                if (autoActionBusyRef.current || webglRecoveryCanvasIdRef.current) return;
+                if (autoActionBusyRef.current || webglRecoveryCanvasIdRef.current || canvasBusyLock.isLocked()) return;
                 lastPointerPosRef.current = { x: event.clientX, y: event.clientY };
                 contextPointerRef.current = { type: event.pointerType, rightButton: event.button === 2 || (event.buttons & 2) !== 0 };
                 if (!isCanvasPresented) return;
@@ -9984,7 +10101,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                 handlePointerDown(event);
               }}
               onPointerMove={(event) => {
-                if (autoActionBusyRef.current || webglRecoveryCanvasIdRef.current) return;
+                if (autoActionBusyRef.current || webglRecoveryCanvasIdRef.current || canvasBusyLock.isLocked()) return;
                 lastPointerPosRef.current = { x: event.clientX, y: event.clientY };
                 handlePointerMove(event);
               }}
@@ -9997,16 +10114,16 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
               onPointerCancel={finishCanvasPointer}
               onLostPointerCapture={(event) => {
                 autoActionPointersRef.current.delete(event.pointerId);
-                if (!autoActionBusyRef.current) pointer.handleLostPointerCapture(event);
+                if (!autoActionBusyRef.current && !canvasBusyLock.isLocked()) pointer.handleLostPointerCapture(event);
               }}
               onDoubleClick={(event) => {
-                if (autoActionBusyRef.current || webglRecoveryCanvasIdRef.current) return;
+                if (autoActionBusyRef.current || webglRecoveryCanvasIdRef.current || canvasBusyLock.isLocked()) return;
                 const local = viewportRef.current?.screenToCanvas(event.clientX, event.clientY);
                 const hit = local && textHitAt(local);
                 if (hit && !textEdit) editTextLayer(hit);
               }}
               onContextMenu={(event) => {
-                if (autoActionBusyRef.current || webglRecoveryCanvasIdRef.current) {
+                if (autoActionBusyRef.current || webglRecoveryCanvasIdRef.current || canvasBusyLock.isLocked()) {
                   event.preventDefault();
                   return;
                 }

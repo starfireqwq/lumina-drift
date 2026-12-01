@@ -5,6 +5,7 @@ import { useAuth } from '../context/AuthContext';
 import { getUserColor } from '../utils/userColors';
 import { useI18n } from '../context/I18nContext';
 import { useEffectiveWidth } from '../hooks/useEffectiveWidth';
+import { useIsCanvasBusyLocked } from '../hooks/useCanvasBusyLock';
 import {
   buildCanvasGroupEntries,
   loadCollapsedCanvasGroups,
@@ -53,6 +54,7 @@ export const CanvasTabsBar: React.FC<CanvasTabsBarProps> = ({
 }) => {
   const { user } = useAuth();
   const { t } = useI18n();
+  const busyLocked = useIsCanvasBusyLocked();
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingTitle, setEditingTitle] = useState('');
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(() => loadCollapsedCanvasGroups());
@@ -227,10 +229,10 @@ export const CanvasTabsBar: React.FC<CanvasTabsBarProps> = ({
   const renderTab = (canvas: CanvasModel, inGroup = false) => {
     const active = canvas.id === activeCanvasId;
     return (
-      <div key={canvas.id} ref={active ? activeRef : undefined} role="tab" aria-selected={active} tabIndex={0}
-        onClick={() => onSelectCanvas(canvas.id)}
-        onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') onSelectCanvas(canvas.id); }}
-        onDoubleClick={(e) => startRename(canvas, e)}
+      <div key={canvas.id} ref={active ? activeRef : undefined} role="tab" aria-selected={active} tabIndex={busyLocked ? -1 : 0}
+        onClick={() => { if (!busyLocked) onSelectCanvas(canvas.id); }}
+        onKeyDown={(e) => { if (!busyLocked && (e.key === 'Enter' || e.key === ' ')) onSelectCanvas(canvas.id); }}
+        onDoubleClick={(e) => { if (!busyLocked) startRename(canvas, e); }}
         title={`${canvas.title}（${ownerTitle(canvas)}）`}
         style={ownerStyle(canvas)}
         className={`group flex h-7 max-w-[220px] shrink-0 cursor-pointer items-center gap-1.5 rounded-md pl-2 pr-0.5 text-xs transition ${active ? 'bg-indigo-600/20 text-white ring-1 ring-inset ring-indigo-500/60' : 'text-neutral-300 hover:bg-neutral-800'}`}>
@@ -250,9 +252,9 @@ export const CanvasTabsBar: React.FC<CanvasTabsBarProps> = ({
     const active = canvas.id === activeCanvasId;
     const thumb = thumbnails[canvas.id];
     return (
-      <div key={canvas.id} ref={active ? activeRef : undefined} role="tab" aria-selected={active} tabIndex={0}
-        onClick={() => onSelectCanvas(canvas.id)}
-        onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') onSelectCanvas(canvas.id); }}
+      <div key={canvas.id} ref={active ? activeRef : undefined} role="tab" aria-selected={active} tabIndex={busyLocked ? -1 : 0}
+        onClick={() => { if (!busyLocked) onSelectCanvas(canvas.id); }}
+        onKeyDown={(e) => { if (!busyLocked && (e.key === 'Enter' || e.key === ' ')) onSelectCanvas(canvas.id); }}
         className={`group flex w-36 shrink-0 cursor-pointer flex-col overflow-hidden rounded-lg border transition ${active ? 'border-indigo-500 ring-2 ring-indigo-500/40' : 'border-neutral-700 hover:border-neutral-500'}`}>
         <div className="relative flex h-20 items-center justify-center overflow-hidden bg-neutral-950" style={{ backgroundImage: 'repeating-conic-gradient(rgb(var(--n-800)) 0% 25%, transparent 0% 50%)', backgroundSize: '12px 12px' }}>
           {thumb
@@ -286,7 +288,10 @@ export const CanvasTabsBar: React.FC<CanvasTabsBarProps> = ({
 
   return (
     <nav ref={navRef} aria-label={t.canvas.canvasSwitcher} data-canvas-tabs-placement={placement}
-      className={`atelier-chrome shrink-0 select-none ${placement === 'top' ? 'border-b' : 'border-t'}`}>
+      data-busy-locked={busyLocked ? 'true' : undefined}
+      aria-busy={busyLocked || undefined}
+      inert={busyLocked || undefined}
+      className={`atelier-chrome shrink-0 select-none ${placement === 'top' ? 'border-b' : 'border-t'} ${busyLocked ? 'pointer-events-none opacity-60' : ''}`}>
       {dropGuide !== null && <div aria-hidden="true" className="pointer-events-none fixed inset-x-0 z-[80] h-[3px] bg-indigo-400" style={{ top: dropGuide }} />}
       <div className="flex items-center gap-1 px-1.5" style={expanded ? undefined : { height: 36 }}>
         <button type="button" title={moveLabel} aria-label={moveLabel}

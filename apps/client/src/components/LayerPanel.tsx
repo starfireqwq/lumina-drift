@@ -20,6 +20,7 @@ import { RulerManager } from '../engine/RulerManager';
 import { FolderAccessPanel } from './FolderAccessPanel';
 import type { FolderAccess } from './workspace/useFolderAccess';
 import { type DroppedImages, type ImageDropTarget, isImageDrag, readDroppedImages } from '../utils/imageImport';
+import { useIsCanvasBusyLocked } from '../hooks/useCanvasBusyLock';
 import {
   ArrowDown,
   ArrowUp,
@@ -686,6 +687,7 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
   searchToggleSignal,
 }) => {
   const { t } = useI18n();
+  const busyLocked = useIsCanvasBusyLocked();
   const thumbAspectRatio = Math.min(3, Math.max(1 / 3, canvasWidth / canvasHeight));
   const { isGuest, user } = useAuth();
   const readOnly = (!isOfflineCanvas && isGuest) || Boolean(isReadOnly);
@@ -694,10 +696,10 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
   const maskOf = new Map(allLayers.filter((l) => l.layerType === 'mask' && l.parentId).map((m) => [m.parentId as string, m]));
   const activeMask = allLayers.find((l) => l.id === activeLayerId && l.layerType === 'mask') || null;
   const [effectsOpenSignal, setEffectsOpenSignal] = useState(0);
-  const canManage = (l: LayerModel) => isOfflineCanvas ? !readOnly : (canManageProp ? canManageProp(l) : Boolean(user && l.ownerId === user.id));
-  const canAddToFolder = (folder: LayerModel) => isOfflineCanvas
+  const canManage = (l: LayerModel) => !busyLocked && (isOfflineCanvas ? !readOnly : (canManageProp ? canManageProp(l) : Boolean(user && l.ownerId === user.id)));
+  const canAddToFolder = (folder: LayerModel) => !busyLocked && (isOfflineCanvas
     ? !readOnly && !folder.isLocked
-    : (folderAccess?.canAdd(folder) ?? canManage(folder));
+    : (folderAccess?.canAdd(folder) ?? canManage(folder)));
   // Groups nest: a row's depth and whether a collapsed group above hides it
   const byId = new Map(layers.map((l) => [l.id, l]));
   const displayMode = isOfflineCanvas ? 'shared' : paletteColorMode;
@@ -1312,11 +1314,11 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
   const active = layers.find((l) => l.id === (activeMask?.parentId ?? activeLayerId)) || null;
   const activeLayerMask = active ? maskOf.get(active.id) : undefined;
   const activeIsOwner = Boolean(active && user?.id === active.ownerId);
-  const canEditActive = Boolean(!readOnly && active && (isOfflineCanvas || activeIsOwner));
+  const canEditActive = Boolean(!busyLocked && !readOnly && active && (isOfflineCanvas || activeIsOwner));
   const paletteTargets = selectedLayerIds.size > 1
     ? Array.from(selectedLayerIds).map((id) => byId.get(id)).filter((layer): layer is LayerModel => Boolean(layer))
     : active ? [active] : [];
-  const canSyncPalette = Boolean(onUpdateLayerProps && !readOnly && paletteTargets.length
+  const canSyncPalette = Boolean(onUpdateLayerProps && !busyLocked && !readOnly && paletteTargets.length
     && (isOfflineCanvas || paletteTargets.every((layer) => user?.id === layer.ownerId)));
   const changePaletteColor = (color: string | null | undefined, scope: ColorScope) => {
     if (scope === 'local') {
@@ -1331,9 +1333,9 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
   // Up / down move within the layer's own group
   const activeSiblings = active ? siblingsOf(active) : [];
   const activeIndex = active ? activeSiblings.findIndex((l) => l.id === active.id) : -1;
-  const canMoveActive = Boolean(!readOnly && active && (isOfflineCanvas || activeIsOwner || isAdmin || active.isPublic || !active.ownerId));
+  const canMoveActive = Boolean(!busyLocked && !readOnly && active && (isOfflineCanvas || activeIsOwner || isAdmin || active.isPublic || !active.ownerId));
   // A group goes with its content: something has to be left
-  const canDeleteActive = Boolean(!readOnly && active && (activeIsOwner || isAdmin) && layers.some((l) => !isWithin(l, active.id)));
+  const canDeleteActive = Boolean(!busyLocked && !readOnly && active && (activeIsOwner || isAdmin) && layers.some((l) => !isWithin(l, active.id)));
   const blendGroups = getLocalizedBlendModeGroups(t);
   const blendLabel = (mode: BlendMode) => {
     for (const grp of blendGroups) {
@@ -1395,7 +1397,12 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
   })();
 
   return (
-    <div className="relative flex h-full w-full min-w-0 select-none flex-col bg-atelier-panel text-xs">
+    <div
+      data-busy-locked={busyLocked ? 'true' : undefined}
+      aria-busy={busyLocked || undefined}
+      inert={busyLocked || undefined}
+      className={`relative flex h-full w-full min-w-0 select-none flex-col bg-atelier-panel text-xs ${busyLocked ? 'pointer-events-none opacity-60' : ''}`}
+    >
       {/* 1. CSP-style compact layer properties & action bars */}
       {!isOfflineCanvas && folderAccess && <FolderAccessPanel access={folderAccess} layers={layers} active={active} userId={user?.id} />}
       <div className="shrink-0 space-y-1 border-b border-atelier-border px-2 py-1.5" aria-label={t.layers.title}>
@@ -1618,18 +1625,18 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
         {/* Row 3: Layer creation and stack commands */}
         {!readOnly && (
           <div className="flex flex-wrap items-center gap-0.5 border-t border-neutral-800/60 pt-1">
-            <button type="button" onClick={handleDirectAddRaster} title={t.layers.addRaster} aria-label={t.layers.addRaster}
-              className="atelier-icon-btn h-6 w-6"><Plus className="h-3.5 w-3.5" /></button>
-            <button type="button" onClick={handleDirectAddVector} title={t.layers.addVector} aria-label={t.layers.addVector}
-              className="atelier-icon-btn h-6 w-6"><Spline className="h-3.5 w-3.5" /></button>
-            <button type="button" onClick={handleDirectAddGroup} title={t.layers.addGroup} aria-label={t.layers.addGroup}
-              className="atelier-icon-btn h-6 w-6"><FolderPlus className="h-3.5 w-3.5" /></button>
+            <button type="button" data-testid="layer-add-raster" disabled={busyLocked} onClick={handleDirectAddRaster} title={t.layers.addRaster} aria-label={t.layers.addRaster}
+              className="atelier-icon-btn h-6 w-6 disabled:opacity-40"><Plus className="h-3.5 w-3.5" /></button>
+            <button type="button" data-testid="layer-add-vector" disabled={busyLocked} onClick={handleDirectAddVector} title={t.layers.addVector} aria-label={t.layers.addVector}
+              className="atelier-icon-btn h-6 w-6 disabled:opacity-40"><Spline className="h-3.5 w-3.5" /></button>
+            <button type="button" data-testid="layer-add-group" disabled={busyLocked} onClick={handleDirectAddGroup} title={t.layers.addGroup} aria-label={t.layers.addGroup}
+              className="atelier-icon-btn h-6 w-6 disabled:opacity-40"><FolderPlus className="h-3.5 w-3.5" /></button>
             {canCreateLayer && onCreateAdjustmentLayer && (
               <>
-                <button ref={adjustmentBtnRef} type="button" onClick={() => setAdjustmentMenuOpen((open) => !open)}
+                <button ref={adjustmentBtnRef} type="button" disabled={busyLocked} onClick={() => setAdjustmentMenuOpen((open) => !open)}
                   data-testid="layer-add-adjustment" aria-haspopup="menu" aria-expanded={showAdjustmentMenu}
                   title={t.layers.adjustment.add} aria-label={t.layers.adjustment.add}
-                  className="atelier-icon-btn h-6 w-6">
+                  className="atelier-icon-btn h-6 w-6 disabled:opacity-40">
                   <SlidersHorizontal className="h-3.5 w-3.5" />
                 </button>
                 {showAdjustmentMenu && typeof document !== 'undefined' && createPortal(

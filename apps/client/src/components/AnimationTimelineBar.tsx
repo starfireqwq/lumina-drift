@@ -49,6 +49,7 @@ import { getUserColor } from '../utils/userColors';
 import { getPaletteContrastColor } from '../utils/layerColorDisplay';
 import { useI18n } from '../context/I18nContext';
 import { isReducedMotion } from '../theme/motion';
+import { useIsCanvasBusyLocked } from '../hooks/useCanvasBusyLock';
 
 /** What to put in a GIF / video / sequence: one folder (solo), every animation folder (team), or the whole picture */
 export type AnimationExportScope = 'folder' | 'folders' | 'all';
@@ -255,6 +256,7 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
   audioLayers = [], audioAssetSummaries = {}, audioWindowOpen = false, onToggleAudioWindow, audioScrubEnabled = false, onToggleAudioScrub, onToggleAudioMute, onUpdateAudioTrack,
 }) => {
   const { t } = useI18n();
+  const busyLocked = useIsCanvasBusyLocked();
   const isPhone = usePhoneLayout();
   const trackLabelWidth = isPhone ? 72 : TRACK_LABEL_WIDTH;
   const [phoneDrawerOpen, setPhoneDrawerOpen] = useState(false);
@@ -518,6 +520,7 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
   }, [tracks, selection]);
 
   const startDrag = (e: React.PointerEvent, track: AnimationTrack, index: number) => {
+    if (busyLocked) return;
     const entry = track.entries[index];
     const handle = (e.target as HTMLElement).closest('[data-drag-handle], [data-hold-handle]');
     // Touch drags only from the handles, so swiping elsewhere still scrolls the timeline
@@ -539,7 +542,7 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
   };
 
   const startClipDrag = (e: React.PointerEvent, track: AnimationTrack, clip: AnimationClip) => {
-    if (e.button > 0) return;
+    if (busyLocked || e.button > 0) return;
     if (!can.editableEntryIds.has(clip.firstEntryId)) return;
     e.stopPropagation();
     const grid = gridRef.current;
@@ -598,6 +601,11 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
 
   /** Ctrl+C copies the selected cels (else the one at the playhead); Ctrl+V pastes them at the playhead */
   const onTimelineKey = (e: React.KeyboardEvent) => {
+    if (busyLocked) {
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
     if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey) return;
     if ((e.target as HTMLElement).closest('input, select, textarea')) return;
     const key = e.key.toLowerCase();
@@ -757,10 +765,14 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
   const pegTotal = pegCount(lightTable);
 
   return (
-    <div ref={rootRef} tabIndex={-1} onKeyDown={onTimelineKey} data-anim-timeline data-phone={isPhone ? '1' : undefined} data-phase={isOpen ? 'open' : 'closing'} style={{ touchAction: 'none' }}
+    <div ref={rootRef} tabIndex={-1} onKeyDown={onTimelineKey} data-anim-timeline data-phone={isPhone ? '1' : undefined} data-phase={isOpen ? 'open' : 'closing'}
+      data-busy-locked={busyLocked ? 'true' : undefined}
+      aria-busy={busyLocked || undefined}
+      inert={busyLocked || undefined}
+      style={{ touchAction: 'none' }}
       className={`atelier-timeline relative z-10 flex shrink-0 flex-col overflow-hidden border-t border-neutral-800 bg-neutral-950/95 outline-none transition-all duration-200 ${
         isCollapsed ? 'h-10' : isPhone ? 'h-40 max-h-[44vh]' : 'h-52 sm:h-56'
-      } ${isOpen ? '' : 'pointer-events-none'}`}>
+      } ${isOpen && !busyLocked ? '' : 'pointer-events-none'} ${busyLocked ? 'opacity-60' : ''}`}>
       {/* Transport */}
       <div style={{ touchAction: 'pan-x' }} role="toolbar" aria-label={t.animation.timeline}
         className="no-scrollbar flex h-10 shrink-0 items-center gap-1 overflow-x-auto border-b border-neutral-800/80 bg-neutral-900/90 px-2 text-xs text-neutral-300">

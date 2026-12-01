@@ -28,6 +28,7 @@ import {
   type ExportImageFinish,
   type ExportImageTransform,
 } from '../engine/ExportEngine';
+import { canvasBusyLock } from '../services/canvasBusyLock';
 import { computeExportDimensions } from '../engine/imageExportMetadata';
 import {
   createDefaultExportImageOptions,
@@ -423,6 +424,13 @@ export const ExportModal: React.FC<ExportModalProps> = ({
 
   const handleExport = async () => {
     const activeFastAccess = fastAccess && fastAccess.ready && fastAccess.canvasId === canvas.id ? fastAccess : null;
+    const exportBusy = canvasBusyLock.acquire({
+      reason: 'export-critical',
+      messageKey: 'exportCritical',
+      progress: null,
+      detail: canvas.title,
+      timeoutMs: 60_000,
+    });
     try {
       setIsExporting(true);
       setExportSuccess(false);
@@ -671,6 +679,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
     } catch (err: any) {
       setError(String(err?.message || err));
     } finally {
+      exportBusy.release();
       setIsExporting(false);
     }
   };

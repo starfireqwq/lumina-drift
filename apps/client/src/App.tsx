@@ -11,11 +11,13 @@ import {
 } from './services/autosaveSettings';
 import { isSupportedProjectFileName } from './engine/kraDecoder';
 import { workspaceRuntimeStore } from './components/workspace/workspaceRuntimeStore';
+import { canvasBusyLock } from './services/canvasBusyLock';
 import { useAuth } from './context/AuthContext';
 import { useI18n } from './context/I18nContext';
 import { useSocket } from './context/SocketContext';
 import { TopNavbar } from './components/TopNavbar';
 import { CanvasTabsBar, type CanvasTabsPlacement } from './components/CanvasTabsBar';
+import { CanvasBusyOverlay } from './components/CanvasBusyOverlay';
 import { AuthModal } from './components/AuthModal';
 import { CreateCanvasModal } from './components/CreateCanvasModal';
 import { AtelierModal } from './components/AtelierModal';
@@ -1456,6 +1458,7 @@ export const App: React.FC = () => {
   const handleSaveLuminaProject = (saveAs = false): Promise<boolean> => {
     if (!currentCanvas || showGateway || roomLocked) return Promise.resolve(false);
     if (savingProjectRef.current) return savingProjectRef.current;
+    if (canvasBusyLock.isLocked()) return Promise.resolve(false);
     const access = projectAccessRef.current;
     if (!access?.ready || access.canvasId !== currentCanvas.id) {
       showProjectToast(t.navbar.projectLoading);
@@ -1470,6 +1473,13 @@ export const App: React.FC = () => {
     let lastProgressAt = performance.now();
     const canvasId = currentCanvas.id;
     let startRev = dirtyRevRef.current.get(canvasId) ?? 0;
+    const saveBusy = canvasBusyLock.acquire({
+      reason: 'export-critical',
+      messageKey: 'exportSave',
+      progress: 0,
+      detail: currentCanvas.title,
+      timeoutMs: 60_000,
+    });
     const job = (async (): Promise<boolean> => {
       const res = await LuminaProjectEngine.saveProject(
         currentCanvas,
@@ -1509,6 +1519,10 @@ export const App: React.FC = () => {
                 showProjectToast(label, true);
                 break;
             }
+            saveBusy.update({
+              progress: Number.isFinite(percent) ? percent : null,
+              detail: currentCanvas.title,
+            });
             workspaceRuntimeStore.setSaveProgress({
               active: true,
               stage,
@@ -1538,7 +1552,10 @@ export const App: React.FC = () => {
       showProjectToast(null);
       alert(error instanceof Error ? error.message : t.navbar.projectSaveFailed);
       return false;
-    }).finally(() => { savingProjectRef.current = null; });
+    }).finally(() => {
+      saveBusy.release();
+      savingProjectRef.current = null;
+    });
     savingProjectRef.current = job;
     return job;
   };
@@ -1685,12 +1702,20 @@ export const App: React.FC = () => {
 
   const handleLoadLuminaData = useCallback(
     async (data: Blob | ArrayBuffer | Uint8Array, filePath?: string, locally = false) => {
-      if (importingLumina.current) return;
+      if (importingLumina.current || canvasBusyLock.hasReason('project-open')) return;
       importingLumina.current = true;
+      const file = data instanceof File ? data : undefined;
+      const initialName = ((file?.name || filePath)?.split(/[/\\]/).pop() || '專案檔').trim();
+      const openBusy = canvasBusyLock.acquire({
+        reason: 'project-open',
+        messageKey: 'projectOpen',
+        progress: 5,
+        detail: initialName,
+        timeoutMs: 45_000,
+      });
       try {
         const offline = OfflineSessionStore.isOfflineMode();
         const collaborative = !OfflineSessionStore.canUseOfflineMode() || (!locally && !showGateway && !offline);
-        const file = data instanceof File ? data : undefined;
         if (file && !filePath) {
           const { atelierDesktop } = window as Window & {
             atelierDesktop?: { getPathForFile?: (file: File) => string };
@@ -1720,9 +1745,11 @@ export const App: React.FC = () => {
         }
         const fileName = file?.name || filePath;
         const displayName = (fileName?.split(/[/\\]/).pop() || '專案檔').trim();
+        openBusy.update({ messageKey: 'projectParse', progress: 15, detail: displayName });
         showProjectToast(`⏳ 正在解析「${displayName}」…`);
         const { unpackSupportedProject } = await import('./engine/ExternalProjectImporter');
         const { format, project: unpacked } = await unpackSupportedProject(data, fileName, filePath);
+        openBusy.update({ messageKey: 'projectRestore', progress: 25, detail: unpacked.meta.canvas.title });
         if (!collaborative && !OfflineSessionStore.isOfflineMode()) {
           clearActiveCanvas();
           OfflineSessionStore.setSessionMode('offline');
@@ -1734,6 +1761,12 @@ export const App: React.FC = () => {
         const restored = await LuminaProjectEngine.restoreToCanvas(
           unpacked,
           (done, total) => {
+            const pct = 25 + Math.round((done / Math.max(1, total)) * 60);
+            openBusy.update({
+              messageKey: 'projectRestore',
+              progress: pct,
+              detail: `${unpacked.meta.canvas.title} (${done}/${total})`,
+            });
             const now = Date.now();
             if (done === total || now - lastProgressAt > 180) {
               lastProgressAt = now;
@@ -1754,7 +1787,9 @@ export const App: React.FC = () => {
         setCanvases((prev) => [...prev.filter((c) => c.id !== restored.id && (collaborative || c.id.startsWith('local_'))), restored]);
         joinCanvas(restored.id);
         setShowGateway(false);
+        openBusy.update({ progress: 92, detail: restored.title });
         await fetchLayers(restored.id, null, () => false, false);
+        openBusy.update({ progress: 100, detail: restored.title });
         markCanvasClean(restored.id);
         showProjectToast(
           collaborative
@@ -1773,6 +1808,7 @@ export const App: React.FC = () => {
       } catch (err: any) {
         alert(err?.message || '無法開啟專案檔（支援 .lumina / .psd / .kra）');
       } finally {
+        openBusy.release();
         importingLumina.current = false;
       }
     },
@@ -1780,6 +1816,7 @@ export const App: React.FC = () => {
   );
 
   const handleOpenLuminaProject = async () => {
+    if (canvasBusyLock.isLocked()) return;
     const desktop = typeof window !== 'undefined' ? (window as any).atelierDesktop : undefined;
     if (desktop?.openLuminaFile) {
       const res = await desktop.openLuminaFile();
@@ -1798,6 +1835,7 @@ export const App: React.FC = () => {
   openRef.current = handleOpenLuminaProject;
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (canvasBusyLock.isLocked()) return;
       if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
       const key = e.key.toLowerCase();
       if (key === 's') {
@@ -1817,12 +1855,24 @@ export const App: React.FC = () => {
   loadLuminaRef.current = handleLoadLuminaData;
   useEffect(() => {
     const onDragOver = (e: DragEvent) => {
+      if (canvasBusyLock.isLocked()) {
+        if (Array.from(e.dataTransfer?.types ?? []).includes('Files')) {
+          e.preventDefault();
+          if (e.dataTransfer) e.dataTransfer.dropEffect = 'none';
+        }
+        return;
+      }
       if (e.defaultPrevented || !Array.from(e.dataTransfer?.types ?? []).includes('Files')) return;
       if ((e.target as Element | null)?.closest?.('input[type="file"]')) return;
       e.preventDefault();
       if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
     };
     const onDropCapture = (e: DragEvent) => {
+      if (canvasBusyLock.isLocked()) {
+        e.preventDefault();
+        e.stopPropagation();
+        return;
+      }
       const files = Array.from(e.dataTransfer?.files ?? []);
       const projectFile = files.find((f) => isSupportedProjectFileName(f.name));
       if (!projectFile) return;
@@ -1832,6 +1882,7 @@ export const App: React.FC = () => {
     };
     window.addEventListener('dragover', onDragOver);
     window.addEventListener('drop', onDropCapture, true);
+    (window as Window & { __debugBusyLock?: typeof canvasBusyLock }).__debugBusyLock = canvasBusyLock;
 
     const desktop = typeof window !== 'undefined' ? (window as any).atelierDesktop : undefined;
     let unsubElectronOpen: (() => void) | undefined;
@@ -1878,6 +1929,7 @@ export const App: React.FC = () => {
   if (showGateway) {
     return (
       <>
+        <CanvasBusyOverlay />
         <input
           ref={luminaInputRef}
           type="file"
@@ -2033,7 +2085,10 @@ export const App: React.FC = () => {
           onOpenChat={() => setIsChatOpen(true)}
           hasUnreadChat={!isChatOpen && latestIncomingChatId !== null && latestIncomingChatId !== lastReadChatId}
           onOpenResize={() => setResizeRequest((n) => n + 1)}
-          onImportImages={(files) => setImportImagesRequest((prev) => ({ files, id: (prev?.id ?? 0) + 1 }))}
+          onImportImages={(files) => {
+            if (canvasBusyLock.isLocked()) return;
+            setImportImagesRequest((prev) => ({ files, id: (prev?.id ?? 0) + 1 }));
+          }}
         />
       )}
 
@@ -2437,6 +2492,8 @@ export const App: React.FC = () => {
           />
             </Suspense>
       )}
+
+      <CanvasBusyOverlay />
     </div>
   );
 };

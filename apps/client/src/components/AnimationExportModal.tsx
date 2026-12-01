@@ -23,6 +23,7 @@ import {
 import { AtelierModal, modalButton } from './AtelierModal';
 import { OverlayPresence } from './OverlayPresence';
 import { useI18n } from '../context/I18nContext';
+import { canvasBusyLock } from '../services/canvasBusyLock';
 import { formatTimecode, type AnimationTrack, type TimecodeMode } from '../engine/AnimationEngine';
 import {
   renderMixedAudioTrack,
@@ -301,6 +302,14 @@ export const AnimationExportModal: React.FC<AnimationExportModalProps> = ({
       };
     };
 
+    const exportBusy = canvasBusyLock.acquire({
+      reason: 'export-critical',
+      messageKey: 'exportAnimation',
+      progress: 0,
+      timeoutMs: 120_000,
+      onCancel: () => controller.abort(),
+    });
+
     try {
       setProgressText(t.animation.preparing);
       const { ExportEngine } = await import('../engine/ExportEngine');
@@ -320,6 +329,10 @@ export const AnimationExportModal: React.FC<AnimationExportModalProps> = ({
         try {
           const total = plan.segments.length;
           const next = async (i: number) => {
+            exportBusy.update({
+              progress: Math.round(((i + 1) / Math.max(1, total)) * 100),
+              detail: `${i + 1}/${total}`,
+            });
             setProgressText(
               t.animation.renderingFrame.replace('{current}', String(i + 1)).replace('{total}', String(total))
             );
@@ -441,6 +454,10 @@ export const AnimationExportModal: React.FC<AnimationExportModalProps> = ({
             },
             signal: controller.signal,
             onProgress: (cur, tot) => {
+              exportBusy.update({
+                progress: Math.round((cur / Math.max(1, tot)) * 100),
+                detail: `${cur}/${tot}`,
+              });
               setProgressText(
                 t.animation.renderingFrame.replace('{current}', String(cur)).replace('{total}', String(tot))
               );
@@ -497,6 +514,10 @@ export const AnimationExportModal: React.FC<AnimationExportModalProps> = ({
             },
             signal: controller.signal,
             onProgress: (cur, tot) => {
+              exportBusy.update({
+                progress: Math.round((cur / Math.max(1, tot)) * 100),
+                detail: `${cur}/${tot}`,
+              });
               setProgressText(
                 t.animation.renderingFrame.replace('{current}', String(cur)).replace('{total}', String(tot))
               );
@@ -526,6 +547,7 @@ export const AnimationExportModal: React.FC<AnimationExportModalProps> = ({
         setStatusNotice({ kind: 'error', text: `${t.animation.exportFailed}: ${unwrapMediaRecorderError(err).message}` });
       }
     } finally {
+      exportBusy.release();
       if (pickedDirId && folderBridge) {
         void folderBridge.closeDirectory(pickedDirId).catch(() => {});
       }
