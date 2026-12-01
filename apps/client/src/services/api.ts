@@ -24,7 +24,7 @@ import {
   clampDpi,
 } from '@atelier/shared';
 import { OfflineSessionStore } from './offlineStore';
-import { isLoopbackServer, resolveServerTargetOrigin } from '../utils/serverLinks';
+import { isLoopbackServer, parseServerLink, resolveServerTargetOrigin } from '../utils/serverLinks';
 import { apiErrorMessage } from '../utils/apiErrors';
 import { currentTranslations } from '../locales';
 
