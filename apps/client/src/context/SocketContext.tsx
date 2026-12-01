@@ -5,6 +5,7 @@ import {
   addRoomSwatch as addRoomSwatchHelper,
   tileSocketParser,
   calculatePainterLevel,
+  chunkTilesForStreaming,
   CanvasGridConfig,
   CanvasModel,
   CanvasSticker,
@@ -13,6 +14,7 @@ import {
   createDefaultGridConfig,
   createDefaultReferenceBoard,
   CursorPacket,
+  estimateTilePayloadBytes,
   FollowStatePacket,
   LayerModel,
   MAX_ROOM_REFERENCE_ITEMS,
@@ -38,10 +40,16 @@ import {
   RoomReferenceItem,
   RoomStatePacket,
   RoomSwatch,
+  STREAM_CHUNK_BYTES_CONSTRAINED,
+  STREAM_CHUNK_BYTES_DESKTOP,
+  STREAM_MAX_TILES_CONSTRAINED,
+  STREAM_MAX_TILES_DESKTOP,
   TileData,
   TilePatchPacket,
+  TileStreamBackpressureController,
   ViewportCameraState,
 } from '@atelier/shared';
+import { detectConstrainedDevice } from '../engine/gpuProfile';
 import { useAuth } from './AuthContext';
 import { ApiService } from '../services/api';
 import { LOCAL_ARTIST_ID, OfflineSessionStore } from '../services/offlineStore';
@@ -1243,6 +1251,57 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     // Direct peer-to-peer distribution over WebRTC DataChannel swarm
     if (!meta?.targetOpSeq) {
       p2pManagerRef.current.broadcastTiles(layerId, tiles, actionDesc, clientOpId, baseSeq);
+    }
+
+    // Phase 2.6: Large-canvas bulk imports/fills (> chunk threshold) stream in bounded LZ4 chunks
+    // with backpressure so 4000×4000 / 8000×8000 uploads do not saturate slow uplinks or mobile decode peaks.
+    const constrainedDevice = detectConstrainedDevice().isConstrained;
+    const maxSingleTiles = constrainedDevice ? STREAM_MAX_TILES_CONSTRAINED : STREAM_MAX_TILES_DESKTOP;
+    const maxSingleBytes = constrainedDevice ? STREAM_CHUNK_BYTES_CONSTRAINED : STREAM_CHUNK_BYTES_DESKTOP;
+    let totalTileBytes = 0;
+    for (const t of tiles) totalTileBytes += estimateTilePayloadBytes(t);
+    const shouldStreamChunked =
+      !isUndo &&
+      !meta?.targetOpSeq &&
+      !meta?.historyTiles?.length &&
+      (tiles.length > maxSingleTiles || totalTileBytes > maxSingleBytes);
+
+    if (shouldStreamChunked) {
+      const socket = socketRef.current;
+      const chunks = chunkTilesForStreaming(tiles, {
+        constrained: constrainedDevice,
+        ensureCompressed: true,
+      });
+      const backpressure = new TileStreamBackpressureController({ constrained: constrainedDevice });
+      void backpressure.streamChunks(chunks, async (chunk) => {
+        if (!socket.connected) return;
+        const chunkOpId = chunk.index === 0 ? clientOpId : `${clientOpId}_c${chunk.index}`;
+        const chunkPacket: TilePatchPacket & {
+          baseSeq?: number;
+          clientOpId?: string;
+          layerType?: LayerModel['layerType'];
+          streamBatchIndex?: number;
+          streamBatchTotal?: number;
+        } = {
+          type: 'TILE_PATCH',
+          canvasId,
+          layerId,
+          tiles: chunk.tiles,
+          isUndo: false,
+          actionDesc: chunk.index === 0 ? actionDesc : undefined,
+          baseSeq,
+          clientOpId: chunkOpId,
+          ...(meta?.layerType ? { layerType: meta.layerType } : {}),
+          streamBatchIndex: chunk.index,
+          streamBatchTotal: chunk.total,
+        };
+        pendingCanvasWrites.current.set(canvasId, { socket, opId: chunkOpId });
+        socket.emit('tile_patch', chunkPacket);
+        if (chunk.index + 1 < chunk.total) {
+          await socket.timeout(2500).emitWithAck('time_sync', null).catch(() => {});
+        }
+      });
+      return;
     }
 
     const packet: TilePatchPacket & { baseSeq?: number; clientOpId?: string; layerType?: LayerModel['layerType'] } = {

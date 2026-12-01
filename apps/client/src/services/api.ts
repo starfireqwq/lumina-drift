@@ -760,7 +760,47 @@ export class ApiService {
     if (OfflineSessionStore.isOfflineCanvas(canvasId)) {
       return OfflineSessionStore.getSnapshot(canvasId);
     }
-    return this.request<any>(`/canvases/${canvasId}/snapshot`);
+    try {
+      const res = await this.rawRequest(`/canvases/${canvasId}/snapshot?format=msgpack`, {
+        headers: { Accept: 'application/x-msgpack, application/json' },
+      });
+      const contentType = res.headers.get('content-type') || '';
+      if (contentType.includes('msgpack')) {
+        return decodePacket(new Uint8Array(await res.arrayBuffer())) as any;
+      }
+      return await res.json();
+    } catch {
+      return this.request<any>(`/canvases/${canvasId}/snapshot`);
+    }
+  }
+
+  static async getSnapshotManifest(canvasId: string): Promise<any> {
+    if (OfflineSessionStore.isOfflineCanvas(canvasId)) {
+      const snap = await OfflineSessionStore.getSnapshot(canvasId);
+      const layers = (snap?.bundle?.layers || []).map((l: any) => ({
+        layerId: l.layerId,
+        tileCount: l.tiles?.length ?? 0,
+        vectorStrokes: l.vectorStrokes ?? [],
+      }));
+      return { snapshot: null, seq: snap?.bundle?.seq ?? 0, layers };
+    }
+    return this.request<any>(`/canvases/${canvasId}/snapshot/manifest`);
+  }
+
+  static async getSnapshotChunk(
+    canvasId: string,
+    opts: { layerId: string; offset: number; limit?: number },
+  ): Promise<{ layerId: string; seq: number; offset: number; total: number; hasMore: boolean; tiles: TileData[] }> {
+    const limit = opts.limit ?? 64;
+    const qs = `layerId=${encodeURIComponent(opts.layerId)}&offset=${opts.offset}&limit=${limit}&format=msgpack`;
+    const res = await this.rawRequest(`/canvases/${canvasId}/snapshot/chunk?${qs}`, {
+      headers: { Accept: 'application/x-msgpack, application/json' },
+    });
+    const contentType = res.headers.get('content-type') || '';
+    if (contentType.includes('msgpack')) {
+      return decodePacket(new Uint8Array(await res.arrayBuffer())) as any;
+    }
+    return await res.json();
   }
 
   static async getCanvasSnapshot(canvasId: string): Promise<any> {

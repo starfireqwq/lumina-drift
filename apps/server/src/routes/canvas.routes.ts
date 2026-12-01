@@ -10,6 +10,7 @@ import {
   isAssignableCanvasRole,
   JoinCanvasDto,
   MemberRoleManageDenialReason,
+  optimizeTileForStream,
   UpdateCanvasDto,
   UpdateCanvasMemberRoleDto,
   UserPayload,
@@ -311,8 +312,8 @@ export const canvasRoutes: FastifyPluginAsync = async (fastify) => {
     },
   });
 
-  // GET /api/canvases/:id/snapshot - Download latest canvas checkpoint snapshot
-  fastify.get<{ Params: { id: string } }>('/:id/snapshot', async (request, reply) => {
+  // GET /api/canvases/:id/snapshot - Download latest canvas checkpoint snapshot (JSON or binary MessagePack)
+  fastify.get<{ Params: { id: string }; Querystring: { format?: string } }>('/:id/snapshot', async (request, reply) => {
     const { id } = request.params;
     const canvas = getCanvasById(id);
     if (!canvas) return reply.code(404).send({ error: '畫布不存在' });
@@ -324,10 +325,94 @@ export const canvasRoutes: FastifyPluginAsync = async (fastify) => {
     if (canvas.latestSeq - (latest?.model.seq ?? 0) >= 50 && autoCreateCheckpoint(id)) {
       latest = getLatestSnapshot(id);
     }
+    const useMsgpack =
+      request.query?.format === 'msgpack' ||
+      String(request.headers.accept || '').includes('application/x-msgpack');
     if (!latest) {
-      return reply.send({ snapshot: null, bundle: null });
+      const emptyPayload = { snapshot: null, bundle: null };
+      if (useMsgpack) {
+        return reply.type('application/x-msgpack').send(Buffer.from(encodePacket(emptyPayload as any)));
+      }
+      return reply.send(emptyPayload);
+    }
+    if (useMsgpack) {
+      const packedBundle = {
+        ...latest.bundle,
+        layers: (latest.bundle.layers || []).map((layer) => ({
+          ...layer,
+          tiles: (layer.tiles || []).map((t) => optimizeTileForStream(t, true)),
+        })),
+      };
+      return reply
+        .type('application/x-msgpack')
+        .send(Buffer.from(encodePacket({ snapshot: latest.model, bundle: packedBundle } as any)));
     }
     return reply.send({ snapshot: latest.model, bundle: latest.bundle });
+  });
+
+  // GET /api/canvases/:id/snapshot/manifest - Phase 2.6: Lightweight manifest for chunked large-canvas streaming
+  fastify.get<{ Params: { id: string } }>('/:id/snapshot/manifest', async (request, reply) => {
+    const { id } = request.params;
+    const canvas = getCanvasById(id);
+    if (!canvas) return reply.code(404).send({ error: '畫布不存在' });
+    if (!(await canReadCanvas(fastify, request, reply, canvas))) return reply;
+
+    let latest = getLatestSnapshot(id);
+    if (canvas.latestSeq - (latest?.model.seq ?? 0) >= 50 && autoCreateCheckpoint(id)) {
+      latest = getLatestSnapshot(id);
+    }
+    if (!latest) {
+      return reply.send({ snapshot: null, seq: 0, layers: [] });
+    }
+    return reply.send({
+      snapshot: latest.model,
+      seq: latest.bundle.seq ?? latest.model.seq,
+      layers: (latest.bundle.layers || []).map((layer) => ({
+        layerId: layer.layerId,
+        tileCount: layer.tiles?.length ?? 0,
+        vectorStrokes: layer.vectorStrokes ?? [],
+      })),
+    });
+  });
+
+  // GET /api/canvases/:id/snapshot/chunk - Phase 2.6: Paginated binary tile chunk streaming per layer
+  fastify.get<{
+    Params: { id: string };
+    Querystring: { layerId?: string; offset?: string; limit?: string; format?: string };
+  }>('/:id/snapshot/chunk', async (request, reply) => {
+    const { id } = request.params;
+    const canvas = getCanvasById(id);
+    if (!canvas) return reply.code(404).send({ error: '畫布不存在' });
+    if (!(await canReadCanvas(fastify, request, reply, canvas))) return reply;
+
+    const latest = getLatestSnapshot(id);
+    if (!latest) return reply.code(404).send({ error: '尚無快照' });
+
+    const layerId = String(request.query?.layerId || '');
+    const layer = (latest.bundle.layers || []).find((l) => l.layerId === layerId);
+    if (!layer) return reply.code(404).send({ error: '快照圖層不存在' });
+
+    const allTiles = layer.tiles || [];
+    const offset = Math.max(0, Number.parseInt(String(request.query?.offset ?? '0'), 10) || 0);
+    const rawLimit = Number.parseInt(String(request.query?.limit ?? '64'), 10) || 64;
+    const limit = Math.max(1, Math.min(256, rawLimit));
+    const slice = allTiles.slice(offset, offset + limit).map((t) => optimizeTileForStream(t, true));
+    const payload = {
+      layerId,
+      seq: latest.bundle.seq ?? latest.model.seq,
+      offset,
+      limit,
+      total: allTiles.length,
+      hasMore: offset + slice.length < allTiles.length,
+      tiles: slice,
+    };
+    const useMsgpack =
+      request.query?.format === 'msgpack' ||
+      String(request.headers.accept || '').includes('application/x-msgpack');
+    if (useMsgpack) {
+      return reply.type('application/x-msgpack').send(Buffer.from(encodePacket(payload as any)));
+    }
+    return reply.send(payload);
   });
 
   // POST /api/canvases/:id/snapshot - Create/save a checkpoint snapshot

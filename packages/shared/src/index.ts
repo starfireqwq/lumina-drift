@@ -7,6 +7,7 @@ export * from './types/tiles';
 export * from './tiles/tile-math';
 export * from './tiles/tile-compress';
 export * from './tiles/tile-lru-pool';
+export * from './tiles/tile-stream';
 export * from './tiles/undo-merge';
 export * from './permissions/layer-acl';
 export * from './permissions/member-role';

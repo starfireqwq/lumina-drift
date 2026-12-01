@@ -15,6 +15,7 @@ const tests = [
   'test-phase19-collab-v2',
   'test-v16-phase0-security',
   'test-v16-phase6-room-permissions',
+  'test-v157-phase2-snapshot-stream',
 ];
 
 for (const test of tests) {
