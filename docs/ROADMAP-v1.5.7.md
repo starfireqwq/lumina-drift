@@ -15,7 +15,7 @@
 | :--- | :---: | :--- | :---: | :---: | :---: | :--- |
 | **Phase 0** | **P0 穩定防呆** | 全域圖片／檔案／多人房間載入操作鎖定屏障（Loading Input Guard，嚴防載入中誤操作導致檔案異常） | `v1.5.7` | 單聊天室 | `已完成` | 2026-12-01 / `09ddda3`、`5da2ec4`、`2ad9ae8` |
 | **Phase 1** | **P0 載入瘦身** | 首屏與前端 Bundle 瘦身（四語系動態按需載入、修復混合匯入警告、外掛與重型面板分包） | `v1.5.7` | 單聊天室 | `已完成` | 2026-12-01 / `d1e2701`、`4f85633` |
-| **Phase 2** | **P0 行動端效能** | 行動端**本機 vs. 多人雙軌無損 GPU 渲染方案**（本機 Sandwich Cache／冷瓦片磁碟交換／遮色片休眠／1,600 格×400 張去重滑動視窗 RAM Proxy；多人視口優先串流／遠端筆畫隔離批次合併與大畫布串流優化） | `v1.5.7` | `/teamwork` 或單聊天室 | `待開始` | — |
+| **Phase 2** | **P0 行動端效能** | 行動端**本機 vs. 多人雙軌無損 GPU 渲染方案**（本機 Sandwich Cache／冷瓦片磁碟交換／遮色片休眠／1,600 格×400 張去重滑動視窗 RAM Proxy；多人視口優先串流／遠端筆畫隔離批次合併與大畫布串流優化） | `v1.5.7` | `/teamwork` 或單聊天室 | `已完成` | 2026-12-02 / `e126bbd`、`b025ccb`、`e3a371b` |
 | **Phase 2.5** | **P0 行動端聯機** | **四語系聯機教學防呆改寫 ＋ 純手機無伺服器 WebRTC P2P 一鍵開房（路線 A 強化版）**（6 位房間碼星狀直連、64KB 分片重組、ICE Restart 與斷線自動保檔） | `v1.5.7` | `/teamwork` 或單聊天室 | `待開始` | — |
 | **Phase 3** | **P1 動畫分鏡** | 動畫分鏡表（Storyboard）＋律表（X-Sheet）視圖、時間軸進階片段剪輯，以及**說明中心「動畫與繪圖實戰知識／工作流技巧與推薦做法」專章** | `v1.5.7` | `/teamwork` | `待開始` | — |
 | **Phase 4** | **P1 寫出與瘦身** | CSP 影像寫出預設集／批次寫出，以及 `CanvasWorkspace`、`LayerManager`、`room-manager` 漸進式架構拆解 | `v1.5.7` | `/teamwork` | `待開始` | — |
@@ -80,7 +80,7 @@
 > **架構現況與目標**：Lumina Drift 核心已採用 PixiJS 8 WebGL2 GPU 加速（256×256 `TileAtlas`、`BrushRenderer` GPU 蓋章、`MipmapView` WebGL2 Shader 降採樣與 `WebGLFilterEngine`）。考量行動端「單人本機作畫」與「多人連線開房」的寫入型態與記憶體瓶頸截然不同，本階段改採**雙軌渲染策略**，同時針對 **`4000×4000`、`8000×4500`、`8000×8000`** 極限大畫布與 **「1,600 格時間軸長度 × 約 400 張獨立圖片（`4000×3000`）」** 之極端長草稿／長動畫場景進行防禦性無損加速：
 
 #### 任務清單
-- [ ] **2.1 行動端雙軌渲染架構分流（Local Mode vs. Multiplayer Mode）**
+- [x] **2.1 行動端雙軌渲染架構分流（Local Mode vs. Multiplayer Mode）**
   - **軌道 A：行動端本機畫布方案（Local Mobile Pipeline）**：
     - 針對單人專注作畫、活動圖層固定且無外部並發寫入的特性，啟用完整 **上下靜態圖層合併快取（Sandwich Cache，100% 原始像素無損）**：將當前作畫層下方與上方靜態可見層各自合併快取為 GPU 紋理，作畫時每幀僅合成 **下快取 + 當前層 + 上快取**（將 50～90 層覆繪壓成 3 層）。
     - 搭配 **冷瓦片本機磁碟交換（OPFS / IndexedDB Swap）**，最大化單機大畫布（`8000×8000`／`8000×4500`）與 1,600 格長動畫草稿的流暢度與耐力。
@@ -89,17 +89,17 @@
       - **遠端筆畫隔離預覽層＋幀合併提交（Frame-Coalesced Remote Commit）**：隊友即時落筆隔離於獨立輕量預覽層，避免每一筆遠端封包都觸發底層快取重建；本機畫筆維持 1:1 零延遲即時渲染。
       - **視口優先瓦片串流與獨立 VRAM 配額**：優先拉取並水合目前視口與活躍圖層瓦片，預留專屬 Tile 配額給遠端活躍區，避免多人大畫布下瓦片頻繁冷熱抖動（thrashing）。
       - 與 Phase 0 `CanvasBusyLock` 嚴格銜接：進房初始關鍵結構與首屏可編輯資料完成同步前維持操作鎖定，避免載入未完成即寫入造成狀態分歧。
-- [ ] **2.2 隱藏動畫膠片遮色片休眠（修復 `LayerManager.ts:977` 已知捷徑）**
+- [x] **2.2 隱藏動畫膠片遮色片休眠（修復 `LayerManager.ts:977` 已知捷徑）**
   - 讓非當前顯示影格的動畫膠片所掛載的遮色片（Mask）與主圖層一樣進入冷儲存（LZ4 壓縮／釋放 GPU 紋理），避免數百張含遮色片膠片耗盡行動端 VRAM。
-- [ ] **2.3 冷瓦片本機磁碟交換（OPFS / IndexedDB Tile Swap）**
+- [x] **2.3 冷瓦片本機磁碟交換（OPFS / IndexedDB Tile Swap）**
   - 當行動端／受限記憶體裝置的 `coldTiles`（離屏或非當前膠片壓縮瓦片）總量超過 RAM 警戒線（例如行動端 256–384 MB）時，依 LRU 自動將最久未用到的冷瓦片非同步卸載至本機 OPFS（優先）或 IndexedDB 暫存檔，需要時再非同步回讀。
   - 確保 `4000×3000`（1,600 格時間軸 × 約 400 張獨立圖片）與 `8000×8000`／`8000×4500` 多層大檔在手機 WebView 下不觸發 OOM 閃退。
-- [ ] **2.4 動畫 RAM Proxy 停格去重＋滑動視窗預取（Hold-Frame Dedup + Sliding-Window Prefetch）**
+- [x] **2.4 動畫 RAM Proxy 停格去重＋滑動視窗預取（Hold-Frame Dedup + Sliding-Window Prefetch）**
   - **停格畫面去重**：在 1,600 格時間軸塞入約 400 張獨立圖片（一拍二／一拍三／一拍四或停格延伸）時，RAM Proxy 嚴格依「唯一可見膠片組合鍵（Unique Picture Key）」共用快取，不對連續相同畫面重複佔用記憶體，直接省下 60–75% 快取空間。
   - **滑動視窗預取**：針對行動端 64 MB RAM Proxy 預算無法一次裝下全部 400 張獨立畫面的限制，以播放頭為中心動態預快取前後視窗（例如前後 ±30～60 格對應之唯一畫面）並自動淘汰遠端舊畫面，確保 1,600 格長段動畫／分鏡草稿 24fps 順播不跳格，同時確保時間軸 UI 捲動與虛擬化在 1,600 格下依然流暢。
-- [ ] **2.5 可選超大畫布極速導航預覽（Opt-in Navigation Draft，預設關閉）**
+- [x] **2.5 可選超大畫布極速導航預覽（Opt-in Navigation Draft，預設關閉）**
   - 提供設定開關（預設關閉）：僅在超大畫布進行雙指／空白鍵極速拖曳縮放的那一瞬短暫使用 Mipmap 快取繪製，鬆手立即無縫切回 1:1；**作畫期間永不降畫質**。
-- [ ] **2.6 多人大畫布串流傳輸優化（`4000×4000` / `8000×4500` / `8000×8000`）**
+- [x] **2.6 多人大畫布串流傳輸優化（`4000×4000` / `8000×4500` / `8000×8000`）**
   - 優化多人大畫布首次開房與匯入後的瓦片分批串流、LZ4/二進位壓縮與背壓控制，縮短外部網路（70ms RTT / 20M↓ 5M↑）等待時間並降低手機端解碼尖峰記憶體。
 
 #### 驗收標準
@@ -202,3 +202,11 @@
 - **2026-12-01**：於 `v1.5.5` 正式推送後建立並修訂本規劃藍圖，目標版本定名為 **`v1.5.7`**；納入「全域載入操作鎖定屏障、首屏 Bundle 瘦身、行動端本機 vs. 多人雙軌無損 GPU 渲染方案、**Phase 2.5 四語系聯機教學防呆改寫與純手機無伺服器 WebRTC P2P 一鍵開房（路線 A 強化版）**、`4000×4000`／`8000×4500`／`8000×8000` 單機與多人大畫布串流極限壓測、`4000×3000`（1,600 格時間軸 × 400 張獨立圖片）長動畫去重快取與記憶體防護、動畫分鏡表＋律表、說明中心動畫與繪圖實戰教學專章、寫出預設集／批次寫出與核心架構瘦身」。待使用者指示後啟動 Phase 0。
 - **2026-12-01（Phase 0 完成）**：完成 **Phase 0.1～0.4 全域載入操作鎖定屏障（`CanvasBusyLock`）**（commits `09ddda3`、`5da2ec4`、`2ad9ae8`）。建立可重入狀態機 `CanvasBusyLock`、`useCanvasBusyLock` / `useIsCanvasBusyLocked` Hook、`CanvasBusyOverlay` 防誤觸進度遮罩與逾時重試／取消逃生機制，並串接至開檔（`.lumina`/`.psd`/`.kra`）、拖放／匯入圖片、切換畫布、多人房間初始同步／瓦片水合、專案存檔與匯出（含動畫匯出），且同步鎖定畫布指標／滾輪／拖放／右鍵輪盤、捕獲層全域快捷鍵、圖層面板、時間軸、頂部選單與分頁列。實際驗證全數通過：`v157-phase0-busy-lock.checks.ts`、`i18n-coverage.check.ts`（四語系各 3,048 keys 100% 覆蓋）、`ui-logic.check.ts`、`pnpm -r build`、`pnpm --filter @atelier/client build:electron`、`pnpm --filter @atelier/server test`、隔離式 Electron 煙霧測試 `v157-phase0-busy-lock-electron-smoke.check.cjs`（解鎖耗時 `11.3 ms` < `100 ms`，鎖定中 0 誤觸筆畫／圖層／Undo／縮放，逾時安全重試／取消與真實圖片拖放匯入皆通過，0 console errors / 0 page errors）。可接續啟動 **Phase 1（首屏與前端 Bundle 瘦身）**。
 - **2026-12-01（Phase 1 完成）**：完成 **Phase 1.1～1.3 首屏與前端 Bundle 瘦身**（commits `d1e2701`、`4f85633`）。將 `apps/client/src/locales/index.ts` 改為動態按需載入與快取並由 `main.tsx` 啟動前預載單套活躍語系（零首繪白屏／閃爍）；統一 `PuppetWarpEngine.ts` 的 `geometryFillWorkerClient` 匯入消除 Vite 混合匯入警告；透過將 `pixi.js/unsafe-eval` 移至 `CanvasWorkspace.tsx`、將 `vite/preload-helper` 導向 `vendor-react`、將 `@msgpack` 移出 `vendor-export` 至 `vendor-socket`、動態載入 `qrcode` 與 `LuminaProjectEngine`（抽離輕量 `projectFileFormat.ts`）、以及將非首屏彈窗／抽屜／重型面板改為 `React.lazy` 並以 `lazyPluginToolSession.ts` 延遲載入 QuickJS `runPlugin`，使入口 `index-*.js` 由 `v1.5.5` 的 `1,403.66 kB`（gzip `481.40 kB`）降至 **`663.48 kB`（gzip `222.36 kB`，-52.7% raw / -53.8% gzip）**、`CanvasWorkspace-*.js` 由 `1,291.89 kB`（gzip `402.40 kB`）降至 **`1,241.79 kB`（gzip `387.44 kB`）**，且入口首屏徹底斷開 `vendor-pixi`（`665.18 kB`）與 `vendor-export`（`497.47 kB`），進入工作區亦不提前下載 `runPlugin`（`847.03 kB`）。實際驗證全數通過：`i18n-coverage.check.ts`（四語系各 3,048 keys 100% 覆蓋＋動態載入／快取／零靜態匯入驗證）、`v157-phase0-busy-lock.checks.ts`、`ui-logic.check.ts`、`v16-phase0-zip-clipboard-quota.test.mts`（9/9）、`pnpm -r build`（零 `geometryFillWorkerClient` 混合匯入警告）、`pnpm --filter @atelier/client build:electron`、`pnpm --filter @atelier/server test`、隔離式 Electron 煙霧測試 `v157-phase1-bundle-i18n-electron-smoke.check.cjs`（啟動僅載入單套語系且未載入 `vendor-pixi`/`vendor-export`/`runPlugin`，四語系即時切換與快取命中零白屏，0 console/page errors）與 `v157-phase0-busy-lock-electron-smoke.check.cjs`（`unlock=9.4ms`，無回歸）。可接續啟動 **Phase 2（行動端雙軌無損 GPU 渲染與大畫布／1,600 格長動畫加速）**。
+- **2026-12-02（Phase 2 完成）**：完成 **Phase 2.1～2.6 行動端雙軌無損 GPU 渲染與大畫布／1,600 格長動畫加速**（commits `e126bbd`、`b025ccb`、`e3a371b`）。
+  - **2.1 雙軌渲染分流**：於 `LayerManager.ts` 與 `RemoteStrokeCoalescer.ts` 落地 Local Mode（1:1 螢幕物理像素無損 Sandwich Cache，超過 `maxTextureSize` 安全回退不降採樣，54 層覆繪壓縮為下 25 層＋當前層＋上 28 層共 3 層）與 Multiplayer Mode（遠端活動自動 bypass Sandwich Cache、幀合併提交 `RemoteStrokeCoalescer` 摺疊同幀重複瓦片與作畫中短暫順延、20–22% 遠端活躍區獨立 VRAM 配額與視口優先水合，並銜接 `CanvasBusyLock`）。
+  - **2.2 隱藏動畫膠片遮色片休眠**：修復 `LayerManager.ts` 遮色片全域常駐捷徑，改依可見圖層／裁切基底／編輯狀態精準追蹤 `activeMaskIds`，未編輯之隱藏膠片遮色片可零 `readPixels` 瞬間釋放 GPU 紋理進入冷儲存（實測 120 格含遮色片膠片僅 1 張活躍、119 張休眠）。
+  - **2.3 冷瓦片本機磁碟交換**：新增 `ColdTileDiskSwap.ts`（OPFS 優先、IndexedDB 自動降級），行動端受限記憶體預設 256 MiB 上限與 75% 低水位 LRU 非同步卸載及 100% 位元組無損回讀；`8000×8000` 受限壓測 RAM 冷瓦片穩定受控、零 OOM。
+  - **2.4 動畫 RAM Proxy 停格去重＋滑動視窗預取**：升級 `AnimationFrameCache.ts` 新增 `UniquePictureKey` 去重統計、`computeSlidingWindowPlan`（依預算自適應唯一畫面容量）與視窗感知淘汰 `putWithWindow`，實測 `4000×3000`（1,600 格 × 400 張獨立圖）於 64 MiB 行動端預算下峰值 **`60.9 MiB / 64 MiB`**、去重節省 **75%**、全段 1,600 格命中 **`1600/1600`**（0 跳格、`uniqueRenders=408`）；同時消除 `AnimationTimelineBar.tsx` 內 $O(N^2)$ 膠片起點計算並虛擬化快取條。
+  - **2.5 可選超大畫布極速導航預覽**：於 `performanceSettings.ts`、`SettingsModal.tsx` 與四語系（各 3,050 keys）新增預設關閉的 `navigationDraftPreview` 開關，僅於 `4000×4000+` 超大畫布快速拖曳縮放瞬間使用快速 Mipmap、鬆手自動切回 1:1，作畫期間強制關閉。
+  - **2.6 多人大畫布串流優化**：於 `packages/shared/src/tiles/tile-stream.ts`、`apps/server/src/routes/canvas.routes.ts`、`api.ts`、`SocketContext.tsx` 與 `CanvasWorkspace.tsx` 實作視口優先瓦片排序、LZ4 分批串流、`TileStreamBackpressureController` 背壓滑動視窗，以及 `/snapshot?format=msgpack`（實測 `106,058 B` vs JSON `385,999 B`，**-72.5%**）與 `/snapshot/manifest`＋`/snapshot/chunk` 二進位分塊串流。
+  - **實測驗證全數通過**：`i18n-coverage.check.ts`（四語系各 3,050 keys 100% 覆蓋）、`v157-phase0-busy-lock.checks.ts`、`ui-logic.check.ts`、`v157-phase2-mobile-render-anim.checks.ts`（2.1～2.6 全過）、`pnpm -r build`、`pnpm --filter @atelier/client build:electron`、`pnpm --filter @atelier/server test`（22/22 全過，含 `test-v157-phase2-snapshot-stream.ts`）、隔離式 Electron 煙霧測試 `v157-phase2-mobile-render-electron-smoke.check.cjs`（54 層真實 WebGL2 561,690 像素比對 `diffPixels=0` / `maxChannelDelta=0`，多人 bypass 與設定聯動通過，0 console/page errors）、`v157-phase0-busy-lock-electron-smoke.check.cjs`（`unlock=6.8ms`，無回歸）與 `v157-phase1-bundle-i18n-electron-smoke.check.cjs`（無回歸）。可接續啟動 **Phase 2.5（四語系聯機教學防呆改寫 ＋ 純手機無伺服器 WebRTC P2P 一鍵開房）**。
