@@ -2,6 +2,24 @@
 
 本文件記錄 Lumina Drift（流光）各版本的重要變更。
 
+## [1.5.8] - 2026-12-02
+
+### 熱修復與聯機閉環（Phase 1）
+
+- **根治畫布縮放時底色短暫消失問題**：調整 `SandwichCacheController` 讓紙張底色（`backgroundGraphic`）與透明棋盤格（`paperCheckerGraphic`）獨立常駐底層、不再被三明治快取隱藏烘焙進 `belowCacheRT`，並改為直接烘焙 `layersContainer` 避免 `rootContainer` 嵌套 RenderGroup 失配；同步補齊 `MipmapView.buildSharpMips()` WebGL2 狀態還原，並以隔離式 Electron 4096×4096（10 圖層、7 組縮放倍率、38 次三明治快取重建）像素回歸測試驗證底色零閃失。
+- **修復多人模式關閉軟體誤跳「尚未儲存」彈窗**：區分伺服器自動持久化的多人畫布與本機離線／P2P 畫布；多人伺服器畫布不再掛載誤導性的 `*` 標題標記，關閉時於背景自動送出待存筆畫（`flushEdits` + `flushCanvasWrites`）後靜默安全關閉；離線單機與 P2P 無伺服器房維持完整的未儲存提醒。
+- **管理後台安全移除任意帳號＋一鍵清理空殼帳號**：擴充 `DELETE /api/admin/users/:id` 與新增 `POST /api/admin/users/purge-empty`，於單一 SQLite Transaction 中將被刪除帳號名下的畫布／群組／操作歷史安全轉移給執行管理員、解除個人圖層擁有者鎖定（`owner_only → shared_all`）防孤兒層、禁刪自己與最後一位啟用中管理員並即刻踢線；前端管理後台新增空殼帳號標籤、作品統計、二次確認彈窗與一鍵清理預覽視窗。
+- **固定靜態網頁入口＋全 HTTPS 內網穿透免重輸帳密**：所有公開 `https://` 分享連結（Cloudflare Tunnel、ngrok、Tailscale Funnel、HTTPS FRP 等）預設透過固定靜態入口轉接（`?server=<origin>&room=<id>`），搭配既有 ECDSA P-256 伺服器公鑰驗證實現跨隨機網址自動免密續登；本地 Wi-Fi 與純 HTTP FRP 自動維持直連防止 Mixed Content 封鎖；後端新增 CORS `maxAge: 86400` 消除重複預檢延遲，並補齊登入表單密碼管理器屬性與 GitHub Pages 部署 workflow。
+- **行動端／離線頂部 P2P 一鍵開房快捷＋預設信令網址注入**：支援建置期注入 `VITE_DEFAULT_P2P_SIGNALING_URL`（多節點備援），並新增頂部列快捷按鈕 `WorkspaceP2PToggle`（一鍵開 6 位房間碼、輸入房間碼加入、即時狀態膠囊與複製連結）。
+- **全平台語音連線強化＋P2P 無伺服器房語音整合**：`VoiceChatManager` 全面改用共用 `buildRtcConfiguration()`（含 Cloudflare STUN + 自訂 TURN）、加入非加密 HTTP 網頁與嚴格 NAT/TURN 連線診斷提示，並透過 `P2PStarSession` 語音信令中轉讓 P2P 無伺服器房直接支援內建語音聊天。
+
+### 相容性與驗證
+
+- **明確排除項目**：本版本不包含 3D 基礎幾何與 3D 人偶參考功能。
+- **四語系完整性**：`zh-TW`、`zh-CN`、`en-US`、`ja-JP` 全部 `3,345` 項翻譯鍵 100% 同步齊全。
+
+完整四語系更新重點見 [v1.5.8 四語系發布說明](./RELEASE-NOTES-v1.5.8.md)。
+
 ## [1.5.7] - 2026-12-02
 
 ### 新增與優化
