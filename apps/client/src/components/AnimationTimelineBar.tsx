@@ -1523,12 +1523,14 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
                   }}
                   className="relative cursor-pointer" style={{ width: shownLength * CELL }}>
                   {range && <div className="absolute inset-y-0 bg-amber-500/20" style={{ left: range.start * CELL, width: (range.end - range.start + 1) * CELL }} />}
-                  {/* RAM Proxy: frames that play back from the cache */}
-                  {ramProxy && cacheRuns.map((r) => (
-                    <div key={r.start} aria-hidden data-anim-cache-run={`${r.start}-${r.end}`}
-                      className="atelier-ram-cache-run pointer-events-none absolute top-0 z-[1] h-[3px] rounded-b-sm bg-emerald-400/90"
-                      style={{ left: r.start * CELL, width: (r.end - r.start + 1) * CELL }} />
-                  ))}
+                  {/* RAM Proxy: frames that play back from the cache (virtualized to visible frame range) */}
+                  {ramProxy && cacheRuns
+                    .filter((r) => r.end >= visFrameStart && r.start <= visFrameEnd)
+                    .map((r) => (
+                      <div key={r.start} aria-hidden data-anim-cache-run={`${r.start}-${r.end}`}
+                        className="atelier-ram-cache-run pointer-events-none absolute top-0 z-[1] h-[3px] rounded-b-sm bg-emerald-400/90"
+                        style={{ left: r.start * CELL, width: (r.end - r.start + 1) * CELL }} />
+                    ))}
                   {visFrames.map((f) => {
                     // Seconds + frames: each second starts with a bright "s+1", the frames after it count up
                     const second = timecode === 'sf' ? f % fps === 0 : f % 6 === 0;
@@ -1759,8 +1761,21 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
                             style={{ left: (entryStart(from, i) + drag.delta) * CELL + 1, width: x.hold * CELL - 2 }} />
                         ) : null));
                       })()}
-                      {track.entries.map((e, i) => {
-                        const start = entryStart(track.entries, i);
+                      {(() => {
+                        // Phase 2.4: Precompute prefix start frames & ref label lookup in O(N) once per track
+                        // instead of O(N^2) entryStart() + find() per cel so 1,600-frame × 400-cel timelines stay silky smooth.
+                        const entryCount = track.entries.length;
+                        const starts = new Array<number>(entryCount);
+                        const labelById = new Map<string, string>();
+                        let accFrame = 0;
+                        for (let idx = 0; idx < entryCount; idx++) {
+                          const ent = track.entries[idx];
+                          starts[idx] = accFrame;
+                          accFrame += ent.hold;
+                          labelById.set(ent.id, ent.label);
+                        }
+                        return track.entries.map((e, i) => {
+                        const start = starts[i];
                         const isDragged = drag?.started && drag.mode !== 'clip' && drag.ids.includes(e.id);
                         const hold = isDragged && drag.mode === 'hold' ? drag.hold : e.hold;
                         if (!isDragged && (start + hold - 1 < visFrameStart || start > visFrameEnd)) return null;
@@ -1826,7 +1841,7 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
                               {e.ref !== undefined && !e.blank && <Repeat className={`h-2.5 w-2.5 shrink-0 ${broken ? 'text-amber-400' : 'text-sky-300'}`} />}
                               {e.isGroup && e.ref === undefined && <Folder className="h-2.5 w-2.5 shrink-0" />}
                               {isActive && lightTable.enabled && shownId && lightNow.has(shownId) && <Lamp aria-label={t.animation.lightTable} className="h-2.5 w-2.5 shrink-0 text-amber-300" />}
-                              <span className="truncate">{e.blank ? '' : e.ref !== undefined ? (track.entries.find((x) => x.id === e.ref)?.label ?? '—') : e.label}</span>
+                              <span className="truncate">{e.blank ? '' : e.ref !== undefined ? (labelById.get(e.ref) ?? '—') : e.label}</span>
                               {e.mark && (
                                 <span
                                   aria-hidden
@@ -1849,7 +1864,8 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
                             <span className="h-1 shrink-0" style={{ backgroundColor: onion === 'prev' ? onionSkin.prevColor : onion === 'next' ? onionSkin.nextColor : (celPaletteColor || getUserColor(e.ownerId).hex), opacity: onion || celPaletteColor ? 1 : 0.7 }} />
                           </div>
                         );
-                      })}
+                        });
+                      })()}
                     </div>
                   </div>
                 );

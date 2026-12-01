@@ -16,6 +16,9 @@ export const RAM_PROXY_MAX_SIDE = { constrained: 1280, desktop: 2048 } as const;
 /** Each frame is small enough that at least this many fit in the budget */
 export const RAM_PROXY_MIN_FRAMES = 12;
 export const RAM_PROXY_STORE_KEY = 'atelier_anim_ram_proxy';
+/** Sliding-window radii around playhead (frames) for long timelines (e.g., 1,600 frames × 400 unique cels) */
+export const SLIDING_WINDOW_AHEAD = { constrained: 48, desktop: 96 } as const;
+export const SLIDING_WINDOW_BEHIND = { constrained: 16, desktop: 32 } as const;
 
 export function ramProxyBudgetBytes(profile: { isConstrained: boolean }): number {
   return profile.isConstrained ? RAM_PROXY_BUDGET_BYTES.constrained : RAM_PROXY_BUDGET_BYTES.desktop;
@@ -73,7 +76,10 @@ export function proxyFrameSize(
 
 export interface AnimationFrameCacheStats {
   entries: number;
+  uniquePictures: number;
   frames: number;
+  deduplicatedFrames: number;
+  dedupSavingsRatio: number;
   bytes: number;
   budgetBytes: number;
   hits: number;
@@ -156,6 +162,139 @@ export class AnimationFrameCache<T> {
     this.evictOver(this.budget);
     this.emit();
     return true;
+  }
+
+  /**
+   * Window-aware put for long timelines (e.g. 1,600 frames under a 64 MB budget):
+   * evicts pictures outside `protectedKeys` (farthest from `anchorFrame` first, then LRU) before
+   * touching anything inside the active playhead window.
+   */
+  putWithWindow(
+    key: string,
+    payload: T,
+    bytes: number,
+    protectedKeys?: ReadonlySet<string>,
+    anchorFrame?: number,
+  ): boolean {
+    const size = Math.max(0, Math.ceil(bytes));
+    if (size > this.budget) {
+      this.dispose(payload, key);
+      return false;
+    }
+    const old = this.entries.get(key);
+    if (old) {
+      this.entries.delete(key);
+      this.used -= old.bytes;
+      if (old.payload !== payload) this.dispose(old.payload, key);
+    }
+    if (this.used + size > this.budget && protectedKeys && protectedKeys.size > 0) {
+      const target = Math.max(0, this.budget - size);
+      this.evictOutsideWindow(target, protectedKeys, anchorFrame);
+      // Anti-thrash guard: if the incoming key is outside the active window and protected entries
+      // alone already fill the budget, do not evict protected playhead-window pictures for it.
+      if (this.used + size > this.budget && !protectedKeys.has(key)) {
+        this.dispose(payload, key);
+        return false;
+      }
+    }
+    this.entries.set(key, { payload, bytes: size });
+    this.used += size;
+    if (this.used > this.budget) {
+      if (protectedKeys && protectedKeys.size > 0) {
+        this.evictOutsideWindow(this.budget, protectedKeys, anchorFrame);
+      }
+      if (this.used > this.budget && anchorFrame !== undefined && Number.isFinite(anchorFrame)) {
+        // If protected entries alone exceed budget, evict farthest from anchorFrame (excluding current `key`)
+        this.evictOutsideWindow(this.budget, new Set([key]), anchorFrame);
+      }
+      this.evictOver(this.budget);
+    }
+    this.emit();
+    return true;
+  }
+
+  /**
+   * Evicts cached pictures outside `protectedKeys` (farthest from `anchorFrame` first, then LRU)
+   * until `used <= limitBytes`. Returns number of evicted unique pictures.
+   */
+  evictOutsideWindow(limitBytes: number, protectedKeys: ReadonlySet<string>, anchorFrame?: number): number {
+    if (this.used <= limitBytes || this.entries.size === 0) return 0;
+
+    // Build minimum distance from anchorFrame for each cached key if anchorFrame is supplied
+    let minDistByKey: Map<string, number> | null = null;
+    if (anchorFrame !== undefined && Number.isFinite(anchorFrame)) {
+      minDistByKey = new Map();
+      for (const [frame, k] of this.frameKeys) {
+        const d = Math.abs(frame - anchorFrame);
+        const prev = minDistByKey.get(k);
+        if (prev === undefined || d < prev) minDistByKey.set(k, d);
+      }
+    }
+
+    const candidates: Array<{ key: string; dist: number; lruOrder: number }> = [];
+    let order = 0;
+    for (const key of this.entries.keys()) {
+      order++;
+      if (protectedKeys.has(key)) continue;
+      candidates.push({
+        key,
+        dist: minDistByKey?.get(key) ?? Infinity,
+        lruOrder: order,
+      });
+    }
+    if (!candidates.length) return 0;
+
+    candidates.sort((a, b) => (b.dist - a.dist) || (a.lruOrder - b.lruOrder));
+
+    let evicted = 0;
+    for (const c of candidates) {
+      if (this.used <= limitBytes) break;
+      const entry = this.entries.get(c.key);
+      if (!entry) continue;
+      this.entries.delete(c.key);
+      this.used -= entry.bytes;
+      this.evictions++;
+      this.dispose(entry.payload, c.key);
+      evicted++;
+    }
+    if (evicted > 0) this.emit();
+    return evicted;
+  }
+
+  /** Binds multiple hold frames that share the exact same Unique Picture Key in one pass. */
+  bindFrames(frames: Iterable<number>, key: string): void {
+    let changed = false;
+    const abandoned = new Set<string>();
+    for (const frame of frames) {
+      const prev = this.frameKeys.get(frame);
+      if (prev === key) continue;
+      this.frameKeys.set(frame, key);
+      changed = true;
+      if (prev !== undefined && this.entries.has(prev)) abandoned.add(prev);
+    }
+    if (!changed) return;
+    if (abandoned.size > 0) {
+      const live = new Set(this.frameKeys.values());
+      for (const oldKey of abandoned) {
+        if (live.has(oldKey)) continue;
+        const entry = this.entries.get(oldKey);
+        if (!entry) continue;
+        this.entries.delete(oldKey);
+        this.used -= entry.bytes;
+        this.dispose(entry.payload, oldKey);
+      }
+    }
+    this.emit();
+  }
+
+  /** Collects the unique picture keys currently bound to frames inside `windowFrames`. */
+  keysForFrames(windowFrames: Iterable<number>): Set<string> {
+    const keys = new Set<string>();
+    for (const f of windowFrames) {
+      const k = this.frameKeys.get(f);
+      if (k !== undefined) keys.add(k);
+    }
+    return keys;
   }
 
   delete(key: string): boolean {
@@ -254,9 +393,15 @@ export class AnimationFrameCache<T> {
   }
 
   stats(): AnimationFrameCacheStats {
+    const cachedFrameCount = this.cachedFrames().length;
+    const uniquePictures = this.entries.size;
+    const deduplicatedFrames = Math.max(0, cachedFrameCount - uniquePictures);
     return {
-      entries: this.entries.size,
-      frames: this.cachedFrames().length,
+      entries: uniquePictures,
+      uniquePictures,
+      frames: cachedFrameCount,
+      deduplicatedFrames,
+      dedupSavingsRatio: cachedFrameCount > 0 ? deduplicatedFrames / cachedFrameCount : 0,
       bytes: this.used,
       budgetBytes: this.budget,
       hits: this.hits,
@@ -340,4 +485,108 @@ export function prerenderOrder(
   // The frame on screen last (it is usually shown already)
   if (out.length < limit && current >= lo && current <= hi && !isCached(current) && !out.includes(current)) out.push(current);
   return out;
+}
+
+export interface SlidingWindowPlanOptions {
+  currentFrame: number;
+  start: number;
+  end: number;
+  loop: boolean;
+  aheadFrames?: number;
+  behindFrames?: number;
+  constrained?: boolean;
+  /** Optional cap on unique pictures that fit within the RAM Proxy budget (prevents protected-set overflow). */
+  maxUniquePictures?: number;
+  isCached?: (frame: number) => boolean;
+  keyOfFrame?: (frame: number) => string;
+  limit?: number;
+}
+
+export interface SlidingWindowPlan {
+  windowFrames: number[];
+  windowSet: Set<number>;
+  prefetchOrder: number[];
+}
+
+/**
+ * Computes the playhead-centered sliding window (`[-behind, +ahead]`) and deduplicated prefetch
+ * order (ahead first, then current, then behind) so long 1,600-frame × 400-cel timelines stream
+ * smoothly within a bounded 64 MB RAM Proxy budget.
+ */
+export function computeSlidingWindowPlan(opts: SlidingWindowPlanOptions): SlidingWindowPlan {
+  const lo = Math.max(0, Math.min(opts.start, opts.end));
+  const hi = Math.max(lo, opts.end);
+  const span = hi - lo + 1;
+  const ahead = Math.max(
+    0,
+    Math.min(span - 1, opts.aheadFrames ?? (opts.constrained ? SLIDING_WINDOW_AHEAD.constrained : SLIDING_WINDOW_AHEAD.desktop)),
+  );
+  const behind = Math.max(
+    0,
+    Math.min(span - 1, opts.behindFrames ?? (opts.constrained ? SLIDING_WINDOW_BEHIND.constrained : SLIDING_WINDOW_BEHIND.desktop)),
+  );
+  const cur = Math.max(lo, Math.min(hi, Math.floor(opts.currentFrame)));
+
+  const wrapOrClamp = (f: number): number | null => {
+    if (f >= lo && f <= hi) return f;
+    if (!opts.loop) return null;
+    const offset = ((f - lo) % span + span) % span;
+    return lo + offset;
+  };
+
+  const windowFrames: number[] = [];
+  const windowSet = new Set<number>();
+  const windowUniqueKeys = new Set<string>();
+  const maxUnique = opts.maxUniquePictures && opts.maxUniquePictures > 0 ? Math.floor(opts.maxUniquePictures) : Infinity;
+
+  const pushWindow = (rawFrame: number): boolean => {
+    const f = wrapOrClamp(rawFrame);
+    if (f === null || windowSet.has(f)) return true;
+    if (opts.keyOfFrame && Number.isFinite(maxUnique)) {
+      const k = opts.keyOfFrame(f);
+      if (!windowUniqueKeys.has(k) && windowUniqueKeys.size >= maxUnique) return false;
+      windowUniqueKeys.add(k);
+    }
+    windowSet.add(f);
+    windowFrames.push(f);
+    return true;
+  };
+
+  // Order: current -> ahead (1..ahead) -> behind (1..behind)
+  pushWindow(cur);
+  // Reserve ~75% of unique capacity for current + ahead frames, remaining ~25% for behind scrub-back
+  const aheadUniqueCap = Number.isFinite(maxUnique) ? Math.max(2, Math.floor(maxUnique * 0.75)) : Infinity;
+  for (let k = 1; k <= ahead; k++) {
+    const f = wrapOrClamp(cur + k);
+    if (f === null || windowSet.has(f)) continue;
+    if (opts.keyOfFrame && Number.isFinite(aheadUniqueCap)) {
+      const key = opts.keyOfFrame(f);
+      if (!windowUniqueKeys.has(key) && windowUniqueKeys.size >= aheadUniqueCap) break;
+    }
+    if (!pushWindow(cur + k)) break;
+  }
+  for (let k = 1; k <= behind; k++) {
+    if (!pushWindow(cur - k)) break;
+  }
+
+  const limit = opts.limit ?? windowFrames.length;
+  const prefetchOrder: number[] = [];
+  const seenUniqueKeys = new Set<string>();
+
+  // Priority for pre-rendering: ahead frames inside the fitted window first, then behind, then current
+  const candidateOrder = windowFrames.filter((f) => f !== cur);
+  candidateOrder.push(cur);
+
+  for (const f of candidateOrder) {
+    if (prefetchOrder.length >= limit) break;
+    if (opts.isCached?.(f)) continue;
+    if (opts.keyOfFrame) {
+      const k = opts.keyOfFrame(f);
+      if (seenUniqueKeys.has(k)) continue;
+      seenUniqueKeys.add(k);
+    }
+    prefetchOrder.push(f);
+  }
+
+  return { windowFrames, windowSet, prefetchOrder };
 }

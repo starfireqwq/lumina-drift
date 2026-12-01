@@ -259,7 +259,7 @@ import { FilterSplitOverlay } from './FilterSplitOverlay';
 import { FilterSplitView, filterSplit, useFilterSplit } from '../engine/filterSplit';
 import { sampleHistogramSource, type HistogramSample } from '../engine/color/histogram';
 import { loadPaperTexture, usePaperTexture } from '../engine/paperTexture';
-import { isPaperTextureVisible } from '@atelier/shared';
+import { chunkTilesForStreaming, isPaperTextureVisible } from '@atelier/shared';
 import { getEffectivePaperColor, readLayerColorPreferences, resolveInheritedCelColorMeta, updateColorOverrides } from '../utils/layerColorDisplay';
 import { getUserColor } from '../utils/userColors';
 import {
@@ -268,7 +268,8 @@ import {
   drawingStops, FLIP_SCRUB_SPAN, FLIP_SCRUB_STEP_PX, onionNeighbour, scrubStopIndex,
   type LightTableDisplayItem,
 } from '../engine/AnimationEngine';
-import { AnimationFrameCache, prerenderOrder, proxyFrameSize, ramProxyBudgetBytes } from '../engine/AnimationFrameCache';
+import { AnimationFrameCache, computeSlidingWindowPlan, prerenderOrder, proxyFrameSize, ramProxyBudgetBytes } from '../engine/AnimationFrameCache';
+import { RemoteStrokeCoalescer } from '../engine/RemoteStrokeCoalescer';
 import {
   buildKeyframeFromEval,
   resolveParentWorldAffine,
@@ -1797,11 +1798,13 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
 
   useEffect(() => {
     const applyUndoBudget = () => {
-      const budgetBytes = resolveUndoMemoryBudgetBytes(getPerformanceSettings());
+      const perf = getPerformanceSettings();
+      const budgetBytes = resolveUndoMemoryBudgetBytes(perf);
       scopedUndoRef.current.setMaxByteBudget(budgetBytes);
       for (const mgr of undoByCanvasRef.current.values()) {
         mgr.setMaxByteBudget(budgetBytes);
       }
+      layerManagerRef.current?.setNavigationDraftEnabled(perf.navigationDraftPreview);
       const effectiveUserId = userRef.current?.id || user?.id || 'guest';
       setCanUndoState(scopedUndoRef.current.canUndo(effectiveUserId));
       setCanRedoState(scopedUndoRef.current.canRedo(effectiveUserId));
@@ -1823,7 +1826,9 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       if (!seen.has(scopedUndoRef.current)) {
         scopedUndoRef.current.emergencyTrim(ratio);
       }
+      layerManagerRef.current?.hibernateHiddenMasksNow();
       layerManagerRef.current?.enforceTileLruBudgetNow(true);
+      void layerManagerRef.current?.enforceColdTileRamBudgetNow(true);
       const effectiveUserId = userRef.current?.id || user?.id || 'guest';
       setCanUndoState(scopedUndoRef.current.canUndo(effectiveUserId));
       setCanRedoState(scopedUndoRef.current.canRedo(effectiveUserId));
@@ -2187,9 +2192,32 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       if (snapRes?.bundle?.layers) {
         sinceSeq = snapRes.bundle.seq || 0;
         const totalSnapLayers = Math.max(1, snapRes.bundle.layers.length);
+        const constrainedProfile = detectConstrainedDevice().isConstrained;
+        const appScreen = pixiAppRef.current?.screen;
+        const activeViewportBounds = viewportRef.current && appScreen?.width && appScreen?.height
+          ? computeViewportBounds(viewportRef.current, appScreen.width, appScreen.height)
+          : null;
         for (let i = 0; i < snapRes.bundle.layers.length; i++) {
+          if (!isCurrent()) return;
           const layerSnap = snapRes.bundle.layers[i];
-          if (layerSnap.tiles?.length) layerManager.ingestSnapshotTiles(layerSnap.layerId, layerSnap.tiles);
+          if (layerSnap.tiles?.length) {
+            if (layerSnap.tiles.length > (constrainedProfile ? 48 : 128)) {
+              const chunks = chunkTilesForStreaming(layerSnap.tiles, {
+                constrained: constrainedProfile,
+                viewport: activeViewportBounds,
+                ensureCompressed: false,
+              });
+              for (let ci = 0; ci < chunks.length; ci++) {
+                if (!isCurrent()) return;
+                layerManager.ingestSnapshotTiles(layerSnap.layerId, chunks[ci].tiles);
+                if (ci + 1 < chunks.length && ci % 2 === 1) {
+                  await new Promise((resolve) => setTimeout(resolve, 0));
+                }
+              }
+            } else {
+              layerManager.ingestSnapshotTiles(layerSnap.layerId, layerSnap.tiles);
+            }
+          }
           // The checkpoint replaces the ops that carried these, so restore them from it
           for (const vectorStroke of layerSnap.vectorStrokes || []) {
             vectorEngineRef.current?.addStroke(layerSnap.layerId, vectorStroke);
@@ -2607,6 +2635,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       layerManager.setPaperVisible(paperVisible);
       layerManager.setLocalLayerColors(isOffline ? {} : localLayerColors);
       layerManager.setWrapAround(wrapAroundRef.current);
+      layerManager.setRenderPipelineMode(isOffline ? 'local' : 'multiplayer');
+      layerManager.setNavigationDraftEnabled(getPerformanceSettings().navigationDraftPreview);
       prepareLayerView = () => {
         const deviceScale = viewport.getState().zoom * app.renderer.resolution;
         layerManager.setPixelated(deviceScale >= 1 - 1e-6, false);
@@ -2653,6 +2683,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       viewport.setOnChange((st) => {
         if (renderBlocked()) return;
         layerManager.markInteractive();
+        layerManager.pulseNavigationDraft();
         pendingVpState = st;
         vpBoundsDirty = true;
         scheduleRender();
@@ -5952,6 +5983,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         payload?.tiles?.length > 0
       ) {
         layerManagerRef.current.applyTiles(latestBroadcastOp.layerId, payload.tiles, concurrency, predecoded);
+        layerManagerRef.current.markRemoteActivity(latestBroadcastOp.layerId, payload.tiles);
       } else if (
         (latestBroadcastOp.opType === 'STROKE' || latestBroadcastOp.opType === 'ERASE') &&
         payload?.samplePoints &&
@@ -6017,7 +6049,11 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     let rafId: number | null = null;
     let fallbackTimer: ReturnType<typeof setTimeout> | null = null;
     const queuedOps = pendingRecoveryOpsRef.current;
+    const remoteCoalescer = new RemoteStrokeCoalescer();
+    const debugHandle = (window as unknown as { __debugPixi?: Record<string, unknown> }).__debugPixi;
+    if (debugHandle) debugHandle.remoteCoalescer = remoteCoalescer;
     let processing = false;
+    let drawDeferCount = 0;
 
     const pump = async () => {
       if (processing) return;
@@ -6027,7 +6063,24 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
           if (!layerManagerRef.current || !brushRendererRef.current) break;
           if (isReplayingRef.current || lastReplayedCanvasIdRef.current !== canvas?.id) break;
           const manager = layerManagerRef.current;
-          const batch = queuedOps.slice();
+          // Phase 2.1 Track B: While local brush is actively stroking in multiplayer mode,
+          // defer non-active-layer remote tile commits briefly (max 2 frames) so local 1:1 stroke never drops frames.
+          if (
+            manager.getRenderPipelineMode() === 'multiplayer' &&
+            manager.isActivelyDrawing(16) &&
+            drawDeferCount < 2 &&
+            queuedOps.every((op) => op.opType === 'TILE_PATCH' && op.layerId !== activeLayerRef.current?.id)
+          ) {
+            drawDeferCount++;
+            remoteCoalescer.recordDeferredBatch();
+            await new Promise((resolve) => setTimeout(resolve, 16));
+            if (cancelled) break;
+            continue;
+          }
+          drawDeferCount = 0;
+          const rawBatch = queuedOps.slice();
+          const coalesced = remoteCoalescer.coalesceBatch(rawBatch);
+          const batch = coalesced.ops;
           const tilesToDecode: TileData[] = [];
           const decodeReqs: Array<{ data: Uint8Array; compression: 'lz4' | 'raw'; w: number; h: number }> = [];
           for (const op of batch) {
@@ -6063,7 +6116,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
           // pixels wholesale. Wait the few ms until those commits are tracked, then merge 3-way.
           await new Promise<void>((resolve) => whenLocalCommitsTrackedRef.current(resolve));
           if (cancelled || layerManagerRef.current !== manager || manager.isContextLost() || isReplayingRef.current) break;
-          queuedOps.splice(0, batch.length);
+          queuedOps.splice(0, rawBatch.length);
           for (const op of batch) applyRemoteOpRef.current(op, predecoded);
         }
       } finally {
@@ -6214,13 +6267,44 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       const sig = frameSignature(displayed, (l) => `${lm.getLayerVersion(l.id)}.${serialOf(proxySourceById.get(l.id) ?? l)}`);
       return `${size.width}x${size.height}|${lm.getPlaybackProxyContextKey()}|${sig}`;
     };
-    const captureProxy = (frame: number, key: string, size: { width: number; height: number; bytes: number }) => {
+    const getPlayheadWindow = (anchorFrame: number) => {
+      const range = engine.getRange();
+      const start = range?.start ?? 0;
+      const end = range?.end ?? Math.max(start, engine.getLength() - 1);
+      return computeSlidingWindowPlan({
+        currentFrame: anchorFrame,
+        start,
+        end,
+        loop: engine.getLoop(),
+        constrained: constrainedDevice,
+      });
+    };
+    const captureProxy = (
+      frame: number,
+      key: string,
+      size: { width: number; height: number; bytes: number },
+      protectedKeys?: ReadonlySet<string>,
+      anchorFrame?: number,
+    ) => {
       const lm = layerManagerRef.current;
-      // Full: keep what is cached (evicting during playback would only thrash)
-      if (!lm || proxyCache.usedBytes + size.bytes > proxyCache.budgetBytes) return false;
+      if (!lm) return false;
+      // Hold-frame dedup: if another frame already produced this exact Unique Picture Key, bind without re-rendering
+      if (proxyCache.has(key)) {
+        proxyCache.bindFrame(frame, key);
+        return true;
+      }
       const rt = lm.renderPlaybackProxy(size.width, size.height);
       if (!rt) return false;
-      if (!proxyCache.put(key, rt, size.bytes)) return false;
+      const stored = protectedKeys
+        ? proxyCache.putWithWindow(key, rt, size.bytes, protectedKeys, anchorFrame)
+        : (proxyCache.usedBytes + size.bytes <= proxyCache.budgetBytes && proxyCache.put(key, rt, size.bytes));
+      if (!stored) {
+        if (!rt.destroyed && !protectedKeys) {
+          lm.releasePlaybackProxyTexture(rt);
+          rt.destroy(true);
+        }
+        return false;
+      }
       proxyCache.bindFrame(frame, key);
       return true;
     };
@@ -6261,7 +6345,10 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
             lm.syncLayers(displayed);
           }
           proxyCache.revalidateFrames([t], () => key); // its old picture (before an edit) is freed
-          captureProxy(t, key, size);
+          const win = getPlayheadWindow(t);
+          const protectedKeys = proxyCache.keysForFrames(win.windowFrames);
+          protectedKeys.add(key);
+          captureProxy(t, key, size, protectedKeys, t);
           proxied = true;
         }
       }
@@ -6371,7 +6458,21 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       const start = range?.start ?? 0;
       const end = range?.end ?? engine.getLength() - 1;
       if (end <= start) return idleWait('single-frame', 1500);
-      const [next] = prerenderOrder(engine.getTime(), start, end, true, 1, (f) => proxyCache.isFrameCached(f));
+      const anchor = engine.getTime();
+      const winPlan = computeSlidingWindowPlan({
+        currentFrame: anchor,
+        start,
+        end,
+        loop: engine.getLoop(),
+        constrained: constrainedDevice,
+        maxUniquePictures: Math.max(2, Math.floor(proxyCache.budgetBytes / Math.max(1, size.bytes))),
+        isCached: (f) => proxyCache.isFrameCached(f),
+        limit: 1,
+      });
+      const inSlidingWindow = winPlan.prefetchOrder.length > 0;
+      const next = inSlidingWindow
+        ? winPlan.prefetchOrder[0]
+        : prerenderOrder(anchor, start, end, true, 1, (f) => proxyCache.isFrameCached(f))[0];
       if (next === undefined) return idleWait('all-cached', 1000);
       const displayed = playbackDisplay(next);
       const key = proxyKeyFor(displayed, size);
@@ -6379,11 +6480,14 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         proxyCache.bindFrame(next, key); // a held cel: same picture as a frame already cached
         return idleWait('shared', 16);
       }
-      if (proxyCache.usedBytes + size.bytes > proxyCache.budgetBytes) return idleWait('full', 2000);
+      const protectedKeys = proxyCache.keysForFrames(winPlan.windowFrames);
+      if (inSlidingWindow) protectedKeys.add(key);
+      if (!inSlidingWindow && proxyCache.usedBytes + size.bytes > proxyCache.budgetBytes) return idleWait('full', 2000);
       const t0 = performance.now();
       lm.syncLayers(displayed);
-      captureProxy(next, key, size);
+      const ok = captureProxy(next, key, size, inSlidingWindow ? protectedKeys : undefined, anchor);
       show(); // the frame being edited again, before the next paint
+      if (!ok) return idleWait('full', 2000);
       idleWait('rendered', performance.now() - t0 > 40 ? 250 : 30);
     };
     scheduleIdle(1000);
