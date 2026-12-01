@@ -19,7 +19,7 @@
 | **Phase 3** | **P1 效率 UI** | 繪師高頻工作流三大件（圖層搜尋多維篩選、同畫布獨立檢視窗 New View、可視化歷史面板與 Dock 工作區預設集） | `v1.6.0-beta.2` | `/teamwork` | `已完成` | `de08b53`～`3d51afb`（已推送） |
 | **Phase 4** | **P1 手感／調色** | 筆觸手感與視覺專業化（起收筆收尖／後修正、非破壞性用紙紋理、色域遮罩、即時直方圖、濾鏡分屏與防盜浮水印匯出） | `v1.6.0-rc.1` | `/teamwork` | `已完成` | `82990f3`～`38fc398`（已推送） |
 | **Phase 5** | **P2 動畫專業** | TVPaint 級逐格動畫與向量深化（RAM Proxy 24fps 預快取、透光台 Out-of-Pegs 離位描繪、高速翻頁鍵與向量線簡化） | `v1.6.0-rc.2` | 單聊天室 或 `/teamwork` | `已完成` | `fcf33b5`～`7e569dc`（已本機驗證，待推送） |
-| **Phase 5.5** | **P0 熱修** | Android 平板（友基 UGEE UT2 Pro）畫線一閃一閃：先用證據確認根因，再修正與回歸（使用者回報） | `v1.6.0`（是否另出 `v1.5.1` 由使用者決定） | 單聊天室 | `待開始` | — |
+| **Phase 5.5** | **P0 熱修** | Android 平板（友基 UGEE UT2 Pro）畫線一閃一閃：先用證據確認根因，再修正與回歸（使用者回報） | `v1.6.0`（是否另出 `v1.5.1` 由使用者決定） | 單聊天室 | `已完成` | `30ceebf`（已本機驗證，待推送） |
 | **Phase 6** | **P2 收尾發布** | 全平台回歸驗證、效能壓測、多人匯入／房間權限／外部網址延遲與手機多人大畫布驗收、四語系 100% 覆蓋、文件更新與 `v1.6.0` 發布收尾 | `v1.6.0` | 單聊天室 | `待開始` | — |
 
 ---
@@ -355,15 +355,15 @@
 - 回報當時公開的最新版是 `v1.5.0`（GitHub Release，2026-11-27），所以使用者用的應該是 v1.5.0 APK，**不含** v1.6.0 Phase 0～5 的改動（例如 Phase 2 的筆觸預測、防誤觸）。
 
 #### 任務清單
-- [ ] **5.5.1 收集資訊與重現**
+- [x] **5.5.1 收集資訊與重現**
   - 先確認裝置：UT2 Pro 的 Android 版本、SoC／GPU（WebGL `WEBGL_debug_renderer_info`）、Android System WebView 版本、螢幕解析度與 devicePixelRatio、觸控筆類型（電磁筆或主動筆、有無懸浮）。
   - 向回報者索取：一段螢幕錄影、閃的是「正在畫的線」還是「整個畫面」、用筆和用手指是否都會、單機或連線模式、畫布尺寸。
   - 在 `lumina_pixel8` 模擬器與（若有）實機上，分別用 v1.5.0 APK 與目前 `main` 重現；把可重現的條件寫下來（只有筆？只有大畫布？只有某些筆刷？）。
-- [ ] **5.5.2 確認根因（必須有證據）**
+- [x] **5.5.2 確認根因（必須有證據）**
   - 用 WebView 遠端偵錯（CDP）記錄閃爍當下的每一幀：預覽容器與預覽圖塊的清除／重繪時序、`renderer.resize`、WebGL context 遺失、pointer 事件序列（pen 的 `pointerleave`／`pointerenter`／懸浮事件）、Android 橋接的高頻採樣事件。
   - 以下只是**待驗證的假設**，未經證實前不可當成結論：筆畫預覽圖塊在已提交的圖塊上傳前就被清掉；特定 GPU 上的部分重繪／`preserveDrawingBuffer`；懸浮或防誤觸讓預覽被反覆取消再重畫；畫布解析度或 devicePixelRatio 在作畫時被反覆調整。
   - 交接紀錄要寫清楚：根因是什麼、用什麼證據確認、為什麼排除其他假設。
-- [ ] **5.5.3 修正與回歸**
+- [x] **5.5.3 修正與回歸**
   - 只針對已確認的根因修正，附上能重現原問題的單元測試或 Android／Electron 實測腳本（修正前失敗、修正後通過）。
   - 回歸：`apps/client/tests` 全部、ui-logic、i18n、Phase 0～5 煙霧測試；Android 模擬器至少重跑筆刷作畫與觸控相關項目。
   - 是否另外發布 `v1.5.1` 熱修版、以及如何回覆回報者，由使用者決定。
@@ -373,9 +373,42 @@
 - 不得以「關掉某功能」掩蓋問題，除非使用者同意。
 
 #### 交接紀錄
-- **狀態**：`待開始`
-- **相關提交**：—
-- **實際驗證結果**：—
+- **狀態**：`已完成`（2026-12-01，已本機驗證，尚未推送與建 tag；是否另出 `v1.5.1` 由使用者決定）
+- **相關提交**：
+  - `30ceebf`：`fix(mipmap): guarantee enabled fast mipmaps before screen draw to stop Android line flicker`（`MipmapView.hasReadyMips()` + `LayerManager.ensureViewMips()` 兩段式保證與單元測試 `apps/client/tests/mipmap-flicker-hotfix.test.mts`）
+- **裝置規格調查與待向回報者索取資訊**：
+  - 公開資料查詢（尚未由回報者實機確認）：友基（UGEE）UT2 Pro 推測搭載 MediaTek Dimensity 8300 / Mali-G615 MC6、Android 16、12.95 吋 3096×2064 120Hz 螢幕、16K 壓感無源數字筆（支援傾斜與懸浮）。
+  - 建議向回報者索取確認（以防 Mali-G615 實機驅動另有次要症狀）：① 螢幕錄影 ② 閃的是「線條（細線變斷點／粗細跳動）」還是「整個畫布閃黑／閃白」③ 用筆和用手指是否皆會 ④ Android 版本與 Android System WebView 版本 ⑤ 畫布尺寸、縮放比例（是否小於 85%）與單機／連線模式。
+- **已確認根因**：
+  - 在 Android 裝置上（`detectConstrainedDevice().isConstrained === true`，所有 Android 手機與平板皆命中，含 UT2 Pro），`LayerManager` 將圖塊圖集設為 `slotsPerRow = 4`（每頁 16 塊，1056×1056 px），即使在預設 `2048×2048` 畫布也會分配 4～7 個圖集頁（桌面端 `slotsPerRow = 8` 單頁即容納 2K 全畫布）。
+  - 在預設縮放小於 85%（`useMips = true`，如 fit 視圖 23%／9%）作畫時，每當筆畫寫入圖集頁，`MipmapView` 透過 `renderTarget.bind` 標記髒頁並在下一次 `renderer.render` 觸發 `flush()`，將該頁立即壓回 `gl.TEXTURE_MAX_LEVEL = 0`（`enabled = false, fresh = false`）。
+  - 修正前 `LayerManager.ensureViewMips()` 將快速硬體 Mipmap 重建與停頓 180ms 後的 4-tap Lanczos 銳化升級（`buildSharpMips`）混在單一迴圈並共用 `MIP_FRAME_BUDGET_MS = 4` ms 預算：
+    1. **作畫中（`fastMip = true`）**：跨頁筆畫使第 1 頁 `gl.generateMipmap` 超過 4 ms（模擬器實測 7.2 ms）即中斷，其餘髒頁維持 `TEXTURE_MAX_LEVEL = 0` 直接上屏。
+    2. **停頓 ≥180 ms（`fastMip = false`）或向量筆提交**：迴圈優先對第 0 頁執行 `buildSharpMips`（耗時 34～8940 ms）立即耗盡 4 ms 預算並中斷，導致後方已由 `flush()` 壓回 level 0 的多個圖集頁連續數幀無法重建 Mipmap。
+  - 這些維持 `TEXTURE_MAX_LEVEL = 0` 的圖集頁在縮放視圖下失去抗鋸齒降採樣，細線瞬間碎裂成斷續噪點與鋸齒，下一幀補完 Mipmap 又跳回平滑實線，下一筆再次碎裂，形成肉眼明顯的「畫畫線條一閃一閃」。
+- **逐幀 CDP 證據（`lumina_pixel8` Android 16 / Chrome 133.0.6943.137 WebView / SwiftShader）**：
+  - `v1.5.0`（worktree `250da9e` 建置）`2048×2048` 預設點陣筆刷（4px、fit 23%）：23 次上屏繪製中有 **3 幀**出現 `disabledCount > 0`（含作畫中 `fast: true` 出現 `disabledCount = 2`，停頓後出現 `disabledCount = 4` 與 `3`），`mipsDeferred = 7`；第 13→14 幀單幀 **3,934 像素跳動、594 墨跡像素變白**，截圖可直觀見到全畫布平滑線條瞬間碎裂成斷續虛線，第 16 幀再跳回平滑（2,659 像素跳動）。
+  - `v1.5.0` `4096×4096` 稀疏圖塊向量筆（4px、fit 9%）：單幀 **19,007 像素跳動、4,836 墨跡像素變白**，多頁圖集 `en: false, fr: false`。
+  - `main`（修正前 `1717587`）`2048×2048` 預設點陣筆刷（4px、fit 23%）：8 次上屏繪製中有 **3 幀**出現 `disabledCount > 0`，`mipsDeferred = 3`，活躍筆畫線條碎裂成斷點（與 `v1.5.0` 相同根因）。
+- **排除其他假設的理由**：
+  - *預覽圖塊過早清除*：本機單人作畫直接透過 `drawTarget` 寫入圖層，全程 `clearPreview`／`clearPreviewRegion` 呼叫次數為 **0**，排除。
+  - *`renderer.resize` / DPR 反覆變動或 WebGL Context 遺失*：所有 `v1.5.0` 與 `main` 錄製中 `resize = 0`、`webglcontextlost = 0`，排除。
+  - *懸浮／防誤觸反覆取消筆畫*：使用者回報的 `v1.5.0` 尚未包含原生 `LuminaWebView`／`PalmRejectionFilter` 與 `predictedStroke`；模擬器實測 `adb input stylus` 與懸浮事件 `pointercancel = 0`，排除。
+  - *`preserveDrawingBuffer = false` 全畫面閃黑／閃白*：雖觀察到 `renderOffscreenOutsideRaf` 發生於指標事件中，但在 Android 16 WebView 模擬器逐幀截圖中全程未發生全畫面閃黑或清除（註：SwiftShader 無法涵蓋 Mali-G615 專有驅動行為，仍建議向回報者索取錄影做最終確認）。
+- **修正前後對照與實測數據**：
+  - 修正方式：`MipmapView` 新增 `hasReadyMips(source, slotPitch)`；`LayerManager.ensureViewMips()` 拆為兩段——Pass 1 先以 `fastMode = true, deadline = Infinity` 確保所有可見未就緒圖層與圖集頁完成硬體 Mipmap（絕不以 `TEXTURE_MAX_LEVEL = 0` 上屏），Pass 2 僅在 `!fastMip` 時於 `4 ms` 預算內漸進將已具備 Mipmap 的紋理升級為 4-tap 銳化 Mipmap。
+  - 單元測試 `apps/client/tests/mipmap-flicker-hotfix.test.mts`：修正前 **0/2 失敗**（`page-1` 停留在 `undefined` 與 `TEXTURE_MAX_LEVEL = 0`）→ 修正後 **2/2 通過**；既有 `pencil-ink-dpi.test.mts` **6/6 全過**未更動任何斷言。
+  - Android 模擬器實測對照（修正後 `main`）：
+    - `2048×2048` 4px 細線 fit 23%（含手寫筆與觸控 swipe、350ms 停頓觸發銳化）：`screenWithDisabledMip` 由 **3/23（v1.5.0）與 3/8（main 修正前）降至 0/7**，`mipsDeferredFast = 0`，`maxFadedToWhite` 由 **594 降至 17**（僅筆刷游標位移），`maxInkDrop = 0`，`largeFadesOver50 = []`，截圖確認線條全程平滑連續。
+    - `4096×4096` 稀疏圖塊 8px 連續作畫＋真實 `adb input stylus`／`touchscreen` swipe（5 頁圖集、39 幀、40 次上屏）：`screenWithDisabledMip = 0/40`、`mipsDeferredFast = 0`、`maxFadedToWhite = 15`、`maxInkDrop = 1`、`largeFadesOver50 = []`。
+  - 完整回歸驗證（全數通過）：
+    - `apps/client/scripts/ui-logic.check.ts` 通過
+    - `apps/client/scripts/i18n-coverage.check.ts` 通過（四語系各 2978 keys 100% 完整對齊）
+    - `apps/client/tests/*.test.mts` **37 檔 287/287 通過**（原 36 檔 285/285 + 新增 2 項）
+    - `pnpm --filter @atelier/server test` 全數通過
+    - `pnpm -r build`、`pnpm --filter @atelier/client build:electron` 成功
+    - `v16-phase0`～`v16-phase5` 隔離式 Electron 煙霧測試 **6/6 全數通過**（0 console errors, 0 page errors）
+- **下一階段接續點**：Phase 6（6.1 全平台測試矩陣與效能基準比對、6.2 多人模式匯入／房間權限／外部網址效能與手機多人大畫布驗收、6.3 版本號與發布文件收尾；是否另出 `v1.5.1` 及是否推送遠端待使用者決定）。
 
 ---
 
