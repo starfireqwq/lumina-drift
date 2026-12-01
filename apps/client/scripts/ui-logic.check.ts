@@ -234,7 +234,7 @@ import { getDockLayout } from '../src/components/workspace/dockStore';
 import { buildCanvasGroupEntries, toggleCollapsedCanvasGroup } from '../src/utils/canvasGroups';
 import { buildRoomShareUrl } from '../src/utils/serverLinks';
 import { apiErrorMessage, isForeignApiReply } from '../src/utils/apiErrors';
-import { translations, type Language } from '../src/locales';
+import { translations, type Language } from '../src/locales/all';
 import {
   DEFAULT_COMMUNITY_PRESETS, MIN_BRUSH_SPACING, PIXEL_FILTER_RUNNERS, distanceField, downscale, runDraftFilter, runPixelFilter, toneHistogram, upscale,
   type CanvasModel, type FilterValues,

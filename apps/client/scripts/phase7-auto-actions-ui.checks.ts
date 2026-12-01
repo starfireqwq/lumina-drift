@@ -9,7 +9,7 @@ import {
   AUTO_ACTION_STEP_KINDS, BUILTIN_AUTO_ACTION_KEYS, BUILTIN_AUTO_ACTIONS, normalizeAutoActionStep,
   type AutoActionErrorCode, type AutoActionFileError, type AutoActionStepKind,
 } from '../src/engine/ActionRecorder';
-import { translations } from '../src/locales';
+import { translations } from '../src/locales/all';
 
 const params = {
   'layer.new': { nameKey: 'shadow', blendMode: 'multiply', opacity: 0.6, clipToBelow: true },

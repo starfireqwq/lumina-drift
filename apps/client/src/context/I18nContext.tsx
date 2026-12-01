@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useLayoutEffect, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   applyLuminaGlowSettings,
   applySurfaceStyle,
@@ -16,10 +16,17 @@ import {
   SurfaceStyle,
   ThemeId,
 } from '../theme/themes';
-import { detectLanguage, LANGUAGE_STORAGE_KEY, translations, type Language, type Translations } from '../locales';
+import {
+  detectLanguage,
+  getLoadedTranslations,
+  LANGUAGE_STORAGE_KEY,
+  loadLocale,
+  setActiveLanguage,
+  type Language,
+  type Translations,
+} from '../locales';
 
 export type { Language, Translations };
-export { translations };
 
 interface I18nContextType {
   language: Language;
@@ -39,10 +46,31 @@ interface I18nContextType {
   setLuminaGlowSettings: (settings: LuminaGlowSettings) => void;
 }
 
+interface I18nProviderProps {
+  children: React.ReactNode;
+  initialLanguage?: Language;
+  initialTranslations?: Translations;
+}
+
+interface LocaleState {
+  language: Language;
+  t: Translations | null;
+}
+
 const I18nContext = createContext<I18nContextType | undefined>(undefined);
 
-export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [language, setLanguageState] = useState<Language>(detectLanguage);
+export const I18nProvider: React.FC<I18nProviderProps> = ({
+  children,
+  initialLanguage,
+  initialTranslations,
+}) => {
+  const [localeState, setLocaleState] = useState<LocaleState>(() => {
+    const lang = initialLanguage ?? detectLanguage();
+    const dict = initialTranslations ?? getLoadedTranslations(lang) ?? null;
+    if (dict) setActiveLanguage(lang);
+    return { language: lang, t: dict };
+  });
+  const requestSeqRef = useRef(0);
 
   const [themeState, setThemeState] = useState(loadThemeSettings);
   const { id: themeId, custom: customTheme } = themeState;
@@ -50,10 +78,44 @@ export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [surfaceStyle, setSurfaceStyleState] = useState<SurfaceStyle>(loadSurfaceStyle);
   const [luminaGlowSettings, setLuminaGlowState] = useState<LuminaGlowSettings>(loadLuminaGlowSettings);
 
-  const setLanguage = (lang: Language) => {
-    setLanguageState(lang);
-    localStorage.setItem(LANGUAGE_STORAGE_KEY, lang);
-  };
+  // Fallback async hydration when I18nProvider is mounted without preloaded initialTranslations.
+  useEffect(() => {
+    if (localeState.t) return;
+    const seq = ++requestSeqRef.current;
+    const target = localeState.language;
+    void loadLocale(target).then((loaded) => {
+      if (requestSeqRef.current !== seq) return;
+      setActiveLanguage(target);
+      setLocaleState({ language: target, t: loaded });
+    }).catch((err) => {
+      console.error(`[i18n] Failed to load initial locale "${target}":`, err);
+    });
+  }, [localeState.language, localeState.t]);
+
+  const setLanguage = useCallback((lang: Language) => {
+    try {
+      localStorage.setItem(LANGUAGE_STORAGE_KEY, lang);
+    } catch {
+      // ignore storage quota/privacy mode errors
+    }
+
+    const cached = getLoadedTranslations(lang);
+    if (cached) {
+      requestSeqRef.current += 1;
+      setActiveLanguage(lang);
+      setLocaleState({ language: lang, t: cached });
+      return;
+    }
+
+    const seq = ++requestSeqRef.current;
+    void loadLocale(lang).then((loaded) => {
+      if (requestSeqRef.current !== seq) return;
+      setActiveLanguage(lang);
+      setLocaleState({ language: lang, t: loaded });
+    }).catch((err) => {
+      console.error(`[i18n] Failed to load locale "${lang}":`, err);
+    });
+  }, []);
 
   const setThemeId = (id: ThemeId) => setThemeState((prev) => ({ ...prev, id }));
   const setCustomTheme = (custom: CustomThemeSettings) => setThemeState({ id: 'custom', custom });
@@ -78,10 +140,14 @@ export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children
     saveLuminaGlowSettings(luminaGlowSettings);
   }, [luminaGlowSettings]);
 
+  if (!localeState.t) {
+    return null;
+  }
+
   const value: I18nContextType = {
-    language,
+    language: localeState.language,
     setLanguage,
-    t: translations[language],
+    t: localeState.t,
     theme,
     toggleTheme,
     setTheme,

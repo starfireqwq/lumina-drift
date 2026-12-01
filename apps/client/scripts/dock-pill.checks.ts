@@ -11,7 +11,7 @@ import {
   type PanelId,
 } from '../src/components/workspace/dockStore';
 import { getPanelDisplayTitle, PANEL_ICON_COMPONENTS, renderPanelIcon } from '../src/components/workspace/panelIcons';
-import { translations, type Language } from '../src/locales';
+import { translations, type Language } from '../src/locales/all';
 
 const allPanelIds: readonly PanelId[] = [
   'navigator', 'color', 'subView', 'mirrorView', 'history', 'autoActions', 'brushToolset', 'toolProps', 'layers',

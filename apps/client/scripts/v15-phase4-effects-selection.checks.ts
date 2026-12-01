@@ -15,7 +15,7 @@ import {
   type LayerEffectsMeta,
 } from '@atelier/shared';
 import { DEFAULT_SHORTCUTS } from '../src/engine/ShortcutManager';
-import { translations } from '../src/locales';
+import { translations } from '../src/locales/all';
 
 function makeSolidSquare(size: number, x0: number, y0: number, x1: number, y1: number, rgba: [number, number, number, number]): Uint8ClampedArray {
   const buf = new Uint8ClampedArray(size * size * 4);

@@ -15,7 +15,7 @@ import {
   stepPigmentReservoir,
 } from '@atelier/shared';
 import { BRUSH_TOOL_DEFAULTS, eraserStrokeProperties } from '../src/engine/brushToolSettings';
-import { translations } from '../src/locales';
+import { translations } from '../src/locales/all';
 
 const PNG_1X1 = Uint8Array.from([
   0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,

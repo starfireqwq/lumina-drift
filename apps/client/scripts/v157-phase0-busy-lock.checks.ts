@@ -4,7 +4,7 @@ import {
   resolveBusyLockKeyAction,
   type CanvasBusyMessageKey,
 } from '../src/services/canvasBusyLock';
-import { translations, type Language } from '../src/locales';
+import { translations, type Language } from '../src/locales/all';
 
 console.log('--- Running v1.5.7 Phase 0 CanvasBusyLock Unit Checks ---');
 

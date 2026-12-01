@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { translations, type Language, type Translations } from '../src/locales';
+import { translations, type Language, type Translations } from '../src/locales/all';
 import { getHelpTopics, getKraExportHelpTopic, getSoftProofHelpTopic } from '../src/components/help/helpContent';
 import {
   hasAdjustmentLayers, ICC_EMBED_FORMATS, normalizeIccEmbedValue, resolveIccEmbedChoice,

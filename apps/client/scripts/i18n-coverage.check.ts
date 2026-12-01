@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict';
-import { translations, SUPPORTED_LANGUAGES, type Language, type Translations } from '../src/locales';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { translations, SUPPORTED_LANGUAGES, type Language, type Translations } from '../src/locales/all';
+import { getLoadedTranslations, loadLocale } from '../src/locales';
 import { ALL_SUB_TOOLS, getLocalizedCategoryLabel, getLocalizedSubTool, getLocalizedToolGroups, TOOL_CATEGORIES } from '../src/components/workspace/toolCatalog';
 import { getLocalizedBlendModeGroups } from '../src/components/LayerPanel';
 import { BUILTIN_FILTERS, FILTER_GROUPS, filterGroupLabel, filterLabel, filterParamLabel } from '../src/utils/filterRegistry';
@@ -266,4 +270,29 @@ for (const lang of REQUIRED_LOCALES) {
   }
 }
 
-console.log('--- ALL i18n VERIFICATION CHECKS PASSED SUCCESSFULLY! ---');
+// 9. Phase 1.1: Verify dynamic locale code-splitting loader, caching, and zero static locale imports in locales/index.ts
+async function verifyDynamicLocaleLoading() {
+  const scriptDir = path.dirname(fileURLToPath(import.meta.url));
+  const indexSource = fs.readFileSync(path.resolve(scriptDir, '../src/locales/index.ts'), 'utf8');
+  for (const staticSpec of ['./zh-TW', './zh-CN', './en-US', './ja-JP']) {
+    assert.ok(
+      !new RegExp(`^\\s*import\\s+[^;]*['"]${staticSpec.replace('.', '\\.')}['"]`, 'm').test(indexSource),
+      `locales/index.ts must not statically import ${staticSpec}`,
+    );
+  }
+  for (const lang of REQUIRED_LOCALES) {
+    const first = await loadLocale(lang);
+    const second = await loadLocale(lang);
+    assert.strictEqual(first, second, `loadLocale('${lang}') must return cached reference on subsequent calls`);
+    assert.strictEqual(getLoadedTranslations(lang), first, `getLoadedTranslations('${lang}') must match loaded dict`);
+    assert.deepEqual(first, translations[lang], `Dynamically loaded '${lang}' must match static dictionary`);
+  }
+  console.log('✓ Dynamic locale code-splitting, caching, and zero static imports verified across all 4 locales');
+}
+
+verifyDynamicLocaleLoading().then(() => {
+  console.log('--- ALL i18n VERIFICATION CHECKS PASSED SUCCESSFULLY! ---');
+}).catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
