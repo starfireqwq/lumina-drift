@@ -259,12 +259,20 @@ import { FilterSplitOverlay } from './FilterSplitOverlay';
 import { FilterSplitView, filterSplit, useFilterSplit } from '../engine/filterSplit';
 import { sampleHistogramSource, type HistogramSample } from '../engine/color/histogram';
 import { loadPaperTexture, usePaperTexture } from '../engine/paperTexture';
-import { chunkTilesForStreaming, isPaperTextureVisible } from '@atelier/shared';
+import {
+  chunkTilesForStreaming,
+  createEmptyStoryboard,
+  isPaperTextureVisible,
+  normalizeStoryboardDocument,
+  planApplyStoryboardToTimeline,
+  type StoryboardDocument,
+} from '@atelier/shared';
+import { StoryboardStore } from '../services/storyboardStore';
 import { getEffectivePaperColor, readLayerColorPreferences, resolveInheritedCelColorMeta, updateColorOverrides } from '../utils/layerColorDisplay';
 import { getUserColor } from '../utils/userColors';
 import {
   AnimationEngine, AnimationTrack, animationDisplay, BLANK_CEL_NAME, celEntriesOf, celInsertAt, celLayerOf, celOfLayer, entryIndexAt, entryStart, exportSegments, findAdjacentKeyframe, frameSignature, isAnimationFolder, MAX_HOLD, MAX_TIMELINE_FRAMES, movedByKeyframes,
-  normalizeTimelineLabels, placeEntries, planMergeTrackClips, planMoveTrackClip, planRepeatCels, planSequentialCelRenames, planSplitTrackClip, trackLength, upsertTransformKeyframe,
+  normalizeTimelineLabels, placeEntries, planBatchMoveTrackClips, planMergeTrackClips, planMoveTrackClip, planRepeatCels, planSequentialCelRenames, planSplitTrackClip, planTrimTrackClip, trackLength, upsertTransformKeyframe,
   drawingStops, FLIP_SCRUB_SPAN, FLIP_SCRUB_STEP_PX, onionNeighbour, scrubStopIndex,
   type LightTableDisplayItem,
 } from '../engine/AnimationEngine';
@@ -394,6 +402,8 @@ const PuppetWarpOverlay = lazy(() => import('./PuppetWarpOverlay').then((m) => (
 const TextCanvasEditor = lazy(() => import('./TextCanvasEditor').then((m) => ({ default: m.TextCanvasEditor })));
 const ComicStudioOverlay = lazy(() => import('./ComicStudioOverlay').then((m) => ({ default: m.ComicStudioOverlay })));
 const AnimationTimelineBar = lazy(() => import('./AnimationTimelineBar').then((m) => ({ default: m.AnimationTimelineBar })));
+const StoryboardPanel = lazy(() => import('./StoryboardPanel').then((m) => ({ default: m.StoryboardPanel })));
+const XSheetDrawer = lazy(() => import('./XSheetDrawer').then((m) => ({ default: m.XSheetDrawer })));
 const CameraFrameOverlay = lazy(() => import('./CameraFrameOverlay').then((m) => ({ default: m.CameraFrameOverlay })));
 const CameraToolWindow = lazy(() => import('./CameraToolWindow').then((m) => ({ default: m.CameraToolWindow })));
 const LightTableWindow = lazy(() => import('./LightTableWindow').then((m) => ({ default: m.LightTableWindow })));
@@ -946,6 +956,44 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   const animProTextRef = useRef(t.animPro);
   animProTextRef.current = t.animPro;
   const [audioWindowOpen, setAudioWindowOpen] = useState(false);
+  const [storyboardOpen, setStoryboardOpen] = useState(false);
+  const [xsheetOpen, setXsheetOpen] = useState(false);
+  const [storyboardDoc, setStoryboardDoc] = useState<StoryboardDocument>(() =>
+    createEmptyStoryboard(24, canvas?.title || ''),
+  );
+  useEffect(() => {
+    const activeCanvasId = canvas?.id;
+    const activeCanvasTitle = canvas?.title || '';
+    if (!activeCanvasId) return;
+    let active = true;
+    const defaultFps = animEngineRef.current?.getFps() ?? 24;
+    void StoryboardStore.load(activeCanvasId, defaultFps).then((loaded) => {
+      if (!active) return;
+      if (loaded) {
+        setStoryboardDoc(loaded);
+        return;
+      }
+      const fromFolder = layersRef.current.find((l) => l.layerType === 'group' && l.meta?.animation?.storyboard)
+        ?.meta?.animation?.storyboard;
+      const normalized = normalizeStoryboardDocument(fromFolder, defaultFps);
+      setStoryboardDoc(normalized ?? createEmptyStoryboard(defaultFps, activeCanvasTitle));
+    });
+    const unsub = StoryboardStore.subscribe((changedCanvasId, nextDoc) => {
+      if (!active || changedCanvasId !== activeCanvasId) return;
+      if (nextDoc) setStoryboardDoc(nextDoc);
+    });
+    return () => {
+      active = false;
+      unsub();
+    };
+  }, [canvas?.id, canvas?.title]);
+  const updateStoryboardDoc = useCallback(
+    (next: StoryboardDocument) => {
+      setStoryboardDoc(next);
+      if (canvas?.id) void StoryboardStore.save(canvas.id, next);
+    },
+    [canvas?.id],
+  );
   const [audioScrubEnabled, setAudioScrubEnabled] = useState(true);
   const audioScrubEnabledRef = useRef(true);
   audioScrubEnabledRef.current = audioScrubEnabled;
@@ -7032,6 +7080,167 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       onUpdateLayerProps?.(layer.id, { meta: nextMeta });
     }
   };
+  /** Batch-shift multiple selected clips on the same animation track */
+  const batchMoveAnimationTrackClips = (folderId: string, clipIndices: number[], delta: number) => {
+    if (canvasBusyLock.isLocked()) return;
+    const ls = layersRef.current;
+    const entries = celEntriesOf(ls, folderId);
+    const plan = planBatchMoveTrackClips(entries, clipIndices, delta);
+    if (!plan) return;
+    for (const u of plan.updates) {
+      const layer = ls.find((l) => l.id === u.entryId);
+      if (!layer || !canManageLayer(layer)) {
+        return warn('這個片段包含其他畫師的影格，無法整體移動。');
+      }
+    }
+    for (const u of plan.updates) {
+      const layer = ls.find((l) => l.id === u.entryId);
+      if (!layer) continue;
+      const nextCel: NonNullable<LayerMeta['cel']> = { ...layer.meta?.cel };
+      if (u.gapBefore > 0) nextCel.gapBefore = u.gapBefore;
+      else delete nextCel.gapBefore;
+      if (u.ensureClipBreak) nextCel.clipBreak = true;
+      const nextMeta: LayerMeta = { ...layer.meta };
+      if (Object.keys(nextCel).length > 0) nextMeta.cel = nextCel;
+      else delete nextMeta.cel;
+      onUpdateLayerProps?.(layer.id, { meta: nextMeta });
+    }
+  };
+  /** Non-destructively trim the start or end edge of a track clip */
+  const trimAnimationTrackClip = (folderId: string, clipIndex: number, edge: 'start' | 'end', delta: number) => {
+    if (canvasBusyLock.isLocked()) return;
+    const ls = layersRef.current;
+    const entries = celEntriesOf(ls, folderId);
+    const plan = planTrimTrackClip(entries, clipIndex, edge, delta);
+    if (!plan) return;
+    for (const u of plan.entryUpdates) {
+      const layer = ls.find((l) => l.id === u.entryId);
+      if (!layer || !canManageLayer(layer)) {
+        return warn('這個片段包含其他畫師的影格，無法修剪片段。');
+      }
+    }
+    for (const u of plan.entryUpdates) {
+      const layer = ls.find((l) => l.id === u.entryId);
+      if (!layer) continue;
+      const nextCel: NonNullable<LayerMeta['cel']> = { ...layer.meta?.cel };
+      if (u.hold !== undefined) nextCel.hold = u.hold;
+      if (u.gapBefore !== undefined) {
+        if (u.gapBefore > 0) nextCel.gapBefore = u.gapBefore;
+        else delete nextCel.gapBefore;
+      }
+      if (u.ensureClipBreak) nextCel.clipBreak = true;
+      const nextMeta: LayerMeta = { ...layer.meta };
+      if (Object.keys(nextCel).length > 0) nextMeta.cel = nextCel;
+      else delete nextMeta.cel;
+      onUpdateLayerProps?.(layer.id, { meta: nextMeta });
+    }
+  };
+  /** Capture a 480px PNG preview of the current canvas for a storyboard cut thumbnail */
+  const captureCanvasForStoryboard = useCallback(async (): Promise<string | null> => {
+    const lm = layerManagerRef.current;
+    if (!lm) return null;
+    try {
+      return await lm.getCanvasThumbnailAsync(480, { mimeType: 'image/png' });
+    } catch {
+      return null;
+    }
+  }, []);
+  /** One-click apply Storyboard cuts to Timeline (Shot Markers + Animation Folder clips + optional rough sketches) */
+  const applyStoryboardToTimeline = async (
+    doc: StoryboardDocument,
+    opts: { importSketches: boolean; replaceMarkers: boolean },
+  ) => {
+    if (!canvas || !onCreateLayer || doc.cuts.length === 0 || canvasBusyLock.isLocked()) return;
+    const plan = planApplyStoryboardToTimeline(doc);
+    const busy = canvasBusyLock.acquire({
+      reason: 'image-import',
+      messageKey: 'imageImport',
+      progress: 5,
+      detail: `0/${plan.clips.length}`,
+      timeoutMs: 30_000,
+    });
+    try {
+      const folderMeta: LayerMeta = {
+        animation: {
+          fps: plan.fps,
+          length: plan.totalFrames,
+          ...(opts.replaceMarkers ? { labels: plan.labels } : {}),
+        },
+      };
+      const folder = await onCreateLayer(
+        `${t.storyboard.openPanel} (${plan.clips.length})`,
+        'normal',
+        'group',
+        null,
+        null,
+        { meta: folderMeta, select: false },
+      );
+      if (!folder) return;
+
+      let prevId: string | null = folder.id;
+      const stampedJobs: Promise<unknown>[] = [];
+      for (let i = 0; i < plan.clips.length; i++) {
+        const clip = plan.clips[i];
+        busy.update({
+          progress: Math.round(((i + 0.4) / plan.clips.length) * 90) + 5,
+          detail: `${clip.cutNumber} (${i + 1}/${plan.clips.length})`,
+        });
+        const celMeta: LayerMeta = {
+          cel: {
+            hold: clip.durationFrames,
+            ...(i > 0 ? { clipBreak: true } : {}),
+            ...(clip.note ? { note: clip.note } : {}),
+          },
+          ...(clip.colorTag ? { paletteColor: clip.colorTag } : {}),
+        };
+        const created = await onCreateLayer(
+          clip.cutNumber,
+          'normal',
+          'raster',
+          prevId,
+          folder.id,
+          { meta: celMeta, select: i === 0 },
+        );
+        if (!created) continue;
+        prevId = created.id;
+
+        if (opts.importSketches && clip.thumbnailDataUrl) {
+          const item = await waitForLayerItem(created.id);
+          if (item && layerManagerRef.current) {
+            const img = await new Promise<HTMLImageElement | null>((resolve) => {
+              const el = new Image();
+              el.onload = () => resolve(el);
+              el.onerror = () => resolve(null);
+              el.src = clip.thumbnailDataUrl!;
+            });
+            if (img && img.naturalWidth > 0 && img.naturalHeight > 0) {
+              const scale = Math.min(canvas.width / img.naturalWidth, canvas.height / img.naturalHeight);
+              const drawW = Math.max(1, Math.round(img.naturalWidth * scale));
+              const drawH = Math.max(1, Math.round(img.naturalHeight * scale));
+              const off = document.createElement('canvas');
+              off.width = drawW;
+              off.height = drawH;
+              const ctx = off.getContext('2d');
+              if (ctx) {
+                ctx.drawImage(img, 0, 0, drawW, drawH);
+                const x = Math.max(0, Math.round((canvas.width - drawW) / 2));
+                const y = Math.max(0, Math.round((canvas.height - drawH) / 2));
+                stampedJobs.push(stampImportedImage(created, off, x, y));
+              }
+            }
+          }
+        }
+      }
+      if (stampedJobs.length > 0) {
+        await Promise.allSettled(stampedJobs);
+      }
+      setIsAnimationTimelineOpen(true);
+      animEngineRef.current?.setFps(plan.fps);
+      animEngineRef.current?.goTo(0);
+    } finally {
+      busy.release();
+    }
+  };
   /** Split a track clip at `frame` (CSP-style "Split Clip") */
   const splitAnimationTrackClip = async (folderId: string, frame: number) => {
     const ls = layersRef.current;
@@ -10807,6 +11016,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                   setCameraWindowOpen(false);
                   setLightWindowOpen(false);
                   setAudioWindowOpen(false);
+                  setXsheetOpen(false);
                   setLightCanvasDragMode(false);
                   setIsAnimationTimelineOpen(false);
                 }}
@@ -10836,6 +11046,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                 }}
                 onPlaceEntries={placeAnimationEntries}
                 onMoveTrackClip={moveAnimationTrackClip}
+                onBatchMoveTrackClips={batchMoveAnimationTrackClips}
+                onTrimTrackClip={trimAnimationTrackClip}
                 onSplitTrackClip={(folderId, frame) => void splitAnimationTrackClip(folderId, frame)}
                 onMergeTrackClips={mergeAnimationTrackClips}
                 celPaletteColors={animCelPaletteColors}
@@ -10887,13 +11099,61 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                 onToggleAudioScrub={() => setAudioScrubEnabled((v) => !v)}
                 onToggleAudioMute={toggleAudioTrackMute}
                 onUpdateAudioTrack={updateAudioTrack}
+                storyboardOpen={storyboardOpen}
+                storyboardCutCount={storyboardDoc.cuts.length}
+                onToggleStoryboard={() => setStoryboardOpen((v) => !v)}
+                xsheetOpen={xsheetOpen}
+                onToggleXSheet={() => setXsheetOpen((v) => !v)}
               />
             </Suspense>
           )}
-          {isAnimationTimelineOpen && (cameraWindowOpen || lightWindowOpen || audioWindowOpen) && (
+          {storyboardOpen && (
+            <Suspense fallback={null}>
+              <StoryboardPanel
+                open={storyboardOpen}
+                doc={storyboardDoc}
+                onChange={updateStoryboardDoc}
+                onClose={() => setStoryboardOpen(false)}
+                canvasTitle={canvas.title}
+                onCaptureCanvas={captureCanvasForStoryboard}
+                onApplyToTimeline={applyStoryboardToTimeline}
+                onStartAudio={(startFrame, fpsVal, endFrame) => {
+                  const items = audioLayersRef.current
+                    .filter((l) => l.isVisible && l.meta?.audio)
+                    .map((l) => ({ layerId: l.id, meta: normalizeAudioTrackMeta(l.meta!.audio) }));
+                  void audioPlayerRef.current?.startPlayback(items, startFrame, fpsVal, endFrame);
+                }}
+                onStopAudio={() => {
+                  audioPlayerRef.current?.stopPlayback();
+                }}
+                hasAudioTracks={audioLayers.length > 0}
+                onNotify={(msg) => warn(msg, 2400)}
+              />
+            </Suspense>
+          )}
+          {isAnimationTimelineOpen && (cameraWindowOpen || lightWindowOpen || audioWindowOpen || xsheetOpen) && (
             <WorkspaceAnimRuntimeConsumer>
               {({ animFrame }) => (
                 <>
+                  {xsheetOpen && (
+                    <Suspense fallback={null}>
+                      <XSheetDrawer
+                        open={xsheetOpen}
+                        onClose={() => setXsheetOpen(false)}
+                        tracks={animTracks}
+                        activeFolderId={animFolder?.id ?? null}
+                        currentFrame={animFrame}
+                        totalFrames={animTimelineLength}
+                        fps={animationEngine?.getFps() ?? 24}
+                        labels={animFolder?.meta?.animation?.labels}
+                        editableEntryIds={new Set(animTracks.flatMap((tr) => tr.entries).filter((e) => { const l = layers.find((x) => x.id === e.id); return Boolean(l && canManageLayer(l)); }).map((e) => e.id))}
+                        onSelectCell={selectAnimationCell}
+                        onUpdateCelMeta={updateAnimationCelMeta}
+                        onRenameInOrder={renameAnimationCelsInOrder}
+                        canvasTitle={canvas.title}
+                      />
+                    </Suspense>
+                  )}
                   {cameraWindowOpen && (
                     <Suspense fallback={null}>
                       <CameraToolWindow

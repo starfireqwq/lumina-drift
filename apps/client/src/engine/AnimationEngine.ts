@@ -77,6 +77,38 @@ export interface MergeClipPlan {
   removeRightEntryId?: string;
 }
 
+export interface ClipTrimEntryUpdate {
+  entryId: string;
+  hold?: number;
+  gapBefore?: number;
+  ensureClipBreak?: boolean;
+}
+
+export interface ClipTrimPlan {
+  clampedDelta: number;
+  entryUpdates: ClipTrimEntryUpdate[];
+}
+
+export interface XSheetCell {
+  folderId: string;
+  kind: 'start' | 'hold' | 'blank' | 'empty';
+  entryId: string | null;
+  label: string;
+  mark?: CelMark;
+  note?: string;
+  isRef: boolean;
+  hold: number;
+}
+
+export interface XSheetRow {
+  frame: number;
+  frameNumber: number;
+  secFrame: string;
+  isSecondBoundary: boolean;
+  markerText: string | null;
+  cells: XSheetCell[];
+}
+
 export interface AnimationTrack {
   folderId: string;
   name: string;
@@ -630,6 +662,305 @@ export function planMergeTrackClips(
         }
       : null),
   };
+}
+
+/**
+ * Plans batch-moving multiple selected track clips on the same track horizontally by `rawDelta` frames.
+ * Preserves relative spacing within contiguous selected clip runs and avoids overlapping unselected clips.
+ */
+export function planBatchMoveTrackClips(
+  entries: ReadonlyArray<CelEntry>,
+  clipIndices: ReadonlyArray<number>,
+  rawDelta: number,
+): { clampedDelta: number; updates: ClipMoveUpdate[] } | null {
+  const clips = trackClipsOf(entries);
+  if (clips.length === 0) return null;
+  const uniqueSorted = [...new Set(clipIndices.filter((i) => Number.isInteger(i) && i >= 0 && i < clips.length))].sort(
+    (a, b) => a - b,
+  );
+  if (uniqueSorted.length === 0) return null;
+  if (uniqueSorted.length === 1) {
+    return planMoveTrackClip(entries, uniqueSorted[0], rawDelta);
+  }
+  const rounded = Math.round(rawDelta);
+  if (!Number.isFinite(rounded) || rounded === 0) return null;
+
+  // Group contiguous selected clip indices into runs
+  const runs: Array<{ start: number; end: number }> = [];
+  for (const idx of uniqueSorted) {
+    const prev = runs[runs.length - 1];
+    if (prev && idx === prev.end + 1) prev.end = idx;
+    else runs.push({ start: idx, end: idx });
+  }
+
+  let clampedDelta = rounded;
+  if (clampedDelta < 0) {
+    let minAllowed = -MAX_TIMELINE_FRAMES;
+    for (const run of runs) {
+      const origGap = entries[clips[run.start].startIndex].gapBefore ?? 0;
+      minAllowed = Math.max(minAllowed, -origGap);
+    }
+    clampedDelta = Math.max(minAllowed, clampedDelta);
+  } else {
+    const lastEnd = clips[clips.length - 1].endFrame;
+    const slack = Math.max(0, MAX_TIMELINE_FRAMES - lastEnd);
+    // Count how many runs could push the tail when right gaps are smaller than delta
+    const maxPerRun = runs.length > 0 ? Math.floor(slack / runs.length) : slack;
+    let maxAllowed = slack;
+    if (runs.length > 1) {
+      // Exact upper bound: sum of max(0, d - nextGap_i) <= slack
+      let d = clampedDelta;
+      while (d > 0) {
+        let addedSpan = 0;
+        for (const run of runs) {
+          const nextClip = clips[run.end + 1];
+          const nextGap = nextClip ? (entries[nextClip.startIndex].gapBefore ?? 0) : 0;
+          addedSpan += Math.max(0, d - nextGap);
+        }
+        if (addedSpan <= slack) break;
+        d = Math.max(maxPerRun, d - Math.ceil((addedSpan - slack) / runs.length));
+        if (d <= 0) {
+          d = 0;
+          break;
+        }
+      }
+      maxAllowed = d;
+    }
+    clampedDelta = Math.min(clampedDelta, maxAllowed);
+  }
+
+  if (clampedDelta === 0) return null;
+
+  const updatesById = new Map<string, ClipMoveUpdate>();
+  const setUpdate = (u: ClipMoveUpdate) => {
+    const existing = updatesById.get(u.entryId);
+    if (existing) {
+      existing.gapBefore = u.gapBefore;
+      if (u.ensureClipBreak) existing.ensureClipBreak = true;
+    } else {
+      updatesById.set(u.entryId, { ...u });
+    }
+  };
+
+  for (const run of runs) {
+    const firstEntry = entries[clips[run.start].startIndex];
+    const origGap = firstEntry.gapBefore ?? 0;
+    const nextClip = clips[run.end + 1];
+
+    if (clampedDelta < 0) {
+      setUpdate({ entryId: firstEntry.id, gapBefore: Math.max(0, origGap + clampedDelta) });
+      if (nextClip) {
+        const nextEntry = entries[nextClip.startIndex];
+        const nextGap = nextEntry.gapBefore ?? 0;
+        setUpdate({
+          entryId: nextEntry.id,
+          gapBefore: nextGap - clampedDelta,
+          ensureClipBreak: true,
+        });
+      }
+    } else {
+      setUpdate({ entryId: firstEntry.id, gapBefore: origGap + clampedDelta });
+      if (nextClip) {
+        const nextEntry = entries[nextClip.startIndex];
+        const nextGap = nextEntry.gapBefore ?? 0;
+        if (nextGap > 0) {
+          const consumed = Math.min(nextGap, clampedDelta);
+          setUpdate({
+            entryId: nextEntry.id,
+            gapBefore: nextGap - consumed,
+            ensureClipBreak: true,
+          });
+        }
+      }
+    }
+  }
+
+  return { clampedDelta, updates: [...updatesById.values()] };
+}
+
+/**
+ * Plans non-destructively trimming the start or end of a track clip by `rawDelta` frames.
+ * - `edge === 'start'`: adjusts first cel's `gapBefore` and `hold` without shifting later cels/clips.
+ * - `edge === 'end'`: adjusts last cel's `hold` and compensates following clip's `gapBefore` when present.
+ */
+export function planTrimTrackClip(
+  entries: ReadonlyArray<CelEntry>,
+  clipIndex: number,
+  edge: 'start' | 'end',
+  rawDelta: number,
+): ClipTrimPlan | null {
+  const clips = trackClipsOf(entries);
+  if (clipIndex < 0 || clipIndex >= clips.length) return null;
+  const rounded = Math.round(rawDelta);
+  if (!Number.isFinite(rounded) || rounded === 0) return null;
+  const clip = clips[clipIndex];
+
+  if (edge === 'start') {
+    const firstEntry = entries[clip.startIndex];
+    const origGap = firstEntry.gapBefore ?? 0;
+    const minDelta = -Math.min(origGap, MAX_HOLD - firstEntry.hold);
+    const maxDelta = Math.max(0, firstEntry.hold - 1);
+    const clampedDelta = Math.max(minDelta, Math.min(maxDelta, rounded));
+    if (clampedDelta === 0) return null;
+    return {
+      clampedDelta,
+      entryUpdates: [
+        {
+          entryId: firstEntry.id,
+          hold: firstEntry.hold - clampedDelta,
+          gapBefore: origGap + clampedDelta,
+        },
+      ],
+    };
+  }
+
+  // edge === 'end'
+  const lastEntry = entries[clip.endIndex];
+  const nextClip = clips[clipIndex + 1];
+  const minDelta = -(lastEntry.hold - 1);
+  const maxDelta = Math.min(MAX_HOLD - lastEntry.hold, Math.max(0, MAX_TIMELINE_FRAMES - clip.endFrame));
+  const clampedDelta = Math.max(minDelta, Math.min(maxDelta, rounded));
+  if (clampedDelta === 0) return null;
+
+  const entryUpdates: ClipTrimEntryUpdate[] = [
+    {
+      entryId: lastEntry.id,
+      hold: lastEntry.hold + clampedDelta,
+    },
+  ];
+
+  if (nextClip) {
+    const nextEntry = entries[nextClip.startIndex];
+    const nextGap = nextEntry.gapBefore ?? 0;
+    if (clampedDelta < 0) {
+      entryUpdates.push({
+        entryId: nextEntry.id,
+        gapBefore: nextGap - clampedDelta,
+        ensureClipBreak: true,
+      });
+    } else if (nextGap > 0) {
+      const consumed = Math.min(nextGap, clampedDelta);
+      entryUpdates.push({
+        entryId: nextEntry.id,
+        gapBefore: nextGap - consumed,
+        ensureClipBreak: true,
+      });
+    }
+  }
+
+  return { clampedDelta, entryUpdates };
+}
+
+/**
+ * Builds vertical Exposure Sheet (X-Sheet) rows synchronized with timeline tracks and shot markers.
+ */
+export function buildXSheetRows(
+  tracks: ReadonlyArray<AnimationTrack>,
+  totalFrames: number,
+  fps: number,
+  labels?: ReadonlyArray<TimelineLabel>,
+): XSheetRow[] {
+  const safeFps = Math.max(1, Math.round(fps || 24));
+  const safeTotal = Math.max(1, Math.min(MAX_TIMELINE_FRAMES, Math.round(totalFrames || 1)));
+  const markerMap = new Map<number, string>();
+  for (const label of normalizeTimelineLabels(labels)) {
+    markerMap.set(label.frame, label.text);
+  }
+
+  // Precompute frame -> cell lookup per track in O(totalEntries + totalFrames)
+  const trackFrameMaps = tracks.map((track) => {
+    const map = new Map<number, XSheetCell>();
+    let cursor = 0;
+    for (const entry of track.entries) {
+      cursor += entry.gapBefore ?? 0;
+      const start = cursor;
+      const end = Math.min(safeTotal, start + entry.hold);
+      for (let f = start; f < end; f++) {
+        const isFirst = f === start;
+        const kind: XSheetCell['kind'] = entry.blank
+          ? isFirst
+            ? 'blank'
+            : 'hold'
+          : isFirst
+            ? 'start'
+            : 'hold';
+        map.set(f, {
+          folderId: track.folderId,
+          kind,
+          entryId: entry.id,
+          label: isFirst ? (entry.blank ? BLANK_CEL_NAME : entry.label) : '│',
+          mark: isFirst ? entry.mark : undefined,
+          note: isFirst ? entry.note : undefined,
+          isRef: entry.ref !== undefined && !entry.blank,
+          hold: entry.hold,
+        });
+      }
+      cursor += entry.hold;
+    }
+    return map;
+  });
+
+  const rows: XSheetRow[] = [];
+  for (let f = 0; f < safeTotal; f++) {
+    const sec = Math.floor(f / safeFps);
+    const rem = f % safeFps;
+    const secFrame = `${sec}+${String(rem).padStart(2, '0')}`;
+    const cells: XSheetCell[] = tracks.map((track, tIdx) => {
+      const hit = trackFrameMaps[tIdx].get(f);
+      if (hit) return hit;
+      return {
+        folderId: track.folderId,
+        kind: 'empty',
+        entryId: null,
+        label: '',
+        isRef: false,
+        hold: 0,
+      };
+    });
+    rows.push({
+      frame: f,
+      frameNumber: f + 1,
+      secFrame,
+      isSecondBoundary: rem === 0,
+      markerText: markerMap.get(f) ?? null,
+      cells,
+    });
+  }
+  return rows;
+}
+
+/**
+ * Exports a UTF-8 CSV Exposure Sheet (X-Sheet) from timeline tracks.
+ */
+export function buildXSheetCsv(
+  tracks: ReadonlyArray<AnimationTrack>,
+  totalFrames: number,
+  fps: number,
+  labels?: ReadonlyArray<TimelineLabel>,
+  includeBom = true,
+): string {
+  const rows = buildXSheetRows(tracks, totalFrames, fps, labels);
+  const esc = (v: string) => {
+    const s = /^[=+\-@\t]/.test(v) ? `'${v}` : v;
+    return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  };
+  const header = ['Frame', 'Time (s+f)', 'Marker', ...tracks.map((tr) => tr.name)];
+  const lines = [header.map(esc).join(',')];
+  for (const row of rows) {
+    const line = [
+      String(row.frameNumber),
+      row.secFrame,
+      row.markerText ?? '',
+      ...row.cells.map((c) => {
+        if (c.kind === 'empty') return '';
+        const markBadge = c.mark === 'key' ? ' ○' : c.mark === 'inbetween' ? ' ●' : '';
+        return `${c.label}${markBadge}`;
+      }),
+    ];
+    lines.push(line.map(esc).join(','));
+  }
+  const body = lines.join('\r\n');
+  return includeBom ? `\uFEFF${body}` : body;
 }
 
 /** The animation cel holding a layer (the layer itself, or the cel folder it sits in) */

@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import {
   drawingStops, scrubStopIndex,
   AnimationEngine, AnimationTrack, MAX_FLIP_SPAN, MAX_HOLD, MAX_ONION, MAX_TIMELINE_FRAMES, ONION_MODES, OnionSkinConfig, TIMELINE_SLACK, celLayerOf, entryIndexAt, entryStart,
-  formatTimecode, parseTimecode, planMergeTrackClips, planMoveTrackClip, planRepeatCels, planSplitTrackClip, removeTimelineLabel, trackClipsOf, trackLength, upsertTimelineLabel, upsertTransformKeyframe, removeTransformKeyframe, type AnimationClip, type OnionMode, type TimecodeMode,
+  formatTimecode, parseTimecode, planBatchMoveTrackClips, planMergeTrackClips, planMoveTrackClip, planRepeatCels, planSplitTrackClip, planTrimTrackClip, removeTimelineLabel, trackClipsOf, trackLength, upsertTimelineLabel, upsertTransformKeyframe, removeTransformKeyframe, type AnimationClip, type OnionMode, type TimecodeMode,
 } from '../engine/AnimationEngine';
 import {
   clearLightTable,
@@ -35,8 +35,8 @@ import {
   type TransformKeyframe,
 } from '@atelier/shared';
 import {
-  Camera, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Copy, Download, Eye, EyeOff, Film, Folder, Headphones, Lamp, Link2, ListOrdered, Loader2, MessageSquare, Minus, Music, Pause, Play, Plus,
-  Repeat, Repeat2, Scissors, SkipBack, SkipForward, SlidersHorizontal, Tag, Trash2, Users, Volume2, VolumeX, X,
+  Camera, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Clapperboard, Copy, Download, Eye, EyeOff, Film, Folder, Headphones, Lamp, Link2, ListOrdered, Loader2, MessageSquare, Minus, Music, Pause, Play, Plus,
+  Repeat, Repeat2, Scissors, SkipBack, SkipForward, SlidersHorizontal, TableProperties, Tag, Trash2, Users, Volume2, VolumeX, X,
 } from 'lucide-react';
 import { AtelierModal, modalButton } from './AtelierModal';
 import { AtelierSwitch } from './AtelierSwitch';
@@ -120,6 +120,10 @@ interface AnimationTimelineBarProps {
   onPlaceEntries: (entryIds: string[], folderId: string, delta: number) => void;
   /** Drag an entire animation folder clip (or the whole unsplit animation folder) left/right on the timeline */
   onMoveTrackClip?: (folderId: string, clipIndex: number, delta: number) => void;
+  /** Batch-shift multiple selected clips on the same track */
+  onBatchMoveTrackClips?: (folderId: string, clipIndices: number[], delta: number) => void;
+  /** Trim the start or end edge of a track clip non-destructively */
+  onTrimTrackClip?: (folderId: string, clipIndex: number, edge: 'start' | 'end', delta: number) => void;
   /** Split a track clip at `frame` into two independently draggable clips (CSP-style) */
   onSplitTrackClip?: (folderId: string, frame: number) => void;
   /** Merge a split clip with its preceding clip */
@@ -204,6 +208,12 @@ interface AnimationTimelineBarProps {
   onToggleAudioScrub?: () => void;
   onToggleAudioMute?: (layerId: string) => void;
   onUpdateAudioTrack?: (layerId: string, patch: { name?: string; meta: AudioTrackMeta }) => void;
+  /** Phase 3: Storyboard & X-Sheet drawer toggles */
+  storyboardOpen?: boolean;
+  storyboardCutCount?: number;
+  onToggleStoryboard?: () => void;
+  xsheetOpen?: boolean;
+  onToggleXSheet?: () => void;
 }
 
 const TRACK_LABEL_WIDTH = 96;
@@ -246,7 +256,7 @@ const AnimThumbImg: React.FC<{
 export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.memo(({
   engine, isOpen, onClose, tracks, activeFolderId, thumbnails = EMPTY_THUMBS, subscribeThumbnails, getThumbnailsSnapshot, ownerNames, can,
   onCreateFolder, onAddFrame, onDuplicateFrame, onReuseCel, onAddBlank, onKeyframePanelChange, onDeleteFrame, onMoveFrame, onSetHold, onUpdateCelMeta, onUpdateLabels, onRepeatEntries, onRenameInOrder, onJumpKeyframe, onToggleShared, onFpsChange,
-  onSelectCell, planExport, planCelExport, onPlaceEntries, onMoveTrackClip, onSplitTrackClip, onMergeTrackClips, celPaletteColors, onCopyEntries, onPasteEntries, onSetEntryHold, ripple, onToggleRipple,
+  onSelectCell, planExport, planCelExport, onPlaceEntries, onMoveTrackClip, onBatchMoveTrackClips, onTrimTrackClip, onSplitTrackClip, onMergeTrackClips, celPaletteColors, onCopyEntries, onPasteEntries, onSetEntryHold, ripple, onToggleRipple,
   timelineLength, lengthIsSet, onSetLength, lightTable, onUpdateLightTable,
   pegEdit = false, onPegEditChange, pegSide = 'prev', onPegSideChange,
   activeLayer, canvasWidth = 1920, canvasHeight = 1080, onUpdateLayerKeyframes,
@@ -254,18 +264,22 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
   cameraLayer = null, cameraWindowOpen = false, onToggleCameraWindow, cameraPreviewActive = false, onToggleCameraPreview,
   lightWindowOpen = false, onToggleLightWindow,
   audioLayers = [], audioAssetSummaries = {}, audioWindowOpen = false, onToggleAudioWindow, audioScrubEnabled = false, onToggleAudioScrub, onToggleAudioMute, onUpdateAudioTrack,
+  storyboardOpen = false, storyboardCutCount = 0, onToggleStoryboard,
+  xsheetOpen = false, onToggleXSheet,
 }) => {
   const { t } = useI18n();
   const busyLocked = useIsCanvasBusyLocked();
   const isPhone = usePhoneLayout();
   const trackLabelWidth = isPhone ? 72 : TRACK_LABEL_WIDTH;
   const [phoneDrawerOpen, setPhoneDrawerOpen] = useState(false);
-  // Drag a cel (or the selected cels), drag a cel's right edge to change hold, or drag a track clip bar to move the whole clip/folder
+  // Multi-selected clips for batch shift (Ctrl/Cmd+click clip header)
+  const [selectedClips, setSelectedClips] = useState<{ folderId: string; indices: Set<number> } | null>(null);
+  // Drag a cel (or the selected cels), drag a cel's right edge to change hold, drag clip(s), or trim clip start/end
   const [drag, setDrag] = useState<null | {
-    entryId: string; ids: string[]; fromFolderId: string; mode: 'move' | 'hold' | 'clip'; startX: number; startY: number; started: boolean;
+    entryId: string; ids: string[]; fromFolderId: string; mode: 'move' | 'hold' | 'clip' | 'trim'; startX: number; startY: number; started: boolean;
     /** Frame under the pointer when the drag began; the cels/clip move by (frame under the pointer − this) */
     downFrame: number; folderId: string; delta: number; hold: number; origHold: number; origStart: number;
-    clipIndex: number; clipStartFrame: number; clipEndFrame: number;
+    clipIndex: number; clipIndices?: number[]; trimEdge?: 'start' | 'end'; clipStartFrame: number; clipEndFrame: number;
   }>(null);
   const rootRef = useRef<HTMLDivElement>(null);
   // Multi-selection (one track): Ctrl / ⌘ / Shift + click, or the 多選 toggle on touch screens
@@ -440,7 +454,22 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
         else if (e.clientX < r.left + trackLabelWidth + 28) el.scrollLeft = Math.max(0, el.scrollLeft - CELL);
         const fromEntries = tracks.find((tr) => tr.folderId === d.fromFolderId)?.entries ?? [];
         const rawDelta = Math.floor(t) - d.downFrame;
-        const planned = planMoveTrackClip(fromEntries, d.clipIndex, rawDelta);
+        const batchIndices = d.clipIndices && d.clipIndices.length > 1 ? d.clipIndices : null;
+        const planned = batchIndices
+          ? planBatchMoveTrackClips(fromEntries, batchIndices, rawDelta)
+          : planMoveTrackClip(fromEntries, d.clipIndex, rawDelta);
+        const clampedDelta = planned ? planned.clampedDelta : 0;
+        setDrag({ ...d, started: true, delta: clampedDelta });
+        return;
+      }
+      if (d.mode === 'trim' && d.trimEdge) {
+        const el = gridRef.current!;
+        const r = el.getBoundingClientRect();
+        if (e.clientX > r.right - 28) el.scrollLeft += CELL;
+        else if (e.clientX < r.left + trackLabelWidth + 28) el.scrollLeft = Math.max(0, el.scrollLeft - CELL);
+        const fromEntries = tracks.find((tr) => tr.folderId === d.fromFolderId)?.entries ?? [];
+        const rawDelta = Math.round(t) - d.downFrame;
+        const planned = planTrimTrackClip(fromEntries, d.clipIndex, d.trimEdge, rawDelta);
         const clampedDelta = planned ? planned.clampedDelta : 0;
         setDrag({ ...d, started: true, delta: clampedDelta });
         return;
@@ -474,7 +503,17 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
       suppressClickRef.current = true;
       setTimeout(() => { suppressClickRef.current = false; }, 0);
       if (d.mode === 'clip') {
-        if (d.delta !== 0) onMoveTrackClip?.(d.fromFolderId, d.clipIndex, d.delta);
+        if (d.delta !== 0) {
+          if (d.clipIndices && d.clipIndices.length > 1 && onBatchMoveTrackClips) {
+            onBatchMoveTrackClips(d.fromFolderId, d.clipIndices, d.delta);
+          } else {
+            onMoveTrackClip?.(d.fromFolderId, d.clipIndex, d.delta);
+          }
+        }
+        return;
+      }
+      if (d.mode === 'trim' && d.trimEdge) {
+        if (d.delta !== 0) onTrimTrackClip?.(d.fromFolderId, d.clipIndex, d.trimEdge, d.delta);
         return;
       }
       if (d.mode === 'hold') {
@@ -491,7 +530,7 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onUp);
     };
-  }, [dragging, tracks, can.addableFolderIds, onPlaceEntries, onMoveTrackClip, onSetEntryHold, showLabelRow, showKfRow, trackLabelWidth]);
+  }, [dragging, tracks, can.addableFolderIds, onPlaceEntries, onMoveTrackClip, onBatchMoveTrackClips, onTrimTrackClip, onSetEntryHold, showLabelRow, showKfRow, trackLabelWidth]);
 
   // Dismiss cel context menu on outside click or Escape
   useEffect(() => {
@@ -545,10 +584,25 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
     if (busyLocked || e.button > 0) return;
     if (!can.editableEntryIds.has(clip.firstEntryId)) return;
     e.stopPropagation();
+    if (e.ctrlKey || e.metaKey) {
+      setSelectedClips((prev) => {
+        const next = new Set(prev && prev.folderId === track.folderId ? prev.indices : []);
+        if (next.has(clip.clipIndex)) next.delete(clip.clipIndex);
+        else next.add(clip.clipIndex);
+        return next.size > 0 ? { folderId: track.folderId, indices: next } : null;
+      });
+      suppressClickRef.current = true;
+      setTimeout(() => { suppressClickRef.current = false; }, 0);
+      return;
+    }
     const grid = gridRef.current;
     const downFrame = grid
       ? Math.floor((e.clientX - grid.getBoundingClientRect().left + grid.scrollLeft - trackLabelWidth) / CELL)
       : clip.startFrame;
+    const activeBatch =
+      selectedClips && selectedClips.folderId === track.folderId && selectedClips.indices.has(clip.clipIndex) && selectedClips.indices.size > 1
+        ? [...selectedClips.indices].sort((a, b) => a - b)
+        : undefined;
     setDrag({
       entryId: clip.firstEntryId,
       ids: clip.entryIds,
@@ -557,6 +611,39 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
       delta: 0,
       downFrame,
       mode: 'clip',
+      startX: e.clientX,
+      startY: e.clientY,
+      started: false,
+      hold: 1,
+      origHold: 1,
+      origStart: clip.startFrame,
+      clipIndex: clip.clipIndex,
+      clipIndices: activeBatch,
+      clipStartFrame: clip.startFrame,
+      clipEndFrame: clip.endFrame,
+    });
+  };
+
+  const startClipTrim = (e: React.PointerEvent, track: AnimationTrack, clip: AnimationClip, edge: 'start' | 'end') => {
+    if (busyLocked || e.button > 0) return;
+    const targetEntryId = edge === 'start' ? clip.firstEntryId : clip.entryIds[clip.entryIds.length - 1];
+    if (!targetEntryId || !can.editableEntryIds.has(targetEntryId)) return;
+    e.stopPropagation();
+    const grid = gridRef.current;
+    const downFrame = grid
+      ? Math.round((e.clientX - grid.getBoundingClientRect().left + grid.scrollLeft - trackLabelWidth) / CELL)
+      : edge === 'start'
+        ? clip.startFrame
+        : clip.endFrame;
+    setDrag({
+      entryId: targetEntryId,
+      ids: clip.entryIds,
+      fromFolderId: track.folderId,
+      folderId: track.folderId,
+      delta: 0,
+      downFrame,
+      mode: 'trim',
+      trimEdge: edge,
       startX: e.clientX,
       startY: e.clientY,
       started: false,
@@ -661,7 +748,9 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
       ? drag.origStart + drag.hold
       : drag.mode === 'clip'
         ? Math.max(0, drag.clipEndFrame + drag.delta)
-        : 0
+        : drag.mode === 'trim' && drag.trimEdge === 'end'
+          ? Math.max(0, drag.clipEndFrame + drag.delta)
+          : 0
     : 0;
   const shownLength = Math.min(MAX_TIMELINE_FRAMES, Math.max(length, dragEnd)) + TIMELINE_SLACK;
   const timeAt = (e: React.MouseEvent<HTMLElement>) => {
@@ -782,6 +871,33 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
             <span className="max-w-[8rem] truncate" title={active?.name}>{active?.name ?? t.animation.timeline}</span>
             {active?.shared && <span title={t.animation.sharedFolderTooltip} className="rounded bg-sky-500/20 px-1 text-[9px] text-sky-300">{t.animation.trackShared}</span>}
           </div>
+        )}
+        {onToggleStoryboard && !isPhone && (
+          <button
+            type="button"
+            data-testid="timeline-storyboard-btn"
+            onClick={onToggleStoryboard}
+            aria-pressed={storyboardOpen}
+            title={t.storyboard.title}
+            className={chip(storyboardOpen || storyboardCutCount > 0)}
+          >
+            <Clapperboard className="h-3.5 w-3.5" />
+            <span>{t.storyboard.openPanel}</span>
+            {storyboardCutCount > 0 && <span className="font-mono text-[10px]">{storyboardCutCount}</span>}
+          </button>
+        )}
+        {onToggleXSheet && !isPhone && (
+          <button
+            type="button"
+            data-testid="timeline-xsheet-btn"
+            onClick={onToggleXSheet}
+            aria-pressed={xsheetOpen}
+            title={t.xsheet.title}
+            className={chip(xsheetOpen)}
+          >
+            <TableProperties className="h-3.5 w-3.5" />
+            <span>{t.xsheet.openDrawer}</span>
+          </button>
         )}
         {hasTimelineContent && isPhone && (
           <>
@@ -1395,6 +1511,7 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
                 </button>
                 <button
                   type="button"
+                  data-testid="timeline-renumber-cels-btn"
                   disabled={!activeFolderId || realCels.length === 0}
                   title={t.animation.renameInOrderTooltip}
                   onClick={() => activeFolderId && onRenameInOrder(activeFolderId)}
@@ -1402,6 +1519,39 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
                 >
                   <ListOrdered className="h-3.5 w-3.5" />{t.animation.renameInOrder}
                 </button>
+                {selectedClips && selectedClips.indices.size >= 2 && onBatchMoveTrackClips && (
+                  <div
+                    data-testid="timeline-batch-clip-bar"
+                    className="flex shrink-0 items-center gap-1 rounded-md border border-amber-500/40 bg-amber-500/15 px-1.5 py-0.5 text-[10px] text-amber-200"
+                  >
+                    <span>{t.xsheet.batchSelectedCount.replace('{count}', String(selectedClips.indices.size))}</span>
+                    <button
+                      type="button"
+                      data-testid="timeline-batch-shift-left"
+                      onClick={() => onBatchMoveTrackClips(selectedClips.folderId, [...selectedClips.indices], -1)}
+                      className="rounded bg-neutral-900/80 px-1.5 py-0.5 hover:bg-neutral-800"
+                    >
+                      −1f
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="timeline-batch-shift-right"
+                      onClick={() => onBatchMoveTrackClips(selectedClips.folderId, [...selectedClips.indices], 1)}
+                      className="rounded bg-neutral-900/80 px-1.5 py-0.5 hover:bg-neutral-800"
+                    >
+                      +1f
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="timeline-batch-clear"
+                      onClick={() => setSelectedClips(null)}
+                      className="rounded px-1 text-neutral-300 hover:text-white"
+                      title={t.xsheet.batchClearSelection}
+                    >
+                      ×
+                    </button>
+                  </div>
+                )}
                 {(() => {
                   const canSplitAtTime = Boolean(activeFolderId && onSplitTrackClip && planSplitTrackClip(entries, time));
                   const activeClips = trackClipsOf(entries);
@@ -1669,29 +1819,39 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
                         if (clip.endFrame - 1 < visFrameStart || clip.startFrame > visFrameEnd) return null;
                         const clipSpan = Math.max(1, clip.endFrame - clip.startFrame);
                         const clipEditable = can.editableEntryIds.has(clip.firstEntryId);
+                        const isClipSelected = Boolean(
+                          selectedClips &&
+                          selectedClips.folderId === track.folderId &&
+                          selectedClips.indices.has(clip.clipIndex),
+                        );
                         const isDraggingThisClip =
                           drag?.started &&
                           drag.mode === 'clip' &&
                           drag.fromFolderId === track.folderId &&
-                          drag.clipIndex === clip.clipIndex;
+                          (drag.clipIndex === clip.clipIndex || Boolean(drag.clipIndices?.includes(clip.clipIndex)));
                         const clipAccent = folderPaletteColor || '#6366F1';
                         const headerText = getPaletteContrastColor(clipAccent);
                         const leftPx = clip.startFrame * CELL + (clip.clipIndex > 0 ? 1 : 0);
                         const widthPx = Math.max(CELL - 2, clipSpan * CELL - (clip.clipIndex > 0 ? 2 : 1));
+                        const lastClipEntryId = clip.entryIds[clip.entryIds.length - 1];
+                        const canTrimEnd = Boolean(lastClipEntryId && can.editableEntryIds.has(lastClipEntryId));
                         return (
                           <React.Fragment key={`clip-${track.folderId}-${clip.clipIndex}-${clip.firstEntryId}`}>
                             <div
                               data-clip-bar
                               data-testid={`timeline-clip-${track.folderId}-${clip.clipIndex}`}
+                              data-clip-selected={isClipSelected ? 'true' : undefined}
                               data-clip-start={clip.startFrame}
                               data-clip-end={clip.endFrame}
                               style={{
                                 left: leftPx,
                                 width: widthPx,
                                 backgroundColor: folderPaletteColor ? `${folderPaletteColor}24` : 'rgba(99, 102, 241, 0.12)',
-                                borderColor: folderPaletteColor ? `${folderPaletteColor}80` : 'rgba(115, 115, 115, 0.5)',
+                                borderColor: isClipSelected ? '#F59E0B' : folderPaletteColor ? `${folderPaletteColor}80` : 'rgba(115, 115, 115, 0.5)',
                               }}
                               className={`pointer-events-none absolute top-0.5 bottom-0.5 rounded-md border transition-opacity ${
+                                isClipSelected ? 'ring-1 ring-amber-400/70' : ''
+                              } ${
                                 isDraggingThisClip ? 'opacity-40' : ''
                               }`}
                             />
@@ -1699,7 +1859,7 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
                               data-clip-bar
                               data-clip-drag-handle
                               data-testid={`timeline-clip-handle-${track.folderId}-${clip.clipIndex}`}
-                              title={t.animation.dragClipHint}
+                              title={`${t.animation.dragClipHint} · ${t.xsheet.batchSelectHint}`}
                               onPointerDown={(ev) => startClipDrag(ev, track, clip)}
                               onContextMenu={(ev) => {
                                 ev.preventDefault();
@@ -1724,19 +1884,58 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
                               style={{
                                 left: leftPx,
                                 width: widthPx,
-                                backgroundColor: folderPaletteColor ? `${folderPaletteColor}CC` : 'rgba(99, 102, 241, 0.55)',
-                                color: folderPaletteColor ? headerText : '#F5F5F5',
+                                backgroundColor: isClipSelected ? '#D97706' : folderPaletteColor ? `${folderPaletteColor}CC` : 'rgba(99, 102, 241, 0.55)',
+                                color: isClipSelected ? '#FFFFFF' : folderPaletteColor ? headerText : '#F5F5F5',
                                 touchAction: clipEditable ? 'none' : undefined,
                               }}
-                              className={`absolute top-0.5 z-10 flex h-3.5 items-center gap-1 overflow-hidden rounded-t-[5px] px-1.5 text-[9px] font-bold leading-none select-none ${
+                              className={`absolute top-0.5 z-10 flex h-3.5 items-center gap-1 overflow-hidden rounded-t-[5px] px-2 text-[9px] font-bold leading-none select-none ${
                                 clipEditable ? 'cursor-grab active:cursor-grabbing hover:brightness-110' : 'opacity-75'
                               } ${isDraggingThisClip ? 'opacity-40' : ''}`}
                             >
+                              {clipEditable && onTrimTrackClip && (
+                                <span
+                                  data-clip-trim-handle="start"
+                                  data-testid={`timeline-clip-trim-start-${track.folderId}-${clip.clipIndex}`}
+                                  title={t.xsheet.trimStartTip}
+                                  onPointerDown={(ev) => startClipTrim(ev, track, clip, 'start')}
+                                  className="absolute inset-y-0 left-0 w-1.5 cursor-ew-resize bg-white/25 hover:bg-amber-300"
+                                />
+                              )}
                               <span className="truncate">{clips.length > 1 ? `${track.name} #${clip.clipIndex + 1}` : track.name}</span>
+                              {canTrimEnd && onTrimTrackClip && (
+                                <span
+                                  data-clip-trim-handle="end"
+                                  data-testid={`timeline-clip-trim-end-${track.folderId}-${clip.clipIndex}`}
+                                  title={t.xsheet.trimEndTip}
+                                  onPointerDown={(ev) => startClipTrim(ev, track, clip, 'end')}
+                                  className="absolute inset-y-0 right-0 w-1.5 cursor-ew-resize bg-white/25 hover:bg-amber-300"
+                                />
+                              )}
                             </div>
                           </React.Fragment>
                         );
                       })}
+                      {/* Ghost target while trimming a clip edge */}
+                      {drag?.started && drag.mode === 'trim' && drag.fromFolderId === track.folderId && (
+                        <div
+                          aria-hidden
+                          data-testid="timeline-clip-trim-ghost"
+                          className="pointer-events-none absolute top-0.5 bottom-0.5 z-20 flex items-start justify-end rounded-md border-2 border-dashed border-sky-400 bg-sky-400/20 px-1 pt-0.5"
+                          style={{
+                            left: Math.max(0, (drag.trimEdge === 'start' ? drag.clipStartFrame + drag.delta : drag.clipStartFrame) * CELL),
+                            width: Math.max(
+                              CELL,
+                              ((drag.trimEdge === 'end' ? drag.clipEndFrame + drag.delta : drag.clipEndFrame) -
+                                (drag.trimEdge === 'start' ? drag.clipStartFrame + drag.delta : drag.clipStartFrame)) *
+                                CELL,
+                            ),
+                          }}
+                        >
+                          <span className="rounded bg-sky-500 px-1 font-mono text-[9px] font-bold text-black">
+                            {t.xsheet.trimBadge} {drag.delta > 0 ? `+${drag.delta}f` : `${drag.delta}f`}
+                          </span>
+                        </div>
+                      )}
                       {/* Ghost drop target while dragging an entire animation folder clip */}
                       {drag?.started && drag.mode === 'clip' && drag.fromFolderId === track.folderId && (
                         <div
@@ -2533,6 +2732,16 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
                 {cameraLayer && onToggleCameraPreview && (
                   <button type="button" data-testid="phone-drawer-camera-preview-btn" onClick={() => { setPhoneDrawerOpen(false); onToggleCameraPreview(); }} className={chip(cameraPreviewActive)}>
                     {cameraPreviewActive ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}{t.animation.cameraPreview}
+                  </button>
+                )}
+                {onToggleStoryboard && (
+                  <button type="button" data-testid="phone-drawer-storyboard-btn" onClick={() => { setPhoneDrawerOpen(false); onToggleStoryboard(); }} className={chip(storyboardOpen || storyboardCutCount > 0)}>
+                    <Clapperboard className="h-3.5 w-3.5" />{t.storyboard.openPanel}
+                  </button>
+                )}
+                {onToggleXSheet && (
+                  <button type="button" data-testid="phone-drawer-xsheet-btn" onClick={() => { setPhoneDrawerOpen(false); onToggleXSheet(); }} className={chip(xsheetOpen)}>
+                    <TableProperties className="h-3.5 w-3.5" />{t.xsheet.openDrawer}
                   </button>
                 )}
                 {onToggleAudioWindow && (
