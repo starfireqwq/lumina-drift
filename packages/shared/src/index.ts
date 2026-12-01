@@ -60,6 +60,7 @@ export * from './vector/vector-math';
 export * from './animation/keyframes';
 export * from './animation/camera';
 export * from './animation/audio';
+export * from './animation/storyboard';
 export * from './canvas/canvas-units';
 export * from './canvas/layer-color';
 export * from './canvas/layer-effects';

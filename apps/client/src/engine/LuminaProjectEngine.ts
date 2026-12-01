@@ -3,14 +3,17 @@ import {
   CanvasModel,
   DEFAULT_TILE_SIZE,
   LayerModel,
+  StoryboardDocument,
   TileData,
   VectorStroke,
   computeTidiedAscendingNonMaskIds,
+  normalizeStoryboardDocument,
   sanitizeLayerMetaForType,
 } from '@atelier/shared';
 import { ApiService } from '../services/api';
 import { OfflineSessionStore } from '../services/offlineStore';
 import { getProjectSavePicker, pickProjectFile, writeProjectFile } from '../services/projectFileHandles';
+import { StoryboardStore } from '../services/storyboardStore';
 import { compressTiles } from './commitWorkers';
 import { compositeLayers, type LayerCanvasItem } from './layerComposite';
 import { projectIoWorkerClient } from './projectIoWorkerClient';
@@ -60,6 +63,8 @@ export interface UnpackedLuminaProject {
   vectorStrokes: Record<string, VectorStroke[]>;
   previewDataUrl: string | null;
   filePath?: string;
+  /** Optional Storyboard metadata stored in animation.json (backward compatible with legacy .lumina) */
+  storyboard?: StoryboardDocument;
   /** PSD import: adjustment layers left out (unsupported type) / converted only in part, as "name（type）" */
   adjustmentNotes?: { skipped: string[]; partial: string[] };
 }
@@ -246,6 +251,7 @@ export class LuminaProjectEngine {
     onProgress?: OnProjectProgress,
     fastAccess?: TilePackAccess,
     signal?: AbortSignal,
+    storyboardOverride?: StoryboardDocument | null,
   ): Promise<{
     blob: Blob;
     uint8: Uint8Array;
@@ -274,7 +280,22 @@ export class LuminaProjectEngine {
           .filter((c) => c.parentId === l.id)
           .map((c) => ({ id: c.id, name: c.name, cel: c.meta?.cel })),
       }));
-    const animationJson = JSON.stringify({ tracks: animFolders }, null, 2);
+    const resolvedStoryboard =
+      storyboardOverride !== undefined
+        ? normalizeStoryboardDocument(storyboardOverride)
+        : (await StoryboardStore.load(canvas.id)) ??
+          normalizeStoryboardDocument(
+            orderedLayers.find((l) => l.layerType === 'group' && l.meta?.animation?.storyboard)?.meta?.animation
+              ?.storyboard,
+          );
+    const animationJson = JSON.stringify(
+      {
+        tracks: animFolders,
+        ...(resolvedStoryboard ? { storyboard: resolvedStoryboard } : {}),
+      },
+      null,
+      2,
+    );
     const now = Date.now();
     const checksum = await computeSha256Hex(
       `${canvas.width}x${canvas.height}:${orderedLayers.length}:${hierarchyJson}`
@@ -463,6 +484,24 @@ export class LuminaProjectEngine {
       }
     }
 
+    let storyboard: StoryboardDocument | undefined;
+    const animationFile = zip.file('animation.json');
+    if (animationFile) {
+      try {
+        const parsedAnim = JSON.parse(await budget.readString(animationFile));
+        const normalized = normalizeStoryboardDocument(parsedAnim?.storyboard);
+        if (normalized) storyboard = normalized;
+      } catch (error) {
+        if (error instanceof ZipSafetyError) throw error;
+      }
+    }
+    if (!storyboard) {
+      const folderStoryboard = layers.find((l) => l.layerType === 'group' && l.meta?.animation?.storyboard)
+        ?.meta?.animation?.storyboard;
+      const normalized = normalizeStoryboardDocument(folderStoryboard);
+      if (normalized) storyboard = normalized;
+    }
+
     return {
       meta,
       layers,
@@ -471,6 +510,7 @@ export class LuminaProjectEngine {
       vectorStrokes,
       previewDataUrl,
       filePath,
+      ...(storyboard ? { storyboard } : {}),
     };
   }
 
@@ -615,6 +655,10 @@ export class LuminaProjectEngine {
         .filter((id): id is string => Boolean(id));
       if (ascendingNewIds.length > 1) {
         await ApiService.reorderLayers(canvas.id, ascendingNewIds).catch(() => undefined);
+      }
+
+      if (unpacked.storyboard) {
+        await StoryboardStore.save(canvas.id, unpacked.storyboard).catch(() => undefined);
       }
 
       if (filePath && /\.(lumina|psd)$/i.test(filePath) && !shareEditableLayers) {

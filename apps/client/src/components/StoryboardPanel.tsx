@@ -1,0 +1,1081 @@
+import React, { useMemo, useState } from 'react';
+import {
+  ArrowDown,
+  ArrowUp,
+  Brush,
+  Camera,
+  Copy,
+  Download,
+  Film,
+  GripVertical,
+  Hash,
+  LayoutGrid,
+  List,
+  Maximize2,
+  PanelRight,
+  Play,
+  Plus,
+  Search,
+  Sparkles,
+  Trash2,
+  X,
+} from 'lucide-react';
+import {
+  STORYBOARD_CAMERA_HINTS,
+  STORYBOARD_COLOR_TAGS,
+  type StoryboardCameraHint,
+  type StoryboardCut,
+  type StoryboardDocument,
+  clampStoryboardDuration,
+  clampStoryboardFps,
+  computeStoryboardTiming,
+  deleteStoryboardCut,
+  duplicateStoryboardCut,
+  filterStoryboardCuts,
+  formatSecondsPlusFrames,
+  insertStoryboardCut,
+  listStoryboardScenes,
+  parseSecondsPlusFrames,
+  renumberStoryboardCuts,
+  reorderStoryboardCuts,
+  updateStoryboardCut,
+} from '@atelier/shared';
+import { useI18n } from '../context/I18nContext';
+import {
+  downloadStoryboardCsv,
+  downloadStoryboardPrintableHtml,
+  openStoryboardPrintPreview,
+  renderStoryboardPngSheets,
+  triggerBlobDownload,
+} from '../engine/storyboardExport';
+import {
+  StoryboardAnimaticModal,
+  StoryboardMiniSketchModal,
+} from './StoryboardMiniSketchModal';
+
+export interface StoryboardApplyOptions {
+  importSketches: boolean;
+  replaceMarkers: boolean;
+}
+
+export interface StoryboardPanelProps {
+  open: boolean;
+  doc: StoryboardDocument;
+  onChange: (next: StoryboardDocument) => void;
+  onClose: () => void;
+  canvasTitle?: string;
+  onCaptureCanvas?: () => Promise<string | null>;
+  onApplyToTimeline?: (doc: StoryboardDocument, options: StoryboardApplyOptions) => Promise<void> | void;
+  onStartAudio?: (startFrame: number, fps: number, endFrame: number) => void;
+  onStopAudio?: () => void;
+  hasAudioTracks?: boolean;
+  onNotify?: (message: string) => void;
+}
+
+type ViewMode = 'grid' | 'sheet';
+type DockMode = 'float' | 'docked';
+
+export const StoryboardPanel: React.FC<StoryboardPanelProps> = ({
+  open,
+  doc,
+  onChange,
+  onClose,
+  canvasTitle,
+  onCaptureCanvas,
+  onApplyToTimeline,
+  onStartAudio,
+  onStopAudio,
+  hasAudioTracks = false,
+  onNotify,
+}) => {
+  const { t } = useI18n();
+  const sb = t.storyboard;
+
+  const [viewMode, setViewMode] = useState<ViewMode>('grid');
+  const [dockMode, setDockMode] = useState<DockMode>('float');
+  const [sceneFilter, setSceneFilter] = useState<string>('ALL');
+  const [colorFilter, setColorFilter] = useState<string>('ALL');
+  const [searchQuery, setSearchQuery] = useState<string>('');
+  const [dragCutId, setDragCutId] = useState<string | null>(null);
+  const [dragOverCutId, setDragOverCutId] = useState<string | null>(null);
+  const [sketchCutId, setSketchCutId] = useState<string | null>(null);
+  const [animaticOpen, setAnimaticOpen] = useState(false);
+  const [exportMenuOpen, setExportMenuOpen] = useState(false);
+  const [exporting, setExporting] = useState(false);
+  const [applyDialogOpen, setApplyDialogOpen] = useState(false);
+  const [importSketches, setImportSketches] = useState(true);
+  const [replaceMarkers, setReplaceMarkers] = useState(true);
+  const [applying, setApplying] = useState(false);
+
+  const scenes = useMemo(() => listStoryboardScenes(doc.cuts), [doc.cuts]);
+  const timing = useMemo(() => computeStoryboardTiming(doc.cuts, doc.fps), [doc.cuts, doc.fps]);
+  const timingById = useMemo(
+    () => new Map(timing.entries.map((entry) => [entry.cut.id, entry])),
+    [timing.entries],
+  );
+  const filteredCuts = useMemo(
+    () =>
+      filterStoryboardCuts(doc.cuts, {
+        scene: sceneFilter,
+        colorTag: colorFilter,
+        query: searchQuery,
+      }),
+    [doc.cuts, sceneFilter, colorFilter, searchQuery],
+  );
+  const sketchCut = useMemo(
+    () => (sketchCutId ? doc.cuts.find((c) => c.id === sketchCutId) ?? null : null),
+    [doc.cuts, sketchCutId],
+  );
+
+  if (!open) return null;
+
+  const summaryText = sb.totalSummary
+    .replace('{cuts}', String(doc.cuts.length))
+    .replace('{time}', timing.totalSecondsPlusFrames)
+    .replace('{frames}', String(timing.totalFrames))
+    .replace('{fps}', String(timing.fps));
+
+  const handleAddCut = (atIndex?: number) => {
+    const res = insertStoryboardCut(doc, {}, atIndex);
+    onChange(res.doc);
+  };
+
+  const handleDuplicateCut = (cutId: string) => {
+    const res = duplicateStoryboardCut(doc, cutId);
+    onChange(res.doc);
+  };
+
+  const handleDeleteCut = (cutId: string) => {
+    onChange(deleteStoryboardCut(doc, cutId));
+  };
+
+  const handlePatchCut = (cutId: string, patch: Partial<Omit<StoryboardCut, 'id'>>) => {
+    onChange(updateStoryboardCut(doc, cutId, patch));
+  };
+
+  const handleMoveCut = (cutId: string, delta: -1 | 1) => {
+    const idx = doc.cuts.findIndex((c) => c.id === cutId);
+    if (idx < 0) return;
+    const nextIdx = Math.max(0, Math.min(doc.cuts.length - 1, idx + delta));
+    if (nextIdx === idx) return;
+    onChange(reorderStoryboardCuts(doc, idx, nextIdx));
+  };
+
+  const handleDropOnCut = (targetCutId: string) => {
+    if (!dragCutId || dragCutId === targetCutId) {
+      setDragCutId(null);
+      setDragOverCutId(null);
+      return;
+    }
+    const fromIdx = doc.cuts.findIndex((c) => c.id === dragCutId);
+    const toIdx = doc.cuts.findIndex((c) => c.id === targetCutId);
+    if (fromIdx >= 0 && toIdx >= 0 && fromIdx !== toIdx) {
+      onChange(reorderStoryboardCuts(doc, fromIdx, toIdx));
+    }
+    setDragCutId(null);
+    setDragOverCutId(null);
+  };
+
+  const handleRenumber = () => {
+    onChange(renumberStoryboardCuts(doc, 'C', 3));
+    onNotify?.(sb.renumberDone);
+  };
+
+  const handleCaptureForCut = async (cutId: string) => {
+    if (!onCaptureCanvas) return;
+    const dataUrl = await onCaptureCanvas();
+    if (dataUrl) handlePatchCut(cutId, { thumbnailDataUrl: dataUrl });
+  };
+
+  const exportLabels = {
+    documentTitle: doc.title || canvasTitle || sb.title,
+    cutCol: sb.exportMenu.colCut,
+    pictureCol: sb.exportMenu.colPicture,
+    actionCol: sb.exportMenu.colAction,
+    dialogueCol: sb.exportMenu.colDialogue,
+    timeCol: sb.exportMenu.colTime,
+    pageLabel: sb.exportMenu.pageLabel,
+    sfxPrefix: sb.exportMenu.sfxPrefix,
+    noImage: sb.noSketch,
+  };
+
+  const handleExportPng = async (mode: 'long' | 'paged') => {
+    setExportMenuOpen(false);
+    setExporting(true);
+    try {
+      const sheets = await renderStoryboardPngSheets(doc, {
+        mode,
+        cutsPerPage: 5,
+        baseName: canvasTitle || doc.title || 'storyboard',
+        labels: exportLabels,
+      });
+      for (const sheet of sheets) {
+        triggerBlobDownload(sheet.blob, sheet.filename);
+      }
+      onNotify?.(sb.exportMenu.exportedPng.replace('{count}', String(sheets.length)));
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  const handleExportCsv = () => {
+    setExportMenuOpen(false);
+    downloadStoryboardCsv(doc, canvasTitle || doc.title || 'storyboard');
+    onNotify?.(sb.exportMenu.exportedCsv);
+  };
+
+  const handleExportHtml = () => {
+    setExportMenuOpen(false);
+    downloadStoryboardPrintableHtml(doc, canvasTitle || doc.title || 'storyboard', exportLabels);
+    onNotify?.(sb.exportMenu.exportedHtml);
+  };
+
+  const handlePrintPdf = () => {
+    setExportMenuOpen(false);
+    openStoryboardPrintPreview(doc, exportLabels);
+  };
+
+  const handleConfirmApplyTimeline = async () => {
+    if (!onApplyToTimeline || doc.cuts.length === 0) return;
+    setApplying(true);
+    try {
+      await onApplyToTimeline(doc, { importSketches, replaceMarkers });
+      setApplyDialogOpen(false);
+      onNotify?.(
+        sb.applyTimeline.applied
+          .replace('{cuts}', String(doc.cuts.length))
+          .replace('{frames}', String(timing.totalFrames)),
+      );
+    } finally {
+      setApplying(false);
+    }
+  };
+
+  const containerClass =
+    dockMode === 'docked'
+      ? 'fixed inset-y-12 right-0 z-[72] flex w-[min(640px,95vw)] flex-col border-l border-neutral-800 bg-neutral-950/98 shadow-2xl backdrop-blur-md'
+      : 'fixed inset-0 z-[72] flex items-center justify-center bg-black/65 p-3 sm:p-5 backdrop-blur-xs';
+
+  const panelClass =
+    dockMode === 'docked'
+      ? 'flex h-full w-full flex-col overflow-hidden'
+      : 'atelier-modal flex h-[min(86dvh,840px)] w-full max-w-[1220px] flex-col overflow-hidden rounded-xl border border-neutral-800 bg-neutral-950 shadow-2xl';
+
+  const renderDurationEditor = (cut: StoryboardCut) => {
+    const secFrames = formatSecondsPlusFrames(cut.durationFrames, doc.fps);
+    return (
+      <div className="flex items-center gap-1.5">
+        <input
+          type="number"
+          min={1}
+          max={6000}
+          value={cut.durationFrames}
+          aria-label={sb.durationFrames}
+          onChange={(e) =>
+            handlePatchCut(cut.id, {
+              durationFrames: clampStoryboardDuration(Number(e.target.value), cut.durationFrames),
+            })
+          }
+          className="atelier-field h-7 w-16 px-1.5 text-center font-mono text-xs"
+        />
+        <span className="text-[10px] text-neutral-500">f</span>
+        <input
+          type="text"
+          key={`${cut.id}-${cut.durationFrames}-${doc.fps}`}
+          defaultValue={secFrames}
+          aria-label={sb.durationSecFrames}
+          title={sb.durationSecFrames}
+          onBlur={(e) => {
+            const parsed = parseSecondsPlusFrames(e.target.value, doc.fps);
+            if (parsed !== null && parsed !== cut.durationFrames) {
+              handlePatchCut(cut.id, { durationFrames: parsed });
+            }
+          }}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') {
+              (e.currentTarget as HTMLInputElement).blur();
+            }
+          }}
+          className="atelier-field h-7 w-16 px-1.5 text-center font-mono text-xs text-indigo-300"
+        />
+      </div>
+    );
+  };
+
+  const renderColorTagPicker = (cut: StoryboardCut) => (
+    <div className="flex items-center gap-1">
+      <button
+        type="button"
+        title={sb.noColor}
+        onClick={() => handlePatchCut(cut.id, { colorTag: null })}
+        className={`h-4 w-4 rounded-full border text-[9px] leading-none ${
+          !cut.colorTag ? 'border-white bg-neutral-700 text-white' : 'border-neutral-700 bg-neutral-900 text-neutral-500'
+        }`}
+      >
+        ×
+      </button>
+      {STORYBOARD_COLOR_TAGS.map((hex) => (
+        <button
+          key={hex}
+          type="button"
+          title={hex}
+          onClick={() => handlePatchCut(cut.id, { colorTag: hex })}
+          className={`h-4 w-4 rounded-full border transition ${
+            cut.colorTag?.toUpperCase() === hex ? 'scale-110 border-white ring-1 ring-white/50' : 'border-neutral-800'
+          }`}
+          style={{ backgroundColor: hex }}
+        />
+      ))}
+    </div>
+  );
+
+  return (
+    <div
+      data-testid="storyboard-panel"
+      data-dock-mode={dockMode}
+      data-view-mode={viewMode}
+      className={containerClass}
+      onMouseDown={(e) => {
+        if (dockMode === 'float' && e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div className={panelClass}>
+        {/* Header Toolbar */}
+        <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-neutral-800 bg-neutral-900/80 px-4 py-2.5">
+          <div className="flex items-center gap-2 text-sm font-semibold text-white">
+            <Film className="h-4 w-4 text-indigo-400" />
+            <span>{sb.title}</span>
+            <span
+              data-testid="storyboard-summary"
+              className="hidden rounded-md border border-neutral-800 bg-neutral-950 px-2 py-0.5 font-mono text-[11px] font-normal text-neutral-300 md:inline"
+            >
+              {summaryText}
+            </span>
+          </div>
+
+          <div className="ml-auto flex flex-wrap items-center gap-1.5">
+            {/* FPS Selector */}
+            <select
+              aria-label="Storyboard FPS"
+              value={doc.fps}
+              onChange={(e) =>
+                onChange({ ...doc, fps: clampStoryboardFps(Number(e.target.value), 24), updatedAt: Date.now() })
+              }
+              className="atelier-field h-7 px-2 font-mono text-xs"
+            >
+              {[8, 12, 15, 24, 30, 60].map((fpsVal) => (
+                <option key={fpsVal} value={fpsVal}>
+                  {fpsVal} fps
+                </option>
+              ))}
+            </select>
+
+            {/* View Toggle */}
+            <div className="inline-flex overflow-hidden rounded-lg border border-neutral-800 bg-neutral-950">
+              <button
+                type="button"
+                data-testid="storyboard-view-grid"
+                onClick={() => setViewMode('grid')}
+                className={`inline-flex h-7 items-center gap-1 px-2 text-xs ${
+                  viewMode === 'grid' ? 'bg-indigo-600 text-white' : 'text-neutral-400 hover:text-white'
+                }`}
+              >
+                <LayoutGrid className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">{sb.gridView}</span>
+              </button>
+              <button
+                type="button"
+                data-testid="storyboard-view-sheet"
+                onClick={() => setViewMode('sheet')}
+                className={`inline-flex h-7 items-center gap-1 px-2 text-xs ${
+                  viewMode === 'sheet' ? 'bg-indigo-600 text-white' : 'text-neutral-400 hover:text-white'
+                }`}
+              >
+                <List className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">{sb.sheetView}</span>
+              </button>
+            </div>
+
+            {/* Dock / Pop-out Toggle */}
+            <button
+              type="button"
+              data-testid="storyboard-dock-toggle"
+              onClick={() => setDockMode((m) => (m === 'float' ? 'docked' : 'float'))}
+              title={dockMode === 'float' ? sb.dockMode : sb.floatMode}
+              className="atelier-btn !h-7 gap-1 px-2 text-xs"
+            >
+              {dockMode === 'float' ? <PanelRight className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
+              <span className="hidden lg:inline">{dockMode === 'float' ? sb.dockMode : sb.floatMode}</span>
+            </button>
+
+            <button
+              type="button"
+              data-testid="storyboard-add-cut"
+              onClick={() => handleAddCut()}
+              className="atelier-btn atelier-btn-primary !h-7 gap-1 px-2.5 text-xs"
+            >
+              <Plus className="h-3.5 w-3.5" /> {sb.addCut}
+            </button>
+
+            <button
+              type="button"
+              data-testid="storyboard-renumber-btn"
+              onClick={handleRenumber}
+              disabled={doc.cuts.length === 0}
+              className="atelier-btn !h-7 gap-1 px-2 text-xs disabled:opacity-40"
+            >
+              <Hash className="h-3.5 w-3.5" />
+              <span className="hidden md:inline">{sb.renumberCuts}</span>
+            </button>
+
+            <button
+              type="button"
+              data-testid="storyboard-animatic-btn"
+              onClick={() => setAnimaticOpen(true)}
+              disabled={doc.cuts.length === 0}
+              className="atelier-btn !h-7 gap-1 border-emerald-700/60 bg-emerald-950/50 px-2.5 text-xs text-emerald-200 hover:bg-emerald-900/60 disabled:opacity-40"
+            >
+              <Play className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">{sb.animatic.open}</span>
+            </button>
+
+            {onApplyToTimeline && (
+              <button
+                type="button"
+                data-testid="storyboard-apply-timeline-btn"
+                onClick={() => setApplyDialogOpen(true)}
+                disabled={doc.cuts.length === 0}
+                className="atelier-btn !h-7 gap-1 border-indigo-600/60 bg-indigo-950/60 px-2.5 text-xs text-indigo-200 hover:bg-indigo-900/60 disabled:opacity-40"
+              >
+                <Sparkles className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">{sb.applyTimeline.button}</span>
+              </button>
+            )}
+
+            {/* Export Menu */}
+            <div className="relative">
+              <button
+                type="button"
+                data-testid="storyboard-export-menu-btn"
+                disabled={exporting}
+                onClick={() => setExportMenuOpen((v) => !v)}
+                className="atelier-btn !h-7 gap-1 px-2 text-xs"
+              >
+                <Download className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">{sb.exportMenu.button}</span>
+              </button>
+              {exportMenuOpen && (
+                <div
+                  data-testid="storyboard-export-menu"
+                  className="absolute right-0 top-8 z-30 w-56 rounded-lg border border-neutral-800 bg-neutral-900 p-1 text-xs shadow-2xl"
+                >
+                  <button
+                    type="button"
+                    data-testid="storyboard-export-long-png"
+                    onClick={() => void handleExportPng('long')}
+                    className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-neutral-200 hover:bg-neutral-800"
+                  >
+                    {sb.exportMenu.longPng}
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="storyboard-export-paged-png"
+                    onClick={() => void handleExportPng('paged')}
+                    className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-neutral-200 hover:bg-neutral-800"
+                  >
+                    {sb.exportMenu.pagedPng}
+                  </button>
+                  <div className="my-1 border-t border-neutral-800" />
+                  <button
+                    type="button"
+                    data-testid="storyboard-export-print-pdf"
+                    onClick={handlePrintPdf}
+                    className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-neutral-200 hover:bg-neutral-800"
+                  >
+                    {sb.exportMenu.printPdf}
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="storyboard-export-html"
+                    onClick={handleExportHtml}
+                    className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-neutral-200 hover:bg-neutral-800"
+                  >
+                    {sb.exportMenu.htmlFile}
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="storyboard-export-csv"
+                    onClick={handleExportCsv}
+                    className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-neutral-200 hover:bg-neutral-800"
+                  >
+                    {sb.exportMenu.csvSheet}
+                  </button>
+                </div>
+              )}
+            </div>
+
+            <button
+              type="button"
+              data-testid="storyboard-close-btn"
+              onClick={onClose}
+              className="atelier-icon-btn h-7 w-7"
+              aria-label={t.common.close}
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        </div>
+
+        {/* Filter Bar */}
+        <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-neutral-800/80 bg-neutral-950 px-4 py-2 text-xs">
+          <label className="relative min-w-[200px] flex-1">
+            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-neutral-500" />
+            <input
+              type="search"
+              data-testid="storyboard-search-input"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder={sb.searchPlaceholder}
+              className="atelier-field h-7 w-full pl-8 pr-2 text-xs"
+            />
+          </label>
+          <select
+            data-testid="storyboard-scene-filter"
+            value={sceneFilter}
+            onChange={(e) => setSceneFilter(e.target.value)}
+            className="atelier-field h-7 px-2 text-xs"
+          >
+            <option value="ALL">{sb.allScenes}</option>
+            {scenes.map((scene) => (
+              <option key={scene} value={scene}>
+                {scene}
+              </option>
+            ))}
+          </select>
+          <select
+            data-testid="storyboard-color-filter"
+            value={colorFilter}
+            onChange={(e) => setColorFilter(e.target.value)}
+            className="atelier-field h-7 px-2 text-xs"
+          >
+            <option value="ALL">{sb.allColors}</option>
+            {STORYBOARD_COLOR_TAGS.map((hex) => (
+              <option key={hex} value={hex}>
+                {hex}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        {/* Main Body */}
+        <div className="min-h-0 flex-1 overflow-y-auto p-4">
+          {doc.cuts.length === 0 ? (
+            <div className="flex flex-col items-center justify-center gap-3 py-16 text-center">
+              <Film className="h-10 w-10 text-neutral-700" />
+              <div className="text-sm font-semibold text-neutral-200">{sb.emptyTitle}</div>
+              <p className="max-w-md text-xs leading-relaxed text-neutral-400">{sb.emptyHint}</p>
+              <button
+                type="button"
+                onClick={() => handleAddCut()}
+                className="atelier-btn atelier-btn-primary !h-8 gap-1.5 px-3 text-xs"
+              >
+                <Plus className="h-3.5 w-3.5" /> {sb.addCut}
+              </button>
+            </div>
+          ) : viewMode === 'grid' ? (
+            <div
+              data-testid="storyboard-grid-list"
+              className={`grid gap-3 ${dockMode === 'docked' ? 'grid-cols-1' : 'grid-cols-1 md:grid-cols-2 xl:grid-cols-3'}`}
+            >
+              {filteredCuts.map((cut) => {
+                const entry = timingById.get(cut.id);
+                const actualIndex = doc.cuts.findIndex((c) => c.id === cut.id);
+                const isDragTarget = dragOverCutId === cut.id && dragCutId !== cut.id;
+                return (
+                  <article
+                    key={cut.id}
+                    data-testid={`storyboard-cut-card-${cut.cutNumber}`}
+                    draggable
+                    onDragStart={() => setDragCutId(cut.id)}
+                    onDragOver={(e) => {
+                      e.preventDefault();
+                      setDragOverCutId(cut.id);
+                    }}
+                    onDragLeave={() => {
+                      if (dragOverCutId === cut.id) setDragOverCutId(null);
+                    }}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      handleDropOnCut(cut.id);
+                    }}
+                    onDragEnd={() => {
+                      setDragCutId(null);
+                      setDragOverCutId(null);
+                    }}
+                    className={`flex flex-col gap-2.5 rounded-xl border bg-neutral-900/70 p-3 transition ${
+                      isDragTarget ? 'border-indigo-400 ring-2 ring-indigo-500/40' : 'border-neutral-800 hover:border-neutral-700'
+                    }`}
+                    style={cut.colorTag ? { borderLeftWidth: 4, borderLeftColor: cut.colorTag } : undefined}
+                  >
+                    {/* Card top row */}
+                    <div className="flex items-center gap-1.5">
+                      <span
+                        title={sb.dragToReorder}
+                        className="cursor-grab text-neutral-500 hover:text-neutral-300"
+                      >
+                        <GripVertical className="h-4 w-4" />
+                      </span>
+                      <input
+                        type="text"
+                        value={cut.cutNumber}
+                        aria-label={sb.cutNumber}
+                        onChange={(e) => handlePatchCut(cut.id, { cutNumber: e.target.value })}
+                        className="atelier-field h-7 w-20 px-1.5 font-mono text-xs font-bold text-white"
+                      />
+                      <input
+                        type="text"
+                        value={cut.sceneNumber}
+                        aria-label={sb.sceneNumber}
+                        onChange={(e) => handlePatchCut(cut.id, { sceneNumber: e.target.value })}
+                        className="atelier-field h-7 w-16 px-1.5 font-mono text-xs text-neutral-300"
+                      />
+                      <span className="ml-auto font-mono text-[11px] text-neutral-400">
+                        F{(entry?.startFrame ?? 0) + 1}–{entry?.endFrame ?? cut.durationFrames}
+                      </span>
+                      <button
+                        type="button"
+                        title={sb.moveUp}
+                        disabled={actualIndex <= 0}
+                        onClick={() => handleMoveCut(cut.id, -1)}
+                        className="atelier-icon-btn h-6 w-6 disabled:opacity-30"
+                      >
+                        <ArrowUp className="h-3 w-3" />
+                      </button>
+                      <button
+                        type="button"
+                        title={sb.moveDown}
+                        disabled={actualIndex < 0 || actualIndex >= doc.cuts.length - 1}
+                        onClick={() => handleMoveCut(cut.id, 1)}
+                        className="atelier-icon-btn h-6 w-6 disabled:opacity-30"
+                      >
+                        <ArrowDown className="h-3 w-3" />
+                      </button>
+                    </div>
+
+                    {/* Thumbnail preview & sketch actions */}
+                    <div className="group relative aspect-video w-full overflow-hidden rounded-lg border border-neutral-800 bg-neutral-950">
+                      {cut.thumbnailDataUrl ? (
+                        <img
+                          src={cut.thumbnailDataUrl}
+                          alt={cut.cutNumber}
+                          className="h-full w-full object-contain bg-white"
+                        />
+                      ) : (
+                        <div className="flex h-full items-center justify-center text-xs text-neutral-500">
+                          {sb.noSketch}
+                        </div>
+                      )}
+                      <div className="absolute inset-x-1.5 bottom-1.5 flex items-center justify-end gap-1 opacity-95">
+                        {onCaptureCanvas && (
+                          <button
+                            type="button"
+                            data-testid={`storyboard-capture-${cut.cutNumber}`}
+                            onClick={() => void handleCaptureForCut(cut.id)}
+                            className="inline-flex items-center gap-1 rounded bg-black/75 px-2 py-1 text-[11px] text-white hover:bg-indigo-600"
+                          >
+                            <Camera className="h-3 w-3" /> {sb.captureCanvas}
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          data-testid={`storyboard-sketch-${cut.cutNumber}`}
+                          onClick={() => setSketchCutId(cut.id)}
+                          className="inline-flex items-center gap-1 rounded bg-black/75 px-2 py-1 text-[11px] text-white hover:bg-indigo-600"
+                        >
+                          <Brush className="h-3 w-3" /> {sb.openSketchPad}
+                        </button>
+                        {cut.thumbnailDataUrl && (
+                          <button
+                            type="button"
+                            onClick={() => handlePatchCut(cut.id, { thumbnailDataUrl: null })}
+                            title={sb.clearThumbnail}
+                            className="inline-flex items-center rounded bg-black/75 p-1 text-neutral-300 hover:bg-rose-600 hover:text-white"
+                          >
+                            <Trash2 className="h-3 w-3" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Title + Duration */}
+                    <div className="flex flex-wrap items-center gap-2">
+                      <input
+                        type="text"
+                        value={cut.title}
+                        placeholder={sb.cutTitlePlaceholder}
+                        onChange={(e) => handlePatchCut(cut.id, { title: e.target.value })}
+                        className="atelier-field h-7 min-w-[120px] flex-1 px-2 text-xs"
+                      />
+                      {renderDurationEditor(cut)}
+                    </div>
+
+                    {/* Camera Hint + Color Tag */}
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5">
+                        <select
+                          value={cut.cameraHint}
+                          onChange={(e) =>
+                            handlePatchCut(cut.id, { cameraHint: e.target.value as StoryboardCameraHint })
+                          }
+                          className="atelier-field h-7 px-2 text-[11px]"
+                        >
+                          {STORYBOARD_CAMERA_HINTS.map((hint) => (
+                            <option key={hint} value={hint}>
+                              {sb.cameraHints[hint]}
+                            </option>
+                          ))}
+                        </select>
+                        <input
+                          type="text"
+                          value={cut.cameraDetail ?? ''}
+                          placeholder={sb.cameraDetailPlaceholder}
+                          onChange={(e) => handlePatchCut(cut.id, { cameraDetail: e.target.value })}
+                          className="atelier-field h-7 w-28 px-2 text-[11px]"
+                        />
+                      </div>
+                      {renderColorTagPicker(cut)}
+                    </div>
+
+                    {/* Notes */}
+                    <div className="space-y-1.5 text-xs">
+                      <textarea
+                        rows={2}
+                        value={cut.actionNotes}
+                        placeholder={sb.actionPlaceholder}
+                        onChange={(e) => handlePatchCut(cut.id, { actionNotes: e.target.value })}
+                        className="atelier-field w-full resize-none px-2 py-1.5 text-xs"
+                      />
+                      <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                        <textarea
+                          rows={2}
+                          value={cut.dialogue}
+                          placeholder={sb.dialoguePlaceholder}
+                          onChange={(e) => handlePatchCut(cut.id, { dialogue: e.target.value })}
+                          className="atelier-field w-full resize-none px-2 py-1.5 text-xs"
+                        />
+                        <textarea
+                          rows={2}
+                          value={cut.sfxNotes}
+                          placeholder={sb.sfxPlaceholder}
+                          onChange={(e) => handlePatchCut(cut.id, { sfxNotes: e.target.value })}
+                          className="atelier-field w-full resize-none px-2 py-1.5 text-xs"
+                        />
+                      </div>
+                    </div>
+
+                    {/* Footer actions */}
+                    <div className="flex items-center justify-end gap-1 border-t border-neutral-800/80 pt-2 text-[11px]">
+                      <button
+                        type="button"
+                        onClick={() => handleAddCut(actualIndex + 1)}
+                        className="inline-flex items-center gap-1 rounded px-2 py-1 text-neutral-300 hover:bg-neutral-800"
+                      >
+                        <Plus className="h-3 w-3" /> {sb.insertAfter}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDuplicateCut(cut.id)}
+                        className="inline-flex items-center gap-1 rounded px-2 py-1 text-neutral-300 hover:bg-neutral-800"
+                      >
+                        <Copy className="h-3 w-3" /> {sb.duplicateCut}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteCut(cut.id)}
+                        className="inline-flex items-center gap-1 rounded px-2 py-1 text-rose-400 hover:bg-rose-950/60"
+                      >
+                        <Trash2 className="h-3 w-3" /> {sb.deleteCut}
+                      </button>
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          ) : (
+            /* Japanese Vertical Storyboard Table View */
+            <div data-testid="storyboard-sheet-table" className="overflow-x-auto rounded-lg border border-neutral-800">
+              <table className="w-full min-w-[780px] border-collapse text-xs">
+                <thead>
+                  <tr className="border-b border-neutral-800 bg-neutral-900 text-left text-[11px] font-semibold text-neutral-300">
+                    <th className="w-[120px] border-r border-neutral-800 px-2.5 py-2">{sb.exportMenu.colCut}</th>
+                    <th className="w-[230px] border-r border-neutral-800 px-2.5 py-2">{sb.exportMenu.colPicture}</th>
+                    <th className="border-r border-neutral-800 px-2.5 py-2">{sb.exportMenu.colAction}</th>
+                    <th className="border-r border-neutral-800 px-2.5 py-2">{sb.exportMenu.colDialogue}</th>
+                    <th className="w-[140px] px-2.5 py-2">{sb.exportMenu.colTime}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {filteredCuts.map((cut) => {
+                    const entry = timingById.get(cut.id);
+                    const actualIndex = doc.cuts.findIndex((c) => c.id === cut.id);
+                    const isDragTarget = dragOverCutId === cut.id && dragCutId !== cut.id;
+                    return (
+                      <tr
+                        key={cut.id}
+                        data-testid={`storyboard-sheet-row-${cut.cutNumber}`}
+                        draggable
+                        onDragStart={() => setDragCutId(cut.id)}
+                        onDragOver={(e) => {
+                          e.preventDefault();
+                          setDragOverCutId(cut.id);
+                        }}
+                        onDrop={(e) => {
+                          e.preventDefault();
+                          handleDropOnCut(cut.id);
+                        }}
+                        onDragEnd={() => {
+                          setDragCutId(null);
+                          setDragOverCutId(null);
+                        }}
+                        className={`border-b border-neutral-800 align-top ${
+                          isDragTarget ? 'bg-indigo-950/50' : 'bg-neutral-950 hover:bg-neutral-900/50'
+                        }`}
+                      >
+                        <td
+                          className="border-r border-neutral-800 p-2"
+                          style={cut.colorTag ? { borderLeft: `4px solid ${cut.colorTag}` } : undefined}
+                        >
+                          <div className="space-y-1.5">
+                            <div className="flex items-center gap-1">
+                              <GripVertical className="h-3.5 w-3.5 shrink-0 cursor-grab text-neutral-500" />
+                              <input
+                                type="text"
+                                value={cut.cutNumber}
+                                onChange={(e) => handlePatchCut(cut.id, { cutNumber: e.target.value })}
+                                className="atelier-field h-6 w-full px-1.5 font-mono text-xs font-bold"
+                              />
+                            </div>
+                            <input
+                              type="text"
+                              value={cut.sceneNumber}
+                              onChange={(e) => handlePatchCut(cut.id, { sceneNumber: e.target.value })}
+                              className="atelier-field h-6 w-full px-1.5 font-mono text-[11px]"
+                            />
+                            <input
+                              type="text"
+                              value={cut.title}
+                              placeholder={sb.cutTitle}
+                              onChange={(e) => handlePatchCut(cut.id, { title: e.target.value })}
+                              className="atelier-field h-6 w-full px-1.5 text-[11px]"
+                            />
+                            <div className="flex flex-wrap gap-1 pt-1">
+                              <button
+                                type="button"
+                                title={sb.insertAfter}
+                                onClick={() => handleAddCut(actualIndex + 1)}
+                                className="atelier-icon-btn h-6 w-6"
+                              >
+                                <Plus className="h-3 w-3" />
+                              </button>
+                              <button
+                                type="button"
+                                title={sb.duplicateCut}
+                                onClick={() => handleDuplicateCut(cut.id)}
+                                className="atelier-icon-btn h-6 w-6"
+                              >
+                                <Copy className="h-3 w-3" />
+                              </button>
+                              <button
+                                type="button"
+                                title={sb.deleteCut}
+                                onClick={() => handleDeleteCut(cut.id)}
+                                className="atelier-icon-btn h-6 w-6 text-rose-400"
+                              >
+                                <Trash2 className="h-3 w-3" />
+                              </button>
+                            </div>
+                          </div>
+                        </td>
+                        <td className="border-r border-neutral-800 p-2">
+                          <div className="space-y-1.5">
+                            <div className="aspect-video w-full overflow-hidden rounded border border-neutral-800 bg-neutral-900">
+                              {cut.thumbnailDataUrl ? (
+                                <img
+                                  src={cut.thumbnailDataUrl}
+                                  alt={cut.cutNumber}
+                                  className="h-full w-full object-contain bg-white"
+                                />
+                              ) : (
+                                <div className="flex h-full items-center justify-center text-[11px] text-neutral-500">
+                                  {sb.noSketch}
+                                </div>
+                              )}
+                            </div>
+                            <div className="flex items-center gap-1">
+                              {onCaptureCanvas && (
+                                <button
+                                  type="button"
+                                  onClick={() => void handleCaptureForCut(cut.id)}
+                                  className="atelier-btn !h-6 flex-1 px-1.5 text-[11px]"
+                                >
+                                  <Camera className="h-3 w-3" /> {sb.captureCanvas}
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => setSketchCutId(cut.id)}
+                                className="atelier-btn !h-6 flex-1 px-1.5 text-[11px]"
+                              >
+                                <Brush className="h-3 w-3" /> {sb.openSketchPad}
+                              </button>
+                            </div>
+                          </div>
+                        </td>
+                        <td className="border-r border-neutral-800 p-2">
+                          <div className="space-y-1.5">
+                            <div className="flex items-center gap-1.5">
+                              <select
+                                value={cut.cameraHint}
+                                onChange={(e) =>
+                                  handlePatchCut(cut.id, { cameraHint: e.target.value as StoryboardCameraHint })
+                                }
+                                className="atelier-field h-6 px-1.5 text-[11px]"
+                              >
+                                {STORYBOARD_CAMERA_HINTS.map((hint) => (
+                                  <option key={hint} value={hint}>
+                                    {sb.cameraHints[hint]}
+                                  </option>
+                                ))}
+                              </select>
+                              <input
+                                type="text"
+                                value={cut.cameraDetail ?? ''}
+                                placeholder={sb.cameraDetailPlaceholder}
+                                onChange={(e) => handlePatchCut(cut.id, { cameraDetail: e.target.value })}
+                                className="atelier-field h-6 flex-1 px-1.5 text-[11px]"
+                              />
+                            </div>
+                            <textarea
+                              rows={4}
+                              value={cut.actionNotes}
+                              placeholder={sb.actionPlaceholder}
+                              onChange={(e) => handlePatchCut(cut.id, { actionNotes: e.target.value })}
+                              className="atelier-field w-full resize-none px-2 py-1 text-xs"
+                            />
+                          </div>
+                        </td>
+                        <td className="border-r border-neutral-800 p-2">
+                          <div className="space-y-1.5">
+                            <textarea
+                              rows={3}
+                              value={cut.dialogue}
+                              placeholder={sb.dialoguePlaceholder}
+                              onChange={(e) => handlePatchCut(cut.id, { dialogue: e.target.value })}
+                              className="atelier-field w-full resize-none px-2 py-1 text-xs"
+                            />
+                            <input
+                              type="text"
+                              value={cut.sfxNotes}
+                              placeholder={sb.sfxPlaceholder}
+                              onChange={(e) => handlePatchCut(cut.id, { sfxNotes: e.target.value })}
+                              className="atelier-field h-7 w-full px-2 text-xs"
+                            />
+                          </div>
+                        </td>
+                        <td className="p-2">
+                          <div className="space-y-2">
+                            {renderDurationEditor(cut)}
+                            <div className="font-mono text-[11px] text-neutral-400">
+                              F{(entry?.startFrame ?? 0) + 1}–{entry?.endFrame ?? cut.durationFrames}
+                            </div>
+                            {renderColorTagPicker(cut)}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Mini Sketch Pad Modal */}
+      {sketchCut && (
+        <StoryboardMiniSketchModal
+          cut={sketchCut}
+          onCaptureCanvas={onCaptureCanvas}
+          onSave={(dataUrl) => handlePatchCut(sketchCut.id, { thumbnailDataUrl: dataUrl })}
+          onClose={() => setSketchCutId(null)}
+        />
+      )}
+
+      {/* Animatic Preview Modal */}
+      {animaticOpen && (
+        <StoryboardAnimaticModal
+          doc={doc}
+          onStartAudio={onStartAudio}
+          onStopAudio={onStopAudio}
+          hasAudioTracks={hasAudioTracks}
+          onClose={() => setAnimaticOpen(false)}
+        />
+      )}
+
+      {/* Apply to Timeline Confirm Dialog */}
+      {applyDialogOpen && (
+        <div
+          data-testid="storyboard-apply-dialog"
+          className="fixed inset-0 z-[96] flex items-center justify-center bg-black/70 p-4 backdrop-blur-xs"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget && !applying) setApplyDialogOpen(false);
+          }}
+        >
+          <div className="atelier-modal w-full max-w-md rounded-xl border border-neutral-800 bg-neutral-950 p-4 shadow-2xl">
+            <h3 className="text-sm font-semibold text-white">{sb.applyTimeline.title}</h3>
+            <p className="mt-1.5 text-xs leading-relaxed text-neutral-300">{sb.applyTimeline.desc}</p>
+            <div className="mt-3 space-y-2 text-xs text-neutral-200">
+              <label className="flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={importSketches}
+                  onChange={(e) => setImportSketches(e.target.checked)}
+                  className="accent-indigo-500"
+                />
+                <span>{sb.applyTimeline.importSketches}</span>
+              </label>
+              <label className="flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={replaceMarkers}
+                  onChange={(e) => setReplaceMarkers(e.target.checked)}
+                  className="accent-indigo-500"
+                />
+                <span>{sb.applyTimeline.replaceMarkers}</span>
+              </label>
+            </div>
+            <div className="mt-4 flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={applying}
+                onClick={() => setApplyDialogOpen(false)}
+                className="atelier-btn !h-8 text-xs"
+              >
+                {sb.applyTimeline.cancel}
+              </button>
+              <button
+                type="button"
+                data-testid="storyboard-apply-confirm"
+                disabled={applying}
+                onClick={() => void handleConfirmApplyTimeline()}
+                className="atelier-btn atelier-btn-primary !h-8 text-xs"
+              >
+                {sb.applyTimeline.confirm}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

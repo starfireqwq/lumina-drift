@@ -53,6 +53,7 @@ export interface LayerTextMeta {
 import type { TransformKeyframe } from '../animation/keyframes';
 import type { CameraFrameMeta } from '../animation/camera';
 import type { AudioTrackMeta } from '../animation/audio';
+import type { StoryboardDocument } from '../animation/storyboard';
 import type { CanvasUnit } from '../canvas/canvas-units';
 import type { LayerColorMeta } from '../canvas/layer-color';
 import type { LayerEffectsMeta } from '../canvas/layer-effects';
@@ -78,7 +79,7 @@ export interface LayerMeta {
    * shared: other painters can see the track. Adding cels requires the owner's approval.
    */
   /** length: timeline length in frames set by the painter (none = up to the end of the longest track) */
-  animation?: { fps: number; shared?: boolean; length?: number; labels?: TimelineLabel[] };
+  animation?: { fps: number; shared?: boolean; length?: number; labels?: TimelineLabel[]; storyboard?: StoryboardDocument };
   /**
    * On a cel (a child of an animation folder): how many timeline frames it stays on screen, and
    * ref = the cel it shows instead of itself (reusing one drawing; such entries are empty groups).
