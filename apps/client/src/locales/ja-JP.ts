@@ -2342,6 +2342,8 @@ export const jaJP: Translations = {
     perfUndoBudgetCustomLabel: 'カスタム上限（256 MB – 2 GB）',
     perfStatusBarToggle: 'キャンバス下部にパフォーマンスバーを表示',
     perfStatusBarDesc: 'キャンバス左下に GPU タイル VRAM・Undo メモリ・ストレージ使用量を常時表示します。',
+  perfNavigationDraftToggle: '超大キャンバス高速ナビゲーションプレビュー（任意）',
+  perfNavigationDraftDesc: '4000×4000 以上の超大キャンバスを高速パン・ズームしている間のみ Mipmap キャッシュを使用し、離すと即座に 1:1 へ戻ります。描画中は一切画質を落としません。',
     perfStatusBarLabel: 'キャンバスパフォーマンスバー',
     uiScale: 'UI表示倍率 (UI Scale)',
     uiScaleDefault: '標準 (100%)',

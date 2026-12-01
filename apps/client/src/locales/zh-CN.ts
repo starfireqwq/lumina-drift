@@ -2341,6 +2341,8 @@ export const zhCN: Translations = {
     perfUndoBudgetCustomLabel: '自定义上限（256 MB – 2 GB）',
     perfStatusBarToggle: '在画布底部显示性能监控栏',
     perfStatusBarDesc: '在画布左下角常驻显示实时 GPU Tile VRAM、Undo 内存与存储空间指标。',
+  perfNavigationDraftToggle: '超大画布极速导航预览（可选）',
+  perfNavigationDraftDesc: '仅在 4000×4000 以上超大画布快速拖拽或缩放当下暂用 Mipmap 缓存，松手立即无缝切回 1:1 原始画质；作画期间永不降画质。',
     perfStatusBarLabel: '画布性能监控栏',
     uiScale: '界面显示比例',
     uiScaleDefault: '默认 (100%)',

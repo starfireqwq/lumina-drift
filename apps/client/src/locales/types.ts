@@ -2375,6 +2375,8 @@ export interface Translations {
     perfUndoBudgetCustomLabel: string;
     perfStatusBarToggle: string;
     perfStatusBarDesc: string;
+  perfNavigationDraftToggle: string;
+  perfNavigationDraftDesc: string;
     perfStatusBarLabel: string;
     uiScale: string;
     uiScaleDefault: string;

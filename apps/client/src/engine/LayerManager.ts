@@ -69,7 +69,20 @@ import type { CanvasPaperTexture } from '@atelier/shared';
 import { canAllocateFullCanvasTexture, computeSafeTextureScale, detectConstrainedDevice, queryMaxTextureSize } from './gpuProfile';
 import { LayerContextRecovery, type LayerContextRecoverySnapshot } from './LayerContextRecovery';
 import { LayerThumbnailService } from './LayerThumbnailService';
+import {
+  ColdTileSwapManager,
+  computeColdTileRamBudgetBytes,
+  getColdTileRamBytes,
+  isSwappedColdTile,
+  type ColdTileSwapLayerSource,
+  type ColdTileSwapStats,
+  type SwappableColdTile,
+  type TileSwapBackend,
+} from './ColdTileDiskSwap';
+import { computeRemoteActiveTileQuota } from './RemoteStrokeCoalescer';
 export type { LayerContextRecoverySnapshot } from './LayerContextRecovery';
+export type { ColdTileSwapStats } from './ColdTileDiskSwap';
+export type RenderPipelineMode = 'local' | 'multiplayer';
 
 /** mapPixiBlendMode's filter-based modes: on a filtered layer this filter is appended to do the blend */
 const ADVANCED_BLEND_FILTERS: Record<string, new () => Filter> = {
@@ -254,8 +267,9 @@ const SOFT_GPU_TILE_LIMIT = { constrained: 768, moderate: 4096, desktop: 8192 };
 const VIEW_THAW_TILE_THRESHOLD = 192;
 
 /** A warm tile: its pixels in an atlas slot, shown by a sprite at its canvas position */
-interface GpuTile { col: number; row: number; slot: Slot; sprite: Sprite; w: number; h: number; lastSeenMs?: number }
-interface CpuTile { data: Uint8Array; compression: 'lz4' | 'raw'; w: number; h: number }
+interface GpuTile { col: number; row: number; slot: Slot; sprite: Sprite; w: number; h: number; lastSeenMs?: number; remoteActiveUntilMs?: number }
+type CpuTile = SwappableColdTile;
+const HIDDEN_MASK_PARK_AFTER_MS = 2000;
 export interface CroppedLayerPixels {
   left: number;
   top: number;
@@ -292,7 +306,7 @@ export interface NavigatorPreviewOptions {
 }
 function packCpuTile(raw: Uint8Array, w: number, h: number): CpuTile {
   const { data, compression } = compressTileBuffer(raw);
-  return { data, compression: compression === 'lz4' ? 'lz4' : 'raw', w, h };
+  return { data, compression: compression === 'lz4' ? 'lz4' : 'raw', w, h, lastAccessMs: performance.now() };
 }
 
 const emptyLz4Tiles = new Map<string, { data: Uint8Array; compression: 'lz4' | 'raw' }>();
@@ -605,6 +619,17 @@ export class LayerManager {
   private readonly prefetchLayers: number;
   private readonly scratchIdleMs: number;
   private readonly visiblePages = new Set<number>();
+  private coldTileSwap: ColdTileSwapManager;
+  private activeMaskIds = new Set<string>();
+  private renderPipelineMode: RenderPipelineMode;
+  private sandwichCacheEnabled = true;
+  private remoteActiveTileQuota: number;
+  private lastRemoteActivityAt = 0;
+  private remoteActiveLayerIds = new Map<string, number>();
+  private navigationDraftEnabled = false;
+  private navigationDraftActive = false;
+  private navigationDraftIdleTimer: ReturnType<typeof setTimeout> | null = null;
+  private navigationDraftActivations = 0;
 
   constructor(renderer: Renderer, width: number, height: number, bgColor: string = '#FFFFFF', solo = false) {
     this.renderer = renderer;
@@ -641,6 +666,11 @@ export class LayerManager {
       constrained ? 1 : recBudget.maxPooledAtlasPages
     );
     this.scratchIdleMs = constrained ? 3000 : SCRATCH_IDLE_MS;
+    this.renderPipelineMode = solo ? 'local' : 'multiplayer';
+    this.remoteActiveTileQuota = computeRemoteActiveTileQuota(this.softGpuTileLimit, constrained);
+    this.coldTileSwap = new ColdTileSwapManager({
+      ramBudgetBytes: computeColdTileRamBudgetBytes(this.deviceProfile),
+    });
 
     this.rootContainer = new Container();
 
@@ -973,12 +1003,39 @@ export class LayerManager {
     for (const id of [...this.adjustmentPreviews.keys()]) if (!byId.has(id)) this.adjustmentPreviews.delete(id);
 
     // Filters sample masks and clipping bases as whole textures, and screentone works in canvas
-    // pixels: those stay resident. On-screen layers (and the one being edited) get their tiles on the GPU.
-    // shortcut: every mask is resident (fine for a few masks), park masks of hidden cels if animations use many
+    // pixels: those stay resident ONLY while actively referenced by visible layers/cels or being edited.
+    // Phase 2.2: Hidden animation cel masks are no longer pinned, allowing them to hibernate into
+    // LZ4 cold storage (and disk swap) just like hidden cels so hundreds of masked cels do not exhaust VRAM.
     this.structuralPins.clear();
+    this.activeMaskIds.clear();
+    for (const model of sorted) {
+      if (model.layerType === 'mask') {
+        if (model.id === this.activeId) this.activeMaskIds.add(model.id);
+        continue;
+      }
+      if (!hierarchy.visible(model)) continue;
+      for (const m of masksFor(model)) this.activeMaskIds.add(m.id);
+      const ownMask = maskOf.get(model.id);
+      if (ownMask) this.activeMaskIds.add(ownMask.id);
+      const base = hierarchy.clipBase(model);
+      if (base) {
+        const baseMask = maskOf.get(base.id);
+        if (baseMask) this.activeMaskIds.add(baseMask.id);
+      }
+    }
+    for (const pin of this.pins.values()) {
+      for (const id of pin.ids) {
+        if (byId.get(id)?.layerType === 'mask') this.activeMaskIds.add(id);
+      }
+    }
     for (const model of sorted) {
       const item = this.layersMap.get(model.id);
-      if (model.layerType === 'mask' || (item?.shown && model.screentoneEnabled && !item.adjust)) {
+      if (model.layerType === 'mask') {
+        if (this.activeMaskIds.has(model.id)) {
+          this.structuralPins.add(model.id);
+          if (item) item.lastShown = now;
+        }
+      } else if (item?.shown && model.screentoneEnabled && !item.adjust) {
         this.structuralPins.add(model.id);
       }
       const base = hierarchy.clipBase(model);
@@ -987,13 +1044,15 @@ export class LayerManager {
     if (!this.allowFullCanvasTextures) this.refreshSparseMaskSamples();
     let pendingThaw = 0;
     for (const item of this.layersMap.values()) {
-      if (!item.rt && !item.gpu && !this.isPinned(item) && (item.shown || this.keepWarm(item))) {
+      const needsWarm = item.shown || this.keepWarm(item) || this.activeMaskIds.has(item.model.id);
+      if (!item.rt && !item.gpu && !this.isPinned(item) && needsWarm) {
         pendingThaw += item.cpu?.size ?? 0;
       }
     }
     for (const item of this.layersMap.values()) {
+      const needsWarm = item.shown || this.keepWarm(item) || this.activeMaskIds.has(item.model.id);
       if (this.isPinned(item, true)) this.makeResident(item);
-      else if ((item.shown || this.keepWarm(item)) && !item.rt && !item.gpu) {
+      else if (needsWarm && !item.rt && !item.gpu) {
         if (pendingThaw > 256 || (item.cpu?.size ?? 0) > this.viewThawThreshold) this.stageColdLayer(item);
         else this.thaw(item);
       }
@@ -1003,7 +1062,8 @@ export class LayerManager {
     for (const m of drawable) {
       const maskItem = m.layerType === 'mask' ? this.layersMap.get(m.id) : undefined;
       if (!maskItem) continue;
-      maskItem.display.visible = true; // keeps the sprite's transform current for the filters that sample it
+      const maskActive = this.activeMaskIds.has(m.id);
+      maskItem.display.visible = maskActive; // active masks keep transforms current; hidden cel masks hibernate
       maskItem.sprite.renderable = false;
       maskItem.display.filters = null;
     }
@@ -1433,16 +1493,21 @@ export class LayerManager {
     this.refreshSparseMaskSamples();
     this.refreshViewGroupSamples();
     if (this.updateAdjustmentScopes(false)) this.refreshViewGroupSamples(true);
-    // Bilinear already covers all texels cleanly near 100%; enabling trilinear mip level 1 between
-    // 85% and 99% needlessly blurs crisp lineart, so only activate mipmaps below 85%.
-    const useMips = this.mips.supported && scale < 0.85 && this.magFilter !== 'nearest';
     const now = performance.now();
     const drawing = this.isActivelyDrawing(0);
+    if (drawing && this.navigationDraftActive) {
+      this.setNavigationDraftActive(false, false);
+    }
+    const navDraftActive = !drawing && this.navigationDraftEnabled && this.navigationDraftActive && this.isLargeCanvasForNavigationDraft();
+    // Bilinear already covers all texels cleanly near 100%; enabling trilinear mip level 1 between
+    // 85% and 99% needlessly blurs crisp lineart, so only activate mipmaps below 85% unless the
+    // opt-in large-canvas rapid navigation draft is actively triggered while panning/zooming.
+    const useMips = this.mips.supported && this.magFilter !== 'nearest' && (scale < 0.85 || (navDraftActive && scale <= 1));
     const sharpDelay = Math.max(
       SHARP_MIP_IDLE_MS - (now - this.lastInteractionAt),
       SHARP_MIP_IDLE_MS - (now - this.lastLocalDrawAt),
     );
-    const fastMip = drawing || sharpDelay > 0;
+    const fastMip = drawing || navDraftActive || sharpDelay > 0;
     if (this.sharpMipTimer) {
       clearTimeout(this.sharpMipTimer);
       this.sharpMipTimer = null;
@@ -1545,6 +1610,119 @@ export class LayerManager {
       active: cachedBelowCount + cachedAboveCount > 0,
       cachedBelowCount, cachedAboveCount,
       hits: this.stackCache.hits, rebuilds: this.stackCache.rebuilds,
+      mode: this.renderPipelineMode,
+      enabled: this.sandwichCacheEnabled,
+      width: this.stackCache.width,
+      height: this.stackCache.height,
+    };
+  }
+
+  /** Phase 2.1: Switches between Local Mode (lossless Sandwich Cache) and Multiplayer Mode (remote-isolated pipeline). */
+  public setRenderPipelineMode(mode: RenderPipelineMode) {
+    if (this.renderPipelineMode === mode) return;
+    this.renderPipelineMode = mode;
+    if (mode === 'multiplayer') this.deactivateStackCache();
+  }
+
+  public getRenderPipelineMode(): RenderPipelineMode {
+    return this.renderPipelineMode;
+  }
+
+  public setSandwichCacheEnabled(enabled: boolean) {
+    this.sandwichCacheEnabled = Boolean(enabled);
+    if (!this.sandwichCacheEnabled) this.deactivateStackCache();
+  }
+
+  /** Phase 2.1 Track B: Marks remote painter activity on a layer/tiles for multiplayer VRAM quota & cache bypass. */
+  public markRemoteActivity(layerId: string, tiles?: ReadonlyArray<{ col: number; row: number }>) {
+    const now = performance.now();
+    const ttl = 8000;
+    this.lastRemoteActivityAt = now;
+    this.remoteActiveLayerIds.set(layerId, now + ttl);
+    if (this.renderPipelineMode === 'multiplayer') {
+      this.deactivateStackCache();
+    }
+    if (tiles?.length) {
+      const item = this.layersMap.get(layerId);
+      if (item?.gpu) {
+        for (const t of tiles) {
+          const g = item.gpu.get(keyOf(t.col, t.row));
+          if (g) g.remoteActiveUntilMs = now + ttl;
+        }
+      }
+    }
+  }
+
+  /** Phase 2.5: True when canvas is 4000x4000+ (16MP+) where opt-in rapid navigation draft applies. */
+  public isLargeCanvasForNavigationDraft(): boolean {
+    return this.canvasWidth * this.canvasHeight >= 16_000_000;
+  }
+
+  /** Phase 2.5: Enables/disables the opt-in rapid navigation draft preview (default OFF). Never affects drawing. */
+  public setNavigationDraftEnabled(enabled: boolean) {
+    this.navigationDraftEnabled = Boolean(enabled);
+    if (!this.navigationDraftEnabled) this.setNavigationDraftActive(false);
+  }
+
+  public isNavigationDraftEnabled(): boolean {
+    return this.navigationDraftEnabled;
+  }
+
+  public isNavigationDraftActive(): boolean {
+    return this.navigationDraftEnabled && this.navigationDraftActive && this.isLargeCanvasForNavigationDraft() && !this.isActivelyDrawing(0);
+  }
+
+  public setNavigationDraftActive(active: boolean, notify = true) {
+    if (this.navigationDraftIdleTimer !== null) {
+      clearTimeout(this.navigationDraftIdleTimer);
+      this.navigationDraftIdleTimer = null;
+    }
+    const next = Boolean(active) && this.navigationDraftEnabled && this.isLargeCanvasForNavigationDraft() && !this.isActivelyDrawing(0);
+    if (this.navigationDraftActive === next) return;
+    this.navigationDraftActive = next;
+    if (next) {
+      this.navigationDraftActivations++;
+    } else if (!this.destroyed && !this.isContextLost()) {
+      // Snap back to 1:1 immediately on gesture release
+      this.scheduleHydrate();
+      if (notify) this.onStageChange?.();
+    }
+  }
+
+  /** Phase 2.5: Pulses opt-in rapid navigation draft during continuous pan/zoom and snaps back to 1:1 when idle. */
+  public pulseNavigationDraft(idleMs = 140) {
+    if (!this.navigationDraftEnabled || !this.isLargeCanvasForNavigationDraft() || this.isActivelyDrawing(0)) {
+      if (this.navigationDraftActive) this.setNavigationDraftActive(false);
+      return;
+    }
+    if (!this.navigationDraftActive) {
+      this.navigationDraftActive = true;
+      this.navigationDraftActivations++;
+    }
+    if (this.navigationDraftIdleTimer !== null) clearTimeout(this.navigationDraftIdleTimer);
+    this.navigationDraftIdleTimer = setTimeout(() => {
+      this.navigationDraftIdleTimer = null;
+      this.setNavigationDraftActive(false);
+    }, Math.max(40, idleMs));
+  }
+
+  public getRenderPipelineStats() {
+    const now = performance.now();
+    let protectedRemoteTiles = 0;
+    for (const item of this.layersMap.values()) {
+      for (const t of item.gpu?.values() ?? []) {
+        if ((t.remoteActiveUntilMs ?? 0) > now) protectedRemoteTiles++;
+      }
+    }
+    return {
+      mode: this.renderPipelineMode,
+      sandwichCache: this.getStackCacheStats(),
+      remoteActiveTileQuota: this.remoteActiveTileQuota,
+      protectedRemoteTiles,
+      lastRemoteActivityAt: this.lastRemoteActivityAt,
+      navigationDraftEnabled: this.navigationDraftEnabled,
+      navigationDraftActive: this.isNavigationDraftActive(),
+      navigationDraftActivations: this.navigationDraftActivations,
     };
   }
 
@@ -1566,7 +1744,11 @@ export class LayerManager {
 
   private syncStackCache(useMips: boolean, fastMip: boolean) {
     const active = this.activeId ? this.layersMap.get(this.activeId) : undefined;
+    const multiplayerBypass =
+      this.renderPipelineMode === 'multiplayer' &&
+      (this.deviceProfile.isConstrained || performance.now() - this.lastRemoteActivityAt < 10_000);
     if (
+      !this.sandwichCacheEnabled || multiplayerBypass ||
       this.destroyed || this.isContextLost() || this.wrapAroundEnabled || this.stackCacheSuspended || this.adjustmentOrder.length ||
       this.filterOverlaySprite || this.isolatedGroups.size ||
       !active?.shown || active.adjust || active.display.parent !== this.layersContainer || active.model.clipToBelow ||
@@ -1575,7 +1757,8 @@ export class LayerManager {
 
     const layers = [...this.layersMap.values()].filter((item) =>
       item.shown && item.display.visible && !item.adjust && item.display.parent === this.layersContainer);
-    if (layers.length < 5) return this.deactivateStackCache();
+    const minLayerCount = this.renderPipelineMode === 'local' ? 4 : 5;
+    if (layers.length < minLayerCount) return this.deactivateStackCache();
     layers.sort((a, b) => a.display.zIndex - b.display.zIndex);
     const index = layers.indexOf(active);
     if (index < 0 || layers[index + 1]?.model.clipToBelow) return this.deactivateStackCache();
@@ -1605,8 +1788,13 @@ export class LayerManager {
       return;
     }
 
-    const width = Math.max(1, Math.min(this.maxTextureSize, 2560, Math.round(screenW * resolution)));
-    const height = Math.max(1, Math.min(this.maxTextureSize, 1600, Math.round(screenH * resolution)));
+    // Phase 2.1 Lossless 1:1 Guarantee: match exact physical screen pixels without silent downsampling.
+    // If viewport exceeds GPU maxTextureSize, fall back to direct rendering rather than degrading quality.
+    const width = Math.max(1, Math.round(screenW * resolution));
+    const height = Math.max(1, Math.round(screenH * resolution));
+    if (width > this.maxTextureSize || height > this.maxTextureSize) {
+      return this.deactivateStackCache();
+    }
     if (width !== cache.width || height !== cache.height) this.releaseStackCache();
     cache.width = width;
     cache.height = height;
@@ -1703,7 +1891,16 @@ export class LayerManager {
     if (this.activeId !== layerId) this.deactivateStackCache();
     this.activeId = layerId;
     const item = layerId ? this.layersMap.get(layerId) : undefined;
-    if (item && !item.rt && !item.gpu) this.stageColdLayer(item);
+    if (item && item.model.layerType === 'mask') {
+      this.activeMaskIds.add(layerId!);
+      this.structuralPins.add(layerId!);
+      item.display.visible = true;
+      item.lastShown = performance.now();
+      if (this.allowFullCanvasTextures && !item.rt) this.makeResident(item);
+      else if (!item.rt && !item.gpu) this.stageColdLayer(item);
+    } else if (item && !item.rt && !item.gpu) {
+      this.stageColdLayer(item);
+    }
     if (item?.coldTiles.size) this.scheduleHydrate();
   }
 
@@ -1735,7 +1932,7 @@ export class LayerManager {
 
   private keepWarm(item: LayerItem) {
     // An adjustment layer is an empty warm layer for good: nothing to freeze, never resident
-    return item.model.id === this.activeId || item.adjust !== null;
+    return item.model.id === this.activeId || item.adjust !== null || this.activeMaskIds.has(item.model.id);
   }
 
   /** @internal Every outside read of a layer's texture: resident from now, possibly written */
@@ -1753,6 +1950,7 @@ export class LayerManager {
       if (!item.pp && item.rt) item.pp = this.copyTexture(item.rt);
     }
     item.ppClean = false;
+    item.cleanCache.clear();
     if (item.ppReleased) {
       item.pp = this.copyTexture(item.rt!);
       item.ppReleased = false;
@@ -1971,7 +2169,7 @@ export class LayerManager {
   }
 
   private deferHydrateWhileDrawing(resume: FrameRequestCallback): boolean {
-    if (!this.isActivelyDrawing(HYDRATE_DRAW_DELAY_MS)) return false;
+    if (!this.isActivelyDrawing(HYDRATE_DRAW_DELAY_MS) && !this.isNavigationDraftActive()) return false;
     this.hydrateTimer = setTimeout(() => {
       this.hydrateTimer = null;
       this.hydrateRaf = requestAnimationFrame(resume);
@@ -2013,8 +2211,19 @@ export class LayerManager {
 
   private collectHydrateBatch(): { tiles: HydrateTile[]; isGlobal: boolean } {
     const batch: HydrateTile[] = [];
+    const now = performance.now();
+    for (const [lid, exp] of this.remoteActiveLayerIds) {
+      if (exp <= now) this.remoteActiveLayerIds.delete(lid);
+    }
     const items = [...this.layersMap.values()].filter((item) => item.gpu && item.coldTiles.size);
-    const visible = items.filter((item) => item.shown).sort((a, b) => b.display.zIndex - a.display.zIndex);
+    const visible = items.filter((item) => item.shown).sort((a, b) => {
+      if (this.renderPipelineMode === 'multiplayer') {
+        const aPrio = (a.model.id === this.activeId ? 2 : 0) + (this.remoteActiveLayerIds.has(a.model.id) ? 1 : 0);
+        const bPrio = (b.model.id === this.activeId ? 2 : 0) + (this.remoteActiveLayerIds.has(b.model.id) ? 1 : 0);
+        if (aPrio !== bPrio) return bPrio - aPrio;
+      }
+      return b.display.zIndex - a.display.zIndex;
+    });
     const hidden = items.filter((item) => !item.shown && this.keepWarm(item));
     for (const margin of [0, TS, null]) {
       if (margin === TS && !this.viewBounds) continue;
@@ -2073,8 +2282,16 @@ export class LayerManager {
       this.hydrateInFlight = false;
       this.hydrateUpload = null;
     };
-    void decodeTiles(batch.map(({ cpu }) => cpu)).then((raws) => {
-      if (!current()) return;
+    const restoreSwapped = batch.some(({ cpu }) => isSwappedColdTile(cpu))
+      ? this.coldTileSwap.restoreTiles(batch.map(({ cpu }) => cpu))
+      : Promise.resolve(0);
+    void restoreSwapped
+      .then(() => {
+        if (!current()) return null;
+        return decodeTiles(batch.map(({ cpu }) => cpu));
+      })
+      .then((raws) => {
+      if (!current() || !raws) return;
       this.hydrateProgressAt = performance.now();
       let index = 0;
       const upload = () => {
@@ -2084,6 +2301,7 @@ export class LayerManager {
         this.hydrateProgressAt = performance.now();
         const deadline = this.hydrateProgressAt + STEP_BUDGET_MS;
         let changed = false;
+        let maskUpdated = false;
         do {
           const { item, key, cpu, col, row } = batch[index];
           const raw = raws[index++];
@@ -2101,10 +2319,17 @@ export class LayerManager {
             return;
           }
           const hadPreview = this.sparsePreviews.has(item);
-          if (raw) this.uploadColdTile(item, key, col, row, cpu, raw);
+          if (raw) {
+            this.uploadColdTile(item, key, col, row, cpu, raw);
+            if (item.model.layerType === 'mask') {
+              item.version++;
+              maskUpdated = true;
+            }
+          }
           this.removeColdTile(item, key, col, row, cpu);
           changed ||= inView && (item.shown || item.model.layerType === 'mask') && (raw !== null || hadPreview);
         } while (index < batch.length && performance.now() < deadline);
+        if (maskUpdated && !this.allowFullCanvasTextures) this.refreshSparseMaskSamples();
         if (index < batch.length) {
           this.hydrateRaf = requestAnimationFrame(upload);
         } else {
@@ -2133,6 +2358,13 @@ export class LayerManager {
     }
     const cpu = item.coldTiles.get(key);
     if (!cpu) return undefined;
+    if (isSwappedColdTile(cpu)) {
+      void this.coldTileSwap.restoreTile(cpu).then((ok) => {
+        if (ok && !this.destroyed && !item.destroyed) this.scheduleHydrate();
+      });
+      return undefined;
+    }
+    cpu.lastAccessMs = performance.now();
     const raw = decodeTile(cpu, SCRATCH);
     const tile = raw && !isEmpty(raw) ? this.uploadColdTile(item, key, col, row, cpu, raw) : undefined;
     if (this.isContextLost()) return undefined;
@@ -3142,11 +3374,18 @@ export class LayerManager {
       holder.destroy({ children: true });
       this.upload(pp, zeros);
     }
+    const preservedMaskCpu = item.model.layerType === 'mask' && !item.gpu?.size && !item.coldTiles.size && !item.bak?.size
+      ? (item.cpu ?? new Map<string, CpuTile>())
+      : null;
     if (this.job?.item === item) this.abortJob();
     this.dropGpuTiles(item);
     this.dropSparsePreview(item);
     item.coldTiles.clear();
     item.cpu = null;
+    if (preservedMaskCpu) {
+      item.cleanCache.clear();
+      for (const [k, v] of preservedMaskCpu) item.cleanCache.set(k, v);
+    }
     if (this.magFilter !== 'linear') applyMagFilter(rt, this.magFilter);
     item.rt = rt;
     item.pp = pp;
@@ -3199,12 +3438,15 @@ export class LayerManager {
     const gpu = new Map<string, GpuTile>();
     const now = performance.now();
     const viewCullThaw = this.shouldThawByViewport(item, item.cpu?.size ?? 0);
+    let hasSwappedTiles = false;
     for (const [key, t] of item.cpu ?? []) {
       const [col, row] = key.split('_').map(Number);
-      if ((!this.allowFullCanvasTextures && !this.hasTileBudget(0.8)) || (viewCullThaw && !this.isTileInView(col, row))) {
+      if (isSwappedColdTile(t) || (!this.allowFullCanvasTextures && !this.hasTileBudget(0.8)) || (viewCullThaw && !this.isTileInView(col, row))) {
         item.coldTiles.set(key, t);
+        if (isSwappedColdTile(t)) hasSwappedTiles = true;
         continue;
       }
+      t.lastAccessMs = now;
       const raw = decodeTile(t, SCRATCH); // uploaded right away (writePixels renders before the next decode)
       if (!raw || isEmpty(raw)) continue;
       const tile = this.makeTile(item, col, row);
@@ -3218,6 +3460,7 @@ export class LayerManager {
     item.gpu = gpu;
     this.tileStructureVersion++;
     this.rebuildDisplay(item);
+    if (hasSwappedTiles) this.scheduleHydrate();
   }
 
   /**
@@ -3241,10 +3484,17 @@ export class LayerManager {
         const [col, row] = key.split('_').map(Number);
         return this.isTileInView(col, row);
       }) : entries;
-      void decodeTiles(selected.map(([, t]) => ({ data: t.data, compression: t.compression, w: t.w, h: t.h })))
+      const restoreSelected = selected.some(([, t]) => isSwappedColdTile(t))
+        ? this.coldTileSwap.restoreTiles(selected.map(([, t]) => t))
+        : Promise.resolve(0);
+      void restoreSelected
+        .then(() => {
+          if (item.destroyed || this.isContextLost() || item.rt || item.gpu || item.version !== version) return null;
+          return decodeTiles(selected.map(([, t]) => ({ data: t.data, compression: t.compression, w: t.w, h: t.h })));
+        })
         .then((raws) => {
           item.decoding = false;
-          if (item.destroyed || this.isContextLost() || item.rt || item.gpu || item.version !== version) return;
+          if (!raws || item.destroyed || this.isContextLost() || item.rt || item.gpu || item.version !== version) return;
           if (byViewport) {
             const decoded = new Map(selected.map(([key], index) => [key, raws[index]]));
             this.warmFrom(item, entries, entries.map(([key]) => decoded.get(key) ?? null));
@@ -3265,9 +3515,26 @@ export class LayerManager {
     if (!item || item.adjust || !tiles?.length) return;
     if (item.rt || item.gpu?.size || item.bak?.size) {
       this.applyTiles(layerId, tiles);
+      // Keep clean compressed copies for unedited resident masks so animation cel switches hibernate with zero GPU readPixels
+      if (item.model.layerType === 'mask' && item.rt && item.ppClean && !item.bak?.size) {
+        const now = performance.now();
+        for (const t of tiles) {
+          if (!t || t.width <= 0 || t.height <= 0 || t.col < 0 || t.row < 0 || t.col >= this.cols || t.row >= this.rows) continue;
+          const { w, h } = this.tileSize(t.col, t.row);
+          if (!Number.isInteger(t.col) || !Number.isInteger(t.row) || t.width > w || t.height > h) continue;
+          item.cleanCache.set(keyOf(t.col, t.row), {
+            data: normalizeTileBytes(t.data),
+            compression: t.compression === 'lz4' ? 'lz4' : 'raw',
+            w: t.width,
+            h: t.height,
+            lastAccessMs: now,
+          });
+        }
+      }
       return;
     }
     item.version++;
+    const now = performance.now();
     const cold = item.gpu ? item.coldTiles : (item.cpu ??= new Map());
     if (item.gpu) item.cpu = null;
     for (const t of tiles) {
@@ -3275,10 +3542,19 @@ export class LayerManager {
       const key = keyOf(t.col, t.row);
       const { w, h } = this.tileSize(t.col, t.row);
       if (!Number.isInteger(t.col) || !Number.isInteger(t.row) || t.width > w || t.height > h) continue;
-      cold.set(key, { data: normalizeTileBytes(t.data), compression: t.compression === 'lz4' ? 'lz4' : 'raw', w: t.width, h: t.height });
+      const prev = cold.get(key);
+      if (prev?.swapKey) this.coldTileSwap.forgetTile(prev);
+      cold.set(key, {
+        data: normalizeTileBytes(t.data),
+        compression: t.compression === 'lz4' ? 'lz4' : 'raw',
+        w: t.width,
+        h: t.height,
+        lastAccessMs: now,
+      });
       item.cleanCache.delete(key);
     }
     if (item.gpu && (item.shown || this.keepWarm(item))) this.scheduleHydrate();
+    void this.enforceColdTileRamBudgetNow();
   }
 
   /**
@@ -3531,12 +3807,15 @@ export class LayerManager {
     if (this.job) return;
 
     // Park the layer untouched the longest (a dirty before-state means a tool may still be busy
-    // with it). The active layer too: it was only made resident by a tool, the brush draws sparse.
+    // with it). Hidden animation cel masks park much faster so hundreds of masked cels hibernate cleanly.
     let park: LayerItem | null = null;
     for (const item of this.layersMap.values()) {
       if (!item.rt || this.isPinned(item)) continue;
       const idle = now - item.lastUsed;
-      if (idle < PARK_AFTER_MS || (item.pp && !item.ppClean && idle < 15000)) continue;
+      const parkThreshold = item.model.layerType === 'mask' && !this.activeMaskIds.has(item.model.id)
+        ? HIDDEN_MASK_PARK_AFTER_MS
+        : PARK_AFTER_MS;
+      if (idle < parkThreshold || (item.pp && !item.ppClean && idle < 15000)) continue;
       if (!park || item.lastUsed < park.lastUsed) park = item;
     }
     if (park) {
@@ -3577,12 +3856,122 @@ export class LayerManager {
     }
     // Trim idle pooled atlas pages after 15s so VRAM stays bounded when zoomed in or idle
     this.atlas.trimPool(15000, 1);
+    // Phase 2.3: Spill oldest compressed cold tiles to OPFS/IndexedDB if cold-tile RAM exceeds budget
+    void this.enforceColdTileRamBudgetNow();
   };
+
+  /** Phase 2.2: Immediately parks/freezes hidden animation cel masks when under memory pressure. */
+  public hibernateHiddenMasksNow(): number {
+    if (this.destroyed || this.isContextLost()) return 0;
+    let hibernated = 0;
+    for (const item of this.layersMap.values()) {
+      if (item.model.layerType !== 'mask') continue;
+      if (this.activeMaskIds.has(item.model.id) || this.isPinned(item) || this.keepWarm(item)) continue;
+      if (!item.rt && !item.gpu) continue;
+      if (item.gpu) {
+        if (item.cpu) {
+          this.dropGpuTiles(item);
+          this.rebuildDisplay(item);
+          hibernated++;
+          continue;
+        }
+        // If all GPU tiles have clean compressed copies (or GPU map is empty after stageColdLayer),
+        // fold cleanCache + coldTiles back into `item.cpu` with zero GPU readPixels stall.
+        let allClean = true;
+        for (const key of item.gpu.keys()) {
+          if (!item.cleanCache.has(key)) {
+            allClean = false;
+            break;
+          }
+        }
+        if (allClean) {
+          const merged = new Map<string, CpuTile>(item.coldTiles);
+          for (const [key, tile] of item.cleanCache) merged.set(key, tile);
+          item.coldTiles.clear();
+          this.dropGpuTiles(item);
+          item.cpu = merged;
+          this.rebuildDisplay(item);
+          hibernated++;
+          continue;
+        }
+      }
+      if (item.rt) {
+        this.dropSparseMaskSample(item);
+        // Zero-readPixels instant hibernation for unedited resident masks (e.g. animation cel masks)
+        if (item.ppClean && !item.bak?.size && (item.cleanCache.size > 0 || item.version === 0)) {
+          const restored = new Map<string, CpuTile>(item.cleanCache);
+          item.cleanCache.clear();
+          const oldRt = item.rt;
+          const oldPp = item.pp;
+          item.rt = null;
+          item.pp = null;
+          item.ppReleased = false;
+          item.cpu = restored;
+          item.sprite.texture = Texture.EMPTY;
+          this.rebuildDisplay(item);
+          oldRt.destroy(true);
+          oldPp?.destroy(true);
+          hibernated++;
+          continue;
+        }
+        item.lastUsed = 0;
+        hibernated++;
+      }
+    }
+    return hibernated;
+  }
+
+  /** Phase 2.3: Configures cold-tile RAM ceiling before LRU spill to OPFS / IndexedDB. */
+  public setColdTileSwapBudget(ramBudgetBytes: number) {
+    this.coldTileSwap.setRamBudgetBytes(ramBudgetBytes);
+  }
+
+  /** Phase 2.3: Injects a custom backend (e.g. InMemoryTileSwapBackend) for tests & benchmarks. */
+  public setColdTileSwapBackendForTesting(backend: TileSwapBackend, ramBudgetBytes?: number) {
+    void this.coldTileSwap.dispose();
+    this.coldTileSwap = new ColdTileSwapManager({
+      backend,
+      ramBudgetBytes: ramBudgetBytes ?? this.coldTileSwap.budgetBytes,
+    });
+  }
+
+  /** Phase 2.3: Returns current cold-tile disk swap telemetry. */
+  public getColdTileSwapStats(): ColdTileSwapStats {
+    return this.coldTileSwap.getStats();
+  }
+
+  /** Phase 2.3: Evaluates cold-tile RAM usage and spills LRU tiles to OPFS/IndexedDB asynchronously. */
+  public async enforceColdTileRamBudgetNow(force = false): Promise<number> {
+    if (this.destroyed) return 0;
+    const sources: ColdTileSwapLayerSource[] = [];
+    for (const item of this.layersMap.values()) {
+      if ((!item.cpu || item.cpu.size === 0) && item.coldTiles.size === 0) continue;
+      sources.push({
+        layerId: item.model.id,
+        version: item.version,
+        protected: item.shown || this.keepWarm(item) || this.activeMaskIds.has(item.model.id),
+        maps: [item.cpu, item.coldTiles],
+      });
+    }
+    return this.coldTileSwap.enforceBudget(sources, { force });
+  }
+
+  /** Phase 2.3: Losslessly restores any disk-swapped cold tiles of `layerId` back into RAM. */
+  public async ensureLayerColdTilesResident(layerId: string): Promise<number> {
+    const item = this.layersMap.get(layerId);
+    if (!item) return 0;
+    const swapped: CpuTile[] = [];
+    for (const t of item.cpu?.values() ?? []) if (isSwappedColdTile(t)) swapped.push(t);
+    for (const t of item.coldTiles.values()) if (isSwappedColdTile(t)) swapped.push(t);
+    if (!swapped.length) return 0;
+    return this.coldTileSwap.restoreTiles(swapped);
+  }
 
   /** Phase 6.3: Dynamically updates GPU tile/VRAM LRU ceiling and atlas pool retention */
   public setGpuTileBudget(patch: { maxTiles?: number; maxMegabytes?: number; maxPooledAtlasPages?: number }) {
     if (patch.maxTiles !== undefined && Number.isFinite(patch.maxTiles)) {
       this.softGpuTileLimit = Math.max(16, Math.round(patch.maxTiles));
+      this.remoteActiveTileQuota = computeRemoteActiveTileQuota(this.softGpuTileLimit, this.deviceProfile.isConstrained);
     }
     if (patch.maxMegabytes !== undefined && Number.isFinite(patch.maxMegabytes)) {
       this.softGpuByteLimit = Math.max(8, patch.maxMegabytes) * 1048576;
@@ -3623,25 +4012,44 @@ export class LayerManager {
   private evictOffscreenGpuTiles(excess: number): number {
     if (this.isContextLost()) return 0;
     if (excess <= 0 || !this.viewBounds) return 0;
-    const candidates: Array<{ item: LayerItem; key: string; tile: GpuTile; lastSeen: number; clean: boolean }> = [];
+    const now = performance.now();
+    const candidates: Array<{ item: LayerItem; key: string; tile: GpuTile; lastSeen: number; clean: boolean; remoteProtected: boolean }> = [];
+    let remoteProtectedKept = 0;
+    const isMultiplayer = this.renderPipelineMode === 'multiplayer';
     for (const item of this.layersMap.values()) {
       if (!item.gpu || item.rt || this.isPinned(item) || (this.pendingBakReads.get(item.model.id) ?? 0) > 0) continue;
       const pendingAfter = this.pendingAfterSlots.get(item.model.id);
       for (const [key, tile] of item.gpu) {
         if (item.bak?.has(key) || pendingAfter?.has(tile.slot)) continue;
         if ((item.shown || this.keepWarm(item)) && this.isTileInView(tile.col, tile.row)) continue;
+        const isRemoteActive = isMultiplayer && (tile.remoteActiveUntilMs ?? 0) > now;
+        if (isRemoteActive && remoteProtectedKept < this.remoteActiveTileQuota) {
+          remoteProtectedKept++;
+          candidates.push({
+            item,
+            key,
+            tile,
+            lastSeen: tile.lastSeenMs ?? 0,
+            clean: item.cleanCache.has(key),
+            remoteProtected: true,
+          });
+          continue;
+        }
         candidates.push({
           item,
           key,
           tile,
           lastSeen: tile.lastSeenMs ?? 0,
           clean: item.cleanCache.has(key),
+          remoteProtected: false,
         });
       }
     }
     if (!candidates.length) return 0;
-    // Prioritize clean tiles (zero GPU readPixels stall) before dirty tiles, both in LRU order
+    // Prioritize non-protected tiles first (preserving multiplayer remote-active tile quota),
+    // then clean tiles (zero GPU readPixels stall) before dirty tiles, both in LRU order.
     candidates.sort((a, b) => {
+      if (a.remoteProtected !== b.remoteProtected) return a.remoteProtected ? 1 : -1;
       if (a.clean !== b.clean) return a.clean ? -1 : 1;
       return a.lastSeen - b.lastSeen;
     });
@@ -4049,9 +4457,17 @@ export class LayerManager {
       } else if (!item.rt) cold++;
       coldTiles += item.coldTiles.size;
       for (const s of item.bak?.values() ?? []) if (s) backups++;
-      for (const t of item.cpu?.values() ?? []) cpuBytes += t.data.byteLength;
-      for (const t of item.coldTiles.values()) cpuBytes += t.data.byteLength;
+      for (const t of item.cpu?.values() ?? []) cpuBytes += getColdTileRamBytes(t);
+      for (const t of item.coldTiles.values()) cpuBytes += getColdTileRamBytes(t);
     }
+    let hibernatedMasks = 0;
+    let activeMasks = 0;
+    for (const item of this.layersMap.values()) {
+      if (item.model.layerType !== 'mask') continue;
+      if (this.activeMaskIds.has(item.model.id)) activeMasks++;
+      else if (!item.rt && !item.gpu) hibernatedMasks++;
+    }
+    const coldSwap = this.coldTileSwap.getStats();
     const scratch = this.compositeRT ? 1 : 0;
     const atlas = this.atlas.stats();
     const mipBytes = this.mips.bytes();
@@ -4096,6 +4512,12 @@ export class LayerManager {
       lruCleanEvictions: this.lruCleanEvictions,
       lruDirtyEvictions: this.lruDirtyEvictions,
       lruReheatHits: this.lruReheatHits,
+      coldSwapBackend: coldSwap.backendKind,
+      coldSwappedTiles: coldSwap.diskSwappedTiles,
+      coldSwappedMegabytes: mb(coldSwap.diskSwappedBytes),
+      coldRamBudgetMegabytes: mb(coldSwap.ramBudgetBytes),
+      activeMasks,
+      hibernatedMasks,
     };
   }
 
@@ -6130,6 +6552,8 @@ export class LayerManager {
     this.dropSparseMaskSample(item);
     if (this.job?.item === item) this.abortJob();
     item.destroyed = true;
+    this.coldTileSwap.forgetMap(item.coldTiles);
+    this.coldTileSwap.forgetMap(item.cpu);
     item.coldTiles.clear();
     item.cleanCache.clear();
     item.display.parent?.removeChild(item.display);
@@ -6180,6 +6604,9 @@ export class LayerManager {
     this.hydrateInFlight = false;
     if (this.sharpMipTimer !== null) clearTimeout(this.sharpMipTimer);
     this.sharpMipTimer = null;
+    if (this.navigationDraftIdleTimer !== null) clearTimeout(this.navigationDraftIdleTimer);
+    this.navigationDraftIdleTimer = null;
+    this.navigationDraftActive = false;
     clearInterval(this.tickTimer);
     this.thumbnailService.stop();
     for (const slot of this.navigatorSlots.values()) {
@@ -6208,6 +6635,7 @@ export class LayerManager {
     this.stopBackgroundWork();
     this.thumbnailService.destroy(this.contextRecovery.lost);
     if (this.contextRecovery.lost) {
+      void this.coldTileSwap.dispose();
       this.layersMap.clear();
       this.isolatedGroups.clear();
       this.sparseMaskSamples.clear();
@@ -6241,6 +6669,7 @@ export class LayerManager {
     this.onNavigatorChange = null;
     for (const item of this.layersMap.values()) this.destroyItem(item);
     this.layersMap.clear();
+    void this.coldTileSwap.dispose();
     for (const entry of this.isolatedGroups.values()) this.destroyGroupView(entry);
     this.isolatedGroups.clear();
     this.previewParticlePool = [];

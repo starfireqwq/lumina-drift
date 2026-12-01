@@ -2341,6 +2341,8 @@ export const enUS: Translations = {
     perfUndoBudgetCustomLabel: 'Custom Limit (256 MB – 2 GB)',
     perfStatusBarToggle: 'Show performance monitor bar on canvas',
     perfStatusBarDesc: 'Display live GPU Tile VRAM, Undo memory, and storage indicators along the bottom of the canvas.',
+  perfNavigationDraftToggle: 'Ultra-Large Canvas Rapid Navigation Preview (Opt-in)',
+  perfNavigationDraftDesc: 'Temporarily uses fast Mipmap cache only while rapidly panning or zooming 4000×4000+ canvases, snapping back to 1:1 on release. Never lowers quality while drawing.',
     perfStatusBarLabel: 'Canvas performance status bar',
     uiScale: 'UI Display Scale',
     uiScaleDefault: 'Default (100%)',

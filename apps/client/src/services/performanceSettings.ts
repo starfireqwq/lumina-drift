@@ -12,6 +12,8 @@ export interface PerformanceSettings {
   undoMemoryBudgetMode: UndoMemoryBudgetMode;
   undoMemoryBudgetMb: number;
   showPerformanceStatusBar: boolean;
+  /** Opt-in (default OFF): uses fast mipmap cache during rapid pan/zoom on 4K+ canvases, snapping back to 1:1 on release. Never reduces quality while drawing. */
+  navigationDraftPreview: boolean;
 }
 
 export interface MemoryPressureEventDetail {
@@ -45,6 +47,7 @@ export const DEFAULT_PERFORMANCE_SETTINGS: PerformanceSettings = Object.freeze({
   undoMemoryBudgetMode: 'auto',
   undoMemoryBudgetMb: 768,
   showPerformanceStatusBar: false,
+  navigationDraftPreview: false,
 });
 
 const settingsListeners = new Set<() => void>();
@@ -67,7 +70,11 @@ export function normalizePerformanceSettings(raw: unknown): PerformanceSettings 
     typeof obj.showPerformanceStatusBar === 'boolean'
       ? obj.showPerformanceStatusBar
       : DEFAULT_PERFORMANCE_SETTINGS.showPerformanceStatusBar;
-  return { undoMemoryBudgetMode, undoMemoryBudgetMb, showPerformanceStatusBar };
+  const navigationDraftPreview =
+    typeof obj.navigationDraftPreview === 'boolean'
+      ? obj.navigationDraftPreview
+      : DEFAULT_PERFORMANCE_SETTINGS.navigationDraftPreview;
+  return { undoMemoryBudgetMode, undoMemoryBudgetMb, showPerformanceStatusBar, navigationDraftPreview };
 }
 
 function readStorageRaw(): string | null {

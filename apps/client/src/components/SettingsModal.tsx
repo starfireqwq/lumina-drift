@@ -1898,6 +1898,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     onChange={(e) => setPerformanceSettings({ showPerformanceStatusBar: e.target.checked })}
                   />
                 </label>
+
+                {/* Phase 2.5: Opt-in Large-Canvas Rapid Navigation Draft Preview (Default OFF) */}
+                <label className="flex cursor-pointer items-start justify-between gap-3 rounded-xl border border-neutral-800 bg-neutral-900/60 p-3.5 text-xs">
+                  <span className="flex flex-col gap-0.5">
+                    <span className="font-bold text-white">{settings.perfNavigationDraftToggle}</span>
+                    <span className="text-[11px] text-neutral-400">{settings.perfNavigationDraftDesc}</span>
+                  </span>
+                  <input
+                    type="checkbox"
+                    data-testid="perf-navigation-draft-toggle"
+                    checked={perfSettings.navigationDraftPreview}
+                    onChange={(e) => setPerformanceSettings({ navigationDraftPreview: e.target.checked })}
+                  />
+                </label>
               </div>
             );
           })()}
