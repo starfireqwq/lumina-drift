@@ -1476,15 +1476,40 @@ export class LayerManager {
         if (tile.sprite.visible && this.isTileInView(tile.col, tile.row)) pages.add(tile.slot.page);
       }
     }
-    const deadline = performance.now() + MIP_FRAME_BUDGET_MS;
+    const targets: Array<{ source: TextureSource; levels: number; slotPitch: number }> = [];
     for (const item of items) {
       if (item.rt && item.sprite.parent === item.display && item.sprite.visible && item.display.visible) {
         const source = item.sprite.texture.source;
-        if (!this.mips.ensure(source, fullMipLevels(source.pixelWidth, source.pixelHeight), 0, fastMip, deadline)) return false;
+        targets.push({ source, levels: fullMipLevels(source.pixelWidth, source.pixelHeight), slotPitch: 0 });
       }
     }
     for (const rt of this.atlas.pageTextures(pages)) {
-      if (!this.mips.ensure(rt.source, ATLAS_MIP_LEVELS, PITCH, fastMip, deadline)) return false;
+      targets.push({ source: rt.source, levels: ATLAS_MIP_LEVELS, slotPitch: PITCH });
+    }
+    if (!targets.length) return true;
+
+    // Pass 1: Ensure every visible dirty/disabled texture has an enabled mip chain before screen draw.
+    // Leaving a page clamped to TEXTURE_MAX_LEVEL = 0 on zoomed-out multi-page atlases (especially
+    // Android's 4x4 pages) makes thin lines shatter into aliased dots and flash between frames.
+    if (fastMip) {
+      for (const t of targets) {
+        this.mips.ensure(t.source, t.levels, t.slotPitch, true, Infinity);
+      }
+      return true;
+    }
+
+    if (typeof this.mips.hasReadyMips === 'function') {
+      for (const t of targets) {
+        if (!this.mips.hasReadyMips(t.source, t.slotPitch)) {
+          this.mips.ensure(t.source, t.levels, t.slotPitch, true, Infinity);
+        }
+      }
+    }
+
+    // Pass 2: Progressively upgrade already-mipmapped textures to sharp 4-tap mips within frame budget.
+    const deadline = performance.now() + MIP_FRAME_BUDGET_MS;
+    for (const t of targets) {
+      if (!this.mips.ensure(t.source, t.levels, t.slotPitch, false, deadline)) return false;
     }
     return true;
   }

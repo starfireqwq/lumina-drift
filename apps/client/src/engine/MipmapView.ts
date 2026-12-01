@@ -244,6 +244,12 @@ export class MipmapView {
     if (s?.fresh) this.dirty.add(source);
   }
 
+  /** True when `source` already has fresh, enabled mip levels for `slotPitch` (safe to sample zoomed out). */
+  hasReadyMips(source: TextureSource, slotPitch = 0): boolean {
+    const s = this.states.get(source);
+    return Boolean(s?.fresh && s.enabled && !this.dirty.has(source) && s.slotPitch === slotPitch);
+  }
+
   /** Prepares zoomed-out sampling, returning false when the frame budget defers this source. */
   ensure(source: TextureSource, levels: number, slotPitch = 0, fastMode = false, deadline = Infinity): boolean {
     const gl = this.gl;
