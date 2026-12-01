@@ -205,7 +205,8 @@ export const App: React.FC = () => {
     if (typeof window === 'undefined') return false;
     const hasDesktopHost = Boolean((window as any).atelierDesktop?.server);
     const resolved = localStorage.getItem(hasDesktopHost ? 'atelier_gateway_skip_on_launch' : 'atelier_gateway_resolved');
-    return !resolved && !sharedRoomFromLocation();
+    const enteredViaPortal = typeof sessionStorage !== 'undefined' && sessionStorage.getItem('atelier_portal_entered') === '1';
+    return !resolved && !sharedRoomFromLocation() && !enteredViaPortal;
   });
   const returningToGateway = useRef(false);
   const importingLumina = useRef(false);
@@ -388,9 +389,15 @@ export const App: React.FC = () => {
   const dirtyRevRef = useRef<Map<string, number>>(new Map());
   const savedRevRef = useRef<Map<string, number>>(new Map());
   const autoSavedRevRef = useRef<Map<string, number>>(new Map());
+  const p2pRoomActiveRef = useRef<boolean>(p2pRoom.active);
+  p2pRoomActiveRef.current = p2pRoom.active;
+  const isServerAutoSavedCanvas = useCallback((canvasId: string | null | undefined): boolean => {
+    if (!canvasId) return false;
+    return !OfflineSessionStore.isOfflineMode() && !OfflineSessionStore.isOfflineCanvas(canvasId) && !p2pRoomActiveRef.current;
+  }, []);
   const [dirtyCanvasIds, setDirtyCanvasIds] = useState<Set<string>>(() => new Set());
   const markCanvasDirty = useCallback((canvasId: string | null | undefined) => {
-    if (!canvasId) return;
+    if (!canvasId || isServerAutoSavedCanvas(canvasId)) return;
     const nextRev = (dirtyRevRef.current.get(canvasId) ?? 0) + 1;
     dirtyRevRef.current.set(canvasId, nextRev);
     setDirtyCanvasIds((prev) => {
@@ -399,7 +406,7 @@ export const App: React.FC = () => {
       next.add(canvasId);
       return next;
     });
-  }, []);
+  }, [isServerAutoSavedCanvas]);
   const markCanvasClean = useCallback((canvasId: string | null | undefined, upToRev?: number) => {
     if (!canvasId) return;
     const currentRev = dirtyRevRef.current.get(canvasId) ?? 0;
@@ -416,9 +423,9 @@ export const App: React.FC = () => {
     }
   }, []);
   const isCanvasDirty = useCallback((canvasId: string | null | undefined): boolean => {
-    if (!canvasId) return false;
+    if (!canvasId || isServerAutoSavedCanvas(canvasId)) return false;
     return (dirtyRevRef.current.get(canvasId) ?? 0) > (savedRevRef.current.get(canvasId) ?? 0);
-  }, []);
+  }, [isServerAutoSavedCanvas]);
   const [unsavedClosePrompt, setUnsavedClosePrompt] = useState<{
     titles: string[];
     saving: boolean;
@@ -1820,10 +1827,12 @@ export const App: React.FC = () => {
       document.title = 'Lumina Drift';
       return;
     }
-    const prefix = dirtyCanvasIds.has(currentCanvas.id) ? '* ' : '';
+    const prefix = !isServerAutoSavedCanvas(currentCanvas.id) && dirtyCanvasIds.has(currentCanvas.id) ? '* ' : '';
     document.title = `${prefix}${currentCanvas.title} - Lumina Drift`;
-  }, [currentCanvas?.id, currentCanvas?.title, showGateway, dirtyCanvasIds]);
+  }, [currentCanvas?.id, currentCanvas?.title, showGateway, dirtyCanvasIds, isServerAutoSavedCanvas]);
 
+  const flushCanvasWritesRef = useRef(flushCanvasWrites);
+  flushCanvasWritesRef.current = flushCanvasWrites;
   const flushAndPrepareClose = useCallback(async () => {
     await OfflineSessionStore.flushPendingWrites();
     await flushCanvasWrites();
@@ -1863,10 +1872,12 @@ export const App: React.FC = () => {
     };
     const onBeforeUnload = (event: BeforeUnloadEvent) => {
       flush();
+      void projectAccessRef.current?.flushEdits?.().catch(() => {});
+      void flushCanvasWritesRef.current().catch(() => {});
       if ((window as any).atelierDesktop?.isElectron) return;
       let hasUnsaved = false;
       for (const [id, rev] of dirtyRevRef.current.entries()) {
-        if (rev > (savedRevRef.current.get(id) ?? 0)) {
+        if (!isServerAutoSavedCanvas(id) && rev > (savedRevRef.current.get(id) ?? 0)) {
           hasUnsaved = true;
           break;
         }
