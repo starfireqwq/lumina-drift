@@ -18,7 +18,7 @@
 | **Phase 2** | **P0 行動端效能** | 行動端**本機 vs. 多人雙軌無損 GPU 渲染方案**（本機 Sandwich Cache／冷瓦片磁碟交換／遮色片休眠／1,600 格×400 張去重滑動視窗 RAM Proxy；多人視口優先串流／遠端筆畫隔離批次合併與大畫布串流優化） | `v1.5.7` | `/teamwork` 或單聊天室 | `已完成` | 2026-12-02 / `e126bbd`、`b025ccb`、`e3a371b` |
 | **Phase 2.5** | **P0 行動端聯機** | **四語系聯機教學防呆改寫 ＋ 純手機無伺服器 WebRTC P2P 一鍵開房（路線 A 強化版）**（6 位房間碼星狀直連、64KB 分片重組、ICE Restart 與斷線自動保檔） | `v1.5.7` | `/teamwork` 或單聊天室 | `已完成` | 2026-12-02 / `5731c15`、`4dbe0c4` |
 | **Phase 3** | **P1 動畫分鏡** | 動畫分鏡表（Storyboard）＋律表（X-Sheet）視圖、時間軸進階片段剪輯，以及**說明中心「動畫與繪圖實戰知識／工作流技巧與推薦做法」專章** | `v1.5.7` | `/teamwork` | `已完成` | 2026-12-02 / `a2b9021`、`0ea51d4`、`1abd689` |
-| **Phase 4** | **P1 寫出與瘦身** | CSP 影像寫出預設集／批次寫出，以及 `CanvasWorkspace`、`LayerManager`、`room-manager` 漸進式架構拆解 | `v1.5.7` | `/teamwork` | `待開始` | — |
+| **Phase 4** | **P1 寫出與瘦身** | CSP 影像寫出預設集／批次寫出，以及 `CanvasWorkspace`、`LayerManager`、`room-manager` 漸進式架構拆解 | `v1.5.7` | `/teamwork` | `已完成` | 2026-12-02 / `3804ce0`、`2ea2e0a` |
 | **Phase 5** | **P2 驗證發布** | 全平台回歸、`4000×4000`／`8000×4500`／`8000×8000` 單機與多人大畫布串流極限壓測、`4000×3000`（1,600 格時間軸×400 張圖）長動畫壓測、四語系 100% 覆蓋與 `v1.5.7` 發布收尾 | `v1.5.7` | 單聊天室 | `待開始` | — |
 
 ---
@@ -165,13 +165,13 @@
 
 ### Phase 4（P1 寫出與瘦身）：寫出預設集／批次寫出與核心巨石模組拆解
 #### 任務清單
-- [ ] **4.1 CSP 寫出預設集與批次寫出**
+- [x] **4.1 CSP 寫出預設集與批次寫出**
   - 延續 `v1.5.5` CSP 風格影像寫出設定：允許使用者儲存／命名／套用／刪除常用寫出預設集（含格式、尺寸模式、PPI、品質、透明、浮水印設定）。
   - 支援「批次寫出」：一鍵依所選預設集批次輸出多個已開啟畫布或指定頂層圖層群組（自動套用命名規則，寫出中與 Phase 0 鎖定整合）。
-- [ ] **4.2 核心巨石模組漸進式拆解（僅重構、不改變既有功能）**
-  - `apps/client/src/engine/LayerManager.ts`（6,370 行）：抽出冷熱瓦片交換與 Sandwich Cache 模組、動畫膠片管理子模組。
-  - `apps/client/src/components/CanvasWorkspace.tsx`（11,101 行）：抽出載入鎖定／快捷鍵分派／匯入匯出橋接 hooks，降低主元件渲染耦合。
-  - `apps/server/src/realtime/room-manager.ts`（2,205 行）：抽出房間權限驗證與匯入廣播模組。
+- [x] **4.2 核心巨石模組漸進式拆解（僅重構、不改變既有功能）**
+  - `apps/client/src/engine/LayerManager.ts`（`6,799` → **`6,433` 行**，-366 行）：抽出冷熱瓦片交換與 Sandwich Cache 模組（`SandwichCacheController.ts`）、動畫膠片管理子模組（`AnimationCelController.ts`）。
+  - `apps/client/src/components/CanvasWorkspace.tsx`（`11,594` → **`11,041` 行**，-553 行）：抽出載入鎖定／快捷鍵分派／匯入匯出橋接 hooks（`useWorkspaceBusyLockGuard.ts`、`useWorkspaceKeyboardShortcuts.ts`、`useWorkspaceProjectBridge.ts`），降低主元件渲染耦合。
+  - `apps/server/src/realtime/room-manager.ts`（`2,205` → **`2,025` 行**，-180 行）：抽出房間權限驗證與匯入廣播模組（`room-access.ts`、`room-broadcast.ts`）。
 
 #### 驗收標準
 - 寫出預設集持久化與批次寫出通過測試；核心重構後既有 **39+ 檔前端測試** 與 **21+ 套後端測試** 100% 全綠無退化。
@@ -223,3 +223,10 @@
   - **3.4 時間軸進階片段剪輯與直式律表（X-Sheet Drawer）**：於 `AnimationEngine.ts`、`AnimationTimelineBar.tsx`、`CanvasWorkspace.tsx` 與 lazy `XSheetDrawer.tsx` 新增 `planBatchMoveTrackClips`（Ctrl 多選片段批次平移＋批次微調工具列）、`planTrimTrackClip`（片段左右端點非破壞性頭尾修剪把柄）、膠片編號一鍵重整按鈕，以及與時間軸播放頭即時同步、支援原畫 `○`／中割 `●` 切換與 CSV 匯出之直式律表抽屜。
   - **3.5 說明中心四語系實戰教學專章**：於 `helpContent.ts`、`HelpCenter.tsx` 與四語系（`zh-TW` / `zh-CN` / `en-US` / `ja-JP`，各 **3,286 keys** 100% 覆蓋）新增獨立分類 `workflow`（「實戰工作流與技巧」／「实战工作流与技巧」／「Workflow & Pro Tips」／「実践ワークフローとコツ」），完整收錄依卡分檔＋後期合成、1,600+ 格長段草稿／Animatic 單檔繪製、印刷 DPI/Bleed 與圖層整理、大畫布效能與多人協作規劃、以及分鏡表／律表／片段修剪共 5 篇實戰指南。
   - **實測驗證全數通過**：`i18n-coverage.check.ts`（四語系各 3,286 keys 100% 覆蓋）、`v157-phase0-busy-lock.checks.ts`、`v157-phase2-mobile-render-anim.checks.ts`、`v157-phase25-p2p-star.checks.ts`、`ui-logic.check.ts`、`v157-phase3-storyboard-xsheet.checks.ts`（分鏡 CRUD／排序／篩選／秒+格／Animatic／轉時間軸／PNG 版面與 CSV/HTML 匯出／舊 `.lumina` 相容＋新版往復／多選批次平移／頭尾修剪／膠片重整編號／律表／四語系實戰專章全過）、`pnpm -r build`、`pnpm --filter @atelier/client build:electron`、`pnpm --filter @atelier/server test`；以及 5 支隔離式 Electron 煙霧測試全過：`v157-phase3-storyboard-xsheet-electron-smoke.check.cjs`（分鏡 CRUD、卡片／日系表與停靠／彈出切換、草稿畫布繪製、Animatic 預演、CSV/長圖 PNG 匯出、一鍵套用時間軸產出 3 片段且首格底稿匯入 `230,400 px`、Ctrl 多選批次右移、片段結尾修剪、膠片一鍵重整為 `1,2,3`、X-Sheet 抽屜同步與說明中心 5 篇實戰專章，0 console/page errors）、`v157-phase0-busy-lock-electron-smoke.check.cjs`（`unlock=5.0ms`，無回歸）、`v157-phase1-bundle-i18n-electron-smoke.check.cjs`（無回歸）、`v157-phase2-mobile-render-electron-smoke.check.cjs`（54 層 `diffPixels=0`，無回歸）與 `v157-phase25-p2p-star-electron-smoke.check.cjs`（無回歸）。可接續啟動 **Phase 4（寫出預設集／批次寫出與核心巨石模組拆解）**。
+- **2026-12-02（Phase 4 完成）**：完成 **Phase 4.1 CSP 寫出預設集／批次寫出** 與 **Phase 4.2 核心巨石模組漸進式拆解**（commits `3804ce0`、`2ea2e0a`）。
+  - **4.1 CSP 寫出預設集與批次寫出**：新增 `apps/client/src/engine/exportPresets.ts`（內建 4 組常用預設集＋使用者自訂預設集 `localStorage` 持久化 CRUD，完整涵蓋格式、縮放／尺寸模式、PPI、品質、透明、用紙紋理烘焙、ICC／CMYK、浮水印與抗 AI 微擾設定與損毀防護）、`apps/client/src/engine/batchExport.ts`（支援「多個已開啟畫布」與「頂層圖層群組／圖層」雙來源模式、`{canvas}`／`{group}`／`{index}`／`{preset}`／`{date}` 自動命名與去重、已壓縮圖檔 `STORE` 零重壓 ZIP 打包優化、同尺寸浮水印快取、`AbortSignal` 取消與 Phase 0 `CanvasBusyLock` 進度鎖定整合）、`ExportPresetsBar.tsx`、`BatchExportPanel.tsx` 與 `ExportModal.tsx`／`App.tsx`（採動態 `import('./engine/batchExport')` 維持 Phase 1 首屏 Bundle 隔離）；四語系同步擴充至各 **3,316 keys**（100% 覆蓋）。
+  - **4.2 核心巨石模組漸進式拆解（零行為變更）**：
+    - `apps/client/src/engine/LayerManager.ts`：`6,799` → **`6,433` 行**（**-366 行**），抽出 `apps/client/src/engine/layerManager/SandwichCacheController.ts`（無損 Sandwich Cache、雙軌渲染、極速導航預覽與冷瓦片磁碟交換協調）與 `apps/client/src/engine/layerManager/AnimationCelController.ts`（洋蔥皮濾鏡快取、RAM 播放代理與隱藏膠片遮色片零 `readPixels` 休眠）。
+    - `apps/client/src/components/CanvasWorkspace.tsx`：`11,594` → **`11,041` 行**（**-553 行**），抽出 `apps/client/src/components/workspace/useWorkspaceBusyLockGuard.ts`、`useWorkspaceKeyboardShortcuts.ts` 與 `useWorkspaceProjectBridge.ts`（專案存取匯出、剪貼簿貼圖與多圖匯入橋接）。
+    - `apps/server/src/realtime/room-manager.ts`：`2,205` → **`2,025` 行**（**-180 行**），抽出 `apps/server/src/realtime/room-access.ts`（JWT／訪客驗證中介軟體、零微任務競態同步快路徑進房授權、角色判定與房間驅離）與 `apps/server/src/realtime/room-broadcast.ts`（房間狀態、圖層／畫布與操作廣播）。
+  - **實測驗證全數通過**：`i18n-coverage.check.ts`（四語系各 3,316 keys 100% 覆蓋）、`v157-phase0-busy-lock.checks.ts`、`v157-phase2-mobile-render-anim.checks.ts`、`v157-phase25-p2p-star.checks.ts`、`v157-phase3-storyboard-xsheet.checks.ts`、`ui-logic.check.ts`、`v157-phase4-export-refactor.checks.ts`（預設集 CRUD／持久化、命名規則／去重、20×100KB 批次打包 `265.2 ms`、取消中止與拆解模組邊界檢查全過）、`pnpm -r build`、`pnpm --filter @atelier/client build:electron`、`pnpm --filter @atelier/server test`（22/22 全過）；以及 **7 支隔離式 Electron 煙霧測試全過**（全數 0 console/page errors）：`v157-phase4-export-refactor-electron-smoke.check.cjs`（重構快捷鍵 `Ctrl+Shift+N` 與繪製、預設集 CRUD／持久化／套用／刪除、多畫布 2 張批次寫出 `263 ms` 產出 `400×300 @ 300 PPI` 且 `CanvasBusyLock` 解鎖、頂層圖層 2 目標批次寫出 `153 ms`、重構 `LayerManager` telemetry 全過）、`v155-csp-export-timeline-electron-smoke.check.cjs`（3/3 無回歸）、`v157-phase0-busy-lock-electron-smoke.check.cjs`（`unlock=5.1ms`，無回歸）、`v157-phase1-bundle-i18n-electron-smoke.check.cjs`（無回歸）、`v157-phase2-mobile-render-electron-smoke.check.cjs`（54 層 `diffPixels=0` / `maxChannelDelta=0`，無回歸）、`v157-phase25-p2p-star-electron-smoke.check.cjs`（無回歸）與 `v157-phase3-storyboard-xsheet-electron-smoke.check.cjs`（無回歸）。可接續啟動 **Phase 5（全平台壓測、四語系對齊與 `v1.5.7` 發布收尾）**。
