@@ -3251,4 +3251,27 @@ export const zhCN: Translations = {
     engineWebgl: 'WebGL2 高效着色管线',
     license: '开源许可证协议',
   },
+
+  busyLock: {
+    title: '正在加载画布数据',
+    inputLockedHint: '为防止文件异常或状态分歧，加载期间已暂时锁定画布与面板操作。',
+    stages: {
+      projectOpen: '正在打开项目文件…',
+      projectParse: '正在解析项目结构…',
+      projectRestore: '正在还原图层与瓦片数据…',
+      imageImport: '正在加载图片与图层瓦片…',
+      roomHydrate: '正在同步多人房间与图层瓦片…',
+      roomReplay: '正在回放房间最新笔触记录…',
+      canvasSwitch: '正在切换并加载画布…',
+      exportCritical: '正在读取画布像素并导出文件…',
+      exportSave: '正在封装并保存项目文件…',
+      exportAnimation: '正在渲染并导出动画帧…',
+      webglRecovery: '正在恢复 GPU 绘图资源…',
+    },
+    timeoutTitle: '加载耗时超出预期',
+    timeoutHint: '可能是网络波动、服务器响应较慢或文件较大。您可以安全重试，或取消并返回操作。',
+    retry: '安全重试',
+    cancel: '取消并返回',
+    cancelOperation: '取消任务',
+  },
 };

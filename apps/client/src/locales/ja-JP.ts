@@ -3252,4 +3252,27 @@ export const jaJP: Translations = {
     engineWebgl: 'WebGL2 高速シェーダーパイプライン',
     license: 'オープンソースライセンス',
   },
+
+  busyLock: {
+    title: 'キャンバスデータを読み込み中',
+    inputLockedHint: 'ファイル破損や状態の不整合を防ぐため、読み込み中はキャンバスとパネルの操作を一時ロックしています。',
+    stages: {
+      projectOpen: 'プロジェクトファイルを開いています…',
+      projectParse: 'プロジェクト構造を解析しています…',
+      projectRestore: 'レイヤーとタイルデータを復元しています…',
+      imageImport: '画像とレイヤータイルを読み込んでいます…',
+      roomHydrate: 'マルチルームとレイヤータイルを同期しています…',
+      roomReplay: 'ルームの最新ストローク履歴を再生しています…',
+      canvasSwitch: 'キャンバスを切り替えて読み込んでいます…',
+      exportCritical: 'キャンバスのピクセルを読み取り書き出しています…',
+      exportSave: 'プロジェクトファイルを保存しています…',
+      exportAnimation: 'アニメーションフレームを書き出しています…',
+      webglRecovery: 'GPU 描画リソースを復元しています…',
+    },
+    timeoutTitle: '読み込みに時間がかかっています',
+    timeoutHint: 'ネットワーク不安定またはファイルサイズが大きい可能性があります。安全に再試行するか、キャンセルして操作に戻れます。',
+    retry: '安全に再試行',
+    cancel: 'キャンセルして戻る',
+    cancelOperation: '作業をキャンセル',
+  },
 };

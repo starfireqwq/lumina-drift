@@ -3251,4 +3251,27 @@ export const enUS: Translations = {
     engineWebgl: 'WebGL2 Shader Pipeline',
     license: 'Open Source License',
   },
+
+  busyLock: {
+    title: 'Loading Canvas Data',
+    inputLockedHint: 'Canvas, shortcuts, and panel edits are temporarily locked to prevent file corruption or state drift.',
+    stages: {
+      projectOpen: 'Opening project file…',
+      projectParse: 'Parsing project structure…',
+      projectRestore: 'Restoring layers and tile data…',
+      imageImport: 'Loading images and layer tiles…',
+      roomHydrate: 'Syncing multiplayer room and layer tiles…',
+      roomReplay: 'Replaying recent room stroke history…',
+      canvasSwitch: 'Switching and loading canvas…',
+      exportCritical: 'Reading canvas pixels and exporting…',
+      exportSave: 'Packaging and saving project file…',
+      exportAnimation: 'Rendering and exporting animation frames…',
+      webglRecovery: 'Recovering GPU graphics resources…',
+    },
+    timeoutTitle: 'Loading is taking longer than expected',
+    timeoutHint: 'This may be due to a slow network or a large file. You can safely retry or cancel to regain control.',
+    retry: 'Safe Retry',
+    cancel: 'Cancel & Return',
+    cancelOperation: 'Cancel',
+  },
 };

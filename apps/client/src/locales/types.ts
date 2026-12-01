@@ -3240,4 +3240,27 @@ export interface Translations {
     engineWebgl: string;
     license: string;
   };
+
+  busyLock: {
+    title: string;
+    inputLockedHint: string;
+    stages: {
+      projectOpen: string;
+      projectParse: string;
+      projectRestore: string;
+      imageImport: string;
+      roomHydrate: string;
+      roomReplay: string;
+      canvasSwitch: string;
+      exportCritical: string;
+      exportSave: string;
+      exportAnimation: string;
+      webglRecovery: string;
+    };
+    timeoutTitle: string;
+    timeoutHint: string;
+    retry: string;
+    cancel: string;
+    cancelOperation: string;
+  };
 }
