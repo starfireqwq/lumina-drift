@@ -24,7 +24,7 @@ import {
   clampDpi,
 } from '@atelier/shared';
 import { OfflineSessionStore } from './offlineStore';
-import { isLoopbackServer, parseServerLink } from '../utils/serverLinks';
+import { isLoopbackServer, resolveServerTargetOrigin } from '../utils/serverLinks';
 import { apiErrorMessage } from '../utils/apiErrors';
 import { currentTranslations } from '../locales';
 
@@ -99,7 +99,7 @@ export class ApiService {
   }
 
   static setServerUrl(url: string) {
-    let clean = parseServerLink(url)?.origin ?? '';
+    let clean = resolveServerTargetOrigin(url) ?? '';
     if (typeof window !== 'undefined') {
       const isDesktop = this.isDesktopEnv();
       const previous = this.getServerOrigin();

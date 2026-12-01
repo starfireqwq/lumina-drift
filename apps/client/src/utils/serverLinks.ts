@@ -15,6 +15,24 @@ export function parseServerLink(raw: string): URL | null {
   }
 }
 
+/**
+ * Resolves the actual backend server origin from a pasted link.
+ * If a user pastes a fixed web portal share link (?server=https://...), unwraps the inner server origin
+ * so desktop and Android apps connect directly to the host server while still reading ?room=.
+ */
+export function resolveServerTargetOrigin(raw: string): string | null {
+  const parsed = parseServerLink(raw);
+  if (!parsed) return null;
+  const nested = parsed.searchParams.get('server');
+  if (nested) {
+    const inner = parseServerLink(nested);
+    if (inner && inner.origin !== parsed.origin) {
+      return inner.origin;
+    }
+  }
+  return parsed.origin;
+}
+
 export function publicServerOrigin(value: string): string | null {
   try {
     const url = new URL(value);

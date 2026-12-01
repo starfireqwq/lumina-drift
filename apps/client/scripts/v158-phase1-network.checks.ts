@@ -4,6 +4,7 @@ import {
   DEFAULT_WEB_PORTAL_URL,
   getWebPortalUrl,
   resetWebPortalUrl,
+  resolveServerTargetOrigin,
   setWebPortalUrl,
 } from '../src/utils/serverLinks';
 import {
@@ -29,6 +30,16 @@ assert.equal(cfParsed.origin + cfParsed.pathname, new URL(DEFAULT_WEB_PORTAL_URL
 assert.equal(cfParsed.searchParams.get('server'), 'https://random-abc.trycloudflare.com');
 assert.equal(cfParsed.searchParams.get('room'), 'canvas-42');
 assert.equal(cfParsed.searchParams.get('preview'), 'v1');
+
+// 1b. Gateway share link without room id also routes through fixed portal, and desktop/Android unwraps ?server=
+const gatewayCfShare = buildRoomShareUrl('https://random-abc.trycloudflare.com');
+assert.equal(
+  gatewayCfShare,
+  'https://starfireqwq.github.io/lumina-drift/?server=https%3A%2F%2Frandom-abc.trycloudflare.com'
+);
+assert.equal(resolveServerTargetOrigin(cfShare), 'https://random-abc.trycloudflare.com');
+assert.equal(resolveServerTargetOrigin(gatewayCfShare), 'https://random-abc.trycloudflare.com');
+assert.equal(resolveServerTargetOrigin('http://192.168.1.50:3000/?room=canvas-42'), 'http://192.168.1.50:3000');
 
 const ngrokShare = buildRoomShareUrl('https://demo-studio.ngrok-free.app', 'canvas-99');
 const ngrokParsed = new URL(ngrokShare);

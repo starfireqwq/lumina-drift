@@ -9,7 +9,15 @@ import { useAuth } from '../context/AuthContext';
 import { PRESETS } from './ResizeCanvasModal';
 import { useI18n } from '../context/I18nContext';
 import { useCloudflareTunnel } from '../context/useCloudflareTunnel';
-import { isLoopbackServer, parseServerLink, publicServerOrigin } from '../utils/serverLinks';
+import {
+  buildRoomShareUrl,
+  getWebPortalUrl,
+  isLoopbackServer,
+  parseServerLink,
+  publicServerOrigin,
+  resolveServerTargetOrigin,
+  WEB_PORTAL_EVENT,
+} from '../utils/serverLinks';
 import { isForeignApiReply } from '../utils/apiErrors';
 import { RESIZE_MAX, RESIZE_MIN } from '../utils/canvasResize';
 import { forgetRecentVisit, lastVisitOn, loadRecentVisits, normalizeServer, type RecentVisit } from '../utils/recentVisits';
@@ -197,9 +205,17 @@ export const ConnectionGateway: React.FC<ConnectionGatewayProps> = ({ onResolve,
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  const [webPortalUrl, setWebPortalState] = useState<string>(() => getWebPortalUrl());
+  useEffect(() => {
+    const onPortalChanged = () => setWebPortalState(getWebPortalUrl());
+    window.addEventListener(WEB_PORTAL_EVENT, onPortalChanged);
+    return () => window.removeEventListener(WEB_PORTAL_EVENT, onPortalChanged);
+  }, []);
+
   const here = isDesktop ? 'http://127.0.0.1:3000' : window.location.origin;
   const remoteLink = parseServerLink(internetUrl);
-  const target = where === 'here' ? here : where === 'internet' ? remoteLink?.origin :
+  const remoteTargetOrigin = resolveServerTargetOrigin(internetUrl) ?? undefined;
+  const target = where === 'here' ? here : where === 'internet' ? remoteTargetOrigin :
     lanIp.trim() ? parseServerLink(`http://${lanIp.trim()}:${lanPort.trim() || '3000'}`)?.origin : undefined;
   const connectionError = !target ? (noServerHere && where === 'internet' ? t.gateway.noServerHere : t.gateway.fillInternetUrlFirst) : !isDesktop && !isAndroid && (
     (window.location.protocol === 'https:' && target.startsWith('http:')) ||
@@ -207,7 +223,11 @@ export const ConnectionGateway: React.FC<ConnectionGatewayProps> = ({ onResolve,
   ) ? t.gateway.cannotConnectCheckSettings : null;
   const publicUrl = (target ? publicServerOrigin(target) : null) ??
     (target && isLoopbackServer(target) ? tunnelUrl : null);
-  const shareUrl = connectionError ? undefined : publicUrl || target;
+  const shareUrl = connectionError
+    ? undefined
+    : publicUrl
+      ? buildRoomShareUrl(publicUrl, undefined, undefined, webPortalUrl)
+      : target;
   const locationParams = typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
   const invitedRoom = (where === 'internet' && remoteLink
     ? remoteLink.searchParams.get('room') || remoteLink.searchParams.get('canvas') || remoteLink.searchParams.get('canvasId')
@@ -1115,8 +1135,13 @@ export const ConnectionGateway: React.FC<ConnectionGatewayProps> = ({ onResolve,
                       {tunnelBusy ? (tunnelUrl ? t.gateway.tunnelClosing : t.gateway.tunnelOpening) : tunnelUrl ? t.gateway.tunnelOn : t.gateway.tunnelOff}
                     </button>
                   </div>
-                  {tunnelUrl && tunnelUrl !== shareUrl && (
-                    <p className="break-all text-[11px] text-neutral-300">{t.gateway.publicShareUrl} <code className="select-all text-indigo-200">{tunnelUrl}</code></p>
+                  {tunnelUrl && tunnelUrl !== publicUrl && (
+                    <p className="break-all text-[11px] text-neutral-300">
+                      {t.gateway.publicShareUrl}{' '}
+                      <code className="select-all text-indigo-200">
+                        {buildRoomShareUrl(tunnelUrl, undefined, undefined, webPortalUrl)}
+                      </code>
+                    </p>
                   )}
                   {tunnelError && <p role="alert" className="text-[11px] text-amber-300">{tunnelError}</p>}
                 </div>
