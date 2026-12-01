@@ -1,61 +1,74 @@
 import React, { useEffect, useId, useState } from 'react';
-import { BookOpen, Check, Cloud, Copy, LifeBuoy, Network, Smartphone, Wifi } from 'lucide-react';
-import { AtelierModal, modalButton } from './AtelierModal';
+import { BookOpen, Check, Cloud, Copy, Info, Laptop, LifeBuoy, Network, Smartphone, Wifi } from 'lucide-react';
 import { useI18n } from '../context/I18nContext';
 import { ApiService } from '../services/api';
-import { isLoopbackServer } from '../utils/serverLinks';
+import { detectConstrainedDevice } from '../engine/gpuProfile';
+import { AtelierModal, modalButton } from './AtelierModal';
 
-type Way = 'lan' | 'vpn' | 'tunnel';
-const WAYS: Way[] = ['lan', 'vpn', 'tunnel'];
-const ICONS: Record<Way, React.FC<{ className?: string }>> = { lan: Wifi, vpn: Network, tunnel: Cloud };
+type Way = 'p2p' | 'lan' | 'vpn' | 'tunnel';
+
+const WAYS: Way[] = ['p2p', 'lan', 'vpn', 'tunnel'];
+const ICONS: Record<Way, React.FC<{ className?: string }>> = {
+  p2p: Smartphone,
+  lan: Wifi,
+  vpn: Network,
+  tunnel: Cloud,
+};
 
 interface NetAddress { name: string; address: string; type: 'lan' | 'tailscale' | 'local' }
 
 /** Tailscale, ZeroTier One, Radmin VPN…: an address on a virtual LAN rather than the Wi-Fi */
 const isVirtual = (a: NetAddress) => a.type === 'tailscale' || /tailscale|zerotier|radmin|vpn/i.test(a.name);
 
-/**
- * The addresses friends can use to reach the server on this computer (desktop app, or a page this
- * computer serves). Empty when the server is somewhere else: then the host has the addresses.
- */
-function useThisComputersAddresses() {
+const isLocalHost = (host: string) =>
+  host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]';
+
+/** Addresses friends can reach on this computer, ready to paste into their browser. */
+function useThisComputersAddresses(enabled: boolean) {
   const [list, setList] = useState<Array<NetAddress & { url: string }>>([]);
   useEffect(() => {
-    let active = true;
+    if (!enabled) return;
+    let alive = true;
     const desktop = (window as any).atelierDesktop;
     const server = (ApiService.getServerUrl() || (ApiService.isDesktopEnv() ? 'http://127.0.0.1:3000' : window.location.origin)).replace(/\/+$/, '');
     const port = (() => {
-      try { return new URL(server).port || '3000'; } catch { return '3000'; }
+      try { const p = new URL(server).port; return p ? `:${p}` : ''; } catch { return ':3000'; }
     })();
-    void (async () => {
+    (async () => {
       try {
-        let found: NetAddress[] | undefined;
-        if (desktop?.server?.getNetworkAddresses) found = await desktop.server.getNetworkAddresses();
-        else if (desktop?.server?.getStatus) found = (await desktop.server.getStatus())?.addresses;
-        else if (isLoopbackServer(server)) found = (await ApiService.getServerNetwork())?.addresses;
-        if (!active || !Array.isArray(found)) return;
-        setList(found.filter((a) => a?.address && a.type !== 'local').map((a) => ({ ...a, url: `http://${a.address}:${port}` })));
+        const raw: NetAddress[] = desktop?.server?.getNetworkAddresses
+          ? await desktop.server.getNetworkAddresses()
+          : (await ApiService.getServerNetwork()).addresses;
+        if (!alive || !Array.isArray(raw)) return;
+        setList(raw.filter((a) => a.type !== 'local' && !isLocalHost(a.address)).map((a) => ({ ...a, url: `http://${a.address}${port}` })));
       } catch {
         // No addresses to show: the steps still say where to find them
       }
     })();
-    return () => { active = false; };
-  }, []);
+    return () => { alive = false; };
+  }, [enabled]);
   return list;
 }
 
 /**
- * 聯機教學: three ways to paint together — the same Wi-Fi, a virtual LAN (Tailscale / ZeroTier One,
- * phones included) or a public link — each in a few steps, with this computer's addresses to copy
- * and what to check when it does not connect. The full text is in the help centre.
+ * 聯機教學（v1.5.7 Phase 2.5.1 防呆改寫）：
+ * 最上方明確分流：
+ * 1. 純手機免伺服器快速開房（WebRTC P2P 房間碼／離線邀請碼）
+ * 2. 自架／電腦當主機（同 Wi-Fi、虛擬區網 Tailscale/ZeroTier、公開連結 — 明確標註僅限電腦桌面版或已部署伺服器當主機）
+ * 3. 加入朋友的伺服器（網址／QR／常見排錯）
  */
 export default function ConnectGuideModal({ onClose, onOpenHelp }: { onClose: () => void; onOpenHelp?: (query: string) => void }) {
   const { t } = useI18n();
   const g = t.connectGuide;
   const baseId = useId();
-  const [way, setWay] = useState<Way>('lan');
+
+  const isDesktopHost = typeof window !== 'undefined' && Boolean((window as any).atelierDesktop?.server);
+  const isAndroid = typeof window !== 'undefined' && Boolean((window as any).atelierMobile?.isAndroid);
+  const isMobileClient = isAndroid || (!isDesktopHost && detectConstrainedDevice().isMobileOrTablet);
+
+  const [way, setWay] = useState<Way>(() => (isMobileClient ? 'p2p' : 'p2p'));
   const [copied, setCopied] = useState<string | null>(null);
-  const addresses = useThisComputersAddresses();
+  const addresses = useThisComputersAddresses(!isMobileClient);
   const shown = addresses.filter((a) => (way === 'vpn' ? isVirtual(a) : way === 'lan' ? !isVirtual(a) : false));
 
   const copy = async (url: string) => {
@@ -73,11 +86,25 @@ export default function ConnectGuideModal({ onClose, onOpenHelp }: { onClose: ()
     window.setTimeout(() => setCopied((c) => (c === url ? null : c)), 1600);
   };
 
-  const steps: string[] = way === 'lan' ? [g.lan.s1, g.lan.s2, g.lan.s3] : way === 'vpn' ? [g.vpn.s1, g.vpn.s2, g.vpn.s3] : [g.tunnel.s1, g.tunnel.s2, g.tunnel.s3];
-  const intro = way === 'vpn' ? g.vpn.intro : way === 'tunnel' ? g.tunnel.intro : null;
+  const steps: string[] =
+    way === 'p2p'
+      ? [g.p2p.s1, g.p2p.s2, g.p2p.s3]
+      : way === 'lan'
+        ? [g.lan.s1, g.lan.s2, g.lan.s3]
+        : way === 'vpn'
+          ? [g.vpn.s1, g.vpn.s2, g.vpn.s3]
+          : [g.tunnel.s1, g.tunnel.s2, g.tunnel.s3];
+  const intro =
+    way === 'p2p'
+      ? g.p2p.intro
+      : way === 'vpn'
+        ? g.vpn.intro
+        : way === 'tunnel'
+          ? g.tunnel.intro
+          : g.lan.intro;
 
   const tabs = (
-    <div role="tablist" aria-label={g.tabsAria} className="grid shrink-0 grid-cols-3 gap-1 border-b border-neutral-800 px-3 py-2"
+    <div role="tablist" aria-label={g.tabsAria} className="grid shrink-0 grid-cols-2 sm:grid-cols-4 gap-1 border-b border-neutral-800 px-3 py-2"
       onKeyDown={(e) => {
         if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
         e.preventDefault();
@@ -115,6 +142,27 @@ export default function ConnectGuideModal({ onClose, onOpenHelp }: { onClose: ()
         </>
       )}>
       <div key={way} id={`${baseId}-panel`} role="tabpanel" aria-labelledby={`${baseId}-tab-${way}`} className="space-y-3">
+        {/* Phase 2.5.1: 頂部三情境防呆分流速覽 */}
+        <div className="rounded-xl border border-cyan-500/30 bg-cyan-950/20 p-3 space-y-1.5">
+          <div className="flex items-center gap-1.5 text-xs font-bold text-cyan-200">
+            <Info className="h-3.5 w-3.5 shrink-0" />
+            <span>{g.quickSplitTitle}</span>
+          </div>
+          <ul className="space-y-1 text-[11px] leading-relaxed text-neutral-200">
+            <li>• <strong className="text-cyan-200">{g.quickSplitP2PLabel}</strong>：{g.quickSplitP2PDesc}</li>
+            <li>• <strong className="text-indigo-200">{g.quickSplitHostLabel}</strong>：{g.quickSplitHostDesc}</li>
+            <li>• <strong className="text-emerald-200">{g.quickSplitJoinLabel}</strong>：{g.quickSplitJoinDesc}</li>
+          </ul>
+        </div>
+
+        {/* 非 P2P 分頁時明確標註「僅限電腦當主機」防呆提醒 */}
+        {way !== 'p2p' && (
+          <div className="flex items-start gap-2 rounded-lg border border-amber-400/35 bg-amber-500/10 px-3 py-2 text-[11px] leading-relaxed text-amber-100">
+            <Laptop className="mt-0.5 h-4 w-4 shrink-0 text-amber-300" />
+            <span>{g.desktopHostWarning}</span>
+          </div>
+        )}
+
         {intro && <p className="atelier-guide-step leading-relaxed text-neutral-300">{intro}</p>}
         <ol className="space-y-2">
           {steps.map((step, i) => (
@@ -124,6 +172,12 @@ export default function ConnectGuideModal({ onClose, onOpenHelp }: { onClose: ()
             </li>
           ))}
         </ol>
+
+        {way === 'p2p' && (
+          <p className="atelier-guide-step rounded-lg border border-cyan-400/30 bg-cyan-500/10 px-3 py-2 text-[11px] leading-relaxed text-cyan-50" style={{ '--i': 4 } as React.CSSProperties}>
+            {g.p2p.note}
+          </p>
+        )}
 
         {way === 'vpn' && (
           <div className="atelier-guide-step space-y-1.5" style={{ '--i': 4 } as React.CSSProperties}>
@@ -165,6 +219,7 @@ export default function ConnectGuideModal({ onClose, onOpenHelp }: { onClose: ()
             <LifeBuoy className="h-4 w-4 shrink-0" />{g.troubleTitle}
           </summary>
           <ul className="list-disc space-y-1 px-3 pb-3 pl-8 leading-relaxed text-neutral-300">
+            <li>{g.trouble.p2pNat}</li>
             <li>{g.trouble.firewall}</li>
             <li>{g.trouble.same}</li>
             <li>{g.trouble.port}</li>

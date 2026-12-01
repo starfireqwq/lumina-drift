@@ -17,6 +17,7 @@ import { accountBridgeAvailable, clearPrimaryAccount, getPrimaryAccount, PRIMARY
 import { PrimaryAccountDialog } from './PrimaryAccountDialog';
 import { OverlayPresence } from './OverlayPresence';
 const ConnectGuideModal = React.lazy(() => import('./ConnectGuideModal'));
+const P2PRoomPanel = React.lazy(() => import('./P2PRoomPanel').then((m) => ({ default: m.P2PRoomPanel })));
 import {
   buildCanvasGroupEntries,
   loadCollapsedCanvasGroups,
@@ -86,6 +87,7 @@ export const ConnectionGateway: React.FC<ConnectionGatewayProps> = ({ onResolve,
   const [primary, setPrimary] = useState(getPrimaryAccount);
   const [primaryDialogOpen, setPrimaryDialogOpen] = useState(false);
   const [connectGuideOpen, setConnectGuideOpen] = useState(false);
+  const [p2pGatewayOpen, setP2PGatewayOpen] = useState<boolean>(() => Boolean((window as any).atelierMobile?.isAndroid));
   useEffect(() => {
     const refresh = () => setPrimary(getPrimaryAccount());
     window.addEventListener(PRIMARY_ACCOUNT_EVENT, refresh);
@@ -965,6 +967,39 @@ export const ConnectionGateway: React.FC<ConnectionGatewayProps> = ({ onResolve,
           </section>
         ) : (
           <>
+            {/* Phase 2.5.1: Pure-mobile serverless WebRTC P2P quick room entry */}
+            <section className="atelier-gateway-card space-y-2 rounded-2xl border border-cyan-500/35 bg-cyan-950/15 p-3">
+              <button
+                type="button"
+                onClick={() => setP2PGatewayOpen((v) => !v)}
+                aria-expanded={p2pGatewayOpen}
+                className="flex w-full items-center justify-between gap-2 text-left"
+              >
+                <div className="min-w-0">
+                  <span className="block text-xs font-bold text-cyan-200">{t.server.modeP2PTitle}</span>
+                  <span className="block text-[11px] text-neutral-300">{t.server.modeP2PDesc}</span>
+                </div>
+                <ChevronDown className={`h-4 w-4 shrink-0 text-cyan-300 transition ${p2pGatewayOpen ? 'rotate-180' : ''}`} />
+              </button>
+              {p2pGatewayOpen && (
+                <React.Suspense fallback={null}>
+                  <P2PRoomPanel
+                    compact
+                    hasActiveCanvas={false}
+                    onEnsureCanvasForHost={async () => {
+                      const created = await OfflineSessionStore.createCanvas({
+                        title: title.trim() || t.gateway.offlineDefaultCanvasName,
+                        width: size.w,
+                        height: size.h,
+                      });
+                      startSoloOffline(created.canvas.id);
+                      return true;
+                    }}
+                  />
+                </React.Suspense>
+              )}
+            </section>
+
             {/* Quick Remote Link / Server Connection Bar */}
             <section className="atelier-gateway-card space-y-2 rounded-2xl border border-indigo-500/30 bg-neutral-900/70 p-3">
               <div className="flex flex-wrap items-center justify-between gap-2">

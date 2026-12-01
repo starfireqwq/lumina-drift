@@ -2307,6 +2307,18 @@ export interface Translations {
     apiRequestFailed: string;
     /** The reply was not the server's JSON */
     apiBadResponse: string;
+    modeSplitTitle: string;
+    modeP2PTitle: string;
+    modeP2PDesc: string;
+    modeP2PAction: string;
+    modeDesktopTitle: string;
+    modeDesktopDesc: string;
+    modeJoinTitle: string;
+    modeJoinDesc: string;
+    modeJoinAction: string;
+    desktopHostOnlyBadge: string;
+    mobileNoLocalHostTitle: string;
+    mobileNoLocalHostDesc: string;
   };
 
   settings: {
@@ -2692,7 +2704,7 @@ export interface Translations {
     offlineZeroNetworkHint: string;
   };
 
-  /** How to connect with friends: same Wi-Fi, a virtual LAN (Tailscale / ZeroTier One), or a public link */
+  /** How to connect with friends: serverless phone P2P, same Wi-Fi, virtual LAN, or public link */
   connectGuide: {
     button: string;
     buttonTitle: string;
@@ -2700,21 +2712,90 @@ export interface Translations {
     gatewayHint: string;
     title: string;
     subtitle: string;
+    quickSplitTitle: string;
+    quickSplitP2PLabel: string;
+    quickSplitP2PDesc: string;
+    quickSplitHostLabel: string;
+    quickSplitHostDesc: string;
+    quickSplitJoinLabel: string;
+    quickSplitJoinDesc: string;
+    desktopHostWarning: string;
     tabsAria: string;
-    tabs: { lan: string; vpn: string; tunnel: string };
-    badges: { lan: string; vpn: string; tunnel: string };
-    lan: { s1: string; s2: string; s3: string };
+    tabs: { p2p: string; lan: string; vpn: string; tunnel: string };
+    badges: { p2p: string; lan: string; vpn: string; tunnel: string };
+    p2p: { intro: string; s1: string; s2: string; s3: string; note: string };
+    lan: { intro: string; s1: string; s2: string; s3: string };
     vpn: { intro: string; s1: string; s2: string; s3: string; phone: string; pcAlt: string };
     tunnel: { intro: string; s1: string; s2: string; s3: string; note: string };
     addressesTitle: string;
     copy: string;
     copied: string;
     troubleTitle: string;
-    trouble: { firewall: string; same: string; port: string; blocked: string };
+    trouble: { p2pNat: string; firewall: string; same: string; port: string; blocked: string };
     moreHelp: string;
     /** What the help centre is searched for from the guide */
     helpQuery: string;
     done: string;
+  };
+
+  p2p: {
+    badgeHost: string;
+    badgeGuest: string;
+    title: string;
+    subtitle: string;
+    roomCodeLabel: string;
+    roomCodePlaceholder: string;
+    copyRoomCode: string;
+    copyShareLink: string;
+    copied: string;
+    showQr: string;
+    createRoomBtn: string;
+    joinRoomBtn: string;
+    leaveRoomBtn: string;
+    manageRoomBtn: string;
+    membersCount: string;
+    modeSignalingTab: string;
+    modeOfflineTab: string;
+    signalingUrlLabel: string;
+    signalingUrlPlaceholder: string;
+    signalingUrlHint: string;
+    signalingMissingWarn: string;
+    offlineHostStep1: string;
+    offlineHostGenerateOffer: string;
+    offlineHostOfferPlaceholder: string;
+    offlineHostStep2: string;
+    offlineHostAnswerPlaceholder: string;
+    offlineHostAcceptAnswer: string;
+    offlineGuestStep1: string;
+    offlineGuestOfferPlaceholder: string;
+    offlineGuestGenAnswer: string;
+    offlineGuestStep2: string;
+    offlineGuestAnswerPlaceholder: string;
+    statusConnecting: string;
+    statusSyncing: string;
+    statusConnected: string;
+    statusReconnecting: string;
+    hostLeftTitle: string;
+    hostLeftDesc: string;
+    hostLeftSaveBtn: string;
+    hostLeftContinueBtn: string;
+    natSymmetricTitle: string;
+    natSymmetricAdvice: string;
+    natTurnFailTitle: string;
+    natTurnFailAdvice: string;
+    natSignalingFailTitle: string;
+    natSignalingFailAdvice: string;
+    openTurnSettings: string;
+    turnSectionTitle: string;
+    turnSectionDesc: string;
+    turnUrlLabel: string;
+    turnUrlPlaceholder: string;
+    turnUsernameLabel: string;
+    turnCredentialLabel: string;
+    trickleIceLabel: string;
+    p2pSettingsSaved: string;
+    needCanvasFirst: string;
+    hostStarHint: string;
   };
 
   collab: {

@@ -17,6 +17,7 @@ import { useSocket } from './context/SocketContext';
 import { TopNavbar } from './components/TopNavbar';
 import { CanvasTabsBar, type CanvasTabsPlacement } from './components/CanvasTabsBar';
 import { CanvasBusyOverlay } from './components/CanvasBusyOverlay';
+import { P2PRoomStatusBanner } from './components/P2PRoomStatusBanner';
 import { AtelierModal } from './components/AtelierModal';
 import type { CanvasPluginAccess, CanvasProjectAccess } from './components/CanvasWorkspace';
 import { getPlugins, subscribePlugins } from './plugins/pluginStore';
@@ -190,6 +191,12 @@ export const App: React.FC = () => {
     roomAccessError,
     unlockRoom,
     chatMessages,
+    p2pStarSession,
+    p2pRoom,
+    enqueueP2PRemoteOp,
+    emitP2PRemoteCursor,
+    emitP2PRemotePreviewDab,
+    emitP2PLayersSync,
   } = useSocket();
   const folderAccess = useFolderAccess(activeCanvasId, user?.id, !isGuest && !authLoading);
 
@@ -970,6 +977,143 @@ export const App: React.FC = () => {
     }
   }, [layersSyncEvent]);
 
+  // Phase 2.5: Register Serverless WebRTC P2P Star Canvas Bridge
+  useEffect(() => {
+    p2pStarSession.registerBridge({
+      getCurrentCanvas: () => canvasesRef.current.find((c) => c.id === canvasIdRef.current) || null,
+      getCurrentLayers: () => layersRef.current,
+      exportLayerTiles: async (layerId: string) => {
+        const access = projectAccessRef.current;
+        if (access?.ready && access.canvasId === canvasIdRef.current && access.readLayerTiles) {
+          return access.readLayerTiles(layerId);
+        }
+        const cid = canvasIdRef.current;
+        if (cid && OfflineSessionStore.isOfflineCanvas(cid)) {
+          const snap = await OfflineSessionStore.getSnapshot(cid);
+          return snap.bundle.layers.find((l) => l.layerId === layerId)?.tiles ?? [];
+        }
+        return [];
+      },
+      prepareGuestCanvas: async (hostCanvas, hostLayers) => {
+        OfflineSessionStore.setSessionMode('offline');
+        const created = await OfflineSessionStore.createP2PGuestCanvas(hostCanvas, hostLayers);
+        uncloseOfflineCanvas(created.canvas.id);
+        setCanvases((prev) => [...prev.filter((c) => c.id !== created.canvas.id), created.canvas]);
+        setLayers(created.layers);
+        const firstVisible = created.layers.find((l) => l.layerType !== 'mask') ?? created.layers[0];
+        if (firstVisible) setActiveLayerId(firstVisible.id);
+        setShowGateway(false);
+        joinCanvas(created.canvas.id);
+        return created.canvas.id;
+      },
+      applyRemoteLayersSync: (localCid, remoteLayers, meta) => {
+        const synced = OfflineSessionStore.isOfflineCanvas(localCid)
+          ? OfflineSessionStore.replaceP2PLayers(localCid, remoteLayers)
+          : remoteLayers;
+        if (canvasIdRef.current === localCid) {
+          setLayers(synced);
+          emitP2PLayersSync(localCid, synced);
+          if (meta.action === 'delete') {
+            const active = synced.find((l) => l.id === activeLayerIdRef.current);
+            if (!active) {
+              const fallback = synced.find((l) => l.layerType !== 'mask') ?? synced[0];
+              if (fallback) setActiveLayerId(fallback.id);
+            }
+          }
+        }
+      },
+      applyRemoteTilePatch: (packet, localCid) => {
+        if (OfflineSessionStore.isOfflineCanvas(localCid)) {
+          OfflineSessionStore.commitLocalTilePatch(
+            localCid,
+            packet.layerId,
+            packet.tiles,
+            packet.actionDesc,
+            packet.isUndo,
+            packet.layerType
+          );
+        }
+        if (canvasIdRef.current === localCid) {
+          enqueueP2PRemoteOp({
+            type: 'OP_BROADCAST',
+            canvasId: localCid,
+            seq: packet.seq,
+            userId: packet.senderUserId,
+            displayName: packet.senderName,
+            layerId: packet.layerId,
+            opType: 'TILE_PATCH',
+            payload: {
+              tiles: packet.tiles,
+              clientOpId: packet.clientOpId,
+              baseSeq: packet.baseSeq,
+              ...(packet.layerType ? { layerType: packet.layerType } : {}),
+              ...(packet.samplePoints?.length && packet.size
+                ? { samplePoints: packet.samplePoints, size: packet.size }
+                : {}),
+            },
+            timestamp: packet.timestamp,
+          });
+        }
+      },
+      applyInitialSyncTiles: (localCid, layerId, tiles) => {
+        if (OfflineSessionStore.isOfflineCanvas(localCid)) {
+          OfflineSessionStore.commitLocalTilePatch(localCid, layerId, tiles, 'P2P Initial Sync', false);
+        }
+        if (canvasIdRef.current === localCid) {
+          enqueueP2PRemoteOp({
+            type: 'OP_BROADCAST',
+            canvasId: localCid,
+            seq: 0,
+            userId: 'p2p-host',
+            displayName: 'P2P Host',
+            layerId,
+            opType: 'TILE_PATCH',
+            payload: { tiles },
+            timestamp: Date.now(),
+          });
+        }
+      },
+      onRemoteCursor: (packet) => {
+        const cid = canvasIdRef.current;
+        if (!cid) return;
+        emitP2PRemoteCursor({
+          type: 'CURSOR',
+          canvasId: cid,
+          userId: packet.senderUserId,
+          displayName: packet.displayName,
+          color: '#22D3EE',
+          x: packet.x,
+          y: packet.y,
+          pressure: 0.5,
+          isDrawing: packet.isDrawing,
+          brushSize: packet.brushSize,
+        });
+      },
+      onRemotePreviewDab: (packet) => {
+        const cid = canvasIdRef.current;
+        if (!cid) return;
+        emitP2PRemotePreviewDab({
+          type: 'PREVIEW_DAB',
+          canvasId: cid,
+          userId: packet.senderUserId,
+          layerId: packet.layerId,
+          dabs: packet.dabs,
+          color: packet.color,
+          brushSize: packet.brushSize,
+          opacity: packet.opacity ?? 1,
+          isEraser: Boolean(packet.isEraser),
+          quickShapePreviewId: packet.quickShapePreviewId,
+        });
+      },
+      flushLocalBackup: async () => {
+        await OfflineSessionStore.flushPendingWrites();
+      },
+    });
+    return () => {
+      p2pStarSession.registerBridge(null);
+    };
+  }, [p2pStarSession]);
+
   useEffect(() => {
     if (layerUpdateEvent?.layer && layerUpdateEvent.layer.canvasId === activeCanvasId) {
       setLayers((prev) => {
@@ -1110,6 +1254,19 @@ export const App: React.FC = () => {
           const inside = (l: LayerModel): boolean => { for (let p = l.parentId; p; p = layers.find((x) => x.id === p)?.parentId ?? null) if (p === leftGroup!.id) return true; return false; };
           targetAbove = [leftGroup, ...layers.filter(inside)].sort((a, b) => b.sortOrder - a.sortOrder)[0].id; // above everything it held
         }
+      }
+      if (p2pStarSession.isActive()) {
+        const created = await p2pStarSession.requestCreateLayer({
+          name,
+          blendMode,
+          layerType,
+          ...(extra?.belowLayerId ? { belowLayerId: extra.belowLayerId } : { aboveLayerId: targetAbove }),
+          parentId: targetParent || null,
+          ...(extra?.meta !== undefined ? { meta: extra.meta } : {}),
+        });
+        if (created && extra?.select !== false) setActiveLayerId(created.id);
+        markCanvasDirty(activeCanvasId);
+        return created;
       }
       const newLayer = await ApiService.createLayer(activeCanvasId, {
         name,
@@ -1280,6 +1437,11 @@ export const App: React.FC = () => {
     if (!activeCanvasId) return false;
     const liveLayers = layersRef.current;
     const target = liveLayers.find((l) => l.id === layerId);
+    if (p2pStarSession.isActive()) {
+      const p2pRes = await p2pStarSession.requestDeleteLayer(layerId, opts);
+      if (p2pRes) markCanvasDirty(activeCanvasId);
+      return p2pRes;
+    }
     const isOwner = target && user?.id === target.ownerId;
     const isAdmin = user?.serverRole === 'admin';
     if (!isOwner && !isAdmin) {
@@ -1413,6 +1575,11 @@ export const App: React.FC = () => {
 
   const handleUpdateLayerProps = async (layerId: string, props: Partial<LayerModel>) => {
     if (!activeCanvasId) return;
+    if (p2pStarSession.isActive()) {
+      await p2pStarSession.requestUpdateLayer({ layerId, patch: props });
+      markCanvasDirty(activeCanvasId);
+      return;
+    }
     try {
       const updated = await ApiService.updateLayer(activeCanvasId, layerId, props);
       setLayers((prev) => {
@@ -1936,7 +2103,19 @@ export const App: React.FC = () => {
   if (showGateway) {
     return (
       <>
-        <CanvasBusyOverlay />
+        <P2PRoomStatusBanner
+        p2pRoom={p2pRoom}
+        onSaveLumina={() => void handleSaveLuminaProject(true)}
+        onLeaveRoom={() => void p2pStarSession.leaveRoom()}
+        onDismissHostLeft={() => p2pStarSession.dismissHostLeftBanner()}
+        onOpenP2PModal={() => setIsServerModalOpen(true)}
+        onOpenTurnSettings={() => {
+          setSettingsTab('server');
+          setIsSettingsModalOpen(true);
+        }}
+      />
+
+      <CanvasBusyOverlay />
         <input
           ref={luminaInputRef}
           type="file"
@@ -2362,6 +2541,11 @@ export const App: React.FC = () => {
             isOpen={isServerModalOpen}
             onClose={() => setIsServerModalOpen(false)}
             onOpenGateway={openGateway}
+            onOpenTurnSettings={() => {
+              setIsServerModalOpen(false);
+              setSettingsTab('server');
+              setIsSettingsModalOpen(true);
+            }}
             canvasId={currentCanvas?.id}
           />
             </Suspense>
@@ -2533,6 +2717,18 @@ export const App: React.FC = () => {
           />
             </Suspense>
       )}
+
+      <P2PRoomStatusBanner
+        p2pRoom={p2pRoom}
+        onSaveLumina={() => void handleSaveLuminaProject(true)}
+        onLeaveRoom={() => void p2pStarSession.leaveRoom()}
+        onDismissHostLeft={() => p2pStarSession.dismissHostLeftBanner()}
+        onOpenP2PModal={() => setIsServerModalOpen(true)}
+        onOpenTurnSettings={() => {
+          setSettingsTab('server');
+          setIsSettingsModalOpen(true);
+        }}
+      />
 
       <CanvasBusyOverlay />
     </div>

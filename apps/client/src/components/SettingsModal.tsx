@@ -119,6 +119,10 @@ import {
   UNDO_MEMORY_BUDGET_PRESETS_MB,
 } from '../services/performanceSettings';
 import { OfflineSessionStore } from '../services/offlineStore';
+import {
+  getP2PNetworkSettings,
+  setP2PNetworkSettings,
+} from '../engine/p2p/p2pSettings';
 
 type SettingsTab = 'shortcuts' | 'general' | 'pressure' | 'performance' | 'server';
 
@@ -317,6 +321,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     return localStorage.getItem('atelier_server_url') || '';
   });
   const [isUrlSaved, setIsUrlSaved] = useState<boolean>(false);
+
+  // Phase 2.5: P2P signaling & custom TURN settings
+  const [p2pSignalingUrl, setP2PSignalingUrl] = useState<string>(() => getP2PNetworkSettings().signalingUrl);
+  const [p2pTurnUrls, setP2PTurnUrls] = useState<string>(() => getP2PNetworkSettings().turnServers[0]?.urls || '');
+  const [p2pTurnUsername, setP2PTurnUsername] = useState<string>(() => getP2PNetworkSettings().turnServers[0]?.username || '');
+  const [p2pTurnCredential, setP2PTurnCredential] = useState<string>(() => getP2PNetworkSettings().turnServers[0]?.credential || '');
+  const [p2pTrickleIce, setP2PTrickleIce] = useState<boolean>(() => getP2PNetworkSettings().trickleIce);
+  const [isP2PSaved, setIsP2PSaved] = useState<boolean>(false);
 
   useEffect(() => {
     const unsub = shortcutMgr.subscribe(() => {
@@ -523,6 +535,25 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     ApiService.setServerUrl(customServerUrl);
     setIsUrlSaved(true);
     setTimeout(() => setIsUrlSaved(false), 2000);
+  };
+
+  const handleSaveP2PSettings = () => {
+    const trimmedUrls = p2pTurnUrls.trim();
+    setP2PNetworkSettings({
+      signalingUrl: p2pSignalingUrl.trim(),
+      trickleIce: p2pTrickleIce,
+      turnServers: trimmedUrls
+        ? [
+            {
+              urls: trimmedUrls,
+              ...(p2pTurnUsername.trim() ? { username: p2pTurnUsername.trim() } : {}),
+              ...(p2pTurnCredential.trim() ? { credential: p2pTurnCredential.trim() } : {}),
+            },
+          ]
+        : [],
+    });
+    setIsP2PSaved(true);
+    setTimeout(() => setIsP2PSaved(false), 2000);
   };
 
   if (!isOpen) return null;
@@ -1944,6 +1975,85 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 >
                   {isUrlSaved ? <Check className="w-4 h-4" /> : t.settings.save}
                 </button>
+              </div>
+
+              {/* Phase 2.5.4: Serverless P2P Signaling & Custom TURN Configuration */}
+              <div className="mt-2 pt-3 border-t border-neutral-800 flex flex-col gap-2.5">
+                <div>
+                  <h4 className="text-xs font-bold text-cyan-200 flex items-center gap-1.5">
+                    <Globe className="w-3.5 h-3.5 text-cyan-400" />
+                    {t.p2p.turnSectionTitle}
+                  </h4>
+                  <p className="text-[11px] text-neutral-400 leading-relaxed mt-0.5">
+                    {t.p2p.turnSectionDesc}
+                  </p>
+                </div>
+
+                <label className="flex flex-col gap-1">
+                  <span className="text-[11px] font-medium text-neutral-300">{t.p2p.signalingUrlLabel}</span>
+                  <input
+                    type="text"
+                    placeholder={t.p2p.signalingUrlPlaceholder}
+                    value={p2pSignalingUrl}
+                    onChange={(e) => setP2PSignalingUrl(e.target.value)}
+                    className="bg-neutral-900 border border-neutral-800 rounded-xl px-3 py-2 text-xs text-neutral-200 outline-none focus:border-cyan-500 font-mono"
+                  />
+                </label>
+
+                <label className="flex flex-col gap-1">
+                  <span className="text-[11px] font-medium text-neutral-300">{t.p2p.turnUrlLabel}</span>
+                  <input
+                    type="text"
+                    placeholder={t.p2p.turnUrlPlaceholder}
+                    value={p2pTurnUrls}
+                    onChange={(e) => setP2PTurnUrls(e.target.value)}
+                    className="bg-neutral-900 border border-neutral-800 rounded-xl px-3 py-2 text-xs text-neutral-200 outline-none focus:border-cyan-500 font-mono"
+                  />
+                </label>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <label className="flex flex-col gap-1">
+                    <span className="text-[11px] font-medium text-neutral-300">{t.p2p.turnUsernameLabel}</span>
+                    <input
+                      type="text"
+                      value={p2pTurnUsername}
+                      onChange={(e) => setP2PTurnUsername(e.target.value)}
+                      className="bg-neutral-900 border border-neutral-800 rounded-xl px-3 py-2 text-xs text-neutral-200 outline-none focus:border-cyan-500 font-mono"
+                    />
+                  </label>
+                  <label className="flex flex-col gap-1">
+                    <span className="text-[11px] font-medium text-neutral-300">{t.p2p.turnCredentialLabel}</span>
+                    <input
+                      type="password"
+                      value={p2pTurnCredential}
+                      onChange={(e) => setP2PTurnCredential(e.target.value)}
+                      className="bg-neutral-900 border border-neutral-800 rounded-xl px-3 py-2 text-xs text-neutral-200 outline-none focus:border-cyan-500 font-mono"
+                    />
+                  </label>
+                </div>
+
+                <label className="flex items-center gap-2 text-[11px] text-neutral-300 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={p2pTrickleIce}
+                    onChange={(e) => setP2PTrickleIce(e.target.checked)}
+                    className="rounded border-neutral-700 bg-neutral-900 text-cyan-500 focus:ring-cyan-500"
+                  />
+                  <span>{t.p2p.trickleIceLabel}</span>
+                </label>
+
+                <div className="flex items-center justify-end gap-2">
+                  {isP2PSaved && (
+                    <span className="text-[11px] text-emerald-400 font-medium">{t.p2p.p2pSettingsSaved}</span>
+                  )}
+                  <button
+                    type="button"
+                    onClick={handleSaveP2PSettings}
+                    className="px-3.5 py-2 bg-cyan-600 hover:bg-cyan-500 text-white rounded-xl text-xs font-bold transition shrink-0"
+                  >
+                    {isP2PSaved ? <Check className="w-4 h-4" /> : t.settings.save}
+                  </button>
+                </div>
               </div>
             </div>
           )}
