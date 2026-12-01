@@ -1,5 +1,4 @@
 import React, { useEffect, useRef, useState } from 'react';
-import QRCode from 'qrcode';
 import {
   Check, ChevronDown, ChevronRight, Cloud, Copy, DoorOpen, Eye, EyeOff, Folder, FolderOpen, Globe, Lock, LogIn, Network, Palette, Plus, QrCode as QrIcon, RefreshCw, Search, X,
 } from 'lucide-react';
@@ -366,9 +365,12 @@ export const ConnectionGateway: React.FC<ConnectionGatewayProps> = ({ onResolve,
     setQr('');
     if (!showQr || !shareUrl) return;
     let active = true;
-    QRCode.toDataURL(shareUrl, { margin: 1, width: 180 }).then((data) => {
-      if (active) setQr(data);
-    }).catch(() => {});
+    void import('qrcode')
+      .then(({ default: QRCode }) => QRCode.toDataURL(shareUrl, { margin: 1, width: 180 }))
+      .then((data) => {
+        if (active) setQr(data);
+      })
+      .catch(() => {});
     return () => { active = false; };
   }, [showQr, shareUrl]);
 

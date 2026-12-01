@@ -1,5 +1,4 @@
 import React, { useEffect, useState } from 'react';
-import QRCode from 'qrcode';
 import {
   Check,
   Copy,
@@ -60,7 +59,8 @@ export const ServerModal: React.FC<ServerModalProps> = ({ isOpen, onClose, onOpe
     setQrDataUrl('');
     if (!isOpen || !qrUrlTarget) return;
     let active = true;
-    QRCode.toDataURL(qrUrlTarget, { margin: 1, width: 180 })
+    void import('qrcode')
+      .then(({ default: QRCode }) => QRCode.toDataURL(qrUrlTarget, { margin: 1, width: 180 }))
       .then((data) => {
         if (active) setQrDataUrl(data);
       })

@@ -1,3 +1,5 @@
+import { rasterizePuppetWarpOffload } from './geometryFillWorkerClient';
+
 export type PuppetMeshDensity = 'coarse' | 'normal' | 'dense';
 
 export interface PuppetPin {
@@ -739,7 +741,6 @@ export async function renderPuppetWarpToCanvasAsync(
   }
   const source = sourceRgba ?? sourceCanvas.getContext('2d')?.getImageData(0, 0, width, height).data;
   if (!source) throw new Error('Puppet Warp requires a 2D source canvas');
-  const { rasterizePuppetWarpOffload } = await import('./geometryFillWorkerClient');
   const clip = clipBounds && {
     ...clipBounds,
     minX: clipBounds.minX - initialBounds.minX,

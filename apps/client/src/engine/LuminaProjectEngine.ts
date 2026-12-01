@@ -17,16 +17,14 @@ import { projectIoWorkerClient } from './projectIoWorkerClient';
 import { loadSafeZipArchive, ZipSafetyError } from './zipSafeGuard';
 import type { CroppedLayerPixels } from './LayerManager';
 
+import { detectProjectSaveFormat, type ProjectSaveFormat } from '../utils/projectFileFormat';
+
+export { detectProjectSaveFormat, type ProjectSaveFormat };
+
 export const LUMINA_MIMETYPE = 'application/x-lumina-drift-project';
 // Adjustment metadata fits schema 1. Older apps will see an unknown layer type.
 export const LUMINA_SCHEMA_VERSION = 1;
 export const LUMINA_APP_VERSION = '1.5.0';
-
-type ProjectSaveFormat = 'lumina' | 'psd';
-
-export function detectProjectSaveFormat(filePath?: string | null): ProjectSaveFormat {
-  return filePath && /\.psd$/i.test(filePath) ? 'psd' : 'lumina';
-}
 
 export function projectFilename(canvas: CanvasModel, format: ProjectSaveFormat = 'lumina'): string {
   const title = (canvas.title || 'artwork').replace(/[\\/:*?"<>|]/g, '_');

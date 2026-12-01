@@ -47,14 +47,14 @@ import { useIsCanvasBusyLocked } from '../hooks/useCanvasBusyLock';
 import { ApiService } from '../services/api';
 import type { Translations } from '../locales';
 import { VoiceChatBar } from './VoiceChatBar';
-import { ThemePicker } from './ThemePicker';
 import { OverlayPresence } from './OverlayPresence';
 import { ADJUSTMENT_KIND_ICONS } from './adjustmentLayerMenu';
-import { SoftProofSettingsModal } from './SoftProofSettingsModal';
-import { WorkspacePresetsMenu } from './WorkspacePresetsMenu';
 import { getSoftProofStore, useSoftProof } from '../engine/color/softProofStore';
 const ConnectGuideModal = React.lazy(() => import('./ConnectGuideModal'));
-import { WorkspaceCloudflareToggle } from './WorkspaceCloudflareToggle';
+const ThemePicker = React.lazy(() => import('./ThemePicker').then((m) => ({ default: m.ThemePicker })));
+const SoftProofSettingsModal = React.lazy(() => import('./SoftProofSettingsModal').then((m) => ({ default: m.SoftProofSettingsModal })));
+const WorkspacePresetsMenu = React.lazy(() => import('./WorkspacePresetsMenu').then((m) => ({ default: m.WorkspacePresetsMenu })));
+const WorkspaceCloudflareToggle = React.lazy(() => import('./WorkspaceCloudflareToggle').then((m) => ({ default: m.WorkspaceCloudflareToggle })));
 import { resolvePluginName, resolvePluginText } from '../plugins/pluginApi';
 import { getPluginLabels } from '../plugins/pluginLabels';
 import type { InstalledPlugin } from '../plugins/pluginStore';
@@ -633,12 +633,18 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({
           <span className="whitespace-nowrap">{t.connectGuide.button}</span>
         </button>
 
-        <WorkspaceCloudflareToggle enabled={!isOffline} serverUrl={serverUrl} canvasId={currentCanvas?.id} compactCloudflare={!showCloudflareText} compactShare={!showShareText} />
+        {!isOffline && (
+          <React.Suspense fallback={null}>
+            <WorkspaceCloudflareToggle enabled serverUrl={serverUrl} canvasId={currentCanvas?.id} compactCloudflare={!showCloudflareText} compactShare={!showShareText} />
+          </React.Suspense>
+        )}
 
         <DropdownMenu label={<Palette className="h-4 w-4" />} title={t.settings.themeSelect} align="right" width="w-80" buttonClass="atelier-icon-btn h-8 w-8 shrink-0" protectCanvas>
           <div className="p-1.5">
             <div className="mb-2 text-[11px] font-semibold text-neutral-300">{t.settings.themeSelect}</div>
-            <ThemePicker compact />
+            <React.Suspense fallback={null}>
+              <ThemePicker compact />
+            </React.Suspense>
           </div>
         </DropdownMenu>
 
@@ -717,10 +723,14 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({
       </div>
     </header>
     <OverlayPresence open={proofSettingsOpen && Boolean(currentCanvas)}>
-      <SoftProofSettingsModal onClose={() => setProofSettingsOpen(false)} />
+      <React.Suspense fallback={null}>
+        <SoftProofSettingsModal onClose={() => setProofSettingsOpen(false)} />
+      </React.Suspense>
     </OverlayPresence>
     <OverlayPresence open={workspaceMenuOpen}>
-      <WorkspacePresetsMenu onClose={() => setWorkspaceMenuOpen(false)} />
+      <React.Suspense fallback={null}>
+        <WorkspacePresetsMenu onClose={() => setWorkspaceMenuOpen(false)} />
+      </React.Suspense>
     </OverlayPresence>
     <OverlayPresence open={connectGuideOpen}>
       <React.Suspense fallback={null}>

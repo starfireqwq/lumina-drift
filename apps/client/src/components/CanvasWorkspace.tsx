@@ -1,3 +1,4 @@
+import 'pixi.js/unsafe-eval';
 import React, { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import type { PluginAction, PluginManifestModern } from '../plugins/pluginApi';
@@ -10,7 +11,7 @@ import {
   type PluginTimelineBridge,
 } from '../plugins/pluginCanvasBridge';
 import { createSelectionEngineBridge } from '../plugins/pluginSelectionBridge';
-import { ColorRangeDialog, type ColorRangeSourceBuffer, type ColorRangeSourceMode } from './ColorRangeDialog';
+import type { ColorRangeSourceBuffer, ColorRangeSourceMode } from './ColorRangeDialog';
 import { getPluginLabels } from '../plugins/pluginLabels';
 import { getPlugins, subscribePlugins } from '../plugins/pluginStore';
 import {
@@ -27,7 +28,7 @@ import {
   type RawPointerSample,
   type RegisteredPluginTool,
 } from '../plugins/pluginTools';
-import { startPluginToolSessionInWorker } from '../plugins/runPlugin';
+import { startPluginToolSessionInWorkerLazy } from '../plugins/lazyPluginToolSession';
 import { Application, Container, type Filter, Graphics, MaskFilter, Rectangle, RenderTexture, Sprite, Texture } from 'pixi.js';
 import { computeSafeDisplayResolution, computeSafeTextureScale, detectConstrainedDevice, queryMaxTextureSize } from '../engine/gpuProfile';
 
@@ -166,13 +167,11 @@ import { GridSlotsPopover } from './GridSlotsPopover';
 import { OverlayPresence } from './OverlayPresence';
 import { CanvasStickersOverlay } from './CanvasStickersOverlay';
 import { ColorWheelStudio } from './ColorWheelStudio';
-import { SubViewPanel } from './SubViewPanel';
 import { NavigatorPanel } from './NavigatorPanel';
 import { CanvasMirrorViewPanel } from './CanvasMirrorViewPanel';
 import { HistoryPanel } from './HistoryPanel';
 import { runHistoryJump, type HistoryJumpPlan } from './workspace/historyTimeline';
 import { computeWheelRotationRadians, getWheelRotationSettings } from '../utils/navigatorMath';
-import { AutoActionsPanel } from './AutoActionsPanel';
 import { UserListPanel } from './UserListPanel';
 import { ToolRail } from './workspace/ToolRail';
 import { BrushSideSliders, MobileBrushSliders } from './workspace/BrushSideSliders';
@@ -404,6 +403,9 @@ const AdjustmentLayerDialog = lazy(() => import('./AdjustmentLayerDialog').then(
 const LayerAlignWindow = lazy(() => import('./LayerAlignWindow'));
 const ColorCurvesModal = lazy(() => import('./ColorCurvesModal').then((m) => ({ default: m.ColorCurvesModal })));
 const GradientMapModal = lazy(() => import('./GradientMapModal').then((m) => ({ default: m.GradientMapModal })));
+const ColorRangeDialog = lazy(() => import('./ColorRangeDialog').then((m) => ({ default: m.ColorRangeDialog })));
+const SubViewPanel = lazy(() => import('./SubViewPanel').then((m) => ({ default: m.SubViewPanel })));
+const AutoActionsPanel = lazy(() => import('./AutoActionsPanel').then((m) => ({ default: m.AutoActionsPanel })));
 
 type WebglRecoveryState = 'idle' | 'lost' | 'restoring' | 'failed';
 type WebglRecoveryBackup = LayerContextRecoverySnapshot & {
@@ -9365,7 +9367,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
               return new PluginCanvasTransaction(adapter, { pluginId: plugin.id, groupId });
             },
             createSession: (plugin, toolId, tx) =>
-              startPluginToolSessionInWorker(plugin, toolId, ctx, tx.createRpcHandler()),
+              startPluginToolSessionInWorkerLazy(plugin, toolId, ctx, tx.createRpcHandler()),
             onNotice: (text) => warn(text, 2400),
             onError: (msg) => {
               warn(/timed out|time limit/i.test(msg) ? labels.toolTimedOut : msg, 3200);
@@ -9580,10 +9582,14 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       id: 'subView',
       title: getPanelDisplayTitle('subView', t),
       icon: renderPanelIcon('subView'),
-      render: () => <SubViewPanel embedded canvasOwnerId={canvas.ownerId} onPickColor={(hex) => {
-        handleBrushPropsChange({ color: hex, isEraser: false });
-        recordUsedColor(hex);
-      }} />,
+      render: () => (
+        <Suspense fallback={null}>
+          <SubViewPanel embedded canvasOwnerId={canvas.ownerId} onPickColor={(hex) => {
+            handleBrushPropsChange({ color: hex, isEraser: false });
+            recordUsedColor(hex);
+          }} />
+        </Suspense>
+      ),
     },
     {
       id: 'mirrorView',
@@ -9619,7 +9625,11 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       id: 'autoActions',
       title: getPanelDisplayTitle('autoActions', t),
       icon: renderPanelIcon('autoActions'),
-      render: () => <AutoActionsPanel readOnly={isGuest || isCanvasViewer} />,
+      render: () => (
+        <Suspense fallback={null}>
+          <AutoActionsPanel readOnly={isGuest || isCanvasViewer} />
+        </Suspense>
+      ),
     },
     {
       id: 'brushToolset',
@@ -11125,7 +11135,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       /></Suspense>}
 
       {isColorRangeOpen && (
-        <ColorRangeDialog
+        <Suspense fallback={null}>
+          <ColorRangeDialog
           open={isColorRangeOpen}
           initialColor={brushProps.color}
           initialFuzziness={Math.max(10, Math.min(180, wandTolerance))}
@@ -11167,6 +11178,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
           onApply={(mask, mode) => selection.applyColorRangeMask(mask, mode)}
           onClose={() => setIsColorRangeOpen(false)}
         />
+        </Suspense>
       )}
 
       <OverlayPresence open={fill.fullFillLayer !== null} kind="dialog">

@@ -3,13 +3,12 @@ import { BlendMode, CanvasMemberModel, CanvasModel, CanvasUnit, CreateCanvasDto,
 import { ApiService } from './services/api';
 import { OfflineSessionStore } from './services/offlineStore';
 import { restoreImportedFonts } from './services/fontLibrary';
-import { LuminaProjectEngine, detectProjectSaveFormat } from './engine/LuminaProjectEngine';
+import { detectProjectSaveFormat, isSupportedProjectFileName } from './utils/projectFileFormat';
 import {
   buildAutoSaveFilename,
   getAutoSaveSettings,
   subscribeAutoSaveSettings,
 } from './services/autosaveSettings';
-import { isSupportedProjectFileName } from './engine/kraDecoder';
 import { workspaceRuntimeStore } from './components/workspace/workspaceRuntimeStore';
 import { canvasBusyLock } from './services/canvasBusyLock';
 import { useAuth } from './context/AuthContext';
@@ -18,8 +17,6 @@ import { useSocket } from './context/SocketContext';
 import { TopNavbar } from './components/TopNavbar';
 import { CanvasTabsBar, type CanvasTabsPlacement } from './components/CanvasTabsBar';
 import { CanvasBusyOverlay } from './components/CanvasBusyOverlay';
-import { AuthModal } from './components/AuthModal';
-import { CreateCanvasModal } from './components/CreateCanvasModal';
 import { AtelierModal } from './components/AtelierModal';
 import type { CanvasPluginAccess, CanvasProjectAccess } from './components/CanvasWorkspace';
 import { getPlugins, subscribePlugins } from './plugins/pluginStore';
@@ -37,14 +34,8 @@ import {
 } from './plugins/pluginV3Client';
 import { ShortcutManager, type ParsedPluginShortcutId } from './engine/ShortcutManager';
 import type { PluginPanelValues } from './components/PluginPanelWindow';
-import { ConnectionGateway, InitialCanvasOptions } from './components/ConnectionGateway';
-import { DeleteCanvasConfirmModal } from './components/DeleteCanvasConfirmModal';
-import { UnsavedCloseModal } from './components/UnsavedCloseModal';
-import { LiveChatDrawer } from './components/LiveChatDrawer';
+import type { InitialCanvasOptions } from './components/ConnectionGateway';
 import { OverlayPresence } from './components/OverlayPresence';
-import { CreateMyLayerModal } from './components/CreateMyLayerModal';
-import { RoomPasswordModal } from './components/RoomPasswordModal';
-import { RoomAccessModal } from './components/RoomAccessModal';
 import { getNextCanvasTitle } from './utils/canvasName';
 import { findOpenCanvasByFilePath } from './utils/projectOpenGuard';
 import { sharedRoomFromLocation } from './utils/serverLinks';
@@ -85,6 +76,15 @@ const PluginManager = lazy(() => import('./components/PluginManager').then((m) =
 const PluginPanelWindow = lazy(() => import('./components/PluginPanelWindow').then((m) => ({ default: m.PluginPanelWindow })));
 const PluginV3BridgeModal = lazy(() => import('./components/PluginV3BridgeModal').then((m) => ({ default: m.PluginV3BridgeModal })));
 const PluginV3ConsentModal = lazy(() => import('./components/PluginV3ConsentModal').then((m) => ({ default: m.PluginV3ConsentModal })));
+const ConnectionGateway = lazy(() => import('./components/ConnectionGateway').then((m) => ({ default: m.ConnectionGateway })));
+const AuthModal = lazy(() => import('./components/AuthModal').then((m) => ({ default: m.AuthModal })));
+const CreateCanvasModal = lazy(() => import('./components/CreateCanvasModal').then((m) => ({ default: m.CreateCanvasModal })));
+const DeleteCanvasConfirmModal = lazy(() => import('./components/DeleteCanvasConfirmModal').then((m) => ({ default: m.DeleteCanvasConfirmModal })));
+const UnsavedCloseModal = lazy(() => import('./components/UnsavedCloseModal').then((m) => ({ default: m.UnsavedCloseModal })));
+const LiveChatDrawer = lazy(() => import('./components/LiveChatDrawer').then((m) => ({ default: m.LiveChatDrawer })));
+const CreateMyLayerModal = lazy(() => import('./components/CreateMyLayerModal').then((m) => ({ default: m.CreateMyLayerModal })));
+const RoomPasswordModal = lazy(() => import('./components/RoomPasswordModal').then((m) => ({ default: m.RoomPasswordModal })));
+const RoomAccessModal = lazy(() => import('./components/RoomAccessModal').then((m) => ({ default: m.RoomAccessModal })));
 
 const EMPTY_LAYERS: LayerModel[] = [];
 
@@ -349,6 +349,10 @@ export const App: React.FC = () => {
   }, []);
   const [isAdminDashboardOpen, setIsAdminDashboardOpen] = useState(false);
   const [isChatOpen, setIsChatOpen] = useState(false);
+  const [hasOpenedChat, setHasOpenedChat] = useState(false);
+  useEffect(() => {
+    if (isChatOpen) setHasOpenedChat(true);
+  }, [isChatOpen]);
   const [lastReadChatId, setLastReadChatId] = useState<string | null>(null);
   const ownChatUserId = user?.id || 'guest';
   const latestIncomingChatId = chatMessages.reduce<string | null>(
@@ -1481,6 +1485,7 @@ export const App: React.FC = () => {
       timeoutMs: 60_000,
     });
     const job = (async (): Promise<boolean> => {
+      const { LuminaProjectEngine } = await import('./engine/LuminaProjectEngine');
       const res = await LuminaProjectEngine.saveProject(
         currentCanvas,
         layers,
@@ -1592,6 +1597,7 @@ export const App: React.FC = () => {
       await access.flushEdits();
       if (projectAccessRef.current?.canvasId !== canvasId) return;
       const revSnapshot = dirtyRevRef.current.get(canvasId) ?? dirtyRev;
+      const { LuminaProjectEngine } = await import('./engine/LuminaProjectEngine');
       const packed = await LuminaProjectEngine.packProject(
         currentCanvas,
         access.readExportLayers?.() ?? layers,
@@ -1758,6 +1764,7 @@ export const App: React.FC = () => {
         const group = currentCanvas?.group;
         let lastProgressAt = 0;
         const formatLabel = format === 'psd' ? 'PSD' : format === 'kra' ? 'KRA' : '流光專案';
+        const { LuminaProjectEngine } = await import('./engine/LuminaProjectEngine');
         const restored = await LuminaProjectEngine.restoreToCanvas(
           unpacked,
           (done, total) => {
@@ -1941,21 +1948,27 @@ export const App: React.FC = () => {
             if (file) void handleLoadLuminaData(file);
           }}
         />
-        <ConnectionGateway
-          thumbnails={canvasThumbs}
-          focusOnOpen={returningToGateway.current}
-          onResolve={handleGatewayResolve}
-          initialServerUrl={ApiService.getServerUrl()}
-          onOpenLuminaProject={handleOpenLuminaProject}
-          onOpenAuth={(serverUrl) => {
-            reconnectServer(serverUrl);
-            setIsAuthModalOpen(true);
-          }}
-        />
-        <AuthModal
-          isOpen={isAuthModalOpen}
-          onClose={() => setIsAuthModalOpen(false)}
-        />
+        <Suspense fallback={null}>
+          <ConnectionGateway
+            thumbnails={canvasThumbs}
+            focusOnOpen={returningToGateway.current}
+            onResolve={handleGatewayResolve}
+            initialServerUrl={ApiService.getServerUrl()}
+            onOpenLuminaProject={handleOpenLuminaProject}
+            onOpenAuth={(serverUrl) => {
+              reconnectServer(serverUrl);
+              setIsAuthModalOpen(true);
+            }}
+          />
+        </Suspense>
+        {isAuthModalOpen && (
+          <Suspense fallback={null}>
+            <AuthModal
+              isOpen={isAuthModalOpen}
+              onClose={() => setIsAuthModalOpen(false)}
+            />
+          </Suspense>
+        )}
       </>
     );
   }
@@ -2185,44 +2198,56 @@ export const App: React.FC = () => {
       {!chromeHidden && tabsPlacement === 'bottom' && canvasTabs}
 
       {currentCanvas && roomLocked && !checkingMembership && promptHiddenFor !== currentCanvas.id && (
-        <RoomPasswordModal
-          key={currentCanvas.id}
-          canvasTitle={currentCanvas.title}
-          isWhitelistOnly={isWhitelistLocked}
-          error={serverRefused && (roomAccessError?.code === 'PASSWORD_INVALID' || roomAccessError?.code === 'WHITELIST_REQUIRED') ? roomAccessError.message : null}
-          isGuest={isGuest}
-          onSubmit={handleUnlockRoom}
-          onChooseAnother={() => {
-            setPromptHiddenFor(currentCanvas.id);
-            if (!tabsExpanded) toggleTabsExpanded();
-          }}
-          onLogin={() => setIsAuthModalOpen(true)}
-        />
+        <Suspense fallback={null}>
+          <RoomPasswordModal
+            key={currentCanvas.id}
+            canvasTitle={currentCanvas.title}
+            isWhitelistOnly={isWhitelistLocked}
+            error={serverRefused && (roomAccessError?.code === 'PASSWORD_INVALID' || roomAccessError?.code === 'WHITELIST_REQUIRED') ? roomAccessError.message : null}
+            isGuest={isGuest}
+            onSubmit={handleUnlockRoom}
+            onChooseAnother={() => {
+              setPromptHiddenFor(currentCanvas.id);
+              if (!tabsExpanded) toggleTabsExpanded();
+            }}
+            onLogin={() => setIsAuthModalOpen(true)}
+          />
+        </Suspense>
       )}
 
       {canvasForAccessModal && (
-        <RoomAccessModal
-          canvas={canvasForAccessModal}
-          onClose={() => setCanvasForAccessModal(null)}
-          onUpdated={(updated) => {
-            setCanvases((prev) => prev.map((c) => (c.id === updated.id ? { ...c, ...updated } : c)));
-          }}
-        />
+        <Suspense fallback={null}>
+          <RoomAccessModal
+            canvas={canvasForAccessModal}
+            onClose={() => setCanvasForAccessModal(null)}
+            onUpdated={(updated) => {
+              setCanvases((prev) => prev.map((c) => (c.id === updated.id ? { ...c, ...updated } : c)));
+            }}
+          />
+        </Suspense>
       )}
 
-      <AuthModal
-        isOpen={isAuthModalOpen}
-        onClose={() => setIsAuthModalOpen(false)}
-      />
+      {isAuthModalOpen && (
+        <Suspense fallback={null}>
+          <AuthModal
+            isOpen={isAuthModalOpen}
+            onClose={() => setIsAuthModalOpen(false)}
+          />
+        </Suspense>
+      )}
 
-      <CreateCanvasModal
-        isOpen={isCreateModalOpen}
-        groups={OfflineSessionStore.isOfflineMode() ? undefined : canvases.flatMap((canvas) => canvas.group && canvas.group.ownerId === user?.id ? [canvas.group] : [])}
-        initialGroupId={currentCanvas?.group?.ownerId === user?.id ? currentCanvas?.group?.id : undefined}
-        defaultTitle={getNextCanvasTitle(currentCanvas?.title || (canvases.length > 0 ? canvases[canvases.length - 1].title : '畫布 1'))}
-        onClose={() => setIsCreateModalOpen(false)}
-        onCreate={handleCreateCanvas}
-      />
+      {isCreateModalOpen && (
+        <Suspense fallback={null}>
+          <CreateCanvasModal
+            isOpen={isCreateModalOpen}
+            groups={OfflineSessionStore.isOfflineMode() ? undefined : canvases.flatMap((canvas) => canvas.group && canvas.group.ownerId === user?.id ? [canvas.group] : [])}
+            initialGroupId={currentCanvas?.group?.ownerId === user?.id ? currentCanvas?.group?.id : undefined}
+            defaultTitle={getNextCanvasTitle(currentCanvas?.title || (canvases.length > 0 ? canvases[canvases.length - 1].title : '畫布 1'))}
+            onClose={() => setIsCreateModalOpen(false)}
+            onCreate={handleCreateCanvas}
+          />
+        </Suspense>
+      )}
 
       {storageInfo && currentCanvas && (
         <AtelierModal title={t.navbar.projectStorage} width="md" onClose={() => setStorageInfo(null)}>
@@ -2253,50 +2278,58 @@ export const App: React.FC = () => {
         </AtelierModal>
       )}
 
-      <UnsavedCloseModal
-        isOpen={Boolean(unsavedClosePrompt)}
-        canvasTitles={unsavedClosePrompt?.titles ?? []}
-        saving={Boolean(unsavedClosePrompt?.saving)}
-        onCancel={() => {
-          const prompt = unsavedClosePrompt;
-          if (!prompt || prompt.saving) return;
-          setUnsavedClosePrompt(null);
-          prompt.resolve('cancel');
-        }}
-        onDiscardAndClose={() => {
-          const prompt = unsavedClosePrompt;
-          if (!prompt || prompt.saving) return;
-          setUnsavedClosePrompt(null);
-          void flushAndPrepareClose()
-            .catch((err) => console.warn('[Close] Flush failed:', err))
-            .finally(() => prompt.resolve('close'));
-        }}
-        onSaveAndClose={() => {
-          const prompt = unsavedClosePrompt;
-          if (!prompt || prompt.saving) return;
-          setUnsavedClosePrompt({ ...prompt, saving: true });
-          void (async () => {
-            const saved = currentCanvas && isCanvasDirty(currentCanvas.id)
-              ? await handleSaveLuminaProject(false)
-              : true;
-            if (!saved) {
+      {Boolean(unsavedClosePrompt) && (
+        <Suspense fallback={null}>
+          <UnsavedCloseModal
+            isOpen={Boolean(unsavedClosePrompt)}
+            canvasTitles={unsavedClosePrompt?.titles ?? []}
+            saving={Boolean(unsavedClosePrompt?.saving)}
+            onCancel={() => {
+              const prompt = unsavedClosePrompt;
+              if (!prompt || prompt.saving) return;
               setUnsavedClosePrompt(null);
               prompt.resolve('cancel');
-              return;
-            }
-            await flushAndPrepareClose().catch((err) => console.warn('[Close] Flush failed:', err));
-            setUnsavedClosePrompt(null);
-            prompt.resolve('close');
-          })();
-        }}
-      />
+            }}
+            onDiscardAndClose={() => {
+              const prompt = unsavedClosePrompt;
+              if (!prompt || prompt.saving) return;
+              setUnsavedClosePrompt(null);
+              void flushAndPrepareClose()
+                .catch((err) => console.warn('[Close] Flush failed:', err))
+                .finally(() => prompt.resolve('close'));
+            }}
+            onSaveAndClose={() => {
+              const prompt = unsavedClosePrompt;
+              if (!prompt || prompt.saving) return;
+              setUnsavedClosePrompt({ ...prompt, saving: true });
+              void (async () => {
+                const saved = currentCanvas && isCanvasDirty(currentCanvas.id)
+                  ? await handleSaveLuminaProject(false)
+                  : true;
+                if (!saved) {
+                  setUnsavedClosePrompt(null);
+                  prompt.resolve('cancel');
+                  return;
+                }
+                await flushAndPrepareClose().catch((err) => console.warn('[Close] Flush failed:', err));
+                setUnsavedClosePrompt(null);
+                prompt.resolve('close');
+              })();
+            }}
+          />
+        </Suspense>
+      )}
 
-      <DeleteCanvasConfirmModal
-        isOpen={Boolean(canvasToDelete)}
-        canvas={canvasToDelete}
-        onClose={() => setCanvasToDelete(null)}
-        onConfirm={handleDeleteCanvas}
-      />
+      {Boolean(canvasToDelete) && (
+        <Suspense fallback={null}>
+          <DeleteCanvasConfirmModal
+            isOpen={Boolean(canvasToDelete)}
+            canvas={canvasToDelete}
+            onClose={() => setCanvasToDelete(null)}
+            onConfirm={handleDeleteCanvas}
+          />
+        </Suspense>
+      )}
 
       <OverlayPresence open={isReplayModalOpen}>
         <Suspense fallback={null}>
@@ -2453,15 +2486,19 @@ export const App: React.FC = () => {
             </Suspense>
       </OverlayPresence>
 
-      <CreateMyLayerModal
-        isOpen={isCreateMyLayerModalOpen}
-        onClose={() => setIsCreateMyLayerModalOpen(false)}
-        onCreateLayer={async (name, blendMode, layerType) => {
-          const created = await handleCreateLayer(name, blendMode, layerType);
-          if (created) recordLayerCreationRef.current?.(created);
-          return created;
-        }}
-      />
+      {isCreateMyLayerModalOpen && (
+        <Suspense fallback={null}>
+          <CreateMyLayerModal
+            isOpen={isCreateMyLayerModalOpen}
+            onClose={() => setIsCreateMyLayerModalOpen(false)}
+            onCreateLayer={async (name, blendMode, layerType) => {
+              const created = await handleCreateLayer(name, blendMode, layerType);
+              if (created) recordLayerCreationRef.current?.(created);
+              return created;
+            }}
+          />
+        </Suspense>
+      )}
 
       <OverlayPresence open={isCapsuleModalOpen}>
         <Suspense fallback={null}>
@@ -2482,7 +2519,11 @@ export const App: React.FC = () => {
             </Suspense>
       </OverlayPresence>
 
-      <LiveChatDrawer isOpen={isChatOpen} onClose={() => setIsChatOpen(false)} />
+      {(hasOpenedChat || isChatOpen) && (
+        <Suspense fallback={null}>
+          <LiveChatDrawer isOpen={isChatOpen} onClose={() => setIsChatOpen(false)} />
+        </Suspense>
+      )}
 
       {isAdminDashboardOpen && (
         <Suspense fallback={null}>

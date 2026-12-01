@@ -35,11 +35,13 @@ export default defineConfig({
       output: {
         // Libraries change less often than the app: their own files stay cached across releases
         manualChunks(id) {
+          // Keep Vite's tiny preload helper out of heavy lazy chunks like vendor-pixi so the entry chunk never pulls Pixi on initial load.
+          if (id.includes('vite/preload-helper')) return 'vendor-react';
           if (!id.includes('node_modules')) return undefined;
           if (/[\\/](react|react-dom|scheduler)[\\/]/.test(id)) return 'vendor-react';
           if (/[\\/](pixi\.js|@pixi|earcut)[\\/]/.test(id)) return 'vendor-pixi';
-          if (/[\\/](jszip|ag-psd|gifenc|pako|@msgpack|qrcode)[\\/]/.test(id)) return 'vendor-export';
-          if (/[\\/](socket\.io-client|socket\.io-parser|engine\.io-client|engine\.io-parser)[\\/]/.test(id)) return 'vendor-socket';
+          if (/[\\/](jszip|ag-psd|gifenc|pako|qrcode)[\\/]/.test(id)) return 'vendor-export';
+          if (/[\\/](socket\.io-client|socket\.io-parser|engine\.io-client|engine\.io-parser|@msgpack)[\\/]/.test(id)) return 'vendor-socket';
           if (/[\\/]lucide-react[\\/]/.test(id)) return 'vendor-icons';
           return undefined;
         },

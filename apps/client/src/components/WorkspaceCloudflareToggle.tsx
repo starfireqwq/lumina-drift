@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import QRCode from 'qrcode';
 import { Check, Cloud, Copy, Globe, QrCode, Share2, Wifi, X } from 'lucide-react';
 import { useCloudflareTunnel } from '../context/useCloudflareTunnel';
 import { useI18n } from '../context/I18nContext';
@@ -134,7 +133,8 @@ export function WorkspaceCloudflareToggle({
     setQr('');
     if (!shareOpen || !showQr || !selectedShareUrl) return;
     let active = true;
-    QRCode.toDataURL(selectedShareUrl, { margin: 1, width: 180 })
+    void import('qrcode')
+      .then(({ default: QRCode }) => QRCode.toDataURL(selectedShareUrl, { margin: 1, width: 180 }))
       .then((data) => {
         if (active) setQr(data);
       })
