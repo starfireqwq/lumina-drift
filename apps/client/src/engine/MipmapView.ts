@@ -516,10 +516,14 @@ export class MipmapView {
     const resampler = this.ensureResampler(gl);
     if (!resampler?.scratchTex) return false;
 
+    const prevActiveTex = gl.getParameter(gl.ACTIVE_TEXTURE) as number;
     gl.activeTexture(gl.TEXTURE0);
+    const prevTex0 = gl.getParameter(gl.TEXTURE_BINDING_2D) as WebGLTexture | null;
     gl.bindTexture(info.target, info.texture);
     const prevFbo = gl.getParameter(gl.FRAMEBUFFER_BINDING) as WebGLFramebuffer | null;
     const prevReadFbo = gl.getParameter(gl.READ_FRAMEBUFFER_BINDING) as WebGLFramebuffer | null;
+    const prevProgram = gl.getParameter(gl.CURRENT_PROGRAM) as WebGLProgram | null;
+    const prevVao = gl.getParameter(gl.VERTEX_ARRAY_BINDING) as WebGLVertexArrayObject | null;
     const prevSampler = gl.getParameter(gl.SAMPLER_BINDING) as WebGLSampler | null;
     const prevViewport = gl.getParameter(gl.VIEWPORT) as Int32Array | number[] | null;
     const prevColorMask = gl.getParameter(gl.COLOR_WRITEMASK) as boolean[] | null;
@@ -590,15 +594,21 @@ export class MipmapView {
       }
       return gl.getError() === gl.NO_ERROR;
     } finally {
-      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, info.target, null, 0);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, resampler.fbo);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, null, 0);
       gl.bindFramebuffer(gl.FRAMEBUFFER, prevFbo);
       if (prevReadFbo !== prevFbo) gl.bindFramebuffer(gl.READ_FRAMEBUFFER, prevReadFbo);
-      gl.bindVertexArray(null);
+      gl.bindVertexArray(prevVao);
+      gl.useProgram(prevProgram);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(info.target, info.texture);
       if (prevSampler) gl.bindSampler(0, prevSampler);
       gl.texParameteri(info.target, gl.TEXTURE_BASE_LEVEL, 0);
       gl.texParameteri(info.target, gl.TEXTURE_MAX_LEVEL, s.levels - 1);
       if (prevMinFilter) gl.texParameteri(info.target, gl.TEXTURE_MIN_FILTER, prevMinFilter);
       if (prevMagFilter) gl.texParameteri(info.target, gl.TEXTURE_MAG_FILTER, prevMagFilter);
+      gl.bindTexture(gl.TEXTURE_2D, prevTex0);
+      if (prevActiveTex !== gl.TEXTURE0) gl.activeTexture(prevActiveTex);
       if (prevViewport && prevViewport.length >= 4) {
         gl.viewport(prevViewport[0], prevViewport[1], prevViewport[2], prevViewport[3]);
       }

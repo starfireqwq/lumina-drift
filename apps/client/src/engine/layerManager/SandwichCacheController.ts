@@ -457,11 +457,10 @@ export class SandwichCacheController {
     if (index < 0 || layers[index + 1]?.model.clipToBelow) return this.deactivate();
     const below = layers.slice(0, index);
     const above = layers.slice(index + 1);
-    const canBake = (item: SandwichLayerRef) => !item.rt || item.ppClean;
+    const canBake = (item: SandwichLayerRef) =>
+      (!item.rt || item.ppClean) && item.model.blendMode === 'normal' && !item.maskFilters?.size;
     const hasBelow = below.length >= 2 && below.every(canBake);
-    const hasAbove =
-      above.length >= 2 &&
-      above.every((item) => canBake(item) && item.model.blendMode === 'normal' && !item.maskFilters?.size);
+    const hasAbove = above.length >= 2 && above.every(canBake);
     if (!hasBelow && !hasAbove) return this.deactivate();
 
     const { width: screenW, height: screenH } = host.renderer.screen;
@@ -494,7 +493,7 @@ export class SandwichCacheController {
 
     const sampling = `${viewKey}:${useMips}:${host.magFilter}`;
     const belowSig = hasBelow
-      ? `${sampling}:${host.lastBgColor}:${host.paperVisible}:${this.segmentSignature(below, host.layersMap, host.stackFilterRevision)}`
+      ? `${sampling}:${this.segmentSignature(below, host.layersMap, host.stackFilterRevision)}`
       : '';
     const aboveSig = hasAbove
       ? `${sampling}:${this.segmentSignature(above, host.layersMap, host.stackFilterRevision)}`
@@ -534,8 +533,8 @@ export class SandwichCacheController {
         this.stackHidden.push(display);
       };
       if (hasBelow) {
-        hide(host.backgroundGraphic);
-        if (host.paperCheckerGraphic) hide(host.paperCheckerGraphic);
+        // Keep backgroundGraphic & paperCheckerGraphic permanently renderable beneath belowCacheSprite
+        // so paper background can never flash or disappear across zoom/cache transitions.
         for (const item of below) hide(item.display);
         this.belowCacheSprite!.visible = true;
       }
@@ -580,15 +579,12 @@ export class SandwichCacheController {
     }
     const members = new Set(items.map((item) => item.display));
     const excluded = host.layersContainer.children.filter((display) => !members.has(display) && display.renderable);
-    if (host.previewContainer.renderable) excluded.push(host.previewContainer);
-    if (!below) {
-      if (host.backgroundGraphic.renderable) excluded.push(host.backgroundGraphic);
-      if (host.paperCheckerGraphic?.renderable) excluded.push(host.paperCheckerGraphic);
-    }
     for (const display of excluded) display.renderable = false;
     try {
+      // Render layersContainer directly instead of rootContainer so we never force a nested
+      // RenderGroup on rootContainer and always keep paper background/checker independent.
       host.renderer.render({
-        container: host.rootContainer,
+        container: host.layersContainer,
         target: rt,
         clear: true,
         clearColor: [0, 0, 0, 0],
