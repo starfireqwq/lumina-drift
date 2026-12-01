@@ -123,6 +123,12 @@ import {
   getP2PNetworkSettings,
   setP2PNetworkSettings,
 } from '../engine/p2p/p2pSettings';
+import {
+  DEFAULT_WEB_PORTAL_URL,
+  getWebPortalUrl,
+  resetWebPortalUrl,
+  setWebPortalUrl,
+} from '../utils/serverLinks';
 
 type SettingsTab = 'shortcuts' | 'general' | 'pressure' | 'performance' | 'server';
 
@@ -321,6 +327,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     return localStorage.getItem('atelier_server_url') || '';
   });
   const [isUrlSaved, setIsUrlSaved] = useState<boolean>(false);
+
+  // Fixed Web Portal URL (for cross-tunnel web auto-relogin via ECDSA)
+  const [webPortalUrl, setWebPortalUrlInput] = useState<string>(() => getWebPortalUrl());
+  const [isPortalSaved, setIsPortalSaved] = useState<boolean>(false);
 
   // Phase 2.5: P2P signaling & custom TURN settings
   const [p2pSignalingUrl, setP2PSignalingUrl] = useState<string>(() => getP2PNetworkSettings().signalingUrl);
@@ -535,6 +545,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     ApiService.setServerUrl(customServerUrl);
     setIsUrlSaved(true);
     setTimeout(() => setIsUrlSaved(false), 2000);
+  };
+
+  const handleSaveWebPortalUrl = () => {
+    const saved = setWebPortalUrl(webPortalUrl);
+    setWebPortalUrlInput(saved);
+    setIsPortalSaved(true);
+    setTimeout(() => setIsPortalSaved(false), 2000);
+  };
+
+  const handleResetWebPortalUrl = () => {
+    const def = resetWebPortalUrl();
+    setWebPortalUrlInput(def);
+    setIsPortalSaved(true);
+    setTimeout(() => setIsPortalSaved(false), 2000);
   };
 
   const handleSaveP2PSettings = () => {
@@ -1975,6 +1999,44 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 >
                   {isUrlSaved ? <Check className="w-4 h-4" /> : t.settings.save}
                 </button>
+              </div>
+
+              {/* Fixed Web Portal URL (for Cloudflare / HTTPS tunnel auto-login without re-entering credentials) */}
+              <div className="mt-2 pt-3 border-t border-neutral-800 flex flex-col gap-2">
+                <div>
+                  <h4 className="text-xs font-bold text-indigo-200 flex items-center gap-1.5">
+                    <Globe className="w-3.5 h-3.5 text-indigo-400" />
+                    {t.settings.webPortalLabel}
+                  </h4>
+                  <p className="text-[11px] text-neutral-400 leading-relaxed mt-0.5">
+                    {t.settings.webPortalDesc}
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    placeholder={t.settings.webPortalPlaceholder}
+                    value={webPortalUrl}
+                    onChange={(e) => setWebPortalUrlInput(e.target.value)}
+                    className="flex-1 bg-neutral-900 border border-neutral-800 rounded-xl px-3 py-2 text-xs text-neutral-200 outline-none focus:border-indigo-500 font-mono"
+                  />
+                  {webPortalUrl !== DEFAULT_WEB_PORTAL_URL && (
+                    <button
+                      type="button"
+                      onClick={handleResetWebPortalUrl}
+                      className="px-2.5 py-2 bg-neutral-800 hover:bg-neutral-700 text-neutral-200 rounded-xl text-[11px] font-medium transition shrink-0"
+                    >
+                      {t.settings.webPortalResetDefault}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={handleSaveWebPortalUrl}
+                    className="px-3 py-2 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl text-xs font-bold transition shrink-0"
+                  >
+                    {isPortalSaved ? <Check className="w-4 h-4" /> : t.settings.save}
+                  </button>
+                </div>
               </div>
 
               {/* Phase 2.5.4: Serverless P2P Signaling & Custom TURN Configuration */}

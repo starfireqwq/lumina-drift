@@ -55,6 +55,7 @@ const ThemePicker = React.lazy(() => import('./ThemePicker').then((m) => ({ defa
 const SoftProofSettingsModal = React.lazy(() => import('./SoftProofSettingsModal').then((m) => ({ default: m.SoftProofSettingsModal })));
 const WorkspacePresetsMenu = React.lazy(() => import('./WorkspacePresetsMenu').then((m) => ({ default: m.WorkspacePresetsMenu })));
 const WorkspaceCloudflareToggle = React.lazy(() => import('./WorkspaceCloudflareToggle').then((m) => ({ default: m.WorkspaceCloudflareToggle })));
+const WorkspaceP2PToggle = React.lazy(() => import('./WorkspaceP2PToggle').then((m) => ({ default: m.WorkspaceP2PToggle })));
 import { resolvePluginName, resolvePluginText } from '../plugins/pluginApi';
 import { getPluginLabels } from '../plugins/pluginLabels';
 import type { InstalledPlugin } from '../plugins/pluginStore';
@@ -244,7 +245,7 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({
   const { t, language } = useI18n();
   const pluginText = getPluginLabels(language);
   const { user, isGuest, logout } = useAuth();
-  const { isConnected, members, voiceState, joinVoice, leaveVoice, toggleVoiceMute, serverUrl } = useSocket();
+  const { isConnected, members, voiceState, joinVoice, leaveVoice, toggleVoiceMute, serverUrl, p2pRoom } = useSocket();
   const memberCards = roomMemberCards(members);
   const isOffline = OfflineSessionStore.isOfflineMode();
   const isLocalDesktop = ApiService.isLocalDesktopServer();
@@ -620,10 +621,16 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({
           </button>
         )}
 
-        {!isOffline && showVoice && (
+        {(!isOffline || p2pRoom.active) && showVoice && (
           <div className="shrink-0">
             <VoiceChatBar voiceState={voiceState} onJoinVoice={joinVoice} onLeaveVoice={leaveVoice} onToggleMute={toggleVoiceMute} currentUserName={user?.displayName} compact={!showVoiceText} />
           </div>
+        )}
+
+        {(isOffline || p2pRoom.active || isNarrowMobile) && (
+          <React.Suspense fallback={null}>
+            <WorkspaceP2PToggle compact={isNarrowMobile} onOpenP2PPanel={onOpenServer ?? (() => setConnectGuideOpen(true))} />
+          </React.Suspense>
         )}
 
         {/* 聯機: how to paint together (same Wi-Fi, Tailscale / ZeroTier One, a public link), in the accent colours so it is easy to find */}

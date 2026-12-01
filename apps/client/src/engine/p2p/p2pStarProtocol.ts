@@ -50,6 +50,47 @@ export interface P2PUpdateLayerRequest {
   >;
 }
 
+export interface P2PVoicePresence {
+  peerId: string;
+  userId: string;
+  displayName: string;
+  isMuted: boolean;
+  isSpeaking: boolean;
+}
+
+export type P2PVoicePacket =
+  | {
+      type: 'VOICE_JOIN';
+      peerId: string;
+      userId: string;
+      displayName: string;
+    }
+  | {
+      type: 'VOICE_LEAVE';
+      peerId: string;
+      userId: string;
+    }
+  | {
+      type: 'VOICE_ROOM_USERS';
+      users: P2PVoicePresence[];
+    }
+  | {
+      type: 'VOICE_SIGNAL';
+      fromPeerId: string;
+      fromUserId: string;
+      fromDisplayName: string;
+      targetPeerId: string;
+      signalType: 'offer' | 'answer' | 'candidate';
+      signalData: unknown;
+    }
+  | {
+      type: 'VOICE_STATE';
+      peerId: string;
+      userId: string;
+      isMuted: boolean;
+      isSpeaking: boolean;
+    };
+
 export type P2PStarPacket =
   | {
       type: 'HELLO';
@@ -175,7 +216,8 @@ export type P2PStarPacket =
   | {
       type: 'PING' | 'PONG';
       ts: number;
-    };
+    }
+  | P2PVoicePacket;
 
 /**
  * 房主權威序號與圖層樹狀態協調器（無外部依賴，可直接單測）

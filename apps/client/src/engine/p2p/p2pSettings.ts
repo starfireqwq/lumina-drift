@@ -44,6 +44,38 @@ export const DEFAULT_PUBLIC_STUN_URLS: readonly string[] = [
   'stun:stun.cloudflare.com:3478',
 ];
 
+function parseSignalingUrlList(raw: string | undefined | null): string[] {
+  if (!raw) return [];
+  return raw
+    .split(/[\s,]+/)
+    .map((u) => u.trim())
+    .filter((u) => /^(?:https?|wss?):\/\//i.test(u));
+}
+
+/**
+ * 內建免費 Cloudflare Worker 輕量信令節點清單（支援逗號分隔多節點備援）。
+ * 部署 infra/p2p-signaling-worker 後於建置環境注入 VITE_DEFAULT_P2P_SIGNALING_URL 即可開箱啟用。
+ */
+export const DEFAULT_BUILT_IN_SIGNALING_URLS: readonly string[] = (() => {
+  try {
+    const envVal = (import.meta as unknown as { env?: Record<string, string | undefined> })?.env
+      ?.VITE_DEFAULT_P2P_SIGNALING_URL;
+    return parseSignalingUrlList(envVal);
+  } catch {
+    return [];
+  }
+})();
+
+export function getEffectiveSignalingUrls(override?: string): string[] {
+  const custom = parseSignalingUrlList(override !== undefined ? override : getP2PNetworkSettings().signalingUrl);
+  if (custom.length > 0) return custom;
+  return [...DEFAULT_BUILT_IN_SIGNALING_URLS];
+}
+
+export function getEffectiveSignalingUrl(override?: string): string {
+  return getEffectiveSignalingUrls(override)[0] ?? '';
+}
+
 const STORAGE_KEY = 'atelier_p2p_network_settings_v1';
 
 const DEFAULT_SETTINGS: P2PNetworkSettings = {

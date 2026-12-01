@@ -155,7 +155,7 @@ const AuthForm: React.FC<{ origin: string; onClose: () => void }> = ({ origin, o
           <span className="font-medium text-neutral-300">{t.auth.username}</span>
           <span className="relative">
             <User className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-neutral-500" />
-            <input type="text" value={username} onChange={(e) => { dirtyRef.current = true; setUsername(e.target.value); }} required autoFocus
+            <input type="text" name="username" value={username} onChange={(e) => { dirtyRef.current = true; setUsername(e.target.value); }} required autoFocus
               autoComplete="username" autoCapitalize="none" placeholder={t.auth.usernamePlaceholder}
               className="atelier-field h-10 w-full pl-9 pr-3 text-sm" />
           </span>
@@ -164,7 +164,7 @@ const AuthForm: React.FC<{ origin: string; onClose: () => void }> = ({ origin, o
         {isRegisterMode && (
           <label className="flex flex-col gap-1.5">
             <span className="font-medium text-neutral-300">{t.auth.displayName} <span className="font-normal text-neutral-500">{t.auth.displayNameHint}</span></span>
-            <input type="text" value={displayName} onChange={(e) => setDisplayName(e.target.value)} autoComplete="nickname"
+            <input type="text" name="nickname" value={displayName} onChange={(e) => setDisplayName(e.target.value)} autoComplete="nickname"
               placeholder={username || t.auth.displayNamePlaceholder} className="atelier-field h-10 w-full px-3 text-sm" />
           </label>
         )}
@@ -173,7 +173,7 @@ const AuthForm: React.FC<{ origin: string; onClose: () => void }> = ({ origin, o
           <span className="font-medium text-neutral-300">{t.auth.password} {isRegisterMode && <span className="font-normal text-neutral-500">{t.auth.passwordMinHint}</span>}</span>
           <span className="relative">
             <Lock className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-neutral-500" />
-            <input type="password" value={password} onChange={(e) => { dirtyRef.current = true; setPassword(e.target.value); }} required
+            <input type="password" name="password" value={password} onChange={(e) => { dirtyRef.current = true; setPassword(e.target.value); }} required
               minLength={isRegisterMode ? 6 : undefined} autoComplete={isRegisterMode ? 'new-password' : 'current-password'}
               className="atelier-field h-10 w-full pl-9 pr-3 text-sm" />
           </span>

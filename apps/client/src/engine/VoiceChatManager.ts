@@ -4,6 +4,27 @@
  */
 
 import { Socket } from 'socket.io-client';
+import { buildRtcConfiguration, getP2PNetworkSettings } from './p2p/p2pSettings';
+import type { P2PStarSession } from './p2p/P2PStarSession';
+import type { P2PVoicePacket } from './p2p/p2pStarProtocol';
+import { currentTranslations } from '../locales';
+
+export interface VoiceSignalingAdapter {
+  readonly mode: 'socket' | 'p2p';
+  isConnected(): boolean;
+  getSelfPeerId(): string | undefined;
+  emitJoin(canvasId: string, userId: string, displayName: string): void;
+  emitLeave(canvasId: string, userId: string): void;
+  emitState(canvasId: string, userId: string, isMuted: boolean, isSpeaking: boolean): void;
+  emitSignal(params: {
+    canvasId: string;
+    targetPeerId: string;
+    fromUserId: string;
+    fromDisplayName: string;
+    signalType: 'offer' | 'answer' | 'candidate';
+    signalData: unknown;
+  }): void;
+}
 
 interface VoicePeer {
   socketId: string;
@@ -38,17 +59,14 @@ export interface VoiceChatState {
 
 type SinkSelectable = { setSinkId?: (id: string) => Promise<void> };
 const CUE_NOTES = { join: [523, 784], leave: [784, 392], mute: [440, 330], unmute: [440, 660] } as const;
-
-const ICE_SERVERS: RTCConfiguration = {
-  iceServers: [
-    { urls: 'stun:stun.l.google.com:19302' },
-    { urls: 'stun:stun1.l.google.com:19302' },
-    { urls: 'stun:stun2.l.google.com:19302' },
-  ],
-};
+const ICE_DISCONNECTED_TIMEOUT_MS = 6000;
 
 export class VoiceChatManager {
   private socket: Socket | null = null;
+  private p2pSession: P2PStarSession | null = null;
+  private unsubP2PVoice: (() => void) | null = null;
+  private unsubP2PSnapshot: (() => void) | null = null;
+  private activeTransportMode: 'socket' | 'p2p' | null = null;
   private canvasId: string | null = null;
   private localStream: MediaStream | null = null;
   private audioContext: AudioContext | null = null;
@@ -58,8 +76,11 @@ export class VoiceChatManager {
   private outputDeviceId = localStorage.getItem('atelier_voice_output') ?? '';
   private joining = false;
   private selfUserId: string | undefined;
+  private selfDisplayName = 'Painter';
+  private errorMessage: string | null = null;
+  private iceTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
-  private peers = new Map<string, VoicePeer>(); // socketId -> VoicePeer
+  private peers = new Map<string, VoicePeer>(); // socketId or peerId -> VoicePeer
   private isInVoice = false;
   private isMuted = false;
   private isSpeaking = false;
@@ -70,12 +91,116 @@ export class VoiceChatManager {
 
   public init(socket: Socket) {
     if (this.socket === socket) return;
-    this.leaveVoice();
+    if (this.activeTransportMode === 'socket') {
+      this.leaveVoice();
+    }
     this.socket = socket;
     this.setupSocketListeners();
     socket.on('disconnect', () => {
-      if (this.socket === socket) this.leaveVoice();
+      if (this.socket === socket && this.activeTransportMode === 'socket') this.leaveVoice();
     });
+  }
+
+  public setP2PSession(session: P2PStarSession | null) {
+    if (this.p2pSession === session) return;
+    this.unsubP2PVoice?.();
+    this.unsubP2PVoice = null;
+    this.unsubP2PSnapshot?.();
+    this.unsubP2PSnapshot = null;
+    if (this.activeTransportMode === 'p2p') {
+      this.leaveVoice();
+    }
+    this.p2pSession = session;
+    if (session) {
+      this.unsubP2PVoice = session.onVoicePacket((pkt) => {
+        void this.handleP2PVoicePacket(pkt);
+      });
+      this.unsubP2PSnapshot = session.subscribe((snap) => {
+        if (!snap.active && this.activeTransportMode === 'p2p' && this.isInVoice) {
+          this.leaveVoice();
+        }
+      });
+    }
+  }
+
+  public clearError() {
+    if (!this.errorMessage) return;
+    this.errorMessage = null;
+    this.notify();
+  }
+
+  private resolveAdapter(): VoiceSignalingAdapter | null {
+    const p2p = this.p2pSession;
+    if (p2p && p2p.getSnapshot().active) {
+      return {
+        mode: 'p2p',
+        isConnected: () => p2p.getSnapshot().active,
+        getSelfPeerId: () => p2p.getSnapshot().localPeerId || undefined,
+        emitJoin: (_canvasId, userId, displayName) => {
+          p2p.sendVoicePacket({
+            type: 'VOICE_JOIN',
+            peerId: p2p.getSnapshot().localPeerId,
+            userId,
+            displayName,
+          });
+        },
+        emitLeave: (_canvasId, userId) => {
+          p2p.sendVoicePacket({
+            type: 'VOICE_LEAVE',
+            peerId: p2p.getSnapshot().localPeerId,
+            userId,
+          });
+        },
+        emitState: (_canvasId, userId, isMuted, isSpeaking) => {
+          p2p.sendVoicePacket({
+            type: 'VOICE_STATE',
+            peerId: p2p.getSnapshot().localPeerId,
+            userId,
+            isMuted,
+            isSpeaking,
+          });
+        },
+        emitSignal: ({ targetPeerId, fromUserId, fromDisplayName, signalType, signalData }) => {
+          p2p.sendVoicePacket({
+            type: 'VOICE_SIGNAL',
+            fromPeerId: p2p.getSnapshot().localPeerId,
+            fromUserId,
+            fromDisplayName,
+            targetPeerId,
+            signalType,
+            signalData,
+          });
+        },
+      };
+    }
+
+    const socket = this.socket;
+    if (socket?.connected) {
+      return {
+        mode: 'socket',
+        isConnected: () => Boolean(socket.connected),
+        getSelfPeerId: () => socket.id,
+        emitJoin: (canvasId) => {
+          socket.emit('voice_join', { canvasId });
+        },
+        emitLeave: (canvasId) => {
+          socket.emit('voice_leave', { canvasId });
+        },
+        emitState: (canvasId, _userId, isMuted, isSpeaking) => {
+          socket.emit('voice_state', { canvasId, isMuted, isSpeaking });
+        },
+        emitSignal: ({ canvasId, targetPeerId, signalType, signalData }) => {
+          socket.emit('voice_signal', {
+            canvasId,
+            targetSocketId: targetPeerId,
+            signalType,
+            signalData,
+          });
+        },
+      };
+    }
+
+    return null;
   }
 
   public setCanvasId(canvasId: string | null) {
@@ -112,6 +237,7 @@ export class VoiceChatManager {
       activePeers: Array.from(participants.values()),
       inputDeviceId: this.inputDeviceId,
       outputDeviceId: this.outputDeviceId,
+      error: this.errorMessage,
     };
   }
 
@@ -224,11 +350,25 @@ export class VoiceChatManager {
     });
   }
 
-  public async joinVoice(userId?: string): Promise<void> {
-    const socket = this.socket;
-    const canvasId = this.canvasId;
-    if (!socket?.connected || !canvasId || this.isInVoice || this.joining) return;
+  public async joinVoice(userId?: string, displayName?: string): Promise<void> {
+    if (typeof window !== 'undefined' && !window.isSecureContext) {
+      const msg = currentTranslations().collab.voiceInsecureContext;
+      this.errorMessage = msg;
+      this.notify();
+      throw new Error(msg);
+    }
+    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
+      const msg = currentTranslations().collab.voiceInsecureContext;
+      this.errorMessage = msg;
+      this.notify();
+      throw new Error(msg);
+    }
+
+    const adapter = this.resolveAdapter();
+    const canvasId = this.canvasId ?? this.p2pSession?.getSnapshot().canvasId ?? (adapter?.mode === 'p2p' ? 'p2p-room' : null);
+    if (!adapter || !adapter.isConnected() || !canvasId || this.isInVoice || this.joining) return;
     this.joining = true;
+    this.errorMessage = null;
     this.prepareCues();
 
     try {
@@ -237,28 +377,33 @@ export class VoiceChatManager {
         await this.setInputDevice('');
         return this.capture('');
       });
-      if (this.canvasId !== canvasId || this.socket !== socket || !socket.connected) {
+      if (!adapter.isConnected() || (adapter.mode === 'socket' && this.canvasId !== canvasId)) {
         stream.getTracks().forEach((track) => track.stop());
         return;
       }
 
       this.localStream = stream;
-      this.selfUserId = userId;
+      this.selfUserId = userId || 'local-artist';
+      this.selfDisplayName = displayName || 'Painter';
+      this.activeTransportMode = adapter.mode;
       this.isInVoice = true;
       this.isMuted = false;
 
       // 2. Setup VAD (Voice Activity Detection)
       this.setupAudioAnalysis(stream);
 
-      // 3. Announce to room via Socket.io
-      this.socket.emit('voice_join', { canvasId: this.canvasId });
+      // 3. Announce to room via active signaling adapter (Socket.IO or P2P)
+      adapter.emitJoin(canvasId, this.selfUserId, this.selfDisplayName);
       this.playCue('join');
       this.notify();
     } catch (err: any) {
       console.error('[Voice] Failed to get mic audio:', err);
       this.isInVoice = false;
+      this.activeTransportMode = null;
+      const msg = err instanceof Error && err.message ? err.message : '無法取得麥克風權限，請確認瀏覽器麥克風設定';
+      this.errorMessage = msg;
       this.notify();
-      throw new Error('無法取得麥克風權限，請確認瀏覽器麥克風設定');
+      throw new Error(msg);
     } finally {
       this.joining = false;
     }
@@ -266,6 +411,9 @@ export class VoiceChatManager {
 
   public leaveVoice() {
     if (!this.isInVoice) return;
+
+    for (const timer of this.iceTimers.values()) clearTimeout(timer);
+    this.iceTimers.clear();
 
     // 1. Close all peer connections
     for (const peer of this.peers.values()) {
@@ -287,11 +435,16 @@ export class VoiceChatManager {
 
     this.stopAudioAnalysis();
 
+    const prevMode = this.activeTransportMode;
     this.isInVoice = false;
     this.isSpeaking = false;
+    this.activeTransportMode = null;
 
-    // 4. Notify server
-    if (this.socket?.connected && this.canvasId) {
+    // 4. Notify room peers
+    const adapter = this.resolveAdapter();
+    if (adapter && adapter.mode === prevMode && adapter.isConnected()) {
+      adapter.emitLeave(this.canvasId || 'p2p-room', this.selfUserId || 'local-artist');
+    } else if (prevMode === 'socket' && this.socket?.connected && this.canvasId) {
       this.socket.emit('voice_leave', { canvasId: this.canvasId });
     }
 
@@ -369,17 +522,155 @@ export class VoiceChatManager {
   }
 
   private emitVoiceState() {
-    if (this.socket && this.canvasId) {
-      this.socket.emit('voice_state', {
-        canvasId: this.canvasId,
-        isMuted: this.isMuted,
-        isSpeaking: this.isSpeaking,
-      });
+    const adapter = this.resolveAdapter();
+    if (adapter && adapter.mode === this.activeTransportMode && adapter.isConnected()) {
+      adapter.emitState(
+        this.canvasId || 'p2p-room',
+        this.selfUserId || 'local-artist',
+        this.isMuted,
+        this.isSpeaking
+      );
     }
   }
 
   private isOwnConnection(socketId: string, userId: string) {
-    return socketId === this.socket?.id || (this.selfUserId !== undefined && userId === this.selfUserId);
+    const selfId = this.activeTransportMode === 'p2p'
+      ? this.p2pSession?.getSnapshot().localPeerId
+      : this.socket?.id;
+    return socketId === selfId || (this.selfUserId !== undefined && userId === this.selfUserId);
+  }
+
+  private async handleP2PVoicePacket(packet: P2PVoicePacket): Promise<void> {
+    if (this.activeTransportMode !== 'p2p' || !this.isInVoice) return;
+    if (packet.type === 'VOICE_ROOM_USERS') {
+      for (const u of packet.users) {
+        await this.createPeerConnection(
+          {
+            socketId: u.peerId,
+            userId: u.userId,
+            displayName: u.displayName,
+            isMuted: u.isMuted,
+            isSpeaking: u.isSpeaking,
+          },
+          true
+        );
+      }
+      return;
+    }
+    if (packet.type === 'VOICE_JOIN') {
+      await this.createPeerConnection(
+        {
+          socketId: packet.peerId,
+          userId: packet.userId,
+          displayName: packet.displayName,
+        },
+        false
+      );
+      return;
+    }
+    if (packet.type === 'VOICE_LEAVE') {
+      this.removePeerById(packet.peerId);
+      return;
+    }
+    if (packet.type === 'VOICE_STATE') {
+      let changed = false;
+      for (const peer of this.peers.values()) {
+        if (peer.socketId === packet.peerId || peer.userId === packet.userId) {
+          peer.isMuted = packet.isMuted;
+          peer.isSpeaking = !packet.isMuted && packet.isSpeaking;
+          changed = true;
+        }
+      }
+      if (changed) this.notify();
+      return;
+    }
+    if (packet.type === 'VOICE_SIGNAL') {
+      await this.handleIncomingSignal({
+        fromSocketId: packet.fromPeerId,
+        fromUserId: packet.fromUserId,
+        fromDisplayName: packet.fromDisplayName,
+        signalType: packet.signalType,
+        signalData: packet.signalData,
+      });
+    }
+  }
+
+  private removePeerById(peerId: string) {
+    const timer = this.iceTimers.get(peerId);
+    if (timer) {
+      clearTimeout(timer);
+      this.iceTimers.delete(peerId);
+    }
+    const peer = this.peers.get(peerId);
+    if (peer) {
+      if (peer.connection) peer.connection.close();
+      if (peer.audioElement) {
+        peer.audioElement.srcObject = null;
+        peer.audioElement.remove();
+      }
+      this.peers.delete(peerId);
+      this.notify();
+    }
+  }
+
+  private async handleIncomingSignal(data: {
+    fromSocketId: string;
+    fromUserId: string;
+    fromDisplayName: string;
+    signalType: string;
+    signalData: any;
+  }) {
+    let peer = this.peers.get(data.fromSocketId);
+    if (!peer) {
+      peer = await this.createPeerConnection(
+        {
+          socketId: data.fromSocketId,
+          userId: data.fromUserId,
+          displayName: data.fromDisplayName,
+        },
+        false
+      );
+    }
+    const pc = peer?.connection;
+    if (!pc) return;
+    try {
+      if (data.signalType === 'offer') {
+        await pc.setRemoteDescription(new RTCSessionDescription(data.signalData));
+        const answer = await pc.createAnswer();
+        await pc.setLocalDescription(answer);
+        this.emitSignalToPeer(data.fromSocketId, 'answer', answer);
+      } else if (data.signalType === 'answer') {
+        await pc.setRemoteDescription(new RTCSessionDescription(data.signalData));
+      } else if (data.signalType === 'candidate' && data.signalData) {
+        await pc.addIceCandidate(new RTCIceCandidate(data.signalData));
+      }
+    } catch (sigErr) {
+      console.warn('[Voice] Signal handle error:', sigErr);
+    }
+  }
+
+  private emitSignalToPeer(
+    targetPeerId: string,
+    signalType: 'offer' | 'answer' | 'candidate',
+    signalData: unknown
+  ) {
+    const adapter = this.resolveAdapter();
+    if (!adapter || adapter.mode !== this.activeTransportMode || !adapter.isConnected()) return;
+    adapter.emitSignal({
+      canvasId: this.canvasId || 'p2p-room',
+      targetPeerId,
+      fromUserId: this.selfUserId || 'local-artist',
+      fromDisplayName: this.selfDisplayName,
+      signalType,
+      signalData,
+    });
+  }
+
+  private reportIceFailure() {
+    const hasTurn = getP2PNetworkSettings().turnServers.length > 0;
+    const t = currentTranslations().collab;
+    this.errorMessage = hasTurn ? t.voiceNatTurnFailed : t.voiceNatNeedTurn;
+    this.notify();
   }
 
   private setupSocketListeners() {
@@ -408,17 +699,8 @@ export class VoiceChatManager {
 
     // User left voice
     this.socket.on('voice_user_left', (data: { canvasId: string; socketId: string; userId: string }) => {
-      if (data.canvasId !== this.canvasId) return;
-      const peer = this.peers.get(data.socketId);
-      if (peer) {
-        if (peer.connection) peer.connection.close();
-        if (peer.audioElement) {
-          peer.audioElement.srcObject = null;
-          peer.audioElement.remove();
-        }
-        this.peers.delete(data.socketId);
-        this.notify();
-      }
+      if (data.canvasId !== this.canvasId || this.activeTransportMode !== 'socket') return;
+      this.removePeerById(data.socketId);
     });
 
     // WebRTC signaling
@@ -432,38 +714,8 @@ export class VoiceChatManager {
         signalType: string;
         signalData: any;
       }) => {
-        if (data.canvasId !== this.canvasId || !this.isInVoice) return;
-
-        let peer = this.peers.get(data.fromSocketId);
-        if (!peer) {
-          peer = await this.createPeerConnection({
-            socketId: data.fromSocketId, userId: data.fromUserId, displayName: data.fromDisplayName,
-          }, false);
-        }
-
-        const pc = peer?.connection;
-        if (!pc) return;
-
-        try {
-          if (data.signalType === 'offer') {
-            await pc.setRemoteDescription(new RTCSessionDescription(data.signalData));
-            const answer = await pc.createAnswer();
-            await pc.setLocalDescription(answer);
-
-            this.socket?.emit('voice_signal', {
-              canvasId: this.canvasId,
-              targetSocketId: data.fromSocketId,
-              signalType: 'answer',
-              signalData: answer,
-            });
-          } else if (data.signalType === 'answer') {
-            await pc.setRemoteDescription(new RTCSessionDescription(data.signalData));
-          } else if (data.signalType === 'candidate' && data.signalData) {
-            await pc.addIceCandidate(new RTCIceCandidate(data.signalData));
-          }
-        } catch (sigErr) {
-          console.warn('[Voice] Signal handle error:', sigErr);
-        }
+        if (data.canvasId !== this.canvasId || !this.isInVoice || this.activeTransportMode !== 'socket') return;
+        await this.handleIncomingSignal(data);
       }
     );
 
@@ -508,7 +760,8 @@ export class VoiceChatManager {
     if (this.isOwnConnection(socketId, userId)) return;
     const existing = this.peers.get(socketId);
     if (existing) return existing;
-    const pc = new RTCPeerConnection(ICE_SERVERS);
+    // Share p2pSettings STUN (incl. Cloudflare STUN) + user custom TURN configuration
+    const pc = new RTCPeerConnection(buildRtcConfiguration());
 
     // Audio element to play remote stream
     const audio = document.createElement('audio');
@@ -547,15 +800,44 @@ export class VoiceChatManager {
       }
     };
 
+    // Monitor ICE connectivity for NAT/TURN diagnosis
+    pc.oniceconnectionstatechange = () => {
+      const state = pc.iceConnectionState;
+      const existingTimer = this.iceTimers.get(socketId);
+      if (state === 'connected' || state === 'completed') {
+        if (existingTimer) {
+          clearTimeout(existingTimer);
+          this.iceTimers.delete(socketId);
+        }
+        if (this.errorMessage) {
+          this.errorMessage = null;
+          this.notify();
+        }
+        return;
+      }
+      if (state === 'failed') {
+        if (existingTimer) {
+          clearTimeout(existingTimer);
+          this.iceTimers.delete(socketId);
+        }
+        this.reportIceFailure();
+        return;
+      }
+      if (state === 'disconnected' && !existingTimer) {
+        const timer = setTimeout(() => {
+          this.iceTimers.delete(socketId);
+          if (pc.iceConnectionState === 'disconnected' || pc.iceConnectionState === 'failed') {
+            this.reportIceFailure();
+          }
+        }, ICE_DISCONNECTED_TIMEOUT_MS);
+        this.iceTimers.set(socketId, timer);
+      }
+    };
+
     // Forward ICE candidates
     pc.onicecandidate = (event) => {
-      if (event.candidate && this.socket && this.canvasId) {
-        this.socket.emit('voice_signal', {
-          canvasId: this.canvasId,
-          targetSocketId: socketId,
-          signalType: 'candidate',
-          signalData: event.candidate,
-        });
+      if (event.candidate) {
+        this.emitSignalToPeer(socketId, 'candidate', event.candidate);
       }
     };
 
@@ -566,12 +848,7 @@ export class VoiceChatManager {
         await pc.setLocalDescription(offer);
         if (this.peers.get(socketId) !== peer) return;
 
-        this.socket?.emit('voice_signal', {
-          canvasId: this.canvasId,
-          targetSocketId: socketId,
-          signalType: 'offer',
-          signalData: offer,
-        });
+        this.emitSignalToPeer(socketId, 'offer', offer);
       } catch (err) {
         console.error('[Voice] Failed to create offer for peer:', err);
       }

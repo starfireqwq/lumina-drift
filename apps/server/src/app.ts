@@ -56,6 +56,7 @@ export async function buildApp(options: { corsOrigin?: string } = {}): Promise<F
   await app.register(cors, {
     methods: ['GET', 'POST', 'PATCH', 'PUT', 'DELETE', 'OPTIONS'],
     exposedHeaders: ['Retry-After'],
+    maxAge: 86400,
     delegator: async (request: FastifyRequest) => corsOptionsForOrigin(request.headers.origin, corsAllowlist),
   });
   app.addHook('onSend', async (request, reply, payload) => {

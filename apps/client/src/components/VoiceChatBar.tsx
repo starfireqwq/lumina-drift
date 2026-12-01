@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
+  AlertTriangle,
   Mic,
   MicOff,
   PhoneCall,
@@ -183,6 +184,17 @@ export const VoiceChatBar: React.FC<VoiceChatBarProps> = ({
         {isMuted ? <MicOff className="w-3 h-3 text-rose-400" /> : <Mic className="w-3 h-3 text-emerald-400" />}
         {!compact && <span className={`text-[10px] ${compact === undefined ? 'hidden md:inline' : ''}`}>{isMuted ? t.collab.voiceMuted : isSpeaking ? t.collab.speaking : t.collab.voiceMicOpen}</span>}
       </button>
+
+      {voiceState.error && (
+        <span
+          role="alert"
+          title={voiceState.error}
+          className="inline-flex items-center gap-1 rounded-md border border-amber-500/40 bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-200 max-w-[180px] truncate"
+        >
+          <AlertTriangle className="h-3 w-3 shrink-0 text-amber-400" />
+          <span className="truncate">{voiceState.error}</span>
+        </span>
+      )}
 
       <VoiceDevices voice={voiceState} />
       {/* 3. Leave Call Button */}

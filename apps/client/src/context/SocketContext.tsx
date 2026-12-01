@@ -508,9 +508,14 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   }, []);
 
   useEffect(() => {
-    return voiceManagerRef.current.subscribe((state) => {
+    voiceManagerRef.current.setP2PSession(p2pStarSessionRef.current);
+    const unsub = voiceManagerRef.current.subscribe((state) => {
       setVoiceState(state);
     });
+    return () => {
+      unsub();
+      voiceManagerRef.current.setP2PSession(null);
+    };
   }, []);
 
   useEffect(() => {
@@ -1498,7 +1503,7 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   // Voice actions
   const joinVoice = async () => {
     try {
-      await voiceManagerRef.current.joinVoice(userRef.current?.id);
+      await voiceManagerRef.current.joinVoice(userRef.current?.id, userRef.current?.displayName);
     } catch (err: any) {
       alert(err.message || '無法加入語音通話，請至瀏覽器網址列左側允許麥克風權限');
     }

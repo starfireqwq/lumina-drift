@@ -4,7 +4,15 @@ import { Check, Cloud, Copy, Globe, QrCode, Share2, Wifi, X } from 'lucide-react
 import { useCloudflareTunnel } from '../context/useCloudflareTunnel';
 import { useI18n } from '../context/I18nContext';
 import { ApiService } from '../services/api';
-import { buildRoomShareUrl, isLoopbackServer, publicServerOrigin } from '../utils/serverLinks';
+import {
+  buildRoomShareUrl,
+  DEFAULT_WEB_PORTAL_URL,
+  getWebPortalUrl,
+  isLoopbackServer,
+  publicServerOrigin,
+  setWebPortalUrl,
+  WEB_PORTAL_EVENT,
+} from '../utils/serverLinks';
 import { useAnchoredPopover } from '../utils/popoverPosition';
 
 interface ShareAddressItem {
@@ -37,6 +45,12 @@ export function WorkspaceCloudflareToggle({
   const [qr, setQr] = useState('');
   const [addresses, setAddresses] = useState<ShareAddressItem[]>([]);
   const [selectedOptionId, setSelectedOptionId] = useState<string>('primary');
+  const [webPortalUrl, setWebPortalState] = useState<string>(() => getWebPortalUrl());
+  useEffect(() => {
+    const onPortalChanged = () => setWebPortalState(getWebPortalUrl());
+    window.addEventListener(WEB_PORTAL_EVENT, onPortalChanged);
+    return () => window.removeEventListener(WEB_PORTAL_EVENT, onPortalChanged);
+  }, []);
   const containerRef = useRef<HTMLDivElement>(null);
   const shareBtnRef = useRef<HTMLButtonElement>(null);
   const popoverRef = useRef<HTMLDivElement>(null);
@@ -89,7 +103,7 @@ export function WorkspaceCloudflareToggle({
     shareOptions.push({
       id: 'public',
       label: t.gateway.publicShareUrl,
-      url: buildRoomShareUrl(publicOrigin, canvasId, previewVersion),
+      url: buildRoomShareUrl(publicOrigin, canvasId, previewVersion, webPortalUrl),
       isPublic: true,
     });
   }
@@ -97,7 +111,7 @@ export function WorkspaceCloudflareToggle({
     for (const addr of addresses) {
       if (addr.type === 'local') continue;
       const lanBase = `http://${addr.address}:3000`;
-      const lanUrl = buildRoomShareUrl(lanBase, canvasId);
+      const lanUrl = buildRoomShareUrl(lanBase, canvasId, undefined, '');
       if (!shareOptions.some((opt) => opt.url === lanUrl)) {
         shareOptions.push({
           id: `lan-${addr.address}`,
@@ -108,7 +122,12 @@ export function WorkspaceCloudflareToggle({
       }
     }
   }
-  const fallbackUrl = buildRoomShareUrl(activeServer, canvasId, publicOrigin === activeServer ? previewVersion : undefined);
+  const fallbackUrl = buildRoomShareUrl(
+    activeServer,
+    canvasId,
+    publicOrigin === activeServer ? previewVersion : undefined,
+    webPortalUrl
+  );
   if (fallbackUrl && !shareOptions.some((opt) => opt.url === fallbackUrl)) {
     shareOptions.push({
       id: 'server',
@@ -312,6 +331,21 @@ export function WorkspaceCloudflareToggle({
           )}
 
           <p className="text-[11px] text-neutral-400">{t.gateway.shareUrlHint}</p>
+
+          {activeOption?.isPublic && (
+            <label className="flex items-center gap-2 rounded-lg border border-neutral-800/80 bg-neutral-900/60 px-2.5 py-1.5 text-[11px] text-neutral-300 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={Boolean(webPortalUrl)}
+                onChange={(e) => {
+                  const next = e.target.checked ? setWebPortalUrl(DEFAULT_WEB_PORTAL_URL) : setWebPortalUrl('');
+                  setWebPortalState(next);
+                }}
+                className="rounded border-neutral-700 bg-neutral-900 text-indigo-500 focus:ring-indigo-500"
+              />
+              <span className="leading-snug">{t.settings.webPortalToggleLabel}</span>
+            </label>
+          )}
 
           <div className="rounded-lg border border-neutral-800 bg-neutral-950/70 p-2">
             <code

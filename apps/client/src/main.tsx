@@ -12,7 +12,7 @@ import { applyUiScale } from './theme/uiScale';
 import { preloadInitialLocale } from './locales';
 import { ApiService } from './services/api';
 import { OfflineSessionStore } from './services/offlineStore';
-import { sharedRoomFromLocation } from './utils/serverLinks';
+import { sharedRoomFromLocation, sharedServerFromLocation } from './utils/serverLinks';
 
 // Before the first paint, so the saved theme, surface style, motion mode, and interface size never flash the defaults
 const savedTheme = loadThemeSettings();
@@ -21,8 +21,26 @@ applyTheme(savedTheme.id, savedTheme.custom, savedSurface);
 applyUiScale();
 applyMotionMode();
 
-// A hosted room link points to this origin, including when this browser last drew offline.
-if (sharedRoomFromLocation()) {
+// A fixed web portal link (?server=https://...&room=...) points this fixed-origin page at a remote server
+// so browser localStorage + accountBridge ECDSA verification can auto-restore login across tunnel URL changes.
+const portalServer = sharedServerFromLocation();
+if (portalServer) {
+  OfflineSessionStore.setSessionMode('collaborative');
+  ApiService.setServerUrl(portalServer);
+  if (typeof sessionStorage !== 'undefined') {
+    sessionStorage.setItem('atelier_portal_entered', '1');
+  }
+  if (typeof window !== 'undefined' && window.history?.replaceState) {
+    try {
+      const cleaned = new URL(window.location.href);
+      cleaned.searchParams.delete('server');
+      window.history.replaceState(null, '', cleaned.toString());
+    } catch {
+      // ignore history API failures
+    }
+  }
+} else if (sharedRoomFromLocation()) {
+  // A direct hosted room link points to this origin, including when this browser last drew offline.
   OfflineSessionStore.setSessionMode('collaborative');
   ApiService.setServerUrl('');
 }

@@ -44,10 +44,102 @@ export function isLoopbackServer(value: string): boolean {
   return Boolean(host && (host === 'localhost' || host === '[::1]' || /^127\./.test(host)));
 }
 
-export function buildRoomShareUrl(baseUrl: string, canvasId?: string | null, preview?: string): string {
+const WEB_PORTAL_STORAGE_KEY = 'atelier_web_portal_url';
+const WEB_PORTAL_OFF = '__off__';
+export const WEB_PORTAL_EVENT = 'atelier:web-portal-changed';
+
+export const DEFAULT_WEB_PORTAL_URL: string = (() => {
+  try {
+    const envVal = (import.meta as unknown as { env?: Record<string, string | undefined> })?.env?.VITE_DEFAULT_WEB_PORTAL_URL;
+    if (envVal && envVal.trim()) return envVal.trim();
+  } catch {
+    // non-Vite runtime (e.g. tsx checks)
+  }
+  return 'https://starfireqwq.github.io/lumina-drift/';
+})();
+
+function normalizePortalUrl(raw: string): string {
+  const parsed = parseServerLink(raw);
+  if (!parsed || parsed.protocol !== 'https:') return '';
+  parsed.search = '';
+  parsed.hash = '';
+  return parsed.toString();
+}
+
+export function getWebPortalUrl(): string {
+  if (typeof localStorage === 'undefined') return normalizePortalUrl(DEFAULT_WEB_PORTAL_URL);
+  const stored = localStorage.getItem(WEB_PORTAL_STORAGE_KEY);
+  if (stored === WEB_PORTAL_OFF) return '';
+  if (stored && stored.trim()) return normalizePortalUrl(stored);
+  return normalizePortalUrl(DEFAULT_WEB_PORTAL_URL);
+}
+
+export function setWebPortalUrl(raw: string): string {
+  const trimmed = raw.trim();
+  let result = '';
+  if (!trimmed) {
+    if (typeof localStorage !== 'undefined') localStorage.setItem(WEB_PORTAL_STORAGE_KEY, WEB_PORTAL_OFF);
+    result = '';
+  } else {
+    const normalized = normalizePortalUrl(trimmed);
+    if (!normalized) return getWebPortalUrl();
+    if (typeof localStorage !== 'undefined') {
+      if (normalized === normalizePortalUrl(DEFAULT_WEB_PORTAL_URL)) {
+        localStorage.removeItem(WEB_PORTAL_STORAGE_KEY);
+      } else {
+        localStorage.setItem(WEB_PORTAL_STORAGE_KEY, normalized);
+      }
+    }
+    result = normalized;
+  }
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new Event(WEB_PORTAL_EVENT));
+  }
+  return result;
+}
+
+export function resetWebPortalUrl(): string {
+  if (typeof localStorage !== 'undefined') localStorage.removeItem(WEB_PORTAL_STORAGE_KEY);
+  if (typeof window !== 'undefined') window.dispatchEvent(new Event(WEB_PORTAL_EVENT));
+  return normalizePortalUrl(DEFAULT_WEB_PORTAL_URL);
+}
+
+export function buildRoomShareUrl(
+  baseUrl: string,
+  canvasId?: string | null,
+  preview?: string,
+  webPortalUrl?: string | null
+): string {
   const trimmed = baseUrl.trim().replace(/\/+$/, '');
   if (!trimmed) return '';
-  if (!canvasId || /^(offline-|local_)/.test(canvasId)) return trimmed;
+  const hasRoom = Boolean(canvasId && !/^(offline-|local_)/.test(canvasId));
+  const parsedBase = parseServerLink(trimmed);
+  const resolvedPortal =
+    webPortalUrl === undefined ? getWebPortalUrl() : webPortalUrl ? normalizePortalUrl(webPortalUrl) : '';
+
+  // Only route public HTTPS servers (Cloudflare Tunnel, ngrok, Tailscale Funnel, HTTPS FRP, etc.)
+  // through the fixed HTTPS web portal so browser localStorage stays on one origin for ECDSA auto-relogin.
+  // Plain HTTP servers (LAN Wi-Fi / HTTP FRP) must remain direct to avoid Mixed Content blocking.
+  if (
+    parsedBase &&
+    parsedBase.protocol === 'https:' &&
+    publicServerOrigin(parsedBase.origin) &&
+    resolvedPortal
+  ) {
+    try {
+      const portal = new URL(resolvedPortal);
+      if (portal.origin !== parsedBase.origin) {
+        portal.searchParams.set('server', parsedBase.origin);
+        if (hasRoom && canvasId) portal.searchParams.set('room', canvasId);
+        if (hasRoom && preview) portal.searchParams.set('preview', preview);
+        return portal.toString();
+      }
+    } catch {
+      // fall back to direct URL
+    }
+  }
+
+  if (!hasRoom || !canvasId) return trimmed;
   const params = new URLSearchParams({ room: canvasId });
   if (preview) params.set('preview', preview);
   try {
@@ -63,4 +155,18 @@ export function sharedRoomFromLocation(): string | null {
   if (typeof window === 'undefined' || !/^https?:$/.test(window.location.protocol)) return null;
   const room = new URLSearchParams(window.location.search).get('room');
   return room && /^[\w-]{1,128}$/.test(room) && !room.startsWith('offline-') ? room : null;
+}
+
+export function sharedServerFromLocation(): string | null {
+  if (typeof window === 'undefined' || !/^https?:$/.test(window.location.protocol)) return null;
+  const raw = new URLSearchParams(window.location.search).get('server');
+  if (!raw) return null;
+  const parsed = parseServerLink(raw);
+  if (!parsed) return null;
+  if (parsed.origin === window.location.origin) return null;
+  // Block HTTPS -> HTTP Mixed Content unless loopback
+  if (window.location.protocol === 'https:' && parsed.protocol === 'http:' && !isLoopbackServer(parsed.origin)) {
+    return null;
+  }
+  return parsed.origin;
 }

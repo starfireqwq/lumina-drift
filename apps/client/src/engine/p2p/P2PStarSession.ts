@@ -16,6 +16,7 @@ import {
   buildRtcConfiguration,
   diagnoseNatFailure,
   extractIceCandidateType,
+  getEffectiveSignalingUrl,
   getP2PNetworkSettings,
   type NatDiagnosisResult,
 } from './p2pSettings';
@@ -40,6 +41,8 @@ import {
   type P2PMemberInfo,
   type P2PStarPacket,
   type P2PUpdateLayerRequest,
+  type P2PVoicePacket,
+  type P2PVoicePresence,
 } from './p2pStarProtocol';
 
 export type P2PRoomRole = 'idle' | 'host' | 'guest';
@@ -186,6 +189,8 @@ export class P2PStarSession {
   private authority: HostAuthoritySequencer | null = null;
   private peers = new Map<string, PeerLink>();
   private nextMessageId = 1;
+  private voicePeers = new Map<string, P2PVoicePresence>();
+  private voicePacketListeners = new Set<(packet: P2PVoicePacket) => void>();
 
   // 客端狀態
   private localCanvasId: string | null = null;
@@ -287,7 +292,7 @@ export class P2PStarSession {
 
     const roomCode = params.roomCode ? normalizeRoomCode(params.roomCode) : generateRoomCode();
     const localPeerId = makePeerId();
-    const sigUrl = (params.signalingUrl ?? getP2PNetworkSettings().signalingUrl ?? '').trim();
+    const sigUrl = getEffectiveSignalingUrl(params.signalingUrl);
 
     this.localUserId = params.userId;
     this.localDisplayName = params.displayName || 'Host';
@@ -442,7 +447,7 @@ export class P2PStarSession {
     await this.leaveRoom({ notifyPeers: false, preserveBanner: false });
 
     const localPeerId = makePeerId();
-    const sigUrl = (params.signalingUrl ?? getP2PNetworkSettings().signalingUrl ?? '').trim();
+    const sigUrl = getEffectiveSignalingUrl(params.signalingUrl);
 
     this.localUserId = params.userId;
     this.localDisplayName = params.displayName || 'Guest';
@@ -620,6 +625,7 @@ export class P2PStarSession {
     this.transport = null;
 
     this.authority = null;
+    this.voicePeers.clear();
     this.localCanvasId = null;
     this.hostCanvasId = null;
     this.guestPendingOutbound = [];
@@ -1277,6 +1283,66 @@ export class P2PStarSession {
           this.broadcastFromHost(packet, link.peerId);
           return;
         }
+        case 'VOICE_JOIN': {
+          const existing = Array.from(this.voicePeers.values()).filter((u) => u.peerId !== link.peerId);
+          this.voicePeers.set(link.peerId, {
+            peerId: link.peerId,
+            userId: packet.userId,
+            displayName: packet.displayName,
+            isMuted: false,
+            isSpeaking: false,
+          });
+          void this.sendPacketToLink(link, { type: 'VOICE_ROOM_USERS', users: existing }).catch(() => {});
+          const joinedPkt: P2PVoicePacket = {
+            type: 'VOICE_JOIN',
+            peerId: link.peerId,
+            userId: packet.userId,
+            displayName: packet.displayName,
+          };
+          this.dispatchVoicePacket(joinedPkt);
+          this.broadcastFromHost(joinedPkt, link.peerId);
+          return;
+        }
+        case 'VOICE_LEAVE': {
+          this.voicePeers.delete(link.peerId);
+          const leftPkt: P2PVoicePacket = {
+            type: 'VOICE_LEAVE',
+            peerId: link.peerId,
+            userId: packet.userId,
+          };
+          this.dispatchVoicePacket(leftPkt);
+          this.broadcastFromHost(leftPkt, link.peerId);
+          return;
+        }
+        case 'VOICE_SIGNAL': {
+          const routed: P2PVoicePacket = {
+            ...packet,
+            fromPeerId: link.peerId,
+          };
+          if (routed.targetPeerId === this.snapshot.localPeerId) {
+            this.dispatchVoicePacket(routed);
+          } else {
+            const targetLink = this.peers.get(routed.targetPeerId);
+            if (targetLink?.dc?.readyState === 'open') {
+              void this.sendPacketToLink(targetLink, routed).catch(() => {});
+            }
+          }
+          return;
+        }
+        case 'VOICE_STATE': {
+          const entry = this.voicePeers.get(link.peerId);
+          if (entry) {
+            entry.isMuted = packet.isMuted;
+            entry.isSpeaking = !packet.isMuted && packet.isSpeaking;
+          }
+          const statePkt: P2PVoicePacket = {
+            ...packet,
+            peerId: link.peerId,
+          };
+          this.dispatchVoicePacket(statePkt);
+          this.broadcastFromHost(statePkt, link.peerId);
+          return;
+        }
         default:
           return;
       }
@@ -1378,6 +1444,14 @@ export class P2PStarSession {
         }
         case 'HOST_LEAVING': {
           await this.handleHostPermanentlyLeft();
+          return;
+        }
+        case 'VOICE_JOIN':
+        case 'VOICE_LEAVE':
+        case 'VOICE_ROOM_USERS':
+        case 'VOICE_SIGNAL':
+        case 'VOICE_STATE': {
+          this.dispatchVoicePacket(packet);
           return;
         }
         default:
@@ -1610,12 +1684,85 @@ export class P2PStarSession {
       this.cleanupPeerLink(link);
       this.peers.delete(peerId);
     }
+    if (this.voicePeers.has(peerId)) {
+      const removed = this.voicePeers.get(peerId)!;
+      this.voicePeers.delete(peerId);
+      const leftPkt: P2PVoicePacket = {
+        type: 'VOICE_LEAVE',
+        peerId,
+        userId: removed.userId,
+      };
+      this.dispatchVoicePacket(leftPkt);
+      this.broadcastFromHost(leftPkt, peerId);
+    }
     if (this.authority) {
       this.authority.removeMember(peerId);
       const members = this.authority.getMembers();
       this.emitSnapshot({ members });
       this.broadcastFromHost({ type: 'MEMBERS_UPDATE', members });
     }
+  }
+
+  // ==================== P2P 無伺服器房語音信令轉發 ====================
+
+  public onVoicePacket(cb: (packet: P2PVoicePacket) => void): () => void {
+    this.voicePacketListeners.add(cb);
+    return () => this.voicePacketListeners.delete(cb);
+  }
+
+  private dispatchVoicePacket(packet: P2PVoicePacket): void {
+    for (const cb of this.voicePacketListeners) {
+      try {
+        cb(packet);
+      } catch (err) {
+        console.warn('[P2PStarSession] voice listener error:', err);
+      }
+    }
+  }
+
+  public sendVoicePacket(packet: P2PVoicePacket): void {
+    if (!this.snapshot.active) return;
+    if (this.snapshot.role === 'host') {
+      const selfPeerId = this.snapshot.localPeerId;
+      if (packet.type === 'VOICE_JOIN') {
+        const existing = Array.from(this.voicePeers.values()).filter((u) => u.peerId !== selfPeerId);
+        this.voicePeers.set(selfPeerId, {
+          peerId: selfPeerId,
+          userId: packet.userId,
+          displayName: packet.displayName,
+          isMuted: false,
+          isSpeaking: false,
+        });
+        this.dispatchVoicePacket({ type: 'VOICE_ROOM_USERS', users: existing });
+        this.broadcastFromHost({ ...packet, peerId: selfPeerId });
+        return;
+      }
+      if (packet.type === 'VOICE_LEAVE') {
+        this.voicePeers.delete(selfPeerId);
+        this.broadcastFromHost({ ...packet, peerId: selfPeerId });
+        return;
+      }
+      if (packet.type === 'VOICE_STATE') {
+        const entry = this.voicePeers.get(selfPeerId);
+        if (entry) {
+          entry.isMuted = packet.isMuted;
+          entry.isSpeaking = !packet.isMuted && packet.isSpeaking;
+        }
+        this.broadcastFromHost({ ...packet, peerId: selfPeerId });
+        return;
+      }
+      if (packet.type === 'VOICE_SIGNAL') {
+        const targetLink = this.peers.get(packet.targetPeerId);
+        if (targetLink?.dc?.readyState === 'open') {
+          void this.sendPacketToLink(targetLink, { ...packet, fromPeerId: selfPeerId }).catch(() => {});
+        }
+        return;
+      }
+      return;
+    }
+
+    // Guest sends voice signaling to host for authoritative forwarding
+    this.sendFromGuestToHost(packet, false);
   }
 
   // ==================== 底層發送與鎖定管理 ====================
