@@ -7,7 +7,7 @@ import { ADJUSTMENT_KINDS } from '@atelier/shared';
 import type { Translations } from '../../locales';
 
 export type HelpCategoryId =
-  | 'start' | 'draw' | 'fill' | 'select' | 'layers' | 'vector' | 'text' | 'anim' | 'collab' | 'touch' | 'ui' | 'files' | 'keys';
+  | 'start' | 'draw' | 'fill' | 'select' | 'layers' | 'vector' | 'text' | 'anim' | 'workflow' | 'collab' | 'touch' | 'ui' | 'files' | 'keys';
 
 export type HelpArtId = 'two-finger-tap' | 'three-finger-tap' | 'pinch' | 'long-press' | 'dock' | 'transform' | 'space-pan';
 
@@ -206,12 +206,76 @@ export const HELP_CATEGORIES: Array<{ id: HelpCategoryId; label: string }> = [
   { id: 'vector', label: '向量' },
   { id: 'text', label: '文字與漫畫' },
   { id: 'anim', label: '動畫' },
+  { id: 'workflow', label: '實戰工作流與技巧' },
   { id: 'collab', label: '多人協作' },
   { id: 'touch', label: '觸控手勢' },
   { id: 'ui', label: '介面與版面' },
   { id: 'files', label: '匯出與存檔' },
   { id: 'keys', label: '全部快捷鍵' },
 ];
+
+export function getHelpCategories(t: Translations): Array<{ id: HelpCategoryId; label: string }> {
+  return HELP_CATEGORIES.map((c) =>
+    c.id === 'workflow' ? { ...c, label: t.helpWorkflow.categoryLabel } : c,
+  );
+}
+
+export function getWorkflowHelpTopics(t: Translations): HelpTopic[] {
+  const wf = t.helpWorkflow;
+  const splitKw = (raw: string) => raw.split(/\s+/).filter(Boolean);
+  return [
+    {
+      id: 'workflow-cut-pipeline',
+      category: 'workflow',
+      title: wf.cutWorkflow.title,
+      summary: wf.cutWorkflow.summary,
+      steps: [wf.cutWorkflow.step1, wf.cutWorkflow.step2, wf.cutWorkflow.step3, wf.cutWorkflow.step4],
+      keywords: splitKw(wf.cutWorkflow.keywords),
+    },
+    {
+      id: 'workflow-long-animatic',
+      category: 'workflow',
+      title: wf.longAnimatic.title,
+      summary: wf.longAnimatic.summary,
+      steps: [wf.longAnimatic.step1, wf.longAnimatic.step2, wf.longAnimatic.step3, wf.longAnimatic.step4],
+      keywords: splitKw(wf.longAnimatic.keywords),
+    },
+    {
+      id: 'workflow-print-layers',
+      category: 'workflow',
+      title: wf.printAndLayers.title,
+      summary: wf.printAndLayers.summary,
+      steps: [wf.printAndLayers.step1, wf.printAndLayers.step2, wf.printAndLayers.step3, wf.printAndLayers.step4],
+      keywords: splitKw(wf.printAndLayers.keywords),
+    },
+    {
+      id: 'workflow-large-canvas-collab',
+      category: 'workflow',
+      title: wf.largeCanvasCollab.title,
+      summary: wf.largeCanvasCollab.summary,
+      steps: [
+        wf.largeCanvasCollab.step1,
+        wf.largeCanvasCollab.step2,
+        wf.largeCanvasCollab.step3,
+        wf.largeCanvasCollab.step4,
+      ],
+      keywords: splitKw(wf.largeCanvasCollab.keywords),
+    },
+    {
+      id: 'workflow-storyboard-xsheet',
+      category: 'workflow',
+      title: wf.storyboardAndXSheet.title,
+      summary: wf.storyboardAndXSheet.summary,
+      steps: [
+        wf.storyboardAndXSheet.step1,
+        wf.storyboardAndXSheet.step2,
+        wf.storyboardAndXSheet.step3,
+        wf.storyboardAndXSheet.step4,
+      ],
+      keywords: splitKw(wf.storyboardAndXSheet.keywords),
+    },
+  ];
+}
 
 export const HELP_TOPICS: HelpTopic[] = [
   {
@@ -947,6 +1011,7 @@ export function getHelpTopics(t: Translations): HelpTopic[] {
     getStrokeTaperHelpTopic(t), getPaperTextureHelpTopic(t), getGamutMaskHelpTopic(t), getFilterCompareHelpTopic(t),
     getExportProtectHelpTopic(t), getRamProxyHelpTopic(t), getOutOfPegsHelpTopic(t), getFastFlipHelpTopic(t),
     getVectorCleanupHelpTopic(t),
+    ...getWorkflowHelpTopics(t),
   ];
 }
 

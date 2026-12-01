@@ -1,15 +1,15 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  BookOpen, Brush, Film, FolderDown, Hand, Keyboard, Layers, LayoutPanelLeft, Move, PaintBucket, PenTool, Search, Sparkles, Type, Users, X,
+  BookOpen, Brush, Compass, Film, FolderDown, Hand, Keyboard, Layers, LayoutPanelLeft, Move, PaintBucket, PenTool, Search, Sparkles, Type, Users, X,
 } from 'lucide-react';
 import { ShortcutCategory, ShortcutManager } from '../../engine/ShortcutManager';
 import { useI18n } from '../../context/I18nContext';
 import { HelpArt } from './HelpArt';
-import { getHelpTopics, HELP_CATEGORIES, HelpCategoryId, HelpKey, HelpTopic, normalize, queryTerms, scoreTopic, SUGGESTIONS } from './helpContent';
+import { getHelpCategories, getHelpTopics, HELP_CATEGORIES, HelpCategoryId, HelpKey, HelpTopic, normalize, queryTerms, scoreTopic, SUGGESTIONS } from './helpContent';
 
 const CAT_ICON: Record<HelpCategoryId, React.ReactNode> = {
   start: <Sparkles />, draw: <Brush />, fill: <PaintBucket />, select: <Move />, layers: <Layers />, vector: <PenTool />,
-  text: <Type />, anim: <Film />, collab: <Users />, touch: <Hand />, ui: <LayoutPanelLeft />, files: <FolderDown />, keys: <Keyboard />,
+  text: <Type />, anim: <Film />, workflow: <Compass />, collab: <Users />, touch: <Hand />, ui: <LayoutPanelLeft />, files: <FolderDown />, keys: <Keyboard />,
 };
 
 const SHORTCUT_GROUPS: Array<{ id: ShortcutCategory; label: string }> = [
@@ -107,7 +107,7 @@ const TopicCard: React.FC<{ topic: HelpTopic; terms: string[]; categoryLabel?: s
 export const HelpCenter: React.FC<{ onClose: () => void; onOpenShortcutSettings?: () => void; initialQuery?: string }> = ({ onClose, onOpenShortcutSettings, initialQuery = '' }) => {
   const { t } = useI18n();
   const helpTopics = useMemo(() => getHelpTopics(t), [t]);
-  const categories = HELP_CATEGORIES;
+  const categories = useMemo(() => getHelpCategories(t), [t]);
   const mgr = useShortcutVersion();
   const [query, setQuery] = useState(initialQuery);
   const [cat, setCat] = useState<HelpCategoryId>(() => {
@@ -227,7 +227,7 @@ export const HelpCenter: React.FC<{ onClose: () => void; onOpenShortcutSettings?
               const n = countIn(c.id);
               const current = !results && cat === c.id;
               return (
-                <button key={c.id} type="button" onClick={() => pickCategory(c.id)} aria-current={current ? 'page' : undefined}
+                <button key={c.id} data-testid={`help-cat-${c.id}`} type="button" onClick={() => pickCategory(c.id)} aria-current={current ? 'page' : undefined}
                   disabled={!!results && n === 0}
                   className={`flex shrink-0 items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-xs transition disabled:opacity-35 ${current ? 'bg-indigo-600/15 text-white' : 'text-neutral-300 hover:bg-neutral-800 hover:text-white'}`}>
                   <span className={`[&>svg]:h-3.5 [&>svg]:w-3.5 ${current ? 'text-indigo-300' : 'text-neutral-500'}`}>{CAT_ICON[c.id]}</span>

@@ -3346,4 +3346,183 @@ export interface Translations {
     cancel: string;
     cancelOperation: string;
   };
+
+  storyboard: {
+    title: string;
+    openPanel: string;
+    gridView: string;
+    sheetView: string;
+    dockMode: string;
+    floatMode: string;
+    addCut: string;
+    insertAfter: string;
+    duplicateCut: string;
+    deleteCut: string;
+    renumberCuts: string;
+    renumberDone: string;
+    allScenes: string;
+    allColors: string;
+    searchPlaceholder: string;
+    emptyTitle: string;
+    emptyHint: string;
+    cutNumber: string;
+    sceneNumber: string;
+    cutTitle: string;
+    cutTitlePlaceholder: string;
+    durationFrames: string;
+    durationSecFrames: string;
+    cameraHint: string;
+    cameraDetailPlaceholder: string;
+    actionNotes: string;
+    actionPlaceholder: string;
+    dialogue: string;
+    dialoguePlaceholder: string;
+    sfxNotes: string;
+    sfxPlaceholder: string;
+    colorTag: string;
+    noColor: string;
+    captureCanvas: string;
+    openSketchPad: string;
+    clearThumbnail: string;
+    noSketch: string;
+    totalSummary: string;
+    dragToReorder: string;
+    moveUp: string;
+    moveDown: string;
+    sketchPad: {
+      title: string;
+      pen: string;
+      eraser: string;
+      size: string;
+      grid: string;
+      undo: string;
+      clear: string;
+      importCanvas: string;
+      saveSketch: string;
+      cancel: string;
+    };
+    animatic: {
+      open: string;
+      title: string;
+      play: string;
+      pause: string;
+      stop: string;
+      loop: string;
+      syncAudio: string;
+      noCuts: string;
+      frameCounter: string;
+    };
+    applyTimeline: {
+      button: string;
+      title: string;
+      desc: string;
+      importSketches: string;
+      replaceMarkers: string;
+      confirm: string;
+      cancel: string;
+      applied: string;
+      noCuts: string;
+    };
+    exportMenu: {
+      button: string;
+      longPng: string;
+      pagedPng: string;
+      printPdf: string;
+      htmlFile: string;
+      csvSheet: string;
+      exportedPng: string;
+      exportedCsv: string;
+      exportedHtml: string;
+      colCut: string;
+      colPicture: string;
+      colAction: string;
+      colDialogue: string;
+      colTime: string;
+      pageLabel: string;
+      sfxPrefix: string;
+    };
+    cameraHints: {
+      FIX: string;
+      PAN: string;
+      TILT: string;
+      ZOOM_IN: string;
+      ZOOM_OUT: string;
+      TRACK: string;
+      DOLLY: string;
+      SHAKE: string;
+      CUSTOM: string;
+    };
+  };
+
+  xsheet: {
+    title: string;
+    openDrawer: string;
+    frameCol: string;
+    timeCol: string;
+    markerCol: string;
+    emptyTracks: string;
+    renumberCels: string;
+    exportCsv: string;
+    keyMark: string;
+    inbetweenMark: string;
+    clearMark: string;
+    holdFrames: string;
+    batchSelectedCount: string;
+    batchShiftLeft: string;
+    batchShiftRight: string;
+    batchClearSelection: string;
+    batchSelectHint: string;
+    trimStartTip: string;
+    trimEndTip: string;
+    trimBadge: string;
+  };
+
+  helpWorkflow: {
+    categoryLabel: string;
+    cutWorkflow: {
+      title: string;
+      summary: string;
+      step1: string;
+      step2: string;
+      step3: string;
+      step4: string;
+      keywords: string;
+    };
+    longAnimatic: {
+      title: string;
+      summary: string;
+      step1: string;
+      step2: string;
+      step3: string;
+      step4: string;
+      keywords: string;
+    };
+    printAndLayers: {
+      title: string;
+      summary: string;
+      step1: string;
+      step2: string;
+      step3: string;
+      step4: string;
+      keywords: string;
+    };
+    largeCanvasCollab: {
+      title: string;
+      summary: string;
+      step1: string;
+      step2: string;
+      step3: string;
+      step4: string;
+      keywords: string;
+    };
+    storyboardAndXSheet: {
+      title: string;
+      summary: string;
+      step1: string;
+      step2: string;
+      step3: string;
+      step4: string;
+      keywords: string;
+    };
+  };
 }
