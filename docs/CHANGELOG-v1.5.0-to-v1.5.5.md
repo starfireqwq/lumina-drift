@@ -72,15 +72,27 @@
 
 ---
 
-## 八、Phase 6 全平台回歸與實測效能基準對比
+## 八、發布前 CSP 工作流微調：寫出影像細項設定、動畫資料夾片段分割平移與色標聯動
+
+- **像 CSP 的寫出影像設定與存檔位置選擇（`ExportModal` / `ExportImageSettingsPanel` / `imageExportMetadata.ts`）**：
+  - 平面化寫出新增 **BMP（`.bmp` 24-bit）** 與 **Targa（`.tga` 24/32-bit）** 格式，與 PNG／透明 PNG／JPEG／WebP 統一提供 CSP 風格「寫出細項設定」面板。
+  - **選擇存檔位置**：Electron 桌面端新增安全工作階段權杖授權之 `atelier:export-pick-save-file`、`atelier:export-write-picked-file` 與 `atelier:export-save-file` IPC（原子寫檔、副檔名白名單）；可預先點「選擇存檔位置…」或按寫出時彈出系統原生另存新檔對話框；網頁端支援 `showSaveFilePicker` 並保留下載回退。
+  - **輸出尺寸與 PPI / DPI 中繼資料**：支援三種尺寸模式——「依原圖縮放率（%）」「指定輸出尺寸（支援 `px`／`mm`／`cm`／`in` 與長寬比鎖定）」「依解析度重新取樣（PPI）」；自訂 PPI／DPI 實際寫入 **PNG `pHYs` chunk**、**JPEG JFIF APP0 標頭**、**BMP `biXPelsPerMeter`/`biYPelsPerMeter`**，並同步套用於 CMYK TIFF／CMYK PSD／KRA 匯出；支援平滑（插圖）／鄰近像素（像素畫）重採樣、JPEG／WebP 壓縮品質滑桿、透明背景開關與「輸出時預覽渲染結果」。
+- **動畫時間軸資料夾片段分割、整段平移與圖層色標聯動（`AnimationEngine` / `AnimationTimelineBar`）**：
+  - **整段動畫資料夾位置拖動與片段分割／組合**：擴充 `LayerMeta.cel` 選填欄位 `gapBefore` 與 `clipBreak`（100% 相容既有專案與多人同步），於時間軸軌道頂部新增可拖曳的片段橫條（`data-clip-drag-handle`），按住即可左右平移整個動畫資料夾（或分割後的單一片段）在時間軸上的位置，空檔區間自動隱藏不顯示；右鍵選單與工具列新增「**分割片段（Split Clip）**」與「**組合片段（Merge Clips）**」（支援在單一多格膠片中間切開並無縫合併還原）。
+  - **時間軸色標聯動與新建動畫膠片自動繼承色標**：時間軸軌道標籤、片段橫條與膠片卡片同步呈現所屬動畫資料夾與圖層本身的標示色（完整尊重單機共用／多人個人覆寫模式）；「新建動畫膠片」「複製影格」「重複使用」「分割片段」皆自動繼承所屬動畫資料夾或來源膠片的圖層標示色（`paletteColor` 及啟用中的 `layerColor`）。
+
+---
+
+## 九、Phase 6 全平台回歸與實測效能基準對比
 
 ### 1. 自動化測試與靜態檢查矩陣（全數通過）
 - `pnpm -r build`、`pnpm --filter @atelier/client build:electron`：通過（0 錯誤）
 - `apps/client/scripts/ui-logic.check.ts`：通過
-- `apps/client/scripts/i18n-coverage.check.ts`：通過（`zh-TW`、`zh-CN`、`en-US`、`ja-JP` 各 **3,001 鍵** 100% 對齊）
-- 前端單元測試（`apps/client/tests/*.test.mts`）：**38 檔 290/290 通過**
-- 後端整合測試（`pnpm --filter @atelier/server test`）：**21 套完整通過**（含新增 `test-v16-phase6-room-permissions.ts`）
-- 隔離式 Electron 煙霧測試：**7 套全數通過（皆 `0 console errors, 0 page errors`）**：`v16-phase0` ～ `v16-phase5` + `v16-phase6-multiplayer-acceptance-electron-smoke.check.cjs`
+- `apps/client/scripts/i18n-coverage.check.ts`：通過（`zh-TW`、`zh-CN`、`en-US`、`ja-JP` 各 **3,030 鍵** 100% 對齊）
+- 前端單元測試（`apps/client/tests/*.test.mts`）：**39 檔 296/296 通過**（含新增 `v155-csp-export-timeline-clips.test.mts`）
+- 後端整合測試（`pnpm --filter @atelier/server test`）：**21 套完整通過**（含 `test-v16-phase6-room-permissions.ts`）
+- 隔離式 Electron 煙霧測試：**8 套全數通過（皆 `0 console errors, 0 page errors`）**：`v16-phase0` ～ `v16-phase5` + `v16-phase6-multiplayer-acceptance` + 本輪新增實測之 `v155-csp-export-timeline-electron-smoke.check.cjs`（以及 `v15-phase1-layer-colors` 回歸通過）
 
 ### 2. 大檔、Worker 與 Android 串流存檔對比（v1.5.0 vs v1.5.5）
 
