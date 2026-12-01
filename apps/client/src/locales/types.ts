@@ -2237,6 +2237,36 @@ export interface Translations {
       clipping: string;
       reopen: string;
     };
+    presetsTitle: string;
+    presetsPlaceholder: string;
+    presetsBuiltInGroup: string;
+    presetsUserGroup: string;
+    presetsSaveButton: string;
+    presetsNamePlaceholder: string;
+    presetsConfirmSave: string;
+    presetsDeleteButton: string;
+    presetsSavedNotice: string;
+    presetsAppliedNotice: string;
+    presetsDeletedNotice: string;
+    modeSingle: string;
+    modeBatch: string;
+    batchSourceCanvases: string;
+    batchSourceGroups: string;
+    batchSelectAll: string;
+    batchClearAll: string;
+    batchSelectedCount: string;
+    batchNoTargets: string;
+    batchNamingLabel: string;
+    batchNamingHint: string;
+    batchNamingPreview: string;
+    batchFormatLuminaFallback: string;
+    batchSummaryTitle: string;
+    batchExportButton: string;
+    batchExportingProgress: string;
+    batchExportSuccess: string;
+    batchFolderBadge: string;
+    batchLayerBadge: string;
+    batchCurrentCanvasBadge: string;
   };
 
   softProof: {

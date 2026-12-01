@@ -51,6 +51,27 @@ import type { CanvasProjectAccess } from './CanvasWorkspace';
 import {
   EXPORT_ICC_STORAGE_KEY, hasAdjustmentLayers, ICC_EMBED_FORMATS, normalizeIccEmbedValue, resolveIccEmbedChoice,
 } from './phase8Ui';
+import {
+  applyPresetToImageOptions,
+  BUILTIN_EXPORT_PRESETS,
+  deleteExportPreset,
+  loadUserExportPresets,
+  saveUserExportPresets,
+  upsertExportPreset,
+  type ExportPreset,
+} from '../engine/exportPresets';
+import {
+  DEFAULT_BATCH_NAMING_TEMPLATES,
+  listBatchTopGroups,
+  resolveBatchFormat,
+  runBatchExport,
+  type BatchExportCanvasBundle,
+  type BatchExportProgress,
+  type BatchExportSourceMode,
+  type BatchExportTargetInput,
+} from '../engine/batchExport';
+import { ExportPresetsBar } from './ExportPresetsBar';
+import { BatchExportPanel } from './BatchExportPanel';
 
 const readStoredIccChoice = (): string | null => {
   try { return localStorage.getItem(EXPORT_ICC_STORAGE_KEY); } catch { return null; }
@@ -63,6 +84,8 @@ interface ExportModalProps {
   layers: LayerModel[];
   fastAccess?: CanvasProjectAccess | null;
   getLayerCanvases: () => Promise<LayerCanvasItem[]>;
+  openCanvases?: CanvasModel[];
+  readCanvasForBatch?: (canvasId: string) => Promise<BatchExportCanvasBundle>;
 }
 
 /** Flat single-image formats: they get the finishing passes (paper texture bake, resize/PPI, …) */
@@ -80,8 +103,19 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   layers,
   fastAccess,
   getLayerCanvases,
+  openCanvases = [],
+  readCanvasForBatch,
 }) => {
   const { t } = useI18n();
+  const [exportMode, setExportMode] = useState<'single' | 'batch'>('single');
+  const [userPresets, setUserPresets] = useState<ExportPreset[]>(() => loadUserExportPresets());
+  const [activePresetId, setActivePresetId] = useState<string | null>(null);
+  const [presetNotice, setPresetNotice] = useState<string | null>(null);
+  const [batchSourceMode, setBatchSourceMode] = useState<BatchExportSourceMode>('canvases');
+  const [batchSelectedIds, setBatchSelectedIds] = useState<Set<string>>(() => new Set());
+  const [batchNamingTemplate, setBatchNamingTemplate] = useState<string>(DEFAULT_BATCH_NAMING_TEMPLATES.canvases);
+  const [batchProgress, setBatchProgress] = useState<BatchExportProgress | null>(null);
+  const [batchSuccessCount, setBatchSuccessCount] = useState<number | null>(null);
   const [selectedFormat, setSelectedFormat] = useState<ExportFormat>('lumina');
   // 用紙紋理: flat exports can bake this viewer's paper grain in (on by default when a grain is shown)
   const paperTexture = usePaperTexture(canvas?.id);
@@ -274,6 +308,28 @@ export const ExportModal: React.FC<ExportModalProps> = ({
     img.data.set(cmykTacPreview.warningOverlayRgba);
     ctx.putImageData(img, 0, 0);
   }, [cmykTacPreview, cmykPreviewLoading]);
+
+  const topGroups = useMemo(() => listBatchTopGroups(layers), [layers]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    setUserPresets(loadUserExportPresets());
+    setBatchProgress(null);
+    setBatchSuccessCount(null);
+    setPresetNotice(null);
+  }, [isOpen]);
+
+  useEffect(() => {
+    if (!isOpen || !canvas) return;
+    if (batchSourceMode === 'canvases') {
+      const list = openCanvases.length > 0 ? openCanvases : [canvas];
+      setBatchSelectedIds(new Set(list.map((c) => c.id)));
+    } else {
+      const folders = topGroups.filter((g) => g.isFolder);
+      const defaults = folders.length > 0 ? folders : topGroups;
+      setBatchSelectedIds(new Set(defaults.map((g) => g.id)));
+    }
+  }, [isOpen, canvas?.id, batchSourceMode, openCanvases, topGroups]);
 
   if (!isOpen || !canvas) return null;
 
@@ -684,6 +740,190 @@ export const ExportModal: React.FC<ExportModalProps> = ({
     }
   };
 
+  const allPresets = [...BUILTIN_EXPORT_PRESETS, ...userPresets];
+  const activePreset = activePresetId ? allPresets.find((p) => p.id === activePresetId) ?? null : null;
+
+  const flashPresetNotice = (msg: string) => {
+    setPresetNotice(msg);
+    setTimeout(() => {
+      setPresetNotice((prev) => (prev === msg ? null : prev));
+    }, 3500);
+  };
+
+  const handleApplyPreset = (preset: ExportPreset) => {
+    setActivePresetId(preset.id);
+    setSelectedFormat(preset.format);
+    setPickedSave(null);
+    setSavedFilePath(null);
+    setImageOpts((prev) =>
+      applyPresetToImageOptions(preset, canvas.width, canvas.height, canvas.dpi || 300, prev.showPreview),
+    );
+    setBakePaper(preset.bakePaper);
+    chooseIcc(normalizeIccEmbedValue(preset.iccChoice, rgbProfiles));
+    if (preset.cmykOpts) {
+      setCmykOpts(preset.cmykOpts);
+    }
+    updateProtection(preset.protection);
+    flashPresetNotice(t.export.presetsAppliedNotice.replace('{name}', preset.name));
+  };
+
+  const handleSavePreset = (name: string) => {
+    const { presets, saved } = upsertExportPreset(userPresets, {
+      name,
+      format: selectedFormat,
+      imageOpts,
+      bakePaper,
+      iccChoice: iccValue,
+      cmykOpts: isCmykFormat ? cmykOpts : undefined,
+      protection,
+    });
+    const persisted = saveUserExportPresets(presets);
+    setUserPresets(persisted);
+    setActivePresetId(saved.id);
+    flashPresetNotice(t.export.presetsSavedNotice.replace('{name}', saved.name));
+  };
+
+  const handleDeletePreset = (presetId: string) => {
+    const next = saveUserExportPresets(deleteExportPreset(userPresets, presetId));
+    setUserPresets(next);
+    if (activePresetId === presetId) {
+      setActivePresetId(null);
+    }
+    flashPresetNotice(t.export.presetsDeletedNotice);
+  };
+
+  const handleChangeBatchSourceMode = (mode: BatchExportSourceMode) => {
+    setBatchSourceMode(mode);
+    setBatchNamingTemplate((prev) => {
+      if (
+        !prev.trim() ||
+        prev === DEFAULT_BATCH_NAMING_TEMPLATES.canvases ||
+        prev === DEFAULT_BATCH_NAMING_TEMPLATES.top_groups
+      ) {
+        return DEFAULT_BATCH_NAMING_TEMPLATES[mode];
+      }
+      return prev;
+    });
+  };
+
+  const batchAvailableTargets: BatchExportTargetInput[] =
+    batchSourceMode === 'canvases'
+      ? (openCanvases.length > 0 ? openCanvases : [canvas]).map((c) => ({
+          id: c.id,
+          canvasId: c.id,
+          canvasTitle: c.title || 'Untitled',
+        }))
+      : topGroups.map((g) => ({
+          id: g.id,
+          canvasId: canvas.id,
+          canvasTitle: canvas.title || 'Untitled',
+          groupName: g.name,
+        }));
+
+  const batchSelectedTargets = batchAvailableTargets.filter((item) => batchSelectedIds.has(item.id));
+
+  const handleToggleBatchTarget = (id: string) => {
+    setBatchSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const handleBatchExport = async () => {
+    if (batchSelectedTargets.length === 0) return;
+    const abortCtrl = new AbortController();
+    const exportBusy = canvasBusyLock.acquire({
+      reason: 'export-critical',
+      messageKey: 'exportCritical',
+      progress: 0,
+      detail: `${canvas.title} (${batchSelectedTargets.length})`,
+      timeoutMs: 120_000,
+      onCancel: () => abortCtrl.abort(),
+    });
+    try {
+      setIsExporting(true);
+      setExportSuccess(false);
+      setBatchSuccessCount(null);
+      setError(null);
+      setBatchProgress({
+        completed: 0,
+        total: batchSelectedTargets.length,
+        currentFilename: '',
+        percent: 0,
+      });
+
+      const resolvedFormat = resolveBatchFormat(selectedFormat);
+      const icc = ICC_EMBED_FORMATS.has(resolvedFormat) ? resolveIccEmbedChoice(iccValue, rgbProfiles) : null;
+      const activeFastAccess = fastAccess && fastAccess.ready && fastAccess.canvasId === canvas.id ? fastAccess : null;
+
+      const loadCanvasBundle = async (canvasId: string): Promise<BatchExportCanvasBundle> => {
+        if (canvasId === canvas.id) {
+          if (activeFastAccess) {
+            await activeFastAccess.flushEdits();
+          }
+          const items = await getLayerCanvases();
+          if (!items?.length) throw new Error(t.export.noValidData);
+          return { canvas, layers, items };
+        }
+        if (readCanvasForBatch) {
+          return readCanvasForBatch(canvasId);
+        }
+        throw new Error(t.export.noValidData);
+      };
+
+      const result = await runBatchExport({
+        sourceMode: batchSourceMode,
+        targets: batchSelectedTargets,
+        config: {
+          format: selectedFormat,
+          imageOpts,
+          bakePaper: canBakePaper && bakePaper,
+          paperTexture,
+          icc,
+          cmykOpts,
+          protection,
+          presetName: activePreset?.name,
+          namingTemplate: batchNamingTemplate,
+        },
+        archiveBaseName: activePreset ? `${safeTitle}_${activePreset.name}` : safeTitle,
+        loadCanvasBundle,
+        signal: abortCtrl.signal,
+        onProgress: (p) => {
+          setBatchProgress(p);
+          exportBusy.update({
+            progress: p.percent,
+            detail: p.currentFilename ? `${p.currentFilename} (${p.completed}/${p.total})` : undefined,
+          });
+        },
+      });
+
+      if (result.canceled || !result.zipBlob) {
+        return;
+      }
+
+      const saveResult = await ExportEngine.saveExportBlob(result.zipBlob, result.zipFilename, {
+        extension: 'zip',
+        filterName: 'ZIP Archive',
+        title: t.export.modeBatch,
+      });
+      if (saveResult.canceled) {
+        return;
+      }
+      setSavedFilePath(saveResult.filePath ?? null);
+      setBatchSuccessCount(result.entries.length);
+      setExportSuccess(true);
+      setTimeout(() => setExportSuccess(false), 4500);
+    } catch (err: any) {
+      setError(String(err?.message || err));
+    } finally {
+      exportBusy.release();
+      setBatchProgress(null);
+      setIsExporting(false);
+    }
+  };
+
   return (
     <AtelierModal
       title={t.export.title}
@@ -698,22 +938,124 @@ export const ExportModal: React.FC<ExportModalProps> = ({
               <span className="flex items-center gap-1.5 font-medium text-emerald-400">
                 <CheckCircle2 className="h-4 w-4 shrink-0" />
                 <span className="truncate">
-                  {savedFilePath ? `${t.export.savedToPath}: ${savedFilePath}` : t.export.downloadStarted}
+                  {batchSuccessCount !== null
+                    ? t.export.batchExportSuccess.replace('{count}', String(batchSuccessCount))
+                    : savedFilePath
+                      ? `${t.export.savedToPath}: ${savedFilePath}`
+                      : t.export.downloadStarted}
                 </span>
+              </span>
+            ) : batchProgress && isExporting ? (
+              <span className="text-indigo-300">
+                {t.export.batchExportingProgress
+                  .replace('{completed}', String(batchProgress.completed))
+                  .replace('{total}', String(batchProgress.total))}
               </span>
             ) : (
               <>{canvas.width} × {canvas.height} px · {canvas.dpi || 300} PPI · {layers.length} {t.export.layersCount}</>
             )}
           </span>
           <button type="button" onClick={onClose} disabled={isExporting} className={modalButton.secondary}>{t.common.cancel}</button>
-          <button type="button" onClick={handleExport} disabled={isExporting} data-testid="export-download" className={modalButton.primary}>
-            {isExporting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}
-            {isExporting ? t.export.exporting : t.export.download}
-          </button>
+          {exportMode === 'batch' ? (
+            <button
+              type="button"
+              onClick={() => void handleBatchExport()}
+              disabled={isExporting || batchSelectedTargets.length === 0}
+              data-testid="export-batch-run"
+              className={modalButton.primary}
+            >
+              {isExporting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Archive className="h-4 w-4" />}
+              {isExporting
+                ? t.export.exporting
+                : t.export.batchExportButton.replace('{count}', String(batchSelectedTargets.length))}
+            </button>
+          ) : (
+            <button type="button" onClick={handleExport} disabled={isExporting} data-testid="export-download" className={modalButton.primary}>
+              {isExporting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}
+              {isExporting ? t.export.exporting : t.export.download}
+            </button>
+          )}
         </>
       }
     >
-      <div role="radiogroup" aria-label={t.export.format} className="flex flex-col gap-2">
+      <div className="flex flex-col gap-3">
+        <ExportPresetsBar
+          builtInPresets={BUILTIN_EXPORT_PRESETS}
+          userPresets={userPresets}
+          activePresetId={activePresetId}
+          disabled={isExporting}
+          onApplyPreset={handleApplyPreset}
+          onSavePreset={handleSavePreset}
+          onDeletePreset={handleDeletePreset}
+        />
+
+        {presetNotice && (
+          <div
+            role="status"
+            data-testid="export-preset-notice"
+            className="rounded-lg border border-emerald-500/40 bg-emerald-950/35 px-2.5 py-1 text-[11px] text-emerald-200"
+          >
+            {presetNotice}
+          </div>
+        )}
+
+        <div className="flex gap-1.5 rounded-lg border border-neutral-800 bg-neutral-950/80 p-1" role="tablist">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={exportMode === 'single'}
+            disabled={isExporting}
+            data-testid="export-mode-single"
+            onClick={() => setExportMode('single')}
+            className={`flex-1 rounded-md px-3 py-1.5 text-xs font-semibold transition ${
+              exportMode === 'single'
+                ? 'bg-indigo-600 text-white shadow'
+                : 'text-neutral-400 hover:text-neutral-200'
+            }`}
+          >
+            {t.export.modeSingle}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={exportMode === 'batch'}
+            disabled={isExporting}
+            data-testid="export-mode-batch"
+            onClick={() => setExportMode('batch')}
+            className={`flex-1 rounded-md px-3 py-1.5 text-xs font-semibold transition ${
+              exportMode === 'batch'
+                ? 'bg-indigo-600 text-white shadow'
+                : 'text-neutral-400 hover:text-neutral-200'
+            }`}
+          >
+            {t.export.modeBatch}
+          </button>
+        </div>
+
+        {exportMode === 'batch' && (
+          <BatchExportPanel
+            sourceMode={batchSourceMode}
+            onChangeSourceMode={handleChangeBatchSourceMode}
+            currentCanvas={canvas}
+            openCanvases={openCanvases}
+            topGroups={topGroups}
+            selectedIds={batchSelectedIds}
+            onToggleTarget={handleToggleBatchTarget}
+            onSelectAll={() => setBatchSelectedIds(new Set(batchAvailableTargets.map((item) => item.id)))}
+            onClearAll={() => setBatchSelectedIds(new Set())}
+            namingTemplate={batchNamingTemplate}
+            onChangeNamingTemplate={setBatchNamingTemplate}
+            format={selectedFormat}
+            formatLabel={selectedFormatMeta?.title ?? selectedFormat}
+            presetName={activePreset?.name ?? null}
+            imageOpts={imageOpts}
+            watermarkActive={isWatermarkActive(protection.watermark)}
+            disabled={isExporting}
+          />
+        )}
+
+        {exportMode === 'single' && (
+        <div role="radiogroup" aria-label={t.export.format} className="flex flex-col gap-2">
         {formats.map((f) => {
           const isSelected = selectedFormat === f.id;
           return (
@@ -977,6 +1319,8 @@ export const ExportModal: React.FC<ExportModalProps> = ({
         <OverlayPresence open={FLAT_IMAGE_FORMATS.has(selectedFormat)} kind="popover">
           <ExportProtectionPanel value={protection} onChange={updateProtection} aspect={canvas.width / Math.max(1, canvas.height)} />
         </OverlayPresence>
+        </div>
+        )}
         {error && <p role="alert" className="rounded-md border border-rose-700 bg-rose-950/60 px-2.5 py-2 text-rose-200">{t.export.exportFailed}：{error}</p>}
       </div>
     </AtelierModal>

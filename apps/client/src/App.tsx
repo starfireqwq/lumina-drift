@@ -1626,6 +1626,23 @@ export const App: React.FC = () => {
     });
   };
 
+  const handleReadCanvasForBatch = async (canvasId: string) => {
+    const { decodeSnapshotToLayerCanvases } = await import('./engine/batchExport');
+    const detail = OfflineSessionStore.isOfflineCanvas(canvasId)
+      ? await OfflineSessionStore.getCanvas(canvasId)
+      : await ApiService.getCanvas(canvasId);
+    const snap = OfflineSessionStore.isOfflineCanvas(canvasId)
+      ? await OfflineSessionStore.getSnapshot(canvasId)
+      : await ApiService.getCanvasSnapshot(canvasId);
+    const snapshotLayers = snap?.bundle?.layers ?? snap?.layers ?? [];
+    const items = decodeSnapshotToLayerCanvases(detail.canvas, detail.layers, snapshotLayers);
+    return {
+      canvas: detail.canvas,
+      layers: detail.layers,
+      items,
+    };
+  };
+
   const handleSaveLuminaProject = (saveAs = false): Promise<boolean> => {
     if (!currentCanvas || showGateway || roomLocked) return Promise.resolve(false);
     if (savingProjectRef.current) return savingProjectRef.current;
@@ -2531,6 +2548,8 @@ export const App: React.FC = () => {
             layers={layers}
             fastAccess={projectAccessRef.current}
             getLayerCanvases={handleGetLayerCanvases}
+            openCanvases={canvases}
+            readCanvasForBatch={handleReadCanvasForBatch}
           />
             </Suspense>
       )}
