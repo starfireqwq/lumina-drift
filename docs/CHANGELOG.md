@@ -2,6 +2,18 @@
 
 本文件記錄 Lumina Drift（流光）各版本的重要變更。
 
+## [1.5.9] - 2026-12-02
+
+### 熱修復（瓦片閃白＋行動端參考圖匯入）與動畫深化（Phase 2）
+
+- **根治繪圖時瓦片閃爍變白**：`MipmapView` 呼叫 `gl.generateMipmap()` 前強制解除殘留的圖集 FBO 綁定（解決行動端 Adreno／Mali TBDR GPU 回饋競爭造成整頁瓦片閃白），並在 GL 異常時安全降級回 Level 0；`LayerManager.drawSparse`／`writeRect` 超過軟預算時優先驅逐畫面外瓦片，嚴格保護目前視窗內正在繪製的可見瓦片不被 `spillDrawnTile` 踢除。
+- **修復手機端（Android APK 與行動瀏覽器）無法匯入參考圖與貼圖**：升級 Android `MainActivity` 檔案選擇器（純圖片保留 `image/*` 喚起相簿、支援 `EXTRA_ALLOW_MULTIPLE` 與 `ClipData` 多選解析）；子視圖、房間參考板與畫布貼圖全面相容行動端空 MIME／`application/octet-stream`、實體化記憶體 `Blob` 防 `content://` 權限失效、改用 `sr-only`/`<label>` 觸發、貼圖原圖自動壓縮縮放，並於空狀態提供一鍵匯入按鈕。
+- **Phase 2.1 共用貝茲曲線速率編輯器與 2D 攝影機運鏡**：新增 `KeyframeCurveEditor`（位置藍線＋瞬時速度導數虛線、P1/P2 拖曳、6 組預設與對稱翻轉）、2D 攝影機 4 組一鍵運鏡範本（推進／拉遠／橫向搖鏡／鏡頭震動），以及時間軸關鍵影格複製／貼上與鑽石拖曳移格。
+- **Phase 2.2 動畫音軌對嘴參考與防爆音 Scrubbing**：新增輕量同步 `cueMarkers`（口型 `A/I/U/E/O/閉口/備註` 與台詞）、逐格試聽 5ms 淡入＋8ms 淡出防爆音包絡與 45ms 節流尾格補播、動態高解析度波形取樣（上限 4,096 點）、波形對嘴旗標、音訊軌快速口型列與 X-Sheet「音軌對嘴」參考欄。
+- **四語系完整性**：`zh-TW`、`zh-CN`、`en-US`、`ja-JP` 全部 `3,369` 項翻譯鍵 100% 同步齊全。
+
+完整四語系更新重點見 [v1.5.9 四語系發布說明](./RELEASE-NOTES-v1.5.9.md)。
+
 ## [1.5.8] - 2026-12-02
 
 ### 熱修復與聯機閉環（Phase 1）
