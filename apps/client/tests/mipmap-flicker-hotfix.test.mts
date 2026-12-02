@@ -182,6 +182,10 @@ function createMipHarness(opts: { genMipCostMs: number; sharpDrawCostMs: number 
     deactivateStackCache: () => {},
     onStageChange: () => { stageChanges++; },
     contextRecovery: new LayerContextRecovery(),
+    sandwichCache: {
+      isNavigationDraftActiveRaw: () => false,
+      isNavigationDraftActive: () => false,
+    },
     renderer: mockRenderer,
     sharpMipTimer: null,
   });

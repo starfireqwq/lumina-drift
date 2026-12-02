@@ -2522,7 +2522,12 @@ export class LayerManager {
         item.cleanCache.delete(key);
         this.atlas.draw(t.slot, container, tx, ty);
         if (ink) this.drawStrokeInk(ink, container, col, row);
-        if (!this.allowFullCanvasTextures && item !== this.preview && !this.hasTileBudget()) this.spillDrawnTile(item, key, t);
+        if (!this.allowFullCanvasTextures && item !== this.preview && !this.hasTileBudget()) {
+          if (!this.evictingOffscreen) this.evictOffscreenGpuTiles(16);
+          if (!this.hasTileBudget() && !this.isTileInView(col, row)) {
+            this.spillDrawnTile(item, key, t);
+          }
+        }
       }
     }
     if (item.shown || item === this.preview) this.onStageChange?.();
@@ -3002,7 +3007,12 @@ export class LayerManager {
         item.cleanCache.delete(key);
         t.lastSeenMs = performance.now();
         this.atlas.writePixels(t.slot, sub, ix0 - tx, iy0 - ty, sw, sh, t.w, t.h);
-        if (!this.allowFullCanvasTextures && item !== this.preview && !this.hasTileBudget()) this.spillDrawnTile(item, key, t);
+        if (!this.allowFullCanvasTextures && item !== this.preview && !this.hasTileBudget()) {
+          if (!this.evictingOffscreen) this.evictOffscreenGpuTiles(16);
+          if (!this.hasTileBudget() && !this.isTileInView(col, row)) {
+            this.spillDrawnTile(item, key, t);
+          }
+        }
       }
     }
     if (item.shown || item === this.preview) this.onStageChange?.();

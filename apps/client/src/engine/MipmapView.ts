@@ -287,13 +287,17 @@ export class MipmapView {
       s.slotPitch = slotPitch;
     }
 
-    if (fastMode || !this.buildSharpMips(gl, source, info, s)) {
-      // Enable the full retained chain before generating hardware mipmaps.
-      gl.texParameteri(info.target, gl.TEXTURE_BASE_LEVEL, 0);
-      gl.texParameteri(info.target, gl.TEXTURE_MAX_LEVEL, s.levels - 1);
-      gl.generateMipmap(info.target);
+    let usedSharp = false;
+    if (!fastMode && this.buildSharpMips(gl, source, info, s)) {
+      usedSharp = true;
+    } else if (!this.generateHardwareMips(gl, info, s)) {
+      s.sharp = false;
+      s.fresh = false;
+      s.enabled = false;
+      this.dirty.delete(source);
+      return true;
     }
-    s.sharp = !fastMode;
+    s.sharp = usedSharp;
     s.fresh = true;
     s.enabled = true;
     this.dirty.delete(source);
@@ -419,7 +423,54 @@ export class MipmapView {
       this.gl!.activeTexture(this.gl!.TEXTURE0);
       ts._activeTextureLocation = 0;
     }
-    return ts.getGlSource(source);
+    const info = ts.getGlSource(source);
+    if (info?.texture) {
+      this.gl!.bindTexture(info.target, info.texture);
+    }
+    return info;
+  }
+
+  /**
+   * Unbinds any active framebuffer before calling gl.generateMipmap().
+   * TileAtlas.draw() leaves the atlas page bound as the active FBO attachment; calling
+   * gl.generateMipmap() while the same texture is still attached to GL_FRAMEBUFFER causes
+   * feedback hazards and blank/transparent tile flashes on mobile TBDR GPUs (Adreno/Mali).
+   */
+  private generateHardwareMips(gl: WebGL2RenderingContext, info: GlTextureInfo, s: MipState): boolean {
+    if (typeof gl.getError === 'function') {
+      while (gl.getError() !== gl.NO_ERROR) {}
+    }
+    const canQueryFbo = typeof gl.getParameter === 'function' && typeof gl.bindFramebuffer === 'function';
+    const prevFbo = canQueryFbo ? (gl.getParameter(gl.FRAMEBUFFER_BINDING) as WebGLFramebuffer | null) : null;
+    const prevReadFbo = canQueryFbo && gl.READ_FRAMEBUFFER_BINDING !== undefined
+      ? (gl.getParameter(gl.READ_FRAMEBUFFER_BINDING) as WebGLFramebuffer | null)
+      : prevFbo;
+    const hadFbo = Boolean(prevFbo || prevReadFbo);
+    try {
+      if (hadFbo) {
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        if (prevReadFbo && gl.READ_FRAMEBUFFER !== undefined) {
+          gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null);
+        }
+      }
+      if (info.texture) gl.bindTexture(info.target, info.texture);
+      gl.texParameteri(info.target, gl.TEXTURE_BASE_LEVEL, 0);
+      gl.texParameteri(info.target, gl.TEXTURE_MAX_LEVEL, s.levels - 1);
+      gl.generateMipmap(info.target);
+      const ok = typeof gl.getError !== 'function' || gl.getError() === gl.NO_ERROR;
+      if (!ok) {
+        gl.texParameteri(info.target, gl.TEXTURE_MAX_LEVEL, 0);
+      }
+      return ok;
+    } finally {
+      if (hadFbo) {
+        gl.bindFramebuffer(gl.FRAMEBUFFER, prevFbo);
+        if (prevReadFbo !== prevFbo && gl.READ_FRAMEBUFFER !== undefined) {
+          gl.bindFramebuffer(gl.READ_FRAMEBUFFER, prevReadFbo);
+        }
+        (this.renderer as unknown as { resetState?: () => void }).resetState?.();
+      }
+    }
   }
 
   private ensureResampler(gl: WebGL2RenderingContext): MipResampler | null {
