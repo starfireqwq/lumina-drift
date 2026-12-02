@@ -364,6 +364,25 @@ export function removeTransformKeyframe(
   return list.filter((k) => Math.round(k.frame) !== target);
 }
 
+/** Moves a keyframe from `fromFrame` to `toFrame`, overwriting any existing keyframe at `toFrame`. */
+export function moveTransformKeyframe(
+  list: ReadonlyArray<TransformKeyframe> | undefined | null,
+  fromFrame: number,
+  toFrame: number
+): TransformKeyframe[] {
+  if (!list?.length) return [];
+  const src = Math.max(0, Math.round(fromFrame));
+  const dst = Math.max(0, Math.round(toFrame));
+  const moving = list.find((k) => Math.round(k.frame) === src);
+  if (!moving || src === dst) return list.slice();
+  const next = list
+    .filter((k) => Math.round(k.frame) !== src && Math.round(k.frame) !== dst)
+    .slice();
+  next.push({ ...moving, frame: dst });
+  next.sort((a, b) => a.frame - b.frame);
+  return next;
+}
+
 /** Previous (-1) or next (+1) keyframe frame number strictly before/after `currentFrame`, or null */
 export function adjacentKeyframeFrame(
   list: ReadonlyArray<TransformKeyframe> | undefined | null,

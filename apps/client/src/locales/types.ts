@@ -1683,6 +1683,29 @@ export interface Translations {
     audioNoTracks: string;
     audioReadOnly: string;
     audioDecodeError: string;
+    curveEditorTitle: string;
+    curvePositionLegend: string;
+    curveSpeedLegend: string;
+    curveFlip: string;
+    curveFlipTooltip: string;
+    curveExpand: string;
+    keyframeCopy: string;
+    keyframePaste: string;
+    keyframeDragMoveHint: string;
+    cameraMotionPresets: string;
+    cameraPresetZoomIn: string;
+    cameraPresetZoomOut: string;
+    cameraPresetPan: string;
+    cameraPresetShake: string;
+    cameraPresetDuration: string;
+    cameraPresetShakeAmp: string;
+    audioCueTitle: string;
+    audioCueMouthClosed: string;
+    audioCueMouthNote: string;
+    audioCueLabelPlaceholder: string;
+    audioCueAddAtFrame: string;
+    audioCueEmpty: string;
+    audioCueJumpHint: string;
   };
 
   comic: {
@@ -3519,6 +3542,7 @@ export interface Translations {
     frameCol: string;
     timeCol: string;
     markerCol: string;
+    audioCueCol: string;
     emptyTracks: string;
     renumberCels: string;
     exportCsv: string;

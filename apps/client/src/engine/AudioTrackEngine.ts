@@ -1,7 +1,7 @@
 import {
   AudioTrackMeta,
-  DEFAULT_WAVEFORM_PEAKS,
   computeAudioPlaybackWindow,
+  computeRecommendedWaveformBuckets,
   computeWaveformPeaks,
   mixPcmChannels,
   planExportAudioMix,
@@ -144,7 +144,8 @@ export async function importLocalAudioFile(
     throw new Error('Audio file exceeds 50MB limit');
   }
   const buffer = await decodeBlob(file);
-  const peaks = computeWaveformPeaks(extractMonoSamples(buffer), DEFAULT_WAVEFORM_PEAKS);
+  const bucketCount = computeRecommendedWaveformBuckets(buffer.duration);
+  const peaks = computeWaveformPeaks(extractMonoSamples(buffer), bucketCount);
   const id =
     fixedAssetId && fixedAssetId.trim().length > 0
       ? fixedAssetId.trim().slice(0, 128)
@@ -200,10 +201,16 @@ export async function ensureAudioBufferLoaded(id: string): Promise<AudioBuffer |
       const buffer = await decodeBlob(asset.blob);
       if (pendingDecodes.get(id) !== decode) return null;
       decodedBuffers.set(id, buffer);
-      if (!waveformCache.has(id)) {
+      const recommendedBuckets = computeRecommendedWaveformBuckets(buffer.duration);
+      const existingPeaks = waveformCache.get(id) ?? asset.peaks;
+      const needsUpgrade = !existingPeaks?.length || existingPeaks.length < recommendedBuckets;
+      if (needsUpgrade) {
         const cachePeaks = () => {
-          if (decodedBuffers.get(id) !== buffer || waveformCache.has(id)) return;
-          waveformCache.set(id, asset.peaks?.length ? asset.peaks : computeWaveformPeaks(extractMonoSamples(buffer)));
+          if (decodedBuffers.get(id) !== buffer) return;
+          const nextPeaks = computeWaveformPeaks(extractMonoSamples(buffer), recommendedBuckets);
+          waveformCache.set(id, nextPeaks);
+          asset.peaks = nextPeaks;
+          memoryStore.set(id, asset);
           notifyAssetListeners();
         };
         if (typeof requestIdleCallback === 'function') requestIdleCallback(cachePeaks);
@@ -334,12 +341,22 @@ export async function renderMixedAudioTrack(
   };
 }
 
+const SCRUB_THROTTLE_MS = 45;
+const SCRUB_FADE_IN_SEC = 0.005;
+const SCRUB_FADE_OUT_SEC = 0.008;
+
 export class AudioTrackPlayer {
   private activeNodes: Array<{ source: AudioBufferSourceNode; gain: GainNode }> = [];
   private scrubNodes: Array<{ source: AudioBufferSourceNode; gain: GainNode }> = [];
   private lastScrubMs = 0;
   private playbackRevision = 0;
   private scrubRevision = 0;
+  private trailingScrubTimer: ReturnType<typeof setTimeout> | null = null;
+  private pendingTrailingScrub: {
+    tracks: ReadonlyArray<PlayableAudioTrackItem>;
+    frame: number;
+    fps: number;
+  } | null = null;
 
   public stopPlayback(): void {
     this.playbackRevision++;
@@ -355,15 +372,39 @@ export class AudioTrackPlayer {
     this.activeNodes = [];
   }
 
-  public stopScrub(): void {
+  private clearTrailingScrub(): void {
+    if (this.trailingScrubTimer !== null) {
+      clearTimeout(this.trailingScrubTimer);
+      this.trailingScrubTimer = null;
+    }
+    this.pendingTrailingScrub = null;
+  }
+
+  public stopScrub(clearTrailing = true): void {
+    if (clearTrailing) this.clearTrailingScrub();
     this.scrubRevision++;
+    const ctx = sharedAudioCtx;
+    const now = ctx?.currentTime ?? 0;
     for (const node of this.scrubNodes) {
       try {
-        node.source.stop();
-        node.source.disconnect();
-        node.gain.disconnect();
+        if (ctx && ctx.state === 'running') {
+          node.gain.gain.cancelScheduledValues(now);
+          node.gain.gain.setValueAtTime(Math.max(0.0001, node.gain.gain.value), now);
+          node.gain.gain.linearRampToValueAtTime(0.0001, now + 0.004);
+          node.source.stop(now + 0.005);
+        } else {
+          node.source.stop();
+          node.source.disconnect();
+          node.gain.disconnect();
+        }
       } catch {
-        // ignore
+        try {
+          node.source.stop();
+          node.source.disconnect();
+          node.gain.disconnect();
+        } catch {
+          // ignore
+        }
       }
     }
     this.scrubNodes = [];
@@ -422,16 +463,41 @@ export class AudioTrackPlayer {
     }));
   }
 
-  /** Plays a short ~80ms slice at `frame` for lip-sync scrubbing. */
+  /** Plays a short click-free ~80ms slice at `frame` for lip-sync scrubbing with trailing tail catch-up. */
   public async scrubFrame(
     tracks: ReadonlyArray<PlayableAudioTrackItem>,
     frame: number,
     fps: number
   ): Promise<void> {
     const ts = performance.now();
-    if (ts - this.lastScrubMs < 45) return;
-    this.lastScrubMs = ts;
-    this.stopScrub();
+    const elapsed = ts - this.lastScrubMs;
+    if (elapsed < SCRUB_THROTTLE_MS) {
+      // Schedule a trailing catch-up playback so stopping on the final frame is always audible.
+      this.pendingTrailingScrub = { tracks, frame, fps };
+      if (this.trailingScrubTimer === null) {
+        const waitMs = Math.max(8, Math.ceil(SCRUB_THROTTLE_MS - elapsed) + 4);
+        this.trailingScrubTimer = setTimeout(() => {
+          this.trailingScrubTimer = null;
+          const pending = this.pendingTrailingScrub;
+          this.pendingTrailingScrub = null;
+          if (pending) {
+            void this.playScrubSliceNow(pending.tracks, pending.frame, pending.fps);
+          }
+        }, waitMs);
+      }
+      return;
+    }
+    this.clearTrailingScrub();
+    await this.playScrubSliceNow(tracks, frame, fps);
+  }
+
+  private async playScrubSliceNow(
+    tracks: ReadonlyArray<PlayableAudioTrackItem>,
+    frame: number,
+    fps: number
+  ): Promise<void> {
+    this.lastScrubMs = performance.now();
+    this.stopScrub(false);
     const revision = this.scrubRevision;
 
     const ctx = getAudioContext();
@@ -456,14 +522,36 @@ export class AudioTrackPlayer {
       const offset = (item.meta.trimStartSec ?? 0) + (frame - range.startFrame) / safeFps;
       if (offset < 0 || offset >= buffer.duration - 0.01) continue;
 
+      const actualDur = Math.min(sliceSec, buffer.duration - offset);
+      if (actualDur <= 0.008) continue;
+
       const source = ctx.createBufferSource();
       source.buffer = buffer;
       const gain = ctx.createGain();
-      gain.gain.value = item.meta.volume;
+      const targetVol = Math.max(0.0001, Math.min(1, item.meta.volume));
+      const t0 = ctx.currentTime;
+      const fadeIn = Math.min(SCRUB_FADE_IN_SEC, actualDur * 0.3);
+      const fadeOut = Math.min(SCRUB_FADE_OUT_SEC, actualDur * 0.45);
+      const fadeOutStart = Math.max(t0 + fadeIn, t0 + actualDur - fadeOut);
+
+      // 5ms fade-in + 8ms fade-out linear envelope to prevent speaker clicks/pops while scrubbing
+      gain.gain.setValueAtTime(0.0001, t0);
+      gain.gain.linearRampToValueAtTime(targetVol, t0 + fadeIn);
+      gain.gain.setValueAtTime(targetVol, fadeOutStart);
+      gain.gain.linearRampToValueAtTime(0.0001, t0 + actualDur);
+
       source.connect(gain);
       gain.connect(ctx.destination);
+      source.onended = () => {
+        try {
+          source.disconnect();
+          gain.disconnect();
+        } catch {
+          // ignore
+        }
+      };
       try {
-        source.start(ctx.currentTime, offset, Math.min(sliceSec, buffer.duration - offset));
+        source.start(t0, offset, actualDur);
         this.scrubNodes.push({ source, gain });
       } catch {
         // ignore

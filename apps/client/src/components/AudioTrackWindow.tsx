@@ -1,19 +1,26 @@
 import React, { useRef, useState } from 'react';
 import {
+  AUDIO_CUE_MOUTH_SHAPES,
+  AudioCueMouthShape,
   AudioTrackMeta,
   LayerModel,
   MAX_AUDIO_START_FRAME,
+  formatAudioCueBadge,
   normalizeAudioTrackMeta,
+  removeAudioCueMarker,
   resolveAudioClipFrameRange,
+  upsertAudioCueMarker,
 } from '@atelier/shared';
 import {
   Headphones,
   Link2,
+  MessageSquarePlus,
   Music,
   Trash2,
   Upload,
   Volume2,
   VolumeX,
+  X,
 } from 'lucide-react';
 import { useI18n } from '../context/I18nContext';
 import {
@@ -36,6 +43,7 @@ export interface AudioTrackWindowProps {
   onCreateAudioTrack: (name: string, meta: AudioTrackMeta) => void;
   onUpdateAudioTrack: (layerId: string, patch: { name?: string; meta: AudioTrackMeta }) => void;
   onDeleteAudioTrack: (layerId: string) => void;
+  onGoToFrame?: (frame: number) => void;
 }
 
 export const AudioTrackWindow: React.FC<AudioTrackWindowProps> = ({
@@ -52,11 +60,13 @@ export const AudioTrackWindow: React.FC<AudioTrackWindowProps> = ({
   onCreateAudioTrack,
   onUpdateAudioTrack,
   onDeleteAudioTrack,
+  onGoToFrame,
 }) => {
   const { t } = useI18n();
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [linkingAssetId, setLinkingAssetId] = useState<string | null>(null);
+  const [cueDraftByLayer, setCueDraftByLayer] = useState<Record<string, string>>({});
   const addFileRef = useRef<HTMLInputElement>(null);
   const linkFileRef = useRef<HTMLInputElement>(null);
 
@@ -346,6 +356,146 @@ export const AudioTrackWindow: React.FC<AudioTrackWindowProps> = ({
                         className={numInputCls}
                       />
                     </label>
+                  </div>
+
+                  {/* Lip-sync Cue Markers */}
+                  <div className="space-y-1.5 border-t border-neutral-800/80 pt-2">
+                    <div className="flex items-center justify-between gap-1 text-[10px]">
+                      <span className="font-medium text-neutral-300">
+                        {t.animation.audioCueTitle}
+                      </span>
+                      <span className="font-mono text-neutral-400">
+                        F{Math.max(0, Math.round(currentFrame)) + 1}
+                      </span>
+                    </div>
+
+                    {editable && (
+                      <>
+                        <div className="flex flex-wrap items-center gap-1">
+                          {AUDIO_CUE_MOUTH_SHAPES.map((shape: AudioCueMouthShape) => {
+                            const labelText =
+                              shape === 'closed'
+                                ? t.animation.audioCueMouthClosed
+                                : shape === 'note'
+                                  ? t.animation.audioCueMouthNote
+                                  : shape;
+                            return (
+                              <button
+                                key={shape}
+                                type="button"
+                                data-testid={`audio-cue-quick-${layer.id}-${shape}`}
+                                onClick={() => {
+                                  const draft = (cueDraftByLayer[layer.id] ?? '').trim();
+                                  const nextCues = upsertAudioCueMarker(meta.cueMarkers, {
+                                    frame: Math.max(0, Math.round(currentFrame)),
+                                    mouthShape: shape,
+                                    label: draft,
+                                  });
+                                  updateMeta({ cueMarkers: nextCues });
+                                  if (draft) {
+                                    setCueDraftByLayer((prev) => ({ ...prev, [layer.id]: '' }));
+                                  }
+                                }}
+                                className="rounded border border-neutral-700 bg-neutral-800/90 px-1.5 py-0.5 text-[10px] font-semibold text-neutral-200 transition hover:border-emerald-500/70 hover:bg-emerald-950/60 hover:text-emerald-200 active:scale-95"
+                              >
+                                {labelText}
+                              </button>
+                            );
+                          })}
+                        </div>
+
+                        <div className="flex items-center gap-1">
+                          <input
+                            type="text"
+                            maxLength={48}
+                            data-testid={`audio-cue-label-input-${layer.id}`}
+                            value={cueDraftByLayer[layer.id] ?? ''}
+                            onChange={(e) =>
+                              setCueDraftByLayer((prev) => ({ ...prev, [layer.id]: e.target.value }))
+                            }
+                            onKeyDown={(e) => {
+                              if (e.key !== 'Enter') return;
+                              e.preventDefault();
+                              const draft = (cueDraftByLayer[layer.id] ?? '').trim();
+                              if (!draft) return;
+                              const nextCues = upsertAudioCueMarker(meta.cueMarkers, {
+                                frame: Math.max(0, Math.round(currentFrame)),
+                                mouthShape: 'note',
+                                label: draft,
+                              });
+                              updateMeta({ cueMarkers: nextCues });
+                              setCueDraftByLayer((prev) => ({ ...prev, [layer.id]: '' }));
+                            }}
+                            placeholder={t.animation.audioCueLabelPlaceholder}
+                            className="min-w-0 flex-1 rounded border border-neutral-700 bg-neutral-950 px-1.5 py-0.5 text-[11px] text-neutral-100 placeholder:text-neutral-500 focus:border-emerald-500 focus:outline-none"
+                          />
+                          <button
+                            type="button"
+                            data-testid={`audio-cue-add-btn-${layer.id}`}
+                            disabled={!(cueDraftByLayer[layer.id] ?? '').trim()}
+                            onClick={() => {
+                              const draft = (cueDraftByLayer[layer.id] ?? '').trim();
+                              if (!draft) return;
+                              const nextCues = upsertAudioCueMarker(meta.cueMarkers, {
+                                frame: Math.max(0, Math.round(currentFrame)),
+                                mouthShape: 'note',
+                                label: draft,
+                              });
+                              updateMeta({ cueMarkers: nextCues });
+                              setCueDraftByLayer((prev) => ({ ...prev, [layer.id]: '' }));
+                            }}
+                            title={t.animation.audioCueAddAtFrame}
+                            className="inline-flex shrink-0 items-center gap-1 rounded border border-emerald-600/60 bg-emerald-600/20 px-1.5 py-0.5 text-[10px] font-medium text-emerald-200 transition hover:bg-emerald-600/35 disabled:opacity-40"
+                          >
+                            <MessageSquarePlus className="h-3 w-3" />
+                            <span>{t.animation.audioCueAddAtFrame}</span>
+                          </button>
+                        </div>
+                      </>
+                    )}
+
+                    {(meta.cueMarkers?.length ?? 0) === 0 ? (
+                      <div className="text-[10px] text-neutral-500">{t.animation.audioCueEmpty}</div>
+                    ) : (
+                      <div className="flex max-h-24 flex-wrap gap-1 overflow-y-auto pt-0.5">
+                        {(meta.cueMarkers ?? []).map((cue) => (
+                          <span
+                            key={cue.id}
+                            data-testid={`audio-cue-chip-${cue.id}`}
+                            className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] ${
+                              cue.frame === Math.round(currentFrame)
+                                ? 'border-emerald-400/80 bg-emerald-950/70 text-emerald-100'
+                                : 'border-neutral-700/80 bg-neutral-950/80 text-neutral-200'
+                            }`}
+                          >
+                            <button
+                              type="button"
+                              onClick={() => onGoToFrame?.(cue.frame)}
+                              title={t.animation.audioCueJumpHint.replace('{n}', String(cue.frame + 1))}
+                              className="inline-flex items-center gap-1 text-left hover:text-emerald-300"
+                            >
+                              <span className="font-mono text-[9px] text-neutral-400">F{cue.frame + 1}</span>
+                              <span className="max-w-[96px] truncate font-medium">
+                                {formatAudioCueBadge(cue)}
+                              </span>
+                            </button>
+                            {editable && (
+                              <button
+                                type="button"
+                                data-testid={`audio-cue-del-${cue.id}`}
+                                onClick={() =>
+                                  updateMeta({ cueMarkers: removeAudioCueMarker(meta.cueMarkers, cue.id) })
+                                }
+                                aria-label={t.common.delete}
+                                className="text-neutral-500 hover:text-rose-400"
+                              >
+                                <X className="h-2.5 w-2.5" />
+                              </button>
+                            )}
+                          </span>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 </div>
               );

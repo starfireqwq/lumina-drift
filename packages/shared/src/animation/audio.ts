@@ -1,3 +1,25 @@
+export type AudioCueMouthShape = 'A' | 'I' | 'U' | 'E' | 'O' | 'closed' | 'note';
+
+export const AUDIO_CUE_MOUTH_SHAPES: readonly AudioCueMouthShape[] = [
+  'A',
+  'I',
+  'U',
+  'E',
+  'O',
+  'closed',
+  'note',
+];
+
+export interface AudioCueMarker {
+  id: string;
+  /** Zero-based timeline frame index */
+  frame: number;
+  /** Short dialogue syllable or note label */
+  label: string;
+  /** Optional lip-sync mouth shape reference */
+  mouthShape?: AudioCueMouthShape;
+}
+
 /**
  * Audio track timeline metadata stored on a special group layer (`layerType === 'group'` + `meta.audio`).
  * The actual audio file binary stays local in IndexedDB (never uploaded automatically to the server);
@@ -20,6 +42,8 @@ export interface AudioTrackMeta {
   volume: number;
   /** Mute switch */
   muted: boolean;
+  /** Optional lip-sync mouth shape / dialogue cue markers (pure lightweight metadata) */
+  cueMarkers?: AudioCueMarker[];
 }
 
 export interface AudioLikeLayer {
@@ -53,6 +77,110 @@ export interface AudioPlaybackWindow {
 export const MAX_AUDIO_START_FRAME = 6000;
 export const MAX_AUDIO_DURATION_SEC = 3600;
 export const DEFAULT_WAVEFORM_PEAKS = 160;
+export const MAX_WAVEFORM_PEAKS = 4096;
+export const MAX_AUDIO_CUE_MARKERS = 400;
+
+const VALID_MOUTH_SHAPES = new Set<string>(AUDIO_CUE_MOUTH_SHAPES);
+
+/** Computes dynamic waveform peak count (~1 bucket per 20ms, capped at 4,096 for long timelines). */
+export function computeRecommendedWaveformBuckets(durationSec: number): number {
+  const safeDur = Number.isFinite(durationSec) && durationSec > 0 ? durationSec : 0;
+  if (safeDur <= 0) return DEFAULT_WAVEFORM_PEAKS;
+  return Math.max(DEFAULT_WAVEFORM_PEAKS, Math.min(MAX_WAVEFORM_PEAKS, Math.ceil(safeDur / 0.02)));
+}
+
+export function normalizeAudioCueMarkers(raw: unknown): AudioCueMarker[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const out: AudioCueMarker[] = [];
+  for (let i = 0; i < raw.length && out.length < MAX_AUDIO_CUE_MARKERS; i++) {
+    const item = raw[i];
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Partial<AudioCueMarker>;
+    const frameNum = Number(obj.frame);
+    if (!Number.isFinite(frameNum)) continue;
+    const frame = Math.max(0, Math.min(MAX_AUDIO_START_FRAME, Math.round(frameNum)));
+    const mouthShape =
+      typeof obj.mouthShape === 'string' && VALID_MOUTH_SHAPES.has(obj.mouthShape)
+        ? (obj.mouthShape as AudioCueMouthShape)
+        : undefined;
+    const label = typeof obj.label === 'string' ? obj.label.trim().slice(0, 48) : '';
+    if (!label && !mouthShape) continue;
+    let id =
+      typeof obj.id === 'string' && obj.id.trim().length > 0
+        ? obj.id.trim().slice(0, 64)
+        : `cue_${frame}_${i}`;
+    while (seen.has(id)) {
+      id = `${id}_${out.length}`;
+    }
+    seen.add(id);
+    out.push({
+      id,
+      frame,
+      label,
+      ...(mouthShape ? { mouthShape } : {}),
+    });
+  }
+  out.sort((a, b) => a.frame - b.frame || a.id.localeCompare(b.id));
+  return out;
+}
+
+export function upsertAudioCueMarker(
+  markers: readonly AudioCueMarker[] | undefined,
+  input: Omit<AudioCueMarker, 'id'> & { id?: string }
+): AudioCueMarker[] {
+  const existing = normalizeAudioCueMarkers(markers ?? []);
+  const frame = Math.max(0, Math.min(MAX_AUDIO_START_FRAME, Math.round(Number(input.frame) || 0)));
+  const mouthShape =
+    input.mouthShape && VALID_MOUTH_SHAPES.has(input.mouthShape) ? input.mouthShape : undefined;
+  const label = typeof input.label === 'string' ? input.label.trim().slice(0, 48) : '';
+  if (!label && !mouthShape) return existing;
+
+  const targetId = input.id?.trim();
+  const idx = targetId
+    ? existing.findIndex((m) => m.id === targetId)
+    : existing.findIndex((m) => m.frame === frame);
+
+  if (idx >= 0) {
+    const prev = existing[idx];
+    const updated: AudioCueMarker = {
+      id: prev.id,
+      frame,
+      label: label || prev.label,
+      ...(mouthShape ? { mouthShape } : prev.mouthShape ? { mouthShape: prev.mouthShape } : {}),
+    };
+    const next = existing.slice();
+    next[idx] = updated;
+    return normalizeAudioCueMarkers(next);
+  }
+
+  const nextMarker: AudioCueMarker = {
+    id: targetId || `cue_${frame}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+    frame,
+    label,
+    ...(mouthShape ? { mouthShape } : {}),
+  };
+  return normalizeAudioCueMarkers([...existing, nextMarker]);
+}
+
+export function removeAudioCueMarker(
+  markers: readonly AudioCueMarker[] | undefined,
+  markerId: string
+): AudioCueMarker[] {
+  return normalizeAudioCueMarkers((markers ?? []).filter((m) => m.id !== markerId));
+}
+
+export function formatAudioCueBadge(marker: AudioCueMarker): string {
+  const mouth =
+    marker.mouthShape === 'closed'
+      ? '閉'
+      : marker.mouthShape === 'note' || !marker.mouthShape
+        ? ''
+        : marker.mouthShape;
+  if (mouth && marker.label) return `[${mouth}] ${marker.label}`;
+  if (mouth) return `[${mouth}]`;
+  return marker.label;
+}
 
 export function isAudioLayer(layer: AudioLikeLayer | null | undefined): boolean {
   return Boolean(layer && layer.layerType === 'group' && layer.meta?.audio);
@@ -84,6 +212,7 @@ export function normalizeAudioTrackMeta(meta: Partial<AudioTrackMeta> | null | u
   const endFrame = Number.isFinite(rawEnd)
     ? Math.max(startFrame, Math.min(MAX_AUDIO_START_FRAME, Math.round(rawEnd)))
     : undefined;
+  const cueMarkers = normalizeAudioCueMarkers(meta?.cueMarkers);
 
   return {
     localAssetId,
@@ -94,6 +223,7 @@ export function normalizeAudioTrackMeta(meta: Partial<AudioTrackMeta> | null | u
     ...(trimStartSec > 0 ? { trimStartSec } : {}),
     volume,
     muted,
+    ...(cueMarkers.length > 0 ? { cueMarkers } : {}),
   };
 }
 
@@ -177,7 +307,7 @@ export function computeWaveformPeaks(
   samples: ArrayLike<number>,
   bucketCount = DEFAULT_WAVEFORM_PEAKS
 ): number[] {
-  const count = Math.max(8, Math.min(512, Math.round(bucketCount) || DEFAULT_WAVEFORM_PEAKS));
+  const count = Math.max(8, Math.min(MAX_WAVEFORM_PEAKS, Math.round(bucketCount) || DEFAULT_WAVEFORM_PEAKS));
   const total = samples.length;
   if (total === 0) return new Array<number>(count).fill(0);
 
@@ -228,7 +358,7 @@ export function sliceWaveformPeaksForClip(
   bucketCount: number
 ): WaveformSliceResult {
   const norm = normalizeAudioTrackMeta(meta);
-  const count = Math.max(4, Math.min(512, Math.round(bucketCount) || 32));
+  const count = Math.max(4, Math.min(1024, Math.round(bucketCount) || 32));
   const effectiveGain = norm.muted ? 0 : norm.volume;
   const totalPeaks = peaks?.length ?? 0;
 

@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import {
   drawingStops, scrubStopIndex,
   AnimationEngine, AnimationTrack, MAX_FLIP_SPAN, MAX_HOLD, MAX_ONION, MAX_TIMELINE_FRAMES, ONION_MODES, OnionSkinConfig, TIMELINE_SLACK, celLayerOf, entryIndexAt, entryStart,
-  formatTimecode, parseTimecode, planBatchMoveTrackClips, planMergeTrackClips, planMoveTrackClip, planRepeatCels, planSplitTrackClip, planTrimTrackClip, removeTimelineLabel, trackClipsOf, trackLength, upsertTimelineLabel, upsertTransformKeyframe, removeTransformKeyframe, type AnimationClip, type OnionMode, type TimecodeMode,
+  formatTimecode, parseTimecode, planBatchMoveTrackClips, planMergeTrackClips, planMoveTrackClip, planRepeatCels, planSplitTrackClip, planTrimTrackClip, removeTimelineLabel, trackClipsOf, trackLength, upsertTimelineLabel, upsertTransformKeyframe, removeTransformKeyframe, moveTransformKeyframe, type AnimationClip, type OnionMode, type TimecodeMode,
 } from '../engine/AnimationEngine';
 import {
   clearLightTable,
@@ -20,22 +20,19 @@ import {
 } from '../engine/lightTable';
 import type { AudioAssetSummary } from '../engine/AudioTrackEngine';
 import {
-  BEZIER_PRESETS,
   evaluateTransformKeyframes,
-  matchBezierPreset,
   normalizeAudioTrackMeta,
   resolveAudioClipFrameRange,
   type AudioTrackMeta,
   type CelMark,
   type EvaluatedTransform,
-  type KeyframeBezierPresetId,
   type KeyframeEasing,
   type LayerModel,
   type TimelineLabel,
   type TransformKeyframe,
 } from '@atelier/shared';
 import {
-  Camera, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Clapperboard, Copy, Download, Eye, EyeOff, Film, Folder, Headphones, Lamp, Link2, ListOrdered, Loader2, MessageSquare, Minus, Music, Pause, Play, Plus,
+  Camera, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Clapperboard, ClipboardPaste, Copy, Download, Eye, EyeOff, Film, Folder, Headphones, Lamp, Link2, ListOrdered, Loader2, MessageSquare, Minus, Music, Pause, Play, Plus,
   Repeat, Repeat2, Scissors, SkipBack, SkipForward, SlidersHorizontal, TableProperties, Tag, Trash2, Users, Volume2, VolumeX, X,
 } from 'lucide-react';
 import { AtelierModal, modalButton } from './AtelierModal';
@@ -43,6 +40,7 @@ import { AtelierSwitch } from './AtelierSwitch';
 import { frameRuns } from '../engine/AnimationFrameCache';
 import { AnimationExportModal } from './AnimationExportModal';
 import { AudioWaveformCanvas } from './AudioWaveformCanvas';
+import { KeyframeCurveEditor } from './KeyframeCurveEditor';
 import { OverlayPresence } from './OverlayPresence';
 import { usePhoneLayout } from './workspace/dockStore';
 import { getUserColor } from '../utils/userColors';
@@ -355,7 +353,15 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
   // 手翻書 button drag (高速翻頁): declared with the other hooks, before the early return below
   const flipDragRef = useRef<{ pointerId: number; x: number; frames: number[]; origin: number; scrubbing: boolean } | null>(null);
   const [lightKind, setLightKind] = useState<LightTableScope['kind']>('cel');
-  const [bezierDragIdx, setBezierDragIdx] = useState<null | 1 | 2>(null);
+  const [copiedKeyframe, setCopiedKeyframe] = useState<TransformKeyframe | null>(null);
+  const [kfDrag, setKfDrag] = useState<{
+    layerId: string;
+    kind: 'layer' | 'camera';
+    fromFrame: number;
+    targetFrame: number;
+    started: boolean;
+  } | null>(null);
+  const kfSuppressClickRef = useRef(false);
   const [gridViewport, setGridViewport] = useState({ left: 0, width: 960 });
   const [showExportModal, setShowExportModal] = useState(false);
   const [celMenu, setCelMenu] = useState<{ entryId: string; folderId: string; frame: number; clipIndex: number; x: number; y: number } | null>(null);
@@ -433,6 +439,50 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
   const showLabelRow = activeLabels.length > 0;
   const activeKfs = activeLayer?.meta?.keyframes ?? [];
   const showKfRow = Boolean(activeLayer && (panel === 'keyframes' || activeKfs.length > 0));
+  const startKeyframeDiamondDrag = (
+    e: React.PointerEvent<HTMLButtonElement>,
+    layerId: string,
+    kind: 'layer' | 'camera',
+    fromFrame: number,
+    keyframes: ReadonlyArray<TransformKeyframe>
+  ) => {
+    if (e.button !== 0 || !onUpdateLayerKeyframes) return;
+    e.stopPropagation();
+    const startX = e.clientX;
+    let started = false;
+    let latestTarget = fromFrame;
+
+    const onMove = (ev: PointerEvent) => {
+      const dx = ev.clientX - startX;
+      if (!started && Math.abs(dx) < 4) return;
+      started = true;
+      latestTarget = Math.max(0, Math.min(Math.max(0, length - 1), fromFrame + Math.round(dx / CELL)));
+      setKfDrag({ layerId, kind, fromFrame, targetFrame: latestTarget, started: true });
+    };
+    const cleanup = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onCancel);
+    };
+    const onUp = () => {
+      cleanup();
+      setKfDrag(null);
+      if (started) {
+        kfSuppressClickRef.current = true;
+        if (latestTarget !== fromFrame) {
+          onUpdateLayerKeyframes(layerId, moveTransformKeyframe(keyframes, fromFrame, latestTarget));
+          engine.goTo(latestTarget);
+        }
+      }
+    };
+    const onCancel = () => {
+      cleanup();
+      setKfDrag(null);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onCancel);
+  };
   const dragging = Boolean(drag);
   useEffect(() => {
     if (!dragging) return;
@@ -1285,17 +1335,6 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
               const exactKf = kfs.find((k) => Math.round(k.frame) === time);
               const curEasing: KeyframeEasing = exactKf?.easing ?? 'easeInOut';
               const curBezier: [number, number, number, number] = exactKf?.bezier ?? [0.42, 0, 0.58, 1];
-              const activePreset: KeyframeBezierPresetId | '' = curEasing === 'cubicBezier' ? (matchBezierPreset(curBezier) ?? '') : '';
-              const presetLabel = (id: KeyframeBezierPresetId): string => {
-                switch (id) {
-                  case 'softEase': return t.animation.presetSoftEase;
-                  case 'strongEase': return t.animation.presetStrongEase;
-                  case 'decelerate': return t.animation.presetDecelerate;
-                  case 'accelerate': return t.animation.presetAccelerate;
-                  case 'softOvershoot': return t.animation.presetSoftOvershoot;
-                  case 'strongOvershoot': return t.animation.presetStrongOvershoot;
-                }
-              };
               const commitKf = (patch: Partial<TransformKeyframe>) => {
                 const nextKf: TransformKeyframe = {
                   frame: time,
@@ -1312,6 +1351,32 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
                   ...patch,
                 };
                 onUpdateLayerKeyframes(activeLayer.id, upsertTransformKeyframe(kfs, nextKf));
+              };
+              const handleCopyKf = () => {
+                setCopiedKeyframe({
+                  frame: time,
+                  x: exactKf?.x ?? Math.round(curEval.x),
+                  y: exactKf?.y ?? Math.round(curEval.y),
+                  scaleX: exactKf?.scaleX ?? curEval.scaleX,
+                  scaleY: exactKf?.scaleY ?? curEval.scaleY,
+                  rotation: exactKf?.rotation ?? curEval.rotation,
+                  pivotX: exactKf?.pivotX ?? Math.round(curEval.pivotX),
+                  pivotY: exactKf?.pivotY ?? Math.round(curEval.pivotY),
+                  opacity: exactKf?.opacity ?? curEval.opacity,
+                  easing: curEasing,
+                  ...(curEasing === 'cubicBezier' ? { bezier: [...curBezier] as [number, number, number, number] } : {}),
+                });
+              };
+              const handlePasteKf = () => {
+                if (!copiedKeyframe) return;
+                onUpdateLayerKeyframes(
+                  activeLayer.id,
+                  upsertTransformKeyframe(kfs, {
+                    ...copiedKeyframe,
+                    frame: time,
+                    ...(copiedKeyframe.bezier ? { bezier: [...copiedKeyframe.bezier] as [number, number, number, number] } : {}),
+                  })
+                );
               };
               const numBox = (
                 label: string,
@@ -1337,20 +1402,6 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
                   />
                 </label>
               );
-              // Expanded Y range [-0.6, 1.6] so overshoot presets render completely without clipping
-              const BEZ_Y_MIN = -0.6;
-              const BEZ_Y_MAX = 1.6;
-              const BEZ_Y_SPAN = BEZ_Y_MAX - BEZ_Y_MIN;
-              const updateBezierPoint = (svg: SVGSVGElement, clientX: number, clientY: number, idx: 1 | 2) => {
-                const rect = svg.getBoundingClientRect();
-                const nx = Math.max(0, Math.min(1, Number((((clientX - rect.left - 4) / Math.max(1, rect.width - 8))).toFixed(2))));
-                const ny = Math.max(BEZ_Y_MIN, Math.min(BEZ_Y_MAX, Number((BEZ_Y_MAX - ((clientY - rect.top - 4) / Math.max(1, rect.height - 8)) * BEZ_Y_SPAN).toFixed(2))));
-                const b: [number, number, number, number] = [...curBezier];
-                if (idx === 1) { b[0] = nx; b[1] = ny; } else { b[2] = nx; b[3] = ny; }
-                commitKf({ easing: 'cubicBezier', bezier: b });
-              };
-              const mapX = (u: number) => 4 + u * 48;
-              const mapY = (v: number) => 4 + ((BEZ_Y_MAX - Math.max(BEZ_Y_MIN, Math.min(BEZ_Y_MAX, v))) / BEZ_Y_SPAN) * 48;
               return (
                 <>
                   <span className="shrink-0 truncate max-w-[84px] text-[10px] font-semibold text-indigo-300">{activeLayer.name}</span>
@@ -1377,6 +1428,25 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
                     className={iconBtn}
                   >
                     {t.animation.keyframeReset}
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="keyframe-copy-btn"
+                    onClick={handleCopyKf}
+                    title={t.animation.keyframeCopy}
+                    className={iconBtn}
+                  >
+                    <Copy className="h-3 w-3" />{t.animation.keyframeCopy}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!copiedKeyframe}
+                    data-testid="keyframe-paste-btn"
+                    onClick={handlePasteKf}
+                    title={t.animation.keyframePaste}
+                    className={iconBtn}
+                  >
+                    <ClipboardPaste className="h-3 w-3" />{t.animation.keyframePaste}
                   </button>
                   {onToggleKeyframeHandles && (
                     <button
@@ -1409,78 +1479,13 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
                   {numBox(t.animation.keyframeOpacity, curEval.opacity * 100, 5, (pct) => commitKf({ opacity: Math.max(0, Math.min(1, pct / 100)) }), { min: 0, max: 100, testId: 'keyframe-opacity-input' })}
                   {numBox(t.animation.keyframePivotX, curEval.pivotX, 4, (v) => commitKf({ pivotX: v }), { testId: 'keyframe-pivot-x-input' })}
                   {numBox(t.animation.keyframePivotY, curEval.pivotY, 4, (v) => commitKf({ pivotY: v }), { testId: 'keyframe-pivot-y-input' })}
-                  <label className="flex shrink-0 items-center gap-1 text-[10px] text-neutral-400">
-                    <span className="whitespace-nowrap">{t.animation.keyframeEasing}</span>
-                    <select
-                      value={curEasing}
-                      data-testid="keyframe-easing-select"
-                      onChange={(e) => commitKf({ easing: e.target.value as KeyframeEasing })}
-                      className="h-6 rounded border border-neutral-700 bg-neutral-900 px-1 text-[10px] text-white outline-none"
-                    >
-                      <option value="linear">{t.animation.easingLinear}</option>
-                      <option value="easeIn">{t.animation.easingEaseIn}</option>
-                      <option value="easeOut">{t.animation.easingEaseOut}</option>
-                      <option value="easeInOut">{t.animation.easingEaseInOut}</option>
-                      <option value="step">{t.animation.easingStep}</option>
-                      <option value="cubicBezier">{t.animation.easingBezier}</option>
-                    </select>
-                  </label>
-                  <label className="flex shrink-0 items-center gap-1 text-[10px] text-neutral-400">
-                    <span className="whitespace-nowrap">{t.animation.keyframePreset}</span>
-                    <select
-                      value={activePreset}
-                      data-testid="keyframe-preset-select"
-                      onChange={(e) => {
-                        const preset = BEZIER_PRESETS.find((p) => p.id === e.target.value);
-                        if (preset) commitKf({ easing: 'cubicBezier', bezier: [...preset.bezier] });
-                      }}
-                      className="h-6 rounded border border-neutral-700 bg-neutral-900 px-1 text-[10px] text-white outline-none"
-                    >
-                      <option value="">{t.animation.presetCustom}</option>
-                      {BEZIER_PRESETS.map((p) => (
-                        <option key={p.id} value={p.id}>{presetLabel(p.id)}</option>
-                      ))}
-                    </select>
-                  </label>
-                  {curEasing === 'cubicBezier' && (
-                    <div className="relative flex shrink-0 items-center gap-1 rounded border border-neutral-700 bg-neutral-900/90 px-1.5 py-0.5" title={t.animation.keyframeBezierHint}>
-                      <svg
-                        width={56}
-                        height={56}
-                        viewBox="0 0 56 56"
-                        data-testid="keyframe-bezier-svg"
-                        className="h-7 w-7 cursor-crosshair touch-none overflow-visible"
-                        onPointerMove={(e) => { if (bezierDragIdx) updateBezierPoint(e.currentTarget, e.clientX, e.clientY, bezierDragIdx); }}
-                        onPointerUp={() => setBezierDragIdx(null)}
-                        onPointerCancel={() => setBezierDragIdx(null)}
-                      >
-                        <rect
-                          x={mapX(0)}
-                          y={mapY(1)}
-                          width={mapX(1) - mapX(0)}
-                          height={mapY(0) - mapY(1)}
-                          fill="none"
-                          stroke="#374151"
-                          strokeWidth="0.75"
-                          strokeDasharray="2 2"
-                        />
-                        <line x1={mapX(0)} y1={mapY(0)} x2={mapX(1)} y2={mapY(1)} stroke="#4b5563" strokeWidth="1" strokeDasharray="2 2" />
-                        <line x1={mapX(0)} y1={mapY(0)} x2={mapX(curBezier[0])} y2={mapY(curBezier[1])} stroke="#818cf8" strokeWidth="1" />
-                        <line x1={mapX(1)} y1={mapY(1)} x2={mapX(curBezier[2])} y2={mapY(curBezier[3])} stroke="#34d399" strokeWidth="1" />
-                        <path
-                          d={`M ${mapX(0)} ${mapY(0)} C ${mapX(curBezier[0])} ${mapY(curBezier[1])}, ${mapX(curBezier[2])} ${mapY(curBezier[3])}, ${mapX(1)} ${mapY(1)}`}
-                          fill="none"
-                          stroke="#f59e0b"
-                          strokeWidth="2"
-                        />
-                        <circle cx={mapX(curBezier[0])} cy={mapY(curBezier[1])} r={4.5} fill="#818cf8" stroke="#fff" strokeWidth="1"
-                          onPointerDown={(e) => { e.stopPropagation(); setBezierDragIdx(1); try { (e.currentTarget.ownerSVGElement as SVGSVGElement)?.setPointerCapture(e.pointerId); } catch {} }} />
-                        <circle cx={mapX(curBezier[2])} cy={mapY(curBezier[3])} r={4.5} fill="#34d399" stroke="#fff" strokeWidth="1"
-                          onPointerDown={(e) => { e.stopPropagation(); setBezierDragIdx(2); try { (e.currentTarget.ownerSVGElement as SVGSVGElement)?.setPointerCapture(e.pointerId); } catch {} }} />
-                      </svg>
-                      <span className="font-mono text-[9px] text-neutral-300">{curBezier.map((v) => v.toFixed(2)).join(',')}</span>
-                    </div>
-                  )}
+                  <KeyframeCurveEditor
+                    mode="compact"
+                    testIdPrefix="keyframe"
+                    easing={curEasing}
+                    bezier={curBezier}
+                    onChange={({ easing, bezier }) => commitKf({ easing, bezier })}
+                  />
                   <button type="button" onClick={() => setPanel(null)} className={`${iconBtn} ml-auto`}>{t.common.done}</button>
                 </>
               );
@@ -1757,20 +1762,54 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
                   >
                     {activeKfs
                       .filter((k) => k.frame >= visFrameStart && k.frame <= visFrameEnd)
-                      .map((k) => (
-                        <button
-                          key={k.frame}
-                          type="button"
-                          onClick={(e) => { e.stopPropagation(); engine.goTo(k.frame); setPanel('keyframes'); }}
-                          title={`#${k.frame + 1} (${k.easing})`}
-                          style={{ left: k.frame * CELL + CELL / 2 }}
-                          className={`absolute top-1/2 -translate-x-1/2 -translate-y-1/2 text-[11px] leading-none transition-transform hover:scale-125 ${
-                            Math.round(k.frame) === time ? 'text-amber-300 scale-125' : 'text-indigo-400'
-                          }`}
-                        >
-                          ◆
-                        </button>
-                      ))}
+                      .map((k) => {
+                        const isDraggingThis =
+                          kfDrag?.started &&
+                          kfDrag.kind === 'layer' &&
+                          kfDrag.layerId === activeLayer!.id &&
+                          kfDrag.fromFrame === k.frame;
+                        return (
+                          <button
+                            key={k.frame}
+                            type="button"
+                            data-testid={`layer-kf-diamond-${k.frame}`}
+                            onPointerDown={(e) =>
+                              startKeyframeDiamondDrag(e, activeLayer!.id, 'layer', k.frame, activeKfs)
+                            }
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              if (kfSuppressClickRef.current) {
+                                kfSuppressClickRef.current = false;
+                                return;
+                              }
+                              engine.goTo(k.frame);
+                              setPanel('keyframes');
+                            }}
+                            title={`#${k.frame + 1} (${k.easing}) · ${t.animation.keyframeDragMoveHint}`}
+                            style={{ left: k.frame * CELL + CELL / 2 }}
+                            className={`absolute top-1/2 -translate-x-1/2 -translate-y-1/2 text-[11px] leading-none transition-transform hover:scale-125 cursor-ew-resize touch-none ${
+                              isDraggingThis
+                                ? 'text-indigo-400/35'
+                                : Math.round(k.frame) === time
+                                ? 'text-amber-300 scale-125'
+                                : 'text-indigo-400'
+                            }`}
+                          >
+                            ◆
+                          </button>
+                        );
+                      })}
+                    {kfDrag?.started && kfDrag.kind === 'layer' && kfDrag.layerId === activeLayer!.id && (
+                      <div
+                        className="pointer-events-none absolute top-1/2 z-20 flex -translate-x-1/2 -translate-y-1/2 items-center gap-0.5"
+                        style={{ left: kfDrag.targetFrame * CELL + CELL / 2 }}
+                      >
+                        <span className="text-[12px] leading-none text-amber-300 drop-shadow">◆</span>
+                        <span className="rounded bg-amber-500/90 px-1 text-[8px] font-bold text-neutral-950">
+                          #{kfDrag.targetFrame + 1}
+                        </span>
+                      </div>
+                    )}
                   </div>
                 </div>
               )}
@@ -2086,6 +2125,65 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
                       <Camera className="h-3 w-3 shrink-0" />
                       <span className="truncate">{t.animation.cameraTrack}</span>
                     </button>
+                    {onUpdateLayerKeyframes && (
+                      <>
+                        <button
+                          type="button"
+                          data-testid="camera-kf-copy-btn"
+                          onClick={() => {
+                            const camKfs = cameraLayer.meta?.keyframes ?? [];
+                            const exact = camKfs.find((k) => Math.round(k.frame) === time);
+                            if (exact) {
+                              setCopiedKeyframe({
+                                ...exact,
+                                ...(exact.bezier ? { bezier: [...exact.bezier] as [number, number, number, number] } : {}),
+                              });
+                            } else {
+                              const ev = evaluateTransformKeyframes(camKfs, time, canvasWidth / 2, canvasHeight / 2);
+                              setCopiedKeyframe({
+                                frame: time,
+                                x: Math.round(ev.x),
+                                y: Math.round(ev.y),
+                                scaleX: ev.scaleX,
+                                scaleY: ev.scaleY,
+                                rotation: ev.rotation,
+                                pivotX: canvasWidth / 2,
+                                pivotY: canvasHeight / 2,
+                                opacity: 1,
+                                easing: 'easeInOut',
+                              });
+                            }
+                          }}
+                          title={t.animation.keyframeCopy}
+                          className="shrink-0 rounded p-0.5 text-neutral-400 hover:bg-sky-500/20 hover:text-sky-200"
+                        >
+                          <Copy className="h-2.5 w-2.5" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={!copiedKeyframe}
+                          data-testid="camera-kf-paste-btn"
+                          onClick={() => {
+                            if (!copiedKeyframe) return;
+                            const camKfs = cameraLayer.meta?.keyframes ?? [];
+                            onUpdateLayerKeyframes(
+                              cameraLayer.id,
+                              upsertTransformKeyframe(camKfs, {
+                                ...copiedKeyframe,
+                                frame: time,
+                                ...(copiedKeyframe.bezier
+                                  ? { bezier: [...copiedKeyframe.bezier] as [number, number, number, number] }
+                                  : {}),
+                              })
+                            );
+                          }}
+                          title={t.animation.keyframePaste}
+                          className="shrink-0 rounded p-0.5 text-neutral-400 hover:bg-sky-500/20 hover:text-sky-200 disabled:opacity-35"
+                        >
+                          <ClipboardPaste className="h-2.5 w-2.5" />
+                        </button>
+                      </>
+                    )}
                     {onToggleCameraPreview && (
                       <button
                         type="button"
@@ -2106,20 +2204,58 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
                       engine.goTo(f);
                     }}
                   >
-                    {(cameraLayer.meta.keyframes ?? []).map((kf) => (
-                      <button
-                        key={`cam-kf-${kf.frame}`}
-                        type="button"
-                        title={`#${kf.frame + 1}`}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          engine.goTo(kf.frame);
-                          onToggleCameraWindow?.();
-                        }}
-                        className="absolute top-1/2 h-3 w-3 -translate-x-1/2 -translate-y-1/2 rotate-45 border border-white bg-sky-400 shadow transition hover:scale-125"
-                        style={{ left: kf.frame * CELL + CELL / 2 }}
-                      />
-                    ))}
+                    {(cameraLayer.meta.keyframes ?? []).map((kf) => {
+                      const isDraggingThis =
+                        kfDrag?.started &&
+                        kfDrag.kind === 'camera' &&
+                        kfDrag.layerId === cameraLayer.id &&
+                        kfDrag.fromFrame === kf.frame;
+                      return (
+                        <button
+                          key={`cam-kf-${kf.frame}`}
+                          type="button"
+                          data-testid={`camera-kf-diamond-${kf.frame}`}
+                          title={`#${kf.frame + 1} (${kf.easing}) · ${t.animation.keyframeDragMoveHint}`}
+                          onPointerDown={(e) =>
+                            startKeyframeDiamondDrag(
+                              e,
+                              cameraLayer.id,
+                              'camera',
+                              kf.frame,
+                              cameraLayer.meta?.keyframes ?? []
+                            )
+                          }
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            if (kfSuppressClickRef.current) {
+                              kfSuppressClickRef.current = false;
+                              return;
+                            }
+                            engine.goTo(kf.frame);
+                            onToggleCameraWindow?.();
+                          }}
+                          className={`absolute top-1/2 h-3 w-3 -translate-x-1/2 -translate-y-1/2 rotate-45 border border-white shadow transition hover:scale-125 cursor-ew-resize touch-none ${
+                            isDraggingThis
+                              ? 'bg-sky-400/35'
+                              : Math.round(kf.frame) === time
+                              ? 'bg-amber-300 scale-110'
+                              : 'bg-sky-400'
+                          }`}
+                          style={{ left: kf.frame * CELL + CELL / 2 }}
+                        />
+                      );
+                    })}
+                    {kfDrag?.started && kfDrag.kind === 'camera' && kfDrag.layerId === cameraLayer.id && (
+                      <div
+                        className="pointer-events-none absolute top-1/2 z-20 flex -translate-x-1/2 -translate-y-1/2 items-center gap-1"
+                        style={{ left: kfDrag.targetFrame * CELL + CELL / 2 }}
+                      >
+                        <span className="h-3 w-3 rotate-45 border border-white bg-amber-300 shadow" />
+                        <span className="rounded bg-sky-400 px-1 text-[8px] font-bold text-neutral-950">
+                          #{kfDrag.targetFrame + 1}
+                        </span>
+                      </div>
+                    )}
                   </div>
                 </div>
               )}
@@ -2239,6 +2375,7 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
                             widthPx={Math.max(20, widthPx - 8)}
                             heightPx={26}
                             playheadProgress={playheadProgress}
+                            onSelectCueMarker={(marker) => engine.goTo(marker.frame)}
                             testId={`timeline-audio-waveform-${audLayer.id}`}
                           />
                         ) : (

@@ -10588,6 +10588,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                         open={xsheetOpen}
                         onClose={() => setXsheetOpen(false)}
                         tracks={animTracks}
+                        audioLayers={audioLayers}
                         activeFolderId={animFolder?.id ?? null}
                         currentFrame={animFrame}
                         totalFrames={animTimelineLength}
@@ -10595,6 +10596,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                         labels={animFolder?.meta?.animation?.labels}
                         editableEntryIds={new Set(animTracks.flatMap((tr) => tr.entries).filter((e) => { const l = layers.find((x) => x.id === e.id); return Boolean(l && canManageLayer(l)); }).map((e) => e.id))}
                         onSelectCell={selectAnimationCell}
+                        onGoToFrame={(f) => animationEngine?.goTo(f)}
                         onUpdateCelMeta={updateAnimationCelMeta}
                         onRenameInOrder={renameAnimationCelsInOrder}
                         canvasTitle={canvas.title}
@@ -10663,6 +10665,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                         onCreateAudioTrack={(name, meta) => void createAudioTrack(name, meta)}
                         onUpdateAudioTrack={updateAudioTrack}
                         onDeleteAudioTrack={(id) => void deleteAudioTrack(id)}
+                        onGoToFrame={(f) => animationEngine?.goTo(f)}
                       />
                     </Suspense>
                   )}

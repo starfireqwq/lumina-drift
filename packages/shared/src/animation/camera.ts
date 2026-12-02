@@ -307,3 +307,127 @@ export function sampleCameraMotionPath(
     };
   });
 }
+
+export type CameraMotionPresetId = 'zoomIn' | 'zoomOut' | 'pan' | 'shake';
+
+export interface CameraMotionPresetOptions {
+  preset: CameraMotionPresetId;
+  startFrame: number;
+  durationFrames: number;
+  /** Peak pixel offset for `shake` preset (default 18px) */
+  shakeAmplitude?: number;
+  existingKeyframes?: ReadonlyArray<TransformKeyframe> | null;
+  meta: CameraFrameMeta;
+  canvasWidth: number;
+  canvasHeight: number;
+}
+
+/**
+ * Generates 2..5 camera keyframes starting from `startFrame` for one-click motion presets
+ * (Zoom In, Zoom Out, Horizontal Pan, Camera Shake), merging cleanly with existing keyframes.
+ */
+export function buildCameraMotionPresetKeyframes(opts: CameraMotionPresetOptions): TransformKeyframe[] {
+  const start = Math.max(0, Math.round(opts.startFrame));
+  const duration = Math.max(2, Math.min(600, Math.round(opts.durationFrames || 24)));
+  const evaluated = evaluateCameraFrame(
+    opts.meta,
+    opts.existingKeyframes,
+    start,
+    opts.canvasWidth,
+    opts.canvasHeight
+  );
+  const baseX = Math.round(evaluated.transform.x);
+  const baseY = Math.round(evaluated.transform.y);
+  const baseScale = Math.round(evaluated.scaleX * 1000) / 1000;
+  const baseRot = evaluated.rotation;
+  const pivotX = opts.canvasWidth / 2;
+  const pivotY = opts.canvasHeight / 2;
+
+  const makeKf = (
+    frame: number,
+    patch: Partial<TransformKeyframe>
+  ): TransformKeyframe => ({
+    frame: Math.max(0, Math.round(frame)),
+    x: baseX,
+    y: baseY,
+    scaleX: baseScale,
+    scaleY: baseScale,
+    rotation: baseRot,
+    pivotX,
+    pivotY,
+    opacity: 1,
+    easing: 'cubicBezier',
+    bezier: [0.37, 0, 0.63, 1],
+    ...patch,
+  });
+
+  const generated: TransformKeyframe[] = [];
+  if (opts.preset === 'zoomIn') {
+    const endScale = Math.max(CAMERA_MIN_SCALE, Math.min(CAMERA_MAX_SCALE, Math.round(baseScale * 0.72 * 1000) / 1000));
+    generated.push(
+      makeKf(start, { easing: 'cubicBezier', bezier: [0.37, 0, 0.63, 1] }),
+      makeKf(start + duration, { scaleX: endScale, scaleY: endScale, easing: 'easeOut' })
+    );
+  } else if (opts.preset === 'zoomOut') {
+    const endScale = Math.max(CAMERA_MIN_SCALE, Math.min(CAMERA_MAX_SCALE, Math.round(baseScale * 1.35 * 1000) / 1000));
+    generated.push(
+      makeKf(start, { easing: 'cubicBezier', bezier: [0.16, 1, 0.3, 1] }),
+      makeKf(start + duration, { scaleX: endScale, scaleY: endScale, easing: 'easeOut' })
+    );
+  } else if (opts.preset === 'pan') {
+    const panDist = Math.max(40, Math.round(opts.meta.width * 0.25));
+    generated.push(
+      makeKf(start, { easing: 'cubicBezier', bezier: [0.37, 0, 0.63, 1] }),
+      makeKf(start + duration, { x: baseX + panDist, easing: 'easeOut' })
+    );
+  } else {
+    // Camera Shake: 5 keyframes with damped alternating offsets + slight roll returning to rest
+    const amp = Math.max(2, Math.min(200, Math.round(opts.shakeAmplitude ?? 18)));
+    const span = Math.max(4, duration);
+    const f1 = start + Math.max(1, Math.round(span * 0.22));
+    const f2 = start + Math.max(2, Math.round(span * 0.48));
+    const f3 = start + Math.max(3, Math.round(span * 0.74));
+    const f4 = start + Math.max(4, span);
+    const deg = (d: number) => (d * Math.PI) / 180;
+    generated.push(
+      makeKf(start, { easing: 'linear', bezier: undefined }),
+      makeKf(f1, {
+        x: Math.round(baseX + amp),
+        y: Math.round(baseY - amp * 0.65),
+        rotation: baseRot + deg(1.5),
+        easing: 'linear',
+        bezier: undefined,
+      }),
+      makeKf(f2, {
+        x: Math.round(baseX - amp * 0.85),
+        y: Math.round(baseY + amp * 0.55),
+        rotation: baseRot - deg(1.2),
+        easing: 'linear',
+        bezier: undefined,
+      }),
+      makeKf(f3, {
+        x: Math.round(baseX + amp * 0.45),
+        y: Math.round(baseY - amp * 0.35),
+        rotation: baseRot + deg(0.6),
+        easing: 'easeOut',
+        bezier: undefined,
+      }),
+      makeKf(f4, {
+        x: baseX,
+        y: baseY,
+        rotation: baseRot,
+        easing: 'easeOut',
+        bezier: undefined,
+      })
+    );
+  }
+
+  const byFrame = new Map<number, TransformKeyframe>();
+  for (const k of opts.existingKeyframes ?? []) {
+    byFrame.set(Math.round(k.frame), { ...k, frame: Math.round(k.frame) });
+  }
+  for (const k of generated) {
+    byFrame.set(Math.round(k.frame), k);
+  }
+  return [...byFrame.values()].sort((a, b) => a.frame - b.frame);
+}

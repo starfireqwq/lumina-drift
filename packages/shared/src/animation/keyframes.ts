@@ -148,6 +148,65 @@ export function evaluateEasing(t: number, easing: KeyframeEasing, bezier?: [numb
   }
 }
 
+export interface EasingCurveSample {
+  t: number;
+  value: number;
+  speed: number;
+}
+
+/**
+ * Symmetrically flips a cubic-bezier curve (ease-in <-> ease-out):
+ * `[x1, y1, x2, y2]` -> `[1 - x2, 1 - y2, 1 - x1, 1 - y1]`.
+ */
+export function flipCubicBezier(
+  bezier: Readonly<[number, number, number, number]>
+): [number, number, number, number] {
+  const clampX = (v: number) => Math.max(0, Math.min(1, Math.round(v * 100) / 100));
+  const clampY = (v: number) => Math.max(-0.6, Math.min(1.6, Math.round(v * 100) / 100));
+  return [
+    clampX(1 - bezier[2]),
+    clampY(1 - bezier[3]),
+    clampX(1 - bezier[0]),
+    clampY(1 - bezier[1]),
+  ];
+}
+
+/**
+ * Samples both position progress and instantaneous speed (|dy/dt|) across `t in [0, 1]`
+ * for graph-editor visualization.
+ */
+export function sampleEasingCurveAndSpeed(
+  easing: KeyframeEasing,
+  bezier?: [number, number, number, number],
+  samples = 48
+): { points: EasingCurveSample[]; maxSpeed: number } {
+  const count = Math.max(8, Math.min(256, Math.round(samples)));
+  const h = 1 / (count * 4);
+  const points: EasingCurveSample[] = [];
+  let maxSpeed = 0;
+
+  for (let i = 0; i <= count; i++) {
+    const t = i / count;
+    const value = evaluateEasing(t, easing, bezier);
+    let speed = 0;
+    if (easing === 'step') {
+      speed = 0;
+    } else {
+      const t0 = Math.max(0, t - h);
+      const t1 = Math.min(1, t + h);
+      const dt = Math.max(1e-5, t1 - t0);
+      const v0 = evaluateEasing(t0, easing, bezier);
+      const v1 = evaluateEasing(t1, easing, bezier);
+      speed = Math.abs((v1 - v0) / dt);
+      if (!Number.isFinite(speed)) speed = 0;
+      speed = Math.min(12, speed);
+    }
+    if (speed > maxSpeed) maxSpeed = speed;
+    points.push({ t, value, speed });
+  }
+  return { points, maxSpeed };
+}
+
 const clampKeyframeOpacity = (v: number | undefined): number =>
   v === undefined || !Number.isFinite(v) ? 1 : Math.max(0, Math.min(1, v));
 

@@ -1,6 +1,11 @@
 import React, { useEffect, useMemo, useRef } from 'react';
 import { Download, Hash, TableProperties, X } from 'lucide-react';
-import type { CelMark, TimelineLabel } from '@atelier/shared';
+import {
+  formatAudioCueBadge,
+  type CelMark,
+  type LayerModel,
+  type TimelineLabel,
+} from '@atelier/shared';
 import { useI18n } from '../context/I18nContext';
 import {
   type AnimationTrack,
@@ -13,6 +18,7 @@ export interface XSheetDrawerProps {
   open: boolean;
   onClose: () => void;
   tracks: AnimationTrack[];
+  audioLayers?: LayerModel[];
   activeFolderId: string | null;
   currentFrame: number;
   totalFrames: number;
@@ -20,6 +26,7 @@ export interface XSheetDrawerProps {
   labels?: TimelineLabel[];
   editableEntryIds: Set<string>;
   onSelectCell: (folderId: string, frame: number) => void;
+  onGoToFrame?: (frame: number) => void;
   onUpdateCelMeta: (entryId: string, patch: { mark?: CelMark | null; note?: string | null }) => void;
   onRenameInOrder: (folderId: string) => void;
   canvasTitle?: string;
@@ -29,6 +36,7 @@ export const XSheetDrawer: React.FC<XSheetDrawerProps> = ({
   open,
   onClose,
   tracks,
+  audioLayers,
   activeFolderId,
   currentFrame,
   totalFrames,
@@ -36,6 +44,7 @@ export const XSheetDrawer: React.FC<XSheetDrawerProps> = ({
   labels,
   editableEntryIds,
   onSelectCell,
+  onGoToFrame,
   onUpdateCelMeta,
   onRenameInOrder,
   canvasTitle,
@@ -49,6 +58,24 @@ export const XSheetDrawer: React.FC<XSheetDrawerProps> = ({
     () => buildXSheetRows(tracks, effectiveTotal, fps, labels),
     [tracks, effectiveTotal, fps, labels],
   );
+
+  const audioCuesByFrame = useMemo(() => {
+    const map = new Map<number, string[]>();
+    if (!audioLayers?.length) return map;
+    for (const layer of audioLayers) {
+      const cues = layer.meta?.audio?.cueMarkers;
+      if (!cues?.length) continue;
+      for (const cue of cues) {
+        const badge = formatAudioCueBadge(cue);
+        if (!badge) continue;
+        const list = map.get(cue.frame) ?? [];
+        list.push(badge);
+        map.set(cue.frame, list);
+      }
+    }
+    return map;
+  }, [audioLayers]);
+  const showAudioCueCol = Boolean(audioLayers && audioLayers.length > 0);
 
   useEffect(() => {
     if (!open) return;
@@ -130,6 +157,14 @@ export const XSheetDrawer: React.FC<XSheetDrawerProps> = ({
                 <th className="w-10 border-r border-neutral-800 px-1.5 py-1.5 text-right">{xs.frameCol}</th>
                 <th className="w-12 border-r border-neutral-800 px-1.5 py-1.5 text-center">{xs.timeCol}</th>
                 <th className="w-20 border-r border-neutral-800 px-1.5 py-1.5 text-left">{xs.markerCol}</th>
+                {showAudioCueCol && (
+                  <th
+                    data-testid="xsheet-audio-cue-header"
+                    className="w-24 border-r border-neutral-800 px-1.5 py-1.5 text-left text-emerald-300"
+                  >
+                    {xs.audioCueCol}
+                  </th>
+                )}
                 {tracks.map((tr) => (
                   <th
                     key={tr.folderId}
@@ -173,6 +208,20 @@ export const XSheetDrawer: React.FC<XSheetDrawerProps> = ({
                     <td className="max-w-[80px] truncate border-r border-neutral-800 px-1.5 py-1 font-sans text-[10px] text-amber-300">
                       {row.markerText ?? ''}
                     </td>
+                    {showAudioCueCol && (() => {
+                      const cues = audioCuesByFrame.get(row.frame);
+                      const text = cues?.join(' · ') ?? '';
+                      return (
+                        <td
+                          data-testid={`xsheet-audio-cue-${row.frame}`}
+                          onClick={() => onGoToFrame?.(row.frame)}
+                          title={text || undefined}
+                          className="max-w-[96px] cursor-pointer truncate border-r border-neutral-800 px-1.5 py-1 font-sans text-[10px] text-emerald-300 hover:bg-neutral-800/70"
+                        >
+                          {text}
+                        </td>
+                      );
+                    })()}
                     {row.cells.map((cell) => {
                       const canEdit = Boolean(cell.entryId && editableEntryIds.has(cell.entryId));
                       return (

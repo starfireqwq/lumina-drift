@@ -1,12 +1,15 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
   CAMERA_MAX_SCALE,
   CAMERA_MIN_SCALE,
   CameraFrameMeta,
+  CameraMotionPresetId,
+  KeyframeEasing,
   LayerModel,
   MAX_CAMERA_DIM,
   MIN_CAMERA_DIM,
   TransformKeyframe,
+  buildCameraMotionPresetKeyframes,
   evaluateCameraFrame,
 } from '@atelier/shared';
 import {
@@ -18,6 +21,7 @@ import {
   EyeOff,
   Plus,
   RotateCcw,
+  Sparkles,
   Trash2,
 } from 'lucide-react';
 import { useI18n } from '../context/I18nContext';
@@ -26,6 +30,7 @@ import {
   removeTransformKeyframe,
   upsertTransformKeyframe,
 } from '../engine/AnimationEngine';
+import { KeyframeCurveEditor } from './KeyframeCurveEditor';
 import { ToolWindow } from './workspace/ToolWindow';
 
 export interface CameraToolWindowProps {
@@ -65,6 +70,9 @@ export const CameraToolWindow: React.FC<CameraToolWindowProps> = ({
   onGoToFrame,
 }) => {
   const { t } = useI18n();
+  const [presetDuration, setPresetDuration] = useState(24);
+  const [shakeAmplitude, setShakeAmplitude] = useState(18);
+  const [curveOpen, setCurveOpen] = useState(true);
   if (!open) return null;
 
   const meta = cameraLayer?.meta?.camera ?? null;
@@ -72,17 +80,29 @@ export const CameraToolWindow: React.FC<CameraToolWindowProps> = ({
   const evaluated = meta
     ? evaluateCameraFrame(meta, keyframes, currentFrame, canvasWidth, canvasHeight)
     : null;
-  const hasKeyAtCurrent = keyframes.some((k) => Math.round(k.frame) === Math.round(currentFrame));
+  const currentKf = keyframes.find((k) => Math.round(k.frame) === Math.round(currentFrame)) ?? null;
+  const hasKeyAtCurrent = Boolean(currentKf);
   const prevKf = adjacentKeyframeFrame(keyframes, currentFrame, -1);
   const nextKf = adjacentKeyframeFrame(keyframes, currentFrame, 1);
 
-  const commitTransform = (patch: Partial<{ x: number; y: number; scale: number; rotationDeg: number }>) => {
+  const commitTransform = (
+    patch: Partial<{
+      x: number;
+      y: number;
+      scale: number;
+      rotationDeg: number;
+      easing: KeyframeEasing;
+      bezier: [number, number, number, number];
+    }>
+  ) => {
     if (!evaluated || !canEdit) return;
-    const prev = keyframes.find((k) => Math.round(k.frame) === Math.round(currentFrame));
+    const prev = currentKf;
     const scale =
       patch.scale !== undefined
         ? Math.max(CAMERA_MIN_SCALE, Math.min(CAMERA_MAX_SCALE, patch.scale))
         : evaluated.scaleX;
+    const nextEasing: KeyframeEasing = patch.easing ?? prev?.easing ?? 'easeInOut';
+    const nextBezier = patch.bezier ?? prev?.bezier;
     const kf: TransformKeyframe = {
       frame: Math.round(currentFrame),
       x: patch.x !== undefined ? patch.x : evaluated.transform.x,
@@ -93,10 +113,25 @@ export const CameraToolWindow: React.FC<CameraToolWindowProps> = ({
       pivotX: canvasWidth / 2,
       pivotY: canvasHeight / 2,
       opacity: 1,
-      easing: prev?.easing ?? 'easeInOut',
-      ...(prev?.bezier ? { bezier: prev.bezier } : {}),
+      easing: nextEasing,
+      ...(nextBezier ? { bezier: nextBezier } : {}),
     };
     onUpdateCameraKeyframes(upsertTransformKeyframe(keyframes, kf));
+  };
+
+  const applyMotionPreset = (preset: CameraMotionPresetId) => {
+    if (!meta || !canEdit) return;
+    const next = buildCameraMotionPresetKeyframes({
+      preset,
+      startFrame: currentFrame,
+      durationFrames: preset === 'shake' ? Math.min(presetDuration, 16) : presetDuration,
+      shakeAmplitude,
+      existingKeyframes: keyframes,
+      meta,
+      canvasWidth,
+      canvasHeight,
+    });
+    onUpdateCameraKeyframes(next);
   };
 
   const applyPresetSize = (aspectW: number, aspectH: number) => {
@@ -133,10 +168,10 @@ export const CameraToolWindow: React.FC<CameraToolWindowProps> = ({
       title={t.animation.camera}
       icon={<Camera className="h-3.5 w-3.5 text-sky-400" />}
       onClose={onClose}
-      initial={{ x: -20, y: 76, w: 300, h: 0 }}
-      minW={264}
+      initial={{ x: -20, y: 76, w: 312, h: 0 }}
+      minW={276}
       minH={180}
-      bodyClassName="p-3 space-y-2.5"
+      bodyClassName="p-3 space-y-2.5 max-h-[78vh] overflow-y-auto"
     >
       <div className="space-y-2.5 text-xs" data-testid="camera-tool-window">
         {!cameraLayer || !meta || !evaluated ? (
@@ -340,6 +375,116 @@ export const CameraToolWindow: React.FC<CameraToolWindowProps> = ({
                   {Math.round(radToDeg(evaluated.rotation))}°
                 </span>
               </label>
+            </div>
+
+            {/* Phase 2.1: Integrated Bezier Speed Curve Editor */}
+            <div className="space-y-1.5">
+              <button
+                type="button"
+                onClick={() => setCurveOpen((v) => !v)}
+                aria-expanded={curveOpen}
+                data-testid="camera-curve-toggle"
+                className="flex w-full items-center justify-between rounded-lg border border-neutral-800 bg-neutral-900/60 px-2 py-1 text-[11px] font-medium text-neutral-300 transition hover:bg-neutral-800 hover:text-white"
+              >
+                <span>{t.animation.curveEditorTitle}</span>
+                <span className="font-mono text-[10px] text-sky-300">
+                  {currentKf?.easing ?? 'easeInOut'} {curveOpen ? '▾' : '▸'}
+                </span>
+              </button>
+              {curveOpen && (
+                <KeyframeCurveEditor
+                  mode="expanded"
+                  testIdPrefix="camera-kf"
+                  easing={currentKf?.easing ?? 'easeInOut'}
+                  bezier={currentKf?.bezier}
+                  disabled={!canEdit}
+                  onChange={({ easing, bezier }) => commitTransform({ easing, bezier })}
+                />
+              )}
+            </div>
+
+            {/* Phase 2.1: One-click Camera Motion Presets */}
+            <div className="space-y-1.5 rounded-lg border border-neutral-800 bg-neutral-900/50 p-2">
+              <div className="flex items-center justify-between gap-2 text-[10px] font-medium text-neutral-300">
+                <span className="inline-flex items-center gap-1">
+                  <Sparkles className="h-3 w-3 text-sky-400" />
+                  {t.animation.cameraMotionPresets}
+                </span>
+                <div className="flex items-center gap-1.5">
+                  <label className="flex items-center gap-1 text-[9px] text-neutral-400">
+                    <span>{t.animation.cameraPresetDuration}</span>
+                    <input
+                      type="number"
+                      min={2}
+                      max={240}
+                      step={2}
+                      disabled={!canEdit}
+                      data-testid="camera-preset-duration-input"
+                      value={presetDuration}
+                      onChange={(e) => {
+                        const v = Math.round(Number(e.target.value));
+                        if (Number.isFinite(v)) setPresetDuration(Math.max(2, Math.min(240, v)));
+                      }}
+                      className="h-5 w-11 rounded border border-neutral-700 bg-neutral-950 px-1 text-right font-mono text-[10px] text-neutral-100 outline-none focus:border-sky-400"
+                    />
+                  </label>
+                  <label className="flex items-center gap-1 text-[9px] text-neutral-400">
+                    <span>{t.animation.cameraPresetShakeAmp}</span>
+                    <input
+                      type="number"
+                      min={2}
+                      max={120}
+                      step={2}
+                      disabled={!canEdit}
+                      data-testid="camera-preset-amp-input"
+                      value={shakeAmplitude}
+                      onChange={(e) => {
+                        const v = Math.round(Number(e.target.value));
+                        if (Number.isFinite(v)) setShakeAmplitude(Math.max(2, Math.min(120, v)));
+                      }}
+                      className="h-5 w-11 rounded border border-neutral-700 bg-neutral-950 px-1 text-right font-mono text-[10px] text-neutral-100 outline-none focus:border-sky-400"
+                    />
+                  </label>
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-1.5">
+                <button
+                  type="button"
+                  disabled={!canEdit}
+                  data-testid="camera-motion-zoom-in"
+                  onClick={() => applyMotionPreset('zoomIn')}
+                  className={chip(false)}
+                >
+                  {t.animation.cameraPresetZoomIn}
+                </button>
+                <button
+                  type="button"
+                  disabled={!canEdit}
+                  data-testid="camera-motion-zoom-out"
+                  onClick={() => applyMotionPreset('zoomOut')}
+                  className={chip(false)}
+                >
+                  {t.animation.cameraPresetZoomOut}
+                </button>
+                <button
+                  type="button"
+                  disabled={!canEdit}
+                  data-testid="camera-motion-pan"
+                  onClick={() => applyMotionPreset('pan')}
+                  className={chip(false)}
+                >
+                  {t.animation.cameraPresetPan}
+                </button>
+                <button
+                  type="button"
+                  disabled={!canEdit}
+                  data-testid="camera-motion-shake"
+                  onClick={() => applyMotionPreset('shake')}
+                  className={chip(false)}
+                >
+                  {t.animation.cameraPresetShake}
+                </button>
+              </div>
             </div>
 
             {/* Keyframe actions & navigation */}
