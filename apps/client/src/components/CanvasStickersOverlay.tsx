@@ -16,6 +16,7 @@ import {
   Unlock,
   X,
 } from 'lucide-react';
+import { encodeReferenceFileToDataUrl, isLikelyImageFile } from '../utils/collabLocalStore';
 
 interface CanvasStickersOverlayProps {
   stickers: CanvasSticker[];
@@ -165,48 +166,88 @@ export const CanvasStickersOverlay: React.FC<CanvasStickersOverlayProps> = ({
     window.addEventListener('pointerup', handlePointerUp);
   };
 
-  const handleUploadImage = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
+  const handleUploadImage = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const input = e.currentTarget;
+    const file = input.files?.[0];
+    if (!file || !isLikelyImageFile(file)) {
+      input.value = '';
+      return;
+    }
 
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        const img = new Image();
-        img.onload = () => {
-          let w = img.width;
-          let h = img.height;
-          // Scale down if massive
-          if (w > 600 || h > 600) {
-            const ratio = Math.min(600 / w, 600 / h);
-            w = Math.round(w * ratio);
-            h = Math.round(h * ratio);
-          }
-
-          onAddSticker({
-            canvasId: '',
-            ownerId: currentUserId || 'me',
-            ownerName: '我',
-            title: file.name,
-            imageUrl: reader.result as string,
-            x: 200,
-            y: 200,
-            width: w,
-            height: h,
-            opacity: 0.9,
-            isLocked: false,
-            isFlippedH: false,
-            isGrayscale: false,
-            isPinnedToScreen: false,
-            isShared: true,
-          });
-        };
-        img.src = reader.result;
+    try {
+      const encoded = await encodeReferenceFileToDataUrl(file, 1024);
+      let w = encoded.width;
+      let h = encoded.height;
+      if (w > 600 || h > 600) {
+        const ratio = Math.min(600 / w, 600 / h);
+        w = Math.round(w * ratio);
+        h = Math.round(h * ratio);
       }
-    };
-    reader.readAsDataURL(file);
-    e.target.value = '';
-    setIsPickerOpen(false);
+      onAddSticker({
+        canvasId: '',
+        ownerId: currentUserId || 'me',
+        ownerName: '我',
+        title: file.name || 'Image',
+        imageUrl: encoded.dataUrl,
+        x: 200,
+        y: 200,
+        width: w,
+        height: h,
+        opacity: 0.9,
+        isLocked: false,
+        isFlippedH: false,
+        isGrayscale: false,
+        isPinnedToScreen: false,
+        isShared: true,
+      });
+    } catch {
+      // Fallback to FileReader if canvas encoding fails
+      await new Promise<void>((resolve) => {
+        const reader = new FileReader();
+        reader.onload = () => {
+          if (typeof reader.result !== 'string') {
+            resolve();
+            return;
+          }
+          const dataUrl = reader.result;
+          const img = new Image();
+          img.onload = () => {
+            let w = img.naturalWidth || img.width || 300;
+            let h = img.naturalHeight || img.height || 300;
+            if (w > 600 || h > 600) {
+              const ratio = Math.min(600 / w, 600 / h);
+              w = Math.round(w * ratio);
+              h = Math.round(h * ratio);
+            }
+            onAddSticker({
+              canvasId: '',
+              ownerId: currentUserId || 'me',
+              ownerName: '我',
+              title: file.name || 'Image',
+              imageUrl: dataUrl,
+              x: 200,
+              y: 200,
+              width: w,
+              height: h,
+              opacity: 0.9,
+              isLocked: false,
+              isFlippedH: false,
+              isGrayscale: false,
+              isPinnedToScreen: false,
+              isShared: true,
+            });
+            resolve();
+          };
+          img.onerror = () => resolve();
+          img.src = dataUrl;
+        };
+        reader.onerror = () => resolve();
+        reader.readAsDataURL(file);
+      });
+    } finally {
+      input.value = '';
+      setIsPickerOpen(false);
+    }
   };
 
   const handleAddPresetSticker = (preset: typeof PRESET_REACTION_STICKERS[0]) => {
@@ -294,21 +335,17 @@ export const CanvasStickersOverlay: React.FC<CanvasStickersOverlayProps> = ({
 
             {/* Upload Custom Reference Image */}
             <div className="flex flex-col gap-1">
-              <button
-                type="button"
-                onClick={() => fileInputRef.current?.click()}
-                className="w-full flex items-center justify-center gap-2 py-2 rounded-lg bg-neutral-800 hover:bg-neutral-700 border border-neutral-700 text-neutral-200 font-medium transition"
-              >
+              <label className="w-full cursor-pointer flex items-center justify-center gap-2 py-2 rounded-lg bg-neutral-800 hover:bg-neutral-700 border border-neutral-700 text-neutral-200 font-medium transition">
                 <Plus className="w-4 h-4 text-indigo-400" />
                 <span>上傳圖片</span>
-              </button>
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept="image/*"
-                onChange={handleUploadImage}
-                className="hidden"
-              />
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept="image/*"
+                  onChange={(e) => { void handleUploadImage(e); }}
+                  className="sr-only"
+                />
+              </label>
             </div>
 
             {/* Quick Artist Meme Stickers */}

@@ -5,6 +5,7 @@ import {
   normalizeSubViewRotation,
   type SubViewTransform,
 } from '../utils/subViewMath';
+import { inferImageMimeType, isLikelyImageFile, materializeImageBlob } from '../utils/collabLocalStore';
 
 export interface SubViewImageItem {
   id: string;
@@ -197,22 +198,47 @@ export function useSubViewState(): SubViewState {
   return useSyncExternalStore(subscribeSubView, getSubViewState, getSubViewState);
 }
 
+async function decodeImageDimensions(objectUrl: string): Promise<{ width: number; height: number }> {
+  const image = new Image();
+  image.src = objectUrl;
+  if (typeof image.decode === 'function') {
+    try {
+      await image.decode();
+      if (image.naturalWidth > 0 && image.naturalHeight > 0) {
+        return { width: image.naturalWidth, height: image.naturalHeight };
+      }
+    } catch {
+      // Fall back to onload/onerror below (Android WebView / Safari can reject decode() on some blobs).
+    }
+  }
+  await new Promise<void>((resolve, reject) => {
+    if (image.complete && image.naturalWidth > 0) {
+      resolve();
+      return;
+    }
+    image.onload = () => resolve();
+    image.onerror = () => reject(new Error('Failed to load Sub View image'));
+    image.src = objectUrl;
+  });
+  if (!image.naturalWidth || !image.naturalHeight) throw new Error('Sub View image has no dimensions');
+  return { width: image.naturalWidth, height: image.naturalHeight };
+}
+
 async function prepareImage(blob: File | Blob, name: string | undefined, createdAt: number) {
   let objectUrl: string | undefined;
   try {
-    objectUrl = URL.createObjectURL(blob);
-    const image = new Image();
-    image.src = objectUrl;
-    await image.decode();
-    if (!image.naturalWidth || !image.naturalHeight) throw new Error('Sub View image has no dimensions');
+    const fileLike = blob as Blob & { name?: string };
+    const stableBlob = await materializeImageBlob(fileLike);
+    objectUrl = URL.createObjectURL(stableBlob);
+    const { width, height } = await decodeImageDimensions(objectUrl);
 
     const record: StoredSubViewImage = {
       id: globalThis.crypto?.randomUUID?.() ?? `subview_${createdAt}_${Math.random().toString(36).slice(2)}`,
       name: name?.trim() || ('name' in blob && blob.name) || 'Image',
-      mimeType: blob.type,
-      blob,
-      width: image.naturalWidth,
-      height: image.naturalHeight,
+      mimeType: inferImageMimeType(fileLike),
+      blob: stableBlob,
+      width,
+      height,
       createdAt,
       transform: { ...DEFAULT_SUB_VIEW_TRANSFORM },
     };
@@ -230,7 +256,7 @@ export function addSubViewFiles(files: Iterable<File | Blob>, names?: string[]):
     const added: SubViewImageItem[] = [];
     let createdAt = state.items.at(-1)?.createdAt ?? 0;
     for (const { file, name } of inputs) {
-      if (!file.type.startsWith('image/')) continue;
+      if (!isLikelyImageFile(file as Blob & { name?: string })) continue;
       const entry = await prepareImage(file, name, Math.max(Date.now(), createdAt + 1));
       if (!entry) continue;
       records.push(entry.record);

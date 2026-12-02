@@ -427,11 +427,17 @@ export function SubViewPanel({ onPickColor, embedded = false, canvasOwnerId }: S
           accept="image/*"
           multiple
           data-testid="subview-file-input"
-          hidden
+          className="sr-only"
           onChange={event => {
             const input = event.currentTarget;
-            if (input.files?.length) void addSubViewFiles(input.files);
-            input.value = '';
+            const picked = input.files ? Array.from(input.files) : [];
+            if (picked.length) {
+              void addSubViewFiles(picked).finally(() => {
+                input.value = '';
+              });
+            } else {
+              input.value = '';
+            }
             canvasRef.current?.focus({ preventScroll: true });
           }}
         />
@@ -489,9 +495,17 @@ export function SubViewPanel({ onPickColor, embedded = false, canvasOwnerId }: S
           onPointerLeave={() => setPointer(null)}
         />
         {state.loaded && !item && (
-          <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-1 p-2 text-center">
+          <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-1.5 p-2 text-center">
             <p className="text-xs font-medium text-neutral-300">{labels.emptyTitle}</p>
             <p className="text-[11px] text-neutral-400">{labels.emptyHint}</p>
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              className="pointer-events-auto mt-1 inline-flex items-center gap-1.5 rounded-md border border-neutral-700 bg-neutral-800/90 px-2.5 py-1 text-[11px] font-medium text-neutral-200 transition hover:bg-neutral-700 active:scale-95"
+            >
+              <ImagePlus className="h-3.5 w-3.5 text-indigo-400" />
+              <span>{labels.importImages}</span>
+            </button>
           </div>
         )}
         {hoverColor && (

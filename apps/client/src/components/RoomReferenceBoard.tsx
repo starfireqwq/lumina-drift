@@ -9,7 +9,7 @@ import { useSocket } from '../context/SocketContext';
 import { useAuth } from '../context/AuthContext';
 import { useI18n } from '../context/I18nContext';
 import { OfflineSessionStore } from '../services/offlineStore';
-import { encodeReferenceFileToDataUrl } from '../utils/collabLocalStore';
+import { encodeReferenceFileToDataUrl, isLikelyImageFile } from '../utils/collabLocalStore';
 
 interface RoomReferenceBoardProps {
   onPickColor: (hex: string) => void;
@@ -69,10 +69,11 @@ export const RoomReferenceBoard: React.FC<RoomReferenceBoardProps> = ({ onPickCo
   const canEditBase = canEditRoomCollab(actorRole);
   const canEditBoard = canEditBase && (!roomReferenceBoard.lockedByAdmin || canManage);
 
-  const handleUploadFiles = async (files: FileList | null) => {
-    if (!files || !files.length || !canEditBoard) return;
-    for (const file of Array.from(files)) {
-      if (!file.type.startsWith('image/')) continue;
+  const handleUploadFiles = async (files: FileList | File[] | null) => {
+    const picked = files ? Array.from(files) : [];
+    if (!picked.length || !canEditBoard) return;
+    for (const file of picked) {
+      if (!isLikelyImageFile(file)) continue;
       try {
         const encoded = await encodeReferenceFileToDataUrl(file);
         const fitRatio = Math.min(1, 200 / Math.max(encoded.width, encoded.height));
@@ -136,12 +137,20 @@ export const RoomReferenceBoard: React.FC<RoomReferenceBoardProps> = ({ onPickCo
         <input
           ref={fileInputRef}
           type="file"
-          accept="image/png,image/jpeg,image/webp"
+          accept="image/*"
+          multiple
           data-testid="room-ref-file-input"
-          hidden
+          className="sr-only"
           onChange={(e) => {
-            void handleUploadFiles(e.currentTarget.files);
-            e.currentTarget.value = '';
+            const input = e.currentTarget;
+            const picked = input.files ? Array.from(input.files) : [];
+            if (picked.length) {
+              void handleUploadFiles(picked).finally(() => {
+                input.value = '';
+              });
+            } else {
+              input.value = '';
+            }
           }}
         />
         <button
@@ -191,9 +200,19 @@ export const RoomReferenceBoard: React.FC<RoomReferenceBoardProps> = ({ onPickCo
         }}
       >
         {roomReferenceBoard.items.length === 0 ? (
-          <div className="pointer-events-none flex h-full min-h-32 flex-col items-center justify-center gap-1 p-3 text-center">
+          <div className="pointer-events-none flex h-full min-h-32 flex-col items-center justify-center gap-1.5 p-3 text-center">
             <p className="text-xs font-medium text-neutral-300">{t.collab.refBoardEmpty}</p>
             <p className="text-[11px] text-neutral-400">{t.collab.refBoardEmptyHint}</p>
+            {canEditBoard && (
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                className="pointer-events-auto mt-1 inline-flex items-center gap-1.5 rounded-md border border-neutral-700 bg-neutral-800/90 px-2.5 py-1 text-[11px] font-medium text-neutral-200 transition hover:bg-neutral-700 active:scale-95"
+              >
+                <ImagePlus className="h-3.5 w-3.5 text-indigo-400" />
+                <span>{t.collab.refBoardAdd}</span>
+              </button>
+            )}
           </div>
         ) : (
           <div className="relative min-h-[260px] min-w-[260px]">

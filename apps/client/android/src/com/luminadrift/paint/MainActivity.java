@@ -3,6 +3,7 @@ package com.luminadrift.paint;
 import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.ClipData;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.net.Uri;
@@ -134,14 +135,50 @@ public final class MainActivity extends Activity {
                 if (openFiles != null) openFiles.onReceiveValue(null);
                 openFiles = callback;
                 Intent intent = params.createIntent();
-                // Extensions such as .abr and .lumina are not registered Android MIME types.
-                intent.setType("*/*");
+                boolean allowMultiple = params.getMode() == FileChooserParams.MODE_OPEN_MULTIPLE;
+                if (allowMultiple) {
+                    intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+                }
+                // Keep image/* for pure image pickers so Android opens the Gallery / Photo Picker;
+                // fall back to */* for custom extensions such as .abr and .lumina.
+                String[] acceptTypes = params.getAcceptTypes();
+                boolean imageOnly = false;
+                if (acceptTypes != null && acceptTypes.length > 0) {
+                    boolean hasNonEmpty = false;
+                    boolean allImages = true;
+                    for (String rawType : acceptTypes) {
+                        if (rawType == null) continue;
+                        for (String part : rawType.split(",")) {
+                            String trimmed = part.trim().toLowerCase(java.util.Locale.ROOT);
+                            if (trimmed.isEmpty()) continue;
+                            hasNonEmpty = true;
+                            if (!trimmed.startsWith("image/")) {
+                                allImages = false;
+                                break;
+                            }
+                        }
+                        if (!allImages) break;
+                    }
+                    imageOnly = hasNonEmpty && allImages;
+                }
+                intent.setType(imageOnly ? "image/*" : "*/*");
+                intent.addCategory(Intent.CATEGORY_OPENABLE);
                 try {
                     startActivityForResult(intent, OPEN_DOCUMENT);
                     return true;
                 } catch (Exception error) {
-                    openFiles = null;
-                    return false;
+                    // Fallback to generic ACTION_GET_CONTENT if device lacks a handler for createIntent()
+                    try {
+                        Intent fallback = new Intent(Intent.ACTION_GET_CONTENT);
+                        fallback.addCategory(Intent.CATEGORY_OPENABLE);
+                        fallback.setType(imageOnly ? "image/*" : "*/*");
+                        if (allowMultiple) fallback.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+                        startActivityForResult(fallback, OPEN_DOCUMENT);
+                        return true;
+                    } catch (Exception ignored) {
+                        openFiles = null;
+                        return false;
+                    }
                 }
             }
 
@@ -252,7 +289,23 @@ public final class MainActivity extends Activity {
         super.onActivityResult(request, result, data);
         if (request == ProjectFiles.SAVE_DOCUMENT) files.onResult(result, data);
         if (request == OPEN_DOCUMENT && openFiles != null) {
-            openFiles.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(result, data));
+            Uri[] uris = null;
+            if (result == Activity.RESULT_OK && data != null) {
+                ClipData clipData = data.getClipData();
+                if (clipData != null && clipData.getItemCount() > 0) {
+                    java.util.ArrayList<Uri> list = new java.util.ArrayList<>(clipData.getItemCount());
+                    for (int i = 0; i < clipData.getItemCount(); i++) {
+                        Uri itemUri = clipData.getItemAt(i).getUri();
+                        if (itemUri != null) list.add(itemUri);
+                    }
+                    if (!list.isEmpty()) uris = list.toArray(new Uri[0]);
+                } else if (data.getData() != null) {
+                    uris = new Uri[] { data.getData() };
+                } else {
+                    uris = WebChromeClient.FileChooserParams.parseResult(result, data);
+                }
+            }
+            openFiles.onReceiveValue(uris);
             openFiles = null;
         }
     }
