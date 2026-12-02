@@ -134,16 +134,19 @@ export function buildRoomShareUrl(
   const parsedBase = parseServerLink(trimmed);
   const resolvedPortal =
     webPortalUrl === undefined ? getWebPortalUrl() : webPortalUrl ? normalizePortalUrl(webPortalUrl) : '';
-
-  // Only route public HTTPS servers (Cloudflare Tunnel, ngrok, Tailscale Funnel, HTTPS FRP, etc.)
-  // through the fixed HTTPS web portal so browser localStorage stays on one origin for ECDSA auto-relogin.
-  // Plain HTTP servers (LAN Wi-Fi / HTTP FRP) must remain direct to avoid Mixed Content blocking.
-  if (
+  const defaultPortal = normalizePortalUrl(DEFAULT_WEB_PORTAL_URL);
+  const isPublicHttps = Boolean(
     parsedBase &&
     parsedBase.protocol === 'https:' &&
-    publicServerOrigin(parsedBase.origin) &&
-    resolvedPortal
-  ) {
+    publicServerOrigin(parsedBase.origin)
+  );
+
+  // If the user configured a CUSTOM (non-default) HTTPS web portal, wrap via ?server= directly.
+  // When using the default official portal, share the host's public HTTPS URL directly so social
+  // link-preview crawlers (Discord / LINE / Telegram) fetch live room canvas OG thumbnails from the
+  // host server, while real browsers are seamlessly 302-redirected by the host server to the fixed
+  // web portal (?server=<origin>) for automatic ECDSA re-login.
+  if (isPublicHttps && parsedBase && resolvedPortal && resolvedPortal !== defaultPortal) {
     try {
       const portal = new URL(resolvedPortal);
       if (portal.origin !== parsedBase.origin) {
@@ -157,9 +160,15 @@ export function buildRoomShareUrl(
     }
   }
 
-  if (!hasRoom || !canvasId) return trimmed;
-  const params = new URLSearchParams({ room: canvasId });
-  if (preview) params.set('preview', preview);
+  // If the user explicitly disabled the web portal for a public HTTPS server, append ?direct=1
+  // so the host server skips its default 302 portal redirect.
+  const appendDirectFlag = isPublicHttps && !resolvedPortal;
+
+  if ((!hasRoom || !canvasId) && !appendDirectFlag) return trimmed;
+  const params = new URLSearchParams();
+  if (hasRoom && canvasId) params.set('room', canvasId);
+  if (hasRoom && preview) params.set('preview', preview);
+  if (appendDirectFlag) params.set('direct', '1');
   try {
     const url = new URL(trimmed);
     for (const [key, value] of params) url.searchParams.set(key, value);

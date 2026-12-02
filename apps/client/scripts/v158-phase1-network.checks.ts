@@ -22,29 +22,24 @@ const store = new Map<string, string>();
   clear: () => { store.clear(); },
 };
 
-// 1. Default portal URL wraps public HTTPS tunnel links (Cloudflare / ngrok / Tailscale Funnel / HTTPS FRP)
+// 1. Default portal URL keeps public HTTPS tunnel links on the host origin so Discord/LINE/Telegram
+//    crawlers fetch live room canvas OG thumbnails, while real browsers get 302-redirected to the fixed portal.
 assert.equal(getWebPortalUrl(), DEFAULT_WEB_PORTAL_URL);
 const cfShare = buildRoomShareUrl('https://random-abc.trycloudflare.com', 'canvas-42', 'v1');
-const cfParsed = new URL(cfShare);
-assert.equal(cfParsed.origin + cfParsed.pathname, new URL(DEFAULT_WEB_PORTAL_URL).origin + new URL(DEFAULT_WEB_PORTAL_URL).pathname);
-assert.equal(cfParsed.searchParams.get('server'), 'https://random-abc.trycloudflare.com');
-assert.equal(cfParsed.searchParams.get('room'), 'canvas-42');
-assert.equal(cfParsed.searchParams.get('preview'), 'v1');
+assert.equal(cfShare, 'https://random-abc.trycloudflare.com/?room=canvas-42&preview=v1');
 
-// 1b. Gateway share link without room id also routes through fixed portal, and desktop/Android unwraps ?server=
+// 1b. Gateway share link without room id also stays on host origin; desktop/Android still unwrap legacy ?server= portal links
 const gatewayCfShare = buildRoomShareUrl('https://random-abc.trycloudflare.com');
-assert.equal(
-  gatewayCfShare,
-  'https://starfireqwq.github.io/lumina-drift/?server=https%3A%2F%2Frandom-abc.trycloudflare.com'
-);
+assert.equal(gatewayCfShare, 'https://random-abc.trycloudflare.com');
 assert.equal(resolveServerTargetOrigin(cfShare), 'https://random-abc.trycloudflare.com');
-assert.equal(resolveServerTargetOrigin(gatewayCfShare), 'https://random-abc.trycloudflare.com');
+assert.equal(
+  resolveServerTargetOrigin('https://starfireqwq.github.io/lumina-drift/?server=https%3A%2F%2Frandom-abc.trycloudflare.com&room=canvas-42'),
+  'https://random-abc.trycloudflare.com'
+);
 assert.equal(resolveServerTargetOrigin('http://192.168.1.50:3000/?room=canvas-42'), 'http://192.168.1.50:3000');
 
 const ngrokShare = buildRoomShareUrl('https://demo-studio.ngrok-free.app', 'canvas-99');
-const ngrokParsed = new URL(ngrokShare);
-assert.equal(ngrokParsed.searchParams.get('server'), 'https://demo-studio.ngrok-free.app');
-assert.equal(ngrokParsed.searchParams.get('room'), 'canvas-99');
+assert.equal(ngrokShare, 'https://demo-studio.ngrok-free.app/?room=canvas-99');
 
 // 2. Plain HTTP links (LAN Wi-Fi & HTTP FRP) MUST stay direct to prevent Mixed Content blocking
 const lanShare = buildRoomShareUrl('http://192.168.1.50:3000', 'canvas-42');
@@ -53,12 +48,13 @@ assert.equal(lanShare, 'http://192.168.1.50:3000/?room=canvas-42');
 const httpFrpShare = buildRoomShareUrl('http://tnn-1.taiwanfrp.me:58632', 'canvas-42');
 assert.equal(httpFrpShare, 'http://tnn-1.taiwanfrp.me:58632/?room=canvas-42');
 
-// 3. Disabling web portal falls back to direct URL even for HTTPS tunnels
+// 3. Disabling web portal appends ?direct=1 for public HTTPS tunnels so the host server skips its 302 portal redirect
 assert.equal(setWebPortalUrl(''), '');
 const directCf = buildRoomShareUrl('https://random-abc.trycloudflare.com', 'canvas-42');
-assert.equal(directCf, 'https://random-abc.trycloudflare.com/?room=canvas-42');
+assert.equal(directCf, 'https://random-abc.trycloudflare.com/?room=canvas-42&direct=1');
+assert.equal(buildRoomShareUrl('https://random-abc.trycloudflare.com'), 'https://random-abc.trycloudflare.com/?direct=1');
 
-// 4. Custom HTTPS portal & reset to default
+// 4. Custom non-default HTTPS portal wraps via ?server= & reset restores default
 const customPortal = setWebPortalUrl('https://portal.example.com/app/');
 assert.equal(customPortal, 'https://portal.example.com/app/');
 const customShare = buildRoomShareUrl('https://random-abc.trycloudflare.com', 'canvas-7');

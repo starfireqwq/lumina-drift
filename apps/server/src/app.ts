@@ -30,6 +30,54 @@ declare module 'fastify' {
 
 const LOOPBACK_HOST_HEADER = /^(?:localhost|127(?:\.\d{1,3}){3}|\[::1\])(?::\d+)?$/i;
 const PROXY_HEADERS = ['x-forwarded-for', 'x-forwarded-host', 'x-real-ip', 'forwarded', 'cf-connecting-ip'];
+const DEFAULT_SERVER_WEB_PORTAL_URL = 'https://starfireqwq.github.io/lumina-drift/';
+const LINK_PREVIEW_CRAWLER_RE =
+  /(?:discordbot|twitterbot|facebookexternalhit|facebot|slackbot|telegrambot|line-poker|linespider|whatsapp|linkedinbot|pinterest|skypeuripreview|plurkbot|misskey|mastodon|synapse|embedly|iframely|vkshare|w3c_validator|googlebot|bingbot|applebot|baiduspider|yandexbot|duckduckbot|curl\/|wget\/)/i;
+
+function isLinkPreviewCrawler(userAgent: string | string[] | undefined): boolean {
+  const ua = Array.isArray(userAgent) ? userAgent.join(' ') : String(userAgent ?? '');
+  return LINK_PREVIEW_CRAWLER_RE.test(ua);
+}
+
+function isPublicHostname(hostname: string): boolean {
+  const host = hostname.trim().toLowerCase().replace(/\.$/, '');
+  if (!host || !host.includes('.')) return false;
+  if (/\.(?:localhost|local|lan|internal|home\.arpa)$/.test(host)) return false;
+  if (host.startsWith('[')) {
+    return /^\[[23]/.test(host);
+  }
+  if (/^\d+\.\d+\.\d+\.\d+$/.test(host)) {
+    const [first, second] = host.split('.').map(Number);
+    if (
+      first === 0 ||
+      first === 10 ||
+      first === 127 ||
+      first >= 224 ||
+      (first === 100 && second >= 64 && second <= 127) ||
+      (first === 169 && second === 254) ||
+      (first === 172 && second >= 16 && second <= 31) ||
+      (first === 192 && second === 168)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function resolveServerWebPortalUrl(): URL | null {
+  const raw = process.env.WEB_PORTAL_URL;
+  const value = raw === undefined ? DEFAULT_SERVER_WEB_PORTAL_URL : raw.trim();
+  if (!value || /^(?:off|none|false|0)$/i.test(value)) return null;
+  try {
+    const url = new URL(value);
+    if (url.protocol !== 'https:') return null;
+    url.search = '';
+    url.hash = '';
+    return url;
+  } catch {
+    return null;
+  }
+}
 
 /**
  * True only for a browser on the host machine that opened the site at localhost / 127.x / [::1].
@@ -198,8 +246,37 @@ export async function buildApp(options: { corsOrigin?: string } = {}): Promise<F
       try {
         const protocol = req.protocol === 'https' ? 'https' : 'http';
         const url = new URL(`${protocol}://${req.host}/`);
-        const room = new URL(req.url, url).searchParams.get('room');
+        const reqUrl = new URL(req.url, url);
+        const room = reqUrl.searchParams.get('room');
         if (room && /^[\w-]{1,128}$/.test(room)) url.searchParams.set('room', room);
+
+        // Smart Portal Redirect:
+        // Social link-preview crawlers (Discord, LINE, Telegram, Slack, X, etc.) receive HTTP 200
+        // with dynamically rendered room canvas OG thumbnails; real browsers visiting a public HTTPS
+        // tunnel URL are seamlessly 302-redirected to the fixed web portal (?server=<origin>) so
+        // browser localStorage stays on one origin for automatic ECDSA re-login.
+        const accept = String(req.headers.accept ?? '');
+        const wantsDirect = reqUrl.searchParams.get('direct') === '1' || reqUrl.searchParams.has('server');
+        const portalBase = resolveServerWebPortalUrl();
+        if (
+          req.method === 'GET' &&
+          protocol === 'https' &&
+          isPublicHostname(url.hostname) &&
+          portalBase &&
+          portalBase.origin !== url.origin &&
+          !wantsDirect &&
+          !isLinkPreviewCrawler(req.headers['user-agent']) &&
+          accept.includes('text/html')
+        ) {
+          const target = new URL(portalBase.toString());
+          target.searchParams.set('server', url.origin);
+          if (room && /^[\w-]{1,128}$/.test(room)) target.searchParams.set('room', room);
+          return reply
+            .header('Cache-Control', 'no-store')
+            .header('Vary', 'User-Agent, Accept')
+            .redirect(target.toString(), 302);
+        }
+
         const preview = room ? await previews.get(room).catch(() => null) : null;
         const image = preview
           ? new URL(`/api/share-preview/${encodeURIComponent(room!)}?v=${preview.revision}`, url)
@@ -208,8 +285,8 @@ export async function buildApp(options: { corsOrigin?: string } = {}): Promise<F
         const attr = (value: string) => value.replaceAll('&', '&amp;').replaceAll('"', '&quot;')
           .replaceAll('<', '&lt;').replaceAll('>', '&gt;');
         page = page
-          .replace(/(property="og:url" content=")\/"/, (_, prefix) => `${prefix}${attr(url.href)}"`)
-          .replace(/((?:property="og:image"|name="twitter:image") content=")\.?\/share-preview\.png"/g,
+          .replace(/(property="og:url" content=")[^"]*"/, (_, prefix) => `${prefix}${attr(url.href)}"`)
+          .replace(/((?:property="og:image"|name="twitter:image") content=")[^"]*"/g,
             (_, prefix) => `${prefix}${attr(image.href)}"`);
         if (preview) {
           page = page
@@ -219,7 +296,11 @@ export async function buildApp(options: { corsOrigin?: string } = {}): Promise<F
       } catch {
         // Keep the application available if an upstream proxy sends a malformed host.
       }
-      return reply.header('Cache-Control', 'no-store').type('text/html; charset=utf-8').send(page);
+      return reply
+        .header('Cache-Control', 'no-store')
+        .header('Vary', 'User-Agent, Accept')
+        .type('text/html; charset=utf-8')
+        .send(page);
     };
     await app.register(fastifyStatic, {
       root: staticPath,

@@ -39,6 +39,7 @@ jobs:
         env:
           VITE_DEFAULT_P2P_SIGNALING_URL: ${{ vars.VITE_DEFAULT_P2P_SIGNALING_URL }}
           VITE_DEFAULT_WEB_PORTAL_URL: ${{ vars.VITE_DEFAULT_WEB_PORTAL_URL }}
+          VITE_PUBLIC_CANONICAL_URL: ${{ vars.VITE_DEFAULT_WEB_PORTAL_URL || 'https://starfireqwq.github.io/lumina-drift/' }}
         run: |
           pnpm --filter @atelier/shared build
           pnpm --filter @atelier/client build

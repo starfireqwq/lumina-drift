@@ -69,12 +69,43 @@ async function main() {
     const proxyHost = 'paint.example.test:58632';
     const proxied = await fetch(room(a.id), {
       headers: { ...crawler, 'X-Forwarded-Host': proxyHost, 'X-Forwarded-Proto': 'https' },
+      redirect: 'manual',
     });
     assert.equal(proxied.status, 200);
     const proxiedHtml = await proxied.text();
     const proxyImage = `https://${proxyHost}${new URL(first.image).pathname}${new URL(first.image).search}`;
     assert.ok(proxiedHtml.includes(`property="og:image" content="${proxyImage}"`));
     assert.ok(proxiedHtml.includes(`name="twitter:image" content="${proxyImage}"`));
+
+    // Real browser visiting public HTTPS tunnel URL gets 302-redirected to fixed web portal for ECDSA auto-relogin
+    const browserHeaders = {
+      'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36',
+      accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+      'X-Forwarded-Host': 'demo-room.trycloudflare.com',
+      'X-Forwarded-Proto': 'https',
+    };
+    const browserRedirect = await fetch(room(a.id), { headers: browserHeaders, redirect: 'manual' });
+    assert.equal(browserRedirect.status, 302);
+    assert.equal(browserRedirect.headers.get('cache-control'), 'no-store');
+    assert.ok((browserRedirect.headers.get('vary') ?? '').includes('User-Agent'));
+    assert.equal(
+      browserRedirect.headers.get('location'),
+      `https://starfireqwq.github.io/lumina-drift/?server=https%3A%2F%2Fdemo-room.trycloudflare.com&room=${a.id}`
+    );
+
+    // ?direct=1 bypasses portal redirect even for real browsers on public HTTPS
+    const browserDirect = await fetch(`${room(a.id)}&direct=1`, { headers: browserHeaders, redirect: 'manual' });
+    assert.equal(browserDirect.status, 200);
+
+    // Local / LAN HTTP requests never redirect browsers
+    const lanBrowser = await fetch(room(a.id), {
+      headers: {
+        'user-agent': browserHeaders['user-agent'],
+        accept: browserHeaders.accept,
+      },
+      redirect: 'manual',
+    });
+    assert.equal(lanBrowser.status, 200);
     assert.equal(first.title, '紅 &amp; &quot;角&quot;');
     assert.equal(second.title, '藍色');
     assert.equal(first.url, room(a.id));

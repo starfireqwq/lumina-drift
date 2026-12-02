@@ -1256,11 +1256,15 @@ assert.deepEqual(findContentBounds(px, w, h), { minX: 3, minY: 2, maxX: 6, maxY:
 
   assert.equal(
     buildRoomShareUrl('https://demo.trycloudflare.com/', 'room-42'),
-    'https://starfireqwq.github.io/lumina-drift/?server=https%3A%2F%2Fdemo.trycloudflare.com&room=room-42'
+    'https://demo.trycloudflare.com/?room=room-42'
   );
   assert.equal(
     buildRoomShareUrl('https://demo.trycloudflare.com/', 'room-42', undefined, ''),
-    'https://demo.trycloudflare.com/?room=room-42'
+    'https://demo.trycloudflare.com/?room=room-42&direct=1'
+  );
+  assert.equal(
+    buildRoomShareUrl('https://demo.trycloudflare.com/', 'room-42', undefined, 'https://portal.example.com/app/'),
+    'https://portal.example.com/app/?server=https%3A%2F%2Fdemo.trycloudflare.com&room=room-42'
   );
   assert.equal(
     buildRoomShareUrl('http://192.168.1.20:3000', 'room-42'),

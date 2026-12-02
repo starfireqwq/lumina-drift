@@ -4,6 +4,16 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 const clientPkg = JSON.parse(fs.readFileSync(path.resolve(__dirname, './package.json'), 'utf8')) as { version: string };
+const canonicalPublicUrl = (() => {
+  const raw = process.env.VITE_PUBLIC_CANONICAL_URL?.trim();
+  if (!raw) return '';
+  try {
+    const u = new URL(raw);
+    return u.href.endsWith('/') ? u.href : `${u.href}/`;
+  } catch {
+    return '';
+  }
+})();
 
 export default defineConfig({
   base: './',
@@ -18,6 +28,17 @@ export default defineConfig({
       transformIndexHtml(html) {
         // Vite preview serves the built policy unchanged.
         return html.replace("script-src 'self' 'wasm-unsafe-eval';", "script-src 'self' 'wasm-unsafe-eval' 'unsafe-inline';");
+      },
+    },
+    {
+      name: 'canonical-og-meta',
+      apply: 'build',
+      transformIndexHtml(html) {
+        if (!canonicalPublicUrl) return html;
+        const shareImg = new URL('share-preview.png', canonicalPublicUrl).href;
+        return html
+          .replace(/(property="og:url" content=")[^"]*"/, `$1${canonicalPublicUrl}"`)
+          .replace(/((?:property="og:image"|name="twitter:image") content=")[^"]*"/g, `$1${shareImg}"`);
       },
     },
   ],
