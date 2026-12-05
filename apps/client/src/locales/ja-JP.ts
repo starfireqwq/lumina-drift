@@ -2801,6 +2801,11 @@ export const jaJP: Translations = {
   },
 
   p2p: {
+    stunUrlsLabel: 'STUN サーバー（カンマ区切り、空欄で無効）',
+    connectionDirect: '直接接続',
+    connectionRelay: 'TURN リレー',
+    connectionRtt: 'ネットワーク往復 {ms} ms',
+    peerDrawingPilot: 'ホスト不要のお絵描き（試験版）',
     badgeHost: 'P2P ホスト',
     badgeGuest: 'P2P 参加者',
     title: 'スマホ単体・サーバー不要 P2P 部屋',

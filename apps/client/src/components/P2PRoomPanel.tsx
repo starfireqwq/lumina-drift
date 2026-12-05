@@ -90,6 +90,28 @@ export const P2PRoomPanel: React.FC<P2PRoomPanelProps> = ({
     };
   }, [qrPayload]);
 
+  const [connectionDiagnostics, setConnectionDiagnostics] = useState<
+    Awaited<ReturnType<typeof p2pStarSession.readConnectionDiagnostics>>
+  >([]);
+
+  useEffect(() => {
+    setConnectionDiagnostics([]);
+    if (!p2pRoom.active) return;
+    let disposed = false;
+    let timer: ReturnType<typeof setTimeout>;
+    const refresh = async () => {
+      const diagnostics = await p2pStarSession.readConnectionDiagnostics();
+      if (disposed) return;
+      setConnectionDiagnostics(diagnostics);
+      timer = setTimeout(() => void refresh(), 2000);
+    };
+    void refresh();
+    return () => {
+      disposed = true;
+      clearTimeout(timer);
+    };
+  }, [p2pRoom.active, p2pRoom.roomCode, p2pStarSession]);
+
   const userId = user?.id || 'local-artist';
   const displayName = user?.displayName || 'Painter';
 
@@ -253,6 +275,11 @@ export const P2PRoomPanel: React.FC<P2PRoomPanelProps> = ({
         )}
       </div>
 
+      <a href="?peer-drawing"
+        className="inline-block text-xs text-cyan-300 underline">
+        {t.p2p.peerDrawingPilot}
+      </a>
+
       {/* 已連線狀態卡 */}
       {p2pRoom.active && (
         <div className="space-y-2 rounded-xl border border-cyan-500/30 bg-neutral-950/70 p-3">
@@ -281,6 +308,20 @@ export const P2PRoomPanel: React.FC<P2PRoomPanelProps> = ({
               <span>{t.p2p.leaveRoomBtn}</span>
             </button>
           </div>
+
+          {connectionDiagnostics.length > 0 && (
+            <ul className="space-y-1 text-[11px] text-neutral-300">
+              {connectionDiagnostics.map(({ peerId, displayName, route, rttMs }) => (
+                <li key={peerId} className="flex flex-wrap items-center gap-x-2">
+                  <span>{displayName}</span>
+                  {route !== 'unknown' && (
+                    <span>{route === 'relay' ? t.p2p.connectionRelay : t.p2p.connectionDirect}</span>
+                  )}
+                  {rttMs !== null && <span>{t.p2p.connectionRtt.replace('{ms}', String(rttMs))}</span>}
+                </li>
+              ))}
+            </ul>
+          )}
 
           {p2pRoom.role === 'host' && p2pRoom.mode === 'signaling' && (
             <div className="flex flex-wrap items-center gap-1.5 pt-1">

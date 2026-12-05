@@ -334,6 +334,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   // Phase 2.5: P2P signaling & custom TURN settings
   const [p2pSignalingUrl, setP2PSignalingUrl] = useState<string>(() => getP2PNetworkSettings().signalingUrl);
+  const [p2pStunUrls, setP2PStunUrls] = useState(() => getP2PNetworkSettings().stunUrls.join(', '));
   const [p2pTurnUrls, setP2PTurnUrls] = useState<string>(() => getP2PNetworkSettings().turnServers[0]?.urls || '');
   const [p2pTurnUsername, setP2PTurnUsername] = useState<string>(() => getP2PNetworkSettings().turnServers[0]?.username || '');
   const [p2pTurnCredential, setP2PTurnCredential] = useState<string>(() => getP2PNetworkSettings().turnServers[0]?.credential || '');
@@ -565,6 +566,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     const trimmedUrls = p2pTurnUrls.trim();
     setP2PNetworkSettings({
       signalingUrl: p2pSignalingUrl.trim(),
+      stunUrls: p2pStunUrls.split(/[\s,]+/).filter(Boolean),
       trickleIce: p2pTrickleIce,
       turnServers: trimmedUrls
         ? [
@@ -2058,6 +2060,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     placeholder={t.p2p.signalingUrlPlaceholder}
                     value={p2pSignalingUrl}
                     onChange={(e) => setP2PSignalingUrl(e.target.value)}
+                    className="bg-neutral-900 border border-neutral-800 rounded-xl px-3 py-2 text-xs text-neutral-200 outline-none focus:border-cyan-500 font-mono"
+                  />
+                </label>
+
+                <label className="flex flex-col gap-1">
+                  <span className="text-[11px] font-medium text-neutral-300">{t.p2p.stunUrlsLabel}</span>
+                  <input
+                    type="text"
+                    placeholder="stun:example.org:3478"
+                    value={p2pStunUrls}
+                    onChange={(e) => setP2PStunUrls(e.target.value)}
                     className="bg-neutral-900 border border-neutral-800 rounded-xl px-3 py-2 text-xs text-neutral-200 outline-none focus:border-cyan-500 font-mono"
                   />
                 </label>

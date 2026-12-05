@@ -2800,6 +2800,11 @@ export const zhCN: Translations = {
   },
 
   p2p: {
+    stunUrlsLabel: 'STUN 服务器（逗号分隔，留空禁用）',
+    connectionDirect: '直连',
+    connectionRelay: 'TURN 中继',
+    connectionRtt: '网络往返 {ms} ms',
+    peerDrawingPilot: '无房主共绘（实验）',
     badgeHost: 'P2P 房主',
     badgeGuest: 'P2P 成员',
     title: '纯手机免服务器 P2P 房间',

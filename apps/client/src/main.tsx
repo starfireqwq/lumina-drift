@@ -46,6 +46,14 @@ if (portalServer) {
 }
 
 async function bootstrap() {
+  if (new URLSearchParams(window.location.search).has('peer-drawing')) {
+    const { PeerDrawingCanvas } = await import('./components/PeerDrawingCanvas');
+    ReactDOM.createRoot(document.getElementById('root')!).render(
+      <ErrorBoundary><PeerDrawingCanvas /></ErrorBoundary>
+    );
+    return;
+  }
+
   let initial: Awaited<ReturnType<typeof preloadInitialLocale>>;
   try {
     initial = await preloadInitialLocale();
