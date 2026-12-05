@@ -420,6 +420,10 @@ async function run() {
     turnServers: [{ urls: 'turn:relay.example.com:80, turns:relay.example.com:443', username: 'u', credential: 'p' }],
   });
   assert.equal(rtcCfg.iceServers?.length, DEFAULT_PUBLIC_STUN_URLS.length + 1);
+  assert.deepEqual(buildRtcConfiguration({ stunUrls: ['stun:local.example:3478'], turnServers: [] }).iceServers, [
+    { urls: 'stun:local.example:3478' },
+  ]);
+  assert.deepEqual(buildRtcConfiguration({ stunUrls: [], turnServers: [] }).iceServers, []);
   assert.equal(extractIceCandidateType('candidate:1 1 UDP 123 1.2.3.4 555 typ srflx'), 'srflx');
   assert.equal(extractIceCandidateType('candidate:2 1 UDP 123 1.2.3.4 555 typ relay'), 'relay');
 

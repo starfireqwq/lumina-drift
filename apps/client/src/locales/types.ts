@@ -2797,6 +2797,11 @@ export interface Translations {
   };
 
   p2p: {
+    stunUrlsLabel: string;
+    connectionDirect: string;
+    connectionRelay: string;
+    connectionRtt: string;
+    peerDrawingPilot: string;
     badgeHost: string;
     badgeGuest: string;
     title: string;

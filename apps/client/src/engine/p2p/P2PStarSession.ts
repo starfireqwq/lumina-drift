@@ -223,6 +223,33 @@ export class P2PStarSession {
     return this.snapshot;
   }
 
+  public async readConnectionDiagnostics() {
+    const links = [...this.peers.values()].filter((link) => link.dc?.readyState === 'open');
+    const results = await Promise.allSettled(links.map(async (link) => {
+      const stats = await link.pc.getStats();
+      if (this.peers.get(link.peerId) !== link || link.dc?.readyState !== 'open') return null;
+
+      const transport = [...stats.values()].find((entry) =>
+        entry.type === 'transport' && entry.selectedCandidatePairId
+      );
+      const pair = transport ? stats.get(transport.selectedCandidatePairId) : undefined;
+      if (!pair) return null;
+
+      const local = stats.get(pair.localCandidateId);
+      const remote = stats.get(pair.remoteCandidateId);
+      const route = local?.candidateType === 'relay' || remote?.candidateType === 'relay'
+        ? 'relay'
+        : local?.candidateType && remote?.candidateType ? 'direct' : 'unknown';
+      const rttMs = Number.isFinite(pair.currentRoundTripTime)
+        ? Math.round(pair.currentRoundTripTime * 1000)
+        : null;
+      return { peerId: link.peerId, displayName: link.displayName, route, rttMs };
+    }));
+    return results.flatMap((result) =>
+      result.status === 'fulfilled' && result.value ? [result.value] : []
+    );
+  }
+
   public isActive(): boolean {
     return this.snapshot.active;
   }

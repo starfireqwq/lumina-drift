@@ -2800,6 +2800,11 @@ export const enUS: Translations = {
   },
 
   p2p: {
+    stunUrlsLabel: 'STUN servers (comma-separated, leave blank to disable)',
+    connectionDirect: 'Direct',
+    connectionRelay: 'TURN relay',
+    connectionRtt: 'Network RTT {ms} ms',
+    peerDrawingPilot: 'Hostless drawing (experimental)',
     badgeHost: 'P2P Host',
     badgeGuest: 'P2P Guest',
     title: 'Serverless P2P Room',

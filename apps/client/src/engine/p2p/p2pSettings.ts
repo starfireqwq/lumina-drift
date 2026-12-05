@@ -18,6 +18,7 @@ export interface P2PNetworkSettings {
   signalingUrl: string;
   /** 可選：自訂 TURN 伺服器清單 */
   turnServers: P2PTurnServerConfig[];
+  stunUrls: readonly string[];
   /** 啟用 Trickle ICE（預設開啟，大幅縮短握手等待時間） */
   trickleIce: boolean;
 }
@@ -80,6 +81,7 @@ const STORAGE_KEY = 'atelier_p2p_network_settings_v1';
 
 const DEFAULT_SETTINGS: P2PNetworkSettings = {
   signalingUrl: '',
+  stunUrls: DEFAULT_PUBLIC_STUN_URLS,
   turnServers: [],
   trickleIce: true,
 };
@@ -105,6 +107,12 @@ function normalizeTurnList(raw: unknown): P2PTurnServerConfig[] {
   return out;
 }
 
+function normalizeStunUrls(urls: readonly unknown[]): string[] {
+  return [...new Set(urls.filter((url): url is string =>
+    typeof url === 'string' && /^stuns?:[^\s,]+$/i.test(url)
+  ))];
+}
+
 function readFromStorage(): P2PNetworkSettings {
   try {
     if (typeof localStorage === 'undefined') return { ...DEFAULT_SETTINGS, turnServers: [] };
@@ -114,6 +122,7 @@ function readFromStorage(): P2PNetworkSettings {
     return {
       signalingUrl: typeof parsed?.signalingUrl === 'string' ? parsed.signalingUrl.trim() : '',
       turnServers: normalizeTurnList(parsed?.turnServers),
+      stunUrls: Array.isArray(parsed?.stunUrls) ? normalizeStunUrls(parsed.stunUrls) : DEFAULT_PUBLIC_STUN_URLS,
       trickleIce: parsed?.trickleIce !== false,
     };
   } catch {
@@ -135,6 +144,7 @@ export function setP2PNetworkSettings(patch: Partial<P2PNetworkSettings>): P2PNe
       typeof patch.signalingUrl === 'string' ? patch.signalingUrl.trim() : prev.signalingUrl,
     turnServers:
       patch.turnServers !== undefined ? normalizeTurnList(patch.turnServers) : prev.turnServers,
+    stunUrls: patch.stunUrls ? normalizeStunUrls(patch.stunUrls) : prev.stunUrls,
     trickleIce: typeof patch.trickleIce === 'boolean' ? patch.trickleIce : prev.trickleIce,
   };
   cachedSettings = next;
@@ -164,7 +174,7 @@ export function buildRtcConfiguration(
     ...getP2PNetworkSettings(),
     ...(override ?? {}),
   };
-  const iceServers: RTCIceServer[] = DEFAULT_PUBLIC_STUN_URLS.map((urls) => ({ urls }));
+  const iceServers: RTCIceServer[] = settings.stunUrls.map((urls) => ({ urls }));
   for (const turn of settings.turnServers) {
     if (!turn.urls) continue;
     const urls = turn.urls

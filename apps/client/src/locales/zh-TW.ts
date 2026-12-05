@@ -2800,6 +2800,11 @@ export const zhTW: Translations = {
   },
 
   p2p: {
+    stunUrlsLabel: 'STUN 伺服器（逗號分隔，留空停用）',
+    connectionDirect: '直連',
+    connectionRelay: 'TURN 中繼',
+    connectionRtt: '網路往返 {ms} ms',
+    peerDrawingPilot: '無房主共繪（實驗）',
     badgeHost: 'P2P 房主',
     badgeGuest: 'P2P 成員',
     title: '純手機免伺服器 P2P 房間',
