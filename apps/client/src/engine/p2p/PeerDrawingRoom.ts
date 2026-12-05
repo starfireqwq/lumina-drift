@@ -15,6 +15,7 @@ interface Link {
   pc: RTCPeerConnection;
   channel: RTCDataChannel | null;
   outbound: Promise<void>;
+  handshakeTimer?: ReturnType<typeof setTimeout>;
 }
 
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
@@ -51,12 +52,13 @@ export class PeerDrawingRoom {
   constructor(
     private readonly onOperations: (operations: DrawingOperation[]) => void,
     private readonly onConnections: (count: number) => void,
+    private readonly onConnectionError: () => void = () => {},
   ) {}
 
-  async invite(): Promise<string> {
+  async invite(relayOnly = false): Promise<string> {
     if (this.pendingOffer) this.closeLink(this.pendingOffer);
     this.roomId ||= crypto.randomUUID().toUpperCase();
-    const link = this.createLink();
+    const link = this.createLink(relayOnly);
     this.pendingOffer = link;
     this.attach(link, link.pc.createDataChannel('lumina-peer-drawing-v1'));
     try {
@@ -68,15 +70,15 @@ export class PeerDrawingRoom {
     }
   }
 
-  async join(code: string): Promise<string> {
+  async join(code: string, relayOnly = false): Promise<string> {
     const offer = decodeOfflineSignal(code, 'offer');
     if (!UUID.test(offer.roomCode) || offer.peerId === this.peerId ||
         (this.roomId && this.roomId !== offer.roomCode)) {
       throw new Error('This invitation belongs to another drawing room.');
     }
     const previousRoom = this.roomId;
+    const link = this.createLink(relayOnly);
     this.roomId = offer.roomCode;
-    const link = this.createLink();
     try {
       await link.pc.setRemoteDescription({ type: 'offer', sdp: offer.sdp });
       await link.pc.setLocalDescription(await link.pc.createAnswer());
@@ -97,6 +99,9 @@ export class PeerDrawingRoom {
     }
     await link.pc.setRemoteDescription({ type: 'answer', sdp: answer.sdp });
     this.pendingOffer = null;
+    if (this.links.has(link) && link.channel?.readyState !== 'open') {
+      link.handshakeTimer = setTimeout(() => this.failLink(link), 20_000);
+    }
   }
 
   draw(operation: Omit<DrawingOperation, 'author' | 'clock'>): void {
@@ -125,13 +130,23 @@ export class PeerDrawingRoom {
     }
   }
 
-  private createLink(): Link {
-    const pc = new RTCPeerConnection(buildRtcConfiguration());
+  private createLink(relayOnly: boolean): Link {
+    const config = buildRtcConfiguration();
+    if (relayOnly) {
+      config.iceServers = config.iceServers?.flatMap((server) => {
+        const urls = [server.urls].flat().filter((url) => /^turns?:/i.test(url));
+        return urls.length ? [{ ...server, urls }] : [];
+      });
+      if (!config.iceServers?.length) throw new Error('TURN_REQUIRED');
+      config.iceTransportPolicy = 'relay';
+    }
+    const pc = new RTCPeerConnection(config);
     const link: Link = { pc, channel: null, outbound: Promise.resolve() };
     this.links.add(link);
     pc.ondatachannel = ({ channel }) => this.attach(link, channel);
     pc.onconnectionstatechange = () => {
-      if (pc.connectionState === 'failed' || pc.connectionState === 'closed') this.closeLink(link);
+      if (pc.connectionState === 'failed') this.failLink(link);
+      if (pc.connectionState === 'closed') this.closeLink(link);
     };
     return link;
   }
@@ -145,6 +160,7 @@ export class PeerDrawingRoom {
     channel.binaryType = 'arraybuffer';
     const reassembler = new P2PChunkReassembler();
     const onOpen = () => {
+      clearTimeout(link.handshakeTimer);
       this.notifyConnections();
       let batch: DrawingOperation[] = [];
       for (const operation of this.operations.values()) {
@@ -182,10 +198,17 @@ export class PeerDrawingRoom {
 
   private closeLink(link: Link): void {
     if (!this.links.delete(link)) return;
+    clearTimeout(link.handshakeTimer);
     if (this.pendingOffer === link) this.pendingOffer = null;
     link.channel?.close();
     link.pc.close();
     this.notifyConnections();
+  }
+
+  private failLink(link: Link): void {
+    if (!this.links.has(link)) return;
+    this.closeLink(link);
+    this.onConnectionError();
   }
 
   private notifyConnections(): void {
@@ -210,6 +233,9 @@ export class PeerDrawingRoom {
     }
     const sdp = pc.localDescription?.sdp;
     if (!sdp || !this.links.has(link)) throw new Error('The connection closed during setup.');
+    if (pc.getConfiguration().iceTransportPolicy === 'relay' && !/^a=candidate:.*\btyp relay\b/m.test(sdp)) {
+      throw new Error('TURN_UNAVAILABLE');
+    }
     return encodeOfflineSignal({ kind, roomCode: this.roomId, peerId: this.peerId, sdp });
   }
 }

@@ -11,6 +11,7 @@ export function PeerDrawingCanvas() {
   const [busy, setBusy] = useState(false);
   const [ready, setReady] = useState(false);
   const [error, setError] = useState('');
+  const [relayOnly, setRelayOnly] = useState(false);
   const [color, setColor] = useState('#202d42');
 
   useEffect(() => {
@@ -46,7 +47,7 @@ export function PeerDrawingCanvas() {
       } else {
         ordered.forEach(paint);
       }
-    }, setCount);
+    }, setCount, () => setError('连接没有建立。请重新交换邀请码和应答码。直连反复失败时，可配置双方能访问的 TURN 后重试。'));
     room.current = session;
     const disconnect = () => session.close();
     window.addEventListener('pagehide', disconnect);
@@ -67,7 +68,14 @@ export function PeerDrawingCanvas() {
       if (typeof result === 'string') setOutput(result);
       setReady(true);
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : '连接失败');
+      const message = failure instanceof Error ? failure.message : '连接失败';
+      if (message === 'TURN_REQUIRED') {
+        setError('请先在主应用的 P2P 网络设置中填写 TURN 地址和凭据。');
+      } else if (message === 'TURN_UNAVAILABLE') {
+        setError('没有从 TURN 获取到可用的中继地址，请检查网络和凭据后重试。');
+      } else {
+        setError(message);
+      }
     } finally {
       setBusy(false);
     }
@@ -90,9 +98,9 @@ export function PeerDrawingCanvas() {
       </header>
       <div className="flex flex-wrap items-center gap-2">
         <button type="button" className="rounded bg-cyan-800 px-3 py-2" disabled={busy}
-          onClick={() => void run((session) => session.invite())}>生成邀请</button>
+          onClick={() => void run((session) => session.invite(relayOnly))}>生成邀请</button>
         <button type="button" className="rounded bg-neutral-800 px-3 py-2" disabled={busy || !input.trim()}
-          onClick={() => void run((session) => session.join(input))}>接收邀请并生成应答</button>
+          onClick={() => void run((session) => session.join(input, relayOnly))}>接收邀请并生成应答</button>
         <button type="button" className="rounded bg-neutral-800 px-3 py-2" disabled={busy || !input.trim()}
           onClick={() => void run((session) => session.accept(input))}>确认应答</button>
         <button type="button" className="rounded bg-neutral-800 px-3 py-2" disabled={busy || count === 0}
@@ -109,6 +117,11 @@ export function PeerDrawingCanvas() {
           <input type="color" value={color} onChange={(event) => setColor(event.target.value)} />
         </label>
       </div>
+      <label className="flex items-center gap-2 text-sm text-neutral-300">
+        <input type="checkbox" checked={relayOnly} disabled={busy}
+          onChange={(event) => setRelayOnly(event.target.checked)} />
+        新连接仅使用 TURN 中继
+      </label>
       <div className="grid gap-2 sm:grid-cols-2">
         <textarea aria-label="接收到的邀请或应答" placeholder="粘贴收到的邀请或应答" value={input}
           onChange={(event) => setInput(event.target.value)} className="rounded bg-neutral-800 p-2 font-mono text-xs" />
