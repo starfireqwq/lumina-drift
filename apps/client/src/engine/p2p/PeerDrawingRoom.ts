@@ -14,12 +14,16 @@ export interface DrawingOperation {
 interface Link {
   pc: RTCPeerConnection;
   channel: RTCDataChannel | null;
-  outbound: Promise<void>;
+  outgoing: DrawingOperation[];
+  flushing: boolean;
+  flushTimer?: ReturnType<typeof setTimeout>;
   handshakeTimer?: ReturnType<typeof setTimeout>;
 }
 
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 const BATCH_SIZE = 128;
+const BATCH_WINDOW_MS = 8;
+const MIN_LINKS_FOR_BATCHING = 6;
 
 function isPoint(value: unknown): value is [number, number] {
   return Array.isArray(value) && value.length === 2 &&
@@ -48,6 +52,7 @@ export class PeerDrawingRoom {
   private messageId = 0;
   private pendingOffer: Link | null = null;
   private roomId = '';
+  private openConnections = 0;
 
   constructor(
     private readonly onOperations: (operations: DrawingOperation[]) => void,
@@ -141,7 +146,7 @@ export class PeerDrawingRoom {
       config.iceTransportPolicy = 'relay';
     }
     const pc = new RTCPeerConnection(config);
-    const link: Link = { pc, channel: null, outbound: Promise.resolve() };
+    const link: Link = { pc, channel: null, outgoing: [], flushing: false };
     this.links.add(link);
     pc.ondatachannel = ({ channel }) => this.attach(link, channel);
     pc.onconnectionstatechange = () => {
@@ -187,18 +192,40 @@ export class PeerDrawingRoom {
   }
 
   private send(link: Link, batch: DrawingOperation[]): void {
+    if (link.channel?.readyState !== 'open') return;
+    link.outgoing.push(...batch);
+    if (link.flushing || link.flushTimer !== undefined) return;
+    if (this.openConnections < MIN_LINKS_FOR_BATCHING) {
+      void this.flushOutgoing(link);
+      return;
+    }
+    link.flushTimer = setTimeout(() => {
+      link.flushTimer = undefined;
+      void this.flushOutgoing(link);
+    }, BATCH_WINDOW_MS);
+  }
+
+  private async flushOutgoing(link: Link): Promise<void> {
     const channel = link.channel;
-    if (!channel || channel.readyState !== 'open') return;
-    link.outbound = link.outbound
-      .then(async () => {
+    if (!channel || !this.links.has(link)) return;
+    link.flushing = true;
+    try {
+      while (link.outgoing.length) {
+        const batch = link.outgoing.splice(0, BATCH_SIZE);
         await sendChunkedWithBackpressure(channel, ++this.messageId, batch);
-      })
-      .catch(() => this.closeLink(link));
+      }
+    } catch {
+      this.failLink(link);
+    } finally {
+      link.flushing = false;
+    }
   }
 
   private closeLink(link: Link): void {
     if (!this.links.delete(link)) return;
+    clearTimeout(link.flushTimer);
     clearTimeout(link.handshakeTimer);
+    link.outgoing.length = 0;
     if (this.pendingOffer === link) this.pendingOffer = null;
     link.channel?.close();
     link.pc.close();
@@ -212,7 +239,8 @@ export class PeerDrawingRoom {
   }
 
   private notifyConnections(): void {
-    this.onConnections([...this.links].filter((link) => link.channel?.readyState === 'open').length);
+    this.openConnections = [...this.links].filter((link) => link.channel?.readyState === 'open').length;
+    this.onConnections(this.openConnections);
   }
 
   private async encodeSignal(link: Link, kind: 'offer' | 'answer'): Promise<string> {
