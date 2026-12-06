@@ -6,6 +6,8 @@ import { nanoid } from 'nanoid';
 import {
   addRoomSwatch,
   ADJUSTMENT_PIXEL_WRITE_ERROR,
+  applyRoomPollVote,
+  applyRoomTimerAction,
   tileSocketParser,
   AtelierPacket,
   calculatePainterLevel,
@@ -17,6 +19,8 @@ import {
   CanvasRole,
   CanvasSticker,
   claimGridSlot,
+  closeRoomPoll,
+  createRoomPoll,
   CursorPacket,
   decodePacket,
   DRAW_OP_TYPES,
@@ -39,11 +43,19 @@ import {
   PreviewDabPacket,
   releaseGridSlot,
   removeRoomSwatch,
+  resolveRoomPollState,
+  resolveRoomTimerState,
   RoomCollabActorRole,
   RoomCollabStateSnapshot,
   RoomMemberInfo,
+  RoomPollClosePayload,
+  RoomPollCreatePayload,
+  RoomPollState,
+  RoomPollVotePayload,
   RoomReferenceItem,
   RoomStatePacket,
+  RoomTimerState,
+  RoomTimerUpdatePayload,
   sanitizeViewportCamera,
   TilePatchPacket,
   UserPayload,
@@ -135,6 +147,7 @@ export class RealtimeRoomManager {
   private socketLimits = new Map<string, {
     binary: TokenBucketRateLimiter;
     join: SlidingWindowRateLimiter;
+    collabAction: SlidingWindowRateLimiter;
     nextBinaryWarningAt: number;
   }>();
   // canvasId -> Map<socketId, RoomMemberInfo>
@@ -147,6 +160,9 @@ export class RealtimeRoomManager {
   private roomFollowTargets = new Map<string, Map<string, string>>();
   // canvasId -> Map<userId, ViewportCameraState>
   private roomLatestCameras = new Map<string, Map<string, ViewportCameraState>>();
+  // Phase 3.1: in-memory room drawing timer & live poll per canvas
+  private roomTimers = new Map<string, RoomTimerState>();
+  private roomPolls = new Map<string, RoomPollState>();
   // userId -> stroke count
   private userStrokes = new Map<string, number>();
   // canvasId -> total strokes count
@@ -239,6 +255,7 @@ export class RealtimeRoomManager {
       this.socketLimits.set(socket.id, {
         binary: new TokenBucketRateLimiter({ capacity: 120, refillPerSecond: 120 }),
         join: new SlidingWindowRateLimiter({ windowMs: 60_000, max: 20, maxKeys: 1 }),
+        collabAction: new SlidingWindowRateLimiter({ windowMs: 10_000, max: 20, maxKeys: 1 }),
         nextBinaryWarningAt: 0,
       });
       const user = socket.data.user as UserPayload;
@@ -536,6 +553,23 @@ export class RealtimeRoomManager {
         this.handleRoomRefLock(socket, data);
       });
 
+      // Phase 3.1: Room Floating Timer & Live Poll
+      on('room_timer_update', (data: RoomTimerUpdatePayload) => {
+        this.handleRoomTimerUpdate(socket, data);
+      });
+
+      on('room_poll_create', (data: RoomPollCreatePayload) => {
+        this.handleRoomPollCreate(socket, data);
+      });
+
+      on('room_poll_vote', (data: RoomPollVotePayload) => {
+        this.handleRoomPollVote(socket, data);
+      });
+
+      on('room_poll_close', (data: RoomPollClosePayload) => {
+        this.handleRoomPollClose(socket, data);
+      });
+
       // Realtime Canvas Text Chat Message handler
       on('chat_message', (data: { canvasId?: string; text: string; id?: string }) => {
         if (!data || !data.text || !data.text.trim()) return;
@@ -678,6 +712,18 @@ export class RealtimeRoomManager {
     // Sync active voice members
     const voiceUsers = this.getVoiceUsers(canvasId, socket.id);
     if (voiceUsers.length > 0) socket.emit('voice_room_users', { canvasId, users: voiceUsers });
+
+    // Phase 3.1: Sync active room timer & poll to newly joined member
+    const activeTimer = resolveRoomTimerState(this.roomTimers.get(canvasId));
+    if (activeTimer) {
+      this.roomTimers.set(canvasId, activeTimer);
+      socket.emit('room_timer_state', { canvasId, timer: activeTimer });
+    }
+    const activePoll = resolveRoomPollState(this.roomPolls.get(canvasId));
+    if (activePoll) {
+      this.roomPolls.set(canvasId, activePoll);
+      socket.emit('room_poll_state', { canvasId, poll: activePoll });
+    }
   }
 
   private handleLeaveCanvas(socket: Socket, canvasId: string) {
@@ -1585,6 +1631,8 @@ export class RealtimeRoomManager {
     this.voiceRooms.delete(canvasId);
     this.roomFollowTargets.delete(canvasId);
     this.roomLatestCameras.delete(canvasId);
+    this.roomTimers.delete(canvasId);
+    this.roomPolls.delete(canvasId);
     this.restoreStrokeTotals();
     for (const key of this.drawClocks.keys()) if (key.startsWith(`${canvasId}|`)) this.drawClocks.delete(key);
   }
@@ -2011,6 +2059,179 @@ export class RealtimeRoomManager {
     this.io.to(`canvas_${data.canvasId}`).emit('room_ref_board_updated', {
       canvasId: data.canvasId,
       board: saved,
+    });
+  }
+
+  // ============================================================================
+  // Phase 3.1: Room Floating Timer & Live Poll
+  // ============================================================================
+
+  private consumeCollabActionLimit(socket: Socket, scope: 'timer' | 'poll'): boolean {
+    const limit = this.socketLimits.get(socket.id)?.collabAction.consume(socket.id);
+    if (!limit) return false;
+    if (!limit.allowed) {
+      socket.emit('collab_error', {
+        code: 'RATE_LIMITED',
+        scope,
+        message: '操作過於頻繁，請稍後再試',
+        retryAfterSeconds: limit.retryAfterSeconds,
+      });
+      return false;
+    }
+    return true;
+  }
+
+  private handleRoomTimerUpdate(socket: Socket, data: RoomTimerUpdatePayload): void {
+    if (!this.consumeCollabActionLimit(socket, 'timer')) return;
+    const user = socket.data.user as UserPayload | undefined;
+    const role = this.getCollabActorRole(data.canvasId, socket);
+    const canEdit = Boolean(user?.id) && canEditRoomCollab(role);
+    const canManage = canManageRoomCollab(role);
+    const current = this.roomTimers.get(data.canvasId) ?? null;
+
+    const result = applyRoomTimerAction({
+      current,
+      action: data.action,
+      actor: {
+        userId: user?.id || '',
+        displayName: user?.displayName || '畫師',
+      },
+      canEdit,
+      canManage,
+      title: data.title,
+      durationSec: data.durationSec,
+      soundEnabled: data.soundEnabled,
+      idGen: () => `timer_${nanoid(8)}`,
+    });
+
+    if (!result.ok) {
+      socket.emit('collab_error', {
+        code: result.errorCode || 'TIMER_ERROR',
+        scope: 'timer',
+        message: result.errorMessage || '無法更新房間計時器',
+      });
+      return;
+    }
+
+    if (result.state) {
+      this.roomTimers.set(data.canvasId, result.state);
+    } else {
+      this.roomTimers.delete(data.canvasId);
+    }
+
+    this.io.to(`canvas_${data.canvasId}`).emit('room_timer_state', {
+      canvasId: data.canvasId,
+      timer: result.state,
+    });
+  }
+
+  private handleRoomPollCreate(socket: Socket, data: RoomPollCreatePayload): void {
+    if (!this.consumeCollabActionLimit(socket, 'poll')) return;
+    const user = socket.data.user as UserPayload | undefined;
+    const role = this.getCollabActorRole(data.canvasId, socket);
+    const canEdit = Boolean(user?.id) && canEditRoomCollab(role);
+    const canManage = canManageRoomCollab(role);
+    const current = this.roomPolls.get(data.canvasId) ?? null;
+
+    const result = createRoomPoll({
+      current,
+      question: data.question,
+      options: data.options,
+      multiSelect: data.multiSelect,
+      anonymous: data.anonymous,
+      durationSec: data.durationSec,
+      actor: {
+        userId: user?.id || '',
+        displayName: user?.displayName || '畫師',
+      },
+      canEdit,
+      canManage,
+      idGen: () => `poll_${nanoid(8)}`,
+    });
+
+    if (!result.ok || !result.state) {
+      socket.emit('collab_error', {
+        code: result.errorCode || 'POLL_CREATE_ERROR',
+        scope: 'poll',
+        message: result.errorMessage || '無法發起投票',
+      });
+      return;
+    }
+
+    this.roomPolls.set(data.canvasId, result.state);
+    this.io.to(`canvas_${data.canvasId}`).emit('room_poll_state', {
+      canvasId: data.canvasId,
+      poll: result.state,
+    });
+  }
+
+  private handleRoomPollVote(socket: Socket, data: RoomPollVotePayload): void {
+    if (!this.consumeCollabActionLimit(socket, 'poll')) return;
+    const user = socket.data.user as UserPayload | undefined;
+    const role = this.getCollabActorRole(data.canvasId, socket);
+    const canVote = Boolean(user?.id) && canEditRoomCollab(role);
+    const current = this.roomPolls.get(data.canvasId) ?? null;
+
+    const result = applyRoomPollVote({
+      current,
+      pollId: data.pollId,
+      voterId: user?.id || '',
+      optionIds: data.optionIds,
+      canVote,
+    });
+
+    if (!result.ok) {
+      if (result.state && current && result.state.status === 'closed' && current.status === 'open') {
+        this.roomPolls.set(data.canvasId, result.state);
+        this.io.to(`canvas_${data.canvasId}`).emit('room_poll_state', {
+          canvasId: data.canvasId,
+          poll: result.state,
+        });
+      }
+      socket.emit('collab_error', {
+        code: result.errorCode || 'POLL_VOTE_ERROR',
+        scope: 'poll',
+        message: result.errorMessage || '無法投票',
+      });
+      return;
+    }
+
+    if (result.state) {
+      this.roomPolls.set(data.canvasId, result.state);
+      this.io.to(`canvas_${data.canvasId}`).emit('room_poll_state', {
+        canvasId: data.canvasId,
+        poll: result.state,
+      });
+    }
+  }
+
+  private handleRoomPollClose(socket: Socket, data: RoomPollClosePayload): void {
+    if (!this.consumeCollabActionLimit(socket, 'poll')) return;
+    const user = socket.data.user as UserPayload | undefined;
+    const role = this.getCollabActorRole(data.canvasId, socket);
+    const canManage = canManageRoomCollab(role);
+    const current = this.roomPolls.get(data.canvasId) ?? null;
+
+    const result = closeRoomPoll({
+      current,
+      pollId: data.pollId,
+      actorUserId: user?.id || '',
+      canManage,
+    });
+
+    if (!result.ok || !result.state) {
+      socket.emit('collab_error', {
+        code: result.errorCode || 'POLL_CLOSE_ERROR',
+        scope: 'poll',
+        message: result.errorMessage || '無法結束投票',
+      });
+      return;
+    }
+
+    this.roomPolls.set(data.canvasId, result.state);
+    this.io.to(`canvas_${data.canvasId}`).emit('room_poll_state', {
+      canvasId: data.canvasId,
+      poll: result.state,
     });
   }
 

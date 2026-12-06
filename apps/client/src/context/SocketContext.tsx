@@ -3,6 +3,8 @@ import { io as socketIO, Socket } from 'socket.io-client';
 import * as socketParser from 'socket.io-parser';
 import {
   addRoomSwatch as addRoomSwatchHelper,
+  applyRoomPollVote,
+  applyRoomTimerAction,
   tileSocketParser,
   calculatePainterLevel,
   chunkTilesForStreaming,
@@ -11,8 +13,10 @@ import {
   CanvasSticker,
   ChatMessage,
   claimGridSlot as claimGridSlotHelper,
+  closeRoomPoll as closeRoomPollHelper,
   createDefaultGridConfig,
   createDefaultReferenceBoard,
+  createRoomPoll as createRoomPollHelper,
   CursorPacket,
   estimateTilePayloadBytes,
   FollowStatePacket,
@@ -24,7 +28,9 @@ import {
   normalizeGridConfig,
   normalizeReferenceBoard,
   normalizeReferenceItem,
+  normalizeRoomPollState,
   normalizeRoomSwatches,
+  normalizeRoomTimerState,
   OfflineMemberInfo,
   OpBroadcastPacket,
   OpRejectedPacket,
@@ -36,10 +42,13 @@ import {
   removeRoomSwatch as removeRoomSwatchHelper,
   RoomCollabStateSnapshot,
   RoomMemberInfo,
+  RoomPollState,
   RoomReferenceBoardState,
   RoomReferenceItem,
   RoomStatePacket,
   RoomSwatch,
+  RoomTimerAction,
+  RoomTimerState,
   STREAM_CHUNK_BYTES_CONSTRAINED,
   STREAM_CHUNK_BYTES_DESKTOP,
   STREAM_MAX_TILES_CONSTRAINED,
@@ -219,6 +228,24 @@ interface SocketContextType {
   emitP2PRemoteCursor: (cursor: CursorPacket) => void;
   emitP2PRemotePreviewDab: (packet: PreviewDabPacket) => void;
   emitP2PLayersSync: (canvasId: string, layers: LayerModel[]) => void;
+  // Phase 3.1: Room Floating Timer & Live Poll
+  roomTimer: RoomTimerState | null;
+  roomPoll: RoomPollState | null;
+  updateRoomTimer: (params: {
+    action: RoomTimerAction;
+    title?: string;
+    durationSec?: number;
+    soundEnabled?: boolean;
+  }) => void;
+  createRoomPoll: (params: {
+    question: string;
+    options: string[];
+    multiSelect?: boolean;
+    anonymous?: boolean;
+    durationSec?: number | null;
+  }) => void;
+  voteRoomPoll: (pollId: string, optionIds: string[]) => void;
+  closeRoomPoll: (pollId: string) => void;
 }
 
 const SocketContext = createContext<SocketContextType | undefined>(undefined);
@@ -288,6 +315,12 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const [roomReferenceBoard, setRoomReferenceBoard] = useState<RoomReferenceBoardState>(() => createDefaultReferenceBoard());
   const roomReferenceBoardRef = useRef(roomReferenceBoard);
   roomReferenceBoardRef.current = roomReferenceBoard;
+  const [roomTimer, setRoomTimer] = useState<RoomTimerState | null>(null);
+  const roomTimerRef = useRef<RoomTimerState | null>(null);
+  roomTimerRef.current = roomTimer;
+  const [roomPoll, setRoomPoll] = useState<RoomPollState | null>(null);
+  const roomPollRef = useRef<RoomPollState | null>(null);
+  roomPollRef.current = roomPoll;
   const [collabError, setCollabError] = useState<{ code: string; scope: string; message: string; at: number } | null>(null);
   /** Same call shape as the old state setter, but only the cursor layer hears about it */
   const setRemoteCursors = (update: Map<string, CursorPacket> | ((prev: Map<string, CursorPacket>) => Map<string, CursorPacket>)) => {
@@ -348,9 +381,13 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   useEffect(() => {
     const session = p2pStarSessionRef.current;
     const unsub = session.subscribe((snap) => setP2PRoom(snap));
+    const unsubTimer = session.onRoomTimerState((timer) => setRoomTimer(timer));
+    const unsubPoll = session.onRoomPollState((poll) => setRoomPoll(poll));
     (window as unknown as { __atelierP2P?: P2PStarSession }).__atelierP2P = session;
     return () => {
       unsub();
+      unsubTimer();
+      unsubPoll();
     };
   }, []);
   const telemetryListenersRef = useRef(new Set<() => void>());
@@ -750,6 +787,16 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       setRoomReferenceBoard(normalizeReferenceBoard(data.board));
     });
 
+    socket.on('room_timer_state', (data: { canvasId: string; timer: RoomTimerState | null }) => {
+      if (data.canvasId !== activeCanvasIdRef.current) return;
+      setRoomTimer(data.timer ? normalizeRoomTimerState(data.timer) : null);
+    });
+
+    socket.on('room_poll_state', (data: { canvasId: string; poll: RoomPollState | null }) => {
+      if (data.canvasId !== activeCanvasIdRef.current) return;
+      setRoomPoll(data.poll ? normalizeRoomPollState(data.poll) : null);
+    });
+
     socket.on('collab_error', (err: { code: string; scope: string; message: string }) => {
       setCollabError({ ...err, at: Date.now() });
       addLog('ERROR', `[${err.code}] ${err.message}`, '#F59E0B');
@@ -1028,6 +1075,10 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       setRoomGrid(createDefaultGridConfig());
       setRoomSwatches([]);
       setRoomReferenceBoard(createDefaultReferenceBoard());
+      if (!p2pStarSessionRef.current.isActive()) {
+        setRoomTimer(null);
+        setRoomPoll(null);
+      }
       return;
     }
     if (OfflineSessionStore.isOfflineCanvas(activeCanvasId)) {
@@ -1094,6 +1145,10 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     setRoomGrid(createDefaultGridConfig());
     setRoomSwatches([]);
     setRoomReferenceBoard(createDefaultReferenceBoard());
+    if (!p2pStarSessionRef.current.isActive()) {
+      setRoomTimer(null);
+      setRoomPoll(null);
+    }
     socketRef.current.emit('join_canvas', joinPayload(activeCanvasId));
     setRemoteCursors(new Map());
     addLog('MEMBER', `正在切換並同步畫布 #${activeCanvasId.slice(0, 8)}...`, '#6366F1');
@@ -1771,6 +1826,137 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     socketRef.current?.emit('room_ref_lock', { canvasId, lockedByAdmin });
   };
 
+  // Phase 3.1: Room Floating Timer & Live Poll (Socket.IO / P2P / Solo)
+  const updateRoomTimer = (params: {
+    action: RoomTimerAction;
+    title?: string;
+    durationSec?: number;
+    soundEnabled?: boolean;
+  }) => {
+    if (p2pStarSessionRef.current.isActive()) {
+      const res = p2pStarSessionRef.current.sendRoomTimerAction(params);
+      if (!res.ok && res.errorMessage) {
+        setCollabError({ code: 'TIMER_ERROR', scope: 'timer', message: res.errorMessage, at: Date.now() });
+      }
+      return;
+    }
+    const canvasId = activeCanvasIdRef.current;
+    if (!canvasId || OfflineSessionStore.isOfflineCanvas(canvasId) || !socketRef.current?.connected) {
+      const actor = {
+        userId: userRef.current?.id || LOCAL_ARTIST_ID,
+        displayName: userRef.current?.displayName || 'Painter',
+      };
+      const res = applyRoomTimerAction({
+        current: roomTimerRef.current,
+        action: params.action,
+        actor,
+        canEdit: true,
+        canManage: true,
+        title: params.title,
+        durationSec: params.durationSec,
+        soundEnabled: params.soundEnabled,
+      });
+      if (res.ok) {
+        setRoomTimer(res.state);
+      } else if (res.errorMessage) {
+        setCollabError({ code: res.errorCode || 'TIMER_ERROR', scope: 'timer', message: res.errorMessage, at: Date.now() });
+      }
+      return;
+    }
+    socketRef.current.emit('room_timer_update', { canvasId, ...params });
+  };
+
+  const createRoomPoll = (params: {
+    question: string;
+    options: string[];
+    multiSelect?: boolean;
+    anonymous?: boolean;
+    durationSec?: number | null;
+  }) => {
+    if (p2pStarSessionRef.current.isActive()) {
+      const res = p2pStarSessionRef.current.sendRoomPollCreate(params);
+      if (!res.ok && res.errorMessage) {
+        setCollabError({ code: 'POLL_CREATE_ERROR', scope: 'poll', message: res.errorMessage, at: Date.now() });
+      }
+      return;
+    }
+    const canvasId = activeCanvasIdRef.current;
+    if (!canvasId || OfflineSessionStore.isOfflineCanvas(canvasId) || !socketRef.current?.connected) {
+      const actor = {
+        userId: userRef.current?.id || LOCAL_ARTIST_ID,
+        displayName: userRef.current?.displayName || 'Painter',
+      };
+      const res = createRoomPollHelper({
+        current: roomPollRef.current,
+        question: params.question,
+        options: params.options,
+        multiSelect: params.multiSelect,
+        anonymous: params.anonymous,
+        durationSec: params.durationSec,
+        actor,
+        canEdit: true,
+        canManage: true,
+      });
+      if (res.ok && res.state) {
+        setRoomPoll(res.state);
+      } else if (res.errorMessage) {
+        setCollabError({ code: res.errorCode || 'POLL_CREATE_ERROR', scope: 'poll', message: res.errorMessage, at: Date.now() });
+      }
+      return;
+    }
+    socketRef.current.emit('room_poll_create', { canvasId, ...params });
+  };
+
+  const voteRoomPoll = (pollId: string, optionIds: string[]) => {
+    if (p2pStarSessionRef.current.isActive()) {
+      const res = p2pStarSessionRef.current.sendRoomPollVote(pollId, optionIds);
+      if (!res.ok && res.errorMessage) {
+        setCollabError({ code: 'POLL_VOTE_ERROR', scope: 'poll', message: res.errorMessage, at: Date.now() });
+      }
+      return;
+    }
+    const canvasId = activeCanvasIdRef.current;
+    if (!canvasId || OfflineSessionStore.isOfflineCanvas(canvasId) || !socketRef.current?.connected) {
+      const voterId = userRef.current?.id || LOCAL_ARTIST_ID;
+      const res = applyRoomPollVote({
+        current: roomPollRef.current,
+        pollId,
+        voterId,
+        optionIds,
+        canVote: true,
+      });
+      if (res.ok && res.state) {
+        setRoomPoll(res.state);
+      }
+      return;
+    }
+    socketRef.current.emit('room_poll_vote', { canvasId, pollId, optionIds });
+  };
+
+  const closeRoomPoll = (pollId: string) => {
+    if (p2pStarSessionRef.current.isActive()) {
+      const res = p2pStarSessionRef.current.sendRoomPollClose(pollId);
+      if (!res.ok && res.errorMessage) {
+        setCollabError({ code: 'POLL_CLOSE_ERROR', scope: 'poll', message: res.errorMessage, at: Date.now() });
+      }
+      return;
+    }
+    const canvasId = activeCanvasIdRef.current;
+    if (!canvasId || OfflineSessionStore.isOfflineCanvas(canvasId) || !socketRef.current?.connected) {
+      const res = closeRoomPollHelper({
+        current: roomPollRef.current,
+        pollId,
+        actorUserId: userRef.current?.id || LOCAL_ARTIST_ID,
+        canManage: true,
+      });
+      if (res.ok && res.state) {
+        setRoomPoll(res.state);
+      }
+      return;
+    }
+    socketRef.current.emit('room_poll_close', { canvasId, pollId });
+  };
+
   return (
     <SocketTelemetryContext.Provider value={telemetryContextValue}>
       <SocketContext.Provider
@@ -1851,6 +2037,12 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           emitP2PLayersSync: (canvasId, syncedLayers) => {
             setLayersSyncEvent({ canvasId, layers: syncedLayers });
           },
+          roomTimer,
+          roomPoll,
+          updateRoomTimer,
+          createRoomPoll,
+          voteRoomPoll,
+          closeRoomPoll,
         }}
       >
         {children}

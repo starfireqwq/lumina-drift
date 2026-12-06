@@ -10,7 +10,22 @@
  * 6. 房主切背景 15 秒 ICE Restart 自動重連，與房主徹底離線時成員端保留本機畫布＋一鍵另存 .lumina 防白畫保檔
  */
 
-import type { CanvasModel, LayerModel, TileData } from '@atelier/shared';
+import {
+  applyRoomPollVote,
+  applyRoomTimerAction,
+  closeRoomPoll,
+  createRoomPoll,
+  normalizeRoomPollState,
+  normalizeRoomTimerState,
+  resolveRoomPollState,
+  resolveRoomTimerState,
+  type CanvasModel,
+  type LayerModel,
+  type RoomPollState,
+  type RoomTimerAction,
+  type RoomTimerState,
+  type TileData,
+} from '@atelier/shared';
 import { canvasBusyLock, type CanvasBusyHandle } from '../../services/canvasBusyLock';
 import {
   buildRtcConfiguration,
@@ -191,6 +206,10 @@ export class P2PStarSession {
   private nextMessageId = 1;
   private voicePeers = new Map<string, P2PVoicePresence>();
   private voicePacketListeners = new Set<(packet: P2PVoicePacket) => void>();
+  private roomTimer: RoomTimerState | null = null;
+  private roomPoll: RoomPollState | null = null;
+  private roomTimerListeners = new Set<(timer: RoomTimerState | null) => void>();
+  private roomPollListeners = new Set<(poll: RoomPollState | null) => void>();
 
   // 客端狀態
   private localCanvasId: string | null = null;
@@ -626,6 +645,10 @@ export class P2PStarSession {
 
     this.authority = null;
     this.voicePeers.clear();
+    this.roomTimer = null;
+    this.roomPoll = null;
+    this.dispatchRoomTimerState(null);
+    this.dispatchRoomPollState(null);
     this.localCanvasId = null;
     this.hostCanvasId = null;
     this.guestPendingOutbound = [];
@@ -1343,6 +1366,90 @@ export class P2PStarSession {
           this.broadcastFromHost(statePkt, link.peerId);
           return;
         }
+        case 'ROOM_TIMER_ACTION': {
+          const res = applyRoomTimerAction({
+            current: this.roomTimer,
+            action: packet.action,
+            actor: { userId: packet.senderUserId, displayName: packet.senderName || link.displayName },
+            canEdit: true,
+            canManage: false,
+            title: packet.title,
+            durationSec: packet.durationSec,
+            soundEnabled: packet.soundEnabled,
+          });
+          if (res.ok) {
+            this.roomTimer = res.state;
+            this.dispatchRoomTimerState(this.roomTimer);
+            this.broadcastFromHost({ type: 'ROOM_TIMER_STATE', timer: this.roomTimer });
+          }
+          return;
+        }
+        case 'ROOM_TIMER_STATE': {
+          const normalized = packet.timer === null ? null : normalizeRoomTimerState(packet.timer);
+          this.roomTimer = normalized;
+          this.dispatchRoomTimerState(this.roomTimer);
+          this.broadcastFromHost({ type: 'ROOM_TIMER_STATE', timer: this.roomTimer }, link.peerId);
+          return;
+        }
+        case 'ROOM_POLL_CREATE': {
+          const res = createRoomPoll({
+            current: this.roomPoll,
+            question: packet.question,
+            options: packet.options,
+            multiSelect: packet.multiSelect,
+            anonymous: packet.anonymous,
+            durationSec: packet.durationSec,
+            actor: { userId: packet.senderUserId, displayName: packet.senderName || link.displayName },
+            canEdit: true,
+            canManage: false,
+          });
+          if (res.ok && res.state) {
+            this.roomPoll = res.state;
+            this.dispatchRoomPollState(this.roomPoll);
+            this.broadcastFromHost({ type: 'ROOM_POLL_STATE', poll: this.roomPoll });
+          }
+          return;
+        }
+        case 'ROOM_POLL_VOTE': {
+          const res = applyRoomPollVote({
+            current: this.roomPoll,
+            pollId: packet.pollId,
+            voterId: packet.senderUserId,
+            optionIds: packet.optionIds,
+            canVote: true,
+          });
+          if (res.ok && res.state) {
+            this.roomPoll = res.state;
+            this.dispatchRoomPollState(this.roomPoll);
+            this.broadcastFromHost({ type: 'ROOM_POLL_STATE', poll: this.roomPoll });
+          } else if (res.state && this.roomPoll && res.state.status === 'closed' && this.roomPoll.status === 'open') {
+            this.roomPoll = res.state;
+            this.dispatchRoomPollState(this.roomPoll);
+            this.broadcastFromHost({ type: 'ROOM_POLL_STATE', poll: this.roomPoll });
+          }
+          return;
+        }
+        case 'ROOM_POLL_CLOSE': {
+          const res = closeRoomPoll({
+            current: this.roomPoll,
+            pollId: packet.pollId,
+            actorUserId: packet.senderUserId,
+            canManage: false,
+          });
+          if (res.ok && res.state) {
+            this.roomPoll = res.state;
+            this.dispatchRoomPollState(this.roomPoll);
+            this.broadcastFromHost({ type: 'ROOM_POLL_STATE', poll: this.roomPoll });
+          }
+          return;
+        }
+        case 'ROOM_POLL_STATE': {
+          const normalized = packet.poll === null ? null : normalizeRoomPollState(packet.poll);
+          this.roomPoll = normalized;
+          this.dispatchRoomPollState(this.roomPoll);
+          this.broadcastFromHost({ type: 'ROOM_POLL_STATE', poll: this.roomPoll }, link.peerId);
+          return;
+        }
         default:
           return;
       }
@@ -1454,6 +1561,16 @@ export class P2PStarSession {
           this.dispatchVoicePacket(packet);
           return;
         }
+        case 'ROOM_TIMER_STATE': {
+          this.roomTimer = packet.timer === null ? null : normalizeRoomTimerState(packet.timer);
+          this.dispatchRoomTimerState(this.roomTimer);
+          return;
+        }
+        case 'ROOM_POLL_STATE': {
+          this.roomPoll = packet.poll === null ? null : normalizeRoomPollState(packet.poll);
+          this.dispatchRoomPollState(this.roomPoll);
+          return;
+        }
         default:
           return;
       }
@@ -1538,6 +1655,18 @@ export class P2PStarSession {
         hostSeq: this.authority.getSeq(),
         syncedTiles: sentSoFar,
       });
+
+      // 5. Phase 3.1：同步進行中的計時器與投票給新加入成員
+      const activeTimer = resolveRoomTimerState(this.roomTimer);
+      if (activeTimer) {
+        this.roomTimer = activeTimer;
+        await this.sendPacketToLink(link, { type: 'ROOM_TIMER_STATE', timer: activeTimer });
+      }
+      const activePoll = resolveRoomPollState(this.roomPoll);
+      if (activePoll) {
+        this.roomPoll = activePoll;
+        await this.sendPacketToLink(link, { type: 'ROOM_POLL_STATE', poll: activePoll });
+      }
     } finally {
       link.syncing = false;
       link.queuedDuringSync = [];
@@ -1763,6 +1892,177 @@ export class P2PStarSession {
 
     // Guest sends voice signaling to host for authoritative forwarding
     this.sendFromGuestToHost(packet, false);
+  }
+
+  // ==================== Phase 3.1: P2P 房間計時器與投票同步 ====================
+
+  public getRoomTimer(): RoomTimerState | null {
+    return resolveRoomTimerState(this.roomTimer);
+  }
+
+  public getRoomPoll(): RoomPollState | null {
+    return resolveRoomPollState(this.roomPoll);
+  }
+
+  public onRoomTimerState(cb: (timer: RoomTimerState | null) => void): () => void {
+    this.roomTimerListeners.add(cb);
+    return () => this.roomTimerListeners.delete(cb);
+  }
+
+  public onRoomPollState(cb: (poll: RoomPollState | null) => void): () => void {
+    this.roomPollListeners.add(cb);
+    return () => this.roomPollListeners.delete(cb);
+  }
+
+  private dispatchRoomTimerState(timer: RoomTimerState | null): void {
+    for (const cb of this.roomTimerListeners) {
+      try {
+        cb(timer);
+      } catch (err) {
+        console.warn('[P2PStarSession] roomTimer listener error:', err);
+      }
+    }
+  }
+
+  private dispatchRoomPollState(poll: RoomPollState | null): void {
+    for (const cb of this.roomPollListeners) {
+      try {
+        cb(poll);
+      } catch (err) {
+        console.warn('[P2PStarSession] roomPoll listener error:', err);
+      }
+    }
+  }
+
+  public sendRoomTimerAction(params: {
+    action: RoomTimerAction;
+    title?: string;
+    durationSec?: number;
+    soundEnabled?: boolean;
+  }): { ok: boolean; errorMessage?: string } {
+    if (!this.snapshot.active) return { ok: false, errorMessage: 'P2P session inactive' };
+    if (this.snapshot.role === 'host') {
+      const res = applyRoomTimerAction({
+        current: this.roomTimer,
+        action: params.action,
+        actor: { userId: this.localUserId, displayName: this.localDisplayName },
+        canEdit: true,
+        canManage: true,
+        title: params.title,
+        durationSec: params.durationSec,
+        soundEnabled: params.soundEnabled,
+      });
+      if (!res.ok) return { ok: false, errorMessage: res.errorMessage };
+      this.roomTimer = res.state;
+      this.dispatchRoomTimerState(this.roomTimer);
+      this.broadcastFromHost({ type: 'ROOM_TIMER_STATE', timer: this.roomTimer });
+      return { ok: true };
+    }
+
+    this.sendFromGuestToHost({
+      type: 'ROOM_TIMER_ACTION',
+      action: params.action,
+      title: params.title,
+      durationSec: params.durationSec,
+      soundEnabled: params.soundEnabled,
+      senderPeerId: this.snapshot.localPeerId,
+      senderUserId: this.localUserId,
+      senderName: this.localDisplayName,
+    });
+    return { ok: true };
+  }
+
+  public sendRoomPollCreate(params: {
+    question: string;
+    options: string[];
+    multiSelect?: boolean;
+    anonymous?: boolean;
+    durationSec?: number | null;
+  }): { ok: boolean; errorMessage?: string } {
+    if (!this.snapshot.active) return { ok: false, errorMessage: 'P2P session inactive' };
+    if (this.snapshot.role === 'host') {
+      const res = createRoomPoll({
+        current: this.roomPoll,
+        question: params.question,
+        options: params.options,
+        multiSelect: params.multiSelect,
+        anonymous: params.anonymous,
+        durationSec: params.durationSec,
+        actor: { userId: this.localUserId, displayName: this.localDisplayName },
+        canEdit: true,
+        canManage: true,
+      });
+      if (!res.ok || !res.state) return { ok: false, errorMessage: res.errorMessage };
+      this.roomPoll = res.state;
+      this.dispatchRoomPollState(this.roomPoll);
+      this.broadcastFromHost({ type: 'ROOM_POLL_STATE', poll: this.roomPoll });
+      return { ok: true };
+    }
+
+    this.sendFromGuestToHost({
+      type: 'ROOM_POLL_CREATE',
+      question: params.question,
+      options: params.options,
+      multiSelect: params.multiSelect,
+      anonymous: params.anonymous,
+      durationSec: params.durationSec,
+      senderPeerId: this.snapshot.localPeerId,
+      senderUserId: this.localUserId,
+      senderName: this.localDisplayName,
+    });
+    return { ok: true };
+  }
+
+  public sendRoomPollVote(pollId: string, optionIds: string[]): { ok: boolean; errorMessage?: string } {
+    if (!this.snapshot.active) return { ok: false, errorMessage: 'P2P session inactive' };
+    if (this.snapshot.role === 'host') {
+      const res = applyRoomPollVote({
+        current: this.roomPoll,
+        pollId,
+        voterId: this.localUserId,
+        optionIds,
+        canVote: true,
+      });
+      if (!res.ok || !res.state) return { ok: false, errorMessage: res.errorMessage };
+      this.roomPoll = res.state;
+      this.dispatchRoomPollState(this.roomPoll);
+      this.broadcastFromHost({ type: 'ROOM_POLL_STATE', poll: this.roomPoll });
+      return { ok: true };
+    }
+
+    this.sendFromGuestToHost({
+      type: 'ROOM_POLL_VOTE',
+      pollId,
+      optionIds,
+      senderPeerId: this.snapshot.localPeerId,
+      senderUserId: this.localUserId,
+    });
+    return { ok: true };
+  }
+
+  public sendRoomPollClose(pollId: string): { ok: boolean; errorMessage?: string } {
+    if (!this.snapshot.active) return { ok: false, errorMessage: 'P2P session inactive' };
+    if (this.snapshot.role === 'host') {
+      const res = closeRoomPoll({
+        current: this.roomPoll,
+        pollId,
+        actorUserId: this.localUserId,
+        canManage: true,
+      });
+      if (!res.ok || !res.state) return { ok: false, errorMessage: res.errorMessage };
+      this.roomPoll = res.state;
+      this.dispatchRoomPollState(this.roomPoll);
+      this.broadcastFromHost({ type: 'ROOM_POLL_STATE', poll: this.roomPoll });
+      return { ok: true };
+    }
+
+    this.sendFromGuestToHost({
+      type: 'ROOM_POLL_CLOSE',
+      pollId,
+      senderPeerId: this.snapshot.localPeerId,
+      senderUserId: this.localUserId,
+    });
+    return { ok: true };
   }
 
   // ==================== 底層發送與鎖定管理 ====================

@@ -1,5 +1,5 @@
 import React, { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { BlendMode, CanvasMemberModel, CanvasModel, CanvasUnit, CreateCanvasDto, LayerMeta, LayerModel, LayerType, clampDpi, getCanvasRoleCapabilities, tidyLayerModels, type AdjustmentKind } from '@atelier/shared';
+import { BlendMode, CanvasMemberModel, CanvasModel, CanvasUnit, CreateCanvasDto, LayerMeta, LayerModel, LayerType, RoomCollabActorRole, clampDpi, getCanvasRoleCapabilities, tidyLayerModels, type AdjustmentKind } from '@atelier/shared';
 import { ApiService } from './services/api';
 import { OfflineSessionStore } from './services/offlineStore';
 import { restoreImportedFonts } from './services/fontLibrary';
@@ -83,6 +83,8 @@ const CreateCanvasModal = lazy(() => import('./components/CreateCanvasModal').th
 const DeleteCanvasConfirmModal = lazy(() => import('./components/DeleteCanvasConfirmModal').then((m) => ({ default: m.DeleteCanvasConfirmModal })));
 const UnsavedCloseModal = lazy(() => import('./components/UnsavedCloseModal').then((m) => ({ default: m.UnsavedCloseModal })));
 const LiveChatDrawer = lazy(() => import('./components/LiveChatDrawer').then((m) => ({ default: m.LiveChatDrawer })));
+const RoomFloatingTimer = lazy(() => import('./components/RoomFloatingTimer').then((m) => ({ default: m.RoomFloatingTimer })));
+const RoomPollPanel = lazy(() => import('./components/RoomPollPanel').then((m) => ({ default: m.RoomPollPanel })));
 const CreateMyLayerModal = lazy(() => import('./components/CreateMyLayerModal').then((m) => ({ default: m.CreateMyLayerModal })));
 const RoomPasswordModal = lazy(() => import('./components/RoomPasswordModal').then((m) => ({ default: m.RoomPasswordModal })));
 const RoomAccessModal = lazy(() => import('./components/RoomAccessModal').then((m) => ({ default: m.RoomAccessModal })));
@@ -197,6 +199,8 @@ export const App: React.FC = () => {
     emitP2PRemoteCursor,
     emitP2PRemotePreviewDab,
     emitP2PLayersSync,
+    roomTimer,
+    roomPoll,
   } = useSocket();
   const folderAccess = useFolderAccess(activeCanvasId, user?.id, !isGuest && !authLoading);
 
@@ -357,6 +361,8 @@ export const App: React.FC = () => {
   }, []);
   const [isAdminDashboardOpen, setIsAdminDashboardOpen] = useState(false);
   const [isChatOpen, setIsChatOpen] = useState(false);
+  const [isRoomTimerOpen, setIsRoomTimerOpen] = useState(false);
+  const [isRoomPollOpen, setIsRoomPollOpen] = useState(false);
   const [hasOpenedChat, setHasOpenedChat] = useState(false);
   useEffect(() => {
     if (isChatOpen) setHasOpenedChat(true);
@@ -723,6 +729,28 @@ export const App: React.FC = () => {
   }, [canvases, activeCanvasId, showGateway]);
 
   const currentCanvas = canvases.find((c) => c.id === activeCanvasId) || null;
+  const roomCollabActorRole = useMemo<RoomCollabActorRole | null>(() => {
+    if (!currentCanvas) return null;
+    const myMember = members.find((m) => m.userId === user?.id);
+    const canvasRole = myMember && 'canvasRole' in myMember ? myMember.canvasRole : undefined;
+    return {
+      serverRole: user?.serverRole ?? null,
+      canvasRole: canvasRole ?? (currentCanvas.ownerId === user?.id ? 'owner' : null),
+      isCanvasOwner: Boolean(user?.id && currentCanvas.ownerId === user.id),
+      isGuest,
+    };
+  }, [currentCanvas, members, user?.id, user?.serverRole, isGuest]);
+
+  const seenPollIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!roomPoll) return;
+    if (roomPoll.status === 'open' && seenPollIdRef.current !== roomPoll.id) {
+      seenPollIdRef.current = roomPoll.id;
+      if (roomPoll.createdBy.userId !== user?.id) {
+        setIsRoomPollOpen(true);
+      }
+    }
+  }, [roomPoll, user?.id]);
 
   /* ---------- Password rooms ---------- */
   const [memberOf, setMemberOf] = useState<Record<string, boolean>>({});
@@ -2302,6 +2330,12 @@ export const App: React.FC = () => {
           onOpenSettings={(tab?: string) => { setSettingsTab(tab); setIsSettingsModalOpen(true); }}
           onOpenHelp={(query) => { setHelpQuery(query ?? ''); setIsHelpOpen(true); }}
           onOpenAdmin={() => setIsAdminDashboardOpen(true)}
+          onToggleTimer={() => setIsRoomTimerOpen((v) => !v)}
+          isTimerOpen={isRoomTimerOpen}
+          hasActiveTimer={Boolean(roomTimer && (roomTimer.status === 'running' || roomTimer.status === 'paused'))}
+          onTogglePoll={() => setIsRoomPollOpen((v) => !v)}
+          isPollOpen={isRoomPollOpen}
+          hasOpenPoll={Boolean(roomPoll && roomPoll.status === 'open')}
           onOpenChat={() => setIsChatOpen(true)}
           hasUnreadChat={!isChatOpen && latestIncomingChatId !== null && latestIncomingChatId !== lastReadChatId}
           onOpenResize={() => setResizeRequest((n) => n + 1)}
@@ -2735,7 +2769,33 @@ export const App: React.FC = () => {
 
       {(hasOpenedChat || isChatOpen) && (
         <Suspense fallback={null}>
-          <LiveChatDrawer isOpen={isChatOpen} onClose={() => setIsChatOpen(false)} />
+          <LiveChatDrawer
+            isOpen={isChatOpen}
+            onClose={() => setIsChatOpen(false)}
+            onOpenPoll={() => setIsRoomPollOpen(true)}
+          />
+        </Suspense>
+      )}
+
+      {!showGateway && currentCanvas && !roomLocked && (isRoomTimerOpen || roomTimer) && (
+        <Suspense fallback={null}>
+          <RoomFloatingTimer
+            isOpen={isRoomTimerOpen}
+            onClose={() => setIsRoomTimerOpen(false)}
+            actorRole={roomCollabActorRole}
+            isOfflineCanvas={OfflineSessionStore.isOfflineCanvas(currentCanvas.id)}
+          />
+        </Suspense>
+      )}
+
+      {!showGateway && currentCanvas && !roomLocked && isRoomPollOpen && (
+        <Suspense fallback={null}>
+          <RoomPollPanel
+            isOpen={isRoomPollOpen}
+            onClose={() => setIsRoomPollOpen(false)}
+            actorRole={roomCollabActorRole}
+            isOfflineCanvas={OfflineSessionStore.isOfflineCanvas(currentCanvas.id)}
+          />
         </Suspense>
       )}
 

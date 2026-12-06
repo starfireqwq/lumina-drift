@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   Archive,
+  BarChart3,
   Check,
   ChevronDown,
   Crop,
@@ -34,6 +35,7 @@ import {
   Save,
   Server,
   Settings,
+  Timer,
   ZoomIn,
   Users,
 } from 'lucide-react';
@@ -103,6 +105,12 @@ interface TopNavbarProps {
   onOpenAdmin?: () => void;
   onOpenChat?: () => void;
   hasUnreadChat?: boolean;
+  onToggleTimer?: () => void;
+  isTimerOpen?: boolean;
+  hasActiveTimer?: boolean;
+  onTogglePoll?: () => void;
+  isPollOpen?: boolean;
+  hasOpenPoll?: boolean;
   onOpenResize?: () => void;
   onOpenGateway?: () => void;
   /** 匯入圖片…: the picked images, each to become a new layer */
@@ -228,6 +236,12 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({
   onOpenAdmin,
   onOpenChat,
   hasUnreadChat,
+  onToggleTimer,
+  isTimerOpen,
+  hasActiveTimer,
+  onTogglePoll,
+  isPollOpen,
+  hasOpenPoll,
   onOpenResize,
   onImportImages,
   onOpenProject,
@@ -613,6 +627,40 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({
           </span>
           <span className="text-xs tabular-nums">{memberCards.length}</span>
         </button>
+
+        {onToggleTimer && (
+          <button
+            type="button"
+            data-testid="topbar-room-timer-btn"
+            onClick={onToggleTimer}
+            aria-pressed={Boolean(isTimerOpen)}
+            title={t.roomCollab.timerTitle}
+            aria-label={t.roomCollab.timerTitle}
+            className={`atelier-icon-btn relative h-8 w-8 shrink-0 ${isTimerOpen ? 'text-indigo-300' : ''}`}
+          >
+            <Timer className="h-4 w-4" />
+            {hasActiveTimer && (
+              <span aria-hidden="true" className="absolute right-1 top-1 h-2 w-2 rounded-full bg-emerald-400 animate-pulse" />
+            )}
+          </button>
+        )}
+
+        {onTogglePoll && (
+          <button
+            type="button"
+            data-testid="topbar-room-poll-btn"
+            onClick={onTogglePoll}
+            aria-pressed={Boolean(isPollOpen)}
+            title={t.roomCollab.pollTitle}
+            aria-label={t.roomCollab.pollTitle}
+            className={`atelier-icon-btn relative h-8 w-8 shrink-0 ${isPollOpen ? 'text-indigo-300' : ''}`}
+          >
+            <BarChart3 className="h-4 w-4" />
+            {hasOpenPoll && (
+              <span aria-hidden="true" className="absolute right-1 top-1 h-2 w-2 rounded-full bg-amber-400 animate-pulse" />
+            )}
+          </button>
+        )}
 
         {onOpenChat && (
           <button type="button" onClick={onOpenChat} title={t.collab.liveChat} aria-label={t.collab.liveChat} className="atelier-icon-btn relative h-8 w-8 shrink-0">

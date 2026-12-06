@@ -6,7 +6,17 @@
  * - 提供純邏輯 `HostAuthoritySequencer`，可於無瀏覽器環境直接進行完整單元測試
  */
 
-import type { BlendMode, CanvasModel, LayerMeta, LayerModel, LayerType, TileData } from '@atelier/shared';
+import type {
+  BlendMode,
+  CanvasModel,
+  LayerMeta,
+  LayerModel,
+  LayerType,
+  RoomPollState,
+  RoomTimerAction,
+  RoomTimerState,
+  TileData,
+} from '@atelier/shared';
 
 export const P2P_STAR_PROTOCOL_VERSION = 1;
 export const MAX_P2P_STAR_MEMBERS = 6; // 房主 1 人 + 最多 5 名成員
@@ -89,6 +99,50 @@ export type P2PVoicePacket =
       userId: string;
       isMuted: boolean;
       isSpeaking: boolean;
+    };
+
+export type P2PRoomCollabPacket =
+  | {
+      type: 'ROOM_TIMER_STATE';
+      timer: RoomTimerState | null;
+    }
+  | {
+      type: 'ROOM_TIMER_ACTION';
+      action: RoomTimerAction;
+      title?: string;
+      durationSec?: number;
+      soundEnabled?: boolean;
+      senderPeerId: string;
+      senderUserId: string;
+      senderName: string;
+    }
+  | {
+      type: 'ROOM_POLL_STATE';
+      poll: RoomPollState | null;
+    }
+  | {
+      type: 'ROOM_POLL_CREATE';
+      question: string;
+      options: string[];
+      multiSelect?: boolean;
+      anonymous?: boolean;
+      durationSec?: number | null;
+      senderPeerId: string;
+      senderUserId: string;
+      senderName: string;
+    }
+  | {
+      type: 'ROOM_POLL_VOTE';
+      pollId: string;
+      optionIds: string[];
+      senderPeerId: string;
+      senderUserId: string;
+    }
+  | {
+      type: 'ROOM_POLL_CLOSE';
+      pollId: string;
+      senderPeerId: string;
+      senderUserId: string;
     };
 
 export type P2PStarPacket =
@@ -217,7 +271,8 @@ export type P2PStarPacket =
       type: 'PING' | 'PONG';
       ts: number;
     }
-  | P2PVoicePacket;
+  | P2PVoicePacket
+  | P2PRoomCollabPacket;
 
 /**
  * 房主權威序號與圖層樹狀態協調器（無外部依賴，可直接單測）
