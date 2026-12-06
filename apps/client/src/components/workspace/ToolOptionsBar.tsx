@@ -278,6 +278,8 @@ export interface ToolOptionsBarProps {
   onSelectionMask: () => void;
   onSelectionGrow: (px: number) => void;
   onFeatherActiveSelection: (px: number) => void;
+  /** 選區進階 (描邊 / 平滑 / 暫存槽) button, shown in the selection actions */
+  selectionAdvanced?: React.ReactNode;
   /** 依顏色範圍選取: opens the Color Range selection dialog */
   onColorRange: () => void;
   quickMaskActive: boolean;
@@ -1000,6 +1002,7 @@ export const ToolOptionsBar: React.FC<ToolOptionsBarProps> = (p) => {
           <button type="button" onClick={() => p.onSelectionGrow(3)} title={`${tr.toolOptions.selectionGrow} 3 px`} aria-label={`${tr.toolOptions.selectionGrow} 3 px`} className="atelier-icon-btn h-7 w-7"><Plus className="h-3.5 w-3.5" /></button>
           <button type="button" onClick={() => p.onSelectionGrow(-3)} title={`${tr.toolOptions.selectionShrink} 3 px`} aria-label={`${tr.toolOptions.selectionShrink} 3 px`} className="atelier-icon-btn h-7 w-7"><Minus className="h-3.5 w-3.5" /></button>
           <button type="button" onClick={() => p.onFeatherActiveSelection(4)} title={tr.toolOptions.selectionFeatherTooltip} className={selBtn}>{tr.toolOptions.selectionFeather}</button>
+          {p.selectionAdvanced}
           <button type="button" onClick={p.onClearSelection} title={`${tr.toolOptions.selectionClear} (${shortcut('action_clear_selection')})`} className={selBtn}><X className="h-3.5 w-3.5" />{tr.toolOptions.selectionClear}</button>
         </div>
       )}

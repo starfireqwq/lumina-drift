@@ -76,6 +76,10 @@ contextBridge.exposeInMainWorld('atelierDesktop', {
     data: Uint8Array;
   }) => ipcRenderer.invoke('lumina:save-file', payload),
   getStorageDirectory: () => ipcRenderer.invoke('lumina:storage-directory') as Promise<string>,
+  clipboard: {
+    /** Transparent PNG bytes onto the system clipboard (nativeImage keeps the alpha for other apps) */
+    writePng: (data: Uint8Array) => ipcRenderer.invoke('atelier:clipboard-write-png', data) as Promise<boolean>,
+  },
   autosave: {
     getDefaultDir: () => ipcRenderer.invoke('atelier:autosave-get-default-dir') as Promise<string>,
     pickDir: (currentDir?: string) =>

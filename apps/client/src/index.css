@@ -437,6 +437,26 @@ html[data-motion="on"] [data-overlay-phase="closing"] > .atelier-layer-search {
   opacity: 0; transform: translateY(-5px); transition: opacity var(--overlay-duration) ease-in, transform var(--overlay-duration) ease-in;
 }
 [data-filter-state='path'] { opacity: .55; }
+/* 圖層多選: a cyan wash, a solid 4px stripe with a check badge on the left, and an inset outline,
+   so a batch row never reads like the indigo active row (both cues stay when the row is both) */
+.atelier-layer-batch { background-color: rgb(8 145 178 / .30) !important; box-shadow: inset 0 0 0 1px rgb(34 211 238 / .85); }
+.atelier-layer-batch:hover { background-color: rgb(8 145 178 / .38) !important; }
+.atelier-layer-batch--active { box-shadow: inset 0 0 0 1px rgb(34 211 238 / .85), inset 0 -2px 0 rgb(129 140 248); }
+.atelier-layer-batch-mark {
+  position: absolute; left: 0; top: 0; bottom: 0; width: 4px; z-index: 20; pointer-events: none;
+  background: rgb(34 211 238);
+}
+.atelier-layer-batch-check {
+  position: absolute; right: 4px; top: 3px; z-index: 20; pointer-events: none;
+  display: flex; align-items: center; justify-content: center; width: 13px; height: 13px; border-radius: 4px;
+  background: rgb(34 211 238); color: rgb(8 47 73); box-shadow: 0 0 0 1.5px rgb(8 47 73 / .9);
+}
+html.light .atelier-layer-batch { background-color: rgb(6 182 212 / .20) !important; box-shadow: inset 0 0 0 1px rgb(8 145 178 / .9); }
+html.light .atelier-layer-batch:hover { background-color: rgb(6 182 212 / .28) !important; }
+html.light .atelier-layer-batch--active { box-shadow: inset 0 0 0 1px rgb(8 145 178 / .9), inset 0 -2px 0 rgb(79 70 229); }
+html.light .atelier-layer-batch-mark, html.light .atelier-layer-batch-check { background: rgb(8 145 178); }
+html.light .atelier-layer-batch-check { color: #fff; box-shadow: 0 0 0 1.5px #fff; }
+html[data-motion="on"] .atelier-layer-batch-mark { animation: atelierRowIn .16s cubic-bezier(.2, .8, .3, 1) both; }
 /* v1.6 Phase 4 switches and the setting blocks they open: the knob slides, the streak of light runs
    under a switch as it turns on, and a block unfolds with the streak and folds away when closed */
 .atelier-p4-switch, .atelier-p4-reveal { position: relative; overflow: hidden; }

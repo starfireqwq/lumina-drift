@@ -686,6 +686,14 @@ export const DEFAULT_SHORTCUTS: ShortcutItem[] = [
     currentCombo: 'Control+KeyC',
   },
   {
+    id: 'action_copy_merged',
+    category: 'actions',
+    name: '合併拷貝 (Copy Merged)',
+    description: '複製所有可見圖層合成後的畫面（有選取時只取選取範圍），同時放上帶透明的 PNG 供其他軟體貼上',
+    defaultCombo: 'Control+Shift+KeyC',
+    currentCombo: 'Control+Shift+KeyC',
+  },
+  {
     id: 'action_selection_cut',
     category: 'actions',
     name: '剪下選取內容 (Cut)',
@@ -951,6 +959,7 @@ const BROWSER_DEFAULTS: Record<string, string> = {
   action_filter_mesh_warp: 'Control+Alt+Shift+KeyT',
   action_layer_new_raster: 'Control+Alt+Shift+KeyN',
   action_selection_invert: 'Control+Alt+KeyI',
+  action_copy_merged: 'Control+Alt+Shift+KeyC',
 };
 const MODIFIER_CODES = new Set(['ControlLeft', 'ControlRight', 'ShiftLeft', 'ShiftRight', 'AltLeft', 'AltRight', 'MetaLeft', 'MetaRight']);
 const inDesktopApp = () => typeof window !== 'undefined' && Boolean((window as { atelierDesktop?: { isElectron?: boolean } }).atelierDesktop?.isElectron);

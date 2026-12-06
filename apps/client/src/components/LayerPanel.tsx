@@ -2103,13 +2103,20 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
                   }}
                   className={`group relative flex h-9 cursor-pointer items-stretch border-b border-neutral-800/60 ${
                     isActive || activeMask?.parentId === layer.id ? 'bg-indigo-600/20' : 'hover:bg-neutral-800/50'
-                  } ${isBatchSelected ? 'ring-1 ring-inset ring-amber-400 bg-amber-900/20' : ''} ${isOver && dropPosition === 'inside' && isGroup ? 'ring-1 ring-inset ring-amber-400 bg-amber-950/30' : ''} ${draggedLayerId === layer.id ? 'opacity-50' : ''}`}
+                  } ${isBatchSelected ? `atelier-layer-batch${isActive ? ' atelier-layer-batch--active' : ''}` : ''} ${isOver && dropPosition === 'inside' && isGroup ? 'ring-1 ring-inset ring-amber-400 bg-amber-950/30' : ''} ${draggedLayerId === layer.id ? 'opacity-50' : ''}`}
                   // Someone else's layer keeps a subtle tint from the left; mine stays clean
                   style={!ownerHex || isOwner || layer.isPublic || !layer.ownerId ? undefined : { backgroundImage: `linear-gradient(90deg, ${ownerHex}22, ${ownerHex}08 50%, transparent)` }}
                 >
                   {/* Owner stripe */}
                   {ownerHex && !paletteColor && <span aria-hidden="true" className="pointer-events-none absolute inset-y-0 left-0 z-10 w-[3px]"
                     style={{ backgroundColor: ownerHex }} />}
+                  {/* Batch selection: its own stripe and check badge, so it never reads as the active layer */}
+                  {isBatchSelected && (
+                    <>
+                      <span aria-hidden="true" data-layer-batch-mark className="atelier-layer-batch-mark" />
+                      <span aria-hidden="true" className="atelier-layer-batch-check"><Check className="h-2.5 w-2.5" strokeWidth={3.5} /></span>
+                    </>
+                  )}
                   {/* Dual eye gutter: synced eye + personal eye side-by-side in CSP density */}
                   <div className={`flex w-9 shrink-0 items-center justify-center gap-0.5 pl-1 ${paletteColor ? '' : 'border-r border-neutral-800/60'}`}
                     style={gutterStyle} onClick={(e) => e.stopPropagation()}>

@@ -217,6 +217,8 @@ import { useVectorTools } from './workspace/tools/useVectorTools';
 import { useBrushTool } from './workspace/tools/useBrushTool';
 import { useTransformTool } from './workspace/tools/useTransformTool';
 import { readContent, useLayerAlign } from './workspace/tools/useLayerAlign';
+import { SelectionAdvancedPopover } from './workspace/SelectionAdvancedPopover';
+import type { SnapRect } from '../utils/transformSnap';
 import {
   alignTargetsBlocker, resolveAlignTargets, selectionFrame, summarizeGuides,
   type AlignBasis, type AlignX, type AlignY, type DistributeMode,
@@ -1766,7 +1768,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     animAddBlank: async () => {},
     animJumpKeyframe: (_dir: -1 | 1) => {},
     openLayerSearch: () => {},
-    selection: { has: (): boolean => false, canPaste: (): boolean => false, invert: () => {}, copy: () => {}, cut: () => {}, clear: () => {}, paste: () => {} },
+    selection: { has: (): boolean => false, canPaste: (): boolean => false, invert: () => {}, copy: () => {}, copyMerged: () => {}, cut: () => {}, clear: () => {}, paste: () => {} },
   });
   /** Bumped by the 圖層搜尋 shortcut (LayerPanel toggles its search bar on each change) */
   const [layerSearchSignal, setLayerSearchSignal] = useState(0);
@@ -2036,6 +2038,37 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     isTransformActive, transformPreviewUrl, transformBox, setTransformBox, distortMode, setDistortMode, isMeshWarpActive, isPuppetWarpActive,
     transformLayerIdRef, transformTargetIdsRef, transformSourceCanvasRef, meshWarpInitialBoundsRef, startTransformMode, startFloatingPaste, applyTransform, cancelTransform, applyMeshWarp,
   } = transform;
+  // 智慧對齊: content frames of the other visible layers (topmost 12), read once as a transform opens
+  const [transformSnapRects, setTransformSnapRects] = useState<SnapRect[]>([]);
+  useEffect(() => {
+    const lm = layerManagerRef.current;
+    const te = tileEngineRef.current;
+    if (!isTransformActive || !canvas || !lm || !te) {
+      setTransformSnapRects([]);
+      return;
+    }
+    let cancelled = false;
+    const skip = new Set(transformTargetIdsRef.current);
+    const candidates = (layersRef.current || [])
+      .filter((l) => l.isVisible && l.layerType !== 'group' && l.layerType !== 'mask' && !skip.has(l.id) && lm.getLayerItem(l.id))
+      .slice(-12);
+    const { width, height } = canvas;
+    void (async () => {
+      const rects: SnapRect[] = [];
+      for (const l of candidates) {
+        try {
+          const content = await readContent(lm, l.id, width, height, te.tileSize);
+          if (content) rects.push(content.rect);
+        } catch {
+          // a layer that cannot be read just adds no lines
+        }
+        if (cancelled || layerManagerRef.current !== lm) return;
+      }
+      setTransformSnapRects(rects);
+    })();
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isTransformActive, canvas?.id]);
   // 對齊・均分: layers/groups, vector strokes, text bounds, and canvas guides
   const { alignTargets, distributeTargets } = useLayerAlign(toolCtx, {
     layersRef,
@@ -5313,6 +5346,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       canPaste: () => selection.hasClipboard,
       invert: () => editSelectionFromUser('selection.invert'),
       copy: () => { selection.copySelection(); },
+      copyMerged: () => { void selection.copyMerged(); },
       cut: selection.cutSelection,
       clear: () => selection.deleteSelection(),
       paste: pasteClipboard,
@@ -9652,6 +9686,11 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         onSelectionTransform={() => startTransformMode()}
         onSelectionMask={() => { if (activeLayer) void addLayerMask(activeLayer.layerType === 'mask' && activeLayer.parentId ? activeLayer.parentId : activeLayer.id); }}
         onFeatherActiveSelection={selection.featherSelection}
+        selectionAdvanced={(
+          <SelectionAdvancedPopover brushColor={brushProps.color} slots={selection.selectionSlots}
+            onStroke={selection.strokeSelection} onSmooth={selection.smoothSelection}
+            onSaveSlot={selection.saveSelectionToSlot} onLoadSlot={selection.loadSelectionFromSlot} onDeleteSlot={selection.removeSelectionSlot} />
+        )}
         onColorRange={() => setIsColorRangeOpen(true)}
         quickMaskActive={selection.quickMaskActive}
         onToggleQuickMask={() => selection.toggleQuickMask()}
@@ -10064,6 +10103,9 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                           screenToCanvas={(sx, sy) => (viewportRef.current ? viewportRef.current.screenToCanvas(sx, sy) : { x: sx, y: sy })}
                           viewportZoom={viewportState.zoom}
                           previewUrl={transformPreviewUrl}
+                          canvasWidth={canvas.width}
+                          canvasHeight={canvas.height}
+                          snapRects={transformSnapRects}
                         />
                       </Suspense>
                     )}

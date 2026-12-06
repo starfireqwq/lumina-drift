@@ -1,4 +1,5 @@
 import { BufferImageSource, Container, Graphics, Sprite, Texture } from 'pixi.js';
+import { smoothMaskBuffer } from './selectionAdvanced';
 import {
   compressTileBuffer,
   contractSelectionMask,
@@ -692,6 +693,14 @@ export class SelectionEngine {
     const r = Math.round(radius);
     if (!mask || r < 1) return;
     this.applyMask(featherMaskBuffer(mask.data, this.canvasWidth, this.canvasHeight, r));
+  }
+
+  /** 平滑: rounds jagged corners and drops specks smaller than `radius`, keeping a hard edge */
+  public smoothSelection(radius: number) {
+    const mask = this.activeMaskData;
+    const r = Math.round(radius);
+    if (!mask || mask.activePixelCount <= 0 || r < 1) return;
+    this.applyMask(smoothMaskBuffer(mask.data, this.canvasWidth, this.canvasHeight, r));
   }
 
   // 選取筆 / 選取橡皮擦: paint the selection with a round tip, merged in on release

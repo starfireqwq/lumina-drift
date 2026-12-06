@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, safeStorage, shell } from 'electron';
+import { app, BrowserWindow, clipboard, ClipboardItem, dialog, ipcMain, Menu, nativeImage, safeStorage, shell } from 'electron';
 
 const hasDiagnosticFlag = (cliFlag: string, envKey: string) =>
   process.argv.includes(cliFlag) || process.env[envKey] === '1';
@@ -605,6 +605,24 @@ ipcMain.handle(
     }
   }
 );
+
+// 透明 PNG 剪貼簿: the PNG bytes become a nativeImage, so Discord / Photoshop paste it with its alpha
+ipcMain.handle('atelier:clipboard-write-png', async (event, data: unknown) => {
+  if (!isAuthorizedMainSender(event)) return false;
+  if (!(data instanceof Uint8Array) || data.byteLength < 8 || data.byteLength > 64 * 1024 * 1024) return false;
+  const buf = Buffer.from(data.buffer, data.byteOffset, data.byteLength);
+  // PNG signature only: nothing else is decoded here
+  if (buf.readUInt32BE(0) !== 0x89504e47 || buf.readUInt32BE(4) !== 0x0d0a1a0a) return false;
+  try {
+    // nativeImage decodes it first: only a real image reaches the clipboard
+    const image = nativeImage.createFromBuffer(buf);
+    if (image.isEmpty()) return false;
+    await clipboard.write([new ClipboardItem({ 'image/png': new Blob([new Uint8Array(image.toPNG())], { type: 'image/png' }) })]);
+    return true;
+  } catch {
+    return false;
+  }
+});
 
 ipcMain.handle('lumina:storage-directory', (event) => {
   if (!isAuthorizedMainSender(event)) return '';

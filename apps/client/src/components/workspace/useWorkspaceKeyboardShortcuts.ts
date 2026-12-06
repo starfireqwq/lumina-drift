@@ -16,6 +16,8 @@ export interface WorkspaceKeyboardShortcutActions {
     canPaste: () => boolean;
     invert: () => void;
     copy: () => void;
+    /** 合併拷貝 (Ctrl+Shift+C): the visible canvas, clipped to the selection when there is one */
+    copyMerged: () => void;
     cut: () => void;
     clear: () => void;
     paste: () => void;
@@ -255,6 +257,8 @@ export function createWorkspaceKeyboardHandlers(
     const selectionCommand =
       hit('action_selection_invert')
         ? sel.invert
+        : hit('action_copy_merged')
+          ? sel.copyMerged
         : sel.has() && hit('action_selection_copy')
           ? sel.copy
           : sel.has() && hit('action_selection_cut')

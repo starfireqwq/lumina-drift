@@ -417,6 +417,45 @@ export interface Translations {
     shortcutDesc: string;
     renderFailed: string;
   };
+  transformPlus: {
+    aspect: string;
+    aspectTitle: string;
+    center: string;
+    centerTitle: string;
+    snap: string;
+    snapTitle: string;
+    numeric: string;
+    angle: string;
+    flipH: string;
+    flipV: string;
+  };
+  selectionPlus: {
+    button: string;
+    title: string;
+    stroke: string;
+    strokePosition: string;
+    inside: string;
+    center: string;
+    outside: string;
+    width: string;
+    color: string;
+    applyStroke: string;
+    smooth: string;
+    smoothRadius: string;
+    applySmooth: string;
+    slots: string;
+    slotName: string;
+    slotDefaultName: string;
+    saveSlot: string;
+    loadSlot: string;
+    deleteSlot: string;
+    slotEmpty: string;
+    slotSaved: string;
+    slotTooLarge: string;
+    slotStorageFull: string;
+    noSelection: string;
+    notEditable: string;
+  };
 
   canvas: {
     webglContextLostTitle: string;

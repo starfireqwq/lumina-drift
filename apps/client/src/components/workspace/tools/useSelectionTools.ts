@@ -5,6 +5,9 @@ import { ClipboardStore } from '../../../services/clipboardStore';
 import type { SelectionMode } from '../ToolOptionsBar';
 import type { Point, ToolContext } from './toolContext';
 import { commitInOrder, diffTilesAsync } from './asyncTiles';
+import { writeCanvasToSystemClipboard } from '../../../utils/clipboardImage';
+import { paintCoverage, selectionStrokeMask, type SelectionStrokePosition } from '../../../engine/selectionAdvanced';
+import { deleteSelectionSlot, loadSelectionSlots, saveSelectionSlot, type SelectionSlot } from '../../../utils/selectionSlots';
 
 type ModifierKeys = { shiftKey: boolean; ctrlKey: boolean; metaKey: boolean; altKey?: boolean };
 
@@ -247,16 +250,8 @@ export function useSelectionTools(ctx: ToolContext) {
     setHasClipboard(true);
     void ClipboardStore.saveSelectionClipboard({ width: r.w, height: r.h, x: r.x, y: r.y,
       rgba: new Uint8Array(img.data.buffer, img.data.byteOffset, img.data.byteLength) });
-    // Best effort: needs a secure context (localhost / https) and clipboard permission
-    try {
-      source.toBlob((blob) => {
-        if (blob && typeof ClipboardItem !== 'undefined') {
-          void navigator.clipboard?.write([new ClipboardItem({ 'image/png': blob })]).catch(() => {});
-        }
-      }, 'image/png');
-    } catch {
-      // this tab's clipboard still works
-    }
+    // Best effort: a transparent PNG for other apps (desktop: nativeImage, browser: ClipboardItem)
+    void writeCanvasToSystemClipboard(source);
     return true;
   };
 
@@ -310,15 +305,7 @@ export function useSelectionTools(ctx: ToolContext) {
     clipboardRef.current = { source, x, y };
     setHasClipboard(true);
     void ClipboardStore.saveSelectionClipboard({ width: w, height: h, x, y, rgba });
-    try {
-      source.toBlob((blob) => {
-        if (blob && typeof ClipboardItem !== 'undefined') {
-          void navigator.clipboard?.write([new ClipboardItem({ 'image/png': blob })]).catch(() => {});
-        }
-      }, 'image/png');
-    } catch {
-      // internal clipboard still works
-    }
+    void writeCanvasToSystemClipboard(source);
     ctx.warn('📋 已複製合併畫面', 1800);
     return true;
   };
@@ -406,6 +393,82 @@ export function useSelectionTools(ctx: ToolContext) {
       return;
     }
     withSelectionUndo('羽化選區', () => selectionEngineRef.current!.featherSelection(px));
+  };
+
+  /** 平滑選區 */
+  const smoothSelection = (px: number) => {
+    if (!selectionEngineRef.current?.hasSelection()) {
+      ctx.warn(t.selectionPlus.noSelection);
+      return;
+    }
+    withSelectionUndo(t.selectionPlus.smooth, () => selectionEngineRef.current!.smoothSelection(px));
+  };
+
+  /** 選區描邊: a band inside / on / outside the selection edge painted on the active layer, one undo step */
+  const strokeSelection = (opts: { position: SelectionStrokePosition; width: number; color: string }) => {
+    const engine = selectionEngineRef.current;
+    const te = tileEngineRef.current;
+    const lm = layerManagerRef.current;
+    const layer = ctx.activeLayerRef.current;
+    const mask = engine?.getMaskData();
+    if (!engine?.hasSelection() || !mask || !te || !lm || !canvas) {
+      ctx.warn(t.selectionPlus.noSelection);
+      return;
+    }
+    if (ctx.rejectAdjustmentPixels(layer)) return;
+    if (!layer || !lm.getLayerItem(layer.id) || !ctx.canEditPixels(layer)) {
+      ctx.warn(t.selectionPlus.notEditable);
+      return;
+    }
+    const band = selectionStrokeMask(mask.data, canvas.width, canvas.height, mask.bounds, opts.width, opts.position);
+    if (!band) return;
+    const layerId = layer.id;
+    const coords = te.getDirtyTilesForBounds(band.x, band.y, band.x + band.w - 1, band.y + band.h - 1);
+    commitInOrder(() => lm.readAsync(layerId, [{ x: band.x, y: band.y, w: band.w, h: band.h }]).then(([px]) => {
+      if (layerManagerRef.current !== lm || !paintCoverage(px, band.coverage, opts.color)) return null;
+      const diff = diffTilesAsync(lm, layerId, coords, () => lm.writeRegion(layerId, band.x, band.y, band.w, band.h, px), 'before');
+      lm.syncPingPong(layerId);
+      return diff;
+    }), (res) => {
+      if (!res) return;
+      ctx.scopedUndoRef.current.push({
+        opId: `op_selstroke_${Date.now()}`,
+        userId: ctx.userRef.current?.id || 'guest',
+        layerId,
+        opType: 'STROKE',
+        beforeTiles: res.beforeTiles,
+        afterTiles: res.afterTiles,
+        timestamp: Date.now(),
+        desc: t.selectionPlus.stroke,
+      });
+      ctx.updateUndoRedoState();
+      ctx.commitOp(layerId, 'STROKE', { tool: 'selection_stroke', tiles: res.afterTiles }, true);
+      ctx.requestRender();
+    });
+  };
+
+  // 選區暫存槽: named selections kept per canvas on this device
+  const [selectionSlots, setSelectionSlots] = useState<SelectionSlot[]>([]);
+  const canvasId = canvas?.id ?? null;
+  useEffect(() => { setSelectionSlots(loadSelectionSlots(canvasId)); }, [canvasId]);
+  const saveSelectionToSlot = (name: string) => {
+    const result = saveSelectionSlot(canvasId, name, selectionEngineRef.current?.exportSnapshot() ?? null);
+    if (result === 'saved') {
+      setSelectionSlots(loadSelectionSlots(canvasId));
+      ctx.warn(t.selectionPlus.slotSaved, 1600);
+    } else {
+      ctx.warn(result === 'empty' ? t.selectionPlus.noSelection : result === 'too_large' ? t.selectionPlus.slotTooLarge : t.selectionPlus.slotStorageFull);
+    }
+    return result;
+  };
+  const loadSelectionFromSlot = (id: string) => {
+    const slot = selectionSlots.find((s) => s.id === id);
+    if (!slot) return;
+    withSelectionUndo(t.selectionPlus.loadSlot, () => selectionEngineRef.current?.restoreSnapshot(slot.snapshot));
+  };
+  const removeSelectionSlot = (id: string) => {
+    deleteSelectionSlot(canvasId, id);
+    setSelectionSlots(loadSelectionSlots(canvasId));
   };
 
   /** The active layer's pixels (premultiplied), or null with a notice */
@@ -631,6 +694,12 @@ export function useSelectionTools(ctx: ToolContext) {
     growSelection,
     refreshSelection: syncSelection,
     featherSelection,
+    smoothSelection,
+    strokeSelection,
+    selectionSlots,
+    saveSelectionToSlot,
+    loadSelectionFromSlot,
+    removeSelectionSlot,
     selectColorRange,
     applyColorRangeMask,
     quickMaskActive,

@@ -1,14 +1,50 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   RotateCw,
   Lock,
   Unlock,
   Crosshair,
+  FlipHorizontal2,
+  FlipVertical2,
+  Magnet,
 } from 'lucide-react';
 import { getDistortModeOptions, type DistortMode } from '../utils/distortModes';
 import { useI18n } from '../context/I18nContext';
 import { BarSelect, BarToggle, CanvasActionBar } from './workspace/CanvasActionBar';
 import { projectTransformBox, getBoxPivotCanvasPoint, type TransformBox } from '../utils/transformProjection';
+import { applyBoxNumber, boxToNumbers, buildSnapLines, flipBox, snapBoxMove, type BoxNumbers, type SnapLine, type SnapRect } from '../utils/transformSnap';
+
+const SNAP_KEY = 'atelier_transform_snap';
+const readSnapPref = () => {
+  try { return localStorage.getItem(SNAP_KEY) !== '0'; } catch { return true; }
+};
+
+/** One field of the numeric bar: type freely, Enter / blur commits, Esc restores */
+const NumField: React.FC<{ label: string; value: number; onCommit: (n: number) => void; suffix?: string; testId: string }> = ({ label, value, onCommit, suffix, testId }) => {
+  const [text, setText] = useState<string | null>(null);
+  const commit = () => {
+    if (text === null) return;
+    const n = Number(text);
+    setText(null);
+    if (Number.isFinite(n) && n !== value) onCommit(n);
+  };
+  return (
+    <label className="flex items-center gap-1 text-[11px] text-neutral-400">
+      <span className="font-semibold text-neutral-300">{label}</span>
+      <input type="text" inputMode="decimal" aria-label={label} data-testid={testId}
+        value={text ?? String(Math.round(value * 10) / 10)}
+        onFocus={(e) => { setText(String(Math.round(value * 10) / 10)); e.currentTarget.select(); }}
+        onChange={(e) => setText(e.target.value)} onBlur={commit}
+        onKeyDown={(e) => {
+          e.stopPropagation();
+          if (e.key === 'Enter') { e.preventDefault(); commit(); (e.currentTarget as HTMLInputElement).blur(); }
+          else if (e.key === 'Escape') { e.preventDefault(); setText(null); (e.currentTarget as HTMLInputElement).blur(); }
+        }}
+        className="atelier-field h-6 w-14 px-1 text-right tabular-nums" />
+      {suffix && <span>{suffix}</span>}
+    </label>
+  );
+};
 
 export type { TransformBox } from '../utils/transformProjection';
 
@@ -23,6 +59,10 @@ interface TransformOverlayProps {
   screenToCanvas: (sx: number, sy: number) => { x: number; y: number };
   viewportZoom: number;
   previewUrl?: string | null;
+  /** 智慧對齊: canvas size (edges / centre / thirds) and other visible layers' content frames */
+  canvasWidth?: number;
+  canvasHeight?: number;
+  snapRects?: readonly SnapRect[];
 }
 
 type HandleType =
@@ -49,8 +89,23 @@ export const TransformOverlay: React.FC<TransformOverlayProps> = ({
   screenToCanvas,
   viewportZoom,
   previewUrl,
+  canvasWidth,
+  canvasHeight,
+  snapRects,
 }) => {
   const { t } = useI18n();
+  const tp = t.transformPlus;
+  const [snapOn, setSnapOn] = useState(readSnapPref);
+  const [guides, setGuides] = useState<SnapLine[]>([]);
+  const snapLines = useMemo(
+    () => (canvasWidth && canvasHeight ? buildSnapLines(canvasWidth, canvasHeight, snapRects ?? []) : null),
+    [canvasWidth, canvasHeight, snapRects],
+  );
+  const toggleSnap = () => {
+    const next = !snapOn;
+    setSnapOn(next);
+    try { localStorage.setItem(SNAP_KEY, next ? '1' : '0'); } catch { /* private mode */ }
+  };
   // Mobile touch toggle for Shift (Keep Aspect Ratio) and Alt (Center scale)
   const [maintainAspect, setMaintainAspect] = useState(false);
   const [centerScale, setCenterScale] = useState(false);
@@ -115,11 +170,16 @@ export const TransformOverlay: React.FC<TransformOverlayProps> = ({
     const dy = curCanvas.y - startCanvas.y;
 
     if (handle === 'move') {
-      onChangeBox({
-        ...startBox,
-        x: startBox.x + dx,
-        y: startBox.y + dy,
-      });
+      const moved = { ...startBox, x: startBox.x + dx, y: startBox.y + dy };
+      // Ctrl / ⌘ held = move freely this once
+      if (snapOn && snapLines && !(e.ctrlKey || e.metaKey)) {
+        const snapped = snapBoxMove(moved, snapLines, 6 / Math.max(0.01, viewportZoom));
+        setGuides(snapped.guides);
+        onChangeBox(snapped.box);
+      } else {
+        if (guides.length) setGuides([]);
+        onChangeBox(moved);
+      }
       return;
     }
 
@@ -243,6 +303,7 @@ export const TransformOverlay: React.FC<TransformOverlayProps> = ({
 
   const handlePointerUp = (e: React.PointerEvent) => {
     dragActionRef.current = null;
+    if (guides.length) setGuides([]);
     try {
       if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId);
     } catch {}
@@ -259,8 +320,29 @@ export const TransformOverlay: React.FC<TransformOverlayProps> = ({
     { type: 'w', style: { top: '50%', left: -6, transform: 'translateY(-50%)' }, cursor: 'ew-resize' },
   ];
 
+  const numbers = boxToNumbers(box);
+  const setNumber = (field: keyof BoxNumbers, value: number) => onChangeBox(applyBoxNumber(box, field, value, maintainAspect));
+  const guideEnds = (g: SnapLine) => {
+    const w = canvasWidth ?? 0;
+    const h = canvasHeight ?? 0;
+    const pad = Math.max(w, h);
+    return g.axis === 'x'
+      ? [canvasToScreen(g.value, -pad), canvasToScreen(g.value, h + pad)]
+      : [canvasToScreen(-pad, g.value), canvasToScreen(w + pad, g.value)];
+  };
+
   return (
     <div className="absolute inset-0 pointer-events-none select-none z-30 overflow-hidden">
+      {/* 智慧對齊線 (magenta) while a move sits on a canvas / thirds / layer line */}
+      {guides.length > 0 && (
+        <svg data-transform-guides className="pointer-events-none absolute inset-0 h-full w-full overflow-visible" aria-hidden="true">
+          {guides.map((g) => {
+            const [a, b] = guideEnds(g);
+            return <line key={`${g.axis}${g.value}`} x1={a.x} y1={a.y} x2={b.x} y2={b.y} stroke="#ff2bd6" strokeWidth={1}
+              strokeDasharray={g.kind === 'third' ? '6 4' : undefined} />;
+          })}
+        </svg>
+      )}
       {/* Transform Box Container */}
       <div
         style={{
@@ -330,10 +412,28 @@ export const TransformOverlay: React.FC<TransformOverlayProps> = ({
           options={getDistortModeOptions(t)}
           onChange={(m) => { if (m !== 'transform') onChangeMode(m); }} />
         <BarToggle on={maintainAspect} onClick={() => setMaintainAspect(!maintainAspect)} keyHint="Shift"
-          icon={maintainAspect ? <Lock /> : <Unlock />} label="等比" title="等比例縮放" />
+          icon={maintainAspect ? <Lock /> : <Unlock />} label={tp.aspect} title={tp.aspectTitle} />
         <BarToggle on={centerScale} onClick={() => setCenterScale(!centerScale)} keyHint="Alt"
-          icon={<Crosshair />} label="中心" title="以中心點縮放" />
+          icon={<Crosshair />} label={tp.center} title={tp.centerTitle} />
+        <BarToggle on={snapOn} onClick={toggleSnap} icon={<Magnet />} label={tp.snap} title={tp.snapTitle} />
       </CanvasActionBar>
+
+      {/* 精準數值列: X / Y / W / H (W·H follow each other with 等比), angle, flips */}
+      <div data-transform-numeric role="group" aria-label={tp.numeric} onPointerDown={(e) => e.stopPropagation()}
+        className="atelier-popover atelier-menu-in pointer-events-auto absolute bottom-3 left-1/2 flex w-max max-w-[96%] -translate-x-1/2 flex-wrap items-center justify-center gap-x-2 gap-y-1 px-2 py-1.5 text-xs">
+        <NumField label="X" testId="transform-num-x" value={numbers.x} onCommit={(n) => setNumber('x', n)} />
+        <NumField label="Y" testId="transform-num-y" value={numbers.y} onCommit={(n) => setNumber('y', n)} />
+        <NumField label="W" testId="transform-num-w" value={numbers.w} onCommit={(n) => setNumber('w', n)} />
+        <button type="button" aria-pressed={maintainAspect} onClick={() => setMaintainAspect(!maintainAspect)}
+          title={tp.aspectTitle} aria-label={tp.aspectTitle} className="atelier-icon-btn h-6 w-6">
+          {maintainAspect ? <Lock className="h-3.5 w-3.5" /> : <Unlock className="h-3.5 w-3.5" />}
+        </button>
+        <NumField label="H" testId="transform-num-h" value={numbers.h} onCommit={(n) => setNumber('h', n)} />
+        <NumField label={tp.angle} testId="transform-num-angle" value={numbers.angle} suffix="°" onCommit={(n) => setNumber('angle', n)} />
+        <div className="h-5 w-px bg-neutral-700" />
+        <button type="button" data-testid="transform-flip-h" onClick={() => onChangeBox(flipBox(box, 'h'))} title={tp.flipH} aria-label={tp.flipH} className="atelier-icon-btn h-6 w-6"><FlipHorizontal2 className="h-3.5 w-3.5" /></button>
+        <button type="button" data-testid="transform-flip-v" onClick={() => onChangeBox(flipBox(box, 'v'))} title={tp.flipV} aria-label={tp.flipV} className="atelier-icon-btn h-6 w-6"><FlipVertical2 className="h-3.5 w-3.5" /></button>
+      </div>
     </div>
   );
 };
