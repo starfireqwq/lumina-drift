@@ -12,6 +12,9 @@ import {
   CanvasModel,
   CanvasSticker,
   ChatMessage,
+  type ChatLayerAttachment,
+  type LaserPointerPacket,
+  normalizeLaserPointerPacket,
   claimGridSlot as claimGridSlotHelper,
   closeRoomPoll as closeRoomPollHelper,
   createDefaultGridConfig,
@@ -64,7 +67,7 @@ import { ApiService } from '../services/api';
 import { LOCAL_ARTIST_ID, OfflineSessionStore } from '../services/offlineStore';
 import { VoiceChatManager, VoiceChatState } from '../engine/VoiceChatManager';
 import { P2PTileManager, P2PStats } from '../engine/P2PTileManager';
-import { P2PStarSession, type P2PRoomSnapshot } from '../engine/p2p/P2PStarSession';
+import { P2PStarSession, type P2PRoomSnapshot, type P2PSharedRoomState } from '../engine/p2p/P2PStarSession';
 import { getUserColor } from '../utils/userColors';
 import { sharedRoomFromLocation } from '../utils/serverLinks';
 import { resolveInitialActiveCanvasId, sanitizeOnlineGuestName } from '../utils/roomJoinGuard';
@@ -185,7 +188,11 @@ interface SocketContextType {
   adminForceMuteVoice?: (targetSocketId: string, targetUserId?: string) => void;
   adminKickVoice?: (targetSocketId: string, targetUserId?: string) => void;
   chatMessages: ChatMessage[];
-  sendChatMessage: (text: string) => void;
+  /** Text and / or a layer picture; P2P rooms relay through the host. Returns false when nothing was sent. */
+  sendChatMessage: (text: string, attachment?: ChatLayerAttachment | null) => boolean;
+  /** M2 laser pointer: sends one slice of the local trail to the room (Socket.IO or P2P) */
+  sendLaserPointer: (packet: Omit<LaserPointerPacket, 'canvasId' | 'userId' | 'displayName'>) => void;
+  subscribeLaserPointer: (cb: (packet: LaserPointerPacket) => void) => () => void;
   serverUrl: string;
   reconnectServer: (newServerUrl?: string) => void;
   /** Set when the server refused the active canvas for a missing / wrong room password */
@@ -293,6 +300,8 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const remoteCursorsRef = useRef(new Map<string, CursorPacket>());
   const cursorListenersRef = useRef(new Set<() => void>());
   const previewListenersRef = useRef(new Set<(packet: PreviewDabPacket) => void>());
+  const laserListenersRef = useRef(new Set<(packet: LaserPointerPacket) => void>());
+  const applyP2PRoomStateRef = useRef<(state: P2PSharedRoomState) => void>(() => {});
   const opListenersRef = useRef(new Set<() => void>());
   const ownOpSeqListenersRef = useRef(new Set<(clientOpId: string, seq: number, layerId: string) => void>());
   const memberCamerasRef = useRef(new Map<string, ViewportCameraState>());
@@ -383,11 +392,24 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     const unsub = session.subscribe((snap) => setP2PRoom(snap));
     const unsubTimer = session.onRoomTimerState((timer) => setRoomTimer(timer));
     const unsubPoll = session.onRoomPollState((poll) => setRoomPoll(poll));
+    // v1.6.0 batch 3: P2P chat, shared swatches / grid / reference board and the laser pointer
+    const unsubChat = session.onChatMessage((msg) => {
+      setChatMessages((prev) => (prev.some((m) => m.id === msg.id) ? prev : [...prev.slice(-99), msg]));
+    });
+    const unsubState = session.onRoomSharedState((state) => applyP2PRoomStateRef.current(state));
+    // Each member keeps the room under its own local canvas id: point the trail at ours
+    const unsubLaser = session.onLaserPointer((packet) => {
+      const local = { ...packet, canvasId: session.getSnapshot().canvasId ?? packet.canvasId };
+      laserListenersRef.current.forEach((l) => l(local));
+    });
     (window as unknown as { __atelierP2P?: P2PStarSession }).__atelierP2P = session;
     return () => {
       unsub();
       unsubTimer();
       unsubPoll();
+      unsubChat();
+      unsubState();
+      unsubLaser();
     };
   }, []);
   const telemetryListenersRef = useRef(new Set<() => void>());
@@ -496,8 +518,14 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   // Realtime Text Chat Room State
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
 
-  const sendChatMessage = (text: string) => {
-    if (!text.trim()) return;
+  /** The active canvas is the local copy of a live P2P room */
+  const isP2PCanvas = (canvasId: string | null | undefined) => {
+    const session = p2pStarSessionRef.current;
+    return Boolean(canvasId) && session.isActive() && session.getSnapshot().canvasId === canvasId;
+  };
+
+  const sendChatMessage = (text: string, attachment?: ChatLayerAttachment | null): boolean => {
+    if (!text.trim() && !attachment) return false;
     const cid = activeCanvasIdRef.current || activeCanvasId || 'canvas_global';
     const msgId = 'msg_' + Math.random().toString(36).substring(2, 10);
     const localMsg: ChatMessage = {
@@ -509,7 +537,15 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       color: user?.id ? getUserColor(user.id).hex : '#6366F1',
       text: text.trim().slice(0, 500),
       timestamp: Date.now(),
+      ...(attachment ? { attachment } : {}),
     };
+    if (isP2PCanvas(cid)) {
+      const session = p2pStarSessionRef.current;
+      localMsg.userId = session.getLocalUserId();
+      if (!session.sendChatMessage(localMsg)) return false;
+      setChatMessages((prev) => [...prev.slice(-99), localMsg]);
+      return true;
+    }
     // Optimistic UI: display immediately in drawer!
     setChatMessages((prev) => [...prev.slice(-99), localMsg]);
 
@@ -518,8 +554,28 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         canvasId: cid,
         text: text.trim(),
         id: msgId,
+        ...(attachment ? { attachment } : {}),
       });
     }
+    return true;
+  };
+
+  const sendLaserPointer = (packet: Omit<LaserPointerPacket, 'canvasId' | 'userId' | 'displayName'>) => {
+    const canvasId = activeCanvasIdRef.current;
+    if (!canvasId) return;
+    if (isP2PCanvas(canvasId)) {
+      p2pStarSessionRef.current.sendLaserPointer({ ...packet, canvasId });
+      return;
+    }
+    if (OfflineSessionStore.isOfflineCanvas(canvasId) || !socketRef.current?.connected) return;
+    socketRef.current.volatile.emit('laser_pointer', { ...packet, canvasId });
+  };
+
+  const subscribeLaserPointer = (cb: (packet: LaserPointerPacket) => void) => {
+    laserListenersRef.current.add(cb);
+    return () => {
+      laserListenersRef.current.delete(cb);
+    };
   };
 
   const reconnectServer = (newServerUrl?: string) => {
@@ -701,6 +757,11 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         return [...prev.slice(-99), msg];
       });
       addLog('MEMBER', `💬 [${msg.displayName}]: ${msg.text}`, msg.color || '#6366F1');
+    });
+
+    socket.on('laser_pointer', (raw: unknown) => {
+      const packet = normalizeLaserPointerPacket(raw);
+      if (packet && packet.canvasId === activeCanvasIdRef.current) laserListenersRef.current.forEach((l) => l(packet));
     });
 
     socket.on('sticker_sync', (data: { canvasId: string; stickers: CanvasSticker[] }) => {
@@ -1601,7 +1662,8 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   // Phase 5 (Collab 2.0) actions
   const persistOfflineCollab = (
     canvasId: string,
-    patch: { grid?: CanvasGridConfig; swatches?: RoomSwatch[]; referenceBoard?: RoomReferenceBoardState }
+    patch: { grid?: CanvasGridConfig; swatches?: RoomSwatch[]; referenceBoard?: RoomReferenceBoardState },
+    opts?: { fromPeer?: boolean }
   ) => {
     const nextGrid = patch.grid ?? roomGridRef.current;
     const nextSwatches = patch.swatches ?? roomSwatchesRef.current;
@@ -1610,7 +1672,31 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     if (patch.swatches) setRoomSwatches(nextSwatches);
     if (patch.referenceBoard) setRoomReferenceBoard(nextBoard);
     saveOfflineCollabState(canvasId, { grid: nextGrid, swatches: nextSwatches, referenceBoard: nextBoard });
+    // M1: in a P2P room the change goes to every painter (the host relays it)
+    if (!opts?.fromPeer && isP2PCanvas(canvasId)) {
+      const session = p2pStarSessionRef.current;
+      if (patch.grid) session.sendRoomSharedState({ kind: 'grid', grid: patch.grid });
+      if (patch.swatches) session.sendRoomSharedState({ kind: 'swatches', swatches: patch.swatches });
+      if (patch.referenceBoard) session.sendRoomSharedState({ kind: 'board', board: patch.referenceBoard });
+    }
   };
+  applyP2PRoomStateRef.current = (state) => {
+    const canvasId = p2pStarSessionRef.current.getSnapshot().canvasId;
+    if (!canvasId) return;
+    if (state.kind === 'grid') persistOfflineCollab(canvasId, { grid: state.grid }, { fromPeer: true });
+    else if (state.kind === 'swatches') persistOfflineCollab(canvasId, { swatches: state.swatches }, { fromPeer: true });
+    else persistOfflineCollab(canvasId, { referenceBoard: state.board }, { fromPeer: true });
+  };
+  // The host's room state seeds what late joiners receive with the canvas
+  useEffect(() => {
+    if (!p2pRoom.active || p2pRoom.role !== 'host' || !p2pRoom.canvasId) return;
+    const session = p2pStarSessionRef.current;
+    session.sendRoomSharedState({ kind: 'grid', grid: roomGridRef.current }, { broadcast: false });
+    session.sendRoomSharedState({ kind: 'swatches', swatches: roomSwatchesRef.current }, { broadcast: false });
+    session.sendRoomSharedState({ kind: 'board', board: roomReferenceBoardRef.current }, { broadcast: false });
+  }, [p2pRoom.active, p2pRoom.role, p2pRoom.canvasId]);
+  /** P2P members may not force others' grid slots / swatches; the host (and solo painters) may */
+  const canForceLocally = (canvasId: string) => !isP2PCanvas(canvasId) || p2pStarSessionRef.current.getSnapshot().role === 'host';
 
   const emitViewportSync = (camera: ViewportCameraState, activeTool?: string) => {
     const canvasId = activeCanvasIdRef.current;
@@ -1694,7 +1780,7 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         roomGridRef.current,
         slotIndex,
         { userId: uid, displayName: name, color: getUserColor(uid).hex, label },
-        { force: true }
+        { force: canForceLocally(canvasId) }
       );
       if (res.ok) persistOfflineCollab(canvasId, { grid: res.config });
       return;
@@ -1707,7 +1793,7 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     if (!canvasId) return;
     if (OfflineSessionStore.isOfflineCanvas(canvasId)) {
       const uid = userRef.current?.id || LOCAL_ARTIST_ID;
-      const res = releaseGridSlotHelper(roomGridRef.current, slotIndex, { userId: uid, canForce: true });
+      const res = releaseGridSlotHelper(roomGridRef.current, slotIndex, { userId: uid, canForce: canForceLocally(canvasId) });
       if (res.ok) persistOfflineCollab(canvasId, { grid: res.config });
       return;
     }
@@ -1737,7 +1823,7 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     if (!canvasId) return;
     if (OfflineSessionStore.isOfflineCanvas(canvasId)) {
       const uid = userRef.current?.id || LOCAL_ARTIST_ID;
-      const res = removeRoomSwatchHelper(roomSwatchesRef.current, swatchId, { userId: uid, canForce: true });
+      const res = removeRoomSwatchHelper(roomSwatchesRef.current, swatchId, { userId: uid, canForce: canForceLocally(canvasId) });
       if (res.ok) persistOfflineCollab(canvasId, { swatches: res.swatches });
       return;
     }
@@ -2002,6 +2088,8 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           adminKickVoice,
           chatMessages,
           sendChatMessage,
+          sendLaserPointer,
+          subscribeLaserPointer,
           serverUrl: currentServerUrl,
           reconnectServer,
           roomAccessError,

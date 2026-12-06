@@ -60,6 +60,7 @@ import {
   Repeat,
   Search,
   Type as TypeIcon,
+  MessageSquareShare,
 } from 'lucide-react';
 import {
   EMPTY_LAYER_FILTER,
@@ -362,6 +363,17 @@ interface LayerPanelProps {
   isReadOnly?: boolean;
   /** True when viewing a local offline solo canvas */
   isOfflineCanvas?: boolean;
+  /** The local canvas is a live serverless P2P room (its canvas is still "offline") */
+  isP2PRoomActive?: boolean;
+  /** Sends the layers' picture into the room chat (multiplayer / P2P only) */
+  onSendLayersToChat?: (layerIds: string[]) => void;
+  /** M0 P2P layer ownership: claim / release / transfer / lock through the room host */
+  p2pLayerAcl?: {
+    isHost: boolean;
+    myUserId: string;
+    members: Array<{ userId: string; displayName: string }>;
+    request: (layerId: string, action: 'claim' | 'release' | 'transfer' | 'lock' | 'unlock', targetUserId?: string) => void;
+  };
   canvasBgColor: string;
   paperVisible: boolean;
   onTogglePaperVisible: () => void;
@@ -669,6 +681,9 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
   isRoomAdmin,
   isReadOnly,
   isOfflineCanvas = false,
+  isP2PRoomActive = false,
+  onSendLayersToChat,
+  p2pLayerAcl,
   canvasBgColor,
   paperVisible,
   onTogglePaperVisible,
@@ -774,6 +789,8 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
     if (searchOpen) searchInputRef.current?.focus();
   }, [searchOpen]);
   const isOnlineRoom = !isOfflineCanvas;
+  // 傳送至聊天室 shows only in a Socket.IO room or a live P2P room, never on a solo offline canvas
+  const isMultiplayerOrP2P = !isOfflineCanvas || isP2PRoomActive;
   const filterResult = computeLayerFilterResult(layers, layerFilter, {
     isShownForMe: (layer) => localVisibility[layer.id] ?? layer.isVisible,
     paletteColorOf: (id) => paletteColorOf(id),
@@ -2391,6 +2408,36 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
               else { onCopyLayers?.(ids); onPasteLayers?.(); }
             })} />}
             {onToggleKeepLayerClipboard && <MenuItem label={`${keepLayerClipboard ? '✓ ' : ''}${t.layers.keepClipboard}`} hint="~5MB" onClick={close(onToggleKeepLayerClipboard)} />}
+            {/* Only in a Socket.IO room or a live P2P room: a solo offline canvas has no chat to send to */}
+            {isMultiplayerOrP2P && onSendLayersToChat && layer.layerType !== 'adjustment' && (
+              <MenuItem testId="layer-menu-send-to-chat" icon={<MessageSquareShare size={13} aria-hidden="true" />}
+                label={ids.length > 1 ? `${t.roomPlus.sendToChat} (${ids.length})` : t.roomPlus.sendToChat}
+                onClick={close(() => onSendLayersToChat(ids))} />
+            )}
+            {isP2PRoomActive && p2pLayerAcl && layer.layerType !== 'mask' && (() => {
+              const mine = layer.ownerId === p2pLayerAcl.myUserId;
+              const othersClaim = !layer.isPublic && Boolean(layer.ownerId) && !mine;
+              const manage = mine || p2pLayerAcl.isHost || !layer.ownerId || layer.isPublic;
+              const ask = (action: 'claim' | 'release' | 'transfer' | 'lock' | 'unlock', target?: string) => close(() => p2pLayerAcl.request(layer.id, action, target));
+              return (
+                <div data-p2p-layer-acl>
+                  <div className="my-1 h-px bg-neutral-700/70" />
+                  {!mine && (
+                    <MenuItem testId="layer-menu-p2p-claim" label={othersClaim ? t.roomPlus.forceClaim : t.roomPlus.claim}
+                      disabledReason={othersClaim && !p2pLayerAcl.isHost ? t.roomPlus.ownedByOther : null} onClick={ask('claim')} />
+                  )}
+                  {(mine || (p2pLayerAcl.isHost && layer.ownerId && !layer.isPublic)) && (
+                    <MenuItem testId="layer-menu-p2p-release" label={t.roomPlus.release} onClick={ask('release')} />
+                  )}
+                  <MenuItem testId="layer-menu-p2p-lock" label={layer.isLocked ? t.roomPlus.unlock : t.roomPlus.lock}
+                    disabledReason={manage ? null : t.roomPlus.ownedByOther} onClick={ask(layer.isLocked ? 'unlock' : 'lock')} />
+                  {(mine || p2pLayerAcl.isHost) && p2pLayerAcl.members.filter((m) => m.userId !== layer.ownerId).map((m) => (
+                    <MenuItem key={m.userId} testId="layer-menu-p2p-transfer" label={t.roomPlus.transferTo.replace('{name}', m.displayName)}
+                      onClick={ask('transfer', m.userId)} />
+                  ))}
+                </div>
+              );
+            })()}
             <div className="my-1 h-px bg-neutral-700/70" />
             <MenuItem label={t.layers.mergeDown} hint="Ctrl+E" disabledReason={ids.length > 1 ? t.layers.mergeOneAtATime : mergeBlocker(layer)} onClick={close(() => onMergeDown?.(layer.id))} />
             {parent && <MenuItem label={t.layers.removeFromGroup} disabledReason={canManage(layer) ? null : t.layers.cannotMoveOthers} onClick={close(() => void moveLayersToGroup([layer.id], parent.parentId ?? null))} />}

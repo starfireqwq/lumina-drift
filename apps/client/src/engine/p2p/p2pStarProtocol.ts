@@ -8,7 +8,12 @@
 
 import type {
   BlendMode,
+  CanvasGridConfig,
   CanvasModel,
+  ChatMessage,
+  LaserPointerPacket,
+  RoomReferenceBoardState,
+  RoomSwatch,
   LayerMeta,
   LayerModel,
   LayerType,
@@ -17,6 +22,7 @@ import type {
   RoomTimerState,
   TileData,
 } from '@atelier/shared';
+import type { P2PLayerAclAction, P2PLayerDenyReason } from './p2pLayerAcl';
 
 export const P2P_STAR_PROTOCOL_VERSION = 1;
 export const MAX_P2P_STAR_MEMBERS = 6; // 房主 1 人 + 最多 5 名成員
@@ -143,6 +149,34 @@ export type P2PRoomCollabPacket =
       pollId: string;
       senderPeerId: string;
       senderUserId: string;
+    };
+
+/**
+ * v1.6.0 batch 3: room chat (with layer pictures), shared swatches / grid slots / reference board,
+ * the laser pointer, and layer ownership (M0 ACL) for serverless rooms.
+ */
+export type P2PRoomStatePacket =
+  | { type: 'CHAT_MESSAGE'; message: ChatMessage }
+  | { type: 'ROOM_SWATCHES_STATE'; swatches: RoomSwatch[] }
+  | { type: 'ROOM_GRID_STATE'; grid: CanvasGridConfig }
+  | { type: 'ROOM_REF_BOARD_STATE'; board: RoomReferenceBoardState }
+  | { type: 'LASER_POINTER'; packet: LaserPointerPacket }
+  | {
+      type: 'OP_LAYER_ACL_REQ';
+      senderPeerId: string;
+      senderUserId: string;
+      layerId: string;
+      action: P2PLayerAclAction;
+      targetUserId?: string;
+    }
+  | {
+      type: 'OP_REJECTED';
+      requestType: 'OP_TILE_PATCH' | 'OP_LAYER_UPDATE_REQ' | 'OP_LAYER_DELETE_REQ' | 'OP_LAYER_ACL_REQ';
+      layerId: string;
+      reason: P2PLayerDenyReason;
+      clientOpId?: string;
+      /** For a refused stroke: the host's own copy of the touched tiles, so the member's canvas snaps back */
+      revertTiles?: TileData[];
     };
 
 export type P2PStarPacket =
@@ -272,7 +306,8 @@ export type P2PStarPacket =
       ts: number;
     }
   | P2PVoicePacket
-  | P2PRoomCollabPacket;
+  | P2PRoomCollabPacket
+  | P2PRoomStatePacket;
 
 /**
  * 房主權威序號與圖層樹狀態協調器（無外部依賴，可直接單測）
@@ -541,6 +576,31 @@ export class HostAuthoritySequencer {
       layers: this.getLayers(),
       action: 'update',
       affectedLayerId: req.layerId,
+      byUserId: senderUserId,
+      byName: senderName,
+    };
+  }
+
+  /**
+   * M0: 房主權威套用圖層歸屬／鎖定變更（認領、釋放、轉移、鎖定）
+   */
+  public applyLayerAcl(
+    senderUserId: string,
+    senderName: string,
+    layerId: string,
+    patch: Partial<Pick<LayerModel, 'ownerId' | 'isPublic' | 'isLocked'>>
+  ): Extract<P2PStarPacket, { type: 'LAYERS_SYNC' }> | null {
+    const idx = this.layers.findIndex((l) => l.id === layerId);
+    if (idx === -1) return null;
+    this.seq += 1;
+    this.layers[idx] = { ...this.layers[idx], ...patch, updatedAt: Date.now() };
+    return {
+      type: 'LAYERS_SYNC',
+      seq: this.seq,
+      canvasId: this.canvas.id,
+      layers: this.getLayers(),
+      action: 'update',
+      affectedLayerId: layerId,
       byUserId: senderUserId,
       byName: senderName,
     };

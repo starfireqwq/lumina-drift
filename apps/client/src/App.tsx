@@ -64,6 +64,7 @@ import {
 } from './utils/roomJoinGuard';
 import type { LayerCanvasItem } from './engine/layerComposite';
 import { useFolderAccess } from './components/workspace/useFolderAccess';
+import { P2P_AUTOSAVE_INTERVAL_MS, endedP2PCanvas, isAutoSavedCanvas } from './utils/p2pAutoSave';
 // Loaded when first needed: the workspace (Pixi), exports (ag-psd / jszip), time-lapse, settings…
 const CanvasWorkspace = lazy(() => import('./components/CanvasWorkspace').then((m) => ({ default: m.CanvasWorkspace })));
 const TimeLapseModal = lazy(() => import('./components/TimeLapseModal').then((m) => ({ default: m.TimeLapseModal })));
@@ -398,10 +399,15 @@ export const App: React.FC = () => {
   const autoSavedRevRef = useRef<Map<string, number>>(new Map());
   const p2pRoomActiveRef = useRef<boolean>(p2pRoom.active);
   p2pRoomActiveRef.current = p2pRoom.active;
-  const isServerAutoSavedCanvas = useCallback((canvasId: string | null | undefined): boolean => {
-    if (!canvasId) return false;
-    return !OfflineSessionStore.isOfflineMode() && !OfflineSessionStore.isOfflineCanvas(canvasId) && !p2pRoomActiveRef.current;
-  }, []);
+  const p2pCanvasId = p2pRoom.active ? p2pRoom.canvasId : null;
+  const p2pCanvasIdRef = useRef<string | null>(p2pCanvasId);
+  p2pCanvasIdRef.current = p2pCanvasId;
+  // Server rooms and the live P2P room save on their own: no "*" and no save prompt on close
+  const isServerAutoSavedCanvas = useCallback((canvasId: string | null | undefined): boolean => isAutoSavedCanvas(canvasId, {
+    offlineMode: OfflineSessionStore.isOfflineMode(),
+    isOfflineCanvas: (id) => OfflineSessionStore.isOfflineCanvas(id),
+    p2pCanvasId: p2pCanvasIdRef.current,
+  }), []);
   const [dirtyCanvasIds, setDirtyCanvasIds] = useState<Set<string>>(() => new Set());
   const markCanvasDirty = useCallback((canvasId: string | null | undefined) => {
     if (!canvasId || isServerAutoSavedCanvas(canvasId)) return;
@@ -1850,6 +1856,31 @@ export const App: React.FC = () => {
     return () => window.clearInterval(timer);
   }, [autoSaveSettings.enabled, autoSaveSettings.intervalMinutes]);
 
+  // P2P rooms auto-save like the server rooms: write the room canvas to this device every 30 s and
+  // once more when the room ends, keeping it clean so closing never asks to save
+  const flushP2PCanvas = useCallback(async (canvasId: string) => {
+    const access = projectAccessRef.current;
+    try {
+      if (access?.ready && access.canvasId === canvasId && !access.isActivelyDrawing()) await access.flushEdits();
+      await OfflineSessionStore.flushPendingWrites();
+    } catch (error) {
+      console.warn('[P2P AutoSave] flush failed:', error);
+    }
+    markCanvasClean(canvasId);
+  }, [markCanvasClean]);
+  const lastP2PCanvasRef = useRef<string | null>(null);
+  useEffect(() => {
+    const ended = endedP2PCanvas(lastP2PCanvasRef.current, p2pCanvasId);
+    lastP2PCanvasRef.current = p2pCanvasId;
+    if (ended) void flushP2PCanvas(ended);
+    if (!p2pCanvasId) return;
+    markCanvasClean(p2pCanvasId);
+    showProjectToast(`💾 ${t.roomPlus.p2pAutoSaved}`);
+    const timer = window.setInterval(() => { void flushP2PCanvas(p2pCanvasId); }, P2P_AUTOSAVE_INTERVAL_MS);
+    return () => window.clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- only when the room canvas changes
+  }, [p2pCanvasId, flushP2PCanvas, markCanvasClean]);
+
   useEffect(() => {
     if (typeof document === 'undefined') return;
     if (!currentCanvas || showGateway) {
@@ -2776,6 +2807,15 @@ export const App: React.FC = () => {
             isOpen={isChatOpen}
             onClose={() => setIsChatOpen(false)}
             onOpenPoll={() => setIsRoomPollOpen(true)}
+            onImportAttachment={
+              !currentCanvas || (!OfflineSessionStore.isOfflineCanvas(currentCanvas.id) &&
+                isCanvasViewerForUser({ user, isGuest, members, canvasOwnerId: currentCanvas.ownerId ?? null }))
+                ? undefined
+                : (file) => {
+                    if (canvasBusyLock.isLocked()) return;
+                    setImportImagesRequest((prev) => ({ files: [file], id: (prev?.id ?? 0) + 1 }));
+                  }
+            }
           />
         </Suspense>
       )}
@@ -2787,6 +2827,8 @@ export const App: React.FC = () => {
             onClose={() => setIsRoomTimerOpen(false)}
             actorRole={roomCollabActorRole}
             isOfflineCanvas={OfflineSessionStore.isOfflineCanvas(currentCanvas.id)}
+            renderCanvasPreview={() => projectAccessRef.current?.renderPreviewDataUrl(2048) ?? Promise.resolve(null)}
+            painterNames={p2pRoom.active ? p2pRoom.members.map((m) => m.displayName) : members.map((m) => m.displayName)}
           />
         </Suspense>
       )}

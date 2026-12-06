@@ -1105,9 +1105,10 @@ class OfflineSessionStoreImpl {
     const mapped: LayerModel[] = remoteLayers.map((l) => ({
       ...l,
       canvasId,
-      ownerId: LOCAL_ARTIST_ID,
-      isPublic: true,
-      aclMode: 'shared_all',
+      // The room host decides who owns a layer (M0 ownership): keep its claim, default to everyone
+      ownerId: l.ownerId ?? LOCAL_ARTIST_ID,
+      isPublic: l.isPublic ?? true,
+      aclMode: l.aclMode ?? 'shared_all',
     }));
     const validIds = new Set(mapped.map((l) => l.id));
     for (const lid of Object.keys(rec.tilesByLayer)) {

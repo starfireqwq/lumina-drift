@@ -21,11 +21,14 @@ import { getUserColor } from '../utils/userColors';
 import { useI18n } from '../context/I18nContext';
 import { OverlayPresence } from './OverlayPresence';
 import { VoiceDevices, VoiceMemberStatus } from './VoiceChatBar';
+import { ChatLayerAttachmentCard } from './ChatLayerAttachmentCard';
 
 interface LiveChatDrawerProps {
   isOpen: boolean;
   onClose: () => void;
   onOpenPoll?: () => void;
+  /** Adds a shared layer picture to the open canvas (left out when the viewer cannot edit) */
+  onImportAttachment?: (file: File) => void;
 }
 
 const QUICK_CHIPS = [
@@ -37,7 +40,7 @@ const QUICK_CHIPS = [
   '幫忙看一下這塊光影 💡',
 ];
 
-export const LiveChatDrawer: React.FC<LiveChatDrawerProps> = ({ isOpen, onClose, onOpenPoll }) => {
+export const LiveChatDrawer: React.FC<LiveChatDrawerProps> = ({ isOpen, onClose, onOpenPoll, onImportAttachment }) => {
   const { t } = useI18n();
   const titleId = useId();
   const { user } = useAuth();
@@ -51,6 +54,8 @@ export const LiveChatDrawer: React.FC<LiveChatDrawerProps> = ({ isOpen, onClose,
     toggleVoiceMute,
     adminForceMuteVoice,
     adminKickVoice,
+    p2pRoom,
+    p2pStarSession,
   } = useSocket();
 
   const [inputVal, setInputVal] = useState('');
@@ -298,7 +303,7 @@ export const LiveChatDrawer: React.FC<LiveChatDrawerProps> = ({ isOpen, onClose,
             </div>
           ) : (
             chatMessages.map((msg) => {
-              const isMine = msg.userId === user?.id;
+              const isMine = msg.userId === user?.id || (p2pRoom.active && msg.userId === p2pStarSession.getLocalUserId());
               const dateObj = new Date(msg.timestamp || Date.now());
               const timeStr = dateObj.toLocaleTimeString('zh-TW', {
                 hour: '2-digit',
@@ -318,9 +323,12 @@ export const LiveChatDrawer: React.FC<LiveChatDrawerProps> = ({ isOpen, onClose,
                         </span>
                       </div>
                       {/* Chat Bubble (with stylish rounded tail) */}
-                      <div className="relative bg-gradient-to-r from-indigo-600 to-indigo-500 text-white rounded-2xl rounded-tr-sm px-3.5 py-2 text-xs leading-relaxed break-words shadow-md shadow-indigo-600/20">
-                        {msg.text}
-                      </div>
+                      {msg.text && (
+                        <div className="relative bg-gradient-to-r from-indigo-600 to-indigo-500 text-white rounded-2xl rounded-tr-sm px-3.5 py-2 text-xs leading-relaxed break-words shadow-md shadow-indigo-600/20">
+                          {msg.text}
+                        </div>
+                      )}
+                      {msg.attachment && <ChatLayerAttachmentCard attachment={msg.attachment} onImportAsLayer={onImportAttachment} />}
                     </div>
 
                     {/* Avatar */}
@@ -374,9 +382,12 @@ export const LiveChatDrawer: React.FC<LiveChatDrawerProps> = ({ isOpen, onClose,
                     </div>
 
                     {/* Chat Bubble (with stylish rounded left tail) */}
-                    <div className="relative bg-neutral-900 text-neutral-100 border border-neutral-700/80 rounded-2xl rounded-tl-sm px-3.5 py-2 text-xs leading-relaxed break-words shadow-md">
-                      {msg.text}
-                    </div>
+                    {msg.text && (
+                      <div className="relative bg-neutral-900 text-neutral-100 border border-neutral-700/80 rounded-2xl rounded-tl-sm px-3.5 py-2 text-xs leading-relaxed break-words shadow-md">
+                        {msg.text}
+                      </div>
+                    )}
+                    {msg.attachment && <ChatLayerAttachmentCard attachment={msg.attachment} onImportAsLayer={onImportAttachment} />}
                   </div>
                 </div>
               );

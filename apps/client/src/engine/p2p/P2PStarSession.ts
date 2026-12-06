@@ -19,8 +19,19 @@ import {
   normalizeRoomTimerState,
   resolveRoomPollState,
   resolveRoomTimerState,
+  normalizeChatAttachment,
+  normalizeGridConfig,
+  normalizeLaserPointerPacket,
+  normalizeReferenceBoard,
+  normalizeRoomSwatches,
+  CHAT_TEXT_MAX,
+  type CanvasGridConfig,
   type CanvasModel,
+  type ChatMessage,
+  type LaserPointerPacket,
   type LayerModel,
+  type RoomReferenceBoardState,
+  type RoomSwatch,
   type RoomPollState,
   type RoomTimerAction,
   type RoomTimerState,
@@ -59,6 +70,23 @@ import {
   type P2PVoicePacket,
   type P2PVoicePresence,
 } from './p2pStarProtocol';
+import {
+  canP2PDeleteLayer,
+  canP2PPaintLayer,
+  canP2PUpdateLayer,
+  resolveP2PLayerAcl,
+  type P2PLayerAclAction,
+  type P2PLayerCheck,
+  type P2PLayerDenyReason,
+} from './p2pLayerAcl';
+
+export type P2PRejectedPacket = Extract<P2PStarPacket, { type: 'OP_REJECTED' }>;
+export type P2PSharedRoomState =
+  | { kind: 'swatches'; swatches: RoomSwatch[] }
+  | { kind: 'grid'; grid: CanvasGridConfig }
+  | { kind: 'board'; board: RoomReferenceBoardState };
+/** Layer pictures a member may share per minute (the server rooms use the same budget) */
+const P2P_CHAT_ATTACHMENTS_PER_MINUTE = 6;
 
 export type P2PRoomRole = 'idle' | 'host' | 'guest';
 export type P2PRoomMode = 'signaling' | 'offline';
@@ -171,6 +199,15 @@ function makePeerId(): string {
 }
 
 /**
+ * Who this device is inside the room. Offline painters all share the id "local-artist", which would make
+ * every member look like the same layer owner, so each device gets its own id from its peer id.
+ */
+export function p2pRoomUserId(userId: string | null | undefined, peerId: string): string {
+  if (userId && userId !== 'local-artist') return userId;
+  return `local-artist:${peerId.replace(/^peer_/, '')}`;
+}
+
+/**
  * 等待 ICE Gathering 完成或達到短上限（供離線壓縮 SDP 模式收集候選位址）
  */
 function waitForIceGathering(pc: RTCPeerConnection, timeoutMs = 2200): Promise<void> {
@@ -210,6 +247,13 @@ export class P2PStarSession {
   private roomPoll: RoomPollState | null = null;
   private roomTimerListeners = new Set<(timer: RoomTimerState | null) => void>();
   private roomPollListeners = new Set<(poll: RoomPollState | null) => void>();
+  // v1.6.0 batch 3: chat, shared room state, laser pointer and layer ACL refusals
+  private chatListeners = new Set<(message: ChatMessage) => void>();
+  private laserListeners = new Set<(packet: LaserPointerPacket) => void>();
+  private rejectListeners = new Set<(packet: P2PRejectedPacket) => void>();
+  private roomStateListeners = new Set<(state: P2PSharedRoomState) => void>();
+  private roomShared: { swatches?: RoomSwatch[]; grid?: CanvasGridConfig; board?: RoomReferenceBoardState } = {};
+  private chatAttachmentLog = new Map<string, number[]>();
 
   // 客端狀態
   private localCanvasId: string | null = null;
@@ -313,7 +357,7 @@ export class P2PStarSession {
     const localPeerId = makePeerId();
     const sigUrl = getEffectiveSignalingUrl(params.signalingUrl);
 
-    this.localUserId = params.userId;
+    this.localUserId = p2pRoomUserId(params.userId, localPeerId);
     this.localDisplayName = params.displayName || 'Host';
     this.localCanvasId = canvas.id;
     this.hostCanvasId = canvas.id;
@@ -468,7 +512,7 @@ export class P2PStarSession {
     const localPeerId = makePeerId();
     const sigUrl = getEffectiveSignalingUrl(params.signalingUrl);
 
-    this.localUserId = params.userId;
+    this.localUserId = p2pRoomUserId(params.userId, localPeerId);
     this.localDisplayName = params.displayName || 'Guest';
 
     this.emitSnapshot({
@@ -537,7 +581,7 @@ export class P2PStarSession {
     await this.leaveRoom({ notifyPeers: false, preserveBanner: false });
 
     const localPeerId = makePeerId();
-    this.localUserId = params.userId;
+    this.localUserId = p2pRoomUserId(params.userId, localPeerId);
     this.localDisplayName = params.displayName || 'Guest';
 
     this.emitSnapshot({
@@ -646,6 +690,8 @@ export class P2PStarSession {
     this.authority = null;
     this.voicePeers.clear();
     this.roomTimer = null;
+    this.roomShared = {};
+    this.chatAttachmentLog.clear();
     this.roomPoll = null;
     this.dispatchRoomTimerState(null);
     this.dispatchRoomPollState(null);
@@ -1202,13 +1248,20 @@ export class P2PStarSession {
           return;
         }
         case 'OP_TILE_PATCH': {
+          // M0: a locked layer, or one another member claimed, takes no strokes from this member
+          const senderId = link.userId || packet.senderUserId;
+          const paint = canP2PPaintLayer(this.authority.getLayers(), packet.layerId, senderId);
+          if (!paint.ok && paint.reason !== 'missing') {
+            await this.rejectTilePatch(link, packet, paint.reason);
+            return;
+          }
           const sequenced = this.authority.assignTilePatchSeq({
             type: 'OP_TILE_PATCH',
             canvasId: this.hostCanvasId ?? packet.canvasId,
             layerId: packet.layerId,
             tiles: packet.tiles,
             senderPeerId: link.peerId,
-            senderUserId: packet.senderUserId,
+            senderUserId: senderId,
             senderName: packet.senderName || link.displayName,
             timestamp: packet.timestamp || Date.now(),
             isUndo: packet.isUndo,
@@ -1245,8 +1298,13 @@ export class P2PStarSession {
           return;
         }
         case 'OP_LAYER_DELETE_REQ': {
+          const deletable = canP2PDeleteLayer(this.authority.getLayers(), packet.layerId, link.userId || packet.senderUserId, false);
+          if (!deletable.ok) {
+            this.rejectRequest(link, 'OP_LAYER_DELETE_REQ', packet.layerId, deletable.reason);
+            return;
+          }
           const res = this.authority.applyDeleteLayer(
-            packet.senderUserId,
+            link.userId || packet.senderUserId,
             link.displayName,
             packet.layerId,
             packet.keepContents
@@ -1265,8 +1323,13 @@ export class P2PStarSession {
           return;
         }
         case 'OP_LAYER_UPDATE_REQ': {
+          const updatable = canP2PUpdateLayer(this.authority.getLayers(), packet.request, link.userId || packet.senderUserId, false);
+          if (!updatable.ok) {
+            this.rejectRequest(link, 'OP_LAYER_UPDATE_REQ', packet.request.layerId, updatable.reason);
+            return;
+          }
           const syncPacket = this.authority.applyUpdateLayer(
-            packet.senderUserId,
+            link.userId || packet.senderUserId,
             link.displayName,
             packet.request
           );
@@ -1294,6 +1357,34 @@ export class P2PStarSession {
             });
           }
           this.broadcastFromHost(syncPacket);
+          return;
+        }
+        case 'OP_LAYER_ACL_REQ': {
+          const res = await this.applyAclAsHost(packet.layerId, packet.action, link.userId || packet.senderUserId, link.displayName, false, packet.targetUserId);
+          if (!res.ok) this.rejectRequest(link, 'OP_LAYER_ACL_REQ', packet.layerId, res.reason);
+          return;
+        }
+        case 'CHAT_MESSAGE': {
+          const message = this.acceptChatFromPeer(packet.message, link);
+          if (!message) return;
+          this.dispatchChat(message);
+          this.broadcastFromHost({ type: 'CHAT_MESSAGE', message }, link.peerId);
+          return;
+        }
+        case 'ROOM_SWATCHES_STATE':
+        case 'ROOM_GRID_STATE':
+        case 'ROOM_REF_BOARD_STATE': {
+          const state = this.acceptRoomState(packet);
+          this.dispatchRoomState(state);
+          this.broadcastFromHost(this.roomStatePacket(state), link.peerId);
+          return;
+        }
+        case 'LASER_POINTER': {
+          const laser = normalizeLaserPointerPacket(packet.packet);
+          if (!laser) return;
+          const stamped = { ...laser, userId: link.userId, displayName: link.displayName };
+          this.dispatchLaser(stamped);
+          this.broadcastFromHost({ type: 'LASER_POINTER', packet: stamped }, link.peerId);
           return;
         }
         case 'CURSOR': {
@@ -1566,6 +1657,31 @@ export class P2PStarSession {
           this.dispatchRoomTimerState(this.roomTimer);
           return;
         }
+        case 'CHAT_MESSAGE': {
+          const message = this.normalizeChat(packet.message);
+          if (message) this.dispatchChat(message);
+          return;
+        }
+        case 'ROOM_SWATCHES_STATE':
+        case 'ROOM_GRID_STATE':
+        case 'ROOM_REF_BOARD_STATE': {
+          this.dispatchRoomState(this.acceptRoomState(packet));
+          return;
+        }
+        case 'LASER_POINTER': {
+          const laser = normalizeLaserPointerPacket(packet.packet);
+          if (laser) this.dispatchLaser(laser);
+          return;
+        }
+        case 'OP_REJECTED': {
+          if (packet.revertTiles?.length && this.localCanvasId && this.bridge) {
+            this.bridge.applyInitialSyncTiles(this.localCanvasId, packet.layerId, packet.revertTiles);
+          }
+          for (const cb of this.rejectListeners) {
+            try { cb(packet); } catch (err) { console.warn('[P2PStarSession] reject listener error:', err); }
+          }
+          return;
+        }
         case 'ROOM_POLL_STATE': {
           this.roomPoll = packet.poll === null ? null : normalizeRoomPollState(packet.poll);
           this.dispatchRoomPollState(this.roomPoll);
@@ -1667,6 +1783,10 @@ export class P2PStarSession {
         this.roomPoll = activePoll;
         await this.sendPacketToLink(link, { type: 'ROOM_POLL_STATE', poll: activePoll });
       }
+      // v1.6.0 batch 3：共用色票、分格搶位與參考圖板
+      if (this.roomShared.swatches) await this.sendPacketToLink(link, { type: 'ROOM_SWATCHES_STATE', swatches: this.roomShared.swatches });
+      if (this.roomShared.grid) await this.sendPacketToLink(link, { type: 'ROOM_GRID_STATE', grid: this.roomShared.grid });
+      if (this.roomShared.board) await this.sendPacketToLink(link, { type: 'ROOM_REF_BOARD_STATE', board: this.roomShared.board });
     } finally {
       link.syncing = false;
       link.queuedDuringSync = [];
@@ -2063,6 +2183,209 @@ export class P2PStarSession {
       senderUserId: this.localUserId,
     });
     return { ok: true };
+  }
+
+  // ==================== v1.6.0 批次 3：聊天、共用狀態、雷射筆與圖層權限 ====================
+
+  public getLocalUserId(): string {
+    return this.localUserId;
+  }
+
+  /** Member-side precheck before a stroke starts (the host checks again) */
+  public canPaintLayer(layerId: string): P2PLayerCheck {
+    if (!this.snapshot.active) return { ok: true };
+    const layers = this.authority?.getLayers() ?? this.bridge?.getCurrentLayers() ?? [];
+    return canP2PPaintLayer(layers, layerId, this.localUserId);
+  }
+
+  public onChatMessage(cb: (message: ChatMessage) => void): () => void {
+    this.chatListeners.add(cb);
+    return () => this.chatListeners.delete(cb);
+  }
+
+  public onLaserPointer(cb: (packet: LaserPointerPacket) => void): () => void {
+    this.laserListeners.add(cb);
+    return () => this.laserListeners.delete(cb);
+  }
+
+  public onOpRejected(cb: (packet: P2PRejectedPacket) => void): () => void {
+    this.rejectListeners.add(cb);
+    return () => this.rejectListeners.delete(cb);
+  }
+
+  public onRoomSharedState(cb: (state: P2PSharedRoomState) => void): () => void {
+    this.roomStateListeners.add(cb);
+    return () => this.roomStateListeners.delete(cb);
+  }
+
+  public getRoomSharedState(): { swatches?: RoomSwatch[]; grid?: CanvasGridConfig; board?: RoomReferenceBoardState } {
+    return { ...this.roomShared };
+  }
+
+  /** Sends a chat line (text and / or a layer picture); the host relays it to everyone else */
+  public sendChatMessage(message: ChatMessage): boolean {
+    if (!this.snapshot.active) return false;
+    const clean = this.normalizeChat({ ...message, userId: this.localUserId, displayName: this.localDisplayName });
+    if (!clean) return false;
+    if (this.snapshot.role === 'host') this.broadcastFromHost({ type: 'CHAT_MESSAGE', message: clean });
+    else this.sendFromGuestToHost({ type: 'CHAT_MESSAGE', message: clean });
+    return true;
+  }
+
+  /** Shares the latest swatches / grid / reference board (last writer wins, the host relays) */
+  public sendRoomSharedState(state: P2PSharedRoomState, opts?: { broadcast?: boolean }): void {
+    const accepted = this.acceptRoomState(this.roomStatePacket(state));
+    if (!this.snapshot.active || opts?.broadcast === false) return;
+    const packet = this.roomStatePacket(accepted);
+    if (this.snapshot.role === 'host') this.broadcastFromHost(packet);
+    else this.sendFromGuestToHost(packet);
+  }
+
+  public sendLaserPointer(packet: LaserPointerPacket): void {
+    if (!this.snapshot.active) return;
+    const laser = normalizeLaserPointerPacket({ ...packet, userId: this.localUserId, displayName: this.localDisplayName });
+    if (!laser) return;
+    if (this.snapshot.role === 'host') this.broadcastFromHost({ type: 'LASER_POINTER', packet: laser });
+    else this.sendFromGuestToHost({ type: 'LASER_POINTER', packet: laser }, false);
+  }
+
+  /** Claim / release / transfer / lock a layer. The host decides (and may force a takeover). */
+  public async requestLayerAcl(layerId: string, action: P2PLayerAclAction, targetUserId?: string): Promise<P2PLayerCheck> {
+    if (!this.snapshot.active) return { ok: false, reason: 'not_allowed' };
+    if (this.snapshot.role === 'host') {
+      return this.applyAclAsHost(layerId, action, this.localUserId, this.localDisplayName, true, targetUserId);
+    }
+    this.sendFromGuestToHost({ type: 'OP_LAYER_ACL_REQ', senderPeerId: this.snapshot.localPeerId, senderUserId: this.localUserId, layerId, action, targetUserId });
+    return { ok: true };
+  }
+
+  private async applyAclAsHost(
+    layerId: string,
+    action: P2PLayerAclAction,
+    userId: string,
+    displayName: string,
+    isHost: boolean,
+    targetUserId?: string
+  ): Promise<P2PLayerCheck> {
+    if (!this.authority) return { ok: false, reason: 'not_allowed' };
+    const layer = this.authority.getLayers().find((l) => l.id === layerId);
+    const memberUserIds = this.authority.getMembers().map((m) => m.userId).concat(this.localUserId);
+    const res = resolveP2PLayerAcl(layer, action, { userId, isHost }, { targetUserId, memberUserIds });
+    if (!res.ok) return res;
+    const syncPacket = this.authority.applyLayerAcl(userId, displayName, layerId, res.patch);
+    if (!syncPacket) return { ok: false, reason: 'missing' };
+    this.emitSnapshot({ hostSeq: syncPacket.seq });
+    if (this.localCanvasId && this.bridge) {
+      await this.bridge.applyRemoteLayersSync(this.localCanvasId, syncPacket.layers, { action: 'update', affectedLayerId: layerId });
+    }
+    this.broadcastFromHost(syncPacket);
+    return { ok: true };
+  }
+
+  private rejectRequest(link: PeerLink, requestType: P2PRejectedPacket['requestType'], layerId: string, reason: P2PLayerDenyReason): void {
+    void this.sendPacketToLink(link, { type: 'OP_REJECTED', requestType, layerId, reason }).catch(() => {});
+  }
+
+  /** Refuses a stroke and sends the member the host's copy of the tiles it touched, so it snaps back */
+  private async rejectTilePatch(
+    link: PeerLink,
+    packet: Extract<P2PStarPacket, { type: 'OP_TILE_PATCH' }>,
+    reason: P2PLayerDenyReason
+  ): Promise<void> {
+    let revertTiles: TileData[] = [];
+    try {
+      const hostTiles = this.bridge ? await this.bridge.exportLayerTiles(packet.layerId) : [];
+      const byKey = new Map(hostTiles.map((t) => [`${t.col},${t.row}`, t]));
+      revertTiles = packet.tiles.map((t) => byKey.get(`${t.col},${t.row}`) ?? {
+        col: t.col,
+        row: t.row,
+        width: t.width,
+        height: t.height,
+        compression: 'raw' as const,
+        data: new Uint8Array(t.width * t.height * 4),
+      });
+    } catch (err) {
+      console.warn('[P2PStar] Could not read tiles to revert a refused stroke:', err);
+    }
+    void this.sendPacketToLink(link, {
+      type: 'OP_REJECTED',
+      requestType: 'OP_TILE_PATCH',
+      layerId: packet.layerId,
+      reason,
+      clientOpId: packet.clientOpId,
+      revertTiles,
+    }).catch(() => {});
+  }
+
+  private normalizeChat(raw: ChatMessage): ChatMessage | null {
+    if (!raw || typeof raw !== 'object') return null;
+    const text = typeof raw.text === 'string' ? raw.text.trim().slice(0, CHAT_TEXT_MAX) : '';
+    const attachment = raw.attachment == null ? null : normalizeChatAttachment(raw.attachment);
+    if (raw.attachment != null && !attachment) return null;
+    if (!text && !attachment) return null;
+    return {
+      id: typeof raw.id === 'string' && raw.id.length <= 64 ? raw.id : `msg_${Math.random().toString(36).slice(2, 10)}`,
+      canvasId: typeof raw.canvasId === 'string' ? raw.canvasId : this.localCanvasId ?? 'p2p',
+      userId: String(raw.userId ?? '').slice(0, 128),
+      displayName: String(raw.displayName ?? 'Painter').slice(0, 40),
+      avatarUrl: null,
+      color: typeof raw.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(raw.color) ? raw.color : '#22D3EE',
+      text,
+      timestamp: Date.now(),
+      ...(attachment ? { attachment } : {}),
+    };
+  }
+
+  /** Host side: the sender's identity comes from its connection, and pictures are rate limited */
+  private acceptChatFromPeer(raw: ChatMessage, link: PeerLink): ChatMessage | null {
+    const message = this.normalizeChat({ ...raw, userId: link.userId, displayName: link.displayName });
+    if (!message) return null;
+    if (message.attachment) {
+      const now = Date.now();
+      const recent = (this.chatAttachmentLog.get(link.peerId) ?? []).filter((t) => now - t < 60_000);
+      if (recent.length >= P2P_CHAT_ATTACHMENTS_PER_MINUTE) return null;
+      recent.push(now);
+      this.chatAttachmentLog.set(link.peerId, recent);
+    }
+    return message;
+  }
+
+  private roomStatePacket(state: P2PSharedRoomState): P2PStarPacket {
+    if (state.kind === 'swatches') return { type: 'ROOM_SWATCHES_STATE', swatches: state.swatches };
+    if (state.kind === 'grid') return { type: 'ROOM_GRID_STATE', grid: state.grid };
+    return { type: 'ROOM_REF_BOARD_STATE', board: state.board };
+  }
+
+  private acceptRoomState(packet: P2PStarPacket): P2PSharedRoomState {
+    if (packet.type === 'ROOM_SWATCHES_STATE') {
+      this.roomShared.swatches = normalizeRoomSwatches(packet.swatches);
+      return { kind: 'swatches', swatches: this.roomShared.swatches };
+    }
+    if (packet.type === 'ROOM_GRID_STATE') {
+      this.roomShared.grid = normalizeGridConfig(packet.grid);
+      return { kind: 'grid', grid: this.roomShared.grid };
+    }
+    if (packet.type !== 'ROOM_REF_BOARD_STATE') throw new Error(`not a room state packet: ${packet.type}`);
+    this.roomShared.board = normalizeReferenceBoard(packet.board);
+    return { kind: 'board', board: this.roomShared.board };
+  }
+
+  private dispatchChat(message: ChatMessage): void {
+    for (const cb of this.chatListeners) {
+      try { cb(message); } catch (err) { console.warn('[P2PStarSession] chat listener error:', err); }
+    }
+  }
+
+  private dispatchLaser(packet: LaserPointerPacket): void {
+    for (const cb of this.laserListeners) {
+      try { cb(packet); } catch (err) { console.warn('[P2PStarSession] laser listener error:', err); }
+    }
+  }
+
+  private dispatchRoomState(state: P2PSharedRoomState): void {
+    for (const cb of this.roomStateListeners) {
+      try { cb(state); } catch (err) { console.warn('[P2PStarSession] room state listener error:', err); }
+    }
   }
 
   // ==================== 底層發送與鎖定管理 ====================

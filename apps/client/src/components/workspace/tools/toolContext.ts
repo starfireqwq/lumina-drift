@@ -28,6 +28,8 @@ export interface ToolContext {
   isAdmin: boolean;
   isCanvasViewer?: boolean;
   viewerReadOnlyWarn?: string;
+  /** P2P rooms: why the host would refuse paint on this layer, or null when it is fine */
+  p2pEditDeniedMessage?: (layer: LayerModel) => string | null;
   currentTool: ToolType;
   wrapAroundRef: MutableRefObject<boolean>;
   brushProps: BrushProperties;

@@ -480,6 +480,42 @@ export interface Translations {
     warpWave: string;
     warpFlag: string;
   };
+  roomPlus: {
+    sendToChat: string;
+    sending: string;
+    sent: string;
+    emptyLayer: string;
+    tooLarge: string;
+    captureFailed: string;
+    mergedName: string;
+    sharedLayer: string;
+    attachmentAlt: string;
+    sizeLabel: string;
+    viewFull: string;
+    closeViewer: string;
+    download: string;
+    importAsLayer: string;
+    imported: string;
+    claim: string;
+    forceClaim: string;
+    release: string;
+    lock: string;
+    unlock: string;
+    transferTo: string;
+    ownedByOther: string;
+    rejectedLocked: string;
+    rejectedOwned: string;
+    rejectedOther: string;
+    laser: string;
+    laserHint: string;
+    keepsake: string;
+    keepsakeTheme: string;
+    keepsakeUntitled: string;
+    keepsakePainters: string;
+    keepsakeSaved: string;
+    keepsakeFailed: string;
+    p2pAutoSaved: string;
+  };
 
   canvas: {
     webglContextLostTitle: string;

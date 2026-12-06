@@ -18,6 +18,7 @@ const tests = [
   'test-v157-phase2-snapshot-stream',
   'test-v158-admin-delete-purge',
   'test-v16-phase3-timer-poll',
+  'test-v16-b3-chat-attachment-laser',
 ];
 
 for (const test of tests) {

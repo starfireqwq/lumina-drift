@@ -12,6 +12,7 @@ import {
   ChevronUp,
   GripHorizontal,
   Trash2,
+  ImageDown,
 } from 'lucide-react';
 import {
   canEditRoomCollab,
@@ -24,6 +25,7 @@ import { useSocket } from '../context/SocketContext';
 import { useAuth } from '../context/AuthContext';
 import { useI18n } from '../context/I18nContext';
 import { playTimerChime, playTimerTick } from '../utils/timerSound';
+import { composeKeepsake, keepsakeDate, keepsakePainterLine } from '../utils/roundKeepsake';
 
 const PRESET_MINUTES = [15, 30, 45, 60] as const;
 const POS_STORAGE_KEY = 'lumina_room_timer_pos_v1';
@@ -34,6 +36,10 @@ interface RoomFloatingTimerProps {
   onClose: () => void;
   actorRole: RoomCollabActorRole | null;
   isOfflineCanvas: boolean;
+  /** Merged picture of the open canvas (for 本輪紀念圖) */
+  renderCanvasPreview?: () => Promise<string | null>;
+  /** Names of the painters in the room */
+  painterNames?: string[];
 }
 
 function formatMMSS(totalSec: number): string {
@@ -88,8 +94,11 @@ export const RoomFloatingTimer: React.FC<RoomFloatingTimerProps> = ({
   onClose,
   actorRole,
   isOfflineCanvas,
+  renderCanvasPreview,
+  painterNames = [],
 }) => {
   const { t } = useI18n();
+  const [keepsakeState, setKeepsakeState] = useState<'idle' | 'busy' | 'saved' | 'failed'>('idle');
   const rc = t.roomCollab;
   const { user } = useAuth();
   const { roomTimer, updateRoomTimer, p2pRoom } = useSocket();
@@ -110,6 +119,36 @@ export const RoomFloatingTimer: React.FC<RoomFloatingTimerProps> = ({
   const canEdit = isLocalSolo || p2pRoom.active || canEditRoomCollab(actorRole);
   const canManage = isLocalSolo || (p2pRoom.active ? p2pRoom.role === 'host' : canManageRoomCollab(actorRole));
   const myUserId = user?.id || (p2pRoom.active ? p2pRoom.localPeerId : 'local-artist');
+  const exportKeepsake = async () => {
+    if (!renderCanvasPreview || !roomTimer) return;
+    setKeepsakeState('busy');
+    try {
+      const url = await renderCanvasPreview();
+      if (!url) throw new Error('no canvas preview');
+      const now = new Date();
+      const theme = roomTimer.title?.trim() || t.roomPlus.keepsakeUntitled;
+      const picture = await composeKeepsake(url, {
+        theme: t.roomPlus.keepsakeTheme.replace('{title}', theme),
+        date: keepsakeDate(now),
+        painters: t.roomPlus.keepsakePainters.replace('{names}', keepsakePainterLine([roomTimer.startedBy.displayName, ...painterNames])),
+      });
+      const blob = await new Promise<Blob>((resolve, reject) => picture.toBlob((b) => (b ? resolve(b) : reject(new Error('png encode failed'))), 'image/png'));
+      const href = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = href;
+      a.download = `lumina-keepsake-${keepsakeDate(now).replace(/[: ]/g, '-')}.png`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(href), 1000);
+      setKeepsakeState('saved');
+    } catch (error) {
+      console.warn('[keepsake] export failed', error);
+      setKeepsakeState('failed');
+    }
+    setTimeout(() => setKeepsakeState('idle'), 2500);
+  };
+
   const isStarter = Boolean(roomTimer && roomTimer.startedBy.userId === myUserId);
   const canControlActive = canEdit && (canManage || isStarter || !roomTimer || roomTimer.status === 'idle' || roomTimer.status === 'finished');
 
@@ -470,6 +509,19 @@ export const RoomFloatingTimer: React.FC<RoomFloatingTimerProps> = ({
               <div className="rounded-lg bg-white/5 px-2.5 py-1.5 text-[11px] text-neutral-400 text-center">
                 {canEdit ? rc.timerControlledByOther : rc.readOnlyHint}
               </div>
+            )}
+
+            {roomTimer && renderCanvasPreview && (
+              <button
+                type="button"
+                data-testid="room-timer-keepsake-btn"
+                disabled={keepsakeState === 'busy'}
+                onClick={() => { void exportKeepsake(); }}
+                className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-indigo-400/30 bg-indigo-500/10 px-3 py-1.5 text-[11px] font-semibold text-indigo-100 transition hover:bg-indigo-500/20 disabled:opacity-50"
+              >
+                <ImageDown className="h-3.5 w-3.5" />
+                <span>{keepsakeState === 'saved' ? t.roomPlus.keepsakeSaved : keepsakeState === 'failed' ? t.roomPlus.keepsakeFailed : t.roomPlus.keepsake}</span>
+              </button>
             )}
 
             {/* Sound controls */}

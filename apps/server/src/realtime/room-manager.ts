@@ -60,6 +60,10 @@ import {
   TilePatchPacket,
   UserPayload,
   ViewportCameraState,
+  normalizeChatAttachment,
+  normalizeLaserPointerPacket,
+  CHAT_ATTACHMENT_MAX_BYTES,
+  CHAT_TEXT_MAX,
 } from '@atelier/shared';
 import { getCanvasById, getCanvasMembership, incrementCanvasSeq } from '../services/canvas.service';
 import {
@@ -141,6 +145,8 @@ const LAYER_MANAGE_EVENTS = new Set([
 
 const MAX_BINARY_PACKET_BYTES = 32 * 1024 * 1024;
 const MAX_GUEST_BINARY_PACKET_BYTES = 256 * 1024;
+/** Anonymous guests may share smaller layer pictures than signed-in painters */
+const MAX_GUEST_CHAT_ATTACHMENT_BYTES = 256 * 1024;
 
 export class RealtimeRoomManager {
   private io: SocketIOServer;
@@ -148,6 +154,8 @@ export class RealtimeRoomManager {
     binary: TokenBucketRateLimiter;
     join: SlidingWindowRateLimiter;
     collabAction: SlidingWindowRateLimiter;
+    chatAttachment: SlidingWindowRateLimiter;
+    laser: TokenBucketRateLimiter;
     nextBinaryWarningAt: number;
   }>();
   // canvasId -> Map<socketId, RoomMemberInfo>
@@ -256,6 +264,8 @@ export class RealtimeRoomManager {
         binary: new TokenBucketRateLimiter({ capacity: 120, refillPerSecond: 120 }),
         join: new SlidingWindowRateLimiter({ windowMs: 60_000, max: 20, maxKeys: 1 }),
         collabAction: new SlidingWindowRateLimiter({ windowMs: 10_000, max: 20, maxKeys: 1 }),
+        chatAttachment: new SlidingWindowRateLimiter({ windowMs: 60_000, max: 6, maxKeys: 1 }),
+        laser: new TokenBucketRateLimiter({ capacity: 40, refillPerSecond: 30 }),
         nextBinaryWarningAt: 0,
       });
       const user = socket.data.user as UserPayload;
@@ -571,8 +581,27 @@ export class RealtimeRoomManager {
       });
 
       // Realtime Canvas Text Chat Message handler
-      on('chat_message', (data: { canvasId?: string; text: string; id?: string }) => {
-        if (!data || !data.text || !data.text.trim()) return;
+      on('chat_message', (data: { canvasId?: string; text?: string; id?: string; attachment?: unknown }) => {
+        const text = typeof data?.text === 'string' ? data.text.trim().slice(0, CHAT_TEXT_MAX) : '';
+        let attachment = null;
+        if (data?.attachment != null) {
+          // Layer pictures belong to a real room: never the lobby, never from view-only members
+          const realRoom = typeof data.canvasId === 'string' && Boolean(getCanvasById(data.canvasId));
+          if (!realRoom || this.isCanvasReadOnly(socket, data.canvasId as string)) {
+            socket.emit('error', { code: 'PERMISSION_DENIED', message: '目前的權限無法傳送圖層圖片到聊天室' });
+            return;
+          }
+          attachment = normalizeChatAttachment(data.attachment, isGuest ? MAX_GUEST_CHAT_ATTACHMENT_BYTES : CHAT_ATTACHMENT_MAX_BYTES);
+          if (!attachment) {
+            socket.emit('error', { code: 'CHAT_ATTACHMENT_INVALID', message: '圖層圖片格式不支援或檔案過大' });
+            return;
+          }
+          if (!this.socketLimits.get(socket.id)?.chatAttachment.consume(socket.id).allowed) {
+            socket.emit('error', { code: 'RATE_LIMITED', message: '傳送圖層圖片太頻繁，請稍後再試' });
+            return;
+          }
+        }
+        if (!text && !attachment) return;
         const targetCanvasId = data.canvasId || 'default';
         const roomName = `canvas_${targetCanvasId}`;
         if (!socket.rooms.has(roomName)) {
@@ -586,10 +615,25 @@ export class RealtimeRoomManager {
           displayName: user?.displayName || socket.handshake.auth?.displayName || '訪客畫師',
           avatarUrl: user?.avatarUrl || null,
           color: socket.data.color || '#6366F1',
-          text: data.text.trim().slice(0, 500),
+          text,
           timestamp: Date.now(),
+          ...(attachment ? { attachment } : {}),
         };
         this.io.to(roomName).emit('chat_message', chatItem);
+      });
+
+      // M2 laser pointer: a fading trail other painters see; never stored, never part of undo
+      on('laser_pointer', (data: unknown) => {
+        const packet = normalizeLaserPointerPacket(data);
+        if (!packet) return;
+        if (!this.socketLimits.get(socket.id)?.laser.consume()) return;
+        const user = socket.data.user as UserPayload;
+        socket.to(`canvas_${packet.canvasId}`).volatile.emit('laser_pointer', {
+          ...packet,
+          userId: user?.id || `guest_${socket.id.slice(0, 5)}`,
+          displayName: user?.displayName || socket.handshake.auth?.displayName || '訪客畫師',
+          color: socket.data.color || packet.color,
+        });
       });
 
       // Disconnect cleanup

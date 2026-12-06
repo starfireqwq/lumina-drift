@@ -356,6 +356,8 @@ import { assessFilterCompositeMemory, filterNewLayerPlacement, filterNonEmptyTil
 import type { FilterTargetOptions } from './FilterTargetBar';
 import { AtelierModal, modalButton } from './AtelierModal';
 import { AlertCircle, Compass, Eye, Grid2x2, Image as ImageIcon, ImagePlus, Layers, ListVideo, Loader2, Minimize2, Paintbrush, Palette, Sliders } from 'lucide-react';
+import { captureLayersForChat } from '../utils/layerChatCapture';
+import { LaserPointerOverlay } from './LaserPointerOverlay';
 import { type DroppedImages, type ImageDropTarget, ImageImportError, imageEntries, isImageDrag, loadImageEntry, readDroppedImages } from '../utils/imageImport';
 
 /** Where a key types text (a text field), unlike a focused button, slider, checkbox or the page */
@@ -611,8 +613,16 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     updateGridConfig,
     claimGridSlot,
     releaseGridSlot,
+    p2pStarSession,
+    p2pRoom,
+    sendChatMessage,
+    sendLaserPointer,
+    subscribeLaserPointer,
   } = useSocket();
   const [isGridSlotsOpen, setIsGridSlotsOpen] = useState(false);
+  // M2 laser pointer (rooms only): presses draw a fading trail for everyone instead of painting
+  const [isLaserActive, setIsLaserActive] = useState(false);
+  const exitLaser = useCallback(() => setIsLaserActive(false), []);
   const followingUserIdRef = useRef<string | null>(followingUserId);
   followingUserIdRef.current = followingUserId;
   const applyingFollowCameraRef = useRef(false);
@@ -638,6 +648,12 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   };
   const currentCanvasRole = resolveCurrentCanvasRole();
   const isOffline = OfflineSessionStore.isOfflineCanvas(canvas?.id);
+  /** This canvas is a live serverless P2P room (its canvas stays "offline", the host checks layer ownership) */
+  const isP2PRoomActive = Boolean(canvas && p2pRoom.active && p2pRoom.canvasId === canvas.id);
+  const laserSelfId = isP2PRoomActive ? p2pStarSession.getLocalUserId() : (user?.id ?? 'guest');
+  useEffect(() => {
+    if (isOffline && !isP2PRoomActive) setIsLaserActive(false);
+  }, [isOffline, isP2PRoomActive]);
   const isCanvasViewer = !isOffline && !isGuest && user?.serverRole !== 'admin' && currentCanvasRole === 'viewer';
   const isAdmin =
     user?.serverRole === 'admin' ||
@@ -1916,7 +1932,10 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     if (raw.layerType === 'group' || raw.layerType === 'adjustment') return false;
     // Masks use their owner's permissions, including owners that have no pixels.
     const owner = (raw.layerType === 'mask' && layersRef.current.find((l) => l.id === raw.parentId)) || raw;
-    if (isOffline) return !raw.isLocked && !owner.isLocked;
+    if (isOffline) {
+      if (raw.isLocked || owner.isLocked) return false;
+      return !isP2PRoomActive || p2pStarSession.canPaintLayer(raw.id).ok;
+    }
     return !isGuest && !isCanvasViewer && !owner.isLocked && Boolean(
       owner.ownerId === user?.id || (!owner.isPublic && owner.ownerId && owner.aclMode === 'shared_all')
     );
@@ -1932,6 +1951,12 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     isAdmin,
     isCanvasViewer,
     viewerReadOnlyWarn: t.collab.viewerReadOnlyWarn,
+    p2pEditDeniedMessage: (layer: LayerModel) => {
+      if (!isP2PRoomActive) return null;
+      const check = p2pStarSession.canPaintLayer(layer.id);
+      if (check.ok) return null;
+      return check.reason === 'owned' ? t.roomPlus.rejectedOwned : check.reason === 'locked' ? t.roomPlus.rejectedLocked : t.roomPlus.rejectedOther;
+    },
     currentTool,
     wrapAroundRef,
     brushProps,
@@ -3333,13 +3358,71 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     });
   };
 
+  // Keep this workspace's own handle on the project access (傳送至聊天室 composites from it)
+  const projectAccessLocalRef = useRef<CanvasProjectAccess | null>(null);
+  const registerProjectAccess = useCallback((access: CanvasProjectAccess | null) => {
+    projectAccessLocalRef.current = access;
+    onRegisterGetLayerCanvases?.(access);
+  }, [onRegisterGetLayerCanvases]);
+  const sendingToChatRef = useRef(false);
+  const sendLayersToChat = useCallback(async (layerIds: string[]) => {
+    const access = projectAccessLocalRef.current;
+    if (!canvas || !access || sendingToChatRef.current || layerIds.length === 0) return;
+    sendingToChatRef.current = true;
+    try {
+      const items = await access.readLayers();
+      const result = await captureLayersForChat({
+        items,
+        layers: layersRef.current,
+        layerIds,
+        width: canvas.width,
+        height: canvas.height,
+        mergedName: (count) => t.roomPlus.mergedName.replace('{count}', String(count)),
+      });
+      if (!result.ok) {
+        warn(result.reason === 'empty' ? t.roomPlus.emptyLayer : t.roomPlus.tooLarge, 3500);
+        return;
+      }
+      if (!sendChatMessage('', result.attachment)) {
+        warn(t.roomPlus.captureFailed, 3500);
+        return;
+      }
+      warn(t.roomPlus.sent.replace('{name}', result.attachment.layerName), 2500);
+      onOpenChat?.();
+    } catch (error) {
+      console.warn('[chat] layer capture failed', error);
+      warn(t.roomPlus.captureFailed, 3500);
+    } finally {
+      sendingToChatRef.current = false;
+    }
+  }, [canvas, sendChatMessage, onOpenChat, t, warn]);
+
+  // M0: the P2P host turned down one of our layer edits (the strokes were already reverted)
+  useEffect(() => {
+    if (!isP2PRoomActive) return;
+    return p2pStarSession.onOpRejected((packet) => {
+      warn(packet.reason === 'owned' ? t.roomPlus.rejectedOwned : packet.reason === 'locked' ? t.roomPlus.rejectedLocked : t.roomPlus.rejectedOther, 3500);
+    });
+  }, [isP2PRoomActive, p2pStarSession, t, warn]);
+
+  const p2pLayerAcl = useMemo(() => (isP2PRoomActive ? {
+    isHost: p2pRoom.role === 'host',
+    myUserId: p2pStarSession.getLocalUserId(),
+    members: p2pRoom.members.map((m) => ({ userId: m.userId, displayName: m.displayName })),
+    request: (layerId: string, action: 'claim' | 'release' | 'transfer' | 'lock' | 'unlock', targetUserId?: string) => {
+      void p2pStarSession.requestLayerAcl(layerId, action, targetUserId).then((check) => {
+        if (!check.ok) warn(check.reason === 'owned' ? t.roomPlus.rejectedOwned : check.reason === 'locked' ? t.roomPlus.rejectedLocked : t.roomPlus.rejectedOther, 3500);
+      });
+    },
+  } : undefined), [isP2PRoomActive, p2pRoom.role, p2pRoom.members, p2pStarSession, t, warn]);
+
   // The active workspace supplies both the layer snapshot and its pending edits.
   useWorkspaceProjectAccessBridge({
     canvas,
     layers,
     isCanvasPresented,
     isEngineReady,
-    onRegisterGetLayerCanvases,
+    onRegisterGetLayerCanvases: registerProjectAccess,
     layerManagerRef,
     vectorEngineRef,
     animEngineRef,
@@ -9593,6 +9676,9 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
           isRoomAdmin={isAdmin}
           isReadOnly={isCanvasViewer}
           isOfflineCanvas={isOffline}
+          isP2PRoomActive={isP2PRoomActive}
+          onSendLayersToChat={isCanvasViewer ? undefined : (ids) => { void sendLayersToChat(ids); }}
+          p2pLayerAcl={p2pLayerAcl}
           canvasBgColor={canvas.bgColor || '#FFFFFF'}
           paperVisible={paperVisible}
           paperTextureSlot={<PaperTextureControls canvasId={canvas.id} />}
@@ -10055,6 +10141,18 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                 getViewportSnapshot={getViewportSnapshot}
                 selfId={user?.id}
               />
+              {canvas && (!isOffline || isP2PRoomActive) && (
+                <LaserPointerOverlay
+                  active={isLaserActive}
+                  canvasId={canvas.id}
+                  viewport={viewportRef.current}
+                  selfId={laserSelfId}
+                  color={getUserColor(laserSelfId).hex}
+                  send={(packet) => sendLaserPointer(packet)}
+                  subscribe={subscribeLaserPointer}
+                  onExit={exitLaser}
+                />
+              )}
 
               <ConditionalViewportConsumer
                 active={Boolean(
@@ -10768,6 +10866,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                   onToggleWrapAround={onToggleWrapAround}
                   gridSlotsEnabled={roomGrid.enabled}
                   onOpenGridSlots={() => setIsGridSlotsOpen((v) => !v)}
+                  laserActive={isLaserActive}
+                  onToggleLaser={!isOffline || isP2PRoomActive ? () => setIsLaserActive((v) => !v) : undefined}
                   onOpenRuler={() => setIsRulerModalOpen(true)}
                   onOpenReference={() => setIsReferenceHUDOpen(true)}
                   onOpenFilters={() => openFilterRef.current()}

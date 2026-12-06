@@ -8,6 +8,7 @@ import {
   Image as ImageIcon,
   LayoutGrid,
   Maximize2,
+  MousePointerClick,
   RotateCcw,
   RotateCw,
   SlidersHorizontal,
@@ -35,6 +36,9 @@ interface ViewportToolbarProps {
   onToggleWrapAround?: () => void;
   gridSlotsEnabled?: boolean;
   onOpenGridSlots?: () => void;
+  /** M2 laser pointer toggle (multiplayer / P2P rooms) */
+  laserActive?: boolean;
+  onToggleLaser?: () => void;
   onOpenRuler?: () => void;
   onOpenReference?: () => void;
   onOpenRadial?: () => void;
@@ -71,6 +75,8 @@ export const ViewportToolbar: React.FC<ViewportToolbarProps> = ({
   onToggleWrapAround,
   gridSlotsEnabled,
   onOpenGridSlots,
+  laserActive,
+  onToggleLaser,
   onOpenRuler,
   onOpenReference,
   onOpenRadial,
@@ -132,6 +138,14 @@ export const ViewportToolbar: React.FC<ViewportToolbarProps> = ({
             className={`${btn} ${gridSlotsEnabled ? 'border-indigo-500/70 bg-indigo-950/70 text-indigo-200' : ''}`}>
             <LayoutGrid className="h-3.5 w-3.5" />
             {showRulerLabel && <span>{t.collab.gridMode}</span>}
+          </button>
+        )}
+        {onToggleLaser && (
+          <button type="button" data-testid="viewport-laser-toggle" onClick={onToggleLaser}
+            aria-pressed={Boolean(laserActive)} aria-label={t.roomPlus.laser} title={`${t.roomPlus.laser}：${t.roomPlus.laserHint}`}
+            className={`${btn} ${laserActive ? 'border-rose-500/70 bg-rose-950/70 text-rose-200' : ''}`}>
+            <MousePointerClick className="h-3.5 w-3.5" />
+            {showRulerLabel && <span>{t.roomPlus.laser}</span>}
           </button>
         )}
         <Sep />
