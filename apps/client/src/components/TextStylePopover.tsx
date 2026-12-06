@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { BoxSelect, Ellipsis } from 'lucide-react';
-import type { LayerTextMeta } from '@atelier/shared';
+import { BoxSelect, Ellipsis, Strikethrough, Underline } from 'lucide-react';
+import type { LayerTextMeta, TextBackgroundMeta, TextGradientMeta, TextWarpMeta, TextWarpStyle } from '@atelier/shared';
 import { useI18n } from '../context/I18nContext';
 import { useAnchoredPopover } from '../utils/popoverPosition';
 import { OverlayPresence } from './OverlayPresence';
@@ -37,27 +37,63 @@ export function TextNumberField({ label, value, min, max, step = 1, compact, tes
 }
 
 const DEFAULT_SHADOW = { color: '#000000', offsetX: 2, offsetY: 2, blur: 4, opacity: 0.5 };
+const DEFAULT_BACKGROUND: TextBackgroundMeta = { color: '#ffffff', opacity: 0.85, padding: 8, radius: 6 };
+const DEFAULT_WARP: TextWarpMeta = { style: 'arc', amount: 40 };
+const WARP_STYLES: TextWarpStyle[] = ['none', 'arc', 'wave', 'flag'];
 type TextShadow = NonNullable<LayerTextMeta['shadow']>;
+type SubPanel = 'shadow' | 'background' | 'gradient' | 'warp';
+
+function SubPopover({ open, label, anchor, panel, children }: {
+  open: boolean; label: string; anchor: React.RefObject<HTMLButtonElement | null>; panel: SubPanel; children: React.ReactNode;
+}) {
+  const pos = useAnchoredPopover(open, anchor, null, { align: 'right', fallbackWidth: 224 });
+  return (
+    <OverlayPresence open={open} kind="popover">
+      <div ref={pos.setPopoverEl} data-text-editor-popover data-text-editor-sub={panel} data-text-editor-shadow={panel === 'shadow' ? '' : undefined}
+        role="dialog" aria-label={label} inert={!open}
+        className="atelier-popover fixed z-[94] grid w-56 max-w-[calc(100dvw-16px)] gap-2 overflow-y-auto p-2 text-xs"
+        style={{ left: pos.left, top: pos.top, maxHeight: pos.maxHeight }}>
+        {children}
+      </div>
+    </OverlayPresence>
+  );
+}
 
 export function TextStylePopover({ meta, onPatch, onToggleBox }: {
   meta: LayerTextMeta;
   onPatch: (patch: Partial<LayerTextMeta>) => void;
   onToggleBox: () => void;
 }) {
-  const { t: { textEditor: t } } = useI18n();
+  const { t: { textEditor: t, textPlus: tp } } = useI18n();
   const [moreOpen, setMoreOpen] = useState(false);
-  const [shadowOpen, setShadowOpen] = useState(false);
+  const [sub, setSub] = useState<SubPanel | null>(null);
   const moreButton = useRef<HTMLButtonElement>(null);
   const shadowButton = useRef<HTMLButtonElement>(null);
+  const backgroundButton = useRef<HTMLButtonElement>(null);
+  const gradientButton = useRef<HTMLButtonElement>(null);
+  const warpButton = useRef<HTMLButtonElement>(null);
   const morePos = useAnchoredPopover(moreOpen, moreButton, null, { align: 'right', fallbackWidth: 256 });
-  const shadowPos = useAnchoredPopover(shadowOpen, shadowButton, null, { align: 'right', fallbackWidth: 224 });
   const paintOrder = meta.paintOrder ?? 'stroke-behind';
   const shadow = meta.shadow ?? DEFAULT_SHADOW;
   const setShadow = (patch: Partial<TextShadow>) => onPatch({ shadow: { ...shadow, ...patch } });
+  const background = meta.background ?? DEFAULT_BACKGROUND;
+  const setBackground = (patch: Partial<TextBackgroundMeta>) => onPatch({ background: { ...background, ...patch } });
+  const gradient: TextGradientMeta = meta.gradientFill ?? { from: meta.color, to: '#ffffff', angle: 90 };
+  const setGradient = (patch: Partial<TextGradientMeta>) => onPatch({ gradientFill: { ...gradient, ...patch } });
+  const warp = meta.warp ?? DEFAULT_WARP;
+  const outerWidth = meta.outerStrokeWidth ?? 0;
+  const toggleSub = (panel: SubPanel) => setSub((open) => open === panel ? null : panel);
+  const warpLabel = (style: TextWarpStyle) => ({ none: tp.warpNone, arc: tp.warpArc, wave: tp.warpWave, flag: tp.warpFlag })[style];
+  const subButton = (panel: SubPanel, ref: React.RefObject<HTMLButtonElement | null>, label: string, active: boolean) => (
+    <button ref={ref} type="button" data-testid={`text-editor-${panel}-toggle`} data-text-editor-sub={panel}
+      data-text-editor-shadow={panel === 'shadow' ? '' : undefined} data-active={active || undefined}
+      aria-expanded={sub === panel} aria-haspopup="dialog" onClick={() => toggleSub(panel)}
+      className={`${textToolButton} min-w-0 break-words ${active ? 'text-cyan-300' : ''}`}>{label}</button>
+  );
 
   const close = () => {
     setMoreOpen(false);
-    setShadowOpen(false);
+    setSub(null);
   };
   useEffect(() => {
     if (!moreOpen) return;
@@ -65,7 +101,7 @@ export function TextStylePopover({ meta, onPatch, onToggleBox }: {
       const target = event.target;
       if (!(target instanceof Element) || target.closest('[data-outline-color]')) return;
       if (!target.closest('[data-text-editor-popover]')) close();
-      else if (!target.closest('[data-text-editor-shadow]')) setShadowOpen(false);
+      else if (!target.closest('[data-text-editor-sub]')) setSub(null);
     };
     window.addEventListener('pointerdown', outside, true);
     return () => window.removeEventListener('pointerdown', outside, true);
@@ -98,17 +134,31 @@ export function TextStylePopover({ meta, onPatch, onToggleBox }: {
                   </button>
                 </div>
               )}
+              <TextNumberField label={tp.outerStroke} min={0} max={100} value={outerWidth}
+                testId="text-editor-outer-stroke-width" onChange={(outerStrokeWidth) => onPatch({ outerStrokeWidth })} />
+              {outerWidth > 0 && (
+                <ColorPopoverButton label={tp.outerStrokeColor} title={tp.outerStrokeColor} color={meta.outerStrokeColor ?? '#000000'}
+                  data-testid="text-editor-outer-stroke-color" onChange={(outerStrokeColor) => onPatch({ outerStrokeColor })} />
+              )}
+              <TextNumberField label={tp.rotation} min={-180} max={180} value={meta.rotationDeg ?? 0}
+                testId="text-editor-rotation" onChange={(rotationDeg) => onPatch({ rotationDeg })} />
+              <div className="flex flex-wrap items-center gap-1">
+                <button type="button" data-testid="text-editor-underline" aria-pressed={Boolean(meta.underline)} aria-label={tp.underline} title={tp.underline}
+                  onClick={() => onPatch({ underline: !meta.underline })} className={textToolButton}><Underline size={15} /></button>
+                <button type="button" data-testid="text-editor-strikethrough" aria-pressed={Boolean(meta.strikethrough)} aria-label={tp.strikethrough} title={tp.strikethrough}
+                  onClick={() => onPatch({ strikethrough: !meta.strikethrough })} className={textToolButton}><Strikethrough size={15} /></button>
+              </div>
               <button type="button" data-testid="text-editor-box-toggle" aria-pressed={Boolean(meta.box)}
                 onClick={onToggleBox} className={`${textToolButton} gap-1`}><BoxSelect size={14} />{t.wrapBox}</button>
-              <button ref={shadowButton} type="button" data-testid="text-editor-shadow-toggle" data-text-editor-shadow
-                aria-expanded={shadowOpen} aria-haspopup="dialog" onClick={() => setShadowOpen((open) => !open)}
-                className={textToolButton}>{t.shadow}</button>
+              <div className="grid grid-cols-2 gap-1">
+                {subButton('shadow', shadowButton, t.shadow, Boolean(meta.shadow))}
+                {subButton('background', backgroundButton, tp.background, Boolean(meta.background))}
+                {subButton('gradient', gradientButton, tp.gradient, Boolean(meta.gradientFill))}
+                {subButton('warp', warpButton, tp.warp, Boolean(meta.warp && meta.warp.style !== 'none'))}
+              </div>
             </div>
           </OverlayPresence>
-          <OverlayPresence open={shadowOpen} kind="popover">
-            <div ref={shadowPos.setPopoverEl} data-text-editor-popover data-text-editor-shadow role="dialog" aria-label={t.shadow} inert={!shadowOpen}
-              className="atelier-popover fixed z-[94] grid w-56 max-w-[calc(100dvw-16px)] gap-2 overflow-y-auto p-2 text-xs"
-              style={{ left: shadowPos.left, top: shadowPos.top, maxHeight: shadowPos.maxHeight }}>
+          <SubPopover open={moreOpen && sub === 'shadow'} label={t.shadow} anchor={shadowButton} panel="shadow">
               <label className="flex items-center gap-2">
                 <input type="checkbox" checked={Boolean(meta.shadow)} onChange={(e) => onPatch({ shadow: e.target.checked ? shadow : null })} />
                 {t.shadowEnabled}
@@ -120,8 +170,57 @@ export function TextStylePopover({ meta, onPatch, onToggleBox }: {
                 <TextNumberField label={t.shadowBlur} min={0} max={200} value={shadow.blur} onChange={(blur) => setShadow({ blur })} />
                 <TextNumberField label={t.shadowOpacity} min={0} max={100} value={Math.round(shadow.opacity * 100)} onChange={(opacity) => setShadow({ opacity: opacity / 100 })} />
               </>}
+          </SubPopover>
+          <SubPopover open={moreOpen && sub === 'background'} label={tp.background} anchor={backgroundButton} panel="background">
+            <label className="flex items-center gap-2">
+              <input type="checkbox" data-testid="text-editor-background-enabled" checked={Boolean(meta.background)}
+                onChange={(e) => onPatch({ background: e.target.checked ? background : null })} />
+              {tp.backgroundEnabled}
+            </label>
+            {meta.background && <>
+              <ColorPopoverButton label={tp.backgroundColor} title={tp.backgroundColor} color={background.color}
+                data-testid="text-editor-background-color" onChange={(color) => setBackground({ color })} />
+              <TextNumberField label={tp.opacity} min={0} max={100} value={Math.round(background.opacity * 100)}
+                testId="text-editor-background-opacity" onChange={(opacity) => setBackground({ opacity: opacity / 100 })} />
+              <TextNumberField label={tp.padding} min={0} max={500} value={background.padding}
+                testId="text-editor-background-padding" onChange={(padding) => setBackground({ padding })} />
+              <TextNumberField label={tp.radius} min={0} max={500} value={background.radius}
+                testId="text-editor-background-radius" onChange={(radius) => setBackground({ radius })} />
+            </>}
+          </SubPopover>
+          <SubPopover open={moreOpen && sub === 'gradient'} label={tp.gradient} anchor={gradientButton} panel="gradient">
+            <label className="flex items-center gap-2">
+              <input type="checkbox" data-testid="text-editor-gradient-enabled" checked={Boolean(meta.gradientFill)}
+                onChange={(e) => onPatch({ gradientFill: e.target.checked ? gradient : null })} />
+              {tp.gradientEnabled}
+            </label>
+            {meta.gradientFill && <>
+              <div className="flex flex-wrap items-center gap-2">
+                <ColorPopoverButton label={tp.gradientFrom} title={tp.gradientFrom} color={gradient.from}
+                  data-testid="text-editor-gradient-from" onChange={(from) => setGradient({ from })} />
+                <ColorPopoverButton label={tp.gradientTo} title={tp.gradientTo} color={gradient.to}
+                  data-testid="text-editor-gradient-to" onChange={(to) => setGradient({ to })} />
+              </div>
+              <TextNumberField label={tp.gradientAngle} min={-360} max={360} step={15} value={gradient.angle}
+                testId="text-editor-gradient-angle" onChange={(angle) => setGradient({ angle })} />
+            </>}
+          </SubPopover>
+          <SubPopover open={moreOpen && sub === 'warp'} label={tp.warp} anchor={warpButton} panel="warp">
+            <div role="radiogroup" aria-label={tp.warp} className="grid grid-cols-2 gap-1">
+              {WARP_STYLES.map((style) => {
+                const checked = (meta.warp?.style ?? 'none') === style;
+                return (
+                  <button key={style} type="button" role="radio" aria-checked={checked} data-testid={`text-editor-warp-${style}`}
+                    onClick={() => onPatch({ warp: style === 'none' ? null : { ...warp, style } })}
+                    className={`${textToolButton} min-w-0 break-words ${checked ? 'bg-indigo-600/80' : ''}`}>{warpLabel(style)}</button>
+                );
+              })}
             </div>
-          </OverlayPresence>
+            {meta.warp && meta.warp.style !== 'none' && (
+              <TextNumberField label={tp.warpAmount} min={-100} max={100} step={5} value={warp.amount}
+                testId="text-editor-warp-amount" onChange={(amount) => onPatch({ warp: { ...warp, amount } })} />
+            )}
+          </SubPopover>
         </>,
         document.body,
       )}

@@ -456,6 +456,30 @@ export interface Translations {
     noSelection: string;
     notEditable: string;
   };
+  textPlus: {
+    outerStroke: string;
+    outerStrokeColor: string;
+    rotation: string;
+    underline: string;
+    strikethrough: string;
+    background: string;
+    backgroundEnabled: string;
+    backgroundColor: string;
+    opacity: string;
+    padding: string;
+    radius: string;
+    gradient: string;
+    gradientEnabled: string;
+    gradientFrom: string;
+    gradientTo: string;
+    gradientAngle: string;
+    warp: string;
+    warpAmount: string;
+    warpNone: string;
+    warpArc: string;
+    warpWave: string;
+    warpFlag: string;
+  };
 
   canvas: {
     webglContextLostTitle: string;

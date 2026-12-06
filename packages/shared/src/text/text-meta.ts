@@ -143,9 +143,59 @@ export function normalizeTextMeta(raw: unknown): LayerTextMeta | null {
       opacity: number(own(shadow, 'opacity'), 1, 0, 1),
     };
   }
+  normalizeTextExtras(raw, meta);
   const runs = normalizeRuns(own(raw, 'runs'), meta.content.length, meta.color, meta.fontSize);
   if (runs.length) meta.runs = runs;
   return meta;
+}
+
+const WARP_STYLES = new Set(['none', 'arc', 'wave', 'flag']);
+
+/** 雙重描邊 / 旋轉 / 底線・刪除線 / 底框 / 漸層 / 變形: optional, absent keys stay absent (old text renders as before) */
+function normalizeTextExtras(raw: object, meta: LayerTextMeta): void {
+  const outerWidth = own(raw, 'outerStrokeWidth');
+  if (typeof outerWidth === 'number') meta.outerStrokeWidth = number(outerWidth, 0, 0, 100);
+  const outerColor = own(raw, 'outerStrokeColor');
+  if (outerColor !== undefined) meta.outerStrokeColor = color(outerColor, '#000000');
+  const rotation = own(raw, 'rotationDeg');
+  if (typeof rotation === 'number' && Number.isFinite(rotation)) {
+    let deg = rotation % 360;
+    if (deg > 180) deg -= 360;
+    if (deg <= -180) deg += 360;
+    meta.rotationDeg = Math.round(deg * 100) / 100;
+  }
+  for (const key of ['underline', 'strikethrough'] as const) {
+    const value = own(raw, key);
+    if (typeof value === 'boolean') meta[key] = value;
+  }
+  const background = own(raw, 'background');
+  if (background === null) meta.background = null;
+  else if (record(background)) {
+    meta.background = {
+      color: color(own(background, 'color'), '#ffffff'),
+      opacity: number(own(background, 'opacity'), 1, 0, 1),
+      padding: number(own(background, 'padding'), 8, 0, 500),
+      radius: number(own(background, 'radius'), 0, 0, 500),
+    };
+  }
+  const gradient = own(raw, 'gradientFill');
+  if (gradient === null) meta.gradientFill = null;
+  else if (record(gradient)) {
+    meta.gradientFill = {
+      from: color(own(gradient, 'from'), meta.color),
+      to: color(own(gradient, 'to'), '#ffffff'),
+      angle: number(own(gradient, 'angle'), 90, -360, 360),
+    };
+  }
+  const warp = own(raw, 'warp');
+  if (warp === null) meta.warp = null;
+  else if (record(warp)) {
+    const style = own(warp, 'style');
+    meta.warp = {
+      style: typeof style === 'string' && WARP_STYLES.has(style) ? style as NonNullable<LayerTextMeta['warp']>['style'] : 'none',
+      amount: number(own(warp, 'amount'), 0, -100, 100),
+    };
+  }
 }
 
 export function resolveTextStyleAt(meta: LayerTextMeta, index: number): TextStyle {

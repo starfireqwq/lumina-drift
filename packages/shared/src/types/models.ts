@@ -47,7 +47,25 @@ export interface LayerTextMeta {
   paintOrder?: 'stroke-behind' | 'stroke-front';
   shadow?: { color: string; offsetX: number; offsetY: number; blur: number; opacity: number } | null;
   kinsoku?: boolean;
+  /** 雙重描邊: a second outline wrapped around the inner stroke (px beyond it) */
+  outerStrokeWidth?: number;
+  outerStrokeColor?: string;
+  /** Non-destructive rotation of the whole text block about its centre, in degrees */
+  rotationDeg?: number;
+  underline?: boolean;
+  strikethrough?: boolean;
+  /** 文字底框 behind the block (captions, narration boxes) */
+  background?: TextBackgroundMeta | null;
+  /** Linear gradient fill replacing the glyph colours */
+  gradientFill?: TextGradientMeta | null;
+  /** Arc / wave / flag warp of the rendered block; amount −100..100 */
+  warp?: TextWarpMeta | null;
 }
+
+export interface TextBackgroundMeta { color: string; opacity: number; padding: number; radius: number }
+export interface TextGradientMeta { from: string; to: string; angle: number }
+export type TextWarpStyle = 'none' | 'arc' | 'wave' | 'flag';
+export interface TextWarpMeta { style: TextWarpStyle; amount: number }
 
 /** Free-form per-layer data the server stores as JSON */
 import type { TransformKeyframe } from '../animation/keyframes';

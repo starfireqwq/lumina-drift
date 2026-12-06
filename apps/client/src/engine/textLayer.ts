@@ -1,6 +1,6 @@
 import {
   DEFAULT_LAYER_TEXT, KINSOKU_NOT_AT_LINE_END, KINSOKU_NOT_AT_LINE_START, normalizeTextMeta, resolveTextStyleAt,
-  type LayerTextMeta,
+  type LayerTextMeta, type TextWarpMeta, type TextWarpStyle,
 } from '@atelier/shared';
 
 type TextFontPreset = {
@@ -485,11 +485,11 @@ export function indexAtPoint(layout: TextLayout, meta: LayerTextMeta, x: number,
   return right !== undefined && along - plan.offset(left) > plan.offset(right) - along ? right : left;
 }
 
-function drawGlyph(ctx: CanvasRenderingContext2D, glyph: PositionedGlyph, vertical: boolean, stroke: boolean): void {
+function drawGlyph(ctx: CanvasRenderingContext2D, glyph: PositionedGlyph, vertical: boolean, stroke: boolean, fill: CanvasGradient | null = null): void {
   const { text, x, y, w, h, mode } = glyph;
   const draw = (left: number, top: number) => stroke ? ctx.strokeText(text, left, top) : ctx.fillText(text, left, top);
   ctx.font = fontString(glyph.font);
-  if (!stroke) ctx.fillStyle = glyph.color;
+  if (!stroke) ctx.fillStyle = fill ?? glyph.color;
   ctx.textAlign = vertical ? 'center' : 'left';
   ctx.textBaseline = 'top';
   if (mode === 'sideways' || mode === 'rotated') {
@@ -517,10 +517,98 @@ function shadowColor(shadow: NonNullable<LayerTextMeta['shadow']>): string {
   return `rgba(${rgb.join(', ')}, ${alpha * shadow.opacity})`;
 }
 
+function rgba(hex: string, opacity: number): string {
+  let h = hex.slice(1);
+  if (h.length === 3) h = Array.from(h, (digit) => digit + digit).join('');
+  const rgb = [0, 2, 4].map((i) => parseInt(h.slice(i, i + 2), 16));
+  const alpha = h.length === 8 ? parseInt(h.slice(6, 8), 16) / 255 : 1;
+  return `rgba(${rgb.join(', ')}, ${alpha * opacity})`;
+}
+
+type StrokePass = { kind: 'stroke'; width: number; color: string } | { kind: 'fill' };
+
+/** The paint passes in order: 外描邊, then the inner stroke behind or in front of the fill */
+export function textPaintPasses(meta: LayerTextMeta): StrokePass[] {
+  const inner = meta.strokeWidth;
+  const outer = meta.outerStrokeWidth && meta.outerStrokeWidth > 0 ? meta.outerStrokeWidth : 0;
+  const front = meta.paintOrder === 'stroke-front';
+  const passes: StrokePass[] = [];
+  // The outer ring starts where the inner stroke ends (a front stroke only reaches half its width out)
+  if (outer > 0) passes.push({ kind: 'stroke', width: front ? inner + outer * 2 : (inner + outer) * 2, color: meta.outerStrokeColor ?? '#000000' });
+  if (inner > 0 && !front) passes.push({ kind: 'stroke', width: inner * 2, color: meta.strokeColor });
+  passes.push({ kind: 'fill' });
+  if (inner > 0 && front) passes.push({ kind: 'stroke', width: inner, color: meta.strokeColor });
+  return passes;
+}
+
+/** Offset of each 1px slice across the block for a warp style; t runs 0..1 along the text */
+export function textWarpOffset(style: TextWarpStyle, amplitude: number, t: number): number {
+  switch (style) {
+    case 'arc': return -amplitude * (1 - (2 * t - 1) ** 2);
+    case 'wave': return amplitude * Math.sin(2 * Math.PI * t);
+    case 'flag': return amplitude * Math.sin(2 * Math.PI * t) * (0.25 + 0.75 * t);
+    default: return 0;
+  }
+}
+
+function warpCanvas(src: HTMLCanvasElement, warp: TextWarpMeta, vertical: boolean) {
+  const along = vertical ? src.height : src.width;
+  const across = vertical ? src.width : src.height;
+  const amplitude = (warp.amount / 100) * across * 0.5;
+  const margin = Math.ceil(Math.abs(amplitude)) + 1;
+  const out = document.createElement('canvas');
+  out.width = vertical ? src.width + margin * 2 : src.width;
+  out.height = vertical ? src.height : src.height + margin * 2;
+  const ctx = out.getContext('2d')!;
+  for (let i = 0; i < along; i++) {
+    const d = margin + textWarpOffset(warp.style, amplitude, along > 1 ? i / (along - 1) : 0.5);
+    if (vertical) ctx.drawImage(src, 0, i, src.width, 1, d, i, src.width, 1);
+    else ctx.drawImage(src, i, 0, 1, src.height, i, d, 1, src.height);
+  }
+  return { canvas: out, offX: vertical ? -margin : 0, offY: vertical ? 0 : -margin };
+}
+
+/** Rotates `src` about (px, py) (its own pixels); returns the new canvas and where its (0, 0) moved */
+function rotateCanvas(src: HTMLCanvasElement, deg: number, px: number, py: number) {
+  const a = (deg * Math.PI) / 180;
+  const cos = Math.cos(a);
+  const sin = Math.sin(a);
+  const pts = [[0, 0], [src.width, 0], [0, src.height], [src.width, src.height]].map(([x, y]) => [
+    px + (x - px) * cos - (y - py) * sin,
+    py + (x - px) * sin + (y - py) * cos,
+  ]);
+  const minX = Math.floor(Math.min(...pts.map((p) => p[0])));
+  const minY = Math.floor(Math.min(...pts.map((p) => p[1])));
+  const maxX = Math.ceil(Math.max(...pts.map((p) => p[0])));
+  const maxY = Math.ceil(Math.max(...pts.map((p) => p[1])));
+  const out = document.createElement('canvas');
+  out.width = Math.max(1, maxX - minX);
+  out.height = Math.max(1, maxY - minY);
+  const ctx = out.getContext('2d')!;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.translate(px - minX, py - minY);
+  ctx.rotate(a);
+  ctx.drawImage(src, -px, -py);
+  return { canvas: out, offX: minX, offY: minY };
+}
+
+function roundedRect(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number) {
+  const radius = Math.max(0, Math.min(r, w / 2, h / 2));
+  ctx.beginPath();
+  ctx.moveTo(x + radius, y);
+  ctx.arcTo(x + w, y, x + w, y + h, radius);
+  ctx.arcTo(x + w, y + h, x, y + h, radius);
+  ctx.arcTo(x, y + h, x, y, radius);
+  ctx.arcTo(x, y, x + w, y, radius);
+  ctx.closePath();
+}
+
 export function renderText(meta: LayerTextMeta): RenderedText {
   const layout = layoutText(meta, createCanvasMeasurer());
   const { meta: source, plans } = detailsByLayout.get(layout)!;
-  const pad = Math.ceil(source.strokeWidth + 2);
+  const outer = source.outerStrokeWidth && source.outerStrokeWidth > 0 ? source.outerStrokeWidth : 0;
+  const background = source.background && source.background.opacity > 0 ? source.background : null;
+  const pad = Math.ceil(source.strokeWidth + outer + 2 + (background ? background.padding : 0));
   let left = 0;
   let top = 0;
   let right = layout.width;
@@ -545,18 +633,58 @@ export function renderText(meta: LayerTextMeta): RenderedText {
   }
   const originX = Math.floor(left) - pad;
   const originY = Math.floor(top) - pad;
-  const canvas = document.createElement('canvas');
+  let canvas = document.createElement('canvas');
   canvas.width = Math.ceil(right + (pad - originX));
   canvas.height = Math.ceil(bottom + (pad - originY));
   const ctx = canvas.getContext('2d')!;
   ctx.translate(-originX, -originY);
   ctx.lineJoin = 'round';
   ctx.miterLimit = 2;
-  ctx.strokeStyle = source.strokeColor;
-  const front = source.paintOrder === 'stroke-front';
-  if (source.strokeWidth > 0) ctx.lineWidth = source.strokeWidth * (front ? 1 : 2);
-  const passes = source.strokeWidth === 0 ? [false] : front ? [false, true] : [true, false];
-  for (const stroke of passes) {
+  // Same starting line width as the single-stroke renderer had
+  if (source.strokeWidth > 0) ctx.lineWidth = source.strokeWidth * (source.paintOrder === 'stroke-front' ? 1 : 2);
+
+  if (background) {
+    const p = background.padding;
+    ctx.fillStyle = rgba(background.color, background.opacity);
+    roundedRect(ctx, left - p, top - p, right - left + p * 2, bottom - top + p * 2, background.radius);
+    ctx.fill();
+  }
+
+  let fillOverride: CanvasGradient | null = null;
+  if (source.gradientFill) {
+    const a = (source.gradientFill.angle * Math.PI) / 180;
+    const cx = (left + right) / 2;
+    const cy = (top + bottom) / 2;
+    const half = (Math.abs((right - left) * Math.cos(a)) + Math.abs((bottom - top) * Math.sin(a))) / 2 || 1;
+    fillOverride = ctx.createLinearGradient(cx - Math.cos(a) * half, cy - Math.sin(a) * half, cx + Math.cos(a) * half, cy + Math.sin(a) * half);
+    fillOverride.addColorStop(0, source.gradientFill.from);
+    fillOverride.addColorStop(1, source.gradientFill.to);
+  }
+
+  const decorate = () => {
+    if (!source.underline && !source.strikethrough) return;
+    const size = source.fontSize;
+    const thick = Math.max(1, Math.round(size / 14));
+    ctx.fillStyle = fillOverride ?? source.color;
+    for (const line of layout.lines) {
+      if (!(line.w > 0 && line.h > 0)) continue;
+      if (source.vertical) {
+        const mid = line.x + line.w / 2;
+        if (source.underline) ctx.fillRect(mid + size * 0.55, line.y, thick, line.h);
+        if (source.strikethrough) ctx.fillRect(mid - thick / 2, line.y, thick, line.h);
+      } else {
+        if (source.underline) ctx.fillRect(line.x, line.y + size * 0.96, line.w, thick);
+        if (source.strikethrough) ctx.fillRect(line.x, line.y + size * 0.55 - thick / 2, line.w, thick);
+      }
+    }
+  };
+
+  for (const pass of textPaintPasses(source)) {
+    const stroke = pass.kind === 'stroke';
+    if (pass.kind === 'stroke') {
+      ctx.lineWidth = pass.width;
+      ctx.strokeStyle = pass.color;
+    }
     if (plans[0].whole) {
       ctx.textBaseline = 'top';
       ctx.textAlign = 'left';
@@ -566,15 +694,35 @@ export function renderText(meta: LayerTextMeta): RenderedText {
         ctx.font = fontString(style.font);
         if (stroke) ctx.strokeText(text, line.x, line.y);
         else {
-          ctx.fillStyle = style.color;
+          ctx.fillStyle = fillOverride ?? style.color;
           ctx.fillText(text, line.x, line.y);
         }
       });
-    } else for (const glyph of layout.glyphs) drawGlyph(ctx, glyph, source.vertical, stroke);
+    } else for (const glyph of layout.glyphs) drawGlyph(ctx, glyph, source.vertical, stroke, fillOverride);
+    if (!stroke) decorate();
+  }
+
+  // Position of the canvas's (0, 0) on the page, carried through warp and rotation
+  let posX = source.x + originX;
+  let posY = source.y + originY;
+  if (source.warp && source.warp.style !== 'none' && source.warp.amount !== 0) {
+    const warped = warpCanvas(canvas, source.warp, source.vertical);
+    canvas = warped.canvas;
+    posX += warped.offX;
+    posY += warped.offY;
+  }
+  if (source.rotationDeg) {
+    // Pivot: the centre of the text block (its box, or the laid-out glyphs)
+    const pivotX = source.x + (left + right) / 2 - posX;
+    const pivotY = source.y + (top + bottom) / 2 - posY;
+    const rotated = rotateCanvas(canvas, source.rotationDeg, pivotX, pivotY);
+    canvas = rotated.canvas;
+    posX += rotated.offX;
+    posY += rotated.offY;
   }
 
   const { shadow } = source;
-  if (!shadow || shadow.opacity === 0) return { canvas, x: Math.round(source.x + originX), y: Math.round(source.y + originY) };
+  if (!shadow || shadow.opacity === 0) return { canvas, x: Math.round(posX), y: Math.round(posY) };
   const blurMargin = 2 * shadow.blur;
   const margin = (offset: number) => Math.max(0, Math.ceil(blurMargin + offset));
   const padLeft = margin(-shadow.offsetX);
@@ -588,7 +736,7 @@ export function renderText(meta: LayerTextMeta): RenderedText {
   composite.shadowOffsetX = shadow.offsetX;
   composite.shadowOffsetY = shadow.offsetY;
   composite.drawImage(canvas, padLeft, padTop);
-  return { canvas: output, x: Math.round(source.x + originX - padLeft), y: Math.round(source.y + originY - padTop) };
+  return { canvas: output, x: Math.round(posX - padLeft), y: Math.round(posY - padTop) };
 }
 
 export function caretRect(meta: LayerTextMeta, index: number): Rect {
