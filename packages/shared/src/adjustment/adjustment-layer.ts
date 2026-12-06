@@ -148,6 +148,46 @@ function normalizeColor(raw: unknown, fallback: string): string {
   return color.length === 4 ? color.replace(/[0-9a-f]/g, '$&$&') : color;
 }
 
+/**
+ * Converts a list of swatch hex colors into evenly-spaced GradientMapStop entries
+ * ordered from darkest to brightest luminance (capped at 16 stops).
+ */
+export function buildGradientStopsFromColors(
+  colors: readonly string[],
+  opts?: { sortByLuminance?: boolean }
+): GradientMapStop[] {
+  const valid: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of colors) {
+    if (typeof raw !== 'string') continue;
+    const norm = normalizeColor(raw.trim(), '');
+    if (!norm || seen.has(norm)) continue;
+    seen.add(norm);
+    valid.push(norm);
+    if (valid.length >= 16) break;
+  }
+  if (valid.length < 2) {
+    return defaultStops();
+  }
+  const ordered = opts?.sortByLuminance === false
+    ? valid
+    : [...valid].sort((a, b) => {
+        const lum = (hex: string) => {
+          const n = parseInt(hex.slice(1), 16);
+          const r = (n >> 16) & 255;
+          const g = (n >> 8) & 255;
+          const bl = n & 255;
+          return 0.2126 * r + 0.7152 * g + 0.0722 * bl;
+        };
+        return lum(a) - lum(b);
+      });
+  const last = ordered.length - 1;
+  return ordered.map((color, idx) => ({
+    offset: Math.round((idx / last) * 1000) / 1000,
+    color,
+  }));
+}
+
 export function normalizeAdjustment(raw: unknown): LayerAdjustment | null {
   const adjustment = record(raw);
   const kind = adjustment?.kind;

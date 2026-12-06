@@ -6,6 +6,7 @@ import type {
   LayerRulerMeta,
   LayerRulerScope,
   PerspectiveGridPlane,
+  PerspectiveLockedAxis,
   RulerMode,
 } from '@atelier/shared';
 import { RulerManager, RulerState } from '../engine/RulerManager';
@@ -456,8 +457,73 @@ export const RulerControlsModal: React.FC<RulerControlsModalProps> = ({
                 { id: '1-point', label: t.rulers.point1 },
                 { id: '2-point', label: t.rulers.point2 },
                 { id: '3-point', label: t.rulers.point3 },
+                { id: 'isometric', label: t.rulers.isometric },
               ]}
             />
+
+            {/* Phase 3.2: VP position lock + Forced single-axis lock */}
+            <div className="space-y-2 rounded-lg border border-neutral-800 bg-neutral-950/45 p-2.5">
+              {state.perspective.mode !== 'isometric' && (
+                <label className="flex cursor-pointer items-center justify-between gap-2 text-[11px] text-neutral-200">
+                  <span className="flex items-center gap-1.5">
+                    {state.perspective.vpLocked ? (
+                      <Lock className="h-3.5 w-3.5 text-amber-400" />
+                    ) : (
+                      <Unlock className="h-3.5 w-3.5 text-neutral-400" />
+                    )}
+                    <span>{t.rulers.vpLockLabel}</span>
+                  </span>
+                  <input
+                    type="checkbox"
+                    data-testid="perspective-vp-lock-toggle"
+                    disabled={!canEditActiveRuler}
+                    checked={Boolean(state.perspective.vpLocked)}
+                    onChange={(e) => {
+                      rulerMgr.updatePerspective({ vpLocked: e.target.checked });
+                      commitIfBound();
+                    }}
+                  />
+                </label>
+              )}
+
+              <div className="space-y-1">
+                <div className="text-[11px] font-medium text-neutral-300">{t.rulers.lockedAxisLabel}</div>
+                <div className="flex flex-wrap gap-1">
+                  {(() => {
+                    const pMode = state.perspective.mode;
+                    const axisOpts: Array<{ id: PerspectiveLockedAxis; label: string }> = [
+                      { id: 'auto', label: t.rulers.axisAuto },
+                      { id: 'VP1', label: pMode === 'isometric' ? '+30°' : 'VP1' },
+                      ...(pMode !== '1-point' ? [{ id: 'VP2' as const, label: pMode === 'isometric' ? '-30°' : 'VP2' }] : []),
+                      ...(pMode === '3-point'
+                        ? [{ id: 'VP3' as const, label: 'VP3' }]
+                        : [{ id: 'Vertical' as const, label: t.rulers.axisVertical }]),
+                    ];
+                    const activeAxis = state.perspective.lockedAxis ?? 'auto';
+                    return axisOpts.map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        data-testid={`perspective-axis-lock-${opt.id}`}
+                        aria-pressed={activeAxis === opt.id}
+                        disabled={!canEditActiveRuler}
+                        onClick={() => {
+                          rulerMgr.updatePerspective({ lockedAxis: opt.id });
+                          commitIfBound();
+                        }}
+                        className={`flex-1 rounded px-1.5 py-1 text-[10px] font-medium transition disabled:opacity-45 ${
+                          activeAxis === opt.id
+                            ? 'bg-indigo-600 text-white'
+                            : 'bg-neutral-900 text-neutral-400 hover:bg-neutral-800 hover:text-neutral-100'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ));
+                  })()}
+                </div>
+              </div>
+            </div>
 
             {/* 2.3 Perspective 2D Spatial Grid */}
             <div className="space-y-2 rounded-lg border border-neutral-800 bg-neutral-950/45 p-2.5">

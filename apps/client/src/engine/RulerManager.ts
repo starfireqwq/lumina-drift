@@ -92,6 +92,8 @@ function createDefaultRulerSettings(): RulerSettings {
       vp2: { x: 1848, y: 1024 },
       vp3: { x: 1024, y: 2200 },
       snapThreshold: 40,
+      vpLocked: false,
+      lockedAxis: 'auto',
       grid: structuredClone(defaultPerspectiveGrid),
     },
     parallel: {
@@ -246,11 +248,21 @@ export class RulerManager {
 
   public updatePerspective(partial: Partial<PerspectiveConfig>) {
     const previous = this.state.perspective;
-    const horizonY = partial.horizonY ?? partial.vp1?.y ?? partial.vp2?.y ?? previous.horizonY;
+    const isLocked = partial.vpLocked ?? previous.vpLocked ?? false;
+    // When VP position is locked, ignore coordinate drags on vp1/vp2/vp3/horizonY
+    const allowVpMove = !isLocked || partial.vpLocked === false;
+    const horizonY = allowVpMove
+      ? (partial.horizonY ?? partial.vp1?.y ?? partial.vp2?.y ?? previous.horizonY)
+      : previous.horizonY;
     const perspective = {
-      ...previous, ...partial, horizonY,
-      vp1: { x: partial.vp1?.x ?? previous.vp1.x, y: horizonY },
-      vp2: { x: partial.vp2?.x ?? previous.vp2.x, y: horizonY },
+      ...previous,
+      ...partial,
+      horizonY,
+      vp1: allowVpMove ? { x: partial.vp1?.x ?? previous.vp1.x, y: horizonY } : previous.vp1,
+      vp2: allowVpMove ? { x: partial.vp2?.x ?? previous.vp2.x, y: horizonY } : previous.vp2,
+      vp3: allowVpMove ? (partial.vp3 ?? previous.vp3) : previous.vp3,
+      vpLocked: isLocked,
+      lockedAxis: partial.lockedAxis ?? previous.lockedAxis ?? 'auto',
       grid: mergePerspectiveGrid(previous.grid, partial.grid),
     };
     this.updateRulerSettings({ perspective });

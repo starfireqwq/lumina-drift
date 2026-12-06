@@ -91,6 +91,13 @@ export const RulerOverlay: React.FC<RulerOverlayProps> = ({
   };
 
   const handlePointerDown = (target: DragTarget, e: React.PointerEvent) => {
+    if (
+      state.mode === 'perspective' &&
+      state.perspective.vpLocked &&
+      (target.type === 'vp1' || target.type === 'vp2' || target.type === 'vp3' || target.type === 'horizon')
+    ) {
+      return;
+    }
     e.stopPropagation();
     e.preventDefault();
     if (target.type !== 'guide' && !canEdit) return;
@@ -377,9 +384,11 @@ export const RulerOverlay: React.FC<RulerOverlayProps> = ({
           );
         })()}
 
-        {/* 2. 透視尺 (Perspective Ruler) + 2D 透視空間網格 (XY/XZ/YZ) Overlay */}
+        {/* 2. 透視尺 (Perspective Ruler) + 2D 透視空間網格 (XY/XZ/YZ) / Isometric 30° Overlay */}
         {isRulerVisible && state.mode === 'perspective' && (() => {
-          const { mode, horizonY, vp1, vp2, vp3, grid } = state.perspective;
+          const { mode, horizonY, vp1, vp2, vp3, grid, vpLocked } = state.perspective;
+          const isIsometric = mode === 'isometric';
+          const canDragVp = canEdit && !vpLocked;
           const sHorizonL = canvasToScreen(-canvasWidth * 2, horizonY);
           const sHorizonR = canvasToScreen(canvasWidth * 3, horizonY);
           const sHorizonHandle = canvasToScreen(canvasWidth * 0.5, horizonY);
@@ -388,7 +397,7 @@ export const RulerOverlay: React.FC<RulerOverlayProps> = ({
           const sVP3 = canvasToScreen(vp3.x, vp3.y);
           const gridOrigin = grid?.gridOrigin ?? {
             x: Math.round(canvasWidth / 2),
-            y: Math.round(Math.min(canvasHeight * 0.85, horizonY + Math.max(120, canvasHeight * 0.25))),
+            y: Math.round(isIsometric ? canvasHeight / 2 : Math.min(canvasHeight * 0.85, horizonY + Math.max(120, canvasHeight * 0.25))),
           };
           const sGridOrigin = canvasToScreen(gridOrigin.x, gridOrigin.y);
           const gridOpacity = grid?.opacity ?? 0.35;
@@ -442,45 +451,70 @@ export const RulerOverlay: React.FC<RulerOverlayProps> = ({
                 </g>
               )}
 
-              {/* Horizon Line */}
-              <line
-                x1={sHorizonL.x}
-                y1={sHorizonL.y}
-                x2={sHorizonR.x}
-                y2={sHorizonR.y}
-                stroke="#06B6D4"
-                strokeWidth="2"
-                opacity="0.9"
-                filter="url(#glow-neon)"
-              />
-              <g
-                transform={`translate(${sHorizonHandle.x + 18}, ${sHorizonHandle.y - 8})`}
-                className={canEdit ? 'pointer-events-auto cursor-move touch-none' : ''}
-                onPointerDown={(event) => handlePointerDown({ type: 'horizon' }, event)}
-              >
-                <rect
-                  x="0"
-                  y="-12"
-                  width="128"
-                  height="18"
-                  rx="3"
-                  fill="#083344"
-                  fillOpacity="0.82"
-                  stroke="#06B6D4"
-                  strokeWidth="1"
-                />
-                <text x="6" y="0" fill="#67E8F9" fontSize="10" fontFamily="sans-serif" fontWeight="bold">
-                  {t.rulers.horizonEyeLevel}
-                </text>
-              </g>
+              {/* Isometric 30° Reference Axes when Grid is Off */}
+              {isIsometric && !grid?.enabled && (() => {
+                const cos30 = Math.cos(Math.PI / 6);
+                const sin30 = Math.sin(Math.PI / 6);
+                const span = Math.max(canvasWidth, canvasHeight) * 2;
+                const pA1 = canvasToScreen(gridOrigin.x - cos30 * span, gridOrigin.y - sin30 * span);
+                const pA2 = canvasToScreen(gridOrigin.x + cos30 * span, gridOrigin.y + sin30 * span);
+                const pB1 = canvasToScreen(gridOrigin.x - cos30 * span, gridOrigin.y + sin30 * span);
+                const pB2 = canvasToScreen(gridOrigin.x + cos30 * span, gridOrigin.y - sin30 * span);
+                const pV1 = canvasToScreen(gridOrigin.x, gridOrigin.y - span);
+                const pV2 = canvasToScreen(gridOrigin.x, gridOrigin.y + span);
+                return (
+                  <g opacity="0.45">
+                    <line x1={pA1.x} y1={pA1.y} x2={pA2.x} y2={pA2.y} stroke="#38BDF8" strokeWidth="1.5" strokeDasharray="6 6" />
+                    <line x1={pB1.x} y1={pB1.y} x2={pB2.x} y2={pB2.y} stroke="#FB7185" strokeWidth="1.5" strokeDasharray="6 6" />
+                    <line x1={pV1.x} y1={pV1.y} x2={pV2.x} y2={pV2.y} stroke="#34D399" strokeWidth="1.5" strokeDasharray="6 6" />
+                  </g>
+                );
+              })()}
 
-              {/* Rays */}
-              {drawRays(sVP1, '#38BDF8')}
-              {(mode === '2-point' || mode === '3-point') && drawRays(sVP2, '#F43F5E')}
-              {mode === '3-point' && drawRays(sVP3, '#10B981')}
+              {/* Horizon Line (non-isometric modes) */}
+              {!isIsometric && (
+                <>
+                  <line
+                    x1={sHorizonL.x}
+                    y1={sHorizonL.y}
+                    x2={sHorizonR.x}
+                    y2={sHorizonR.y}
+                    stroke="#06B6D4"
+                    strokeWidth="2"
+                    strokeDasharray={vpLocked ? '6 4' : undefined}
+                    opacity={vpLocked ? '0.6' : '0.9'}
+                    filter="url(#glow-neon)"
+                  />
+                  <g
+                    transform={`translate(${sHorizonHandle.x + 18}, ${sHorizonHandle.y - 8})`}
+                    className={canDragVp ? 'pointer-events-auto cursor-move touch-none' : ''}
+                    onPointerDown={canDragVp ? (event) => handlePointerDown({ type: 'horizon' }, event) : undefined}
+                  >
+                    <rect
+                      x="0"
+                      y="-12"
+                      width="128"
+                      height="18"
+                      rx="3"
+                      fill="#083344"
+                      fillOpacity="0.82"
+                      stroke="#06B6D4"
+                      strokeWidth="1"
+                    />
+                    <text x="6" y="0" fill="#67E8F9" fontSize="10" fontFamily="sans-serif" fontWeight="bold">
+                      {vpLocked ? `🔒 ${t.rulers.horizonEyeLevel}` : t.rulers.horizonEyeLevel}
+                    </text>
+                  </g>
+
+                  {/* Rays */}
+                  {drawRays(sVP1, '#38BDF8')}
+                  {(mode === '2-point' || mode === '3-point') && drawRays(sVP2, '#F43F5E')}
+                  {mode === '3-point' && drawRays(sVP3, '#10B981')}
+                </>
+              )}
 
               {/* Grid Origin Handle */}
-              {grid?.enabled && (
+              {(grid?.enabled || isIsometric) && (
                 <g
                   data-testid="perspective-grid-origin"
                   className={canEdit ? 'pointer-events-auto cursor-move touch-none' : ''}
@@ -498,21 +532,26 @@ export const RulerOverlay: React.FC<RulerOverlayProps> = ({
               )}
 
               {/* VP1 Handle */}
-              <circle
-                cx={sVP1.x}
-                cy={sVP1.y}
-                r={12}
-                fill="#0284C7"
-                fillOpacity="0.4"
-                stroke="#38BDF8"
-                strokeWidth="2"
-                className={canEdit ? 'pointer-events-auto cursor-move' : ''}
-                onPointerDown={(e) => handlePointerDown({ type: 'vp1' }, e)}
-              />
-              <circle cx={sVP1.x} cy={sVP1.y} r={4} fill="#FFFFFF" />
-              <text x={sVP1.x + 12} y={sVP1.y - 8} fill="#38BDF8" fontSize="11" fontWeight="bold">
-                VP 1
-              </text>
+              {!isIsometric && (
+                <>
+                  <circle
+                    cx={sVP1.x}
+                    cy={sVP1.y}
+                    r={12}
+                    fill="#0284C7"
+                    fillOpacity={vpLocked ? '0.2' : '0.4'}
+                    stroke="#38BDF8"
+                    strokeWidth="2"
+                    strokeDasharray={vpLocked ? '3 3' : undefined}
+                    className={canDragVp ? 'pointer-events-auto cursor-move' : ''}
+                    onPointerDown={canDragVp ? (e) => handlePointerDown({ type: 'vp1' }, e) : undefined}
+                  />
+                  <circle cx={sVP1.x} cy={sVP1.y} r={4} fill="#FFFFFF" />
+                  <text x={sVP1.x + 12} y={sVP1.y - 8} fill="#38BDF8" fontSize="11" fontWeight="bold">
+                    {vpLocked ? '🔒 VP 1' : 'VP 1'}
+                  </text>
+                </>
+              )}
 
               {/* VP2 Handle */}
               {(mode === '2-point' || mode === '3-point') && (
@@ -522,15 +561,16 @@ export const RulerOverlay: React.FC<RulerOverlayProps> = ({
                     cy={sVP2.y}
                     r={12}
                     fill="#E11D48"
-                    fillOpacity="0.4"
+                    fillOpacity={vpLocked ? '0.2' : '0.4'}
                     stroke="#FB7185"
                     strokeWidth="2"
-                    className={canEdit ? 'pointer-events-auto cursor-move' : ''}
-                    onPointerDown={(e) => handlePointerDown({ type: 'vp2' }, e)}
+                    strokeDasharray={vpLocked ? '3 3' : undefined}
+                    className={canDragVp ? 'pointer-events-auto cursor-move' : ''}
+                    onPointerDown={canDragVp ? (e) => handlePointerDown({ type: 'vp2' }, e) : undefined}
                   />
                   <circle cx={sVP2.x} cy={sVP2.y} r={4} fill="#FFFFFF" />
                   <text x={sVP2.x + 12} y={sVP2.y - 8} fill="#FB7185" fontSize="11" fontWeight="bold">
-                    VP 2
+                    {vpLocked ? '🔒 VP 2' : 'VP 2'}
                   </text>
                 </>
               )}
@@ -543,15 +583,16 @@ export const RulerOverlay: React.FC<RulerOverlayProps> = ({
                     cy={sVP3.y}
                     r={12}
                     fill="#059669"
-                    fillOpacity="0.4"
+                    fillOpacity={vpLocked ? '0.2' : '0.4'}
                     stroke="#34D399"
                     strokeWidth="2"
-                    className={canEdit ? 'pointer-events-auto cursor-move' : ''}
-                    onPointerDown={(e) => handlePointerDown({ type: 'vp3' }, e)}
+                    strokeDasharray={vpLocked ? '3 3' : undefined}
+                    className={canDragVp ? 'pointer-events-auto cursor-move' : ''}
+                    onPointerDown={canDragVp ? (e) => handlePointerDown({ type: 'vp3' }, e) : undefined}
                   />
                   <circle cx={sVP3.x} cy={sVP3.y} r={4} fill="#FFFFFF" />
                   <text x={sVP3.x + 12} y={sVP3.y - 8} fill="#34D399" fontSize="11" fontWeight="bold">
-                    {t.rulers.vp3Label}
+                    {vpLocked ? `🔒 ${t.rulers.vp3Label}` : t.rulers.vp3Label}
                   </text>
                 </>
               )}

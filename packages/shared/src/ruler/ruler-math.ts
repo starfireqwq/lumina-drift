@@ -16,7 +16,9 @@ export interface SymmetryConfig {
   kaleidoscope?: boolean;
 }
 
-export type PerspectiveMode = '1-point' | '2-point' | '3-point';
+export type PerspectiveMode = '1-point' | '2-point' | '3-point' | 'isometric';
+
+export type PerspectiveLockedAxis = 'auto' | 'VP1' | 'VP2' | 'VP3' | 'Vertical';
 
 export interface Point2D {
   x: number;
@@ -48,6 +50,8 @@ export interface PerspectiveConfig {
   vp2: Point2D; // Secondary Vanishing Point (Right)
   vp3: Point2D; // Tertiary Vanishing Point (Vertical / Aerial / Worm-eye)
   snapThreshold?: number;
+  vpLocked?: boolean;
+  lockedAxis?: PerspectiveLockedAxis;
   grid?: PerspectiveGridConfig;
 }
 
@@ -198,7 +202,10 @@ export function snapPerspectivePoint(
   const vy = currentPt.y - anchorPt.y;
   const len = Math.hypot(vx, vy);
 
-  if (!lockedAxis && len < 3) {
+  const forcedAxis = config.lockedAxis && config.lockedAxis !== 'auto' ? config.lockedAxis : undefined;
+  const effectiveLockedAxis = forcedAxis ?? lockedAxis;
+
+  if (!effectiveLockedAxis && len < 3) {
     return { point: currentPt, snapped: false };
   }
 
@@ -207,30 +214,48 @@ export function snapPerspectivePoint(
   // Build candidate guideline directions through anchorPt
   const candidates: Array<{ dir: Point2D; label: string }> = [];
 
-  // Direction towards VP1
-  const d1x = anchorPt.x - vp1.x;
-  const d1y = anchorPt.y - vp1.y;
-  const len1 = Math.hypot(d1x, d1y) || 1;
-  candidates.push({ dir: { x: d1x / len1, y: d1y / len1 }, label: 'VP1' });
+  if (mode === 'isometric') {
+    const cos30 = Math.cos(Math.PI / 6);
+    const sin30 = Math.sin(Math.PI / 6);
+    candidates.push({ dir: { x: cos30, y: sin30 }, label: 'VP1' });   // +30° axis
+    candidates.push({ dir: { x: cos30, y: -sin30 }, label: 'VP2' });  // -30° axis
+    candidates.push({ dir: { x: 0, y: 1 }, label: 'Vertical' });      // 90° vertical axis
+  } else {
+    // Direction towards VP1
+    const d1x = anchorPt.x - vp1.x;
+    const d1y = anchorPt.y - vp1.y;
+    const len1 = Math.hypot(d1x, d1y) || 1;
+    candidates.push({ dir: { x: d1x / len1, y: d1y / len1 }, label: 'VP1' });
 
-  if (mode === '2-point' || mode === '3-point') {
-    const d2x = anchorPt.x - vp2.x;
-    const d2y = anchorPt.y - vp2.y;
-    const len2 = Math.hypot(d2x, d2y) || 1;
-    candidates.push({ dir: { x: d2x / len2, y: d2y / len2 }, label: 'VP2' });
+    if (mode === '2-point' || mode === '3-point') {
+      const d2x = anchorPt.x - vp2.x;
+      const d2y = anchorPt.y - vp2.y;
+      const len2 = Math.hypot(d2x, d2y) || 1;
+      candidates.push({ dir: { x: d2x / len2, y: d2y / len2 }, label: 'VP2' });
+    }
+
+    if (mode === '3-point') {
+      const d3x = anchorPt.x - vp3.x;
+      const d3y = anchorPt.y - vp3.y;
+      const len3 = Math.hypot(d3x, d3y) || 1;
+      candidates.push({ dir: { x: d3x / len3, y: d3y / len3 }, label: 'VP3' });
+    } else {
+      // 1-point and 2-point perspective maintain true vertical guidelines
+      candidates.push({ dir: { x: 0, y: 1 }, label: 'Vertical' });
+      if (mode === '1-point') {
+        // 1-point also maintains true horizontal guidelines
+        candidates.push({ dir: { x: 1, y: 0 }, label: 'Horizontal' });
+      }
+    }
   }
 
-  if (mode === '3-point') {
-    const d3x = anchorPt.x - vp3.x;
-    const d3y = anchorPt.y - vp3.y;
-    const len3 = Math.hypot(d3x, d3y) || 1;
-    candidates.push({ dir: { x: d3x / len3, y: d3y / len3 }, label: 'VP3' });
-  } else {
-    // 1-point and 2-point perspective maintain true vertical guidelines
-    candidates.push({ dir: { x: 0, y: 1 }, label: 'Vertical' });
-    if (mode === '1-point') {
-      // 1-point also maintains true horizontal guidelines
-      candidates.push({ dir: { x: 1, y: 0 }, label: 'Horizontal' });
+  // If forced axis doesn't exist in current mode (e.g. VP3 in isometric), map or fall back cleanly
+  let resolvedLock = effectiveLockedAxis;
+  if (resolvedLock && !candidates.some((c) => c.label === resolvedLock)) {
+    if (resolvedLock === 'VP3' && candidates.some((c) => c.label === 'Vertical')) {
+      resolvedLock = 'Vertical';
+    } else {
+      resolvedLock = undefined;
     }
   }
 
@@ -240,7 +265,7 @@ export function snapPerspectivePoint(
   let bestProj = 0;
 
   for (const c of candidates) {
-    if ((lockedAxis && c.label !== lockedAxis) || (c.dir.x === 0 && c.dir.y === 0)) continue;
+    if ((resolvedLock && c.label !== resolvedLock) || (c.dir.x === 0 && c.dir.y === 0)) continue;
     const proj = vx * c.dir.x + vy * c.dir.y;
     const align = Math.abs(proj);
     if (align > maxAlignment) {
@@ -386,9 +411,68 @@ export function computePerspectiveGridLines(
   const lines: PerspectiveGridLine[] = [];
   const groundTop = Math.max(0, horizonY);
   const addLine = (plane: PerspectiveGridPlane, start: Point2D, end: Point2D, ray = false) => {
-    const line = clipGridLine(plane, start, end, canvasWidth, canvasHeight, plane === 'xz' ? groundTop : 0, ray);
+    const line = clipGridLine(plane, start, end, canvasWidth, canvasHeight, plane === 'xz' && mode !== 'isometric' ? groundTop : 0, ray);
     if (line) lines.push(line);
   };
+
+  if (mode === 'isometric') {
+    // 30° isometric axonometric grid: parallel +30°, -30°, and vertical families
+    const cos30 = Math.cos(Math.PI / 6);
+    const sin30 = Math.sin(Math.PI / 6);
+    const diagSpan = Math.hypot(canvasWidth, canvasHeight) + spacing * 2;
+    const addParallelFamily = (plane: PerspectiveGridPlane, dir: Point2D, normal: Point2D) => {
+      // Project canvas corners onto normal relative to origin to find offset range
+      const corners = [
+        { x: 0, y: 0 },
+        { x: canvasWidth, y: 0 },
+        { x: 0, y: canvasHeight },
+        { x: canvasWidth, y: canvasHeight },
+      ];
+      let minProj = Infinity;
+      let maxProj = -Infinity;
+      for (const c of corners) {
+        const p = (c.x - origin.x) * normal.x + (c.y - origin.y) * normal.y;
+        if (p < minProj) minProj = p;
+        if (p > maxProj) maxProj = p;
+      }
+      const startK = Math.floor(minProj / spacing);
+      const endK = Math.ceil(maxProj / spacing);
+      const count = endK - startK + 1;
+      const stepK = count > GRID_LINES_PER_FAMILY ? Math.ceil(count / GRID_LINES_PER_FAMILY) : 1;
+      for (let k = startK; k <= endK; k += stepK) {
+        const offset = k * spacing;
+        const cx = origin.x + offset * normal.x;
+        const cy = origin.y + offset * normal.y;
+        addLine(
+          plane,
+          { x: cx - dir.x * diagSpan, y: cy - dir.y * diagSpan },
+          { x: cx + dir.x * diagSpan, y: cy + dir.y * diagSpan },
+          false
+        );
+      }
+    };
+
+    const dirPos30 = { x: cos30, y: sin30 };
+    const normPos30 = { x: -sin30, y: cos30 };
+    const dirNeg30 = { x: cos30, y: -sin30 };
+    const normNeg30 = { x: sin30, y: cos30 };
+    const dirVert = { x: 0, y: 1 };
+    const normVert = { x: 1, y: 0 };
+
+    if (grid.planes.xz) {
+      addParallelFamily('xz', dirPos30, normPos30);
+      addParallelFamily('xz', dirNeg30, normNeg30);
+    }
+    if (grid.planes.xy) {
+      addParallelFamily('xy', dirPos30, normPos30);
+      addParallelFamily('xy', dirVert, normVert);
+    }
+    if (grid.planes.yz) {
+      addParallelFamily('yz', dirNeg30, normNeg30);
+      addParallelFamily('yz', dirVert, normVert);
+    }
+    return lines;
+  }
 
   if (grid.planes.xz && groundTop < canvasHeight) {
     const originY = Math.max(groundTop, Math.min(canvasHeight, origin.y));

@@ -49,6 +49,7 @@ export const MeshWarpOverlay: React.FC<MeshWarpOverlayProps> = ({
   const [meshSize, setGridSize] = useState(4);
   const gridSize = mode === 'mesh' ? meshSize : 2;
   const [nodes, setNodes] = useState<MeshWarpNode[]>([]);
+  const [selectedNodeIdx, setSelectedNodeIdx] = useState<number | null>(null);
   const previewCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const draggingNodeIdxRef = useRef<number | null>(null);
   const dragNodesRef = useRef<MeshWarpNode[]>([]);
@@ -73,6 +74,7 @@ export const MeshWarpOverlay: React.FC<MeshWarpOverlayProps> = ({
         }
       }
       setNodes(newNodes);
+      setSelectedNodeIdx(null);
     },
     [initialBounds]
   );
@@ -83,23 +85,43 @@ export const MeshWarpOverlay: React.FC<MeshWarpOverlayProps> = ({
     }
   }, [isActive, mode, gridSize, initGrid]);
 
-  // Keyboard Enter & Escape listeners
+  // Keyboard Enter, Escape & Arrow-key precision nudge (1px / Shift+Arrow 10px)
   useEffect(() => {
     if (!isActive) return;
 
     const handleKeyDown = (e: KeyboardEvent) => {
+      if ((e.target as HTMLElement)?.closest('input, select, textarea')) return;
       if (e.key === 'Escape') {
         e.preventDefault();
         onCancel();
-      } else if (e.key === 'Enter' && !(e.target as HTMLElement)?.closest('input, select, textarea, button')) {
+      } else if (e.key === 'Enter' && !(e.target as HTMLElement)?.closest('button')) {
         e.preventDefault();
         handleApply();
+      } else if (
+        selectedNodeIdx !== null &&
+        (e.key === 'ArrowUp' || e.key === 'ArrowDown' || e.key === 'ArrowLeft' || e.key === 'ArrowRight')
+      ) {
+        e.preventDefault();
+        const step = e.shiftKey ? 10 : 1;
+        const dx = e.key === 'ArrowLeft' ? -step : e.key === 'ArrowRight' ? step : 0;
+        const dy = e.key === 'ArrowUp' ? -step : e.key === 'ArrowDown' ? step : 0;
+        setNodes((prev) =>
+          prev.map((entry, idx) =>
+            idx === selectedNodeIdx
+              ? {
+                  ...entry,
+                  x: Math.min(canvasWidth * 2, Math.max(-canvasWidth, entry.x + dx)),
+                  y: Math.min(canvasHeight * 2, Math.max(-canvasHeight, entry.y + dy)),
+                }
+              : entry
+          )
+        );
       }
     };
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isActive, nodes, onApply, onCancel]);
+  }, [isActive, nodes, selectedNodeIdx, canvasWidth, canvasHeight, onApply, onCancel]);
 
   // Helper to draw a textured triangle with affine transform
   const drawTriangle = (
@@ -307,15 +329,16 @@ export const MeshWarpOverlay: React.FC<MeshWarpOverlayProps> = ({
     onApply(warpSource(sourceCanvas), { minX, minY, width: w, height: h }, warpSource);
   };
 
-  const startDrag = (index: number, event: React.PointerEvent<SVGCircleElement>) => {
+  const startDrag = (index: number, event: React.PointerEvent<SVGGElement>) => {
     event.stopPropagation();
     event.currentTarget.setPointerCapture(event.pointerId);
+    setSelectedNodeIdx(index);
     draggingNodeIdxRef.current = index;
     dragNodesRef.current = nodes;
     dragPointRef.current = screenToCanvas(event.clientX, event.clientY);
   };
 
-  const moveNode = (event: React.PointerEvent<SVGCircleElement>) => {
+  const moveNode = (event: React.PointerEvent<SVGGElement>) => {
     const index = draggingNodeIdxRef.current;
     const start = dragPointRef.current;
     if (index === null || !start) return;
@@ -327,6 +350,29 @@ export const MeshWarpOverlay: React.FC<MeshWarpOverlayProps> = ({
     const y = Math.min(canvasHeight * 2, Math.max(-canvasHeight, node.y + point.y - start.y));
     const dx = x - node.x;
     const dy = y - node.y;
+
+    // Alt-key symmetric counterpart drag (mirrors horizontal opposite node; falls back to vertical opposite on center column)
+    let mirrorIdx = -1;
+    let mirrorSignX = -1;
+    let mirrorSignY = 1;
+    if (event.altKey && (mode === 'mesh' || mode === 'free')) {
+      const r = Math.floor(index / gridSize);
+      const c = index % gridSize;
+      const oppositeC = gridSize - 1 - c;
+      if (oppositeC !== c) {
+        mirrorIdx = r * gridSize + oppositeC;
+        mirrorSignX = -1;
+        mirrorSignY = 1;
+      } else {
+        const oppositeR = gridSize - 1 - r;
+        if (oppositeR !== r) {
+          mirrorIdx = oppositeR * gridSize + c;
+          mirrorSignX = 1;
+          mirrorSignY = -1;
+        }
+      }
+    }
+
     setNodes(original.map((entry, i) => {
       if (mode === 'parallel') {
         const horizontal = Math.abs(dx) >= Math.abs(dy);
@@ -348,11 +394,19 @@ export const MeshWarpOverlay: React.FC<MeshWarpOverlayProps> = ({
         }
         return entry;
       }
-      return i === index ? { ...entry, x, y } : entry;
+      if (i === index) return { ...entry, x, y };
+      if (i === mirrorIdx) {
+        return {
+          ...entry,
+          x: Math.min(canvasWidth * 2, Math.max(-canvasWidth, entry.x + dx * mirrorSignX)),
+          y: Math.min(canvasHeight * 2, Math.max(-canvasHeight, entry.y + dy * mirrorSignY)),
+        };
+      }
+      return entry;
     }));
   };
 
-  const endDrag = (event: React.PointerEvent<SVGCircleElement>) => {
+  const endDrag = (event: React.PointerEvent<SVGGElement>) => {
     event.stopPropagation();
     draggingNodeIdxRef.current = null;
     dragPointRef.current = null;
@@ -415,7 +469,7 @@ export const MeshWarpOverlay: React.FC<MeshWarpOverlayProps> = ({
           return lines;
         })()}
 
-        {/* Nodes */}
+        {/* Nodes with enlarged >=28px touch hit targets & selected highlight */}
         {nodes.map((node, idx) => {
           const sPos = canvasToScreen(node.x, node.y);
           const isCorner =
@@ -423,22 +477,41 @@ export const MeshWarpOverlay: React.FC<MeshWarpOverlayProps> = ({
             idx === gridSize - 1 ||
             idx === gridSize * (gridSize - 1) ||
             idx === gridSize * gridSize - 1;
+          const isSelected = selectedNodeIdx === idx;
 
           return (
-            <circle
+            <g
               key={`node-${idx}`}
-              cx={sPos.x}
-              cy={sPos.y}
-              r={isCorner ? 7 : 5}
-              fill={isCorner ? '#818CF8' : '#C7D2FE'}
-              stroke="#312E81"
-              strokeWidth="2"
+              data-testid={`mesh-warp-node-${idx}`}
+              data-selected={isSelected ? 'true' : 'false'}
               className="pointer-events-auto touch-none cursor-grab active:cursor-grabbing"
               onPointerDown={(e) => startDrag(idx, e)}
               onPointerMove={moveNode}
               onPointerUp={endDrag}
               onPointerCancel={endDrag}
-            />
+            >
+              {/* Invisible 32px (>=28px) hit zone for tablet/touch ergonomics */}
+              <circle cx={sPos.x} cy={sPos.y} r={16} fill="transparent" />
+              {isSelected && (
+                <circle
+                  cx={sPos.x}
+                  cy={sPos.y}
+                  r={isCorner ? 12 : 10}
+                  fill="none"
+                  stroke="#38BDF8"
+                  strokeWidth="2.5"
+                  opacity="0.95"
+                />
+              )}
+              <circle
+                cx={sPos.x}
+                cy={sPos.y}
+                r={isCorner ? 7 : 5}
+                fill={isSelected ? '#38BDF8' : isCorner ? '#818CF8' : '#C7D2FE'}
+                stroke={isSelected ? '#FFFFFF' : '#312E81'}
+                strokeWidth="2"
+              />
+            </g>
           );
         })}
       </svg>

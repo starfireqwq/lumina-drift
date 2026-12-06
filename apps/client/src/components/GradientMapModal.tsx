@@ -4,7 +4,14 @@ import {
   GradientPresetName,
   GradientStop,
 } from '@atelier/shared';
-import { Blend, Check, Eye, Plus, Trash2 } from 'lucide-react';
+import { Blend, Check, Eye, Palette, Plus, Save, Trash2 } from 'lucide-react';
+import {
+  buildGradientStopsFromActivePalette,
+  deleteCustomGradientPreset,
+  loadCustomGradientPresets,
+  saveCustomGradientPreset,
+  type CustomGradientPreset,
+} from '../utils/gradientPresetStore';
 import { ToolWindow } from './workspace/ToolWindow';
 import { FilterTargetBar, type FilterTargetOptions } from './FilterTargetBar';
 import { useI18n } from '../context/I18nContext';
@@ -32,6 +39,8 @@ export const GradientMapModal: React.FC<GradientMapModalProps> = ({
   const [opacity, setOpacity] = useState<number>(1.0);
   const [livePreview, setLivePreview] = useState<boolean>(true);
   const [activeStopIdx, setActiveStopIdx] = useState<number>(0);
+  const [customPresets, setCustomPresets] = useState<CustomGradientPreset[]>(() => loadCustomGradientPresets());
+  const [customName, setCustomName] = useState('');
 
   // When preset changes, load preset stops
   const handleSelectPreset = (name: GradientPresetName) => {
@@ -108,8 +117,30 @@ export const GradientMapModal: React.FC<GradientMapModalProps> = ({
     { id: 'sunset', label: t.studio.presetSunset },
     { id: 'cyberpunk', label: t.studio.presetCyberpunk },
     { id: 'ink', label: t.studio.presetInk },
+    { id: 'warm_skin', label: t.studio.presetWarmSkin },
+    { id: 'cool_night', label: t.studio.presetCoolNight },
+    { id: 'dusk_backlight', label: t.studio.presetDuskBacklight },
+    { id: 'vintage_film', label: t.studio.presetVintageFilm },
+    { id: 'pastel_dream', label: t.studio.presetPastelDream },
+    { id: 'high_contrast_manga', label: t.studio.presetHighContrastManga },
+    { id: 'emerald_forest', label: t.studio.presetEmeraldForest },
   ];
   const presetCss = (name: GradientPresetName) => `linear-gradient(to right, ${GRADIENT_PRESETS[name].map((s) => `${s.color} ${(s.offset * 100).toFixed(1)}%`).join(', ')})`;
+  const stopsCss = (list: GradientStop[]) => `linear-gradient(to right, ${list.map((s) => `${s.color} ${(s.offset * 100).toFixed(1)}%`).join(', ')})`;
+
+  const handleSaveCustomPreset = () => {
+    const fallback = `${t.studio.customGradientPresetDefault} #${customPresets.length + 1}`;
+    setCustomPresets(saveCustomGradientPreset(customName.trim() || fallback, stops));
+    setCustomName('');
+  };
+
+  const handleLoadFromPalette = () => {
+    const built = buildGradientStopsFromActivePalette();
+    if (!built) return;
+    setStops(built.stops);
+    setActiveStopIdx(0);
+    setSelectedPreset('custom');
+  };
 
   return (
     <ToolWindow id="gradient-map" title={t.studio.gradientMapTitle} icon={<Blend />} onClose={handleCancel}
@@ -123,8 +154,8 @@ export const GradientMapModal: React.FC<GradientMapModalProps> = ({
         </>
       )}>
         <div className="space-y-3">
-          {/* Preset Buttons */}
-          <div role="radiogroup" aria-label="預設" className="grid grid-cols-3 gap-1.5">
+          {/* Preset Buttons (10 curated artist presets) */}
+          <div role="radiogroup" aria-label="預設" className="grid grid-cols-2 gap-1.5 max-h-44 overflow-y-auto pr-0.5">
             {presets.map((p) => (
               <button key={p.id} type="button" role="radio" aria-checked={selectedPreset === p.id} onClick={() => handleSelectPreset(p.id)}
                 className={`flex flex-col gap-1.5 rounded-lg border p-1.5 text-left text-[11px] font-medium transition ${selectedPreset === p.id
@@ -134,6 +165,52 @@ export const GradientMapModal: React.FC<GradientMapModalProps> = ({
               </button>
             ))}
           </div>
+
+          {customPresets.length > 0 && (
+            <div className="space-y-1">
+              <div className="text-[10px] font-medium text-neutral-400">{t.studio.customGradientPresetsTitle}</div>
+              <div className="grid grid-cols-2 gap-1.5">
+                {customPresets.map((cp) => (
+                  <div key={cp.id} className="relative flex items-center">
+                    <button
+                      type="button"
+                      onClick={() => { setStops([...cp.stops]); setActiveStopIdx(0); setSelectedPreset('custom'); }}
+                      className="flex w-full flex-col gap-1 rounded-lg border border-neutral-700 bg-neutral-950/50 p-1.5 pr-6 text-left text-[10px] text-neutral-200 hover:border-indigo-400"
+                    >
+                      <span className="h-2 w-full rounded-full" style={{ background: stopsCss(cp.stops) }} />
+                      <span className="truncate">{cp.name}</span>
+                    </button>
+                    <button
+                      type="button"
+                      title={t.common.delete}
+                      aria-label={t.common.delete}
+                      onClick={() => setCustomPresets(deleteCustomGradientPreset(cp.id))}
+                      className="absolute right-1 top-1/2 -translate-y-1/2 rounded p-0.5 text-neutral-400 hover:bg-rose-500/20 hover:text-rose-300"
+                    >
+                      <Trash2 className="h-3 w-3" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          <div className="flex items-center gap-1">
+            <input
+              type="text"
+              value={customName}
+              maxLength={40}
+              onChange={(e) => setCustomName(e.target.value)}
+              placeholder={t.studio.customGradientNamePlaceholder}
+              className="min-w-0 flex-1 rounded border border-neutral-700 bg-neutral-900 px-2 py-1 text-[11px] text-neutral-100 placeholder-neutral-500 focus:border-indigo-400 focus:outline-none"
+            />
+            <button type="button" onClick={handleSaveCustomPreset} className="atelier-btn atelier-btn--ghost !h-7 !px-2 text-[11px]">
+              <Save className="h-3 w-3" />{t.studio.saveGradientPreset}
+            </button>
+          </div>
+          <button type="button" onClick={handleLoadFromPalette} className="atelier-btn atelier-btn--ghost w-full !h-7 text-[11px]">
+            <Palette className="h-3.5 w-3.5 text-indigo-300" />{t.studio.loadGradientFromPalette}
+          </button>
 
           {/* Interactive Gradient Bar */}
           <div className="space-y-1">

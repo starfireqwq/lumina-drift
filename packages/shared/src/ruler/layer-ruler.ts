@@ -95,17 +95,23 @@ function normalizeGrid(input: unknown): PerspectiveGridConfig | null {
 function normalizePerspective(input: unknown): PerspectiveConfig | null {
   const config = asRecord(input);
   if (!config) return null;
-  const { mode, horizonY, snapThreshold } = config;
-  if ((mode !== '1-point' && mode !== '2-point' && mode !== '3-point') ||
+  const { mode, horizonY, snapThreshold, vpLocked, lockedAxis } = config;
+  if ((mode !== '1-point' && mode !== '2-point' && mode !== '3-point' && mode !== 'isometric') ||
       !isFiniteNumber(horizonY) || !isOptionalNumber(snapThreshold)) return null;
   const vp1 = normalizePoint(config.vp1);
   const vp2 = normalizePoint(config.vp2);
   const vp3 = normalizePoint(config.vp3);
   const grid = normalizeGrid(config.grid);
   if (!vp1 || !vp2 || !vp3 || (config.grid !== undefined && !grid)) return null;
+  const validLockedAxis =
+    lockedAxis === 'auto' || lockedAxis === 'VP1' || lockedAxis === 'VP2' || lockedAxis === 'VP3' || lockedAxis === 'Vertical'
+      ? lockedAxis
+      : undefined;
   return {
     mode, horizonY: clampCoordinate(horizonY), vp1, vp2, vp3,
     ...(snapThreshold === undefined ? {} : { snapThreshold: clamp(snapThreshold, 0, 200) }),
+    ...(typeof vpLocked === 'boolean' ? { vpLocked } : {}),
+    ...(validLockedAxis ? { lockedAxis: validLockedAxis } : {}),
     ...(grid ? { grid } : {}),
   };
 }

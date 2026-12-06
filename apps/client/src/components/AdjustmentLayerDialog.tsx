@@ -1,9 +1,16 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { SlidersHorizontal } from 'lucide-react';
+import { Palette, Save, SlidersHorizontal, Trash2 } from 'lucide-react';
 import {
   buildCurveLUT, compileAdjustment, createDefaultAdjustment, GRADIENT_PRESETS, normalizeAdjustment,
   type AdjustmentCurvePoint, type GradientMapStop, type GradientPresetName, type LayerAdjustment, type LayerModel,
 } from '@atelier/shared';
+import {
+  buildGradientStopsFromActivePalette,
+  deleteCustomGradientPreset,
+  loadCustomGradientPresets,
+  saveCustomGradientPreset,
+  type CustomGradientPreset,
+} from '../utils/gradientPresetStore';
 import { useI18n } from '../context/I18nContext';
 import { editCurvePoint, editGradientStop } from './workspace/adjustmentEditing';
 import { ToolWindow } from './workspace/ToolWindow';
@@ -335,10 +342,25 @@ function GradientEditor({ stops, reverse, readOnly, onChange }: {
 }) {
   const { t } = useI18n();
   const [active, setActive] = useState(0);
+  const [customPresets, setCustomPresets] = useState<CustomGradientPreset[]>(() => loadCustomGradientPresets());
+  const [customName, setCustomName] = useState('');
   const drag = useRef<{ index: number; pointerId: number } | null>(null);
   const index = Math.min(active, stops.length - 1);
   const selected = stops[index];
-  const presets: Record<GradientPresetName, string> = { sunset: t.studio.presetSunset, cyberpunk: t.studio.presetCyberpunk, ink: t.studio.presetInk };
+  const presets: Record<GradientPresetName, string> = {
+    sunset: t.studio.presetSunset,
+    cyberpunk: t.studio.presetCyberpunk,
+    ink: t.studio.presetInk,
+    warm_skin: t.studio.presetWarmSkin,
+    cool_night: t.studio.presetCoolNight,
+    dusk_backlight: t.studio.presetDuskBacklight,
+    vintage_film: t.studio.presetVintageFilm,
+    pastel_dream: t.studio.presetPastelDream,
+    high_contrast_manga: t.studio.presetHighContrastManga,
+    emerald_forest: t.studio.presetEmeraldForest,
+  };
+  const presetBar = (list: GradientMapStop[]) =>
+    `linear-gradient(to right, ${list.map(({ offset, color }) => `${color} ${offset * 100}%`).join(', ')})`;
   const bar = `linear-gradient(to ${reverse ? 'left' : 'right'}, ${stops.map(({ offset, color }) => `${color} ${offset * 100}%`).join(', ')})`;
   const position = (e: React.PointerEvent<HTMLDivElement>) => {
     const bounds = e.currentTarget.getBoundingClientRect();
@@ -365,14 +387,87 @@ function GradientEditor({ stops, reverse, readOnly, onChange }: {
     }
     add(offset);
   };
+  const handleSaveCustom = () => {
+    if (readOnly) return;
+    const fallbackName = `${t.studio.customGradientPresetDefault} #${customPresets.length + 1}`;
+    const updated = saveCustomGradientPreset(customName.trim() || fallbackName, stops);
+    setCustomPresets(updated);
+    setCustomName('');
+  };
+  const handleLoadFromPalette = () => {
+    if (readOnly) return;
+    const built = buildGradientStopsFromActivePalette();
+    if (!built) return;
+    setActive(0);
+    onChange(built.stops);
+  };
 
   return <>
-    <div className="flex flex-wrap gap-1">
+    <div className="grid grid-cols-2 gap-1">
       {(Object.keys(presets) as GradientPresetName[]).map((id) => (
-        <button key={id} type="button" className={actionClass}
-          onClick={() => { setActive(0); onChange(GRADIENT_PRESETS[id]); }}>{presets[id]}</button>
+        <button key={id} type="button" data-testid={`gradient-preset-${id}`} className={`${actionClass} flex flex-col items-stretch gap-1 text-left`}
+          disabled={readOnly}
+          onClick={() => { setActive(0); onChange(GRADIENT_PRESETS[id]); }}>
+          <span className="h-2 w-full rounded-sm border border-white/10" style={{ background: presetBar(GRADIENT_PRESETS[id]) }} />
+          <span className="truncate text-[10px]">{presets[id]}</span>
+        </button>
       ))}
     </div>
+    {customPresets.length > 0 && (
+      <div className="space-y-1">
+        <div className="text-[10px] font-medium text-neutral-400">{t.studio.customGradientPresetsTitle}</div>
+        <div className="grid grid-cols-2 gap-1">
+          {customPresets.map((preset) => (
+            <div key={preset.id} className="group relative flex items-center">
+              <button
+                type="button"
+                disabled={readOnly}
+                onClick={() => { setActive(0); onChange(preset.stops); }}
+                className={`${actionClass} flex w-full flex-col items-stretch gap-1 pr-6 text-left`}
+              >
+                <span className="h-2 w-full rounded-sm border border-white/10" style={{ background: presetBar(preset.stops) }} />
+                <span className="truncate text-[10px]">{preset.name}</span>
+              </button>
+              <button
+                type="button"
+                disabled={readOnly}
+                title={t.common.delete}
+                aria-label={t.common.delete}
+                onClick={() => setCustomPresets(deleteCustomGradientPreset(preset.id))}
+                className="absolute right-1 top-1/2 -translate-y-1/2 rounded p-0.5 text-neutral-400 hover:bg-rose-500/20 hover:text-rose-300"
+              >
+                <Trash2 className="h-3 w-3" />
+              </button>
+            </div>
+          ))}
+        </div>
+      </div>
+    )}
+    <div className="flex items-center gap-1">
+      <input
+        type="text"
+        value={customName}
+        maxLength={40}
+        disabled={readOnly}
+        onChange={(e) => setCustomName(e.target.value)}
+        placeholder={t.studio.customGradientNamePlaceholder}
+        className="min-w-0 flex-1 rounded border border-neutral-700 bg-neutral-900 px-2 py-1 text-[11px] text-neutral-100 placeholder-neutral-500 focus:border-indigo-400 focus:outline-none"
+      />
+      <button type="button" data-testid="save-custom-gradient-preset" disabled={readOnly} onClick={handleSaveCustom} className={`${actionClass} inline-flex items-center gap-1 shrink-0`}>
+        <Save className="h-3 w-3" />
+        <span>{t.studio.saveGradientPreset}</span>
+      </button>
+    </div>
+    <button
+      type="button"
+      data-testid="load-gradient-from-palette"
+      disabled={readOnly}
+      onClick={handleLoadFromPalette}
+      className={`${actionClass} flex w-full items-center justify-center gap-1.5`}
+    >
+      <Palette className="h-3.5 w-3.5 text-indigo-300" />
+      <span>{t.studio.loadGradientFromPalette}</span>
+    </button>
     <div className="mx-2 h-10 touch-none"
       onPointerDown={(e) => {
         if (readOnly || e.button !== 0 || drag.current) return;

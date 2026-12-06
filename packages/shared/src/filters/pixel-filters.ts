@@ -558,10 +558,33 @@ export interface GradientStop {
   color: string;  // Hex '#RRGGBB'
 }
 
-export type GradientPresetName = 'sunset' | 'cyberpunk' | 'ink';
+export type GradientPresetName =
+  | 'sunset'
+  | 'cyberpunk'
+  | 'ink'
+  | 'warm_skin'
+  | 'cool_night'
+  | 'dusk_backlight'
+  | 'vintage_film'
+  | 'pastel_dream'
+  | 'high_contrast_manga'
+  | 'emerald_forest';
+
+export const GRADIENT_PRESET_NAMES: readonly GradientPresetName[] = [
+  'sunset',
+  'cyberpunk',
+  'ink',
+  'warm_skin',
+  'cool_night',
+  'dusk_backlight',
+  'vintage_film',
+  'pastel_dream',
+  'high_contrast_manga',
+  'emerald_forest',
+] as const;
 
 export const GRADIENT_PRESETS: Record<GradientPresetName, GradientStop[]> = {
-  // 夕陽 (Sunset / Golden Hour): Deep Violet -> Crimson -> Golden Amber -> Warm Sun White
+  // 1. 日落 (Sunset / Golden Hour)
   sunset: [
     { offset: 0.0, color: '#180B26' },
     { offset: 0.35, color: '#881F4C' },
@@ -569,7 +592,7 @@ export const GRADIENT_PRESETS: Record<GradientPresetName, GradientStop[]> = {
     { offset: 0.85, color: '#F6B738' },
     { offset: 1.0, color: '#FFF6D6' },
   ],
-  // 賽博朋克 (Cyberpunk / Neon Synthwave): Void Dark Navy -> Electric Magenta -> Cyan Neon -> Acid Yellow
+  // 2. 賽博霓虹 (Cyberpunk / Neon Synthwave)
   cyberpunk: [
     { offset: 0.0, color: '#070B19' },
     { offset: 0.3, color: '#680088' },
@@ -577,13 +600,69 @@ export const GRADIENT_PRESETS: Record<GradientPresetName, GradientStop[]> = {
     { offset: 0.8, color: '#00F0FF' },
     { offset: 1.0, color: '#FFFF80' },
   ],
-  // 黑白水墨 (Monochrome Ink / Sumi-e): Carbon Ink -> Charcoal -> Washed Ink -> Rice Paper White
+  // 3. 黑白水墨 (Monochrome Ink / Sumi-e)
   ink: [
     { offset: 0.0, color: '#0D0F12' },
     { offset: 0.3, color: '#373F47' },
     { offset: 0.65, color: '#949CA4' },
     { offset: 0.85, color: '#D8DBDB' },
     { offset: 1.0, color: '#FBFBF8' },
+  ],
+  // 4. 暖色膚調 (Warm Skin Tone)
+  warm_skin: [
+    { offset: 0.0, color: '#2A1412' },
+    { offset: 0.28, color: '#703227' },
+    { offset: 0.58, color: '#C8785B' },
+    { offset: 0.84, color: '#F2B999' },
+    { offset: 1.0, color: '#FFF3E8' },
+  ],
+  // 5. 冷藍夜色 (Cool Blue Night)
+  cool_night: [
+    { offset: 0.0, color: '#070D1F' },
+    { offset: 0.3, color: '#132A52' },
+    { offset: 0.6, color: '#2B5E94' },
+    { offset: 0.85, color: '#73AEE0' },
+    { offset: 1.0, color: '#E8F5FF' },
+  ],
+  // 6. 黃昏逆光 (Dusk Backlight)
+  dusk_backlight: [
+    { offset: 0.0, color: '#1B102E' },
+    { offset: 0.32, color: '#5E2A5C' },
+    { offset: 0.62, color: '#BD505A' },
+    { offset: 0.84, color: '#F59F4D' },
+    { offset: 1.0, color: '#FFF4B8' },
+  ],
+  // 7. 復古膠片 (Vintage Film)
+  vintage_film: [
+    { offset: 0.0, color: '#1B1A17' },
+    { offset: 0.3, color: '#4E4436' },
+    { offset: 0.62, color: '#918064' },
+    { offset: 0.85, color: '#CBBBA0' },
+    { offset: 1.0, color: '#F3EBDA' },
+  ],
+  // 8. 粉彩夢幻 (Pastel Dream)
+  pastel_dream: [
+    { offset: 0.0, color: '#33284D' },
+    { offset: 0.3, color: '#7A6CA8' },
+    { offset: 0.58, color: '#C59EDB' },
+    { offset: 0.84, color: '#F8C4DB' },
+    { offset: 1.0, color: '#FFF8FC' },
+  ],
+  // 9. 高對比漫畫 (High-Contrast Manga)
+  high_contrast_manga: [
+    { offset: 0.0, color: '#050505' },
+    { offset: 0.35, color: '#15171A' },
+    { offset: 0.55, color: '#6E7480' },
+    { offset: 0.78, color: '#ECEEF2' },
+    { offset: 1.0, color: '#FFFFFF' },
+  ],
+  // 10. 翡翠森林 (Emerald Forest)
+  emerald_forest: [
+    { offset: 0.0, color: '#081B14' },
+    { offset: 0.3, color: '#124634' },
+    { offset: 0.6, color: '#297E5C' },
+    { offset: 0.84, color: '#6FC899' },
+    { offset: 1.0, color: '#E9FCEA' },
   ],
 };
 
