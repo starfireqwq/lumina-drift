@@ -34,7 +34,7 @@ import { useAuth } from '../context/AuthContext';
 import { OfflineSessionStore } from '../services/offlineStore';
 import { canEditRoomCollab, canManageRoomCollab } from '@atelier/shared';
 import { colorHistoryStore, recordUsedColor, useColorHistoryState } from '../services/colorHistoryStore';
-import { normalizeHexColor, parseAcoPalette, parseGplPalette, serializeAcoPalette, serializeGplPalette } from '../utils/colorPaletteIO';
+import { isValidAseHeader, normalizeHexColor, parseAcoPalette, parseAsePalette, parseGplPalette, serializeAcoPalette, serializeGplPalette } from '../utils/colorPaletteIO';
 import {
   type ColorWheelMode,
   type TriangleVerts,
@@ -604,7 +604,7 @@ export const ColorWheelStudio: React.FC<ColorWheelStudioProps> = React.memo(({
     event.currentTarget.value = '';
     if (!file) return;
     setPaletteStatus(null);
-    const fallbackName = file.name.replace(/\.(aco|gpl)$/i, '').trim() || studio.paletteSetUntitled;
+    const fallbackName = file.name.replace(/\.(aco|gpl|ase)$/i, '').trim() || studio.paletteSetUntitled;
 
     try {
       if (/\.gpl$/i.test(file.name)) {
@@ -620,6 +620,12 @@ export const ColorWheelStudio: React.FC<ColorWheelStudioProps> = React.memo(({
         const colors = parseAcoPalette(bytes);
         if (!colors.length && !isEmptyAcoPalette(bytes)) throw new Error();
         colorHistoryStore.importPaletteSet(fallbackName, colors);
+      } else if (/\.ase$/i.test(file.name)) {
+        const bytes = await file.arrayBuffer();
+        if (!isValidAseHeader(bytes)) throw new Error();
+        const { name, colors } = parseAsePalette(bytes);
+        if (!colors.length) throw new Error();
+        colorHistoryStore.importPaletteSet(name || fallbackName, colors);
       } else {
         throw new Error();
       }
@@ -832,7 +838,7 @@ export const ColorWheelStudio: React.FC<ColorWheelStudioProps> = React.memo(({
                 </button>
               </div>
               <div className="flex flex-wrap items-center gap-1">
-                <input ref={paletteInput} type="file" accept=".gpl,.aco" data-testid="color-palette-import-input" onChange={importPalette} hidden />
+                <input ref={paletteInput} type="file" accept=".gpl,.aco,.ase" data-testid="color-palette-import-input" onChange={importPalette} hidden />
                 <button type="button" data-testid="color-import-palette" onClick={() => paletteInput.current?.click()}
                   title={studio.importPalette} className="atelier-icon-btn h-7 gap-1 px-1.5 text-[11px]">
                   <Upload className="h-3.5 w-3.5" /> {studio.importPalette}

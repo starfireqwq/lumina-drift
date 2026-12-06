@@ -1,0 +1,161 @@
+import React, { useEffect, useState } from 'react';
+import { Download, ExternalLink, Sparkles, X } from 'lucide-react';
+import { useI18n } from '../context/I18nContext';
+import {
+  AUTO_UPDATE_CHECK_DELAY_MS,
+  checkForAppUpdate,
+  getAutoUpdateCheckEnabled,
+  getSkippedUpdateVersion,
+  setSkippedUpdateVersion,
+  subscribeUpdateCheck,
+  type UpdateCheckResult,
+  type UpdatePlatformTarget,
+} from '../services/updateChecker';
+
+function platformBadgeLabel(platform: UpdatePlatformTarget, labels: {
+  platformWin: string;
+  platformMacArm: string;
+  platformMacIntel: string;
+  platformAndroid: string;
+  platformWeb: string;
+}): string {
+  switch (platform) {
+    case 'windows-setup':
+    case 'windows-portable':
+      return labels.platformWin;
+    case 'macos-arm64':
+      return labels.platformMacArm;
+    case 'macos-x64':
+      return labels.platformMacIntel;
+    case 'android-apk':
+      return labels.platformAndroid;
+    case 'web-zip':
+      return labels.platformWeb;
+  }
+}
+
+export const UpdateNoticeBanner: React.FC = () => {
+  const { t } = useI18n();
+  const up = t.updateNotice;
+  const [result, setResult] = useState<UpdateCheckResult | null>(null);
+  const [dismissed, setDismissed] = useState(false);
+
+  useEffect(() => {
+    const unsub = subscribeUpdateCheck((res) => {
+      if (res.status === 'update-available' && res.latestVersion) {
+        const skipped = getSkippedUpdateVersion();
+        if (skipped !== res.latestVersion) {
+          setResult(res);
+          setDismissed(false);
+        }
+      }
+    });
+
+    if (!getAutoUpdateCheckEnabled()) return unsub;
+    const timer = window.setTimeout(() => {
+      void checkForAppUpdate({ force: false });
+    }, AUTO_UPDATE_CHECK_DELAY_MS);
+
+    return () => {
+      window.clearTimeout(timer);
+      unsub();
+    };
+  }, []);
+
+  if (dismissed || !result || result.status !== 'update-available' || !result.release || !result.latestVersion) {
+    return null;
+  }
+
+  const downloadHref = result.recommendedAsset?.downloadUrl ?? result.release.releaseUrl;
+  const platformLabel = platformBadgeLabel(result.platform, up);
+
+  const handleSkipVersion = () => {
+    setSkippedUpdateVersion(result.latestVersion);
+    setDismissed(true);
+  };
+
+  return (
+    <aside
+      data-testid="update-notice-banner"
+      role="status"
+      aria-live="polite"
+      className="fixed bottom-4 right-4 z-50 w-80 max-w-[calc(100vw-2rem)] rounded-2xl border border-indigo-400/35 bg-neutral-950/92 p-3.5 text-neutral-100 shadow-2xl backdrop-blur-xl"
+    >
+      <div className="flex items-start justify-between gap-2">
+        <div className="flex items-center gap-2 min-w-0">
+          <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-xl bg-indigo-500/20 text-indigo-300 border border-indigo-400/30">
+            <Sparkles className="h-4 w-4" />
+          </span>
+          <div className="min-w-0">
+            <div className="truncate text-xs font-bold text-white">{up.newVersionTitle}</div>
+            <div className="font-mono text-[11px] text-indigo-300">
+              v{result.currentVersion} → v{result.latestVersion}
+            </div>
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={() => setDismissed(true)}
+          aria-label={up.remindLater}
+          className="rounded-md p-1 text-neutral-400 hover:bg-white/10 hover:text-white"
+        >
+          <X className="h-3.5 w-3.5" />
+        </button>
+      </div>
+
+      {result.release.highlights.length > 0 && (
+        <ul className="mt-2.5 space-y-1 border-t border-white/10 pt-2 text-[11px] text-neutral-300">
+          {result.release.highlights.map((line, i) => (
+            <li key={i} className="flex items-start gap-1.5 leading-snug">
+              <span className="mt-1 h-1 w-1 shrink-0 rounded-full bg-indigo-400" />
+              <span className="line-clamp-2">{line}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+
+      <div className="mt-3 flex flex-col gap-1.5">
+        <a
+          href={downloadHref}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="flex items-center justify-center gap-1.5 rounded-xl bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-indigo-500"
+        >
+          <Download className="h-3.5 w-3.5" />
+          <span className="truncate">
+            {up.downloadForPlatform.replace('{platform}', platformLabel)}
+          </span>
+          <ExternalLink className="h-3 w-3 shrink-0 opacity-80" />
+        </a>
+
+        <div className="flex items-center justify-between gap-2 text-[11px]">
+          <a
+            href={result.release.releaseUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="text-neutral-400 hover:text-indigo-300 underline-offset-2 hover:underline"
+          >
+            {up.viewReleaseNotes}
+          </a>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              data-testid="update-skip-version-btn"
+              onClick={handleSkipVersion}
+              className="text-neutral-400 hover:text-neutral-200"
+            >
+              {up.skipThisVersion}
+            </button>
+            <button
+              type="button"
+              onClick={() => setDismissed(true)}
+              className="text-neutral-400 hover:text-neutral-200"
+            >
+              {up.remindLater}
+            </button>
+          </div>
+        </div>
+      </div>
+    </aside>
+  );
+};

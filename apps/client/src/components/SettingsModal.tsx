@@ -5,6 +5,8 @@ import {
   Check,
   Cpu,
   Crosshair,
+  Download,
+  ExternalLink,
   FolderOpen,
   Globe,
   Hand,
@@ -17,6 +19,7 @@ import {
   PenTool,
   Plus,
   Puzzle,
+  RefreshCw,
   RotateCcw,
   Search,
   Server,
@@ -33,6 +36,14 @@ import { ShortcutItem, ShortcutManager } from '../engine/ShortcutManager';
 import { ThemePicker } from './ThemePicker';
 import { evaluatePressureCurve, type PressureCurveConfig } from '@atelier/shared';
 import { DEFAULT_PRESSURE_CURVE, readStylusPressureCurve, saveStylusPressureCurve } from '../engine/stylusPressure';
+import {
+  checkForAppUpdate,
+  getAutoUpdateCheckEnabled,
+  getCurrentAppVersion,
+  setAutoUpdateCheckEnabled,
+  setSkippedUpdateVersion,
+  type UpdateCheckResult,
+} from '../services/updateChecker';
 import {
   getDesktopPopupPaletteEnabled,
   getDesktopPopupPaletteTrigger,
@@ -244,6 +255,21 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const { t, language, setLanguage, theme } = useI18n();
   const dockLayout = useDockLayout();
   const [activeTab, setActiveTab] = useState<SettingsTab>('general');
+  const [autoUpdateEnabled, setAutoUpdateEnabled] = useState<boolean>(() => getAutoUpdateCheckEnabled());
+  const [updateChecking, setUpdateChecking] = useState(false);
+  const [manualUpdateResult, setManualUpdateResult] = useState<UpdateCheckResult | null>(null);
+  const currentAppVersion = getCurrentAppVersion();
+  const handleManualUpdateCheck = async () => {
+    if (updateChecking) return;
+    setUpdateChecking(true);
+    setSkippedUpdateVersion(null);
+    try {
+      const res = await checkForAppUpdate({ force: true });
+      setManualUpdateResult(res);
+    } finally {
+      setUpdateChecking(false);
+    }
+  };
   useEffect(() => {
     if (isOpen) setActiveTab(initialTab && initialTab !== 'guide' ? (initialTab as SettingsTab) : 'general');
   }, [isOpen, initialTab]);
@@ -1459,6 +1485,79 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       {language === l.code && <Check className="w-4 h-4 text-indigo-400" />}
                     </button>
                   ))}
+                </div>
+              </div>
+
+              {/* Phase 4.2: Software Updates (GitHub Releases) */}
+              <div className="flex flex-col gap-2.5">
+                <span className="text-xs font-bold text-neutral-300 uppercase tracking-wider flex items-center gap-1.5">
+                  <Download className="w-3.5 h-3.5 text-indigo-400" />
+                  {t.updateNotice.settingsTitle}
+                </span>
+                <div className="rounded-xl border border-neutral-800 bg-neutral-900/60 p-3 space-y-2.5 text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-neutral-300">
+                      {t.updateNotice.currentVersion.replace('{version}', `v${currentAppVersion}`)}
+                    </span>
+                    <button
+                      type="button"
+                      data-testid="settings-check-update-btn"
+                      disabled={updateChecking}
+                      onClick={() => void handleManualUpdateCheck()}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-indigo-500 disabled:opacity-50"
+                    >
+                      <RefreshCw className={`h-3.5 w-3.5 ${updateChecking ? 'animate-spin' : ''}`} />
+                      <span>{updateChecking ? t.updateNotice.checking : t.updateNotice.checkNow}</span>
+                    </button>
+                  </div>
+
+                  <label className="flex cursor-pointer items-center justify-between gap-2 text-neutral-200">
+                    <span>{t.updateNotice.autoCheckToggle}</span>
+                    <input
+                      type="checkbox"
+                      data-testid="settings-auto-update-toggle"
+                      checked={autoUpdateEnabled}
+                      onChange={(e) => {
+                        const next = e.target.checked;
+                        setAutoUpdateEnabled(next);
+                        setAutoUpdateCheckEnabled(next);
+                      }}
+                    />
+                  </label>
+
+                  {manualUpdateResult && (
+                    <div
+                      data-testid="settings-update-status"
+                      className={`rounded-lg border px-2.5 py-2 text-[11px] ${
+                        manualUpdateResult.status === 'update-available'
+                          ? 'border-indigo-500/40 bg-indigo-500/15 text-indigo-100'
+                          : manualUpdateResult.status === 'up-to-date'
+                            ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-200'
+                            : 'border-rose-500/35 bg-rose-500/10 text-rose-200'
+                      }`}
+                    >
+                      {manualUpdateResult.status === 'update-available' && manualUpdateResult.release ? (
+                        <div className="flex items-center justify-between gap-2">
+                          <span>
+                            {t.updateNotice.updateFoundInline.replace('{version}', `v${manualUpdateResult.latestVersion}`)}
+                          </span>
+                          <a
+                            href={manualUpdateResult.recommendedAsset?.downloadUrl ?? manualUpdateResult.release.releaseUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 font-semibold text-indigo-300 hover:text-white underline"
+                          >
+                            <span>{t.updateNotice.downloadNow}</span>
+                            <ExternalLink className="h-3 w-3" />
+                          </a>
+                        </div>
+                      ) : manualUpdateResult.status === 'up-to-date' ? (
+                        <span>{t.updateNotice.upToDate}</span>
+                      ) : (
+                        <span>{t.updateNotice.checkFailed}</span>
+                      )}
+                    </div>
+                  )}
                 </div>
               </div>
             </div>

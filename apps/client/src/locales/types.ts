@@ -1398,6 +1398,8 @@ export interface Translations {
     deleteGroup: string;
     deleteGroupConfirm: string;
     emptyGroup: string;
+    searchPlaceholder: string;
+    searchEmpty: string;
     brushActions: string;
     renameBrush: string;
     copyBrush: string;
@@ -3676,5 +3678,27 @@ export interface Translations {
     noPollYet: string;
     pollErrorQuestion: string;
     pollErrorOptions: string;
+  };
+
+  updateNotice: {
+    settingsTitle: string;
+    currentVersion: string;
+    autoCheckToggle: string;
+    checkNow: string;
+    checking: string;
+    upToDate: string;
+    checkFailed: string;
+    newVersionTitle: string;
+    updateFoundInline: string;
+    downloadNow: string;
+    downloadForPlatform: string;
+    viewReleaseNotes: string;
+    skipThisVersion: string;
+    remindLater: string;
+    platformWin: string;
+    platformMacArm: string;
+    platformMacIntel: string;
+    platformAndroid: string;
+    platformWeb: string;
   };
 }

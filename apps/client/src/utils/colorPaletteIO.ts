@@ -191,3 +191,159 @@ export function serializeAcoPalette(colors: ReadonlyArray<PaletteSwatch | string
 
   return bytes;
 }
+
+// ============================================================================
+// Adobe Swatch Exchange (.ase) Binary Parser (RGB / CMYK / GRAY / LAB -> sRGB)
+// ============================================================================
+
+const ASE_HEADER_BYTES = 12;
+const ASE_BLOCK_GROUP_START = 0xc001;
+const ASE_BLOCK_COLOR_ENTRY = 0x0001;
+
+function clamp01(v: number): number {
+  if (!Number.isFinite(v)) return 0;
+  return v < 0 ? 0 : v > 1 ? 1 : v;
+}
+
+function linearToSrgbByte(linear: number): number {
+  const c = clamp01(linear);
+  const srgb = c <= 0.0031308 ? 12.92 * c : 1.055 * Math.pow(c, 1 / 2.4) - 0.055;
+  return Math.max(0, Math.min(255, Math.round(srgb * 255)));
+}
+
+/**
+ * Converts CIE Lab (D65/D50 approximation) to sRGB #RRGGBB.
+ * Adobe ASE stores L in [0..1] (some tools write [0..100]); a, b in [-128..127].
+ */
+function labToHex(rawL: number, a: number, b: number): string {
+  const L = rawL >= 0 && rawL <= 1.001 ? rawL * 100 : Math.max(0, Math.min(100, rawL));
+  const fy = (L + 16) / 116;
+  const fx = fy + a / 500;
+  const fz = fy - b / 200;
+
+  const delta = 6 / 29;
+  const invF = (t: number) => (t > delta ? t * t * t : 3 * delta * delta * (t - 4 / 29));
+
+  // D65 reference white
+  const X = 0.95047 * invF(fx);
+  const Y = 1.0 * invF(fy);
+  const Z = 1.08883 * invF(fz);
+
+  // XYZ -> linear sRGB
+  const rLin = 3.2404542 * X - 1.5371385 * Y - 0.4985314 * Z;
+  const gLin = -0.9692660 * X + 1.8760108 * Y + 0.0415560 * Z;
+  const bLin = 0.0556434 * X - 0.2040259 * Y + 1.0572252 * Z;
+
+  return rgbToHex(linearToSrgbByte(rLin), linearToSrgbByte(gLin), linearToSrgbByte(bLin));
+}
+
+function readAscii4(view: DataView, offset: number): string {
+  return String.fromCharCode(
+    view.getUint8(offset),
+    view.getUint8(offset + 1),
+    view.getUint8(offset + 2),
+    view.getUint8(offset + 3),
+  );
+}
+
+export function isValidAseHeader(data: ArrayBuffer | Uint8Array): boolean {
+  const view = data instanceof Uint8Array
+    ? new DataView(data.buffer, data.byteOffset, data.byteLength)
+    : new DataView(data);
+  if (view.byteLength < ASE_HEADER_BYTES) return false;
+  return readAscii4(view, 0) === 'ASEF';
+}
+
+export function parseAsePalette(data: ArrayBuffer | Uint8Array): ParsedPalette {
+  const view = data instanceof Uint8Array
+    ? new DataView(data.buffer, data.byteOffset, data.byteLength)
+    : new DataView(data);
+  if (!isValidAseHeader(data)) {
+    return { name: '', colors: [] };
+  }
+
+  const blockCount = view.getUint32(8, false);
+  const decoder = new TextDecoder('utf-16be', { ignoreBOM: true });
+  const colors: PaletteSwatch[] = [];
+  let groupName = '';
+  let offset = ASE_HEADER_BYTES;
+
+  for (let b = 0; b < blockCount; b += 1) {
+    if (offset + 6 > view.byteLength) break;
+    const blockType = view.getUint16(offset, false);
+    const blockLength = view.getUint32(offset + 2, false);
+    offset += 6;
+    const blockEnd = offset + blockLength;
+    if (blockEnd > view.byteLength) break;
+
+    if (blockType === ASE_BLOCK_GROUP_START) {
+      if (offset + 2 <= blockEnd) {
+        const nameChars = view.getUint16(offset, false);
+        const nameBytes = nameChars * 2;
+        if (offset + 2 + nameBytes <= blockEnd && nameBytes > 0) {
+          const decoded = decoder
+            .decode(new Uint8Array(view.buffer, view.byteOffset + offset + 2, nameBytes))
+            .replace(/\0+$/, '')
+            .trim();
+          if (decoded && !groupName) groupName = decoded;
+        }
+      }
+    } else if (blockType === ASE_BLOCK_COLOR_ENTRY) {
+      let cursor = offset;
+      if (cursor + 2 <= blockEnd) {
+        const nameChars = view.getUint16(cursor, false);
+        cursor += 2;
+        const nameBytes = nameChars * 2;
+        let swatchName: string | undefined;
+        if (cursor + nameBytes <= blockEnd) {
+          if (nameBytes > 0) {
+            const decoded = decoder
+              .decode(new Uint8Array(view.buffer, view.byteOffset + cursor, nameBytes))
+              .replace(/\0+$/, '')
+              .trim();
+            if (decoded) swatchName = decoded;
+          }
+          cursor += nameBytes;
+
+          if (cursor + 4 <= blockEnd) {
+            const colorModel = readAscii4(view, cursor).toUpperCase();
+            cursor += 4;
+            let hex: string | null = null;
+
+            if (colorModel === 'RGB ' && cursor + 12 <= blockEnd) {
+              const r = Math.round(clamp01(view.getFloat32(cursor, false)) * 255);
+              const g = Math.round(clamp01(view.getFloat32(cursor + 4, false)) * 255);
+              const bl = Math.round(clamp01(view.getFloat32(cursor + 8, false)) * 255);
+              hex = rgbToHex(r, g, bl);
+            } else if (colorModel === 'CMYK' && cursor + 16 <= blockEnd) {
+              const c = clamp01(view.getFloat32(cursor, false));
+              const m = clamp01(view.getFloat32(cursor + 4, false));
+              const y = clamp01(view.getFloat32(cursor + 8, false));
+              const k = clamp01(view.getFloat32(cursor + 12, false));
+              const r = Math.round((1 - c) * (1 - k) * 255);
+              const g = Math.round((1 - m) * (1 - k) * 255);
+              const bl = Math.round((1 - y) * (1 - k) * 255);
+              hex = rgbToHex(r, g, bl);
+            } else if (colorModel === 'GRAY' && cursor + 4 <= blockEnd) {
+              const gray = Math.round(clamp01(view.getFloat32(cursor, false)) * 255);
+              hex = rgbToHex(gray, gray, gray);
+            } else if (colorModel === 'LAB ' && cursor + 12 <= blockEnd) {
+              const L = view.getFloat32(cursor, false);
+              const a = view.getFloat32(cursor + 4, false);
+              const bv = view.getFloat32(cursor + 8, false);
+              hex = labToHex(L, a, bv);
+            }
+
+            if (hex) {
+              colors.push(swatchName ? { hex, name: swatchName } : { hex });
+            }
+          }
+        }
+      }
+    }
+
+    offset = blockEnd;
+  }
+
+  return { name: groupName, colors };
+}

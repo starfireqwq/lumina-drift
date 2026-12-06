@@ -1,6 +1,6 @@
 import React, { useEffect, useId, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
-import { Download, FolderPlus, MoreHorizontal, Plus, Upload } from 'lucide-react';
+import { Download, FolderPlus, MoreHorizontal, Package, Plus, Search, Upload, X } from 'lucide-react';
 import { BrushPackageManager, MIN_BRUSH_SPACING, type AtelierBrushPreset } from '@atelier/shared';
 import type { BrushProperties } from '../engine/BrushRenderer';
 import { useI18n } from '../context/I18nContext';
@@ -100,6 +100,7 @@ export function BrushToolset({ currentBrushProps, selectedId, onApplyPreset }: B
   const labels = t.brushPreset;
   const library = useSyncExternalStore(subscribeBrushLibrary, getBrushLibrary);
   const [group, setGroup] = useState(activeGroup);
+  const [searchQuery, setSearchQuery] = useState('');
   const [dropGroup, setDropGroup] = useState<string | null>(null);
   const [edit, setEdit] = useState<Edit | null>(null);
   const [name, setName] = useState('');
@@ -117,9 +118,17 @@ export function BrushToolset({ currentBrushProps, selectedId, onApplyPreset }: B
     setGroup(next);
   };
   const displayGroup = group && library.groups.includes(group) ? group : null;
-  const displayed = displayGroup ? library.brushes.filter((brush) => brushGroup(brush) === displayGroup) : library.brushes;
+  const groupBrushesAll = displayGroup ? library.brushes.filter((brush) => brushGroup(brush) === displayGroup) : library.brushes;
   const title = (brush: AtelierBrushPreset) => brush.id === 'preset_thick_oil_impasto' && brush.name === '經典油畫厚塗筆 (Thick Impasto)'
     ? t.studio.impastoMixer : brush.name;
+  const normalizedQuery = searchQuery.trim().toLowerCase();
+  const displayed = normalizedQuery
+    ? groupBrushesAll.filter((brush) => {
+        const displayName = title(brush).toLowerCase();
+        const cat = brushGroup(brush).toLowerCase();
+        return displayName.includes(normalizedQuery) || brush.name.toLowerCase().includes(normalizedQuery) || cat.includes(normalizedQuery);
+      })
+    : groupBrushesAll;
 
   useEffect(() => {
     if (edit) editInput.current?.focus();
@@ -341,8 +350,36 @@ export function BrushToolset({ currentBrushProps, selectedId, onApplyPreset }: B
         <button type="button" onClick={() => beginEdit({ kind: 'group' })} className="atelier-icon-btn mr-1 h-7 w-7 shrink-0"
           aria-label={labels.newGroup} title={labels.newGroup}><FolderPlus size={15} /></button>
       </div>
+      {/* Phase 4.1: Instant keyword search filter bar */}
+      <div className="flex shrink-0 items-center gap-1 border-b border-neutral-800/80 bg-neutral-950/40 px-1.5 py-1">
+        <Search size={13} className="shrink-0 text-neutral-500" aria-hidden="true" />
+        <input
+          type="text"
+          data-testid="brush-search-input"
+          value={searchQuery}
+          onChange={(e) => setSearchQuery(e.target.value)}
+          placeholder={labels.searchPlaceholder}
+          aria-label={labels.searchPlaceholder}
+          className="min-w-0 flex-1 bg-transparent text-[11px] text-neutral-100 placeholder-neutral-500 focus:outline-none"
+        />
+        {searchQuery && (
+          <button
+            type="button"
+            data-testid="brush-search-clear"
+            onClick={() => setSearchQuery('')}
+            aria-label={t.common.close}
+            className="rounded p-0.5 text-neutral-400 hover:bg-neutral-800 hover:text-white"
+          >
+            <X size={12} />
+          </button>
+        )}
+      </div>
       <div className="min-h-0 flex-1 overflow-y-auto">
-        {!displayed.length && <p className="px-3 py-4 text-neutral-400">{labels.emptyGroup}</p>}
+        {!displayed.length && (
+          <p className="px-3 py-4 text-neutral-400">
+            {normalizedQuery ? labels.searchEmpty : labels.emptyGroup}
+          </p>
+        )}
         {displayed.map((brush) => (
           <div key={brush.id} className={`group flex min-w-0 items-center border-b border-neutral-700/60 ${selectedId === brush.id ? 'bg-indigo-600/30' : 'hover:bg-neutral-800/70'}`}
             onContextMenu={(e) => {
@@ -390,6 +427,21 @@ export function BrushToolset({ currentBrushProps, selectedId, onApplyPreset }: B
           e.currentTarget.value = '';
           if (file) void importFile(file);
         }} />
+        <button
+          type="button"
+          data-testid="brush-export-category-pack"
+          className="atelier-icon-btn h-7 gap-1 px-1.5 text-[11px]"
+          aria-label={displayGroup ? labels.exportCurrentGroupPack.replace('{name}', () => displayGroup) : labels.exportAllPack}
+          title={displayGroup ? labels.exportCurrentGroupPack.replace('{name}', () => displayGroup) : labels.exportAllPack}
+          disabled={!groupBrushesAll.length || exporting}
+          onClick={() => {
+            const targetName = displayGroup ?? 'Lumina Drift';
+            exportAsPack(groupBrushesAll, targetName, displayGroup ?? 'Lumina-Drift');
+          }}
+        >
+          <Package size={13} />
+          <span className="hidden sm:inline">.asbrushpack</span>
+        </button>
         <button type="button" className="atelier-icon-btn h-7 w-7" aria-label={t.common.export}
           aria-haspopup="menu" aria-expanded={menu?.kind === 'export'} title={t.common.export}
           disabled={!library.brushes.length || exporting} onClick={(e) => {

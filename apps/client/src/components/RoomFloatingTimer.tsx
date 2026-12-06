@@ -235,7 +235,11 @@ export const RoomFloatingTimer: React.FC<RoomFloatingTimerProps> = ({
   };
 
   const handlePauseOrResume = () => {
-    if (!canControlActive || !roomTimer) return;
+    if (!canControlActive) return;
+    if (!roomTimer) {
+      handleStart();
+      return;
+    }
     if (effectiveStatus === 'running') {
       updateRoomTimer({ action: 'pause' });
     } else if (effectiveStatus === 'paused') {
@@ -451,6 +455,7 @@ export const RoomFloatingTimer: React.FC<RoomFloatingTimerProps> = ({
                     </button>
                     <button
                       type="button"
+                      data-testid="room-timer-clear-btn"
                       onClick={handleClear}
                       title={rc.clearTimer}
                       aria-label={rc.clearTimer}

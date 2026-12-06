@@ -18,6 +18,7 @@ import { TopNavbar } from './components/TopNavbar';
 import { CanvasTabsBar, type CanvasTabsPlacement } from './components/CanvasTabsBar';
 import { CanvasBusyOverlay } from './components/CanvasBusyOverlay';
 import { P2PRoomStatusBanner } from './components/P2PRoomStatusBanner';
+import { UpdateNoticeBanner } from './components/UpdateNoticeBanner';
 import { AtelierModal } from './components/AtelierModal';
 import type { CanvasPluginAccess, CanvasProjectAccess } from './components/CanvasWorkspace';
 import { getPlugins, subscribePlugins } from './plugins/pluginStore';
@@ -2171,6 +2172,8 @@ export const App: React.FC = () => {
         }}
       />
 
+      <UpdateNoticeBanner />
+
       <CanvasBusyOverlay />
         <input
           ref={luminaInputRef}
@@ -2819,6 +2822,8 @@ export const App: React.FC = () => {
           setIsSettingsModalOpen(true);
         }}
       />
+
+      <UpdateNoticeBanner />
 
       <CanvasBusyOverlay />
     </div>
