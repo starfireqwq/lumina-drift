@@ -3,6 +3,7 @@ import { PanelLeft, PanelRight, X } from 'lucide-react';
 import { dragDockableTool, EDGE_HANDLES, Edge, resizeRect, startDrag } from './DockSystem';
 import { dockActions, type ToolDockPanelId, usePhoneLayout } from './dockStore';
 import { useI18n } from '../../context/I18nContext';
+import { POPOUT_HEADER_PX, usePanelWindow } from './panelPopout';
 import { getUiScale, onUiRescale } from '../../theme/uiScale';
 
 interface Rect { x: number; y: number; w: number; h: number }
@@ -38,8 +39,11 @@ const claimTopZ = () => {
   return nextToolWindowZ;
 };
 
-const loadRect = (id: string, initial: Rect): Rect => {
+const loadRect = (id: string, initial: Rect, view: Window = window): Rect => {
   const ui = getUiScale();
+  // In a panel window (opened from the layers panel in its own window) it starts at the top left of
+  // that window; where it was left in the app is kept for the app
+  if (view !== window) return { x: 8, y: POPOUT_HEADER_PX + 4, w: Math.round(initial.w * ui), h: 0 };
   try {
     const saved = JSON.parse(localStorage.getItem(KEY(id)) || 'null') as StoredRect | null;
     if (saved && [saved.x, saved.y, saved.w, saved.h].every(Number.isFinite)) {
@@ -59,11 +63,12 @@ const loadRect = (id: string, initial: Rect): Rect => {
   return { x, y: Math.round(initial.y * ui), w, h };
 };
 
-const clampTo = (r: Rect, minW: number, minH: number, keepInside = false, fitViewport = false): Rect => {
+const clampTo = (r: Rect, minW: number, minH: number, keepInside = false, fitViewport = false, view: Window = window): Rect => {
   const ui = getUiScale();
-  const vw = window.innerWidth;
-  const vh = window.innerHeight;
-  const topBar = Math.round(48 * ui);
+  const vw = view.innerWidth;
+  const vh = view.innerHeight;
+  // In a panel window it stays below that window's title strip (dock back / close buttons)
+  const topBar = view === window ? Math.round(48 * ui) : POPOUT_HEADER_PX + 4;
   const minWScaled = Math.min(Math.round(minW * ui), vw - 16);
   const minHScaled = Math.min(Math.round(minH * ui), Math.max(80, vh - topBar - 8));
   const w = Math.max(minWScaled, Math.min(r.w, vw - 16));
@@ -85,9 +90,11 @@ export const ToolWindow: React.FC<ToolWindowProps> = ({
 }) => {
   const phone = usePhoneLayout();
   const { t } = useI18n();
+  const view = usePanelWindow();
+  const inPanelWindow = view !== window;
   const titleId = useId();
   const [zIndex, setZIndex] = useState<number>(() => claimTopZ());
-  const [rect, setRect] = useState<Rect>(() => clampTo(loadRect(id, initial), minW, minH, true, fitViewport));
+  const [rect, setRect] = useState<Rect>(() => clampTo(loadRect(id, initial, view), minW, minH, true, fitViewport, view));
   const bringToFront = () => setZIndex(claimTopZ());
   const rectRef = useRef(rect);
   rectRef.current = rect;
@@ -100,21 +107,23 @@ export const ToolWindow: React.FC<ToolWindowProps> = ({
     const onKey = (e: KeyboardEvent) => {
       // A live dialog or open dropdown menu above this window handles its own Esc (ignore closing animations)
       if (e.key !== 'Escape') return;
-      const blockers = document.querySelectorAll('[aria-modal="true"], [role="menu"]');
+      const blockers = view.document.querySelectorAll('[aria-modal="true"], [role="menu"]');
       for (const el of blockers) {
         if (!el.closest('[data-phase="closing"], .pointer-events-none')) return;
       }
+      // In a panel window Esc stays with this window instead of also going on to the canvas
+      if (inPanelWindow) e.stopPropagation();
       onCloseRef.current();
     };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [closeOnEsc]);
+    view.addEventListener('keydown', onKey, inPanelWindow);
+    return () => view.removeEventListener('keydown', onKey, inPanelWindow);
+  }, [closeOnEsc, view, inPanelWindow]);
 
   useEffect(() => {
-    const onResize = () => setRect((r) => clampTo(r, minW, minH, true, fitViewport));
-    window.addEventListener('resize', onResize);
-    return () => window.removeEventListener('resize', onResize);
-  }, [minW, minH, fitViewport]);
+    const onResize = () => setRect((r) => clampTo(r, minW, minH, true, fitViewport, view));
+    view.addEventListener('resize', onResize);
+    return () => view.removeEventListener('resize', onResize);
+  }, [minW, minH, fitViewport, view]);
 
   useEffect(() => {
     const unsub = onUiRescale((factor) => {
@@ -122,12 +131,13 @@ export const ToolWindow: React.FC<ToolWindowProps> = ({
         ...r,
         w: Math.round(r.w * factor),
         h: r.h ? Math.round(r.h * factor) : 0,
-      }, minW, minH, true, fitViewport));
+      }, minW, minH, true, fitViewport, view));
     });
     return () => { unsub(); };
-  }, [minW, minH, fitViewport]);
+  }, [minW, minH, fitViewport, view]);
 
   const save = () => {
+    if (inPanelWindow) return;
     try { localStorage.setItem(KEY(id), JSON.stringify({ ...rectRef.current, uiScale: getUiScale() })); } catch { /* ignore */ }
   };
 
@@ -137,8 +147,8 @@ export const ToolWindow: React.FC<ToolWindowProps> = ({
     let movingDock = false;
     const label = dockPanel === 'align' ? t.align.title : t.filters.title;
     startDrag(e, (dx, dy, ev) => {
-      setRect(clampTo({ ...start, x: start.x + dx, y: start.y + dy }, minW, minH, false, fitViewport));
-      if (dockPanel && (movingDock || Math.hypot(dx, dy) >= 6)) {
+      setRect(clampTo({ ...start, x: start.x + dx, y: start.y + dy }, minW, minH, false, fitViewport, view));
+      if (dockPanel && !inPanelWindow && (movingDock || Math.hypot(dx, dy) >= 6)) {
         movingDock = true;
         dragDockableTool(dockPanel, label, ev, boxRef.current, false);
       }
@@ -153,19 +163,19 @@ export const ToolWindow: React.FC<ToolWindowProps> = ({
     const start = { ...rectRef.current, h: rectRef.current.h || boxRef.current?.offsetHeight || Math.round(minH * getUiScale()) };
     startDrag(e, (dx, dy) => {
       const next = resizeRect(start, edge, dx, dy);
-      setRect(clampTo(next, minW, minH, false, fitViewport));
+      setRect(clampTo(next, minW, minH, false, fitViewport, view));
     }, save);
   };
 
   const header = (
-    <div onPointerDown={move} onDoubleClick={() => { if (!phone && !embedded) { setRect(clampTo(loadRect('__none__', initial), minW, minH, false, fitViewport)); try { localStorage.removeItem(KEY(id)); } catch { /* ignore */ } } }}
+    <div onPointerDown={move} onDoubleClick={() => { if (!phone && !embedded) { setRect(clampTo(loadRect('__none__', initial, view), minW, minH, false, fitViewport, view)); if (!inPanelWindow) { try { localStorage.removeItem(KEY(id)); } catch { /* ignore */ } } } }}
       style={{ touchAction: 'none' }}
       className={`flex h-9 shrink-0 items-center gap-2 border-b border-neutral-700/70 bg-neutral-800/60 pl-3 pr-1 ${phone || embedded ? '' : 'cursor-grab active:cursor-grabbing'}`}>
       {icon && <span className="shrink-0 text-indigo-400 [&>svg]:h-4 [&>svg]:w-4">{icon}</span>}
       <h2 id={titleId} className="min-w-0 flex-1 truncate text-xs font-semibold text-neutral-100">{title}</h2>
       <div className="flex shrink-0 items-center" onPointerDown={(e) => e.stopPropagation()}>
         {actions}
-        {dockPanel && !phone && !embedded && (
+        {dockPanel && !phone && !embedded && !inPanelWindow && (
           <>
             <button type="button" onClick={() => dockActions.moveTo(dockPanel, 'left')} aria-label={t.toolOptions.dockToolLeft}
               title={t.toolOptions.dockToolLeft} className="atelier-icon-btn h-7 w-7"><PanelLeft className="h-4 w-4" /></button>

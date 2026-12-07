@@ -262,6 +262,9 @@ export function openPanelPopout(id: PanelId, opts: OpenPopoutOptions): boolean {
   };
   popup.addEventListener('keydown', forwardKey);
   popup.addEventListener('keyup', forwardKey);
+  const touched = () => { lastUsedWindow = popup; };
+  popup.addEventListener('pointerdown', touched, true);
+  popup.addEventListener('keydown', touched, true);
 
   let saveTimer = 0;
   const onResize = () => {
@@ -283,6 +286,8 @@ export function openPanelPopout(id: PanelId, opts: OpenPopoutOptions): boolean {
     try {
       popup.removeEventListener('keydown', forwardKey);
       popup.removeEventListener('keyup', forwardKey);
+      popup.removeEventListener('pointerdown', touched, true);
+      popup.removeEventListener('keydown', touched, true);
       popup.removeEventListener('resize', onResize);
       popup.removeEventListener('pagehide', onGone);
     } catch {
@@ -335,6 +340,21 @@ export function installPanelPopoutHooks() {
   window.addEventListener('pageshow', () => { appUnloading = false; });
   window.addEventListener('pointermove', learnClientOrigin, { passive: true });
   window.addEventListener('pointerdown', learnClientOrigin, { passive: true });
+  window.addEventListener('pointerdown', () => { lastUsedWindow = window; }, true);
+  window.addEventListener('keydown', (ev) => { if (ev.isTrusted) lastUsedWindow = window; }, true);
+}
+
+/** The window the user last pressed or typed in: the app, or one of the panel windows */
+let lastUsedWindow: Window | null = null;
+/**
+ * The panel window a dialog should open in: the one the user just used (e.g. a layers panel window
+ * whose menu asked for the dialog), or null for the app window.
+ */
+export function dialogPopoutWindow(): (Window & typeof globalThis) | null {
+  const win = lastUsedWindow;
+  if (!win || win === window || win.closed) return null;
+  for (const entry of entries.values()) if (entry.win === win) return win as Window & typeof globalThis;
+  return null;
 }
 
 /** The window a node lives in (the app, or a panel window) */

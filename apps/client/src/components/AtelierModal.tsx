@@ -1,5 +1,6 @@
 import React, { useEffect, useId, useRef } from 'react';
 import { X } from 'lucide-react';
+import { usePanelWindow } from './workspace/panelPopout';
 
 const WIDTHS = { sm: 'sm:max-w-sm', md: 'sm:max-w-md', lg: 'sm:max-w-xl', xl: 'sm:max-w-2xl' } as const;
 
@@ -41,15 +42,21 @@ export const AtelierModal: React.FC<AtelierModalProps> = ({
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
   // Esc closes wherever the focus is (a dialog opened from a menu starts with the focus outside it);
-  // the focus moves in unless a field already took it (autoFocus)
+  // the focus moves in unless a field already took it (autoFocus). In a panel window (a dialog opened
+  // from the layers panel in its own window) it listens there, and Esc stays with the dialog instead of
+  // also going on to the canvas.
+  const win = usePanelWindow();
   useEffect(() => {
+    const inPanelWindow = win !== window;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onCloseRef.current();
+      if (e.key !== 'Escape') return;
+      if (inPanelWindow) e.stopPropagation();
+      onCloseRef.current();
     };
-    window.addEventListener('keydown', onKey);
-    if (!panelRef.current?.contains(document.activeElement)) panelRef.current?.focus();
-    return () => window.removeEventListener('keydown', onKey);
-  }, []);
+    win.addEventListener('keydown', onKey, inPanelWindow);
+    if (!panelRef.current?.contains(win.document.activeElement)) panelRef.current?.focus();
+    return () => win.removeEventListener('keydown', onKey, inPanelWindow);
+  }, [win]);
   const panelClass = `atelier-modal flex outline-none max-h-[calc(100dvh-1rem)] w-full flex-col overflow-hidden rounded-b-none sm:max-h-[calc(100dvh-2rem)] sm:rounded-b-[14px] ${WIDTHS[width]}`;
   const content = (
     <>

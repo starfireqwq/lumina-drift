@@ -185,6 +185,8 @@ import { ToolRail } from './workspace/ToolRail';
 import { BrushSideSliders, MobileBrushSliders } from './workspace/BrushSideSliders';
 import { BezierMode, SelectionMode, ToolOptionsBar } from './workspace/ToolOptionsBar';
 import { DockColumn, DockRow, FloatingPanels, MobilePanelSheet, type MobilePanelDef, PanelDef, ToolDockSlot } from './workspace/DockSystem';
+import { dialogPopoutWindow } from './workspace/panelPopout';
+import { PanelWindowPortal } from './workspace/PanelWindowPortal';
 import {
   dockActions, PanelId, PANEL_TITLES, subscribeWorkspaceApplied, TIMELINE_WORKSPACE_IDS, useDockLayout, useFloatsAllowed,
   usePhoneLayout, useTouchTabletLayout,
@@ -1680,6 +1682,9 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
 
   // Ruler & Guidelines Modal
   const [isRulerModalOpen, setIsRulerModalOpen] = useState<boolean>(false);
+  /** Opened from a panel window (the layers panel in its own window): the dialog shows there */
+  const [rulerModalWindow, setRulerModalWindow] = useState<(Window & typeof globalThis) | null>(null);
+  const openRulerModal = (win: (Window & typeof globalThis) | null = null) => { setRulerModalWindow(win); setIsRulerModalOpen(true); };
 
   // Reference Image HUD Viewport
   const [isReferenceHUDOpen, setIsReferenceHUDOpen] = useState<boolean>(false);
@@ -9718,7 +9723,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
             ...prev, values: { ...prev.values, localLayerColors: updateColorOverrides(prev.values.localLayerColors, [id], config) },
           }))}
           onOpenAuth={onOpenAuth}
-          onOpenRulerModal={() => setIsRulerModalOpen(true)}
+          onOpenRulerModal={() => openRulerModal(dialogPopoutWindow())}
           searchToggleSignal={layerSearchSignal}
           onLoadLayerSelection={(id) => {
             if (autoActionBusyRef.current) return;
@@ -10896,7 +10901,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                   onOpenGridSlots={() => setIsGridSlotsOpen((v) => !v)}
                   laserActive={isLaserActive}
                   onToggleLaser={!isOffline || isP2PRoomActive ? () => setIsLaserActive((v) => !v) : undefined}
-                  onOpenRuler={() => setIsRulerModalOpen(true)}
+                  onOpenRuler={() => openRulerModal()}
                   onOpenReference={() => setIsReferenceHUDOpen(true)}
                   onOpenFilters={() => openFilterRef.current()}
                   onOpenAlign={() => openAlign()}
@@ -10977,6 +10982,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       />
 
       {isRulerModalOpen && (
+        <PanelWindowPortal win={rulerModalWindow}>
         <Suspense fallback={null}>
           <RulerControlsModal
             isOpen
@@ -10989,6 +10995,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
             onUpdateLayerRuler={updateLayerRulerFromUi}
           />
         </Suspense>
+        </PanelWindowPortal>
       )}
 
       {isReferenceHUDOpen && (
@@ -11036,7 +11043,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
           onSelectEyedropper={() => handleSelectTool('eyedropper')}
           onToggleEraser={() => handleSelectTool(brushProps.isEraser ? 'brush' : 'eraser')}
           onFlipCanvas={() => viewportRef.current?.toggleMirrorX()}
-          onToggleRuler={() => setIsRulerModalOpen(true)}
+          onToggleRuler={() => openRulerModal()}
           onToggleReference={() => setIsReferenceHUDOpen(true)}
           onClearSelection={() => editSelectionFromUser('selection.clear')}
         />
@@ -11074,7 +11081,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
           vectorStrokeCount={alignVectorStrokeCount}
           selectedVectorStrokeCount={alignSelectedVectorStrokeCount}
           hasTextTarget={alignHasTextTarget}
-          onOpenGuides={() => setIsRulerModalOpen(true)}
+          onOpenGuides={() => openRulerModal()}
           onAlign={runAlign} onDistribute={runDistribute} onClose={closeAlign} /></Suspense>
       </OverlayPresence>, toolDockHosts.align)}
       {createPortal(<OverlayPresence open={filterMenuOpen} kind="popover">
