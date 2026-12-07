@@ -1,6 +1,6 @@
 import { createElement, type ReactNode } from 'react';
 import {
-  AlignCenter, Compass, History, Image, Keyboard, Layers, ListVideo, Paintbrush, Palette, PictureInPicture2,
+  AlignCenter, Compass, History, Image, Info, Keyboard, Layers, ListVideo, Paintbrush, Palette, PictureInPicture2,
   SlidersHorizontal, Sparkles, Terminal, Users, type LucideIcon,
 } from 'lucide-react';
 import type { Translations as Translation } from '../../locales/types';
@@ -8,6 +8,7 @@ import type { PanelId } from './dockStore';
 
 export const PANEL_ICON_COMPONENTS: Record<PanelId, LucideIcon> = {
   navigator: Compass,
+  info: Info,
   color: Palette,
   subView: Image,
   mirrorView: PictureInPicture2,

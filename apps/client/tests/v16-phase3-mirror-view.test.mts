@@ -130,11 +130,11 @@ test('toggles persist per device and bad storage falls back to the defaults', ()
   assert.deepEqual(loadMirrorPrefs(null), DEFAULT_MIRROR_PREFS);
 });
 
-test('dockStore v5 → v6: the layout and its minimized pills survive, mirrorView is added hidden', () => {
-  assert.equal(LAYOUT_VERSION, 6);
+test('dockStore v5 → current: the layout and its minimized pills survive, mirrorView is added hidden', () => {
+  assert.equal(LAYOUT_VERSION, 7);
   assert.ok(PANEL_IDS.includes('mirrorView'));
   const defaults = loadDockLayout({ getItem: () => null });
-  assert.equal(defaults.version, 6);
+  assert.equal(defaults.version, 7);
   assert.equal(defaults.panels.mirrorView.visible, false);
   assert.equal(defaults.panels.mirrorView.place, 'float');
 
@@ -149,7 +149,7 @@ test('dockStore v5 → v6: the layout and its minimized pills survive, mirrorVie
     dockSize: { left: 280, right: 333, bottom: 210 },
   };
   const migrated = loadDockLayout({ getItem: () => JSON.stringify(v5) });
-  assert.equal(migrated.version, 6);
+  assert.equal(migrated.version, 7);
   assert.deepEqual(migrated.floatGroups, v5.floatGroups, 'v5 pills are kept (they were dropped by the v4 path)');
   assert.deepEqual(migrated.panels.layers, v5.panels.layers);
   assert.deepEqual(migrated.panels.mirrorView, mirrorView);
@@ -158,7 +158,7 @@ test('dockStore v5 → v6: the layout and its minimized pills survive, mirrorVie
   assert.deepEqual(migrated.dockSize, v5.dockSize);
 
   const v6Again = loadDockLayout({ getItem: () => JSON.stringify(migrated) });
-  assert.deepEqual(v6Again, migrated, 'a v6 layout loads unchanged');
+  assert.deepEqual(v6Again, migrated, 'a current layout loads unchanged');
   const unknown = loadDockLayout({ getItem: () => JSON.stringify({ ...migrated, version: 3 }) });
   assert.deepEqual(unknown, defaults, 'an unknown version falls back to the defaults');
 });

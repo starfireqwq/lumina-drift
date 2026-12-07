@@ -7,7 +7,7 @@ import { getUiScale, onUiRescale } from '../../theme/uiScale';
  * or floats as a resizable window. Shared by the top bar's 視窗 menu and the workspace.
  */
 export type ToolDockPanelId = 'filters' | 'align';
-export type PanelId = 'navigator' | 'color' | 'subView' | 'mirrorView' | 'history' | 'autoActions' | 'brushToolset' | 'toolProps' | 'layers' | 'members' | 'oplog' | 'quickKeys' | ToolDockPanelId;
+export type PanelId = 'navigator' | 'info' | 'color' | 'subView' | 'mirrorView' | 'history' | 'autoActions' | 'brushToolset' | 'toolProps' | 'layers' | 'members' | 'oplog' | 'quickKeys' | ToolDockPanelId;
 export const isToolDockPanel = (id: PanelId): id is ToolDockPanelId => id === 'filters' || id === 'align';
 export type DockSide = 'left' | 'right' | 'bottom';
 export type PanelPlace = DockSide | 'float';
@@ -65,15 +65,23 @@ export const TOOL_RAIL_WIDTH_MAX = 220;
 
 const clampNum = (v: number, min: number, max: number) => Math.max(min, Math.min(max, Math.round(v)));
 
-export const PANEL_IDS: PanelId[] = ['navigator', 'color', 'subView', 'mirrorView', 'history', 'autoActions', 'brushToolset', 'toolProps', 'layers', 'members', 'oplog', 'quickKeys'];
+export const PANEL_IDS: PanelId[] = ['navigator', 'info', 'color', 'subView', 'mirrorView', 'history', 'autoActions', 'brushToolset', 'toolProps', 'layers', 'members', 'oplog', 'quickKeys'];
 const LAYOUT_PANEL_IDS: PanelId[] = [...PANEL_IDS, 'filters', 'align'];
+/**
+ * v1.6 default stacking (Clip Studio style): left dock = sub tools / tool properties, then the colour
+ * wheel with swatches and history; right dock = navigator + info tabs on top, layers below
+ */
+const DEFAULT_ORDER: PanelId[] = ['brushToolset', 'toolProps', 'color', 'navigator', 'info', 'layers'];
+const defaultOrder = (): PanelId[] => [...DEFAULT_ORDER, ...LAYOUT_PANEL_IDS.filter((id) => !DEFAULT_ORDER.includes(id))];
 
 /**
  * v6 (v1.6 Phase 3): adds the New View (mirrorView) and history panels and the applied workspace
  * preset. v4 / v5 layouts load as they were (v5's minimized pills included), new panels get their defaults.
+ * v7 (v1.6.0 batch 5): the Clip Studio style default and the info panel; a v4–v6 layout still in the
+ * old default arrangement moves to the new one, a customised one keeps its places (info joins the navigator).
  */
-export const LAYOUT_VERSION = 6;
-const MIGRATABLE_VERSIONS = new Set([4, 5, LAYOUT_VERSION]);
+export const LAYOUT_VERSION = 7;
+const MIGRATABLE_VERSIONS = new Set([4, 5, 6, LAYOUT_VERSION]);
 const STORAGE_KEY = 'atelier_dock_layout';
 
 const ownValue = <T,>(record: Record<string, T>, key: string): T | undefined =>
@@ -85,17 +93,19 @@ export const getFloatGroupState = (layout: DockLayoutState, group: string): Floa
 const defaultLayout = (): DockLayoutState => ({
   version: LAYOUT_VERSION,
   panels: {
-    navigator: { visible: true, place: 'left', collapsed: false, weight: 0.9, float: { x: 100, y: 120, w: 280, h: 320 }, group: 'navigator' },
-    color: { visible: true, place: 'right', collapsed: false, weight: 1.28, float: { x: 120, y: 120, w: 280, h: 430 }, group: 'color' },
+    navigator: { visible: true, place: 'right', collapsed: false, weight: 0.85, float: { x: 100, y: 120, w: 280, h: 320 }, group: 'navigator' },
+    // 資訊: memory, drawing time, canvas size and cursor X / Y, a tab beside the navigator
+    info: { visible: true, place: 'right', collapsed: false, weight: 0.85, float: { x: -300, y: 120, w: 280, h: 240 }, group: 'navigator' },
+    color: { visible: true, place: 'left', collapsed: false, weight: 1.28, float: { x: 120, y: 120, w: 280, h: 430 }, group: 'color' },
     subView: { visible: false, place: 'left', collapsed: false, weight: 1, float: { x: 100, y: 120, w: 300, h: 360 }, group: 'subView' },
     // New View: opens floating near the top right, off until opened from 視窗
     mirrorView: { visible: false, place: 'float', collapsed: false, weight: 1, float: { x: -332, y: 112, w: 320, h: 300 }, group: 'mirrorView' },
-    // 歷史紀錄: docks left under the navigator when opened
-    history: { visible: false, place: 'left', collapsed: false, weight: 1.1, float: { x: 120, y: 150, w: 280, h: 400 }, group: 'history' },
+    // 歷史紀錄: docks right under the navigator when opened
+    history: { visible: false, place: 'right', collapsed: false, weight: 1.1, float: { x: 120, y: 150, w: 280, h: 400 }, group: 'history' },
     autoActions: { visible: false, place: 'left', collapsed: false, weight: 1, float: { x: 120, y: 140, w: 300, h: 420 }, group: 'autoActions' },
-    brushToolset: { visible: true, place: 'right', collapsed: false, weight: 1, float: { x: 160, y: 140, w: 280, h: 420 }, group: 'toolProps' },
-    toolProps: { visible: true, place: 'right', collapsed: false, weight: 1, float: { x: 160, y: 140, w: 280, h: 420 }, group: 'toolProps' },
-    layers: { visible: true, place: 'right', collapsed: false, weight: 1.05, float: { x: 200, y: 160, w: 300, h: 460 }, group: 'layers' },
+    brushToolset: { visible: true, place: 'left', collapsed: false, weight: 1.1, float: { x: 160, y: 140, w: 280, h: 420 }, group: 'toolProps' },
+    toolProps: { visible: true, place: 'left', collapsed: false, weight: 1.1, float: { x: 160, y: 140, w: 280, h: 420 }, group: 'toolProps' },
+    layers: { visible: true, place: 'right', collapsed: false, weight: 1.6, float: { x: 200, y: 160, w: 300, h: 460 }, group: 'layers' },
     members: { visible: false, place: 'float', collapsed: false, weight: 1, float: { x: -1, y: 96, w: 280, h: 340 }, group: 'members' },
     oplog: { visible: false, place: 'bottom', collapsed: false, weight: 1, float: { x: 240, y: 200, w: 320, h: 260 }, group: 'oplog' },
     // CSP's edge keyboard: big shortcut buttons, off until opened from 視窗
@@ -103,8 +113,8 @@ const defaultLayout = (): DockLayoutState => ({
     filters: { visible: false, place: 'float', collapsed: false, weight: 1, float: { x: -352, y: 96, w: 340, h: 420 }, group: 'filters' },
     align: { visible: false, place: 'float', collapsed: false, weight: 1, float: { x: -304, y: 132, w: 280, h: 420 }, group: 'align' },
   },
-  order: [...LAYOUT_PANEL_IDS],
-  dockSize: { left: 260, right: 300, bottom: 190 },
+  order: defaultOrder(),
+  dockSize: { left: 280, right: 300, bottom: 190 },
   activeTab: {},
   floatGroups: {},
   desktopMode: false,
@@ -143,6 +153,13 @@ const normalizeFloatGroups = (value: unknown): DockLayoutState['floatGroups'] =>
   return Object.fromEntries(groups);
 };
 
+/** True when a stored layout still has the pre-v7 default places (navigator left; colour, tool settings, layers right) */
+export function isPreV7DefaultArrangement(panels: Partial<Record<PanelId, PanelLayout>>): boolean {
+  const at = (id: PanelId, place: PanelPlace) => (panels[id]?.place ?? place) === place;
+  return at('navigator', 'left') && at('color', 'right') && at('toolProps', 'right') && at('brushToolset', 'right') && at('layers', 'right')
+    && (panels.toolProps?.group ?? 'toolProps') === 'toolProps' && (panels.navigator?.group ?? 'navigator') === 'navigator';
+}
+
 export const loadDockLayout = (storage?: Pick<Storage, 'getItem'>): DockLayoutState => {
   try {
     const raw = (storage ?? localStorage).getItem(STORAGE_KEY);
@@ -152,8 +169,22 @@ export const loadDockLayout = (storage?: Pick<Storage, 'getItem'>): DockLayoutSt
     const base = defaultLayout();
     const scale = getUiScale();
     const mergedPanels = { ...base.panels, ...parsed.panels };
-    const order = parsed.order.filter((id) => LAYOUT_PANEL_IDS.includes(id));
+    let order = parsed.order.filter((id) => LAYOUT_PANEL_IDS.includes(id));
     if (!parsed.panels.navigator && !order.includes('navigator')) order.unshift('navigator');
+    if (parsed.version < 7 && isPreV7DefaultArrangement(mergedPanels)) {
+      // Never rearranged: take the new default places, keep what was shown or hidden
+      for (const id of LAYOUT_PANEL_IDS) {
+        const was = mergedPanels[id];
+        mergedPanels[id] = { ...base.panels[id], visible: was ? was.visible : base.panels[id].visible, float: was?.float ?? base.panels[id].float };
+      }
+      mergedPanels.info = base.panels.info;
+      order = defaultOrder();
+    } else if (!parsed.panels.info) {
+      // A customised layout: the info tab joins the navigator wherever it is
+      const nav = mergedPanels.navigator;
+      mergedPanels.info = { ...base.panels.info, place: nav.place, group: nav.group, float: { ...base.panels.info.float } };
+      if (!order.includes('info')) order.splice(order.indexOf('navigator') + 1, 0, 'info');
+    }
     if (!parsed.panels.brushToolset) {
       const props = mergedPanels.toolProps;
       mergedPanels.brushToolset = { ...base.panels.brushToolset, place: props.place, group: props.group, float: props.float };
@@ -565,6 +596,7 @@ export const useDesktopModeAvailable = () => useMediaQuery(TOUCH_UNDER_1280) || 
 
 export const PANEL_TITLES: Record<PanelId, string> = {
   navigator: '導航器',
+  info: '資訊',
   brushToolset: '輔助工具集',
   color: '色彩',
   subView: '子視圖',
@@ -597,20 +629,21 @@ export function builtinWorkspaceLayout(id: BuiltinWorkspaceId): DockLayoutState 
   const set = (panel: PanelId, patch: Partial<PanelLayout>) => { panels[panel] = { ...panels[panel], ...patch }; };
   switch (id) {
     case 'illustration':
-      break; // the standard arrangement: navigator left; colour, tool settings and layers right
+      break; // the standard arrangement: tool settings and colour left; navigator / info and layers right
     case 'comic':
-      // Storyboards: references beside the page, a taller layer list for many panels and balloons
-      set('navigator', { visible: true, place: 'left', weight: 0.8 });
-      set('subView', { visible: true, place: 'left', weight: 1.2 });
-      set('layers', { weight: 1.5 });
-      base.dockSize = { ...base.dockSize, left: 280 };
+      // Storyboards: references beside the navigator, a taller layer list for many panels and balloons
+      set('subView', { visible: true, place: 'right', weight: 1 });
+      set('layers', { weight: 1.8 });
+      base.order = [...base.order.filter((p) => p !== 'subView')];
+      base.order.splice(base.order.indexOf('info') + 1, 0, 'subView');
       break;
     case 'animation':
       // Frame by frame: the timeline opens, history under the navigator, the layer (cel) list grows
-      set('navigator', { visible: true, place: 'left', weight: 0.8 });
-      set('history', { visible: true, place: 'left', weight: 1.2 });
-      set('layers', { weight: 1.4 });
+      set('history', { visible: true, place: 'right', weight: 1 });
+      set('layers', { weight: 1.6 });
       set('brushToolset', { visible: false });
+      base.order = [...base.order.filter((p) => p !== 'history')];
+      base.order.splice(base.order.indexOf('info') + 1, 0, 'history');
       break;
     case 'collab':
       // Drawing together: who is here on the right, the room's activity at the bottom
@@ -663,6 +696,11 @@ export function sanitizeDockLayout(raw: unknown): DockLayoutState | null {
   const order: PanelId[] = [];
   for (const id of Array.isArray(raw.order) ? raw.order : []) {
     if (typeof id === 'string' && LAYOUT_PANEL_IDS.includes(id as PanelId) && !order.includes(id as PanelId)) order.push(id as PanelId);
+  }
+  if (!isRecord(ownValue(rawPanels, 'info'))) {
+    // A layout file from before the info panel: the info tab joins the navigator
+    panels.info = { ...panels.info, place: panels.navigator.place, group: panels.navigator.group };
+    if (!order.includes('info') && order.includes('navigator')) order.splice(order.indexOf('navigator') + 1, 0, 'info');
   }
   order.push(...LAYOUT_PANEL_IDS.filter((id) => !order.includes(id)));
   const dockSize = isRecord(raw.dockSize) ? raw.dockSize : {};

@@ -552,6 +552,15 @@ export interface Translations {
     restoreLatest: string;
     restoreOpen: string;
   };
+  layoutPlus: {
+    infoMemory: string;
+    infoMemoryHint: string;
+    infoGpu: string;
+    infoUndo: string;
+    infoDrawTime: string;
+    infoCanvasSize: string;
+    infoCursor: string;
+  };
 
   canvas: {
     webglContextLostTitle: string;
@@ -2034,6 +2043,7 @@ export interface Translations {
     dropGroupDockBottom: string;
     panelNames: {
       navigator: string;
+      info: string;
       color: string;
       subView: string;
       autoActions: string;

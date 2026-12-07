@@ -146,6 +146,7 @@ const getPanelTitle = (id: PanelId, t: Translations): string => {
     case 'members': return t.navbar.onlineUsers;
     case 'oplog': return t.navbar.opLog;
     case 'quickKeys': return t.settings.tabShortcuts;
+    case 'info': return t.dock.panelNames.info;
     default: return PANEL_TITLES[id];
   }
 };

@@ -541,6 +541,15 @@ export const zhCN: Translations = {
     restoreLatest: '最新',
     restoreOpen: '打开',
   },
+  layoutPlus: {
+    infoMemory: '内存',
+    infoMemoryHint: '程序当前使用的内存（JS heap）',
+    infoGpu: '显存',
+    infoUndo: '撤销记录',
+    infoDrawTime: '绘图时间',
+    infoCanvasSize: '画布大小',
+    infoCursor: '光标位置',
+  },
 
   canvas: {
     webglContextLostTitle: '画布的图形连接已中断',
@@ -2045,6 +2054,7 @@ export const zhCN: Translations = {
     dropGroupDockBottom: '松开后将整组面板停靠在底部',
     panelNames: {
       navigator: '导航器',
+      info: '信息',
       color: '色彩',
       subView: '子视图',
       autoActions: '自动动作',

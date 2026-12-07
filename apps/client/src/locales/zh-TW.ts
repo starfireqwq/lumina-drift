@@ -541,6 +541,15 @@ export const zhTW: Translations = {
     restoreLatest: '最新',
     restoreOpen: '開啟',
   },
+  layoutPlus: {
+    infoMemory: '記憶體',
+    infoMemoryHint: '程式目前使用的記憶體（JS heap）',
+    infoGpu: '顯示記憶體',
+    infoUndo: '復原紀錄',
+    infoDrawTime: '繪圖時間',
+    infoCanvasSize: '畫布大小',
+    infoCursor: '游標位置',
+  },
 
   canvas: {
     webglContextLostTitle: '畫布的圖形連線已中斷',
@@ -2045,6 +2054,7 @@ export const zhTW: Translations = {
     dropGroupDockBottom: '放開後將整組面板停靠在下方',
     panelNames: {
       navigator: '導航器',
+      info: '資訊',
       color: '色彩',
       subView: '子視圖',
       autoActions: '自動動作',

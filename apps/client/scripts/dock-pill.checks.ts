@@ -14,7 +14,7 @@ import { getPanelDisplayTitle, PANEL_ICON_COMPONENTS, renderPanelIcon } from '..
 import { translations, type Language } from '../src/locales/all';
 
 const allPanelIds: readonly PanelId[] = [
-  'navigator', 'color', 'subView', 'mirrorView', 'history', 'autoActions', 'brushToolset', 'toolProps', 'layers',
+  'navigator', 'info', 'color', 'subView', 'mirrorView', 'history', 'autoActions', 'brushToolset', 'toolProps', 'layers',
   'members', 'oplog', 'quickKeys', 'filters', 'align',
 ];
 
@@ -74,7 +74,8 @@ function checkLayoutStorage() {
     const legacy = { ...version4, version, panels: legacyPanels, order: legacyOrder };
     const withNavigator = loadDockLayout({ getItem: () => JSON.stringify(legacy) });
     assert.deepEqual(withNavigator.panels.navigator, navigator);
-    assert.equal(withNavigator.order.find((id) => withNavigator.panels[id].place === 'left'), 'navigator');
+    // A layout without a navigator gets it back first in the order, at its default place
+    assert.equal(withNavigator.order[0], 'navigator');
     assert.deepEqual(withNavigator.order.slice(1), legacyOrder);
   }
 
@@ -201,7 +202,8 @@ function checkMergeAndDock() {
   assert.equal(Object.hasOwn(docked.floatGroups, 'layers'), false);
   assert.equal(Object.hasOwn(docked.activeTab, 'layers'), false);
   assert.deepEqual(docked.order.filter((id) => docked.panels[id].visible && docked.panels[id].place === 'left'), [
-    'color', 'subView', 'oplog', 'layers', 'navigator',
+    // Docked at index 0, ahead of the default left dock (sub tools / tool properties)
+    'color', 'subView', 'oplog', 'layers', 'brushToolset', 'toolProps',
   ]);
 }
 

@@ -541,6 +541,15 @@ export const enUS: Translations = {
     restoreLatest: 'Latest',
     restoreOpen: 'Open',
   },
+  layoutPlus: {
+    infoMemory: 'Memory',
+    infoMemoryHint: 'Memory the app is using right now (JS heap)',
+    infoGpu: 'GPU memory',
+    infoUndo: 'Undo history',
+    infoDrawTime: 'Drawing time',
+    infoCanvasSize: 'Canvas size',
+    infoCursor: 'Cursor',
+  },
 
   canvas: {
     webglContextLostTitle: 'Canvas graphics were interrupted',
@@ -2045,6 +2054,7 @@ export const enUS: Translations = {
     dropGroupDockBottom: 'Release to dock the group at the bottom',
     panelNames: {
       navigator: 'Navigator',
+      info: 'Info',
       color: 'Color',
       subView: 'Sub View',
       autoActions: 'Auto Actions',

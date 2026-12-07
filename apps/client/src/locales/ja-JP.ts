@@ -541,6 +541,15 @@ export const jaJP: Translations = {
     restoreLatest: '最新',
     restoreOpen: '開く',
   },
+  layoutPlus: {
+    infoMemory: 'メモリ',
+    infoMemoryHint: 'アプリが現在使用しているメモリ（JS heap）',
+    infoGpu: 'GPU メモリ',
+    infoUndo: '取り消し履歴',
+    infoDrawTime: '描画時間',
+    infoCanvasSize: 'キャンバスサイズ',
+    infoCursor: 'カーソル位置',
+  },
 
   canvas: {
     webglContextLostTitle: 'キャンバスの描画が中断されました',
@@ -2045,6 +2054,7 @@ export const jaJP: Translations = {
     dropGroupDockBottom: '離すとグループ全体を下側にドッキング',
     panelNames: {
       navigator: 'ナビゲーター',
+      info: '情報',
       color: 'カラー',
       subView: 'サブビュー',
       autoActions: '自動アクション',

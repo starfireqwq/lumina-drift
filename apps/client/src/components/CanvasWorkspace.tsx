@@ -137,6 +137,7 @@ import {
   type MemoryPressureEventDetail,
 } from '../services/performanceSettings';
 import { PerformanceStatusBar } from './workspace/PerformanceStatusBar';
+import { InfoPanel } from './workspace/InfoPanel';
 import { geometryFillWorkerClient } from '../engine/geometryFillWorkerClient';
 import { projectIoWorkerClient } from '../engine/projectIoWorkerClient';
 import {
@@ -9718,6 +9719,15 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     },
     { id: 'oplog', title: getPanelDisplayTitle('oplog', t), icon: renderPanelIcon('oplog'), render: () => <OpLogPanel /> },
     { id: 'quickKeys', title: getPanelDisplayTitle('quickKeys', t), icon: renderPanelIcon('quickKeys'), render: () => <QuickKeysPanel /> },
+    {
+      id: 'info',
+      title: getPanelDisplayTitle('info', t),
+      icon: renderPanelIcon('info'),
+      render: () => (
+        <InfoPanel canvasId={canvas.id} canvasWidth={canvas.width} canvasHeight={canvas.height} dpi={canvas.dpi}
+          userId={user?.id ?? null} isOffline={isOffline} onRefreshMemory={syncMemoryTelemetry} />
+      ),
+    },
   ];
   if (alignDocked && alignOpen) panelDefs.push({
     id: 'align', title: getPanelDisplayTitle('align', t), icon: renderPanelIcon('align'), onClose: closeAlign,
