@@ -243,7 +243,16 @@ async function startDropRecorder(page) {
       if (window.__r4 !== rec) return;
       const blob = document.querySelector('[data-color-drop-blob]');
       if (blob) rec.blob.push({ s: Number(blob.dataset.jellyStretch || 0), a: Number(blob.dataset.jellyAngle || 0), k: Number(blob.dataset.jellyScale || 1) });
-      const holder = viewport.canvasContainer.children.find((c) => c.label === 'colorDropSpread');
+      const findSpread = (node) => {
+        if (!node || !Array.isArray(node.children)) return null;
+        for (const child of node.children) {
+          if (child.label === 'colorDropSpread') return child;
+          const nested = findSpread(child);
+          if (nested) return nested;
+        }
+        return null;
+      };
+      const holder = findSpread(viewport.canvasContainer);
       if (holder) {
         const [sprite, , reveal] = holder.children;
         const b = reveal.getLocalBounds();
@@ -423,13 +432,17 @@ async function verifyLayerWindowDialogs(app, page, lineLayer) {
   const winDialogs = [];
   popup.on('dialog', (d) => { winDialogs.push(d.message()); void d.dismiss(); });
 
-  // 1. Delete from the right-click menu: the confirmation belongs to the layers window
+  // 1. Delete from the right-click menu: the Lumina AtelierModal confirmation belongs to the layers window
   const rows = popup.locator('[data-panel-popout="layers"] [data-layer-id]');
   const count0 = await rows.count();
   await popup.locator(`[data-panel-popout="layers"] [data-layer-id="${lineLayer}"]`).first().click({ button: 'right', position: { x: 60, y: 12 } });
   await popup.getByRole('menuitem', { name: 'Delete Layer', exact: true }).click();
-  await waitFor(popup, async () => ({ ok: winDialogs.length === 1, winDialogs }), 5000, 'delete confirmation in the layers window');
-  assert.equal(appDialogs.length, 0, `no confirmation in the app window (${appDialogs})`);
+  await popup.locator('[data-atelier-dialog="confirm"]').waitFor({ state: 'visible', timeout: 5000 });
+  assert.equal(await page.locator('[data-atelier-dialog="confirm"]').count(), 0, 'no confirmation modal in the app window');
+  assert.equal(winDialogs.length, 0, `no native confirm dialog in layers window (${winDialogs})`);
+  assert.equal(appDialogs.length, 0, `no native confirmation in the app window (${appDialogs})`);
+  await popup.keyboard.press('Escape');
+  await popup.locator('[data-atelier-dialog="confirm"]').waitFor({ state: 'detached', timeout: 5000 });
   await popup.waitForTimeout(300);
   assert.equal(await rows.count(), count0, 'dismissed = layer kept');
 
