@@ -96,6 +96,15 @@ test('batch 5: info panel formatting', () => {
   assert.equal(readJsHeapBytes({}), null);
 });
 
+test('batch 5: the info panel opens with the streak of light and staggered rows', () => {
+  const panel = readFileSync(new URL('../src/components/workspace/InfoPanel.tsx', import.meta.url), 'utf8');
+  assert.match(panel, /className="atelier-info-panel /);
+  assert.match(panel, /atelier-info-row[^"]*" style=\{\{ '--i': i \}/);
+  const css = readFileSync(new URL('../src/index.css', import.meta.url), 'utf8');
+  assert.match(css, /html\[data-motion="on"\] \.atelier-info-panel::before \{ animation: atelierLightSweep/);
+  assert.match(css, /html\[data-motion="on"\] \.atelier-info-row \{ animation: atelierRowIn[^}]*var\(--i/);
+});
+
 test('batch 5: wiring and four-locale strings', () => {
   const cw = readFileSync(new URL('../src/components/CanvasWorkspace.tsx', import.meta.url), 'utf8');
   assert.match(cw, /id: 'info',[\s\S]{0,200}<InfoPanel/);

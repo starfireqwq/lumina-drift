@@ -84,11 +84,11 @@ export const InfoPanel: React.FC<Props> = React.memo(({ canvasId, canvasWidth, c
   ];
 
   return (
-    <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1.5 p-3 text-[11px]" data-testid="info-panel">
-      {rows.map((row) => (
+    <dl className="atelier-info-panel grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1.5 p-3 text-[11px]" data-testid="info-panel">
+      {rows.map((row, i) => (
         <React.Fragment key={row.id}>
-          <dt className="whitespace-nowrap text-neutral-400" title={row.hint}>{row.label}</dt>
-          <dd className="min-w-0 whitespace-normal break-words text-right font-mono tabular-nums text-neutral-100" data-testid={`info-${row.id}`} title={row.value}>
+          <dt className="atelier-info-row whitespace-nowrap text-neutral-400" style={{ '--i': i } as React.CSSProperties} title={row.hint}>{row.label}</dt>
+          <dd className="atelier-info-row min-w-0 whitespace-normal break-words text-right font-mono tabular-nums text-neutral-100" style={{ '--i': i } as React.CSSProperties} data-testid={`info-${row.id}`} title={row.value}>
             {row.id === 'size' ? row.value.split(' · ').map((part) => <span key={part} className="block">{part}</span>) : row.value}
           </dd>
         </React.Fragment>

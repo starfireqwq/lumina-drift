@@ -249,6 +249,23 @@ async function verifyDefaultLayout(page) {
 async function verifyInfoPanel(page) {
   await page.locator('[data-dock-side="right"] [data-dock-tab="info"]').click();
   await page.getByTestId('info-panel').waitFor({ state: 'visible' });
+  // Opening the tab plays the streak of light along the top and the rows rise in one after another
+  const motion = await page.evaluate(() => {
+    const panel = document.querySelector('[data-testid="info-panel"]');
+    const rows = [...panel.querySelectorAll('.atelier-info-row')];
+    return {
+      motion: document.documentElement.dataset.motion,
+      sweep: getComputedStyle(panel, '::before').animationName,
+      row: getComputedStyle(rows[0]).animationName,
+      lastDelay: getComputedStyle(rows[rows.length - 1]).animationDelay,
+    };
+  });
+  if (motion.motion === 'on') {
+    assert.equal(motion.sweep, 'atelierLightSweep', 'info panel streak of light');
+    assert.equal(motion.row, 'atelierRowIn', 'info rows rise in');
+    assert.ok(parseFloat(motion.lastDelay) > 0, `rows are staggered (${motion.lastDelay})`);
+  }
+  note('info panel open animation', motion);
   const size = await page.getByTestId('info-size').textContent();
   assert.ok(size.startsWith(`${CANVAS_W} × ${CANVAS_H} px`), `canvas size shown (${size})`);
   await page.waitForFunction(() => /MB|GB/.test(document.querySelector('[data-testid="info-memory"]')?.textContent ?? ''), null, { timeout: 5000 });
@@ -267,7 +284,8 @@ async function verifyInfoPanel(page) {
   await page.mouse.down();
   for (let i = 0; i < 12; i++) await page.mouse.move(at.x + i * 12, at.y + i * 4, { steps: 2 });
   await page.mouse.up();
-  await page.waitForTimeout(600);
+  // Drawing time is the gap between strokes (whole seconds shown), so keep the two strokes over a second apart
+  await page.waitForTimeout(1300);
   await page.mouse.move(at.x, at.y + 60);
   await page.mouse.down();
   for (let i = 0; i < 12; i++) await page.mouse.move(at.x + i * 12, at.y + 60 + i * 4, { steps: 2 });
