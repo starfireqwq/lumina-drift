@@ -717,10 +717,10 @@ export function useFillTools(ctx: ToolContext) {
       try {
         const result = await fillBody();
         if (spreadHandle && result) {
-          await spreadHandle.finished;
-          const { cleanup } = spreadHandle;
-          requestAnimationFrame(cleanup);
+          const handle = spreadHandle;
           spreadHandle = null;
+          handle.bindCommittedVersion(activeItem.version);
+          void handle.finished.then(() => requestAnimationFrame(handle.cleanup));
         }
         return result;
       } finally {
@@ -1021,8 +1021,12 @@ export function useFillTools(ctx: ToolContext) {
     let removeRenderHooks: (() => void) | undefined;
     let frameId = 0;
     let cleaned = false;
+    let committedVersion: number | null = null;
     let finish!: () => void;
     const finished = new Promise<void>((resolve) => { finish = resolve; });
+    const bindCommittedVersion = (version: number) => {
+      committedVersion = version;
+    };
     const cleanup = () => {
       if (cleaned) return;
       cleaned = true;
@@ -1096,7 +1100,11 @@ export function useFillTools(ctx: ToolContext) {
       const ringWidth = Math.max(2, 10 / zoom);
       const start = performance.now();
       const frame = (now: number) => {
-        if (spread.destroyed || layerManagerRef.current !== lm) { cleanup(); return; }
+        if (spread.destroyed || layerManagerRef.current !== lm ||
+          (committedVersion !== null && lm.getLayerItem(layerId)?.version !== committedVersion)) {
+          cleanup();
+          return;
+        }
         try {
           const t = Math.min(1, (now - start) / duration);
           const r = Math.max(1, maxR * (1 - Math.pow(1 - t, 3)));
@@ -1111,7 +1119,7 @@ export function useFillTools(ctx: ToolContext) {
         }
       };
       frameId = requestAnimationFrame(frame);
-      return { finished, cleanup };
+      return { finished, cleanup, bindCommittedVersion };
     } catch {
       cleanup();
       return null;

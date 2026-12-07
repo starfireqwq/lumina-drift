@@ -287,7 +287,16 @@ async function startDropRecorder(page) {
       if (window.__r3 !== rec) return;
       const blob = document.querySelector('[data-color-drop-blob]');
       if (blob) rec.blob.push({ s: Number(blob.dataset.jellyStretch || 0), a: Number(blob.dataset.jellyAngle || 0), k: Number(blob.dataset.jellyScale || 1) });
-      const holder = viewport.canvasContainer.children.find((c) => c.label === 'colorDropSpread');
+      const findByLabel = (node, label) => {
+        if (!node || !node.children) return null;
+        for (const child of node.children) {
+          if (child.label === label) return child;
+          const nested = findByLabel(child, label);
+          if (nested) return nested;
+        }
+        return null;
+      };
+      const holder = findByLabel(viewport.canvasContainer, 'colorDropSpread');
       if (holder) {
         const [sprite, , reveal] = holder.children;
         const b = reveal.getLocalBounds();
