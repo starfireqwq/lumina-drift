@@ -1,10 +1,15 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { deflateSync } from 'node:zlib';
-import { decompressTileBuffer, SqliteReader, type SqliteValue, type TileData } from '@atelier/shared';
+import {
+  adjustVectorStrokeWidth, connectVectorStrokes, decompressTileBuffer, eraseStrokePartial,
+  eraseStrokeToIntersection, hitTestVectorStroke, moveVectorAnchor, pinchVectorStroke, SqliteReader,
+  type CanvasModel, type SqliteValue, type TileData,
+} from '@atelier/shared';
 import {
   externalIdFromSqliteValue, isClipBuffer, parseClipContainer, readClipExternalChunk,
 } from '../src/engine/clipContainer.ts';
+import { unpackClipProject } from '../src/engine/clipProjectImporter.ts';
 import {
   createSolidColorTiles, decodeClipOffscreenToTiles, parseClipOffscreenAttribute, type ClipDecodeTileOptions,
 } from '../src/engine/clipTileDecoder.ts';
@@ -13,6 +18,7 @@ import {
 } from '../src/engine/clipTimelineDecoder.ts';
 import { crc32 } from '../src/engine/color/iccEmbed.ts';
 import { unpackSupportedProject } from '../src/engine/ExternalProjectImporter.ts';
+import { LuminaProjectEngine } from '../src/engine/LuminaProjectEngine.ts';
 
 const PAGE_SIZE = 4096;
 const BLOCK_SIZE = 256;
@@ -843,4 +849,322 @@ test('CLIP rebuilds animation folder metadata and ordered cel holds, blanks, ref
     ['A', { hold: 2, ref: a.id }],
     ['B', { hold: 1, ref: b.id }],
   ]);
+});
+
+interface VectorFixturePoint {
+  x: number;
+  y: number;
+  pointFlags?: number;
+  pressure?: number;
+  widthScale?: number;
+  pointOpacity?: number;
+  tangentLen?: number;
+  tangentX?: number;
+  tangentY?: number;
+}
+
+interface VectorFixtureStroke {
+  strokeFlags?: number;
+  color?: readonly [red: number, green: number, blue: number];
+  opacity?: number;
+  brushStyleId?: number;
+  radius?: number;
+  strokeUid?: number;
+}
+
+function makeVectorStrokeBinary(points: readonly VectorFixturePoint[], options: VectorFixtureStroke = {}): Buffer {
+  const headerSize = 92;
+  const pointSize = 88;
+  const bytes = Buffer.alloc(headerSize + pointSize * points.length);
+  const [red, green, blue] = options.color ?? [0, 0, 0];
+  bytes.writeUInt32BE(headerSize, 0x00);
+  bytes.writeUInt32BE(headerSize, 0x04);
+  bytes.writeUInt32BE(pointSize, 0x08);
+  bytes.writeUInt32BE(pointSize, 0x0c);
+  bytes.writeUInt32BE(points.length, 0x10);
+  bytes.writeUInt32BE(options.strokeFlags ?? 0, 0x14);
+  bytes.writeUInt8(red, 0x28);
+  bytes.writeUInt8(green, 0x2c);
+  bytes.writeUInt8(blue, 0x30);
+  bytes.writeDoubleBE(options.opacity ?? 1, 0x40);
+  bytes.writeUInt32BE(options.brushStyleId ?? 0, 0x4c);
+  bytes.writeDoubleBE(options.radius ?? 2, 0x50);
+  bytes.writeUInt32BE(options.strokeUid ?? 0, 0x58);
+
+  for (const [index, point] of points.entries()) {
+    const offset = headerSize + index * pointSize;
+    bytes.writeDoubleBE(point.x, offset);
+    bytes.writeDoubleBE(point.y, offset + 0x08);
+    bytes.writeUInt32BE(point.pointFlags ?? 0, offset + 0x20);
+    bytes.writeFloatBE(point.pressure ?? 1, offset + 0x24);
+    bytes.writeFloatBE(point.widthScale ?? 1, offset + 0x34);
+    bytes.writeFloatBE(point.pointOpacity ?? 1, offset + 0x38);
+    bytes.writeFloatBE(point.tangentLen ?? 0, offset + 0x40);
+    bytes.writeFloatBE(point.tangentX ?? 0, offset + 0x44);
+    bytes.writeFloatBE(point.tangentY ?? 0, offset + 0x48);
+  }
+  return bytes;
+}
+
+interface VectorFixtureLayer {
+  name: string;
+  data: Uint8Array;
+  external?: boolean;
+  ruler?: boolean;
+  cacheScale?: 50 | 100;
+  fields?: FixtureRow;
+}
+
+function makeVectorClip(
+  layers: readonly VectorFixtureLayer[],
+  { canvas, brushStyles }: { canvas?: FixtureRow; brushStyles?: FixtureRow[] } = {},
+): Buffer {
+  const external: Record<string, Uint8Array> = {};
+  const tables: Record<string, FixtureRow[]> = {
+    Canvas: [{ CanvasWidth: 300, CanvasHeight: 240, CanvasRootFolder: 1, ...canvas }],
+    Layer: [{ MainId: 1, LayerName: 'Root', LayerFolder: 1, LayerFirstChildIndex: 2 }],
+    VectorObjectList: [],
+  };
+  if (brushStyles) tables.BrushStyle = brushStyles;
+
+  for (const [index, layer] of layers.entries()) {
+    const layerId = index + 2;
+    const vectorId = index + 100;
+    const externalName = `vector-${layerId}`;
+    if (layer.external) external[externalName] = layer.data;
+    tables.VectorObjectList.push({
+      MainId: vectorId, LayerId: layerId, VectorData: layer.external ? externalId(externalName) : layer.data,
+    });
+    tables.Layer.push({
+      MainId: layerId, LayerName: layer.name, LayerNextIndex: index + 1 < layers.length ? layerId + 1 : 0,
+      LayerType: layer.ruler ? 256 : 2,
+      ...(layer.ruler ? { RulerVectorIndex: vectorId } : { VectorNormalStrokeIndex: vectorId }),
+      ...(layer.cacheScale ? { LayerRenderMipmap: layer.cacheScale } : {}),
+      ...layer.fields,
+    });
+  }
+
+  if (layers.some(layer => layer.cacheScale)) {
+    tables.Mipmap = [{ MainId: 100, BaseMipmapInfo: 1 }, { MainId: 50, BaseMipmapInfo: 2 }];
+    tables.MipmapInfo = [
+      { MainId: 1, ThisScale: 100, Offscreen: 1, NextIndex: 2 },
+      { MainId: 2, ThisScale: 25, Offscreen: 2, NextIndex: 3 },
+      { MainId: 3, ThisScale: 50, Offscreen: 3 },
+    ];
+    tables.Offscreen = [
+      { MainId: 1, Attribute: offscreenAttribute(300, 240), BlockData: externalId('vector-full') },
+      { MainId: 2, Attribute: offscreenAttribute(75, 60), BlockData: externalId('vector-quarter') },
+      { MainId: 3, Attribute: offscreenAttribute(150, 120), BlockData: externalId('vector-half') },
+    ];
+    external['vector-full'] = blockChunk(bgraBlock(0, 0, [25, 50, 200, 255]));
+    external['vector-quarter'] = blockChunk(bgraBlock(0, 0, [220, 60, 10, 255]));
+    external['vector-half'] = blockChunk(bgraBlock(0, 0, [35, 180, 75, 255]));
+  }
+  return makeClip(tables, external);
+}
+
+function vectorGeometryClip(): Buffer {
+  const brushStyleId = 300;
+  const curve = makeVectorStrokeBinary([
+    { x: 20, y: 30, pointFlags: 2, pressure: 0.25, tangentLen: 6, tangentX: -1 },
+    {
+      x: 40, y: 30, pointFlags: 2, pressure: 0.5, widthScale: 2, pointOpacity: 0.5,
+      tangentLen: 5, tangentX: -3, tangentY: -4,
+    },
+    { x: 60, y: 30, pointFlags: 1, pressure: 0.75, pointOpacity: 0.5 },
+    { x: 80, y: 50, pointFlags: 2, tangentLen: 4, tangentX: -1 },
+  ], { brushStyleId, radius: 4, color: [42, 116, 198], opacity: 0.75, strokeUid: 0x24 });
+  const closed = makeVectorStrokeBinary([
+    { x: 100, y: 20, pointFlags: 1 },
+    { x: 140, y: 20, pointFlags: 1, pressure: 0.9995 },
+    { x: 120, y: 55, pointFlags: 1 },
+  ], { brushStyleId, strokeFlags: 0x0002, radius: 3, strokeUid: 0x25 });
+  const ruler = makeVectorStrokeBinary([{ x: 5, y: 5 }, { x: 25, y: 25 }]);
+  return makeVectorClip([
+    {
+      name: 'External curve', external: true, cacheScale: 100,
+      data: Buffer.concat([makeVectorStrokeBinary([], { strokeFlags: 0x0002, strokeUid: 0x23 }), curve]),
+    },
+    { name: 'Inline closed stroke', data: closed },
+    { name: 'Raster with ruler', data: ruler, ruler: true },
+  ], {
+    canvas: { CanvasWidth: 1.27, CanvasHeight: 1.016, CanvasUnit: 1, CanvasResolution: 600 },
+    brushStyles: [{ MainId: brushStyleId, SizeEffector: Buffer.from([0, 0, 0, 1, 0, 0, 0, 1]) }],
+  });
+}
+
+test('CLIP imports external and inline vector geometry, preserves its cache, and excludes ruler data', async () => {
+  const project = await unpackClipProject(vectorGeometryClip(), 'vector-geometry.clip');
+  const { width, height, dpi } = project.meta.canvas;
+  assert.deepEqual({ width, height, dpi }, { width: 300, height: 240, dpi: 600 });
+
+  const curveLayer = layerNamed(project, 'External curve');
+  assert.equal(curveLayer.layerType, 'vector');
+  const curveStrokes = project.vectorStrokes[curveLayer.id];
+  assert.equal(curveStrokes.length, 1, 'the empty record is skipped and decoding continues');
+  const [curve] = curveStrokes;
+  assert.equal(curve.id, `clip_vec_${curveLayer.id}_0_24`);
+  assert.equal(curve.layerId, curveLayer.id);
+  assert.equal(curve.color, '#2A74C6');
+  assert.equal(curve.opacity, 0.5625);
+  assert.equal(curve.baseWidth, 8);
+  assert.equal(curve.closed, false);
+  assert.deepEqual(curve.anchors, [
+    { x: 20, y: 30, pressure: 0.25, width: 2, cp2x: 26, cp2y: 30 },
+    { x: 40, y: 30, pressure: 0.5, width: 8, cp1x: 37, cp1y: 26, cp2x: 43, cp2y: 34 },
+    { x: 60, y: 30, pressure: 0.75, width: 6 },
+    { x: 80, y: 50, pressure: 1, width: 8, cp1x: 76, cp1y: 50 },
+  ]);
+  assert.deepEqual(curve.bounds, { minX: 17, minY: 20, maxX: 86, maxY: 56 });
+  const [curveTile] = await layerTiles(project, curveLayer.id);
+  assert.deepEqual(tilePixel(curveTile, 0, 0), [200, 50, 25, 255]);
+
+  const closedLayer = layerNamed(project, 'Inline closed stroke');
+  assert.equal(closedLayer.layerType, 'vector');
+  const closedStrokes = project.vectorStrokes[closedLayer.id];
+  assert.equal(closedStrokes.length, 1);
+  const [closed] = closedStrokes;
+  assert.equal(closed.closed, true);
+  assert.deepEqual(closed.anchors.map(({ x, y }) => [x, y]), [[100, 20], [140, 20], [120, 55], [100, 20]]);
+  assert.deepEqual(closed.anchors.at(-1), closed.anchors[0]);
+  assert.equal(closed.anchors[1].pressure, Math.fround(0.9995));
+  assert.equal(closed.anchors[1].width, 6 * Math.fround(0.9995), 'SizeEffector enables near-full pressure scaling');
+  assert.deepEqual(closed.bounds, { minX: 95, minY: 15, maxX: 145, maxY: 60 });
+
+  const raster = layerNamed(project, 'Raster with ruler');
+  assert.equal(raster.layerType, 'raster');
+  assert.equal(project.vectorStrokes[raster.id], undefined);
+  assert.deepEqual(project.clipImportSummary?.rasterizedFallback ?? [], []);
+});
+
+test('CLIP vector strokes support node edits, pinching, width changes, joins, and vector erasing', async () => {
+  const bytes = makeVectorClip([{
+    name: 'Editable strokes', external: true,
+    data: Buffer.concat([
+      makeVectorStrokeBinary([
+        { x: 20, y: 40 }, { x: 60, y: 40, pointFlags: 2, tangentLen: 10, tangentX: 1 }, { x: 100, y: 40 },
+      ], { strokeUid: 1 }),
+      makeVectorStrokeBinary([{ x: 102, y: 40 }, { x: 140, y: 40 }], { strokeUid: 2 }),
+      makeVectorStrokeBinary([{ x: 80, y: 12 }, { x: 80, y: 76 }], { strokeUid: 3 }),
+    ]),
+  }]);
+  const project = await unpackClipProject(bytes, 'vector-editing.clip');
+  const vectorLayer = layerNamed(project, 'Editable strokes');
+  assert.equal(vectorLayer.layerType, 'vector');
+  const [stroke, neighbor, crossing] = project.vectorStrokes[vectorLayer.id];
+  assert(stroke && neighbor && crossing);
+  const [start, middle, end] = stroke.anchors;
+
+  const moved = moveVectorAnchor(stroke, 1, { x: 64, y: 55 });
+  assert.deepEqual(moved.anchors[1], {
+    ...middle, x: 64, y: 55, cp1x: 54, cp1y: 55, cp2x: 74, cp2y: 55,
+  });
+  assert.deepEqual(moved.bounds, { minX: 16, minY: 36, maxX: 104, maxY: 59 });
+  const movedHandle = moveVectorAnchor(moved, 1, { x: 52, y: 62 }, 'cp1');
+  assert.deepEqual(movedHandle.anchors[1], { ...moved.anchors[1], cp1x: 52, cp1y: 62 });
+  assert.equal(movedHandle.bounds.maxY, 66);
+
+  const pinched = pinchVectorStroke(stroke, middle, { x: 0, y: 9 }, 15);
+  assert.deepEqual(pinched.anchors[1], { ...middle, y: 49, cp1y: 49, cp2y: 49 });
+  assert.deepEqual([pinched.anchors[0], pinched.anchors[2]], [start, end]);
+  assert.equal(pinched.bounds.maxY, 53);
+
+  const widened = adjustVectorStrokeWidth(stroke, middle, 15, 3);
+  assert.deepEqual(widened.anchors.map(anchor => anchor.width), [4, 7, 4]);
+  assert.equal(widened.bounds.maxY, 46);
+
+  const result = connectVectorStrokes([stroke, neighbor], { tolerance: 3 });
+  assert(result.joins >= 1);
+  assert.deepEqual(result.removedIds, [stroke.id, neighbor.id]);
+  assert.equal(result.strokes.length, 1);
+  assert.deepEqual(result.strokes[0].anchors.map(({ x, y }) => [x, y]), [[20, 40], [60, 40], [101, 40], [140, 40]]);
+
+  assert.equal(hitTestVectorStroke(stroke, 60, 40, 1), true);
+  assert.equal(hitTestVectorStroke(stroke, 60, 60, 1), false);
+  const pieces = eraseStrokePartial(stroke, 60, 40, 5);
+  assert.equal(pieces.length, 2);
+  assert.equal(pieces[0].anchors[0].x, start.x);
+  assert.equal(pieces[1].anchors.at(-1)?.x, end.x);
+  assert(Math.abs((pieces[0].anchors.at(-1)?.x ?? Infinity) - 53) < 1);
+  assert(Math.abs(pieces[1].anchors[0].x - 67) < 1);
+  assert(pieces.every(piece => !piece.closed && !hitTestVectorStroke(piece, 60, 40, 0)));
+
+  const trimmed = eraseStrokeToIntersection(stroke, [crossing], 30, 40, 2);
+  assert.equal(trimmed.length, 1);
+  // The eraser cuts at the sample immediately before the crossing.
+  const cut = trimmed[0].anchors[0];
+  assert(cut.x >= 72 && cut.x <= 80);
+  assert(Math.abs(cut.y - 40) < 1e-6);
+  assert.equal(trimmed[0].anchors.at(-1)?.x, end.x);
+  assert.equal(hitTestVectorStroke(trimmed[0], 30, 40, 2), false);
+  assert.equal(hitTestVectorStroke(trimmed[0], 95, 40, 2), true);
+});
+
+test('CLIP vector layers and stroke data survive a native Lumina save and reopen', async () => {
+  const project = await unpackClipProject(vectorGeometryClip(), 'vector-round-trip.clip');
+  const canvas: CanvasModel = {
+    ...project.meta.canvas,
+    ownerId: 'fixture-owner', accessMode: 'invite', inviteCode: null, roomPassHash: null, latestSeq: 0,
+    createdAt: project.meta.createdAt, updatedAt: project.meta.updatedAt,
+  };
+  const fastAccess = {
+    readLayerTiles: async (id: string) => (await project.layerTileProviders?.[id]?.()) ?? [],
+    readVectorStrokes: (id: string) => project.vectorStrokes[id],
+  };
+  const packed = await LuminaProjectEngine.packProject(canvas, project.layers, async () => [], undefined, fastAccess);
+  const reopened = await LuminaProjectEngine.unpackProject(packed.uint8);
+
+  for (const name of ['External curve', 'Inline closed stroke']) {
+    const vecLayer = layerNamed(project, name);
+    assert.equal(layerNamed(reopened, name).layerType, 'vector');
+    assert.deepEqual(reopened.vectorStrokes[vecLayer.id], project.vectorStrokes[vecLayer.id]);
+  }
+});
+
+test('CLIP falls back to the best render cache for unsupported, corrupt, and protected vectors', async () => {
+  const points = [{ x: 20, y: 30 }, { x: 60, y: 30 }];
+  const supported = makeVectorStrokeBinary(points);
+  const truncated = supported.subarray(0, -1);
+  const brushCases: { name: string; style: FixtureRow }[] = [
+    { name: 'Pattern tip', style: { PatternStyle: 1 } },
+    { name: 'Texture', style: { TexturePattern: 1 } },
+    { name: 'Watercolor', style: { UseWaterColor: 1 } },
+    { name: 'Spray', style: { SprayFlag: 1 } },
+    { name: 'Eraser composite mode', style: { CompositeMode: 27 } },
+  ];
+  const brushStyles = brushCases.map(({ style }, index) => ({ MainId: index + 1, ...style }));
+  const unsupportedLayers: VectorFixtureLayer[] = [
+    ...brushCases.map(({ name }, index) => ({ name, data: makeVectorStrokeBinary(points, { brushStyleId: index + 1 }) })),
+    { name: 'Balloon', fields: { VectorNormalBalloonIndex: 1 }, data: supported },
+    { name: 'Vector fill', fields: { VectorNormalFillIndex: 1 }, data: supported },
+    { name: 'Truncated vector', data: truncated },
+  ];
+  const uncached = { name: 'Truncated vector without cache', data: truncated };
+  const protectedLayer = { name: 'Protected vector', data: supported };
+
+  for (const cacheScale of [100, 50] as const) {
+    const withCache = unsupportedLayers.map(layer => ({ ...layer, cacheScale }));
+    const project = await unpackClipProject(makeVectorClip([...withCache, uncached], { brushStyles }));
+    const protectedProject = await unpackClipProject(makeVectorClip([{ ...protectedLayer, cacheScale }], {
+      canvas: { BrushStyleReadProtect070: 1 },
+    }));
+    const expectedPixel = cacheScale === 100 ? [200, 50, 25, 255] : [75, 180, 35, 255];
+
+    for (const [imported, fallbackLayers] of [[project, withCache], [protectedProject, [protectedLayer]]] as const) {
+      assert.deepEqual(imported.clipImportSummary?.rasterizedFallback, fallbackLayers.map(layer => layer.name));
+      for (const { name } of fallbackLayers) {
+        const layer = layerNamed(imported, name);
+        assert.equal(layer.layerType, 'raster', name);
+        assert.equal(imported.vectorStrokes[layer.id], undefined, name);
+        const [tile] = await layerTiles(imported, layer.id);
+        assert.deepEqual(tilePixel(tile, 0, 0), expectedPixel, name);
+      }
+    }
+
+    const blank = layerNamed(project, uncached.name);
+    assert.equal(blank.layerType, 'raster');
+    assert.equal(project.vectorStrokes[blank.id], undefined);
+    assert.equal(project.layerTileProviders?.[blank.id], undefined);
+    assert.deepEqual(project.clipImportSummary?.skipped, [`${uncached.name}（向量圖層無法解析且無預渲染快取）`]);
+  }
 });
