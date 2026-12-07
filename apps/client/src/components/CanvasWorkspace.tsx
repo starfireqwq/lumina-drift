@@ -9644,7 +9644,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
           {!isPhone && isBrushTool(currentTool) && (
             <button type="button" onClick={() => setIsBrushSettingsOpen(true)}
               className="mt-2 w-full rounded-lg border border-indigo-500/50 bg-indigo-600/20 px-2 py-1.5 text-xs font-semibold text-indigo-100 hover:bg-indigo-600/30">
-              筆刷詳細設定
+              {t.studio.brushDetailSettings}
             </button>
           )}
         </div>

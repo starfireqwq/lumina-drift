@@ -881,6 +881,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       width="2xl"
       flush
       bodyClassName="flex flex-col overflow-hidden"
+      closeOnEsc={!recordingActionId}
       onClose={onClose}
       footer={<button type="button" onClick={onClose} className={modalButton.secondary}>{t.common.close}</button>}
       toolbar={

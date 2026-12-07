@@ -1,5 +1,6 @@
 import React, { useId, useLayoutEffect, useRef } from 'react';
 import { X } from 'lucide-react';
+import { useI18n } from '../context/I18nContext';
 import { usePanelWindow } from './workspace/panelPopout';
 
 const WIDTHS = { sm: 'sm:max-w-sm', md: 'sm:max-w-md', lg: 'sm:max-w-xl', xl: 'sm:max-w-2xl', '2xl': 'sm:max-w-4xl' } as const;
@@ -44,6 +45,8 @@ interface AtelierModalProps {
   flush?: boolean;
   /** Replaces the default body overflow when the content manages its own scrolling. */
   bodyClassName?: string;
+  /** Esc closes the modal (default true; disable while a child owns Esc, e.g. shortcut recording). */
+  closeOnEsc?: boolean;
 }
 
 /**
@@ -52,8 +55,9 @@ interface AtelierModalProps {
  * Esc and a click on the backdrop close it.
  */
 export const AtelierModal: React.FC<AtelierModalProps> = ({
-  title, icon, subtitle, onClose, children, footer, toolbar, width = 'sm', tone = 'default', dialogKind, onSubmit, flush, bodyClassName,
+  title, icon, subtitle, onClose, children, footer, toolbar, width = 'sm', tone = 'default', dialogKind, onSubmit, flush, bodyClassName, closeOnEsc = true,
 }) => {
+  const { t } = useI18n();
   const titleId = useId();
   const panelRef = useRef<HTMLDivElement & HTMLFormElement>(null);
   const onCloseRef = useRef(onClose);
@@ -64,10 +68,10 @@ export const AtelierModal: React.FC<AtelierModalProps> = ({
   // also going on to the canvas.
   const win = usePanelWindow();
   useLayoutEffect(() => {
-    const stopListening = listenForAtelierModalEscape(win, () => onCloseRef.current(), Boolean(dialogKind));
     if (!panelRef.current?.contains(win.document.activeElement)) panelRef.current?.focus();
-    return stopListening;
-  }, [win, dialogKind]);
+    if (!closeOnEsc) return;
+    return listenForAtelierModalEscape(win, () => onCloseRef.current(), Boolean(dialogKind));
+  }, [win, dialogKind, closeOnEsc]);
   const panelClass = `atelier-modal flex outline-none max-h-[calc(100dvh-1rem)] w-full flex-col overflow-hidden rounded-b-none sm:max-h-[calc(100dvh-2rem)] sm:rounded-b-[14px] ${WIDTHS[width]}`;
   const content = (
     <>
@@ -79,7 +83,7 @@ export const AtelierModal: React.FC<AtelierModalProps> = ({
           </h2>
           {subtitle && <p className="mt-0.5 text-[11px] text-neutral-400">{subtitle}</p>}
         </div>
-        <button type="button" onClick={onClose} aria-label="關閉" className="atelier-icon-btn -mr-1 h-8 w-8 shrink-0"><X className="h-4 w-4" /></button>
+        <button type="button" onClick={onClose} aria-label={t.common.close} className="atelier-icon-btn -mr-1 h-8 w-8 shrink-0"><X className="h-4 w-4" /></button>
       </div>
       {toolbar}
       <div className={`min-h-0 flex-1 text-xs ${bodyClassName ?? 'overflow-y-auto overscroll-contain'} ${flush ? '' : 'px-5 py-4'}`}>{children}</div>
