@@ -1,6 +1,6 @@
 import {
   clampDpi, SqliteReader, tidyLayerModels,
-  type BlendMode, type LayerMeta, type LayerModel, type SqliteRow,
+  type BlendMode, type LayerMeta, type LayerModel, type SqliteRow, type VectorStroke,
 } from '@atelier/shared';
 import { externalIdFromSqliteValue, parseClipContainer, readClipExternalChunk } from './clipContainer';
 import {
@@ -8,6 +8,7 @@ import {
   type ClipDecodeTileOptions, type ClipOffscreenAttribute,
 } from './clipTileDecoder';
 import { decodeClipTimelines, normalizeClipUuidHex, type ClipAnimationTrackSchedule } from './clipTimelineDecoder';
+import { decodeClipVectorLayer } from './clipVectorDecoder';
 import { clampImportedCanvasDimensions } from './kraDecoder';
 import { LUMINA_APP_VERSION, LUMINA_SCHEMA_VERSION, type UnpackedLuminaProject } from './LuminaProjectEngine';
 import { projectIoWorkerClient } from './projectIoWorkerClient';
@@ -47,6 +48,16 @@ export function clipRgb32ToHex(rVal: unknown, gVal: unknown, bVal: unknown): str
   const b = clipChannel32ToByte(bVal);
   if (r === null || g === null || b === null) return null;
   return `#${[r, g, b].map(channel => channel.toString(16).padStart(2, '0')).join('').toUpperCase()}`;
+}
+
+function canvasDimensionToPx(value: number, unit: number, dpi: number): number {
+  switch (unit) {
+    case 1: return Math.round((value / 2.54) * dpi);
+    case 2: return Math.round((value / 25.4) * dpi);
+    case 3: return Math.round(value * dpi);
+    case 5: return Math.round((value / 72) * dpi);
+    default: return value;
+  }
 }
 
 function readClipLayerMeta(row: SqliteRow): LayerMeta {
@@ -120,12 +131,13 @@ export async function unpackClipProject(
   const canvasRow = db.readTable('Canvas', 1)[0];
   if (!canvasRow) throw new Error('此 .clip 檔案缺少畫布資料。');
 
-  const rawW = Number(canvasRow.CanvasWidth);
-  const rawH = Number(canvasRow.CanvasHeight);
+  const dpi = clampDpi(Number(canvasRow.CanvasResolution) || 300);
+  const canvasUnit = Number(canvasRow.CanvasUnit ?? 0);
+  const rawW = canvasDimensionToPx(Number(canvasRow.CanvasWidth), canvasUnit, dpi);
+  const rawH = canvasDimensionToPx(Number(canvasRow.CanvasHeight), canvasUnit, dpi);
   const { width, height, scale } = clampImportedCanvasDimensions(rawW, rawH);
   const sourceWidth = rawW > 0 && Number.isFinite(rawW) ? rawW : width / scale;
   const sourceHeight = rawH > 0 && Number.isFinite(rawH) ? rawH : height / scale;
-  const dpi = clampDpi(Number(canvasRow.CanvasResolution) || 300);
   const rootFolderId = Number(canvasRow.CanvasRootFolder);
   const timeline = await decodeClipTimelines(db, container);
   signal?.throwIfAborted();
@@ -140,6 +152,10 @@ export async function unpackClipProject(
   const mipmapByMainId = indexByMainId('Mipmap');
   const mipmapInfoByMainId = indexByMainId('MipmapInfo');
   const offscreenByMainId = indexByMainId('Offscreen');
+  const vectorListByMainId = indexByMainId('VectorObjectList');
+  const brushStyleByMainId = indexByMainId('BrushStyle');
+  const brushStyleProtected = Number(canvasRow.BrushStyleReadProtect070 ?? 0) > 0;
+  const rulerVectorIds = new Set<number>();
   const layerIds3D = new Set<number>();
   for (const table of ['Manager3DOd', 'DessinDollInfo']) {
     for (const row of db.readTable(table, Number.MAX_SAFE_INTEGER)) {
@@ -149,6 +165,14 @@ export async function unpackClipProject(
   }
   for (const [id, row] of layerByMainId) {
     if (Number(row.Manager3DOd) > 0 || Number(row.HasNewDessindoll) > 0) layerIds3D.add(id);
+    const rulerVectorId = Number(row.RulerVectorIndex);
+    if (rulerVectorId > 0) rulerVectorIds.add(rulerVectorId);
+  }
+  const vectorListByLayerId = new Map<number, SqliteRow>();
+  for (const [id, row] of vectorListByMainId) {
+    if (rulerVectorIds.has(id)) continue;
+    const layerId = Number(row.LayerId);
+    if (layerId > 0 && !vectorListByLayerId.has(layerId)) vectorListByLayerId.set(layerId, row);
   }
 
   function readOffscreen(id: number, scaleToCanvas: boolean): ClipOffscreenCache | null {
@@ -206,6 +230,7 @@ export async function unpackClipProject(
   const title = (fileName?.split(/[/\\]/).pop()?.replace(/\.clip$/i, '').trim() || '匯入的 CLIP').slice(0, 64);
   const layers: LayerModel[] = [];
   const layerTileProviders: NonNullable<UnpackedLuminaProject['layerTileProviders']> = Object.create(null);
+  const vectorStrokes: Record<string, VectorStroke[]> = {};
   const visitedLayers = new Set<number>([rootFolderId]);
   let bgColor = '#FFFFFF';
   let nextLayerId = 0;
@@ -355,9 +380,35 @@ export async function unpackClipProject(
       const offsetY = (Number(row.LayerOffsetY) || 0) + (Number(row.LayerRenderOffscrOffsetY) || 0);
       if (layerIds3D.has(mainId)) {
         register3dLayer(layer, cache, offsetX, offsetY);
-      } else if (cache) {
-        layerTileProviders[layer.id] = () => decodeCache(cache, { offsetX, offsetY });
-        if (layerType !== 0 && layerType !== 1 && layerType !== 256) summary.rasterizedFallback.push(name);
+      } else {
+        if (cache) layerTileProviders[layer.id] = () => decodeCache(cache, { offsetX, offsetY });
+
+        const vectorStrokeIndex = Number(row.VectorNormalStrokeIndex ?? 0);
+        const vectorFillIndex = Number(row.VectorNormalFillIndex ?? 0);
+        const vectorBalloonIndex = Number(row.VectorNormalBalloonIndex ?? 0);
+        const hasUnsupportedLayerVectorFeature = vectorFillIndex > 0 || vectorBalloonIndex > 0;
+        const fallbackVectorRow = !(vectorStrokeIndex > 0) && !(Number(row.RulerVectorIndex ?? 0) > 0)
+          ? vectorListByLayerId.get(mainId)
+          : undefined;
+        const isVectorLayer = vectorStrokeIndex > 0 || hasUnsupportedLayerVectorFeature
+          || Number(row.VectorNormalType ?? 0) > 0 || layerType === 2 || Boolean(fallbackVectorRow);
+        if (isVectorLayer) {
+          const vectorListRow = vectorStrokeIndex > 0 ? vectorListByMainId.get(vectorStrokeIndex) : fallbackVectorRow;
+          const decoded = decodeClipVectorLayer(container, vectorListRow, {
+            layerId: layer.id, scale, offsetX, offsetY, createdAt: now,
+            brushStylesByMainId: brushStyleByMainId, brushStyleProtected, hasUnsupportedLayerVectorFeature,
+          });
+          if (decoded.ok) {
+            layer.layerType = 'vector';
+            vectorStrokes[layer.id] = decoded.strokes;
+          } else if (cache) {
+            summary.rasterizedFallback.push(name);
+          } else {
+            summary.skipped.push(`${name}（向量圖層無法解析且無預渲染快取）`);
+          }
+        } else if (cache && layerType !== 0 && layerType !== 1 && layerType !== 256) {
+          summary.rasterizedFallback.push(name);
+        }
       }
     }
 
@@ -390,7 +441,7 @@ export async function unpackClipProject(
     layers: tidied,
     layerPngDataUrls: {},
     layerTileProviders,
-    vectorStrokes: {},
+    vectorStrokes,
     previewDataUrl,
     filePath: undefined,
     ...(summary.converted3d.length || summary.rasterizedFallback.length || summary.skipped.length
