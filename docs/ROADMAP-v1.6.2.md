@@ -22,7 +22,7 @@
 | 階段 | 優先級 | 核心主題 | 目標版本 | 狀態 | 備註／實測基準 |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | **Phase 0** | **P0 工程底座** | GitHub Actions 自動化 CI 測試矩陣（PR/Push 全倉回歸）＋ Linux 桌面正式發行打包管線（`AppImage` / `.deb`） | `v1.6.2` | `已完成` | `.github/workflows/ci.yml`（`0dc186c`）與 `linux-packages.yml`（`6c8b98a`）均於 GitHub Actions 綠燈通過 |
-| **Phase 1** | **P0 互通深化** | `.clip` 進階軌道（2D 攝影機／音軌資訊／多時間軸）與 `clipImportSummary` 四語系化 ＋ `.svg` 向量圖層雙向讀寫 | `v1.6.2` | `待開始` | 串接 `clipTimelineDecoder.ts`、`VectorEngine.ts`、`ExportEngine.ts` |
+| **Phase 1** | **P0 互通深化** | `.clip` 進階軌道（2D 攝影機／音軌資訊／多時間軸）與 `clipImportSummary` 四語系化 ＋ `.svg` 向量圖層雙向讀寫 | `v1.6.2` | `已完成` | `.clip` 多時間軸／2D 攝影機／音軌與四語系摘要（`b286c22`）＋ `.svg` 向量雙向編解碼（`783c94e`）已實測通過 |
 | **Phase 2** | **P0 生態互通** | `.ora`（OpenRaster）完整雙向讀寫 ＋ `.procreate` 潔淨室唯讀專案匯入 ＋ 批次專案遷移支援全格式 | `v1.6.2` | `待開始` | 接入 `ExternalProjectImporter.ts`、`projectFileFormat.ts`、`batchProjectMigrator.ts` |
 | **Phase 3** | **P1 效率工作流** | 全域快速指令列（Command Palette `Ctrl+K`）＋ 自動動作（Auto Action）步驟擴充與多檔／多圖層批次套用 | `v1.6.2` | `待開始` | 串接 `ActionRecorder.ts`、`autoActionHost.ts`、`filterRegistry.ts`、`CanvasBusyLock` |
 | **Phase 4** | **P1 體質與發布** | `CanvasWorkspace.tsx` / `LayerManager.ts` 漸進式拆解與繪圖期 Re-render 檢核、隔離式 Electron 煙霧測試與 `v1.6.2` 全平台發布 | `v1.6.2` | `待開始` | 涵蓋 Windows / macOS / Linux / Android / Web 全平台資產 |
@@ -59,13 +59,13 @@
 > **現況基準**：`v1.6.1` 已完成 `.clip` 圖層樹／色標／3D 轉點陣／賽璐珞時間軸與向量筆畫匯入，但 [clipProjectImporter.ts](../apps/client/src/engine/clipProjectImporter.ts) 與 [clipTimelineDecoder.ts](../apps/client/src/engine/clipTimelineDecoder.ts) 尚略過多時間軸切換、2D 攝影機軌道與音訊軌道資訊，且 `summary.skipped` 部分文字為硬編碼中文；現有 [VectorEngine.ts](../apps/client/src/engine/VectorEngine.ts) 已具備完整 `VectorStroke[]` 模型，但尚缺標準 `.svg` 雙向讀寫。
 
 #### 任務清單
-- [ ] **1.1 `.clip` 匯入摘要四語系結構化與進階軌道強化**
+- [x] **1.1 `.clip` 匯入摘要四語系結構化與進階軌道強化**
   - 將 `clipImportSummary` 內原硬編碼中文摘要項目改為結構化代碼／參數，由四語系翻譯表（`zh-TW` / `zh-CN` / `en-US` / `ja-JP`）渲染，確保所有語系顯示一致。
   - 擴充 `clipTimelineDecoder.ts` 與 `clipProjectImporter.ts`：
     - 支援解析 `.clip` 內多組 `TimeLine` 清單（提供主時間軸自動選擇與多時間軸檢視／選擇提示）。
     - 解析 `.clip` 2D 攝影機資料夾軌道（`Camera` 平移／縮放／旋轉關鍵影格）並映射至 Lumina Drift 既有 2D 攝影機軌道（`AnimationEngine`）。
     - 安全辨識 `.clip` 音訊軌道起訖幀與中繼資訊（無法直接提取的外部參考音檔以四語系摘要明確提示，不報錯）。
-- [ ] **1.2 `.svg` 向量圖層雙向編解碼（`svgVectorCodec.ts`）**
+- [x] **1.2 `.svg` 向量圖層雙向編解碼（`svgVectorCodec.ts`）**
   - **SVG 匯入（`.svg` → `VectorStroke[]` 向量圖層）**：
     - 安全解析純 XML/SVG（無外部實體與腳本執行，控管最大節點／路徑數防 DoS）。
     - 支援 `viewBox` / `width` / `height`、巢狀 `<g>` 分組與 `transform` 矩陣合成、`stroke` / `stroke-width` / `stroke-opacity` / `opacity`、`M/L/H/V/C/S/Q/T/A/Z` 路徑指令以及 `<line>` / `<polyline>` / `<polygon>` / `<rect>` / `<circle>` / `<ellipse>` 幾何圖形轉換為可編輯 `VectorStroke[]`。
@@ -73,7 +73,7 @@
   - **SVG 匯出（`VectorStroke[]` → 標準 SVG 1.1）**：
     - 支援從目前向量圖層或全部可見向量圖層匯出標準 `.svg`，保留圖層／資料夾 `<g>` 階層、名稱、不透明度、顏色與貝茲曲線；提供「中心線（定寬／平均線寬）」與「變寬輪廓（保留筆壓粗細）」兩種輸出模式。
   - 接入 [ExternalProjectImporter.ts](../apps/client/src/engine/ExternalProjectImporter.ts)、[ExportEngine.ts](../apps/client/src/engine/ExportEngine.ts)、[projectFileFormat.ts](../apps/client/src/utils/projectFileFormat.ts)、`App.tsx`、Electron 原生開／存檔篩選器與 Android `ProjectFiles.java`。
-- [ ] **1.3 Phase 1 測試與建置驗收**
+- [x] **1.3 Phase 1 測試與建置驗收**
   - 擴充 `clip-project-import.test.mts`（覆蓋四語系結構化摘要、多時間軸與 2D 攝影機軌道解析）與新增 `svg-vector-codec.test.mts`（覆蓋基本形狀、路徑指令、群組變換、雙模式匯出、round-trip 與向量編輯工具相容性）。
   - 通過 `pnpm -r build`、`i18n-coverage.check.ts`、`ui-logic.check.ts`、`pnpm --filter @atelier/server test`。
 
@@ -160,3 +160,13 @@
   - **0.3 驗證結果**：
     - 本地全量驗收通過：`node --check bundle-server.mjs`、YAML/JSON5 驗證、`pnpm -r build`、`tsc -p tsconfig.electron.json --noEmit`、`pnpm --filter @atelier/client bundle:server`（Windows `win32-x64` 無回歸）、客戶端單元測試 58 檔 461/461、`i18n-coverage.check.ts`、`ui-logic.check.ts`、`@atelier/server` 全部 25 組後端測試。
     - GitHub Actions 實測綠燈：`CI`（Run `#47884826557`，2m3s）與 `Linux packages`（Run `#47884826488`，3m21s）一次全數通過。
+- **2026-12-08（Phase 1 完成：`b286c22`、`783c94e`）**：
+  - **1.1（`b286c22`）**：
+    - 將 `ClipImportSummary` 與 `ClipTimelineDecodeResult.skippedTracks` 全面結構化（移除硬編碼中文），新增四語系格式化器與批次轉檔 note 編解碼，於 `App.tsx` 與 `BatchMigrateModal.tsx` 統一依 `zh-TW` / `zh-CN` / `en-US` / `ja-JP` 渲染。
+    - 擴充 `clipTimelineDecoder.ts` 與 `clipProjectImporter.ts`：支援多組 `TimeLine` 鏈結解析、主時間軸自動選擇與 `timelineIndex`/`timelineId` 切換、2D 攝影機軌道（平移／縮放／變焦／旋轉角度轉弧度／緩動）映射至 `meta.camera` + `meta.keyframes`，以及安全辨識音訊軌道起訖幀／去路徑檔名並建置 `meta.audio` 與外部音檔四語系重連提示。
+  - **1.2（`783c94e`）**：
+    - 新增潔淨室純 TS 模組 [svgVectorCodec.ts](../apps/client/src/engine/svgVectorCodec.ts)：禁止 `<!ENTITY`（防 XXE / Billion Laughs）、剝離 `<script>`／`<foreignObject>`／`on*`／外部 URL、控管位元組／節點／深度／筆畫上限；支援 `viewBox`／尺寸單位、巢狀 `<g>` 與複合 2D `transform`、樣式繼承、`M/L/H/V/C/S/Q/T/A/Z` 全路徑指令與 6 種幾何圖形轉可編輯 `VectorStroke[]`、未支援特效結構化四語系摘要與可選點陣參考底層；提供標準 SVG 1.1 雙模式（`centerline` 中心線與 `outline` 變寬筆壓輪廓）與雙範圍（`all_visible` / `active_layer`）匯出。
+    - 完整接入 `ExternalProjectImporter.ts`、`ExportEngine.ts`、`ExportModal.tsx`、`batchExport.ts`、`exportPresets.ts`、`projectFileFormat.ts`、`LuminaProjectEngine.ts`、`App.tsx`、四語系翻譯表、Electron 原生開／存檔篩選器（`electron/main.ts`）與 Android `ProjectFiles.java`。
+  - **1.3 驗證結果**：
+    - 擴充 `clip-project-import.test.mts` 並新增 `svg-vector-codec.test.mts`（20 項，涵蓋安全護欄、基本圖形、全路徑指令、群組變換、雙模式匯出、round-trip、共享向量編輯工具相容性、跨模組自動偵測與四語系渲染）。
+    - 本地全量驗收通過：`pnpm -r build`、`tsc -p tsconfig.electron.json --noEmit`、全倉客戶端單元測試（59 檔 485/485 通過，0 失敗）、`i18n-coverage.check.ts`（四語系 3736 鍵完全對齊）、`ui-logic.check.ts` 與 `pnpm --filter @atelier/server test` 全數通過。
