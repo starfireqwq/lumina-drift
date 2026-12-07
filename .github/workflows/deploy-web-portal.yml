@@ -1,10 +1,9 @@
 name: Deploy Static Web Portal (GitHub Pages)
 
 on:
+  # Deployed manually from `main` after release (the `github-pages` environment
+  # restricts deployments to `main`, so `push.tags` would fail branch protection).
   workflow_dispatch:
-  push:
-    tags:
-      - 'v*'
 
 permissions:
   contents: read
