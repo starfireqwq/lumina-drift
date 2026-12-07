@@ -98,11 +98,32 @@ const sqlitePkgDir = path.dirname(
 const argonPkgDir = path.dirname(
   findFile(pnpmDir, (f, n) => n === 'package.json' && f.includes('@node-rs+argon2@') && f.endsWith(path.join('@node-rs', 'argon2', 'package.json')))
 );
-const argonNativeName = `argon2-${process.platform}-${process.arch}${process.platform === 'win32' ? '-msvc' : ''}`;
-const argonNativeManifest = findFile(pnpmDir, (f, n) => n === 'package.json' &&
-  f.endsWith(path.join('@node-rs', argonNativeName, 'package.json')));
-if (!argonNativeManifest) throw new Error(`Missing @node-rs/${argonNativeName}. Install dependencies on the build platform first.`);
-const argonNativeDir = path.dirname(argonNativeManifest);
+let argonNativeCandidates;
+switch (process.platform) {
+  case 'win32':
+    argonNativeCandidates = [`argon2-win32-${process.arch}-msvc`];
+    break;
+  case 'darwin':
+    argonNativeCandidates = [`argon2-darwin-${process.arch}`];
+    break;
+  case 'linux':
+    argonNativeCandidates = process.arch === 'arm'
+      ? ['argon2-linux-arm-gnueabihf']
+      : [`argon2-linux-${process.arch}-gnu`, `argon2-linux-${process.arch}-musl`];
+    break;
+  default:
+    argonNativeCandidates = [`argon2-${process.platform}-${process.arch}`];
+}
+const argonNativePackages = new Map();
+for (const nativeName of argonNativeCandidates) {
+  const manifest = findFile(pnpmDir, (f, n) => n === 'package.json' &&
+    f.endsWith(path.join('@node-rs', nativeName, 'package.json')));
+  if (manifest) argonNativePackages.set(nativeName, path.dirname(manifest));
+}
+if (!argonNativePackages.size) {
+  const expected = argonNativeCandidates.map((name) => `@node-rs/${name}`).join(', ');
+  throw new Error(`Missing Argon2 native packages. Expected at least one of: ${expected}. Install dependencies on the build platform first.`);
+}
 
 const nmDir = path.join(outServerDir, 'node_modules');
 const outSqliteDir = path.join(nmDir, 'better-sqlite3');
@@ -112,8 +133,13 @@ for (const stale of ['build', 'node_modules', 'prebuilds']) {
 copyDirSync(path.join(sqlitePkgDir, 'lib'), path.join(outSqliteDir, 'lib'));
 fs.copyFileSync(path.join(sqlitePkgDir, 'package.json'), path.join(outSqliteDir, 'package.json'));
 
-copyDirSync(argonPkgDir, path.join(nmDir, '@node-rs/argon2'));
-copyDirSync(argonNativeDir, path.join(nmDir, '@node-rs', argonNativeName));
+const outArgonScope = path.join(nmDir, '@node-rs');
+fs.rmSync(outArgonScope, { recursive: true, force: true });
+copyDirSync(argonPkgDir, path.join(outArgonScope, 'argon2'));
+for (const [nativeName, nativeDir] of argonNativePackages) {
+  copyDirSync(nativeDir, path.join(outArgonScope, nativeName));
+}
+console.log(`[bundle-server] Copied native package(s): ${Array.from(argonNativePackages.keys(), (name) => `@node-rs/${name}`).join(', ')}`);
 
 // 3. Copy ABI-independent N-API prebuild(s) from better-sqlite3 >= 13 (or fallback cleanly if missing)
 const sqlitePrebuildsSrc = path.join(sqlitePkgDir, 'prebuilds');
@@ -147,7 +173,7 @@ if (fs.existsSync(rootCloudflared) && !fs.existsSync(destCloudflared)) {
 
 function downloadBuffer(url) {
   return new Promise((resolve, reject) => {
-    https.get(url, (res) => {
+    const req = https.get(url, (res) => {
       if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
         return downloadBuffer(res.headers.location).then(resolve, reject);
       }
@@ -159,6 +185,7 @@ function downloadBuffer(url) {
       res.on('end', () => resolve(Buffer.concat(chunks)));
       res.on('error', reject);
     }).on('error', reject);
+    req.setTimeout(20_000, () => req.destroy(new Error(`Download timed out after 20 seconds: ${url}`)));
   });
 }
 
@@ -185,6 +212,27 @@ if (process.platform === 'darwin') {
   const executable = extractTarFile(zlib.gunzipSync(tunnelArchive), 'cloudflared');
   if (!executable) throw new Error('cloudflared was not found in the macOS archive.');
   fs.writeFileSync(tunnelBinary, executable, { mode: 0o755 });
+} else if (process.platform === 'linux') {
+  const tunnelBinary = path.resolve(__dirname, '../resources/cloudflared');
+  const localCloudflared = path.join(rootDir, 'cloudflared');
+  if (fs.existsSync(localCloudflared) && !fs.existsSync(tunnelBinary)) {
+    fs.copyFileSync(localCloudflared, tunnelBinary);
+    fs.chmodSync(tunnelBinary, 0o755);
+    console.log('[bundle-server] Copied cloudflared to resources/cloudflared');
+  } else if (!fs.existsSync(tunnelBinary) && process.env.LUMINA_SKIP_CLOUDFLARED_DOWNLOAD !== '1') {
+    const cfArch = { x64: 'amd64', arm64: 'arm64' }[process.arch];
+    try {
+      if (!cfArch) throw new Error(`Unsupported architecture: ${process.arch}`);
+      const buf = await downloadBuffer(`https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-${cfArch}`);
+      if (!(buf.length > 4 && buf[0] === 0x7f && buf[1] === 0x45 && buf[2] === 0x4c && buf[3] === 0x46)) {
+        throw new Error('Downloaded cloudflared is not an ELF executable.');
+      }
+      fs.writeFileSync(tunnelBinary, buf, { mode: 0o755 });
+      console.log('[bundle-server] Downloaded Linux cloudflared to resources/cloudflared');
+    } catch (err) {
+      console.warn(`[bundle-server] Skipped optional Linux cloudflared bundling: ${err.message}`);
+    }
+  }
 }
 
 console.log('[bundle-server] Embedded server bundle ready in apps/client/resources/server!');

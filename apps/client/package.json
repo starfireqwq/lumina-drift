@@ -5,6 +5,8 @@
   "type": "module",
   "private": true,
   "description": "AtelierSync Electron + Vite + React desktop client",
+  "homepage": "https://github.com/starfireqwq/lumina-drift",
+  "author": "starfireqwq <starfireqwq@users.noreply.github.com>",
   "main": "dist-electron/main.js",
   "scripts": {
     "dev": "vite",

@@ -1,0 +1,147 @@
+name: Linux packages
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_ref:
+        description: Git tag or commit to package (defaults to this workflow's commit)
+        required: false
+        type: string
+  push:
+    tags: ['v*']
+    branches: [main]
+    paths:
+      - '.github/workflows/linux-packages.yml'
+      - 'apps/client/scripts/bundle-server.mjs'
+      - 'apps/client/electron-builder.json5'
+      - 'apps/client/package.json'
+      - 'apps/client/resources/icon-source.png'
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    name: Linux x64
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: write # only used by the release step, which runs for version tags
+    concurrency:
+      group: linux-${{ github.ref }}-x64
+      cancel-in-progress: false
+    env:
+      EXPECTED_ARCH: x64
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ inputs.source_ref || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - name: Install workspace
+        run: |
+          test "$(node -p process.arch)" = "$EXPECTED_ARCH"
+          npm install --global pnpm@12.18.0
+          pnpm install --frozen-lockfile
+      - name: Build Linux packages
+        run: |
+          pnpm --filter @atelier/shared build
+          pnpm --filter @atelier/client build:electron
+          pnpm --filter @atelier/client exec electron-builder --linux AppImage deb --x64 --publish never --config.npmRebuild=false
+      - name: Verify packages and native addons
+        timeout-minutes: 4
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          appimages=(apps/client/release/*-Linux-*-x86_64.AppImage)
+          deb_packages=(apps/client/release/*-Linux-*-amd64.deb)
+          if [[ ${#appimages[@]} -ne 1 || ${#deb_packages[@]} -ne 1 ]]; then
+            echo "Expected one x86_64 AppImage and one amd64 .deb, found ${#appimages[@]} and ${#deb_packages[@]}." >&2
+            exit 1
+          fi
+          appimage="$(realpath "${appimages[0]}")"
+          deb_pkg="${deb_packages[0]}"
+          work_dir="$(mktemp -d "${RUNNER_TEMP}/lumina-linux.XXXXXX")"
+
+          dpkg-deb -I "$deb_pkg"
+          deb_contents="$(dpkg-deb -c "$deb_pkg")"
+          for entry in '.desktop' 'mime/packages/' 'resources/app.asar' 'resources/server/dist/server.js'; do
+            if ! grep -Fq "$entry" <<< "$deb_contents"; then
+              echo "Missing $entry in $deb_pkg." >&2
+              exit 1
+            fi
+          done
+
+          verify_native_addons() (
+            local executable="$1" resources="$2" profile_root="$3"
+            test -x "$executable"
+            test -s "$resources/app.asar"
+            test -s "$resources/server/dist/server.js"
+            test -s "$resources/server/node_modules/better-sqlite3/prebuilds/linux-x64.node"
+            test -d "$resources/server/node_modules/@node-rs/argon2-linux-x64-gnu"
+
+            export APPDATA="$profile_root/roaming" LOCALAPPDATA="$profile_root/local"
+            export XDG_CONFIG_HOME="$profile_root/config" XDG_CACHE_HOME="$profile_root/cache"
+            export LUMINA_RESOURCES="$resources" LUMINA_PROFILE="$profile_root/profile"
+            mkdir -p "$APPDATA" "$LOCALAPPDATA" "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME" "$LUMINA_PROFILE"
+            ELECTRON_RUN_AS_NODE=1 "$executable" -e '
+              const assert = require("node:assert/strict");
+              const path = require("node:path");
+              const { createRequire } = require("node:module");
+              const load = createRequire(path.join(process.env.LUMINA_RESOURCES, "server/dist/server.js"));
+              const Database = load("better-sqlite3");
+              const argon2 = load("@node-rs/argon2");
+              const db = new Database(":memory:");
+              assert.equal(db.prepare("SELECT 1 AS value").get().value, 1);
+              db.close();
+              assert.ok(argon2.verifySync(argon2.hashSync("package-smoke-test"), "package-smoke-test"));
+              console.log("SQLite and Argon2 loaded inside Electron:", process.arch);
+            ' -- --user-data-dir="$LUMINA_PROFILE"
+
+            if [[ -e "$resources/cloudflared" ]]; then
+              test -x "$resources/cloudflared"
+              "$resources/cloudflared" --version
+            else
+              echo "Optional cloudflared is absent from $resources."
+            fi
+          )
+
+          mkdir -p "$work_dir/appimage"
+          chmod +x "$appimage"
+          (cd "$work_dir/appimage" && "$appimage" --appimage-extract >/dev/null)
+          app_root="$work_dir/appimage/squashfs-root"
+          verify_native_addons "$app_root/lumina-drift-paint" "$app_root/resources" "$work_dir/appimage-data"
+
+          dpkg-deb -x "$deb_pkg" "$work_dir/deb"
+          deb_app="$work_dir/deb/opt/Lumina-Drift-Paint"
+          verify_native_addons "$deb_app/lumina-drift-paint" "$deb_app/resources" "$work_dir/deb-data"
+
+          cd apps/client/release
+          sha256sum "$(basename "$appimage")" "$(basename "$deb_pkg")" > SHA256SUMS-Linux-x64.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: lumina-drift-linux-x64
+          path: |
+            apps/client/release/*-Linux-*-x86_64.AppImage
+            apps/client/release/*-Linux-*-amd64.deb
+            apps/client/release/SHA256SUMS-Linux-x64.txt
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+      - name: Attach to the GitHub release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          # Another packaging job may create the draft first.
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 \
+            || gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft --verify-tag --title "Lumina Drift Paint ${TAG#v}" --notes "" \
+            || gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null
+          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber \
+            apps/client/release/*-Linux-*-x86_64.AppImage \
+            apps/client/release/*-Linux-*-amd64.deb

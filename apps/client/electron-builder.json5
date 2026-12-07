@@ -31,6 +31,7 @@
   fileAssociations: [
     {
       ext: "lumina",
+      mimeType: "application/x-lumina-project",
       name: "Lumina Drift Project",
       description: "Lumina Drift Artwork Project (.lumina)",
       role: "Editor",
@@ -76,8 +77,24 @@
     artifactName: "${productName}-Mac-${version}-${arch}.${ext}"
   },
   linux: {
-    target: ["AppImage", "tar.gz"],
+    icon: "resources/icon-source.png",
+    executableName: "lumina-drift-paint",
+    maintainer: "starfireqwq <starfireqwq@users.noreply.github.com>",
+    extraResources: [{ from: "resources", to: ".", filter: ["cloudflared"] }],
+    target: [
+      { target: "AppImage", arch: ["x64"] },
+      { target: "deb", arch: ["x64"] }
+    ],
     category: "Graphics",
-    artifactName: "${productName}-Linux-${version}.${ext}"
+    artifactName: "${productName}-Linux-${version}-${arch}.${ext}",
+    desktop: {
+      entry: {
+        Name: "Lumina Drift Paint",
+        Comment: "Multi-user collaborative digital painting studio"
+      }
+    }
+  },
+  deb: {
+    packageName: "lumina-drift-paint"
   }
 }
