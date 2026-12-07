@@ -2,6 +2,7 @@ import { colorDistanceRgba, expandSelectionMask, type Point2D } from '@atelier/s
 import type { Rect } from './LayerManager';
 
 const SIDE = 256;
+export const TILE_SIDE = SIDE;
 const TILE_PIXELS = SIDE * SIDE;
 const bit = (data: Uint8Array, index: number) => data[index >> 3] & (1 << (index & 7));
 const mark = (data: Uint8Array, index: number) => { data[index >> 3] |= 1 << (index & 7); };
@@ -127,6 +128,23 @@ export async function tiledBucketFill(
     if (count === width * height) break;
   }
   if (!count || !current()) return null;
+  return buildTiledMask(width, height, tiles, count, bounds, expand, wrap);
+}
+
+/**
+ * The result of a tiled fill: one bitset per 256 px tile (bit = pixel filled), how many pixels are
+ * set, and their bounds. Masks for any rect are cut from it on demand, grown by `expand` px.
+ */
+export function buildTiledMask(
+  width: number, height: number, tiles: Map<number, Uint8Array>, count: number,
+  bounds: { minX: number; minY: number; maxX: number; maxY: number }, expand: number, wrap: boolean,
+) {
+  const cols = Math.ceil(width / SIDE);
+  const keyAt = (x: number, y: number) => Math.floor(y / SIDE) * cols + Math.floor(x / SIDE);
+  const localAt = (x: number, y: number) => (y % SIDE) * SIDE + x % SIDE;
+  const wrapX = (x: number) => ((x % width) + width) % width;
+  const wrapY = (y: number) => ((y % height) + height) % height;
+  const inBounds = (x: number, y: number) => x >= 0 && y >= 0 && x < width && y < height;
   const radius = Math.min(32, Math.max(0, Math.round(expand)));
   const coversCanvas = count === width * height;
   const maskFor = (rect: Rect) => {

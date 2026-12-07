@@ -12,6 +12,7 @@ import {
 } from '@atelier/shared';
 import { applyColorOutline, type OutlineSettings } from '../../../engine/colorOutline';
 import { tiledBucketFill } from '../../../engine/tiledBucketFill';
+import { tiledGapClosedFill } from '../../../engine/tiledGapClosingFill';
 import {
   computeBucketMaskOffload,
   computePaintUnfilledOffload,
@@ -583,7 +584,13 @@ export function useFillTools(ctx: ToolContext) {
       const current = () => layerManagerRef.current === lm && lm.getLayerItem(layerId) === activeItem &&
         version === referenceVersion();
       if (tiled) {
-        const fill = await tiledBucketFill(W, H, seeds, tolerance, bucketExpand, wrap, async (rect) => (await read([rect]))[0], current);
+        const readOne = async (rect: { x: number; y: number; w: number; h: number }) => (await read([rect]))[0];
+        // ColorDrop gap closing a tile at a time; falls back to the plain fill (thin strip, seamless tiling)
+        const gapFill = extra.gap && extra.gap > 0 && !wrap
+          ? await tiledGapClosedFill(W, H, seeds, tolerance, extra.gap, bucketExpand, readOne, current)
+          : null;
+        if (!current()) return null;
+        const fill = gapFill ?? await tiledBucketFill(W, H, seeds, tolerance, bucketExpand, wrap, readOne, current);
         if (!fill || !current()) return null;
         bounds = fill.bounds;
         if (!fill.coversCanvas) tiledMask = fill;
