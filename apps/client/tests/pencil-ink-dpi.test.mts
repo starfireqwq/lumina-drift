@@ -312,6 +312,10 @@ test('A1 MipmapView & LayerManager WebGL2 contract configures sharp resampler, s
     // prepareView checks isContextLost(): recovery service (e2a3adc) + live GL context (cdf976c)
     contextRecovery: new LayerContextRecovery(),
     renderer: mockRenderer,
+    // prepareView asks the sandwich cache about the large-canvas navigation draft (split out in 2ea2e0a)
+    sandwichCache: { isNavigationDraftActiveRaw: () => false, isNavigationDraftActive: () => false },
+    canvasWidth: 1200,
+    canvasHeight: 900,
   });
 
   manager.prepareView(0.5);

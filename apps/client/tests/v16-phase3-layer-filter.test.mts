@@ -169,6 +169,8 @@ test('LayerPanel wires the search bar, the shortcut toggle and the drag lock', (
   assert.match(src, /data-testid="layer-search-bar"/);
   assert.match(src, /filterResult\.visibleIds\.has\(layer\.id\)/);
   const workspace = readFileSync(fileURLToPath(new URL('../src/components/CanvasWorkspace.tsx', import.meta.url)), 'utf8');
-  assert.match(workspace, /getComboForAction\('action_layer_search'\)/);
+  assert.match(workspace, /openLayerSearch: \(\) => \{[\s\S]{0,200}setLayerSearchSignal\(/);
+  const keys = readFileSync(fileURLToPath(new URL('../src/components/workspace/useWorkspaceKeyboardShortcuts.ts', import.meta.url)), 'utf8');
+  assert.match(keys, /getComboForAction\('action_layer_search'\)[\s\S]{0,160}openLayerSearch\(\)/);
   assert.match(workspace, /searchToggleSignal=\{layerSearchSignal\}/);
 });

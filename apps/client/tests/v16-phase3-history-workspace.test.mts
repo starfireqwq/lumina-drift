@@ -27,7 +27,7 @@ import {
   workspaceActions,
   workspaceFileName,
 } from '../src/components/workspace/dockStore.ts';
-import { translations } from '../src/locales/index.ts';
+import { translations } from '../src/locales/all.ts';
 import { DEFAULT_SHORTCUTS } from '../src/engine/ShortcutManager.ts';
 
 let seq = 0;
