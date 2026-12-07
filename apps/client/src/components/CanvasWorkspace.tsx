@@ -192,6 +192,7 @@ import {
 import { getPanelDisplayTitle, renderPanelIcon } from './workspace/panelIcons';
 import { ColorDropOverlay, SimpleModePill, TouchSideIsland, TouchToolIsland } from './workspace/TouchCanvasChrome';
 import { ColorDropController, registerColorDropController } from './workspace/ColorDropController';
+import { getColorDropSettings, pickColorDropReference } from './workspace/colorDropSettings';
 import {
   getSimpleMode,
   getSliderSideFlip,
@@ -2010,6 +2011,18 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   // The controller lives for the whole workspace; it reads the current render's helpers through this ref.
   const colorDropDepsRef = useRef({ fill, canEditPixels, warn, t });
   colorDropDepsRef.current = { fill, canEditPixels, warn, t };
+  // v1.6.0 round 3: which layers a ColorDrop fill looks at and how far it closes line gaps (Settings → Input)
+  const colorDropFillOptions = (layerId: string) => {
+    const s = getColorDropSettings();
+    const f = colorDropDepsRef.current.fill;
+    if (s.reference === 'bucket') return { gap: s.gapClosing };
+    const marked = f.referenceLayerId ?? (f.bucketReference === 'specific' ? f.bucketRefLayerId : null);
+    const refId = s.reference === 'auto' ? pickColorDropReference(layersRef.current, marked, layerId) : null;
+    return {
+      gap: s.gapClosing,
+      reference: refId ? { kind: 'specific' as const, refLayerId: refId } : { kind: 'all' as const },
+    };
+  };
   const [colorDrop] = useState(() => new ColorDropController({
     isOverCanvas: (x, y) => {
       const host = containerRef.current;
@@ -2022,7 +2035,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     preview: (x, y, tolerance, color) => {
       const deps = colorDropDepsRef.current;
       const layer = activeLayerRef.current;
-      if (layer && deps.canEditPixels(layer)) deps.fill.previewBucketFill(x, y, layer, { color, tolerance });
+      if (layer && deps.canEditPixels(layer)) deps.fill.previewBucketFill(x, y, layer, { color, tolerance, ...colorDropFillOptions(layer.id) });
     },
     clearPreview: () => colorDropDepsRef.current.fill.clearBucketPreview(),
     commit: (x, y, tolerance, color) => {
@@ -2032,7 +2045,12 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         deps.warn(deps.t.colorDrop.noEditableLayer, 2600);
         return;
       }
-      deps.fill.handleBucketFill(x, y, layer, { color, tolerance, opacity: 1, fromColorDrop: true });
+      const { spread } = getColorDropSettings();
+      // The ripple at the drop point shows the fill is being worked out, then the colour spreads out
+      const settled = spread ? colorDrop.beginFill(x, y, color) : undefined;
+      deps.fill.handleBucketFill(x, y, layer, {
+        color, tolerance, opacity: 1, fromColorDrop: true, ...colorDropFillOptions(layer.id), spread, onSettled: settled,
+      });
     },
   }));
   useEffect(() => registerColorDropController(colorDrop, () => colorDropDepsRef.current.fill.bucketTolerance), [colorDrop]);

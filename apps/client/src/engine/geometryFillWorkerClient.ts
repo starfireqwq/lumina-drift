@@ -177,8 +177,9 @@ export async function computeBucketMaskOffload(
   tolerance: number,
   expand: number,
   wrap = false,
-  options?: { signal?: AbortSignal; forceWorker?: boolean; transferInput?: boolean },
+  options?: { signal?: AbortSignal; forceWorker?: boolean; transferInput?: boolean; gap?: number },
 ): Promise<GeometryBucketMaskResult> {
+  const gap = options?.gap ?? 0;
   if (options?.signal?.aborted) throw createAbortError();
   const useWorker = options?.forceWorker || shouldUseGeometryWorker(width, height);
   if (!useWorker) {
@@ -191,11 +192,12 @@ export async function computeBucketMaskOffload(
       tolerance,
       expand,
       wrap,
+      gap,
     }).result as GeometryBucketMaskResult;
   }
   const owned = options?.transferInput ? toOwnUint8Array(pixels) : new Uint8Array(pixels);
   return geometryFillWorkerClient.runInWorker(
-    { kind: 'bucket-mask', pixels: owned, width, height, seeds, tolerance, expand, wrap },
+    { kind: 'bucket-mask', pixels: owned, width, height, seeds, tolerance, expand, wrap, gap },
     collectTransferables([owned.buffer]),
     options?.signal,
   );

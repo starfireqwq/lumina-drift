@@ -2764,6 +2764,19 @@ export interface Translations {
     threshold: string;
     slideHint: string;
     noEditableLayer: string;
+    settingsTitle: string;
+    settingsDesc: string;
+    gapClosing: string;
+    gapClosingDesc: string;
+    reference: string;
+    referenceAuto: string;
+    referenceAll: string;
+    referenceBucket: string;
+    jelly: string;
+    jellyDesc: string;
+    spread: string;
+    spreadDesc: string;
+    resetDefaults: string;
   };
   sliderBookmarks: {
     pin: string;

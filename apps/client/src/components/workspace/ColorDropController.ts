@@ -1,3 +1,5 @@
+import { screenToClient } from './panelPopout';
+
 /**
  * v1.6.0 Phase 2.3 — ColorDrop: drag the current color from the color ball onto the canvas.
  *
@@ -59,6 +61,14 @@ export interface ColorDropHost {
 
 export type ColorDropResult = 'tap' | 'committed' | 'canceled';
 
+/** A dropped colour whose fill area is still being worked out (shown as a ripple at the drop point) */
+export interface ColorDropPendingFill {
+  id: number;
+  x: number;
+  y: number;
+  color: string;
+}
+
 interface Timers {
   setTimeout: (fn: () => void, ms: number) => unknown;
   clearTimeout: (id: unknown) => void;
@@ -91,6 +101,24 @@ export class ColorDropController {
   }
 
   getState = (): ColorDropState => this.state;
+
+  private fills: readonly ColorDropPendingFill[] = [];
+  private fillSeq = 0;
+  getPendingFills = (): readonly ColorDropPendingFill[] => this.fills;
+
+  /** Marks a fill as being worked out at this point; call the returned function once its area is known */
+  beginFill(x: number, y: number, color: string): () => void {
+    const id = ++this.fillSeq;
+    this.fills = [...this.fills, { id, x, y, color }];
+    this.listeners.forEach((listener) => listener());
+    let ended = false;
+    return () => {
+      if (ended) return;
+      ended = true;
+      this.fills = this.fills.filter((f) => f.id !== id);
+      this.listeners.forEach((listener) => listener());
+    };
+  }
 
   subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener);
@@ -233,14 +261,17 @@ export function startColorDrop(event: PointerEvent, color: string, options: { on
   const controller = activeController;
   if (!controller || typeof window === 'undefined') return false;
   if (event.pointerType === 'mouse' && event.button !== 0) return false;
-  // 獨立視窗: a colour ball in a panel window cannot be dragged onto the canvas in the app window
-  // (its pointer events never reach this window); it keeps its plain click.
-  const sourceView = (options.source as Element | null | undefined)?.ownerDocument?.defaultView;
-  if (sourceView && sourceView !== window) return false;
-  const win = window;
+  // 獨立視窗: a colour ball in a panel window drags onto the canvas too. Its pointer events keep going
+  // to that window (the press started there), so they are followed there and placed in the app window
+  // by their screen position.
+  const sourceView = (options.source as Element | null | undefined)?.ownerDocument?.defaultView as (Window & typeof globalThis) | null | undefined;
+  const fromPanelWindow = Boolean(sourceView && sourceView !== window);
+  const win = fromPanelWindow ? sourceView! : window;
+  const toApp = (e: PointerEvent) => (fromPanelWindow ? screenToClient(e.screenX, e.screenY) : { x: e.clientX, y: e.clientY });
   const pointerId = event.pointerId;
   const initialPercent = toleranceToPercent(activeToleranceReader?.() ?? 32);
-  controller.arm(pointerId, event.clientX, event.clientY, color, initialPercent);
+  const at = toApp(event);
+  controller.arm(pointerId, at.x, at.y, color, initialPercent);
   try {
     (options.source as Element & { setPointerCapture?: (id: number) => void } | null)?.setPointerCapture?.(pointerId);
   } catch {
@@ -249,7 +280,8 @@ export function startColorDrop(event: PointerEvent, color: string, options: { on
   const onMove = (e: PointerEvent) => {
     if (e.pointerId !== pointerId) return;
     if (controller.active) e.preventDefault();
-    controller.move(pointerId, e.clientX, e.clientY);
+    const p = toApp(e);
+    controller.move(pointerId, p.x, p.y);
   };
   const finish = (e: PointerEvent) => {
     if (e.pointerId !== pointerId) return;
@@ -260,11 +292,14 @@ export function startColorDrop(event: PointerEvent, color: string, options: { on
       controller.cancel();
       return;
     }
-    const result = controller.release(pointerId, e.clientX, e.clientY);
+    const p = toApp(e);
+    const result = controller.release(pointerId, p.x, p.y);
     if (result === 'tap') {
       options.onTap?.();
       return;
     }
+    // Dropped on the canvas from a panel window: the app window takes the focus back for the next stroke
+    if (fromPanelWindow && result === 'committed') window.focus();
     // A drag ends with a click on the captured color ball: it must not open the color sheet.
     const swallow = (click: MouseEvent) => {
       click.preventDefault();

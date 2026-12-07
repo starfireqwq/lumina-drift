@@ -419,7 +419,13 @@ html[data-motion="on"] .atelier-filter-refine[data-on='true'] { animation: ateli
 }
 html[data-motion="on"] .atelier-colordrop-bar::before,
 html[data-motion="on"] .atelier-simple-pill::before { animation: atelierLightSweep .9s cubic-bezier(.3, .1, .2, 1) .06s; }
-html[data-motion="on"] .atelier-colordrop-blob { transition: transform .14s cubic-bezier(.2, .8, .3, 1.2), opacity .12s ease-out; }
+/* The drop is moved and wobbled every frame (jelly), so only its opacity eases */
+html[data-motion="on"] .atelier-colordrop-blob { transition: opacity .12s ease-out; will-change: transform; }
+/* While a dropped colour's area is worked out, rings ripple out from the drop point in its colour */
+.atelier-colordrop-ripple { width: 30px; height: 30px; margin: -15px 0 0 -15px; border: 2px solid currentColor; box-shadow: 0 0 0 1px rgb(255 255 255 / .55); opacity: .9; }
+html[data-motion="on"] .atelier-colordrop-ripple { animation: atelierDropRipple .9s cubic-bezier(.2, .7, .3, 1) infinite; }
+html[data-motion="on"] .atelier-colordrop-ripple::after { content: ''; position: absolute; inset: -2px; border-radius: inherit; border: 2px solid currentColor; animation: atelierDropRipple .9s cubic-bezier(.2, .7, .3, 1) .45s infinite; }
+@keyframes atelierDropRipple { 0% { transform: scale(.35); opacity: .95; } 100% { transform: scale(2.1); opacity: 0; } }
 html[data-motion="on"] .atelier-simple-pill { animation: atelierRowIn .22s cubic-bezier(.2, .8, .3, 1) both; }
 /* 圖層搜尋列: it unfolds under the layer header with the streak of light and folds away when closed;
    rows shown only as the path to a match are dimmed */

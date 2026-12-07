@@ -1,4 +1,4 @@
-import React, { useRef, useState, useSyncExternalStore } from 'react';
+import React, { useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import {
   ChevronDown,
   ChevronLeft,
@@ -25,6 +25,8 @@ import type { MobilePanelDef } from './DockSystem';
 import { useI18n } from '../../context/I18nContext';
 import { OverlayPresence } from '../OverlayPresence';
 import { startColorDrop, type ColorDropController, type ColorDropState } from './ColorDropController';
+import { useColorDropSettings } from './colorDropSettings';
+import { jellyTransform, startJelly, stepJelly } from './jellyDrop';
 import { getSliderBookmarks, isSliderBookmarked, sortedBookmarks, subscribeSliderBookmarks, toggleSliderBookmark } from './touchCanvasPrefs';
 
 const SIDE_COLLAPSED_KEY = 'atelier_touch_side_collapsed';
@@ -745,6 +747,7 @@ export const TouchToolIsland: React.FC<TouchToolIslandProps> = ({
 export const ColorDropOverlay: React.FC<{ controller: ColorDropController }> = ({ controller }) => {
   const { t } = useI18n();
   const state = useSyncExternalStore(controller.subscribe, controller.getState, controller.getState);
+  const fills = useSyncExternalStore(controller.subscribe, controller.getPendingFills, controller.getPendingFills);
   // The bar keeps its last values while it fades out after release.
   const lastThreshold = useRef<ColorDropState | null>(null);
   if (state.phase === 'threshold') lastThreshold.current = state;
@@ -777,19 +780,77 @@ export const ColorDropOverlay: React.FC<{ controller: ColorDropController }> = (
       </OverlayPresence>
       </div>
       {dragging && (
-        <div
-          data-color-drop-blob={state.phase}
-          className="atelier-colordrop-blob absolute h-9 w-9 rounded-full border-2 border-white shadow-xl"
-          style={{
-            left: blobX,
-            top: blobY,
-            backgroundColor: state.color,
-            opacity: state.overCanvas || state.phase === 'threshold' ? 1 : 0.7,
-            transform: `translate(-50%, -50%) scale(${state.phase === 'threshold' ? 1.25 : 1})`,
-          }}
-        />
+        <JellyDropBlob controller={controller} phase={state.phase} color={state.color} x={blobX} y={blobY}
+          dim={!(state.overCanvas || state.phase === 'threshold')} />
       )}
+      {fills.map((f) => (
+        <span key={f.id} data-color-drop-pending={f.id} className="atelier-colordrop-ripple absolute rounded-full"
+          style={{ left: f.x, top: f.y, color: f.color }} />
+      ))}
     </div>
+  );
+};
+
+/**
+ * The drop under the finger, moved and wobbled every frame without re-rendering React: it pops up
+ * like jelly when the drag starts and stretches along the drag direction with the speed.
+ */
+const JellyDropBlob: React.FC<{ controller: ColorDropController; phase: ColorDropState['phase']; color: string; x: number; y: number; dim: boolean }> = ({
+  controller, phase, color, x, y, dim,
+}) => {
+  const ref = useRef<HTMLDivElement>(null);
+  const { jelly } = useColorDropSettings();
+  const live = useRef({ x, y, threshold: phase === 'threshold' });
+  live.current = { x, y, threshold: phase === 'threshold' };
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const motion = () => jelly && document.documentElement.dataset.motion !== 'off';
+    let s = motion() ? startJelly() : { ...startJelly(), scale: 1 };
+    let last = performance.now();
+    let lastX = live.current.x;
+    let lastY = live.current.y;
+    let raf = 0;
+    const draw = () => {
+      const st = controller.getState();
+      const p = st.phase === 'idle' ? live.current : { x: st.phase === 'threshold' ? st.dropX : st.x, y: st.phase === 'threshold' ? st.dropY : st.y, threshold: st.phase === 'threshold' };
+      live.current = p;
+      if (!motion()) {
+        el.style.transform = `translate(${p.x}px, ${p.y}px) translate(-50%, -50%) scale(${p.threshold ? 1.25 : 1})`;
+        el.dataset.jellyStretch = '0';
+        return;
+      }
+      el.style.transform = jellyTransform(p.x, p.y, s);
+      el.dataset.jellyStretch = s.stretch.toFixed(3);
+      el.dataset.jellyAngle = s.angle.toFixed(3);
+      el.dataset.jellyScale = s.scale.toFixed(3);
+    };
+    const frame = (now: number) => {
+      const p = live.current;
+      const dt = (now - last) / 1000;
+      last = now;
+      if (motion()) s = stepJelly(s, { dx: p.x - lastX, dy: p.y - lastY }, dt, p.threshold ? 1.25 : 1);
+      lastX = p.x;
+      lastY = p.y;
+      draw();
+      raf = requestAnimationFrame(frame);
+    };
+    draw();
+    raf = requestAnimationFrame(frame);
+    // Position changes arrive between frames too: keep the drop right under the finger
+    const off = controller.subscribe(draw);
+    return () => {
+      cancelAnimationFrame(raf);
+      off();
+    };
+  }, [controller, jelly]);
+  return (
+    <div
+      ref={ref}
+      data-color-drop-blob={phase}
+      className="atelier-colordrop-blob absolute left-0 top-0 h-9 w-9 rounded-full border-2 border-white shadow-xl"
+      style={{ backgroundColor: color, opacity: dim ? 0.7 : 1 }}
+    />
   );
 };
 

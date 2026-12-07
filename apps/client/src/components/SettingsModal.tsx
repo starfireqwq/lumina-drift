@@ -1,3 +1,4 @@
+import { ColorDropSettingsSection } from './workspace/ColorDropSettingsSection';
 import React, { useCallback, useRef, useState, useEffect, useSyncExternalStore } from 'react';
 import {
   Activity,
@@ -1621,6 +1622,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   />
                 </label>
               </section>
+
+              <ColorDropSettingsSection />
 
               <section className="rounded-xl border border-neutral-800 p-3 text-xs flex flex-col gap-2.5" aria-label={t.touchGestures.sectionTitle}>
                 <div className="flex items-start justify-between gap-2">

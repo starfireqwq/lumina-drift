@@ -1,8 +1,11 @@
 import { expandSelectionMask, floodFillMagicWand, type Point2D, type TileData } from '@atelier/shared';
 import { computeWrappedFloodFillMask } from './wrapAround';
+import { gapClosedFloodMask } from './gapClosingFill';
 
 export function bucketMask(
   pixels: Uint8Array, width: number, height: number, seeds: Point2D[], tolerance: number, expand: number, wrap = false,
+  /** ColorDrop: close line gaps up to 2 × gap px (ignored with wrap-around) */
+  gap = 0,
 ) {
   const validSeeds = wrap ? seeds : seeds.filter(({ x, y }) => x >= 0 && x < width && y >= 0 && y < height);
   if (!validSeeds.length) return null;
@@ -23,7 +26,8 @@ export function bucketMask(
   let combined: Uint8Array | null = null;
   const bounds = { minX: width, minY: height, maxX: -1, maxY: -1 };
   for (const { x, y } of validSeeds) {
-    const mask = floodFillMagicWand(pixels, width, height, x, y, tolerance, true);
+    const mask = (gap > 0 ? gapClosedFloodMask(pixels, width, height, x, y, tolerance, gap) : null) ??
+      floodFillMagicWand(pixels, width, height, x, y, tolerance, true);
     if (mask.activePixelCount === width * height) return { data: null, bounds: fullBounds };
     if (!mask.activePixelCount) continue;
     const data = expand ? expandSelectionMask(mask.data, width, height, expand) : mask.data;

@@ -522,10 +522,23 @@ export function useFillTools(ctx: ToolContext) {
     tolerance?: number;
     opacity?: number;
     fromColorDrop?: boolean;
+    /** ColorDrop: look at this reference instead of the bucket's ('all' = every visible layer) */
+    reference?: BucketReferenceOverride;
+    /** ColorDrop: close line gaps up to 2 × gap px */
+    gap?: number;
+    /** ColorDrop: the fill spreads out from the drop point before it lands */
+    spread?: boolean;
+    /** Called once when the area is known (or the fill gave up): ends the "working it out" ripple */
+    onSettled?: () => void;
   }
+  type BucketReferenceOverride = { kind: 'all' } | { kind: 'specific'; refLayerId: string };
 
   /** Bucket reference settings resolved for a target layer. */
-  const resolveBucketReference = (lm: BucketLayerManager, layerId: string) => {
+  const resolveBucketReference = (lm: BucketLayerManager, layerId: string, override?: BucketReferenceOverride) => {
+    if (override?.kind === 'all') return { reference: 'all' as const, refLayerId: layerId, groupReference: false };
+    if (override?.kind === 'specific' && (lm.isGroup(override.refLayerId) || lm.getLayerItem(override.refLayerId))) {
+      return { reference: 'specific' as const, refLayerId: override.refLayerId, groupReference: lm.isGroup(override.refLayerId) };
+    }
     const refLayerId = bucketReference === 'specific' && bucketRefLayerId &&
       (lm.isGroup(bucketRefLayerId) || lm.getLayerItem(bucketRefLayerId)) ? bucketRefLayerId : layerId;
     return { reference: bucketReference, refLayerId, groupReference: lm.isGroup(refLayerId) };
@@ -541,8 +554,9 @@ export function useFillTools(ctx: ToolContext) {
   const computeBucketRegion = async (
     lm: BucketLayerManager, layerId: string, activeItem: unknown, click: { x: number; y: number },
     tolerance: number, wrap: boolean, W: number, H: number, reusePixels = false,
+    extra: { override?: BucketReferenceOverride; gap?: number } = {},
   ): Promise<BucketRegion | null> => {
-    const { reference, refLayerId, groupReference } = resolveBucketReference(lm, layerId);
+    const { reference, refLayerId, groupReference } = resolveBucketReference(lm, layerId, extra.override);
     let maskArray: Uint8Array | null = null;
     let tiledMask: Awaited<ReturnType<typeof tiledBucketFill>> = null;
     let bounds = { minX: 0, minY: 0, maxX: W - 1, maxY: H - 1 };
@@ -581,6 +595,7 @@ export function useFillTools(ctx: ToolContext) {
         if (reusePixels) previewPixelsRef.current = { key, pixels };
         const fill = await computeBucketMaskOffload(pixels, W, H, seeds, tolerance, bucketExpand, wrap, {
           transferInput: !reusePixels,
+          gap: extra.gap,
         });
         if (!fill || !current()) return null;
         maskArray = fill.data;
@@ -612,19 +627,38 @@ export function useFillTools(ctx: ToolContext) {
     const opacity = overrides.opacity ?? brushProps.opacity;
     const tolerance = overrides.tolerance ?? bucketTolerance;
     const fillLabel = overrides.fromColorDrop ? 'ColorDrop 填色' : '油漆桶填充';
-    const { reference } = resolveBucketReference(lm, layerId);
+    const { reference } = resolveBucketReference(lm, layerId, overrides.reference);
     const sel = selectionEngineRef.current;
     const confirmWholeCanvas = !OfflineSessionStore.isOfflineCanvas(canvas.id) || confirmSoloFullFill;
 
     // Read → flood fill → paint → before/after, one fill after another (two quick clicks never
     // both read the layer from before the first). Reads never stall the page (they used to read the
     // whole layer synchronously: 305 MB at 10000×8000), and a sparse layer stays sparse.
+    let settled = false;
+    const settle = () => {
+      if (settled) return;
+      settled = true;
+      overrides.onSettled?.();
+    };
+    let spreadDone: (() => void) | null = null;
     commitInOrder(async () => {
+      try {
+        return await fillBody();
+      } finally {
+        settle();
+        // The spreading colour stays until the layer has drawn the real fill underneath it
+        const done = spreadDone;
+        if (done) requestAnimationFrame(() => requestAnimationFrame(done));
+      }
+    }, (res) => applyFill(res));
+    const fillBody = async () => {
       if (layerManagerRef.current !== lm) return null;
       const selection = sel?.hasSelection() ? sel.getSelection() : null;
       const selectionMask = selection ? sel?.getMaskArray() : null;
       if (reference !== 'none' && selectionMask && !selectionMask[clickY * W + clickX]) return null;
-      const region = await computeBucketRegion(lm, layerId, activeItem, { x: clickX, y: clickY }, tolerance, wrap, W, H);
+      const region = await computeBucketRegion(lm, layerId, activeItem, { x: clickX, y: clickY }, tolerance, wrap, W, H, false,
+        { override: overrides.reference, gap: overrides.gap });
+      settle();
       if (!region) return null;
       const { maskArray, tiledMask, tiled } = region;
       let bounds = region.bounds;
@@ -650,6 +684,10 @@ export function useFillTools(ctx: ToolContext) {
         const liveLayer = activeLayerRef.current;
         if (!accepted || layerManagerRef.current !== lm || lm.getLayerItem(layerId) !== activeItem ||
           activeItem.version !== version || !liveLayer || liveLayer.id !== layerId || !canEditPixels(liveLayer)) return null;
+      }
+      if (overrides.spread && opacity > 0) {
+        spreadDone = await playFillSpread({ x: clickX, y: clickY }, bounds, region, selectionMask ?? null, color, W);
+        if (layerManagerRef.current !== lm || lm.getLayerItem(layerId) !== activeItem) return null;
       }
       const patchW = maxX - minX + 1;
       const patchH = maxY - minY + 1;
@@ -788,7 +826,8 @@ export function useFillTools(ctx: ToolContext) {
       }, 'before');
       lm.syncPingPong(layerId); // queued after the reads: the next edit's baseline
       return diff;
-    }, (res) => {
+    };
+    const applyFill = (res: Awaited<ReturnType<typeof fillBody>>) => {
       if (!res) return;
       // Record Undo Op
       const undoOp: ScopedUndoOp = {
@@ -807,7 +846,126 @@ export function useFillTools(ctx: ToolContext) {
       // Broadcast to room
       commitTilePatch(layerId, res.afterTiles, false, fillLabel, true);
       if (res.afterTiles.length > 0) recordUsedColor(color);
+    };
+  };
+
+  /**
+   * The fill area as a down-sampled picture (at most `maxSide` px on the long side), in the fill colour
+   * with `alpha` × coverage. Shared by the ColorDrop preview and the spreading fill.
+   */
+  const regionPicture = (
+    region: BucketRegion, bounds: BucketRegion['bounds'], selectionMask: Uint8Array | null,
+    color: string, alpha: number, W: number, H: number, maxSide = 768,
+  ) => {
+    const { minX, minY, maxX, maxY } = bounds;
+    const w = maxX - minX + 1;
+    const h = maxY - minY + 1;
+    if (w <= 0 || h <= 0) return null;
+    const scale = Math.min(1, maxSide / Math.max(w, h));
+    const pw = Math.max(1, Math.ceil(w * scale));
+    const ph = Math.max(1, Math.ceil(h * scale));
+    const picture = document.createElement('canvas');
+    picture.width = pw;
+    picture.height = ph;
+    const ctx2d = picture.getContext('2d');
+    if (!ctx2d) return null;
+    const img = ctx2d.createImageData(pw, ph);
+    const rgb = hexToRgb(color);
+    const tileMasks = new Map<number, { rect: { x: number; y: number; w: number; h: number }; mask: Uint8Array }>();
+    const coverageAt = (x: number, y: number): number => {
+      let coverage = 255;
+      if (region.maskArray) coverage = region.maskArray[y * W + x];
+      else if (region.tiledMask) {
+        const tx = Math.floor(x / 256);
+        const ty = Math.floor(y / 256);
+        const key = ty * 65536 + tx;
+        let entry = tileMasks.get(key);
+        if (!entry) {
+          const rect = { x: tx * 256, y: ty * 256, w: Math.min(256, W - tx * 256), h: Math.min(256, H - ty * 256) };
+          entry = { rect, mask: region.tiledMask.maskFor(rect) };
+          tileMasks.set(key, entry);
+        }
+        coverage = entry.mask[(y - entry.rect.y) * entry.rect.w + (x - entry.rect.x)] ?? 0;
+      }
+      if (selectionMask) coverage = Math.min(coverage, selectionMask[y * W + x]);
+      return coverage;
+    };
+    for (let py = 0; py < ph; py++) {
+      const y = minY + Math.min(h - 1, Math.floor(py / scale));
+      for (let px = 0; px < pw; px++) {
+        const coverage = coverageAt(minX + Math.min(w - 1, Math.floor(px / scale)), y);
+        if (!coverage) continue;
+        const index = (py * pw + px) * 4;
+        img.data[index] = rgb.r;
+        img.data[index + 1] = rgb.g;
+        img.data[index + 2] = rgb.b;
+        img.data[index + 3] = Math.round(coverage * alpha);
+      }
+    }
+    ctx2d.putImageData(img, 0, 0);
+    return { picture, minX, minY, w, h, pw, ph };
+  };
+
+  /**
+   * ColorDrop: the colour spreads out from the drop point and fills only its own area (the whole
+   * canvas only when that is what gets filled). Resolves when the spread has finished; the returned
+   * function removes it once the real fill is on the layer. null when motion is off.
+   */
+  const playFillSpread = async (
+    seed: { x: number; y: number }, bounds: BucketRegion['bounds'], region: BucketRegion,
+    selectionMask: Uint8Array | null, color: string, W: number,
+  ): Promise<(() => void) | null> => {
+    const vp = viewportRef.current;
+    if (!vp || !canvas || typeof document === 'undefined' || document.documentElement.dataset.motion === 'off') return null;
+    const pic = regionPicture(region, bounds, selectionMask, color, 1, W, canvas.height, 1024);
+    if (!pic) return null;
+    const texture = Texture.from(pic.picture);
+    const place = (sp: Sprite) => {
+      sp.position.set(pic.minX, pic.minY);
+      sp.scale.set(pic.w / pic.pw, pic.h / pic.ph);
+      return sp;
+    };
+    const sprite = place(new Sprite(texture));
+    // A brighter copy, seen only through a thin ring at the front of the spread, so the glow stays inside the area too
+    const glow = place(new Sprite(texture));
+    glow.blendMode = 'add';
+    const reveal = new Graphics();
+    const ring = new Graphics();
+    const holder = new Container();
+    holder.label = 'colorDropSpread';
+    holder.eventMode = 'none';
+    sprite.mask = reveal;
+    glow.mask = ring;
+    holder.addChild(sprite, glow, reveal, ring);
+    vp.canvasContainer.addChild(holder);
+    const corners = [[bounds.minX, bounds.minY], [bounds.maxX + 1, bounds.minY], [bounds.minX, bounds.maxY + 1], [bounds.maxX + 1, bounds.maxY + 1]];
+    const maxR = Math.max(4, ...corners.map(([x, y]) => Math.hypot(x - seed.x, y - seed.y)));
+    // Longer spreads for bigger areas, measured on screen so zooming in does not drag it out
+    const zoom = Math.max(0.02, Math.abs(vp.getState().zoom || 1) * (vp.getDisplayScale() || 1));
+    const duration = Math.round(Math.max(240, Math.min(720, 220 + maxR * zoom * 0.55)));
+    const ringWidth = Math.max(2, 10 / zoom);
+    const start = performance.now();
+    await new Promise<void>((resolve) => {
+      const frame = (now: number) => {
+        if (holder.destroyed) { resolve(); return; }
+        const t = Math.min(1, (now - start) / duration);
+        const eased = 1 - Math.pow(1 - t, 3);
+        const r = Math.max(1, maxR * eased);
+        reveal.clear().circle(seed.x, seed.y, r).fill(0xffffff);
+        ring.clear().circle(seed.x, seed.y, r).fill(0xffffff).circle(seed.x, seed.y, Math.max(0, r - ringWidth)).cut();
+        glow.alpha = 0.5 * (1 - t);
+        requestRender();
+        if (t < 1) requestAnimationFrame(frame);
+        else resolve();
+      };
+      requestAnimationFrame(frame);
     });
+    glow.visible = false;
+    return () => {
+      if (!holder.destroyed) holder.destroy({ children: true });
+      texture.destroy(true);
+      requestRender();
+    };
   };
 
   // ---- ColorDrop live preview (local only: a tinted sprite above the layers, never a tile) ----
@@ -826,7 +984,10 @@ export function useFillTools(ctx: ToolContext) {
     requestRender();
   };
 
-  const previewBucketFill = (screenX: number, screenY: number, targetLayer: LayerModel, options: { color: string; tolerance: number }) => {
+  const previewBucketFill = (
+    screenX: number, screenY: number, targetLayer: LayerModel,
+    options: { color: string; tolerance: number; reference?: BucketReferenceOverride; gap?: number },
+  ) => {
     const lm = layerManagerRef.current;
     const vp = viewportRef.current;
     if (!canvas || !lm || !vp) return;
@@ -845,9 +1006,10 @@ export function useFillTools(ctx: ToolContext) {
       const sel = selectionEngineRef.current;
       const selection = sel?.hasSelection() ? sel.getSelection() : null;
       const selectionMask = selection ? sel?.getMaskArray() ?? null : null;
-      const { reference } = resolveBucketReference(lm, layerId);
+      const { reference } = resolveBucketReference(lm, layerId, options.reference);
       if (reference !== 'none' && selectionMask && !selectionMask[clickY * W + clickX]) return;
-      const region = await computeBucketRegion(lm, layerId, activeItem, { x: clickX, y: clickY }, options.tolerance, wrap, W, H, true);
+      const region = await computeBucketRegion(lm, layerId, activeItem, { x: clickX, y: clickY }, options.tolerance, wrap, W, H, true,
+        { override: options.reference, gap: options.gap });
       if (!region || seq !== previewSeqRef.current || viewportRef.current !== vp) return;
       let { minX, minY, maxX, maxY } = region.bounds;
       if (selection && selectionMask) {
@@ -856,53 +1018,9 @@ export function useFillTools(ctx: ToolContext) {
         maxX = Math.min(maxX, selection.bounds.maxX);
         maxY = Math.min(maxY, selection.bounds.maxY);
       }
-      const w = maxX - minX + 1;
-      const h = maxY - minY + 1;
-      if (w <= 0 || h <= 0) return;
       // Down-sampled preview (at most 768 px on the long side) keeps every threshold change cheap.
-      const scale = Math.min(1, 768 / Math.max(w, h));
-      const pw = Math.max(1, Math.ceil(w * scale));
-      const ph = Math.max(1, Math.ceil(h * scale));
-      const patchCanvas = document.createElement('canvas');
-      patchCanvas.width = pw;
-      patchCanvas.height = ph;
-      const ctx2d = patchCanvas.getContext('2d');
-      if (!ctx2d) return;
-      const img = ctx2d.createImageData(pw, ph);
-      const rgb = hexToRgb(options.color);
-      const tileMasks = new Map<number, { rect: { x: number; y: number; w: number; h: number }; mask: Uint8Array }>();
-      const coverageAt = (x: number, y: number): number => {
-        let coverage = 255;
-        if (region.maskArray) coverage = region.maskArray[y * W + x];
-        else if (region.tiledMask) {
-          const tx = Math.floor(x / 256);
-          const ty = Math.floor(y / 256);
-          const key = ty * 65536 + tx;
-          let entry = tileMasks.get(key);
-          if (!entry) {
-            const rect = { x: tx * 256, y: ty * 256, w: Math.min(256, W - tx * 256), h: Math.min(256, H - ty * 256) };
-            entry = { rect, mask: region.tiledMask.maskFor(rect) };
-            tileMasks.set(key, entry);
-          }
-          coverage = entry.mask[(y - entry.rect.y) * entry.rect.w + (x - entry.rect.x)] ?? 0;
-        }
-        if (selectionMask) coverage = Math.min(coverage, selectionMask[y * W + x]);
-        return coverage;
-      };
-      for (let py = 0; py < ph; py++) {
-        const y = minY + Math.min(h - 1, Math.floor(py / scale));
-        for (let px = 0; px < pw; px++) {
-          const coverage = coverageAt(minX + Math.min(w - 1, Math.floor(px / scale)), y);
-          if (!coverage) continue;
-          const index = (py * pw + px) * 4;
-          img.data[index] = rgb.r;
-          img.data[index + 1] = rgb.g;
-          img.data[index + 2] = rgb.b;
-          img.data[index + 3] = Math.round(coverage * 0.6);
-        }
-      }
-      if (seq !== previewSeqRef.current) return;
-      ctx2d.putImageData(img, 0, 0);
+      const pic = regionPicture(region, { minX, minY, maxX, maxY }, selectionMask, options.color, 0.6, W, H);
+      if (!pic || seq !== previewSeqRef.current) return;
       let preview = bucketPreviewRef.current;
       if (!preview || preview.container.destroyed) {
         const container = new Container();
@@ -914,10 +1032,10 @@ export function useFillTools(ctx: ToolContext) {
       if (preview.container.parent !== vp.canvasContainer) vp.canvasContainer.addChild(preview.container);
       for (const child of preview.container.removeChildren()) child.destroy({ children: true });
       preview.texture?.destroy(true);
-      preview.texture = Texture.from(patchCanvas);
+      preview.texture = Texture.from(pic.picture);
       const sprite = new Sprite(preview.texture);
-      sprite.position.set(minX, minY);
-      sprite.scale.set(w / pw, h / ph);
+      sprite.position.set(pic.minX, pic.minY);
+      sprite.scale.set(pic.w / pic.pw, pic.h / pic.ph);
       preview.container.addChild(sprite);
       preview.container.visible = true;
       requestRender();

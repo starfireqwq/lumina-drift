@@ -30,6 +30,8 @@ export interface GeometryBucketMaskPayload {
   tolerance: number;
   expand: number;
   wrap: boolean;
+  /** Gap closing in px (ColorDrop) */
+  gap?: number;
 }
 
 export interface GeometrySmartEncloseFillPayload {
@@ -157,6 +159,7 @@ export function executeGeometryFillTask(
         payload.tolerance,
         payload.expand,
         payload.wrap,
+        payload.gap ?? 0,
       );
       const transfer = result?.data ? collectTransferables([result.data.buffer]) : [];
       return { result, transfer };
