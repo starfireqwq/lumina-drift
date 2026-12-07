@@ -4,6 +4,15 @@ export const zhCN: Translations = {
   brand: 'Lumina Drift',
   phase: 'Phase 5 最终发布版',
 
+  dialog: {
+    confirmTitle: '确认操作',
+    alertTitle: '提示',
+    dangerTitle: '警告',
+    confirm: '确认',
+    cancel: '取消',
+    ok: '确定',
+  },
+
   common: {
     confirm: '确认',
     cancel: '取消',

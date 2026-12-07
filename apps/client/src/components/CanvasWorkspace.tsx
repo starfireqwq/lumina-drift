@@ -359,6 +359,7 @@ import { PluginFilterWorkerClient } from '../plugins/pluginFilterClient';
 import { assessFilterCompositeMemory, filterNewLayerPlacement, filterNonEmptyTileCoords } from '../utils/filterMemoryGuard';
 import type { FilterTargetOptions } from './FilterTargetBar';
 import { AtelierModal, modalButton } from './AtelierModal';
+import { atelierConfirm } from './atelierDialogStore';
 import { AlertCircle, Compass, Eye, Grid2x2, Image as ImageIcon, ImagePlus, Layers, ListVideo, Loader2, Minimize2, Paintbrush, Palette, Sliders } from 'lucide-react';
 import { captureLayersForChat } from '../utils/layerChatCapture';
 import { LaserPointerOverlay } from './LaserPointerOverlay';
@@ -6704,18 +6705,29 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     commitAnimationPlacement(folderId, placeEntries(others, new Map(made.map((m) => [m.id, m.start])), made));
     onSelectLayer?.(made[0].id);
   };
-  const deleteAnimationFrame = () => {
+  const deleteAnimationFrame = async () => {
     const { index, entry } = currentAnimEntry();
     const layer = entryLayer(entry?.id);
-    if (!entry || !layer || animEntries.length <= 1) return;
+    const folderId = animFolder?.id;
+    if (!canvas || !folderId || !entry || !layer || animEntries.length <= 1) return;
     if (!canManageLayer(layer)) return warn('這一格是其他畫師的，不能刪除。');
     const repeats = animEntries.filter((e) => e.ref === entry.id).length;
     const note = repeats ? `\n有 ${repeats} 個重複格用到這張，刪掉後它們會變空白。` : '';
-    if (!confirm(`刪除第 ${index + 1} 張「${entry.label}」？房間裡所有人都會少這一張。${note}`)) return;
+    if (!(await atelierConfirm(`刪除第 ${index + 1} 張「${entry.label}」？房間裡所有人都會少這一張。${note}`, { tone: 'danger' }))) return;
+    if (!containerRef.current || canvasMetaRef.current?.id !== canvas.id || userRef.current?.id !== user?.id) return;
+    const liveFolder = entryLayer(folderId);
+    const liveLayer = entryLayer(entry.id);
+    if (!liveFolder || !isAnimationFolder(liveFolder) || !liveLayer || !canManageLayerRef.current(liveLayer)) return;
+    const liveEntries = celEntriesOf(layersRef.current, folderId);
+    const liveIndex = liveEntries.findIndex((e) => e.id === entry.id);
+    if (liveIndex < 0 || liveEntries.length <= 1) return;
     if (!animRipple) {
       // Its frames go to the cel before (or after) it, so the cels after it keep their timing
-      const heir = [animEntries[index - 1], animEntries[index + 1]].find((e) => e && canManageLayer(entryLayer(e.id) ?? layer) && entryLayer(e.id));
-      if (heir) setEntryHold(heir.id, Math.min(MAX_HOLD, heir.hold + entry.hold));
+      const heir = [liveEntries[liveIndex - 1], liveEntries[liveIndex + 1]].find((e) => {
+        const candidate = entryLayer(e?.id);
+        return candidate && canManageLayerRef.current(candidate);
+      });
+      if (heir) setEntryHold(heir.id, Math.min(MAX_HOLD, heir.hold + liveEntries[liveIndex].hold));
       else warn('前後的格是別人的，沒辦法接手格數：後面的格往前移。', 3000);
     }
     void deleteLayerWithUndo(entry.id);
@@ -7440,6 +7452,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
 
   // ---------- Layer structure: merge down, group ----------
   const canManageLayer = (l: LayerModel) => isOffline || (!isGuest && !isCanvasViewer && l.ownerId === user?.id);
+  const canManageLayerRef = useRef(canManageLayer);
+  canManageLayerRef.current = canManageLayer;
 
   const setAdjustmentPreview = (id: string, adjustment: LayerAdjustment | null) => {
     layerManagerRef.current?.setAdjustmentPreview(id, adjustment);

@@ -7,6 +7,8 @@ import { useI18n } from '../context/I18nContext';
 import { brushGroup, getBrushLibrary, newBrushId, subscribeBrushLibrary, updateBrushLibrary } from '../services/brushLibrary';
 import { resolveTheme } from '../theme/themes';
 import { getUiScale } from '../theme/uiScale';
+import { atelierConfirm } from './atelierDialogStore';
+import { usePanelWindow } from './workspace/panelPopout';
 
 const DRAG_TYPE = 'application/x-lumina-brush-id';
 const thumbnailSize = { width: 144, height: 36 };
@@ -96,6 +98,7 @@ const estimateMenuHeight = (itemCount: number) => (itemCount * 32 + 12) * getUiS
 
 export function BrushToolset({ currentBrushProps, selectedId, onApplyPreset }: BrushToolsetProps) {
   const { t, themeId, customTheme } = useI18n();
+  const panelWin = usePanelWindow();
   const isLight = resolveTheme(themeId, customTheme).base === 'light';
   const labels = t.brushPreset;
   const library = useSyncExternalStore(subscribeBrushLibrary, getBrushLibrary);
@@ -278,7 +281,7 @@ export function BrushToolset({ currentBrushProps, selectedId, onApplyPreset }: B
   };
 
   const deleteGroup = async (target: string) => {
-    if (!window.confirm(labels.deleteGroupConfirm.replace('{name}', target))) return;
+    if (!(await atelierConfirm(labels.deleteGroupConfirm.replace('{name}', target), { tone: 'danger', targetWindow: panelWin }))) return;
     if (await mutate(state => ({
       groups: state.groups.filter(group => group !== target),
       brushes: state.brushes.filter(brush => brushGroup(brush) !== target),

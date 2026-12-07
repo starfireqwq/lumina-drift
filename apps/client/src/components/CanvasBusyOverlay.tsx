@@ -21,11 +21,12 @@ export const CanvasBusyOverlay: React.FC = () => {
 
     // Blur focused workspace controls so held/pressed keys cannot trigger stale buttons.
     const activeEl = document.activeElement as HTMLElement | null;
-    if (activeEl && !activeEl.closest('[data-busy-lock-overlay="true"]')) {
+    if (activeEl && !activeEl.closest('[data-busy-lock-overlay="true"], [data-atelier-dialog]')) {
       activeEl.blur?.();
     }
 
     const onKeyEvent = (e: KeyboardEvent) => {
+      if (document.querySelector('[data-atelier-dialog]')) return;
       const target = e.target as HTMLElement | null;
       const insideOverlay = Boolean(target?.closest?.('[data-busy-lock-overlay="true"]'));
       const current = canvasBusyLock.getSnapshot();

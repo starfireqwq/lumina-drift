@@ -260,7 +260,9 @@
       const response = await nativeFetch(anchor.href);
       await save(await response.blob(), { defaultName: anchor.download || 'artwork.png' });
     } catch (error) {
-      alert(error instanceof Error ? error.message : String(error));
+      window.dispatchEvent(new CustomEvent('lumina-native-download-error', {
+        detail: error instanceof Error ? error.message : String(error),
+      }));
     }
   }, true);
 })();

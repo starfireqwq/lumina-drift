@@ -47,6 +47,7 @@ function loadFinish(): TimeLapseFinish {
   }
 }
 import { useI18n } from '../context/I18nContext';
+import { atelierAlert } from './atelierDialogStore';
 
 interface TimeLapseModalProps {
   isOpen: boolean;
@@ -217,7 +218,7 @@ export const TimeLapseModal: React.FC<TimeLapseModalProps> = ({
       setRecordedVideoUrl(url);
     } catch (err: unknown) {
       const error = unwrapMediaRecorderError(err);
-      alert(`匯出縮時影片失敗: ${error.message}`);
+      await atelierAlert(`匯出縮時影片失敗: ${error.message}`, { tone: 'danger' });
     } finally {
       setIsRecording(false);
     }

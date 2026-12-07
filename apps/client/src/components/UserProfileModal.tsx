@@ -4,6 +4,7 @@ import { useAuth } from '../context/AuthContext';
 import { getUserColor } from '../utils/userColors';
 import { AvatarCropModal } from './AvatarCropModal';
 import { useI18n } from '../context/I18nContext';
+import { atelierAlert } from './atelierDialogStore';
 
 interface UserProfileModalProps {
   isOpen: boolean;
@@ -79,7 +80,7 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({ isOpen, onCl
         onClose();
       }, 700);
     } catch (err: any) {
-      alert(err.message || '更新失敗');
+      await atelierAlert(err.message || '更新失敗', { tone: 'danger' });
     } finally {
       setIsSubmitting(false);
     }

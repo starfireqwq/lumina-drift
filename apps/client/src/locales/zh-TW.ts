@@ -4,6 +4,15 @@ export const zhTW: Translations = {
   brand: 'Lumina Drift',
   phase: 'Phase 5 最終發布版',
 
+  dialog: {
+    confirmTitle: '確認操作',
+    alertTitle: '提示',
+    dangerTitle: '警告',
+    confirm: '確認',
+    cancel: '取消',
+    ok: '確定',
+  },
+
   common: {
     confirm: '確認',
     cancel: '取消',

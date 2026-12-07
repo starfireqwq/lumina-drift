@@ -63,6 +63,7 @@ import {
 } from '@atelier/shared';
 import { detectConstrainedDevice } from '../engine/gpuProfile';
 import { useAuth } from './AuthContext';
+import { atelierAlert } from '../components/atelierDialogStore';
 import { ApiService } from '../services/api';
 import { LOCAL_ARTIST_ID, OfflineSessionStore } from '../services/offlineStore';
 import { VoiceChatManager, VoiceChatState } from '../engine/VoiceChatManager';
@@ -1621,7 +1622,7 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     try {
       await voiceManagerRef.current.joinVoice(userRef.current?.id, userRef.current?.displayName);
     } catch (err: any) {
-      alert(err.message || '無法加入語音通話，請至瀏覽器網址列左側允許麥克風權限');
+      void atelierAlert(err.message || '無法加入語音通話，請至瀏覽器網址列左側允許麥克風權限', { tone: 'danger' });
     }
   };
 

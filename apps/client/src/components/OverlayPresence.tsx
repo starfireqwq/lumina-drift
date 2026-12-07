@@ -3,10 +3,11 @@ import { isReducedMotion } from '../theme/motion';
 
 const EXIT_MS = 180;
 
-export function OverlayPresence({ open, kind = 'dialog', children }: {
+export function OverlayPresence({ open, kind = 'dialog', children, onExitComplete }: {
   open: boolean;
   kind?: 'dialog' | 'drawer' | 'popover';
   children: React.ReactNode;
+  onExitComplete?: () => void;
 }) {
   const [retained, setRetained] = useState(open);
   useLayoutEffect(() => {
@@ -21,6 +22,10 @@ export function OverlayPresence({ open, kind = 'dialog', children }: {
       return () => window.clearTimeout(fallback);
     }
   }, [open, retained]);
+
+  useLayoutEffect(() => {
+    if (!open && !retained) onExitComplete?.();
+  }, [open, retained, onExitComplete]);
 
   if (!open && !retained) return null;
 

@@ -252,6 +252,7 @@ export function openPanelPopout(id: PanelId, opts: OpenPopoutOptions): boolean {
 
   // Shortcuts (undo, tools, brush size…) still drive the canvas while the window has the focus
   const forwardKey = (ev: KeyboardEvent) => {
+    if (popup.document.querySelector('[role="dialog"]')) return;
     if (!shouldForwardPopoutKey(ev.target)) return;
     const copy = new KeyboardEvent(ev.type, {
       key: ev.key, code: ev.code, location: ev.location, repeat: ev.repeat,
@@ -352,7 +353,7 @@ let lastUsedWindow: Window | null = null;
  */
 export function dialogPopoutWindow(): (Window & typeof globalThis) | null {
   const win = lastUsedWindow;
-  if (!win || win === window || win.closed) return null;
+  if (typeof window === 'undefined' || !win || win === window || win.closed) return null;
   for (const entry of entries.values()) if (entry.win === win) return win as Window & typeof globalThis;
   return null;
 }

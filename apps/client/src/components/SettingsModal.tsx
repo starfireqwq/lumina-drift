@@ -94,6 +94,8 @@ import type { TabletPreference } from '../../electron/tabletProtocol';
 import { PressureCurveEditor } from './PressureCurveEditor';
 import { ApiService } from '../services/api';
 import { AtelierModal, modalButton } from './AtelierModal';
+import { atelierConfirm } from './atelierDialogStore';
+import { usePanelWindow } from './workspace/panelPopout';
 import { dockActions, PANEL_IDS, useDockLayout } from './workspace/dockStore';
 import { getPanelDisplayTitle } from './workspace/panelIcons';
 import {
@@ -253,6 +255,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   initialTab,
 }) => {
   const { t, language, setLanguage, theme } = useI18n();
+  const panelWin = usePanelWindow();
   const dockLayout = useDockLayout();
   const [activeTab, setActiveTab] = useState<SettingsTab>('general');
   const [autoUpdateEnabled, setAutoUpdateEnabled] = useState<boolean>(() => getAutoUpdateCheckEnabled());
@@ -384,6 +387,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     let candidate = '';
 
     const handleRecordKey = (e: KeyboardEvent) => {
+      if (panelWin.document.querySelector('[data-atelier-dialog]')) return;
       e.preventDefault();
       e.stopImmediatePropagation();
       if (e.repeat) return;
@@ -412,17 +416,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       setRecordPreview(shortcutMgr.getDisplayLabel(combo));
     };
     const handleRecordKeyUp = (e: KeyboardEvent) => {
+      if (panelWin.document.querySelector('[data-atelier-dialog]')) return;
       e.preventDefault();
       e.stopImmediatePropagation();
     };
 
-    window.addEventListener('keydown', handleRecordKey, { capture: true });
-    window.addEventListener('keyup', handleRecordKeyUp, { capture: true });
+    panelWin.addEventListener('keydown', handleRecordKey, { capture: true });
+    panelWin.addEventListener('keyup', handleRecordKeyUp, { capture: true });
     return () => {
-      window.removeEventListener('keydown', handleRecordKey, { capture: true });
-      window.removeEventListener('keyup', handleRecordKeyUp, { capture: true });
+      panelWin.removeEventListener('keydown', handleRecordKey, { capture: true });
+      panelWin.removeEventListener('keyup', handleRecordKeyUp, { capture: true });
     };
-  }, [recordingActionId, isOpen, activeTab, t.settings.pressAnyKey, t.settings.shortcutBrowserReservedHint]);
+  }, [recordingActionId, isOpen, activeTab, t.settings.pressAnyKey, t.settings.shortcutBrowserReservedHint, panelWin]);
 
   // Setup test canvas
   useEffect(() => {
@@ -810,7 +815,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </div>
                 <button
                   type="button"
-                  onClick={() => { if (confirm(t.settings.resetShortcutsConfirm)) shortcutMgr.resetToDefaults(); }}
+                  onClick={async () => {
+                    if (await atelierConfirm(t.settings.resetShortcutsConfirm, { tone: 'danger', targetWindow: panelWin })) shortcutMgr.resetToDefaults();
+                  }}
                   className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-neutral-800 hover:bg-neutral-700 text-[11px] text-neutral-300 hover:text-white border border-neutral-700 transition"
                   title={t.settings.resetShortcutsTitle}
                 >

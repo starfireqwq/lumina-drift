@@ -232,7 +232,7 @@ export function PuppetWarpOverlay({
   useEffect(() => {
     if (!isActive) return;
     const handleKey = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.isComposing) return;
+      if (event.defaultPrevented || event.isComposing || document.querySelector('[data-atelier-dialog]')) return;
       const target = event.target;
       const editing = target instanceof Element && target.closest('input:not([type="range"]), textarea, [contenteditable="true"]');
       const nativeEnter = editing || (target instanceof Element && target.closest('button, select'));

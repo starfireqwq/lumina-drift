@@ -4,6 +4,15 @@ export interface Translations {
   brand: string;
   phase: string;
 
+  dialog: {
+    confirmTitle: string;
+    alertTitle: string;
+    dangerTitle: string;
+    confirm: string;
+    cancel: string;
+    ok: string;
+  };
+
   common: {
     confirm: string;
     cancel: string;

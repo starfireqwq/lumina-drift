@@ -4,6 +4,15 @@ export const jaJP: Translations = {
   brand: 'Lumina Drift',
   phase: 'Phase 5 最終リリース版',
 
+  dialog: {
+    confirmTitle: '操作の確認',
+    alertTitle: 'お知らせ',
+    dangerTitle: '警告',
+    confirm: '確認',
+    cancel: 'キャンセル',
+    ok: 'OK',
+  },
+
   common: {
     confirm: '確認',
     cancel: 'キャンセル',

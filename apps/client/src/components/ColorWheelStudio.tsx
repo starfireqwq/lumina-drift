@@ -49,7 +49,8 @@ import {
   hexToRgb,
   rgbToHsv,
 } from '../utils/colorWheelMath';
-import { ownerWindowOf } from './workspace/panelPopout';
+import { ownerWindowOf, usePanelWindow } from './workspace/panelPopout';
+import { atelierAlert } from './atelierDialogStore';
 
 export {
   type ColorWheelMode,
@@ -101,6 +102,7 @@ export const ColorWheelStudio: React.FC<ColorWheelStudioProps> = React.memo(({
   canvasOwnerId,
 }) => {
   const { t } = useI18n();
+  const panelWin = usePanelWindow();
   const studio = t.studio;
   const { user, isGuest } = useAuth();
   const { activeCanvasId, members, roomSwatches, addRoomSwatch, removeRoomSwatch } = useSocket();
@@ -587,7 +589,7 @@ export const ColorWheelStudio: React.FC<ColorWheelStudioProps> = React.memo(({
       onActivateCanvasEyedropper();
       onClose();
     } else {
-      alert(studio.eyedropperUnavailable);
+      await atelierAlert(studio.eyedropperUnavailable, { targetWindow: panelWin });
     }
   };
 

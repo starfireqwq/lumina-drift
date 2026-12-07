@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import { usePanelWindow } from './workspace/panelPopout';
+import { atelierConfirm } from './atelierDialogStore';
 import {
   ADJUSTMENT_KINDS,
   BlendMode,
@@ -1579,7 +1580,11 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
                 className={iconBtn(Boolean(activeMask))}>
                 <Edit2 className="h-3 w-3" />
               </button>
-              <button type="button" onClick={() => { if (panelWin.confirm(t.layers.maskDeleteConfirm)) { onSelectLayer(active.id); onDeleteLayer(activeLayerMask.id); } }}
+              <button type="button" onClick={async () => {
+                if (!(await atelierConfirm(t.layers.maskDeleteConfirm, { tone: 'danger', targetWindow: panelWin }))) return;
+                onSelectLayer(active.id);
+                onDeleteLayer(activeLayerMask.id);
+              }}
                 title={t.layers.maskDelete} aria-label={t.layers.maskDelete} className={iconBtn(false, 'hover:!text-rose-400')}>
                 <X className="h-3 w-3" />
               </button>
@@ -1612,7 +1617,9 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
               </button>
             )}
             {!isOfflineCanvas && active && activeIsOwner && !readOnly && (
-              <button type="button" onClick={() => { if (panelWin.confirm(t.layers.releaseConfirm.replace('{name}', active.name))) onReleaseLayer(active.id); }}
+              <button type="button" onClick={async () => {
+                if (await atelierConfirm(t.layers.releaseConfirm.replace('{name}', active.name), { targetWindow: panelWin })) onReleaseLayer(active.id);
+              }}
                 title={t.layers.releaseTooltip} aria-label={t.layers.release} className={iconBtn(false)}>
                 <Unlock className="h-3.5 w-3.5" />
               </button>
@@ -1630,7 +1637,12 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
                       <div className="py-2 text-center text-[11px] text-neutral-500">{t.layers.noOtherMembers}</div>
                     ) : availableTransferMembers.map((m) => (
                       <button key={m.userId} type="button"
-                        onClick={() => { if (panelWin.confirm(t.layers.transferConfirm.replace('{name}', active.name).replace('{target}', m.displayName))) { onTransferLayer(active.id, m.userId); setTransferLayerId(null); } }}
+                        onClick={async () => {
+                          const message = t.layers.transferConfirm.replace('{name}', active.name).replace('{target}', m.displayName);
+                          if (!(await atelierConfirm(message, { targetWindow: panelWin }))) return;
+                          onTransferLayer(active.id, m.userId);
+                          setTransferLayerId(null);
+                        }}
                         className="flex w-full items-center gap-1.5 rounded px-2 py-1.5 text-left text-[11px] text-neutral-200 hover:bg-neutral-800">
                         <span className="h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: getUserColor(m.userId).hex }} />
                         <span className="truncate">{m.displayName}</span>
@@ -1701,7 +1713,9 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
               <button type="button" disabled={!canMoveActive || activeIndex < 0 || activeIndex >= activeSiblings.length - 1} onClick={() => active && handleMoveOrder(active, 'down')}
                 title={t.layers.moveDown} aria-label={t.layers.moveDown} className="atelier-icon-btn h-6 w-6"><ArrowDown className="h-3.5 w-3.5" /></button>
               <button type="button" disabled={!canDeleteActive}
-                onClick={() => { if (active && panelWin.confirm(t.layers.deleteConfirm)) onDeleteLayer(active.id); }}
+                onClick={async () => {
+                  if (active && await atelierConfirm(t.layers.deleteConfirm, { tone: 'danger', targetWindow: panelWin })) onDeleteLayer(active.id);
+                }}
                 title={t.layers.deleteLayer} aria-label={t.layers.deleteLayer} className="atelier-icon-btn h-6 w-6 hover:!text-rose-400">
                 <Trash2 className="h-3.5 w-3.5" />
               </button>
@@ -1722,8 +1736,8 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
             </label>
             {onBakeScreentone && (
               <button type="button" className="col-span-3 rounded bg-neutral-800 py-1 text-[11px] text-neutral-200 hover:bg-neutral-700"
-                onClick={() => {
-                  if (panelWin.confirm(t.layers.bakeScreentoneConfirm.replace('{name}', active.name))) {
+                onClick={async () => {
+                  if (await atelierConfirm(t.layers.bakeScreentoneConfirm.replace('{name}', active.name), { tone: 'danger', targetWindow: panelWin })) {
                     onBakeScreentone(active.id, { density: active.screentoneLpi ?? 40, angleRad: ((active.screentoneAngle ?? 45) * Math.PI) / 180, dotScale: active.screentoneDotScale ?? 1 });
                   }
                 }}>{t.layers.bakeScreentone}</button>
@@ -2456,7 +2470,11 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
             )}
             {layer.layerType === 'text' && (
               <MenuItem label={t.layers.rasterizeText} hint={t.layers.rasterizeTextHint} disabledReason={canManage(layer) ? null : t.layers.notYourLayer}
-                onClick={close(() => { if (panelWin.confirm(t.layers.rasterizeTextConfirm)) onUpdateLayerProps?.(layer.id, { layerType: 'raster' }); })} />
+                onClick={close(async () => {
+                  if (await atelierConfirm(t.layers.rasterizeTextConfirm, { tone: 'danger', targetWindow: panelWin })) {
+                    onUpdateLayerProps?.(layer.id, { layerType: 'raster' });
+                  }
+                })} />
             )}
             {onOpenAlign && layer.layerType !== 'mask' && layer.layerType !== 'adjustment' && (
               <MenuItem label={t.align.menuItem} onClick={close(() => onOpenAlign(layer.id))} />
@@ -2514,7 +2532,9 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
             <MenuItem label={t.layers.renameLayer} hint="F2" disabledReason={canManage(layer) ? null : t.layers.notYourLayer} onClick={close(() => handleStartRename(layer))} />
             <div className="my-1 h-px bg-neutral-700/70" />
             <MenuItem label={t.layers.deleteLayer} danger disabledReason={canManage(layer) && layers.length > 1 ? null : t.layers.cannotDelete}
-              onClick={close(() => { if (panelWin.confirm(t.layers.deleteConfirm)) onDeleteLayer(layer.id); })} />
+              onClick={close(async () => {
+                if (await atelierConfirm(t.layers.deleteConfirm, { tone: 'danger', targetWindow: panelWin })) onDeleteLayer(layer.id);
+              })} />
           </div>,
           panelDoc.body
         );

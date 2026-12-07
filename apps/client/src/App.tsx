@@ -20,6 +20,8 @@ import { CanvasBusyOverlay } from './components/CanvasBusyOverlay';
 import { P2PRoomStatusBanner } from './components/P2PRoomStatusBanner';
 import { UpdateNoticeBanner } from './components/UpdateNoticeBanner';
 import { AtelierModal } from './components/AtelierModal';
+import { AtelierDialogHost } from './components/AtelierDialogHost';
+import { atelierAlert } from './components/atelierDialogStore';
 import type { CanvasPluginAccess, CanvasProjectAccess } from './components/CanvasWorkspace';
 import { getPlugins, subscribePlugins } from './plugins/pluginStore';
 import { getCanvasFullscreen, setCanvasFullscreen, subscribeCanvasFullscreen } from './engine/touchGestures';
@@ -107,7 +109,14 @@ const loadThumbs = (): Record<string, string> => {
   }
 };
 
-export const App: React.FC = () => {
+export const App: React.FC = () => (
+  <>
+    <AppContent />
+    <AtelierDialogHost />
+  </>
+);
+
+const AppContent: React.FC = () => {
   const { t, language } = useI18n();
   useEffect(() => { void restoreImportedFonts(); }, []);
   const plugins = useSyncExternalStore(subscribePlugins, getPlugins);
@@ -713,7 +722,7 @@ export const App: React.FC = () => {
           resolvedRoom = true;
         }
       } catch (err: any) {
-        if (opts?.title) alert(err?.message || '建立房間失敗');
+        if (opts?.title) void atelierAlert(err?.message || '建立房間失敗', { tone: 'danger' });
       } finally {
         finishResolve();
       }
@@ -1203,7 +1212,7 @@ export const App: React.FC = () => {
       const updated = await ApiService.updateCanvas(canvasId, { title: newTitle });
       setCanvases((prev) => prev.map((c) => (c.id === canvasId ? updated : c)));
     } catch (err: any) {
-      alert(err.message || '無法重命名畫布');
+      void atelierAlert(err.message || '無法重命名畫布', { tone: 'danger' });
     }
   };
 
@@ -1239,7 +1248,7 @@ export const App: React.FC = () => {
         }
       }
     } catch (err: any) {
-      alert(err.message || '無法刪除畫布');
+      void atelierAlert(err.message || '無法刪除畫布', { tone: 'danger' });
     }
   };
 
@@ -1348,7 +1357,7 @@ export const App: React.FC = () => {
       markCanvasDirty(activeCanvasId);
       return newLayer;
     } catch (err: any) {
-      alert(err.message || '建立圖層失敗');
+      void atelierAlert(err.message || '建立圖層失敗', { tone: 'danger' });
       return null;
     }
   };
@@ -1455,7 +1464,7 @@ export const App: React.FC = () => {
     const isOwner = user?.id === layer.ownerId;
     const isAdmin = user?.serverRole === 'admin';
     if (!isOwner && !isAdmin) {
-      alert('無權限：您不是該圖層擁有者，無法修改鎖定狀態');
+      void atelierAlert('無權限：您不是該圖層擁有者，無法修改鎖定狀態', { tone: 'danger' });
       return;
     }
     try {
@@ -1464,7 +1473,7 @@ export const App: React.FC = () => {
       });
       setLayers((prev) => prev.map((l) => (l.id === layer.id ? updated : l)));
     } catch (err: any) {
-      alert(err.message || '無權限修改該圖層鎖定狀態');
+      void atelierAlert(err.message || '無權限修改該圖層鎖定狀態', { tone: 'danger' });
     }
   };
 
@@ -1473,7 +1482,7 @@ export const App: React.FC = () => {
     const isOwner = user?.id === layer.ownerId;
     const isAdmin = user?.serverRole === 'admin';
     if (!isOwner && !isAdmin && !layer.isPublic) {
-      alert('無權限：您不是該圖層擁有者，無法修改他人圖層可見度');
+      void atelierAlert('無權限：您不是該圖層擁有者，無法修改他人圖層可見度', { tone: 'danger' });
       return;
     }
     try {
@@ -1482,7 +1491,7 @@ export const App: React.FC = () => {
       });
       setLayers((prev) => prev.map((l) => (l.id === layer.id ? updated : l)));
     } catch (err: any) {
-      alert(err.message || '無權限修改該圖層可見度');
+      void atelierAlert(err.message || '無權限修改該圖層可見度', { tone: 'danger' });
     }
   };
 
@@ -1499,7 +1508,7 @@ export const App: React.FC = () => {
     const isOwner = target && user?.id === target.ownerId;
     const isAdmin = user?.serverRole === 'admin';
     if (!isOwner && !isAdmin) {
-      alert('無權限：您不是該圖層擁有者，無法刪除他人圖層');
+      void atelierAlert('無權限：您不是該圖層擁有者，無法刪除他人圖層', { tone: 'danger' });
       return false;
     }
     try {
@@ -1522,7 +1531,7 @@ export const App: React.FC = () => {
       markCanvasDirty(activeCanvasId);
       return { deleted, lifted };
     } catch (err: any) {
-      alert(err.message || '無權限刪除該圖層');
+      void atelierAlert(err.message || '無權限刪除該圖層', { tone: 'danger' });
       return false;
     }
   };
@@ -1537,7 +1546,7 @@ export const App: React.FC = () => {
       }
       await fetchLayers(activeCanvasId);
     } catch (err: any) {
-      alert(err.message || '轉交圖層失敗');
+      void atelierAlert(err.message || '轉交圖層失敗', { tone: 'danger' });
     }
   };
 
@@ -1793,7 +1802,7 @@ export const App: React.FC = () => {
     })().catch((error: unknown) => {
       workspaceRuntimeStore.setSaveProgress(null);
       showProjectToast(null);
-      alert(error instanceof Error ? error.message : t.navbar.projectSaveFailed);
+      void atelierAlert(error instanceof Error ? error.message : t.navbar.projectSaveFailed, { tone: 'danger' });
       return false;
     }).finally(() => {
       saveBusy.release();
@@ -2077,10 +2086,10 @@ export const App: React.FC = () => {
             ...(notes.skipped.length ? [t.navbar.psdAdjustmentSkipped, ...notes.skipped.map((n) => `・${n}`)] : []),
             ...(notes.partial.length ? [t.navbar.psdAdjustmentPartial, ...notes.partial.map((n) => `・${n}`)] : []),
           ];
-          window.setTimeout(() => alert(lines.join('\n')), 0);
+          void atelierAlert(lines.join('\n'));
         }
       } catch (err: any) {
-        alert(err?.message || '無法開啟專案檔（支援 .lumina / .psd / .kra）');
+        void atelierAlert(err?.message || '無法開啟專案檔（支援 .lumina / .psd / .kra）', { tone: 'danger' });
       } finally {
         openBusy.release();
         importingLumina.current = false;

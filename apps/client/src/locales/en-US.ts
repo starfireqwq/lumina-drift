@@ -4,6 +4,15 @@ export const enUS: Translations = {
   brand: 'Lumina Drift',
   phase: 'Phase 5 Final Release',
 
+  dialog: {
+    confirmTitle: 'Confirm action',
+    alertTitle: 'Notice',
+    dangerTitle: 'Warning',
+    confirm: 'Confirm',
+    cancel: 'Cancel',
+    ok: 'OK',
+  },
+
   common: {
     confirm: 'Confirm',
     cancel: 'Cancel',

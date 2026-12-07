@@ -1,4 +1,4 @@
-import React, { useEffect, useId, useRef } from 'react';
+import React, { useId, useLayoutEffect, useRef } from 'react';
 import { X } from 'lucide-react';
 import { usePanelWindow } from './workspace/panelPopout';
 
@@ -10,6 +10,20 @@ export const modalButton = {
   primary: 'inline-flex items-center justify-center gap-1.5 rounded-lg bg-indigo-600 px-4 py-2 text-xs font-semibold text-white transition hover:bg-indigo-500 disabled:opacity-50',
   danger: 'inline-flex items-center justify-center gap-1.5 rounded-lg bg-rose-600 px-4 py-2 text-xs font-semibold text-white transition hover:bg-rose-500 disabled:opacity-50',
 };
+
+export function listenForAtelierModalEscape(win: Window, onClose: () => void, hosted = false): () => void {
+  const onKey = (e: KeyboardEvent) => {
+    if (e.key !== 'Escape') return;
+    // A hosted confirmation can open above an existing modal, such as Settings.
+    if (!hosted && win.document.querySelector('[data-atelier-dialog]')) return;
+    e.preventDefault();
+    e.stopPropagation();
+    e.stopImmediatePropagation();
+    onClose();
+  };
+  win.addEventListener('keydown', onKey, true);
+  return () => win.removeEventListener('keydown', onKey, true);
+}
 
 interface AtelierModalProps {
   title: React.ReactNode;
@@ -23,6 +37,7 @@ interface AtelierModalProps {
   toolbar?: React.ReactNode;
   width?: keyof typeof WIDTHS;
   tone?: 'default' | 'danger';
+  dialogKind?: 'confirm' | 'alert';
   /** Makes the panel a form, so Enter submits */
   onSubmit?: (e: React.FormEvent) => void;
   /** Body without the default padding (it brings its own layout) */
@@ -35,7 +50,7 @@ interface AtelierModalProps {
  * Esc and a click on the backdrop close it.
  */
 export const AtelierModal: React.FC<AtelierModalProps> = ({
-  title, icon, subtitle, onClose, children, footer, toolbar, width = 'sm', tone = 'default', onSubmit, flush,
+  title, icon, subtitle, onClose, children, footer, toolbar, width = 'sm', tone = 'default', dialogKind, onSubmit, flush,
 }) => {
   const titleId = useId();
   const panelRef = useRef<HTMLDivElement & HTMLFormElement>(null);
@@ -46,17 +61,11 @@ export const AtelierModal: React.FC<AtelierModalProps> = ({
   // from the layers panel in its own window) it listens there, and Esc stays with the dialog instead of
   // also going on to the canvas.
   const win = usePanelWindow();
-  useEffect(() => {
-    const inPanelWindow = win !== window;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return;
-      if (inPanelWindow) e.stopPropagation();
-      onCloseRef.current();
-    };
-    win.addEventListener('keydown', onKey, inPanelWindow);
+  useLayoutEffect(() => {
+    const stopListening = listenForAtelierModalEscape(win, () => onCloseRef.current(), Boolean(dialogKind));
     if (!panelRef.current?.contains(win.document.activeElement)) panelRef.current?.focus();
-    return () => win.removeEventListener('keydown', onKey, inPanelWindow);
-  }, [win]);
+    return stopListening;
+  }, [win, dialogKind]);
   const panelClass = `atelier-modal flex outline-none max-h-[calc(100dvh-1rem)] w-full flex-col overflow-hidden rounded-b-none sm:max-h-[calc(100dvh-2rem)] sm:rounded-b-[14px] ${WIDTHS[width]}`;
   const content = (
     <>
@@ -82,8 +91,9 @@ export const AtelierModal: React.FC<AtelierModalProps> = ({
 
   return (
     <div
-      className="atelier-modal-backdrop fixed inset-0 z-[90] flex items-end justify-center sm:items-center sm:p-4"
+      className={`atelier-modal-backdrop fixed inset-0 flex items-end justify-center sm:items-center sm:p-4 ${dialogKind ? 'z-[10001]' : 'z-[90]'}`}
       role="dialog"
+      data-atelier-dialog={dialogKind}
       aria-modal="true"
       aria-labelledby={titleId}
       onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}

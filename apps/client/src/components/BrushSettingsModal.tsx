@@ -2,6 +2,8 @@ import React, { useRef, useSyncExternalStore } from 'react';
 import { MAX_STABILIZER_LEVEL, STABILIZER_LEVEL_STEP, MIN_BRUSH_SPACING } from '@atelier/shared';
 import { Paintbrush, RotateCcw, Upload } from 'lucide-react';
 import { AtelierModal, modalButton } from './AtelierModal';
+import { atelierConfirm } from './atelierDialogStore';
+import { usePanelWindow } from './workspace/panelPopout';
 import { AntiAliasSelector } from './AntiAliasSelector';
 import { BrushEnginePanel } from './BrushEnginePanel';
 import { useWheelStep } from '../hooks/useWheelStep';
@@ -51,6 +53,7 @@ export const BrushSettingsModal: React.FC<BrushSettingsModalProps> = ({
   tool, brushProps: p, onChange, onReset, onUploadTip, onClearTip, onImportBrushes, renderPreview, onClose,
 }) => {
   const { t } = useI18n();
+  const panelWin = usePanelWindow();
   const fileRef = useRef<HTMLInputElement>(null);
   const touchSimulatedPressure = useSyncExternalStore(
     subscribeTouchSimulatedPressure,
@@ -71,7 +74,9 @@ export const BrushSettingsModal: React.FC<BrushSettingsModalProps> = ({
       onClose={onClose}
       footer={
         <>
-          <button type="button" className={`${modalButton.secondary} mr-auto flex items-center gap-1`} onClick={() => { if (confirm(`${t.studio.restoreDefaultsConfirm} (${toolName})`)) onReset(); }}>
+          <button type="button" className={`${modalButton.secondary} mr-auto flex items-center gap-1`} onClick={async () => {
+            if (await atelierConfirm(`${t.studio.restoreDefaultsConfirm} (${toolName})`, { tone: 'danger', targetWindow: panelWin })) onReset();
+          }}>
             <RotateCcw className="h-3.5 w-3.5" />{t.studio.restoreBrushDefaults}
           </button>
           {!isEraser && <button type="button" className={modalButton.secondary} onClick={onImportBrushes}>{t.studio.importBrushFile}</button>}
