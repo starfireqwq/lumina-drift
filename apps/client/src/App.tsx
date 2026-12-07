@@ -2102,21 +2102,11 @@ const AppContent: React.FC = () => {
           void atelierAlert(lines.join('\n'));
         }
         const clipSummary = unpacked.clipImportSummary;
-        if (clipSummary && (clipSummary.converted3d.length || clipSummary.rasterizedFallback.length || clipSummary.skipped.length)) {
-          const sections = [
-            [t.navbar.clipConverted3d, clipSummary.converted3d],
-            [t.navbar.clipRasterizedFallback, clipSummary.rasterizedFallback],
-            [t.navbar.clipSkippedItems, clipSummary.skipped],
-          ] as const;
-          const lines: string[] = [];
-          const maxItemsPerSection = 8;
-          for (const [title, items] of sections) {
-            if (!items.length) continue;
-            lines.push(title, ...items.slice(0, maxItemsPerSection).map((item) => `・${item}`));
-            const remaining = items.length - maxItemsPerSection;
-            if (remaining > 0) lines.push(`… (+${remaining})`);
-          }
-          void atelierAlert(lines.join('\n'), { title: t.navbar.clipImportSummaryTitle });
+        if (clipSummary && (clipSummary.converted3d.length || clipSummary.rasterizedFallback.length
+          || clipSummary.skipped.length || clipSummary.importedCameraTracks?.length || (clipSummary.timelines?.length ?? 0) > 1)) {
+          const { formatClipImportSummaryLines } = await import('./engine/clipProjectImporter');
+          const lines = formatClipImportSummaryLines(clipSummary, t.navbar);
+          if (lines.length) void atelierAlert(lines.join('\n'), { title: t.navbar.clipImportSummaryTitle });
         }
         const xdtsSummary = unpacked.xdtsImportSummary;
         if (xdtsSummary && (xdtsSummary.missingCels.length || xdtsSummary.warnings.length)) {

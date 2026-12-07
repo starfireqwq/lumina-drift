@@ -1,4 +1,5 @@
 import type { CanvasModel } from '@atelier/shared';
+import { encodeClipSummaryItemForNote } from './clipProjectImporter';
 import { unpackSupportedProject } from './ExternalProjectImporter';
 import {
   LuminaProjectEngine,
@@ -249,7 +250,7 @@ export async function runBatchProjectMigration(options: {
       file.notes = [
         ...converted3d.map((name) => BATCH_MIGRATION_NOTE_PREFIXES.converted3d + name),
         ...rasterizedFallback.map((name) => BATCH_MIGRATION_NOTE_PREFIXES.rasterizedFallback + name),
-        ...skipped.map((name) => BATCH_MIGRATION_NOTE_PREFIXES.skippedItems + name),
+        ...skipped.map((item) => BATCH_MIGRATION_NOTE_PREFIXES.skippedItems + encodeClipSummaryItemForNote(item)),
       ];
       file.converted3dCount = converted3d.length;
       file.fallbackCount = rasterizedFallback.length;

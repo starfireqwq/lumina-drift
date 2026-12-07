@@ -9,6 +9,7 @@ import {
   type BatchMigrationItemStatus,
   type BatchMigrationSummary,
 } from '../engine/batchProjectMigrator';
+import { decodeClipSummaryItemFromNote, formatClipImportSummaryItem } from '../engine/clipProjectImporter';
 import { LUMINA_MIMETYPE } from '../engine/LuminaProjectEngine';
 import { canvasBusyLock } from '../services/canvasBusyLock';
 import { AtelierModal, modalButton } from './AtelierModal';
@@ -93,7 +94,10 @@ export function BatchMigrateModal({ open, onClose }: BatchMigrateModalProps) {
     if (note === BATCH_MIGRATION_NOTES.unknown) return labels.notes.unknown;
     for (const key of Object.keys(BATCH_MIGRATION_NOTE_PREFIXES) as Array<keyof typeof BATCH_MIGRATION_NOTE_PREFIXES>) {
       const prefix = BATCH_MIGRATION_NOTE_PREFIXES[key];
-      if (note.startsWith(prefix)) return labels.notes[key] + note.slice(prefix.length);
+      if (!note.startsWith(prefix)) continue;
+      const value = note.slice(prefix.length);
+      const item = key === 'skippedItems' ? decodeClipSummaryItemFromNote(value) : null;
+      return labels.notes[key] + (item ? formatClipImportSummaryItem(item, t.navbar) : value);
     }
     return note;
   }

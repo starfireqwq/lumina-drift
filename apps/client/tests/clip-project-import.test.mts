@@ -3,13 +3,17 @@ import { test } from 'node:test';
 import { deflateSync } from 'node:zlib';
 import {
   adjustVectorStrokeWidth, connectVectorStrokes, decompressTileBuffer, eraseStrokePartial,
-  eraseStrokeToIntersection, hitTestVectorStroke, moveVectorAnchor, pinchVectorStroke, SqliteReader,
+  eraseStrokeToIntersection, evaluateCameraFrame, findCameraLayer, hitTestVectorStroke,
+  moveVectorAnchor, pinchVectorStroke, SqliteReader,
   type CanvasModel, type SqliteValue, type TileData,
 } from '@atelier/shared';
 import {
   externalIdFromSqliteValue, isClipBuffer, parseClipContainer, readClipExternalChunk,
 } from '../src/engine/clipContainer.ts';
-import { unpackClipProject } from '../src/engine/clipProjectImporter.ts';
+import {
+  decodeClipSummaryItemFromNote, encodeClipSummaryItemForNote,
+  formatClipImportSummaryItem, formatClipImportSummaryLines, unpackClipProject, type ClipImportSummaryItem,
+} from '../src/engine/clipProjectImporter.ts';
 import {
   createSolidColorTiles, decodeClipOffscreenToTiles, parseClipOffscreenAttribute, type ClipDecodeTileOptions,
 } from '../src/engine/clipTileDecoder.ts';
@@ -19,6 +23,10 @@ import {
 import { crc32 } from '../src/engine/color/iccEmbed.ts';
 import { unpackSupportedProject } from '../src/engine/ExternalProjectImporter.ts';
 import { LuminaProjectEngine } from '../src/engine/LuminaProjectEngine.ts';
+import { enUS } from '../src/locales/en-US.ts';
+import { jaJP } from '../src/locales/ja-JP.ts';
+import { zhCN } from '../src/locales/zh-CN.ts';
+import { zhTW } from '../src/locales/zh-TW.ts';
 
 const PAGE_SIZE = 4096;
 const BLOCK_SIZE = 256;
@@ -210,6 +218,7 @@ type CmtNode = {
   | { type?: undefined }
   | { type: CmtPrecision; value: number }
   | { type: `${CmtPrecision}[]`; value: readonly number[] }
+  | { type: 'Float2[]' | 'Double2[]'; value: readonly (readonly [number, number])[] }
   | { type: 'String[]'; value: readonly string[] }
 );
 
@@ -244,6 +253,11 @@ function makeCmt(version: '0100' | '0110', root: CmtNode): Buffer {
       }
       case 'String[]':
         return Buffer.concat([int(node.value.length), ...node.value.map(stringRef)]);
+      case 'Float2[]':
+      case 'Double2[]': {
+        const type = node.type === 'Float2[]' ? 'Single' : 'Double';
+        return Buffer.concat([int(node.value.length), ...node.value.flatMap(pair => pair.map(n => encodeNumber(n, type)))]);
+      }
       default:
         return EMPTY;
     }
@@ -682,7 +696,10 @@ test('CLIP timeline prefers Mixer2, falls back to Mixer, skips corrupt tracks an
   assert.deepEqual(result.tracksByLayerUuid.get(LEGACY_UUID), {
     layerUuidHex: LEGACY_UUID, trackKind: 2000, placements: LEGACY_PLACEMENTS, clipCount: 1, endFrame: 12,
   });
-  assert.deepEqual(result.skippedTracks, ['3D 軌道（2）', '音訊軌道（1）']);
+  assert.deepEqual(result.skippedTracks, [
+    { code: 'track_3d', count: 2 },
+    { code: 'track_audio_external', count: 1, names: ['Audio'], startFrame: 0, endFrame: 19 },
+  ]);
 });
 
 type ImportedProject = Awaited<ReturnType<typeof unpackSupportedProject>>['project'];
@@ -698,6 +715,184 @@ function layerNamed(project: ImportedProject, name: string) {
   assert(layer, `expected imported layer "${name}"`);
   return layer;
 }
+
+test('CLIP formats and round-trips every structured summary item in the active locale', () => {
+  const items: ClipImportSummaryItem[] = [
+    { code: 'track_3d', count: 2 },
+    { code: 'track_audio_external', count: 1, names: ['bgm.wav'], startFrame: 0, endFrame: 12 },
+    { code: 'track_camera', count: 3 },
+    { code: 'track_other_animation', count: 4 },
+    { code: 'extra_timelines', count: 5, selectedName: 'Main', names: ['Alternate', 'Review'] },
+    { code: 'layer_3d_missing_cache', layerName: 'Prop {count}' },
+    { code: 'layer_3d_unreadable_cache', layerName: 'Actor' },
+    { code: 'layer_vector_unparsed_no_cache', layerName: 'Ink' },
+  ];
+  const expectedAudio = [
+    '外部音訊軌道（1 條）需要重新連結 (bgm.wav · 第 0–12 影格)',
+    '外部音频轨道（1 条）需要重新链接 (bgm.wav · 第 0–12 帧)',
+    'External audio tracks to relink (1) (bgm.wav · frames 0–12)',
+    '再リンクが必要な外部オーディオトラック（1 件） (bgm.wav · フレーム 0–12)',
+  ];
+  for (const [index, locale] of [zhTW, zhCN, enUS, jaJP].entries()) {
+    const labels = locale.navbar;
+    const formatted = items.map(item => formatClipImportSummaryItem(item, labels));
+    for (const [index, value] of ['2', 'bgm.wav', '3', '4', 'Alternate, Review', 'Prop {count}', 'Actor', 'Ink'].entries()) {
+      assert.ok(formatted[index].includes(value));
+    }
+    assert.equal(formatted[1], expectedAudio[index]);
+    assert.match(formatted[4], /5.*Main.*Alternate, Review/);
+    assert.doesNotMatch(formatted.join('\n'), /\{(?:details|names|selected|name|start|end)\}/);
+    if (locale === enUS) assert.doesNotMatch(formatted.join('\n'), /\p{Script=Han}/u);
+    if (locale === jaJP) assert.doesNotMatch(formatted.join('\n'), /軌道|圖層|预渲染|時間軸|略過|重新連結/u);
+    assert.deepEqual(formatClipImportSummaryLines({
+      converted3d: [], rasterizedFallback: [], importedCameraTracks: ['Camera A'], skipped: items,
+    }, labels, 1), [
+      labels.clipImportedCameraTracks, '・Camera A', labels.clipSkippedItems, '・' + formatted[0], '… (+7)',
+    ]);
+  }
+  for (const item of items) assert.deepEqual(decodeClipSummaryItemFromNote(encodeClipSummaryItemForNote(item)), item);
+  assert.equal(decodeClipSummaryItemFromNote('legacy note'), null);
+  assert.equal(decodeClipSummaryItemFromNote('__clip_item__:invalid'), null);
+  assert.equal(decodeClipSummaryItemFromNote('__clip_item__:{"code":"track_audio_external","count":1,"names":[null]}'), null);
+});
+
+const TIMELINE_TEST_CANVAS = { CanvasWidth: 300, CanvasHeight: 260, CanvasRootFolder: 1 };
+
+test('CLIP orders linked timelines, selects the primary or requested one, and reports the others', async () => {
+  const rows = [
+    { MainId: 30, TimeLineName: 'Current', FrameRate: 30, StartFrame: 12, EndFrame: 72, IsCurrent: 1, NextTimeLine: 999 },
+    { MainId: 20, TimeLineName: 'With tracks', FrameRate: 12, StartFrame: 5, EndFrame: 25, FirstTrack: 1 },
+    { MainId: 10, TimeLineName: 'Linked head', NextTimeLine: 20, IsCurrent: '0' },
+  ];
+  const tables = {
+    Canvas: [TIMELINE_TEST_CANVAS],
+    TimeLine: rows,
+    Track: [{ MainId: 1, ItemId: 20, TrackKind: 4000, FileName: 'sound.wav' }],
+  };
+  const bytes = makeClip(tables);
+  const container = parseClipContainer(bytes);
+  const db = new SqliteReader(container.sqliteSlice);
+  const automatic = await decodeClipTimelines(db, container);
+  assert.deepEqual(automatic.timelines.map(info => [info.mainId, info.index, info.trackCount, info.isPrimary]), [
+    [10, 0, 0, false], [20, 1, 1, false], [30, 2, 0, true],
+  ]);
+  assert.deepEqual([automatic.selectedTimelineIndex, automatic.fps, automatic.length, automatic.extraTimelineCount], [2, 30, 60, 2]);
+  assert.equal((await decodeClipTimelines(db, container, { timelineId: 10, timelineIndex: 1 })).selectedTimelineIndex, 0);
+  assert.equal((await decodeClipTimelines(db, container, { timelineId: 999, timelineIndex: 1 })).selectedTimelineIndex, 1);
+  assert.equal((await decodeClipTimelines(db, container, { timelineIndex: -1 })).selectedTimelineIndex, 2);
+  const unmarked = parseClipContainer(makeClip({ ...tables, TimeLine: rows.map(row => ({ ...row, IsCurrent: 0 })) }));
+  assert.equal((await decodeClipTimelines(new SqliteReader(unmarked.sqliteSlice), unmarked)).selectedTimelineIndex, 1);
+  const imported = await unpackClipProject(bytes, 'timelines.clip', undefined, { timelineId: 20 });
+  assert.equal(imported.clipImportSummary?.selectedTimelineIndex, 1);
+  assert.deepEqual(imported.clipImportSummary?.timelines, automatic.timelines);
+  assert.deepEqual(imported.clipImportSummary?.skipped.find(item => item.code === 'extra_timelines'), {
+    code: 'extra_timelines', count: 2, selectedName: 'With tracks', names: ['Linked head', 'Current'],
+  });
+});
+
+function mixerTiming(name: string, start: number, end: number, rate: number): CmtNode {
+  return { name, children: [
+    { name: 'Start', type: 'Double', value: start },
+    { name: 'End', type: 'Double', value: end },
+    { name: 'Rate', type: 'Double', value: rate },
+  ] };
+}
+
+test('CLIP imports camera curves into the matching group and synthesizes an unlinked camera group', async () => {
+  const cameraUuid = 'a0000000000000000000000000000001';
+  function curve(type: string, values: CmtNode, unit?: string, interpolation?: number[]): CmtNode {
+    return { name: 'FCurve', attrs: { Type: type, ...(unit && { Unit: unit }) }, children: [
+      { name: 'Frame', type: 'Double[]', value: [10, 14] },
+      values,
+      ...(interpolation ? [{ name: 'Interpolation', type: 'Double[]' as const, value: interpolation }] : []),
+    ] };
+  }
+  const cameraMixer = makeCmt('0110', { name: 'General', children: [{
+    name: 'ActionNodeClip', children: [
+      mixerTiming('TimeClip', 4, 12, 12),
+      mixerTiming('MotionClip', 10, 26, 24),
+      { name: 'TimeInfo', children: [{ name: 'Rate', type: 'Double', value: 24 }] },
+      { name: 'AnimInfo', children: [{ name: 'Curves', children: [
+        curve('CameraPosition', { name: 'Value', type: 'Float2[]', value: [[0, 0], [24, -12]] }),
+        curve('CameraZoom', { name: 'Value', type: 'Double[]', value: [200, 50] }, 'percent', [0, 4]),
+        curve('RotationZ', { name: 'Value', type: 'Double[]', value: [0, 90] }),
+      ] }] },
+    ],
+  }] });
+  const bytes = makeClip({
+    Canvas: [TIMELINE_TEST_CANVAS],
+    TimeLine: [{ MainId: 1, FrameRate: 24, StartFrame: 4, EndFrame: 28 }],
+    Layer: [
+      { MainId: 1, LayerFolder: 1, LayerFirstChildIndex: 2 },
+      { MainId: 2, LayerUuid: cameraUuid, LayerName: 'Existing camera layer' },
+    ],
+    Track: [
+      { MainId: 1, ItemId: 1, TrackName: 'Camera A', LayerUuidWithTrack: cameraUuid, TrackActionMixer: externalId('camera'), CameraWidth: 200, CameraHeight: 180 },
+      { MainId: 2, ItemId: 1, TrackName: 'Unlinked', TrackActionMixer: externalId('camera') },
+      { MainId: 3, ItemId: 1, TrackTypeName: '2D Camera', TrackName: 'Unreadable' },
+    ],
+  }, { camera: cameraMixer });
+  const project = await unpackClipProject(bytes);
+  const camera = findCameraLayer(project.layers);
+  assert.ok(camera?.meta?.camera);
+  assert.equal(camera.name, 'Existing camera layer');
+  assert.equal(camera.layerType, 'group');
+  assert.deepEqual(camera.meta.animation, { fps: 24, length: 24 });
+  assert.deepEqual(camera.meta.camera, { width: 200, height: 180, showSafeArea: true });
+  assert.deepEqual(camera.meta.keyframes, [
+    { frame: 4, x: 0, y: 0, scaleX: 0.5, scaleY: 0.5, rotation: 0, pivotX: 150, pivotY: 130, opacity: 1, easing: 'step' },
+    { frame: 8, x: 24, y: -12, scaleX: 2, scaleY: 2, rotation: Math.PI / 2, pivotX: 150, pivotY: 130, opacity: 1, easing: 'easeOut' },
+  ]);
+  const evaluate = (frame: number) => evaluateCameraFrame(camera.meta!.camera!, camera.meta?.keyframes, frame, 300, 260);
+  assert.deepEqual([evaluate(6).transform.x, evaluate(6).transform.scaleX], [0, 0.5]);
+  const lastFrame = evaluate(8);
+  assert.ok(Math.abs(lastFrame.centerX - 174) < 1e-9 && Math.abs(lastFrame.centerY - 118) < 1e-9);
+  assert.equal(layerNamed(project, 'Unlinked').meta?.camera?.width, 300);
+  assert.deepEqual(project.clipImportSummary?.importedCameraTracks, ['Camera A', 'Unlinked']);
+  assert.deepEqual(project.clipImportSummary?.skipped, [{ code: 'track_camera', count: 1 }]);
+});
+
+test('CLIP preserves external audio timing and a relinkable group with sanitized filenames', async () => {
+  const audioUuid = 'b0000000000000000000000000000001';
+  const audioMixer = makeCmt('0110', { name: 'General', children: [{
+    name: 'ActionNodeClip', attrs: { FilePath: 'C:\\secret\\..\\bgm.wav', Volume: '1.5', Mute: '1' },
+    children: [mixerTiming('TimeClip', 12, 32, 24)],
+  }] });
+  const bytes = makeClip({
+    Canvas: [TIMELINE_TEST_CANVAS],
+    TimeLine: [{ MainId: 1, FrameRate: 12, StartFrame: 4, EndFrame: 24 }],
+    Layer: [
+      { MainId: 1, LayerFolder: 1, LayerFirstChildIndex: 2 },
+      { MainId: 2, LayerUuid: audioUuid, LayerName: 'Music' },
+    ],
+    Track: [
+      { MainId: 1, ItemId: 1, TrackKind: 4000, TrackName: 'Music', LayerUuidWithTrack: audioUuid, TrackActionMixer: externalId('audio') },
+      { MainId: 2, ItemId: 1, TrackKind: 4000, FilePath: '/private/voice.wav', StartFrame: 14, EndFrame: 18, Volume: '-1', Mute: '0' },
+    ],
+  }, { audio: audioMixer });
+  const project = await unpackClipProject(bytes);
+  const layer = layerNamed(project, 'Music');
+  assert.equal(layer.layerType, 'group');
+  assert.deepEqual(layer.meta?.animation, { fps: 12, length: 20 });
+  assert.deepEqual(layer.meta?.audio, {
+    localAssetId: '', fileName: 'bgm.wav', startFrame: 2, endFrame: 11, durationSec: 10 / 12,
+    volume: 1, muted: true,
+  });
+  assert.deepEqual(project.clipImportSummary?.audioTracks, [
+    {
+      layerUuidHex: audioUuid, name: 'Music', fileName: 'bgm.wav', startFrame: 2, endFrame: 11,
+      durationFrames: 10, durationSec: 10 / 12, volume: 1, muted: true, externalReference: true,
+    },
+    {
+      layerUuidHex: null, name: 'voice.wav', fileName: 'voice.wav', startFrame: 10, endFrame: 14,
+      durationFrames: 5, durationSec: 5 / 12, volume: 0, muted: false, externalReference: true,
+    },
+  ]);
+  assert.deepEqual(project.clipImportSummary?.skipped, [
+    { code: 'track_audio_external', count: 2, names: ['bgm.wav', 'voice.wav'], startFrame: 2, endFrame: 14 },
+  ]);
+  assert.doesNotMatch(JSON.stringify({ layer, summary: project.clipImportSummary }), /secret|private/);
+});
 
 async function layerTiles(project: ImportedProject, layerId: string): Promise<TileData[]> {
   const decode = project.layerTileProviders?.[layerId];
@@ -822,11 +1017,14 @@ test('CLIP leaves a thumbnail-only 3D layer blank with its original attributes a
   assert.equal(placeholder.meta?.paletteColor, '#9ABCDE');
   assert.equal(project.layerTileProviders?.[placeholder.id], undefined);
   assert.equal(project.layerPngDataUrls[placeholder.id], undefined);
-  assert.deepEqual(project.clipImportSummary, {
-    converted3d: [FULL_3D_NAME, LOWER_3D_NAME],
-    rasterizedFallback: [],
-    skipped: ['3D 軌道（2）', '音訊軌道（1）', '其他時間軸（1）', `${MISSING_3D_NAME}（3D 圖層無預渲染快取）`],
-  });
+  assert.deepEqual(project.clipImportSummary?.converted3d, [FULL_3D_NAME, LOWER_3D_NAME]);
+  assert.deepEqual(project.clipImportSummary?.rasterizedFallback, []);
+  assert.deepEqual(project.clipImportSummary?.skipped, [
+    { code: 'track_3d', count: 2 },
+    { code: 'track_audio_external', count: 1, names: ['Audio'], startFrame: 0, endFrame: 19 },
+    { code: 'extra_timelines', count: 1, selectedName: 'Synthetic timeline', names: ['Secondary'] },
+    { code: 'layer_3d_missing_cache', layerName: MISSING_3D_NAME },
+  ]);
 });
 
 test('CLIP rebuilds animation folder metadata and ordered cel holds, blanks, references and clip breaks', async () => {
@@ -1165,6 +1363,6 @@ test('CLIP falls back to the best render cache for unsupported, corrupt, and pro
     assert.equal(blank.layerType, 'raster');
     assert.equal(project.vectorStrokes[blank.id], undefined);
     assert.equal(project.layerTileProviders?.[blank.id], undefined);
-    assert.deepEqual(project.clipImportSummary?.skipped, [`${uncached.name}（向量圖層無法解析且無預渲染快取）`]);
+    assert.deepEqual(project.clipImportSummary?.skipped, [{ code: 'layer_vector_unparsed_no_cache', layerName: uncached.name }]);
   }
 });

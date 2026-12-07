@@ -1,5 +1,5 @@
 import {
-  clampDpi, SqliteReader, tidyLayerModels,
+  clampDpi, normalizeAudioTrackMeta, normalizeCameraMeta, SqliteReader, tidyLayerModels,
   type BlendMode, type LayerMeta, type LayerModel, type SqliteRow, type VectorStroke,
 } from '@atelier/shared';
 import { externalIdFromSqliteValue, parseClipContainer, readClipExternalChunk } from './clipContainer';
@@ -7,19 +7,137 @@ import {
   createSolidColorTiles, parseClipOffscreenAttribute,
   type ClipDecodeTileOptions, type ClipOffscreenAttribute,
 } from './clipTileDecoder';
-import { decodeClipTimelines, normalizeClipUuidHex, type ClipAnimationTrackSchedule } from './clipTimelineDecoder';
+import {
+  decodeClipTimelines, normalizeClipUuidHex,
+  type ClipAnimationTrackSchedule, type ClipAudioTrackInfo, type ClipCameraTrackData,
+  type ClipSkippedTrackItem, type ClipTimelineDecodeOptions, type ClipTimelineInfo,
+} from './clipTimelineDecoder';
 import { decodeClipVectorLayer } from './clipVectorDecoder';
 import { clampImportedCanvasDimensions } from './kraDecoder';
 import { LUMINA_APP_VERSION, LUMINA_SCHEMA_VERSION, type UnpackedLuminaProject } from './LuminaProjectEngine';
 import { projectIoWorkerClient } from './projectIoWorkerClient';
+import type { Translations } from '../locales/types';
+
+export type ClipImportOptions = ClipTimelineDecodeOptions;
+
+export type ClipImportSummaryItem =
+  | ClipSkippedTrackItem
+  | { code: 'extra_timelines'; count: number; selectedName?: string; names?: string[] }
+  | { code: 'layer_3d_missing_cache'; layerName: string }
+  | { code: 'layer_3d_unreadable_cache'; layerName: string }
+  | { code: 'layer_vector_unparsed_no_cache'; layerName: string };
 
 export interface ClipImportSummary {
   /** 3D layer names converted to raster via LayerRenderMipmap */
   converted3d: string[];
   /** Non-3D special layers (e.g. vector/text/frame/gradient/tone) rasterized from render cache */
   rasterizedFallback: string[];
-  /** Skipped items (e.g. unsupported special timeline tracks, extra timelines, empty/unreadable 3D cache) */
-  skipped: string[];
+  skipped: ClipImportSummaryItem[];
+  timelines?: ClipTimelineInfo[];
+  selectedTimelineIndex?: number;
+  importedCameraTracks?: string[];
+  audioTracks?: ClipAudioTrackInfo[];
+}
+
+export type ClipImportSummaryLabels = Pick<Translations['navbar'],
+  | 'clipConverted3d' | 'clipRasterizedFallback' | 'clipSkippedItems' | 'clipImportedCameraTracks'
+  | 'clipSummaryTrack3d' | 'clipSummaryTrackAudioExternal' | 'clipSummaryAudioFrameRange'
+  | 'clipSummaryTrackCamera' | 'clipSummaryTrackOtherAnimation'
+  | 'clipSummaryExtraTimelines' | 'clipSummarySelectedTimeline' | 'clipSummaryOtherTimelineNames'
+  | 'clipSummaryLayer3dMissingCache' | 'clipSummaryLayer3dUnreadableCache' | 'clipSummaryLayerVectorUnparsedNoCache'
+>;
+
+function fillSummaryLabel(template: string, values: Record<string, string | number>): string {
+  return template.replace(/\{(\w+)\}/g, (token, key: string) => key in values ? String(values[key]) : token);
+}
+
+export function formatClipImportSummaryItem(item: ClipImportSummaryItem, labels: ClipImportSummaryLabels): string {
+  switch (item.code) {
+    case 'track_3d':
+      return fillSummaryLabel(labels.clipSummaryTrack3d, { count: item.count });
+    case 'track_audio_external': {
+      const range = item.startFrame !== undefined && item.endFrame !== undefined
+        ? fillSummaryLabel(labels.clipSummaryAudioFrameRange, { start: item.startFrame, end: item.endFrame }) : '';
+      const details = [item.names?.join(', '), range].filter(Boolean).join(' · ');
+      return fillSummaryLabel(labels.clipSummaryTrackAudioExternal, {
+        count: item.count, details: details ? ` (${details})` : '',
+      });
+    }
+    case 'track_camera':
+      return fillSummaryLabel(labels.clipSummaryTrackCamera, { count: item.count });
+    case 'track_other_animation':
+      return fillSummaryLabel(labels.clipSummaryTrackOtherAnimation, { count: item.count });
+    case 'extra_timelines': {
+      const selected = item.selectedName
+        ? fillSummaryLabel(labels.clipSummarySelectedTimeline, { name: item.selectedName }) : '';
+      const names = item.names?.length
+        ? fillSummaryLabel(labels.clipSummaryOtherTimelineNames, { names: item.names.join(', ') }) : '';
+      return fillSummaryLabel(labels.clipSummaryExtraTimelines, { count: item.count, selected, names });
+    }
+    case 'layer_3d_missing_cache':
+      return fillSummaryLabel(labels.clipSummaryLayer3dMissingCache, { name: item.layerName });
+    case 'layer_3d_unreadable_cache':
+      return fillSummaryLabel(labels.clipSummaryLayer3dUnreadableCache, { name: item.layerName });
+    case 'layer_vector_unparsed_no_cache':
+      return fillSummaryLabel(labels.clipSummaryLayerVectorUnparsedNoCache, { name: item.layerName });
+  }
+}
+
+export function formatClipImportSummaryLines(
+  summary: ClipImportSummary, labels: ClipImportSummaryLabels, maxItemsPerSection = 8,
+): string[] {
+  const sections = [
+    [labels.clipConverted3d, summary.converted3d],
+    [labels.clipRasterizedFallback, summary.rasterizedFallback],
+    [labels.clipImportedCameraTracks, summary.importedCameraTracks ?? []],
+    [labels.clipSkippedItems, summary.skipped],
+  ] as const;
+  const limit = Math.max(0, Math.floor(maxItemsPerSection));
+  const lines: string[] = [];
+  for (const [title, items] of sections) {
+    if (!items.length) continue;
+    lines.push(title, ...items.slice(0, limit).map(item =>
+      `・${typeof item === 'string' ? item : formatClipImportSummaryItem(item, labels)}`));
+    const remaining = items.length - limit;
+    if (remaining > 0) lines.push(`… (+${remaining})`);
+  }
+  return lines;
+}
+
+const CLIP_SUMMARY_NOTE_PREFIX = '__clip_item__:';
+
+export function encodeClipSummaryItemForNote(item: ClipImportSummaryItem): string {
+  return CLIP_SUMMARY_NOTE_PREFIX + JSON.stringify(item);
+}
+
+export function decodeClipSummaryItemFromNote(raw: string): ClipImportSummaryItem | null {
+  if (!raw.startsWith(CLIP_SUMMARY_NOTE_PREFIX)) return null;
+  try {
+    const value: unknown = JSON.parse(raw.slice(CLIP_SUMMARY_NOTE_PREFIX.length));
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+    const item = value as Record<string, unknown>;
+    const { code, count, layerName, names, startFrame, endFrame, selectedName } = item;
+    if (code === 'layer_3d_missing_cache' || code === 'layer_3d_unreadable_cache' || code === 'layer_vector_unparsed_no_cache') {
+      return typeof layerName === 'string' ? { code, layerName } : null;
+    }
+    if (typeof count !== 'number' || !Number.isSafeInteger(count) || count < 1) return null;
+    if (code === 'track_3d' || code === 'track_camera' || code === 'track_other_animation') return { code, count };
+    if (names !== undefined && (!Array.isArray(names) || names.some(name => typeof name !== 'string'))) return null;
+    if (code === 'extra_timelines') {
+      if (selectedName !== undefined && typeof selectedName !== 'string') return null;
+      return { code, count, ...(selectedName !== undefined && { selectedName }), ...(names && { names }) };
+    }
+    if (code === 'track_audio_external') {
+      if (startFrame !== undefined && (typeof startFrame !== 'number' || !Number.isSafeInteger(startFrame) || startFrame < 0)) return null;
+      if (endFrame !== undefined && (typeof endFrame !== 'number' || !Number.isSafeInteger(endFrame) || endFrame < (startFrame ?? 0))) return null;
+      return {
+        code, count, ...(names && { names }), ...(startFrame !== undefined && { startFrame }), ...(endFrame !== undefined && { endFrame }),
+      };
+    }
+  } catch {
+    return null;
+  }
+  return null;
 }
 
 const CLIP_BLEND_MODES: ReadonlyMap<number, BlendMode> = new Map([
@@ -120,6 +238,7 @@ export async function unpackClipProject(
   data: Blob | ArrayBuffer | Uint8Array,
   fileName?: string,
   signal?: AbortSignal,
+  options?: ClipImportOptions,
 ): Promise<UnpackedLuminaProject> {
   signal?.throwIfAborted();
   const bytes = data instanceof Uint8Array
@@ -139,11 +258,25 @@ export async function unpackClipProject(
   const sourceWidth = rawW > 0 && Number.isFinite(rawW) ? rawW : width / scale;
   const sourceHeight = rawH > 0 && Number.isFinite(rawH) ? rawH : height / scale;
   const rootFolderId = Number(canvasRow.CanvasRootFolder);
-  const timeline = await decodeClipTimelines(db, container);
+  const timeline = await decodeClipTimelines(db, container, options, { pivotX: width / (2 * scale), pivotY: height / (2 * scale) });
   signal?.throwIfAborted();
 
   const summary: ClipImportSummary = { converted3d: [], rasterizedFallback: [], skipped: [...timeline.skippedTracks] };
-  if (timeline.extraTimelineCount > 0) summary.skipped.push(`其他時間軸（${timeline.extraTimelineCount}）`);
+  if (timeline.hasTimeline) {
+    summary.timelines = timeline.timelines;
+    summary.selectedTimelineIndex = timeline.selectedTimelineIndex;
+  }
+  if (timeline.extraTimelineCount > 0) {
+    summary.skipped.push({
+      code: 'extra_timelines', count: timeline.extraTimelineCount, selectedName: timeline.name || undefined,
+      names: timeline.timelines.filter(info => info.index !== timeline.selectedTimelineIndex && info.name).map(info => info.name),
+    });
+  }
+  if (timeline.audioTracks.length > 0) summary.audioTracks = timeline.audioTracks;
+  const audioTracksByLayerUuid = new Map<string, ClipAudioTrackInfo>();
+  for (const audio of timeline.audioTracks) {
+    if (audio.layerUuidHex) audioTracksByLayerUuid.set(audio.layerUuidHex, audio);
+  }
 
   const indexByMainId = (table: string): Map<number, SqliteRow> => new Map(
     db.readTable(table, Number.MAX_SAFE_INTEGER).map(row => [Number(row.MainId), row]),
@@ -232,6 +365,8 @@ export async function unpackClipProject(
   const layerTileProviders: NonNullable<UnpackedLuminaProject['layerTileProviders']> = Object.create(null);
   const vectorStrokes: Record<string, VectorStroke[]> = {};
   const visitedLayers = new Set<number>([rootFolderId]);
+  const importedCameras = new Set<ClipCameraTrackData>();
+  const importedAudio = new Set<ClipAudioTrackInfo>();
   let bgColor = '#FFFFFF';
   let nextLayerId = 0;
 
@@ -247,6 +382,26 @@ export async function unpackClipProject(
   function appendLayer(layer: LayerModel): void {
     layer.sortOrder = (layers.length + 1) * 10;
     layers.push(layer);
+  }
+
+  function applyCameraTrack(meta: LayerMeta, camera: ClipCameraTrackData): void {
+    meta.camera = normalizeCameraMeta({
+      width: (camera.width ?? sourceWidth) * scale,
+      height: (camera.height ?? sourceHeight) * scale,
+      showSafeArea: true,
+    }, width, height);
+    meta.keyframes = camera.keyframes.map(key => ({
+      ...key, x: key.x * scale, y: key.y * scale, pivotX: key.pivotX * scale, pivotY: key.pivotY * scale,
+    }));
+    importedCameras.add(camera);
+  }
+
+  function applyAudioTrack(meta: LayerMeta, audio: ClipAudioTrackInfo): void {
+    meta.audio = normalizeAudioTrackMeta({
+      localAssetId: '', fileName: audio.fileName || audio.name, durationSec: audio.durationSec,
+      startFrame: audio.startFrame, endFrame: audio.endFrame, volume: audio.volume, muted: audio.muted,
+    });
+    importedAudio.add(audio);
   }
 
   function decodeCache(cache: ClipOffscreenCache, options: Partial<ClipDecodeTileOptions>) {
@@ -276,7 +431,7 @@ export async function unpackClipProject(
   function register3dLayer(layer: LayerModel, renderCache: ClipOffscreenCache | null, offsetX: number, offsetY: number): void {
     if (!renderCache) {
       // LayerThumbnail stores an atlas of UI previews at multiple sizes.
-      summary.skipped.push(`${layer.name}（3D 圖層無預渲染快取）`);
+      summary.skipped.push({ code: 'layer_3d_missing_cache', layerName: layer.name });
       return;
     }
 
@@ -291,7 +446,7 @@ export async function unpackClipProject(
         if (error instanceof Error && error.name === 'AbortError') throw error;
       }
       if (!reportedUnreadable) {
-        summary.skipped.push(`${layer.name}（3D 預渲染快取空白或無法讀取）`);
+        summary.skipped.push({ code: 'layer_3d_unreadable_cache', layerName: layer.name });
         reportedUnreadable = true;
       }
       return [];
@@ -345,10 +500,18 @@ export async function unpackClipProject(
 
     const folder = Number(row.LayerFolder ?? 0);
     const layerType = Number(row.LayerType ?? 0);
+    const uuid = normalizeClipUuidHex(row.LayerUuid);
+    const camera = uuid ? timeline.cameraTracksByLayerUuid.get(uuid) : undefined;
+    const audio = uuid ? audioTracksByLayerUuid.get(uuid) : undefined;
     const name = (typeof row.LayerName === 'string' && row.LayerName.trim()) || '圖層';
-    const layer = makeLayer(name, parentId, folder !== 0 ? 'group' : 'raster');
+    const layer = makeLayer(name, parentId, folder !== 0 || camera || audio ? 'group' : 'raster');
     const meta = readClipLayerMeta(row);
     if (cel) meta.cel = cel;
+    if (camera) applyCameraTrack(meta, camera);
+    if (audio) {
+      layer.name = audio.name;
+      applyAudioTrack(meta, audio);
+    }
     const lock = Number(row.LayerLock ?? 0);
     layer.blendMode = mapClipCompositeToBlendMode(row.LayerComposite);
     layer.opacity = Math.max(0, Math.min(1, (Number(row.LayerOpacity ?? 256) || 0) / 256));
@@ -358,7 +521,6 @@ export async function unpackClipProject(
     layer.alphaLocked = (lock & 16) !== 0 || (folder === 0 && (Number(row.LayerMasking ?? 0) & 1) !== 0);
 
     if (folder !== 0) {
-      const uuid = normalizeClipUuidHex(row.LayerUuid);
       const schedule = uuid ? timeline.tracksByLayerUuid.get(uuid) : undefined;
       const children = listChildLayerRows(row);
       if ((folder & 16) !== 0 || Number(row.AnimationFolder) === 1 || schedule) {
@@ -366,7 +528,7 @@ export async function unpackClipProject(
       } else {
         for (const child of children) appendSourceLayer(child, layer.id);
       }
-    } else if (layerType === 1584) {
+    } else if (!camera && !audio && layerType === 1584) {
       const paper = clipRgb32ToHex(row.DrawColorMainRed, row.DrawColorMainGreen, row.DrawColorMainBlue) ?? '#FFFFFF';
       if (layer.isVisible) bgColor = paper;
       const rgb = Number.parseInt(paper.slice(1), 16);
@@ -374,7 +536,7 @@ export async function unpackClipProject(
         signal?.throwIfAborted();
         return createSolidColorTiles(width, height, rgb >>> 16, (rgb >>> 8) & 0xff, rgb & 0xff, 255);
       };
-    } else {
+    } else if (!camera && !audio) {
       const cache = resolveOffscreenForMipmap(Number(row.LayerRenderMipmap), 100);
       const offsetX = (Number(row.LayerOffsetX) || 0) + (Number(row.LayerRenderOffscrOffsetX) || 0);
       const offsetY = (Number(row.LayerOffsetY) || 0) + (Number(row.LayerRenderOffscrOffsetY) || 0);
@@ -404,7 +566,7 @@ export async function unpackClipProject(
           } else if (cache) {
             summary.rasterizedFallback.push(name);
           } else {
-            summary.skipped.push(`${name}（向量圖層無法解析且無預渲染快取）`);
+            summary.skipped.push({ code: 'layer_vector_unparsed_no_cache', layerName: name });
           }
         } else if (cache && layerType !== 0 && layerType !== 1 && layerType !== 256) {
           summary.rasterizedFallback.push(name);
@@ -414,13 +576,37 @@ export async function unpackClipProject(
 
     if (Object.keys(meta).length > 0) layer.meta = meta;
     appendLayer(layer);
-    appendMask(row, layer.id);
+    if (!camera && !audio) appendMask(row, layer.id);
     return layer.id;
   }
 
   const rootFolder = layerByMainId.get(rootFolderId);
   if (rootFolder) {
     for (const row of listChildLayerRows(rootFolder)) appendSourceLayer(row, null);
+  }
+  for (const camera of timeline.cameraTracks) {
+    if (importedCameras.has(camera)) continue;
+    const layer = makeLayer(camera.name, null, 'group');
+    layer.meta = {};
+    applyCameraTrack(layer.meta, camera);
+    appendLayer(layer);
+  }
+  if (importedCameras.size > 0) summary.importedCameraTracks = [...importedCameras].map(camera => camera.name);
+  if (audioTracksByLayerUuid.size > importedAudio.size) {
+    for (const row of layerByMainId.values()) {
+      const uuid = normalizeClipUuidHex(row.LayerUuid);
+      const audio = uuid ? audioTracksByLayerUuid.get(uuid) : undefined;
+      if (!audio || importedAudio.has(audio)) continue;
+      const layer = makeLayer(audio.name, null, 'group');
+      layer.meta = {};
+      applyAudioTrack(layer.meta, audio);
+      appendLayer(layer);
+    }
+  }
+  // Camera- and audio-only projects still need a track to supply the playback clock.
+  if ((importedCameras.size || importedAudio.size) && !layers.some(layer => layer.meta?.animation)) {
+    const timing = layers.find(layer => layer.meta?.camera || layer.meta?.audio)?.meta;
+    if (timing) timing.animation = { fps: timeline.fps, length: timeline.length };
   }
   if (layers.length === 0) appendLayer(makeLayer('圖層 1', null, 'raster'));
   const tidied = tidyLayerModels(layers).layers;
@@ -444,7 +630,7 @@ export async function unpackClipProject(
     vectorStrokes,
     previewDataUrl,
     filePath: undefined,
-    ...(summary.converted3d.length || summary.rasterizedFallback.length || summary.skipped.length
+    ...(timeline.hasTimeline || summary.converted3d.length || summary.rasterizedFallback.length || summary.skipped.length
       ? { clipImportSummary: summary }
       : {}),
   };

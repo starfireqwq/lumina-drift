@@ -124,6 +124,18 @@ export interface Translations {
     clipConverted3d: string;
     clipRasterizedFallback: string;
     clipSkippedItems: string;
+    clipImportedCameraTracks: string;
+    clipSummaryTrack3d: string;
+    clipSummaryTrackAudioExternal: string;
+    clipSummaryAudioFrameRange: string;
+    clipSummaryTrackCamera: string;
+    clipSummaryTrackOtherAnimation: string;
+    clipSummaryExtraTimelines: string;
+    clipSummarySelectedTimeline: string;
+    clipSummaryOtherTimelineNames: string;
+    clipSummaryLayer3dMissingCache: string;
+    clipSummaryLayer3dUnreadableCache: string;
+    clipSummaryLayerVectorUnparsedNoCache: string;
     offlineBadge: string;
   };
 
