@@ -20,6 +20,7 @@ import { projectIoWorkerClient } from './projectIoWorkerClient';
 import { loadSafeZipArchive, ZipSafetyError } from './zipSafeGuard';
 import type { CroppedLayerPixels } from './LayerManager';
 import type { ClipImportSummary } from './clipProjectImporter';
+import type { XdtsImportSummary } from './xdtsCodec';
 
 import { detectProjectSaveFormat, type ProjectSaveFormat } from '../utils/projectFileFormat';
 
@@ -70,6 +71,7 @@ export interface UnpackedLuminaProject {
   adjustmentNotes?: { skipped: string[]; partial: string[] };
   /** .clip import summary: 3D-to-raster layers, cache-rasterized fallback layers, and skipped items */
   clipImportSummary?: ClipImportSummary;
+  xdtsImportSummary?: XdtsImportSummary;
 }
 
 async function computeSha256Hex(text: string): Promise<string> {

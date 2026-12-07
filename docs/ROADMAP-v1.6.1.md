@@ -115,7 +115,7 @@
 ### Phase 4（P1 雙向遷移與發布）：`.xdts` 律表、動畫互通匯出包、批次遷移與 `v1.6.1` 收尾
 
 #### 任務清單
-- [ ] **4.1 標準 `.xdts`（OpenToonz 律表 JSON）雙向匯入／匯出**
+- [x] **4.1 標準 `.xdts`（OpenToonz 律表 JSON）雙向匯入／匯出**（已完成：新增 `xdtsCodec.ts`，實作標準 `.xdts` v5 雙向編解碼，支援多軌、Hold、`gapBefore`、空白格 `SYMBOL_NULL_CELL`、延續符號 `SYMBOL_TICK_1`/`2`/`HYPHEN`、重複引用與關鍵格 `OPTION_KEYFRAME`，並支援多圖層 `.psd`／賽璐珞影像序列／`.zip` 組合匯入與 `xdtsImportSummary`；`xdts-codec.test.mts` 10/10 全過、`@atelier/client` `tsc --noEmit` 0 錯誤）
   - 新增 `xdtsCodec.ts`：支援匯出目前時間軸為標準 `.xdts`，並支援「多圖層 `.psd`／賽璐珞資料夾 + `.xdts`」組合匯入重建動畫時間軸。
 - [ ] **4.2 動畫互通匯出包（Lumina Drift → 外部動畫軟體）**
   - 於 [AnimationExportModal.tsx](../apps/client/src/components/AnimationExportModal.tsx) 新增「動畫互通匯出包（`.zip`）」選項：一鍵打包各動畫資料夾分層賽璐珞（PNG 序列／多圖層 `.psd`）＋ 對應 `.xdts` 律表與簡明匯入步驟，達成零侵權風險、跨版本穩定的雙端動畫互通。
