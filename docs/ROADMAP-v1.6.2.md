@@ -21,7 +21,7 @@
 
 | 階段 | 優先級 | 核心主題 | 目標版本 | 狀態 | 備註／實測基準 |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **Phase 0** | **P0 工程底座** | GitHub Actions 自動化 CI 測試矩陣（PR/Push 全倉回歸）＋ Linux 桌面正式發行打包管線（`AppImage` / `.deb`） | `v1.6.2` | `待開始` | 補齊 `.github/workflows/ci.yml` 與 `linux-packages.yml` |
+| **Phase 0** | **P0 工程底座** | GitHub Actions 自動化 CI 測試矩陣（PR/Push 全倉回歸）＋ Linux 桌面正式發行打包管線（`AppImage` / `.deb`） | `v1.6.2` | `已完成` | `.github/workflows/ci.yml`（`0dc186c`）與 `linux-packages.yml`（`6c8b98a`）均於 GitHub Actions 綠燈通過 |
 | **Phase 1** | **P0 互通深化** | `.clip` 進階軌道（2D 攝影機／音軌資訊／多時間軸）與 `clipImportSummary` 四語系化 ＋ `.svg` 向量圖層雙向讀寫 | `v1.6.2` | `待開始` | 串接 `clipTimelineDecoder.ts`、`VectorEngine.ts`、`ExportEngine.ts` |
 | **Phase 2** | **P0 生態互通** | `.ora`（OpenRaster）完整雙向讀寫 ＋ `.procreate` 潔淨室唯讀專案匯入 ＋ 批次專案遷移支援全格式 | `v1.6.2` | `待開始` | 接入 `ExternalProjectImporter.ts`、`projectFileFormat.ts`、`batchProjectMigrator.ts` |
 | **Phase 3** | **P1 效率工作流** | 全域快速指令列（Command Palette `Ctrl+K`）＋ 自動動作（Auto Action）步驟擴充與多檔／多圖層批次套用 | `v1.6.2` | `待開始` | 串接 `ActionRecorder.ts`、`autoActionHost.ts`、`filterRegistry.ts`、`CanvasBusyLock` |
@@ -36,7 +36,7 @@
 > **現況基準**：`.github/workflows/` 目前僅有 `deploy-web-portal.yml` 與 `macos-packages.yml`；`apps/client/electron-builder.json5` 僅具初步 `linux` 段落（`AppImage` / `tar.gz`），尚未建立自動化測試 CI 與 Linux 正式打包驗證流程。
 
 #### 任務清單
-- [ ] **0.1 新增 PR / Push 自動化 CI 工作流（`.github/workflows/ci.yml`）**
+- [x] **0.1 新增 PR / Push 自動化 CI 工作流（`.github/workflows/ci.yml`）**
   - 於 `push`（`main`）與 `pull_request` 自動觸發（含 `concurrency` 取消重複佇列）。
   - 驗證項目：
     - `pnpm -r build`
@@ -45,11 +45,11 @@
     - 四語系覆蓋率檢查：`npx tsx apps/client/scripts/i18n-coverage.check.ts`
     - 前端邏輯自檢：`npx tsx apps/client/scripts/ui-logic.check.ts`
     - 後端完整測試：`pnpm --filter @atelier/server test`
-- [ ] **0.2 補齊 Linux 桌面正式打包與 CI 工作流（`.github/workflows/linux-packages.yml`）**
+- [x] **0.2 補齊 Linux 桌面正式打包與 CI 工作流（`.github/workflows/linux-packages.yml`）**
   - 更新 [electron-builder.json5](../apps/client/electron-builder.json5) 的 `linux` 設定：支援 `AppImage` 與 `deb`（`x64`），統一產物命名為 `${productName}-Linux-${version}-${arch}.${ext}`，確認圖示路徑與 `.lumina` MIME／檔案關聯設定。
   - 檢核 [bundle-server.mjs](../apps/client/scripts/bundle-server.mjs) 於 Linux runner 正確打包 `better-sqlite3` 與 `@node-rs/argon2` 原生模組，並視平台提供安全 `cloudflared` 處理（不因缺檔導致打包失敗）。
   - 新增 `.github/workflows/linux-packages.yml`（比照 `macos-packages.yml` 支援 `workflow_dispatch` 與 `push.tags: ['v*']`）：於 `ubuntu-24.04` 建置、驗證原生模組可於隔離 Electron 環境載入、產出 SHA256SUMS，並於 tag 發布時自動附加至 GitHub Release。
-- [ ] **0.3 Phase 0 驗證與收尾**
+- [x] **0.3 Phase 0 驗證與收尾**
   - 確認 `ci.yml` 與 `linux-packages.yml` 語法與本地對應檢核指令全數通過，推送後確認 GitHub Actions `CI` 綠燈（並可透過 `workflow_dispatch` 驗證 Linux 打包流程）。
 
 ---
@@ -151,3 +151,12 @@
 
 - **2026-12-08（`v1.6.2` 正式立項）**：
   - 基於 `v1.6.1` 全平台正式發布（`35b4298` / `ac13844`）後之現況盤點與使用者確認（方案一），完成本 `v1.6.2` 演進規劃書定稿，準備自 **Phase 0（自動化 CI 測試矩陣與 Linux 桌面發行管線）** 開始依序打勾推進。
+- **2026-12-08（Phase 0 完成：`0dc186c`、`6c8b98a`）**：
+  - **0.1（`0dc186c`）**：新增 `.github/workflows/ci.yml`（`push` `main` / `pull_request` 觸發、具 `concurrency` 去重），於 `ubuntu-24.04`（Node 22 / `pnpm@12.18.0`）依序執行 `pnpm -r build`、`tsc -p tsconfig.electron.json --noEmit`、全倉客戶端單元測試（58 檔／461 項）、`i18n-coverage.check.ts`、`ui-logic.check.ts` 與 `pnpm --filter @atelier/server test`。
+  - **0.2（`6c8b98a`）**：
+    - 更新 `apps/client/electron-builder.json5` 與 `apps/client/package.json`：補齊 `homepage` / `author` / `linux.maintainer`、`executableName`、`deb.packageName`、`.lumina` `mimeType: "application/x-lumina-project"`、`icon-source.png`、`AppImage` + `deb`（`x64`）目標、統一 `${productName}-Linux-${version}-${arch}.${ext}` 命名與可選 `cloudflared` 過濾規則。
+    - 修正 `apps/client/scripts/bundle-server.mjs`：支援 Linux `@node-rs/argon2-linux-<arch>-gnu`/`-musl` 原生套件解析與舊 `@node-rs` 目錄清理，保留 `better-sqlite3` Linux N-API prebuild，並新增 20 秒下載逾時、ELF 驗證與不中斷建置的安全 Linux `cloudflared` 處理。
+    - 新增 `.github/workflows/linux-packages.yml`：支援 `workflow_dispatch` 與 `v*` tag 自動附加至 GitHub Release，於 `ubuntu-24.04` 建置 `AppImage` 與 `.deb`，以隔離環境（`ELECTRON_RUN_AS_NODE=1` + 獨立 profile）雙重實測兩者內嵌 `better-sqlite3` 與 `@node-rs/argon2`、驗證 `.desktop`／MIME 關聯並產出 `SHA256SUMS-Linux-x64.txt`。
+  - **0.3 驗證結果**：
+    - 本地全量驗收通過：`node --check bundle-server.mjs`、YAML/JSON5 驗證、`pnpm -r build`、`tsc -p tsconfig.electron.json --noEmit`、`pnpm --filter @atelier/client bundle:server`（Windows `win32-x64` 無回歸）、客戶端單元測試 58 檔 461/461、`i18n-coverage.check.ts`、`ui-logic.check.ts`、`@atelier/server` 全部 25 組後端測試。
+    - GitHub Actions 實測綠燈：`CI`（Run `#47884826557`，2m3s）與 `Linux packages`（Run `#47884826488`，3m21s）一次全數通過。
