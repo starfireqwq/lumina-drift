@@ -1,0 +1,400 @@
+import {
+  clampDpi, SqliteReader, tidyLayerModels,
+  type BlendMode, type LayerMeta, type LayerModel, type SqliteRow,
+} from '@atelier/shared';
+import { externalIdFromSqliteValue, parseClipContainer, readClipExternalChunk } from './clipContainer';
+import {
+  createSolidColorTiles, parseClipOffscreenAttribute,
+  type ClipDecodeTileOptions, type ClipOffscreenAttribute,
+} from './clipTileDecoder';
+import { decodeClipTimelines, normalizeClipUuidHex, type ClipAnimationTrackSchedule } from './clipTimelineDecoder';
+import { clampImportedCanvasDimensions } from './kraDecoder';
+import { LUMINA_APP_VERSION, LUMINA_SCHEMA_VERSION, type UnpackedLuminaProject } from './LuminaProjectEngine';
+import { projectIoWorkerClient } from './projectIoWorkerClient';
+
+export interface ClipImportSummary {
+  /** 3D layer names converted to raster via LayerRenderMipmap */
+  converted3d: string[];
+  /** Non-3D special layers (e.g. vector/text/frame/gradient/tone) rasterized from render cache */
+  rasterizedFallback: string[];
+  /** Skipped items (e.g. unsupported special timeline tracks, extra timelines, empty/unreadable 3D cache) */
+  skipped: string[];
+}
+
+const CLIP_BLEND_MODES: ReadonlyMap<number, BlendMode> = new Map([
+  [0, 'normal'], [1, 'darken'], [2, 'multiply'], [3, 'color_burn'],
+  [4, 'color_burn'], [5, 'color_burn'], [6, 'lighten'], [7, 'screen'],
+  [8, 'color_dodge'], [9, 'color_dodge'], [10, 'add'], [11, 'add'],
+  [12, 'overlay'], [13, 'soft_light'], [14, 'hard_light'], [15, 'difference'],
+  [16, 'hard_light'], [17, 'hard_light'], [18, 'hard_light'], [19, 'hard_light'],
+  [20, 'exclusion'], [21, 'darken'], [22, 'lighten'], [23, 'color_dodge'],
+  [24, 'hue'], [25, 'saturation'], [26, 'color'], [27, 'luminosity'], [30, 'normal'],
+]);
+
+export function mapClipCompositeToBlendMode(raw: unknown): BlendMode {
+  return typeof raw === 'number' || typeof raw === 'string'
+    ? CLIP_BLEND_MODES.get(Number(raw)) ?? 'normal'
+    : 'normal';
+}
+
+export function clipChannel32ToByte(val: unknown): number | null {
+  return typeof val === 'number' && Number.isFinite(val) ? (val >>> 24) & 0xff : null;
+}
+
+export function clipRgb32ToHex(rVal: unknown, gVal: unknown, bVal: unknown): string | null {
+  const r = clipChannel32ToByte(rVal);
+  const g = clipChannel32ToByte(gVal);
+  const b = clipChannel32ToByte(bVal);
+  if (r === null || g === null || b === null) return null;
+  return `#${[r, g, b].map(channel => channel.toString(16).padStart(2, '0')).join('').toUpperCase()}`;
+}
+
+function readClipLayerMeta(row: SqliteRow): LayerMeta {
+  const meta: LayerMeta = {};
+  if (Number(row.LayerUsePaletteColor) === 1) {
+    const paletteColor = clipRgb32ToHex(row.LayerPaletteRed, row.LayerPaletteGreen, row.LayerPaletteBlue);
+    if (paletteColor) meta.paletteColor = paletteColor;
+  }
+  if (Number(row.DrawColorEnable) === 1 && Number(row.LayerType) !== 1584) {
+    const mainColor = clipRgb32ToHex(row.DrawColorMainRed, row.DrawColorMainGreen, row.DrawColorMainBlue);
+    const subColor = clipRgb32ToHex(row.DrawColorSubRed, row.DrawColorSubGreen, row.DrawColorSubBlue);
+    if (mainColor) meta.layerColor = { enabled: true, mainColor, ...(subColor ? { subColor } : {}) };
+  }
+  return meta;
+}
+
+interface ClipOffscreenCache {
+  attr: ClipOffscreenAttribute;
+  blockData: Uint8Array;
+  sourceScaleX: number;
+  sourceScaleY: number;
+}
+
+const PNG_SIGNATURE = [137, 80, 78, 71, 13, 10, 26, 10];
+
+async function readClipPreview(db: SqliteReader): Promise<string | null> {
+  const bytes = db.readTable('CanvasPreview', 1)[0]?.ImageData;
+  if (!(bytes instanceof Uint8Array) || !PNG_SIGNATURE.every((byte, index) => byte === bytes[index])) return null;
+
+  if (typeof document === 'undefined') {
+    const parts: string[] = [];
+    // Each chunk except the last ends on a base64 group boundary.
+    const chunkSize = 24 * 1024;
+    for (let offset = 0; offset < bytes.length; offset += chunkSize) {
+      parts.push(btoa(String.fromCharCode(...bytes.subarray(offset, offset + chunkSize))));
+    }
+    return `data:image/png;base64,${parts.join('')}`;
+  }
+
+  try {
+    const bitmap = await createImageBitmap(new Blob([Uint8Array.from(bytes)], { type: 'image/png' }));
+    try {
+      const scale = Math.min(1, 512 / Math.max(bitmap.width, bitmap.height));
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+      canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return null;
+      ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+      return canvas.toDataURL('image/png');
+    } finally {
+      bitmap.close();
+    }
+  } catch {
+    return null;
+  }
+}
+
+export async function unpackClipProject(
+  data: Blob | ArrayBuffer | Uint8Array,
+  fileName?: string,
+  signal?: AbortSignal,
+): Promise<UnpackedLuminaProject> {
+  signal?.throwIfAborted();
+  const bytes = data instanceof Uint8Array
+    ? data
+    : new Uint8Array(data instanceof ArrayBuffer ? data : await data.arrayBuffer());
+  signal?.throwIfAborted();
+  const container = parseClipContainer(bytes);
+  const db = new SqliteReader(container.sqliteSlice);
+  const canvasRow = db.readTable('Canvas', 1)[0];
+  if (!canvasRow) throw new Error('此 .clip 檔案缺少畫布資料。');
+
+  const rawW = Number(canvasRow.CanvasWidth);
+  const rawH = Number(canvasRow.CanvasHeight);
+  const { width, height, scale } = clampImportedCanvasDimensions(rawW, rawH);
+  const sourceWidth = rawW > 0 && Number.isFinite(rawW) ? rawW : width / scale;
+  const sourceHeight = rawH > 0 && Number.isFinite(rawH) ? rawH : height / scale;
+  const dpi = clampDpi(Number(canvasRow.CanvasResolution) || 300);
+  const rootFolderId = Number(canvasRow.CanvasRootFolder);
+  const timeline = await decodeClipTimelines(db, container);
+  signal?.throwIfAborted();
+
+  const summary: ClipImportSummary = { converted3d: [], rasterizedFallback: [], skipped: [...timeline.skippedTracks] };
+  if (timeline.extraTimelineCount > 0) summary.skipped.push(`其他時間軸（${timeline.extraTimelineCount}）`);
+
+  const indexByMainId = (table: string): Map<number, SqliteRow> => new Map(
+    db.readTable(table, Number.MAX_SAFE_INTEGER).map(row => [Number(row.MainId), row]),
+  );
+  const layerByMainId = indexByMainId('Layer');
+  const mipmapByMainId = indexByMainId('Mipmap');
+  const mipmapInfoByMainId = indexByMainId('MipmapInfo');
+  const offscreenByMainId = indexByMainId('Offscreen');
+  const layerIds3D = new Set<number>();
+  for (const table of ['Manager3DOd', 'DessinDollInfo']) {
+    for (const row of db.readTable(table, Number.MAX_SAFE_INTEGER)) {
+      const id = Number(row.LayerId);
+      if (id > 0) layerIds3D.add(id);
+    }
+  }
+  for (const [id, row] of layerByMainId) {
+    if (Number(row.Manager3DOd) > 0 || Number(row.HasNewDessindoll) > 0) layerIds3D.add(id);
+  }
+
+  function readOffscreen(id: number, scaleToCanvas: boolean): ClipOffscreenCache | null {
+    const offscreen = offscreenByMainId.get(id);
+    if (!(offscreen?.Attribute instanceof Uint8Array)) return null;
+    const blockData = readClipExternalChunk(container, externalIdFromSqliteValue(offscreen.BlockData));
+    if (!blockData?.byteLength) return null;
+    const attr = parseClipOffscreenAttribute(offscreen.Attribute);
+    if (!attr) return null;
+    return {
+      attr, blockData,
+      sourceScaleX: scaleToCanvas ? sourceWidth / attr.width : 1,
+      sourceScaleY: scaleToCanvas ? sourceHeight / attr.height : 1,
+    };
+  }
+
+  function resolveOffscreenForMipmap(mipmapId: number, preferredScale = 100): ClipOffscreenCache | null {
+    const visited = new Set<number>();
+    let infoId = Number(mipmapByMainId.get(mipmapId)?.BaseMipmapInfo);
+    let bestScale = -Infinity;
+    let bestCache: ClipOffscreenCache | null = null;
+    while (infoId > 0 && !visited.has(infoId)) {
+      visited.add(infoId);
+      const info = mipmapInfoByMainId.get(infoId);
+      if (!info) break;
+      infoId = Number(info.NextIndex);
+      const currentScale = Number(info.ThisScale);
+      const preferred = Math.round(currentScale) === preferredScale;
+      if (!preferred && !(currentScale > bestScale)) continue;
+      const cache = readOffscreen(Number(info.Offscreen), !preferred);
+      if (!cache) continue;
+      if (preferred) return cache;
+      bestCache = cache;
+      bestScale = currentScale;
+    }
+    return bestCache;
+  }
+
+  function listChildLayerRows(folderRow: SqliteRow): SqliteRow[] {
+    const children: SqliteRow[] = [];
+    const visited = new Set<number>();
+    let childId = Number(folderRow.LayerFirstChildIndex);
+    while (childId > 0 && !visited.has(childId)) {
+      visited.add(childId);
+      const child = layerByMainId.get(childId);
+      if (!child) break;
+      children.push(child);
+      childId = Number(child.LayerNextIndex);
+    }
+    return children;
+  }
+
+  const now = Date.now();
+  const canvasId = `clip_${now}`;
+  const title = (fileName?.split(/[/\\]/).pop()?.replace(/\.clip$/i, '').trim() || '匯入的 CLIP').slice(0, 64);
+  const layers: LayerModel[] = [];
+  const layerTileProviders: NonNullable<UnpackedLuminaProject['layerTileProviders']> = Object.create(null);
+  const visitedLayers = new Set<number>([rootFolderId]);
+  let bgColor = '#FFFFFF';
+  let nextLayerId = 0;
+
+  function makeLayer(name: string, parentId: string | null, layerType: LayerModel['layerType']): LayerModel {
+    return {
+      id: `${canvasId}_${++nextLayerId}`, canvasId, parentId, name, layerType,
+      blendMode: 'normal', opacity: 1, isVisible: true, isLocked: false, alphaLocked: false, clipToBelow: false,
+      ownerId: 'local-artist', ownerDisplayName: '本機畫師', aclMode: 'owner_only', isPublic: true,
+      sortOrder: 0, createdAt: now, updatedAt: now,
+    };
+  }
+
+  function appendLayer(layer: LayerModel): void {
+    layer.sortOrder = (layers.length + 1) * 10;
+    layers.push(layer);
+  }
+
+  function decodeCache(cache: ClipOffscreenCache, options: Partial<ClipDecodeTileOptions>) {
+    return projectIoWorkerClient.decodeClipOffscreenTiles(cache.blockData, cache.attr, {
+      canvasWidth: width, canvasHeight: height, scale,
+      sourceScaleX: cache.sourceScaleX, sourceScaleY: cache.sourceScaleY,
+      ...options,
+    }, signal);
+  }
+
+  function appendMask(row: SqliteRow, ownerId: string): void {
+    const mipmapId = Number(row.LayerLayerMaskMipmap);
+    if (!(mipmapId > 0)) return;
+    const cache = resolveOffscreenForMipmap(mipmapId);
+    if (!cache) return;
+
+    const mask = makeLayer('圖層蒙版', ownerId, 'mask');
+    appendLayer(mask);
+    layerTileProviders[mask.id] = () => decodeCache(cache, {
+      isMask: true,
+      maskDefaultColor: cache.attr.initColor.includes(0xff) ? 255 : 0,
+      offsetX: (Number(row.LayerMaskOffsetX) || 0) + (Number(row.LayerMaskOffscrOffsetX) || 0),
+      offsetY: (Number(row.LayerMaskOffsetY) || 0) + (Number(row.LayerMaskOffscrOffsetY) || 0),
+    });
+  }
+
+  function register3dLayer(layer: LayerModel, renderCache: ClipOffscreenCache | null, offsetX: number, offsetY: number): void {
+    if (!renderCache) {
+      // LayerThumbnail stores an atlas of UI previews at multiple sizes.
+      summary.skipped.push(`${layer.name}（3D 圖層無預渲染快取）`);
+      return;
+    }
+
+    summary.converted3d.push(layer.name);
+    let reportedUnreadable = false;
+    layerTileProviders[layer.id] = async () => {
+      try {
+        const tiles = await decodeCache(renderCache, { offsetX, offsetY });
+        if (tiles.length > 0) return tiles;
+      } catch (error) {
+        signal?.throwIfAborted();
+        if (error instanceof Error && error.name === 'AbortError') throw error;
+      }
+      if (!reportedUnreadable) {
+        summary.skipped.push(`${layer.name}（3D 預渲染快取空白或無法讀取）`);
+        reportedUnreadable = true;
+      }
+      return [];
+    };
+  }
+
+  function appendCels(folder: LayerModel, childRows: SqliteRow[], schedule?: ClipAnimationTrackSchedule): number {
+    if (!schedule?.placements.length) {
+      for (const row of childRows) appendSourceLayer(row, folder.id, { hold: 1 });
+      return Math.max(timeline.length, childRows.length, 1);
+    }
+
+    const childByName = new Map<string, SqliteRow>();
+    for (const row of childRows) {
+      if (typeof row.LayerName === 'string' && !childByName.has(row.LayerName)) childByName.set(row.LayerName, row);
+    }
+
+    const firstCelIdByName = new Map<string, string>();
+    let prevEndFrame = 0;
+    for (const placement of schedule.placements) {
+      const { celName, startFrame, clipBreak } = placement;
+      const hold = Math.max(1, placement.hold);
+      const gapBefore = startFrame - prevEndFrame;
+      prevEndFrame = startFrame + hold;
+      const cel: NonNullable<LayerMeta['cel']> = { hold };
+      if (gapBefore > 0) cel.gapBefore = gapBefore;
+      if (clipBreak) cel.clipBreak = true;
+
+      const firstCelId = celName === null ? undefined : firstCelIdByName.get(celName);
+      if (!firstCelId && celName !== null) {
+        const child = childByName.get(celName);
+        const id = child && appendSourceLayer(child, folder.id, cel);
+        if (id) {
+          firstCelIdByName.set(celName, id);
+          continue;
+        }
+      }
+
+      const entry = makeLayer(firstCelId && celName !== null ? celName : '空白格', folder.id, 'group');
+      entry.meta = { cel: { ...cel, ref: firstCelId ?? '' } };
+      appendLayer(entry);
+    }
+    return Math.max(timeline.length, schedule.endFrame, 1);
+  }
+
+  function appendSourceLayer(row: SqliteRow, parentId: string | null, cel?: LayerMeta['cel']): string | undefined {
+    signal?.throwIfAborted();
+    const mainId = Number(row.MainId);
+    if (visitedLayers.has(mainId)) return undefined;
+    visitedLayers.add(mainId);
+
+    const folder = Number(row.LayerFolder ?? 0);
+    const layerType = Number(row.LayerType ?? 0);
+    const name = (typeof row.LayerName === 'string' && row.LayerName.trim()) || '圖層';
+    const layer = makeLayer(name, parentId, folder !== 0 ? 'group' : 'raster');
+    const meta = readClipLayerMeta(row);
+    if (cel) meta.cel = cel;
+    const lock = Number(row.LayerLock ?? 0);
+    layer.blendMode = mapClipCompositeToBlendMode(row.LayerComposite);
+    layer.opacity = Math.max(0, Math.min(1, (Number(row.LayerOpacity ?? 256) || 0) / 256));
+    layer.isVisible = (Number(row.LayerVisibility ?? 1) & 1) !== 0;
+    layer.clipToBelow = Number(row.LayerClip ?? 0) !== 0;
+    layer.isLocked = (lock & 1) !== 0;
+    layer.alphaLocked = (lock & 16) !== 0 || (folder === 0 && (Number(row.LayerMasking ?? 0) & 1) !== 0);
+
+    if (folder !== 0) {
+      const uuid = normalizeClipUuidHex(row.LayerUuid);
+      const schedule = uuid ? timeline.tracksByLayerUuid.get(uuid) : undefined;
+      const children = listChildLayerRows(row);
+      if ((folder & 16) !== 0 || Number(row.AnimationFolder) === 1 || schedule) {
+        meta.animation = { fps: timeline.fps, length: appendCels(layer, children, schedule) };
+      } else {
+        for (const child of children) appendSourceLayer(child, layer.id);
+      }
+    } else if (layerType === 1584) {
+      const paper = clipRgb32ToHex(row.DrawColorMainRed, row.DrawColorMainGreen, row.DrawColorMainBlue) ?? '#FFFFFF';
+      if (layer.isVisible) bgColor = paper;
+      const rgb = Number.parseInt(paper.slice(1), 16);
+      layerTileProviders[layer.id] = async () => {
+        signal?.throwIfAborted();
+        return createSolidColorTiles(width, height, rgb >>> 16, (rgb >>> 8) & 0xff, rgb & 0xff, 255);
+      };
+    } else {
+      const cache = resolveOffscreenForMipmap(Number(row.LayerRenderMipmap), 100);
+      const offsetX = (Number(row.LayerOffsetX) || 0) + (Number(row.LayerRenderOffscrOffsetX) || 0);
+      const offsetY = (Number(row.LayerOffsetY) || 0) + (Number(row.LayerRenderOffscrOffsetY) || 0);
+      if (layerIds3D.has(mainId)) {
+        register3dLayer(layer, cache, offsetX, offsetY);
+      } else if (cache) {
+        layerTileProviders[layer.id] = () => decodeCache(cache, { offsetX, offsetY });
+        if (layerType !== 0 && layerType !== 1 && layerType !== 256) summary.rasterizedFallback.push(name);
+      }
+    }
+
+    if (Object.keys(meta).length > 0) layer.meta = meta;
+    appendLayer(layer);
+    appendMask(row, layer.id);
+    return layer.id;
+  }
+
+  const rootFolder = layerByMainId.get(rootFolderId);
+  if (rootFolder) {
+    for (const row of listChildLayerRows(rootFolder)) appendSourceLayer(row, null);
+  }
+  if (layers.length === 0) appendLayer(makeLayer('圖層 1', null, 'raster'));
+  const tidied = tidyLayerModels(layers).layers;
+  const previewDataUrl = await readClipPreview(db);
+  signal?.throwIfAborted();
+
+  return {
+    meta: {
+      schemaVersion: LUMINA_SCHEMA_VERSION,
+      appVersion: LUMINA_APP_VERSION,
+      format: 'lumina-drift-project',
+      createdAt: now,
+      updatedAt: now,
+      canvas: { id: canvasId, title, width, height, bgColor, dpi },
+      layerCount: tidied.length,
+      checksum: '',
+    },
+    layers: tidied,
+    layerPngDataUrls: {},
+    layerTileProviders,
+    vectorStrokes: {},
+    previewDataUrl,
+    filePath: undefined,
+    ...(summary.converted3d.length || summary.rasterizedFallback.length || summary.skipped.length
+      ? { clipImportSummary: summary }
+      : {}),
+  };
+}

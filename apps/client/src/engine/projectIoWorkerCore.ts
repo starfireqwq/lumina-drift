@@ -6,6 +6,7 @@ import {
 } from '@atelier/shared';
 import { writePsd, type PixelData, type Psd } from 'ag-psd';
 import JSZip from 'jszip';
+import { decodeClipOffscreenToTiles, type ClipDecodeTileOptions, type ClipOffscreenAttribute } from './clipTileDecoder';
 import {
   convertKraTileToRgba8,
   parseKraTileStream,
@@ -92,6 +93,13 @@ export interface ProjectIoKraDecodeLayerTilesPayload {
   options: KraDecodeTileOptions;
 }
 
+export interface ProjectIoClipDecodeOffscreenTilesPayload {
+  kind: 'clip-decode-offscreen-tiles';
+  blockData: Uint8Array;
+  attr: ClipOffscreenAttribute;
+  options: ClipDecodeTileOptions;
+}
+
 export interface ProjectIoKraEncodeDocumentPayload {
   kind: 'kra-encode-document';
   width: number;
@@ -113,6 +121,7 @@ export type ProjectIoPayload =
   | ProjectIoPsdExtractMaskTilesPayload
   | ProjectIoPsdWriteDocumentPayload
   | ProjectIoKraDecodeLayerTilesPayload
+  | ProjectIoClipDecodeOffscreenTilesPayload
   | ProjectIoKraEncodeDocumentPayload;
 
 export type ProjectIoRequest =
@@ -127,6 +136,7 @@ export type ProjectIoResultMap = {
   'psd-extract-mask-tiles': TileData[];
   'psd-write-document': { uint8: Uint8Array; previewDataUrl: string };
   'kra-decode-layer-tiles': TileData[];
+  'clip-decode-offscreen-tiles': TileData[];
   'kra-encode-document': Uint8Array;
 };
 
@@ -412,6 +422,14 @@ export async function executeProjectIoTask(
         payload.defaultPixelBytes,
         payload.options,
       );
+      checkCancelled();
+      return { result: tiles, transfer: collectTilesTransferables(tiles) };
+    }
+    case 'clip-decode-offscreen-tiles': {
+      const tiles = await decodeClipOffscreenToTiles(payload.blockData, payload.attr, {
+        ...payload.options,
+        inWorker: true,
+      });
       checkCancelled();
       return { result: tiles, transfer: collectTilesTransferables(tiles) };
     }

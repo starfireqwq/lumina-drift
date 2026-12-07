@@ -1,5 +1,6 @@
 import type { TileData } from '@atelier/shared';
 import type { Layer, PixelData, Psd } from 'ag-psd';
+import type { ClipDecodeTileOptions, ClipOffscreenAttribute } from './clipTileDecoder';
 import type { KraAnimationRangeInput, KraNodeInput } from './kraEncoder';
 import {
   collectIoTransferables,
@@ -26,8 +27,9 @@ function createAbortError(message = 'The project IO operation was aborted.'): Er
     : Object.assign(new Error(message), { name: 'AbortError' });
 }
 
-function cloneTightBuffer(view: Uint8Array): Uint8Array<ArrayBuffer> {
+function cloneTightBuffer(view: Uint8Array, forceCopy = false): Uint8Array<ArrayBuffer> {
   if (
+    !forceCopy &&
     view.buffer instanceof ArrayBuffer &&
     view.byteOffset === 0 &&
     view.byteLength === view.buffer.byteLength
@@ -366,6 +368,22 @@ class ProjectIoWorkerClient {
         options,
       },
       collectIoTransferables([ownedStream.buffer, ownedDefault?.buffer]),
+      { signal },
+    );
+  }
+
+  public decodeClipOffscreenTiles(
+    blockData: Uint8Array,
+    attr: ClipOffscreenAttribute,
+    options: ClipDecodeTileOptions,
+    signal?: AbortSignal,
+  ): Promise<TileData[]> {
+    if (signal?.aborted) return Promise.reject(createAbortError());
+    const ownedData = cloneTightBuffer(blockData, true);
+    const initColor = cloneTightBuffer(attr.initColor, true);
+    return this.run<'clip-decode-offscreen-tiles'>(
+      { kind: 'clip-decode-offscreen-tiles', blockData: ownedData, attr: { ...attr, initColor }, options },
+      collectIoTransferables([ownedData.buffer, initColor.buffer]),
       { signal },
     );
   }

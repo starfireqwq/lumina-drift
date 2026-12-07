@@ -19,6 +19,7 @@ import { compositeLayers, type LayerCanvasItem } from './layerComposite';
 import { projectIoWorkerClient } from './projectIoWorkerClient';
 import { loadSafeZipArchive, ZipSafetyError } from './zipSafeGuard';
 import type { CroppedLayerPixels } from './LayerManager';
+import type { ClipImportSummary } from './clipProjectImporter';
 
 import { detectProjectSaveFormat, type ProjectSaveFormat } from '../utils/projectFileFormat';
 
@@ -67,6 +68,8 @@ export interface UnpackedLuminaProject {
   storyboard?: StoryboardDocument;
   /** PSD import: adjustment layers left out (unsupported type) / converted only in part, as "name（type）" */
   adjustmentNotes?: { skipped: string[]; partial: string[] };
+  /** .clip import summary: 3D-to-raster layers, cache-rasterized fallback layers, and skipped items */
+  clipImportSummary?: ClipImportSummary;
 }
 
 async function computeSha256Hex(text: string): Promise<string> {
