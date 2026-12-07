@@ -13,6 +13,7 @@ import {
 } from '../utils/gradientPresetStore';
 import { useI18n } from '../context/I18nContext';
 import { editCurvePoint, editGradientStop } from './workspace/adjustmentEditing';
+import { usePanelWindow } from './workspace/panelPopout';
 import { ToolWindow } from './workspace/ToolWindow';
 import { ChannelHistogram } from './ChannelHistogram';
 import { lutsFromRgba, type HistogramChannel, type HistogramSample } from '../engine/color/histogram';
@@ -22,6 +23,7 @@ interface Props {
   open: boolean;
   readOnly?: boolean;
   embedded?: boolean;
+  editedDraft: { current: LayerAdjustment | null };
   onPreview(adj: LayerAdjustment | null): void;
   onCommit(adj: LayerAdjustment): void;
   onCancel(): void;
@@ -41,10 +43,31 @@ type Tone = typeof tones[number];
 const actionClass = 'atelier-btn atelier-btn--ghost disabled:opacity-40';
 const inputClass = 'min-w-0 rounded border border-neutral-700 bg-neutral-950 px-2 py-1 text-neutral-100';
 
-export function AdjustmentLayerDialog({ layer, open, readOnly = false, embedded, onPreview, onCommit, onCancel, getHistogram, getHistogramSample }: Props) {
+export function listenForAdjustmentDialogKeys(panelWin: Window, readOnly: boolean, onCancel: () => void, onCommit: () => void) {
+  const onKey = (event: KeyboardEvent) => {
+    if (event.isComposing || (event.key !== 'Escape' && event.key !== 'Enter')) return;
+    const target = event.target && typeof (event.target as Element).closest === 'function' ? (event.target as Element) : null;
+    const blockers = panelWin.document.querySelectorAll('[aria-modal="true"], [role="menu"]');
+    if (Array.from(blockers).some((el) => !el.closest('[data-phase="closing"], [data-overlay-phase="closing"], .pointer-events-none'))) return;
+    const keepDefault = event.key === 'Enter' && (readOnly || target?.closest(
+      'textarea, [contenteditable]:not([contenteditable="false"]), input:not([type="range"]):not([type="checkbox"]):not([type="color"])',
+    ));
+    if (!keepDefault) event.preventDefault();
+    event.stopPropagation();
+    event.stopImmediatePropagation();
+    if (keepDefault) return;
+    if (event.key === 'Escape') onCancel();
+    else onCommit();
+  };
+  panelWin.addEventListener('keydown', onKey, true);
+  return () => panelWin.removeEventListener('keydown', onKey, true);
+}
+
+export function AdjustmentLayerDialog({ layer, open, readOnly = false, embedded, editedDraft, onPreview, onCommit, onCancel, getHistogram, getHistogramSample }: Props) {
   const { t } = useI18n();
+  const panelWin = usePanelWindow();
   const labels = t.studio.adjustment;
-  const [draft, setDraft] = useState(() => normalizeAdjustment(layer.meta?.adjustment) ?? createDefaultAdjustment('hsl'));
+  const [draft, setDraft] = useState(() => editedDraft.current ?? normalizeAdjustment(layer.meta?.adjustment) ?? createDefaultAdjustment('hsl'));
   const draftRef = useRef(draft);
   const callbacks = useRef({ onPreview, onCommit, onCancel, getHistogram, getHistogramSample });
   callbacks.current = { onPreview, onCommit, onCancel, getHistogram, getHistogramSample };
@@ -59,6 +82,7 @@ export function AdjustmentLayerDialog({ layer, open, readOnly = false, embedded,
     if (!open || readOnly) return;
     const normalized = normalizeAdjustment(next)!;
     draftRef.current = normalized;
+    editedDraft.current = normalized;
     setDraft(normalized);
     if (frame.current !== null) return;
     frame.current = requestAnimationFrame(() => {
@@ -71,6 +95,10 @@ export function AdjustmentLayerDialog({ layer, open, readOnly = false, embedded,
     if (frame.current !== null) cancelAnimationFrame(frame.current);
     frame.current = null;
   }, [open, readOnly]);
+
+  useEffect(() => {
+    if (open && !readOnly && editedDraft.current) callbacks.current.onPreview(editedDraft.current);
+  }, [editedDraft, open, readOnly]);
 
   useEffect(() => {
     if (!open || (kind !== 'levels' && kind !== 'curves') || !callbacks.current.getHistogramSample) return;
@@ -100,22 +128,9 @@ export function AdjustmentLayerDialog({ layer, open, readOnly = false, embedded,
 
   useEffect(() => {
     if (!open) return;
-    const onKey = (event: KeyboardEvent) => {
-      if (event.isComposing || (event.key !== 'Escape' && event.key !== 'Enter')) return;
-      const target = event.target instanceof Element ? event.target : null;
-      const blockers = document.querySelectorAll('[aria-modal="true"], [role="menu"]');
-      if (Array.from(blockers).some((el) => !el.closest('[data-phase="closing"], [data-overlay-phase="closing"], .pointer-events-none'))) return;
-      if (event.key === 'Enter' && (readOnly || target?.closest(
-        'textarea, [contenteditable]:not([contenteditable="false"]), input:not([type="range"]):not([type="checkbox"]):not([type="color"])',
-      ))) return;
-      event.preventDefault();
-      event.stopImmediatePropagation();
-      if (event.key === 'Escape') callbacks.current.onCancel();
-      else callbacks.current.onCommit(draftRef.current);
-    };
-    window.addEventListener('keydown', onKey, true);
-    return () => window.removeEventListener('keydown', onKey, true);
-  }, [open, readOnly]);
+    return listenForAdjustmentDialogKeys(panelWin, readOnly,
+      () => callbacks.current.onCancel(), () => callbacks.current.onCommit(draftRef.current));
+  }, [open, readOnly, panelWin]);
 
   const slider = (path: keyof typeof labels, value: number, min: number, max: number, onChange: (value: number) => void, step = 1) => (
     <NumericParam key={path} path={path} label={labels[path]} {...{ value, min, max, onChange, step }} />
@@ -248,7 +263,7 @@ function NumericParam({ path, label, value, min, max, step, onChange }: {
       <input aria-label={label} className={`w-full tabular-nums ${inputClass}`} type="number" data-testid={`adjustment-param-${path}`}
         {...{ min, max, step }} value={typing ?? value} onBlur={() => setTyping(null)} onChange={(e) => {
           const { value: text, valueAsNumber: number } = e.currentTarget;
-          setTyping(document.activeElement === e.currentTarget ? text : null);
+          setTyping(e.currentTarget.ownerDocument.activeElement === e.currentTarget ? text : null);
           if (Number.isFinite(number)) onChange(Math.max(min, Math.min(max, number)));
         }} />
     </div>
@@ -471,7 +486,8 @@ function GradientEditor({ stops, reverse, readOnly, onChange }: {
     <div className="mx-2 h-10 touch-none"
       onPointerDown={(e) => {
         if (readOnly || e.button !== 0 || drag.current) return;
-        const handle = e.target instanceof Element ? e.target.closest<HTMLElement>('[data-stop-index]') : null;
+        const handle = e.target && typeof (e.target as Element).closest === 'function'
+          ? (e.target as Element).closest<HTMLElement>('[data-stop-index]') : null;
         const i = handle ? Number(handle.dataset.stopIndex) : add(position(e));
         if (i === null) return;
         setActive(i);

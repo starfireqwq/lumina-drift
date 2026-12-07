@@ -95,6 +95,7 @@ export const ToolWindow: React.FC<ToolWindowProps> = ({
   const titleId = useId();
   const [zIndex, setZIndex] = useState<number>(() => claimTopZ());
   const [rect, setRect] = useState<Rect>(() => clampTo(loadRect(id, initial, view), minW, minH, true, fitViewport, view));
+  const previousView = useRef(view);
   const bringToFront = () => setZIndex(claimTopZ());
   const rectRef = useRef(rect);
   rectRef.current = rect;
@@ -118,6 +119,12 @@ export const ToolWindow: React.FC<ToolWindowProps> = ({
     view.addEventListener('keydown', onKey, inPanelWindow);
     return () => view.removeEventListener('keydown', onKey, inPanelWindow);
   }, [closeOnEsc, view, inPanelWindow]);
+
+  useEffect(() => {
+    if (previousView.current === view) return;
+    previousView.current = view;
+    setRect(clampTo(loadRect(id, initial, view), minW, minH, true, fitViewport, view));
+  }, [id, initial, minW, minH, fitViewport, view]);
 
   useEffect(() => {
     const onResize = () => setRect((r) => clampTo(r, minW, minH, true, fitViewport, view));

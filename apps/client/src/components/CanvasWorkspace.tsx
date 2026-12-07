@@ -821,6 +821,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   selectedLayerIdsRef.current = selectedLayerIds;
   const [adjustmentEditor, setAdjustmentEditor] = useState<{
     layer: LayerModel; sequence: number; open: boolean;
+    targetWindow: (Window & typeof globalThis) | null;
+    editedDraft: { current: LayerAdjustment | null };
   } | null>(null);
   const adjustmentEditorRef = useRef(adjustmentEditor);
   const creatingAdjustmentRef = useRef(false);
@@ -7466,24 +7468,30 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     const next = { ...editor, open: false };
     adjustmentEditorRef.current = next;
     setAdjustmentEditor(next);
-    const focus = document.activeElement;
-    if (focus instanceof HTMLElement && focus.closest('[data-tool-window="adjustment-layer"]')) focus.blur();
+    const doc = editor.targetWindow && !editor.targetWindow.closed ? editor.targetWindow.document : document;
+    const focus = doc.activeElement;
+    if (focus && typeof (focus as HTMLElement).blur === 'function' && typeof focus.closest === 'function'
+      && focus.closest('[data-tool-window="adjustment-layer"]')) (focus as HTMLElement).blur();
     if (!keepPreview) setAdjustmentPreview(editor.layer.id, null);
   };
 
-  const showAdjustmentDialog = (layer: LayerModel) => {
+  const showAdjustmentDialog = (layer: LayerModel, targetWindow: (Window & typeof globalThis) | null = null) => {
     if (layer.layerType !== 'adjustment' || !normalizeAdjustment(layer.meta?.adjustment)) return;
     if (adjustmentSavesRef.current.has(layer.id)) return;
     closeFilters();
     closeAdjustmentDialog();
-    const next = { layer, sequence: (adjustmentEditorRef.current?.sequence ?? 0) + 1, open: true };
+    const next = {
+      layer, sequence: (adjustmentEditorRef.current?.sequence ?? 0) + 1, open: true,
+      targetWindow: targetWindow && !targetWindow.closed ? targetWindow : null,
+      editedDraft: { current: null },
+    };
     adjustmentEditorRef.current = next;
     setAdjustmentEditor(next);
   };
 
-  const openAdjustmentDialog = (layerId: string) => {
+  const openAdjustmentDialog = (layerId: string, targetWindow: (Window & typeof globalThis) | null = null) => {
     const layer = layersRef.current.find((entry) => entry.id === layerId);
-    if (layer) showAdjustmentDialog(layer);
+    if (layer) showAdjustmentDialog(layer, targetWindow);
   };
 
   const createAdjustmentLayerWith = (adjustment: LayerAdjustment, anchor: LayerModel | null) => {
@@ -7500,7 +7508,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     }
   };
 
-  const createAdjustmentLayer = async (kind: AdjustmentKind) => {
+  const createAdjustmentLayer = async (kind: AdjustmentKind, targetWindow: (Window & typeof globalThis) | null = null) => {
     if (autoActionBusyRef.current || !canvas || !onCreateLayer || isGuest || isCanvasViewer || creatingAdjustmentRef.current) return;
     const active = activeLayerRef.current;
     const anchor = active?.layerType === 'mask'
@@ -7513,7 +7521,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       if (created) {
         onSelectLayer?.(created.id);
         recordAdjustmentCreation(created.id, adjustment);
-        showAdjustmentDialog(created);
+        showAdjustmentDialog(created, targetWindow);
       }
     } finally {
       creatingAdjustmentRef.current = false;
@@ -9670,8 +9678,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
           onCreateRaster={() => createLayerFromDock('raster')}
           onCreateVector={() => createLayerFromDock('vector')}
           onCreateGroup={() => createLayerFromDock('group')}
-          onCreateAdjustmentLayer={onCreateLayer ? createAdjustmentLayer : undefined}
-          onEditAdjustmentLayer={openAdjustmentDialog}
+          onCreateAdjustmentLayer={onCreateLayer ? (kind) => createAdjustmentLayer(kind, dialogPopoutWindow()) : undefined}
+          onEditAdjustmentLayer={(id) => openAdjustmentDialog(id, dialogPopoutWindow())}
           onRequestCreateMyLayer={isOffline ? undefined : onRequestCreateMyLayer}
           onToggleLock={(layer) => {
             if (canvasBusyLock.isLocked()) return;
@@ -9770,9 +9778,10 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     id: 'align', title: getPanelDisplayTitle('align', t), icon: renderPanelIcon('align'), onClose: closeAlign,
     render: () => <ToolDockSlot host={toolDockHosts.align} />,
   });
-  if (filterDocked && (filterMenuOpen || adjustmentEditor?.open)) panelDefs.push({
-    id: 'filters', title: adjustmentEditor?.open ? t.layers.adjustment.title : getPanelDisplayTitle('filters', t), icon: renderPanelIcon('filters'),
-    onClose: adjustmentEditor?.open ? () => closeAdjustmentDialog() : closeFilters,
+  const adjustmentInMainWindow = adjustmentEditor?.open && !adjustmentEditor.targetWindow;
+  if (filterDocked && (filterMenuOpen || adjustmentInMainWindow)) panelDefs.push({
+    id: 'filters', title: adjustmentInMainWindow ? t.layers.adjustment.title : getPanelDisplayTitle('filters', t), icon: renderPanelIcon('filters'),
+    onClose: adjustmentInMainWindow ? () => closeAdjustmentDialog() : closeFilters,
     render: () => <ToolDockSlot host={toolDockHosts.filters} />,
   });
   const mobilePanel: MobilePanelDef | null = mobileSheet === 'toolPicker' ? {
@@ -9922,6 +9931,23 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         }}
         onExitPluginTool={clearPluginTool}
       />
+  );
+
+  const adjustmentDialog = (
+    <OverlayPresence open={Boolean(adjustmentEditor?.open)} kind="popover">
+      {adjustmentEditor && <Suspense fallback={null}><AdjustmentLayerDialog key={adjustmentEditor.sequence}
+        layer={layers.find((entry) => entry.id === adjustmentEditor.layer.id) ?? adjustmentEditor.layer}
+        open={adjustmentEditor.open} embedded={!adjustmentEditor.targetWindow && filterDocked}
+        editedDraft={adjustmentEditor.editedDraft} readOnly={!canManageLayer(adjustmentEditor.layer)}
+        onCancel={() => closeAdjustmentDialog()}
+        onCommit={(adjustment) => commitAdjustmentDialog(adjustmentEditor.sequence, adjustment)}
+        getHistogram={() => readAdjustmentHistogram(adjustmentEditor.sequence)}
+        getHistogramSample={() => readAdjustmentHistogramSample(adjustmentEditor.sequence)}
+        onPreview={(adjustment) => {
+          const layer = liveAdjustmentEditorLayer(adjustmentEditor.sequence);
+          if (layer && canManageLayer(layer)) setAdjustmentPreview(layer.id, adjustment);
+        }} /></Suspense>}
+    </OverlayPresence>
   );
 
   return (
@@ -11107,19 +11133,9 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
           onApply={(values) => layerFilterId ? runLayerFilter({ id: layerFilterId, values }, false) : Promise.resolve(false)}
           onApplyJob={(job) => runLayerFilter(job, false)} /></Suspense>
       </OverlayPresence>, toolDockHosts.filters)}
-      {createPortal(<OverlayPresence open={Boolean(adjustmentEditor?.open)} kind="popover">
-        {adjustmentEditor && <Suspense fallback={null}><AdjustmentLayerDialog key={adjustmentEditor.sequence}
-          layer={layers.find((entry) => entry.id === adjustmentEditor.layer.id) ?? adjustmentEditor.layer}
-          open={adjustmentEditor.open} embedded={filterDocked} readOnly={!canManageLayer(adjustmentEditor.layer)}
-          onCancel={() => closeAdjustmentDialog()}
-          onCommit={(adjustment) => commitAdjustmentDialog(adjustmentEditor.sequence, adjustment)}
-          getHistogram={() => readAdjustmentHistogram(adjustmentEditor.sequence)}
-          getHistogramSample={() => readAdjustmentHistogramSample(adjustmentEditor.sequence)}
-          onPreview={(adjustment) => {
-            const layer = liveAdjustmentEditorLayer(adjustmentEditor.sequence);
-            if (layer && canManageLayer(layer)) setAdjustmentPreview(layer.id, adjustment);
-          }} /></Suspense>}
-      </OverlayPresence>, toolDockHosts.filters)}
+      {adjustmentEditor?.targetWindow
+        ? <PanelWindowPortal win={adjustmentEditor.targetWindow}>{adjustmentDialog}</PanelWindowPortal>
+        : createPortal(adjustmentDialog, toolDockHosts.filters)}
       {isColorCurvesOpen && <Suspense fallback={null}><ColorCurvesModal
         isOpen={isColorCurvesOpen}
         busy={filterBusy}
