@@ -1,0 +1,153 @@
+# Lumina Drift Paint `v1.6.2` 演進規劃書（全生態格式互通、自動化 CI／Linux 發行、指令列工作流與核心體質優化）
+
+> **文件用途**：作為 `v1.6.1` 全平台正式發布（`35b4298` / `ac13844`）後，進入 **`v1.6.2`（方案一）** 的正式工程規劃書與跨聊天室打勾追蹤清單（每完成一小項即勾選 `[x]` 並記錄實測結果與 commit）。
+> **核心目標**：在 `v1.6.1` 建立的跨軟體互通基礎上，進一步補齊全生態格式互通（`.clip` 進階軌道與四語系摘要、`.svg` 向量雙向、`.ora` OpenRaster 雙向、`.procreate` 潔淨室唯讀匯入），補全 GitHub Actions 自動化 CI 測試矩陣與 Linux 桌面正式發行版圖，推出 `Ctrl+K` 全域快速指令列與自動動作批次套用工作流，並針對核心巨型模組進行漸進式拆解與互動重繪優化，為後續 `v1.7.0` 大版本打下穩健工程底座。
+> **工作規範**：嚴格遵守 [AGENTS.md](../AGENTS.md)（先定位再讀取修改、雙模型 Orchestrator + Codex CLI 協作、保護 Port 3000、PowerShell 禁用 `&&`、隔離式 Electron 自動化測試、實測後回報）。
+
+---
+
+## 一、合規與潔淨室（Clean-Room）開發紅線
+
+延續 `v1.6.1` 合規準則，本版本新增外部檔案格式解析器與自動化管線時須嚴格遵守：
+
+1. **純潔淨室唯讀解析私有專案格式（`.clip` / `.procreate`）**：僅針對使用者自有檔案之公開容器與資料結構（ZIP、Apple binary plist / `NSKeyedArchiver`、標準 LZ4/LZO/zlib 瓦片、SQLite 3）自研解析器；**嚴禁反組譯原廠執行檔／函式庫、嚴禁內嵌任何第三方二進位樣板、筆刷、字型或商標圖像**。
+2. **開放標準優先達成雙向互通**：`.svg`（W3C SVG 1.1）與 `.ora`（OpenRaster 規格）均為 100% 開放標準，實作完整雙向讀寫；`.procreate` 與 `.clip` 一律採唯讀匯入並安全回退預渲染快取／縮圖，不實作未授權私有打包器。
+3. **ZIP 與外部輸入安全護欄**：所有新增匯入器（`.svg` / `.ora` / `.procreate`）一律接入 [zipSafeGuard.ts](../apps/client/src/engine/zipSafeGuard.ts)（防 ZIP 炸彈、路徑遍歷與單檔解壓上限）並防範 XML/SVG 實體注入與異常超大座標。
+4. **商標中立標示**：UI、四語系文案與文件一律以客觀副檔名標示（如「`.procreate` 專案匯入（非官方相容）」），不宣稱原廠授權或合作關係。
+
+---
+
+## 二、總覽進度表（跨聊天室追蹤）
+
+| 階段 | 優先級 | 核心主題 | 目標版本 | 狀態 | 備註／實測基準 |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **Phase 0** | **P0 工程底座** | GitHub Actions 自動化 CI 測試矩陣（PR/Push 全倉回歸）＋ Linux 桌面正式發行打包管線（`AppImage` / `.deb`） | `v1.6.2` | `待開始` | 補齊 `.github/workflows/ci.yml` 與 `linux-packages.yml` |
+| **Phase 1** | **P0 互通深化** | `.clip` 進階軌道（2D 攝影機／音軌資訊／多時間軸）與 `clipImportSummary` 四語系化 ＋ `.svg` 向量圖層雙向讀寫 | `v1.6.2` | `待開始` | 串接 `clipTimelineDecoder.ts`、`VectorEngine.ts`、`ExportEngine.ts` |
+| **Phase 2** | **P0 生態互通** | `.ora`（OpenRaster）完整雙向讀寫 ＋ `.procreate` 潔淨室唯讀專案匯入 ＋ 批次專案遷移支援全格式 | `v1.6.2` | `待開始` | 接入 `ExternalProjectImporter.ts`、`projectFileFormat.ts`、`batchProjectMigrator.ts` |
+| **Phase 3** | **P1 效率工作流** | 全域快速指令列（Command Palette `Ctrl+K`）＋ 自動動作（Auto Action）步驟擴充與多檔／多圖層批次套用 | `v1.6.2` | `待開始` | 串接 `ActionRecorder.ts`、`autoActionHost.ts`、`filterRegistry.ts`、`CanvasBusyLock` |
+| **Phase 4** | **P1 體質與發布** | `CanvasWorkspace.tsx` / `LayerManager.ts` 漸進式拆解與繪圖期 Re-render 檢核、隔離式 Electron 煙霧測試與 `v1.6.2` 全平台發布 | `v1.6.2` | `待開始` | 涵蓋 Windows / macOS / Linux / Android / Web 全平台資產 |
+
+---
+
+## 三、分階段可打勾執行清單
+
+### Phase 0（P0 工程底座）：GitHub Actions 自動化 CI 與 Linux 桌面發行管線
+
+> **現況基準**：`.github/workflows/` 目前僅有 `deploy-web-portal.yml` 與 `macos-packages.yml`；`apps/client/electron-builder.json5` 僅具初步 `linux` 段落（`AppImage` / `tar.gz`），尚未建立自動化測試 CI 與 Linux 正式打包驗證流程。
+
+#### 任務清單
+- [ ] **0.1 新增 PR / Push 自動化 CI 工作流（`.github/workflows/ci.yml`）**
+  - 於 `push`（`main`）與 `pull_request` 自動觸發（含 `concurrency` 取消重複佇列）。
+  - 驗證項目：
+    - `pnpm -r build`
+    - `pnpm --filter @atelier/client exec tsc -p tsconfig.electron.json --noEmit`
+    - 全倉客戶端單元測試（涵蓋 `apps/client/src/**/*.test.mts` / `tests`）
+    - 四語系覆蓋率檢查：`npx tsx apps/client/scripts/i18n-coverage.check.ts`
+    - 前端邏輯自檢：`npx tsx apps/client/scripts/ui-logic.check.ts`
+    - 後端完整測試：`pnpm --filter @atelier/server test`
+- [ ] **0.2 補齊 Linux 桌面正式打包與 CI 工作流（`.github/workflows/linux-packages.yml`）**
+  - 更新 [electron-builder.json5](../apps/client/electron-builder.json5) 的 `linux` 設定：支援 `AppImage` 與 `deb`（`x64`），統一產物命名為 `${productName}-Linux-${version}-${arch}.${ext}`，確認圖示路徑與 `.lumina` MIME／檔案關聯設定。
+  - 檢核 [bundle-server.mjs](../apps/client/scripts/bundle-server.mjs) 於 Linux runner 正確打包 `better-sqlite3` 與 `@node-rs/argon2` 原生模組，並視平台提供安全 `cloudflared` 處理（不因缺檔導致打包失敗）。
+  - 新增 `.github/workflows/linux-packages.yml`（比照 `macos-packages.yml` 支援 `workflow_dispatch` 與 `push.tags: ['v*']`）：於 `ubuntu-24.04` 建置、驗證原生模組可於隔離 Electron 環境載入、產出 SHA256SUMS，並於 tag 發布時自動附加至 GitHub Release。
+- [ ] **0.3 Phase 0 驗證與收尾**
+  - 確認 `ci.yml` 與 `linux-packages.yml` 語法與本地對應檢核指令全數通過，推送後確認 GitHub Actions `CI` 綠燈（並可透過 `workflow_dispatch` 驗證 Linux 打包流程）。
+
+---
+
+### Phase 1（P0 互通深化）：`.clip` 進階軌道與四語系摘要 ＋ `.svg` 向量圖層雙向讀寫
+
+> **現況基準**：`v1.6.1` 已完成 `.clip` 圖層樹／色標／3D 轉點陣／賽璐珞時間軸與向量筆畫匯入，但 [clipProjectImporter.ts](../apps/client/src/engine/clipProjectImporter.ts) 與 [clipTimelineDecoder.ts](../apps/client/src/engine/clipTimelineDecoder.ts) 尚略過多時間軸切換、2D 攝影機軌道與音訊軌道資訊，且 `summary.skipped` 部分文字為硬編碼中文；現有 [VectorEngine.ts](../apps/client/src/engine/VectorEngine.ts) 已具備完整 `VectorStroke[]` 模型，但尚缺標準 `.svg` 雙向讀寫。
+
+#### 任務清單
+- [ ] **1.1 `.clip` 匯入摘要四語系結構化與進階軌道強化**
+  - 將 `clipImportSummary` 內原硬編碼中文摘要項目改為結構化代碼／參數，由四語系翻譯表（`zh-TW` / `zh-CN` / `en-US` / `ja-JP`）渲染，確保所有語系顯示一致。
+  - 擴充 `clipTimelineDecoder.ts` 與 `clipProjectImporter.ts`：
+    - 支援解析 `.clip` 內多組 `TimeLine` 清單（提供主時間軸自動選擇與多時間軸檢視／選擇提示）。
+    - 解析 `.clip` 2D 攝影機資料夾軌道（`Camera` 平移／縮放／旋轉關鍵影格）並映射至 Lumina Drift 既有 2D 攝影機軌道（`AnimationEngine`）。
+    - 安全辨識 `.clip` 音訊軌道起訖幀與中繼資訊（無法直接提取的外部參考音檔以四語系摘要明確提示，不報錯）。
+- [ ] **1.2 `.svg` 向量圖層雙向編解碼（`svgVectorCodec.ts`）**
+  - **SVG 匯入（`.svg` → `VectorStroke[]` 向量圖層）**：
+    - 安全解析純 XML/SVG（無外部實體與腳本執行，控管最大節點／路徑數防 DoS）。
+    - 支援 `viewBox` / `width` / `height`、巢狀 `<g>` 分組與 `transform` 矩陣合成、`stroke` / `stroke-width` / `stroke-opacity` / `opacity`、`M/L/H/V/C/S/Q/T/A/Z` 路徑指令以及 `<line>` / `<polyline>` / `<polygon>` / `<rect>` / `<circle>` / `<ellipse>` 幾何圖形轉換為可編輯 `VectorStroke[]`。
+    - 遇到未支援的複合濾鏡／漸層／填色時安全記錄於結構化匯入摘要（並提供可選之輔助點陣參考底層）。
+  - **SVG 匯出（`VectorStroke[]` → 標準 SVG 1.1）**：
+    - 支援從目前向量圖層或全部可見向量圖層匯出標準 `.svg`，保留圖層／資料夾 `<g>` 階層、名稱、不透明度、顏色與貝茲曲線；提供「中心線（定寬／平均線寬）」與「變寬輪廓（保留筆壓粗細）」兩種輸出模式。
+  - 接入 [ExternalProjectImporter.ts](../apps/client/src/engine/ExternalProjectImporter.ts)、[ExportEngine.ts](../apps/client/src/engine/ExportEngine.ts)、[projectFileFormat.ts](../apps/client/src/utils/projectFileFormat.ts)、`App.tsx`、Electron 原生開／存檔篩選器與 Android `ProjectFiles.java`。
+- [ ] **1.3 Phase 1 測試與建置驗收**
+  - 擴充 `clip-project-import.test.mts`（覆蓋四語系結構化摘要、多時間軸與 2D 攝影機軌道解析）與新增 `svg-vector-codec.test.mts`（覆蓋基本形狀、路徑指令、群組變換、雙模式匯出、round-trip 與向量編輯工具相容性）。
+  - 通過 `pnpm -r build`、`i18n-coverage.check.ts`、`ui-logic.check.ts`、`pnpm --filter @atelier/server test`。
+
+---
+
+### Phase 2（P0 生態互通）：`.ora`（OpenRaster）雙向讀寫 ＋ `.procreate` 潔淨室唯讀匯入
+
+> **現況基準**：目前支援 `.lumina`、`.psd`、`.kra`（雙向）與 `.clip`（唯讀）；補齊開源繪圖界通用交換格式 `.ora`（MyPaint / Krita / GIMP / FireAlpaca 通用）與行動平板主流創作格式 `.procreate`（唯讀遷移）後，將覆蓋桌面與平板絕大多數既有專案遷移需求。
+
+#### 任務清單
+- [ ] **2.1 `.ora`（OpenRaster）完整雙向讀寫（`oraCodec.ts`）**
+  - **匯入**：透過 `zipSafeGuard.ts` 安全解包 `.ora`，解析 `stack.xml`（畫布尺寸、巢狀 `<stack>` 資料夾、`composite-op` SVG/OpenRaster 混合模式映射、`opacity`、`visibility`、`x`/`y` 偏移、`edit-locked`）並將 `data/*.png` 串流切塊為 256×256 LZ4 瓦片（於 Web Worker 執行，控管大圖記憶體）。
+  - **匯出**：依 OpenRaster 規範寫入首項無壓縮（`STORE`）`mimetype`（`image/openraster`）、`stack.xml`、各圖層裁切最小外接矩形 `data/*.png`、`mergedimage.png` 與 `Thumbnails/thumbnail.png`（≤ 256×256）。
+  - 接入 `projectIoWorkerCore.ts`、`projectIoWorkerClient.ts`、`ExternalProjectImporter.ts`、`ExportEngine.ts`、`ExportModal` 與 `Ctrl+S` 原格式回存流程。
+- [ ] **2.2 `.procreate` 潔淨室唯讀專案匯入（`procreateImporter.ts`）**
+  - 實作零外部相依之最小化 Apple Binary Plist（`bplist00`）與 `NSKeyedArchiver` 解碼模組（`bplistReader.ts`），純潔淨室解析 `.procreate` ZIP 內的 `Document.archive`。
+  - 還原畫布尺寸、DPI、背景色、方向翻轉、圖層與群組樹、圖層名稱、不透明度、可見性、混合模式、剪裁遮色片與圖層遮色片；實作 `.chunk` 瓦片解壓縮（支援標準 LZ4 與 LZO1X 瓦片格式）直出 Lumina Drift 256×256 LZ4 瓦片。
+  - **雙保險回退**：遇到不支援的進階圖層／壓縮變體或破損區塊時，安全略過或回退讀取 `QuickLook/Thumbnail.png` 作為參考點陣層，並以四語系結構化摘要通知，不崩潰、不卡死。
+- [ ] **2.3 統一入口與批次專案遷移擴充**
+  - 將 `.ora`、`.procreate`（及 `.svg`）接入 `projectFileFormat.ts`（含 magic-byte／ZIP 結構自動識別）、`App.tsx`、Electron 原生檔案選取器與 Android `ProjectFiles.java`。
+  - 擴充 [batchProjectMigrator.ts](../apps/client/src/engine/batchProjectMigrator.ts) 與 `BatchMigrateModal.tsx`，支援一次將 `.clip` / `.kra` / `.ora` / `.procreate` 批次遷移轉存為開放 `.lumina`。
+- [ ] **2.4 Phase 2 測試與建置驗收**
+  - 新增合成單元測試 `ora-codec.test.mts`（雙向 round-trip、巢狀資料夾、偏移裁切、混合模式、`mimetype` 無壓縮驗證）與 `procreate-import.test.mts`（合成 `bplist00` + `NSKeyedArchiver` + `.chunk` 瓦片解碼、遮色片／剪裁／群組與異常回退測試），並擴充 `batch-project-migrator.test.mts`。
+  - 通過全區 build、全倉客戶端單元測試、四語系覆蓋率檢查、`ui-logic.check.ts` 與後端測試。
+
+---
+
+### Phase 3（P1 效率工作流）：全域快速指令列（`Ctrl+K`）＋ 自動動作擴充與批次套用
+
+> **現況基準**：[ActionRecorder.ts](../apps/client/src/engine/ActionRecorder.ts) 與 [AutoActionsPanel.tsx](../apps/client/src/components/AutoActionsPanel.tsx) 已支援單畫布錄製、回放與 `.lumina-action` 匯入／匯出（12 種步驟），但尚未支援高頻畫布／匯出步驟與多檔／多圖層批次套用；全站亦尚無 `Ctrl+K` 全域快速指令列。
+
+#### 任務清單
+- [ ] **3.1 全域快速指令列（`commandPaletteRegistry.ts` ＋ `CommandPaletteModal.tsx`）**
+  - 支援 `Ctrl+K`（macOS `Cmd+K`）全域喚起，於輸入框／文字編輯中不劫持按鍵，於 `CanvasBusyLock` 鎖定中自動停用。
+  - 實作輕量多語系模糊搜尋（支援中／英／日顯示名稱、英文別名、分類標籤與快捷鍵比對）及最近使用（MRU）置頂記憶。
+  - 統一接入五大指令源：
+    1. 核心畫布／檔案／圖層／選區／視圖操作（含即時權限與單機／多人可用性過濾）
+    2. 全部內建與外掛濾鏡（`filterRegistry`）與調整圖層建立
+    3. 工作區版面預設切換與獨立面板開關
+    4. 已建立的自動動作（`AutoAction`）一鍵回放
+    5. 已啟用外掛註冊之選單指令（`manifest.commands`）
+- [ ] **3.2 自動動作步驟擴充與多檔／多圖層批次執行（`batchAutoActionRunner.ts`）**
+  - 於 `ActionRecorder.ts`、`autoActionHost.ts` 與 `autoActionLabels.ts` 向後相容擴充 7 種高頻步驟：`canvas.flip`、`canvas.resize`、`layer.rename`、`layer.set_palette_color`、`layer.rasterize`、`layer.flatten_visible`、`export.preset`（既有 `.lumina-action` 100% 相容）。
+  - 新增「批次套用自動動作」精靈（整合 `CanvasBusyLock` 進度回報與即時中止取消）：
+    - **模式 A（多圖層批次）**：對目前畫布中多選的圖層逐一套用選定動作（單一復原群組可一鍵 `Ctrl+Z` 回退）。
+    - **模式 B（多檔案批次）**：拖放或選取多份本機作品（`.lumina` / `.psd` / `.kra` / `.ora` / `.png` / `.jpg` / `.webp`），離屏逐檔套用選定動作並選擇匯出格式／寫出預設集輸出至指定資料夾（Electron）或打包 ZIP 下載（Web），單檔錯誤隔離並輸出逐檔結果摘要。
+- [ ] **3.3 Phase 3 測試與建置驗收**
+  - 新增 `command-palette.test.mts`（模糊排序、MRU、權限過濾、四語系搜尋）、擴充 `ActionRecorder` 與 `batch-auto-action.test.mts`（新步驟驗證、單檔失敗隔離、取消中止與 `.lumina-action` 舊版相容性）。
+  - 通過全區 build、四語系 100% 覆蓋檢查、`ui-logic.check.ts` 與後端測試。
+
+---
+
+### Phase 4（P1 體質強化與發布）：核心大模組拆解、重繪優化與 `v1.6.2` 全平台回歸發布
+
+> **現況基準**：[CanvasWorkspace.tsx](../apps/client/src/components/CanvasWorkspace.tsx)（11,253 行）與 [LayerManager.ts](../apps/client/src/engine/LayerManager.ts)（6,445 行）承載過多跨職責邏輯；本階段以零行為回歸為前提進行高內聚拆解，並完成全平台回歸與 `v1.6.2` 正式發布。
+
+#### 任務清單
+- [ ] **4.1 `CanvasWorkspace.tsx` 與 `LayerManager.ts` 漸進式模組抽離與 Re-render 檢核**
+  - 自 `CanvasWorkspace.tsx` 抽離獨立職責模組至 `apps/client/src/components/workspace/`（如外部檔案拖放與剪貼簿貼上協調、指令列與快捷鍵派發橋接、匯入轉換摘要彈窗狀態），目標將 `CanvasWorkspace.tsx` 行數減少 ≥ 15% 且維持完整型別安全。
+  - 自 `LayerManager.ts` 抽離獨立服務模組（如批次快照／瓦片序列化輔助與圖層狀態查詢輔助），並檢核繪圖 `pointermove` 熱路徑不觸發無關 React 元件重繪。
+- [ ] **4.2 隔離式 Electron 端對端煙霧測試（`v162-interop-command-electron-smoke.check.cjs`）**
+  - 嚴格遵守 `AGENTS.md` 第 5 條隔離環境（獨立 `APPDATA`、`LOCALAPPDATA`、`--user-data-dir`、`PORT=0`），端對端驗證：
+    1. `.svg` 向量匯入 → 向量編輯 → `.svg` 匯出回讀
+    2. `.ora` 雙向讀寫與 `.procreate` 合成樣本匯入與四語系摘要顯示
+    3. `Ctrl+K` 全域指令列開啟、搜尋、執行濾鏡／動作與 `Esc` 關閉
+    4. 自動動作批次套用（含進度鎖定與摘要）
+    5. 驗證全程 `0 console errors, 0 page errors`。
+- [ ] **4.3 四語系 100% 覆蓋、全平台建置與 `v1.6.2` 正式發布**
+  - 通過 GitHub Actions `CI`、全倉客戶端單元測試、`i18n-coverage.check.ts`、`ui-logic.check.ts`、`pnpm -r build`、`pnpm --filter @atelier/client build:electron` 與 `pnpm --filter @atelier/server test`。
+  - 更新 `docs/CHANGELOG.md`、四語系 `docs/RELEASE-NOTES-v1.6.2.md`、四語系 README 與各 `package.json` 版本號至 `1.6.2`，建置並發布全平台資產（Windows Setup/Portable、macOS arm64/x64、Linux AppImage/deb、Android APK、Web ZIP）與 GitHub Pages。
+
+---
+
+## 四、交接與執行紀錄
+
+- **2026-12-08（`v1.6.2` 正式立項）**：
+  - 基於 `v1.6.1` 全平台正式發布（`35b4298` / `ac13844`）後之現況盤點與使用者確認（方案一），完成本 `v1.6.2` 演進規劃書定稿，準備自 **Phase 0（自動化 CI 測試矩陣與 Linux 桌面發行管線）** 開始依序打勾推進。
