@@ -2581,8 +2581,24 @@ export interface Translations {
     save: string;
     // Tabs & TourBox
     tabAppearance: string;
-    tabShortcuts: string;
+    tabWorkspace: string;
+    tabDrawing: string;
     tabStylus: string;
+    tabTouch: string;
+    tabShortcuts: string;
+    tabBackup: string;
+    searchPlaceholder: string;
+    searchNoResults: string;
+    searchResultCount: string;
+    searchClear: string;
+    searchDescriptions: {
+      uiScale: string;
+      theme: string;
+      language: string;
+      panels: string;
+      wheelRotation: string;
+      tabletInput: string;
+    };
     pressureCurve: string;
     pressureSofter: string;
     pressureFirmer: string;

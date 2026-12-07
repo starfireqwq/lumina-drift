@@ -348,7 +348,7 @@ export const HELP_TOPICS: HelpTopic[] = [
   },
   {
     id: 'pressure', category: 'draw', title: '繪圖板與感壓',
-    summary: '支援 Wacom、Apple Pencil、Surface Pen 的感壓與傾斜。到「設定 → 筆壓測試」試筆。',
+    summary: '支援 Wacom、Apple Pencil、Surface Pen 的感壓與傾斜。到「設定 → {settingsStylus}」試筆。',
     keywords: ['感壓', '壓感', '筆壓', '繪圖板', '數位板', 'wacom', 'apple pencil', 'pressure', 'tilt', '傾斜'],
   },
   {
@@ -813,7 +813,7 @@ export const HELP_TOPICS: HelpTopic[] = [
   },
   {
     id: 'gesture-long', category: 'touch', title: '長按：輪盤或吸色環',
-    summary: '預設長按畫布叫出快捷輪盤；可在「設定 → 觸控與筆壓」改為長按吸色（附雙色對比色環），也可把單指改為平移畫布，或在「防誤觸」選擇僅觸控筆作畫。',
+    summary: '預設長按畫布叫出快捷輪盤；可在「設定 → {settingsTouch}」改為長按吸色（附雙色對比色環），也可把單指改為平移畫布，或在「防誤觸」選擇僅觸控筆作畫。',
     art: 'long-press',
     keywords: ['長按', '輪盤', '吸色', '滴管', '僅觸控筆', '防誤觸', '單指平移', 'long press', 'radial', 'eyedropper', 'stylus'],
   },
@@ -825,13 +825,13 @@ export const HELP_TOPICS: HelpTopic[] = [
   },
   {
     id: 'palm-rejection-prediction', category: 'touch', title: '防誤觸與筆觸預測',
-    summary: '「設定 → 觸控與筆壓 → 防誤觸」：智慧模式在觸控筆懸浮或落筆後 0.65 秒內不讓單指作畫，用過觸控筆後也會忽略寬或高超過 38px 的手掌接觸；僅觸控筆作畫則讓單指完全不畫。兩種模式都保留雙指復原、三指重做、捏合縮放等多指手勢。Android App 另在原生層攔截系統判定的手掌（TOOL_TYPE_PALM）。「筆觸預測」用瀏覽器提供的預測點（最多 2 點）在筆尖前方畫出淡色筆觸，下一幀就清除重畫；只在本機顯示，不寫入圖層、不傳給隊友，使用橡皮擦、強穩定器（4 以上）、尺規吸附或無縫拼接時自動停用。',
+    summary: '「設定 → {settingsTouch} → 防誤觸」：智慧模式在觸控筆懸浮或落筆後 0.65 秒內不讓單指作畫，用過觸控筆後也會忽略寬或高超過 38px 的手掌接觸；僅觸控筆作畫則讓單指完全不畫。兩種模式都保留雙指復原、三指重做、捏合縮放等多指手勢。Android App 另在原生層攔截系統判定的手掌（TOOL_TYPE_PALM）。「筆觸預測」用瀏覽器提供的預測點（最多 2 點）在筆尖前方畫出淡色筆觸，下一幀就清除重畫；只在本機顯示，不寫入圖層、不傳給隊友，使用橡皮擦、強穩定器（4 以上）、尺規吸附或無縫拼接時自動停用。',
     art: 'long-press',
     keywords: ['防誤觸', '手掌', '誤觸', '觸控筆', '僅觸控筆', '筆觸預測', '延遲', '預測', 'palm rejection', 'palm', 'prediction', 'latency', 'stylus', 'apple pencil', 's pen'],
   },
   {
     id: 'colordrop-bookmarks-simple', category: 'touch', title: 'ColorDrop、滑桿記憶刻度與純粹模式',
-    summary: 'ColorDrop：按住色球（觸控工具列、純粹模式膠囊或色彩面板的前景／背景色）拖到畫布放開，就填滿手指下的區域：預設會自動找參考圖層（圖層面板標記的參考圖層優先，其次是名稱像「線稿／Line Art／Ink」的可見圖層），都沒有就依全部可見圖層判斷；線稿沒有完全封閉也不會塗出去，「缺口判定範圍」為 N px 時可跨過約 2N px 寬的缺口，落點貼著線條時也會自動找到形狀內部。拖動時色球像果凍一樣依速度與方向壓扁回彈；放開後落點先出現漣漪（代表正在計算範圍），接著顏色從落點往外擴散，只填到要填的範圍內（整張畫布都要填時才會擴散到全畫布）。這些都能在「設定 → 筆壓測試 → ColorDrop 拖色填色」調整或關閉，參考方式也可改成「全部圖層」或「跟油漆桶相同」；獨立視窗裡的色環同樣能把顏色拖到主畫布。拖到定點後不放手超過 0.35 秒，會出現即時填色預覽與頂部的容差條（0%–100%），左右滑動調整，放開才真正填色；整個動作只算一步復原，也會同步給房間成員，拖回畫布外放開則取消。滑桿記憶刻度：點筆刷大小或不透明度的數值（桌面版點滑桿上方的圖釘）即可釘選，每個滑桿最多 4 個，第 5 個會取代最舊的；滑桿旁的琥珀色刻度點一下就跳到該值，只存在這台裝置。純粹模式：觸控工具列的對焦圖示或「設定 → 觸控與筆壓」開啟，只保留側邊滑桿與底部小膠囊（色球、筆刷、橡皮擦、返回），畫布可視面積超過九成；「左右手翻轉」把側邊滑桿移到另一側。',
+    summary: 'ColorDrop：按住色球（觸控工具列、純粹模式膠囊或色彩面板的前景／背景色）拖到畫布放開，就填滿手指下的區域：預設會自動找參考圖層（圖層面板標記的參考圖層優先，其次是名稱像「線稿／Line Art／Ink」的可見圖層），都沒有就依全部可見圖層判斷；線稿沒有完全封閉也不會塗出去，「缺口判定範圍」為 N px 時可跨過約 2N px 寬的缺口，落點貼著線條時也會自動找到形狀內部。拖動時色球像果凍一樣依速度與方向壓扁回彈；放開後落點先出現漣漪（代表正在計算範圍），接著顏色從落點往外擴散，只填到要填的範圍內（整張畫布都要填時才會擴散到全畫布）。這些都能在「設定 → {settingsDrawing} → {colorDropSettings}」調整或關閉，參考方式也可改成「全部圖層」或「跟油漆桶相同」；獨立視窗裡的色環同樣能把顏色拖到主畫布。拖到定點後不放手超過 0.35 秒，會出現即時填色預覽與頂部的容差條（0%–100%），左右滑動調整，放開才真正填色；整個動作只算一步復原，也會同步給房間成員，拖回畫布外放開則取消。滑桿記憶刻度：點筆刷大小或不透明度的數值（桌面版點滑桿上方的圖釘）即可釘選，每個滑桿最多 4 個，第 5 個會取代最舊的；滑桿旁的琥珀色刻度點一下就跳到該值，只存在這台裝置。純粹模式：觸控工具列的對焦圖示或「設定 → {settingsTouch}」開啟，只保留側邊滑桿與底部小膠囊（色球、筆刷、橡皮擦、返回），畫布可視面積超過九成；「左右手翻轉」把側邊滑桿移到另一側。',
     art: 'long-press',
     keywords: ['colordrop', '拖色', '填色', '容差', '閾值', '缺口', '封閉', '參考圖層', '線稿', '果凍', '擴散', 'gap closing', 'jelly', 'reference layer', 'lineart', '記憶刻度', '釘選', '書籤', '滑桿', '純粹模式', '專注', '左右手', '慣用手', 'bookmark', 'pin', 'simple mode', 'left handed', 'threshold', 'procreate'],
   },
@@ -1025,7 +1025,15 @@ export const queryTerms = (q: string) =>
 
 export function getHelpTopics(t: Translations): HelpTopic[] {
   return [
-    ...HELP_TOPICS.map((topic) => topic.id === 'text' ? { ...topic, steps: t.textEditor.helpSteps } : topic),
+    ...HELP_TOPICS.map((topic) => ({
+      ...topic,
+      ...(topic.id === 'text' && { steps: t.textEditor.helpSteps }),
+      summary: topic.summary
+        .replaceAll('{settingsStylus}', t.settings.tabStylus)
+        .replaceAll('{settingsDrawing}', t.settings.tabDrawing)
+        .replaceAll('{settingsTouch}', t.settings.tabTouch)
+        .replaceAll('{colorDropSettings}', t.colorDrop.settingsTitle),
+    })),
     getAdjustmentHelpTopic(t), getAutoActionsHelpTopic(t), getSoftProofHelpTopic(t), getKraExportHelpTopic(t),
     getLayerSearchHelpTopic(t), getMirrorViewHelpTopic(t), getHistoryHelpTopic(t), getWorkspacePresetsHelpTopic(t),
     getStrokeTaperHelpTopic(t), getPaperTextureHelpTopic(t), getGamutMaskHelpTopic(t), getFilterCompareHelpTopic(t),

@@ -1,6 +1,6 @@
 import { ColorDropSettingsSection } from './workspace/ColorDropSettingsSection';
 import { SimulatedPressureSettingsSection } from './workspace/SimulatedPressureSettingsSection';
-import React, { useCallback, useRef, useState, useEffect, useSyncExternalStore } from 'react';
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
   Activity,
   AlertCircle,
@@ -14,6 +14,7 @@ import {
   Hand,
   HardDrive,
   History,
+  LayoutPanelLeft,
   Keyboard,
   Minus,
   Moon,
@@ -32,7 +33,7 @@ import {
   ZoomIn,
 } from 'lucide-react';
 import { setUiScale, UI_SCALE_MAX, UI_SCALE_MIN, useUiScale } from '../theme/uiScale';
-import { setMotionMode, useMotionMode, type MotionMode } from '../theme/motion';
+import { isReducedMotion, setMotionMode, useMotionMode, type MotionMode } from '../theme/motion';
 import { useI18n, Language } from '../context/I18nContext';
 import { ShortcutItem, ShortcutManager } from '../engine/ShortcutManager';
 import { ThemePicker } from './ThemePicker';
@@ -99,6 +100,15 @@ import { usePanelWindow } from './workspace/panelPopout';
 import { dockActions, PANEL_IDS, useDockLayout } from './workspace/dockStore';
 import { getPanelDisplayTitle } from './workspace/panelIcons';
 import {
+  createSettingsSearchIndex,
+  resolveInitialSettingsTab,
+  SETTINGS_TAB_IDS,
+  SETTINGS_TAB_LABELS,
+  searchSettingsSections,
+  type SettingsSection,
+  type SettingsTab,
+} from './workspace/settingsSections';
+import {
   getWheelRotationSettings,
   resetWheelRotationSettings,
   setWheelRotationSettings,
@@ -143,7 +153,17 @@ import {
   setWebPortalUrl,
 } from '../utils/serverLinks';
 
-type SettingsTab = 'shortcuts' | 'general' | 'pressure' | 'performance' | 'server';
+const SETTINGS_TAB_ICONS = {
+  general: Sun,
+  workspace: LayoutPanelLeft,
+  drawing: Palette,
+  pressure: PenTool,
+  touch: Hand,
+  shortcuts: Keyboard,
+  backup: HardDrive,
+  performance: Activity,
+  server: Server,
+} satisfies Record<SettingsTab, typeof Sun>;
 
 /**
  * 介面縮放 50–200 %. The slider applies when let go (the interface would otherwise resize under the
@@ -257,7 +277,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const { t, language, setLanguage, theme } = useI18n();
   const panelWin = usePanelWindow();
   const dockLayout = useDockLayout();
-  const [activeTab, setActiveTab] = useState<SettingsTab>('general');
+  const [activeTab, setActiveTab] = useState(() => resolveInitialSettingsTab(initialTab));
+  const [settingsSearch, setSettingsSearch] = useState('');
+  const [jumpTarget, setJumpTarget] = useState<Pick<SettingsSection, 'id' | 'tab'> | null>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const tabListRef = useRef<HTMLDivElement>(null);
+  const settingsContentRef = useRef<HTMLDivElement>(null);
+  const settingsId = useId();
+  const [verticalTabs, setVerticalTabs] = useState(() => panelWin.matchMedia('(min-width: 640px)').matches);
+  const searchIndex = useMemo(() => createSettingsSearchIndex(t), [t]);
+  const searchResults = useMemo(() => searchSettingsSections(searchIndex, settingsSearch), [searchIndex, settingsSearch]);
   const [autoUpdateEnabled, setAutoUpdateEnabled] = useState<boolean>(() => getAutoUpdateCheckEnabled());
   const [updateChecking, setUpdateChecking] = useState(false);
   const [manualUpdateResult, setManualUpdateResult] = useState<UpdateCheckResult | null>(null);
@@ -274,8 +303,48 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     }
   };
   useEffect(() => {
-    if (isOpen) setActiveTab(initialTab && initialTab !== 'guide' ? (initialTab as SettingsTab) : 'general');
+    if (isOpen) setActiveTab(resolveInitialSettingsTab(initialTab));
+    setSettingsSearch('');
+    setJumpTarget(null);
   }, [isOpen, initialTab]);
+
+  useEffect(() => {
+    const viewport = panelWin.matchMedia('(min-width: 640px)');
+    const updateOrientation = () => setVerticalTabs(viewport.matches);
+    updateOrientation();
+    viewport.addEventListener('change', updateOrientation);
+    return () => viewport.removeEventListener('change', updateOrientation);
+  }, [panelWin]);
+
+  useEffect(() => {
+    const content = settingsContentRef.current;
+    if (!isOpen || !content) return;
+    tabListRef.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+
+    const target = jumpTarget?.tab === activeTab
+      ? content.querySelector<HTMLElement>(`[data-settings-section="${jumpTarget.id}"]`)
+      : null;
+    if (!target) {
+      content.scrollTop = 0;
+      return;
+    }
+
+    target.setAttribute('data-settings-highlighted', '');
+    target.tabIndex = -1;
+    target.focus({ preventScroll: true });
+    const scrollTop = content.scrollTop + target.getBoundingClientRect().top - content.getBoundingClientRect().top;
+    content.scrollTo({
+      top: scrollTop - 12,
+      behavior: isReducedMotion() || panelWin.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth',
+    });
+
+    const clearHighlight = () => target.removeAttribute('data-settings-highlighted');
+    const timer = panelWin.setTimeout(clearHighlight, 1800);
+    return () => {
+      panelWin.clearTimeout(timer);
+      clearHighlight();
+    };
+  }, [activeTab, isOpen, jumpTarget, panelWin]);
 
   // Shortcut Manager State
   const shortcutMgr = ShortcutManager.getInstance();
@@ -775,64 +844,174 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const voiceShortcuts = matchingShortcuts.filter((s) => s.category === 'voice');
   const pluginShortcuts = matchingShortcuts.filter((s) => s.category === 'plugins');
 
-  const tabs: Array<{ id: SettingsTab; icon: React.ReactNode; label: string }> = [
-    { id: 'general', icon: <Sun className="h-4 w-4" />, label: t.settings.tabAppearance },
-    { id: 'shortcuts', icon: <Keyboard className="h-4 w-4" />, label: t.settings.tabShortcuts },
-    { id: 'pressure', icon: <PenTool className="h-4 w-4" />, label: t.settings.tabStylus },
-    { id: 'performance', icon: <Activity className="h-4 w-4" />, label: t.settings.tabPerformance },
-    { id: 'server', icon: <Server className="h-4 w-4" />, label: t.settings.tabServer },
-  ];
+  const selectTab = (tab: SettingsTab) => {
+    setJumpTarget(null);
+    setActiveTab(tab);
+  };
+
+  const jumpToSection = (section: SettingsSection) => {
+    setActiveTab(section.tab);
+    if (section.tab === 'shortcuts') setShortcutSearch('');
+    setSettingsSearch('');
+    setJumpTarget({ id: section.id, tab: section.tab });
+  };
+
+  const handleTabKeys = (event: React.KeyboardEvent<HTMLButtonElement>, index: number) => {
+    const previousKey = verticalTabs ? 'ArrowUp' : 'ArrowLeft';
+    const nextKey = verticalTabs ? 'ArrowDown' : 'ArrowRight';
+    const lastIndex = SETTINGS_TAB_IDS.length - 1;
+    let nextIndex: number;
+    switch (event.key) {
+      case previousKey: nextIndex = index === 0 ? lastIndex : index - 1; break;
+      case nextKey: nextIndex = index === lastIndex ? 0 : index + 1; break;
+      case 'Home': nextIndex = 0; break;
+      case 'End': nextIndex = lastIndex; break;
+      default: return;
+    }
+    event.preventDefault();
+    const tab = SETTINGS_TAB_IDS[nextIndex];
+    selectTab(tab);
+    tabListRef.current?.querySelector<HTMLButtonElement>(`[data-settings-tab="${tab}"]`)?.focus({ preventScroll: true });
+  };
 
   return (
     <AtelierModal
       title={t.settings.title}
       icon={<Sliders />}
-      
-      width="xl"
+      width="2xl"
+      flush
+      bodyClassName="flex flex-col overflow-hidden"
       onClose={onClose}
       footer={<button type="button" onClick={onClose} className={modalButton.secondary}>{t.common.close}</button>}
       toolbar={
-        <div role="tablist" aria-label={t.settings.tablistAria} className="no-scrollbar flex shrink-0 gap-1 overflow-x-auto border-b border-neutral-800 px-3 pt-2 text-xs">
-          {tabs.map((tab) => (
-            <button key={tab.id} type="button" role="tab" aria-selected={activeTab === tab.id} onClick={() => setActiveTab(tab.id)}
-              className={`flex shrink-0 items-center gap-1.5 border-b-2 px-3 pb-2 pt-1 font-medium transition ${activeTab === tab.id ? 'border-indigo-500 text-white' : 'border-transparent text-neutral-400 hover:text-neutral-200'}`}>
-              {tab.icon}
-              <span>{tab.label}</span>
-            </button>
-          ))}
+        <div className="shrink-0 border-b border-neutral-800 px-4 py-2.5 text-xs sm:px-5">
+          <div className="relative">
+            <Search aria-hidden="true" className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-neutral-400" />
+            <input
+              ref={searchInputRef}
+              type="search"
+              data-testid="settings-search-input"
+              value={settingsSearch}
+              onChange={(event) => setSettingsSearch(event.target.value)}
+              onFocus={() => setRecordingActionId(null)}
+              aria-label={settings.searchPlaceholder}
+              placeholder={settings.searchPlaceholder}
+              className="atelier-field h-9 w-full pl-9 pr-10 text-sm [&::-webkit-search-cancel-button]:appearance-none"
+            />
+            {settingsSearch && (
+              <button
+                type="button"
+                aria-label={settings.searchClear}
+                title={settings.searchClear}
+                className="atelier-icon-btn absolute right-1 top-1/2 h-7 w-7 -translate-y-1/2"
+                onClick={() => { setSettingsSearch(''); searchInputRef.current?.focus(); }}
+              >
+                <X className="h-4 w-4" />
+              </button>
+            )}
+          </div>
+          {settingsSearch.trim() && (
+            <div data-testid="settings-search-results" className="mt-2">
+              <p role="status" className="px-1 pb-1.5 text-neutral-400">
+                {searchResults.length
+                  ? settings.searchResultCount.replace('{count}', String(searchResults.length))
+                  : settings.searchNoResults}
+              </p>
+              {searchResults.length > 0 && (
+                <ul className="grid max-h-[min(16rem,32dvh)] gap-1.5 overflow-y-auto overscroll-contain p-1">
+                  {searchResults.map((result) => (
+                    <li key={result.id}>
+                      <button type="button" onClick={() => jumpToSection(result)}
+                        className="flex w-full flex-col items-start gap-1 rounded-lg border border-neutral-800 bg-neutral-900/60 px-3 py-2 text-left transition hover:border-indigo-500/60 hover:bg-neutral-800">
+                        <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                          <span className="font-semibold text-white">{result.title}</span>
+                          <span className="rounded bg-indigo-500/15 px-1.5 py-0.5 text-[10px] text-indigo-200">
+                            {settings[SETTINGS_TAB_LABELS[result.tab]]}
+                          </span>
+                        </span>
+                        <span className="text-[11px] text-neutral-400">{result.description}</span>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
         </div>
       }
     >
-          {/* TAB 1: SHORTCUTS & KEYBINDINGS */}
+      <div className="flex h-[min(36rem,70dvh)] min-h-0 min-w-0 flex-col sm:flex-row">
+        <div
+          ref={tabListRef}
+          role="tablist"
+          aria-label={settings.tablistAria}
+          aria-orientation={verticalTabs ? 'vertical' : 'horizontal'}
+          className="flex shrink-0 gap-1 overflow-x-auto border-b border-neutral-800 bg-neutral-950/25 p-2 sm:w-48 sm:flex-col sm:overflow-x-hidden sm:overflow-y-auto sm:overscroll-contain sm:border-b-0 sm:border-r"
+        >
+          {SETTINGS_TAB_IDS.map((tab, index) => {
+            const Icon = SETTINGS_TAB_ICONS[tab];
+            const selected = activeTab === tab;
+            return (
+              <button
+                key={tab}
+                id={`${settingsId}-tab-${tab}`}
+                type="button"
+                role="tab"
+                aria-selected={selected}
+                aria-controls={`${settingsId}-panel`}
+                tabIndex={selected ? 0 : -1}
+                data-settings-tab={tab}
+                onClick={() => selectTab(tab)}
+                onKeyDown={(event) => handleTabKeys(event, index)}
+                className={`flex shrink-0 items-center gap-2 rounded-lg border px-2.5 py-2 text-left font-medium transition ${selected
+                  ? 'border-indigo-500/50 bg-indigo-500/15 text-white'
+                  : 'border-transparent text-neutral-400 hover:bg-neutral-800 hover:text-neutral-200'}`}
+              >
+                <Icon aria-hidden="true" className="h-4 w-4 shrink-0" />
+                <span>{settings[SETTINGS_TAB_LABELS[tab]]}</span>
+              </button>
+            );
+          })}
+        </div>
+        <div
+          ref={settingsContentRef}
+          id={`${settingsId}-panel`}
+          role="tabpanel"
+          aria-labelledby={`${settingsId}-tab-${activeTab}`}
+          tabIndex={0}
+          className="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain px-4 py-4 sm:px-5 [&_[data-settings-highlighted]]:rounded-lg [&_[data-settings-highlighted]]:outline [&_[data-settings-highlighted]]:outline-2 [&_[data-settings-highlighted]]:outline-offset-4 [&_[data-settings-highlighted]]:outline-indigo-400"
+        >
           {activeTab === 'shortcuts' && (
             <div className="flex flex-col gap-4">
-              <div className="flex items-center justify-between pb-2 border-b border-neutral-800">
-                <div>
-                  <h4 className="text-xs font-bold text-white">{t.settings.shortcutCustomTitle}</h4>
-                  <p className="text-[11px] text-neutral-400">
-                    {t.settings.shortcutCustomDesc}
-                  </p>
+              <div data-settings-section="shortcuts" className="flex flex-col gap-4">
+                <div className="flex items-center justify-between pb-2 border-b border-neutral-800">
+                  <div>
+                    <h4 className="text-xs font-bold text-white">{t.settings.shortcutCustomTitle}</h4>
+                    <p className="text-[11px] text-neutral-400">
+                      {t.settings.shortcutCustomDesc}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      if (await atelierConfirm(t.settings.resetShortcutsConfirm, { tone: 'danger', targetWindow: panelWin })) shortcutMgr.resetToDefaults();
+                    }}
+                    className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-neutral-800 hover:bg-neutral-700 text-[11px] text-neutral-300 hover:text-white border border-neutral-700 transition"
+                    title={t.settings.resetShortcutsTitle}
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                    <span>{t.settings.resetShortcuts}</span>
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  onClick={async () => {
-                    if (await atelierConfirm(t.settings.resetShortcutsConfirm, { tone: 'danger', targetWindow: panelWin })) shortcutMgr.resetToDefaults();
-                  }}
-                  className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-neutral-800 hover:bg-neutral-700 text-[11px] text-neutral-300 hover:text-white border border-neutral-700 transition"
-                  title={t.settings.resetShortcutsTitle}
-                >
-                  <RotateCcw className="w-3 h-3" />
-                  <span>{t.settings.resetShortcuts}</span>
-                </button>
-              </div>
 
-              <label className="relative">
-                <Search aria-hidden="true" className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-neutral-400" />
-                <input type="search" value={shortcutSearch} onChange={(event) => setShortcutSearch(event.target.value)}
-                  onFocus={() => setRecordingActionId(null)} aria-label={t.settings.shortcutSearch}
-                  placeholder={t.settings.shortcutSearch} className="atelier-field h-9 w-full pl-9 pr-3 text-sm" />
-              </label>
-              {matchingShortcuts.length === 0 && <p role="status" className="text-xs text-neutral-400">{t.settings.shortcutSearchEmpty}</p>}
+                <label className="relative">
+                  <Search aria-hidden="true" className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-neutral-400" />
+                  <input type="search" value={shortcutSearch} onChange={(event) => setShortcutSearch(event.target.value)}
+                    onFocus={() => setRecordingActionId(null)} aria-label={t.settings.shortcutSearch}
+                    placeholder={t.settings.shortcutSearch} className="atelier-field h-9 w-full pl-9 pr-3 text-sm" />
+                </label>
+                {matchingShortcuts.length === 0 && <p role="status" className="text-xs text-neutral-400">{t.settings.shortcutSearchEmpty}</p>}
+              </div>
 
               {/* TourBox: its console maps every control to a key; this is the layout, with the keys in use now */}
               {query.length === 0 && (() => {
@@ -854,7 +1033,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 const keyOf = (ids: string) => (ids ? ids.split('|').map((id) => shortcutMgr.getDisplayLabel(shortcutMgr.getComboForAction(id)) || t.settings.shortcutNotSet).join(' / ') : '空白鍵（按住）');
                 const text = ['Lumina Drift × TourBox 設定（在 TourBox Console 為瀏覽器／Lumina Drift 建一個預設，每個控制項設成下面的按鍵）', ...rows.map(([c, a, ids]) => `${c}：${a} → ${keyOf(ids)}`)].join('\n');
                 return (
-                  <details className="rounded-xl border border-neutral-800 bg-neutral-900/60 p-3" open>
+                  <details data-settings-section="tourbox" className="rounded-xl border border-neutral-800 bg-neutral-900/60 p-3" open>
                     <summary className="cursor-pointer text-xs font-bold text-white">{t.settings.tourboxTitle}</summary>
                     <p className="mt-1 text-[11px] text-neutral-400">
                       {t.settings.tourboxDesc}
@@ -1215,13 +1394,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
           )}
 
-          {/* TAB 2: APPEARANCE & LANGUAGE */}
           {activeTab === 'general' && (
             <div className="flex flex-col gap-5">
-              <UiScaleControl />
+              <div data-settings-section="ui-scale">
+                <UiScaleControl />
+              </div>
 
               {/* Theme */}
-              <div className="flex flex-col gap-2.5">
+              <div data-settings-section="theme" className="flex flex-col gap-2.5">
                 <span className="text-xs font-bold text-neutral-300 uppercase tracking-wider flex items-center gap-1.5">
                   <Moon className="w-3.5 h-3.5 text-indigo-400" />
                   {t.settings.themeColor}
@@ -1229,10 +1409,64 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <ThemePicker />
               </div>
 
-              <MotionModeControl />
+              <div data-settings-section="motion">
+                <MotionModeControl />
+              </div>
+
+              {/* Language */}
+              <div data-settings-section="language" className="flex flex-col gap-2.5">
+                <span className="text-xs font-bold text-neutral-300 uppercase tracking-wider flex items-center gap-1.5">
+                  <Globe className="w-3.5 h-3.5 text-indigo-400" />
+                  {t.settings.language}
+                </span>
+
+                <div className="grid grid-cols-1 gap-2 min-[400px]:grid-cols-2">
+                  {languages.map((l) => (
+                    <button
+                      key={l.code}
+                      type="button"
+                      onClick={() => setLanguage(l.code)}
+                        className={`flex items-center justify-between gap-2 p-3 text-left rounded-xl border text-xs font-medium transition ${
+                        language === l.code
+                          ? 'bg-indigo-600/20 border-indigo-500 text-white'
+                          : 'bg-neutral-900/60 border-neutral-800 text-neutral-400 hover:text-white hover:border-neutral-700'
+                      }`}
+                    >
+                      <span className="flex items-center gap-2">
+                        <span>{l.flag}</span>
+                        <span>{l.name}</span>
+                      </span>
+                      {language === l.code && <Check className="h-4 w-4 shrink-0 text-indigo-400" />}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {activeTab === 'workspace' && (
+            <div className="flex flex-col gap-5">
+              {/* Panels (same switches as the 視窗 menu) */}
+              <div data-settings-section="panels" className="flex flex-col gap-2.5">
+                <span className="text-xs font-bold text-neutral-300 uppercase tracking-wider flex items-center gap-1.5">
+                  <Sliders className="w-3.5 h-3.5 text-indigo-400" />
+                  {t.settings.panelsTitle}
+                </span>
+                <div className="grid grid-cols-2 gap-2">
+                  {PANEL_IDS.map((id) => (
+                    <label key={id} className="flex items-center justify-between gap-2 rounded-lg border border-neutral-800 bg-neutral-900/60 px-3 py-2 text-xs text-neutral-200">
+                      <span>{getPanelDisplayTitle(id, t)}</span>
+                      <input type="checkbox" data-panel-toggle={id} checked={dockLayout.panels[id].visible} onChange={() => dockActions.toggle(id)} />
+                    </label>
+                  ))}
+                </div>
+                <button type="button" onClick={() => dockActions.reset()} className="self-start rounded-lg border border-neutral-700 px-3 py-1.5 text-xs text-neutral-300 hover:bg-neutral-800">
+                  {t.settings.resetLayout}
+                </button>
+              </div>
 
               {/* Canvas Cursor */}
-              <div className="flex flex-col gap-2.5">
+              <div data-settings-section="canvas-cursor" className="flex flex-col gap-2.5">
                 <span className="text-xs font-bold text-neutral-300 uppercase tracking-wider flex items-center gap-1.5">
                   <Crosshair className="w-3.5 h-3.5 text-indigo-400" />
                   {t.settings.canvasCursorTitle}
@@ -1252,7 +1486,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </label>
               </div>
 
-              <div className="flex flex-col gap-2.5">
+              <div data-settings-section="desktop-popup-palette" className="flex flex-col gap-2.5">
                 <h3 className="flex items-center gap-1.5 text-xs font-bold text-neutral-300">
                   <Palette className="h-3.5 w-3.5 text-indigo-400" aria-hidden />
                   {settings.popupPaletteTitle}
@@ -1291,8 +1525,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </p>
                 </div>
               </div>
+            </div>
+          )}
 
-              <div className="flex flex-col gap-2.5">
+          {activeTab === 'drawing' && (
+            <div className="flex flex-col gap-5">
+              <div data-settings-section="quickshape" className="flex flex-col gap-2.5">
                 <h3 className="text-xs font-bold text-neutral-300">{settings.quickShapeTitle}</h3>
                 <div className="flex flex-col gap-2.5 rounded-xl border border-neutral-800 bg-neutral-900/60 px-3 py-2.5 text-xs text-neutral-200">
                   <label className="flex cursor-pointer items-start justify-between gap-3">
@@ -1329,7 +1567,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </div>
               </div>
 
-              <div className="flex flex-col gap-2.5">
+              <div data-settings-section="wheel-rotation" className="flex flex-col gap-2.5">
                 <h3 className="flex items-center gap-1.5 text-xs font-bold text-neutral-300">
                   <RotateCcw className="h-3.5 w-3.5 text-indigo-400" aria-hidden />
                   {settings.wheelRotationTitle}
@@ -1380,259 +1618,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </div>
               </div>
 
-              {/* Auto-Save & Recovery Backup */}
-              <div className="flex flex-col gap-2.5">
-                <h3 className="flex items-center gap-1.5 text-xs font-bold text-neutral-300 uppercase tracking-wider">
-                  <HardDrive className="h-3.5 w-3.5 text-indigo-400" aria-hidden />
-                  {settings.autosaveTitle}
-                </h3>
-                <div className="flex flex-col gap-3 rounded-xl border border-neutral-800 bg-neutral-900/60 px-3 py-2.5 text-xs text-neutral-200">
-                  <label className="flex cursor-pointer items-start justify-between gap-3">
-                    <span className="flex flex-col gap-0.5">
-                      <span className="font-medium text-white">{settings.autosaveEnabled}</span>
-                      <span className="text-[11px] text-neutral-400">{settings.autosaveEnabledDesc}</span>
-                    </span>
-                    <input
-                      type="checkbox"
-                      data-setting="autosave-enabled"
-                      checked={autoSave.enabled}
-                      onChange={(event) => setAutoSaveSettings({ enabled: event.target.checked })}
-                      className="mt-0.5 shrink-0"
-                    />
-                  </label>
-
-                  <div className="flex flex-col gap-2 border-t border-neutral-800 pt-2.5">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span>{settings.autosaveIntervalLabel}</span>
-                      <div className="flex items-center gap-1.5">
-                        <input
-                          type="number"
-                          data-setting="autosave-interval"
-                          min={AUTOSAVE_MIN_MINUTES}
-                          max={AUTOSAVE_MAX_MINUTES}
-                          step={1}
-                          disabled={!autoSave.enabled}
-                          value={autoSave.intervalMinutes}
-                          onChange={(event) => {
-                            const val = event.target.valueAsNumber;
-                            if (Number.isFinite(val)) setAutoSaveSettings({ intervalMinutes: val });
-                          }}
-                          className="atelier-field w-20 rounded-md px-2 py-1 text-right tabular-nums disabled:opacity-50"
-                        />
-                        <span className="text-neutral-400">{settings.autosaveIntervalUnit}</span>
-                      </div>
-                    </div>
-                    <div className="flex flex-wrap gap-1.5">
-                      {AUTOSAVE_PRESET_MINUTES.map((mins) => (
-                        <button
-                          key={mins}
-                          type="button"
-                          disabled={!autoSave.enabled}
-                          aria-pressed={autoSave.intervalMinutes === mins}
-                          onClick={() => setAutoSaveSettings({ intervalMinutes: mins })}
-                          className="rounded-md border border-neutral-700 px-2 py-1 text-[11px] tabular-nums hover:bg-neutral-800 disabled:opacity-50 aria-pressed:border-indigo-500 aria-pressed:bg-indigo-500/20 aria-pressed:text-indigo-100"
-                        >
-                          {mins} {settings.autosaveIntervalUnit}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  <div className="flex flex-col gap-2 border-t border-neutral-800 pt-2.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <span>{settings.autosaveDirLabel}</span>
-                      {!autoSave.directory && desktopAutosave && (
-                        <span className="rounded bg-neutral-800 px-1.5 py-0.5 text-[10px] text-indigo-300">
-                          {settings.autosaveDirDefaultTag}
-                        </span>
-                      )}
-                    </div>
-                    {desktopAutosave ? (
-                      <>
-                        <div
-                          data-setting="autosave-directory"
-                          className="break-all rounded-lg border border-neutral-800 bg-neutral-950/70 px-2.5 py-1.5 font-mono text-[11px] text-indigo-200 select-text"
-                        >
-                          {autoSave.directory || defaultAutoSaveDir || '…'}
-                        </div>
-                        <div className="flex flex-wrap items-center gap-2">
-                          <button
-                            type="button"
-                            data-testid="autosave-pick-dir"
-                            onClick={async () => {
-                              const picked = await desktopAutosave.pickDir(autoSave.directory || defaultAutoSaveDir);
-                              if (!picked?.canceled && picked?.dirPath) {
-                                setAutoSaveSettings({ directory: picked.dirPath });
-                              }
-                            }}
-                            className="inline-flex items-center gap-1.5 rounded-md border border-neutral-700 px-2.5 py-1 text-[11px] text-neutral-200 hover:bg-neutral-800"
-                          >
-                            <FolderOpen className="h-3.5 w-3.5 text-indigo-400" />
-                            {settings.autosaveDirPick}
-                          </button>
-                          <button
-                            type="button"
-                            data-testid="autosave-open-dir"
-                            onClick={() => void desktopAutosave.openDir(autoSave.directory || undefined)}
-                            className="rounded-md border border-neutral-700 px-2.5 py-1 text-[11px] text-neutral-300 hover:bg-neutral-800"
-                          >
-                            {settings.autosaveDirOpen}
-                          </button>
-                          <button
-                            type="button"
-                            data-testid="autosave-restore-open"
-                            title={t.studioPlus.restoreSubtitle}
-                            onClick={() => window.dispatchEvent(new Event('atelier:open-autosave-restore'))}
-                            className="rounded-md border border-indigo-500/60 px-2.5 py-1 text-[11px] text-indigo-200 hover:bg-indigo-500/15"
-                          >
-                            {t.studioPlus.restoreTitle}
-                          </button>
-                          {autoSave.directory && (
-                            <button
-                              type="button"
-                              data-testid="autosave-reset-dir"
-                              onClick={() => setAutoSaveSettings({ directory: '' })}
-                              className="rounded-md border border-neutral-700 px-2.5 py-1 text-[11px] text-neutral-300 hover:bg-neutral-800"
-                            >
-                              {settings.autosaveDirReset}
-                            </button>
-                          )}
-                        </div>
-                      </>
-                    ) : (
-                      <p className="text-[11px] text-neutral-400">{settings.autosaveWebNote}</p>
-                    )}
-                  </div>
-                </div>
-              </div>
-
-              {/* Panels (same switches as the 視窗 menu) */}
-              <div className="flex flex-col gap-2.5">
-                <span className="text-xs font-bold text-neutral-300 uppercase tracking-wider flex items-center gap-1.5">
-                  <Sliders className="w-3.5 h-3.5 text-indigo-400" />
-                  {t.settings.panelsTitle}
-                </span>
-                <div className="grid grid-cols-2 gap-2">
-                  {PANEL_IDS.map((id) => (
-                    <label key={id} className="flex items-center justify-between gap-2 rounded-lg border border-neutral-800 bg-neutral-900/60 px-3 py-2 text-xs text-neutral-200">
-                      <span>{getPanelDisplayTitle(id, t)}</span>
-                      <input type="checkbox" data-panel-toggle={id} checked={dockLayout.panels[id].visible} onChange={() => dockActions.toggle(id)} />
-                    </label>
-                  ))}
-                </div>
-                <button type="button" onClick={() => dockActions.reset()} className="self-start rounded-lg border border-neutral-700 px-3 py-1.5 text-xs text-neutral-300 hover:bg-neutral-800">
-                  {t.settings.resetLayout}
-                </button>
-              </div>
-
-              {/* Language */}
-              <div className="flex flex-col gap-2.5">
-                <span className="text-xs font-bold text-neutral-300 uppercase tracking-wider flex items-center gap-1.5">
-                  <Globe className="w-3.5 h-3.5 text-indigo-400" />
-                  {t.settings.language}
-                </span>
-
-                <div className="grid grid-cols-2 gap-2">
-                  {languages.map((l) => (
-                    <button
-                      key={l.code}
-                      type="button"
-                      onClick={() => setLanguage(l.code)}
-                      className={`flex items-center justify-between p-3 rounded-xl border text-xs font-medium transition ${
-                        language === l.code
-                          ? 'bg-indigo-600/20 border-indigo-500 text-white'
-                          : 'bg-neutral-900/60 border-neutral-800 text-neutral-400 hover:text-white hover:border-neutral-700'
-                      }`}
-                    >
-                      <span className="flex items-center gap-2">
-                        <span>{l.flag}</span>
-                        <span>{l.name}</span>
-                      </span>
-                      {language === l.code && <Check className="w-4 h-4 text-indigo-400" />}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              {/* Phase 4.2: Software Updates (GitHub Releases) */}
-              <div className="flex flex-col gap-2.5">
-                <span className="text-xs font-bold text-neutral-300 uppercase tracking-wider flex items-center gap-1.5">
-                  <Download className="w-3.5 h-3.5 text-indigo-400" />
-                  {t.updateNotice.settingsTitle}
-                </span>
-                <div className="rounded-xl border border-neutral-800 bg-neutral-900/60 p-3 space-y-2.5 text-xs">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-neutral-300">
-                      {t.updateNotice.currentVersion.replace('{version}', `v${currentAppVersion}`)}
-                    </span>
-                    <button
-                      type="button"
-                      data-testid="settings-check-update-btn"
-                      disabled={updateChecking}
-                      onClick={() => void handleManualUpdateCheck()}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-indigo-500 disabled:opacity-50"
-                    >
-                      <RefreshCw className={`h-3.5 w-3.5 ${updateChecking ? 'animate-spin' : ''}`} />
-                      <span>{updateChecking ? t.updateNotice.checking : t.updateNotice.checkNow}</span>
-                    </button>
-                  </div>
-
-                  <label className="flex cursor-pointer items-center justify-between gap-2 text-neutral-200">
-                    <span>{t.updateNotice.autoCheckToggle}</span>
-                    <input
-                      type="checkbox"
-                      data-testid="settings-auto-update-toggle"
-                      checked={autoUpdateEnabled}
-                      onChange={(e) => {
-                        const next = e.target.checked;
-                        setAutoUpdateEnabled(next);
-                        setAutoUpdateCheckEnabled(next);
-                      }}
-                    />
-                  </label>
-
-                  {manualUpdateResult && (
-                    <div
-                      data-testid="settings-update-status"
-                      className={`rounded-lg border px-2.5 py-2 text-[11px] ${
-                        manualUpdateResult.status === 'update-available'
-                          ? 'border-indigo-500/40 bg-indigo-500/15 text-indigo-100'
-                          : manualUpdateResult.status === 'up-to-date'
-                            ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-200'
-                            : 'border-rose-500/35 bg-rose-500/10 text-rose-200'
-                      }`}
-                    >
-                      {manualUpdateResult.status === 'update-available' && manualUpdateResult.release ? (
-                        <div className="flex items-center justify-between gap-2">
-                          <span>
-                            {t.updateNotice.updateFoundInline.replace('{version}', `v${manualUpdateResult.latestVersion}`)}
-                          </span>
-                          <a
-                            href={manualUpdateResult.recommendedAsset?.downloadUrl ?? manualUpdateResult.release.releaseUrl}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="inline-flex items-center gap-1 font-semibold text-indigo-300 hover:text-white underline"
-                          >
-                            <span>{t.updateNotice.downloadNow}</span>
-                            <ExternalLink className="h-3 w-3" />
-                          </a>
-                        </div>
-                      ) : manualUpdateResult.status === 'up-to-date' ? (
-                        <span>{t.updateNotice.upToDate}</span>
-                      ) : (
-                        <span>{t.updateNotice.checkFailed}</span>
-                      )}
-                    </div>
-                  )}
-                </div>
+              <div data-settings-section="colordrop">
+                <ColorDropSettingsSection />
               </div>
             </div>
           )}
 
-          {/* TAB 3: STYLUS PRESSURE */}
           {activeTab === 'pressure' && (
             <div className="flex flex-col gap-3">
-              <section className="rounded-xl border border-neutral-800 p-3 text-xs" aria-label={settings.tabletInput}>
+              <section data-settings-section="tablet-input" className="rounded-xl border border-neutral-800 p-3 text-xs" aria-label={settings.tabletInput}>
                 <h4 className="mb-2 font-bold text-white">{settings.tabletInput}</h4>
                 {hasNativeTabletModes && (
                   <label className="mb-2 flex items-center justify-between gap-3">
@@ -1660,11 +1654,72 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <p className="mt-2 text-neutral-400" role="status">{driverMessage}</p>
                 )}
               </section>
-              <SimulatedPressureSettingsSection />
+              <div data-settings-section="simulated-pressure">
+                <SimulatedPressureSettingsSection />
+              </div>
 
-              <ColorDropSettingsSection />
+              <div data-settings-section="pressure-test" className="flex flex-col gap-3">
+                <PressureCurveEditor curve={pressureCurve} onChange={updatePressureCurve} />
+                <div className="flex items-center justify-between">
+                  <div>
+                    <h4 className="text-xs font-bold text-white flex items-center gap-1.5">
+                      <PenTool className="w-3.5 h-3.5 text-indigo-400" />
+                      {t.settings.stylusPressure}
+                    </h4>
+                    <p className="text-[11px] text-neutral-400">
+                      {t.settings.stylusTestPrompt}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleClearTestArea}
+                    className="text-[11px] text-neutral-400 hover:text-white flex items-center gap-1 px-2 py-1 bg-neutral-800 rounded-lg"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                    <span>{t.settings.clearTestArea}</span>
+                  </button>
+                </div>
 
-              <section className="rounded-xl border border-neutral-800 p-3 text-xs flex flex-col gap-2.5" aria-label={t.touchGestures.sectionTitle}>
+                {/* Test Canvas Box */}
+                <div className="relative rounded-xl border border-neutral-800 overflow-hidden shadow-inner">
+                  <canvas
+                    ref={canvasRef}
+                    onPointerDown={handlePointerDown}
+                    onPointerMove={handlePointerMove}
+                    onPointerUp={handlePointerUp}
+                    onLostPointerCapture={handlePointerUp}
+                    onPointerCancel={handlePointerUp}
+                    className="w-full h-44 touch-none cursor-crosshair block"
+                  />
+
+                  {/* Real-time Pressure Meter Overlay */}
+                  <div className="absolute bottom-2 left-2 right-2 flex items-center justify-between bg-black/60 backdrop-blur-md px-3 py-1.5 rounded-lg border border-neutral-800 text-[11px] text-neutral-300 font-mono">
+                    <span className="flex items-center gap-1.5">
+                      <span className="w-2 h-2 rounded-full bg-indigo-500 animate-pulse" />
+                      <span>{t.settings.deviceType.replace('{type}', pressureReading.pointerType)}</span>
+                    </span>
+
+                    <div className="flex items-center gap-2">
+                      <span data-pressure-raw={pressureReading.raw}>{t.settings.rawPressure} {pressureReading.raw.toFixed(2)}</span>
+                      <div className="w-24 h-2 bg-neutral-800 rounded-full overflow-hidden border border-neutral-700">
+                        <div
+                          className="h-full origin-left bg-gradient-to-r from-indigo-500 to-emerald-400"
+                          style={{ transform: `scaleX(${pressureReading.mapped})` }}
+                        />
+                      </div>
+                      <span data-pressure-mapped={pressureReading.mapped} className="text-right font-bold text-indigo-400">
+                        {t.settings.mappedPressure} {pressureReading.mapped.toFixed(2)}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {activeTab === 'touch' && (
+            <div className="flex flex-col gap-3">
+              <section data-settings-section="touch-gestures" className="rounded-xl border border-neutral-800 p-3 text-xs flex flex-col gap-2.5" aria-label={t.touchGestures.sectionTitle}>
                 <div className="flex items-start justify-between gap-2">
                   <div>
                     <h4 className="font-bold text-white flex items-center gap-1.5">
@@ -1849,64 +1904,212 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </label>
                 </div>
               </section>
-              <PressureCurveEditor curve={pressureCurve} onChange={updatePressureCurve} />
-              <div className="flex items-center justify-between">
-                <div>
-                  <h4 className="text-xs font-bold text-white flex items-center gap-1.5">
-                    <PenTool className="w-3.5 h-3.5 text-indigo-400" />
-                    {t.settings.stylusPressure}
-                  </h4>
-                  <p className="text-[11px] text-neutral-400">
-                    {t.settings.stylusTestPrompt}
-                  </p>
+            </div>
+          )}
+
+          {activeTab === 'backup' && (
+            <div className="flex flex-col gap-5">
+              {/* Auto-Save & Recovery Backup */}
+              <div data-settings-section="autosave" className="flex flex-col gap-2.5">
+                <h3 className="flex items-center gap-1.5 text-xs font-bold text-neutral-300 uppercase tracking-wider">
+                  <HardDrive className="h-3.5 w-3.5 text-indigo-400" aria-hidden />
+                  {settings.autosaveTitle}
+                </h3>
+                <div className="flex flex-col gap-3 rounded-xl border border-neutral-800 bg-neutral-900/60 px-3 py-2.5 text-xs text-neutral-200">
+                  <label className="flex cursor-pointer items-start justify-between gap-3">
+                    <span className="flex flex-col gap-0.5">
+                      <span className="font-medium text-white">{settings.autosaveEnabled}</span>
+                      <span className="text-[11px] text-neutral-400">{settings.autosaveEnabledDesc}</span>
+                    </span>
+                    <input
+                      type="checkbox"
+                      data-setting="autosave-enabled"
+                      checked={autoSave.enabled}
+                      onChange={(event) => setAutoSaveSettings({ enabled: event.target.checked })}
+                      className="mt-0.5 shrink-0"
+                    />
+                  </label>
+
+                  <div className="flex flex-col gap-2 border-t border-neutral-800 pt-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span>{settings.autosaveIntervalLabel}</span>
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="number"
+                          data-setting="autosave-interval"
+                          min={AUTOSAVE_MIN_MINUTES}
+                          max={AUTOSAVE_MAX_MINUTES}
+                          step={1}
+                          disabled={!autoSave.enabled}
+                          value={autoSave.intervalMinutes}
+                          onChange={(event) => {
+                            const val = event.target.valueAsNumber;
+                            if (Number.isFinite(val)) setAutoSaveSettings({ intervalMinutes: val });
+                          }}
+                          className="atelier-field w-20 rounded-md px-2 py-1 text-right tabular-nums disabled:opacity-50"
+                        />
+                        <span className="text-neutral-400">{settings.autosaveIntervalUnit}</span>
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {AUTOSAVE_PRESET_MINUTES.map((mins) => (
+                        <button
+                          key={mins}
+                          type="button"
+                          disabled={!autoSave.enabled}
+                          aria-pressed={autoSave.intervalMinutes === mins}
+                          onClick={() => setAutoSaveSettings({ intervalMinutes: mins })}
+                          className="rounded-md border border-neutral-700 px-2 py-1 text-[11px] tabular-nums hover:bg-neutral-800 disabled:opacity-50 aria-pressed:border-indigo-500 aria-pressed:bg-indigo-500/20 aria-pressed:text-indigo-100"
+                        >
+                          {mins} {settings.autosaveIntervalUnit}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="flex flex-col gap-2 border-t border-neutral-800 pt-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span>{settings.autosaveDirLabel}</span>
+                      {!autoSave.directory && desktopAutosave && (
+                        <span className="rounded bg-neutral-800 px-1.5 py-0.5 text-[10px] text-indigo-300">
+                          {settings.autosaveDirDefaultTag}
+                        </span>
+                      )}
+                    </div>
+                    {desktopAutosave ? (
+                      <>
+                        <div
+                          data-setting="autosave-directory"
+                          className="break-all rounded-lg border border-neutral-800 bg-neutral-950/70 px-2.5 py-1.5 font-mono text-[11px] text-indigo-200 select-text"
+                        >
+                          {autoSave.directory || defaultAutoSaveDir || '…'}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            data-testid="autosave-pick-dir"
+                            onClick={async () => {
+                              const picked = await desktopAutosave.pickDir(autoSave.directory || defaultAutoSaveDir);
+                              if (!picked?.canceled && picked?.dirPath) {
+                                setAutoSaveSettings({ directory: picked.dirPath });
+                              }
+                            }}
+                            className="inline-flex items-center gap-1.5 rounded-md border border-neutral-700 px-2.5 py-1 text-[11px] text-neutral-200 hover:bg-neutral-800"
+                          >
+                            <FolderOpen className="h-3.5 w-3.5 text-indigo-400" />
+                            {settings.autosaveDirPick}
+                          </button>
+                          <button
+                            type="button"
+                            data-testid="autosave-open-dir"
+                            onClick={() => void desktopAutosave.openDir(autoSave.directory || undefined)}
+                            className="rounded-md border border-neutral-700 px-2.5 py-1 text-[11px] text-neutral-300 hover:bg-neutral-800"
+                          >
+                            {settings.autosaveDirOpen}
+                          </button>
+                          <button
+                            type="button"
+                            data-testid="autosave-restore-open"
+                            title={t.studioPlus.restoreSubtitle}
+                            onClick={() => window.dispatchEvent(new Event('atelier:open-autosave-restore'))}
+                            className="rounded-md border border-indigo-500/60 px-2.5 py-1 text-[11px] text-indigo-200 hover:bg-indigo-500/15"
+                          >
+                            {t.studioPlus.restoreTitle}
+                          </button>
+                          {autoSave.directory && (
+                            <button
+                              type="button"
+                              data-testid="autosave-reset-dir"
+                              onClick={() => setAutoSaveSettings({ directory: '' })}
+                              className="rounded-md border border-neutral-700 px-2.5 py-1 text-[11px] text-neutral-300 hover:bg-neutral-800"
+                            >
+                              {settings.autosaveDirReset}
+                            </button>
+                          )}
+                        </div>
+                      </>
+                    ) : (
+                      <p className="text-[11px] text-neutral-400">{settings.autosaveWebNote}</p>
+                    )}
+                  </div>
                 </div>
-                <button
-                  type="button"
-                  onClick={handleClearTestArea}
-                  className="text-[11px] text-neutral-400 hover:text-white flex items-center gap-1 px-2 py-1 bg-neutral-800 rounded-lg"
-                >
-                  <RotateCcw className="w-3 h-3" />
-                  <span>{t.settings.clearTestArea}</span>
-                </button>
               </div>
 
-              {/* Test Canvas Box */}
-              <div className="relative rounded-xl border border-neutral-800 overflow-hidden shadow-inner">
-                <canvas
-                  ref={canvasRef}
-                  onPointerDown={handlePointerDown}
-                  onPointerMove={handlePointerMove}
-                  onPointerUp={handlePointerUp}
-                  onLostPointerCapture={handlePointerUp}
-                  onPointerCancel={handlePointerUp}
-                  className="w-full h-44 touch-none cursor-crosshair block"
-                />
-
-                {/* Real-time Pressure Meter Overlay */}
-                <div className="absolute bottom-2 left-2 right-2 flex items-center justify-between bg-black/60 backdrop-blur-md px-3 py-1.5 rounded-lg border border-neutral-800 text-[11px] text-neutral-300 font-mono">
-                  <span className="flex items-center gap-1.5">
-                    <span className="w-2 h-2 rounded-full bg-indigo-500 animate-pulse" />
-                    <span>{t.settings.deviceType.replace('{type}', pressureReading.pointerType)}</span>
-                  </span>
-
-                  <div className="flex items-center gap-2">
-                    <span data-pressure-raw={pressureReading.raw}>{t.settings.rawPressure} {pressureReading.raw.toFixed(2)}</span>
-                    <div className="w-24 h-2 bg-neutral-800 rounded-full overflow-hidden border border-neutral-700">
-                      <div
-                        className="h-full origin-left bg-gradient-to-r from-indigo-500 to-emerald-400"
-                        style={{ transform: `scaleX(${pressureReading.mapped})` }}
-                      />
-                    </div>
-                    <span data-pressure-mapped={pressureReading.mapped} className="text-right font-bold text-indigo-400">
-                      {t.settings.mappedPressure} {pressureReading.mapped.toFixed(2)}
+              {/* Phase 4.2: Software Updates (GitHub Releases) */}
+              <div data-settings-section="software-updates" className="flex flex-col gap-2.5">
+                <span className="text-xs font-bold text-neutral-300 uppercase tracking-wider flex items-center gap-1.5">
+                  <Download className="w-3.5 h-3.5 text-indigo-400" />
+                  {t.updateNotice.settingsTitle}
+                </span>
+                <div className="rounded-xl border border-neutral-800 bg-neutral-900/60 p-3 space-y-2.5 text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-neutral-300">
+                      {t.updateNotice.currentVersion.replace('{version}', `v${currentAppVersion}`)}
                     </span>
+                    <button
+                      type="button"
+                      data-testid="settings-check-update-btn"
+                      disabled={updateChecking}
+                      onClick={() => void handleManualUpdateCheck()}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-indigo-500 disabled:opacity-50"
+                    >
+                      <RefreshCw className={`h-3.5 w-3.5 ${updateChecking ? 'animate-spin' : ''}`} />
+                      <span>{updateChecking ? t.updateNotice.checking : t.updateNotice.checkNow}</span>
+                    </button>
                   </div>
+
+                  <label className="flex cursor-pointer items-center justify-between gap-2 text-neutral-200">
+                    <span>{t.updateNotice.autoCheckToggle}</span>
+                    <input
+                      type="checkbox"
+                      data-testid="settings-auto-update-toggle"
+                      checked={autoUpdateEnabled}
+                      onChange={(e) => {
+                        const next = e.target.checked;
+                        setAutoUpdateEnabled(next);
+                        setAutoUpdateCheckEnabled(next);
+                      }}
+                    />
+                  </label>
+
+                  {manualUpdateResult && (
+                    <div
+                      data-testid="settings-update-status"
+                      className={`rounded-lg border px-2.5 py-2 text-[11px] ${
+                        manualUpdateResult.status === 'update-available'
+                          ? 'border-indigo-500/40 bg-indigo-500/15 text-indigo-100'
+                          : manualUpdateResult.status === 'up-to-date'
+                            ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-200'
+                            : 'border-rose-500/35 bg-rose-500/10 text-rose-200'
+                      }`}
+                    >
+                      {manualUpdateResult.status === 'update-available' && manualUpdateResult.release ? (
+                        <div className="flex items-center justify-between gap-2">
+                          <span>
+                            {t.updateNotice.updateFoundInline.replace('{version}', `v${manualUpdateResult.latestVersion}`)}
+                          </span>
+                          <a
+                            href={manualUpdateResult.recommendedAsset?.downloadUrl ?? manualUpdateResult.release.releaseUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 font-semibold text-indigo-300 hover:text-white underline"
+                          >
+                            <span>{t.updateNotice.downloadNow}</span>
+                            <ExternalLink className="h-3 w-3" />
+                          </a>
+                        </div>
+                      ) : manualUpdateResult.status === 'up-to-date' ? (
+                        <span>{t.updateNotice.upToDate}</span>
+                      ) : (
+                        <span>{t.updateNotice.checkFailed}</span>
+                      )}
+                    </div>
+                  )}
                 </div>
               </div>
             </div>
           )}
 
-          {/* TAB 4: PERFORMANCE & MEMORY */}
           {activeTab === 'performance' && (() => {
             const tierLabel = deviceProfile.memoryTier === 'constrained'
               ? settings.perfTierConstrained
@@ -1925,7 +2128,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             return (
               <div className="flex flex-col gap-4" data-testid="settings-performance-tab">
                 {/* Live Resource Monitor */}
-                <section className="rounded-xl border border-neutral-800 bg-neutral-900/60 p-3.5 text-xs">
+                <section data-settings-section="resource-monitor" className="rounded-xl border border-neutral-800 bg-neutral-900/60 p-3.5 text-xs">
                   <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
                     <div>
                       <h4 className="flex items-center gap-1.5 font-bold text-white">
@@ -2019,7 +2222,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </section>
 
                 {/* Undo Byte Budget */}
-                <section className="flex flex-col gap-3 rounded-xl border border-neutral-800 bg-neutral-900/60 p-3.5 text-xs">
+                <section data-settings-section="undo-memory" className="flex flex-col gap-3 rounded-xl border border-neutral-800 bg-neutral-900/60 p-3.5 text-xs">
                   <div>
                     <h4 className="font-bold text-white">{settings.perfUndoBudgetTitle}</h4>
                     <p className="mt-0.5 text-[11px] text-neutral-400">{settings.perfUndoBudgetDesc}</p>
@@ -2091,7 +2294,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </section>
 
                 {/* Optional Canvas Status Bar */}
-                <label className="flex cursor-pointer items-start justify-between gap-3 rounded-xl border border-neutral-800 bg-neutral-900/60 p-3.5 text-xs">
+                <label data-settings-section="performance-status-bar" className="flex cursor-pointer items-start justify-between gap-3 rounded-xl border border-neutral-800 bg-neutral-900/60 p-3.5 text-xs">
                   <span className="flex flex-col gap-0.5">
                     <span className="font-bold text-white">{settings.perfStatusBarToggle}</span>
                     <span className="text-[11px] text-neutral-400">{settings.perfStatusBarDesc}</span>
@@ -2105,7 +2308,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </label>
 
                 {/* Phase 2.5: Opt-in Large-Canvas Rapid Navigation Draft Preview (Default OFF) */}
-                <label className="flex cursor-pointer items-start justify-between gap-3 rounded-xl border border-neutral-800 bg-neutral-900/60 p-3.5 text-xs">
+                <label data-settings-section="navigation-preview" className="flex cursor-pointer items-start justify-between gap-3 rounded-xl border border-neutral-800 bg-neutral-900/60 p-3.5 text-xs">
                   <span className="flex flex-col gap-0.5">
                     <span className="font-bold text-white">{settings.perfNavigationDraftToggle}</span>
                     <span className="text-[11px] text-neutral-400">{settings.perfNavigationDraftDesc}</span>
@@ -2121,38 +2324,39 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             );
           })()}
 
-          {/* TAB 5: SERVER CONNECTION */}
           {activeTab === 'server' && (
             <div className="flex flex-col gap-3">
-              <div>
-                <h4 className="text-xs font-bold text-white flex items-center gap-1.5">
-                  <Server className="w-3.5 h-3.5 text-indigo-400" />
-                  {t.settings.serverConfig}
-                </h4>
-                <p className="text-[11px] text-neutral-400">
-                  {t.settings.serverRemoteDesc}
-                </p>
-              </div>
+              <div data-settings-section="server-url" className="flex flex-col gap-3">
+                <div>
+                  <h4 className="text-xs font-bold text-white flex items-center gap-1.5">
+                    <Server className="w-3.5 h-3.5 text-indigo-400" />
+                    {t.settings.serverConfig}
+                  </h4>
+                  <p className="text-[11px] text-neutral-400">
+                    {t.settings.serverRemoteDesc}
+                  </p>
+                </div>
 
-              <div className="flex items-center gap-2">
-                <input
-                  type="text"
-                  placeholder={t.settings.serverPlaceholder}
-                  value={customServerUrl}
-                  onChange={(e) => setCustomServerUrl(e.target.value)}
-                  className="flex-1 bg-neutral-900 border border-neutral-800 rounded-xl px-3 py-2 text-xs text-neutral-200 outline-none focus:border-indigo-500 font-mono"
-                />
-                <button
-                  type="button"
-                  onClick={handleSaveServerUrl}
-                  className="px-3 py-2 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl text-xs font-bold transition shrink-0"
-                >
-                  {isUrlSaved ? <Check className="w-4 h-4" /> : t.settings.save}
-                </button>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    placeholder={t.settings.serverPlaceholder}
+                    value={customServerUrl}
+                    onChange={(e) => setCustomServerUrl(e.target.value)}
+                    className="min-w-0 flex-1 bg-neutral-900 border border-neutral-800 rounded-xl px-3 py-2 text-xs text-neutral-200 outline-none focus:border-indigo-500 font-mono"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleSaveServerUrl}
+                    className="px-3 py-2 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl text-xs font-bold transition shrink-0"
+                  >
+                    {isUrlSaved ? <Check className="w-4 h-4" /> : t.settings.save}
+                  </button>
+                </div>
               </div>
 
               {/* Fixed Web Portal URL (for Cloudflare / HTTPS tunnel auto-login without re-entering credentials) */}
-              <div className="mt-2 pt-3 border-t border-neutral-800 flex flex-col gap-2">
+              <div data-settings-section="web-portal" className="mt-2 pt-3 border-t border-neutral-800 flex flex-col gap-2">
                 <div>
                   <h4 className="text-xs font-bold text-indigo-200 flex items-center gap-1.5">
                     <Globe className="w-3.5 h-3.5 text-indigo-400" />
@@ -2168,7 +2372,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     placeholder={t.settings.webPortalPlaceholder}
                     value={webPortalUrl}
                     onChange={(e) => setWebPortalUrlInput(e.target.value)}
-                    className="flex-1 bg-neutral-900 border border-neutral-800 rounded-xl px-3 py-2 text-xs text-neutral-200 outline-none focus:border-indigo-500 font-mono"
+                    className="min-w-0 flex-1 bg-neutral-900 border border-neutral-800 rounded-xl px-3 py-2 text-xs text-neutral-200 outline-none focus:border-indigo-500 font-mono"
                   />
                   {webPortalUrl !== DEFAULT_WEB_PORTAL_URL && (
                     <button
@@ -2190,7 +2394,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </div>
 
               {/* Phase 2.5.4: Serverless P2P Signaling & Custom TURN Configuration */}
-              <div className="mt-2 pt-3 border-t border-neutral-800 flex flex-col gap-2.5">
+              <div data-settings-section="turn" className="mt-2 pt-3 border-t border-neutral-800 flex flex-col gap-2.5">
                 <div>
                   <h4 className="text-xs font-bold text-cyan-200 flex items-center gap-1.5">
                     <Globe className="w-3.5 h-3.5 text-cyan-400" />
@@ -2269,6 +2473,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </div>
             </div>
           )}
+        </div>
+      </div>
     </AtelierModal>
   );
 };

@@ -270,7 +270,7 @@ async function swatchPoint(page) {
 
 async function setGapSetting(page, value) {
   await page.locator('header button[aria-label="Preferences"]').click();
-  await page.getByRole('tab', { name: 'Stylus Test' }).click();
+  await page.locator('[data-settings-tab="drawing"]').click();
   const section = page.locator('[data-setting-section="colordrop"]');
   await section.scrollIntoViewIfNeeded();
   await section.waitFor({ state: 'visible' });

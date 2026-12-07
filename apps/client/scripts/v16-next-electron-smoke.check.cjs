@@ -203,6 +203,7 @@ async function main() {
 
     // 5. Phase 4.2: Settings modal update checker controls
     await page.getByRole('button', { name: 'Preferences', exact: true }).click();
+    await page.locator('[data-settings-tab="backup"]').click();
     await page.getByTestId('settings-auto-update-toggle').scrollIntoViewIfNeeded();
     await page.getByTestId('settings-auto-update-toggle').waitFor({ state: 'visible' });
     await page.getByTestId('settings-check-update-btn').waitFor({ state: 'visible' });

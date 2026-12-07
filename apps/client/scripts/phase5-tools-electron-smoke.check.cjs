@@ -243,6 +243,7 @@ async function runSoloVerification() {
     // 1. 5.1 QuickShape: Settings customization, hold-to-snap line + drag adjust, circle, Ctrl+Z
     // =========================================================================
     await page.getByRole('button', { name: /設定|Settings/i }).first().click();
+    await page.locator('[data-settings-tab="drawing"]').click();
     const qsToggle = page.getByTestId('quickshape-enabled-toggle');
     await qsToggle.waitFor({ state: 'visible', timeout: 6000 });
     assert.equal(await qsToggle.isChecked(), true, 'QuickShape should be enabled by default');

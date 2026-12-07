@@ -205,7 +205,7 @@ const near = (actual, expected, tol = 3) => expected.every((v, i) => Math.abs(ac
 
 async function verifySettings(page) {
   await page.locator('header button[aria-label="Preferences"]').click();
-  await page.getByRole('tab', { name: 'Stylus Test' }).click();
+  await page.locator('[data-settings-tab="touch"]').click();
   const palm = page.locator('select[data-setting="touch-palm-rejection"]');
   await palm.waitFor({ state: 'visible' });
   assert.equal(await palm.inputValue(), 'smart', 'smart palm rejection is the default');

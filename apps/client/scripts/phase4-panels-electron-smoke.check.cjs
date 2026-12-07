@@ -433,6 +433,7 @@ async function runSoloVerification() {
     // Open Settings modal and switch trigger mode to 'shortcut-only'
     const settingsBtn = page.locator('button[title*="設定"], button[aria-label*="設定"]').first();
     await settingsBtn.click();
+    await page.locator('[data-settings-tab="workspace"]').click();
     const triggerSelect = page.locator('[data-setting="desktop-popup-palette-trigger"]');
     await triggerSelect.waitFor({ state: 'visible', timeout: 5000 });
     await triggerSelect.selectOption('shortcut-only');

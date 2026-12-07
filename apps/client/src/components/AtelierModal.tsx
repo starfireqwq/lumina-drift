@@ -2,7 +2,7 @@ import React, { useId, useLayoutEffect, useRef } from 'react';
 import { X } from 'lucide-react';
 import { usePanelWindow } from './workspace/panelPopout';
 
-const WIDTHS = { sm: 'sm:max-w-sm', md: 'sm:max-w-md', lg: 'sm:max-w-xl', xl: 'sm:max-w-2xl' } as const;
+const WIDTHS = { sm: 'sm:max-w-sm', md: 'sm:max-w-md', lg: 'sm:max-w-xl', xl: 'sm:max-w-2xl', '2xl': 'sm:max-w-4xl' } as const;
 
 /** Footer buttons of every dialog */
 export const modalButton = {
@@ -42,6 +42,8 @@ interface AtelierModalProps {
   onSubmit?: (e: React.FormEvent) => void;
   /** Body without the default padding (it brings its own layout) */
   flush?: boolean;
+  /** Replaces the default body overflow when the content manages its own scrolling. */
+  bodyClassName?: string;
 }
 
 /**
@@ -50,7 +52,7 @@ interface AtelierModalProps {
  * Esc and a click on the backdrop close it.
  */
 export const AtelierModal: React.FC<AtelierModalProps> = ({
-  title, icon, subtitle, onClose, children, footer, toolbar, width = 'sm', tone = 'default', dialogKind, onSubmit, flush,
+  title, icon, subtitle, onClose, children, footer, toolbar, width = 'sm', tone = 'default', dialogKind, onSubmit, flush, bodyClassName,
 }) => {
   const titleId = useId();
   const panelRef = useRef<HTMLDivElement & HTMLFormElement>(null);
@@ -80,7 +82,7 @@ export const AtelierModal: React.FC<AtelierModalProps> = ({
         <button type="button" onClick={onClose} aria-label="關閉" className="atelier-icon-btn -mr-1 h-8 w-8 shrink-0"><X className="h-4 w-4" /></button>
       </div>
       {toolbar}
-      <div className={`min-h-0 flex-1 overflow-y-auto overscroll-contain text-xs ${flush ? '' : 'px-5 py-4'}`}>{children}</div>
+      <div className={`min-h-0 flex-1 text-xs ${bodyClassName ?? 'overflow-y-auto overscroll-contain'} ${flush ? '' : 'px-5 py-4'}`}>{children}</div>
       {footer && (
         <div className="flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-neutral-800 bg-neutral-950/40 px-5 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:pb-3">
           {footer}
