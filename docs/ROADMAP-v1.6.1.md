@@ -31,7 +31,7 @@
 | 階段 | 優先級 | 核心主題 | 目標版本 | 狀態 | 備註／實測基準 |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | **Phase 0** | **P0 收尾** | 清理 `apps/client/release/` 舊版殘留、公開文件與 GitHub Releases 去比擬改寫、修正 `deploy-web-portal.yml`、補齊 Repo Homepage URL 與 `.clip` 樣本結構探勘 | `v1.6.1` | `已完成` | `3ab277f`、`08e735f`、`dc5d3a2` |
-| **Phase 1** | **P0 互通** | `.psd` 圖層／資料夾標籤色（`sheetColor`）＋ `.kra` 標籤色（`colorlabel`）與動畫（`<animation>` + `*.keyframes.xml`）完整雙向讀寫 | `v1.6.1` | `待啟動` | 開放標準優先落地 |
+| **Phase 1** | **P0 互通** | `.psd` 圖層／資料夾標籤色（`sheetColor`）＋ `.kra` 標籤色（`colorlabel`）與動畫（`<animation>` + `*.keyframes.xml`）完整雙向讀寫 | `v1.6.1` | `已完成` | `3eb74ec`、`76d5156`（26/26 單元測試＋全區 build＋server test 全通過） |
 | **Phase 2** | **P0 核心** | 原生 `.clip` 專案與動畫匯入器（`CSFCHUNK` + `CHNKSQLi` + `CHNKExta`）：圖層樹、一般／動畫資料夾、資料夾與圖層標籤色、圖層著色、蒙版、3D 圖層自動轉點陣、時間軸賽璐珞與 Hold | `v1.6.1` | `待啟動` | 復用 `@atelier/shared` `SqliteReader` |
 | **Phase 3** | **P1 向量** | `.clip` 向量圖層（`VectorObjectList.VectorData`）轉為 Lumina Drift 原生可編輯 `VectorStroke[]`（含安全回退快取點陣雙保險） | `v1.6.1` | `待啟動` | 支援節點編輯、捏拉、改線寬與向量橡皮擦 |
 | **Phase 4** | **P1 雙向遷移** | 標準 `.xdts` 動畫律表雙向匯入／匯出、動畫互通匯出包（回傳外部動畫軟體）、批次專案遷移精靈（`.clip` / `.kra` → `.lumina`）、四語系與 `v1.6.1` 全平台回歸發布 | `v1.6.1` | `待啟動` | 含真實樣本隔離式 Electron 驗收 |
@@ -64,19 +64,19 @@
 ### Phase 1（P0 互通）：`.psd` 標籤色 ＋ `.kra` 標籤色與動畫雙向讀寫
 
 #### 任務清單
-- [ ] **1.1 PSD 匯入／匯出保留資料夾與圖層標籤色（`sheetColor`）**
-  - [ExternalProjectImporter.ts](../apps/client/src/engine/ExternalProjectImporter.ts)：於 `unpackPsdProject` 讀取 `ag-psd` 的 `node.color`（`red`/`orange`/`yellow`/`green`/`blue`/`violet`/`gray`），映射到對應 Hex 存入 `meta.paletteColor`。
-  - [psdCodec.ts](../apps/client/src/engine/psdCodec.ts)：匯出 PSD 時將 `meta.paletteColor` 映射回最近似 PSD `color` 標籤色。
-- [ ] **1.2 Krita `.kra` 標籤色（`colorlabel`）與動畫匯入**
+- [x] **1.1 PSD 匯入／匯出保留資料夾與圖層標籤色（`sheetColor`）**（已完成：`psdTileExporter.ts`、`ExportEngine.ts`、`ExternalProjectImporter.ts` 支援 `ag-psd` `layerColor` ↔ `meta.paletteColor` 11 色雙向映射，通過 `@atelier/client` build 與既有 20 項 `external-project-import.test.mts`）
+  - [ExternalProjectImporter.ts](../apps/client/src/engine/ExternalProjectImporter.ts)：於 `unpackPsdProject` 讀取 `ag-psd` 的 `node.layerColor`（`red`/`orange`/`yellow`/`green`/`blue`/`violet`/`gray`/`seafoam`/`indigo`/`magenta`/`fuchsia`），映射到對應 Hex 存入 `meta.paletteColor`。
+  - [psdTileExporter.ts](../apps/client/src/engine/psdTileExporter.ts) 與 [ExportEngine.ts](../apps/client/src/engine/ExportEngine.ts)：匯出 PSD 時將 `meta.paletteColor` 映射回最近似 PSD `layerColor` 標籤色。
+- [x] **1.2 Krita `.kra` 標籤色（`colorlabel`）與動畫匯入**（已完成：`kraDecoder.ts` 新增 `colorlabel` 0–8 映射、`<animation>` 與 `*.keyframes.xml` 安全解析及空瓦片偵測；`ExternalProjectImporter.ts` 完整還原色標、動畫資料夾、賽璐珞、Hold、空白格、重複引用與關鍵幀色標）
   - [kraDecoder.ts](../apps/client/src/engine/kraDecoder.ts) 與 `unpackKraProject`：
     - 解析 `maindoc.xml` 節點 `colorlabel`（0–8 色標索引）→ `meta.paletteColor`。
     - 解析 `<animation>`（`framerate`、`range`）與具 `keyframes="*.keyframes.xml"` 之圖層。
     - 解析 `*.keyframes.xml` 的 `content` 通道（時間點 `time`、對應瓦片檔 `frame`、空白幀、關鍵幀色標），自動轉換為 Lumina Drift **動畫資料夾＋賽璐珞圖層＋時間軸軌道與 Hold 格數**。
-- [ ] **1.3 Krita `.kra` 標籤色與動畫無損匯出（雙向互通）**
+- [x] **1.3 Krita `.kra` 標籤色與動畫無損匯出（雙向互通）**（已完成：`kraEncoder.ts`、`ExportEngine.ts`、`projectIoWorkerCore.ts`、`projectIoWorkerClient.ts` 全面支援 `colorlabel`、`<animation>`、`*.keyframes.xml`、各幀瓦片、Hold、空白格、多層賽璐珞合成與第 0 幀預覽，已通過 `@atelier/client` build 與既有 20 項測試）
   - 擴充 `.kra` 匯出器：將 `meta.paletteColor` 寫入 `colorlabel`，並將 Lumina Drift 動畫資料夾與時間軸輸出為標準 `<animation>` 與 `*.keyframes.xml`（含各賽璐珞瓦片檔與 Hold）。
-- [ ] **1.4 Phase 1 測試與建置驗收**
+- [x] **1.4 Phase 1 測試與建置驗收**（已完成：`76d5156` 新增 6 項測試，`external-project-import.test.mts` 26/26 通過、`pnpm -r build` 0 錯誤、`ui-logic.check.ts` 全部通過、`pnpm --filter @atelier/server test` 全部通過）
   - 擴充 `external-project-import.test.mts` 驗證 PSD 標籤色 round-trip、`.kra` 標籤色與多軌動畫（含 Hold、空白格、巢狀資料夾）雙向無損互通。
-  - 通過 `pnpm -r build`、`npx tsx apps/client/scripts/ui-logic.check.ts`、`pnpm --filter @atelier/server test`。
+  - 通過 `pnpm -r build`、`apps/client/scripts/ui-logic.check.ts`、`pnpm --filter @atelier/server test`。
 
 ---
 
@@ -133,3 +133,7 @@
 - **2026-12-07（Phase 0 完成與規劃書定稿）**：
   - 完成 `apps/client/release/` 舊版清理（釋放 ~4.82 GB）、全倉 19 份文件＋GitHub 線上 6 筆 Releases 去比擬清理、`deploy-web-portal.yml` 修復與 Repo Homepage URL 補齊（commits `3ab277f`、`08e735f`、`dc5d3a2`）。
   - 完成兩份真實 `.clip` 動畫樣本唯讀探勘，並定稿本 `v1.6.1` 合規潔淨室＋雙端互通規劃書，準備自 **Phase 1** 開始逐項打勾推進。
+- **2026-12-07（Phase 1 完成：1.1～1.4 雙向互通落地與驗收）**：
+  - **1.1 PSD 標籤色**：補齊 `psdTileExporter.ts`、`ExportEngine.ts`、`ExternalProjectImporter.ts` 的 `ag-psd` `layerColor` ↔ `meta.paletteColor` 11 色雙向映射（資料夾、調整層、點陣層全支援）。
+  - **1.2 & 1.3 Krita `.kra` 色標與動畫雙向讀寫**：擴充 `kraDecoder.ts`、`kraEncoder.ts`、`ExternalProjectImporter.ts`、`ExportEngine.ts` 與 `projectIoWorkerCore.ts`/`projectIoWorkerClient.ts`，支援 `colorlabel` 0–8 雙向映射、`<animation>` 與 `*.keyframes.xml`（各幀瓦片、開頭 `gapBefore`、Hold、空白格、重複引用 `ref`、關鍵幀色標、多層群組賽璐珞合成、短軌尾端截斷哨兵與第 0 幀預覽），commits `3eb74ec`、`76d5156`。
+  - **1.4 驗收結果**：`external-project-import.test.mts` 26/26 全過、`pnpm -r build` 0 錯誤、`ui-logic.check.ts` 全部通過、`pnpm --filter @atelier/server test` 全部通過，準備進入 **Phase 2（原生 `.clip` 專案與動畫唯讀匯入器）**。
