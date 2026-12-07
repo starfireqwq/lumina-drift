@@ -6,7 +6,7 @@
 
 ### Lumina Drift Paint v1.6.0（多視窗工作區・ColorDrop 封口填色・多人互動平權・富文本與動畫強化版）
 
-> **範圍說明**：`v1.6.0` 是自 `v1.5.9` 以來的重大里程碑版本，涵蓋自由多視窗面板拆出與還原、開放線稿 ColorDrop 拖色封口填色（支援超大畫布分瓦片加速）、9 大分類設定中心與搜尋、滑鼠／觸控模擬感壓與取樣率無關防抖、Clip Studio 風格預設版面與資訊面板、富文本特效、APNG／精靈圖與縮時成品包裝、多人繪茶計時／投票／傳送圖層／雷射筆／P2P 權限平權，以及 `.ase` 色票匯入與自動更新檢查。依專案方向不包含 3D 基礎幾何與 3D 人偶參考功能。
+> **範圍說明**：`v1.6.0` 是自 `v1.5.9` 以來的重大里程碑版本，涵蓋自由多視窗面板拆出與還原、開放線稿 ColorDrop 拖色封口填色（支援超大畫布分瓦片加速）、9 大分類設定中心與搜尋、滑鼠／觸控模擬感壓與取樣率無關防抖、工作室預設版面與資訊面板、富文本特效、APNG／精靈圖與縮時成品包裝、多人繪茶計時／投票／傳送圖層／雷射筆／P2P 權限平權，以及 `.ase` 色票匯入與自動更新檢查。依專案方向不包含 3D 基礎幾何與 3D 人偶參考功能。
 
 #### 繪圖手感、ColorDrop 拖色填色與尺規變形
 
@@ -25,7 +25,7 @@
 
 #### 多視窗工作區、預設版面與設定中心重構
 
-- **Clip Studio 風格預設版面與即時資訊（Info）面板**：
+- **工作室預設版面與即時資訊（Info）面板**：
   - 預設介面升級為工具列最左、子工具／工具屬性與色彩群組左側停靠、導覽器＋全新 **Info 資訊分頁**置於右上、圖層置於右下（佈局 v7 自動平滑遷移既有自訂佈局，`.lumina-workspace.json` 完整攜帶資訊面板）。
   - Info 面板即時呈現 JS 記憶體、GPU 顯存、Undo 歷史用量、本畫布作畫計時、像素與 DPI 印刷實體尺寸及游標座標，並具備光帶展開與錯落進場動效。
 - **面板自由拆出獨立視窗（Pop-out Windows）**：
@@ -67,10 +67,10 @@
 
 ### Lumina Drift Paint v1.6.0（多窗口工作区・ColorDrop 封口填色・多人互动平权・富文本与动画强化版）
 
-> **范围说明**：`v1.6.0` 是自 `v1.5.9` 以来的重大里程碑版本，涵盖面板自由拆出独立窗口与重启还原、开放线稿 ColorDrop 封口填色（含超大画布分瓦片加速）、9 大分类设置中心与全局搜索、鼠标／触控模拟压感与采样率无关防抖、Clip Studio 风格默认布局与信息面板、富文本特效、APNG／精灵图与延时视频包装、多人计时器／投票／发送图层／激光笔／P2P 权限平权，以及 `.ase` 色板导入与自动更新检查。按项目方向不包含 3D 基础几何与 3D 人偶参考功能。
+> **范围说明**：`v1.6.0` 是自 `v1.5.9` 以来的重大里程碑版本，涵盖面板自由拆出独立窗口与重启还原、开放线稿 ColorDrop 封口填色（含超大画布分瓦片加速）、9 大分类设置中心与全局搜索、鼠标／触控模拟压感与采样率无关防抖、工作室默认布局与信息面板、富文本特效、APNG／精灵图与延时视频包装、多人计时器／投票／发送图层／激光笔／P2P 权限平权，以及 `.ase` 色板导入与自动更新检查。按项目方向不包含 3D 基础几何与 3D 人偶参考功能。
 
 - **ColorDrop 封口填色、模拟压感与防抖修复**：新增 `0–12 px` 距离场封口填色与 16M px 以上超大画布逐瓦片分块封口（`13000×7000` 约 1.7s）、果冻水滴与图层范围扩散动画、跨独立色轮窗口拖色、即刻注册撤销历史与 `alphaLock` 修复；新增鼠标／触控模拟压感微调及采样率无关防抖平滑下限（修复高回报率与 Electron 下鼠标／手指防抖失效，数位笔路径完整保留）；新增笔刷速度动态与前景色／背景色抖动、30° 等角轴测透视尺规、10 组渐变映射预设与网格变形触控／键盘／对称微调。
-- **多窗口工作区、Info 面板与 9 分类设置中心**：默认布局升级为 Clip Studio 风格并新增实时 Info 信息面板（内存／显存／撤销／计时／印刷尺寸／坐标）；导航器、子视图、镜像视图、信息、色彩、历史记录与**图层面板**均支持拆出独立窗口并记住位置与内容尺寸自动重启还原，独立图层窗口内的确认框、尺规窗口与调整图层弹窗均通过 `PanelWindowPortal` 原生内嵌显示；设置中心重组为 **9 大分类＋侧边导航＋25 区块全局搜索**；全面以 `AtelierModal` 取代原生 `confirm`/`alert`，新增 `F11` Electron 原生全屏覆写任务栏，单机模式顶栏精简隐藏联机按钮。
+- **多窗口工作区、Info 面板与 9 分类设置中心**：更新工作室默认布局，并新增实时信息（Info）面板（内存／显存／撤销／计时／印刷尺寸／坐标）；导航器、子视图、镜像视图、信息、色彩、历史记录与**图层面板**均支持拆出独立窗口并记住位置与内容尺寸自动重启还原，独立图层窗口内的确认框、尺规窗口与调整图层弹窗均通过 `PanelWindowPortal` 原生内嵌显示；设置中心重组为 **9 大分类＋侧边导航＋25 区块全局搜索**；全面以 `AtelierModal` 取代原生 `confirm`/`alert`，新增 `F11` Electron 原生全屏覆写任务栏，单机模式顶栏精简隐藏联机按钮。
 - **图层／变换／选区／富文本与动画延时升级**：图层多选青色高亮识别、自由变换磁吸参考线与数值栏、选区描边／平滑／插槽、透明 PNG 剪贴板互通（含 `Ctrl+Shift+C` 合并拷贝）；富文本新增双层描边、旋转、下划线／删除线、背景框、渐变填充与弧形／波浪／旗帜弯曲；动画新增透明 APNG 贴图与 Sprite Sheet＋JSON Atlas ZIP 导出、一键淡入／淡出关键帧、洋葱皮仅显示关键原画；延时导出新增结尾定格、15/30/60 秒精准定长、多比例裁切与签名水印；每张作品自动滚动保留最新 5 份时间戳备份。
 - **多人互动、P2P 平权与生态互通**：新增房间悬浮计时器（含提示音与回合纪念图 PNG 导出）、实时投票、发送图层至聊天室与 2.5 秒激光笔；P2P 无服务器房全面补齐房主权威图层 ACL、聊天／色板／接龙分格／参考板中继与 30 秒静默自动保存；新增 Adobe `.ase` 色板导入、笔刷搜索与 `.asbrushpack` 分类导出，以及全平台 GitHub Releases 自动更新检查。四语系全数 **3,654** 项翻译键 100% 同步。
 
@@ -80,7 +80,7 @@
 
 ### Lumina Drift Paint v1.6.0 (Pop-out Multi-Window Workspace, Gap-Closing ColorDrop, Multiplayer Parity, Rich Text & Studio Release)
 
-> **Scope note**: `v1.6.0` is a major milestone release building on `v1.5.9`, introducing detachable multi-window panels with restart restore, gap-closing ColorDrop fill (including huge tiled canvases), a 9-category searchable Settings center, simulated mouse/touch pressure and rate-independent stabilizer smoothing, Clip Studio–style default layout with a live Info panel, advanced text styling, APNG / Sprite Sheet & time-lapse finishing, multiplayer room timer / polls / layer-to-chat / laser pointer / full P2P room parity, Adobe `.ase` palette import, and automatic update checking. 3D primitive geometry and 3D mannequin references remain excluded by design.
+> **Scope note**: `v1.6.0` is a major milestone release building on `v1.5.9`, introducing detachable multi-window panels with restart restore, gap-closing ColorDrop fill (including huge tiled canvases), a 9-category searchable Settings center, simulated mouse/touch pressure and rate-independent stabilizer smoothing, a new default studio layout with a live Info panel, advanced text styling, APNG / Sprite Sheet & time-lapse finishing, multiplayer room timer / polls / layer-to-chat / laser pointer / full P2P room parity, Adobe `.ase` palette import, and automatic update checking. 3D primitive geometry and 3D mannequin references remain excluded by design.
 
 #### Painting Feel, ColorDrop Gap-Closing & Rulers / Warp
 
@@ -99,8 +99,8 @@
 
 #### Multi-Window Workspace, Default Layout & Settings Redesign
 
-- **Clip Studio–Style Default Layout & Live Info Panel**:
-  - Upgraded the default workspace to a Clip Studio–inspired layout (tool rail far left; sub-tools/properties and color dock on the left; navigator + new **Info** tab top-right; layers bottom-right) with Layout v7 migration and portable `.lumina-workspace.json` export/import.
+- **Default Studio Layout & Live Info Panel**:
+  - Updated the default studio workspace layout (tool rail far left; sub-tools/properties and color dock on the left; navigator + new **Info** tab top-right; layers bottom-right) with Layout v7 migration and portable `.lumina-workspace.json` export/import.
   - Added the live **Info panel** showing JS heap memory, GPU memory, Undo usage, active canvas drawing timer, canvas pixel & DPI print dimensions, and live cursor coordinates.
 - **Detachable Pop-out Panel Windows**:
   - Navigator, Sub View (reference images), Mirror View, Info, Color, History, and **Layers** can be popped out into resizable standalone OS/browser windows via menu or tab drag, preserving live state and canvas shortcut forwarding, docking back cleanly, and reopening at their saved content bounds on next launch.
@@ -140,9 +140,9 @@
 
 ### Lumina Drift Paint v1.6.0（マルチウィンドウ作業環境・隙間閉じ ColorDrop・マルチプレイ完全対応・リッチテキスト＆アニメーション強化版）
 
-> **対象範囲**：`v1.6.0` は `v1.5.9` からの大型マイルストーン版であり、パネルの独立ウィンドウ化と再起動復元、隙間閉じ対応 ColorDrop（超大型キャンバスのタイル分割高速化対応）、9 カテゴリー＋横断検索対応の設定センター、マウス／タッチ擬似筆圧＆ポーリングレート非依存手ぶれ補正、Clip Studio 風標準レイアウト＆情報パネル、リッチテキスト装飾、APNG／スプライトシート＆タイムラプス仕上げ、ルームタイマー／投票／レイヤー送信／レーザーポインター／P2P 権限同等化、`.ase` カラーパレット読み込みおよび自動アップデート確認機能を含みます。3D プリミティブ／3D デッサン人形機能は対象外です。
+> **対象範囲**：`v1.6.0` は `v1.5.9` からの大型マイルストーン版であり、パネルの独立ウィンドウ化と再起動復元、隙間閉じ対応 ColorDrop（超大型キャンバスのタイル分割高速化対応）、9 カテゴリー＋横断検索対応の設定センター、マウス／タッチ擬似筆圧＆ポーリングレート非依存手ぶれ補正、スタジオ標準レイアウト＆情報パネル、リッチテキスト装飾、APNG／スプライトシート＆タイムラプス仕上げ、ルームタイマー／投票／レイヤー送信／レーザーポインター／P2P 権限同等化、`.ase` カラーパレット読み込みおよび自動アップデート確認機能を含みます。3D プリミティブ／3D デッサン人形機能は対象外です。
 
 - **描画体験・ColorDrop 隙間閉じ・定規＆メッシュ変形**：距離場ベースの隙間閉じ（`0–12 px`）と 16M px 超キャンバス向けタイル分割隙間閉じ（`13000×7000` 約 1.7 秒）、ゼリードロップ演出、独立カラーウィンドウからのドラッグ塗りつぶし、即座の Undo 登録と `alphaLock` 修正を実装。マウス／タッチ向け擬似筆圧微調整とポーリングレート非依存の手ぶれ補正下限を導入（スタイラス経路はそのまま維持）。速度ダイナミクス・前後景色ジッター、30° 等角投影（アイソメトリック）パース定規、グラデーションマップ 10 種プリセット、メッシュ変形のタッチ領域拡大・矢印キー微調整・`Alt` 対称移動を追加。
-- **マルチウィンドウ作業環境・情報パネル・9 カテゴリー設定**：Clip Studio 風の標準レイアウト（Layout v7 自動移行）とリアルタイム **情報（Info）パネル**（メモリ・VRAM・Undo・作画時間・印刷サイズ・座標）を追加。ナビゲーター／サブビュー／ミラービュー／情報／カラー／履歴／**レイヤーパネル**を独立ウィンドウへ切り離し可能にし、位置とサイズを再起動復元。切り離したレイヤーウィンドウから開く確認ダイアログ・定規設定・調整レイヤーダイアログ（`AdjustmentLayerDialog`）は `PanelWindowPortal` により同ウィンドウ内に表示。設定画面を **9 カテゴリー＋サイドバー＋25 セクション横断検索**へ再編。ネイティブ `confirm`/`alert` を `AtelierModal` に統一し、`F11` ネイティブフルスクリーン（タスクバー覆い）およびソロ時のマルチボタン非表示を実装。
+- **マルチウィンドウ作業環境・情報パネル・9 カテゴリー設定**：スタジオ標準レイアウト（Layout v7 自動移行）とリアルタイム **情報（Info）パネル**（メモリ・VRAM・Undo・作画時間・印刷サイズ・座標）を追加。ナビゲーター／サブビュー／ミラービュー／情報／カラー／履歴／**レイヤーパネル**を独立ウィンドウへ切り離し可能にし、位置とサイズを再起動復元。切り離したレイヤーウィンドウから開く確認ダイアログ・定規設定・調整レイヤーダイアログ（`AdjustmentLayerDialog`）は `PanelWindowPortal` により同ウィンドウ内に表示。設定画面を **9 カテゴリー＋サイドバー＋25 セクション横断検索**へ再編。ネイティブ `confirm`/`alert` を `AtelierModal` に統一し、`F11` ネイティブフルスクリーン（タスクバー覆い）およびソロ時のマルチボタン非表示を実装。
 - **レイヤー／変形／選択範囲／テキスト＆アニメーション**：レイヤー複数選択ハイライト、自由変形のスマートガイド＆数値バー、選択範囲の境界線描画／滑らか化／保存スロット、透過 PNG のシステムクリップボード対応（`Ctrl+Shift+C` 結合コピー）。テキストに二重縁取り・回転・下線／取り消し線・背景ボックス・グラデーション塗り・ワープ（アーチ／ウェーブ／フラッグ）を追加。透過 **APNG**・**Sprite Sheet＋JSON Atlas ZIP** 書き出し、フェードイン／アウトキーフレーム、原画のみオニオンスキン、タイムラプス尺合わせ（15/30/60 秒）・SNS クロップ・署名透かし・末尾ホールド、作品ごと最新 5 世代ローリング自動保存を追加。
 - **マルチプレイ拡張・P2P 完全同等化・エコシステム**：ルームタイマー（効果音＋記念 PNG 書き出し）、リアルタイム投票、レイヤーのチャット送信、2.5 秒レーザーポインターをサーバー＆P2P 双方に実装。P2P サーバーレスルームでホスト権威レイヤー ACL、チャット／パレット／リレー枠／参考ボード中継、30 秒自動保存を完全同等化。Adobe `.ase` 読み込み、ブラシ検索＆`.asbrushpack` 書き出し、GitHub Releases 自動更新チェッカーを追加。4 言語 **3,654 キー** 100% 同期済み。

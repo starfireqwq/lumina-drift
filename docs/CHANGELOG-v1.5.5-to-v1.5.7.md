@@ -61,7 +61,7 @@
 
 ---
 
-## 六、CSP 寫出預設集／批次寫出與核心巨石模組拆解（Phase 4）
+## 六、影像寫出預設集／批次寫出與核心巨石模組拆解（Phase 4）
 
 - **寫出預設集與批次寫出**：新增 `exportPresets.ts`（內建 4 組常用預設集＋使用者自訂預設集 `localStorage` 持久化 CRUD，完整涵蓋格式、縮放／尺寸模式、PPI、品質、透明、紙紋烘焙、ICC／CMYK、浮水印與抗 AI 微擾設定）與 `batchExport.ts`（支援「多個已開啟畫布」與「頂層圖層群組／圖層」雙來源、`{canvas}`／`{group}`／`{index}`／`{preset}`／`{date}` 自動命名去重、已壓縮圖檔 `STORE` 零重壓 ZIP 打包、同尺寸浮水印快取、`AbortSignal` 取消與 `CanvasBusyLock` 進度保護）。
 - **核心巨石模組漸進式拆解（零行為變更）**：

@@ -1,6 +1,6 @@
 # Lumina Drift `.lumina` Windows Explorer Thumbnail Provider (`IThumbnailProvider`)
 
-This directory contains the native x64 C++ Windows Shell Extension (`LuminaThumbProvider.dll`) that enables Windows File Explorer (`explorer.exe`) and the Windows Desktop to display live artwork thumbnails for `.lumina` project files, just like `.clip` (Clip Studio Paint), `.kra` (Krita), and `.psd` (Photoshop).
+This directory contains the native x64 C++ Windows Shell Extension (`LuminaThumbProvider.dll`) that enables Windows File Explorer (`explorer.exe`) and the Windows Desktop to display live artwork thumbnails for `.lumina` project files.
 
 ## Architecture
 - **COM Interfaces**: `IInitializeWithStream` + `IThumbnailProvider` + `IClassFactory`

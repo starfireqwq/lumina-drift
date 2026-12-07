@@ -23,7 +23,7 @@
   - 新增動畫分鏡表面板（網格卡片／日系直式分鏡表、內建草稿畫布、Animatic 同步音軌預演、長圖／分頁 PNG／可列印 HTML／CSV 匯出與 `.lumina` 完整保存），支援「一鍵套用至時間軸」自動產出 Shot Markers、片段與底稿膠片。
   - 時間軸新增 Ctrl 多選片段批次平移、片段頭尾非破壞性修剪、膠片一鍵重整編號與即時同步之直式律表（X-Sheet，支援原畫 `○`／中割 `●` 切換與 CSV 匯出）。
   - 說明中心新增四語系「實戰工作流與技巧」專章，收錄 5 篇涵蓋動畫分卡／長段草稿、印刷設定與多人協作規劃的實戰指南。
-- **CSP 寫出預設集、批次寫出與核心架構瘦身**：新增可自訂持久化之寫出預設集（含 4 組內建預設），以及「多畫布」／「頂層圖層群組」雙來源批次寫出（自動命名範本與零重壓 ZIP 打包）；完成 `LayerManager`、`CanvasWorkspace` 與 `room-manager` 漸進式模組拆解。
+- **影像寫出預設集、批次寫出與核心架構瘦身**：新增可自訂持久化之寫出預設集（含 4 組內建預設），以及「多畫布」／「頂層圖層群組」雙來源批次寫出（自動命名範本與零重壓 ZIP 打包）；完成 `LayerManager`、`CanvasWorkspace` 與 `room-manager` 漸進式模組拆解。
 
 ---
 
@@ -46,7 +46,7 @@
   - 新增动画分镜表面板（网格卡片／日式竖式分镜表、内置草稿画布、Animatic 同步音轨预演、长图／分页 PNG／可打印 HTML／CSV 导出与 `.lumina` 持久化），支持“一键应用到时间轴”自动生成 Shot Markers、片段与底稿胶片。
   - 时间轴新增 Ctrl 多选片段批量平移、片段头尾非破坏性修剪、胶片一键重排编号与实时同步之竖式律表（X-Sheet，支持原画 `○`／中间画 `●` 切换与 CSV 导出）。
   - 帮助中心新增四语系“实战工作流与技巧”专章，收录 5 篇涵盖动画分卡／长段草稿、印刷设置与多人协作规划的实战指南。
-- **CSP 导出预设、批量导出与核心架构瘦身**：新增可自定义持久化的导出预设（含 4 组内置预设），以及“多画布”／“顶层图层分组”双来源批量导出（自动命名模板与零重压 ZIP 打包）；完成 `LayerManager`、`CanvasWorkspace` 与 `room-manager` 渐进式模块拆解。
+- **图像导出预设、批量导出与核心架构瘦身**：新增可自定义持久化的导出预设（含 4 组内置预设），以及“多画布”／“顶层图层分组”双来源批量导出（自动命名模板与零重压 ZIP 打包）；完成 `LayerManager`、`CanvasWorkspace` 与 `room-manager` 渐进式模块拆解。
 
 ---
 
@@ -69,7 +69,7 @@
   - Added the Storyboard panel (grid cards & vertical Japanese storyboard sheet, built-in mini sketchpad, audio-synced Animatic preview, long/paged PNG, printable HTML/PDF, CSV export, `.lumina` persistence) with one-click **Apply to Timeline** (Shot Markers, clips, and rough cel import).
   - Added Ctrl multi-clip batch shifting, non-destructive head/tail clip trimming, one-click cel renumbering, and a live-synced vertical **X-Sheet Drawer** (`○` keyframe / `●` inbetween toggles + CSV export).
   - Added a 4-locale **Workflow & Pro Tips** section (5 practical guides) to the Help Center.
-- **CSP Export Presets, Batch Export & Core Architecture Modularization**: Added persistent custom export presets (with 4 built-in presets) and dual-source Batch Export (open canvases or top-level groups/layers with naming templates and zero-recompression ZIP packaging), plus modular decomposition of `LayerManager`, `CanvasWorkspace`, and `room-manager`.
+- **Image Export Presets, Batch Export & Core Architecture Modularization**: Added persistent custom export presets (with 4 built-in presets) and dual-source Batch Export (open canvases or top-level groups/layers with naming templates and zero-recompression ZIP packaging), plus modular decomposition of `LayerManager`, `CanvasWorkspace`, and `room-manager`.
 
 ---
 
@@ -92,4 +92,4 @@
   - 絵コンテパネル（カード／日本式縦型コンテ表、簡易スケッチキャンバス、音声同期アニマティック再生、縦長／ページ分割 PNG・印刷用 HTML／PDF・CSV 書き出し、`.lumina` 保存）と「タイムラインへ一括反映」を追加しました。
   - タイムラインに Ctrl 複数クリップ一括移動、クリップ先頭／末尾の非破壊トリミング、セル番号一括整理、および再生ヘッド連動の縦型タイムシート（X-Sheet：原画 `○`／動画 `●` 切替・CSV 出力）を追加しました。
   - ヘルプセンターに 4 言語の「実践ワークフローとコツ」専用カテゴリ（実践ガイド 5 記事）を新設しました。
-- **CSP 風書き出しプリセット・一括書き出し＆コアモジュール分割**：カスタム書き出しプリセットの永続保存（内蔵 4 種含む）と「開いているキャンバス」／「最上位グループ・レイヤー」の 2 系統一括書き出し（命名テンプレート＆無再圧縮 ZIP）を追加し、`LayerManager`・`CanvasWorkspace`・`room-manager` の段階的モジュール分割を実施しました。
+- **書き出しプリセット・一括書き出し＆コアモジュール分割**：カスタム書き出しプリセットの永続保存（内蔵 4 種含む）と「開いているキャンバス」／「最上位グループ・レイヤー」の 2 系統一括書き出し（命名テンプレート＆無再圧縮 ZIP）を追加し、`LayerManager`・`CanvasWorkspace`・`room-manager` の段階的モジュール分割を実施しました。

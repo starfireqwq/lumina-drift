@@ -8,7 +8,7 @@
 
 ## 一、安全加固、WebGL 斷線自癒與資料完整性防護（Phase 0）
 
-- **Electron IPC 權限閉環與沙盒強化**：補齊全部主程序 IPC handlers 的 `isAuthorizedMainSender(event)` 檢查；建立工作階段授權路徑白名單 `authorizedProjectPaths`，未授權舊路徑優雅降級彈出另存新檔；`BrowserWindow` 顯式啟用 `sandbox: true`、攔截外部跳轉並於 `index.html` 注入嚴格 CSP（保留 `'wasm-unsafe-eval'` 供 QuickJS 外掛沙盒執行）及 `pixi.js/unsafe-eval` 相容層。
+- **Electron IPC 權限閉環與沙盒強化**：補齊全部主程序 IPC handlers 的 `isAuthorizedMainSender(event)` 檢查；建立工作階段授權路徑白名單 `authorizedProjectPaths`，未授權舊路徑優雅降級彈出另存新檔；`BrowserWindow` 顯式啟用 `sandbox: true`、攔截外部跳轉並於 `index.html` 注入嚴格 Content-Security-Policy（保留 `'wasm-unsafe-eval'` 供 QuickJS 外掛沙盒執行）及 `pixi.js/unsafe-eval` 相容層。
 - **伺服端安全加固**：嚴格化 CORS 政策（`CORS_ORIGIN=*` 時關閉 `credentials: true`，信任來源／區網／Android App 來源維持相容）；新增滑動視窗 Rate Limiter（登入、註冊、訪客、密碼房驗證）與 Socket 令牌桶限流；過期訪客自動清理；強化頭像與輸入驗證。
 - **全平台 WebGL Context Lost 復原**：監聽 `webglcontextlost` / `webglcontextrestored`，於 GPU 復原時自動重建 `TileAtlas` 與圖層紋理並重新上傳瓦片快取，消除黑屏或白屏遺失。
 - **ZIP 安全防護與 IndexedDB 剪貼簿**：導入 `zipSafeGuard` 防止 ZIP 炸彈／目錄穿越；剪貼簿圖片改存 IndexedDB 避免 `localStorage` 配額爆裂。
@@ -72,10 +72,10 @@
 
 ---
 
-## 八、發布前 CSP 工作流微調：寫出影像細項設定、動畫資料夾片段分割平移與色標聯動
+## 八、發布前寫出與動畫工作流微調：寫出影像細項設定、動畫資料夾片段分割平移與色標聯動
 
-- **像 CSP 的寫出影像設定與存檔位置選擇（`ExportModal` / `ExportImageSettingsPanel` / `imageExportMetadata.ts`）**：
-  - 平面化寫出新增 **BMP（`.bmp` 24-bit）** 與 **Targa（`.tga` 24/32-bit）** 格式，與 PNG／透明 PNG／JPEG／WebP 統一提供 CSP 風格「寫出細項設定」面板。
+- **影像寫出設定與存檔位置選擇（`ExportModal` / `ExportImageSettingsPanel` / `imageExportMetadata.ts`）**：
+  - 平面化寫出新增 **BMP（`.bmp` 24-bit）** 與 **Targa（`.tga` 24/32-bit）** 格式，與 PNG／透明 PNG／JPEG／WebP 統一提供「寫出細項設定」面板。
   - **選擇存檔位置**：Electron 桌面端新增安全工作階段權杖授權之 `atelier:export-pick-save-file`、`atelier:export-write-picked-file` 與 `atelier:export-save-file` IPC（原子寫檔、副檔名白名單）；可預先點「選擇存檔位置…」或按寫出時彈出系統原生另存新檔對話框；網頁端支援 `showSaveFilePicker` 並保留下載回退。
   - **輸出尺寸與 PPI / DPI 中繼資料**：支援三種尺寸模式——「依原圖縮放率（%）」「指定輸出尺寸（支援 `px`／`mm`／`cm`／`in` 與長寬比鎖定）」「依解析度重新取樣（PPI）」；自訂 PPI／DPI 實際寫入 **PNG `pHYs` chunk**、**JPEG JFIF APP0 標頭**、**BMP `biXPelsPerMeter`/`biYPelsPerMeter`**，並同步套用於 CMYK TIFF／CMYK PSD／KRA 匯出；支援平滑（插圖）／鄰近像素（像素畫）重採樣、JPEG／WebP 壓縮品質滑桿、透明背景開關與「輸出時預覽渲染結果」。
 - **動畫時間軸資料夾片段分割、整段平移與圖層色標聯動（`AnimationEngine` / `AnimationTimelineBar`）**：

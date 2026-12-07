@@ -13,7 +13,7 @@
 | 階段 | 主題 | 對應版本目標 | 建議執行模式 | 狀態 | 最後更新 / Commit |
 | :--- | :--- | :---: | :---: | :---: | :--- |
 | **Phase 1** | v1.3.2 緊急修補、Phase 6 測試修復與發布收尾 | `v1.3.2` | 單聊天室 | `已完成` | 2026-11-26 / 9b8e713 (v1.3.2) |
-| **Phase 2** | CSP 風格「主工具列 → 輔助工具組（Sub Tool）」核心架構與填充組整合（含間隙填充筆） | `v1.4.0-alpha.1` | `/teamwork` 或 `/swarm` | `已完成` | 2026-11-26 / `9481f97` |
+| **Phase 2** | 「主工具列 → 輔助工具組（Sub Tool）」核心架構與填充組整合（含間隙填充筆） | `v1.4.0-alpha.1` | `/teamwork` 或 `/swarm` | `已完成` | 2026-11-26 / `9481f97` |
 | **Phase 3** | 選取、向量、混色、漫畫工具組整合與矩形／橢圓／多邊形選框補齊 | `v1.4.0-alpha.2` | `/teamwork` 或 `/swarm` | `已完成` | 2026-11-26 / `4e90e4a` |
 | **Phase 4** | 子視圖面板（Sub View）、色彩歷史／混色盤與桌面右鍵快顯輪盤（Pop-up Palette） | `v1.4.0-beta.1` | `/teamwork` | `已完成` | 2026-11-26 / `0129f04` |
 | **Phase 5** | 快速形狀（QuickShape）、操控變形（Puppet Warp）與四方連續平鋪（Wrap-Around） | `v1.4.0` | `/teamwork` 或 `/swarm` | `已完成` | 2026-11-26 / `7b3351b` |
@@ -66,20 +66,20 @@
 
 ---
 
-### Phase 2：CSP 風格「主工具列 → 輔助工具組（Sub Tool）」核心架構與填充組整合
+### Phase 2：「主工具列 → 輔助工具組（Sub Tool）」核心架構與填充組整合
 > **建議執行模式**：`/teamwork` 或 `/swarm`（同時跨資料模型、工具列 UI、填充引擎演算法、四語系與測試）
-> **目標**：解決左側工具列 27 個扁平按鈕過多、套索填色藏在上方選項列、油漆桶與自動／智能填充分散的問題；建立如 Clip Studio Paint 般的雙層「主工具分類 → 輔助工具組（Sub Tool）」架構，並完整落地「填充」工具組與全新「間隙填充筆」。
+> **目標**：解決左側工具列 27 個扁平按鈕過多、套索填色藏在上方選項列、油漆桶與自動／智能填充分散的問題；建立雙層「主工具分類 → 輔助工具組（Sub Tool）」架構，並完整落地「填充」工具組與全新「間隙填充筆」。
 
 #### 任務清單
 - [x] **2.1 建立「主工具分類（Tool Category）→ 輔助工具組（Sub Tool）」資料模型與狀態持久化**
   - 在 `apps/client/src/components/workspace/toolCatalog.tsx`（及獨立 `subToolStore.ts`）定義主分類與對應子工具清單。
   - 每個主分類記憶「上次使用的子工具」；每個子工具記憶獨立參數預設（容差、參照層、消除鋸齒、筆刷尺寸、擴張像素等）並持久化至 `localStorage`。
-  - 支援快捷鍵行為：按下主分類快捷鍵切回該分類上次子工具；在已啟用狀態下重複按同一快捷鍵可循環切換該分類內子工具（CSP 肌肉記憶）。
+  - 支援快捷鍵行為：按下主分類快捷鍵切回該分類上次子工具；在已啟用狀態下重複按同一快捷鍵可循環切換該分類內子工具。
 - [x] **2.2 精簡左側 `ToolRail` 並整合「工具組（Sub Tool）」選擇面板**
   - 左側 `ToolRail.tsx` 改為精簡的 ~10–11 個主分類圖示（可保留「經典展開模式」切換選項降低老用戶適應門檻）。
   - 筆刷／工具集面板（`BrushToolset.tsx` 或統一的 `SubToolPanel.tsx`）隨左側選中的主分類自動切換顯示對應的「工具組」清單（例如點選「填充」主圖示時，右側／側邊直接出現完整的填充工具組列表；點選「筆刷」時維持現有筆刷組與預覽體驗）。
   - 同步適配平板／手機端浮動工具島（`TouchCanvasChrome.tsx`）。
-- [x] **2.3 完整整合「填充（Fill）」工具組（對齊 CSP 截圖）**
+- [x] **2.3 完整整合「填充（Fill）」工具組**
   1. **油漆桶 — 參照其他圖層**：`bucket` 模式，預設 `bucketReference = 'all'`。
   2. **油漆桶 — 僅參照編輯圖層**：`bucket` 模式，預設 `bucketReference = 'current'`（亦支援指定參照層）。
   3. **圍住塗抹（Close and Fill）**：整合原本獨立的 `smart_fill`（`computeSmartEncloseFillMask`），可直接在填充工具組中點選。
@@ -135,17 +135,17 @@
 
 ### Phase 4：繪師高頻輔助面板（子視圖 Sub View、歷史色票／混色盤、桌面快顯輪盤）
 > **建議執行模式**：`/teamwork`
-> **目標**：補齊從 CSP / Krita / Procreate 轉移而來的繪師最常想念的三大日常效率面板，大幅減少視線與游標在畫布與面板間來回奔波的距離。
+> **目標**：提供參考圖子視圖、色彩工作室與桌面快顯輪盤，減少視線與游標在畫布與面板間往返。
 
 #### 任務清單
-- [x] **4.1 獨立「子視圖 / 參考圖面板（CSP Sub View）」**
+- [x] **4.1 獨立「子視圖／參考圖面板（Sub View）」**
   - 新增可停靠於 Dock 系統（`DockSystem.tsx` / `dockStore.ts`）或浮動的 `SubViewPanel.tsx`（含 `subViewMath.ts`、`subViewStore.ts`、`Ctrl+Shift+R` 快捷鍵）。
   - 支援本機多圖載入（拖曳、選檔、剪貼簿貼上）、圖片切換箭頭、獨立縮放／平移／水平翻轉／旋轉，以及「游標移入自動切換吸色滴管」直接取色至主畫布前景色。
   - 資料僅存於本機（IndexedDB `lumina_subview_v1` + 記憶體回退），不佔用多人房間頻寬。
 - [x] **4.2 色彩歷史紀錄（Color History）與調色混色盤（Mixing Pad）**
   - 在 `ColorWheelStudio.tsx` 擴充「最近使用顏色」自動歷史列（隨落筆／填色／形狀／向量／吸色去重記錄並持久化至本機，支援固定常用色票組與匯入／匯出 `.aco` v1+v2 / `.gpl`）。
   - 新增可選分頁「迷你混色盤（Mixing Pad）」（`ColorMixingPad.tsx` + `mixingPadEngine.ts`）：一塊輕量本機混色畫布，支援上色／揉色混色／清除／重設預設色點與即時吸取回主畫布前景色。
-- [x] **4.3 桌面端快顯輪盤（Krita Pop-up Palette）**
+- [x] **4.3 桌面端快顯輪盤（Pop-up Palette）**
   - 延伸現有 `TouchRadialMenu.tsx` 概念，新增桌面端 `DesktopPopupPalette.tsx`（含 `popupPaletteMath.ts` 邊界防裁切定位），透過滑鼠右鍵／數位筆側鍵／自訂快捷鍵（預設 `Alt+Q`）於游標位置喚出「中央 HSV 色環＋內環最近色票＋外環常用筆刷與常用子工具」三層環形輪盤，支援長按鬆開或點選即關閉。
   - 於設定視窗一般設定提供開關與觸發方式自訂（`right-click` / `pen-side-button` / `shortcut-only`），避免與現有右鍵選單衝突。
 
@@ -162,10 +162,10 @@
 
 ### Phase 5：快速形狀（QuickShape）、操控變形（Puppet Warp）與四方連續平鋪（Wrap-Around）
 > **建議執行模式**：`/teamwork` 或 `/swarm`（三個功能各自核心演算法獨立，非常適合並行開發再整合）
-> **目標**：補齊 Procreate、CSP 4.0 / PS、Krita 三大招牌創作利器，強化速寫、修形與無縫材質創作體驗。
+> **目標**：以快速形狀輔助速寫、以操控變形修整造型，並以四方連續平鋪製作無縫材質。
 
 #### 任務清單
-- [x] **5.1 Procreate 風格快速形狀（QuickShape）**
+- [x] **5.1 快速形狀（QuickShape）**
   - 在 `StrokePipeline.ts` / `useBrushTool.ts` 加入收筆停頓偵測（可於設定自訂延遲 ms 與開關）。
   - 依筆劃幾何特徵自動辨識並吸附為：直線、圓弧、圓形／橢圓、矩形／四邊形、三角形；按住不放拖曳可即時調整角度／半徑／端點，支援單步復原。
 - [x] **5.2 操控變形（Puppet Warp）**
@@ -181,14 +181,14 @@
 
 #### 交接紀錄
 - 狀態：`已完成`
-- 完成 Commit：`23bc416`（5.1 Procreate 風格快速形狀 QuickShape 幾何引擎、設定持久化、停筆吸附拖曳與多人預覽協定）、`186d347`（5.2 ARAP 操控變形 `PuppetWarpEngine.ts` / `PuppetWarpOverlay.tsx`、變形工具列整合與 `Ctrl+Alt+P` 快捷鍵）、`abcd974`（5.3 四方連續平鋪 `wrapAround.ts`、3×3 即時檢視、跨邊界環繞工具繪製與零衝突 `Alt+W` 快捷鍵）、`7b3351b`（Phase 5 單元測試、四語系覆蓋率強化與隔離式單機／雙人 Electron 實測腳本）
+- 完成 Commit：`23bc416`（5.1 快速形狀 QuickShape 幾何引擎、設定持久化、停筆吸附拖曳與多人預覽協定）、`186d347`（5.2 ARAP 操控變形 `PuppetWarpEngine.ts` / `PuppetWarpOverlay.tsx`、變形工具列整合與 `Ctrl+Alt+P` 快捷鍵）、`abcd974`（5.3 四方連續平鋪 `wrapAround.ts`、3×3 即時檢視、跨邊界環繞工具繪製與零衝突 `Alt+W` 快捷鍵）、`7b3351b`（Phase 5 單元測試、四語系覆蓋率強化與隔離式單機／雙人 Electron 實測腳本）
 - 備註：2026-11-26 完成全套驗證：`ui-logic.check.ts`（含 QuickShape 7 種形狀＋負向測試／調整／設定、Puppet Warp 網格／ARAP／分離島／零黑邊預乘雙線性光柵化、Wrap-Around Modulo 瓦片／環形填色與 94 組預設快捷鍵零衝突）、`i18n-coverage.check.ts`（4 語系 1,985 鍵全對齊）、`pnpm --filter @atelier/shared build`、`pnpm --filter @atelier/client build`、`pnpm --filter @atelier/client build:electron`、`pnpm --filter @atelier/server test`（17 階段全過）；隔離式 Electron 單機與 `PORT=0` 雙人實測腳本 `apps/client/scripts/phase5-tools-electron-smoke.check.cjs` 全數通過（驗證 QuickShape 設定／直線拖曳調整／圓形吸附／單步 `Ctrl+Z`、Puppet Warp `Ctrl+Alt+P`／2 釘點拖曳＋旋轉權重／確認與 `Ctrl+Z`、Wrap-Around `Alt+W`／跨邊界筆劃與 `Ctrl+Z`，以及雙獨立 Electron 畫友連線時畫友 B 即時收到 1,720 px Puppet Warp 變形與左右各 696 px Wrap-Around 跨邊界筆劃及復原同步，全程 0 頁錯）。
 
 ---
 
 ### Phase 6：非破壞性調整圖層（Adjustment / Correction Layers）完整落地
 > **建議執行模式**：`/teamwork` 或 `/swarm`（跨 `packages/shared`、Pixi/WebGL 合成管線、`LayerPanel`、伺服端儲存、`.lumina` / `.psd` 讀寫）
-> **目標**：正式啟用 `LayerType = 'adjustment'`，提供如 PS / CSP / Krita 般的即時非破壞性調色工作流。
+> **目標**：正式啟用 `LayerType = 'adjustment'`，提供即時預覽的非破壞性調色流程。
 
 #### 任務清單
 - [x] **6.1 共享型別與前後端持久化支援**
@@ -217,7 +217,7 @@
 #### 交接紀錄
 - 狀態：`已完成`
 - 完成 Commit：`03cb9ea`（6.1 shared 調整圖層模型、正規化、6 種像素運算、作用範圍解析與 GLSL）、`599f843`（6.1 伺服端／離線／`.lumina`／時光膠囊持久化、驗證與像素寫入防護，伺服端第 18 階段測試）、`480a5d9`（6.2 CPU 匯出合成：根層／剪裁／群組範圍、蒙版與不透明度，分享預覽）、`56e1988`（6.3 `.psd` 調整圖層讀寫 `psdAdjustmentMapping.ts`）、`1284678`（6.2 `LayerManager` 即時合成 `AdjustmentFilter`、範圍紋理快取與預覽 API）、`0dbb1f8`（6.3 調整參數視窗、建立／單步復原流程與像素工具防護）、`f27ecbe`（6.3 圖層面板入口、種類圖示、上方「圖層」選單與說明中心）、`4b402b8`（Phase 6 隔離式單機／雙人 Electron 實測腳本）
-- 合成規則（實作與匯出一致）：調整圖層對其位置以下的已合成畫面生效，係數 = 有效不透明度 × 自身蒙版 × 群組蒙版；勾選「剪裁到下方」時只作用於剪裁群組（基底＋其間被剪裁圖層），位於群組內時只作用於同群組、位於其下的圖層（以範圍單獨合成後的差值加回，與 Photoshop 正常群組／剪裁群組在一般混合下一致）；未剪裁的調整圖層作為剪裁基底時視為「白色 × 自身蒙版」。即時畫面用 `blendRequired` 濾鏡（`blendMode = none`、`resolution = inherit`），剪裁／群組範圍用依相依指紋快取的畫布空間紋理（超過 16.7 MP 會降解析度）。
+- 合成規則（實作與匯出一致）：調整圖層對其位置以下的已合成畫面生效，係數 = 有效不透明度 × 自身蒙版 × 群組蒙版；勾選「剪裁到下方」時只作用於剪裁群組（基底＋其間被剪裁圖層），位於群組內時只作用於同群組、位於其下的圖層（以範圍單獨合成後的差值加回）；未剪裁的調整圖層作為剪裁基底時視為「白色 × 自身蒙版」。即時畫面用 `blendRequired` 濾鏡（`blendMode = none`、`resolution = inherit`），剪裁／群組範圍用依相依指紋快取的畫布空間紋理（超過 16.7 MP 會降解析度）。
 - 備註：2026-11-26 完成全套驗證：`pnpm --filter @atelier/shared build`、`pnpm --filter @atelier/client build`、`pnpm --filter @atelier/client build:electron`、`pnpm --filter @atelier/server test`（18 階段全過，含新增第 18 階段調整圖層 REST／Socket／像素寫入防護）、`ui-logic.check.ts`（新增 7 個 Phase 6 區段：6 種像素運算與正規化、持久化、匯出合成、PSD 對應與 ag-psd 真實位元組往返、即時檢視快取、編輯流程、選單與說明）、`i18n-coverage.check.ts`（4 語系 2,037 鍵全對齊）；隔離式 Electron 實測 `apps/client/scripts/phase6-adjustment-electron-smoke.check.cjs` 全數通過（單機：HSL 即時預覽且底層位元組不變、調整圖層下方筆刷即時反映、雙擊改參數＋單步 `Ctrl+Z`／重做、剪裁曲線保留紙色、蒙版局部、群組隔離、匯出 PNG 與即時畫面最大差 0；`PORT=0` 雙人：畫友 B 即時收到建立、改參數與復原，全程 0 頁錯）。另以臨時 GPU 健全性腳本確認螢幕與合成讀回在根層／剪裁／50% 不透明度／群組範圍下皆與 CPU 公式一致。
 - 已知限制：分享預覽卡片略過群組範圍的調整圖層（近似效果）；剪裁與群組範圍在成員使用非一般混合模式時為近似；`.psd` 依色域分段的色相／飽和度、雜訊漸層、鉛筆曲線與其他 PS 調整類型只做提示或部分轉換；Codex 額度中途用盡時 6.2／PSD 由主代理接手實作。
 
@@ -225,7 +225,7 @@
 
 ### Phase 7：自動動作／巨集（Auto Actions）與文字排版引擎深化
 > **建議執行模式**：`/teamwork`
-> **目標**：為高產插畫／漫畫創作者提供批次自動化流程（CSP / PS Auto Actions），同時將文字工具升級至可應付商業嵌字與封面排版的水準（對齊 Krita 5.3 / CSP）。
+> **目標**：為高產插畫與漫畫創作者提供自動動作、巨集與批次執行，並擴充文字工具以支援商業嵌字與封面排版。
 
 #### 任務清單
 - [x] **7.1 自動動作／巨集系統（Auto Actions）**

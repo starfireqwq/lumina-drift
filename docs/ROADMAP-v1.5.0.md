@@ -12,7 +12,7 @@
 
 | 階段 | 優先級 | 主題 | 對應版本目標 | 建議執行模式 | 狀態 | 最後更新 / Commit |
 | :--- | :---: | :--- | :---: | :---: | :---: | :--- |
-| **Phase 1** | **P0-A** | CSP 圖層／資料夾面板標籤色、草稿染色與「用紙」底色系統（單機完整＋多人雙軌） | `v1.5.0-alpha.1` | 單聊天室 | `已完成` | 2026-11-27 / `4f91d70`, `336ad90` |
+| **Phase 1** | **P0-A** | 圖層／資料夾面板標籤色、草稿染色與「用紙」底色系統（單機完整＋多人雙軌） | `v1.5.0-alpha.1` | 單聊天室 | `已完成` | 2026-11-27 / `4f91d70`, `336ad90` |
 | **Phase 2** | **P0-B** | 尺規系統 v2（集中線／放射狀尺規、曲線／貝茲特殊尺規、圖層綁定尺規與透視空間網格） | `v1.5.0-alpha.2` | 單聊天室 或 `/teamwork` | `已完成` | 2026-11-27 / `e5e0ce5`, `292f54d` |
 | **Phase 2.5** | **工作區增強** | 懸浮視窗可伸縮圖標小球／膠囊 Dock（單視窗縮球、多視窗自動拉長膠囊、橫直切換、點擊展開切換、拖出拆球與磁吸合併） | `v1.5.0-alpha.3` | 單聊天室 | `已完成` | 2026-11-27 / `1eb83fd`, `112e793` |
 | **Phase 3** | **P0-C** | 筆刷引擎 v3（雙筆刷、色彩動態、濕邊／顏料混色、多筆尖輪播與 `.sut`/`.brushset` 深度還原） | `v1.5.0-beta.1` | `/teamwork` | `已完成` | 2026-11-27 / `a1c2283`, `e140c1a` |
@@ -35,14 +35,14 @@
 
 ## 三、分階段詳細規劃
 
-### Phase 1（P0-A）：CSP 圖層／資料夾面板標籤色、草稿染色與「用紙」底色系統
+### Phase 1（P0-A）：圖層／資料夾面板標籤色、草稿染色與「用紙」底色系統
 > **建議執行模式**：單聊天室（跨 `packages/shared`、`apps/server`、`apps/client` 共享 `LayerMeta` 與 Socket 協定，循序拆單給 Codex CLI 實作與審查最穩）
-> **目標**：完整復刻 Clip Studio Paint 高頻圖層視覺管理與底色工作流，並在多人繪茶房間提供不互相干擾的「雙軌制」體驗。
+> **目標**：提供圖層與資料夾標籤色、草稿染色與畫布用紙底色，並在多人繪茶房間提供不互相干擾的「雙軌制」體驗。
 
 #### 任務清單
 - [x] **1.1 共享型別與 Metadata 驗證（`@atelier/shared`）**
   - 擴充 `LayerMeta`：`paletteColor?: string | null`（面板標籤色 hex）、`layerColor?: { enabled: boolean; mainColor: string; subColor?: string } | null`（非破壞性草稿染色主色／副色）。
-  - 定義 CSP 經典 8 組預設標籤色常數、色碼正規化與 `sanitizeLayerMetaForType` 驗證白名單，確保 `paletteColor` 與 `layerColor` 可安全用於 `raster` / `vector` / `group` / `text` 等一般圖層與資料夾（同時維持現有 32KB meta 上限與相容性）。
+  - 定義 8 組預設標籤色常數、色碼正規化與 `sanitizeLayerMetaForType` 驗證白名單，確保 `paletteColor` 與 `layerColor` 可安全用於 `raster` / `vector` / `group` / `text` 等一般圖層與資料夾（同時維持現有 32KB meta 上限與相容性）。
   - 新增純函式工具：計算有效面板標籤色（含資料夾繼承規則、多人本地覆寫與繪師色模式）、計算圖層／資料夾有效草稿染色設定，以及 2D 像素染色函式（供匯出合成與伺服器縮圖／預覽共用）。
 - [x] **1.2 後端畫布底色即時廣播與 Metadata 驗證（`@atelier/server`）**
   - 確認 `PATCH /api/canvases/:id` 更新 `bgColor` 時進行 hex 驗證，並在更新成功後向房間 `canvas_<id>` 廣播 `canvas_updated`（含 `canvasId`、`bgColor`、`title` 等欄位），讓多人房間內成員即時同步房主調整的「用紙」顏色。
@@ -54,10 +54,10 @@
   - `layerComposite.ts` / `ExportEngine.ts`：匯出合成時套用同步啟用的 `layerColor`（及資料夾繼承染色），並遵循用紙可見狀態。
 - [x] **1.4 圖層面板 UI、單機／多人雙軌狀態與四語系（`@atelier/client` UI 層）**
   - **面板標籤色（Palette Color）**：
-    - 圖層面板頂部控制列新增 CSP 風格「標籤色下拉選單」（無色 + 8 組預設色 + 自訂色選擇器）；左側眼睛與核取框區塊依有效標籤色整條上色（與截圖視覺一致），資料夾設定後子圖層自動繼承（仍可個別覆寫）。
+    - 圖層面板頂部控制列新增 「標籤色下拉選單」（無色 + 8 組預設色 + 自訂色選擇器）；左側眼睛與核取框區塊依有效標籤色整條上色，資料夾設定後子圖層自動繼承（仍可個別覆寫）。
     - 多人模式雙軌：擁有者／房主可設定「共用標籤色（同步全房）」；任何成員皆可透過本地覆寫設定「我的分類色（存 `localStorage`，不干擾隊友）」，並在面板提供檢視模式切換（「共用色 / 個人色 / 依繪師代表色」）。
   - **草稿染色（Layer Color）**：
-    - 圖層面板工具列新增 CSP 風格「變更圖層顏色（藍白雙框）」切換鍵＋主／副色快速選擇彈窗。
+    - 圖層面板工具列新增 「變更圖層顏色（藍白雙框）」切換鍵＋主／副色快速選擇彈窗。
     - 單機模式直接寫入 `layer.meta.layerColor`；多人模式預設切換「本地預覽染色（不干擾隊友，任何可讀圖層／資料夾皆可使用）」，擁有者／房主可一鍵「同步染色給全房」。
   - **底部「用紙（Paper）」列**：
     - 圖層清單最底部固定顯示「用紙」列（眼睛按鈕切換透明底預覽＋色塊點擊選擇底色）。
@@ -95,9 +95,9 @@
 - [x] **2.1 集中線／放射狀尺規（Radial Line）與特殊曲線／貝茲尺規**
   - `@atelier/shared`：`packages/shared/src/ruler/ruler-math.ts` 新增 `radial_line` 與 `curve` 模式、`snapRadialLinePoint`（穿過焦點與落筆點之射線精準投影）、`createDefaultCurveRuler`／`evaluateCurveSegment`／`sampleCurveRulerPoints`／`snapCurveRulerPoint`（支援三次貝茲、二次曲線、Catmull-Rom 樣條與閉合路徑，精準細化吸附）。
   - `@atelier/client`：`RulerOverlay.tsx` 提供集中線放射導引、中心留白參考圓與拖曳手柄，以及貝茲曲線錨點與切線控制柄畫布互動；`RulerControlsModal.tsx` 補齊射線數／留白半徑／曲線類型／閉合／增刪節點控制。
-- [x] **2.2 CSP 式圖層綁定尺規（Ruler-on-Layer）與顯示範圍（全圖層／同資料夾／僅指定圖層）**
+- [x] **2.2 圖層綁定尺規（Ruler-on-Layer）與顯示範圍（全圖層／同資料夾／僅指定圖層）**
   - `@atelier/shared`：新增 `packages/shared/src/ruler/layer-ruler.ts`，擴充 `LayerMeta.ruler` 與 `sanitizeLayerMetaForType` 白名單驗證，提供 `normalizeLayerRulerMeta`、`isLayerRulerEffectiveForLayer` 與 `resolveActiveLayerRuler`（支援 `all_layers` / `same_folder` / `target_layer`、資料夾繼承與優先順序）。
-  - `@atelier/client`：`RulerManager.ts` 實作 `syncLayerContext`、`clearDetachedMode` 與 `commitBoundLayerRuler`（支援多人房間他人圖層唯讀吸附保護）；`LayerPanel.tsx` 新增 CSP 風格三角尺徽章（點擊快速啟停／雙擊開啟設定）與右鍵選單；`CanvasWorkspace.tsx` 串接單機與多人同步。
+  - `@atelier/client`：`RulerManager.ts` 實作 `syncLayerContext`、`clearDetachedMode` 與 `commitBoundLayerRuler`（支援多人房間他人圖層唯讀吸附保護）；`LayerPanel.tsx` 新增 三角尺形的圖層尺規徽章（點擊快速啟停／雙擊開啟設定）與右鍵選單；`CanvasWorkspace.tsx` 串接單機與多人同步。
 - [x] **2.3 透視空間網格（XY / XZ / YZ 輔助網格與間距控制）**
   - 嚴格排除任何 3D 基礎幾何或 3D 人偶，於 `ruler-math.ts` 實作純 2D 透視空間網格 `computePerspectiveGridLines`（1/2/3 點透視、`xy`/`xz`/`yz` 三平面獨立開關、畫布邊界裁剪、間距與不透明度控制），並於 `RulerOverlay.tsx` 提供可拖曳網格基準點（Grid Origin）與分色參考線渲染。
 - [x] **2.4 尺規互動控制點優化、四語系與測試驗證**
@@ -114,7 +114,7 @@
   - `i18n-coverage.check.ts`：通過（四語系各 2308 keys 100% 齊全）。
   - `ui-logic.check.ts`：通過（含 `apps/client/scripts/v15-phase2-rulers.checks.ts` 引擎與圖層綁定／唯讀／轉綁斷言）。
   - `pnpm --filter @atelier/client build:electron`：通過。
-  - 隔離式 Electron 煙霧測試 `node apps/client/scripts/v15-phase2-rulers-electron-smoke.check.cjs`：通過（`0 console errors, 0 page errors`；實測單機集中線／曲線增節點與吸附／2D 透視 XY·XZ·YZ 網格／CSP 圖層綁定與範圍切換＋徽章啟停，以及雙人房間圖層尺規即時 Socket.IO 同步）。
+  - 隔離式 Electron 煙霧測試 `node apps/client/scripts/v15-phase2-rulers-electron-smoke.check.cjs`：通過（`0 console errors, 0 page errors`；實測單機集中線／曲線增節點與吸附／2D 透視 XY·XZ·YZ 網格／尺規圖層綁定與顯示範圍切換＋徽章啟停，以及雙人房間圖層尺規即時 Socket.IO 同步）。
 - **下一階段接續點**：已穿插完成「Phase 2.5 工作區增強｜懸浮視窗可伸縮圖標小球／膠囊 Dock」，後續接續 Phase 3（P0-C：筆刷引擎 v3）。
 
 ---
