@@ -92,7 +92,7 @@ export class DynamicStabilizer {
     return this.level;
   }
 
-  /** Browser pointer reports may arrive once per display frame rather than at tablet rate. */
+  /** Enables the fixed minimum position time constant for mouse and touch. */
   public setLowRateInput(enabled: boolean) {
     this.lowRateInput = enabled;
   }
@@ -213,7 +213,7 @@ export class DynamicStabilizer {
       tau += (upperTau - tau) * this.levelFraction;
     }
     if (this.lowRateInput && !settling) {
-      tau = Math.max(tau, Math.min(dt, 1000 / 60) * (0.75 + this.level * 0.3));
+      tau = Math.max(tau, (1000 / 60) * (0.75 + this.level * 0.3));
     }
     const a = 1 - Math.exp(-dt / Math.max(0.5, tau));
     if (this.secondStageWeight === 0) {

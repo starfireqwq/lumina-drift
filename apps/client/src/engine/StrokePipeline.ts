@@ -32,10 +32,6 @@ const maxFrameDabFloats = 500 * FLOATS_PER_DAB;
 type SimulatedLeadOut = { simulatedLeadOutCanvasPx: number; releasePressure: number };
 type PipelineFinishingPlan = StrokeFinishingPlan & { simulatedLeadOut?: SimulatedLeadOut };
 
-const isDesktopInput = () => typeof window !== 'undefined' && Boolean(
-  (window as { atelierDesktop?: { isElectron?: boolean } }).atelierDesktop?.isElectron,
-);
-
 type StrokePoint = { x: number; y: number; pressure: number };
 
 export interface StrokeCommitData {
@@ -171,19 +167,21 @@ export class StrokePipeline {
 
   /**
    * Draws up to two getPredictedEvents() samples ahead of the latest real contact sample.
-   * Skipped for erasers, strong stabilizers, ruler snapping and wrap-around painting, where the
-   * committed stroke does not follow the raw pointer.
+   * Skipped for erasers, stabilized mouse/touch input, strong pen stabilization, ruler snapping
+   * and wrap-around painting, where the committed stroke does not follow the raw pointer.
    */
   private updatePrediction(event: PointerEvent, motion: TabletMotion) {
     const overlay = this.predictedOverlay;
     if (!overlay) return;
     const props = this.strokeProps;
+    const stabilizerLevel = props?.stabilizerLevel ?? 0;
+    const predictionLevelLimit = this.tabletStroke?.isPen ? MAX_PREDICTION_STABILIZER_LEVEL : 0;
     const last = motion.runs.at(-1)?.at(-1);
     const ruler = RulerManager.getInstance().state;
     const rulerSnaps = props?.snapToRuler !== false && ruler.mode !== 'off' && ruler.mode !== 'symmetry' &&
       ruler.boundSource?.enabled !== false;
     if (!last || motion.lifted || !props || props.isEraser || this.eraserProps || this.strokeWrapAroundEnabled ||
-        (props.stabilizerLevel ?? 0) > MAX_PREDICTION_STABILIZER_LEVEL || rulerSnaps || !getPredictedStrokeEnabled()) {
+        stabilizerLevel > predictionLevelLimit || rulerSnaps || !getPredictedStrokeEnabled()) {
       overlay.clear();
       return;
     }
@@ -646,9 +644,9 @@ export class StrokePipeline {
       eraserMode: this.eraserProps?.eraserMode,
       opacity: props.opacity,
       stabilizerLevel: props.stabilizerLevel,
-      // Pen points already pass through the stabilizer. A midpoint spline would add half a packet of lag.
-      followSamples: tablet.isPen || (props.stabilizerLevel === 0 && isDesktopInput() && initial.pointerType !== 'touch'),
-      lowRateInput: !tablet.isPen && !tablet.hasNativeMotion && !isDesktopInput(),
+      // Pen and raw strokes reach the latest sample without a half-packet of spline lag.
+      followSamples: tablet.isPen || props.stabilizerLevel === 0,
+      lowRateInput: !tablet.isPen,
       scatter: props.scatter,
       pressureCurve: tablet.curve ?? props.pressureCurve,
       colorMixing: props.colorMixing,

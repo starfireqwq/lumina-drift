@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
 import { DynamicStabilizer, evaluatePressureCurve } from '@atelier/shared';
 import { TabletStroke, type TabletPoint } from '../src/engine/tabletInput.ts';
 import {
@@ -18,6 +18,7 @@ import {
   updateSimulatedPressureSettings,
 } from '../src/engine/inputPreferences.ts';
 import { StrokePipeline } from '../src/engine/StrokePipeline.ts';
+import type { PredictedStrokeOverlay } from '../src/engine/predictedStroke.ts';
 import { FLOATS_PER_DAB, StrokeWorkerEngine } from '../src/workers/stroke.worker.ts';
 
 function makePoint(overrides: Partial<TabletPoint> = {}): TabletPoint {
@@ -961,5 +962,129 @@ test('high stabilizer (8-10) preserves constant-pressure round tips, mouse 0.5 s
       `drop-then-flat 0.24 stab=${stab} got ${sizesFlat[sizesFlat.length - 1]}`
     );
     assert.equal(sizesFlat.filter((s) => s < 1.6).length, 0);
+  }
+});
+
+function mockDesktop(t: TestContext, isElectron: boolean) {
+  const originalWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: { atelierDesktop: { isElectron } } });
+  t.after(() => {
+    if (originalWindow) Object.defineProperty(globalThis, 'window', originalWindow);
+    else Reflect.deleteProperty(globalThis, 'window');
+  });
+}
+
+const nonPenSampleRates = [
+  { pointerType: 'mouse', label: '60 Hz', dt: 1000 / 60, batchSize: 1 },
+  { pointerType: 'mouse', label: '125 Hz', dt: 8, batchSize: 1 },
+  { pointerType: 'mouse', label: '500 Hz', dt: 2, batchSize: 1 },
+  { pointerType: 'touch', label: '60 Hz', dt: 1000 / 60, batchSize: 1 },
+  { pointerType: 'touch', label: '120 Hz', dt: 1000 / 120, batchSize: 1 },
+  { pointerType: 'touch', label: 'coalesced 3 ms', dt: 3, batchSize: 5 },
+] as const;
+
+function replayWobble(rate: (typeof nonPenSampleRates)[number], level: number) {
+  const { pipeline, stampedDabs, brushProps } = createPipelineFixture(level, 12);
+  brushProps.spacing = 0.02;
+  const duration = 1200;
+  const centerY = 100;
+  const amplitude = 8;
+  const xAt = (elapsed: number) => 100 + elapsed * 0.6;
+  const pointAt = (elapsed: number, type: string) => ({
+    ...makePoint({
+      pointerType: rate.pointerType,
+      clientX: xAt(elapsed),
+      clientY: centerY + amplitude * Math.sin(2 * Math.PI * elapsed / 100),
+      timeStamp: 1000 + elapsed,
+      buttons: type === 'pointerup' ? 0 : 1,
+      pressure: type === 'pointerup' ? 0 : 0.5,
+    }),
+    type,
+  }) as PointerEvent;
+
+  pipeline.handlePointerDown(pointAt(0, 'pointerdown'));
+  let maxLiveError = 0;
+  const sampleCount = Math.round(duration / rate.dt);
+  for (let i = 1; i <= sampleCount; i += rate.batchSize) {
+    const batch = Array.from({ length: rate.batchSize }, (_, j) => pointAt((i + j) * rate.dt, 'pointermove'));
+    const last = batch.at(-1)!;
+    const event = rate.batchSize === 1 ? last : { ...last, isTrusted: true, getCoalescedEvents: () => batch };
+    pipeline.handlePointerMove(event);
+    pipeline.renderFrame();
+    const tip = stampedDabs.at(-1)!;
+    maxLiveError = Math.max(maxLiveError, Math.hypot(tip.x - last.clientX, tip.y - last.clientY));
+  }
+
+  const liveTipIndex = stampedDabs.length - 1;
+  const lift = { ...pointAt(duration, 'pointerup'), timeStamp: 1000 + duration + rate.dt };
+  pipeline.handlePointerUp(lift);
+  const tail = stampedDabs.slice(liveTipIndex);
+  const tip = tail.at(-1)!;
+  const label = `${rate.pointerType} ${rate.label} L${level}`;
+  assert.ok(Math.hypot(tip.x - lift.clientX, tip.y - lift.clientY) < 1, `${label} reaches lift point`);
+  if (level > 0) assert.ok(tail.length > 1, `${label} settles on pointerup`);
+  for (let i = 1; i < tail.length; i++) {
+    assert.ok(tail[i].x <= lift.clientX + 0.001, `${label} settles without overshooting`);
+    assert.ok(Math.hypot(tail[i].x - tail[i - 1].x, tail[i].y - tail[i - 1].y) < 1, `${label} has no tail gap`);
+  }
+
+  // Measure six full wobble cycles after the filter has warmed up, before pointerup changes the path.
+  const steady = stampedDabs.filter(dab => dab.x >= xAt(300) && dab.x < xAt(900));
+  const rms = Math.sqrt(steady.reduce((sum, dab) => sum + (dab.y - centerY) ** 2, 0) / steady.length);
+  return { maxLiveError, wobbleRatio: rms / (amplitude / Math.SQRT2) };
+}
+
+for (const isElectron of [false, true]) {
+  test(`mouse and touch stabilization across sample rates (${isElectron ? 'Electron' : 'browser'})`, (t) => {
+    mockDesktop(t, isElectron);
+    for (const rate of nonPenSampleRates) {
+      const { maxLiveError } = replayWobble(rate, 0);
+      assert.ok(maxLiveError < 1, `${rate.pointerType} ${rate.label} L0 follows the sample within one dab (${maxLiveError}px)`);
+    }
+
+    for (const { level, maxRatio, maxSpread } of [
+      { level: 3, maxRatio: 0.65, maxSpread: 0.12 },
+      { level: 6, maxRatio: 0.25, maxSpread: 0.04 },
+      { level: 10, maxRatio: 0.15, maxSpread: 0.025 },
+    ]) {
+      const ratios = nonPenSampleRates.map(rate => {
+        const { wobbleRatio } = replayWobble(rate, level);
+        assert.ok(wobbleRatio < maxRatio, `${rate.pointerType} ${rate.label} L${level} wobble ratio ${wobbleRatio}`);
+        return wobbleRatio;
+      });
+      assert.ok(Math.max(...ratios) - Math.min(...ratios) < maxSpread, `L${level} rates have comparable wobble ratios (${ratios.join(', ')})`);
+    }
+  });
+}
+
+test('Electron pen keeps low-latency samples and its existing prediction threshold', (t) => {
+  mockDesktop(t, true);
+  for (const [pointerType, level, expectedOverlay] of [
+    ['mouse', 0, 'show'], ['mouse', 3, 'clear'],
+    ['touch', 0, 'show'], ['touch', 3, 'clear'],
+    ['pen', 3, 'show'], ['pen', 4, 'clear'],
+  ] as const) {
+    const { pipeline, stampedDabs, brushProps } = createPipelineFixture(level);
+    Object.assign(brushProps, { brushType: 'pen', spacing: 0.02, minSize: 0 });
+    const calls: string[] = [];
+    pipeline.setPredictedOverlay({
+      show: () => { calls.push('show'); },
+      clear: () => { calls.push('clear'); },
+    } as PredictedStrokeOverlay);
+    const start = makePoint({ pointerType, pressure: 0.7 });
+    const move = makePoint({ pointerType, clientX: 160, timeStamp: 1016, pressure: 0.7 });
+    pipeline.handlePointerDown({ ...start, type: 'pointerdown' } as PointerEvent);
+    pipeline.handlePointerMove({
+      ...move,
+      type: 'pointermove',
+      getPredictedEvents: () => [{ clientX: 174, clientY: move.clientY, timeStamp: 1024 }],
+    } as PointerEvent);
+    const liveOverlay = calls.at(-1);
+    pipeline.renderFrame();
+    const liveLag = move.clientX - stampedDabs.at(-1)!.x;
+    pipeline.handlePointerUp({ ...move, type: 'pointerup', buttons: 0, pressure: 0 } as PointerEvent);
+
+    assert.equal(liveOverlay, expectedOverlay, `${pointerType} L${level} prediction`);
+    if (pointerType === 'pen') assert.ok(liveLag >= 0 && liveLag < 10, `pen L${level} live lag ${liveLag}px`);
   }
 });
