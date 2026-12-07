@@ -57,14 +57,15 @@ export function timeLapseCropRect(width: number, height: number, crop: TimeLapse
 }
 
 /**
- * How many operations should have played `elapsedMs` into a paced replay of `targetSec`; the last
- * operation lands right at the target so the whole drawing fits the length.
+ * How many operations should have played `elapsedMs` into a paced replay of `targetSec`. The first
+ * operation shows at once and the last one lands right at the target, the rest evenly between, so the
+ * replay part of the video lasts the chosen length even when the drawing has only a few operations.
  */
 export function pacedOpTarget(totalOps: number, elapsedMs: number, targetSec: number): number {
   if (totalOps <= 0) return 0;
-  if (!(targetSec > 0)) return totalOps;
+  if (!(targetSec > 0) || totalOps === 1) return totalOps;
   const t = Math.max(0, Math.min(1, elapsedMs / (targetSec * 1000)));
-  return Math.min(totalOps, Math.max(1, Math.ceil(totalOps * t)));
+  return Math.min(totalOps, 1 + Math.floor(t * (totalOps - 1)));
 }
 
 /** Milliseconds the recorder keeps the final picture (a short tail even at 0 s so the last frame lands) */

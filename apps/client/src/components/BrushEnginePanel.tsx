@@ -290,11 +290,13 @@ export const BrushEnginePanel: React.FC<BrushEnginePanelProps> = React.memo(({ b
                 onClick={() => patchChannel('flow', { pressure: !dyn.flow?.pressure })}
               />
               <Pill
+                testId="dyn-flow-tilt"
                 active={Boolean(dyn.flow?.tilt)}
                 label={t.studio.dynTilt}
                 onClick={() => patchChannel('flow', { tilt: !dyn.flow?.tilt })}
               />
               <Pill
+                testId="dyn-flow-velocity"
                 active={Boolean(dyn.flow?.velocity)}
                 label={t.studio.dynVelocity}
                 onClick={() => patchChannel('flow', { velocity: !dyn.flow?.velocity })}
@@ -326,11 +328,13 @@ export const BrushEnginePanel: React.FC<BrushEnginePanelProps> = React.memo(({ b
                 onClick={() => patchChannel('size', { pressure: !dyn.size?.pressure })}
               />
               <Pill
+                testId="dyn-size-tilt"
                 active={Boolean(dyn.size?.tilt)}
                 label={t.studio.dynTilt}
                 onClick={() => patchChannel('size', { tilt: !dyn.size?.tilt })}
               />
               <Pill
+                testId="dyn-size-velocity"
                 active={Boolean(dyn.size?.velocity)}
                 label={t.studio.dynVelocity}
                 onClick={() => patchChannel('size', { velocity: !dyn.size?.velocity })}

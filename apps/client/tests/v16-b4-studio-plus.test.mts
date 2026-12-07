@@ -168,6 +168,12 @@ test('E1: crop rects, pacing and end hold', () => {
   assert.equal(pacedOpTarget(1000, 7500, 15), 500);
   assert.equal(pacedOpTarget(1000, 99999, 15), 1000);
   assert.equal(pacedOpTarget(1000, 10, 0), 1000);
+  // A short drawing still fills the chosen length: the last of 4 operations plays at the target, not at 3/4 of it
+  assert.equal(pacedOpTarget(4, 0, 15), 1);
+  assert.equal(pacedOpTarget(4, 11_000, 15), 3);
+  assert.equal(pacedOpTarget(4, 14_900, 15), 3);
+  assert.equal(pacedOpTarget(4, 15_000, 15), 4);
+  assert.equal(pacedOpTarget(1, 0, 15), 1);
   assert.equal(endHoldMs(0), 200);
   assert.equal(endHoldMs(3), 3000);
 });
