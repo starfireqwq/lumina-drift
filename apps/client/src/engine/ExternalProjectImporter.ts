@@ -33,6 +33,8 @@ import {
   type SupportedProjectFormat,
 } from './kraDecoder';
 import { loadSafeZipArchive, ZipSafetyError, type ZipReadBudget } from './zipSafeGuard';
+import { isClipBuffer } from './clipContainer';
+import { unpackClipProject } from './clipProjectImporter';
 
 async function toUint8Array(data: Blob | ArrayBuffer | Uint8Array): Promise<Uint8Array> {
   if (data instanceof Uint8Array) return data;
@@ -44,7 +46,7 @@ async function toUint8Array(data: Blob | ArrayBuffer | Uint8Array): Promise<Uint
 function stripTitleFromFileName(name?: string, fallback = '匯入的畫布'): string {
   if (!name) return fallback;
   const base = name.split(/[/\\]/).pop() || '';
-  const stripped = base.replace(/\.(lumina|psd|kra)$/i, '').trim();
+  const stripped = base.replace(/\.(lumina|psd|kra|clip)$/i, '').trim();
   return (stripped || fallback).slice(0, 64);
 }
 
@@ -899,7 +901,7 @@ export async function unpackKraProject(
 }
 
 /**
- * Auto-detects and unpacks `.lumina`, `.psd`, or `.kra` project files into `UnpackedLuminaProject`.
+ * Auto-detects and unpacks `.lumina`, `.psd`, `.kra`, or `.clip` project files into `UnpackedLuminaProject`.
  */
 export async function unpackSupportedProject(
   data: Blob | ArrayBuffer | Uint8Array,
@@ -916,6 +918,8 @@ export async function unpackSupportedProject(
     // '8BPS' = Adobe Photoshop
     if (bytes[0] === 0x38 && bytes[1] === 0x42 && bytes[2] === 0x50 && bytes[3] === 0x53) {
       format = 'psd';
+    } else if (isClipBuffer(bytes)) {
+      format = 'clip';
     } else if (bytes[0] === 0x50 && bytes[1] === 0x4b) {
       const { zip } = await loadSafeZipArchive(bytes);
       if (zip.file('maindoc.xml')) format = 'kra';
@@ -928,6 +932,9 @@ export async function unpackSupportedProject(
   }
   if (format === 'kra') {
     return { format: 'kra', project: await unpackKraProject(bytes, effectiveName, signal) };
+  }
+  if (format === 'clip') {
+    return { format: 'clip', project: await unpackClipProject(bytes, effectiveName, signal) };
   }
   return {
     format: 'lumina',

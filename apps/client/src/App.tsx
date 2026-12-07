@@ -2044,7 +2044,7 @@ const AppContent: React.FC = () => {
         }
         const group = currentCanvas?.group;
         let lastProgressAt = 0;
-        const formatLabel = format === 'psd' ? 'PSD' : format === 'kra' ? 'KRA' : '流光專案';
+        const formatLabel = format === 'psd' ? 'PSD' : format === 'kra' ? 'KRA' : format === 'clip' ? 'CLIP (.clip)' : '流光專案';
         const { LuminaProjectEngine } = await import('./engine/LuminaProjectEngine');
         const restored = await LuminaProjectEngine.restoreToCanvas(
           unpacked,
@@ -2093,8 +2093,25 @@ const AppContent: React.FC = () => {
           ];
           void atelierAlert(lines.join('\n'));
         }
+        const clipSummary = unpacked.clipImportSummary;
+        if (clipSummary && (clipSummary.converted3d.length || clipSummary.rasterizedFallback.length || clipSummary.skipped.length)) {
+          const sections = [
+            [t.navbar.clipConverted3d, clipSummary.converted3d],
+            [t.navbar.clipRasterizedFallback, clipSummary.rasterizedFallback],
+            [t.navbar.clipSkippedItems, clipSummary.skipped],
+          ] as const;
+          const lines: string[] = [];
+          const maxItemsPerSection = 8;
+          for (const [title, items] of sections) {
+            if (!items.length) continue;
+            lines.push(title, ...items.slice(0, maxItemsPerSection).map((item) => `・${item}`));
+            const remaining = items.length - maxItemsPerSection;
+            if (remaining > 0) lines.push(`… (+${remaining})`);
+          }
+          void atelierAlert(lines.join('\n'), { title: t.navbar.clipImportSummaryTitle });
+        }
       } catch (err: any) {
-        void atelierAlert(err?.message || '無法開啟專案檔（支援 .lumina / .psd / .kra）', { tone: 'danger' });
+        void atelierAlert(err?.message || '無法開啟專案檔（支援 .lumina / .psd / .kra / .clip）', { tone: 'danger' });
       } finally {
         openBusy.release();
         importingLumina.current = false;
@@ -2235,7 +2252,7 @@ const AppContent: React.FC = () => {
         <input
           ref={luminaInputRef}
           type="file"
-          accept=".lumina,.psd,.kra"
+          accept=".lumina,.psd,.kra,.clip"
           hidden
           onChange={(e) => {
             const file = e.target.files?.[0];
@@ -2304,7 +2321,7 @@ const AppContent: React.FC = () => {
       <input
         ref={luminaInputRef}
         type="file"
-        accept=".lumina,.psd,.kra"
+        accept=".lumina,.psd,.kra,.clip"
         hidden
         onChange={(e) => {
           const file = e.target.files?.[0];

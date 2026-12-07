@@ -113,8 +113,12 @@ export const zhTW: Translations = {
     psdAdjustmentSkipped: '這些 PSD 調整圖層的類型流光還不支援，已略過：',
     psdAdjustmentPartial: '這些 PSD 調整圖層只轉換了部分參數（例如個別色域的色相／飽和度）：',
     saveProjectAs: '另存流光專案 (.lumina)…',
-    openProject: '開啟專案 (.lumina / .psd / .kra)…',
-    importCollaborativeProject: '匯入專案 (.lumina / .psd / .kra) 為多人畫布…',
+    openProject: '開啟專案 (.lumina / .psd / .kra / .clip)…',
+    importCollaborativeProject: '匯入專案 (.lumina / .psd / .kra / .clip) 為多人畫布…',
+    clipImportSummaryTitle: '.clip 專案匯入摘要（非官方相容）',
+    clipConverted3d: '以下 3D 圖層已自動讀取既有預渲染快取並轉為點陣圖層：',
+    clipRasterizedFallback: '以下特殊圖層已以既有渲染快取轉為點陣圖層保留畫面：',
+    clipSkippedItems: '以下未支援項目已安全略過：',
     offlineBadge: '單機離線',
   },
 
@@ -2957,7 +2961,7 @@ export const zhTW: Translations = {
     resumeRetry: '重新確認',
     resumeForget: '從最近移除',
     canvasPreview: '畫布預覽',
-    offlineOpenLuminaButton: '開啟專案 (.lumina / .psd / .kra)…',
+    offlineOpenLuminaButton: '開啟專案 (.lumina / .psd / .kra / .clip)…',
     offlineZeroNetworkHint: '單人離線模式不需啟動後端伺服器，筆跡與圖層皆自動保存在本機並支援隨時匯出 .lumina / .psd / .ora。',
   },
 

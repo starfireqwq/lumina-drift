@@ -113,8 +113,12 @@ export const enUS: Translations = {
     psdAdjustmentSkipped: 'These PSD adjustment layers use types Lumina Drift does not support yet and were skipped:',
     psdAdjustmentPartial: 'These PSD adjustment layers were only partly converted (e.g. per-colour hue/saturation ranges):',
     saveProjectAs: 'Save Lumina Project As (.lumina)…',
-    openProject: 'Open Project (.lumina / .psd / .kra)…',
-    importCollaborativeProject: 'Import (.lumina / .psd / .kra) as a collaborative canvas…',
+    openProject: 'Open Project (.lumina / .psd / .kra / .clip)…',
+    importCollaborativeProject: 'Import (.lumina / .psd / .kra / .clip) as a collaborative canvas…',
+    clipImportSummaryTitle: '.clip Project Import Summary (Unofficial Compatibility)',
+    clipConverted3d: 'These 3D layers were converted to raster layers from their cached render:',
+    clipRasterizedFallback: 'These special layers were rasterized from their cached render to preserve visuals:',
+    clipSkippedItems: 'These unsupported items were safely skipped:',
     offlineBadge: 'Solo Offline',
   },
 
@@ -2957,7 +2961,7 @@ export const enUS: Translations = {
     resumeRetry: 'Check again',
     resumeForget: 'Remove from recent',
     canvasPreview: 'Canvas preview',
-    offlineOpenLuminaButton: 'Open Project (.lumina / .psd / .kra)…',
+    offlineOpenLuminaButton: 'Open Project (.lumina / .psd / .kra / .clip)…',
     offlineZeroNetworkHint: 'Solo offline mode runs 100% locally without any backend server; strokes and layers auto-save locally and export to .lumina / .psd / .ora anytime.',
   },
 

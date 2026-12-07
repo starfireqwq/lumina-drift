@@ -61,7 +61,7 @@ function extractLuminaPathFromArgs(args: string[]): string | null {
   for (const arg of args) {
     if (!arg || arg.startsWith('-')) continue;
     const lower = arg.toLowerCase();
-    if ((lower.endsWith('.lumina') || lower.endsWith('.psd') || lower.endsWith('.kra')) && fs.existsSync(arg)) {
+    if ((lower.endsWith('.lumina') || lower.endsWith('.psd') || lower.endsWith('.kra') || lower.endsWith('.clip')) && fs.existsSync(arg)) {
       return path.resolve(arg);
     }
   }
@@ -935,13 +935,14 @@ ipcMain.handle(
   async (event): Promise<{ opened: boolean; filePath?: string; data?: Uint8Array }> => {
     if (!isAuthorizedMainSender(event)) return { opened: false };
     const result = await dialog.showOpenDialog(mainWindow!, {
-      title: '開啟專案 (.lumina / .psd / .kra)',
+      title: '開啟專案 (.lumina / .psd / .kra / .clip)',
       properties: ['openFile'],
       filters: [
-        { name: '支援的繪圖專案 (.lumina, .psd, .kra)', extensions: ['lumina', 'psd', 'kra'] },
+        { name: '支援的繪圖專案 (.lumina, .psd, .kra, .clip)', extensions: ['lumina', 'psd', 'kra', 'clip'] },
         { name: 'Lumina Drift Project (.lumina)', extensions: ['lumina'] },
         { name: 'Adobe Photoshop (.psd)', extensions: ['psd'] },
         { name: 'Krita Document (.kra)', extensions: ['kra'] },
+        { name: '.clip 專案（非官方相容） (.clip)', extensions: ['clip'] },
       ],
     });
     if (result.canceled || result.filePaths.length === 0) {

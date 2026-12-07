@@ -113,8 +113,12 @@ export const zhCN: Translations = {
     psdAdjustmentSkipped: '这些 PSD 调整图层的类型流光还不支持，已跳过：',
     psdAdjustmentPartial: '这些 PSD 调整图层只转换了部分参数（例如单独色域的色相/饱和度）：',
     saveProjectAs: '另存流光工程 (.lumina)…',
-    openProject: '打开工程 (.lumina / .psd / .kra)…',
-    importCollaborativeProject: '导入工程 (.lumina / .psd / .kra) 为多人画布…',
+    openProject: '打开工程 (.lumina / .psd / .kra / .clip)…',
+    importCollaborativeProject: '导入工程 (.lumina / .psd / .kra / .clip) 为多人画布…',
+    clipImportSummaryTitle: '.clip 工程导入摘要（非官方兼容）',
+    clipConverted3d: '以下 3D 图层已自动读取既有预渲染缓存并转为点阵图层：',
+    clipRasterizedFallback: '以下特殊图层已按既有渲染缓存转为点阵图层保留画面：',
+    clipSkippedItems: '以下未支持项目已安全跳过：',
     offlineBadge: '单机离线',
   },
 
@@ -2957,7 +2961,7 @@ export const zhCN: Translations = {
     resumeRetry: '重新确认',
     resumeForget: '从最近移除',
     canvasPreview: '画布预览',
-    offlineOpenLuminaButton: '打开工程 (.lumina / .psd / .kra)…',
+    offlineOpenLuminaButton: '打开工程 (.lumina / .psd / .kra / .clip)…',
     offlineZeroNetworkHint: '单人离线模式无需启动后端服务器，笔迹与图层均自动保存在本机并支持随时导出 .lumina / .psd / .ora。',
   },
 

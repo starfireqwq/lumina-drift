@@ -116,6 +116,10 @@ export interface Translations {
     saveProjectAs: string;
     openProject: string;
     importCollaborativeProject: string;
+    clipImportSummaryTitle: string;
+    clipConverted3d: string;
+    clipRasterizedFallback: string;
+    clipSkippedItems: string;
     offlineBadge: string;
   };
 

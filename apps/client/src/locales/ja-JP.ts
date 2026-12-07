@@ -113,8 +113,12 @@ export const jaJP: Translations = {
     psdAdjustmentSkipped: '次の PSD 調整レイヤーは未対応の種類のため読み込みませんでした：',
     psdAdjustmentPartial: '次の PSD 調整レイヤーは一部の設定のみ変換しました（色域ごとの色相・彩度など）：',
     saveProjectAs: '別名でLuminaプロジェクトを保存 (.lumina)…',
-    openProject: 'プロジェクトを開く (.lumina / .psd / .kra)…',
-    importCollaborativeProject: '(.lumina / .psd / .kra) を共同キャンバスとして読み込む…',
+    openProject: 'プロジェクトを開く (.lumina / .psd / .kra / .clip)…',
+    importCollaborativeProject: '(.lumina / .psd / .kra / .clip) を共同キャンバスとして読み込む…',
+    clipImportSummaryTitle: '.clip プロジェクト読み込み概要（非公式互換）',
+    clipConverted3d: '次の 3D レイヤーは既存のレンダリングキャッシュからラスターレイヤーに変換しました：',
+    clipRasterizedFallback: '次の特殊レイヤーは既存の描画キャッシュからラスターレイヤーとして読み込みました：',
+    clipSkippedItems: '次の未対応項目は安全にスキップしました：',
     offlineBadge: 'ソロ・オフライン',
   },
 
@@ -2958,7 +2962,7 @@ export const jaJP: Translations = {
     resumeRetry: '再確認',
     resumeForget: '履歴から削除',
     canvasPreview: 'キャンバスのプレビュー',
-    offlineOpenLuminaButton: 'プロジェクトを開く (.lumina / .psd / .kra)…',
+    offlineOpenLuminaButton: 'プロジェクトを開く (.lumina / .psd / .kra / .clip)…',
     offlineZeroNetworkHint: 'オフラインモードはサーバー不要で動作し、描線やレイヤーは自動保存され、いつでも .lumina / .psd / .ora に書き出せます。',
   },
 
