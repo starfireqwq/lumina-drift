@@ -2941,7 +2941,7 @@ export const enUS: Translations = {
     },
     p2p: {
       intro: 'Paint together without any PC or server! Uses encrypted WebRTC DataChannel direct connections (host-authoritative star topology, 2–6 painters) with zero canvas pixel relay traffic.',
-      s1: 'Host opens any canvas and taps the quick "P2P Room" button on the top bar (or opens the Server / Connect panel) to host without a PC.',
+      s1: 'Host opens "Phone-Only Serverless P2P Room" in the multiplayer entry on the start screen. Once the room is open, the P2P button appears on the top bar. Solo mode shows no multiplayer buttons.',
       s2: 'With a lightweight signaling URL configured, tap "Create 6-Digit Room" for a code / share link / QR; with zero external servers, switch to "Offline Code Mode" to share a compressed LD1O:... invite code.',
       s3: 'Friends enter the 6-digit code (or exchange offline invite/answer codes) to sync the canvas and paint live—serverless P2P rooms also support built-in voice chat. If the host disconnects, guests keep the full canvas locally with one-click .lumina backup.',
       note: 'If mobile 4G/5G strict symmetric NAT blocks direct connection or drops voice, switch to Wi-Fi, let another friend host, or add a free TURN server (Cloudflare Calls / Metered TURN) in Settings → Server & Network (shared by canvas and voice).',

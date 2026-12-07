@@ -676,18 +676,20 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({
           </div>
         )}
 
-        {(isOffline || p2pRoom.active || isNarrowMobile) && (
+        {/* Solo (offline, no P2P room): no multiplayer buttons here; P2P and connecting live in the multiplayer entry */}
+        {(p2pRoom.active || (!isOffline && isNarrowMobile)) && (
           <React.Suspense fallback={null}>
             <WorkspaceP2PToggle compact={isNarrowMobile} onOpenP2PPanel={onOpenServer ?? (() => setConnectGuideOpen(true))} />
           </React.Suspense>
         )}
 
-        {/* 聯機: how to paint together (same Wi-Fi, Tailscale / ZeroTier One, a public link), in the accent colours so it is easy to find */}
-        <button type="button" onClick={() => setConnectGuideOpen(true)} title={t.connectGuide.buttonTitle} aria-label={t.connectGuide.buttonTitle}
+        {/* 聯機: how to paint together (same Wi-Fi, Tailscale / ZeroTier One, a public link), in the accent colours so it is easy to find.
+            Multiplayer only: solo mode does not show it */}
+        {(!isOffline || p2pRoom.active) && <button type="button" onClick={() => setConnectGuideOpen(true)} title={t.connectGuide.buttonTitle} aria-label={t.connectGuide.buttonTitle}
           className="atelier-connect-btn flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-cyan-400/45 bg-gradient-to-r from-cyan-500/20 via-indigo-500/20 to-fuchsia-500/20 px-2 text-xs font-semibold text-cyan-50 transition hover:border-cyan-300/80">
           <Network className="h-4 w-4 shrink-0 text-cyan-300" />
           <span className="whitespace-nowrap">{t.connectGuide.button}</span>
-        </button>
+        </button>}
 
         {!isOffline && (
           <React.Suspense fallback={null}>
