@@ -1,6 +1,6 @@
 /**
  * Isolated Electron Desktop Smoke Verification for Phase 3:
- * - Left ToolRail 11 main categories with zero vertical overflow/crowding
+ * - Left ToolRail 14 main categories with zero vertical overflow/crowding
  * - Selection tool group (7 sub-tools): Rect Marquee, Ellipse Marquee, Polygonal Lasso,
  *   add/subtract boolean modes, Shift square/circle, Alt center-expand, Backspace/Enter/Esc
  * - Vector (6 sub-tools + 3 eraser modes incl. partial + persistence + V shortcut cycling)
@@ -37,12 +37,14 @@ const v25KitPath = path.join(clientRoot, 'public/plugins/lumina-motion-atelier.l
 
 const EXPECTED_CATEGORIES = [
   'paint', 'eraser', 'blend', 'fill', 'gradient', 'eyedropper',
-  'select', 'transform', 'vector', 'comic', 'hand',
+  'select', 'transform', 'vector', 'shape', 'text', 'comic', 'animation', 'hand',
 ];
+// Category shortcuts listed in Settings (ShortcutManager entries with toolScope 'category')
+const EXPECTED_CATEGORY_SHORTCUTS = 13;
 const SELECT_SUBTOOLS = ['select_rect', 'select_ellipse', 'lasso', 'select_polygon', 'magic_wand', 'select_brush', 'select_eraser'];
 const VECTOR_SUBTOOLS = ['vector_pen', 'vector_bezier', 'vector_edit', 'vector_reshape', 'vector_width', 'vector_eraser'];
 const BLEND_SUBTOOLS = ['smudge', 'blur', 'liquify'];
-const COMIC_SUBTOOLS = ['shape', 'text', 'comic_balloon', 'comic_panel', 'animation'];
+const COMIC_SUBTOOLS = ['comic_balloon', 'comic_panel'];
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -190,7 +192,7 @@ async function runSoloVerification() {
     const { page, pageErrors } = launched;
     await enterOfflineCanvas(page);
 
-    // 1. Verify left ToolRail renders exact 11 categories with zero vertical overflow
+    // 1. Verify left ToolRail renders exact 14 categories with zero vertical overflow
     const railCheck = await page.evaluate(() => {
       const catEls = Array.from(document.querySelectorAll('[data-category-id]'));
       const ids = catEls.map((el) => el.getAttribute('data-category-id'));
@@ -204,7 +206,7 @@ async function runSoloVerification() {
     assert.deepEqual(railCheck.ids, EXPECTED_CATEGORIES, `ToolRail categories mismatch: ${JSON.stringify(railCheck.ids)}`);
     assert.ok(railCheck.scrollHeight > 0 && railCheck.scrollHeight <= railCheck.clientHeight + 2,
       `Left ToolRail should have zero vertical overflow (scroll=${railCheck.scrollHeight}, client=${railCheck.clientHeight})`);
-    console.log(`  ✓ Left ToolRail verified: 11 categories, zero overflow (scroll=${railCheck.scrollHeight} <= client=${railCheck.clientHeight})`);
+    console.log(`  ✓ Left ToolRail verified: ${EXPECTED_CATEGORIES.length} categories, zero overflow (scroll=${railCheck.scrollHeight} <= client=${railCheck.clientHeight})`);
 
     // 2. Selection category: verify all 7 sub-tools, Rect/Ellipse/Polygon drawing, Shift/Alt, Backspace/Enter/Esc
     await page.locator('[data-category-id="select"]').click();
@@ -307,18 +309,20 @@ async function runSoloVerification() {
     }
     assert.deepEqual(blendCycled, ['blur', 'liquify', 'smudge'], `R shortcut cycle mismatch: ${JSON.stringify(blendCycled)}`);
 
-    // Comic / Shapes category (shape, text, comic_balloon, comic_panel, animation) + U cycling
+    // Comic category (balloon, panel); shape, text and animation are categories of their own (U = shape, T = text)
     await page.locator('[data-category-id="comic"]').click();
     for (const id of COMIC_SUBTOOLS) {
       await page.locator(`[data-subtool-id="${id}"]`).waitFor({ state: 'visible', timeout: 5000 });
     }
-    await page.locator('[data-subtool-id="shape"]').click();
-    const comicCycled = [];
-    for (let i = 0; i < COMIC_SUBTOOLS.length; i++) {
-      await page.keyboard.press('u');
-      comicCycled.push(await page.locator('[data-subtool-id][aria-pressed="true"]').first().getAttribute('data-subtool-id'));
-    }
-    assert.deepEqual(comicCycled, [...COMIC_SUBTOOLS.slice(1), 'shape'], `U shortcut cycle mismatch: ${JSON.stringify(comicCycled)}`);
+    await page.locator('[data-subtool-id="comic_panel"]').click();
+    assert.equal(await page.locator('[data-subtool-id][aria-pressed="true"]').first().getAttribute('data-subtool-id'), 'comic_panel');
+    const activeCategory = () => page.locator('[data-category-id][aria-pressed="true"]').first().getAttribute('data-category-id');
+    await page.keyboard.press('u');
+    assert.equal(await activeCategory(), 'shape', 'U must switch to the shape category');
+    await page.keyboard.press('t');
+    assert.equal(await activeCategory(), 'text', 'T must switch to the text category');
+    await page.locator('[data-category-id="animation"]').click();
+    assert.equal(await activeCategory(), 'animation', 'animation is a category of its own');
 
     // Return to vector_eraser -> verify 'partial' persisted
     await page.locator('[data-category-id="vector"]').click();
@@ -345,7 +349,7 @@ async function runSoloVerification() {
     await shortcutsTab.click();
     const catShortcutsCount = await page.locator('[data-shortcut-section="tool-categories"] [data-shortcut-id]').count();
     const subShortcutsCount = await page.locator('[data-shortcut-section="tool-subtools"] [data-shortcut-id]').count();
-    assert.equal(catShortcutsCount, 11, `Expected 11 category shortcuts in Settings modal, got ${catShortcutsCount}`);
+    assert.equal(catShortcutsCount, EXPECTED_CATEGORY_SHORTCUTS, `Expected ${EXPECTED_CATEGORY_SHORTCUTS} category shortcuts in Settings modal, got ${catShortcutsCount}`);
     assert.ok(subShortcutsCount >= 18, `Expected >= 18 individual sub-tool shortcuts in Settings modal, got ${subShortcutsCount}`);
     await page.getByRole('button', { name: '關閉', exact: true }).last().click();
     await sleep(150);
@@ -438,7 +442,7 @@ async function runMultiplayerVerification() {
     await sleep(400);
 
     const catCount = await page.locator('[data-category-id]').count();
-    assert.equal(catCount, 11, `MP canvas must render 11 main categories, got ${catCount}`);
+    assert.equal(catCount, EXPECTED_CATEGORIES.length, `MP canvas must render ${EXPECTED_CATEGORIES.length} main categories, got ${catCount}`);
     await page.locator('[data-category-id="select"]').click();
     await page.locator('[data-subtool-id="select_rect"]').click();
     await dragOnCanvas(page, [120, 120], [200, 180]);
@@ -446,7 +450,7 @@ async function runMultiplayerVerification() {
     assert.equal(mpSel.hasSelection, true, 'Rect marquee must work in MP canvas');
     assert.equal(mpSel.probes[0], 255, 'MP rect marquee center pixel must be selected');
     assert.deepEqual(pageErrors, [], `Unexpected MP page errors: ${pageErrors.join(' | ')}`);
-    console.log(`  ✓ Multiplayer PORT=0 isolated Electron room verified (11 categories, rect marquee ${mpSel.activePixelCount} px, 0 page errors)`);
+    console.log(`  ✓ Multiplayer PORT=0 isolated Electron room verified (${EXPECTED_CATEGORIES.length} categories, rect marquee ${mpSel.activePixelCount} px, 0 page errors)`);
   } finally {
     if (app) await app.close().catch(() => {});
     if (serverProc && !serverProc.killed) {
