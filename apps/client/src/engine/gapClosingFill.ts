@@ -17,6 +17,40 @@ import { floodFillMagicWand, type SelectionMaskData } from '@atelier/shared';
 export const GAP_CLOSING_MAX_PX = 12;
 const INF = 0xffff;
 
+/** In-place 3-4 chamfer transform of a field initialized to zero at walls and INF elsewhere. */
+export function chamferDistanceTransform(dist: Uint16Array, width: number, height: number) {
+  for (let y = 0; y < height; y++) {
+    const row = y * width;
+    for (let x = 0; x < width; x++) {
+      const i = row + x;
+      let d = dist[i];
+      if (!d) continue;
+      if (x > 0) d = Math.min(d, dist[i - 1] + 3);
+      if (y > 0) {
+        d = Math.min(d, dist[i - width] + 3);
+        if (x > 0) d = Math.min(d, dist[i - width - 1] + 4);
+        if (x + 1 < width) d = Math.min(d, dist[i - width + 1] + 4);
+      }
+      dist[i] = d;
+    }
+  }
+  for (let y = height - 1; y >= 0; y--) {
+    const row = y * width;
+    for (let x = width - 1; x >= 0; x--) {
+      const i = row + x;
+      let d = dist[i];
+      if (!d) continue;
+      if (x + 1 < width) d = Math.min(d, dist[i + 1] + 3);
+      if (y + 1 < height) {
+        d = Math.min(d, dist[i + width] + 3);
+        if (x + 1 < width) d = Math.min(d, dist[i + width + 1] + 4);
+        if (x > 0) d = Math.min(d, dist[i + width - 1] + 4);
+      }
+      dist[i] = d;
+    }
+  }
+}
+
 export function gapClosedFloodMask(
   pixels: Uint8Array | Uint8ClampedArray,
   width: number,
@@ -43,36 +77,7 @@ export function gapClosedFloodMask(
     else walls++;
   }
   if (walls === 0) return null; // one colour everywhere: the plain fill already covers it
-  const relax = (i: number, j: number, step: number) => {
-    const v = dist[j] + step;
-    if (v < dist[i]) dist[i] = v;
-  };
-  for (let y = 0; y < height; y++) {
-    const row = y * width;
-    for (let x = 0; x < width; x++) {
-      const i = row + x;
-      if (!dist[i]) continue;
-      if (x > 0) relax(i, i - 1, 3);
-      if (y > 0) {
-        relax(i, i - width, 3);
-        if (x > 0) relax(i, i - width - 1, 4);
-        if (x < width - 1) relax(i, i - width + 1, 4);
-      }
-    }
-  }
-  for (let y = height - 1; y >= 0; y--) {
-    const row = y * width;
-    for (let x = width - 1; x >= 0; x--) {
-      const i = row + x;
-      if (!dist[i]) continue;
-      if (x < width - 1) relax(i, i + 1, 3);
-      if (y < height - 1) {
-        relax(i, i + width, 3);
-        if (x < width - 1) relax(i, i + width + 1, 4);
-        if (x > 0) relax(i, i + width - 1, 4);
-      }
-    }
-  }
+  chamferDistanceTransform(dist, width, height);
   const coreMin = g * 3;
   const isCore = (i: number) => dist[i] > coreMin;
 
@@ -126,10 +131,20 @@ export function gapClosedFloodMask(
     if (i + width < n && !mark[i + width] && isCore(i + width)) { mark[i + width] = 1; queue[tail++] = i + width; }
   }
 
-  // Grow back to the lines through similar pixels, gap + 1 rings (8-connected)
+  // A non-core neighbor bounds the chamfer distance by coreMin + 4. For a diagonally
+  // adjacent, disconnected core, both intervening orthogonal pixels must be non-core.
+  let boundary = 0;
+  for (let q = 0; q < tail; q++) {
+    const i = queue[q];
+    if (dist[i] > coreMin + 4) continue;
+    queue[q] = queue[boundary];
+    queue[boundary++] = i;
+  }
+  // Grow back to the lines through similar pixels, gap + 1 rings (8-connected).
   let ringStart = 0;
-  let ringEnd = tail;
+  let ringEnd = boundary;
   for (let ring = 0; ring <= g; ring++) {
+    const nextRingStart = tail;
     for (let q = ringStart; q < ringEnd; q++) {
       const i = queue[q];
       const x = i % width;
@@ -147,7 +162,7 @@ export function gapClosedFloodMask(
         }
       }
     }
-    ringStart = ringEnd;
+    ringStart = nextRingStart;
     ringEnd = tail;
     if (ringStart === ringEnd) break;
   }

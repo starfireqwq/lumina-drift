@@ -23,7 +23,9 @@ const testGlobal = globalThis as typeof globalThis & {
 function checkProfile() {
   const phone = detectConstrainedDevice(mobile);
   const computer = detectConstrainedDevice(desktop);
-  assert.deepEqual(phone, { isMobileOrTablet: true, isAndroid: true, isConstrained: true, deviceMemoryGb: 3 });
+  assert.deepEqual(phone, {
+    isMobileOrTablet: true, isTablet: false, isAndroid: true, isConstrained: true, deviceMemoryGb: 3, memoryTier: 'constrained',
+  });
   assert.equal(computer.isConstrained, false);
   assert.equal(detectConstrainedDevice({ userAgent: 'Macintosh', maxTouchPoints: 5 }).isMobileOrTablet, true);
   assert.equal(detectConstrainedDevice({ coarsePointer: true }).isConstrained, true);
@@ -59,7 +61,7 @@ async function checkLayerManager(solo: boolean, limit: number, constrained: bool
   const coords = new WeakMap<RenderTexture, { x: number; y: number }>();
   let renderCalls = 0;
   const renderer = {
-    gl: { MAX_TEXTURE_SIZE: 3379, getParameter: () => 16384 },
+    gl: { MAX_TEXTURE_SIZE: 3379, getParameter: () => 16384, isContextLost: () => false },
     render: ({ target, transform }: { target?: RenderTexture; transform?: Matrix }) => {
       if (!target) return;
       assert.ok(target.source.pixelWidth <= limit && target.source.pixelHeight <= limit, 'oversized render target');

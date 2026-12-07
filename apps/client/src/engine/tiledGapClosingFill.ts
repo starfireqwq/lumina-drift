@@ -1,7 +1,7 @@
 import { colorDistanceRgba, type Point2D } from '@atelier/shared';
 import type { Rect } from './LayerManager';
-import { GAP_CLOSING_MAX_PX } from './gapClosingFill';
-import { buildTiledMask, TILE_SIDE } from './tiledBucketFill';
+import { chamferDistanceTransform, GAP_CLOSING_MAX_PX } from './gapClosingFill';
+import { buildTiledMask, FULL_TILE_BITS as FULL, TILE_SIDE, type TiledFillOptions } from './tiledBucketFill';
 
 /**
  * v1.6.0 round 4 — ColorDrop gap closing for canvases too big for one full-size read (the tiled
@@ -29,17 +29,19 @@ const TILE_BYTES = TILE_PIXELS >> 3;
 const BLOCK_TILES = 4;
 const INF = 0xffff;
 const UNSEEN = 255;
+const WALL = 254;
 const bit = (data: Uint8Array, index: number) => data[index >> 3] & (1 << (index & 7));
 const mark = (data: Uint8Array, index: number) => { data[index >> 3] |= 1 << (index & 7); };
-/** Shared all-set bitset. Never written: every write below is behind a "bit not set yet" check. */
-const FULL = new Uint8Array(TILE_BYTES).fill(255);
 const EMPTY = new Uint8Array(TILE_BYTES);
 
 interface TileInfo { core: Uint8Array; similar: Uint8Array; allCore: boolean }
+const ALL_CORE: TileInfo = { core: FULL, similar: FULL, allCore: true };
+const NO_CORE: TileInfo = { core: EMPTY, similar: EMPTY, allCore: false };
 
 export async function tiledGapClosedFill(
   width: number, height: number, seeds: Point2D[], tolerance: number, gap: number, expand: number,
   read: (rect: Rect) => Promise<Uint8Array>, current: () => boolean,
+  { isRectEmpty }: TiledFillOptions = {},
 ) {
   const g = Math.max(0, Math.min(GAP_CLOSING_MAX_PX, Math.round(gap)));
   if (g <= 0 || width <= 0 || height <= 0) return null;
@@ -89,8 +91,10 @@ export async function tiledGapClosedFill(
     const sx = Math.round(seed.x);
     const sy = Math.round(seed.y);
     if (!inBounds(sx, sy)) continue;
-    const [r, gr, b, a] = await read({ x: sx, y: sy, w: 1, h: 1 });
+    const sample = { x: sx, y: sy, w: 1, h: 1 };
+    const [r, gr, b, a] = isRectEmpty?.(sample) ? [0, 0, 0, 0] : await read(sample);
     if (!current()) return null;
+    const emptyMatchesSeed = colorDistanceRgba(0, 0, 0, 0, r, gr, b, a) <= tolerance;
 
     // 1. core / similar bits, a 1024 px block (16 tiles) plus its border per read
     const info = new Map<number, TileInfo>();
@@ -103,46 +107,33 @@ export async function tiledGapClosedFill(
       blockRect.w = Math.min(width, (tx0 + BLOCK_TILES) * SIDE) - blockRect.x;
       blockRect.h = Math.min(height, (ty0 + BLOCK_TILES) * SIDE) - blockRect.y;
       const crop = withHalo(blockRect);
+      const blockKeys = tilesOver(blockRect);
+      if (isRectEmpty?.(crop)) {
+        const block = emptyMatchesSeed ? ALL_CORE : NO_CORE;
+        for (const k of blockKeys) info.set(k, block);
+        return block;
+      }
       const px = await read(crop);
       const cw = crop.w;
       const ch = crop.h;
       const dist = new Uint16Array(cw * ch);
       let walls = 0;
       for (let i = 0, p = 0; i < dist.length; i++, p += 4) {
-        if (colorDistanceRgba(px[p], px[p + 1], px[p + 2], px[p + 3], r, gr, b, a) <= tolerance) dist[i] = INF;
+        const dr = px[p] - r;
+        const dg = px[p + 1] - gr;
+        const db = px[p + 2] - b;
+        const da = px[p + 3] - a;
+        if (Math.sqrt(0.299 * dr * dr + 0.587 * dg * dg + 0.114 * db * db + 0.25 * da * da) <= tolerance) dist[i] = INF;
         else walls++;
       }
-      if (walls) {
-        const relax = (i: number, j: number, step: number) => {
-          const v = dist[j] + step;
-          if (v < dist[i]) dist[i] = v;
-        };
-        for (let y = 0; y < ch; y++) {
-          for (let x = 0; x < cw; x++) {
-            const i = y * cw + x;
-            if (!dist[i]) continue;
-            if (x > 0) relax(i, i - 1, 3);
-            if (y > 0) {
-              relax(i, i - cw, 3);
-              if (x > 0) relax(i, i - cw - 1, 4);
-              if (x < cw - 1) relax(i, i - cw + 1, 4);
-            }
-          }
-        }
-        for (let y = ch - 1; y >= 0; y--) {
-          for (let x = cw - 1; x >= 0; x--) {
-            const i = y * cw + x;
-            if (!dist[i]) continue;
-            if (x < cw - 1) relax(i, i + 1, 3);
-            if (y < ch - 1) {
-              relax(i, i + cw, 3);
-              if (x < cw - 1) relax(i, i + cw + 1, 4);
-              if (x > 0) relax(i, i + cw - 1, 4);
-            }
-          }
-        }
+      if (!walls || walls === dist.length) {
+        const block = walls ? NO_CORE : ALL_CORE;
+        for (const k of blockKeys) info.set(k, block);
+        await breathe();
+        return block;
       }
-      for (const k of tilesOver(blockRect)) {
+      chamferDistanceTransform(dist, cw, ch);
+      for (const k of blockKeys) {
         const rect = getRect(k);
         let core: Uint8Array | null = null;
         let similar: Uint8Array | null = null;
@@ -165,10 +156,10 @@ export async function tiledGapClosedFill(
           }
         }
         const area = rect.w * rect.h;
-        info.set(k, {
-          core: coreCount === area ? FULL : core ?? EMPTY,
-          similar: similarCount === area ? FULL : similar ?? EMPTY,
-          allCore: coreCount === area,
+        info.set(k, coreCount === area ? ALL_CORE : similarCount === 0 ? NO_CORE : {
+          core: core ?? EMPTY,
+          similar: similarCount === area ? FULL : similar!,
+          allCore: false,
         });
       }
       await breathe();
@@ -212,8 +203,20 @@ export async function tiledGapClosedFill(
     // 2b. flood the core, 4-connected, a tile at a time
     const coreFill = new Map<number, Uint8Array>();
     const fullCore = new Set<number>();
-    const pending = new Map<number, number[]>([[keyAt(start[0], start[1]), [localAt(start[0], start[1])]]]);
+    const pending = new Map<number, Set<number>>([
+      [keyAt(start[0], start[1]), new Set([localAt(start[0], start[1])])],
+    ]);
     const queue = new Uint16Array(TILE_PIXELS);
+    const visit = (next: number, index: number) => {
+      if (fullCore.has(next)) return;
+      const neighbor = info.get(next);
+      if (neighbor && !bit(neighbor.core, index)) return;
+      const other = coreFill.get(next);
+      if (other && bit(other, index)) return;
+      const list = pending.get(next);
+      if (!list) pending.set(next, new Set([index]));
+      else if (!neighbor?.allCore) list.add(index);
+    };
     while (pending.size) {
       if (!current()) return null;
       const [key, entries] = pending.entries().next().value!;
@@ -221,29 +224,32 @@ export async function tiledGapClosedFill(
       if (fullCore.has(key)) continue;
       const rect = getRect(key);
       const tile = await tileInfo(key);
-      const visit = (x: number, y: number) => {
-        if (!inBounds(x, y)) return;
-        const next = keyAt(x, y);
-        if (fullCore.has(next)) return;
-        const index = localAt(x, y);
-        const other = coreFill.get(next);
-        if (other && bit(other, index)) return;
-        const list = pending.get(next);
-        if (list) list.push(index);
-        else pending.set(next, [index]);
-      };
+      if (tile.core === EMPTY) continue;
       if (tile.allCore) {
         // Every pixel is core: the whole tile joins, and the flood carries on over all four edges
         coreFill.set(key, FULL);
         fullCore.add(key);
-        for (let lx = 0; lx < rect.w; lx++) { visit(rect.x + lx, rect.y - 1); visit(rect.x + lx, rect.y + rect.h); }
-        for (let ly = 0; ly < rect.h; ly++) { visit(rect.x - 1, rect.y + ly); visit(rect.x + rect.w, rect.y + ly); }
+        const crossEdge = (x: number, y: number, step: number, length: number) => {
+          if (!inBounds(x, y)) return;
+          const next = keyAt(x, y);
+          if (fullCore.has(next)) return;
+          const index = localAt(x, y);
+          const known = info.get(next);
+          if (known?.allCore) visit(next, index);
+          else if (known?.core !== EMPTY) {
+            for (let i = 0; i < length; i++) visit(next, index + i * step);
+          }
+        };
+        crossEdge(rect.x, rect.y - 1, 1, rect.w);
+        crossEdge(rect.x, rect.y + rect.h, 1, rect.w);
+        crossEdge(rect.x - 1, rect.y, SIDE, rect.h);
+        crossEdge(rect.x + rect.w, rect.y, SIDE, rect.h);
         await breathe();
         continue;
       }
       const core = tile.core;
       let filled = coreFill.get(key);
-      if (!filled) { filled = new Uint8Array(TILE_BYTES); coreFill.set(key, filled); }
+      if (!filled) filled = new Uint8Array(TILE_BYTES);
       const done = filled;
       let tail = 0;
       const enqueue = (index: number) => {
@@ -252,16 +258,21 @@ export async function tiledGapClosedFill(
         queue[tail++] = index;
       };
       for (const entry of entries) enqueue(entry);
+      if (!tail) continue;
+      coreFill.set(key, done);
+      const crossEdge = (x: number, y: number) => {
+        if (inBounds(x, y)) visit(keyAt(x, y), localAt(x, y));
+      };
       for (let head = 0; head < tail; head++) {
         const index = queue[head];
         const lx = index % SIDE;
         const ly = (index - lx) / SIDE;
         const x = rect.x + lx;
         const y = rect.y + ly;
-        if (lx > 0) enqueue(index - 1); else visit(x - 1, y);
-        if (lx + 1 < rect.w) enqueue(index + 1); else visit(x + 1, y);
-        if (ly > 0) enqueue(index - SIDE); else visit(x, y - 1);
-        if (ly + 1 < rect.h) enqueue(index + SIDE); else visit(x, y + 1);
+        if (lx > 0) enqueue(index - 1); else crossEdge(x - 1, y);
+        if (lx + 1 < rect.w) enqueue(index + 1); else crossEdge(x + 1, y);
+        if (ly > 0) enqueue(index - SIDE); else crossEdge(x, y - 1);
+        if (ly + 1 < rect.h) enqueue(index + SIDE); else crossEdge(x, y + 1);
       }
       await breathe();
     }
@@ -297,64 +308,95 @@ export async function tiledGapClosedFill(
       }
       const crop = withHalo(rect);
       const near = tilesOver(crop);
-      if (!near.some((k) => coreFill.has(k))) continue;
       for (const k of near) await tileInfo(k);
+      const ownCore = coreFill.get(key);
+      if (info.get(key)!.similar === EMPTY) continue;
       const cw = crop.w;
-      const depth = new Uint8Array(cw * crop.h).fill(UNSEEN);
-      const sim = new Uint8Array(cw * crop.h);
-      const ring = new Int32Array(cw * crop.h);
-      let tail = 0;
+      const depth = new Uint8Array(cw * crop.h).fill(WALL);
+      let canGrow = false;
       for (const k of near) {
+        const similar = info.get(k)!.similar;
+        if (similar === EMPTY) continue;
+        const filled = coreFill.get(k);
         const tileRect = getRect(k);
         const x0 = Math.max(crop.x, tileRect.x);
         const x1 = Math.min(crop.x + crop.w, tileRect.x + tileRect.w);
         const y0 = Math.max(crop.y, tileRect.y);
         const y1 = Math.min(crop.y + crop.h, tileRect.y + tileRect.h);
-        const similar = info.get(k)!.similar;
-        const filled = coreFill.get(k);
         for (let y = y0; y < y1; y++) {
-          const local = (y - tileRect.y) * SIDE - tileRect.x;
           const row = (y - crop.y) * cw - crop.x;
+          if (filled === FULL) {
+            depth.fill(0, row + x0, row + x1);
+            continue;
+          }
+          if (similar === FULL && !filled) {
+            depth.fill(UNSEEN, row + x0, row + x1);
+            canGrow = true;
+            continue;
+          }
+          const local = (y - tileRect.y) * SIDE - tileRect.x;
           for (let x = x0; x < x1; x++) {
             const index = local + x;
             const i = row + x;
-            if (bit(similar, index)) sim[i] = 1;
-            if (filled && bit(filled, index)) { depth[i] = 0; ring[tail++] = i; }
+            if (filled && bit(filled, index)) depth[i] = 0;
+            else if (bit(similar, index)) { depth[i] = UNSEEN; canGrow = true; }
           }
         }
       }
-      for (let head = 0; head < tail; head++) {
-        const i = ring[head];
-        const d = depth[i];
-        if (d >= halo) continue;
-        const x = i % cw;
-        const y = (i - x) / cw;
-        for (let dy = -1; dy <= 1; dy++) {
-          const ny = y + dy;
-          if (ny < 0 || ny >= crop.h) continue;
-          for (let dx = -1; dx <= 1; dx++) {
-            const nx = x + dx;
-            if ((!dx && !dy) || nx < 0 || nx >= cw) continue;
-            const j = ny * cw + nx;
-            if (depth[j] !== UNSEEN || !sim[j]) continue;
-            depth[j] = d + 1;
-            ring[tail++] = j;
+      if (canGrow) {
+        const ring = new Int32Array(depth.length);
+        let tail = 0;
+        // Only core pixels touching a similar, unfilled neighbor can start ring zero.
+        for (let y = 0; y < crop.h; y++) {
+          const row = y * cw;
+          const above = y > 0;
+          const below = y + 1 < crop.h;
+          for (let x = 0; x < cw; x++) {
+            const i = row + x;
+            if (depth[i] !== 0) continue;
+            const left = x > 0;
+            const right = x + 1 < cw;
+            if ((left && depth[i - 1] === UNSEEN) || (right && depth[i + 1] === UNSEEN) ||
+              (above && (depth[i - cw] === UNSEEN || (left && depth[i - cw - 1] === UNSEEN) ||
+                (right && depth[i - cw + 1] === UNSEEN))) ||
+              (below && (depth[i + cw] === UNSEEN || (left && depth[i + cw - 1] === UNSEEN) ||
+                (right && depth[i + cw + 1] === UNSEEN)))) ring[tail++] = i;
+          }
+        }
+        canGrow = tail > 0;
+        for (let head = 0; head < tail; head++) {
+          const i = ring[head];
+          const d = depth[i];
+          if (d >= halo) continue;
+          const x = i % cw;
+          const y = (i - x) / cw;
+          for (let ny = Math.max(0, y - 1); ny <= Math.min(crop.h - 1, y + 1); ny++) {
+            for (let nx = Math.max(0, x - 1); nx <= Math.min(cw - 1, x + 1); nx++) {
+              const j = ny * cw + nx;
+              if (depth[j] !== UNSEEN) continue;
+              depth[j] = d + 1;
+              ring[tail++] = j;
+            }
           }
         }
       }
+      if (!canGrow && !ownCore) continue;
       let out = prior;
       for (let ly = 0; ly < rect.h; ly++) {
         const row = (rect.y + ly - crop.y) * cw + rect.x - crop.x;
         for (let lx = 0; lx < rect.w; lx++) {
-          if (depth[row + lx] === UNSEEN) continue;
+          if (depth[row + lx] >= WALL) continue;
           const index = ly * SIDE + lx;
-          if (!out) { out = new Uint8Array(TILE_BYTES); result.set(key, out); }
-          if (bit(out, index)) continue;
-          mark(out, index);
+          if (canGrow || prior) {
+            if (!out) { out = new Uint8Array(TILE_BYTES); result.set(key, out); }
+            if (bit(out, index)) continue;
+            mark(out, index);
+          }
           count++;
           addBounds(rect.x + lx, rect.y + ly, rect.x + lx, rect.y + ly);
         }
       }
+      if (!canGrow && !prior && ownCore) result.set(key, ownCore);
       await breathe();
     }
   }

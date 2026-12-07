@@ -68,6 +68,79 @@ test('ColorDrop gap fill: bucketMask uses it when asked and keeps the plain fill
   assert.ok(count(gap?.data) <= inside + 40);
 });
 
+/** Exact chamfer threshold and whole-mask growth, independent of the production queues. */
+function exhaustiveMask(pixels: Uint8Array, w: number, h: number, sx: number, sy: number, gap: number) {
+  const similar = floodFillMagicWand(pixels, w, h, sx, sy, 0, false).data;
+  const near: Array<[number, number]> = [];
+  for (let dy = -gap; dy <= gap; dy++) {
+    for (let dx = -gap; dx <= gap; dx++) {
+      if (3 * Math.max(Math.abs(dx), Math.abs(dy)) + Math.min(Math.abs(dx), Math.abs(dy)) <= 3 * gap) {
+        near.push([dx, dy]);
+      }
+    }
+  }
+  const core = similar.map((value, i) => {
+    if (!value) return 0;
+    const x = i % w, y = Math.floor(i / w);
+    return near.every(([dx, dy]) => x + dx < 0 || x + dx >= w || y + dy < 0 || y + dy >= h ||
+      similar[(y + dy) * w + x + dx] > 0) ? 255 : 0;
+  });
+  const seed = sy * w + sx;
+  assert.equal(core[seed], 255, 'fixture seeds must start inside the core');
+  let mask = new Uint8Array(w * h);
+  mask[seed] = 255;
+  const pending = [seed];
+  while (pending.length) {
+    const i = pending.pop()!;
+    const x = i % w, y = Math.floor(i / w);
+    for (const [dx, dy] of [[-1, 0], [1, 0], [0, -1], [0, 1]]) {
+      const nx = x + dx, ny = y + dy, j = ny * w + nx;
+      if (nx >= 0 && nx < w && ny >= 0 && ny < h && core[j] && !mask[j]) {
+        mask[j] = 255;
+        pending.push(j);
+      }
+    }
+  }
+  for (let ring = 0; ring <= gap; ring++) {
+    mask = mask.map((value, i) => {
+      if (value || !similar[i]) return value;
+      const x = i % w, y = Math.floor(i / w);
+      for (let ny = Math.max(0, y - 1); ny <= Math.min(h - 1, y + 1); ny++) {
+        for (let nx = Math.max(0, x - 1); nx <= Math.min(w - 1, x + 1); nx++) {
+          if (mask[ny * w + nx]) return 255;
+        }
+      }
+      return 0;
+    });
+  }
+  return mask;
+}
+
+test('ColorDrop boundary growth matches full-ring growth in narrow passages, diagonal corners and open areas', () => {
+  const width = 137, height = 93;
+  const walls = {
+    passage: (x: number, y: number) => x >= 50 && x <= 62 && (y < 43 || y > 47),
+    corners: (x: number, y: number) => (x <= 64 && y >= 47) || (x >= 66 && y <= 45) ||
+      (x >= 66 && x < 73 && y === 46),
+    open: (x: number, y: number) => (x === 83 && y < 8) || (x >= 105 && x < 108 && y >= 50 && y < 57),
+  };
+  for (const [shape, wall] of Object.entries(walls)) {
+    const pixels = new Uint8Array(width * height * 4);
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        if (wall(x, y)) pixels[(y * width + x) * 4 + 3] = 255;
+      }
+    }
+    for (const gap of [1, 3, 6, 12]) {
+      const expected = exhaustiveMask(pixels, width, height, 17, 23, gap);
+      const fill = gapClosedFloodMask(pixels, width, height, 17, 23, 0, gap);
+      assert.ok(fill, `${shape} at gap ${gap}`);
+      assert.deepEqual(fill.data, expected, `${shape} at gap ${gap}`);
+      assert.equal(fill.activePixelCount, expected.reduce((count, value) => count + Number(value > 0), 0));
+    }
+  }
+});
+
 test('ColorDrop gap fill: 2000 × 1500 stays fast enough for a drop', () => {
   const w = 2000;
   const h = 1500;

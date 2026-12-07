@@ -115,7 +115,9 @@ test('ColorDrop from a panel window, gap fill wiring, spread and settings', () =
   assert.match(ws, /pickColorDropReference\(layersRef\.current, marked, layerId\)/);
   assert.match(ws, /colorDrop\.beginFill\(x, y, color\)/);
   const fill = read('../src/components/workspace/tools/useFillTools.ts');
-  assert.match(fill, /spreadDone = await playFillSpread\(/);
+  assert.match(fill, /spreadHandle = startFillSpread\(/);
+  assert.match(fill, /await fillBody\(\);[\s\S]*?await spreadHandle\.finished/);
+  assert.match(fill, /parent\.addChildAt\(spread, parent\.getChildIndex\(layerDisplay\) \+ 1\)/);
   assert.match(fill, /sprite\.mask = reveal;/, 'the spread is clipped to the fill area');
   assert.match(fill, /glow\.mask = ring;/);
   assert.match(fill, /gap: extra\.gap/);

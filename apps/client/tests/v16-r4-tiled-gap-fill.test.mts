@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { gapClosedFloodMask } from '../src/engine/gapClosingFill.ts';
 import { tiledGapClosedFill } from '../src/engine/tiledGapClosingFill.ts';
-import { tiledBucketFill } from '../src/engine/tiledBucketFill.ts';
+import { buildTiledMask, tiledBucketFill, TILE_SIDE } from '../src/engine/tiledBucketFill.ts';
 
 type Rect = { x: number; y: number; w: number; h: number };
 const reader = (px: Uint8Array, width: number) => async (rect: Rect) => {
@@ -14,6 +14,19 @@ const reader = (px: Uint8Array, width: number) => async (rect: Rect) => {
   return out;
 };
 const always = () => true;
+
+function emptyOutsideTiles(width: number, occupied: Array<[number, number]>) {
+  const cols = Math.ceil(width / TILE_SIDE);
+  const keys = new Set(occupied.map(([col, row]) => row * cols + col));
+  return ({ x, y, w, h }: Rect) => {
+    for (let row = Math.floor(y / TILE_SIDE); row <= Math.floor((y + h - 1) / TILE_SIDE); row++) {
+      for (let col = Math.floor(x / TILE_SIDE); col <= Math.floor((x + w - 1) / TILE_SIDE); col++) {
+        if (keys.has(row * cols + col)) return false;
+      }
+    }
+    return true;
+  };
+}
 
 /** Deterministic pseudo-random lines (2-3 px thick) with gaps, spread across several 256 px tiles */
 function sketch(width: number, height: number, seed: number) {
@@ -133,4 +146,129 @@ test('tiled gap fill: stops when the reference changes', async () => {
   let calls = 0;
   const fill = await tiledGapClosedFill(width, height, [{ x: 350, y: 300 }], 0, 4, 0, reader(px, width), () => ++calls < 3);
   assert.equal(fill, null);
+});
+
+test('sparse-reference shortcuts preserve both tiled masks and skip reads of empty blocks', async () => {
+  const width = 2379, height = 530;
+  const canvas = { x: 0, y: 0, w: width, h: height };
+  const px = new Uint8Array(width * height * 4);
+  // The second seed reaches the distant opaque stripe across tiles already filled by the first.
+  for (let y = 100; y < 200; y++) {
+    for (let x = 90; x < 155; x++) px[(y * width + x) * 4 + 3] = 100;
+    for (let x = 80; x < 104; x++) px[(y * width + x) * 4 + 3] = 255;
+  }
+  for (let y = 150; y < 200; y++) {
+    for (let x = 691; x < 720; x++) px[(y * width + x) * 4 + 3] = 200;
+  }
+  const isRectEmpty = emptyOutsideTiles(width, [[0, 0], [2, 0]]);
+  const readPixels = reader(px, width);
+  let baselineReads = 0;
+  let optimizedReads = 0;
+  const baseline = (rect: Rect) => { baselineReads++; return readPixels(rect); };
+  const sparse = (rect: Rect) => {
+    assert.equal(isRectEmpty(rect), false, 'empty references must never reach read()');
+    optimizedReads++;
+    return readPixels(rect);
+  };
+  for (const [x, y] of [[1700, 50], [90, 150]]) {
+    const seeds = [{ x, y }];
+    const full = gapClosedFloodMask(px, width, height, x, y, 0, 6);
+    const classic = await tiledGapClosedFill(width, height, seeds, 0, 6, 0, baseline, always);
+    const optimized = await tiledGapClosedFill(width, height, seeds, 0, 6, 0, sparse, always, { isRectEmpty });
+    assert.ok(full && classic && optimized);
+    assert.deepEqual(optimized.maskFor(canvas), full.data);
+    assert.deepEqual(optimized.maskFor(canvas), classic.maskFor(canvas));
+    assert.deepEqual(optimized.bounds, full.bounds);
+  }
+  assert.ok(optimizedReads * 2 <= baselineReads, `gap fill read ${optimizedReads} vs ${baselineReads}`);
+
+  baselineReads = optimizedReads = 0;
+  const seeds = [{ x: 1700, y: 50 }, { x: 120, y: 150 }];
+  for (const wrap of [false, true]) {
+    const classic = await tiledBucketFill(width, height, seeds, 60, 0, wrap, baseline, always);
+    const optimized = await tiledBucketFill(width, height, seeds, 60, 0, wrap, sparse, always, { isRectEmpty });
+    assert.ok(classic && optimized);
+    const mask = optimized.maskFor(canvas);
+    assert.equal(mask[175 * width + 710], 255, 'the second seed can still cross the previously filled tiles');
+    assert.deepEqual(mask, classic.maskFor(canvas));
+    assert.deepEqual(optimized.bounds, classic.bounds);
+  }
+  assert.ok(optimizedReads * 2 <= baselineReads, `plain fill read ${optimizedReads} vs ${baselineReads}`);
+});
+
+test('tiled mask queries and chunk copies agree with disk expansion at partial tiles and wrap seams', () => {
+  const width = 775, height = 527, cols = Math.ceil(width / TILE_SIDE);
+  const points = new Set(['772,5', '8,525', '258,260']);
+  const filled = (x: number, y: number) => (x < 256 && y < 256) || (x >= 768 && y >= 512) || points.has(`${x},${y}`);
+  const tiles = new Map<number, Uint8Array>();
+  let count = 0;
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      if (!filled(x, y)) continue;
+      const key = Math.floor(y / TILE_SIDE) * cols + Math.floor(x / TILE_SIDE);
+      let tile = tiles.get(key);
+      if (!tile) { tile = new Uint8Array(TILE_SIDE * TILE_SIDE / 8); tiles.set(key, tile); }
+      const i = (y % TILE_SIDE) * TILE_SIDE + x % TILE_SIDE;
+      tile[i >> 3] |= 1 << (i & 7);
+      count++;
+    }
+  }
+  const cases = [
+    { x: 0, y: 0, w: 256, h: 256 }, { x: 768, y: 512, w: 7, h: 15 },
+    { x: 246, y: 247, w: 270, h: 23 }, { x: -7, y: -4, w: 22, h: 18 },
+    { x: 764, y: 519, w: 24, h: 20 }, { x: 0, y: 525, w: 16, h: 2 },
+    { x: 520, y: 300, w: 101, h: 98 }, { x: -12, y: 518, w: 799, h: 20 },
+  ];
+  for (const wrap of [false, true]) {
+    for (const radius of [0, 5]) {
+      const mask = buildTiledMask(width, height, tiles, count, { minX: 0, minY: 0, maxX: 774, maxY: 526 }, radius, wrap);
+      assert.ok(mask.isRectFull(cases[0]) && mask.isRectFull(cases[1]));
+      assert.equal(mask.isRectFull(cases[2]), false);
+      assert.equal(mask.isRectEmpty(cases[6]), true);
+      assert.equal(mask.isRectEmpty({ x: 7, y: 526, w: 2, h: 1 }), false);
+      assert.equal(mask.isRectFull({ x: 775, y: 0, w: 6, h: 7 }), wrap);
+      assert.equal(mask.isRectEmpty({ x: 775, y: 104, w: 2, h: 3 }), !wrap && radius === 0);
+      for (const rect of cases) {
+        const pixels = mask.maskFor(rect);
+        for (let i = 0; i < pixels.length; i++) {
+          const x = rect.x + i % rect.w, y = rect.y + Math.floor(i / rect.w);
+          let expected = 0;
+          for (let dy = -radius; dy <= radius && !expected; dy++) {
+            for (let dx = -radius; dx <= radius && !expected; dx++) {
+              if (dx * dx + dy * dy > radius * radius) continue;
+              const sx = wrap ? ((x + dx) % width + width) % width : x + dx;
+              const sy = wrap ? ((y + dy) % height + height) % height : y + dy;
+              if (sx >= 0 && sx < width && sy >= 0 && sy < height && filled(sx, sy)) expected = 255;
+            }
+          }
+          if (pixels[i] !== expected) assert.equal(pixels[i], expected, `pixel ${x},${y}, radius ${radius}, wrap ${wrap}`);
+        }
+      }
+    }
+  }
+});
+
+test('8192 × 8192 sparse gap fill reads only the occupied block', async (t) => {
+  const width = 8192, height = 8192;
+  const isRectEmpty = emptyOutsideTiles(width, [[17, 17]]);
+  let reads = 0;
+  const read = async (rect: Rect) => {
+    assert.equal(isRectEmpty(rect), false);
+    reads++;
+    const pixels = new Uint8Array(rect.w * rect.h * 4);
+    for (let y = 4420; y < 4480; y++) {
+      for (let x = 4420; x < 4480; x++) pixels[((y - rect.y) * rect.w + x - rect.x) * 4 + 3] = 255;
+    }
+    return pixels;
+  };
+  const started = performance.now();
+  const fill = await tiledGapClosedFill(width, height, [{ x: 20, y: 20 }], 0, 8, 0, read, always, { isRectEmpty });
+  const ms = performance.now() - started;
+  assert.ok(fill);
+  assert.equal(reads, 1);
+  assert.deepEqual(fill.bounds, { minX: 0, minY: 0, maxX: width - 1, maxY: height - 1 });
+  assert.equal(fill.isRectFull({ x: 6912, y: 6912, w: 1024, h: 1024 }), true);
+  assert.equal(fill.maskFor({ x: 4440, y: 4440, w: 1, h: 1 })[0], 0);
+  t.diagnostic(`${ms.toFixed(0)} ms, ${reads} read`);
+  assert.ok(ms < 1000, `sparse fill took ${ms.toFixed(0)} ms`);
 });

@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
-import { Container, Graphics, RenderTexture, Sprite, Texture } from 'pixi.js';
+import { Container, Graphics, RenderTexture, Sprite, Texture, type RenderOptions } from 'pixi.js';
 import {
   compressTileBuffer,
   getPaintUnfilledAreaBounds,
   getTileBounds,
+  hasActiveLayerEffects,
   hexToRgb,
   LayerModel,
   ScopedUndoOp,
@@ -11,8 +12,10 @@ import {
   ToolType,
 } from '@atelier/shared';
 import { applyColorOutline, type OutlineSettings } from '../../../engine/colorOutline';
-import { tiledBucketFill } from '../../../engine/tiledBucketFill';
+import { TILE_SIDE, tiledBucketFill } from '../../../engine/tiledBucketFill';
 import { tiledGapClosedFill } from '../../../engine/tiledGapClosingFill';
+import type { LayerManager, PixiLayerItem, Rect } from '../../../engine/LayerManager';
+import { LayerHierarchy } from '../../../engine/layerHierarchy';
 import {
   computeBucketMaskOffload,
   computePaintUnfilledOffload,
@@ -81,6 +84,56 @@ function blendFillPixel(px: Uint8Array, i: number, rgb: ReturnType<typeof hexToR
   px[i + 2] = b;
   px[i + 3] = a;
   return true;
+}
+
+function buildReferenceEmptyChecker(
+  lm: LayerManager, reference: 'current' | 'all' | 'specific' | 'none',
+  refLayerId: string, groupReference: boolean, layers: readonly LayerModel[],
+) {
+  if (reference === 'none') return undefined;
+  const composite = reference === 'all' || groupReference;
+  let sources: readonly LayerModel[];
+  if (composite) {
+    const hierarchy = new LayerHierarchy(layers);
+    const candidates = reference === 'all' ? layers : [...hierarchy.descendants(refLayerId)];
+    sources = candidates.filter((layer) => hierarchy.visible(layer));
+    // Group effects can extend pixels past the occupied tiles of their children.
+    const group = groupReference ? hierarchy.byId.get(refLayerId) : undefined;
+    if (group && [group, ...hierarchy.ancestors(group)].some((layer) => hasActiveLayerEffects(layer.meta?.effects))) return undefined;
+  } else {
+    const source = lm.getLayerItem(refLayerId)?.model;
+    if (!source) return undefined;
+    sources = [source];
+  }
+  const { width } = lm.getCanvasDimensions();
+  const tileCols = Math.ceil(width / TILE_SIDE);
+  const occupiedKeys = new Set<number>();
+  for (const layer of sources) {
+    if (layer.layerType === 'group') {
+      if (hasActiveLayerEffects(layer.meta?.effects)) return undefined;
+      continue;
+    }
+    if (layer.layerType !== 'raster') return undefined;
+    if (composite) {
+      const display = lm.getLayerItem(layer.id)?.display;
+      if (display && (display.filters?.length || display.x || display.y || display.rotation ||
+        display.scale.x !== 1 || display.scale.y !== 1 || display.skew.x || display.skew.y)) return undefined;
+    }
+    const coords = lm.occupiedTiles(layer.id);
+    if (!coords) return undefined;
+    for (const { col, row } of coords) occupiedKeys.add(row * tileCols + col);
+  }
+  return ({ x, y, w, h }: Rect) => {
+    const left = Math.floor(x / TILE_SIDE);
+    const right = Math.floor((x + w - 1) / TILE_SIDE);
+    const bottom = Math.floor((y + h - 1) / TILE_SIDE);
+    for (let row = Math.floor(y / TILE_SIDE); row <= bottom; row++) {
+      for (let col = left; col <= right; col++) {
+        if (occupiedKeys.has(row * tileCols + col)) return false;
+      }
+    }
+    return true;
+  };
 }
 
 /** Paint bucket (click flood fill or lasso fill, like CSP's fill sub tools) and AI smart fill. */
@@ -546,62 +599,70 @@ export function useFillTools(ctx: ToolContext) {
   };
 
   // ColorDrop preview reads the reference once per drag and reuses it while the threshold changes.
-  const previewPixelsRef = useRef<{ key: string; pixels: Uint8Array } | null>(null);
+  type PreviewEntry<T> = { lm: BucketLayerManager; activeItem: PixiLayerItem; key: string; value: T };
+  type PreviewCache = { pixels: PreviewEntry<Uint8Array> | null; region: PreviewEntry<BucketRegion> | null };
+  const previewPixelsRef = useRef<PreviewCache['pixels']>(null);
+  const previewRegionRef = useRef<PreviewCache['region']>(null);
+  const commitPreviewRef = useRef<PreviewCache | null>(null);
+  const previewSeqRef = useRef(0);
 
   /**
    * Reference pixels → flood mask around the seed. Shared by the paint bucket, the ColorDrop commit
    * and the ColorDrop live preview. Returns null when the layer changed while reading.
    */
   const computeBucketRegion = async (
-    lm: BucketLayerManager, layerId: string, activeItem: unknown, click: { x: number; y: number },
-    tolerance: number, wrap: boolean, W: number, H: number, reusePixels = false,
-    extra: { override?: BucketReferenceOverride; gap?: number } = {},
+    lm: BucketLayerManager, layerId: string, activeItem: PixiLayerItem, click: { x: number; y: number },
+    tolerance: number, wrap: boolean, W: number, H: number,
+    extra: { override?: BucketReferenceOverride; gap?: number; previewSeq?: number; cached?: PreviewCache | null },
   ): Promise<BucketRegion | null> => {
     const { reference, refLayerId, groupReference } = resolveBucketReference(lm, layerId, extra.override);
     let maskArray: Uint8Array | null = null;
     let tiledMask: Awaited<ReturnType<typeof tiledBucketFill>> = null;
     let bounds = { minX: 0, minY: 0, maxX: W - 1, maxY: H - 1 };
     const tiled = !lm.allowFullCanvasTextures || W * H >= 16_000_000;
+    const referenceVersion = () => reference === 'all' ? lm.getVisibleCompositeVersion()
+      : groupReference ? lm.getGroupCompositeVersion(refLayerId) : lm.getLayerVersion(refLayerId);
+    const version = referenceVersion();
+    const isPreview = extra.previewSeq !== undefined;
+    const current = () => layerManagerRef.current === lm && lm.getLayerItem(layerId) === activeItem &&
+      version === referenceVersion() && (!isPreview || extra.previewSeq === previewSeqRef.current);
+    const ruler = RulerManager.getInstance();
+    const seeds = ruler.state.mode === 'symmetry'
+      ? ruler.getSymmetryPoints(click).map(({ x, y }) => ({ x: Math.round(x), y: Math.round(y) }))
+      : [click];
+    const pixelsKey = JSON.stringify([layerId, reference, refLayerId, version, W, H]);
+    const regionKey = JSON.stringify([pixelsKey, click.x, click.y, tolerance, extra.gap ?? 0, bucketExpand, wrap, tiled, seeds]);
+    const matching = <T,>(entry: PreviewEntry<T> | null | undefined, key: string) =>
+      entry?.lm === lm && entry.activeItem === activeItem && entry.key === key ? entry.value : null;
+    if (!current()) return null;
+    const prior = matching(isPreview ? previewRegionRef.current : extra.cached?.region, regionKey);
+    if (prior) return prior;
 
-    // A sparse raster layer with no occupied tiles has a uniform reference.
-    const emptyReference = (id: string) => lm.occupiedTiles(id)?.length === 0;
-    const uniform = reference === 'none' || (reference === 'all'
-      ? layers.every((layer) => !layer.isVisible || layer.layerType === 'group' ||
-        (layer.layerType === 'raster' && emptyReference(layer.id)))
-      : groupReference ? lm.isGroupEmpty(refLayerId) : emptyReference(refLayerId));
+    const isRectEmpty = buildReferenceEmptyChecker(lm, reference, refLayerId, groupReference, ctx.layersRef.current);
+    const uniform = reference === 'none' || isRectEmpty?.({ x: 0, y: 0, w: W, h: H });
 
     if (!uniform) {
-      const ruler = RulerManager.getInstance();
-      const seeds = ruler.state.mode === 'symmetry'
-        ? ruler.getSymmetryPoints(click).map(({ x, y }) => ({ x: Math.round(x), y: Math.round(y) }))
-        : [click];
       const read = (rects: Parameters<typeof lm.readAsync>[1]) => reference === 'all'
         ? lm.readCompositeRegionsAsync(rects, false)
         : groupReference ? lm.readGroupRegionsAsync(refLayerId, rects) : lm.readAsync(refLayerId, rects);
-      const referenceVersion = () => reference === 'all' ? lm.getVisibleCompositeVersion()
-        : groupReference ? lm.getGroupCompositeVersion(refLayerId) : lm.getLayerVersion(refLayerId);
-      const version = referenceVersion();
-      const current = () => layerManagerRef.current === lm && lm.getLayerItem(layerId) === activeItem &&
-        version === referenceVersion();
       if (tiled) {
-        const readOne = async (rect: { x: number; y: number; w: number; h: number }) => (await read([rect]))[0];
+        const readOne = async (rect: Rect) => (await read([rect]))[0];
         // ColorDrop gap closing a tile at a time; falls back to the plain fill (thin strip, seamless tiling)
         const gapFill = extra.gap && extra.gap > 0 && !wrap
-          ? await tiledGapClosedFill(W, H, seeds, tolerance, extra.gap, bucketExpand, readOne, current)
+          ? await tiledGapClosedFill(W, H, seeds, tolerance, extra.gap, bucketExpand, readOne, current, { isRectEmpty })
           : null;
         if (!current()) return null;
-        const fill = gapFill ?? await tiledBucketFill(W, H, seeds, tolerance, bucketExpand, wrap, readOne, current);
+        const fill = gapFill ?? await tiledBucketFill(W, H, seeds, tolerance, bucketExpand, wrap, readOne, current, { isRectEmpty });
         if (!fill || !current()) return null;
         bounds = fill.bounds;
         if (!fill.coversCanvas) tiledMask = fill;
       } else {
-        const key = `${reference}:${refLayerId}:${version}:${W}x${H}`;
-        const cached = reusePixels && previewPixelsRef.current?.key === key ? previewPixelsRef.current.pixels : null;
+        const cached = matching(isPreview ? previewPixelsRef.current : extra.cached?.pixels, pixelsKey);
         const pixels = cached ?? (await read([{ x: 0, y: 0, w: W, h: H }]))[0];
         if (!current()) return null;
-        if (reusePixels) previewPixelsRef.current = { key, pixels };
+        if (isPreview) previewPixelsRef.current = { lm, activeItem, key: pixelsKey, value: pixels };
         const fill = await computeBucketMaskOffload(pixels, W, H, seeds, tolerance, bucketExpand, wrap, {
-          transferInput: !reusePixels,
+          transferInput: !isPreview && !cached,
           gap: extra.gap,
         });
         if (!fill || !current()) return null;
@@ -609,11 +670,15 @@ export function useFillTools(ctx: ToolContext) {
         bounds = fill.bounds;
       }
     }
-    return { maskArray, tiledMask, bounds, tiled };
+    const region = { maskArray, tiledMask, bounds, tiled };
+    if (isPreview) previewRegionRef.current = { lm, activeItem, key: regionKey, value: region };
+    return region;
   };
 
   // Paint Bucket (Flood Fill) Tool — also the ColorDrop commit (overrides)
   const handleBucketFill = (screenX: number, screenY: number, targetLayer: LayerModel, overrides: BucketFillOverrides = {}) => {
+    const cached = overrides.fromColorDrop ? commitPreviewRef.current : null;
+    if (cached) commitPreviewRef.current = null;
     if (ctx.rejectAdjustmentPixels(targetLayer)) return;
     if (!canvas || resolveFullFill.current || !layerManagerRef.current || !viewportRef.current || !tileEngineRef.current || !pixiAppRef.current) return;
     const activeItem = layerManagerRef.current.getLayerItem(targetLayer.id);
@@ -647,15 +712,20 @@ export function useFillTools(ctx: ToolContext) {
       settled = true;
       overrides.onSettled?.();
     };
-    let spreadDone: (() => void) | null = null;
+    let spreadHandle: ReturnType<typeof startFillSpread> = null;
     commitInOrder(async () => {
       try {
-        return await fillBody();
+        const result = await fillBody();
+        if (spreadHandle && result) {
+          await spreadHandle.finished;
+          const { cleanup } = spreadHandle;
+          requestAnimationFrame(cleanup);
+          spreadHandle = null;
+        }
+        return result;
       } finally {
         settle();
-        // The spreading colour stays until the layer has drawn the real fill underneath it
-        const done = spreadDone;
-        if (done) requestAnimationFrame(() => requestAnimationFrame(done));
+        spreadHandle?.cleanup();
       }
     }, (res) => applyFill(res));
     const fillBody = async () => {
@@ -663,13 +733,12 @@ export function useFillTools(ctx: ToolContext) {
       const selection = sel?.hasSelection() ? sel.getSelection() : null;
       const selectionMask = selection ? sel?.getMaskArray() : null;
       if (reference !== 'none' && selectionMask && !selectionMask[clickY * W + clickX]) return null;
-      const region = await computeBucketRegion(lm, layerId, activeItem, { x: clickX, y: clickY }, tolerance, wrap, W, H, false,
-        { override: overrides.reference, gap: overrides.gap });
+      const region = await computeBucketRegion(lm, layerId, activeItem, { x: clickX, y: clickY }, tolerance, wrap, W, H,
+        { override: overrides.reference, gap: overrides.gap, cached });
       settle();
       if (!region) return null;
       const { maskArray, tiledMask, tiled } = region;
       let bounds = region.bounds;
-      const emptyReference = (id: string) => lm.occupiedTiles(id)?.length === 0;
 
       if (selection && selectionMask) {
         bounds = {
@@ -692,97 +761,110 @@ export function useFillTools(ctx: ToolContext) {
         if (!accepted || layerManagerRef.current !== lm || lm.getLayerItem(layerId) !== activeItem ||
           activeItem.version !== version || !liveLayer || liveLayer.id !== layerId || !canEditPixels(liveLayer)) return null;
       }
-      if (overrides.spread && opacity > 0) {
-        spreadDone = await playFillSpread({ x: clickX, y: clickY }, bounds, region, selectionMask ?? null, color, W);
-        if (layerManagerRef.current !== lm || lm.getLayerItem(layerId) !== activeItem) return null;
-      }
       const patchW = maxX - minX + 1;
       const patchH = maxY - minY + 1;
       if (patchW <= 0 || patchH <= 0) return null;
+      if (layerManagerRef.current !== lm || lm.getLayerItem(layerId) !== activeItem || !canEditPixels(activeItem.model)) return null;
+      const alphaLocked = Boolean(activeItem.model.alphaLocked);
+      const solidFill = !maskArray && !selectionMask && opacity >= 1 && !alphaLocked;
+      const occupied = tiled || alphaLocked || solidFill || overrides.spread ? lm.occupiedTiles(layerId) : null;
+      if (overrides.spread && opacity > 0) {
+        spreadHandle = startFillSpread(lm, layerId, { x: clickX, y: clickY }, bounds, region,
+          selectionMask ?? null, color, opacity, W, H, occupied?.length === 0);
+      }
       const rgb = hexToRgb(color);
       const dirtyCoords = te.getDirtyTilesForBounds(minX, minY, maxX + 1, maxY + 1);
-      if (!maskArray && !tiledMask && !selectionMask && opacity >= 1 && emptyReference(layerId)) {
-        // The old layer is empty and the new pixels are known. Reuse the tile bytes
-        // across the whole fill and skip both GPU readbacks.
-        const bySize = new Map<string, { raw: Uint8Array; blank: ReturnType<typeof compressTileBuffer>; solid: ReturnType<typeof compressTileBuffer> }>();
+      const tileCols = Math.ceil(W / te.tileSize);
+      const targetOccupiedSet = occupied && new Set(occupied.map(({ col, row }) => row * tileCols + col));
+      if (tiled || alphaLocked || (solidFill && targetOccupiedSet?.size === 0)) {
+        const version = activeItem.version;
+        const current = () => layerManagerRef.current === lm && lm.getLayerItem(layerId) === activeItem &&
+          activeItem.version === version && Boolean(activeItem.model.alphaLocked) === alphaLocked && canEditPixels(activeItem.model);
+        const bySize = new Map<string, {
+          raw: Uint8Array;
+          blank: ReturnType<typeof compressTileBuffer>;
+          solid: ReturnType<typeof compressTileBuffer>;
+        }>();
         const beforeTiles: TileData[] = [];
         const afterTiles: TileData[] = [];
         const decoded = new WeakMap<TileData, Uint8Array>();
-        for (const { col, row } of dirtyCoords) {
+        const tiles = dirtyCoords.map(({ col, row }) => {
           const { width, height } = getTileBounds(col, row, te.tileSize, W, H);
-          const key = `${width}x${height}`;
-          let cached = bySize.get(key);
-          if (!cached) {
-            const blank = compressTileBuffer(new Uint8Array(width * height * 4));
-            const raw = new Uint8Array(width * height * 4);
-            for (let index = 0; index < raw.length; index += 4) {
-              raw[index] = rgb.r;
-              raw[index + 1] = rgb.g;
-              raw[index + 2] = rgb.b;
-              raw[index + 3] = 255;
-            }
-            cached = { raw, blank, solid: compressTileBuffer(raw) };
-            bySize.set(key, cached);
-          }
-          const tile = { col, row, width, height };
-          beforeTiles.push({ ...tile, ...cached.blank, byteLength: cached.blank.data.byteLength });
-          const after = { ...tile, ...cached.solid, byteLength: cached.solid.data.byteLength };
-          afterTiles.push(after);
-          decoded.set(after, cached.raw);
-        }
-        lm.applyTiles(layerId, afterTiles, undefined, decoded);
-        lm.syncPingPong(layerId);
-        return { beforeTiles, afterTiles };
-      }
-      if (tiled) {
-        const version = activeItem.version;
-        const current = () => layerManagerRef.current === lm && lm.getLayerItem(layerId) === activeItem &&
-          activeItem.version === version && canEditPixels(activeItem.model);
-        const beforeTiles: TileData[] = [];
-        const afterTiles: TileData[] = [];
+          const rect = { x: col * te.tileSize, y: row * te.tileSize, w: width, h: height };
+          return { col, row, width, height, rect };
+        }).filter(({ col, row, rect }) => !tiledMask?.isRectEmpty(rect) &&
+          (!alphaLocked || !targetOccupiedSet || targetOccupiedSet.has(row * tileCols + col)));
+        const byteLimit = (lm.deviceProfile.isConstrained ? 96 : 384) * 1048576;
         let bytes = 0;
-        for (let start = 0; start < dirtyCoords.length; start += 8) {
-          const batch = dirtyCoords.slice(start, start + 8);
-          const rects = batch.map(({ col, row }) => {
-            const { width, height } = getTileBounds(col, row, te.tileSize, W, H);
-            return { x: col * te.tileSize, y: row * te.tileSize, w: width, h: height };
-          });
-          const source = await lm.readAsync(layerId, rects);
-          if (!current()) return null;
+        let yieldAt = performance.now() + 12;
+        for (let start = 0; start < tiles.length; start += 16) {
+          const batch: typeof tiles = [];
+          for (const { col, row, width, height, rect } of tiles.slice(start, start + 16)) {
+            if (!solidFill || !targetOccupiedSet || targetOccupiedSet.has(row * tileCols + col) ||
+              (tiledMask && !tiledMask.isRectFull(rect))) {
+              batch.push({ col, row, width, height, rect });
+              continue;
+            }
+            const size = `${width}x${height}`;
+            let payload = bySize.get(size);
+            if (!payload) {
+              const raw = new Uint8Array(width * height * 4);
+              const blank = compressTileBuffer(raw);
+              const solid = new Uint8Array(raw.length);
+              for (let i = 0; i < solid.length; i += 4) {
+                solid[i] = rgb.r;
+                solid[i + 1] = rgb.g;
+                solid[i + 2] = rgb.b;
+                solid[i + 3] = 255;
+              }
+              payload = { raw: solid, blank, solid: compressTileBuffer(solid) };
+              bySize.set(size, payload);
+            }
+            const { blank, solid, raw } = payload;
+            bytes += blank.data.byteLength + solid.data.byteLength;
+            if (bytes > byteLimit) return null;
+            const tile = { col, row, width, height };
+            beforeTiles.push({ ...tile, ...blank, byteLength: blank.data.byteLength });
+            const after = { ...tile, ...solid, byteLength: solid.data.byteLength };
+            afterTiles.push(after);
+            decoded.set(after, raw);
+          }
+          const source = batch.length ? await lm.readAsync(layerId, batch.map(({ rect }) => rect)) : [];
+          if (source.length && !current()) return null;
           for (let index = 0; index < batch.length; index++) {
-            const rect = rects[index];
+            const { rect, ...tile } = batch[index];
             const coverage = tiledMask?.maskFor(rect);
             const before = source[index];
+            if (before?.length !== rect.w * rect.h * 4) return null;
             const after = before.slice();
             let changed = false;
             for (let row = 0; row < rect.h; row++) {
               for (let col = 0; col < rect.w; col++) {
                 const i = row * rect.w + col;
                 const pos = (rect.y + row) * W + rect.x + col;
-                const alpha = Math.min(coverage?.[i] ?? 255, selectionMask?.[pos] ?? 255) * opacity / 255;
+                const alpha = Math.min(coverage?.[i] ?? maskArray?.[pos] ?? 255, selectionMask?.[pos] ?? 255) * opacity / 255;
                 if (alpha <= 0) continue;
-                const off = i * 4;
-                after[off] = Math.round(rgb.r * alpha + before[off] * (1 - alpha));
-                after[off + 1] = Math.round(rgb.g * alpha + before[off + 1] * (1 - alpha));
-                after[off + 2] = Math.round(rgb.b * alpha + before[off + 2] * (1 - alpha));
-                after[off + 3] = Math.round(255 * alpha + before[off + 3] * (1 - alpha));
-                changed ||= after[off] !== before[off] || after[off + 1] !== before[off + 1] ||
-                  after[off + 2] !== before[off + 2] || after[off + 3] !== before[off + 3];
+                if (blendFillPixel(after, i * 4, rgb, alpha, alphaLocked)) changed = true;
               }
             }
             if (!changed) continue;
-            const tile = { ...batch[index], width: rect.w, height: rect.h };
             const old = compressTileBuffer(before);
             const next = compressTileBuffer(after);
             bytes += old.data.byteLength + next.data.byteLength;
-            if (bytes > (lm.deviceProfile.isConstrained ? 96 : 384) * 1048576) return null;
+            if (bytes > byteLimit) return null;
             beforeTiles.push({ ...tile, ...old, byteLength: old.data.byteLength });
-            afterTiles.push({ ...tile, ...next, byteLength: next.data.byteLength });
+            const patch = { ...tile, ...next, byteLength: next.data.byteLength };
+            afterTiles.push(patch);
+            decoded.set(patch, after);
           }
-          await new Promise<void>((resolve) => setTimeout(resolve, 0));
+          if (performance.now() >= yieldAt) {
+            await new Promise<void>((resolve) => setTimeout(resolve, 0));
+            if (!current()) return null;
+            yieldAt = performance.now() + 12;
+          }
         }
         if (!current() || !afterTiles.length) return null;
-        lm.applyTiles(layerId, afterTiles);
+        lm.applyTiles(layerId, afterTiles, undefined, decoded);
         lm.syncPingPong(layerId);
         ctx.requestRender();
         return { beforeTiles, afterTiles };
@@ -876,23 +958,36 @@ export function useFillTools(ctx: ToolContext) {
     picture.height = ph;
     const ctx2d = picture.getContext('2d');
     if (!ctx2d) return null;
-    const img = ctx2d.createImageData(pw, ph);
     const rgb = hexToRgb(color);
-    const tileMasks = new Map<number, { rect: { x: number; y: number; w: number; h: number }; mask: Uint8Array }>();
+    const result = { picture, minX, minY, w, h, pw, ph };
+    if (!region.maskArray && !region.tiledMask && !selectionMask) {
+      ctx2d.fillStyle = `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, ${alpha})`;
+      ctx2d.fillRect(0, 0, pw, ph);
+      return result;
+    }
+    const img = ctx2d.createImageData(pw, ph);
+    const tileCols = Math.ceil(W / TILE_SIDE);
+    const tileMasks = new Map<number, { rect: Rect; mask: Uint8Array | number }>();
     const coverageAt = (x: number, y: number): number => {
       let coverage = 255;
       if (region.maskArray) coverage = region.maskArray[y * W + x];
       else if (region.tiledMask) {
-        const tx = Math.floor(x / 256);
-        const ty = Math.floor(y / 256);
-        const key = ty * 65536 + tx;
+        const tx = Math.floor(x / TILE_SIDE);
+        const ty = Math.floor(y / TILE_SIDE);
+        const key = ty * tileCols + tx;
         let entry = tileMasks.get(key);
         if (!entry) {
-          const rect = { x: tx * 256, y: ty * 256, w: Math.min(256, W - tx * 256), h: Math.min(256, H - ty * 256) };
-          entry = { rect, mask: region.tiledMask.maskFor(rect) };
+          const rect = {
+            x: tx * TILE_SIDE, y: ty * TILE_SIDE,
+            w: Math.min(TILE_SIDE, W - tx * TILE_SIDE), h: Math.min(TILE_SIDE, H - ty * TILE_SIDE),
+          };
+          const mask = region.tiledMask.isRectFull(rect) ? 255
+            : region.tiledMask.isRectEmpty(rect) ? 0 : region.tiledMask.maskFor(rect);
+          entry = { rect, mask };
           tileMasks.set(key, entry);
         }
-        coverage = entry.mask[(y - entry.rect.y) * entry.rect.w + (x - entry.rect.x)] ?? 0;
+        coverage = typeof entry.mask === 'number' ? entry.mask
+          : entry.mask[(y - entry.rect.y) * entry.rect.w + x - entry.rect.x];
       }
       if (selectionMask) coverage = Math.min(coverage, selectionMask[y * W + x]);
       return coverage;
@@ -910,78 +1005,132 @@ export function useFillTools(ctx: ToolContext) {
       }
     }
     ctx2d.putImageData(img, 0, 0);
-    return { picture, minX, minY, w, h, pw, ph };
+    return result;
   };
 
-  /**
-   * ColorDrop: the colour spreads out from the drop point and fills only its own area (the whole
-   * canvas only when that is what gets filled). Resolves when the spread has finished; the returned
-   * function removes it once the real fill is on the layer. null when motion is off.
-   */
-  const playFillSpread = async (
-    seed: { x: number; y: number }, bounds: BucketRegion['bounds'], region: BucketRegion,
-    selectionMask: Uint8Array | null, color: string, W: number,
-  ): Promise<(() => void) | null> => {
+  /** Animate the region independently of the pixel write. */
+  const startFillSpread = (
+    lm: BucketLayerManager, layerId: string, seed: Point, bounds: BucketRegion['bounds'], region: BucketRegion,
+    selectionMask: Uint8Array | null, color: string, opacity: number, W: number, H: number, blankTarget: boolean,
+  ) => {
     const vp = viewportRef.current;
-    if (!vp || !canvas || typeof document === 'undefined' || document.documentElement.dataset.motion === 'off') return null;
-    const pic = regionPicture(region, bounds, selectionMask, color, 1, W, canvas.height, 1024);
-    if (!pic) return null;
-    const texture = Texture.from(pic.picture);
-    const place = (sp: Sprite) => {
-      sp.position.set(pic.minX, pic.minY);
-      sp.scale.set(pic.w / pic.pw, pic.h / pic.ph);
-      return sp;
-    };
-    const sprite = place(new Sprite(texture));
-    // A brighter copy, seen only through a thin ring at the front of the spread, so the glow stays inside the area too
-    const glow = place(new Sprite(texture));
-    glow.blendMode = 'add';
-    const reveal = new Graphics();
-    const ring = new Graphics();
-    const holder = new Container();
-    holder.label = 'colorDropSpread';
-    holder.eventMode = 'none';
-    sprite.mask = reveal;
-    glow.mask = ring;
-    holder.addChild(sprite, glow, reveal, ring);
-    vp.canvasContainer.addChild(holder);
-    const corners = [[bounds.minX, bounds.minY], [bounds.maxX + 1, bounds.minY], [bounds.minX, bounds.maxY + 1], [bounds.maxX + 1, bounds.maxY + 1]];
-    const maxR = Math.max(4, ...corners.map(([x, y]) => Math.hypot(x - seed.x, y - seed.y)));
-    // Longer spreads for bigger areas, measured on screen so zooming in does not drag it out
-    const zoom = Math.max(0.02, Math.abs(vp.getState().zoom || 1) * (vp.getDisplayScale() || 1));
-    const duration = Math.round(Math.max(240, Math.min(720, 220 + maxR * zoom * 0.55)));
-    const ringWidth = Math.max(2, 10 / zoom);
-    const start = performance.now();
-    await new Promise<void>((resolve) => {
-      const frame = (now: number) => {
-        if (holder.destroyed) { resolve(); return; }
-        const t = Math.min(1, (now - start) / duration);
-        const eased = 1 - Math.pow(1 - t, 3);
-        const r = Math.max(1, maxR * eased);
-        reveal.clear().circle(seed.x, seed.y, r).fill(0xffffff);
-        ring.clear().circle(seed.x, seed.y, r).fill(0xffffff).circle(seed.x, seed.y, Math.max(0, r - ringWidth)).cut();
-        glow.alpha = 0.5 * (1 - t);
-        requestRender();
-        if (t < 1) requestAnimationFrame(frame);
-        else resolve();
-      };
-      requestAnimationFrame(frame);
-    });
-    glow.visible = false;
-    return () => {
-      if (!holder.destroyed) holder.destroy({ children: true });
-      texture.destroy(true);
+    const renderer = pixiAppRef.current?.renderer;
+    if (!vp || !renderer || typeof document === 'undefined' || document.documentElement.dataset.motion === 'off') return null;
+    let texture: Texture | undefined;
+    let holder: Container | undefined;
+    let removeRenderHooks: (() => void) | undefined;
+    let frameId = 0;
+    let cleaned = false;
+    let finish!: () => void;
+    const finished = new Promise<void>((resolve) => { finish = resolve; });
+    const cleanup = () => {
+      if (cleaned) return;
+      cleaned = true;
+      cancelAnimationFrame(frameId);
+      removeRenderHooks?.();
+      if (holder && !holder.destroyed) holder.destroy({ children: true });
+      texture?.destroy(true);
+      finish();
       requestRender();
     };
+    try {
+      const pic = regionPicture(region, bounds, selectionMask, color, 1, W, H, 1024);
+      if (!pic) return null;
+      texture = Texture.from(pic.picture);
+      const spread = new Container();
+      holder = spread;
+      const sprite = new Sprite(texture);
+      const glow = new Sprite(texture);
+      for (const sp of [sprite, glow]) {
+        sp.position.set(pic.minX, pic.minY);
+        sp.scale.set(pic.w / pic.pw, pic.h / pic.ph);
+      }
+      glow.blendMode = 'add';
+      const reveal = new Graphics();
+      const ring = new Graphics();
+      spread.label = 'colorDropSpread';
+      spread.eventMode = 'none';
+      spread.alpha = Math.max(0, Math.min(1, opacity));
+      sprite.mask = reveal;
+      glow.mask = ring;
+      spread.addChild(sprite, glow, reveal, ring);
+      const layerDisplay = lm.getLayerItem(layerId)?.display;
+      const parent = layerDisplay?.parent;
+      const placedOnLayer = layerDisplay && !layerDisplay.destroyed && parent && !parent.destroyed;
+      if (placedOnLayer) {
+        // Sorted containers keep siblings with the same zIndex in insertion order.
+        spread.zIndex = layerDisplay.zIndex;
+        parent.addChildAt(spread, parent.getChildIndex(layerDisplay) + 1);
+        sprite.alpha = layerDisplay.alpha;
+      } else vp.canvasContainer.addChild(spread);
+
+      // The holder is part of the scene for display only. Exclude it from composite
+      // readbacks, which can render the same layer container once for each layer.
+      let restoreLayer = false;
+      const hooks = {
+        prerender: ({ target }: RenderOptions) => {
+          const screen = target === renderer.view.renderTarget;
+          spread.renderable = screen && (!placedOnLayer || layerDisplay.visible);
+          if (spread.renderable && blankTarget && placedOnLayer && layerDisplay.renderable) {
+            // A blank layer's spread represents all of its new pixels until handoff.
+            layerDisplay.renderable = false;
+            restoreLayer = true;
+          }
+        },
+        postrender: () => {
+          if (restoreLayer && layerDisplay && !layerDisplay.destroyed) layerDisplay.renderable = true;
+          restoreLayer = false;
+        },
+      };
+      renderer.runners.prerender.add(hooks);
+      renderer.runners.postrender.add(hooks);
+      removeRenderHooks = () => {
+        renderer.runners.prerender.remove(hooks);
+        renderer.runners.postrender.remove(hooks);
+        hooks.postrender();
+      };
+      const corners = [[bounds.minX, bounds.minY], [bounds.maxX + 1, bounds.minY], [bounds.minX, bounds.maxY + 1], [bounds.maxX + 1, bounds.maxY + 1]];
+      const maxR = Math.max(4, ...corners.map(([x, y]) => Math.hypot(x - seed.x, y - seed.y)));
+      const zoom = Math.max(0.02, Math.abs(vp.getState().zoom || 1) * (vp.getDisplayScale() || 1));
+      const duration = Math.round(Math.max(240, Math.min(720, 220 + maxR * zoom * 0.55)));
+      const ringWidth = Math.max(2, 10 / zoom);
+      const start = performance.now();
+      const frame = (now: number) => {
+        if (spread.destroyed || layerManagerRef.current !== lm) { cleanup(); return; }
+        try {
+          const t = Math.min(1, (now - start) / duration);
+          const r = Math.max(1, maxR * (1 - Math.pow(1 - t, 3)));
+          reveal.clear().circle(seed.x, seed.y, r).fill(0xffffff);
+          ring.clear().circle(seed.x, seed.y, r).fill(0xffffff).circle(seed.x, seed.y, Math.max(0, r - ringWidth)).cut();
+          glow.alpha = 0.5 * (1 - t);
+          requestRender();
+          if (t < 1) frameId = requestAnimationFrame(frame);
+          else { glow.visible = false; finish(); }
+        } catch {
+          cleanup();
+        }
+      };
+      frameId = requestAnimationFrame(frame);
+      return { finished, cleanup };
+    } catch {
+      cleanup();
+      return null;
+    }
   };
 
   // ---- ColorDrop live preview (local only: a tinted sprite above the layers, never a tile) ----
   const bucketPreviewRef = useRef<{ container: Container; texture?: Texture } | null>(null);
-  const previewSeqRef = useRef(0);
 
   const clearBucketPreview = () => {
     previewSeqRef.current++;
+    // Release clears the visual preview immediately before calling commit in the same turn.
+    const handoff = { pixels: previewPixelsRef.current, region: previewRegionRef.current };
+    commitPreviewRef.current = handoff;
+    queueMicrotask(() => {
+      if (commitPreviewRef.current === handoff) commitPreviewRef.current = null;
+    });
     previewPixelsRef.current = null;
+    previewRegionRef.current = null;
     const preview = bucketPreviewRef.current;
     if (!preview) return;
     for (const child of preview.container.removeChildren()) child.destroy({ children: true });
@@ -1015,8 +1164,8 @@ export function useFillTools(ctx: ToolContext) {
       const selectionMask = selection ? sel?.getMaskArray() ?? null : null;
       const { reference } = resolveBucketReference(lm, layerId, options.reference);
       if (reference !== 'none' && selectionMask && !selectionMask[clickY * W + clickX]) return;
-      const region = await computeBucketRegion(lm, layerId, activeItem, { x: clickX, y: clickY }, options.tolerance, wrap, W, H, true,
-        { override: options.reference, gap: options.gap });
+      const region = await computeBucketRegion(lm, layerId, activeItem, { x: clickX, y: clickY }, options.tolerance, wrap, W, H,
+        { override: options.reference, gap: options.gap, previewSeq: seq });
       if (!region || seq !== previewSeqRef.current || viewportRef.current !== vp) return;
       let { minX, minY, maxX, maxY } = region.bounds;
       if (selection && selectionMask) {
