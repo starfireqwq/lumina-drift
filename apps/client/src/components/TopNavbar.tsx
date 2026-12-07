@@ -119,6 +119,7 @@ interface TopNavbarProps {
   /** 匯入圖片…: the picked images, each to become a new layer */
   onImportImages?: (files: File[]) => void;
   onOpenProject?: () => void;
+  onOpenBatchMigrate?: () => void;
   onSaveProject?: () => void;
   onSaveProjectAs?: () => void;
   onShowStorage?: () => void;
@@ -249,6 +250,7 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({
   onOpenResize,
   onImportImages,
   onOpenProject,
+  onOpenBatchMigrate,
   onSaveProject,
   onSaveProjectAs,
   onShowStorage,
@@ -293,6 +295,7 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({
   const fileItems: MenuItem[] = [
     ...(onOpenCreateCanvas ? [{ kind: 'item' as const, label: t.navbar.newCanvas, icon: <FilePlus2 />, onSelect: onOpenCreateCanvas, disabled: busyLocked }] : []),
     ...(onOpenProject ? [{ kind: 'item' as const, label: isOffline ? t.navbar.openProject : t.navbar.importCollaborativeProject, icon: <FolderOpen />, hint: 'Ctrl+O', onSelect: onOpenProject, disabled: busyLocked }] : []),
+    ...(onOpenBatchMigrate ? [{ kind: 'item' as const, label: t.navbar.batchMigrate, icon: <ArrowLeftRight />, onSelect: onOpenBatchMigrate, disabled: busyLocked, testId: 'navbar-batch-migrate' }] : []),
     ...(onSaveProject && currentCanvas ? [{ kind: 'item' as const, label: t.navbar.saveProject, icon: <Save />, hint: 'Ctrl+S', onSelect: onSaveProject, disabled: busyLocked, testId: 'navbar-save-project' }] : []),
     ...(onSaveProjectAs && currentCanvas ? [{ kind: 'item' as const, label: t.navbar.saveProjectAs, icon: <Download />, hint: 'Ctrl+Shift+S', onSelect: onSaveProjectAs, disabled: busyLocked }] : []),
     ...(onShowStorage && currentCanvas ? [{ kind: 'item' as const, label: t.navbar.projectStorage, icon: <FolderOpen />, onSelect: onShowStorage, disabled: busyLocked }] : []),

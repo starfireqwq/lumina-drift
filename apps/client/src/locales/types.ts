@@ -115,6 +115,7 @@ export interface Translations {
     psdAdjustmentPartial: string;
     saveProjectAs: string;
     openProject: string;
+    batchMigrate: string;
     importCollaborativeProject: string;
     clipImportSummaryTitle: string;
     xdtsImportSummaryTitle: string;
@@ -3668,6 +3669,7 @@ export interface Translations {
       exportCritical: string;
       exportSave: string;
       exportAnimation: string;
+      batchMigrate: string;
       webglRecovery: string;
     };
     timeoutTitle: string;
@@ -3675,6 +3677,50 @@ export interface Translations {
     retry: string;
     cancel: string;
     cancelOperation: string;
+  };
+
+  batchMigrate: {
+    title: string;
+    subtitle: string;
+    dropFiles: string;
+    pickFiles: string;
+    pickAgain: string;
+    queued: string;
+    remove: string;
+    clear: string;
+    destination: string;
+    folder: string;
+    zip: string;
+    downloadHint: string;
+    pickFolder: string;
+    start: string;
+    cancel: string;
+    cancelling: string;
+    outputError: string;
+    total: string;
+    layers: string;
+    stages: {
+      reading: string;
+      unpacking: string;
+      packing: string;
+      writing: string;
+      zip: string;
+    };
+    status: {
+      success: string;
+      fallback: string;
+      skipped: string;
+      failed: string;
+      cancelled: string;
+    };
+    notes: {
+      unsupported: string;
+      empty: string;
+      unknown: string;
+      converted3d: string;
+      rasterizedFallback: string;
+      skippedItems: string;
+    };
   };
 
   storyboard: {

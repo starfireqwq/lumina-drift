@@ -72,6 +72,7 @@ import { P2P_AUTOSAVE_INTERVAL_MS, endedP2PCanvas, isAutoSavedCanvas } from './u
 const CanvasWorkspace = lazy(() => import('./components/CanvasWorkspace').then((m) => ({ default: m.CanvasWorkspace })));
 const TimeLapseModal = lazy(() => import('./components/TimeLapseModal').then((m) => ({ default: m.TimeLapseModal })));
 const ExportModal = lazy(() => import('./components/ExportModal').then((m) => ({ default: m.ExportModal })));
+const BatchMigrateModal = lazy(() => import('./components/BatchMigrateModal').then((m) => ({ default: m.BatchMigrateModal })));
 const ServerModal = lazy(() => import('./components/ServerModal').then((m) => ({ default: m.ServerModal })));
 const SettingsModal = lazy(() => import('./components/SettingsModal').then((m) => ({ default: m.SettingsModal })));
 const AutoSaveRestoreModal = lazy(() => import('./components/AutoSaveRestoreModal').then((m) => ({ default: m.AutoSaveRestoreModal })));
@@ -361,6 +362,7 @@ const AppContent: React.FC = () => {
   const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
   const [isReplayModalOpen, setIsReplayModalOpen] = useState(false);
   const [isExportModalOpen, setIsExportModalOpen] = useState(false);
+  const [batchMigrateOpen, setBatchMigrateOpen] = useState(false);
   const [isCapsuleModalOpen, setIsCapsuleModalOpen] = useState(false);
   const [isServerModalOpen, setIsServerModalOpen] = useState(false);
   const [isSettingsModalOpen, setIsSettingsModalOpen] = useState(false);
@@ -2202,6 +2204,10 @@ const AppContent: React.FC = () => {
         e.stopPropagation();
         return;
       }
+      if ((e.target as Element | null)?.closest?.('[data-batch-migrate-modal]')) {
+        e.preventDefault();
+        return;
+      }
       const files = Array.from(e.dataTransfer?.files ?? []);
       const projectFile = files.find((f) => isSupportedProjectFileName(f.name))
         ?? files.find((f) => /\.zip$/i.test(f.name));
@@ -2419,6 +2425,7 @@ const AppContent: React.FC = () => {
           onSelectPluginTool={handleSelectPluginTool}
           onOpenCreateCanvas={() => setIsCreateModalOpen(true)}
           onOpenProject={handleOpenLuminaProject}
+          onOpenBatchMigrate={() => setBatchMigrateOpen(true)}
           onSaveProject={() => void handleSaveLuminaProject(false)}
           onSaveProjectAs={() => void handleSaveLuminaProject(true)}
           onShowStorage={() => void readStorageInfo()}
@@ -2685,6 +2692,12 @@ const AppContent: React.FC = () => {
           />
             </Suspense>
       </OverlayPresence>
+
+      {batchMigrateOpen && (
+        <Suspense fallback={null}>
+          <BatchMigrateModal open={batchMigrateOpen} onClose={() => setBatchMigrateOpen(false)} />
+        </Suspense>
+      )}
 
       {isExportModalOpen && (
         <Suspense fallback={null}>

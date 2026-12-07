@@ -119,7 +119,7 @@
   - 新增 `xdtsCodec.ts`：支援匯出目前時間軸為標準 `.xdts`，並支援「多圖層 `.psd`／賽璐珞資料夾 + `.xdts`」組合匯入重建動畫時間軸。
 - [x] **4.2 動畫互通匯出包（Lumina Drift → 外部動畫軟體）**（已完成：新增 `animationInteropBundle.ts` 與 `ExportEngine.exportAnimationInteropBundle`，支援「多圖層 `.psd` + `.xdts`」、「分層 PNG 賽璐珞 + `.xdts`」與「兩者皆含」三模式打包及四語系商標中立 `README-import.txt`；於 `AnimationExportModal.tsx` 新增 `interop` 選項、於 `XSheetDrawer.tsx` 新增 `.xdts` 匯出按鈕、於 `ExternalProjectImporter.ts`/`App.tsx`/`electron/main.ts` 支援互通 `.zip` 自動識別與還原；`animation-interop-bundle.test.mts` 7/7 ＋ `xdts-codec.test.mts` 10/10 ＝ 17/17 全過、四語系 3,669 keys 100% 覆蓋、`ui-logic.check.ts` 與前端 `tsc` 全通過）
   - 於 [AnimationExportModal.tsx](../apps/client/src/components/AnimationExportModal.tsx) 新增「動畫互通匯出包（`.zip`）」選項：一鍵打包各動畫資料夾分層賽璐珞（PNG 序列／多圖層 `.psd`）＋ 對應 `.xdts` 律表與簡明匯入步驟，達成零侵權風險、跨版本穩定的雙端動畫互通。
-- [ ] **4.3 批次專案遷移工具（`.clip` / `.kra` → `.lumina`）**
+- [x] **4.3 批次專案遷移工具（`.clip` / `.kra` → `.lumina`）**（已完成：新增 `batchProjectMigrator.ts` 與 `BatchMigrateModal.tsx`，接入 `TopNavbar.tsx`／`App.tsx` 與 `CanvasBusyLock`（含 `batchMigrate` 階段進度與即時中止取消），支援多檔拖放／選取、Electron 資料夾輸出與網頁 ZIP 下載、同名自動去重、單檔錯誤隔離及逐檔成功／含回退／略過／失敗／已取消摘要報告；`batch-project-migrator.test.mts` 7/7 通過，累計跨軟體互通與遷移測試 73/73 全過、四語系 3,706 keys 100% 覆蓋、前端 `tsc` 0 錯誤）
   - 提供多檔批次轉檔入口（接入 `CanvasBusyLock` 進度與中止取消），讓繪師一次將大量舊動畫／插畫專案無損轉存為開放 `.lumina`。
 - [ ] **4.4 四語系 100% 覆蓋、全平台驗證與 `v1.6.1` 發布準備**
   - 通過 `i18n-coverage.check.ts`、`ui-logic.check.ts`、`pnpm -r build`、`pnpm --filter @atelier/client build:electron`、`pnpm --filter @atelier/server test`。
