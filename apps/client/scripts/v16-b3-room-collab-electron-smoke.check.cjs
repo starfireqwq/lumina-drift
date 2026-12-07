@@ -537,7 +537,14 @@ async function run() {
     const layersBefore = (await rasterLayerIds(guest)).length;
     await guest.getByTestId('chat-attachment-import').click();
     await guest.waitForFunction((n) => window.__debugPixi.layerManager.getLayers().filter((i) => i.model.layerType === 'raster').length > n, layersBefore, { timeout: 15_000 });
-    note('guest opened the full view (download PNG + import) and imported it as a new layer');
+    // The new layer shows up before the import has stamped the picture; until then the canvas busy lock
+    // swallows every key (CanvasBusyOverlay, capture phase), so an Esc sent now would never reach the chat
+    // drawer. Wait for the lock to go, then close the drawer and confirm it is gone.
+    const busyAfterImport = await guest.getByTestId('canvas-busy-overlay').count();
+    await guest.getByTestId('canvas-busy-overlay').waitFor({ state: 'detached', timeout: 20_000 });
+    await guest.keyboard.press('Escape');
+    await guest.waitForFunction(() => !document.querySelector('[data-overlay-motion="drawer"]'), null, { timeout: 5000 });
+    note('guest opened the full view (download PNG + import) and imported it as a new layer; Esc closed the chat after the import lock', { busyAfterImport });
 
     // ---- 4. an empty layer: friendly notice, nothing sent
     const empty = await guest.evaluate(() => window.__atelierP2P.requestCreateLayer({ name: '空白層', blendMode: 'normal', layerType: 'raster' }));
