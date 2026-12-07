@@ -549,6 +549,11 @@ export const zhCN: Translations = {
     infoDrawTime: '绘图时间',
     infoCanvasSize: '画布大小',
     infoCursor: '光标位置',
+    popOut: '拉出为独立窗口',
+    dockBack: '放回主窗口',
+    dropPopOut: '松开：变成独立窗口',
+    popoutDragHint: '拖回主窗口即可放回停靠区',
+    popoutBlocked: '新窗口被拦截了，请允许此网站打开弹出式窗口。',
   },
 
   canvas: {

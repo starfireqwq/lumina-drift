@@ -560,6 +560,11 @@ export interface Translations {
     infoDrawTime: string;
     infoCanvasSize: string;
     infoCursor: string;
+    popOut: string;
+    dockBack: string;
+    dropPopOut: string;
+    popoutDragHint: string;
+    popoutBlocked: string;
   };
 
   canvas: {

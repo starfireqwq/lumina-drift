@@ -549,6 +549,11 @@ export const jaJP: Translations = {
     infoDrawTime: '描画時間',
     infoCanvasSize: 'キャンバスサイズ',
     infoCursor: 'カーソル位置',
+    popOut: '別ウィンドウに切り離す',
+    dockBack: 'メインウィンドウに戻す',
+    dropPopOut: '離すと別ウィンドウ',
+    popoutDragHint: 'メインウィンドウへドラッグすると元に戻ります',
+    popoutBlocked: '新しいウィンドウがブロックされました。このサイトのポップアップを許可してください。',
   },
 
   canvas: {

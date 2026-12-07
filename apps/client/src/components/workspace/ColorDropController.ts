@@ -233,6 +233,10 @@ export function startColorDrop(event: PointerEvent, color: string, options: { on
   const controller = activeController;
   if (!controller || typeof window === 'undefined') return false;
   if (event.pointerType === 'mouse' && event.button !== 0) return false;
+  // 獨立視窗: a colour ball in a panel window cannot be dragged onto the canvas in the app window
+  // (its pointer events never reach this window); it keeps its plain click.
+  const sourceView = (options.source as Element | null | undefined)?.ownerDocument?.defaultView;
+  if (sourceView && sourceView !== window) return false;
   const win = window;
   const pointerId = event.pointerId;
   const initialPercent = toleranceToPercent(activeToleranceReader?.() ?? 32);

@@ -356,11 +356,40 @@ function createWindow() {
   if (!hasDiagnosticFlag('--atelier-no-wintab', 'ATELIER_NO_WINTAB')) {
     connectWinTab(mainWindow);
   }
-  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+  // 獨立視窗: a panel pulled out of the app opens as a same-origin about:blank window the renderer
+  // fills itself (the panel is portalled into it). It stays above the app window and closes with it.
+  mainWindow.webContents.setWindowOpenHandler(({ url, frameName }) => {
+    if (url === 'about:blank' && /^atelier-panel-[A-Za-z]+$/.test(frameName) && mainWindow) {
+      return {
+        action: 'allow',
+        overrideBrowserWindowOptions: {
+          parent: mainWindow,
+          autoHideMenuBar: true,
+          backgroundColor: '#0d0e12',
+          minWidth: 200,
+          minHeight: 140,
+          minimizable: false,
+          fullscreenable: false,
+          ...(fs.existsSync(iconPath) ? { icon: iconPath } : {}),
+          webPreferences: { nodeIntegration: false, contextIsolation: true, sandbox: true },
+        },
+      };
+    }
     if (url.startsWith('http:') || url.startsWith('https:')) {
       void shell.openExternal(url);
     }
     return { action: 'deny' };
+  });
+  mainWindow.webContents.on('did-create-window', (child, details) => {
+    if (!/^atelier-panel-[A-Za-z]+$/.test(details.frameName)) return;
+    child.setMenu(null);
+    child.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    child.webContents.on('will-navigate', (event) => event.preventDefault());
+    // Released over a dock in the app, the renderer puts the panel back
+    child.on('moved', () => {
+      if (child.isDestroyed() || !mainWindow || mainWindow.isDestroyed()) return;
+      mainWindow.webContents.send('atelier:popout-moved', { name: details.frameName, bounds: child.getBounds() });
+    });
   });
 
   const builtIndex = path.join(__dirname, '../dist/index.html');

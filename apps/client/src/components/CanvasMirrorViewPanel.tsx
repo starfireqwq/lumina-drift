@@ -7,6 +7,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import { Contrast, FlipHorizontal2, Grid3X3, Maximize2, MonitorSmartphone, StickyNote, ZoomIn, ZoomOut } from 'lucide-react';
 import { useI18n } from '../context/I18nContext';
+import { ownerWindowOf } from './workspace/panelPopout';
 import {
   DEFAULT_MIRROR_VIEW,
   MIRROR_PROXY_MAX_SIDE,
@@ -93,8 +94,10 @@ export function CanvasMirrorViewPanel({
         ? prev : { w: Math.round(rect.width), h: Math.round(rect.height) }));
     };
     measure();
-    if (typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver(measure);
+    // 獨立視窗: observe from the window the panel lives in
+    const Observer = ownerWindowOf(host).ResizeObserver;
+    if (typeof Observer === 'undefined') return;
+    const observer = new Observer(measure);
     observer.observe(host);
     return () => observer.disconnect();
   }, []);
@@ -119,7 +122,7 @@ export function CanvasMirrorViewPanel({
     const canvas = canvasRef.current;
     const { w, h } = sizeRef.current;
     if (!canvas || w < 2 || h < 2) return;
-    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const dpr = Math.min(2, ownerWindowOf(canvas).devicePixelRatio || 1);
     const pw = Math.round(w * dpr);
     const ph = Math.round(h * dpr);
     if (canvas.width !== pw) canvas.width = pw;

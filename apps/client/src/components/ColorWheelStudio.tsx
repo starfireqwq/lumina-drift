@@ -49,6 +49,7 @@ import {
   hexToRgb,
   rgbToHsv,
 } from '../utils/colorWheelMath';
+import { ownerWindowOf } from './workspace/panelPopout';
 
 export {
   type ColorWheelMode,
@@ -265,7 +266,7 @@ export const ColorWheelStudio: React.FC<ColorWheelStudioProps> = React.memo(({
     if (!ctx) return;
 
     // Retina / High-DPI + UI scale support for crisp color ring across 50–200% UI scale and 4K displays
-    const dpr = typeof window !== 'undefined' ? Math.min(window.devicePixelRatio || 1, 3) : 2;
+    const dpr = typeof window !== 'undefined' ? Math.min(ownerWindowOf(canvas).devicePixelRatio || 1, 3) : 2;
     const targetPx = Math.round(WHEEL_SIZE * uiScale * dpr);
     if (canvas.width !== targetPx || canvas.height !== targetPx) {
       canvas.width = targetPx;

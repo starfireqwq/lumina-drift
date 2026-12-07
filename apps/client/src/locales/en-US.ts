@@ -549,6 +549,11 @@ export const enUS: Translations = {
     infoDrawTime: 'Drawing time',
     infoCanvasSize: 'Canvas size',
     infoCursor: 'Cursor',
+    popOut: 'Pop out to own window',
+    dockBack: 'Back to main window',
+    dropPopOut: 'Release: own window',
+    popoutDragHint: 'Drag back onto the main window to dock it',
+    popoutBlocked: 'The new window was blocked. Allow pop-ups for this site.',
   },
 
   canvas: {

@@ -5,6 +5,7 @@ import {
   RotateCcw, RotateCw, Scan, Trash2, X, ZoomIn, ZoomOut,
 } from 'lucide-react';
 import { useI18n } from '../context/I18nContext';
+import { ownerWindowOf } from './workspace/panelPopout';
 import { useSocket } from '../context/SocketContext';
 import { RoomReferenceBoard } from './RoomReferenceBoard';
 import {
@@ -149,19 +150,21 @@ export function SubViewPanel({ onPickColor, embedded = false, canvasOwnerId }: S
   useLayoutEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
+    // 獨立視窗: the panel may live in its own window (own size, own screen and pixel ratio)
+    const host = ownerWindowOf(canvas);
     const measure = () => {
       const { width, height } = canvas.getBoundingClientRect();
-      const dpr = window.devicePixelRatio || 1;
+      const dpr = host.devicePixelRatio || 1;
       setView(previous => previous.width === width && previous.height === height && previous.dpr === dpr
         ? previous : { width, height, dpr });
     };
-    const observer = new ResizeObserver(measure);
+    const observer = new host.ResizeObserver(measure);
     observer.observe(canvas);
-    window.addEventListener('resize', measure);
+    host.addEventListener('resize', measure);
     measure();
     return () => {
       observer.disconnect();
-      window.removeEventListener('resize', measure);
+      host.removeEventListener('resize', measure);
     };
   }, []);
 

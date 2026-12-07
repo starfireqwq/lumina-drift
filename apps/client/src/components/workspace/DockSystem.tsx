@@ -1,10 +1,14 @@
 import React, { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
-import { ArrowLeftRight, ArrowUpDown, ChevronDown, ChevronRight, GripHorizontal, GripVertical, Minimize2, MoreVertical, PanelBottom, PanelLeft, PanelRight, Square, X } from 'lucide-react';
+import { ArrowLeftRight, ArrowUpDown, ChevronDown, ChevronRight, ExternalLink, GripHorizontal, GripVertical, Minimize2, MoreVertical, PanelBottom, PanelLeft, PanelRight, Square, Undo2, X } from 'lucide-react';
 import { DockSide, dockActions, type FloatGroupState, type FloatPillOrientation, type FloatPillPos, FloatRect, getDockLayout, getFloatGroupState, isToolDockPanel, PanelId, PanelPlace, type ToolDockPanelId, useDockLayout, useFloatsAllowed } from './dockStore';
 import { getPanelDisplayTitle, renderPanelIcon } from './panelIcons';
 import { getUiScale, useUiScale } from '../../theme/uiScale';
 import { useI18n } from '../../context/I18nContext';
+import {
+  canPopOutPanel, closePanelPopout, installPanelPopoutHooks, isOutsideViewport, isPanelPoppedOut, openPanelPopout,
+  panelIdFromPopoutName, POPOUT_HEADER_PX, screenToClient, usePanelPopouts,
+} from './panelPopout';
 
 export interface PanelDef {
   id: PanelId;
@@ -82,7 +86,8 @@ type DropTarget =
   | { kind: 'pill-merge'; group: string; leader: PanelId; zone: DOMRect }
   | { kind: 'pill-detach'; pos: FloatPillPos; zone: DOMRect }
   | { kind: 'float'; rect: FloatRect }
-  | { kind: 'rail'; side: 'left' | 'right'; zone: DOMRect };
+  | { kind: 'rail'; side: 'left' | 'right'; zone: DOMRect }
+  | { kind: 'window'; id: PanelId };
 
 interface DragState {
   source: DragSource;
@@ -153,6 +158,11 @@ const findTarget = (x: number, y: number, source: DragSource, floats: boolean, e
   }
   const layout = getDockLayout();
   const moving = draggedPanels(source);
+  // 獨立視窗: released outside the app / browser window, a single panel becomes its own OS window
+  if (isOutsideViewport(x, y, window.innerWidth, window.innerHeight)) {
+    const single = source.kind === 'panel' || (source.kind === 'group' && moving.length === 1) ? moving[0] : null;
+    return floats && single && canPopOutPanel(single) ? { kind: 'window', id: single } : null;
+  }
   const dockableTool = moving.some(isToolDockPanel);
   const myGroup = 'group' in source ? source.group : source.kind === 'pill-item' ? source.fromGroup
     : layout.panels[source.id].group;
@@ -247,8 +257,26 @@ const findTarget = (x: number, y: number, source: DragSource, floats: boolean, e
   return { kind: 'float', rect: { x: Math.round(x - 60), y: Math.round(y - 14), w: f.w, h: f.h } };
 };
 
-const applyDrop = (source: DragSource, target: DropTarget | null) => {
+/** Panel definitions currently rendered, for the windows' titles and contents */
+let currentPanelDefs: PanelDef[] = [];
+const popoutNoticeListeners = new Set<(msg: string | null) => void>();
+const notifyPopout = (msg: string | null) => popoutNoticeListeners.forEach((l) => l(msg));
+
+/** Pulls a panel out into its own window (call inside the user's gesture) */
+export const popOutPanel = (id: PanelId, at: { screenX: number; screenY: number } | null) => {
+  const def = currentPanelDefs.find((d) => d.id === id);
+  const f = getDockLayout().panels[id].float;
+  const ok = openPanelPopout(id, { title: def?.title ?? id, size: { w: f.w, h: f.h }, at });
+  notifyPopout(ok ? null : 'blocked');
+  return ok;
+};
+
+const applyDrop = (source: DragSource, target: DropTarget | null, at?: { screenX: number; screenY: number }) => {
   if (!target) return;
+  if (target.kind === 'window') {
+    popOutPanel(target.id, at ?? null);
+    return;
+  }
   if (source.kind === 'rail') {
     if (target.kind === 'rail') dockActions.setRailSide(target.side);
     return;
@@ -321,7 +349,7 @@ const beginPanelDrag = (e: React.PointerEvent, source: DragSource, label: string
     if (!started) return;
     const target = ev.type === 'pointercancel' ? null : findTarget(ev.clientX, ev.clientY, source, floats, options?.exclude);
     options?.onEnd?.(ev, target);
-    applyDrop(source, target);
+    applyDrop(source, target, { screenX: ev.screenX, screenY: ev.screenY });
   };
   window.addEventListener('pointermove', move);
   window.addEventListener('pointerup', end);
@@ -338,9 +366,9 @@ const DockDragLayer: React.FC = () => {
   const groupDrag = d.source.kind === 'group' || d.source.kind === 'pill-group';
   const pillPreview = target?.kind === 'pill-merge' || target?.kind === 'pill-detach';
   const floatPreview = target?.kind === 'float' || target?.kind === 'pill-detach';
-  const zone = target && (target.kind === 'float'
+  const zone = !target || target.kind === 'window' ? null : target.kind === 'float'
     ? box(target.rect.x, target.rect.y, target.rect.w, Math.min(target.rect.h, 240))
-    : target.zone);
+    : target.zone;
   const dockHints = groupDrag
     ? { left: t.dock.dropGroupDockLeft, right: t.dock.dropGroupDockRight, bottom: t.dock.dropGroupDockBottom }
     : { left: t.dock.dropDockLeft, right: t.dock.dropDockRight, bottom: t.dock.dropDockBottom };
@@ -352,6 +380,7 @@ const DockDragLayer: React.FC = () => {
     case 'pill-merge': hint = groupDrag ? t.dock.dropGroupMergePill : t.dock.dropMergePill; break;
     case 'pill-detach': hint = t.dock.dropDetachPill; break;
     case 'float': hint = t.dock.dropFloat; break;
+    case 'window': hint = t.layoutPlus.dropPopOut; break;
     default: hint = t.dock.dropCancel;
   }
   return (
@@ -364,7 +393,8 @@ const DockDragLayer: React.FC = () => {
         <div className="atelier-drop-line" style={{ left: target.line.x, top: target.line.y, width: target.line.w, height: target.line.h }} />
       )}
       {(!groupDrag || target) && (
-        <div className={`atelier-drag-chip ${target ? '' : 'opacity-60'}`} style={{ left: d.x + 14, top: d.y + 12 }}>
+        <div className={`atelier-drag-chip ${target ? '' : 'opacity-60'}`} data-drag-target={target?.kind}
+          style={{ left: Math.max(4, Math.min(window.innerWidth - 220, d.x + 14)), top: Math.max(4, Math.min(window.innerHeight - 40, d.y + 12)) }}>
           {!groupDrag && d.source.kind !== 'rail' && <span>{d.label}</span>}
           <span className={groupDrag ? undefined : 'text-neutral-400'}>{hint}</span>
         </div>
@@ -422,7 +452,7 @@ const PanelMenu: React.FC<{ id: PanelId; place: PanelPlace; onClose?: () => void
   const anchor = open ? ref.current?.getBoundingClientRect() : undefined;
   const ui = getUiScale();
   const menuWidth = Math.min(window.innerWidth - 8, 160 * ui);
-  const menuHeight = Math.min(window.innerHeight - 8, (174 + windows.length * 30 + (canMinimize ? 30 : 0)) * ui);
+  const menuHeight = Math.min(window.innerHeight - 8, (174 + windows.length * 30 + (canMinimize ? 30 : 0) + (floats && canPopOutPanel(id) ? 30 : 0)) * ui);
   return (
     <div className="relative">
       <button ref={ref} type="button" aria-label={t.dock.panelPosition} title={t.dock.dockOrFloat} aria-expanded={open}
@@ -444,6 +474,11 @@ const PanelMenu: React.FC<{ id: PanelId; place: PanelPlace; onClose?: () => void
               {o.icon}<span>{!isTool ? t.dock[o.label] : o.place === 'left' ? t.toolOptions.dockToolLeft : o.place === 'right' ? t.toolOptions.dockToolRight : t.toolOptions.floatTool}</span>
             </button>
           ))}
+          {floats && canPopOutPanel(id) && (
+            <button type="button" role="menuitem" data-panel-popout-open={id} onClick={() => { popOutPanel(id, null); setOpen(false); }} className={item}>
+              <ExternalLink className="h-3.5 w-3.5" /><span>{t.layoutPlus.popOut}</span>
+            </button>
+          )}
           {canMinimize && (
             <button type="button" role="menuitem" onClick={() => { dockActions.minimizeFloatGroup(myGroup); setOpen(false); }} className={item}>
               <Minimize2 className="h-3.5 w-3.5" /><span>{t.dock.minimizeToPill}</span>
@@ -531,7 +566,7 @@ const placeOf = (layout: ReturnType<typeof useDockLayout>, id: PanelId, floats: 
 const visiblePanels = (panels: PanelDef[], place: PanelPlace, layout: ReturnType<typeof useDockLayout>, floats = true) =>
   layout.order
     .map((id) => panels.find((p) => p.id === id))
-    .filter((p): p is PanelDef => Boolean(p && (isToolDockPanel(p.id) || layout.panels[p.id].visible) && placeOf(layout, p.id, floats) === place));
+    .filter((p): p is PanelDef => Boolean(p && (isToolDockPanel(p.id) || layout.panels[p.id].visible) && !isPanelPoppedOut(p.id) && placeOf(layout, p.id, floats) === place));
 
 /** Splitter between two expanded panels: drags their flex weights. */
 const Splitter: React.FC<{ a: PanelId; b: PanelId; vertical: boolean; containerRef: React.RefObject<HTMLDivElement | null> }> = ({ a, b, vertical, containerRef }) => {
@@ -644,6 +679,7 @@ const DockedPanels: React.FC<{ stacks: ReturnType<typeof groupDockPanels>; verti
 /** Left / right dock column with a draggable inner edge. */
 export const DockColumn: React.FC<{ side: 'left' | 'right'; panels: PanelDef[] }> = ({ side, panels }) => {
   const layout = useDockLayout();
+  usePanelPopouts();
   const floats = useFloatsAllowed();
   // 介面縮放: limits grow with the interface (a larger interface may take more of the screen)
   const ui = useUiScale();
@@ -675,6 +711,7 @@ export const DockColumn: React.FC<{ side: 'left' | 'right'; panels: PanelDef[] }
 /** Bottom dock row with a draggable top edge. */
 export const DockRow: React.FC<{ panels: PanelDef[] }> = ({ panels }) => {
   const layout = useDockLayout();
+  usePanelPopouts();
   const floats = useFloatsAllowed();
   const ui = useUiScale();
   const list = visiblePanels(panels, 'bottom', layout, floats);
@@ -989,8 +1026,144 @@ const FloatingGroup: React.FC<FloatingGroupProps> = ({ group, defs, zIndex, onFo
   );
 };
 
-export const FloatingPanels: React.FC<{ panels: PanelDef[] }> = ({ panels }) => {
+/* ------------------------------------------------------------------------------------------------
+ * 獨立視窗: panels pulled out of the app live in their own OS windows (see panelPopout.ts). The window
+ * shows a grip bar: drag it back over the app to dock the panel where it lands (the drop preview lights up
+ * in the app), or press the dock-back button. On the desktop, dropping the OS window itself onto a dock
+ * also puts the panel back.
+ * ---------------------------------------------------------------------------------------------- */
+
+/** Puts a popped-out panel back: onto the dock / window under the point, else where it was */
+const returnPopoutAt = (id: PanelId, x: number, y: number, floats: boolean, requireDock: boolean) => {
+  if (isOutsideViewport(x, y, window.innerWidth, window.innerHeight)) return false;
+  const source = { kind: 'panel', id } as const;
+  const target = findTarget(x, y, source, floats);
+  const docked = target?.kind === 'dock' || target?.kind === 'tab';
+  const inDock = Boolean(document.elementFromPoint(x, y)?.closest('[data-dock-side]'));
+  if (requireDock && !docked && !inDock) return false;
+  closePanelPopout(id);
+  if (target && target.kind !== 'window') applyDrop(source, target);
+  return true;
+};
+
+const PopoutFrame: React.FC<{ def: PanelDef; win: Window }> = ({ def, win }) => {
+  const { t } = useI18n();
+  const floats = useFloatsAllowed();
+  const dragBack = (e: React.PointerEvent) => {
+    if (e.button !== 0) return;
+    const el = e.currentTarget as HTMLElement;
+    const pointerId = e.pointerId;
+    const sx = e.screenX;
+    const sy = e.screenY;
+    const source = { kind: 'panel', id: def.id } as const;
+    let started = false;
+    const move = (ev: PointerEvent) => {
+      if (ev.pointerId !== pointerId) return;
+      if (!started) {
+        if (Math.hypot(ev.screenX - sx, ev.screenY - sy) < 6) return;
+        started = true;
+        try { el.setPointerCapture(pointerId); } catch { /* pointer gone */ }
+      }
+      const p = screenToClient(ev.screenX, ev.screenY);
+      const inside = !isOutsideViewport(p.x, p.y, window.innerWidth, window.innerHeight);
+      el.dataset.dragBack = inside ? 'in' : 'out';
+      setDrag(inside ? { source, x: p.x, y: p.y, label: def.title, target: findTarget(p.x, p.y, source, floats) } : null);
+    };
+    const cleanup = () => {
+      win.removeEventListener('pointermove', move);
+      win.removeEventListener('pointerup', end);
+      win.removeEventListener('pointercancel', end);
+      delete el.dataset.dragBack;
+      if (drag?.source.kind === 'panel' && drag.source.id === def.id) setDrag(null);
+    };
+    const end = (ev: PointerEvent) => {
+      if (ev.pointerId !== pointerId) return;
+      cleanup();
+      if (!started || ev.type === 'pointercancel') return;
+      const p = screenToClient(ev.screenX, ev.screenY);
+      if (returnPopoutAt(def.id, p.x, p.y, floats, false)) window.focus();
+    };
+    win.addEventListener('pointermove', move);
+    win.addEventListener('pointerup', end);
+    win.addEventListener('pointercancel', end);
+  };
+  return (
+    <div className="atelier-chrome atelier-popout flex h-full flex-col" data-panel-popout={def.id}>
+      <div onPointerDown={dragBack} title={t.layoutPlus.popoutDragHint} data-popout-grip={def.id}
+        style={{ touchAction: 'none', height: POPOUT_HEADER_PX }}
+        className="flex shrink-0 cursor-grab items-center gap-1.5 border-b border-neutral-700/70 bg-neutral-800/60 px-1.5 text-xs active:cursor-grabbing">
+        <GripHorizontal aria-hidden className="h-3.5 w-3.5 shrink-0 text-neutral-500" />
+        <span className="shrink-0 text-indigo-400 [&>svg]:h-3.5 [&>svg]:w-3.5">{def.icon}</span>
+        <span className="min-w-0 truncate font-semibold text-neutral-100">{def.title}</span>
+        {def.badge}
+        <button type="button" data-popout-dock={def.id} aria-label={t.layoutPlus.dockBack} title={t.layoutPlus.dockBack}
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={() => { closePanelPopout(def.id); window.focus(); }}
+          className="atelier-icon-btn ml-auto h-6 w-6 shrink-0">
+          <Undo2 className="h-3.5 w-3.5" />
+        </button>
+      </div>
+      <div className="atelier-popout-body min-h-0 flex-1 overflow-y-auto overflow-x-hidden">{def.render()}</div>
+    </div>
+  );
+};
+
+type PopoutMovedBridge = (cb: (payload: { name: string; bounds: { x: number; y: number; width: number; height: number } }) => void) => (() => void) | void;
+
+const PanelPopoutHost: React.FC<{ panels: PanelDef[] }> = ({ panels }) => {
+  const { t } = useI18n();
+  const popouts = usePanelPopouts();
   const layout = useDockLayout();
+  const [notice, setNotice] = useState<string | null>(null);
+  useEffect(() => { installPanelPopoutHooks(); }, []);
+  useEffect(() => {
+    const listener = (msg: string | null) => setNotice(msg);
+    popoutNoticeListeners.add(listener);
+    return () => { popoutNoticeListeners.delete(listener); };
+  }, []);
+  useEffect(() => {
+    if (!notice) return;
+    const timer = window.setTimeout(() => setNotice(null), 4500);
+    return () => window.clearTimeout(timer);
+  }, [notice]);
+  // Hidden from the panels menu (or not part of this workspace any more): the window closes too
+  useEffect(() => {
+    for (const p of popouts) {
+      if (!layout.panels[p.id]?.visible || !panels.some((d) => d.id === p.id)) closePanelPopout(p.id);
+    }
+  }, [popouts, layout, panels]);
+  // Desktop: the OS window released over a dock goes back in
+  useEffect(() => {
+    const bridge = (window as unknown as { atelierDesktop?: { onPopoutMoved?: PopoutMovedBridge } }).atelierDesktop?.onPopoutMoved;
+    if (typeof bridge !== 'function') return;
+    const off = bridge(({ name, bounds }) => {
+      const id = panelIdFromPopoutName(name);
+      if (!id || !isPanelPoppedOut(id)) return;
+      const p = screenToClient(bounds.x + bounds.width / 2, bounds.y + Math.min(16, bounds.height / 2));
+      if (returnPopoutAt(id, p.x, p.y, true, true)) window.focus();
+    });
+    return () => { if (typeof off === 'function') off(); };
+  }, []);
+  return (
+    <>
+      {popouts.map((p) => {
+        const def = panels.find((d) => d.id === p.id);
+        return def ? createPortal(<PopoutFrame def={def} win={p.win} />, p.container, p.id) : null;
+      })}
+      {notice && (
+        <div role="status" data-testid="popout-blocked"
+          className="atelier-popover fixed bottom-16 left-1/2 z-[96] max-w-[min(92vw,420px)] -translate-x-1/2 px-3 py-2 text-xs text-neutral-100">
+          {t.layoutPlus.popoutBlocked}
+        </div>
+      )}
+    </>
+  );
+};
+
+export const FloatingPanels: React.FC<{ panels: PanelDef[]; popoutPanels?: PanelDef[] }> = ({ panels, popoutPanels = panels }) => {
+  const layout = useDockLayout();
+  usePanelPopouts();
+  currentPanelDefs = popoutPanels;
   const floats = useFloatsAllowed();
   const list = visiblePanels(panels, 'float', layout, floats);
   const groups = new Map<string, PanelDef[]>();
@@ -1009,6 +1182,7 @@ export const FloatingPanels: React.FC<{ panels: PanelDef[] }> = ({ panels }) => 
           : <FloatingGroup key={group} {...props} />;
       })}
       <DockDragLayer />
+      <PanelPopoutHost panels={floats ? popoutPanels : []} />
     </>
   );
 };

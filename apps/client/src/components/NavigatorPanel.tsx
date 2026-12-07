@@ -1,6 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type PointerEvent, type ReactNode } from 'react';
 import { FlipHorizontal2, FlipVertical2, Maximize2, Minus, Plus, RotateCcw, RotateCw, Scan } from 'lucide-react';
 import { useI18n } from '../context/I18nContext';
+import { ownerWindowOf } from './workspace/panelPopout';
 import type { ViewportState } from '../engine/Viewport';
 import {
   canvasPointToPreview, computeNavigatorFit, computeViewportPolygonInCanvas, computeWheelRotationRadians, normalizeRotationDegrees,
@@ -76,7 +77,8 @@ export function NavigatorPanel({
       setBox((current) => current.width === width && current.height === height ? current : { width, height });
     };
     measure(preview.clientWidth, preview.clientHeight);
-    const observer = new ResizeObserver(([entry]) => measure(entry.contentRect.width, entry.contentRect.height));
+    // 獨立視窗: measure in the window the panel lives in (an observer from another window never fires)
+    const observer = new (ownerWindowOf(preview).ResizeObserver)(([entry]) => measure(entry.contentRect.width, entry.contentRect.height));
     observer.observe(preview);
     return () => observer.disconnect();
   }, []);

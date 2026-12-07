@@ -549,6 +549,11 @@ export const zhTW: Translations = {
     infoDrawTime: '繪圖時間',
     infoCanvasSize: '畫布大小',
     infoCursor: '游標位置',
+    popOut: '拉出成獨立視窗',
+    dockBack: '放回主視窗',
+    dropPopOut: '放開：變成獨立視窗',
+    popoutDragHint: '拖回主視窗即可放回停駐區',
+    popoutBlocked: '新視窗被擋下了，請允許此網站開啟彈出式視窗。',
   },
 
   canvas: {

@@ -10900,7 +10900,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       </div>
 
       {/* Floating windows: phones & non-desktop touch tablets use frosted slide-out drawers; desktops float */}
-      <FloatingPanels panels={canvasFullscreen || isTouchCanvasMode ? [] : panelDefs} />
+      <FloatingPanels panels={canvasFullscreen || isTouchCanvasMode ? [] : panelDefs} popoutPanels={isTouchCanvasMode ? [] : panelDefs} />
       <ColorDropOverlay controller={colorDrop} />
       <MobilePanelSheet
         def={!canvasFullscreen && isTouchCanvasMode ? mobilePanel : null}

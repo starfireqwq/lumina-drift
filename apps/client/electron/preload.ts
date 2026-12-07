@@ -205,6 +205,14 @@ contextBridge.exposeInMainWorld('atelierDesktop', {
         ipcRenderer.invoke('atelier:plugin-v3-mcp-client-call', payload),
     },
   },
+  /** 獨立視窗: a panel window was moved (released) somewhere on screen */
+  onPopoutMoved: (callback: (payload: { name: string; bounds: { x: number; y: number; width: number; height: number } }) => void) => {
+    const handler = (_event: unknown, payload: { name: string; bounds: { x: number; y: number; width: number; height: number } }) => callback(payload);
+    ipcRenderer.on('atelier:popout-moved', handler);
+    return () => {
+      ipcRenderer.removeListener('atelier:popout-moved', handler);
+    };
+  },
   consumePendingLumina: () => ipcRenderer.invoke('lumina:consume-pending'),
   onOpenLumina: (
     callback: (payload: { filePath: string; data: Uint8Array }) => void
