@@ -13,8 +13,11 @@ import {
   detectProjectFormatFromName,
   isSupportedProjectFileName,
   linearizeBytes,
+  mapHexToKraColorLabel,
   mapKraBlendMode,
+  mapKraColorLabelToHex,
   mapPsdBlendMode,
+  parseKraKeyframesXml,
   parseKraTileStream,
 } from '../src/engine/kraDecoder.ts';
 import {
@@ -23,6 +26,12 @@ import {
   pixelDataToRgba8Byte,
   renderPsdPreviewDataUrl,
 } from '../src/engine/psdTileDecoder.ts';
+import {
+  exportPhotoshopPsdFromTiles,
+  mapHexToPsdLayerColor,
+  mapPsdLayerColorToHex,
+} from '../src/engine/psdTileExporter.ts';
+import { celEntriesOf } from '../src/engine/AnimationEngine.ts';
 import { LuminaProjectEngine } from '../src/engine/LuminaProjectEngine.ts';
 import { ExportEngine } from '../src/engine/ExportEngine.ts';
 import { encodeKraTileStream } from '../src/engine/kraEncoder.ts';
@@ -782,4 +791,337 @@ test('project restore prefers tile providers, writes 48 tiles per batch, and rep
     [created.canvas.id, target.id, tiles.slice(48)],
   ]);
   assert.deepEqual(progress.mock.calls.map(({ arguments: args }) => args), [[1, 4], [2, 4], [3, 4], [4, 4]]);
+});
+
+test('PSD palette maps every named label to its canonical hex and back', () => {
+  const palette = [
+    ['red', '#EF4444'], ['orange', '#FB923C'], ['yellow', '#FACC15'],
+    ['green', '#4ADE80'], ['blue', '#38BDF8'], ['violet', '#C084FC'],
+    ['gray', '#9CA3AF'], ['seafoam', '#2DD4BF'], ['indigo', '#818CF8'],
+    ['magenta', '#F472B6'], ['fuchsia', '#E879F9'],
+  ] as const;
+  for (const [label, hex] of palette) {
+    const mappedHex = mapPsdLayerColorToHex(label);
+    assert.equal(mappedHex, hex, label);
+    assert.equal(mapHexToPsdLayerColor(mappedHex), label, hex);
+  }
+  for (const invalid of ['none', 'unknown', '', null, undefined]) {
+    assert.equal(mapPsdLayerColorToHex(invalid), null, String(invalid));
+    assert.equal(mapHexToPsdLayerColor(invalid), undefined, String(invalid));
+  }
+  assert.equal(mapHexToPsdLayerColor('#GGGGGG'), undefined);
+  const customColors = [
+    ['#FF0000', 'red'], ['#808080', 'gray'], ['#00FF00', 'green'],
+    ['#0000FF', 'blue'], ['#FFA500', 'orange'], ['#800080', 'violet'],
+  ];
+  for (const [hex, label] of customColors) {
+    assert.equal(mapHexToPsdLayerColor(hex), label, hex);
+  }
+});
+
+test('PSD binary preserves label colors on groups, raster layers and adjustments', async () => {
+  const adjustment = {
+    kind: 'hsl', params: { hue: 24, saturation: -18, lightness: 9, colorize: false },
+  } as const;
+  const layers = [
+    kraLayer('Folder', { layerType: 'group', meta: { paletteColor: '#2DD4BF' } }),
+    kraLayer('Paint', { parentId: 'Folder', meta: { paletteColor: '#818CF8' } }),
+    kraLayer('Hue and Saturation', {
+      parentId: 'Folder', layerType: 'adjustment', sortOrder: 20,
+      meta: { adjustment, paletteColor: '#E879F9' },
+    }),
+    kraLayer('Unlabeled', { sortOrder: 20 }),
+  ];
+  const { uint8 } = await exportPhotoshopPsdFromTiles({
+    layers, width: 64, height: 64, bgColor: 'transparent', options: { skipComposite: true },
+    readLayerCropped: async (id) => id === 'Paint' || id === 'Unlabeled'
+      ? onePixelCrop(2, 2, [35, 100, 210, 255])
+      : null,
+  });
+  const parsed = readPsd(uint8, { skipLayerImageData: true, skipCompositeImageData: true, skipThumbnail: true });
+  assert.equal(parsed.children?.length, 2);
+  const folder = parsed.children?.find(({ name }) => name === 'Folder');
+  const unlabeled = parsed.children?.find(({ name }) => name === 'Unlabeled');
+  assert.ok(folder && unlabeled);
+  assert.equal(folder.layerColor, 'seafoam');
+  assert.equal(folder.children?.length, 2);
+  assert.equal(folder.children?.find(({ name }) => name === 'Paint')?.layerColor, 'indigo');
+  const hsl = folder.children?.find(({ name }) => name === 'Hue and Saturation');
+  assert.ok(hsl);
+  assert.equal(hsl.layerColor, 'fuchsia');
+  assert.equal(hsl.adjustment?.type, 'hue/saturation');
+  assert.equal(unlabeled.layerColor, undefined);
+
+  const project = await unpackPsdProject(uint8, 'Label colors.psd');
+  assert.equal(project.layers.length, 4);
+  const byName = new Map(project.layers.map((layer) => [layer.name, layer]));
+  const importedFolder = byName.get('Folder');
+  assert.ok(importedFolder);
+  const expectedLayers = [
+    ['Folder', null, 'group', '#2DD4BF'],
+    ['Hue and Saturation', importedFolder.id, 'adjustment', '#E879F9'],
+    ['Paint', importedFolder.id, 'raster', '#818CF8'],
+    ['Unlabeled', null, 'raster', undefined],
+  ] as const;
+  for (const [name, parentId, type, color] of expectedLayers) {
+    const layer = byName.get(name);
+    assert.ok(layer, name);
+    assert.deepEqual([layer.parentId, layer.layerType, layer.meta?.paletteColor], [parentId, type, color], name);
+  }
+  assert.deepEqual(byName.get('Hue and Saturation')?.meta?.adjustment, adjustment);
+});
+
+test('KRA color labels 1 through 8 map to canonical hex and back', () => {
+  const palette = [
+    '#38BDF8', '#4ADE80', '#FACC15', '#FB923C', '#B45309', '#EF4444', '#C084FC', '#9CA3AF',
+  ];
+  for (const [index, hex] of palette.entries()) {
+    const label = index + 1;
+    const mappedHex = mapKraColorLabelToHex(label);
+    assert.equal(mappedHex, hex, String(label));
+    assert.equal(mapKraColorLabelToHex(String(label)), hex);
+    assert.equal(mapHexToKraColorLabel(mappedHex), label, hex);
+  }
+  for (const invalid of [0, '0', -1, 9, '9', 1.5, '1.5', 'invalid', '', null, undefined]) {
+    assert.equal(mapKraColorLabelToHex(invalid), null, String(invalid));
+  }
+  for (const invalid of ['0', 'none', '#GGGGGG', '', null, undefined]) {
+    assert.equal(mapHexToKraColorLabel(invalid), 0, String(invalid));
+  }
+  for (const gray of ['#808080', '#000000', '#FFFFFF']) {
+    assert.equal(mapHexToKraColorLabel(gray), 8, gray);
+  }
+});
+
+test('KRA keyframe XML reads content only, decodes entities and keeps the last frame at each time', () => {
+  const xml = `<?xml version="1.0" encoding="UTF-8"?>
+<keyframes xmlns="http://www.calligra.org/DTD/krita">
+  <keyframe time="0" frame="outside-channel"/>
+  <channel name="content">
+    <keyframe time="7" color-label="0"/>
+    <keyframe time="4" frame="superseded" color-label="2"/>
+    <!-- <keyframe time="2" frame="comment" color-label="8"/> -->
+    <keyframe time="1" frame="early" color-label="1"/>
+    <keyframe time="4" frame="A &amp; B &lt; &quot;C&quot;" color-label="3" lumina-note="原畫 &amp; &lt; &quot;1&quot;"/>
+  </channel>
+  <channel name="opacity">
+    <keyframe time="4" frame="opacity" color-label="7"/>
+    <keyframe time="6" frame="other-time" color-label="7"/>
+  </channel>
+  <channel name="transform">
+    <keyframe time="3" frame="transform"/>
+  </channel>
+</keyframes>`;
+  assert.deepEqual(parseKraKeyframesXml(xml), [
+    { time: 1, frame: 'early', colorLabel: 1, colorHex: '#38BDF8' },
+    { time: 4, frame: 'A & B < "C"', colorLabel: 3, colorHex: '#FACC15', note: '原畫 & < "1"' },
+    { time: 7, frame: '', colorLabel: 0, colorHex: null },
+  ]);
+});
+
+test('KRA round-trips labeled nested animation tracks, held cels and flattened group pixels', async (t) => {
+  installKraXmlParser(t);
+  const animation = { fps: 12, length: 10 };
+  const cel1 = kraLayer('cel1', {
+    parentId: 'Hero',
+    meta: { cel: { gapBefore: 1, hold: 3, mark: 'key', note: '原畫 A & 1' }, paletteColor: '#EF4444' },
+  });
+  const layers = [
+    kraLayer('Scene Folder', { layerType: 'group', meta: { paletteColor: '#C084FC' } }),
+    kraLayer('BG', { parentId: 'Scene Folder', meta: { paletteColor: '#9CA3AF' } }),
+    kraLayer('FX', {
+      parentId: 'Scene Folder', layerType: 'group', sortOrder: 20,
+      meta: { animation, paletteColor: '#FB923C' },
+    }),
+    kraLayer('Spark', { parentId: 'FX', meta: { cel: { hold: 4 } } }),
+    kraLayer('Hero', { layerType: 'group', sortOrder: 20, meta: { animation, paletteColor: '#38BDF8' } }),
+    cel1,
+    kraLayer('celBlank', {
+      parentId: 'Hero', layerType: 'group', sortOrder: 20,
+      meta: { cel: { ref: '', hold: 2 }, paletteColor: '#9CA3AF' },
+    }),
+    kraLayer('celGroup', {
+      parentId: 'Hero', layerType: 'group', sortOrder: 30,
+      meta: { cel: { hold: 2, mark: 'inbetween', clipBreak: true }, paletteColor: '#4ADE80' },
+    }),
+    kraLayer('Green ink', { parentId: 'celGroup' }),
+    kraLayer('Blue ink', { parentId: 'celGroup', sortOrder: 20 }),
+    kraLayer('celRef', {
+      parentId: 'Hero', layerType: 'group', sortOrder: 40,
+      meta: { cel: { ref: cel1.id, hold: 2 }, paletteColor: '#FACC15' },
+    }),
+  ];
+  const crops = new Map([
+    ['BG', onePixelCrop(0, 0, [120, 120, 120, 255])],
+    ['Spark', onePixelCrop(4, 4, [255, 160, 0, 255])],
+    [cel1.id, onePixelCrop(2, 2, [255, 0, 0, 255])],
+    ['Green ink', onePixelCrop(1, 1, [0, 255, 0, 255])],
+    ['Blue ink', onePixelCrop(3, 3, [0, 0, 255, 255])],
+  ]);
+  const blob = await ExportEngine.exportKritaFromTiles({
+    layers, width: 64, height: 64, bgColor: null, title: 'Labeled timeline', dpi: 72,
+    readLayerCropped: async (id) => crops.get(id) ?? null,
+  });
+  const zip = await JSZip.loadAsync(await blob.arrayBuffer());
+  const mainDocEntry = zip.file('maindoc.xml');
+  assert.ok(mainDocEntry);
+  const mainDoc = await mainDocEntry.async('string');
+  const image = new DOMParser().parseFromString(mainDoc, 'application/xml').querySelector('IMAGE');
+  assert.ok(image);
+  const imageName = image.getAttribute('name');
+  assert.ok(imageName);
+  const child = (node: Element, tag: string) => Array.from(node.children).find((element) => element.tagName === tag);
+  const timeline = child(image, 'animation');
+  assert.ok(timeline);
+  const range = child(timeline, 'range');
+  assert.equal(child(timeline, 'framerate')?.getAttribute('value'), '12');
+  assert.equal(range?.getAttribute('from'), '0');
+  assert.equal(range?.getAttribute('to'), '9');
+
+  const findXmlLayer = (parent: Element, name: string) => {
+    const children = child(parent, 'layers');
+    assert.ok(children);
+    const layer = Array.from(children.children).find((element) => element.getAttribute('name') === name);
+    assert.ok(layer, name);
+    return layer;
+  };
+  const sceneXml = findXmlLayer(image, 'Scene Folder');
+  const heroXml = findXmlLayer(image, 'Hero');
+  const fxXml = findXmlLayer(sceneXml, 'FX');
+  assert.equal(sceneXml.getAttribute('nodetype'), 'grouplayer');
+  assert.equal(sceneXml.getAttribute('colorlabel'), '7');
+  assert.equal(findXmlLayer(sceneXml, 'BG').getAttribute('colorlabel'), '8');
+  assert.equal(heroXml.getAttribute('colorlabel'), '1');
+  assert.equal(fxXml.getAttribute('colorlabel'), '4');
+
+  const readTrack = async (layer: Element) => {
+    const name = layer.getAttribute('name');
+    assert.equal(layer.getAttribute('nodetype'), 'paintlayer', String(name));
+    assert.equal(layer.getAttribute('intimeline'), '1', String(name));
+    const keyframesPath = layer.getAttribute('keyframes');
+    assert.ok(keyframesPath?.endsWith('.keyframes.xml'), String(name));
+    const entry = zip.file(`${imageName}/layers/${keyframesPath}`);
+    assert.ok(entry, String(name));
+    const frames = parseKraKeyframesXml(await entry.async('string'));
+    for (const { frame } of frames) {
+      assert.ok(frame && zip.file(`${imageName}/layers/${frame}`), `${name} frame ${frame}`);
+    }
+    return frames;
+  };
+  const [heroFrames, fxFrames] = await Promise.all([readTrack(heroXml), readTrack(fxXml)]);
+  assert.deepEqual(heroFrames.map(({ time, colorLabel, explicitBlank }) => [time, colorLabel, explicitBlank]), [
+    [1, 6, false], [4, 8, true], [6, 2, false], [8, 3, false],
+  ]);
+  assert.equal(heroFrames[3].frame, heroFrames[0].frame);
+  assert.notEqual(heroFrames[2].frame, heroFrames[0].frame);
+  assert.deepEqual(fxFrames.map(({ time, explicitBlank, trackEndSentinel }) => [time, explicitBlank, trackEndSentinel]), [
+    [0, false, undefined], [4, true, true],
+  ]);
+
+  const project = await unpackKraProject(blob, 'Labeled timeline.kra');
+  assert.equal(project.layers.length, 9);
+  const byName = new Map(project.layers.map((layer) => [layer.name, layer]));
+  const scene = byName.get('Scene Folder');
+  const bg = byName.get('BG');
+  const hero = byName.get('Hero');
+  const fx = byName.get('FX');
+  assert.ok(scene && bg && hero && fx);
+  assert.deepEqual([scene.parentId, scene.layerType, scene.meta?.paletteColor], [null, 'group', '#C084FC']);
+  assert.equal(scene.meta?.animation, undefined);
+  assert.deepEqual([bg.parentId, bg.layerType, bg.meta?.paletteColor], [scene.id, 'raster', '#9CA3AF']);
+  assert.deepEqual([hero.parentId, hero.layerType, hero.meta?.paletteColor], [null, 'group', '#38BDF8']);
+  assert.deepEqual([fx.parentId, fx.layerType, fx.meta?.paletteColor], [scene.id, 'group', '#FB923C']);
+  assert.deepEqual(hero.meta?.animation, { fps: 12, length: 10 });
+  assert.deepEqual(fx.meta?.animation, { fps: 12, length: 10 });
+
+  const heroEntries = celEntriesOf(project.layers, hero.id);
+  assert.deepEqual(heroEntries.map(({ label, gapBefore, hold, blank, isGroup }) => [label, gapBefore, hold, blank, isGroup]), [
+    ['cel1', 1, 3, undefined, false],
+    ['celBlank', undefined, 2, true, true],
+    ['celGroup', undefined, 2, undefined, false],
+    ['celRef', undefined, 2, undefined, true],
+  ]);
+  const [first, blank, group, repeat] = heroEntries;
+  assert.deepEqual([first.ref, blank.ref, group.ref, repeat.ref], [undefined, '', undefined, first.id]);
+  assert.equal(first.mark, 'key');
+  assert.equal(first.note, '原畫 A & 1');
+  assert.equal(group.mark, 'inbetween');
+  assert.equal(group.clipBreak, true);
+  const byId = new Map(project.layers.map((layer) => [layer.id, layer]));
+  assert.deepEqual(heroEntries.map(({ id }) => byId.get(id)?.meta?.paletteColor), ['#EF4444', '#9CA3AF', '#4ADE80', '#FACC15']);
+  const fxEntries = celEntriesOf(project.layers, fx.id);
+  assert.deepEqual(fxEntries.map(({ label, hold, blank, ref }) => [label, hold, blank, ref]), [['Spark', 4, undefined, undefined]]);
+
+  const providers = project.layerTileProviders;
+  assert.ok(providers?.[first.id] && providers[group.id]);
+  assert.equal(providers[blank.id], undefined);
+  assert.equal(providers[repeat.id], undefined);
+  const [firstTiles, groupTiles] = await Promise.all([providers[first.id](), providers[group.id]()]);
+  assert.deepEqual(firstTiles.map(({ col, row }) => [col, row]), [[0, 0]]);
+  assert.deepEqual(groupTiles.map(({ col, row }) => [col, row]), [[0, 0]]);
+  assert.deepEqual(tilePixel(firstTiles[0], 2, 2), [255, 0, 0, 255]);
+  assert.deepEqual(tilePixel(groupTiles[0], 1, 1), [0, 255, 0, 255]);
+  assert.deepEqual(tilePixel(groupTiles[0], 3, 3), [0, 0, 255, 255]);
+  assert.deepEqual(tilePixel(groupTiles[0], 2, 2), [0, 0, 0, 0]);
+});
+
+test('native Krita 5 animation imports labeled frames, empty tiles and repeated frame files', async (t) => {
+  installKraXmlParser(t);
+  const zip = new JSZip();
+  zip.file('mimetype', 'application/x-krita', { compression: 'STORE' });
+  zip.file('maindoc.xml', `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE DOC PUBLIC '-//KDE//DTD krita 2.0//EN' 'http://www.calligra.org/DTD/krita-2.0.dtd'>
+<DOC xmlns="http://www.calligra.org/DTD/krita" syntaxVersion="2.0" editor="Krita" kritaVersion="5.2.2">
+  <IMAGE name="Image" mime="application/x-kra" width="64" height="64" x-res="72" y-res="72" colorspacename="RGBA">
+    <layers>
+      <layer name="Native Track" nodetype="paintlayer" filename="layer1" x="0" y="0" opacity="255" visible="1" colorlabel="6" keyframes="layer1.keyframes.xml" intimeline="1"/>
+    </layers>
+    <animation><framerate type="value" value="24"/><range type="timerange" from="0" to="7"/><currentTime type="value" value="0"/></animation>
+  </IMAGE>
+</DOC>`);
+  zip.file('Image/layers/layer1.keyframes.xml', `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE keyframes-info>
+<keyframes xmlns="http://www.calligra.org/DTD/krita">
+  <channel name="content">
+    <keyframe time="1" frame="layer1" color-label="1"/>
+    <keyframe time="3" frame="layer1.f1" color-label="2"/>
+    <keyframe time="5" frame="layer1" color-label="3"/>
+    <keyframe time="7" frame="" color-label="0"/>
+  </channel>
+</keyframes>`);
+  const tileInput = { width: 64, height: 64, pixelSize: 4, defaultPixel: new Uint8Array(4) } as const;
+  const rgba = [35, 90, 210, 255];
+  zip.file('Image/layers/layer1', encodeKraTileStream({ ...tileInput, cropped: onePixelCrop(2, 2, rgba) }));
+  const emptyTiles = encodeKraTileStream({ ...tileInput, cropped: null });
+  assert.match(new TextDecoder().decode(emptyTiles), /\nDATA 0\n$/);
+  zip.file('Image/layers/layer1.f1', emptyTiles);
+  for (const filename of ['layer1', 'layer1.f1']) {
+    zip.file(`Image/layers/${filename}.defaultpixel`, tileInput.defaultPixel);
+  }
+
+  const project = await unpackKraProject(await zip.generateAsync({ type: 'uint8array' }), 'Native animation.kra');
+  assert.equal(project.layers.length, 5);
+  const track = project.layers.find(({ name }) => name === 'Native Track');
+  assert.ok(track);
+  assert.deepEqual([track.parentId, track.layerType, track.meta?.paletteColor], [null, 'group', '#EF4444']);
+  assert.deepEqual(track.meta?.animation, { fps: 24, length: 8 });
+
+  const entries = celEntriesOf(project.layers, track.id);
+  const [first, empty, repeat, missing] = entries;
+  assert.ok(first && empty && repeat && missing);
+  assert.deepEqual(entries.map(({ gapBefore, hold, blank, ref, isGroup }) => [gapBefore, hold, blank, ref, isGroup]), [
+    [1, 2, undefined, undefined, false],
+    [undefined, 2, true, '', true],
+    [undefined, 2, undefined, first.id, true],
+    [undefined, 1, true, '', true],
+  ]);
+  const byId = new Map(project.layers.map((layer) => [layer.id, layer]));
+  assert.deepEqual(entries.map(({ id }) => byId.get(id)?.meta?.paletteColor), ['#38BDF8', '#4ADE80', '#FACC15', undefined]);
+  const providers = project.layerTileProviders;
+  assert.ok(providers?.[first.id]);
+  assert.deepEqual(Object.keys(providers), [first.id]);
+  const tiles = await providers[first.id]();
+  assert.deepEqual(tiles.map(({ col, row }) => [col, row]), [[0, 0]]);
+  assert.deepEqual(tilePixel(tiles[0], 2, 2), rgba);
+  assert.deepEqual(tilePixel(tiles[0], 1, 1), [0, 0, 0, 0]);
 });
