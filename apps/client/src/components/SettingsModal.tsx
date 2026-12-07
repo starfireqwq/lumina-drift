@@ -1,4 +1,5 @@
 import { ColorDropSettingsSection } from './workspace/ColorDropSettingsSection';
+import { SimulatedPressureSettingsSection } from './workspace/SimulatedPressureSettingsSection';
 import React, { useCallback, useRef, useState, useEffect, useSyncExternalStore } from 'react';
 import {
   Activity,
@@ -46,24 +47,22 @@ import {
   type UpdateCheckResult,
 } from '../services/updateChecker';
 import {
+  applySimulatedReleaseTaper,
   getDesktopPopupPaletteEnabled,
   getDesktopPopupPaletteTrigger,
   getQuickShapeDelayMs,
   getQuickShapeEnabled,
   getShowBrushCrosshair,
-  getTouchSimulatedPressure,
   setDesktopPopupPaletteEnabled,
   setDesktopPopupPaletteTrigger,
   setQuickShapeDelayMs,
   setQuickShapeEnabled,
   setShowBrushCrosshair,
-  setTouchSimulatedPressure,
   subscribeDesktopPopupPaletteEnabled,
   subscribeDesktopPopupPaletteTrigger,
   subscribeQuickShapeDelayMs,
   subscribeQuickShapeEnabled,
   subscribeShowBrushCrosshair,
-  subscribeTouchSimulatedPressure,
   QUICK_SHAPE_MAX_DELAY_MS,
   QUICK_SHAPE_MIN_DELAY_MS,
   type DesktopPopupPaletteTrigger,
@@ -287,6 +286,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const testStroke = useRef<TabletStroke | null>(null);
   const lastTestPoint = useRef<{ x: number; y: number; radius: number } | null>(null);
+  const simulatedTestPath = useRef<{ before: ImageData; points: Array<{ x: number; y: number; pressure: number }>; distance: number } | null>(null);
   const testMotionFrame = useRef(0);
   const testReleaseTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const [pressureReading, setPressureReading] = useState({ raw: 0, mapped: 0, pointerType: '—' });
@@ -301,7 +301,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const popupPaletteTrigger = useSyncExternalStore(subscribeDesktopPopupPaletteTrigger, getDesktopPopupPaletteTrigger, getDesktopPopupPaletteTrigger);
   const quickShapeEnabled = useSyncExternalStore(subscribeQuickShapeEnabled, getQuickShapeEnabled, getQuickShapeEnabled);
   const quickShapeDelayMs = useSyncExternalStore(subscribeQuickShapeDelayMs, getQuickShapeDelayMs, getQuickShapeDelayMs);
-  const touchSimulatedPressure = useSyncExternalStore(subscribeTouchSimulatedPressure, getTouchSimulatedPressure, getTouchSimulatedPressure);
   const touchGestures = useSyncExternalStore(subscribeTouchGestureSettings, getTouchGestureSettings, getTouchGestureSettings);
   const predictedStroke = useSyncExternalStore(subscribePredictedStroke, getPredictedStrokeEnabled, getPredictedStrokeEnabled);
   const simpleModePref = useSyncExternalStore(subscribeSimpleMode, getSimpleMode, getSimpleMode);
@@ -429,6 +428,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   useEffect(() => {
     if (!isOpen || activeTab !== 'pressure' || !canvasRef.current) return;
     const canvas = canvasRef.current;
+    simulatedTestPath.current = null;
     canvas.width = canvas.parentElement?.clientWidth || 400;
     canvas.height = 160;
 
@@ -465,15 +465,21 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     drawTestMotion(stroke.contactPoints(e.nativeEvent), stroke);
   };
 
-  const drawTestMotion = ({ runs, lifted }: TabletMotion, stroke: TabletStroke) => {
+  const drawTestMotion = ({ runs, lifted }: TabletMotion, stroke: TabletStroke, releaseEvent?: PointerEvent) => {
     if (!lastTestPoint.current && !stroke.hasNativeMotion && (lifted || runs.some(points => points.length))) {
       drawTestPressure([stroke.initialPoint], stroke);
     }
     runs.forEach((points, index) => {
-      if (index > 0) lastTestPoint.current = null;
+      if (index > 0) {
+        lastTestPoint.current = null;
+        simulatedTestPath.current = null;
+      }
       drawTestPressure(points, stroke);
     });
-    if (lifted) finishTestStroke(stroke.pointerId);
+    if (lifted) {
+      if (stroke.isSimulatedPressure) drawTestRelease(stroke, releaseEvent);
+      finishTestStroke(stroke.pointerId);
+    }
   };
 
   const drawTestPressure = (points: TabletPoint[], stroke: TabletStroke) => {
@@ -483,39 +489,79 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     const rect = canvas.getBoundingClientRect();
     if (!rect.width || !rect.height) return;
     let reading = { raw: 0, mapped: 0, pointerType: '—' };
-    ctx.save();
     ctx.fillStyle = theme === 'dark' ? '#818cf8' : '#4f46e5';
+    if (stroke.isSimulatedPressure && !simulatedTestPath.current) {
+      simulatedTestPath.current = { before: ctx.getImageData(0, 0, canvas.width, canvas.height), points: [], distance: 0 };
+    }
     for (const point of points) {
       const { raw, normalized } = stroke.pressure(point);
       const mapped = evaluatePressureCurve(normalized, stroke.curve ?? pressureCurve);
       reading = { raw, mapped, pointerType: stroke.isPen ? 'pen' : point.pointerType || 'mouse' };
-      const x = (point.clientX - rect.left) * canvas.width / rect.width;
-      const y = (point.clientY - rect.top) * canvas.height / rect.height;
-      const radius = Math.max(0.5, mapped * 18);
-      const previous = lastTestPoint.current;
-      if (previous) {
-        const dx = x - previous.x;
-        const dy = y - previous.y;
-        const distance = Math.hypot(dx, dy);
-        if (distance > 0) {
-          const nx = -dy / distance;
-          const ny = dx / distance;
-          ctx.beginPath();
-          ctx.moveTo(previous.x + nx * previous.radius, previous.y + ny * previous.radius);
-          ctx.lineTo(x + nx * radius, y + ny * radius);
-          ctx.lineTo(x - nx * radius, y - ny * radius);
-          ctx.lineTo(previous.x - nx * previous.radius, previous.y - ny * previous.radius);
-          ctx.closePath();
-          ctx.fill();
-        }
+      const x = point.clientX - rect.left;
+      const y = point.clientY - rect.top;
+      const path = stroke.isSimulatedPressure ? simulatedTestPath.current : null;
+      if (path) {
+        const last = path.points.at(-1);
+        if (last) path.distance += Math.hypot(x - last.x, y - last.y);
+        path.points.push({ x, y, pressure: normalized });
       }
-      ctx.beginPath();
-      ctx.arc(x, y, radius, 0, Math.PI * 2);
-      ctx.fill();
-      lastTestPoint.current = { x, y, radius };
+      paintTestPoint(ctx, x * canvas.width / rect.width, y * canvas.height / rect.height, mapped);
     }
-    ctx.restore();
     setPressureReading(reading);
+  };
+
+  const paintTestPoint = (ctx: CanvasRenderingContext2D, x: number, y: number, mapped: number) => {
+    const radius = Math.max(0.5, mapped * 18);
+    const previous = lastTestPoint.current;
+    if (previous) {
+      const dx = x - previous.x;
+      const dy = y - previous.y;
+      const distance = Math.hypot(dx, dy);
+      if (distance > 0) {
+        const nx = -dy / distance;
+        const ny = dx / distance;
+        ctx.beginPath();
+        ctx.moveTo(previous.x + nx * previous.radius, previous.y + ny * previous.radius);
+        ctx.lineTo(x + nx * radius, y + ny * radius);
+        ctx.lineTo(x - nx * radius, y - ny * radius);
+        ctx.lineTo(previous.x - nx * previous.radius, previous.y - ny * previous.radius);
+        ctx.closePath();
+        ctx.fill();
+      }
+    }
+    ctx.beginPath();
+    ctx.arc(x, y, radius, 0, Math.PI * 2);
+    ctx.fill();
+    lastTestPoint.current = { x, y, radius };
+  };
+
+  const drawTestRelease = (stroke: TabletStroke, event?: PointerEvent) => {
+    const { normalized: pressure } = stroke.releasePressure(event);
+    const canvas = canvasRef.current;
+    const ctx = canvas?.getContext('2d');
+    const path = simulatedTestPath.current;
+    const last = path?.points.at(-1);
+    if (!canvas || !ctx || !path || !last) return;
+    const rect = canvas.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    const end = event && !stroke.hasNativeMotion
+      ? { x: event.clientX - rect.left, y: event.clientY - rect.top, pressure }
+      : { ...last, pressure };
+    const short = path.distance + Math.hypot(end.x - last.x, end.y - last.y) < 4;
+    const leadOutLength = stroke.simulatedLeadOutLength;
+    ctx.fillStyle = theme === 'dark' ? '#818cf8' : '#4f46e5';
+    if (!short && leadOutLength <= 0) {
+      paintTestPoint(ctx, end.x * canvas.width / rect.width, end.y * canvas.height / rect.height,
+        evaluatePressureCurve(pressure, pressureCurve));
+      return;
+    }
+    ctx.putImageData(path.before, 0, 0);
+    lastTestPoint.current = null;
+    const points = short ? [end] : applySimulatedReleaseTaper([...path.points, end], leadOutLength, pressure);
+    for (const point of points) {
+      paintTestPoint(ctx, point.x * canvas.width / rect.width, point.y * canvas.height / rect.height,
+        evaluatePressureCurve(point.pressure, pressureCurve));
+    }
   };
 
   const handlePointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
@@ -528,11 +574,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         drawTestMotion({ ...motion, lifted: false }, stroke);
         testReleaseTimer.current = setTimeout(() => {
           if (testStroke.current !== stroke) return;
-          drawTestMotion(stroke.contactPoints(e.nativeEvent), stroke);
+          drawTestMotion(stroke.contactPoints(e.nativeEvent), stroke, e.nativeEvent);
         }, 32);
         return;
       }
-      drawTestMotion(motion, stroke);
+      drawTestMotion(motion, stroke, e.nativeEvent);
     }
     finishTestStroke(e.pointerId);
   };
@@ -546,6 +592,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     testStroke.current.finish();
     testStroke.current = null;
     lastTestPoint.current = null;
+    simulatedTestPath.current = null;
     setPressureReading((reading) => ({ ...reading, raw: 0, mapped: 0 }));
   };
 
@@ -556,9 +603,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     testMotionFrame.current = 0;
     testStroke.current?.finish();
     testStroke.current = null;
+    simulatedTestPath.current = null;
   }, [isOpen, activeTab]);
 
   const handleClearTestArea = () => {
+    if (testStroke.current) finishTestStroke(testStroke.current.pointerId);
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
@@ -1604,24 +1653,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <p className="mt-2 text-neutral-400" role="status">{driverMessage}</p>
                 )}
               </section>
-              <section className="rounded-xl border border-neutral-800 p-3 text-xs" aria-label={t.settings.touchSimulatedPressure}>
-                <label className="flex items-start justify-between gap-3 cursor-pointer">
-                  <span className="flex flex-col gap-0.5">
-                    <span className="font-bold text-white flex items-center gap-1.5">
-                      <Hand className="w-3.5 h-3.5 text-indigo-400" />
-                      {t.settings.touchSimulatedPressure}
-                    </span>
-                    <span className="text-[11px] text-neutral-400">{t.settings.touchSimulatedPressureDesc}</span>
-                  </span>
-                  <input
-                    type="checkbox"
-                    data-setting="touch-simulated-pressure"
-                    checked={touchSimulatedPressure}
-                    onChange={(e) => setTouchSimulatedPressure(e.target.checked)}
-                    className="mt-0.5 shrink-0"
-                  />
-                </label>
-              </section>
+              <SimulatedPressureSettingsSection />
 
               <ColorDropSettingsSection />
 

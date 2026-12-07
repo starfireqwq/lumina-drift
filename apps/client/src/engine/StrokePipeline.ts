@@ -13,7 +13,7 @@ import { LayerManager, type BrushTarget, type StrokeInk } from './LayerManager';
 import { FLOATS_PER_DAB, RawPoint, StrokeWorkerEngine, type WorkerBrushConfig } from '../workers/stroke.worker';
 import { RulerManager } from './RulerManager';
 import { startTabletStroke, type TabletMotion, type TabletPoint, type TabletStroke } from './tabletInput';
-import { getQuickShapeDelayMs, getQuickShapeEnabled } from './inputPreferences';
+import { applySimulatedReleaseTaper, getQuickShapeDelayMs, getQuickShapeEnabled } from './inputPreferences';
 import { adjustQuickShapeByPointer, buildQuickShapeDabs, recognizeQuickShape, sampleQuickShapePoints,
   type QuickShapeCandidate, type QuickShapeKind, type QuickShapePoint } from './quickShape';
 import { getWrappedStampPoints } from './wrapAround';
@@ -28,6 +28,10 @@ import {
 /** When the pen was there (same clock as performance.now); some synthetic events report 0 */
 const eventTime = (e: { timeStamp?: number }) => (e.timeStamp && e.timeStamp > 0 ? e.timeStamp : performance.now());
 const maxFrameDabFloats = 500 * FLOATS_PER_DAB;
+
+type SimulatedLeadOut = { simulatedLeadOutCanvasPx: number; releasePressure: number };
+type PipelineFinishingPlan = StrokeFinishingPlan & { simulatedLeadOut?: SimulatedLeadOut };
+
 const isDesktopInput = () => typeof window !== 'undefined' && Boolean(
   (window as { atelierDesktop?: { isElectron?: boolean } }).atelierDesktop?.isElectron,
 );
@@ -704,7 +708,7 @@ export class StrokePipeline {
     if (this.tabletStroke) this.applyMotion(this.tabletStroke, { runs: [run], lifted: false });
   }
 
-  private applyMotion(tablet: TabletStroke, { runs, lifted }: TabletMotion) {
+  private applyMotion(tablet: TabletStroke, { runs, lifted }: TabletMotion, releaseEvent?: PointerEvent) {
     if (this.quickShapeCurrent) {
       if (lifted) this.finishInterruptedStroke(tablet.pointerId);
       else {
@@ -773,7 +777,10 @@ export class StrokePipeline {
     });
 
     // Release ends the stroke at its last recorded contact point.
-    if (lifted) this.finishInterruptedStroke(tablet.pointerId);
+    if (lifted) {
+      const releasePressure = tablet.isSimulatedPressure ? tablet.releasePressure(releaseEvent).normalized : undefined;
+      this.finishInterruptedStroke(tablet.pointerId, releasePressure);
+    }
   }
 
   private resetTailTaperState(initialPoint?: RawPoint) {
@@ -871,7 +878,7 @@ export class StrokePipeline {
     this.queueFrameDabs(this.engine.addRawPoints(toFlush));
   }
 
-  public finishInterruptedStroke(pointerId: number) {
+  public finishInterruptedStroke(pointerId: number, releasePressure?: number) {
     const tablet = this.tabletStroke;
     if (!this.isDrawing || !tablet || tablet.pointerId !== pointerId) return;
     this.predictedOverlay?.clear();
@@ -894,10 +901,11 @@ export class StrokePipeline {
     }
     const props = this.strokeProps!;
     if (props.snapToRuler !== false) RulerManager.getInstance().onStrokeEnd();
-    const endPt = tablet.isPen && !tablet.hasNativeMotion && props.brushType !== 'pen' && props.minSize > 0
+    let endPt = tablet.isPen && !tablet.hasNativeMotion && props.brushType !== 'pen' && props.minSize > 0
       ? { ...this.lastValidPoint, pressure: Math.min(this.lastValidPoint.pressure, Math.max(0.04, this.lastValidPoint.pressure * 0.55)) }
       : this.lastValidPoint;
-    this.finishStrokeDabs(endPt);
+    if (releasePressure !== undefined) endPt = { ...endPt, pressure: releasePressure };
+    this.finishStrokeDabs(endPt, tablet, releasePressure);
   }
 
   /**
@@ -915,7 +923,7 @@ export class StrokePipeline {
     if (event.type === 'pointerup' && (tablet.hasNativeMotion || tablet.awaitingNativeStart)) {
       if (this.pendingRelease) return;
       const motion = tablet.contactPoints(event, true);
-      this.applyMotion(tablet, { ...motion, lifted: tablet.hasNativeMotion && motion.lifted });
+      this.applyMotion(tablet, { ...motion, lifted: tablet.hasNativeMotion && motion.lifted }, event);
       if (!this.isDrawing) return;
       // Native IPC can arrive just after the terminal DOM event.
       this.pendingRelease = event;
@@ -942,7 +950,7 @@ export class StrokePipeline {
     this.clearPendingRelease();
     const motion = tablet.contactPoints(e);
     if (tablet.hasNativeMotion) {
-      this.applyMotion(tablet, motion);
+      this.applyMotion(tablet, motion, e.type === 'pointerup' ? e : undefined);
       return;
     }
     this.applyMotion(tablet, { ...motion, lifted: false });
@@ -953,7 +961,8 @@ export class StrokePipeline {
     if (!this.lastValidPoint) this.beginStroke(tablet, tablet.initialPoint);
     if (e.pointerType !== 'touch') {
       // Up coordinates can be newer than the last position measured with contact.
-      this.finishInterruptedStroke(e.pointerId);
+      const releasePressure = tablet.isSimulatedPressure ? tablet.releasePressure(e).normalized : undefined;
+      this.finishInterruptedStroke(e.pointerId, releasePressure);
       return;
     }
     // Clear synchronously before finishing so trailing hover/duplicate pointerup events cannot re-enter
@@ -969,7 +978,7 @@ export class StrokePipeline {
     const snapped = shouldSnap ? rulerMgr.snapPoint(localPt) : { point: localPt, snapped: false };
     if (shouldSnap) rulerMgr.onStrokeEnd();
 
-    const releasePressure = tablet.isTouchSimulated ? tablet.releasePressure(e).normalized : undefined;
+    const releasePressure = tablet.isSimulatedPressure ? tablet.releasePressure(e).normalized : undefined;
 
     let finishPoint: RawPoint | undefined;
     if (this.lastValidPoint) {
@@ -1006,7 +1015,7 @@ export class StrokePipeline {
     }
 
     tablet.finish();
-    this.finishStrokeDabs(finishPoint);
+    this.finishStrokeDabs(finishPoint, tablet, releasePressure);
   }
 
   private recordRawPoints(points: RawPoint[]) {
@@ -1019,23 +1028,36 @@ export class StrokePipeline {
   }
 
   /** What the finished stroke is redrawn with, or a plan with redraw = false to commit it as drawn */
-  private finishingPlan(): StrokeFinishingPlan {
+  private finishingPlan(raw: RawPoint[], simulatedLeadOut?: SimulatedLeadOut): PipelineFinishingPlan {
     const props = this.strokeProps;
     const none = { taperEndPx: 0, postCorrection: 0, redraw: false };
     if (!props || this.eraserProps || props.isEraser || this.quickShapeCurrent || this.strokeWrapAroundEnabled ||
-      this.strokeHadGap || this.strokeRawPoints.length < 2 || !this.strokeEngineConfig || !this.activeLayerId) return none;
+      this.strokeHadGap || raw.length < 2 || !this.strokeEngineConfig || !this.activeLayerId) return none;
     const mode = RulerManager.getInstance().state.mode;
     // Smoothing the path again would pull a ruler-snapped line off its guide
     const snapping = props.snapToRuler !== false && mode !== 'off' && mode !== 'symmetry';
-    return resolveStrokeFinishing(props.strokeTaper, props.postCorrection, { allowPostCorrection: !snapping });
+    const plan = this.strokeRawPoints.length >= 2
+      ? resolveStrokeFinishing(props.strokeTaper, props.postCorrection, { allowPostCorrection: !snapping }) : none;
+    if (simulatedLeadOut) {
+      let distance = 0;
+      for (let i = 1; i < raw.length; i++) {
+        distance += Math.hypot(raw[i].x - raw[i - 1].x, raw[i].y - raw[i - 1].y);
+        if (distance >= 4) return { ...plan, redraw: true, simulatedLeadOut };
+      }
+    }
+    return plan;
   }
 
   /** Ends the engine's stroke and stamps its last dabs, redrawing the whole stroke first if asked */
-  private finishStrokeDabs(endPoint: RawPoint | undefined) {
-    const plan = this.finishingPlan();
+  private finishStrokeDabs(endPoint: RawPoint | undefined, tablet?: TabletStroke, releasePressure?: number) {
+    const simulatedLeadOutCanvasPx = tablet?.isSimulatedPressure && tablet.simulatedLeadOutLength > 0
+      ? tablet.simulatedLeadOutLength / Math.max(0.1, this.viewport.getState().zoom) : 0;
+    const simulatedLeadOut = simulatedLeadOutCanvasPx > 0 && releasePressure !== undefined
+      ? { simulatedLeadOutCanvasPx, releasePressure } : undefined;
+    const raw = endPoint ? [...this.strokeRawPoints, endPoint] : this.strokeRawPoints;
+    const plan = this.finishingPlan(raw, simulatedLeadOut);
     const tail = this.engine.finishStroke(endPoint);
     this.flushFrameDabs();
-    const raw = endPoint ? [...this.strokeRawPoints, endPoint] : this.strokeRawPoints;
     this.strokeRawPoints = [];
     if (!plan.redraw || !this.redrawFinishedStroke(raw, plan)) {
       this.emitDabs(tail, this.strokeId, false, true);
@@ -1047,11 +1069,15 @@ export class StrokePipeline {
    * back to its ping-pong before-state and draw the stroke again with the end taper, all before
    * the stroke is committed. Nothing is lost: the before-state is the copy every stroke keeps.
    */
-  private redrawFinishedStroke(rawPoints: RawPoint[], plan: StrokeFinishingPlan): boolean {
+  private redrawFinishedStroke(rawPoints: RawPoint[], plan: PipelineFinishingPlan): boolean {
     const layerId = this.activeLayerId;
     const config = this.strokeEngineConfig;
     if (!layerId || !config || rawPoints.length < 2) return false;
-    const points = plan.postCorrection > 0 ? applyPostCorrection(rawPoints, plan.postCorrection) : rawPoints;
+    let points = plan.postCorrection > 0 ? applyPostCorrection(rawPoints, plan.postCorrection) : rawPoints;
+    if (plan.simulatedLeadOut) {
+      const { simulatedLeadOutCanvasPx, releasePressure } = plan.simulatedLeadOut;
+      points = applySimulatedReleaseTaper(points, simulatedLeadOutCanvasPx, releasePressure);
+    }
     if (points.length < 2) return false;
     const measure = new StrokeWorkerEngine();
     measure.initStroke({ ...config, taper: undefined, scatter: 0 }, points[0]);

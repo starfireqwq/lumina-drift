@@ -2759,6 +2759,31 @@ export interface Translations {
     moveSideIsland: string;
   };
 
+  simulatedPressure: {
+    title: string;
+    description: string;
+    touch: string;
+    mouse: string;
+    penUnaffected: string;
+    inactive: string;
+    reset: string;
+    intensity: string;
+    smoothing: string;
+    leadInLength: string;
+    leadOutLength: string;
+    minPressure: string;
+    maxPressure: string;
+    curvePreset: string;
+    curves: Record<'natural' | 'linear' | 'soft' | 'crisp' | 's-curve', string>;
+    pressureAxis: string;
+    speedAxis: string;
+    help: {
+      summary: string;
+      input: string;
+      controls: string;
+      tryStroke: string;
+    };
+  };
   colorDrop: {
     hint: string;
     threshold: string;

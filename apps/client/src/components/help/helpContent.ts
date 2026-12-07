@@ -994,6 +994,21 @@ export function getVectorCleanupHelpTopic(t: Translations): HelpTopic {
   };
 }
 
+function getSimulatedPressureHelpTopic(t: Translations): HelpTopic {
+  const { title, help, touch, mouse, curvePreset, smoothing } = t.simulatedPressure;
+  return {
+    id: 'simulated-pressure',
+    category: 'draw',
+    title,
+    summary: help.summary,
+    steps: [help.input, help.controls, help.tryStroke],
+    keywords: [title, touch, mouse, curvePreset, smoothing, t.settings.tabStylus,
+      'simulated pressure', 'mouse', 'finger', 'touch', 'speed curve', 'taper', 'stylus test',
+      '模擬感壓', '模拟压感', '觸控', '触控', '滑鼠', '鼠标', '起筆', '收筆', '笔压',
+      '疑似筆圧', 'マウス', 'タッチ', '入り抜き'],
+  };
+}
+
 /* ---------------- search ---------------- */
 
 /** Lowercase, full-width → half-width, no spaces: 「Ｃｔｒｌ＋Ｚ」 matches "ctrl+z" */
@@ -1011,6 +1026,7 @@ export function getHelpTopics(t: Translations): HelpTopic[] {
     getStrokeTaperHelpTopic(t), getPaperTextureHelpTopic(t), getGamutMaskHelpTopic(t), getFilterCompareHelpTopic(t),
     getExportProtectHelpTopic(t), getRamProxyHelpTopic(t), getOutOfPegsHelpTopic(t), getFastFlipHelpTopic(t),
     getVectorCleanupHelpTopic(t),
+    getSimulatedPressureHelpTopic(t),
     ...getWorkflowHelpTopics(t),
   ];
 }

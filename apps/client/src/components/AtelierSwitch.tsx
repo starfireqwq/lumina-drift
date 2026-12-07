@@ -9,11 +9,12 @@ export const AtelierSwitch: React.FC<{
   label: string;
   onChange: (next: boolean) => void;
   testId?: string;
+  dataSetting?: string;
   title?: string;
   /** Show the label next to the switch (otherwise it is only the accessible name) */
   showLabel?: boolean;
   disabled?: boolean;
-}> = ({ checked, label, onChange, testId, title, showLabel = false, disabled = false }) => (
+}> = ({ checked, label, onChange, testId, dataSetting, title, showLabel = false, disabled = false }) => (
   <button
     type="button"
     role="switch"
@@ -21,6 +22,7 @@ export const AtelierSwitch: React.FC<{
     aria-label={label}
     title={title ?? label}
     data-testid={testId}
+    data-setting={dataSetting}
     disabled={disabled}
     onClick={() => onChange(!checked)}
     className="atelier-p4-switch inline-flex min-w-0 shrink-0 items-center gap-1.5 rounded-full px-0.5 py-0.5 text-[11px] text-neutral-200 disabled:opacity-50"

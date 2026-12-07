@@ -1,5 +1,7 @@
 export const SHOW_BRUSH_CROSSHAIR_KEY = 'atelier_show_brush_crosshair';
 export const TOUCH_SIMULATED_PRESSURE_KEY = 'atelier_touch_simulated_pressure';
+export const MOUSE_SIMULATED_PRESSURE_KEY = 'atelier_mouse_simulated_pressure';
+export const SIMULATED_PRESSURE_SETTINGS_KEY = 'atelier_simulated_pressure_settings';
 export const DESKTOP_POPUP_PALETTE_ENABLED_KEY = 'atelier_desktop_popup_palette_enabled';
 export const DESKTOP_POPUP_PALETTE_TRIGGER_KEY = 'atelier_desktop_popup_palette_trigger';
 export const QUICK_SHAPE_ENABLED_KEY = 'atelier_quick_shape_enabled';
@@ -10,6 +12,28 @@ export const QUICK_SHAPE_DEFAULT_DELAY_MS = 450;
 
 export type DesktopPopupPaletteTrigger = 'right-click' | 'pen-side-button' | 'shortcut-only';
 
+export type SimulatedPressureCurvePreset = 'natural' | 'linear' | 'soft' | 'crisp' | 's-curve';
+
+export interface SimulatedPressureSettings {
+  intensity: number;
+  leadInLength: number;
+  leadOutLength: number;
+  minPressure: number;
+  maxPressure: number;
+  smoothing: number;
+  curvePreset: SimulatedPressureCurvePreset;
+}
+
+export const DEFAULT_SIMULATED_PRESSURE_SETTINGS: Readonly<SimulatedPressureSettings> = Object.freeze({
+  intensity: 1,
+  leadInLength: 26,
+  leadOutLength: 28,
+  minPressure: 0.24,
+  maxPressure: 0.92,
+  smoothing: 0.45,
+  curvePreset: 'natural',
+});
+
 type PointerLike = {
   clientX: number;
   clientY: number;
@@ -17,6 +41,37 @@ type PointerLike = {
 };
 
 const clamp = (value: number, low: number, high: number) => Math.max(low, Math.min(high, value));
+const smoothstep = (t: number) => t * t * (3 - 2 * t);
+
+export function normalizeSimulatedPressureSettings(settings: Partial<SimulatedPressureSettings> = {}): SimulatedPressureSettings {
+  const number = (key: Exclude<keyof SimulatedPressureSettings, 'curvePreset'>, low: number, high: number) => {
+    const value = settings[key];
+    return typeof value === 'number' && Number.isFinite(value)
+      ? clamp(value, low, high) : DEFAULT_SIMULATED_PRESSURE_SETTINGS[key];
+  };
+  const maxPressure = number('maxPressure', 0.15, 1);
+  const preset = settings.curvePreset;
+  return {
+    intensity: number('intensity', 0, 1),
+    leadInLength: number('leadInLength', 0, 120),
+    leadOutLength: number('leadOutLength', 0, 120),
+    minPressure: Math.min(number('minPressure', 0.05, 0.9), maxPressure - 0.05),
+    maxPressure,
+    smoothing: number('smoothing', 0, 1),
+    curvePreset: preset === 'linear' || preset === 'soft' || preset === 'crisp' || preset === 's-curve' ? preset : 'natural',
+  };
+}
+
+export function evaluateSimulatedPressureCurve(t: number, preset: SimulatedPressureCurvePreset): number {
+  const speed = clamp(t, 0, 1);
+  switch (preset) {
+    case 'linear': return speed;
+    case 'soft': return Math.pow(speed, 1.5);
+    case 'crisp': return Math.pow(speed, 0.55);
+    case 's-curve': return smoothstep(speed);
+    default: return Math.pow(speed, 0.85);
+  }
+}
 
 function readPreference(key: string): string | null {
   try {
@@ -42,6 +97,16 @@ function readBooleanPreference(key: string, defaultValue: boolean): boolean {
   return defaultValue;
 }
 
+function readSimulatedPressureSettings(): Readonly<SimulatedPressureSettings> {
+  try {
+    const saved = JSON.parse(readPreference(SIMULATED_PRESSURE_SETTINGS_KEY) ?? 'null');
+    if (saved && typeof saved === 'object') return Object.freeze(normalizeSimulatedPressureSettings(saved));
+  } catch {
+    // A malformed saved setting falls back to the defaults.
+  }
+  return DEFAULT_SIMULATED_PRESSURE_SETTINGS;
+}
+
 function writeBooleanPreference(key: string, value: boolean) {
   writePreference(key, value ? '1' : '0');
 }
@@ -58,6 +123,8 @@ function normalizeQuickShapeDelay(value: number) {
 
 let showBrushCrosshair = readBooleanPreference(SHOW_BRUSH_CROSSHAIR_KEY, true);
 let touchSimulatedPressure = readBooleanPreference(TOUCH_SIMULATED_PRESSURE_KEY, false);
+let mouseSimulatedPressure = readBooleanPreference(MOUSE_SIMULATED_PRESSURE_KEY, false);
+let simulatedPressureSettings = readSimulatedPressureSettings();
 let desktopPopupPaletteEnabled = readBooleanPreference(DESKTOP_POPUP_PALETTE_ENABLED_KEY, true);
 const savedPopupPaletteTrigger = readPreference(DESKTOP_POPUP_PALETTE_TRIGGER_KEY);
 let desktopPopupPaletteTrigger: DesktopPopupPaletteTrigger = isDesktopPopupPaletteTrigger(savedPopupPaletteTrigger)
@@ -66,6 +133,8 @@ let desktopPopupPaletteTrigger: DesktopPopupPaletteTrigger = isDesktopPopupPalet
 
 const crosshairListeners = new Set<() => void>();
 const touchPressureListeners = new Set<() => void>();
+const mousePressureListeners = new Set<() => void>();
+const simulatedPressureSettingsListeners = new Set<() => void>();
 const desktopPopupPaletteEnabledListeners = new Set<() => void>();
 const desktopPopupPaletteTriggerListeners = new Set<() => void>();
 let quickShapeEnabled = readBooleanPreference(QUICK_SHAPE_ENABLED_KEY, true);
@@ -138,6 +207,41 @@ export const subscribeTouchSimulatedPressure = (listener: () => void) => {
   };
 };
 
+export const getMouseSimulatedPressure = () => mouseSimulatedPressure;
+
+export function setMouseSimulatedPressure(next: boolean) {
+  const normalized = Boolean(next);
+  if (normalized === mouseSimulatedPressure) return;
+  mouseSimulatedPressure = normalized;
+  writeBooleanPreference(MOUSE_SIMULATED_PRESSURE_KEY, normalized);
+  mousePressureListeners.forEach(listener => listener());
+}
+
+export function subscribeMouseSimulatedPressure(listener: () => void) {
+  mousePressureListeners.add(listener);
+  return () => { mousePressureListeners.delete(listener); };
+}
+
+export const getSimulatedPressureSettings = () => simulatedPressureSettings;
+
+export function updateSimulatedPressureSettings(patch: Partial<SimulatedPressureSettings>) {
+  const next = normalizeSimulatedPressureSettings({ ...simulatedPressureSettings, ...patch });
+  const serialized = JSON.stringify(next);
+  if (serialized === JSON.stringify(simulatedPressureSettings)) return;
+  simulatedPressureSettings = Object.freeze(next);
+  writePreference(SIMULATED_PRESSURE_SETTINGS_KEY, serialized);
+  simulatedPressureSettingsListeners.forEach(listener => listener());
+}
+
+export function resetSimulatedPressureSettings() {
+  updateSimulatedPressureSettings(DEFAULT_SIMULATED_PRESSURE_SETTINGS);
+}
+
+export function subscribeSimulatedPressureSettings(listener: () => void) {
+  simulatedPressureSettingsListeners.add(listener);
+  return () => { simulatedPressureSettingsListeners.delete(listener); };
+}
+
 export function getDesktopPopupPaletteEnabled(): boolean {
   return desktopPopupPaletteEnabled;
 }
@@ -186,32 +290,34 @@ export function shouldOpenDesktopPopupOnContextMenu(
   return pointerType === 'pen' ? hasRightButton : true;
 }
 
-/**
- * Estimates natural pressure for finger-only touch strokes (`pointerType === 'touch'`)
- * from stroke lead-in distance, movement speed, and lift-off taper.
- * Never used for physical pens (`pointerType === 'pen'`) or mice (`pointerType === 'mouse'`).
- */
+/** Estimates pressure for touch and mouse strokes from travel distance and movement speed. */
 export class TouchPressureSimulator {
-  private static readonly START_PRESSURE = 0.24;
-  private static readonly TAP_PRESSURE = 0.62;
-  private static readonly LEAD_IN_DISTANCE = 26;
-  private static readonly MIN_SPEED_PRESSURE = 0.24;
-  private static readonly MAX_SPEED_PRESSURE = 0.92;
   private static readonly SLOW_SPEED = 0.14; // px/ms
   private static readonly FAST_SPEED = 2.1; // px/ms
 
+  private readonly settings: Readonly<SimulatedPressureSettings>;
+  private readonly speedTau: number;
+  private readonly pressureTau: number;
   private lastX: number;
   private lastY: number;
   private lastTime: number;
   private totalDistance = 0;
   private smoothedSpeed = 0.45;
-  private currentPressure = TouchPressureSimulator.START_PRESSURE;
+  private currentPressure: number;
 
-  constructor(initial: PointerLike) {
+  constructor(initial: PointerLike, settings?: Partial<SimulatedPressureSettings>) {
+    this.settings = settings ? normalizeSimulatedPressureSettings(settings) : getSimulatedPressureSettings();
+    this.speedTau = 4 + this.settings.smoothing * 66;
+    this.pressureTau = 4 + this.settings.smoothing * 52;
     this.lastX = initial.clientX;
     this.lastY = initial.clientY;
     this.lastTime = initial.timeStamp;
+    this.currentPressure = this.settings.leadInLength > 0 ? this.minPressure : this.velocityPressure(this.smoothedSpeed);
   }
+
+  get leadOutLength(): number { return this.settings.leadOutLength; }
+  get minPressure(): number { return this.settings.minPressure; }
+  get maxPressure(): number { return this.settings.maxPressure; }
 
   get distance(): number {
     return this.totalDistance;
@@ -228,11 +334,8 @@ export class TouchPressureSimulator {
       0,
       1,
     );
-    return (
-      TouchPressureSimulator.MAX_SPEED_PRESSURE -
-      (TouchPressureSimulator.MAX_SPEED_PRESSURE - TouchPressureSimulator.MIN_SPEED_PRESSURE) *
-        Math.pow(t, 0.85)
-    );
+    return this.maxPressure - (this.maxPressure - this.minPressure) * this.settings.intensity *
+      evaluateSimulatedPressureCurve(t, this.settings.curvePreset);
   }
 
   sample(point: PointerLike, isRelease = false): number {
@@ -255,22 +358,20 @@ export class TouchPressureSimulator {
     if (dist >= 0.05) {
       const effectiveDt = Math.max(dt, 4);
       const instantSpeed = dist / effectiveDt;
-      const speedAlpha = 1 - Math.exp(-effectiveDt / 26);
+      const speedAlpha = 1 - Math.exp(-effectiveDt / this.speedTau);
       this.smoothedSpeed += (instantSpeed - this.smoothedSpeed) * speedAlpha;
     }
 
-    const leadRatio = clamp(this.totalDistance / TouchPressureSimulator.LEAD_IN_DISTANCE, 0, 1);
-    const smoothLead = leadRatio * leadRatio * (3 - 2 * leadRatio);
+    const leadInLength = this.settings.leadInLength;
+    const smoothLead = leadInLength > 0 ? smoothstep(clamp(this.totalDistance / leadInLength, 0, 1)) : 1;
     const speedTarget = this.velocityPressure(this.smoothedSpeed);
-    const targetPressure =
-      TouchPressureSimulator.START_PRESSURE +
-      (speedTarget - TouchPressureSimulator.START_PRESSURE) * smoothLead;
+    const targetPressure = this.minPressure + (speedTarget - this.minPressure) * smoothLead;
 
-    const pressureAlpha = 1 - Math.exp(-Math.max(dt, 8) / 22);
+    const pressureAlpha = 1 - Math.exp(-Math.max(dt, 8) / this.pressureTau);
     this.currentPressure = clamp(
       this.currentPressure + (targetPressure - this.currentPressure) * pressureAlpha,
-      0.08,
-      1,
+      this.minPressure,
+      this.maxPressure,
     );
     return this.currentPressure;
   }
@@ -292,14 +393,35 @@ export class TouchPressureSimulator {
     }
 
     if (this.totalDistance < 4) {
-      this.currentPressure = TouchPressureSimulator.TAP_PRESSURE;
+      this.currentPressure = clamp(this.minPressure + (this.maxPressure - this.minPressure) * 0.56,
+        this.minPressure, this.maxPressure);
       return this.currentPressure;
     }
 
-    const fastFactor = clamp(this.smoothedSpeed / TouchPressureSimulator.FAST_SPEED, 0, 1);
-    const tailFloor = 0.22 - fastFactor * 0.13; // ~0.22 on slow lift, ~0.09 on fast flick
-    const tapered = Math.min(this.currentPressure * 0.52, tailFloor);
-    this.currentPressure = clamp(tapered, 0.08, 0.28);
+    if (this.leadOutLength > 0) {
+      const fastFactor = clamp(this.smoothedSpeed / TouchPressureSimulator.FAST_SPEED, 0, 1);
+      const tailLimit = Math.max(0.05, Math.min(this.minPressure, 0.22 - fastFactor * 0.13));
+      this.currentPressure = clamp(this.currentPressure * 0.52, Math.min(0.08, tailLimit), tailLimit);
+    } else {
+      this.currentPressure = clamp(this.currentPressure, this.minPressure, this.maxPressure);
+    }
     return this.currentPressure;
   }
+}
+
+export function applySimulatedReleaseTaper<T extends { x: number; y: number; pressure: number }>(
+  points: T[], leadOutDistance: number, endPressure: number,
+): T[] {
+  if (!(leadOutDistance > 0) || points.length < 2) return points;
+  const tapered = points.slice();
+  let distance = 0;
+  for (let i = points.length - 1; i >= 0; i--) {
+    const point = points[i];
+    if (i < points.length - 1) distance += Math.hypot(points[i + 1].x - point.x, points[i + 1].y - point.y);
+    if (distance >= leadOutDistance) break;
+    if (point.pressure <= endPressure) continue;
+    const blend = smoothstep(1 - distance / leadOutDistance);
+    tapered[i] = { ...point, pressure: endPressure + (point.pressure - endPressure) * (1 - blend) };
+  }
+  return tapered;
 }

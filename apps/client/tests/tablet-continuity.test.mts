@@ -3,9 +3,19 @@ import { test } from 'node:test';
 import { DynamicStabilizer, evaluatePressureCurve } from '@atelier/shared';
 import { TabletStroke, type TabletPoint } from '../src/engine/tabletInput.ts';
 import {
+  applySimulatedReleaseTaper,
+  DEFAULT_SIMULATED_PRESSURE_SETTINGS,
+  evaluateSimulatedPressureCurve,
+  getMouseSimulatedPressure,
+  getSimulatedPressureSettings,
   getTouchSimulatedPressure,
+  normalizeSimulatedPressureSettings,
+  resetSimulatedPressureSettings,
+  setMouseSimulatedPressure,
   setTouchSimulatedPressure,
+  subscribeSimulatedPressureSettings,
   TouchPressureSimulator,
+  updateSimulatedPressureSettings,
 } from '../src/engine/inputPreferences.ts';
 import { StrokePipeline } from '../src/engine/StrokePipeline.ts';
 import { FLOATS_PER_DAB, StrokeWorkerEngine } from '../src/workers/stroke.worker.ts';
@@ -79,9 +89,10 @@ test('attaching a native sample keeps points in a single continuous run', () => 
   }
 });
 
-function createPipelineFixture(stabilizerLevel = 4, size = 36) {
+function createPipelineFixture(stabilizerLevel = 4, size = 36, zoom = 1) {
   const stampedDabs: Array<{ x: number; y: number; size: number; pressure: number; alpha: number }> = [];
   let committedPoints: Array<{ x: number; y: number; pressure: number }> = [];
+  let redraws = 0;
   const brushProps = {
     color: '#111111',
     size,
@@ -124,11 +135,15 @@ function createPipelineFixture(stabilizerLevel = 4, size = 36) {
     readStrokeInk: () => Promise.resolve([]),
     releaseStrokeInk: () => {},
     readTileSync: () => null,
+    editedSparseTiles: () => [],
+    revertToPingPong: () => {
+      redraws++;
+      stampedDabs.length = 0;
+    },
   };
   const viewport = {
-    screenToCanvas: (x: number, y: number) => ({ x, y }),
-    // QuickShape hold tracking reads the zoom (added after this fixture was written)
-    getState: () => ({ zoom: 1 }),
+    screenToCanvas: (x: number, y: number) => ({ x: x / zoom, y: y / zoom }),
+    getState: () => ({ zoom }),
   };
   const pipeline = new StrokePipeline(brushRenderer as any, layerManager as any, viewport as any, {
     onCommitStroke: (data) => {
@@ -136,7 +151,7 @@ function createPipelineFixture(stabilizerLevel = 4, size = 36) {
     },
   });
   pipeline.setActiveLayer('layer-1');
-  return { pipeline, stampedDabs, brushProps, getCommittedPoints: () => committedPoints };
+  return { pipeline, stampedDabs, brushProps, getCommittedPoints: () => committedPoints, getRedraws: () => redraws };
 }
 
 test('a sparse pen stroke reaches the latest filtered sample without an extra half-sample lag', (t) => {
@@ -477,6 +492,216 @@ test('touch simulated pressure modulates touch strokes by speed and taper withou
     }
   } finally {
     setTouchSimulatedPressure(previous);
+  }
+});
+
+test('mouse and touch simulation are independent and preserve pen pressure', () => {
+  const down = (pointerType: string) => makePoint({ pointerType, pressure: 0.63 });
+  const check = (pointerType: string, enabled: boolean, expected: number) => {
+    const point = down(pointerType);
+    const stroke = new TabletStroke(point, undefined, undefined, [], false);
+    assert.equal(stroke.isSimulatedPressure, enabled);
+    assert.equal(stroke.isTouchSimulated, enabled);
+    assert.equal(stroke.pressure(point).normalized, expected);
+    if (!enabled) {
+      const release = stroke.releasePressure({ ...point, pressure: 0 });
+      assert.equal(release.normalized, pointerType === 'touch' ? 1 : pointerType === 'mouse' ? 0.5 : 0);
+    }
+    stroke.finish();
+  };
+  const previousTouch = getTouchSimulatedPressure();
+  assert.equal(getMouseSimulatedPressure(), false);
+  try {
+    setTouchSimulatedPressure(true);
+    check('touch', true, 0.24);
+    check('mouse', false, 0.63);
+    setTouchSimulatedPressure(false);
+    setMouseSimulatedPressure(true);
+    check('touch', false, 1);
+    check('mouse', true, 0.24);
+    setTouchSimulatedPressure(true);
+    check('pen', false, 0.63);
+
+    const winTabDown = down('mouse');
+    const nativeSample = {
+      x: winTabDown.clientX, y: winTabDown.clientY, time: performance.timeOrigin + winTabDown.timeStamp,
+      cursor: 1, pressure: 0.71, contact: true, eraser: false,
+    };
+    const winTab = new TabletStroke(winTabDown, nativeSample, 'wintab', [], false);
+    assert.equal(winTab.isPen, true);
+    assert.equal(winTab.isSimulatedPressure, false);
+    assert.equal(winTab.pressure(winTab.initialPoint).normalized, 0.71);
+    winTab.finish();
+
+    const runMouse = (step: number, dt: number) => {
+      const start = down('mouse');
+      const mouse = new TabletStroke(start, { ...nativeSample, pressure: 0.5 }, 'mouse', [], false);
+      const entry = mouse.pressure(mouse.initialPoint);
+      assert.equal(entry.raw, 0.5);
+      const points = Array.from({ length: 16 }, (_, i) => ({
+        ...start, clientX: start.clientX + (i + 1) * step,
+        timeStamp: start.timeStamp + (i + 1) * dt, nativePressure: 0.5,
+      }));
+      const body = points.map(point => mouse.pressure(point).normalized).at(-1)!;
+      const release = mouse.releasePressure(points.at(-1)).normalized;
+      mouse.finish();
+      return { entry: entry.normalized, body, release };
+    };
+    const slow = runMouse(4, 24);
+    const fast = runMouse(32, 16);
+    assert.ok(slow.body > slow.entry + 0.4);
+    assert.ok(fast.body < slow.body - 0.3);
+    assert.ok(slow.release < slow.body * 0.55);
+    assert.ok(fast.release < slow.release);
+  } finally {
+    setMouseSimulatedPressure(false);
+    setTouchSimulatedPressure(previousTouch);
+  }
+});
+
+test('simulation settings control speed response, entry, bounds, smoothing, and all five curves', () => {
+  const start = { clientX: 0, clientY: 0, timeStamp: 0 };
+  const immediate = new TouchPressureSimulator(start, { intensity: 0, leadInLength: 0 });
+  const gradual = new TouchPressureSimulator(start, { intensity: 0, leadInLength: 80, smoothing: 0 });
+  assert.equal(immediate.pressure, immediate.maxPressure);
+  assert.equal(gradual.pressure, gradual.minPressure);
+  const quarter = gradual.sample({ ...start, clientX: 20, timeStamp: 20 });
+  assert.ok(quarter > gradual.minPressure && quarter < gradual.maxPressure - 0.3);
+  assert.ok(gradual.sample({ ...start, clientX: 80, timeStamp: 100 }) > 0.91);
+
+  const bounds = { minPressure: 0.38, maxPressure: 0.67, smoothing: 0, leadInLength: 0 };
+  const flat = new TouchPressureSimulator(start, { ...bounds, intensity: 0 });
+  const responsive = new TouchPressureSimulator(start, { ...bounds, intensity: 1 });
+  const fast = { ...start, clientX: 100, timeStamp: 30 };
+  assert.equal(flat.sample(fast), 0.67);
+  assert.ok(Math.abs(responsive.sample(fast) - 0.38) < 0.001);
+  assert.ok(Math.abs(responsive.release() - 0.09) < 0.01);
+  assert.equal(new TouchPressureSimulator(start, bounds).release(), 0.38 + (0.67 - 0.38) * 0.56);
+
+  const crispResponse = new TouchPressureSimulator(start, { smoothing: 0, leadInLength: 0 });
+  const smoothResponse = new TouchPressureSimulator(start, { smoothing: 1, leadInLength: 0 });
+  const abrupt = { ...start, clientX: 30, timeStamp: 12 };
+  assert.ok(crispResponse.sample(abrupt) < smoothResponse.sample(abrupt) - 0.25);
+
+  const speed = 0.25;
+  const curves = {
+    natural: speed ** 0.85, linear: speed, soft: speed ** 1.5, crisp: speed ** 0.55,
+    's-curve': 0.15625,
+  } as const;
+  for (const preset of Object.keys(curves) as Array<keyof typeof curves>) {
+    assert.equal(evaluateSimulatedPressureCurve(-1, preset), 0);
+    assert.equal(evaluateSimulatedPressureCurve(2, preset), 1);
+    assert.equal(evaluateSimulatedPressureCurve(speed, preset), curves[preset]);
+    const sim = new TouchPressureSimulator(start, { leadInLength: 0, smoothing: 0, curvePreset: preset });
+    const step = (0.14 + (2.1 - 0.14) * speed) * 24;
+    for (let i = 1; i <= 8; i++) sim.sample({ ...start, clientX: step * i, timeStamp: i * 24 });
+    assert.ok(Math.abs(sim.pressure - (0.92 - (0.92 - 0.24) * curves[preset])) < 0.001);
+  }
+});
+
+test('release taper follows arc length and never raises pressure or mutates its input', () => {
+  const start = { clientX: 0, clientY: 0, timeStamp: 0 };
+  const hold = new TouchPressureSimulator(start, { leadOutLength: 0 });
+  const taper = new TouchPressureSimulator(start, { leadOutLength: 80 });
+  const move = { ...start, clientX: 30, timeStamp: 120 };
+  const body = hold.sample(move);
+  assert.equal(taper.sample(move), body);
+  assert.equal(hold.release(), body);
+  assert.ok(taper.release() < body * 0.55);
+  assert.equal(taper.leadOutLength, 80);
+
+  const path = [
+    { x: 20, y: 0, pressure: 0.9, time: 0 },
+    { x: 0, y: 0, pressure: 0.8, time: 1 },
+    { x: 0, y: 20, pressure: 0.8, time: 2 },
+    { x: 0, y: 50, pressure: 0.05, time: 3 },
+    { x: 0, y: 60, pressure: 0.8, time: 4 },
+  ];
+  assert.equal(applySimulatedReleaseTaper(path, 0, 0.2), path);
+  const dot = path.slice(0, 1);
+  assert.equal(applySimulatedReleaseTaper(dot, 80, 0.2), dot);
+  const result = applySimulatedReleaseTaper(path, 80, 0.2);
+  assert.equal(result[0].pressure, 0.9);
+  assert.ok(result[1].pressure < 0.8 && result[1].pressure > result[2].pressure);
+  assert.equal(result[2].pressure, 0.5);
+  assert.equal(result[3].pressure, 0.05);
+  assert.ok(Math.abs(result[4].pressure - 0.2) < 1e-12);
+  assert.equal(result[4].time, 4);
+  assert.equal(path[4].pressure, 0.8);
+});
+
+test('StrokePipeline redraws the simulated mouse tail at the configured screen distance', () => {
+  const previous = getSimulatedPressureSettings();
+  const run = (length: number, { zoom = 1, span = 160, brushFinishing = false, eraser = false, gap = false } = {}) => {
+    updateSimulatedPressureSettings({ leadInLength: 0, leadOutLength: length, intensity: 0 });
+    const fixture = createPipelineFixture(0, 24, zoom);
+    Object.assign(fixture.brushProps, { brushType: 'pen', minSize: 0, spacing: 0.04, isEraser: eraser });
+    if (brushFinishing) Object.assign(fixture.brushProps, {
+      strokeTaper: { enabled: true, taperStartPx: 0, taperEndPx: 12, taperMinSizeRatio: 0.3, taperOpacity: false },
+      postCorrection: 3,
+    });
+    const event = (type: string, offset: number, i: number) => ({
+      ...makePoint({ pointerType: 'mouse', buttons: type === 'pointerup' ? 0 : 1,
+        clientX: 40 + offset + (gap && i >= 8 ? 50 : 0), clientY: 100,
+        timeStamp: 5000 + i * 16 + (gap && i >= 8 ? 80 : 0) }),
+      type, getCoalescedEvents: () => [],
+    }) as unknown as PointerEvent;
+    fixture.pipeline.handlePointerDown(event('pointerdown', 0, 0));
+    for (let i = 1; i <= 16; i++) fixture.pipeline.handlePointerMove(event('pointermove', i * span / 16, i));
+    fixture.pipeline.handlePointerUp(event('pointerup', span, 17));
+    return fixture;
+  };
+  setMouseSimulatedPressure(true);
+  try {
+    const hold = run(0);
+    const tapered = run(80);
+    const zoomed = run(80, { zoom: 2 });
+    assert.equal(hold.getRedraws(), 0);
+    assert.equal(tapered.getRedraws(), 1);
+    assert.equal(zoomed.getRedraws(), 1);
+    assert.equal(run(80, { span: 3 }).getRedraws(), 0);
+    assert.equal(run(80, { eraser: true }).getRedraws(), 0);
+    assert.equal(run(80, { gap: true }).getRedraws(), 0);
+    assert.equal(run(80, { brushFinishing: true }).getRedraws(), 1);
+    const pressureAt = (fixture: ReturnType<typeof run>, x: number) =>
+      fixture.stampedDabs.find(dab => dab.x >= x)!.pressure;
+    assert.ok(Math.abs(pressureAt(tapered, 90) - pressureAt(hold, 90)) < 0.01);
+    assert.ok(pressureAt(tapered, 170) < pressureAt(hold, 170) - 0.3);
+    assert.ok(Math.abs(pressureAt(zoomed, 85) - pressureAt(tapered, 170)) < 0.08);
+    assert.ok(tapered.getCommittedPoints().length > 2);
+  } finally {
+    setMouseSimulatedPressure(false);
+    updateSimulatedPressureSettings(previous);
+  }
+});
+
+test('normalization keeps pressure bounds valid and reset restores every setting', () => {
+  const previous = getSimulatedPressureSettings();
+  let notifications = 0;
+  const unsubscribe = subscribeSimulatedPressureSettings(() => notifications++);
+  try {
+    resetSimulatedPressureSettings();
+    notifications = 0;
+    const clamped = normalizeSimulatedPressureSettings({ intensity: 2, leadInLength: -1, leadOutLength: 130,
+      minPressure: 0.95, maxPressure: 0.15, smoothing: NaN });
+    assert.equal(clamped.intensity, 1);
+    assert.equal(clamped.leadInLength, 0);
+    assert.equal(clamped.leadOutLength, 120);
+    assert.ok(clamped.minPressure >= 0.05 && clamped.minPressure <= clamped.maxPressure - 0.05);
+    assert.equal(clamped.smoothing, DEFAULT_SIMULATED_PRESSURE_SETTINGS.smoothing);
+
+    const active = new TouchPressureSimulator({ clientX: 0, clientY: 0, timeStamp: 0 });
+    updateSimulatedPressureSettings({ intensity: 0.5, smoothing: 0.8, leadInLength: 80, leadOutLength: 0,
+      minPressure: 0.15, maxPressure: 0.95, curvePreset: 'soft' });
+    assert.equal(active.leadOutLength, DEFAULT_SIMULATED_PRESSURE_SETTINGS.leadOutLength);
+    assert.equal(getSimulatedPressureSettings().curvePreset, 'soft');
+    resetSimulatedPressureSettings();
+    assert.deepEqual(getSimulatedPressureSettings(), DEFAULT_SIMULATED_PRESSURE_SETTINGS);
+    resetSimulatedPressureSettings();
+    assert.equal(notifications, 2);
+  } finally {
+    unsubscribe();
+    updateSimulatedPressureSettings(previous);
   }
 });
 

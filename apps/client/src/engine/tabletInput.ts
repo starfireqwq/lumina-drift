@@ -1,5 +1,5 @@
 import type { InkSample, TabletMode, TabletPreference, WinTabSample, WinTabStatus, WinTabUpdate } from '../../electron/tabletProtocol';
-import { getTouchSimulatedPressure, TouchPressureSimulator } from './inputPreferences';
+import { getMouseSimulatedPressure, getSimulatedPressureSettings, getTouchSimulatedPressure, TouchPressureSimulator } from './inputPreferences';
 import { DEFAULT_PRESSURE_CURVE, readStylusPressureCurve } from './stylusPressure';
 
 type DesktopTablet = {
@@ -194,7 +194,8 @@ export class TabletStroke {
   readonly pointerId: number;
   private readonly pointerIsPen: boolean;
   private readonly pointerIsTouch: boolean;
-  private readonly touchSimulator?: TouchPressureSimulator;
+  private readonly pointerIsMouse: boolean;
+  private readonly pressureSimulator?: TouchPressureSimulator;
   private readonly penCurve;
   private readonly contactMask: number;
   private readonly expectsEraser: boolean;
@@ -218,8 +219,10 @@ export class TabletStroke {
     this.pointerId = event.pointerId;
     this.pointerIsPen = event.pointerType === 'pen';
     this.pointerIsTouch = event.pointerType === 'touch';
-    this.touchSimulator = this.pointerIsTouch && !this.isPen && getTouchSimulatedPressure()
-      ? new TouchPressureSimulator(event)
+    this.pointerIsMouse = event.pointerType === 'mouse';
+    this.pressureSimulator = !this.isPen && ((this.pointerIsTouch && getTouchSimulatedPressure()) ||
+        (this.pointerIsMouse && getMouseSimulatedPressure()))
+      ? new TouchPressureSimulator(sample ? this.nativePoint(sample, event) : event, getSimulatedPressureSettings())
       : undefined;
     this.contactMask = event.pointerType === 'pen' && ((event.buttons & PEN_ERASER_MASK) !== 0 ||
       (event.button === PEN_ERASER_BUTTON && !(event.buttons & 1))) ? PEN_ERASER_MASK : 1;
@@ -249,12 +252,20 @@ export class TabletStroke {
     return this.pointerIsPen || (this.nativeSource !== undefined && this.nativeSource !== 'mouse');
   }
 
+  get isSimulatedPressure() {
+    return Boolean(this.pressureSimulator && !this.isPen);
+  }
+
+  get simulatedLeadOutLength() {
+    return !this.isPen ? this.pressureSimulator?.leadOutLength ?? 0 : 0;
+  }
+
   get isTouchSimulated() {
-    return Boolean(this.touchSimulator && !this.isPen);
+    return this.isSimulatedPressure;
   }
 
   get touchTravelDistance() {
-    return this.touchSimulator?.distance ?? 0;
+    return this.pointerIsTouch ? this.pressureSimulator?.distance ?? 0 : 0;
   }
 
   get hasNativeMotion() {
@@ -270,7 +281,9 @@ export class TabletStroke {
   }
 
   pressure(event: InputEvent & { nativePressure?: number }) {
-    if (event.nativePressure !== undefined) return { raw: event.nativePressure, normalized: event.nativePressure };
+    if (event.nativePressure !== undefined && this.isPen) {
+      return { raw: event.nativePressure, normalized: event.nativePressure };
+    }
     if (reportsInkPressure(event)) {
       const id = deviceId(event);
       if (id) inkDevices.add(id);
@@ -280,25 +293,23 @@ export class TabletStroke {
       if (pressure !== undefined) this.lastNativePressure = pressure;
     }
     // A 0.5 contact packet can be real pen pressure. The raster pipeline resolves ambiguous rebound at lift.
-    const raw = this.nativeSource ? this.lastNativePressure : event.pressure;
+    const raw = event.nativePressure ?? (this.nativeSource ? this.lastNativePressure : event.pressure);
     if (!this.isPen) {
-      if (this.pointerIsTouch) {
-        if (this.touchSimulator) {
-          const isRelease = 'type' in event && (event as { type?: string }).type === 'pointerup';
-          return { raw, normalized: this.touchSimulator.sample(event, isRelease) };
-        }
-        return { raw, normalized: 1 };
+      if (this.pressureSimulator) {
+        const isRelease = 'type' in event && event.type === 'pointerup';
+        return { raw, normalized: this.pressureSimulator.sample(event, isRelease) };
       }
+      if (this.pointerIsTouch) return { raw, normalized: 1 };
       return { raw, normalized: raw > 0 ? raw : 0.5 };
     }
     return { raw, normalized: Number.isFinite(raw) ? raw : 0.02 };
   }
 
-  releasePressure(event: InputEvent & { nativePressure?: number }) {
-    if (!this.isPen && this.pointerIsTouch && this.touchSimulator) {
-      return { raw: event.pressure, normalized: this.touchSimulator.release(event) };
+  releasePressure(event?: InputEvent & { nativePressure?: number }) {
+    if (!this.isPen && this.pressureSimulator) {
+      return { raw: event?.pressure ?? 0, normalized: this.pressureSimulator.release(event) };
     }
-    return this.pressure(event);
+    return this.pressure(event ?? this.latestEvent);
   }
 
   isContact(event: InputEvent) {
