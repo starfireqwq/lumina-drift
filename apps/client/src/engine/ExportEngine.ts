@@ -12,6 +12,7 @@ import {
   type CmykSeparationOptions,
   type CmykSeparationResult,
   type CmykTacStats,
+  type VectorStroke,
 } from '@atelier/shared';
 import JSZip from 'jszip';
 import { writePsd, Psd, Layer as PsdLayer } from 'ag-psd';
@@ -62,6 +63,7 @@ import {
   type AnimationInteropCelPayload,
 } from './animationInteropBundle';
 import type { AnimationCelExportItem } from '../components/AnimationTimelineBar';
+import { encodeVectorLayersToSvg, type SvgExportOptions } from './svgVectorCodec';
 import {
   buildVideoRecorderCandidates,
   buildWebCodecsCandidates,
@@ -411,9 +413,18 @@ export type ExportFormat =
   | 'cmyk_psd'
   | 'ora'
   | 'kra'
+  | 'svg'
   | 'layers_zip';
 
 export class ExportEngine {
+  public static exportSvg(
+    layers: ReadonlyArray<LayerModel>,
+    vectorStrokes: Record<string, VectorStroke[] | undefined>,
+    options: SvgExportOptions,
+  ): Blob {
+    return new Blob([encodeVectorLayersToSvg(layers, vectorStrokes, options)], { type: 'image/svg+xml;charset=utf-8' });
+  }
+
   /**
    * Helper to convert an HTMLCanvasElement to a Blob
    */
@@ -490,7 +501,7 @@ export class ExportEngine {
       : undefined;
     if (typeof picker === 'function') {
       try {
-        const mime = blob.type || 'application/octet-stream';
+        const mime = blob.type.split(';', 1)[0] || 'application/octet-stream';
         const handle = await picker({
           suggestedName: filename,
           types: [{ description: opts.filterName || ext.toUpperCase(), accept: { [mime]: [`.${ext}`] } }],

@@ -19,6 +19,7 @@ import {
   type BlackGenerationMode,
   type CmykPrintPresetId,
   type CmykSeparationOptions,
+  type VectorStroke,
 } from '@atelier/shared';
 import {
   ExportEngine,
@@ -44,6 +45,8 @@ import {
   isWatermarkActive, loadExportProtection, prepareWatermarkMark, saveExportProtection, type ExportProtectionSettings,
 } from '../engine/exportWatermark';
 import { LuminaProjectEngine } from '../engine/LuminaProjectEngine';
+import { LayerHierarchy } from '../engine/layerHierarchy';
+import type { SvgExportMode, SvgExportScope } from '../engine/svgVectorCodec';
 import { getSoftProofStore, useSoftProof } from '../engine/color/softProofStore';
 import { useI18n } from '../context/I18nContext';
 import { AtelierModal, modalButton } from './AtelierModal';
@@ -82,6 +85,7 @@ interface ExportModalProps {
   onClose: () => void;
   canvas: CanvasModel | null;
   layers: LayerModel[];
+  activeLayerId?: string | null;
   fastAccess?: CanvasProjectAccess | null;
   getLayerCanvases: () => Promise<LayerCanvasItem[]>;
   openCanvases?: CanvasModel[];
@@ -101,6 +105,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   onClose,
   canvas,
   layers,
+  activeLayerId,
   fastAccess,
   getLayerCanvases,
   openCanvases = [],
@@ -117,6 +122,8 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   const [batchProgress, setBatchProgress] = useState<BatchExportProgress | null>(null);
   const [batchSuccessCount, setBatchSuccessCount] = useState<number | null>(null);
   const [selectedFormat, setSelectedFormat] = useState<ExportFormat>('lumina');
+  const [svgScope, setSvgScope] = useState<SvgExportScope>('all_visible');
+  const [svgMode, setSvgMode] = useState<SvgExportMode>('centerline');
   // 用紙紋理: flat exports can bake this viewer's paper grain in (on by default when a grain is shown)
   const paperTexture = usePaperTexture(canvas?.id);
   const [bakePaper, setBakePaper] = useState(true);
@@ -333,6 +340,16 @@ export const ExportModal: React.FC<ExportModalProps> = ({
 
   if (!isOpen || !canvas) return null;
 
+  const showSvgScope = selectedFormat === 'svg' && exportMode === 'single';
+  const svgLayers = showSvgScope && fastAccess?.ready && fastAccess.canvasId === canvas.id
+    ? fastAccess.readExportLayers() : layers;
+  const svgHierarchy = showSvgScope && svgScope === 'all_visible' ? new LayerHierarchy(svgLayers) : null;
+  const hasSvgLayers = !showSvgScope || svgLayers.some((layer) => layer.layerType === 'vector' && (
+    svgHierarchy
+      ? layer.isVisible && [...svgHierarchy.ancestors(layer)].every((parent) => parent.isVisible)
+      : layer.id === activeLayerId
+  ));
+
   const canBakePaper = FLAT_IMAGE_FORMATS.has(selectedFormat) && isPaperTextureVisible(paperTexture);
   const rgbProfiles = softProof.profiles.length ? getSoftProofStore().listRgbEmbedProfiles() : [];
   const iccValue = normalizeIccEmbedValue(storedIcc, rgbProfiles);
@@ -396,6 +413,14 @@ export const ExportModal: React.FC<ExportModalProps> = ({
       icon: <Layers className="w-5 h-5 text-fuchsia-400" />,
       ext: '.kra',
       badge: 'Krita',
+    },
+    {
+      id: 'svg',
+      title: t.export.svg,
+      desc: t.export.svgDesc,
+      icon: <Layers className="w-5 h-5 text-teal-400" />,
+      ext: '.svg',
+      badge: 'SVG 1.1',
     },
     {
       id: 'merged_png',
@@ -547,6 +572,32 @@ export const ExportModal: React.FC<ExportModalProps> = ({
           setExportSuccess(true);
           setTimeout(() => setExportSuccess(false), 4000);
           return;
+        }
+
+        case 'svg': {
+          let exportLayers: LayerModel[];
+          let vectorStrokes: Record<string, VectorStroke[] | undefined>;
+          if (activeFastAccess) {
+            await activeFastAccess.flushEdits();
+            exportLayers = activeFastAccess.readExportLayers();
+            vectorStrokes = Object.fromEntries(exportLayers
+              .filter((layer) => layer.layerType === 'vector')
+              .map((layer) => [layer.id, activeFastAccess.readVectorStrokes(layer.id)]));
+          } else {
+            const items = await readCanvasItems();
+            exportLayers = items.map(({ layer }) => layer);
+            vectorStrokes = Object.fromEntries(items.map(({ layer, vectorStrokes }) => [layer.id, vectorStrokes]));
+          }
+          blob = ExportEngine.exportSvg(exportLayers, vectorStrokes, {
+            width: canvas.width,
+            height: canvas.height,
+            title: canvas.title,
+            scope: svgScope,
+            mode: svgMode,
+            activeLayerId,
+          });
+          filename = `${safeTitle}.svg`;
+          break;
         }
 
         case 'psd':
@@ -885,6 +936,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
           cmykOpts,
           protection,
           presetName: activePreset?.name,
+          svgMode,
           namingTemplate: batchNamingTemplate,
         },
         archiveBaseName: activePreset ? `${safeTitle}_${activePreset.name}` : safeTitle,
@@ -1091,6 +1143,40 @@ export const ExportModal: React.FC<ExportModalProps> = ({
             previewDataUrl={renderPreviewUrl}
             previewLoading={renderPreviewLoading}
           />
+        )}
+        {selectedFormat === 'svg' && (
+          <div className="mt-1 space-y-3 rounded-xl border border-neutral-700 bg-neutral-900/75 p-3 text-sm text-neutral-200">
+            {showSvgScope && (
+              <label className="flex flex-wrap items-center justify-between gap-2">
+                <span>{t.export.svgScopeLabel}</span>
+                <select
+                  className="rounded-md border border-neutral-700 bg-neutral-900 px-2 py-1"
+                  value={svgScope}
+                  onChange={(event) => setSvgScope(event.target.value as SvgExportScope)}
+                >
+                  <option value="all_visible">{t.export.svgScopeAllVisible}</option>
+                  <option value="active_layer">{t.export.svgScopeActiveLayer}</option>
+                </select>
+              </label>
+            )}
+            <label className="flex flex-wrap items-center justify-between gap-2">
+              <span>{t.export.svgModeLabel}</span>
+              <select
+                className="rounded-md border border-neutral-700 bg-neutral-900 px-2 py-1"
+                value={svgMode}
+                onChange={(event) => setSvgMode(event.target.value as SvgExportMode)}
+              >
+                <option value="centerline">{t.export.svgModeCenterline}</option>
+                <option value="outline">{t.export.svgModeOutline}</option>
+              </select>
+            </label>
+            {!hasSvgLayers && (
+              <p role="status" className="flex items-center gap-2 text-xs text-amber-300">
+                <AlertTriangle aria-hidden="true" className="h-4 w-4 shrink-0" />
+                {t.export.svgNoVectorWarning}
+              </p>
+            )}
+          </div>
         )}
         {isCmykFormat && (
           <div

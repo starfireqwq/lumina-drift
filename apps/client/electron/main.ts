@@ -61,7 +61,7 @@ function extractLuminaPathFromArgs(args: string[]): string | null {
   for (const arg of args) {
     if (!arg || arg.startsWith('-')) continue;
     const lower = arg.toLowerCase();
-    if ((lower.endsWith('.lumina') || lower.endsWith('.psd') || lower.endsWith('.kra') || lower.endsWith('.clip')) && fs.existsSync(arg)) {
+    if ((lower.endsWith('.lumina') || lower.endsWith('.psd') || lower.endsWith('.kra') || lower.endsWith('.clip') || lower.endsWith('.svg')) && fs.existsSync(arg)) {
       return path.resolve(arg);
     }
   }
@@ -935,15 +935,16 @@ ipcMain.handle(
   async (event): Promise<{ opened: boolean; filePath?: string; data?: Uint8Array }> => {
     if (!isAuthorizedMainSender(event)) return { opened: false };
     const result = await dialog.showOpenDialog(mainWindow!, {
-      title: '開啟專案 (.lumina / .psd / .kra / .clip / XDTS .zip)',
+      title: '開啟專案 (.lumina / .psd / .kra / .clip / .svg / XDTS .zip)',
       properties: ['openFile'],
       filters: [
-        { name: '支援的繪圖專案與動畫互通包', extensions: ['lumina', 'psd', 'kra', 'clip', 'zip'] },
+        { name: '支援的繪圖專案與動畫互通包', extensions: ['lumina', 'psd', 'kra', 'clip', 'svg', 'zip'] },
         { name: 'XDTS 動畫互通包 (.zip)', extensions: ['zip'] },
         { name: 'Lumina Drift Project (.lumina)', extensions: ['lumina'] },
         { name: 'Adobe Photoshop (.psd)', extensions: ['psd'] },
         { name: 'Krita Document (.kra)', extensions: ['kra'] },
         { name: '.clip 專案（非官方相容） (.clip)', extensions: ['clip'] },
+        { name: 'Scalable Vector Graphics (.svg)', extensions: ['svg'] },
       ],
     });
     if (result.canceled || result.filePaths.length === 0) {
@@ -1163,7 +1164,7 @@ ipcMain.handle('atelier:export-close-directory', (event, dirId: unknown): boolea
 
 // CSP-style single-file export picker & atomic writer (authorized via session token)
 const ALLOWED_EXPORT_EXTENSIONS = new Set([
-  'png', 'jpg', 'jpeg', 'webp', 'bmp', 'tga', 'psd', 'tif', 'tiff', 'ora', 'kra', 'zip',
+  'png', 'jpg', 'jpeg', 'webp', 'bmp', 'tga', 'psd', 'tif', 'tiff', 'ora', 'kra', 'svg', 'zip',
 ]);
 const exportFileSessions = new Map<string, { filePath: string; extension: string }>();
 const MAX_EXPORT_FILE_SESSIONS = 16;

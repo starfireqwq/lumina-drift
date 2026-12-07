@@ -26,6 +26,7 @@ import {
   type WatermarkRaster,
 } from './exportWatermark';
 import type { ExportPresetImageOptions } from './exportPresets';
+import type { SvgExportMode } from './svgVectorCodec';
 
 export type BatchExportSourceMode = 'canvases' | 'top_groups';
 
@@ -61,6 +62,7 @@ export interface BatchExportConfig {
   cmykOpts?: CmykSeparationOptions;
   protection: ExportProtectionSettings;
   presetName?: string;
+  svgMode?: SvgExportMode;
   namingTemplate: string;
 }
 
@@ -138,6 +140,8 @@ export function getExtensionForBatchFormat(format: BatchExportFormat): string {
       return 'ora';
     case 'kra':
       return 'kra';
+    case 'svg':
+      return 'svg';
     case 'layers_zip':
       return 'zip';
     default:
@@ -347,10 +351,7 @@ export function decodeSnapshotToLayerCanvases(
   layers: readonly LayerModel[],
   snapshotLayers: readonly LayerTileSnapshot[],
 ): LayerCanvasItem[] {
-  const tilesByLayerId = new Map<string, TileData[]>();
-  for (const snap of snapshotLayers) {
-    tilesByLayerId.set(snap.layerId, snap.tiles || []);
-  }
+  const snapshotsByLayerId = new Map(snapshotLayers.map((snap) => [snap.layerId, snap]));
   const width = Math.max(1, Math.round(canvas.width || 1));
   const height = Math.max(1, Math.round(canvas.height || 1));
 
@@ -359,13 +360,14 @@ export function decodeSnapshotToLayerCanvases(
     el.width = width;
     el.height = height;
     const ctx = el.getContext('2d');
-    const tiles = tilesByLayerId.get(layer.id);
+    const snapshot = snapshotsByLayerId.get(layer.id);
+    const tiles = snapshot?.tiles;
     if (ctx && tiles && tiles.length > 0) {
       for (const tile of tiles) {
         drawTileOntoContext(ctx, tile);
       }
     }
-    return { layer, canvas: el };
+    return { layer, canvas: el, vectorStrokes: snapshot?.vectorStrokes };
   });
 }
 
@@ -376,6 +378,7 @@ const ALREADY_COMPRESSED_FORMATS: ReadonlySet<BatchExportFormat> = new Set([
   'webp',
   'ora',
   'kra',
+  'svg',
   'layers_zip',
 ]);
 
@@ -505,6 +508,13 @@ export async function encodeItemsWithBatchConfig(params: {
         title: canvas.title || safeStem,
         dpi: computedDims.dpi,
       });
+      break;
+    case 'svg':
+      blob = ExportEngine.exportSvg(
+        items.map(({ layer }) => layer),
+        Object.fromEntries(items.map(({ layer, vectorStrokes }) => [layer.id, vectorStrokes])),
+        { width: canvas.width, height: canvas.height, title: canvas.title || safeStem, mode: config.svgMode },
+      );
       break;
     case 'layers_zip':
       blob = await ExportEngine.exportLayersZip(items, canvas.width, canvas.height, canvas.bgColor || '#FFFFFF', safeStem);

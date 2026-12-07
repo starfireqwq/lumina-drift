@@ -35,6 +35,7 @@ import {
 import { loadSafeZipArchive, ZipSafetyError, type ZipReadBudget } from './zipSafeGuard';
 import { isClipBuffer } from './clipContainer';
 import { unpackClipProject } from './clipProjectImporter';
+import { isSvgBuffer, unpackSvgProject } from './svgVectorCodec';
 
 async function toUint8Array(data: Blob | ArrayBuffer | Uint8Array): Promise<Uint8Array> {
   if (data instanceof Uint8Array) return data;
@@ -901,7 +902,7 @@ export async function unpackKraProject(
 }
 
 /**
- * Auto-detects Lumina, PSD, KRA, CLIP and XDTS ZIP projects and unpacks them into `UnpackedLuminaProject`.
+ * Auto-detects Lumina, PSD, KRA, CLIP, SVG and XDTS ZIP projects and unpacks them into `UnpackedLuminaProject`.
  */
 export async function unpackSupportedProject(
   data: Blob | ArrayBuffer | Uint8Array,
@@ -920,6 +921,8 @@ export async function unpackSupportedProject(
       format = 'psd';
     } else if (isClipBuffer(bytes)) {
       format = 'clip';
+    } else if (isSvgBuffer(bytes)) {
+      format = 'svg';
     } else if (bytes[0] === 0x50 && bytes[1] === 0x4b) {
       const { zip } = await loadSafeZipArchive(bytes);
       if (zip.file('maindoc.xml')) format = 'kra';
@@ -942,6 +945,9 @@ export async function unpackSupportedProject(
   }
   if (format === 'clip') {
     return { format: 'clip', project: await unpackClipProject(bytes, effectiveName, signal) };
+  }
+  if (format === 'svg') {
+    return { format: 'svg', project: await unpackSvgProject(bytes, effectiveName, signal) };
   }
   return {
     format: 'lumina',

@@ -2050,6 +2050,7 @@ const AppContent: React.FC = () => {
           psd: 'PSD',
           kra: 'KRA',
           clip: 'CLIP (.clip)',
+          svg: 'SVG (.svg)',
           lumina: '流光專案',
           'xdts-zip': `XDTS ${t.animation.exportInteropBundle}`,
         }[format];
@@ -2108,6 +2109,12 @@ const AppContent: React.FC = () => {
           const lines = formatClipImportSummaryLines(clipSummary, t.navbar);
           if (lines.length) void atelierAlert(lines.join('\n'), { title: t.navbar.clipImportSummaryTitle });
         }
+        const svgSummary = unpacked.svgImportSummary;
+        if (svgSummary && (svgSummary.items.length || svgSummary.hasRasterReferenceLayer)) {
+          const { formatSvgImportSummaryLines } = await import('./engine/svgVectorCodec');
+          const lines = formatSvgImportSummaryLines(svgSummary, t.navbar);
+          void atelierAlert(lines.join('\n'), { title: t.navbar.svgImportSummaryTitle });
+        }
         const xdtsSummary = unpacked.xdtsImportSummary;
         if (xdtsSummary && (xdtsSummary.missingCels.length || xdtsSummary.warnings.length)) {
           const sections = [
@@ -2127,7 +2134,7 @@ const AppContent: React.FC = () => {
           void atelierAlert(lines.join('\n'), { title: t.navbar.xdtsImportSummaryTitle });
         }
       } catch (err: any) {
-        void atelierAlert(err?.message || '無法開啟專案檔（支援 .lumina / .psd / .kra / .clip / XDTS .zip）', { tone: 'danger' });
+        void atelierAlert(err?.message || '無法開啟專案檔（支援 .lumina / .psd / .kra / .clip / .svg / XDTS .zip）', { tone: 'danger' });
       } finally {
         openBusy.release();
         importingLumina.current = false;
@@ -2273,7 +2280,7 @@ const AppContent: React.FC = () => {
         <input
           ref={luminaInputRef}
           type="file"
-          accept=".lumina,.psd,.kra,.clip,.zip"
+          accept=".lumina,.psd,.kra,.clip,.svg,.zip"
           hidden
           onChange={(e) => {
             const file = e.target.files?.[0];
@@ -2342,7 +2349,7 @@ const AppContent: React.FC = () => {
       <input
         ref={luminaInputRef}
         type="file"
-        accept=".lumina,.psd,.kra,.clip,.zip"
+        accept=".lumina,.psd,.kra,.clip,.svg,.zip"
         hidden
         onChange={(e) => {
           const file = e.target.files?.[0];
@@ -2696,6 +2703,7 @@ const AppContent: React.FC = () => {
             onClose={() => setIsExportModalOpen(false)}
             canvas={currentCanvas}
             layers={layers}
+            activeLayerId={activeLayerId}
             fastAccess={projectAccessRef.current}
             getLayerCanvases={handleGetLayerCanvases}
             openCanvases={canvases}

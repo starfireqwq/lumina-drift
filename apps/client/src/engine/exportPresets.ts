@@ -68,6 +68,7 @@ const VALID_EXPORT_FORMATS: ReadonlySet<ExportFormat> = new Set<ExportFormat>([
   'cmyk_psd',
   'ora',
   'kra',
+  'svg',
   'merged_png',
   'jpeg',
   'webp',

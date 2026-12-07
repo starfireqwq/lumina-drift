@@ -20,6 +20,7 @@ import { projectIoWorkerClient } from './projectIoWorkerClient';
 import { loadSafeZipArchive, ZipSafetyError } from './zipSafeGuard';
 import type { CroppedLayerPixels } from './LayerManager';
 import type { ClipImportSummary } from './clipProjectImporter';
+import type { SvgImportSummary } from './svgVectorCodec';
 import type { XdtsImportSummary } from './xdtsCodec';
 
 import { detectProjectSaveFormat, type ProjectSaveFormat } from '../utils/projectFileFormat';
@@ -71,6 +72,7 @@ export interface UnpackedLuminaProject {
   adjustmentNotes?: { skipped: string[]; partial: string[] };
   /** .clip import summary: 3D-to-raster layers, cache-rasterized fallback layers, and skipped items */
   clipImportSummary?: ClipImportSummary;
+  svgImportSummary?: SvgImportSummary;
   xdtsImportSummary?: XdtsImportSummary;
 }
 
