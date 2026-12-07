@@ -10,6 +10,7 @@ import { ProcreateParser } from './procreate-parser';
 import { MIN_BRUSH_SPACING } from './brush-spacing';
 import type { PigmentBlendModel } from '../color/pigment-blend';
 import type { PressureCurveConfig } from './pressure-curve';
+import { normalizeBrushDynamics, normalizeColorDynamics } from './brush-dynamics';
 import type {
   BrushColorDynamicsConfig,
   BrushDynamicsConfig,
@@ -266,6 +267,27 @@ export const DEFAULT_COMMUNITY_PRESETS: AtelierBrushPreset[] = [
   },
 ];
 
+/**
+ * Brush files carry the v2 dynamics as plain JSON: sanitize them on the way in (velocity response,
+ * foreground / background jitter and every channel are clamped; unknown keys dropped).
+ */
+export function sanitizeBrushPresetDynamics(preset: AtelierBrushPreset): AtelierBrushPreset {
+  const props = preset?.properties;
+  if (!props || typeof props !== 'object') return preset;
+  const next = { ...props };
+  if ('dynamics' in next) {
+    const dynamics = normalizeBrushDynamics(next.dynamics);
+    if (dynamics) next.dynamics = dynamics;
+    else delete next.dynamics;
+  }
+  if ('colorDynamics' in next) {
+    const colorDynamics = normalizeColorDynamics(next.colorDynamics);
+    if (colorDynamics) next.colorDynamics = colorDynamics;
+    else delete next.colorDynamics;
+  }
+  return { ...preset, properties: next };
+}
+
 export class BrushPackageManager {
   /**
    * Export a single preset to JSON string (.asbrush)
@@ -313,10 +335,10 @@ export class BrushPackageManager {
         const text = new TextDecoder('utf-8').decode(byteView).trim();
         const parsed = JSON.parse(text);
         if (parsed.properties && parsed.name) {
-          return [parsed as AtelierBrushPreset];
+          return [sanitizeBrushPresetDynamics(parsed as AtelierBrushPreset)];
         }
         if (parsed.brushes && Array.isArray(parsed.brushes)) {
-          return parsed.brushes as AtelierBrushPreset[];
+          return (parsed.brushes as AtelierBrushPreset[]).map(sanitizeBrushPresetDynamics);
         }
       } catch (err) {
         console.warn('JSON brush parsing failed:', err);
@@ -329,7 +351,7 @@ export class BrushPackageManager {
         const text = new TextDecoder('utf-8').decode(byteView).trim();
         const parsed = JSON.parse(text);
         if (parsed.brushes && Array.isArray(parsed.brushes)) {
-          return parsed.brushes;
+          return (parsed.brushes as AtelierBrushPreset[]).map(sanitizeBrushPresetDynamics);
         }
       } catch (err) {
         console.warn('Pack parsing failed:', err);

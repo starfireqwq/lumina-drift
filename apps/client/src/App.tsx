@@ -71,6 +71,9 @@ const TimeLapseModal = lazy(() => import('./components/TimeLapseModal').then((m)
 const ExportModal = lazy(() => import('./components/ExportModal').then((m) => ({ default: m.ExportModal })));
 const ServerModal = lazy(() => import('./components/ServerModal').then((m) => ({ default: m.ServerModal })));
 const SettingsModal = lazy(() => import('./components/SettingsModal').then((m) => ({ default: m.SettingsModal })));
+const AutoSaveRestoreModal = lazy(() => import('./components/AutoSaveRestoreModal').then((m) => ({ default: m.AutoSaveRestoreModal })));
+/** Same string as AutoSaveRestoreModal's OPEN_AUTOSAVE_RESTORE_EVENT (kept here so the modal stays lazy) */
+const OPEN_AUTOSAVE_RESTORE_EVENT = 'atelier:open-autosave-restore';
 const HelpCenter = lazy(() => import('./components/help/HelpCenter').then((m) => ({ default: m.HelpCenter })));
 const TimeCapsuleModal = lazy(() => import('./components/TimeCapsuleModal').then((m) => ({ default: m.TimeCapsuleModal })));
 const AdminDashboardModal = lazy(() => import('./components/AdminDashboardModal').then((m) => ({ default: m.AdminDashboardModal })));
@@ -347,6 +350,15 @@ export const App: React.FC = () => {
   const [isCapsuleModalOpen, setIsCapsuleModalOpen] = useState(false);
   const [isServerModalOpen, setIsServerModalOpen] = useState(false);
   const [isSettingsModalOpen, setIsSettingsModalOpen] = useState(false);
+  const [isAutoSaveRestoreOpen, setIsAutoSaveRestoreOpen] = useState(false);
+  useEffect(() => {
+    const open = () => {
+      setIsSettingsModalOpen(false);
+      setIsAutoSaveRestoreOpen(true);
+    };
+    window.addEventListener(OPEN_AUTOSAVE_RESTORE_EVENT, open);
+    return () => window.removeEventListener(OPEN_AUTOSAVE_RESTORE_EVENT, open);
+  }, []);
   const [settingsTab, setSettingsTab] = useState<string | undefined>(undefined);
   const [isHelpOpen, setIsHelpOpen] = useState(false);
   // What the help centre opens searched for (the connect guide's "full help" link)
@@ -1839,7 +1851,7 @@ export const App: React.FC = () => {
       });
       if (res?.saved) {
         autoSavedRevRef.current.set(canvasId, Math.max(autoSavedRevRef.current.get(canvasId) ?? 0, revSnapshot));
-        showProjectToast(`💾 已自動備份：${fileName}`);
+        showProjectToast(`💾 已自動備份：${String(res.filePath ?? fileName).split(/[/\\]/).pop()}`);
       }
     } catch (error) {
       console.warn('[AutoSave] Background backup failed:', error);
@@ -2757,6 +2769,14 @@ export const App: React.FC = () => {
             onClose={() => setIsSettingsModalOpen(false)}
           />
             </Suspense>
+      </OverlayPresence>
+      <OverlayPresence open={isAutoSaveRestoreOpen}>
+        <Suspense fallback={null}>
+          <AutoSaveRestoreModal
+            onClose={() => setIsAutoSaveRestoreOpen(false)}
+            onRestore={(data, fileName) => loadLuminaRef.current(new File([data as BlobPart], fileName.replace(/[.]autosave(-[0-9-]+)?[.]lumina$/i, '.lumina')))}
+          />
+        </Suspense>
       </OverlayPresence>
 
       <OverlayPresence open={isProfileModalOpen}>

@@ -10,6 +10,7 @@ import {
   MIN_BRUSH_SPACING,
   evaluatePressureCurve,
   evaluateDynamicChannel,
+  nextStrokeVelocity,
   evaluateAngleJitterRadians,
   evaluateStrokeTaper,
   isStrokeTaperActive,
@@ -131,8 +132,7 @@ export class StrokeWorkerEngine {
     if (this.lastRawForVel && now > this.lastRawForVel.time) {
       const dt = Math.max(1, now - this.lastRawForVel.time);
       const speedPxPerMs = Math.hypot(pt.x - this.lastRawForVel.x, pt.y - this.lastRawForVel.y) / dt;
-      const norm = Math.max(0, Math.min(1, speedPxPerMs / 2.5));
-      this.currentVelocity = this.currentVelocity * 0.65 + norm * 0.35;
+      this.currentVelocity = nextStrokeVelocity(this.currentVelocity, speedPxPerMs, this.config.dynamics?.velocityResponse);
     }
     this.lastRawForVel = { x: pt.x, y: pt.y, time: now };
   }

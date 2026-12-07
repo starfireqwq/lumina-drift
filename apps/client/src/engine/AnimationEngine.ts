@@ -137,6 +137,8 @@ export interface OnionSkinConfig {
   nextFramesCount: number;
   /** Missing = 'tint' (settings saved before there was a choice) */
   mode?: OnionMode;
+  /** A3: only key drawings (cels marked ○) count as onion skin; a track with no ○ marks shows every drawing */
+  keysOnly?: boolean;
 }
 
 /** Longest timeline that can be set (250 s at 24 FPS) */
@@ -353,6 +355,42 @@ export function upsertTransformKeyframe(
   next.push({ ...kf, frame });
   next.sort((a, b) => a.frame - b.frame);
   return next;
+}
+
+/**
+ * A2 quick opacity fade: two keyframes `length` frames apart that keep the layer's motion where it is
+ * and only change opacity (fade in: 0 → 1 from `frame`; fade out: 1 → 0 ending `length` frames later).
+ */
+export function addOpacityFade(
+  list: ReadonlyArray<TransformKeyframe> | undefined | null,
+  frame: number,
+  length: number,
+  direction: 'in' | 'out',
+  defaultPivotX = 0,
+  defaultPivotY = 0,
+): TransformKeyframe[] {
+  const start = Math.max(0, Math.round(frame));
+  const end = start + Math.max(1, Math.round(length));
+  const at = (f: number, opacity: number): TransformKeyframe => {
+    const exact = list?.find((k) => Math.round(k.frame) === f);
+    const ev = evaluateTransformKeyframes(list, f, defaultPivotX, defaultPivotY);
+    return {
+      frame: f,
+      x: exact?.x ?? ev.x,
+      y: exact?.y ?? ev.y,
+      scaleX: exact?.scaleX ?? ev.scaleX,
+      scaleY: exact?.scaleY ?? ev.scaleY,
+      rotation: exact?.rotation ?? ev.rotation,
+      pivotX: exact?.pivotX ?? ev.pivotX,
+      pivotY: exact?.pivotY ?? ev.pivotY,
+      opacity,
+      easing: exact?.easing ?? 'easeInOut',
+      ...(exact?.bezier ? { bezier: [...exact.bezier] as [number, number, number, number] } : {}),
+    };
+  };
+  const a = at(start, direction === 'in' ? 0 : 1);
+  const b = at(end, direction === 'in' ? 1 : 0);
+  return upsertTransformKeyframe(upsertTransformKeyframe(list, a), b);
 }
 
 export function removeTransformKeyframe(
@@ -1250,12 +1288,14 @@ export function animationDisplay<T extends AnimLayer>(
     }
     const onion = folder.id === view?.activeFolderId ? view?.onion : null;
     if (!onion?.enabled || idx < 0) continue;
+    const keysOnly = Boolean(onion.keysOnly) && entries.some((e) => e.mark === 'key');
     const walk = (step: -1 | 1, count: number, color: string) => {
       const seen = new Set<string>(shown ? [shown] : []);
       let distance = 0;
       for (let i = idx + step; i >= 0 && i < entries.length && distance < count; i += step) {
         const id = celLayerOf(entries[i]);
         if (!id || seen.has(id)) continue;
+        if (keysOnly && entries[i].mark !== 'key') continue;
         seen.add(id);
         distance++;
         // The nearest drawing at the set opacity, each one further away fainter (1, 0.8, 0.6… of 5).
@@ -1542,6 +1582,7 @@ export class AnimationEngine {
       prevFramesCount: count(c.prevFramesCount),
       nextFramesCount: count(c.nextFramesCount),
       mode: ONION_MODES.includes(c.mode as OnionMode) ? c.mode : 'tint',
+      keysOnly: Boolean(c.keysOnly),
     };
   }
 

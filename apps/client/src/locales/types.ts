@@ -516,6 +516,42 @@ export interface Translations {
     keepsakeFailed: string;
     p2pAutoSaved: string;
   };
+  studioPlus: {
+    velocityHint: string;
+    velocityResponse: string;
+    velocityFullSpeed: string;
+    velocityFullSpeedHint: string;
+    velocitySmoothing: string;
+    velocitySmoothingHint: string;
+    fgBgJitter: string;
+    fgBgJitterHint: string;
+    encoding: string;
+    apngHint: string;
+    spriteSheet: string;
+    spriteColumns: string;
+    spriteColumnsHint: string;
+    spritePadding: string;
+    fadeIn: string;
+    fadeOut: string;
+    fadeHint: string;
+    onionKeysOnly: string;
+    onionKeysOnlyHint: string;
+    tlEndHold: string;
+    tlTarget: string;
+    tlTargetHint: string;
+    tlTargetOff: string;
+    tlCrop: string;
+    tlCropOriginal: string;
+    tlWatermark: string;
+    tlWatermarkPlaceholder: string;
+    restoreTitle: string;
+    restoreSubtitle: string;
+    restoreLoading: string;
+    restoreEmpty: string;
+    restoreDesktopOnly: string;
+    restoreLatest: string;
+    restoreOpen: string;
+  };
 
   canvas: {
     webglContextLostTitle: string;

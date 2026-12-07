@@ -28,6 +28,24 @@ import {
   type VideoExportFormat,
   type VideoExportResolution,
 } from '../engine/videoExport';
+import {
+  TIMELAPSE_CROPS,
+  TIMELAPSE_END_HOLDS,
+  TIMELAPSE_TARGETS,
+  TIMELAPSE_WATERMARK_MAX,
+  normalizeTimeLapseFinish,
+  type TimeLapseFinish,
+} from '../engine/timeLapseFinish';
+
+const FINISH_KEY = 'atelier_timelapse_finish';
+
+function loadFinish(): TimeLapseFinish {
+  try {
+    return normalizeTimeLapseFinish(JSON.parse(localStorage.getItem(FINISH_KEY) ?? 'null'));
+  } catch {
+    return normalizeTimeLapseFinish(null);
+  }
+}
 import { useI18n } from '../context/I18nContext';
 
 interface TimeLapseModalProps {
@@ -70,6 +88,18 @@ export const TimeLapseModal: React.FC<TimeLapseModalProps> = ({
   const [recordedExtension, setRecordedExtension] = useState<VideoExportFormat>('webm');
   const [videoFormat, setVideoFormat] = useState<VideoExportFormat>('webm');
   const [videoResolution, setVideoResolution] = useState<VideoExportResolution>('4k');
+  const [finish, setFinishState] = useState<TimeLapseFinish>(loadFinish);
+  const setFinish = (patch: Partial<TimeLapseFinish>) => {
+    setFinishState((prev) => {
+      const next = normalizeTimeLapseFinish({ ...prev, ...patch });
+      try {
+        localStorage.setItem(FINISH_KEY, JSON.stringify(next));
+      } catch {
+        // storage blocked: keep it for this session only
+      }
+      return next;
+    });
+  };
 
   const seedRef = useRef(seedParticipants);
   seedRef.current = seedParticipants;
@@ -177,7 +207,8 @@ export const TimeLapseModal: React.FC<TimeLapseModalProps> = ({
         (pct) => {
           setRecordProgress(pct);
         },
-        videoResolution
+        videoResolution,
+        finish
       );
 
       const url = URL.createObjectURL(blob);
@@ -414,6 +445,33 @@ export const TimeLapseModal: React.FC<TimeLapseModalProps> = ({
                   {s}x
                 </button>
               ))}
+            </div>
+
+            {/* E1 finishing: end hold, paced length, social crop, signature */}
+            <div className="flex flex-wrap items-center gap-2 text-[11px] text-neutral-400" data-testid="timelapse-finish">
+              <label className="flex items-center gap-1">{t.studioPlus.tlEndHold}
+                <select aria-label={t.studioPlus.tlEndHold} data-testid="timelapse-end-hold" value={String(finish.endHoldSec)} disabled={isRecording}
+                  onChange={(e) => setFinish({ endHoldSec: Number(e.target.value) as TimeLapseFinish['endHoldSec'] })} className="bg-neutral-800 border border-neutral-700 text-neutral-300 rounded-lg text-xs px-2 py-1.5 outline-none">
+                  {TIMELAPSE_END_HOLDS.map((s) => <option key={s} value={String(s)}>{s}s</option>)}
+                </select>
+              </label>
+              <label className="flex items-center gap-1" title={t.studioPlus.tlTargetHint}>{t.studioPlus.tlTarget}
+                <select aria-label={t.studioPlus.tlTarget} data-testid="timelapse-target" value={String(finish.targetSec)} disabled={isRecording}
+                  onChange={(e) => setFinish({ targetSec: Number(e.target.value) as TimeLapseFinish['targetSec'] })} className="bg-neutral-800 border border-neutral-700 text-neutral-300 rounded-lg text-xs px-2 py-1.5 outline-none">
+                  {TIMELAPSE_TARGETS.map((s) => <option key={s} value={String(s)}>{s === 0 ? t.studioPlus.tlTargetOff : `${s}s`}</option>)}
+                </select>
+              </label>
+              <label className="flex items-center gap-1">{t.studioPlus.tlCrop}
+                <select aria-label={t.studioPlus.tlCrop} data-testid="timelapse-crop" value={finish.crop} disabled={isRecording}
+                  onChange={(e) => setFinish({ crop: e.target.value as TimeLapseFinish['crop'] })} className="bg-neutral-800 border border-neutral-700 text-neutral-300 rounded-lg text-xs px-2 py-1.5 outline-none">
+                  {TIMELAPSE_CROPS.map((c) => <option key={c} value={c}>{c === 'original' ? t.studioPlus.tlCropOriginal : c}</option>)}
+                </select>
+              </label>
+              <label className="flex items-center gap-1">{t.studioPlus.tlWatermark}
+                <input type="text" data-testid="timelapse-watermark" value={finish.watermark} maxLength={TIMELAPSE_WATERMARK_MAX} disabled={isRecording}
+                  placeholder={t.studioPlus.tlWatermarkPlaceholder} onChange={(e) => setFinish({ watermark: e.target.value })}
+                  className="w-32 bg-neutral-800 border border-neutral-700 text-neutral-200 rounded-lg text-xs px-2 py-1.5 outline-none" />
+              </label>
             </div>
 
             {/* Video Export Button */}

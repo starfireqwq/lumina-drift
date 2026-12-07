@@ -6,6 +6,10 @@ import {
   clampPostCorrection,
   normalizeStrokeTaper,
   resolveDefaultBrushDynamics,
+  usesVelocityDynamics,
+  DEFAULT_VELOCITY_RESPONSE,
+  VELOCITY_FULL_SPEED_RANGE,
+  VELOCITY_SMOOTHING_MAX,
   type StrokeTaperConfig,
   type BrushColorDynamicsConfig,
   type BrushDynamicChannel,
@@ -40,8 +44,10 @@ const Row: React.FC<{
   max: number;
   step?: number;
   unit?: string;
+  /** Decimal places shown for unit values other than % and x */
+  digits?: number;
   onChange: (v: number) => void;
-}> = ({ label, hint, value, min, max, step = 0.05, unit = '%', onChange }) => {
+}> = ({ label, hint, value, min, max, step = 0.05, unit = '%', digits, onChange }) => {
   const rowRef = useRef<HTMLLabelElement>(null);
   useWheelStep(rowRef, (steps) => {
     const next = Math.max(min, Math.min(max, Math.round((value + steps * step) * 1000) / 1000));
@@ -61,7 +67,7 @@ const Row: React.FC<{
         aria-label={label}
       />
       <span className="w-10 shrink-0 text-right font-mono tabular-nums text-neutral-400">
-        {unit === '%' ? Math.round(value * 100) : unit === 'x' ? value.toFixed(1) : Math.round(value)}
+        {unit === '%' ? Math.round(value * 100) : unit === 'x' ? value.toFixed(1) : digits ? value.toFixed(digits) : Math.round(value)}
         {unit}
       </span>
     </label>
@@ -119,7 +125,11 @@ export const BrushEnginePanel: React.FC<BrushEnginePanelProps> = React.memo(({ b
     angle: { ...defaults.angle, ...p.dynamics?.angle },
     scatter: { ...defaults.scatter, ...p.dynamics?.scatter },
     colorMix: { ...defaults.colorMix, ...p.dynamics?.colorMix },
+    ...(p.dynamics?.velocityResponse ? { velocityResponse: p.dynamics.velocityResponse } : {}),
   };
+  const velocity = { ...DEFAULT_VELOCITY_RESPONSE, ...dyn.velocityResponse };
+  const patchVelocity = (patch: { fullSpeed?: number; smoothing?: number }) =>
+    onChange({ dynamics: { ...dyn, velocityResponse: { ...velocity, ...patch } } });
 
   const patchChannel = (key: keyof BrushDynamicsConfig, patch: Partial<BrushDynamicChannel>) => {
     const nextChannel: BrushDynamicChannel = { ...(dyn[key] ?? {}), ...patch };
@@ -162,6 +172,7 @@ export const BrushEnginePanel: React.FC<BrushEnginePanelProps> = React.memo(({ b
     lightnessGradient: p.colorDynamics?.lightnessGradient ?? 0,
     gradientLength: p.colorDynamics?.gradientLength ?? 400,
     fgBgMix: p.colorDynamics?.fgBgMix ?? p.fgBgMix ?? 0,
+    fgBgJitter: p.colorDynamics?.fgBgJitter ?? 0,
     fgBgGradient: p.colorDynamics?.fgBgGradient ?? false,
   };
   const taper = normalizeStrokeTaper(p.strokeTaper ?? DEFAULT_STROKE_TAPER);
@@ -438,6 +449,18 @@ export const BrushEnginePanel: React.FC<BrushEnginePanelProps> = React.memo(({ b
         )}
       </div>
 
+      {/* B2 Velocity dynamics: only when a channel listens to stroke speed */}
+      {usesVelocityDynamics(dyn) && (
+        <div className={section} data-testid="brush-velocity-section">
+          <div className={head} title={t.studioPlus.velocityHint}>{t.studioPlus.velocityResponse}</div>
+          <Row label={t.studioPlus.velocityFullSpeed} hint={t.studioPlus.velocityFullSpeedHint} value={velocity.fullSpeed}
+            min={VELOCITY_FULL_SPEED_RANGE[0]} max={VELOCITY_FULL_SPEED_RANGE[1]} step={0.1} unit="" digits={1}
+            onChange={(v) => patchVelocity({ fullSpeed: v })} />
+          <Row label={t.studioPlus.velocitySmoothing} hint={t.studioPlus.velocitySmoothingHint} value={velocity.smoothing}
+            min={0} max={VELOCITY_SMOOTHING_MAX} step={0.05} onChange={(v) => patchVelocity({ smoothing: v })} />
+        </div>
+      )}
+
       {/* Color Dynamics (FG/BG Mix + HSL Random / Pressure / Stroke Gradient) */}
       <div className={section} data-testid="brush-color-dynamics-section">
         <div className="flex flex-wrap items-center justify-between gap-1">
@@ -463,9 +486,16 @@ export const BrushEnginePanel: React.FC<BrushEnginePanelProps> = React.memo(({ b
               label={t.studio.dynPressure}
               onClick={() => patchChannel('colorMix', { pressure: !dyn.colorMix?.pressure })}
             />
+            <Pill
+              testId="dyn-fgbg-velocity"
+              active={Boolean(dyn.colorMix?.velocity)}
+              label={t.studio.dynVelocity}
+              onClick={() => patchChannel('colorMix', { velocity: !dyn.colorMix?.velocity })}
+            />
           </div>
         </div>
         <Row label={t.studio.fgBgMix} hint="" value={colorDyn.fgBgMix ?? 0} min={0} max={1} step={0.01} onChange={(v) => patchColorDyn({ fgBgMix: v })} />
+        <Row label={t.studioPlus.fgBgJitter} hint={t.studioPlus.fgBgJitterHint} value={colorDyn.fgBgJitter ?? 0} min={0} max={1} step={0.01} onChange={(v) => patchColorDyn({ fgBgJitter: v })} />
         <label className="flex items-center gap-2 text-[10px] text-neutral-300">
           <input
             type="checkbox"

@@ -20,6 +20,7 @@ if (process.platform === 'win32') {
 import { connectWinTab } from './winTab';
 import { PluginV3BridgeManager, type BridgeInvokeRequest } from './pluginV3Bridge';
 import { LocalMcpServer } from './mcpServer';
+import { AUTOSAVE_KEEP, autoSaveStem, nextAutoSaveName, parseAutoSaveName, planAutoSavePrune, sortAutoSaveVersions } from './autosaveVersions';
 import path from 'node:path';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -706,11 +707,72 @@ ipcMain.handle(
     try {
       const targetDir = resolveAutoSaveDirectory(payload?.directory);
       await fs.promises.mkdir(targetDir, { recursive: true });
-      const targetPath = path.join(targetDir, fileName);
+      // P1: a new timestamped file each time, then only the newest AUTOSAVE_KEEP of this picture stay
+      const stem = autoSaveStem(fileName);
+      const versionName = stem ? nextAutoSaveName(fileName, new Date(), await fs.promises.readdir(targetDir).catch(() => [])) : null;
+      const targetPath = path.join(targetDir, versionName ?? fileName);
       await writeProjectAtomically(targetPath, payload.data, 'lumina');
+      if (stem && versionName) {
+        try {
+          const names = await fs.promises.readdir(targetDir);
+          const files = await Promise.all(
+            names
+              .filter((n) => autoSaveStem(n) === stem)
+              .map(async (n) => ({ fileName: n, mtimeMs: (await fs.promises.stat(path.join(targetDir, n)).catch(() => null))?.mtimeMs }))
+          );
+          for (const old of planAutoSavePrune(files, stem, AUTOSAVE_KEEP)) {
+            await fs.promises.rm(path.join(targetDir, old), { force: true });
+          }
+        } catch (pruneError) {
+          console.warn('[AutoSave] prune failed:', pruneError);
+        }
+      }
       return { saved: true, filePath: targetPath };
     } catch (error) {
       return { saved: false, error: error instanceof Error ? error.message : String(error) };
+    }
+  }
+);
+
+ipcMain.handle(
+  'atelier:autosave-list',
+  async (
+    event,
+    payload?: { directory?: string; stem?: string }
+  ): Promise<{ ok: boolean; dirPath?: string; versions: Array<{ fileName: string; stem: string; at: number; size: number; legacy: boolean }>; error?: string }> => {
+    if (!isAuthorizedMainSender(event)) return { ok: false, versions: [], error: 'Unauthorized IPC sender' };
+    try {
+      const targetDir = resolveAutoSaveDirectory(payload?.directory);
+      if (!fs.existsSync(targetDir)) return { ok: true, dirPath: targetDir, versions: [] };
+      const names = await fs.promises.readdir(targetDir);
+      const versions: Array<{ fileName: string; stem: string; at: number; size: number; legacy: boolean }> = [];
+      for (const n of names) {
+        if (!autoSaveStem(n)) continue;
+        if (payload?.stem && autoSaveStem(n) !== payload.stem) continue;
+        const st = await fs.promises.stat(path.join(targetDir, n)).catch(() => null);
+        if (!st?.isFile()) continue;
+        const info = parseAutoSaveName(n, st.mtimeMs);
+        if (info) versions.push({ ...info, at: Number.isFinite(info.at) ? info.at : st.mtimeMs, size: st.size });
+      }
+      return { ok: true, dirPath: targetDir, versions: sortAutoSaveVersions(versions) };
+    } catch (error) {
+      return { ok: false, versions: [], error: error instanceof Error ? error.message : String(error) };
+    }
+  }
+);
+
+ipcMain.handle(
+  'atelier:autosave-read',
+  async (event, payload?: { directory?: string; fileName?: string }): Promise<{ ok: boolean; data?: Uint8Array; error?: string }> => {
+    if (!isAuthorizedMainSender(event)) return { ok: false, error: 'Unauthorized IPC sender' };
+    const fileName = payload?.fileName;
+    if (!isSafeFlatFileName(fileName) || !autoSaveStem(fileName)) return { ok: false, error: 'Invalid autosave filename' };
+    try {
+      const targetDir = resolveAutoSaveDirectory(payload?.directory);
+      const buf = await fs.promises.readFile(path.join(targetDir, fileName));
+      return { ok: true, data: new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength) };
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : String(error) };
     }
   }
 );

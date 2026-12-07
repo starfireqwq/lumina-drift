@@ -32,7 +32,21 @@ export interface BrushDynamicsConfig {
   scatter?: BrushDynamicChannel;
   /** Foreground-to-secondary color mix dynamics (pressure / tilt / velocity / random) */
   colorMix?: BrushDynamicChannel;
+  /** How stroke speed is read for every velocity controller above */
+  velocityResponse?: BrushVelocityResponse;
 }
+
+/** B2 velocity dynamics: which pen speed counts as "fast", and how much the reading is smoothed */
+export interface BrushVelocityResponse {
+  /** Pen speed in canvas px per ms that reads as full speed (lower reacts to slower strokes) */
+  fullSpeed?: number;
+  /** 0 follows the raw speed, 0.95 changes very gradually */
+  smoothing?: number;
+}
+
+export const DEFAULT_VELOCITY_RESPONSE: Required<BrushVelocityResponse> = { fullSpeed: 2.5, smoothing: 0.65 };
+export const VELOCITY_FULL_SPEED_RANGE = [0.3, 8] as const;
+export const VELOCITY_SMOOTHING_MAX = 0.95;
 
 export type BrushMixMode = 'blend' | 'smudge' | 'dilute';
 export type BrushTextureBlendMode = 'subtract' | 'multiply' | 'overlay';
@@ -54,6 +68,8 @@ export interface BrushColorDynamicsConfig {
   lightnessGradient?: number;
   gradientLength?: number;
   fgBgMix?: number;
+  /** Per-dab (or per-stroke) random swing toward the background color, 0..1 */
+  fgBgJitter?: number;
   fgBgGradient?: boolean;
 }
 
@@ -81,6 +97,8 @@ interface BrushColorDynamicsInput {
   strokeRandS: number;
   strokeRandL: number;
   strokeRandMix: number;
+  /** Random value for the foreground / background jitter (falls back to randMix) */
+  randFgBg?: number;
   fgBgChannel?: BrushDynamicChannel;
   tilt?: number;
   velocity?: number;
@@ -103,7 +121,7 @@ const clamp = (v: number, min: number, max: number): number => Math.max(min, Mat
 const finiteOr = (v: number | undefined, fallback: number): number =>
   typeof v === 'number' && Number.isFinite(v) ? v : fallback;
 
-const colorJitterKeys = ['hueJitter', 'saturationJitter', 'lightnessJitter', 'fgBgMix'] as const;
+const colorJitterKeys = ['hueJitter', 'saturationJitter', 'lightnessJitter', 'fgBgMix', 'fgBgJitter'] as const;
 const colorModulationKeys = [
   'huePressure', 'saturationPressure', 'lightnessPressure',
   'hueGradient', 'saturationGradient', 'lightnessGradient',
@@ -137,6 +155,7 @@ export function hasActiveColorDynamics(cfg?: BrushColorDynamicsConfig | null, le
     || clamp01(cfg?.saturationJitter ?? legacy?.satJitter ?? 0) > 0
     || clamp01(cfg?.lightnessJitter ?? legacy?.valJitter ?? 0) > 0
     || clamp01(cfg?.fgBgMix ?? legacy?.fgBgMix ?? 0) > 0
+    || clamp01(cfg?.fgBgJitter ?? 0) > 0
     || cfg?.fgBgGradient === true
     || colorModulationKeys.some((key) => finiteOr(cfg?.[key], 0) !== 0);
 }
@@ -205,9 +224,14 @@ export function evaluateColorDynamics(
       velocity: input.velocity ?? 0,
       rand: perStroke ? input.strokeRandMix : input.randMix,
     };
-    const ratio = gradient && !hasActiveDynamicSource(input.fgBgChannel)
+    let ratio = gradient && !hasActiveDynamicSource(input.fgBgChannel)
       ? strength
       : evaluateFgBgMixRatio(strength, input.fgBgChannel, mixInput);
+    const jitter = clamp01(cfg?.fgBgJitter ?? 0);
+    if (jitter > 0) {
+      const r = perStroke ? input.strokeRandMix : (input.randFgBg ?? input.randMix);
+      ratio = clamp01(ratio + jitter * clamp01(r));
+    }
     if (ratio > 0) {
       rgb = input.mixColor ? input.mixColor(baseRgb, secondaryRgb, ratio) : {
         r: baseRgb.r + (secondaryRgb.r - baseRgb.r) * ratio,
@@ -271,6 +295,30 @@ export function normalizeDynamicChannel(ch?: BrushDynamicChannel | null): BrushD
   return Object.keys(out).length > 0 ? out : undefined;
 }
 
+export function normalizeVelocityResponse(raw?: BrushVelocityResponse | null): BrushVelocityResponse | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const out: BrushVelocityResponse = {};
+  if (typeof raw.fullSpeed === 'number' && Number.isFinite(raw.fullSpeed)) {
+    out.fullSpeed = clamp(raw.fullSpeed, VELOCITY_FULL_SPEED_RANGE[0], VELOCITY_FULL_SPEED_RANGE[1]);
+  }
+  if (typeof raw.smoothing === 'number' && Number.isFinite(raw.smoothing)) out.smoothing = clamp(raw.smoothing, 0, VELOCITY_SMOOTHING_MAX);
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+/** Next smoothed stroke speed (0 slow .. 1 fast) from the latest pen speed in canvas px per ms */
+export function nextStrokeVelocity(previous: number, speedPxPerMs: number, response?: BrushVelocityResponse | null): number {
+  const full = clamp(finiteOr(response?.fullSpeed, DEFAULT_VELOCITY_RESPONSE.fullSpeed), VELOCITY_FULL_SPEED_RANGE[0], VELOCITY_FULL_SPEED_RANGE[1]);
+  const smoothing = clamp(finiteOr(response?.smoothing, DEFAULT_VELOCITY_RESPONSE.smoothing), 0, VELOCITY_SMOOTHING_MAX);
+  const reading = clamp01(Math.max(0, finiteOr(speedPxPerMs, 0)) / full);
+  return clamp01(clamp01(previous) * smoothing + reading * (1 - smoothing));
+}
+
+/** True when any channel listens to stroke speed */
+export function usesVelocityDynamics(cfg?: BrushDynamicsConfig | null): boolean {
+  if (!cfg) return false;
+  return [cfg.size, cfg.opacity, cfg.flow, cfg.angle, cfg.scatter, cfg.colorMix].some((ch) => Boolean(ch?.velocity));
+}
+
 /**
  * Normalizes a full BrushDynamicsConfig object.
  */
@@ -283,6 +331,8 @@ export function normalizeBrushDynamics(cfg?: BrushDynamicsConfig | null): BrushD
   const angle = normalizeDynamicChannel(cfg.angle);
   const scatter = normalizeDynamicChannel(cfg.scatter);
   const colorMix = normalizeDynamicChannel(cfg.colorMix);
+  const velocityResponse = normalizeVelocityResponse(cfg.velocityResponse);
+  if (velocityResponse) out.velocityResponse = velocityResponse;
   if (size) out.size = size;
   if (opacity) out.opacity = opacity;
   if (flow) out.flow = flow;

@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import {
   drawingStops, scrubStopIndex,
   AnimationEngine, AnimationTrack, MAX_FLIP_SPAN, MAX_HOLD, MAX_ONION, MAX_TIMELINE_FRAMES, ONION_MODES, OnionSkinConfig, TIMELINE_SLACK, celLayerOf, entryIndexAt, entryStart,
-  formatTimecode, parseTimecode, planBatchMoveTrackClips, planMergeTrackClips, planMoveTrackClip, planRepeatCels, planSplitTrackClip, planTrimTrackClip, removeTimelineLabel, trackClipsOf, trackLength, upsertTimelineLabel, upsertTransformKeyframe, removeTransformKeyframe, moveTransformKeyframe, type AnimationClip, type OnionMode, type TimecodeMode,
+  formatTimecode, parseTimecode, planBatchMoveTrackClips, planMergeTrackClips, planMoveTrackClip, planRepeatCels, planSplitTrackClip, planTrimTrackClip, removeTimelineLabel, trackClipsOf, trackLength, upsertTimelineLabel, upsertTransformKeyframe, removeTransformKeyframe, moveTransformKeyframe, addOpacityFade, type AnimationClip, type OnionMode, type TimecodeMode,
 } from '../engine/AnimationEngine';
 import {
   clearLightTable,
@@ -1216,6 +1216,8 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
                     );
                   })}
                 </span>
+                <AtelierSwitch checked={Boolean(onionSkin.keysOnly)} label={t.studioPlus.onionKeysOnly} title={t.studioPlus.onionKeysOnlyHint} showLabel
+                  testId="anim-onion-keys-only" onChange={(on) => updateOnion({ keysOnly: on })} />
                 <label className="flex shrink-0 items-center gap-1 text-neutral-400">{t.animation.onionSkinOpacity}
                   <input type="range" min="0.05" max="0.9" step="0.05" value={onionSkin.opacity} aria-label={t.animation.onionSkinOpacity}
                     onChange={(e) => updateOnion({ opacity: parseFloat(e.target.value) })} className="h-1 w-16 cursor-pointer accent-amber-500" />
@@ -1477,6 +1479,13 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
                   {numBox(t.animation.keyframeScale, curEval.scaleX * 100, 5, (v) => { const s = Math.max(0.05, v / 100); commitKf({ scaleX: s, scaleY: s }); }, { testId: 'keyframe-scale-input' })}
                   {numBox(t.animation.keyframeRotation, (curEval.rotation * 180) / Math.PI, 5, (deg) => commitKf({ rotation: (deg * Math.PI) / 180 }), { testId: 'keyframe-rot-input' })}
                   {numBox(t.animation.keyframeOpacity, curEval.opacity * 100, 5, (pct) => commitKf({ opacity: Math.max(0, Math.min(1, pct / 100)) }), { min: 0, max: 100, testId: 'keyframe-opacity-input' })}
+                  {(['in', 'out'] as const).map((dir) => (
+                    <button key={dir} type="button" data-testid={`keyframe-fade-${dir}`} className={chip(false)}
+                      title={t.studioPlus.fadeHint.replace('{frames}', String(Math.max(2, Math.round(fps / 2))))}
+                      onClick={() => onUpdateLayerKeyframes(activeLayer.id, addOpacityFade(kfs, time, Math.max(2, Math.round(fps / 2)), dir, defPx, defPy))}>
+                      {dir === 'in' ? t.studioPlus.fadeIn : t.studioPlus.fadeOut}
+                    </button>
+                  ))}
                   {numBox(t.animation.keyframePivotX, curEval.pivotX, 4, (v) => commitKf({ pivotX: v }), { testId: 'keyframe-pivot-x-input' })}
                   {numBox(t.animation.keyframePivotY, curEval.pivotY, 4, (v) => commitKf({ pivotY: v }), { testId: 'keyframe-pivot-y-input' })}
                   <KeyframeCurveEditor
@@ -2832,6 +2841,8 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
                     );
                   })}
                 </span>
+                <AtelierSwitch checked={Boolean(onionSkin.keysOnly)} label={t.studioPlus.onionKeysOnly} title={t.studioPlus.onionKeysOnlyHint} showLabel
+                  testId="anim-onion-keys-only-phone" onChange={(on) => updateOnion({ keysOnly: on })} />
                 <label className="flex items-center gap-1.5 text-[11px] text-neutral-400">
                   {t.animation.onionSkinOpacity}
                   <input type="range" min="0.05" max="0.9" step="0.05" value={onionSkin.opacity}

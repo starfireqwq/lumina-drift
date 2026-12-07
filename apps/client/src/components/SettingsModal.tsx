@@ -1421,6 +1421,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           >
                             {settings.autosaveDirOpen}
                           </button>
+                          <button
+                            type="button"
+                            data-testid="autosave-restore-open"
+                            title={t.studioPlus.restoreSubtitle}
+                            onClick={() => window.dispatchEvent(new Event('atelier:open-autosave-restore'))}
+                            className="rounded-md border border-indigo-500/60 px-2.5 py-1 text-[11px] text-indigo-200 hover:bg-indigo-500/15"
+                          >
+                            {t.studioPlus.restoreTitle}
+                          </button>
                           {autoSave.directory && (
                             <button
                               type="button"

@@ -5,6 +5,7 @@ import {
   Film,
   FolderOutput,
   Images,
+  LayoutGrid,
   Layers,
   Loader2,
   Music,
@@ -21,6 +22,8 @@ import {
   type LayerModel,
 } from '@atelier/shared';
 import { AtelierModal, modalButton } from './AtelierModal';
+import { encodeApng, type ApngFrame } from '../engine/apngEncoder';
+import { buildSpriteAtlas, planSpriteSheet } from '../engine/spriteSheet';
 import { OverlayPresence } from './OverlayPresence';
 import { useI18n } from '../context/I18nContext';
 import { canvasBusyLock } from '../services/canvasBusyLock';
@@ -61,7 +64,7 @@ import type {
   AnimationExportScope,
 } from './AnimationTimelineBar';
 
-export type AnimationExportMode = 'mp4' | 'gif' | 'sequence' | 'cels';
+export type AnimationExportMode = 'mp4' | 'gif' | 'apng' | 'spritesheet' | 'sequence' | 'cels';
 
 interface DesktopExportFolderBridge {
   pickDirectory: (title?: string) => Promise<{ canceled: boolean; dirId?: string; dirPath?: string }>;
@@ -129,6 +132,9 @@ export const AnimationExportModal: React.FC<AnimationExportModalProps> = ({
   );
 
   const [mode, setMode] = useState<AnimationExportMode>('mp4');
+  // A1 Sprite Sheet layout: 0 columns = square-ish grid
+  const [spriteColumns, setSpriteColumns] = useState(0);
+  const [spritePadding, setSpritePadding] = useState(2);
   const [videoContainer, setVideoContainer] = useState<'mp4' | 'webm'>('mp4');
   const [includeAudio, setIncludeAudio] = useState<boolean>(true);
   const [videoResolution, setVideoResolution] = useState<VideoExportResolution>('4k');
@@ -261,7 +267,7 @@ export const AnimationExportModal: React.FC<AnimationExportModalProps> = ({
   const canExportNow = (() => {
     if (busy) return false;
     if (mode === 'mp4') return (webCodecsReady || canRecord) && resolvedRange.valid;
-    if (mode === 'gif' || mode === 'sequence') return resolvedRange.valid;
+    if (mode === 'gif' || mode === 'apng' || mode === 'spritesheet' || mode === 'sequence') return resolvedRange.valid;
     if (mode === 'cels') return Boolean(planCelExport) && selectedCelCount > 0;
     return false;
   })();
@@ -313,6 +319,72 @@ export const AnimationExportModal: React.FC<AnimationExportModalProps> = ({
     try {
       setProgressText(t.animation.preparing);
       const { ExportEngine } = await import('../engine/ExportEngine');
+
+      if (mode === 'apng' || mode === 'spritesheet') {
+        // Transparent frames: APNG keeps full alpha, a sprite sheet is cut out by game engines
+        const plan = planExport({
+          scope,
+          useRange: rangeMode === 'playback',
+          range: { start: resolvedRange.start, end: resolvedRange.end },
+          transparent: true,
+          useCamera: applyingCamera,
+        });
+        if (!plan || plan.segments.length === 0) {
+          setStatusNotice({ kind: 'error', text: t.animation.noFramesToExport });
+          return;
+        }
+        try {
+          const crop = applyingCamera ? null : cameraCropRect;
+          const region = crop ?? { x: 0, y: 0, width: plan.width, height: plan.height };
+          const total = plan.segments.length;
+          const sheet = mode === 'spritesheet'
+            ? planSpriteSheet(total, region.width, region.height, { columns: spriteColumns, padding: spritePadding })
+            : null;
+          const out = document.createElement('canvas');
+          out.width = sheet ? sheet.sheetWidth : region.width;
+          out.height = sheet ? sheet.sheetHeight : region.height;
+          const octx = out.getContext('2d', { willReadFrequently: !sheet })!;
+          const apngFrames: ApngFrame[] = [];
+          for (let i = 0; i < total; i++) {
+            if (controller.signal.aborted) throw new DOMException('aborted', 'AbortError');
+            exportBusy.update({ progress: Math.round(((i + 1) / total) * 100), detail: `${i + 1}/${total}` });
+            setProgressText(t.animation.renderingFrame.replace('{current}', String(i + 1)).replace('{total}', String(total)));
+            await new Promise((r) => setTimeout(r, 0));
+            const frame = plan.render(plan.segments[i].time);
+            if (sheet) {
+              const r = sheet.rects[i];
+              octx.imageSmoothingQuality = 'high';
+              octx.drawImage(frame, region.x, region.y, region.width, region.height, r.x, r.y, r.w, r.h);
+            } else {
+              octx.clearRect(0, 0, out.width, out.height);
+              octx.drawImage(frame, region.x, region.y, region.width, region.height, 0, 0, region.width, region.height);
+              apngFrames.push({
+                rgba: octx.getImageData(0, 0, out.width, out.height).data.slice(),
+                delayMs: (Math.max(1, plan.segments[i].hold) * 1000) / Math.max(1, fps),
+              });
+            }
+          }
+          setProgressText(t.studioPlus.encoding);
+          const stamp = Date.now();
+          if (sheet) {
+            const png = await new Promise<Blob>((resolve, reject) => out.toBlob((b) => (b ? resolve(b) : reject(new Error('png encode failed'))), 'image/png'));
+            const imageName = `spritesheet_${stamp}.png`;
+            const atlas = buildSpriteAtlas(sheet, plan.segments.map((s) => s.hold), fps, imageName);
+            const { default: JSZip } = await import('jszip');
+            const zip = new JSZip();
+            zip.file(imageName, png);
+            zip.file(`spritesheet_${stamp}.json`, JSON.stringify(atlas, null, 2));
+            ExportEngine.downloadBlob(await zip.generateAsync({ type: 'blob' }), `spritesheet_${stamp}.zip`);
+          } else {
+            const bytes = await encodeApng(apngFrames, out.width, out.height);
+            ExportEngine.downloadBlob(new Blob([bytes as BlobPart], { type: 'image/apng' }), `animation_${stamp}.png`);
+          }
+          onClose();
+        } finally {
+          plan.done();
+        }
+        return;
+      }
 
       if (mode === 'mp4' || mode === 'gif') {
         const plan = planExport({
@@ -573,6 +645,8 @@ export const AnimationExportModal: React.FC<AnimationExportModalProps> = ({
   }> = [
     { id: 'mp4', label: t.animation.exportVideo, hint: 'MP4 / WebM', icon: <Film className="h-3.5 w-3.5" /> },
     { id: 'gif', label: 'GIF', hint: 'GIF', icon: <Sparkles className="h-3.5 w-3.5" /> },
+    { id: 'apng', label: 'APNG', hint: t.studioPlus.apngHint, icon: <Sparkles className="h-3.5 w-3.5" /> },
+    { id: 'spritesheet', label: t.studioPlus.spriteSheet, hint: 'PNG + JSON', icon: <LayoutGrid className="h-3.5 w-3.5" /> },
     { id: 'sequence', label: t.animation.exportSequence, hint: 'PNG', icon: <Images className="h-3.5 w-3.5" /> },
     { id: 'cels', label: t.animation.exportCels, hint: 'PNG / TGA / BMP', icon: <Layers className="h-3.5 w-3.5" /> },
   ];
@@ -638,7 +712,7 @@ export const AnimationExportModal: React.FC<AnimationExportModalProps> = ({
           <div
             role="radiogroup"
             aria-label={t.animation.exportFormat}
-            className="grid grid-cols-2 gap-1.5 sm:grid-cols-4"
+            className="grid grid-cols-2 gap-1.5 sm:grid-cols-3"
           >
             {modeCards.map((card) => {
               const active = mode === card.id;
@@ -937,6 +1011,24 @@ export const AnimationExportModal: React.FC<AnimationExportModalProps> = ({
                   </div>
                 )}
               </div>
+            </div>
+          )}
+
+          {/* Mode: Sprite Sheet (A1) */}
+          {mode === 'spritesheet' && (
+            <div className="grid grid-cols-1 gap-2 rounded-xl border border-neutral-800 bg-neutral-900/40 px-3 py-2 sm:grid-cols-2" data-testid="anim-export-sprite-options">
+              <label className="flex min-w-0 items-center justify-between gap-2 text-xs text-neutral-300">
+                <span className="truncate">{t.studioPlus.spriteColumns}</span>
+                <input type="number" min={0} max={64} step={1} value={spriteColumns} disabled={busy} data-testid="anim-export-sprite-columns"
+                  onChange={(e) => setSpriteColumns(Math.max(0, Math.min(64, Math.floor(Number(e.target.value) || 0))))}
+                  className={`${inputCls} !w-20 text-right`} title={t.studioPlus.spriteColumnsHint} />
+              </label>
+              <label className="flex min-w-0 items-center justify-between gap-2 text-xs text-neutral-300">
+                <span className="truncate">{t.studioPlus.spritePadding}</span>
+                <input type="number" min={0} max={64} step={1} value={spritePadding} disabled={busy} data-testid="anim-export-sprite-padding"
+                  onChange={(e) => setSpritePadding(Math.max(0, Math.min(64, Math.floor(Number(e.target.value) || 0))))}
+                  className={`${inputCls} !w-20 text-right`} />
+              </label>
             </div>
           )}
 

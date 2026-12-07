@@ -30,6 +30,15 @@ import {
   type VideoExportResolution,
   type VideoRecorderCandidate,
 } from './videoExport';
+import {
+  DEFAULT_TIMELAPSE_FINISH,
+  createFinishSurface,
+  endHoldMs,
+  normalizeTimeLapseFinish,
+  pacedOpTarget,
+  timeLapseCropRect,
+  type TimeLapseFinish,
+} from './timeLapseFinish';
 
 export type ReplayStatus =
   | 'idle'
@@ -979,13 +988,17 @@ export class TimeLapseEngine {
   public async exportTimeLapseVideo(
     format: VideoExportFormat = 'webm',
     onProgress?: (percent: number) => void,
-    resolution: VideoExportResolution = '4k'
+    resolution: VideoExportResolution = '4k',
+    finishInput?: Partial<TimeLapseFinish>
   ): Promise<Blob> {
     if (this.ops.length === 0) {
       throw new Error('畫布無操作紀錄可供匯出影片');
     }
 
-    const candidates = buildVideoRecorderCandidates(this.width, this.height, format, resolution);
+    // No options keeps the old behaviour: full canvas, 1 s tail
+    const finish = finishInput ? normalizeTimeLapseFinish(finishInput) : { ...DEFAULT_TIMELAPSE_FINISH, endHoldSec: 1 };
+    const crop = timeLapseCropRect(this.width, this.height, finish.crop);
+    const candidates = buildVideoRecorderCandidates(crop.sw, crop.sh, format, resolution);
     const originalSpeed = this.speed;
     this.recordingCancelled = false;
     let lastError: Error | null = null;
@@ -996,7 +1009,7 @@ export class TimeLapseEngine {
           throw new Error('縮時影片匯出已取消');
         }
         try {
-          return await this.recordTimeLapseAttempt(candidates[i], onProgress, resolution);
+          return await this.recordTimeLapseAttempt(candidates[i], onProgress, resolution, finish);
         } catch (err) {
           lastError = unwrapMediaRecorderError(err);
           if (this.recordingCancelled || i === candidates.length - 1) {
@@ -1017,13 +1030,17 @@ export class TimeLapseEngine {
   private async recordTimeLapseAttempt(
     candidate: VideoRecorderCandidate,
     onProgress?: (percent: number) => void,
-    resolution: VideoExportResolution = '4k'
+    resolution: VideoExportResolution = '4k',
+    finish: Omit<TimeLapseFinish, 'endHoldSec'> & { endHoldSec: number } = DEFAULT_TIMELAPSE_FINISH
   ): Promise<Blob> {
     this.pause();
     this.seek(0);
     this.setStatus('recording');
 
-    const surface = createScaledRecordingSurface(this.previewCanvas, candidate.width, candidate.height);
+    const styled = finish.crop !== 'original' || Boolean(finish.watermark.trim());
+    const surface = styled
+      ? createFinishSurface(this.previewCanvas, candidate.width, candidate.height, finish)
+      : createScaledRecordingSurface(this.previewCanvas, candidate.width, candidate.height);
     surface.syncFrame();
 
     const stream = surface.canvas.captureStream(60);
@@ -1131,13 +1148,23 @@ export class TimeLapseEngine {
       this.speed = 16;
       const batch = Math.max(1, Math.min(24, Math.ceil(this.ops.length / 540)));
       let lastReportedPct = -1;
+      let pacedStart = -1;
+      let holdUntil = -1;
 
       const checkCompletion = (now: number) => {
         if (settled || this.recordingCancelled || this.status !== 'recording') {
           return;
         }
         if (this.currentOpIndex < this.ops.length) {
-          this.executeOpBatch(batch, now);
+          if (finish.targetSec > 0) {
+            // Paced by the clock so the replay part of the video lasts the chosen length
+            if (pacedStart < 0) pacedStart = now;
+            const want = pacedOpTarget(this.ops.length, now - pacedStart, finish.targetSec);
+            const n = want - this.currentOpIndex;
+            if (n > 0) this.executeOpBatch(n, now);
+          } else {
+            this.executeOpBatch(batch, now);
+          }
           this.stepCursorSmoothing(now);
           this.compositePreview(now);
           surface.syncFrame();
@@ -1155,8 +1182,16 @@ export class TimeLapseEngine {
           this.compositePreview(now);
           surface.syncFrame();
           requestStreamFrame();
-          this.emitProgress();
-          if (onProgress) onProgress(100);
+          if (holdUntil < 0) {
+            holdUntil = now + endHoldMs(finish.endHoldSec);
+            this.emitProgress();
+            if (onProgress) onProgress(100);
+          }
+          // Keep feeding the finished picture so the hold is in the video, not just silence in time
+          if (now < holdUntil) {
+            rafId = requestAnimationFrame(checkCompletion);
+            return;
+          }
 
           stopTimer = setTimeout(() => {
             if (settled) return;
@@ -1168,7 +1203,7 @@ export class TimeLapseEngine {
               }
               recorder.stop();
             }
-          }, 1000);
+          }, 60);
         }
       };
 

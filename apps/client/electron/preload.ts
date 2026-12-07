@@ -88,6 +88,16 @@ contextBridge.exposeInMainWorld('atelierDesktop', {
       ipcRenderer.invoke('atelier:autosave-open-dir', dirPath) as Promise<{ ok: boolean; dirPath?: string; error?: string }>,
     writeBackup: (payload: { directory?: string; fileName: string; data: Uint8Array }) =>
       ipcRenderer.invoke('atelier:autosave-write', payload) as Promise<{ saved: boolean; filePath?: string; error?: string }>,
+    /** P1: the timestamped backups in the autosave folder (one picture when `stem` is given), newest first */
+    listVersions: (payload: { directory?: string; stem?: string }) =>
+      ipcRenderer.invoke('atelier:autosave-list', payload) as Promise<{
+        ok: boolean;
+        dirPath?: string;
+        versions: Array<{ fileName: string; stem: string; at: number; size: number; legacy: boolean }>;
+        error?: string;
+      }>,
+    readVersion: (payload: { directory?: string; fileName: string }) =>
+      ipcRenderer.invoke('atelier:autosave-read', payload) as Promise<{ ok: boolean; data?: Uint8Array; error?: string }>,
   },
   onBeforeClose: (callback: () => Promise<'close' | 'cancel' | void>) => {
     beforeClose = callback;

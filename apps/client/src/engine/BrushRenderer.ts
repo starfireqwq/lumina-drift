@@ -17,6 +17,7 @@ import {
   computeWetEdgeParams,
   evaluateColorDynamics,
   evaluateDynamicChannel,
+  nextStrokeVelocity,
   evaluateStrokeTaper,
   getSelectionMaskFactor,
   isStrokeTaperActive,
@@ -128,6 +129,10 @@ function createStrokeState() {
     strokeRandS: Math.random(),
     strokeRandL: Math.random(),
     strokeRandMix: Math.random(),
+    /** B2: smoothed stroke speed for color dynamics, read from how far each batch of dabs travels */
+    velocity: 0,
+    velocityBatchAt: 0,
+    velocityBatchDistance: 0,
     reservoirColor: null as RgbColor | null,
     smudgeSampled: false,
     mixerTileCache: new Map<string, Uint8Array | null>(),
@@ -849,6 +854,15 @@ export class BrushRenderer {
     const chargeDepletion = localPaint ? Math.max(0, Math.min(1, props.chargeDepletion ?? 0)) : 0;
     const colorDynamics = props.colorDynamics;
     const hasColorDynamics = localPaint && hasActiveColorDynamics(colorDynamics, props);
+    if (hasColorDynamics) {
+      const now = performance.now();
+      if (stroke.velocityBatchAt > 0 && now > stroke.velocityBatchAt) {
+        const travelled = stroke.strokeDistancePx - stroke.velocityBatchDistance;
+        stroke.velocity = nextStrokeVelocity(stroke.velocity, travelled / (now - stroke.velocityBatchAt), props.dynamics?.velocityResponse);
+      }
+      stroke.velocityBatchAt = now;
+      stroke.velocityBatchDistance = stroke.strokeDistancePx;
+    }
     const gradientLength = Math.max(50, Math.min(4000, colorDynamics?.gradientLength ?? 400));
     const wetEdges = localPaint && Boolean(props.wetEdges);
     const roundness = engine ? Math.max(0.1, Math.min(1, props.roundness ?? 1)) : 1;
@@ -1022,6 +1036,8 @@ export class BrushRenderer {
         randS: Math.random(),
         randL: Math.random(),
         randMix: Math.random(),
+        randFgBg: Math.random(),
+        velocity: stroke.velocity,
         strokeRandH: stroke.strokeRandH,
         strokeRandS: stroke.strokeRandS,
         strokeRandL: stroke.strokeRandL,
