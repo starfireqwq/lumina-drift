@@ -33,7 +33,7 @@
 | **Phase 0** | **P0 收尾** | 清理 `apps/client/release/` 舊版殘留、公開文件與 GitHub Releases 去比擬改寫、修正 `deploy-web-portal.yml`、補齊 Repo Homepage URL 與 `.clip` 樣本結構探勘 | `v1.6.1` | `已完成` | `3ab277f`、`08e735f`、`dc5d3a2` |
 | **Phase 1** | **P0 互通** | `.psd` 圖層／資料夾標籤色（`sheetColor`）＋ `.kra` 標籤色（`colorlabel`）與動畫（`<animation>` + `*.keyframes.xml`）完整雙向讀寫 | `v1.6.1` | `已完成` | `3eb74ec`、`76d5156`（26/26 單元測試＋全區 build＋server test 全通過） |
 | **Phase 2** | **P0 核心** | 原生 `.clip` 專案與動畫匯入器（`CSFCHUNK` + `CHNKSQLi` + `CHNKExta`）：圖層樹、一般／動畫資料夾、資料夾與圖層標籤色、圖層著色、蒙版、3D 圖層自動轉點陣、時間軸賽璐珞與 Hold | `v1.6.1` | `已完成` | `5f0733f`、`b2b4d04`、`73b30a5`（合成測試 19/19 ＋ 互通測試 26/26 ＝ 45/45 全過＋兩份真實樣本實測＋全區 build＋server test 全通過） |
-| **Phase 3** | **P1 向量** | `.clip` 向量圖層（`VectorObjectList.VectorData`）轉為 Lumina Drift 原生可編輯 `VectorStroke[]`（含安全回退快取點陣雙保險） | `v1.6.1` | `待啟動` | 支援節點編輯、捏拉、改線寬與向量橡皮擦 |
+| **Phase 3** | **P1 向量** | `.clip` 向量圖層（`VectorObjectList.VectorData`）轉為 Lumina Drift 原生可編輯 `VectorStroke[]`（含安全回退快取點陣雙保險） | `v1.6.1` | `已完成` | `ccf778a`、`454b531`（合成測試 23/23 ＋ 互通測試 26/26 ＝ 49/49 全過＋真實樣本核對＋全區 build＋server test 全通過） |
 | **Phase 4** | **P1 雙向遷移** | 標準 `.xdts` 動畫律表雙向匯入／匯出、動畫互通匯出包（回傳外部動畫軟體）、批次專案遷移精靈（`.clip` / `.kra` → `.lumina`）、四語系與 `v1.6.1` 全平台回歸發布 | `v1.6.1` | `待啟動` | 含真實樣本隔離式 Electron 驗收 |
 
 ---
@@ -103,11 +103,11 @@
 ### Phase 3（P1 向量）：`.clip` 向量圖層轉為可編輯 `VectorStroke[]`
 
 #### 任務清單
-- [ ] **3.1 `VectorObjectList.VectorData` 貝茲筆畫解析與轉換**
+- [x] **3.1 `VectorObjectList.VectorData` 貝茲筆畫解析與轉換**（已完成：`ccf778a` 新增純潔淨室 `clipVectorDecoder.ts` 並接入 `clipProjectImporter.ts`，支援外部 `CHNKExta` 與內聯 Big-Endian 向量筆畫解析、錨點／控制柄與顯式切線方向對齊、逐點筆壓寬度與 `widthScale`、顏色、透明度、閉合旗標與零錨點略過、尺規向量隔離，以及 `CanvasUnit` 物理單位換算；建立 `layerType: 'vector'` 並填入 `vectorStrokes[layerId]`）
   - 新增 `clipVectorDecoder.ts`：解析 `.clip` 向量圖層的 `VectorObjectList` 與對應 `CHNKExta` 二進位資料（錨點、控制柄、逐點筆壓寬度、筆畫顏色、透明度、閉合旗標），轉換為 Lumina Drift 原生 `VectorStroke[]`（[VectorEngine.ts](../apps/client/src/engine/VectorEngine.ts)）。
-- [ ] **3.2 雙保險點陣快取回退機制**
+- [x] **3.2 雙保險點陣快取回退機制**（已完成：`ccf778a` 實作 `isBrushStyleUnsupportedForVector` 與加密／特殊向量特性檢查，涵蓋 `PatternStyle` 自訂筆尖、`TexturePattern`/`TextureFlag` 材質紋理、`UseWaterColor`/`WaterEdgeFlag` 水彩、`SprayFlag`/`FixedSpray` 散布噴槍、`BlurKind`/`BlurBase` 模糊、`CompositeMode > 0` 非一般混合／擦除筆刷、漫畫對白框／向量填色、`BrushStyleReadProtect070` 加密保護與破損／缺漏二進位資料；無法完整解析時自動安全回退讀取 `LayerRenderMipmap`（`ThisScale = 100` 優先／最高可用 Mipmap）轉點陣圖層並於 `clipImportSummary.rasterizedFallback` 標註，無快取則安全記入 `skipped` 不報錯）
   - 若遇到含不支援特殊筆尖紋理／筆刷效果或無法解析之向量資料，自動回退讀取該層 `LayerRenderMipmap`（`ThisScale = 100`）轉點陣圖層，確保畫面零遺失、不報錯，並於匯入摘要標註。
-- [ ] **3.3 Phase 3 測試與編輯回歸**
+- [x] **3.3 Phase 3 測試與編輯回歸**（已完成：`454b531` 擴充 `clip-project-import.test.mts` 新增 4 大組合成測試（23/23 全過，連同 `external-project-import.test.mts` 26/26 合計 49/49 全過），覆蓋節點編輯 `moveVectorAnchor`、捏拉 `pinchVectorStroke`、改線寬 `adjustVectorStrokeWidth`、自動接線 `connectVectorStrokes`、向量橡皮擦 `hitTestVectorStroke`／`eraseStrokePartial`／`eraseStrokeToIntersection`、`.lumina` `packProject`/`unpackProject` 無損 round-trip 與全部 100%／50% 快取回退及無快取略過情境；並通過 `pnpm -r build`、Electron `tsc --noEmit`、`ui-logic.check.ts`、`i18n-coverage.check.ts`（3,658 keys × 4 語系）與 `pnpm --filter @atelier/server test`）
   - 驗證匯入後的向量圖層可直接使用節點編輯、捏拉、調整線寬、自動接線與向量橡皮擦，且儲存為 `.lumina` 再重開無損。
 
 ---
@@ -141,3 +141,6 @@
   - **2.1～2.3 核心解析與匯入（`5f0733f`）**：純潔淨室自研新增 `clipContainer.ts`（`CSFCHUNK` / `CHNKExta` 零拷貝延遲索引）、`clipTileDecoder.ts`（`Offscreen.Attribute` + `BlockDataBeginChunk` 串流瓦片解碼，支援 5B 雙平面 BGRA+Alpha 過濾橡皮擦殘留、4B BGRA、2B 灰階+Alpha、1B 蒙版單通道與偏移縮放，並接入 `projectIoWorkerCore.ts` / `projectIoWorkerClient.ts`）、`clipTimelineDecoder.ts`（`cmt 0100binc` / `cmt 0110binc` 節點樹解碼，`ActionNodeClip` `TimeClip`/`MotionClip` 換算與 `ImageCelName` `FCurve` 還原賽璐珞、Hold、空白格、重複引用與片段區間）及 `clipProjectImporter.ts`（復用 `@atelier/shared` `SqliteReader` 還原圖層樹、紙張層、一般／動畫資料夾、標籤色、圖層著色、混合模式、蒙版與 3D 圖層 `LayerRenderMipmap` 轉點陣／無快取安全佔位）。
   - **2.4 統一開啟入口與四語系提示（`b2b4d04`）**：接入 `projectFileFormat.ts`、`ExternalProjectImporter.ts`（含 `CSFCHUNK` magic-byte fallback）、`App.tsx`（拖曳／選單／`Ctrl+O`／`AtelierModal` 四語系摘要通知）、Electron `main.ts` 與 Android `ProjectFiles.java`，四語系同步補齊並維持商標中立標示。
   - **2.5 驗收結果（`73b30a5`）**：純合成單元測試 `clip-project-import.test.mts` 19/19 ＋ `external-project-import.test.mts` 26/26 ＝ 45/45 全過；真實樣本實測 `被打動畫.clip`（1920×1080、70 層、5 動畫資料夾、24 FPS / 240 幀、1,034 LZ4 瓦片）與 `分鏡第一段.clip`（1756×1240、92 層、8 動畫資料夾含 3 段片段區間與重複引用、66 層色標、640 LZ4 瓦片、3 層無快取 3D 層安全佔位與精簡摘要）全數通過；`pnpm -r build`、Electron `tsc --noEmit`、`ui-logic.check.ts`、`i18n-coverage.check.ts`（3,658 keys × 4 語系）、`pnpm --filter @atelier/server test` 全數 0 錯誤通過，準備進入 **Phase 3（`.clip` 向量圖層轉可編輯 `VectorStroke[]`）**。
+- **2026-12-07（Phase 3 完成：3.1～3.3 `.clip` 向量圖層轉可編輯 `VectorStroke[]` 與雙保險快取回退落地與驗收）**：
+  - **3.1 & 3.2 向量解析與雙保險回退（`ccf778a`）**：純潔淨室自研新增 `clipVectorDecoder.ts` 並接入 `clipProjectImporter.ts`，支援外部 `CHNKExta` 與內聯 Big-Endian `VectorObjectList.VectorData` 筆畫解析（錨點、Catmull-Rom 與顯式切線自動對齊控制柄、逐點筆壓寬度與 `widthScale`、顏色、透明度、閉合迴路尾點對齊、零錨點略過、尺規向量排除）及 `CanvasUnit` 物理單位換算；針對自訂筆尖、材質紋理、水彩、散布噴槍、模糊、非一般混合／擦除筆刷（如實測 `CompositeMode = 27`）、向量填色／對白框、加密保護旗標與破損資料，自動安全回退讀取 `LayerRenderMipmap`（`ThisScale = 100` 優先或最高可用 Mipmap）轉點陣並標註於 `clipImportSummary.rasterizedFallback`（無快取則記入 `skipped`）。
+  - **3.3 測試與驗收結果（`454b531`）**：擴充 `clip-project-import.test.mts` 至 23/23（連同 `external-project-import.test.mts` 26/26 合計 49/49 全過），覆蓋節點編輯／捏拉／改線寬／自動接線／三模式向量橡皮擦、`.lumina` 存檔重開無損 round-trip 與全情境 100%／50% 快取回退；並唯讀實測本機真實樣本 `海報_0.clip`（21×29.7 cm @ 600 DPI → 4961×7016、25 條原始向量筆畫與 `CompositeMode = 27` 安全回退／無快取略過）；`pnpm -r build`、Electron `tsc --noEmit`、`ui-logic.check.ts`、`i18n-coverage.check.ts`（3,658 keys × 4 語系）、`pnpm --filter @atelier/server test` 全數 0 錯誤通過，準備進入 **Phase 4（`.xdts` 雙向律表、動畫互通匯出包、批次遷移精靈與 `v1.6.1` 全平台回歸發布）**。
