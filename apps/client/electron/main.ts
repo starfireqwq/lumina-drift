@@ -935,10 +935,11 @@ ipcMain.handle(
   async (event): Promise<{ opened: boolean; filePath?: string; data?: Uint8Array }> => {
     if (!isAuthorizedMainSender(event)) return { opened: false };
     const result = await dialog.showOpenDialog(mainWindow!, {
-      title: '開啟專案 (.lumina / .psd / .kra / .clip)',
+      title: '開啟專案 (.lumina / .psd / .kra / .clip / XDTS .zip)',
       properties: ['openFile'],
       filters: [
-        { name: '支援的繪圖專案 (.lumina, .psd, .kra, .clip)', extensions: ['lumina', 'psd', 'kra', 'clip'] },
+        { name: '支援的繪圖專案與動畫互通包', extensions: ['lumina', 'psd', 'kra', 'clip', 'zip'] },
+        { name: 'XDTS 動畫互通包 (.zip)', extensions: ['zip'] },
         { name: 'Lumina Drift Project (.lumina)', extensions: ['lumina'] },
         { name: 'Adobe Photoshop (.psd)', extensions: ['psd'] },
         { name: 'Krita Document (.kra)', extensions: ['kra'] },

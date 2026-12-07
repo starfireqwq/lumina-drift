@@ -56,6 +56,13 @@ import {
   type SequenceNamingOptions,
 } from './animationExport';
 import {
+  buildAnimationInteropBundleZip,
+  type AnimationInteropBundleOptions,
+  type AnimationInteropBundleResult,
+  type AnimationInteropCelPayload,
+} from './animationInteropBundle';
+import type { AnimationCelExportItem } from '../components/AnimationTimelineBar';
+import {
   buildVideoRecorderCandidates,
   buildWebCodecsCandidates,
   computeFrameDurationUs,
@@ -1446,6 +1453,49 @@ export class ExportEngine {
       return { blob, fileCount: fileNames.length, fileNames };
     }
     return { fileCount: fileNames.length, fileNames };
+  }
+
+  public static async exportAnimationInteropBundle(opts: Pick<
+    AnimationInteropBundleOptions, 'tracks' | 'totalFrames' | 'fps' | 'assetMode' | 'projectName' | 'locale' | 'signal' | 'onProgress'
+  > & {
+    items: ReadonlyArray<AnimationCelExportItem>;
+    renderCel: (celId: string) => HTMLCanvasElement;
+    srcWidth: number;
+    srcHeight: number;
+    targetWidth: number;
+    targetHeight: number;
+    cropRegion?: ExportCropRect | null;
+    transparentBackground: boolean;
+  }): Promise<AnimationInteropBundleResult> {
+    if (opts.signal?.aborted) throw createAbortError();
+    const region = resolveExportRegion(opts.srcWidth, opts.srcHeight, opts.cropRegion);
+    const width = Math.max(1, Math.round(opts.targetWidth) || region.width);
+    const height = Math.max(1, Math.round(opts.targetHeight) || region.height);
+
+    return buildAnimationInteropBundleZip({
+      ...opts,
+      cels: opts.items,
+      width,
+      height,
+      loadCel: async (cel) => {
+        const rendered = opts.renderCel(cel.celId);
+        const canvas = cropAndScaleCanvas(rendered, region, width, height, opts.transparentBackground ? null : '#FFFFFF');
+        try {
+          const payload: AnimationInteropCelPayload = { width, height };
+          if (opts.assetMode !== 'png-cels') {
+            payload.rgba = canvas.getContext('2d')!.getImageData(0, 0, width, height).data;
+          }
+          if (opts.assetMode !== 'layered-psd') {
+            const blob = await this.canvasToBlob(canvas, 'image/png');
+            payload.pngBytes = new Uint8Array(await blob.arrayBuffer());
+          }
+          return payload;
+        } finally {
+          canvas.width = 0;
+          canvas.height = 0;
+        }
+      },
+    });
   }
 
   /**

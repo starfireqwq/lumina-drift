@@ -117,7 +117,7 @@
 #### 任務清單
 - [x] **4.1 標準 `.xdts`（OpenToonz 律表 JSON）雙向匯入／匯出**（已完成：新增 `xdtsCodec.ts`，實作標準 `.xdts` v5 雙向編解碼，支援多軌、Hold、`gapBefore`、空白格 `SYMBOL_NULL_CELL`、延續符號 `SYMBOL_TICK_1`/`2`/`HYPHEN`、重複引用與關鍵格 `OPTION_KEYFRAME`，並支援多圖層 `.psd`／賽璐珞影像序列／`.zip` 組合匯入與 `xdtsImportSummary`；`xdts-codec.test.mts` 10/10 全過、`@atelier/client` `tsc --noEmit` 0 錯誤）
   - 新增 `xdtsCodec.ts`：支援匯出目前時間軸為標準 `.xdts`，並支援「多圖層 `.psd`／賽璐珞資料夾 + `.xdts`」組合匯入重建動畫時間軸。
-- [ ] **4.2 動畫互通匯出包（Lumina Drift → 外部動畫軟體）**
+- [x] **4.2 動畫互通匯出包（Lumina Drift → 外部動畫軟體）**（已完成：新增 `animationInteropBundle.ts` 與 `ExportEngine.exportAnimationInteropBundle`，支援「多圖層 `.psd` + `.xdts`」、「分層 PNG 賽璐珞 + `.xdts`」與「兩者皆含」三模式打包及四語系商標中立 `README-import.txt`；於 `AnimationExportModal.tsx` 新增 `interop` 選項、於 `XSheetDrawer.tsx` 新增 `.xdts` 匯出按鈕、於 `ExternalProjectImporter.ts`/`App.tsx`/`electron/main.ts` 支援互通 `.zip` 自動識別與還原；`animation-interop-bundle.test.mts` 7/7 ＋ `xdts-codec.test.mts` 10/10 ＝ 17/17 全過、四語系 3,669 keys 100% 覆蓋、`ui-logic.check.ts` 與前端 `tsc` 全通過）
   - 於 [AnimationExportModal.tsx](../apps/client/src/components/AnimationExportModal.tsx) 新增「動畫互通匯出包（`.zip`）」選項：一鍵打包各動畫資料夾分層賽璐珞（PNG 序列／多圖層 `.psd`）＋ 對應 `.xdts` 律表與簡明匯入步驟，達成零侵權風險、跨版本穩定的雙端動畫互通。
 - [ ] **4.3 批次專案遷移工具（`.clip` / `.kra` → `.lumina`）**
   - 提供多檔批次轉檔入口（接入 `CanvasBusyLock` 進度與中止取消），讓繪師一次將大量舊動畫／插畫專案無損轉存為開放 `.lumina`。

@@ -117,6 +117,9 @@ export interface Translations {
     openProject: string;
     importCollaborativeProject: string;
     clipImportSummaryTitle: string;
+    xdtsImportSummaryTitle: string;
+    xdtsMissingCels: string;
+    xdtsWarnings: string;
     clipConverted3d: string;
     clipRasterizedFallback: string;
     clipSkippedItems: string;
@@ -1700,6 +1703,13 @@ export interface Translations {
     exportVideo: string;
     exportSequence: string;
     exportCels: string;
+    exportInteropBundle: string;
+    exportInteropAssetMode: string;
+    exportInteropLayeredPsd: string;
+    exportInteropPngCels: string;
+    exportInteropBoth: string;
+    exportInteropHint: string;
+    exportInteropTrackCount: string;
     exportOfflineEncoder: string;
     exportFallbackRecorder: string;
     exportVideoContainer: string;
@@ -3784,6 +3794,7 @@ export interface Translations {
     emptyTracks: string;
     renumberCels: string;
     exportCsv: string;
+    exportXdts: string;
     keyMark: string;
     inbetweenMark: string;
     clearMark: string;

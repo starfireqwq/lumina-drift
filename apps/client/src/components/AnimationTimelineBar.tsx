@@ -79,11 +79,13 @@ export interface AnimationCelExportItem {
   folderName: string;
   celId: string;
   celName: string;
+  paletteColor?: string | null;
 }
 
 export interface AnimationCelExportPlan {
   width: number;
   height: number;
+  projectName?: string;
   items: AnimationCelExportItem[];
   renderCel: (celId: string) => HTMLCanvasElement;
   done: () => void;

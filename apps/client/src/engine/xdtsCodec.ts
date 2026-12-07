@@ -13,6 +13,7 @@ export const XDTS_SYMBOL_NULL_CELL = 'SYMBOL_NULL_CELL';
 export const XDTS_SYMBOL_TICK_1 = 'SYMBOL_TICK_1';
 export const XDTS_SYMBOL_TICK_2 = 'SYMBOL_TICK_2';
 export const XDTS_SYMBOL_HYPHEN = 'SYMBOL_HYPHEN';
+export const XDTS_BUNDLE_FPS_COMMENT_PREFIX = 'Lumina Drift XDTS FPS=';
 
 const KEYFRAME_OPTION = 'OPTION_KEYFRAME';
 const MAGIC_PREFIX = /^exchangeDigitalTimeSheet\b/;
@@ -795,6 +796,7 @@ export async function importXdtsWithAssets(
     for (const image of imagesByTrack.get(trackName) ?? []) candidates.push(image);
     const folderMeta = { ...container?.meta, animation: { fps, length: duration } };
     const folder = makeLayer(track.name, 'group', null, folderMeta);
+    if (container) animatedContainers.set(container, folder);
     animationLayers.push(folder);
     const firstCels = new Map<string, string>();
     let end = 0;
@@ -821,7 +823,9 @@ export async function importXdtsWithAssets(
         let score = 0;
         for (const candidate of candidates) {
           if (candidate.kind === 'psd' ? movedCels.has(candidate.layer) : candidate.matched || candidate.unreadable) continue;
-          const candidateScore = matchCelNameCandidate(celName, candidate.name, track.name);
+          // Compare the image stem to the cel label, which can itself contain a dot.
+          const assetLabel = candidate.kind === 'psd' ? candidate.name : stripExtension(candidate.name);
+          const candidateScore = assetLabel === celName ? 6 : matchCelNameCandidate(celName, candidate.name, track.name);
           if (candidateScore <= score) continue;
           best = candidate;
           score = candidateScore;
@@ -831,7 +835,6 @@ export async function importXdtsWithAssets(
           celLayer = copyPsdTree(best.asset, best.layer, folder.id, animationLayers, { name: celName, meta: celMeta });
           movedCels.add(best.layer);
           best.asset.matched = true;
-          if (container) animatedContainers.set(container, folder);
           break;
         }
         const url = await celImageDataUrl(best, signal);
@@ -912,14 +915,24 @@ export async function importXdtsWithAssets(
   };
 }
 
-function isXdtsArchiveAsset(entry: JSZip.JSZipObject): boolean {
+function readInteropBundleFps(zip: JSZip): number | undefined {
+  // JSZip loads the archive comment onto the instance, but omits it from the instance type.
+  const comment = (zip as JSZip & { comment?: string | null }).comment;
+  return comment?.startsWith(XDTS_BUNDLE_FPS_COMMENT_PREFIX)
+    ? positiveInteger(Number(comment.slice(XDTS_BUNDLE_FPS_COMMENT_PREFIX.length)))
+    : undefined;
+}
+
+function isXdtsArchiveAsset(entry: JSZip.JSZipObject, isInteropBundle: boolean): boolean {
   const parts = entry.name.split(/[/\\]/);
   return !entry.dir && !parts.some(part => part.toUpperCase() === '__MACOSX') &&
-    !/^README/i.test(baseName(entry.name)) && !/\.(?:txt|md)$/i.test(entry.name);
+    !/\.(?:txt|md)$/i.test(entry.name) &&
+    (isInteropBundle || extension(entry.name) === 'xdts' || !/^README/i.test(baseName(entry.name)));
 }
 
 export function isXdtsZipArchive(zip: JSZip): boolean {
-  return Object.values(zip.files).some(entry => isXdtsArchiveAsset(entry) && extension(entry.name) === 'xdts');
+  const isInteropBundle = readInteropBundleFps(zip) !== undefined;
+  return Object.values(zip.files).some(entry => isXdtsArchiveAsset(entry, isInteropBundle) && extension(entry.name) === 'xdts');
 }
 
 export async function unpackXdtsArchiveZip(
@@ -931,7 +944,8 @@ export async function unpackXdtsArchiveZip(
   signal?.throwIfAborted();
   const { zip, budget } = await loadSafeZipArchive(data);
   signal?.throwIfAborted();
-  const entries = Object.values(zip.files).filter(isXdtsArchiveAsset);
+  const bundleFps = readInteropBundleFps(zip);
+  const entries = Object.values(zip.files).filter(entry => isXdtsArchiveAsset(entry, bundleFps !== undefined));
   const timeSheets = entries.filter(entry => extension(entry.name) === 'xdts');
   const archiveStem = stripExtension(baseName(fileName ?? '')).toLowerCase();
   const timeSheet = timeSheets.find(entry => stripExtension(baseName(entry.name)).toLowerCase() === archiveStem) ?? timeSheets[0];
@@ -948,5 +962,7 @@ export async function unpackXdtsArchiveZip(
       imageFiles.push({ name: baseName(entry.name), relativePath: entry.name, data: await budget.readUint8Array(entry) });
     }
   }
-  return importXdtsWithAssets({ ...opts, xdts, xdtsFileName: timeSheet.name, psdFiles, imageFiles }, signal);
+  return importXdtsWithAssets({
+    ...opts, fps: opts?.fps ?? bundleFps, xdts, xdtsFileName: timeSheet.name, psdFiles, imageFiles,
+  }, signal);
 }

@@ -901,7 +901,7 @@ export async function unpackKraProject(
 }
 
 /**
- * Auto-detects and unpacks `.lumina`, `.psd`, `.kra`, or `.clip` project files into `UnpackedLuminaProject`.
+ * Auto-detects Lumina, PSD, KRA, CLIP and XDTS ZIP projects and unpacks them into `UnpackedLuminaProject`.
  */
 export async function unpackSupportedProject(
   data: Blob | ArrayBuffer | Uint8Array,
@@ -924,6 +924,13 @@ export async function unpackSupportedProject(
       const { zip } = await loadSafeZipArchive(bytes);
       if (zip.file('maindoc.xml')) format = 'kra';
       else if (zip.file('project.json')) format = 'lumina';
+      else {
+        const { isXdtsZipArchive, unpackXdtsArchiveZip } = await import('./xdtsCodec');
+        if (isXdtsZipArchive(zip)) {
+          const { project } = await unpackXdtsArchiveZip(bytes, effectiveName, undefined, signal);
+          return { format: 'xdts-zip', project };
+        }
+      }
     }
   }
 

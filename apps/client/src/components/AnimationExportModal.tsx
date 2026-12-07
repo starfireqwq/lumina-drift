@@ -9,6 +9,7 @@ import {
   Layers,
   Loader2,
   Music,
+  Package,
   Plus,
   Sparkles,
   Trash2,
@@ -28,6 +29,7 @@ import { OverlayPresence } from './OverlayPresence';
 import { useI18n } from '../context/I18nContext';
 import { canvasBusyLock } from '../services/canvasBusyLock';
 import { formatTimecode, type AnimationTrack, type TimecodeMode } from '../engine/AnimationEngine';
+import type { AnimationInteropAssetMode } from '../engine/animationInteropBundle';
 import {
   renderMixedAudioTrack,
   type AudioAssetSummary,
@@ -64,7 +66,7 @@ import type {
   AnimationExportScope,
 } from './AnimationTimelineBar';
 
-export type AnimationExportMode = 'mp4' | 'gif' | 'apng' | 'spritesheet' | 'sequence' | 'cels';
+export type AnimationExportMode = 'mp4' | 'gif' | 'apng' | 'spritesheet' | 'sequence' | 'cels' | 'interop';
 
 interface DesktopExportFolderBridge {
   pickDirectory: (title?: string) => Promise<{ canceled: boolean; dirId?: string; dirPath?: string }>;
@@ -118,7 +120,7 @@ export const AnimationExportModal: React.FC<AnimationExportModalProps> = ({
   audioLayers = [],
   audioAssetSummaries = {},
 }) => {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const folderBridge = getDesktopExportFolder();
   const hasFolderBridge = Boolean(folderBridge);
   const webCodecsReady = useMemo(() => isWebCodecsVideoEncoderAvailable(), []);
@@ -166,6 +168,8 @@ export const AnimationExportModal: React.FC<AnimationExportModalProps> = ({
   const [celFormat, setCelFormat] = useState<CelExportFormat>('png');
   const [celTgaBpp, setCelTgaBpp] = useState<24 | 32>(24);
   const [celTransparent, setCelTransparent] = useState(true);
+  const [interopAssetMode, setInteropAssetMode] = useState<AnimationInteropAssetMode>('both');
+  const [interopTransparent, setInteropTransparent] = useState(true);
   const [binarizeEnabled, setBinarizeEnabled] = useState(false);
   const [binarizeBg, setBinarizeBg] = useState<'white' | 'transparent'>('white');
   const [lineRules, setLineRules] = useState<LineColorRule[]>(() => DEFAULT_LINE_COLOR_RULES.map((r) => ({ ...r })));
@@ -189,7 +193,8 @@ export const AnimationExportModal: React.FC<AnimationExportModalProps> = ({
   }, [open, activeFolderId, tracks, timelineLength, playbackRange, fps, timecodeMode, cameraFrameSize]);
 
   const activeTrack = tracks.find((tr) => tr.folderId === activeFolderId) ?? tracks[0];
-  const applyingCamera = Boolean(cameraFrameSize) && useCameraFrame && mode !== 'cels';
+  const isCelAssetExport = mode === 'cels' || mode === 'interop';
+  const applyingCamera = Boolean(cameraFrameSize) && useCameraFrame && !isCelAssetExport;
   const exportRegion = useMemo(
     () =>
       applyingCamera && cameraFrameSize
@@ -249,17 +254,14 @@ export const AnimationExportModal: React.FC<AnimationExportModalProps> = ({
     [firstSelectedTrack?.name, firstSelectedCel?.label, celNamingMode, celPrefix, celSuffix, celSeparator, celFormat]
   );
 
-  const selectedCelCount = useMemo(() => {
-    const picked = new Set(selectedFolderIds);
-    let count = 0;
-    for (const tr of tracks) {
-      if (!picked.has(tr.folderId)) continue;
-      for (const e of tr.entries) {
-        if (e.ref === undefined) count++;
-      }
-    }
-    return count;
-  }, [tracks, selectedFolderIds]);
+  const selectedTracks = useMemo(
+    () => tracks.filter(track => selectedFolderIds.includes(track.folderId)),
+    [tracks, selectedFolderIds],
+  );
+  const selectedCelCount = useMemo(
+    () => selectedTracks.reduce((count, track) => count + track.entries.filter(entry => entry.ref === undefined).length, 0),
+    [selectedTracks],
+  );
 
   const celFormatForcesWhite = celFormat === 'bmp' || (celFormat === 'tga' && celTgaBpp === 24);
   const busy = progressText !== null;
@@ -268,7 +270,7 @@ export const AnimationExportModal: React.FC<AnimationExportModalProps> = ({
     if (busy) return false;
     if (mode === 'mp4') return (webCodecsReady || canRecord) && resolvedRange.valid;
     if (mode === 'gif' || mode === 'apng' || mode === 'spritesheet' || mode === 'sequence') return resolvedRange.valid;
-    if (mode === 'cels') return Boolean(planCelExport) && selectedCelCount > 0;
+    if (isCelAssetExport) return Boolean(planCelExport) && selectedCelCount > 0;
     return false;
   })();
 
@@ -551,6 +553,43 @@ export const AnimationExportModal: React.FC<AnimationExportModalProps> = ({
         return;
       }
 
+      if (mode === 'interop') {
+        const plan = planCelExport?.({ folderIds: selectedFolderIds });
+        if (!plan || plan.items.length === 0) {
+          setStatusNotice({ kind: 'error', text: t.animation.exportNoCels });
+          return;
+        }
+        try {
+          const res = await ExportEngine.exportAnimationInteropBundle({
+            tracks: selectedTracks,
+            totalFrames: timelineLength,
+            fps,
+            items: plan.items,
+            renderCel: plan.renderCel,
+            srcWidth: plan.width,
+            srcHeight: plan.height,
+            targetWidth: scaledDims.width,
+            targetHeight: scaledDims.height,
+            cropRegion: cameraCropRect,
+            transparentBackground: interopTransparent,
+            assetMode: interopAssetMode,
+            projectName: plan.projectName,
+            locale: language,
+            signal: controller.signal,
+            onProgress: (cur, tot) => {
+              exportBusy.update({ progress: Math.round((cur / tot) * 100), detail: `${cur}/${tot}` });
+              setProgressText(t.animation.renderingFrame.replace('{current}', String(cur)).replace('{total}', String(tot)));
+            },
+          });
+          if (!res.blob) throw new Error('ZIP download is unavailable');
+          ExportEngine.downloadBlob(res.blob, res.fileName);
+          onClose();
+        } finally {
+          plan.done();
+        }
+        return;
+      }
+
       if (mode === 'cels') {
         if (!planCelExport) return;
         const writer = await ensureFolderWriter(celDestination);
@@ -649,10 +688,80 @@ export const AnimationExportModal: React.FC<AnimationExportModalProps> = ({
     { id: 'spritesheet', label: t.studioPlus.spriteSheet, hint: 'PNG + JSON', icon: <LayoutGrid className="h-3.5 w-3.5" /> },
     { id: 'sequence', label: t.animation.exportSequence, hint: 'PNG', icon: <Images className="h-3.5 w-3.5" /> },
     { id: 'cels', label: t.animation.exportCels, hint: 'PNG / TGA / BMP', icon: <Layers className="h-3.5 w-3.5" /> },
+    { id: 'interop', label: t.animation.exportInteropBundle, hint: 'PSD / PNG + XDTS', icon: <Package className="h-3.5 w-3.5" /> },
   ];
 
   const inputCls =
     'w-full min-w-0 rounded-lg border border-neutral-700 bg-neutral-900 px-2 py-1 text-xs text-neutral-100 outline-none focus:border-indigo-500 disabled:opacity-50';
+
+  const folderSelection = isCelAssetExport && (
+    <div className="space-y-1.5 rounded-xl border border-neutral-800 bg-neutral-900/40 p-2.5">
+      <div className="text-[11px] font-medium text-neutral-400">{t.animation.exportCelFolders}</div>
+      <div className="max-h-24 space-y-1 overflow-y-auto pr-1">
+        {tracks.map((tr) => {
+          const realCount = tr.entries.filter((e) => e.ref === undefined).length;
+          return (
+            <label
+              key={tr.folderId}
+              className="flex cursor-pointer items-center justify-between gap-2 rounded-lg border border-neutral-800/80 px-2 py-1 text-xs text-neutral-200 hover:bg-neutral-800/60"
+            >
+              <span className="flex min-w-0 items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={selectedFolderIds.includes(tr.folderId)}
+                  disabled={busy}
+                  onChange={() => toggleFolderSelection(tr.folderId)}
+                />
+                <span className="truncate">{tr.name}</span>
+              </span>
+              <span className="shrink-0 font-mono text-[10px] text-neutral-500">{realCount}</span>
+            </label>
+          );
+        })}
+      </div>
+    </div>
+  );
+  const sizeControls = (
+    <>
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-[11px] font-medium text-neutral-400">{t.animation.exportSize}</span>
+        <div className="flex gap-1">
+          {(['original', 'scale'] as const).map((sm) => (
+            <button
+              key={sm}
+              type="button"
+              disabled={busy}
+              onClick={() => setSizeMode(sm)}
+              className={`rounded-md border px-2 py-0.5 text-[11px] ${
+                sizeMode === sm
+                  ? 'border-indigo-500/80 bg-indigo-600/20 text-white'
+                  : 'border-neutral-800 text-neutral-400'
+              }`}
+            >
+              {sm === 'original' ? t.animation.exportSizeOriginal : t.animation.exportSizeScale}
+            </button>
+          ))}
+        </div>
+      </div>
+      {sizeMode === 'scale' && (
+        <div className="flex items-center gap-2">
+          <input
+            type="number"
+            min={10}
+            max={400}
+            value={scalePercent}
+            aria-label={t.animation.exportSizeScale}
+            onChange={(e) => setScalePercent(Math.max(10, Math.min(400, Number(e.target.value) || 100)))}
+            disabled={busy}
+            className={`${inputCls} w-20 font-mono`}
+          />
+          <span className="font-mono text-[11px] text-neutral-400">
+            % → {scaledDims.width}×{scaledDims.height}
+          </span>
+        </div>
+      )}
+    </>
+  );
 
   const modalNode = (
     <OverlayPresence open={open}>
@@ -667,12 +776,12 @@ export const AnimationExportModal: React.FC<AnimationExportModalProps> = ({
           <div className="flex w-full flex-wrap items-center justify-between gap-2">
             <span className="min-w-0 truncate text-[11px] text-neutral-400">
               {applyingCamera ? t.animation.exportRegionCamera : t.animation.exportRegionFull} ·{' '}
-              {mode === 'sequence' || mode === 'cels'
+              {mode === 'sequence' || isCelAssetExport
                 ? `${scaledDims.width}×${scaledDims.height}`
                 : `${exportRegion.width}×${exportRegion.height}`}
-              {mode === 'cels'
-                ? ` · ${selectedCelCount}`
-                : ` · ${resolvedRange.frameCount}f (${(resolvedRange.frameCount / Math.max(1, fps)).toFixed(1)}${t.common.seconds})`}
+              {mode === 'interop' && ` · ${t.animation.exportInteropTrackCount.replace('{count}', String(selectedTracks.length))} · ${timelineLength}f`}
+              {mode === 'cels' && ` · ${selectedCelCount}`}
+              {!isCelAssetExport && ` · ${resolvedRange.frameCount}f (${(resolvedRange.frameCount / Math.max(1, fps)).toFixed(1)}${t.common.seconds})`}
             </span>
             <div className="flex shrink-0 items-center gap-2">
               {busy ? (
@@ -708,7 +817,6 @@ export const AnimationExportModal: React.FC<AnimationExportModalProps> = ({
         <div className="space-y-3 overflow-x-hidden" data-testid="anim-export-modal">
           <div className="atelier-filter-refine !mx-0 !mt-0 !mb-1" data-on={busy ? 'true' : 'false'} />
 
-          {/* 4-mode selector with Lumina Drift light-sweep */}
           <div
             role="radiogroup"
             aria-label={t.animation.exportFormat}
@@ -882,7 +990,7 @@ export const AnimationExportModal: React.FC<AnimationExportModalProps> = ({
           })()}
 
           {/* Phase E1: Camera framing region toggle when a visible camera layer exists */}
-          {mode !== 'cels' && cameraFrameSize && (
+          {!isCelAssetExport && cameraFrameSize && (
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-sky-500/30 bg-sky-500/10 px-2.5 py-2">
               <span className="text-[11px] font-medium text-sky-200">
                 {t.animation.camera} ({cameraFrameSize.width}×{cameraFrameSize.height})
@@ -923,7 +1031,7 @@ export const AnimationExportModal: React.FC<AnimationExportModalProps> = ({
           )}
 
           {/* Timeline Scope & Range (shared by Video, GIF, Image Sequence) */}
-          {mode !== 'cels' && (
+          {!isCelAssetExport && (
             <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
               <div className="space-y-1.5 rounded-xl border border-neutral-800 bg-neutral-900/40 p-2.5">
                 <div className="text-[11px] font-medium text-neutral-400">{t.animation.exportContent}</div>
@@ -1157,42 +1265,7 @@ export const AnimationExportModal: React.FC<AnimationExportModalProps> = ({
                 </div>
 
                 <div className="space-y-2 rounded-xl border border-neutral-800 bg-neutral-900/40 p-2.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-[11px] font-medium text-neutral-400">{t.animation.exportSize}</span>
-                    <div className="flex gap-1">
-                      {(['original', 'scale'] as const).map((sm) => (
-                        <button
-                          key={sm}
-                          type="button"
-                          disabled={busy}
-                          onClick={() => setSizeMode(sm)}
-                          className={`rounded-md border px-2 py-0.5 text-[11px] ${
-                            sizeMode === sm
-                              ? 'border-indigo-500/80 bg-indigo-600/20 text-white'
-                              : 'border-neutral-800 text-neutral-400'
-                          }`}
-                        >
-                          {sm === 'original' ? t.animation.exportSizeOriginal : t.animation.exportSizeScale}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                  {sizeMode === 'scale' && (
-                    <div className="flex items-center gap-2">
-                      <input
-                        type="number"
-                        min={10}
-                        max={400}
-                        value={scalePercent}
-                        onChange={(e) => setScalePercent(Math.max(10, Math.min(400, Number(e.target.value) || 100)))}
-                        disabled={busy}
-                        className={`${inputCls} w-20 font-mono`}
-                      />
-                      <span className="font-mono text-[11px] text-neutral-400">
-                        % → {scaledDims.width}×{scaledDims.height}
-                      </span>
-                    </div>
-                  )}
+                  {sizeControls}
                   <label className="flex items-center gap-2 pt-0.5 text-xs text-neutral-200">
                     <input
                       type="checkbox"
@@ -1205,6 +1278,55 @@ export const AnimationExportModal: React.FC<AnimationExportModalProps> = ({
                   </label>
                 </div>
               </div>
+            </div>
+          )}
+
+          {mode === 'interop' && (
+            <div className="space-y-2.5">
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                {folderSelection}
+                <div className="space-y-2 rounded-xl border border-neutral-800 bg-neutral-900/40 p-2.5">
+                  <div className="text-[11px] font-medium text-neutral-400">{t.animation.exportInteropAssetMode}</div>
+                  <div className="flex flex-wrap gap-1" role="group" aria-label={t.animation.exportInteropAssetMode}>
+                    {([
+                      ['layered-psd', t.animation.exportInteropLayeredPsd],
+                      ['png-cels', t.animation.exportInteropPngCels],
+                      ['both', t.animation.exportInteropBoth],
+                    ] as const).map(([id, label]) => (
+                      <button
+                        key={id}
+                        type="button"
+                        data-testid={`anim-interop-asset-${id}`}
+                        disabled={busy}
+                        aria-pressed={interopAssetMode === id}
+                        onClick={() => setInteropAssetMode(id)}
+                        className={`rounded-lg border px-2 py-1 text-xs ${
+                          interopAssetMode === id
+                            ? 'border-indigo-500/80 bg-indigo-600/20 text-white'
+                            : 'border-neutral-800 text-neutral-400 hover:bg-neutral-800'
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                  <label className="flex items-center gap-2 text-xs text-neutral-200">
+                    <input
+                      type="checkbox"
+                      checked={interopTransparent}
+                      disabled={busy}
+                      onChange={(e) => setInteropTransparent(e.target.checked)}
+                    />
+                    <span>{t.animation.exportTransparentBg}</span>
+                  </label>
+                </div>
+              </div>
+              <div className="space-y-2 rounded-xl border border-neutral-800 bg-neutral-900/40 p-2.5">
+                {sizeControls}
+              </div>
+              <p className="rounded-xl border border-neutral-800 bg-neutral-900/40 px-3 py-2 text-xs text-neutral-300">
+                {t.animation.exportInteropHint}
+              </p>
             </div>
           )}
 
@@ -1236,32 +1358,7 @@ export const AnimationExportModal: React.FC<AnimationExportModalProps> = ({
 
               {/* Animation folder selection + format */}
               <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                <div className="space-y-1.5 rounded-xl border border-neutral-800 bg-neutral-900/40 p-2.5">
-                  <div className="text-[11px] font-medium text-neutral-400">{t.animation.exportCelFolders}</div>
-                  <div className="max-h-24 space-y-1 overflow-y-auto pr-1">
-                    {tracks.map((tr) => {
-                      const realCount = tr.entries.filter((e) => e.ref === undefined).length;
-                      const checked = selectedFolderIds.includes(tr.folderId);
-                      return (
-                        <label
-                          key={tr.folderId}
-                          className="flex cursor-pointer items-center justify-between gap-2 rounded-lg border border-neutral-800/80 px-2 py-1 text-xs text-neutral-200 hover:bg-neutral-800/60"
-                        >
-                          <span className="flex min-w-0 items-center gap-2">
-                            <input
-                              type="checkbox"
-                              checked={checked}
-                              disabled={busy}
-                              onChange={() => toggleFolderSelection(tr.folderId)}
-                            />
-                            <span className="truncate">{tr.name}</span>
-                          </span>
-                          <span className="shrink-0 font-mono text-[10px] text-neutral-500">{realCount}</span>
-                        </label>
-                      );
-                    })}
-                  </div>
-                </div>
+                {folderSelection}
 
                 <div className="space-y-2 rounded-xl border border-neutral-800 bg-neutral-900/40 p-2.5">
                   <div className="text-[11px] font-medium text-neutral-400">{t.animation.exportCelFormat}</div>

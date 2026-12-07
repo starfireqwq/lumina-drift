@@ -4,7 +4,7 @@ export function detectProjectSaveFormat(filePath?: string | null): ProjectSaveFo
   return filePath && /\.psd$/i.test(filePath) ? 'psd' : 'lumina';
 }
 
-export type SupportedProjectFormat = 'lumina' | 'psd' | 'kra' | 'clip';
+export type SupportedProjectFormat = 'lumina' | 'psd' | 'kra' | 'clip' | 'xdts-zip';
 
 export const PROJECT_FILE_EXT_RE = /\.(lumina|psd|kra|clip)$/i;
 

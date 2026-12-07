@@ -13,6 +13,8 @@ import {
   buildXSheetRows,
 } from '../engine/AnimationEngine';
 import { triggerBlobDownload } from '../engine/storyboardExport';
+import { sanitizeFileNameSegment } from '../engine/animationExport';
+import { exportTracksToXdts } from '../engine/xdtsCodec';
 
 export interface XSheetDrawerProps {
   open: boolean;
@@ -90,6 +92,13 @@ export const XSheetDrawer: React.FC<XSheetDrawerProps> = ({
     triggerBlobDownload(new Blob([csv], { type: 'text/csv;charset=utf-8' }), `${safeBase}-xsheet.csv`);
   };
 
+  const handleExportXdts = () => {
+    const name = canvasTitle?.trim() || 'xsheet';
+    const safeBase = sanitizeFileNameSegment(name) || 'xsheet';
+    const xdts = exportTracksToXdts(tracks, effectiveTotal, { name });
+    triggerBlobDownload(new Blob([xdts], { type: 'application/json;charset=utf-8' }), `${safeBase}.xdts`);
+  };
+
   const cycleMark = (entryId: string, current?: CelMark) => {
     if (!editableEntryIds.has(entryId)) return;
     const next: CelMark | null = !current ? 'key' : current === 'key' ? 'inbetween' : null;
@@ -133,6 +142,17 @@ export const XSheetDrawer: React.FC<XSheetDrawerProps> = ({
           >
             <Download className="h-3 w-3" />
             <span className="hidden sm:inline">CSV</span>
+          </button>
+          <button
+            type="button"
+            data-testid="xsheet-export-xdts-btn"
+            onClick={handleExportXdts}
+            disabled={tracks.length === 0}
+            title={xs.exportXdts}
+            className="atelier-btn !h-7 gap-1 px-2 text-[11px] disabled:opacity-40"
+          >
+            <Download className="h-3 w-3" />
+            <span>XDTS</span>
           </button>
           <button
             type="button"

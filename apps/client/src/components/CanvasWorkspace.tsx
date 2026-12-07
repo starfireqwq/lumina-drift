@@ -7409,6 +7409,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
           folderName: folder.name,
           celId: cel.id,
           celName: cel.name,
+          paletteColor: cel.meta?.paletteColor,
         });
       }
     }
@@ -7418,6 +7419,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     return {
       width: canvas.width,
       height: canvas.height,
+      projectName: canvas.title,
       items,
       renderCel: (celId) => {
         const folderId = celFolderMap.get(celId);

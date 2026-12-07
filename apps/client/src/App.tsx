@@ -2044,7 +2044,13 @@ const AppContent: React.FC = () => {
         }
         const group = currentCanvas?.group;
         let lastProgressAt = 0;
-        const formatLabel = format === 'psd' ? 'PSD' : format === 'kra' ? 'KRA' : format === 'clip' ? 'CLIP (.clip)' : '流光專案';
+        const formatLabel = {
+          psd: 'PSD',
+          kra: 'KRA',
+          clip: 'CLIP (.clip)',
+          lumina: '流光專案',
+          'xdts-zip': `XDTS ${t.animation.exportInteropBundle}`,
+        }[format];
         const { LuminaProjectEngine } = await import('./engine/LuminaProjectEngine');
         const restored = await LuminaProjectEngine.restoreToCanvas(
           unpacked,
@@ -2110,8 +2116,26 @@ const AppContent: React.FC = () => {
           }
           void atelierAlert(lines.join('\n'), { title: t.navbar.clipImportSummaryTitle });
         }
+        const xdtsSummary = unpacked.xdtsImportSummary;
+        if (xdtsSummary && (xdtsSummary.missingCels.length || xdtsSummary.warnings.length)) {
+          const sections = [
+            [t.navbar.xdtsMissingCels, xdtsSummary.missingCels],
+            [t.navbar.xdtsWarnings, xdtsSummary.warnings],
+          ] as const;
+          const maxItemsPerSection = 8;
+          const lines = sections.flatMap(([title, items]) => {
+            if (!items.length) return [];
+            const remaining = items.length - maxItemsPerSection;
+            return [
+              title,
+              ...items.slice(0, maxItemsPerSection).map(item => `・${item}`),
+              ...(remaining > 0 ? [`… (+${remaining})`] : []),
+            ];
+          });
+          void atelierAlert(lines.join('\n'), { title: t.navbar.xdtsImportSummaryTitle });
+        }
       } catch (err: any) {
-        void atelierAlert(err?.message || '無法開啟專案檔（支援 .lumina / .psd / .kra / .clip）', { tone: 'danger' });
+        void atelierAlert(err?.message || '無法開啟專案檔（支援 .lumina / .psd / .kra / .clip / XDTS .zip）', { tone: 'danger' });
       } finally {
         openBusy.release();
         importingLumina.current = false;
@@ -2155,7 +2179,7 @@ const AppContent: React.FC = () => {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
 
-  // Drag & drop .lumina / .psd / .kra file anywhere in window + Electron file association open handler
+  // Project drag and drop and Electron file associations
   const loadLuminaRef = useRef(handleLoadLuminaData);
   loadLuminaRef.current = handleLoadLuminaData;
   useEffect(() => {
@@ -2179,7 +2203,8 @@ const AppContent: React.FC = () => {
         return;
       }
       const files = Array.from(e.dataTransfer?.files ?? []);
-      const projectFile = files.find((f) => isSupportedProjectFileName(f.name));
+      const projectFile = files.find((f) => isSupportedProjectFileName(f.name))
+        ?? files.find((f) => /\.zip$/i.test(f.name));
       if (!projectFile) return;
       e.preventDefault();
       e.stopPropagation();
@@ -2252,7 +2277,7 @@ const AppContent: React.FC = () => {
         <input
           ref={luminaInputRef}
           type="file"
-          accept=".lumina,.psd,.kra,.clip"
+          accept=".lumina,.psd,.kra,.clip,.zip"
           hidden
           onChange={(e) => {
             const file = e.target.files?.[0];
@@ -2321,7 +2346,7 @@ const AppContent: React.FC = () => {
       <input
         ref={luminaInputRef}
         type="file"
-        accept=".lumina,.psd,.kra,.clip"
+        accept=".lumina,.psd,.kra,.clip,.zip"
         hidden
         onChange={(e) => {
           const file = e.target.files?.[0];
