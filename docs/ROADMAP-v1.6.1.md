@@ -34,7 +34,7 @@
 | **Phase 1** | **P0 互通** | `.psd` 圖層／資料夾標籤色（`sheetColor`）＋ `.kra` 標籤色（`colorlabel`）與動畫（`<animation>` + `*.keyframes.xml`）完整雙向讀寫 | `v1.6.1` | `已完成` | `3eb74ec`、`76d5156`（26/26 單元測試＋全區 build＋server test 全通過） |
 | **Phase 2** | **P0 核心** | 原生 `.clip` 專案與動畫匯入器（`CSFCHUNK` + `CHNKSQLi` + `CHNKExta`）：圖層樹、一般／動畫資料夾、資料夾與圖層標籤色、圖層著色、蒙版、3D 圖層自動轉點陣、時間軸賽璐珞與 Hold | `v1.6.1` | `已完成` | `5f0733f`、`b2b4d04`、`73b30a5`（合成測試 19/19 ＋ 互通測試 26/26 ＝ 45/45 全過＋兩份真實樣本實測＋全區 build＋server test 全通過） |
 | **Phase 3** | **P1 向量** | `.clip` 向量圖層（`VectorObjectList.VectorData`）轉為 Lumina Drift 原生可編輯 `VectorStroke[]`（含安全回退快取點陣雙保險） | `v1.6.1` | `已完成` | `ccf778a`、`454b531`（合成測試 23/23 ＋ 互通測試 26/26 ＝ 49/49 全過＋真實樣本核對＋全區 build＋server test 全通過） |
-| **Phase 4** | **P1 雙向遷移** | 標準 `.xdts` 動畫律表雙向匯入／匯出、動畫互通匯出包（回傳外部動畫軟體）、批次專案遷移精靈（`.clip` / `.kra` → `.lumina`）、四語系與 `v1.6.1` 全平台回歸發布 | `v1.6.1` | `已完成` | `93512db`、`dd9467d`、`8ff1c37`＋4.4 驗收（461/461 單元測試＋四語系 3,706 keys＋隔離式 Electron 煙霧測試 0 errors＋全區 build＋Electron build＋server test 全通過） |
+| **Phase 4** | **P1 雙向遷移** | 標準 `.xdts` 動畫律表雙向匯入／匯出、動畫互通匯出包（回傳外部動畫軟體）、批次專案遷移精靈（`.clip` / `.kra` → `.lumina`）、四語系與 `v1.6.1` 全平台回歸發布 | `v1.6.1` | `已完成` | `93512db`、`dd9467d`、`8ff1c37`、`52be604`、`9bf0df9`、`35b4298`（461/461 單元測試＋四語系 3,706 keys＋隔離式 Electron 煙霧測試 0 errors＋GitHub Release `v1.6.1` Latest 6/6 全平台資產就緒） |
 
 ---
 
@@ -148,4 +148,14 @@
   - **4.1 `.xdts` 雙向編解碼與組合匯入（`93512db`）**：新增 `xdtsCodec.ts` 與 `xdts-codec.test.mts`（10/10 全過），支援標準 `.xdts` v5 雙向編解碼（多軌、Hold、`gapBefore`、空白格 `SYMBOL_NULL_CELL`、延續符號、重複引用與關鍵格）以及多圖層 `.psd`／賽璐珞影像序列／`.zip` 組合匯入重建動畫資料夾與時間軸。
   - **4.2 動畫互通匯出包（`dd9467d`）**：新增 `animationInteropBundle.ts` 與 `animation-interop-bundle.test.mts`（7/7 全過），於 `AnimationExportModal.tsx` 新增 `interop` 模式（支援多圖層 `.psd`／分層 PNG 賽璐珞／兩者皆含 ＋ `.xdts` ＋ 四語系商標中立 `README-import.txt`），於 `XSheetDrawer.tsx` 新增 `.xdts` 一鍵匯出，並於 `ExternalProjectImporter.ts`／`App.tsx`／`electron/main.ts` 支援互通 `.zip` 自動識別回讀。
   - **4.3 批次專案遷移精靈（`8ff1c37`）**：新增 `batchProjectMigrator.ts`、`BatchMigrateModal.tsx` 與 `batch-project-migrator.test.mts`（7/7 全過），掛載於 `TopNavbar.tsx` 檔案選單並整合 `CanvasBusyLock`（`batchMigrate` 進度與即時中止），支援 `.clip`／`.kra` 多檔拖放選取、Electron 資料夾／網頁 ZIP 輸出、同名自動去重、單檔錯誤隔離及逐檔成功／含回退／略過／失敗／已取消摘要報告。
-  - **4.4 驗收與發布準備**：全倉 58 份客戶端單元測試 **461/461** 全過（含 v1.6.1 專項 73/73）、四語系覆蓋率檢查 **3,706 keys × 4 語系** 100% 通過、`ui-logic.check.ts` 全過、`pnpm -r build` 與 `pnpm --filter @atelier/client build:electron` 0 錯誤通過、`pnpm --filter @atelier/server test` 全過；隔離式 Electron 煙霧測試 `apps/client/scripts/v161-cross-app-animation-electron-smoke.check.cjs` 5 大端對端場景全通過（`0 console errors, 0 page errors`）；已更新 `docs/CHANGELOG.md` 與四語系 `docs/RELEASE-NOTES-v1.6.1.md`，完成 `v1.6.1` 全功能開發與發布準備。
+  - **4.4 驗收與發布準備**：全倉 58 份客戶端單元測試 **461/461** 全過（含 v1.6.1 專項 73/73）、四語系覆蓋率檢查 **3,706 keys × 4 語系** 100% 通過、`ui-logic.check.ts` 全過、`pnpm -r build` 與 `pnpm --filter @atelier/client build:electron` 0 錯誤通過、`pnpm --filter @atelier/server test` 全過；隔離式 Electron 煙霧測試 `apps/client/scripts/v161-cross-app-animation-electron-smoke.check.cjs` 5 大端對端場景全通過（`0 console errors, 0 page errors`）；已更新 `docs/CHANGELOG.md` 與四語系 `docs/RELEASE-NOTES-v1.6.1.md`，完成 `v1.6.1` 全功能開發與發布準備（commits `52be604`、`9bf0df9`）。
+- **2026-12-08（`v1.6.1` 正式升版發布與發布後收尾）**：
+  - **正式升版與 CI/CD 綠燈**：正式升版 commit `35b4298`（`chore(release): bump workspace and runtime versions to 1.6.1 and sync READMEs`）已推送至 `origin/main` 與 tag `v1.6.1`；GitHub Actions `Deploy Static Web Portal (GitHub Pages)`（run `47868486771`，1m0s）與 `macOS packages`（run `47868481680`，7m47s）皆為 `completed / success`。
+  - **GitHub Release（Latest）**：[Lumina Drift Paint 1.6.1 (`v1.6.1`)](https://github.com/starfireqwq/lumina-drift/releases/tag/v1.6.1) 已公開並標記為 **Latest**（`publishedAt: 2026-12-07T16:44:16Z`），全平台 **6/6** 資產全數上傳就緒（`state: uploaded`）：
+    1. `Lumina-Drift-Paint-Setup-1.6.1.exe`（Windows 安裝版，140,238,268 bytes / 133.74 MB）— `uploaded`
+    2. `Lumina-Drift-Paint-Portable-1.6.1.exe`（Windows 免安裝版，127,859,032 bytes / 121.94 MB）— `uploaded`
+    3. `Lumina-Drift-Paint-Mac-1.6.1-arm64.pkg`（macOS Apple Silicon，148,037,813 bytes / 141.18 MB）— `uploaded`
+    4. `Lumina-Drift-Paint-Mac-1.6.1-x64.pkg`（macOS Intel x64，156,104,958 bytes / 148.87 MB）— `uploaded`
+    5. `Lumina-Drift-Paint-Android-1.6.1.apk`（Android APK，3,218,831 bytes / 3.07 MB）— `uploaded`
+    6. `Lumina-Drift-Paint-Web-1.6.1.zip`（Web 靜態包，6,904,130 bytes / 6.58 MB）— `uploaded`
+  - **發布後本機清理**：已清除本機 `apps/client/release/` 內 `v1.6.0` 舊版打包殘留 5 項（`1.6.0/`、`Lumina-Drift-Paint-Portable-1.6.0.exe`、`Lumina-Drift-Paint-Setup-1.6.0.exe`、`Lumina-Drift-Paint-Setup-1.6.0.exe.blockmap`、`Lumina-Drift-Paint-Web-1.6.0.zip`），共釋放 **265.33 MB（278,219,517 bytes）**，保留 `1.6.1` 全平台建置產物與 `win-unpacked`。
