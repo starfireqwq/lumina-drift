@@ -5,8 +5,9 @@ import { DockSide, dockActions, type FloatGroupState, type FloatPillOrientation,
 import { getPanelDisplayTitle, renderPanelIcon } from './panelIcons';
 import { getUiScale, useUiScale } from '../../theme/uiScale';
 import { useI18n } from '../../context/I18nContext';
+import { OverlayPresence } from '../OverlayPresence';
 import {
-  canPopOutPanel, closePanelPopout, installPanelPopoutHooks, isOutsideViewport, isPanelPoppedOut, openPanelPopout,
+  canPopOutPanel, closePanelPopout, forgetRestorablePopouts, installPanelPopoutHooks, PanelWindowContext, restorablePopouts, isOutsideViewport, isPanelPoppedOut, openPanelPopout,
   panelIdFromPopoutName, POPOUT_HEADER_PX, screenToClient, usePanelPopouts,
 } from './panelPopout';
 
@@ -263,11 +264,11 @@ const popoutNoticeListeners = new Set<(msg: string | null) => void>();
 const notifyPopout = (msg: string | null) => popoutNoticeListeners.forEach((l) => l(msg));
 
 /** Pulls a panel out into its own window (call inside the user's gesture) */
-export const popOutPanel = (id: PanelId, at: { screenX: number; screenY: number } | null) => {
+export const popOutPanel = (id: PanelId, at: { screenX: number; screenY: number } | null, opts: { quiet?: boolean } = {}) => {
   const def = currentPanelDefs.find((d) => d.id === id);
   const f = getDockLayout().panels[id].float;
   const ok = openPanelPopout(id, { title: def?.title ?? id, size: { w: f.w, h: f.h }, at });
-  notifyPopout(ok ? null : 'blocked');
+  if (!opts.quiet) notifyPopout(ok ? null : 'blocked');
   return ok;
 };
 
@@ -1103,7 +1104,10 @@ const PopoutFrame: React.FC<{ def: PanelDef; win: Window }> = ({ def, win }) => 
           <Undo2 className="h-3.5 w-3.5" />
         </button>
       </div>
-      <div className="atelier-popout-body min-h-0 flex-1 overflow-y-auto overflow-x-hidden">{def.render()}</div>
+      <div className="atelier-popout-body min-h-0 flex-1 overflow-y-auto overflow-x-hidden">
+        {/* Menus, drags and measuring inside the panel use this window, not the app's */}
+        <PanelWindowContext.Provider value={win as Window & typeof globalThis}>{def.render()}</PanelWindowContext.Provider>
+      </div>
     </div>
   );
 };
@@ -1126,6 +1130,24 @@ const PanelPopoutHost: React.FC<{ panels: PanelDef[] }> = ({ panels }) => {
     const timer = window.setTimeout(() => setNotice(null), 4500);
     return () => window.clearTimeout(timer);
   }, [notice]);
+  // Windows that were out when the app closed open again where they were (a browser that wants a click
+  // for each new window gets a small card with one button per panel instead)
+  const [restore, setRestore] = useState<PanelId[]>([]);
+  const restoredOnce = useRef(false);
+  useEffect(() => {
+    if (restoredOnce.current || panels.length === 0) return;
+    restoredOnce.current = true;
+    const visible = getDockLayout().panels;
+    const saved = restorablePopouts().filter((id) => !isPanelPoppedOut(id));
+    const ids = saved.filter((id) => panels.some((d) => d.id === id) && visible[id]?.visible);
+    forgetRestorablePopouts(saved.filter((id) => !ids.includes(id)));
+    const failed = ids.filter((id) => !popOutPanel(id, null, { quiet: true }));
+    if (failed.length) setRestore(failed);
+    if (ids.length > failed.length) window.focus();
+  }, [panels]);
+  const reopen = (id: PanelId) => {
+    if (popOutPanel(id, null)) setRestore((list) => list.filter((x) => x !== id));
+  };
   // Hidden from the panels menu (or not part of this workspace any more): the window closes too
   useEffect(() => {
     for (const p of popouts) {
@@ -1150,6 +1172,26 @@ const PanelPopoutHost: React.FC<{ panels: PanelDef[] }> = ({ panels }) => {
         const def = panels.find((d) => d.id === p.id);
         return def ? createPortal(<PopoutFrame def={def} win={p.win} />, p.container, p.id) : null;
       })}
+      <OverlayPresence open={restore.length > 0} kind="popover">
+        <div role="dialog" aria-label={t.layoutPlus.popoutRestore} data-testid="popout-restore"
+          className="atelier-popover atelier-popout-restore fixed bottom-16 left-1/2 z-[96] flex w-[min(92vw,360px)] -translate-x-1/2 flex-col gap-2 px-3 py-2.5 text-xs text-neutral-100">
+          <div className="flex items-start gap-2">
+            <ExternalLink aria-hidden className="mt-0.5 h-3.5 w-3.5 shrink-0 text-indigo-400" />
+            <span className="min-w-0 flex-1 break-words">{t.layoutPlus.popoutRestoreHint}</span>
+            <button type="button" data-popout-restore-dismiss aria-label={t.common.close}
+              onClick={() => { forgetRestorablePopouts(restore); setRestore([]); }}
+              className="atelier-icon-btn h-6 w-6 shrink-0"><X className="h-3.5 w-3.5" /></button>
+          </div>
+          <div className="flex flex-wrap gap-1">
+            {restore.map((id) => (
+              <button key={id} type="button" data-popout-restore={id} onClick={() => reopen(id)}
+                className="atelier-btn min-w-0 break-words rounded-lg bg-indigo-500/25 px-2 py-1 text-[11px] text-white ring-1 ring-indigo-400/60 hover:bg-indigo-500/40">
+                {panels.find((d) => d.id === id)?.title ?? id}
+              </button>
+            ))}
+          </div>
+        </div>
+      </OverlayPresence>
       {notice && (
         <div role="status" data-testid="popout-blocked"
           className="atelier-popover fixed bottom-16 left-1/2 z-[96] max-w-[min(92vw,420px)] -translate-x-1/2 px-3 py-2 text-xs text-neutral-100">

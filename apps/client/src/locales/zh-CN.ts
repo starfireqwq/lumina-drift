@@ -554,6 +554,8 @@ export const zhCN: Translations = {
     dropPopOut: '松开：变成独立窗口',
     popoutDragHint: '拖回主窗口即可放回停靠区',
     popoutBlocked: '新窗口被拦截了，请允许此网站打开弹出式窗口。',
+    popoutRestore: '还原独立窗口',
+    popoutRestoreHint: '上次拉出的面板需要点一下才能重新打开。',
   },
 
   canvas: {

@@ -554,6 +554,8 @@ export const zhTW: Translations = {
     dropPopOut: '放開：變成獨立視窗',
     popoutDragHint: '拖回主視窗即可放回停駐區',
     popoutBlocked: '新視窗被擋下了，請允許此網站開啟彈出式視窗。',
+    popoutRestore: '還原獨立視窗',
+    popoutRestoreHint: '上次拉出的面板需要按一下才能重新打開。',
   },
 
   canvas: {

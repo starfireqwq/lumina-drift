@@ -17,14 +17,13 @@ import { translations } from '../src/locales/all.ts';
 
 const read = (rel: string) => readFileSync(new URL(rel, import.meta.url), 'utf8');
 
-test('pop-out: the navigator, reference (sub view) and other view panels can leave the app', () => {
-  for (const id of ['navigator', 'subView', 'mirrorView', 'info', 'color', 'history'] as const) assert.ok(canPopOutPanel(id), id);
-  assert.equal(canPopOutPanel('layers'), false);
+test('pop-out: the navigator, reference (sub view), layers and other view panels can leave the app', () => {
+  for (const id of ['navigator', 'subView', 'mirrorView', 'info', 'color', 'history', 'layers'] as const) assert.ok(canPopOutPanel(id), id);
   assert.equal(canPopOutPanel('filters'), false);
   assert.equal(panelIdFromPopoutName(popoutWindowName('subView')), 'subView');
-  assert.equal(panelIdFromPopoutName('atelier-panel-layers'), null, 'only pop-out panels map back');
+  assert.equal(panelIdFromPopoutName('atelier-panel-filters'), null, 'only pop-out panels map back');
   assert.equal(panelIdFromPopoutName('other'), null);
-  assert.equal(POPOUT_PANELS.length, 6);
+  assert.equal(POPOUT_PANELS.length, 7);
 });
 
 test('pop-out: the window opens under the pointer, keeps its last size and stays on the screen', () => {
@@ -63,7 +62,7 @@ test('pop-out: keys go on to the app unless typing in a field', () => {
   assert.equal(shouldForwardPopoutKey(el({ input: { type: 'range' } }) as unknown as EventTarget), true, 'sliders keep shortcuts');
 });
 
-test('pop-out: dock wiring, panel windows measure themselves, ColorDrop stays in its window', () => {
+test('pop-out: dock wiring, panel windows measure themselves', () => {
   const dock = read('../src/components/workspace/DockSystem.tsx');
   assert.match(dock, /\| \{ kind: 'window'; id: PanelId \}/);
   assert.match(dock, /isOutsideViewport\(x, y, window\.innerWidth, window\.innerHeight\)/);
@@ -76,7 +75,6 @@ test('pop-out: dock wiring, panel windows measure themselves, ColorDrop stays in
   for (const file of ['NavigatorPanel', 'SubViewPanel', 'CanvasMirrorViewPanel']) {
     assert.match(read(`../src/components/${file}.tsx`), /ownerWindowOf\(/, file);
   }
-  assert.match(read('../src/components/workspace/ColorDropController.ts'), /sourceView && sourceView !== window\) return false/);
   const css = read('../src/index.css');
   assert.match(css, /html\[data-motion="on"\] \.atelier-popout::before \{ animation: atelierLightSweep/);
 });

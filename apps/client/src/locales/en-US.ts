@@ -554,6 +554,8 @@ export const enUS: Translations = {
     dropPopOut: 'Release: own window',
     popoutDragHint: 'Drag back onto the main window to dock it',
     popoutBlocked: 'The new window was blocked. Allow pop-ups for this site.',
+    popoutRestore: 'Restore windows',
+    popoutRestoreHint: 'Click to reopen the panels you had pulled out.',
   },
 
   canvas: {

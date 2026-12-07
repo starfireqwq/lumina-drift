@@ -364,6 +364,8 @@ function createWindow() {
         action: 'allow',
         overrideBrowserWindowOptions: {
           parent: mainWindow,
+          // width / height mean the panel area, as in a browser, so a remembered size comes back exactly
+          useContentSize: true,
           autoHideMenuBar: true,
           backgroundColor: '#0d0e12',
           minWidth: 200,

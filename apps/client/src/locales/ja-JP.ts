@@ -554,6 +554,8 @@ export const jaJP: Translations = {
     dropPopOut: '離すと別ウィンドウ',
     popoutDragHint: 'メインウィンドウへドラッグすると元に戻ります',
     popoutBlocked: '新しいウィンドウがブロックされました。このサイトのポップアップを許可してください。',
+    popoutRestore: 'ウィンドウを復元',
+    popoutRestoreHint: '前回切り離したパネルはクリックで開き直せます。',
   },
 
   canvas: {

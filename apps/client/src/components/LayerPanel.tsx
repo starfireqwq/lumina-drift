@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
+import { usePanelWindow } from './workspace/panelPopout';
 import {
   ADJUSTMENT_KINDS,
   BlendMode,
@@ -472,6 +473,7 @@ const BlendModeDropdown: React.FC<{
   disabled?: boolean;
 }> = ({ value, onChange, disabled }) => {
   const { t } = useI18n();
+  const panelDoc = usePanelWindow().document;
   const [isOpen, setIsOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
   const popRef = useRef<HTMLDivElement>(null);
@@ -488,11 +490,11 @@ const BlendModeDropdown: React.FC<{
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') setIsOpen(false);
     };
-    document.addEventListener('mousedown', handleClickOutside);
-    document.addEventListener('keydown', handleKeyDown);
+    panelDoc.addEventListener('mousedown', handleClickOutside);
+    panelDoc.addEventListener('keydown', handleKeyDown);
     return () => {
-      document.removeEventListener('mousedown', handleClickOutside);
-      document.removeEventListener('keydown', handleKeyDown);
+      panelDoc.removeEventListener('mousedown', handleClickOutside);
+      panelDoc.removeEventListener('keydown', handleKeyDown);
     };
   }, [isOpen]);
 
@@ -561,7 +563,7 @@ const BlendModeDropdown: React.FC<{
             </div>
           ))}
         </div>,
-        document.body
+        panelDoc.body
       )}
     </div>
   );
@@ -702,6 +704,9 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
   searchToggleSignal,
 }) => {
   const { t } = useI18n();
+  // 獨立視窗: menus, drags and hit tests run in the window the panel is shown in
+  const panelWin = usePanelWindow();
+  const panelDoc = panelWin.document;
   const busyLocked = useIsCanvasBusyLocked();
   const thumbAspectRatio = Math.min(3, Math.max(1 / 3, canvasWidth / canvasHeight));
   const { isGuest, user } = useAuth();
@@ -752,11 +757,11 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
       if (e.type === 'pointerdown' && (e.target as HTMLElement)?.closest?.('[data-layer-menu]')) return;
       setMenu(null);
     };
-    window.addEventListener('pointerdown', close);
-    window.addEventListener('keydown', close);
+    panelWin.addEventListener('pointerdown', close);
+    panelWin.addEventListener('keydown', close);
     return () => {
-      window.removeEventListener('pointerdown', close);
-      window.removeEventListener('keydown', close);
+      panelWin.removeEventListener('pointerdown', close);
+      panelWin.removeEventListener('keydown', close);
     };
   }, [menu]);
   const longPressRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -782,7 +787,7 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
     if (!searchToggleSignal || searchToggleSignal <= handledLayerSearchSignal) return;
     handledLayerSearchSignal = searchToggleSignal;
     // Shortcut while the bar is open but the focus is elsewhere: jump into the field instead of closing
-    if (searchOpen && document.activeElement !== searchInputRef.current) searchInputRef.current?.focus();
+    if (searchOpen && panelDoc.activeElement !== searchInputRef.current) searchInputRef.current?.focus();
     else toggleSearch();
   });
   useEffect(() => {
@@ -866,11 +871,11 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
         setAdjustmentMenuOpen(false);
       }
     };
-    window.addEventListener('pointerdown', onDown, true);
-    window.addEventListener('keydown', onKey);
+    panelWin.addEventListener('pointerdown', onDown, true);
+    panelWin.addEventListener('keydown', onKey);
     return () => {
-      window.removeEventListener('pointerdown', onDown, true);
-      window.removeEventListener('keydown', onKey);
+      panelWin.removeEventListener('pointerdown', onDown, true);
+      panelWin.removeEventListener('keydown', onKey);
     };
   }, [transferLayerId, batchGroupMenuOpen, showAdjustmentMenu]);
 
@@ -1137,7 +1142,7 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
         }
       }
 
-      const el = document.elementFromPoint(ev.clientX, ev.clientY);
+      const el = panelDoc.elementFromPoint(ev.clientX, ev.clientY);
       const targetCard = el?.closest('[data-layer-id]') as HTMLElement | null;
 
       if (targetCard) {
@@ -1196,14 +1201,14 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
       setDragOverLayerId(null);
       setDropPosition(null);
 
-      window.removeEventListener('pointermove', onPointerMove);
-      window.removeEventListener('pointerup', onPointerUp);
-      window.removeEventListener('pointercancel', onPointerUp);
+      panelWin.removeEventListener('pointermove', onPointerMove);
+      panelWin.removeEventListener('pointerup', onPointerUp);
+      panelWin.removeEventListener('pointercancel', onPointerUp);
     };
 
-    window.addEventListener('pointermove', onPointerMove, { passive: false });
-    window.addEventListener('pointerup', onPointerUp);
-    window.addEventListener('pointercancel', onPointerUp);
+    panelWin.addEventListener('pointermove', onPointerMove, { passive: false });
+    panelWin.addEventListener('pointerup', onPointerUp);
+    panelWin.addEventListener('pointercancel', onPointerUp);
   };
 
   // Filter out child layers of collapsed groups for display list
@@ -1272,7 +1277,7 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
     isShiftDragSelectingRef.current = true;
 
     const findRowLayerId = (clientX: number, clientY: number): string | null => {
-      const direct = document.elementFromPoint(clientX, clientY)?.closest('[data-layer-id]') as HTMLElement | null;
+      const direct = panelDoc.elementFromPoint(clientX, clientY)?.closest('[data-layer-id]') as HTMLElement | null;
       if (direct) return direct.getAttribute('data-layer-id');
       const container = listContainerRef.current;
       if (!container) return null;
@@ -1280,7 +1285,7 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
       if (rect.width <= 0 || rect.height <= 0) return null;
       const clampedX = Math.max(rect.left + 8, Math.min(rect.right - 8, clientX));
       const clampedY = Math.max(rect.top + 4, Math.min(rect.bottom - 4, clientY));
-      const fallback = document.elementFromPoint(clampedX, clampedY)?.closest('[data-layer-id]') as HTMLElement | null;
+      const fallback = panelDoc.elementFromPoint(clampedX, clampedY)?.closest('[data-layer-id]') as HTMLElement | null;
       return fallback?.getAttribute('data-layer-id') ?? null;
     };
 
@@ -1309,9 +1314,9 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
 
     const finish = () => {
       isShiftDragSelectingRef.current = false;
-      window.removeEventListener('pointermove', onPointerMove);
-      window.removeEventListener('pointerup', finish);
-      window.removeEventListener('pointercancel', finish);
+      panelWin.removeEventListener('pointermove', onPointerMove);
+      panelWin.removeEventListener('pointerup', finish);
+      panelWin.removeEventListener('pointercancel', finish);
       if (didDrag) {
         selectionAnchorIdRef.current = startLayerId;
         suppressNextRowClickRef.current = true;
@@ -1321,9 +1326,9 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
       }
     };
 
-    window.addEventListener('pointermove', onPointerMove);
-    window.addEventListener('pointerup', finish);
-    window.addEventListener('pointercancel', finish);
+    panelWin.addEventListener('pointermove', onPointerMove);
+    panelWin.addEventListener('pointerup', finish);
+    panelWin.addEventListener('pointercancel', finish);
   };
 
   // ---- Shared properties bar (CSP style): every setting acts on the selected layer ----
@@ -1632,7 +1637,7 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
                       </button>
                     ))}
                   </div>,
-                  document.body
+                  panelDoc.body
                 )}
               </div>
             )}
@@ -1667,7 +1672,7 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
                         onClick={() => { setAdjustmentMenuOpen(false); onCreateAdjustmentLayer(kind); }} />;
                     })}
                   </div>,
-                  document.body
+                  panelDoc.body
                 )}
               </>
             )}
@@ -1813,7 +1818,7 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
                   </button>
                 ))}
               </div>,
-              document.body
+              panelDoc.body
             )}
           </div>
         </div>
@@ -2380,14 +2385,14 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
         const groupBlocked = ids.map((id) => byId.get(id)).some((l) => !l || !canManage(l)) ? t.layers.groupBlocked : null;
         const parent = layer.parentId ? byId.get(layer.parentId) : undefined;
         const close = (fn: () => void) => () => { setMenu(null); fn(); };
-        const menuWidth = Math.min(224, window.innerWidth - 16);
-        const x = Math.max(8, Math.min(menu.x, window.innerWidth - menuWidth - 8));
-        const y = Math.max(8, Math.min(menu.y, window.innerHeight - 8));
+        const menuWidth = Math.min(224, panelWin.innerWidth - 16);
+        const x = Math.max(8, Math.min(menu.x, panelWin.innerWidth - menuWidth - 8));
+        const y = Math.max(8, Math.min(menu.y, panelWin.innerHeight - 8));
         const above = y - 8;
-        const below = window.innerHeight - y - 8;
+        const below = panelWin.innerHeight - y - 8;
         const place: React.CSSProperties = below >= Math.min(420, above)
           ? { top: y, maxHeight: below }
-          : { bottom: window.innerHeight - y, maxHeight: above };
+          : { bottom: panelWin.innerHeight - y, maxHeight: above };
         return createPortal(
           <div data-layer-menu role="menu" aria-label={t.layers.menuAria.replace('{name}', layer.name)} style={{ left: x, width: menuWidth, ...place }}
             className="fixed z-[90] overflow-y-auto overscroll-contain atelier-popover atelier-menu-in p-1">
@@ -2511,7 +2516,7 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
             <MenuItem label={t.layers.deleteLayer} danger disabledReason={canManage(layer) && layers.length > 1 ? null : t.layers.cannotDelete}
               onClick={close(() => { if (confirm(t.layers.deleteConfirm)) onDeleteLayer(layer.id); })} />
           </div>,
-          document.body
+          panelDoc.body
         );
       })()}
 

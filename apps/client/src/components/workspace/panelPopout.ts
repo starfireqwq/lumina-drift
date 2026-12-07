@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from 'react';
+import { createContext, useContext, useSyncExternalStore } from 'react';
 import type { PanelId } from './dockStore';
 
 /**
@@ -7,7 +7,7 @@ import type { PanelId } from './dockStore';
  * live React state (navigator preview, reference images, colour…) and needs no syncing. The dock layout
  * is untouched while a panel is out: closing the window (or dragging it back) shows it where it was.
  */
-export const POPOUT_PANELS: readonly PanelId[] = ['navigator', 'info', 'subView', 'mirrorView', 'color', 'history'];
+export const POPOUT_PANELS: readonly PanelId[] = ['navigator', 'info', 'subView', 'mirrorView', 'color', 'history', 'layers'];
 export const canPopOutPanel = (id: PanelId) => POPOUT_PANELS.includes(id);
 export const POPOUT_NAME_PREFIX = 'atelier-panel-';
 export const popoutWindowName = (id: PanelId) => `${POPOUT_NAME_PREFIX}${id}`;
@@ -97,12 +97,40 @@ const saveBounds = (id: PanelId, win: Window) => {
   try {
     if (win.closed) return;
     const all = readSavedBounds();
-    all[id] = { x: win.screenX, y: win.screenY, w: win.outerWidth, h: win.outerHeight };
+    // Position of the window, size of its panel area: that is what window.open() takes back
+    all[id] = { x: win.screenX, y: win.screenY, w: win.innerWidth, h: win.innerHeight };
     localStorage.setItem(BOUNDS_KEY, JSON.stringify(all));
   } catch {
     // storage full / window gone
   }
 };
+
+/* ------------------------------------------------------------------ windows to bring back next time */
+
+/** Panels that were out when the app last closed (reopened where they were on the next start) */
+export const OPEN_KEY = 'atelier_popout_open';
+/** Set while the app page itself is going away: its windows close with it but stay on the list */
+let appUnloading = false;
+export function restorablePopouts(): PanelId[] {
+  try {
+    const raw = JSON.parse(localStorage.getItem(OPEN_KEY) || '[]');
+    return Array.isArray(raw) ? raw.filter((id): id is PanelId => typeof id === 'string' && canPopOutPanel(id as PanelId)) : [];
+  } catch {
+    return [];
+  }
+}
+const writeOpenList = (ids: PanelId[]) => {
+  try {
+    if (ids.length) localStorage.setItem(OPEN_KEY, JSON.stringify([...new Set(ids)]));
+    else localStorage.removeItem(OPEN_KEY);
+  } catch {
+    // storage full
+  }
+};
+const rememberOpen = (id: PanelId) => writeOpenList([...restorablePopouts().filter((x) => x !== id), id]);
+const forgetOpen = (id: PanelId) => writeOpenList(restorablePopouts().filter((x) => x !== id));
+/** The person chose not to bring them back (or they are not part of this workspace) */
+export const forgetRestorablePopouts = (ids: readonly PanelId[]) => writeOpenList(restorablePopouts().filter((x) => !ids.includes(x)));
 
 /* ------------------------------------------------------------------ the store */
 
@@ -242,7 +270,9 @@ export function openPanelPopout(id: PanelId, opts: OpenPopoutOptions): boolean {
   };
   popup.addEventListener('resize', onResize);
   // The user closed the window: the panel goes back where it was
-  const onGone = () => { if (entries.get(id)?.win === popup) closePanelPopout(id); };
+  // Its window went away. When the whole app is quitting, the panel windows can close first: the list of
+  // windows to reopen is only cut if the app is still here a moment later.
+  const onGone = () => { if (!appUnloading && entries.get(id)?.win === popup) closePanelPopout(id, { deferForget: true }); };
   popup.addEventListener('pagehide', onGone);
   const poll = window.setInterval(() => { if (popup.closed) onGone(); }, 800);
 
@@ -260,6 +290,7 @@ export function openPanelPopout(id: PanelId, opts: OpenPopoutOptions): boolean {
     }
   };
   entries.set(id, { id, win: popup, container, dispose });
+  rememberOpen(id);
   installPanelPopoutHooks();
   emit();
   popup.focus();
@@ -267,10 +298,12 @@ export function openPanelPopout(id: PanelId, opts: OpenPopoutOptions): boolean {
 }
 
 /** Puts the panel back in the app and closes its window */
-export function closePanelPopout(id: PanelId) {
+export function closePanelPopout(id: PanelId, opts: { deferForget?: boolean } = {}) {
   const entry = entries.get(id);
   if (!entry) return;
   saveBounds(id, entry.win);
+  if (opts.deferForget) window.setTimeout(() => { if (!appUnloading && !entries.has(id)) forgetOpen(id); }, 600);
+  else if (!appUnloading) forgetOpen(id);
   entries.delete(id);
   entry.dispose();
   emit();
@@ -288,7 +321,18 @@ export function installPanelPopoutHooks() {
   if (unloadHooked || typeof window === 'undefined') return;
   unloadHooked = true;
   // Reloading or leaving the app takes its panel windows with it
-  window.addEventListener('pagehide', closeAllPanelPopouts);
+  // (they stay on the list, so the next start opens them again where they were)
+  const leaving = () => {
+    appUnloading = true;
+    closeAllPanelPopouts();
+  };
+  window.addEventListener('beforeunload', () => {
+    appUnloading = true;
+    // Still here a moment later: leaving was cancelled
+    window.setTimeout(() => { appUnloading = false; }, 1500);
+  });
+  window.addEventListener('pagehide', leaving);
+  window.addEventListener('pageshow', () => { appUnloading = false; });
   window.addEventListener('pointermove', learnClientOrigin, { passive: true });
   window.addEventListener('pointerdown', learnClientOrigin, { passive: true });
 }
@@ -296,3 +340,7 @@ export function installPanelPopoutHooks() {
 /** The window a node lives in (the app, or a panel window) */
 export const ownerWindowOf = (node: Node | null | undefined): Window & typeof globalThis =>
   ((node?.ownerDocument ?? (node as Document | null))?.defaultView ?? window) as Window & typeof globalThis;
+
+/** The window a panel is rendered in: the app, or its own window when it is popped out */
+export const PanelWindowContext = createContext<(Window & typeof globalThis) | null>(null);
+export const usePanelWindow = (): Window & typeof globalThis => useContext(PanelWindowContext) ?? window;

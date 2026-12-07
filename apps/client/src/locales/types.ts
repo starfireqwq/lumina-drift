@@ -565,6 +565,8 @@ export interface Translations {
     dropPopOut: string;
     popoutDragHint: string;
     popoutBlocked: string;
+    popoutRestore: string;
+    popoutRestoreHint: string;
   };
 
   canvas: {
