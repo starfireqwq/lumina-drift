@@ -34,7 +34,7 @@
 | **Phase 1** | **P0 互通** | `.psd` 圖層／資料夾標籤色（`sheetColor`）＋ `.kra` 標籤色（`colorlabel`）與動畫（`<animation>` + `*.keyframes.xml`）完整雙向讀寫 | `v1.6.1` | `已完成` | `3eb74ec`、`76d5156`（26/26 單元測試＋全區 build＋server test 全通過） |
 | **Phase 2** | **P0 核心** | 原生 `.clip` 專案與動畫匯入器（`CSFCHUNK` + `CHNKSQLi` + `CHNKExta`）：圖層樹、一般／動畫資料夾、資料夾與圖層標籤色、圖層著色、蒙版、3D 圖層自動轉點陣、時間軸賽璐珞與 Hold | `v1.6.1` | `已完成` | `5f0733f`、`b2b4d04`、`73b30a5`（合成測試 19/19 ＋ 互通測試 26/26 ＝ 45/45 全過＋兩份真實樣本實測＋全區 build＋server test 全通過） |
 | **Phase 3** | **P1 向量** | `.clip` 向量圖層（`VectorObjectList.VectorData`）轉為 Lumina Drift 原生可編輯 `VectorStroke[]`（含安全回退快取點陣雙保險） | `v1.6.1` | `已完成` | `ccf778a`、`454b531`（合成測試 23/23 ＋ 互通測試 26/26 ＝ 49/49 全過＋真實樣本核對＋全區 build＋server test 全通過） |
-| **Phase 4** | **P1 雙向遷移** | 標準 `.xdts` 動畫律表雙向匯入／匯出、動畫互通匯出包（回傳外部動畫軟體）、批次專案遷移精靈（`.clip` / `.kra` → `.lumina`）、四語系與 `v1.6.1` 全平台回歸發布 | `v1.6.1` | `待啟動` | 含真實樣本隔離式 Electron 驗收 |
+| **Phase 4** | **P1 雙向遷移** | 標準 `.xdts` 動畫律表雙向匯入／匯出、動畫互通匯出包（回傳外部動畫軟體）、批次專案遷移精靈（`.clip` / `.kra` → `.lumina`）、四語系與 `v1.6.1` 全平台回歸發布 | `v1.6.1` | `已完成` | `93512db`、`dd9467d`、`8ff1c37`＋4.4 驗收（461/461 單元測試＋四語系 3,706 keys＋隔離式 Electron 煙霧測試 0 errors＋全區 build＋Electron build＋server test 全通過） |
 
 ---
 
@@ -121,7 +121,7 @@
   - 於 [AnimationExportModal.tsx](../apps/client/src/components/AnimationExportModal.tsx) 新增「動畫互通匯出包（`.zip`）」選項：一鍵打包各動畫資料夾分層賽璐珞（PNG 序列／多圖層 `.psd`）＋ 對應 `.xdts` 律表與簡明匯入步驟，達成零侵權風險、跨版本穩定的雙端動畫互通。
 - [x] **4.3 批次專案遷移工具（`.clip` / `.kra` → `.lumina`）**（已完成：新增 `batchProjectMigrator.ts` 與 `BatchMigrateModal.tsx`，接入 `TopNavbar.tsx`／`App.tsx` 與 `CanvasBusyLock`（含 `batchMigrate` 階段進度與即時中止取消），支援多檔拖放／選取、Electron 資料夾輸出與網頁 ZIP 下載、同名自動去重、單檔錯誤隔離及逐檔成功／含回退／略過／失敗／已取消摘要報告；`batch-project-migrator.test.mts` 7/7 通過，累計跨軟體互通與遷移測試 73/73 全過、四語系 3,706 keys 100% 覆蓋、前端 `tsc` 0 錯誤）
   - 提供多檔批次轉檔入口（接入 `CanvasBusyLock` 進度與中止取消），讓繪師一次將大量舊動畫／插畫專案無損轉存為開放 `.lumina`。
-- [ ] **4.4 四語系 100% 覆蓋、全平台驗證與 `v1.6.1` 發布準備**
+- [x] **4.4 四語系 100% 覆蓋、全平台驗證與 `v1.6.1` 發布準備**（已完成：`i18n-coverage.check.ts` 四語系 3,706 keys 100% 通過、全倉 58 份客戶端單元測試 461/461 全過（含 v1.6.1 專項 73/73）、`ui-logic.check.ts` 全過、`pnpm -r build` 0 錯誤、`pnpm --filter @atelier/client build:electron` 0 錯誤、`pnpm --filter @atelier/server test` 全過；新增並通過隔離式 Electron 煙霧測試 `apps/client/scripts/v161-cross-app-animation-electron-smoke.check.cjs`（5 大端對端場景，`0 console errors, 0 page errors`）；已更新 `docs/CHANGELOG.md` 與四語系 `docs/RELEASE-NOTES-v1.6.1.md`）
   - 通過 `i18n-coverage.check.ts`、`ui-logic.check.ts`、`pnpm -r build`、`pnpm --filter @atelier/client build:electron`、`pnpm --filter @atelier/server test`。
   - 撰寫並通過 `v161-cross-app-animation-electron-smoke.check.cjs` 隔離式 Electron 煙霧測試（`0 console errors, 0 page errors`）。
   - 更新 `CHANGELOG.md`、四語系 `RELEASE-NOTES-v1.6.1.md` 並準備 `v1.6.1` 全平台打包發布。
@@ -144,3 +144,8 @@
 - **2026-12-07（Phase 3 完成：3.1～3.3 `.clip` 向量圖層轉可編輯 `VectorStroke[]` 與雙保險快取回退落地與驗收）**：
   - **3.1 & 3.2 向量解析與雙保險回退（`ccf778a`）**：純潔淨室自研新增 `clipVectorDecoder.ts` 並接入 `clipProjectImporter.ts`，支援外部 `CHNKExta` 與內聯 Big-Endian `VectorObjectList.VectorData` 筆畫解析（錨點、Catmull-Rom 與顯式切線自動對齊控制柄、逐點筆壓寬度與 `widthScale`、顏色、透明度、閉合迴路尾點對齊、零錨點略過、尺規向量排除）及 `CanvasUnit` 物理單位換算；針對自訂筆尖、材質紋理、水彩、散布噴槍、模糊、非一般混合／擦除筆刷（如實測 `CompositeMode = 27`）、向量填色／對白框、加密保護旗標與破損資料，自動安全回退讀取 `LayerRenderMipmap`（`ThisScale = 100` 優先或最高可用 Mipmap）轉點陣並標註於 `clipImportSummary.rasterizedFallback`（無快取則記入 `skipped`）。
   - **3.3 測試與驗收結果（`454b531`）**：擴充 `clip-project-import.test.mts` 至 23/23（連同 `external-project-import.test.mts` 26/26 合計 49/49 全過），覆蓋節點編輯／捏拉／改線寬／自動接線／三模式向量橡皮擦、`.lumina` 存檔重開無損 round-trip 與全情境 100%／50% 快取回退；並唯讀實測本機真實樣本 `海報_0.clip`（21×29.7 cm @ 600 DPI → 4961×7016、25 條原始向量筆畫與 `CompositeMode = 27` 安全回退／無快取略過）；`pnpm -r build`、Electron `tsc --noEmit`、`ui-logic.check.ts`、`i18n-coverage.check.ts`（3,658 keys × 4 語系）、`pnpm --filter @atelier/server test` 全數 0 錯誤通過，準備進入 **Phase 4（`.xdts` 雙向律表、動畫互通匯出包、批次遷移精靈與 `v1.6.1` 全平台回歸發布）**。
+- **2026-12-08（Phase 4 完成：4.1～4.4 雙向遷移與 `v1.6.1` 全平台驗證收尾）**：
+  - **4.1 `.xdts` 雙向編解碼與組合匯入（`93512db`）**：新增 `xdtsCodec.ts` 與 `xdts-codec.test.mts`（10/10 全過），支援標準 `.xdts` v5 雙向編解碼（多軌、Hold、`gapBefore`、空白格 `SYMBOL_NULL_CELL`、延續符號、重複引用與關鍵格）以及多圖層 `.psd`／賽璐珞影像序列／`.zip` 組合匯入重建動畫資料夾與時間軸。
+  - **4.2 動畫互通匯出包（`dd9467d`）**：新增 `animationInteropBundle.ts` 與 `animation-interop-bundle.test.mts`（7/7 全過），於 `AnimationExportModal.tsx` 新增 `interop` 模式（支援多圖層 `.psd`／分層 PNG 賽璐珞／兩者皆含 ＋ `.xdts` ＋ 四語系商標中立 `README-import.txt`），於 `XSheetDrawer.tsx` 新增 `.xdts` 一鍵匯出，並於 `ExternalProjectImporter.ts`／`App.tsx`／`electron/main.ts` 支援互通 `.zip` 自動識別回讀。
+  - **4.3 批次專案遷移精靈（`8ff1c37`）**：新增 `batchProjectMigrator.ts`、`BatchMigrateModal.tsx` 與 `batch-project-migrator.test.mts`（7/7 全過），掛載於 `TopNavbar.tsx` 檔案選單並整合 `CanvasBusyLock`（`batchMigrate` 進度與即時中止），支援 `.clip`／`.kra` 多檔拖放選取、Electron 資料夾／網頁 ZIP 輸出、同名自動去重、單檔錯誤隔離及逐檔成功／含回退／略過／失敗／已取消摘要報告。
+  - **4.4 驗收與發布準備**：全倉 58 份客戶端單元測試 **461/461** 全過（含 v1.6.1 專項 73/73）、四語系覆蓋率檢查 **3,706 keys × 4 語系** 100% 通過、`ui-logic.check.ts` 全過、`pnpm -r build` 與 `pnpm --filter @atelier/client build:electron` 0 錯誤通過、`pnpm --filter @atelier/server test` 全過；隔離式 Electron 煙霧測試 `apps/client/scripts/v161-cross-app-animation-electron-smoke.check.cjs` 5 大端對端場景全通過（`0 console errors, 0 page errors`）；已更新 `docs/CHANGELOG.md` 與四語系 `docs/RELEASE-NOTES-v1.6.1.md`，完成 `v1.6.1` 全功能開發與發布準備。
