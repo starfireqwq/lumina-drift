@@ -1,115 +1,135 @@
-# Lumina Drift Paint `v1.6.1` 演進路線圖（跨軟體動畫專案無痛接手與檔案互通）
+# Lumina Drift Paint `v1.6.1` 演進規劃書（跨軟體動畫專案互通、色標保留與無痛接手）
 
-> **文件用途**：作為 `v1.6.0` 全平台發布後，進入 **`v1.6.1`** 的跨聊天室實作藍圖與進度追蹤表。
-> **核心目標**：讓繪師在更換裝置或脫離訂閱制工具時，能把既有 `.clip`、`.kra`、`.psd` 動畫與插畫專案完整接手進 Lumina Drift（保留資料夾結構、資料夾與動畫資料夾標籤色、圖層著色、蒙版、3D 圖層自動轉點陣、可編輯向量筆畫轉換與時間軸賽璐珞指定），無痛轉存為永久可編輯的開放 `.lumina` 專案。
+> **文件用途**：作為 `v1.6.0` 全平台發布後，進入 **`v1.6.1`** 的正式工程規劃書與跨聊天室打勾追蹤清單（每完成一小項即勾選 `[x]` 並記錄實測結果與 commit）。
+> **核心目標**：讓繪師在更換裝置或脫離訂閱制工具時，能把既有的 `.clip`、`.kra`、`.psd` 插畫與動畫專案完整接手進 Lumina Drift（保留資料夾階層、資料夾與動畫資料夾顏色、圖層著色、蒙版、3D 圖層轉點陣、可編輯向量筆畫與時間軸賽璐珞指定），同時提供安全、穩定、跨版本的雙端互通方案。
 > **工作規範**：嚴格遵守 [AGENTS.md](../AGENTS.md)（先定位再讀取修改、雙模型 Orchestrator + Codex CLI 協作、保護 Port 3000、隔離式 Electron 自動化測試、實測後回報）。
 
 ---
 
-## 一、總覽進度表（跨聊天室追蹤）
+## 一、合規與潔淨室（Clean-Room）開發紅線
+
+為確保本開源專案在解析外部檔案格式時維持最低法律風險與長期可維護性，所有階段皆須遵守以下原則：
+
+1. **純潔淨室唯讀解析 `.clip`**：僅針對使用者自有 `.clip` 檔案之未加密結構（`CSFCHUNK` 容器、公開領域 SQLite 3 資料表、標準 zlib 瓦片）自研解析器；**嚴禁反組譯原廠執行檔／函式庫、嚴禁內嵌任何原廠二進位樣板、字型、筆刷、3D 模型或 Logo**。
+2. **尊重受保護素材**：若 `.clip` 內含加密或授權保護之付費素材資料，一律**不破解、直接略過原始模型／素材本體**，僅安全讀取畫布既有之預渲染點陣快取（`LayerRenderMipmap`）並於匯入摘要說明。
+3. **不內建未授權原生 `.clip` 打包器（改採開放標準達成雙端互通）**：`.clip` 內部含 20+ 張私有索引表、多層 Mipmap 鏈與未公開二進位結構，寫出高機率在版本更新後損毀開檔，且複製空白樣板將衍生授權風險；因此改採**官方原生支援的開放標準組合**達成穩定雙端互通（見下表）。
+4. **商標中立標示**：UI 與文件一律以客觀副檔名標示（如「`.clip` 專案匯入（非官方相容）」），不宣稱原廠授權或介面同款。
+
+### 雙端互通架構總覽
+
+| 互通方向 | 格式與方案 | 保留內容 | 風險與穩定度 |
+| :--- | :--- | :--- | :--- |
+| **Krita ↔ Lumina Drift** | 原生單檔 **`.kra` 雙向讀寫** | 圖層樹、資料夾、混合模式、蒙版、剪裁、**資料夾／圖層色標（`colorlabel`）**、**動畫資料夾＋時間軸賽璐珞＋Hold＋空白格** | 100% 開放標準、零侵權風險 |
+| **Photoshop ↔ Lumina Drift** | 原生單檔 **`.psd` 雙向讀寫** | 圖層樹、群組、混合模式、剪裁、蒙版、調整層、CMYK、**資料夾／圖層標籤色（`sheetColor`）** | 成熟開放生態、零侵權風險 |
+| **`.clip` → Lumina Drift** | 原生唯讀 **`.clip` 解析匯入** | 一般／動畫資料夾、**資料夾與圖層標籤色**、**圖層著色**、蒙版、剪裁、**3D 圖層自動轉點陣**、**向量圖層轉可編輯 `VectorStroke[]`**、時間軸賽璐珞與 Hold | 潔淨室自研解析、無需原軟體授權 |
+| **Lumina Drift → 外部動畫軟體（含 CSP / OpenToonz）** | **動畫互通匯出包**（多圖層 `.psd`／賽璐珞 PNG 序列 ＋ 標準 **`.xdts` 律表 JSON**） | 動畫資料夾分層像素、完整時間軸幀順序、Hold 格數、空白格與軌道結構 | 100% 開放標準、不隨外部軟體改版失效 |
+
+---
+
+## 二、總覽進度表（跨聊天室追蹤）
 
 | 階段 | 優先級 | 核心主題 | 目標版本 | 狀態 | 備註／實測基準 |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **Phase 0** | **P0 收尾** | 清理 `apps/client/release/` 舊版殘留、全倉公開文件與 GitHub Releases 去比擬改寫、修正 `deploy-web-portal.yml` 觸發規則與補齊 Repo Homepage URL | `v1.6.1` | `已完成` | 2026-12-07 已完成驗證與同步 |
+| **Phase 0** | **P0 收尾** | 清理 `apps/client/release/` 舊版殘留、公開文件與 GitHub Releases 去比擬改寫、修正 `deploy-web-portal.yml`、補齊 Repo Homepage URL 與 `.clip` 樣本結構探勘 | `v1.6.1` | `已完成` | `3ab277f`、`08e735f`、`dc5d3a2` |
 | **Phase 1** | **P0 互通** | `.psd` 圖層／資料夾標籤色（`sheetColor`）＋ `.kra` 標籤色（`colorlabel`）與動畫（`<animation>` + `*.keyframes.xml`）完整雙向讀寫 | `v1.6.1` | `待啟動` | 開放標準優先落地 |
-| **Phase 2** | **P0 核心** | 原生 `.clip` 專案與動畫匯入器（`CSFCHUNK` + `CHNKSQLi` + `CHNKExta`）：圖層樹、一般／動畫資料夾、資料夾與圖層標籤色、圖層著色、蒙版、3D 圖層自動轉點陣、時間軸賽璐珞指定與 Hold | `v1.6.1` | `待啟動` | 復用 `@atelier/shared` `SqliteReader` |
-| **Phase 3** | **P1 向量** | `.clip` 向量圖層（`VectorObjectList.VectorData`）轉為 Lumina Drift 原生可編輯 `VectorStroke[]`（含安全退回快取點陣雙保險） | `v1.6.1` | `待啟動` | 支援節點編輯、改線寬與向量橡皮擦 |
-| **Phase 4** | **P1 遷移** | `.xdts` 動畫律表匯入／匯出、批次專案遷移精靈（`.clip` / `.kra` → `.lumina`）、四語系 100% 覆蓋、全平台回歸與 `v1.6.1` 發布 | `v1.6.1` | `待啟動` | 含真實動畫檔隔離式實測 |
+| **Phase 2** | **P0 核心** | 原生 `.clip` 專案與動畫匯入器（`CSFCHUNK` + `CHNKSQLi` + `CHNKExta`）：圖層樹、一般／動畫資料夾、資料夾與圖層標籤色、圖層著色、蒙版、3D 圖層自動轉點陣、時間軸賽璐珞與 Hold | `v1.6.1` | `待啟動` | 復用 `@atelier/shared` `SqliteReader` |
+| **Phase 3** | **P1 向量** | `.clip` 向量圖層（`VectorObjectList.VectorData`）轉為 Lumina Drift 原生可編輯 `VectorStroke[]`（含安全回退快取點陣雙保險） | `v1.6.1` | `待啟動` | 支援節點編輯、捏拉、改線寬與向量橡皮擦 |
+| **Phase 4** | **P1 雙向遷移** | 標準 `.xdts` 動畫律表雙向匯入／匯出、動畫互通匯出包（回傳外部動畫軟體）、批次專案遷移精靈（`.clip` / `.kra` → `.lumina`）、四語系與 `v1.6.1` 全平台回歸發布 | `v1.6.1` | `待啟動` | 含真實樣本隔離式 Electron 驗收 |
 
 ---
 
-## 二、真實 `.clip` 動畫樣本實測結構基準（2026-12-07 驗證）
+## 三、真實 `.clip` 動畫樣本實測基準（2026-12-07 驗證）
 
-已於本機以 `@atelier/shared` 現有零外部相依的 [sqlite-reader.ts](../packages/shared/src/brush/sqlite-reader.ts) 實測解析兩份真實 `.clip` 動畫專案（6.74 MB 與 12.55 MB），確認可直接跨瀏覽器、Electron 與 Android 本機讀取：
+已以 `@atelier/shared` 現有零外部相依的 [sqlite-reader.ts](../packages/shared/src/brush/sqlite-reader.ts) 唯讀實測兩份本機 `.clip` 樣本（6.74 MB 與 12.55 MB），驗證核心結構皆可直接跨瀏覽器、Electron 與 Android 解析：
 
-1. **容器結構（`CSFCHUNK`）**：
-   - `CHNKHead`（40 B）→ 多組 `CHNKExta`（`ExternalID = extrnlid...`，儲存點陣瓦片 `Offscreen.BlockData`、向量資料 `VectorObjectList.VectorData`、時間軸軌道 `Track.TrackActionMixer` / `TrackActionMixer2`）→ `CHNKSQLi`（完整 SQLite 3 資料庫）→ `CHNKFoot`。
-2. **畫布與圖層樹（`Canvas` / `Layer`）**：
-   - `Canvas`：`CanvasWidth`、`CanvasHeight`、`CanvasResolution`（DPI）、`CanvasRootFolder`、洋蔥皮設定。
-   - `Layer` 鏈結串列階層：`LayerFirstChildIndex` / `LayerNextIndex`、`LayerName`、`LayerOpacity`（0–256）、`LayerComposite`、`LayerVisibility`、`LayerLock`、`LayerClip`、`LayerMasking`。
-   - **資料夾與動畫資料夾區分**：`LayerFolder = 1` 為一般資料夾，`LayerFolder = 17`（且關聯 `AnimationFolder`）為**動畫資料夾**；`LayerType = 1584` 為紙張背景層。
-   - **資料夾／動畫資料夾／圖層標籤色**：`LayerUsePaletteColor = 1` 時讀取 32-bit 無號整數 `LayerPaletteRed`、`LayerPaletteGreen`、`LayerPaletteBlue`（高 8 位即 0–255 RGB），可直接無損映射為 Lumina Drift `meta.paletteColor`（Hex）。
-   - **圖層著色（草稿／線稿染色）**：`DrawColorEnable` ＋ `DrawColorMainRed/Green/Blue` ＋ `DrawColorSubRed/Green/Blue`，可直接映射為 Lumina Drift `meta.layerColor`。
-3. **點陣與 3D 圖層轉點陣（`Mipmap` / `MipmapInfo` / `Offscreen`）**：
-   - 每個點陣圖層與 **3D 圖層**（即使含 `Canvas3DModelBank` / `DessinDollInfo` / `Manager3DOd`）皆具備 `LayerRenderMipmap` → `MipmapInfo`（取 `ThisScale = 100` 原始倍率）→ `Offscreen`（`Attribute` + 指向 `CHNKExta` 的 `BlockData` 256×256 zlib 瓦片）。
-   - 3D 圖層無須 3D 引擎即可直接從 `LayerRenderMipmap` 無損轉為點陣圖層，完整保留視角、姿勢與構圖。
-4. **動畫時間軸與軌道（`TimeLine` / `Track`）**：
-   - `TimeLine`：`TimeLineName`、`FrameRate`（如 24 fps）、`StartFrame`、`EndFrame`、`CurrentFrame`。
-   - `Track`：以 `LayerUuidWithTrack` 關聯對應圖層／動畫資料夾，`TrackKind` 區分一般軌道、動畫資料夾賽璐珞軌道、2D 攝影機等，具體賽璐珞指定與 Hold 格數存於 `TrackActionMixer` / `TrackActionMixer2` 對應的 `CHNKExta` 區塊。
+- **容器**：`CSFCHUNK` → `CHNKHead` → 多組 `CHNKExta`（依 `ExternalChunk.ExternalID` 索引）→ `CHNKSQLi`（SQLite 3）→ `CHNKFoot`。
+- **資料夾與動畫資料夾**：`LayerFolder = 1`（一般資料夾）、`LayerFolder = 17`（動畫資料夾）、`LayerType = 1584`（紙張底層）。
+- **資料夾／圖層標籤色**：`LayerUsePaletteColor = 1` 時，32-bit 無號整數 `LayerPaletteRed/Green/Blue`（高 8 位為 0–255 RGB）直接對應 `meta.paletteColor`（已於樣本實測讀出 82 層色標如 `#C878FF`）。
+- **圖層著色**：`DrawColorEnable` + `DrawColorMainRed/Green/Blue` + `DrawColorSubRed/Green/Blue` 直接對應 `meta.layerColor`。
+- **3D 圖層轉點陣**：含 `Canvas3DModelBank` / `DessinDollInfo` / `Manager3DOd` 之 3D 圖層亦保存 `LayerRenderMipmap` → `MipmapInfo(ThisScale = 100)` → `Offscreen.BlockData`（256×256 zlib 瓦片），可直接無損轉點陣圖層。
+- **時間軸與賽璐珞指定**：`TimeLine`（`FrameRate`、`StartFrame`、`EndFrame`）＋ `Track`（`LayerUuidWithTrack`、`TrackKind`）＋ `TrackActionMixer` / `TrackActionMixer2`（已驗證為標準 `78 01` zlib 壓縮流）。
 
 ---
 
-## 三、分階段實作規格
+## 四、分階段可打勾執行清單
 
-### Phase 1（P0 互通）：`.psd` 標籤色 ＋ `.kra` 標籤色與動畫完整雙向互通
+### Phase 0（P0 收尾）：發布後整理與規劃啟動
+- [x] **0.1 清理 `apps/client/release/` 舊版殘留**（移除 `1.6.0` 前 68 項，釋放約 4.82 GB，保留 `1.6.0` 與 `win-unpacked`）
+- [x] **0.2 全倉公開文件與 GitHub Releases 去比擬清理**（19 份文件 `08e735f` ＋ GitHub 線上 `v1.3.0`～`v1.6.0` Releases 同步，0 殘留）
+- [x] **0.3 修正 `deploy-web-portal.yml` 觸發規則與補齊 Repo Homepage URL**（`3ab277f`，移除 `push.tags: ['v*']`）
+- [x] **0.4 兩份真實 `.clip` 樣本唯讀探勘與建立 `ROADMAP-v1.6.1.md`**（`dc5d3a2`）
+
+---
+
+### Phase 1（P0 互通）：`.psd` 標籤色 ＋ `.kra` 標籤色與動畫雙向讀寫
 
 #### 任務清單
-- [ ] **1.1 PSD 圖層與資料夾標籤色保留**
-  - 更新 [ExternalProjectImporter.ts](../apps/client/src/engine/ExternalProjectImporter.ts) 的 `unpackPsdProject`：讀取 `ag-psd` 的 `node.color`（`red`/`orange`/`yellow`/`green`/`blue`/`violet`/`gray`），映射到標準 Hex 並寫入 `meta.paletteColor`。
-  - 匯出 PSD 時（[psdCodec.ts](../apps/client/src/engine/psdCodec.ts)）同步將 `meta.paletteColor` 映射回最近似 PSD 標籤色。
-- [ ] **1.2 Krita `.kra` 圖層／資料夾標籤色與動畫匯入**
-  - 擴充 [kraDecoder.ts](../apps/client/src/engine/kraDecoder.ts) 與 `unpackKraProject`：
-    - 讀取 `maindoc.xml` 節點屬性 `colorlabel`（Krita 0–8 色標索引）映射到 `meta.paletteColor`。
-    - 解析 `maindoc.xml` `<animation>`（`framerate`、`range`）與各具 `keyframes="*.keyframes.xml"` 屬性之圖層。
-    - 解析 `*.keyframes.xml` 的 `content` 通道（各關鍵幀 `time`、`frame` 瓦片檔名、`colorlabel`）與空幀（blank frame），自動建立對應的 Lumina Drift **動畫資料夾＋賽璐珞圖層＋時間軸軌道與 Hold 格數**，保留原本的資料夾階層與色標。
-- [ ] **1.3 Krita `.kra` 動畫與色標無損匯出**
-  - 更新 `.kra` 匯出器，將 Lumina Drift 動畫資料夾與時間軸輸出為標準 `*.keyframes.xml` 與 `colorlabel`，達成 `.kra` 動畫雙向互通。
-- [ ] **1.4 單元測試與回歸驗證**
-  - 補齊 `external-project-import.test.mts`：涵蓋 PSD `sheetColor`、`.kra` `colorlabel`、多軌 `.kra` 動畫（含 Hold、空白格、巢狀資料夾與色標）雙向 round-trip 驗證。
+- [ ] **1.1 PSD 匯入／匯出保留資料夾與圖層標籤色（`sheetColor`）**
+  - [ExternalProjectImporter.ts](../apps/client/src/engine/ExternalProjectImporter.ts)：於 `unpackPsdProject` 讀取 `ag-psd` 的 `node.color`（`red`/`orange`/`yellow`/`green`/`blue`/`violet`/`gray`），映射到對應 Hex 存入 `meta.paletteColor`。
+  - [psdCodec.ts](../apps/client/src/engine/psdCodec.ts)：匯出 PSD 時將 `meta.paletteColor` 映射回最近似 PSD `color` 標籤色。
+- [ ] **1.2 Krita `.kra` 標籤色（`colorlabel`）與動畫匯入**
+  - [kraDecoder.ts](../apps/client/src/engine/kraDecoder.ts) 與 `unpackKraProject`：
+    - 解析 `maindoc.xml` 節點 `colorlabel`（0–8 色標索引）→ `meta.paletteColor`。
+    - 解析 `<animation>`（`framerate`、`range`）與具 `keyframes="*.keyframes.xml"` 之圖層。
+    - 解析 `*.keyframes.xml` 的 `content` 通道（時間點 `time`、對應瓦片檔 `frame`、空白幀、關鍵幀色標），自動轉換為 Lumina Drift **動畫資料夾＋賽璐珞圖層＋時間軸軌道與 Hold 格數**。
+- [ ] **1.3 Krita `.kra` 標籤色與動畫無損匯出（雙向互通）**
+  - 擴充 `.kra` 匯出器：將 `meta.paletteColor` 寫入 `colorlabel`，並將 Lumina Drift 動畫資料夾與時間軸輸出為標準 `<animation>` 與 `*.keyframes.xml`（含各賽璐珞瓦片檔與 Hold）。
+- [ ] **1.4 Phase 1 測試與建置驗收**
+  - 擴充 `external-project-import.test.mts` 驗證 PSD 標籤色 round-trip、`.kra` 標籤色與多軌動畫（含 Hold、空白格、巢狀資料夾）雙向無損互通。
+  - 通過 `pnpm -r build`、`npx tsx apps/client/scripts/ui-logic.check.ts`、`pnpm --filter @atelier/server test`。
 
 ---
 
-### Phase 2（P0 核心）：原生 `.clip` 專案與動畫匯入器（含 3D 轉點陣）
+### Phase 2（P0 核心）：原生 `.clip` 專案與動畫匯入器（含 3D 自動轉點陣）
 
 #### 任務清單
-- [ ] **2.1 `CSFCHUNK` 容器與 `CHNKExta` 瓦片解碼器（`packages/shared` / `apps/client`）**
-  - 新增獨立模組 `clipContainer.ts` 與 `clipTileDecoder.ts`：
-    - 解析 `CSFCHUNK` 標頭、`CHNKExta`（依 `ExternalChunk.ExternalID` 建立索引表，支援延遲按需讀取以控管大檔記憶體）與 `CHNKSQLi`。
-    - 串流解碼 `Offscreen` `Attribute`＋`BlockData`（zlib 壓縮 256×256 區塊，支援 RGBA / Grayscale+Alpha / 蒙版單通道格式），直接轉換為 Lumina Drift 256×256 LZ4 瓦片（復用現有 Web Worker 與 `CanvasBusyLock` 機制）。
-- [ ] **2.2 SQLite 圖層樹、標籤色、圖層著色與 3D 轉點陣還原（`clipProjectImporter.ts`）**
-  - 復用 `SqliteReader` 讀取 `Canvas`、`Layer`、`Mipmap`、`MipmapInfo`、`Offscreen`：
-    - 依 `CanvasRootFolder` → `LayerFirstChildIndex` / `LayerNextIndex` 精準重建圖層與巢狀資料夾順序。
-    - 識別一般資料夾（`LayerFolder = 1`）、動畫資料夾（`LayerFolder = 17`）、紙張層（`LayerType = 1584` → 畫布底色或底層）、一般點陣層、**3D 圖層（自動取 `LayerRenderMipmap` `ThisScale = 100` 轉為點陣圖層）**。
-    - 完整還原 `LayerUsePaletteColor` + `LayerPaletteRed/Green/Blue` → `meta.paletteColor`，以及 `DrawColorEnable` + `DrawColorMain/Sub` → `meta.layerColor`。
-    - 還原混合模式（`LayerComposite` 完整對照表）、不透明度（`LayerOpacity / 256`）、剪裁遮色片（`LayerClip`）、透明鎖定、圖層鎖定與圖層蒙版（`LayerLayerMaskMipmap`）。
-- [ ] **2.3 `.clip` 動畫時間軸與賽璐珞指定解析（`clipTimelineDecoder.ts`）**
-  - 解析 `TimeLine`（FPS、起訖幀、名稱）與 `Track`（依 `LayerUuidWithTrack` 綁定動畫資料夾）。
-  - 解析 `TrackActionMixer` / `TrackActionMixer2` 對應的 `CHNKExta` 二進位資料，還原各動畫資料夾每一格指定之賽璐珞（依 `LayerUuid`／賽璐珞名稱對應）、連續 Hold 延展、空白格（停格）、重複引用與基本片段切分；不支援的特殊軌道（如 3D 攝影機曲線）自動安全略過並彙整於匯入摘要彈窗。
-- [ ] **2.4 整合統一開啟入口與 UI 回饋**
-  - `App.tsx`、Electron 檔案對話框、`ProjectFiles.java`（Android）與 `ExternalProjectImporter.ts` 的 `unpackSupportedProject` 加入 `.clip` 支援（拖曳、選單、`Ctrl+O`、檔案關聯）。
-  - 匯入完成若有降級項目（如「已將 2 個 3D 圖層轉為點陣圖層」），以 `AtelierModal` 顯示精簡友善的轉換摘要（四語系齊全）。
+- [ ] **2.1 `CSFCHUNK` 容器與 `CHNKExta` 串流瓦片解碼器**
+  - 新增 `clipContainer.ts` 與 `clipTileDecoder.ts`：建立 `ExternalChunk` 索引表（延遲按需讀取，控管大檔記憶體），解碼 `Offscreen.Attribute` + `BlockData`（zlib 256×256 區塊，支援 RGBA / 灰階+Alpha / 蒙版單通道）直出 256×256 LZ4 瓦片，並接入 Web Worker 與 `CanvasBusyLock`。
+- [ ] **2.2 SQLite 圖層樹、標籤色、圖層著色、蒙版與 3D 轉點陣還原**
+  - 新增 `clipProjectImporter.ts`（復用 `SqliteReader`）：
+    - 依 `CanvasRootFolder` → `LayerFirstChildIndex` / `LayerNextIndex` 完整重建圖層與巢狀資料夾。
+    - 正確區分一般資料夾（`LayerFolder = 1`）、動畫資料夾（`LayerFolder = 17`）、紙張層（`LayerType = 1584`）、一般點陣層與 **3D 圖層（自動取 `LayerRenderMipmap` `ThisScale = 100` 轉點陣圖層）**。
+    - 完整還原 `LayerUsePaletteColor` + `LayerPaletteRed/Green/Blue` → `meta.paletteColor`、`DrawColorEnable` + `DrawColorMain/Sub` → `meta.layerColor`、混合模式（`LayerComposite`）、不透明度、剪裁遮色片（`LayerClip`）、透明鎖定、圖層鎖定與圖層蒙版（`LayerLayerMaskMipmap`）。
+- [ ] **2.3 `.clip` 動畫時間軸與賽璐珞指定解碼**
+  - 新增 `clipTimelineDecoder.ts`：解析 `TimeLine`（FPS、起訖幀、名稱）、`Track`（`LayerUuidWithTrack` 關聯動畫資料夾）與 zlib 壓縮之 `TrackActionMixer` / `TrackActionMixer2`，還原各幀賽璐珞指定、Hold 延展、空白格、重複引用與片段區間；不支援的特殊軌道安全略過並彙整摘要。
+- [ ] **2.4 統一開啟入口與匯入轉換摘要彈窗**
+  - 將 `.clip` 接入 `ExternalProjectImporter.ts`（`unpackSupportedProject`）、`App.tsx`（拖曳／選單／`Ctrl+O`）、Electron 原生檔案選取器與 Android `ProjectFiles.java`。
+  - 若有 3D 轉點陣或略過項目，匯入完成後以 `AtelierModal` 顯示精簡友善的四語系摘要通知。
+- [ ] **2.5 Phase 2 實測驗收**
+  - 撰寫合成 `.clip` 單元測試（提交入庫）＋ 以本機真實動畫樣本實測驗證（圖層數、資料夾與動畫資料夾標籤色、3D 轉點陣渲染像素、時間軸播放幀率與賽璐珞切換）。
 
 ---
 
 ### Phase 3（P1 向量）：`.clip` 向量圖層轉為可編輯 `VectorStroke[]`
 
 #### 任務清單
-- [ ] **3.1 `VectorObjectList.VectorData` 結構解析與貝茲筆畫轉換**
-  - 新增 `clipVectorDecoder.ts`：解析 `.clip` 向量圖層的 `VectorObjectList` 與對應 `CHNKExta` 二進位筆畫資料（錨點座標、切線控制柄、逐點筆壓線寬、筆畫顏色、透明度、閉合旗標）。
-  - 將解析出的筆畫轉換為 Lumina Drift 原生 `VectorStroke[]`（[VectorEngine.ts](../apps/client/src/engine/VectorEngine.ts)），匯入後可直接以節點編輯、捏拉、調整線寬、自動接線與向量橡皮擦繼續編修。
-- [ ] **3.2 雙保險點陣回退與匯入選項**
-  - 遇到含不支援之特殊筆尖紋理／筆刷效果的向量筆畫或解析異常時，自動安全回退讀取該層的 `LayerRenderMipmap` 轉為點陣圖層（保證畫面零遺失、不崩潰），並於匯入摘要清楚告知。
+- [ ] **3.1 `VectorObjectList.VectorData` 貝茲筆畫解析與轉換**
+  - 新增 `clipVectorDecoder.ts`：解析 `.clip` 向量圖層的 `VectorObjectList` 與對應 `CHNKExta` 二進位資料（錨點、控制柄、逐點筆壓寬度、筆畫顏色、透明度、閉合旗標），轉換為 Lumina Drift 原生 `VectorStroke[]`（[VectorEngine.ts](../apps/client/src/engine/VectorEngine.ts)）。
+- [ ] **3.2 雙保險點陣快取回退機制**
+  - 若遇到含不支援特殊筆尖紋理／筆刷效果或無法解析之向量資料，自動回退讀取該層 `LayerRenderMipmap`（`ThisScale = 100`）轉點陣圖層，確保畫面零遺失、不報錯，並於匯入摘要標註。
+- [ ] **3.3 Phase 3 測試與編輯回歸**
+  - 驗證匯入後的向量圖層可直接使用節點編輯、捏拉、調整線寬、自動接線與向量橡皮擦，且儲存為 `.lumina` 再重開無損。
 
 ---
 
-### Phase 4（P1 遷移與發布）：`.xdts` 律表互通、批次遷移精靈與 `v1.6.1` 收尾
+### Phase 4（P1 雙向遷移與發布）：`.xdts` 律表、動畫互通匯出包、批次遷移與 `v1.6.1` 收尾
 
 #### 任務清單
-- [ ] **4.1 `.xdts` 動畫律表（JSON）匯入／匯出**
-  - 支援讀寫標準 OpenToonz `.xdts`（`exchangeDigitalTimeSheet`）JSON 格式，讓繪師可用「多圖層 PSD／賽璐珞資料夾 + `.xdts`」作為萬用時間軸互通退路。
-- [ ] **4.2 批次專案遷移工具（`.clip` / `.kra` → `.lumina`）**
-  - 提供「批次轉換為 `.lumina`」入口（支援單檔或多檔選取），協助繪師一次將大量既有動畫／插畫專案無痛轉存為開放 `.lumina` 格式。
-- [ ] **4.3 四語系、完整測試與隔離式 Electron 實測**
-  - 補齊 `zh-TW`、`zh-CN`、`en-US`、`ja-JP` 100% 翻譯覆蓋（通過 `i18n-coverage.check.ts`）。
-  - 執行 `pnpm -r build`、`pnpm --filter @atelier/client build:electron`、`pnpm --filter @atelier/server test`、合成與真實 `.clip`/`.kra` 匯入單元測試，以及隔離式 Electron 煙霧測試（驗證 0 console errors / 0 page errors、圖層色標／動畫播放／3D 轉點陣／向量編輯全過）。
-  - 更新 `CHANGELOG.md` 與四語系 `RELEASE-NOTES-v1.6.1.md`，準備 `v1.6.1` 全平台打包與發布。
+- [ ] **4.1 標準 `.xdts`（OpenToonz 律表 JSON）雙向匯入／匯出**
+  - 新增 `xdtsCodec.ts`：支援匯出目前時間軸為標準 `.xdts`，並支援「多圖層 `.psd`／賽璐珞資料夾 + `.xdts`」組合匯入重建動畫時間軸。
+- [ ] **4.2 動畫互通匯出包（Lumina Drift → 外部動畫軟體）**
+  - 於 [AnimationExportModal.tsx](../apps/client/src/components/AnimationExportModal.tsx) 新增「動畫互通匯出包（`.zip`）」選項：一鍵打包各動畫資料夾分層賽璐珞（PNG 序列／多圖層 `.psd`）＋ 對應 `.xdts` 律表與簡明匯入步驟，達成零侵權風險、跨版本穩定的雙端動畫互通。
+- [ ] **4.3 批次專案遷移工具（`.clip` / `.kra` → `.lumina`）**
+  - 提供多檔批次轉檔入口（接入 `CanvasBusyLock` 進度與中止取消），讓繪師一次將大量舊動畫／插畫專案無損轉存為開放 `.lumina`。
+- [ ] **4.4 四語系 100% 覆蓋、全平台驗證與 `v1.6.1` 發布準備**
+  - 通過 `i18n-coverage.check.ts`、`ui-logic.check.ts`、`pnpm -r build`、`pnpm --filter @atelier/client build:electron`、`pnpm --filter @atelier/server test`。
+  - 撰寫並通過 `v161-cross-app-animation-electron-smoke.check.cjs` 隔離式 Electron 煙霧測試（`0 console errors, 0 page errors`）。
+  - 更新 `CHANGELOG.md`、四語系 `RELEASE-NOTES-v1.6.1.md` 並準備 `v1.6.1` 全平台打包發布。
 
 ---
 
-## 四、交接與執行紀錄
+## 五、交接與執行紀錄
 
-- **2026-12-07（Phase 0 啟動與 `.clip` 實測探勘）**：
-  - 清理 `apps/client/release/` `1.6.0` 以前舊版殘留（移除 68 項，釋放約 4.82 GB，保留 `1.6.0` 成品與 `win-unpacked`）。
-  - 修正 `.github/workflows/deploy-web-portal.yml`（移除 `push.tags: ['v*']`，改純手動 `workflow_dispatch` 避免撞上 `github-pages` 環境保護紅燈），並將 GitHub Repo `homepageUrl` 設為 `https://starfireqwq.github.io/lumina-drift/`。
-  - 以專案現有 `SqliteReader` 實測解析兩份真實 `.clip` 動畫檔，確認 `LayerFolder=17` 動畫資料夾、`LayerPaletteRed/Green/Blue` 標籤色、`DrawColorMain/Sub` 圖層著色、3D 圖層 `LayerRenderMipmap` 點陣快取與 `TimeLine`/`Track` 結構皆可直接無外掛讀取。
-  - 全面清理公開文件與 GitHub Releases 中之第三方軟體比擬字眼，建立本 `ROADMAP-v1.6.1.md`。
+- **2026-12-07（Phase 0 完成與規劃書定稿）**：
+  - 完成 `apps/client/release/` 舊版清理（釋放 ~4.82 GB）、全倉 19 份文件＋GitHub 線上 6 筆 Releases 去比擬清理、`deploy-web-portal.yml` 修復與 Repo Homepage URL 補齊（commits `3ab277f`、`08e735f`、`dc5d3a2`）。
+  - 完成兩份真實 `.clip` 動畫樣本唯讀探勘，並定稿本 `v1.6.1` 合規潔淨室＋雙端互通規劃書，準備自 **Phase 1** 開始逐項打勾推進。
