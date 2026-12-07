@@ -1,6 +1,6 @@
 import type { BlendMode } from '@atelier/shared';
 import JSZip from 'jszip';
-import { linearizeBytes } from './kraDecoder';
+import { linearizeBytes, mapHexToKraColorLabel } from './kraDecoder';
 
 interface KraCropBounds {
   left: number;
@@ -14,6 +14,27 @@ export type KraMaskCrop = KraCropBounds & { coverage: Uint8Array };
 
 type KraCroppedSource<T> = { cropped: T | null } | { readCropped: () => Promise<T | null> };
 
+export type KraPaintPixelSource = { rgba: Uint8Array | Uint8ClampedArray } | KraCroppedSource<KraPaintCrop>;
+
+export interface KraAnimationRangeInput {
+  fps: number;
+  from: number;
+  to: number;
+  currentTime?: number;
+}
+
+export interface KraKeyframeInput {
+  time: number;
+  frameKey: string | null;
+  paletteColor?: string | null;
+  name?: string;
+  mark?: 'key' | 'inbetween';
+  note?: string;
+  clipBreak?: boolean;
+  isExplicitBlank?: boolean;
+  isTrackEndSentinel?: boolean;
+}
+
 export type KraMaskInput = {
   inverted: boolean;
   enabled: boolean;
@@ -26,13 +47,20 @@ interface KraNodeProperties {
   visible: boolean;
   locked: boolean;
   blendMode: BlendMode;
+  paletteColor?: string | null;
   mask?: KraMaskInput;
 }
 
 export type KraNodeInput = KraNodeProperties & (
-  | ({ kind: 'paint'; alphaLocked: boolean; clipToBelow: boolean } &
-      ({ rgba: Uint8Array | Uint8ClampedArray } | KraCroppedSource<KraPaintCrop>))
+  | ({ kind: 'paint'; alphaLocked: boolean; clipToBelow: boolean } & KraPaintPixelSource)
   | { kind: 'group'; children: KraNodeInput[] }
+  | {
+      kind: 'animation';
+      alphaLocked: boolean;
+      clipToBelow: boolean;
+      frames: Record<string, KraPaintPixelSource>;
+      keyframes: KraKeyframeInput[];
+    }
 );
 
 interface KraPngPreviews {
@@ -47,6 +75,7 @@ export type KraDocumentInput = {
   title: string;
   bgColor: string | null;
   roots: KraNodeInput[];
+  animation?: KraAnimationRangeInput;
   uuid?: () => string;
 } & (KraPngPreviews | { renderImages: () => Promise<KraPngPreviews> });
 
@@ -269,6 +298,7 @@ function makeUuid(): string {
 
 export function buildKraMainDoc(doc: KraDocumentInput, plan: KraLayerFilePlan): string {
   const uuid = doc.uuid ?? makeUuid;
+  const { fps, from, to, currentTime = 0 } = doc.animation ?? { fps: 24, from: 0, to: 100, currentTime: 0 };
   const uuidAttr = () => escapeXml(`{${uuid().replace(/^\{|\}$/g, '')}}`);
   const layersXml = (nodes: KraNodeInput[]): string => [...nodes].reverse().map((node) => {
     const filename = plan.get(node);
@@ -282,9 +312,11 @@ export function buildKraMainDoc(doc: KraDocumentInput, plan: KraLayerFilePlan): 
     if (Math.abs(byteDelta) > 0.5 + 1e-6) {
       preciseOpacity = (Math.round(preciseOpacity * precision) - Math.sign(byteDelta)) / precision;
     }
-    const clipping = node.kind === 'paint' && node.clipToBelow;
-    const alphaLocked = node.kind === 'paint' && node.alphaLocked;
-    const common = `name="${escapeXml(node.name)}" filename="${escapeXml(filename)}" x="0" y="0" opacity="${opacity}" lumina-opacity="${preciseOpacity}" visible="${Number(node.visible)}" locked="${Number(node.locked)}" collapsed="0" colorlabel="0" compositeop="${compositeOp}" channelflags="${clipping ? '1110' : ''}" channellockflags="${alphaLocked ? '1110' : ''}" inheritalpha="${Number(clipping)}" colorspacename="RGBA" uuid="${uuidAttr()}" selected="false" intimeline="0" onionskin="0"`;
+    const colorLabel = mapHexToKraColorLabel(node.paletteColor);
+    const clipping = (node.kind === 'paint' || node.kind === 'animation') && node.clipToBelow;
+    const alphaLocked = (node.kind === 'paint' || node.kind === 'animation') && node.alphaLocked;
+    const inTimeline = node.kind === 'animation' ? 1 : 0;
+    const common = `name="${escapeXml(node.name)}" filename="${escapeXml(filename)}" x="0" y="0" opacity="${opacity}" lumina-opacity="${preciseOpacity}" visible="${Number(node.visible)}" locked="${Number(node.locked)}" collapsed="0" colorlabel="${colorLabel}" compositeop="${compositeOp}" channelflags="${clipping ? '1110' : ''}" channellockflags="${alphaLocked ? '1110' : ''}" inheritalpha="${Number(clipping)}" colorspacename="RGBA" uuid="${uuidAttr()}" selected="false" intimeline="${inTimeline}" onionskin="0"`;
 
     const mask = node.mask;
     const maskXml = mask
@@ -294,6 +326,9 @@ export function buildKraMainDoc(doc: KraDocumentInput, plan: KraLayerFilePlan): 
     if (node.kind === 'group') {
       // Krita loads only a layer's first child container, so a group's mask lives beside its layers.
       return `<layer nodetype="grouplayer" ${common} passthrough="${Number(compositeOp === 'normal')}"><layers>${maskXml}${layersXml(node.children)}</layers></layer>`;
+    }
+    if (node.kind === 'animation') {
+      return `<layer nodetype="paintlayer" ${common} keyframes="${escapeXml(filename)}.keyframes.xml">${masks}</layer>`;
     }
     return `<layer nodetype="paintlayer" ${common}>${masks}</layer>`;
   }).join('\n');
@@ -306,7 +341,7 @@ export function buildKraMainDoc(doc: KraDocumentInput, plan: KraLayerFilePlan): 
     <ProjectionBackgroundColor ColorData="${backgroundColorData(doc.bgColor)}"/>
     <GlobalAssistantsColor SimpleColorData="176,176,176,255"/>
     <Palettes/><resources/>
-    <animation><framerate type="value" value="24"/><range type="timerange" from="0" to="100"/><currentTime type="value" value="0"/></animation>
+    <animation><framerate type="value" value="${fps}"/><range type="timerange" from="${from}" to="${to}"/><currentTime type="value" value="${currentTime}"/></animation>
   </IMAGE>
 </DOC>`;
 }
@@ -333,6 +368,30 @@ function chooseMaskDefault(data: Uint8Array, width: number, height: number): num
     }
   }
   return score > 0 ? 255 : 0;
+}
+
+function buildKraKeyframesXml(frames: { keyframe: KraKeyframeInput; filename: string }[]): string {
+  const elements = frames.map(({ keyframe: kf, filename }) => {
+    const attrs = [
+      `time="${Math.max(0, Math.round(kf.time))}"`,
+      `frame="${escapeXml(filename)}"`,
+      `color-label="${mapHexToKraColorLabel(kf.paletteColor)}"`,
+    ];
+    if (kf.isTrackEndSentinel) attrs.push('lumina-end="1"');
+    attrs.push(`lumina-blank="${Number(Boolean(kf.isTrackEndSentinel || kf.isExplicitBlank || !kf.frameKey))}"`);
+    if (kf.name) attrs.push(`lumina-name="${escapeXml(kf.name)}"`);
+    if (kf.mark) attrs.push(`lumina-mark="${kf.mark}"`);
+    if (kf.note) attrs.push(`lumina-note="${escapeXml(kf.note)}"`);
+    if (kf.clipBreak) attrs.push('lumina-clipbreak="1"');
+    return `    <keyframe ${attrs.join(' ')}/>`;
+  });
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE keyframes-info>
+<keyframes xmlns="http://www.calligra.org/DTD/krita">
+  <channel name="content">
+${elements.join('\n')}
+  </channel>
+</keyframes>`;
 }
 
 export async function encodeKraDocument(doc: KraDocumentInput): Promise<Uint8Array> {
@@ -366,11 +425,31 @@ export async function encodeKraDocument(doc: KraDocumentInput): Promise<Uint8Arr
     zip.file(path, encodeKraTileStream({ width, height, ...params }), { createFolders: false });
     zip.file(`${path}.defaultpixel`, params.defaultPixel, { createFolders: false });
   };
+  const addPaintTiles = async (filename: string, source: KraPaintPixelSource) => {
+    const cropped = 'rgba' in source ? { left: 0, top: 0, width, height, data: source.rgba }
+      : 'readCropped' in source ? await source.readCropped() : source.cropped;
+    addTiles(filename, { pixelSize: 4, cropped, defaultPixel: new Uint8Array(4) });
+  };
   for (const [node, filename] of plan) {
     if (node.kind === 'paint') {
-      const cropped = 'rgba' in node ? { left: 0, top: 0, width, height, data: node.rgba }
-        : 'readCropped' in node ? await node.readCropped() : node.cropped;
-      addTiles(filename, { pixelSize: 4, cropped, defaultPixel: new Uint8Array(4) });
+      await addPaintTiles(filename, node);
+    } else if (node.kind === 'animation') {
+      const files = new Map<string, string>();
+      const frames: Parameters<typeof buildKraKeyframesXml>[0] = [];
+      let blankSeq = 1;
+      for (const keyframe of node.keyframes) {
+        const key = keyframe.frameKey;
+        let frameFile = key ? files.get(key) : undefined;
+        if (!frameFile) {
+          frameFile = key ? (files.size ? `${filename}.f${files.size}` : filename) : `${filename}.b${blankSeq++}`;
+          const source = key && Object.prototype.hasOwnProperty.call(node.frames, key) ? node.frames[key] : undefined;
+          await addPaintTiles(frameFile, source ?? { cropped: null });
+          if (key) files.set(key, frameFile);
+        }
+        frames.push({ keyframe, filename: frameFile });
+      }
+      if (!files.size) await addPaintTiles(filename, { cropped: null });
+      zip.file(`${IMAGE_NAME}/layers/${filename}.keyframes.xml`, buildKraKeyframesXml(frames), { compression: 'DEFLATE' });
     }
     const mask = node.mask;
     if (mask) {

@@ -4,11 +4,12 @@ import {
   hasActiveLayerEffects,
   hexToRgb01,
   normalizeAdjustment,
+  normalizeHexColor,
   type BlendMode,
   type LayerEffectsMeta,
   type LayerModel,
 } from '@atelier/shared';
-import { writePsd, type BlendMode as PsdBlendMode, type Layer, type LayerEffectsInfo, type Psd } from 'ag-psd';
+import { writePsd, type BlendMode as PsdBlendMode, type Layer, type LayerColor, type LayerEffectsInfo, type Psd } from 'ag-psd';
 import type { CroppedLayerPixels } from './LayerManager';
 import { canEmbedIccInRgbImage, type IccEmbedChoice } from './color/iccEmbed';
 import { LayerHierarchy } from './layerHierarchy';
@@ -78,6 +79,59 @@ const toPsdColor = (hex: string) => {
   const [r, g, b] = hexToRgb01(hex);
   return { r: Math.round(r * 255), g: Math.round(g * 255), b: Math.round(b * 255) };
 };
+
+const PSD_LAYER_COLORS: ReadonlyArray<readonly [Exclude<LayerColor, 'none'>, string]> = [
+  ['red', '#EF4444'],
+  ['orange', '#FB923C'],
+  ['yellow', '#FACC15'],
+  ['green', '#4ADE80'],
+  ['blue', '#38BDF8'],
+  ['violet', '#C084FC'],
+  ['gray', '#9CA3AF'],
+  ['seafoam', '#2DD4BF'],
+  ['indigo', '#818CF8'],
+  ['magenta', '#F472B6'],
+  ['fuchsia', '#E879F9'],
+];
+
+export function mapPsdLayerColorToHex(color: LayerColor | string | null | undefined): string | null {
+  const normalized = color?.trim().toLowerCase();
+  return PSD_LAYER_COLORS.find(([label]) => label === normalized)?.[1] ?? null;
+}
+
+export function mapHexToPsdLayerColor(hex: string | null | undefined): Exclude<LayerColor, 'none'> | undefined {
+  const normalized = normalizeHexColor(hex)?.toUpperCase();
+  if (!normalized) return undefined;
+
+  const exact = PSD_LAYER_COLORS.find(([, paletteHex]) => paletteHex === normalized);
+  if (exact) return exact[0];
+
+  // These exact colors have requested labels that differ from their redmean nearest matches.
+  if (normalized === '#0000FF') return 'blue';
+  if (normalized === '#FFA500') return 'orange';
+  if (normalized === '#800080') return 'violet';
+
+  const { r, g, b } = toPsdColor(normalized);
+  if (Math.max(r, g, b) - Math.min(r, g, b) <= 24) return 'gray';
+
+  let closest: Exclude<LayerColor, 'none'> | undefined;
+  let closestDistance = Infinity;
+  for (const [label, paletteHex] of PSD_LAYER_COLORS) {
+    if (label === 'gray') continue;
+    const candidate = toPsdColor(paletteHex);
+    const rmean = (r + candidate.r) / 2;
+    const dr = r - candidate.r;
+    const dg = g - candidate.g;
+    const db = b - candidate.b;
+    const distance = (2 + rmean / 256) * dr * dr + 4 * dg * dg + (2 + (255 - rmean) / 256) * db * db;
+    if (distance < closestDistance) {
+      closest = label;
+      closestDistance = distance;
+    }
+  }
+  return closest;
+}
+
 export const mapPsdEffects = (fx: LayerEffectsMeta | null | undefined): LayerEffectsInfo | undefined => {
   if (!hasActiveLayerEffects(fx) || !fx) return undefined;
   const out: LayerEffectsInfo = { scale: 1 };
@@ -227,6 +281,8 @@ export async function exportPhotoshopPsdFromTiles({
         hidden: !model.isVisible,
         clipping: Boolean(model.clipToBelow),
       };
+      const layerColor = mapHexToPsdLayerColor(model.meta?.paletteColor);
+      if (layerColor) layer.layerColor = layerColor;
       const effects = mapPsdEffects(model.meta?.effects);
       if (effects) layer.effects = effects;
       const mask = masks.get(model.id);

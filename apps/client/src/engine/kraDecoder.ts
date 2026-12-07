@@ -1,4 +1,143 @@
-import type { BlendMode } from '@atelier/shared';
+import { normalizeHexColor, type BlendMode } from '@atelier/shared';
+
+const KRA_COLOR_LABELS = [
+  null, '#38BDF8', '#4ADE80', '#FACC15', '#FB923C', '#B45309', '#EF4444', '#C084FC', '#9CA3AF',
+] as const;
+
+function parseKraInteger(raw: number | string | null | undefined): number | undefined {
+  const value = typeof raw === 'string' && /^[+-]?\d+$/.test(raw.trim()) ? Number(raw) : raw;
+  return typeof value === 'number' && Number.isSafeInteger(value) ? value : undefined;
+}
+
+export function mapKraColorLabelToHex(raw: number | string | null | undefined): string | null {
+  return KRA_COLOR_LABELS[parseKraInteger(raw) ?? 0] ?? null;
+}
+
+export function mapHexToKraColorLabel(hex: string | null | undefined): number {
+  const normalized = normalizeHexColor(hex)?.toUpperCase();
+  if (!normalized) return 0;
+  const exact = KRA_COLOR_LABELS.findIndex((color) => color === normalized);
+  if (exact > 0) return exact;
+
+  const rgb = Number.parseInt(normalized.slice(1), 16);
+  const r = rgb >> 16, g = (rgb >> 8) & 255, b = rgb & 255;
+  if (Math.max(r, g, b) - Math.min(r, g, b) <= 24) return 8;
+
+  let closest = 1;
+  let bestDistance = Infinity;
+  for (let label = 1; label <= 7; label++) {
+    const target = Number.parseInt(KRA_COLOR_LABELS[label]!.slice(1), 16);
+    const targetR = target >> 16;
+    const redMean = (r + targetR) / 2;
+    const dr = r - targetR, dg = g - ((target >> 8) & 255), db = b - (target & 255);
+    const distance = (2 + redMean / 256) * dr ** 2 + 4 * dg ** 2 + (2 + (255 - redMean) / 256) * db ** 2;
+    if (distance < bestDistance) {
+      bestDistance = distance;
+      closest = label;
+    }
+  }
+  return closest;
+}
+
+export interface KraAnimationSettings {
+  fps: number;
+  from: number;
+  to: number;
+  currentTime: number;
+  length: number;
+}
+
+export function parseKraAnimationElement(imageEl: Pick<Element, 'children'>): KraAnimationSettings | null {
+  const animation = Array.from(imageEl.children).find((child) => child.tagName.toLowerCase() === 'animation');
+  if (!animation) return null;
+  const children = Array.from(animation.children);
+  const fpsEl = children.find((child) => child.tagName.toLowerCase() === 'framerate');
+  const range = children.find((child) => child.tagName.toLowerCase() === 'range');
+  const time = children.find((child) => child.tagName.toLowerCase() === 'currenttime');
+  const fps = Math.max(1, Math.min(120, parseKraInteger(fpsEl?.getAttribute('value')) ?? 24));
+  const from = Math.max(0, parseKraInteger(range?.getAttribute('from')) ?? 0);
+  const to = Math.max(from, parseKraInteger(range?.getAttribute('to')) ?? from);
+  const currentTime = parseKraInteger(time?.getAttribute('value')) ?? from;
+  return { fps, from, to, currentTime, length: Math.max(1, to - from + 1) };
+}
+
+export interface KraContentKeyframe {
+  time: number;
+  frame: string;
+  colorLabel: number;
+  colorHex: string | null;
+  explicitBlank?: boolean;
+  trackEndSentinel?: boolean;
+  name?: string;
+  mark?: 'key' | 'inbetween';
+  note?: string;
+  clipBreak?: boolean;
+}
+
+function decodeKraXmlAttribute(text: string): string {
+  const named: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
+  return text.replace(/&(amp|lt|gt|quot|apos|#\d+|#x[\da-fA-F]+);/g, (entity, key: string) => {
+    if (!key.startsWith('#')) return named[key];
+    const hex = key.startsWith('#x');
+    const code = Number.parseInt(key.slice(hex ? 2 : 1), hex ? 16 : 10);
+    if (code === 9 || code === 10 || code === 13 ||
+      (code >= 32 && code <= 0xd7ff) || (code >= 0xe000 && code <= 0xfffd) ||
+      (code >= 0x10000 && code <= 0x10ffff)) {
+      return String.fromCodePoint(code);
+    }
+    return entity;
+  });
+}
+
+export function parseKraKeyframesXml(xmlText: string): KraContentKeyframe[] {
+  // Tokenize quoted tags and skip declarations/comments without resolving any XML entities from a DTD.
+  const tags = /<!--[^]*?(?:-->|$)|<!\[CDATA\[[^]*?(?:\]\]>|$)|<\?[^]*?(?:\?>|$)|<!DOCTYPE\b(?:[^"'[>]|"[^"]*"|'[^']*'|\[(?:[^"'\]]|"[^"]*"|'[^']*')*\])*\s*>|<(\/?)([\w:-]+)([^'"<>]*(?:(?:"[^"]*"|'[^']*')[^'"<>]*)*)>/gi;
+  const channels: boolean[] = [];
+  const frames = new Map<number, KraContentKeyframe>();
+  for (const [, close, tagName, body] of xmlText.matchAll(tags)) {
+    const tag = tagName?.toLowerCase();
+    if (tag !== 'channel' && tag !== 'keyframe') continue;
+    if (close) {
+      if (tag === 'channel') channels.pop();
+      continue;
+    }
+    const selfClosing = body.endsWith('/');
+    if (tag === 'keyframe' && (!selfClosing || !channels.at(-1))) continue;
+    if (tag === 'channel' && selfClosing) continue;
+
+    const attrs = new Map<string, string>();
+    const attributes = /\s+([\w:.-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/gy;
+    for (const [, key, double, single] of body.matchAll(attributes)) {
+      attrs.set(key, decodeKraXmlAttribute(double ?? single));
+    }
+    if (tag === 'channel') {
+      channels.push(attrs.get('name')?.toLowerCase() === 'content');
+      continue;
+    }
+
+    const time = parseKraInteger(attrs.get('time'));
+    if (time === undefined || time < 0) continue;
+    const rawColor = parseKraInteger(attrs.get('color-label')) ?? 0;
+    const colorHex = mapKraColorLabelToHex(rawColor);
+    const blank = attrs.get('lumina-blank');
+    const name = attrs.get('lumina-name');
+    const mark = attrs.get('lumina-mark');
+    const note = attrs.get('lumina-note');
+    frames.set(time, {
+      time,
+      frame: attrs.get('frame') ?? '',
+      colorLabel: colorHex ? rawColor : 0,
+      colorHex,
+      ...(blank === '0' || blank === '1' ? { explicitBlank: blank === '1' } : {}),
+      ...(attrs.get('lumina-end') === '1' ? { trackEndSentinel: true } : {}),
+      ...(name === undefined ? {} : { name }),
+      ...(mark === 'key' || mark === 'inbetween' ? { mark } : {}),
+      ...(note === undefined ? {} : { note }),
+      ...(attrs.get('lumina-clipbreak') === '1' ? { clipBreak: true } : {}),
+    });
+  }
+  return [...frames.values()].sort((a, b) => a.time - b.time);
+}
 
 export interface KraTileBlock {
   left: number;
@@ -239,6 +378,30 @@ export function parseKraTileStream(bytes: Uint8Array): KraDecodedTileLayer {
   }
 
   return { version, tileWidth, tileHeight, pixelSize, tiles };
+}
+
+export function isKraTileStreamEmpty(
+  bytes: Uint8Array, defaultPixel?: Uint8Array | null, colorSpace?: string,
+): boolean {
+  if (defaultPixel?.length) {
+    const cs = colorSpace?.toUpperCase();
+    let alphaStart = 3;
+    let alphaBytes = 1;
+    switch (cs) {
+      case 'ALPHA': alphaStart = 0; break;
+      case 'GRAYA':
+      case 'GRAYA8':
+      case 'GRAYAU8': alphaStart = 1; break;
+      case 'GRAYA16':
+      case 'GRAYAU16': alphaStart = 2; alphaBytes = 2; break;
+      case 'RGBA16':
+      case 'RGBAU16':
+      case 'RGBAF16': alphaStart = 6; alphaBytes = 2; break;
+      case 'RGBAF32': alphaStart = 12; alphaBytes = 4; break;
+    }
+    if (defaultPixel.subarray(alphaStart, alphaStart + alphaBytes).some((byte) => byte !== 0)) return false;
+  }
+  return parseKraTileStream(bytes).tiles.length === 0;
 }
 
 function padTo(src: Uint8Array, length: number): Uint8Array {

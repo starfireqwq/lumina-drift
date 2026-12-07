@@ -11,7 +11,7 @@ import {
   parseKraTileStream,
   type KraTileBlock,
 } from './kraDecoder';
-import { encodeKraDocument, type KraNodeInput } from './kraEncoder';
+import { encodeKraDocument, type KraAnimationRangeInput, type KraNodeInput } from './kraEncoder';
 import { decodeLayerTilesBinary, encodeLayerTilesBinary } from './luminaTilePack';
 import { psdPreviewDataUrl } from './psdTileComposite';
 import { extractPsdLayerTiles, extractPsdMaskTiles } from './psdTileDecoder';
@@ -100,6 +100,7 @@ export interface ProjectIoKraEncodeDocumentPayload {
   title: string;
   bgColor: string | null;
   roots: KraNodeInput[];
+  animation?: KraAnimationRangeInput;
   mergedPng: Uint8Array;
   previewPng: Uint8Array;
 }
@@ -422,6 +423,7 @@ export async function executeProjectIoTask(
         title: payload.title,
         bgColor: payload.bgColor,
         roots: payload.roots,
+        animation: payload.animation,
         mergedPng: payload.mergedPng,
         previewPng: payload.previewPng,
       });

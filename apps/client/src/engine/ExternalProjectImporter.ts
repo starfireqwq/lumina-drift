@@ -8,6 +8,7 @@ import agPsd, {
 } from 'ag-psd';
 import { psdToLuminaAdjustment } from './psdAdjustmentMapping';
 import { renderPsdPreviewDataUrl } from './psdTileDecoder';
+import { mapPsdLayerColorToHex } from './psdTileExporter';
 import { projectIoWorkerClient } from './projectIoWorkerClient';
 import {
   clampDpi, tidyLayerModels,
@@ -22,9 +23,13 @@ import {
 import {
   clampImportedCanvasDimensions,
   detectProjectFormatFromName,
+  isKraTileStreamEmpty,
   mapKraBlendMode,
+  mapKraColorLabelToHex,
   mapPsdBlendMode,
+  parseKraAnimationElement,
   parseKraInheritAlpha,
+  parseKraKeyframesXml,
   type SupportedProjectFormat,
 } from './kraDecoder';
 import { loadSafeZipArchive, ZipSafetyError, type ZipReadBudget } from './zipSafeGuard';
@@ -55,6 +60,7 @@ function makeLayerModel(params: {
   isLocked?: boolean;
   alphaLocked?: boolean;
   clipToBelow?: boolean;
+  meta?: LayerModel['meta'];
   sortOrder: number;
   now: number;
 }): LayerModel {
@@ -72,6 +78,7 @@ function makeLayerModel(params: {
     isLocked: Boolean(params.isLocked),
     alphaLocked: Boolean(params.alphaLocked),
     clipToBelow: Boolean(params.clipToBelow),
+    ...(params.meta && Object.keys(params.meta).length > 0 ? { meta: params.meta } : {}),
     sortOrder: params.sortOrder,
     aclMode: 'owner_only',
     isPublic: true,
@@ -213,6 +220,7 @@ export async function unpackPsdProject(
       const id = nextId(isGroup ? 'psd_group' : 'psd_layer');
       const opacity = typeof node.opacity === 'number' ? node.opacity : 1;
       const blendMode = mapPsdBlendMode(node.blendMode);
+      const paletteColor = mapPsdLayerColorToHex(node.layerColor ?? (node as { color?: string }).color);
 
       if (isGroup) {
         // Emit children before the group (Lumina ascending order: group sits right above its children)
@@ -226,6 +234,7 @@ export async function unpackPsdProject(
             parentId,
             name: node.name || `圖層組 ${seq}`,
             layerType: 'group',
+            ...(paletteColor ? { meta: { paletteColor } } : {}),
             blendMode,
             opacity,
             isVisible: !node.hidden,
@@ -248,13 +257,14 @@ export async function unpackPsdProject(
           continue;
         }
         if (mapped.partial) partialNotes.push(`${label}（${mapped.kindLabel}）`);
-        layers.push({
-          ...makeLayerModel({
+        layers.push(
+          makeLayerModel({
             id,
             canvasId,
             parentId,
             name: label,
             layerType: 'adjustment',
+            meta: { adjustment: mapped.adjustment, ...(paletteColor ? { paletteColor } : {}) },
             blendMode,
             opacity,
             isVisible: !node.hidden,
@@ -262,9 +272,8 @@ export async function unpackPsdProject(
             clipToBelow: Boolean(node.clipping),
             sortOrder: sortCounter,
             now,
-          }),
-          meta: { adjustment: mapped.adjustment },
-        });
+          })
+        );
         sortCounter += 10;
         addMaskIfPresent(id, node);
       } else {
@@ -275,6 +284,7 @@ export async function unpackPsdProject(
             parentId,
             name: node.name || `圖層 ${seq}`,
             layerType: 'raster',
+            ...(paletteColor ? { meta: { paletteColor } } : {}),
             blendMode,
             opacity,
             isVisible: !node.hidden,
@@ -516,6 +526,7 @@ export async function unpackKraProject(
     throw new Error('此 .kra 檔案的 maindoc.xml 缺少 IMAGE 定義。');
   }
 
+  const kraAnimation = parseKraAnimationElement(imageEl);
   const imageName = imageEl.getAttribute('name') || 'Image';
   const rawW = Number.parseInt(imageEl.getAttribute('width') || '1024', 10);
   const rawH = Number.parseInt(imageEl.getAttribute('height') || '1024', 10);
@@ -589,11 +600,12 @@ export async function unpackKraProject(
   };
 
   // Krita's <layers> lists top-to-bottom; reverse so Lumina's ascending order is bottom-to-top
-  const walkLayersContainer = (containerEl: Element, parentId: string | null) => {
+  const walkLayersContainer = async (containerEl: Element, parentId: string | null): Promise<void> => {
     const childLayers = directChildElementsByTag(containerEl, 'layer').reverse();
     for (const layerEl of childLayers) {
       const nodeType = (layerEl.getAttribute('nodetype') || 'paintlayer').toLowerCase();
       const name = layerEl.getAttribute('name') || `圖層 ${seq + 1}`;
+      const paletteColor = mapKraColorLabelToHex(layerEl.getAttribute('colorlabel'));
       const rawOpacity = Number.parseFloat(layerEl.getAttribute('opacity') ?? '255');
       const luminaOpacity = layerEl.getAttribute('lumina-opacity')?.trim();
       const preciseOpacity = luminaOpacity ? Number(luminaOpacity) : NaN;
@@ -610,7 +622,7 @@ export async function unpackKraProject(
         const groupId = nextId('kra_group');
         const nestedContainer = directChildElementsByTag(layerEl, 'layers')[0];
         if (nestedContainer) {
-          walkLayersContainer(nestedContainer, groupId);
+          await walkLayersContainer(nestedContainer, groupId);
         }
         layers.push(
           makeLayerModel({
@@ -625,6 +637,7 @@ export async function unpackKraProject(
             isLocked,
             alphaLocked,
             clipToBelow: false,
+            ...(paletteColor ? { meta: { paletteColor } } : {}),
             sortOrder: sortCounter,
             now,
           })
@@ -641,6 +654,110 @@ export async function unpackKraProject(
         continue;
       }
 
+      const lx = Number.parseInt(layerEl.getAttribute('x') || '0', 10) || 0;
+      const ly = Number.parseInt(layerEl.getAttribute('y') || '0', 10) || 0;
+      const layerCs = layerEl.getAttribute('colorspacename') || docColorSpace;
+      const clipToBelow = parseKraInheritAlpha(layerEl);
+      const keyframesAttr = layerEl.getAttribute('keyframes')?.trim();
+      if (nodeType === 'paintlayer' && keyframesAttr) {
+        const keyframesEntry = findKraZipEntry(zip, imageName, keyframesAttr);
+        const keyframes = keyframesEntry ? parseKraKeyframesXml(await budget.readString(keyframesEntry)) : [];
+        if (keyframes.length) {
+          const animFolderId = nextId('kra_anim');
+          const baseTime = Math.min(kraAnimation?.from ?? 0, keyframes[0].time);
+          const frameToCelId = new Map<string, { id: string; name: string }>();
+          const emptyFrames = new Map<string, boolean>();
+          let celIndex = 0;
+          let trackEnd = 0;
+          for (const [index, kf] of keyframes.entries()) {
+            if (kf.explicitBlank !== undefined || kf.name !== undefined || kf.trackEndSentinel) {
+              hasLuminaLayers = true;
+            }
+            if (kf.trackEndSentinel) continue;
+
+            const gapBefore = celIndex === 0 ? kf.time - baseTime : 0;
+            celIndex++;
+            const nextKf = keyframes[index + 1];
+            const end = nextKf?.time ?? (kraAnimation ? kraAnimation.to + 1 : kf.time + 1);
+            const hold = Math.max(1, end - kf.time);
+            trackEnd = Math.max(trackEnd, kf.time - baseTime + hold);
+            const celMeta = {
+              hold,
+              ...(gapBefore > 0 ? { gapBefore } : {}),
+              ...(kf.mark ? { mark: kf.mark } : {}),
+              ...(kf.note ? { note: kf.note } : {}),
+              ...(kf.clipBreak ? { clipBreak: true } : {}),
+            };
+
+            const frameEntry = kf.frame ? findKraZipEntry(zip, imageName, kf.frame) : null;
+            const defaultPixel = frameEntry ? zip.file(`${frameEntry.name}.defaultpixel`)
+              ?? findKraZipEntry(zip, imageName, `${kf.frame}.defaultpixel`) : null;
+            let blank = kf.explicitBlank ?? !frameEntry;
+            if (kf.explicitBlank === undefined && frameEntry) {
+              const cached = emptyFrames.get(kf.frame);
+              if (cached === undefined) {
+                const raw = await budget.readUint8Array(frameEntry);
+                const pixel = defaultPixel ? await budget.readUint8Array(defaultPixel) : undefined;
+                blank = isKraTileStreamEmpty(raw, pixel, layerCs);
+                emptyFrames.set(kf.frame, blank);
+              } else {
+                blank = cached;
+              }
+            }
+
+            const existing = !blank && kf.frame ? frameToCelId.get(kf.frame) : undefined;
+            const celId = nextId('kra_cel');
+            const celName = kf.name || (blank ? '空白格' : existing?.name ?? `${name} ${celIndex}`);
+            layers.push(makeLayerModel({
+              id: celId,
+              canvasId,
+              parentId: animFolderId,
+              name: celName,
+              layerType: blank || existing ? 'group' : 'raster',
+              blendMode: 'normal',
+              opacity: 1,
+              isVisible: true,
+              sortOrder: sortCounter,
+              now,
+              meta: {
+                cel: { ...celMeta, ...(blank ? { ref: '' } : existing ? { ref: existing.id } : {}) },
+                ...(kf.colorHex ? { paletteColor: kf.colorHex } : {}),
+              },
+            }));
+            sortCounter += 10;
+            if (!blank && !existing) {
+              if (kf.frame) frameToCelId.set(kf.frame, { id: celId, name: celName });
+              if (frameEntry) {
+                addTileProvider(celId, frameEntry, lx, ly, layerCs, defaultPixel);
+                rasterIds.push(celId);
+              }
+            }
+          }
+          layers.push(makeLayerModel({
+            id: animFolderId,
+            canvasId,
+            parentId,
+            name,
+            layerType: 'group',
+            blendMode,
+            opacity,
+            isVisible,
+            isLocked,
+            alphaLocked,
+            clipToBelow,
+            sortOrder: sortCounter,
+            now,
+            meta: {
+              animation: { fps: kraAnimation?.fps ?? 24, length: Math.max(kraAnimation?.length ?? 0, trackEnd, 1) },
+              ...(paletteColor ? { paletteColor } : {}),
+            },
+          }));
+          sortCounter += 10;
+          attachMasks(layerEl, animFolderId);
+          continue;
+        }
+      }
+
       const layerId = nextId('kra_layer');
       layers.push(
         makeLayerModel({
@@ -654,7 +771,8 @@ export async function unpackKraProject(
           isVisible,
           isLocked,
           alphaLocked,
-          clipToBelow: parseKraInheritAlpha(layerEl),
+          clipToBelow,
+          ...(paletteColor ? { meta: { paletteColor } } : {}),
           sortOrder: sortCounter,
           now,
         })
@@ -662,9 +780,6 @@ export async function unpackKraProject(
       sortCounter += 10;
 
       if (entry) {
-        const lx = Number.parseInt(layerEl.getAttribute('x') || '0', 10) || 0;
-        const ly = Number.parseInt(layerEl.getAttribute('y') || '0', 10) || 0;
-        const layerCs = layerEl.getAttribute('colorspacename') || docColorSpace;
         addTileProvider(layerId, entry, lx, ly, layerCs);
         rasterIds.push(layerId);
       }
@@ -675,7 +790,7 @@ export async function unpackKraProject(
 
   const rootLayersEl = directChildElementsByTag(imageEl, 'layers')[0];
   if (rootLayersEl) {
-    walkLayersContainer(rootLayersEl, null);
+    await walkLayersContainer(rootLayersEl, null);
   }
 
   // Lumina exports may contain only empty layers. Native files still use the merged fallback.

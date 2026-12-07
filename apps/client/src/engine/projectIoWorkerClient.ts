@@ -1,6 +1,6 @@
 import type { TileData } from '@atelier/shared';
 import type { Layer, PixelData, Psd } from 'ag-psd';
-import type { KraNodeInput } from './kraEncoder';
+import type { KraAnimationRangeInput, KraNodeInput } from './kraEncoder';
 import {
   collectIoTransferables,
   executeProjectIoTask,
@@ -64,6 +64,11 @@ function collectKraNodeBuffers(nodes: KraNodeInput[]): ArrayBuffer[] {
       }
       if (node.kind === 'group') {
         walk(node.children);
+      } else if (node.kind === 'animation') {
+        for (const frame of Object.values(node.frames)) {
+          if ('rgba' in frame) buffers.push(frame.rgba.buffer);
+          else if ('cropped' in frame && frame.cropped) buffers.push(frame.cropped.data.buffer);
+        }
       } else {
         if ('rgba' in node) buffers.push(node.rgba.buffer);
         else if ('cropped' in node && node.cropped) buffers.push(node.cropped.data.buffer);
@@ -373,6 +378,7 @@ class ProjectIoWorkerClient {
       title: string;
       bgColor: string | null;
       roots: KraNodeInput[];
+      animation?: KraAnimationRangeInput;
       mergedPng: Uint8Array;
       previewPng: Uint8Array;
     },
@@ -394,6 +400,7 @@ class ProjectIoWorkerClient {
         title: params.title,
         bgColor: params.bgColor,
         roots: params.roots,
+        animation: params.animation,
         mergedPng,
         previewPng,
       },

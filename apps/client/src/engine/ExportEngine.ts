@@ -27,14 +27,18 @@ import {
 import { bakePaperTextureIntoCanvas } from './paperTexture';
 import { applyExportProtection, type NoiseShieldLevel, type WatermarkRaster, type WatermarkSettings } from './exportWatermark';
 import type { CanvasPaperTexture } from '@atelier/shared';
+import { celEntriesOf, celLayerOf, entryIndexAt, isAnimationFolder, trackLength } from './AnimationEngine';
 import { applyLayerEffectsToCanvas, LayerCanvasItem, LayerTree, compositeLayers, isAdjustmentItem, maskCoverage } from './layerComposite';
-import { encodeKraDocument, KRA_MIMETYPE, type KraMaskCrop, type KraNodeInput } from './kraEncoder';
+import {
+  encodeKraDocument, KRA_MIMETYPE, type KraAnimationRangeInput, type KraKeyframeInput,
+  type KraMaskCrop, type KraNodeInput, type KraPaintPixelSource,
+} from './kraEncoder';
 import { projectIoWorkerClient } from './projectIoWorkerClient';
 import { LayerHierarchy } from './layerHierarchy';
 import type { CroppedLayerPixels } from './LayerManager';
 import { luminaToPsdAdjustment, psdIsolatedGroupIds } from './psdAdjustmentMapping';
 import { compositeCroppedLayers } from './psdTileComposite';
-import { exportPhotoshopPsdFromTiles, mapPsdEffects, mapToPsdBlendMode } from './psdTileExporter';
+import { exportPhotoshopPsdFromTiles, mapHexToPsdLayerColor, mapPsdEffects, mapToPsdBlendMode } from './psdTileExporter';
 import {
   binarizeLineArt,
   cropAndScaleCanvas,
@@ -228,6 +232,89 @@ function bakeKraLayerEffects(
     data.set(crop.data.subarray(start, start + crop.width * 4), offset);
   }
   return { left, top, right, bottom, width: w, height: h, data: applyLayerEffectsToRgba(data, w, h, effects) };
+}
+
+interface KraTrackPlan {
+  keyframes: KraKeyframeInput[];
+  frameZeroCelId: string | null;
+  endTime: number;
+}
+
+function planKraAnimation(layers: LayerModel[], hierarchy: LayerHierarchy): {
+  docAnimation?: KraAnimationRangeInput;
+  tracks: Map<string, KraTrackPlan>;
+} {
+  const tracks = new Map<string, KraTrackPlan>();
+  const folders = layers.filter(isAnimationFolder);
+  if (!folders.length) return { tracks };
+
+  const fps = Math.max(1, Math.min(120, Math.round(Number(folders[0].meta?.animation?.fps) || 12)));
+  let totalLength = 1;
+  for (const folder of folders) {
+    const entries = celEntriesOf(layers, folder.id);
+    let cursor = 0;
+    const keyframes: KraKeyframeInput[] = [];
+    for (const entry of entries) {
+      const gap = entry.gapBefore ?? 0;
+      if (gap > 0 && cursor > 0) keyframes.push({ time: cursor, frameKey: null, isExplicitBlank: true });
+      cursor += gap;
+
+      const frameKey = entry.blank || entry.ref === '' ? null : celLayerOf(entry);
+      keyframes.push({
+        time: cursor,
+        frameKey,
+        isExplicitBlank: frameKey === null,
+        paletteColor: hierarchy.byId.get(entry.id)?.meta?.paletteColor ?? null,
+        name: entry.label,
+        mark: entry.mark,
+        note: entry.note,
+        clipBreak: entry.clipBreak,
+      });
+      cursor += entry.hold;
+    }
+    const frameZeroIndex = entryIndexAt(entries, 0);
+    const frameZeroCelId = frameZeroIndex >= 0 ? celLayerOf(entries[frameZeroIndex]) : null;
+    tracks.set(folder.id, { keyframes, frameZeroCelId, endTime: cursor });
+    totalLength = Math.max(totalLength, Math.round(Number(folder.meta?.animation?.length) || 0), trackLength(entries));
+  }
+  for (const track of tracks.values()) {
+    if (track.endTime < totalLength) {
+      track.keyframes.push({ time: track.endTime, frameKey: null, isExplicitBlank: true, isTrackEndSentinel: true });
+    }
+  }
+  return { docAnimation: { fps, from: 0, to: totalLength - 1, currentTime: 0 }, tracks };
+}
+
+function kraPreviewLayer(layer: LayerModel, hierarchy: LayerHierarchy, tracks: ReadonlyMap<string, KraTrackPlan>): LayerModel | null {
+  let childId = layer.id;
+  for (const parent of hierarchy.ancestors(layer)) {
+    const track = tracks.get(parent.id);
+    if (track && track.frameZeroCelId !== childId) return null;
+    childId = parent.id;
+  }
+  return layer.parentId && tracks.get(layer.parentId)?.frameZeroCelId === layer.id && !layer.isVisible
+    ? { ...layer, isVisible: true }
+    : layer;
+}
+
+function kraCelSubtree(root: LayerModel, hierarchy: LayerHierarchy): LayerModel[] {
+  return [{ ...root, parentId: null, isVisible: true, clipToBelow: false }, ...hierarchy.descendants(root.id)];
+}
+
+function bakeKraCelMask(crop: CroppedLayerPixels, mask: CroppedLayerPixels | null, inverted: boolean): CroppedLayerPixels {
+  const data = crop.data.slice();
+  for (let y = crop.top; y < crop.bottom; y++) {
+    for (let x = crop.left; x < crop.right; x++) {
+      let coverage = 0;
+      if (mask && x >= mask.left && x < mask.right && y >= mask.top && y < mask.bottom) {
+        const i = ((y - mask.top) * mask.width + x - mask.left) * 4;
+        coverage = mask.data[i] * mask.data[i + 3] / 255;
+      }
+      const alpha = ((y - crop.top) * crop.width + x - crop.left) * 4 + 3;
+      data[alpha] *= (inverted ? 255 - coverage : coverage) / 255;
+    }
+  }
+  return { ...crop, data };
 }
 
 type KraImage = { width: number; height: number; data: Uint8ClampedArray };
@@ -1484,6 +1571,9 @@ ${await stackXml(null, '    ')}  </stack>
     opts: { title: string; dpi: number }
   ): Promise<Blob> {
     const tree = new LayerTree(layerItems);
+    const layers = layerItems.map(({ layer }) => layer);
+    const hierarchy = new LayerHierarchy(layers);
+    const { docAnimation, tracks } = planKraAnimation(layers, hierarchy);
     const readSized = <T>(source: HTMLCanvasElement, read: (canvas: HTMLCanvasElement) => T, scale: boolean): T => {
       if (source.width === width && source.height === height) return read(source);
       const sized = document.createElement('canvas');
@@ -1499,6 +1589,31 @@ ${await stackXml(null, '    ')}  </stack>
         sized.height = 0;
       }
     };
+    const readRgba = (canvas: HTMLCanvasElement) =>
+      readSized(canvas, (source) => source.getContext('2d')!.getImageData(0, 0, width, height).data, false);
+    const readPaint = (item: LayerCanvasItem) => {
+      const effects = item.layer.meta?.effects;
+      if (!hasActiveLayerEffects(effects)) return readRgba(item.canvas);
+      const paint = applyLayerEffectsToCanvas(item.canvas, effects);
+      try {
+        return readRgba(paint);
+      } finally {
+        if (paint !== item.canvas) paint.width = paint.height = 0;
+      }
+    };
+    const readCel = (target: LayerCanvasItem): KraPaintPixelSource => {
+      if (!tree.isGroup(target) && !target.mask?.enabled) return { rgba: readPaint(target) };
+      const subtree = kraCelSubtree(target.layer, hierarchy).flatMap((layer) => {
+        const item = tree.byId.get(layer.id);
+        return item ? [{ ...item, layer }] : [];
+      });
+      const flattened = this.compositeLayers(subtree, width, height, 'transparent');
+      try {
+        return { rgba: readRgba(flattened) };
+      } finally {
+        flattened.width = flattened.height = 0;
+      }
+    };
     const nodesOf = (parentId: string | null): KraNodeInput[] =>
       tree.childrenOf(parentId).flatMap((item): KraNodeInput[] => {
         if (isAdjustmentItem(item)) return [];
@@ -1509,28 +1624,47 @@ ${await stackXml(null, '    ')}  </stack>
           visible: layer.isVisible,
           locked: layer.isLocked,
           blendMode: layer.blendMode,
+          paletteColor: layer.meta?.paletteColor ?? null,
           mask: mask && {
             coverage: readSized(mask.canvas, (source) => Uint8Array.from(maskCoverage(source, false)), true),
             inverted: Boolean(mask.inverted),
             enabled: mask.enabled,
           },
         };
+        const track = tracks.get(layer.id);
+        if (track) {
+          const frames: Record<string, KraPaintPixelSource> = Object.create(null);
+          for (const { frameKey } of track.keyframes) {
+            if (!frameKey || frames[frameKey]) continue;
+            const target = tree.byId.get(frameKey);
+            frames[frameKey] = target ? readCel(target) : { cropped: null };
+          }
+          return [{
+            ...properties,
+            kind: 'animation',
+            alphaLocked: layer.alphaLocked,
+            clipToBelow: layer.clipToBelow,
+            frames,
+            keyframes: track.keyframes,
+          }];
+        }
         if (tree.isGroup(item)) {
           return [{ ...properties, kind: 'group', children: nodesOf(layer.id) }];
         }
-        const paintCanvas = hasActiveLayerEffects(layer.meta?.effects)
-          ? applyLayerEffectsToCanvas(item.canvas, layer.meta!.effects)
-          : item.canvas;
         return [{
           ...properties,
           kind: 'paint',
           alphaLocked: layer.alphaLocked,
           clipToBelow: layer.clipToBelow,
-          rgba: readSized(paintCanvas, (source) => source.getContext('2d')!.getImageData(0, 0, width, height).data, false),
+          rgba: readPaint(item),
         }];
       });
 
-    const merged = this.compositeLayers(layerItems, width, height, bgColor);
+    const previewItems = docAnimation ? layerItems.flatMap((item) => {
+      const layer = kraPreviewLayer(item.layer, hierarchy, tracks);
+      return layer ? [layer === item.layer ? item : { ...item, layer }] : [];
+    }) : layerItems;
+    const merged = this.compositeLayers(previewItems, width, height, bgColor);
     const thumb = document.createElement('canvas');
     const scale = 256 / Math.max(width, height);
     thumb.width = Math.max(1, Math.round(width * scale));
@@ -1540,6 +1674,7 @@ ${await stackXml(null, '    ')}  </stack>
     const bytes = await encodeKraDocument({
       width, height, bgColor, ...opts,
       roots: nodesOf(null),
+      animation: docAnimation,
       mergedPng: new Uint8Array(await mergedBlob.arrayBuffer()),
       previewPng: new Uint8Array(await previewBlob.arrayBuffer()),
     });
@@ -1565,16 +1700,60 @@ ${await stackXml(null, '    ')}  </stack>
         : Object.assign(new Error('KRA export aborted.'), { name: 'AbortError' });
     }
     const hierarchy = new LayerHierarchy(layers.filter((layer) => layer.layerType !== 'mask'));
+    const { docAnimation, tracks } = planKraAnimation(layers, hierarchy);
+    const previewHierarchy = docAnimation ? new LayerHierarchy([...hierarchy.byId.values()].flatMap((layer) => {
+      const preview = kraPreviewLayer(layer, hierarchy, tracks);
+      return preview ? [preview] : [];
+    })) : hierarchy;
     const masks = new Map<string, LayerModel>();
     for (const layer of layers) {
       if (layer.layerType === 'mask' && layer.parentId && !masks.has(layer.parentId)) masks.set(layer.parentId, layer);
     }
     const compositePixels = new Map<string, CroppedLayerPixels>();
     const headless = typeof document === 'undefined';
+    const visibleInPreview = (id: string) => {
+      const layer = previewHierarchy.byId.get(id);
+      return Boolean(layer && previewHierarchy.visible(layer));
+    };
     const readMask = async (mask: LayerModel, owner: LayerModel) => {
       const crop = await readLayerCropped(mask.id);
-      if (crop && mask.isVisible && hierarchy.visible(owner)) compositePixels.set(mask.id, crop);
+      if (crop && mask.isVisible && visibleInPreview(owner.id)) compositePixels.set(mask.id, crop);
       return crop;
+    };
+    const readPaint = async (layer: LayerModel) => {
+      const crop = await readLayerCropped(layer.id);
+      const baked = crop ? bakeKraLayerEffects(crop, layer, width, height) : null;
+      const preview = headless ? baked : crop;
+      if (preview && visibleInPreview(layer.id)) compositePixels.set(layer.id, preview);
+      return { baked, preview };
+    };
+    const readCel = async (target: LayerModel): Promise<KraPaintPixelSource> => {
+      if (target.layerType !== 'group') {
+        const { baked } = await readPaint(target);
+        const mask = masks.get(target.id);
+        const cropped = baked && mask?.isVisible
+          ? bakeKraCelMask(baked, await readMask(mask, target), Boolean(mask.meta?.maskInverted))
+          : baked;
+        return { cropped };
+      }
+
+      const subtree = new LayerHierarchy(kraCelSubtree(target, hierarchy));
+      const subMasks = new Map<string, LayerModel>();
+      const subPixels = new Map<string, CroppedLayerPixels>();
+      for (const layer of subtree.byId.values()) {
+        if (!subtree.visible(layer)) continue;
+        const mask = masks.get(layer.id);
+        if (mask?.isVisible) {
+          subMasks.set(layer.id, mask);
+          const crop = await readMask(mask, layer);
+          if (crop) subPixels.set(mask.id, crop);
+        }
+        if (layer.layerType === 'group' || layer.layerType === 'adjustment') continue;
+        const { preview } = await readPaint(layer);
+        if (preview) subPixels.set(layer.id, preview);
+      }
+      const merged = await compositeCroppedLayers(subtree, subMasks, subPixels, width, height, 'transparent');
+      return { cropped: { left: 0, top: 0, ...merged } };
     };
     const buildNodesAsync = async (parentId: string | null): Promise<KraNodeInput[]> => {
       const nodes: KraNodeInput[] = [];
@@ -1614,14 +1793,29 @@ ${await stackXml(null, '    ')}  </stack>
           visible: layer.isVisible,
           locked: layer.isLocked,
           blendMode: layer.blendMode,
+          paletteColor: layer.meta?.paletteColor ?? null,
           ...(maskInput ? { mask: maskInput } : {}),
         };
-        if (layer.layerType === 'group') {
+        const track = tracks.get(layer.id);
+        if (track) {
+          const frames: Record<string, KraPaintPixelSource> = Object.create(null);
+          for (const { frameKey } of track.keyframes) {
+            if (!frameKey || frames[frameKey]) continue;
+            const target = hierarchy.byId.get(frameKey);
+            frames[frameKey] = target ? await readCel(target) : { cropped: null };
+          }
+          nodes.push({
+            ...properties,
+            kind: 'animation',
+            alphaLocked: layer.alphaLocked,
+            clipToBelow: layer.clipToBelow,
+            frames,
+            keyframes: track.keyframes,
+          });
+        } else if (layer.layerType === 'group') {
           nodes.push({ ...properties, kind: 'group', children: await buildNodesAsync(layer.id) });
         } else {
-          const crop = await readLayerCropped(layer.id);
-          const baked = crop ? bakeKraLayerEffects(crop, layer, width, height) : null;
-          if (crop && hierarchy.visible(layer)) compositePixels.set(layer.id, headless ? baked! : crop);
+          const { baked } = await readPaint(layer);
           nodes.push({
             ...properties,
             kind: 'paint',
@@ -1636,14 +1830,16 @@ ${await stackXml(null, '    ')}  </stack>
 
     const roots = await buildNodesAsync(null);
     for (const [ownerId, mask] of masks) {
-      const owner = hierarchy.byId.get(ownerId);
-      if (owner?.layerType === 'adjustment' && mask.isVisible && hierarchy.visible(owner)) await readMask(mask, owner);
+      const owner = previewHierarchy.byId.get(ownerId);
+      if (owner?.layerType === 'adjustment' && mask.isVisible && visibleInPreview(ownerId) && !compositePixels.has(mask.id)) {
+        await readMask(mask, owner);
+      }
     }
-    const merged = await compositeCroppedLayers(hierarchy, masks, compositePixels, width, height, bgColor || 'transparent');
+    const merged = await compositeCroppedLayers(previewHierarchy, masks, compositePixels, width, height, bgColor || 'transparent');
     compositePixels.clear();
     let previewPng: Uint8Array | undefined;
     try {
-      const url = await renderPreviewDataUrl?.(256);
+      const url = docAnimation ? undefined : await renderPreviewDataUrl?.(256);
       const base64 = url?.match(/^data:image\/png;base64,(.+)$/i)?.[1];
       if (base64) {
         const png = Uint8Array.from(atob(base64), (char) => char.charCodeAt(0));
@@ -1657,11 +1853,11 @@ ${await stackXml(null, '    ')}  </stack>
 
     const bytes = typeof Worker !== 'undefined'
       ? await projectIoWorkerClient.encodeKraDocument(
-          { width, height, bgColor, title, dpi, roots, mergedPng, previewPng: resolvedPreviewPng },
+          { width, height, bgColor, title, dpi, roots, animation: docAnimation, mergedPng, previewPng: resolvedPreviewPng },
           signal,
         )
       : await encodeKraDocument({
-          width, height, bgColor, title, dpi, roots, mergedPng, previewPng: resolvedPreviewPng,
+          width, height, bgColor, title, dpi, roots, animation: docAnimation, mergedPng, previewPng: resolvedPreviewPng,
         });
     return new Blob([bytes as BlobPart], { type: KRA_MIMETYPE });
   }
@@ -1688,6 +1884,7 @@ ${await stackXml(null, '    ')}  </stack>
       const isGroup = tree.isGroup(item);
       const blend = mapToPsdBlendMode(item.layer.blendMode);
       const psdEffects = mapPsdEffects(item.layer.meta?.effects);
+      const layerColor = mapHexToPsdLayerColor(item.layer.meta?.paletteColor);
       const layer: PsdLayer = {
         name: item.layer.name,
         opacity: item.layer.opacity,
@@ -1695,6 +1892,7 @@ ${await stackXml(null, '    ')}  </stack>
           !isolatedGroups.has(item.layer.id) && !tree.isolatedGroups.has(item.layer.id) ? 'pass through' : blend),
         hidden: !item.layer.isVisible,
         clipping: Boolean(item.layer.clipToBelow),
+        ...(layerColor ? { layerColor } : {}),
         ...(psdEffects ? { effects: psdEffects } : {}),
         ...(item.mask ? {
           mask: { canvas: greyMaskCanvas(item.mask.canvas, item.mask.inverted), top: 0, left: 0, bottom: height, right: width, defaultColor: 0, disabled: !item.mask.enabled },
