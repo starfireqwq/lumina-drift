@@ -1,0 +1,59 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: Build and test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '22'
+          package-manager-cache: false
+
+      - name: Install pnpm and workspace dependencies
+        run: |
+          npm install --global pnpm@12.18.0
+          pnpm install --frozen-lockfile
+
+      - name: Build all workspace packages
+        run: pnpm -r build
+
+      - name: Typecheck Electron main and preload
+        run: pnpm --filter @atelier/client exec tsc -p tsconfig.electron.json --noEmit
+
+      - name: Run client unit tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          mapfile -t client_tests < <(find apps/client/src apps/client/tests -type f -name '*.test.mts' 2>/dev/null | sort)
+          echo "Running ${#client_tests[@]} client unit test files"
+          test "${#client_tests[@]}" -gt 0
+          ./apps/server/node_modules/.bin/tsx --test "${client_tests[@]}"
+
+      - name: Check four-locale i18n coverage
+        run: ./apps/server/node_modules/.bin/tsx apps/client/scripts/i18n-coverage.check.ts
+
+      - name: Check client UI logic
+        run: ./apps/server/node_modules/.bin/tsx apps/client/scripts/ui-logic.check.ts
+
+      - name: Run server tests
+        run: pnpm --filter @atelier/server test
