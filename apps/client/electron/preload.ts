@@ -43,6 +43,14 @@ contextBridge.exposeInMainWorld('atelierDesktop', {
   } : undefined,
   setTitleBarTheme: (payload: { color: string; symbolColor: string; backgroundColor?: string }) =>
     ipcRenderer.invoke('atelier:set-titlebar-theme', payload),
+  getFullscreen: (): Promise<boolean> => ipcRenderer.invoke('atelier:window-get-fullscreen'),
+  setFullscreen: (next: boolean): Promise<boolean> => ipcRenderer.invoke('atelier:window-set-fullscreen', Boolean(next)),
+  toggleFullscreen: (): Promise<boolean> => ipcRenderer.invoke('atelier:window-toggle-fullscreen'),
+  onFullscreenChange: (callback: (isFullscreen: boolean) => void) => {
+    const handler = (_event: unknown, isFullscreen: boolean) => callback(isFullscreen);
+    ipcRenderer.on('atelier:fullscreen-changed', handler);
+    return () => { ipcRenderer.removeListener('atelier:fullscreen-changed', handler); };
+  },
   auth: {
     isAvailable: () => ipcRenderer.invoke('atelier:auth-available') as Promise<boolean>,
     getSaved: (origin: string) =>

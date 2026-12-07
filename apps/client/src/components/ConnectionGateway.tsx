@@ -22,6 +22,7 @@ import { isForeignApiReply } from '../utils/apiErrors';
 import { RESIZE_MAX, RESIZE_MIN } from '../utils/canvasResize';
 import { forgetRecentVisit, lastVisitOn, loadRecentVisits, normalizeServer, type RecentVisit } from '../utils/recentVisits';
 import { accountBridgeAvailable, clearPrimaryAccount, getPrimaryAccount, PRIMARY_ACCOUNT_EVENT } from '../services/accountBridge';
+import { useWindowFullscreen } from '../services/windowFullscreen';
 import { PrimaryAccountDialog } from './PrimaryAccountDialog';
 import { OverlayPresence } from './OverlayPresence';
 const ConnectGuideModal = React.lazy(() => import('./ConnectGuideModal'));
@@ -72,6 +73,7 @@ export const ConnectionGateway: React.FC<ConnectionGatewayProps> = ({ onResolve,
   const { user, isGuest, setGuestDisplayName } = useAuth();
   const desktop = typeof window !== 'undefined' ? (window as any).atelierDesktop : null;
   const isDesktop = Boolean(desktop?.isElectron);
+  const windowFullscreen = useWindowFullscreen();
   const isMac = desktop?.platform === 'darwin';
   const isAndroid = Boolean((window as any).atelierMobile?.isAndroid);
   // Local app or a page opened on this machine; a shared link opened elsewhere stays collaborative.
@@ -698,7 +700,7 @@ export const ConnectionGateway: React.FC<ConnectionGatewayProps> = ({ onResolve,
         paddingRight: 'env(safe-area-inset-right, 0px)',
       }}
     >
-      {isDesktop && (
+      {isDesktop && !windowFullscreen && (
         <div
           className="atelier-drag-region flex h-7 min-h-[28px] shrink-0 items-center justify-between border-b border-neutral-800/90 bg-neutral-950 px-2.5 text-[11px] text-neutral-300 select-none"
           style={isMac ? { paddingLeft: '76px', minHeight: '28px' } : { paddingRight: '142px', minHeight: '28px' }}
@@ -714,7 +716,7 @@ export const ConnectionGateway: React.FC<ConnectionGatewayProps> = ({ onResolve,
       )}
 
       {/* Non-blocking startup intro animation banner showing creator 星火セイカ */}
-      <div aria-hidden="true" className={`atelier-startup-splash pointer-events-none fixed inset-x-0 ${isDesktop ? 'top-10' : 'top-4'} z-[60] flex justify-center px-4`}>
+      <div aria-hidden="true" className={`atelier-startup-splash pointer-events-none fixed inset-x-0 ${isDesktop && !windowFullscreen ? 'top-10' : 'top-4'} z-[60] flex justify-center px-4`}>
         <div className="flex items-center gap-2.5 rounded-full border border-cyan-400/50 bg-neutral-900/95 px-4 py-2 text-xs font-bold text-white shadow-xl shadow-cyan-500/20 backdrop-blur-md">
           <span className="atelier-motion-animate inline-block h-2 w-2 animate-ping rounded-full bg-cyan-400" />
           <span className="bg-gradient-to-r from-cyan-300 via-indigo-200 to-fuchsia-300 bg-clip-text text-transparent">

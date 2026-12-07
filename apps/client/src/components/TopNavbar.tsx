@@ -20,8 +20,10 @@ import {
   Lock,
   LogIn,
   LogOut,
+  Maximize2,
   Menu,
   MessageSquare,
+  Minimize2,
   Network,
   Monitor,
   Palette,
@@ -47,6 +49,7 @@ import { useI18n } from '../context/I18nContext';
 import { OfflineSessionStore } from '../services/offlineStore';
 import { useIsCanvasBusyLocked } from '../hooks/useCanvasBusyLock';
 import { ApiService } from '../services/api';
+import { toggleWindowFullscreen, useWindowFullscreen } from '../services/windowFullscreen';
 import type { Translations } from '../locales';
 import { VoiceChatBar } from './VoiceChatBar';
 import { OverlayPresence } from './OverlayPresence';
@@ -318,7 +321,9 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({
   const [workspaceMenuOpen, setWorkspaceMenuOpen] = useState(false);
   const customWorkspaces = useCustomWorkspaces();
   const proofProfileLabel = softProof.profiles.find((p) => p.id === softProof.settings.profileId)?.label;
-  const viewItems: MenuItem[] = currentCanvas ? [
+  const windowFullscreen = useWindowFullscreen();
+  const canvasViewItems: MenuItem[] = currentCanvas ? [
+    { kind: 'sep' },
     { kind: 'item', label: t.softProof.menuProof, icon: <Printer />, checked: softProof.settings.enabled, title: proofProfileLabel,
       testId: 'view-menu-soft-proof', onSelect: () => getSoftProofStore().toggleEnabled() },
     { kind: 'item', label: t.softProof.menuGamut, icon: <TriangleAlert />, checked: softProof.settings.gamutWarning, title: proofProfileLabel,
@@ -326,6 +331,16 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({
     { kind: 'sep' },
     { kind: 'item', label: `${t.softProof.menuSettings}…`, icon: <SlidersHorizontal />, testId: 'view-menu-proof-settings', onSelect: () => setProofSettingsOpen(true) },
   ] : [];
+
+  const viewItems: MenuItem[] = [{
+    kind: 'item',
+    label: t.navbar.toggleFullscreen,
+    icon: windowFullscreen ? <Minimize2 /> : <Maximize2 />,
+    checked: windowFullscreen,
+    hint: 'F11',
+    testId: 'view-menu-window-fullscreen',
+    onSelect: () => void toggleWindowFullscreen(),
+  }, ...canvasViewItems];
 
   const shortcutMgr = ShortcutManager.getInstance();
   const [, setShortcutTick] = useState(0);
@@ -537,7 +552,7 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({
 
   return (
     <>
-      {isElectron && (
+      {isElectron && !windowFullscreen && (
         <div
           className="atelier-drag-region flex h-7 shrink-0 items-center justify-between border-b border-neutral-800/90 bg-neutral-950 px-2.5 text-[11px] text-neutral-300 select-none"
           style={isMac ? { paddingLeft: '76px', minHeight: '28px' } : { paddingRight: '142px', minHeight: '28px' }}
@@ -576,9 +591,7 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({
           {layerItems.length > 0 && (
             <DropdownMenu label={<>{t.navbar.layerMenu}<ChevronDown className="h-3 w-3" /></>} title={t.navbar.layerMenu} items={layerItems} disabled={busyLocked} />
           )}
-          {viewItems.length > 0 && (
-            <DropdownMenu label={<>{t.navbar.view}<ChevronDown className="h-3 w-3" /></>} title={t.navbar.view} items={viewItems} testId="navbar-view-menu" disabled={busyLocked} />
-          )}
+          <DropdownMenu label={<>{t.navbar.view}<ChevronDown className="h-3 w-3" /></>} title={t.navbar.view} items={viewItems} testId="navbar-view-menu" disabled={busyLocked} />
           <DropdownMenu label={<>{t.navbar.window}<ChevronDown className="h-3 w-3" /></>} title={t.navbar.window} items={windowItems} disabled={busyLocked} />
           <DropdownMenu label={<>{pluginText.menu}<ChevronDown className="h-3 w-3" /></>} title={pluginText.menu} items={pluginItems} width="w-64" disabled={busyLocked} />
           <DropdownMenu label={<>{t.navbar.help}<ChevronDown className="h-3 w-3" /></>} title={t.navbar.help} items={helpItems} disabled={busyLocked} />
@@ -598,7 +611,7 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({
                   ]), { kind: 'sep' as const }] : []),
               { kind: 'title', label: t.navbar.file }, ...fileItems, { kind: 'sep' },
               ...(layerItems.length > 0 ? [{ kind: 'title' as const, label: t.navbar.layerMenu }, ...layerItems, { kind: 'sep' as const }] : []),
-              ...(viewItems.length > 0 ? [{ kind: 'title' as const, label: t.navbar.view }, ...viewItems, { kind: 'sep' as const }] : []),
+              { kind: 'title', label: t.navbar.view }, ...viewItems, { kind: 'sep' },
               ...windowItems, { kind: 'sep' },
               { kind: 'title', label: pluginText.menu }, ...pluginItems, { kind: 'sep' }, ...helpItems,
             ]} />

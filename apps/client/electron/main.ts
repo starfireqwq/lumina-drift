@@ -33,6 +33,7 @@ import { fileURLToPath } from 'node:url';
 type TunnelStartResult = { success: boolean; url?: string; error?: string };
 
 let mainWindow: BrowserWindow | null = null;
+let wasMaximizedBeforeFullscreen = false;
 let serverProcess: ChildProcess | null = null;
 let isServerRunning = false;
 let serverStart: Promise<boolean> | null = null;
@@ -319,6 +320,49 @@ function stopCloudflareTunnel(): boolean {
   return true;
 }
 
+function publishFullscreenStatus(): void {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('atelier:fullscreen-changed', mainWindow.isFullScreen());
+  }
+}
+
+function setMainWindowFullscreen(next: boolean): boolean {
+  const window = mainWindow;
+  if (!window || window.isDestroyed()) return false;
+
+  const current = window.isFullScreen();
+  if (next === current) {
+    publishFullscreenStatus();
+    return current;
+  }
+
+  if (next) {
+    wasMaximizedBeforeFullscreen = window.isMaximized();
+    if (process.platform !== 'darwin') window.setMenuBarVisibility(false);
+    window.setFullScreen(true);
+  } else {
+    window.setFullScreen(false);
+    if (wasMaximizedBeforeFullscreen && !window.isMaximized()) window.maximize();
+    wasMaximizedBeforeFullscreen = false;
+  }
+
+  return window.isFullScreen();
+}
+
+function toggleMainWindowFullscreen(): boolean {
+  return setMainWindowFullscreen(!mainWindow?.isFullScreen());
+}
+
+function attachFullscreenHotkey(wc: Electron.WebContents): void {
+  wc.on('before-input-event', (event, input) => {
+    if (input.type === 'keyDown' && (input.key === 'F11' || input.code === 'F11') && !input.isAutoRepeat &&
+      !input.control && !input.alt && !input.meta && !input.shift) {
+      event.preventDefault();
+      toggleMainWindowFullscreen();
+    }
+  });
+}
+
 function createWindow() {
   const packagedIcon = process.resourcesPath ? path.join(process.resourcesPath, 'icon.ico') : '';
   const devIcon = path.join(__dirname, '../resources/icon.ico');
@@ -353,6 +397,10 @@ function createWindow() {
     },
   });
 
+  attachFullscreenHotkey(mainWindow.webContents);
+  mainWindow.on('enter-full-screen', publishFullscreenStatus);
+  mainWindow.on('leave-full-screen', publishFullscreenStatus);
+
   if (!hasDiagnosticFlag('--atelier-no-wintab', 'ATELIER_NO_WINTAB')) {
     connectWinTab(mainWindow);
   }
@@ -384,6 +432,7 @@ function createWindow() {
   });
   mainWindow.webContents.on('did-create-window', (child, details) => {
     if (!/^atelier-panel-[A-Za-z]+$/.test(details.frameName)) return;
+    attachFullscreenHotkey(child.webContents);
     child.setMenu(null);
     child.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
     child.webContents.on('will-navigate', (event) => event.preventDefault());
@@ -615,6 +664,21 @@ ipcMain.handle('atelier:get-tunnel-status', (event) => {
     isRunning: Boolean(tunnelProcess && tunnelUrl),
     url: tunnelUrl,
   };
+});
+
+ipcMain.handle('atelier:window-get-fullscreen', (event) => {
+  if (!isAuthorizedMainSender(event)) return false;
+  return Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isFullScreen());
+});
+
+ipcMain.handle('atelier:window-set-fullscreen', (event, next: boolean) => {
+  if (!isAuthorizedMainSender(event)) return false;
+  return setMainWindowFullscreen(Boolean(next));
+});
+
+ipcMain.handle('atelier:window-toggle-fullscreen', (event) => {
+  if (!isAuthorizedMainSender(event)) return false;
+  return toggleMainWindowFullscreen();
 });
 
 ipcMain.handle(

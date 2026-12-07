@@ -11,6 +11,7 @@ import {
 } from './services/autosaveSettings';
 import { workspaceRuntimeStore } from './components/workspace/workspaceRuntimeStore';
 import { canvasBusyLock } from './services/canvasBusyLock';
+import { initWindowFullscreen } from './services/windowFullscreen';
 import { useAuth } from './context/AuthContext';
 import { useI18n } from './context/I18nContext';
 import { useSocket } from './context/SocketContext';
@@ -109,12 +110,16 @@ const loadThumbs = (): Record<string, string> => {
   }
 };
 
-export const App: React.FC = () => (
-  <>
-    <AppContent />
-    <AtelierDialogHost />
-  </>
-);
+export const App: React.FC = () => {
+  useEffect(() => initWindowFullscreen(), []);
+
+  return (
+    <>
+      <AppContent />
+      <AtelierDialogHost />
+    </>
+  );
+};
 
 const AppContent: React.FC = () => {
   const { t, language } = useI18n();
