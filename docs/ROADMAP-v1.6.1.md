@@ -32,7 +32,7 @@
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | **Phase 0** | **P0 收尾** | 清理 `apps/client/release/` 舊版殘留、公開文件與 GitHub Releases 去比擬改寫、修正 `deploy-web-portal.yml`、補齊 Repo Homepage URL 與 `.clip` 樣本結構探勘 | `v1.6.1` | `已完成` | `3ab277f`、`08e735f`、`dc5d3a2` |
 | **Phase 1** | **P0 互通** | `.psd` 圖層／資料夾標籤色（`sheetColor`）＋ `.kra` 標籤色（`colorlabel`）與動畫（`<animation>` + `*.keyframes.xml`）完整雙向讀寫 | `v1.6.1` | `已完成` | `3eb74ec`、`76d5156`（26/26 單元測試＋全區 build＋server test 全通過） |
-| **Phase 2** | **P0 核心** | 原生 `.clip` 專案與動畫匯入器（`CSFCHUNK` + `CHNKSQLi` + `CHNKExta`）：圖層樹、一般／動畫資料夾、資料夾與圖層標籤色、圖層著色、蒙版、3D 圖層自動轉點陣、時間軸賽璐珞與 Hold | `v1.6.1` | `待啟動` | 復用 `@atelier/shared` `SqliteReader` |
+| **Phase 2** | **P0 核心** | 原生 `.clip` 專案與動畫匯入器（`CSFCHUNK` + `CHNKSQLi` + `CHNKExta`）：圖層樹、一般／動畫資料夾、資料夾與圖層標籤色、圖層著色、蒙版、3D 圖層自動轉點陣、時間軸賽璐珞與 Hold | `v1.6.1` | `已完成` | `5f0733f`、`b2b4d04`、`73b30a5`（合成測試 19/19 ＋ 互通測試 26/26 ＝ 45/45 全過＋兩份真實樣本實測＋全區 build＋server test 全通過） |
 | **Phase 3** | **P1 向量** | `.clip` 向量圖層（`VectorObjectList.VectorData`）轉為 Lumina Drift 原生可編輯 `VectorStroke[]`（含安全回退快取點陣雙保險） | `v1.6.1` | `待啟動` | 支援節點編輯、捏拉、改線寬與向量橡皮擦 |
 | **Phase 4** | **P1 雙向遷移** | 標準 `.xdts` 動畫律表雙向匯入／匯出、動畫互通匯出包（回傳外部動畫軟體）、批次專案遷移精靈（`.clip` / `.kra` → `.lumina`）、四語系與 `v1.6.1` 全平台回歸發布 | `v1.6.1` | `待啟動` | 含真實樣本隔離式 Electron 驗收 |
 
@@ -83,19 +83,19 @@
 ### Phase 2（P0 核心）：原生 `.clip` 專案與動畫匯入器（含 3D 自動轉點陣）
 
 #### 任務清單
-- [ ] **2.1 `CSFCHUNK` 容器與 `CHNKExta` 串流瓦片解碼器**
+- [x] **2.1 `CSFCHUNK` 容器與 `CHNKExta` 串流瓦片解碼器**（已完成：新增 `clipContainer.ts` 與 `clipTileDecoder.ts` 並接入 `projectIoWorkerCore.ts` / `projectIoWorkerClient.ts`，支援延遲零拷貝索引、5B 雙平面 BGRA+Alpha / 4B / 2B 灰階+Alpha / 1B 蒙版串流解碼與縮放偏移直出 LZ4 瓦片，已通過 `@atelier/client` `tsc --noEmit` 0 錯誤）
   - 新增 `clipContainer.ts` 與 `clipTileDecoder.ts`：建立 `ExternalChunk` 索引表（延遲按需讀取，控管大檔記憶體），解碼 `Offscreen.Attribute` + `BlockData`（zlib 256×256 區塊，支援 RGBA / 灰階+Alpha / 蒙版單通道）直出 256×256 LZ4 瓦片，並接入 Web Worker 與 `CanvasBusyLock`。
-- [ ] **2.2 SQLite 圖層樹、標籤色、圖層著色、蒙版與 3D 轉點陣還原**
+- [x] **2.2 SQLite 圖層樹、標籤色、圖層著色、蒙版與 3D 轉點陣還原**（已完成：`5f0733f` 新增 `clipProjectImporter.ts` 與 `LuminaProjectEngine.ts` `clipImportSummary`，復用 `SqliteReader` 完整還原圖層樹、一般／動畫資料夾、紙張層、3D 層 `LayerRenderMipmap` `ThisScale = 100` / 最高可用 Mipmap 轉點陣、無快取 3D 層安全佔位不誤拉伸縮圖圖集、標籤色、圖層著色、混合模式、不透明度、可見性、剪裁、鎖定與蒙版）
   - 新增 `clipProjectImporter.ts`（復用 `SqliteReader`）：
     - 依 `CanvasRootFolder` → `LayerFirstChildIndex` / `LayerNextIndex` 完整重建圖層與巢狀資料夾。
     - 正確區分一般資料夾（`LayerFolder = 1`）、動畫資料夾（`LayerFolder = 17`）、紙張層（`LayerType = 1584`）、一般點陣層與 **3D 圖層（自動取 `LayerRenderMipmap` `ThisScale = 100` 轉點陣圖層）**。
     - 完整還原 `LayerUsePaletteColor` + `LayerPaletteRed/Green/Blue` → `meta.paletteColor`、`DrawColorEnable` + `DrawColorMain/Sub` → `meta.layerColor`、混合模式（`LayerComposite`）、不透明度、剪裁遮色片（`LayerClip`）、透明鎖定、圖層鎖定與圖層蒙版（`LayerLayerMaskMipmap`）。
-- [ ] **2.3 `.clip` 動畫時間軸與賽璐珞指定解碼**
+- [x] **2.3 `.clip` 動畫時間軸與賽璐珞指定解碼**（已完成：新增 `clipTimelineDecoder.ts`，完整支援 `cmt 0100binc` / `cmt 0110binc` 節點樹、`ActionNodeClip` `TimeClip`/`MotionClip` 座標映射與 `ImageCelName` `FCurve`；實測兩份真實樣本精準還原 24 FPS 5+5 條動畫軌、多片段 `clips=3`、Hold、重複引用與 `3D 軌道（3）` 精簡略過摘要，通過 `tsc --noEmit` 0 錯誤）
   - 新增 `clipTimelineDecoder.ts`：解析 `TimeLine`（FPS、起訖幀、名稱）、`Track`（`LayerUuidWithTrack` 關聯動畫資料夾）與 zlib 壓縮之 `TrackActionMixer` / `TrackActionMixer2`，還原各幀賽璐珞指定、Hold 延展、空白格、重複引用與片段區間；不支援的特殊軌道安全略過並彙整摘要。
-- [ ] **2.4 統一開啟入口與匯入轉換摘要彈窗**
+- [x] **2.4 統一開啟入口與匯入轉換摘要彈窗**（已完成：`.clip` 接入 `projectFileFormat.ts`、`ExternalProjectImporter.ts`（含 `CSFCHUNK` magic-byte 偵測）、`App.tsx`（拖曳／選單／`Ctrl+O`／`AtelierModal` 四語系摘要彈窗）、Electron `main.ts` 與 Android `ProjectFiles.java`；四語系 3,658 keys 通過 `i18n-coverage.check.ts` 100% 覆蓋驗證）
   - 將 `.clip` 接入 `ExternalProjectImporter.ts`（`unpackSupportedProject`）、`App.tsx`（拖曳／選單／`Ctrl+O`）、Electron 原生檔案選取器與 Android `ProjectFiles.java`。
   - 若有 3D 轉點陣或略過項目，匯入完成後以 `AtelierModal` 顯示精簡友善的四語系摘要通知。
-- [ ] **2.5 Phase 2 實測驗收**
+- [x] **2.5 Phase 2 實測驗收**（已完成：`73b30a5` 新增 `clip-project-import.test.mts` 19/19 合成單元測試，連同 `external-project-import.test.mts` 26/26 合計 45/45 全過；兩份真實 `.clip` 動畫樣本唯讀實測驗證通過、`pnpm -r build` 0 錯誤、Electron `tsc --noEmit` 0 錯誤、`ui-logic.check.ts` 全部通過、`i18n-coverage.check.ts` 四語系 3,658 keys 100% 通過、`pnpm --filter @atelier/server test` 全部通過）
   - 撰寫合成 `.clip` 單元測試（提交入庫）＋ 以本機真實動畫樣本實測驗證（圖層數、資料夾與動畫資料夾標籤色、3D 轉點陣渲染像素、時間軸播放幀率與賽璐珞切換）。
 
 ---
@@ -137,3 +137,7 @@
   - **1.1 PSD 標籤色**：補齊 `psdTileExporter.ts`、`ExportEngine.ts`、`ExternalProjectImporter.ts` 的 `ag-psd` `layerColor` ↔ `meta.paletteColor` 11 色雙向映射（資料夾、調整層、點陣層全支援）。
   - **1.2 & 1.3 Krita `.kra` 色標與動畫雙向讀寫**：擴充 `kraDecoder.ts`、`kraEncoder.ts`、`ExternalProjectImporter.ts`、`ExportEngine.ts` 與 `projectIoWorkerCore.ts`/`projectIoWorkerClient.ts`，支援 `colorlabel` 0–8 雙向映射、`<animation>` 與 `*.keyframes.xml`（各幀瓦片、開頭 `gapBefore`、Hold、空白格、重複引用 `ref`、關鍵幀色標、多層群組賽璐珞合成、短軌尾端截斷哨兵與第 0 幀預覽），commits `3eb74ec`、`76d5156`。
   - **1.4 驗收結果**：`external-project-import.test.mts` 26/26 全過、`pnpm -r build` 0 錯誤、`ui-logic.check.ts` 全部通過、`pnpm --filter @atelier/server test` 全部通過，準備進入 **Phase 2（原生 `.clip` 專案與動畫唯讀匯入器）**。
+- **2026-12-07（Phase 2 完成：2.1～2.5 原生 `.clip` 專案與動畫唯讀匯入器落地與驗收）**：
+  - **2.1～2.3 核心解析與匯入（`5f0733f`）**：純潔淨室自研新增 `clipContainer.ts`（`CSFCHUNK` / `CHNKExta` 零拷貝延遲索引）、`clipTileDecoder.ts`（`Offscreen.Attribute` + `BlockDataBeginChunk` 串流瓦片解碼，支援 5B 雙平面 BGRA+Alpha 過濾橡皮擦殘留、4B BGRA、2B 灰階+Alpha、1B 蒙版單通道與偏移縮放，並接入 `projectIoWorkerCore.ts` / `projectIoWorkerClient.ts`）、`clipTimelineDecoder.ts`（`cmt 0100binc` / `cmt 0110binc` 節點樹解碼，`ActionNodeClip` `TimeClip`/`MotionClip` 換算與 `ImageCelName` `FCurve` 還原賽璐珞、Hold、空白格、重複引用與片段區間）及 `clipProjectImporter.ts`（復用 `@atelier/shared` `SqliteReader` 還原圖層樹、紙張層、一般／動畫資料夾、標籤色、圖層著色、混合模式、蒙版與 3D 圖層 `LayerRenderMipmap` 轉點陣／無快取安全佔位）。
+  - **2.4 統一開啟入口與四語系提示（`b2b4d04`）**：接入 `projectFileFormat.ts`、`ExternalProjectImporter.ts`（含 `CSFCHUNK` magic-byte fallback）、`App.tsx`（拖曳／選單／`Ctrl+O`／`AtelierModal` 四語系摘要通知）、Electron `main.ts` 與 Android `ProjectFiles.java`，四語系同步補齊並維持商標中立標示。
+  - **2.5 驗收結果（`73b30a5`）**：純合成單元測試 `clip-project-import.test.mts` 19/19 ＋ `external-project-import.test.mts` 26/26 ＝ 45/45 全過；真實樣本實測 `被打動畫.clip`（1920×1080、70 層、5 動畫資料夾、24 FPS / 240 幀、1,034 LZ4 瓦片）與 `分鏡第一段.clip`（1756×1240、92 層、8 動畫資料夾含 3 段片段區間與重複引用、66 層色標、640 LZ4 瓦片、3 層無快取 3D 層安全佔位與精簡摘要）全數通過；`pnpm -r build`、Electron `tsc --noEmit`、`ui-logic.check.ts`、`i18n-coverage.check.ts`（3,658 keys × 4 語系）、`pnpm --filter @atelier/server test` 全數 0 錯誤通過，準備進入 **Phase 3（`.clip` 向量圖層轉可編輯 `VectorStroke[]`）**。
