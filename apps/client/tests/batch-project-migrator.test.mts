@@ -6,6 +6,7 @@ import { decompressTileBuffer, type SqliteValue } from '@atelier/shared';
 import JSZip from 'jszip';
 import {
   allocateUniqueLuminaFileName,
+  BATCH_MIGRATION_NOTE_PREFIXES,
   detectMigratableFormat,
   isMigratableSourceFileName,
   runBatchProjectMigration,
@@ -15,6 +16,8 @@ import {
 } from '../src/engine/batchProjectMigrator.ts';
 import { encodeKraTileStream } from '../src/engine/kraEncoder.ts';
 import { LuminaProjectEngine } from '../src/engine/LuminaProjectEngine.ts';
+import { encodeOraDocument, encodeRgbaToPng } from '../src/engine/oraCodec.ts';
+import { decodeProcreateSummaryItemFromNote } from '../src/engine/procreateImporter.ts';
 
 type FixtureRow = Record<string, SqliteValue>;
 const PAGE_SIZE = 4096;
@@ -264,6 +267,72 @@ function unpackResult(result: BatchMigrationFileResult) {
   return LuminaProjectEngine.unpackProject(result.outputBytes);
 }
 
+function batchProcreateArchive(): Buffer {
+  // The fixture uses one-byte object references and two-byte offsets.
+  const header = Buffer.from('bplist00', 'ascii');
+  const objects: Buffer[] = [];
+  const add = (bytes: Buffer) => objects.push(bytes) - 1;
+  const ascii = (value: string) => add(Buffer.concat([
+    value.length < 15 ? Buffer.of(0x50 + value.length) : Buffer.of(0x5f, 0x10, value.length),
+    Buffer.from(value, 'ascii'),
+  ]));
+  const array = (items: number[]) => add(Buffer.of(0xa0 + items.length, ...items));
+  const dict = (fields: Record<string, number>) => {
+    const keys = Object.keys(fields).map(ascii);
+    return add(Buffer.of(0xd0 + keys.length, ...keys, ...Object.values(fields)));
+  };
+  const archiveObjects = [ascii('$null')];
+  const archive = (object: number) => add(Buffer.of(0x80, archiveObjects.push(object) - 1));
+  const layerClass = archive(dict({ $classname: ascii('SilicaLayer') }));
+  const base = archive(dict({ $class: layerClass, name: ascii('Base'), UUID: ascii('base') }));
+  const ink = archive(dict({ $class: layerClass, name: ascii('Ink'), UUID: ascii('ink') }));
+  const document = archive(dict({ size: ascii('{64, 64}'), layers: array([ink, base]) }));
+  const root = dict({
+    $archiver: ascii('NSKeyedArchiver'), $objects: array(archiveObjects), $top: dict({ root: document }),
+  });
+  const offsets = Buffer.alloc(objects.length * 2);
+  let position = header.length;
+  objects.forEach((object, index) => {
+    offsets.writeUInt16BE(position, index * 2);
+    position += object.length;
+  });
+  const trailer = Buffer.concat([Buffer.of(0, 0, 0, 0, 0, 0, 2, 1), u64(objects.length), u64(root), u64(position)]);
+  return Buffer.concat([header, ...objects, offsets, trailer]);
+}
+
+async function batchProcreateFixture(thumbnailOnly = false) {
+  const zip = new JSZip();
+  if (thumbnailOnly) {
+    zip.file('QuickLook/Thumbnail.png', await encodeRgbaToPng(Uint8Array.of(40, 200, 80, 128), 1, 1));
+  } else {
+    zip.file('Document.archive', batchProcreateArchive());
+    for (const [name, x, y, rgba] of [
+      ['base', 5, 8, [15, 30, 60, 255]],
+      ['ink', 15, 20, [200, 80, 40, 128]],
+    ] as const) {
+      const chunk = new Uint8Array(64 * 64 * 4);
+      chunk.set(rgba, ((63 - y) * 64 + x) * 4);
+      zip.file(name + '/0~0.chunk', chunk);
+    }
+  }
+  return zip.generateAsync({ type: 'uint8array' });
+}
+
+async function assertMigratedRaster(
+  project: Awaited<ReturnType<typeof unpackResult>>, name: string, x: number, y: number, pixel: number[],
+) {
+  const layer = project.layers.find(layer => layer.name === name);
+  assert.ok(layer, name);
+  const provider = project.layerTileProviders?.[layer.id];
+  assert.ok(provider, name);
+  const tiles = await provider();
+  assert.deepEqual(tiles.map(({ col, row, width, height }) => [col, row, width, height]), [[0, 0, 64, 64]]);
+  const [tile] = tiles;
+  const expected = new Uint8Array(64 * 64 * 4);
+  expected.set(pixel, (y * 64 + x) * 4);
+  assert.deepEqual(decompressTileBuffer(tile.data as Uint8Array, tile.compression, expected.length), expected, name);
+}
+
 test('mixed batch preserves raster tiles, color labels, and animation while isolating corrupt files', async (t) => {
   installKraXmlParser(t);
   const written: string[] = [];
@@ -337,6 +406,71 @@ test('batch output names deduplicate matching basenames across formats and direc
   assert.ok(summary.results.every(({ outputBytes }) => outputBytes === undefined));
 });
 
+test('one batch migrates ORA, layered Procreate and thumbnail-only Procreate to Lumina', async () => {
+  const ora = await encodeOraDocument({
+    width: 64, height: 64, dpi: 144,
+    roots: [
+      {
+        kind: 'group', name: 'Folder', opacity: 1, visible: true, locked: false, blendMode: 'normal',
+        children: [{
+          kind: 'paint', name: 'Ink', opacity: 0.5, visible: true, locked: true, blendMode: 'multiply',
+          cropped: { left: 7, top: 9, width: 1, height: 1, data: Uint8Array.of(100, 50, 25, 128) },
+        }],
+      },
+      {
+        kind: 'paint', name: 'Ground', opacity: 1, visible: true, locked: false, blendMode: 'normal',
+        cropped: { left: 11, top: 13, width: 1, height: 1, data: Uint8Array.of(16, 32, 64, 255) },
+      },
+    ],
+  });
+  const written: string[] = [];
+  const summary = await runBatchProjectMigration({
+    items: [
+      source('painting.ora', ora),
+      source('sketch.procreate', await batchProcreateFixture()),
+      source('preview.procreate', await batchProcreateFixture(true)),
+    ],
+    retainOutputBytes: true,
+    writeOutput: async (name, bytes) => {
+      assert.ok(bytes.length);
+      written.push(name);
+    },
+  });
+  const { results, ...counts } = summary;
+  assert.deepEqual(counts, { total: 3, succeeded: 2, withFallback: 1, skipped: 0, failed: 0, cancelled: 0, aborted: false });
+  assert.deepEqual(results.map(({ sourceFormat, status, layerCount }) => [sourceFormat, status, layerCount]),
+    [['ora', 'success', 3], ['procreate', 'success', 2], ['procreate', 'fallback', 1]]);
+  assert.deepEqual(written, ['painting.lumina', 'sketch.lumina', 'preview.lumina']);
+
+  const painting = await unpackResult(results[0]);
+  assert.equal(painting.meta.canvas.dpi, 144);
+  assert.deepEqual(painting.layers.map(({ name, layerType }) => [name, layerType]),
+    [['Ground', 'raster'], ['Folder', 'group'], ['Ink', 'raster']]);
+  const [ground, folder, ink] = painting.layers;
+  assert.deepEqual([ground.parentId, folder.parentId, ink.parentId], [null, null, folder.id]);
+  assert.deepEqual([ink.opacity, ink.isLocked, ink.blendMode], [0.5, true, 'multiply']);
+  await assertMigratedRaster(painting, 'Ground', 11, 13, [16, 32, 64, 255]);
+  await assertMigratedRaster(painting, 'Ink', 7, 9, [50, 25, 13, 128]);
+
+  const sketch = await unpackResult(results[1]);
+  assert.deepEqual(sketch.layers.map(({ name, layerType, parentId, sortOrder }) => [name, layerType, parentId, sortOrder]),
+    [['Base', 'raster', null, 10], ['Ink', 'raster', null, 20]]);
+  await assertMigratedRaster(sketch, 'Base', 5, 8, [15, 30, 60, 255]);
+  await assertMigratedRaster(sketch, 'Ink', 15, 20, [100, 40, 20, 128]);
+
+  const fallback = results[2];
+  assert.deepEqual([fallback.fallbackCount, fallback.skippedItemsCount], [1, 2]);
+  const prefix = BATCH_MIGRATION_NOTE_PREFIXES.skippedItems;
+  const items = fallback.notes.map(note => {
+    assert.ok(note.startsWith(prefix));
+    return decodeProcreateSummaryItemFromNote(note.slice(prefix.length));
+  });
+  assert.deepEqual(items, [{ code: 'missing_document_archive' }, { code: 'fallback_thumbnail_layer' }]);
+  const preview = await unpackResult(fallback);
+  assert.deepEqual(preview.layers.map(({ name, layerType }) => [name, layerType]), [['Thumbnail reference', 'raster']]);
+  await assertMigratedRaster(preview, 'Thumbnail reference', 0, 0, [20, 100, 40, 128]);
+});
+
 test('progress stays monotonic through packing stages and reaches 100 percent', async () => {
   const progress: BatchMigrationProgress[] = [];
   await runBatchProjectMigration({
@@ -390,16 +524,22 @@ test('empty inputs and unsupported extensions are skipped safely', async () => {
   assert.equal(summary.skipped, 2);
   assert.deepEqual(summary.results.map(({ status, notes }) => [status, notes]), [
     ['skipped', ['Empty source file']],
-    ['skipped', ['Unsupported file format (only .clip / .kra)']],
+    ['skipped', ['Unsupported file format (only .clip / .kra / .ora / .procreate)']],
   ]);
 });
 
 test('format detection and name allocation handle mixed case, unsafe characters, and path segments', () => {
-  assert.equal(detectMigratableFormat('folder/drawing.KrA'), 'kra');
-  assert.equal(detectMigratableFormat('drawing.CLIP'), 'clip');
-  assert.equal(detectMigratableFormat(undefined), null);
-  assert.equal(isMigratableSourceFileName('clip'), false);
-  assert.equal(isMigratableSourceFileName('drawing.clip.bak'), false);
+  for (const [name, format] of [
+    ['folder/drawing.KrA', 'kra'], ['drawing.CLIP', 'clip'],
+    ['drawing.OrA', 'ora'], ['drawing.PROCREATE', 'procreate'],
+  ]) {
+    assert.equal(detectMigratableFormat(name), format);
+    assert.equal(isMigratableSourceFileName(name), true);
+  }
+  for (const name of [undefined, 'clip', 'drawing.psd', 'drawing.lumina', 'drawing.clip.bak', 'drawing.png']) {
+    assert.equal(detectMigratableFormat(name), null);
+    assert.equal(isMigratableSourceFileName(name), false);
+  }
   const names = new Set(['cut___01.lumina', 'cut___01_2.lumina']);
   assert.equal(allocateUniqueLuminaFileName('folder\\Cut:*?01.CLIP', names), 'Cut___01_3.lumina');
   assert.ok(names.has('cut___01_3.lumina'));

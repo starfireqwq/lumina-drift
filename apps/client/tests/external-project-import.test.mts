@@ -129,15 +129,25 @@ function readKraPng(png: Uint8Array) {
   };
 }
 
-test('project format detection accepts .lumina, .psd, and .kra case-insensitively', () => {
+test('project format detection accepts every supported extension case-insensitively', () => {
   assert.equal(isSupportedProjectFileName('art.psd'), true);
   assert.equal(isSupportedProjectFileName('art.PSD'), true);
   assert.equal(isSupportedProjectFileName('sketch.kra'), true);
   assert.equal(isSupportedProjectFileName('draft.lumina'), true);
+  assert.equal(isSupportedProjectFileName('draft.CLIP'), true);
+  assert.equal(isSupportedProjectFileName('draft.SVG'), true);
+  assert.equal(isSupportedProjectFileName('draft.OrA'), true);
+  assert.equal(isSupportedProjectFileName('draft.PROCREATE'), true);
   assert.equal(isSupportedProjectFileName('photo.png'), false);
+  assert.equal(isSupportedProjectFileName('draft.procreate.zip'), false);
   assert.equal(detectProjectFormatFromName('C:\\dir\\painting.PSD'), 'psd');
   assert.equal(detectProjectFormatFromName('painting.kra'), 'kra');
   assert.equal(detectProjectFormatFromName('painting.lumina'), 'lumina');
+  assert.equal(detectProjectFormatFromName('painting.CLIP'), 'clip');
+  assert.equal(detectProjectFormatFromName('painting.SVG'), 'svg');
+  assert.equal(detectProjectFormatFromName('painting.OrA'), 'ora');
+  assert.equal(detectProjectFormatFromName('painting.PROCREATE'), 'procreate');
+  assert.equal(detectProjectFormatFromName('painting.ora.zip'), null);
   assert.equal(detectProjectFormatFromName('painting.jpg'), null);
 });
 
