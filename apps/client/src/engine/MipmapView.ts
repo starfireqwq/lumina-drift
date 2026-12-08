@@ -485,9 +485,22 @@ export class MipmapView {
         if (prevReadFbo !== prevFbo && gl.READ_FRAMEBUFFER !== undefined) {
           gl.bindFramebuffer(gl.READ_FRAMEBUFFER, prevReadFbo);
         }
-        (this.renderer as unknown as { resetState?: () => void }).resetState?.();
+        this.resetRendererState(gl);
       }
     }
+  }
+
+  /**
+   * Tells Pixi that GL state changed behind its back. Pixi's resetState() assumes the clear color is
+   * transparent without setting it, so the next transparent clear (the stack cache bake) skipped
+   * gl.clearColor and filled the cache with the last screen clear color: the workspace gray that
+   * covered the paper while zooming. Make GL match that assumption.
+   */
+  private resetRendererState(gl: WebGL2RenderingContext) {
+    const renderer = this.renderer as unknown as { resetState?: () => void };
+    if (!renderer.resetState) return;
+    renderer.resetState();
+    gl.clearColor?.(0, 0, 0, 0);
   }
 
   private ensureResampler(gl: WebGL2RenderingContext): MipResampler | null {
@@ -691,7 +704,7 @@ export class MipmapView {
       if (prevDepth) gl.enable(gl.DEPTH_TEST);
       if (prevStencil) gl.enable(gl.STENCIL_TEST);
       if (prevCull) gl.enable(gl.CULL_FACE);
-      (this.renderer as unknown as { resetState?: () => void }).resetState?.();
+      this.resetRendererState(gl);
     }
   }
 }
