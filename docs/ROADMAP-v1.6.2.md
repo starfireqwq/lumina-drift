@@ -23,7 +23,7 @@
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | **Phase 0** | **P0 工程底座** | GitHub Actions 自動化 CI 測試矩陣（PR/Push 全倉回歸）＋ Linux 桌面正式發行打包管線（`AppImage` / `.deb`） | `v1.6.2` | `已完成` | `.github/workflows/ci.yml`（`0dc186c`）與 `linux-packages.yml`（`6c8b98a`）均於 GitHub Actions 綠燈通過 |
 | **Phase 1** | **P0 互通深化** | `.clip` 進階軌道（2D 攝影機／音軌資訊／多時間軸）與 `clipImportSummary` 四語系化 ＋ `.svg` 向量圖層雙向讀寫 | `v1.6.2` | `已完成` | `.clip` 多時間軸／2D 攝影機／音軌與四語系摘要（`b286c22`）＋ `.svg` 向量雙向編解碼（`783c94e`）已實測通過 |
-| **Phase 2** | **P0 生態互通** | `.ora`（OpenRaster）完整雙向讀寫 ＋ `.procreate` 潔淨室唯讀專案匯入 ＋ 批次專案遷移支援全格式 | `v1.6.2` | `待開始` | 接入 `ExternalProjectImporter.ts`、`projectFileFormat.ts`、`batchProjectMigrator.ts` |
+| **Phase 2** | **P0 生態互通** | `.ora`（OpenRaster）完整雙向讀寫 ＋ `.procreate` 潔淨室唯讀專案匯入 ＋ 批次專案遷移支援全格式 | `v1.6.2` | `已完成` | `.ora` 雙向讀寫（`3e76673`）＋ `.procreate` 潔淨室匯入與全格式跨平台／批次遷移（`2128bba`）＋ 合成測試（`ed1b0ef`）已實測通過 |
 | **Phase 3** | **P1 效率工作流** | 全域快速指令列（Command Palette `Ctrl+K`）＋ 自動動作（Auto Action）步驟擴充與多檔／多圖層批次套用 | `v1.6.2` | `待開始` | 串接 `ActionRecorder.ts`、`autoActionHost.ts`、`filterRegistry.ts`、`CanvasBusyLock` |
 | **Phase 4** | **P1 體質與發布** | `CanvasWorkspace.tsx` / `LayerManager.ts` 漸進式拆解與繪圖期 Re-render 檢核、隔離式 Electron 煙霧測試與 `v1.6.2` 全平台發布 | `v1.6.2` | `待開始` | 涵蓋 Windows / macOS / Linux / Android / Web 全平台資產 |
 
@@ -84,18 +84,18 @@
 > **現況基準**：目前支援 `.lumina`、`.psd`、`.kra`（雙向）與 `.clip`（唯讀）；補齊開源繪圖界通用交換格式 `.ora`（MyPaint / Krita / GIMP / FireAlpaca 通用）與行動平板主流創作格式 `.procreate`（唯讀遷移）後，將覆蓋桌面與平板絕大多數既有專案遷移需求。
 
 #### 任務清單
-- [ ] **2.1 `.ora`（OpenRaster）完整雙向讀寫（`oraCodec.ts`）**
+- [x] **2.1 `.ora`（OpenRaster）完整雙向讀寫（`oraCodec.ts`）**
   - **匯入**：透過 `zipSafeGuard.ts` 安全解包 `.ora`，解析 `stack.xml`（畫布尺寸、巢狀 `<stack>` 資料夾、`composite-op` SVG/OpenRaster 混合模式映射、`opacity`、`visibility`、`x`/`y` 偏移、`edit-locked`）並將 `data/*.png` 串流切塊為 256×256 LZ4 瓦片（於 Web Worker 執行，控管大圖記憶體）。
   - **匯出**：依 OpenRaster 規範寫入首項無壓縮（`STORE`）`mimetype`（`image/openraster`）、`stack.xml`、各圖層裁切最小外接矩形 `data/*.png`、`mergedimage.png` 與 `Thumbnails/thumbnail.png`（≤ 256×256）。
   - 接入 `projectIoWorkerCore.ts`、`projectIoWorkerClient.ts`、`ExternalProjectImporter.ts`、`ExportEngine.ts`、`ExportModal` 與 `Ctrl+S` 原格式回存流程。
-- [ ] **2.2 `.procreate` 潔淨室唯讀專案匯入（`procreateImporter.ts`）**
+- [x] **2.2 `.procreate` 潔淨室唯讀專案匯入（`procreateImporter.ts`）**
   - 實作零外部相依之最小化 Apple Binary Plist（`bplist00`）與 `NSKeyedArchiver` 解碼模組（`bplistReader.ts`），純潔淨室解析 `.procreate` ZIP 內的 `Document.archive`。
   - 還原畫布尺寸、DPI、背景色、方向翻轉、圖層與群組樹、圖層名稱、不透明度、可見性、混合模式、剪裁遮色片與圖層遮色片；實作 `.chunk` 瓦片解壓縮（支援標準 LZ4 與 LZO1X 瓦片格式）直出 Lumina Drift 256×256 LZ4 瓦片。
   - **雙保險回退**：遇到不支援的進階圖層／壓縮變體或破損區塊時，安全略過或回退讀取 `QuickLook/Thumbnail.png` 作為參考點陣層，並以四語系結構化摘要通知，不崩潰、不卡死。
-- [ ] **2.3 統一入口與批次專案遷移擴充**
+- [x] **2.3 統一入口與批次專案遷移擴充**
   - 將 `.ora`、`.procreate`（及 `.svg`）接入 `projectFileFormat.ts`（含 magic-byte／ZIP 結構自動識別）、`App.tsx`、Electron 原生檔案選取器與 Android `ProjectFiles.java`。
   - 擴充 [batchProjectMigrator.ts](../apps/client/src/engine/batchProjectMigrator.ts) 與 `BatchMigrateModal.tsx`，支援一次將 `.clip` / `.kra` / `.ora` / `.procreate` 批次遷移轉存為開放 `.lumina`。
-- [ ] **2.4 Phase 2 測試與建置驗收**
+- [x] **2.4 Phase 2 測試與建置驗收**
   - 新增合成單元測試 `ora-codec.test.mts`（雙向 round-trip、巢狀資料夾、偏移裁切、混合模式、`mimetype` 無壓縮驗證）與 `procreate-import.test.mts`（合成 `bplist00` + `NSKeyedArchiver` + `.chunk` 瓦片解碼、遮色片／剪裁／群組與異常回退測試），並擴充 `batch-project-migrator.test.mts`。
   - 通過全區 build、全倉客戶端單元測試、四語系覆蓋率檢查、`ui-logic.check.ts` 與後端測試。
 
@@ -170,3 +170,15 @@
   - **1.3 驗證結果**：
     - 擴充 `clip-project-import.test.mts` 並新增 `svg-vector-codec.test.mts`（20 項，涵蓋安全護欄、基本圖形、全路徑指令、群組變換、雙模式匯出、round-trip、共享向量編輯工具相容性、跨模組自動偵測與四語系渲染）。
     - 本地全量驗收通過：`pnpm -r build`、`tsc -p tsconfig.electron.json --noEmit`、全倉客戶端單元測試（59 檔 485/485 通過，0 失敗）、`i18n-coverage.check.ts`（四語系 3736 鍵完全對齊）、`ui-logic.check.ts` 與 `pnpm --filter @atelier/server test` 全數通過。
+- **2026-12-08（Phase 2 完成：`3e76673`、`2128bba`、`ed1b0ef`）**：
+  - **2.1（`3e76673`、`2128bba`）**：
+    - 新增 [oraCodecCore.ts](../apps/client/src/engine/oraCodecCore.ts) 與 [oraCodec.ts](../apps/client/src/engine/oraCodec.ts)：實作零外部新相依純 JS PNG 編解碼（含色型 0/2/3/4/6、1–16 bit、Adam7 交錯與 tRNS）、安全 `stack.xml` 解析（禁止 `<!DOCTYPE`／`<!ENTITY` 與路徑遍歷）、SVG/OpenRaster 與 Krita `composite-op` 雙向混合模式映射、256×256 premultiplied LZ4 瓦片串流切塊，以及依 OpenRaster 規範寫入首項無壓縮（`STORE`）`mimetype`（`image/openraster`）、最小外接裁切 `data/*.png`、`mergedimage.png` 與 `Thumbnails/thumbnail.png`（≤ 256×256）。
+    - 接入 `projectIoWorkerCore.ts`、`projectIoWorkerClient.ts`、`project-io.worker.ts`、`ExportEngine.ts`（`exportOpenRaster` / `exportOpenRasterFromTiles`）、`ExportModal.tsx`、`batchExport.ts`、`LuminaProjectEngine.ts`、`projectFileHandles.ts` 與 Electron `Ctrl+S` 原格式回存管線。
+  - **2.2（`2128bba`）**：
+    - 新增潔淨室零相依模組 [bplistReader.ts](../apps/client/src/engine/bplistReader.ts)（`bplist00` + `NSKeyedArchiver` 安全解碼，防循環 `$uid` 參照與物件配額溢位）與 [procreateImporter.ts](../apps/client/src/engine/procreateImporter.ts)（經 `zipSafeGuard.ts` 安全解包 `Document.archive`、還原畫布尺寸／DPI／背景色／旋轉與翻轉方向／巢狀群組／圖層屬性／混合模式／剪裁遮色片與圖層遮色片，並實作純潔淨室 LZO1X 與 LZ4 block `.chunk` 解壓直出 256×256 LZ4 瓦片）。
+    - 實作雙保險回退：遇缺失／損毀 `Document.archive` 或不支援壓縮變體（如 LZFSE）／破損 `.chunk` 時安全略過或回退讀取 `QuickLook/Thumbnail.png` 作為參考點陣層，並以商標中立之四語系結構化摘要（`ProcreateImportSummary`）回報。
+  - **2.3（`2128bba`）**：
+    - 擴充 `projectFileFormat.ts`（支援 `.ora` / `.procreate` 與 magic-byte／ZIP 結構自動識別）、`ExternalProjectImporter.ts`、`App.tsx`、Electron 原生開／存檔篩選器（`electron/main.ts`）、Android `ProjectFiles.java`、四語系翻譯表（3,747 鍵），並擴充 `batchProjectMigrator.ts` 與 `BatchMigrateModal.tsx` 支援 `.clip` / `.kra` / `.ora` / `.procreate` 批次遷移轉存為開放 `.lumina`。
+  - **2.4 驗證結果（`ed1b0ef`）**：
+    - 新增合成單元測試 `ora-codec.test.mts`（8 項）與 `procreate-import.test.mts`（10 項），擴充 `batch-project-migrator.test.mts` 與 `external-project-import.test.mts`。
+    - 本地全量驗收通過：`pnpm -r build`、`tsc -p tsconfig.electron.json --noEmit`、全倉客戶端單元測試（61 檔 504/504 通過，0 失敗）、`i18n-coverage.check.ts`（四語系 3,747 鍵 100% 對齊）、`ui-logic.check.ts` 與 `pnpm --filter @atelier/server test` 全數通過。
