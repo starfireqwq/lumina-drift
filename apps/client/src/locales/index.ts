@@ -45,6 +45,11 @@ let activeLanguage: Language | null = null;
  * React mounts, so `currentTranslations()` always returns the active dictionary.
  */
 const FALLBACK_SYSTEM_TRANSLATIONS = {
+  layers: {
+    defaultRasterName: '圖層 {n}',
+    defaultVectorName: '向量線稿 {n}',
+    defaultGroupName: '圖層組 {n}',
+  },
   server: {
     apiNotFound: 'Server API not found (HTTP 404). Check the server URL.',
     apiRequestFailed: 'Server request failed (HTTP {status}).',

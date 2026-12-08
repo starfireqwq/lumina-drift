@@ -982,7 +982,7 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
       return;
     }
     const rasterCount = layers.filter((l) => l.layerType !== 'vector' && l.layerType !== 'group').length + 1;
-    onCreateLayer(`圖層 ${rasterCount}`, 'normal', 'raster', activeLayerId);
+    onCreateLayer(t.layers.defaultRasterName.replace('{n}', String(rasterCount)), 'normal', 'raster', activeLayerId);
   };
 
   const handleDirectAddVector = () => {
@@ -991,7 +991,7 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
       return;
     }
     const vectorCount = layers.filter((l) => l.layerType === 'vector').length + 1;
-    onCreateLayer(`向量線稿 ${vectorCount}`, 'normal', 'vector', activeLayerId);
+    onCreateLayer(t.layers.defaultVectorName.replace('{n}', String(vectorCount)), 'normal', 'vector', activeLayerId);
   };
 
   const handleDirectAddGroup = () => {
@@ -999,7 +999,7 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
       onCreateGroup();
       return;
     }
-    onCreateLayer(nextGroupName(allLayers), 'normal', 'group', activeLayerId);
+    onCreateLayer(nextGroupName(allLayers, t.layers.defaultGroupName), 'normal', 'group', activeLayerId);
   };
 
   // Stable tree-coherent descending sort (display: top-to-bottom, each group sits directly above its children)

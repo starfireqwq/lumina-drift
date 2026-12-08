@@ -36,6 +36,7 @@ import { setUiScale, UI_SCALE_MAX, UI_SCALE_MIN, useUiScale } from '../theme/uiS
 import { isReducedMotion, setMotionMode, useMotionMode, type MotionMode } from '../theme/motion';
 import { useI18n, Language } from '../context/I18nContext';
 import { ShortcutItem, ShortcutManager } from '../engine/ShortcutManager';
+import { localizeShortcut } from '../utils/shortcutLabels';
 import { ThemePicker } from './ThemePicker';
 import { evaluatePressureCurve, type PressureCurveConfig } from '@atelier/shared';
 import { DEFAULT_PRESSURE_CURVE, readStylusPressureCurve, saveStylusPressureCurve } from '../engine/stylusPressure';
@@ -774,7 +775,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       const subTool = ALL_SUB_TOOLS.find((sub) => sub.shortcutId === shortcut.id);
       if (subTool) return getLocalizedSubTool(subTool.id, t);
     }
-    return { label: shortcut.name, hint: shortcut.description };
+    return localizeShortcut(shortcut, t);
   };
   const studioShortcutText = (shortcut: ShortcutItem) => {
     switch (shortcut.id) {
@@ -789,18 +790,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       case 'action_studio_popup_palette':
         return { label: t.studio.popupPaletteTitle, hint: t.settings.shortcutPopupPaletteDesc };
       default:
-        return { label: shortcut.name, hint: shortcut.description };
+        return localizeShortcut(shortcut, t);
     }
   };
   const filterShortcutText = (shortcut: ShortcutItem) => shortcut.id === 'action_filter_puppet_warp'
     ? { label: t.puppetWarp.title, hint: t.puppetWarp.shortcutDesc }
-    : { label: shortcut.name, hint: shortcut.description };
+    : localizeShortcut(shortcut, t);
   const navigationShortcutText = (shortcut: ShortcutItem) => shortcut.id === 'action_view_wrap_around'
     ? { label: t.settings.shortcutWrapAroundName, hint: t.settings.shortcutWrapAroundDesc }
-    : { label: shortcut.name, hint: shortcut.description };
+    : localizeShortcut(shortcut, t);
   const layerShortcutText = (shortcut: ShortcutItem) => shortcut.id === 'action_layer_search'
     ? { label: t.layerSearch.title, hint: t.layerSearch.shortcutDesc }
-    : { label: shortcut.name, hint: shortcut.description };
+    : localizeShortcut(shortcut, t);
   const matchingShortcuts = query.length ? shortcuts.filter((shortcut) => {
     const toolboxTerms = shortcut.category === 'toolbox' ? toolboxShortcutText(shortcut) : null;
     const studioTerms = shortcut.category === 'studio' ? studioShortcutText(shortcut) : null;
@@ -810,8 +811,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     const toolboxSectionTerms = shortcut.toolScope === 'category'
       ? `${t.settings.shortcutCatToolCategories} 分類 分类 category categories`
       : `${t.settings.shortcutCatSubTools} 子工具 sub-tool subtool`;
+    const { label, hint } = localizeShortcut(shortcut, t);
     const haystack = normalizeShortcut([
       shortcut.name, shortcut.description, shortcut.id.replace(/_/g, ' '), categoryLabels[shortcut.category],
+      label, hint,
       toolboxTerms?.label, toolboxTerms?.hint, toolboxTerms && toolboxSectionTerms,
       studioTerms?.label, studioTerms?.hint,
       filterTerms?.label, filterTerms?.hint,
@@ -1254,6 +1257,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </span>
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
                   {actionShortcuts.map((s) => {
+                    const { label, hint } = localizeShortcut(s, t);
                     const isRecording = recordingActionId === s.id;
                     const hasConflict = (comboCounts.get(s.currentCombo) || 0) > 1 || ShortcutManager.isBrowserReserved(s.currentCombo);
 
@@ -1263,8 +1267,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         className="flex items-center justify-between p-2.5 rounded-xl bg-neutral-900/80 border border-neutral-800/80 hover:border-neutral-700 text-xs"
                       >
                         <div className="min-w-0 pr-2">
-                          <span className="font-semibold text-white block truncate">{s.name}</span>
-                          <span className="text-[10px] text-neutral-500 block truncate">{s.description}</span>
+                          <span className="font-semibold text-white block truncate">{label}</span>
+                          <span className="text-[10px] text-neutral-500 block truncate">{hint}</span>
                         </div>
 
                         <div className="flex items-center gap-1.5 shrink-0">

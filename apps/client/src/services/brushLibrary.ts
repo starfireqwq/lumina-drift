@@ -15,7 +15,7 @@ interface BrushLibraryIndex {
 const oldStorageKey = 'atelier_user_brush_presets';
 const databaseName = 'lumina_brush_library';
 const BRUSH_DEFAULTS_VERSION = 2;
-const previousBuiltInNames = new Map([
+export const previousBuiltInNames = new Map([
   ['preset_csp_gpen', '經典 G 筆 (G-Pen)'],
   ['preset_csp_watercolor', '逼真濃淡水彩 (Wet Watercolor)'],
 ]);

@@ -4,6 +4,7 @@ import { ArrowLeftRight, Brush, Eraser, Pipette } from 'lucide-react';
 import type { AtelierBrushPreset } from '@atelier/shared';
 import { useI18n } from '../context/I18nContext';
 import { getBrushLibrary, subscribeBrushLibrary } from '../services/brushLibrary';
+import { brushDisplayName } from '../services/brushDisplayNames';
 import { recordUsedColor, useColorHistoryState } from '../services/colorHistoryStore';
 import { hexToRgb, hsvToRgb, rgbToHex, rgbToHsv } from '../utils/colorWheelMath';
 import { computePopupPalettePosition, computeRadialSlotPositions, hitTestPopupRing } from '../utils/popupPaletteMath';
@@ -188,15 +189,22 @@ function OpenDesktopPopupPalette({
   const paletteRef = useRef<HTMLDivElement>(null);
   const openedAtRef = useRef(0);
   const [viewport, setViewport] = useState(readViewport);
-  const [hoveredLabel, setHoveredLabel] = useState('');
-  const [focusedLabel, setFocusedLabel] = useState('');
+  const [hoveredLabelKey, setHoveredLabelKey] = useState('');
+  const [focusedLabelKey, setFocusedLabelKey] = useState('');
   const { history } = useColorHistoryState();
   const { brushes } = useSyncExternalStore(subscribeBrushLibrary, getBrushLibrary);
   const colors = history.slice(0, 10);
   const slots = [
-    ...brushes.slice(0, 6).map((preset) => ({ kind: 'brush' as const, preset })),
-    ...quickSubTools.map((subTool) => ({ kind: 'tool' as const, subTool })),
+    ...brushes.slice(0, 6).map((preset) => ({
+      kind: 'brush' as const, preset, key: `brush-${preset.id}`, label: brushDisplayName(preset, t),
+    })),
+    ...quickSubTools.map((subTool) => ({
+      kind: 'tool' as const, subTool, key: `tool-${subTool.id}`, label: getLocalizedSubTool(subTool.id, t).label,
+    })),
   ];
+  const activeLabelKey = hoveredLabelKey || focusedLabelKey;
+  const activeLabel = slots.find((slot) => slot.key === activeLabelKey)?.label
+    ?? colors.find((color) => `color-${color}` === activeLabelKey);
   const pos = computePopupPalettePosition(position.x, position.y, PALETTE_RADIUS, viewport.width, viewport.height, PALETTE_MARGIN);
   const size = PALETTE_RADIUS * 2;
   const scale = Math.min(1, Math.max(1, Math.min(viewport.width, viewport.height) - PALETTE_MARGIN * 2) / size);
@@ -266,11 +274,11 @@ function OpenDesktopPopupPalette({
     };
   });
 
-  const labelEvents = (label: string) => ({
-    onPointerEnter: () => setHoveredLabel(label),
-    onPointerLeave: () => setHoveredLabel(''),
-    onFocus: () => setFocusedLabel(label),
-    onBlur: () => setFocusedLabel(''),
+  const labelEvents = (key: string) => ({
+    onPointerEnter: () => setHoveredLabelKey(key),
+    onPointerLeave: () => setHoveredLabelKey(''),
+    onFocus: () => setFocusedLabelKey(key),
+    onBlur: () => setFocusedLabelKey(''),
   });
 
   return createPortal(
@@ -328,7 +336,7 @@ function OpenDesktopPopupPalette({
               aria-label={color} aria-pressed={currentColor.toUpperCase() === color.toUpperCase()}
               className={`absolute h-5 w-5 -translate-x-1/2 -translate-y-1/2 rounded-full border border-white/40 hover:ring-2 hover:ring-white aria-pressed:ring-2 aria-pressed:ring-indigo-300 ${focusStyle}`}
               style={{ left: colorPositions[index].x, top: colorPositions[index].y, backgroundColor: color }}
-              onClick={() => chooseColor(color)} {...labelEvents(color)}
+              onClick={() => chooseColor(color)} {...labelEvents(`color-${color}`)}
             />
           ))}
         </div>
@@ -336,25 +344,24 @@ function OpenDesktopPopupPalette({
           {slots.map((slot, index) => {
             const isBrush = slot.kind === 'brush';
             const id = isBrush ? slot.preset.id : slot.subTool.id;
-            const label = isBrush ? slot.preset.name : getLocalizedSubTool(id, t).label;
             const Icon = isBrush ? Brush : slot.subTool.icon;
             return (
-              <button key={`${slot.kind}-${id}`} type="button" aria-label={label}
+              <button key={slot.key} type="button" aria-label={slot.label}
                 data-testid={isBrush ? 'popup-brush-slot' : 'popup-subtool-slot'}
                 data-preset-id={isBrush ? id : undefined} data-subtool-id={isBrush ? undefined : id}
                 aria-pressed={isBrush ? selectedBrushId === id && !isEraser : activeSubToolId === id}
                 className={`absolute grid h-10 w-10 -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full border border-[#50515D] hover:border-neutral-200 hover:bg-[#565867] aria-pressed:border-indigo-300 aria-pressed:bg-indigo-800 ${isBrush ? 'bg-[#353743]' : 'bg-[#282930]'} ${focusStyle}`}
                 style={{ left: slotPositions[index].x, top: slotPositions[index].y }}
-                onClick={() => chooseSlot(slot)} {...labelEvents(label)}
+                onClick={() => chooseSlot(slot)} {...labelEvents(slot.key)}
               >
                 <span aria-hidden><Icon className="h-[18px] w-[18px]" /></span>
               </button>
             );
           })}
         </div>
-        {(hoveredLabel || focusedLabel) && (
+        {activeLabel && (
           <span aria-hidden className="pointer-events-none absolute left-1/2 top-[232px] max-w-[126px] -translate-x-1/2 truncate rounded-md bg-[#121318] px-1.5 py-0.5 text-center text-[10px] font-medium leading-tight text-white">
-            {hoveredLabel || focusedLabel}
+            {activeLabel}
           </span>
         )}
       </div>

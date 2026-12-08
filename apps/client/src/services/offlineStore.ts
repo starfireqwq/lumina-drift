@@ -25,6 +25,7 @@ import {
   tileKey,
 } from '@atelier/shared';
 import { compositeLayers, type LayerCanvasItem } from '../engine/layerComposite';
+import { currentTranslations } from '../locales';
 import { isLoopbackServer } from '../utils/serverLinks';
 
 export const LOCAL_ARTIST_ID = 'local-artist';
@@ -1025,7 +1026,7 @@ class OfflineSessionStoreImpl {
             parentId: null,
             ownerId: LOCAL_ARTIST_ID,
             ownerDisplayName: '本機畫師',
-            name: '圖層 1',
+            name: currentTranslations().layers.defaultRasterName.replace('{n}', '1'),
             layerType: 'raster',
             blendMode: 'normal',
             opacity: 1,
@@ -1152,7 +1153,7 @@ class OfflineSessionStoreImpl {
         parentId: null,
         ownerId: LOCAL_ARTIST_ID,
         ownerDisplayName: '本機畫師',
-        name: '圖層 1',
+        name: currentTranslations().layers.defaultRasterName.replace('{n}', '1'),
         layerType: 'raster',
         blendMode: 'normal',
         opacity: 1,

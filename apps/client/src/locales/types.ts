@@ -807,6 +807,9 @@ export interface Translations {
   };
 
   layers: {
+    defaultRasterName: string;
+    defaultVectorName: string;
+    defaultGroupName: string;
     // Existing keys
     title: string;
     addLayer: string;
@@ -1656,6 +1659,8 @@ export interface Translations {
   };
 
   brushPreset: {
+    builtinNames: Record<string, string>;
+    builtinGroups: Record<string, string>;
     toolset: string;
     groupsLabel: string;
     newGroup: string;
@@ -2698,6 +2703,26 @@ export interface Translations {
     desktopHostOnlyBadge: string;
     mobileNoLocalHostTitle: string;
     mobileNoLocalHostDesc: string;
+  };
+
+  shortcutActions: Record<string, { name: string; desc: string }>;
+  quickActions: {
+    commandBar: string;
+    customizeBar: string;
+    customizeBarHint: string;
+    chooseButtons: string;
+    customizeButtons: string;
+    restoreDefaults: string;
+    categories: {
+      toolbox: string;
+      layers: string;
+      filters: string;
+      studio: string;
+      actions: string;
+      navigation: string;
+      voice: string;
+      plugins: string;
+    };
   };
 
   settings: {

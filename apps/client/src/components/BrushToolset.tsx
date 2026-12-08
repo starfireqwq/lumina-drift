@@ -6,6 +6,7 @@ import { computeBrushPreviewDabs, DEFAULT_BRUSH_PROPERTIES, type BrushPreviewDab
 import type { BrushProperties } from '../engine/BrushRenderer';
 import { useI18n } from '../context/I18nContext';
 import { brushGroup, getBrushLibrary, newBrushId, subscribeBrushLibrary, updateBrushLibrary } from '../services/brushLibrary';
+import { brushDisplayName, brushGroupLabel } from '../services/brushDisplayNames';
 import { resolveTheme } from '../theme/themes';
 import { getUiScale } from '../theme/uiScale';
 import { atelierConfirm } from './atelierDialogStore';
@@ -139,15 +140,16 @@ export function BrushToolset({ currentBrushProps, selectedId, onApplyPreset }: B
     setGroup(next);
   };
   const displayGroup = group && library.groups.includes(group) ? group : null;
+  const groupLabel = displayGroup ? brushGroupLabel(displayGroup, t) : '';
   const groupBrushesAll = displayGroup ? library.brushes.filter((brush) => brushGroup(brush) === displayGroup) : library.brushes;
   const title = (brush: AtelierBrushPreset) => brush.id === 'preset_thick_oil_impasto' && brush.name === '經典油畫厚塗筆 (Thick Impasto)'
-    ? t.studio.impastoMixer : brush.name;
+    ? t.studio.impastoMixer : brushDisplayName(brush, t);
   const normalizedQuery = searchQuery.trim().toLowerCase();
   const displayed = normalizedQuery
     ? groupBrushesAll.filter((brush) => {
-        const displayName = title(brush).toLowerCase();
-        const cat = brushGroup(brush).toLowerCase();
-        return displayName.includes(normalizedQuery) || brush.name.toLowerCase().includes(normalizedQuery) || cat.includes(normalizedQuery);
+        const category = brushGroup(brush);
+        return [title(brush), brushDisplayName(brush, t), brush.name, brushGroupLabel(category, t), category]
+          .some((term) => term.toLowerCase().includes(normalizedQuery));
       })
     : groupBrushesAll;
 
@@ -195,12 +197,12 @@ export function BrushToolset({ currentBrushProps, selectedId, onApplyPreset }: B
   const copyBrush = (brush: AtelierBrushPreset, target = brushGroup(brush), rename = false) =>
     mutate((state) => ({
       groups: state.groups.includes(target) ? state.groups : [...state.groups, target],
-      brushes: [...state.brushes, { ...brush, id: newBrushId(), name: rename ? `${title(brush)} ${labels.copySuffix}` : title(brush), category: target, createdAt: Date.now() }],
+      brushes: [...state.brushes, { ...brush, id: newBrushId(), name: rename ? `${brush.name} ${labels.copySuffix}` : brush.name, category: target, createdAt: Date.now() }],
     }));
 
   const beginEdit = (next: Edit) => {
     setError('');
-    setName(next.kind === 'rename' ? title(next.brush) : '');
+    setName(next.kind === 'rename' ? next.brush.name : '');
     setEdit(next);
     setMenu(null);
   };
@@ -299,7 +301,7 @@ export function BrushToolset({ currentBrushProps, selectedId, onApplyPreset }: B
   };
 
   const deleteGroup = async (target: string) => {
-    if (!(await atelierConfirm(labels.deleteGroupConfirm.replace('{name}', target), { tone: 'danger', targetWindow: panelWin }))) return;
+    if (!(await atelierConfirm(labels.deleteGroupConfirm.replace('{name}', () => brushGroupLabel(target, t)), { tone: 'danger', targetWindow: panelWin }))) return;
     if (await mutate(state => ({
       groups: state.groups.filter(group => group !== target),
       brushes: state.brushes.filter(brush => brushGroup(brush) !== target),
@@ -315,7 +317,7 @@ export function BrushToolset({ currentBrushProps, selectedId, onApplyPreset }: B
         const fileBaseName = sanitizeFileName(menu.brush.name, 'Lumina-Drift-Brush');
         downloadBlob(BrushPackageManager.exportPresetToJson(menu.brush), 'application/json', `${fileBaseName}.asbrush`);
       }],
-      [labels.exportSingleAbr, () => void exportAbr([menu.brush], title(menu.brush))],
+      [labels.exportSingleAbr, () => void exportAbr([menu.brush], menu.brush.name)],
       [labels.deleteBrush, () => void mutate((state) => ({ ...state, brushes: state.brushes.filter((brush) => brush.id !== menu.brush.id) }))],
     );
   } else if (menu?.kind === 'group') {
@@ -330,8 +332,8 @@ export function BrushToolset({ currentBrushProps, selectedId, onApplyPreset }: B
   } else if (menu?.kind === 'export') {
     if (displayGroup && displayed.length) {
       menuItems.push(
-        [labels.exportCurrentGroupAbr.replace('{name}', () => displayGroup), () => void exportAbr(displayed, displayGroup)],
-        [labels.exportCurrentGroupPack.replace('{name}', () => displayGroup), () => exportAsPack(displayed, displayGroup, displayGroup)],
+        [labels.exportCurrentGroupAbr.replace('{name}', () => groupLabel), () => void exportAbr(displayed, displayGroup)],
+        [labels.exportCurrentGroupPack.replace('{name}', () => groupLabel), () => exportAsPack(displayed, displayGroup, displayGroup)],
       );
     }
     menuItems.push(
@@ -364,7 +366,7 @@ export function BrushToolset({ currentBrushProps, selectedId, onApplyPreset }: B
               }}
               onDragLeave={() => setDropGroup(null)}
               onDrop={value ? (e) => void drop(e, value) : undefined}>
-              {value ?? labels.allBrushes}
+              {value === null ? labels.allBrushes : brushGroupLabel(value, t)}
             </button>
           ))}
         </div>
@@ -452,8 +454,8 @@ export function BrushToolset({ currentBrushProps, selectedId, onApplyPreset }: B
           type="button"
           data-testid="brush-export-category-pack"
           className="atelier-icon-btn h-7 gap-1 px-1.5 text-[11px]"
-          aria-label={displayGroup ? labels.exportCurrentGroupPack.replace('{name}', () => displayGroup) : labels.exportAllPack}
-          title={displayGroup ? labels.exportCurrentGroupPack.replace('{name}', () => displayGroup) : labels.exportAllPack}
+          aria-label={displayGroup ? labels.exportCurrentGroupPack.replace('{name}', () => groupLabel) : labels.exportAllPack}
+          title={displayGroup ? labels.exportCurrentGroupPack.replace('{name}', () => groupLabel) : labels.exportAllPack}
           disabled={!groupBrushesAll.length || exporting}
           onClick={() => {
             const targetName = displayGroup ?? 'Lumina Drift';
@@ -472,7 +474,7 @@ export function BrushToolset({ currentBrushProps, selectedId, onApplyPreset }: B
           }}><Download size={14} /></button>
       </div>
       {menu && createPortal(
-        <div ref={menuRef} role="menu" aria-label={menu.kind === 'group' ? menu.group : menu.kind === 'export' ? labels.exportAllPack : labels.brushActions}
+        <div ref={menuRef} role="menu" aria-label={menu.kind === 'group' ? brushGroupLabel(menu.group, t) : menu.kind === 'export' ? labels.exportAllPack : labels.brushActions}
           className="atelier-chrome fixed z-[110] flex flex-col overflow-y-auto rounded border border-neutral-600 p-1 text-xs shadow-xl"
           style={{ width: menuWidth, maxHeight: window.innerHeight - menuTop - 4,
             left: Math.max(4, Math.min(window.innerWidth - menuWidth - 4, menu.x)), top: menuTop }}

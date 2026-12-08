@@ -7356,7 +7356,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     const top = ls[ls.length - 1];
     const anchor = findTopAnchorForParent(current, top, parent);
     // Ctrl+Z ungroups (the group goes, the layers stay)
-    const group = await createLayerWithUndo(nextGroupName(current), 'normal', 'group', anchor.id, parent, { select: false });
+    const group = await createLayerWithUndo(nextGroupName(current, t.layers.defaultGroupName), 'normal', 'group', anchor.id, parent, { select: false });
     if (!group) return;
     const selectedRootIds = new Set(ls.map((l) => l.id));
     const ascendingIds = computeGroupedAscendingNonMaskIds(current, group, anchor.id, parent, selectedRootIds);
@@ -8086,13 +8086,13 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     if (type === 'group') {
       // In an animation folder a new folder stays there (CSP): a folder cel, or a folder inside a cel
       const inAnimation = Boolean(activeLayer && (isAnimationFolder(activeLayer) || celOfLayer(layers, activeLayer.id)));
-      createLayerFromUser(nextGroupName(layers), 'normal', 'group', activeLayer?.id || null, inAnimation ? undefined : null);
+      createLayerFromUser(nextGroupName(layers, t.layers.defaultGroupName), 'normal', 'group', activeLayer?.id || null, inAnimation ? undefined : null);
     } else if (type === 'vector') {
       const n = layers.filter((l) => l.layerType === 'vector').length + 1;
-      createLayerFromUser(`向量線稿 ${n}`, 'normal', 'vector', activeLayer?.id || null);
+      createLayerFromUser(t.layers.defaultVectorName.replace('{n}', String(n)), 'normal', 'vector', activeLayer?.id || null);
     } else {
       const n = layers.filter((l) => l.layerType !== 'vector' && l.layerType !== 'group').length + 1;
-      createLayerFromUser(`圖層 ${n}`, 'normal', 'raster', activeLayer?.id || null);
+      createLayerFromUser(t.layers.defaultRasterName.replace('{n}', String(n)), 'normal', 'raster', activeLayer?.id || null);
     }
   };
 

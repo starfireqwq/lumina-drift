@@ -27,7 +27,7 @@ import { AtelierDialogHost } from './components/AtelierDialogHost';
 import { atelierAlert } from './components/atelierDialogStore';
 import type { CanvasCommandPaletteBridge, CanvasPluginAccess, CanvasProjectAccess } from './components/CanvasWorkspace';
 import { getSharedAutoActionStore, type AutoActionParams } from './engine/ActionRecorder';
-import type { CommandPaletteCoreCommandId } from './locales';
+import { currentTranslations, type CommandPaletteCoreCommandId } from './locales';
 import {
   buildCommandPaletteItems, canOpenCommandPalette, createCommandPaletteMruStore, isCommandPaletteShortcut,
   type CommandPaletteContext, type CommandPaletteItem,
@@ -974,7 +974,7 @@ const AppContent: React.FC = () => {
         // If canvas has zero layers, automatically create an initial collaborative layer
         try {
           const initialLayer = await ApiService.createLayer(canvasId, {
-            name: '圖層 1',
+            name: currentTranslations().layers.defaultRasterName.replace('{n}', '1'),
             blendMode: 'normal',
             layerType: 'raster',
             isPublic: true,

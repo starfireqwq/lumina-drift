@@ -4,6 +4,7 @@ import { ShortcutManager } from '../../engine/ShortcutManager';
 import { canvasBusyLock } from '../../services/canvasBusyLock';
 import { ALL_SUB_TOOLS, ALL_TOOLS, TOOL_CATEGORIES, type ToolCategoryId } from './toolCatalog';
 import { getDesktopPopupPaletteEnabled } from '../../engine/inputPreferences';
+import { currentTranslations } from '../../locales';
 import { isCommandPaletteShortcut } from '../../utils/commandPaletteRegistry';
 
 export interface WorkspaceKeyboardShortcutActions {
@@ -300,14 +301,16 @@ export function createWorkspaceKeyboardHandlers(
       ev.preventDefault();
       const currentLayers = ctx.layersRef.current || [];
       const count = currentLayers.filter((l) => l.layerType !== 'vector' && l.layerType !== 'group').length + 1;
-      ctx.shortcutActionsRef.current.createLayer?.(`圖層 ${count}`, 'normal', 'raster', ctx.activeLayerRef.current?.id);
+      const name = currentTranslations().layers.defaultRasterName.replace('{n}', String(count));
+      ctx.shortcutActionsRef.current.createLayer?.(name, 'normal', 'raster', ctx.activeLayerRef.current?.id);
       return;
     }
     if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_layer_new_vector'), ev)) {
       ev.preventDefault();
       const currentLayers = ctx.layersRef.current || [];
       const count = currentLayers.filter((l) => l.layerType === 'vector').length + 1;
-      ctx.shortcutActionsRef.current.createLayer?.(`向量線稿 ${count}`, 'normal', 'vector', ctx.activeLayerRef.current?.id);
+      const name = currentTranslations().layers.defaultVectorName.replace('{n}', String(count));
+      ctx.shortcutActionsRef.current.createLayer?.(name, 'normal', 'vector', ctx.activeLayerRef.current?.id);
       return;
     }
     if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_layer_new_group'), ev)) {
