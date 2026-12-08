@@ -28,8 +28,9 @@
 
 - 筆刷清單預覽改用與筆刷引擎相同的計算，依各筆刷的最小尺寸、筆壓曲線、尺寸動態與入筆／出筆收尖繪製，最小尺寸低的筆會像實際下筆一樣頭尾收尖。
 - 桌面版新版本通知：除了啟動時檢查，執行期間每 6 小時會再查一次 GitHub Releases；App 在背景時會跳出系統通知，點選即回到視窗，同一版本只通知一次。下載按鈕會依 Windows 安裝版／免安裝版、macOS Apple Silicon／Intel、Linux AppImage／`.deb` 自動挑選對應檔案。
+- 筆刷大小／不透明度滑桿可自由停靠：拖曳握把（或從選單選擇）放到畫布上方或下方時變成橫條，左右兩側可放在最外側、工具列與面板之間，或面板與畫布之間，位置會隨版面保存。拖出 App 外的獨立面板視窗標題列改為跟隨目前主題，不再顯示白色系統框。
 - `CanvasWorkspace.tsx` 拆出 8 個 hook，行數從 11,887 減至 9,912（16.6%）。`LayerManager.ts` 拆出瓦片、混合、色彩、狀態查詢與快照模組。畫一筆的 60 次 `pointermove` 檢查中，工作區及受測面板重繪皆為 0 次，資訊面板的游標座標獨立更新。
-- GitHub Actions 的 CI 測試矩陣會在 PR 與推送至 `main` 時執行建置、Electron 型別檢查、客戶端與伺服器測試、介面邏輯及語系檢查。隔離式 Electron 煙霧測試涵蓋`.svg` 與 `.ora` 來回讀寫、`.procreate` 合成樣本匯入、指令列、批次自動動作與重繪檢查，記錄為 0 個 console 錯誤與 0 個頁面錯誤。四語系的 **3,954** 項翻譯鍵 100% 同步。
+- GitHub Actions 的 CI 測試矩陣會在 PR 與推送至 `main` 時執行建置、Electron 型別檢查、客戶端與伺服器測試、介面邏輯及語系檢查。隔離式 Electron 煙霧測試涵蓋`.svg` 與 `.ora` 來回讀寫、`.procreate` 合成樣本匯入、指令列、批次自動動作與重繪檢查，記錄為 0 個 console 錯誤與 0 個頁面錯誤。四語系的 **3,963** 項翻譯鍵 100% 同步。
 - Linux `x64` 的 AppImage／`.deb` 打包已驗證 `.lumina` MIME 檔案關聯，並在隔離 Electron 中實測兩種套件內嵌的 `better-sqlite3` 與 `@node-rs/argon2`。本版發行資產涵蓋 Windows Setup／Portable、macOS `arm64`／`x64` `.pkg`、Linux AppImage／`.deb`、Android APK 與 Web ZIP。
 
 ---
@@ -58,8 +59,9 @@
 
 - 笔刷列表预览改用与笔刷引擎相同的计算，按各笔刷的最小尺寸、压感曲线、尺寸动态与入笔／出笔收尖绘制，最小尺寸低的笔会像实际下笔一样两端收尖。
 - 桌面版新版本通知：除启动时检查外，运行期间每 6 小时会再查一次 GitHub Releases；App 在后台时会弹出系统通知，点击即可回到窗口，同一版本只通知一次。下载按钮会按 Windows 安装版／免安装版、macOS Apple Silicon／Intel、Linux AppImage／`.deb` 自动选择对应文件。
+- 笔刷大小／不透明度滑杆可自由停靠：拖动握把（或从菜单选择）放到画布上方或下方时变成横条，左右两侧可放在最外侧、工具栏与面板之间，或面板与画布之间，位置随布局保存。拖出 App 外的独立面板窗口标题栏改为跟随当前主题，不再显示白色系统边框。
 - `CanvasWorkspace.tsx` 拆出 8 个 hook，行数从 11,887 减至 9,912（16.6%）。`LayerManager.ts` 拆出瓦片、混合、颜色、状态查询与快照模块。在一笔包含 60 次 `pointermove` 的检查中，工作区和受测面板的重新渲染次数均为 0，信息面板的光标坐标独立更新。
-- GitHub Actions 的 CI 测试矩阵在 PR 和推送到 `main` 时运行构建、Electron 类型检查、客户端和服务器测试、界面逻辑与语言检查。隔离式 Electron 冒烟测试覆盖`.svg` 与 `.ora` 往返读写、`.procreate` 合成样本导入、命令面板、批量自动动作与重新渲染检查，记录为 0 个控制台错误和 0 个页面错误。四种语言的 **3,954** 个翻译键 100% 同步。
+- GitHub Actions 的 CI 测试矩阵在 PR 和推送到 `main` 时运行构建、Electron 类型检查、客户端和服务器测试、界面逻辑与语言检查。隔离式 Electron 冒烟测试覆盖`.svg` 与 `.ora` 往返读写、`.procreate` 合成样本导入、命令面板、批量自动动作与重新渲染检查，记录为 0 个控制台错误和 0 个页面错误。四种语言的 **3,963** 个翻译键 100% 同步。
 - Linux `x64` 的 AppImage／`.deb` 打包已验证 `.lumina` MIME 文件关联，并在隔离 Electron 中实测两种软件包内嵌的 `better-sqlite3` 与 `@node-rs/argon2`。本版发行资产涵盖 Windows Setup／Portable、macOS `arm64`／`x64` `.pkg`、Linux AppImage／`.deb`、Android APK 和 Web ZIP。
 
 ---
@@ -88,8 +90,9 @@
 
 - Brush list previews now use the same calculation as the brush engine, following each brush's minimum size, pressure curve, size dynamics, and start/end taper, so brushes with a low minimum size taper at both ends like a real stroke.
 - Desktop update notices: besides the launch check, the app checks GitHub Releases every 6 hours while running, shows a system notification when it is in the background (clicking it brings the window back), and notifies only once per version. The download button picks the right file for Windows Setup or Portable, macOS Apple Silicon or Intel, and Linux AppImage or `.deb`.
+- The brush size and opacity strip can now dock anywhere: drag its grip (or pick from its menu) to put it above or below the canvas as a horizontal bar, or on either side at the outer edge, between the tool rail and the panels, or next to the canvas. The position is saved with the layout. Panel windows popped out of the app now use a title bar in the current theme instead of the white system frame.
 - Extracting eight hooks reduced `CanvasWorkspace.tsx` from 11,887 to 9,912 lines (16.6%). `LayerManager.ts` now delegates tile, blend, color, state query, and snapshot logic to separate modules. Over 60 `pointermove` events in a single stroke, the workspace and monitored panels re-rendered zero times. The Info panel's cursor coordinates updated independently.
-- The GitHub Actions CI test matrix runs builds, Electron type checks, client and server tests, UI logic checks, and translation checks on PRs and pushes to `main`. The isolated Electron smoke test covered `.svg` and `.ora` round trips, `.procreate` import from a synthetic fixture, the command palette, batch Auto Actions, and re-render checks, with zero console or page errors recorded. All **3,954** translation keys are aligned across the four languages.
+- The GitHub Actions CI test matrix runs builds, Electron type checks, client and server tests, UI logic checks, and translation checks on PRs and pushes to `main`. The isolated Electron smoke test covered `.svg` and `.ora` round trips, `.procreate` import from a synthetic fixture, the command palette, batch Auto Actions, and re-render checks, with zero console or page errors recorded. All **3,963** translation keys are aligned across the four languages.
 - Linux `x64` AppImage and `.deb` packaging checks verified the `.lumina` MIME association and exercised the bundled `better-sqlite3` and `@node-rs/argon2` modules in an isolated Electron environment for both packages. Release assets cover Windows Setup and Portable builds, macOS `arm64` and `x64` `.pkg` installers, Linux AppImage and `.deb` packages, Android APK, and Web ZIP.
 
 ---
@@ -118,6 +121,7 @@
 
 - ブラシ一覧のプレビューはブラシエンジンと同じ計算で描画され、各ブラシの最小サイズ、筆圧カーブ、サイズダイナミクス、入り抜きを反映します。最小サイズが小さいブラシは実際の線と同じく両端が細くなります。
 - デスクトップ版の新バージョン通知：起動時に加えて実行中も 6 時間ごとに GitHub Releases を確認し、アプリがバックグラウンドのときはシステム通知を表示します（クリックでウィンドウに戻ります）。通知は同じバージョンにつき 1 回です。ダウンロードボタンは Windows インストーラー版／ポータブル版、macOS Apple Silicon／Intel、Linux AppImage／`.deb` に合わせてファイルを選びます。
+- ブラシサイズと不透明度のスライダーを自由にドッキングできます。グリップをドラッグ（またはメニューから選択）して、キャンバスの上下では横長のバーに、左右では最も外側、ツールバーとパネルの間、パネルとキャンバスの間に配置でき、位置はレイアウトと一緒に保存されます。アプリの外に切り離したパネルウィンドウのタイトルバーも現在のテーマに合わせて表示されます。
 - `CanvasWorkspace.tsx` から 8 個のフックを切り出し、11,887 行から 9,912 行に削減しました（16.6%）。`LayerManager.ts` のタイル、合成、色、状態照会、スナップショット処理も分割しました。1 ストローク中の 60 回の `pointermove` では、ワークスペースと計測対象のパネルの再レンダリングはいずれも 0 回で、情報パネルのカーソル座標は独立して更新されました。
-- GitHub Actions の CI テストマトリクスは PR と `main` へのプッシュで、ビルド、Electron の型チェック、クライアントとサーバーのテスト、UI ロジックと翻訳のチェックを実行します。隔離環境での Electron スモークテストでは、`.svg` と `.ora` の読み込み・書き出し、合成テスト用 `.procreate` ファイルのインポート、コマンドパレット、オートアクションの一括処理、再レンダリングを検証し、コンソールエラーとページエラーはともに 0 件でした。4 言語で **3,954** 個の翻訳キーが 100% 揃っています。
+- GitHub Actions の CI テストマトリクスは PR と `main` へのプッシュで、ビルド、Electron の型チェック、クライアントとサーバーのテスト、UI ロジックと翻訳のチェックを実行します。隔離環境での Electron スモークテストでは、`.svg` と `.ora` の読み込み・書き出し、合成テスト用 `.procreate` ファイルのインポート、コマンドパレット、オートアクションの一括処理、再レンダリングを検証し、コンソールエラーとページエラーはともに 0 件でした。4 言語で **3,963** 個の翻訳キーが 100% 揃っています。
 - Linux `x64` の AppImage と `.deb` では `.lumina` の MIME ファイル関連付けを確認し、両パッケージに同梱される `better-sqlite3` と `@node-rs/argon2` を隔離した Electron 環境で検証しました。配布対象は Windows Setup／Portable、macOS `arm64`／`x64` の `.pkg`、Linux AppImage／`.deb`、Android APK、Web ZIP です。
