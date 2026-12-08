@@ -4208,7 +4208,7 @@ export const zhCN: Translations = {
   updateNotice: {
     settingsTitle: '软件更新',
     currentVersion: '当前版本：{version}',
-    autoCheckToggle: '启动时自动检查 GitHub Releases 更新（每日一次）',
+    autoCheckToggle: '启动时及运行期间每 6 小时自动检查更新',
     checkNow: '立即检查更新',
     checking: '检查中…',
     upToDate: '当前已是最新版本！',
@@ -4223,6 +4223,7 @@ export const zhCN: Translations = {
     platformWin: 'Windows',
     platformMacArm: 'macOS (Apple Silicon)',
     platformMacIntel: 'macOS (Intel)',
+    platformLinux: 'Linux',
     platformAndroid: 'Android APK',
     platformWeb: 'Web 版',
   },

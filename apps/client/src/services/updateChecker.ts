@@ -1,7 +1,7 @@
 /**
  * Phase 4.2: 全平台自動檢查更新服務（GitHub Releases）
- * - 啟動延遲 5 秒背景查詢 latest release，每日快取 1 次避免 API 限流
- * - 嚴格 SemVer 比對、平台自動偵測（Win / macOS arm64/x64 .pkg / Android .apk / Web .zip）與「略過此版本」
+ * - 啟動延遲 5 秒背景查詢 latest release，執行期間定期檢查並沿用 24 小時快取
+ * - 嚴格 SemVer 比對、平台自動偵測（Win / macOS / Linux / Android / Web）與「略過此版本」
  */
 
 export const GITHUB_LATEST_RELEASE_URL =
@@ -10,6 +10,7 @@ export const GITHUB_RELEASES_PAGE_URL =
   'https://github.com/starfireqwq/lumina-drift/releases/latest';
 export const UPDATE_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 export const AUTO_UPDATE_CHECK_DELAY_MS = 5000;
+const AUTO_UPDATE_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;
 
 const STORAGE_AUTO_CHECK_KEY = 'lumina_auto_update_check_v1';
 const STORAGE_SKIPPED_VERSION_KEY = 'lumina_skipped_update_version_v1';
@@ -20,8 +21,27 @@ export type UpdatePlatformTarget =
   | 'windows-portable'
   | 'macos-arm64'
   | 'macos-x64'
+  | 'linux-appimage'
+  | 'linux-deb'
   | 'android-apk'
   | 'web-zip';
+
+interface UpdateDesktopInfo {
+  readonly platform?: string;
+  readonly arch?: string;
+  readonly portable?: boolean;
+  readonly linuxPackage?: 'appimage' | 'deb' | null;
+}
+
+interface UpdateDesktopBridge extends UpdateDesktopInfo {
+  showUpdateNotification?(payload: { title: string; body: string; releaseUrl: string }): Promise<boolean>;
+}
+
+export function getUpdateDesktopBridge(): UpdateDesktopBridge | undefined {
+  return typeof window === 'undefined'
+    ? undefined
+    : (window as Window & { readonly atelierDesktop?: UpdateDesktopBridge }).atelierDesktop;
+}
 
 export interface ReleaseAssetInfo {
   name: string;
@@ -69,7 +89,7 @@ export function getCurrentAppVersion(): string {
   } catch {
     // non-Vite Node test runtime
   }
-  return '1.6.1';
+  return '1.6.2';
 }
 
 export function parseSemVer(raw: string | null | undefined): ParsedSemVer | null {
@@ -154,13 +174,26 @@ export function detectPlatformTarget(
   userAgent?: string,
   platform?: string,
   isElectron?: boolean,
+  desktopInfo: UpdateDesktopInfo | undefined = getUpdateDesktopBridge(),
 ): UpdatePlatformTarget {
   const ua = (userAgent ?? (typeof navigator !== 'undefined' ? navigator.userAgent : '')).toLowerCase();
   const plat = (platform ?? (typeof navigator !== 'undefined' ? navigator.platform : '')).toLowerCase();
   const desktop =
-    isElectron ??
-    (typeof window !== 'undefined' &&
-      (Boolean((window as unknown as { atelierDesktop?: unknown }).atelierDesktop) || ua.includes('electron')));
+    isElectron ?? (Boolean(desktopInfo) || (typeof window !== 'undefined' && ua.includes('electron')));
+
+  if (desktop && desktopInfo) {
+    if (desktopInfo.platform === 'win32' && typeof desktopInfo.portable === 'boolean') {
+      return desktopInfo.portable ? 'windows-portable' : 'windows-setup';
+    }
+    if (desktopInfo.platform === 'darwin') {
+      if (desktopInfo.arch === 'x64') return 'macos-x64';
+      if (desktopInfo.arch === 'arm64') return 'macos-arm64';
+    }
+    if (desktopInfo.platform === 'linux') {
+      if (desktopInfo.linuxPackage === 'appimage') return 'linux-appimage';
+      if (desktopInfo.linuxPackage === 'deb') return 'linux-deb';
+    }
+  }
 
   if (ua.includes('android')) return 'android-apk';
   if (desktop) {
@@ -211,6 +244,10 @@ export function pickRecommendedReleaseAsset(
         find((n) => n.endsWith('.dmg') && n.includes('x64')) ??
         find((n) => n.endsWith('.pkg'))
       );
+    case 'linux-appimage':
+      return find((n) => n.endsWith('.appimage'));
+    case 'linux-deb':
+      return find((n) => n.endsWith('.deb'));
     case 'android-apk':
       return find((n) => n.endsWith('.apk'));
     case 'web-zip':
@@ -262,6 +299,10 @@ interface CachedReleasePayload {
   release: UpdateReleaseInfo;
 }
 
+export function shouldRecheckForUpdate(lastCheckedAt: number | null, now: number, ttl = UPDATE_CACHE_TTL_MS): boolean {
+  return lastCheckedAt === null || now - lastCheckedAt > ttl;
+}
+
 function readCachedRelease(nowMs: number): CachedReleasePayload | null {
   try {
     const raw = globalThis.localStorage?.getItem(STORAGE_CACHE_KEY);
@@ -269,7 +310,7 @@ function readCachedRelease(nowMs: number): CachedReleasePayload | null {
     const parsed = JSON.parse(raw) as Partial<CachedReleasePayload>;
     if (
       typeof parsed.checkedAt !== 'number' ||
-      nowMs - parsed.checkedAt > UPDATE_CACHE_TTL_MS ||
+      shouldRecheckForUpdate(parsed.checkedAt, nowMs) ||
       !parsed.release?.version
     ) {
       return null;
@@ -305,6 +346,46 @@ function notifyUpdateListeners(result: UpdateCheckResult): void {
   }
 }
 
+let lastUpdateFetchAt: number | null = null;
+let automaticUpdateCheckRunning = false;
+
+function runAutomaticUpdateCheck(): void {
+  if (automaticUpdateCheckRunning || !getAutoUpdateCheckEnabled()) return;
+  automaticUpdateCheckRunning = true;
+  void checkForAppUpdate({ force: false }).finally(() => {
+    automaticUpdateCheckRunning = false;
+  });
+}
+
+export function startPeriodicUpdateChecks(): () => void {
+  let startupComplete = false;
+  const startupTimer = window.setTimeout(() => {
+    startupComplete = true;
+    runAutomaticUpdateCheck();
+  }, AUTO_UPDATE_CHECK_DELAY_MS);
+
+  const checkExpiredCache = (now = Date.now()) => {
+    if (!readCachedRelease(now)) runAutomaticUpdateCheck();
+  };
+  const interval = window.setInterval(checkExpiredCache, AUTO_UPDATE_CHECK_INTERVAL_MS);
+  const onFocus = () => {
+    const now = Date.now();
+    if (startupComplete && shouldRecheckForUpdate(lastUpdateFetchAt, now)) checkExpiredCache(now);
+  };
+  const onVisibilityChange = () => {
+    if (document.visibilityState === 'visible') onFocus();
+  };
+  window.addEventListener('focus', onFocus);
+  document.addEventListener('visibilitychange', onVisibilityChange);
+
+  return () => {
+    window.clearTimeout(startupTimer);
+    window.clearInterval(interval);
+    window.removeEventListener('focus', onFocus);
+    document.removeEventListener('visibilitychange', onVisibilityChange);
+  };
+}
+
 export async function checkForAppUpdate(opts?: {
   force?: boolean;
   currentVersion?: string;
@@ -336,6 +417,7 @@ export async function checkForAppUpdate(opts?: {
     }
   }
 
+  lastUpdateFetchAt = nowMs;
   const fetchFn = opts?.fetchImpl ?? (typeof fetch === 'function' ? fetch : undefined);
   if (!fetchFn) {
     return {

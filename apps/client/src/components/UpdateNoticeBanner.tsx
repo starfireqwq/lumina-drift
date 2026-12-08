@@ -2,20 +2,49 @@ import React, { useEffect, useState } from 'react';
 import { Download, ExternalLink, Sparkles, X } from 'lucide-react';
 import { useI18n } from '../context/I18nContext';
 import {
-  AUTO_UPDATE_CHECK_DELAY_MS,
-  checkForAppUpdate,
-  getAutoUpdateCheckEnabled,
   getSkippedUpdateVersion,
+  getUpdateDesktopBridge,
   setSkippedUpdateVersion,
+  startPeriodicUpdateChecks,
   subscribeUpdateCheck,
   type UpdateCheckResult,
   type UpdatePlatformTarget,
 } from '../services/updateChecker';
 
+const NOTIFIED_VERSION_KEY = 'lumina_update_notified_version_v1';
+const requestedNotificationVersions = new Set<string>();
+
+function notifyInBackground(result: UpdateCheckResult, latestVersion: string, title: string): void {
+  // The desktop main process shows it only while the window is in the background (minimized / unfocused)
+  if (!result.release) return;
+  const desktop = getUpdateDesktopBridge();
+  if (!desktop?.showUpdateNotification || requestedNotificationVersions.has(latestVersion)) return;
+  try {
+    if (window.localStorage.getItem(NOTIFIED_VERSION_KEY) === latestVersion) return;
+  } catch {
+    // The in-memory set still deduplicates notifications when storage is unavailable.
+  }
+
+  requestedNotificationVersions.add(latestVersion);
+  void desktop.showUpdateNotification({
+    title,
+    body: `v${result.currentVersion} → v${latestVersion}`,
+    releaseUrl: result.release.releaseUrl,
+  }).then((shown) => {
+    // Not shown (window in front): a later check while the app is in the background may still notify
+    if (!shown) requestedNotificationVersions.delete(latestVersion);
+    else window.localStorage.setItem(NOTIFIED_VERSION_KEY, latestVersion);
+  }).catch(() => {
+    requestedNotificationVersions.delete(latestVersion);
+    // The banner remains available if the system notification or storage fails.
+  });
+}
+
 function platformBadgeLabel(platform: UpdatePlatformTarget, labels: {
   platformWin: string;
   platformMacArm: string;
   platformMacIntel: string;
+  platformLinux: string;
   platformAndroid: string;
   platformWeb: string;
 }): string {
@@ -27,6 +56,9 @@ function platformBadgeLabel(platform: UpdatePlatformTarget, labels: {
       return labels.platformMacArm;
     case 'macos-x64':
       return labels.platformMacIntel;
+    case 'linux-appimage':
+    case 'linux-deb':
+      return labels.platformLinux;
     case 'android-apk':
       return labels.platformAndroid;
     case 'web-zip':
@@ -40,27 +72,20 @@ export const UpdateNoticeBanner: React.FC = () => {
   const [result, setResult] = useState<UpdateCheckResult | null>(null);
   const [dismissed, setDismissed] = useState(false);
 
-  useEffect(() => {
-    const unsub = subscribeUpdateCheck((res) => {
+  useEffect(() => (
+    subscribeUpdateCheck((res) => {
       if (res.status === 'update-available' && res.latestVersion) {
         const skipped = getSkippedUpdateVersion();
         if (skipped !== res.latestVersion) {
           setResult(res);
           setDismissed(false);
+          notifyInBackground(res, res.latestVersion, up.newVersionTitle);
         }
       }
-    });
+    })
+  ), [up.newVersionTitle]);
 
-    if (!getAutoUpdateCheckEnabled()) return unsub;
-    const timer = window.setTimeout(() => {
-      void checkForAppUpdate({ force: false });
-    }, AUTO_UPDATE_CHECK_DELAY_MS);
-
-    return () => {
-      window.clearTimeout(timer);
-      unsub();
-    };
-  }, []);
+  useEffect(startPeriodicUpdateChecks, []);
 
   if (dismissed || !result || result.status !== 'update-available' || !result.release || !result.latestVersion) {
     return null;

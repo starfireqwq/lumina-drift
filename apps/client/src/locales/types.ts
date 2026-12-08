@@ -4177,6 +4177,7 @@ export interface Translations {
     platformWin: string;
     platformMacArm: string;
     platformMacIntel: string;
+    platformLinux: string;
     platformAndroid: string;
     platformWeb: string;
   };

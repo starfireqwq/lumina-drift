@@ -33,6 +33,11 @@ if (process.platform === 'win32') {
 contextBridge.exposeInMainWorld('atelierDesktop', {
   isElectron: true,
   platform: process.platform,
+  arch: process.arch,
+  portable: Boolean(process.env.PORTABLE_EXECUTABLE_DIR),
+  linuxPackage: process.env.APPIMAGE ? 'appimage' : (process.platform === 'linux' ? 'deb' : null),
+  showUpdateNotification: (payload: { title: string; body: string; releaseUrl: string }): Promise<boolean> =>
+    ipcRenderer.invoke('atelier:show-update-notification', payload),
   fonts: {
     listLocal: (force?: boolean) => ipcRenderer.invoke('fonts:listLocal', force) as Promise<string[]>,
   },

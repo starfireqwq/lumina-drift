@@ -4208,7 +4208,7 @@ export const zhTW: Translations = {
   updateNotice: {
     settingsTitle: '軟體更新',
     currentVersion: '目前版本：{version}',
-    autoCheckToggle: '啟動時自動檢查 GitHub Releases 更新（每日一次）',
+    autoCheckToggle: '啟動時及執行期間每 6 小時自動檢查更新',
     checkNow: '立即檢查更新',
     checking: '檢查中…',
     upToDate: '目前已是最新版本！',
@@ -4223,6 +4223,7 @@ export const zhTW: Translations = {
     platformWin: 'Windows',
     platformMacArm: 'macOS (Apple Silicon)',
     platformMacIntel: 'macOS (Intel)',
+    platformLinux: 'Linux',
     platformAndroid: 'Android APK',
     platformWeb: 'Web 版',
   },

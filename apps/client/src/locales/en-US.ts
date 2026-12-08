@@ -4208,7 +4208,7 @@ export const enUS: Translations = {
   updateNotice: {
     settingsTitle: 'Software Updates',
     currentVersion: 'Current version: {version}',
-    autoCheckToggle: 'Automatically check GitHub Releases on launch (daily)',
+    autoCheckToggle: 'Check for updates on launch and every 6 hours while running',
     checkNow: 'Check for Updates',
     checking: 'Checking…',
     upToDate: 'You are up to date!',
@@ -4223,6 +4223,7 @@ export const enUS: Translations = {
     platformWin: 'Windows',
     platformMacArm: 'macOS (Apple Silicon)',
     platformMacIntel: 'macOS (Intel)',
+    platformLinux: 'Linux',
     platformAndroid: 'Android APK',
     platformWeb: 'Web',
   },

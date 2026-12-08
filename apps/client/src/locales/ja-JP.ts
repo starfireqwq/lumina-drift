@@ -4209,7 +4209,7 @@ export const jaJP: Translations = {
   updateNotice: {
     settingsTitle: 'ソフトウェア更新',
     currentVersion: '現在のバージョン：{version}',
-    autoCheckToggle: '起動時に GitHub Releases の更新を自動確認（1日1回）',
+    autoCheckToggle: '起動時と起動中の6時間ごとに更新を自動確認',
     checkNow: '今すぐ更新を確認',
     checking: '確認中…',
     upToDate: '最新バージョンです！',
@@ -4224,6 +4224,7 @@ export const jaJP: Translations = {
     platformWin: 'Windows',
     platformMacArm: 'macOS (Apple Silicon)',
     platformMacIntel: 'macOS (Intel)',
+    platformLinux: 'Linux',
     platformAndroid: 'Android APK',
     platformWeb: 'Web 版',
   },

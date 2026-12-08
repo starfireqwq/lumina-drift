@@ -1,4 +1,4 @@
-import { app, BrowserWindow, clipboard, ClipboardItem, dialog, ipcMain, Menu, nativeImage, safeStorage, shell } from 'electron';
+import { app, BrowserWindow, clipboard, ClipboardItem, dialog, ipcMain, Menu, nativeImage, Notification, safeStorage, shell } from 'electron';
 
 const hasDiagnosticFlag = (cliFlag: string, envKey: string) =>
   process.argv.includes(cliFlag) || process.env[envKey] === '1';
@@ -515,6 +515,9 @@ function createWindow() {
   });
 }
 
+// Windows only shows system notifications (update notices) for an app with a matching AppUserModelID
+if (process.platform === 'win32') app.setAppUserModelId('com.luminadrift.paint');
+
 // Single-instance lock & second-instance file association open handler
 const gotSingleLock = app.requestSingleInstanceLock();
 if (!gotSingleLock) {
@@ -606,6 +609,31 @@ let desktopFontCache: { families: string[]; expiresAt: number } | undefined;
 let desktopFontScan: Promise<string[]> | undefined;
 
 // IPC Handlers
+ipcMain.handle('atelier:show-update-notification', (event, payload: unknown): boolean => {
+  if (!isAuthorizedMainSender(event) || !Notification.isSupported()) return false;
+  if (!payload || typeof payload !== 'object') return false;
+  const { title, body, releaseUrl } = payload as { title?: unknown; body?: unknown; releaseUrl?: unknown };
+  if (typeof title !== 'string' || typeof body !== 'string' ||
+      typeof releaseUrl !== 'string' || !releaseUrl.startsWith('https://github.com/')) {
+    return false;
+  }
+
+  // The in-app banner covers a focused window; the system notice is only for a window in the background
+  if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() && !mainWindow.isMinimized() && mainWindow.isFocused()) {
+    return false;
+  }
+
+  const notification = new Notification({ title, body });
+  notification.on('click', () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    if (!mainWindow.isVisible()) mainWindow.show();
+    mainWindow.focus();
+  });
+  notification.show();
+  return true;
+});
+
 ipcMain.handle('fonts:listLocal', (event, force?: unknown) => {
   if (!isAuthorizedMainSender(event)) return [];
   if (desktopFontScan) return desktopFontScan;
