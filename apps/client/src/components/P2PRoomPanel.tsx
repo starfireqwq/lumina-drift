@@ -190,6 +190,10 @@ export const P2PRoomPanel: React.FC<P2PRoomPanelProps> = ({
   };
 
   const handleAcceptOfflineAnswer = async () => {
+    if (hostAnswerInput.trim().startsWith('LD1O:')) {
+      setLocalError(t.p2p.offlineWrongCodeHost);
+      return;
+    }
     setLocalError(null);
     setBusy(true);
     try {
@@ -204,6 +208,10 @@ export const P2PRoomPanel: React.FC<P2PRoomPanelProps> = ({
   };
 
   const handleGuestJoinOffline = async () => {
+    if (guestOfferInput.trim().startsWith('LD1A:')) {
+      setLocalError(t.p2p.offlineWrongCodeGuest);
+      return;
+    }
     setLocalError(null);
     setBusy(true);
     try {
@@ -245,12 +253,18 @@ export const P2PRoomPanel: React.FC<P2PRoomPanelProps> = ({
           <button
             type="button"
             onClick={onOpenTurnSettings}
+            title={t.p2p.openTurnSettings}
             className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-neutral-700 bg-neutral-900 px-2 py-1 text-[11px] text-neutral-300 hover:border-cyan-400/50 hover:text-white"
           >
             <Settings className="h-3 w-3" />
-            <span>TURN</span>
+            <span>{t.p2p.advancedSettingsBtn}</span>
           </button>
         )}
+      </div>
+
+      <div className="space-y-1 rounded-xl border border-cyan-500/25 bg-cyan-950/40 px-3 py-2 text-[11px] leading-relaxed">
+        <p className="font-semibold text-cyan-100">{t.p2p.quickGuideTitle}</p>
+        <p className="text-neutral-300">{t.p2p.quickGuideNoSameWifi}</p>
       </div>
 
       {/* 已連線狀態卡 */}
@@ -311,6 +325,12 @@ export const P2PRoomPanel: React.FC<P2PRoomPanelProps> = ({
             </div>
           )}
 
+          {p2pRoom.mode === 'offline' && (
+            <p className="rounded-lg bg-cyan-950/50 px-2.5 py-2 text-[11px] leading-relaxed text-cyan-100">
+              {t.p2p.offlineFlowSummary}
+            </p>
+          )}
+
           {/* 房主離線模式：持續產生邀請碼給更多朋友（最多 6 人星狀拓撲） */}
           {p2pRoom.role === 'host' && p2pRoom.mode === 'offline' && (
             <div className="space-y-2 border-t border-neutral-800 pt-2">
@@ -341,7 +361,7 @@ export const P2PRoomPanel: React.FC<P2PRoomPanelProps> = ({
                       className="inline-flex items-center gap-1 rounded-lg bg-neutral-800 px-2.5 py-1 text-[11px] text-neutral-100 hover:bg-neutral-700"
                     >
                       {copiedKey === 'offer' ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
-                      <span>{copiedKey === 'offer' ? t.p2p.copied : t.p2p.copyRoomCode}</span>
+                      <span>{copiedKey === 'offer' ? t.p2p.copied : t.common.copy}</span>
                     </button>
                     {hostOfferCode.length <= 2200 && (
                       <button
@@ -397,7 +417,7 @@ export const P2PRoomPanel: React.FC<P2PRoomPanelProps> = ({
                 className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1 text-[11px] font-bold text-white hover:bg-emerald-500"
               >
                 {copiedKey === 'answer' ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
-                <span>{copiedKey === 'answer' ? t.p2p.copied : t.p2p.copyRoomCode}</span>
+                <span>{copiedKey === 'answer' ? t.p2p.copied : t.common.copy}</span>
               </button>
             </div>
           )}
@@ -426,7 +446,7 @@ export const P2PRoomPanel: React.FC<P2PRoomPanelProps> = ({
                   : 'text-neutral-400 hover:bg-neutral-800 hover:text-neutral-200'
               }`}
             >
-              <Wifi className="h-3.5 w-3.5" />
+              <Wifi className="h-3.5 w-3.5 shrink-0" />
               <span>{t.p2p.modeSignalingTab}</span>
             </button>
             <button
@@ -441,7 +461,7 @@ export const P2PRoomPanel: React.FC<P2PRoomPanelProps> = ({
                   : 'text-neutral-400 hover:bg-neutral-800 hover:text-neutral-200'
               }`}
             >
-              <KeyRound className="h-3.5 w-3.5" />
+              <KeyRound className="h-3.5 w-3.5 shrink-0" />
               <span>{t.p2p.modeOfflineTab}</span>
             </button>
           </div>
@@ -495,6 +515,9 @@ export const P2PRoomPanel: React.FC<P2PRoomPanelProps> = ({
             </div>
           ) : (
             <div className="space-y-2.5">
+              <p className="rounded-lg bg-cyan-950/50 px-2.5 py-2 text-[11px] leading-relaxed text-cyan-100">
+                {t.p2p.offlineFlowSummary}
+              </p>
               <button
                 type="button"
                 disabled={busy}
@@ -531,7 +554,7 @@ export const P2PRoomPanel: React.FC<P2PRoomPanelProps> = ({
       )}
 
       {(localError || p2pRoom.errorMessage) && (
-        <div className="flex items-start gap-2 rounded-xl border border-rose-500/40 bg-rose-950/40 px-3 py-2 text-[11px] text-rose-200">
+        <div role="alert" className="flex items-start gap-2 rounded-xl border border-rose-500/40 bg-rose-950/40 px-3 py-2 text-[11px] text-rose-200">
           <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-400" />
           <span>{localError || p2pRoom.errorMessage}</span>
         </div>
