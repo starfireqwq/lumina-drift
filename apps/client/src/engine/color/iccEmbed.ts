@@ -35,8 +35,62 @@ export async function zlibDeflate(data: Uint8Array): Promise<Uint8Array> {
   return transformZlib(data, new CompressionStream('deflate'));
 }
 
-export async function zlibInflate(data: Uint8Array): Promise<Uint8Array> {
-  return transformZlib(data, new DecompressionStream('deflate'));
+/** Supplying an exact output size selects the bounded inflater for environments without native streams. */
+export async function zlibInflate(data: Uint8Array, expectedBytes?: number): Promise<Uint8Array> {
+  if (expectedBytes === undefined) return transformZlib(data, new DecompressionStream('deflate'));
+  if (!Number.isSafeInteger(expectedBytes) || expectedBytes < 0 || expectedBytes > 0x7fffffff) {
+    throw new RangeError('Invalid zlib output size');
+  }
+
+  // JSZip already provides a streaming raw-DEFLATE backend. Wrap the zlib payload in a
+  // single synthetic ZIP entry so the normal ZIP read budget also bounds this fallback.
+  const header = (data[0] << 8) | data[1];
+  if (data.length < 8 || (header & 0x8f00) !== 0x0800 || header % 31 !== 0 || (header & 0x20)) {
+    throw new Error('Invalid zlib header');
+  }
+  const raw = data.subarray(2, -4);
+  const localSize = 30;
+  const directorySize = 46;
+  const directoryOffset = localSize + 1 + raw.length;
+  const endOffset = directoryOffset + directorySize + 1;
+  const archive = new Uint8Array(endOffset + 22);
+  const view = new DataView(archive.buffer);
+  view.setUint32(0, 0x04034b50, true);
+  view.setUint16(4, 20, true);
+  view.setUint16(8, 8, true);
+  view.setUint32(18, raw.length, true);
+  view.setUint32(22, expectedBytes, true);
+  view.setUint16(26, 1, true);
+  archive[localSize] = 120; // Entry name: x
+  archive.set(raw, localSize + 1);
+  view.setUint32(directoryOffset, 0x02014b50, true);
+  view.setUint16(directoryOffset + 4, 20, true);
+  archive.set(archive.subarray(4, 30), directoryOffset + 6);
+  archive[directoryOffset + directorySize] = 120;
+  view.setUint32(endOffset, 0x06054b50, true);
+  view.setUint16(endOffset + 8, 1, true);
+  view.setUint16(endOffset + 10, 1, true);
+  view.setUint32(endOffset + 12, directorySize + 1, true);
+  view.setUint32(endOffset + 16, directoryOffset, true);
+
+  const { loadSafeZipArchive } = await import('../zipSafeGuard');
+  const { zip, budget } = await loadSafeZipArchive(archive, {
+    maxEntries: 1, maxSingleFileBytes: expectedBytes, maxTotalBytes: expectedBytes,
+  });
+  const entry = zip.file('x');
+  if (!entry) throw new Error('Missing zlib fallback entry');
+  const bytes = await budget.readUint8Array(entry);
+  if (bytes.length !== expectedBytes) throw new Error('Incorrect zlib output size');
+  let a = 1;
+  let b = 0;
+  for (const byte of bytes) {
+    a = (a + byte) % 65521;
+    b = (b + a) % 65521;
+  }
+  const checksum = new DataView(data.buffer, data.byteOffset, data.byteLength).getUint32(data.length - 4);
+  const adler32 = ((b << 16) | a) >>> 0;
+  if (adler32 !== checksum) throw new Error('Invalid zlib checksum');
+  return bytes;
 }
 
 export function sanitizeIccProfileName(name: string): string {

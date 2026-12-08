@@ -14,6 +14,7 @@ import {
 } from './kraDecoder';
 import { encodeKraDocument, type KraAnimationRangeInput, type KraNodeInput } from './kraEncoder';
 import { decodeLayerTilesBinary, encodeLayerTilesBinary } from './luminaTilePack';
+import { decodeOraPngToTiles, encodeOraDocument, type OraDecodePngTileOptions, type OraDocumentInput, type OraSafetyErrorCode } from './oraCodecCore';
 import { psdPreviewDataUrl } from './psdTileComposite';
 import { extractPsdLayerTiles, extractPsdMaskTiles } from './psdTileDecoder';
 
@@ -113,6 +114,16 @@ export interface ProjectIoKraEncodeDocumentPayload {
   previewPng: Uint8Array;
 }
 
+export interface ProjectIoOraDecodeLayerPngPayload {
+  kind: 'ora-decode-layer-png';
+  pngBytes: Uint8Array;
+  options: OraDecodePngTileOptions;
+}
+
+export interface ProjectIoOraEncodeDocumentPayload extends OraDocumentInput {
+  kind: 'ora-encode-document';
+}
+
 export type ProjectIoPayload =
   | ProjectIoLuminaEncodeTilesPayload
   | ProjectIoLuminaDecodeTilesPayload
@@ -122,7 +133,9 @@ export type ProjectIoPayload =
   | ProjectIoPsdWriteDocumentPayload
   | ProjectIoKraDecodeLayerTilesPayload
   | ProjectIoClipDecodeOffscreenTilesPayload
-  | ProjectIoKraEncodeDocumentPayload;
+  | ProjectIoKraEncodeDocumentPayload
+  | ProjectIoOraDecodeLayerPngPayload
+  | ProjectIoOraEncodeDocumentPayload;
 
 export type ProjectIoRequest =
   | (ProjectIoPayload & { id: number })
@@ -138,12 +151,14 @@ export type ProjectIoResultMap = {
   'kra-decode-layer-tiles': TileData[];
   'clip-decode-offscreen-tiles': TileData[];
   'kra-encode-document': Uint8Array;
+  'ora-decode-layer-png': TileData[];
+  'ora-encode-document': Uint8Array;
 };
 
 export type ProjectIoMessage =
   | { id: number; type: 'progress'; progress: ProjectIoProgress }
   | { id: number; type: 'result'; ok: true; result: unknown }
-  | { id: number; type: 'result'; ok: false; error: string; aborted?: boolean };
+  | { id: number; type: 'result'; ok: false; error: string; aborted?: boolean; oraErrorCode?: OraSafetyErrorCode };
 
 export function collectIoTransferables(buffers: Iterable<ArrayBufferLike | null | undefined>): ArrayBuffer[] {
   const seen = new Set<ArrayBuffer>();
@@ -432,6 +447,17 @@ export async function executeProjectIoTask(
       });
       checkCancelled();
       return { result: tiles, transfer: collectTilesTransferables(tiles) };
+    }
+    case 'ora-decode-layer-png': {
+      const tiles = await decodeOraPngToTiles(payload.pngBytes, payload.options);
+      checkCancelled();
+      return { result: tiles, transfer: collectTilesTransferables(tiles) };
+    }
+    case 'ora-encode-document': {
+      const bytes = await encodeOraDocument(payload);
+      checkCancelled();
+      const tight = bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength ? bytes : bytes.slice();
+      return { result: tight, transfer: collectIoTransferables([tight.buffer]) };
     }
     case 'kra-encode-document': {
       const bytes = await encodeKraDocument({

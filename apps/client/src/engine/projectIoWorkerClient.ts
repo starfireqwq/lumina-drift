@@ -2,6 +2,7 @@ import type { TileData } from '@atelier/shared';
 import type { Layer, PixelData, Psd } from 'ag-psd';
 import type { ClipDecodeTileOptions, ClipOffscreenAttribute } from './clipTileDecoder';
 import type { KraAnimationRangeInput, KraNodeInput } from './kraEncoder';
+import { OraSafetyError, type OraDecodePngTileOptions, type OraDocumentInput, type OraNodeInput } from './oraCodecCore';
 import {
   collectIoTransferables,
   executeProjectIoTask,
@@ -157,6 +158,7 @@ class ProjectIoWorkerClient {
           job.cleanup?.();
           if (data.ok) job.resolve(data.result);
           else if (data.aborted) job.reject(createAbortError(data.error));
+          else if (data.oraErrorCode) job.reject(new OraSafetyError(data.oraErrorCode, data.error));
           else job.reject(new Error(data.error || 'Project IO worker error'));
           this.scheduleIdle();
         };
@@ -385,6 +387,55 @@ class ProjectIoWorkerClient {
       { kind: 'clip-decode-offscreen-tiles', blockData: ownedData, attr: { ...attr, initColor }, options },
       collectIoTransferables([ownedData.buffer, initColor.buffer]),
       { signal },
+    );
+  }
+
+  public decodeOraLayerPng(
+    pngBytes: Uint8Array,
+    options: OraDecodePngTileOptions,
+    signal?: AbortSignal,
+  ): Promise<TileData[]> {
+    const owned = this.canUseWorker() && !signal?.aborted ? cloneTightBuffer(pngBytes, true) : pngBytes;
+    return this.run<'ora-decode-layer-png'>(
+      { kind: 'ora-decode-layer-png', pngBytes: owned, options }, collectIoTransferables([owned.buffer]), { signal },
+    );
+  }
+
+  public async encodeOraDocument(doc: OraDocumentInput, signal?: AbortSignal): Promise<Uint8Array> {
+    if (signal?.aborted) throw createAbortError();
+    if (!this.canUseWorker()) return this.run<'ora-encode-document'>({ ...doc, kind: 'ora-encode-document' }, [], { signal });
+
+    const buffers: ArrayBuffer[] = [];
+    const copyPixels = (bytes: Uint8Array | Uint8ClampedArray) => {
+      const copy = new Uint8Array(bytes);
+      buffers.push(copy.buffer);
+      return copy;
+    };
+    async function prepareNodes(nodes: OraNodeInput[]): Promise<OraNodeInput[]> {
+      const result: OraNodeInput[] = [];
+      for (const node of nodes) {
+        if (signal?.aborted) throw createAbortError();
+        if (node.kind === 'group') {
+          result.push({ ...node, children: await prepareNodes(node.children) });
+        } else if ('rgba' in node) {
+          result.push({ ...node, rgba: copyPixels(node.rgba) });
+        } else {
+          const crop = 'cropped' in node ? node.cropped : await node.readCropped();
+          if (signal?.aborted) throw createAbortError();
+          const { name, opacity, visible, locked, blendMode } = node;
+          result.push({ kind: 'paint', name, opacity, visible, locked, blendMode,
+            cropped: crop ? { ...crop, data: copyPixels(crop.data) } : null });
+        }
+      }
+      return result;
+    }
+
+    const roots = await prepareNodes(doc.roots);
+    if (signal?.aborted) throw createAbortError();
+    const mergedPng = doc.mergedPng && copyPixels(doc.mergedPng);
+    const thumbnailPng = doc.thumbnailPng && copyPixels(doc.thumbnailPng);
+    return this.run<'ora-encode-document'>(
+      { ...doc, kind: 'ora-encode-document', roots, mergedPng, thumbnailPng }, collectIoTransferables(buffers), { signal },
     );
   }
 

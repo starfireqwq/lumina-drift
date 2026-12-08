@@ -3,6 +3,7 @@ import {
   type ProjectIoMessage,
   type ProjectIoRequest,
 } from '../engine/projectIoWorkerCore';
+import { OraSafetyError } from '../engine/oraCodecCore';
 
 const scope = self as unknown as {
   onmessage: ((event: MessageEvent<ProjectIoRequest>) => void) | null;
@@ -43,6 +44,7 @@ scope.onmessage = async ({ data }) => {
       ok: false,
       aborted,
       error: err instanceof Error ? err.message : String(err),
+      ...(err instanceof OraSafetyError ? { oraErrorCode: err.code } : {}),
     });
   }
 };
