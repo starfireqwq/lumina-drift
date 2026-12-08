@@ -24,7 +24,7 @@
 | **Phase 0** | **P0 工程底座** | GitHub Actions 自動化 CI 測試矩陣（PR/Push 全倉回歸）＋ Linux 桌面正式發行打包管線（`AppImage` / `.deb`） | `v1.6.2` | `已完成` | `.github/workflows/ci.yml`（`0dc186c`）與 `linux-packages.yml`（`6c8b98a`）均於 GitHub Actions 綠燈通過 |
 | **Phase 1** | **P0 互通深化** | `.clip` 進階軌道（2D 攝影機／音軌資訊／多時間軸）與 `clipImportSummary` 四語系化 ＋ `.svg` 向量圖層雙向讀寫 | `v1.6.2` | `已完成` | `.clip` 多時間軸／2D 攝影機／音軌與四語系摘要（`b286c22`）＋ `.svg` 向量雙向編解碼（`783c94e`）已實測通過 |
 | **Phase 2** | **P0 生態互通** | `.ora`（OpenRaster）完整雙向讀寫 ＋ `.procreate` 潔淨室唯讀專案匯入 ＋ 批次專案遷移支援全格式 | `v1.6.2` | `已完成` | `.ora` 雙向讀寫（`3e76673`）＋ `.procreate` 潔淨室匯入與全格式跨平台／批次遷移（`2128bba`）＋ 合成測試（`ed1b0ef`）已實測通過 |
-| **Phase 3** | **P1 效率工作流** | 全域快速指令列（Command Palette `Ctrl+K`）＋ 自動動作（Auto Action）步驟擴充與多檔／多圖層批次套用 | `v1.6.2` | `待開始` | 串接 `ActionRecorder.ts`、`autoActionHost.ts`、`filterRegistry.ts`、`CanvasBusyLock` |
+| **Phase 3** | **P1 效率工作流** | 全域快速指令列（Command Palette `Ctrl+K`）＋ 自動動作（Auto Action）步驟擴充與多檔／多圖層批次套用 | `v1.6.2` | `已完成` | 指令列／批次自動動作（`6b67e92`）＋ P2P 白話防呆引導（`eacfb54`）＋ 測試驗收（`c3035bd`）已實測通過 |
 | **Phase 4** | **P1 體質與發布** | `CanvasWorkspace.tsx` / `LayerManager.ts` 漸進式拆解與繪圖期 Re-render 檢核、隔離式 Electron 煙霧測試與 `v1.6.2` 全平台發布 | `v1.6.2` | `待開始` | 涵蓋 Windows / macOS / Linux / Android / Web 全平台資產 |
 
 ---
@@ -106,7 +106,7 @@
 > **現況基準**：[ActionRecorder.ts](../apps/client/src/engine/ActionRecorder.ts) 與 [AutoActionsPanel.tsx](../apps/client/src/components/AutoActionsPanel.tsx) 已支援單畫布錄製、回放與 `.lumina-action` 匯入／匯出（12 種步驟），但尚未支援高頻畫布／匯出步驟與多檔／多圖層批次套用；全站亦尚無 `Ctrl+K` 全域快速指令列。
 
 #### 任務清單
-- [ ] **3.1 全域快速指令列（`commandPaletteRegistry.ts` ＋ `CommandPaletteModal.tsx`）**
+- [x] **3.1 全域快速指令列（`commandPaletteRegistry.ts` ＋ `CommandPaletteModal.tsx`）**
   - 支援 `Ctrl+K`（macOS `Cmd+K`）全域喚起，於輸入框／文字編輯中不劫持按鍵，於 `CanvasBusyLock` 鎖定中自動停用。
   - 實作輕量多語系模糊搜尋（支援中／英／日顯示名稱、英文別名、分類標籤與快捷鍵比對）及最近使用（MRU）置頂記憶。
   - 統一接入五大指令源：
@@ -115,12 +115,12 @@
     3. 工作區版面預設切換與獨立面板開關
     4. 已建立的自動動作（`AutoAction`）一鍵回放
     5. 已啟用外掛註冊之選單指令（`manifest.commands`）
-- [ ] **3.2 自動動作步驟擴充與多檔／多圖層批次執行（`batchAutoActionRunner.ts`）**
+- [x] **3.2 自動動作步驟擴充與多檔／多圖層批次執行（`batchAutoActionRunner.ts`）**
   - 於 `ActionRecorder.ts`、`autoActionHost.ts` 與 `autoActionLabels.ts` 向後相容擴充 7 種高頻步驟：`canvas.flip`、`canvas.resize`、`layer.rename`、`layer.set_palette_color`、`layer.rasterize`、`layer.flatten_visible`、`export.preset`（既有 `.lumina-action` 100% 相容）。
   - 新增「批次套用自動動作」精靈（整合 `CanvasBusyLock` 進度回報與即時中止取消）：
     - **模式 A（多圖層批次）**：對目前畫布中多選的圖層逐一套用選定動作（單一復原群組可一鍵 `Ctrl+Z` 回退）。
     - **模式 B（多檔案批次）**：拖放或選取多份本機作品（`.lumina` / `.psd` / `.kra` / `.ora` / `.png` / `.jpg` / `.webp`），離屏逐檔套用選定動作並選擇匯出格式／寫出預設集輸出至指定資料夾（Electron）或打包 ZIP 下載（Web），單檔錯誤隔離並輸出逐檔結果摘要。
-- [ ] **3.3 Phase 3 測試與建置驗收**
+- [x] **3.3 Phase 3 測試與建置驗收**
   - 新增 `command-palette.test.mts`（模糊排序、MRU、權限過濾、四語系搜尋）、擴充 `ActionRecorder` 與 `batch-auto-action.test.mts`（新步驟驗證、單檔失敗隔離、取消中止與 `.lumina-action` 舊版相容性）。
   - 通過全區 build、四語系 100% 覆蓋檢查、`ui-logic.check.ts` 與後端測試。
 
@@ -182,3 +182,15 @@
   - **2.4 驗證結果（`ed1b0ef`）**：
     - 新增合成單元測試 `ora-codec.test.mts`（8 項）與 `procreate-import.test.mts`（10 項），擴充 `batch-project-migrator.test.mts` 與 `external-project-import.test.mts`。
     - 本地全量驗收通過：`pnpm -r build`、`tsc -p tsconfig.electron.json --noEmit`、全倉客戶端單元測試（61 檔 504/504 通過，0 失敗）、`i18n-coverage.check.ts`（四語系 3,747 鍵 100% 對齊）、`ui-logic.check.ts` 與 `pnpm --filter @atelier/server test` 全數通過。
+- **2026-12-08（Phase 3 完成：`6b67e92`、`eacfb54`、`c3035bd`）**：
+  - **3.1（`6b67e92`）**：
+    - 新增 [commandPaletteRegistry.ts](../apps/client/src/utils/commandPaletteRegistry.ts) 與 [CommandPaletteModal.tsx](../apps/client/src/components/CommandPaletteModal.tsx)：支援全域 `Ctrl+K`（macOS `Cmd+K`）喚起、輸入框／`contenteditable` 編輯中不劫持、`CanvasBusyLock` 鎖定自動停用與關閉、鍵盤 `↑`/`↓`/`Home`/`End`/`Enter`/`Esc` 導覽、輕量中／英／日多語系模糊搜尋（支援英文別名、分類標籤與快捷鍵比對）及 `localStorage` 持久化 MRU 置頂記憶。
+    - 整合至 `App.tsx`、`CanvasWorkspace.tsx`（`CanvasCommandPaletteBridge`）、`TopNavbar.tsx` 與 `useWorkspaceKeyboardShortcuts.ts`，統一接入五大指令源（核心畫布／檔案／圖層／選區／視圖含即時權限與單機／多人過濾、`filterRegistry` 全內建與外掛濾鏡＋6 種調整圖層、內建／自訂工作區版面與獨立面板開關、共用 `AutoAction` 清單一鍵回放、已啟用外掛 `manifest.commands`）。
+  - **3.2（`6b67e92`）**：
+    - 於 `ActionRecorder.ts`、`autoActionHost.ts`、`autoActionLabels.ts`、`packages/shared/src/types/tiles.ts`（`LayerPropsSnapshot.meta` 支援色標復原）向後相容擴充 7 種高頻步驟：`canvas.flip`、`canvas.resize`、`layer.rename`、`layer.set_palette_color`、`layer.rasterize`、`layer.flatten_visible`、`export.preset`（既有 v1 `.lumina-action` 100% 相容）。
+    - 新增 [batchAutoActionRunner.ts](../apps/client/src/engine/batchAutoActionRunner.ts) 與 [BatchAutoActionModal.tsx](../apps/client/src/components/BatchAutoActionModal.tsx)，整合至 `AutoActionsPanel.tsx`、`CanvasWorkspace.tsx`、`App.tsx` 與 `canvasBusyLock.ts`（`batchAutoAction`）：支援模式 A（多圖層單一復原群組批次套用，一鍵 `Ctrl+Z` 回退、逐層進度與取消回滾）與模式 B（`.lumina`/`.psd`/`.kra`/`.ora`/`.png`/`.jpg`/`.webp` 離屏多檔案批次套用、匯出格式／預設集輸出至 Electron 指定資料夾或 Web ZIP 下載、單檔錯誤隔離與逐檔結果摘要）。
+  - **額外體驗優化（`eacfb54`）**：
+    - 於 [P2PRoomPanel.tsx](../apps/client/src/components/P2PRoomPanel.tsx) 與四語系翻譯表新增跨網路白話新手指南（說明不需同 Wi-Fi、嚴格防火牆／手機網路建議優先改用桌面版內建 Cloudflare 一鍵公開連線免設 TURN）、離線交換碼三步驟說明、`LD1O:`/`LD1A:` 貼反防呆攔截，並將右上角 `TURN` 按鈕改為「進階網路」。
+  - **3.3 驗證結果（`c3035bd`）**：
+    - 新增 `command-palette.test.mts`（13 項）與 `batch-auto-action.test.mts`（16 項），並同步擴充 `phase7-auto-actions-ui.checks.ts` 驗證全部 19 種步驟與 17 種錯誤碼。
+    - 本地全量驗收通過：`pnpm -r build`、`tsc -p tsconfig.electron.json --noEmit`、全倉客戶端單元測試（63 檔 533/533 通過，0 失敗）、`i18n-coverage.check.ts`（四語系 3,953 鍵 100% 對齊）、`ui-logic.check.ts` 與 `pnpm --filter @atelier/server test` 全數通過。
