@@ -18,8 +18,10 @@ import { compressTiles } from './commitWorkers';
 import { compositeLayers, type LayerCanvasItem } from './layerComposite';
 import { projectIoWorkerClient } from './projectIoWorkerClient';
 import { loadSafeZipArchive, ZipSafetyError } from './zipSafeGuard';
+import { ORA_MIMETYPE } from './oraCodec';
 import type { CroppedLayerPixels } from './LayerManager';
 import type { ClipImportSummary } from './clipProjectImporter';
+import type { ProcreateImportSummary } from './procreateImporter';
 import type { SvgImportSummary } from './svgVectorCodec';
 import type { XdtsImportSummary } from './xdtsCodec';
 
@@ -34,7 +36,7 @@ export const LUMINA_APP_VERSION = '1.6.1';
 
 export function projectFilename(canvas: CanvasModel, format: ProjectSaveFormat = 'lumina'): string {
   const title = (canvas.title || 'artwork').replace(/[\\/:*?"<>|]/g, '_');
-  return title.toLowerCase().endsWith(`.${format}`) ? title : `${title.replace(/\.(lumina|psd)$/i, '')}.${format}`;
+  return title.toLowerCase().endsWith(`.${format}`) ? title : `${title.replace(/\.(lumina|psd|ora)$/i, '')}.${format}`;
 }
 
 export interface LuminaProjectMeta {
@@ -72,6 +74,7 @@ export interface UnpackedLuminaProject {
   adjustmentNotes?: { skipped: string[]; partial: string[] };
   /** .clip import summary: 3D-to-raster layers, cache-rasterized fallback layers, and skipped items */
   clipImportSummary?: ClipImportSummary;
+  procreateImportSummary?: ProcreateImportSummary;
   svgImportSummary?: SvgImportSummary;
   xdtsImportSummary?: XdtsImportSummary;
 }
@@ -668,7 +671,7 @@ export class LuminaProjectEngine {
         await StoryboardStore.save(canvas.id, unpacked.storyboard).catch(() => undefined);
       }
 
-      if (filePath && /\.(lumina|psd)$/i.test(filePath) && !shareEditableLayers) {
+      if (filePath && /\.(lumina|psd|ora)$/i.test(filePath) && !shareEditableLayers) {
         OfflineSessionStore.setCanvasFilePath(canvas.id, filePath);
       }
       return canvas;
@@ -750,6 +753,25 @@ export class LuminaProjectEngine {
         });
         packed = { blob, uint8: new Uint8Array(await blob.arrayBuffer()), previewDataUrl };
       }
+    } else if (format === 'ora') {
+      onProgress?.({ stage: 'prepare', done: 0, total: 1, percent: 0 });
+      const { ExportEngine } = await import('./ExportEngine');
+      const { width, height, bgColor, dpi } = canvas;
+      if (fastAccess?.readLayerCroppedPixels) {
+        packed = await ExportEngine.exportOpenRasterFromTiles({
+          layers: fastAccess.readExportLayers?.() ?? layers,
+          width, height, bgColor, dpi,
+          readLayerCropped: fastAccess.readLayerCroppedPixels,
+          renderPreviewDataUrl: fastAccess.renderPreviewDataUrl,
+          signal: options?.signal,
+        });
+      } else {
+        let previewDataUrl: string | undefined;
+        const blob = await ExportEngine.exportOpenRaster(await getLayerCanvases(), width, height, bgColor, {
+          dpi, onPreview: (url) => { previewDataUrl = url; },
+        });
+        packed = { blob, uint8: new Uint8Array(await blob.arrayBuffer()), previewDataUrl };
+      }
     } else {
       packed = await this.packProject(canvas, layers, getLayerCanvases, onProgress, fastAccess, options?.signal);
     }
@@ -774,7 +796,8 @@ export class LuminaProjectEngine {
       return { saved: true, filename, filePath: res.filePath, previewDataUrl, format };
     }
 
-    const blob = packed.blob ?? new Blob([packed.uint8 as BlobPart], { type: 'image/vnd.adobe.photoshop' });
+    const mime = { lumina: LUMINA_MIMETYPE, psd: 'image/vnd.adobe.photoshop', ora: ORA_MIMETYPE }[format];
+    const blob = packed.blob ?? new Blob([packed.uint8 as BlobPart], { type: mime });
     if (handle) {
       await writeProjectFile(canvas.id, handle, blob);
       OfflineSessionStore.setCanvasFilePath(canvas.id, handle.name);

@@ -116,7 +116,8 @@ final class ProjectFiles implements LocalBridgeServer.SaveTarget {
         if (name == null) return false;
         String lower = name.trim().toLowerCase(Locale.ROOT);
         return lower.endsWith(".lumina") || lower.endsWith(".psd")
-            || lower.endsWith(".kra") || lower.endsWith(".clip") || lower.endsWith(".svg");
+            || lower.endsWith(".kra") || lower.endsWith(".clip") || lower.endsWith(".svg")
+            || lower.endsWith(".ora") || lower.endsWith(".procreate");
     }
 
     static String mimeFor(String name) {
@@ -129,8 +130,9 @@ final class ProjectFiles implements LocalBridgeServer.SaveTarget {
         if (lower.endsWith(".psd")) return "image/vnd.adobe.photoshop";
         if (lower.endsWith(".kra")) return "application/octet-stream";
         if (lower.endsWith(".svg")) return "image/svg+xml";
-        // .clip is supported for read-only import.
-        if (lower.endsWith(".clip")) return "application/octet-stream";
+        if (lower.endsWith(".ora")) return "image/openraster";
+        // .clip and .procreate are supported for read-only import.
+        if (lower.endsWith(".clip") || lower.endsWith(".procreate")) return "application/octet-stream";
         return "application/octet-stream";
     }
 

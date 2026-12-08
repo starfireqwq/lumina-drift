@@ -34,6 +34,7 @@ import {
   encodeKraDocument, KRA_MIMETYPE, type KraAnimationRangeInput, type KraKeyframeInput,
   type KraMaskCrop, type KraNodeInput, type KraPaintPixelSource,
 } from './kraEncoder';
+import { encodeOraDocument, inspectOraPreviewPng, ORA_MIMETYPE, type OraNodeInput, type OraPaintCrop } from './oraCodecCore';
 import { projectIoWorkerClient } from './projectIoWorkerClient';
 import { LayerHierarchy } from './layerHierarchy';
 import type { CroppedLayerPixels } from './LayerManager';
@@ -223,7 +224,7 @@ function greyMaskCanvas(mask: HTMLCanvasElement, inverted = false): HTMLCanvasEl
   return out;
 }
 
-function bakeKraLayerEffects(
+function bakeCroppedLayerEffects(
   crop: CroppedLayerPixels, layer: LayerModel, width: number, height: number,
 ): CroppedLayerPixels {
   const effects = layer.meta?.effects;
@@ -306,18 +307,20 @@ function kraPreviewLayer(layer: LayerModel, hierarchy: LayerHierarchy, tracks: R
     : layer;
 }
 
-function kraCelSubtree(root: LayerModel, hierarchy: LayerHierarchy): LayerModel[] {
+function isolatedLayerSubtree(root: LayerModel, hierarchy: LayerHierarchy): LayerModel[] {
   return [{ ...root, parentId: null, isVisible: true, clipToBelow: false }, ...hierarchy.descendants(root.id)];
 }
 
-function bakeKraCelMask(crop: CroppedLayerPixels, mask: CroppedLayerPixels | null, inverted: boolean): CroppedLayerPixels {
+function bakeCroppedMask(
+  crop: CroppedLayerPixels, mask: CroppedLayerPixels | null, inverted: boolean, alphaOnly = false,
+): CroppedLayerPixels {
   const data = crop.data.slice();
   for (let y = crop.top; y < crop.bottom; y++) {
     for (let x = crop.left; x < crop.right; x++) {
       let coverage = 0;
       if (mask && x >= mask.left && x < mask.right && y >= mask.top && y < mask.bottom) {
         const i = ((y - mask.top) * mask.width + x - mask.left) * 4;
-        coverage = mask.data[i] * mask.data[i + 3] / 255;
+        coverage = alphaOnly ? mask.data[i + 3] : mask.data[i] * mask.data[i + 3] / 255;
       }
       const alpha = ((y - crop.top) * crop.width + x - crop.left) * 4 + 3;
       data[alpha] *= (inverted ? 255 - coverage : coverage) / 255;
@@ -398,6 +401,30 @@ function downsampleKraPreview(image: KraImage): KraImage {
     }
   }
   return { width, height, data };
+}
+
+function buildOraNodes(
+  hierarchy: LayerHierarchy,
+  readCropped: (layer: LayerModel) => Promise<OraPaintCrop | null>,
+  parentId: string | null = null,
+): OraNodeInput[] {
+  // The editor lists siblings bottom first, while OpenRaster lists them top first.
+  return [...hierarchy.childrenOf(parentId)].reverse().flatMap((layer): OraNodeInput[] => {
+    if (layer.layerType === 'adjustment') return [];
+    const { name, opacity, blendMode, isVisible: visible, isLocked: locked } = layer;
+    const properties = { name, opacity, blendMode, visible, locked };
+    return layer.layerType === 'group'
+      ? [{ ...properties, kind: 'group', children: buildOraNodes(hierarchy, readCropped, layer.id) }]
+      : [{ ...properties, kind: 'paint', readCropped: () => readCropped(layer) }];
+  });
+}
+
+function oraPreviewDataUrl(png: Uint8Array): string {
+  const chunks: string[] = [];
+  for (let start = 0; start < png.length; start += 0x6000) {
+    chunks.push(btoa(String.fromCharCode(...png.subarray(start, start + 0x6000))));
+  }
+  return `data:image/png;base64,${chunks.join('')}`;
 }
 
 export type ExportFormat =
@@ -1559,69 +1586,147 @@ export class ExportEngine {
     return await zip.generateAsync({ type: 'blob' });
   }
 
-  /**
-   * 3. Export OpenRaster (.ora) package (Krita, GIMP, MyPaint). Groups become nested stacks;
-   * OpenRaster has no masks or clipping, so those are applied to the layer pixels.
-   */
-  public static async exportOpenRasterOra(
+  public static async exportOpenRaster(
     layerItems: LayerCanvasItem[],
     width: number,
     height: number,
-    bgColor: string = '#FFFFFF'
+    bgColor: string | null,
+    { dpi, onPreview }: { dpi: number; onPreview?: (url: string) => void },
   ): Promise<Blob> {
-    const zip = new JSZip();
-
-    // 1. mimetype MUST be first and stored uncompressed
-    zip.file('mimetype', 'image/openraster', { compression: 'STORE' });
-
-    // 2. composite and thumbnail images
-    const compositeCanvas = this.compositeLayers(layerItems, width, height, bgColor);
-    zip.file('mergedimage.png', await this.canvasToBlob(compositeCanvas, 'image/png'));
-
-    const thumbCanvas = document.createElement('canvas');
-    const thumbSize = 256;
-    const aspect = width / height;
-    thumbCanvas.width = aspect >= 1 ? thumbSize : Math.round(thumbSize * aspect);
-    thumbCanvas.height = aspect >= 1 ? Math.round(thumbSize / aspect) : thumbSize;
-    const thumbCtx = thumbCanvas.getContext('2d');
-    if (thumbCtx) {
-      thumbCtx.drawImage(compositeCanvas, 0, 0, thumbCanvas.width, thumbCanvas.height);
-      zip.file('Thumbnails/thumbnail.png', await this.canvasToBlob(thumbCanvas, 'image/png'));
-    }
-
-    // 3. Layer images & stack.xml (top of the stack first)
     const tree = new LayerTree(layerItems);
-    const clipBaseOf = new Map(tree.drawables().map((d) => [d.item.layer.id, d.clipBase]));
-    const attr = (s: string) => s.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
-    let fileIndex = 0;
-    const stackXml = async (parentId: string | null, indent: string): Promise<string> => {
-      let xml = '';
-      for (const item of [...tree.childrenOf(parentId)].reverse()) {
-        const common = `name="${attr(item.layer.name)}" opacity="${item.layer.opacity}" visibility="${item.layer.isVisible ? 'visible' : 'hidden'}" composite-op="${this.mapToOraCompositeOp(item.layer.blendMode)}"`;
-        if (tree.isGroup(item)) {
-          xml += `${indent}<stack ${common} isolation="auto">\n${await stackXml(item.layer.id, indent + '  ')}${indent}</stack>\n`;
-          continue;
-        }
-        // OpenRaster has no adjustment layers: their effect is in mergedimage.png only
-        if (isAdjustmentItem(item)) continue;
-        // Group opacity / visibility live on the stacks; masks and clipping go into the pixels
-        const pngPath = `data/layer_${fileIndex++}.png`;
-        zip.file(pngPath, await this.canvasToBlob(tree.flattened(item, clipBaseOf.get(item.layer.id) ?? null), 'image/png'));
-        xml += `${indent}<layer ${common} src="${pngPath}" x="0" y="0"/>\n`;
+    const roots = buildOraNodes(tree.hierarchy, async (layer) => {
+      const item = tree.byId.get(layer.id)!;
+      if (!item.canvas.width || !item.canvas.height) return null;
+      const paint = tree.flattened(item, tree.clipBase(item));
+      try {
+        const { width, height } = paint;
+        const { x: left = 0, y: top = 0 } = item.pixelOrigin ?? {};
+        const { data } = paint.getContext('2d')!.getImageData(0, 0, width, height);
+        return { left, top, width, height, data };
+      } finally {
+        if (paint !== item.canvas) paint.width = paint.height = 0;
       }
-      return xml;
-    };
-
-    zip.file('stack.xml', `<?xml version="1.0" encoding="UTF-8"?>
-<image version="0.0.3" w="${width}" h="${height}">
-  <stack>
-${await stackXml(null, '    ')}  </stack>
-</image>`);
-
-    return await zip.generateAsync({
-      type: 'blob',
-      mimeType: 'image/openraster',
     });
+    const merged = this.compositeLayers(layerItems, width, height, bgColor);
+    const thumb = document.createElement('canvas');
+    try {
+      const scale = Math.min(1, 256 / Math.max(width, height));
+      thumb.width = Math.max(1, Math.round(width * scale));
+      thumb.height = Math.max(1, Math.round(height * scale));
+      thumb.getContext('2d')!.drawImage(merged, 0, 0, thumb.width, thumb.height);
+      const [mergedBlob, thumbBlob] = await Promise.all([this.canvasToBlob(merged), this.canvasToBlob(thumb)]);
+      const [mergedPng, thumbnailPng] = await Promise.all([mergedBlob.arrayBuffer(), thumbBlob.arrayBuffer()]);
+      const thumbnailBytes = new Uint8Array(thumbnailPng);
+      const bytes = await encodeOraDocument({
+        width, height, bgColor, dpi, roots, mergedPng: new Uint8Array(mergedPng), thumbnailPng: thumbnailBytes,
+      });
+      onPreview?.(oraPreviewDataUrl(thumbnailBytes));
+      return new Blob([bytes as BlobPart], { type: ORA_MIMETYPE });
+    } finally {
+      merged.width = merged.height = 0;
+      thumb.width = thumb.height = 0;
+    }
+  }
+
+  public static async exportOpenRasterFromTiles({
+    layers, width, height, bgColor, dpi, readLayerCropped, renderPreviewDataUrl, signal,
+  }: {
+    layers: LayerModel[];
+    width: number;
+    height: number;
+    bgColor: string | null;
+    dpi: number;
+    readLayerCropped: (layerId: string) => Promise<CroppedLayerPixels | null>;
+    renderPreviewDataUrl?: (maxSide: number) => Promise<string | null>;
+    signal?: AbortSignal;
+  }): Promise<{ uint8: Uint8Array; previewDataUrl?: string }> {
+    signal?.throwIfAborted();
+    const hierarchy = new LayerHierarchy(layers.filter((layer) => layer.layerType !== 'mask'));
+    const masks = new Map<string, LayerModel>();
+    for (const layer of layers) {
+      if (layer.layerType === 'mask' && layer.parentId && !masks.has(layer.parentId)) masks.set(layer.parentId, layer);
+    }
+    const sourceCrops = new Map<string, CroppedLayerPixels | null>();
+    const readSource = async (id: string) => {
+      signal?.throwIfAborted();
+      const cached = sourceCrops.get(id);
+      if (cached !== undefined) return cached;
+      const crop = await readLayerCropped(id);
+      signal?.throwIfAborted();
+      sourceCrops.set(id, crop);
+      return crop;
+    };
+    const render = async (tree: LayerHierarchy, background: string) => {
+      const crops = new Map<string, CroppedLayerPixels>();
+      const headless = typeof document === 'undefined';
+      for (const layer of tree.byId.values()) {
+        if (!tree.visible(layer)) continue;
+        const mask = masks.get(layer.id);
+        if (mask?.isVisible) {
+          const crop = await readSource(mask.id);
+          if (crop) crops.set(mask.id, crop);
+        }
+        if (layer.layerType === 'group' || layer.layerType === 'adjustment') continue;
+        const crop = await readSource(layer.id);
+        if (crop) crops.set(layer.id, headless ? bakeCroppedLayerEffects(crop, layer, width, height) : crop);
+      }
+      const result = await compositeCroppedLayers(tree, masks, crops, width, height, background);
+      signal?.throwIfAborted();
+      return result;
+    };
+    const applyMask = async (crop: CroppedLayerPixels, mask: LayerModel | undefined) => mask?.isVisible
+      ? bakeCroppedMask(crop, await readSource(mask.id), Boolean(mask.meta?.maskInverted))
+      : crop;
+    const roots = buildOraNodes(hierarchy, async (layer) => {
+      let crop = await readSource(layer.id);
+      if (!crop) return null;
+      for (const owner of [layer, ...hierarchy.ancestors(layer)]) {
+        crop = await applyMask(crop, masks.get(owner.id));
+      }
+      const base = hierarchy.clipBase(layer);
+      if (base) {
+        if (!base.isVisible) return null;
+        if (base.layerType === 'adjustment') {
+          crop = await applyMask(crop, masks.get(base.id));
+        } else {
+          let coverage: CroppedLayerPixels | null;
+          if (base.layerType === 'group') {
+            const image = await render(new LayerHierarchy(isolatedLayerSubtree(base, hierarchy)), 'transparent');
+            coverage = { left: 0, top: 0, right: width, bottom: height, ...image };
+          } else {
+            const baseCrop = await readSource(base.id);
+            coverage = baseCrop && await applyMask(baseCrop, masks.get(base.id));
+          }
+          if (!coverage) return null;
+          crop = bakeCroppedMask(crop, coverage, false, true);
+        }
+      }
+      return bakeCroppedLayerEffects(crop, layer, width, height);
+    });
+
+    const merged = await render(hierarchy, bgColor || 'transparent');
+    let thumbnailPng: Uint8Array | undefined;
+    try {
+      const url = await renderPreviewDataUrl?.(256);
+      const base64 = url?.match(/^data:image\/png;base64,(.+)$/i)?.[1];
+      if (base64) {
+        const bytes = Uint8Array.from(atob(base64), (char) => char.charCodeAt(0));
+        inspectOraPreviewPng(bytes, 256);
+        thumbnailPng = bytes;
+      }
+    } catch {
+      // The merged raster supplies a thumbnail when the live renderer cannot provide one.
+    }
+    signal?.throwIfAborted();
+    thumbnailPng ??= await encodeKraPng(downsampleKraPreview(merged));
+    const mergedPng = await encodeKraPng(merged);
+    signal?.throwIfAborted();
+    const doc = { width, height, bgColor, dpi, roots, mergedPng, thumbnailPng };
+    const uint8 = typeof Worker !== 'undefined'
+      ? await projectIoWorkerClient.encodeOraDocument(doc, signal)
+      : await encodeOraDocument(doc);
+    signal?.throwIfAborted();
+    return { uint8, previewDataUrl: oraPreviewDataUrl(thumbnailPng) };
   }
 
   public static async exportKrita(
@@ -1664,7 +1769,7 @@ ${await stackXml(null, '    ')}  </stack>
     };
     const readCel = (target: LayerCanvasItem): KraPaintPixelSource => {
       if (!tree.isGroup(target) && !target.mask?.enabled) return { rgba: readPaint(target) };
-      const subtree = kraCelSubtree(target.layer, hierarchy).flatMap((layer) => {
+      const subtree = isolatedLayerSubtree(target.layer, hierarchy).flatMap((layer) => {
         const item = tree.byId.get(layer.id);
         return item ? [{ ...item, layer }] : [];
       });
@@ -1783,7 +1888,7 @@ ${await stackXml(null, '    ')}  </stack>
     };
     const readPaint = async (layer: LayerModel) => {
       const crop = await readLayerCropped(layer.id);
-      const baked = crop ? bakeKraLayerEffects(crop, layer, width, height) : null;
+      const baked = crop ? bakeCroppedLayerEffects(crop, layer, width, height) : null;
       const preview = headless ? baked : crop;
       if (preview && visibleInPreview(layer.id)) compositePixels.set(layer.id, preview);
       return { baked, preview };
@@ -1793,12 +1898,12 @@ ${await stackXml(null, '    ')}  </stack>
         const { baked } = await readPaint(target);
         const mask = masks.get(target.id);
         const cropped = baked && mask?.isVisible
-          ? bakeKraCelMask(baked, await readMask(mask, target), Boolean(mask.meta?.maskInverted))
+          ? bakeCroppedMask(baked, await readMask(mask, target), Boolean(mask.meta?.maskInverted))
           : baked;
         return { cropped };
       }
 
-      const subtree = new LayerHierarchy(kraCelSubtree(target, hierarchy));
+      const subtree = new LayerHierarchy(isolatedLayerSubtree(target, hierarchy));
       const subMasks = new Map<string, LayerModel>();
       const subPixels = new Map<string, CroppedLayerPixels>();
       for (const layer of subtree.byId.values()) {
@@ -2163,40 +2268,6 @@ ${await stackXml(null, '    ')}  </stack>
       luminosity: 'lum ',
     };
     return map[mode] || 'norm';
-  }
-
-  private static mapToOraCompositeOp(mode: BlendMode): string {
-    switch (mode) {
-      case 'multiply':
-      case 'linear_burn':
-        return 'svg:multiply';
-      case 'screen':
-      case 'divide':
-        return 'svg:screen';
-      case 'overlay':
-        return 'svg:overlay';
-      case 'darken':
-        return 'svg:darken';
-      case 'lighten':
-        return 'svg:lighten';
-      case 'color_dodge':
-        return 'svg:color-dodge';
-      case 'color_burn':
-        return 'svg:color-burn';
-      case 'hard_light':
-      case 'linear_light':
-        return 'svg:hard-light';
-      case 'soft_light':
-        return 'svg:soft-light';
-      case 'difference':
-      case 'subtract':
-        return 'svg:difference';
-      case 'add':
-      case 'glow':
-        return 'svg:plus';
-      default:
-        return 'svg:src-over';
-    }
   }
 
 }

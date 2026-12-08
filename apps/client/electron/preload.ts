@@ -1,6 +1,8 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron';
 import type { WinTabUpdate } from './tabletProtocol';
 
+type ProjectSaveFormat = 'lumina' | 'psd' | 'ora';
+
 const tabletListeners = new Set<(update: WinTabUpdate) => void>();
 let beforeClose: (() => Promise<'close' | 'cancel' | void>) | undefined;
 ipcRenderer.on('lumina:prepare-close', async () => {
@@ -74,13 +76,13 @@ contextBridge.exposeInMainWorld('atelierDesktop', {
       return () => ipcRenderer.removeListener('atelier:tunnel-status', handler);
     },
   },
-  pickProjectSavePath: (payload: { defaultName: string; preferredFormat?: 'lumina' | 'psd' }) =>
+  pickProjectSavePath: (payload: { defaultName: string; preferredFormat?: ProjectSaveFormat }) =>
     ipcRenderer.invoke('lumina:pick-save-path', payload) as Promise<{ canceled: boolean; filePath?: string }>,
   saveLuminaFile: (payload: {
     defaultName: string;
     existingFilePath?: string;
     onlyExisting?: boolean;
-    format?: 'lumina' | 'psd';
+    format?: ProjectSaveFormat;
     data: Uint8Array;
   }) => ipcRenderer.invoke('lumina:save-file', payload),
   getStorageDirectory: () => ipcRenderer.invoke('lumina:storage-directory') as Promise<string>,
@@ -114,7 +116,12 @@ contextBridge.exposeInMainWorld('atelierDesktop', {
     };
   },
   openLuminaFile: () => ipcRenderer.invoke('lumina:open-file'),
-  getPathForFile: (file: File) => webUtils.getPathForFile(file),
+  getPathForFile: async (file: File) => {
+    // Only paths resolved by Electron from a user-provided File can reach this IPC.
+    const filePath = webUtils.getPathForFile(file);
+    if (/\.ora$/i.test(filePath)) await ipcRenderer.invoke('lumina:bind-dropped-ora', filePath);
+    return filePath;
+  },
   exportFolder: {
     pickDirectory: (title?: string) =>
       ipcRenderer.invoke('atelier:export-pick-directory', { title }) as Promise<{

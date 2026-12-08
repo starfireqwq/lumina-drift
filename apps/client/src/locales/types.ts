@@ -118,6 +118,17 @@ export interface Translations {
     batchMigrate: string;
     importCollaborativeProject: string;
     clipImportSummaryTitle: string;
+    procreateImportSummaryTitle: string;
+    procreateSummaryMissingArchive: string;
+    procreateSummaryInvalidArchive: string;
+    procreateSummaryFallbackThumbnail: string;
+    procreateSummaryUnsupportedCompression: string;
+    procreateSummaryCorruptedChunk: string;
+    procreateSummaryUnsupportedFeature: string;
+    procreateSummaryFeatureText: string;
+    procreateSummaryFeatureVideo: string;
+    procreateSummaryFeature3d: string;
+    procreateSummaryFeatureOther: string;
     svgImportSummaryTitle: string;
     svgSummaryUnsupportedFilter: string;
     svgSummaryUnsupportedGradient: string;

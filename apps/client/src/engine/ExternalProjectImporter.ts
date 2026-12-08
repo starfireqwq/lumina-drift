@@ -22,7 +22,6 @@ import {
 } from './LuminaProjectEngine';
 import {
   clampImportedCanvasDimensions,
-  detectProjectFormatFromName,
   isKraTileStreamEmpty,
   mapKraBlendMode,
   mapKraColorLabelToHex,
@@ -30,12 +29,18 @@ import {
   parseKraAnimationElement,
   parseKraInheritAlpha,
   parseKraKeyframesXml,
-  type SupportedProjectFormat,
 } from './kraDecoder';
+import {
+  detectProjectFormatFromMagicBytes,
+  detectProjectFormatFromName,
+  detectProjectFormatFromZip,
+  PROJECT_FILE_EXT_RE,
+  type SupportedProjectFormat,
+} from '../utils/projectFileFormat';
 import { loadSafeZipArchive, ZipSafetyError, type ZipReadBudget } from './zipSafeGuard';
-import { isClipBuffer } from './clipContainer';
 import { unpackClipProject } from './clipProjectImporter';
 import { isSvgBuffer, unpackSvgProject } from './svgVectorCodec';
+import { unpackOraProject } from './oraCodec';
 
 async function toUint8Array(data: Blob | ArrayBuffer | Uint8Array): Promise<Uint8Array> {
   if (data instanceof Uint8Array) return data;
@@ -47,7 +52,7 @@ async function toUint8Array(data: Blob | ArrayBuffer | Uint8Array): Promise<Uint
 function stripTitleFromFileName(name?: string, fallback = '匯入的畫布'): string {
   if (!name) return fallback;
   const base = name.split(/[/\\]/).pop() || '';
-  const stripped = base.replace(/\.(lumina|psd|kra|clip)$/i, '').trim();
+  const stripped = base.replace(PROJECT_FILE_EXT_RE, '').trim();
   return (stripped || fallback).slice(0, 64);
 }
 
@@ -902,7 +907,7 @@ export async function unpackKraProject(
 }
 
 /**
- * Auto-detects Lumina, PSD, KRA, CLIP, SVG and XDTS ZIP projects and unpacks them into `UnpackedLuminaProject`.
+ * Auto-detects Lumina, PSD, KRA, CLIP, SVG, ORA, .procreate and XDTS ZIP projects.
  */
 export async function unpackSupportedProject(
   data: Blob | ArrayBuffer | Uint8Array,
@@ -914,26 +919,27 @@ export async function unpackSupportedProject(
   let format = detectProjectFormatFromName(effectiveName);
   const bytes = await toUint8Array(data);
 
-  // Magic-byte fallback if extension was missing or generic
-  if (!format && bytes.byteLength >= 4) {
-    // '8BPS' = Adobe Photoshop
-    if (bytes[0] === 0x38 && bytes[1] === 0x42 && bytes[2] === 0x50 && bytes[3] === 0x53) {
-      format = 'psd';
-    } else if (isClipBuffer(bytes)) {
-      format = 'clip';
-    } else if (isSvgBuffer(bytes)) {
-      format = 'svg';
-    } else if (bytes[0] === 0x50 && bytes[1] === 0x4b) {
-      const { zip } = await loadSafeZipArchive(bytes);
-      if (zip.file('maindoc.xml')) format = 'kra';
-      else if (zip.file('project.json')) format = 'lumina';
-      else {
+  if (!format) {
+    const magicFormat = detectProjectFormatFromMagicBytes(bytes);
+    if (magicFormat === 'zip') {
+      const { zip, budget } = await loadSafeZipArchive(bytes);
+      format = await detectProjectFormatFromZip({
+        files: zip.files,
+        file(path) {
+          const entry = zip.file(path);
+          return entry && { async: () => budget.readString(entry) };
+        },
+      });
+      if (!format) {
         const { isXdtsZipArchive, unpackXdtsArchiveZip } = await import('./xdtsCodec');
         if (isXdtsZipArchive(zip)) {
           const { project } = await unpackXdtsArchiveZip(bytes, effectiveName, undefined, signal);
           return { format: 'xdts-zip', project };
         }
       }
+    } else {
+      // The SVG parser also recognizes comments, doctypes and prefixed root elements.
+      format = magicFormat ?? (isSvgBuffer(bytes) ? 'svg' : null);
     }
   }
 
@@ -948,6 +954,13 @@ export async function unpackSupportedProject(
   }
   if (format === 'svg') {
     return { format: 'svg', project: await unpackSvgProject(bytes, effectiveName, signal) };
+  }
+  if (format === 'ora') {
+    return { format: 'ora', project: await unpackOraProject(bytes, effectiveName, filePath, signal) };
+  }
+  if (format === 'procreate') {
+    const { unpackProcreateProject } = await import('./procreateImporter');
+    return { format: 'procreate', project: await unpackProcreateProject(bytes, effectiveName, signal) };
   }
   return {
     format: 'lumina',

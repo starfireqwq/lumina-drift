@@ -1,4 +1,5 @@
 import type { CanvasModel } from '@atelier/shared';
+import { detectProjectFormatFromName, type SupportedProjectFormat } from '../utils/projectFileFormat';
 import { encodeClipSummaryItemForNote } from './clipProjectImporter';
 import { unpackSupportedProject } from './ExternalProjectImporter';
 import {
@@ -8,8 +9,9 @@ import {
   type ProjectFastAccess,
   type UnpackedLuminaProject,
 } from './LuminaProjectEngine';
+import { encodeProcreateSummaryItemForNote } from './procreateImporter';
 
-export type BatchMigrationSourceFormat = 'clip' | 'kra';
+export type BatchMigrationSourceFormat = 'clip' | 'kra' | 'ora' | 'procreate';
 export type BatchMigrationItemStatus = 'success' | 'fallback' | 'skipped' | 'failed' | 'cancelled';
 
 export interface BatchMigrationSourceItem {
@@ -56,7 +58,7 @@ export interface BatchMigrationSummary {
 }
 
 export const BATCH_MIGRATION_NOTES = {
-  unsupported: 'Unsupported file format (only .clip / .kra)',
+  unsupported: 'Unsupported file format (only .clip / .kra / .ora / .procreate)',
   empty: 'Empty source file',
   unknown: 'Unknown error',
 } as const;
@@ -75,11 +77,13 @@ const packProgressFractions: Record<LuminaProjectProgress['stage'], readonly [st
   write: [0.9, 0],
 };
 
+function isMigratableFormat(format: SupportedProjectFormat | null): format is BatchMigrationSourceFormat {
+  return format === 'clip' || format === 'kra' || format === 'ora' || format === 'procreate';
+}
+
 export function detectMigratableFormat(fileName: string | null | undefined): BatchMigrationSourceFormat | null {
-  const lowerName = fileName?.toLowerCase();
-  if (lowerName?.endsWith('.clip')) return 'clip';
-  if (lowerName?.endsWith('.kra')) return 'kra';
-  return null;
+  const format = detectProjectFormatFromName(fileName);
+  return isMigratableFormat(format) ? format : null;
 }
 
 export function isMigratableSourceFileName(fileName: string | null | undefined): boolean {
@@ -230,7 +234,7 @@ export async function runBatchProjectMigration(options: {
       assertNotAborted(signal);
       const { format, project } = await unpackSupportedProject(bytes, item.name, undefined, signal);
       assertNotAborted(signal);
-      if (format !== 'clip' && format !== 'kra') {
+      if (!isMigratableFormat(format)) {
         file.notes = [BATCH_MIGRATION_NOTES.unsupported];
         return file;
       }
@@ -255,7 +259,15 @@ export async function runBatchProjectMigration(options: {
       file.converted3dCount = converted3d.length;
       file.fallbackCount = rasterizedFallback.length;
       file.skippedItemsCount = skipped.length;
-      file.status = file.notes.length > 0 ? 'fallback' : 'success';
+      const procreateSummary = project.procreateImportSummary;
+      if (procreateSummary) {
+        if (procreateSummary.fallbackToThumbnail) file.fallbackCount += 1;
+        file.skippedItemsCount += procreateSummary.skipped.length;
+        for (const item of procreateSummary.skipped) {
+          file.notes.push(BATCH_MIGRATION_NOTE_PREFIXES.skippedItems + encodeProcreateSummaryItemForNote(item));
+        }
+      }
+      file.status = file.converted3dCount || file.fallbackCount || file.skippedItemsCount ? 'fallback' : 'success';
       file.layerCount = project.layers.length;
       file.outputName = outputName;
       if (typeof outputPath === 'string') file.outputPath = outputPath;

@@ -501,7 +501,9 @@ export async function encodeItemsWithBatchConfig(params: {
       break;
     }
     case 'ora':
-      blob = await ExportEngine.exportOpenRasterOra(items, canvas.width, canvas.height, canvas.bgColor || '#FFFFFF');
+      blob = await ExportEngine.exportOpenRaster(items, canvas.width, canvas.height, canvas.bgColor, {
+        dpi: computedDims.dpi,
+      });
       break;
     case 'kra':
       blob = await ExportEngine.exportKrita(items, canvas.width, canvas.height, canvas.bgColor || '#FFFFFF', {

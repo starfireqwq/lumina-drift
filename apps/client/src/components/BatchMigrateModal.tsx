@@ -11,6 +11,7 @@ import {
 } from '../engine/batchProjectMigrator';
 import { decodeClipSummaryItemFromNote, formatClipImportSummaryItem } from '../engine/clipProjectImporter';
 import { LUMINA_MIMETYPE } from '../engine/LuminaProjectEngine';
+import { decodeProcreateSummaryItemFromNote, formatProcreateImportSummaryItem } from '../engine/procreateImporter';
 import { canvasBusyLock } from '../services/canvasBusyLock';
 import { AtelierModal, modalButton } from './AtelierModal';
 import { OverlayPresence } from './OverlayPresence';
@@ -96,8 +97,13 @@ export function BatchMigrateModal({ open, onClose }: BatchMigrateModalProps) {
       const prefix = BATCH_MIGRATION_NOTE_PREFIXES[key];
       if (!note.startsWith(prefix)) continue;
       const value = note.slice(prefix.length);
-      const item = key === 'skippedItems' ? decodeClipSummaryItemFromNote(value) : null;
-      return labels.notes[key] + (item ? formatClipImportSummaryItem(item, t.navbar) : value);
+      if (key === 'skippedItems') {
+        const clipItem = decodeClipSummaryItemFromNote(value);
+        if (clipItem) return labels.notes[key] + formatClipImportSummaryItem(clipItem, t.navbar);
+        const procreateItem = decodeProcreateSummaryItemFromNote(value);
+        if (procreateItem) return labels.notes[key] + formatProcreateImportSummaryItem(procreateItem, t.navbar);
+      }
+      return labels.notes[key] + value;
     }
     return note;
   }
@@ -245,7 +251,7 @@ export function BatchMigrateModal({ open, onClose }: BatchMigrateModalProps) {
           <input
             type="file"
             multiple
-            accept=".clip,.kra"
+            accept=".clip,.kra,.ora,.procreate"
             hidden
             ref={inputRef}
             data-testid="batch-migrate-file-input"

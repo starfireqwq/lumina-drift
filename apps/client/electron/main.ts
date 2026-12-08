@@ -60,8 +60,7 @@ function isAuthorizedProjectPath(filePath: string | null | undefined): filePath 
 function extractLuminaPathFromArgs(args: string[]): string | null {
   for (const arg of args) {
     if (!arg || arg.startsWith('-')) continue;
-    const lower = arg.toLowerCase();
-    if ((lower.endsWith('.lumina') || lower.endsWith('.psd') || lower.endsWith('.kra') || lower.endsWith('.clip') || lower.endsWith('.svg')) && fs.existsSync(arg)) {
+    if (/\.(lumina|psd|kra|clip|svg|ora|procreate)$/i.test(arg) && fs.existsSync(arg)) {
       return path.resolve(arg);
     }
   }
@@ -74,9 +73,10 @@ registerAuthorizedProjectPath(pendingLuminaPath);
 /**
  * Atomically writes binary data to targetPath via a temporary `.tmp` file + fsync + rename.
  */
-type ProjectSaveFormat = 'lumina' | 'psd';
+type ProjectSaveFormat = 'lumina' | 'psd' | 'ora';
 
 async function writeProjectAtomically(targetPath: string, data: Uint8Array, format: ProjectSaveFormat): Promise<void> {
+  // Lumina and OpenRaster both start with a ZIP local file header.
   const signature = format === 'psd' ? [0x38, 0x42, 0x50, 0x53] : [0x50, 0x4b, 0x03, 0x04];
   if (!data || !signature.every((byte, index) => data[index] === byte)) {
     throw new Error(`Invalid .${format} file header`);
@@ -534,7 +534,7 @@ if (!gotSingleLock) {
             data: new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength),
           });
         } catch (err) {
-          console.error('[Electron Main] Failed to read second-instance .lumina file:', err);
+          console.error('[Electron Main] Failed to read second-instance project file:', err);
         }
       }
     }
@@ -872,22 +872,27 @@ ipcMain.handle(
   }
 );
 
-const projectSaveFilters = {
+const projectSaveFilters: Record<ProjectSaveFormat, Electron.FileFilter> = {
   lumina: { name: 'Lumina Drift Project (.lumina)', extensions: ['lumina'] },
   psd: { name: 'Adobe Photoshop (.psd)', extensions: ['psd'] },
+  ora: { name: 'OpenRaster (.ora)', extensions: ['ora'] },
 };
+
+function resolveProjectSaveFormat(format?: ProjectSaveFormat): ProjectSaveFormat {
+  return format === 'psd' || format === 'ora' ? format : 'lumina';
+}
 
 async function pickProjectSavePath(defaultName: string, format: ProjectSaveFormat, chooseFormat: boolean) {
   const filters = [projectSaveFilters[format]];
-  if (chooseFormat) filters.push(projectSaveFilters[format === 'psd' ? 'lumina' : 'psd']);
+  if (chooseFormat) filters.push(...Object.values(projectSaveFilters).filter((filter) => filter !== filters[0]));
   const result = await dialog.showSaveDialog(mainWindow!, {
     title: '儲存繪圖專案',
     defaultPath: defaultName || `artwork.${format}`,
     filters,
   });
   if (result.canceled || !result.filePath) return { canceled: true };
-  const suffix = path.extname(result.filePath).toLowerCase();
-  const matches = chooseFormat ? suffix === '.psd' || suffix === '.lumina' : suffix === `.${format}`;
+  const extension = path.extname(result.filePath).slice(1).toLowerCase();
+  const matches = filters.some((filter) => filter.extensions.includes(extension));
   const filePath = matches ? result.filePath : `${result.filePath}.${format}`;
   registerAuthorizedProjectPath(filePath);
   return { canceled: false, filePath };
@@ -897,7 +902,13 @@ ipcMain.handle('lumina:pick-save-path', (event, payload: {
   defaultName: string; preferredFormat?: ProjectSaveFormat;
 }) => {
   if (!isAuthorizedMainSender(event)) return { canceled: true };
-  return pickProjectSavePath(payload.defaultName, payload.preferredFormat === 'psd' ? 'psd' : 'lumina', true);
+  return pickProjectSavePath(payload.defaultName, resolveProjectSaveFormat(payload.preferredFormat), true);
+});
+
+ipcMain.handle('lumina:bind-dropped-ora', (event, filePath: string) => {
+  if (isAuthorizedMainSender(event) && typeof filePath === 'string' && path.isAbsolute(filePath) && /\.ora$/i.test(filePath)) {
+    registerAuthorizedProjectPath(filePath);
+  }
 });
 
 ipcMain.handle(
@@ -907,7 +918,7 @@ ipcMain.handle(
     payload: { defaultName: string; existingFilePath?: string; onlyExisting?: boolean; format?: ProjectSaveFormat; data: Uint8Array }
   ): Promise<{ saved: boolean; filePath?: string }> => {
     if (!isAuthorizedMainSender(event)) return { saved: false };
-    const format = payload.format === 'psd' ? 'psd' : 'lumina';
+    const format = resolveProjectSaveFormat(payload.format);
     const existingPath = payload.existingFilePath;
     const existingPathAuthorized = isAuthorizedProjectPath(existingPath);
     let targetPath = existingPathAuthorized && path.isAbsolute(existingPath) ? path.resolve(existingPath) : undefined;
@@ -935,16 +946,18 @@ ipcMain.handle(
   async (event): Promise<{ opened: boolean; filePath?: string; data?: Uint8Array }> => {
     if (!isAuthorizedMainSender(event)) return { opened: false };
     const result = await dialog.showOpenDialog(mainWindow!, {
-      title: '開啟專案 (.lumina / .psd / .kra / .clip / .svg / XDTS .zip)',
+      title: '開啟專案 (.lumina / .psd / .kra / .clip / .svg / .ora / .procreate / XDTS .zip)',
       properties: ['openFile'],
       filters: [
-        { name: '支援的繪圖專案與動畫互通包', extensions: ['lumina', 'psd', 'kra', 'clip', 'svg', 'zip'] },
+        { name: '支援的繪圖專案與動畫互通包', extensions: ['lumina', 'psd', 'kra', 'clip', 'svg', 'ora', 'procreate', 'zip'] },
         { name: 'XDTS 動畫互通包 (.zip)', extensions: ['zip'] },
         { name: 'Lumina Drift Project (.lumina)', extensions: ['lumina'] },
         { name: 'Adobe Photoshop (.psd)', extensions: ['psd'] },
         { name: 'Krita Document (.kra)', extensions: ['kra'] },
+        projectSaveFilters.ora,
         { name: '.clip 專案（非官方相容） (.clip)', extensions: ['clip'] },
         { name: 'Scalable Vector Graphics (.svg)', extensions: ['svg'] },
+        { name: '.procreate 專案（非官方相容） (.procreate)', extensions: ['procreate'] },
       ],
     });
     if (result.canceled || result.filePaths.length === 0) {

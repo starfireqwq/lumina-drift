@@ -1,14 +1,24 @@
+import type { ProjectSaveFormat } from '../utils/projectFileFormat';
+
 type ProjectHandle = FileSystemFileHandle & {
   queryPermission(options: { mode: 'readwrite' }): Promise<PermissionState>;
   requestPermission(options: { mode: 'readwrite' }): Promise<PermissionState>;
 };
 
+type SavePickerFileType = { description: string; accept: Record<string, string[]> };
+
 type SavePicker = (options: {
   id: string;
   suggestedName: string;
   excludeAcceptAllOption?: boolean;
-  types: Array<{ description: string; accept: Record<string, string[]> }>;
+  types: SavePickerFileType[];
 }) => Promise<ProjectHandle>;
+
+const projectFileTypes: Record<ProjectSaveFormat, SavePickerFileType> = {
+  lumina: { description: 'Lumina Drift Project', accept: { 'application/x-lumina-drift-project': ['.lumina'] } },
+  psd: { description: 'Adobe Photoshop', accept: { 'image/vnd.adobe.photoshop': ['.psd'] } },
+  ora: { description: 'OpenRaster', accept: { 'image/openraster': ['.ora'] } },
+};
 
 const handles = new Map<string, ProjectHandle>();
 let database: Promise<IDBDatabase> | undefined;
@@ -47,7 +57,7 @@ export async function pickProjectFile(
   canvasId: string,
   filename: string,
   hasPreviousFile: boolean,
-  format: 'lumina' | 'psd' = 'lumina',
+  format: ProjectSaveFormat = 'lumina',
 ) {
   const previous = hasPreviousFile ? await getHandle(canvasId) : undefined;
   const access = { mode: 'readwrite' } as const;
@@ -59,9 +69,7 @@ export async function pickProjectFile(
     id: 'lumina-project',
     suggestedName: filename,
     excludeAcceptAllOption: true,
-    types: format === 'psd'
-      ? [{ description: 'Adobe Photoshop', accept: { 'image/vnd.adobe.photoshop': ['.psd'] } }]
-      : [{ description: 'Lumina Drift Project', accept: { 'application/x-lumina-drift-project': ['.lumina'] } }],
+    types: [projectFileTypes[format]],
   });
 }
 

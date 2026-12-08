@@ -29,6 +29,7 @@ import {
   type ExportImageFinish,
   type ExportImageTransform,
 } from '../engine/ExportEngine';
+import { ORA_MIMETYPE } from '../engine/oraCodec';
 import { canvasBusyLock } from '../services/canvasBusyLock';
 import { computeExportDimensions } from '../engine/imageExportMetadata';
 import {
@@ -97,7 +98,7 @@ const FLAT_IMAGE_FORMATS: ReadonlySet<ExportFormat> = new Set([
   'merged_png', 'transparent_png', 'jpeg', 'webp', 'bmp', 'tga',
 ]);
 const DPI_CAPABLE_FORMATS: ReadonlySet<ExportFormat> = new Set([
-  'merged_png', 'transparent_png', 'jpeg', 'webp', 'bmp', 'tga', 'cmyk_tiff', 'cmyk_psd', 'kra',
+  'merged_png', 'transparent_png', 'jpeg', 'webp', 'bmp', 'tga', 'cmyk_tiff', 'cmyk_psd', 'ora', 'kra',
 ]);
 
 export const ExportModal: React.FC<ExportModalProps> = ({
@@ -655,15 +656,24 @@ export const ExportModal: React.FC<ExportModalProps> = ({
           break;
         }
 
-        case 'ora':
-          blob = await ExportEngine.exportOpenRasterOra(
-            await readCanvasItems(),
-            canvas.width,
-            canvas.height,
-            canvas.bgColor
-          );
+        case 'ora': {
+          const { width, height, bgColor } = canvas;
+          const dpi = computedDims.dpi;
+          if (activeFastAccess) {
+            await activeFastAccess.flushEdits();
+            const { uint8 } = await ExportEngine.exportOpenRasterFromTiles({
+              width, height, bgColor, dpi,
+              layers: activeFastAccess.readExportLayers(),
+              readLayerCropped: activeFastAccess.readLayerCroppedPixels,
+              renderPreviewDataUrl: activeFastAccess.renderPreviewDataUrl,
+            });
+            blob = new Blob([uint8 as BlobPart], { type: ORA_MIMETYPE });
+          } else {
+            blob = await ExportEngine.exportOpenRaster(await readCanvasItems(), width, height, bgColor, { dpi });
+          }
           filename = `${safeTitle}.ora`;
           break;
+        }
 
         case 'kra': {
           const { width, height, bgColor } = canvas;

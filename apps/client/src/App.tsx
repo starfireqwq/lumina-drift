@@ -1724,7 +1724,8 @@ const AppContent: React.FC = () => {
     }
     const existingPath = OfflineSessionStore.getCanvasFilePath(currentCanvas.id);
     const initialFormat = detectProjectSaveFormat(existingPath);
-    const initialFormatLabel = initialFormat === 'psd' ? 'PSD' : '專案';
+    const saveFormatLabels = { lumina: '專案', psd: 'PSD', ora: 'ORA' };
+    const initialFormatLabel = saveFormatLabels[initialFormat];
     const savingLabel = `⏳ 正在${saveAs ? '另存' : '儲存'}${initialFormatLabel}「${currentCanvas.title}」`;
     showProjectToast(`${savingLabel}…`, true);
     let lastStage = 'prepare';
@@ -1800,7 +1801,7 @@ const AppContent: React.FC = () => {
         if (res.previewDataUrl) {
           handleCanvasThumbnail(canvasId, res.previewDataUrl);
         }
-        const savedLabel = res.format === 'psd' ? 'PSD' : '專案';
+        const savedLabel = saveFormatLabels[res.format ?? 'lumina'];
         showProjectToast(`✅ 已儲存${savedLabel}：${res.filePath || res.filename || currentCanvas.title}`);
         return true;
       }
@@ -2007,9 +2008,9 @@ const AppContent: React.FC = () => {
         const collaborative = !OfflineSessionStore.canUseOfflineMode() || (!locally && !showGateway && !offline);
         if (file && !filePath) {
           const { atelierDesktop } = window as Window & {
-            atelierDesktop?: { getPathForFile?: (file: File) => string };
+            atelierDesktop?: { getPathForFile?: (file: File) => string | Promise<string> };
           };
-          filePath = atelierDesktop?.getPathForFile?.(file) || (file as File & { path?: string }).path;
+          filePath = await atelierDesktop?.getPathForFile?.(file) || (file as File & { path?: string }).path;
         }
         if (!collaborative && filePath) {
           const openCandidates = offline && canvasesRef.current.length > 0
@@ -2037,7 +2038,9 @@ const AppContent: React.FC = () => {
         openBusy.update({ messageKey: 'projectParse', progress: 15, detail: displayName });
         showProjectToast(`⏳ 正在解析「${displayName}」…`);
         const { unpackSupportedProject } = await import('./engine/ExternalProjectImporter');
-        const { format, project: unpacked } = await unpackSupportedProject(data, fileName, filePath);
+        const browserOraName = !(window as any).atelierMobile && detectProjectSaveFormat(fileName) === 'ora' ? fileName : undefined;
+        const sourcePath = filePath || browserOraName;
+        const { format, project: unpacked } = await unpackSupportedProject(data, fileName, sourcePath);
         openBusy.update({ messageKey: 'projectRestore', progress: 25, detail: unpacked.meta.canvas.title });
         if (!collaborative && !OfflineSessionStore.isOfflineMode()) {
           clearActiveCanvas();
@@ -2049,8 +2052,10 @@ const AppContent: React.FC = () => {
         const formatLabel = {
           psd: 'PSD',
           kra: 'KRA',
+          ora: 'OpenRaster (.ora)',
           clip: 'CLIP (.clip)',
           svg: 'SVG (.svg)',
+          procreate: '.procreate',
           lumina: '流光專案',
           'xdts-zip': `XDTS ${t.animation.exportInteropBundle}`,
         }[format];
@@ -2115,6 +2120,12 @@ const AppContent: React.FC = () => {
           const lines = formatSvgImportSummaryLines(svgSummary, t.navbar);
           void atelierAlert(lines.join('\n'), { title: t.navbar.svgImportSummaryTitle });
         }
+        const procreateSummary = unpacked.procreateImportSummary;
+        if (procreateSummary && (procreateSummary.fallbackToThumbnail || procreateSummary.skipped.length > 0)) {
+          const { formatProcreateImportSummaryLines } = await import('./engine/procreateImporter');
+          const lines = formatProcreateImportSummaryLines(procreateSummary, t.navbar);
+          void atelierAlert(lines.join('\n'), { title: t.navbar.procreateImportSummaryTitle });
+        }
         const xdtsSummary = unpacked.xdtsImportSummary;
         if (xdtsSummary && (xdtsSummary.missingCels.length || xdtsSummary.warnings.length)) {
           const sections = [
@@ -2134,7 +2145,7 @@ const AppContent: React.FC = () => {
           void atelierAlert(lines.join('\n'), { title: t.navbar.xdtsImportSummaryTitle });
         }
       } catch (err: any) {
-        void atelierAlert(err?.message || '無法開啟專案檔（支援 .lumina / .psd / .kra / .clip / .svg / XDTS .zip）', { tone: 'danger' });
+        void atelierAlert(err?.message || '無法開啟專案檔（支援 .lumina / .psd / .kra / .clip / .svg / .ora / .procreate / XDTS .zip）', { tone: 'danger' });
       } finally {
         openBusy.release();
         importingLumina.current = false;
@@ -2280,7 +2291,7 @@ const AppContent: React.FC = () => {
         <input
           ref={luminaInputRef}
           type="file"
-          accept=".lumina,.psd,.kra,.clip,.svg,.zip"
+          accept=".lumina,.psd,.kra,.clip,.svg,.ora,.procreate,.zip"
           hidden
           onChange={(e) => {
             const file = e.target.files?.[0];
@@ -2349,7 +2360,7 @@ const AppContent: React.FC = () => {
       <input
         ref={luminaInputRef}
         type="file"
-        accept=".lumina,.psd,.kra,.clip,.svg,.zip"
+        accept=".lumina,.psd,.kra,.clip,.svg,.ora,.procreate,.zip"
         hidden
         onChange={(e) => {
           const file = e.target.files?.[0];
