@@ -97,7 +97,7 @@ const saveBounds = (id: PanelId, win: Window) => {
   try {
     if (win.closed) return;
     const all = readSavedBounds();
-    // Position of the window, size of its panel area: that is what window.open() takes back
+    // Position of the window, size of its client area: that is what window.open() takes back
     all[id] = { x: win.screenX, y: win.screenY, w: win.innerWidth, h: win.innerHeight };
     localStorage.setItem(BOUNDS_KEY, JSON.stringify(all));
   } catch {
@@ -192,6 +192,27 @@ function mirrorRootAttributes(from: Document, to: Document): () => void {
   return () => observer.disconnect();
 }
 
+function mountPopoutTitleBar(doc: Document, title: string): void {
+  const desktop = (window as Window & { atelierDesktop?: { isElectron: boolean; platform: string } }).atelierDesktop;
+  if (!desktop?.isElectron) return;
+  const isMac = desktop.platform === 'darwin';
+  const overlayLeft = 'env(titlebar-area-x, 0px)';
+  // The overlay geometry is empty when Electron is using the diagnostic native frame.
+  doc.body.style.setProperty('--atelier-popout-titlebar-height', isMac ? '28px' : 'min(28px, env(titlebar-area-height, 0px))');
+
+  const bar = doc.createElement('div');
+  bar.className = 'atelier-drag-region flex items-center overflow-hidden bg-neutral-950 text-[11px] text-neutral-300 select-none';
+  bar.style.height = 'var(--atelier-popout-titlebar-height)';
+  bar.style.paddingLeft = isMac ? '78px' : `calc(10px + ${overlayLeft})`;
+  bar.style.paddingRight = isMac ? '10px' : `max(10px, calc(100vw - ${overlayLeft} - env(titlebar-area-width, calc(100vw - 140px))))`;
+  bar.setAttribute('aria-hidden', 'true');
+  const label = doc.createElement('span');
+  label.className = 'min-w-0 truncate';
+  label.textContent = title;
+  bar.appendChild(label);
+  doc.body.appendChild(bar);
+}
+
 export interface OpenPopoutOptions {
   title: string;
   /** The panel's floating size, used the first time */
@@ -244,9 +265,11 @@ export function openPanelPopout(id: PanelId, opts: OpenPopoutOptions): boolean {
   doc.body.style.margin = '0';
   doc.body.style.height = '100vh';
   doc.body.style.overflow = 'hidden';
+  mountPopoutTitleBar(doc, opts.title);
   const container = doc.createElement('div');
   container.dataset.popoutRoot = id;
-  container.style.height = '100%';
+  container.className = 'atelier-no-drag';
+  container.style.height = 'calc(100vh - var(--atelier-popout-titlebar-height, 0px))';
   doc.body.appendChild(container);
   const popup = win;
 

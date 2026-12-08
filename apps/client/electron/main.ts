@@ -33,6 +33,11 @@ import { fileURLToPath } from 'node:url';
 type TunnelStartResult = { success: boolean; url?: string; error?: string };
 
 let mainWindow: BrowserWindow | null = null;
+const panelPopoutWindows = new Set<BrowserWindow>();
+const titleBarHeight = 28;
+let titleBarTheme = { color: '#0d0e12', symbolColor: '#eceef2' };
+const useNativeFrame = process.platform === 'win32' && hasDiagnosticFlag('--atelier-native-frame', 'ATELIER_NATIVE_FRAME');
+const useTitleBarOverlay = (process.platform === 'win32' || process.platform === 'linux') && !useNativeFrame;
 let wasMaximizedBeforeFullscreen = false;
 let serverProcess: ChildProcess | null = null;
 let isServerRunning = false;
@@ -363,30 +368,27 @@ function attachFullscreenHotkey(wc: Electron.WebContents): void {
   });
 }
 
+function themedWindowFrame(): Pick<Electron.BrowserWindowConstructorOptions, 'titleBarStyle' | 'titleBarOverlay'> {
+  if (process.platform === 'darwin') return { titleBarStyle: 'hiddenInset' };
+  if (!useTitleBarOverlay) return {};
+  return {
+    titleBarStyle: 'hidden',
+    titleBarOverlay: { ...titleBarTheme, height: titleBarHeight },
+  };
+}
+
 function createWindow() {
   const packagedIcon = process.resourcesPath ? path.join(process.resourcesPath, 'icon.ico') : '';
   const devIcon = path.join(__dirname, '../resources/icon.ico');
   const iconPath = packagedIcon && fs.existsSync(packagedIcon) ? packagedIcon : devIcon;
-  const useNativeFrame = process.platform === 'win32' && hasDiagnosticFlag('--atelier-native-frame', 'ATELIER_NATIVE_FRAME');
   mainWindow = new BrowserWindow({
     width: 1440,
     height: 920,
     minWidth: 1024,
     minHeight: 700,
-    backgroundColor: '#0d0e12',
+    backgroundColor: titleBarTheme.color,
     autoHideMenuBar: true,
-    ...(process.platform === 'darwin'
-      ? { titleBarStyle: 'hiddenInset' as const }
-      : useNativeFrame
-        ? {}
-        : {
-            titleBarStyle: 'hidden' as const,
-            titleBarOverlay: {
-              color: '#0d0e12',
-              symbolColor: '#eceef2',
-              height: 28,
-            },
-          }),
+    ...themedWindowFrame(),
     title: 'Lumina Drift 流光 — 專業電繪與即時協同畫室',
     ...(fs.existsSync(iconPath) ? { icon: iconPath } : {}),
     webPreferences: {
@@ -412,10 +414,11 @@ function createWindow() {
         action: 'allow',
         overrideBrowserWindowOptions: {
           parent: mainWindow,
-          // width / height mean the panel area, as in a browser, so a remembered size comes back exactly
+          // width / height mean the client area, as in a browser, so a remembered size comes back exactly
           useContentSize: true,
           autoHideMenuBar: true,
-          backgroundColor: '#0d0e12',
+          backgroundColor: titleBarTheme.color,
+          ...themedWindowFrame(),
           minWidth: 200,
           minHeight: 140,
           minimizable: false,
@@ -432,6 +435,8 @@ function createWindow() {
   });
   mainWindow.webContents.on('did-create-window', (child, details) => {
     if (!/^atelier-panel-[A-Za-z]+$/.test(details.frameName)) return;
+    panelPopoutWindows.add(child);
+    child.once('closed', () => { panelPopoutWindows.delete(child); });
     attachFullscreenHotkey(child.webContents);
     child.setMenu(null);
     child.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
@@ -713,19 +718,20 @@ ipcMain.handle(
   'atelier:set-titlebar-theme',
   (event, payload: { color: string; symbolColor: string; backgroundColor?: string }) => {
     if (!isAuthorizedMainSender(event) || !mainWindow) return;
-    try {
-      if (payload?.backgroundColor || payload?.color) {
-        mainWindow.setBackgroundColor(payload.backgroundColor || payload.color);
+    const color = payload?.color;
+    const symbolColor = payload?.symbolColor;
+    if (color && symbolColor) titleBarTheme = { color, symbolColor };
+    for (const win of [mainWindow, ...panelPopoutWindows]) {
+      if (win.isDestroyed() || (win !== mainWindow && win.getParentWindow() !== mainWindow)) continue;
+      const backgroundColor = win === mainWindow ? payload?.backgroundColor || color : color;
+      try {
+        if (backgroundColor) win.setBackgroundColor(backgroundColor);
+        if (useTitleBarOverlay && color && symbolColor) {
+          win.setTitleBarOverlay({ color, symbolColor, height: titleBarHeight });
+        }
+      } catch {
+        // Ignored on platforms where overlay isn't supported
       }
-      if (typeof mainWindow.setTitleBarOverlay === 'function' && payload?.color && payload?.symbolColor) {
-        mainWindow.setTitleBarOverlay({
-          color: payload.color,
-          symbolColor: payload.symbolColor,
-          height: 28,
-        });
-      }
-    } catch {
-      // Ignored on platforms where overlay isn't supported
     }
   }
 );
