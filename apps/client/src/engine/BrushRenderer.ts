@@ -20,6 +20,7 @@ import {
   getSelectionMaskFactor,
   hasActiveColorDynamics,
   hexToRgb,
+  MIN_BRUSH_SPACING,
   PressureCurveConfig,
   PressureCurveType,
   RgbColor,
@@ -40,8 +41,9 @@ import { RulerManager } from './RulerManager';
 import { computeBrushPreviewDabs, DEFAULT_BRUSH_PROPERTIES } from './brushPreviewProfile';
 import { wrapCoord } from './wrapAround';
 import { detectConstrainedDevice, queryMaxTextureSize } from './gpuProfile';
+import { compensatedEdgeCoverage, quantizeAntiAliasProfile, type AntiAliasLevel } from './antiAliasProfile';
 
-export type AntiAliasLevel = 'none' | 'weak' | 'medium' | 'strong';
+export type { AntiAliasLevel } from './antiAliasProfile';
 export type EraserMode = 'hard' | 'soft';
 
 export interface BrushProperties {
@@ -169,23 +171,39 @@ export interface GeneratedPencilTipPixels {
   data: Uint8ClampedArray;
 }
 
-/**
- * Pure procedural graphite pencil tip generator (zero DOM dependency for deterministic testing).
- * Uses 3-octave coherent 2D Value Noise paper grain and full-saturation peaks so light strokes show tooth
- * while heavy strokes stack to solid darks.
- */
-export function generatePencilTipPixels(
+const PENCIL_EDGE_RAMP = false as boolean;
+
+function getTextureAntiAliasRamp(
+  antiAlias: AntiAliasLevel,
+  targetDiameter: number,
+  rPix: number,
+  spacingRatio: number,
+  hardnessSpan: number,
+) {
+  const profile = quantizeAntiAliasProfile(antiAlias, targetDiameter, spacingRatio);
+  if (!profile) return null;
+  const halfWidth = profile.halfWidthRatio * rPix;
+  if (halfWidth * 2 <= hardnessSpan) return null;
+  return {
+    innerR: rPix - halfWidth,
+    outerR: rPix + halfWidth,
+    dabStep: profile.spacingRatio * 2 * rPix,
+    gutter: Math.max(2, Math.ceil(halfWidth + 1)),
+    cacheKey: `:${profile.cacheKey}`,
+  };
+}
+
+function getPencilTipGeometry(
   hardness: number,
-  antiAlias: AntiAliasLevel = 'medium',
-  targetDiameter = 64,
-): GeneratedPencilTipPixels {
+  antiAlias: AntiAliasLevel,
+  targetDiameter: number,
+  spacingRatio: number,
+) {
   const isBinary = antiAlias === 'none';
   const quantizedHardness = Math.round(hardness * 20) / 20;
   const bucket = isBinary
     ? Math.max(1, Math.min(256, Math.round(targetDiameter)))
     : Math.max(16, pickTipBucket(targetDiameter));
-  const texSize = isBinary ? bucket : bucket + 4;
-  const center = texSize / 2;
   const rPix = bucket * 0.5;
   const aaPx =
     antiAlias === 'none'
@@ -199,17 +217,44 @@ export function generatePencilTipPixels(
   const innerR = Math.max(0, rPix - Math.max(aaPx * 0.5, softBand));
   const outerR = rPix + aaPx * 0.5;
   const span = Math.max(1e-4, outerR - innerR);
+  const hardnessSpan = softBand > aaPx * 0.5 ? span : 0;
+  // Pencil keeps its narrow edge so light strokes keep paper tooth contrast; the wide ramp is for round ink tips.
+  const ramp = PENCIL_EDGE_RAMP ? getTextureAntiAliasRamp(antiAlias, targetDiameter, rPix, spacingRatio, hardnessSpan) : null;
+  const texSize = isBinary ? bucket : bucket + 2 * (ramp?.gutter ?? 2);
+  const cacheKey = `${bucket}:${quantizedHardness}:${antiAlias}${ramp?.cacheKey ?? ''}`;
+  return { isBinary, bucket, texSize, rPix, innerR, outerR, span, ramp, cacheKey };
+}
 
+/**
+ * Pure procedural graphite pencil tip generator (zero DOM dependency for deterministic testing).
+ * Uses 3-octave coherent 2D Value Noise paper grain and full-saturation peaks so light strokes show tooth
+ * while heavy strokes stack to solid darks.
+ */
+export function generatePencilTipPixels(
+  hardness: number,
+  antiAlias: AntiAliasLevel = 'medium',
+  targetDiameter = 64,
+  spacingRatio = 1,
+): GeneratedPencilTipPixels {
+  return rasterizePencilTip(getPencilTipGeometry(hardness, antiAlias, targetDiameter, spacingRatio));
+}
+
+function rasterizePencilTip(geometry: ReturnType<typeof getPencilTipGeometry>): GeneratedPencilTipPixels {
+  const { isBinary, bucket, texSize, rPix, innerR, outerR, span, ramp } = geometry;
+  const center = texSize / 2;
   const data = new Uint8ClampedArray(texSize * texSize * 4);
   const s = Math.max(1, bucket / 24);
+  const grainOffset = isBinary ? 0 : (texSize - bucket) / 2 - 2;
 
   for (let y = 0; y < texSize; y++) {
     for (let x = 0; x < texSize; x++) {
       const dist = Math.hypot(x + 0.5 - center, y + 0.5 - center);
       let alpha = 0;
-      if (dist <= outerR) {
-        if (antiAlias === 'none') {
+      if (dist <= (ramp?.outerR ?? outerR)) {
+        if (isBinary) {
           alpha = dist <= rPix ? 1.0 : 0;
+        } else if (ramp) {
+          alpha = compensatedEdgeCoverage(dist, ramp.innerR, ramp.outerR, ramp.dabStep);
         } else if (dist <= innerR) {
           alpha = 1.0;
         } else {
@@ -217,16 +262,18 @@ export function generatePencilTipPixels(
           alpha = 1.0 - t * t * (3 - 2 * t);
         }
 
-        const gx = x / s;
-        const gy = y / s;
+        const grainX = x - grainOffset;
+        const grainY = y - grainOffset;
+        const gx = grainX / s;
+        const gy = grainY / s;
         const gCoarse = valueNoise2D(gx * 0.55, gy * 0.55, 1.3);
         const gMed = valueNoise2D(gx * 1.35, gy * 1.35, 4.7);
-        const gFine = valueNoise2D(x * 1.85, y * 1.85, 9.1);
+        const gFine = valueNoise2D(grainX * 1.85, grainY * 1.85, 9.1);
         const grain = gCoarse * 0.42 + gMed * 0.36 + gFine * 0.22;
         const norm = Math.max(0, Math.min(1, (grain - 0.32) / 0.34));
         const toothMask = 0.04 + 0.96 * (norm * norm * (3 - 2 * norm));
         alpha *= toothMask;
-        if (antiAlias === 'none') alpha = alpha >= 0.42 ? 1.0 : 0.0;
+        if (isBinary) alpha = alpha >= 0.42 ? 1.0 : 0.0;
       }
 
       const idx = (y * texSize + x) * 4;
@@ -245,7 +292,7 @@ export class BrushRenderer {
   private renderer: Renderer;
   private currentProperties: BrushProperties = { ...DEFAULT_BRUSH_PROPERTIES };
 
-  // Cached procedural brush tip textures by bucket size + hardness + anti-alias level
+  // Cached procedural tips by bucket, hardness, anti-alias level and active edge ramp.
   private defaultTipTextures = new Map<string, CachedTipEntry>();
   private pencilTipTextures = new Map<string, CachedTipEntry>();
   private customTipTexture: Texture | null = null;
@@ -644,24 +691,13 @@ export class BrushRenderer {
     antiAlias: AntiAliasLevel = 'medium',
     targetDiameter = 64,
     airbrush = false,
+    spacingRatio = 1,
   ): CachedTipEntry {
     const isBinary = antiAlias === 'none';
     const quantizedHardness = isBinary ? 1.0 : Math.round(hardness * 20) / 20; // 21 steps for caching
     const bucket = isBinary
       ? Math.max(1, Math.min(256, Math.round(targetDiameter)))
       : pickTipBucket(targetDiameter);
-    const cacheKey = `${bucket}:${quantizedHardness}:${antiAlias}:${airbrush}`;
-    const cached = this.defaultTipTextures.get(cacheKey);
-    if (cached) return cached;
-
-    const texSize = isBinary ? bucket : bucket + 4; // 2px gutter for linear AA; exact 1:1 size for binary pixel tips
-    const canvas = document.createElement('canvas');
-    canvas.width = texSize;
-    canvas.height = texSize;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return { texture: Texture.WHITE, scaleRatio: 1 };
-
-    const center = texSize / 2;
     const rPix = bucket * 0.5;
     const aaPx =
       antiAlias === 'none'
@@ -678,7 +714,22 @@ export class BrushRenderer {
     const outerR = rPix + aaPx * 0.5;
     const span = Math.max(1e-4, outerR - innerR);
     const falloffExp = 1.0 + (1.0 - quantizedHardness) * 1.8;
+    const hardnessSpan = softBand > aaPx * 0.5 ? span : 0;
+    const ramp = airbrush || quantizedHardness <= 0.1
+      ? null
+      : getTextureAntiAliasRamp(antiAlias, targetDiameter, rPix, spacingRatio, hardnessSpan);
+    const cacheKey = `${bucket}:${quantizedHardness}:${antiAlias}:${airbrush}${ramp?.cacheKey ?? ''}`;
+    const cached = this.defaultTipTextures.get(cacheKey);
+    if (cached) return cached;
 
+    // Keep transparent padding outside the ramp and exact 1:1 size for binary pixel tips.
+    const texSize = isBinary ? bucket : bucket + 2 * (ramp?.gutter ?? 2);
+    const center = texSize / 2;
+    const canvas = document.createElement('canvas');
+    canvas.width = texSize;
+    canvas.height = texSize;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return { texture: Texture.WHITE, scaleRatio: 1 };
     const imgData = ctx.createImageData(texSize, texSize);
     const data = imgData.data;
 
@@ -686,6 +737,7 @@ export class BrushRenderer {
       const dist = Math.hypot(px - center, py - center);
       if (isBinary) return bucket <= 1 || dist <= rPix ? 1.0 : 0.0;
       if (airbrush) return Math.max(0, 1 - (dist / outerR) ** 2) ** (2.5 - quantizedHardness);
+      if (ramp) return compensatedEdgeCoverage(dist, ramp.innerR, ramp.outerR, ramp.dabStep, falloffExp);
       if (dist <= innerR) return 1.0;
       if (dist >= outerR) return 0.0;
       const t = (dist - innerR) / span;
@@ -756,18 +808,15 @@ export class BrushRenderer {
   private getOrCreatePencilTipEntry(
     hardness: number,
     antiAlias: AntiAliasLevel = 'medium',
-    targetDiameter = 64
+    targetDiameter = 64,
+    spacingRatio = 1,
   ): CachedTipEntry {
-    const isBinary = antiAlias === 'none';
-    const quantizedHardness = Math.round(hardness * 20) / 20;
-    const bucket = isBinary
-      ? Math.max(1, Math.min(256, Math.round(targetDiameter)))
-      : Math.max(16, pickTipBucket(targetDiameter));
-    const cacheKey = `${bucket}:${quantizedHardness}:${antiAlias}`;
+    const geometry = getPencilTipGeometry(hardness, antiAlias, targetDiameter, spacingRatio);
+    const { isBinary, cacheKey } = geometry;
     const cached = this.pencilTipTextures.get(cacheKey);
     if (cached) return cached;
 
-    const tip = generatePencilTipPixels(hardness, antiAlias, targetDiameter);
+    const tip = rasterizePencilTip(geometry);
     const canvas = document.createElement('canvas');
     canvas.width = tip.texSize;
     canvas.height = tip.texSize;
@@ -869,6 +918,10 @@ export class BrushRenderer {
     const usesMixer = colorMixing > 0 && antiAlias !== 'none';
     const antialiasFineInk = engine && !isEraser && !isPencil && !airbrush && hardness >= 0.85 &&
       antiAlias !== 'none' && !customTip && multiTipCount === 0 && !shaped && roundness === 1 && colorMixing === 0;
+    // Match StrokeWorkerEngine.initStroke and spacingForSize for procedural tips.
+    const opacityPen = !this.previewMode && !isEraser && props.brushType === 'pen' && hardness >= 0.85 &&
+      props.flow >= 0.99 && antiAlias !== 'none' && props.dynamics?.opacity?.pressure === true;
+    const configuredSpacing = Math.max(isPencil ? 0.10 : opacityPen ? 0.08 : MIN_BRUSH_SPACING, props.spacing);
 
     // Recycle previous batch sprites into pool
     for (const child of this.stampBatch.children) {
@@ -1080,6 +1133,7 @@ export class BrushRenderer {
         angleMode === 'fixed' ? tipAngle
           : angleMode === 'pen' ? strokeAngle + tipAngle // the worker put the pen's angle in this slot
             : strokeAngle + tipAngle;
+      const nominalSize = size;
       if (tiltSize > 0 && tilt > 0) size *= 1 + tiltSize * tilt * 1.5;
       if (antialiasFineInk && size < 1.6) {
         // Small dabs can miss every pixel center. Keep their coverage proportional to
@@ -1095,11 +1149,17 @@ export class BrushRenderer {
         const scaleMode = antiAlias === 'none' ? 'nearest' : 'linear';
         if (selectedTip.source.scaleMode !== scaleMode) selectedTip.source.scaleMode = scaleMode;
       }
+      let spacingRatio = 1;
+      if (engine && !selectedTip && !airbrush && antiAlias !== 'none') {
+        const minStep = nominalSize >= 4 ? 0.8
+          : this.previewMode && !isPencil ? 0.35 : Math.max(0.25, nominalSize * 0.2);
+        spacingRatio = Math.max(minStep, nominalSize * configuredSpacing) / size;
+      }
       const dabEntry = selectedTip
         ? { texture: selectedTip, scaleRatio: 1 }
         : isPencil
-          ? this.getOrCreatePencilTipEntry(hardness, antiAlias, size)
-          : this.getOrCreateProceduralTipEntry(hardness, antiAlias, size, airbrush);
+          ? this.getOrCreatePencilTipEntry(hardness, antiAlias, size, spacingRatio)
+          : this.getOrCreateProceduralTipEntry(hardness, antiAlias, size, airbrush, spacingRatio);
 
       const isPixelEdge = antiAlias === 'none';
       const mainWidth = (isPixelEdge ? Math.max(1, Math.round(size)) : size) * dabEntry.scaleRatio;
