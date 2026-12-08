@@ -402,6 +402,13 @@ function createWindow() {
     },
   });
 
+  if (process.platform === 'win32' && app.isPackaged) {
+    // Pin the taskbar button to this exe's icon, even if Windows cached another icon for the id
+    mainWindow.setAppDetails({
+      appId: APP_USER_MODEL_ID, appIconPath: process.execPath, appIconIndex: 0,
+      relaunchCommand: `"${process.execPath}"`, relaunchDisplayName: 'Lumina Drift Paint',
+    });
+  }
   attachFullscreenHotkey(mainWindow.webContents);
   mainWindow.on('enter-full-screen', publishFullscreenStatus);
   mainWindow.on('leave-full-screen', publishFullscreenStatus);
@@ -524,7 +531,10 @@ function createWindow() {
 }
 
 // Windows only shows system notifications (update notices) for an app with a matching AppUserModelID
-if (process.platform === 'win32') app.setAppUserModelId('com.luminadrift.paint');
+// Unpackaged runs (dev, tests) launch electron.exe; sharing the release id would make the taskbar remember
+// electron.exe's atom icon for the installed app, so they get their own id.
+const APP_USER_MODEL_ID = app.isPackaged ? 'com.luminadrift.paint' : 'com.luminadrift.paint.dev';
+if (process.platform === 'win32') app.setAppUserModelId(APP_USER_MODEL_ID);
 
 // Single-instance lock & second-instance file association open handler
 const gotSingleLock = app.requestSingleInstanceLock();
