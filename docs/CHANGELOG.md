@@ -7,6 +7,8 @@
 ### 下筆跟手修正
 
 - 修正 Windows 多螢幕時筆畫落後游標 80–100 ms 的問題：App 開在比主螢幕慢的副螢幕（例如主螢幕 200 Hz、副螢幕 60 Hz）時，DirectComposition 依主螢幕節奏出圖而堆積。Windows 版預設停用 DirectComposition，實測副螢幕落後降到約 0 ms，主螢幕不變；以 `--atelier-dcomp` 啟動可還原。
+- 修正圖層面板調色盤顏色按鈕與不透明度微調鈕共用 React key，切換圖層時按鈕不斷累積並把不透明度條擠出面板。
+- 修正 Windows 工作列 App 圖示變成 Electron 預設圖示：未打包執行改用獨立的 AppUserModelID，安裝版視窗明確指定圖示與重新啟動指令。
 
 完整四語系更新重點見 [v1.6.3 四語系發布說明](./RELEASE-NOTES-v1.6.3.md)。
 
