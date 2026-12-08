@@ -11,6 +11,10 @@ export type PanelId = 'navigator' | 'info' | 'color' | 'subView' | 'mirrorView' 
 export const isToolDockPanel = (id: PanelId): id is ToolDockPanelId => id === 'filters' || id === 'align';
 export type DockSide = 'left' | 'right' | 'bottom';
 export type PanelPlace = DockSide | 'float';
+export type SlidersSlot = 'outer' | 'betweenRailAndDock' | 'inner';
+export type SlidersDock =
+  | { edge: 'left' | 'right'; slot: SlidersSlot }
+  | { edge: 'top' | 'bottom'; slot: 'outer' };
 
 export interface FloatRect { x: number; y: number; w: number; h: number }
 export type FloatPillOrientation = 'horizontal' | 'vertical';
@@ -48,9 +52,10 @@ export interface DockLayoutState {
   floatGroups: Record<string, FloatGroupState>;
   /** Tablets / Samsung DeX: allow floating windows on a touch screen (phones never float) */
   desktopMode: boolean;
-  /** Which edge the tool rail and the size / opacity sliders sit on (left-handed painters move them right) */
+  /** Which edge the tool rail sits on (left-handed painters move it right) */
   railSide: 'left' | 'right';
-  /** Width in pixels of the brush size / opacity sliders strip */
+  slidersDock: SlidersDock;
+  /** Thickness in pixels of the brush size / opacity sliders strip */
   slidersWidth: number;
   /** Width in pixels of the vertical tool rail (buttons reflow into more/fewer columns) */
   toolRailWidth: number;
@@ -90,6 +95,9 @@ const ownValue = <T,>(record: Record<string, T>, key: string): T | undefined =>
 export const getFloatGroupState = (layout: DockLayoutState, group: string): FloatGroupState =>
   ownValue(layout.floatGroups, group) ?? DEFAULT_FLOAT_GROUP_STATE;
 
+const defaultSlidersDock = (railSide: DockLayoutState['railSide']): SlidersDock =>
+  ({ edge: railSide, slot: 'outer' });
+
 const defaultLayout = (): DockLayoutState => ({
   version: LAYOUT_VERSION,
   panels: {
@@ -119,6 +127,7 @@ const defaultLayout = (): DockLayoutState => ({
   floatGroups: {},
   desktopMode: false,
   railSide: 'left',
+  slidersDock: defaultSlidersDock('left'),
   slidersWidth: 44,
   toolRailWidth: 46,
   workspaceId: null,
@@ -126,6 +135,17 @@ const defaultLayout = (): DockLayoutState => ({
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
+
+const normalizeSlidersDock = (value: unknown, railSide: DockLayoutState['railSide']): SlidersDock => {
+  if (isRecord(value)) {
+    const { edge, slot } = value;
+    if ((edge === 'left' || edge === 'right') && (slot === 'outer' || slot === 'betweenRailAndDock' || slot === 'inner')) {
+      return { edge, slot };
+    }
+    if ((edge === 'top' || edge === 'bottom') && slot === 'outer') return { edge, slot };
+  }
+  return defaultSlidersDock(railSide);
+};
 
 const normalizeWorkspaceId = (value: unknown): string | null =>
   typeof value === 'string' && value.length > 0 && value.length <= 80 ? value : null;
@@ -164,7 +184,10 @@ export const loadDockLayout = (storage?: Pick<Storage, 'getItem'>): DockLayoutSt
   try {
     const raw = (storage ?? localStorage).getItem(STORAGE_KEY);
     if (!raw) return scaledLayout(defaultLayout(), getUiScale());
-    const parsed = JSON.parse(raw) as Omit<DockLayoutState, 'floatGroups'> & { floatGroups?: unknown };
+    const parsed = JSON.parse(raw) as Omit<DockLayoutState, 'floatGroups' | 'slidersDock'> & {
+      floatGroups?: unknown;
+      slidersDock?: unknown;
+    };
     if (!MIGRATABLE_VERSIONS.has(parsed.version)) return scaledLayout(defaultLayout(), getUiScale());
     const base = defaultLayout();
     const scale = getUiScale();
@@ -201,6 +224,7 @@ export const loadDockLayout = (storage?: Pick<Storage, 'getItem'>): DockLayoutSt
         },
       };
     }
+    const railSide = parsed.railSide === 'right' ? 'right' : 'left';
     // Panels added in later versions get their defaults
     return {
       ...base,
@@ -213,7 +237,9 @@ export const loadDockLayout = (storage?: Pick<Storage, 'getItem'>): DockLayoutSt
       // Minimized pills came with v5: v5 → v6 keeps them
       floatGroups: parsed.version >= 5 ? normalizeFloatGroups(parsed.floatGroups) : {},
       desktopMode: Boolean(parsed.desktopMode),
-      railSide: parsed.railSide === 'right' ? 'right' : 'left',
+      railSide,
+      // The optional v7 field defaults to the original rail-relative position.
+      slidersDock: normalizeSlidersDock(parsed.slidersDock, railSide),
       slidersWidth: Number.isFinite(parsed.slidersWidth)
         ? clampNum(parsed.slidersWidth, SLIDERS_WIDTH_MIN * scale, SLIDERS_WIDTH_MAX * scale)
         : Math.round(base.slidersWidth * scale),
@@ -492,7 +518,11 @@ export const dockActions = {
     commit({ ...state, panels, activeTab: { ...state.activeTab, [panel.group]: id } });
   },
   setDesktopMode: (desktopMode: boolean) => commit({ ...state, desktopMode }),
-  setRailSide: (railSide: 'left' | 'right') => commit({ ...state, railSide }),
+  setRailSide: (railSide: 'left' | 'right') => {
+    const { edge, slot } = state.slidersDock;
+    const slidersDock = edge === state.railSide && slot === 'outer' ? defaultSlidersDock(railSide) : state.slidersDock;
+    commit({ ...state, railSide, slidersDock });
+  },
   /** Left and right docks trade places (the whole panel column moves to the other side) */
   swapDocks: () => {
     const panels = { ...state.panels };
@@ -511,6 +541,8 @@ export const dockActions = {
     commit({ ...state, panels });
   },
   setDockSize: (side: DockSide, size: number) => commit({ ...state, dockSize: { ...state.dockSize, [side]: size } }),
+  setSlidersDock: (slidersDock: SlidersDock) =>
+    commit({ ...state, slidersDock: normalizeSlidersDock(slidersDock, state.railSide) }),
   setSlidersWidth: (slidersWidth: number) => {
     const ui = getUiScale();
     commit({ ...state, slidersWidth: clampNum(slidersWidth, SLIDERS_WIDTH_MIN * ui, SLIDERS_WIDTH_MAX * ui) });
@@ -708,6 +740,7 @@ export function sanitizeDockLayout(raw: unknown): DockLayoutState | null {
     .filter(([group, id]) => !UNSAFE_KEYS.has(group) && group.length <= 64 && typeof id === 'string' && LAYOUT_PANEL_IDS.includes(id as PanelId))) as Record<string, PanelId>;
   const floatGroups = Object.fromEntries(Object.entries(normalizeFloatGroups(raw.floatGroups))
     .filter(([group]) => !UNSAFE_KEYS.has(group) && group.length <= 64));
+  const railSide = raw.railSide === 'right' ? 'right' : 'left';
   return {
     ...base,
     panels,
@@ -720,7 +753,8 @@ export function sanitizeDockLayout(raw: unknown): DockLayoutState | null {
     activeTab,
     floatGroups,
     desktopMode: state.desktopMode,
-    railSide: raw.railSide === 'right' ? 'right' : 'left',
+    railSide,
+    slidersDock: normalizeSlidersDock(raw.slidersDock, railSide),
     slidersWidth: Math.round(clampTo(finiteOr(raw.slidersWidth, base.slidersWidth), SLIDERS_WIDTH_MIN, SLIDERS_WIDTH_MAX * 3)),
     toolRailWidth: Math.round(clampTo(finiteOr(raw.toolRailWidth, base.toolRailWidth), TOOL_RAIL_WIDTH_MIN, TOOL_RAIL_WIDTH_MAX * 3)),
     workspaceId: null,
@@ -872,8 +906,15 @@ export const workspaceActions = {
     let next: DockLayoutState | null = null;
     if (isBuiltinWorkspaceId(id)) {
       const layout = scaledLayout(builtinWorkspaceLayout(id), getUiScale());
-      // Built-ins arrange panels; the painter's rail side and strip widths stay theirs
-      next = { ...layout, desktopMode: state.desktopMode, railSide: state.railSide, slidersWidth: state.slidersWidth, toolRailWidth: state.toolRailWidth };
+      // Built-ins arrange panels; the painter's rail and sliders preferences stay theirs
+      next = {
+        ...layout,
+        desktopMode: state.desktopMode,
+        railSide: state.railSide,
+        slidersDock: state.slidersDock,
+        slidersWidth: state.slidersWidth,
+        toolRailWidth: state.toolRailWidth,
+      };
     } else {
       const preset = customWorkspaces.find((p) => p.id === id);
       const layout = preset && sanitizeDockLayout(preset.layout);

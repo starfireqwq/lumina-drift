@@ -2970,6 +2970,17 @@ export const enUS: Translations = {
     unpin: 'Unpin',
     jump: 'Jump to',
   },
+  slidersDock: {
+    title: 'Dock sliders',
+    top: 'Top (horizontal)',
+    bottom: 'Bottom (horizontal)',
+    leftOuter: 'Far left',
+    leftBetween: 'Left, between tools and panels',
+    leftInner: 'Left, between panels and canvas',
+    rightOuter: 'Far right',
+    rightBetween: 'Right, between tools and panels',
+    rightInner: 'Right, between panels and canvas',
+  },
   simpleMode: {
     title: 'Simple Mode',
     enter: 'Simple Mode',

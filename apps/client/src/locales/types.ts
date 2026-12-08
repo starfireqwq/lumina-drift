@@ -2979,6 +2979,17 @@ export interface Translations {
     unpin: string;
     jump: string;
   };
+  slidersDock: {
+    title: string;
+    top: string;
+    bottom: string;
+    leftOuter: string;
+    leftBetween: string;
+    leftInner: string;
+    rightOuter: string;
+    rightBetween: string;
+    rightInner: string;
+  };
   simpleMode: {
     title: string;
     enter: string;

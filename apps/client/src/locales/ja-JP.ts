@@ -2971,6 +2971,17 @@ export const jaJP: Translations = {
     unpin: 'ピン留めを解除',
     jump: 'ジャンプ',
   },
+  slidersDock: {
+    title: 'スライダーの配置',
+    top: '上（横向き）',
+    bottom: '下（横向き）',
+    leftOuter: '左端',
+    leftBetween: '左：ツールバーとパネルの間',
+    leftInner: '左：パネルとキャンバスの間',
+    rightOuter: '右端',
+    rightBetween: '右：ツールバーとパネルの間',
+    rightInner: '右：パネルとキャンバスの間',
+  },
   simpleMode: {
     title: 'シンプルモード',
     enter: 'シンプルモード',

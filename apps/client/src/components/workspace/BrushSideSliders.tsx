@@ -1,9 +1,11 @@
-import React, { useRef, useSyncExternalStore } from 'react';
-import { Pin } from 'lucide-react';
+import React, { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { createPortal } from 'react-dom';
+import { GripVertical, Pin } from 'lucide-react';
 import { MAX_BRUSH_SIZE } from './toolCatalog';
 import { NumberBox } from './ToolOptionsBar';
 import { startDrag } from './DockSystem';
-import { SLIDERS_WIDTH_MAX, SLIDERS_WIDTH_MIN } from './dockStore';
+import { dockActions, SLIDERS_WIDTH_MAX, SLIDERS_WIDTH_MIN, type SlidersDock } from './dockStore';
+import { SLIDERS_DOCK_OPTIONS, slidersDockKey, useBrushSlidersDock } from './useBrushSlidersDock';
 import { useWheelStep } from '../../hooks/useWheelStep';
 import { useUiScale } from '../../theme/uiScale';
 import { useI18n } from '../../context/I18nContext';
@@ -22,12 +24,15 @@ interface SliderBookmarkMark {
   onJump: () => void;
 }
 
-interface VerticalSliderProps {
+type SliderOrientation = 'vertical' | 'horizontal';
+
+interface BrushSliderProps {
   label: string;
-  /** 0 (bottom) … 1 (top) */
+  orientation: SliderOrientation;
+  /** 0 (bottom or left) … 1 (top or right) */
   position: number;
   valueText: string;
-  /** The number above the track: tap it to type an exact value */
+  /** The number by the track: tap it to type an exact value */
   exact: { value: number; min: number; max: number; onCommit: (n: number) => void; wheelStep?: (value: number) => number };
   onChange: (position: number) => void;
   onDragChange?: (dragging: boolean) => void;
@@ -50,9 +55,10 @@ function useSliderBookmarks(kind: SliderBookmarkKind, value: number, toPosition:
   };
 }
 
-/** A tall slider made for pens and fingers: drag anywhere on the track, arrow keys or mouse wheel step it */
-const VerticalSlider: React.FC<VerticalSliderProps> = ({ label, position, valueText, exact, onChange, onDragChange, fill, wide, children, bookmark }) => {
+/** A slider made for pens and fingers: drag anywhere on the track, arrow keys or mouse wheel step it */
+const BrushSlider: React.FC<BrushSliderProps> = ({ label, orientation, position, valueText, exact, onChange, onDragChange, fill, wide, children, bookmark }) => {
   const { t } = useI18n();
+  const horizontal = orientation === 'horizontal';
   const wrapRef = useRef<HTMLDivElement>(null);
   const trackRef = useRef<HTMLDivElement>(null);
   useWheelStep(wrapRef, (steps) => {
@@ -62,12 +68,16 @@ const VerticalSlider: React.FC<VerticalSliderProps> = ({ label, position, valueT
   });
   const fromEvent = (e: React.PointerEvent) => {
     const r = trackRef.current!.getBoundingClientRect();
-    onChange(Math.max(0, Math.min(1, 1 - (e.clientY - r.top) / r.height)));
+    if (horizontal && r.width <= 0) return;
+    onChange(clamp(horizontal ? (e.clientX - r.left) / r.width : 1 - (e.clientY - r.top) / r.height));
   };
   const clamp = (v: number) => Math.max(0, Math.min(1, v));
   return (
-    <div ref={wrapRef} className="flex min-h-0 flex-1 flex-col items-center gap-1 px-1 py-1">
-      <NumberBox label={`${label}（輸入數值）`} value={exact.value} min={exact.min} max={exact.max} onCommit={exact.onCommit} width="!h-5 w-full max-w-[60px] !px-0.5 text-[10px]" />
+    <div ref={wrapRef} className={`flex min-h-0 flex-1 items-center gap-1 px-1 ${horizontal
+      ? 'min-w-0 [&>label]:h-full [&>label>input]:max-h-full'
+      : 'flex-col py-1'}`}>
+      <NumberBox label={`${label}（輸入數值）`} value={exact.value} min={exact.min} max={exact.max} onCommit={exact.onCommit}
+        width={`!h-5 !px-0.5 text-[10px] ${horizontal ? 'w-9' : 'w-full max-w-[60px]'}`} />
       {children}
       {bookmark && (
         <button
@@ -77,14 +87,16 @@ const VerticalSlider: React.FC<VerticalSliderProps> = ({ label, position, valueT
           aria-label={`${bookmark.pinned ? t.sliderBookmarks.unpin : t.sliderBookmarks.pin} ${label} ${valueText}`}
           title={bookmark.pinned ? t.sliderBookmarks.unpin : t.sliderBookmarks.pin}
           onClick={bookmark.onToggle}
-          className={`flex h-5 w-6 items-center justify-center rounded-md transition ${
+          className={`flex h-5 w-6 items-center justify-center rounded-md transition ${horizontal ? 'max-h-full shrink-0' : ''} ${
             bookmark.pinned ? 'bg-amber-300/20 text-amber-200 ring-1 ring-amber-300/60' : 'text-neutral-500 hover:bg-white/10 hover:text-neutral-200'
           }`}
         >
           <Pin className="h-3 w-3" />
         </button>
       )}
-      <div className="relative flex min-h-[60px] w-full flex-1 flex-col items-center">
+      <div className={`relative flex flex-1 ${horizontal
+        ? 'h-full max-h-8 min-w-0 items-end pb-1'
+        : 'min-h-[60px] w-full flex-col items-center'}`}>
       {bookmark?.marks.map((mark) => (
         <button
           key={mark.valueText}
@@ -94,10 +106,12 @@ const VerticalSlider: React.FC<VerticalSliderProps> = ({ label, position, valueT
           title={`${t.sliderBookmarks.jump} ${mark.valueText}`}
           onPointerDown={(e) => e.stopPropagation()}
           onClick={mark.onJump}
-          className="absolute left-1/2 z-10 flex h-3.5 w-[calc(100%-4px)] max-w-9 -translate-x-1/2 translate-y-1/2 items-center justify-center"
-          style={{ bottom: `${Math.max(3, Math.min(97, mark.position * 100))}%` }}
+          className={`absolute z-10 flex -translate-x-1/2 items-center justify-center ${horizontal
+            ? 'top-0 h-2.5 max-h-[40%] w-3'
+            : 'left-1/2 h-3.5 w-[calc(100%-4px)] max-w-9 translate-y-1/2'}`}
+          style={{ [horizontal ? 'left' : 'bottom']: `${Math.max(3, Math.min(97, mark.position * 100))}%` }}
         >
-          <span className="h-1 w-full rounded-full bg-amber-300 shadow ring-1 ring-black/40" />
+          <span className={`rounded-full bg-amber-300 shadow ring-1 ring-black/40 ${horizontal ? 'h-1.5 w-1' : 'h-1 w-full'}`} />
         </button>
       ))}
       <div
@@ -105,14 +119,16 @@ const VerticalSlider: React.FC<VerticalSliderProps> = ({ label, position, valueT
         role="slider"
         tabIndex={0}
         aria-label={label}
-        aria-orientation="vertical"
+        aria-orientation={orientation}
         aria-valuemin={0}
         aria-valuemax={100}
         aria-valuenow={Math.round(position * 100)}
         aria-valuetext={valueText}
         title={label}
         style={{ touchAction: 'none' }}
-        className={`relative min-h-[60px] flex-1 cursor-ns-resize rounded-full border border-neutral-700 bg-neutral-900 outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 ${wide ? 'w-7' : 'w-6'}`}
+        className={`relative rounded-full border border-neutral-700 bg-neutral-900 outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 ${horizontal
+          ? 'h-[45%] w-full cursor-ew-resize'
+          : `min-h-[60px] flex-1 cursor-ns-resize ${wide ? 'w-7' : 'w-6'}`}`}
         onPointerDown={(e) => {
           e.stopPropagation();
           try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* synthetic events */ }
@@ -123,7 +139,9 @@ const VerticalSlider: React.FC<VerticalSliderProps> = ({ label, position, valueT
         onPointerUp={(e) => { try { e.currentTarget.releasePointerCapture(e.pointerId); } catch { /* not captured */ } onDragChange?.(false); }}
         onPointerCancel={() => onDragChange?.(false)}
         onKeyDown={(e) => {
-          const step = e.key === 'ArrowUp' ? 0.02 : e.key === 'ArrowDown' ? -0.02 : e.key === 'PageUp' ? 0.1 : e.key === 'PageDown' ? -0.1 : 0;
+          const increase = e.key === 'ArrowUp' || (horizontal && e.key === 'ArrowRight');
+          const decrease = e.key === 'ArrowDown' || (horizontal && e.key === 'ArrowLeft');
+          const step = increase ? 0.02 : decrease ? -0.02 : e.key === 'PageUp' ? 0.1 : e.key === 'PageDown' ? -0.1 : 0;
           if (step) {
             e.preventDefault();
             onChange(clamp(position + step));
@@ -133,8 +151,12 @@ const VerticalSlider: React.FC<VerticalSliderProps> = ({ label, position, valueT
           }
         }}
       >
-        <div className="absolute inset-x-0 bottom-0 rounded-full" style={{ height: `${position * 100}%`, background: fill }} />
-        <div className="absolute left-1/2 h-3 w-[calc(100%+4px)] -translate-x-1/2 translate-y-1/2 rounded-full border border-white bg-neutral-200 shadow" style={{ bottom: `${position * 100}%` }} />
+        <div className={`absolute rounded-full ${horizontal ? 'inset-y-0 left-0' : 'inset-x-0 bottom-0'}`}
+          style={{ [horizontal ? 'width' : 'height']: `${position * 100}%`, background: fill }} />
+        <div className={`absolute -translate-x-1/2 rounded-full border border-white bg-neutral-200 shadow ${horizontal
+          ? 'top-1/2 h-[calc(100%+4px)] w-3 -translate-y-1/2'
+          : 'left-1/2 h-3 w-[calc(100%+4px)] translate-y-1/2'}`}
+          style={{ [horizontal ? 'left' : 'bottom']: `${position * 100}%` }} />
       </div>
       </div>
     </div>
@@ -187,8 +209,9 @@ interface BrushSideSlidersProps {
   color: string;
   /** While the size is dragged the canvas shows the real on-screen size */
   onSizeDrag: (dragging: boolean) => void;
+  orientation: SliderOrientation;
+  dock: SlidersDock;
   width?: number;
-  side?: 'left' | 'right';
   onResizeWidth?: (width: number) => void;
 }
 
@@ -241,54 +264,194 @@ export function MobileBrushSliders({ size, onSize, opacity, onOpacity, onSizeDra
   );
 }
 
-/** CSP-style strip at the far left: brush size on the top half, opacity on the bottom half */
-export const BrushSideSliders: React.FC<BrushSideSlidersProps> = ({ size, onSize, opacity, onOpacity, color, onSizeDrag, width, side = 'left', onResizeWidth }) => {
+function BrushSlidersGrip({ dock }: { dock: SlidersDock }) {
+  const { t } = useI18n();
+  const menuId = useId();
+  const [menuOpen, setMenuOpen] = useState(false);
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const gripRef = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const { preview, suppressClick, gripDrag } = useBrushSlidersDock();
+
+  useLayoutEffect(() => {
+    if (menuOpen) menuRef.current?.querySelector<HTMLButtonElement>('[aria-checked="true"]')?.focus();
+  }, [menuOpen]);
+
+  useEffect(() => {
+    const wrap = wrapRef.current;
+    if (!menuOpen || !wrap) return;
+    const doc = wrap.ownerDocument;
+    const closeOnOutsidePress = (e: PointerEvent) => {
+      if (!wrap.contains(e.target as Node)) setMenuOpen(false);
+    };
+    doc.addEventListener('pointerdown', closeOnOutsidePress, true);
+    return () => doc.removeEventListener('pointerdown', closeOnOutsidePress, true);
+  }, [menuOpen]);
+
+  const selectDock = (next: SlidersDock) => {
+    const root = gripRef.current?.closest<HTMLElement>('[data-dock-root]');
+    setMenuOpen(false);
+    dockActions.setSlidersDock(next);
+    if (root) {
+      root.ownerDocument.defaultView?.requestAnimationFrame(() =>
+        root.querySelector<HTMLButtonElement>('[data-testid="brush-sliders-grip"]')?.focus({ preventScroll: true }),
+      );
+    }
+  };
+
+  return (
+    <div ref={wrapRef}
+      className={`relative z-20 shrink-0 ${dock.edge === 'top' || dock.edge === 'bottom' ? 'self-center' : 'mx-auto'}`}
+      onBlur={(e) => {
+        if (menuOpen && !e.currentTarget.contains(e.relatedTarget)) setMenuOpen(false);
+      }}
+      onKeyDown={(e) => {
+        if (!menuOpen) {
+          if (e.target === gripRef.current && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+            e.preventDefault();
+            e.stopPropagation();
+            setMenuOpen(true);
+          }
+          return;
+        }
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          e.stopPropagation();
+          setMenuOpen(false);
+          gripRef.current?.focus();
+          return;
+        }
+        const items = Array.from(menuRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]') ?? []);
+        const index = items.findIndex((item) => item === e.target);
+        if (index < 0) return;
+        let next: number;
+        switch (e.key) {
+          case 'ArrowDown': next = (index + 1) % items.length; break;
+          case 'ArrowUp': next = (index + items.length - 1) % items.length; break;
+          case 'Home': next = 0; break;
+          case 'End': next = items.length - 1; break;
+          default: return;
+        }
+        e.preventDefault();
+        e.stopPropagation();
+        items[next]?.focus();
+      }}
+    >
+      <button ref={gripRef} type="button" data-testid="brush-sliders-grip"
+        aria-label={t.slidersDock.title} title={t.slidersDock.title}
+        aria-haspopup="menu" aria-expanded={menuOpen} aria-controls={menuOpen ? menuId : undefined}
+        className="flex h-4 w-6 touch-none cursor-grab items-center justify-center rounded text-neutral-400 hover:bg-white/10 hover:text-neutral-100 focus-visible:outline focus-visible:outline-indigo-400 active:cursor-grabbing"
+        {...gripDrag}
+        onPointerDown={menuOpen ? undefined : gripDrag.onPointerDown}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          if (!preview) setMenuOpen(true);
+        }}
+        onClick={(e) => {
+          const suppressed = e.detail !== 0 && suppressClick.current;
+          suppressClick.current = false;
+          if (!suppressed) setMenuOpen((open) => !open);
+        }}
+      >
+        <GripVertical aria-hidden="true" className="h-3.5 w-3.5" />
+      </button>
+      {menuOpen && (
+        <div ref={menuRef} id={menuId} role="menu" aria-label={t.slidersDock.title}
+          className={`atelier-popover absolute w-max max-w-[calc(100vw-1rem)] max-h-[60vh] overflow-auto rounded-lg border p-1 text-xs shadow-lg
+            ${dock.edge === 'right' ? 'right-0' : 'left-0'} ${dock.edge === 'bottom' ? 'bottom-full mb-1' : 'top-full mt-1'}`}>
+          {SLIDERS_DOCK_OPTIONS.map((option) => {
+            const selected = option.edge === dock.edge && option.slot === dock.slot;
+            return (
+              <button key={option.label} type="button" role="menuitemradio" tabIndex={-1} aria-checked={selected}
+                className={`block w-full rounded px-2 py-1 text-left outline-none hover:bg-indigo-500/20 focus:bg-indigo-500/20 ${selected ? 'font-semibold text-indigo-300' : ''}`}
+                onClick={() => selectDock(option)}
+              >
+                {t.slidersDock[option.label]}
+              </button>
+            );
+          })}
+        </div>
+      )}
+      {preview && createPortal(
+        <div aria-hidden="true" className="pointer-events-none fixed inset-0 z-[10000]">
+          {preview.targets.map((target) => {
+            const { left, top, right, bottom } = target.rect;
+            return <div key={slidersDockKey(target.dock)} data-sliders-drop={slidersDockKey(target.dock)}
+              className={`absolute rounded-full ${target === preview.nearest ? 'bg-blue-400' : 'bg-blue-400/50'}`}
+              style={{ left, top, width: right - left, height: bottom - top }} />;
+          })}
+        </div>,
+        preview.root.ownerDocument.body,
+      )}
+    </div>
+  );
+}
+
+/** Brush size and opacity in a docked strip. */
+export const BrushSideSliders: React.FC<BrushSideSlidersProps> = ({ size, onSize, opacity, onOpacity, color, onSizeDrag, orientation, dock, width, onResizeWidth }) => {
   const ui = useUiScale();
-  const actualWidth = width ?? Math.round(44 * ui);
-  const wide = actualWidth >= 68 * ui;
-  const dot = Math.max(2, Math.min(wide ? 26 : 22, Math.sqrt(size) * 2.2));
+  const horizontal = orientation === 'horizontal';
+  const actualThickness = width ?? Math.round(44 * ui);
+  const wide = actualThickness >= 68 * ui;
+  const dotLimit = Math.min(wide ? 26 : 22, horizontal ? actualThickness - 4 : Infinity);
+  const dot = Math.max(2, Math.min(dotLimit, Math.sqrt(size) * 2.2));
   const sizeBookmarks = useSliderBookmarks('size', size, sizeToPos, (v) => `${v}`, onSize);
   const opacityBookmarks = useSliderBookmarks('opacity', opacity, (v) => v, (v) => `${Math.round(v * 100)}%`, onOpacity);
   return (
     <div
-      className="atelier-chrome relative flex shrink-0 select-none flex-col border-r py-1"
-      style={{ width: actualWidth }}
+      className={`atelier-chrome relative flex shrink-0 select-none ${horizontal
+        ? `w-full min-w-0 items-stretch px-1 ${dock.edge === 'bottom' ? 'border-t' : 'border-b'}`
+        : `flex-col py-1 ${dock.edge === 'right' ? 'border-l' : 'border-r'}`}`}
+      style={horizontal ? { height: actualThickness } : { width: actualThickness }}
+      data-testid="brush-side-sliders"
+      data-orientation={orientation}
+      data-sliders-edge={dock.edge}
+      data-sliders-slot={dock.slot}
       role="group"
       aria-label="筆刷大小與不透明度"
     >
-      <VerticalSlider label="筆刷大小" position={sizeToPos(size)} valueText={`${size}`} onChange={(p) => onSize(posToSize(p))} onDragChange={onSizeDrag}
+      <BrushSlidersGrip dock={dock} />
+      <BrushSlider orientation={orientation} label="筆刷大小" position={sizeToPos(size)} valueText={`${size}`} onChange={(p) => onSize(posToSize(p))} onDragChange={onSizeDrag}
         wide={wide} bookmark={sizeBookmarks}
         exact={{ value: size, min: 1, max: MAX_BRUSH_SIZE, onCommit: onSize, wheelStep: (v) => (v >= 100 ? Math.max(5, Math.round(v * 0.08)) : v >= 20 ? 2 : 1) }}
-        fill="linear-gradient(to top, #4f46e5, #818cf8)">
-        <span className="flex h-6 w-6 items-center justify-center" aria-hidden="true">
+        fill={`linear-gradient(to ${horizontal ? 'right' : 'top'}, #4f46e5, #818cf8)`}>
+        <span className={`flex h-6 w-6 items-center justify-center ${horizontal ? 'max-h-full shrink-0' : ''}`} aria-hidden="true">
           <span className="rounded-full bg-neutral-100" style={{ width: dot, height: dot }} />
         </span>
-      </VerticalSlider>
-      <div className="mx-1.5 my-1 h-px bg-neutral-700" />
-      <VerticalSlider label="筆刷不透明度" position={opacity} valueText={`${Math.round(opacity * 100)}%`} onChange={(p) => onOpacity(Math.max(0.01, Math.round(p * 100) / 100))}
+      </BrushSlider>
+      <div className={`bg-neutral-700 ${horizontal ? 'mx-1 my-1.5 w-px shrink-0' : 'mx-1.5 my-1 h-px'}`} />
+      <BrushSlider orientation={orientation} label="筆刷不透明度" position={opacity} valueText={`${Math.round(opacity * 100)}%`} onChange={(p) => onOpacity(Math.max(0.01, Math.round(p * 100) / 100))}
         wide={wide} bookmark={opacityBookmarks}
         exact={{ value: Math.round(opacity * 100), min: 1, max: 100, onCommit: (n) => onOpacity(n / 100), wheelStep: () => 2 }}
-        fill={`linear-gradient(to top, transparent, ${color})`}>
-        <span className="h-5 w-5 rounded-full border border-neutral-600" aria-hidden="true"
-          style={{ background: `linear-gradient(${color}, ${color}), repeating-conic-gradient(#555 0% 25%, #888 0% 50%) 0 0/6px 6px`, opacity: Math.max(0.15, opacity) }} />
-      </VerticalSlider>
+        fill={`linear-gradient(to ${horizontal ? 'right' : 'top'}, transparent, ${color})`}>
+        <span className={`w-5 rounded-full border border-neutral-600 ${horizontal ? 'aspect-square shrink-0' : 'h-5'}`} aria-hidden="true"
+          style={{
+            width: horizontal ? Math.min(20, actualThickness - 4) : undefined,
+            background: `linear-gradient(${color}, ${color}), repeating-conic-gradient(#555 0% 25%, #888 0% 50%) 0 0/6px 6px`,
+            opacity: Math.max(0.15, opacity),
+          }} />
+      </BrushSlider>
       {onResizeWidth && (
         <div
           role="separator"
-          aria-orientation="vertical"
-          aria-label="調整筆刷滑桿寬度"
+          aria-orientation={orientation}
+          aria-label={horizontal ? '調整筆刷滑桿高度' : '調整筆刷滑桿寬度'}
           style={{ touchAction: 'none' }}
-          className={`group absolute inset-y-0 z-10 w-2 cursor-col-resize ${side === 'right' ? '-left-1' : '-right-1'}`}
+          className={`group absolute z-10 ${horizontal
+            ? `inset-x-0 h-2 cursor-row-resize ${dock.edge === 'bottom' ? '-top-1' : '-bottom-1'}`
+            : `inset-y-0 w-2 cursor-col-resize ${dock.edge === 'right' ? '-left-1' : '-right-1'}`}`}
           onDoubleClick={() => onResizeWidth(Math.round(44 * ui))}
           onPointerDown={(e) => {
-            const start = actualWidth;
-            startDrag(e, (dx) => {
-              const raw = start + (side === 'right' ? -dx : dx);
+            const start = actualThickness;
+            startDrag(e, (dx, dy) => {
+              const delta = horizontal ? dy : dx;
+              const raw = start + (dock.edge === 'right' || dock.edge === 'bottom' ? -delta : delta);
               onResizeWidth(Math.max(SLIDERS_WIDTH_MIN * ui, Math.min(SLIDERS_WIDTH_MAX * ui, raw)));
             });
           }}
         >
-          <div className="mx-auto h-full w-0.5 bg-indigo-500/0 transition group-hover:bg-indigo-500/60" />
+          <div className={`bg-indigo-500/0 transition group-hover:bg-indigo-500/60 ${horizontal ? 'mt-[3px] h-0.5 w-full' : 'mx-auto h-full w-0.5'}`} />
         </div>
       )}
     </div>

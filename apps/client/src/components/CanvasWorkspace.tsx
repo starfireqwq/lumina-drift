@@ -180,7 +180,7 @@ import { dialogPopoutWindow } from './workspace/panelPopout';
 import { PanelWindowPortal } from './workspace/PanelWindowPortal';
 import {
   dockActions, PANEL_TITLES, subscribeWorkspaceApplied, TIMELINE_WORKSPACE_IDS, useDockLayout, useFloatsAllowed,
-  usePhoneLayout, useTouchTabletLayout,
+  usePhoneLayout, useTouchTabletLayout, type SlidersDock, type SlidersSlot,
 } from './workspace/dockStore';
 import { getPanelDisplayTitle, renderPanelIcon } from './workspace/panelIcons';
 import { ColorDropOverlay, SimpleModePill, TouchSideIsland, TouchToolIsland } from './workspace/TouchCanvasChrome';
@@ -8616,6 +8616,19 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     </OverlayPresence>
   );
 
+  const showDesktopDocks = !canvasFullscreen && !isTouchCanvasMode;
+  const railSide = railRight ? 'right' : 'left';
+  const slidersDock = dockLayout.slidersDock;
+  const renderSlidersSlot = (edge: SlidersDock['edge'], slot: SlidersSlot = 'outer') => showDesktopDocks && (
+    <div className="flex shrink-0" data-sliders-anchor={`${edge}:${slot}`}>
+      {slidersDock.edge === edge && slidersDock.slot === slot && (
+        <BrushSideSliders size={sizeValue} onSize={setSizeValue} opacity={brushProps.opacity} onOpacity={(opacity) => handleBrushPropsChange({ opacity })}
+          color={brushProps.color} onSizeDrag={setSizeDragging} width={dockLayout.slidersWidth} dock={slidersDock}
+          orientation={edge === 'top' || edge === 'bottom' ? 'horizontal' : 'vertical'} onResizeWidth={dockActions.setSlidersWidth} />
+      )}
+    </div>
+  );
+
   return (
     <div ref={workspaceRef} className="atelier-workspace relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden select-none">
       {permissionWarning && (
@@ -8636,15 +8649,14 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       )}
       {!canvasFullscreen && !simpleModeActive && renderToolOptions()}
       <div className="flex min-h-0 min-w-0 flex-1" data-dock-root="">
-        {/* The size / opacity strip and the tool rail sit on the left, or on the right for left-handed painters */}
-        {!canvasFullscreen && !isTouchCanvasMode && (
-        <div data-workspace-entry={railRight ? 'right-tools' : 'left-tools'}
-          className={`flex min-h-0 shrink-0 ${railRight ? 'order-last flex-row-reverse [&>[role=group]]:border-l [&>[role=group]]:border-r-0' : ''}`}>
-          <BrushSideSliders size={sizeValue} onSize={setSizeValue} opacity={brushProps.opacity} onOpacity={(opacity) => handleBrushPropsChange({ opacity })}
-            color={brushProps.color} onSizeDrag={setSizeDragging} width={dockLayout.slidersWidth} side={railRight ? 'right' : 'left'} onResizeWidth={dockActions.setSlidersWidth} />
+        {/* The tool rail sits on the left, or on the right for left-handed painters */}
+        {showDesktopDocks && (
+        <div data-workspace-entry={`${railSide}-tools`}
+          className={`flex min-h-0 shrink-0 ${railRight ? 'order-last flex-row-reverse' : ''}`}>
+            {renderSlidersSlot(railSide)}
             <ToolRail
               orientation="vertical"
-              side={railRight ? 'right' : 'left'}
+              side={railSide}
               width={dockLayout.toolRailWidth}
               onResizeWidth={dockActions.setToolRailWidth}
               currentTool={currentTool}
@@ -8660,11 +8672,16 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
               activePluginToolKey={activePluginTool?.key ?? null}
               onSelectPluginTool={selectPluginTool}
             />
+            {renderSlidersSlot(railSide, 'betweenRailAndDock')}
         </div>
         )}
-        {!canvasFullscreen && !isTouchCanvasMode && <DockColumn side="left" panels={panelDefs} />}
+        {railRight && renderSlidersSlot('left')}
+        {railRight && renderSlidersSlot('left', 'betweenRailAndDock')}
+        {showDesktopDocks && <DockColumn side="left" panels={panelDefs} />}
+        {renderSlidersSlot('left', 'inner')}
 
         <div className="flex min-h-0 min-w-0 flex-1 flex-col" data-dock-center="">
+          {renderSlidersSlot('top')}
           {/* isolate: overlays inside the canvas (transform preview, rulers, mesh) can never stack above the docks */}
           <div className="relative isolate flex min-h-0 min-w-0 flex-1 overflow-hidden"
             onDragOver={(e) => {
@@ -9622,10 +9639,14 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
               )}
             </ViewportConsumer>
           )}
-          {!canvasFullscreen && !isTouchCanvasMode && <DockRow panels={panelDefs} />}
+          {renderSlidersSlot('bottom')}
+          {showDesktopDocks && <DockRow panels={panelDefs} />}
         </div>
 
-        {!canvasFullscreen && !isTouchCanvasMode && <DockColumn side="right" panels={panelDefs} />}
+        {renderSlidersSlot('right', 'inner')}
+        {showDesktopDocks && <DockColumn side="right" panels={panelDefs} />}
+        {!railRight && renderSlidersSlot('right', 'betweenRailAndDock')}
+        {!railRight && renderSlidersSlot('right')}
       </div>
 
       {/* Floating windows: phones & non-desktop touch tablets use frosted slide-out drawers; desktops float */}

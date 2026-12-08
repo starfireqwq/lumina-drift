@@ -2970,6 +2970,17 @@ export const zhTW: Translations = {
     unpin: '取消釘選',
     jump: '跳到',
   },
+  slidersDock: {
+    title: '滑桿停靠位置',
+    top: '上方（橫條）',
+    bottom: '下方（橫條）',
+    leftOuter: '左側最外',
+    leftBetween: '左側工具列與面板之間',
+    leftInner: '左側面板與畫布之間',
+    rightOuter: '右側最外',
+    rightBetween: '右側工具列與面板之間',
+    rightInner: '右側面板與畫布之間',
+  },
   simpleMode: {
     title: '純粹模式',
     enter: '純粹模式',

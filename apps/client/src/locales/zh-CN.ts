@@ -2970,6 +2970,17 @@ export const zhCN: Translations = {
     unpin: '取消钉选',
     jump: '跳到',
   },
+  slidersDock: {
+    title: '滑块停靠位置',
+    top: '上方（横条）',
+    bottom: '下方（横条）',
+    leftOuter: '左侧最外',
+    leftBetween: '左侧工具栏与面板之间',
+    leftInner: '左侧面板与画布之间',
+    rightOuter: '右侧最外',
+    rightBetween: '右侧工具栏与面板之间',
+    rightInner: '右侧面板与画布之间',
+  },
   simpleMode: {
     title: '纯粹模式',
     enter: '纯粹模式',
