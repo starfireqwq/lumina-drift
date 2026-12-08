@@ -131,10 +131,10 @@
 > **現況基準**：[CanvasWorkspace.tsx](../apps/client/src/components/CanvasWorkspace.tsx)（11,253 行）與 [LayerManager.ts](../apps/client/src/engine/LayerManager.ts)（6,445 行）承載過多跨職責邏輯；本階段以零行為回歸為前提進行高內聚拆解，並完成全平台回歸與 `v1.6.2` 正式發布。
 
 #### 任務清單
-- [ ] **4.1 `CanvasWorkspace.tsx` 與 `LayerManager.ts` 漸進式模組抽離與 Re-render 檢核**
+- [x] **4.1 `CanvasWorkspace.tsx` 與 `LayerManager.ts` 漸進式模組抽離與 Re-render 檢核**
   - 自 `CanvasWorkspace.tsx` 抽離獨立職責模組至 `apps/client/src/components/workspace/`（如外部檔案拖放與剪貼簿貼上協調、指令列與快捷鍵派發橋接、匯入轉換摘要彈窗狀態），目標將 `CanvasWorkspace.tsx` 行數減少 ≥ 15% 且維持完整型別安全。
   - 自 `LayerManager.ts` 抽離獨立服務模組（如批次快照／瓦片序列化輔助與圖層狀態查詢輔助），並檢核繪圖 `pointermove` 熱路徑不觸發無關 React 元件重繪。
-- [ ] **4.2 隔離式 Electron 端對端煙霧測試（`v162-interop-command-electron-smoke.check.cjs`）**
+- [x] **4.2 隔離式 Electron 端對端煙霧測試（`v162-interop-command-electron-smoke.check.cjs`）**
   - 嚴格遵守 `AGENTS.md` 第 5 條隔離環境（獨立 `APPDATA`、`LOCALAPPDATA`、`--user-data-dir`、`PORT=0`），端對端驗證：
     1. `.svg` 向量匯入 → 向量編輯 → `.svg` 匯出回讀
     2. `.ora` 雙向讀寫與 `.procreate` 合成樣本匯入與四語系摘要顯示
@@ -194,3 +194,10 @@
   - **3.3 驗證結果（`c3035bd`）**：
     - 新增 `command-palette.test.mts`（13 項）與 `batch-auto-action.test.mts`（16 項），並同步擴充 `phase7-auto-actions-ui.checks.ts` 驗證全部 19 種步驟與 17 種錯誤碼。
     - 本地全量驗收通過：`pnpm -r build`、`tsc -p tsconfig.electron.json --noEmit`、全倉客戶端單元測試（63 檔 533/533 通過，0 失敗）、`i18n-coverage.check.ts`（四語系 3,953 鍵 100% 對齊）、`ui-logic.check.ts` 與 `pnpm --filter @atelier/server test` 全數通過。
+- **2026-12-08（Phase 4.1／4.2 完成：`5fa5872`、`3a16ef3`、`b0f43f7`；4.3 發布待使用者確認）**：
+  - **4.1（`5fa5872`、`3a16ef3`）**：
+    - `CanvasWorkspace.tsx` 由 11,887 行降至 9,912 行（−16.6%），零行為回歸抽出 `workspace/` 下 8 個 hook：`useWorkspacePluginBridge`、`useCommandPaletteBridge`、`useWorkspaceAutoActions`、`useLayerClipboard`、`useCanvasImageDropTarget`、`useWorkspaceTextLayers`、`useWorkspaceAlign`、`useTimelineClipOps`；後宣告依賴一律以 getter／ref 於事件處理期間取值，避免 render 期 TDZ。
+    - `LayerManager.ts` 由 6,445 行降至 6,035 行，抽出 `engine/layerManager/` 的 `tilePixelCodec`、`blendFilters`、`cssColor`、`layerStateQueries`、`snapshotTiles`，公開 API 不變。
+    - 新增零成本重繪探針 [renderProbe.ts](../apps/client/src/components/workspace/renderProbe.ts)（`window.__atelierRenderProbe` 啟用才計數）。實測發現資訊面板在每次 `pointermove` 整面重繪，改由 `InfoCursorValue` 子元件以 selector 訂閱游標文字；畫一筆 60 次 `pointermove` 期間 `CanvasWorkspace`／`LayerPanel`／`ToolOptionsBar`／`InfoPanel`／`ToolRail` 重繪皆為 0 次，僅游標座標格更新。
+  - **4.2（`b0f43f7`）**：新增 [v162-interop-command-electron-smoke.check.cjs](../apps/client/scripts/v162-interop-command-electron-smoke.check.cjs)（獨立 `APPDATA`／`LOCALAPPDATA`／`--user-data-dir`、`PORT=0`、封鎖 3000），`svg`／`ora`／`procreate`（四語系摘要）／`palette`（`Ctrl+K` 搜尋執行與 `Esc`）／`batch`（進度鎖定與摘要）／`probe` 六段全數通過，0 console errors、0 page errors。
+  - **驗證結果**：`pnpm -r build`、`pnpm --filter @atelier/client build:electron`、全倉客戶端單元測試（64 檔 539/539）、`i18n-coverage.check.ts`、`ui-logic.check.ts`（含新 Phase 4 檢查）與 `pnpm --filter @atelier/server test` 全數通過。
