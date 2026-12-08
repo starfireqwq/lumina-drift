@@ -141,7 +141,7 @@
     3. `Ctrl+K` 全域指令列開啟、搜尋、執行濾鏡／動作與 `Esc` 關閉
     4. 自動動作批次套用（含進度鎖定與摘要）
     5. 驗證全程 `0 console errors, 0 page errors`。
-- [ ] **4.3 四語系 100% 覆蓋、全平台建置與 `v1.6.2` 正式發布**
+- [x] **4.3 四語系 100% 覆蓋、全平台建置與 `v1.6.2` 正式發布**
   - 通過 GitHub Actions `CI`、全倉客戶端單元測試、`i18n-coverage.check.ts`、`ui-logic.check.ts`、`pnpm -r build`、`pnpm --filter @atelier/client build:electron` 與 `pnpm --filter @atelier/server test`。
   - 更新 `docs/CHANGELOG.md`、四語系 `docs/RELEASE-NOTES-v1.6.2.md`、四語系 README 與各 `package.json` 版本號至 `1.6.2`，建置並發布全平台資產（Windows Setup/Portable、macOS arm64/x64、Linux AppImage/deb、Android APK、Web ZIP）與 GitHub Pages。
 
@@ -201,3 +201,10 @@
     - 新增零成本重繪探針 [renderProbe.ts](../apps/client/src/components/workspace/renderProbe.ts)（`window.__atelierRenderProbe` 啟用才計數）。實測發現資訊面板在每次 `pointermove` 整面重繪，改由 `InfoCursorValue` 子元件以 selector 訂閱游標文字；畫一筆 60 次 `pointermove` 期間 `CanvasWorkspace`／`LayerPanel`／`ToolOptionsBar`／`InfoPanel`／`ToolRail` 重繪皆為 0 次，僅游標座標格更新。
   - **4.2（`b0f43f7`）**：新增 [v162-interop-command-electron-smoke.check.cjs](../apps/client/scripts/v162-interop-command-electron-smoke.check.cjs)（獨立 `APPDATA`／`LOCALAPPDATA`／`--user-data-dir`、`PORT=0`、封鎖 3000），`svg`／`ora`／`procreate`（四語系摘要）／`palette`（`Ctrl+K` 搜尋執行與 `Esc`）／`batch`（進度鎖定與摘要）／`probe` 六段全數通過，0 console errors、0 page errors。
   - **驗證結果**：`pnpm -r build`、`pnpm --filter @atelier/client build:electron`、全倉客戶端單元測試（64 檔 539/539）、`i18n-coverage.check.ts`、`ui-logic.check.ts`（含新 Phase 4 檢查）與 `pnpm --filter @atelier/server test` 全數通過。
+- **2026-12-08（Phase 4.3 完成：`v1.6.2` 正式發布）**：
+  - **發布前追加（使用者要求一起進版）**：
+    - **桌面版新版本主動通知（`547f071`）**：執行期間每 6 小時與回焦逾時重查 GitHub Releases；視窗在背景時由主程序跳出系統通知（點擊還原視窗、同版本只通知一次、只接受 `https://github.com/` 連結，Windows 設定 AppUserModelID）；依 preload 提供的 `arch`／`portable`／`linuxPackage` 挑選 Windows 免安裝版、macOS 架構與 Linux AppImage／`.deb` 下載檔。隔離 Electron 實測：最小化時通知送出並記錄版本、前景時只顯示橫幅、非 GitHub 網址被拒。
+    - **筆刷清單預覽收尖（`54d3d24`）**：新增 [brushPreviewProfile.ts](../apps/client/src/engine/brushPreviewProfile.ts)，引擎預覽與清單縮圖共用模擬筆壓（兩端歸零）、筆壓曲線、最小尺寸、尺寸動態與入出筆收尖；隔離 Electron 量測「側落勾線筆」頭／中／尾寬 1／7／1 px。
+  - **升版（`db4c5af`）**：版本號 11 處升至 `1.6.2`，更新 `docs/CHANGELOG.md`、四語系 [RELEASE-NOTES-v1.6.2.md](./RELEASE-NOTES-v1.6.2.md) 與四語系 README；另新增 [v1.5.0 → v1.6.2 更新總整理](./CHANGELOG-v1.5.0-to-v1.6.2.md)。
+  - **驗證**：`pnpm -r build`、`build:electron`、全倉客戶端單元測試 66 檔 550/550、`i18n-coverage.check.ts`（四語系 3,954 鍵）、`ui-logic.check.ts`、`pnpm --filter @atelier/server test`、`v162-interop-command-electron-smoke` 六段全過（0 console errors、0 page errors）；`CI` Run `48073761801` 綠燈。
+  - **GitHub Release（Latest）**：[Lumina Drift Paint 1.6.2](https://github.com/starfireqwq/lumina-drift/releases/tag/v1.6.2)（`publishedAt: 2026-12-08T14:05:03Z`），8/8 資產上傳完成：Windows Setup／Portable、macOS arm64／x64 `.pkg`、Linux AppImage／`.deb`（`macOS packages` Run `48074733449`、`Linux packages` Run `48074733294`）、Android APK、Web ZIP；GitHub Pages 由 `Deploy Static Web Portal` Run `48077261559` 部署。
