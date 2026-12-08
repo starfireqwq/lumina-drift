@@ -6,10 +6,13 @@ const hasDiagnosticFlag = (cliFlag: string, envKey: string) =>
 if (process.platform === 'win32') {
   // Multi-monitor mixed-Hz / DPI Windows setups suffer periodic UI and window-drag stalls from native HWND occlusion walks.
   app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion');
-  // Opt-in A/B diagnostic overrides for hardware-specific DWM/GPU isolation without affecting default builds.
-  if (hasDiagnosticFlag('--atelier-no-dcomp', 'ATELIER_NO_DCOMP')) {
+  // The DirectComposition swap chain paces frames to the primary display's vsync. On a window that sits on a
+  // slower secondary monitor (e.g. 200 Hz primary, 60 Hz secondary) the extra frames queue up and strokes trail
+  // the pen by ~100 ms. A plain DXGI swap chain follows the window's own monitor. `--atelier-dcomp` restores it.
+  if (!hasDiagnosticFlag('--atelier-dcomp', 'ATELIER_DCOMP')) {
     app.commandLine.appendSwitch('disable-direct-composition');
   }
+  // Opt-in A/B diagnostic overrides for hardware-specific DWM/GPU isolation without affecting default builds.
   if (hasDiagnosticFlag('--atelier-no-dcomp-overlays', 'ATELIER_NO_DCOMP_OVERLAYS')) {
     app.commandLine.appendSwitch('disable-direct-composition-video-overlays');
   }
