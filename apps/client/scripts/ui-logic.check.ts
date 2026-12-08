@@ -6807,6 +6807,7 @@ import { runV15Phase3BrushV3Checks } from './v15-phase3-brush-v3.checks';
 import { runV15Phase4EffectsSelectionChecks } from './v15-phase4-effects-selection.checks';
 import { runV15Phase5CollabV2Checks } from './v15-phase5-collab-v2.checks';
 import { runV15Phase6ProPerfChecks } from './v15-phase6-pro-perf.checks';
+import { runV162Phase4WorkspaceExtractChecks } from './v162-phase4-workspace-extract.checks';
 
 {
   assert.deepEqual(Object.keys(ADJUSTMENT_KIND_ICONS), ADJUSTMENT_KINDS);
@@ -6869,6 +6870,9 @@ console.log('v1.5 Phase 5 collab 2.0 (follow camera, grid slots, room swatches &
 
 await runV15Phase6ProPerfChecks();
 console.log('v1.5 Phase 6 pro production & performance (audio waveform/mix, CMYK TIFF/PSD + TAC, 4K-8K tile LRU) checks passed');
+
+runV162Phase4WorkspaceExtractChecks();
+console.log('v1.6.2 Phase 4 workspace extraction (render probe) checks passed');
 
 // Lumina Glow low-saturation white-light verification
 for (const mode of ['rainbow', 'mono', 'dual'] as const) {
