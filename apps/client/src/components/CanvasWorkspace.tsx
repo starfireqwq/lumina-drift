@@ -3,23 +3,10 @@ import React, { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo
 import { createPortal } from 'react-dom';
 import type { PluginAction, PluginManifestModern } from '../plugins/pluginApi';
 import type { PluginV2Result } from '../plugins/pluginRpc';
-import {
-  PluginCanvasTransaction,
-  type PluginBrushPatch,
-  type PluginBrushState,
-  type PluginCanvasHostAdapter,
-  type PluginTimelineBridge,
-} from '../plugins/pluginCanvasBridge';
-import { createSelectionEngineBridge } from '../plugins/pluginSelectionBridge';
+import { PluginCanvasTransaction } from '../plugins/pluginCanvasBridge';
 import type { ColorRangeSourceBuffer, ColorRangeSourceMode } from './ColorRangeDialog';
 import { getPluginLabels } from '../plugins/pluginLabels';
 import { getPlugins, subscribePlugins } from '../plugins/pluginStore';
-import {
-  createPluginV3RpcHandler,
-  executeMcpCanvasTool,
-  getDesktopPluginV3,
-  killAllPluginV3Bridges,
-} from '../plugins/pluginV3Client';
 import {
   buildInitialToolOptions,
   collectEnabledPluginTools,
@@ -78,20 +65,16 @@ import {
   type LayerRulerMeta,
   type PaletteColorDisplayMode,
   resolveEffectivePaletteColor,
-  LayerTextMeta,
   tileToRgba,
   type TransformKeyframe,
   rasterizeLassoMask,
   OpBroadcastPacket,
   PreviewDabPacket,
   ScopedUndoOp,
-  TileCoord,
   TileData,
   TilePatchPacket,
   ToolType,
   CanvasUnit,
-  CelMark,
-  TimelineLabel,
   clampDpi,
   computeGroupedAscendingNonMaskIds,
   filterTopLevelSelectedLayers,
@@ -101,7 +84,6 @@ import {
   ADJUSTMENT_KINDS,
   createDefaultAdjustment,
   normalizeAdjustment,
-  normalizeTextMeta,
   toneHistogram,
   type AdjustmentKind,
   type LayerAdjustment,
@@ -112,12 +94,7 @@ import {
   type ViewportCameraState,
 } from '@atelier/shared';
 import { adjustmentParamsKey, buildAdjustmentEditUndo, nextAdjustmentLayerName } from './workspace/adjustmentEditing';
-import { createAutoActionHost, type AutoActionHostDeps } from './workspace/autoActionHost';
-import { autoActionRecorder, AutoActionStepError, BUILTIN_AUTO_ACTIONS, playAutoAction, type AutoAction, type AutoActionErrorCode, type AutoActionParams, type AutoActionPlayResult } from '../engine/ActionRecorder';
-import type { BatchAutoActionModalProps } from './BatchAutoActionModal';
-import type { BatchLayerTarget } from '../engine/batchAutoActionRunner';
-import { compositeLayers } from '../engine/layerComposite';
-import { LayerHierarchy } from '../engine/layerHierarchy';
+import { autoActionRecorder, AutoActionStepError, type AutoActionErrorCode } from '../engine/ActionRecorder';
 import { useAuth } from '../context/AuthContext';
 import { useSocket } from '../context/SocketContext';
 import { useI18n } from '../context/I18nContext';
@@ -151,6 +128,15 @@ import {
 } from './workspace/workspaceRuntimeStore';
 import { canvasBusyLock, type CanvasBusyHandle } from '../services/canvasBusyLock';
 import { useWorkspaceBusyLockGuard } from './workspace/useWorkspaceBusyLockGuard';
+import { useWorkspacePluginBridge } from './workspace/useWorkspacePluginBridge';
+import { useCommandPaletteBridge, type CanvasCommandPaletteBridge } from './workspace/useCommandPaletteBridge';
+import { useWorkspaceAutoActions } from './workspace/useWorkspaceAutoActions';
+import { useLayerClipboard } from './workspace/useLayerClipboard';
+import { useCanvasImageDropTarget } from './workspace/useCanvasImageDropTarget';
+import { useWorkspaceTextLayers } from './workspace/useWorkspaceTextLayers';
+import { useWorkspaceAlign, useWorkspaceAlignTargets } from './workspace/useWorkspaceAlign';
+import { useTimelineClipOps } from './workspace/useTimelineClipOps';
+import { noteRender } from './workspace/renderProbe';
 import { createWorkspaceKeyboardHandlers } from './workspace/useWorkspaceKeyboardShortcuts';
 import {
   useWorkspaceClipboardImagePaste,
@@ -158,9 +144,8 @@ import {
   useWorkspaceProjectAccessBridge,
 } from './workspace/useWorkspaceProjectBridge';
 import { OfflineSessionStore, type StorageQuotaWarning } from '../services/offlineStore';
-import { ClipboardStore, type CopiedLayer, type LayerClipboard } from '../services/clipboardStore';
+import { ClipboardStore } from '../services/clipboardStore';
 import { recordUsedColor } from '../services/colorHistoryStore';
-import { getImportedFonts, subscribeFontLibrary } from '../services/fontLibrary';
 import { SelectionEngine } from '../engine/SelectionEngine';
 import { WebGLFilterEngine } from '../engine/WebGLFilterEngine';
 import { ShortcutManager } from '../engine/ShortcutManager';
@@ -194,7 +179,7 @@ import { DockColumn, DockRow, FloatingPanels, MobilePanelSheet, type MobilePanel
 import { dialogPopoutWindow } from './workspace/panelPopout';
 import { PanelWindowPortal } from './workspace/PanelWindowPortal';
 import {
-  dockActions, PanelId, PANEL_TITLES, subscribeWorkspaceApplied, TIMELINE_WORKSPACE_IDS, useDockLayout, useFloatsAllowed,
+  dockActions, PANEL_TITLES, subscribeWorkspaceApplied, TIMELINE_WORKSPACE_IDS, useDockLayout, useFloatsAllowed,
   usePhoneLayout, useTouchTabletLayout,
 } from './workspace/dockStore';
 import { getPanelDisplayTitle, renderPanelIcon } from './workspace/panelIcons';
@@ -229,11 +214,7 @@ import { useTransformTool } from './workspace/tools/useTransformTool';
 import { readContent, useLayerAlign } from './workspace/tools/useLayerAlign';
 import { SelectionAdvancedPopover } from './workspace/SelectionAdvancedPopover';
 import type { SnapRect } from '../utils/transformSnap';
-import {
-  alignTargetsBlocker, resolveAlignTargets, selectionFrame, summarizeGuides,
-  type AlignBasis, type AlignX, type AlignY, type DistributeMode,
-} from '../utils/layerAlign';
-import type { AlignUiOptions } from './LayerAlignWindow';
+import { selectionFrame } from '../utils/layerAlign';
 import { useCanvasPointer } from './workspace/tools/useCanvasPointer';
 import { findContentBounds } from '../utils/pixelBounds';
 import { VectorEditResult } from '../engine/VectorEngine';
@@ -283,7 +264,6 @@ import {
   createEmptyStoryboard,
   isPaperTextureVisible,
   normalizeStoryboardDocument,
-  planApplyStoryboardToTimeline,
   type StoryboardDocument,
 } from '@atelier/shared';
 import { StoryboardStore } from '../services/storyboardStore';
@@ -291,7 +271,7 @@ import { getEffectivePaperColor, readLayerColorPreferences, resolveInheritedCelC
 import { getUserColor } from '../utils/userColors';
 import {
   AnimationEngine, AnimationTrack, animationDisplay, BLANK_CEL_NAME, celEntriesOf, celInsertAt, celLayerOf, celOfLayer, entryIndexAt, entryStart, exportSegments, findAdjacentKeyframe, frameSignature, isAnimationFolder, MAX_HOLD, MAX_TIMELINE_FRAMES, movedByKeyframes,
-  normalizeTimelineLabels, placeEntries, planBatchMoveTrackClips, planMergeTrackClips, planMoveTrackClip, planRepeatCels, planSequentialCelRenames, planSplitTrackClip, planTrimTrackClip, trackLength, upsertTransformKeyframe,
+  normalizeTimelineLabels, placeEntries, planSequentialCelRenames, trackLength, upsertTransformKeyframe,
   drawingStops, FLIP_SCRUB_SPAN, FLIP_SCRUB_STEP_PX, onionNeighbour, scrubStopIndex,
   type LightTableDisplayItem,
 } from '../engine/AnimationEngine';
@@ -324,7 +304,6 @@ import {
   subscribeAudioAssets,
   type AudioAssetSummary,
 } from '../engine/AudioTrackEngine';
-import { DEFAULT_TEXT, renderText, textBounds } from '../engine/textLayer';
 import { nextGroupName } from '../utils/canvasName';
 import type {
   AnimationCelExportItem,
@@ -342,7 +321,6 @@ import {
   evaluateCameraFrame,
   type FilterValues,
   findCameraLayer,
-  getCanvasRoleCapabilities,
   GradientPresetName,
   GradientStop,
   isAudioLayer,
@@ -360,7 +338,6 @@ import { VectorEngine } from '../engine/VectorEngine';
 import { SoftProofController } from '../engine/color/SoftProofController';
 import { filterDraftFactor, filterFitsLayer, filterLabel, filterPointParam, getFilter, type FilterJob } from '../utils/filterRegistry';
 import { collectGroupTransformLayers } from './workspace/tools/groupTransform';
-import { canP2PDeleteLayer, canP2PUpdateLayer, resolveP2PLayerAcl } from '../engine/p2p/p2pLayerAcl';
 import { filterPoint } from '../utils/filterPoint';
 import { FilterWorkerClient } from '../engine/filterWorkerClient';
 import { PluginFilterWorkerClient } from '../plugins/pluginFilterClient';
@@ -469,14 +446,6 @@ const ORIGINAL_POSITION_TOOLS: ReadonlySet<ToolType> = new Set<ToolType>([
   'shape', 'shape_rect', 'shape_ellipse', 'shape_line', 'shape_arrow', 'magic_wand', 'lasso', 'select_rect', 'select_ellipse', 'select_polygon', 'select_brush', 'select_eraser',
   'text', 'vector_pen', 'vector_eraser', 'vector_reshape', 'vector_width', 'vector_bezier', 'vector_edit',
 ]);
-const KEEP_CLIPBOARD_KEY = 'atelier_keep_layer_clipboard';
-const keepsLayerClipboard = () => {
-  try {
-    return localStorage.getItem(KEEP_CLIPBOARD_KEY) === '1';
-  } catch {
-    return false;
-  }
-};
 
 export interface CanvasProjectAccess {
   canvasId: string;
@@ -510,62 +479,7 @@ export interface CanvasPluginAccess {
   clearPluginTool(): void;
 }
 
-export interface CanvasCommandPaletteBridge {
-  getBatchLayerTargets: () => { targets: BatchLayerTarget[]; selectedIds: string[] };
-  runBatchLayers: NonNullable<BatchAutoActionModalProps['onRunLayerBatch']>;
-  getState: () => {
-    hasActiveLayer: boolean;
-    canEditActiveLayer: boolean;
-    canManageLayers: boolean;
-    hasSelection: boolean;
-    isBusy: boolean;
-  };
-  getAvailability: () => {
-    canUndo: boolean;
-    canRedo: boolean;
-    canDuplicateLayer: boolean;
-    canMergeLayerDown: boolean;
-    canDeleteLayer: boolean;
-    canRenameLayer: boolean;
-    canGroupLayers: boolean;
-    canToggleLayerLock: boolean;
-    canToggleLayerVisibility: boolean;
-    canResizeCanvas: boolean;
-    canFilterCurrentLayer: boolean;
-    canFilterNewLayer: boolean;
-    canLiquify: boolean;
-    canMeshWarp: boolean;
-    filterPanelOpen: boolean;
-    alignPanelOpen: boolean;
-    isTouchLayout: boolean;
-    mobilePanel: MobilePanelDef['id'] | null;
-  };
-  undo: () => void;
-  redo: () => void;
-  flipHorizontalView: () => void;
-  fitToScreen: () => void;
-  zoomIn: () => void;
-  zoomOut: () => void;
-  addRasterLayer: () => void;
-  addVectorLayer: () => void;
-  duplicateLayer: () => void;
-  mergeLayerDown: () => void;
-  deleteLayer: () => void;
-  renameLayer: () => void;
-  groupSelectedLayers: () => void;
-  toggleLayerVisibility: () => void;
-  toggleLayerLock: () => void;
-  invertSelection: () => void;
-  deselect: () => void;
-  copyMerged: () => void;
-  toggleQuickMask: () => void;
-  toggleTimeline: () => void;
-  toggleColorStudio: () => void;
-  toggleRulersGuides: () => void;
-  togglePanel: (id: PanelId) => void;
-  openFilter: (filterId: string) => void;
-  createAdjustment: (kind: AdjustmentKind) => void;
-}
+export type { CanvasCommandPaletteBridge } from './workspace/useCommandPaletteBridge';
 
 interface CanvasWorkspaceProps {
   canvas: CanvasModel | null;
@@ -656,6 +570,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   onOpenAuth,
   onThumbnailsChange,
 }) => {
+  noteRender('CanvasWorkspace');
   const { isGuest, user } = useAuth();
 
   const {
@@ -6464,11 +6379,6 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       return false;
     }
   });
-  // Cels copied on the timeline (Ctrl+C), with where they sat relative to the first one
-  const animClipboardRef = useRef<{
-    folderId: string;
-    cels: Array<{ id: string; ref?: string; blank?: boolean; isGroup: boolean; offset: number; hold: number }>;
-  } | null>(null);
   const toggleAnimRipple = () => {
     setAnimRipple((on) => {
       try { localStorage.setItem('atelier_anim_ripple', on ? '0' : '1'); } catch { /* not remembered */ }
@@ -6655,167 +6565,24 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     onUpdateLayerProps?.(layer.id, { meta: { ...layer.meta, cel: { ...layer.meta?.cel, hold } } });
   };
   const setAnimationHold = (hold: number) => setEntryHold(currentAnimEntry().entry?.id, hold);
-  const holdOfLayer = (l: LayerModel) => Math.max(1, Math.min(MAX_HOLD, Math.round(Number(l.meta?.cel?.hold) || 1)));
   /** Layers just created through onCreateLayer reach layersRef a render later */
   const waitForLayerModels = async (ids: string[]) => {
     for (let i = 0; i < 80 && !ids.every((id) => layersRef.current.some((l) => l.id === id)); i++) await new Promise((r) => setTimeout(r, 50));
   };
-  /**
-   * Sends a Krita-style placement (placeEntries) of a track: the order of its cels and the holds
-   * that put them on their frames. `joining` cels come from another track and join the folder
-   * first; `alsoHolds` are hold changes elsewhere (the track they left). Returns false, changing
-   * nothing, when another painter's cel would have to change.
-   */
-  const commitAnimationPlacement = (
-    folderId: string,
-    placed: Array<{ id: string; hold: number }>,
-    joining: LayerModel[] = [],
-    alsoHolds: Array<{ id: string; hold: number }> = []
-  ): boolean => {
-    const ls = layersRef.current;
-    const before = celEntriesOf(ls, folderId);
-    const changes = [...placed, ...alsoHolds].filter((p) => {
-      const l = entryLayer(p.id);
-      return !l || holdOfLayer(l) !== p.hold;
-    });
-    if (changes.some((p) => !entryLayer(p.id) || !canManageLayer(entryLayer(p.id)!))) {
-      warn('這樣放會改到其他畫師的格的停留格數，請換個位置。', 3000);
-      return false;
-    }
-    const holdMeta = (l: LayerModel, hold: number) => ({ ...l.meta, cel: { ...l.meta?.cel, hold } });
-    const changed = new Map(changes.map((c) => [c.id, c.hold]));
-    const joiningIds = new Set(joining.map((l) => l.id));
-    // The server keeps a folder's content right below it: cels join the folder before the new order is sent
-    const joined = Promise.all(joining.map((l) => onUpdateLayerProps?.(l.id, {
-      parentId: folderId,
-      ...(changed.has(l.id) ? { meta: holdMeta(l, changed.get(l.id)!) } : {}),
-    })));
-    const order = placed.map((p) => p.id);
-    if (joining.length || order.join() !== before.map((e) => e.id).join()) {
-      const ascending = [...ls].sort((a, b) => a.sortOrder - b.sortOrder).map((l) => l.id);
-      const placing = new Set(order);
-      const rest = ascending.filter((id) => !placing.has(id));
-      // Where the track's cels sit now (an empty folder: right below the folder)
-      const lowest = Math.min(...before.map((e) => ascending.indexOf(e.id)).filter((i) => i >= 0));
-      const pos = Math.max(0, Number.isFinite(lowest) ? ascending.slice(0, lowest).filter((id) => !placing.has(id)).length : rest.indexOf(folderId));
-      rest.splice(pos, 0, ...order);
-      void joined.then(() => onReorderLayer?.(order[0], (pos + 1) * 10, rest));
-    }
-    for (const c of changes) {
-      if (joiningIds.has(c.id)) continue;
-      const l = entryLayer(c.id)!;
-      onUpdateLayerProps?.(l.id, { meta: holdMeta(l, c.hold) });
-    }
-    return true;
-  };
-  /** Drag and drop on the timeline: the cels move `delta` frames (into another track too); every other cel keeps its frames */
-  const placeAnimationEntries = (entryIds: string[], folderId: string, delta: number) => {
-    if (canvasBusyLock.isLocked()) return;
-    const ls = layersRef.current;
-    const moving = entryIds.map((id) => entryLayer(id)).filter((l): l is LayerModel => Boolean(l?.parentId));
-    const target = ls.find((l) => l.id === folderId);
-    if (!moving.length || !target) return;
-    if (moving.some((l) => !canManageLayer(l))) return warn('選取的格裡有其他畫師的，不能移動。');
-    const fromId = moving[0].parentId!;
-    if (moving.some((l) => l.parentId !== fromId)) return;
-    const crossing = fromId !== folderId;
-    if (crossing) {
-      if (!canAddCel(target)) return warn('那個動畫資料夾沒有共用，不能把格移過去。');
-      for (const l of moving) {
-        // A reuse only points inside its own folder
-        if (l.meta?.cel?.ref && !entryIds.includes(l.meta.cel.ref)) return warn('重複格只能在同一軌裡移動（或和它重複的那張一起移）。');
-        if (celEntriesOf(ls, fromId).some((e) => e.ref === l.id && !entryIds.includes(e.id))) return warn('有一張在原本那一軌被重複使用中，請先刪掉那些重複格（或一起選取）再移到別軌。');
-      }
-    }
-    const from = celEntriesOf(ls, fromId);
-    const startOf = new Map(from.map((e, i) => [e.id, entryStart(from, i)]));
-    const ids = new Set(moving.map((l) => l.id));
-    const starts = new Map(moving.map((l) => [l.id, Math.max(0, (startOf.get(l.id) ?? 0) + delta)]));
-    let ok: boolean;
-    if (!crossing) {
-      ok = commitAnimationPlacement(folderId, placeEntries(from, starts));
-    } else {
-      // The track they leave keeps its other cels on their frames (the drawing before a gap holds on)
-      const left = from.filter((e) => !ids.has(e.id));
-      const leftPlaced = placeEntries(left, new Map(left.map((e) => [e.id, startOf.get(e.id)!])));
-      const added = from.filter((e) => ids.has(e.id)).map((e) => ({ id: e.id, hold: e.hold }));
-      ok = commitAnimationPlacement(folderId, placeEntries(celEntriesOf(ls, folderId), starts, added), moving, leftPlaced);
-    }
-    if (!ok) return;
-    const first = moving[0];
-    onSelectLayer?.(celLayerOf(from.find((e) => e.id === first.id)) ?? first.id);
-  };
-  /** Ctrl+C on the timeline: the cels, and where they sat relative to the first one */
-  const copyAnimationEntries = (folderId: string, entryIds: string[]) => {
-    const entries = celEntriesOf(layersRef.current, folderId);
-    const picked = entries.map((e, i) => ({ e, start: entryStart(entries, i) })).filter(({ e }) => entryIds.includes(e.id));
-    if (!picked.length) return;
-    animClipboardRef.current = {
-      folderId,
-      cels: picked.map(({ e, start }) => ({ id: e.id, ref: e.ref, blank: e.blank, isGroup: e.isGroup, offset: start - picked[0].start, hold: e.hold })),
-    };
-    warn(`已複製 ${picked.length} 格`, 1500);
-  };
-  /** Ctrl+V on the timeline: new copies of the copied cels, the first on `frame` (a repeat stays a repeat of the same drawing) */
-  const pasteAnimationEntries = async (folderId: string, frame: number) => {
-    const clip = animClipboardRef.current;
-    const folder = layersRef.current.find((l) => l.id === folderId);
-    const lm = layerManagerRef.current;
-    const te = tileEngineRef.current;
-    if (!clip) return warn('先在時間軸選格子按 Ctrl+C', 2000);
-    if (!onCreateLayer || !folder || !lm || !te) return;
-    if (!canAddCel(folder)) return warn('這個動畫資料夾沒有共用，只有建立者能加格。');
-    const existing = celEntriesOf(layersRef.current, folderId);
-    const usedNames = new Set(existing.map((e) => e.label));
-    let n = existing.filter((e) => e.ref === undefined).length + 1;
-    const nextName = () => {
-      while (usedNames.has(String(n))) n++;
-      usedNames.add(String(n));
-      return String(n);
-    };
-    const made: Array<{ id: string; start: number; hold: number }> = [];
-    let skipped = 0;
-    for (const c of clip.cels) {
-      const after = celEntriesOf(layersRef.current, folderId).at(-1)?.id ?? folderId; // the placement below sorts them out
-      if (c.blank) {
-        // A blank frame pastes as a blank frame, into any track
-        const layer = await createLayerWithUndo(BLANK_CEL_NAME, 'normal', 'group', after, folderId, { meta: { cel: { ref: '', hold: c.hold } }, select: false });
-        if (layer) made.push({ id: layer.id, start: frame + c.offset, hold: c.hold });
-        continue;
-      }
-      if (c.ref !== undefined) {
-        const target = c.ref ? layersRef.current.find((l) => l.id === c.ref) : undefined;
-        if (clip.folderId !== folderId || !target) {
-          skipped++;
-          continue;
-        }
-        const layer = await createLayerWithUndo(`↻ ${target.name}`, 'normal', 'group', after, folderId, { meta: { cel: { ref: c.ref, hold: c.hold } }, select: false });
-        if (layer) made.push({ id: layer.id, start: frame + c.offset, hold: c.hold });
-        continue;
-      }
-      const src = layersRef.current.find((l) => l.id === c.id);
-      if (!src || c.isGroup) {
-        skipped++;
-        continue;
-      }
-      const coords = lm.occupiedTiles(src.id) ?? te.getAllTileCoords();
-      const tiles = coords.length ? await tilesAsync(lm, src.id, coords) : [];
-      const layer = await onCreateLayer(nextName(), src.blendMode, 'raster', after, folderId, { meta: { cel: { hold: c.hold } }, select: false });
-      const item = layer && (await waitForLayerItem(layer.id));
-      if (!layer || !item) continue;
-      if (tiles.length) lm.applyTiles(layer.id, tiles);
-      recordLayerCreation(layer, tiles);
-      commitTilePatch(layer.id, tiles, false, '動畫：貼上影格');
-      made.push({ id: layer.id, start: frame + c.offset, hold: c.hold });
-    }
-    if (skipped) warn(`影格資料夾，以及貼到別軌的重複格不能貼上：略過 ${skipped} 格`, 3000);
-    if (!made.length) return;
-    await waitForLayerModels(made.map((m) => m.id));
-    const madeIds = new Set(made.map((m) => m.id));
-    const others = celEntriesOf(layersRef.current, folderId).filter((e) => !madeIds.has(e.id));
-    commitAnimationPlacement(folderId, placeEntries(others, new Map(made.map((m) => [m.id, m.start])), made));
-    onSelectLayer?.(made[0].id);
-  };
+  const {
+    commitAnimationPlacement, placeAnimationEntries, copyAnimationEntries, pasteAnimationEntries,
+    moveAnimationTrackClip, batchMoveAnimationTrackClips, trimAnimationTrackClip,
+    captureCanvasForStoryboard, applyStoryboardToTimeline, splitAnimationTrackClip, mergeAnimationTrackClips,
+    updateAnimationCelMeta, setAnimationLabels, repeatAnimationEntries,
+  } = useTimelineClipOps({
+    canvas, layersRef, layerManagerRef, tileEngineRef, animEngineRef, animFolder, animTimelineLength, t, warn,
+    canAddCel, entryLayer, buildNewCelMeta, mirrorPersonalCelColor, createLayerWithUndo, deleteLayerWithUndo,
+    recordLayerCreation, waitForLayerItem, waitForLayerModels, commitTilePatch, setIsAnimationTimelineOpen,
+    onCreateLayer, onReorderLayer, onSelectLayer, onUpdateLayerProps,
+    // Timeline handlers read these callbacks after the workspace has rendered.
+    get canManageLayer() { return canManageLayer; },
+    get stampImportedImage() { return stampImportedImage; },
+  });
   const deleteAnimationFrame = async () => {
     const { index, entry } = currentAnimEntry();
     const layer = entryLayer(entry?.id);
@@ -6862,343 +6629,6 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   };
   const setAnimationFps = (fps: number) => {
     if (animFolder && canManageLayer(animFolder)) onUpdateLayerProps?.(animFolder.id, { meta: { ...animFolder.meta, animation: { ...animFolder.meta?.animation, fps } } });
-  };
-  /** Move an entire animation folder clip (or the whole unsplit animation folder) horizontally on the timeline */
-  const moveAnimationTrackClip = (folderId: string, clipIndex: number, delta: number) => {
-    if (canvasBusyLock.isLocked()) return;
-    const ls = layersRef.current;
-    const entries = celEntriesOf(ls, folderId);
-    const plan = planMoveTrackClip(entries, clipIndex, delta);
-    if (!plan) return;
-    for (const u of plan.updates) {
-      const layer = ls.find((l) => l.id === u.entryId);
-      if (!layer || !canManageLayer(layer)) {
-        return warn('這個片段包含其他畫師的影格，無法整體移動。');
-      }
-    }
-    for (const u of plan.updates) {
-      const layer = ls.find((l) => l.id === u.entryId);
-      if (!layer) continue;
-      const nextCel: NonNullable<LayerMeta['cel']> = { ...layer.meta?.cel };
-      if (u.gapBefore > 0) nextCel.gapBefore = u.gapBefore;
-      else delete nextCel.gapBefore;
-      if (u.ensureClipBreak) nextCel.clipBreak = true;
-      const nextMeta: LayerMeta = { ...layer.meta };
-      if (Object.keys(nextCel).length > 0) nextMeta.cel = nextCel;
-      else delete nextMeta.cel;
-      onUpdateLayerProps?.(layer.id, { meta: nextMeta });
-    }
-  };
-  /** Batch-shift multiple selected clips on the same animation track */
-  const batchMoveAnimationTrackClips = (folderId: string, clipIndices: number[], delta: number) => {
-    if (canvasBusyLock.isLocked()) return;
-    const ls = layersRef.current;
-    const entries = celEntriesOf(ls, folderId);
-    const plan = planBatchMoveTrackClips(entries, clipIndices, delta);
-    if (!plan) return;
-    for (const u of plan.updates) {
-      const layer = ls.find((l) => l.id === u.entryId);
-      if (!layer || !canManageLayer(layer)) {
-        return warn('這個片段包含其他畫師的影格，無法整體移動。');
-      }
-    }
-    for (const u of plan.updates) {
-      const layer = ls.find((l) => l.id === u.entryId);
-      if (!layer) continue;
-      const nextCel: NonNullable<LayerMeta['cel']> = { ...layer.meta?.cel };
-      if (u.gapBefore > 0) nextCel.gapBefore = u.gapBefore;
-      else delete nextCel.gapBefore;
-      if (u.ensureClipBreak) nextCel.clipBreak = true;
-      const nextMeta: LayerMeta = { ...layer.meta };
-      if (Object.keys(nextCel).length > 0) nextMeta.cel = nextCel;
-      else delete nextMeta.cel;
-      onUpdateLayerProps?.(layer.id, { meta: nextMeta });
-    }
-  };
-  /** Non-destructively trim the start or end edge of a track clip */
-  const trimAnimationTrackClip = (folderId: string, clipIndex: number, edge: 'start' | 'end', delta: number) => {
-    if (canvasBusyLock.isLocked()) return;
-    const ls = layersRef.current;
-    const entries = celEntriesOf(ls, folderId);
-    const plan = planTrimTrackClip(entries, clipIndex, edge, delta);
-    if (!plan) return;
-    for (const u of plan.entryUpdates) {
-      const layer = ls.find((l) => l.id === u.entryId);
-      if (!layer || !canManageLayer(layer)) {
-        return warn('這個片段包含其他畫師的影格，無法修剪片段。');
-      }
-    }
-    for (const u of plan.entryUpdates) {
-      const layer = ls.find((l) => l.id === u.entryId);
-      if (!layer) continue;
-      const nextCel: NonNullable<LayerMeta['cel']> = { ...layer.meta?.cel };
-      if (u.hold !== undefined) nextCel.hold = u.hold;
-      if (u.gapBefore !== undefined) {
-        if (u.gapBefore > 0) nextCel.gapBefore = u.gapBefore;
-        else delete nextCel.gapBefore;
-      }
-      if (u.ensureClipBreak) nextCel.clipBreak = true;
-      const nextMeta: LayerMeta = { ...layer.meta };
-      if (Object.keys(nextCel).length > 0) nextMeta.cel = nextCel;
-      else delete nextMeta.cel;
-      onUpdateLayerProps?.(layer.id, { meta: nextMeta });
-    }
-  };
-  /** Capture a 480px PNG preview of the current canvas for a storyboard cut thumbnail */
-  const captureCanvasForStoryboard = useCallback(async (): Promise<string | null> => {
-    const lm = layerManagerRef.current;
-    if (!lm) return null;
-    try {
-      return await lm.getCanvasThumbnailAsync(480, { mimeType: 'image/png' });
-    } catch {
-      return null;
-    }
-  }, []);
-  /** One-click apply Storyboard cuts to Timeline (Shot Markers + Animation Folder clips + optional rough sketches) */
-  const applyStoryboardToTimeline = async (
-    doc: StoryboardDocument,
-    opts: { importSketches: boolean; replaceMarkers: boolean },
-  ) => {
-    if (!canvas || !onCreateLayer || doc.cuts.length === 0 || canvasBusyLock.isLocked()) return;
-    const plan = planApplyStoryboardToTimeline(doc);
-    const busy = canvasBusyLock.acquire({
-      reason: 'image-import',
-      messageKey: 'imageImport',
-      progress: 5,
-      detail: `0/${plan.clips.length}`,
-      timeoutMs: 30_000,
-    });
-    try {
-      const folderMeta: LayerMeta = {
-        animation: {
-          fps: plan.fps,
-          length: plan.totalFrames,
-          ...(opts.replaceMarkers ? { labels: plan.labels } : {}),
-        },
-      };
-      const folder = await onCreateLayer(
-        `${t.storyboard.openPanel} (${plan.clips.length})`,
-        'normal',
-        'group',
-        null,
-        null,
-        { meta: folderMeta, select: false },
-      );
-      if (!folder) return;
-
-      let prevId: string | null = folder.id;
-      const stampedJobs: Promise<unknown>[] = [];
-      for (let i = 0; i < plan.clips.length; i++) {
-        const clip = plan.clips[i];
-        busy.update({
-          progress: Math.round(((i + 0.4) / plan.clips.length) * 90) + 5,
-          detail: `${clip.cutNumber} (${i + 1}/${plan.clips.length})`,
-        });
-        const celMeta: LayerMeta = {
-          cel: {
-            hold: clip.durationFrames,
-            ...(i > 0 ? { clipBreak: true } : {}),
-            ...(clip.note ? { note: clip.note } : {}),
-          },
-          ...(clip.colorTag ? { paletteColor: clip.colorTag } : {}),
-        };
-        const created = await onCreateLayer(
-          clip.cutNumber,
-          'normal',
-          'raster',
-          prevId,
-          folder.id,
-          { meta: celMeta, select: i === 0 },
-        );
-        if (!created) continue;
-        prevId = created.id;
-
-        if (opts.importSketches && clip.thumbnailDataUrl) {
-          const item = await waitForLayerItem(created.id);
-          if (item && layerManagerRef.current) {
-            const img = await new Promise<HTMLImageElement | null>((resolve) => {
-              const el = new Image();
-              el.onload = () => resolve(el);
-              el.onerror = () => resolve(null);
-              el.src = clip.thumbnailDataUrl!;
-            });
-            if (img && img.naturalWidth > 0 && img.naturalHeight > 0) {
-              const scale = Math.min(canvas.width / img.naturalWidth, canvas.height / img.naturalHeight);
-              const drawW = Math.max(1, Math.round(img.naturalWidth * scale));
-              const drawH = Math.max(1, Math.round(img.naturalHeight * scale));
-              const off = document.createElement('canvas');
-              off.width = drawW;
-              off.height = drawH;
-              const ctx = off.getContext('2d');
-              if (ctx) {
-                ctx.drawImage(img, 0, 0, drawW, drawH);
-                const x = Math.max(0, Math.round((canvas.width - drawW) / 2));
-                const y = Math.max(0, Math.round((canvas.height - drawH) / 2));
-                stampedJobs.push(stampImportedImage(created, off, x, y));
-              }
-            }
-          }
-        }
-      }
-      if (stampedJobs.length > 0) {
-        await Promise.allSettled(stampedJobs);
-      }
-      setIsAnimationTimelineOpen(true);
-      animEngineRef.current?.setFps(plan.fps);
-      animEngineRef.current?.goTo(0);
-    } finally {
-      busy.release();
-    }
-  };
-  /** Split a track clip at `frame` (CSP-style "Split Clip") */
-  const splitAnimationTrackClip = async (folderId: string, frame: number) => {
-    const ls = layersRef.current;
-    const folder = ls.find((l) => l.id === folderId);
-    if (!folder) return;
-    const entries = celEntriesOf(ls, folderId);
-    const plan = planSplitTrackClip(entries, frame);
-    if (!plan) return;
-    const targetLayer = ls.find((l) => l.id === plan.entryId);
-    if (!targetLayer || !canManageLayer(targetLayer)) {
-      return warn('這一格是其他畫師的，無法分割片段。');
-    }
-    if (plan.kind === 'mark_break') {
-      const nextCel: NonNullable<LayerMeta['cel']> = { ...targetLayer.meta?.cel, clipBreak: true };
-      onUpdateLayerProps?.(targetLayer.id, { meta: { ...targetLayer.meta, cel: nextCel } });
-      return;
-    }
-    if (!onCreateLayer || !canAddCel(folder)) {
-      return warn('這個動畫資料夾沒有共用，只有建立者能分割片段。');
-    }
-    const leftCel: NonNullable<LayerMeta['cel']> = { ...targetLayer.meta?.cel, hold: plan.keepHold };
-    onUpdateLayerProps?.(targetLayer.id, { meta: { ...targetLayer.meta, cel: leftCel } });
-    const rightMeta = buildNewCelMeta(folder, targetLayer, {
-      ref: plan.refTargetId,
-      hold: plan.rightHold,
-      clipBreak: true,
-    });
-    const created = await createLayerWithUndo(plan.refName, 'normal', 'group', plan.insertAfterId, folderId, {
-      meta: rightMeta,
-      select: false,
-    });
-    if (created) mirrorPersonalCelColor([created.id], folder, targetLayer);
-  };
-  /** Merge a split clip with the preceding clip on the same track */
-  const mergeAnimationTrackClips = (folderId: string, rightClipIndex: number) => {
-    const ls = layersRef.current;
-    const entries = celEntriesOf(ls, folderId);
-    const plan = planMergeTrackClips(entries, rightClipIndex);
-    if (!plan) return;
-    const rightLayer = ls.find((l) => l.id === plan.rightFirstEntryId);
-    const prevLayer = plan.absorbIntoPrevEntryId ? ls.find((l) => l.id === plan.absorbIntoPrevEntryId) : undefined;
-    if (!rightLayer || !canManageLayer(rightLayer) || (prevLayer && !canManageLayer(prevLayer))) {
-      return warn('這個片段包含其他畫師的影格，無法組合片段。');
-    }
-    if (prevLayer && plan.newPrevHold !== undefined) {
-      const prevCel: NonNullable<LayerMeta['cel']> = { ...prevLayer.meta?.cel, hold: plan.newPrevHold };
-      onUpdateLayerProps?.(prevLayer.id, { meta: { ...prevLayer.meta, cel: prevCel } });
-    }
-    if (plan.removeRightEntryId) {
-      void deleteLayerWithUndo(plan.removeRightEntryId);
-      return;
-    }
-    const nextCel: NonNullable<LayerMeta['cel']> = { ...rightLayer.meta?.cel };
-    delete nextCel.clipBreak;
-    delete nextCel.gapBefore;
-    const nextMeta: LayerMeta = { ...rightLayer.meta };
-    if (Object.keys(nextCel).length > 0) nextMeta.cel = nextCel;
-    else delete nextMeta.cel;
-    onUpdateLayerProps?.(rightLayer.id, { meta: nextMeta });
-  };
-  /** Update key/inbetween mark (○/●) or memo note on a single cel */
-  const updateAnimationCelMeta = (entryId: string, patch: { mark?: CelMark | null; note?: string | null }) => {
-    const layer = layersRef.current.find((l) => l.id === entryId);
-    if (!layer) return;
-    if (!canManageLayer(layer)) return warn('這一格是其他畫師的，只有他能編輯記號或備註。');
-    const cel: NonNullable<LayerMeta['cel']> = { ...layer.meta?.cel };
-    if (patch.mark !== undefined) {
-      if (patch.mark === 'key' || patch.mark === 'inbetween') cel.mark = patch.mark;
-      else delete cel.mark;
-    }
-    if (patch.note !== undefined) {
-      const cleaned = typeof patch.note === 'string' ? patch.note.trim().slice(0, 120) : '';
-      if (cleaned) cel.note = cleaned;
-      else delete cel.note;
-    }
-    const nextMeta: LayerMeta = { ...layer.meta };
-    if (Object.keys(cel).length > 0) nextMeta.cel = cel;
-    else delete nextMeta.cel;
-    onUpdateLayerProps?.(layer.id, { meta: nextMeta });
-  };
-  /** Save timeline frame labels on the active animation folder */
-  const setAnimationLabels = (labels: TimelineLabel[]) => {
-    if (!animFolder || !canManageLayer(animFolder)) return;
-    const cleaned = normalizeTimelineLabels(labels);
-    const animation: NonNullable<LayerMeta['animation']> = { fps: 12, ...animFolder.meta?.animation };
-    if (cleaned.length > 0) animation.labels = cleaned;
-    else delete animation.labels;
-    onUpdateLayerProps?.(animFolder.id, { meta: { ...animFolder.meta, animation } });
-  };
-  /**
-   * Repeat a selected run of cels using ref entries (single grouped undo step).
-   * Rejects the entire batch without creating anything if it would touch or shift another painter's cel.
-   */
-  const repeatAnimationEntries = async (
-    folderId: string,
-    entryIds: string[],
-    opts: { mode: 'count' | 'toEnd'; count: number },
-  ): Promise<boolean> => {
-    const folder = layersRef.current.find((l) => l.id === folderId);
-    if (!onCreateLayer || !folder) return false;
-    if (!canAddCel(folder)) {
-      warn('這個動畫資料夾沒有共用，只有建立者能加格。');
-      return false;
-    }
-    const entries = celEntriesOf(layersRef.current, folderId);
-    const pickedSet = new Set(entryIds);
-    const pickedIndices: number[] = [];
-    entries.forEach((e, i) => { if (pickedSet.has(e.id)) pickedIndices.push(i); });
-    if (pickedIndices.length === 0) return false;
-
-    const lastPickedIdx = pickedIndices[pickedIndices.length - 1];
-    const touchedIds = new Set<string>([
-      ...pickedIndices.map((i) => entries[i].id),
-      ...entries.slice(lastPickedIdx + 1).map((e) => e.id),
-    ]);
-    for (const id of touchedIds) {
-      const l = entryLayer(id);
-      if (!l || !canManageLayer(l)) {
-        warn('重複指定會動到其他畫師的格，已取消整批操作。', 3200);
-        return false;
-      }
-    }
-
-    const plan = planRepeatCels(entries, pickedIndices.map((i) => entries[i].id), {
-      mode: opts.mode,
-      count: opts.count,
-      targetEndFrame: animTimelineLength,
-    });
-    if (plan.items.length === 0) return false;
-
-    const groupId = `anim_repeat_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-    let afterId = entries[lastPickedIdx].id;
-    const createdIds: string[] = [];
-    for (const item of plan.items) {
-      const celMeta: NonNullable<LayerMeta['cel']> = {
-        ref: item.ref,
-        ...(item.hold > 1 ? { hold: item.hold } : {}),
-      };
-      const created = await onCreateLayer(item.name, 'normal', 'group', afterId, folderId, {
-        meta: { cel: celMeta },
-        select: false,
-      });
-      if (!created) break;
-      afterId = created.id;
-      createdIds.push(created.id);
-      recordLayerCreation(created, [], { groupId, desc: '動畫：重複指定' });
-    }
-    if (createdIds.length > 0) await waitForLayerModels(createdIds);
-    return createdIds.length > 0;
   };
   /** Rename cels (1, 2, 3...) in timeline appearance order; skips other painters' cels with a notice */
   const renameAnimationCelsInOrder = (folderId: string) => {
@@ -7938,217 +7368,20 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     onSelectLayer?.(group.id);
   };
 
-  // ---------- Layer copy / paste (kept for this browser tab, so it also pastes into another canvas) ----------
-  /** 複製圖層: pixels, properties, mask, text / vector source, and a group's whole content */
-  const snapshotCopiedLayers = async (ids: string[]): Promise<LayerClipboard | null> => {
-    const ls = layersRef.current;
-    const lm = layerManagerRef.current;
-    const te = tileEngineRef.current;
-    if (!lm || !te || !canvas) return null;
-    // Every layer's tiles are read without stalling (queued now: they hold the pixels as of this moment)
-    const snap = async (l: LayerModel): Promise<CopiedLayer> => {
-      const ls = layersRef.current;
-      const base = await snapshotLayerContent(l);
-      const children = l.layerType === 'group' ? await Promise.all(ls.filter((c) => c.parentId === l.id && c.layerType !== 'mask').sort((a, b) => a.sortOrder - b.sortOrder).map(snap)) : [];
-      return { ...base, children };
-    };
-    const picked = ls.filter((l) => ids.includes(l.id) && l.layerType !== 'mask');
-    // A picked group brings its children: do not copy them twice
-    const roots = picked.filter((l) => !picked.some((p) => p.id === l.parentId)).sort((a, b) => a.sortOrder - b.sortOrder);
-    if (!roots.length) return null;
-    return { items: await Promise.all(roots.map(snap)), width: canvas.width, height: canvas.height };
-  };
-  const pendingCopyRef = useRef<Promise<LayerClipboard | null> | null>(null);
-  const [keepLayerClipboard, setKeepLayerClipboard] = useState(keepsLayerClipboard);
-  const [hasLayerClipboard, setHasLayerClipboard] = useState(() => ClipboardStore.hasLayerClipboard());
-  const [hasPersistedClipboard, setHasPersistedClipboard] = useState(false);
-  const clipboardRevision = useRef(0);
-  useEffect(() => {
-    if (!keepLayerClipboard) return;
-    let active = true;
-    const revision = clipboardRevision.current;
-    void (async () => {
-      let persisted = await ClipboardStore.hasPersistedLayerClipboard();
-      if (!active || revision !== clipboardRevision.current) return;
-      if (!persisted) {
-        await ClipboardStore.loadLayerClipboard(true);
-        persisted = await ClipboardStore.hasPersistedLayerClipboard();
-      }
-      if (active && revision === clipboardRevision.current) {
-        setHasLayerClipboard(ClipboardStore.hasLayerClipboard());
-        setHasPersistedClipboard(persisted);
-      }
-    })();
-    return () => { active = false; };
-  }, [keepLayerClipboard]);
-
-  const updateLayerClipboard = (clip: LayerClipboard | null, keep: boolean, announceCopy = false) => {
-    const revision = ++clipboardRevision.current;
-    setHasLayerClipboard(Boolean(clip));
-    setHasPersistedClipboard(false);
-    void ClipboardStore.saveLayerClipboard(clip, keep).then(({ persisted, quotaExceeded }) => {
-      if (revision !== clipboardRevision.current) return;
-      setHasPersistedClipboard(persisted);
-      if (quotaExceeded) warn(t.alerts.clipboardQuotaWarning, 4500);
-      else if (announceCopy && clip) {
-        const message = persisted ? t.alerts.layersCopiedPersisted : t.alerts.layersCopied;
-        warn(message.replace('{count}', String(clip.items.length)), 2500);
-      }
-    });
-  };
-  const copyLayers = (ids: string[]) => {
-    const work = snapshotCopiedLayers(ids).then((clip) => {
-      if (clip && pendingCopyRef.current === work) updateLayerClipboard(clip, keepsLayerClipboard(), true);
-      return clip;
-    }).catch((err) => {
-      console.warn('[layers] Could not copy layers:', err);
-      warn(t.alerts.operationFailed);
-      return null;
-    }).finally(() => {
-      if (pendingCopyRef.current === work) pendingCopyRef.current = null;
-    });
-    pendingCopyRef.current = work;
-    return work;
-  };
-  const toggleKeepLayerClipboard = async () => {
-    const next = !keepLayerClipboard;
-    try {
-      localStorage.setItem(KEEP_CLIPBOARD_KEY, next ? '1' : '0');
-    } catch {
-      return warn(t.alerts.operationFailed);
-    }
-    setKeepLayerClipboard(next);
-    const revision = ++clipboardRevision.current;
-    const clip = await ClipboardStore.loadLayerClipboard(false);
-    if (revision === clipboardRevision.current) updateLayerClipboard(clip, next);
-  };
-  /** 貼上圖層: new layers of this painter, right above the active layer, in its group */
-  const pasteCopiedLayers = async (clip: LayerClipboard | null, duplicateAnchor?: LayerModel): Promise<string | null> => {
-    // The paste ends by selecting what it made, unless the painter picked another layer meanwhile
-    const selectedAtStart = activeLayerRef.current?.id ?? null;
-    const te = tileEngineRef.current;
-    if (!clip || !onCreateLayer || !te || !canvas || isGuest || isCanvasViewer) {
-      if (!duplicateAnchor) warn(isGuest ? '訪客不能貼上圖層，請先登入。'
-        : isCanvasViewer ? t.collab.viewerReadOnlyWarn : '還沒有複製任何圖層。');
-      return null;
-    }
-    let anchor = duplicateAnchor ?? activeLayerRef.current;
-    let insertionAbove: string | undefined;
-    if (!duplicateAnchor && anchor?.layerType === 'mask') anchor = layersRef.current.find((l) => l.id === anchor!.parentId) ?? null;
-    while (!duplicateAnchor && anchor) {
-      const cel = celOfLayer(layersRef.current, anchor.id);
-      if (!cel) break;
-      anchor = layersRef.current.find((l) => l.id === cel.folderId) ?? null;
-    }
-    if (!duplicateAnchor && anchor && isAnimationFolder(anchor)) {
-      const byId = new Map(layersRef.current.map((l) => [l.id, l]));
-      const folder = anchor;
-      const lastInFolder = layersRef.current.reduce((last, layer) => {
-        if (layer.sortOrder <= last.sortOrder) return last;
-        for (let parentId = layer.parentId; parentId; parentId = byId.get(parentId)?.parentId ?? null) {
-          if (parentId === folder.id) return layer;
-        }
-        return last;
-      }, folder);
-      // The folder and its descendants share one global sort order.
-      insertionAbove = lastInFolder.id;
-    }
-    const resized = clip.width !== canvas.width || clip.height !== canvas.height;
-    const fits = (tiles: TileData[]) => (resized ? tiles.filter((t) => t.col * 256 < canvas.width && t.row * 256 < canvas.height) : tiles);
-    const paste = async (c: CopiedLayer, above: string | null, parentId: string | null): Promise<string | null> => {
-      const m = c.model;
-      const name = m.layerType === 'group' || m.layerType === 'mask' ? m.name : `${m.name} 複製`;
-      const created = await onCreateLayer(name, m.blendMode, m.layerType, above, parentId, { meta: m.meta ?? null, select: false });
-      if (!created) {
-        if (duplicateAnchor) throw new AutoActionStepError('not_editable');
-        return null;
-      }
-      const props: LayerPropsSnapshot = {};
-      for (const key of ['opacity', 'isVisible', 'clipToBelow', 'alphaLocked'] as const) {
-        if (created[key] !== m[key]) Object.assign(props, { [key]: m[key] });
-      }
-      const tiles = m.layerType === 'adjustment' || m.layerType === 'group' ? [] : fits(c.tiles);
-      const strokes = c.strokes?.map((s) => ({ ...s, id: crypto.randomUUID(), layerId: created.id }));
-      if (duplicateAnchor) recordLayerCreation({ ...created, ...props }, tiles, { strokes });
-      if (Object.keys(props).length) {
-        if (duplicateAnchor) {
-          if (!await applyLayerProps(created.id, props)) throw new AutoActionStepError('not_editable');
-        } else await onUpdateLayerProps?.(created.id, props);
-      }
-      if (m.layerType === 'group') {
-        let prev: string | null = null;
-        for (const child of c.children) prev = (await paste(child, prev ?? created.id, created.id)) ?? prev;
-        // The group sits above its children, as everywhere else
-        if (prev) {
-          const asc = [...layersRef.current].sort((a, b) => a.sortOrder - b.sortOrder).map((l) => l.id).filter((id) => id !== created.id);
-          asc.splice(asc.indexOf(prev) + 1, 0, created.id);
-          await onReorderLayer?.(created.id, 0, asc);
-        }
-      } else {
-        const item = m.layerType === 'adjustment' ? null : await waitForLayerItem(created.id);
-        if (duplicateAnchor && !item && m.layerType !== 'adjustment') throw new AutoActionStepError('not_editable');
-        if (item && tiles.length) {
-          layerManagerRef.current?.applyTiles(created.id, tiles);
-          if (strokes?.length) {
-            const payload = { tiles, vectorRemovedIds: [], vectorAdded: strokes };
-            applyVectorPayload(created.id, payload);
-            commitOp(created.id, 'VECTOR_EDIT', payload);
-          } else {
-            commitTilePatch(created.id, tiles, false, '貼上圖層');
-          }
-        }
-        if (!duplicateAnchor) scopedUndoRef.current.push({
-          opId: `op_paste_layer_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-          userId: userRef.current?.id || user?.id || 'guest',
-          layerId: created.id,
-          opType: 'STROKE',
-          beforeTiles: [],
-          afterTiles: tiles,
-          timestamp: Date.now(),
-          desc: '貼上圖層',
-          layerCreated: { model: created },
-        });
-        updateUndoRedoState();
-      }
-      if (c.mask && duplicateAnchor) {
-        await paste({ ...c.mask, children: [] }, created.id, created.id);
-      } else if (c.mask) {
-        const mk = await onCreateLayer(c.mask.model.name, 'normal', 'mask', created.id, created.id, { meta: c.mask.model.meta ?? null, select: false });
-        const mItem = mk && (await waitForLayerItem(mk.id));
-        if (mk && mItem) {
-          layerManagerRef.current?.applyTiles(mk.id, fits(c.mask.tiles));
-          commitTilePatch(mk.id, fits(c.mask.tiles), false, '貼上圖層蒙版');
-          if (!c.mask.model.isVisible) onUpdateLayerProps?.(mk.id, { isVisible: false });
-        }
-      }
-      return created.id;
-    };
-    let above = insertionAbove ?? anchor?.id ?? null;
-    let last: string | null = null;
-    for (const c of clip.items) {
-      last = (await paste(c, above, anchor?.parentId ?? null)) ?? last;
-      above = last ?? above;
-    }
-    if (last && (duplicateAnchor || (activeLayerRef.current?.id ?? null) === selectedAtStart)) onSelectLayer?.(last);
-    if (resized) warn('畫布尺寸不同：超出這張畫布的部分沒有貼上。', 3000);
-    return last;
-  };
-
-  const pasteLayers = () => {
-    if (autoActionBusyRef.current) return;
-    return trackAutoActionEdit((async () => {
-      if (pendingCopyRef.current) await pendingCopyRef.current;
-      await pasteCopiedLayers(await ClipboardStore.loadLayerClipboard(keepsLayerClipboard()));
-    })());
-  };
-
-  const duplicateLayersFromUser = (ids: string[]) => {
-    if (autoActionBusyRef.current || canvasBusyLock.isLocked()) return;
-    void trackAutoActionEdit((async () => {
-      const clip = await copyLayers(ids);
-      if (clip && await pasteCopiedLayers(clip)) autoActionRecorder.record({ kind: 'layer.duplicate' });
-    })()).catch((err) => console.warn('[layers] Could not duplicate layers:', err));
-  };
+  const {
+    snapshotCopiedLayers,
+    keepLayerClipboard, hasLayerClipboard, hasPersistedClipboard, toggleKeepLayerClipboard,
+    copyLayers, pasteCopiedLayers, pasteLayers, duplicateLayersFromUser,
+    handleTouchCut, handleTouchCopy, handleTouchCopyAll, handleTouchDuplicate, handleTouchPaste,
+  } = useLayerClipboard({
+    canvas, layersRef, activeLayerRef, layerManagerRef, tileEngineRef, scopedUndoRef, userRef, user,
+    autoActionBusyRef, selectionEngineRef, selection, t, isGuest, isCanvasViewer, warn,
+    onCreateLayer, onUpdateLayerProps, onReorderLayer, onSelectLayer, snapshotLayerContent,
+    recordLayerCreation, applyLayerProps, waitForLayerItem, applyVectorPayload, commitOp,
+    commitTilePatch, updateUndoRedoState, trackAutoActionEdit, rejectAdjustmentPixels, pasteClipboard,
+    // Touch cut reads the clear handler after the workspace has rendered.
+    get clearActiveLayerWithUndo() { return clearActiveLayerWithUndo; },
+  });
 
   shortcutActionsRef.current.mergeDown = mergeDownFromUser;
   shortcutActionsRef.current.groupLayers = groupLayers;
@@ -8208,6 +7441,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     isGuest,
     isCanvasViewer,
     viewerReadOnlyWarn: t.collab.viewerReadOnlyWarn,
+    // Image imports read text editing state after the workspace has rendered.
     isTextEditing: () => Boolean(textEdit),
     importImagesRequest,
     layerManagerRef,
@@ -8232,599 +7466,111 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     warn,
   });
 
-  const applyPluginAction: CanvasPluginAccess['apply'] = async (action) => {
-    const manager = layerManagerRef.current;
-    if (!canvas || !manager || transformLayerIdRef.current || textEdit || importingRef.current) return false;
-    if (action.kind === 'brush') {
-      if (currentTool !== 'brush' && currentTool !== 'pencil' && currentTool !== 'eraser') return false;
-      handleBrushPropsChange({
-        ...(action.color === undefined ? {} : { color: action.color }),
-        ...(action.size === undefined ? {} : { size: action.size }),
-      });
-      return true;
-    }
-    if (isGuest || isCanvasViewer || !onCreateLayer) return false;
-    if (action.kind === 'layer') return Boolean(await onCreateLayer(action.name, 'normal', 'raster'));
-
-    const source = document.createElement('canvas');
-    source.width = action.width;
-    source.height = action.height;
-    const ctx = source.getContext('2d');
-    if (!ctx || source.width > canvas.width || source.height > canvas.height) return false;
-    for (const shape of action.shapes) {
-      ctx.fillStyle = shape.color;
-      if (shape.kind === 'rect') {
-        ctx.fillRect(shape.x, shape.y, shape.width, shape.height);
-      } else {
-        ctx.beginPath();
-        ctx.ellipse(shape.x + shape.width / 2, shape.y + shape.height / 2, shape.width / 2, shape.height / 2, 0, 0, Math.PI * 2);
-        ctx.fill();
-      }
-    }
-    const layer = await onCreateLayer(action.name, 'normal', 'raster');
-    const item = layer && await waitForLayerItem(layer.id);
-    if (!layer || !item || layerManagerRef.current !== manager) return false;
-    await stampImportedImage(layer, source, Math.floor((canvas.width - source.width) / 2), Math.floor((canvas.height - source.height) / 2));
-    return true;
-  };
-  const pluginActionRef = useRef(applyPluginAction);
-  pluginActionRef.current = applyPluginAction;
-
-  const createPluginHostAdapter = (): { adapter: PluginCanvasHostAdapter; manager: LayerManager } => {
-    const manager = layerManagerRef.current;
-    const tileEngine = tileEngineRef.current;
-    if (!canvas || !manager || !tileEngine || transformLayerIdRef.current || textEdit || importingRef.current) {
-      throw new Error('Canvas is busy or unavailable.');
-    }
-
-    // Snapshot-augmented layer view so multi-step create/update/reorder/delete within a single run
-    // sees immediate changes even before React commits state updates.
-    const liveOverlay = new Map<string, LayerModel>();
-    const deletedOverlay = new Set<string>();
-    const getOverlayLayers = (): LayerModel[] => {
-      const merged = new Map<string, LayerModel>();
-      for (const l of layersRef.current) {
-        if (!deletedOverlay.has(l.id)) merged.set(l.id, l);
-      }
-      for (const [id, l] of liveOverlay.entries()) {
-        if (!deletedOverlay.has(id)) merged.set(id, l);
-      }
-      return [...merged.values()];
-    };
-
-    const validRole = resolveCurrentCanvasRole();
-    const caps = validRole ? getCanvasRoleCapabilities(validRole) : null;
-    const canvasMember = validRole && caps && userRef.current
-      ? {
-          canvasId: canvas.id,
-          userId: userRef.current.id,
-          role: validRole,
-          ...caps,
-          joinedAt: 0,
-        }
-      : null;
-
-    const timelineBridge: PluginTimelineBridge = {
-      getFps: () => animEngineRef.current?.getFps() ?? animFolder?.meta?.animation?.fps ?? 12,
-      getLength: () => animEngineRef.current?.getLength() ?? animTimelineLength,
-      getCurrentFrame: () => animEngineRef.current?.getTime() ?? workspaceRuntimeStore.getAnimFrame(),
-      getIsPlaying: () => animEngineRef.current?.getIsPlaying() ?? workspaceRuntimeStore.getAnimPlaying(),
-      getLoop: () => animEngineRef.current?.getLoop() ?? true,
-      getRange: () => animEngineRef.current?.getRange() ?? null,
-      setCurrentFrame: (frame) => {
-        const engine = animEngineRef.current;
-        if (engine) {
-          engine.goTo(frame);
-        } else {
-          workspaceRuntimeStore.setAnimFrame(frame);
-        }
-      },
-      setLoop: (loop) => {
-        animEngineRef.current?.setLoop(loop);
-      },
-      setRange: (range) => {
-        animEngineRef.current?.setRange(range);
-      },
-    };
-
-    const readBrushState = (): PluginBrushState => {
-      const b = brushPropsRef.current ?? brushProps;
-      return {
-        color: b.color,
-        ...(b.secondaryColor !== undefined ? { secondaryColor: b.secondaryColor } : {}),
-        size: b.size,
-        minSize: b.minSize,
-        opacity: b.opacity,
-        flow: b.flow,
-        hardness: b.hardness,
-        spacing: b.spacing,
-        scatter: b.scatter,
-        ...(b.roundness !== undefined ? { roundness: b.roundness } : {}),
-        ...(b.tipAngle !== undefined ? { tipAngle: b.tipAngle } : {}),
-        ...(b.angleMode !== undefined ? { angleMode: b.angleMode } : {}),
-        ...(b.tiltSize !== undefined ? { tiltSize: b.tiltSize } : {}),
-        isEraser: b.isEraser,
-        ...(b.mixMode !== undefined ? { mixMode: b.mixMode } : {}),
-        ...(b.colorMixing !== undefined ? { colorMixing: b.colorMixing } : {}),
-        ...(b.paintAmount !== undefined ? { paintAmount: b.paintAmount } : {}),
-        ...(b.colorStretch !== undefined ? { colorStretch: b.colorStretch } : {}),
-        ...(b.fgBgMix !== undefined ? { fgBgMix: b.fgBgMix } : {}),
-        ...(b.wetEdges !== undefined ? { wetEdges: b.wetEdges } : {}),
-        ...(b.wetEdgeStrength !== undefined ? { wetEdgeStrength: b.wetEdgeStrength } : {}),
-        ...(b.wetEdgeWidth !== undefined ? { wetEdgeWidth: b.wetEdgeWidth } : {}),
-        ...(b.wetEdgeDarkness !== undefined ? { wetEdgeDarkness: b.wetEdgeDarkness } : {}),
-        ...(b.pigmentBlendMode !== undefined ? { pigmentBlendMode: b.pigmentBlendMode } : {}),
-        ...(b.pigmentStrength !== undefined ? { pigmentStrength: b.pigmentStrength } : {}),
-        ...(b.chargeDepletion !== undefined ? { chargeDepletion: b.chargeDepletion } : {}),
-        ...(b.hueJitter !== undefined ? { hueJitter: b.hueJitter } : {}),
-        ...(b.satJitter !== undefined ? { satJitter: b.satJitter } : {}),
-        ...(b.valJitter !== undefined ? { valJitter: b.valJitter } : {}),
-        ...(b.colorDynamics !== undefined ? { colorDynamics: { ...b.colorDynamics } } : {}),
-        ...(b.textureDensity !== undefined ? { textureDensity: b.textureDensity } : {}),
-        ...(b.textureScale !== undefined ? { textureScale: b.textureScale } : {}),
-        ...(b.textureInvert !== undefined ? { textureInvert: b.textureInvert } : {}),
-        ...(b.textureBlendMode !== undefined ? { textureBlendMode: b.textureBlendMode } : {}),
-        ...(b.dualBrush !== undefined ? { dualBrush: b.dualBrush } : {}),
-        ...(b.dualSize !== undefined ? { dualSize: b.dualSize } : {}),
-        ...(b.dualSpacing !== undefined ? { dualSpacing: b.dualSpacing } : {}),
-        ...(b.dualScatter !== undefined ? { dualScatter: b.dualScatter } : {}),
-        ...(b.dualBlendMode !== undefined ? { dualBlendMode: b.dualBlendMode } : {}),
-        ...(b.dualTipShape !== undefined ? { dualTipShape: b.dualTipShape } : {}),
-        ...(b.tipUrls != null ? { tipUrls: [...b.tipUrls] } : {}),
-        ...(b.tipPlayMode !== undefined ? { tipPlayMode: b.tipPlayMode } : {}),
-        ...(b.dynamics !== undefined ? { dynamics: structuredClone(b.dynamics) } : {}),
-      };
-    };
-
-    const applyBrushPatch = (patch: PluginBrushPatch) => {
-      const safePatch: Partial<BrushProperties> = { ...patch };
-      delete (safePatch as Partial<BrushProperties>).stabilizerLevel;
-      handleBrushPropsChange(safePatch);
-    };
-
-    const adapter: PluginCanvasHostAdapter = {
-      canvasWidth: canvas.width,
-      canvasHeight: canvas.height,
-      tileSize: DEFAULT_TILE_SIZE,
-      acl: {
-        user: userRef.current ?? user ?? null,
-        isGuest,
-        canvasMember,
-      },
-      getLayers: getOverlayLayers,
-      getActiveLayerId: () => activeLayerRef.current?.id ?? null,
-      setActiveLayer: (layerId) => {
-        onSelectLayer?.(layerId);
-      },
-      getBrush: readBrushState,
-      setBrush: applyBrushPatch,
-      createLayer: async (opts) => {
-        if (!onCreateLayer) return null;
-        const created = await onCreateLayer(
-          opts.name,
-          opts.blendMode,
-          opts.layerType,
-          opts.aboveLayerId,
-          opts.parentId,
-          { select: opts.select },
-        );
-        if (!created) return null;
-        const withProps: LayerModel = { ...created, opacity: opts.opacity };
-        if (opts.opacity !== 1) {
-          await onUpdateLayerProps?.(created.id, { opacity: opts.opacity });
-        }
-        liveOverlay.set(created.id, withProps);
-        deletedOverlay.delete(created.id);
-        await waitForLayerItem(created.id);
-        return withProps;
-      },
-      updateLayerProps: async (layerId, patch) => {
-        await onUpdateLayerProps?.(layerId, patch);
-        const existing = getOverlayLayers().find((l) => l.id === layerId);
-        if (existing) liveOverlay.set(layerId, { ...existing, ...patch });
-      },
-      reorderLayers: async (layerId, ascendingIds, parentIdPatch) => {
-        if (parentIdPatch !== undefined) {
-          await onUpdateLayerProps?.(layerId, { parentId: parentIdPatch });
-          const existing = getOverlayLayers().find((l) => l.id === layerId);
-          if (existing) liveOverlay.set(layerId, { ...existing, parentId: parentIdPatch });
-        }
-        await onReorderLayer?.(layerId, 0, ascendingIds);
-        ascendingIds.forEach((id, idx) => {
-          const existing = getOverlayLayers().find((l) => l.id === id);
-          if (existing) liveOverlay.set(id, { ...existing, sortOrder: (idx + 1) * 10 });
-        });
-      },
-      deleteLayer: async (layerId, opts) => {
-        const res = await onDeleteLayer?.(layerId, opts);
-        if (res === false) return false;
-        deletedOverlay.add(layerId);
-        liveOverlay.delete(layerId);
-        return true;
-      },
-      restoreDeletedLayer: async (model, tiles, belowId) => {
-        const restored = await recreateLayer(model, tiles, undefined, belowId ?? undefined);
-        if (restored) {
-          deletedOverlay.delete(restored.id);
-          liveOverlay.set(restored.id, restored);
-        }
-        return restored;
-      },
-      getOccupiedTiles: (layerId) => manager.occupiedTiles(layerId),
-      readLayerTile: async (layerId, col, row) => {
-        const tx = col * DEFAULT_TILE_SIZE;
-        const ty = row * DEFAULT_TILE_SIZE;
-        const w = Math.min(DEFAULT_TILE_SIZE, canvas.width - tx);
-        const h = Math.min(DEFAULT_TILE_SIZE, canvas.height - ty);
-        const [buf] = await manager.readAsync(layerId, [{ x: tx, y: ty, w, h }], 'after');
-        return buf ?? new Uint8Array(w * h * 4);
-      },
-      readLayerRect: async (layerId, rect) => {
-        const [buf] = await manager.readAsync(layerId, [{ x: rect.x, y: rect.y, w: rect.width, h: rect.height }], 'after');
-        return buf ?? new Uint8Array(rect.width * rect.height * 4);
-      },
-      readCompositeRect: async (rect, includeBackground) => {
-        const [buf] = await manager.readCompositeRegionsAsync([{ x: rect.x, y: rect.y, w: rect.width, h: rect.height }], includeBackground);
-        return buf ?? new Uint8Array(rect.width * rect.height * 4);
-      },
-      applyLayerTiles: (layerId, tiles) => {
-        manager.applyTiles(layerId, tiles);
-        requestRenderRef.current();
-      },
-      commitTilePatch: (layerId, tiles, desc, beforeTiles) => {
-        commitTilePatch(layerId, tiles, false, desc, false, beforeTiles);
-      },
-      pushUndoOp: (op) => {
-        scopedUndoRef.current.push(op);
-      },
-      onTransactionCommitted: () => {
-        updateUndoRedoState();
-        requestRenderRef.current();
-      },
-      selection: selectionEngineRef.current
-        ? createSelectionEngineBridge(selectionEngineRef.current, () => selection.refreshSelection())
-        : undefined,
-      timeline: timelineBridge,
-    };
-
-    return { adapter, manager };
-  };
-
-  const runPluginV2 = async (
-    plugin: PluginManifestModern,
-    invocation:
-      | { kind: 'command'; commandId: string }
-      | { kind: 'panel'; panelId: string; actionId: string; values: Record<string, unknown> },
-    options?: { onSlowStart?: () => void; signal?: AbortSignal },
-  ): Promise<PluginV2Result> => {
-    const { adapter, manager } = createPluginHostAdapter();
-
-    const tx = new PluginCanvasTransaction(adapter, { pluginId: plugin.id });
-    const { startPluginCommandV2, startPluginPanelActionV2 } = await import('../plugins/runPlugin');
-    const ctx = {
-      width: canvas!.width,
-      height: canvas!.height,
-      dpi: clampDpi(canvas!.dpi ?? 300),
-      tileSize: DEFAULT_TILE_SIZE,
-    };
-
-    const isCollaborativeRoom = !OfflineSessionStore.isOfflineCanvas(canvas?.id);
-    const v3Handler = createPluginV3RpcHandler({
-      manifest: plugin,
-      isCollaborativeRoom,
-      signal: options?.signal,
-    });
-    const rpcHandler = tx.createRpcHandler(v3Handler);
-
-    const handle = invocation.kind === 'command'
-      ? startPluginCommandV2(plugin, invocation.commandId, ctx, rpcHandler, options)
-      : startPluginPanelActionV2(plugin, invocation.panelId, invocation.actionId, invocation.values, ctx, rpcHandler, options);
-
-    try {
-      const result = await handle.promise;
-      if (layerManagerRef.current !== manager) {
-        await tx.rollback();
-        throw new Error('Canvas changed during plugin execution.');
-      }
-      tx.commit(`Plugin: ${plugin.name}`);
-      return result;
-    } catch (err) {
-      await tx.rollback();
-      throw err;
-    }
-  };
-  const runPluginV2Ref = useRef(runPluginV2);
-  runPluginV2Ref.current = runPluginV2;
-  const createPluginHostAdapterRef = useRef(createPluginHostAdapter);
-  createPluginHostAdapterRef.current = createPluginHostAdapter;
-  const selectPluginToolRef = useRef(selectPluginTool);
-  selectPluginToolRef.current = selectPluginTool;
-  const clearPluginToolRef = useRef(clearPluginTool);
-  clearPluginToolRef.current = clearPluginTool;
-
-  // Plugin API v3.0: auto-stop any active bridge/MCP when entering a collaborative room,
-  // and handle authorized local MCP Server canvas tool calls through PluginCanvasTransaction.
-  useEffect(() => {
-    const isCollaborativeRoom = !OfflineSessionStore.isOfflineCanvas(canvas?.id);
-    if (canvas?.id && isCollaborativeRoom) {
-      void killAllPluginV3Bridges();
-    }
-    const desktopV3 = getDesktopPluginV3();
-    if (!desktopV3) return;
-    return desktopV3.mcpServer.onCanvasRequest((req) => {
-      void (async () => {
-        if (!canvas?.id || !isEngineReady || !layerManagerRef.current) {
-          desktopV3.mcpServer.sendCanvasResponse({
-            requestId: req.requestId,
-            ok: false,
-            error: 'No active local canvas.',
-          });
-          return;
-        }
-        const collabNow = !OfflineSessionStore.isOfflineCanvas(canvas.id);
-        if (collabNow) {
-          desktopV3.mcpServer.sendCanvasResponse({
-            requestId: req.requestId,
-            ok: false,
-            error: 'Local MCP is disabled in collaborative rooms.',
-          });
-          return;
-        }
-        const { adapter, manager } = createPluginHostAdapterRef.current();
-        const tx = new PluginCanvasTransaction(adapter, { pluginId: 'local-mcp-server' });
-        try {
-          const { result, mutated } = await executeMcpCanvasTool({
-            tx,
-            canvasInfo: {
-              width: canvas.width,
-              height: canvas.height,
-              dpi: clampDpi(canvas.dpi ?? 300),
-              tileSize: DEFAULT_TILE_SIZE,
-            },
-            toolName: req.toolName,
-            args: req.args,
-            allowWrite: req.allowWrite,
-            isCollaborativeRoom: collabNow,
-          });
-          if (layerManagerRef.current !== manager) {
-            await tx.rollback();
-            throw new Error('Canvas changed during MCP execution.');
-          }
-          if (mutated) {
-            tx.commit(`MCP: ${req.toolName}`);
-          } else {
-            await tx.rollback();
-          }
-          desktopV3.mcpServer.sendCanvasResponse({
-            requestId: req.requestId,
-            ok: true,
-            result,
-          });
-        } catch (err) {
-          await tx.rollback();
-          desktopV3.mcpServer.sendCanvasResponse({
-            requestId: req.requestId,
-            ok: false,
-            error: err instanceof Error ? err.message : 'MCP canvas tool failed.',
-          });
-        }
-      })();
-    });
-  }, [canvas?.id, canvas?.width, canvas?.height, canvas?.dpi, isEngineReady]);
-
-  useLayoutEffect(() => {
-    if (!canvas?.id || !isCanvasPresented || !isEngineReady || !onRegisterPluginAccess) return;
-    onRegisterPluginAccess({
-      canvasId: canvas.id,
-      apply: (action) => pluginActionRef.current(action),
-      runV2Command: (plugin, commandId, options) =>
-        runPluginV2Ref.current(plugin, { kind: 'command', commandId }, options),
-      runV2PanelAction: (plugin, panelId, actionId, values, options) =>
-        runPluginV2Ref.current(plugin, { kind: 'panel', panelId, actionId, values }, options),
-      selectPluginTool: (pluginId, toolId) => selectPluginToolRef.current(pluginId, toolId),
-      clearPluginTool: () => clearPluginToolRef.current(),
-    });
-    return () => onRegisterPluginAccess(null);
-  }, [canvas?.id, isCanvasPresented, isEngineReady, onRegisterPluginAccess]);
-
-  const [paletteRenameLayerId, setPaletteRenameLayerId] = useState<string | null>(null);
-  useEffect(() => {
-    if (!paletteRenameLayerId) return;
-    if (activeLayerRef.current?.id === paletteRenameLayerId && paletteBridgeRef.current?.getAvailability().canRenameLayer) {
-      window.dispatchEvent(new CustomEvent('atelier:rename-layer', { detail: { layerId: paletteRenameLayerId } }));
-    }
-    setPaletteRenameLayerId(null);
-  }, [paletteRenameLayerId]);
-
-  const paletteLayerIds = () => {
-    if (selectedLayerIdsRef.current.size) return [...selectedLayerIdsRef.current];
-    return activeLayerRef.current ? [activeLayerRef.current.id] : [];
-  };
-  const paletteIsBusy = () => autoActionBusyRef.current || canvasBusyLock.isLocked();
-  const paletteCanEdit = () => !paletteIsBusy() && !isGuest && !isCanvasViewer;
-  const paletteP2PActor = p2pLayerAcl ? { userId: p2pLayerAcl.myUserId, isHost: p2pLayerAcl.isHost } : null;
-  const paletteCanUpdateLayer = (layer: LayerModel, patch: Partial<LayerModel>) => {
-    if (!paletteP2PActor) return canManageLayer(layer);
-    return canP2PUpdateLayer(layersRef.current, { layerId: layer.id, patch }, paletteP2PActor.userId, paletteP2PActor.isHost).ok;
-  };
-  const paletteCanDeleteLayer = (layer: LayerModel) => {
-    if (!paletteP2PActor) return canManageLayer(layer);
-    return canP2PDeleteLayer(layersRef.current, layer.id, paletteP2PActor.userId, paletteP2PActor.isHost).ok;
-  };
-  const paletteWithActiveLayer = (action: (layer: LayerModel) => void) => {
-    const layer = activeLayerRef.current;
-    if (layer && paletteCanEdit()) action(layer);
-  };
-  const paletteFilterPanelOpen = filterMenuOpen || isColorCurvesOpen || isGradientMapOpen || Boolean(adjustmentEditor?.open);
-  const paletteBridgeRef = useRef<CanvasCommandPaletteBridge | null>(null);
-  useLayoutEffect(() => {
-    if (!onRegisterCommandPaletteBridge || !canvas?.id || !isCanvasPresented || !isEngineReady) return;
-    const bridge: CanvasCommandPaletteBridge = {
-      getBatchLayerTargets: () => ({
-        selectedIds: paletteLayerIds(),
-        targets: layersRef.current.map((layer) => ({
-          id: layer.id, name: layer.name, editable: canManageLayer(layer) || canEditPixels(layer),
-        })),
-      }),
-      runBatchLayers,
-      getState: () => {
-        const layer = activeLayerRef.current;
-        return {
-          hasActiveLayer: Boolean(layer),
-          canEditActiveLayer: Boolean(layer && canEditPixels(layer)),
-          canManageLayers: Boolean(layer && canManageLayer(layer)),
-          hasSelection: Boolean(selectionEngineRef.current?.hasSelection()),
-          isBusy: paletteIsBusy(),
-        };
-      },
-      getAvailability: () => {
-        const layer = activeLayerRef.current;
-        const below = layer && getMergeBelow(layer);
-        const groupTargets = selectedLayerIdsRef.current.size
-          ? filterTopLevelSelectedLayers(layersRef.current, selectedLayerIdsRef.current)
-          : layer && layer.layerType !== 'mask' ? [layer] : [];
-        const canUsePixelFilter = layer?.layerType !== 'adjustment';
-        return {
-          canUndo: canUndoState,
-          canRedo: canRedoState,
-          canDuplicateLayer: Boolean(layer && layer.layerType !== 'mask' && onCreateLayer),
-          canMergeLayerDown: Boolean(layer && layer.layerType !== 'group' && layer.layerType !== 'mask'
-            && canUsePixelFilter && below && !isRedrawnLayer(below) && below.layerType !== 'group'
-            && below.layerType !== 'adjustment' && paletteCanDeleteLayer(layer) && canManageLayer(below)
-            && (!paletteP2PActor || canEditPixels(below))),
-          canDeleteLayer: Boolean(layer && paletteCanDeleteLayer(layer)
-            && (layer.layerType === 'mask' || layersRef.current.some((entry) => entry.id !== layer.id && entry.layerType !== 'mask'))),
-          canRenameLayer: Boolean(layer && paletteCanUpdateLayer(layer, { name: layer.name })),
-          canGroupLayers: Boolean(onCreateLayer && groupTargets.length
-            && groupTargets.every((target) => paletteCanUpdateLayer(target, { parentId: null }))),
-          canToggleLayerVisibility: Boolean(layer && paletteCanUpdateLayer(layer, { isVisible: !layer.isVisible })),
-          canToggleLayerLock: Boolean(layer && (paletteP2PActor && layer.layerType !== 'mask'
-            ? resolveP2PLayerAcl(layer, layer.isLocked ? 'unlock' : 'lock', paletteP2PActor).ok
-            : paletteCanUpdateLayer(layer, { isLocked: !layer.isLocked }))),
-          canResizeCanvas: isOffline || isAdmin,
-          canFilterCurrentLayer: canUsePixelFilter && Boolean(getFilterLayer()),
-          canFilterNewLayer: canUsePixelFilter && canCreateFilterLayer && filterMemoryPlan.tier !== 'block',
-          canLiquify: canUseFilterTool('liquify'),
-          canMeshWarp: canUseFilterTool('mesh'),
-          filterPanelOpen: paletteFilterPanelOpen,
-          alignPanelOpen: alignOpen,
-          isTouchLayout: isTouchCanvasMode,
-          mobilePanel: mobileSheet,
-        };
-      },
-      undo: () => { if (paletteCanEdit()) shortcutActionsRef.current.undo(); },
-      redo: () => { if (paletteCanEdit()) shortcutActionsRef.current.redo(); },
-      flipHorizontalView: () => { viewportRef.current?.toggleMirrorX(); },
-      fitToScreen: () => fitViewport(true),
-      zoomIn: () => zoomAtViewCenter(1.25),
-      zoomOut: () => zoomAtViewCenter(0.8),
-      addRasterLayer: () => { if (paletteCanEdit()) createLayerFromDock('raster'); },
-      addVectorLayer: () => { if (paletteCanEdit()) createLayerFromDock('vector'); },
-      duplicateLayer: () => {
-        const layer = activeLayerRef.current;
-        if (layer && paletteCanEdit()) shortcutActionsRef.current.duplicateLayers([layer.id]);
-      },
-      mergeLayerDown: () => paletteWithActiveLayer((layer) => {
-        if (paletteBridgeRef.current?.getAvailability().canMergeLayerDown) shortcutActionsRef.current.mergeDown(layer.id);
-      }),
-      deleteLayer: () => paletteWithActiveLayer((layer) => {
-        if (paletteBridgeRef.current?.getAvailability().canDeleteLayer) shortcutActionsRef.current.deleteLayer(layer.id);
-      }),
-      renameLayer: () => paletteWithActiveLayer((layer) => {
-        if (!paletteBridgeRef.current?.getAvailability().canRenameLayer) return;
-        setCanvasFullscreen(false);
-        if (isTouchCanvasMode) openMobileSheet('layers');
-        else dockActions.activate('layers');
-        setPaletteRenameLayerId(layer.id);
-      }),
-      groupSelectedLayers: () => {
-        if (paletteCanEdit() && paletteBridgeRef.current?.getAvailability().canGroupLayers) void groupLayers(paletteLayerIds());
-      },
-      toggleLayerVisibility: () => paletteWithActiveLayer((layer) => {
-        if (!paletteCanUpdateLayer(layer, { isVisible: !layer.isVisible })) return;
-        if (isOffline) updateLayerPropsFromPanel(layer.id, { isVisible: !layer.isVisible });
-        else onToggleVisibility?.(layer);
-      }),
-      toggleLayerLock: () => paletteWithActiveLayer((layer) => {
-        if (!paletteBridgeRef.current?.getAvailability().canToggleLayerLock) return;
-        if (p2pLayerAcl && layer.layerType !== 'mask') p2pLayerAcl.request(layer.id, layer.isLocked ? 'unlock' : 'lock');
-        else if (isOffline) updateLayerPropsFromPanel(layer.id, { isLocked: !layer.isLocked });
-        else onToggleLock?.(layer);
-      }),
-      invertSelection: () => shortcutActionsRef.current.selection.invert(),
-      deselect: () => shortcutActionsRef.current.clearSelection(),
-      copyMerged: () => shortcutActionsRef.current.selection.copyMerged(),
-      toggleQuickMask: () => shortcutActionsRef.current.toggleQuickMask(),
-      toggleTimeline: () => {
-        if (!isAnimationTimelineOpen) {
-          setCanvasFullscreen(false);
-          if (simpleModeActive) setSimpleMode(false);
-        }
-        setIsAnimationTimelineOpen((v) => !v);
-      },
-      toggleColorStudio: () => setIsColorStudioOpen((v) => !v),
-      toggleRulersGuides: () => {
-        setRulerModalWindow(null);
-        setIsRulerModalOpen((v) => !v);
-      },
-      togglePanel: (id) => {
-        setCanvasFullscreen(false);
-        if (id === 'filters') {
-          if (paletteFilterPanelOpen) {
-            closeFilters();
-            closeAdjustmentDialog();
-          } else {
-            openFilterRef.current();
-          }
-        } else if (id === 'align') {
-          if (alignOpen) setAlignOpen(false);
-          else openAlign();
-        } else if (!isTouchCanvasMode) {
-          dockActions.toggle(id);
-        } else if (mobileSheet === id) {
-          closeMobileSheet();
-        } else {
-          openMobileSheet(id);
-        }
-      },
-      openFilter: (id) => {
-        if (!paletteCanEdit()) return;
-        setCanvasFullscreen(false);
-        openFilterRef.current(id);
-      },
-      createAdjustment: (kind) => paletteWithActiveLayer((layer) => {
-        if (canManageLayer(layer)) void createAdjustmentLayer(kind);
-      }),
-    };
-    if (paletteBridgeRef.current) Object.assign(paletteBridgeRef.current, bridge);
-    else paletteBridgeRef.current = bridge;
+  const { createPluginHostAdapter } = useWorkspacePluginBridge({
+    canvas,
+    layerManagerRef,
+    tileEngineRef,
+    transformLayerIdRef,
+    // Text editing state is declared below and only read when a plugin runs.
+    get textEdit() { return textEdit; },
+    importingRef,
+    currentTool,
+    handleBrushPropsChange,
+    isGuest,
+    isCanvasViewer,
+    onCreateLayer,
+    waitForLayerItem,
+    stampImportedImage,
+    layersRef,
+    resolveCurrentCanvasRole,
+    userRef,
+    user,
+    animEngineRef,
+    animFolder,
+    animTimelineLength,
+    brushPropsRef,
+    brushProps,
+    activeLayerRef,
+    onSelectLayer,
+    onUpdateLayerProps,
+    onReorderLayer,
+    onDeleteLayer,
+    recreateLayer,
+    requestRenderRef,
+    commitTilePatch,
+    scopedUndoRef,
+    updateUndoRedoState,
+    selectionEngineRef,
+    selection,
+    selectPluginTool,
+    clearPluginTool,
+    isEngineReady,
+    isCanvasPresented,
+    onRegisterPluginAccess,
   });
-  useEffect(() => {
-    if (!canvas?.id || !isCanvasPresented || !isEngineReady || !onRegisterCommandPaletteBridge) return;
-    onRegisterCommandPaletteBridge(paletteBridgeRef.current);
-    return () => onRegisterCommandPaletteBridge(null);
-  }, [canvas?.id, isCanvasPresented, isEngineReady, onRegisterCommandPaletteBridge]);
 
-  // Canvas drop target; a file dropped anywhere else must not make the browser open it (and leave the canvas)
-  const [imageDragOver, setImageDragOver] = useState(false);
-  useEffect(() => {
-    const guard = (e: DragEvent) => {
-      if (e.defaultPrevented || !Array.from(e.dataTransfer?.types ?? []).includes('Files')) return;
-      if ((e.target as Element | null)?.closest?.('input[type="file"]')) return;
-      e.preventDefault();
-    };
-    const hide = () => setImageDragOver(false);
-    window.addEventListener('dragover', guard);
-    window.addEventListener('drop', guard);
-    window.addEventListener('drop', hide, true);
-    window.addEventListener('dragend', hide);
-    return () => {
-      window.removeEventListener('dragover', guard);
-      window.removeEventListener('drop', guard);
-      window.removeEventListener('drop', hide, true);
-      window.removeEventListener('dragend', hide);
-    };
-  }, []);
+  const { paletteCanUpdateLayer, paletteCanDeleteLayer, paletteP2PActor } = useCommandPaletteBridge({
+    canvas,
+    isCanvasPresented,
+    isEngineReady,
+    activeLayerRef,
+    selectedLayerIdsRef,
+    autoActionBusyRef,
+    layersRef,
+    isGuest,
+    isCanvasViewer,
+    p2pLayerAcl,
+    canManageLayer,
+    canEditPixels,
+    filterMenuOpen,
+    isColorCurvesOpen,
+    isGradientMapOpen,
+    adjustmentEditor,
+    onRegisterCommandPaletteBridge,
+    // The layout effect reads the batch action after the auto actions hook runs.
+    get runBatchLayers(): CanvasCommandPaletteBridge['runBatchLayers'] { return runBatchLayers; },
+    selectionEngineRef,
+    getMergeBelow,
+    isRedrawnLayer,
+    canUndoState,
+    canRedoState,
+    onCreateLayer,
+    isOffline,
+    isAdmin,
+    getFilterLayer,
+    canCreateFilterLayer,
+    filterMemoryPlan,
+    canUseFilterTool,
+    alignOpen,
+    isTouchCanvasMode,
+    mobileSheet,
+    shortcutActionsRef,
+    viewportRef,
+    fitViewport,
+    zoomAtViewCenter,
+    get createLayerFromDock() { return createLayerFromDock; },
+    openMobileSheet,
+    closeMobileSheet,
+    groupLayers,
+    updateLayerPropsFromPanel,
+    onToggleVisibility,
+    onToggleLock,
+    isAnimationTimelineOpen,
+    simpleModeActive,
+    setIsAnimationTimelineOpen,
+    setIsColorStudioOpen,
+    setRulerModalWindow,
+    setIsRulerModalOpen,
+    closeFilters,
+    closeAdjustmentDialog,
+    openFilterRef,
+    setAlignOpen,
+    // The command handler reads the alignment callback after the workspace has rendered.
+    get openAlign() { return openAlign; },
+    createAdjustmentLayer,
+  });
+
+  const { imageDragOver, setImageDragOver } = useCanvasImageDropTarget({ eventTarget: globalThis.window });
 
   // ---------- Layer masks ----------
   /** A real layer mask (a 'mask' layer, synced and saved): from the selection if there is one, else showing everything */
@@ -8889,203 +7635,19 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     warn('已加圖層蒙版：現在畫在蒙版上（黑色或橡皮擦隱藏、白色顯示）。點圖層縮圖回到圖層。', 4000);
   };
 
-  // ---------- Text layers ----------
-  const [textEdit, setTextEdit] = useState<{
-    layerId: string | null;
-    meta: LayerTextMeta;
-    initial: Pick<LayerTextMeta, 'vertical' | 'fontFamily'>;
-  } | null>(null);
-  const [defaultTextVertical, setDefaultTextVertical] = useState(() => {
-    try {
-      return localStorage.getItem('atelier:defaultTextVertical') === 'true';
-    } catch {
-      return DEFAULT_TEXT.vertical;
-    }
+  const {
+    textEdit, setTextEdit, defaultTextVertical, defaultTextFontFamily, changeTextDirection, changeTextFont,
+    textHitAt, editTextLayer, handleTextTool, endTextEdit, commitText,
+  } = useWorkspaceTextLayers({
+    canvas, layersRef, displayLayersRef, activeLayerRef, layerManagerRef, tileEngineRef, scopedUndoRef,
+    userRef, user, transformLayerIdRef, currentCanvasRole, isGuest, isCanvasViewer, brushProps, t,
+    warn, canEditPixels, cancelTransform, waitForLayerItem, updateUndoRedoState, commitTilePatch,
+    onCreateLayer, onSelectLayer, onUpdateLayerProps,
   });
-  const [defaultTextFontFamily, setDefaultTextFontFamily] = useState(() => {
-    try {
-      return localStorage.getItem('atelier:defaultTextFont')?.trim() || DEFAULT_TEXT.fontFamily;
-    } catch {
-      return DEFAULT_TEXT.fontFamily;
-    }
-  });
-  useEffect(() => {
-    try {
-      localStorage.setItem('atelier:defaultTextVertical', String(defaultTextVertical));
-      localStorage.setItem('atelier:defaultTextFont', defaultTextFontFamily);
-    } catch {
-      // Restricted storage still allows preferences for the current session.
-    }
-  }, [defaultTextVertical, defaultTextFontFamily]);
-  const changeTextDirection = (vertical: boolean) => {
-    setDefaultTextVertical(vertical);
-    setTextEdit((edit) => edit ? { ...edit, meta: { ...edit.meta, vertical } } : edit);
-  };
-  const changeTextFont = (fontFamily: string) => {
-    setDefaultTextFontFamily(fontFamily);
-    setTextEdit((edit) => edit ? { ...edit, meta: { ...edit.meta, fontFamily } } : edit);
-  };
-  const importedTextFont = useSyncExternalStore(subscribeFontLibrary,
-    () => getImportedFonts().find((font) => font.family === textEdit?.meta.fontFamily));
-  const textHitAt = (local: { x: number; y: number }) =>
-    [...layersRef.current].sort((a, b) => b.sortOrder - a.sortOrder).find((l) => {
-      if (l.layerType !== 'text' || !l.meta?.text || !l.isVisible) return false;
-      const b = textBounds(l.meta.text);
-      return local.x >= b.x && local.y >= b.y && local.x <= b.x + b.width && local.y <= b.y + b.height;
-    });
-  const editTextLayer = (layer: LayerModel) => {
-    if (!canEditPixels(layer)) {
-      warn('這是其他畫友的文字圖層，不能編輯。');
-      return;
-    }
-    const meta = normalizeTextMeta(layer.meta?.text);
-    if (!meta) return;
-    onSelectLayer?.(layer.id);
-    const item = layerManagerRef.current?.getLayerItem(layer.id);
-    if (item) item.sprite.visible = false; // the live preview stands in for it while editing
-    setTextEdit({ layerId: layer.id, meta, initial: meta });
-  };
-  /** Text tool click: edit the text layer under it, or start a new text there */
-  const handleTextTool = (local: { x: number; y: number }) => {
-    if (isGuest) {
-      warn('訪客不能新增文字，請先登入。');
-      return;
-    }
-    if (isCanvasViewer) {
-      warn(t.collab.viewerReadOnlyWarn);
-      return;
-    }
-    const hit = textHitAt(local);
-    if (hit) editTextLayer(hit);
-    else {
-      const initial = { vertical: defaultTextVertical, fontFamily: defaultTextFontFamily };
-      setTextEdit({
-        layerId: null,
-        initial,
-        meta: { ...DEFAULT_TEXT, ...initial, color: brushProps.color, x: Math.round(local.x), y: Math.round(local.y) },
-      });
-    }
-  };
-  const previewText = (meta: LayerTextMeta) => {
-    const lm = layerManagerRef.current;
-    const te = tileEngineRef.current;
-    if (!lm || !te) return;
-    lm.clearPreview();
-    if (!meta.content.trim()) return;
-    const r = renderText(meta);
-    lm.drawPreviewCanvas(r.canvas, r.x, r.y);
-  };
-  // The canvas shows the text as it will be while it is typed (this screen only)
-  useEffect(() => {
-    if (textEdit) previewText(textEdit.meta);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [textEdit?.meta, importedTextFont]);
-  const endTextEdit = () => {
-    setTextEdit(null);
-    layerManagerRef.current?.clearPreview();
-    layerManagerRef.current?.syncLayers(displayLayersRef.current); // shows the edited layer again
-  };
 
-  // Live role-change feedback: when changed online, immediately enter/exit read-only state
-  const currentCanvasId = canvas?.id ?? null;
-  const prevCanvasRoleRef = useRef<{ canvasId: string | null; role: typeof currentCanvasRole }>({
-    canvasId: currentCanvasId,
-    role: currentCanvasRole,
+  const { alignTargetsList, alignBusy } = useWorkspaceAlignTargets({
+    layers, activeLayer, selectedLayerIds, isTransformActive, textEdit, filterModalOpenRef,
   });
-  useEffect(() => {
-    const prev = prevCanvasRoleRef.current;
-    if (prev.canvasId !== currentCanvasId) {
-      prevCanvasRoleRef.current = { canvasId: currentCanvasId, role: currentCanvasRole };
-      return;
-    }
-    if (prev.role !== currentCanvasRole) {
-      const hadPrev = prev.role !== undefined;
-      prevCanvasRoleRef.current = { canvasId: currentCanvasId, role: currentCanvasRole };
-      if (!isGuest && user?.serverRole !== 'admin') {
-        if (currentCanvasRole === 'viewer') {
-          if (textEdit) endTextEdit();
-          if (transformLayerIdRef.current) cancelTransform();
-          warn(t.collab.roleChangedToViewer, 3500);
-        } else if (hadPrev && currentCanvasRole === 'editor') {
-          warn(t.collab.roleChangedToEditor, 2800);
-        } else if (hadPrev && currentCanvasRole === 'admin') {
-          warn(t.collab.roleChangedToAdmin, 2800);
-        }
-      }
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [currentCanvasId, currentCanvasRole, isGuest, user?.serverRole]);
-  /** The text is drawn into its layer and sent as tiles (every screen shows the same pixels); meta keeps it editable */
-  const commitText = async (meta: LayerTextMeta) => {
-    const editing = textEdit;
-    endTextEdit();
-    if (!editing || !canvas) return;
-    if (meta.vertical !== editing.initial.vertical) setDefaultTextVertical(meta.vertical);
-    if (meta.fontFamily !== editing.initial.fontFamily) setDefaultTextFontFamily(meta.fontFamily);
-    let layer = editing.layerId ? layersRef.current.find((l) => l.id === editing.layerId) ?? null : null;
-    const metaBefore: LayerMeta | null = layer ? layer.meta ?? null : null;
-    const metaAfter: LayerMeta = { ...(layer?.meta ?? {}), text: meta };
-    if (layer) {
-      onUpdateLayerProps?.(layer.id, { meta: metaAfter });
-    } else {
-      const name = meta.content.split('\n')[0].trim().slice(0, 16) || '文字';
-      layer = (await onCreateLayer?.(name, 'normal', 'text', activeLayerRef.current?.id ?? null, undefined, { meta: metaAfter })) ?? null;
-    }
-    const item = layer && (await waitForLayerItem(layer.id));
-    const te = tileEngineRef.current;
-    if (!layer || !item || !te) return;
-    const next = renderText(meta);
-    const old = metaBefore?.text ? renderText(metaBefore.text) : null;
-    const rects = [next, ...(old ? [old] : [])].map((r) => ({ x: r.x, y: r.y, w: r.canvas.width, h: r.canvas.height }));
-    const coordKeys = new Map<string, { col: number; row: number }>();
-    for (const r of rects) {
-      for (const c of te.getDirtyTilesForBounds(Math.max(0, r.x), Math.max(0, r.y), Math.min(canvas.width, r.x + r.w), Math.min(canvas.height, r.y + r.h))) {
-        coordKeys.set(`${c.col}_${c.row}`, c);
-      }
-    }
-    const lm = layerManagerRef.current!;
-    const coords = Array.from(coordKeys.values());
-    const diff = diffTilesAsync(lm, layer.id, coords, () => {
-      // A text layer holds only its text: clear the old block, draw the new one
-      for (const r of rects.slice(1)) {
-        const x0 = Math.max(0, r.x);
-        const y0 = Math.max(0, r.y);
-        const x1 = Math.min(canvas.width, r.x + r.w);
-        const y1 = Math.min(canvas.height, r.y + r.h);
-        if (x1 > x0 && y1 > y0) lm.clearLayerRegion(layer.id, x0, y0, x1 - x0, y1 - y0);
-      }
-      lm.stampCanvasOnLayer(layer.id, next.canvas, next.x, next.y);
-    });
-    lm.syncPingPong(layer.id);
-    const createdFlag = editing.layerId ? undefined : { model: layer };
-    const textLayerId = layer.id;
-    commitInOrder(diff, ({ beforeTiles, afterTiles }) => {
-      scopedUndoRef.current.push({
-        opId: `op_text_${Date.now()}`,
-        userId: userRef.current?.id || 'guest',
-        layerId: textLayerId,
-        opType: 'STROKE',
-        beforeTiles,
-        afterTiles,
-        timestamp: Date.now(),
-        desc: '文字',
-        metaBefore,
-        metaAfter,
-        // Undoing a brand-new text removes its layer instead of leaving it empty
-        layerCreated: createdFlag,
-      });
-      updateUndoRedoState();
-      commitTilePatch(textLayerId, afterTiles, false, '文字', true, beforeTiles);
-    });
-  };
-
-  // ---------- Align & Distribute (對齊・均分) ----------
-  const alignTargetsList = useMemo(
-    () => resolveAlignTargets(layers, activeLayer?.id ?? null, selectedLayerIds),
-    [layers, activeLayer?.id, selectedLayerIds],
-  );
-  // Mid-transform, while typing text or with a filter previewing, the layer's pixels are not settled
-  const alignBusy = Boolean(isTransformActive || textEdit || filterModalOpenRef.current);
 
   const keyframeHandlesActive = Boolean(
     isAnimationTimelineOpen &&
@@ -9190,88 +7752,15 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     layers,
     liveKeyframePreview,
   ]);
-  const alignBlockReason = alignOpen
-    ? alignTargetsBlocker(alignTargetsList, {
-      busy: alignBusy,
-      canEdit: canEditPixels,
-      movedByKeyframes: (id) => movedByKeyframes(layers, id),
-    })
-    : null;
-  const liveAlignTargets = () => {
-    const list = layersRef.current;
-    const targets = resolveAlignTargets(list, activeLayerRef.current?.id ?? null, selectedLayerIdsRef.current);
-    if (targets.some(({ members }) => members.some(rejectAdjustmentPixels))) return null;
-    // The window may be a render behind: re-check against live layers and busy refs
-    const blocked = alignTargetsBlocker(targets, {
-      busy: Boolean(transformLayerIdRef.current || filterModalOpenRef.current),
-      canEdit: canEditPixels,
-      movedByKeyframes: (id) => movedByKeyframes(list, id),
-    });
-    return blocked ? null : targets;
-  };
-  const liveGuideSummary = () => {
-    const mgr = RulerManager.getInstance();
-    return summarizeGuides(mgr.getActiveGuides(), mgr.state.guides.selectedIds);
-  };
-  const alignGuideSummary = useMemo(
-    () => {
-      void alignGuidesVersion;
-      return liveGuideSummary();
-    },
-    [alignGuidesVersion],
-  );
-  const alignHasVectorTarget = useMemo(
-    () => alignTargetsList.some((u) => u.members.some((m) => m.layerType === 'vector')),
-    [alignTargetsList],
-  );
-  const alignHasTextTarget = useMemo(
-    () => alignTargetsList.some((u) => u.members.some((m) => m.layerType === 'text')),
-    [alignTargetsList],
-  );
-  const alignSingleVectorRoot =
-    alignTargetsList.length === 1 && !alignTargetsList[0].isGroup && alignTargetsList[0].root.layerType === 'vector'
-      ? alignTargetsList[0].root
-      : null;
-  const alignSingleVectorStrokes = alignSingleVectorRoot
-    ? (vectorEngineRef.current?.getStrokes(alignSingleVectorRoot.id) ?? (activeLayer?.id === alignSingleVectorRoot.id ? vectorStrokesList : []))
-    : [];
-  const alignVectorStrokeCount = alignSingleVectorStrokes.length;
-  const alignSelectedVectorStrokeCount = alignSingleVectorRoot && activeLayer?.id === alignSingleVectorRoot.id
-    ? selectedStrokeIds.filter((id) => alignSingleVectorStrokes.some((s) => s.id === id)).length
-    : 0;
-  const alignCanTargetVectorStrokes = Boolean(alignSingleVectorRoot && alignVectorStrokeCount > 0);
-  const runAlign = (x: AlignX | null, y: AlignY | null, basis: AlignBasis, allowCrop?: boolean, options?: AlignUiOptions) => {
-    const targets = liveAlignTargets();
-    if (!targets) return Promise.resolve('failed' as const);
-    return alignTargets(targets, x, y, basis, allowCrop, {
-      ...options,
-      guideSummary: liveGuideSummary(),
-      selectedStrokeIds: selectedStrokeIdsRef.current,
-    });
-  };
-  const runDistribute = (mode: DistributeMode, basis: AlignBasis, allowCrop?: boolean, options?: AlignUiOptions) => {
-    const targets = liveAlignTargets();
-    if (!targets) return Promise.resolve('failed' as const);
-    return distributeTargets(targets, mode, basis, allowCrop, {
-      ...options,
-      guideSummary: liveGuideSummary(),
-      selectedStrokeIds: selectedStrokeIdsRef.current,
-    });
-  };
-  const openAlign = (layerId?: string) => {
-    const useSingleLayer = layerId && !selectedLayerIdsRef.current.has(layerId);
-    const targets = resolveAlignTargets(layersRef.current, layerId ?? activeLayerRef.current?.id ?? null,
-      useSingleLayer ? undefined : selectedLayerIdsRef.current);
-    if (targets.some(({ members }) => members.some(rejectAdjustmentPixels))) return;
-    if (useSingleLayer) {
-      setSelectedLayerIds(new Set());
-      if (layerId !== activeLayerRef.current?.id) onSelectLayer?.(layerId);
-    }
-    setAlignOpen(true);
-  };
-  const alignTargetLabel = alignTargetsList.length > 1
-    ? t.align.targetCount.replace('{count}', String(alignTargetsList.length))
-    : (alignTargetsList[0]?.root.name ?? null);
+  const {
+    alignBlockReason, alignGuideSummary, alignHasVectorTarget, alignHasTextTarget, alignVectorStrokeCount,
+    alignSelectedVectorStrokeCount, alignCanTargetVectorStrokes, runAlign, runDistribute, openAlign, alignTargetLabel,
+  } = useWorkspaceAlign({
+    alignTargetsList, alignBusy, alignOpen, alignGuidesVersion, layers, activeLayer, filterModalOpenRef,
+    layersRef, activeLayerRef, selectedLayerIdsRef, selectedStrokeIds, selectedStrokeIdsRef,
+    transformLayerIdRef, vectorEngineRef, vectorStrokesList, t, canEditPixels, rejectAdjustmentPixels,
+    setSelectedLayerIds, setAlignOpen, onSelectLayer, alignTargets, distributeTargets,
+  });
 
   const toRawPointerSample = (e: PointerEvent, local: { x: number; y: number }): RawPointerSample => ({
     x: local.x,
@@ -9327,534 +7816,70 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     });
   };
 
-  const handleTouchCut = () => {
-    if (rejectAdjustmentPixels(activeLayerRef.current)) return;
-    if (selectionEngineRef.current?.hasSelection()) {
-      selection.cutSelection();
-      return;
-    }
-    const layer = activeLayerRef.current;
-    if (!layer) return;
-    copyLayers([layer.id]);
-    const wait = pendingCopyRef.current ?? Promise.resolve();
-    void wait.then(() => clearActiveLayerWithUndo());
-  };
-
-  const handleTouchCopy = () => {
-    if (selectionEngineRef.current?.hasSelection()) {
-      void selection.copySelection().then((ok) => {
-        if (ok) warn('📋 已複製選取內容', 1600);
-      });
-      return;
-    }
-    if (activeLayerRef.current) copyLayers([activeLayerRef.current.id]);
-  };
-
-  const handleTouchCopyAll = () => {
-    void selection.copyMerged();
-  };
-
-  const handleTouchDuplicate = () => {
-    if (autoActionBusyRef.current) return;
-    if (selectionEngineRef.current?.hasSelection()) {
-      void selection.copySelection().then((ok) => {
-        if (ok) pasteClipboard();
-      });
-      return;
-    }
-    if (activeLayerRef.current) duplicateLayersFromUser([activeLayerRef.current.id]);
-  };
-
-  const handleTouchPaste = () => {
-    if (autoActionBusyRef.current) return;
-    void pasteClipboard().then((pasted) => { if (!pasted) void pasteLayers(); });
-  };
-
-  const waitForSelectedLayer = (id: string, signal?: AbortSignal) =>
-    waitForLayerState(() => activeLayerRef.current?.id === id && layersRef.current.some((layer) => layer.id === id), signal);
-  const autoActionUserId = () => userRef.current?.id || user?.id || 'guest';
-  const canInsertNextTo = (anchor: LayerModel) => {
-    if (!anchor.parentId) return true;
-    const parent = layersRef.current.find((layer) => layer.id === anchor.parentId);
-    return Boolean(parent && folderAccess.canAdd(parent));
-  };
-
-  const updateAutoActionLayerProps = async (layer: LayerModel, before: LayerPropsSnapshot, after: LayerPropsSnapshot) => {
-    if (!paletteCanUpdateLayer(layer, after) || !await applyLayerProps(layer.id, after)) return false;
-    scopedUndoRef.current.push({
-      opId: crypto.randomUUID(), opType: 'LAYER_PROPS', userId: autoActionUserId(), layerId: layer.id,
-      beforeTiles: [], afterTiles: [], propsBefore: before, propsAfter: after, timestamp: Date.now(),
-    });
-    return true;
-  };
-
-  const checkAutoActionCancellation = () => {
-    if (autoActionContextRef.current?.signal?.aborted) throw new AutoActionStepError('cancelled');
-  };
-
-  const flipAutoActionCanvas = async (axis: AutoActionParams['canvas.flip']['axis']) => {
-    const lm = layerManagerRef.current;
-    const te = tileEngineRef.current;
-    if (!lm || !te || !canvas) return false;
-    const { width, height } = canvas;
-    const horizontal = axis === 'horizontal';
-    const layersToFlip = layersRef.current.filter((layer) => layer.layerType === 'raster' && canEditPixels(layer));
-    const flipped: Array<{ layerId: string; beforeTiles: TileData[]; afterTiles: TileData[]; isCurrent: () => boolean }> = [];
-    for (const layer of layersToFlip) {
-      const item = lm.getLayerItem(layer.id);
-      if (!item) return false;
-      const version = item.version;
-      const isCurrent = () => layerManagerRef.current === lm && lm.getLayerItem(layer.id) === item &&
-        item.version === version && canEditPixels(item.model);
-      const occupied = lm.occupiedTiles(layer.id);
-      const coords = new Map<string, TileCoord>();
-      for (const coord of occupied ?? te.getAllTileCoords()) {
-        coords.set(`${coord.col}_${coord.row}`, coord);
-        if (!occupied) continue;
-        const rect = getTileBounds(coord.col, coord.row, te.tileSize, width, height);
-        const x = horizontal ? width - rect.x - rect.width : rect.x;
-        const y = horizontal ? rect.y : height - rect.y - rect.height;
-        const mirrored = te.getDirtyTilesForBounds(x, y, x + rect.width - 1, y + rect.height - 1);
-        for (const next of mirrored) coords.set(`${next.col}_${next.row}`, next);
-      }
-      const batch = [...coords.values()];
-      const beforeTiles: TileData[] = [];
-      const afterTiles: TileData[] = [];
-      for (let index = 0; index < batch.length; index += 32) {
-        checkAutoActionCancellation();
-        const chunk = batch.slice(index, index + 32);
-        const rects = chunk.map(({ col, row }) => {
-          const rect = getTileBounds(col, row, te.tileSize, width, height);
-          return {
-            x: horizontal ? width - rect.x - rect.width : rect.x,
-            y: horizontal ? rect.y : height - rect.y - rect.height,
-            w: rect.width, h: rect.height,
-          };
-        });
-        const [before, source] = await Promise.all([tilesAsync(lm, layer.id, chunk), lm.readAsync(layer.id, rects)]);
-        if (!isCurrent()) return false;
-        const after = chunk.map(({ col, row }, i): TileData => {
-          const { w, h } = rects[i];
-          const pixels = source[i];
-          if (pixels.length !== w * h * 4) throw new AutoActionStepError('canvas_flip_failed');
-          const data = new Uint8Array(pixels.length);
-          for (let y = 0; y < h; y++) {
-            const srcY = horizontal ? y : h - y - 1;
-            for (let x = 0; x < w; x++) {
-              const srcX = horizontal ? w - x - 1 : x;
-              const from = (srcY * w + srcX) * 4;
-              const to = (y * w + x) * 4;
-              data[to] = pixels[from];
-              data[to + 1] = pixels[from + 1];
-              data[to + 2] = pixels[from + 2];
-              data[to + 3] = pixels[from + 3];
-            }
-          }
-          return { col, row, width: w, height: h, compression: 'raw', data };
-        });
-        beforeTiles.push(...before);
-        afterTiles.push(...await compressTiles(after));
-      }
-      flipped.push({ layerId: layer.id, beforeTiles, afterTiles, isCurrent });
-    }
-    checkAutoActionCancellation();
-    if (!flipped.length || !flipped.every(({ isCurrent }) => isCurrent())) return false;
-    const desc = t.autoActions.steps['canvas.flip'];
-    for (const { layerId, beforeTiles, afterTiles } of flipped) {
-      if (!afterTiles.length) continue;
-      lm.applyTiles(layerId, afterTiles);
-      scopedUndoRef.current.push({
-        opId: crypto.randomUUID(), layerId, opType: 'STROKE', userId: autoActionUserId(),
-        beforeTiles, afterTiles, timestamp: Date.now(), desc,
-      });
-      commitTilePatch(layerId, afterTiles, false, desc);
-    }
-    return true;
-  };
-
-  const canBakeAutoActionLayer = (layer: LayerModel) => {
-    const owner = layer.layerType === 'mask' ? layersRef.current.find(({ id }) => id === layer.parentId) : layer;
-    return Boolean(owner && !layer.isLocked && !owner.isLocked && canManageLayer(owner) && paletteCanDeleteLayer(layer)
-      && (!paletteP2PActor || !owner.ownerId || owner.ownerId === paletteP2PActor.userId));
-  };
-
-  const visibleBakeTargets = (source: readonly LayerModel[], hierarchy: LayerHierarchy) => {
-    const visible = source.filter((layer) => hierarchy.visible(layer));
-    const removable = visible.filter((layer) => layer.layerType !== 'group' ||
-      [...hierarchy.descendants(layer.id)].every((child) => hierarchy.visible(child)));
-    const affected = new Set(removable.map(({ id }) => id));
-    const masks = layersRef.current.filter((layer) => layer.layerType === 'mask' && layer.parentId && affected.has(layer.parentId));
-    if (![...removable, ...masks].every(canBakeAutoActionLayer)) return null;
-    return filterTopLevelSelectedLayers(layersRef.current, affected);
-  };
-
-  const readAutoActionCompositeTiles = async (
-    read: (rects: { x: number; y: number; w: number; h: number }[]) => Promise<Uint8Array[]>,
-    isCurrent: () => boolean,
-  ) => {
-    const te = tileEngineRef.current;
-    if (!canvas || !te) return null;
-    const coords = te.getAllTileCoords();
-    const tiles: TileData[] = [];
-    for (let index = 0; index < coords.length; index += 32) {
-      checkAutoActionCancellation();
-      const chunk = coords.slice(index, index + 32);
-      const rects = chunk.map(({ col, row }) => {
-        const { x, y, width, height } = getTileBounds(col, row, te.tileSize, canvas.width, canvas.height);
-        return { x, y, w: width, h: height };
-      });
-      const pixels = await read(rects);
-      if (!isCurrent() || pixels.some((data, i) => data.length !== rects[i].w * rects[i].h * 4)) return null;
-      const raw = chunk.flatMap(({ col, row }, i): TileData[] => pixels[i].some(Boolean) ? [{
-        col, row, width: rects[i].w, height: rects[i].h, compression: 'raw', data: pixels[i],
-      }] : []);
-      tiles.push(...await compressTiles(raw));
-    }
-    checkAutoActionCancellation();
-    return isCurrent() ? tiles : null;
-  };
-
-  const bakeAutoActionLayers = async (
-    lm: LayerManager, anchor: LayerModel, targets: readonly LayerModel[], tiles: TileData[],
-    options: { desc: string; name?: string; parentId: string | null; preserveLayer?: boolean; mask?: { model: LayerModel; tiles: TileData[] } },
-  ) => {
-    const { desc, parentId, preserveLayer, mask } = options;
-    const isDeletableNow = ({ id }: LayerModel) => {
-      const current = layersRef.current.find((layer) => layer.id === id);
-      return Boolean(current && canBakeAutoActionLayer(current));
-    };
-    checkAutoActionCancellation();
-    if (layerManagerRef.current !== lm || !targets.every(isDeletableNow)) return false;
-    const meta: LayerMeta = preserveLayer ? { ...anchor.meta } : { paletteColor: anchor.meta?.paletteColor };
-    delete meta.text;
-    delete meta.adjustment;
-    const created = await onCreateLayer?.(options.name ?? desc,
-      preserveLayer ? anchor.blendMode : 'normal', 'raster', anchor.id, parentId, { meta, select: false });
-    if (!created) return false;
-    const props = preserveLayer
-      ? { opacity: anchor.opacity, isVisible: anchor.isVisible, clipToBelow: anchor.clipToBelow, alphaLocked: anchor.alphaLocked }
-      : { isVisible: anchor.layerType !== 'adjustment' || anchor.isVisible };
-    recordLayerCreation(created, tiles, { desc });
-    if (!(await waitForLayerItem(created.id)) || layerManagerRef.current !== lm) return false;
-    if (!await applyLayerProps(created.id, props)) return false;
-    if (mask) {
-      const replacementMask = await onCreateLayer?.(mask.model.name, 'normal', 'mask', created.id, created.id,
-        { meta: mask.model.meta, select: false });
-      if (!replacementMask) return false;
-      recordLayerCreation({ ...replacementMask, isVisible: mask.model.isVisible }, mask.tiles, { desc });
-      if (!(await waitForLayerItem(replacementMask.id)) || layerManagerRef.current !== lm ||
-        !await applyLayerProps(replacementMask.id, { isVisible: mask.model.isVisible })) return false;
-      if (mask.tiles.length) {
-        lm.applyTiles(replacementMask.id, mask.tiles);
-        commitTilePatch(replacementMask.id, mask.tiles, false, desc);
-      }
-    }
-    for (const target of targets) {
-      checkAutoActionCancellation();
-      if (!isDeletableNow(target) || !await deleteLayerWithUndo(target.id)) return false;
-    }
-    if (layerManagerRef.current !== lm || !lm.getLayerItem(created.id)) return false;
-    if (tiles.length) {
-      lm.applyTiles(created.id, tiles);
-      commitTilePatch(created.id, tiles, false, desc);
-    }
-    onSelectLayer?.(created.id);
-    return waitForSelectedLayer(created.id);
-  };
-
-  const rasterizeAutoActionLayer = async (layer: LayerModel) => {
-    if (!canBakeAutoActionLayer(layer)) return false;
-    if (layer.layerType === 'raster') return true;
-    const lm = layerManagerRef.current;
-    if (!lm || !canvas || !onSelectLayer || !canInsertNextTo(layer)) return false;
-    const desc = t.autoActions.steps['layer.rasterize'];
-    const parentId = layer.parentId ?? null;
-    if (layer.layerType === 'text' || layer.layerType === 'vector') {
-      const item = lm.getLayerItem(layer.id);
-      const version = item?.version;
-      const saved = await snapshotLayerContent(layer);
-      if (!item || lm.getLayerItem(layer.id) !== item || item.version !== version ||
-        (saved.mask && !canBakeAutoActionLayer(saved.mask.model))) return false;
-      return bakeAutoActionLayers(lm, layer, [layer], saved.tiles, { desc, name: layer.name, parentId, preserveLayer: true, mask: saved.mask });
-    }
-    if (layer.layerType !== 'adjustment') return false;
-    const access = projectAccessLocalRef.current;
-    if (!access?.ready) return false;
-    const models = access.readExportLayers();
-    const hierarchy = new LayerHierarchy(models);
-    const shown = hierarchy.byId.get(layer.id);
-    if (!shown) return false;
-    const scope = hierarchy.adjustmentScope(shown);
-    const siblings = hierarchy.childrenOf(parentId);
-    const position = siblings.findIndex(({ id }) => id === layer.id);
-    if (position < 0) return false;
-    let start = 0;
-    if (scope.kind === 'clip') {
-      start = siblings.findIndex(({ id }) => id === scope.baseId);
-      if (start < 0 || start >= position || siblings[start].blendMode !== 'normal') return false;
-    }
-    const roots = hierarchy.visible(shown) ? siblings.slice(start, position + 1) : [shown];
-    const source = roots.flatMap((root) => [root, ...hierarchy.descendants(root.id)]);
-    const targets = visibleBakeTargets(source, hierarchy);
-    const mask = layersRef.current.find((candidate) => candidate.layerType === 'mask' && candidate.parentId === layer.id);
-    if (!targets || (mask && !canBakeAutoActionLayer(mask))) return false;
-    if (!hierarchy.visible(shown)) return bakeAutoActionLayers(lm, layer, [layer], [], { desc, name: layer.name, parentId, preserveLayer: true });
-    const revision = lm.getVisibleCompositeVersion();
-    const isCurrent = () => layerManagerRef.current === lm && lm.getVisibleCompositeVersion() === revision;
-    const ids = new Set(source.map(({ id }) => id));
-    const items = (await access.readLayers()).flatMap((item) => {
-      if (!ids.has(item.layer.id)) return [];
-      const model = item.layer;
-      return [{ ...item, layer: model.parentId === parentId ? { ...model, parentId: null } : model }];
-    });
-    if (!isCurrent()) return false;
-    const baked = compositeLayers(items, canvas.width, canvas.height, null);
-    const ctx = baked.getContext('2d', { willReadFrequently: true });
-    if (!ctx) return false;
-    const tiles = await readAutoActionCompositeTiles(async (rects) => rects.map(({ x, y, w, h }) => {
-      const straight = ctx.getImageData(x, y, w, h).data;
-      const data = new Uint8Array(straight);
-      for (let i = 0; i < data.length; i += 4) {
-        const alpha = data[i + 3] / 255;
-        data[i] = Math.round(data[i] * alpha);
-        data[i + 1] = Math.round(data[i + 1] * alpha);
-        data[i + 2] = Math.round(data[i + 2] * alpha);
-      }
-      return data;
-    }), isCurrent);
-    baked.width = baked.height = 0;
-    return Boolean(tiles && await bakeAutoActionLayers(lm, layer, targets, tiles, { desc, name: layer.name, parentId }));
-  };
-
-  const flattenAutoActionLayers = async () => {
-    const lm = layerManagerRef.current;
-    if (!lm || !onSelectLayer) return false;
-    const hierarchy = new LayerHierarchy(displayLayersRef.current);
-    const source = [...hierarchy.descendants(null)];
-    const targets = visibleBakeTargets(source, hierarchy);
-    const anchor = [...hierarchy.childrenOf(null)].reverse().find((layer) => hierarchy.visible(layer));
-    if (!targets?.length || !anchor || !source.some((layer) => layer.layerType !== 'group' && hierarchy.visible(layer))) return false;
-    const revision = lm.getVisibleCompositeVersion();
-    const tiles = await readAutoActionCompositeTiles((rects) => lm.readCompositeRegionsAsync(rects),
-      () => layerManagerRef.current === lm && lm.getVisibleCompositeVersion() === revision);
-    return Boolean(tiles && await bakeAutoActionLayers(lm, anchor, targets, tiles, {
-      desc: t.autoActions.steps['layer.flatten_visible'], parentId: null,
-    }));
-  };
-
-  const autoActionDeps: AutoActionHostDeps = {
-    undo: scopedUndoRef.current,
-    undoNow: async (groupId) => {
-      const context = autoActionContextRef.current;
-      if (context && (context.lm !== layerManagerRef.current || context.userId !== autoActionUserId())) return;
-      closeAdjustmentDialog();
-      await queueHistoryAction(() => undoNow(groupId));
-    },
-    getUserId: () => autoActionContextRef.current?.userId ?? autoActionUserId(),
-    isReadOnly: () => {
-      const context = autoActionContextRef.current;
-      return !canvas || !isCanvasPresented || isGuest || isCanvasViewer ||
-        Boolean(context && (context.lm !== layerManagerRef.current || context.userId !== autoActionUserId()));
-    },
-    getActiveLayer: () => activeLayerRef.current,
+  const { runBatchLayers, autoActionsDebug } = useWorkspaceAutoActions({
+    canvas,
+    t,
+    activeLayerRef,
+    layersRef,
+    displayLayersRef,
+    waitForLayerState,
+    waitForLayerItem,
+    userRef,
+    user,
+    folderAccess,
+    paletteCanUpdateLayer,
+    paletteCanDeleteLayer,
+    paletteP2PActor,
+    applyLayerProps,
+    scopedUndoRef,
+    autoActionContextRef,
+    layerManagerRef,
+    tileEngineRef,
     canManageLayer,
-    canEditPixels: (layer) => layer.layerType === 'adjustment' ? canBakeAutoActionLayer(layer) : canEditPixels(layer),
-    flipCanvas: flipAutoActionCanvas,
-    resizeCanvas: async ({ width, height, anchor, offsetX, offsetY }) => {
-      if (!canvas || !(isOffline || isAdmin) || isP2PRoomActive) return false;
-      const anchorKey: AnchorKey = anchor === 'tc' ? 't' : anchor === 'cl' ? 'l' : anchor === 'cr' ? 'r' : anchor === 'bc' ? 'b' : (anchor ?? 'c');
-      const { ax, ay } = getAnchorDef(anchorKey);
-      const x = offsetX ?? Math.round((width - canvas.width) * ax);
-      const y = offsetY ?? Math.round((height - canvas.height) * ay);
-      if (width === canvas.width && height === canvas.height && !x && !y) return true;
-      const context = autoActionContextRef.current;
-      await projectAccessLocalRef.current?.flushEdits();
-      if (isOffline) await OfflineSessionStore.flushPendingWrites();
-      checkAutoActionCancellation();
-      await handleResizeCanvas(width, height, x, y);
-      if (!context) return true;
-      for (let attempt = 0; attempt < 400; attempt++) {
-        if (context.userId !== autoActionUserId()) return false;
-        const next = layerManagerRef.current;
-        const access = projectAccessLocalRef.current;
-        if (next && next !== context.lm && access?.ready) {
-          if (access.canvasId !== context.canvasId) return false;
-          context.lm = next;
-          return !autoActionDepsRef.current.isReadOnly();
-        }
-        await new Promise((resolve) => setTimeout(resolve, 50));
-      }
-      return false;
-    },
-    renameLayer: async (layer, name) => layer.name === name ||
-      updateAutoActionLayerProps(layer, { name: layer.name }, { name }),
-    setLayerPaletteColor: (layer, color) =>
-      updateAutoActionLayerProps(layer, { meta: layer.meta ?? null }, { meta: { ...layer.meta, paletteColor: color } }),
-    rasterizeLayer: rasterizeAutoActionLayer,
-    flattenVisibleLayers: flattenAutoActionLayers,
-    exportWithPreset: (params) => new Promise<boolean>((complete) => {
-      const event = new CustomEvent('atelier:auto-action-export-preset', {
-        cancelable: true, detail: { ...params, complete, signal: autoActionContextRef.current?.signal },
-      });
-      if (window.dispatchEvent(event)) complete(false);
-    }),
-    resolveLayerName: (key) => t.autoActions.layerNames[key],
-    createLayer: async (anchor, { name, blendMode, opacity, clipToBelow }) => {
-      if (!canInsertNextTo(anchor)) return false;
-      const count = layersRef.current.filter((layer) => layer.layerType !== 'vector' && layer.layerType !== 'group').length + 1;
-      const created = await onCreateLayer?.(name ?? `${t.layers.rasterLayer} ${count}`, blendMode ?? 'normal', 'raster', anchor.id, anchor.parentId);
-      if (!created) return false;
-      const props = { opacity: opacity ?? created.opacity, clipToBelow: clipToBelow ?? created.clipToBelow };
-      recordLayerCreation({ ...created, ...props });
-      if ((opacity !== undefined || clipToBelow !== undefined) && !await applyLayerProps(created.id, props)) return false;
-      if (!await waitForLayerItem(created.id)) return false;
-      onSelectLayer?.(created.id);
-      return waitForSelectedLayer(created.id);
-    },
-    duplicateLayer: async (layer) => {
-      if (!canInsertNextTo(layer)) return false;
-      const clip = await snapshotCopiedLayers([layer.id]);
-      const id = clip && await pasteCopiedLayers(clip, layer);
-      return Boolean(id && await waitForSelectedLayer(id));
-    },
-    mergeDown: async (layer) => {
-      if (rejectAdjustmentPixels(layer) || isRedrawnLayer(layer) || layer.layerType === 'mask' ||
-        !canManageLayer(layer) || !canEditPixels(layer)) return false;
-      const below = getMergeBelow(layer);
-      if (!below) return 'no_layer_below';
-      if (below.isLocked) return false;
-      return await mergeDown(layer.id) && await waitForLayerState(() =>
-        activeLayerRef.current?.id === below.id && !layersRef.current.some((entry) => entry.id === layer.id));
-    },
-    deleteLayer: async (layer) => {
-      if (!await deleteLayerWithUndo(layer.id)) return false;
-      return waitForLayerState(() => !layersRef.current.some((entry) => entry.id === layer.id) && activeLayerRef.current?.id !== layer.id);
-    },
-    updateLayerProps: applyLayerProps,
-    applyFilter: async (layer, { filterId, values }) => {
-      try {
-        return await applyFilterToLayer(layer.id, { id: filterId, values }, () => !autoActionDepsRef.current.isReadOnly());
-      } catch (error) {
-        console.warn('[CanvasWorkspace] Layer filter failed:', error);
-        return 'filter_failed';
-      }
-    },
-    createAdjustmentLayer: async (anchor, adjustment) => {
-      if (!canInsertNextTo(anchor)) return false;
-      const layer = await createAdjustmentLayerWith(adjustment, anchor);
-      if (!layer) return false;
-      onSelectLayer?.(layer.id);
-      return waitForSelectedLayer(layer.id);
-    },
-    getSelection: () => {
-      const engine = selectionEngineRef.current;
-      return engine ? { hasSelection: () => engine.hasSelection(), grow: growSelection, invert: selection.invertSelection, clear: handleClearSelection } : null;
-    },
-  };
-  const autoActionDepsRef = useRef(autoActionDeps);
-  autoActionDepsRef.current = autoActionDeps;
-  const autoActionHost = useMemo(() => createAutoActionHost(new Proxy({} as AutoActionHostDeps, {
-    get: (_target, key: keyof AutoActionHostDeps) => key === 'undo'
-      ? autoActionContextRef.current?.undo ?? scopedUndoRef.current
-      : autoActionDepsRef.current[key],
-  })), []);
-
-  const withAutoActionWorkspace = async <T,>(run: () => Promise<T>, signal?: AbortSignal): Promise<T> => {
-    if (autoActionBusyRef.current || autoActionPointersRef.current.size || transformLayerIdRef.current || textEdit) {
-      throw new AutoActionStepError('busy');
-    }
-    const lm = layerManagerRef.current;
-    if (!lm || !canvas || autoActionDepsRef.current.isReadOnly()) throw new AutoActionStepError('read_only');
-    autoActionBusyRef.current = true;
-    const context = { canvasId: canvas.id, lm, undo: scopedUndoRef.current, userId: autoActionUserId(), signal };
-    autoActionContextRef.current = context;
-    try {
-      await undoQueueRef.current;
-      await Promise.allSettled(pendingAutoActionEditsRef.current);
-      await Promise.allSettled([...adjustmentSavesRef.current.values()].map(({ write }) => write));
-      strokePipelineRef.current?.finishPendingRelease();
-      await brush.withHistory(() => new Promise<void>(whenToolCommitsDone));
-      if (lm !== layerManagerRef.current) throw new AutoActionStepError('cancelled');
-      if (autoActionDepsRef.current.isReadOnly()) throw new AutoActionStepError('read_only');
-      cancelFilterWork();
-      clearFilterPreview();
-      return await run();
-    } finally {
-      autoActionContextRef.current = null;
-      autoActionBusyRef.current = false;
-      updateUndoRedoState();
-      requestRenderRef.current();
-    }
-  };
-
-  const runAutoAction = async (action: AutoAction, opts?: Parameters<typeof playAutoAction>[2]): Promise<AutoActionPlayResult> => {
-    try {
-      return await withAutoActionWorkspace(() => playAutoAction(action, autoActionHost, opts), opts?.signal);
-    } catch (error) {
-      if (!(error instanceof AutoActionStepError)) console.warn('[CanvasWorkspace] Auto action failed:', error);
-      return { ok: false, groupId: null, failedIndex: -1, code: error instanceof AutoActionStepError ? error.code : 'unknown' };
-    }
-  };
-  const runBatchLayers: CanvasCommandPaletteBridge['runBatchLayers'] = ({ action, targets, signal, onProgress }) =>
-    withAutoActionWorkspace(async () => {
-      const { runBatchAutoActionOnLayers } = await import('../engine/batchAutoActionRunner');
-      const previousLayerId = activeLayerRef.current?.id;
-      const appliedCanvasSteps = new Set<number>();
-      try {
-        return await runBatchAutoActionOnLayers(action, targets, {
-          host: {
-            ...autoActionHost,
-            async execute(step, context) {
-              const canvasStep = step.kind === 'canvas.flip' || step.kind === 'canvas.resize' || step.kind === 'layer.flatten_visible';
-              if (canvasStep && appliedCanvasSteps.has(context.index)) return;
-              await autoActionHost.execute(step, context);
-              if (canvasStep) appliedCanvasSteps.add(context.index);
-            },
-          },
-          canProcessLayer: (id) => {
-            const layer = layersRef.current.find((entry) => entry.id === id);
-            const deps = autoActionDepsRef.current;
-            return Boolean(layer && !deps.isReadOnly() && (deps.canManageLayer(layer) || deps.canEditPixels(layer)));
-          },
-          selectLayer: (id) => {
-            onSelectLayer?.(id);
-            return waitForSelectedLayer(id, signal);
-          },
-        }, { signal, onProgress, rollbackOnAllFailed: true });
-      } finally {
-        if (previousLayerId && !autoActionDepsRef.current.isReadOnly() &&
-          layersRef.current.some(({ id }) => id === previousLayerId)) onSelectLayer?.(previousLayerId);
-      }
-    }, signal);
-  const runAutoActionRef = useRef(runAutoAction);
-  runAutoActionRef.current = runAutoAction;
-  const autoActionsDebug = useMemo(() => ({
-    recorder: autoActionRecorder,
-    host: autoActionHost,
-    play: async (actionOrBuiltinKey: AutoAction | string): Promise<AutoActionPlayResult> => {
-      const action = typeof actionOrBuiltinKey === 'string'
-        ? BUILTIN_AUTO_ACTIONS.find((entry) => entry.builtinKey === actionOrBuiltinKey)
-        : actionOrBuiltinKey;
-      return action ? runAutoActionRef.current(action) : { ok: false, groupId: null, failedIndex: -1, code: 'unknown' };
-    },
-  }), [autoActionHost]);
-
-  // Dock requests use atelier:run-auto-action { action, requestId }.
-  // Completion emits atelier:auto-action-result { requestId, result }.
-  useEffect(() => {
-    const handleRequest = async (event: Event) => {
-      const detail = (event as CustomEvent<{ action: AutoAction; requestId: string }>).detail;
-      if (!detail?.action) return;
-      const result = await runAutoActionRef.current(detail.action, {
-        onProgress: (index, total) => window.dispatchEvent(new CustomEvent('atelier:auto-action-progress', {
-          detail: { requestId: detail.requestId, index, total },
-        })),
-      });
-      window.dispatchEvent(new CustomEvent('atelier:auto-action-result', { detail: { requestId: detail.requestId, result } }));
-    };
-    window.addEventListener('atelier:run-auto-action', handleRequest);
-    return () => window.removeEventListener('atelier:run-auto-action', handleRequest);
-  }, []);
+    canEditPixels,
+    commitTilePatch,
+    onCreateLayer,
+    recordLayerCreation,
+    deleteLayerWithUndo,
+    onSelectLayer,
+    snapshotLayerContent,
+    projectAccessLocalRef,
+    closeAdjustmentDialog,
+    queueHistoryAction,
+    undoNow,
+    isCanvasPresented,
+    isGuest,
+    isCanvasViewer,
+    isOffline,
+    isAdmin,
+    isP2PRoomActive,
+    get handleResizeCanvas() { return handleResizeCanvas; },
+    snapshotCopiedLayers,
+    pasteCopiedLayers,
+    rejectAdjustmentPixels,
+    isRedrawnLayer,
+    getMergeBelow,
+    mergeDown,
+    applyFilterToLayer,
+    createAdjustmentLayerWith,
+    selectionEngineRef,
+    growSelection,
+    selection,
+    handleClearSelection,
+    autoActionBusyRef,
+    autoActionPointersRef,
+    transformLayerIdRef,
+    textEdit,
+    undoQueueRef,
+    pendingAutoActionEditsRef,
+    adjustmentSavesRef,
+    strokePipelineRef,
+    brush,
+    cancelFilterWork,
+    clearFilterPreview,
+    updateUndoRedoState,
+    requestRenderRef,
+  });
 
   // Pointer & touch input: layer checks, tool routing and navigation gestures (workspace/tools/useCanvasPointer)
   const pointer = useCanvasPointer(toolCtx, { brush, liquify, shapes, selection, fill, vector, transform }, {

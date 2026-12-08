@@ -40,6 +40,7 @@ import { AtelierSwitch } from '../AtelierSwitch';
 import { VECTOR_CONNECT_TOLERANCE, type VectorCleanupSettings } from '../../engine/vectorEditing';
 import { useAnchoredPopover } from '../../utils/popoverPosition';
 import { useEffectiveWidth } from '../../hooks/useEffectiveWidth';
+import { noteRender } from './renderProbe';
 
 export type SelectionMode = 'replace' | 'add' | 'subtract';
 export type BezierMode = 'pen' | 'curve';
@@ -380,6 +381,7 @@ export interface ToolOptionsBarProps {
 }
 
 export const ToolOptionsBar: React.FC<ToolOptionsBarProps> = (p) => {
+  noteRender('ToolOptionsBar');
   const { t: tr, language } = useI18n();
   const pluginStrings = getPluginLabels(language);
   const t = p.currentTool;

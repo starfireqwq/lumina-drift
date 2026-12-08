@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import { usePanelWindow } from './workspace/panelPopout';
+import { noteRender } from './workspace/renderProbe';
 import { atelierConfirm } from './atelierDialogStore';
 import {
   ADJUSTMENT_KINDS,
@@ -704,6 +705,7 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
   onOpenRulerModal,
   searchToggleSignal,
 }) => {
+  noteRender('LayerPanel');
   const { t } = useI18n();
   // 獨立視窗: menus, drags and hit tests run in the window the panel is shown in
   const panelWin = usePanelWindow();

@@ -1,10 +1,11 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { useI18n } from '../../context/I18nContext';
 import { useSocketTelemetry } from '../../context/SocketContext';
 import { OfflineSessionStore } from '../../services/offlineStore';
 import { formatMegabytes } from '../../services/performanceSettings';
 import { formatDrawTimeExact } from '../../utils/presenceFormat';
-import { useWorkspaceCursorTelemetry, useWorkspaceMemoryStats } from './workspaceRuntimeStore';
+import { useWorkspaceCursorTelemetrySelector, useWorkspaceMemoryStats, type CursorTelemetrySnapshot } from './workspaceRuntimeStore';
+import { noteRender } from './renderProbe';
 
 interface Props {
   canvasId: string;
@@ -39,13 +40,35 @@ export function formatCursorPosition(x: number, y: number, visible: boolean, wid
   return `X ${Math.round(x)}  Y ${Math.round(y)}${inside ? '' : ' ↗'}`;
 }
 
+const INFO_VALUE_CLASS_NAME = 'atelier-info-row min-w-0 whitespace-normal break-words text-right font-mono tabular-nums text-neutral-100';
+
+const InfoCursorValue = React.memo(({ canvasWidth, canvasHeight, rowIndex }: {
+  canvasWidth: number;
+  canvasHeight: number;
+  rowIndex: number;
+}) => {
+  noteRender('InfoCursorValue');
+  const selectPosition = useCallback(
+    ({ x, y, visible }: CursorTelemetrySnapshot) => formatCursorPosition(x, y, visible, canvasWidth, canvasHeight),
+    [canvasWidth, canvasHeight],
+  );
+  const value = useWorkspaceCursorTelemetrySelector(selectPosition);
+
+  return (
+    <dd className={INFO_VALUE_CLASS_NAME} style={{ '--i': rowIndex } as React.CSSProperties} data-testid="info-cursor" title={value}>
+      {value}
+    </dd>
+  );
+});
+InfoCursorValue.displayName = 'InfoCursorValue';
+
 /**
  * 資訊面板 (Info): memory in use, drawing time on this canvas, canvas size and the cursor's X / Y,
  * docked with the navigator in the default layout.
  */
 export const InfoPanel: React.FC<Props> = React.memo(({ canvasId, canvasWidth, canvasHeight, dpi, userId, isOffline, onRefreshMemory }) => {
+  noteRender('InfoPanel');
   const { t } = useI18n();
-  const cursor = useWorkspaceCursorTelemetry();
   const memory = useWorkspaceMemoryStats();
   const { memberStats } = useSocketTelemetry();
   const [tick, setTick] = useState(0);
@@ -65,7 +88,7 @@ export const InfoPanel: React.FC<Props> = React.memo(({ canvasId, canvasWidth, c
     : (userId ? memberStats.get(userId)?.drawTimeMs : undefined) ?? 0;
   const heap = readJsHeapBytes();
 
-  const rows: Array<{ id: string; label: string; value: string; hint?: string }> = [
+  const rows: Array<{ id: string; label: string; value: React.ReactNode; hint?: string }> = [
     {
       id: 'memory',
       label: t.layoutPlus.infoMemory,
@@ -80,17 +103,23 @@ export const InfoPanel: React.FC<Props> = React.memo(({ canvasId, canvasWidth, c
     { id: 'undo', label: t.layoutPlus.infoUndo, value: `${formatMegabytes(memory.undoBytes)} · ${memory.undoSteps}` },
     { id: 'time', label: t.layoutPlus.infoDrawTime, value: formatDrawTimeExact(drawTimeMs, t) },
     { id: 'size', label: t.layoutPlus.infoCanvasSize, value: formatCanvasSize(canvasWidth, canvasHeight, dpi) },
-    { id: 'cursor', label: t.layoutPlus.infoCursor, value: formatCursorPosition(cursor.x, cursor.y, cursor.visible, canvasWidth, canvasHeight) },
   ];
+  rows.push({
+    id: 'cursor',
+    label: t.layoutPlus.infoCursor,
+    value: <InfoCursorValue canvasWidth={canvasWidth} canvasHeight={canvasHeight} rowIndex={rows.length} />,
+  });
 
   return (
     <dl className="atelier-info-panel grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1.5 p-3 text-[11px]" data-testid="info-panel">
       {rows.map((row, i) => (
         <React.Fragment key={row.id}>
           <dt className="atelier-info-row whitespace-nowrap text-neutral-400" style={{ '--i': i } as React.CSSProperties} title={row.hint}>{row.label}</dt>
-          <dd className="atelier-info-row min-w-0 whitespace-normal break-words text-right font-mono tabular-nums text-neutral-100" style={{ '--i': i } as React.CSSProperties} data-testid={`info-${row.id}`} title={row.value}>
-            {row.id === 'size' ? row.value.split(' · ').map((part) => <span key={part} className="block">{part}</span>) : row.value}
-          </dd>
+          {typeof row.value === 'string' ? (
+            <dd className={INFO_VALUE_CLASS_NAME} style={{ '--i': i } as React.CSSProperties} data-testid={`info-${row.id}`} title={row.value}>
+              {row.id === 'size' ? row.value.split(' · ').map((part) => <span key={part} className="block">{part}</span>) : row.value}
+            </dd>
+          ) : row.value}
         </React.Fragment>
       ))}
     </dl>

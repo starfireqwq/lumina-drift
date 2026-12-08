@@ -1,0 +1,558 @@
+import { useCallback, useRef, type ComponentProps, type RefObject } from 'react';
+import { planApplyStoryboardToTimeline, type CelMark, type LayerMeta, type LayerModel, type StoryboardDocument, type TileData, type TimelineLabel } from '@atelier/shared';
+import {
+  BLANK_CEL_NAME, celEntriesOf, celLayerOf, entryStart, MAX_HOLD, normalizeTimelineLabels, placeEntries,
+  planBatchMoveTrackClips, planMergeTrackClips, planMoveTrackClip, planRepeatCels, planSplitTrackClip,
+  planTrimTrackClip, type AnimationEngine,
+} from '../../engine/AnimationEngine';
+import type { LayerManager, PixiLayerItem } from '../../engine/LayerManager';
+import type { TileEngine } from '../../engine/TileEngine';
+import type { Translations } from '../../locales';
+import { canvasBusyLock } from '../../services/canvasBusyLock';
+import type { CanvasWorkspace } from '../CanvasWorkspace';
+import { tilesAsync, type diffTilesAsync } from './tools/asyncTiles';
+
+interface TimelineClipOpsDeps extends Pick<ComponentProps<typeof CanvasWorkspace>,
+  'canvas' | 'onCreateLayer' | 'onReorderLayer' | 'onSelectLayer' | 'onUpdateLayerProps'
+> {
+  layersRef: RefObject<LayerModel[]>;
+  layerManagerRef: RefObject<LayerManager | null>;
+  tileEngineRef: RefObject<TileEngine | null>;
+  animEngineRef: RefObject<AnimationEngine | null>;
+  animFolder: LayerModel | null;
+  animTimelineLength: number;
+  t: Translations;
+  warn: (message: string, ms?: number) => void;
+  readonly canManageLayer: (layer: LayerModel) => boolean;
+  canAddCel: (folder: LayerModel | null) => boolean;
+  entryLayer: (id: string | undefined) => LayerModel | undefined;
+  buildNewCelMeta: (folder: LayerModel, sourceLayer: LayerModel | null | undefined, celMeta?: LayerMeta['cel'] | null) => LayerMeta | null;
+  mirrorPersonalCelColor: (ids: string[], folder: LayerModel, sourceLayer?: LayerModel | null) => void;
+  createLayerWithUndo: (...args: Parameters<NonNullable<TimelineClipOpsDeps['onCreateLayer']>>) => Promise<LayerModel | null>;
+  deleteLayerWithUndo: (layerId: string) => Promise<boolean>;
+  recordLayerCreation: (created: LayerModel, afterTiles?: TileData[], opts?: { groupId?: string; desc?: string }) => void;
+  waitForLayerItem: (layerId: string) => Promise<PixiLayerItem | null>;
+  waitForLayerModels: (ids: string[]) => Promise<void>;
+  readonly stampImportedImage: (layer: LayerModel, source: HTMLCanvasElement, x: number, y: number) => ReturnType<typeof diffTilesAsync>;
+  commitTilePatch: (layerId: string, tiles: TileData[], isUndo: boolean, actionDesc: string) => void;
+  setIsAnimationTimelineOpen: (open: boolean) => void;
+}
+
+export function useTimelineClipOps(deps: TimelineClipOpsDeps) {
+  const {
+    canvas, layersRef, layerManagerRef, tileEngineRef, animEngineRef, animFolder, animTimelineLength, t, warn,
+    canAddCel, entryLayer, buildNewCelMeta, mirrorPersonalCelColor, createLayerWithUndo, deleteLayerWithUndo,
+    recordLayerCreation, waitForLayerItem, waitForLayerModels, commitTilePatch, setIsAnimationTimelineOpen,
+    onCreateLayer, onReorderLayer, onSelectLayer, onUpdateLayerProps,
+  } = deps;
+
+
+  // Cels copied on the timeline (Ctrl+C), with where they sat relative to the first one
+  const animClipboardRef = useRef<{
+    folderId: string;
+    cels: Array<{ id: string; ref?: string; blank?: boolean; isGroup: boolean; offset: number; hold: number }>;
+  } | null>(null);
+  const holdOfLayer = (l: LayerModel) => Math.max(1, Math.min(MAX_HOLD, Math.round(Number(l.meta?.cel?.hold) || 1)));
+
+  /**
+   * Sends a Krita-style placement (placeEntries) of a track: the order of its cels and the holds
+   * that put them on their frames. `joining` cels come from another track and join the folder
+   * first; `alsoHolds` are hold changes elsewhere (the track they left). Returns false, changing
+   * nothing, when another painter's cel would have to change.
+   */
+  const commitAnimationPlacement = (
+    folderId: string,
+    placed: Array<{ id: string; hold: number }>,
+    joining: LayerModel[] = [],
+    alsoHolds: Array<{ id: string; hold: number }> = []
+  ): boolean => {
+    const ls = layersRef.current;
+    const before = celEntriesOf(ls, folderId);
+    const changes = [...placed, ...alsoHolds].filter((p) => {
+      const l = entryLayer(p.id);
+      return !l || holdOfLayer(l) !== p.hold;
+    });
+    if (changes.some((p) => !entryLayer(p.id) || !deps.canManageLayer(entryLayer(p.id)!))) {
+      warn('這樣放會改到其他畫師的格的停留格數，請換個位置。', 3000);
+      return false;
+    }
+    const holdMeta = (l: LayerModel, hold: number) => ({ ...l.meta, cel: { ...l.meta?.cel, hold } });
+    const changed = new Map(changes.map((c) => [c.id, c.hold]));
+    const joiningIds = new Set(joining.map((l) => l.id));
+    // The server keeps a folder's content right below it: cels join the folder before the new order is sent
+    const joined = Promise.all(joining.map((l) => onUpdateLayerProps?.(l.id, {
+      parentId: folderId,
+      ...(changed.has(l.id) ? { meta: holdMeta(l, changed.get(l.id)!) } : {}),
+    })));
+    const order = placed.map((p) => p.id);
+    if (joining.length || order.join() !== before.map((e) => e.id).join()) {
+      const ascending = [...ls].sort((a, b) => a.sortOrder - b.sortOrder).map((l) => l.id);
+      const placing = new Set(order);
+      const rest = ascending.filter((id) => !placing.has(id));
+      // Where the track's cels sit now (an empty folder: right below the folder)
+      const lowest = Math.min(...before.map((e) => ascending.indexOf(e.id)).filter((i) => i >= 0));
+      const pos = Math.max(0, Number.isFinite(lowest) ? ascending.slice(0, lowest).filter((id) => !placing.has(id)).length : rest.indexOf(folderId));
+      rest.splice(pos, 0, ...order);
+      void joined.then(() => onReorderLayer?.(order[0], (pos + 1) * 10, rest));
+    }
+    for (const c of changes) {
+      if (joiningIds.has(c.id)) continue;
+      const l = entryLayer(c.id)!;
+      onUpdateLayerProps?.(l.id, { meta: holdMeta(l, c.hold) });
+    }
+    return true;
+  };
+  /** Drag and drop on the timeline: the cels move `delta` frames (into another track too); every other cel keeps its frames */
+  const placeAnimationEntries = (entryIds: string[], folderId: string, delta: number) => {
+    if (canvasBusyLock.isLocked()) return;
+    const ls = layersRef.current;
+    const moving = entryIds.map((id) => entryLayer(id)).filter((l): l is LayerModel => Boolean(l?.parentId));
+    const target = ls.find((l) => l.id === folderId);
+    if (!moving.length || !target) return;
+    if (moving.some((l) => !deps.canManageLayer(l))) return warn('選取的格裡有其他畫師的，不能移動。');
+    const fromId = moving[0].parentId!;
+    if (moving.some((l) => l.parentId !== fromId)) return;
+    const crossing = fromId !== folderId;
+    if (crossing) {
+      if (!canAddCel(target)) return warn('那個動畫資料夾沒有共用，不能把格移過去。');
+      for (const l of moving) {
+        // A reuse only points inside its own folder
+        if (l.meta?.cel?.ref && !entryIds.includes(l.meta.cel.ref)) return warn('重複格只能在同一軌裡移動（或和它重複的那張一起移）。');
+        if (celEntriesOf(ls, fromId).some((e) => e.ref === l.id && !entryIds.includes(e.id))) return warn('有一張在原本那一軌被重複使用中，請先刪掉那些重複格（或一起選取）再移到別軌。');
+      }
+    }
+    const from = celEntriesOf(ls, fromId);
+    const startOf = new Map(from.map((e, i) => [e.id, entryStart(from, i)]));
+    const ids = new Set(moving.map((l) => l.id));
+    const starts = new Map(moving.map((l) => [l.id, Math.max(0, (startOf.get(l.id) ?? 0) + delta)]));
+    let ok: boolean;
+    if (!crossing) {
+      ok = commitAnimationPlacement(folderId, placeEntries(from, starts));
+    } else {
+      // The track they leave keeps its other cels on their frames (the drawing before a gap holds on)
+      const left = from.filter((e) => !ids.has(e.id));
+      const leftPlaced = placeEntries(left, new Map(left.map((e) => [e.id, startOf.get(e.id)!])));
+      const added = from.filter((e) => ids.has(e.id)).map((e) => ({ id: e.id, hold: e.hold }));
+      ok = commitAnimationPlacement(folderId, placeEntries(celEntriesOf(ls, folderId), starts, added), moving, leftPlaced);
+    }
+    if (!ok) return;
+    const first = moving[0];
+    onSelectLayer?.(celLayerOf(from.find((e) => e.id === first.id)) ?? first.id);
+  };
+  /** Ctrl+C on the timeline: the cels, and where they sat relative to the first one */
+  const copyAnimationEntries = (folderId: string, entryIds: string[]) => {
+    const entries = celEntriesOf(layersRef.current, folderId);
+    const picked = entries.map((e, i) => ({ e, start: entryStart(entries, i) })).filter(({ e }) => entryIds.includes(e.id));
+    if (!picked.length) return;
+    animClipboardRef.current = {
+      folderId,
+      cels: picked.map(({ e, start }) => ({ id: e.id, ref: e.ref, blank: e.blank, isGroup: e.isGroup, offset: start - picked[0].start, hold: e.hold })),
+    };
+    warn(`已複製 ${picked.length} 格`, 1500);
+  };
+  /** Ctrl+V on the timeline: new copies of the copied cels, the first on `frame` (a repeat stays a repeat of the same drawing) */
+  const pasteAnimationEntries = async (folderId: string, frame: number) => {
+    const clip = animClipboardRef.current;
+    const folder = layersRef.current.find((l) => l.id === folderId);
+    const lm = layerManagerRef.current;
+    const te = tileEngineRef.current;
+    if (!clip) return warn('先在時間軸選格子按 Ctrl+C', 2000);
+    if (!onCreateLayer || !folder || !lm || !te) return;
+    if (!canAddCel(folder)) return warn('這個動畫資料夾沒有共用，只有建立者能加格。');
+    const existing = celEntriesOf(layersRef.current, folderId);
+    const usedNames = new Set(existing.map((e) => e.label));
+    let n = existing.filter((e) => e.ref === undefined).length + 1;
+    const nextName = () => {
+      while (usedNames.has(String(n))) n++;
+      usedNames.add(String(n));
+      return String(n);
+    };
+    const made: Array<{ id: string; start: number; hold: number }> = [];
+    let skipped = 0;
+    for (const c of clip.cels) {
+      const after = celEntriesOf(layersRef.current, folderId).at(-1)?.id ?? folderId; // the placement below sorts them out
+      if (c.blank) {
+        // A blank frame pastes as a blank frame, into any track
+        const layer = await createLayerWithUndo(BLANK_CEL_NAME, 'normal', 'group', after, folderId, { meta: { cel: { ref: '', hold: c.hold } }, select: false });
+        if (layer) made.push({ id: layer.id, start: frame + c.offset, hold: c.hold });
+        continue;
+      }
+      if (c.ref !== undefined) {
+        const target = c.ref ? layersRef.current.find((l) => l.id === c.ref) : undefined;
+        if (clip.folderId !== folderId || !target) {
+          skipped++;
+          continue;
+        }
+        const layer = await createLayerWithUndo(`↻ ${target.name}`, 'normal', 'group', after, folderId, { meta: { cel: { ref: c.ref, hold: c.hold } }, select: false });
+        if (layer) made.push({ id: layer.id, start: frame + c.offset, hold: c.hold });
+        continue;
+      }
+      const src = layersRef.current.find((l) => l.id === c.id);
+      if (!src || c.isGroup) {
+        skipped++;
+        continue;
+      }
+      const coords = lm.occupiedTiles(src.id) ?? te.getAllTileCoords();
+      const tiles = coords.length ? await tilesAsync(lm, src.id, coords) : [];
+      const layer = await onCreateLayer(nextName(), src.blendMode, 'raster', after, folderId, { meta: { cel: { hold: c.hold } }, select: false });
+      const item = layer && (await waitForLayerItem(layer.id));
+      if (!layer || !item) continue;
+      if (tiles.length) lm.applyTiles(layer.id, tiles);
+      recordLayerCreation(layer, tiles);
+      commitTilePatch(layer.id, tiles, false, '動畫：貼上影格');
+      made.push({ id: layer.id, start: frame + c.offset, hold: c.hold });
+    }
+    if (skipped) warn(`影格資料夾，以及貼到別軌的重複格不能貼上：略過 ${skipped} 格`, 3000);
+    if (!made.length) return;
+    await waitForLayerModels(made.map((m) => m.id));
+    const madeIds = new Set(made.map((m) => m.id));
+    const others = celEntriesOf(layersRef.current, folderId).filter((e) => !madeIds.has(e.id));
+    commitAnimationPlacement(folderId, placeEntries(others, new Map(made.map((m) => [m.id, m.start])), made));
+    onSelectLayer?.(made[0].id);
+  };
+
+  /** Move an entire animation folder clip (or the whole unsplit animation folder) horizontally on the timeline */
+  const moveAnimationTrackClip = (folderId: string, clipIndex: number, delta: number) => {
+    if (canvasBusyLock.isLocked()) return;
+    const ls = layersRef.current;
+    const entries = celEntriesOf(ls, folderId);
+    const plan = planMoveTrackClip(entries, clipIndex, delta);
+    if (!plan) return;
+    for (const u of plan.updates) {
+      const layer = ls.find((l) => l.id === u.entryId);
+      if (!layer || !deps.canManageLayer(layer)) {
+        return warn('這個片段包含其他畫師的影格，無法整體移動。');
+      }
+    }
+    for (const u of plan.updates) {
+      const layer = ls.find((l) => l.id === u.entryId);
+      if (!layer) continue;
+      const nextCel: NonNullable<LayerMeta['cel']> = { ...layer.meta?.cel };
+      if (u.gapBefore > 0) nextCel.gapBefore = u.gapBefore;
+      else delete nextCel.gapBefore;
+      if (u.ensureClipBreak) nextCel.clipBreak = true;
+      const nextMeta: LayerMeta = { ...layer.meta };
+      if (Object.keys(nextCel).length > 0) nextMeta.cel = nextCel;
+      else delete nextMeta.cel;
+      onUpdateLayerProps?.(layer.id, { meta: nextMeta });
+    }
+  };
+  /** Batch-shift multiple selected clips on the same animation track */
+  const batchMoveAnimationTrackClips = (folderId: string, clipIndices: number[], delta: number) => {
+    if (canvasBusyLock.isLocked()) return;
+    const ls = layersRef.current;
+    const entries = celEntriesOf(ls, folderId);
+    const plan = planBatchMoveTrackClips(entries, clipIndices, delta);
+    if (!plan) return;
+    for (const u of plan.updates) {
+      const layer = ls.find((l) => l.id === u.entryId);
+      if (!layer || !deps.canManageLayer(layer)) {
+        return warn('這個片段包含其他畫師的影格，無法整體移動。');
+      }
+    }
+    for (const u of plan.updates) {
+      const layer = ls.find((l) => l.id === u.entryId);
+      if (!layer) continue;
+      const nextCel: NonNullable<LayerMeta['cel']> = { ...layer.meta?.cel };
+      if (u.gapBefore > 0) nextCel.gapBefore = u.gapBefore;
+      else delete nextCel.gapBefore;
+      if (u.ensureClipBreak) nextCel.clipBreak = true;
+      const nextMeta: LayerMeta = { ...layer.meta };
+      if (Object.keys(nextCel).length > 0) nextMeta.cel = nextCel;
+      else delete nextMeta.cel;
+      onUpdateLayerProps?.(layer.id, { meta: nextMeta });
+    }
+  };
+  /** Non-destructively trim the start or end edge of a track clip */
+  const trimAnimationTrackClip = (folderId: string, clipIndex: number, edge: 'start' | 'end', delta: number) => {
+    if (canvasBusyLock.isLocked()) return;
+    const ls = layersRef.current;
+    const entries = celEntriesOf(ls, folderId);
+    const plan = planTrimTrackClip(entries, clipIndex, edge, delta);
+    if (!plan) return;
+    for (const u of plan.entryUpdates) {
+      const layer = ls.find((l) => l.id === u.entryId);
+      if (!layer || !deps.canManageLayer(layer)) {
+        return warn('這個片段包含其他畫師的影格，無法修剪片段。');
+      }
+    }
+    for (const u of plan.entryUpdates) {
+      const layer = ls.find((l) => l.id === u.entryId);
+      if (!layer) continue;
+      const nextCel: NonNullable<LayerMeta['cel']> = { ...layer.meta?.cel };
+      if (u.hold !== undefined) nextCel.hold = u.hold;
+      if (u.gapBefore !== undefined) {
+        if (u.gapBefore > 0) nextCel.gapBefore = u.gapBefore;
+        else delete nextCel.gapBefore;
+      }
+      if (u.ensureClipBreak) nextCel.clipBreak = true;
+      const nextMeta: LayerMeta = { ...layer.meta };
+      if (Object.keys(nextCel).length > 0) nextMeta.cel = nextCel;
+      else delete nextMeta.cel;
+      onUpdateLayerProps?.(layer.id, { meta: nextMeta });
+    }
+  };
+  /** Capture a 480px PNG preview of the current canvas for a storyboard cut thumbnail */
+  const captureCanvasForStoryboard = useCallback(async (): Promise<string | null> => {
+    const lm = layerManagerRef.current;
+    if (!lm) return null;
+    try {
+      return await lm.getCanvasThumbnailAsync(480, { mimeType: 'image/png' });
+    } catch {
+      return null;
+    }
+  }, [layerManagerRef]);
+  /** One-click apply Storyboard cuts to Timeline (Shot Markers + Animation Folder clips + optional rough sketches) */
+  const applyStoryboardToTimeline = async (
+    doc: StoryboardDocument,
+    opts: { importSketches: boolean; replaceMarkers: boolean },
+  ) => {
+    if (!canvas || !onCreateLayer || doc.cuts.length === 0 || canvasBusyLock.isLocked()) return;
+    const plan = planApplyStoryboardToTimeline(doc);
+    const busy = canvasBusyLock.acquire({
+      reason: 'image-import',
+      messageKey: 'imageImport',
+      progress: 5,
+      detail: `0/${plan.clips.length}`,
+      timeoutMs: 30_000,
+    });
+    try {
+      const folderMeta: LayerMeta = {
+        animation: {
+          fps: plan.fps,
+          length: plan.totalFrames,
+          ...(opts.replaceMarkers ? { labels: plan.labels } : {}),
+        },
+      };
+      const folder = await onCreateLayer(
+        `${t.storyboard.openPanel} (${plan.clips.length})`,
+        'normal',
+        'group',
+        null,
+        null,
+        { meta: folderMeta, select: false },
+      );
+      if (!folder) return;
+
+      let prevId: string | null = folder.id;
+      const stampedJobs: Promise<unknown>[] = [];
+      for (let i = 0; i < plan.clips.length; i++) {
+        const clip = plan.clips[i];
+        busy.update({
+          progress: Math.round(((i + 0.4) / plan.clips.length) * 90) + 5,
+          detail: `${clip.cutNumber} (${i + 1}/${plan.clips.length})`,
+        });
+        const celMeta: LayerMeta = {
+          cel: {
+            hold: clip.durationFrames,
+            ...(i > 0 ? { clipBreak: true } : {}),
+            ...(clip.note ? { note: clip.note } : {}),
+          },
+          ...(clip.colorTag ? { paletteColor: clip.colorTag } : {}),
+        };
+        const created = await onCreateLayer(
+          clip.cutNumber,
+          'normal',
+          'raster',
+          prevId,
+          folder.id,
+          { meta: celMeta, select: i === 0 },
+        );
+        if (!created) continue;
+        prevId = created.id;
+
+        if (opts.importSketches && clip.thumbnailDataUrl) {
+          const item = await waitForLayerItem(created.id);
+          if (item && layerManagerRef.current) {
+            const img = await new Promise<HTMLImageElement | null>((resolve) => {
+              const el = new Image();
+              el.onload = () => resolve(el);
+              el.onerror = () => resolve(null);
+              el.src = clip.thumbnailDataUrl!;
+            });
+            if (img && img.naturalWidth > 0 && img.naturalHeight > 0) {
+              const scale = Math.min(canvas.width / img.naturalWidth, canvas.height / img.naturalHeight);
+              const drawW = Math.max(1, Math.round(img.naturalWidth * scale));
+              const drawH = Math.max(1, Math.round(img.naturalHeight * scale));
+              const off = document.createElement('canvas');
+              off.width = drawW;
+              off.height = drawH;
+              const ctx = off.getContext('2d');
+              if (ctx) {
+                ctx.drawImage(img, 0, 0, drawW, drawH);
+                const x = Math.max(0, Math.round((canvas.width - drawW) / 2));
+                const y = Math.max(0, Math.round((canvas.height - drawH) / 2));
+                stampedJobs.push(deps.stampImportedImage(created, off, x, y));
+              }
+            }
+          }
+        }
+      }
+      if (stampedJobs.length > 0) {
+        await Promise.allSettled(stampedJobs);
+      }
+      setIsAnimationTimelineOpen(true);
+      animEngineRef.current?.setFps(plan.fps);
+      animEngineRef.current?.goTo(0);
+    } finally {
+      busy.release();
+    }
+  };
+  /** Split a track clip at `frame` (CSP-style "Split Clip") */
+  const splitAnimationTrackClip = async (folderId: string, frame: number) => {
+    const ls = layersRef.current;
+    const folder = ls.find((l) => l.id === folderId);
+    if (!folder) return;
+    const entries = celEntriesOf(ls, folderId);
+    const plan = planSplitTrackClip(entries, frame);
+    if (!plan) return;
+    const targetLayer = ls.find((l) => l.id === plan.entryId);
+    if (!targetLayer || !deps.canManageLayer(targetLayer)) {
+      return warn('這一格是其他畫師的，無法分割片段。');
+    }
+    if (plan.kind === 'mark_break') {
+      const nextCel: NonNullable<LayerMeta['cel']> = { ...targetLayer.meta?.cel, clipBreak: true };
+      onUpdateLayerProps?.(targetLayer.id, { meta: { ...targetLayer.meta, cel: nextCel } });
+      return;
+    }
+    if (!onCreateLayer || !canAddCel(folder)) {
+      return warn('這個動畫資料夾沒有共用，只有建立者能分割片段。');
+    }
+    const leftCel: NonNullable<LayerMeta['cel']> = { ...targetLayer.meta?.cel, hold: plan.keepHold };
+    onUpdateLayerProps?.(targetLayer.id, { meta: { ...targetLayer.meta, cel: leftCel } });
+    const rightMeta = buildNewCelMeta(folder, targetLayer, {
+      ref: plan.refTargetId,
+      hold: plan.rightHold,
+      clipBreak: true,
+    });
+    const created = await createLayerWithUndo(plan.refName, 'normal', 'group', plan.insertAfterId, folderId, {
+      meta: rightMeta,
+      select: false,
+    });
+    if (created) mirrorPersonalCelColor([created.id], folder, targetLayer);
+  };
+  /** Merge a split clip with the preceding clip on the same track */
+  const mergeAnimationTrackClips = (folderId: string, rightClipIndex: number) => {
+    const ls = layersRef.current;
+    const entries = celEntriesOf(ls, folderId);
+    const plan = planMergeTrackClips(entries, rightClipIndex);
+    if (!plan) return;
+    const rightLayer = ls.find((l) => l.id === plan.rightFirstEntryId);
+    const prevLayer = plan.absorbIntoPrevEntryId ? ls.find((l) => l.id === plan.absorbIntoPrevEntryId) : undefined;
+    if (!rightLayer || !deps.canManageLayer(rightLayer) || (prevLayer && !deps.canManageLayer(prevLayer))) {
+      return warn('這個片段包含其他畫師的影格，無法組合片段。');
+    }
+    if (prevLayer && plan.newPrevHold !== undefined) {
+      const prevCel: NonNullable<LayerMeta['cel']> = { ...prevLayer.meta?.cel, hold: plan.newPrevHold };
+      onUpdateLayerProps?.(prevLayer.id, { meta: { ...prevLayer.meta, cel: prevCel } });
+    }
+    if (plan.removeRightEntryId) {
+      void deleteLayerWithUndo(plan.removeRightEntryId);
+      return;
+    }
+    const nextCel: NonNullable<LayerMeta['cel']> = { ...rightLayer.meta?.cel };
+    delete nextCel.clipBreak;
+    delete nextCel.gapBefore;
+    const nextMeta: LayerMeta = { ...rightLayer.meta };
+    if (Object.keys(nextCel).length > 0) nextMeta.cel = nextCel;
+    else delete nextMeta.cel;
+    onUpdateLayerProps?.(rightLayer.id, { meta: nextMeta });
+  };
+  /** Update key/inbetween mark (○/●) or memo note on a single cel */
+  const updateAnimationCelMeta = (entryId: string, patch: { mark?: CelMark | null; note?: string | null }) => {
+    const layer = layersRef.current.find((l) => l.id === entryId);
+    if (!layer) return;
+    if (!deps.canManageLayer(layer)) return warn('這一格是其他畫師的，只有他能編輯記號或備註。');
+    const cel: NonNullable<LayerMeta['cel']> = { ...layer.meta?.cel };
+    if (patch.mark !== undefined) {
+      if (patch.mark === 'key' || patch.mark === 'inbetween') cel.mark = patch.mark;
+      else delete cel.mark;
+    }
+    if (patch.note !== undefined) {
+      const cleaned = typeof patch.note === 'string' ? patch.note.trim().slice(0, 120) : '';
+      if (cleaned) cel.note = cleaned;
+      else delete cel.note;
+    }
+    const nextMeta: LayerMeta = { ...layer.meta };
+    if (Object.keys(cel).length > 0) nextMeta.cel = cel;
+    else delete nextMeta.cel;
+    onUpdateLayerProps?.(layer.id, { meta: nextMeta });
+  };
+  /** Save timeline frame labels on the active animation folder */
+  const setAnimationLabels = (labels: TimelineLabel[]) => {
+    if (!animFolder || !deps.canManageLayer(animFolder)) return;
+    const cleaned = normalizeTimelineLabels(labels);
+    const animation: NonNullable<LayerMeta['animation']> = { fps: 12, ...animFolder.meta?.animation };
+    if (cleaned.length > 0) animation.labels = cleaned;
+    else delete animation.labels;
+    onUpdateLayerProps?.(animFolder.id, { meta: { ...animFolder.meta, animation } });
+  };
+  /**
+   * Repeat a selected run of cels using ref entries (single grouped undo step).
+   * Rejects the entire batch without creating anything if it would touch or shift another painter's cel.
+   */
+  const repeatAnimationEntries = async (
+    folderId: string,
+    entryIds: string[],
+    opts: { mode: 'count' | 'toEnd'; count: number },
+  ): Promise<boolean> => {
+    const folder = layersRef.current.find((l) => l.id === folderId);
+    if (!onCreateLayer || !folder) return false;
+    if (!canAddCel(folder)) {
+      warn('這個動畫資料夾沒有共用，只有建立者能加格。');
+      return false;
+    }
+    const entries = celEntriesOf(layersRef.current, folderId);
+    const pickedSet = new Set(entryIds);
+    const pickedIndices: number[] = [];
+    entries.forEach((e, i) => { if (pickedSet.has(e.id)) pickedIndices.push(i); });
+    if (pickedIndices.length === 0) return false;
+
+    const lastPickedIdx = pickedIndices[pickedIndices.length - 1];
+    const touchedIds = new Set<string>([
+      ...pickedIndices.map((i) => entries[i].id),
+      ...entries.slice(lastPickedIdx + 1).map((e) => e.id),
+    ]);
+    for (const id of touchedIds) {
+      const l = entryLayer(id);
+      if (!l || !deps.canManageLayer(l)) {
+        warn('重複指定會動到其他畫師的格，已取消整批操作。', 3200);
+        return false;
+      }
+    }
+
+    const plan = planRepeatCels(entries, pickedIndices.map((i) => entries[i].id), {
+      mode: opts.mode,
+      count: opts.count,
+      targetEndFrame: animTimelineLength,
+    });
+    if (plan.items.length === 0) return false;
+
+    const groupId = `anim_repeat_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    let afterId = entries[lastPickedIdx].id;
+    const createdIds: string[] = [];
+    for (const item of plan.items) {
+      const celMeta: NonNullable<LayerMeta['cel']> = {
+        ref: item.ref,
+        ...(item.hold > 1 ? { hold: item.hold } : {}),
+      };
+      const created = await onCreateLayer(item.name, 'normal', 'group', afterId, folderId, {
+        meta: { cel: celMeta },
+        select: false,
+      });
+      if (!created) break;
+      afterId = created.id;
+      createdIds.push(created.id);
+      recordLayerCreation(created, [], { groupId, desc: '動畫：重複指定' });
+    }
+    if (createdIds.length > 0) await waitForLayerModels(createdIds);
+    return createdIds.length > 0;
+  };
+
+  return {
+    commitAnimationPlacement, placeAnimationEntries, copyAnimationEntries, pasteAnimationEntries,
+    moveAnimationTrackClip, batchMoveAnimationTrackClips, trimAnimationTrackClip,
+    captureCanvasForStoryboard, applyStoryboardToTimeline, splitAnimationTrackClip, mergeAnimationTrackClips,
+    updateAnimationCelMeta, setAnimationLabels, repeatAnimationEntries,
+  };
+}

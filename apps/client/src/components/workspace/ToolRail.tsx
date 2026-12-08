@@ -13,6 +13,7 @@ import { resolvePluginName, resolvePluginText } from '../../plugins/pluginApi';
 import { getPluginLabels } from '../../plugins/pluginLabels';
 import type { RegisteredPluginTool } from '../../plugins/pluginTools';
 import { getPluginToolIcon } from './pluginToolIcons';
+import { noteRender } from './renderProbe';
 
 /** Shortcut label for a tool, read live from the user's ShortcutManager bindings. */
 export const useShortcutLabel = () => {
@@ -60,6 +61,7 @@ export const ToolRail: React.FC<ToolRailProps> = ({
   width,
   onResizeWidth,
 }) => {
+  noteRender('ToolRail');
   const { t, language } = useI18n();
   const pluginStrings = getPluginLabels(language);
   const ui = useUiScale();

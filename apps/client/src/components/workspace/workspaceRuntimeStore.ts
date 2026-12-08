@@ -1,4 +1,4 @@
-import React, { useSyncExternalStore } from 'react';
+import React, { useMemo, useSyncExternalStore } from 'react';
 import {
   getMemoryTelemetrySnapshot,
   publishMemoryTelemetry,
@@ -181,6 +181,31 @@ export function useWorkspaceCursorTelemetry(
   store: WorkspaceRuntimeStore = workspaceRuntimeStore,
 ): CursorTelemetrySnapshot {
   return useSyncExternalStore(store.subscribeCursorTelemetry, store.getCursorTelemetry, store.getCursorTelemetry);
+}
+
+export function createCursorSelectorSnapshot<T>(select: (snapshot: CursorTelemetrySnapshot) => T) {
+  let previousSnapshot: CursorTelemetrySnapshot | undefined;
+  let previousSelection: T;
+
+  return (snapshot: CursorTelemetrySnapshot): T => {
+    if (snapshot !== previousSnapshot) {
+      previousSelection = select(snapshot);
+      previousSnapshot = snapshot;
+    }
+    return previousSelection;
+  };
+}
+
+export function useWorkspaceCursorTelemetrySelector<T>(
+  select: (snapshot: CursorTelemetrySnapshot) => T,
+  store = workspaceRuntimeStore,
+): T {
+  const getSnapshot = useMemo(() => {
+    const selectSnapshot = createCursorSelectorSnapshot(select);
+    return () => selectSnapshot(store.getCursorTelemetry());
+  }, [select, store]);
+
+  return useSyncExternalStore(store.subscribeCursorTelemetry, getSnapshot, getSnapshot);
 }
 
 export function useWorkspaceSaveProgress(
