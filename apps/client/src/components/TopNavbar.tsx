@@ -35,6 +35,7 @@ import {
   ArrowLeftRight,
   RotateCcw,
   Save,
+  Search,
   Server,
   Settings,
   Timer,
@@ -103,6 +104,7 @@ interface TopNavbarProps {
   onOpenCapsule?: () => void;
   onOpenServer?: () => void;
   onOpenSettings?: (tab?: string) => void;
+  onOpenCommandPalette?: () => void;
   /** Opens the help centre (with a search already typed in) */
   onOpenHelp?: (query?: string) => void;
   onOpenAdmin?: () => void;
@@ -237,6 +239,7 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({
   onOpenServer,
   onOpenGateway,
   onOpenSettings,
+  onOpenCommandPalette,
   onOpenHelp,
   onOpenAdmin,
   onOpenChat,
@@ -721,6 +724,23 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({
             </React.Suspense>
           </div>
         </DropdownMenu>
+
+        {onOpenCommandPalette && (
+          <button
+            type="button"
+            data-testid="navbar-command-palette"
+            aria-label={t.commandPalette.title}
+            aria-keyshortcuts="Control+K Meta+K"
+            aria-haspopup="dialog"
+            title={`${t.commandPalette.title} (Ctrl+K)`}
+            disabled={busyLocked}
+            onClick={onOpenCommandPalette}
+            className="atelier-icon-btn h-8 shrink-0 gap-1.5 px-2 disabled:opacity-45"
+          >
+            <Search aria-hidden className="h-4 w-4" />
+            {!isNarrowMobile && <kbd aria-hidden className="text-[10px]">Ctrl+K</kbd>}
+          </button>
+        )}
 
         {onOpenHelp && showHelpIcon && (
           <button type="button" onClick={() => onOpenHelp()} title={`${t.navbar.help} (F1)`} aria-label={t.navbar.help} className="atelier-icon-btn inline-flex h-8 w-8 shrink-0">

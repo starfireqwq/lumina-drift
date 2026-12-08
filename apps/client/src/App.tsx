@@ -10,7 +10,9 @@ import {
   subscribeAutoSaveSettings,
 } from './services/autosaveSettings';
 import { workspaceRuntimeStore } from './components/workspace/workspaceRuntimeStore';
+import { dockActions, PANEL_IDS, useCustomWorkspaces, useDockLayout, workspaceActions } from './components/workspace/dockStore';
 import { canvasBusyLock } from './services/canvasBusyLock';
+import { useCanvasBusyLock } from './hooks/useCanvasBusyLock';
 import { initWindowFullscreen } from './services/windowFullscreen';
 import { useAuth } from './context/AuthContext';
 import { useI18n } from './context/I18nContext';
@@ -23,7 +25,14 @@ import { UpdateNoticeBanner } from './components/UpdateNoticeBanner';
 import { AtelierModal } from './components/AtelierModal';
 import { AtelierDialogHost } from './components/AtelierDialogHost';
 import { atelierAlert } from './components/atelierDialogStore';
-import type { CanvasPluginAccess, CanvasProjectAccess } from './components/CanvasWorkspace';
+import type { CanvasCommandPaletteBridge, CanvasPluginAccess, CanvasProjectAccess } from './components/CanvasWorkspace';
+import { getSharedAutoActionStore, type AutoActionParams } from './engine/ActionRecorder';
+import type { CommandPaletteCoreCommandId } from './locales';
+import {
+  buildCommandPaletteItems, canOpenCommandPalette, createCommandPaletteMruStore, isCommandPaletteShortcut,
+  type CommandPaletteContext, type CommandPaletteItem,
+} from './utils/commandPaletteRegistry';
+import { filterFitsLayer, getAllFilters, getFilterRegistryVersion, subscribeFilterRegistry } from './utils/filterRegistry';
 import { getPlugins, subscribePlugins } from './plugins/pluginStore';
 import { getCanvasFullscreen, setCanvasFullscreen, subscribeCanvasFullscreen } from './engine/touchGestures';
 import { getSimpleModeActive, subscribeSimpleModeActive } from './components/workspace/touchCanvasPrefs';
@@ -70,9 +79,11 @@ import { useFolderAccess } from './components/workspace/useFolderAccess';
 import { P2P_AUTOSAVE_INTERVAL_MS, endedP2PCanvas, isAutoSavedCanvas } from './utils/p2pAutoSave';
 // Loaded when first needed: the workspace (Pixi), exports (ag-psd / jszip), time-lapse, settings…
 const CanvasWorkspace = lazy(() => import('./components/CanvasWorkspace').then((m) => ({ default: m.CanvasWorkspace })));
+const CommandPaletteModal = lazy(() => import('./components/CommandPaletteModal').then((m) => ({ default: m.CommandPaletteModal })));
 const TimeLapseModal = lazy(() => import('./components/TimeLapseModal').then((m) => ({ default: m.TimeLapseModal })));
 const ExportModal = lazy(() => import('./components/ExportModal').then((m) => ({ default: m.ExportModal })));
 const BatchMigrateModal = lazy(() => import('./components/BatchMigrateModal').then((m) => ({ default: m.BatchMigrateModal })));
+const BatchAutoActionModal = lazy(() => import('./components/BatchAutoActionModal').then((m) => ({ default: m.BatchAutoActionModal })));
 const ServerModal = lazy(() => import('./components/ServerModal').then((m) => ({ default: m.ServerModal })));
 const SettingsModal = lazy(() => import('./components/SettingsModal').then((m) => ({ default: m.SettingsModal })));
 const AutoSaveRestoreModal = lazy(() => import('./components/AutoSaveRestoreModal').then((m) => ({ default: m.AutoSaveRestoreModal })));
@@ -122,10 +133,28 @@ export const App: React.FC = () => {
   );
 };
 
+function readCanvasPaletteState(bridge: CanvasCommandPaletteBridge | null) {
+  return bridge ? { ...bridge.getState(), ...bridge.getAvailability() } : null;
+}
+
 const AppContent: React.FC = () => {
   const { t, language } = useI18n();
   useEffect(() => { void restoreImportedFonts(); }, []);
   const plugins = useSyncExternalStore(subscribePlugins, getPlugins);
+  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+  const commandPaletteBridgeRef = useRef<CanvasCommandPaletteBridge | null>(null);
+  const registerCommandPaletteBridge = useCallback((bridge: CanvasCommandPaletteBridge | null) => {
+    commandPaletteBridgeRef.current = bridge;
+  }, []);
+  const closeCommandPalette = useCallback(() => setCommandPaletteOpen(false), []);
+  const [commandPaletteMruStore] = useState(() => createCommandPaletteMruStore());
+  const mruIds = useSyncExternalStore(commandPaletteMruStore.subscribe, commandPaletteMruStore.getIds);
+  const autoActionStore = getSharedAutoActionStore();
+  const autoActions = useSyncExternalStore(autoActionStore.subscribe, autoActionStore.getSnapshot);
+  const dockLayout = useDockLayout();
+  const customWorkspaces = useCustomWorkspaces();
+  const filterRegistryVersion = useSyncExternalStore(subscribeFilterRegistry, getFilterRegistryVersion);
+  const { locked: paletteBusyLocked } = useCanvasBusyLock();
   const canvasFullscreen = useSyncExternalStore(subscribeCanvasFullscreen, getCanvasFullscreen, getCanvasFullscreen);
   // Touch canvas Simple Mode (v1.6.0 Phase 2.3) folds the app bars away too
   const simpleModeActive = useSyncExternalStore(subscribeSimpleModeActive, getSimpleModeActive, getSimpleModeActive);
@@ -363,6 +392,13 @@ const AppContent: React.FC = () => {
   const [isReplayModalOpen, setIsReplayModalOpen] = useState(false);
   const [isExportModalOpen, setIsExportModalOpen] = useState(false);
   const [batchMigrateOpen, setBatchMigrateOpen] = useState(false);
+  const [batchAutoActionState, setBatchAutoActionState] = useState<{
+    open: boolean;
+    actionId?: string;
+    mode?: 'layers' | 'files';
+    canvasId?: string;
+    selection?: ReturnType<CanvasCommandPaletteBridge['getBatchLayerTargets']>;
+  }>({ open: false });
   const [isCapsuleModalOpen, setIsCapsuleModalOpen] = useState(false);
   const [isServerModalOpen, setIsServerModalOpen] = useState(false);
   const [isSettingsModalOpen, setIsSettingsModalOpen] = useState(false);
@@ -1696,6 +1732,89 @@ const AppContent: React.FC = () => {
     });
   };
 
+  useEffect(() => {
+    const handleExportPreset = (event: Event) => {
+      const request = (event as CustomEvent<AutoActionParams['export.preset'] & {
+        complete?: (saved: boolean) => void;
+        signal?: AbortSignal;
+      }>).detail;
+      if (!request) return;
+      event.preventDefault();
+      const exportArtwork = async () => {
+        if (request.signal?.aborted) return false;
+        const access = projectAccessRef.current;
+        if (showGateway || roomLocked || !currentCanvas || !access?.ready || access.canvasId !== currentCanvas.id) {
+          showProjectToast(t.navbar.projectLoading);
+          return false;
+        }
+        const canvas = currentCanvas;
+        const { listAllExportPresets } = await import('./engine/exportPresets');
+        const preset = request.presetId ? listAllExportPresets().find(({ id }) => id === request.presetId) : undefined;
+        const format = request.format ?? preset?.format;
+        if (!format) {
+          showProjectToast(t.batchAutoAction.errors.presetNotFound);
+          return false;
+        }
+        await access.flushEdits();
+        const latest = projectAccessRef.current;
+        if (request.signal?.aborted || !latest?.ready || latest.canvasId !== canvas.id) return false;
+        if (format === 'lumina') {
+          const { LuminaProjectEngine } = await import('./engine/LuminaProjectEngine');
+          const result = await LuminaProjectEngine.saveProject(canvas, latest.readExportLayers(), latest.readLayers, {
+            saveAs: true, preferredFormat: 'lumina', fastAccess: latest,
+          });
+          return result.saved;
+        }
+        const [
+          { ExportEngine },
+          { encodeItemsWithBatchConfig, getExtensionForBatchFormat, sanitizeExportFilenameSegment },
+          { createDefaultExportImageOptions },
+          { DEFAULT_EXPORT_PROTECTION },
+          { loadPaperTexture },
+          { normalizeIccEmbedValue, resolveIccEmbedChoice },
+          { getSoftProofStore },
+        ] = await Promise.all([
+          import('./engine/ExportEngine'),
+          import('./engine/batchExport'),
+          import('./components/ExportImageSettingsPanel'),
+          import('./engine/exportWatermark'),
+          import('./engine/paperTexture'),
+          import('./components/phase8Ui'),
+          import('./engine/color/softProofStore'),
+        ]);
+        const extension = getExtensionForBatchFormat(format);
+        const filename = `${sanitizeExportFilenameSegment(canvas.title, 'export')}.${extension}`;
+        const defaults = createDefaultExportImageOptions(canvas.width, canvas.height, canvas.dpi ?? 300, format === 'transparent_png');
+        const imageOpts = preset ? {
+          ...preset.imageOpts, transparent: format === 'transparent_png' || preset.imageOpts.transparent,
+        } : defaults;
+        const softProof = getSoftProofStore();
+        await softProof.ready();
+        const profiles = softProof.listRgbEmbedProfiles();
+        const icc = resolveIccEmbedChoice(normalizeIccEmbedValue(preset?.iccChoice, profiles), profiles);
+        const current = projectAccessRef.current;
+        if (request.signal?.aborted || !current?.ready || current.canvasId !== canvas.id) return false;
+        const { blob } = await encodeItemsWithBatchConfig({
+          canvas, items: await current.readLayers(), filename,
+          config: {
+            format, imageOpts, bakePaper: preset?.bakePaper ?? false, paperTexture: loadPaperTexture(canvas.id),
+            icc, cmykOpts: preset?.cmykOpts, protection: preset?.protection ?? DEFAULT_EXPORT_PROTECTION,
+            namingTemplate: '{canvas}',
+          },
+        });
+        if (request.signal?.aborted || projectAccessRef.current?.canvasId !== canvas.id) return false;
+        return (await ExportEngine.saveExportBlob(blob, filename, { extension, title: t.export.chooseSaveLocation })).saved;
+      };
+      void exportArtwork().then((saved) => request.complete?.(saved), (error) => {
+        console.warn('[AutoAction] Export failed:', error);
+        showProjectToast(t.autoActions.errors.export_failed);
+        request.complete?.(false);
+      });
+    };
+    window.addEventListener('atelier:auto-action-export-preset', handleExportPreset);
+    return () => window.removeEventListener('atelier:auto-action-export-preset', handleExportPreset);
+  }, [currentCanvas, roomLocked, showGateway, showProjectToast, t]);
+
   const handleReadCanvasForBatch = async (canvasId: string) => {
     const { decodeSnapshotToLayerCanvases } = await import('./engine/batchExport');
     const detail = OfflineSessionStore.isOfflineCanvas(canvasId)
@@ -2269,6 +2388,203 @@ const AppContent: React.FC = () => {
     return Array.from(byId.values());
   }, [offlineMembers, members, user]);
 
+  const openCommandPalette = useCallback(() => {
+    if (!canvasBusyLock.isLocked() && !commandPaletteBridgeRef.current?.getState().isBusy) setCommandPaletteOpen(true);
+  }, []);
+  useEffect(() => {
+    if (paletteBusyLocked || showGateway) closeCommandPalette();
+  }, [paletteBusyLocked, showGateway, closeCommandPalette]);
+  useEffect(() => {
+    if (showGateway) return;
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.defaultPrevented || ev.isComposing || ev.keyCode === 229 || !isCommandPaletteShortcut(ev)) return;
+      const fromPalette = commandPaletteOpen && ev.target instanceof Element
+        && Boolean(ev.target.closest('[data-atelier-dialog="command-palette"]'));
+      const isBusy = canvasBusyLock.isLocked() || Boolean(commandPaletteBridgeRef.current?.getState().isBusy);
+      if (!canOpenCommandPalette({ isBusy, target: fromPalette ? undefined : ev.target })) return;
+      ev.preventDefault();
+      if (!ev.repeat) setCommandPaletteOpen((open) => !open);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [commandPaletteOpen, showGateway]);
+
+  const [canvasPaletteState, setCanvasPaletteState] = useState<ReturnType<typeof readCanvasPaletteState>>(null);
+  const canvasPaletteSnapshotRef = useRef(canvasPaletteState);
+  useLayoutEffect(() => {
+    if (!commandPaletteOpen) return;
+    // Selection, permissions and playback can change through the workspace's refs.
+    const refresh = () => {
+      const next = readCanvasPaletteState(commandPaletteBridgeRef.current);
+      if (next?.isBusy) closeCommandPalette();
+      const previous = canvasPaletteSnapshotRef.current;
+      if (next === previous || (next && previous && Object.entries(next).every(
+        ([key, value]) => previous[key as keyof typeof next] === value,
+      ))) return;
+      canvasPaletteSnapshotRef.current = next;
+      setCanvasPaletteState(next);
+    };
+    refresh();
+    const interval = window.setInterval(refresh, 50);
+    return () => window.clearInterval(interval);
+  }, [commandPaletteOpen, currentCanvas?.id, activeLayer, layers, roomLocked, closeCommandPalette]);
+
+  const paletteHasCanvas = Boolean(currentCanvas && !roomLocked);
+  const paletteIsOffline = OfflineSessionStore.isOfflineMode();
+  const paletteIsViewer = Boolean(currentCanvas && !OfflineSessionStore.isOfflineCanvas(currentCanvas.id)
+    && isCanvasViewerForUser({ user, isGuest, members, canvasOwnerId: currentCanvas.ownerId }));
+  const paletteContext = useMemo<CommandPaletteContext>(() => ({
+    hasCanvas: paletteHasCanvas,
+    isOffline: paletteIsOffline,
+    isReadOnly: Boolean(isGuest || paletteIsViewer || roomLocked),
+    isBusy: paletteBusyLocked || Boolean(canvasPaletteState?.isBusy),
+    hasActiveLayer: Boolean(canvasPaletteState?.hasActiveLayer),
+    canEditActiveLayer: Boolean(canvasPaletteState?.canEditActiveLayer),
+    canManageLayers: Boolean(canvasPaletteState?.canManageLayers),
+    hasSelection: Boolean(canvasPaletteState?.hasSelection),
+  }), [paletteHasCanvas, paletteIsOffline, isGuest, paletteIsViewer, roomLocked, paletteBusyLocked, canvasPaletteState]);
+
+  const openBatchAutoAction = useCallback((request?: { actionId?: string; mode?: 'layers' | 'files' }) => {
+    const bridge = commandPaletteBridgeRef.current;
+    if (canvasBusyLock.isLocked() || bridge?.getState().isBusy) return;
+    const selection = bridge?.getBatchLayerTargets();
+    setBatchAutoActionState((state) => state.open ? state : {
+      open: true, actionId: request?.actionId, mode: request?.mode,
+      canvasId: currentCanvas?.id, selection,
+    });
+  }, [currentCanvas?.id]);
+  useEffect(() => {
+    const open = (event: Event) => openBatchAutoAction((event as CustomEvent<{
+      actionId?: string;
+      mode?: 'layers' | 'files';
+    }>).detail);
+    window.addEventListener('atelier:open-batch-auto-action', open);
+    return () => window.removeEventListener('atelier:open-batch-auto-action', open);
+  }, [openBatchAutoAction]);
+
+  const commandPaletteItems = useMemo(() => {
+    if (!commandPaletteOpen) return [];
+    const coreCommands: CommandPaletteItem[] = [];
+    const add = (
+      id: CommandPaletteCoreCommandId,
+      category: CommandPaletteItem['category'],
+      run: CommandPaletteItem['run'],
+      options?: Omit<CommandPaletteItem, 'id' | 'category' | 'label' | 'categoryLabel' | 'run'>,
+    ) => {
+      coreCommands.push({
+        id: category + ':' + id,
+        category,
+        categoryLabel: t.commandPalette.categories[category],
+        label: t.commandPalette.commands[id].label,
+        run,
+        ...options,
+      });
+    };
+    const callCanvas = (command: Exclude<keyof CanvasCommandPaletteBridge,
+      'getState' | 'getAvailability' | 'getBatchLayerTargets' | 'runBatchLayers' | 'openFilter' | 'createAdjustment' | 'togglePanel'>) => () => {
+      const bridge = commandPaletteBridgeRef.current;
+      if (bridge && !bridge.getState().isBusy) bridge[command]();
+    };
+    const requiresCanvas = { requiresCanvas: true };
+    const canvasReady = { ...requiresCanvas, disabled: !canvasPaletteState };
+    const editableCanvas = { ...canvasReady, requiresEditable: true };
+    const managedLayer = { ...editableCanvas, requiresActiveLayer: true, requiresManageLayer: true };
+    const selection = { ...canvasReady, requiresSelection: true };
+    const onlineRoom = { ...requiresCanvas, onlineOnly: true };
+
+    add('newCanvas', 'file', () => setIsCreateModalOpen(true));
+    add('openProject', 'file', () => openRef.current(), { shortcut: 'Ctrl+O' });
+    add('saveProject', 'file', () => { void saveRef.current(false); }, { ...canvasReady, shortcut: 'Ctrl+S' });
+    add('saveAs', 'file', () => { void saveRef.current(true); }, { ...canvasReady, shortcut: 'Ctrl+Shift+S' });
+    add('exportArtwork', 'file', () => setIsExportModalOpen(true), canvasReady);
+    add('batchMigrateProjects', 'file', () => setBatchMigrateOpen(true));
+    add('resizeCanvas', 'canvas', () => setResizeRequest((n) => n + 1), {
+      ...editableCanvas, disabled: !canvasPaletteState?.canResizeCanvas,
+    });
+    add('undo', 'canvas', callCanvas('undo'), { ...editableCanvas, disabled: !canvasPaletteState?.canUndo, shortcut: 'Ctrl+Z' });
+    add('redo', 'canvas', callCanvas('redo'), { ...editableCanvas, disabled: !canvasPaletteState?.canRedo, shortcut: 'Ctrl+Shift+Z' });
+    add('flipHorizontalView', 'view', callCanvas('flipHorizontalView'), canvasReady);
+    add('fitToScreen', 'view', callCanvas('fitToScreen'), canvasReady);
+    add('zoomIn', 'view', callCanvas('zoomIn'), canvasReady);
+    add('zoomOut', 'view', callCanvas('zoomOut'), canvasReady);
+    add('toggleSeamlessTile', 'view', toggleWrapAround, { ...canvasReady, active: wrapAroundEnabled });
+    add('timeLapse', 'view', () => setIsReplayModalOpen(true), requiresCanvas);
+    add('managePlugins', 'workspace', () => setIsPluginManagerOpen(true));
+    add('openSettings', 'workspace', () => { setSettingsTab(undefined); setIsSettingsModalOpen(true); });
+    add('openHelp', 'workspace', () => { setHelpQuery(''); setIsHelpOpen(true); }, { shortcut: 'F1' });
+    add('addRasterLayer', 'layer', callCanvas('addRasterLayer'), editableCanvas);
+    add('addVectorLayer', 'layer', callCanvas('addVectorLayer'), editableCanvas);
+    add('duplicateLayer', 'layer', callCanvas('duplicateLayer'), {
+      ...editableCanvas, requiresActiveLayer: true, disabled: !canvasPaletteState?.canDuplicateLayer,
+    });
+    add('mergeLayerDown', 'layer', callCanvas('mergeLayerDown'), { ...managedLayer, disabled: !canvasPaletteState?.canMergeLayerDown });
+    add('deleteLayer', 'layer', callCanvas('deleteLayer'), { ...managedLayer, disabled: !canvasPaletteState?.canDeleteLayer });
+    add('renameLayer', 'layer', callCanvas('renameLayer'), { ...managedLayer, disabled: !canvasPaletteState?.canRenameLayer, shortcut: 'F2' });
+    add('groupSelectedLayers', 'layer', callCanvas('groupSelectedLayers'), { ...editableCanvas, disabled: !canvasPaletteState?.canGroupLayers });
+    add('toggleLayerVisibility', 'layer', callCanvas('toggleLayerVisibility'), {
+      ...managedLayer, disabled: !canvasPaletteState?.canToggleLayerVisibility,
+    });
+    add('toggleLayerLock', 'layer', callCanvas('toggleLayerLock'), {
+      ...managedLayer, disabled: !canvasPaletteState?.canToggleLayerLock,
+    });
+    add('invertSelection', 'selection', callCanvas('invertSelection'), canvasReady);
+    add('deselect', 'selection', callCanvas('deselect'), selection);
+    add('copyMerged', 'selection', callCanvas('copyMerged'), { ...canvasReady, shortcut: 'Ctrl+Shift+C' });
+    add('toggleQuickMask', 'selection', callCanvas('toggleQuickMask'), canvasReady);
+    add('toggleTimeline', 'view', callCanvas('toggleTimeline'), canvasReady);
+    add('toggleColorStudio', 'view', callCanvas('toggleColorStudio'), canvasReady);
+    add('toggleRulersGuides', 'view', callCanvas('toggleRulersGuides'), canvasReady);
+    add('openChat', 'canvas', () => setIsChatOpen(true), onlineRoom);
+    add('toggleRoomTimer', 'canvas', () => setIsRoomTimerOpen((v) => !v), onlineRoom);
+    add('toggleRoomPoll', 'canvas', () => setIsRoomPollOpen((v) => !v), onlineRoom);
+
+    const panelVisibility = {
+      ...(canvasPaletteState?.isTouchLayout
+        ? Object.fromEntries(PANEL_IDS.map((id) => [id, canvasPaletteState.mobilePanel === id]))
+        : {}),
+      filters: canvasPaletteState?.filterPanelOpen,
+      align: canvasPaletteState?.alignPanelOpen,
+    };
+    return buildCommandPaletteItems({
+      t, language, context: paletteContext, coreCommands,
+      filters: getAllFilters(),
+      onOpenFilter: (id) => commandPaletteBridgeRef.current?.openFilter(id),
+      isFilterAvailable: (filter) => {
+        if (!canvasPaletteState) return false;
+        if (filter.tool === 'liquify') return canvasPaletteState.canLiquify;
+        if (filter.tool === 'mesh') return canvasPaletteState.canMeshWarp;
+        return canvasPaletteState.canFilterNewLayer
+          || (canvasPaletteState.canFilterCurrentLayer && filterFitsLayer(filter, activeLayer?.layerType));
+      },
+      onCreateAdjustment: (kind) => commandPaletteBridgeRef.current?.createAdjustment(kind),
+      dockLayout, customWorkspaces, panelVisibility,
+      onApplyWorkspace: (id) => { workspaceActions.apply(id); },
+      onResetLayout: dockActions.reset,
+      onTogglePanel: (id) => {
+        const bridge = commandPaletteBridgeRef.current;
+        if (bridge) bridge.togglePanel(id);
+        else dockActions.toggle(id);
+      },
+      isPanelAvailable: (id) => {
+        if (id === 'filters') return Boolean(canvasPaletteState?.filterPanelOpen
+          || canvasPaletteState?.canFilterCurrentLayer || canvasPaletteState?.canFilterNewLayer);
+        if (id === 'align') return Boolean(canvasPaletteState?.alignPanelOpen
+          || (canvasPaletteState?.hasActiveLayer && activeLayer?.layerType !== 'adjustment'));
+        return true;
+      },
+      autoActions,
+      onPlayAutoAction: canvasPaletteState ? (action) => {
+        if (!commandPaletteBridgeRef.current || commandPaletteBridgeRef.current.getState().isBusy) return;
+        const requestId = globalThis.crypto?.randomUUID?.() ?? `palette_auto_action_${Date.now()}`;
+        window.dispatchEvent(new CustomEvent('atelier:run-auto-action', { detail: { action, requestId } }));
+      } : undefined,
+      onOpenBatchAutoAction: openBatchAutoAction,
+      plugins,
+      onRunPluginCommand: canvasPaletteState ? (pluginId, commandId) => void handleRunPluginRef.current(pluginId, commandId) : undefined,
+    });
+  }, [commandPaletteOpen, canvasPaletteState, paletteContext, t, language, activeLayer?.layerType, wrapAroundEnabled,
+    toggleWrapAround, dockLayout, customWorkspaces, autoActions, filterRegistryVersion, plugins, openBatchAutoAction]);
+
   // If gateway is active, render ConnectionGateway first.
   if (showGateway) {
     return (
@@ -2445,6 +2761,7 @@ const AppContent: React.FC = () => {
           onOpenServer={() => setIsServerModalOpen(true)}
           onOpenGateway={openGateway}
           onOpenSettings={(tab?: string) => { setSettingsTab(tab); setIsSettingsModalOpen(true); }}
+          onOpenCommandPalette={openCommandPalette}
           onOpenHelp={(query) => { setHelpQuery(query ?? ''); setIsHelpOpen(true); }}
           onOpenAdmin={() => setIsAdminDashboardOpen(true)}
           onToggleTimer={() => setIsRoomTimerOpen((v) => !v)}
@@ -2543,6 +2860,7 @@ const AppContent: React.FC = () => {
               onQuickCreateCanvas={() => setIsCreateModalOpen(true)}
               onRegisterGetLayerCanvases={registerProjectAccess}
               onRegisterPluginAccess={registerPluginAccess}
+              onRegisterCommandPaletteBridge={registerCommandPaletteBridge}
               onActivePluginToolChange={setActivePluginToolKey}
               onRegisterBakeScreentone={(fn) => {
                 bakeScreentoneRef.current = fn;
@@ -2704,6 +3022,28 @@ const AppContent: React.FC = () => {
       {batchMigrateOpen && (
         <Suspense fallback={null}>
           <BatchMigrateModal open={batchMigrateOpen} onClose={() => setBatchMigrateOpen(false)} />
+        </Suspense>
+      )}
+
+      {batchAutoActionState.open && (
+        <Suspense fallback={null}>
+          <BatchAutoActionModal
+            open={batchAutoActionState.open}
+            onClose={() => setBatchAutoActionState({ open: false })}
+            initialActionId={batchAutoActionState.actionId}
+            initialMode={batchAutoActionState.mode}
+            hasCanvas={paletteHasCanvas && currentCanvas?.id === batchAutoActionState.canvasId}
+            readOnly={paletteContext.isReadOnly}
+            layerTargets={batchAutoActionState.selection?.targets}
+            selectedLayerIds={batchAutoActionState.selection?.selectedIds}
+            onRunLayerBatch={batchAutoActionState.selection && commandPaletteBridgeRef.current ? (params) => {
+              const bridge = commandPaletteBridgeRef.current;
+              if (!bridge || canvasIdRef.current !== batchAutoActionState.canvasId) {
+                return Promise.reject(new Error(t.batchAutoAction.errors.noLayers));
+              }
+              return bridge.runBatchLayers(params);
+            } : undefined}
+          />
         </Suspense>
       )}
 
@@ -2898,6 +3238,19 @@ const AppContent: React.FC = () => {
           />
             </Suspense>
       </OverlayPresence>
+
+      {commandPaletteOpen && (
+        <Suspense fallback={null}>
+          <CommandPaletteModal
+            open={commandPaletteOpen}
+            onClose={closeCommandPalette}
+            items={commandPaletteItems}
+            context={paletteContext}
+            mruIds={mruIds}
+            onRecordMru={commandPaletteMruStore.record}
+          />
+        </Suspense>
+      )}
 
       {(hasOpenedChat || isChatOpen) && (
         <Suspense fallback={null}>

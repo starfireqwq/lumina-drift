@@ -1,3 +1,5 @@
+import type { LayerMeta } from './models';
+
 export type TileCompression = 'lz4' | 'webp' | 'png' | 'raw';
 
 /** Undoable layer properties carried by ScopedUndoOp.propsBefore / propsAfter */
@@ -8,6 +10,7 @@ export interface LayerPropsSnapshot {
   isVisible?: boolean;
   clipToBelow?: boolean;
   alphaLocked?: boolean;
+  meta?: LayerMeta | null;
 }
 
 export interface TileCoord {

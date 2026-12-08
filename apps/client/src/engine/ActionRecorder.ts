@@ -2,22 +2,33 @@ import {
   ADJUSTMENT_BLEND_MODE_IDS,
   createDefaultAdjustment,
   normalizeAdjustment,
+  normalizeHexColor,
   type LayerAdjustment,
 } from '@atelier/shared';
 import type { StorageLike } from '../components/workspace/subToolStore';
 import { getFilter, normalizeFilterValues } from '../utils/filterRegistry';
+import type { ExportFormat } from './ExportEngine';
 
 export const AUTO_ACTION_STEP_KINDS = [
   'layer.new', 'layer.duplicate', 'layer.merge_down', 'layer.delete',
   'layer.set_blend', 'layer.set_opacity', 'layer.set_clip',
   'filter.apply', 'adjustment.create',
   'selection.grow', 'selection.invert', 'selection.clear',
+  'canvas.flip', 'canvas.resize', 'layer.rename', 'layer.set_palette_color',
+  'layer.rasterize', 'layer.flatten_visible', 'export.preset',
 ] as const;
 export type AutoActionStepKind = typeof AUTO_ACTION_STEP_KINDS[number];
 
 export type JsonValue = null | string | number | boolean | JsonValue[] | { [key: string]: JsonValue };
 type EmptyParams = Record<string, never>;
-type AutoActionParams = {
+const RESIZE_ANCHORS = ['tl', 'tc', 'tr', 'cl', 'c', 'cr', 'bl', 'bc', 'br'] as const;
+const EXPORT_FORMATS: Record<ExportFormat, true> = {
+  lumina: true, merged_png: true, transparent_png: true, jpeg: true, webp: true,
+  bmp: true, tga: true, psd: true, cmyk_tiff: true, cmyk_psd: true, ora: true,
+  kra: true, svg: true, layers_zip: true,
+};
+
+export type AutoActionParams = {
   'layer.new': {
     name?: string;
     nameKey?: 'shadow' | 'light' | 'glow' | 'outline';
@@ -36,6 +47,19 @@ type AutoActionParams = {
   'selection.grow': { px: number };
   'selection.invert': EmptyParams;
   'selection.clear': EmptyParams;
+  'canvas.flip': { axis: 'horizontal' | 'vertical' };
+  'canvas.resize': {
+    width: number;
+    height: number;
+    anchor?: typeof RESIZE_ANCHORS[number];
+    offsetX?: number;
+    offsetY?: number;
+  };
+  'layer.rename': { name: string };
+  'layer.set_palette_color': { color: string | null };
+  'layer.rasterize': EmptyParams;
+  'layer.flatten_visible': EmptyParams;
+  'export.preset': { presetId?: string; format?: ExportFormat };
 };
 
 export type AutoActionStep = {
@@ -224,6 +248,38 @@ function normalizeFilter(params: Record<string, unknown>): AutoActionParams['fil
   return { filterId, values: JSON.parse(json) as Record<string, JsonValue> };
 }
 
+function normalizeCanvasResize(params: Record<string, unknown>): AutoActionParams['canvas.resize'] | null {
+  const width = own(params, 'width');
+  const height = own(params, 'height');
+  const anchor = own(params, 'anchor');
+  const offsetX = own(params, 'offsetX');
+  const offsetY = own(params, 'offsetY');
+  const validDimension = (value: unknown): value is number =>
+    isFiniteNumber(value) && Number.isInteger(value) && value >= 1 && value <= 16384;
+  if (!validDimension(width) || !validDimension(height)) return null;
+  const normalizedAnchor = anchor === undefined ? 'c' : RESIZE_ANCHORS.find((value) => value === anchor);
+  if (!normalizedAnchor || (offsetX !== undefined && !isFiniteNumber(offsetX))
+      || (offsetY !== undefined && !isFiniteNumber(offsetY))) return null;
+  return {
+    width, height, anchor: normalizedAnchor,
+    ...(isFiniteNumber(offsetX) ? { offsetX: Math.trunc(offsetX) } : {}),
+    ...(isFiniteNumber(offsetY) ? { offsetY: Math.trunc(offsetY) } : {}),
+  };
+}
+
+function normalizeExportPreset(params: Record<string, unknown>): AutoActionParams['export.preset'] | null {
+  const rawId = own(params, 'presetId');
+  const rawFormat = own(params, 'format');
+  const presetId = typeof rawId === 'string'
+    ? limitCharacters(rawId.replace(/[\u0000-\u001f\u007f-\u009f]/g, '').trim(), 80)
+    : undefined;
+  const format = typeof rawFormat === 'string' && Object.hasOwn(EXPORT_FORMATS, rawFormat)
+    ? rawFormat as ExportFormat : undefined;
+  if ((rawId !== undefined && !presetId) || (rawFormat !== undefined && !format)) return null;
+  if (!presetId && !format) return { format: 'merged_png' };
+  return { ...(presetId ? { presetId } : {}), ...(format ? { format } : {}) };
+}
+
 export function normalizeAutoActionStep(raw: unknown): AutoActionStep | null {
   const source = asRecord(raw);
   const kind = own(source, 'kind');
@@ -244,7 +300,31 @@ export function normalizeAutoActionStep(raw: unknown): AutoActionStep | null {
     case 'layer.delete':
     case 'selection.invert':
     case 'selection.clear':
+    case 'layer.rasterize':
+    case 'layer.flatten_visible':
       return { ...step, kind, params: {} };
+    case 'canvas.flip': {
+      const axis = own(params, 'axis');
+      return axis === 'horizontal' || axis === 'vertical' ? { ...step, kind, params: { axis } } : null;
+    }
+    case 'canvas.resize': {
+      const normalized = normalizeCanvasResize(params);
+      return normalized && { ...step, kind, params: normalized };
+    }
+    case 'layer.rename': {
+      const rawName = own(params, 'name');
+      const name = typeof rawName === 'string' ? normalizeName(rawName) : '';
+      return name ? { ...step, kind, params: { name } } : null;
+    }
+    case 'layer.set_palette_color': {
+      const rawColor = own(params, 'color');
+      const color = normalizeHexColor(rawColor);
+      return rawColor === null || color ? { ...step, kind, params: { color } } : null;
+    }
+    case 'export.preset': {
+      const normalized = normalizeExportPreset(params);
+      return normalized && { ...step, kind, params: normalized };
+    }
     case 'layer.set_blend': {
       const blendMode = own(params, 'blendMode');
       return isBlendMode(blendMode) ? { ...step, kind, params: { blendMode } } : null;
@@ -628,8 +708,15 @@ export function createAutoActionStore(storage: StorageLike, key = 'atelier_auto_
   };
 }
 
+let sharedAutoActionStore: ReturnType<typeof createAutoActionStore> | undefined;
+
+export function getSharedAutoActionStore() {
+  return sharedAutoActionStore ??= createAutoActionStore(window.localStorage);
+}
+
 export type AutoActionErrorCode = 'no_layer' | 'not_editable' | 'no_layer_below' | 'merge_blocked' | 'filter_unavailable'
-  | 'filter_failed' | 'adjustment_blocked' | 'selection_unavailable' | 'read_only' | 'cancelled' | 'busy' | 'unknown';
+  | 'filter_failed' | 'adjustment_blocked' | 'selection_unavailable' | 'read_only' | 'cancelled' | 'busy' | 'unknown'
+  | 'canvas_flip_failed' | 'canvas_resize_failed' | 'flatten_blocked' | 'rasterize_blocked' | 'export_failed';
 
 export class AutoActionStepError extends Error {
   constructor(public code: AutoActionErrorCode, message?: string) {
@@ -650,9 +737,26 @@ export interface AutoActionHost {
 type AutoActionPlayFailure = { ok: false; groupId: string | null; failedIndex: number; code: AutoActionErrorCode; message?: string };
 export type AutoActionPlayResult = { ok: true; groupId: string | null; executed: number } | AutoActionPlayFailure;
 
-let playing = false;
+type AutoActionPlaybackOwner = 'single' | 'batch';
+let playbackOwner: AutoActionPlaybackOwner | null = null;
 export function isAutoActionPlaying(): boolean {
-  return playing;
+  return playbackOwner !== null;
+}
+
+/** Holds the playback lock across a batch, including its undo cleanup. */
+export function acquireAutoActionPlayback(): (() => void) | null {
+  return acquirePlayback('batch');
+}
+
+function acquirePlayback(owner: AutoActionPlaybackOwner): (() => void) | null {
+  if (playbackOwner) return null;
+  playbackOwner = owner;
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    playbackOwner = null;
+  };
 }
 
 function playbackFailure(groupId: string | null, failedIndex: number, error: unknown): AutoActionPlayFailure {
@@ -670,22 +774,27 @@ function checkAborted(signal: AbortSignal | undefined): void {
 export async function playAutoAction(action: AutoAction, host: AutoActionHost, opts?: {
   signal?: AbortSignal;
   recorder?: ActionRecorder;
+  manageUndoGroup?: boolean;
+  /** Only set by a caller that already owns the playback lock. */
+  allowNested?: boolean;
   /** Reports the zero-based position among enabled steps before execution. */
   onProgress?: (index: number, total: number, step: AutoActionStep) => void;
 }): Promise<AutoActionPlayResult> {
-  if (playing) return { ok: false, groupId: null, failedIndex: -1, code: 'busy' };
+  if (playbackOwner && !(playbackOwner === 'batch' && opts?.allowNested)) {
+    return { ok: false, groupId: null, failedIndex: -1, code: 'busy' };
+  }
   const enabled = action.steps.flatMap((step, index) => step.enabled ? [{ step, index }] : []);
   if (enabled.length === 0) return { ok: true, groupId: null, executed: 0 };
 
-  const groupId = newId('auto_action');
+  const groupId = opts?.manageUndoGroup === false ? null : newId('auto_action');
   const recorder = opts?.recorder ?? autoActionRecorder;
   const signal = opts?.signal;
-  playing = true;
+  const release = playbackOwner ? null : acquirePlayback('single');
   try {
     // The whole transaction can emit operations, including its rollback.
     return await recorder.runSuppressed(async () => {
       try {
-        host.beginUndoGroup(groupId);
+        if (groupId !== null) host.beginUndoGroup(groupId);
       } catch (error) {
         return playbackFailure(null, -1, error);
       }
@@ -707,12 +816,13 @@ export async function playAutoAction(action: AutoAction, host: AutoActionHost, o
         failure = playbackFailure(groupId, failedIndex, signal?.aborted ? new AutoActionStepError('cancelled') : error);
       } finally {
         try {
-          host.endUndoGroup();
+          if (groupId !== null) host.endUndoGroup();
         } catch (error) {
           failure ??= playbackFailure(groupId, failedIndex, error);
         }
       }
       if (!failure) return { ok: true, groupId, executed };
+      if (groupId === null) return failure;
 
       try {
         await host.rollbackUndoGroup(groupId);
@@ -724,6 +834,6 @@ export async function playAutoAction(action: AutoAction, host: AutoActionHost, o
       return failure;
     });
   } finally {
-    playing = false;
+    release?.();
   }
 }

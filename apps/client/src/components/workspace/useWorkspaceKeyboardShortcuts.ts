@@ -4,6 +4,7 @@ import { ShortcutManager } from '../../engine/ShortcutManager';
 import { canvasBusyLock } from '../../services/canvasBusyLock';
 import { ALL_SUB_TOOLS, ALL_TOOLS, TOOL_CATEGORIES, type ToolCategoryId } from './toolCatalog';
 import { getDesktopPopupPaletteEnabled } from '../../engine/inputPreferences';
+import { isCommandPaletteShortcut } from '../../utils/commandPaletteRegistry';
 
 export interface WorkspaceKeyboardShortcutActions {
   undo: () => void;
@@ -132,6 +133,7 @@ export function createWorkspaceKeyboardHandlers(
   ctx: WorkspaceKeyboardContext,
 ): WorkspaceKeyboardHandlers {
   const handleKeyDown = (ev: KeyboardEvent) => {
+    if (isCommandPaletteShortcut(ev)) return;
     if (
       ctx.renderBlocked() ||
       ctx.webglRecoveryCanvasIdRef.current === ctx.canvasId ||

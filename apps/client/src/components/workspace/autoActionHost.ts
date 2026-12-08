@@ -22,9 +22,26 @@ export interface AutoActionHostDeps {
   applyFilter(layer: LayerModel, params: Params<'filter.apply'>): Promise<'ok' | 'unchanged' | AutoActionErrorCode>;
   createAdjustmentLayer(anchor: LayerModel, adjustment: Params<'adjustment.create'>['adjustment']): Promise<boolean>;
   getSelection(): { hasSelection(): boolean; grow(px: number): void; invert(): void; clear(): void } | null;
+  flipCanvas?: (axis: Params<'canvas.flip'>['axis']) => Promise<boolean>;
+  resizeCanvas?: (params: Params<'canvas.resize'>) => Promise<boolean>;
+  renameLayer?: (layer: LayerModel, name: string) => Promise<boolean>;
+  setLayerPaletteColor?: (layer: LayerModel, color: string | null) => Promise<boolean>;
+  rasterizeLayer?: (layer: LayerModel) => Promise<boolean>;
+  flattenVisibleLayers?: () => Promise<boolean>;
+  exportWithPreset?: (params: Params<'export.preset'>) => Promise<boolean>;
 }
 
 export function createAutoActionHost(deps: AutoActionHostDeps): AutoActionHost {
+  async function requireSuccess(code: AutoActionErrorCode, run: () => Promise<boolean> | undefined) {
+    try {
+      if (await run()) return;
+    } catch (error) {
+      if (error instanceof AutoActionStepError) throw error;
+      throw new AutoActionStepError(code, error instanceof Error ? error.message : undefined);
+    }
+    throw new AutoActionStepError(code);
+  }
+
   async function setProps(layer: LayerModel, propsBefore: LayerPropsSnapshot, propsAfter: LayerPropsSnapshot) {
     if (!deps.canManageLayer(layer)) throw new AutoActionStepError('not_editable');
     if (Object.entries(propsAfter).every(([key, value]) => propsBefore[key as keyof LayerPropsSnapshot] === value)) return;
@@ -64,6 +81,16 @@ export function createAutoActionHost(deps: AutoActionHostDeps): AutoActionHost {
         else if (selection.hasSelection()) selection.grow(step.params.px);
         return;
       }
+      switch (step.kind) {
+        case 'canvas.flip':
+          return requireSuccess('canvas_flip_failed', () => deps.flipCanvas?.(step.params.axis));
+        case 'canvas.resize':
+          return requireSuccess('canvas_resize_failed', () => deps.resizeCanvas?.(step.params));
+        case 'layer.flatten_visible':
+          return requireSuccess('flatten_blocked', () => deps.flattenVisibleLayers?.());
+        case 'export.preset':
+          return requireSuccess('export_failed', () => deps.exportWithPreset?.(step.params));
+      }
 
       const layer = deps.getActiveLayer();
       if (!layer) throw new AutoActionStepError('no_layer');
@@ -95,6 +122,29 @@ export function createAutoActionHost(deps: AutoActionHostDeps): AutoActionHost {
           break;
         case 'layer.set_clip':
           await setProps(layer, { clipToBelow: layer.clipToBelow }, step.params);
+          break;
+        case 'layer.rename':
+          if (!deps.canManageLayer(layer)) throw new AutoActionStepError('not_editable');
+          if (deps.renameLayer) {
+            await requireSuccess('not_editable', () => deps.renameLayer?.(layer, step.params.name));
+          } else {
+            await setProps(layer, { name: layer.name }, step.params);
+          }
+          break;
+        case 'layer.set_palette_color': {
+          if (!deps.canManageLayer(layer)) throw new AutoActionStepError('not_editable');
+          const { color } = step.params;
+          if ((layer.meta?.paletteColor ?? null) === color) break;
+          if (deps.setLayerPaletteColor) {
+            await requireSuccess('not_editable', () => deps.setLayerPaletteColor?.(layer, color));
+          } else {
+            await setProps(layer, { meta: layer.meta ?? null }, { meta: { ...layer.meta, paletteColor: color } });
+          }
+          break;
+        }
+        case 'layer.rasterize':
+          if (!deps.canEditPixels(layer)) throw new AutoActionStepError('not_editable');
+          await requireSuccess('rasterize_blocked', () => deps.rasterizeLayer?.(layer));
           break;
         case 'filter.apply': {
           if (layer.layerType !== 'adjustment' && !deps.canEditPixels(layer)) throw new AutoActionStepError('not_editable');

@@ -2,15 +2,17 @@ import { useRef, useState, useSyncExternalStore, type ComponentProps, type React
 import { createPortal } from 'react-dom';
 import {
   ArrowDown, ArrowUp, ChevronDown, ChevronRight, Circle, Copy, Download, GripVertical,
-  Pause, Pencil, Play, Square, Trash2, Upload, X,
+  Layers, Pause, Pencil, Play, Square, Trash2, Upload, X,
 } from 'lucide-react';
 import { useI18n } from '../context/I18nContext';
 import {
   AUTO_ACTION_FILE_EXTENSION, AUTO_ACTION_MIME, AutoActionFileError, autoActionRecorder,
-  createAutoAction, createAutoActionStore, duplicateAutoAction, moveAutoActionStep, parseAutoActionFile,
+  createAutoAction, duplicateAutoAction, getSharedAutoActionStore, moveAutoActionStep, parseAutoActionFile,
   removeAutoActionStep, renameAutoAction, serializeAutoActionFile, setAutoActionStepEnabled, updateAutoActionStepParams,
   type AutoAction, type AutoActionPlayResult, type AutoActionStep,
 } from '../engine/ActionRecorder';
+import { listAllExportPresets } from '../engine/exportPresets';
+import { ANCHORS } from '../utils/canvasResize';
 import { filterParamLabel, getFilter, getFilterRegistryVersion, paramShown, subscribeFilterRegistry } from '../utils/filterRegistry';
 import {
   describeAutoActionError, describeAutoActionFilterValue, describeAutoActionImportError, describeAutoActionStep, formatAutoActionLabel,
@@ -18,8 +20,6 @@ import {
 import { AtelierModal, modalButton } from './AtelierModal';
 import { getLocalizedBlendModeGroups } from './LayerPanel';
 import { OverlayPresence } from './OverlayPresence';
-
-let actionStore: ReturnType<typeof createAutoActionStore> | undefined;
 
 type Playback =
   | { status: 'idle' }
@@ -129,6 +129,106 @@ function StepEditor({ step, onChange }: { step: AutoActionStep; onChange: (param
   const blend = 'blendMode' in params ? params.blendMode : undefined;
   const opacity = 'opacity' in params ? params.opacity : undefined;
 
+  if (step.kind === 'canvas.flip') {
+    return (
+      <label className="grid min-w-0 gap-1">
+        {labels.steps['canvas.flip']}
+        <select className={fieldClass} value={step.params.axis} onChange={(event) => patch({ axis: event.currentTarget.value })}>
+          <option value="horizontal">{labels.params.horizontal}</option>
+          <option value="vertical">{labels.params.vertical}</option>
+        </select>
+      </label>
+    );
+  }
+  if (step.kind === 'canvas.resize') {
+    const anchorLabels = [
+      t.canvas.anchorTopLeft, t.canvas.anchorTop, t.canvas.anchorTopRight,
+      t.canvas.anchorLeft, t.canvas.anchorCenter, t.canvas.anchorRight,
+      t.canvas.anchorBottomLeft, t.canvas.anchorBottom, t.canvas.anchorBottomRight,
+    ];
+    const { width, height, anchor, offsetX, offsetY } = step.params;
+    const customOffset = offsetX !== undefined || offsetY !== undefined;
+    return (
+      <>
+        <label className="grid min-w-0 gap-1">
+          {labels.params.resizeWidth}
+          <NumberField value={width} min={1} max={16384} label={labels.params.resizeWidth} onChange={(next) => patch({ width: next })} />
+        </label>
+        <label className="grid min-w-0 gap-1">
+          {labels.params.resizeHeight}
+          <NumberField value={height} min={1} max={16384} label={labels.params.resizeHeight} onChange={(next) => patch({ height: next })} />
+        </label>
+        <label className="grid min-w-0 gap-1">
+          {labels.params.resizeAnchor}
+          <select className={fieldClass} value={customOffset ? '' : anchor} onChange={(event) =>
+            patch({ anchor: event.currentTarget.value, offsetX: undefined, offsetY: undefined })}>
+            {customOffset && <option value="" disabled>{t.canvas.anchorCustomOffset}</option>}
+            {ANCHORS.map(({ key }, index) => <option key={key} value={key}>{anchorLabels[index]}</option>)}
+          </select>
+        </label>
+      </>
+    );
+  }
+  if (step.kind === 'layer.rename') {
+    return (
+      <label className="grid min-w-0 gap-1">
+        {labels.params.renameLayer}
+        <input key={step.params.name} className={fieldClass} defaultValue={step.params.name} onBlur={(event) => {
+          const input = event.currentTarget;
+          const name = input.value.trim();
+          input.value = name || step.params.name;
+          if (name && name !== step.params.name) patch({ name });
+        }} onKeyDown={(event) => { if (event.key === 'Enter') event.currentTarget.blur(); }} />
+      </label>
+    );
+  }
+  if (step.kind === 'layer.set_palette_color') {
+    return (
+      <div className="flex flex-wrap items-end gap-2">
+        <label className="grid min-w-0 gap-1">
+          {labels.params.paletteColor}
+          <input type="color" className={fieldClass} value={step.params.color ?? '#000000'}
+            onInput={(event) => patch({ color: event.currentTarget.value })} />
+        </label>
+        <button type="button" className={modalButton.secondary} disabled={step.params.color === null}
+          onClick={() => patch({ color: null })}>{labels.params.clearPaletteColor}</button>
+      </div>
+    );
+  }
+  if (step.kind === 'export.preset') {
+    const { presetId, format } = step.params;
+    const presets = listAllExportPresets();
+    const formats = {
+      merged_png: t.export.mergedPng, transparent_png: t.export.transparentPng, jpeg: t.export.jpeg,
+      webp: t.export.webp, psd: t.export.psd, ora: t.export.ora, kra: t.export.kra, lumina: t.export.lumina,
+    };
+    return (
+      <>
+        <label className="grid min-w-0 gap-1">
+          {labels.params.exportPreset}
+          <select className={fieldClass} value={presetId ?? ''} onChange={(event) => {
+            const nextPresetId = event.currentTarget.value;
+            onChange(nextPresetId ? { presetId: nextPresetId } : { format: format ?? 'merged_png' });
+          }}>
+            <option value="">{labels.params.exportFormat}</option>
+            {presetId && !presets.some(({ id }) => id === presetId) && <option value={presetId}>{presetId}</option>}
+            {presets.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
+          </select>
+        </label>
+        <label className="grid min-w-0 gap-1">
+          {labels.params.exportFormat}
+          <select className={fieldClass} value={format ?? ''} onChange={(event) => {
+            const nextFormat = event.currentTarget.value;
+            onChange({ presetId, format: nextFormat || (presetId ? undefined : 'merged_png') });
+          }}>
+            {presetId && <option value="">{labels.params.exportPreset}</option>}
+            {format && !Object.hasOwn(formats, format) && <option value={format}>{format}</option>}
+            {Object.entries(formats).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+          </select>
+        </label>
+      </>
+    );
+  }
   if (blend !== undefined || opacity !== undefined) {
     return (
       <>
@@ -193,6 +293,8 @@ function StepEditor({ step, onChange }: { step: AutoActionStep; onChange: (param
 
 function canEditStep(step: AutoActionStep) {
   return step.kind === 'selection.grow' || step.kind === 'filter.apply' ||
+    step.kind === 'canvas.flip' || step.kind === 'canvas.resize' || step.kind === 'layer.rename' ||
+    step.kind === 'layer.set_palette_color' || step.kind === 'export.preset' ||
     'blendMode' in step.params || 'opacity' in step.params;
 }
 
@@ -204,7 +306,7 @@ type Dialog =
 export function AutoActionsPanel({ readOnly = false }: { readOnly?: boolean }) {
   const { t, language } = useI18n();
   const labels = t.autoActions;
-  const store = actionStore ??= createAutoActionStore(window.localStorage);
+  const store = getSharedAutoActionStore();
   const actions = useSyncExternalStore(store.subscribe, store.getSnapshot);
   const recording = useSyncExternalStore(autoActionRecorder.subscribe, autoActionRecorder.getSnapshot);
   const status = useSyncExternalStore(subscribePlayback, getPlayback);
@@ -418,6 +520,9 @@ export function AutoActionsPanel({ readOnly = false }: { readOnly?: boolean }) {
                   onClick={() => { publishPlayback({ status: 'idle' }); autoActionRecorder.start(); }} />
               </span>
             )}
+            <ActionButton label={t.commandPalette.commands.batchAutoAction.label} icon={<Layers />} showLabel
+              data-testid="auto-actions-batch-btn" onClick={() =>
+                window.dispatchEvent(new CustomEvent('atelier:open-batch-auto-action', { detail: { actionId: expanded } }))} />
           </div>
           {isRecording && renderReadOnlySteps(recording.steps, true)}
           {isRecording && recording.full && <p className="px-2 text-amber-300">{labels.recordingFull}</p>}

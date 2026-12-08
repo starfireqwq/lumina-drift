@@ -1,8 +1,72 @@
+import type { PanelId } from '../components/workspace/dockStore';
+import type { CommandPaletteCategory } from '../utils/commandPaletteRegistry';
+
+export type CommandPaletteCoreCommandId =
+  | 'newCanvas'
+  | 'openProject'
+  | 'saveProject'
+  | 'saveAs'
+  | 'exportArtwork'
+  | 'batchMigrateProjects'
+  | 'resizeCanvas'
+  | 'undo'
+  | 'redo'
+  | 'flipHorizontalView'
+  | 'fitToScreen'
+  | 'zoomIn'
+  | 'zoomOut'
+  | 'toggleSeamlessTile'
+  | 'timeLapse'
+  | 'managePlugins'
+  | 'openSettings'
+  | 'openHelp'
+  | 'addRasterLayer'
+  | 'addVectorLayer'
+  | 'duplicateLayer'
+  | 'mergeLayerDown'
+  | 'deleteLayer'
+  | 'renameLayer'
+  | 'groupSelectedLayers'
+  | 'toggleLayerVisibility'
+  | 'toggleLayerLock'
+  | 'invertSelection'
+  | 'deselect'
+  | 'copyMerged'
+  | 'toggleQuickMask'
+  | 'toggleTimeline'
+  | 'toggleColorStudio'
+  | 'toggleRulersGuides'
+  | 'openChat'
+  | 'toggleRoomTimer'
+  | 'toggleRoomPoll'
+  | 'resetLayout'
+  | 'batchAutoAction';
+
 export type Language = 'zh-TW' | 'zh-CN' | 'en-US' | 'ja-JP';
 
 export interface Translations {
   brand: string;
   phase: string;
+
+  commandPalette: {
+    title: string;
+    searchPlaceholder: string;
+    empty: string;
+    busy: string;
+    recent: string;
+    active: string;
+    on: string;
+    off: string;
+    clearSearch: string;
+    navigate: string;
+    run: string;
+    close: string;
+    categoryFilter: string;
+    results: string;
+    categories: Record<CommandPaletteCategory | 'all', string>;
+    panels: Record<PanelId, string>;
+    commands: Record<CommandPaletteCoreCommandId, { label: string; description: string }>;
+  };
 
   dialog: {
     confirmTitle: string;
@@ -2313,6 +2377,13 @@ export interface Translations {
     editStep: string;
     removeStep: string;
     steps: {
+      'canvas.flip': string;
+      'canvas.resize': string;
+      'layer.rename': string;
+      'layer.set_palette_color': string;
+      'layer.rasterize': string;
+      'layer.flatten_visible': string;
+      'export.preset': string;
       'layer.new': string;
       'layer.duplicate': string;
       'layer.merge_down': string;
@@ -2327,6 +2398,20 @@ export interface Translations {
       'selection.clear': string;
     };
     params: {
+      flip: string;
+      horizontal: string;
+      vertical: string;
+      resize: string;
+      resizeWidth: string;
+      resizeHeight: string;
+      resizeAnchor: string;
+      resizeOffsetX: string;
+      resizeOffsetY: string;
+      renameLayer: string;
+      paletteColor: string;
+      clearPaletteColor: string;
+      exportPreset: string;
+      exportFormat: string;
       blend: string;
       opacity: string;
       pixels: string;
@@ -2338,6 +2423,11 @@ export interface Translations {
       off: string;
     };
     errors: {
+      canvas_flip_failed: string;
+      canvas_resize_failed: string;
+      flatten_blocked: string;
+      rasterize_blocked: string;
+      export_failed: string;
       no_layer: string;
       not_editable: string;
       no_layer_below: string;
@@ -3091,6 +3181,8 @@ export interface Translations {
     badgeGuest: string;
     title: string;
     subtitle: string;
+    quickGuideTitle: string;
+    quickGuideNoSameWifi: string;
     roomCodeLabel: string;
     roomCodePlaceholder: string;
     copyRoomCode: string;
@@ -3108,6 +3200,7 @@ export interface Translations {
     signalingUrlPlaceholder: string;
     signalingUrlHint: string;
     signalingMissingWarn: string;
+    offlineFlowSummary: string;
     offlineHostStep1: string;
     offlineHostGenerateOffer: string;
     offlineHostOfferPlaceholder: string;
@@ -3119,6 +3212,8 @@ export interface Translations {
     offlineGuestGenAnswer: string;
     offlineGuestStep2: string;
     offlineGuestAnswerPlaceholder: string;
+    offlineWrongCodeHost: string;
+    offlineWrongCodeGuest: string;
     statusConnecting: string;
     statusSyncing: string;
     statusConnected: string;
@@ -3134,6 +3229,7 @@ export interface Translations {
     natSignalingFailTitle: string;
     natSignalingFailAdvice: string;
     openTurnSettings: string;
+    advancedSettingsBtn: string;
     turnSectionTitle: string;
     turnSectionDesc: string;
     turnUrlLabel: string;
@@ -3700,6 +3796,7 @@ export interface Translations {
     title: string;
     inputLockedHint: string;
     stages: {
+      batchAutoAction: string;
       projectOpen: string;
       projectParse: string;
       projectRestore: string;
@@ -3718,6 +3815,71 @@ export interface Translations {
     retry: string;
     cancel: string;
     cancelOperation: string;
+  };
+
+  batchAutoAction: {
+    title: string;
+    subtitle: string;
+    modeLayers: string;
+    modeFiles: string;
+    selectAction: string;
+    noActions: string;
+    selectLayers: string;
+    layerMultiSelect: string;
+    undoHint: string;
+    selectAll: string;
+    clearSelection: string;
+    dropFiles: string;
+    pickFiles: string;
+    supportedFormats: string;
+    outputFormat: string;
+    followAction: string;
+    exportPreset: string;
+    outputDestination: string;
+    electronFolder: string;
+    zip: string;
+    chooseFolder: string;
+    start: string;
+    cancel: string;
+    cancelling: string;
+    close: string;
+    resultTitle: string;
+    itemProgress: string;
+    stepProgress: string;
+    stages: {
+      selectLayer: string;
+      read: string;
+      decode: string;
+      play: string;
+      encode: string;
+      write: string;
+      package: string;
+      done: string;
+    };
+    status: {
+      success: string;
+      skipped: string;
+      failed: string;
+      cancelled: string;
+    };
+    stats: {
+      total: string;
+      succeeded: string;
+      skipped: string;
+      failed: string;
+      cancelled: string;
+    };
+    errors: {
+      noAction: string;
+      noLayers: string;
+      noFiles: string;
+      unsupportedFormat: string;
+      busy: string;
+      presetNotFound: string;
+      outputFailed: string;
+      readFailed: string;
+      decodeFailed: string;
+    };
   };
 
   batchMigrate: {

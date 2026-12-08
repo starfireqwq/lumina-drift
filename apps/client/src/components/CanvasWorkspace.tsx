@@ -113,7 +113,11 @@ import {
 } from '@atelier/shared';
 import { adjustmentParamsKey, buildAdjustmentEditUndo, nextAdjustmentLayerName } from './workspace/adjustmentEditing';
 import { createAutoActionHost, type AutoActionHostDeps } from './workspace/autoActionHost';
-import { autoActionRecorder, AutoActionStepError, BUILTIN_AUTO_ACTIONS, playAutoAction, type AutoAction, type AutoActionErrorCode, type AutoActionPlayResult } from '../engine/ActionRecorder';
+import { autoActionRecorder, AutoActionStepError, BUILTIN_AUTO_ACTIONS, playAutoAction, type AutoAction, type AutoActionErrorCode, type AutoActionParams, type AutoActionPlayResult } from '../engine/ActionRecorder';
+import type { BatchAutoActionModalProps } from './BatchAutoActionModal';
+import type { BatchLayerTarget } from '../engine/batchAutoActionRunner';
+import { compositeLayers } from '../engine/layerComposite';
+import { LayerHierarchy } from '../engine/layerHierarchy';
 import { useAuth } from '../context/AuthContext';
 import { useSocket } from '../context/SocketContext';
 import { useI18n } from '../context/I18nContext';
@@ -166,6 +170,8 @@ import { roomMemberCards } from '../utils/roomMembers';
 import { BRUSH_TOOL_DEFAULTS, isBrushTool, loadBrushTool, saveBrushTool } from '../engine/brushToolSettings';
 import {
   boxFromAnchor,
+  getAnchorDef,
+  inferAnchorFromBox,
   type AnchorKey,
   type ResizeBox,
 } from '../utils/canvasResize';
@@ -353,6 +359,8 @@ import { VectorOverlay } from './VectorOverlay';
 import { VectorEngine } from '../engine/VectorEngine';
 import { SoftProofController } from '../engine/color/SoftProofController';
 import { filterDraftFactor, filterFitsLayer, filterLabel, filterPointParam, getFilter, type FilterJob } from '../utils/filterRegistry';
+import { collectGroupTransformLayers } from './workspace/tools/groupTransform';
+import { canP2PDeleteLayer, canP2PUpdateLayer, resolveP2PLayerAcl } from '../engine/p2p/p2pLayerAcl';
 import { filterPoint } from '../utils/filterPoint';
 import { FilterWorkerClient } from '../engine/filterWorkerClient';
 import { PluginFilterWorkerClient } from '../plugins/pluginFilterClient';
@@ -502,6 +510,63 @@ export interface CanvasPluginAccess {
   clearPluginTool(): void;
 }
 
+export interface CanvasCommandPaletteBridge {
+  getBatchLayerTargets: () => { targets: BatchLayerTarget[]; selectedIds: string[] };
+  runBatchLayers: NonNullable<BatchAutoActionModalProps['onRunLayerBatch']>;
+  getState: () => {
+    hasActiveLayer: boolean;
+    canEditActiveLayer: boolean;
+    canManageLayers: boolean;
+    hasSelection: boolean;
+    isBusy: boolean;
+  };
+  getAvailability: () => {
+    canUndo: boolean;
+    canRedo: boolean;
+    canDuplicateLayer: boolean;
+    canMergeLayerDown: boolean;
+    canDeleteLayer: boolean;
+    canRenameLayer: boolean;
+    canGroupLayers: boolean;
+    canToggleLayerLock: boolean;
+    canToggleLayerVisibility: boolean;
+    canResizeCanvas: boolean;
+    canFilterCurrentLayer: boolean;
+    canFilterNewLayer: boolean;
+    canLiquify: boolean;
+    canMeshWarp: boolean;
+    filterPanelOpen: boolean;
+    alignPanelOpen: boolean;
+    isTouchLayout: boolean;
+    mobilePanel: MobilePanelDef['id'] | null;
+  };
+  undo: () => void;
+  redo: () => void;
+  flipHorizontalView: () => void;
+  fitToScreen: () => void;
+  zoomIn: () => void;
+  zoomOut: () => void;
+  addRasterLayer: () => void;
+  addVectorLayer: () => void;
+  duplicateLayer: () => void;
+  mergeLayerDown: () => void;
+  deleteLayer: () => void;
+  renameLayer: () => void;
+  groupSelectedLayers: () => void;
+  toggleLayerVisibility: () => void;
+  toggleLayerLock: () => void;
+  invertSelection: () => void;
+  deselect: () => void;
+  copyMerged: () => void;
+  toggleQuickMask: () => void;
+  toggleTimeline: () => void;
+  toggleColorStudio: () => void;
+  toggleRulersGuides: () => void;
+  togglePanel: (id: PanelId) => void;
+  openFilter: (filterId: string) => void;
+  createAdjustment: (kind: AdjustmentKind) => void;
+}
+
 interface CanvasWorkspaceProps {
   canvas: CanvasModel | null;
   wrapAroundEnabled?: boolean;
@@ -542,6 +607,7 @@ interface CanvasWorkspaceProps {
   onUpdateLayerProps?: (layerId: string, props: Partial<LayerModel>) => void | Promise<void>;
   onRegisterGetLayerCanvases?: (access: CanvasProjectAccess | null) => void;
   onRegisterPluginAccess?: (access: CanvasPluginAccess | null) => void;
+  onRegisterCommandPaletteBridge?: (bridge: CanvasCommandPaletteBridge | null) => void;
   onActivePluginToolChange?: (toolKey: string | null) => void;
   onRegisterBakeScreentone?: (fn: (layerId: string, params: { density: number; angleRad: number; dotScale: number }) => void) => void;
   onRegisterRecordLayerCreation?: (fn: ((created: LayerModel) => void) | null) => void;
@@ -566,6 +632,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   resizeRequest = 0,
   importImagesRequest = null,
   onRegisterPluginAccess,
+  onRegisterCommandPaletteBridge,
   onActivePluginToolChange,
   onRequestCreateMyLayer,
   onSelectLayer,
@@ -693,6 +760,11 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     if (id === 'history') dockActions.show('history');
     else if (dockLayout.panels.history.visible) dockActions.hide('history');
     setMobileSheet(id);
+  };
+  const closeMobileSheet = () => {
+    if (mobileSheet === 'members' || mobileSheet === 'oplog' || mobileSheet === 'subView' || mobileSheet === 'autoActions'
+      || mobileSheet === 'mirrorView' || mobileSheet === 'history') dockActions.hide(mobileSheet);
+    setMobileSheet(null);
   };
   const openBrushToolset = () => {
     if (isTouchCanvasMode) openMobileSheet('brushToolset');
@@ -1422,7 +1494,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   const [filterIncludeBg, setFilterIncludeBg] = useState(false);
   const filterIncludeBgRef = useRef(false);
   filterIncludeBgRef.current = filterIncludeBg;
-  const [filterMemoryConfirm, setFilterMemoryConfirm] = useState<{ openTo?: 'menu' | 'curves' | 'gradient' } | null>(null);
+  const [filterMemoryConfirm, setFilterMemoryConfirm] = useState<{ openFilter?: { id?: string } } | null>(null);
   const filterMemoryConfirmedRef = useRef<string | null>(null);
   const filterPreviewRef = useRef<
     | { kind: 'layer'; item: NonNullable<ReturnType<LayerManager['getLayerItem']>>; texture: RenderTexture }
@@ -1834,7 +1906,9 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
 
   const scopedUndoRef = useRef(new ScopedUndoManager());
   const autoActionBusyRef = useRef(false);
-  const autoActionContextRef = useRef<{ lm: LayerManager; undo: ScopedUndoManager; userId: string } | null>(null);
+  const autoActionContextRef = useRef<{
+    canvasId: string; lm: LayerManager; undo: ScopedUndoManager; userId: string; signal?: AbortSignal;
+  } | null>(null);
   const autoActionPointersRef = useRef(new Set<number>());
   const pendingAutoActionEditsRef = useRef(new Set<Promise<unknown>>());
   const adjustmentRecordingIdsRef = useRef(new WeakMap<object, string>());
@@ -3367,9 +3441,9 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     return null;
   };
 
-  const waitForLayerState = async (ready: () => boolean) => {
+  const waitForLayerState = async (ready: () => boolean, signal?: AbortSignal) => {
     const lm = layerManagerRef.current;
-    for (let i = 0; i < 80 && layerManagerRef.current === lm; i++) {
+    for (let i = 0; i < 80 && layerManagerRef.current === lm && !signal?.aborted; i++) {
       if (ready()) return true;
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
@@ -3381,7 +3455,9 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     await onUpdateLayerProps(layerId, props);
     return waitForLayerState(() => {
       const live = layersRef.current.find((layer) => layer.id === layerId);
-      return Boolean(live && Object.entries(props).every(([key, value]) => live[key as keyof LayerPropsSnapshot] === value));
+      return Boolean(live && Object.entries(props).every(([key, value]) => key === 'meta'
+        ? (live.meta?.paletteColor ?? null) === (props.meta?.paletteColor ?? null)
+        : live[key as keyof LayerPropsSnapshot] === value));
     });
   };
 
@@ -4008,7 +4084,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     setIsGradientMapOpen(false);
   };
 
-  const chooseFilter = (id: string | null) => {
+  const chooseFilter = (id: string | null, applyToNewLayer = filterApplyNewLayerRef.current) => {
     if (id && rejectAdjustmentPixels(activeLayerRef.current)) return;
     const def = getFilter(id);
     if (def?.tool) {
@@ -4019,7 +4095,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       return;
     }
     const layer = activeLayerRef.current;
-    if (def && !filterApplyNewLayerRef.current && !filterFitsLayer(def, layer?.layerType)) {
+    if (def && !applyToNewLayer && !filterFitsLayer(def, layer?.layerType)) {
       setPermissionWarning(t.filters.lineartNotOnMask);
       setTimeout(() => setPermissionWarning(null), 3000);
       return;
@@ -4029,7 +4105,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     setFilterBusy(false);
     clearFilterPreview();
     forgetFilterHistogram();
-    if (filterPointParam(def)) startFilterPoint(filterApplyNewLayerRef.current ? null : (layer?.id ?? null));
+    if (filterPointParam(def)) startFilterPoint(applyToNewLayer ? null : (layer?.id ?? null));
     else filterPoint.clear();
     setLayerFilterId(def && !def.dialog ? def.id : null);
     setFilterMenuOpen(!def?.dialog);
@@ -4080,21 +4156,37 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     [canvas?.width, canvas?.height, isEngineReady],
   );
 
-  const openFilterUI = (id?: 'curves' | 'gradient') => {
+  const openFilterUI = (id: string | undefined, applyToNewLayer: boolean) => {
     closeAdjustmentDialog();
-    if (id) chooseFilter(id);
+    if (id) chooseFilter(id, applyToNewLayer);
     else if (!filterMenuOpen) {
       setLayerFilterId(null);
       setFilterMenuOpen(true);
     }
   };
 
-  const openFilterRef = useRef<(id?: 'curves' | 'gradient') => void>(() => {});
+  const canUseFilterTool = (tool: 'liquify' | 'mesh') => {
+    const layer = activeLayerRef.current;
+    if (!layer || isGuest || isCanvasViewer || !isEngineReady || transformLayerIdRef.current) return false;
+    if (tool === 'mesh' && layer.layerType === 'group') {
+      return collectGroupTransformLayers(layersRef.current, layer.id, canEditPixels).length > 0;
+    }
+    return canEditPixels(layer) && (tool === 'mesh' || !isRedrawnLayer(layer));
+  };
+
+  const openFilterRef = useRef<(id?: string) => void>(() => {});
   openFilterRef.current = (id) => {
-    if (rejectAdjustmentPixels(activeLayerRef.current)) return;
-    if (getFilterLayer()) {
+    if (autoActionBusyRef.current || canvasBusyLock.isLocked() || rejectAdjustmentPixels(activeLayerRef.current)) return;
+    const def = getFilter(id);
+    if (id && !def) return;
+    if (def?.tool) {
+      if (canUseFilterTool(def.tool)) openFilterUI(id, false);
+      return;
+    }
+    const current = getFilterLayer();
+    if (current && (!def || filterFitsLayer(def, current.model.layerType))) {
       setFilterApplyNewLayer(false);
-      openFilterUI(id);
+      openFilterUI(id, false);
       return;
     }
     if (canCreateFilterLayer) {
@@ -4104,11 +4196,11 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         return;
       }
       if (filterMemoryPlan.tier === 'confirm' && filterMemoryConfirmedRef.current !== filterCanvasSizeKey) {
-        setFilterMemoryConfirm({ openTo: id ?? 'menu' });
+        setFilterMemoryConfirm({ openFilter: { id } });
         return;
       }
       setFilterApplyNewLayer(true);
-      openFilterUI(id);
+      openFilterUI(id, true);
       return;
     }
     setPermissionWarning(isRedrawnLayer(activeLayerRef.current) ? t.filters.needRaster : t.filters.needEditableLayer);
@@ -5019,7 +5111,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         const lifted = (result as DeletedLayers | undefined)?.lifted?.length ?? 0;
         if (lifted) warn(`圖層組裡有 ${lifted} 個別人的（或鎖定的）圖層沒有刪除，已移到圖層組外面。`, 4000);
       };
-      if (isGuest || (!isOwner && !isAdmin) || !layerManagerRef.current || !tileEngineRef.current) {
+      const isLocalCanvas = isOffline && !isP2PRoomActive;
+      if (isGuest || (!isLocalCanvas && !isOwner && !isAdmin) || !layerManagerRef.current || !tileEngineRef.current) {
         const result = await onDeleteLayer(layerId);
         tellLifted(result);
         return result !== false;
@@ -5087,7 +5180,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         ?? group.map((op) => findRemovedLayerModel(op.layerRemoved, layerId)).find(Boolean);
       if (candidate?.opType === 'ADJUSTMENT') return Boolean(target?.layerType === 'adjustment' && canManageLayer(target));
       if (candidate?.opType === 'LAYER_PROPS') return Boolean(target && canManageLayer(target));
-      return Boolean(target && (target.ownerId === effectiveUserId || (candidate?.layerCreated && isAdmin) || canEditPixels(target)));
+      return Boolean(target && (target.ownerId === effectiveUserId || (candidate?.layerCreated && isAdmin) ||
+        (isOffline && !isP2PRoomActive && candidate?.opType === 'LAYER_DELETE') || canEditPixels(target)));
     }, requiredGroupId, expectedStepId);
 
     let totalConflicts = 0;
@@ -5218,7 +5312,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       const target = layersRef.current.find((l) => l.id === layerId) ?? candidate?.layerRemoved?.model ?? candidate?.layerCreated?.model;
       if (candidate?.opType === 'ADJUSTMENT') return Boolean(target?.layerType === 'adjustment' && canManageLayer(target));
       if (candidate?.opType === 'LAYER_PROPS') return Boolean(target && canManageLayer(target));
-      return Boolean(target && (target.ownerId === effectiveUserId || (candidate?.layerCreated && isAdmin) || canEditPixels(target)));
+      return Boolean(target && (target.ownerId === effectiveUserId || (candidate?.layerCreated && isAdmin) ||
+        (isOffline && !isP2PRoomActive && candidate?.opType === 'LAYER_DELETE') || canEditPixels(target)));
     }, expectedStepId);
 
     let totalConflicts = 0;
@@ -5393,6 +5488,20 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       }
       if (props.clipToBelow !== undefined && props.clipToBelow !== layer.clipToBelow) {
         autoActionRecorder.record({ kind: 'layer.set_clip', params: { clipToBelow: props.clipToBelow } });
+      }
+      if (autoActionRecorder.isCapturing()) {
+        const name = props.name;
+        const color = props.meta?.paletteColor;
+        void trackAutoActionEdit(Promise.resolve(result).then(async () => {
+          if (name !== undefined && name !== layer.name && await waitForLayerState(() =>
+            layersRef.current.some((live) => live.id === layerId && live.name === name))) {
+            autoActionRecorder.record({ kind: 'layer.rename', params: { name } });
+          }
+          if (color !== undefined && color !== (layer.meta?.paletteColor ?? null) && await waitForLayerState(() =>
+            layersRef.current.some((live) => live.id === layerId && (live.meta?.paletteColor ?? null) === color))) {
+            autoActionRecorder.record({ kind: 'layer.set_palette_color', params: { color } });
+          }
+        })).catch((error) => console.warn('[CanvasWorkspace] Could not record layer properties:', error));
       }
     }
     return result && trackAutoActionEdit(result);
@@ -8518,6 +8627,184 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     return () => onRegisterPluginAccess(null);
   }, [canvas?.id, isCanvasPresented, isEngineReady, onRegisterPluginAccess]);
 
+  const [paletteRenameLayerId, setPaletteRenameLayerId] = useState<string | null>(null);
+  useEffect(() => {
+    if (!paletteRenameLayerId) return;
+    if (activeLayerRef.current?.id === paletteRenameLayerId && paletteBridgeRef.current?.getAvailability().canRenameLayer) {
+      window.dispatchEvent(new CustomEvent('atelier:rename-layer', { detail: { layerId: paletteRenameLayerId } }));
+    }
+    setPaletteRenameLayerId(null);
+  }, [paletteRenameLayerId]);
+
+  const paletteLayerIds = () => {
+    if (selectedLayerIdsRef.current.size) return [...selectedLayerIdsRef.current];
+    return activeLayerRef.current ? [activeLayerRef.current.id] : [];
+  };
+  const paletteIsBusy = () => autoActionBusyRef.current || canvasBusyLock.isLocked();
+  const paletteCanEdit = () => !paletteIsBusy() && !isGuest && !isCanvasViewer;
+  const paletteP2PActor = p2pLayerAcl ? { userId: p2pLayerAcl.myUserId, isHost: p2pLayerAcl.isHost } : null;
+  const paletteCanUpdateLayer = (layer: LayerModel, patch: Partial<LayerModel>) => {
+    if (!paletteP2PActor) return canManageLayer(layer);
+    return canP2PUpdateLayer(layersRef.current, { layerId: layer.id, patch }, paletteP2PActor.userId, paletteP2PActor.isHost).ok;
+  };
+  const paletteCanDeleteLayer = (layer: LayerModel) => {
+    if (!paletteP2PActor) return canManageLayer(layer);
+    return canP2PDeleteLayer(layersRef.current, layer.id, paletteP2PActor.userId, paletteP2PActor.isHost).ok;
+  };
+  const paletteWithActiveLayer = (action: (layer: LayerModel) => void) => {
+    const layer = activeLayerRef.current;
+    if (layer && paletteCanEdit()) action(layer);
+  };
+  const paletteFilterPanelOpen = filterMenuOpen || isColorCurvesOpen || isGradientMapOpen || Boolean(adjustmentEditor?.open);
+  const paletteBridgeRef = useRef<CanvasCommandPaletteBridge | null>(null);
+  useLayoutEffect(() => {
+    if (!onRegisterCommandPaletteBridge || !canvas?.id || !isCanvasPresented || !isEngineReady) return;
+    const bridge: CanvasCommandPaletteBridge = {
+      getBatchLayerTargets: () => ({
+        selectedIds: paletteLayerIds(),
+        targets: layersRef.current.map((layer) => ({
+          id: layer.id, name: layer.name, editable: canManageLayer(layer) || canEditPixels(layer),
+        })),
+      }),
+      runBatchLayers,
+      getState: () => {
+        const layer = activeLayerRef.current;
+        return {
+          hasActiveLayer: Boolean(layer),
+          canEditActiveLayer: Boolean(layer && canEditPixels(layer)),
+          canManageLayers: Boolean(layer && canManageLayer(layer)),
+          hasSelection: Boolean(selectionEngineRef.current?.hasSelection()),
+          isBusy: paletteIsBusy(),
+        };
+      },
+      getAvailability: () => {
+        const layer = activeLayerRef.current;
+        const below = layer && getMergeBelow(layer);
+        const groupTargets = selectedLayerIdsRef.current.size
+          ? filterTopLevelSelectedLayers(layersRef.current, selectedLayerIdsRef.current)
+          : layer && layer.layerType !== 'mask' ? [layer] : [];
+        const canUsePixelFilter = layer?.layerType !== 'adjustment';
+        return {
+          canUndo: canUndoState,
+          canRedo: canRedoState,
+          canDuplicateLayer: Boolean(layer && layer.layerType !== 'mask' && onCreateLayer),
+          canMergeLayerDown: Boolean(layer && layer.layerType !== 'group' && layer.layerType !== 'mask'
+            && canUsePixelFilter && below && !isRedrawnLayer(below) && below.layerType !== 'group'
+            && below.layerType !== 'adjustment' && paletteCanDeleteLayer(layer) && canManageLayer(below)
+            && (!paletteP2PActor || canEditPixels(below))),
+          canDeleteLayer: Boolean(layer && paletteCanDeleteLayer(layer)
+            && (layer.layerType === 'mask' || layersRef.current.some((entry) => entry.id !== layer.id && entry.layerType !== 'mask'))),
+          canRenameLayer: Boolean(layer && paletteCanUpdateLayer(layer, { name: layer.name })),
+          canGroupLayers: Boolean(onCreateLayer && groupTargets.length
+            && groupTargets.every((target) => paletteCanUpdateLayer(target, { parentId: null }))),
+          canToggleLayerVisibility: Boolean(layer && paletteCanUpdateLayer(layer, { isVisible: !layer.isVisible })),
+          canToggleLayerLock: Boolean(layer && (paletteP2PActor && layer.layerType !== 'mask'
+            ? resolveP2PLayerAcl(layer, layer.isLocked ? 'unlock' : 'lock', paletteP2PActor).ok
+            : paletteCanUpdateLayer(layer, { isLocked: !layer.isLocked }))),
+          canResizeCanvas: isOffline || isAdmin,
+          canFilterCurrentLayer: canUsePixelFilter && Boolean(getFilterLayer()),
+          canFilterNewLayer: canUsePixelFilter && canCreateFilterLayer && filterMemoryPlan.tier !== 'block',
+          canLiquify: canUseFilterTool('liquify'),
+          canMeshWarp: canUseFilterTool('mesh'),
+          filterPanelOpen: paletteFilterPanelOpen,
+          alignPanelOpen: alignOpen,
+          isTouchLayout: isTouchCanvasMode,
+          mobilePanel: mobileSheet,
+        };
+      },
+      undo: () => { if (paletteCanEdit()) shortcutActionsRef.current.undo(); },
+      redo: () => { if (paletteCanEdit()) shortcutActionsRef.current.redo(); },
+      flipHorizontalView: () => { viewportRef.current?.toggleMirrorX(); },
+      fitToScreen: () => fitViewport(true),
+      zoomIn: () => zoomAtViewCenter(1.25),
+      zoomOut: () => zoomAtViewCenter(0.8),
+      addRasterLayer: () => { if (paletteCanEdit()) createLayerFromDock('raster'); },
+      addVectorLayer: () => { if (paletteCanEdit()) createLayerFromDock('vector'); },
+      duplicateLayer: () => {
+        const layer = activeLayerRef.current;
+        if (layer && paletteCanEdit()) shortcutActionsRef.current.duplicateLayers([layer.id]);
+      },
+      mergeLayerDown: () => paletteWithActiveLayer((layer) => {
+        if (paletteBridgeRef.current?.getAvailability().canMergeLayerDown) shortcutActionsRef.current.mergeDown(layer.id);
+      }),
+      deleteLayer: () => paletteWithActiveLayer((layer) => {
+        if (paletteBridgeRef.current?.getAvailability().canDeleteLayer) shortcutActionsRef.current.deleteLayer(layer.id);
+      }),
+      renameLayer: () => paletteWithActiveLayer((layer) => {
+        if (!paletteBridgeRef.current?.getAvailability().canRenameLayer) return;
+        setCanvasFullscreen(false);
+        if (isTouchCanvasMode) openMobileSheet('layers');
+        else dockActions.activate('layers');
+        setPaletteRenameLayerId(layer.id);
+      }),
+      groupSelectedLayers: () => {
+        if (paletteCanEdit() && paletteBridgeRef.current?.getAvailability().canGroupLayers) void groupLayers(paletteLayerIds());
+      },
+      toggleLayerVisibility: () => paletteWithActiveLayer((layer) => {
+        if (!paletteCanUpdateLayer(layer, { isVisible: !layer.isVisible })) return;
+        if (isOffline) updateLayerPropsFromPanel(layer.id, { isVisible: !layer.isVisible });
+        else onToggleVisibility?.(layer);
+      }),
+      toggleLayerLock: () => paletteWithActiveLayer((layer) => {
+        if (!paletteBridgeRef.current?.getAvailability().canToggleLayerLock) return;
+        if (p2pLayerAcl && layer.layerType !== 'mask') p2pLayerAcl.request(layer.id, layer.isLocked ? 'unlock' : 'lock');
+        else if (isOffline) updateLayerPropsFromPanel(layer.id, { isLocked: !layer.isLocked });
+        else onToggleLock?.(layer);
+      }),
+      invertSelection: () => shortcutActionsRef.current.selection.invert(),
+      deselect: () => shortcutActionsRef.current.clearSelection(),
+      copyMerged: () => shortcutActionsRef.current.selection.copyMerged(),
+      toggleQuickMask: () => shortcutActionsRef.current.toggleQuickMask(),
+      toggleTimeline: () => {
+        if (!isAnimationTimelineOpen) {
+          setCanvasFullscreen(false);
+          if (simpleModeActive) setSimpleMode(false);
+        }
+        setIsAnimationTimelineOpen((v) => !v);
+      },
+      toggleColorStudio: () => setIsColorStudioOpen((v) => !v),
+      toggleRulersGuides: () => {
+        setRulerModalWindow(null);
+        setIsRulerModalOpen((v) => !v);
+      },
+      togglePanel: (id) => {
+        setCanvasFullscreen(false);
+        if (id === 'filters') {
+          if (paletteFilterPanelOpen) {
+            closeFilters();
+            closeAdjustmentDialog();
+          } else {
+            openFilterRef.current();
+          }
+        } else if (id === 'align') {
+          if (alignOpen) setAlignOpen(false);
+          else openAlign();
+        } else if (!isTouchCanvasMode) {
+          dockActions.toggle(id);
+        } else if (mobileSheet === id) {
+          closeMobileSheet();
+        } else {
+          openMobileSheet(id);
+        }
+      },
+      openFilter: (id) => {
+        if (!paletteCanEdit()) return;
+        setCanvasFullscreen(false);
+        openFilterRef.current(id);
+      },
+      createAdjustment: (kind) => paletteWithActiveLayer((layer) => {
+        if (canManageLayer(layer)) void createAdjustmentLayer(kind);
+      }),
+    };
+    if (paletteBridgeRef.current) Object.assign(paletteBridgeRef.current, bridge);
+    else paletteBridgeRef.current = bridge;
+  });
+  useEffect(() => {
+    if (!canvas?.id || !isCanvasPresented || !isEngineReady || !onRegisterCommandPaletteBridge) return;
+    onRegisterCommandPaletteBridge(paletteBridgeRef.current);
+    return () => onRegisterCommandPaletteBridge(null);
+  }, [canvas?.id, isCanvasPresented, isEngineReady, onRegisterCommandPaletteBridge]);
+
   // Canvas drop target; a file dropped anywhere else must not make the browser open it (and leave the canvas)
   const [imageDragOver, setImageDragOver] = useState(false);
   useEffect(() => {
@@ -9083,14 +9370,278 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     void pasteClipboard().then((pasted) => { if (!pasted) void pasteLayers(); });
   };
 
-  const waitForSelectedLayer = (id: string) =>
-    waitForLayerState(() => activeLayerRef.current?.id === id && layersRef.current.some((layer) => layer.id === id));
+  const waitForSelectedLayer = (id: string, signal?: AbortSignal) =>
+    waitForLayerState(() => activeLayerRef.current?.id === id && layersRef.current.some((layer) => layer.id === id), signal);
   const autoActionUserId = () => userRef.current?.id || user?.id || 'guest';
   const canInsertNextTo = (anchor: LayerModel) => {
     if (!anchor.parentId) return true;
     const parent = layersRef.current.find((layer) => layer.id === anchor.parentId);
     return Boolean(parent && folderAccess.canAdd(parent));
   };
+
+  const updateAutoActionLayerProps = async (layer: LayerModel, before: LayerPropsSnapshot, after: LayerPropsSnapshot) => {
+    if (!paletteCanUpdateLayer(layer, after) || !await applyLayerProps(layer.id, after)) return false;
+    scopedUndoRef.current.push({
+      opId: crypto.randomUUID(), opType: 'LAYER_PROPS', userId: autoActionUserId(), layerId: layer.id,
+      beforeTiles: [], afterTiles: [], propsBefore: before, propsAfter: after, timestamp: Date.now(),
+    });
+    return true;
+  };
+
+  const checkAutoActionCancellation = () => {
+    if (autoActionContextRef.current?.signal?.aborted) throw new AutoActionStepError('cancelled');
+  };
+
+  const flipAutoActionCanvas = async (axis: AutoActionParams['canvas.flip']['axis']) => {
+    const lm = layerManagerRef.current;
+    const te = tileEngineRef.current;
+    if (!lm || !te || !canvas) return false;
+    const { width, height } = canvas;
+    const horizontal = axis === 'horizontal';
+    const layersToFlip = layersRef.current.filter((layer) => layer.layerType === 'raster' && canEditPixels(layer));
+    const flipped: Array<{ layerId: string; beforeTiles: TileData[]; afterTiles: TileData[]; isCurrent: () => boolean }> = [];
+    for (const layer of layersToFlip) {
+      const item = lm.getLayerItem(layer.id);
+      if (!item) return false;
+      const version = item.version;
+      const isCurrent = () => layerManagerRef.current === lm && lm.getLayerItem(layer.id) === item &&
+        item.version === version && canEditPixels(item.model);
+      const occupied = lm.occupiedTiles(layer.id);
+      const coords = new Map<string, TileCoord>();
+      for (const coord of occupied ?? te.getAllTileCoords()) {
+        coords.set(`${coord.col}_${coord.row}`, coord);
+        if (!occupied) continue;
+        const rect = getTileBounds(coord.col, coord.row, te.tileSize, width, height);
+        const x = horizontal ? width - rect.x - rect.width : rect.x;
+        const y = horizontal ? rect.y : height - rect.y - rect.height;
+        const mirrored = te.getDirtyTilesForBounds(x, y, x + rect.width - 1, y + rect.height - 1);
+        for (const next of mirrored) coords.set(`${next.col}_${next.row}`, next);
+      }
+      const batch = [...coords.values()];
+      const beforeTiles: TileData[] = [];
+      const afterTiles: TileData[] = [];
+      for (let index = 0; index < batch.length; index += 32) {
+        checkAutoActionCancellation();
+        const chunk = batch.slice(index, index + 32);
+        const rects = chunk.map(({ col, row }) => {
+          const rect = getTileBounds(col, row, te.tileSize, width, height);
+          return {
+            x: horizontal ? width - rect.x - rect.width : rect.x,
+            y: horizontal ? rect.y : height - rect.y - rect.height,
+            w: rect.width, h: rect.height,
+          };
+        });
+        const [before, source] = await Promise.all([tilesAsync(lm, layer.id, chunk), lm.readAsync(layer.id, rects)]);
+        if (!isCurrent()) return false;
+        const after = chunk.map(({ col, row }, i): TileData => {
+          const { w, h } = rects[i];
+          const pixels = source[i];
+          if (pixels.length !== w * h * 4) throw new AutoActionStepError('canvas_flip_failed');
+          const data = new Uint8Array(pixels.length);
+          for (let y = 0; y < h; y++) {
+            const srcY = horizontal ? y : h - y - 1;
+            for (let x = 0; x < w; x++) {
+              const srcX = horizontal ? w - x - 1 : x;
+              const from = (srcY * w + srcX) * 4;
+              const to = (y * w + x) * 4;
+              data[to] = pixels[from];
+              data[to + 1] = pixels[from + 1];
+              data[to + 2] = pixels[from + 2];
+              data[to + 3] = pixels[from + 3];
+            }
+          }
+          return { col, row, width: w, height: h, compression: 'raw', data };
+        });
+        beforeTiles.push(...before);
+        afterTiles.push(...await compressTiles(after));
+      }
+      flipped.push({ layerId: layer.id, beforeTiles, afterTiles, isCurrent });
+    }
+    checkAutoActionCancellation();
+    if (!flipped.length || !flipped.every(({ isCurrent }) => isCurrent())) return false;
+    const desc = t.autoActions.steps['canvas.flip'];
+    for (const { layerId, beforeTiles, afterTiles } of flipped) {
+      if (!afterTiles.length) continue;
+      lm.applyTiles(layerId, afterTiles);
+      scopedUndoRef.current.push({
+        opId: crypto.randomUUID(), layerId, opType: 'STROKE', userId: autoActionUserId(),
+        beforeTiles, afterTiles, timestamp: Date.now(), desc,
+      });
+      commitTilePatch(layerId, afterTiles, false, desc);
+    }
+    return true;
+  };
+
+  const canBakeAutoActionLayer = (layer: LayerModel) => {
+    const owner = layer.layerType === 'mask' ? layersRef.current.find(({ id }) => id === layer.parentId) : layer;
+    return Boolean(owner && !layer.isLocked && !owner.isLocked && canManageLayer(owner) && paletteCanDeleteLayer(layer)
+      && (!paletteP2PActor || !owner.ownerId || owner.ownerId === paletteP2PActor.userId));
+  };
+
+  const visibleBakeTargets = (source: readonly LayerModel[], hierarchy: LayerHierarchy) => {
+    const visible = source.filter((layer) => hierarchy.visible(layer));
+    const removable = visible.filter((layer) => layer.layerType !== 'group' ||
+      [...hierarchy.descendants(layer.id)].every((child) => hierarchy.visible(child)));
+    const affected = new Set(removable.map(({ id }) => id));
+    const masks = layersRef.current.filter((layer) => layer.layerType === 'mask' && layer.parentId && affected.has(layer.parentId));
+    if (![...removable, ...masks].every(canBakeAutoActionLayer)) return null;
+    return filterTopLevelSelectedLayers(layersRef.current, affected);
+  };
+
+  const readAutoActionCompositeTiles = async (
+    read: (rects: { x: number; y: number; w: number; h: number }[]) => Promise<Uint8Array[]>,
+    isCurrent: () => boolean,
+  ) => {
+    const te = tileEngineRef.current;
+    if (!canvas || !te) return null;
+    const coords = te.getAllTileCoords();
+    const tiles: TileData[] = [];
+    for (let index = 0; index < coords.length; index += 32) {
+      checkAutoActionCancellation();
+      const chunk = coords.slice(index, index + 32);
+      const rects = chunk.map(({ col, row }) => {
+        const { x, y, width, height } = getTileBounds(col, row, te.tileSize, canvas.width, canvas.height);
+        return { x, y, w: width, h: height };
+      });
+      const pixels = await read(rects);
+      if (!isCurrent() || pixels.some((data, i) => data.length !== rects[i].w * rects[i].h * 4)) return null;
+      const raw = chunk.flatMap(({ col, row }, i): TileData[] => pixels[i].some(Boolean) ? [{
+        col, row, width: rects[i].w, height: rects[i].h, compression: 'raw', data: pixels[i],
+      }] : []);
+      tiles.push(...await compressTiles(raw));
+    }
+    checkAutoActionCancellation();
+    return isCurrent() ? tiles : null;
+  };
+
+  const bakeAutoActionLayers = async (
+    lm: LayerManager, anchor: LayerModel, targets: readonly LayerModel[], tiles: TileData[],
+    options: { desc: string; name?: string; parentId: string | null; preserveLayer?: boolean; mask?: { model: LayerModel; tiles: TileData[] } },
+  ) => {
+    const { desc, parentId, preserveLayer, mask } = options;
+    const isDeletableNow = ({ id }: LayerModel) => {
+      const current = layersRef.current.find((layer) => layer.id === id);
+      return Boolean(current && canBakeAutoActionLayer(current));
+    };
+    checkAutoActionCancellation();
+    if (layerManagerRef.current !== lm || !targets.every(isDeletableNow)) return false;
+    const meta: LayerMeta = preserveLayer ? { ...anchor.meta } : { paletteColor: anchor.meta?.paletteColor };
+    delete meta.text;
+    delete meta.adjustment;
+    const created = await onCreateLayer?.(options.name ?? desc,
+      preserveLayer ? anchor.blendMode : 'normal', 'raster', anchor.id, parentId, { meta, select: false });
+    if (!created) return false;
+    const props = preserveLayer
+      ? { opacity: anchor.opacity, isVisible: anchor.isVisible, clipToBelow: anchor.clipToBelow, alphaLocked: anchor.alphaLocked }
+      : { isVisible: anchor.layerType !== 'adjustment' || anchor.isVisible };
+    recordLayerCreation(created, tiles, { desc });
+    if (!(await waitForLayerItem(created.id)) || layerManagerRef.current !== lm) return false;
+    if (!await applyLayerProps(created.id, props)) return false;
+    if (mask) {
+      const replacementMask = await onCreateLayer?.(mask.model.name, 'normal', 'mask', created.id, created.id,
+        { meta: mask.model.meta, select: false });
+      if (!replacementMask) return false;
+      recordLayerCreation({ ...replacementMask, isVisible: mask.model.isVisible }, mask.tiles, { desc });
+      if (!(await waitForLayerItem(replacementMask.id)) || layerManagerRef.current !== lm ||
+        !await applyLayerProps(replacementMask.id, { isVisible: mask.model.isVisible })) return false;
+      if (mask.tiles.length) {
+        lm.applyTiles(replacementMask.id, mask.tiles);
+        commitTilePatch(replacementMask.id, mask.tiles, false, desc);
+      }
+    }
+    for (const target of targets) {
+      checkAutoActionCancellation();
+      if (!isDeletableNow(target) || !await deleteLayerWithUndo(target.id)) return false;
+    }
+    if (layerManagerRef.current !== lm || !lm.getLayerItem(created.id)) return false;
+    if (tiles.length) {
+      lm.applyTiles(created.id, tiles);
+      commitTilePatch(created.id, tiles, false, desc);
+    }
+    onSelectLayer?.(created.id);
+    return waitForSelectedLayer(created.id);
+  };
+
+  const rasterizeAutoActionLayer = async (layer: LayerModel) => {
+    if (!canBakeAutoActionLayer(layer)) return false;
+    if (layer.layerType === 'raster') return true;
+    const lm = layerManagerRef.current;
+    if (!lm || !canvas || !onSelectLayer || !canInsertNextTo(layer)) return false;
+    const desc = t.autoActions.steps['layer.rasterize'];
+    const parentId = layer.parentId ?? null;
+    if (layer.layerType === 'text' || layer.layerType === 'vector') {
+      const item = lm.getLayerItem(layer.id);
+      const version = item?.version;
+      const saved = await snapshotLayerContent(layer);
+      if (!item || lm.getLayerItem(layer.id) !== item || item.version !== version ||
+        (saved.mask && !canBakeAutoActionLayer(saved.mask.model))) return false;
+      return bakeAutoActionLayers(lm, layer, [layer], saved.tiles, { desc, name: layer.name, parentId, preserveLayer: true, mask: saved.mask });
+    }
+    if (layer.layerType !== 'adjustment') return false;
+    const access = projectAccessLocalRef.current;
+    if (!access?.ready) return false;
+    const models = access.readExportLayers();
+    const hierarchy = new LayerHierarchy(models);
+    const shown = hierarchy.byId.get(layer.id);
+    if (!shown) return false;
+    const scope = hierarchy.adjustmentScope(shown);
+    const siblings = hierarchy.childrenOf(parentId);
+    const position = siblings.findIndex(({ id }) => id === layer.id);
+    if (position < 0) return false;
+    let start = 0;
+    if (scope.kind === 'clip') {
+      start = siblings.findIndex(({ id }) => id === scope.baseId);
+      if (start < 0 || start >= position || siblings[start].blendMode !== 'normal') return false;
+    }
+    const roots = hierarchy.visible(shown) ? siblings.slice(start, position + 1) : [shown];
+    const source = roots.flatMap((root) => [root, ...hierarchy.descendants(root.id)]);
+    const targets = visibleBakeTargets(source, hierarchy);
+    const mask = layersRef.current.find((candidate) => candidate.layerType === 'mask' && candidate.parentId === layer.id);
+    if (!targets || (mask && !canBakeAutoActionLayer(mask))) return false;
+    if (!hierarchy.visible(shown)) return bakeAutoActionLayers(lm, layer, [layer], [], { desc, name: layer.name, parentId, preserveLayer: true });
+    const revision = lm.getVisibleCompositeVersion();
+    const isCurrent = () => layerManagerRef.current === lm && lm.getVisibleCompositeVersion() === revision;
+    const ids = new Set(source.map(({ id }) => id));
+    const items = (await access.readLayers()).flatMap((item) => {
+      if (!ids.has(item.layer.id)) return [];
+      const model = item.layer;
+      return [{ ...item, layer: model.parentId === parentId ? { ...model, parentId: null } : model }];
+    });
+    if (!isCurrent()) return false;
+    const baked = compositeLayers(items, canvas.width, canvas.height, null);
+    const ctx = baked.getContext('2d', { willReadFrequently: true });
+    if (!ctx) return false;
+    const tiles = await readAutoActionCompositeTiles(async (rects) => rects.map(({ x, y, w, h }) => {
+      const straight = ctx.getImageData(x, y, w, h).data;
+      const data = new Uint8Array(straight);
+      for (let i = 0; i < data.length; i += 4) {
+        const alpha = data[i + 3] / 255;
+        data[i] = Math.round(data[i] * alpha);
+        data[i + 1] = Math.round(data[i + 1] * alpha);
+        data[i + 2] = Math.round(data[i + 2] * alpha);
+      }
+      return data;
+    }), isCurrent);
+    baked.width = baked.height = 0;
+    return Boolean(tiles && await bakeAutoActionLayers(lm, layer, targets, tiles, { desc, name: layer.name, parentId }));
+  };
+
+  const flattenAutoActionLayers = async () => {
+    const lm = layerManagerRef.current;
+    if (!lm || !onSelectLayer) return false;
+    const hierarchy = new LayerHierarchy(displayLayersRef.current);
+    const source = [...hierarchy.descendants(null)];
+    const targets = visibleBakeTargets(source, hierarchy);
+    const anchor = [...hierarchy.childrenOf(null)].reverse().find((layer) => hierarchy.visible(layer));
+    if (!targets?.length || !anchor || !source.some((layer) => layer.layerType !== 'group' && hierarchy.visible(layer))) return false;
+    const revision = lm.getVisibleCompositeVersion();
+    const tiles = await readAutoActionCompositeTiles((rects) => lm.readCompositeRegionsAsync(rects),
+      () => layerManagerRef.current === lm && lm.getVisibleCompositeVersion() === revision);
+    return Boolean(tiles && await bakeAutoActionLayers(lm, anchor, targets, tiles, {
+      desc: t.autoActions.steps['layer.flatten_visible'], parentId: null,
+    }));
+  };
+
   const autoActionDeps: AutoActionHostDeps = {
     undo: scopedUndoRef.current,
     undoNow: async (groupId) => {
@@ -9107,7 +9658,46 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     },
     getActiveLayer: () => activeLayerRef.current,
     canManageLayer,
-    canEditPixels,
+    canEditPixels: (layer) => layer.layerType === 'adjustment' ? canBakeAutoActionLayer(layer) : canEditPixels(layer),
+    flipCanvas: flipAutoActionCanvas,
+    resizeCanvas: async ({ width, height, anchor, offsetX, offsetY }) => {
+      if (!canvas || !(isOffline || isAdmin) || isP2PRoomActive) return false;
+      const anchorKey: AnchorKey = anchor === 'tc' ? 't' : anchor === 'cl' ? 'l' : anchor === 'cr' ? 'r' : anchor === 'bc' ? 'b' : (anchor ?? 'c');
+      const { ax, ay } = getAnchorDef(anchorKey);
+      const x = offsetX ?? Math.round((width - canvas.width) * ax);
+      const y = offsetY ?? Math.round((height - canvas.height) * ay);
+      if (width === canvas.width && height === canvas.height && !x && !y) return true;
+      const context = autoActionContextRef.current;
+      await projectAccessLocalRef.current?.flushEdits();
+      if (isOffline) await OfflineSessionStore.flushPendingWrites();
+      checkAutoActionCancellation();
+      await handleResizeCanvas(width, height, x, y);
+      if (!context) return true;
+      for (let attempt = 0; attempt < 400; attempt++) {
+        if (context.userId !== autoActionUserId()) return false;
+        const next = layerManagerRef.current;
+        const access = projectAccessLocalRef.current;
+        if (next && next !== context.lm && access?.ready) {
+          if (access.canvasId !== context.canvasId) return false;
+          context.lm = next;
+          return !autoActionDepsRef.current.isReadOnly();
+        }
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      return false;
+    },
+    renameLayer: async (layer, name) => layer.name === name ||
+      updateAutoActionLayerProps(layer, { name: layer.name }, { name }),
+    setLayerPaletteColor: (layer, color) =>
+      updateAutoActionLayerProps(layer, { meta: layer.meta ?? null }, { meta: { ...layer.meta, paletteColor: color } }),
+    rasterizeLayer: rasterizeAutoActionLayer,
+    flattenVisibleLayers: flattenAutoActionLayers,
+    exportWithPreset: (params) => new Promise<boolean>((complete) => {
+      const event = new CustomEvent('atelier:auto-action-export-preset', {
+        cancelable: true, detail: { ...params, complete, signal: autoActionContextRef.current?.signal },
+      });
+      if (window.dispatchEvent(event)) complete(false);
+    }),
     resolveLayerName: (key) => t.autoActions.layerNames[key],
     createLayer: async (anchor, { name, blendMode, opacity, clipToBelow }) => {
       if (!canInsertNextTo(anchor)) return false;
@@ -9169,13 +9759,14 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       : autoActionDepsRef.current[key],
   })), []);
 
-  const runAutoAction = async (action: AutoAction, opts?: Parameters<typeof playAutoAction>[2]): Promise<AutoActionPlayResult> => {
-    const fail = (code: AutoActionErrorCode): AutoActionPlayResult => ({ ok: false, groupId: null, failedIndex: -1, code });
-    if (autoActionBusyRef.current || autoActionPointersRef.current.size || transformLayerIdRef.current || textEdit) return fail('busy');
+  const withAutoActionWorkspace = async <T,>(run: () => Promise<T>, signal?: AbortSignal): Promise<T> => {
+    if (autoActionBusyRef.current || autoActionPointersRef.current.size || transformLayerIdRef.current || textEdit) {
+      throw new AutoActionStepError('busy');
+    }
     const lm = layerManagerRef.current;
-    if (!lm || autoActionDepsRef.current.isReadOnly()) return fail('read_only');
+    if (!lm || !canvas || autoActionDepsRef.current.isReadOnly()) throw new AutoActionStepError('read_only');
     autoActionBusyRef.current = true;
-    const context = { lm, undo: scopedUndoRef.current, userId: autoActionUserId() };
+    const context = { canvasId: canvas.id, lm, undo: scopedUndoRef.current, userId: autoActionUserId(), signal };
     autoActionContextRef.current = context;
     try {
       await undoQueueRef.current;
@@ -9183,14 +9774,11 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       await Promise.allSettled([...adjustmentSavesRef.current.values()].map(({ write }) => write));
       strokePipelineRef.current?.finishPendingRelease();
       await brush.withHistory(() => new Promise<void>(whenToolCommitsDone));
-      if (lm !== layerManagerRef.current) return fail('cancelled');
-      if (autoActionDepsRef.current.isReadOnly()) return fail('read_only');
+      if (lm !== layerManagerRef.current) throw new AutoActionStepError('cancelled');
+      if (autoActionDepsRef.current.isReadOnly()) throw new AutoActionStepError('read_only');
       cancelFilterWork();
       clearFilterPreview();
-      return await playAutoAction(action, autoActionHost, opts);
-    } catch (error) {
-      console.warn('[CanvasWorkspace] Auto action failed:', error);
-      return fail('unknown');
+      return await run();
     } finally {
       autoActionContextRef.current = null;
       autoActionBusyRef.current = false;
@@ -9198,6 +9786,46 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       requestRenderRef.current();
     }
   };
+
+  const runAutoAction = async (action: AutoAction, opts?: Parameters<typeof playAutoAction>[2]): Promise<AutoActionPlayResult> => {
+    try {
+      return await withAutoActionWorkspace(() => playAutoAction(action, autoActionHost, opts), opts?.signal);
+    } catch (error) {
+      if (!(error instanceof AutoActionStepError)) console.warn('[CanvasWorkspace] Auto action failed:', error);
+      return { ok: false, groupId: null, failedIndex: -1, code: error instanceof AutoActionStepError ? error.code : 'unknown' };
+    }
+  };
+  const runBatchLayers: CanvasCommandPaletteBridge['runBatchLayers'] = ({ action, targets, signal, onProgress }) =>
+    withAutoActionWorkspace(async () => {
+      const { runBatchAutoActionOnLayers } = await import('../engine/batchAutoActionRunner');
+      const previousLayerId = activeLayerRef.current?.id;
+      const appliedCanvasSteps = new Set<number>();
+      try {
+        return await runBatchAutoActionOnLayers(action, targets, {
+          host: {
+            ...autoActionHost,
+            async execute(step, context) {
+              const canvasStep = step.kind === 'canvas.flip' || step.kind === 'canvas.resize' || step.kind === 'layer.flatten_visible';
+              if (canvasStep && appliedCanvasSteps.has(context.index)) return;
+              await autoActionHost.execute(step, context);
+              if (canvasStep) appliedCanvasSteps.add(context.index);
+            },
+          },
+          canProcessLayer: (id) => {
+            const layer = layersRef.current.find((entry) => entry.id === id);
+            const deps = autoActionDepsRef.current;
+            return Boolean(layer && !deps.isReadOnly() && (deps.canManageLayer(layer) || deps.canEditPixels(layer)));
+          },
+          selectLayer: (id) => {
+            onSelectLayer?.(id);
+            return waitForSelectedLayer(id, signal);
+          },
+        }, { signal, onProgress, rollbackOnAllFailed: true });
+      } finally {
+        if (previousLayerId && !autoActionDepsRef.current.isReadOnly() &&
+          layersRef.current.some(({ id }) => id === previousLayerId)) onSelectLayer?.(previousLayerId);
+      }
+    }, signal);
   const runAutoActionRef = useRef(runAutoAction);
   runAutoActionRef.current = runAutoAction;
   const autoActionsDebug = useMemo(() => ({
@@ -9357,6 +9985,17 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     if (sameSize && (offsetX !== 0 || offsetY !== 0)) {
       lastSameSizeReloadAtRef.current = Date.now();
       setEngineAttempt((attempt) => attempt + 1);
+    }
+    if (autoActionRecorder.isCapturing() && (!sameSize || offsetX !== 0 || offsetY !== 0)) {
+      const anchor = inferAnchorFromBox({ x: -offsetX, y: -offsetY, width, height }, canvas.width, canvas.height);
+      const { ax, ay } = getAnchorDef(anchor ?? 'c');
+      const exact = anchor && Math.round((width - canvas.width) * ax) === offsetX &&
+        Math.round((height - canvas.height) * ay) === offsetY;
+      const actionAnchor = anchor === 't' ? 'tc' : anchor === 'l' ? 'cl' : anchor === 'r' ? 'cr' : anchor === 'b' ? 'bc' : anchor;
+      autoActionRecorder.record({
+        kind: 'canvas.resize',
+        params: exact && actionAnchor ? { width, height, anchor: actionAnchor } : { width, height, offsetX, offsetY },
+      });
     }
   };
 
@@ -10981,11 +11620,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
           { id: 'toolProps', label: t.toolOptions.title, icon: <Sliders /> },
         ]}
         onSelectTab={openMobileSheet}
-        onClose={() => {
-          if (mobileSheet === 'members' || mobileSheet === 'oplog' || mobileSheet === 'subView' || mobileSheet === 'autoActions'
-            || mobileSheet === 'mirrorView' || mobileSheet === 'history') dockActions.hide(mobileSheet);
-          setMobileSheet(null);
-        }}
+        onClose={closeMobileSheet}
       />
 
       {isResizeModalOpen && (
@@ -11231,10 +11866,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                 setFilterMemoryConfirm(null);
                 clearFilterPreview();
                 forgetFilterHistogram();
-                setFilterApplyNewLayer(true);
-                if (pending?.openTo === 'curves') openFilterUI('curves');
-                else if (pending?.openTo === 'gradient') openFilterUI('gradient');
-                else if (pending?.openTo === 'menu') openFilterUI();
+                if (pending?.openFilter) openFilterRef.current(pending.openFilter.id);
+                else setFilterApplyNewLayer(true);
               }}>
                 {t.filters.continueNewLayer}
               </button>

@@ -1,6 +1,14 @@
 import type { AutoActionErrorCode, AutoActionFileError, AutoActionStep } from '../engine/ActionRecorder';
+import type { ExportFormat } from '../engine/ExportEngine';
+import { listAllExportPresets } from '../engine/exportPresets';
 import type { Language, Translations } from '../locales';
 import { filterLabel, filterParamLabel, getFilter, paramShown, type FilterParam } from '../utils/filterRegistry';
+
+const EXPORT_FORMAT_LABELS = {
+  lumina: 'lumina', merged_png: 'mergedPng', transparent_png: 'transparentPng',
+  jpeg: 'jpeg', webp: 'webp', bmp: 'bmp', tga: 'tga', psd: 'psd',
+  cmyk_tiff: 'cmykTiff', cmyk_psd: 'cmykPsd', ora: 'ora', kra: 'kra', svg: 'svg', layers_zip: 'layersZip',
+} satisfies Record<ExportFormat, keyof Translations['export']>;
 
 export function formatAutoActionLabel(template: string, values: Record<string, string | number>): string {
   return template.replace(/\{(\w+)\}/g, (token, key: string) => Object.hasOwn(values, key) ? String(values[key]) : token);
@@ -52,6 +60,26 @@ export function describeAutoActionStep(step: AutoActionStep, t: Translations, la
       return [steps[step.kind], t.layers.adjustment.kinds[step.params.adjustment.kind]].join(' · ');
     case 'selection.grow':
       return formatValue(step.params.px > 0 ? params.grow : params.shrink, Math.abs(step.params.px));
+    case 'canvas.flip':
+      return formatValue(params.flip, params[step.params.axis]);
+    case 'canvas.resize': {
+      const { width, height } = step.params;
+      return formatAutoActionLabel(params.resize, { width, height });
+    }
+    case 'layer.rename':
+      return formatValue(params.renameLayer, step.params.name);
+    case 'layer.set_palette_color':
+      return step.params.color === null ? params.clearPaletteColor : formatValue(params.paletteColor, step.params.color);
+    case 'layer.rasterize':
+    case 'layer.flatten_visible':
+      return steps[step.kind];
+    case 'export.preset': {
+      const { presetId, format } = step.params;
+      const preset = presetId && listAllExportPresets().find(({ id }) => id === presetId);
+      if (preset) return formatValue(params.exportPreset, preset.name);
+      if (format) return formatValue(params.exportFormat, t.export[EXPORT_FORMAT_LABELS[format]]);
+      return presetId ? formatValue(params.exportPreset, presetId) : steps[step.kind];
+    }
     default:
       return steps[step.kind];
   }
