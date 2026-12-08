@@ -1434,7 +1434,7 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
         {/* Row 1: Blend mode + CSP checkered opacity bar + % */}
         <div className="flex items-center gap-1.5">
           <LayerPaletteColorControl
-            key={active?.id}
+            key={`palette-${active?.id ?? 'none'}`}
             labels={t.layers.colors}
             color={active ? paletteColorOf(active.id) : null}
             personalColor={active && !isOfflineCanvas ? paletteColorOf(active.id, 'personal') : null}
@@ -1470,7 +1470,7 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
             onChange={(next) => active && onUpdateLayerProps?.(active.id, { opacity: next })}
           />
           <LayerOpacityStepper
-            key={active?.id}
+            key={`opacity-${active?.id ?? 'none'}`}
             disabled={!canEditActive || !onUpdateLayerProps}
             opacity={active?.opacity ?? 1}
             labels={t.layers}
