@@ -157,6 +157,7 @@ const SCRATCH_IDLE_MS = 10000;
 const MIP_IDLE_MS = 30000;
 const SHARP_MIP_IDLE_MS = 180;
 const MIP_FRAME_BUDGET_MS = 4;
+const NAVIGATOR_STROKE_READ_INTERVAL_MS = 250;
 /** Main-thread time one background step (parking / freezing a layer) may take */
 const STEP_BUDGET_MS = 6;
 const HYDRATE_BATCH_SIZE = 48;
@@ -2348,6 +2349,8 @@ export class LayerManager {
     const ink = opts?.ink;
     if (item.rt || (opts?.whole && this.allowFullCanvasTextures)) {
       const target = this.use(item);
+      // The stroke pipeline supplies the ink option even when ink capture is off.
+      if (opts && 'ink' in opts) this.navigatorResidentStrokeId = layerId;
       if (!ink) return target;
       return {
         draw: (container, x, y, w, h) => {
@@ -4240,17 +4243,15 @@ export class LayerManager {
     if (!item) return;
     if (!item.rt) {
       this.dropBackups(item);
-      return;
-    }
-    if (!item.pp) {
+    } else if (!item.pp) {
       void item.pingPongTexture; // allocating copies the layer: that is the sync
       item.ppClean = true;
-      return;
+    } else {
+      this.flushPendingReads();
+      this.copyInto(item.renderTexture, item.pp);
+      item.ppClean = true;
     }
-
-    this.flushPendingReads();
-    this.copyInto(item.renderTexture, item.pp);
-    item.ppClean = true;
+    this.finishNavigatorEdit(item);
   }
 
   /** After an edit that is already final (remote op, reload): resync only an idle resident before-state */
@@ -4272,14 +4273,13 @@ export class LayerManager {
     if (!item) return;
     if (!item.rt) {
       this.restoreBackups(item);
-      if (item.shown) this.onStageChange?.();
-      return;
+    } else {
+      if (!item.pp) return; // never allocated = nothing changed since the last sync
+      this.flushPendingReads();
+      this.copyInto(item.pp, item.rt);
     }
-    if (!item.pp) return; // never allocated = nothing changed since the last sync
-
-    this.flushPendingReads();
-    this.copyInto(item.pp, item.rt);
     if (item.shown) this.onStageChange?.();
+    this.finishNavigatorEdit(item, true);
   }
 
   private navigatorRT: RenderTexture | null = null;
@@ -4291,6 +4291,11 @@ export class LayerManager {
    */
   private navigatorSlots = new Map<NavigatorPaperMode, NavigatorSlot>();
   private navigatorLastTarget = new WeakMap<HTMLCanvasElement, string>();
+  private navigatorResidentStrokeId: string | null = null;
+  private navigatorLastReadAt = -Infinity;
+  private navigatorRefreshPending = false;
+  private navigatorTrailingTimer: ReturnType<typeof setTimeout> | null = null;
+  private navigatorRevision = 0;
   /** Minimum proxy sizes asked for by open views (the largest one wins, see retainPreviewResolution) */
   private previewSideHolds = new Map<number, number>();
   private previewSideHoldSeq = 0;
@@ -5442,8 +5447,49 @@ export class LayerManager {
     slot.complete = complete;
   }
 
+  private isNavigatorDrawing(): boolean {
+    // Sparse edits keep tile backups. Resident brush targets use a whole-layer before-state.
+    const resident = this.navigatorResidentStrokeId === null ? undefined : this.layersMap.get(this.navigatorResidentStrokeId);
+    return this.isActivelyDrawing(NAVIGATOR_STROKE_READ_INTERVAL_MS) || Boolean(resident?.rt && !resident.ppClean);
+  }
+
+  private canReadNavigator(): boolean {
+    const now = performance.now();
+    if (now - this.navigatorLastReadAt < NAVIGATOR_STROKE_READ_INTERVAL_MS && this.isNavigatorDrawing()) {
+      this.navigatorRefreshPending = true;
+      // Trailing refresh: the last frame of a stroke must still reach the navigator once drawing pauses.
+      if (this.navigatorTrailingTimer === null) {
+        this.navigatorTrailingTimer = setTimeout(() => {
+          this.navigatorTrailingTimer = null;
+          if (this.destroyed || !this.navigatorRefreshPending) return;
+          this.navigatorRefreshPending = false;
+          this.onNavigatorChange?.();
+        }, NAVIGATOR_STROKE_READ_INTERVAL_MS);
+      }
+      return false;
+    }
+    return true;
+  }
+
+  private finishNavigatorEdit(item: LayerItem, reverted = false) {
+    if (this.navigatorResidentStrokeId === item.model.id) {
+      this.navigatorResidentStrokeId = null;
+      if (reverted && item.rt) {
+        // Restoring a resident before-state does not change the layer's pixel version.
+        this.navigatorRevision++;
+        this.navigatorRefreshPending = true;
+      }
+    }
+    if (this.navigatorRefreshPending && !this.isNavigatorDrawing()) {
+      // Syncing the backups need not bump the composite version, so notify preview consumers here.
+      this.navigatorRefreshPending = false;
+      this.onNavigatorChange?.();
+    }
+  }
+
   private async buildColdPreview(
     tw: number, th: number, scale: number, current: () => boolean, paper: NavigatorPaperMode = 'asIs',
+    forNavigator = false,
   ): Promise<HTMLCanvasElement | null> {
     const previews = new Map<LayerItem, NavigatorLayerPreview>();
     const nextFrame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
@@ -5460,7 +5506,13 @@ export class LayerManager {
             pending.push({ item, key, cpu, col, row });
           }
         }
-        if (!pending.length && readyToRender) return this.renderNavigatorFrame(tw, th, scale, true, previews, paper);
+        if (!pending.length && readyToRender) {
+          if (!forNavigator || this.canReadNavigator()) {
+            return this.renderNavigatorFrame(tw, th, scale, true, previews, paper, forNavigator);
+          }
+          await nextFrame();
+          continue;
+        }
         let deadline = performance.now() + STEP_BUDGET_MS;
         for (let i = 0; i < pending.length; i += HYDRATE_BATCH_SIZE) {
           const batch = pending.slice(i, i + HYDRATE_BATCH_SIZE);
@@ -5498,7 +5550,7 @@ export class LayerManager {
   }
 
   private navigatorKey(mode: NavigatorPaperMode, tw: number, th: number) {
-    return `${mode}:${tw}x${th}:${this.getVisibleCompositeVersion()}`;
+    return `${mode}:${tw}x${th}:${this.navigatorRevision}:${this.getVisibleCompositeVersion()}`;
   }
 
   private scheduleNavigatorFullBuild(mode: NavigatorPaperMode, key: string, tw: number, th: number, scale: number) {
@@ -5507,7 +5559,7 @@ export class LayerManager {
     slot.buildKey = key;
     const current = () => !this.destroyed && !this.isContextLost() && epoch === slot.buildEpoch &&
       key === this.navigatorKey(mode, tw, th);
-    void this.buildColdPreview(tw, th, scale, current, mode).then((frame) => {
+    void this.buildColdPreview(tw, th, scale, current, mode, true).then((frame) => {
       if (!frame) return;
       try {
         if (!current()) return;
@@ -5582,7 +5634,7 @@ export class LayerManager {
 
   private renderNavigatorFrame(
     tw: number, th: number, scale: number, complete: boolean, previews?: Map<LayerItem, NavigatorLayerPreview>,
-    paper: NavigatorPaperMode = 'asIs',
+    paper: NavigatorPaperMode = 'asIs', forNavigator = false,
   ): HTMLCanvasElement {
     if (this.navigatorRT?.width !== tw || this.navigatorRT.height !== th) {
       this.navigatorRT?.destroy(true);
@@ -5678,6 +5730,7 @@ export class LayerManager {
       this.renderer.render({
         container: this.rootContainer, target: this.navigatorRT, clear: true, clearColor: [0, 0, 0, 0], transform,
       });
+      if (forNavigator) this.navigatorLastReadAt = performance.now();
       return this.renderer.extract.canvas({ target: this.navigatorRT }) as HTMLCanvasElement;
     } finally {
       while (restore.length) restore.pop()!();
@@ -5713,11 +5766,12 @@ export class LayerManager {
       }
       if (slot.canvas && slot.complete && slot.key === key) return copy(slot.canvas, key);
       if (!this.hasVisibleColdTiles()) {
+        if (!this.canReadNavigator()) return slot.canvas ? copy(slot.canvas, slot.key) : false;
         if (slot.buildKey) {
           slot.buildEpoch++;
           slot.buildKey = '';
         }
-        this.storeNavigatorFrame(slot, this.renderNavigatorFrame(tw, th, scale, true, undefined, mode), key, true);
+        this.storeNavigatorFrame(slot, this.renderNavigatorFrame(tw, th, scale, true, undefined, mode, true), key, true);
         return copy(slot.canvas!, key);
       }
       if (!slot.buildKey) this.scheduleNavigatorFullBuild(mode, key, tw, th, scale);
@@ -5725,7 +5779,8 @@ export class LayerManager {
       if (cache?.width === tw && cache.height === th && slot.complete) return copy(cache, slot.key);
       const partialKey = `partial:${key}`;
       if (slot.key !== partialKey) {
-        this.storeNavigatorFrame(slot, this.renderNavigatorFrame(tw, th, scale, false, undefined, mode), partialKey, false);
+        if (!this.canReadNavigator()) return cache ? copy(cache, slot.key) : false;
+        this.storeNavigatorFrame(slot, this.renderNavigatorFrame(tw, th, scale, false, undefined, mode, true), partialKey, false);
       }
       return copy(slot.canvas!, partialKey);
     } catch {
@@ -5941,6 +5996,8 @@ export class LayerManager {
     this.sandwichCache.clearNavigationDraftTimer();
     clearInterval(this.tickTimer);
     this.thumbnailService.stop();
+    this.navigatorResidentStrokeId = null;
+    this.navigatorRefreshPending = false;
     for (const slot of this.navigatorSlots.values()) {
       slot.buildEpoch++;
       slot.buildKey = '';

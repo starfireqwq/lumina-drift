@@ -202,10 +202,11 @@ test('Tile flash hotfix: MipmapView unbinds active FBO before gl.generateMipmap 
   assert.equal(maxLevels.get('page0'), ATLAS_MIP_LEVELS - 1);
   assert.equal(mips.hasReadyMips(src as any, PITCH), true);
 
-  // If a buggy driver still returns a GL error on generateMipmap, clamp to level 0 instead of sampling blank mips.
-  mips.markDirty(src as any);
+  // If a buggy driver returns a GL error on generateMipmap, clamp to level 0 instead of sampling blank mips.
+  // The check runs on the first build per texture format of a context, so use a fresh view (new context lifetime).
+  const freshMips = new MipmapView(renderer as any);
   forceGenMipError = true;
-  mips.ensure(src as any, ATLAS_MIP_LEVELS, PITCH, true, Infinity);
+  freshMips.ensure(src as any, ATLAS_MIP_LEVELS, PITCH, true, Infinity);
   assert.equal(maxLevels.get('page0'), 0);
-  assert.equal(mips.hasReadyMips(src as any, PITCH), false);
+  assert.equal(freshMips.hasReadyMips(src as any, PITCH), false);
 });

@@ -209,6 +209,9 @@ export class MipmapView {
   private lastUsed = 0;
   private resampler: MipResampler | null = null;
   private resamplerFailed = false;
+  // Each instance owns one GL context lifetime. Hardware and sharp mips use different GL operations.
+  private verifiedHardwareFormats = new Set<string>();
+  private verifiedSharpFormats = new Set<string>();
 
   constructor(private renderer: Renderer) {
     const r = renderer as unknown as {
@@ -253,7 +256,11 @@ export class MipmapView {
   /** Prepares zoomed-out sampling, returning false when the frame budget defers this source. */
   ensure(source: TextureSource, levels: number, slotPitch = 0, fastMode = false, deadline = Infinity): boolean {
     const gl = this.gl;
-    if (!this.supported || !gl || this.contextLost || gl.isContextLost() || source.destroyed || levels < 2) return true;
+    if (!this.supported || !gl || this.contextLost || source.destroyed || levels < 2) return true;
+    if (gl.isContextLost?.()) {
+      this.handleContextLost();
+      return true;
+    }
     this.lastUsed = performance.now();
     let s = this.states.get(source);
     if (s?.fresh && !this.dirty.has(source) && s.slotPitch === slotPitch && (fastMode || s.sharp)) {
@@ -306,7 +313,7 @@ export class MipmapView {
 
   /** Temporarily clamp sampling to mip level 0 without freeing mip storage (sharp 85%–100% view) */
   suspend() {
-    if (!this.gl || this.contextLost || this.gl.isContextLost()) {
+    if (!this.gl || this.contextLost || this.gl.isContextLost?.()) {
       this.handleContextLost();
       return;
     }
@@ -326,7 +333,7 @@ export class MipmapView {
   }
 
   releaseAll() {
-    if (!this.gl || this.contextLost || this.gl.isContextLost()) {
+    if (!this.gl || this.contextLost || this.gl.isContextLost?.()) {
       this.handleContextLost();
       return;
     }
@@ -367,13 +374,15 @@ export class MipmapView {
     this.unhook = null;
     for (const source of this.states.keys()) this.forget(source);
     this.dirty.clear();
+    this.verifiedHardwareFormats.clear();
+    this.verifiedSharpFormats.clear();
     this.resampler = null;
     this.gl = null;
   }
 
   destroy() {
     this.releaseAll();
-    if (this.gl && !this.gl.isContextLost() && this.resampler) {
+    if (this.gl && !this.gl.isContextLost?.() && this.resampler) {
       this.gl.deleteFramebuffer(this.resampler.fbo);
       this.gl.deleteTexture(this.resampler.scratchTex);
       this.gl.deleteVertexArray(this.resampler.vao);
@@ -386,7 +395,7 @@ export class MipmapView {
   /** Written since their levels were built: sampled from level 0 until ensure() rebuilds them */
   private flush() {
     const gl = this.gl;
-    if (!gl || this.contextLost || gl.isContextLost()) {
+    if (!gl || this.contextLost || gl.isContextLost?.()) {
       this.handleContextLost();
       return;
     }
@@ -430,6 +439,15 @@ export class MipmapView {
     return info;
   }
 
+  private beginMipValidation(gl: WebGL2RenderingContext, info: GlTextureInfo, verifiedFormats: Set<string>): string | null {
+    if (typeof gl.getError !== 'function') return null;
+    const key = `${info.target}:${info.internalFormat}:${info.format}:${info.type}`;
+    if (verifiedFormats.has(key)) return null;
+    // Isolate errors from this mip build from earlier renderer work.
+    while (gl.getError() !== gl.NO_ERROR) {}
+    return key;
+  }
+
   /**
    * Unbinds any active framebuffer before calling gl.generateMipmap().
    * TileAtlas.draw() leaves the atlas page bound as the active FBO attachment; calling
@@ -437,9 +455,7 @@ export class MipmapView {
    * feedback hazards and blank/transparent tile flashes on mobile TBDR GPUs (Adreno/Mali).
    */
   private generateHardwareMips(gl: WebGL2RenderingContext, info: GlTextureInfo, s: MipState): boolean {
-    if (typeof gl.getError === 'function') {
-      while (gl.getError() !== gl.NO_ERROR) {}
-    }
+    const validationKey = this.beginMipValidation(gl, info, this.verifiedHardwareFormats);
     const canQueryFbo = typeof gl.getParameter === 'function' && typeof gl.bindFramebuffer === 'function';
     const prevFbo = canQueryFbo ? (gl.getParameter(gl.FRAMEBUFFER_BINDING) as WebGLFramebuffer | null) : null;
     const prevReadFbo = canQueryFbo && gl.READ_FRAMEBUFFER_BINDING !== undefined
@@ -457,11 +473,12 @@ export class MipmapView {
       gl.texParameteri(info.target, gl.TEXTURE_BASE_LEVEL, 0);
       gl.texParameteri(info.target, gl.TEXTURE_MAX_LEVEL, s.levels - 1);
       gl.generateMipmap(info.target);
-      const ok = typeof gl.getError !== 'function' || gl.getError() === gl.NO_ERROR;
-      if (!ok) {
+      if (validationKey !== null && gl.getError() !== gl.NO_ERROR) {
         gl.texParameteri(info.target, gl.TEXTURE_MAX_LEVEL, 0);
+        return false;
       }
-      return ok;
+      if (validationKey !== null) this.verifiedHardwareFormats.add(validationKey);
+      return true;
     } finally {
       if (hadFbo) {
         gl.bindFramebuffer(gl.FRAMEBUFFER, prevFbo);
@@ -562,8 +579,7 @@ export class MipmapView {
     s: MipState,
   ): boolean {
     if (!info.texture || info.target !== gl.TEXTURE_2D) return false;
-    // Isolate errors from this mip build from earlier renderer work.
-    while (gl.getError() !== gl.NO_ERROR) {}
+    const validationKey = this.beginMipValidation(gl, info, this.verifiedSharpFormats);
     const resampler = this.ensureResampler(gl);
     if (!resampler?.scratchTex) return false;
 
@@ -602,7 +618,7 @@ export class MipmapView {
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
         gl.bindTexture(info.target, info.texture);
-        if (gl.getError() !== gl.NO_ERROR) return false;
+        if (validationKey !== null && gl.getError() !== gl.NO_ERROR) return false;
         resampler.scratchW = nextW;
         resampler.scratchH = nextH;
       }
@@ -643,7 +659,11 @@ export class MipmapView {
         srcW = dstW;
         srcH = dstH;
       }
-      return gl.getError() === gl.NO_ERROR;
+      if (validationKey !== null) {
+        if (gl.getError() !== gl.NO_ERROR) return false;
+        this.verifiedSharpFormats.add(validationKey);
+      }
+      return true;
     } finally {
       gl.bindFramebuffer(gl.FRAMEBUFFER, resampler.fbo);
       gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, null, 0);
