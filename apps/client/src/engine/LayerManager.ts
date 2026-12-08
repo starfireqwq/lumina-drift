@@ -1,11 +1,9 @@
 import {
   AlphaFilter,
-  BlendModeFilter,
   BufferImageSource,
   CanvasSource,
   Container,
-  defaultFilterVert,
-  Filter,
+  type Filter,
   Graphics,
   MaskFilter,
   Matrix,
@@ -19,24 +17,10 @@ import {
   TilingSprite,
   type TextureSource,
 } from 'pixi.js';
-// Overlay, soft light, colour dodge… are filter-based in Pixi 8 and fall back to normal without this
-import 'pixi.js/advanced-blend-modes';
-import {
-  ColorBurnBlend,
-  ColorDodgeBlend,
-  DarkenBlend,
-  DifferenceBlend,
-  ExclusionBlend,
-  HardLightBlend,
-  LightenBlend,
-  OverlayBlend,
-  SoftLightBlend,
-  SubtractBlend,
-} from 'pixi.js';
+import { ADVANCED_BLEND_FILTERS, createGroupBlendFilter, createScreentoneFilter, mapPixiBlendMode } from './layerManager/blendFilters';
 import {
   compressTileBuffer,
   computeRecommendedGpuTileBudget,
-  decompressTileBuffer,
   DEFAULT_TILE_SIZE,
   type Affine2D,
   type BlendMode,
@@ -74,7 +58,6 @@ import {
   getColdTileRamBytes,
   isSwappedColdTile,
   type ColdTileSwapStats,
-  type SwappableColdTile,
   type TileSwapBackend,
 } from './ColdTileDiskSwap';
 import { computeRemoteActiveTileQuota } from './RemoteStrokeCoalescer';
@@ -83,23 +66,38 @@ import {
   sortOffscreenEvictionCandidates,
 } from './layerManager/SandwichCacheController';
 import { AnimationCelController } from './layerManager/AnimationCelController';
+import { parseCssColorRgba } from './layerManager/cssColor';
+import {
+  getGroupCompositeVersion,
+  getVisibleCompositeVersion,
+  groupDependencies,
+  isGroup,
+  isGroupEmpty,
+} from './layerManager/layerStateQueries';
+import {
+  assembleCroppedLayerPixels,
+  createExportTile,
+  createSnapshotCpuTile,
+  getTileAlphaBounds,
+  type ExportTile,
+} from './layerManager/snapshotTiles';
+import {
+  decodeTile as decodePixelTile,
+  getEmptyLz4Tile,
+  isEmpty,
+  keyOf,
+  mergePixels3Way,
+  overlayActivePixels,
+  packCpuTile,
+  putPremultipliedPixels,
+  SCRATCH,
+  type CpuTile,
+} from './layerManager/tilePixelCodec';
 export type { LayerContextRecoverySnapshot } from './LayerContextRecovery';
 export type { ColdTileSwapStats } from './ColdTileDiskSwap';
 export type RenderPipelineMode = 'local' | 'multiplayer';
 
-/** mapPixiBlendMode's filter-based modes: on a filtered layer this filter is appended to do the blend */
-const ADVANCED_BLEND_FILTERS: Record<string, new () => Filter> = {
-  overlay: OverlayBlend,
-  darken: DarkenBlend,
-  lighten: LightenBlend,
-  'color-dodge': ColorDodgeBlend,
-  'color-burn': ColorBurnBlend,
-  'hard-light': HardLightBlend,
-  'soft-light': SoftLightBlend,
-  difference: DifferenceBlend,
-  exclusion: ExclusionBlend,
-  subtract: SubtractBlend,
-};
+const decodeTile = decodePixelTile.bind(null, normalizeTileBytes);
 
 export interface PixiLayerItem {
   model: LayerModel;
@@ -137,93 +135,6 @@ type GroupView = {
   sample?: GroupSample;
 };
 
-function putPremultipliedPixels(ctx: CanvasRenderingContext2D, rect: Rect, pixels: Uint8Array) {
-  const image = ctx.createImageData(rect.w, rect.h);
-  for (let i = 0; i < pixels.length; i += 4) {
-    const alpha = pixels[i + 3];
-    if (!alpha) continue;
-    const unpremultiply = 255 / alpha;
-    image.data[i] = pixels[i] * unpremultiply;
-    image.data[i + 1] = pixels[i + 1] * unpremultiply;
-    image.data[i + 2] = pixels[i + 2] * unpremultiply;
-    image.data[i + 3] = alpha;
-  }
-  ctx.putImageData(image, rect.x, rect.y);
-}
-
-function createGroupBlendFilter(mode: string): Filter | undefined {
-  const shared: Record<string, string> = {
-    multiply: 'b * s',
-    overlay: 'mix(2.0 * b * s, vec3(1.0) - 2.0 * (vec3(1.0) - b) * (vec3(1.0) - s), step(vec3(0.5), b))',
-    'hard-light': 'mix(2.0 * b * s, vec3(1.0) - 2.0 * (vec3(1.0) - b) * (vec3(1.0) - s), step(vec3(0.5), s))',
-    'soft-light': 'mix(b - (vec3(1.0) - 2.0 * s) * b * (vec3(1.0) - b), b + (2.0 * s - vec3(1.0)) * (softCurve(b) - b), step(vec3(0.5), s))',
-    darken: 'min(b, s)',
-    lighten: 'max(b, s)',
-    'color-dodge': 'mix(min(vec3(1.0), b / max(vec3(0.00001), vec3(1.0) - s)), vec3(0.0), step(b, vec3(0.0)))',
-    'color-burn': 'mix(vec3(1.0) - min(vec3(1.0), (vec3(1.0) - b) / max(vec3(0.00001), s)), vec3(1.0), step(vec3(1.0), b))',
-    difference: 'abs(b - s)',
-    exclusion: 'b + s - 2.0 * b * s',
-    hue: 'setLum(setSat(s, sat(b)), lum(b))',
-    saturation: 'setLum(setSat(b, sat(s)), lum(b))',
-    color: 'setLum(s, lum(b))',
-    luminosity: 'setLum(b, lum(s))',
-  };
-  const expression = shared[mode];
-  if (!expression) return;
-  const glFunctions = `
-    vec3 softCurve(vec3 b) {
-      return mix(((16.0 * b - 12.0) * b + 4.0) * b, sqrt(b), step(vec3(0.25), b));
-    }
-    float lum(vec3 c) { return dot(c, vec3(0.3, 0.59, 0.11)); }
-    float lo(vec3 c) { return min(c.r, min(c.g, c.b)); }
-    float hi(vec3 c) { return max(c.r, max(c.g, c.b)); }
-    float sat(vec3 c) { return hi(c) - lo(c); }
-    vec3 setSat(vec3 c, float s) { return (c - lo(c)) * (s / max(sat(c), 0.00001)); }
-    vec3 setLum(vec3 c, float l) {
-      c += l - lum(c);
-      float n = lo(c), x = hi(c);
-      if (n < 0.0) c = l + (c - l) * l / max(l - n, 0.00001);
-      if (x > 1.0) c = l + (c - l) * (1.0 - l) / max(x - l, 0.00001);
-      return c;
-    }`;
-  const gpuFunctions = `
-    fn softCurve(b: vec3<f32>) -> vec3<f32> {
-      return mix(((16.0 * b - vec3<f32>(12.0)) * b + vec3<f32>(4.0)) * b, sqrt(b), step(vec3<f32>(0.25), b));
-    }
-    fn lum(c: vec3<f32>) -> f32 { return dot(c, vec3<f32>(0.3, 0.59, 0.11)); }
-    fn lo(c: vec3<f32>) -> f32 { return min(c.r, min(c.g, c.b)); }
-    fn hi(c: vec3<f32>) -> f32 { return max(c.r, max(c.g, c.b)); }
-    fn sat(c: vec3<f32>) -> f32 { return hi(c) - lo(c); }
-    fn setSat(c: vec3<f32>, s: f32) -> vec3<f32> { return (c - vec3<f32>(lo(c))) * (s / max(sat(c), 0.00001)); }
-    fn setLum(color: vec3<f32>, l: f32) -> vec3<f32> {
-      let grey = vec3<f32>(l);
-      var c = color + vec3<f32>(l - lum(color));
-      let n = lo(c);
-      let x = hi(c);
-      if (n < 0.0) { c = grey + (c - grey) * (l / max(l - n, 0.00001)); }
-      if (x > 1.0) { c = grey + (c - grey) * ((1.0 - l) / max(x - l, 0.00001)); }
-      return c;
-    }`;
-  // Emit the source contribution only. Normal source-over adds the remaining backdrop.
-  return new BlendModeFilter({
-    gl: {
-      functions: glFunctions,
-      main: `
-        vec3 b = clamp(back.rgb / max(back.a, 0.00001), 0.0, 1.0);
-        vec3 s = clamp(front.rgb / max(front.a, 0.00001), 0.0, 1.0);
-        finalColor = vec4(front.rgb * (1.0 - back.a) + (${expression}) * (front.a * back.a), front.a);
-      `,
-    },
-    gpu: {
-      functions: gpuFunctions,
-      main: `
-        let b = clamp(back.rgb / max(back.a, 0.00001), vec3<f32>(0.0), vec3<f32>(1.0));
-        let s = clamp(front.rgb / max(front.a, 0.00001), vec3<f32>(0.0), vec3<f32>(1.0));
-        out = vec4<f32>(front.rgb * (1.0 - back.a) + (${expression.replaceAll('vec3(', 'vec3<f32>(')}) * (front.a * back.a), front.a);
-      `,
-    },
-  });
-}
 /** GPU read-back (TileEngine.readRegionsAsync): the copies are queued in order with the drawing */
 export type RegionReader = (texture: RenderTexture, rects: Rect[]) => Promise<Uint8Array[]>;
 /** Context passed when applying remote tiles concurrently with recent/active local edits on the same layer */
@@ -271,7 +182,6 @@ const VIEW_THAW_TILE_THRESHOLD = 192;
 
 /** A warm tile: its pixels in an atlas slot, shown by a sprite at its canvas position */
 interface GpuTile { col: number; row: number; slot: Slot; sprite: Sprite; w: number; h: number; lastSeenMs?: number; remoteActiveUntilMs?: number }
-type CpuTile = SwappableColdTile;
 const HIDDEN_MASK_PARK_AFTER_MS = 2000;
 export interface CroppedLayerPixels {
   left: number;
@@ -281,11 +191,6 @@ export interface CroppedLayerPixels {
   width: number;
   height: number;
   data: Uint8ClampedArray;
-}
-
-interface ExportTile extends TileData {
-  data: Uint8Array;
-  compression: 'raw' | 'lz4';
 }
 
 interface CanvasThumbnailOptions {
@@ -306,109 +211,6 @@ interface NavigatorSlot {
 export interface NavigatorPreviewOptions {
   /** true: paper on, false: no paper or checkerboard (transparent); left out: as the main view shows it */
   paper?: boolean;
-}
-function packCpuTile(raw: Uint8Array, w: number, h: number): CpuTile {
-  const { data, compression } = compressTileBuffer(raw);
-  return { data, compression: compression === 'lz4' ? 'lz4' : 'raw', w, h, lastAccessMs: performance.now() };
-}
-
-const emptyLz4Tiles = new Map<string, { data: Uint8Array; compression: 'lz4' | 'raw' }>();
-
-function getEmptyLz4Tile(w: number, h: number): { data: Uint8Array; compression: 'lz4' | 'raw' } {
-  const key = keyOf(w, h);
-  let empty = emptyLz4Tiles.get(key);
-  if (!empty) {
-    const { data, compression } = compressTileBuffer(new Uint8Array(w * h * 4), 'lz4');
-    empty = { data, compression: compression === 'lz4' ? 'lz4' : 'raw' };
-    emptyLz4Tiles.set(key, empty);
-  }
-  return empty;
-}
-
-/** True if every byte is 0 (premultiplied: fully transparent) */
-function isEmpty(px: Uint8Array, stride = 0, x = 0, w = 0, rows = 0): boolean {
-  if (!stride) {
-    if (px.byteOffset % 4 === 0) {
-      const u = new Uint32Array(px.buffer, px.byteOffset, px.length >> 2);
-      for (let i = 0; i < u.length; i++) if (u[i]) return false;
-      return true;
-    }
-    for (let i = 0; i < px.length; i++) if (px[i]) return false;
-    return true;
-  }
-  // A w × rows block at column x of an image `stride` pixels wide
-  const u = new Uint32Array(px.buffer, px.byteOffset, px.length >> 2);
-  for (let y = 0; y < rows; y++) {
-    const base = y * stride + x;
-    for (let i = 0; i < w; i++) if (u[base + i]) return false;
-  }
-  return true;
-}
-
-/** One tile's worth of bytes, reused where a decoded tile is uploaded before the next is decoded */
-const SCRATCH = new Uint8Array(TS * TS * 4);
-
-function decodeTile(t: { data: unknown; compression?: string; width?: number; height?: number; w?: number; h?: number }, out?: Uint8Array): Uint8Array | null {
-  const w = t.w ?? t.width ?? 0;
-  const h = t.h ?? t.height ?? 0;
-  const len = w * h * 4;
-  if (len <= 0) return null;
-  const bytes = normalizeTileBytes(t.data);
-  const raw = t.compression === 'lz4' ? decompressTileBuffer(bytes, 'lz4', len, out) : bytes;
-  return raw && raw.length >= len ? raw : null;
-}
-
-const keyOf = (col: number, row: number) => `${col}_${row}`;
-
-/** Three-way per-pixel merge between `common` baseline, local `curr`, and `remote` incoming tile RGBA */
-function mergePixels3Way(
-  common: Uint8Array,
-  curr: Uint8Array,
-  remote: Uint8Array,
-  remoteWinsTie: boolean
-): Uint8Array {
-  const out = new Uint8Array(curr);
-  const n = Math.min(common.length, curr.length, remote.length);
-  for (let i = 0; i < n; i += 4) {
-    const bChanged =
-      remote[i] !== common[i] ||
-      remote[i + 1] !== common[i + 1] ||
-      remote[i + 2] !== common[i + 2] ||
-      remote[i + 3] !== common[i + 3];
-    if (!bChanged) continue;
-    const aChanged =
-      curr[i] !== common[i] ||
-      curr[i + 1] !== common[i + 1] ||
-      curr[i + 2] !== common[i + 2] ||
-      curr[i + 3] !== common[i + 3];
-    if (!aChanged || remoteWinsTie) {
-      out[i] = remote[i];
-      out[i + 1] = remote[i + 1];
-      out[i + 2] = remote[i + 2];
-      out[i + 3] = remote[i + 3];
-    }
-  }
-  return out;
-}
-
-/** Keeps pixels modified during an active local stroke (`curr !== before`) and fills untouched pixels from `bak` */
-function overlayActivePixels(beforeStroke: Uint8Array, curr: Uint8Array, mergedBak: Uint8Array): Uint8Array {
-  const out = new Uint8Array(curr);
-  const n = Math.min(beforeStroke.length, curr.length, mergedBak.length);
-  for (let i = 0; i < n; i += 4) {
-    const activeChanged =
-      curr[i] !== beforeStroke[i] ||
-      curr[i + 1] !== beforeStroke[i + 1] ||
-      curr[i + 2] !== beforeStroke[i + 2] ||
-      curr[i + 3] !== beforeStroke[i + 3];
-    if (!activeChanged) {
-      out[i] = mergedBak[i];
-      out[i + 1] = mergedBak[i + 1];
-      out[i + 2] = mergedBak[i + 2];
-      out[i + 3] = mergedBak[i + 3];
-    }
-  }
-  return out;
 }
 
 /**
@@ -3318,13 +3120,7 @@ export class LayerManager {
           if (!t || t.width <= 0 || t.height <= 0 || t.col < 0 || t.row < 0 || t.col >= this.cols || t.row >= this.rows) continue;
           const { w, h } = this.tileSize(t.col, t.row);
           if (!Number.isInteger(t.col) || !Number.isInteger(t.row) || t.width > w || t.height > h) continue;
-          item.cleanCache.set(keyOf(t.col, t.row), {
-            data: normalizeTileBytes(t.data),
-            compression: t.compression === 'lz4' ? 'lz4' : 'raw',
-            w: t.width,
-            h: t.height,
-            lastAccessMs: now,
-          });
+          item.cleanCache.set(keyOf(t.col, t.row), createSnapshotCpuTile(t, now, normalizeTileBytes));
         }
       }
       return;
@@ -3340,13 +3136,7 @@ export class LayerManager {
       if (!Number.isInteger(t.col) || !Number.isInteger(t.row) || t.width > w || t.height > h) continue;
       const prev = cold.get(key);
       if (prev?.swapKey) this.sandwichCache.getColdTileSwap().forgetTile(prev);
-      cold.set(key, {
-        data: normalizeTileBytes(t.data),
-        compression: t.compression === 'lz4' ? 'lz4' : 'raw',
-        w: t.width,
-        h: t.height,
-        lastAccessMs: now,
-      });
+      cold.set(key, createSnapshotCpuTile(t, now, normalizeTileBytes));
       item.cleanCache.delete(key);
     }
     if (item.gpu && (item.shown || this.keepWarm(item))) this.scheduleHydrate();
@@ -4853,59 +4643,22 @@ export class LayerManager {
 
   /** Lightweight fingerprint of all visible layers' pixel versions & display props, for filter source caching */
   public getVisibleCompositeVersion(): string {
-    let acc = `${this.canvasWidth}x${this.canvasHeight}:${this.lastBgColor}:${this.paperVisible}:${this.stackFilterRevision}`;
-    for (const item of this.layersMap.values()) {
-      const { model, display } = item;
-      if (!item.shown && model.layerType !== 'mask') continue;
-      acc += `|${model.id}:${item.version}:${model.parentId}:${model.sortOrder}:${display.zIndex}:${display.alpha}:`;
-      acc += `${model.blendMode}:${model.clipToBelow}:${item.shown}:${model.isVisible}:${model.meta?.maskInverted}`;
-      if (item.maskFilters) acc += `:${[...item.maskFilters.keys()].join(',')}`;
-      if (item.hasAnimatedTransform) {
-        acc += `:${display.x},${display.y},${display.scale.x},${display.scale.y},${display.rotation},${display.skew.x},${display.skew.y}`;
-      }
-      if (model.screentoneEnabled) {
-        acc += `:tone=${model.screentoneLpi},${model.screentoneAngle},${model.screentoneDotScale}`;
-      }
-      if (item.onionFilter) acc += `:onion=${item.onionFilter.uid}`;
-      if (item.adjust) acc += `:${item.adjust.paramsKey}`;
-      if (item.layerColorKey) acc += `:${item.layerColorKey}`;
-      if (item.layerEffectsKey) acc += `:fx=${item.layerEffectsKey}`;
-    }
-    for (const [gid, entry] of this.isolatedGroups) {
-      const model = this.hierarchy.byId.get(gid);
-      acc += `|gfx:${gid}:${model?.parentId}:${model?.clipToBelow}:${entry.container.zIndex}:`;
-      acc += `${entry.container.visible}:${entry.opacity.alpha}:${entry.blend?.mode}:${entry.effectsKey}:${[...entry.masks.keys()].join(',')}`;
-    }
-    return acc;
+    const prefix = `${this.canvasWidth}x${this.canvasHeight}:${this.lastBgColor}:${this.paperVisible}:${this.stackFilterRevision}`;
+    return getVisibleCompositeVersion(prefix, this.layersMap.values(), this.isolatedGroups, this.hierarchy.byId);
   }
 
   public isGroup(layerId: string): boolean {
-    return this.hierarchy.byId.get(layerId)?.layerType === 'group';
+    return isGroup(this.hierarchy.byId, layerId);
   }
 
   public isGroupEmpty(groupId: string): boolean {
-    return this.hierarchy.visibleGroupLayers(groupId).every(({ id }) => this.occupiedTiles(id)?.length === 0);
+    return isGroupEmpty(this.hierarchy.visibleGroupLayers(groupId), (id) => this.occupiedTiles(id));
   }
 
   private groupDependencies(group: LayerModel): ReadonlySet<string> {
     const cached = this.groupDependencyCache.get(group.id);
     if (cached) return cached;
-    const ids = new Set([group.id, ...[...this.hierarchy.ancestors(group)].map((parent) => parent.id)]);
-    const include = (layer: LayerModel) => {
-      ids.add(layer.id);
-      const base = this.hierarchy.clipBase(layer);
-      if (!base) return;
-      ids.add(base.id);
-      if (base.layerType === 'group') {
-        for (const child of this.hierarchy.descendants(base.id)) ids.add(child.id);
-      }
-    };
-    for (const id of [...ids]) include(this.hierarchy.byId.get(id)!);
-    for (const child of this.hierarchy.descendants(group.id)) include(child);
-    for (const id of [...ids]) {
-      const mask = this.activeMasks.get(id);
-      if (mask) ids.add(mask.id);
-    }
+    const ids = groupDependencies(group, this.hierarchy, this.activeMasks);
     this.groupDependencyCache.set(group.id, ids);
     return ids;
   }
@@ -4914,29 +4667,11 @@ export class LayerManager {
     const group = this.hierarchy.byId.get(groupId);
     if (group?.layerType !== 'group') return '';
     const ids = this.groupDependencies(group);
-    let version = `${groupId}:${this.stackFilterRevision}`;
-    for (const id of ids) {
-      const item = this.layersMap.get(id);
-      if (!item) continue;
-      version += `|${id}:${item.version}`;
-      if (includeResidency) version += `:${item.stackRevision}`;
-    }
-    return version;
+    return getGroupCompositeVersion(groupId, this.stackFilterRevision, ids, this.layersMap, includeResidency);
   }
 
   private parseCssColorRgba(color: string): [number, number, number, number] {
-    const clean = color.trim();
-    if (/^#[0-9a-f]{6}$/i.test(clean)) {
-      const n = parseInt(clean.slice(1), 16);
-      return [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255, 1];
-    }
-    if (/^#[0-9a-f]{3}$/i.test(clean)) {
-      const r = parseInt(clean[1] + clean[1], 16) / 255;
-      const g = parseInt(clean[2] + clean[2], 16) / 255;
-      const b = parseInt(clean[3] + clean[3], 16) / 255;
-      return [r, g, b, 1];
-    }
-    return [1, 1, 1, 1];
+    return parseCssColorRgba(color);
   }
 
   /**
@@ -5467,7 +5202,7 @@ export class LayerManager {
       rects.map(({ x, y, w, h }) => this.read(texture, x, y, w, h)));
     const tile = (col: number, row: number, w: number, h: number, data: Uint8Array,
       compression: ExportTile['compression'] = 'raw'): ExportTile =>
-      ({ col, row, width: w, height: h, data, compression, byteLength: data.byteLength });
+      createExportTile(col, row, w, h, data, compression);
     const coords: TileCoord[] = [];
     if (item.rt) {
       for (let row = 0; row < rows; row++) {
@@ -5553,7 +5288,7 @@ export class LayerManager {
     if (!item.rt && !item.gpu) {
       return Array.from(this.getColdPreviewTiles(item), ([key, { w, h, data, compression }]) => {
         const [col, row] = key.split('_').map(Number);
-        return { col, row, width: w, height: h, data, compression, byteLength: data.byteLength };
+        return createExportTile(col, row, w, h, data, compression);
       });
     }
     const tiles: TileData[] = [];
@@ -5571,22 +5306,11 @@ export class LayerManager {
     const tiles: ExportTile[] = [];
     let left = this.canvasWidth, top = this.canvasHeight, right = 0, bottom = 0;
     const include = (tile: ExportTile, data: Uint8Array) => {
-      const { col, row, width, height } = tile;
+      const { col, row } = tile;
       const x0 = col * TS, y0 = row * TS;
-      let tileLeft = width, tileTop = height, tileRight = 0, tileBottom = 0;
-      for (let y = 0; y < height; y++) {
-        const alpha = y * width * 4 + 3;
-        let first = 0;
-        while (first < width && !data[alpha + first * 4]) first++;
-        if (first === width) continue;
-        let last = width - 1;
-        while (!data[alpha + last * 4]) last--;
-        tileLeft = Math.min(tileLeft, first);
-        tileTop = Math.min(tileTop, y);
-        tileRight = Math.max(tileRight, last + 1);
-        tileBottom = y + 1;
-      }
-      if (!tileRight) return;
+      const bounds = getTileAlphaBounds(tile, data);
+      if (!bounds) return;
+      const { tileLeft, tileTop, tileRight, tileBottom } = bounds;
       left = Math.min(left, x0 + tileLeft);
       top = Math.min(top, y0 + tileTop);
       right = Math.max(right, x0 + tileRight);
@@ -5600,43 +5324,7 @@ export class LayerManager {
         ({ data, compression, w, h })));
       decoded.forEach((data, index) => { if (data) include(stored[index], data); });
     }
-    if (!tiles.length) return null;
-    const width = right - left, height = bottom - top;
-    const data = new Uint8ClampedArray(width * height * 4);
-    const outputPixels = new Uint32Array(data.buffer);
-    for (const { col, row, width: w, height: h, data: pixels } of tiles) {
-      const x0 = col * TS - left, y0 = row * TS - top;
-      const alignedPixels = pixels.byteOffset % 4 === 0
-        ? new Uint32Array(pixels.buffer, pixels.byteOffset, pixels.byteLength >>> 2)
-        : null;
-      const firstX = Math.max(0, -x0), endX = Math.min(w, width - x0);
-      const endY = Math.min(h, height - y0);
-      for (let y = Math.max(0, -y0); y < endY; y++) {
-        const start = (y * w + firstX) * 4;
-        const end = (y * w + endX) * 4;
-        let dst = ((y0 + y) * width + x0 + firstX) * 4;
-        for (let src = start; src < end; src += 4, dst += 4) {
-          const alpha = pixels[src + 3];
-          if (!alpha) continue;
-          if (alpha === 255) {
-            if (alignedPixels) {
-              outputPixels[dst / 4] = alignedPixels[src / 4];
-              continue;
-            }
-            data[dst] = pixels[src];
-            data[dst + 1] = pixels[src + 1];
-            data[dst + 2] = pixels[src + 2];
-          } else {
-            const factor = 255 / alpha;
-            data[dst] = Math.round(pixels[src] * factor);
-            data[dst + 1] = Math.round(pixels[src + 1] * factor);
-            data[dst + 2] = Math.round(pixels[src + 2] * factor);
-          }
-          data[dst + 3] = alpha;
-        }
-      }
-    }
-    return { left, top, right, bottom, width, height, data };
+    return assembleCroppedLayerPixels(tiles, left, top, right, bottom);
   }
 
   public clearLayer(layerId: string) {
@@ -6338,108 +6026,10 @@ export class LayerManager {
   }
 
   private createScreentoneFilter(density: number, angleRad: number, dotScale: number): Filter {
-    const fragShader = `#version 300 es
-      precision highp float;
-      in vec2 vTextureCoord;
-      out vec4 finalColor;
-      uniform sampler2D uTexture;
-      uniform vec2 uResolution;
-      uniform float uDensity;
-      uniform float uAngle;
-      uniform float uDotScale;
-
-      void main() {
-          vec4 sampleCol = texture(uTexture, vTextureCoord);
-          if (sampleCol.a <= 0.001) {
-              finalColor = vec4(0.0);
-              return;
-          }
-
-          vec2 p = vTextureCoord * uResolution;
-          float cosA = cos(uAngle);
-          float sinA = sin(uAngle);
-          mat2 rot = mat2(cosA, -sinA, sinA, cosA);
-          vec2 rotP = rot * p;
-
-          float cellSize = max(2.0, uResolution.x / max(1.0, uDensity));
-          vec2 cellId = floor(rotP / cellSize);
-          vec2 cellCoord = fract(rotP / cellSize) - vec2(0.5);
-
-          // Calculate perceptual luminance
-          float lum = dot(sampleCol.rgb, vec3(0.299, 0.587, 0.114));
-          float maxRadius = 0.5 * clamp(uDotScale, 0.5, 1.8);
-          float dotRadius = maxRadius * sqrt(clamp(1.0 - lum, 0.0, 1.0));
-
-          float dist = length(cellCoord);
-          float edgeSmooth = fwidth(dist) * 1.5;
-          float dotAlpha = smoothstep(dotRadius + edgeSmooth, dotRadius - edgeSmooth, dist);
-
-          // Halftone dots: Preserve original color, modulate opacity/density
-          finalColor = vec4(sampleCol.rgb, sampleCol.a * dotAlpha);
-      }
-    `;
-
-    return Filter.from({
-      gl: {
-        vertex: defaultFilterVert,
-        fragment: fragShader,
-      },
-      resources: {
-        screentoneUniforms: {
-          uResolution: { value: [this.canvasWidth, this.canvasHeight], type: 'vec2<f32>' },
-          uDensity: { value: density, type: 'f32' },
-          uAngle: { value: angleRad, type: 'f32' },
-          uDotScale: { value: dotScale, type: 'f32' },
-        },
-      },
-    });
+    return createScreentoneFilter(density, angleRad, dotScale, this.canvasWidth, this.canvasHeight);
   }
 
   public mapPixiBlendMode(blendMode: BlendMode): any {
-    const normalized = blendMode.toLowerCase().replace(/_/g, '-');
-    switch (normalized) {
-      case 'multiply':
-        return 'multiply';
-      case 'screen':
-        return 'screen';
-      case 'overlay':
-        return 'overlay';
-      case 'darken':
-        return 'darken';
-      case 'lighten':
-        return 'lighten';
-      case 'color-dodge':
-        return 'color-dodge';
-      case 'color-burn':
-        return 'color-burn';
-      case 'hard-light':
-        return 'hard-light';
-      case 'soft-light':
-        return 'soft-light';
-      case 'difference':
-        return 'difference';
-      case 'exclusion':
-        return 'exclusion';
-      case 'add':
-      case 'linear-dodge':
-      case 'glow':
-        return 'add';
-      case 'linear-burn':
-        return 'multiply';
-      case 'vivid-light':
-      case 'linear-light':
-        return 'hard-light';
-      case 'pin-light':
-      case 'hard-mix':
-        return 'overlay';
-      case 'subtract':
-        return 'subtract';
-      case 'divide':
-        return 'screen';
-      case 'erase':
-        return 'erase';
-      default:
-        return 'normal';
-    }
+    return mapPixiBlendMode(blendMode);
   }
 }
