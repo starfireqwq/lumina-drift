@@ -24,12 +24,20 @@ const params = {
   'selection.grow': { px: 3 },
   'selection.invert': {},
   'selection.clear': {},
+  'canvas.flip': { axis: 'horizontal' },
+  'canvas.resize': { width: 1024, height: 768, anchor: 'c' },
+  'layer.rename': { name: 'Inks' },
+  'layer.set_palette_color': { color: '#ff6600' },
+  'layer.rasterize': {},
+  'layer.flatten_visible': {},
+  'export.preset': { format: 'merged_png' },
 } satisfies Record<AutoActionStepKind, unknown>;
 
 const playbackErrors = {
   no_layer: true, not_editable: true, no_layer_below: true, merge_blocked: true, filter_unavailable: true,
   filter_failed: true, adjustment_blocked: true, selection_unavailable: true, read_only: true,
   cancelled: true, busy: true, unknown: true,
+  canvas_flip_failed: true, canvas_resize_failed: true, flatten_blocked: true, rasterize_blocked: true, export_failed: true,
 } satisfies Record<AutoActionErrorCode, true>;
 
 const importErrors = {
