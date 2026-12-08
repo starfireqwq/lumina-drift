@@ -1,7 +1,8 @@
 import React, { useEffect, useId, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import { Download, FolderPlus, MoreHorizontal, Package, Plus, Search, Upload, X } from 'lucide-react';
-import { BrushPackageManager, MIN_BRUSH_SPACING, type AtelierBrushPreset } from '@atelier/shared';
+import { BrushPackageManager, type AtelierBrushPreset } from '@atelier/shared';
+import { computeBrushPreviewDabs, DEFAULT_BRUSH_PROPERTIES, type BrushPreviewDab } from '../engine/brushPreviewProfile';
 import type { BrushProperties } from '../engine/BrushRenderer';
 import { useI18n } from '../context/I18nContext';
 import { brushGroup, getBrushLibrary, newBrushId, subscribeBrushLibrary, updateBrushLibrary } from '../services/brushLibrary';
@@ -23,24 +24,39 @@ function BrushStroke({ brush, isLight }: { brush: AtelierBrushPreset; isLight: b
     const ctx = canvas?.getContext('2d');
     if (!canvas || !ctx) return;
     const { width, height } = thumbnailSize;
-    const { size, minSize, opacity, hardness, spacing, flow } = brush.properties;
-    const draw = (tip?: HTMLImageElement) => {
+    const props: BrushProperties = {
+      ...DEFAULT_BRUSH_PROPERTIES,
+      ...brush.properties,
+      brushType: (brush.properties.brushType as BrushProperties['brushType']) || 'brush',
+      pressureCurve: (brush.properties.pressureCurve as BrushProperties['pressureCurve']) || DEFAULT_BRUSH_PROPERTIES.pressureCurve,
+      customBrushUrl: brush.tipDataUrl ?? null,
+    };
+    const hardness = Math.min(0.98, Math.max(0, Number(props.hardness) || 0));
+    const followsAngle = props.angleMode === 'direction' || props.angleMode === 'pen';
+    const tipAngle = ((props.tipAngle ?? 0) * Math.PI) / 180;
+    const draw = (dabs: BrushPreviewDab[], tip?: HTMLImageElement) => {
       ctx.clearRect(0, 0, width, height);
-      const radius = Math.max(2.5, Math.min(11, Math.sqrt(Math.max(1, Number(size) || 1)) * 1.55));
-      const step = Math.min(12, Math.max(1, radius * (Number(spacing) || MIN_BRUSH_SPACING)));
-      for (let x = 11; x <= width - 11; x += step) {
-        const t = (x - 11) / (width - 22);
-        const pressure = Math.min(1, Math.max((Number(minSize) || 0) / Math.max(1, Number(size) || 1) * 0.35, Math.sin(Math.PI * t) ** 0.9));
-        const r = Math.max(0.8, radius * pressure);
-        const y = height / 2 - 7 * Math.sin(2 * Math.PI * t);
-        ctx.globalAlpha = Math.max(0.12, Math.min(1, (opacity ?? 1) * (flow ?? 1))) || 1;
+      for (const dab of dabs) {
+        const { x, y, size, alpha } = dab;
+        const r = size / 2;
+        ctx.globalAlpha = Math.max(0.04, Math.min(1, alpha));
         if (tip) {
-          const scale = (r * 2) / Math.max(tip.naturalWidth, tip.naturalHeight);
+          const angle = followsAngle ? dab.angle + tipAngle : 0;
+          const cos = Math.abs(Math.cos(angle));
+          const sin = Math.abs(Math.sin(angle));
+          const scale = size / Math.max(
+            tip.naturalWidth * cos + tip.naturalHeight * sin,
+            tip.naturalWidth * sin + tip.naturalHeight * cos,
+          );
           const tw = tip.naturalWidth * scale;
           const th = tip.naturalHeight * scale;
-          ctx.drawImage(tip, x - tw / 2, y - th / 2, tw, th);
+          ctx.save();
+          ctx.translate(x, y);
+          if (angle) ctx.rotate(angle);
+          ctx.drawImage(tip, -tw / 2, -th / 2, tw, th);
+          ctx.restore();
         } else {
-          const gradient = ctx.createRadialGradient(x, y, r * Math.min(0.98, Math.max(0, Number(hardness ?? 1) || 0)), x, y, r);
+          const gradient = ctx.createRadialGradient(x, y, r * hardness, x, y, r);
           gradient.addColorStop(0, inkColor);
           gradient.addColorStop(1, inkClear);
           ctx.fillStyle = gradient;
@@ -57,10 +73,12 @@ function BrushStroke({ brush, isLight }: { brush: AtelierBrushPreset; isLight: b
     const observer = new IntersectionObserver(entries => {
       if (!entries.some(entry => entry.isIntersecting)) return;
       observer.disconnect();
-      draw();
-      if (!brush.tipDataUrl) return;
-      image.onload = () => draw(image);
-      image.src = brush.tipDataUrl;
+      const maxSize = height * 0.5 * Math.min(1, Math.sqrt(Math.max(0, props.size) / 120));
+      const dabs = computeBrushPreviewDabs(props, { width, height, maxSize });
+      draw(dabs);
+      if (!props.customBrushUrl) return;
+      image.onload = () => draw(dabs, image);
+      image.src = props.customBrushUrl;
     });
     observer.observe(canvas);
     return () => {

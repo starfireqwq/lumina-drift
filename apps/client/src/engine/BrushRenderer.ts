@@ -16,14 +16,9 @@ import {
   blendPigmentColors,
   computeWetEdgeParams,
   evaluateColorDynamics,
-  evaluateDynamicChannel,
   nextStrokeVelocity,
-  evaluateStrokeTaper,
   getSelectionMaskFactor,
-  isStrokeTaperActive,
-  normalizeStrokeTaper,
   hasActiveColorDynamics,
-  MIN_BRUSH_SPACING,
   hexToRgb,
   PressureCurveConfig,
   PressureCurveType,
@@ -42,6 +37,7 @@ import {
   type StrokeTaperConfig,
 } from '@atelier/shared';
 import { RulerManager } from './RulerManager';
+import { computeBrushPreviewDabs, DEFAULT_BRUSH_PROPERTIES } from './brushPreviewProfile';
 import { wrapCoord } from './wrapAround';
 import { detectConstrainedDevice, queryMaxTextureSize } from './gpuProfile';
 
@@ -247,25 +243,7 @@ export function generatePencilTipPixels(
 
 export class BrushRenderer {
   private renderer: Renderer;
-  private currentProperties: BrushProperties = {
-    size: 24,
-    minSize: 0.8,
-    color: '#3B82F6',
-    secondaryColor: '#FFFFFF',
-    opacity: 1.0,
-    flow: 1.0,
-    hardness: 0.8,
-    antiAlias: 'medium',
-    spacing: MIN_BRUSH_SPACING,
-    isEraser: false,
-    stabilizerLevel: 3,
-    scatter: 0,
-    customBrushUrl: null,
-    pressureCurve: 'linear',
-    colorMixing: 0, // a plain pen by default; mixer presets / the 混色 slider turn pickup on
-    paintAmount: 0.7,
-    snapToRuler: true,
-  };
+  private currentProperties: BrushProperties = { ...DEFAULT_BRUSH_PROPERTIES };
 
   // Cached procedural brush tip textures by bucket size + hardness + anti-alias level
   private defaultTipTextures = new Map<string, CachedTipEntry>();
@@ -1461,77 +1439,24 @@ export class BrushRenderer {
       this.renderer.render({ container: bg, target: rt, clear: true });
       bg.destroy();
       const props = this.currentProperties;
-      const maxSize = Math.min(props.size, height * 0.55);
-      const minSize = Math.min(props.minSize, maxSize);
-      const dabs: number[] = [];
-      const steps = 220;
-      const samplePath = (t: number) => ({
-        x: 12 + t * (width - 24),
-        y: height / 2 + Math.sin(t * Math.PI * 2) * height * 0.22,
+      const dabs = computeBrushPreviewDabs(props, { width, height });
+      const packedDabs = new Float32Array(dabs.length * 7);
+      dabs.forEach(({ x, y, size, pressure, alpha, angle, tilt }, index) => {
+        const offset = index * 7;
+        packedDabs[offset] = x;
+        packedDabs[offset + 1] = y;
+        packedDabs[offset + 2] = size;
+        packedDabs[offset + 3] = pressure;
+        packedDabs[offset + 4] = alpha;
+        packedDabs[offset + 5] = angle;
+        packedDabs[offset + 6] = tilt;
       });
-      // Start / end taper on the sample stroke, scaled so both ends show on the short preview
-      const taperCfg = !props.isEraser && isStrokeTaperActive(props.strokeTaper) ? normalizeStrokeTaper(props.strokeTaper) : null;
-      let pathTotal = 0;
-      for (let i = 1; i <= steps; i++) {
-        const a = samplePath((i - 1) / steps);
-        const b = samplePath(i / steps);
-        pathTotal += Math.hypot(b.x - a.x, b.y - a.y);
-      }
-      const taperScale = taperCfg
-        ? Math.min(1, (pathTotal * 0.4) / Math.max(1, taperCfg.taperStartPx, taperCfg.taperEndPx)) : 1;
-      const previewTaper = taperCfg && {
-        ...taperCfg,
-        taperStartPx: taperCfg.taperStartPx * taperScale,
-        taperEndPx: taperCfg.taperEndPx * taperScale,
-      };
-      let pathAt = 0;
-      let pathPrev = samplePath(0);
-      let prev = { x: 10, y: height / 2 };
-      for (let i = 0; i <= steps; i++) {
-        const t = i / steps;
-        const { x, y } = samplePath(t);
-        pathAt += Math.hypot(x - pathPrev.x, y - pathPrev.y);
-        pathPrev = { x, y };
-        const taperFactor = previewTaper ? evaluateStrokeTaper(pathAt, Math.max(0, pathTotal - pathAt), previewTaper) : 1;
-        const pressure = Math.sin(t * Math.PI) * 0.85 + 0.15;
-        const dynInput = { pressure, tilt: 0.5 * t, velocity: Math.sin(t * Math.PI), rand: (i * 0.6180339) % 1 };
-        const dyn = props.dynamics;
-        const size = (dyn?.size
-          ? Math.max(1, maxSize * evaluateDynamicChannel({ ...dyn.size, min: dyn.size.min ?? (maxSize > 0 ? minSize / maxSize : 0) }, dynInput, 1))
-          : minSize + (maxSize - minSize) * pressure) * taperFactor;
-        const isPencilPreview = props.brushType === 'pencil';
-        const minStep = isPencilPreview ? (size < 4 ? Math.max(0.25, size * 0.2) : 0.8) : (size < 4 ? 0.35 : 0.8);
-        const effectiveSpacing = isPencilPreview
-          ? Math.max(minStep, size * Math.max(0.10, props.spacing))
-          : Math.max(minStep, size * Math.max(MIN_BRUSH_SPACING, props.spacing));
-        const dist = Math.hypot(x - prev.x, y - prev.y);
-        if (i > 0 && dist < effectiveSpacing) continue;
-        const angle = Math.atan2(y - prev.y, x - prev.x);
-        const flowMult = dyn?.flow ? evaluateDynamicChannel(dyn.flow, dynInput, 1) : 1;
-        let dabAlpha: number;
-        if (isPencilPreview) {
-          const opMult = dyn?.opacity ? evaluateDynamicChannel(dyn.opacity, dynInput, 1) : Math.pow(pressure, 0.75);
-          const toothComp = pressure > 0.7 ? 1 + ((pressure - 0.7) / 0.3) * 0.75 : 1;
-          const rawLoad = Math.min(0.999, Math.max(0, props.flow * flowMult * opMult));
-          const inkLoad = Math.min(0.9995, 1 - Math.pow(1 - rawLoad, toothComp));
-          const passAlpha = Math.min(0.9995, props.opacity * inkLoad);
-          const sampleStep = i > 0 ? Math.max(effectiveSpacing, dist) : effectiveSpacing;
-          const overlap = Math.max(1.0, (0.72 * size) / sampleStep);
-          dabAlpha = 1 - Math.pow(1 - passAlpha, 1 / overlap);
-        } else {
-          const opMult = dyn?.opacity ? evaluateDynamicChannel(dyn.opacity, dynInput, 1) : (0.2 + 0.8 * pressure);
-          dabAlpha = props.flow * flowMult * props.opacity * opMult;
-        }
-        if (previewTaper?.taperOpacity) dabAlpha *= taperFactor;
-        dabs.push(x, y, Math.max(0.15, size), pressure, dabAlpha, angle, 0.5 * t);
-        prev = { x, y };
-      }
       this.canvasWidth = width;
       this.canvasHeight = height;
       this.previewMode = true;
       this.stampBatch.mask = null;
       this.resetStrokeState();
-      this.stampDabs(rt, new Float32Array(dabs), dabs.length / 7, undefined, props.isEraser ? false : undefined);
+      this.stampDabs(rt, packedDabs, dabs.length, undefined, props.isEraser ? false : undefined);
       return this.renderer.extract.canvas({ target: rt }) as HTMLCanvasElement;
     } catch (err) {
       console.warn('[BrushRenderer] preview failed:', err);
