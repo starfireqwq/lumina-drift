@@ -63,12 +63,23 @@ const loadRect = (id: string, initial: Rect, view: Window = window): Rect => {
   return { x, y: Math.round(initial.y * ui), w, h };
 };
 
+const popoutContentTop = (view: Window): number => {
+  let bottom = 0;
+  try {
+    bottom = view.document.querySelector('[data-popout-dock]')?.parentElement?.getBoundingClientRect().bottom ?? 0;
+  } catch {
+    // window closing
+  }
+  return Math.round((bottom > 0 ? bottom : POPOUT_HEADER_PX + 28) + 4);
+};
+
 const clampTo = (r: Rect, minW: number, minH: number, keepInside = false, fitViewport = false, view: Window = window): Rect => {
   const ui = getUiScale();
   const vw = view.innerWidth;
   const vh = view.innerHeight;
-  // In a panel window it stays below that window's title strip (dock back / close buttons)
-  const topBar = view === window ? Math.round(48 * ui) : POPOUT_HEADER_PX + 4;
+  // In a panel window it stays below the title bar and the panel's own strip with the dock-back
+  // button: below the title bar alone, its corner resize handle covered that button.
+  const topBar = view === window ? Math.round(48 * ui) : popoutContentTop(view);
   const minWScaled = Math.min(Math.round(minW * ui), vw - 16);
   const minHScaled = Math.min(Math.round(minH * ui), Math.max(80, vh - topBar - 8));
   const w = Math.max(minWScaled, Math.min(r.w, vw - 16));

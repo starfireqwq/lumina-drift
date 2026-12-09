@@ -98,7 +98,11 @@ const saveBounds = (id: PanelId, win: Window) => {
     if (win.closed) return;
     const all = readSavedBounds();
     // Position of the window, size of its client area: that is what window.open() takes back
-    all[id] = { x: win.screenX, y: win.screenY, w: win.innerWidth, h: win.innerHeight };
+    // On Windows screenX is the visible frame edge, while window.open()'s left is the outer edge
+    // including the invisible resize border, so saving screenX as-is moved the window 8 px left on
+    // every reopen. Add that side border back (0 where the frame has none).
+    const sideBorder = Math.max(0, Math.round((win.outerWidth - win.innerWidth) / 2));
+    all[id] = { x: win.screenX + sideBorder, y: win.screenY, w: win.innerWidth, h: win.innerHeight };
     localStorage.setItem(BOUNDS_KEY, JSON.stringify(all));
   } catch {
     // storage full / window gone
