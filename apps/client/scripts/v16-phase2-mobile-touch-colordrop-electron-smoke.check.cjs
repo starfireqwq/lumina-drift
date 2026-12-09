@@ -225,7 +225,7 @@ async function verifySettings(page) {
   assert.equal(await page.locator('input[data-setting="touch-simple-mode"]').isChecked(), false);
   assert.equal(await page.locator('select[data-setting="touch-single-finger-mode"] option[value="ignore"]').count(), 0,
     'legacy "ignore" moved to palm rejection');
-  await page.getByRole('button', { name: 'Close', exact: true }).click();
+  await page.locator('[aria-modal="true"]').getByRole('button', { name: 'Close', exact: true }).filter({ hasText: 'Close' }).click();
   await page.locator('[aria-modal="true"]').waitFor({ state: 'detached' }).catch(() => {});
   note('settings: palm rejection (smart default), prediction toggle, hand flip, simple mode persisted');
 }
