@@ -67,6 +67,7 @@ import {
 } from './layerManager/SandwichCacheController';
 import { AnimationCelController } from './layerManager/AnimationCelController';
 import { parseCssColorRgba } from './layerManager/cssColor';
+import { forEachGutterTile, planTileGutters, type GutterWrite } from './layerManager/gutterPlan';
 import {
   getGroupCompositeVersion,
   getVisibleCompositeVersion,
@@ -157,6 +158,8 @@ const SCRATCH_IDLE_MS = 10000;
 const MIP_IDLE_MS = 30000;
 const SHARP_MIP_IDLE_MS = 180;
 const MIP_FRAME_BUDGET_MS = 4;
+const GUTTER_TILES_PER_FRAME = 32;
+const GUTTER_TILES_PER_DRAW_FRAME = 4;
 const NAVIGATOR_STROKE_READ_INTERVAL_MS = 250;
 /** Main-thread time one background step (parking / freezing a layer) may take */
 const STEP_BUDGET_MS = 6;
@@ -182,7 +185,7 @@ const SOFT_GPU_TILE_LIMIT = { constrained: 768, moderate: 4096, desktop: 8192 };
 const VIEW_THAW_TILE_THRESHOLD = 192;
 
 /** A warm tile: its pixels in an atlas slot, shown by a sprite at its canvas position */
-interface GpuTile { col: number; row: number; slot: Slot; sprite: Sprite; w: number; h: number; lastSeenMs?: number; remoteActiveUntilMs?: number }
+interface GpuTile { item: LayerItem; col: number; row: number; slot: Slot; sprite: Sprite; w: number; h: number; lastSeenMs?: number; remoteActiveUntilMs?: number }
 const HIDDEN_MASK_PARK_AFTER_MS = 2000;
 export interface CroppedLayerPixels {
   left: number;
@@ -1231,6 +1234,7 @@ export class LayerManager {
    * before-state): it stays sparse, the brush draws into its tiles, and it is never frozen to the CPU.
    */
   private magFilter: MagFilter = 'linear';
+  private dirtyGutters?: Set<GpuTile>;
   /** Whether the canvas is zoomed in far enough to show sharp pixels (see setPixelated) */
   public get pixelated() {
     return this.magFilter === 'nearest';
@@ -1258,13 +1262,14 @@ export class LayerManager {
    */
   public prepareView(scale: number) {
     if (this.isContextLost()) return;
+    const drawing = this.isActivelyDrawing(0);
+    if (this.magFilter !== 'nearest') this.flushTileGutters(drawing);
     this.refreshSparsePreviews();
     if (this.filterOverlayLayerId) this.setFilterUnderlayVisible(false);
     this.refreshSparseMaskSamples();
     this.refreshViewGroupSamples();
     if (this.updateAdjustmentScopes(false)) this.refreshViewGroupSamples(true);
     const now = performance.now();
-    const drawing = this.isActivelyDrawing(0);
     if (drawing && this.sandwichCache.isNavigationDraftActiveRaw()) {
       this.setNavigationDraftActive(false, false);
     }
@@ -1301,6 +1306,44 @@ export class LayerManager {
       }
     }
     this.syncStackCache(useMips, fastMip);
+  }
+
+  private flushTileGutters(drawing: boolean) {
+    const dirty = this.dirtyGutters;
+    if (!dirty?.size) return;
+    const writes: GutterWrite[] = [];
+    const updated = new Set<LayerItem>();
+    const processed: GpuTile[] = [];
+    const budget = drawing ? GUTTER_TILES_PER_DRAW_FRAME : GUTTER_TILES_PER_FRAME;
+    for (const tile of dirty) {
+      if (processed.length >= budget) break;
+      processed.push(tile);
+      const { item, col, row } = tile;
+      const gpu = item.gpu;
+      if (item.destroyed || item.rt || !gpu || gpu.get(keyOf(col, row)) !== tile) continue;
+      const plan = planTileGutters(tile, this.cols, this.rows, GUTTER, (c, r) => {
+        const key = keyOf(c, r);
+        return gpu.get(key) ?? (item.coldTiles.has(key) ? 'cold' : undefined);
+      });
+      // Canvas-edge gutters keep their existing clamp. Cold neighbors requeue the region
+      // when uploaded or removed, so waiting on CPU/disk tiles doesn't keep the render loop awake.
+      for (const direction of plan) {
+        if (direction.kind === 'copy' || direction.kind === 'clear') {
+          writes.push(...direction.writes);
+          updated.add(item);
+        }
+      }
+    }
+    if (writes.length) {
+      this.atlas.syncGutters(writes);
+      for (const item of updated) {
+        item.stackRevision++;
+        const maskSample = this.sparseMaskSamples.get(item);
+        if (maskSample) maskSample.version = -1;
+      }
+    }
+    for (const tile of processed) dirty.delete(tile);
+    if (dirty.size) this.onStageChange?.();
   }
 
   private ensureViewMips(items: readonly LayerItem[], fastMip: boolean): boolean {
@@ -1965,7 +2008,7 @@ export class LayerManager {
     const { w, h } = this.tileSize(col, row);
     const tile = this.addTile(item, col, row, cpu.w < w || cpu.h < h);
     if (!tile) return undefined;
-    this.atlas.writePixels(tile.slot, raw, 0, 0, cpu.w, cpu.h, w, h);
+    this.writeTilePixels(tile, raw, 0, 0, cpu.w, cpu.h);
     if (cpu.w === w && cpu.h === h) item.cleanCache.set(key, cpu);
     item.stackRevision++;
     this.lruReheatHits++;
@@ -1974,6 +2017,10 @@ export class LayerManager {
 
   private removeColdTile(item: LayerItem, key: string, col: number, row: number, cpu: CpuTile) {
     item.coldTiles.delete(key);
+    if (!item.gpu?.has(key)) {
+      this.markGutterNeighbors(item, col, row);
+      if (this.magFilter !== 'nearest' && this.dirtyGutters?.size) this.onStageChange?.();
+    }
     if (!item.coldTiles.size) {
       this.dropSparsePreview(item);
       return;
@@ -2083,22 +2130,42 @@ export class LayerManager {
     sprite.label = TILE_LABEL;
     sprite.cullable = true;
     sprite.visible = this.cullSuspended > 0 || !this.viewBounds || this.isTileInView(col, row);
-    return { col, row, slot: s, sprite, w, h, lastSeenMs: performance.now() };
+    return { item, col, row, slot: s, sprite, w, h, lastSeenMs: performance.now() };
   }
 
-  private freeTile(t: GpuTile) {
+  private markGutterNeighbors(item: LayerItem, col: number, row: number, tile?: GpuTile) {
+    if (item === this.preview || item.rt || item.destroyed) return;
+    const gpu = item.gpu;
+    if (!tile && !gpu?.size) return;
+    const dirty = this.dirtyGutters ??= new Set<GpuTile>();
+    // Thaw can write new tiles before publishing their GPU map.
+    if (tile) dirty.add(tile);
+    if (gpu) forEachGutterTile(col, row, this.cols, this.rows, (c, r) => {
+      const neighbor = gpu.get(keyOf(c, r));
+      if (neighbor) dirty.add(neighbor);
+    });
+  }
+
+  private writeTilePixels(tile: GpuTile, pixels: Uint8Array | null, x: number, y: number, w: number, h: number) {
+    this.atlas.writePixels(tile.slot, pixels, x, y, w, h, tile.w, tile.h);
+    this.markGutterNeighbors(tile.item, tile.col, tile.row, tile);
+  }
+
+  private freeTile(t: GpuTile, refreshNeighbors = true) {
     this.tileStructureVersion++;
     this.flushPendingReads();
     t.sprite.texture.destroy(false);
     t.sprite.destroy();
     this.atlas.free(t.slot);
+    if (refreshNeighbors) this.markGutterNeighbors(t.item, t.col, t.row);
+    this.dirtyGutters?.delete(t);
   }
 
   /** A new, transparent tile in a warm layer, shown below any previews in its display */
   private addTile(item: LayerItem, col: number, row: number, clear = true): GpuTile | undefined {
     const t = this.makeTile(item, col, row);
     if (!t) return undefined;
-    if (clear) this.atlas.writePixels(t.slot, null, 0, 0, t.w, t.h, t.w, t.h);
+    if (clear) this.writeTilePixels(t, null, 0, 0, t.w, t.h);
     item.gpu!.set(keyOf(col, row), t);
     item.display.addChildAt(t.sprite, 0);
     return t;
@@ -2185,7 +2252,7 @@ export class LayerManager {
     const gpu = item.gpu ?? (item.gpu = new Map());
     for (const [key, s] of bak) {
       item.cleanCache.delete(key);
-      const t = gpu.get(key);
+      let t = gpu.get(key);
       if (!s) {
         if (t) {
           this.freeTile(t);
@@ -2193,7 +2260,10 @@ export class LayerManager {
         }
         const clean = bakClean?.get(key);
         if (clean) item.coldTiles.set(key, clean);
-        else item.coldTiles.delete(key);
+        else if (item.coldTiles.delete(key) && !t) {
+          const [col, row] = key.split('_').map(Number);
+          this.markGutterNeighbors(item, col, row);
+        }
         continue;
       }
       item.coldTiles.delete(key);
@@ -2204,11 +2274,12 @@ export class LayerManager {
         t.sprite.texture = this.atlas.view(s, t.w, t.h);
       } else {
         const [col, row] = key.split('_').map(Number);
-        const nt = this.makeTile(item, col, row, s);
-        if (!nt) return;
-        gpu.set(key, nt);
-        item.display.addChildAt(nt.sprite, 0);
+        t = this.makeTile(item, col, row, s);
+        if (!t) return;
+        gpu.set(key, t);
+        item.display.addChildAt(t.sprite, 0);
       }
+      this.markGutterNeighbors(item, t.col, t.row, t);
       const clean = bakClean?.get(key);
       if (clean) item.cleanCache.set(key, clean);
     }
@@ -2324,6 +2395,7 @@ export class LayerManager {
         t.lastSeenMs = performance.now();
         item.cleanCache.delete(key);
         this.atlas.draw(t.slot, container, tx, ty);
+        this.markGutterNeighbors(item, col, row, t);
         if (ink) this.drawStrokeInk(ink, container, col, row);
         if (!this.allowFullCanvasTextures && item !== this.preview && !this.hasTileBudget()) {
           if (!this.evictingOffscreen) this.evictOffscreenGpuTiles(16);
@@ -2811,7 +2883,7 @@ export class LayerManager {
         }
         item.cleanCache.delete(key);
         t.lastSeenMs = performance.now();
-        this.atlas.writePixels(t.slot, sub, ix0 - tx, iy0 - ty, sw, sh, t.w, t.h);
+        this.writeTilePixels(t, sub, ix0 - tx, iy0 - ty, sw, sh);
         if (!this.allowFullCanvasTextures && item !== this.preview && !this.hasTileBudget()) {
           if (!this.evictingOffscreen) this.evictOffscreenGpuTiles(16);
           if (!this.hasTileBudget() && !this.isTileInView(col, row)) {
@@ -2891,7 +2963,7 @@ export class LayerManager {
   }
 
   private dropGpuTiles(item: LayerItem) {
-    for (const t of item.gpu?.values() ?? []) this.freeTile(t);
+    for (const t of item.gpu?.values() ?? []) this.freeTile(t, false);
     item.gpu = null;
     item.cleanCache.clear();
     this.dropBackups(item);
@@ -3015,7 +3087,7 @@ export class LayerManager {
       const tile = this.makeTile(item, col, row);
       if (!tile) return;
       tile.lastSeenMs = now;
-      this.atlas.writePixels(tile.slot, raw, 0, 0, t.w, t.h, tile.w, tile.h);
+      this.writeTilePixels(tile, raw, 0, 0, t.w, t.h);
       gpu.set(key, tile);
       item.cleanCache.set(key, t);
     });
@@ -3053,7 +3125,7 @@ export class LayerManager {
       const tile = this.makeTile(item, col, row);
       if (!tile) return;
       tile.lastSeenMs = now;
-      this.atlas.writePixels(tile.slot, raw, 0, 0, t.w, t.h, tile.w, tile.h);
+      this.writeTilePixels(tile, raw, 0, 0, t.w, t.h);
       gpu.set(key, tile);
       item.cleanCache.set(key, t);
     }
@@ -3293,10 +3365,12 @@ export class LayerManager {
         item.cleanCache.delete(key);
 
         if (isEmpty(finalRaw)) {
-          item.coldTiles.delete(key);
+          const wasCold = item.coldTiles.delete(key);
           if (tile) {
             this.freeTile(tile);
             item.gpu.delete(key);
+          } else if (wasCold) {
+            this.markGutterNeighbors(item, t.col, t.row);
           }
           continue;
         }
@@ -3331,9 +3405,9 @@ export class LayerManager {
         if (!tile) tile = this.addTile(item, t.col, t.row, false);
         if (!tile) return;
         if (created && (t.width < tile.w || t.height < tile.h)) {
-          this.atlas.writePixels(tile.slot, null, 0, 0, tile.w, tile.h, tile.w, tile.h);
+          this.writeTilePixels(tile, null, 0, 0, tile.w, tile.h);
         }
-        this.atlas.writePixels(tile.slot, finalRaw, 0, 0, t.width, t.height, tile.w, tile.h);
+        this.writeTilePixels(tile, finalRaw, 0, 0, t.width, t.height);
         if (!common && !activeBak && t.compression === 'lz4' && t.width === tile.w && t.height === tile.h) {
           item.cleanCache.set(key, {
             data: normalizeTileBytes(t.data).slice(),
@@ -3671,7 +3745,7 @@ export class LayerManager {
     if (this.jobTimer) clearTimeout(this.jobTimer);
     this.jobTimer = null;
     if (job?.kind === 'park' && !this.isContextLost()) {
-      for (const t of job.tiles.values()) this.freeTile(t);
+      for (const t of job.tiles.values()) this.freeTile(t, false);
     }
   }
 
@@ -3689,6 +3763,12 @@ export class LayerManager {
     item.gpu = job.tiles;
     item.cpu = null;
     this.rebuildDisplay(item);
+    // The row-by-row atlas writes are private until the resident texture is replaced.
+    if (job.tiles.size) {
+      const dirty = this.dirtyGutters ??= new Set<GpuTile>();
+      for (const tile of job.tiles.values()) dirty.add(tile);
+      if (this.magFilter !== 'nearest') this.onStageChange?.();
+    }
   }
 
   /** Resident → warm, a tile row per step: read back asynchronously via PBO and pack into atlas slots */
@@ -6010,7 +6090,10 @@ export class LayerManager {
       stopBackgroundWork: () => this.stopBackgroundWork(),
       releaseStackCache: () => this.releaseStackCache(),
       onMipsLost: () => this.mips.handleContextLost(),
-      onAtlasLost: () => this.atlas.handleContextLost(),
+      onAtlasLost: () => {
+        this.dirtyGutters?.clear();
+        this.atlas.handleContextLost();
+      },
     });
   }
 

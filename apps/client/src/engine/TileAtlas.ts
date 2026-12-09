@@ -1,12 +1,12 @@
 import { BufferImageSource, Container, Matrix, Rectangle, type Renderer, RenderTexture, Sprite, Texture } from 'pixi.js';
 import { DEFAULT_TILE_SIZE } from '@atelier/shared';
 import type { MipmapView } from './MipmapView';
+import type { GutterRect, GutterWrite } from './layerManager/gutterPlan';
 
 const TS = DEFAULT_TILE_SIZE;
 /**
- * A slot is the 256 px tile plus a 4 px gutter all round, copies of the tile's edge (or what a
- * stroke leaves just outside it): sampling at a tile's edge reads its own pixels, never a
- * neighbouring slot — bilinear at 1:1, and the page's mip levels when zoomed out (see below).
+ * A slot is the 256 px tile plus a 4 px gutter all round. Writes initialize the gutter and
+ * LayerManager synchronizes it with adjacent canvas tiles before bilinear or mip sampling.
  */
 export const GUTTER = 4;
 export const PITCH = TS + 2 * GUTTER;
@@ -38,6 +38,11 @@ interface Page {
   used: number;
 }
 
+interface GutterBlit {
+  dst: GutterRect;
+  from: { texture: RenderTexture; rect: GutterRect } | null;
+}
+
 export type MagFilter = 'linear' | 'nearest';
 
 /** How a texture is sampled when shown larger than 1:1 ('nearest' = each canvas pixel a sharp square) */
@@ -67,6 +72,7 @@ export class TileAtlas {
   private zeroGutter: Texture | null = null;
   private zeroGutterBytes: Uint8Array | null = null;
   private scratch: RenderTexture | null = null;
+  private gutterScratch: RenderTexture | null = null;
   private padded: Uint8Array | null = null;
   private padded32: Uint32Array | null = null;
   private paddedSource: BufferImageSource | null = null;
@@ -254,6 +260,88 @@ export class TileAtlas {
     target.destroy(false);
     holder.destroy({ children: true });
     for (const v of views) v.destroy(false);
+  }
+
+  /** Replaces gutters with neighbor texels or transparent pixels, one render per destination page. */
+  syncGutters(writes: readonly GutterWrite[]) {
+    if (!writes.length || this.isContextLost()) return;
+    const pages = new Map<number, GutterWrite[]>();
+    const samePage: GutterWrite[] = [];
+    for (const write of writes) {
+      const page = write.target.page;
+      const group = pages.get(page);
+      if (group) group.push(write);
+      else pages.set(page, [write]);
+      if (write.source?.slot.page === page) samePage.push(write);
+    }
+
+    // WebGL disallows sampling an attached texture even if its source and destination rects
+    // do not overlap. Stage all same-page strips together before writing to any atlas page.
+    const staged = new Map<GutterWrite, GutterRect>();
+    if (samePage.length) {
+      const width = TS * 2;
+      const blits: GutterBlit[] = [];
+      let x = 0;
+      let y = 0;
+      let shelfHeight = 0;
+      samePage.sort((a, b) => b.rect.height - a.rect.height);
+      for (const write of samePage) {
+        const { slot, rect } = write.source!;
+        if (x + rect.width > width) {
+          x = 0;
+          y += shelfHeight;
+          shelfHeight = 0;
+        }
+        const dst = { x, y, width: rect.width, height: rect.height };
+        blits.push({ dst, from: { texture: this.texture(slot), rect } });
+        staged.set(write, dst);
+        x += rect.width;
+        shelfHeight = Math.max(shelfHeight, rect.height);
+      }
+      const height = Math.ceil((y + shelfHeight) / 64) * 64;
+      const scratch = this.gutterScratch ??= RenderTexture.create({ width, height, resolution: 1 });
+      if (scratch.height < height) scratch.resize(width, height);
+      this.renderGutterBlits(scratch, blits);
+    }
+
+    for (const group of pages.values()) {
+      const target = this.texture(group[0].target);
+      const blits = group.map((write): GutterBlit => {
+        const { rect: dst, source } = write;
+        const stagedRect = staged.get(write);
+        if (stagedRect) return { dst, from: { texture: this.gutterScratch!, rect: stagedRect } };
+        return { dst, from: source ? { texture: this.texture(source.slot), rect: source.rect } : null };
+      });
+      this.renderGutterBlits(target, blits);
+      this.mips?.markDirty(target.source);
+    }
+  }
+
+  private renderGutterBlits(target: RenderTexture, blits: readonly GutterBlit[]) {
+    const holder = new Container();
+    const views: Texture[] = [];
+    try {
+      for (const { dst, from } of blits) {
+        let texture: Texture;
+        if (from) {
+          const { x, y, width, height } = from.rect;
+          texture = new Texture({ source: from.texture.source, frame: new Rectangle(x, y, width, height) });
+          views.push(texture);
+        } else {
+          texture = this.zeroTexture();
+        }
+        const sprite = new Sprite(texture);
+        sprite.position.set(dst.x, dst.y);
+        sprite.width = dst.width;
+        sprite.height = dst.height;
+        sprite.blendMode = 'none';
+        holder.addChild(sprite);
+      }
+      this.renderer.render({ container: holder, target, clear: false });
+    } finally {
+      holder.destroy({ children: true });
+      for (const view of views) view.destroy(false);
+    }
   }
 
   /** write() for premultiplied RGBA bytes; null clears to transparent */
@@ -446,6 +534,7 @@ export class TileAtlas {
       this.zeroGutter?.destroy(true);
       this.paddedTex?.destroy(true);
       this.scratch?.destroy(true);
+      this.gutterScratch?.destroy(true);
     }
     try { this.uploadHolder?.destroy({ children: true }); } catch {}
     this.pages = [];
@@ -460,5 +549,6 @@ export class TileAtlas {
     this.uploadSprite = null;
     this.uploadHolder = null;
     this.scratch = null;
+    this.gutterScratch = null;
   }
 }
