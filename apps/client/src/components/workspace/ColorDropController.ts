@@ -54,7 +54,7 @@ export interface ColorDropHost {
   isOverCanvas(clientX: number, clientY: number): boolean;
   /** Live preview of the region a fill at this point and tolerance would cover (local only). */
   preview(clientX: number, clientY: number, tolerance: number, color: string): void;
-  clearPreview(): void;
+  clearPreview(committing?: boolean): void;
   /** Fill for real: one undo step, synced to the room. */
   commit(clientX: number, clientY: number, tolerance: number, color: string): void;
 }
@@ -106,7 +106,7 @@ export class ColorDropController {
   private fillSeq = 0;
   getPendingFills = (): readonly ColorDropPendingFill[] => this.fills;
 
-  /** Marks a fill as being worked out at this point; call the returned function once its area is known */
+  /** Shows a ripple while a fill or preview is being prepared, until its first frame or cancellation. */
   beginFill(x: number, y: number, color: string): () => void {
     const id = ++this.fillSeq;
     this.fills = [...this.fills, { id, x, y, color }];
@@ -158,6 +158,7 @@ export class ColorDropController {
 
   /** Press on the color ball. `initialPercent` usually mirrors the bucket tolerance. */
   arm(pointerId: number, clientX: number, clientY: number, color: string, initialPercent: number): void {
+    if (this.state.phase === 'threshold') this.host.clearPreview();
     this.reset();
     this.startX = clientX;
     this.startY = clientY;
@@ -204,7 +205,7 @@ export class ColorDropController {
     const now = this.state;
     const tolerance = percentToTolerance(now.thresholdPercent);
     const commit = now.phase === 'threshold' || now.overCanvas;
-    this.host.clearPreview();
+    this.host.clearPreview(commit);
     if (commit) this.host.commit(now.dropX, now.dropY, tolerance, now.color);
     this.reset();
     return commit ? 'committed' : 'canceled';

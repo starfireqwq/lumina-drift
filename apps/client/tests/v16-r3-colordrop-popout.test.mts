@@ -116,8 +116,8 @@ test('ColorDrop from a panel window, gap fill wiring, spread and settings', () =
   assert.match(ws, /colorDrop\.beginFill\(x, y, color\)/);
   const fill = read('../src/components/workspace/tools/useFillTools.ts');
   assert.match(fill, /spreadHandle = startFillSpread\(/);
-  assert.match(fill, /const result = await fillBody\(\);\s*if \(spreadHandle && result\) \{\s*const handle = spreadHandle;\s*spreadHandle = null;\s*handle\.bindCommittedVersion\(activeItem\.version\);\s*void handle\.finished\.then\(\(\) => requestAnimationFrame\(handle\.cleanup\)\);\s*\}\s*return result;/,
-    'the fill result reaches the Undo commit while the spread schedules its own cleanup');
+  assert.match(fill, /const result = await fillBody\(\);\s*if \(spreadHandle && result\) \{\s*spreadHandle\.bindCommittedVersion\(activeItem\.version\);\s*spreadHandle = null;\s*\}\s*return result;[\s\S]*?spreadHandle\?\.cleanup\(\);/,
+    'the fill result reaches the Undo commit; the spread hands off to the written pixels itself and is cleaned up if the fill fails');
   assert.match(fill, /parent\.addChildAt\(spread, parent\.getChildIndex\(layerDisplay\) \+ 1\)/);
   assert.match(fill, /sprite\.mask = reveal;/, 'the spread is clipped to the fill area');
   assert.match(fill, /glow\.mask = ring;/);

@@ -2036,9 +2036,11 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     preview: (x, y, tolerance, color) => {
       const deps = colorDropDepsRef.current;
       const layer = activeLayerRef.current;
-      if (layer && deps.canEditPixels(layer)) deps.fill.previewBucketFill(x, y, layer, { color, tolerance, ...colorDropFillOptions(layer.id) });
+      if (layer && deps.canEditPixels(layer)) deps.fill.previewBucketFill(x, y, layer, {
+        color, tolerance, ...colorDropFillOptions(layer.id), onWorking: () => colorDrop.beginFill(x, y, color),
+      });
     },
-    clearPreview: () => colorDropDepsRef.current.fill.clearBucketPreview(),
+    clearPreview: (committing) => colorDropDepsRef.current.fill.clearBucketPreview(committing),
     commit: (x, y, tolerance, color) => {
       const deps = colorDropDepsRef.current;
       const layer = activeLayerRef.current;

@@ -4131,6 +4131,11 @@ export class LayerManager {
     return this.layersMap.get(layerId);
   }
 
+  /** Effective model visibility, including ancestor groups, independent of render caches. */
+  public isLayerShown(layerId: string): boolean {
+    return this.layersMap.get(layerId)?.shown === true;
+  }
+
   public getLayers(): PixiLayerItem[] {
     return Array.from(this.layersMap.values());
   }
