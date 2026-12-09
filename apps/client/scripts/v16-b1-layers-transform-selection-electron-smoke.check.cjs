@@ -250,7 +250,7 @@ async function dragCanvas(page, from, to, steps = 12) {
 }
 
 async function verifyBatchHighlight(page) {
-  const addRaster = page.getByRole('button', { name: 'New Raster Layer', exact: true });
+  const addRaster = page.getByTestId('layer-add-raster');
   await addRaster.click();
   await addRaster.click();
   await waitFor(page, async () => ({ ok: (await layerRows(page).count()) >= 3 }), 8000, 'three layers');

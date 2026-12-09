@@ -174,7 +174,7 @@ async function noHorizontalClip(page, selector, label) {
 // ---------------------------------------------------------------- 3.1 layer search & filters
 
 async function verifyLayerSearch(page) {
-  const addRaster = page.getByRole('button', { name: 'New Raster Layer', exact: true });
+  const addRaster = page.getByTestId('layer-add-raster');
   const addVector = page.getByRole('button', { name: 'New Vector Layer', exact: true });
   await renameActive(page, 'Background paper');
   await addRaster.click();

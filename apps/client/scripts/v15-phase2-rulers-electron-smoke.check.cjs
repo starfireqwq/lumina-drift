@@ -296,7 +296,7 @@ async function verifySolo(page) {
     return el?.getAttribute('data-ruler-scope') === 'target_layer';
   }, firstLayerId);
 
-  await page.getByRole('button', { name: 'New Raster Layer', exact: true }).click();
+  await page.getByTestId('layer-add-raster').click();
   await page.waitForFunction((firstId) => {
     const active = document.querySelector('[data-layer-id][aria-selected="true"]');
     return active && active.getAttribute('data-layer-id') !== firstId;

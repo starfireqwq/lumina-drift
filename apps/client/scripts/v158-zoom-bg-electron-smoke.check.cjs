@@ -124,7 +124,7 @@ async function main() {
     await sleep(400);
 
     // Add 9 extra layers (total 10 layers) and select middle layer #5 to engage SandwichCacheController
-    const addLayerBtn = page.getByRole('button', { name: 'New Raster Layer', exact: true });
+    const addLayerBtn = page.getByTestId('layer-add-raster');
     for (let i = 0; i < 9; i++) {
       await addLayerBtn.click();
       await sleep(70);

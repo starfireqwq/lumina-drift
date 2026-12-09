@@ -136,7 +136,7 @@ async function main() {
     markEntered();
     await sleep(300);
 
-    const addLayerBtn = page.getByRole('button', { name: 'New Raster Layer', exact: true });
+    const addLayerBtn = page.getByTestId('layer-add-raster');
     for (let i = 0; i < 9; i++) {
       await addLayerBtn.click();
       await sleep(50);

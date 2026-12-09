@@ -617,7 +617,7 @@ async function runSoloVerification(tempRoot, apps) {
   await page.getByRole('button', { name: 'New Layer Folder', exact: true }).click();
   const groupId = await page.locator('[data-layer-id][aria-selected="true"][data-is-group="true"]')
     .getAttribute('data-layer-id', { timeout: checkTimeout });
-  await page.getByRole('button', { name: 'New Raster Layer', exact: true }).click();
+  await page.getByTestId('layer-add-raster').click();
   const groupRasterId = await page.locator('[data-layer-id][aria-selected="true"][data-is-group="false"]')
     .getAttribute('data-layer-id', { timeout: checkTimeout });
   const blueRect = { x: 500, y: 380, w: 180, h: 160 };

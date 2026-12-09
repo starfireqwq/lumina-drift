@@ -640,7 +640,7 @@ async function runSoloVerification(tempRoot, apps) {
   const layerB = first.find((layer) => layer.layerType === 'raster' && !layer.isLocked);
   await row(page, layerB.id).click();
   await expectSelected(page, layerB.id);
-  await page.getByRole('button', { name: 'New Raster Layer', exact: true }).click();
+  await page.getByTestId('layer-add-raster').click();
   const layerA = await expectAddedLayer(page, first, layerB.id, { layerType: 'raster' }, 'Adding a second solo raster');
   const blockA = { x: 130, y: 130, w: 64, h: 48 };
   const blockB = { x: 350, y: 360, w: 64, h: 48 };

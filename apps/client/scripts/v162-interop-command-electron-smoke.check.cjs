@@ -217,7 +217,7 @@ async function renameActive(page, name) {
 
 async function addRasterLayer(page) {
   const before = await layerIds(page);
-  await page.getByRole('button', { name: 'New Raster Layer', exact: true }).click();
+  await page.getByTestId('layer-add-raster').click();
   await page.waitForFunction((ids) => {
     const active = document.querySelector('[role="listbox"] [data-layer-id][aria-selected="true"]');
     return active && !ids.includes(active.getAttribute('data-layer-id'));
