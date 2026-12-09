@@ -100,6 +100,7 @@ import { useSocket } from '../context/SocketContext';
 import { useI18n } from '../context/I18nContext';
 import { CanvasViewport, ViewportState } from '../engine/Viewport';
 import { LayerManager, type CroppedLayerPixels, type LayerContextRecoverySnapshot, type TileConcurrencyContext } from '../engine/LayerManager';
+import { shouldPixelate } from '../engine/viewMagnification';
 import { buildTiledFilterPatch, filterUsesLocalPixels, readFilterMask, scaleFilterJob } from '../engine/tiledLayerFilter';
 import { compressTiles, decodeTiles, warmUpCommitWorkers } from '../engine/commitWorkers';
 import { commitInOrder, diffTilesAsync, tilesAsync, whenToolCommitsDone } from './workspace/tools/asyncTiles';
@@ -2768,7 +2769,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       layerManager.setNavigationDraftEnabled(getPerformanceSettings().navigationDraftPreview);
       prepareLayerView = () => {
         const deviceScale = viewport.getState().zoom * app.renderer.resolution;
-        layerManager.setPixelated(deviceScale >= 1 - 1e-6, false);
+        layerManager.setPixelated(shouldPixelate(deviceScale), false);
         layerManager.prepareView(deviceScale);
         layerManager.refreshWrapAroundView();
       };
