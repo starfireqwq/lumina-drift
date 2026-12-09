@@ -172,17 +172,26 @@ export class CanvasViewport {
   public zoomAt(clientX: number, clientY: number, factor: number) {
     const oldZoom = this.state.zoom;
     const minZoom = Math.min(MIN_ZOOM, oldZoom);
-    let newZoom = Math.max(minZoom, Math.min(MAX_ZOOM, oldZoom * factor));
+    const targetZoom = Math.max(minZoom, Math.min(MAX_ZOOM, oldZoom * factor));
+    this.applyZoomAt(clientX, clientY, this.snapWheelTarget(oldZoom, targetZoom));
+  }
+
+  public zoomToAt(clientX: number, clientY: number, zoom: number) {
+    const minZoom = Math.min(MIN_ZOOM, this.state.zoom);
+    this.applyZoomAt(clientX, clientY, Math.max(minZoom, Math.min(MAX_ZOOM, zoom)));
+  }
+
+  public snapWheelTarget(startZoom: number, targetZoom: number): number {
     const oneToOne = this.getActualSizeZoom();
     // Magnetically snap to exact physical 100% when wheel-zooming into its ±3.5% neighborhood
     // so users never get stuck at 98.7% with fractional resampling blur.
     if (
-      Math.abs(oldZoom - oneToOne) / oneToOne > 0.001 &&
-      Math.abs(newZoom - oneToOne) / oneToOne <= 0.035
+      Math.abs(startZoom - oneToOne) / oneToOne > 0.001 &&
+      Math.abs(targetZoom - oneToOne) / oneToOne <= 0.035
     ) {
-      newZoom = oneToOne;
+      return oneToOne;
     }
-    this.applyZoomAt(clientX, clientY, newZoom);
+    return targetZoom;
   }
 
   public setZoomPercentAt(clientX: number, clientY: number, percent: number) {

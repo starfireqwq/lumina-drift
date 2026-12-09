@@ -172,6 +172,8 @@ import { CanvasMirrorViewPanel } from './CanvasMirrorViewPanel';
 import { HistoryPanel } from './HistoryPanel';
 import { runHistoryJump, type HistoryJumpPlan } from './workspace/historyTimeline';
 import { computeWheelRotationRadians, getWheelRotationSettings } from '../utils/navigatorMath';
+import { createSmoothZoomController, wheelZoomFactor } from '../utils/smoothWheelZoom';
+import { getMotionMode, getSystemPrefersReducedMotion, resolveEffectiveMotion } from '../theme/motion';
 import { UserListPanel } from './UserListPanel';
 import { ToolRail } from './workspace/ToolRail';
 import { BrushSideSliders, MobileBrushSliders } from './workspace/BrushSideSliders';
@@ -733,6 +735,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   const canvasMountRef = useRef<HTMLDivElement>(null);
   const pixiAppRef = useRef<Application | null>(null);
   const viewportRef = useRef<CanvasViewport | null>(null);
+  const wheelZoomRef = useRef<ReturnType<typeof createSmoothZoomController> | null>(null);
   const layerManagerRef = useRef<LayerManager | null>(null);
   const wrapAroundRef = useRef(wrapAroundEnabled);
   const toggleWrapAroundRef = useRef(onToggleWrapAround);
@@ -2458,6 +2461,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   };
 
   const fitViewport = (fit = true) => {
+    wheelZoomRef.current?.cancel();
     const rect = containerRef.current?.getBoundingClientRect();
     if (rect?.width && rect.height) viewportRef.current?.centerInView(rect.width, rect.height, fit);
   };
@@ -2585,6 +2589,18 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       }
     };
 
+    const wheelZoom = createSmoothZoomController({
+      getZoom: () => viewportRef.current?.getState().zoom ?? 1,
+      zoomTo: (x, y, zoom) => {
+        if (renderBlocked() || webglRecoveryCanvasIdRef.current === canvas.id || canvasBusyLock.isLocked()) return;
+        viewportRef.current?.zoomToAt(x, y, zoom);
+      },
+      snapTarget: (startZoom, targetZoom) => viewportRef.current?.snapWheelTarget(startZoom, targetZoom) ?? targetZoom,
+      now: () => performance.now(),
+      requestFrame: (callback) => requestAnimationFrame(callback),
+      cancelFrame: (id) => cancelAnimationFrame(id),
+    });
+    wheelZoomRef.current = wheelZoom;
     const handleWheel = (event: WheelEvent) => {
       event.preventDefault();
       if (renderBlocked() || webglRecoveryCanvasIdRef.current === canvas.id || canvasBusyLock.isLocked()) return;
@@ -2595,9 +2611,10 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         if (deltaRad) viewportRef.current?.rotateAt(event.clientX, event.clientY, deltaRad);
         return;
       }
-      if (!event.deltaY) return;
-      const factor = event.deltaY < 0 ? 1.12 : 1 / 1.12;
-      viewportRef.current?.zoomAt(event.clientX, event.clientY, factor);
+      const { deltaMode, deltaY, clientX, clientY } = event;
+      if (!deltaY || !viewportRef.current) return;
+      const reduceMotion = resolveEffectiveMotion(getMotionMode(), getSystemPrefersReducedMotion()) === 'off';
+      wheelZoom.zoomBy(clientX, clientY, wheelZoomFactor(deltaY, deltaMode), reduceMotion);
     };
     container.addEventListener('wheel', handleWheel, { passive: false });
 
@@ -3238,6 +3255,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       window.removeEventListener('resize', handleWindowResize);
       window.removeEventListener('scroll', invalidateContainerRect, true);
       container.removeEventListener('wheel', handleWheel);
+      wheelZoom.cancel();
+      wheelZoomRef.current = null;
       if (handleKeyDown) window.removeEventListener('keydown', handleKeyDown);
       if (handleKeyUp) window.removeEventListener('keyup', handleKeyUp);
       if (handleWindowBlur) window.removeEventListener('blur', handleWindowBlur);
@@ -8750,6 +8769,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                   return;
                 }
                 autoActionPointersRef.current.add(event.pointerId);
+                wheelZoomRef.current?.cancel();
                 handlePointerDown(event);
               }}
               onPointerMove={(event) => {
