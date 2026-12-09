@@ -124,7 +124,7 @@ contextBridge.exposeInMainWorld('atelierDesktop', {
   getPathForFile: async (file: File) => {
     // Only paths resolved by Electron from a user-provided File can reach this IPC.
     const filePath = webUtils.getPathForFile(file);
-    if (/\.ora$/i.test(filePath)) await ipcRenderer.invoke('lumina:bind-dropped-ora', filePath);
+    if (/\.(lumina|psd|ora)$/i.test(filePath)) await ipcRenderer.invoke('lumina:bind-dropped-project', filePath);
     return filePath;
   },
   exportFolder: {

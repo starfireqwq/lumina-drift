@@ -24,6 +24,7 @@ import { connectWinTab } from './winTab';
 import { PluginV3BridgeManager, type BridgeInvokeRequest } from './pluginV3Bridge';
 import { LocalMcpServer } from './mcpServer';
 import { AUTOSAVE_KEEP, autoSaveStem, nextAutoSaveName, parseAutoSaveName, planAutoSavePrune, sortAutoSaveVersions } from './autosaveVersions';
+import { addAuthorizedProjectPath, getAuthorizedProjectPathKey, normalizeProjectPathKey, parseAuthorizedProjectPaths } from './projectPathAuthorization';
 import path from 'node:path';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -50,19 +51,38 @@ let tunnelUrl: string | null = null;
 let tunnelStart: Promise<TunnelStartResult> | null = null;
 let pendingLuminaPath: string | null = null;
 const SERVER_PORT = 3000;
-const authorizedProjectPaths = new Set<string>();
+let authorizedProjectPaths = new Set<string>();
 
-function normalizeProjectPathKey(filePath: string): string {
-  const resolvedPath = path.resolve(filePath);
-  return process.platform === 'win32' ? resolvedPath.toLowerCase() : resolvedPath;
+function getProjectPathAuthorizationFile(): string {
+  return path.join(app.getPath('userData'), 'authorized-project-paths.json');
 }
 
 function registerAuthorizedProjectPath(filePath: string | null | undefined): void {
-  if (filePath) authorizedProjectPaths.add(normalizeProjectPathKey(filePath));
+  const updated = addAuthorizedProjectPath(authorizedProjectPaths, filePath);
+  if (!updated) return;
+  authorizedProjectPaths = updated;
+
+  let tmpPath: string | undefined;
+  try {
+    const targetPath = getProjectPathAuthorizationFile();
+    tmpPath = `${targetPath}.${process.pid}.${crypto.randomUUID()}.tmp`;
+    fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+    fs.writeFileSync(tmpPath, JSON.stringify([...updated]), { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+    fs.renameSync(tmpPath, targetPath);
+  } catch {
+    if (tmpPath) {
+      try {
+        fs.rmSync(tmpPath, { force: true });
+      } catch {
+        // Keep the in-memory authorization if persistence fails.
+      }
+    }
+  }
 }
 
 function isAuthorizedProjectPath(filePath: string | null | undefined): filePath is string {
-  return typeof filePath === 'string' && filePath.length > 0 && authorizedProjectPaths.has(normalizeProjectPathKey(filePath));
+  const key = getAuthorizedProjectPathKey(filePath);
+  return key !== undefined && authorizedProjectPaths.has(key);
 }
 
 function extractLuminaPathFromArgs(args: string[]): string | null {
@@ -76,7 +96,6 @@ function extractLuminaPathFromArgs(args: string[]): string | null {
 }
 
 pendingLuminaPath = extractLuminaPathFromArgs(process.argv.slice(1));
-registerAuthorizedProjectPath(pendingLuminaPath);
 
 /**
  * Atomically writes binary data to targetPath via a temporary `.tmp` file + fsync + rename.
@@ -952,8 +971,11 @@ ipcMain.handle('lumina:pick-save-path', (event, payload: {
   return pickProjectSavePath(payload.defaultName, resolveProjectSaveFormat(payload.preferredFormat), true);
 });
 
-ipcMain.handle('lumina:bind-dropped-ora', (event, filePath: string) => {
-  if (isAuthorizedMainSender(event) && typeof filePath === 'string' && path.isAbsolute(filePath) && /\.ora$/i.test(filePath)) {
+ipcMain.handle('lumina:bind-dropped-project', async (event, filePath: unknown) => {
+  if (!isAuthorizedMainSender(event) || typeof filePath !== 'string' || getAuthorizedProjectPathKey(filePath) === undefined) return;
+
+  const file = await fs.promises.stat(path.resolve(filePath)).catch(() => null);
+  if (file?.isFile()) {
     registerAuthorizedProjectPath(filePath);
   }
 });
@@ -1529,6 +1551,14 @@ ipcMain.handle(
 );
 
 app.whenReady().then(async () => {
+  if (gotSingleLock) {
+    try {
+      authorizedProjectPaths = parseAuthorizedProjectPaths(fs.readFileSync(getProjectPathAuthorizationFile(), 'utf8'));
+    } catch {
+      // The authorization list may not exist yet.
+    }
+    registerAuthorizedProjectPath(pendingLuminaPath);
+  }
   Menu.setApplicationMenu(null);
   createWindow();
 
