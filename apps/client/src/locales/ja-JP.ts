@@ -703,6 +703,10 @@ export const jaJP: Translations = {
     webglContextRestoringDesc: '表示位置とレイヤーの内容を復元しています。',
     webglContextRecoverFailed: 'キャンバスを復元できませんでした。',
     webglContextRetry: 'キャンバスを再起動',
+    webglContextRecoverHint: '端末のメモリまたはグラフィックスリソースが不足しています。他のタブやアプリを閉じて再試行してください。',
+    webglContextReloadPage: 'ページを再読み込み',
+    engineLoadFailed: 'キャンバスを読み込めませんでした。',
+    engineLoadRetry: 'キャンバスを再読み込み',
     quickShapeHint: 'ドラッグで調整・Shift で角度を固定・離して確定',
     quickShapeKinds: {
       line: '直線',

@@ -703,6 +703,10 @@ export const zhTW: Translations = {
     webglContextRestoringDesc: '正在還原視角和圖層內容。',
     webglContextRecoverFailed: '無法復原畫布。',
     webglContextRetry: '重新啟動畫布',
+    webglContextRecoverHint: '裝置的記憶體或圖形資源不足。請關閉其他分頁或 App 後再試。',
+    webglContextReloadPage: '重新整理頁面',
+    engineLoadFailed: '無法載入畫布。',
+    engineLoadRetry: '重新載入畫布',
     quickShapeHint: '拖曳調整・Shift 對齊角度・放開確認',
     quickShapeKinds: {
       line: '直線',

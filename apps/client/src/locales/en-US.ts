@@ -703,6 +703,10 @@ export const enUS: Translations = {
     webglContextRestoringDesc: 'Restoring your view and layer content.',
     webglContextRecoverFailed: 'Could not restore the canvas.',
     webglContextRetry: 'Restart canvas',
+    webglContextRecoverHint: 'Your device is low on memory or graphics resources. Close other tabs or apps and try again.',
+    webglContextReloadPage: 'Reload page',
+    engineLoadFailed: 'Could not load the canvas.',
+    engineLoadRetry: 'Reload canvas',
     quickShapeHint: 'Drag to adjust · Shift to snap angles · Release to confirm',
     quickShapeKinds: {
       line: 'Line',

@@ -802,6 +802,21 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   const recoveredSeqByLayerRef = useRef(new Map<string, number>());
   const pendingRecoveryOpsRef = useRef<OpBroadcastPacket[]>([]);
 
+  const retryWebglRecovery = useCallback(() => {
+    setWebglRecoveryState('restoring');
+    setEngineAttempt((attempt) => attempt + 1);
+  }, []);
+
+  useEffect(() => {
+    if (webglRecoveryState !== 'failed') return;
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') retryWebglRecovery();
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => document.removeEventListener('visibilitychange', handleVisibilityChange);
+  }, [webglRecoveryState, retryWebglRecovery]);
+
   // References to keep callbacks fresh and avoid stale closures
   const activeLayerRef = useRef(activeLayer);
   activeLayerRef.current = activeLayer;
@@ -9385,16 +9400,23 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                 {webglRecoveryState === 'failed' ? (
                   <>
                     <p className="font-semibold">{t.canvas.webglContextRecoverFailed}</p>
+                    <p className="max-w-sm text-neutral-300">{t.canvas.webglContextRecoverHint}</p>
                     <button
                       type="button"
                       className="rounded bg-indigo-600 px-3 py-1.5 text-white hover:bg-indigo-500"
-                      onClick={() => {
-                        setWebglRecoveryState('restoring');
-                        setEngineAttempt((attempt) => attempt + 1);
-                      }}
+                      onClick={retryWebglRecovery}
                     >
                       {t.canvas.webglContextRetry}
                     </button>
+                    {!isOffline && (
+                      <button
+                        type="button"
+                        className="rounded border border-neutral-500 bg-transparent px-3 py-1.5 text-neutral-100 hover:bg-white/10"
+                        onClick={() => window.location.reload()}
+                      >
+                        {t.canvas.webglContextReloadPage}
+                      </button>
+                    )}
                   </>
                 ) : (
                   <>
@@ -9411,9 +9433,10 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
             )}
             {engineError && (
               <div role="alert" className="absolute inset-0 z-30 flex flex-col items-center justify-center gap-3 bg-neutral-950 text-sm text-neutral-200">
-                <p>無法載入畫布。</p>
+                <p>{t.canvas.engineLoadFailed}</p>
+                <p className="max-w-sm px-6 text-center text-neutral-300">{t.canvas.webglContextRecoverHint}</p>
                 <button type="button" className="rounded bg-indigo-600 px-3 py-1.5 text-white hover:bg-indigo-500" onClick={() => setEngineAttempt((attempt) => attempt + 1)}>
-                  重新載入畫布
+                  {t.canvas.engineLoadRetry}
                 </button>
               </div>
             )}

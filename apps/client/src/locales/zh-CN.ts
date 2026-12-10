@@ -703,6 +703,10 @@ export const zhCN: Translations = {
     webglContextRestoringDesc: '正在还原视角和图层内容。',
     webglContextRecoverFailed: '无法恢复画布。',
     webglContextRetry: '重新启动画布',
+    webglContextRecoverHint: '设备内存或图形资源不足。请关闭其他标签页或应用后重试。',
+    webglContextReloadPage: '刷新页面',
+    engineLoadFailed: '无法加载画布。',
+    engineLoadRetry: '重新加载画布',
     quickShapeHint: '拖动调整・Shift 对齐角度・松开确认',
     quickShapeKinds: {
       line: '直线',

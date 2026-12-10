@@ -689,6 +689,10 @@ export interface Translations {
     webglContextRestoringDesc: string;
     webglContextRecoverFailed: string;
     webglContextRetry: string;
+    webglContextRecoverHint: string;
+    webglContextReloadPage: string;
+    engineLoadFailed: string;
+    engineLoadRetry: string;
     quickShapeHint: string;
     quickShapeKinds: Record<import('../engine/quickShape').QuickShapeKind, string>;
     resizeTitle: string;
