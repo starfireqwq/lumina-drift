@@ -462,7 +462,7 @@ async function verifyShadowAndImport(page, layerId, tempRoot) {
   await page.getByTestId('auto-actions-import-input').setInputFiles(importPath);
   const result = page.getByRole('dialog').filter({ hasText: 'Imported 1 actions and skipped 1 steps.' });
   await result.waitFor();
-  await result.getByRole('button', { name: 'Close', exact: true }).click();
+  await result.getByRole('button', { name: 'Close', exact: true }).filter({ hasText: 'Close' }).click();
   await result.waitFor({ state: 'hidden' });
   await actionRow(page, 'Imported Opacity').waitFor();
   assert.deepEqual(await storedActionSteps(page, 'Imported Opacity'), [
@@ -799,7 +799,7 @@ async function main() {
         const cleanupPath = path.resolve(tempRoot);
         assert.ok(path.dirname(cleanupPath) === tempDir && path.basename(cleanupPath).startsWith(prefix),
           'Unsafe smoke test cleanup path');
-        fs.rmSync(cleanupPath, { recursive: true, force: true, maxRetries: 3 });
+        try { fs.rmSync(cleanupPath, { recursive: true, force: true, maxRetries: 3 }); } catch (error) { console.warn('Could not remove the smoke temp folder:', error.message); }
       }
     }
   }
