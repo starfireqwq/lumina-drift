@@ -922,6 +922,8 @@ export interface Translations {
     };
     duplicate: string;
     mergeDown: string;
+    mergeSelected: string;
+    mergeGroup: string;
     copyLayers: string;
     pasteLayers: string;
     loadSelection: string;
@@ -1002,7 +1004,6 @@ export interface Translations {
     batchMode: string;
     moveUp: string;
     moveDown: string;
-    mergeOneAtATime: string;
     menuAria: string;
     renameHint: string;
     public: string;
@@ -1025,7 +1026,10 @@ export interface Translations {
     declineFolderAccess: string;
     revokeFolderAccess: string;
     folderAccessFailed: string;
-    mergeBlockGroup: string;
+    mergeBlockMask: string;
+    mergeBlockRasterize: string;
+    mergeBlockAppearance: string;
+    mergeFailed: string;
     mergeBlockAdjustment: string;
     mergeBlockNoBelow: string;
     mergeBlockBelowGroup: string;

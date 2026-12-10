@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ComponentProps, type Dispatch, type RefObject, type SetStateAction } from 'react';
 import { filterTopLevelSelectedLayers, type AdjustmentKind, type CanvasModel, type LayerModel } from '@atelier/shared';
+import { planLayerMerge } from './layerMergePlan';
 import type { BatchLayerTarget } from '../../engine/batchAutoActionRunner';
 import type { LayerManager } from '../../engine/LayerManager';
 import { canP2PDeleteLayer, canP2PUpdateLayer, resolveP2PLayerAcl } from '../../engine/p2p/p2pLayerAcl';
@@ -113,7 +114,7 @@ interface CommandPaletteBridgeDeps extends Pick<ComponentProps<typeof CanvasWork
     undo: () => void;
     redo: () => void;
     duplicateLayers: (layerIds: string[]) => void;
-    mergeDown: (layerId: string) => void;
+    mergeLayers: (layerIds: string[]) => void;
     deleteLayer: (layerId: string) => void;
     selection: { invert: () => void; copyMerged: () => void };
     clearSelection: () => void;
@@ -207,7 +208,11 @@ export function useCommandPaletteBridge(deps: CommandPaletteBridgeDeps) {
       },
       getAvailability: () => {
         const layer = activeLayerRef.current;
-        const below = layer && getMergeBelow(layer);
+        const mergePlan = planLayerMerge(layersRef.current, paletteLayerIds(),
+          (target) => canManageLayer(target) && (!paletteP2PActor || target.ownerId === paletteP2PActor.userId),
+          () => true);
+        const mergeTarget = mergePlan.kind === 'down' ? mergePlan.target : null;
+        const below = mergeTarget && getMergeBelow(mergeTarget);
         const groupTargets = selectedLayerIdsRef.current.size
           ? filterTopLevelSelectedLayers(layersRef.current, selectedLayerIdsRef.current)
           : layer && layer.layerType !== 'mask' ? [layer] : [];
@@ -216,10 +221,10 @@ export function useCommandPaletteBridge(deps: CommandPaletteBridgeDeps) {
           canUndo: canUndoState,
           canRedo: canRedoState,
           canDuplicateLayer: Boolean(layer && layer.layerType !== 'mask' && onCreateLayer),
-          canMergeLayerDown: Boolean(layer && layer.layerType !== 'group' && layer.layerType !== 'mask'
-            && canUsePixelFilter && below && !isRedrawnLayer(below) && below.layerType !== 'group'
-            && below.layerType !== 'adjustment' && paletteCanDeleteLayer(layer) && canManageLayer(below)
-            && (!paletteP2PActor || canEditPixels(below))),
+          canMergeLayerDown: paletteCanEdit() && (mergePlan.kind === 'flatten' ? Boolean(onCreateLayer) :
+            Boolean(mergeTarget && below && !isRedrawnLayer(below) && below.layerType !== 'group'
+              && below.layerType !== 'adjustment' && paletteCanDeleteLayer(mergeTarget) && canManageLayer(below)
+              && (!paletteP2PActor || canEditPixels(below)))),
           canDeleteLayer: Boolean(layer && paletteCanDeleteLayer(layer)
             && (layer.layerType === 'mask' || layersRef.current.some((entry) => entry.id !== layer.id && entry.layerType !== 'mask'))),
           canRenameLayer: Boolean(layer && paletteCanUpdateLayer(layer, { name: layer.name })),
@@ -252,9 +257,9 @@ export function useCommandPaletteBridge(deps: CommandPaletteBridgeDeps) {
         const layer = activeLayerRef.current;
         if (layer && paletteCanEdit()) shortcutActionsRef.current.duplicateLayers([layer.id]);
       },
-      mergeLayerDown: () => paletteWithActiveLayer((layer) => {
-        if (paletteBridgeRef.current?.getAvailability().canMergeLayerDown) shortcutActionsRef.current.mergeDown(layer.id);
-      }),
+      mergeLayerDown: () => {
+        if (paletteBridgeRef.current?.getAvailability().canMergeLayerDown) shortcutActionsRef.current.mergeLayers(paletteLayerIds());
+      },
       deleteLayer: () => paletteWithActiveLayer((layer) => {
         if (paletteBridgeRef.current?.getAvailability().canDeleteLayer) shortcutActionsRef.current.deleteLayer(layer.id);
       }),

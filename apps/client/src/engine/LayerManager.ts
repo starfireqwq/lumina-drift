@@ -35,6 +35,7 @@ import { AdjustmentFilter } from './adjustmentFilter';
 import { LayerColorFilter } from './layerColorFilter';
 import { LayerEffectsFilter } from './layerEffectsFilter';
 import { LayerHierarchy } from './layerHierarchy';
+import { solveLayerMergePixels, type LayerMergePlan } from '../components/workspace/layerMergePlan';
 import { canvasCompositeOp } from './layerComposite';
 import {
   adjustmentScopeIsFresh,
@@ -4916,11 +4917,12 @@ export class LayerManager {
     };
   }
 
-  private renderCompositeChunk(target: RenderTexture, rect: Rect, includeBackground: boolean, groupId?: string, refreshGroups = true) {
+  private renderCompositeChunk(target: RenderTexture, rect: Rect, includeBackground: boolean, groupId?: string, refreshGroups = true,
+    draw?: (render: () => void) => void) {
     // Screen-space effects need adjoining pixels when a full-resolution read crosses chunk edges.
     const effects = (model: LayerModel) => computeLayerEffectsPadding(this.layerEffectsPreviews.get(model.id) ?? model.meta?.effects);
     let padding = 0;
-    if (this.isolatedGroups.size && target.width === rect.w && target.height === rect.h) {
+    if ((draw || this.isolatedGroups.size) && target.width === rect.w && target.height === rect.h) {
       for (const layer of this.hierarchy.byId.values()) {
         let total = effects(layer);
         for (const ancestor of this.hierarchy.ancestors(layer)) total += effects(ancestor);
@@ -4932,7 +4934,7 @@ export class LayerManager {
       x: rect.x - padding, y: rect.y - padding, w: rect.w + 2 * padding, h: rect.h + 2 * padding,
     });
     if (expanded.w === rect.w && expanded.h === rect.h) {
-      this.renderCompositeRegion(target, rect, includeBackground, groupId, refreshGroups);
+      this.renderCompositeRegion(target, rect, includeBackground, groupId, refreshGroups, draw);
       return;
     }
     const padded = RenderTexture.create({ width: expanded.w, height: expanded.h, resolution: 1 });
@@ -4941,7 +4943,7 @@ export class LayerManager {
     holder.addChild(sprite);
     sprite.position.set(expanded.x - rect.x, expanded.y - rect.y);
     try {
-      this.renderCompositeRegion(padded, expanded, includeBackground, groupId, refreshGroups);
+      this.renderCompositeRegion(padded, expanded, includeBackground, groupId, refreshGroups, draw);
       this.renderer.render({ container: holder, target, clear: true, clearColor: [0, 0, 0, 0] });
     } finally {
       holder.destroy({ children: true });
@@ -4949,7 +4951,8 @@ export class LayerManager {
     }
   }
 
-  private renderCompositeRegion(target: RenderTexture, rect: Rect, includeBackground: boolean, groupId: string | undefined, refreshGroups: boolean) {
+  private renderCompositeRegion(target: RenderTexture, rect: Rect, includeBackground: boolean, groupId: string | undefined, refreshGroups: boolean,
+    draw?: (render: () => void) => void) {
     if (groupId && !this.isGroup(groupId)) {
       this.clearTexture(target);
       return;
@@ -5044,7 +5047,7 @@ export class LayerManager {
     };
     try {
       // Normal layers can stream over the same framebuffer without keeping every cold tile uploaded.
-      if (!groupId && !this.isolatedGroups.size && layers.every((item) => !item.adjust && !item.maskFilters?.size &&
+      if (!draw && !groupId && !this.isolatedGroups.size && layers.every((item) => !item.adjust && !item.maskFilters?.size &&
           !item.display.filters?.length && item.display.blendMode === 'normal')) {
         for (const item of layers) item.display.renderable = false;
         render(true);
@@ -5063,7 +5066,8 @@ export class LayerManager {
           }
         }
         if (refreshGroups) this.refreshGroupSamples(rect, target.width / rect.w, true, dependencies);
-        if (groupId) this.withGroupSource(groupId, () => render(true));
+        if (draw) draw(() => render(true));
+        else if (groupId) this.withGroupSource(groupId, () => render(true));
         else render(true);
       }
     } finally {
@@ -5074,6 +5078,123 @@ export class LayerManager {
         overlay!.visible = true;
         this.setFilterUnderlayVisible(false);
       }
+    }
+  }
+
+  public async readLayerMergeTiles(plan: Extract<LayerMergePlan, { kind: 'flatten' }>, allCoords: readonly TileCoord[]): Promise<TileData[] | null> {
+    const anchor = this.hierarchy.byId.get(plan.anchorId);
+    if (!anchor || (anchor.parentId ?? null) !== plan.parentId || this.isContextLost()) return null;
+    if ([...plan.removedIds].some((id) => !this.hierarchy.byId.has(id))) return null;
+    if (plan.parentId && resolveEffectiveLayerColor(plan.parentId, this.hierarchy.byId, this.localLayerColors).config) return null;
+    const ancestors = [...this.hierarchy.ancestors(anchor)];
+    let opacity = 1;
+    const scope = ancestors.find((ancestor) => this.isolatedGroups.has(ancestor.id));
+    for (const ancestor of ancestors) {
+      if (ancestor === scope) break;
+      // A pass-through mask would be applied a second time to the replacement raster.
+      if (this.activeMasks.has(ancestor.id)) return null;
+      opacity *= Math.max(0, Math.min(1, ancestor.opacity));
+    }
+
+    const ordered = [...this.hierarchy.descendants(scope?.id ?? null)];
+    const cutoff = ordered.indexOf(anchor) + 1 + [...this.hierarchy.descendants(anchor.id)].length;
+    const through = new Set(ordered.slice(0, cutoff).map(({ id }) => id));
+    const remaining = new Set([...through].filter((id) => !plan.removedIds.has(id)));
+    const outer = new Set(ancestors.map(({ id }) => id));
+    const withCut = (allowed: ReadonlySet<string>) => (render: () => void) => {
+      const hidden: Container[] = [];
+      const filters: Array<[Container, NonNullable<Container['filters']>]> = [];
+      const hide = (display: Container) => {
+        if (display.renderable) {
+          display.renderable = false;
+          hidden.push(display);
+        }
+      };
+      try {
+        for (const [id, item] of this.layersMap) {
+          if (!allowed.has(id) && item.model.layerType !== 'mask') hide(item.display);
+        }
+        for (const [id, { container }] of this.isolatedGroups) {
+          if (outer.has(id)) {
+            const previous = container.filters;
+            if (previous?.length) {
+              filters.push([container, previous]);
+              container.filters = null;
+            }
+          } else if (!allowed.has(id)) hide(container);
+        }
+        render();
+      } finally {
+        for (const display of hidden) display.renderable = true;
+        for (const [container, previous] of filters) container.filters = [...previous];
+      }
+    };
+    const originalCut = withCut(through);
+    const backdropCut = withCut(remaining);
+    const selectedCut = plan.normalRun ? withCut(plan.removedIds) : undefined;
+    const hasBackdrop = [...remaining].some((id) => this.layersMap.get(id)?.shown);
+    const usePaper = !scope && this.paperVisible && [...through].some((id) => this.hierarchy.byId.get(id)?.blendMode !== 'normal');
+    const revision = this.getVisibleCompositeVersion();
+    const current = () => !this.destroyed && !this.isContextLost() && this.getVisibleCompositeVersion() === revision;
+    const occupied = new Map<string, TileCoord>();
+    let needsAll = false;
+    for (const id of through) {
+      const item = this.layersMap.get(id);
+      const model = this.hierarchy.byId.get(id)!;
+      // Effects can spill into nearby tiles, including a surviving group whose input is changing.
+      if (this.layerEffectsPreviews.has(id) || hasActiveLayerEffects(model.meta?.effects)) needsAll = true;
+      if (!plan.removedIds.has(id) || !item?.shown) continue;
+      const coords = item.hasAnimatedTransform ? null : this.occupiedTiles(id);
+      if (!coords) needsAll = true;
+      else for (const coord of coords) occupied.set(keyOf(coord.col, coord.row), coord);
+    }
+    const tiles: TileData[] = [];
+    let bytes = 0;
+    const budget = (this.deviceProfile.isConstrained ? 96 : 384) * 1048576;
+    this.refreshGroupSamples();
+    this.updateAdjustmentScopes(true);
+    const target = RenderTexture.create({ width: TS, height: TS, resolution: 1 });
+    this.pendingReadCount++;
+    try {
+      for (const { col, row } of needsAll ? allCoords : occupied.values()) {
+        if (!current()) return null;
+        const rect = this.clipCompositeRect({ x: col * TS, y: row * TS, w: TS, h: TS });
+        if (!rect.w || !rect.h) continue;
+        if (target.width !== rect.w || target.height !== rect.h) target.resize(rect.w, rect.h);
+        const readCut = async (draw: (render: () => void) => void, includePaper = false) => {
+          this.renderCompositeChunk(target, rect, includePaper, undefined, true, draw);
+          const local = { x: 0, y: 0, w: rect.w, h: rect.h };
+          return this.reader ? (await this.reader(target, [local]))[0] : this.read(target, 0, 0, rect.w, rect.h);
+        };
+        const desired = await readCut(originalCut);
+        if (!current() || desired.length !== rect.w * rect.h * 4) return null;
+        const backdrop = hasBackdrop ? await readCut(backdropCut) : new Uint8Array(desired.length);
+        if (!current()) return null;
+        const preferred = selectedCut && hasBackdrop ? await readCut(selectedCut) : undefined;
+        if (!current()) return null;
+        let pixels = solveLayerMergePixels(desired, backdrop, opacity, preferred);
+        if (usePaper) {
+          // A non-normal blend can see the paper. Keep the transparent raster where it also
+          // reproduces the displayed color, and bake the paper-dependent contribution elsewhere.
+          const onPaper = await readCut(originalCut, true);
+          if (!current() || onPaper.length !== desired.length) return null;
+          const paperBackdrop = await readCut(backdropCut, true);
+          if (!current()) return null;
+          const effective = pixels && opacity !== 1 ? pixels.map((value) => Math.round(value * opacity)) : pixels;
+          pixels = solveLayerMergePixels(onPaper, paperBackdrop, opacity, effective ?? undefined);
+        }
+        if (!pixels) return null;
+        if (!isEmpty(pixels)) {
+          const packed = compressTileBuffer(pixels, 'lz4');
+          bytes += packed.data.byteLength;
+          if (bytes > budget) return null;
+          tiles.push({ col, row, width: rect.w, height: rect.h, ...packed, byteLength: packed.data.byteLength });
+        }
+      }
+      return tiles;
+    } finally {
+      this.pendingReadCount = Math.max(0, this.pendingReadCount - 1);
+      if (!this.isContextLost()) target.destroy(true);
     }
   }
 

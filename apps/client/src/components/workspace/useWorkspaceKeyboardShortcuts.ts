@@ -31,7 +31,7 @@ export interface WorkspaceKeyboardShortcutActions {
   copyLayers: (ids: string[]) => void;
   pasteLayers: () => Promise<unknown> | void;
   duplicateLayers: (ids: string[]) => void;
-  mergeDown: (id: string) => void;
+  mergeLayers: (ids: string[]) => void;
   deleteLayer: (id: string) => Promise<unknown> | void;
   transform: (mode: 'mesh' | 'puppet') => void;
   activateCategoryShortcut: (categoryId: ToolCategoryId) => void;
@@ -59,6 +59,7 @@ export interface WorkspaceKeyboardContext {
   transformLayerIdRef: MutableRefObject<string | null>;
   currentToolRef: MutableRefObject<ToolType>;
   activeLayerRef: MutableRefObject<LayerModel | null>;
+  selectedLayerIdsRef: MutableRefObject<Set<string>>;
   layersRef: MutableRefObject<LayerModel[]>;
   containerRef: MutableRefObject<HTMLDivElement | null>;
   lastPointerPosRef: MutableRefObject<{ x: number; y: number } | null>;
@@ -336,7 +337,9 @@ export function createWorkspaceKeyboardHandlers(
     }
     if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_layer_merge_down'), ev)) {
       ev.preventDefault();
-      if (ctx.activeLayerRef.current) ctx.shortcutActionsRef.current.mergeDown(ctx.activeLayerRef.current.id);
+      const active = ctx.activeLayerRef.current;
+      const ids = ctx.selectedLayerIdsRef.current.size ? [...ctx.selectedLayerIdsRef.current] : active ? [active.id] : [];
+      if (ids.length) ctx.shortcutActionsRef.current.mergeLayers(ids);
       return;
     }
     if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_layer_toggle_clip'), ev)) {

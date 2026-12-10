@@ -131,6 +131,7 @@ import { canvasBusyLock, type CanvasBusyHandle } from '../services/canvasBusyLoc
 import { useWorkspaceBusyLockGuard } from './workspace/useWorkspaceBusyLockGuard';
 import { useWorkspacePluginBridge } from './workspace/useWorkspacePluginBridge';
 import { useCommandPaletteBridge, type CanvasCommandPaletteBridge } from './workspace/useCommandPaletteBridge';
+import { layerMergeBlockerKeys, planLayerMerge } from './workspace/layerMergePlan';
 import { useWorkspaceAutoActions } from './workspace/useWorkspaceAutoActions';
 import { useLayerClipboard } from './workspace/useLayerClipboard';
 import { useCanvasImageDropTarget } from './workspace/useCanvasImageDropTarget';
@@ -483,6 +484,8 @@ export interface CanvasPluginAccess {
 }
 
 export type { CanvasCommandPaletteBridge } from './workspace/useCommandPaletteBridge';
+
+type MergeLayerCreation = NonNullable<ScopedUndoOp['layerCreated']> & { mergeSelection?: boolean };
 
 interface CanvasWorkspaceProps {
   canvas: CanvasModel | null;
@@ -1774,7 +1777,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     stepOpacity: (_direction: 1 | -1) => {},
     vectorKey: (_ev: KeyboardEvent): boolean => false,
     selectionKey: (_ev: KeyboardEvent): boolean => false,
-    mergeDown: (_layerId: string) => {},
+    mergeLayers: (_layerIds: string[]) => {},
     groupLayers: async (_ids: string[]) => {},
     copyLayers: (_ids: string[]) => {},
     pasteLayers: () => {},
@@ -3081,6 +3084,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         transformLayerIdRef,
         currentToolRef,
         activeLayerRef,
+        selectedLayerIdsRef,
         layersRef,
         containerRef,
         lastPointerPosRef,
@@ -4891,7 +4895,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       ...(place?.under ? { belowLayerId: place.under } : {}),
     });
     if (!created || !te) return null;
-    const item = model.layerType === 'adjustment' ? null : await waitForLayerItem(created.id);
+    const item = model.layerType === 'adjustment' || model.layerType === 'group' ? null : await waitForLayerItem(created.id);
+    if (model.layerType === 'group') await waitForLayerState(() => layersRef.current.some(({ id }) => id === created.id));
     if (aboveSibling && layersRef.current.some((l) => l.id === aboveSibling.id)) {
       const asc = [...layersRef.current].sort((a, b) => a.sortOrder - b.sortOrder).map((l) => l.id).filter((id) => id !== created.id);
       const idx = asc.indexOf(aboveSibling.id);
@@ -4914,13 +4919,16 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       if (!tiles.length) refreshLayerThumbnail(created.id);
       lm?.syncPingPong(created.id);
     }
-    const props: Partial<LayerModel> = {};
-    for (const k of ['opacity', 'isVisible', 'clipToBelow', 'alphaLocked', 'isLocked', 'isPublic', 'aclMode', 'screentoneEnabled', 'screentoneLpi', 'screentoneAngle', 'screentoneDotScale'] as const) {
-      if (created[k] !== model[k]) (props as any)[k] = model[k];
-    }
-    if (Object.keys(props).length) await onUpdateLayerProps?.(created.id, props);
+    const restoreProps = async (before: LayerModel, after: LayerModel) => {
+      const props: Partial<LayerModel> = {};
+      for (const k of ['opacity', 'isVisible', 'clipToBelow', 'alphaLocked', 'isLocked', 'isPublic', 'aclMode', 'screentoneEnabled', 'screentoneLpi', 'screentoneAngle', 'screentoneDotScale'] as const) {
+        if (after[k] !== before[k]) Object.assign(props, { [k]: before[k] });
+      }
+      if (Object.keys(props).length) await onUpdateLayerProps?.(after.id, props);
+    };
+    await restoreProps(model, created);
     if (mask) {
-      const m = await onCreateLayer?.(mask.model.name, 'normal', 'mask', created.id, created.id, { meta: mask.model.meta ?? null, select: false });
+      const m = await onCreateLayer?.(mask.model.name, mask.model.blendMode, 'mask', created.id, created.id, { meta: mask.model.meta ?? null, select: false });
       const mItem = m && (await waitForLayerItem(m.id));
       if (m && mItem) {
         if (mask.tiles.length) {
@@ -4930,7 +4938,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
           refreshLayerThumbnail(m.id);
         }
         lm?.syncPingPong(m.id);
-        if (!mask.model.isVisible) await onUpdateLayerProps?.(m.id, { isVisible: false });
+        await restoreProps(mask.model, m);
         scopedUndoRef.current.remapLayer(mask.model.id, m.id);
       }
     }
@@ -4980,11 +4988,13 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     return created;
   };
   /** A layer as undo needs it; a group with everything inside it (bottom first) */
-  const snapshotLayerTree = async (l: LayerModel, depth = 0): Promise<RemovedLayer> => {
+  const snapshotLayerTree = async (l: LayerModel, ancestors: ReadonlySet<string> = new Set()): Promise<RemovedLayer> => {
     const base = await snapshotLayerContent(l);
-    if (l.layerType !== 'group' || depth > 16) return base;
-    const inside = layersRef.current.filter((c) => c.parentId === l.id && c.layerType !== 'mask').sort((a, b) => a.sortOrder - b.sortOrder);
-    return { ...base, children: await Promise.all(inside.map((c) => snapshotLayerTree(c, depth + 1))) };
+    if (l.layerType !== 'group') return base;
+    const path = new Set([...ancestors, l.id]);
+    const inside = layersRef.current.filter((c) => c.parentId === l.id && c.layerType !== 'mask' && !path.has(c.id))
+      .sort((a, b) => a.sortOrder - b.sortOrder);
+    return { ...base, children: await Promise.all(inside.map((c) => snapshotLayerTree(c, path))) };
   };
   /** The layer that sat right below this one (it goes back above that one) */
   const findLayerBelow = (model: LayerModel) =>
@@ -5038,52 +5048,55 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         (direction, expectedId) => (direction === 'undo' ? undoNow(undefined, expectedId) : redoNow(expectedId)));
     }, plan.direction);
   };
-  const deleteLayerWithUndo = async (layerId: string): Promise<boolean> =>
-    (await queueHistoryAction(async () => {
-      const target = layersRef.current.find((l) => l.id === layerId);
-      if (!target || !onDeleteLayer) return false;
-      const isOwner = user?.id === target.ownerId;
-      /** Layers inside a deleted group that were not this painter's to delete stay, moved up out of it */
-      const tellLifted = (result: unknown) => {
-        const lifted = (result as DeletedLayers | undefined)?.lifted?.length ?? 0;
-        if (lifted) warn(`圖層組裡有 ${lifted} 個別人的（或鎖定的）圖層沒有刪除，已移到圖層組外面。`, 4000);
-      };
-      const isLocalCanvas = isOffline && !isP2PRoomActive;
-      if (isGuest || (!isLocalCanvas && !isOwner && !isAdmin) || !layerManagerRef.current || !tileEngineRef.current) {
-        const result = await onDeleteLayer(layerId);
-        tellLifted(result);
-        return result !== false;
-      }
-      // Where it sat, and (a group) everything inside it: undo puts all of it back
-      const flat = layersRef.current.filter((l) => l.layerType !== 'mask').sort((a, b) => a.sortOrder - b.sortOrder);
-      const removed = await snapshotLayerTree(target);
-      if (!layersRef.current.some((l) => l.id === layerId)) return false;
+  const deleteLayerInHistory = async (layerId: string, merge?: RemovedLayer): Promise<boolean> => {
+    const target = layersRef.current.find((l) => l.id === layerId);
+    if (!target || !onDeleteLayer) return false;
+    const isOwner = user?.id === target.ownerId;
+    /** Layers inside a deleted group that were not this painter's to delete stay, moved up out of it */
+    const tellLifted = (result: unknown) => {
+      const lifted = (result as DeletedLayers | undefined)?.lifted?.length ?? 0;
+      if (lifted) warn(`圖層組裡有 ${lifted} 個別人的（或鎖定的）圖層沒有刪除，已移到圖層組外面。`, 4000);
+    };
+    const isLocalCanvas = isOffline && !isP2PRoomActive;
+    if (isGuest || (!isLocalCanvas && !isOwner && !isAdmin) || !layerManagerRef.current || !tileEngineRef.current) {
+      if (merge) return false;
       const result = await onDeleteLayer(layerId);
-      if (result === false) return false;
       tellLifted(result);
-      const gone = new Set(result && typeof result === 'object' ? result.deleted : [layerId]);
-      if (!gone.has(layerId)) return false;
-      const onlyGone = (r: RemovedLayer): RemovedLayer => ({ ...r, children: r.children?.filter((c) => gone.has(c.model.id)).map(onlyGone) });
-      const at = flat.flatMap((l, i) => (gone.has(l.id) ? [i] : []));
-      const inside = gone.size - 1;
-      scopedUndoRef.current.push({
-        opId: `op_del_layer_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-        userId: userRef.current?.id || user?.id || 'guest',
-        layerId: target.id,
-        opType: 'LAYER_DELETE',
-        beforeTiles: [],
-        afterTiles: [],
-        timestamp: Date.now(),
-        desc: inside > 0 ? `刪除圖層組「${target.name}」（含 ${inside} 個圖層）` : `刪除圖層「${target.name}」`,
-        layerRemoved: {
-          ...onlyGone(removed),
-          below: at.length ? flat[at[0] - 1]?.id ?? null : null,
-          above: at.length ? flat[at[at.length - 1] + 1]?.id ?? null : null,
-        },
-      });
-      updateUndoRedoState();
-      return true;
-    })) ?? false;
+      return result !== false;
+    }
+    // Merge replacements keep anchors among siblings so nested sources return to the same slots.
+    const flat = layersRef.current.filter((l) => l.layerType !== 'mask' && (!merge || l.parentId === target.parentId))
+      .sort((a, b) => a.sortOrder - b.sortOrder);
+    const removed = merge ?? await snapshotLayerTree(target);
+    if (!layersRef.current.some((l) => l.id === layerId)) return false;
+    const result = await onDeleteLayer(layerId);
+    if (result === false) return false;
+    tellLifted(result);
+    const gone = new Set(result && typeof result === 'object' ? result.deleted : [layerId]);
+    if (!gone.has(layerId)) return false;
+    const onlyGone = (r: RemovedLayer): RemovedLayer => ({ ...r, children: r.children?.filter((c) => gone.has(c.model.id)).map(onlyGone) });
+    const at = flat.flatMap((l, i) => (gone.has(l.id) ? [i] : []));
+    const inside = gone.size - 1;
+    scopedUndoRef.current.push({
+      opId: `op_del_layer_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      userId: userRef.current?.id || user?.id || 'guest',
+      layerId: target.id,
+      opType: 'LAYER_DELETE',
+      beforeTiles: [],
+      afterTiles: [],
+      timestamp: Date.now(),
+      desc: inside > 0 ? `刪除圖層組「${target.name}」（含 ${inside} 個圖層）` : `刪除圖層「${target.name}」`,
+      layerRemoved: {
+        ...onlyGone(removed),
+        below: at.length ? flat[at[0] - 1]?.id ?? null : null,
+        above: at.length ? flat[at[at.length - 1] + 1]?.id ?? (merge ? target.parentId : null) : null,
+      },
+    });
+    updateUndoRedoState();
+    return !merge || !(result && typeof result === 'object' && result.lifted.length);
+  };
+  const deleteLayerWithUndo = async (layerId: string): Promise<boolean> =>
+    (await queueHistoryAction(() => deleteLayerInHistory(layerId))) ?? false;
   const deleteLayerFromUser = (layerId: string) => {
     if (autoActionBusyRef.current || canvasBusyLock.isLocked()) return;
     void trackAutoActionEdit(deleteLayerWithUndo(layerId)).then((deleted) => {
@@ -5254,6 +5267,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     }, expectedStepId);
 
     let totalConflicts = 0;
+    const isMergeStep = ops.some(({ layerCreated }) => (layerCreated as MergeLayerCreation | undefined)?.mergeSelection);
     const redoSingleOp = async (op: ScopedUndoOp) => {
       if (op.selectionAfter !== undefined) {
         selectionEngineRef.current?.restoreSnapshot(op.selectionAfter);
@@ -5268,16 +5282,29 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       // Redo of a new text / pasted / mask layer: it is made again with its text and pixels
       if (op.layerCreated) {
         const oldId = op.layerId;
-        const created = await recreateLayer(op.layerCreated.model, op.afterTiles, undefined, undefined, op.vectorAddedStrokes);
+        const isMerge = (op.layerCreated as MergeLayerCreation).mergeSelection;
+        let anchor: string | undefined;
+        if (isMerge) {
+          const ids = ops.filter(({ opType }) => opType === 'LAYER_DELETE').map(({ layerId }) => layerId);
+          const plan = planLayerMerge(layersRef.current, ids, canMergeLayerRef.current, () => true);
+          if (plan.kind !== 'flatten' || plan.sources.length + 1 !== ids.length) throw new AutoActionStepError('not_editable');
+          anchor = plan.anchorId;
+        }
+        const created = await recreateLayer(op.layerCreated.model, op.afterTiles, undefined, anchor, op.vectorAddedStrokes);
         if (created) {
           undoneLayerIdsRef.current.delete(oldId);
           onSelectLayer?.(created.id);
-        } else scopedUndoRef.current.rollbackGroup([op], false);
+        } else if (isMerge) throw new AutoActionStepError('not_editable');
+        else scopedUndoRef.current.rollbackGroup([op], false);
         return;
       }
       // Redo of a deleted layer: delete the restored layer again
       if (op.opType === 'LAYER_DELETE' && op.layerRemoved) {
-        await onDeleteLayer?.(op.layerRemoved.model.id);
+        const id = op.layerRemoved.model.id;
+        const deleted = await onDeleteLayer?.(id);
+        if (isMergeStep && (deleted === false || (deleted && typeof deleted === 'object' && !deleted.deleted.includes(id)))) {
+          throw new AutoActionStepError('not_editable');
+        }
         return;
       }
       // Redo of a merge down: the merged layer goes away again
@@ -5341,6 +5368,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         await redoSingleOp(op);
       } catch (error) {
         scopedUndoRef.current.rollbackGroup(ops.slice(index), false);
+        if (isMergeStep && index > 0) await undoNow(op.groupId);
         updateUndoRedoState();
         throw error;
       }
@@ -5379,7 +5407,10 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   });
 
   /** 新增圖層／圖層組 (buttons, shortcuts, 群組): Ctrl+Z takes it away again, redo brings it back */
-  const recordLayerCreation = (created: LayerModel, afterTiles: TileData[] = [], opts?: { groupId?: string; desc?: string; strokes?: VectorStroke[] }) => {
+  const recordLayerCreation = (created: LayerModel, afterTiles: TileData[] = [], opts?: {
+    groupId?: string; desc?: string; strokes?: VectorStroke[]; mergeSelection?: boolean;
+  }) => {
+    const layerCreated: MergeLayerCreation = { model: created, ...(opts?.mergeSelection && { mergeSelection: true }) };
     scopedUndoRef.current.push({
       opId: `op_new_layer_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       userId: userRef.current?.id || user?.id || 'guest',
@@ -5390,7 +5421,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       afterTiles,
       timestamp: Date.now(),
       desc: opts?.desc ?? `新增${created.layerType === 'group' ? '圖層組' : '圖層'}「${created.name}」`,
-      layerCreated: { model: created },
+      layerCreated,
       ...(opts?.strokes?.length ? { vectorAddedStrokes: opts.strokes } : {}),
     });
     updateUndoRedoState();
@@ -7019,6 +7050,10 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   const canManageLayer = (l: LayerModel) => isOffline || (!isGuest && !isCanvasViewer && l.ownerId === user?.id);
   const canManageLayerRef = useRef(canManageLayer);
   canManageLayerRef.current = canManageLayer;
+  // Merging never takes in someone else's layer: in a P2P room the layer must also be claimed by this artist
+  const canMergeLayer = (l: LayerModel) => canManageLayer(l) && (!p2pLayerAcl || l.ownerId === p2pLayerAcl.myUserId);
+  const canMergeLayerRef = useRef(canMergeLayer);
+  canMergeLayerRef.current = canMergeLayer;
 
   const setAdjustmentPreview = (id: string, adjustment: LayerAdjustment | null) => {
     layerManagerRef.current?.setAdjustmentPreview(id, adjustment);
@@ -7274,7 +7309,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       warn('下面是文字／向量圖層，請先點陣化再合併。');
       return false;
     }
-    if (!canManageLayer(top) || !canManageLayer(below)) {
+    if (!canMergeLayer(top) || !canMergeLayer(below)) {
       warn('不能合併別人的圖層。');
       return false;
     }
@@ -7360,11 +7395,85 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       }
     }
   };
-  const mergeDownFromUser = (layerId: string) => {
+  const mergePlanFor = (ids: string[]) => planLayerMerge(layersRef.current, ids,
+    canMergeLayer,
+    (layer) => Boolean(layerManagerRef.current?.getLayerItem(layer.id) && (layer.layerType !== 'vector' || vectorEngineRef.current)));
+
+  const mergeLayersFromUser = (ids: string[]) => {
     if (autoActionBusyRef.current || canvasBusyLock.isLocked()) return;
     void queueHistoryAction(async () => {
-      if (await mergeDown(layerId)) autoActionRecorder.record({ kind: 'layer.merge_down' });
-    });
+      if (autoActionBusyRef.current || canvasBusyLock.isLocked()) return;
+      const plan = mergePlanFor(ids);
+      if (plan.kind === 'blocked') {
+        if (plan.reason !== 'empty') warn(t.layers[layerMergeBlockerKeys[plan.reason]]);
+        return;
+      }
+      if (plan.kind === 'down') {
+        if (await mergeDown(plan.target.id)) autoActionRecorder.record({ kind: 'layer.merge_down' });
+        return;
+      }
+      const lm = layerManagerRef.current;
+      const te = tileEngineRef.current;
+      if (!lm || !te || !onCreateLayer || !onDeleteLayer || isCanvasViewer || isGuest || isTransformActive) return;
+      if (animEngineRef.current?.getIsPlaying() || lm.isPlaybackProxyShown()) return warn(t.layers.mergeBlockAppearance);
+      const original = layersRef.current;
+      const parent = original.find(({ id }) => id === plan.parentId);
+      if (parent && (isOffline && !isP2PRoomActive ? parent.isLocked : !folderAccess.canAdd(parent))) {
+        return warn(t.layers[parent.isLocked ? 'layerLocked' : 'mergeBlockOtherOwner']);
+      }
+      if (original.some((layer) => (layer.id in localVisibilityRef.current && localVisibilityRef.current[layer.id] !== layer.isVisible) ||
+          (!isOffline && colorPreviewRef.current.localLayerColors[layer.id] != null))) {
+        return warn(t.layers.mergeBlockAppearance);
+      }
+      const revision = lm.getVisibleCompositeVersion();
+      const versions = new Map<string, number | undefined>([...plan.removedIds].map((id) => [id, lm.getLayerItem(id)?.version]));
+      const stillCurrent = () => original === layersRef.current && layerManagerRef.current === lm &&
+        !lm.isContextLost() && lm.getVisibleCompositeVersion() === revision &&
+        [...versions].every(([id, version]) => lm.getLayerItem(id)?.version === version);
+      // Text/vector display pixels are rasterized in the same render pass as the other sources.
+      // The LAYER_DELETE snapshots keep the editable originals, including vector strokes and masks.
+      const tiles = await lm.readLayerMergeTiles(plan, te.getAllTileCoords());
+      if (!tiles || !stillCurrent()) return warn(t.layers.mergeBlockAppearance);
+      const snapshots: RemovedLayer[] = [];
+      for (const root of [...plan.sources, plan.target]) snapshots.push(await snapshotLayerTree(root));
+      if (!stillCurrent() || canvasBusyLock.isLocked()) return warn(t.layers.mergeBlockAppearance);
+
+      const label = plan.sources.length ? t.layers.mergeSelected.replace('{count}', String(plan.sources.length + 1)) : t.layers.mergeGroup;
+      const history = scopedUndoRef.current;
+      const groupId = `op_merge_selection_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      const created = await onCreateLayer(plan.target.name, 'normal', 'raster', plan.anchorId, plan.parentId, { select: false });
+      if (!created) return warn(t.layers.mergeFailed);
+      let complete = false;
+      history.beginGroup(groupId);
+      try {
+        recordLayerCreation(created, tiles, { desc: label, mergeSelection: true });
+        if (!await waitForLayerItem(created.id) || layerManagerRef.current !== lm) return;
+        if ([...versions].some(([id, version]) => lm.getLayerItem(id)?.version !== version) ||
+            layersRef.current.some((layer) => plan.removedIds.has(layer.id) &&
+              (!canMergeLayerRef.current(layer) || (layer.layerType !== 'mask' && layer.isLocked)))) return;
+        for (const snapshot of snapshots) {
+          const id = snapshot.model.id;
+          if (!await deleteLayerInHistory(id, snapshot)) return;
+          if (!await waitForLayerState(() => !layersRef.current.some((layer) => layer.id === id))) return;
+        }
+        if (layerManagerRef.current !== lm || lm.isContextLost()) return;
+        if (tiles.length) {
+          lm.applyTiles(created.id, tiles);
+          commitTilePatch(created.id, tiles, false, label);
+        }
+        setSelectedLayerIds(new Set());
+        onSelectLayer?.(created.id);
+        requestRenderRef.current();
+        complete = true;
+      } finally {
+        history.endGroup();
+        if (!complete && layerManagerRef.current === lm) {
+          await undoNow(groupId);
+          history.discardRedoGroup(groupId);
+          warn(t.layers.mergeFailed);
+        }
+      }
+    }).catch(() => warn(t.layers.mergeFailed));
   };
   /** 群組: a new group (inside the layers' common group, so groups nest) holding these layers */
   const groupLayers = async (ids: string[]) => {
@@ -7405,7 +7514,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     get clearActiveLayerWithUndo() { return clearActiveLayerWithUndo; },
   });
 
-  shortcutActionsRef.current.mergeDown = mergeDownFromUser;
+  shortcutActionsRef.current.mergeLayers = mergeLayersFromUser;
   shortcutActionsRef.current.groupLayers = groupLayers;
   shortcutActionsRef.current.copyLayers = copyLayers;
   shortcutActionsRef.current.pasteLayers = pasteLayers;
@@ -8394,7 +8503,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
           localVisibility={localVisibility}
           onToggleLocalVisibility={toggleLocalVisibility}
           onAddMask={(id) => { if (!autoActionBusyRef.current && !canvasBusyLock.isLocked()) void trackAutoActionEdit(addLayerMask(id)); }}
-          onMergeDown={mergeDownFromUser}
+          onMergeLayers={mergeLayersFromUser}
           onOpenAlign={openAlign}
           selectedLayerIds={selectedLayerIds}
           onSelectedLayerIdsChange={setSelectedLayerIds}

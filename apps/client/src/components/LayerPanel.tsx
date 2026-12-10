@@ -94,6 +94,7 @@ import { nextGroupName } from '../utils/canvasName';
 import { useAnchoredPopover } from '../utils/popoverPosition';
 import { useWheelStep } from '../hooks/useWheelStep';
 import { ADJUSTMENT_KIND_ICONS, mergeIncludesAdjustment } from './adjustmentLayerMenu';
+import { layerMergeBlockerKeys, planLayerMerge } from './workspace/layerMergePlan';
 import { LayerPaletteColorControl, LayerPaperRow, LayerTintControls, LayerTintSwatch, type ColorScope } from './LayerColorControls';
 import { LayerEffectsPopover } from './LayerEffectsPopover';
 import { getPaletteContrastColor } from '../utils/layerColorDisplay';
@@ -341,7 +342,7 @@ interface LayerPanelProps {
   onAddMask?: (layerId: string) => void;
   /** Ctrl+click on a thumbnail: the layer's opaque pixels become the selection */
   onLoadLayerSelection?: (layerId: string) => void;
-  onMergeDown?: (layerId: string) => void;
+  onMergeLayers?: (layerIds: string[]) => void;
   /** Selects the layer and opens the align window (對齊) */
   onOpenAlign?: (layerId?: string) => void;
   selectedLayerIds?: Set<string>;
@@ -669,7 +670,7 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
   onToggleLocalVisibility,
   onAddMask,
   onLoadLayerSelection,
-  onMergeDown,
+  onMergeLayers,
   onOpenAlign,
   selectedLayerIds: controlledSelectedLayerIds,
   onSelectedLayerIdsChange,
@@ -745,12 +746,25 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
   const mergeBlocker = (l: LayerModel) => {
     const below = belowOf(l);
     if (mergeIncludesAdjustment(l.layerType, below?.layerType)) return t.layers.mergeBlockAdjustment;
-    if (l.layerType === 'group') return t.layers.mergeBlockGroup;
     if (!below) return t.layers.mergeBlockNoBelow;
     if (below.layerType === 'group') return t.layers.mergeBlockBelowGroup;
     if (below.layerType === 'text' || below.layerType === 'vector') return t.layers.mergeBlockTextVector;
     if (!canManage(l) || !canManage(below)) return t.layers.mergeBlockOtherOwner;
     return null;
+  };
+  const mergePresentation = (ids: string[]) => {
+    const plan = planLayerMerge(allLayers, ids, (layer) => canManage(layer) && (!p2pLayerAcl || layer.ownerId === p2pLayerAcl.myUserId), () => true);
+    const single = ids.length === 1 ? byId.get(ids[0]) : undefined;
+    const count = plan.kind === 'flatten' ? plan.sources.length + 1 : ids.length;
+    let label = t.layers.mergeDown;
+    if ((plan.kind === 'flatten' && count === 1) || single?.layerType === 'group') label = t.layers.mergeGroup;
+    else if (plan.kind !== 'down' && count > 1) label = t.layers.mergeSelected.replace('{count}', String(count));
+    const parent = plan.kind === 'flatten' && plan.parentId ? byId.get(plan.parentId) : undefined;
+    const disabledReason = readOnly ? t.layers.mergeBlockOtherOwner
+      : plan.kind === 'blocked' ? t.layers[layerMergeBlockerKeys[plan.reason]]
+      : plan.kind === 'down' ? mergeBlocker(byId.get(plan.target.id) ?? plan.target)
+      : parent && !canAddToFolder(parent) ? t.layers.mergeBlockOtherOwner : null;
+    return { label, disabledReason };
   };
   const [menu, setMenu] = useState<{ x: number; y: number; layerId: string } | null>(null);
   useEffect(() => {
@@ -1337,6 +1351,8 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
   // ---- Shared properties bar (CSP style): every setting acts on the selected layer ----
   // Editing a mask keeps its layer's properties in the bar
   const active = layers.find((l) => l.id === (activeMask?.parentId ?? activeLayerId)) || null;
+  const toolbarMergeIds = selectedLayerIds.size ? [...selectedLayerIds] : activeLayerId ? [activeLayerId] : [];
+  const toolbarMerge = mergePresentation(toolbarMergeIds);
   const activeLayerMask = active ? maskOf.get(active.id) : undefined;
   const activeIsOwner = Boolean(active && user?.id === active.ownerId);
   const canEditActive = Boolean(!busyLocked && !readOnly && active && (isOfflineCanvas || activeIsOwner));
@@ -1696,11 +1712,11 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
                 <UserPlus className="h-3.5 w-3.5" />
               </button>
             )}
-            {onMergeDown && (
-              <button type="button" disabled={!active || Boolean(mergeBlocker(active))}
-                onClick={() => active && onMergeDown(active.id)}
-                title={(active && mergeBlocker(active)) || t.layers.mergeDown}
-                aria-label={t.layers.mergeDown}
+            {onMergeLayers && (
+              <button type="button" disabled={Boolean(toolbarMerge.disabledReason)}
+                onClick={() => onMergeLayers(toolbarMergeIds)}
+                title={toolbarMerge.disabledReason || toolbarMerge.label}
+                aria-label={toolbarMerge.label}
                 className="atelier-icon-btn h-6 w-6">
                 <MergeDownIcon />
               </button>
@@ -2398,6 +2414,7 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
         const layer = layers.find((l) => l.id === menu.layerId);
         if (!layer) return null;
         const ids = selectedLayerIds.size > 1 && selectedLayerIds.has(layer.id) ? Array.from(selectedLayerIds) : [layer.id];
+        const menuMerge = mergePresentation(ids);
         const groupBlocked = ids.map((id) => byId.get(id)).some((l) => !l || !canManage(l)) ? t.layers.groupBlocked : null;
         const parent = layer.parentId ? byId.get(layer.parentId) : undefined;
         const close = (fn: () => void) => () => { setMenu(null); fn(); };
@@ -2460,7 +2477,7 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
               );
             })()}
             <div className="my-1 h-px bg-neutral-700/70" />
-            <MenuItem label={t.layers.mergeDown} hint="Ctrl+E" disabledReason={ids.length > 1 ? t.layers.mergeOneAtATime : mergeBlocker(layer)} onClick={close(() => onMergeDown?.(layer.id))} />
+            {onMergeLayers && <MenuItem label={menuMerge.label} hint="Ctrl+E" disabledReason={menuMerge.disabledReason} onClick={close(() => onMergeLayers(ids))} />}
             {parent && <MenuItem label={t.layers.removeFromGroup} disabledReason={canManage(layer) ? null : t.layers.cannotMoveOthers} onClick={close(() => void moveLayersToGroup([layer.id], parent.parentId ?? null))} />}
             {layer.layerType !== 'text' && layer.meta?.cel?.ref === undefined && !maskOf.get(layer.id) && onAddMask && (
               <MenuItem label={layer.layerType === 'group' ? t.layers.maskAddGroup : t.layers.addMask} disabledReason={canManage(layer) ? null : t.layers.cannotMaskOthers} onClick={close(() => onAddMask(layer.id))} />
