@@ -34,7 +34,9 @@ import http from 'node:http';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 
-type TunnelStartResult = { success: boolean; url?: string; error?: string };
+/** Why a tunnel did not start, so the app can say what to do instead of a generic failure */
+type TunnelFailureReason = 'server' | 'missing' | 'blocked' | 'exited' | 'timeout' | 'rateLimited';
+type TunnelStartResult = { success: boolean; url?: string; error?: string; reason?: TunnelFailureReason };
 
 let mainWindow: BrowserWindow | null = null;
 const panelPopoutWindows = new Set<BrowserWindow>();
@@ -259,8 +261,10 @@ function stopLocalServer(): boolean {
 function startCloudflareTunnel(): Promise<TunnelStartResult> {
   if (tunnelUrl) return Promise.resolve({ success: true, url: tunnelUrl });
   return (tunnelStart ??= (async () => {
-    if (!(await startLocalServer())) return { success: false };
-    return launchCloudflareTunnel();
+    if (!(await startLocalServer())) return { success: false, reason: 'server' as const };
+    const result = await launchCloudflareTunnel();
+    if (!result.success) console.warn('[Tunnel] cloudflared did not start:', result.reason, result.error ?? '');
+    return result;
   })().finally(() => { tunnelStart = null; }));
 }
 
@@ -290,20 +294,25 @@ function launchCloudflareTunnel(): Promise<TunnelStartResult> {
         ? 'cloudflared.exe'
         : 'cloudflared';
 
-      const proc = spawn(cmd, ['tunnel', '--url', `http://127.0.0.1:${SERVER_PORT}`], {
+      const proc = spawn(cmd, ['tunnel', '--no-autoupdate', '--url', `http://127.0.0.1:${SERVER_PORT}`], {
         windowsHide: true,
       });
 
       tunnelProcess = proc;
       let announcedUrl: string | undefined;
       let connected = false;
+      let lastError: string | undefined;
+      let rateLimited = false;
+      // A slow or filtered network can take a while to register the first connection
       const timer = setTimeout(() => {
         stopCloudflareTunnel();
-        resolve({ success: false });
-      }, 30000);
+        resolve({ success: false, reason: rateLimited ? 'rateLimited' : 'timeout', error: lastError });
+      }, 45000);
 
       const handleOutput = (line: string) => {
         if (tunnelProcess !== proc || tunnelUrl) return;
+        if (/\b(ERR|FTL)\b/.test(line)) lastError = line.replace(/^\S+\s+(ERR|FTL)\s+/, '').slice(0, 300);
+        rateLimited ||= /\b429\b|Too Many Requests/i.test(line);
         announcedUrl ??= line.match(/https:\/\/[a-zA-Z0-9-]+\.trycloudflare\.com/)?.[0];
         connected ||= line.includes('Registered tunnel connection');
         if (announcedUrl && connected) {
@@ -317,19 +326,22 @@ function launchCloudflareTunnel(): Promise<TunnelStartResult> {
       for (const input of [proc.stdout, proc.stderr]) {
         createInterface({ input }).on('line', handleOutput);
       }
-      const handleStop = (error?: string) => {
+      const handleStop = (error?: NodeJS.ErrnoException) => {
         clearTimeout(timer);
         if (tunnelProcess === proc) {
           tunnelProcess = null;
           tunnelUrl = null;
           publishTunnelStatus();
         }
-        resolve({ success: false, error });
+        if (error) {
+          // Not found, or kept from running by antivirus / Smart App Control
+          resolve({ success: false, reason: error.code === 'ENOENT' ? 'missing' : 'blocked', error: error.message });
+        } else resolve({ success: false, reason: rateLimited ? 'rateLimited' : 'exited', error: lastError });
       };
-      proc.once('error', (error) => handleStop(error.message));
+      proc.once('error', (error) => handleStop(error));
       proc.once('close', () => handleStop());
     } catch (error) {
-      resolve({ success: false, error: error instanceof Error ? error.message : undefined });
+      resolve({ success: false, reason: 'blocked', error: error instanceof Error ? error.message : undefined });
     }
   });
 }

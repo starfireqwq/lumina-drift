@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react';
+import type { TunnelStartResult } from '../utils/tunnelFailure';
 
 interface TunnelBridge {
   getTunnelStatus(): Promise<{ url: string | null }>;
   onTunnelStatus?(callback: (url: string | null) => void): () => void;
-  startTunnel(): Promise<{ success: boolean; url?: string; error?: string }>;
+  startTunnel(): Promise<TunnelStartResult>;
   stopTunnel(): Promise<boolean>;
 }
 

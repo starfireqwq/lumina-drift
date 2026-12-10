@@ -14,6 +14,7 @@ import {
   WEB_PORTAL_EVENT,
 } from '../utils/serverLinks';
 import { useAnchoredPopover } from '../utils/popoverPosition';
+import { tunnelFailureMessage } from '../utils/tunnelFailure';
 
 interface ShareAddressItem {
   name: string;
@@ -200,13 +201,13 @@ export function WorkspaceCloudflareToggle({
         setShareOpen(false);
       } else {
         const result = await bridge.startTunnel();
-        if (!result.success || !result.url) throw new Error(t.gateway.tunnelStartFailed);
+        if (!result.success || !result.url) throw new Error(tunnelFailureMessage(t.gateway, result));
         if (!bridge.onTunnelStatus) setUrl(result.url);
         setSelectedOptionId('public');
         openShare();
       }
-    } catch {
-      setError(url ? t.gateway.tunnelStopFailed : t.gateway.tunnelStartFailed);
+    } catch (failure) {
+      setError(url ? t.gateway.tunnelStopFailed : failure instanceof Error && failure.message ? failure.message : t.gateway.tunnelStartFailed);
     } finally {
       setBusy(false);
     }

@@ -25,6 +25,7 @@ import { accountBridgeAvailable, clearPrimaryAccount, getPrimaryAccount, PRIMARY
 import { useWindowFullscreen } from '../services/windowFullscreen';
 import { PrimaryAccountDialog } from './PrimaryAccountDialog';
 import { OverlayPresence } from './OverlayPresence';
+import { tunnelFailureMessage } from '../utils/tunnelFailure';
 const ConnectGuideModal = React.lazy(() => import('./ConnectGuideModal'));
 const P2PRoomPanel = React.lazy(() => import('./P2PRoomPanel').then((m) => ({ default: m.P2PRoomPanel })));
 import {
@@ -432,7 +433,7 @@ export const ConnectionGateway: React.FC<ConnectionGatewayProps> = ({ onResolve,
         if (result.success && result.url) {
           if (!tunnelBridge.onTunnelStatus) setTunnelUrl(result.url);
           setServerRunning(true);
-        } else setTunnelError(t.gateway.tunnelStartFailed);
+        } else setTunnelError(tunnelFailureMessage(t.gateway, result));
       }
     } catch {
       setTunnelError(tunnelUrl ? t.gateway.tunnelStopFailed : t.gateway.tunnelStartFailed);

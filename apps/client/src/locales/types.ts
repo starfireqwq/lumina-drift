@@ -3158,6 +3158,12 @@ export interface Translations {
     cannotConnectCheckSettings: string;
     tunnelErrorScript: string;
     tunnelStartFailed: string;
+    tunnelFailServer: string;
+    tunnelFailMissing: string;
+    tunnelFailBlocked: string;
+    tunnelFailExited: string;
+    tunnelFailTimeout: string;
+    tunnelFailRateLimited: string;
     fillInternetUrlFirst: string;
     /** The web page's own site has no server (static hosting), so the gateway moved to the Internet box */
     noServerHere: string;
