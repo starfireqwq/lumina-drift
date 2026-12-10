@@ -202,6 +202,8 @@ async function launchIsolated(tempRoot, apps, label, userDataDir = fs.mkdtempSyn
 async function closeApps(apps) {
   const results = await Promise.allSettled(apps.splice(0).map(async (app) => {
     try {
+      // Unsaved work asks before closing: 'close without saving' still flushes the local recovery copy
+      for (const page of app.windows()) void page.getByTestId('unsaved-close-discard').click({ timeout: 8000 }).catch(() => {});
       await withinCheckTime(app.close(), 'Closing isolated Electron');
     } catch (error) {
       await stopOwnedProcess(app.process());
