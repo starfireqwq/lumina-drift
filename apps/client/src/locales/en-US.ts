@@ -2168,7 +2168,7 @@ export const enUS: Translations = {
     perspectiveGridSpacing: 'Grid Spacing',
     perspectiveGridOpacity: 'Grid Opacity',
     perspectiveGridOrigin: 'Grid Origin',
-    layerBindingTitle: 'Ruler-on-Layer (CSP Style)',
+    layerBindingTitle: 'Ruler-on-Layer',
     layerBindingDetached: 'Detached canvas ruler (not bound to a layer)',
     layerBindingBoundTo: 'Bound to: {name}',
     layerBindingReadonly: 'Provided by another painter’s layer (snap-only, read-only)',

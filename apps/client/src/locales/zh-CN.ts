@@ -2168,7 +2168,7 @@ export const zhCN: Translations = {
     perspectiveGridSpacing: '网格间距',
     perspectiveGridOpacity: '网格不透明度',
     perspectiveGridOrigin: '网格基准点',
-    layerBindingTitle: '图层绑定标尺（CSP 模式）',
+    layerBindingTitle: '图层绑定标尺',
     layerBindingDetached: '当前为全局暂存标尺（未绑定图层）',
     layerBindingBoundTo: '已绑定至：{name}',
     layerBindingReadonly: '此标尺来自他人图层，可吸附绘制但只读',

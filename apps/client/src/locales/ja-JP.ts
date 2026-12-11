@@ -2168,7 +2168,7 @@ export const jaJP: Translations = {
     perspectiveGridSpacing: 'グリッド間隔',
     perspectiveGridOpacity: 'グリッド不透明度',
     perspectiveGridOrigin: 'グリッド原点',
-    layerBindingTitle: 'レイヤー定規（CSP 方式）',
+    layerBindingTitle: 'レイヤー定規',
     layerBindingDetached: 'グローバル一時定規（レイヤー未紐付け）',
     layerBindingBoundTo: '紐付け先：{name}',
     layerBindingReadonly: '他メンバーのレイヤー定規（スナップ可能・編集不可）',

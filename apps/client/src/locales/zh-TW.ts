@@ -2168,7 +2168,7 @@ export const zhTW: Translations = {
     perspectiveGridSpacing: '網格間距',
     perspectiveGridOpacity: '網格不透明度',
     perspectiveGridOrigin: '網格基準點',
-    layerBindingTitle: '圖層綁定尺規（CSP 模式）',
+    layerBindingTitle: '圖層綁定尺規',
     layerBindingDetached: '目前為全域暫存尺規（未綁定圖層）',
     layerBindingBoundTo: '已綁定於：{name}',
     layerBindingReadonly: '此尺規由他人圖層提供，可吸附繪製但唯讀',
