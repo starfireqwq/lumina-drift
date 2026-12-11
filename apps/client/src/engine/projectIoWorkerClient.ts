@@ -263,6 +263,7 @@ class ProjectIoWorkerClient {
       vectorsJson: string;
       animationJson: string;
       projectJson: string;
+      extraEntries?: Array<{ name: string; data: Uint8Array | string; compression: 'STORE' | 'DEFLATE' }>;
     },
     options?: { signal?: AbortSignal; onProgress?: (progress: ProjectIoProgress) => void },
   ): Promise<Uint8Array> {
@@ -276,6 +277,13 @@ class ProjectIoWorkerClient {
     };
     const previewPngBytes = params.previewPngBytes ? cloneTightBuffer(params.previewPngBytes) : undefined;
     addBuf(previewPngBytes?.buffer);
+    // History chunks are built fresh for this save, so they can be handed over rather than copied
+    const extraEntries = params.extraEntries?.map((entry) => {
+      if (typeof entry.data === 'string') return entry;
+      const data = cloneTightBuffer(entry.data);
+      addBuf(data.buffer);
+      return { ...entry, data };
+    });
     const layersTiles = params.layersTiles.map(({ layerId, tiles }) => {
       const { cloned, transfer } = detachTilesForTransfer(tiles);
       for (const b of transfer) addBuf(b);
@@ -291,6 +299,7 @@ class ProjectIoWorkerClient {
         vectorsJson: params.vectorsJson,
         animationJson: params.animationJson,
         projectJson: params.projectJson,
+        extraEntries,
       },
       transfers,
       options,

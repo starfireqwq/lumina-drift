@@ -14,6 +14,7 @@ import { ApiService } from '../services/api';
 import { OfflineSessionStore } from '../services/offlineStore';
 import { getProjectSavePicker, pickProjectFile, writeProjectFile } from '../services/projectFileHandles';
 import { StoryboardStore } from '../services/storyboardStore';
+import { getProjectHistoryInFile, getProjectHistoryResolution } from '../services/projectHistorySettings';
 import { compressTiles } from './commitWorkers';
 import { compositeLayers, type LayerCanvasItem } from './layerComposite';
 import { projectIoWorkerClient } from './projectIoWorkerClient';
@@ -26,6 +27,19 @@ import type { SvgImportSummary } from './svgVectorCodec';
 import type { XdtsImportSummary } from './xdtsCodec';
 
 import { detectProjectSaveFormat, type ProjectSaveFormat } from '../utils/projectFileFormat';
+import { projectFileFingerprint } from '../utils/projectOpenGuard';
+import type { VideoExportResolution } from './videoExport';
+import { historyTilesFromWebp, historyTilesToWebp } from './luminaHistoryWebp';
+import {
+  decodeLuminaHistory,
+  encodeLuminaHistory,
+  HISTORY_MAX_BYTES,
+  historyScaleFor,
+  LUMINA_HISTORY_INDEX,
+  scaleHistoryOps,
+  type LuminaHistoryEntry,
+  type LuminaHistoryOp,
+} from './luminaHistory';
 
 export { detectProjectSaveFormat, type ProjectSaveFormat };
 
@@ -33,6 +47,8 @@ export const LUMINA_MIMETYPE = 'application/x-lumina-drift-project';
 // Adjustment metadata fits schema 1. Older apps will see an unknown layer type.
 export const LUMINA_SCHEMA_VERSION = 1;
 export const LUMINA_APP_VERSION = '1.6.6';
+/** Room kept free in the 512 MB budget for vectors.json, the mimetype and archive headers */
+const HISTORY_FILE_OVERHEAD_BYTES = 8 * 1024 * 1024;
 
 export function projectFilename(canvas: CanvasModel, format: ProjectSaveFormat = 'lumina'): string {
   const title = (canvas.title || 'artwork').replace(/[\\/:*?"<>|]/g, '_');
@@ -58,6 +74,17 @@ export interface LuminaProjectMeta {
   checksum: string;
 }
 
+/** What a save did with the canvas's replay history */
+export interface LuminaHistoryReport {
+  /** false: the history could not fit even merged, so the file has none */
+  written: boolean;
+  /** The oldest part was merged into coarser steps to stay under the size limit */
+  thinned: boolean;
+  opCount: number;
+  tileBytes: number;
+  resolution: VideoExportResolution;
+}
+
 export interface UnpackedLuminaProject {
   meta: LuminaProjectMeta;
   layers: LayerModel[];
@@ -77,6 +104,8 @@ export interface UnpackedLuminaProject {
   procreateImportSummary?: ProcreateImportSummary;
   svgImportSummary?: SvgImportSummary;
   xdtsImportSummary?: XdtsImportSummary;
+  /** Replay history stored in the file, read only when the canvas is restored (null: none or unreadable) */
+  historyProvider?: () => Promise<LuminaHistoryOp[] | null>;
 }
 
 async function computeSha256Hex(text: string): Promise<string> {
@@ -249,6 +278,28 @@ async function packPngLayers(
   }
 }
 
+/** Maps the file's history onto the restored layers; layers that no longer exist are left out, as in a replay */
+export function remapHistoryOps(ops: readonly LuminaHistoryOp[], idMap: ReadonlyMap<string, string>): LuminaHistoryOp[] {
+  const out: LuminaHistoryOp[] = [];
+  for (const op of ops) {
+    const layerId = idMap.get(op.layerId);
+    if (layerId) out.push({ ...op, layerId });
+  }
+  return out;
+}
+
+async function restoreReplayHistory(
+  canvasId: string,
+  historyProvider: UnpackedLuminaProject['historyProvider'],
+  idMap: ReadonlyMap<string, string>,
+): Promise<boolean> {
+  const fileOps = historyProvider ? await historyProvider() : null;
+  const ops = fileOps ? await historyTilesFromWebp(remapHistoryOps(fileOps, idMap)) : [];
+  if (ops.length) await OfflineSessionStore.importHistoryOps(canvasId, ops);
+  else await OfflineSessionStore.recordBaseSnapshotOps(canvasId);
+  return ops.length > 0;
+}
+
 export class LuminaProjectEngine {
   /**
    * Packages the current canvas, layer hierarchy, layer pixels, masks, vectors, animation metadata,
@@ -262,12 +313,14 @@ export class LuminaProjectEngine {
     fastAccess?: TilePackAccess,
     signal?: AbortSignal,
     storyboardOverride?: StoryboardDocument | null,
+    packOptions?: { includeHistory?: boolean; historyResolution?: VideoExportResolution },
   ): Promise<{
     blob: Blob;
     uint8: Uint8Array;
     filename: string;
     previewDataUrl: string;
     meta: LuminaProjectMeta;
+    history?: LuminaHistoryReport;
   }> {
     const assertNotAborted = () => {
       if (signal?.aborted) {
@@ -330,6 +383,29 @@ export class LuminaProjectEngine {
     };
     const projectJson = JSON.stringify(meta, null, 2);
 
+    // Replay history of a solo canvas, so the drawing process travels with the file. Built once the
+    // layers are known: the whole file has to stay inside a phone's 512 MB archive budget.
+    let history: LuminaHistoryReport | undefined;
+    const buildHistoryEntries = async (layerBytes: number): Promise<LuminaHistoryEntry[]> => {
+      if (!packOptions?.includeHistory || !OfflineSessionStore.isOfflineCanvas(canvas.id)) return [];
+      const ops = await OfflineSessionStore.getHistoryOpsForExport(canvas.id);
+      assertNotAborted();
+      if (!ops.length) return [];
+      const resolution = packOptions.historyResolution ?? '1080p';
+      const scale = historyScaleFor(canvas.width, canvas.height, resolution);
+      const scaled = await scaleHistoryOps(ops, scale, canvas.width, canvas.height);
+      assertNotAborted();
+      const compact = await historyTilesToWebp(scaled);
+      assertNotAborted();
+      const budget = HISTORY_MAX_BYTES - HISTORY_FILE_OVERHEAD_BYTES - layerBytes
+        - hierarchyJson.length - animationJson.length - projectJson.length;
+      const encoded = budget > 0 ? encodeLuminaHistory(compact, budget) : null;
+      history = encoded
+        ? { written: true, thinned: encoded.thinned, opCount: encoded.opCount, tileBytes: encoded.tileBytes, resolution }
+        : { written: false, thinned: false, opCount: 0, tileBytes: 0, resolution };
+      return encoded?.entries ?? [];
+    };
+
     onProgress?.({ stage: 'prepare', done: 0, total: 1, percent: 0 });
     if (onProgress) await new Promise<void>((resolve) => setTimeout(resolve, 0));
     assertNotAborted();
@@ -371,6 +447,9 @@ export class LuminaProjectEngine {
       assertNotAborted();
 
       const vectorsJson = JSON.stringify(vectorStrokes, null, 2);
+      let layerBytes = vectorsJson.length + (previewPngBytes?.byteLength ?? 0);
+      for (const { tiles } of layersTiles) for (const t of tiles) layerBytes += (typeof t.data === "string" ? t.data.length : t.data?.byteLength ?? 0) + 32;
+      const historyEntries = await buildHistoryEntries(layerBytes);
       const uint8 = await projectIoWorkerClient.packLuminaZip(
         {
           mimetype: LUMINA_MIMETYPE,
@@ -380,6 +459,7 @@ export class LuminaProjectEngine {
           vectorsJson,
           animationJson,
           projectJson,
+          extraEntries: historyEntries,
         },
         {
           signal,
@@ -389,7 +469,7 @@ export class LuminaProjectEngine {
         },
       );
       const blob = new Blob([uint8 as unknown as BlobPart], { type: LUMINA_MIMETYPE });
-      return { blob, uint8, filename: projectFilename(canvas), previewDataUrl, meta };
+      return { blob, uint8, filename: projectFilename(canvas), previewDataUrl, meta, ...(history ? { history } : {}) };
     }
 
     const zip = new JSZip();
@@ -421,6 +501,17 @@ export class LuminaProjectEngine {
     zip.file('vectors.json', JSON.stringify(vectorStrokes, null, 2), { compression: 'DEFLATE' });
     zip.file('animation.json', animationJson, { compression: 'DEFLATE' });
     zip.file('project.json', projectJson, { compression: 'DEFLATE' });
+    {
+      // PNG layers: the archive's own uncompressed sizes so far
+      let layerBytes = 0;
+      zip.forEach((_path, file) => {
+        const data = (file as unknown as { _data?: unknown })._data;
+        if (data instanceof ArrayBuffer || ArrayBuffer.isView(data)) layerBytes += data.byteLength;
+        else if (typeof data === 'string') layerBytes += data.length;
+        else layerBytes += Number((data as { uncompressedSize?: number } | undefined)?.uncompressedSize) || 0;
+      });
+      for (const entry of await buildHistoryEntries(layerBytes)) zip.file(entry.name, entry.data, { compression: entry.compression });
+    }
 
     const uint8 = await zip.generateAsync({
       type: 'uint8array',
@@ -430,7 +521,7 @@ export class LuminaProjectEngine {
       onProgress?.({ stage: 'zip', done: percent, total: 100, percent });
     });
     const blob = new Blob([uint8 as unknown as BlobPart], { type: LUMINA_MIMETYPE });
-    return { blob, uint8, filename: projectFilename(canvas), previewDataUrl, meta };
+    return { blob, uint8, filename: projectFilename(canvas), previewDataUrl, meta, ...(history ? { history } : {}) };
   }
 
   /**
@@ -512,10 +603,30 @@ export class LuminaProjectEngine {
       if (normalized) storyboard = normalized;
     }
 
+    // Read last, when the canvas is restored: the layers come first in the archive's size budget
+    const historyIndex = zip.file(LUMINA_HISTORY_INDEX);
+    const historyProvider = historyIndex
+      ? async () => {
+        try {
+          return await decodeLuminaHistory(
+            () => budget.readString(historyIndex),
+            async (name) => {
+              const entry = zip.file(name);
+              return entry ? budget.readUint8Array(entry) : null;
+            },
+          );
+        } catch (error) {
+          console.warn('[lumina] Replay history in this file could not be read; opening without it:', error);
+          return null;
+        }
+      }
+      : undefined;
+
     return {
       meta,
       layers,
       layerPngDataUrls,
+      ...(historyProvider ? { historyProvider } : {}),
       ...(Object.keys(layerTileProviders).length ? { layerTileProviders } : {}),
       vectorStrokes,
       previewDataUrl,
@@ -671,8 +782,19 @@ export class LuminaProjectEngine {
         await StoryboardStore.save(canvas.id, unpacked.storyboard).catch(() => undefined);
       }
 
+      let historyCameWithFile = false;
+      // Solo canvas: carry on the file's replay history, or start the replay from what the file holds
+      if (OfflineSessionStore.isOfflineCanvas(canvas.id)) {
+        const fileHadHistory = await restoreReplayHistory(canvas.id, unpacked.historyProvider, idMap).catch((error) => {
+          console.warn('[lumina] Could not restore the replay history:', error);
+          return false;
+        });
+        historyCameWithFile = fileHadHistory;
+      }
+
       if (filePath && /\.(lumina|psd|ora)$/i.test(filePath) && !shareEditableLayers) {
         OfflineSessionStore.setCanvasFilePath(canvas.id, filePath);
+        OfflineSessionStore.setCanvasFileHasHistory(canvas.id, historyCameWithFile);
       }
       return canvas;
     } catch (error) {
@@ -693,19 +815,36 @@ export class LuminaProjectEngine {
     layers: LayerModel[],
     getLayerCanvases: () => Promise<LayerCanvasItem[]>,
     options?: SaveProjectOptions,
-  ): Promise<{ saved: boolean; filename?: string; filePath?: string; previewDataUrl?: string; format?: ProjectSaveFormat }> {
+  ): Promise<{
+    saved: boolean;
+    filename?: string;
+    filePath?: string;
+    previewDataUrl?: string;
+    format?: ProjectSaveFormat;
+    history?: LuminaHistoryReport;
+  }> {
     const desktop = typeof window !== 'undefined' ? ((window as any).atelierDesktop ?? (window as any).atelierMobile) : undefined;
     const previousPath = OfflineSessionStore.getCanvasFilePath(canvas.id);
-    const existingPath = options?.saveAs ? null : previousPath;
+    // "Keep the replay in the .lumina file": the first save of a file that doesn't hold it yet goes to a new
+    // file (save as), so the file it came from stays exactly as it was; later saves go to the new file.
+    const wantHistory = getProjectHistoryInFile() && OfflineSessionStore.isOfflineCanvas(canvas.id);
+    const historySaveAs = wantHistory && !options?.saveAs && !options?.targetFilePath && Boolean(previousPath)
+      && detectProjectSaveFormat(previousPath) === 'lumina' && !OfflineSessionStore.getCanvasFileHasHistory(canvas.id);
+    // A save that can't ask for a new file (onlyExisting) keeps writing the old one, without the replay
+    const includeHistory = wantHistory && !(historySaveAs && options?.onlyExisting);
+    const existingPath = options?.saveAs || (historySaveAs && !options?.onlyExisting) ? null : previousPath;
     let targetPath = options?.targetFilePath || existingPath || undefined;
     if (options?.onlyExisting && (!desktop?.saveLuminaFile || !targetPath)) return { saved: false };
     let format = targetPath ? detectProjectSaveFormat(targetPath)
       : options?.preferredFormat ?? detectProjectSaveFormat(previousPath);
     const { onProgress, fastAccess } = options ?? {};
+    const pickName = (f: ProjectSaveFormat) => historySaveAs && f === 'lumina'
+      ? projectFilename(canvas, f).replace(/\.lumina$/i, '-replay.lumina')
+      : projectFilename(canvas, f);
     const reportWrite = () => onProgress?.({ stage: 'write', done: 0, total: 1, percent: 0 });
 
     if (desktop?.saveLuminaFile && desktop.pickProjectSavePath && !targetPath && !options?.onlyExisting) {
-      const picked = await desktop.pickProjectSavePath({ defaultName: projectFilename(canvas, format), preferredFormat: format });
+      const picked = await desktop.pickProjectSavePath({ defaultName: pickName(format), preferredFormat: format });
       if (picked?.canceled || !picked?.filePath) return { saved: false };
       targetPath = picked.filePath;
       format = detectProjectSaveFormat(targetPath);
@@ -717,7 +856,7 @@ export class LuminaProjectEngine {
       try {
         // The browser needs user activation to open a picker, so choose the file
         // before asynchronous canvas extraction and archive compression.
-        handle = await pickProjectFile(picker, canvas.id, projectFilename(canvas, format), Boolean(existingPath), format);
+        handle = await pickProjectFile(picker, canvas.id, pickName(format), Boolean(existingPath), format);
       } catch (error) {
         if (error instanceof DOMException && error.name === 'AbortError') return { saved: false };
         throw error;
@@ -726,7 +865,7 @@ export class LuminaProjectEngine {
 
     await options?.prepare?.();
     const filename = projectFilename(canvas, format);
-    let packed: { blob?: Blob; uint8: Uint8Array; previewDataUrl?: string };
+    let packed: { blob?: Blob; uint8: Uint8Array; previewDataUrl?: string; history?: LuminaHistoryReport };
     if (format === 'psd') {
       onProgress?.({ stage: 'prepare', done: 0, total: 1, percent: 0 });
       const { ExportEngine } = await import('./ExportEngine');
@@ -773,9 +912,15 @@ export class LuminaProjectEngine {
         packed = { blob, uint8: new Uint8Array(await blob.arrayBuffer()), previewDataUrl };
       }
     } else {
-      packed = await this.packProject(canvas, layers, getLayerCanvases, onProgress, fastAccess, options?.signal);
+      packed = await this.packProject(canvas, layers, getLayerCanvases, onProgress, fastAccess, options?.signal, undefined, {
+        includeHistory,
+        historyResolution: getProjectHistoryResolution(),
+      });
     }
-    const { previewDataUrl } = packed;
+    const { previewDataUrl, history } = packed;
+    const recordFileHistory = () => {
+      if (format === 'lumina') OfflineSessionStore.setCanvasFileHasHistory(canvas.id, Boolean(history?.written));
+    };
     reportWrite();
     if (desktop?.saveLuminaFile) {
       const res = await desktop.saveLuminaFile({
@@ -792,8 +937,12 @@ export class LuminaProjectEngine {
         } : {}),
       });
       if (!res?.saved) return { saved: false };
-      if (res.filePath) OfflineSessionStore.setCanvasFilePath(canvas.id, res.filePath);
-      return { saved: true, filename, filePath: res.filePath, previewDataUrl, format };
+      if (res.filePath) {
+        OfflineSessionStore.setCanvasFilePath(canvas.id, res.filePath);
+        OfflineSessionStore.setCanvasFileFingerprint(canvas.id, await projectFileFingerprint(packed.uint8));
+        recordFileHistory();
+      }
+      return { saved: true, filename, filePath: res.filePath, previewDataUrl, format, history };
     }
 
     const mime = { lumina: LUMINA_MIMETYPE, psd: 'image/vnd.adobe.photoshop', ora: ORA_MIMETYPE }[format];
@@ -801,7 +950,9 @@ export class LuminaProjectEngine {
     if (handle) {
       await writeProjectFile(canvas.id, handle, blob);
       OfflineSessionStore.setCanvasFilePath(canvas.id, handle.name);
-      return { saved: true, filename: handle.name, filePath: handle.name, previewDataUrl, format };
+      OfflineSessionStore.setCanvasFileFingerprint(canvas.id, await projectFileFingerprint(packed.uint8));
+      recordFileHistory();
+      return { saved: true, filename: handle.name, filePath: handle.name, previewDataUrl, format, history };
     }
 
     // Web browser download fallback
@@ -814,6 +965,6 @@ export class LuminaProjectEngine {
     document.body.removeChild(a);
     setTimeout(() => URL.revokeObjectURL(url), 5000);
 
-    return { saved: true, filename, previewDataUrl, format };
+    return { saved: true, filename, previewDataUrl, format, history };
   }
 }

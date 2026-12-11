@@ -1790,6 +1790,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     transform: (_mode?: DistortMode) => {},
     stepSize: (_direction: 1 | -1) => {},
     stepOpacity: (_direction: 1 | -1) => {},
+    toggleTransparentColor: () => {},
     vectorKey: (_ev: KeyboardEvent): boolean => false,
     selectionKey: (_ev: KeyboardEvent): boolean => false,
     mergeLayers: (_layerIds: string[]) => {},
@@ -5535,6 +5536,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       const cur = brushPropsRef.current?.opacity ?? 1;
       handleBrushPropsChange({ opacity: Math.max(0.01, Math.min(1, Math.round((cur + direction * 0.05) * 100) / 100)) });
     },
+    // C: flip between the drawing colour and the transparent colour
+    toggleTransparentColor: () => handleBrushPropsChange({ isEraser: !brushPropsRef.current?.isEraser }),
     vectorKey: handleVectorKey,
     selectionKey: selection.handleSelectionKey,
     // 圖層搜尋: bring the Layers panel up, then the panel opens / closes its search bar

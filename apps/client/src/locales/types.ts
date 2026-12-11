@@ -175,6 +175,10 @@ export interface Translations {
     browserSaveLocation: string;
     projectLoading: string;
     projectSaveFailed: string;
+    projectChangedElsewhereReloaded: string;
+    projectChangedElsewhereKeptOld: string;
+    projectHistoryThinned: string;
+    projectHistoryOmitted: string;
     psdAdjustmentSkipped: string;
     psdAdjustmentPartial: string;
     saveProjectAs: string;
@@ -2891,6 +2895,9 @@ export interface Translations {
     autosaveTitle: string;
     autosaveEnabled: string;
     autosaveEnabledDesc: string;
+    projectHistoryInFile: string;
+    projectHistoryInFileDesc: string;
+    projectHistoryResolution: string;
     autosaveIntervalLabel: string;
     autosaveIntervalUnit: string;
     autosaveDirLabel: string;

@@ -124,6 +124,13 @@ import {
   setAutoSaveSettings,
   subscribeAutoSaveSettings,
 } from '../services/autosaveSettings';
+import {
+  getProjectHistoryInFile,
+  getProjectHistoryResolution,
+  setProjectHistoryInFile,
+  setProjectHistoryResolution,
+  subscribeProjectHistoryInFile,
+} from '../services/projectHistorySettings';
 import { ALL_SUB_TOOLS, TOOL_CATEGORIES, getLocalizedCategoryLabel, getLocalizedSubTool } from './workspace/toolCatalog';
 import {
   computeDefaultUndoMemoryBudgetBytes,
@@ -380,6 +387,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const sliderSideFlip = useSyncExternalStore(subscribeSliderSideFlip, getSliderSideFlip, getSliderSideFlip);
   const wheelRotation = useSyncExternalStore(subscribeWheelRotationSettings, getWheelRotationSettings, getWheelRotationSettings);
   const autoSave = useSyncExternalStore(subscribeAutoSaveSettings, getAutoSaveSettings, getAutoSaveSettings);
+  const projectHistoryInFile = useSyncExternalStore(subscribeProjectHistoryInFile, getProjectHistoryInFile, getProjectHistoryInFile);
+  const projectHistoryResolution = useSyncExternalStore(subscribeProjectHistoryInFile, getProjectHistoryResolution, getProjectHistoryResolution);
   const perfSettings = useSyncExternalStore(subscribePerformanceSettings, getPerformanceSettings, getPerformanceSettings);
   const memoryTelemetry = useSyncExternalStore(subscribeMemoryTelemetry, getMemoryTelemetrySnapshot, getMemoryTelemetrySnapshot);
   const [memoryTrimNotice, setMemoryTrimNotice] = useState(false);
@@ -1933,6 +1942,34 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       onChange={(event) => setAutoSaveSettings({ enabled: event.target.checked })}
                       className="mt-0.5 shrink-0"
                     />
+                  </label>
+
+                  <label className="flex cursor-pointer items-start justify-between gap-3 border-t border-neutral-800 pt-2.5">
+                    <span className="flex flex-col gap-0.5">
+                      <span className="font-medium text-white">{settings.projectHistoryInFile}</span>
+                      <span className="text-[11px] text-neutral-400">{settings.projectHistoryInFileDesc}</span>
+                    </span>
+                    <input
+                      type="checkbox"
+                      data-setting="project-history-in-file"
+                      checked={projectHistoryInFile}
+                      onChange={(event) => setProjectHistoryInFile(event.target.checked)}
+                      className="mt-0.5 shrink-0"
+                    />
+                  </label>
+                  <label className="flex items-center justify-between gap-3">
+                    <span>{settings.projectHistoryResolution}</span>
+                    <select
+                      data-setting="project-history-resolution"
+                      disabled={!projectHistoryInFile}
+                      value={projectHistoryResolution}
+                      onChange={(event) => setProjectHistoryResolution(event.target.value as '1080p' | '2k' | '4k')}
+                      className="atelier-field h-7 px-1.5 text-xs disabled:opacity-50"
+                    >
+                      <option value="1080p">1080p</option>
+                      <option value="2k">2K</option>
+                      <option value="4k">4K</option>
+                    </select>
                   </label>
 
                   <div className="flex flex-col gap-2 border-t border-neutral-800 pt-2.5">
