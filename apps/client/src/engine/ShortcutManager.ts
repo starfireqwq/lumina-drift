@@ -506,6 +506,14 @@ export const DEFAULT_SHORTCUTS: ShortcutItem[] = [
 
   // 3. Color & Advanced Filters (調色與專業濾鏡)
   {
+    id: 'action_filter_color_adjust',
+    category: 'filters',
+    name: '色彩調整 (Color Adjust)',
+    description: '開啟圖層濾鏡的色彩調整（亮度、對比、色相、飽和度等）',
+    defaultCombo: 'Control+KeyU',
+    currentCombo: 'Control+KeyU',
+  },
+  {
     id: 'action_filter_curves',
     category: 'filters',
     name: 'RGB / 亮度色階曲線 (Color Curves)',

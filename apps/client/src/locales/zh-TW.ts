@@ -2776,6 +2776,7 @@ export const zhTW: Translations = {
     action_layer_select_above: { name: '選擇上一層圖層', desc: '將作畫焦點切換至上方圖層' },
     action_layer_select_below: { name: '選擇下一層圖層', desc: '將作畫焦點切換至下方圖層' },
     action_layer_delete: { name: '刪除當前圖層', desc: '刪除目前選中的圖層或圖層組（Delete 單鍵留給清除選取內容，避免誤刪整層）' },
+    action_filter_color_adjust: { name: '色彩調整', desc: '開啟圖層濾鏡的色彩調整，可調亮度、對比、色相、飽和度等。' },
     action_filter_curves: { name: 'RGB / 亮度色階曲線', desc: '開啟貝茲曲線色階調節器 (支援 RGB / 各通道直方圖)' },
     action_filter_gradient_map: { name: '漸層對應濾鏡', desc: '套用日落、賽博龐克、水墨等高階漸層對應' },
     action_filter_liquify: { name: '液化筆刷', desc: 'GPU WebGL 高速網格推抹液化微調五官與形體' },

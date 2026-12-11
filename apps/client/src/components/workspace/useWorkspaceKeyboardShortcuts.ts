@@ -105,7 +105,7 @@ export interface WorkspaceKeyboardContext {
   setIsAnimationTimelineOpen: Dispatch<SetStateAction<boolean>>;
   setIsColorStudioOpen: Dispatch<SetStateAction<boolean>>;
   cancelTransform: () => void;
-  openFilterFromShortcut: (kind: 'curves' | 'gradient') => void;
+  openFilterFromShortcut: (kind: 'curves' | 'gradient' | 'colorAdjust') => void;
   rejectAdjustmentPixels: (layer: LayerModel | null | undefined) => boolean;
   onUpdateLayerProps?: (layerId: string, props: Partial<LayerModel>) => unknown;
   onToggleVisibility?: (layer: LayerModel) => unknown;
@@ -391,6 +391,11 @@ export function createWorkspaceKeyboardHandlers(
     }
 
     // --- 2. Advanced Filters & Tone Hotkeys ---
+    if (hit('action_filter_color_adjust')) {
+      ev.preventDefault();
+      if (!ev.repeat) ctx.openFilterFromShortcut('colorAdjust');
+      return;
+    }
     if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_filter_curves'), ev)) {
       ev.preventDefault();
       ctx.openFilterFromShortcut('curves');

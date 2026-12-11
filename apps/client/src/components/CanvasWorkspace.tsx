@@ -4163,7 +4163,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     setPermissionWarning(isRedrawnLayer(activeLayerRef.current) ? t.filters.needRaster : t.filters.needEditableLayer);
     setTimeout(() => setPermissionWarning(null), 3000);
   };
-  function openFilterFromShortcut(id: 'curves' | 'gradient') { openFilterRef.current(id); }
+  function openFilterFromShortcut(id: 'curves' | 'gradient' | 'colorAdjust') { openFilterRef.current(id); }
 
   const handleToggleFilterNewLayer = (next: boolean) => {
     if (!next) {
