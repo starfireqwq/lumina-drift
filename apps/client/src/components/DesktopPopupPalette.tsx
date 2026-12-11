@@ -1,4 +1,4 @@
-import { useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type PointerEvent as ReactPointerEvent } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type PointerEvent as ReactPointerEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { ArrowLeftRight, Brush, Eraser, Pipette } from 'lucide-react';
 import type { AtelierBrushPreset } from '@atelier/shared';
@@ -10,16 +10,20 @@ import { hexToRgb, hsvToRgb, rgbToHex, rgbToHsv } from '../utils/colorWheelMath'
 import { computePopupPalettePosition, computeRadialSlotPositions, hitTestPopupRing } from '../utils/popupPaletteMath';
 import { findSubTool, findSubToolForTool, getLocalizedSubTool, type SubToolId } from './workspace/toolCatalog';
 
-const PALETTE_RADIUS = 166;
+// Rings from the centre out: color wheel + quick bar (inner disc), recent colors, brushes / tools.
+const PALETTE_RADIUS = 196;
 const PALETTE_MARGIN = 16;
-const SWATCH_RADIUS = 96;
-const SLOT_RADIUS = 140;
+const INNER_DISC_RADIUS = 106;
+const MIDDLE_RING_RADIUS = 146;
+const SWATCH_RADIUS = 126;
+const SLOT_RADIUS = 169;
 const HOLD_MS = 180;
-const WHEEL_SIZE = 118;
+const CLOSE_MS = 160;
+const WHEEL_SIZE = 124;
 const WHEEL_CENTER = WHEEL_SIZE / 2;
-const HUE_RADIUS = 50;
+const HUE_RADIUS = 53;
 const HUE_WIDTH = 12;
-const SV_START = 30;
+const SV_START = 32;
 const SV_SIZE = WHEEL_SIZE - SV_START * 2;
 const QUICK_SUB_TOOLS: SubToolId[] = ['eraser', 'bucket', 'lasso', 'smudge'];
 const quickSubTools = QUICK_SUB_TOOLS.flatMap((id) => {
@@ -43,6 +47,8 @@ export interface DesktopPopupPaletteProps {
   onToggleEraser: () => void;
   onSwapColors: () => void;
 }
+
+type OpenPaletteProps = DesktopPopupPaletteProps & { closing: boolean };
 
 type Hsv = [number, number, number];
 type WheelPick = { hsv: Hsv; hex: string };
@@ -181,13 +187,14 @@ const quickButtonStyle = `grid h-7 place-items-center rounded-full text-neutral-
 
 function OpenDesktopPopupPalette({
   position, onClose, currentColor, secondaryColor, isEraser, activeSubToolId, selectedBrushId,
-  onSelectColor, onSelectPreset, onSelectSubTool, onSelectEyedropper, onToggleEraser, onSwapColors,
-}: DesktopPopupPaletteProps) {
+  onSelectColor, onSelectPreset, onSelectSubTool, onSelectEyedropper, onToggleEraser, onSwapColors, closing,
+}: OpenPaletteProps) {
   const { t } = useI18n();
   const { studio } = t;
   const closeHintId = useId();
   const paletteRef = useRef<HTMLDivElement>(null);
   const openedAtRef = useRef(0);
+  const previousFocusRef = useRef<Element | null>(null);
   const [viewport, setViewport] = useState(readViewport);
   const [hoveredLabelKey, setHoveredLabelKey] = useState('');
   const [focusedLabelKey, setFocusedLabelKey] = useState('');
@@ -214,7 +221,7 @@ function OpenDesktopPopupPalette({
   useLayoutEffect(() => {
     openedAtRef.current = performance.now();
     const panel = paletteRef.current;
-    const previousFocus = document.activeElement;
+    previousFocusRef.current = document.activeElement;
     panel?.focus({ preventScroll: true });
     let dprQuery: MediaQueryList;
     const updateViewport = () => {
@@ -229,11 +236,22 @@ function OpenDesktopPopupPalette({
     return () => {
       window.removeEventListener('resize', updateViewport);
       dprQuery.removeEventListener('change', updateViewport);
-      if (previousFocus instanceof HTMLElement && (panel?.contains(document.activeElement) || document.activeElement === document.body)) {
-        previousFocus.focus({ preventScroll: true });
-      }
+      restoreFocus();
     };
   }, []);
+
+  // Hand focus back as soon as the close animation starts, not when it ends.
+  function restoreFocus() {
+    const previousFocus = previousFocusRef.current;
+    previousFocusRef.current = null;
+    const panel = paletteRef.current;
+    if (previousFocus instanceof HTMLElement && (panel?.contains(document.activeElement) || document.activeElement === document.body)) {
+      previousFocus.focus({ preventScroll: true });
+    }
+  }
+  useLayoutEffect(() => {
+    if (closing) restoreFocus();
+  }, [closing]);
 
   const chooseColor = (color: string) => {
     onSelectColor(color);
@@ -247,6 +265,7 @@ function OpenDesktopPopupPalette({
   };
 
   useLayoutEffect(() => {
+    if (closing) return undefined;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return;
       event.preventDefault();
@@ -261,7 +280,7 @@ function OpenDesktopPopupPalette({
       if (colorIndex === null && slotIndex === null) return;
       // Keep intercepting the native context menu through the release event.
       window.requestAnimationFrame(() => {
-        if (!paletteRef.current) return;
+        if (!paletteRef.current || paletteRef.current.dataset.state === 'closing') return;
         if (colorIndex !== null) chooseColor(colors[colorIndex]);
         else if (slotIndex !== null) chooseSlot(slots[slotIndex]);
       });
@@ -283,23 +302,27 @@ function OpenDesktopPopupPalette({
 
   return createPortal(
     <>
-      <div
-        className="fixed inset-0 z-[92] touch-none"
-        aria-hidden
-        onPointerDown={(event) => { if (event.button === 0) onClose(); }}
-        onContextMenu={(event) => event.preventDefault()}
-      />
+      {!closing && (
+        <div
+          className="fixed inset-0 z-[92] touch-none"
+          aria-hidden
+          onPointerDown={(event) => { if (event.button === 0) onClose(); }}
+          onContextMenu={(event) => event.preventDefault()}
+        />
+      )}
       <div
         ref={paletteRef}
         data-testid="desktop-popup-palette"
         data-cx={Math.round(pos.cx)}
         data-cy={Math.round(pos.cy)}
         data-radius={PALETTE_RADIUS}
+        data-state={closing ? 'closing' : 'open'}
         role="dialog"
         aria-label={studio.popupPaletteTitle}
         aria-describedby={closeHintId}
         tabIndex={-1}
-        className="fixed z-[92] touch-none select-none rounded-full bg-[#1C1D23] text-neutral-100 shadow-[0_14px_42px_#0008,inset_0_0_0_1px_#555660] outline-none"
+        aria-hidden={closing || undefined}
+        className={`atelier-popup-palette fixed z-[92] touch-none select-none rounded-full bg-[#1C1D23] text-neutral-100 shadow-[0_14px_42px_#0008,inset_0_0_0_1px_#555660] outline-none ${closing ? 'is-closing pointer-events-none' : ''}`}
         style={{ left: pos.cx - PALETTE_RADIUS, top: pos.cy - PALETTE_RADIUS, width: size, height: size, transform: `scale(${scale})` }}
         onContextMenu={(event) => event.preventDefault()}
         onPointerDown={(event) => {
@@ -307,17 +330,19 @@ function OpenDesktopPopupPalette({
         }}
       >
         <span id={closeHintId} className="sr-only">{studio.popupCloseHint}</span>
-        <div aria-hidden className="pointer-events-none absolute inset-[48px] rounded-full border border-[#41434D] bg-[#25262E]" />
-        <div aria-hidden className="pointer-events-none absolute inset-[88px] rounded-full border border-[#41434D] bg-[#1C1D23]" />
-        <div className="absolute left-1/2 top-[80px] flex -translate-x-1/2 flex-col items-center gap-0.5">
+        <div aria-hidden className="atelier-popup-ring pointer-events-none absolute rounded-full border border-[#41434D] bg-[#25262E]"
+          style={{ inset: PALETTE_RADIUS - MIDDLE_RING_RADIUS }} />
+        <div aria-hidden className="atelier-popup-ring pointer-events-none absolute rounded-full border border-[#41434D] bg-[#1C1D23]"
+          style={{ inset: PALETTE_RADIUS - INNER_DISC_RADIUS }} />
+        <div className="atelier-popup-center absolute left-1/2 top-1/2 flex -translate-x-1/2 -translate-y-1/2 flex-col items-center gap-1.5">
           <PopupColorWheel color={currentColor} label={studio.tabWheel} dpr={viewport.dpr} onSelect={onSelectColor} />
-          <div className="flex items-center gap-0.5 rounded-full border border-neutral-600 bg-[#30313B] px-0.5">
-            <button type="button" className={`${quickButtonStyle} w-12`} data-testid="popup-swap-colors"
+          <div className="flex items-center gap-1 rounded-full border border-neutral-600 bg-[#30313B] px-1">
+            <button type="button" className={`${quickButtonStyle} w-14`} data-testid="popup-swap-colors"
               aria-label={studio.popupSwapColors} title={studio.popupSwapColors} onClick={onSwapColors}>
               <span className="flex items-center gap-1" aria-hidden>
-                <span className="h-3 w-3 rounded-sm border border-white/40" style={{ backgroundColor: currentColor }} />
+                <span className="h-3.5 w-3.5 rounded-sm border border-white/40" style={{ backgroundColor: currentColor }} />
                 <ArrowLeftRight className="h-3 w-3" />
-                <span className="h-3 w-3 rounded-sm border border-white/40" style={{ backgroundColor: secondaryColor }} />
+                <span className="h-3.5 w-3.5 rounded-sm border border-white/40" style={{ backgroundColor: secondaryColor }} />
               </span>
             </button>
             <button type="button" className={`${quickButtonStyle} w-7`} data-testid="popup-eyedropper"
@@ -334,8 +359,8 @@ function OpenDesktopPopupPalette({
           {colors.map((color, index) => (
             <button key={color} type="button" data-testid="popup-color-swatch" data-color={color}
               aria-label={color} aria-pressed={currentColor.toUpperCase() === color.toUpperCase()}
-              className={`absolute h-5 w-5 -translate-x-1/2 -translate-y-1/2 rounded-full border border-white/40 hover:ring-2 hover:ring-white aria-pressed:ring-2 aria-pressed:ring-indigo-300 ${focusStyle}`}
-              style={{ left: colorPositions[index].x, top: colorPositions[index].y, backgroundColor: color }}
+              className={`atelier-popup-item absolute h-5 w-5 -translate-x-1/2 -translate-y-1/2 rounded-full border border-white/40 hover:ring-2 hover:ring-white aria-pressed:ring-2 aria-pressed:ring-indigo-300 ${focusStyle}`}
+              style={{ left: colorPositions[index].x, top: colorPositions[index].y, backgroundColor: color, animationDelay: `${40 + index * 14}ms` }}
               onClick={() => chooseColor(color)} {...labelEvents(`color-${color}`)}
             />
           ))}
@@ -350,8 +375,8 @@ function OpenDesktopPopupPalette({
                 data-testid={isBrush ? 'popup-brush-slot' : 'popup-subtool-slot'}
                 data-preset-id={isBrush ? id : undefined} data-subtool-id={isBrush ? undefined : id}
                 aria-pressed={isBrush ? selectedBrushId === id && !isEraser : activeSubToolId === id}
-                className={`absolute grid h-10 w-10 -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full border border-[#50515D] hover:border-neutral-200 hover:bg-[#565867] aria-pressed:border-indigo-300 aria-pressed:bg-indigo-800 ${isBrush ? 'bg-[#353743]' : 'bg-[#282930]'} ${focusStyle}`}
-                style={{ left: slotPositions[index].x, top: slotPositions[index].y }}
+                className={`atelier-popup-item absolute grid h-10 w-10 -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full border border-[#50515D] hover:border-neutral-200 hover:bg-[#565867] aria-pressed:border-indigo-300 aria-pressed:bg-indigo-800 ${isBrush ? 'bg-[#353743]' : 'bg-[#282930]'} ${focusStyle}`}
+                style={{ left: slotPositions[index].x, top: slotPositions[index].y, animationDelay: `${70 + index * 16}ms` }}
                 onClick={() => chooseSlot(slot)} {...labelEvents(slot.key)}
               >
                 <span aria-hidden><Icon className="h-[18px] w-[18px]" /></span>
@@ -360,7 +385,7 @@ function OpenDesktopPopupPalette({
           })}
         </div>
         {activeLabel && (
-          <span aria-hidden className="pointer-events-none absolute left-1/2 top-[232px] max-w-[126px] -translate-x-1/2 truncate rounded-md bg-[#121318] px-1.5 py-0.5 text-center text-[10px] font-medium leading-tight text-white">
+          <span aria-hidden className="pointer-events-none absolute left-1/2 max-w-[150px] -translate-x-1/2 truncate rounded-md bg-[#121318] px-1.5 py-0.5 text-center text-[10px] font-medium leading-tight text-white" style={{ top: PALETTE_RADIUS + INNER_DISC_RADIUS - 22 }}>
             {activeLabel}
           </span>
         )}
@@ -370,6 +395,29 @@ function OpenDesktopPopupPalette({
   );
 }
 
+type PalettePhase = 'open' | 'closing' | 'closed';
+
+/** Keeps the palette mounted for its close animation after isOpen turns false. */
 export function DesktopPopupPalette(props: DesktopPopupPaletteProps) {
-  return props.isOpen ? <OpenDesktopPopupPalette {...props} /> : null;
+  const [seenOpen, setSeenOpen] = useState(props.isOpen);
+  const [phase, setPhase] = useState<PalettePhase>(props.isOpen ? 'open' : 'closed');
+  const [openKey, setOpenKey] = useState(0);
+  if (props.isOpen !== seenOpen) {
+    setSeenOpen(props.isOpen);
+    if (props.isOpen) {
+      setPhase('open');
+      setOpenKey((key) => key + 1);
+    } else if (phase === 'open') {
+      setPhase('closing');
+    }
+  }
+
+  useEffect(() => {
+    if (phase !== 'closing') return undefined;
+    const timer = window.setTimeout(() => setPhase('closed'), CLOSE_MS);
+    return () => window.clearTimeout(timer);
+  }, [phase]);
+
+  if (phase === 'closed') return null;
+  return <OpenDesktopPopupPalette key={openKey} {...props} closing={phase === 'closing'} />;
 }
