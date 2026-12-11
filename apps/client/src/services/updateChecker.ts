@@ -89,7 +89,7 @@ export function getCurrentAppVersion(): string {
   } catch {
     // non-Vite Node test runtime
   }
-  return '1.6.7';
+  return '1.6.8';
 }
 
 export function parseSemVer(raw: string | null | undefined): ParsedSemVer | null {

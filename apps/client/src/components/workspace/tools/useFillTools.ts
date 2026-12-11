@@ -244,16 +244,18 @@ export function useFillTools(ctx: ToolContext) {
       warn('請先選取自己可編輯、未鎖定的圖層，再使用套索填充。', 3000);
       return;
     }
+    const props = brushPropsRef.current || brushProps;
+    // The erase option or the Transparent Color (C) both make the lasso erase.
+    const erasing = lassoFillErase || Boolean(props.isEraser);
     const alphaLocked = Boolean(layer.alphaLocked);
-    if (lassoFillErase && alphaLocked) return;
+    if (erasing && alphaLocked) return;
     const item = layerManagerRef.current.getLayerItem(layer.id);
     if (!item) return;
-    const props = brushPropsRef.current || brushProps;
     const mask = lassoCoverage(pts, canvas.width, canvas.height, props.antiAlias ?? 'medium');
     if (!mask) return;
     const { x: maskX, y: maskY, w: maskWidth, h: maskHeight, coverage } = mask;
     // α lock only recolours what is there: no ring around it
-    const ring = outline?.enabled && !lassoFillErase && !alphaLocked ? outline : null;
+    const ring = outline?.enabled && !erasing && !alphaLocked ? outline : null;
     const margin = ring ? ring.width + 2 : 0;
     const x = Math.max(0, mask.x - margin);
     const y = Math.max(0, mask.y - margin);
@@ -268,7 +270,7 @@ export function useFillTools(ctx: ToolContext) {
       () => lm.readAsync(layerId, [{ x, y, w, h }]).then(([px]) => {
         if (layerManagerRef.current !== lm || lm.getLayerItem(layerId) !== item || !canEditPixels(item.model)) return null;
         const locked = Boolean(item.model.alphaLocked);
-        if (lassoFillErase && locked) return null;
+        if (erasing && locked) return null;
         if (!fillLasso(px, locked)) return null;
         const diff = diffTilesAsync(lm, layerId, coords, () => lm.writeRegion(layerId, x, y, w, h, px), 'before');
         lm.syncPingPong(layerId); // queued after the reads: the next edit's baseline
@@ -284,11 +286,11 @@ export function useFillTools(ctx: ToolContext) {
           beforeTiles: res.beforeTiles,
           afterTiles: res.afterTiles,
           timestamp: Date.now(),
-          desc: lassoFillErase ? '套索擦除' : '套索填色',
+          desc: erasing ? '套索擦除' : '套索填色',
         });
         updateUndoRedoState();
         commitOp(layerId, 'STROKE', { tool: 'lasso_fill', tiles: res.afterTiles }, true);
-        if (!lassoFillErase && res.afterTiles.length > 0) recordUsedColor(props.color);
+        if (!erasing && res.afterTiles.length > 0) recordUsedColor(props.color);
       },
     );
 
@@ -302,7 +304,7 @@ export function useFillTools(ctx: ToolContext) {
           const m = (coverage[row * maskWidth + col] / 255) * props.opacity * ((selMask?.[ci] ?? 255) / 255);
           if (m <= 0) continue;
           const i = ((maskY - y + row) * w + maskX - x + col) * 4;
-          if (lassoFillErase) {
+          if (erasing) {
             erased ||= Math.round(px[i + 3] * (1 - m)) !== px[i + 3];
             for (let k = 0; k < 4; k++) px[i + k] = Math.round(px[i + k] * (1 - m));
           } else {
@@ -325,7 +327,7 @@ export function useFillTools(ctx: ToolContext) {
           }
         }
       }
-      return !lassoFillErase || erased;
+      return !erasing || erased;
     }
   };
 

@@ -46,7 +46,7 @@ export { detectProjectSaveFormat, type ProjectSaveFormat };
 export const LUMINA_MIMETYPE = 'application/x-lumina-drift-project';
 // Adjustment metadata fits schema 1. Older apps will see an unknown layer type.
 export const LUMINA_SCHEMA_VERSION = 1;
-export const LUMINA_APP_VERSION = '1.6.7';
+export const LUMINA_APP_VERSION = '1.6.8';
 /** Room kept free in the 512 MB budget for vectors.json, the mimetype and archive headers */
 const HISTORY_FILE_OVERHEAD_BYTES = 8 * 1024 * 1024;
 
