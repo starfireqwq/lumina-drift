@@ -227,7 +227,7 @@ export type SubToolId = string;
 
 export interface SubToolParams {
   bucketMode?: 'click' | 'lasso';
-  bucketReference?: 'current' | 'all' | 'specific' | 'none';
+  bucketReference?: 'current' | 'all' | 'reference' | 'specific' | 'none';
   bucketRefLayerId?: string | null;
   bucketTolerance?: number;
   bucketExpand?: number;

@@ -151,6 +151,71 @@ function buildReferenceEmptyChecker(
   };
 }
 
+export type FillReference = 'current' | 'all' | 'reference' | 'none';
+export type SmartFillReference = 'current' | 'all' | 'reference';
+
+function loadFillReference(key: string, fallback: FillReference): FillReference {
+  try {
+    const value = localStorage.getItem(key);
+    if (value === 'specific') return 'reference';
+    if (value === 'current' || value === 'all' || value === 'reference' || value === 'none') return value;
+  } catch { /* defaults */ }
+  return fallback;
+}
+
+/**
+ * Where a fill reads its reference pixels: the target layer, every visible layer, or a list of
+ * layers / folders (the marked reference layers), composited bottom to top.
+ */
+function makeReferenceSource(
+  lm: LayerManager, layerId: string, kind: 'current' | 'all' | 'list' | 'none', listIds: readonly string[],
+  layers: readonly LayerModel[],
+) {
+  const ids = kind === 'list' ? listIds.filter((id) => lm.isGroup(id) || lm.getLayerItem(id)) : [layerId];
+  const resolved: 'current' | 'all' | 'list' | 'none' = kind === 'list' && !ids.length ? 'all' : kind;
+  const order = new Map(layers.map((layer) => [layer.id, layer.sortOrder ?? 0]));
+  const stack = [...ids].sort((a, b) => (order.get(a) ?? 0) - (order.get(b) ?? 0));
+  const versionOf = (id: string) => lm.isGroup(id) ? lm.getGroupCompositeVersion(id) : String(lm.getLayerVersion(id));
+  const version = () => resolved === 'all' ? String(lm.getVisibleCompositeVersion()) : stack.map(versionOf).join('|');
+  const readOne = (id: string, rects: Rect[]) => lm.isGroup(id) ? lm.readGroupRegionsAsync(id, rects) : lm.readAsync(id, rects);
+  const read = async (rects: Rect[]): Promise<Uint8Array[]> => {
+    if (resolved === 'all') return lm.readCompositeRegionsAsync(rects, false);
+    if (stack.length === 1) return readOne(stack[0], rects);
+    const parts = await Promise.all(stack.map((id) => readOne(id, rects)));
+    // Premultiplied "over", bottom to top
+    return rects.map((_, r) => {
+      const out = parts[0][r].slice();
+      for (let layer = 1; layer < parts.length; layer++) {
+        const src = parts[layer][r];
+        if (src.length !== out.length) continue;
+        for (let i = 0; i < out.length; i += 4) {
+          const a = src[i + 3];
+          if (!a) continue;
+          const keep = 1 - a / 255;
+          out[i] = Math.round(src[i] + out[i] * keep);
+          out[i + 1] = Math.round(src[i + 1] + out[i + 1] * keep);
+          out[i + 2] = Math.round(src[i + 2] + out[i + 2] * keep);
+          out[i + 3] = Math.round(a + out[i + 3] * keep);
+        }
+      }
+      return out;
+    });
+  };
+  const emptyChecker = (): ((rect: Rect) => boolean) | undefined => {
+    if (resolved === 'none') return () => true;
+    if (resolved === 'all') return buildReferenceEmptyChecker(lm, 'all', layerId, false, layers);
+    const checkers = stack.map((id) => lm.isGroup(id)
+      ? buildReferenceEmptyChecker(lm, 'specific', id, true, layers)
+      : buildReferenceEmptyChecker(lm, 'current', id, false, layers));
+    if (checkers.some((checker) => !checker)) return undefined;
+    return (rect: Rect) => checkers.every((checker) => checker!(rect));
+  };
+  const isEmptyGroupOnly = resolved === 'list' && stack.every((id) => lm.isGroup(id) && lm.isGroupEmpty(id));
+  const name = resolved === 'all' ? '可見圖層'
+    : stack.map((id) => layers.find((layer) => layer.id === id)?.name ?? id).join('、');
+  return { resolved, ids: stack, version, read, emptyChecker, isEmptyGroupOnly, name };
+}
+
 /** Paint bucket (click flood fill or lasso fill, like CSP's fill sub tools) and AI smart fill. */
 export function useFillTools(ctx: ToolContext) {
   const {
@@ -159,9 +224,48 @@ export function useFillTools(ctx: ToolContext) {
     updateUndoRedoState, commitOp, commitTilePatch, refreshLayerThumbnail, canEditPixels, warn, requestRender,
   } = ctx;
 
-  // Paint Bucket Tool settings (Supports: Current Layer, All Visible Layers, Specific Layer, None / Direct Selection Fill)
-  const [bucketReference, setBucketReference] = useState<'current' | 'all' | 'specific' | 'none'>('all');
-  const [bucketRefLayerId, setBucketRefLayerId] = useState<string | null>(null);
+  // Which pixels the fill tools look at. 'reference' = the layers marked as reference (several
+  // allowed, lightbulb in the layer panel), falling back to every visible layer when none is marked.
+  // Global and remembered, so switching tools never resets it.
+  const [bucketReference, setBucketReferenceState] = useState<FillReference>(() => loadFillReference('atelier_bucket_reference', 'all'));
+  const setBucketReference = (value: FillReference | 'specific') => {
+    const next = value === 'specific' ? 'reference' : value;
+    setBucketReferenceState(next);
+    try { localStorage.setItem('atelier_bucket_reference', next); } catch { /* this session only */ }
+  };
+  const [smartFillReference, setSmartFillReferenceState] = useState<SmartFillReference>(() => {
+    const value = loadFillReference('atelier_smart_fill_reference', 'reference');
+    return value === 'none' ? 'reference' : value;
+  });
+  const setSmartFillReference = (value: SmartFillReference) => {
+    setSmartFillReferenceState(value);
+    try { localStorage.setItem('atelier_smart_fill_reference', value); } catch { /* this session only */ }
+  };
+  /** Layers marked as reference on this canvas (kept per canvas on this device). */
+  const [referenceLayerIds, setReferenceLayerIds] = useState<string[]>([]);
+  const referenceKey = canvas?.id ? `atelier_reference_layers:${canvas.id}` : null;
+  useEffect(() => {
+    if (!referenceKey) { setReferenceLayerIds([]); return; }
+    try {
+      const parsed = JSON.parse(localStorage.getItem(referenceKey) ?? '[]');
+      setReferenceLayerIds(Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === 'string') : []);
+    } catch { setReferenceLayerIds([]); }
+  }, [referenceKey]);
+  const toggleReferenceLayer = (id: string) => {
+    const marking = !referenceLayerIds.includes(id);
+    const next = marking ? [...referenceLayerIds, id] : referenceLayerIds.filter((other) => other !== id);
+    setReferenceLayerIds(next);
+    if (referenceKey) {
+      try { localStorage.setItem(referenceKey, JSON.stringify(next)); } catch { /* this session only */ }
+    }
+    if (marking) {
+      // Marking a layer means "fill against this": point the fill tools at the marked layers.
+      setSmartFillReference('reference');
+      if (bucketReference !== 'none') setBucketReference('reference');
+    }
+  };
+  /** Marked reference layers that still exist (rasters or folders). */
+  const markedReferenceIds = (lm: LayerManager) => referenceLayerIds.filter((id) => lm.isGroup(id) || lm.getLayerItem(id));
   const [bucketTolerance, setBucketTolerance] = useState<number>(32);
   const [bucketExpand, setBucketExpand] = useState<number>(1);
   /** Reference fills also take the thin slivers where lineart strokes converge or cross. */
@@ -221,7 +325,6 @@ export function useFillTools(ctx: ToolContext) {
     };
   };
   // AI Smart Enclose & Fill configuration
-  const [referenceLayerId, setReferenceLayerId] = useState<string | null>(null);
   const [gapClosingRadius, setGapClosingRadius] = useState<number>(4);
   const [expandRadius, setExpandRadius] = useState<number>(2);
 
@@ -411,18 +514,15 @@ export function useFillTools(ctx: ToolContext) {
     commitInOrder(async () => {
       if (!isTargetReady()) return null;
       const rects = [{ x, y, w, h }];
-      const refLayerId = reference === 'specific' && bucketRefLayerId &&
-        (lm.isGroup(bucketRefLayerId) || lm.getLayerItem(bucketRefLayerId))
-        ? bucketRefLayerId : layerId;
-      const groupReference = lm.isGroup(refLayerId);
-      if (groupReference && lm.isGroupEmpty(refLayerId)) return null;
-      const version = groupReference ? lm.getGroupCompositeVersion(refLayerId) : null;
+      const source = makeReferenceSource(lm, layerId, reference === 'reference' ? 'list' : reference,
+        markedReferenceIds(lm), ctx.layersRef.current);
+      if (source.isEmptyGroupOnly) return null;
+      const version = source.version();
       const readEdit = lm.readAsync(layerId, rects);
-      const readReference = reference === 'all' ? lm.readCompositeRegionsAsync(rects, false)
-        : groupReference ? lm.readGroupRegionsAsync(refLayerId, rects)
-          : refLayerId === layerId ? readEdit : lm.readAsync(refLayerId, rects);
+      const readReference = source.resolved === 'current' ? readEdit : source.read(rects);
       const [[refPixels], [editPixels]] = await Promise.all([readReference, readEdit]);
-      if (!isTargetReady() || (groupReference && version !== lm.getGroupCompositeVersion(refLayerId))) return null;
+      const unchanged = () => source.resolved === 'current' || version === source.version();
+      if (!isTargetReady() || !unchanged()) return null;
       const mask = await computePaintUnfilledOffload(
         points.map((p) => ({ x: p.x - x, y: p.y - y })),
         refPixels,
@@ -430,11 +530,11 @@ export function useFillTools(ctx: ToolContext) {
         h,
         {
           ...options,
-          editPixels: reference === 'current' ? undefined : editPixels,
+          editPixels: source.resolved === 'current' ? undefined : editPixels,
         },
-        { transferRef: reference !== 'current' },
+        { transferRef: source.resolved !== 'current' },
       );
-      if (!isTargetReady() || (groupReference && version !== lm.getGroupCompositeVersion(refLayerId))) return null;
+      if (!isTargetReady() || !unchanged()) return null;
       if (!mask.activePixelCount) return null;
 
       const alphaLocked = Boolean(item.model.alphaLocked);
@@ -528,18 +628,17 @@ export function useFillTools(ctx: ToolContext) {
       }
     }
 
-    // Automatic reference follows the visible drawing rather than guessing a layer from its name.
-    const targetRefLayer = referenceLayerId ? layers.find(l => l.id === referenceLayerId) : undefined;
-    const groupReference = targetRefLayer?.layerType === 'group';
-    const refItem = !targetRefLayer || groupReference || layerManagerRef.current.getLayerItem(targetRefLayer.id);
     const activeItem = layerManagerRef.current.getLayerItem(activeLayer.id);
-    if (!refItem || !activeItem) return;
+    if (!activeItem) return;
 
     const lm = layerManagerRef.current;
     const te = tileEngineRef.current;
     const layerId = activeLayer.id;
-    const refLayerId = targetRefLayer?.id;
-    const refName = targetRefLayer?.name ?? '可見圖層';
+    // Marked reference layers (several allowed); none marked → every visible layer.
+    const refSource = makeReferenceSource(lm, layerId, smartFillReference === 'reference' ? 'list' : smartFillReference,
+      markedReferenceIds(lm), layers);
+    const refLayerId = refSource.resolved === 'all' ? undefined : refSource.ids.join(',');
+    const refName = refSource.name;
     const rgb = hexToRgb(brushProps.color);
     const alpha = Math.max(0.05, Math.min(1, brushProps.opacity));
     // Transparent colour (C): enclose & erase
@@ -566,14 +665,13 @@ export function useFillTools(ctx: ToolContext) {
     const smartFillBody = async () => {
       if (layerManagerRef.current !== lm || lm.getLayerItem(layerId) !== activeItem) return null;
       const rects = [{ x: minX, y: minY, w, h }];
-      const groupId = groupReference ? refLayerId : undefined;
-      if (groupId && lm.isGroupEmpty(groupId)) return null;
-      const version = groupId ? lm.getGroupCompositeVersion(groupId) : null;
-      const [refPixels] = refLayerId
-        ? await (groupId ? lm.readGroupRegionsAsync(groupId, rects) : lm.readAsync(refLayerId, rects))
-        : await lm.readCompositeRegionsAsync(rects, true);
+      if (refSource.isEmptyGroupOnly) return null;
+      const version = refSource.version();
+      const [refPixels] = refSource.resolved === 'all'
+        ? await lm.readCompositeRegionsAsync(rects, true)
+        : await refSource.read(rects);
       const current = () => layerManagerRef.current === lm && lm.getLayerItem(layerId) === activeItem &&
-        (!groupId || version === lm.getGroupCompositeVersion(groupId));
+        (refSource.resolved === 'current' || version === refSource.version());
       if (!current()) return null;
       const fill = await computeSmartEncloseFillOffload(
         pts.map((p) => ({ x: p.x - minX, y: p.y - minY })),
@@ -650,39 +748,35 @@ export function useFillTools(ctx: ToolContext) {
     /** Ends the pending ripple when the first spread frame draws or the fill gives up. */
     onSettled?: () => void;
   }
-  type BucketReferenceOverride = { kind: 'all' } | { kind: 'specific'; refLayerId: string };
+  type BucketReferenceOverride = { kind: 'all' } | { kind: 'reference' } | { kind: 'specific'; refLayerId: string };
 
   /** Bucket reference settings resolved for a target layer. */
   const resolveBucketReference = (lm: BucketLayerManager, layerId: string, override?: BucketReferenceOverride) => {
-    if (override?.kind === 'all') return { reference: 'all' as const, refLayerId: layerId, groupReference: false };
-    if (override?.kind === 'specific' && (lm.isGroup(override.refLayerId) || lm.getLayerItem(override.refLayerId))) {
-      return { reference: 'specific' as const, refLayerId: override.refLayerId, groupReference: lm.isGroup(override.refLayerId) };
-    }
-    const refLayerId = bucketReference === 'specific' && bucketRefLayerId &&
-      (lm.isGroup(bucketRefLayerId) || lm.getLayerItem(bucketRefLayerId)) ? bucketRefLayerId : layerId;
-    return { reference: bucketReference, refLayerId, groupReference: lm.isGroup(refLayerId) };
+    const layersNow = ctx.layersRef.current;
+    if (override?.kind === 'all') return makeReferenceSource(lm, layerId, 'all', [], layersNow);
+    if (override?.kind === 'reference') return makeReferenceSource(lm, layerId, 'list', markedReferenceIds(lm), layersNow);
+    if (override?.kind === 'specific') return makeReferenceSource(lm, layerId, 'list', [override.refLayerId], layersNow);
+    return makeReferenceSource(lm, layerId, bucketReference === 'reference' ? 'list' : bucketReference,
+      markedReferenceIds(lm), layersNow);
   };
 
   const bucketRegionSource = (
     lm: BucketLayerManager, layerId: string, activeItem: PixiLayerItem, click: { x: number; y: number },
     wrap: boolean, W: number, H: number, override?: BucketReferenceOverride,
   ) => {
-    const { reference, refLayerId, groupReference } = resolveBucketReference(lm, layerId, override);
+    const source = resolveBucketReference(lm, layerId, override);
+    const reference = source.resolved;
     const tiled = !lm.allowFullCanvasTextures || W * H >= 16_000_000;
-    const referenceVersion = () => reference === 'all' ? lm.getVisibleCompositeVersion()
-      : groupReference ? lm.getGroupCompositeVersion(refLayerId) : lm.getLayerVersion(refLayerId);
-    const version = referenceVersion();
+    const version = source.version();
     const current = () => layerManagerRef.current === lm && lm.getLayerItem(layerId) === activeItem &&
-      version === referenceVersion();
+      version === source.version();
     const ruler = RulerManager.getInstance();
     const seeds = ruler.state.mode === 'symmetry'
       ? ruler.getSymmetryPoints(click).map(({ x, y }) => ({ x: Math.round(x), y: Math.round(y) }))
       : [click];
-    const key = JSON.stringify([layerId, reference, refLayerId, groupReference, version, W, H, click, wrap, tiled, seeds]);
-    const emptyChecker = () => reference === 'none' ? () => true
-      : buildReferenceEmptyChecker(lm, reference, refLayerId, groupReference, ctx.layersRef.current);
-    const read = (rects: Rect[]) => reference === 'all' ? lm.readCompositeRegionsAsync(rects, false)
-      : groupReference ? lm.readGroupRegionsAsync(refLayerId, rects) : lm.readAsync(refLayerId, rects);
+    const key = JSON.stringify([layerId, reference, source.ids, version, W, H, click, wrap, tiled, seeds]);
+    const emptyChecker = source.emptyChecker;
+    const read = source.read;
     return { reference, tiled, current, seeds, key, emptyChecker, read };
   };
 
@@ -867,7 +961,7 @@ export function useFillTools(ctx: ToolContext) {
       cached = null;
     }
     const fillLabel = overrides.fromColorDrop ? 'ColorDrop 填色' : erase ? '油漆桶擦除' : '油漆桶填充';
-    const { reference } = resolveBucketReference(lm, layerId, overrides.reference);
+    const reference = resolveBucketReference(lm, layerId, overrides.reference).resolved;
     const sel = selectionEngineRef.current;
     const confirmWholeCanvas = !OfflineSessionStore.isOfflineCanvas(canvas.id) || confirmSoloFullFill;
 
@@ -1549,14 +1643,14 @@ export function useFillTools(ctx: ToolContext) {
     fillBusy,
     bucketFillSlivers, setBucketFillSlivers,
     bucketReference, setBucketReference,
-    bucketRefLayerId, setBucketRefLayerId,
     bucketTolerance, setBucketTolerance,
     bucketExpand, setBucketExpand,
     bucketMode, setBucketMode,
     lassoFillErase, setLassoFillErase,
     confirmSoloFullFill, updateConfirmSoloFullFill,
     fullFillLayer, finishFullFill,
-    referenceLayerId, setReferenceLayerId,
+    smartFillReference, setSmartFillReference,
+    referenceLayerIds, toggleReferenceLayer,
     gapClosingRadius, setGapClosingRadius,
     expandRadius, setExpandRadius,
     isLassoFill,

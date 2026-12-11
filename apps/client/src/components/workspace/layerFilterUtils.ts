@@ -48,6 +48,8 @@ export interface LayerFilterContext {
   /** True when the layer has visible layer effects (border, glow, shadow, colour overlay) */
   hasEffects: (layer: LayerFilterLayer) => boolean;
   referenceLayerId?: string | null;
+  /** Layers marked as reference (several allowed) */
+  referenceLayerIds?: readonly string[];
   currentUserId?: string | null;
   /** The "only my layers" chip only exists in online rooms */
   isOnline: boolean;
@@ -165,7 +167,7 @@ export function layerMatchesFilter(
   }
   if (state.draftTint && !ctx.hasDraftTint(layer.id)) return false;
   if (state.effects && !ctx.hasEffects(layer)) return false;
-  if (state.reference && (!ctx.referenceLayerId || layer.id !== ctx.referenceLayerId)) return false;
+  if (state.reference && layer.id !== ctx.referenceLayerId && !ctx.referenceLayerIds?.includes(layer.id)) return false;
   if (ctx.isOnline && state.mineOnly && (!ctx.currentUserId || layer.ownerId !== ctx.currentUserId)) return false;
   return true;
 }

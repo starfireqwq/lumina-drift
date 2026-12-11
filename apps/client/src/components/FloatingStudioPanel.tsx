@@ -89,20 +89,19 @@ interface FloatingStudioPanelProps {
   onChangeGradientType?: (type: 'linear' | 'radial') => void;
   // Phase 7: AI Smart Fill
   layers?: LayerModel[];
-  referenceLayerId?: string | null;
-  onChangeReferenceLayerId?: (id: string | null) => void;
+  smartFillReference?: 'current' | 'all' | 'reference';
+  onChangeSmartFillReference?: (ref: 'current' | 'all' | 'reference') => void;
+  markedReferenceCount?: number;
   gapClosingRadius?: number;
   onChangeGapClosingRadius?: (r: number) => void;
   // Paint Bucket Tool
   bucketMode?: 'click' | 'lasso';
-  bucketReference?: 'current' | 'all' | 'specific' | 'none';
-  onChangeBucketReference?: (ref: 'current' | 'all' | 'specific' | 'none') => void;
+  bucketReference?: 'current' | 'all' | 'reference' | 'none';
+  onChangeBucketReference?: (ref: 'current' | 'all' | 'reference' | 'none') => void;
   bucketTolerance?: number;
   onChangeBucketTolerance?: (tol: number) => void;
   bucketExpand?: number;
   onChangeBucketExpand?: (exp: number) => void;
-  bucketRefLayerId?: string | null;
-  onChangeBucketRefLayerId?: (id: string | null) => void;
   onSmartFillMode?: (mode: 'enclose' | 'paint') => void;
   expandRadius?: number;
   onChangeExpandRadius?: (r: number) => void;
@@ -173,8 +172,9 @@ export const FloatingStudioPanel: React.FC<FloatingStudioPanelProps> = ({
   gradientType = 'linear',
   onChangeGradientType,
   layers = [],
-  referenceLayerId = null,
-  onChangeReferenceLayerId,
+  smartFillReference = 'reference',
+  onChangeSmartFillReference,
+  markedReferenceCount = 0,
   gapClosingRadius = 4,
   onChangeGapClosingRadius,
   bucketMode = 'click',
@@ -184,8 +184,6 @@ export const FloatingStudioPanel: React.FC<FloatingStudioPanelProps> = ({
   onChangeBucketTolerance,
   bucketExpand = 1,
   onChangeBucketExpand,
-  bucketRefLayerId = null,
-  onChangeBucketRefLayerId,
   onSmartFillMode,
   expandRadius = 2,
   onChangeExpandRadius,
@@ -628,9 +626,9 @@ export const FloatingStudioPanel: React.FC<FloatingStudioPanelProps> = ({
                   <span className="text-[11px] text-neutral-300 font-medium">{t.toolOptions.bucketRefMode}</span>
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-1">
                     {([
-                      ['current', t.toolOptions.refCurrent],
-                      ['all', t.toolOptions.refAll],
-                      ['specific', t.toolOptions.refSpecific],
+                      ['reference', t.toolOptions.refMarked],
+                      ['all', t.toolOptions.refAllVisible],
+                      ['current', t.toolOptions.refCurrentLayer],
                       ['none', t.toolOptions.selectionOnly],
                     ] as const).filter(([reference]) => isClickFill || reference !== 'none').map(([reference, label]) => (
                       <button
@@ -650,22 +648,8 @@ export const FloatingStudioPanel: React.FC<FloatingStudioPanelProps> = ({
                   </div>
                 </div>
 
-                {fillReference === 'specific' && (
-                  <div className="space-y-1">
-                    <select
-                      aria-label={t.toolOptions.selectLayer}
-                      value={bucketRefLayerId || ''}
-                      onChange={(e) => onChangeBucketRefLayerId?.(e.target.value || null)}
-                      className="w-full bg-neutral-800 border border-neutral-700 rounded px-2 py-1 text-[11px] text-neutral-200 outline-none focus:border-amber-500"
-                    >
-                      <option value="">{t.toolOptions.selectLayer}</option>
-                      {layers.map((l) => (
-                        <option key={l.id} value={l.id}>
-                          {l.name}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
+                {fillReference === 'reference' && markedReferenceCount === 0 && (
+                  <p className="text-[10px] leading-snug text-neutral-400">{t.toolOptions.refNoMarkedHint}</p>
                 )}
 
                 {(isPaintUnfilled ? [
@@ -730,21 +714,30 @@ export const FloatingStudioPanel: React.FC<FloatingStudioPanelProps> = ({
                     <Layers className="w-3 h-3 text-indigo-400" />
                     {t.toolOptions.refLineart}
                   </span>
-                  <select
-                    value={referenceLayerId || 'auto'}
-                    onChange={(e) =>
-                      onChangeReferenceLayerId &&
-                      onChangeReferenceLayerId(e.target.value === 'auto' ? null : e.target.value)
-                    }
-                    className="w-full bg-neutral-800 border border-neutral-700 rounded px-2 py-1 text-[11px] text-neutral-200 focus:outline-none focus:border-emerald-500 cursor-pointer"
-                  >
-                    <option value="auto">{t.toolOptions.autoTopLineart}</option>
-                    {layers.map((l) => (
-                      <option key={l.id} value={l.id}>
-                        {l.name} {l.isLocked ? '🔒' : ''}
-                      </option>
+                  <div className="grid grid-cols-3 gap-1">
+                    {([
+                      ['reference', t.toolOptions.refMarked],
+                      ['all', t.toolOptions.refAllVisible],
+                      ['current', t.toolOptions.refCurrentLayer],
+                    ] as const).map(([reference, label]) => (
+                      <button
+                        key={reference}
+                        type="button"
+                        aria-pressed={smartFillReference === reference}
+                        onClick={() => onChangeSmartFillReference?.(reference)}
+                        className={`py-1 text-[10px] rounded border transition font-medium ${
+                          smartFillReference === reference
+                            ? 'bg-emerald-600 border-emerald-400 text-white shadow'
+                            : 'bg-neutral-800 border-neutral-700 text-neutral-400 hover:text-white'
+                        }`}
+                      >
+                        {label}
+                      </button>
                     ))}
-                  </select>
+                  </div>
+                  {smartFillReference === 'reference' && markedReferenceCount === 0 && (
+                    <p className="text-[10px] leading-snug text-neutral-400">{t.toolOptions.refNoMarkedHint}</p>
+                  )}
                 </div>
 
                 {/* 2. Gap Closing Radius */}

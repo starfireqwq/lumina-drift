@@ -406,6 +406,10 @@ export interface Translations {
     smartFillTitle: string;
     refLineart: string;
     autoTopLineart: string;
+    refMarked: string;
+    refAllVisible: string;
+    refCurrentLayer: string;
+    refNoMarkedHint: string;
     gapClosing: string;
     gapStrict: string;
     gapMid: string;

@@ -304,7 +304,7 @@ interface LayerPanelProps {
   canvasWidth?: number;
   canvasHeight?: number;
   activeLayerId: string | null;
-  referenceLayerId?: string | null;
+  referenceLayerIds?: readonly string[];
   onToggleReferenceLayer?: (layerId: string) => void;
   thumbnails?: Record<string, string>;
   subscribeThumbnails?: (cb: () => void) => () => void;
@@ -641,7 +641,7 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
   canvasWidth = 1,
   canvasHeight = 1,
   activeLayerId,
-  referenceLayerId,
+  referenceLayerIds,
   onToggleReferenceLayer,
   thumbnails = EMPTY_THUMBS,
   subscribeThumbnails,
@@ -818,7 +818,7 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
     paletteColorOf: (id) => paletteColorOf(id),
     hasDraftTint: (id) => Boolean(tintOf(id).config?.enabled),
     hasEffects: (layer) => layer.layerType !== 'adjustment' && hasActiveLayerEffects(layer.meta?.effects),
-    referenceLayerId,
+    referenceLayerIds,
     currentUserId: user?.id ?? null,
     isOnline: isOnlineRoom,
   });
@@ -1526,11 +1526,11 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
           </button>
           {onToggleReferenceLayer && (
             <button type="button" disabled={!active || activeIsAdjustment}
-              aria-pressed={Boolean(active && active.id === referenceLayerId)}
+              aria-pressed={Boolean(active && referenceLayerIds?.includes(active.id))}
               onClick={() => active && onToggleReferenceLayer(active.id)}
-              title={active?.id === referenceLayerId ? t.layers.clearReferenceLayer : t.layers.setReferenceLayer}
-              aria-label={active?.id === referenceLayerId ? t.layers.clearReferenceLayer : t.layers.setReferenceLayer}
-              className={iconBtn(Boolean(active && active.id === referenceLayerId))}>
+              title={Boolean(active && referenceLayerIds?.includes(active.id)) ? t.layers.clearReferenceLayer : t.layers.setReferenceLayer}
+              aria-label={Boolean(active && referenceLayerIds?.includes(active.id)) ? t.layers.clearReferenceLayer : t.layers.setReferenceLayer}
+              className={iconBtn(Boolean(active && referenceLayerIds?.includes(active.id)))}>
               <Lightbulb className="h-3.5 w-3.5" />
             </button>
           )}
@@ -2349,7 +2349,7 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
                   <div className="flex shrink-0 items-center gap-1 pr-1 text-neutral-400">
                     {isClipped && <span title={t.layers.clippingMaskTooltip}><CornerDownRight className="h-3 w-3 text-pink-400" /></span>}
                     {isClippingBase && <span className="h-2 w-0.5 rounded bg-pink-400/70" title={t.layers.clippingBaseTooltip} />}
-                    {layer.id === referenceLayerId && (
+                    {Boolean(referenceLayerIds?.includes(layer.id)) && (
                       <span title={t.layers.referenceLayer}><Lightbulb aria-label={t.layers.referenceLayer} className="h-3 w-3 text-amber-400" /></span>
                     )}
                     {!isAdjustment && hasActiveLayerEffects(layer.meta?.effects) && (
@@ -2431,7 +2431,7 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
             className="fixed z-[90] overflow-y-auto overscroll-contain atelier-popover atelier-menu-in p-1">
             <div className="truncate px-2 py-1 text-[10px] text-neutral-500">{ids.length > 1 ? t.layers.selectedCountLayers.replace('{count}', String(ids.length)) : layer.name}</div>
             {onToggleReferenceLayer && layer.layerType !== 'adjustment' && layer.layerType !== 'mask' && (
-              <MenuItem label={layer.id === referenceLayerId ? t.layers.clearReferenceLayer : t.layers.setReferenceLayer}
+              <MenuItem label={Boolean(referenceLayerIds?.includes(layer.id)) ? t.layers.clearReferenceLayer : t.layers.setReferenceLayer}
                 onClick={close(() => onToggleReferenceLayer(layer.id))} />
             )}
             {layer.layerType === 'adjustment' && onEditAdjustmentLayer && (

@@ -306,10 +306,8 @@ export interface ToolOptionsBarProps {
   onBucketTolerance: (n: number) => void;
   bucketExpand?: number;
   onBucketExpand?: (n: number) => void;
-  bucketReference: 'current' | 'all' | 'specific' | 'none';
-  onBucketReference: (r: 'current' | 'all' | 'specific' | 'none') => void;
-  bucketRefLayerId?: string | null;
-  onBucketRefLayerId?: (id: string | null) => void;
+  bucketReference: 'current' | 'all' | 'reference' | 'none';
+  onBucketReference: (r: 'current' | 'all' | 'reference' | 'none') => void;
   layers?: Array<{ id: string; name: string; layerType?: string }>;
   bucketMode: 'click' | 'lasso';
   onSmartFillMode?: (mode: 'enclose' | 'paint') => void;
@@ -779,24 +777,11 @@ export const ToolOptionsBar: React.FC<ToolOptionsBarProps> = (p) => {
           <Sep />
           <Segmented label={tr.toolOptions.referenceLayer} value={fillReference} onChange={p.onBucketReference}
             options={[
-              { id: 'current', label: tr.toolOptions.refCurrent },
-              { id: 'all', label: tr.toolOptions.refAll },
-              { id: 'specific', label: tr.toolOptions.refSpecific },
+              { id: 'reference', label: tr.toolOptions.refMarked },
+              { id: 'all', label: tr.toolOptions.refAllVisible },
+              { id: 'current', label: tr.toolOptions.refCurrentLayer },
               ...(isClickFill ? [{ id: 'none' as const, label: tr.toolOptions.selectionOnly }] : []),
             ]} />
-          {fillReference === 'specific' && p.onBucketRefLayerId && p.layers && (
-            <select
-              aria-label={tr.toolOptions.selectLayer}
-              value={p.bucketRefLayerId || ''}
-              onChange={(e) => p.onBucketRefLayerId?.(e.target.value || null)}
-              className="atelier-field h-6 max-w-[132px] px-1.5 text-[11px]"
-            >
-              <option value="">{tr.toolOptions.selectLayer}</option>
-              {p.layers.map((l) => (
-                <option key={l.id} value={l.id}>{l.layerType === 'group' ? '📁 ' : ''}{l.name}</option>
-              ))}
-            </select>
-          )}
           <Sep />
           <SliderField label={tr.toolOptions.tolerance} value={p.bucketTolerance} max={255} suffix="" onChange={p.onBucketTolerance} />
           {isClickFill && p.bucketExpand !== undefined && p.onBucketExpand && (

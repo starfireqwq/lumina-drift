@@ -2040,8 +2040,10 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     const s = getColorDropSettings();
     const f = colorDropDepsRef.current.fill;
     if (s.reference === 'bucket') return { gap: s.gapClosing };
-    const marked = f.referenceLayerId ?? (f.bucketReference === 'specific' ? f.bucketRefLayerId : null);
-    const refId = s.reference === 'auto' ? pickColorDropReference(layersRef.current, marked, layerId) : null;
+    // Marked reference layers win; otherwise a layer named like line art, else every visible layer.
+    const marked = f.referenceLayerIds.filter((id) => id !== layerId && layersRef.current.some((l) => l.id === id));
+    if (s.reference === 'auto' && marked.length) return { gap: s.gapClosing, reference: { kind: 'reference' as const } };
+    const refId = s.reference === 'auto' ? pickColorDropReference(layersRef.current, null, layerId) : null;
     return {
       gap: s.gapClosing,
       reference: refId ? { kind: 'specific' as const, refLayerId: refId } : { kind: 'all' as const },
@@ -2080,7 +2082,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     },
   }));
   useEffect(() => registerColorDropController(colorDrop, () => colorDropDepsRef.current.fill.bucketTolerance), [colorDrop]);
-  const { bucketReference, setBucketReference, bucketRefLayerId, setBucketRefLayerId, bucketTolerance, setBucketTolerance, bucketExpand, setBucketExpand, bucketMode, setBucketMode, referenceLayerId, setReferenceLayerId, gapClosingRadius, setGapClosingRadius, expandRadius, setExpandRadius } = fill;
+  const { bucketReference, setBucketReference, bucketTolerance, setBucketTolerance, bucketExpand, setBucketExpand, bucketMode, setBucketMode, smartFillReference, setSmartFillReference, gapClosingRadius, setGapClosingRadius, expandRadius, setExpandRadius } = fill;
   const { lassoFillErase, setLassoFillErase } = fill;
   const vector = useVectorTools(toolCtx);
   const {
@@ -3584,13 +3586,9 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     applyingSubToolRef.current = true;
     try {
       if (params.bucketMode !== undefined) setBucketMode(params.bucketMode);
-      if (params.bucketReference !== undefined) setBucketReference(params.bucketReference);
-      if (params.bucketRefLayerId !== undefined || sub.id === 'fill_bucket') {
-        setBucketRefLayerId(params.bucketRefLayerId ?? null);
-      }
+      // The reference choice (marked layers / visible / current) is global: switching tools keeps it.
       if (params.bucketTolerance !== undefined) setBucketTolerance(params.bucketTolerance);
       if (params.bucketExpand !== undefined) setBucketExpand(params.bucketExpand);
-      if (params.referenceLayerId !== undefined || sub.id === 'fill_enclose') setReferenceLayerId(params.referenceLayerId ?? null);
       if (params.gapClosingRadius !== undefined) setGapClosingRadius(params.gapClosingRadius);
       if (params.expandRadius !== undefined) setExpandRadius(params.expandRadius);
       if (sub.id === 'fill_lasso') {
@@ -3693,12 +3691,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     applySubTool(sub);
   };
 
-  const handleBucketReferenceChange = (reference: typeof bucketReference) => {
-    setBucketReference(reference);
-    if (currentTool === 'bucket' && bucketMode === 'click') {
-      subToolStore.updateSubToolParams('fill_bucket', { bucketReference: reference });
-    }
-  };
+  const handleBucketReferenceChange = (reference: typeof bucketReference) => setBucketReference(reference);
 
   const handleSmartFillModeChange = (mode: 'enclose' | 'paint') => {
     subToolStore.updateSubToolParams('fill_enclose', { smartFillMode: mode });
@@ -3728,17 +3721,14 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     switch (id) {
       case 'fill_bucket':
         if (bucketMode !== 'click') return;
-        params = { bucketMode, bucketReference, bucketRefLayerId, bucketTolerance, bucketExpand };
+        params = { bucketMode, bucketTolerance, bucketExpand };
         break;
       case 'fill_enclose':
         params = {
           smartFillMode: currentTool === 'paint_unfilled' ? 'paint' : 'enclose',
-          referenceLayerId,
           gapClosingRadius,
           expandRadius,
           brushSize: brushProps.size,
-          bucketReference,
-          bucketRefLayerId,
           bucketTolerance,
         };
         break;
@@ -3765,8 +3755,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     if (Object.entries(params).some(([key, value]) => !Object.is(value, saved[key] ?? null))) {
       subToolStore.updateSubToolParams(id, params);
     }
-  }, [subToolState.activeSubToolId, appliedSubToolId, currentTool, bucketMode, bucketReference, bucketRefLayerId, bucketTolerance, bucketExpand,
-    referenceLayerId, gapClosingRadius, expandRadius, brushProps.antiAlias, brushProps.eraserMode, brushProps.opacity, brushProps.minSize, brushProps.dynamics, lassoOutlineEnabled, lassoFillErase, brushProps.size]);
+  }, [subToolState.activeSubToolId, appliedSubToolId, currentTool, bucketMode, bucketTolerance, bucketExpand,
+    gapClosingRadius, expandRadius, brushProps.antiAlias, brushProps.eraserMode, brushProps.opacity, brushProps.minSize, brushProps.dynamics, lassoOutlineEnabled, lassoFillErase, brushProps.size]);
 
   useEffect(() => {
     const id = subToolState.activeSubToolId;
@@ -8434,12 +8424,11 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
             onChangeBucketTolerance={setBucketTolerance}
             bucketExpand={bucketExpand}
             onChangeBucketExpand={setBucketExpand}
-            bucketRefLayerId={bucketRefLayerId}
-            onChangeBucketRefLayerId={setBucketRefLayerId}
             onSmartFillMode={handleSmartFillModeChange}
             layers={layers}
-            referenceLayerId={referenceLayerId}
-            onChangeReferenceLayerId={(id) => setReferenceLayerId(id)}
+            smartFillReference={smartFillReference}
+            onChangeSmartFillReference={setSmartFillReference}
+            markedReferenceCount={fill.referenceLayerIds.filter((id) => layers.some((l) => l.id === id)).length}
             gapClosingRadius={gapClosingRadius}
             onChangeGapClosingRadius={(r) => setGapClosingRadius(r)}
             expandRadius={expandRadius}
@@ -8490,14 +8479,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
           canvasWidth={canvas.width}
           canvasHeight={canvas.height}
           activeLayerId={activeLayer?.id || null}
-          referenceLayerId={referenceLayerId ?? (bucketReference === 'specific' ? bucketRefLayerId : null)}
-          onToggleReferenceLayer={(id) => {
-            const selected = referenceLayerId ?? (bucketReference === 'specific' ? bucketRefLayerId : null);
-            const next = selected === id ? null : id;
-            setBucketReference(next ? 'specific' : 'all');
-            setBucketRefLayerId(next);
-            setReferenceLayerId(next);
-          }}
+          referenceLayerIds={fill.referenceLayerIds}
+          onToggleReferenceLayer={fill.toggleReferenceLayer}
           subscribeThumbnails={subscribeThumbnails}
           getThumbnailsSnapshot={getThumbnailsSnapshot}
           onRequestThumbnail={isEngineReady && isCanvasPresented ? requestLayerPanelThumbnail : undefined}
@@ -8688,8 +8671,6 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         onBucketExpand={setBucketExpand}
         bucketReference={bucketReference}
         onBucketReference={handleBucketReferenceChange}
-        bucketRefLayerId={bucketRefLayerId}
-        onBucketRefLayerId={setBucketRefLayerId}
         layers={layers}
         bucketMode={bucketMode}
         onSmartFillMode={handleSmartFillModeChange}

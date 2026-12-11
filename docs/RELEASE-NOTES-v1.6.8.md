@@ -14,6 +14,7 @@
 - 油漆桶與拖曳填色使用參考圖層時，新增「填滿線稿夾角細縫」（預設開啟），線條交會圍出的細長空隙會一起填滿。
 - 拖曳填色的擴散動畫結束時不再閃一下。
 - 選了透明色時，油漆桶、圍住塗抹和套索填色會改為擦除。
+- 參考圖層可以一次標記多個（圖層面板的燈泡按鈕），換工具後也不會跳掉；參考選項簡化為「參考圖層／全部可見圖層／當前圖層」。
 
 ### 魔術棒
 
@@ -38,6 +39,7 @@
 - 油漆桶与拖拽填色使用参考图层时，新增“填满线稿夹角细缝”（默认开启），线条交汇围出的细长空隙会一起填满。
 - 拖拽填色的扩散动画结束时不再闪一下。
 - 选了透明色时，油漆桶、圈选填涂和套索填色会改为擦除。
+- 参考图层可以一次标记多个（图层面板的灯泡按钮），切换工具后也不会跳掉；参考选项简化为“参考图层／全部可见图层／当前图层”。
 
 ### 魔棒
 
@@ -62,6 +64,7 @@
 - The bucket and color drag-and-drop get "Fill thin slivers between lines" (on by default) when using a reference layer, filling the narrow gaps where strokes meet.
 - The color drag-and-drop spread no longer flickers when it finishes.
 - With the transparent color selected, the bucket, Enclose & Fill and lasso fill now erase.
+- You can mark several reference layers at once (light bulb button in the Layers panel), and the choice no longer resets when you switch tools. Reference options are now just Reference Layers, All Visible Layers and Current Layer.
 
 ### Magic Wand
 
@@ -86,6 +89,7 @@
 - 参照レイヤーを使うバケツとカラードロップに「線画のすき間も塗る」（既定オン）を追加しました。線が交わってできた細いすき間も一緒に塗ります。
 - カラードロップの広がるアニメーションの終わりにちらつかなくなりました。
 - 透明色を選んでいるとき、バケツ・囲って塗る・投げなわ塗りは消去になります。
+- 参照レイヤーを複数まとめて指定できます（レイヤーパネルの電球ボタン）。ツールを切り替えても外れません。参照の選択肢は「参照レイヤー／すべての表示レイヤー／現在のレイヤー」の 3 つになりました。
 
 ### 自動選択
 

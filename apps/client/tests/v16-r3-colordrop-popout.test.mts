@@ -112,7 +112,8 @@ test('ColorDrop from a panel window, gap fill wiring, spread and settings', () =
   assert.match(drop, /const toApp = \(e: PointerEvent\) => \(fromPanelWindow \? screenToClient\(e\.screenX, e\.screenY\)/);
   assert.match(drop, /const win = fromPanelWindow \? sourceView! : window;/);
   const ws = read('../src/components/CanvasWorkspace.tsx');
-  assert.match(ws, /pickColorDropReference\(layersRef\.current, marked, layerId\)/);
+  assert.match(ws, /f\.referenceLayerIds\.filter\(\(id\) => id !== layerId/);
+  assert.match(ws, /pickColorDropReference\(layersRef\.current, null, layerId\)/);
   assert.match(ws, /colorDrop\.beginFill\(x, y, color\)/);
   const fill = read('../src/components/workspace/tools/useFillTools.ts');
   assert.match(fill, /spreadHandle = startFillSpread\(/);

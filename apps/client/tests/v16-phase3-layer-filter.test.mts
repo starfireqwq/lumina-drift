@@ -127,6 +127,7 @@ test('chips: draft tint, effects (never adjustment layers) and the reference lay
   assert.deepEqual(ids(computeLayerFilterResult(tree, filter({ effects: true }), ctx()).matchIds), ['color']);
   assert.deepEqual(ids(computeLayerFilterResult(tree, filter({ reference: true }), ctx()).matchIds), ['bg']);
   assert.equal(computeLayerFilterResult(tree, filter({ reference: true }), ctx({ referenceLayerId: null })).matchCount, 0);
+  assert.deepEqual(ids(computeLayerFilterResult(tree, filter({ reference: true }), ctx({ referenceLayerId: null, referenceLayerIds: ['bg', 'lines'] })).matchIds).sort(), ['bg', 'lines']);
 });
 
 test('chips: only my layers works in online rooms and is ignored on a solo canvas', () => {
