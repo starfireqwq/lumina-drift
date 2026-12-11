@@ -150,6 +150,9 @@ const PALETTE_SWATCHES = [
   '#475569',
 ];
 
+// Fill-group tools (bucket, smart fill, paint unfilled, gradient, eyedropper) never use a brush tip.
+const NO_BRUSH_TIP_TOOLS: ReadonlySet<ToolType> = new Set<ToolType>(['bucket', 'smart_fill', 'paint_unfilled', 'gradient', 'eyedropper']);
+
 export const FloatingStudioPanel: React.FC<FloatingStudioPanelProps> = ({
   currentTool,
   compact = false,
@@ -894,7 +897,7 @@ export const FloatingStudioPanel: React.FC<FloatingStudioPanelProps> = ({
           </div>
 
           {/* 3. Custom Brush Texture Upload */}
-          {!isWand && currentTool !== 'lasso' && currentTool !== 'liquify' && currentTool !== 'canvas_resize' && (
+          {!isWand && currentTool !== 'lasso' && currentTool !== 'liquify' && currentTool !== 'canvas_resize' && !NO_BRUSH_TIP_TOOLS.has(currentTool) && (
             <div className="pt-2 border-t border-neutral-800">
               <input
                 ref={fileInputRef}
