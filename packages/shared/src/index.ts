@@ -47,6 +47,7 @@ export * from './adjustment/adjustment-glsl';
 
 // Phase 7: AI Smart Fill, Gamification Painter Level & Time Capsule
 export * from './selection/smart-fill';
+export * from './selection/sliver-absorb';
 export * from './gamification/painter-level';
 export * from './capsule/capsule-format';
 

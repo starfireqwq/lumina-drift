@@ -16,6 +16,11 @@ export interface SmartFillOptions {
   expandRadius?: number; // 0..6 px (tuck under lineart)
   lineThreshold?: number; // 0..255 (line detection sensitivity)
   isWhiteBackgroundLineart?: boolean;
+  /**
+   * Sides of the passed buffer that are the canvas edge. The canvas edge closes lineart that runs
+   * off the canvas, so areas there are not treated as outside.
+   */
+  canvasEdges?: { left?: boolean; top?: boolean; right?: boolean; bottom?: boolean };
 }
 
 type StrokePoint = { x: number; y: number };
@@ -103,6 +108,7 @@ export function computeSmartEncloseFillMask(
     expandRadius = 2,
     lineThreshold = 180,
     isWhiteBackgroundLineart,
+    canvasEdges,
   } = options;
 
   const empty = (): SelectionMaskData => ({
@@ -172,10 +178,16 @@ export function computeSmartEncloseFillMask(
   const label = new Uint8Array(bSize);
   const queue = new Int32Array(bSize);
   let tail = 0;
+  // The box edge is open unless it is also the canvas edge.
+  const openLeft = !(canvasEdges?.left && bMinX === 0);
+  const openTop = !(canvasEdges?.top && bMinY === 0);
+  const openRight = !(canvasEdges?.right && bMaxX === width - 1);
+  const openBottom = !(canvasEdges?.bottom && bMaxY === height - 1);
   for (let i = 0; i < bSize; i++) {
     if (closedLineMask[i]) continue;
     const x = i % bW;
-    if (!inLasso[i] || x === 0 || x === bW - 1 || i < bW || i >= bSize - bW) {
+    if (!inLasso[i] || (openLeft && x === 0) || (openRight && x === bW - 1) ||
+      (openTop && i < bW) || (openBottom && i >= bSize - bW)) {
       label[i] = EXTERIOR;
       queue[tail++] = i;
     }

@@ -8686,6 +8686,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         onGapClosingRadius={setGapClosingRadius}
         expandRadius={expandRadius}
         onExpandRadius={setExpandRadius}
+        bucketFillSlivers={fill.bucketFillSlivers}
+        onBucketFillSlivers={fill.setBucketFillSlivers}
         confirmSoloFullFill={fill.confirmSoloFullFill}
         onConfirmSoloFullFill={OfflineSessionStore.isOfflineCanvas(canvas?.id) ? fill.updateConfirmSoloFullFill : undefined}
         outline={outlineBrush}
@@ -8794,6 +8796,19 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         >
           <Loader2 aria-hidden="true" className="h-4 w-4 shrink-0 animate-spin text-indigo-300" />
           <span>{historyBusyKind === 'undo' ? t.common.undoing : t.common.redoing}</span>
+        </div>
+      )}
+      {fill.fillBusy && !historyBusyKind && (
+        <div
+          role="status"
+          data-fill-busy={fill.fillBusy.kind}
+          className={`pointer-events-none fixed left-1/2 top-24 z-[81] flex -translate-x-1/2 items-center gap-2 rounded-full border border-white/15 bg-neutral-900/95 px-4 py-2 text-xs font-medium text-neutral-100 shadow-lg ${permissionWarning ? 'mt-11' : ''}`}
+        >
+          <Loader2 aria-hidden="true" className="h-4 w-4 shrink-0 animate-spin text-indigo-300" />
+          <span>
+            {fill.fillBusy.kind === 'smartFill' ? t.common.smartFillWorking : t.common.bucketFillWorking}
+          </span>
+          {fill.fillBusy.progress !== null && <span className="tabular-nums text-neutral-400">{Math.round(fill.fillBusy.progress * 100)}%</span>}
         </div>
       )}
       {!canvasFullscreen && !simpleModeActive && renderToolOptions()}

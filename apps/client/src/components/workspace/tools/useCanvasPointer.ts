@@ -539,6 +539,12 @@ export function useCanvasPointer(ctx: ToolContext, tools: CanvasTools, deps: Poi
         void transform.startTransformMode('mesh', targetLayer);
         return;
       }
+      // The magic wand can sample a folder's merged picture (e.g. a lineart folder).
+      if (currentTool === 'magic_wand') {
+        const at = viewportRef.current?.screenToCanvas(e.clientX, e.clientY);
+        if (at) selection.selectWand(e, at, targetLayer);
+        return;
+      }
       warn('圖層組是資料夾。請選取組內的圖層再作畫。', 3000);
       return;
     }

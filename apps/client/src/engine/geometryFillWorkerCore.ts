@@ -1,4 +1,5 @@
 import {
+  absorbNarrowPockets,
   computePaintUnfilledAreaMask,
   computeSmartEncloseFillMask,
   type Point2D,
@@ -43,6 +44,15 @@ export interface GeometrySmartEncloseFillPayload {
   options: Parameters<typeof computeSmartEncloseFillMask>[4];
 }
 
+export interface GeometryAbsorbPocketsPayload {
+  kind: 'absorb-pockets';
+  refPixels: Uint8Array;
+  mask: Uint8Array;
+  width: number;
+  height: number;
+  options: Parameters<typeof absorbNarrowPockets>[4];
+}
+
 export interface GeometryPaintUnfilledPayload {
   kind: 'paint-unfilled';
   strokePoints: Point2D[];
@@ -81,6 +91,7 @@ export interface GeometryPuppetRasterizePayload {
 export type GeometryFillPayload =
   | GeometryBucketMaskPayload
   | GeometrySmartEncloseFillPayload
+  | GeometryAbsorbPocketsPayload
   | GeometryPaintUnfilledPayload
   | GeometryPuppetMeshPayload
   | GeometryPuppetSolvePayload
@@ -94,6 +105,7 @@ export type GeometryPuppetRasterizeResult = ReturnType<typeof rasterizePuppetWar
 export type GeometryFillResultMap = {
   'bucket-mask': GeometryBucketMaskResult;
   'smart-enclose-fill': SelectionMaskData;
+  'absorb-pockets': { mask: Uint8Array; added: number };
   'paint-unfilled': SelectionMaskData;
   'puppet-mesh': PuppetMesh;
   'puppet-solve': Float32Array;
@@ -103,6 +115,8 @@ export type GeometryFillResultMap = {
 export interface GeometryFillResponse {
   id: number;
   ok: boolean;
+  /** Set on interim progress messages (0..1); the final message has no progress. */
+  progress?: number;
   result?: unknown;
   error?: string;
 }
@@ -148,6 +162,7 @@ export function toOwnUint8ClampedArray(src: Uint8ClampedArray | Uint8Array): Uin
 
 export function executeGeometryFillTask(
   payload: GeometryFillPayload,
+  onProgress?: (fraction: number) => void,
 ): { result: unknown; transfer: ArrayBuffer[] } {
   switch (payload.kind) {
     case 'bucket-mask': {
@@ -171,8 +186,13 @@ export function executeGeometryFillTask(
         payload.width,
         payload.height,
         payload.options,
+        onProgress,
       );
       return { result, transfer: collectTransferables([result.data.buffer]) };
+    }
+    case 'absorb-pockets': {
+      const added = absorbNarrowPockets(payload.refPixels, payload.mask, payload.width, payload.height, payload.options);
+      return { result: { mask: payload.mask, added }, transfer: collectTransferables([payload.mask.buffer]) };
     }
     case 'paint-unfilled': {
       const result = computePaintUnfilledAreaMask(

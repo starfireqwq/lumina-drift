@@ -232,9 +232,6 @@ export class SelectionEngine {
     mode: SelectionCombineMode = 'replace',
     options?: SelectionCreateOptions,
   ): SelectionArea | null {
-    const cx = Math.max(0, Math.min(this.canvasWidth - 1, Math.floor(x)));
-    const cy = Math.max(0, Math.min(this.canvasHeight - 1, Math.floor(y)));
-    const targetAlpha = layerPixels[(cy * this.canvasWidth + cx) * 4 + 3] ?? 0;
     const rawMask = floodFillMagicWand(
       layerPixels,
       this.canvasWidth,
@@ -244,23 +241,20 @@ export class SelectionEngine {
       tolerance,
       contiguous
     );
-    // Left-clicking open blank space (transparent exterior touching >=2 canvas edges) cancels selection
-    if (targetAlpha <= 4 && rawMask.activePixelCount > 0) {
-      const b = rawMask.bounds;
-      const touchesEdges =
-        (b.minX === 0 ? 1 : 0) +
-        (b.maxX === this.canvasWidth - 1 ? 1 : 0) +
-        (b.minY === 0 ? 1 : 0) +
-        (b.maxY === this.canvasHeight - 1 ? 1 : 0);
-      if (touchesEdges >= 2 || rawMask.activePixelCount >= this.canvasWidth * this.canvasHeight) {
-        if (mode === 'replace') {
-          this.clearSelection();
-          return null;
-        }
-        return this.activeSelection;
-      }
-    }
+    return this.applyWandMask(rawMask, tolerance, contiguous, mode, options);
+  }
 
+  /**
+   * Applies a magic wand mask (canvas-sized). Transparent areas are selectable like any colour;
+   * Ctrl+D (or a click with another tool) still clears the selection.
+   */
+  public applyWandMask(
+    rawMask: SelectionMaskData,
+    tolerance: number,
+    contiguous: boolean,
+    mode: SelectionCombineMode = 'replace',
+    options?: SelectionCreateOptions,
+  ): SelectionArea | null {
     const mask = this.combine(applySelectionPostProcess(rawMask, options?.featherRadius ?? 0), mode);
     if (mask.activePixelCount === 0) {
       if (mode === 'replace') {
@@ -1007,8 +1001,6 @@ export class SelectionEngine {
     const bh = maxY - minY + 1;
     if (bw <= 0 || bh <= 0) return;
 
-    const inside = (x: number, y: number) => x >= 0 && y >= 0 && x < width && y < height && data[y * width + x] > 0;
-
     // 1. Visual highlight overlay using a single Sprite (avoids thousands of Pixi Graphics.rect polygons)
     const stride = Math.max(1, Math.ceil(Math.max(bw, bh) / 2048));
     const ovW = Math.max(1, Math.ceil(bw / stride));
@@ -1056,46 +1048,51 @@ export class SelectionEngine {
     // In Quick Mask mode, show pure ruby red film without marching ants
     if (this.quickMaskMode) return;
 
-    // 2. Run-length merge horizontal and vertical boundary segments for fast marching ants
-    for (let y = minY; y <= maxY; y++) {
+    // 2. Run-length merge horizontal and vertical boundary segments for fast marching ants.
+    //    One row-major pass (vertical runs are tracked per column), so large masks stay fast.
+    const edges = this.maskEdges;
+    const leftStart = new Int32Array(bw + 2).fill(-1);
+    const rightStart = new Int32Array(bw + 2).fill(-1);
+    for (let y = minY; y <= maxY + 1; y++) {
+      const row = y * width;
+      const rowIn = y <= maxY;
+      const hasUp = y > 0;
+      const hasDown = y < height - 1;
       let topStart = -1;
       let botStart = -1;
       for (let x = minX; x <= maxX + 1; x++) {
-        const cur = x <= maxX && inside(x, y);
-        const needTop = cur && !inside(x, y - 1);
-        const needBot = cur && !inside(x, y + 1);
-        if (needTop) {
-          if (topStart < 0) topStart = x;
-        } else if (topStart >= 0) {
-          this.maskEdges.push([topStart, y, x, y]);
-          topStart = -1;
+        const cur = rowIn && x <= maxX && data[row + x] > 0;
+        if (rowIn) {
+          const needTop = cur && !(hasUp && data[row - width + x] > 0);
+          const needBot = cur && !(hasDown && data[row + width + x] > 0);
+          if (needTop) {
+            if (topStart < 0) topStart = x;
+          } else if (topStart >= 0) {
+            edges.push([topStart, y, x, y]);
+            topStart = -1;
+          }
+          if (needBot) {
+            if (botStart < 0) botStart = x;
+          } else if (botStart >= 0) {
+            edges.push([botStart, y + 1, x, y + 1]);
+            botStart = -1;
+          }
         }
-        if (needBot) {
-          if (botStart < 0) botStart = x;
-        } else if (botStart >= 0) {
-          this.maskEdges.push([botStart, y + 1, x, y + 1]);
-          botStart = -1;
-        }
-      }
-    }
-    for (let x = minX; x <= maxX; x++) {
-      let leftStart = -1;
-      let rightStart = -1;
-      for (let y = minY; y <= maxY + 1; y++) {
-        const cur = y <= maxY && inside(x, y);
-        const needLeft = cur && !inside(x - 1, y);
-        const needRight = cur && !inside(x + 1, y);
+        if (x > maxX) continue;
+        const c = x - minX;
+        const needLeft = cur && !(x > 0 && data[row + x - 1] > 0);
+        const needRight = cur && !(x < width - 1 && data[row + x + 1] > 0);
         if (needLeft) {
-          if (leftStart < 0) leftStart = y;
-        } else if (leftStart >= 0) {
-          this.maskEdges.push([x, leftStart, x, y]);
-          leftStart = -1;
+          if (leftStart[c] < 0) leftStart[c] = y;
+        } else if (leftStart[c] >= 0) {
+          edges.push([x, leftStart[c], x, y]);
+          leftStart[c] = -1;
         }
         if (needRight) {
-          if (rightStart < 0) rightStart = y;
-        } else if (rightStart >= 0) {
-          this.maskEdges.push([x + 1, rightStart, x + 1, y]);
-          rightStart = -1;
+          if (rightStart[c] < 0) rightStart[c] = y;
+        } else if (rightStart[c] >= 0) {
+          edges.push([x + 1, rightStart[c], x + 1, y]);
+          rightStart[c] = -1;
         }
       }
     }
@@ -1123,7 +1120,9 @@ export class SelectionEngine {
         this.animFrameId = null;
         return;
       }
-      if (time - this.lastAntFrame >= 95) {
+      // Very long outlines re-tessellate slowly: march them less often so the canvas stays responsive.
+      const interval = Math.min(600, 95 * Math.max(1, this.maskEdges.length / 6000));
+      if (time - this.lastAntFrame >= interval) {
         this.antOffset = (this.antOffset + 1) % 12;
         this.lastAntFrame = time;
         this.renderMarchingAnts();
