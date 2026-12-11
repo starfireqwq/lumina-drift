@@ -176,3 +176,80 @@ export const saveBrushTool = (tool: BrushToolId, props: Partial<BrushProperties>
     // storage full or blocked: the settings last for this session only
   }
 };
+
+// The brush picked from the library for each tool, and the size / stabilizer / anti-aliasing last used with each brush.
+// Picking a brush again (or restarting) brings back those adjustments instead of the brush's stored defaults.
+const PRESET_KEY = 'atelier_brush_preset_state_v1';
+export const PRESET_ADJUSTMENT_KEYS = ['size', 'stabilizerLevel', 'antiAlias'] as const;
+type PresetAdjustments = Partial<Pick<BrushProperties, (typeof PRESET_ADJUSTMENT_KEYS)[number]>>;
+interface PresetState {
+  selected: Partial<Record<BrushToolId, string>>;
+  adjustments: Record<string, PresetAdjustments>;
+}
+const MAX_PRESET_ADJUSTMENTS = 200;
+
+const readPresetState = (): PresetState => {
+  try {
+    const raw: unknown = JSON.parse(localStorage.getItem(PRESET_KEY) || '{}');
+    const obj = raw && typeof raw === 'object' ? raw as Partial<PresetState> : {};
+    const selected = obj.selected && typeof obj.selected === 'object' ? obj.selected : {};
+    const adjustments = obj.adjustments && typeof obj.adjustments === 'object' ? obj.adjustments : {};
+    return { selected, adjustments };
+  } catch {
+    return { selected: {}, adjustments: {} };
+  }
+};
+
+const writePresetState = (state: PresetState) => {
+  try {
+    localStorage.setItem(PRESET_KEY, JSON.stringify(state));
+  } catch {
+    // storage full or blocked: the choice lasts for this session only
+  }
+};
+
+const pickAdjustments = (props: Partial<BrushProperties>): PresetAdjustments => {
+  const out: PresetAdjustments = {};
+  if (typeof props.size === 'number' && Number.isFinite(props.size) && props.size > 0) out.size = props.size;
+  if (typeof props.stabilizerLevel === 'number' && Number.isFinite(props.stabilizerLevel)) out.stabilizerLevel = props.stabilizerLevel;
+  if (typeof props.antiAlias === 'string') out.antiAlias = props.antiAlias;
+  return out;
+};
+
+export const loadSelectedBrushPreset = (tool: BrushToolId): string | null => {
+  const id = readPresetState().selected[tool];
+  return typeof id === 'string' && id ? id : null;
+};
+
+export const loadBrushPresetAdjustments = (presetId: string): PresetAdjustments => {
+  const saved = readPresetState().adjustments[presetId];
+  return saved && typeof saved === 'object' ? pickAdjustments(saved) : {};
+};
+
+/** Remember which library brush the tool uses (null: none) and, for that brush, the current size / stabilizer / anti-aliasing. */
+export const saveBrushPresetState = (tool: BrushToolId, presetId: string | null, props?: Partial<BrushProperties>) => {
+  const state = readPresetState();
+  const selected = { ...state.selected };
+  if (presetId) selected[tool] = presetId;
+  else delete selected[tool];
+  let adjustments = state.adjustments;
+  if (presetId && props) {
+    const next = pickAdjustments(props);
+    const prev = adjustments[presetId];
+    if (!prev || PRESET_ADJUSTMENT_KEYS.some((key) => prev[key] !== next[key])) {
+      const { [presetId]: _old, ...rest } = adjustments;
+      // Most recently used last, so the oldest entries go first when the list is trimmed
+      const entries = [...Object.entries(rest), [presetId, next] as const].slice(-MAX_PRESET_ADJUSTMENTS);
+      adjustments = Object.fromEntries(entries);
+    }
+  }
+  if (adjustments === state.adjustments && selected[tool] === state.selected[tool]) return;
+  writePresetState({ selected, adjustments });
+};
+
+export const clearBrushPresetAdjustments = (presetId: string) => {
+  const state = readPresetState();
+  if (!state.adjustments[presetId]) return;
+  const { [presetId]: _old, ...adjustments } = state.adjustments;
+  writePresetState({ ...state, adjustments });
+};

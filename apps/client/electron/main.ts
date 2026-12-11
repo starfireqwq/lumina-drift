@@ -1,4 +1,4 @@
-import { app, BrowserWindow, clipboard, ClipboardItem, dialog, ipcMain, Menu, nativeImage, Notification, safeStorage, shell } from 'electron';
+import { app, BrowserWindow, clipboard, ClipboardItem, dialog, ipcMain, Menu, nativeImage, Notification, safeStorage, session, shell } from 'electron';
 
 const hasDiagnosticFlag = (cliFlag: string, envKey: string) =>
   process.argv.includes(cliFlag) || process.env[envKey] === '1';
@@ -552,6 +552,8 @@ function createWindow() {
         if (response === 0 || window.isDestroyed()) return;
       }
       readyToClose = true;
+      // Settings kept in localStorage (brush, size, stabilizer...) are written to disk lazily: flush them before the window goes
+      flushWebStorage(window);
       window.close();
     }
   );
@@ -1585,6 +1587,17 @@ app.whenReady().then(async () => {
     }
   });
 });
+
+function flushWebStorage(window?: BrowserWindow | null) {
+  try {
+    const target = window && !window.isDestroyed() ? window.webContents.session : null;
+    (target ?? session.defaultSession).flushStorageData();
+  } catch (err) {
+    console.warn('[Storage] Flush failed:', err);
+  }
+}
+
+app.on('before-quit', () => flushWebStorage(mainWindow));
 
 app.on('window-all-closed', () => {
   pluginV3Bridge.killAll('Application closing.');

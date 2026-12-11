@@ -154,7 +154,10 @@ import { ShortcutManager } from '../engine/ShortcutManager';
 import { FloatingStudioPanel } from './FloatingStudioPanel';
 import type { FolderAccess } from './workspace/useFolderAccess';
 import { roomMemberCards } from '../utils/roomMembers';
-import { BRUSH_TOOL_DEFAULTS, isBrushTool, loadBrushTool, saveBrushTool } from '../engine/brushToolSettings';
+import {
+  BRUSH_TOOL_DEFAULTS, clearBrushPresetAdjustments, isBrushTool, loadBrushPresetAdjustments, loadBrushTool,
+  loadSelectedBrushPreset, saveBrushPresetState, saveBrushTool,
+} from '../engine/brushToolSettings';
 import {
   boxFromAnchor,
   getAnchorDef,
@@ -1604,7 +1607,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       setEngineAttempt((attempt) => attempt + 1);
     }
   }, [canvasResizedEvent, canvas?.id, canvas?.width, canvas?.height]);
-  const [selectedBrushId, setSelectedBrushId] = useState<string | null>(null);
+  // The library brush each brush tool last used is remembered across restarts
+  const [selectedBrushId, setSelectedBrushId] = useState<string | null>(() => loadSelectedBrushPreset('brush'));
   const [isColorStudioOpen, setIsColorStudioOpen] = useState<boolean>(false);
 
   // Shape / gradient / vector-pen preview graphic (above the layers)
@@ -3538,7 +3542,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     vector.onToolChange(tool);
     setCurrentTool(tool);
     currentToolRef.current = tool;
-    if (tool !== previousTool) setSelectedBrushId(null);
+    if (tool !== previousTool) setSelectedBrushId(isBrushTool(tool) ? loadSelectedBrushPreset(tool) : null);
     if (preset) {
       applyBrushProps(preset);
       return;
@@ -3817,10 +3821,14 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   };
   // Remember the active brush tool's settings as they change
   useEffect(() => {
-    if (isBrushTool(currentTool)) saveBrushTool(currentTool, brushProps);
-  }, [brushProps, currentTool]);
+    if (!isBrushTool(currentTool)) return;
+    saveBrushTool(currentTool, brushProps);
+    saveBrushPresetState(currentTool, selectedBrushId, brushProps);
+  }, [brushProps, currentTool, selectedBrushId]);
   const resetBrushTool = () => {
     if (!isBrushTool(currentTool)) return;
+    if (selectedBrushId) clearBrushPresetAdjustments(selectedBrushId);
+    setSelectedBrushId(null);
     applyBrushProps({ ...brushProps, ...BRUSH_TOOL_DEFAULTS[currentTool], color: brushProps.color } as BrushProperties);
   };
 
@@ -3851,6 +3859,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       dualTipUrl: preset.dualTipDataUrl ?? preset.properties.dualTipUrl ?? null,
       tipUrls,
       colorDynamics: preset.properties.colorDynamics ? { ...preset.properties.colorDynamics } : undefined,
+      // The size / stabilizer / anti-aliasing last used with this brush win over its stored defaults
+      ...loadBrushPresetAdjustments(preset.id),
     });
     setSelectedBrushId(preset.id);
   };
