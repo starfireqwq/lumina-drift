@@ -2777,6 +2777,7 @@ export const jaJP: Translations = {
     action_layer_select_above: { name: '上のレイヤーを選択', desc: '描画対象を1つ上のレイヤーに切り替えます。' },
     action_layer_select_below: { name: '下のレイヤーを選択', desc: '描画対象を1つ下のレイヤーに切り替えます。' },
     action_layer_delete: { name: 'レイヤーを削除', desc: '選択中のレイヤーやグループを削除します。Delete キー単体では選択範囲内を消去します。' },
+    action_filter_color_adjust: { name: '色の調整', desc: 'レイヤーフィルターの色の調整を開き、明るさ・コントラスト・色相・彩度などを調整します。' },
     action_filter_curves: { name: 'トーンカーブ', desc: 'ベジェ曲線とチャンネル別のヒストグラムで、明度や RGB を調整します。' },
     action_filter_gradient_map: { name: 'グラデーションマップ', desc: '夕焼け、サイバーパンク、水墨などのグラデーションマップを適用します。' },
     action_filter_liquify: { name: 'ゆがみフィルター', desc: 'GPU で高速処理するゆがみブラシで、形を細かく調整します。' },

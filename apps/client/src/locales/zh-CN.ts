@@ -2776,6 +2776,7 @@ export const zhCN: Translations = {
     action_layer_select_above: { name: '选中上一层', desc: '将绘画焦点切换到上一层。' },
     action_layer_select_below: { name: '选中下一层', desc: '将绘画焦点切换到下一层。' },
     action_layer_delete: { name: '删除当前图层', desc: '删除当前图层或图层组。单按 Delete 键只清除选区内容。' },
+    action_filter_color_adjust: { name: '色彩调整', desc: '打开图层滤镜的色彩调整，可调整亮度、对比度、色相、饱和度等。' },
     action_filter_curves: { name: '色阶曲线', desc: '使用贝塞尔曲线和各通道直方图调整亮度与 RGB。' },
     action_filter_gradient_map: { name: '渐变映射', desc: '应用日落、赛博朋克或水墨等渐变映射。' },
     action_filter_liquify: { name: '液化笔刷', desc: '使用 GPU 加速的液化笔刷微调细节和形状。' },

@@ -426,7 +426,7 @@ export const HELP_TOPICS: HelpTopic[] = [
       '選中文字、向量或群組圖層時，開啟濾鏡會自動切換為「套用到新圖層」模式，不必手動點陣化；超大畫布會依裝置記憶體上限啟用草稿預覽、跳出確認提醒，或於行動端限制合成以防閃退。',
       '每個濾鏡會記住你上次套用的參數（存在本機）；有選取範圍時只處理範圍內；「變形」裡的液化與網格變形會直接切換到對應的工具。',
     ],
-    keys: [{ action: 'action_filter_curves', label: '色調曲線' }, { action: 'action_filter_gradient_map', label: '漸層對應' }],
+    keys: [{ action: 'action_filter_color_adjust', label: '色彩調整' }, { action: 'action_filter_curves', label: '色調曲線' }, { action: 'action_filter_gradient_map', label: '漸層對應' }],
     keywords: ['濾鏡', '濾鏡庫', '收藏', '預設', '色彩預設', '單色著色', '套用到新圖層', '新圖層', '合併可見', '色調曲線', '曲線', '色階', '漸層對應', '調色', 'curves', 'gradient map', 'filter', 'filter library', 'favorites', 'mono tint', '模糊濾鏡', '負片', '濾鏡分組', '液化', '網格變形', '雜訊', '網點',
       '色彩調整', '亮度', '對比', '色相', '彩度', '飽和度', '色溫', '色調', '灰階', '黑白', '二值化', 'levels', 'brightness', 'contrast', 'hue', 'saturation', 'threshold', 'grayscale', '直方圖'],
   },

@@ -2776,6 +2776,7 @@ export const enUS: Translations = {
     action_layer_select_above: { name: 'Select Layer Above', desc: 'Switch the active layer to the layer above.' },
     action_layer_select_below: { name: 'Select Layer Below', desc: 'Switch the active layer to the layer below.' },
     action_layer_delete: { name: 'Delete Layer', desc: 'Delete the selected layer or group. The Delete key alone clears selected pixels.' },
+    action_filter_color_adjust: { name: 'Color Adjust', desc: 'Open the Color Adjust layer filter for brightness, contrast, hue, saturation, and more.' },
     action_filter_curves: { name: 'Color Curves', desc: 'Adjust luminosity and RGB with Bézier curves and per-channel histograms.' },
     action_filter_gradient_map: { name: 'Gradient Map', desc: 'Apply a gradient map such as Sunset, Cyberpunk, or Ink Wash.' },
     action_filter_liquify: { name: 'Liquify Filter', desc: 'Reshape details interactively with the GPU-accelerated liquify brush.' },
