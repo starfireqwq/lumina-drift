@@ -3543,9 +3543,12 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       applyBrushProps(preset);
       return;
     }
-    // Only the eraser erases: a stale flag made the vector pen erase on vector layers
+    // Only the eraser erases: a stale flag made the vector pen erase on vector layers.
+    // The fill tools keep the Transparent Color: the bucket and smart fill then erase.
     const currentBrushProps = brushPropsRef.current ?? brushProps;
-    if (tool !== 'eraser' && currentBrushProps.isEraser && tool !== 'pencil' && tool !== 'brush') {
+    const keepsTransparent = tool === 'pencil' || tool === 'brush' ||
+      ((tool === 'bucket' || tool === 'smart_fill') && previousTool !== 'eraser');
+    if (tool !== 'eraser' && currentBrushProps.isEraser && !keepsTransparent) {
       const next = { ...currentBrushProps, isEraser: false };
       brushPropsRef.current = next;
       setBrushProps(next);
