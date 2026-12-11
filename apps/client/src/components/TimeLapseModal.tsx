@@ -48,6 +48,7 @@ function loadFinish(): TimeLapseFinish {
 }
 import { useI18n } from '../context/I18nContext';
 import { atelierAlert } from './atelierDialogStore';
+import { listenForAtelierModalEscape } from './AtelierModal';
 
 interface TimeLapseModalProps {
   isOpen: boolean;
@@ -223,6 +224,14 @@ export const TimeLapseModal: React.FC<TimeLapseModalProps> = ({
       setIsRecording(false);
     }
   };
+
+  // Esc closes the replay like the other dialogs; not while a video export is being recorded
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  useEffect(() => {
+    if (!isOpen || isRecording) return;
+    return listenForAtelierModalEscape(window, () => onCloseRef.current());
+  }, [isOpen, isRecording]);
 
   if (!isOpen) return null;
 
