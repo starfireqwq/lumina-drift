@@ -100,8 +100,21 @@ export function liftTransformPixels(
   return source;
 }
 
+export type SourceOrigin = { x: number; y: number };
+
+/** A folder child lifted as a crop of the transform box is drawn back at its origin inside the box. */
+export function expandGroupSource(source: HTMLCanvasElement, origin: SourceOrigin | undefined, w: number, h: number) {
+  if (!origin || (!origin.x && !origin.y && source.width === w && source.height === h)) return source;
+  const full = document.createElement('canvas');
+  full.width = w;
+  full.height = h;
+  if (source.width && source.height) full.getContext('2d')!.drawImage(source, origin.x, origin.y);
+  return full;
+}
+
 export function groupTransformPreview(
   layers: readonly LayerModel[], originals: ReadonlyMap<string, HTMLCanvasElement>, w: number, h: number,
+  origins?: ReadonlyMap<string, SourceOrigin>,
 ): HTMLCanvasElement {
   const byId = new Map(layers.map((layer) => [layer.id, layer]));
   const masks = new Map<string, LayerCanvasItem['mask']>();
@@ -116,7 +129,7 @@ export function groupTransformPreview(
     }
     for (let node: LayerModel | undefined = layer; node && !items.has(node.id); node = byId.get(node.parentId ?? '')) {
       if (node.layerType === 'mask') continue;
-      items.set(node.id, { layer: node, canvas: originals.get(node.id) ?? empty });
+      items.set(node.id, { layer: node, canvas: originals.get(node.id) ?? empty, pixelOrigin: origins?.get(node.id) });
     }
   }
   for (const item of items.values()) item.mask = masks.get(item.layer.id);

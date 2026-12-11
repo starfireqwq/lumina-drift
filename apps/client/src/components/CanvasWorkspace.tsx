@@ -2105,7 +2105,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   // The stroke pipeline is built once per canvas: it reaches the latest commit handler through this
   const brushCommitRef = useRef(brush.commitStroke);
   brushCommitRef.current = brush.commitStroke;
-  const transform = useTransformTool(toolCtx, selection.refreshSelection, applyVectorPayload);
+  const transform = useTransformTool(toolCtx, selection.refreshSelection, applyVectorPayload, selectedLayerIdsRef);
   const {
     isTransformActive, transformPreviewUrl, transformBox, setTransformBox, distortMode, setDistortMode, isMeshWarpActive, isPuppetWarpActive,
     transformLayerIdRef, transformTargetIdsRef, transformSourceCanvasRef, meshWarpInitialBoundsRef, startTransformMode, startFloatingPaste, applyTransform, cancelTransform, applyMeshWarp,

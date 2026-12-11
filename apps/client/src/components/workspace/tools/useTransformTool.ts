@@ -7,7 +7,7 @@ import type { TransformBox } from '../../TransformOverlay';
 import type { Point, ToolContext } from './toolContext';
 import { commitInOrder, diffTilesAsync } from './asyncTiles';
 import {
-  collectGroupTransformLayers, groupTransformPreview, liftTransformPixels,
+  collectGroupTransformLayers, expandGroupSource, groupTransformPreview, liftTransformPixels, type SourceOrigin,
   pushGroupTransformUndo, readTransformContentBounds, transformGroupVectorStroke, transformRect, unionTransformBounds,
   type GroupTransformEdit,
 } from './groupTransform';
@@ -31,6 +31,7 @@ export function useTransformTool(
   ctx: ToolContext,
   refreshSelection: () => void,
   applyVectorPayload: (layerId: string, payload: { vectorRemovedIds: string[]; vectorAdded: VectorStroke[] }) => void,
+  selectedLayerIdsRef?: { readonly current: ReadonlySet<string> },
 ) {
   const { canvas, user, pixiAppRef, layerManagerRef, tileEngineRef, selectionEngineRef, activeLayerRef, layersRef, scopedUndoRef, updateUndoRedoState, commitOp, commitTilePatch, canEditPixels, warn } = ctx;
 
@@ -48,6 +49,10 @@ export function useTransformTool(
   const transformLayerIdRef = useRef<string | null>(null);
   const transformTargetIdsRef = useRef<readonly string[]>([]);
   const groupSourcesRef = useRef<ReadonlyMap<string, HTMLCanvasElement> | null>(null);
+  /** Where each cropped folder child sits inside the lifted box; absent = the source fills the box */
+  const groupOriginsRef = useRef<ReadonlyMap<string, SourceOrigin> | null>(null);
+  /** Set while several layers picked in the Layers panel are transformed together like a folder */
+  const multiTargetsRef = useRef<readonly string[] | null>(null);
   const pendingTransformRef = useRef<{ layerId: string } | null>(null);
   const applyingGroupRef = useRef(false);
   const groupDragRef = useRef<{ layerId: string; pointerId: number | null; start: Point; point: Point; box: TransformBox | null } | null>(null);
@@ -203,7 +208,29 @@ export function useTransformTool(
 
   const groupTargets = (groupId: string) => collectGroupTransformLayers(layersRef.current, groupId, canEditPixels);
 
+  /** Editable layers picked in the Layers panel (folders count as their children), when more than one */
+  const multiSelectTargets = (anchor: LayerModel): string[] | null => {
+    const picked = selectedLayerIdsRef?.current;
+    if (!picked || picked.size < 2 || !picked.has(anchor.id)) return null;
+    const ids: string[] = [];
+    const seen = new Set<string>();
+    for (const layer of layersRef.current) {
+      if (!picked.has(layer.id)) continue;
+      const found = layer.layerType === 'group' ? groupTargets(layer.id)
+        : (layer.layerType === 'raster' || layer.layerType === 'vector') && !layer.isLocked && canEditPixels(layer) ? [layer] : [];
+      for (const { id } of found) if (!seen.has(id)) { seen.add(id); ids.push(id); }
+    }
+    return ids.length > 1 ? ids : null;
+  };
+
   const groupTargetsAreCurrent = (groupId: string, ids: readonly string[]) => {
+    if (multiTargetsRef.current) {
+      const byId = new Map(layersRef.current.map((layer) => [layer.id, layer]));
+      return ids.every((id) => {
+        const layer = byId.get(id);
+        return Boolean(layer && !layer.isLocked && canEditPixels(layer));
+      });
+    }
     const targets = groupTargets(groupId);
     const targetIds = new Set(targets.map(({ id }) => id));
     return ids.length === targetIds.size && ids.every((id) => targetIds.has(id));
@@ -226,7 +253,7 @@ export function useTransformTool(
       snapshots.every(({ id, item, version }) => item && lm.getLayerItem(id) === item && lm.getLayerVersion(id) === version);
     if (!current()) return false;
 
-    const content = [];
+    const content: Awaited<ReturnType<typeof readTransformContentBounds>>[] = [];
     if (!sel) {
       for (const id of ids) {
         content.push(await readTransformContentBounds(lm, id, width, height, te.tileSize, fits));
@@ -238,8 +265,26 @@ export function useTransformTool(
     const rect = transformRect(bounds, width, height, Boolean(sel));
     const { x, y, w, h } = rect;
     const selectionMask = sel ? selection?.getMaskData()?.data : null;
-    const liftedBytes = w * h * 4 * (ids.length * (selectionMask ? 2 : 1) + 2);
-    if (!fits(w, h) || liftedBytes > (lm.deviceProfile.isConstrained ? 96 : 384) * 1048576) {
+    // Without a selection each child is lifted only over its own content, so a large folder whose
+    // children each cover part of the canvas does not need one full-box copy per child.
+    // Masks stay box-sized: the compositor aligns a mask with its parent's origin.
+    const cropChildren = !selectionMask && ids.length > 1 &&
+      ids.every((id) => lm.getLayerItem(id)?.model.layerType !== 'mask');
+    const childRects = ids.map((_, i) => {
+      if (!cropChildren) return rect;
+      const own = content[i];
+      if (!own) return null;
+      const cx = Math.max(x, Math.floor(own.minX));
+      const cy = Math.max(y, Math.floor(own.minY));
+      const cw = Math.min(x + w, Math.ceil(own.maxX)) - cx;
+      const ch = Math.min(y + h, Math.ceil(own.maxY)) - cy;
+      return cw > 0 && ch > 0 ? { x: cx, y: cy, w: cw, h: ch } : null;
+    });
+    const childBytes = childRects.reduce((sum, r) => sum + (r ? r.w * r.h * 4 : 0), 0);
+    // Children (twice with a selection: the remainder stays too), plus the preview and one box-sized
+    // copy while each child is painted back.
+    const liftedBytes = childBytes * (selectionMask ? 2 : 1) + w * h * 4 * 2;
+    if (!fits(w, h) || liftedBytes > (lm.deviceProfile.isConstrained ? 96 : 1024) * 1048576) {
       throw new RangeError('Folder transform exceeds the pixel budget');
     }
 
@@ -264,15 +309,25 @@ export function useTransformTool(
 
     // Stage the complete lift before changing any layer or reserving resident textures.
     const sources = new Map<string, HTMLCanvasElement>();
+    const origins = new Map<string, SourceOrigin>();
     const remainders = new Map<string, Uint8Array>();
-    for (const id of ids) {
-      const [pixels] = await lm.readAsync(id, [rect]);
+    for (const [i, id] of ids.entries()) {
+      const child = childRects[i];
+      if (!child) {
+        const blank = document.createElement('canvas');
+        blank.width = blank.height = 0;
+        sources.set(id, blank);
+        origins.set(id, { x: 0, y: 0 });
+        continue;
+      }
+      const [pixels] = await lm.readAsync(id, [child]);
       if (!current()) return false;
-      sources.set(id, liftTransformPixels(pixels, w, h, coverage));
+      sources.set(id, liftTransformPixels(pixels, child.w, child.h, coverage));
+      if (cropChildren) origins.set(id, { x: child.x - x, y: child.y - y });
       if (coverage) remainders.set(id, pixels);
     }
     if (!groupTargetsAreCurrent(groupId, ids)) return false;
-    const preview = groupTransformPreview(layersRef.current, sources, w, h);
+    const preview = groupTransformPreview(layersRef.current, sources, w, h, origins);
     const written: string[] = [];
     try {
       lm.pin('transform', ids);
@@ -285,6 +340,7 @@ export function useTransformTool(
       }
       transformMaskCanvasRef.current = maskCanvas;
       groupSourcesRef.current = sources;
+      groupOriginsRef.current = origins.size ? origins : null;
       install(preview, x, y);
     } catch (error) {
       for (const id of written) {
@@ -308,12 +364,13 @@ export function useTransformTool(
       return;
     }
     if (pendingTransformRef.current) return;
-    const isGroup = layer?.layerType === 'group';
+    const multi = layer && mode !== 'puppet' ? multiSelectTargets(layer) : null;
+    const isGroup = layer?.layerType === 'group' || Boolean(multi);
     if (!layer || (!isGroup && !canEditPixels(layer))) {
       warn('請先選取可編輯、未鎖定的圖層，再開始變形。', 3000);
       return;
     }
-    const ids = isGroup ? groupTargets(layer.id).map(({ id }) => id) : [layer.id];
+    const ids = multi ?? (isGroup ? groupTargets(layer.id).map(({ id }) => id) : [layer.id]);
     if (!ids.length) {
       warn('這個資料夾沒有可變形的圖層。請確認資料夾及子圖層已解鎖，且你有編輯權限。', 3500);
       return;
@@ -324,6 +381,7 @@ export function useTransformTool(
     }
     const request = { layerId: layer.id };
     pendingTransformRef.current = request;
+    multiTargetsRef.current = multi;
     const manager = layerManagerRef.current;
     const isCurrent = () => pendingTransformRef.current === request && manager === layerManagerRef.current &&
       activeLayerRef.current?.id === layer.id;
@@ -352,7 +410,8 @@ export function useTransformTool(
     try {
       if (isGroup) {
         if (!await liftGroupForTransform(layer.id, ids, isCurrent, install) && isCurrent()) {
-          warn('這個資料夾在目前的範圍內沒有可變形的內容，或圖層剛有變動。', 3500);
+          warn(multi ? '選取的圖層在目前的範圍內沒有可變形的內容，或圖層剛有變動。'
+            : '這個資料夾在目前的範圍內沒有可變形的內容，或圖層剛有變動。', 3500);
         }
       } else {
         const lifted = await liftSelectionForTransform(layer, isCurrent);
@@ -367,12 +426,14 @@ export function useTransformTool(
     } catch (error) {
       if (!isCurrent()) return;
       groupSourcesRef.current = null;
+      groupOriginsRef.current = null;
+      multiTargetsRef.current = null;
       transformMaskCanvasRef.current = null;
       if (!isGroup) manager?.revertToPingPong(layer.id);
       manager?.pin('transform', null);
       ctx.requestRender();
       warn(isGroup && error instanceof RangeError
-        ? '資料夾的變形範圍太大，請縮小選區後再試。'
+        ? (multi ? '選取圖層的變形範圍太大，請縮小選區後再試。' : '資料夾的變形範圍太大，請縮小選區後再試。')
         : '無法開始變形，請再試一次。', 3500);
     } finally {
       if (pendingTransformRef.current === request) {
@@ -448,6 +509,8 @@ export function useTransformTool(
     transformLayerIdRef.current = null;
     transformTargetIdsRef.current = [];
     groupSourcesRef.current = null;
+    groupOriginsRef.current = null;
+    multiTargetsRef.current = null;
     pendingTransformRef.current = null;
     groupDragRef.current = null;
     applyingGroupRef.current = false;
@@ -483,8 +546,18 @@ export function useTransformTool(
     const undo = scopedUndoRef.current;
     const effectiveUserId = ctx.userRef.current?.id || user?.id || 'guest';
     const selectionBefore = transformSelectionBeforeRef.current;
+    const origins = groupOriginsRef.current;
+    const lifted = transformInitialBoxRef.current;
     const diffs = Array.from(sources, async ([layerId, source]): Promise<GroupTransformEdit> => {
-      const diff = await diffTilesAsync(lm, layerId, coords, () => paint(layerId, source), 'before');
+      const diff = await diffTilesAsync(lm, layerId, coords, () => {
+        // Cropped children are widened to the lifted box one at a time, only while they are painted
+        const full = lifted ? expandGroupSource(source, origins?.get(layerId), lifted.width, lifted.height) : source;
+        try {
+          paint(layerId, full);
+        } finally {
+          if (full !== source) full.width = full.height = 0;
+        }
+      }, 'before');
       const vectorRemovedStrokes = mapStroke && !selectionBefore && lm.getLayerItem(layerId)?.model.layerType === 'vector'
         ? ctx.vectorEngineRef.current?.getStrokes(layerId) : undefined;
       return vectorRemovedStrokes?.length && mapStroke
@@ -544,7 +617,7 @@ export function useTransformTool(
 
     if (isGroup) {
       applyGroup(boxTiles(initBox, curBox), (id, source) => drawTransform(id, source, curBox, initBox),
-        '資料夾變形', () => moveSelectionWith(curBox, initBox), (stroke) => transformGroupVectorStroke(stroke, initBox, curBox));
+        multiTargetsRef.current ? '多圖層變形' : '資料夾變形', () => moveSelectionWith(curBox, initBox), (stroke) => transformGroupVectorStroke(stroke, initBox, curBox));
       return false;
     }
 

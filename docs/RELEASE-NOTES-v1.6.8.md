@@ -15,7 +15,6 @@
 - 拖曳填色的擴散動畫結束時不再閃一下。
 - 選了透明色時，油漆桶、圍住塗抹和套索填色會改為擦除。
 - 參考圖層可以一次標記多個（圖層面板的燈泡按鈕），換工具後也不會跳掉；參考選項簡化為「參考圖層／全部可見圖層／當前圖層」。
-- 滴管、漸層、油漆桶這一欄的工具不再出現用不到的「載入筆尖圖片」按鈕。
 
 ### 魔術棒
 
@@ -27,6 +26,8 @@
 
 - 重開 App 後會記住上次選的筆刷，以及每支筆刷的大小、防抖和抗鋸齒。
 - Ctrl+U 直接開啟色彩調整。
+- 大畫布上也能變形整個資料夾；在圖層面板多選幾個圖層，可以一起變形（也可以只變形選區內的部分）。
+- 「載入筆尖圖片」只會出現在筆刷、鉛筆和橡皮擦，其他工具不再顯示。
 
 ---
 
@@ -41,7 +42,6 @@
 - 拖拽填色的扩散动画结束时不再闪一下。
 - 选了透明色时，油漆桶、圈选填涂和套索填色会改为擦除。
 - 参考图层可以一次标记多个（图层面板的灯泡按钮），切换工具后也不会跳掉；参考选项简化为“参考图层／全部可见图层／当前图层”。
-- 滴管、渐变、油漆桶这一栏的工具不再出现用不到的“载入笔尖图片”按钮。
 
 ### 魔棒
 
@@ -53,6 +53,8 @@
 
 - 重启应用后会记住上次选的笔刷，以及每支笔刷的大小、防抖和抗锯齿。
 - Ctrl+U 直接打开色彩调整。
+- 大画布上也能变换整个文件夹；在图层面板多选几个图层，可以一起变换（也可以只变换选区内的部分）。
+- “载入笔尖图片”只会出现在笔刷、铅笔和橡皮擦，其他工具不再显示。
 
 ---
 
@@ -67,7 +69,6 @@
 - The color drag-and-drop spread no longer flickers when it finishes.
 - With the transparent color selected, the bucket, Enclose & Fill and lasso fill now erase.
 - You can mark several reference layers at once (light bulb button in the Layers panel), and the choice no longer resets when you switch tools. Reference options are now just Reference Layers, All Visible Layers and Current Layer.
-- Tools in the eyedropper, gradient and paint bucket group no longer show the unused Load Brush Tip Image button.
 
 ### Magic Wand
 
@@ -79,6 +80,8 @@
 
 - The app remembers your last brush and each brush's size, stabilizer and anti-aliasing after a restart.
 - Ctrl+U opens Color Adjust.
+- Whole folders can be transformed on large canvases too, and layers picked together in the Layers panel transform as one (inside a selection as well).
+- "Load brush tip image" now only appears for the brush, pencil and eraser.
 
 ---
 
@@ -93,7 +96,6 @@
 - カラードロップの広がるアニメーションの終わりにちらつかなくなりました。
 - 透明色を選んでいるとき、バケツ・囲って塗る・投げなわ塗りは消去になります。
 - 参照レイヤーを複数まとめて指定できます（レイヤーパネルの電球ボタン）。ツールを切り替えても外れません。参照の選択肢は「参照レイヤー／すべての表示レイヤー／現在のレイヤー」の 3 つになりました。
-- スポイト・グラデーション・塗りつぶしの列のツールに、使わない「ブラシ先端画像を読み込む」ボタンが表示されなくなりました。
 
 ### 自動選択
 
@@ -105,3 +107,5 @@
 
 - 再起動後も、最後に選んだブラシと、ブラシごとのサイズ・手ぶれ補正・アンチエイリアスを覚えています。
 - Ctrl+U で色調整を開きます。
+- 大きなキャンバスでもフォルダーごと変形できます。レイヤーパネルで複数選んだレイヤーもまとめて変形できます（選択範囲内だけでも可）。
+- 「ブラシ先端画像を読み込む」はブラシ・鉛筆・消しゴムだけに表示されます。
