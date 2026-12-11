@@ -2787,7 +2787,7 @@ export const enUS: Translations = {
     action_studio_timeline: { name: 'Animation Timeline', desc: 'Open the frame-by-frame timeline and onion skin controls.' },
     action_studio_comic: { name: 'Comic Studio', desc: 'Open tools for comic panels, speech balloons, and text.' },
     action_studio_history: { name: 'Time Capsule', desc: 'Play a time-lapse of the canvas history.' },
-    action_color_toggle_transparent: { name: 'Toggle Transparent Color', desc: 'Switch between the drawing color and the transparent color (C, as in CLIP STUDIO PAINT).' },
+    action_color_toggle_transparent: { name: 'Toggle Transparent Color', desc: 'Switch between the drawing color and the transparent color.' },
     action_studio_color_wheel: { name: 'Color Wheel', desc: 'Open the HSV color wheel and mixing palette.' },
     action_studio_navigator: { name: 'Navigator', desc: 'Show or hide the Navigator panel.' },
     action_studio_subview: { name: 'Sub View', desc: 'Show or hide the Sub View panel.' },

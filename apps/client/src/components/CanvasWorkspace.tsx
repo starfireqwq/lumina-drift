@@ -5536,7 +5536,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       const cur = brushPropsRef.current?.opacity ?? 1;
       handleBrushPropsChange({ opacity: Math.max(0.01, Math.min(1, Math.round((cur + direction * 0.05) * 100) / 100)) });
     },
-    // C (as in CLIP STUDIO PAINT): flip between the drawing colour and the transparent colour
+    // C: flip between the drawing colour and the transparent colour
     toggleTransparentColor: () => handleBrushPropsChange({ isEraser: !brushPropsRef.current?.isEraser }),
     vectorKey: handleVectorKey,
     selectionKey: selection.handleSelectionKey,

@@ -599,7 +599,7 @@ export const DEFAULT_SHORTCUTS: ShortcutItem[] = [
     id: 'action_color_toggle_transparent',
     category: 'studio',
     name: '切換描繪色 / 透明色 (Toggle Transparent Color)',
-    description: '在目前的描繪色和透明色之間切換（同 CLIP STUDIO PAINT 的 C）',
+    description: '在目前的描繪色和透明色之間切換',
     defaultCombo: 'KeyC',
     currentCombo: 'KeyC',
   },

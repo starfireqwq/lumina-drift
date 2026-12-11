@@ -2787,7 +2787,7 @@ export const zhCN: Translations = {
     action_studio_timeline: { name: '逐帧动画时间轴', desc: '打开逐帧动画时间轴与洋葱皮控件。' },
     action_studio_comic: { name: '漫画分镜与气泡', desc: '打开漫画分格、气泡拖动和文字编辑工具。' },
     action_studio_history: { name: '时光胶囊回放', desc: '以延时视频回放画布绘画历史。' },
-    action_color_toggle_transparent: { name: '切换描绘色 / 透明色', desc: '在当前描绘色和透明色之间切换（同 CLIP STUDIO PAINT 的 C）。' },
+    action_color_toggle_transparent: { name: '切换描绘色 / 透明色', desc: '在当前描绘色和透明色之间切换。' },
     action_studio_color_wheel: { name: 'HSV 调色盘', desc: '打开 HSV 色轮和混色盘。' },
     action_studio_navigator: { name: '导航器', desc: '显示或隐藏导航器面板。' },
     action_studio_subview: { name: '子视图', desc: '显示或隐藏子视图面板。' },

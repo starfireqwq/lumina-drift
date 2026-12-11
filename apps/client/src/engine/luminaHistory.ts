@@ -10,7 +10,7 @@
  *                             where each payload tile carries { chunk, offset, length } instead of bytes
  *   history/tiles-000.bin ... the tile bytes, back to back, at most HISTORY_CHUNK_BYTES per file
  *
- * Like CLIP STUDIO PAINT's timelapse, the file keeps the replay at a reduced size: each changed tile is
+ * The file keeps the replay at a reduced size: each changed tile is
  * scaled down to the chosen replay resolution (1080p by default, 2K or 4K; never above the canvas size)
  * and marked with its `scale`; the replay draws it back at full size. Only the tiles a stroke changed
  * are stored. Tile bytes are LZ4; the zip adds DEFLATE on top.

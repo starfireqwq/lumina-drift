@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { DEFAULT_SHORTCUTS } from '../src/engine/ShortcutManager';
 import { projectFileChangedElsewhere, projectFileFingerprint } from '../src/utils/projectOpenGuard';
 
-test('C toggles the transparent colour (as in CLIP STUDIO PAINT); Resize Canvas moves to Ctrl+Alt+R', () => {
+test('C toggles the transparent colour; Resize Canvas moves to Ctrl+Alt+R', () => {
   const toggle = DEFAULT_SHORTCUTS.find((s) => s.id === 'action_color_toggle_transparent');
   const resize = DEFAULT_SHORTCUTS.find((s) => s.id === 'tool_resize');
   assert.equal(toggle?.defaultCombo, 'KeyC');

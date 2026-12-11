@@ -2788,7 +2788,7 @@ export const jaJP: Translations = {
     action_studio_timeline: { name: 'アニメーションタイムライン', desc: 'コマ送りのタイムラインとオニオンスキンの設定を開きます。' },
     action_studio_comic: { name: 'マンガ制作', desc: 'コマ割り、フキダシ、テキスト編集のツールを開きます。' },
     action_studio_history: { name: 'タイムカプセル', desc: 'キャンバスの描画履歴をタイムラプスで再生します。' },
-    action_color_toggle_transparent: { name: '描画色 / 透明色の切り替え', desc: '描画色と透明色を切り替えます（CLIP STUDIO PAINT の C と同じ）。' },
+    action_color_toggle_transparent: { name: '描画色 / 透明色の切り替え', desc: '描画色と透明色を切り替えます。' },
     action_studio_color_wheel: { name: 'カラーホイール', desc: 'HSV カラーホイールと混色パレットを開きます。' },
     action_studio_navigator: { name: 'ナビゲーター', desc: 'ナビゲーターパネルを表示または非表示にします。' },
     action_studio_subview: { name: 'サブビュー', desc: 'サブビューパネルを表示または非表示にします。' },
