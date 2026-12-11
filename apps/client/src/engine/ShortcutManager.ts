@@ -354,8 +354,8 @@ export const DEFAULT_SHORTCUTS: ShortcutItem[] = [
     toolScope: 'subtool',
     name: '調整畫布 (Resize Canvas)',
     description: '開啟畫布解析度與尺寸調整對話盒',
-    defaultCombo: 'KeyC',
-    currentCombo: 'KeyC',
+    defaultCombo: 'Control+Alt+KeyR',
+    currentCombo: 'Control+Alt+KeyR',
   },
 
   // 2. Layer & Group Operations (圖層與圖層組管理)
@@ -594,6 +594,14 @@ export const DEFAULT_SHORTCUTS: ShortcutItem[] = [
     description: '畫布歷史錄影高倍速縮時攝影播放',
     defaultCombo: 'Control+Shift+KeyH',
     currentCombo: 'Control+Shift+KeyH',
+  },
+  {
+    id: 'action_color_toggle_transparent',
+    category: 'studio',
+    name: '切換描繪色 / 透明色 (Toggle Transparent Color)',
+    description: '在目前的描繪色和透明色之間切換（同 CLIP STUDIO PAINT 的 C）',
+    defaultCombo: 'KeyC',
+    currentCombo: 'KeyC',
   },
   {
     id: 'action_studio_color_wheel',
@@ -945,6 +953,7 @@ const STORAGE_KEY = 'atelier_custom_shortcuts';
 const RETIRED_DEFAULTS: Record<string, readonly string[]> = {
   action_layer_delete: ['Delete'],
   action_filter_free_transform: ['Control+KeyT', 'Control+Alt+KeyT'],
+  tool_resize: ['KeyC'],
 };
 
 /** Keys a browser tab never receives (Chrome / Edge / Firefox act on them first); the desktop app gets them all */

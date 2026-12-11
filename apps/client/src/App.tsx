@@ -51,7 +51,7 @@ import type { PluginPanelValues } from './components/PluginPanelWindow';
 import type { InitialCanvasOptions } from './components/ConnectionGateway';
 import { OverlayPresence } from './components/OverlayPresence';
 import { getNextCanvasTitle } from './utils/canvasName';
-import { findOpenCanvasByFilePath } from './utils/projectOpenGuard';
+import { findOpenCanvasByFilePath, projectFileChangedElsewhere, projectFileFingerprint } from './utils/projectOpenGuard';
 import { sharedRoomFromLocation } from './utils/serverLinks';
 import { recordRecentVisit } from './utils/recentVisits';
 import {
@@ -2131,6 +2131,9 @@ const AppContent: React.FC = () => {
           };
           filePath = await atelierDesktop?.getPathForFile?.(file) || (file as File & { path?: string }).path;
         }
+        let incomingFingerprint: string | null = null;
+        let changedElsewhereNotice: string | null = null;
+        let putAwayCanvasId: string | null = null;
         if (!collaborative && filePath) {
           const openCandidates = offline && canvasesRef.current.length > 0
             ? canvasesRef.current.filter((canvas) => canvas.id.startsWith('local_') && !closedOfflineTabsRef.current.has(canvas.id))
@@ -2138,7 +2141,23 @@ const AppContent: React.FC = () => {
           const existing = findOpenCanvasByFilePath(openCandidates, filePath, (id) =>
             openedProjectPathByCanvasIdRef.current.get(id) ?? OfflineSessionStore.getCanvasFilePath(id),
           );
-          if (existing) {
+          incomingFingerprint = await projectFileFingerprint(data);
+          if (existing && projectFileChangedElsewhere(OfflineSessionStore.getCanvasFileFingerprint(existing.id), incomingFingerprint)) {
+            // The file was saved somewhere else since this tab last opened or saved it (another device, a
+            // cloud sync folder): read it again. The older tab lets go of the path so its saves can't
+            // overwrite the newer file; a tab with no unsaved work is put away, one with unsaved work stays.
+            const keepOld = isCanvasDirty(existing.id);
+            OfflineSessionStore.setCanvasFilePath(existing.id, null);
+            openedProjectPathByCanvasIdRef.current.delete(existing.id);
+            if (!keepOld) {
+              putAwayCanvasId = existing.id;
+              closedOfflineTabsRef.current.add(existing.id);
+              saveClosedOfflineCanvasIds(closedOfflineTabsRef.current);
+            }
+            changedElsewhereNotice = keepOld
+              ? `⚠️ 「${existing.title}」的檔案已在別處被修改，已重新讀取；原本分頁的未存變更保留在另一個分頁（不再連結這個檔案）`
+              : `🔄 「${existing.title}」的檔案已在別處被修改，已重新讀取最新內容`;
+          } else if (existing) {
             if (!OfflineSessionStore.isOfflineMode()) {
               clearActiveCanvas();
               OfflineSessionStore.setSessionMode('offline');
@@ -2200,12 +2219,15 @@ const AppContent: React.FC = () => {
           }
         );
         if (filePath) openedProjectPathByCanvasIdRef.current.set(restored.id, filePath);
+        if (!collaborative && filePath) {
+          OfflineSessionStore.setCanvasFileFingerprint(restored.id, incomingFingerprint ?? await projectFileFingerprint(data));
+        }
         uncloseOfflineCanvas(restored.id);
         uncloseOnlineCanvas(restored.id);
         if (unpacked.previewDataUrl) {
           handleCanvasThumbnail(restored.id, unpacked.previewDataUrl);
         }
-        setCanvases((prev) => [...prev.filter((c) => c.id !== restored.id && (collaborative || c.id.startsWith('local_'))), restored]);
+        setCanvases((prev) => [...prev.filter((c) => c.id !== restored.id && c.id !== putAwayCanvasId && (collaborative || c.id.startsWith('local_'))), restored]);
         joinCanvas(restored.id);
         setShowGateway(false);
         openBusy.update({ progress: 92, detail: restored.title });
@@ -2213,7 +2235,9 @@ const AppContent: React.FC = () => {
         openBusy.update({ progress: 100, detail: restored.title });
         markCanvasClean(restored.id);
         showProjectToast(
-          collaborative
+          changedElsewhereNotice
+            ? changedElsewhereNotice
+            : collaborative
             ? `📂 已匯入多人 ${formatLabel} 畫布：${restored.title}`
             : `📂 已開啟 ${formatLabel} 畫布：${restored.title}`
         );
@@ -2270,7 +2294,7 @@ const AppContent: React.FC = () => {
         importingLumina.current = false;
       }
     },
-    [showGateway, currentCanvas?.group, user?.id, handleCanvasThumbnail, showProjectToast, t]
+    [showGateway, currentCanvas?.group, user?.id, handleCanvasThumbnail, showProjectToast, isCanvasDirty, t]
   );
 
   const handleOpenLuminaProject = async () => {

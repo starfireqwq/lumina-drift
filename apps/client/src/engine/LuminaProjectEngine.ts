@@ -26,6 +26,7 @@ import type { SvgImportSummary } from './svgVectorCodec';
 import type { XdtsImportSummary } from './xdtsCodec';
 
 import { detectProjectSaveFormat, type ProjectSaveFormat } from '../utils/projectFileFormat';
+import { projectFileFingerprint } from '../utils/projectOpenGuard';
 
 export { detectProjectSaveFormat, type ProjectSaveFormat };
 
@@ -792,7 +793,10 @@ export class LuminaProjectEngine {
         } : {}),
       });
       if (!res?.saved) return { saved: false };
-      if (res.filePath) OfflineSessionStore.setCanvasFilePath(canvas.id, res.filePath);
+      if (res.filePath) {
+        OfflineSessionStore.setCanvasFilePath(canvas.id, res.filePath);
+        OfflineSessionStore.setCanvasFileFingerprint(canvas.id, await projectFileFingerprint(packed.uint8));
+      }
       return { saved: true, filename, filePath: res.filePath, previewDataUrl, format };
     }
 
@@ -801,6 +805,7 @@ export class LuminaProjectEngine {
     if (handle) {
       await writeProjectFile(canvas.id, handle, blob);
       OfflineSessionStore.setCanvasFilePath(canvas.id, handle.name);
+      OfflineSessionStore.setCanvasFileFingerprint(canvas.id, await projectFileFingerprint(packed.uint8));
       return { saved: true, filename: handle.name, filePath: handle.name, previewDataUrl, format };
     }
 

@@ -38,6 +38,7 @@ export function isLocalOfflineCanvasId(canvasId: string | null | undefined): boo
 
 const SESSION_MODE_KEY = 'atelier_session_mode';
 const FILE_PATHS_KEY = 'lumina_canvas_file_paths';
+const FILE_FINGERPRINTS_KEY = 'lumina_canvas_file_fingerprints';
 const IDB_NAME = 'LuminaDrift_OfflineStorage';
 const IDB_VERSION = 3;
 const IDB_STORE = 'offline_canvases';
@@ -354,6 +355,7 @@ class OfflineSessionStoreImpl {
   private writesInProgress = new Map<string, Promise<void>>();
   private modeListeners = new Set<(mode: 'offline' | 'collaborative') => void>();
   private filePaths = new Map<string, string>();
+  private fileFingerprints = new Map<string, string>();
   private dirtyTileOps = new Map<string, Map<string, { layerId: string; key: string; tile: TileData }>>();
   private dirtyFullRewrite = new Set<string>();
   private deletedLayersByCanvas = new Map<string, Set<string>>();
@@ -382,12 +384,41 @@ class OfflineSessionStoreImpl {
     } catch {
       // Ignore invalid JSON
     }
+    try {
+      const raw = JSON.parse(localStorage.getItem(FILE_FINGERPRINTS_KEY) || '{}');
+      for (const [k, v] of Object.entries(raw)) {
+        if (typeof v === 'string') this.fileFingerprints.set(k, v);
+      }
+    } catch {
+      // Ignore invalid JSON
+    }
+  }
+
+  /** Fingerprint of the file bytes this canvas last opened or saved at its file path (see projectFileFingerprint) */
+  public setCanvasFileFingerprint(canvasId: string, fingerprint: string | null) {
+    if (!isLocalOfflineCanvasId(canvasId)) return;
+    if (fingerprint) this.fileFingerprints.set(canvasId, fingerprint);
+    else this.fileFingerprints.delete(canvasId);
+    if (typeof window !== 'undefined') {
+      try {
+        localStorage.setItem(FILE_FINGERPRINTS_KEY, JSON.stringify(Object.fromEntries(this.fileFingerprints.entries())));
+      } catch {
+        // Ignore storage error
+      }
+    }
+  }
+
+  public getCanvasFileFingerprint(canvasId: string): string | null {
+    return this.fileFingerprints.get(canvasId) ?? null;
   }
 
   public setCanvasFilePath(canvasId: string, filePath: string | null) {
     if (!isLocalOfflineCanvasId(canvasId)) return;
     if (filePath) this.filePaths.set(canvasId, filePath);
-    else this.filePaths.delete(canvasId);
+    else {
+      this.filePaths.delete(canvasId);
+      if (this.fileFingerprints.has(canvasId)) this.setCanvasFileFingerprint(canvasId, null);
+    }
     const rec = this.records.get(canvasId);
     if (rec) rec.filePath = filePath || undefined;
     if (typeof window !== 'undefined') {

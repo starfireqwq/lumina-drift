@@ -2783,6 +2783,7 @@ export const zhTW: Translations = {
     action_studio_timeline: { name: '逐幀動畫時間軸', desc: '開啟手繪手翻動畫時間軸與洋蔥皮播放器' },
     action_studio_comic: { name: '漫畫分鏡與氣泡', desc: '多格漫畫分鏡切割、對話氣泡拖曳與文字編輯' },
     action_studio_history: { name: '時光膠囊回放', desc: '畫布歷史錄影高倍速縮時攝影播放' },
+    action_color_toggle_transparent: { name: '切換描繪色 / 透明色', desc: '在目前的描繪色和透明色之間切換（同 CLIP STUDIO PAINT 的 C）' },
     action_studio_color_wheel: { name: 'HSV 專業調色盤', desc: '開啟 HSV 專業色輪工作室與混色盤' },
     action_studio_navigator: { name: '導航器', desc: '切換導航器面板' },
     action_studio_subview: { name: '子視圖', desc: '切換子視圖面板' },

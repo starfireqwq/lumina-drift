@@ -39,6 +39,7 @@ export interface WorkspaceKeyboardShortcutActions {
   selectTool: (tool: ToolType) => void;
   stepSize: (delta: 1 | -1) => void;
   stepOpacity: (delta: 1 | -1) => void;
+  toggleTransparentColor: () => void;
   animAddCel: () => Promise<unknown> | void;
   animAddBlank: () => Promise<unknown> | void;
   animJumpKeyframe: (dir: -1 | 1) => void;
@@ -432,6 +433,11 @@ export function createWorkspaceKeyboardHandlers(
       ctx.setIsAnimationTimelineOpen((prev) => !prev);
       return;
     }
+    if (hit('action_color_toggle_transparent')) {
+      ev.preventDefault();
+      if (!ev.repeat) ctx.shortcutActionsRef.current.toggleTransparentColor();
+      return;
+    }
     if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_studio_color_wheel'), ev)) {
       ev.preventDefault();
       ctx.setIsColorStudioOpen((prev) => !prev);
@@ -494,6 +500,7 @@ export function createWorkspaceKeyboardHandlers(
       ev.preventDefault();
       ctx.shortcutActionsRef.current.selectSubTool('liquify');
     } else if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('tool_resize'), ev)) {
+      ev.preventDefault();
       ctx.setIsResizeModalOpen(true);
     } else if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_brush_larger'), ev)) {
       ev.preventDefault();
