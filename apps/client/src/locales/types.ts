@@ -94,6 +94,8 @@ export interface Translations {
     redo: string;
     undoing: string;
     redoing: string;
+    smartFillWorking: string;
+    bucketFillWorking: string;
     back: string;
     next: string;
     done: string;
@@ -351,6 +353,8 @@ export interface Translations {
   toolOptions: {
     title: string;
     confirmSoloFullFill: string;
+    bucketFillSlivers: string;
+    bucketFillSliversHint: string;
     fullFillTitle: string;
     fullFillMessage: string;
     applyFill: string;

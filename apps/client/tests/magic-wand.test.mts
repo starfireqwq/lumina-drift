@@ -24,6 +24,11 @@ test('magic wand draws the pixel contour and keeps holes and separate islands', 
     assert.equal(engine.getMaskData()?.activePixelCount, 9);
     assert.equal(engine.getMaskGraphic()?.containsPoint({ x: 5.5, y: 2.5 }), true);
     assert.equal(engine.getMaskGraphic()?.containsPoint({ x: 4.5, y: 2.5 }), false);
+
+    // Transparent space is selectable like any colour (it used to cancel the selection).
+    engine.selectWand(pixels, 0, 0, 0, true);
+    assert.equal(engine.getMaskData()?.activePixelCount, 7 * 5 - 9 - 1);
+    assert.equal(engine.getMaskArray()?.[2 * 7 + 2], 0, 'the enclosed hole is not connected');
   } finally {
     engine.destroy();
     globalThis.requestAnimationFrame = previousRequest;

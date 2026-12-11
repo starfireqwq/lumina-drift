@@ -20,6 +20,7 @@ import { LayerHierarchy } from '../../../engine/layerHierarchy';
 import {
   computeBucketMaskOffload,
   computePaintUnfilledOffload,
+  absorbNarrowPocketsOffload,
   computeSmartEncloseFillOffload,
 } from '../../../engine/geometryFillWorkerClient';
 import { wrapPoint } from '../../../engine/wrapAround';
@@ -29,7 +30,7 @@ import { OfflineSessionStore } from '../../../services/offlineStore';
 import { recordUsedColor } from '../../../services/colorHistoryStore';
 import type { Point, ToolContext } from './toolContext';
 import { commitInOrder, diffTilesAsync } from './asyncTiles';
-import { createSpreadPlayback, spreadFrame, spreadProgress } from './colorDropSpread';
+import { createSpreadPlayback, SPREAD_HANDOFF_GRACE_FRAMES, spreadFrame, spreadProgress } from './colorDropSpread';
 import { sampleColorDropPreview } from './colorDropThresholdPreview';
 
 function lassoCoverage(points: { x: number; y: number }[], width: number, height: number, antialias: AntiAliasLevel) {
@@ -86,6 +87,17 @@ function blendFillPixel(px: Uint8Array, i: number, rgb: ReturnType<typeof hexToR
   px[i + 1] = g;
   px[i + 2] = b;
   px[i + 3] = a;
+  return true;
+}
+
+/** Transparent colour: removes `amount` (0..1) of a premultiplied pixel. */
+function eraseFillPixel(px: Uint8Array, i: number, amount: number) {
+  if (!px[i + 3] || amount <= 0) return false;
+  const keep = Math.max(0, 1 - amount);
+  px[i] = Math.round(px[i] * keep);
+  px[i + 1] = Math.round(px[i + 1] * keep);
+  px[i + 2] = Math.round(px[i + 2] * keep);
+  px[i + 3] = Math.round(px[i + 3] * keep);
   return true;
 }
 
@@ -152,6 +164,14 @@ export function useFillTools(ctx: ToolContext) {
   const [bucketRefLayerId, setBucketRefLayerId] = useState<string | null>(null);
   const [bucketTolerance, setBucketTolerance] = useState<number>(32);
   const [bucketExpand, setBucketExpand] = useState<number>(1);
+  /** Reference fills also take the thin slivers where lineart strokes converge or cross. */
+  const [bucketFillSlivers, setBucketFillSliversState] = useState<boolean>(() => {
+    try { return localStorage.getItem('atelier_bucket_fill_slivers') !== '0'; } catch { return true; }
+  });
+  const setBucketFillSlivers = (enabled: boolean) => {
+    setBucketFillSliversState(enabled);
+    try { localStorage.setItem('atelier_bucket_fill_slivers', enabled ? '1' : '0'); } catch { /* this session only */ }
+  };
   // 點擊填色 (flood fill) or 套索填色 (fill the drawn lasso shape), like CSP's fill sub tools
   const [bucketMode, setBucketMode] = useState<'click' | 'lasso'>('click');
   const [lassoFillErase, setLassoFillErase] = useState(false);
@@ -176,6 +196,29 @@ export function useFillTools(ctx: ToolContext) {
   const updateConfirmSoloFullFill = (enabled: boolean) => {
     setConfirmSoloFullFill(enabled);
     try { localStorage.setItem('atelier_confirm_solo_full_fill', enabled ? '1' : '0'); } catch { /* use the current session */ }
+  };
+  /** Long fill computations show a busy pill with progress (null = no percentage yet). */
+  const [fillBusy, setFillBusy] = useState<{ kind: 'smartFill' | 'bucket'; progress: number | null } | null>(null);
+  const fillBusySeq = useRef(0);
+  const trackFillBusy = (kind: 'smartFill' | 'bucket', delayMs = 250) => {
+    const seq = ++fillBusySeq.current;
+    let progress: number | null = null;
+    let shown = false;
+    const timer = setTimeout(() => {
+      if (fillBusySeq.current !== seq) return;
+      shown = true;
+      setFillBusy({ kind, progress });
+    }, delayMs);
+    return {
+      progress: (fraction: number) => {
+        progress = Math.max(0, Math.min(1, fraction));
+        if (shown && fillBusySeq.current === seq) setFillBusy({ kind, progress });
+      },
+      done: () => {
+        clearTimeout(timer);
+        if (fillBusySeq.current === seq) setFillBusy(null);
+      },
+    };
   };
   // AI Smart Enclose & Fill configuration
   const [referenceLayerId, setReferenceLayerId] = useState<string | null>(null);
@@ -497,6 +540,8 @@ export function useFillTools(ctx: ToolContext) {
     const refName = targetRefLayer?.name ?? '可見圖層';
     const rgb = hexToRgb(brushProps.color);
     const alpha = Math.max(0.05, Math.min(1, brushProps.opacity));
+    // Transparent colour (C): enclose & erase
+    const erase = Boolean(brushProps.isEraser);
     const padding = Math.max(8, (gapClosingRadius + expandRadius) * 2);
     const minX = Math.max(0, Math.floor(Math.min(...pts.map((p) => p.x)) - padding));
     const minY = Math.max(0, Math.floor(Math.min(...pts.map((p) => p.y)) - padding));
@@ -507,7 +552,16 @@ export function useFillTools(ctx: ToolContext) {
     if (w <= 0 || h <= 0) return;
     if (lm.deviceProfile.isConstrained && w * h > 4_194_304) return;
 
+    const canvasEdges = { left: minX === 0, top: minY === 0, right: maxX === canvas.width - 1, bottom: maxY === canvas.height - 1 };
+    const busy = trackFillBusy('smartFill');
     commitInOrder(async () => {
+      try {
+        return await smartFillBody();
+      } finally {
+        busy.done();
+      }
+    }, (result) => applySmartFill(result));
+    const smartFillBody = async () => {
       if (layerManagerRef.current !== lm || lm.getLayerItem(layerId) !== activeItem) return null;
       const rects = [{ x: minX, y: minY, w, h }];
       const groupId = groupReference ? refLayerId : undefined;
@@ -524,8 +578,8 @@ export function useFillTools(ctx: ToolContext) {
         refPixels,
         w,
         h,
-        { gapClosingRadius, expandRadius, lineThreshold: 180, isWhiteBackgroundLineart: refLayerId ? undefined : true },
-        { transferInput: true },
+        { gapClosingRadius, expandRadius, lineThreshold: 180, isWhiteBackgroundLineart: refLayerId ? undefined : true, canvasEdges },
+        { transferInput: true, onProgress: (f) => busy.progress(0.1 + f * 0.8) },
       );
       if (!current() || !fill.activePixelCount) return null;
       const bounds = {
@@ -540,6 +594,10 @@ export function useFillTools(ctx: ToolContext) {
         for (let x = 0; x < pw; x++) {
           if (!fill.data[(y + fill.bounds.minY) * w + x + fill.bounds.minX]) continue;
           const i = (y * pw + x) * 4;
+          if (erase) {
+            eraseFillPixel(pixels, i, alpha);
+            continue;
+          }
           pixels[i] = Math.round(rgb.r * alpha + pixels[i] * (1 - alpha));
           pixels[i + 1] = Math.round(rgb.g * alpha + pixels[i + 1] * (1 - alpha));
           pixels[i + 2] = Math.round(rgb.b * alpha + pixels[i + 2] * (1 - alpha));
@@ -550,20 +608,21 @@ export function useFillTools(ctx: ToolContext) {
       const diff = diffTilesAsync(lm, layerId, coords, () => lm.writeRegion(layerId, bounds.minX, bounds.minY, pw, ph, pixels));
       lm.syncPingPong(layerId);
       return { ...(await diff), bounds };
-    }, (result) => {
+    };
+    const applySmartFill = (result: Awaited<ReturnType<typeof smartFillBody>>) => {
       if (!result || layerManagerRef.current !== lm) return;
       const { beforeTiles, afterTiles, bounds } = result;
       if (user) {
         scopedUndoRef.current.push({
           opId: `op_fill_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
           userId: user.id, layerId, opType: 'SMART_FILL', beforeTiles, afterTiles,
-          timestamp: Date.now(), desc: `智能線稿填色 (${refName})`,
+          timestamp: Date.now(), desc: `${erase ? "智能線稿擦除" : "智能線稿填色"} (${refName})`,
         });
         updateUndoRedoState();
       }
       commitOp(layerId, 'SMART_FILL', { tiles: afterTiles, refLayerId, color: brushProps.color, bounds }, true);
-      if (afterTiles.length > 0) recordUsedColor(brushProps.color);
-    });
+      if (afterTiles.length > 0 && !erase) recordUsedColor(brushProps.color);
+    };
   };
 
   type BucketLayerManager = NonNullable<typeof layerManagerRef.current>;
@@ -678,6 +737,99 @@ export function useFillTools(ctx: ToolContext) {
     return { maskArray, tiledMask, bounds, tiled };
   };
 
+  /**
+   * Adds the narrow pockets next to a reference fill (where two strokes converge or cross) to the
+   * region. Reads the reference around the fill once; returns null when nothing changes.
+   */
+  const absorbRegionSlivers = async (
+    source: ReturnType<typeof bucketRegionSource>, region: BucketRegion, seed: Point, tolerance: number,
+    W: number, H: number, constrained: boolean,
+  ): Promise<BucketRegion | null> => {
+    if (!region.maskArray && !region.tiledMask) return null;
+    // About 8 px at 6000 px: pockets thinner than ~17 px everywhere are absorbed.
+    const radius = Math.max(3, Math.min(24, Math.round(Math.min(W, H) / 750)));
+    const margin = radius * 3;
+    const b = region.bounds;
+    const rect = {
+      x: Math.max(0, b.minX - margin), y: Math.max(0, b.minY - margin),
+      w: 0, h: 0,
+    };
+    rect.w = Math.min(W - 1, b.maxX + margin) - rect.x + 1;
+    rect.h = Math.min(H - 1, b.maxY + margin) - rect.y + 1;
+    if (rect.w <= 0 || rect.h <= 0 || rect.w * rect.h > (constrained ? 8_000_000 : 40_000_000)) return null;
+    if (seed.x < rect.x || seed.y < rect.y || seed.x >= rect.x + rect.w || seed.y >= rect.y + rect.h) return null;
+    const [pixels] = await source.read([rect]);
+    if (!source.current() || pixels?.length !== rect.w * rect.h * 4) return null;
+    let mask: Uint8Array;
+    if (region.tiledMask) mask = region.tiledMask.maskFor(rect);
+    else {
+      mask = new Uint8Array(rect.w * rect.h);
+      for (let row = 0; row < rect.h; row++) {
+        const from = (rect.y + row) * W + rect.x;
+        mask.set(region.maskArray!.subarray(from, from + rect.w), row * rect.w);
+      }
+    }
+    const before = mask.slice();
+    const s = ((seed.y - rect.y) * rect.w + seed.x - rect.x) * 4;
+    const result = await absorbNarrowPocketsOffload(pixels, mask, rect.w, rect.h, {
+      seed: [pixels[s], pixels[s + 1], pixels[s + 2], pixels[s + 3]],
+      tolerance, radius, expand: bucketExpand,
+      canvasEdges: { left: rect.x === 0, top: rect.y === 0, right: rect.x + rect.w === W, bottom: rect.y + rect.h === H },
+    });
+    if (!result.added || !source.current()) return null;
+    const extra = new Uint8Array(rect.w * rect.h);
+    const bounds = { ...region.bounds };
+    for (let row = 0; row < rect.h; row++) {
+      for (let col = 0; col < rect.w; col++) {
+        const i = row * rect.w + col;
+        if (!result.mask[i] || before[i]) continue;
+        extra[i] = 255;
+        const x = rect.x + col;
+        const y = rect.y + row;
+        if (x < bounds.minX) bounds.minX = x;
+        if (x > bounds.maxX) bounds.maxX = x;
+        if (y < bounds.minY) bounds.minY = y;
+        if (y > bounds.maxY) bounds.maxY = y;
+      }
+    }
+    const extraAt = (x: number, y: number) => x >= rect.x && y >= rect.y && x < rect.x + rect.w && y < rect.y + rect.h
+      ? extra[(y - rect.y) * rect.w + x - rect.x] : 0;
+    const coverageAt = region.coverageAt
+      ? ((base) => (x: number, y: number) => extraAt(x, y) || base(x, y))(region.coverageAt)
+      : undefined;
+    if (region.maskArray) {
+      const maskArray = region.maskArray;
+      for (let row = 0; row < rect.h; row++) {
+        for (let col = 0; col < rect.w; col++) {
+          if (extra[row * rect.w + col]) maskArray[(rect.y + row) * W + rect.x + col] = 255;
+        }
+      }
+      return { ...region, maskArray, bounds, coverageAt };
+    }
+    const base = region.tiledMask!;
+    const overlaps = (r: Rect) => r.x < rect.x + rect.w && r.y < rect.y + rect.h && r.x + r.w > rect.x && r.y + r.h > rect.y;
+    const tiledMask: NonNullable<BucketRegion['tiledMask']> = {
+      ...base,
+      coversCanvas: false,
+      bounds,
+      isRectEmpty: (r) => base.isRectEmpty(r) && !overlaps(r),
+      isRectFull: (r) => base.isRectFull(r),
+      maskFor: (r) => {
+        const out = base.maskFor(r);
+        if (!overlaps(r)) return out;
+        const x0 = Math.max(r.x, rect.x), x1 = Math.min(r.x + r.w, rect.x + rect.w);
+        const y0 = Math.max(r.y, rect.y), y1 = Math.min(r.y + r.h, rect.y + rect.h);
+        for (let y = y0; y < y1; y++) {
+          for (let x = x0; x < x1; x++) {
+            if (extra[(y - rect.y) * rect.w + x - rect.x]) out[(y - r.y) * r.w + x - r.x] = 255;
+          }
+        }
+        return out;
+      },
+    };
+    return { ...region, tiledMask, bounds, coverageAt };
+  };
+
   // Paint Bucket (Flood Fill) Tool — also the ColorDrop commit (overrides)
   const handleBucketFill = (screenX: number, screenY: number, targetLayer: LayerModel, overrides: BucketFillOverrides = {}) => {
     let cached = overrides.fromColorDrop ? commitPreviewRef.current : null;
@@ -703,6 +855,8 @@ export function useFillTools(ctx: ToolContext) {
     const W = canvas.width;
     const H = canvas.height;
     const color = overrides.color ?? brushProps.color;
+    // Transparent colour (C): the bucket erases the region instead (ColorDrop always paints its colour).
+    const erase = !overrides.color && Boolean(brushProps.isEraser);
     const opacity = overrides.opacity ?? brushProps.opacity;
     const tolerance = overrides.tolerance ?? bucketTolerance;
     const exactThreshold = !bucketExpand && !(overrides.gap && overrides.gap > 0 && !wrap);
@@ -710,7 +864,7 @@ export function useFillTools(ctx: ToolContext) {
       cached.retained = false;
       cached = null;
     }
-    const fillLabel = overrides.fromColorDrop ? 'ColorDrop 填色' : '油漆桶填充';
+    const fillLabel = overrides.fromColorDrop ? 'ColorDrop 填色' : erase ? '油漆桶擦除' : '油漆桶填充';
     const { reference } = resolveBucketReference(lm, layerId, overrides.reference);
     const sel = selectionEngineRef.current;
     const confirmWholeCanvas = !OfflineSessionStore.isOfflineCanvas(canvas.id) || confirmSoloFullFill;
@@ -725,6 +879,8 @@ export function useFillTools(ctx: ToolContext) {
       overrides.onSettled?.();
     };
     let spreadHandle: ReturnType<typeof startFillSpread> = null;
+    // ColorDrop shows its own ripple while it works.
+    const busy = overrides.fromColorDrop ? null : trackFillBusy('bucket', 400);
     commitInOrder(async () => {
       try {
         const result = await fillBody();
@@ -734,6 +890,7 @@ export function useFillTools(ctx: ToolContext) {
         }
         return result;
       } finally {
+        busy?.done();
         if (cached) cached.retained = false;
         settle();
         spreadHandle?.cleanup();
@@ -764,6 +921,11 @@ export function useFillTools(ctx: ToolContext) {
       }
       region ??= await computeBucketRegion(source, tolerance, wrap, W, H, { gap: overrides.gap });
       if (!region) return null;
+      if (bucketFillSlivers && reference !== 'none' && !wrap) {
+        region = await absorbRegionSlivers(source, region, { x: clickX, y: clickY }, tolerance, W, H,
+          lm.deviceProfile.isConstrained) ?? region;
+        if (!source.current()) return null;
+      }
       const { maskArray, tiledMask, tiled } = region;
       let bounds = region.bounds;
 
@@ -780,6 +942,7 @@ export function useFillTools(ctx: ToolContext) {
       if (confirmWholeCanvas && !maskArray && !tiledMask && !selectionMask && opacity > 0) {
         if ((!overrides.fromColorDrop && ctx.currentToolRef.current !== 'bucket') || activeLayerRef.current?.id !== layerId) return null;
         const version = activeItem.version;
+        busy?.done();
         const accepted = await new Promise<boolean>((resolve) => {
           resolveFullFill.current = resolve;
           setFullFillLayer(targetLayer.name);
@@ -797,8 +960,10 @@ export function useFillTools(ctx: ToolContext) {
       const current = () => layerManagerRef.current === lm && lm.getLayerItem(layerId) === activeItem &&
         !lm.isContextLost() && activeItem.version === version &&
         Boolean(activeItem.model.alphaLocked) === alphaLocked && canEditPixels(activeItem.model);
-      const solidFill = !maskArray && (tiled || !tiledMask) && !selectionMask && opacity >= 1 && !alphaLocked;
-      const occupied = tiled || alphaLocked || solidFill ? lm.occupiedTiles(layerId) : null;
+      if (erase && alphaLocked) return null;
+      const solidFill = !erase && !maskArray && (tiled || !tiledMask) && !selectionMask && opacity >= 1 && !alphaLocked;
+      const occupied = tiled || alphaLocked || solidFill || erase ? lm.occupiedTiles(layerId) : null;
+      if (erase && occupied?.length === 0) return null;
       if (alphaLocked && occupied?.length === 0) return null;
       if (overrides.spread && opacity > 0) {
         spreadHandle = startFillSpread(lm, layerId, { x: clickX, y: clickY }, bounds, region,
@@ -811,7 +976,7 @@ export function useFillTools(ctx: ToolContext) {
       const dirtyCoords = te.getDirtyTilesForBounds(minX, minY, maxX + 1, maxY + 1);
       const tileCols = Math.ceil(W / te.tileSize);
       const targetOccupiedSet = occupied && new Set(occupied.map(({ col, row }) => row * tileCols + col));
-      if (tiled || alphaLocked || (solidFill && targetOccupiedSet?.size === 0)) {
+      if (tiled || alphaLocked || erase || (solidFill && targetOccupiedSet?.size === 0)) {
         const bySize = new Map<string, {
           raw: Uint8Array;
           blank: ReturnType<typeof compressTileBuffer>;
@@ -825,7 +990,7 @@ export function useFillTools(ctx: ToolContext) {
           const rect = { x: col * te.tileSize, y: row * te.tileSize, w: width, h: height };
           return { col, row, width, height, rect };
         }).filter(({ col, row, rect }) => !tiledMask?.isRectEmpty(rect) &&
-          (!alphaLocked || !targetOccupiedSet || targetOccupiedSet.has(row * tileCols + col)));
+          (!(alphaLocked || erase) || !targetOccupiedSet || targetOccupiedSet.has(row * tileCols + col)));
         const byteLimit = (lm.deviceProfile.isConstrained ? 96 : 384) * 1048576;
         let bytes = 0;
         let yieldAt = performance.now() + 12;
@@ -876,7 +1041,7 @@ export function useFillTools(ctx: ToolContext) {
                 const pos = (rect.y + row) * W + rect.x + col;
                 const alpha = Math.min(coverage?.[i] ?? maskArray?.[pos] ?? 255, selectionMask?.[pos] ?? 255) * opacity / 255;
                 if (alpha <= 0) continue;
-                if (blendFillPixel(after, i * 4, rgb, alpha, alphaLocked)) changed = true;
+                if (erase ? eraseFillPixel(after, i * 4, alpha) : blendFillPixel(after, i * 4, rgb, alpha, alphaLocked)) changed = true;
               }
             }
             if (!changed) continue;
@@ -969,7 +1134,7 @@ export function useFillTools(ctx: ToolContext) {
       refreshLayerThumbnail(layerId);
       // Broadcast to room
       commitTilePatch(layerId, res.afterTiles, false, fillLabel, true);
-      if (res.afterTiles.length > 0) recordUsedColor(color);
+      if (res.afterTiles.length > 0 && !erase) recordUsedColor(color);
     };
   };
 
@@ -1146,6 +1311,10 @@ export function useFillTools(ctx: ToolContext) {
       let firstFrameAt: number | null = null;
       let writtenVersion: number | null = null;
       let frame: ReturnType<typeof spreadFrame> = 'spread';
+      // The written pixels can reach the screen a frame after the version changes (layer caches,
+      // atlas uploads). Keep the held picture up for a few screen frames so nothing blinks white.
+      let handoffFrames = 0;
+      let graceFrame = false;
       const offscreenRenderables: boolean[] = [];
       const isWorkspaceScreen = ({ container, target }: RenderOptions) =>
         target === renderer.view.renderTarget && container === app.stage;
@@ -1167,10 +1336,11 @@ export function useFillTools(ctx: ToolContext) {
             const now = performance.now();
             const progress = spreadProgress(firstFrameAt, now, duration);
             frame = spreadFrame(progress, item.version, initialVersion, writtenVersion);
-            spread.renderable = frame === 'spread' || frame === 'hold';
+            graceFrame = frame === 'handoff' && handoffFrames < SPREAD_HANDOFF_GRACE_FRAMES;
+            spread.renderable = frame === 'spread' || frame === 'hold' || graceFrame;
             if (!spread.renderable) return;
             firstFrameAt ??= now;
-            if (frame === 'hold') {
+            if (frame === 'hold' || graceFrame) {
               if (sprite.mask) {
                 reveal.visible = false;
                 sprite.mask = null;
@@ -1191,6 +1361,11 @@ export function useFillTools(ctx: ToolContext) {
           if (!isWorkspaceScreen(options)) {
             const renderable = offscreenRenderables.pop() ?? false;
             spread.renderable = !animation.isStopping() && renderable;
+            return;
+          }
+          if (graceFrame) {
+            handoffFrames++;
+            requestAnimationFrame(() => { if (!animation.isStopping()) requestRender(); });
             return;
           }
           if (frame === 'cancel' || frame === 'handoff') {
@@ -1369,6 +1544,8 @@ export function useFillTools(ctx: ToolContext) {
   }, []);
 
   return {
+    fillBusy,
+    bucketFillSlivers, setBucketFillSlivers,
     bucketReference, setBucketReference,
     bucketRefLayerId, setBucketRefLayerId,
     bucketTolerance, setBucketTolerance,

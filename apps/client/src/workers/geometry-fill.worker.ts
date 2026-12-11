@@ -12,7 +12,12 @@ const scope = self as unknown as {
 scope.onmessage = ({ data }) => {
   if (!data || typeof data.id !== 'number') return;
   try {
-    const { result, transfer } = executeGeometryFillTask(data);
+    let last = -1;
+    const { result, transfer } = executeGeometryFillTask(data, (progress) => {
+      if (progress - last < 0.05 && progress < 1) return;
+      last = progress;
+      scope.postMessage({ id: data.id, ok: true, progress });
+    });
     scope.postMessage({ id: data.id, ok: true, result }, transfer);
   } catch (err: any) {
     scope.postMessage({

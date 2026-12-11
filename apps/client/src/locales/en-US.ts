@@ -119,6 +119,8 @@ export const enUS: Translations = {
     redo: 'Redo',
     undoing: 'Undoing…',
     redoing: 'Redoing…',
+    smartFillWorking: 'Smart fill working…',
+    bucketFillWorking: 'Filling…',
     back: 'Back',
     next: 'Next',
     done: 'Done',
@@ -371,6 +373,8 @@ export const enUS: Translations = {
   toolOptions: {
     title: 'Tool Options',
     confirmSoloFullFill: 'Confirm full-canvas fills',
+    bucketFillSlivers: 'Fill thin slivers between lines',
+    bucketFillSliversHint: 'With a reference layer, also fill the narrow gaps where lineart strokes meet or run close together',
     fullFillTitle: 'Fill the entire canvas?',
     fullFillMessage: 'The bucket will fill the entire canvas on “{layer}”.',
     applyFill: 'Fill',

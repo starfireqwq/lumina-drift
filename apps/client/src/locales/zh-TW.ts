@@ -119,6 +119,8 @@ export const zhTW: Translations = {
     redo: '重做',
     undoing: '正在復原…',
     redoing: '正在重做…',
+    smartFillWorking: '智能填色計算中…',
+    bucketFillWorking: '填色計算中…',
     back: '返回',
     next: '下一步',
     done: '完成',
@@ -371,6 +373,8 @@ export const zhTW: Translations = {
   toolOptions: {
     title: '工具選項',
     confirmSoloFullFill: '整張填色前確認',
+    bucketFillSlivers: '填滿線稿夾角細縫',
+    bucketFillSliversHint: '使用參考圖層時，一併填入線條交會或靠太近而圍出的細長空隙',
     fullFillTitle: '填滿整張畫布？',
     fullFillMessage: '油漆桶將填滿「{layer}」圖層的整張畫布。',
     applyFill: '填色',

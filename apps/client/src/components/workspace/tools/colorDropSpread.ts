@@ -1,3 +1,6 @@
+/** Screen frames the held spread picture stays up after the fill is written (hides a one-frame blink). */
+export const SPREAD_HANDOFF_GRACE_FRAMES = 2;
+
 export function spreadProgress(firstFrameAt: number | null, now: number, duration: number): number {
   return firstFrameAt === null ? 0 : Math.max(0, Math.min(1, (now - firstFrameAt) / duration));
 }

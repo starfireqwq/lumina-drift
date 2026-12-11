@@ -7,6 +7,8 @@ import type { Point, ToolContext } from './toolContext';
 import { commitInOrder, diffTilesAsync } from './asyncTiles';
 import { writeCanvasToSystemClipboard } from '../../../utils/clipboardImage';
 import { paintCoverage, selectionStrokeMask, type SelectionStrokePosition } from '../../../engine/selectionAdvanced';
+import { TILE_SIDE, tiledBucketFill } from '../../../engine/tiledBucketFill';
+import type { Rect } from '../../../engine/LayerManager';
 import { deleteSelectionSlot, loadSelectionSlots, saveSelectionSlot, type SelectionSlot } from '../../../utils/selectionSlots';
 
 type ModifierKeys = { shiftKey: boolean; ctrlKey: boolean; metaKey: boolean; altKey?: boolean };
@@ -543,47 +545,83 @@ export function useSelectionTools(ctx: ToolContext) {
     });
   };
 
+  const wandSeq = useRef(0);
+  /**
+   * Magic wand on the active layer, or on a layer folder's merged picture. Contiguous selections
+   * flood a tile at a time (reading only the tiles the flood reaches, never blocking the page);
+   * transparent areas are selectable like any colour.
+   */
   const selectWand = (e: ModifierKeys, local: Point, layer: LayerModel) => {
     const lm = layerManagerRef.current;
-    const item = lm?.getLayerItem(layer.id);
-    const tileEngine = tileEngineRef.current;
     const engine = selectionEngineRef.current;
-    if (!lm || !engine || !item || !canvas || !tileEngine || local.x < 0 || local.y < 0 || local.x >= canvas.width || local.y >= canvas.height) return;
+    if (!lm || !engine || !canvas || local.x < 0 || local.y < 0 || local.x >= canvas.width || local.y >= canvas.height) return;
+    const isGroup = layer.layerType === 'group' || lm.isGroup(layer.id);
+    if (!isGroup && !lm.getLayerItem(layer.id)) return;
     const mode = selectionModeFor(e);
+    const W = canvas.width;
+    const H = canvas.height;
     const lx = Math.floor(local.x);
     const ly = Math.floor(local.y);
-    const occupied = lm.occupiedTiles(layer.id);
-    if (occupied !== null) {
-      if (occupied.length === 0) {
-        if (mode === 'replace') withSelectionUndo(t.tools.magicWand, () => engine.clearSelection());
-        return;
-      }
-      if (wandContiguous && mode === 'replace') {
-        const ts = tileEngine.tileSize;
-        let minCol = occupied[0].col;
-        let maxCol = occupied[0].col;
-        let minRow = occupied[0].row;
-        let maxRow = occupied[0].row;
-        for (const c of occupied) {
-          if (c.col < minCol) minCol = c.col;
-          if (c.col > maxCol) maxCol = c.col;
-          if (c.row < minRow) minRow = c.row;
-          if (c.row > maxRow) maxRow = c.row;
-        }
-        const bx0 = minCol * ts;
-        const by0 = minRow * ts;
-        const bx1 = Math.min(canvas.width, (maxCol + 1) * ts);
-        const by1 = Math.min(canvas.height, (maxRow + 1) * ts);
-        if (lx < bx0 || lx >= bx1 || ly < by0 || ly >= by1) {
-          withSelectionUndo('取消選取', () => engine.clearSelection());
-          return;
-        }
-      }
+    const tolerance = wandTolerance;
+    const contiguous = wandContiguous;
+    const options = createOptions;
+    const seq = ++wandSeq.current;
+    const versionOf = () => isGroup ? lm.getGroupCompositeVersion(layer.id) : String(lm.getLayerVersion(layer.id));
+    const version = versionOf();
+    const current = () => wandSeq.current === seq && selectionEngineRef.current === engine &&
+      layerManagerRef.current === lm && versionOf() === version;
+    const read = (rects: Rect[]) => isGroup ? lm.readGroupRegionsAsync(layer.id, rects) : lm.readAsync(layer.id, rects);
+    const apply = (mask: Uint8Array, count: number, bounds: { minX: number; minY: number; maxX: number; maxY: number }) => {
+      if (!current()) return;
+      withSelectionUndo(t.tools.magicWand, () => engine.applyWandMask(
+        { width: W, height: H, data: mask, activePixelCount: count, bounds }, tolerance, contiguous, mode, options));
+    };
+    if (!contiguous) {
+      void read([{ x: 0, y: 0, w: W, h: H }]).then(([pixels]) => {
+        if (current()) withSelectionUndo(t.tools.magicWand, () => engine.selectWand(pixels, lx, ly, tolerance, false, mode, options));
+      });
+      return;
     }
-    void lm.readAsync(layer.id, [{ x: 0, y: 0, w: canvas.width, h: canvas.height }]).then(([pixels]) => {
-      if (selectionEngineRef.current !== engine) return;
-      withSelectionUndo(t.tools.magicWand, () => engine.selectWand(pixels, local.x, local.y, wandTolerance, wandContiguous, mode, createOptions));
-    });
+    const ts = TILE_SIDE;
+    const cols = Math.ceil(W / ts);
+    const occupied = isGroup ? (lm.isGroupEmpty(layer.id) ? [] : null) : lm.occupiedTiles(layer.id);
+    const occupiedSet = occupied && new Set(occupied.map(({ col, row }) => row * cols + col));
+    const isRectEmpty = occupiedSet ? (rect: Rect) => {
+      for (let row = Math.floor(rect.y / ts); row <= Math.floor((rect.y + rect.h - 1) / ts); row++) {
+        for (let col = Math.floor(rect.x / ts); col <= Math.floor((rect.x + rect.w - 1) / ts); col++) {
+          if (occupiedSet.has(row * cols + col)) return false;
+        }
+      }
+      return true;
+    } : undefined;
+    void (async () => {
+      const fill = await tiledBucketFill(W, H, [{ x: lx, y: ly }], tolerance, 0, false,
+        async (rect) => (await read([rect]))[0], current, { isRectEmpty });
+      if (!fill || !current()) return;
+      const mask = new Uint8Array(W * H);
+      const { minX, minY, maxX, maxY } = fill.bounds;
+      let count = 0;
+      if (fill.coversCanvas) {
+        mask.fill(255);
+        count = W * H;
+      } else {
+        for (let ty = Math.floor(minY / ts) * ts; ty <= maxY; ty += ts) {
+          for (let tx = Math.floor(minX / ts) * ts; tx <= maxX; tx += ts) {
+            const rect = { x: tx, y: ty, w: Math.min(ts, W - tx), h: Math.min(ts, H - ty) };
+            if (fill.isRectEmpty(rect)) continue;
+            const tile = fill.maskFor(rect);
+            for (let row = 0; row < rect.h; row++) {
+              const from = row * rect.w;
+              const to = (ty + row) * W + tx;
+              for (let col = 0; col < rect.w; col++) {
+                if (tile[from + col]) { mask[to + col] = 255; count++; }
+              }
+            }
+          }
+        }
+      }
+      apply(mask, count, fill.bounds);
+    })();
   };
 
   /** Starts a lasso outline: the lasso selection (with its add / subtract mode) or a fill tool's shape */

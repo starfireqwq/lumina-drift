@@ -11,6 +11,7 @@ import {
   type GeometryFillPayload,
   type GeometryFillResponse,
   type GeometryFillResultMap,
+  type GeometryAbsorbPocketsPayload,
   type GeometryPaintUnfilledPayload,
   type GeometryPuppetRasterizeResult,
   type GeometrySmartEncloseFillPayload,
@@ -19,6 +20,7 @@ import {
 const IDLE_MS = 45_000;
 
 interface PendingJob {
+  onProgress?: (fraction: number) => void;
   resolve: (value: any) => void;
   reject: (reason: Error) => void;
   cleanup?: () => void;
@@ -81,6 +83,10 @@ class GeometryFillWorkerClient {
         worker.onmessage = ({ data }: MessageEvent<GeometryFillResponse>) => {
           const job = this.pending.get(data.id);
           if (!job) return;
+          if (data.progress !== undefined) {
+            job.onProgress?.(data.progress);
+            return;
+          }
           this.pending.delete(data.id);
           job.cleanup?.();
           if (data.ok) job.resolve(data.result);
@@ -116,17 +122,18 @@ class GeometryFillWorkerClient {
     payload: Extract<GeometryFillPayload, { kind: K }>,
     transfer: ArrayBuffer[],
     signal?: AbortSignal,
+    onProgress?: (fraction: number) => void,
   ): Promise<GeometryFillResultMap[K]> {
     if (signal?.aborted) throw createAbortError();
     if (!this.canUseWorker()) {
-      return executeGeometryFillTask(payload).result as GeometryFillResultMap[K];
+      return executeGeometryFillTask(payload, onProgress).result as GeometryFillResultMap[K];
     }
 
     this.clearIdle();
     const worker = await this.ensureWorker();
     if (signal?.aborted) throw createAbortError();
     if (!worker) {
-      return executeGeometryFillTask(payload).result as GeometryFillResultMap[K];
+      return executeGeometryFillTask(payload, onProgress).result as GeometryFillResultMap[K];
     }
 
     const id = ++this.seq;
@@ -147,7 +154,7 @@ class GeometryFillWorkerClient {
         };
         signal.addEventListener('abort', onAbort, { once: true });
       }
-      this.pending.set(id, { resolve, reject, cleanup });
+      this.pending.set(id, { resolve, reject, cleanup, onProgress });
       worker.postMessage({ ...payload, id }, transfer);
     });
   }
@@ -212,7 +219,9 @@ export async function computeSmartEncloseFillOffload(
   width: number,
   height: number,
   fillOptions: GeometrySmartEncloseFillPayload['options'],
-  options?: { signal?: AbortSignal; forceWorker?: boolean; transferInput?: boolean },
+  options?: {
+    signal?: AbortSignal; forceWorker?: boolean; transferInput?: boolean; onProgress?: (fraction: number) => void;
+  },
 ): Promise<SelectionMaskData> {
   if (options?.signal?.aborted) throw createAbortError();
   const useWorker = options?.forceWorker || shouldUseGeometryWorker(width, height);
@@ -238,6 +247,30 @@ export async function computeSmartEncloseFillOffload(
     },
     collectTransferables([ownedRef.buffer]),
     options?.signal,
+    options?.onProgress,
+  );
+}
+
+/**
+ * Narrow pocket absorption for reference fills (adds thin enclosed slivers next to the fill to `mask`).
+ * Both buffers are transferred to the worker; use the returned mask.
+ */
+export async function absorbNarrowPocketsOffload(
+  refPixels: Uint8Array,
+  mask: Uint8Array,
+  width: number,
+  height: number,
+  options: GeometryAbsorbPocketsPayload['options'],
+): Promise<{ mask: Uint8Array; added: number }> {
+  if (!shouldUseGeometryWorker(width, height)) {
+    return executeGeometryFillTask({ kind: 'absorb-pockets', refPixels, mask, width, height, options })
+      .result as { mask: Uint8Array; added: number };
+  }
+  const ownedRef = toOwnUint8Array(refPixels);
+  const ownedMask = toOwnUint8Array(mask);
+  return geometryFillWorkerClient.runInWorker(
+    { kind: 'absorb-pockets', refPixels: ownedRef, mask: ownedMask, width, height, options },
+    collectTransferables([ownedRef.buffer, ownedMask.buffer]),
   );
 }
 

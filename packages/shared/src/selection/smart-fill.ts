@@ -9,13 +9,18 @@
  * 5. Under-lineart expansion (dilation) to tuck fill under lineart borders seamlessly
  */
 
-import { pointInPolygon, SelectionMaskData } from './selection-mask';
+import { SelectionMaskData } from './selection-mask';
 
 export interface SmartFillOptions {
   gapClosingRadius?: number; // 0..10 px (gap bridging)
   expandRadius?: number; // 0..6 px (tuck under lineart)
   lineThreshold?: number; // 0..255 (line detection sensitivity)
   isWhiteBackgroundLineart?: boolean;
+  /**
+   * Sides of the passed buffer that are the canvas edge. The canvas edge closes lineart that runs
+   * off the canvas, so areas there are not treated as outside.
+   */
+  canvasEdges?: { left?: boolean; top?: boolean; right?: boolean; bottom?: boolean };
 }
 
 type StrokePoint = { x: number; y: number };
@@ -44,294 +49,275 @@ function detectWhiteBackground(
   return opaqueWhite > (maxX - minX + 1) * 2 * 0.6;
 }
 
+/** Even-odd scanline rasterization of a closed polygon, sampled at pixel centres (matches pointInPolygon). */
+export function rasterizePolygonEvenOdd(
+  points: Array<{ x: number; y: number }>, originX: number, originY: number, w: number, h: number,
+): Uint8Array {
+  const mask = new Uint8Array(w * h);
+  const n = points.length;
+  if (n < 3) return mask;
+  const crossings: number[] = [];
+  for (let by = 0; by < h; by++) {
+    const y = originY + by + 0.5;
+    crossings.length = 0;
+    for (let i = 0, j = n - 1; i < n; j = i++) {
+      const yi = points[i].y, yj = points[j].y;
+      if ((yi > y) === (yj > y)) continue;
+      const xi = points[i].x, xj = points[j].x;
+      crossings.push(((xj - xi) * (y - yi)) / (yj - yi) + xi);
+    }
+    if (crossings.length < 2) continue;
+    crossings.sort((a, b) => a - b);
+    const row = by * w;
+    for (let k = 0; k + 1 < crossings.length; k += 2) {
+      // Pixel centre cx is inside when crossings[k] <= cx < crossings[k + 1].
+      const from = Math.max(0, Math.ceil(crossings[k] - originX - 0.5));
+      const to = Math.min(w - 1, Math.ceil(crossings[k + 1] - originX - 0.5) - 1);
+      if (from <= to) mask.fill(1, row + from, row + to + 1);
+    }
+  }
+  return mask;
+}
+
 /**
  * Executes AI Smart Enclose & Fill on a reference lineart layer.
+ *
+ * Everything enclosed by lineart inside the lasso is filled. Gap closing only decides which
+ * areas count as "outside"; narrow wedges and slivers between close lines are then claimed by
+ * whichever side reaches them first, so they no longer stay white.
+ *
+ * Runs in O(pixels): scanline lasso, separable gap closing, BFS floods.
  *
  * @param lassoPoints Polygonal path drawn by the artist encircling the target region
  * @param refPixels RGBA flat pixel buffer of the reference lineart layer
  * @param width Canvas width
  * @param height Canvas height
  * @param options Smart fill tuning options (gap closing, under-line expansion)
+ * @param onProgress Optional progress callback, 0..1
  */
 export function computeSmartEncloseFillMask(
   lassoPoints: Array<{ x: number; y: number }>,
   refPixels: Uint8Array | Uint8ClampedArray,
   width: number,
   height: number,
-  options: SmartFillOptions = {}
+  options: SmartFillOptions = {},
+  onProgress?: (fraction: number) => void,
 ): SelectionMaskData {
   const {
     gapClosingRadius = 4,
     expandRadius = 2,
     lineThreshold = 180,
     isWhiteBackgroundLineart,
+    canvasEdges,
   } = options;
 
-  const emptyMask = new Uint8Array(width * height);
-  if (lassoPoints.length < 3) {
-    return {
-      width,
-      height,
-      data: emptyMask,
-      bounds: { minX: 0, minY: 0, maxX: 0, maxY: 0 },
-      activePixelCount: 0,
-    };
-  }
+  const empty = (): SelectionMaskData => ({
+    width,
+    height,
+    data: new Uint8Array(width * height),
+    bounds: { minX: 0, minY: 0, maxX: 0, maxY: 0 },
+    activePixelCount: 0,
+  });
+  if (lassoPoints.length < 3) return empty();
 
-  // 1. Calculate lasso bounding box with safety padding for gap closing & expansion
+  // 1. Lasso bounding box with safety padding for gap closing & expansion
   const padding = Math.max(8, (gapClosingRadius + expandRadius) * 2);
   let minX = width;
   let minY = height;
   let maxX = 0;
   let maxY = 0;
-
   for (const pt of lassoPoints) {
     if (pt.x < minX) minX = Math.floor(pt.x);
     if (pt.y < minY) minY = Math.floor(pt.y);
     if (pt.x > maxX) maxX = Math.ceil(pt.x);
     if (pt.y > maxY) maxY = Math.ceil(pt.y);
   }
-
   const bMinX = Math.max(0, minX - padding);
   const bMinY = Math.max(0, minY - padding);
   const bMaxX = Math.min(width - 1, maxX + padding);
   const bMaxY = Math.min(height - 1, maxY + padding);
-
   const bW = bMaxX - bMinX + 1;
   const bH = bMaxY - bMinY + 1;
   const bSize = bW * bH;
+  if (bW <= 0 || bH <= 0) return empty();
+  onProgress?.(0.02);
 
-  if (bW <= 0 || bH <= 0 || bSize <= 0) {
-    return {
-      width,
-      height,
-      data: emptyMask,
-      bounds: { minX: 0, minY: 0, maxX: 0, maxY: 0 },
-      activePixelCount: 0,
-    };
-  }
-
-  // 2. Extract lineart mask L within bounding box (1 = line, 0 = non-line)
-  // Opaque white reference layers need contrast detection, not alpha detection.
+  // 2. Lineart mask (1 = line). Opaque white references need contrast detection, not alpha.
   const whiteBackground = isWhiteBackgroundLineart ?? detectWhiteBackground(refPixels, width, bMinX, bMinY, bMaxX, bMaxY);
+  const contrastMin = Math.max(8, (255 - lineThreshold) * 0.2);
   const lineMask = new Uint8Array(bSize);
   for (let by = 0; by < bH; by++) {
-    const gy = bMinY + by;
-    const rowOffset = gy * width;
-    for (let bx = 0; bx < bW; bx++) {
-      const gx = bMinX + bx;
-      const pixelIdx = (rowOffset + gx) * 4;
-
-      const r = refPixels[pixelIdx];
-      const g = refPixels[pixelIdx + 1];
-      const b = refPixels[pixelIdx + 2];
-      const a = refPixels[pixelIdx + 3];
-
-      let isLine = false;
+    let p = ((bMinY + by) * width + bMinX) * 4;
+    const row = by * bW;
+    for (let bx = 0; bx < bW; bx++, p += 4) {
+      const a = refPixels[p + 3];
+      let isLine: boolean;
       if (whiteBackground) {
         // Pale coloured and antialiased strokes still form a boundary on white.
-        const contrast = (255 - Math.min(r, g, b)) * a / 255;
-        isLine = contrast >= Math.max(8, (255 - lineThreshold) * 0.2);
+        isLine = (255 - Math.min(refPixels[p], refPixels[p + 1], refPixels[p + 2])) * a / 255 >= contrastMin;
       } else {
-        // Standard digital painting transparent lineart: any visible ink stroke
-        if (a > 30) {
-          const luminance = 0.299 * r + 0.587 * g + 0.114 * b;
-          isLine = a > 80 || luminance < lineThreshold;
-        }
+        // Transparent lineart: any visible ink stroke
+        isLine = a > 30 && (a > 80 || 0.299 * refPixels[p] + 0.587 * refPixels[p + 1] + 0.114 * refPixels[p + 2] < lineThreshold);
       }
-
-      if (isLine) {
-        lineMask[by * bW + bx] = 1;
-      }
+      if (isLine) lineMask[row + bx] = 1;
     }
   }
+  onProgress?.(0.15);
 
-  // 3. Morphological gap-closing on lineart (Dilation then Erosion)
-  // This seals small line breaks up to gapClosingRadius so color doesn't leak
-  let closedLineMask = lineMask;
-  if (gapClosingRadius > 0) {
-    const r = Math.min(8, Math.round(gapClosingRadius));
-    // Dilation
-    const dilated = new Uint8Array(bSize);
-    for (let by = 0; by < bH; by++) {
-      for (let bx = 0; bx < bW; bx++) {
-        if (lineMask[by * bW + bx] === 1) {
-          dilated[by * bW + bx] = 1;
-          continue;
-        }
-        let hit = false;
-        const sMinY = Math.max(0, by - r);
-        const sMaxY = Math.min(bH - 1, by + r);
-        const sMinX = Math.max(0, bx - r);
-        const sMaxX = Math.min(bW - 1, bx + r);
+  // 3. Gap closing (separable dilation then erosion): seals small line breaks so colour does not leak.
+  const closedLineMask = closeBarriers(lineMask, bW, bH, Math.max(0, Math.min(8, Math.round(gapClosingRadius))));
+  onProgress?.(0.35);
 
-        for (let ny = sMinY; ny <= sMaxY && !hit; ny++) {
-          for (let nx = sMinX; nx <= sMaxX && !hit; nx++) {
-            if (lineMask[ny * bW + nx] === 1) {
-              hit = true;
-            }
-          }
-        }
-        if (hit) dilated[by * bW + bx] = 1;
-      }
-    }
+  // 4. Lasso polygon
+  const inLasso = rasterizePolygonEvenOdd(lassoPoints, bMinX, bMinY, bW, bH);
+  onProgress?.(0.45);
 
-    // Erosion back to original line boundaries while preserving bridged gaps
-    closedLineMask = new Uint8Array(bSize);
-    for (let by = 0; by < bH; by++) {
-      for (let bx = 0; bx < bW; bx++) {
-        if (dilated[by * bW + bx] === 0) continue;
-        let touchesVoid = false;
-        const sMinY = Math.max(0, by - r);
-        const sMaxY = Math.min(bH - 1, by + r);
-        const sMinX = Math.max(0, bx - r);
-        const sMaxX = Math.min(bW - 1, bx + r);
-
-        for (let ny = sMinY; ny <= sMaxY && !touchesVoid; ny++) {
-          for (let nx = sMinX; nx <= sMaxX && !touchesVoid; nx++) {
-            if (dilated[ny * bW + nx] === 0) {
-              touchesVoid = true;
-            }
-          }
-        }
-        if (!touchesVoid || lineMask[by * bW + bx]) {
-          closedLineMask[by * bW + bx] = 1;
-        }
-      }
-    }
-  }
-
-  // 4. Rasterize lasso polygon inside bounding box
-  const inLasso = new Uint8Array(bSize);
-  for (let by = 0; by < bH; by++) {
-    const gy = bMinY + by;
-    for (let bx = 0; bx < bW; bx++) {
-      const gx = bMinX + bx;
-      if (pointInPolygon(gx + 0.5, gy + 0.5, lassoPoints)) {
-        inLasso[by * bW + bx] = 1;
-      }
-    }
-  }
-
-  // 5. Dual-Phase Exterior Flood Isolation:
-  // Non-line pixels connected to the boundary of the bounding box or outside the lasso
-  // are marked as EXTERIOR (cannot be an enclosed cell).
-  const exterior = new Uint8Array(bSize);
-  const queue = new Int32Array(bSize * 2);
-  let head = 0;
+  // 5. Exterior: open pixels (in the closed lineart) connected to the box edge or outside the lasso.
+  const EXTERIOR = 1;
+  const FILL = 2;
+  const label = new Uint8Array(bSize);
+  const queue = new Int32Array(bSize);
   let tail = 0;
+  // The box edge is open unless it is also the canvas edge.
+  const openLeft = !(canvasEdges?.left && bMinX === 0);
+  const openTop = !(canvasEdges?.top && bMinY === 0);
+  const openRight = !(canvasEdges?.right && bMaxX === width - 1);
+  const openBottom = !(canvasEdges?.bottom && bMaxY === height - 1);
+  for (let i = 0; i < bSize; i++) {
+    if (closedLineMask[i]) continue;
+    const x = i % bW;
+    if (!inLasso[i] || (openLeft && x === 0) || (openRight && x === bW - 1) ||
+      (openTop && i < bW) || (openBottom && i >= bSize - bW)) {
+      label[i] = EXTERIOR;
+      queue[tail++] = i;
+    }
+  }
+  const floodClosed = (from: number, value: number) => {
+    for (let head = from; head < tail; head++) {
+      const i = queue[head];
+      const x = i % bW;
+      if (x > 0 && !label[i - 1] && !closedLineMask[i - 1]) { label[i - 1] = value; queue[tail++] = i - 1; }
+      if (x < bW - 1 && !label[i + 1] && !closedLineMask[i + 1]) { label[i + 1] = value; queue[tail++] = i + 1; }
+      if (i >= bW && !label[i - bW] && !closedLineMask[i - bW]) { label[i - bW] = value; queue[tail++] = i - bW; }
+      if (i < bSize - bW && !label[i + bW] && !closedLineMask[i + bW]) { label[i + bW] = value; queue[tail++] = i + bW; }
+    }
+  };
+  floodClosed(0, EXTERIOR);
+  onProgress?.(0.6);
 
-  // Initialize BFS from all bounding box edges and non-lasso areas
-  for (let by = 0; by < bH; by++) {
-    for (let bx = 0; bx < bW; bx++) {
-      const idx = by * bW + bx;
-      const isEdge = by === 0 || by === bH - 1 || bx === 0 || bx === bW - 1;
-      const isOutsideLasso = inLasso[idx] === 0;
-
-      if ((isEdge || isOutsideLasso) && closedLineMask[idx] === 0 && exterior[idx] === 0) {
-        exterior[idx] = 1;
-        queue[tail++] = bx;
-        queue[tail++] = by;
-      }
+  // 6. Enclosed core: open pixels inside the lasso that the exterior cannot reach.
+  for (let i = 0; i < bSize; i++) {
+    if (!label[i] && !closedLineMask[i]) {
+      label[i] = FILL;
+      queue[tail++] = i;
     }
   }
 
-  // Flood fill outwards through non-line pixels
-  while (head < tail) {
-    const cx = queue[head++];
-    const cy = queue[head++];
+  // 7. Competing flood through every non-line pixel (including the pixels gap closing covered):
+  //    the exterior and the enclosed areas grow at the same speed, so bridged gaps split halfway,
+  //    while wedges where two lines converge go to the region they open into.
+  for (let head = 0; head < tail; head++) {
+    const i = queue[head];
+    const value = label[i];
+    const x = i % bW;
+    if (x > 0 && !label[i - 1] && !lineMask[i - 1]) { label[i - 1] = value; queue[tail++] = i - 1; }
+    if (x < bW - 1 && !label[i + 1] && !lineMask[i + 1]) { label[i + 1] = value; queue[tail++] = i + 1; }
+    if (i >= bW && !label[i - bW] && !lineMask[i - bW]) { label[i - bW] = value; queue[tail++] = i - bW; }
+    if (i < bSize - bW && !label[i + bW] && !lineMask[i + bW]) { label[i + bW] = value; queue[tail++] = i + bW; }
+  }
+  onProgress?.(0.75);
 
-    const neighbors = [
-      [cx + 1, cy],
-      [cx - 1, cy],
-      [cx, cy + 1],
-      [cx, cy - 1],
-    ];
+  // 8. Pockets nobody reached (thin cells sealed entirely by gap closing) lie fully inside the lasso
+  //    and are enclosed by lineart, so they are filled too.
+  for (let i = 0; i < bSize; i++) {
+    if (!label[i] && !lineMask[i]) label[i] = FILL;
+  }
 
-    for (const [nx, ny] of neighbors) {
-      if (nx >= 0 && nx < bW && ny >= 0 && ny < bH) {
-        const nIdx = ny * bW + nx;
-        if (exterior[nIdx] === 0 && closedLineMask[nIdx] === 0) {
-          exterior[nIdx] = 1;
-          queue[tail++] = nx;
-          queue[tail++] = ny;
+  // 9. Under-lineart expansion: grow the fill into line pixels inside the lasso (an octagonal
+  //    approximation of a disc, alternating 4- and 8-neighbour steps), hiding antialiased fringes.
+  //    The far side of each line grows at the same time, so the fill stops at the middle of a
+  //    line and never tints its outer edge.
+  const expRad = Math.max(0, Math.min(6, Math.round(expandRadius)));
+  if (expRad > 0) {
+    const UNDER = 3;
+    const BLOCKED = 4;
+    const touchesLine = (i: number) => {
+      const x = i % bW;
+      return (x > 0 && lineMask[i - 1] === 1) || (x < bW - 1 && lineMask[i + 1] === 1) ||
+        (i >= bW && lineMask[i - bW] === 1) || (i < bSize - bW && lineMask[i + bW] === 1);
+    };
+    let fillFront: number[] = [];
+    let otherFront: number[] = [];
+    for (let i = 0; i < bSize; i++) {
+      if (lineMask[i] || !touchesLine(i)) continue;
+      if (label[i] === FILL) fillFront.push(i);
+      else otherFront.push(i);
+    }
+    const grow = (front: number[], value: number, diagonal: boolean) => {
+      const next: number[] = [];
+      for (const i of front) {
+        const x = i % bW;
+        const y = (i - x) / bW;
+        for (let dy = -1; dy <= 1; dy++) {
+          const ny = y + dy;
+          if (ny < 0 || ny >= bH) continue;
+          for (let dx = -1; dx <= 1; dx++) {
+            if (!dx && !dy) continue;
+            if (dx && dy && !diagonal) continue;
+            const nx = x + dx;
+            if (nx < 0 || nx >= bW) continue;
+            const n = ny * bW + nx;
+            if (label[n] || !lineMask[n]) continue;
+            label[n] = value;
+            next.push(n);
+          }
         }
       }
+      return next;
+    };
+    for (let step = 0; step < expRad && (fillFront.length || otherFront.length); step++) {
+      const diagonal = step % 2 === 1;
+      fillFront = grow(fillFront, UNDER, diagonal);
+      otherFront = grow(otherFront, BLOCKED, diagonal);
+    }
+    for (let i = 0; i < bSize; i++) {
+      if (label[i] === UNDER && inLasso[i]) label[i] = FILL;
     }
   }
+  onProgress?.(0.9);
 
-  // 6. Identify enclosed target regions:
-  // Pixels strictly inside lasso, not reached by exterior flood, and not part of the original line
-  const enclosed = new Uint8Array(bSize);
-  for (let by = 0; by < bH; by++) {
-    for (let bx = 0; bx < bW; bx++) {
-      const idx = by * bW + bx;
-      if (inLasso[idx] === 1 && exterior[idx] === 0 && closedLineMask[idx] === 0) {
-        enclosed[idx] = 1;
-      }
-    }
-  }
-
-  // 7. Under-Lineart Expansion (Dilation):
-  // Expands the fill mask under the lineart borders to eliminate uncolored white fringes
-  const finalMask = new Uint8Array(width * height);
+  // 10. Write the mask (only inside the lasso)
+  const result = empty();
+  const finalMask = result.data;
   let resMinX = width;
   let resMinY = height;
   let resMaxX = 0;
   let resMaxY = 0;
   let activeCount = 0;
-
-  const expRad = Math.max(0, Math.min(6, Math.round(expandRadius)));
-
   for (let by = 0; by < bH; by++) {
+    const row = by * bW;
     const gy = bMinY + by;
+    let rowHit = false;
     for (let bx = 0; bx < bW; bx++) {
-      const idx = by * bW + bx;
-
-      let isFilled = enclosed[idx] === 1;
-
-      // Expand into nearby line pixels or enclosed edges
-      if (!isFilled && expRad > 0 && inLasso[idx] === 1 && closedLineMask[idx] === 1) {
-        const sMinY = Math.max(0, by - expRad);
-        const sMaxY = Math.min(bH - 1, by + expRad);
-        const sMinX = Math.max(0, bx - expRad);
-        const sMaxX = Math.min(bW - 1, bx + expRad);
-
-        for (let ny = sMinY; ny <= sMaxY && !isFilled; ny++) {
-          for (let nx = sMinX; nx <= sMaxX && !isFilled; nx++) {
-            if (enclosed[ny * bW + nx] === 1) {
-              if (Math.hypot(nx - bx, ny - by) <= expRad) {
-                isFilled = true;
-              }
-            }
-          }
-        }
-      }
-
-      if (isFilled) {
-        const gx = bMinX + bx;
-        const gIdx = gy * width + gx;
-        finalMask[gIdx] = 255;
-        activeCount++;
-
-        if (gx < resMinX) resMinX = gx;
-        if (gx > resMaxX) resMaxX = gx;
-        if (gy < resMinY) resMinY = gy;
-        if (gy > resMaxY) resMaxY = gy;
-      }
+      if (label[row + bx] !== FILL || !inLasso[row + bx]) continue;
+      const gx = bMinX + bx;
+      finalMask[gy * width + gx] = 255;
+      activeCount++;
+      rowHit = true;
+      if (gx < resMinX) resMinX = gx;
+      if (gx > resMaxX) resMaxX = gx;
+    }
+    if (rowHit) {
+      if (gy < resMinY) resMinY = gy;
+      resMaxY = gy;
     }
   }
-
-  return {
-    width,
-    height,
-    data: finalMask,
-    bounds:
-      activeCount > 0
-        ? { minX: resMinX, minY: resMinY, maxX: resMaxX, maxY: resMaxY }
-        : { minX: 0, minY: 0, maxX: 0, maxY: 0 },
-    activePixelCount: activeCount,
-  };
+  onProgress?.(1);
+  if (activeCount) {
+    result.bounds = { minX: resMinX, minY: resMinY, maxX: resMaxX, maxY: resMaxY };
+    result.activePixelCount = activeCount;
+  }
+  return result;
 }
 
 /** Inclusive canvas coordinates for the fill solver and its reference readback. */

@@ -119,6 +119,8 @@ export const jaJP: Translations = {
     redo: 'やり直し',
     undoing: '取り消し中…',
     redoing: 'やり直し中…',
+    smartFillWorking: 'スマート塗りつぶし計算中…',
+    bucketFillWorking: '塗りつぶし計算中…',
     back: '戻る',
     next: '次へ',
     done: '完了',
@@ -371,6 +373,8 @@ export const jaJP: Translations = {
   toolOptions: {
     title: 'ツールオプション',
     confirmSoloFullFill: 'キャンバス全体の塗りつぶしを確認',
+    bucketFillSlivers: '線画のすき間も塗る',
+    bucketFillSliversHint: '参照レイヤー使用時、線が交わる所や近すぎる所にできた細いすき間も一緒に塗ります',
     fullFillTitle: 'キャンバス全体を塗りつぶしますか？',
     fullFillMessage: '「{layer}」レイヤーのキャンバス全体を塗りつぶします。',
     applyFill: '塗りつぶす',

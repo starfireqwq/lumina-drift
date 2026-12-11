@@ -321,6 +321,9 @@ export interface ToolOptionsBarProps {
   onExpandRadius?: (v: number) => void;
   confirmSoloFullFill?: boolean;
   onConfirmSoloFullFill?: (enabled: boolean) => void;
+  /** Reference fills also take thin slivers between converging strokes */
+  bucketFillSlivers?: boolean;
+  onBucketFillSlivers?: (enabled: boolean) => void;
   outline: OutlineSettings;
   onOutline: (patch: Partial<OutlineSettings>) => void;
   /** Canvas eyedropper for the outline colour (picks once, then returns to the brush) */
@@ -798,6 +801,13 @@ export const ToolOptionsBar: React.FC<ToolOptionsBarProps> = (p) => {
           <SliderField label={tr.toolOptions.tolerance} value={p.bucketTolerance} max={255} suffix="" onChange={p.onBucketTolerance} />
           {isClickFill && p.bucketExpand !== undefined && p.onBucketExpand && (
             <SliderField label={tr.toolOptions.bucketExpand} value={p.bucketExpand} min={0} max={10} suffix="px" onChange={p.onBucketExpand} />
+          )}
+          {isClickFill && p.onBucketFillSlivers && (
+            <label className="flex max-w-full items-center gap-1.5 text-[11px] text-neutral-300" title={tr.toolOptions.bucketFillSliversHint}>
+              <input type="checkbox" checked={Boolean(p.bucketFillSlivers)}
+                onChange={(e) => p.onBucketFillSlivers?.(e.target.checked)} />
+              {tr.toolOptions.bucketFillSlivers}
+            </label>
           )}
           {isClickFill && p.onConfirmSoloFullFill && (
             <label className="flex max-w-full items-center gap-1.5 text-[11px] text-neutral-300">
