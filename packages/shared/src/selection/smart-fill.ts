@@ -235,20 +235,27 @@ export function computeSmartEncloseFillMask(
 
   // 9. Under-lineart expansion: grow the fill into line pixels inside the lasso (an octagonal
   //    approximation of a disc, alternating 4- and 8-neighbour steps), hiding antialiased fringes.
+  //    The far side of each line grows at the same time, so the fill stops at the middle of a
+  //    line and never tints its outer edge.
   const expRad = Math.max(0, Math.min(6, Math.round(expandRadius)));
   if (expRad > 0) {
     const UNDER = 3;
-    let frontier: number[] = [];
-    for (let i = 0; i < bSize; i++) {
-      if (label[i] !== FILL) continue;
+    const BLOCKED = 4;
+    const touchesLine = (i: number) => {
       const x = i % bW;
-      if ((x > 0 && lineMask[i - 1]) || (x < bW - 1 && lineMask[i + 1]) ||
-        (i >= bW && lineMask[i - bW]) || (i < bSize - bW && lineMask[i + bW])) frontier.push(i);
+      return (x > 0 && lineMask[i - 1] === 1) || (x < bW - 1 && lineMask[i + 1] === 1) ||
+        (i >= bW && lineMask[i - bW] === 1) || (i < bSize - bW && lineMask[i + bW] === 1);
+    };
+    let fillFront: number[] = [];
+    let otherFront: number[] = [];
+    for (let i = 0; i < bSize; i++) {
+      if (lineMask[i] || !touchesLine(i)) continue;
+      if (label[i] === FILL) fillFront.push(i);
+      else otherFront.push(i);
     }
-    for (let step = 0; step < expRad && frontier.length; step++) {
-      const diagonal = step % 2 === 1;
+    const grow = (front: number[], value: number, diagonal: boolean) => {
       const next: number[] = [];
-      for (const i of frontier) {
+      for (const i of front) {
         const x = i % bW;
         const y = (i - x) / bW;
         for (let dy = -1; dy <= 1; dy++) {
@@ -260,15 +267,22 @@ export function computeSmartEncloseFillMask(
             const nx = x + dx;
             if (nx < 0 || nx >= bW) continue;
             const n = ny * bW + nx;
-            if (label[n] || !lineMask[n] || !inLasso[n]) continue;
-            label[n] = UNDER;
+            if (label[n] || !lineMask[n]) continue;
+            label[n] = value;
             next.push(n);
           }
         }
       }
-      frontier = next;
+      return next;
+    };
+    for (let step = 0; step < expRad && (fillFront.length || otherFront.length); step++) {
+      const diagonal = step % 2 === 1;
+      fillFront = grow(fillFront, UNDER, diagonal);
+      otherFront = grow(otherFront, BLOCKED, diagonal);
     }
-    for (let i = 0; i < bSize; i++) if (label[i] === UNDER) label[i] = FILL;
+    for (let i = 0; i < bSize; i++) {
+      if (label[i] === UNDER && inLasso[i]) label[i] = FILL;
+    }
   }
   onProgress?.(0.9);
 

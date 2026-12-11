@@ -67,3 +67,18 @@ test('bucket sliver absorption takes thin pockets next to the fill only', () => 
   assert.equal(mask[21 * w + 40], 255, 'the sliver is absorbed');
   assert.equal(mask[5 * w + 40], 0, 'the wide area above stays out');
 });
+
+test('under-line expansion stops at the middle of an outline', () => {
+  const w = 60, h = 60;
+  const px = new Uint8Array(w * h * 4);
+  // A 6 px thick square outline (columns/rows 10..15 and 44..49), open space outside it.
+  for (let y = 10; y < 50; y++) for (let x = 10; x < 50; x++) {
+    if (x < 16 || x > 43 || y < 16 || y > 43) px.set([0, 0, 0, 255], (y * w + x) * 4);
+  }
+  const lasso = [{ x: 2, y: 2 }, { x: 58, y: 2 }, { x: 58, y: 58 }, { x: 2, y: 58 }];
+  const mask = computeSmartEncloseFillMask(lasso, px, w, h, { gapClosingRadius: 0, expandRadius: 6 });
+  assert.equal(mask.data[30 * w + 30], 255, 'inside is filled');
+  assert.equal(mask.data[30 * w + 14], 255, 'inner half of the line is covered');
+  assert.equal(mask.data[30 * w + 11], 0, 'outer half of the line is not');
+  assert.equal(mask.data[30 * w + 5], 0, 'outside stays empty');
+});
