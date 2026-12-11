@@ -1921,7 +1921,12 @@ const AppContent: React.FC = () => {
           handleCanvasThumbnail(canvasId, res.previewDataUrl);
         }
         const savedLabel = saveFormatLabels[res.format ?? 'lumina'];
-        showProjectToast(`✅ 已儲存${savedLabel}：${res.filePath || res.filename || currentCanvas.title}`);
+        const historyNote = res.history && !res.history.written
+          ? t.navbar.projectHistoryOmitted
+          : res.history?.thinned
+          ? t.navbar.projectHistoryThinned
+          : '';
+        showProjectToast(`✅ 已儲存${savedLabel}：${res.filePath || res.filename || currentCanvas.title}${historyNote}`);
         return true;
       }
       showProjectToast(null);
@@ -2154,9 +2159,8 @@ const AppContent: React.FC = () => {
               closedOfflineTabsRef.current.add(existing.id);
               saveClosedOfflineCanvasIds(closedOfflineTabsRef.current);
             }
-            changedElsewhereNotice = keepOld
-              ? `⚠️ 「${existing.title}」的檔案已在別處被修改，已重新讀取；原本分頁的未存變更保留在另一個分頁（不再連結這個檔案）`
-              : `🔄 「${existing.title}」的檔案已在別處被修改，已重新讀取最新內容`;
+            changedElsewhereNotice = (keepOld ? t.navbar.projectChangedElsewhereKeptOld : t.navbar.projectChangedElsewhereReloaded)
+              .replace('{name}', existing.title);
           } else if (existing) {
             if (!OfflineSessionStore.isOfflineMode()) {
               clearActiveCanvas();

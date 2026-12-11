@@ -39,6 +39,7 @@ export function isLocalOfflineCanvasId(canvasId: string | null | undefined): boo
 const SESSION_MODE_KEY = 'atelier_session_mode';
 const FILE_PATHS_KEY = 'lumina_canvas_file_paths';
 const FILE_FINGERPRINTS_KEY = 'lumina_canvas_file_fingerprints';
+const FILE_HISTORY_KEY = 'lumina_canvas_file_has_history';
 const IDB_NAME = 'LuminaDrift_OfflineStorage';
 const IDB_VERSION = 3;
 const IDB_STORE = 'offline_canvases';
@@ -117,6 +118,10 @@ function slimOfflineOpPayload(payload: any): any {
           compression: t.compression || 'lz4',
           data,
           byteLength: data.byteLength,
+          // Replay history from a .lumina file keeps its tiles scaled down (see luminaHistory.ts)
+          ...(Number((t as TileData & { scale?: number }).scale) > 0 && Number((t as TileData & { scale?: number }).scale) < 1
+            ? { scale: Number((t as TileData & { scale?: number }).scale) }
+            : {}),
         };
       });
   }
@@ -356,6 +361,7 @@ class OfflineSessionStoreImpl {
   private modeListeners = new Set<(mode: 'offline' | 'collaborative') => void>();
   private filePaths = new Map<string, string>();
   private fileFingerprints = new Map<string, string>();
+  private filesWithHistory = new Set<string>();
   private dirtyTileOps = new Map<string, Map<string, { layerId: string; key: string; tile: TileData }>>();
   private dirtyFullRewrite = new Set<string>();
   private deletedLayersByCanvas = new Map<string, Set<string>>();
@@ -392,6 +398,31 @@ class OfflineSessionStoreImpl {
     } catch {
       // Ignore invalid JSON
     }
+    try {
+      const raw = JSON.parse(localStorage.getItem(FILE_HISTORY_KEY) || '[]');
+      if (Array.isArray(raw)) for (const id of raw) if (typeof id === 'string') this.filesWithHistory.add(id);
+    } catch {
+      // Ignore invalid JSON
+    }
+  }
+
+  /** Whether the file at this canvas's path holds its replay history (opened with it, or saved with it) */
+  public setCanvasFileHasHistory(canvasId: string, has: boolean) {
+    if (!isLocalOfflineCanvasId(canvasId)) return;
+    if (has === this.filesWithHistory.has(canvasId)) return;
+    if (has) this.filesWithHistory.add(canvasId);
+    else this.filesWithHistory.delete(canvasId);
+    if (typeof window !== 'undefined') {
+      try {
+        localStorage.setItem(FILE_HISTORY_KEY, JSON.stringify([...this.filesWithHistory]));
+      } catch {
+        // Ignore storage error
+      }
+    }
+  }
+
+  public getCanvasFileHasHistory(canvasId: string): boolean {
+    return this.filesWithHistory.has(canvasId);
   }
 
   /** Fingerprint of the file bytes this canvas last opened or saved at its file path (see projectFileFingerprint) */
@@ -418,6 +449,7 @@ class OfflineSessionStoreImpl {
     else {
       this.filePaths.delete(canvasId);
       if (this.fileFingerprints.has(canvasId)) this.setCanvasFileFingerprint(canvasId, null);
+      this.setCanvasFileHasHistory(canvasId, false);
     }
     const rec = this.records.get(canvasId);
     if (rec) rec.filePath = filePath || undefined;
@@ -1737,6 +1769,60 @@ class OfflineSessionStoreImpl {
     const rows = await this.loadCanvasOps(canvasId);
     const ops = rows.filter((r) => r.seq > sinceSeq);
     return { ops, latestSeq: rec.seq };
+  }
+
+  /** Every replay op of a solo canvas, oldest first, for writing into its .lumina file */
+  public async getHistoryOpsForExport(canvasId: string): Promise<Array<{ seq: number; layerId: string; opType: string; createdAt: number; payload: any }>> {
+    if (!isLocalOfflineCanvasId(canvasId)) return [];
+    await this.ensureInitialized();
+    const rows = await this.loadCanvasOps(canvasId);
+    return rows.map(({ seq, layerId, opType, createdAt, payload }) => ({ seq, layerId, opType, createdAt, payload }));
+  }
+
+  /**
+   * Appends replay ops carried in by a project file (already mapped to this canvas's layer ids) so
+   * the replay continues from where the other device left off. They get this canvas's next seqs.
+   */
+  public async importHistoryOps(
+    canvasId: string,
+    ops: ReadonlyArray<{ layerId: string; opType: string; createdAt: number; payload: any }>,
+  ): Promise<number> {
+    if (!isLocalOfflineCanvasId(canvasId) || ops.length === 0) return 0;
+    await this.ensureInitialized();
+    const rec = this.ensureRecord(canvasId);
+    for (const op of ops) {
+      rec.seq += 1;
+      this.recordOfflineOp(canvasId, rec.seq, op.layerId, op.opType || 'STROKE', op.payload, op.createdAt || Date.now());
+    }
+    rec.canvas.latestSeq = rec.seq;
+    this.schedulePersist(canvasId);
+    return ops.length;
+  }
+
+  /**
+   * A file opened without replay history starts its replay from what it held: one op per layer with
+   * its pixels (vector layers included, as drawn), so the replay of later strokes has the opened picture under them.
+   */
+  public async recordBaseSnapshotOps(canvasId: string): Promise<number> {
+    if (!isLocalOfflineCanvasId(canvasId)) return 0;
+    await this.ensureInitialized();
+    const rec = this.ensureRecord(canvasId);
+    await this.ensureCanvasTilesLoaded(canvasId);
+    const now = Date.now();
+    let count = 0;
+    for (const l of rec.layers) {
+      if (l.layerType === 'mask' || l.layerType === 'group' || l.layerType === 'adjustment') continue;
+      const tiles = Object.values(rec.tilesByLayer[l.id] || {});
+      if (!tiles.length) continue;
+      rec.seq += 1;
+      this.recordOfflineOp(canvasId, rec.seq, l.id, 'TILE_PATCH', { tiles, actionDesc: '開啟專案檔' }, now);
+      count += 1;
+    }
+    if (count) {
+      rec.canvas.latestSeq = rec.seq;
+      this.schedulePersist(canvasId);
+    }
+    return count;
   }
 
   public async getTimeLapseOps(canvasId: string): Promise<{

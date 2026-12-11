@@ -57,6 +57,8 @@ export interface ProjectIoLuminaPackZipPayload {
   vectorsJson: string;
   animationJson: string;
   projectJson: string;
+  /** Optional extra archive entries (replay history) */
+  extraEntries?: Array<{ name: string; data: Uint8Array | string; compression: 'STORE' | 'DEFLATE' }>;
 }
 
 export interface ProjectIoPsdExtractLayerTilesPayload {
@@ -367,6 +369,7 @@ export async function executeProjectIoTask(
       zip.file('vectors.json', payload.vectorsJson, { compression: 'DEFLATE' });
       zip.file('animation.json', payload.animationJson, { compression: 'DEFLATE' });
       zip.file('project.json', payload.projectJson, { compression: 'DEFLATE' });
+      for (const entry of payload.extraEntries ?? []) zip.file(entry.name, entry.data, { compression: entry.compression });
 
       const uint8 = await zip.generateAsync(
         {

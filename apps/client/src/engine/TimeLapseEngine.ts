@@ -5,6 +5,7 @@ import {
   renderVectorStrokeToCanvas,
 } from '@atelier/shared';
 import { animationDisplay } from './AnimationEngine';
+import { scaledTileRect } from './luminaHistory';
 import { compositeLayers, type LayerCanvasItem } from './layerComposite';
 import { ApiService } from '../services/api';
 import { getUserColor } from '../utils/userColors';
@@ -811,8 +812,50 @@ export class TimeLapseEngine {
     return imgData;
   }
 
+  private scaledTileCanvas: HTMLCanvasElement | null = null;
+
+  /** A tile a .lumina file stored scaled down (replay history): decode at its stored size, draw at full size */
+  private applyScaledTileToContext(ctx: CanvasRenderingContext2D, t: any) {
+    const scale = Number(t.scale);
+    const full = scaledTileRect(t.col, t.row, this.width, this.height, 1);
+    const sw = Math.floor(Number(t.width));
+    const sh = Math.floor(Number(t.height));
+    if (full.w <= 0 || full.h <= 0 || !(sw > 0) || !(sh > 0) || sw > DEFAULT_TILE_SIZE || sh > DEFAULT_TILE_SIZE || !(scale > 0)) return;
+    try {
+      const bytes = normalizeReplayTileBytes(t.data);
+      if (bytes.length === 0) return;
+      const expectedLen = sw * sh * 4;
+      const rawBytes = (t.compression || 'lz4') === 'lz4'
+        ? decompressTileBuffer(bytes, 'lz4', expectedLen, this.scratchRgba)
+        : bytes.subarray(0, expectedLen);
+      if (rawBytes.length < expectedLen) return;
+      const imgData = this.getPooledImageData(sw, sh);
+      unpremultiplyRgba(rawBytes.subarray(0, expectedLen), imgData.data);
+      const scratch = this.scaledTileCanvas ?? (this.scaledTileCanvas = document.createElement('canvas'));
+      if (scratch.width < sw || scratch.height < sh) {
+        scratch.width = DEFAULT_TILE_SIZE;
+        scratch.height = DEFAULT_TILE_SIZE;
+      }
+      const sctx = scratch.getContext('2d');
+      if (!sctx) return;
+      sctx.putImageData(imgData, 0, 0);
+      ctx.clearRect(full.x, full.y, full.w, full.h);
+      ctx.save();
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(scratch, 0, 0, sw, sh, full.x, full.y, full.w, full.h);
+      ctx.restore();
+    } catch {
+      // Skip corrupt tile
+    }
+  }
+
   private applyTileToContext(ctx: CanvasRenderingContext2D, t: any) {
     if (!t || !t.data) return;
+    if (Number(t.scale) > 0 && Number(t.scale) < 1) {
+      this.applyScaledTileToContext(ctx, t);
+      return;
+    }
     const dim = resolveTileDimensions(t, this.width, this.height);
     if (!dim) return;
 
