@@ -1412,13 +1412,18 @@ export function useFillTools(ctx: ToolContext) {
       let handoffFrames = 0;
       let graceFrame = false;
       const offscreenRenderables: boolean[] = [];
+      // Pixi resolves options.target to its internal render target before postrender, so the screen
+      // pass can only be recognised in prerender. Each postrender pairs with the latest prerender.
+      const screenPasses: boolean[] = [];
       const isWorkspaceScreen = ({ container, target }: RenderOptions) =>
         target === renderer.view.renderTarget && container === app.stage;
 
       const hooks = {
         prerender: (options: RenderOptions) => {
+          const screen = isWorkspaceScreen(options);
+          screenPasses.push(screen);
           // An offscreen composite must never pick up an animation sprite from the layer tree.
-          if (!isWorkspaceScreen(options)) {
+          if (!screen) {
             offscreenRenderables.push(spread.renderable);
             spread.renderable = false;
             return;
@@ -1453,8 +1458,8 @@ export function useFillTools(ctx: ToolContext) {
             spread.renderable = false;
           }
         },
-        postrender: (options: RenderOptions) => {
-          if (!isWorkspaceScreen(options)) {
+        postrender: () => {
+          if (!(screenPasses.pop() ?? false)) {
             const renderable = offscreenRenderables.pop() ?? false;
             spread.renderable = !animation.isStopping() && renderable;
             return;
