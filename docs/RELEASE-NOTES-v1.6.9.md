@@ -31,6 +31,7 @@
 - 圖層組設為色彩增值時，裡面設為色彩增值的圖層不再變成黑色。
 - 放大畫面時，色彩增值等混合模式的圖層組不再偏紅或錯位。
 - 點最近使用色彩、色票或輸入色碼後，色環與方塊上的指示點會跟著移到新顏色。
+- 拖曳填色新增「延伸到線下」，和智能填色一樣把顏色多塗到線稿底下，線邊不留白縫；「缺口判定範圍」改名為「補縫」。
 - 選到圖層組時也能用滴管取色。
 - 選取區（例如魔術棒）的藍灰色覆蓋調淡，底下的顏色更容易看清楚。
 - 選擇間隙補塗時，填色面板標題會顯示「間隙補塗」。
@@ -70,6 +71,7 @@
 - 图层组设为正片叠底时，里面设为正片叠底的图层不再变成黑色。
 - 放大画面时，正片叠底等混合模式的图层组不再偏红或错位。
 - 点击最近使用颜色、色板或输入色码后，色环与方块上的指示点会跟着移到新颜色。
+- 拖拽填色新增“延伸至线下”，和智能填色一样把颜色多涂到线稿下面，线边不留白缝；“缺口判定范围”改名为“闭合间隙”。
 - 选中图层组时也能用吸管取色。
 - 选区（例如魔棒）的蓝灰色覆盖调淡，下面的颜色更容易看清。
 - 选择间隙补涂时，填充面板标题会显示「间隙补涂」。
@@ -109,6 +111,7 @@
 - Multiply layers inside a folder set to Multiply no longer turn black.
 - When zoomed in, folders with a blend mode such as Multiply no longer turn reddish or appear shifted.
 - Picking a recent color, a swatch or typing a hex code now moves the color wheel and square markers to the new color.
+- ColorDrop gains Under-line expansion: like the smart fill, it spreads the colour under the line art so no gaps show at the edges. Gap closing is now called Close gap.
 - The eyedropper picks colors while a folder is selected.
 - The blue-gray tint over a selection (for example the magic wand) is lighter, so the colors under it are easier to see.
 - With Gap Fill selected, the fill panel title now reads "Gap Fill".
@@ -148,6 +151,7 @@
 - 乗算に設定したフォルダー内で、乗算に設定したレイヤーが黒くならなくなりました。
 - 拡大表示したとき、乗算などの合成モードのフォルダーが赤っぽくなったり、ずれて見えたりしなくなりました。
 - 最近使った色やカラーセットをクリックしたり、カラーコードを入力したりすると、カラーホイールと四角の指示点が新しい色に移動します。
+- ColorDrop に「主線の下まで塗る」を追加しました。スマート塗りと同じく線画の下まで広げて塗り、線の際に隙間を残しません。
 - フォルダーを選択しているときもスポイトで色を拾えます。
 - 選択範囲（自動選択など）の青灰色のオーバーレイを薄くし、下の色が見やすくなりました。
 - 「塗り残し補正」を選ぶと、塗りつぶしパネルのタイトルに「塗り残し補正」と表示されます。
