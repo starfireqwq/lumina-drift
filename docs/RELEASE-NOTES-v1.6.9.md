@@ -1,0 +1,95 @@
+# Lumina Drift Paint v1.6.9 Release Notes（四語系發布說明）
+
+2026-12-12
+
+---
+
+## 繁體中文
+
+### 固定灰度取色板
+
+- 新面板，從「視窗」選單開啟，可停靠或浮動。六邊形色板上的顏色灰度都一樣，拖曳只改色相和鮮豔度，適合在同一個明暗下挑色。
+- 有灰度／色相／偏離度色條、灰階預覽，以及互補、三角、鄰近等同灰度配色，也能用 RGB／HSL／OKLCH 調色，臨時色板點一下就能用。
+
+### 取色更方便
+
+- 滴管可設定取色範圍（0–50 px），取平均色，也可以讓中央權重較高。
+- 畫筆、橡皮擦、油漆桶、智能填色等工具按住 Alt 暫時變成滴管，放開就回到原本的工具；按 I 取色後也會回到原工具。
+- 色環的起始角度可以調整（設定 → 繪圖），各處色環一起轉動。
+- 色票組可以一鍵加入目前顏色，新增時直接命名，之後也能重新命名。
+- 啟動時的預設顏色改為黑色。
+
+### 其他改進
+
+- 在剪裁圖層之間新增圖層時，新圖層會自動向下剪裁，不會把上面的剪裁截斷。
+- 支援遊戲手把（設定 → 快捷鍵設定 → 遊戲手把，預設關閉）：按鍵可對應任一快捷鍵，搖桿可開四方向選單或轉圈調筆刷大小。
+- ColorDrop 填色結束時不再閃一下露出底色。
+
+---
+
+## 简体中文
+
+### 固定灰度取色板
+
+- 新面板，从“窗口”菜单打开，可停靠或浮动。六边形色板上的颜色灰度都相同，拖动只改变色相和鲜艳度，适合在同一明暗下选色。
+- 提供灰度／色相／偏离度色条、灰阶预览，以及互补、三角、邻近等同灰度配色，也能用 RGB／HSL／OKLCH 调色，临时色板点一下即可使用。
+
+### 取色更方便
+
+- 吸管可设置取色范围（0–50 px），取平均色，也可以让中心权重更高。
+- 画笔、橡皮擦、油漆桶、智能填色等工具按住 Alt 临时变成吸管，松开即回到原来的工具；按 I 取色后也会回到原工具。
+- 色环的起始角度可以调整（设置 → 绘图），各处色环一起转动。
+- 色板组可以一键添加当前颜色，新建时直接命名，之后也能重命名。
+- 启动时的默认颜色改为黑色。
+
+### 其他改进
+
+- 在剪裁图层之间新建图层时，新图层会自动向下剪裁，不会把上面的剪裁截断。
+- 支持游戏手柄（设置 → 快捷键设置 → 游戏手柄，默认关闭）：按键可对应任意快捷键，摇杆可打开四方向菜单或转圈调整笔刷大小。
+- ColorDrop 填色结束时不再闪一下露出底色。
+
+---
+
+## English
+
+### Constant-gray color picker
+
+- A new panel, opened from the Window menu, that can be docked or floated. Every color on its hexagon has the same gray value, so dragging only changes hue and vividness, which helps when picking colors at one value.
+- Includes gray, hue and offset sliders, a grayscale preview, same-value harmonies (complementary, triad, analogous and more), RGB, HSL and OKLCH sliders, and a scratch palette you can click to use.
+
+### Easier color picking
+
+- The eyedropper can sample an area (0–50 px) and average it, optionally weighting the center more.
+- Hold Alt with the brush, eraser, fill bucket, smart fill and similar tools to pick a color, and let go to return to the tool. Picking with I also returns to the previous tool.
+- The color wheel's starting angle can be set (Settings → Drawing), and every color wheel turns with it.
+- Palettes can add the current color in one click, are named when created, and can be renamed.
+- The default color at startup is now black.
+
+### Other improvements
+
+- A new layer added between clipping layers now clips to the layer below, so the clipping above is not broken.
+- Gamepad support (Settings → Shortcuts → Gamepad, off by default): buttons map to any shortcut, and sticks can open a four-way menu or turn to change brush size.
+- ColorDrop no longer flashes the base color when a fill finishes.
+
+---
+
+## 日本語
+
+### 明度固定カラーピッカー
+
+- 「ウィンドウ」メニューから開く新しいパネルで、ドッキングもフローティングもできます。六角形の色はすべて同じ明度で、ドラッグすると色相と鮮やかさだけが変わるので、同じ明るさで色を選べます。
+- 明度・色相・偏差のスライダー、グレースケールプレビュー、補色・トライアド・類似色などの同明度配色、RGB／HSL／OKLCH スライダー、クリックで使える一時パレットを備えています。
+
+### 色を拾いやすく
+
+- スポイトで範囲（0–50 px）を指定して平均色を拾えます。中央を重く扱うこともできます。
+- ブラシ・消しゴム・塗りつぶし・スマート塗りつぶしなどのツールで Alt を押している間はスポイトになり、離すと元のツールに戻ります。I で色を拾ったあとも元のツールに戻ります。
+- カラーホイールの開始角度を変更できます（設定 → 描画）。すべてのカラーホイールが一緒に回ります。
+- カラーセットにワンクリックで現在の色を追加でき、作成時に名前を付け、あとから名前も変更できます。
+- 起動時の既定の色を黒にしました。
+
+### そのほかの改善
+
+- クリッピングレイヤーの間に新しいレイヤーを追加すると、自動で下のレイヤーでクリッピングされ、上のクリッピングが切れません。
+- ゲームパッドに対応しました（設定 → ショートカット設定 → ゲームパッド、既定はオフ）。ボタンに任意のショートカットを割り当て、スティックで 4 方向メニューやブラシサイズ変更ができます。
+- ColorDrop の塗りつぶしが終わるときに下地の色が一瞬見えなくなりました。

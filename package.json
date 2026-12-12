@@ -1,6 +1,6 @@
 {
   "name": "atelier-sync",
-  "version": "1.6.8",
+  "version": "1.6.9",
   "license": "MIT",
   "private": true,
   "description": "AtelierSync - Private multi-user real-time collaborative drawing software",
