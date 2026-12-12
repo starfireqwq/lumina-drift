@@ -736,6 +736,8 @@ export class LayerManager {
       if (rt && !rt.isIdentity) {
         item.display.setFromMatrix(new Matrix(rt.a, rt.b, rt.c, rt.d, rt.tx, rt.ty));
         item.hasAnimatedTransform = true;
+      } else if (this.transformPreview?.ids.has(model.id)) {
+        item.display.setFromMatrix(this.transformPreview.matrix);
       } else if (item.hasAnimatedTransform) {
         item.display.position.set(0, 0);
         item.display.scale.set(1, 1);
@@ -1503,7 +1505,7 @@ export class LayerManager {
         wrapAroundEnabled: this.wrapAroundEnabled,
         stackCacheSuspended: this.stackCacheSuspended,
         adjustmentCount: this.adjustmentOrder.length,
-        hasFilterOverlay: Boolean(this.filterOverlaySprite),
+        hasFilterOverlay: Boolean(this.filterOverlaySprite) || this.transformPreview !== null,
         hasIsolatedGroups: this.isolatedGroups.size > 0,
         isConstrainedDevice: this.deviceProfile.isConstrained,
         maxTextureSize: this.maxTextureSize,
@@ -4656,6 +4658,45 @@ export class LayerManager {
   }
 
   private filterOverlayLayerId?: string;
+
+  /** Layers drawn moved in place while a free transform is open (see setTransformPreview) */
+  private transformPreview: { ids: Set<string>; matrix: Matrix } | null = null;
+
+  /** Whether these layers can be previewed by moving their displays (no animated transform, not adjustments) */
+  public canPreviewTransformInPlace(ids: readonly string[]): boolean {
+    return ids.every((id) => {
+      const item = this.layersMap.get(id);
+      return Boolean(item && !item.adjust && !item.hasAnimatedTransform);
+    });
+  }
+
+  /**
+   * Free-transform preview: the layers are drawn through `matrix` where they are in the stack, so
+   * stacking, clipping, masks and blending show as they will after the transform. Their pixels are
+   * untouched; null puts them back.
+   */
+  public setTransformPreview(ids: readonly string[] | null, matrix?: Matrix | null) {
+    if (this.destroyed) return;
+    const next = new Set(ids && matrix ? ids : []);
+    for (const id of this.transformPreview?.ids ?? []) {
+      const item = this.layersMap.get(id);
+      if (!item || next.has(id) || item.hasAnimatedTransform) continue;
+      item.display.position.set(0, 0);
+      item.display.scale.set(1, 1);
+      item.display.rotation = 0;
+      item.display.skew.set(0, 0);
+      item.stackRevision++;
+    }
+    this.transformPreview = next.size && matrix ? { ids: next, matrix: matrix.clone() } : null;
+    for (const id of next) {
+      const item = this.layersMap.get(id);
+      if (!item || item.hasAnimatedTransform) continue;
+      item.display.setFromMatrix(matrix!);
+      item.stackRevision++;
+    }
+    this.deactivateStackCache();
+    this.onStageChange?.();
+  }
 
   private setFilterUnderlayVisible(visible: boolean) {
     if (visible) {

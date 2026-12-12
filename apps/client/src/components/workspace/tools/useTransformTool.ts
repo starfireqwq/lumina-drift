@@ -1,10 +1,10 @@
-import { useRef, useState } from 'react';
-import { RenderTexture, Sprite, Texture } from 'pixi.js';
+import { useEffect, useRef, useState } from 'react';
+import { Container, Matrix, RenderTexture, Sprite, Texture } from 'pixi.js';
 import type { LayerModel, SelectionSnapshot, VectorStroke } from '@atelier/shared';
 import { findContentBounds } from '../../../utils/pixelBounds';
 import { DISTORT_MODES, type DistortMode } from '../../../utils/distortModes';
 import type { TransformBox } from '../../TransformOverlay';
-import type { Point, ToolContext } from './toolContext';
+import type { Bounds, Point, ToolContext } from './toolContext';
 import { commitInOrder, diffTilesAsync } from './asyncTiles';
 import {
   collectGroupTransformLayers, expandGroupSource, groupTransformPreview, liftTransformPixels, type SourceOrigin,
@@ -15,6 +15,18 @@ import {
 type WarpBounds = { minX: number; minY: number; width: number; height: number };
 type WarpSource = (source: HTMLCanvasElement) => HTMLCanvasElement;
 let nextGroupOp = 0;
+
+/** A free transform previewed by moving the layers' displays (no selection): nothing is lifted until apply */
+type InPlaceTransform = { ids: readonly string[]; isGroup: boolean; multi: boolean; content: (Bounds | null)[] };
+
+/** Maps the lifted box onto the current one (scale and rotation about the centres) */
+function boxMatrix(from: TransformBox, to: TransformBox): Matrix {
+  return new Matrix()
+    .translate(-(from.x + from.width / 2), -(from.y + from.height / 2))
+    .scale(to.width / from.width, to.height / from.height)
+    .rotate(to.rotation - from.rotation)
+    .translate(to.x + to.width / 2, to.y + to.height / 2);
+}
 
 function transformBoxBounds(box: TransformBox) {
   const cx = box.x + box.width / 2;
@@ -59,6 +71,7 @@ export function useTransformTool(
   const transformSourceCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const transformInitialBoxRef = useRef<TransformBox>({ x: 0, y: 0, width: 200, height: 200, rotation: 0 });
   const isPasteRef = useRef(false);
+  const inPlaceRef = useRef<InPlaceTransform | null>(null);
   // The selection lifted with the pixels (alpha = coverage): transformed with them on apply, so the
   // selection follows the moved content instead of being dropped
   const transformMaskCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -70,6 +83,18 @@ export function useTransformTool(
     if (applyingGroupRef.current) return;
     if (mode === 'puppet' && (groupSourcesRef.current?.size ?? 0) > 1) {
       warn('操控變形一次只能處理一個圖層。請選取組內的一個圖層，或使用網格變形。', 3500);
+      return;
+    }
+    const live = inPlaceRef.current;
+    if (live && mode !== 'transform') {
+      // The distort modes warp a lifted copy: start over from the layers as they are, lifted
+      if (mode === 'puppet' && live.ids.length > 1) {
+        warn('操控變形一次只能處理一個圖層。請選取組內的一個圖層，或使用網格變形。', 3500);
+        return;
+      }
+      const layer = layersRef.current.find((l) => l.id === transformLayerIdRef.current);
+      clearTransform();
+      if (layer) void startTransformMode(mode, layer, true);
       return;
     }
     updateDistortMode(mode);
@@ -239,6 +264,7 @@ export function useTransformTool(
   const liftGroupForTransform = async (
     groupId: string, ids: readonly string[], isCurrent: () => boolean,
     install: (source: HTMLCanvasElement, x: number, y: number) => void,
+    opts?: { content?: (Bounds | null)[]; skipPreview?: boolean },
   ) => {
     const lm = layerManagerRef.current;
     const te = tileEngineRef.current;
@@ -253,8 +279,8 @@ export function useTransformTool(
       snapshots.every(({ id, item, version }) => item && lm.getLayerItem(id) === item && lm.getLayerVersion(id) === version);
     if (!current()) return false;
 
-    const content: Awaited<ReturnType<typeof readTransformContentBounds>>[] = [];
-    if (!sel) {
+    const content: Awaited<ReturnType<typeof readTransformContentBounds>>[] = opts?.content && !sel ? [...opts.content] : [];
+    if (!sel && !opts?.content) {
       for (const id of ids) {
         content.push(await readTransformContentBounds(lm, id, width, height, te.tileSize, fits));
         if (!current()) return false;
@@ -327,16 +353,23 @@ export function useTransformTool(
       if (coverage) remainders.set(id, pixels);
     }
     if (!groupTargetsAreCurrent(groupId, ids)) return false;
-    const preview = groupTransformPreview(layersRef.current, sources, w, h, origins);
+    let preview: HTMLCanvasElement;
+    if (opts?.skipPreview) {
+      preview = document.createElement('canvas'); // only its size is read: never drawn on
+      preview.width = w;
+      preview.height = h;
+    } else preview = groupTransformPreview(layersRef.current, sources, w, h, origins);
     const written: string[] = [];
     try {
       lm.pin('transform', ids);
       for (const id of ids) lm.syncPingPong(id);
-      for (const id of ids) {
+      for (const [i, id] of ids.entries()) {
         written.push(id);
+        const child = childRects[i];
+        if (!child) continue; // nothing painted in the box: nothing to lift
         const remaining = remainders.get(id);
         if (remaining) lm.writeRegion(id, x, y, w, h, remaining);
-        else lm.clearLayerRegion(id, x, y, w, h);
+        else lm.clearLayerRegion(id, child.x, child.y, child.w, child.h);
       }
       transformMaskCanvasRef.current = maskCanvas;
       groupSourcesRef.current = sources;
@@ -357,7 +390,31 @@ export function useTransformTool(
     start.x === point.x && start.y === point.y
       ? box : { ...box, x: box.x + point.x - start.x, y: box.y + point.y - start.y };
 
-  const startTransformMode = async (mode: DistortMode | 'transform' = 'transform', layer = activeLayerRef.current) => {
+  /** The box an in-place transform starts from: the targets' painted bounds, read without lifting anything */
+  const measureInPlace = async (ids: readonly string[], isCurrent: () => boolean) => {
+    const lm = layerManagerRef.current;
+    const te = tileEngineRef.current;
+    if (!canvas || !lm || !te) return null;
+    const { width, height } = canvas;
+    const maxPixels = lm.deviceProfile.isConstrained ? 4_194_304 : 16_777_216;
+    const fits = (w: number, h: number) => lm.allowFullCanvasTextures || w * h <= maxPixels;
+    const snapshots = ids.map((id) => ({ id, item: lm.getLayerItem(id), version: lm.getLayerVersion(id) }));
+    const current = () => isCurrent() && !selectionEngineRef.current?.hasSelection() &&
+      snapshots.every(({ id, item, version }) => item && lm.getLayerItem(id) === item && lm.getLayerVersion(id) === version);
+    const content: (Bounds | null)[] = [];
+    for (const id of ids) {
+      if (!current()) return null;
+      content.push(await readTransformContentBounds(lm, id, width, height, te.tileSize, fits));
+    }
+    if (!current()) return null;
+    const bounds = unionTransformBounds(content);
+    if (!bounds) return null;
+    const rect = transformRect(bounds, width, height, false);
+    if (!fits(rect.w, rect.h)) throw new RangeError('Transform exceeds the pixel budget');
+    return { ...rect, content };
+  };
+
+  const startTransformMode = async (mode: DistortMode | 'transform' = 'transform', layer = activeLayerRef.current, forceLift = false) => {
     if (ctx.rejectAdjustmentPixels(layer)) return;
     if (transformLayerIdRef.current) {
       if (mode === 'puppet') setDistortMode(mode);
@@ -386,9 +443,8 @@ export function useTransformTool(
     const isCurrent = () => pendingTransformRef.current === request && manager === layerManagerRef.current &&
       activeLayerRef.current?.id === layer.id;
     const selBefore = selectionEngineRef.current?.exportSnapshot() ?? null;
-    const install = (source: HTMLCanvasElement, x: number, y: number) => {
-      const url = source.toDataURL();
-      const { width, height } = source;
+    const install = (source: HTMLCanvasElement | null, x: number, y: number, width = source?.width ?? 1, height = source?.height ?? 1) => {
+      const url = source ? source.toDataURL() : null;
       const initialBox: TransformBox = { x, y, width, height, rotation: 0 };
       const drag = groupDragRef.current;
       if (drag?.layerId === layer.id) {
@@ -408,6 +464,22 @@ export function useTransformTool(
       ctx.requestRender();
     };
     try {
+      // Without a selection the layers are previewed where they are in the stack (lines above stay
+      // above, clipping and masks show live) and lifted only on apply; the distort modes lift now.
+      if (mode === 'transform' && !forceLift && !selectionEngineRef.current?.hasSelection() &&
+          manager?.canPreviewTransformInPlace(ids)) {
+        const measured = await measureInPlace(ids, isCurrent);
+        if (!isCurrent()) return;
+        if (!measured) {
+          warn(!isGroup ? '這個圖層上還沒有可變形的內容。'
+            : multi ? '選取的圖層在目前的範圍內沒有可變形的內容，或圖層剛有變動。'
+              : '這個資料夾在目前的範圍內沒有可變形的內容，或圖層剛有變動。', 3500);
+          return;
+        }
+        inPlaceRef.current = { ids, isGroup, multi: Boolean(multi), content: measured.content };
+        install(null, measured.x, measured.y, measured.w, measured.h);
+        return;
+      }
       if (isGroup) {
         if (!await liftGroupForTransform(layer.id, ids, isCurrent, install) && isCurrent()) {
           warn(multi ? '選取的圖層在目前的範圍內沒有可變形的內容，或圖層剛有變動。'
@@ -425,6 +497,7 @@ export function useTransformTool(
       }
     } catch (error) {
       if (!isCurrent()) return;
+      inPlaceRef.current = null;
       groupSourcesRef.current = null;
       groupOriginsRef.current = null;
       multiTargetsRef.current = null;
@@ -503,6 +576,10 @@ export function useTransformTool(
   };
 
   const clearTransform = () => {
+    if (inPlaceRef.current) {
+      inPlaceRef.current = null;
+      ctx.layerManagerRef.current?.setTransformPreview(null);
+    }
     isPasteRef.current = false;
     transformMaskCanvasRef.current = null;
     transformSelectionBeforeRef.current = null;
@@ -525,8 +602,32 @@ export function useTransformTool(
     ctx.selectTool('brush');
   };
 
+  /**
+   * Where one lifted folder child sits before and after the transform (its own crop of the box), so
+   * only the tiles it leaves or lands on are drawn and diffed; null when it fills the whole box.
+   */
+  const childBoxes = (layerId: string, initBox: TransformBox, curBox: TransformBox) => {
+    const source = groupSourcesRef.current?.get(layerId);
+    const origin = groupOriginsRef.current?.get(layerId);
+    if (!source || !origin) return null;
+    if (!source.width || !source.height) return 'empty' as const;
+    const from: TransformBox = { x: initBox.x + origin.x, y: initBox.y + origin.y, width: source.width, height: source.height, rotation: 0 };
+    const centre = boxMatrix(initBox, curBox).apply({ x: from.x + from.width / 2, y: from.y + from.height / 2 });
+    const width = from.width * curBox.width / initBox.width;
+    const height = from.height * curBox.height / initBox.height;
+    const to: TransformBox = { x: centre.x - width / 2, y: centre.y - height / 2, width, height, rotation: curBox.rotation };
+    return { from, to };
+  };
+
+  /** Tiles a folder child's transform touches */
+  const childTiles = (initBox: TransformBox, curBox: TransformBox) => (layerId: string) => {
+    const boxes = childBoxes(layerId, initBox, curBox);
+    if (boxes === 'empty') return [];
+    return boxes ? boxTiles(boxes.from, boxes.to) : boxTiles(initBox, curBox);
+  };
+
   const applyGroup = (
-    coords: ReturnType<typeof boxTiles>,
+    coords: ReturnType<typeof boxTiles> | ((layerId: string) => ReturnType<typeof boxTiles>),
     paint: (id: string, source: HTMLCanvasElement) => void,
     label: string,
     moveSelection?: () => boolean,
@@ -549,7 +650,7 @@ export function useTransformTool(
     const origins = groupOriginsRef.current;
     const lifted = transformInitialBoxRef.current;
     const diffs = Array.from(sources, async ([layerId, source]): Promise<GroupTransformEdit> => {
-      const diff = await diffTilesAsync(lm, layerId, coords, () => {
+      const diff = await diffTilesAsync(lm, layerId, typeof coords === 'function' ? coords(layerId) : coords, () => {
         // Cropped children are widened to the lifted box one at a time, only while they are painted
         const full = lifted ? expandGroupSource(source, origins?.get(layerId), lifted.width, lifted.height) : source;
         try {
@@ -591,8 +692,67 @@ export function useTransformTool(
     });
   };
 
+  /**
+   * Apply of an in-place preview: the pixels are lifted now (the preview only moved the layers'
+   * displays), then drawn through the box like a lifted transform.
+   */
+  const applyInPlace = (live: InPlaceTransform, curBox: TransformBox, initBox: TransformBox) => {
+    const lm = layerManagerRef.current;
+    const layerId = transformLayerIdRef.current;
+    const layer = layersRef.current.find((l) => l.id === layerId);
+    if (!lm || !layerId || !layer) {
+      cancelTransform();
+      return;
+    }
+    applyingGroupRef.current = true;
+    const isCurrent = () => transformLayerIdRef.current === layerId && inPlaceRef.current === live &&
+      layerManagerRef.current === lm && activeLayerRef.current?.id === layerId;
+    const fail = (message: string) => {
+      applyingGroupRef.current = false;
+      if (inPlaceRef.current !== live) return;
+      cancelTransform();
+      warn(message, 3500);
+    };
+    void (async () => {
+      try {
+        if (live.isGroup) {
+          const ok = await liftGroupForTransform(layerId, live.ids, isCurrent, () => {
+            // The lifted copy now carries the move: the displays go back in the same task
+            lm.setTransformPreview(null);
+          }, { content: live.content, skipPreview: true });
+          if (!ok) return fail(live.multi ? '選取的圖層在目前的範圍內沒有可變形的內容，或圖層剛有變動。' : '這個資料夾在目前的範圍內沒有可變形的內容，或圖層剛有變動。');
+          applyingGroupRef.current = false;
+          applyGroup(childTiles(initBox, curBox), (id, source) => drawTransform(id, source, curBox, initBox, childBoxes(id, initBox, curBox)),
+            live.multi ? '多圖層變形' : '資料夾變形', undefined, (stroke) => transformGroupVectorStroke(stroke, initBox, curBox));
+          return;
+        }
+        const lifted = await liftSelectionForTransform(layer, isCurrent);
+        if (!lifted) return fail('無法開始變形，請再試一次。');
+        lm.setTransformPreview(null);
+        lm.pin('transform', layerId);
+        transformSourceCanvasRef.current = lifted.source;
+        applyingGroupRef.current = false;
+        applySingle(layerId, curBox, initBox);
+      } catch (error) {
+        lm.setTransformPreview(null);
+        if (!live.isGroup) lm.revertToPingPong(layerId);
+        fail(live.isGroup && error instanceof RangeError
+          ? (live.multi ? '選取圖層的變形範圍太大，請縮小選區後再試。' : '資料夾的變形範圍太大，請縮小選區後再試。')
+          : '無法開始變形，請再試一次。');
+      }
+    })();
+  };
+
   /** Returns true when the selection was moved with the content (else the caller drops it) */
   const applyTransform = (): boolean => {
+    const live = inPlaceRef.current;
+    if (live) {
+      if (applyingGroupRef.current) return false;
+      const initBox = transformInitialBoxRef.current;
+      if (transformBox === initBox) cancelTransform();
+      else applyInPlace(live, transformBox, initBox);
+      return false;
+    }
     const layerId = transformLayerIdRef.current;
     if (!layerId || !layerManagerRef.current || !pixiAppRef.current || !tileEngineRef.current || !transformSourceCanvasRef.current) {
       cancelTransform();
@@ -616,19 +776,23 @@ export function useTransformTool(
     }
 
     if (isGroup) {
-      applyGroup(boxTiles(initBox, curBox), (id, source) => drawTransform(id, source, curBox, initBox),
+      applyGroup(childTiles(initBox, curBox), (id, source) => drawTransform(id, source, curBox, initBox, childBoxes(id, initBox, curBox)),
         multiTargetsRef.current ? '多圖層變形' : '資料夾變形', () => moveSelectionWith(curBox, initBox), (stroke) => transformGroupVectorStroke(stroke, initBox, curBox));
       return false;
     }
 
+    return applySingle(layerId, curBox, initBox);
+  };
+
+  const applySingle = (layerId: string, curBox: TransformBox, initBox: TransformBox): boolean => {
     const selBefore = transformSelectionBeforeRef.current;
     const moved = moveSelectionWith(curBox, initBox);
     if (!moved) selectionEngineRef.current?.clearSelection();
     const selAfter = selectionEngineRef.current?.exportSnapshot() ?? null;
 
     // Only the tiles the box was lifted from or lands on change; the untouched layer is in ping-pong
-    const lm = layerManagerRef.current;
-    const source = transformSourceCanvasRef.current;
+    const lm = layerManagerRef.current!;
+    const source = transformSourceCanvasRef.current!;
     const coords = boxTiles(initBox, curBox);
     const diff = diffTilesAsync(lm, layerId, coords, () => {
       drawTransform(layerId, source, curBox, initBox);
@@ -660,7 +824,13 @@ export function useTransformTool(
     return moved;
   };
 
-  const drawTransform = (layerId: string, source: HTMLCanvasElement, curBox: TransformBox, initBox: TransformBox) => {
+  const drawTransform = (
+    layerId: string, source: HTMLCanvasElement, curBox: TransformBox, initBox: TransformBox,
+    child?: ReturnType<typeof childBoxes>,
+  ) => {
+    if (child === 'empty') return;
+    // A folder child is drawn only where its own content lands, not over the whole box
+    const area = child?.to ?? curBox;
     const lm = layerManagerRef.current!;
     const cx = curBox.x + curBox.width / 2;
     const cy = curBox.y + curBox.height / 2;
@@ -669,19 +839,23 @@ export function useTransformTool(
     if (lm.allowFullCanvasTextures && source.width <= lm.maxTextureSize && source.height <= lm.maxTextureSize) {
       const tex = Texture.from(source);
       const spr = Sprite.from(tex);
+      // A render root's own transform is replaced by the tile offset when it is drawn tile by tile,
+      // so the placed sprite goes inside a plain holder (a sparse layer otherwise lost the move).
+      const holder = new Container();
+      holder.addChild(spr);
       try {
         spr.anchor.set(0.5);
         spr.position.set(cx, cy);
         spr.rotation = curBox.rotation;
         spr.scale.set(scaleX, scaleY);
         const target = lm.drawTarget(layerId, { whole: !groupSourcesRef.current });
-        if (target instanceof RenderTexture) pixiAppRef.current!.renderer.render({ container: spr, target, clear: false });
+        if (target instanceof RenderTexture) pixiAppRef.current!.renderer.render({ container: holder, target, clear: false });
         else if (target) {
-          const { minX, minY, maxX, maxY } = transformBoxBounds(curBox);
-          target.draw(spr, minX, minY, maxX - minX, maxY - minY);
+          const { minX, minY, maxX, maxY } = transformBoxBounds(area);
+          target.draw(holder, minX, minY, maxX - minX, maxY - minY);
         }
       } finally {
-        spr.destroy();
+        holder.destroy({ children: true });
         tex.destroy(true);
       }
     } else {
@@ -689,7 +863,7 @@ export function useTransformTool(
       const chunk = document.createElement('canvas');
       chunk.width = chunk.height = side;
       const paint = chunk.getContext('2d')!;
-      for (const { col, row } of boxTiles(null, curBox)) {
+      for (const { col, row } of boxTiles(null, area)) {
         const x = col * side;
         const y = row * side;
         paint.resetTransform();
@@ -742,7 +916,8 @@ export function useTransformTool(
   const cancelTransform = () => {
     // Put the lifted pixels back: ping-pong still holds the layer as it was before the lift
     const lm = layerManagerRef.current;
-    for (const id of transformTargetIdsRef.current) {
+    // An in-place preview lifted nothing: clearing the preview puts the layers back
+    for (const id of inPlaceRef.current ? [] : transformTargetIdsRef.current) {
       lm?.revertToPingPong(id);
       if (groupSourcesRef.current) lm?.syncPingPong(id);
     }
@@ -826,6 +1001,12 @@ export function useTransformTool(
     });
     finishTransform();
   };
+
+  // The in-place preview follows the box (handles, numeric bar, nudges)
+  useEffect(() => {
+    if (!isTransformActive || !inPlaceRef.current || applyingGroupRef.current) return;
+    layerManagerRef.current?.setTransformPreview(transformTargetIdsRef.current, boxMatrix(transformInitialBoxRef.current, transformBox));
+  }, [isTransformActive, transformBox, layerManagerRef]);
 
   /** Canvas switch / engine rebuild: nothing floats any more */
   const reset = () => {
