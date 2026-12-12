@@ -19,6 +19,20 @@
 - 色票組可以一鍵加入目前顏色，新增時直接命名，之後也能重新命名。
 - 啟動時的預設顏色改為黑色。
 
+### 變形與移動
+
+- 一次變形多個圖層或整個圖層組時，每個圖層都會移到正確位置，不再偏移或縮成碎片。
+- 移動或變形下方的圖層時，畫面會在原本的圖層順序裡預覽，線稿留在上面，剪裁遮色片與圖層蒙版也即時跟著動。
+- 大畫布上開始變形與套用變形都快了將近一倍。
+- 在變形框外拖曳就能旋轉，不必抓旋轉鈕；動作列的「框外旋轉」可以關閉。
+
+### 修正
+
+- 圖層組設為色彩增值時，裡面設為色彩增值的圖層不再變成黑色。
+- 選到圖層組時也能用滴管取色。
+- 選取區（例如魔術棒）的藍灰色覆蓋調淡，底下的顏色更容易看清楚。
+- 選擇間隙補塗時，填色面板標題會顯示「間隙補塗」。
+
 ### 其他改進
 
 - 在剪裁圖層之間新增圖層時，新圖層會自動向下剪裁，不會把上面的剪裁截斷。
@@ -41,6 +55,20 @@
 - 色环的起始角度可以调整（设置 → 绘图），各处色环一起转动。
 - 色板组可以一键添加当前颜色，新建时直接命名，之后也能重命名。
 - 启动时的默认颜色改为黑色。
+
+### 变形与移动
+
+- 一次变形多个图层或整个图层组时，每个图层都会移到正确位置，不再偏移或缩成碎片。
+- 移动或变形下方的图层时，画面会在原本的图层顺序里预览，线稿留在上面，剪贴蒙版与图层蒙版也实时跟着动。
+- 大画布上开始变形与应用变形都快了将近一倍。
+- 在变形框外拖拽就能旋转，不必抓旋转钮；操作栏的「框外旋转」可以关闭。
+
+### 修正
+
+- 图层组设为正片叠底时，里面设为正片叠底的图层不再变成黑色。
+- 选中图层组时也能用吸管取色。
+- 选区（例如魔棒）的蓝灰色覆盖调淡，下面的颜色更容易看清。
+- 选择间隙补涂时，填充面板标题会显示「间隙补涂」。
 
 ### 其他改进
 
@@ -65,6 +93,20 @@
 - Palettes can add the current color in one click, are named when created, and can be renamed.
 - The default color at startup is now black.
 
+### Transform and move
+
+- Transforming several layers or a whole folder at once now moves every layer to the right place, with no offsets or shrunken fragments.
+- Moving or transforming a lower layer previews it in its place in the stack: lineart stays on top, and clipping masks and layer masks follow live.
+- Starting and applying a transform on a large canvas is nearly twice as fast.
+- Drag outside the transform box to rotate, without grabbing the rotate knob. "Outer rotate" in the action bar turns it off.
+
+### Fixes
+
+- Multiply layers inside a folder set to Multiply no longer turn black.
+- The eyedropper picks colors while a folder is selected.
+- The blue-gray tint over a selection (for example the magic wand) is lighter, so the colors under it are easier to see.
+- With Gap Fill selected, the fill panel title now reads "Gap Fill".
+
 ### Other improvements
 
 - A new layer added between clipping layers now clips to the layer below, so the clipping above is not broken.
@@ -87,6 +129,20 @@
 - カラーホイールの開始角度を変更できます（設定 → 描画）。すべてのカラーホイールが一緒に回ります。
 - カラーセットにワンクリックで現在の色を追加でき、作成時に名前を付け、あとから名前も変更できます。
 - 起動時の既定の色を黒にしました。
+
+### 変形と移動
+
+- 複数のレイヤーやレイヤーフォルダーをまとめて変形しても、各レイヤーが正しい位置に移動し、ずれたり小さな断片になったりしなくなりました。
+- 下のレイヤーを移動・変形するとき、元のレイヤー順のままプレビューされます。線画は上に残り、クリッピングマスクとレイヤーマスクもリアルタイムで追従します。
+- 大きなキャンバスでの変形の開始と適用が約 2 倍速くなりました。
+- 変形枠の外側をドラッグすると回転できます。回転ハンドルをつかむ必要はありません。アクションバーの「枠外回転」でオフにできます。
+
+### 修正
+
+- 乗算に設定したフォルダー内で、乗算に設定したレイヤーが黒くならなくなりました。
+- フォルダーを選択しているときもスポイトで色を拾えます。
+- 選択範囲（自動選択など）の青灰色のオーバーレイを薄くし、下の色が見やすくなりました。
+- 「塗り残し補正」を選ぶと、塗りつぶしパネルのタイトルに「塗り残し補正」と表示されます。
 
 ### そのほかの改善
 
