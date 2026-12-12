@@ -213,6 +213,9 @@ export const ColorWheelStudio: React.FC<ColorWheelStudioProps> = React.memo(({
   // Commit color to brushProps & push to history swatches on pointer release
   const applyColor = useCallback((hex: string) => {
     applyLiveColor(hex);
+    // A swatch, the hex field or the eyedropper did not move the wheel: let the sync effect set the
+    // wheel and square to this colour (切換色票時色輪停在上一個顏色)
+    lastEmittedRef.current = null;
     setHexInput(hex.toUpperCase());
     recordUsedColor(hex);
   }, [applyLiveColor]);
