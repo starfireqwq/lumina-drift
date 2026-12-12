@@ -24,10 +24,12 @@ const read = (rel: string) => readFileSync(new URL(rel, import.meta.url), 'utf8'
 test('ColorDrop settings: defaults, clamping and saving', () => {
   assert.deepEqual(normalizeColorDropSettings(null), DEFAULT_COLOR_DROP_SETTINGS);
   assert.deepEqual(normalizeColorDropSettings({ gapClosing: 99, reference: 'x', jelly: 'no', spread: false }),
-    { gapClosing: 12, reference: 'auto', jelly: true, spread: false });
+    { gapClosing: 12, expand: 2, reference: 'auto', jelly: true, spread: false });
   assert.equal(normalizeColorDropSettings({ gapClosing: -3 }).gapClosing, 0);
+  assert.equal(normalizeColorDropSettings({ expand: 40 }).expand, 10);
+  assert.equal(normalizeColorDropSettings({ expand: -1 }).expand, 0);
   updateColorDropSettings({ gapClosing: 7, reference: 'all' });
-  assert.deepEqual(JSON.parse(store.get(COLOR_DROP_SETTINGS_KEY)!), { gapClosing: 7, reference: 'all', jelly: true, spread: true });
+  assert.deepEqual(JSON.parse(store.get(COLOR_DROP_SETTINGS_KEY)!), { gapClosing: 7, expand: 2, reference: 'all', jelly: true, spread: true });
   assert.equal(getColorDropSettings().gapClosing, 7);
 });
 
@@ -133,7 +135,7 @@ test('ColorDrop from a panel window, gap fill wiring, spread and settings', () =
 });
 
 test('round 3: four-locale strings', () => {
-  const cd = ['settingsTitle', 'settingsDesc', 'gapClosing', 'gapClosingDesc', 'reference', 'referenceAuto', 'referenceAll', 'referenceBucket', 'jelly', 'jellyDesc', 'spread', 'spreadDesc', 'resetDefaults'];
+  const cd = ['settingsTitle', 'settingsDesc', 'gapClosing', 'gapClosingDesc', 'expand', 'expandDesc', 'reference', 'referenceAuto', 'referenceAll', 'referenceBucket', 'jelly', 'jellyDesc', 'spread', 'spreadDesc', 'resetDefaults'];
   for (const [lang, t] of Object.entries(translations)) {
     for (const key of cd) assert.ok((t.colorDrop as Record<string, string>)[key], `${lang}.colorDrop.${key}`);
     for (const key of ['popoutRestore', 'popoutRestoreHint']) assert.ok((t.layoutPlus as Record<string, string>)[key], `${lang}.layoutPlus.${key}`);

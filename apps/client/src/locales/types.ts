@@ -3031,6 +3031,8 @@ export interface Translations {
     settingsDesc: string;
     gapClosing: string;
     gapClosingDesc: string;
+    expand: string;
+    expandDesc: string;
     reference: string;
     referenceAuto: string;
     referenceAll: string;

@@ -10,6 +10,8 @@ export type ColorDropReference = 'auto' | 'all' | 'bucket';
 export interface ColorDropSettings {
   /** Close gaps in the line art up to 2 × this many px (0 = off) */
   gapClosing: number;
+  /** Grow the fill this many px under the line art, like the smart fill (0 = off) */
+  expand: number;
   /** auto: the reference layer if there is one, else every visible layer; all: always every visible layer;
    *  bucket: whatever the paint bucket uses */
   reference: ColorDropReference;
@@ -19,16 +21,21 @@ export interface ColorDropSettings {
   spread: boolean;
 }
 
+/** Same range as the paint bucket's expand */
+export const COLOR_DROP_EXPAND_MAX = 10;
+
 export const COLOR_DROP_SETTINGS_KEY = 'atelier_colordrop_settings';
 export const DEFAULT_COLOR_DROP_SETTINGS: ColorDropSettings = Object.freeze({
-  gapClosing: 4, reference: 'auto', jelly: true, spread: true,
+  gapClosing: 4, expand: 2, reference: 'auto', jelly: true, spread: true,
 }) as ColorDropSettings;
 
 export function normalizeColorDropSettings(raw: unknown): ColorDropSettings {
   const r = (raw && typeof raw === 'object' ? raw : {}) as Partial<Record<keyof ColorDropSettings, unknown>>;
   const gap = Number(r.gapClosing);
+  const expand = Number(r.expand);
   return {
     gapClosing: r.gapClosing !== undefined && Number.isFinite(gap) ? Math.max(0, Math.min(GAP_CLOSING_MAX_PX, Math.round(gap))) : DEFAULT_COLOR_DROP_SETTINGS.gapClosing,
+    expand: r.expand !== undefined && Number.isFinite(expand) ? Math.max(0, Math.min(COLOR_DROP_EXPAND_MAX, Math.round(expand))) : DEFAULT_COLOR_DROP_SETTINGS.expand,
     reference: r.reference === 'all' || r.reference === 'bucket' || r.reference === 'auto' ? r.reference : DEFAULT_COLOR_DROP_SETTINGS.reference,
     jelly: typeof r.jelly === 'boolean' ? r.jelly : DEFAULT_COLOR_DROP_SETTINGS.jelly,
     spread: typeof r.spread === 'boolean' ? r.spread : DEFAULT_COLOR_DROP_SETTINGS.spread,

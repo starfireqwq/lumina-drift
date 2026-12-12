@@ -4,7 +4,7 @@ import { useI18n } from '../../context/I18nContext';
 import { AtelierSwitch } from '../AtelierSwitch';
 import { GAP_CLOSING_MAX_PX } from '../../engine/gapClosingFill';
 import {
-  resetColorDropSettings, updateColorDropSettings, useColorDropSettings, type ColorDropReference,
+  COLOR_DROP_EXPAND_MAX, resetColorDropSettings, updateColorDropSettings, useColorDropSettings, type ColorDropReference,
 } from './colorDropSettings';
 
 /** Settings → Input: ColorDrop gap closing, reference layer and its two animations */
@@ -38,6 +38,16 @@ export const ColorDropSettingsSection: React.FC = () => {
         <input type="range" min={0} max={GAP_CLOSING_MAX_PX} step={1} value={s.gapClosing} data-setting="colordrop-gap"
           onChange={(e) => updateColorDropSettings({ gapClosing: Number(e.target.value) })} className="w-full accent-indigo-500" />
         <span className="text-[11px] text-neutral-400">{c.gapClosingDesc}</span>
+      </label>
+
+      <label className="flex flex-col gap-1">
+        <span className="flex items-center justify-between gap-2">
+          <span className="min-w-0 break-words font-medium text-neutral-100">{c.expand}</span>
+          <span className="shrink-0 tabular-nums text-neutral-300" data-colordrop-expand-value={s.expand}>{s.expand} px</span>
+        </span>
+        <input type="range" min={0} max={COLOR_DROP_EXPAND_MAX} step={1} value={s.expand} data-setting="colordrop-expand"
+          onChange={(e) => updateColorDropSettings({ expand: Number(e.target.value) })} className="w-full accent-indigo-500" />
+        <span className="text-[11px] text-neutral-400">{c.expandDesc}</span>
       </label>
 
       <div className="flex flex-col gap-1">

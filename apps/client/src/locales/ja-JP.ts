@@ -3146,6 +3146,8 @@ export const jaJP: Translations = {
     settingsDesc: 'カラーボールをキャンバスへドラッグして塗りつぶします。',
     gapClosing: '隙間閉じ',
     gapClosingDesc: '閉じていない線画でもはみ出しません。0 でオフ。',
+    expand: '主線の下まで塗る',
+    expandDesc: '線画の下まで数ピクセル広げて塗り、線の際に隙間を残しません。0 でオフ。',
     reference: '参照レイヤー',
     referenceAuto: '自動',
     referenceAll: 'すべてのレイヤー',

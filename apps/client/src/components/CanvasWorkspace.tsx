@@ -2050,13 +2050,14 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   const colorDropFillOptions = (layerId: string) => {
     const s = getColorDropSettings();
     const f = colorDropDepsRef.current.fill;
-    if (s.reference === 'bucket') return { gap: s.gapClosing };
+    if (s.reference === 'bucket') return { gap: s.gapClosing, expand: s.expand };
     // Marked reference layers win; otherwise a layer named like line art, else every visible layer.
     const marked = f.referenceLayerIds.filter((id) => id !== layerId && layersRef.current.some((l) => l.id === id));
-    if (s.reference === 'auto' && marked.length) return { gap: s.gapClosing, reference: { kind: 'reference' as const } };
+    if (s.reference === 'auto' && marked.length) return { gap: s.gapClosing, expand: s.expand, reference: { kind: 'reference' as const } };
     const refId = s.reference === 'auto' ? pickColorDropReference(layersRef.current, null, layerId) : null;
     return {
       gap: s.gapClosing,
+      expand: s.expand,
       reference: refId ? { kind: 'specific' as const, refLayerId: refId } : { kind: 'all' as const },
     };
   };

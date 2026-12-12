@@ -743,6 +743,8 @@ export function useFillTools(ctx: ToolContext) {
     reference?: BucketReferenceOverride;
     /** ColorDrop: close line gaps up to 2 × gap px */
     gap?: number;
+    /** ColorDrop: grow the fill this many px under the line art (instead of the bucket's expand) */
+    expand?: number;
     /** ColorDrop: the fill spreads out from the drop point before it lands */
     spread?: boolean;
     /** Ends the pending ripple when the first spread frame draws or the fill gives up. */
@@ -798,8 +800,9 @@ export function useFillTools(ctx: ToolContext) {
   /** Reference pixels → flood mask around the seed, shared by both exact commit paths. */
   const computeBucketRegion = async (
     source: ReturnType<typeof bucketRegionSource>, tolerance: number, wrap: boolean, W: number, H: number,
-    extra: { gap?: number },
+    extra: { gap?: number; expand?: number },
   ): Promise<BucketRegion | null> => {
+    const expand = extra.expand ?? bucketExpand;
     const { tiled, current, seeds, emptyChecker, read } = source;
     let maskArray: Uint8Array | null = null;
     let tiledMask: Awaited<ReturnType<typeof tiledBucketFill>> = null;
@@ -811,17 +814,17 @@ export function useFillTools(ctx: ToolContext) {
         const readOne = async (rect: Rect) => (await read([rect]))[0];
         // ColorDrop gap closing a tile at a time; falls back to the plain fill (thin strip, seamless tiling)
         const gapFill = extra.gap && extra.gap > 0 && !wrap
-          ? await tiledGapClosedFill(W, H, seeds, tolerance, extra.gap, bucketExpand, readOne, current, { isRectEmpty })
+          ? await tiledGapClosedFill(W, H, seeds, tolerance, extra.gap, expand, readOne, current, { isRectEmpty })
           : null;
         if (!current()) return null;
-        const fill = gapFill ?? await tiledBucketFill(W, H, seeds, tolerance, bucketExpand, wrap, readOne, current, { isRectEmpty });
+        const fill = gapFill ?? await tiledBucketFill(W, H, seeds, tolerance, expand, wrap, readOne, current, { isRectEmpty });
         if (!fill || !current()) return null;
         bounds = fill.bounds;
         if (!fill.coversCanvas) tiledMask = fill;
       } else {
         const [pixels] = await read([{ x: 0, y: 0, w: W, h: H }]);
         if (!current()) return null;
-        const fill = await computeBucketMaskOffload(pixels, W, H, seeds, tolerance, bucketExpand, wrap, {
+        const fill = await computeBucketMaskOffload(pixels, W, H, seeds, tolerance, expand, wrap, {
           transferInput: true,
           gap: extra.gap,
         });
@@ -955,7 +958,7 @@ export function useFillTools(ctx: ToolContext) {
     const erase = !overrides.color && Boolean(brushProps.isEraser);
     const opacity = overrides.opacity ?? brushProps.opacity;
     const tolerance = overrides.tolerance ?? bucketTolerance;
-    const exactThreshold = !bucketExpand && !(overrides.gap && overrides.gap > 0 && !wrap);
+    const exactThreshold = !(overrides.expand ?? bucketExpand) && !(overrides.gap && overrides.gap > 0 && !wrap);
     if (cached && !exactThreshold) {
       cached.retained = false;
       cached = null;
@@ -1015,7 +1018,7 @@ export function useFillTools(ctx: ToolContext) {
         cached.retained = false;
         cached = null;
       }
-      region ??= await computeBucketRegion(source, tolerance, wrap, W, H, { gap: overrides.gap });
+      region ??= await computeBucketRegion(source, tolerance, wrap, W, H, { gap: overrides.gap, expand: overrides.expand });
       if (!region) return null;
       if (bucketFillSlivers && reference !== 'none' && !wrap) {
         region = await absorbRegionSlivers(source, region, { x: clickX, y: clickY }, tolerance, W, H,
