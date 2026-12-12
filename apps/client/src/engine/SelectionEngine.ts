@@ -1023,11 +1023,12 @@ export class SelectionEngine {
             rgba[k + 2] = Math.round((68 * a) / 255);
             rgba[k + 3] = a;
           } else {
-            // Premultiplied tint (0x3b82f6 @ alpha 0.12 => ~31/255)
-            rgba[k] = 7;
-            rgba[k + 1] = 16;
-            rgba[k + 2] = 30;
-            rgba[k + 3] = 31;
+            // Faint premultiplied tint (0x3b82f6 @ alpha 0.06 => 15/255): the colours under the
+            // selection stay readable; the marching ants carry the outline
+            rgba[k] = 3;
+            rgba[k + 1] = 8;
+            rgba[k + 2] = 14;
+            rgba[k + 3] = 15;
           }
         }
       }
