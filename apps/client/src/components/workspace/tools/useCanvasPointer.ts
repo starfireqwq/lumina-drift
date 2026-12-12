@@ -541,6 +541,14 @@ export function useCanvasPointer(ctx: ToolContext, tools: CanvasTools, deps: Poi
         void transform.startTransformMode('mesh', targetLayer);
         return;
       }
+      // The eyedropper samples the canvas as shown, so a folder being active does not matter.
+      if (currentTool === 'eyedropper') {
+        const at = viewportRef.current?.screenToCanvas(e.clientX, e.clientY);
+        if (at) brush.pickColor(at, targetLayer);
+        const back = eyedropperReturnTool ? eyedropperReturnTool() : 'brush';
+        if (back && back !== 'eyedropper') setCurrentTool(back);
+        return;
+      }
       // The magic wand can sample a folder's merged picture (e.g. a lineart folder).
       if (currentTool === 'magic_wand') {
         const at = viewportRef.current?.screenToCanvas(e.clientX, e.clientY);

@@ -563,7 +563,8 @@ export function useBrushTool(ctx: ToolContext) {
   const pickColor = (local: Point, layer: LayerModel) => {
     const { canvas, layerManagerRef } = ctx;
     const lm = layerManagerRef.current;
-    if (!canvas || !lm?.getLayerItem(layer.id)) return;
+    // Folders have no pixels of their own: the pick reads the composite either way
+    if (!canvas || !lm || (layer.layerType !== 'group' && !lm.getLayerItem(layer.id))) return;
     const { sampleRadius, sampleGaussian } = getValuePickerSettings();
     const rect = sampleRect(local.x, local.y, sampleRadius, canvas.width, canvas.height);
     void lm.readCompositeRegionsAsync([{ x: rect.x, y: rect.y, w: rect.w, h: rect.h }], true).then(([px]) => {
