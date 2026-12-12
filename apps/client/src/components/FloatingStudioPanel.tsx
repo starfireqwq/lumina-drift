@@ -598,7 +598,7 @@ export const FloatingStudioPanel: React.FC<FloatingStudioPanelProps> = ({
               <div className="p-2.5 bg-neutral-900/70 rounded-lg border border-amber-800/60 space-y-2.5 animate-in fade-in duration-150">
                 <div className="flex items-center gap-1.5 font-semibold text-amber-400 text-[11px]">
                   <PaintBucket className="w-3.5 h-3.5 text-amber-400" />
-                  <span>{isPaintUnfilled ? t.tools.smartFill : t.tools.fillBucket}</span>
+                  <span>{isPaintUnfilled ? t.tools.fillPaintUnfilled : t.tools.fillBucket}</span>
                 </div>
 
                 {isPaintUnfilled && onSmartFillMode && (

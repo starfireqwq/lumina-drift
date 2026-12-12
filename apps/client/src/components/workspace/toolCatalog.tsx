@@ -137,7 +137,7 @@ export const getLocalizedTool = (id: ToolType, t: Translations): { label: string
     case 'smudge': return { label: t.tools.smudge, hint: t.tools.smudgeHint };
     case 'bucket': return { label: t.tools.bucket, hint: t.tools.bucketHint };
     case 'smart_fill': return { label: t.tools.smartFill, hint: t.tools.smartFillHint };
-    case 'paint_unfilled': return { label: t.tools.paintUnfilled, hint: t.tools.paintUnfilledHint };
+    case 'paint_unfilled': return { label: t.tools.fillPaintUnfilled, hint: t.tools.paintUnfilledHint };
     case 'gradient': return { label: t.tools.gradient, hint: t.tools.gradientHint };
     case 'eyedropper': return { label: t.tools.eyedropper, hint: t.tools.eyedropperHint };
     case 'select_rect': return { label: t.tools.selectRect, hint: t.tools.selectRectHint };
