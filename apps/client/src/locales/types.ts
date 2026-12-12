@@ -1708,6 +1708,10 @@ export interface Translations {
     exportCurrentGroupPack: string;
     exportError: string;
     saveCurrentBrush: string;
+    overwriteWithCurrent: string;
+    overwriteCurrentConfirm: string;
+    saveToPreset: string;
+    savedToPreset: string;
     brushNamePlaceholder: string;
     confirmSave: string;
     allBrushes: string;

@@ -1,4 +1,4 @@
-import React, { useRef, useSyncExternalStore } from 'react';
+import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { MAX_STABILIZER_LEVEL, STABILIZER_LEVEL_STEP, MIN_BRUSH_SPACING } from '@atelier/shared';
 import { Paintbrush, RotateCcw, Upload } from 'lucide-react';
 import { AtelierModal, modalButton } from './AtelierModal';
@@ -27,6 +27,8 @@ interface BrushSettingsModalProps {
   onImportBrushes: () => void;
   renderPreview: () => HTMLCanvasElement | null;
   onClose: () => void;
+  savePresetName?: string | null;
+  onSaveToPreset?: () => Promise<boolean> | boolean;
 }
 
 const Field: React.FC<{ label: string; hint: string; value: number; min: number; max: number; step?: number; format: (v: number) => string; onChange: (v: number) => void }> = ({
@@ -51,10 +53,12 @@ const Field: React.FC<{ label: string; hint: string; value: number; min: number;
 /** 筆刷詳細設定: every setting of one brush tool, with reset to default, tip upload and brush import */
 export const BrushSettingsModal: React.FC<BrushSettingsModalProps> = ({
   tool, brushProps: p, onChange, onReset, onUploadTip, onClearTip, onImportBrushes, renderPreview, onClose,
+  savePresetName, onSaveToPreset,
 }) => {
   const { t } = useI18n();
   const panelWin = usePanelWindow();
   const fileRef = useRef<HTMLInputElement>(null);
+  const [saveStatus, setSaveStatus] = useState<'saving' | 'saved' | 'error' | null>(null);
   const touchSimulatedPressure = useSyncExternalStore(
     subscribeTouchSimulatedPressure,
     getTouchSimulatedPressure,
@@ -65,6 +69,22 @@ export const BrushSettingsModal: React.FC<BrushSettingsModalProps> = ({
   const isEraser = tool === 'eraser';
   const toolName = tool === 'brush' ? t.tools.brush : tool === 'pencil' ? t.tools.pencil : t.tools.eraser;
 
+  useEffect(() => {
+    if (saveStatus !== 'saved') return;
+    const timeout = window.setTimeout(() => setSaveStatus(null), 2500);
+    return () => window.clearTimeout(timeout);
+  }, [saveStatus]);
+
+  const saveToPreset = async () => {
+    if (!onSaveToPreset || saveStatus === 'saving') return;
+    setSaveStatus('saving');
+    try {
+      setSaveStatus(await onSaveToPreset() ? 'saved' : 'error');
+    } catch {
+      setSaveStatus('error');
+    }
+  };
+
   return (
     <AtelierModal
       title={`${t.studio.brushDetailSettings}：${toolName}`}
@@ -74,12 +94,18 @@ export const BrushSettingsModal: React.FC<BrushSettingsModalProps> = ({
       onClose={onClose}
       footer={
         <>
+          {saveStatus === 'error' && <p role="alert" className="basis-full text-right text-xs text-red-300">{t.brushPreset.storageError}</p>}
           <button type="button" className={`${modalButton.secondary} mr-auto flex items-center gap-1`} onClick={async () => {
             if (await atelierConfirm(`${t.studio.restoreDefaultsConfirm} (${toolName})`, { tone: 'danger', targetWindow: panelWin })) onReset();
           }}>
             <RotateCcw className="h-3.5 w-3.5" />{t.studio.restoreBrushDefaults}
           </button>
           {!isEraser && <button type="button" className={modalButton.secondary} onClick={onImportBrushes}>{t.studio.importBrushFile}</button>}
+          {savePresetName && onSaveToPreset && (
+            <button type="button" className={modalButton.secondary} disabled={saveStatus === 'saving'} onClick={saveToPreset}>
+              <span aria-live="polite">{saveStatus === 'saved' ? t.brushPreset.savedToPreset : t.brushPreset.saveToPreset.replace('{name}', () => savePresetName)}</span>
+            </button>
+          )}
           <button type="button" className={modalButton.primary} onClick={onClose}>{t.common.done}</button>
         </>
       }

@@ -4,11 +4,13 @@ import { Download, FolderPlus, MoreHorizontal, Package, Plus, Search, Upload, X 
 import { BrushPackageManager, type AtelierBrushPreset } from '@atelier/shared';
 import { computeBrushPreviewDabs, DEFAULT_BRUSH_PROPERTIES, type BrushPreviewDab } from '../engine/brushPreviewProfile';
 import type { BrushProperties } from '../engine/BrushRenderer';
+import { clearBrushPresetAdjustments } from '../engine/brushToolSettings';
 import { useI18n } from '../context/I18nContext';
 import { brushGroup, getBrushLibrary, newBrushId, subscribeBrushLibrary, updateBrushLibrary } from '../services/brushLibrary';
 import { brushDisplayName, brushGroupLabel } from '../services/brushDisplayNames';
 import { resolveTheme } from '../theme/themes';
 import { getUiScale } from '../theme/uiScale';
+import { brushPresetFromProps } from '../utils/brushPresetSnapshot';
 import { atelierConfirm } from './atelierDialogStore';
 import { usePanelWindow } from './workspace/panelPopout';
 
@@ -109,8 +111,10 @@ function downloadBlob(content: BlobPart, mimeType: string, name: string) {
   const link = document.createElement('a');
   link.href = url;
   link.download = name;
+  document.body.appendChild(link);
   link.click();
-  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  link.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 30_000);
 }
 
 const estimateMenuHeight = (itemCount: number) => (itemCount * 32 + 12) * getUiScale();
@@ -128,6 +132,7 @@ export function BrushToolset({ currentBrushProps, selectedId, onApplyPreset }: B
   const [name, setName] = useState('');
   const [menu, setMenu] = useState<Menu | null>(null);
   const [error, setError] = useState('');
+  const [presetSaved, setPresetSaved] = useState(false);
   const [importing, setImporting] = useState(false);
   const [exporting, setExporting] = useState(false);
   const input = useRef<HTMLInputElement>(null);
@@ -156,6 +161,12 @@ export function BrushToolset({ currentBrushProps, selectedId, onApplyPreset }: B
   useEffect(() => {
     if (edit) editInput.current?.focus();
   }, [edit]);
+
+  useEffect(() => {
+    if (!presetSaved) return;
+    const timeout = window.setTimeout(() => setPresetSaved(false), 2500);
+    return () => window.clearTimeout(timeout);
+  }, [presetSaved]);
 
   useEffect(() => {
     if (!menu) return;
@@ -221,23 +232,9 @@ export function BrushToolset({ currentBrushProps, selectedId, onApplyPreset }: B
       }))) return;
     } else {
       const category = displayGroup ?? '自訂筆刷';
-      const {
-        color, customBrushUrl, customTextureUrl, dualTipUrl, secondaryColor: _secondary,
-        pressureCurve, tipUrls, colorDynamics, ...settings
-      } = currentBrushProps;
-      const brush: AtelierBrushPreset = {
-        id: newBrushId(), name: trimmed, category, version: '2.0',
-        properties: {
-          ...settings, color, pressureCurve, customTextureUrl, dualTipUrl,
-          tipUrls: tipUrls ? [...tipUrls] : undefined,
-          colorDynamics: colorDynamics ? { ...colorDynamics } : undefined,
-        },
-        tipDataUrl: customBrushUrl,
-        tipUrls: tipUrls ? [...tipUrls] : undefined,
-        textureDataUrl: customTextureUrl ?? null,
-        dualTipDataUrl: dualTipUrl ?? null,
-        createdAt: Date.now(),
-      };
+      const brush = brushPresetFromProps(currentBrushProps, {
+        id: newBrushId(), name: trimmed, category, createdAt: Date.now(),
+      });
       if (!await mutate((state) => ({
         brushes: [...state.brushes, brush],
         groups: state.groups.includes(category) ? state.groups : [...state.groups, category],
@@ -308,8 +305,27 @@ export function BrushToolset({ currentBrushProps, selectedId, onApplyPreset }: B
     })) && activeGroup === target) selectGroup(null);
   };
 
+  const overwriteBrush = async (target: AtelierBrushPreset) => {
+    const message = labels.overwriteCurrentConfirm.replace('{name}', () => title(target));
+    if (!await atelierConfirm(message, { tone: 'danger', targetWindow: panelWin })) return;
+    setPresetSaved(false);
+    const saved = await mutate((state) => {
+      const current = state.brushes.find((brush) => brush.id === target.id);
+      if (!current) throw new Error('Brush preset no longer exists');
+      const snapshot = brushPresetFromProps(currentBrushProps, current);
+      return { ...state, brushes: state.brushes.map((brush) => brush.id === snapshot.id ? snapshot : brush) };
+    });
+    if (saved) {
+      clearBrushPresetAdjustments(target.id);
+      setPresetSaved(true);
+    }
+  };
+
   const menuItems: Array<[string, () => void]> = [];
   if (menu?.kind === 'brush') {
+    if (menu.brush.id === selectedId) {
+      menuItems.push([labels.overwriteWithCurrent, () => void overwriteBrush(menu.brush)]);
+    }
     menuItems.push(
       [labels.renameBrush, () => beginEdit({ kind: 'rename', brush: menu.brush })],
       [labels.copyBrush, () => void copyBrush(menu.brush, brushGroup(menu.brush), true)],
@@ -440,6 +456,7 @@ export function BrushToolset({ currentBrushProps, selectedId, onApplyPreset }: B
         </div>
       </form>}
       {error && <p role="alert" className="shrink-0 px-2 py-1 text-red-300">{error}</p>}
+      {presetSaved && <p role="status" className="shrink-0 px-2 py-1 text-neutral-200">{labels.savedToPreset}</p>}
       <div className="flex shrink-0 items-center gap-1 border-t border-neutral-700/80 px-1 py-0.5">
         <button type="button" className="atelier-icon-btn h-7 w-7" aria-label={labels.saveCurrentBrush}
           title={labels.saveCurrentBrush} onClick={() => beginEdit({ kind: 'save' })}><Plus size={16} /></button>

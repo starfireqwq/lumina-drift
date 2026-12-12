@@ -3858,6 +3858,57 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     setSelectedBrushId(preset.id);
   };
 
+  const [savePreset, setSavePreset] = useState<{ id: string; name: string } | null>(null);
+  useEffect(() => {
+    if (!isBrushSettingsOpen || !selectedBrushId) {
+      setSavePreset(null);
+      return;
+    }
+    let active = true;
+    let unsubscribe: (() => void) | undefined;
+    void Promise.all([import('../services/brushLibrary'), import('../services/brushDisplayNames')]).then(([
+      { getBrushLibrary, subscribeBrushLibrary }, { brushDisplayName },
+    ]) => {
+      if (!active) return;
+      const updateName = () => {
+        const brush = getBrushLibrary().brushes.find((item) => item.id === selectedBrushId);
+        setSavePreset((previous) => {
+          if (!brush) return null;
+          const name = brushDisplayName(brush, t);
+          if (previous?.id === brush.id && previous.name === name) return previous;
+          return { id: brush.id, name };
+        });
+      };
+      unsubscribe = subscribeBrushLibrary(updateName);
+      updateName();
+    }, () => { if (active) setSavePreset(null); });
+    return () => {
+      active = false;
+      unsubscribe?.();
+    };
+  }, [isBrushSettingsOpen, selectedBrushId, t]);
+
+  const handleSaveBrushToPreset = async () => {
+    if (!selectedBrushId) return false;
+    try {
+      const [{ getBrushLibrary, updateBrushLibrary }, { brushPresetFromProps }] = await Promise.all([
+        import('../services/brushLibrary'),
+        import('../utils/brushPresetSnapshot'),
+      ]);
+      if (!getBrushLibrary().brushes.some((brush) => brush.id === selectedBrushId)) return false;
+      await updateBrushLibrary((library) => {
+        const current = library.brushes.find((brush) => brush.id === selectedBrushId);
+        if (!current) throw new Error('Brush preset no longer exists');
+        const snapshot = brushPresetFromProps(brushProps, current);
+        return { ...library, brushes: library.brushes.map((brush) => brush.id === snapshot.id ? snapshot : brush) };
+      });
+      clearBrushPresetAdjustments(selectedBrushId);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
   // Screentone Permanent Baking
   const handleBakeScreentone = (
     layerId: string,
@@ -9739,6 +9790,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
           {isBrushSettingsOpen && isBrushTool(currentTool) && (
             <Suspense fallback={null}>
               <BrushSettingsModal
+                key={selectedBrushId}
                 tool={currentTool}
                 brushProps={brushProps}
                 onChange={handleBrushPropsChange}
@@ -9748,6 +9800,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                 onImportBrushes={() => { setIsBrushSettingsOpen(false); openBrushToolset(); }}
                 renderPreview={() => brushRendererRef.current?.renderPreview() ?? null}
                 onClose={() => setIsBrushSettingsOpen(false)}
+                savePresetName={savePreset && savePreset.id === selectedBrushId ? savePreset.name : null}
+                onSaveToPreset={handleSaveBrushToPreset}
               />
             </Suspense>
           )}
