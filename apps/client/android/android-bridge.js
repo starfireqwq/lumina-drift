@@ -269,13 +269,16 @@
     event.preventDefault();
     void saveDownload(anchor.href, anchor.download);
   }, true);
-  const nativeAnchorClick = HTMLAnchorElement.prototype.click;
-  HTMLAnchorElement.prototype.click = function () {
-    if (!this.isConnected && this.hasAttribute('download') && isDownloadUrl(this.href)) {
-      // Start fetching before the caller can revoke the object URL.
-      void saveDownload(this.href, this.download);
-      return;
-    }
-    nativeAnchorClick.call(this);
-  };
+  const Anchor = typeof HTMLAnchorElement === 'function' ? HTMLAnchorElement : null;
+  if (Anchor) {
+    const nativeAnchorClick = Anchor.prototype.click;
+    Anchor.prototype.click = function () {
+      if (!this.isConnected && this.hasAttribute('download') && isDownloadUrl(this.href)) {
+        // Start fetching before the caller can revoke the object URL.
+        void saveDownload(this.href, this.download);
+        return;
+      }
+      nativeAnchorClick.call(this);
+    };
+  }
 })();
