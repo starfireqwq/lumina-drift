@@ -28,6 +28,8 @@
 - Ctrl+U 直接開啟色彩調整。
 - 大畫布上也能變形整個資料夾；在圖層面板多選幾個圖層，可以一起變形（也可以只變形選區內的部分）。
 - 「載入筆尖圖片」只會出現在筆刷、鉛筆和橡皮擦，其他工具不再顯示。
+- 「筆刷詳細設定」可以把調好的參數和筆尖圖片「存回」目前的筆刷，筆刷的「⋯」選單也能「以目前設定覆寫此筆刷」，重新選這支筆刷時設定不會跑掉。
+- 手機：匯入筆刷時可以選到 .abr、.brushset 等檔案；匯出筆刷、工作區預設和色票時會正常跳出另存視窗。
 
 ---
 
@@ -55,6 +57,8 @@
 - Ctrl+U 直接打开色彩调整。
 - 大画布上也能变换整个文件夹；在图层面板多选几个图层，可以一起变换（也可以只变换选区内的部分）。
 - “载入笔尖图片”只会出现在笔刷、铅笔和橡皮擦，其他工具不再显示。
+- “笔刷详细设置”可以把调好的参数和笔尖图片“存回”当前笔刷，笔刷的“⋯”菜单也能“用当前设置覆盖此画笔”，重新选这支笔刷时设置不会丢失。
+- 手机：导入笔刷时可以选到 .abr、.brushset 等文件；导出笔刷、工作区预设和色板时会正常弹出另存窗口。
 
 ---
 
@@ -82,6 +86,8 @@
 - Ctrl+U opens Color Adjust.
 - Whole folders can be transformed on large canvases too, and layers picked together in the Layers panel transform as one (inside a selection as well).
 - "Load brush tip image" now only appears for the brush, pencil and eraser.
+- Brush Detail Settings can save your tuned settings and tip image back to the current brush, and the brush's "⋯" menu can overwrite it with the current settings, so picking the brush again keeps them.
+- Phone: brush import can pick .abr, .brushset and similar files, and exporting brushes, workspace presets and swatches opens the save dialog.
 
 ---
 
@@ -109,3 +115,5 @@
 - Ctrl+U で色調整を開きます。
 - 大きなキャンバスでもフォルダーごと変形できます。レイヤーパネルで複数選んだレイヤーもまとめて変形できます（選択範囲内だけでも可）。
 - 「ブラシ先端画像を読み込む」はブラシ・鉛筆・消しゴムだけに表示されます。
+- 「ブラシ詳細設定」で調整した設定と先端画像を今のブラシに保存できます。ブラシの「⋯」メニューからも現在の設定で上書きでき、ブラシを選び直しても設定が戻りません。
+- スマートフォン：ブラシの読み込みで .abr や .brushset などを選べます。ブラシ・ワークスペースプリセット・カラーセットの書き出しで保存画面が開きます。
