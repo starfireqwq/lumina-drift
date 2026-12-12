@@ -29,6 +29,7 @@
 ### 修正
 
 - 圖層組設為色彩增值時，裡面設為色彩增值的圖層不再變成黑色。
+- 放大畫面時，色彩增值等混合模式的圖層組不再偏紅或錯位。
 - 選到圖層組時也能用滴管取色。
 - 選取區（例如魔術棒）的藍灰色覆蓋調淡，底下的顏色更容易看清楚。
 - 選擇間隙補塗時，填色面板標題會顯示「間隙補塗」。
@@ -66,6 +67,7 @@
 ### 修正
 
 - 图层组设为正片叠底时，里面设为正片叠底的图层不再变成黑色。
+- 放大画面时，正片叠底等混合模式的图层组不再偏红或错位。
 - 选中图层组时也能用吸管取色。
 - 选区（例如魔棒）的蓝灰色覆盖调淡，下面的颜色更容易看清。
 - 选择间隙补涂时，填充面板标题会显示「间隙补涂」。
@@ -103,6 +105,7 @@
 ### Fixes
 
 - Multiply layers inside a folder set to Multiply no longer turn black.
+- When zoomed in, folders with a blend mode such as Multiply no longer turn reddish or appear shifted.
 - The eyedropper picks colors while a folder is selected.
 - The blue-gray tint over a selection (for example the magic wand) is lighter, so the colors under it are easier to see.
 - With Gap Fill selected, the fill panel title now reads "Gap Fill".
@@ -140,6 +143,7 @@
 ### 修正
 
 - 乗算に設定したフォルダー内で、乗算に設定したレイヤーが黒くならなくなりました。
+- 拡大表示したとき、乗算などの合成モードのフォルダーが赤っぽくなったり、ずれて見えたりしなくなりました。
 - フォルダーを選択しているときもスポイトで色を拾えます。
 - 選択範囲（自動選択など）の青灰色のオーバーレイを薄くし、下の色が見やすくなりました。
 - 「塗り残し補正」を選ぶと、塗りつぶしパネルのタイトルに「塗り残し補正」と表示されます。
