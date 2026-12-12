@@ -18,6 +18,7 @@ import {
 import { startPluginToolSessionInWorkerLazy } from '../plugins/lazyPluginToolSession';
 import { Application, Container, type Filter, Graphics, MaskFilter, Rectangle, RenderTexture, Sprite, Texture } from 'pixi.js';
 import { computeSafeDisplayResolution, computeSafeTextureScale, detectConstrainedDevice, queryMaxTextureSize } from '../engine/gpuProfile';
+import { installBackTextureCopyFix } from '../engine/pixiBackTextureFix';
 
 function getTargetDisplayResolution(canvasWidth = 0, canvasHeight = 0): number {
   return computeSafeDisplayResolution(canvasWidth, canvasHeight, globalThis.devicePixelRatio, detectConstrainedDevice());
@@ -2718,6 +2719,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       }
 
       const renderer = app.renderer;
+      installBackTextureCopyFix(renderer);
       const render = renderer.render;
       renderer.render = (target, options?: Parameters<typeof render>[1]) => {
         if (!renderBlocked()) Reflect.apply(render, renderer, options ? [target, options] : [target]);
