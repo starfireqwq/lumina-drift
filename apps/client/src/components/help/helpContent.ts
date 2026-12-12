@@ -488,7 +488,7 @@ export const HELP_TOPICS: HelpTopic[] = [
   },
   {
     id: 'transform', category: 'select', title: '自由變形',
-    summary: '有選區時變形選區，否則變形整個圖層有內容的範圍。拖曳框線縮放、上方圓點旋轉。',
+    summary: '有選區時變形選區，否則變形整個圖層有內容的範圍。拖曳框線縮放；拖上方圓點或框外一圈即可旋轉，動作列的「框外旋轉」可關閉。',
     keys: [
       { action: 'tool_transform', label: '自由變形' },
       { fixed: 'Shift', label: '等比' },

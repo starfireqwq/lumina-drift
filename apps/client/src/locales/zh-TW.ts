@@ -564,6 +564,8 @@ export const zhTW: Translations = {
     centerTitle: '以中心點縮放',
     snap: '對齊',
     snapTitle: '拖曳時吸附畫布中心、三分線與其他圖層（按住 Ctrl 暫時不吸附）',
+    rotateOutside: '框外旋轉',
+    rotateOutsideTitle: '在變形框外拖曳即可旋轉',
     numeric: '精準數值',
     angle: '角度',
     flipH: '水平翻轉',

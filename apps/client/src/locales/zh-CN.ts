@@ -564,6 +564,8 @@ export const zhCN: Translations = {
     centerTitle: '以中心点缩放',
     snap: '对齐',
     snapTitle: '拖拽时吸附画布中心、三分线与其他图层（按住 Ctrl 暂时不吸附）',
+    rotateOutside: '框外旋转',
+    rotateOutsideTitle: '在变形框外拖拽即可旋转',
     numeric: '精准数值',
     angle: '角度',
     flipH: '水平翻转',

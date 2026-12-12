@@ -564,6 +564,8 @@ export const enUS: Translations = {
     centerTitle: 'Scale from the center',
     snap: 'Snap',
     snapTitle: 'Snap to the canvas center, thirds and other layers while dragging (hold Ctrl to move freely)',
+    rotateOutside: 'Outer rotate',
+    rotateOutsideTitle: 'Drag outside the box to rotate',
     numeric: 'Exact values',
     angle: 'Angle',
     flipH: 'Flip horizontal',

@@ -549,6 +549,8 @@ export interface Translations {
     centerTitle: string;
     snap: string;
     snapTitle: string;
+    rotateOutside: string;
+    rotateOutsideTitle: string;
     numeric: string;
     angle: string;
     flipH: string;

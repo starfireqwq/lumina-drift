@@ -15,6 +15,13 @@ import { projectTransformBox, getBoxPivotCanvasPoint, type TransformBox } from '
 import { applyBoxNumber, boxToNumbers, buildSnapLines, flipBox, snapBoxMove, type BoxNumbers, type SnapLine, type SnapRect } from '../utils/transformSnap';
 
 const SNAP_KEY = 'atelier_transform_snap';
+const ROTATE_OUTSIDE_KEY = 'atelier_transform_rotate_outside';
+const readRotateOutsidePref = () => {
+  try { return localStorage.getItem(ROTATE_OUTSIDE_KEY) !== '0'; } catch { return true; }
+};
+/** How far outside the box a drag rotates (screen px) */
+const ROTATE_BAND = 44;
+const ROTATE_CURSOR = "url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M21 12a9 9 0 1 1-3-6.7L21 8'/%3E%3Cpath d='M21 3v5h-5'/%3E%3C/svg%3E\") 12 12, alias";
 const readSnapPref = () => {
   try { return localStorage.getItem(SNAP_KEY) !== '0'; } catch { return true; }
 };
@@ -101,6 +108,12 @@ export const TransformOverlay: React.FC<TransformOverlayProps> = ({
     () => (canvasWidth && canvasHeight ? buildSnapLines(canvasWidth, canvasHeight, snapRects ?? []) : null),
     [canvasWidth, canvasHeight, snapRects],
   );
+  const [rotateOutside, setRotateOutside] = useState(readRotateOutsidePref);
+  const toggleRotateOutside = () => {
+    const next = !rotateOutside;
+    setRotateOutside(next);
+    try { localStorage.setItem(ROTATE_OUTSIDE_KEY, next ? '1' : '0'); } catch { /* private mode */ }
+  };
   const toggleSnap = () => {
     const next = !snapOn;
     setSnapOn(next);
@@ -365,6 +378,17 @@ export const TransformOverlay: React.FC<TransformOverlayProps> = ({
             className="w-full h-full object-fill pointer-events-none select-none"
           />
         )}
+        {/* Dragging just outside the box rotates it (no need to grab the rotation knob) */}
+        {rotateOutside && ([
+          { top: -ROTATE_BAND, left: -ROTATE_BAND, right: -ROTATE_BAND, height: ROTATE_BAND },
+          { bottom: -ROTATE_BAND, left: -ROTATE_BAND, right: -ROTATE_BAND, height: ROTATE_BAND },
+          { top: 0, bottom: 0, left: -ROTATE_BAND, width: ROTATE_BAND },
+          { top: 0, bottom: 0, right: -ROTATE_BAND, width: ROTATE_BAND },
+        ] as React.CSSProperties[]).map((style, i) => (
+          <div key={i} data-transform-rotate-band aria-hidden="true" className="absolute"
+            style={{ ...style, cursor: ROTATE_CURSOR }}
+            onPointerDown={(e) => handlePointerDown('rotate', e)} />
+        ))}
         {/* Rotation Handle (Stems out from top) */}
         <div className="pointer-events-none absolute -top-6 left-1/2 -translate-x-1/2 w-0.5 h-6 bg-indigo-400" />
         <div
@@ -416,6 +440,7 @@ export const TransformOverlay: React.FC<TransformOverlayProps> = ({
         <BarToggle on={centerScale} onClick={() => setCenterScale(!centerScale)} keyHint="Alt"
           icon={<Crosshair />} label={tp.center} title={tp.centerTitle} />
         <BarToggle on={snapOn} onClick={toggleSnap} icon={<Magnet />} label={tp.snap} title={tp.snapTitle} />
+        <BarToggle on={rotateOutside} onClick={toggleRotateOutside} icon={<RotateCw />} label={tp.rotateOutside} title={tp.rotateOutsideTitle} />
       </CanvasActionBar>
 
       {/* 精準數值列: X / Y / W / H (W·H follow each other with 等比), angle, flips */}

@@ -564,6 +564,8 @@ export const jaJP: Translations = {
     centerTitle: '中心から拡大縮小',
     snap: 'スナップ',
     snapTitle: 'ドラッグ中にキャンバス中央・三分割線・他レイヤーへ吸着（Ctrl で一時解除）',
+    rotateOutside: '枠外回転',
+    rotateOutsideTitle: '枠の外側をドラッグして回転',
     numeric: '数値入力',
     angle: '角度',
     flipH: '左右反転',
