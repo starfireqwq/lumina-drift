@@ -1,4 +1,5 @@
 import { ColorDropSettingsSection } from './workspace/ColorDropSettingsSection';
+import { ColorWheelSettingsSection } from './workspace/ColorWheelSettingsSection';
 import { SimulatedPressureSettingsSection } from './workspace/SimulatedPressureSettingsSection';
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
@@ -1630,6 +1631,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     {settings.wheelRotationReset}
                   </button>
                 </div>
+              </div>
+
+              <div data-settings-section="color-wheel">
+                <ColorWheelSettingsSection />
               </div>
 
               <div data-settings-section="colordrop">

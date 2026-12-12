@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { gamutMaxSaturation, gamutSaturationRanges, snapHsvToGamut, useGamutMask } from '../engine/color/gamutMask';
 import { GamutMaskControls } from './GamutMaskControls';
+import { hueToScreenAngle, screenAngleToHue, useColorWheelLayout } from '../engine/color/colorWheelLayout';
 
 /** Saturation spans NOT allowed for a hue: the gaps between the mask's ranges inside 0..1 */
 function gamutGaps(ranges: Array<[number, number]>): Array<[number, number]> {
@@ -160,6 +161,10 @@ export const ColorWheelStudio: React.FC<ColorWheelStudioProps> = React.memo(({
   const gamut = useGamutMask();
   const gamutRef = useRef(gamut);
   gamutRef.current = gamut;
+  // 詳細色環設定: where red starts on the ring (screen angle = hue + offset)
+  const hueOffset = useColorWheelLayout().hueOffset;
+  const hueOffsetRef = useRef(hueOffset);
+  hueOffsetRef.current = hueOffset;
   const isDraggingWheel = useRef(false);
   const isDraggingSquare = useRef(false);
 
@@ -279,13 +284,14 @@ export const ColorWheelStudio: React.FC<ColorWheelStudioProps> = React.memo(({
     ctx.setTransform(drawScale, 0, 0, drawScale, 0, 0);
     ctx.clearRect(0, 0, WHEEL_SIZE, WHEEL_SIZE);
 
-    // 1. Draw outer hue ring with high sub-degree resolution
+    // 1. Draw outer hue ring with high sub-degree resolution, turned by the 色環 start angle
+    const offsetRad = (hueOffset * Math.PI) / 180;
     for (let angle = 0; angle < 360; angle += 0.5) {
       const startAngle = ((angle - 0.75) * Math.PI) / 180;
       const endAngle = ((angle + 0.75) * Math.PI) / 180;
       ctx.beginPath();
-      ctx.arc(CENTER, CENTER, OUTER_R, startAngle, endAngle);
-      ctx.arc(CENTER, CENTER, INNER_R, endAngle, startAngle, true);
+      ctx.arc(CENTER, CENTER, OUTER_R, startAngle + offsetRad, endAngle + offsetRad);
+      ctx.arc(CENTER, CENTER, INNER_R, endAngle + offsetRad, startAngle + offsetRad, true);
       ctx.fillStyle = `hsl(${angle}, 100%, 50%)`;
       ctx.fill();
     }
@@ -296,8 +302,8 @@ export const ColorWheelStudio: React.FC<ColorWheelStudioProps> = React.memo(({
         const dim = 0.72 * (1 - gamutMaxSaturation(angle + 1, gamut));
         if (dim < 0.01) continue;
         ctx.beginPath();
-        ctx.arc(CENTER, CENTER, OUTER_R + 0.5, ((angle - 0.2) * Math.PI) / 180, ((angle + 2.2) * Math.PI) / 180);
-        ctx.arc(CENTER, CENTER, INNER_R - 0.5, ((angle + 2.2) * Math.PI) / 180, ((angle - 0.2) * Math.PI) / 180, true);
+        ctx.arc(CENTER, CENTER, OUTER_R + 0.5, ((angle - 0.2) * Math.PI) / 180 + offsetRad, ((angle + 2.2) * Math.PI) / 180 + offsetRad);
+        ctx.arc(CENTER, CENTER, INNER_R - 0.5, ((angle + 2.2) * Math.PI) / 180 + offsetRad, ((angle - 0.2) * Math.PI) / 180 + offsetRad, true);
         ctx.fillStyle = `rgba(0,0,0,${dim.toFixed(3)})`;
         ctx.fill();
       }
@@ -305,7 +311,7 @@ export const ColorWheelStudio: React.FC<ColorWheelStudioProps> = React.memo(({
 
     // Indicator for current Hue on outer ring
     const curHue = hsv[0];
-    const hueRad = (curHue * Math.PI) / 180;
+    const hueRad = (hueToScreenAngle(curHue, hueOffset) * Math.PI) / 180;
     const midR = (OUTER_R + INNER_R) / 2;
     const hx = CENTER + Math.cos(hueRad) * midR;
     const hy = CENTER + Math.sin(hueRad) * midR;
@@ -320,7 +326,8 @@ export const ColorWheelStudio: React.FC<ColorWheelStudioProps> = React.memo(({
 
     // 2. Draw inner SV square or HLS triangle
     if (wheelMode === 'hls-triangle') {
-      const tri = getTriangleVertices(CENTER, CENTER, INNER_R - 4, curHue);
+      // The triangle's colour corner points at the hue on the (turned) ring
+      const tri = getTriangleVertices(CENTER, CENTER, INNER_R - 4, hueToScreenAngle(curHue, hueOffset));
       const minX = Math.min(tri.c[0], tri.w[0], tri.k[0]);
       const maxX = Math.max(tri.c[0], tri.w[0], tri.k[0]);
       const minY = Math.min(tri.c[1], tri.w[1], tri.k[1]);
@@ -456,7 +463,7 @@ export const ColorWheelStudio: React.FC<ColorWheelStudioProps> = React.memo(({
       ctx.strokeStyle = '#000000';
       ctx.stroke();
     }
-  }, [hsv, wheelMode, isOpen, showWheel, uiScale, WHEEL_SIZE, gamut]);
+  }, [hsv, wheelMode, isOpen, showWheel, uiScale, WHEEL_SIZE, gamut, hueOffset]);
 
   // Pointer interactions on Canvas with accurate CSS-to-Canvas coordinate projection
   const handleCanvasPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
@@ -535,8 +542,7 @@ export const ColorWheelStudio: React.FC<ColorWheelStudioProps> = React.memo(({
   const updateHueFromCoords = (x: number, y: number) => {
     const dx = x - CENTER;
     const dy = y - CENTER;
-    let angle = Math.round((Math.atan2(dy, dx) * 180) / Math.PI);
-    if (angle < 0) angle += 360;
+    const angle = Math.round(screenAngleToHue((Math.atan2(dy, dx) * 180) / Math.PI, hueOffsetRef.current)) % 360;
 
     const cur = hsvRef.current;
     const newHsv = snapHsvToGamut([angle, cur[1], cur[2]], gamutRef.current);
@@ -553,7 +559,7 @@ export const ColorWheelStudio: React.FC<ColorWheelStudioProps> = React.memo(({
     const cur = hsvRef.current;
     let newHsv: [number, number, number];
     if (wheelMode === 'hls-triangle') {
-      const tri = getTriangleVertices(CENTER, CENTER, INNER_R - 4, cur[0]);
+      const tri = getTriangleVertices(CENTER, CENTER, INNER_R - 4, hueToScreenAngle(cur[0], hueOffsetRef.current));
       const [wc, ww] = clampPointToTriangleBarycentric(x, y, tri);
       newHsv = barycentricToHsv(cur[0], wc, ww, cur[1]);
     } else {

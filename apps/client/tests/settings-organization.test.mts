@@ -16,7 +16,7 @@ import { zhTW } from '../src/locales/zh-TW.ts';
 const expectedSections = {
   general: ['ui-scale', 'theme', 'motion', 'language'],
   workspace: ['panels', 'canvas-cursor', 'desktop-popup-palette'],
-  drawing: ['quickshape', 'wheel-rotation', 'colordrop'],
+  drawing: ['quickshape', 'wheel-rotation', 'color-wheel', 'colordrop'],
   pressure: ['tablet-input', 'simulated-pressure', 'pressure-test'],
   touch: ['touch-gestures'],
   shortcuts: ['shortcuts', 'tourbox'],

@@ -7,6 +7,7 @@ import { getBrushLibrary, subscribeBrushLibrary } from '../services/brushLibrary
 import { brushDisplayName } from '../services/brushDisplayNames';
 import { recordUsedColor, useColorHistoryState } from '../services/colorHistoryStore';
 import { hexToRgb, hsvToRgb, rgbToHex, rgbToHsv } from '../utils/colorWheelMath';
+import { hueToScreenAngle, screenAngleToHue, useColorWheelLayout } from '../engine/color/colorWheelLayout';
 import { computePopupPalettePosition, computeRadialSlotPositions, hitTestPopupRing } from '../utils/popupPaletteMath';
 import { findSubTool, findSubToolForTool, getLocalizedSubTool, type SubToolId } from './workspace/toolCatalog';
 
@@ -53,9 +54,9 @@ type OpenPaletteProps = DesktopPopupPaletteProps & { closing: boolean };
 type Hsv = [number, number, number];
 type WheelPick = { hsv: Hsv; hex: string };
 
-function drawWheel(ctx: CanvasRenderingContext2D, [hue, saturation, value]: Hsv) {
+function drawWheel(ctx: CanvasRenderingContext2D, [hue, saturation, value]: Hsv, hueOffset: number) {
   ctx.clearRect(0, 0, WHEEL_SIZE, WHEEL_SIZE);
-  const ring = ctx.createConicGradient(0, WHEEL_CENTER, WHEEL_CENTER);
+  const ring = ctx.createConicGradient(hueOffset * Math.PI / 180, WHEEL_CENTER, WHEEL_CENTER);
   for (let angle = 0; angle <= 360; angle += 60) {
     ring.addColorStop(angle / 360, rgbToHex(...hsvToRgb(angle, 1, 1)));
   }
@@ -77,7 +78,7 @@ function drawWheel(ctx: CanvasRenderingContext2D, [hue, saturation, value]: Hsv)
   ctx.fillStyle = valueFill;
   ctx.fillRect(SV_START, SV_START, SV_SIZE, SV_SIZE);
 
-  const radians = hue * Math.PI / 180;
+  const radians = hueToScreenAngle(hue, hueOffset) * Math.PI / 180;
   const markers = [
     [WHEEL_CENTER + HUE_RADIUS * Math.cos(radians), WHEEL_CENTER + HUE_RADIUS * Math.sin(radians)],
     [SV_START + saturation * SV_SIZE, SV_START + (1 - value) * SV_SIZE],
@@ -115,14 +116,15 @@ function PopupColorWheel({ color, label, dpr, onSelect }: {
   const hex = rgbToHex(...rgb);
   const [hue, saturation, value] = lastPick?.hex === hex ? lastPick.hsv : rgbToHsv(...rgb);
   const bufferSize = Math.round(WHEEL_SIZE * dpr);
+  const { hueOffset } = useColorWheelLayout();
 
   useLayoutEffect(() => {
     const ctx = canvasRef.current?.getContext('2d');
     if (!ctx) return;
     const scale = bufferSize / WHEEL_SIZE;
     ctx.setTransform(scale, 0, 0, scale, 0, 0);
-    drawWheel(ctx, [hue, saturation, value]);
-  }, [bufferSize, hue, saturation, value]);
+    drawWheel(ctx, [hue, saturation, value], hueOffset);
+  }, [bufferSize, hue, saturation, value, hueOffset]);
 
   const updatePick = (x: number, y: number) => {
     const drag = dragRef.current;
@@ -130,7 +132,7 @@ function PopupColorWheel({ color, label, dpr, onSelect }: {
     const [h, s, v] = drag.pick.hsv;
     const clamp = (n: number) => Math.max(0, Math.min(1, n));
     const hsv: Hsv = drag.mode === 'hue'
-      ? [(Math.atan2(y - WHEEL_CENTER, x - WHEEL_CENTER) * 180 / Math.PI + 360) % 360, s, v]
+      ? [screenAngleToHue(Math.atan2(y - WHEEL_CENTER, x - WHEEL_CENTER) * 180 / Math.PI, hueOffset), s, v]
       : [h, clamp((x - SV_START) / SV_SIZE), 1 - clamp((y - SV_START) / SV_SIZE)];
     const nextHex = rgbToHex(...hsvToRgb(...hsv));
     const changed = nextHex !== drag.pick.hex;

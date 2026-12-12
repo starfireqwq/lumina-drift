@@ -10,6 +10,7 @@ import {
   useGamutMask,
   type GamutMaskPreset,
 } from '../engine/color/gamutMask';
+import { useColorWheelLayout } from '../engine/color/colorWheelLayout';
 import { AtelierSwitch } from './AtelierSwitch';
 import { OverlayPresence } from './OverlayPresence';
 
@@ -27,6 +28,8 @@ function hsvToRgbBytes(h: number, s: number, v: number): [number, number, number
 /** The hue–saturation disk with the mask polygon over it and the current colour as a dot */
 const GamutMap: React.FC<{ hsv: [number, number, number]; label: string }> = ({ hsv, label }) => {
   const mask = useGamutMask();
+  // Turned like the main colour ring so each hue sits at the same angle in both
+  const { hueOffset } = useColorWheelLayout();
   const ref = useRef<HTMLCanvasElement>(null);
   useEffect(() => {
     const canvas = ref.current;
@@ -76,7 +79,7 @@ const GamutMap: React.FC<{ hsv: [number, number, number]; label: string }> = ({ 
   return (
     <canvas ref={ref} role="img" aria-label={label} data-testid="gamut-mask-map"
       className="shrink-0 rounded-full border border-neutral-700 shadow-inner"
-      style={{ width: MAP_SIZE, height: MAP_SIZE }} />
+      style={{ width: MAP_SIZE, height: MAP_SIZE, transform: hueOffset ? `rotate(${hueOffset}deg)` : undefined }} />
   );
 };
 

@@ -49,6 +49,8 @@ export function createSettingsSearchIndex(t: Translations): SettingsSection[] {
       keywords: ['QuickShape', 'hold to snap', 'shape correction', '按住拉直', '形狀修正', '形状修正', '図形補正', s.quickShapeDelayLabel] },
     { id: 'wheel-rotation', tab: 'drawing', title: s.wheelRotationTitle, description: d.wheelRotation,
       keywords: ['wheel rotation', 'rotate canvas', 'rotation angle', s.shiftWheelRotation, s.ctrlShiftWheelRotation, '滾輪旋轉', '滚轮旋转', 'ホイール回転'] },
+    { id: 'color-wheel', tab: 'drawing', title: s.colorWheelTitle, description: s.colorWheelDesc,
+      keywords: ['color wheel', 'hue ring', 'start angle', 'red position', s.colorWheelStartAngle, '色環', '色环', '色相環', '色相环', 'カラーサークル', '色相リング', '角度'] },
     { id: 'colordrop', tab: 'drawing', title: t.colorDrop.settingsTitle, description: t.colorDrop.settingsDesc,
       keywords: ['ColorDrop', 'color drop', 'fill', 'gap closing', 'threshold', 'reference layer', '填色', '拖色', '缺口', '容差', '參考圖層', '参考图层', '塗りつぶし'] },
     { id: 'tablet-input', tab: 'pressure', title: s.tabletInput, description: d.tabletInput,

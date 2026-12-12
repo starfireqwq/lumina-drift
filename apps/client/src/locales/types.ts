@@ -2904,6 +2904,15 @@ export interface Translations {
     shiftWheelRotation: string;
     ctrlShiftWheelRotation: string;
     wheelRotationReset: string;
+    colorWheelTitle: string;
+    colorWheelDesc: string;
+    colorWheelStartAngle: string;
+    colorWheelPresetRight: string;
+    colorWheelPresetTop: string;
+    colorWheelPresetTopLeft: string;
+    colorWheelPresetLeft: string;
+    colorWheelReset: string;
+    colorWheelPreviewAria: string;
     autosaveTitle: string;
     autosaveEnabled: string;
     autosaveEnabledDesc: string;
