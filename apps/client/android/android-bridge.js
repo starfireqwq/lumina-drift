@@ -252,17 +252,30 @@
     const query = error === undefined ? '' : `?error=${encodeURIComponent(error)}`;
     nativeFetch(`${BRIDGE}close${query}`, { method: 'POST', cache: 'no-store' }).catch(() => {});
   });
-  document.addEventListener('click', async (event) => {
-    const anchor = event.target.closest?.('a[download]');
-    if (!anchor || !/^(blob:|data:)/.test(anchor.href)) return;
-    event.preventDefault();
+  const isDownloadUrl = (href) => /^(blob:|data:)/.test(href);
+  const saveDownload = async (href, defaultName) => {
     try {
-      const response = await nativeFetch(anchor.href);
-      await save(await response.blob(), { defaultName: anchor.download || 'artwork.png' });
+      const response = await nativeFetch(href);
+      await save(await response.blob(), { defaultName: defaultName || 'artwork.png' });
     } catch (error) {
       window.dispatchEvent(new CustomEvent('lumina-native-download-error', {
         detail: error instanceof Error ? error.message : String(error),
       }));
     }
+  };
+  document.addEventListener('click', (event) => {
+    const anchor = event.target.closest?.('a[download]');
+    if (!anchor || !isDownloadUrl(anchor.href)) return;
+    event.preventDefault();
+    void saveDownload(anchor.href, anchor.download);
   }, true);
+  const nativeAnchorClick = HTMLAnchorElement.prototype.click;
+  HTMLAnchorElement.prototype.click = function () {
+    if (!this.isConnected && this.hasAttribute('download') && isDownloadUrl(this.href)) {
+      // Start fetching before the caller can revoke the object URL.
+      void saveDownload(this.href, this.download);
+      return;
+    }
+    nativeAnchorClick.call(this);
+  };
 })();

@@ -162,6 +162,10 @@ public final class MainActivity extends Activity {
                     imageOnly = hasNonEmpty && allImages;
                 }
                 intent.setType(imageOnly ? "image/*" : "*/*");
+                if (!imageOnly) {
+                    // WebView's MIME filter omits custom extensions such as .abr.
+                    intent.removeExtra(Intent.EXTRA_MIME_TYPES);
+                }
                 intent.addCategory(Intent.CATEGORY_OPENABLE);
                 try {
                     startActivityForResult(intent, OPEN_DOCUMENT);
