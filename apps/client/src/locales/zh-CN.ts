@@ -1171,6 +1171,7 @@ export const zhCN: Translations = {
     clearHistory: '清除颜色历史',
     pinnedSwatches: '常用色板',
     pinCurrentColor: '将当前颜色固定到色板',
+    addCurrentColorToSet: '将当前颜色添加到色板',
     removePinnedColor: '移除色样',
     newPaletteSet: '新建色板',
     deletePaletteSet: '删除色板',

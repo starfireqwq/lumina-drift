@@ -1821,7 +1821,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   const brushSizeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Each brush tool (筆刷／鉛筆／橡皮擦) remembers its own settings on this device
-  const [brushProps, setBrushProps] = useState<BrushProperties>(() => ({ ...loadBrushTool('brush'), color: '#3B82F6' } as BrushProperties));
+  const [brushProps, setBrushProps] = useState<BrushProperties>(() => ({ ...loadBrushTool('brush'), color: '#000000' } as BrushProperties));
   const [isBrushSettingsOpen, setIsBrushSettingsOpen] = useState(false);
   brushPropsRef.current = brushProps;
 

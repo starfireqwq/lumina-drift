@@ -1153,6 +1153,7 @@ export interface Translations {
     clearHistory: string;
     pinnedSwatches: string;
     pinCurrentColor: string;
+    addCurrentColorToSet: string;
     removePinnedColor: string;
     newPaletteSet: string;
     deletePaletteSet: string;

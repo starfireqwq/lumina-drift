@@ -118,7 +118,7 @@ export const ColorWheelStudio: React.FC<ColorWheelStudioProps> = React.memo(({
       };
   const canEditRoomSwatches = canEditRoomCollab(roomRole);
   const canManageRoomSwatches = canManageRoomCollab(roomRole);
-  const fgColor = brushProps.color || '#3B82F6';
+  const fgColor = brushProps.color || '#000000';
   const bgColor = brushProps.secondaryColor || '#FFFFFF';
 
   // Which swatch is currently actively picked: 'fg' (foreground) or 'bg' (background)
@@ -830,6 +830,15 @@ export const ColorWheelStudio: React.FC<ColorWheelStudioProps> = React.memo(({
                     <option key={set.id} value={set.id}>{set.id === 'default-favorites' ? studio.paletteSetDefault : set.name}</option>
                   ))}
                 </select>
+                <button type="button" data-testid="color-add-current-to-set" onClick={() => colorHistoryStore.pinColorToActiveSet(currentColor)}
+                  disabled={!normalizedCurrentColor || activeSet.colors.some((swatch) => swatch.hex === normalizedCurrentColor)}
+                  title={studio.addCurrentColorToSet} aria-label={studio.addCurrentColorToSet} className="atelier-icon-btn relative h-7 w-7 disabled:opacity-40">
+                  <span aria-hidden="true" className="block h-3.5 w-3.5 rounded-sm border border-white/60 shadow-inner" style={{ backgroundColor: normalizedCurrentColor ?? 'transparent' }} />
+                  <span aria-hidden="true" className="absolute bottom-0.5 right-0.5 flex h-2.5 w-2.5 items-center justify-center rounded-full bg-indigo-600 text-white ring-1 ring-neutral-900">
+                    <Plus className="h-2 w-2" strokeWidth={3} />
+                  </span>
+                </button>
+                <span aria-hidden="true" className="mx-0.5 h-4 w-px bg-neutral-700" />
                 <button type="button" data-testid="color-new-set" onClick={createPalette}
                   title={studio.newPaletteSet} aria-label={studio.newPaletteSet} className="atelier-icon-btn h-7 w-7">
                   <Plus className="h-3.5 w-3.5" />

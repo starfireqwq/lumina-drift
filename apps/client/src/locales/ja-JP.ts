@@ -1171,6 +1171,7 @@ export const jaJP: Translations = {
     clearHistory: '色の履歴を消去',
     pinnedSwatches: 'ピン留めした色見本',
     pinCurrentColor: '現在の色をパレットにピン留め',
+    addCurrentColorToSet: '現在の色をパレットに追加',
     removePinnedColor: '色見本を削除',
     newPaletteSet: '新規パレット',
     deletePaletteSet: 'パレットを削除',

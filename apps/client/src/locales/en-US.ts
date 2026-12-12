@@ -1171,6 +1171,7 @@ export const enUS: Translations = {
     clearHistory: 'Clear Color History',
     pinnedSwatches: 'Pinned Swatches',
     pinCurrentColor: 'Pin Current Color to Palette',
+    addCurrentColorToSet: 'Add Current Color to Palette',
     removePinnedColor: 'Remove Swatch',
     newPaletteSet: 'New Palette',
     deletePaletteSet: 'Delete Palette',

@@ -1171,6 +1171,7 @@ export const zhTW: Translations = {
     clearHistory: '清除色彩歷史',
     pinnedSwatches: '常用色票組',
     pinCurrentColor: '固定目前顏色至色票組',
+    addCurrentColorToSet: '加入目前顏色到色票組',
     removePinnedColor: '移除色票',
     newPaletteSet: '新增色票組',
     deletePaletteSet: '刪除色票組',
