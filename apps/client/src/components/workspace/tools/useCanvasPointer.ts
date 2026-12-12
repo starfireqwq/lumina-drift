@@ -87,6 +87,8 @@ interface PointerDeps {
   undo: () => void;
   redo: () => void;
   setCurrentTool: (tool: ToolType) => void;
+  /** Tool to return to after an eyedropper pick; null stays on the eyedropper (Alt is still held) */
+  eyedropperReturnTool?: () => ToolType | null;
   onSelectLayer?: (layerId: string) => void;
   onRequestCreateMyLayer?: () => void;
   /** Text tool click: edit the text layer under the point, or start a new one there */
@@ -115,7 +117,7 @@ export function useCanvasPointer(ctx: ToolContext, tools: CanvasTools, deps: Poi
   const {
     containerRef, filterModalOpenRef, radialMenuOpenRef, desktopPopupOpenRef, clipboardMenuOpenRef, resizeModalOpenRef, updateBrushCursor, hideBrushCursor,
     openRadialMenu, onOpenClipboardMenu, onQuickFitCanvas, onToggleFullscreen, onTouchEyedropperChange, onTouchEyedropperCommit,
-    emitCursor, setEraserHover, undo, redo, setCurrentTool, onSelectLayer, onRequestCreateMyLayer, onTextTool, pluginTool, lassoOutline,
+    emitCursor, setEraserHover, undo, redo, setCurrentTool, eyedropperReturnTool, onSelectLayer, onRequestCreateMyLayer, onTextTool, pluginTool, lassoOutline,
   } = deps;
   const isLassoErase = () => currentTool === 'eraser' && selection.lassoErase;
   const isTransformActive = transform.isTransformActive;
@@ -603,7 +605,8 @@ export function useCanvasPointer(ctx: ToolContext, tools: CanvasTools, deps: Poi
     // Eyedropper
     if (currentTool === 'eyedropper') {
       if (local) brush.pickColor(local, targetLayer);
-      setCurrentTool('brush');
+      const back = eyedropperReturnTool ? eyedropperReturnTool() : 'brush';
+      if (back && back !== 'eyedropper') setCurrentTool(back);
       return;
     }
 
@@ -1143,5 +1146,6 @@ export function useCanvasPointer(ctx: ToolContext, tools: CanvasTools, deps: Poi
     isPanningRef.current = false;
   };
 
-  return { handlePointerDown, handlePointerMove, handlePointerUp, handleLostPointerCapture, isSpacePressedRef, reset };
+  const hasActivePointer = () => activePointersRef.current.size > 0;
+  return { handlePointerDown, handlePointerMove, handlePointerUp, handleLostPointerCapture, isSpacePressedRef, reset, hasActivePointer };
 }

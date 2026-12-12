@@ -1174,6 +1174,8 @@ export const enUS: Translations = {
     addCurrentColorToSet: 'Add Current Color to Palette',
     removePinnedColor: 'Remove Swatch',
     newPaletteSet: 'New Palette',
+    renamePaletteSet: 'Rename Palette',
+    paletteSetName: 'Palette name',
     deletePaletteSet: 'Delete Palette',
     importPalette: 'Import Palette',
     exportGpl: 'Export .gpl',

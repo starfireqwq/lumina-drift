@@ -1174,6 +1174,8 @@ export const zhCN: Translations = {
     addCurrentColorToSet: '将当前颜色添加到色板',
     removePinnedColor: '移除色样',
     newPaletteSet: '新建色板',
+    renamePaletteSet: '重命名色板',
+    paletteSetName: '色板名称',
     deletePaletteSet: '删除色板',
     importPalette: '导入色板',
     exportGpl: '导出 .gpl',

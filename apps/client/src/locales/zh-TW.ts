@@ -1174,6 +1174,8 @@ export const zhTW: Translations = {
     addCurrentColorToSet: '加入目前顏色到色票組',
     removePinnedColor: '移除色票',
     newPaletteSet: '新增色票組',
+    renamePaletteSet: '重新命名色票組',
+    paletteSetName: '色票組名稱',
     deletePaletteSet: '刪除色票組',
     importPalette: '匯入色票',
     exportGpl: '匯出 .gpl',

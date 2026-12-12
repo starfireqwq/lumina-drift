@@ -1174,6 +1174,8 @@ export const jaJP: Translations = {
     addCurrentColorToSet: '現在の色をパレットに追加',
     removePinnedColor: '色見本を削除',
     newPaletteSet: '新規パレット',
+    renamePaletteSet: 'パレット名を変更',
+    paletteSetName: 'パレット名',
     deletePaletteSet: 'パレットを削除',
     importPalette: 'パレットを読み込む',
     exportGpl: '.gpl で書き出す',
