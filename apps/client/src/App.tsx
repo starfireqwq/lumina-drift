@@ -75,6 +75,7 @@ import {
   shouldSkipAutoAssign,
 } from './utils/roomJoinGuard';
 import type { LayerCanvasItem } from './engine/layerComposite';
+import { shouldAutoClipInsertedLayer } from './engine/layerHierarchy';
 import { useFolderAccess } from './components/workspace/useFolderAccess';
 import { P2P_AUTOSAVE_INTERVAL_MS, endedP2PCanvas, isAutoSavedCanvas } from './utils/p2pAutoSave';
 // Loaded when first needed: the workspace (Pixi), exports (ag-psd / jszip), time-lapse, settings…
@@ -1343,7 +1344,8 @@ const AppContent: React.FC = () => {
     aboveLayerId?: string | null,
     parentId?: string | null,
     // meta: animation folder / text source; select: false keeps the active layer (masks, frames made in passing)
-    extra?: { meta?: LayerMeta | null; select?: boolean; belowLayerId?: string }
+    // autoClip: a layer the painter adds inside a clipping chain joins it (向下剪裁), like other painting apps
+    extra?: { meta?: LayerMeta | null; select?: boolean; belowLayerId?: string; autoClip?: boolean }
   ): Promise<LayerModel | null> => {
     if (!activeCanvasId) return null;
     try {
@@ -1361,8 +1363,13 @@ const AppContent: React.FC = () => {
           targetAbove = [leftGroup, ...layers.filter(inside)].sort((a, b) => b.sortOrder - a.sortOrder)[0].id; // above everything it held
         }
       }
+      const autoClip = Boolean(extra?.autoClip) && layerType !== 'group' && layerType !== 'mask' &&
+        shouldAutoClipInsertedLayer(layers, {
+          parentId: targetParent || null,
+          ...(extra?.belowLayerId ? { belowId: extra.belowLayerId } : { aboveId: targetAbove ?? null }),
+        });
       if (p2pStarSession.isActive()) {
-        const created = await p2pStarSession.requestCreateLayer({
+        let created = await p2pStarSession.requestCreateLayer({
           name,
           blendMode,
           layerType,
@@ -1370,11 +1377,15 @@ const AppContent: React.FC = () => {
           parentId: targetParent || null,
           ...(extra?.meta !== undefined ? { meta: extra.meta } : {}),
         });
+        if (created && autoClip) {
+          await p2pStarSession.requestUpdateLayer({ layerId: created.id, patch: { clipToBelow: true } });
+          created = { ...created, clipToBelow: true };
+        }
         if (created && extra?.select !== false) setActiveLayerId(created.id);
         markCanvasDirty(activeCanvasId);
         return created;
       }
-      const newLayer = await ApiService.createLayer(activeCanvasId, {
+      let newLayer = await ApiService.createLayer(activeCanvasId, {
         name,
         blendMode,
         layerType,
@@ -1384,6 +1395,10 @@ const AppContent: React.FC = () => {
         ...(extra?.meta !== undefined ? { meta: extra.meta } : {}),
       });
       if (canvasIdRef.current !== activeCanvasId) return null;
+      if (autoClip) {
+        newLayer = await ApiService.updateLayer(activeCanvasId, newLayer.id, { clipToBelow: true });
+        if (canvasIdRef.current !== activeCanvasId) return null;
+      }
 
       // Optimistically insert immediately above targetAbove in local layers state
       setLayers((prev) => {
@@ -3240,7 +3255,7 @@ const AppContent: React.FC = () => {
             isOpen={isCreateMyLayerModalOpen}
             onClose={() => setIsCreateMyLayerModalOpen(false)}
             onCreateLayer={async (name, blendMode, layerType) => {
-              const created = await handleCreateLayer(name, blendMode, layerType);
+              const created = await handleCreateLayer(name, blendMode, layerType, undefined, undefined, { autoClip: true });
               if (created) recordLayerCreationRef.current?.(created);
               return created;
             }}

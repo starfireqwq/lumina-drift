@@ -182,7 +182,7 @@ export function useWorkspaceTextLayers({
       onUpdateLayerProps?.(layer.id, { meta: metaAfter });
     } else {
       const name = meta.content.split('\n')[0].trim().slice(0, 16) || '文字';
-      layer = (await onCreateLayer?.(name, 'normal', 'text', activeLayerRef.current?.id ?? null, undefined, { meta: metaAfter })) ?? null;
+      layer = (await onCreateLayer?.(name, 'normal', 'text', activeLayerRef.current?.id ?? null, undefined, { meta: metaAfter, autoClip: true })) ?? null;
     }
     const item = layer && (await waitForLayerItem(layer.id));
     const te = tileEngineRef.current;

@@ -515,7 +515,7 @@ interface CanvasWorkspaceProps {
     layerType?: LayerType,
     aboveLayerId?: string | null,
     parentId?: string | null,
-    extra?: { meta?: LayerMeta | null; select?: boolean; belowLayerId?: string }
+    extra?: { meta?: LayerMeta | null; select?: boolean; belowLayerId?: string; autoClip?: boolean }
   ) => Promise<LayerModel | null> | void;
   onToggleLock?: (layer: LayerModel) => void;
   onToggleVisibility?: (layer: LayerModel) => void;
@@ -5506,9 +5506,12 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
 
   const createLayerFromUser = (...args: Parameters<NonNullable<typeof onCreateLayer>>) => {
     if (autoActionBusyRef.current || canvasBusyLock.isLocked()) return;
+    args[5] = { ...args[5], autoClip: true };
     void trackAutoActionEdit(createLayerWithUndo(...args)).then((created) => {
       if (created?.layerType === 'raster') {
-        autoActionRecorder.record({ kind: 'layer.new', params: { blendMode: created.blendMode, opacity: created.opacity } });
+        autoActionRecorder.record({ kind: 'layer.new', params: {
+          blendMode: created.blendMode, opacity: created.opacity, ...(created.clipToBelow ? { clipToBelow: true } : {}),
+        } });
       }
     }).catch((error) => console.warn('[layers] Could not create layer:', error));
   };
@@ -7167,7 +7170,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   const createAdjustmentLayerWith = (adjustment: LayerAdjustment, anchor: LayerModel | null) => {
     const name = nextAdjustmentLayerName(t.layers.adjustment.kinds[adjustment.kind], layersRef.current);
     return createLayerWithUndo(name, 'normal', 'adjustment', anchor?.id ?? null, anchor?.parentId ?? null, {
-      meta: { adjustment },
+      meta: { adjustment }, autoClip: true,
     });
   };
 
