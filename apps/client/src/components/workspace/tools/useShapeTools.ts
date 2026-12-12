@@ -152,7 +152,8 @@ export function useShapeTools(ctx: ToolContext) {
       preview.clear();
       wrapped?.clear();
       wrappedShapeRef.current = null;
-      const hexNum = parseInt(brushProps.color.replace('#', ''), 16) || 0x3b82f6;
+      const parsedHex = parseInt(brushProps.color.replace('#', ''), 16);
+      const hexNum = Number.isNaN(parsedHex) ? 0x000000 : parsedHex;
       const lineW = currentTool === 'shape' ? shapeLineWidth : Math.max(1, brushProps.size);
       const strokeStyle = { width: lineW, color: hexNum, alpha: brushProps.opacity };
       const shouldFill = currentTool === 'shape' && (shapeFillMode === 'fill' || shapeFillMode === 'stroke_and_fill');
@@ -287,7 +288,7 @@ export function useShapeTools(ctx: ToolContext) {
     const { x: endX, y: endY } = local;
     const item = Math.hypot(endX - startX, endY - startY) >= 4 ? layerManagerRef.current.getLayerItem(activeLayer.id) : null;
     if (item) {
-      const fg = brushProps.color || '#3B82F6';
+      const fg = brushProps.color || '#000000';
       const hexToRgba = (hex: string, alpha: number) => {
         let c = hex.replace('#', '');
         if (c.length === 3) c = c[0] + c[0] + c[1] + c[1] + c[2] + c[2];

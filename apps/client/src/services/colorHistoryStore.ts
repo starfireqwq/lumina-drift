@@ -146,6 +146,13 @@ export function createColorHistoryStore(storage: StorageLike | undefined = getDe
     createPinnedSet(name: string, colors: ReadonlyArray<PaletteSwatch | string> = []): PinnedColorSet {
       return addSet(name.trim() || 'Untitled Palette', cleanSwatches(colors));
     },
+    renamePinnedSet(setId: string, name: string): boolean {
+      const setName = name.trim();
+      const set = state.pinnedSets.find((entry) => entry.id === setId);
+      if (!set || !setName || set.name === setName) return false;
+      commit({ ...state, pinnedSets: state.pinnedSets.map((entry) => entry === set ? { ...set, name: setName } : entry) });
+      return true;
+    },
     deletePinnedSet(setId: string): boolean {
       if (state.pinnedSets.length <= 1) return false;
       const pinnedSets = state.pinnedSets.filter((set) => set.id !== setId);

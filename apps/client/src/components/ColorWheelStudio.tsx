@@ -17,6 +17,7 @@ import {
   Pipette,
   RotateCcw,
   Palette,
+  PencilLine,
   Pin,
   Plus,
   Trash2,
@@ -118,7 +119,7 @@ export const ColorWheelStudio: React.FC<ColorWheelStudioProps> = React.memo(({
       };
   const canEditRoomSwatches = canEditRoomCollab(roomRole);
   const canManageRoomSwatches = canManageRoomCollab(roomRole);
-  const fgColor = brushProps.color || '#3B82F6';
+  const fgColor = brushProps.color || '#000000';
   const bgColor = brushProps.secondaryColor || '#FFFFFF';
 
   // Which swatch is currently actively picked: 'fg' (foreground) or 'bg' (background)
@@ -148,10 +149,14 @@ export const ColorWheelStudio: React.FC<ColorWheelStudioProps> = React.memo(({
 
   const [hexInput, setHexInput] = useState(currentColor);
   const [tab, setTab] = useState<'wheel' | 'mixing'>('wheel');
+  // Inline naming of a palette set: right after "New Palette", or from the rename button
+  const [renamingSet, setRenamingSet] = useState<{ id: string; draft: string } | null>(null);
   const [paletteStatus, setPaletteStatus] = useState<'imported' | 'importError' | 'exportError' | null>(null);
   const { history, pinnedSets, activeSetId } = useColorHistoryState();
   const activeSet = pinnedSets.find((set) => set.id === activeSetId) ?? pinnedSets[0];
-  const activeSetName = activeSet.id === 'default-favorites' ? studio.paletteSetDefault : activeSet.name;
+  // The built-in set shows a localized name until the user renames it
+  const setDisplayName = (set: { id: string; name: string }) => (set.id === 'default-favorites' && set.name === 'Favorites' ? studio.paletteSetDefault : set.name);
+  const activeSetName = setDisplayName(activeSet);
   const paletteInput = useRef<HTMLInputElement>(null);
   const showWheel = single || tab === 'wheel';
 
@@ -598,8 +603,14 @@ export const ColorWheelStudio: React.FC<ColorWheelStudioProps> = React.memo(({
     let name = base;
     let suffix = 2;
     while (pinnedSets.some((set) => set.name === name)) name = base + ' ' + suffix++;
-    colorHistoryStore.createPinnedSet(name);
+    const set = colorHistoryStore.createPinnedSet(name);
     setPaletteStatus(null);
+    setRenamingSet({ id: set.id, draft: set.name });
+  };
+  const commitRename = () => {
+    if (!renamingSet) return;
+    colorHistoryStore.renamePinnedSet(renamingSet.id, renamingSet.draft);
+    setRenamingSet(null);
   };
 
   const importPalette = async (event: React.ChangeEvent<HTMLInputElement>) => {
@@ -823,13 +834,41 @@ export const ColorWheelStudio: React.FC<ColorWheelStudioProps> = React.memo(({
             <section data-testid="color-pinned-section" aria-label={studio.pinnedSwatches} className="flex flex-col gap-1 border-t border-neutral-800 pt-2">
               <h3 className="text-[11px] font-medium text-neutral-200">{studio.pinnedSwatches}</h3>
               <div className="flex items-center gap-1">
+                {renamingSet ? (
+                  <input data-testid="color-set-name-input" autoFocus value={renamingSet.draft} maxLength={60}
+                    aria-label={studio.paletteSetName} placeholder={studio.paletteSetName}
+                    onFocus={(event) => event.currentTarget.select()}
+                    onChange={(event) => { const draft = event.currentTarget.value; setRenamingSet((prev) => prev && { ...prev, draft }); }}
+                    onKeyDown={(event) => {
+                      event.stopPropagation();
+                      if (event.key === 'Enter') { event.preventDefault(); commitRename(); }
+                      else if (event.key === 'Escape') { event.preventDefault(); setRenamingSet(null); }
+                    }}
+                    onBlur={commitRename}
+                    className="atelier-field h-7 min-w-0 flex-1 px-1.5 text-[11px]" />
+                ) : (
                 <select data-testid="color-set-select" value={activeSetId} aria-label={studio.pinnedSwatches}
                   onChange={(event) => { colorHistoryStore.setActiveSet(event.currentTarget.value); setPaletteStatus(null); }}
                   className="atelier-field h-7 min-w-0 flex-1 px-1.5 text-[11px]">
                   {pinnedSets.map((set) => (
-                    <option key={set.id} value={set.id}>{set.id === 'default-favorites' ? studio.paletteSetDefault : set.name}</option>
+                    <option key={set.id} value={set.id}>{setDisplayName(set)}</option>
                   ))}
                 </select>
+                )}
+                <button type="button" data-testid="color-add-current-to-set" onClick={() => colorHistoryStore.pinColorToActiveSet(currentColor)}
+                  disabled={!normalizedCurrentColor || activeSet.colors.some((swatch) => swatch.hex === normalizedCurrentColor)}
+                  title={studio.addCurrentColorToSet} aria-label={studio.addCurrentColorToSet} className="atelier-icon-btn relative h-7 w-7 disabled:opacity-40">
+                  <span aria-hidden="true" className="block h-3.5 w-3.5 rounded-sm border border-white/60 shadow-inner" style={{ backgroundColor: normalizedCurrentColor ?? 'transparent' }} />
+                  <span aria-hidden="true" className="absolute bottom-0.5 right-0.5 flex h-2.5 w-2.5 items-center justify-center rounded-full bg-indigo-600 text-white ring-1 ring-neutral-900">
+                    <Plus className="h-2 w-2" strokeWidth={3} />
+                  </span>
+                </button>
+                <span aria-hidden="true" className="mx-0.5 h-4 w-px bg-neutral-700" />
+                <button type="button" data-testid="color-rename-set" disabled={Boolean(renamingSet)}
+                  onClick={() => setRenamingSet({ id: activeSet.id, draft: activeSetName })}
+                  title={studio.renamePaletteSet} aria-label={studio.renamePaletteSet} className="atelier-icon-btn h-7 w-7 disabled:opacity-40">
+                  <PencilLine className="h-3.5 w-3.5" />
+                </button>
                 <button type="button" data-testid="color-new-set" onClick={createPalette}
                   title={studio.newPaletteSet} aria-label={studio.newPaletteSet} className="atelier-icon-btn h-7 w-7">
                   <Plus className="h-3.5 w-3.5" />

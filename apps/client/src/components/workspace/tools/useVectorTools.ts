@@ -471,8 +471,9 @@ export function useVectorTools(ctx: ToolContext) {
     const pts = currentVectorPointsRef.current;
     if (!g || pts.length < 2) return;
     g.clear();
-    const hex = (brushProps.color || '#3B82F6').replace('#', '');
-    const colorNum = parseInt(hex.length === 3 ? hex.split('').map((c) => c + c).join('') : hex, 16) || 0x3b82f6;
+    const hex = (brushProps.color || '#000000').replace('#', '');
+    const parsedColor = parseInt(hex.length === 3 ? hex.split('').map((c) => c + c).join('') : hex, 16);
+    const colorNum = Number.isNaN(parsedColor) ? 0x000000 : parsedColor;
     for (const traj of symmetryTrajectories(pts)) {
       if (traj.length < 2) continue;
       g.moveTo(traj[0].x, traj[0].y);

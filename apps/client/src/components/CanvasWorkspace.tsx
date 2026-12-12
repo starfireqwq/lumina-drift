@@ -541,6 +541,9 @@ interface CanvasWorkspaceProps {
   onThumbnailsChange?: (thumbnails: Record<string, string>) => void;
 }
 
+/** Tools where holding Alt turns into a temporary eyedropper (Alt has no other meaning for them) */
+const ALT_EYEDROPPER_TOOLS = new Set<ToolType>(['brush', 'pencil', 'eraser', 'blur', 'smudge', 'bucket', 'smart_fill', 'paint_unfilled', 'vector_pen']);
+
 export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   canvas,
   wrapAroundEnabled = false,
@@ -1459,6 +1462,10 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   const [appliedSubToolId, setAppliedSubToolId] = useState<SubToolId | null>(null);
   const currentToolRef = useRef(currentTool);
   currentToolRef.current = currentTool;
+  // After a pick the eyedropper goes back to the tool it was chosen from (not always the brush)
+  const toolBeforeEyedropperRef = useRef<ToolType>('brush');
+  // Holding Alt: a temporary eyedropper; releasing Alt returns to this tool
+  const altEyedropperBackRef = useRef<ToolType | null>(null);
 
   // Phase 5.1: Broadcast active tool & sync Follow Camera viewport
   const applySharedCamera = useCallback(
@@ -1787,6 +1794,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     createLayer: onCreateLayer,
     deleteLayer: (_layerId: string) => {},
     selectTool: (_tool: ToolType) => {},
+    holdEyedropper: (_on: boolean): boolean => false,
     selectSubTool: (_subToolId: SubToolId) => {},
     activateCategoryShortcut: (_categoryId: ToolCategoryId) => {},
     undo: () => {},
@@ -1821,7 +1829,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   const brushSizeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Each brush tool (筆刷／鉛筆／橡皮擦) remembers its own settings on this device
-  const [brushProps, setBrushProps] = useState<BrushProperties>(() => ({ ...loadBrushTool('brush'), color: '#3B82F6' } as BrushProperties));
+  const [brushProps, setBrushProps] = useState<BrushProperties>(() => ({ ...loadBrushTool('brush'), color: '#000000' } as BrushProperties));
   const [isBrushSettingsOpen, setIsBrushSettingsOpen] = useState(false);
   brushPropsRef.current = brushProps;
 
@@ -3534,6 +3542,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     }
     if (activePluginToolRef.current) clearPluginTool();
     const previousTool = currentToolRef.current;
+    if (tool === 'eyedropper' && previousTool !== 'eyedropper') toolBeforeEyedropperRef.current = previousTool;
     if (tool !== previousTool) {
       selection.cancelPolygonLasso();
       selection.cancelMarquee();
@@ -5583,6 +5592,20 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     clearSelection: () => editSelectionFromUser('selection.clear'),
     toggleQuickMask: () => selection.toggleQuickMask(),
     selectTool: handleSelectTool,
+    holdEyedropper: (on: boolean) => {
+      if (on) {
+        const tool = currentToolRef.current;
+        if (altEyedropperBackRef.current || !ALT_EYEDROPPER_TOOLS.has(tool) || activePluginToolRef.current || pointer.hasActivePointer()) return false;
+        altEyedropperBackRef.current = tool;
+        handleSelectTool('eyedropper');
+        return true;
+      }
+      const back = altEyedropperBackRef.current;
+      if (!back) return false;
+      altEyedropperBackRef.current = null;
+      if (currentToolRef.current === 'eyedropper') handleSelectTool(back);
+      return true;
+    },
     selectSubTool: handleSelectSubTool,
     activateCategoryShortcut: handleCategoryShortcut,
     undo: handleScopedUndo,
@@ -8127,6 +8150,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     redo: () => handleScopedRedo(),
     // Every tool change goes through handleSelectTool: it swaps in the brush tools' own settings
     setCurrentTool: (tool) => handleSelectTool(tool),
+    // Holding Alt keeps the eyedropper until Alt is released; otherwise go back to the tool it came from
+    eyedropperReturnTool: () => (altEyedropperBackRef.current ? null : toolBeforeEyedropperRef.current),
     onSelectLayer,
     onRequestCreateMyLayer: isOffline ? undefined : onRequestCreateMyLayer,
     onTextTool: (local) => handleTextTool(local),

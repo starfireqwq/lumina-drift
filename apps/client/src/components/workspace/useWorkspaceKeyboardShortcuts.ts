@@ -37,6 +37,8 @@ export interface WorkspaceKeyboardShortcutActions {
   activateCategoryShortcut: (categoryId: ToolCategoryId) => void;
   selectSubTool: (subToolId: string) => void;
   selectTool: (tool: ToolType) => void;
+  /** Hold Alt: temporary eyedropper (true = start, false = release). Returns whether it acted. */
+  holdEyedropper?: (on: boolean) => boolean;
   stepSize: (delta: 1 | -1) => void;
   stepOpacity: (delta: 1 | -1) => void;
   toggleTransparentColor: () => void;
@@ -168,6 +170,13 @@ export function createWorkspaceKeyboardHandlers(
       'textarea, [contenteditable], input:not([type]), input[type="text"], input[type="search"], input[type="number"], input[type="email"], input[type="password"], input[type="url"]',
     );
     if (ctx.filterModalOpenRef.current || ctx.radialMenuOpenRef.current || textEditingTarget) return;
+
+    // Hold Alt = temporary eyedropper; preventDefault also keeps Windows / Electron from focusing the menu bar
+    if (ev.key === 'Alt' && !ev.repeat && !ev.ctrlKey && !ev.metaKey && !ev.shiftKey &&
+      ctx.shortcutActionsRef.current.holdEyedropper?.(true)) {
+      ev.preventDefault();
+      return;
+    }
 
     if (ctx.resizeModalOpenRef.current) {
       if (ev.key === 'Escape') {
@@ -598,6 +607,7 @@ export function createWorkspaceKeyboardHandlers(
   };
 
   const handleKeyUp = (ev: KeyboardEvent) => {
+    if (ev.key === 'Alt' && ctx.shortcutActionsRef.current.holdEyedropper?.(false)) ev.preventDefault();
     if (ev.code === 'Space') {
       if (ctx.pointer.isSpacePressedRef.current) ev.preventDefault();
       ctx.pointer.isSpacePressedRef.current = false;
@@ -614,6 +624,7 @@ export function createWorkspaceKeyboardHandlers(
   };
 
   const handleWindowBlur = () => {
+    ctx.shortcutActionsRef.current.holdEyedropper?.(false);
     ctx.animProKeysRef.current.endScrub();
     if (ctx.getActiveFlipKeyCode() || ctx.animEngineRef.current?.isFlipping()) {
       ctx.setActiveFlipKeyCode(null);
