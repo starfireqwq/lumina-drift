@@ -971,8 +971,13 @@ export class LayerManager {
       // the filters' own empty buffer first: multiply over transparent = black (蒙版＋色彩增值變黑).
       // So with filters the blend goes on the filters' output, as one more filter at the end.
       const mode = this.mapPixiBlendMode(model.blendMode);
-      if (activeFilters.length > 0 && mode !== 'normal') {
-        activeFilters.push(this.blendFilterFor(item, mode));
+      // Inside an isolated folder the layer is drawn into the folder's empty buffer: GL multiply
+      // ignores the backdrop's alpha there and turns the layer black (圖層組內色彩增值變黑), so it
+      // blends through a filter that does (multiply over transparent = the layer itself).
+      const inIsolatedGroup = layerPlacement(model).parent !== this.layersContainer;
+      const needsBackdropBlend = inIsolatedGroup && mode === 'multiply';
+      if ((activeFilters.length > 0 || needsBackdropBlend) && mode !== 'normal') {
+        activeFilters.push(this.blendFilterFor(item, mode, inIsolatedGroup));
         if (item.display.blendMode !== 'normal') item.display.blendMode = 'normal';
       } else {
         if (item.blendFilter) {
@@ -1034,11 +1039,12 @@ export class LayerManager {
   }
 
   /** The last filter of a filtered layer: composites the filtered pixels with the layer's blend mode */
-  private blendFilterFor(item: LayerItem, mode: string): Filter {
-    if (item.blendFilter?.mode === mode) return item.blendFilter.filter;
+  private blendFilterFor(item: LayerItem, mode: string, isolate = false): Filter {
+    const key = isolate ? mode + ':isolated' : mode;
+    if (item.blendFilter?.mode === key) return item.blendFilter.filter;
     item.blendFilter?.filter.destroy();
-    const filter = this.createBlendFilter(mode);
-    item.blendFilter = { mode, filter };
+    const filter = this.createBlendFilter(mode, isolate);
+    item.blendFilter = { mode: key, filter };
     return filter;
   }
 
