@@ -117,6 +117,10 @@ test('ColorDrop from a panel window, gap fill wiring, spread and settings', () =
   assert.match(ws, /colorDrop\.beginFill\(x, y, color\)/);
   const fill = read('../src/components/workspace/tools/useFillTools.ts');
   assert.match(fill, /spreadHandle = startFillSpread\(/);
+  // Pixi swaps options.target for its internal render target before postrender, so the screen pass is
+  // remembered from prerender; otherwise the spread never holds and a timeout removes it before the fill lands.
+  assert.match(fill, /screenPasses\.push\(screen\)/);
+  assert.match(fill, /postrender: \(\) => \{\n\s+if \(!\(screenPasses\.pop\(\) \?\? false\)\)/);
   assert.match(fill, /const result = await fillBody\(\);\s*if \(spreadHandle && result\) \{\s*spreadHandle\.bindCommittedVersion\(activeItem\.version\);\s*spreadHandle = null;\s*\}\s*return result;[\s\S]*?spreadHandle\?\.cleanup\(\);/,
     'the fill result reaches the Undo commit; the spread hands off to the written pixels itself and is cleaned up if the fill fails');
   assert.match(fill, /parent\.addChildAt\(spread, parent\.getChildIndex\(layerDisplay\) \+ 1\)/);
