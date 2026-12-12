@@ -2209,6 +2209,7 @@ export interface Translations {
       members: string;
       oplog: string;
       quickKeys: string;
+      valuePicker: string;
       filters: string;
       align: string;
       mirrorView: string;
@@ -4258,5 +4259,98 @@ export interface Translations {
     platformLinux: string;
     platformAndroid: string;
     platformWeb: string;
+  };
+  valuePicker: {
+    title: string;
+    desc: string;
+    planeAria: string;
+    current: string;
+    grayCopy: string;
+    gray: string;
+    hue: string;
+    deviation: string;
+    deviationDesc: string;
+    grayPreview: string;
+    grayModel: string;
+    grayModelLuminance: string;
+    grayModelRec601: string;
+    sampleTitle: string;
+    sampleRadius: string;
+    sampleRadiusDesc: string;
+    samplePixel: string;
+    sampleGaussian: string;
+    useEyedropper: string;
+    harmonyTitle: string;
+    harmonyDesc: string;
+    harmonies: {
+      complementary: string;
+      splitComplementary: string;
+      triad: string;
+      analogous: string;
+      tetrad: string;
+    };
+    slidersTitle: string;
+    sliderSets: {
+      rgb: string;
+      hsl: string;
+      oklch: string;
+    };
+    tempTitle: string;
+    tempAdd: string;
+    tempClear: string;
+    tempEmpty: string;
+    tempRemove: string;
+    useColor: string;
+    tempHint: string;
+  };
+  gamepad: {
+    title: string;
+    desc: string;
+    enabled: string;
+    connected: string;
+    notConnected: string;
+    layerBase: string;
+    layerShifted: string;
+    shiftButton: string;
+    button: string;
+    action: string;
+    none: string;
+    leftStick: string;
+    rightStick: string;
+    stickModes: {
+      none: string;
+      radial: string;
+      brushSize: string;
+    };
+    stickMode: string;
+    radialHint: string;
+    brushSizeHint: string;
+    directions: {
+      up: string;
+      right: string;
+      down: string;
+      left: string;
+    };
+    buttons: {
+      a: string;
+      b: string;
+      x: string;
+      y: string;
+      lb: string;
+      rb: string;
+      lt: string;
+      rt: string;
+      back: string;
+      start: string;
+      ls: string;
+      rs: string;
+      up: string;
+      down: string;
+      left: string;
+      right: string;
+    };
+    reset: string;
+    overlayBrushSize: string;
+    unsupported: string;
   };
 }

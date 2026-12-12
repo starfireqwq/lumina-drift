@@ -1,4 +1,5 @@
 import { useRef, useState } from 'react';
+import { averageSampleBlock, getValuePickerSettings, sampleRect } from '../../valuePicker/valuePickerSettings';
 import { Sprite, Texture } from 'pixi.js';
 import { DEFAULT_TILE_SIZE, type CanvasModel, type LayerModel, type ScopedUndoOp, type TileData, type ToolType } from '@atelier/shared';
 import { applyColorOutline, OutlineSettings } from '../../../engine/colorOutline';
@@ -546,13 +547,13 @@ export function useBrushTool(ctx: ToolContext) {
     const { canvas, layerManagerRef } = ctx;
     const lm = layerManagerRef.current;
     if (!canvas || !lm) return null;
-    const ix = Math.max(0, Math.min(canvas.width - 1, Math.round(local.x)));
-    const iy = Math.max(0, Math.min(canvas.height - 1, Math.round(local.y)));
+    // 範圍取色: average a circle of the chosen radius (0 = the one pixel)
+    const { sampleRadius, sampleGaussian } = getValuePickerSettings();
+    const rect = sampleRect(local.x, local.y, sampleRadius, canvas.width, canvas.height);
     try {
-      const [px] = await lm.readCompositeRegionsAsync([{ x: ix, y: iy, w: 1, h: 1 }], true);
-      const [pr, pg, pb, a] = px;
-      if (!a) return null;
-      return '#' + [pr, pg, pb].map((c) => Math.min(255, Math.round((c * 255) / a)).toString(16).padStart(2, '0')).join('').toUpperCase();
+      const [px] = await lm.readCompositeRegionsAsync([{ x: rect.x, y: rect.y, w: rect.w, h: rect.h }], true);
+      if (!px) return null;
+      return averageSampleBlock(px, rect.w, rect.h, rect.cx, rect.cy, sampleRadius, sampleGaussian);
     } catch {
       return null;
     }
@@ -563,16 +564,17 @@ export function useBrushTool(ctx: ToolContext) {
     const { canvas, layerManagerRef } = ctx;
     const lm = layerManagerRef.current;
     if (!canvas || !lm?.getLayerItem(layer.id)) return;
-    const ix = Math.max(0, Math.min(canvas.width - 1, Math.round(local.x)));
-    const iy = Math.max(0, Math.min(canvas.height - 1, Math.round(local.y)));
-    void lm.readCompositeRegionsAsync([{ x: ix, y: iy, w: 1, h: 1 }], true).then(([px]) => { if (px) applyPick(px); }).catch(() => {
+    const { sampleRadius, sampleGaussian } = getValuePickerSettings();
+    const rect = sampleRect(local.x, local.y, sampleRadius, canvas.width, canvas.height);
+    void lm.readCompositeRegionsAsync([{ x: rect.x, y: rect.y, w: rect.w, h: rect.h }], true).then(([px]) => {
+      if (!px) return;
+      const hex = averageSampleBlock(px, rect.w, rect.h, rect.cx, rect.cy, sampleRadius, sampleGaussian);
+      if (hex) applyPick(hex); // transparent: keep the current colour
+    }).catch(() => {
       // unreadable texture (context lost): keep the colour
     });
   };
-  const applyPick = (px: Uint8Array) => {
-    const [pr, pg, pb, a] = px;
-    if (!a) return; // transparent: keep the current colour
-    const hex = '#' + [pr, pg, pb].map((c) => Math.min(255, Math.round((c * 255) / a)).toString(16).padStart(2, '0')).join('').toUpperCase();
+  const applyPick = (hex: string) => {
     const pick = outlinePickRef.current;
     if (pick) {
       outlinePickRef.current = null;

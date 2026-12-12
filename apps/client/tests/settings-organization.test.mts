@@ -19,7 +19,7 @@ const expectedSections = {
   drawing: ['quickshape', 'wheel-rotation', 'color-wheel', 'colordrop'],
   pressure: ['tablet-input', 'simulated-pressure', 'pressure-test'],
   touch: ['touch-gestures'],
-  shortcuts: ['shortcuts', 'tourbox'],
+  shortcuts: ['shortcuts', 'tourbox', 'gamepad'],
   backup: ['autosave', 'software-updates'],
   performance: ['resource-monitor', 'undo-memory', 'performance-status-bar', 'navigation-preview'],
   server: ['server-url', 'web-portal', 'turn'],

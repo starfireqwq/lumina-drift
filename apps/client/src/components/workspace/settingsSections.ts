@@ -72,6 +72,8 @@ export function createSettingsSearchIndex(t: Translations): SettingsSection[] {
         s.shortcutCatAssistStudio, s.shortcutCatEdit, s.shortcutCatViewVoice, s.shortcutCatPlugins] },
     { id: 'tourbox', tab: 'shortcuts', title: s.tourboxTitle, description: s.tourboxDesc,
       keywords: ['TourBox', 'TourBox Console'] },
+    { id: 'gamepad', tab: 'shortcuts', title: t.gamepad.title, description: t.gamepad.desc,
+      keywords: ['gamepad', 'controller', 'joystick', 'Xbox', 'PlayStation', 'Switch Pro', '手把', '手柄', '搖桿', '摇杆', 'ゲームパッド', 'コントローラー', t.gamepad.shiftButton] },
     { id: 'autosave', tab: 'backup', title: s.autosaveTitle, description: s.autosaveEnabledDesc,
       keywords: ['auto-save', 'autosave', 'backup', 'recovery', 'restore', '自動存檔', '自动保存', '備份', '备份', '還原', '恢复', '自動保存', 'バックアップ', s.autosaveDirLabel] },
     { id: 'software-updates', tab: 'backup', title: update.settingsTitle, description: update.autoCheckToggle,

@@ -209,6 +209,8 @@ import { SubToolPanel } from './workspace/SubToolPanel';
 import { RemoteCursorsLayer } from './workspace/RemoteCursorsLayer';
 import { OpLogPanel } from './workspace/OpLogPanel';
 import { QuickKeysPanel } from './workspace/QuickActions';
+import { ValuePickerPanel } from './valuePicker/ValuePickerPanel';
+import { GamepadLayer } from './gamepad/GamepadLayer';
 import { playWorkspaceEntrance } from './workspace/workspaceEntrance';
 import type { ToolContext } from './workspace/tools/toolContext';
 import { LIQUIFY_TOOLS, useLiquifyTool } from './workspace/tools/useLiquifyTool';
@@ -8627,6 +8629,21 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     { id: 'oplog', title: getPanelDisplayTitle('oplog', t), icon: renderPanelIcon('oplog'), render: () => <OpLogPanel /> },
     { id: 'quickKeys', title: getPanelDisplayTitle('quickKeys', t), icon: renderPanelIcon('quickKeys'), render: () => <QuickKeysPanel /> },
     {
+      id: 'valuePicker',
+      title: getPanelDisplayTitle('valuePicker', t),
+      icon: renderPanelIcon('valuePicker'),
+      render: () => (
+        <ValuePickerPanel
+          color={brushProps.color || '#3B82F6'}
+          onPick={(hex, commit) => {
+            handleBrushPropsChange({ color: hex, isEraser: false });
+            if (commit) recordUsedColor(hex);
+          }}
+          onEyedropper={() => handleSelectTool('eyedropper')}
+        />
+      ),
+    },
+    {
       id: 'info',
       title: getPanelDisplayTitle('info', t),
       icon: renderPanelIcon('info'),
@@ -9889,6 +9906,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         onSelectTab={openMobileSheet}
         onClose={closeMobileSheet}
       />
+
+      <GamepadLayer />
 
       {isResizeModalOpen && (
         <Suspense fallback={null}>
