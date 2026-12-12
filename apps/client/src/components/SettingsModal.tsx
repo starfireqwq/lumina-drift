@@ -1,4 +1,6 @@
 import { ColorDropSettingsSection } from './workspace/ColorDropSettingsSection';
+import { ColorWheelSettingsSection } from './workspace/ColorWheelSettingsSection';
+import { GamepadSettingsSection } from './gamepad/GamepadSettingsSection';
 import { SimulatedPressureSettingsSection } from './workspace/SimulatedPressureSettingsSection';
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
@@ -1070,6 +1072,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 );
               })()}
 
+              <div data-settings-section="gamepad">
+                <GamepadSettingsSection />
+              </div>
+
               {toolboxSections.map((section) => section.shortcuts.length > 0 && (
                 <section key={section.id} data-shortcut-section={section.id} className="flex flex-col gap-2">
                   <div>
@@ -1630,6 +1636,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     {settings.wheelRotationReset}
                   </button>
                 </div>
+              </div>
+
+              <div data-settings-section="color-wheel">
+                <ColorWheelSettingsSection />
               </div>
 
               <div data-settings-section="colordrop">
