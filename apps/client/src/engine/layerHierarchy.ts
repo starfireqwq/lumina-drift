@@ -101,3 +101,36 @@ export class LayerHierarchy {
     return base ? { kind: 'clip', baseId: base.id, memberIds } : { kind: 'group', groupId: parent!.id, memberIds };
   }
 }
+
+type InsertLayer = Pick<LayerModel, 'id' | 'parentId' | 'sortOrder' | 'layerType' | 'clipToBelow'>;
+
+/**
+ * 夾在剪裁鏈裡新增的圖層要不要自動「向下剪裁」：插入位置（同一父層、略過蒙版）的
+ * 上方那層已剪裁，或下方那層本身就是剪裁圖層時，新圖層加入同一條剪裁鏈；
+ * 插入點下方沒有任何圖層可當基底時不剪裁。
+ * aboveId: 新圖層放在這層正上方（null = 最上方）；belowId: 改放在這層正下方。
+ */
+export function shouldAutoClipInsertedLayer(
+  layers: readonly InsertLayer[],
+  place: { parentId: string | null; aboveId?: string | null; belowId?: string | null },
+): boolean {
+  const siblings = layers
+    .filter((layer) => layer.layerType !== 'mask' && (layer.parentId ?? null) === place.parentId)
+    .sort((a, b) => a.sortOrder - b.sortOrder);
+  let lower: InsertLayer | undefined;
+  let upper: InsertLayer | undefined;
+  const below = place.belowId ? layers.find(({ id }) => id === place.belowId) : undefined;
+  const above = place.aboveId ? layers.find(({ id }) => id === place.aboveId) : undefined;
+  if (below) {
+    const index = siblings.findIndex(({ sortOrder }) => sortOrder >= below.sortOrder);
+    upper = index === -1 ? undefined : siblings[index];
+    lower = siblings[(index === -1 ? siblings.length : index) - 1];
+  } else {
+    const anchor = above ? above.sortOrder : Infinity;
+    const index = siblings.findIndex(({ sortOrder }) => sortOrder > anchor);
+    upper = index === -1 ? undefined : siblings[index];
+    lower = siblings[(index === -1 ? siblings.length : index) - 1];
+  }
+  if (!lower) return false;
+  return Boolean(upper?.clipToBelow || lower.clipToBelow);
+}

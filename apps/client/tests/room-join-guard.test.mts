@@ -577,7 +577,7 @@ test('D3 source wiring contract: CanvasWorkspace undo layer creation, CanvasTabs
   // The layer panel creates through createLayerFromUser (9ab54da: also records the auto action),
   // which must still go through createLayerWithUndo → recordLayerCreation so the new layer is undoable.
   assert.match(workspaceSrc, /onCreateLayer=\{onCreateLayer \? createLayerFromUser : \(\(\) => \{\}\)\}/);
-  assert.match(workspaceSrc, /const createLayerFromUser = [\s\S]{0,200}?createLayerWithUndo\(\.\.\.args\)/);
+  assert.match(workspaceSrc, /const createLayerFromUser = [\s\S]{0,300}?createLayerWithUndo\(\.\.\.args\)/);
   assert.match(workspaceSrc, /const createLayerWithUndo = [\s\S]{0,300}?recordLayerCreation\(created\)/);
   assert.match(workspaceSrc, /onRegisterRecordLayerCreation/);
   assert.match(workspaceSrc, /candidate\?\.layerCreated\?\.model/);
