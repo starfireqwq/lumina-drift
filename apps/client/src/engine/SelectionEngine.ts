@@ -1,5 +1,6 @@
 import { BufferImageSource, Container, Graphics, Sprite, Texture } from 'pixi.js';
 import { smoothMaskBuffer } from './selectionAdvanced';
+import { getLassoStabilizer, stabilizeLassoPath } from '../services/lassoStabilizer';
 import {
   compressTileBuffer,
   contractSelectionMask,
@@ -53,6 +54,9 @@ export class SelectionEngine {
 
   private isSelecting: boolean = false;
   private currentPoints: Array<{ x: number; y: number }> = [];
+  /** The lasso as drawn; currentPoints is it after stabilization (防抖) */
+  private rawLassoPoints: Array<{ x: number; y: number }> = [];
+  private lassoStabilizer = 0;
   private marquee: {
     kind: 'rect' | 'ellipse';
     start: { x: number; y: number };
@@ -131,15 +135,20 @@ export class SelectionEngine {
   public startLasso(x: number, y: number, thinDraft = false) {
     this.thinLassoDraft = thinDraft;
     this.isSelecting = true;
+    this.lassoStabilizer = getLassoStabilizer();
+    this.rawLassoPoints = [{ x, y }];
     this.currentPoints = [{ x, y }];
     this.renderDraftLasso();
   }
 
   public addLassoPoint(x: number, y: number) {
     if (!this.isSelecting) return;
-    const last = this.currentPoints[this.currentPoints.length - 1];
+    const raw = this.rawLassoPoints.length ? this.rawLassoPoints : this.currentPoints;
+    const last = raw[raw.length - 1];
     if (Math.hypot(x - last.x, y - last.y) > 2) {
-      this.currentPoints.push({ x, y });
+      raw.push({ x, y });
+      this.rawLassoPoints = raw;
+      this.currentPoints = this.lassoStabilizer > 0 ? stabilizeLassoPath(raw, this.lassoStabilizer) : [...raw];
       this.renderDraftLasso();
     }
   }
