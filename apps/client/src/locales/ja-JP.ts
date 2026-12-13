@@ -1197,6 +1197,8 @@ export const jaJP: Translations = {
     exportAco: '.aco で書き出す',
     importPaletteSuccess: 'パレットを読み込みました。',
     importPaletteError: 'このパレットファイルを読み込めませんでした。',
+    paletteFromImage: '画像から',
+    paletteFromImageTitle: '画像の主な色から新しいパレットセットを作ります（最大 16 色、多く使われている順）',
     exportPaletteError: 'このパレットを書き出せませんでした。',
     paletteSetDefault: 'お気に入り',
     paletteSetUntitled: '名称未設定のパレット',

@@ -1197,6 +1197,8 @@ export const zhCN: Translations = {
     exportAco: '导出 .aco',
     importPaletteSuccess: '已导入色板。',
     importPaletteError: '无法导入此色板文件。',
+    paletteFromImage: '从图片',
+    paletteFromImageTitle: '从一张图片的主要颜色新建色板组（最多 16 色，用得最多的排在前面）',
     exportPaletteError: '无法导出此色板。',
     paletteSetDefault: '收藏夹',
     paletteSetUntitled: '未命名色板',

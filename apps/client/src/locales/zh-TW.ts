@@ -1197,6 +1197,8 @@ export const zhTW: Translations = {
     exportAco: '匯出 .aco',
     importPaletteSuccess: '已匯入色票組。',
     importPaletteError: '無法匯入此色票檔。',
+    paletteFromImage: '從圖片',
+    paletteFromImageTitle: '從一張圖片的主要顏色建立新的色票組（最多 16 色，用得最多的排前面）',
     exportPaletteError: '無法匯出此色票組。',
     paletteSetDefault: '我的最愛',
     paletteSetUntitled: '未命名色票組',

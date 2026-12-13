@@ -1174,6 +1174,8 @@ export interface Translations {
     exportAco: string;
     importPaletteSuccess: string;
     importPaletteError: string;
+    paletteFromImage: string;
+    paletteFromImageTitle: string;
     exportPaletteError: string;
     paletteSetDefault: string;
     paletteSetUntitled: string;

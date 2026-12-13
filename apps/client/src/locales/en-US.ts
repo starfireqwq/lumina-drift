@@ -1197,6 +1197,8 @@ export const enUS: Translations = {
     exportAco: 'Export .aco',
     importPaletteSuccess: 'Palette imported.',
     importPaletteError: 'Could not import this palette file.',
+    paletteFromImage: 'From image',
+    paletteFromImageTitle: 'New palette set from the main colours of a picture (up to 16, most used first)',
     exportPaletteError: 'Could not export this palette.',
     paletteSetDefault: 'Favorites',
     paletteSetUntitled: 'Untitled Palette',
