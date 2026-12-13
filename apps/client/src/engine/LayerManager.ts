@@ -344,6 +344,11 @@ export class LayerManager {
   private pendingReadCount = 0;
   private pendingBakReads = new Map<string, number>();
   private heldBakSlots = new Map<string, Set<Slot>>();
+  /**
+   * The last save's compressed tiles of each GPU-held layer, by pixel version: a save reads back and
+   * compresses only the layers changed since the one before (a whole 6000×8500 layer is ~200 MB to read).
+   */
+  private exportTileCache = new WeakMap<LayerItem, { version: number; width: number; height: number; tiles: TileData[] }>();
   private pendingAfterSlots = new Map<string, Map<Slot, number>>();
   private heldAfterSlots = new Map<string, Set<Slot>>();
   /** The layer being edited: kept warm (never frozen to the CPU), drawn into tile by tile */
@@ -4371,6 +4376,8 @@ export class LayerManager {
       if (!item.pp) return; // never allocated = nothing changed since the last sync
       this.flushPendingReads();
       this.copyInto(item.pp, item.rt);
+      // The pixel version stays (see finishNavigatorEdit), so a save's copy taken meanwhile is dropped
+      this.exportTileCache?.delete(item);
     }
     if (item.shown) this.onStageChange?.();
     this.finishNavigatorEdit(item, true);
@@ -5549,10 +5556,23 @@ export class LayerManager {
         return createExportTile(col, row, w, h, data, compression);
       });
     }
+    // Only whole-texture layers: the tiled ones already keep compressed copies of their clean tiles
+    const resident = Boolean(item.rt);
+    const cached = resident ? this.exportTileCache?.get(item) : undefined;
+    if (cached && cached.version === item.version && cached.width === this.canvasWidth && cached.height === this.canvasHeight) {
+      return [...cached.tiles];
+    }
+    const version = item.version;
+    const width = this.canvasWidth;
+    const height = this.canvasHeight;
     const tiles: TileData[] = [];
     for await (const { stored, raw } of this.readExportTileBatches(item)) {
       tiles.push(...stored);
       if (raw.length) tiles.push(...await compressTiles(raw));
+    }
+    // readExportTileBatches throws when the layer changes midway; the version check covers the last batch
+    if (resident && item.version === version && this.layersMap.get(layerId) === item) {
+      this.exportTileCache?.set(item, { version, width, height, tiles: [...tiles] });
     }
     return tiles;
   }

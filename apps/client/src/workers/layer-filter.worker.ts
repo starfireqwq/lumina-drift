@@ -1,4 +1,5 @@
-import { PIXEL_FILTER_RUNNERS, runDraftFilter, runPixelFilter, toneHistogram, type FilterValues } from '@atelier/shared';
+import { blendFiltered, filterNumber, PIXEL_FILTER_RUNNERS, runDraftFilter, runPixelFilter, toneHistogram, type FilterValues } from '@atelier/shared';
+import { gpuGaussianBlur } from '../engine/gpuGaussian';
 
 /**
  * The resident filter worker (engine/filterWorkerClient.ts keeps one alive). A job does not start
@@ -17,7 +18,17 @@ type Job = {
   histogram?: boolean;
   /** Work out a quick draft on a copy shrunk this many times (2 or more; filters that allow it) */
   draft?: number;
+  /** Skip the GPU (self-checks compare the two) */
+  cpu?: boolean;
 };
+
+/** 高斯模糊 at full size on the GPU (tens of times faster on a big layer); null = use the CPU */
+function gpuFilter(job: Job): Uint8Array | null {
+  if (job.cpu || job.draft || job.id !== 'gaussian') return null;
+  const output = gpuGaussianBlur(job.pixels, job.width, job.height, filterNumber(job.values, 'radius', 8));
+  if (output) blendFiltered(job.pixels, output, job.mask, false);
+  return output;
+}
 
 let queued: Job | null = null;
 let scheduled = false;
@@ -33,9 +44,9 @@ function runQueued() {
     const runner = PIXEL_FILTER_RUNNERS[job.id];
     if (!runner) throw new Error(`Unknown filter: ${job.id}`);
     const histogram = job.histogram ? toneHistogram(job.pixels, job.width, job.height, job.mask) : undefined;
-    const output = job.draft
+    const output = gpuFilter(job) ?? (job.draft
       ? runDraftFilter(runner, job.pixels, job.width, job.height, job.values, job.mask, job.draft)
-      : runPixelFilter(runner, job.pixels, job.width, job.height, job.values, job.mask);
+      : runPixelFilter(runner, job.pixels, job.width, job.height, job.values, job.mask));
     self.postMessage({ request: job.request, output, histogram }, { transfer: histogram ? [output.buffer, histogram.buffer] : [output.buffer] });
   } catch (error) {
     self.postMessage({ request: job.request, error: String(error) });

@@ -447,6 +447,17 @@ const ANIM_PREFETCH_FRAMES = 6;
 const FILTER_REFINING_DELAY_MS = 200;
 /** After a draft preview shows, the full one starts if the settings stay put this long */
 const FILTER_DRAFT_SETTLE_MS = 100;
+
+/** A finished full-size filter preview of one layer, kept for Apply (see filterResultRef) */
+type FilterPreviewResult = {
+  item: NonNullable<ReturnType<LayerManager['getLayerItem']>>;
+  version: number;
+  key: string;
+  mask: Uint8Array | null | undefined;
+  alphaLocked: boolean;
+  source: Uint8Array;
+  output: Uint8Array;
+};
 /** Touch screens (phones, tablets) are slower: their draft previews start on smaller layers */
 const coarsePointer = () => typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches;
 /**
@@ -1459,6 +1470,11 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     | { kind: 'composite'; version: string; includeBg: boolean; width: number; height: number; pixels: Uint8Array }
     | null
   >(null);
+  /**
+   * The last full-size preview of a layer filter (not a draft): Apply with the same settings uses it
+   * instead of working the filter out a second time (a big blur took as long again).
+   */
+  const filterResultRef = useRef<FilterPreviewResult | null>(null);
 
   // Tools & Properties State
   const [currentTool, setCurrentTool] = useState<ToolType>('brush');
@@ -4021,6 +4037,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
 
   const clearFilterPreview = () => {
     filterSourceRef.current = null;
+    filterResultRef.current = null;
     filterSplitViewRef.current?.detach();
     const preview = filterPreviewRef.current;
     if (!preview) return;
@@ -4352,8 +4369,21 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     });
   };
 
+  /** Settings that make two runs of a filter the same (the painting colour is one of them) */
+  const filterResultKey = (filter: FilterJob) =>
+    JSON.stringify([filter.id, filter.values, brushPropsRef.current?.color ?? brushProps.color]);
+
+  /** The finished preview of `item`, if it still matches the layer, the selection and these settings */
+  const takeFilterResult = (item: FilterPreviewResult['item'], filter: FilterJob) => {
+    const kept = filterResultRef.current;
+    filterResultRef.current = null;
+    if (!kept || kept.item !== item || kept.version !== item.version || kept.key !== filterResultKey(filter) ||
+      kept.mask !== selectionEngineRef.current?.getMaskArray() || kept.alphaLocked !== Boolean(item.model.alphaLocked)) return null;
+    return kept;
+  };
+
   const applyFilterToLayer = async (
-    layerId: string, filter: FilterJob, isCurrent = () => true,
+    layerId: string, filter: FilterJob, isCurrent = () => true, reuse: FilterPreviewResult | null = null,
   ): Promise<'ok' | 'unchanged' | AutoActionErrorCode> => {
     const layer = layersRef.current.find((entry) => entry.id === layerId);
     if (!layer) return 'no_layer';
@@ -4389,15 +4419,17 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       return 'ok';
     }
     const rect = [{ x: 0, y: 0, w: width, h: height }];
-    const [source] = await lm.readAsync(layerId, rect);
+    // The finished preview already is this filter's result (checked against a fresh read below)
+    const kept = reuse?.item === item && reuse.mask === mask && reuse.alphaLocked === Boolean(layer.alphaLocked) ? reuse : null;
+    const [source] = kept ? [kept.source] : await lm.readAsync(layerId, rect);
     if (isStale()) return 'filter_failed';
-    const result = await computeLayerFilter(filter, source, width, height, layer.alphaLocked ? undefined : mask, {
+    const result = kept ? { output: kept.output } : await computeLayerFilter(filter, source, width, height, layer.alphaLocked ? undefined : mask, {
       draft: 0, previewOnly: false, histogram: false,
     });
     if (!result || isStale()) return 'filter_failed';
 
     const pixels = result.output;
-    if (layer.alphaLocked) preserveFilteredAlpha(source, pixels, mask);
+    if (layer.alphaLocked && !kept) preserveFilteredAlpha(source, pixels, mask);
     const version = item.version;
     const [latest] = await lm.readAsync(layerId, rect);
     if (latest.some((value, index) => value !== source[index])) {
@@ -4464,9 +4496,11 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       const lm = layerManagerRef.current;
       if (!lm) return false;
       if (!previewOnly && item) {
+        // Taken before the preview goes (putting the layer's own texture back counts as a change)
+        const reuse = takeFilterResult(item, filter);
         clearFilterPreview();
         const result = await applyFilterToLayer(item.model.id, filter, () =>
-          request === filterRequestRef.current && !filterApplyNewLayerRef.current && getFilterLayer() === item);
+          request === filterRequestRef.current && !filterApplyNewLayerRef.current && getFilterLayer() === item, reuse);
         if (result === 'ok' || result === 'unchanged') {
           const values = { ...filter.values };
           delete values.currentColor;
@@ -4615,6 +4649,11 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       if (!pixels || stale()) return false;
       if (previewOnly) {
         showPreview(pixels);
+        // Kept for Apply while the layer stays as read (showPreview keeps the read only then)
+        const read = filterSourceRef.current;
+        filterResultRef.current = !toNewLayer && item && read?.kind === 'layer' && read.item === item && read.pixels === source
+          ? { item, version: item.version, key: filterResultKey(filter), mask, alphaLocked, source, output: pixels }
+          : null;
         return true;
       }
 
