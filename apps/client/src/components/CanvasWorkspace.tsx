@@ -2123,7 +2123,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   const transform = useTransformTool(toolCtx, selection.refreshSelection, applyVectorPayload, selectedLayerIdsRef);
   const {
     isTransformActive, transformPreviewUrl, transformBox, setTransformBox, distortMode, setDistortMode, isMeshWarpActive, isPuppetWarpActive,
-    transformLayerIdRef, transformTargetIdsRef, transformSourceCanvasRef, meshWarpInitialBoundsRef, startTransformMode, startFloatingPaste, applyTransform, cancelTransform, applyMeshWarp,
+    transformLayerIdRef, transformTargetIdsRef, transformSourceCanvasRef, transformInitialBoxRef, meshWarpInitialBoundsRef, startTransformMode, startFloatingPaste, applyTransform, cancelTransform, applyMeshWarp,
   } = transform;
   // 智慧對齊: content frames of the other visible layers (topmost 12), read once as a transform opens
   const [transformSnapRects, setTransformSnapRects] = useState<SnapRect[]>([]);
@@ -9232,6 +9232,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                         <TransformOverlay
                           isActive
                           box={transformBox}
+                          liftedBox={transformInitialBoxRef.current}
                           onChangeBox={setTransformBox}
                           // The selection moves with the pixels (a marquee left behind would clip brushes to an empty spot)
                           onApply={() => { applyTransform(); selection.refreshSelection(); }}

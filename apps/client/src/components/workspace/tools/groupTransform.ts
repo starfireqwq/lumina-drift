@@ -5,6 +5,7 @@ import type { ScopedUndoManager } from '../../../engine/ScopedUndoManager';
 import { findContentBounds } from '../../../utils/pixelBounds';
 import type { TransformBox } from '../../TransformOverlay';
 import type { Bounds } from './toolContext';
+import { applyAffine2D, transformBoxAffine } from '../../../utils/transformProjection';
 
 export function collectGroupTransformLayers(
   layers: readonly LayerModel[], groupId: string, canEdit: (layer: LayerModel) => boolean,
@@ -138,19 +139,9 @@ export function groupTransformPreview(
 
 /** Keeps whole-layer affine edits aligned with the vector engine's editable paths. */
 export function transformGroupVectorStroke(stroke: VectorStroke, from: TransformBox, to: TransformBox): VectorStroke {
-  const scaleX = to.width / from.width;
-  const scaleY = to.height / from.height;
-  const widthScale = Math.sqrt(Math.abs(scaleX * scaleY));
-  const cos = Math.cos(to.rotation);
-  const sin = Math.sin(to.rotation);
-  const transform = (x: number, y: number) => {
-    const dx = (x - from.x - from.width / 2) * scaleX;
-    const dy = (y - from.y - from.height / 2) * scaleY;
-    return {
-      x: to.x + to.width / 2 + dx * cos - dy * sin,
-      y: to.y + to.height / 2 + dx * sin + dy * cos,
-    };
-  };
+  const m = transformBoxAffine(from, to);
+  const widthScale = Math.sqrt(Math.abs(m.a * m.d - m.b * m.c));
+  const transform = (x: number, y: number) => applyAffine2D(m, { x, y });
   const anchors = stroke.anchors.map((anchor) => {
     const point = { ...anchor, ...transform(anchor.x, anchor.y), width: anchor.width * widthScale };
     if (anchor.cp1x !== undefined && anchor.cp1y !== undefined) {

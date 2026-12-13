@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { RefreshCw } from 'lucide-react';
+import { Frame, RefreshCw } from 'lucide-react';
 import { BarSelect, CanvasActionBar } from './workspace/CanvasActionBar';
 import { Segmented } from './workspace/ToolOptionsBar';
 import { DISTORT_MODES, getDistortModeOptions, type DistortMode } from '../utils/distortModes';
@@ -54,25 +54,39 @@ export const MeshWarpOverlay: React.FC<MeshWarpOverlayProps> = ({
   const draggingNodeIdxRef = useRef<number | null>(null);
   const dragNodesRef = useRef<MeshWarpNode[]>([]);
   const dragPointRef = useRef<{ x: number; y: number } | null>(null);
+  /** The grid's frame angle (radians): turned alone, the grid sits slanted over the picture */
+  const [frameRotation, setFrameRotation] = useState(0);
+  const [frameOnly, setFrameOnly] = useState(false);
+  const restNodesRef = useRef<MeshWarpNode[]>([]);
+  const rotateDragRef = useRef<{ start: number; centre: { x: number; y: number }; nodes: MeshWarpNode[]; rotation: number } | null>(null);
 
-  // Initialize grid nodes
+  // Initialize grid nodes on a frame at `rotation` that holds the picture. Each node keeps the source
+  // position (u, v) it starts on, so a slanted grid at rest shows the picture unchanged.
   const initGrid = useCallback(
-    (size: number) => {
+    (size: number, rotation = 0) => {
       const newNodes: MeshWarpNode[] = [];
       const { minX, minY, width, height } = initialBounds;
+      const cos = Math.cos(rotation);
+      const sin = Math.sin(rotation);
+      const corners = [[minX, minY], [minX + width, minY], [minX + width, minY + height], [minX, minY + height]]
+        .map(([x, y]) => ({ x: x * cos + y * sin, y: -x * sin + y * cos }));
+      const fx = Math.min(...corners.map(p => p.x));
+      const fy = Math.min(...corners.map(p => p.y));
+      const fw = Math.max(...corners.map(p => p.x)) - fx;
+      const fh = Math.max(...corners.map(p => p.y)) - fy;
 
       for (let r = 0; r < size; r++) {
-        const v = r / (size - 1);
+        const gv = r / (size - 1);
         for (let c = 0; c < size; c++) {
-          const u = c / (size - 1);
-          newNodes.push({
-            x: minX + u * width,
-            y: minY + v * height,
-            u,
-            v,
-          });
+          const gu = c / (size - 1);
+          const lx = fx + gu * fw;
+          const ly = fy + gv * fh;
+          const x = lx * cos - ly * sin;
+          const y = lx * sin + ly * cos;
+          newNodes.push({ x, y, u: (x - minX) / (width || 1), v: (y - minY) / (height || 1) });
         }
       }
+      restNodesRef.current = newNodes;
       setNodes(newNodes);
       setSelectedNodeIdx(null);
     },
@@ -81,9 +95,12 @@ export const MeshWarpOverlay: React.FC<MeshWarpOverlayProps> = ({
 
   useEffect(() => {
     if (isActive) {
-      initGrid(gridSize);
+      initGrid(gridSize, frameRotation);
     }
+    // frameRotation is applied by the knob itself (it re-grids as it turns)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isActive, mode, gridSize, initGrid]);
+  useEffect(() => { setFrameRotation(0); }, [initialBounds]);
 
   // Keyboard Enter, Escape & Arrow-key precision nudge (1px / Shift+Arrow 10px)
   useEffect(() => {
@@ -213,10 +230,12 @@ export const MeshWarpOverlay: React.FC<MeshWarpOverlayProps> = ({
               const interp = (u: number, v: number) => {
                 if (projective) {
                   const w = 1 + g * u + h * v;
+                  // Source position: bilinear in the cell's own parameters (exact for a slanted frame too)
                   return {
                     ...project((n00.x + (n10.x * (1 + g) - n00.x) * u + (n01.x * (1 + h) - n00.x) * v) / w,
                       (n00.y + (n10.y * (1 + g) - n00.y) * u + (n01.y * (1 + h) - n00.y) * v) / w),
-                    u, v,
+                    u: n00.u * (1 - u) * (1 - v) + n10.u * u * (1 - v) + n01.u * (1 - u) * v + n11.u * u * v,
+                    v: n00.v * (1 - u) * (1 - v) + n10.v * u * (1 - v) + n01.v * (1 - u) * v + n11.v * u * v,
                   };
                 }
                 const w00 = (1 - u) * (1 - v);
@@ -292,8 +311,8 @@ export const MeshWarpOverlay: React.FC<MeshWarpOverlayProps> = ({
       onCancel();
       return;
     }
-    if (nodes.every((node) => node.x === initialBounds.minX + node.u * initialBounds.width &&
-      node.y === initialBounds.minY + node.v * initialBounds.height)) {
+    if (nodes.every((node, i) => node.x === restNodesRef.current[i]?.x && node.y === restNodesRef.current[i]?.y) &&
+      Math.abs(Math.sin(frameRotation)) < 1e-9) {
       onCancel();
       return;
     }
@@ -350,6 +369,16 @@ export const MeshWarpOverlay: React.FC<MeshWarpOverlayProps> = ({
     const y = Math.min(canvasHeight * 2, Math.max(-canvasHeight, node.y + point.y - start.y));
     const dx = x - node.x;
     const dy = y - node.y;
+    // Parallel / perspective edges move along the frame's own axes (the frame may be turned)
+    const fcos = Math.cos(frameRotation);
+    const fsin = Math.sin(frameRotation);
+    const ldx = dx * fcos + dy * fsin;
+    const ldy = -dx * fsin + dy * fcos;
+    const row = Math.floor(index / gridSize);
+    const col = index % gridSize;
+    const along = (entry: MeshWarpNode, k: number, horizontal: boolean) => horizontal
+      ? { ...entry, x: entry.x + k * ldx * fcos, y: entry.y + k * ldx * fsin }
+      : { ...entry, x: entry.x - k * ldy * fsin, y: entry.y + k * ldy * fcos };
 
     // Alt-key symmetric counterpart drag (mirrors horizontal opposite node; falls back to vertical opposite on center column)
     let mirrorIdx = -1;
@@ -374,23 +403,30 @@ export const MeshWarpOverlay: React.FC<MeshWarpOverlayProps> = ({
     }
 
     setNodes(original.map((entry, i) => {
+      const entryRow = Math.floor(i / gridSize);
+      const entryCol = i % gridSize;
       if (mode === 'parallel') {
-        const horizontal = Math.abs(dx) >= Math.abs(dy);
-        if (horizontal && entry.v === node.v) return { ...entry, x: entry.x + dx };
-        if (!horizontal && entry.u === node.u) return { ...entry, y: entry.y + dy };
+        const horizontal = Math.abs(ldx) >= Math.abs(ldy);
+        if (horizontal && entryRow === row) return along(entry, 1, true);
+        if (!horizontal && entryCol === col) return along(entry, 1, false);
         return entry;
       }
       if (mode === 'perspective') {
-        const horizontal = Math.abs(dx) >= Math.abs(dy);
-        if (horizontal && entry.v === node.v) {
-          const maxInward = initialBounds.width / 2 - 1;
-          const bounded = node.u === 0 ? Math.min(dx, maxInward) : Math.max(dx, -maxInward);
-          return { ...entry, x: entry.x + (i === index ? bounded : -bounded) };
+        const horizontal = Math.abs(ldx) >= Math.abs(ldy);
+        const rest = restNodesRef.current;
+        const frameW = Math.hypot(rest[gridSize - 1].x - rest[0].x, rest[gridSize - 1].y - rest[0].y) || initialBounds.width;
+        const frameH = Math.hypot(rest[gridSize * (gridSize - 1)].x - rest[0].x, rest[gridSize * (gridSize - 1)].y - rest[0].y) || initialBounds.height;
+        if (horizontal && entryRow === row) {
+          const maxInward = frameW / 2 - 1;
+          const bounded = col === 0 ? Math.min(ldx, maxInward) : Math.max(ldx, -maxInward);
+          const k = (i === index ? 1 : -1) * (ldx ? bounded / ldx : 0);
+          return along(entry, k, true);
         }
-        if (!horizontal && entry.u === node.u) {
-          const maxInward = initialBounds.height / 2 - 1;
-          const bounded = node.v === 0 ? Math.min(dy, maxInward) : Math.max(dy, -maxInward);
-          return { ...entry, y: entry.y + (i === index ? bounded : -bounded) };
+        if (!horizontal && entryCol === col) {
+          const maxInward = frameH / 2 - 1;
+          const bounded = row === 0 ? Math.min(ldy, maxInward) : Math.max(ldy, -maxInward);
+          const k = (i === index ? 1 : -1) * (ldy ? bounded / ldy : 0);
+          return along(entry, k, false);
         }
         return entry;
       }
@@ -413,7 +449,62 @@ export const MeshWarpOverlay: React.FC<MeshWarpOverlayProps> = ({
     if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
   };
 
+  // Rotate knob: turns the grid with the picture; with Alt (or 只轉外框) the frame alone (re-grids)
+  const gridCentre = () => {
+    const corners = [0, gridSize - 1, gridSize * gridSize - 1, gridSize * (gridSize - 1)].map(i => nodes[i]).filter(Boolean);
+    return { x: corners.reduce((a, p) => a + p.x, 0) / corners.length, y: corners.reduce((a, p) => a + p.y, 0) / corners.length };
+  };
+  const startRotate = (event: React.PointerEvent<SVGGElement>) => {
+    event.stopPropagation();
+    event.currentTarget.setPointerCapture(event.pointerId);
+    const centre = gridCentre();
+    const p = screenToCanvas(event.clientX, event.clientY);
+    rotateDragRef.current = { start: Math.atan2(p.y - centre.y, p.x - centre.x), centre, nodes, rotation: frameRotation };
+  };
+  const moveRotate = (event: React.PointerEvent<SVGGElement>) => {
+    const drag = rotateDragRef.current;
+    if (!drag) return;
+    event.stopPropagation();
+    const p = screenToCanvas(event.clientX, event.clientY);
+    let turn = Math.atan2(p.y - drag.centre.y, p.x - drag.centre.x) - drag.start;
+    if (event.shiftKey) {
+      const step = Math.PI / 12;
+      turn = Math.round((drag.rotation + turn) / step) * step - drag.rotation;
+    }
+    setFrameRotation(drag.rotation + turn);
+    if (event.altKey || frameOnly) {
+      initGrid(gridSize, drag.rotation + turn);
+      return;
+    }
+    const cos = Math.cos(turn);
+    const sin = Math.sin(turn);
+    setNodes(drag.nodes.map((n) => {
+      const ox = n.x - drag.centre.x;
+      const oy = n.y - drag.centre.y;
+      return { ...n, x: drag.centre.x + ox * cos - oy * sin, y: drag.centre.y + ox * sin + oy * cos };
+    }));
+  };
+  const endRotate = (event: React.PointerEvent<SVGGElement>) => {
+    event.stopPropagation();
+    rotateDragRef.current = null;
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
+  };
+
   if (!isActive) return null;
+
+  const knob = (() => {
+    const a = nodes[0];
+    const b = nodes[gridSize - 1];
+    if (!a || !b) return null;
+    const sa = canvasToScreen(a.x, a.y);
+    const sb = canvasToScreen(b.x, b.y);
+    const c = gridCentre();
+    const sc = canvasToScreen(c.x, c.y);
+    const mid = { x: (sa.x + sb.x) / 2, y: (sa.y + sb.y) / 2 };
+    const out = { x: mid.x - sc.x, y: mid.y - sc.y };
+    const len = Math.hypot(out.x, out.y) || 1;
+    return { mid, at: { x: mid.x + out.x / len * 28, y: mid.y + out.y / len * 28 } };
+  })();
 
   return (
     <div className="absolute inset-0 z-30 pointer-events-none select-none">
@@ -469,6 +560,16 @@ export const MeshWarpOverlay: React.FC<MeshWarpOverlayProps> = ({
           return lines;
         })()}
 
+        {knob && (
+          <g data-testid="mesh-warp-rotate" className="pointer-events-auto touch-none cursor-grab"
+            onPointerDown={startRotate} onPointerMove={moveRotate} onPointerUp={endRotate} onPointerCancel={endRotate}>
+            <title>{t.transformPlus.rotateKnobTitle}</title>
+            <line x1={knob.mid.x} y1={knob.mid.y} x2={knob.at.x} y2={knob.at.y} stroke="#6366F1" strokeWidth="1.5" />
+            <circle cx={knob.at.x} cy={knob.at.y} r={14} fill="transparent" />
+            <circle cx={knob.at.x} cy={knob.at.y} r={7} fill="#6366F1" stroke="#fff" strokeWidth="2" />
+          </g>
+        )}
+
         {/* Nodes with enlarged >=28px touch hit targets & selected highlight */}
         {nodes.map((node, idx) => {
           const sPos = canvasToScreen(node.x, node.y);
@@ -523,7 +624,11 @@ export const MeshWarpOverlay: React.FC<MeshWarpOverlayProps> = ({
           <Segmented label="網格密度" value={String(gridSize)} onChange={(v) => setGridSize(Number(v))}
             options={[3, 4, 5].map((n) => ({ id: String(n), label: `${n}×${n}` }))} />
         )}
-        <button type="button" onClick={() => initGrid(gridSize)} title="重設所有控制點" className="atelier-btn atelier-btn--ghost">
+        <button type="button" data-testid="mesh-warp-frame-only" aria-pressed={frameOnly} onClick={() => setFrameOnly(v => !v)}
+          title={t.transformPlus.rotateFrameOnlyTitle} className={`atelier-btn ${frameOnly ? 'atelier-btn--primary' : 'atelier-btn--ghost'}`}>
+          <Frame />{t.transformPlus.rotateFrameOnly}
+        </button>
+        <button type="button" onClick={() => { setFrameRotation(0); initGrid(gridSize, 0); }} title="重設所有控制點" className="atelier-btn atelier-btn--ghost">
           <RefreshCw />重設
         </button>
       </CanvasActionBar>

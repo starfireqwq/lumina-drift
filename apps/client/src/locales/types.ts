@@ -551,6 +551,9 @@ export interface Translations {
     snapTitle: string;
     rotateOutside: string;
     rotateOutsideTitle: string;
+    rotateFrameOnly: string;
+    rotateFrameOnlyTitle: string;
+    rotateKnobTitle: string;
     numeric: string;
     angle: string;
     flipH: string;

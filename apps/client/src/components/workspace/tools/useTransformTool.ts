@@ -4,6 +4,7 @@ import type { LayerModel, SelectionSnapshot, VectorStroke } from '@atelier/share
 import { findContentBounds } from '../../../utils/pixelBounds';
 import { DISTORT_MODES, type DistortMode } from '../../../utils/distortModes';
 import type { TransformBox } from '../../TransformOverlay';
+import { transformBoxAffine, transformedLiftBounds } from '../../../utils/transformProjection';
 import type { Bounds, Point, ToolContext } from './toolContext';
 import { commitInOrder, diffTilesAsync } from './asyncTiles';
 import {
@@ -19,13 +20,17 @@ let nextGroupOp = 0;
 /** A free transform previewed by moving the layers' displays (no selection): nothing is lifted until apply */
 type InPlaceTransform = { ids: readonly string[]; isGroup: boolean; multi: boolean; content: (Bounds | null)[] };
 
-/** Maps the lifted box onto the current one (scale and rotation about the centres) */
+/** Maps the lifted box onto the current one (scale and rotation about the centres, plus the slant of a turned frame) */
 function boxMatrix(from: TransformBox, to: TransformBox): Matrix {
-  return new Matrix()
-    .translate(-(from.x + from.width / 2), -(from.y + from.height / 2))
-    .scale(to.width / from.width, to.height / from.height)
-    .rotate(to.rotation - from.rotation)
-    .translate(to.x + to.width / 2, to.y + to.height / 2);
+  const { a, b, c, d, e, f } = transformBoxAffine(from, to);
+  return new Matrix(a, b, c, d, e, f);
+}
+
+/** Where a source canvas drawn centred on the lifted box goes: its matrix in sprite-local (centred) units */
+function sourceMatrix(from: TransformBox, to: TransformBox): Matrix {
+  const m = boxMatrix(from, to);
+  const origin = m.apply({ x: from.x + from.width / 2, y: from.y + from.height / 2 });
+  return new Matrix(m.a, m.b, m.c, m.d, origin.x, origin.y);
 }
 
 function transformBoxBounds(box: TransformBox) {
@@ -612,6 +617,15 @@ export function useTransformTool(
     if (!source || !origin) return null;
     if (!source.width || !source.height) return 'empty' as const;
     const from: TransformBox = { x: initBox.x + origin.x, y: initBox.y + origin.y, width: source.width, height: source.height, rotation: 0 };
+    if (curBox.basis) {
+      // A turned frame slants the content: bound the child's corners after the map
+      const m = boxMatrix(initBox, curBox);
+      const pts = [[from.x, from.y], [from.x + from.width, from.y], [from.x + from.width, from.y + from.height], [from.x, from.y + from.height]]
+        .map(([x, y]) => m.apply({ x, y }));
+      const minX = Math.min(...pts.map(p => p.x)); const maxX = Math.max(...pts.map(p => p.x));
+      const minY = Math.min(...pts.map(p => p.y)); const maxY = Math.max(...pts.map(p => p.y));
+      return { from, to: { x: minX, y: minY, width: maxX - minX, height: maxY - minY, rotation: 0 } };
+    }
     const centre = boxMatrix(initBox, curBox).apply({ x: from.x + from.width / 2, y: from.y + from.height / 2 });
     const width = from.width * curBox.width / initBox.width;
     const height = from.height * curBox.height / initBox.height;
@@ -832,10 +846,7 @@ export function useTransformTool(
     // A folder child is drawn only where its own content lands, not over the whole box
     const area = child?.to ?? curBox;
     const lm = layerManagerRef.current!;
-    const cx = curBox.x + curBox.width / 2;
-    const cy = curBox.y + curBox.height / 2;
-    const scaleX = curBox.width / initBox.width;
-    const scaleY = curBox.height / initBox.height;
+    const place = sourceMatrix(initBox, curBox);
     if (lm.allowFullCanvasTextures && source.width <= lm.maxTextureSize && source.height <= lm.maxTextureSize) {
       const tex = Texture.from(source);
       const spr = Sprite.from(tex);
@@ -845,9 +856,7 @@ export function useTransformTool(
       holder.addChild(spr);
       try {
         spr.anchor.set(0.5);
-        spr.position.set(cx, cy);
-        spr.rotation = curBox.rotation;
-        spr.scale.set(scaleX, scaleY);
+        spr.setFromMatrix(place);
         const target = lm.drawTarget(layerId, { whole: !groupSourcesRef.current });
         if (target instanceof RenderTexture) pixiAppRef.current!.renderer.render({ container: holder, target, clear: false });
         else if (target) {
@@ -868,9 +877,7 @@ export function useTransformTool(
         const y = row * side;
         paint.resetTransform();
         paint.clearRect(0, 0, side, side);
-        paint.translate(cx - x, cy - y);
-        paint.rotate(curBox.rotation);
-        paint.scale(scaleX, scaleY);
+        paint.setTransform(place.a, place.b, place.c, place.d, place.tx - x, place.ty - y);
         paint.drawImage(source, -source.width / 2, -source.height / 2);
         lm.stampCanvasOnLayer(layerId, chunk, x, y);
       }
@@ -883,25 +890,19 @@ export function useTransformTool(
     const maskCanvas = transformMaskCanvasRef.current;
     const selection = selectionEngineRef.current;
     if (!maskCanvas || !canvas || !selection) return false;
-    const cx = curBox.x + curBox.width / 2;
-    const cy = curBox.y + curBox.height / 2;
-    const cos = Math.abs(Math.cos(curBox.rotation));
-    const sin = Math.abs(Math.sin(curBox.rotation));
-    const hw = (Math.abs(curBox.width) * cos + Math.abs(curBox.height) * sin) / 2;
-    const hh = (Math.abs(curBox.width) * sin + Math.abs(curBox.height) * cos) / 2;
-    const x = Math.max(0, Math.floor(cx - hw));
-    const y = Math.max(0, Math.floor(cy - hh));
-    const w = Math.min(canvas.width, Math.ceil(cx + hw)) - x;
-    const h = Math.min(canvas.height, Math.ceil(cy + hh)) - y;
+    const bounds = transformedLiftBounds(initBox, curBox);
+    const x = Math.max(0, Math.floor(bounds.minX));
+    const y = Math.max(0, Math.floor(bounds.minY));
+    const w = Math.min(canvas.width, Math.ceil(bounds.maxX)) - x;
+    const h = Math.min(canvas.height, Math.ceil(bounds.maxY)) - y;
     if (w <= 0 || h <= 0) return false;
     const patch = document.createElement('canvas');
     patch.width = w;
     patch.height = h;
     const c2d = patch.getContext('2d', { willReadFrequently: true });
     if (!c2d) return false;
-    c2d.translate(cx - x, cy - y);
-    c2d.rotate(curBox.rotation);
-    c2d.scale(curBox.width / initBox.width, curBox.height / initBox.height);
+    const place = sourceMatrix(initBox, curBox);
+    c2d.setTransform(place.a, place.b, place.c, place.d, place.tx - x, place.ty - y);
     c2d.drawImage(maskCanvas, -maskCanvas.width / 2, -maskCanvas.height / 2);
     const px = c2d.getImageData(0, 0, w, h).data;
     const coverage = new Uint8Array(canvas.width * canvas.height);
@@ -1018,6 +1019,7 @@ export function useTransformTool(
     isTransformActive,
     transformPreviewUrl,
     transformBox, setTransformBox,
+    transformInitialBoxRef,
     distortMode, setDistortMode,
     isMeshWarpActive,
     isPuppetWarpActive,
