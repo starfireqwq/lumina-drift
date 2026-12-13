@@ -6,6 +6,7 @@ import {
 } from '@atelier/shared';
 import { animationDisplay } from './AnimationEngine';
 import { scaledTileRect } from './luminaHistory';
+import { historyTilesFromWebp } from './luminaHistoryWebp';
 import { compositeLayers, type LayerCanvasItem } from './layerComposite';
 import { ApiService } from '../services/api';
 import { getUserColor } from '../utils/userColors';
@@ -274,7 +275,11 @@ export class TimeLapseEngine {
 
       const rawOps = Array.isArray(res?.ops) ? res.ops : [];
       const filtered = filterTimeLapseOps(rawOps, layers);
-      this.ops = reconcileTimeLapseOpsWithSnapshot(filtered.ops, snapRes?.bundle, rawOps);
+      const hasWebpTiles = filtered.ops.some((op) =>
+        Array.isArray(op?.payload?.tiles) && op.payload.tiles.some((t: any) => t?.compression === 'webp'));
+      const decodedOps = hasWebpTiles ? await historyTilesFromWebp(filtered.ops) : filtered.ops;
+      if (controller.signal.aborted) return 0;
+      this.ops = reconcileTimeLapseOpsWithSnapshot(decodedOps, snapRes?.bundle, rawOps);
       this.maskLayerIds = filtered.maskLayerIds;
       this.loadedOps = this.ops.length;
       this.expectedTotalOps = this.ops.length;

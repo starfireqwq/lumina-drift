@@ -294,9 +294,11 @@ async function restoreReplayHistory(
   idMap: ReadonlyMap<string, string>,
 ): Promise<boolean> {
   const fileOps = historyProvider ? await historyProvider() : null;
-  const ops = fileOps ? await historyTilesFromWebp(remapHistoryOps(fileOps, idMap)) : [];
+  // Keep WebP history tiles as WebP in IndexedDB instead of transcoding thousands of ops to LZ4 on open;
+  // TimeLapseEngine decodes WebP lazily only when the user opens replay, and re-saving reuses WebP directly.
+  const ops = fileOps ? remapHistoryOps(fileOps, idMap) : [];
   if (ops.length) await OfflineSessionStore.importHistoryOps(canvasId, ops);
-  else await OfflineSessionStore.recordBaseSnapshotOps(canvasId);
+  else OfflineSessionStore.deferBaseSnapshotOps(canvasId);
   return ops.length > 0;
 }
 
@@ -393,7 +395,13 @@ export class LuminaProjectEngine {
       if (!ops.length) return [];
       const resolution = packOptions.historyResolution ?? '1080p';
       const scale = historyScaleFor(canvas.width, canvas.height, resolution);
-      const scaled = await scaleHistoryOps(ops, scale, canvas.width, canvas.height);
+      // Only decode stored WebP tiles if the chosen export resolution is smaller than their stored scale
+      const needsWebpDecode = scale < 1 && ops.some((op) =>
+        Array.isArray(op?.payload?.tiles) && op.payload.tiles.some((t: any) =>
+          t?.compression === 'webp' && ((t.scale && t.scale > 0 ? t.scale : 1) > scale)));
+      const readyForScale = needsWebpDecode ? await historyTilesFromWebp(ops) : ops;
+      assertNotAborted();
+      const scaled = await scaleHistoryOps(readyForScale, scale, canvas.width, canvas.height);
       assertNotAborted();
       const compact = await historyTilesToWebp(scaled);
       assertNotAborted();
@@ -657,6 +665,8 @@ export class LuminaProjectEngine {
       groupId,
     });
     const defaultIds = (defaults ?? []).map((d) => d.id);
+    const isOfflineTarget = OfflineSessionStore.isOfflineCanvas(canvas.id);
+    if (isOfflineTarget) OfflineSessionStore.beginBulkImport(canvas.id);
 
     try {
       const byId = new Map(layers.map((l) => [l.id, l]));
@@ -804,6 +814,8 @@ export class LuminaProjectEngine {
         });
       }
       throw error;
+    } finally {
+      if (isOfflineTarget) OfflineSessionStore.endBulkImport(canvas.id);
     }
   }
 

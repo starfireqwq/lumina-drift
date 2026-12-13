@@ -103,7 +103,7 @@ import { CanvasViewport, ViewportState } from '../engine/Viewport';
 import { LayerManager, type CroppedLayerPixels, type LayerContextRecoverySnapshot, type TileConcurrencyContext } from '../engine/LayerManager';
 import { shouldPixelate } from '../engine/viewMagnification';
 import { buildTiledFilterPatch, filterUsesLocalPixels, readFilterMask, scaleFilterJob } from '../engine/tiledLayerFilter';
-import { compressTiles, decodeTiles, warmUpCommitWorkers } from '../engine/commitWorkers';
+import { compressTiles, decodeSnapshotTiles, decodeTiles, warmUpCommitWorkers } from '../engine/commitWorkers';
 import { commitInOrder, diffTilesAsync, tilesAsync, whenToolCommitsDone } from './workspace/tools/asyncTiles';
 import { BrushProperties, BrushRenderer } from '../engine/BrushRenderer';
 import { StrokePipeline } from '../engine/StrokePipeline';
@@ -271,7 +271,6 @@ import { FilterSplitView, filterSplit, useFilterSplit } from '../engine/filterSp
 import { sampleHistogramSource, type HistogramSample } from '../engine/color/histogram';
 import { loadPaperTexture, usePaperTexture } from '../engine/paperTexture';
 import {
-  chunkTilesForStreaming,
   createEmptyStoryboard,
   isPaperTextureVisible,
   normalizeStoryboardDocument,
@@ -2370,6 +2369,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     const isCurrent = () => layerManagerRef.current === layerManager && !layerManager.isContextLost();
     isReplayingRef.current = true;
     replayedSeqRef.current = 0;
+    layerManager.setReplaying(true);
+    layerManager.setThumbnailsPaused(true);
     const isOfflineCanvas = OfflineSessionStore.isOfflineCanvas(canvasId);
     hydrateBusyRef.current?.update({
       messageKey: isOfflineCanvas ? 'canvasSwitch' : 'roomHydrate',
@@ -2384,38 +2385,70 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         sinceSeq = snapRes.bundle.seq || 0;
         const totalSnapLayers = Math.max(1, snapRes.bundle.layers.length);
         const constrainedProfile = detectConstrainedDevice().isConstrained;
-        const appScreen = pixiAppRef.current?.screen;
-        const activeViewportBounds = viewportRef.current && appScreen?.width && appScreen?.height
-          ? computeViewportBounds(viewportRef.current, appScreen.width, appScreen.height)
-          : null;
+        const decodeBatchSize = constrainedProfile ? 64 : 256;
+        const decodeBatch = (batch: TileData[]) => {
+          const compressed = batch.filter((tile) => tile && tile.width > 0 && tile.height > 0 && tile.compression === 'lz4');
+          if (compressed.length < 4) return Promise.resolve<WeakMap<TileData, Uint8Array | number | null> | undefined>(undefined);
+          return decodeSnapshotTiles(compressed.map((tile) => ({
+            data: normalizeTileBytes(tile.data),
+            compression: 'lz4' as const,
+            w: tile.width,
+            h: tile.height,
+          }))).then((pixels) => new WeakMap(compressed.map((tile, idx) => [tile, pixels[idx]])));
+        };
+
+        type ResidentBatch = { layerId: string; tiles: TileData[]; blank: boolean; lastOfLayer: boolean };
+        const residentBatches: ResidentBatch[] = [];
+        let layersDone = 0;
+
         for (let i = 0; i < snapRes.bundle.layers.length; i++) {
           if (!isCurrent()) return;
           const layerSnap = snapRes.bundle.layers[i];
-          if (layerSnap.tiles?.length) {
-            if (layerSnap.tiles.length > (constrainedProfile ? 48 : 128)) {
-              const chunks = chunkTilesForStreaming(layerSnap.tiles, {
-                constrained: constrainedProfile,
-                viewport: activeViewportBounds,
-                ensureCompressed: false,
-              });
-              for (let ci = 0; ci < chunks.length; ci++) {
-                if (!isCurrent()) return;
-                layerManager.ingestSnapshotTiles(layerSnap.layerId, chunks[ci].tiles);
-                if (ci + 1 < chunks.length && ci % 2 === 1) {
-                  await new Promise((resolve) => setTimeout(resolve, 0));
-                }
-              }
-            } else {
-              layerManager.ingestSnapshotTiles(layerSnap.layerId, layerSnap.tiles);
-            }
-          }
           // The checkpoint replaces the ops that carried these, so restore them from it
           for (const vectorStroke of layerSnap.vectorStrokes || []) {
             vectorEngineRef.current?.addStroke(layerSnap.layerId, vectorStroke);
           }
+          if (layerSnap.tiles?.length) {
+            if (layerManager.isResident(layerSnap.layerId)) {
+              const blank = layerManager.isBlankResident(layerSnap.layerId);
+              for (let off = 0; off < layerSnap.tiles.length; off += decodeBatchSize) {
+                const slice = layerSnap.tiles.slice(off, off + decodeBatchSize);
+                residentBatches.push({
+                  layerId: layerSnap.layerId,
+                  tiles: slice,
+                  blank,
+                  lastOfLayer: off + decodeBatchSize >= layerSnap.tiles.length,
+                });
+              }
+              continue;
+            }
+            // Non-resident layers only store compressed cold tile references (no main-thread decode)
+            layerManager.ingestSnapshotTiles(layerSnap.layerId, layerSnap.tiles);
+          }
+          layersDone++;
           hydrateBusyRef.current?.update({
-            progress: 25 + Math.round(((i + 1) / totalSnapLayers) * 45),
+            progress: 25 + Math.round((layersDone / totalSnapLayers) * 45),
           });
+        }
+
+        // Decode resident layers' compressed tiles off the main thread in pipelined worker batches
+        if (residentBatches.length > 0) {
+          let nextDecode = decodeBatch(residentBatches[0].tiles);
+          for (let b = 0; b < residentBatches.length; b++) {
+            const predecoded = await nextDecode;
+            if (!isCurrent()) return;
+            if (b + 1 < residentBatches.length) {
+              nextDecode = decodeBatch(residentBatches[b + 1].tiles);
+            }
+            const job = residentBatches[b];
+            layerManager.ingestSnapshotTiles(job.layerId, job.tiles, predecoded, job.blank);
+            if (job.lastOfLayer) {
+              layersDone++;
+              hydrateBusyRef.current?.update({
+                progress: 25 + Math.round((layersDone / totalSnapLayers) * 45),
+              });
+            }
+          }
         }
       }
       replayedSeqRef.current = sinceSeq;
@@ -2446,6 +2479,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     } finally {
       // Live ops that arrived meanwhile were held back; draw the ones the replay did not cover
       if (isCurrent()) {
+        layerManager.setThumbnailsPaused(false);
+        layerManager.setReplaying(false);
         isReplayingRef.current = false;
         for (const op of takeBroadcastOps()) applyRemoteOp(op);
         presentCanvas();

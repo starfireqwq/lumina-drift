@@ -72,6 +72,8 @@ export interface OfflineCanvasRecord {
   strokeCount?: number;
   drawTimeMs?: number;
   storageV?: number;
+  /** Opened from a project file without replay history: record base pixels lazily on first edit */
+  needsBaseSnapshot?: boolean;
 }
 
 interface OfflineTileRow {
@@ -375,6 +377,8 @@ class OfflineSessionStoreImpl {
   private quotaWarnings = new Map<StorageQuotaWarning['kind'], number>();
   private quotaChecks = new Set<StorageQuotaWarning['kind']>();
   private quotaRetryCanvases = new Set<string>();
+  private bulkImporting = new Set<string>();
+  private pendingBulkPersist = new Set<string>();
 
   constructor() {
     this.loadFilePaths();
@@ -678,11 +682,11 @@ class OfflineSessionStoreImpl {
       map[`${tile.col}_${tile.row}`] = detached;
       stored.push(detached);
     }
-    this.markDirtyTiles(rec.canvas.id, layerId, stored);
+    this.markDirtyTiles(rec.canvas.id, layerId, stored, true);
     return stored;
   }
 
-  private markDirtyTiles(canvasId: string, layerId: string, tiles: TileData[]) {
+  private markDirtyTiles(canvasId: string, layerId: string, tiles: TileData[], alreadyDetached = false) {
     if (this.dirtyFullRewrite.has(canvasId)) return;
     let map = this.dirtyTileOps.get(canvasId);
     if (!map) {
@@ -695,22 +699,48 @@ class OfflineSessionStoreImpl {
       map.set(`${layerId}\0${key}`, {
         layerId,
         key,
-        tile: detachOfflineTile(t),
+        tile: alreadyDetached ? t : detachOfflineTile(t),
       });
     }
   }
 
-  private schedulePersist(canvasId: string) {
+  /** Pauses autosave timers while a multi-layer project import populates a brand-new offline canvas */
+  public beginBulkImport(canvasId: string) {
+    if (!isLocalOfflineCanvasId(canvasId)) return;
+    this.bulkImporting.add(canvasId);
+    const timer = this.saveTimers.get(canvasId);
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      this.saveTimers.delete(canvasId);
+      this.pendingBulkPersist.add(canvasId);
+    }
+  }
+
+  /** Ends bulk import and schedules a single settled persistence write after initial render */
+  public endBulkImport(canvasId: string, persistDelayMs = 1500) {
+    if (!isLocalOfflineCanvasId(canvasId)) return;
+    this.bulkImporting.delete(canvasId);
+    if (this.pendingBulkPersist.delete(canvasId)) {
+      this.schedulePersist(canvasId, persistDelayMs);
+    }
+  }
+
+  private schedulePersist(canvasId: string, delayMs = 250) {
     if (typeof window === 'undefined') return;
+    if (this.bulkImporting.has(canvasId)) {
+      this.pendingBulkPersist.add(canvasId);
+      return;
+    }
     if (this.saveTimers.has(canvasId)) return;
     const timer = window.setTimeout(() => {
       void this.persistRecordNow(canvasId).catch((error) => console.error('Offline canvas autosave failed:', error));
-    }, 250);
+    }, delayMs);
     this.saveTimers.set(canvasId, timer);
   }
 
   public async flushPendingWrites(): Promise<void> {
-    const queued = new Set([...this.saveTimers.keys(), ...this.dirtyFullRewrite, ...this.quotaRetryCanvases]);
+    const queued = new Set([...this.saveTimers.keys(), ...this.pendingBulkPersist, ...this.dirtyFullRewrite, ...this.quotaRetryCanvases]);
+    this.pendingBulkPersist.clear();
     for (const id of queued) this.persistRecordNow(id);
     await Promise.all(this.writesInProgress.values());
   }
@@ -808,6 +838,7 @@ class OfflineSessionStoreImpl {
           strokeCount: rec.strokeCount,
           drawTimeMs: rec.drawTimeMs,
           storageV: 2,
+          ...(rec.needsBaseSnapshot ? { needsBaseSnapshot: true } : {}),
         }
       : rec;
 
@@ -832,9 +863,20 @@ class OfflineSessionStoreImpl {
 
         if (writeHistory && pendingOps) {
           const opsStore = tx.objectStore(IDB_OPS_STORE);
-          for (const opRow of pendingOps) {
-            opsStore.put(opRow);
-          }
+          let opIdx = 0;
+          const writeOpsBatch = () => {
+            try {
+              let tail: IDBRequest | undefined;
+              const end = Math.min(pendingOps.length, opIdx + 64);
+              for (; opIdx < end; opIdx++) {
+                tail = opsStore.put(pendingOps[opIdx]);
+              }
+              if (opIdx < pendingOps.length && tail) tail.onsuccess = writeOpsBatch;
+            } catch (error) {
+              abort(error);
+            }
+          };
+          writeOpsBatch();
         }
 
         if (hasTileStore) {
@@ -924,6 +966,8 @@ class OfflineSessionStoreImpl {
     this.opsByCanvas.delete(canvasId);
     this.pendingOpsByCanvas.delete(canvasId);
     this.loadedOpsFromDb.delete(canvasId);
+    this.bulkImporting.delete(canvasId);
+    this.pendingBulkPersist.delete(canvasId);
     const db = await this.getDB();
     if (!db) return;
     const hasTileStore = db.objectStoreNames.contains(IDB_TILE_STORE);
@@ -1673,6 +1717,7 @@ class OfflineSessionStoreImpl {
     if (layerType === 'adjustment' && isPixelOrVectorOp(opType || 'STROKE', payload)) {
       throw new Error(ADJUSTMENT_PIXEL_WRITE_ERROR);
     }
+    if (rec.needsBaseSnapshot) this.flushDeferredBaseSnapshotSync(canvasId, rec);
     let storedPayload = payload;
     if (layerType !== 'adjustment' && payload && typeof payload === 'object') {
       if (Array.isArray(payload.tiles)) {
@@ -1721,6 +1766,7 @@ class OfflineSessionStoreImpl {
     const rec = this.ensureRecord(canvasId);
     const targetType = rec.layers.find((l) => l.id === layerId)?.layerType;
     if (targetType === 'adjustment') throw new Error(ADJUSTMENT_PIXEL_WRITE_ERROR);
+    if (rec.needsBaseSnapshot) this.flushDeferredBaseSnapshotSync(canvasId, rec);
     const storedTiles = this.storeLayerTiles(rec, layerId, tiles);
     const now = Date.now();
     rec.seq += 1;
@@ -1776,7 +1822,53 @@ class OfflineSessionStoreImpl {
     if (!isLocalOfflineCanvasId(canvasId)) return [];
     await this.ensureInitialized();
     const rows = await this.loadCanvasOps(canvasId);
-    return rows.map(({ seq, layerId, opType, createdAt, payload }) => ({ seq, layerId, opType, createdAt, payload }));
+    if (rows.length > 0) {
+      return rows.map(({ seq, layerId, opType, createdAt, payload }) => ({ seq, layerId, opType, createdAt, payload }));
+    }
+    const rec = this.records.get(canvasId);
+    if (!rec?.needsBaseSnapshot) return [];
+    await this.ensureCanvasTilesLoaded(canvasId);
+    const now = rec.updatedAt || Date.now();
+    const synthesized: Array<{ seq: number; layerId: string; opType: string; createdAt: number; payload: any }> = [];
+    let synthSeq = 0;
+    for (const l of rec.layers) {
+      if (l.layerType === 'mask' || l.layerType === 'group' || l.layerType === 'adjustment') continue;
+      const tiles = Object.values(rec.tilesByLayer[l.id] || {});
+      if (!tiles.length) continue;
+      synthSeq += 1;
+      synthesized.push({ seq: synthSeq, layerId: l.id, opType: 'TILE_PATCH', createdAt: now, payload: { tiles, actionDesc: '開啟專案檔' } });
+    }
+    return synthesized;
+  }
+
+  /**
+   * Marks an opened file (without replay history) to record its base snapshot ops lazily on the
+   * first actual edit instead of duplicating every layer's tiles into IndexedDB during file open.
+   */
+  public deferBaseSnapshotOps(canvasId: string): void {
+    if (!isLocalOfflineCanvasId(canvasId)) return;
+    const rec = this.ensureRecord(canvasId);
+    rec.needsBaseSnapshot = true;
+    this.schedulePersist(canvasId);
+  }
+
+  private flushDeferredBaseSnapshotSync(canvasId: string, rec: OfflineCanvasRecord): number {
+    if (!rec.needsBaseSnapshot) return 0;
+    rec.needsBaseSnapshot = false;
+    const now = Date.now();
+    let count = 0;
+    for (const l of rec.layers) {
+      if (l.layerType === 'mask' || l.layerType === 'group' || l.layerType === 'adjustment') continue;
+      const tiles = Object.values(rec.tilesByLayer[l.id] || {});
+      if (!tiles.length) continue;
+      rec.seq += 1;
+      this.recordOfflineOp(canvasId, rec.seq, l.id, 'TILE_PATCH', { tiles, actionDesc: '開啟專案檔' }, now);
+      count += 1;
+    }
+    if (count) {
+      rec.canvas.latestSeq = rec.seq;
+    }
+    return count;
   }
 
   /**
@@ -1790,6 +1882,7 @@ class OfflineSessionStoreImpl {
     if (!isLocalOfflineCanvasId(canvasId) || ops.length === 0) return 0;
     await this.ensureInitialized();
     const rec = this.ensureRecord(canvasId);
+    rec.needsBaseSnapshot = false;
     for (const op of ops) {
       rec.seq += 1;
       this.recordOfflineOp(canvasId, rec.seq, op.layerId, op.opType || 'STROKE', op.payload, op.createdAt || Date.now());
@@ -1808,20 +1901,9 @@ class OfflineSessionStoreImpl {
     await this.ensureInitialized();
     const rec = this.ensureRecord(canvasId);
     await this.ensureCanvasTilesLoaded(canvasId);
-    const now = Date.now();
-    let count = 0;
-    for (const l of rec.layers) {
-      if (l.layerType === 'mask' || l.layerType === 'group' || l.layerType === 'adjustment') continue;
-      const tiles = Object.values(rec.tilesByLayer[l.id] || {});
-      if (!tiles.length) continue;
-      rec.seq += 1;
-      this.recordOfflineOp(canvasId, rec.seq, l.id, 'TILE_PATCH', { tiles, actionDesc: '開啟專案檔' }, now);
-      count += 1;
-    }
-    if (count) {
-      rec.canvas.latestSeq = rec.seq;
-      this.schedulePersist(canvasId);
-    }
+    rec.needsBaseSnapshot = true;
+    const count = this.flushDeferredBaseSnapshotSync(canvasId, rec);
+    if (count) this.schedulePersist(canvasId);
     return count;
   }
 

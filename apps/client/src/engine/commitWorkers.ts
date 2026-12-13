@@ -143,6 +143,40 @@ export async function decodeTiles(tiles: Array<{ data: Uint8Array; compression: 
   }
   return tiles.map(decodeHere);
 }
+
+/**
+ * Decodes snapshot tiles for resident layers off the main thread, returning:
+ * - `null` for completely transparent tiles
+ * - packed uint32 RGBA `(r | (g << 8) | (b << 16) | (a << 24)) >>> 0` for uniform solid tiles (e.g. masks)
+ * - `Uint8Array` for mixed pixel tiles
+ */
+export async function decodeSnapshotTiles(
+  tiles: Array<{ data: Uint8Array; compression: 'lz4' | 'raw'; w: number; h: number }>,
+): Promise<Array<Uint8Array | number | null>> {
+  const pool = workers();
+  if (pool.length && tiles.length) {
+    try {
+      const parts = chunks(tiles, pool.length);
+      return (await Promise.all(parts.map((part, i) =>
+        run<Array<Uint8Array | number | null>>(pool[i], { kind: 'decodeSnapshot', tiles: part }, [])))).flat();
+    } catch (err) {
+      console.warn('[commitWorkers] snapshot decoding on the main thread:', err);
+    }
+  }
+  return tiles.map(decodeSnapshotHere);
+}
+
+const decodeSnapshotHere = (t: { data: Uint8Array; compression: 'lz4' | 'raw'; w: number; h: number }): Uint8Array | number | null => {
+  const len = t.w * t.h * 4;
+  if (len <= 0) return null;
+  const raw = t.compression === 'lz4' ? decompressTileBuffer(t.data, 'lz4', len) : t.data.slice(0, len);
+  if (!raw || raw.length < len) return null;
+  const u = new Uint32Array(raw.buffer, raw.byteOffset, len >> 2);
+  const first = u[0];
+  for (let i = 1; i < u.length; i++) if (u[i] !== first) return raw;
+  if (first === 0) return null;
+  return (raw[0] | (raw[1] << 8) | (raw[2] << 16) | (raw[3] << 24)) >>> 0;
+};
 const decodeHere = (t: { data: Uint8Array; compression: 'lz4' | 'raw'; w: number; h: number }): Uint8Array | null => {
   const len = t.w * t.h * 4;
   if (len <= 0) return null;

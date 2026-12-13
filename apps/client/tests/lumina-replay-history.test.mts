@@ -122,3 +122,30 @@ test('scaled tiles meet edge to edge and keep their colour', () => {
   assert.deepEqual([...back.subarray(0, 4)], [100, 50, 25, 200]);
   assert.equal(scaleHistoryTile(small, 0.5, 4096, 4096), small);
 });
+
+test('deferBaseSnapshotOps avoids eager op duplication on open and flushes pre-edit base on first mutation', async (t) => {
+  t.mock.method(OfflineSessionStore, 'persistRecordNow', async () => {});
+  const { canvas, layers } = await OfflineSessionStore.createCanvas({ title: 'DeferredBase', width: 256, height: 256 } as any);
+  t.after(() => OfflineSessionStore.deleteCanvas(canvas.id));
+  const layerId = layers[0].id;
+  const initialTile = tile(0, 0, 11);
+  await OfflineSessionStore.writeLayerTiles(canvas.id, layerId, [initialTile]);
+  OfflineSessionStore.deferBaseSnapshotOps(canvas.id);
+
+  // Before any edit, export and timelapse still synthesize the opened pixels on demand
+  const exportedBefore = await OfflineSessionStore.getHistoryOpsForExport(canvas.id);
+  assert.equal(exportedBefore.length, 1);
+  assert.equal(exportedBefore[0].payload.tiles[0].data[0], 11);
+
+  // First actual edit captures the pre-edit base snapshot BEFORE the edit tile
+  OfflineSessionStore.commitLocalTilePatch(canvas.id, layerId, [tile(0, 0, 22)], '筆刷');
+  const timelapse = await OfflineSessionStore.getTimeLapseOps(canvas.id);
+  assert.equal(timelapse.ops.length, 2);
+  assert.equal(timelapse.ops[0].payload.tiles[0].data[0], 11);
+  assert.equal(timelapse.ops[1].payload.tiles[0].data[0], 22);
+});
+
+test('scaleHistoryTile keeps WebP history tiles intact without attempting LZ4 decompression', () => {
+  const webpTile = { col: 0, row: 0, width: 64, height: 64, compression: 'webp', data: new Uint8Array([82, 73, 70, 70]), scale: 0.5 };
+  assert.equal(scaleHistoryTile(webpTile, 0.25, 4096, 4096), webpTile);
+});

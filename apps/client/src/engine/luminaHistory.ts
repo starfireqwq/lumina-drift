@@ -93,7 +93,7 @@ const scaledCache = new WeakMap<Uint8Array, { scale: number; tile: LuminaHistory
 /** Scales one replay tile down to `scale`; a tile already at that size or smaller is returned as it is */
 export function scaleHistoryTile(t: LuminaHistoryTile, scale: number, canvasWidth: number, canvasHeight: number): LuminaHistoryTile {
   const current = t.scale && t.scale > 0 ? t.scale : 1;
-  if (scale >= 1 || current <= scale || !(t.data instanceof Uint8Array) || t.data.byteLength === 0) return t;
+  if (scale >= 1 || current <= scale || t.compression === 'webp' || !(t.data instanceof Uint8Array) || t.data.byteLength === 0) return t;
   const cached = scaledCache.get(t.data);
   if (cached && cached.scale === scale) return cached.tile;
   const full = scaledTileRect(t.col, t.row, canvasWidth, canvasHeight, 1);

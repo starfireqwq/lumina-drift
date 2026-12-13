@@ -237,6 +237,8 @@ class LayerItem implements PixiLayerItem {
   readonly display = new Container();
   readonly sprite = new Sprite();
   rt: RenderTexture | null = null;
+  /** True while `rt` is freshly cleared with zero non-empty pixels uploaded yet */
+  rtBlank = false;
   pp: RenderTexture | null = null;
   /** pp equals rt as of the last sync, and nothing read rt since */
   ppClean = true;
@@ -385,6 +387,8 @@ export class LayerManager {
   private lastViewGridKey = '';
   private hydrateEpoch = 0;
   private hydrateInFlight = false;
+  /** True during bulk initial snapshot/op replay: defers mipmaps, sparse previews, hydrate ticks, and navigator readbacks */
+  private replaying = false;
   private hydrateProgressAt = 0;
   private hydrateUpload: (() => void) | null = null;
   private hydrateLayerOffset = 0;
@@ -483,6 +487,8 @@ export class LayerManager {
       isActivelyDrawing: (windowMs) => this.isActivelyDrawing(windowMs),
       getActivityTimestamps: () => ({ lastLocalDrawAt: this.lastLocalDrawAt, lastInteractionAt: this.lastInteractionAt }),
       getPendingReadCount: () => this.pendingReadCount,
+      isHydrating: () => this.isHydrating(),
+      hasHydrateBudget: () => this.hasHydrateBudget(),
       emitThumbnail: (layerId, url) => this.onThumbnail?.(layerId, url),
     });
 
@@ -1275,10 +1281,11 @@ export class LayerManager {
    * levels; they are rebuilt after writes and freed a while after zooming back in.
    */
   public prepareView(scale: number) {
-    if (this.isContextLost()) return;
+    if (this.isContextLost() || this.replaying) return;
     const drawing = this.isActivelyDrawing(0);
+    const hydrating = Boolean(this.hydrateInFlight || this.hydrateRaf || this.hydrateTimer);
     if (this.magFilter !== 'nearest') this.flushTileGutters(drawing);
-    this.refreshSparsePreviews();
+    if (!hydrating || !this.hasHydrateBudget()) this.refreshSparsePreviews();
     if (this.filterOverlayLayerId) this.setFilterUnderlayVisible(false);
     this.refreshSparseMaskSamples();
     this.refreshViewGroupSamples();
@@ -1296,7 +1303,7 @@ export class LayerManager {
       SHARP_MIP_IDLE_MS - (now - this.lastInteractionAt),
       SHARP_MIP_IDLE_MS - (now - this.lastLocalDrawAt),
     );
-    const fastMip = drawing || navDraftActive || sharpDelay > 0;
+    const fastMip = drawing || navDraftActive || hydrating || sharpDelay > 0;
     if (this.sharpMipTimer) {
       clearTimeout(this.sharpMipTimer);
       this.sharpMipTimer = null;
@@ -1305,7 +1312,7 @@ export class LayerManager {
       this.sharpMipTimer = setTimeout(() => {
         this.sharpMipTimer = null;
         if (!this.destroyed) this.onStageChange?.();
-      }, drawing ? SHARP_MIP_IDLE_MS : sharpDelay);
+      }, drawing || hydrating ? SHARP_MIP_IDLE_MS : sharpDelay);
     } else if (!useMips) {
       this.mips.suspend();
       this.mips.releaseIdle(MIP_IDLE_MS);
@@ -1597,6 +1604,7 @@ export class LayerManager {
       // later, it would copy the tool's own edit and undo / cancel would change nothing.
       if (!item.pp && item.rt) item.pp = this.copyTexture(item.rt);
     }
+    item.rtBlank = false;
     item.ppClean = false;
     item.cleanCache.clear();
     if (item.ppReleased) {
@@ -1767,8 +1775,27 @@ export class LayerManager {
     this.wrapShapeGraphic = null;
   }
 
+  public setReplaying(replaying: boolean) {
+    if (this.replaying === replaying) return;
+    this.replaying = replaying;
+    if (!replaying && !this.destroyed && !this.isContextLost()) {
+      this.startProgressiveHydrate();
+      this.onStageChange?.();
+      this.onNavigatorChange?.();
+    }
+  }
+
+  public isResident(layerId: string): boolean {
+    return Boolean(this.layersMap.get(layerId)?.rt);
+  }
+
+  public isBlankResident(layerId: string): boolean {
+    const item = this.layersMap.get(layerId);
+    return Boolean(item?.rt && item.rtBlank);
+  }
+
   public startProgressiveHydrate() {
-    if (this.destroyed || this.isContextLost()) return;
+    if (this.destroyed || this.isContextLost() || this.replaying) return;
     for (const item of this.layersMap.values()) {
       if (!item.rt && !item.gpu && (item.shown || this.keepWarm(item))) this.stageColdLayer(item);
     }
@@ -2912,13 +2939,33 @@ export class LayerManager {
   /* ---------- Forms ---------- */
 
   /** Replaces rectangles of a texture with premultiplied RGBA (no blending) */
-  private upload(target: RenderTexture, parts: Array<{ x: number; y: number; w: number; h: number; raw: Uint8Array }>, clear = false) {
+  private upload(
+    target: RenderTexture,
+    parts: Array<{ x: number; y: number; w: number; h: number; raw?: Uint8Array; solid?: number }>,
+    clear = false,
+  ) {
     if (this.isContextLost()) return;
     if (!parts.length && !clear) return;
     if (clear) this.clearTexture(target);
     if (!parts.length) return;
+    const expandSolid = (w: number, h: number, color: number): Uint8Array => {
+      const buf = new Uint8Array(w * h * 4);
+      const r0 = color & 255;
+      const g0 = (color >>> 8) & 255;
+      const b0 = (color >>> 16) & 255;
+      const a0 = (color >>> 24) & 255;
+      for (let i = 0; i < buf.length; i += 4) {
+        buf[i] = r0;
+        buf[i + 1] = g0;
+        buf[i + 2] = b0;
+        buf[i + 3] = a0;
+      }
+      return buf;
+    };
     const r = this.renderer as unknown as {
       gl?: WebGLRenderingContext;
+      renderTarget?: { bind?: (surface: RenderTexture, clear?: boolean) => void };
+      resetState?: () => void;
       texture?: {
         bindSource?: (s: TextureSource, loc?: number) => void;
         _activateLocation?: (loc: number) => void;
@@ -2931,22 +2978,56 @@ export class LayerManager {
     // Direct texSubImage2D keeps 1:1 uploads bit-exact (a linear-sampled quad drifts ±1 across >2048px canvases).
     if (r.gl && texSys && bindSource) {
       const gl = r.gl;
-      bindSource.call(texSys, target.source, 0);
-      if (texSys._activateLocation) texSys._activateLocation(0);
-      else {
-        gl.activeTexture(gl.TEXTURE0);
-        if (texSys._activeTextureLocation !== undefined) texSys._activeTextureLocation = 0;
-      }
-      if (texSys._premultiplyAlpha) {
-        gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, 0);
-        texSys._premultiplyAlpha = false;
-      }
+      const solidParts: Array<{ x: number; y: number; w: number; h: number; solid: number }> = [];
+      const pixelParts: Array<{ x: number; y: number; w: number; h: number; raw: Uint8Array }> = [];
       for (const p of parts) {
         if (p.w <= 0 || p.h <= 0) continue;
-        const expected = p.w * p.h * 4;
-        if (p.raw.byteLength < expected) continue;
-        const bytes = p.raw.byteLength === expected ? p.raw : p.raw.subarray(0, expected);
-        gl.texSubImage2D(gl.TEXTURE_2D, 0, p.x, p.y, p.w, p.h, gl.RGBA, gl.UNSIGNED_BYTE, bytes);
+        if (p.solid !== undefined) {
+          if (r.renderTarget?.bind) solidParts.push({ x: p.x, y: p.y, w: p.w, h: p.h, solid: p.solid });
+          else pixelParts.push({ x: p.x, y: p.y, w: p.w, h: p.h, raw: expandSolid(p.w, p.h, p.solid) });
+        } else if (p.raw) {
+          pixelParts.push({ x: p.x, y: p.y, w: p.w, h: p.h, raw: p.raw });
+        }
+      }
+      if (solidParts.length > 0 && r.renderTarget?.bind) {
+        r.renderTarget.bind(target, false);
+        gl.enable(gl.SCISSOR_TEST);
+        gl.colorMask(true, true, true, true);
+        let lastColor = -1;
+        for (const p of solidParts) {
+          if (p.solid !== lastColor) {
+            gl.clearColor(
+              (p.solid & 255) / 255,
+              ((p.solid >>> 8) & 255) / 255,
+              ((p.solid >>> 16) & 255) / 255,
+              ((p.solid >>> 24) & 255) / 255,
+            );
+            lastColor = p.solid;
+          }
+          gl.scissor(p.x, p.y, p.w, p.h);
+          gl.clear(gl.COLOR_BUFFER_BIT);
+        }
+        gl.disable(gl.SCISSOR_TEST);
+        gl.clearColor(0, 0, 0, 0);
+        r.resetState?.();
+      }
+      if (pixelParts.length > 0) {
+        bindSource.call(texSys, target.source, 0);
+        if (texSys._activateLocation) texSys._activateLocation(0);
+        else {
+          gl.activeTexture(gl.TEXTURE0);
+          if (texSys._activeTextureLocation !== undefined) texSys._activeTextureLocation = 0;
+        }
+        if (texSys._premultiplyAlpha) {
+          gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, 0);
+          texSys._premultiplyAlpha = false;
+        }
+        for (const p of pixelParts) {
+          const expected = p.w * p.h * 4;
+          if (p.raw.byteLength < expected) continue;
+          const bytes = p.raw.byteLength === expected ? p.raw : p.raw.subarray(0, expected);
+          gl.texSubImage2D(gl.TEXTURE_2D, 0, p.x, p.y, p.w, p.h, gl.RGBA, gl.UNSIGNED_BYTE, bytes);
+        }
       }
       this.mips.markDirty(target.source);
       return;
@@ -2954,8 +3035,10 @@ export class LayerManager {
     const holder = new Container();
     const textures: Texture[] = [];
     for (const p of parts) {
+      const raw = p.raw ?? (p.solid !== undefined ? expandSolid(p.w, p.h, p.solid) : null);
+      if (!raw) continue;
       const tex = new Texture({
-        source: new BufferImageSource({ resource: p.raw, width: p.w, height: p.h, format: 'rgba8unorm', alphaMode: 'premultiplied-alpha', scaleMode: 'nearest' }),
+        source: new BufferImageSource({ resource: raw, width: p.w, height: p.h, format: 'rgba8unorm', alphaMode: 'premultiplied-alpha', scaleMode: 'nearest' }),
       });
       textures.push(tex);
       const s = new Sprite(tex);
@@ -3004,6 +3087,7 @@ export class LayerManager {
       return;
     }
     this.flushPendingReads();
+    const hadPixels = Boolean(item.gpu?.size || item.coldTiles.size || item.cpu?.size);
     const rt = RenderTexture.create({ width: this.canvasWidth, height: this.canvasHeight, resolution: 1 });
     if (item.gpu?.size || item.coldTiles.size) {
       const holder = new Container();
@@ -3075,6 +3159,7 @@ export class LayerManager {
     }
     if (this.magFilter !== 'linear') applyMagFilter(rt, this.magFilter);
     item.rt = rt;
+    item.rtBlank = !hadPixels;
     item.pp = pp;
     item.ppClean = !pp;
     item.ppReleased = false;
@@ -3196,12 +3281,17 @@ export class LayerManager {
     }
   }
 
-  public ingestSnapshotTiles(layerId: string, tiles: TileData[]) {
+  public ingestSnapshotTiles(
+    layerId: string,
+    tiles: TileData[],
+    predecoded?: WeakMap<TileData, Uint8Array | number | null>,
+    skipEmpty = false,
+  ) {
     if (this.isContextLost()) return;
     const item = this.layersMap.get(layerId);
     if (!item || item.adjust || !tiles?.length) return;
     if (item.rt || item.gpu?.size || item.bak?.size) {
-      this.applyTiles(layerId, tiles);
+      this.applyTiles(layerId, tiles, undefined, predecoded, skipEmpty);
       // Keep clean compressed copies for unedited resident masks so animation cel switches hibernate with zero GPU readPixels
       if (item.model.layerType === 'mask' && item.rt && item.ppClean && !item.bak?.size) {
         const now = performance.now();
@@ -3228,7 +3318,7 @@ export class LayerManager {
       cold.set(key, createSnapshotCpuTile(t, now, normalizeTileBytes));
       item.cleanCache.delete(key);
     }
-    if (item.gpu && (item.shown || this.keepWarm(item))) this.scheduleHydrate();
+    if (!this.replaying && item.gpu && (item.shown || this.keepWarm(item))) this.scheduleHydrate();
     void this.enforceColdTileRamBudgetNow();
   }
 
@@ -3241,7 +3331,8 @@ export class LayerManager {
     layerId: string,
     tiles: TileData[],
     concurrency?: TileConcurrencyContext,
-    predecoded?: WeakMap<TileData, Uint8Array | null>
+    predecoded?: WeakMap<TileData, Uint8Array | number | null>,
+    skipEmpty = false,
   ) {
     if (this.isContextLost()) return;
     const item = this.layersMap.get(layerId);
@@ -3260,11 +3351,26 @@ export class LayerManager {
     item.version++;
     const valid = tiles.filter((t) => t && t.width > 0 && t.height > 0);
     const baseTiles = concurrency?.baseTiles;
+    const expandSolid = (len: number, color: number, scratch?: Uint8Array): Uint8Array => {
+      const dst = scratch && scratch.length >= len ? (len === scratch.length ? scratch : scratch.subarray(0, len)) : new Uint8Array(len);
+      const r0 = color & 255;
+      const g0 = (color >>> 8) & 255;
+      const b0 = (color >>> 16) & 255;
+      const a0 = (color >>> 24) & 255;
+      for (let i = 0; i < len; i += 4) {
+        dst[i] = r0;
+        dst[i + 1] = g0;
+        dst[i + 2] = b0;
+        dst[i + 3] = a0;
+      }
+      return dst;
+    };
     const resolveRaw = (t: TileData, scratch?: Uint8Array): Uint8Array | null => {
       if (predecoded?.has(t)) {
         const pre = predecoded.get(t);
-        if (pre) return pre;
+        if (pre instanceof Uint8Array) return pre;
         const len = Math.max(0, t.width * t.height * 4);
+        if (typeof pre === 'number') return expandSolid(len, pre, scratch);
         if (!scratch) return new Uint8Array(len);
         scratch.fill(0, 0, len);
         return len === scratch.length ? scratch : scratch.subarray(0, len);
@@ -3280,37 +3386,61 @@ export class LayerManager {
     if (item.rt || item.gpu) this.flushPendingReads();
     if (item.rt) {
       const editingResident = Boolean(item.pp && !item.ppClean);
-      for (let i = 0; i < valid.length; i += 64) {
-        const chunk = valid.slice(i, i + 64);
-        const rtParts: Array<{ x: number; y: number; w: number; h: number; raw: Uint8Array }> = [];
-        const ppParts: Array<{ x: number; y: number; w: number; h: number; raw: Uint8Array }> = [];
-        for (const t of chunk) {
-          const raw = resolveRaw(t);
-          if (!raw) continue;
-          const x = t.col * TS;
-          const y = t.row * TS;
-          const key = keyOf(t.col, t.row);
-          const common = decodeBase(key, raw.length);
-          const remoteWins = concurrency?.remoteIsNewer ? concurrency.remoteIsNewer(t.col, t.row) : true;
-          if (editingResident && item.pp) {
-            const beforeStroke = this.read(item.pp, x, y, t.width, t.height);
-            const currRaw = this.read(item.rt, x, y, t.width, t.height);
-            const mergedBak = common ? mergePixels3Way(common, beforeStroke, raw, remoteWins) : raw;
-            const mergedCurr = overlayActivePixels(beforeStroke, currRaw, mergedBak);
-            ppParts.push({ x, y, w: t.width, h: t.height, raw: mergedBak });
-            rtParts.push({ x, y, w: t.width, h: t.height, raw: mergedCurr });
-          } else if (common) {
-            const currRaw = this.read(item.rt, x, y, t.width, t.height);
-            const merged = mergePixels3Way(common, currRaw, raw, remoteWins);
-            rtParts.push({ x, y, w: t.width, h: t.height, raw: merged });
-          } else {
-            rtParts.push({ x, y, w: t.width, h: t.height, raw });
-          }
+      const canSkipEmpty = Boolean(skipEmpty || item.rtBlank) && !editingResident && !baseTiles;
+      const canUseSolidClear = !editingResident && !baseTiles;
+      let uploadedAny = false;
+      const rtParts: Array<{ x: number; y: number; w: number; h: number; raw?: Uint8Array; solid?: number }> = [];
+      const ppParts: Array<{ x: number; y: number; w: number; h: number; raw: Uint8Array }> = [];
+      const flushParts = () => {
+        if (rtParts.length) {
+          this.upload(item.rt!, rtParts);
+          rtParts.length = 0;
+          uploadedAny = true;
         }
-        this.upload(item.rt, rtParts);
-        if (ppParts.length && item.pp) this.upload(item.pp, ppParts);
+        if (ppParts.length && item.pp) {
+          this.upload(item.pp, ppParts);
+          ppParts.length = 0;
+        }
+      };
+      let pixelCount = 0;
+      for (const t of valid) {
+        const pre = predecoded?.has(t) ? predecoded.get(t) : undefined;
+        if (canSkipEmpty && pre === null) continue;
+        const x = t.col * TS;
+        const y = t.row * TS;
+        if (canUseSolidClear && typeof pre === 'number') {
+          rtParts.push({ x, y, w: t.width, h: t.height, solid: pre });
+          continue;
+        }
+        const raw = resolveRaw(t);
+        if (!raw) continue;
+        if (canSkipEmpty && !predecoded?.has(t) && isEmpty(raw)) continue;
+        const key = keyOf(t.col, t.row);
+        const common = decodeBase(key, raw.length);
+        const remoteWins = concurrency?.remoteIsNewer ? concurrency.remoteIsNewer(t.col, t.row) : true;
+        if (editingResident && item.pp) {
+          const beforeStroke = this.read(item.pp, x, y, t.width, t.height);
+          const currRaw = this.read(item.rt, x, y, t.width, t.height);
+          const mergedBak = common ? mergePixels3Way(common, beforeStroke, raw, remoteWins) : raw;
+          const mergedCurr = overlayActivePixels(beforeStroke, currRaw, mergedBak);
+          ppParts.push({ x, y, w: t.width, h: t.height, raw: mergedBak });
+          rtParts.push({ x, y, w: t.width, h: t.height, raw: mergedCurr });
+        } else if (common) {
+          const currRaw = this.read(item.rt, x, y, t.width, t.height);
+          const merged = mergePixels3Way(common, currRaw, raw, remoteWins);
+          rtParts.push({ x, y, w: t.width, h: t.height, raw: merged });
+        } else {
+          rtParts.push({ x, y, w: t.width, h: t.height, raw });
+        }
+        pixelCount++;
+        if (pixelCount >= 64) {
+          flushParts();
+          pixelCount = 0;
+        }
       }
-      if (item.shown) this.onStageChange?.();
+      flushParts();
+      if (uploadedAny) item.rtBlank = false;
+      if (!this.replaying && item.shown) this.onStageChange?.();
       return;
     }
 
@@ -4376,6 +4506,7 @@ export class LayerManager {
       if (!item.pp) return; // never allocated = nothing changed since the last sync
       this.flushPendingReads();
       this.copyInto(item.pp, item.rt);
+      item.rtBlank = false;
       // The pixel version stays (see finishNavigatorEdit), so a save's copy taken meanwhile is dropped
       this.exportTileCache?.delete(item);
     }
@@ -5613,6 +5744,7 @@ export class LayerManager {
     item.version++;
     if (item.rt) {
       this.clearTexture(item.rt);
+      item.rtBlank = true;
       if (item.pp) this.clearTexture(item.pp);
       if (item.shown) this.onStageChange?.();
       return;
@@ -6016,7 +6148,7 @@ export class LayerManager {
    * open view holds (retainPreviewResolution), so the navigator and the New View share one render.
    */
   public renderNavigatorPreview(targetCanvas: HTMLCanvasElement, maxSide = 280, options: NavigatorPreviewOptions = {}): boolean {
-    if (this.destroyed || this.isContextLost() || !Number.isFinite(maxSide) || maxSide < 1) return false;
+    if (this.destroyed || this.isContextLost() || this.replaying || !Number.isFinite(maxSide) || maxSide < 1) return false;
     try {
       const longSide = Math.max(this.canvasWidth, this.canvasHeight);
       const fit = (side: number) => {
