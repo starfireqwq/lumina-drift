@@ -11,6 +11,10 @@ export interface FilterTargetOptions {
   canCreateNewLayer: boolean;
   /** Include canvas paper background color when compositing visible layers */
   includeBackground: boolean;
+  /** Number of selected editable target layers when applying directly (>1 means multi-layer batch) */
+  targetLayerCount?: number;
+  /** Stable key representing the current target layer set (retriggers preview when selection changes) */
+  targetKey?: string;
   memoryPlan: FilterCompositeMemoryPlan;
   onToggleNewLayer: (next: boolean) => void;
   onToggleBackground: (next: boolean) => void;
@@ -55,6 +59,11 @@ export function FilterTargetBar({ target, busy }: { target?: FilterTargetOptions
           </label>
         )}
       </div>
+      {!target.applyToNewLayer && (target.targetLayerCount ?? 0) > 1 && (
+        <p data-testid="filter-multi-layer-hint" className="text-[10px] font-medium leading-snug text-indigo-300">
+          {t.filters.multiLayerHint.replace('{count}', String(target.targetLayerCount))}
+        </p>
+      )}
       {lockedToNew && (
         <p className="text-[10px] leading-snug text-indigo-300/85">{t.filters.newLayerForcedHint}</p>
       )}

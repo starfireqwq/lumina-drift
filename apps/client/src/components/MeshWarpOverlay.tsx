@@ -28,6 +28,7 @@ interface MeshWarpOverlayProps {
     warpSource: (source: HTMLCanvasElement) => HTMLCanvasElement,
   ) => void;
   onCancel: () => void;
+  viewportKey?: string;
   canvasToScreen: (cx: number, cy: number) => { x: number; y: number };
   screenToCanvas: (sx: number, sy: number) => { x: number; y: number };
 }
@@ -42,6 +43,7 @@ export const MeshWarpOverlay: React.FC<MeshWarpOverlayProps> = ({
   canvasHeight,
   onApply,
   onCancel,
+  viewportKey,
   canvasToScreen,
   screenToCanvas,
 }) => {
@@ -297,14 +299,23 @@ export const MeshWarpOverlay: React.FC<MeshWarpOverlayProps> = ({
     [nodes, gridSize, sourceCanvas, mode]
   );
 
-  // Redraw preview canvas whenever nodes update
+  // Redraw preview canvas whenever nodes, viewport zoom/pan/rotation, or container size updates
   useEffect(() => {
     if (!isActive || !previewCanvasRef.current || !sourceCanvas) return;
     const canvas = previewCanvasRef.current;
-    canvas.width = canvas.clientWidth;
-    canvas.height = canvas.clientHeight;
-    renderMesh(canvas, canvasToScreen);
-  }, [isActive, renderMesh, sourceCanvas, canvasToScreen]);
+    const redraw = () => {
+      const w = Math.max(1, canvas.clientWidth);
+      const h = Math.max(1, canvas.clientHeight);
+      if (canvas.width !== w) canvas.width = w;
+      if (canvas.height !== h) canvas.height = h;
+      renderMesh(canvas, canvasToScreen);
+    };
+    redraw();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(redraw);
+    observer.observe(canvas);
+    return () => observer.disconnect();
+  }, [isActive, renderMesh, sourceCanvas, canvasToScreen, viewportKey]);
 
   const handleApply = () => {
     if (!sourceCanvas || nodes.length === 0) {

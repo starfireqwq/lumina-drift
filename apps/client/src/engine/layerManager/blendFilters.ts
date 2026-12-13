@@ -26,7 +26,20 @@ import {
 } from 'pixi.js';
 import type { BlendMode } from '@atelier/shared';
 
-/** mapPixiBlendMode's filter-based modes: on a filtered layer this filter is appended to do the blend */
+/** Blend modes handled natively by WebGL/WebGPU fixed-function blend states without a backdrop filter. */
+const HARDWARE_BLEND_MODES = new Set<string>(['normal', 'multiply', 'screen', 'add', 'erase']);
+
+/**
+ * True when `mode` (a `mapPixiBlendMode` result) must run through a container-level BlendModeFilter
+ * instead of `display.blendMode`. Setting advanced filter-based blend modes directly on a sparse
+ * tiled layer container makes PixiJS 8 propagate the blend onto individual 256x256 tile sprites,
+ * which corrupts backdrop UVs and duplicates tiles across the canvas.
+ */
+export function isFilterBlendMode(mode: string): boolean {
+  return !HARDWARE_BLEND_MODES.has(mode);
+}
+
+/** mapPixiBlendMode's filter-based modes (kept exported for compatibility) */
 export const ADVANCED_BLEND_FILTERS: Record<string, new () => Filter> = {
   overlay: OverlayBlend,
   darken: DarkenBlend,
@@ -43,15 +56,24 @@ export const ADVANCED_BLEND_FILTERS: Record<string, new () => Filter> = {
 export function createGroupBlendFilter(mode: string): Filter | undefined {
   const shared: Record<string, string> = {
     multiply: 'b * s',
+    darken: 'min(b, s)',
+    'color-burn': 'colorBurn(b, s)',
+    'linear-burn': 'max(vec3(0.0), b + s - vec3(1.0))',
+    'darker-color': 'mix(b, s, step(lum(s), lum(b)))',
+    lighten: 'max(b, s)',
+    'color-dodge': 'colorDodge(b, s)',
+    'lighter-color': 'mix(b, s, step(lum(b), lum(s)))',
     overlay: 'mix(2.0 * b * s, vec3(1.0) - 2.0 * (vec3(1.0) - b) * (vec3(1.0) - s), step(vec3(0.5), b))',
     'hard-light': 'mix(2.0 * b * s, vec3(1.0) - 2.0 * (vec3(1.0) - b) * (vec3(1.0) - s), step(vec3(0.5), s))',
     'soft-light': 'mix(b - (vec3(1.0) - 2.0 * s) * b * (vec3(1.0) - b), b + (2.0 * s - vec3(1.0)) * (softCurve(b) - b), step(vec3(0.5), s))',
-    darken: 'min(b, s)',
-    lighten: 'max(b, s)',
-    'color-dodge': 'mix(min(vec3(1.0), b / max(vec3(0.00001), vec3(1.0) - s)), vec3(0.0), step(b, vec3(0.0)))',
-    'color-burn': 'mix(vec3(1.0) - min(vec3(1.0), (vec3(1.0) - b) / max(vec3(0.00001), s)), vec3(1.0), step(vec3(1.0), b))',
+    'vivid-light': 'vividLight(b, s)',
+    'linear-light': 'clamp(b + 2.0 * s - vec3(1.0), vec3(0.0), vec3(1.0))',
+    'pin-light': 'mix(min(b, 2.0 * s), max(b, 2.0 * s - vec3(1.0)), step(vec3(0.5), s))',
+    'hard-mix': 'step(vec3(1.0), b + s)',
     difference: 'abs(b - s)',
     exclusion: 'b + s - 2.0 * b * s',
+    subtract: 'max(vec3(0.0), b - s)',
+    divide: 'divideBlend(b, s)',
     hue: 'setLum(setSat(s, sat(b)), lum(b))',
     saturation: 'setLum(setSat(b, sat(s)), lum(b))',
     color: 'setLum(s, lum(b))',
@@ -63,27 +85,72 @@ export function createGroupBlendFilter(mode: string): Filter | undefined {
     vec3 softCurve(vec3 b) {
       return mix(((16.0 * b - 12.0) * b + 4.0) * b, sqrt(b), step(vec3(0.25), b));
     }
+    vec3 colorDodge(vec3 b, vec3 s) {
+      vec3 d = min(vec3(1.0), b / max(vec3(0.00001), vec3(1.0) - s));
+      return mix(d, vec3(0.0), step(b, vec3(0.0)));
+    }
+    vec3 colorBurn(vec3 b, vec3 s) {
+      vec3 d = vec3(1.0) - min(vec3(1.0), (vec3(1.0) - b) / max(vec3(0.00001), s));
+      return mix(d, vec3(1.0), step(vec3(1.0), b));
+    }
+    vec3 vividLight(vec3 b, vec3 s) {
+      vec3 burn = colorBurn(b, 2.0 * s);
+      vec3 dodge = colorDodge(b, 2.0 * (s - vec3(0.5)));
+      return mix(burn, dodge, step(vec3(0.5), s));
+    }
+    vec3 divideBlend(vec3 b, vec3 s) {
+      vec3 d = min(vec3(1.0), b / max(vec3(0.00001), s));
+      return mix(d, vec3(0.0), step(b, vec3(0.0)));
+    }
     float lum(vec3 c) { return dot(c, vec3(0.3, 0.59, 0.11)); }
     float lo(vec3 c) { return min(c.r, min(c.g, c.b)); }
     float hi(vec3 c) { return max(c.r, max(c.g, c.b)); }
     float sat(vec3 c) { return hi(c) - lo(c); }
-    vec3 setSat(vec3 c, float s) { return (c - lo(c)) * (s / max(sat(c), 0.00001)); }
+    vec3 setSat(vec3 c, float s) {
+      float mn = lo(c), mx = hi(c);
+      float cur = mx - mn;
+      if (cur <= 0.00001) return vec3(0.0);
+      return (c - vec3(mn)) * (s / cur);
+    }
     vec3 setLum(vec3 c, float l) {
       c += l - lum(c);
       float n = lo(c), x = hi(c);
       if (n < 0.0) c = l + (c - l) * l / max(l - n, 0.00001);
       if (x > 1.0) c = l + (c - l) * (1.0 - l) / max(x - l, 0.00001);
-      return c;
+      return clamp(c, 0.0, 1.0);
     }`;
   const gpuFunctions = `
     fn softCurve(b: vec3<f32>) -> vec3<f32> {
       return mix(((16.0 * b - vec3<f32>(12.0)) * b + vec3<f32>(4.0)) * b, sqrt(b), step(vec3<f32>(0.25), b));
     }
+    fn colorDodge(b: vec3<f32>, s: vec3<f32>) -> vec3<f32> {
+      let d = min(vec3<f32>(1.0), b / max(vec3<f32>(0.00001), vec3<f32>(1.0) - s));
+      return mix(d, vec3<f32>(0.0), step(b, vec3<f32>(0.0)));
+    }
+    fn colorBurn(b: vec3<f32>, s: vec3<f32>) -> vec3<f32> {
+      let d = vec3<f32>(1.0) - min(vec3<f32>(1.0), (vec3<f32>(1.0) - b) / max(vec3<f32>(0.00001), s));
+      return mix(d, vec3<f32>(1.0), step(vec3<f32>(1.0), b));
+    }
+    fn vividLight(b: vec3<f32>, s: vec3<f32>) -> vec3<f32> {
+      let burn = colorBurn(b, 2.0 * s);
+      let dodge = colorDodge(b, 2.0 * (s - vec3<f32>(0.5)));
+      return mix(burn, dodge, step(vec3<f32>(0.5), s));
+    }
+    fn divideBlend(b: vec3<f32>, s: vec3<f32>) -> vec3<f32> {
+      let d = min(vec3<f32>(1.0), b / max(vec3<f32>(0.00001), s));
+      return mix(d, vec3<f32>(0.0), step(b, vec3<f32>(0.0)));
+    }
     fn lum(c: vec3<f32>) -> f32 { return dot(c, vec3<f32>(0.3, 0.59, 0.11)); }
     fn lo(c: vec3<f32>) -> f32 { return min(c.r, min(c.g, c.b)); }
     fn hi(c: vec3<f32>) -> f32 { return max(c.r, max(c.g, c.b)); }
     fn sat(c: vec3<f32>) -> f32 { return hi(c) - lo(c); }
-    fn setSat(c: vec3<f32>, s: f32) -> vec3<f32> { return (c - vec3<f32>(lo(c))) * (s / max(sat(c), 0.00001)); }
+    fn setSat(c: vec3<f32>, s: f32) -> vec3<f32> {
+      let mn = lo(c);
+      let mx = hi(c);
+      let cur = mx - mn;
+      if (cur <= 0.00001) { return vec3<f32>(0.0); }
+      return (c - vec3<f32>(mn)) * (s / cur);
+    }
     fn setLum(color: vec3<f32>, l: f32) -> vec3<f32> {
       let grey = vec3<f32>(l);
       var c = color + vec3<f32>(l - lum(color));
@@ -91,10 +158,10 @@ export function createGroupBlendFilter(mode: string): Filter | undefined {
       let x = hi(c);
       if (n < 0.0) { c = grey + (c - grey) * (l / max(l - n, 0.00001)); }
       if (x > 1.0) { c = grey + (c - grey) * ((1.0 - l) / max(x - l, 0.00001)); }
-      return c;
+      return clamp(c, vec3<f32>(0.0), vec3<f32>(1.0));
     }`;
   // Emit the source contribution only. Normal source-over adds the remaining backdrop.
-  return new BlendModeFilter({
+  const filter = new BlendModeFilter({
     gl: {
       functions: glFunctions,
       main: `
@@ -112,6 +179,9 @@ export function createGroupBlendFilter(mode: string): Filter | undefined {
       `,
     },
   });
+  filter.clipToViewport = true;
+  filter.resolution = 'inherit';
+  return filter;
 }
 
 const screentoneVert = `in vec2 aPosition;
@@ -362,30 +432,44 @@ export function mapPixiBlendMode(blendMode: BlendMode) {
       return 'color-dodge';
     case 'color-burn':
       return 'color-burn';
+    case 'linear-burn':
+      return 'linear-burn';
+    case 'darker-color':
+      return 'darker-color';
+    case 'lighter-color':
+      return 'lighter-color';
     case 'hard-light':
       return 'hard-light';
     case 'soft-light':
       return 'soft-light';
+    case 'vivid-light':
+      return 'vivid-light';
+    case 'linear-light':
+      return 'linear-light';
+    case 'pin-light':
+      return 'pin-light';
+    case 'hard-mix':
+      return 'hard-mix';
     case 'difference':
       return 'difference';
     case 'exclusion':
       return 'exclusion';
+    case 'subtract':
+      return 'subtract';
+    case 'divide':
+      return 'divide';
+    case 'hue':
+      return 'hue';
+    case 'saturation':
+      return 'saturation';
+    case 'color':
+      return 'color';
+    case 'luminosity':
+      return 'luminosity';
     case 'add':
     case 'linear-dodge':
     case 'glow':
       return 'add';
-    case 'linear-burn':
-      return 'multiply';
-    case 'vivid-light':
-    case 'linear-light':
-      return 'hard-light';
-    case 'pin-light':
-    case 'hard-mix':
-      return 'overlay';
-    case 'subtract':
-      return 'subtract';
-    case 'divide':
-      return 'screen';
     case 'erase':
       return 'erase';
     default:

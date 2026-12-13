@@ -1500,6 +1500,7 @@ export interface Translations {
     includeBackground: string;
     newLayerBadge: string;
     newLayerForcedHint: string;
+    multiLayerHint: string;
     newLayerMemoryHint: string;
     newLayerBlocked: string;
     newLayerConfirmTitle: string;
@@ -2612,6 +2613,7 @@ export interface Translations {
     pause: string;
     restart: string;
     speed: string;
+    estimatedDuration: string;
     currentOp: string;
     totalOps: string;
     exportVideo: string;

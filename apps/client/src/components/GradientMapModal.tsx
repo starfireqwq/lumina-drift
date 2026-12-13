@@ -64,7 +64,7 @@ export const GradientMapModal: React.FC<GradientMapModalProps> = ({
     } else if (onPreview) {
       onPreview(null, opacity);
     }
-  }, [isOpen, busy, livePreview, stops, opacity, onPreview, target?.applyToNewLayer, target?.includeBackground]);
+  }, [isOpen, busy, livePreview, stops, opacity, onPreview, target?.applyToNewLayer, target?.includeBackground, target?.targetKey]);
 
   if (!isOpen) return null;
 

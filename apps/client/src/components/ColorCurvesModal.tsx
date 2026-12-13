@@ -125,7 +125,7 @@ export const ColorCurvesModal: React.FC<ColorCurvesModalProps> = ({
     } else if (onPreview) {
       onPreview(null);
     }
-  }, [isOpen, busy, livePreview, masterCurve, redCurve, greenCurve, blueCurve, onPreview, target?.applyToNewLayer, target?.includeBackground]);
+  }, [isOpen, busy, livePreview, masterCurve, redCurve, greenCurve, blueCurve, onPreview, target?.applyToNewLayer, target?.includeBackground, target?.targetKey]);
 
   if (!isOpen) return null;
 

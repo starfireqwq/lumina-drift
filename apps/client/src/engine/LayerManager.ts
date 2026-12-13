@@ -17,7 +17,7 @@ import {
   TilingSprite,
   type TextureSource,
 } from 'pixi.js';
-import { ADVANCED_BLEND_FILTERS, createGroupBlendFilter, createScreentoneFilter, mapPixiBlendMode, ScreentoneFilter } from './layerManager/blendFilters';
+import { ADVANCED_BLEND_FILTERS, createGroupBlendFilter, createScreentoneFilter, isFilterBlendMode, mapPixiBlendMode, ScreentoneFilter } from './layerManager/blendFilters';
 import {
   compressTileBuffer,
   computeRecommendedGpuTileBudget,
@@ -996,10 +996,14 @@ export class LayerManager {
       // Inside an isolated folder the layer is drawn into the folder's empty buffer: GL multiply
       // ignores the backdrop's alpha there and turns the layer black (圖層組內色彩增值變黑), so it
       // blends through a filter that does (multiply over transparent = the layer itself).
+      // All non-hardware blend modes (color-dodge, color-burn, overlay, hard/soft/vivid/linear/pin
+      // light, hard-mix, difference, exclusion, subtract, divide, darker/lighter-color, hue,
+      // saturation, color, luminosity) MUST also run as a single container-level BlendModeFilter so
+      // PixiJS 8 never propagates advanced blends onto individual 256x256 sparse tile sprites.
       const inIsolatedGroup = layerPlacement(model).parent !== this.layersContainer;
-      const needsBackdropBlend = inIsolatedGroup && mode === 'multiply';
-      if ((activeFilters.length > 0 || needsBackdropBlend) && mode !== 'normal') {
-        activeFilters.push(this.blendFilterFor(item, mode, inIsolatedGroup));
+      const needsFilterBlend = isFilterBlendMode(mode) || (inIsolatedGroup && mode === 'multiply');
+      if ((activeFilters.length > 0 || needsFilterBlend) && mode !== 'normal') {
+        activeFilters.push(this.blendFilterFor(item, mode, needsFilterBlend || inIsolatedGroup));
         if (item.display.blendMode !== 'normal') item.display.blendMode = 'normal';
       } else {
         if (item.blendFilter) {
@@ -1038,9 +1042,7 @@ export class LayerManager {
         entry.effectsKey = undefined;
       }
       filters.push(entry.opacity);
-      const compositeOp = canvasCompositeOp(model.blendMode);
-      const mode = compositeOp === 'source-over' ? 'normal' : compositeOp === 'lighter' ? 'add'
-        : compositeOp === 'destination-out' ? 'erase' : compositeOp;
+      const mode = this.mapPixiBlendMode(model.blendMode);
       if (entry.blend?.mode !== mode) {
         entry.blend?.filter.destroy();
         entry.blend = mode === 'normal' ? undefined : { mode, filter: this.createBlendFilter(mode, true) };
@@ -1075,12 +1077,19 @@ export class LayerManager {
    * a filter list instead of setting blendMode on something that has filters (merge-down does too).
    */
   public createBlendFilter(mode: string, isolate = false): Filter {
-    const groupFilter = isolate ? createGroupBlendFilter(mode) : undefined;
-    if (groupFilter) return groupFilter;
+    const customFilter = (isolate || isFilterBlendMode(mode)) ? createGroupBlendFilter(mode) : undefined;
+    if (customFilter) return customFilter;
     const Advanced = ADVANCED_BLEND_FILTERS[mode];
-    if (Advanced) return new Advanced(); // samples what is underneath, like Pixi's own advanced blend modes
+    if (Advanced) {
+      const f = new Advanced();
+      f.clipToViewport = true;
+      f.resolution = 'inherit';
+      return f;
+    }
     const filter = new AlphaFilter({ alpha: 1 }); // pass-through drawn with a GL blend (multiply, screen, add, erase)
     filter.blendMode = mode as Filter['blendMode'];
+    filter.clipToViewport = true;
+    filter.resolution = 'inherit';
     return filter;
   }
 
@@ -5315,7 +5324,11 @@ export class LayerManager {
     }
   }
 
-  public async readLayerMergeTiles(plan: Extract<LayerMergePlan, { kind: 'flatten' }>, allCoords: readonly TileCoord[]): Promise<TileData[] | null> {
+  public async readLayerMergeTiles(
+    plan: Extract<LayerMergePlan, { kind: 'flatten' }>,
+    allCoords: readonly TileCoord[],
+    preserveTargetGroupBlend = false,
+  ): Promise<TileData[] | null> {
     const anchor = this.hierarchy.byId.get(plan.anchorId);
     if (!anchor || (anchor.parentId ?? null) !== plan.parentId || this.isContextLost()) return null;
     if ([...plan.removedIds].some((id) => !this.hierarchy.byId.has(id))) return null;
@@ -5335,7 +5348,7 @@ export class LayerManager {
     const through = new Set(ordered.slice(0, cutoff).map(({ id }) => id));
     const remaining = new Set([...through].filter((id) => !plan.removedIds.has(id)));
     const outer = new Set(ancestors.map(({ id }) => id));
-    const withCut = (allowed: ReadonlySet<string>) => (render: () => void) => {
+    const withCut = (allowed: ReadonlySet<string>, stripTargetGroupBlend = false) => (render: () => void) => {
       const hidden: Container[] = [];
       const filters: Array<[Container, NonNullable<Container['filters']>]> = [];
       const hide = (display: Container) => {
@@ -5348,12 +5361,20 @@ export class LayerManager {
         for (const [id, item] of this.layersMap) {
           if (!allowed.has(id) && item.model.layerType !== 'mask') hide(item.display);
         }
-        for (const [id, { container }] of this.isolatedGroups) {
+        for (const [id, entry] of this.isolatedGroups) {
+          const { container } = entry;
           if (outer.has(id)) {
             const previous = container.filters;
             if (previous?.length) {
               filters.push([container, previous]);
               container.filters = null;
+            }
+          } else if (stripTargetGroupBlend && id === plan.target.id && entry.blend) {
+            const previous = container.filters;
+            if (previous?.length) {
+              filters.push([container, previous]);
+              const withoutBlend = previous.filter((f) => f !== entry.blend!.filter);
+              container.filters = withoutBlend.length ? withoutBlend : null;
             }
           } else if (!allowed.has(id)) hide(container);
         }
@@ -5365,9 +5386,10 @@ export class LayerManager {
     };
     const originalCut = withCut(through);
     const backdropCut = withCut(remaining);
-    const selectedCut = plan.normalRun ? withCut(plan.removedIds) : undefined;
+    const ownCut = withCut(plan.removedIds, preserveTargetGroupBlend);
+    const selectedCut = plan.normalRun ? ownCut : undefined;
     const hasBackdrop = [...remaining].some((id) => this.layersMap.get(id)?.shown);
-    const usePaper = !scope && this.paperVisible && [...through].some((id) => this.hierarchy.byId.get(id)?.blendMode !== 'normal');
+    const usePaper = !preserveTargetGroupBlend && !scope && this.paperVisible && [...through].some((id) => this.hierarchy.byId.get(id)?.blendMode !== 'normal');
     const revision = this.getVisibleCompositeVersion();
     const current = () => !this.destroyed && !this.isContextLost() && this.getVisibleCompositeVersion() === revision;
     const occupied = new Map<string, TileCoord>();
@@ -5400,22 +5422,39 @@ export class LayerManager {
           const local = { x: 0, y: 0, w: rect.w, h: rect.h };
           return this.reader ? (await this.reader(target, [local]))[0] : this.read(target, 0, 0, rect.w, rect.h);
         };
-        const desired = await readCut(originalCut);
-        if (!current() || desired.length !== rect.w * rect.h * 4) return null;
-        const backdrop = hasBackdrop ? await readCut(backdropCut) : new Uint8Array(desired.length);
-        if (!current()) return null;
-        const preferred = selectedCut && hasBackdrop ? await readCut(selectedCut) : undefined;
-        if (!current()) return null;
-        let pixels = solveLayerMergePixels(desired, backdrop, opacity, preferred);
-        if (usePaper) {
-          // A non-normal blend can see the paper. Keep the transparent raster where it also
-          // reproduces the displayed color, and bake the paper-dependent contribution elsewhere.
-          const onPaper = await readCut(originalCut, true);
-          if (!current() || onPaper.length !== desired.length) return null;
-          const paperBackdrop = await readCut(backdropCut, true);
+        let pixels: Uint8Array | null;
+        if (preserveTargetGroupBlend) {
+          // Single group with its own blend mode: flatten its children (keeping masks/effects/opacity)
+          // and apply the group's blend mode onto the newly created raster layer.
+          const groupOwn = await readCut(ownCut);
+          if (!current() || groupOwn.length !== rect.w * rect.h * 4) return null;
+          pixels = opacity >= 0.999 ? groupOwn : solveLayerMergePixels(groupOwn, new Uint8Array(groupOwn.length), opacity) ?? groupOwn;
+        } else {
+          const desired = await readCut(originalCut);
+          if (!current() || desired.length !== rect.w * rect.h * 4) return null;
+          const backdrop = hasBackdrop ? await readCut(backdropCut) : new Uint8Array(desired.length);
           if (!current()) return null;
-          const effective = pixels && opacity !== 1 ? pixels.map((value) => Math.round(value * opacity)) : pixels;
-          pixels = solveLayerMergePixels(onPaper, paperBackdrop, opacity, effective ?? undefined);
+          const preferred = selectedCut && hasBackdrop ? await readCut(selectedCut) : undefined;
+          if (!current()) return null;
+          pixels = solveLayerMergePixels(desired, backdrop, opacity, preferred);
+          if (usePaper) {
+            // A non-normal blend can see the paper. Keep the transparent raster where it also
+            // reproduces the displayed color, and bake the paper-dependent contribution elsewhere.
+            const onPaper = await readCut(originalCut, true);
+            if (!current() || onPaper.length !== desired.length) return null;
+            const paperBackdrop = await readCut(backdropCut, true);
+            if (!current()) return null;
+            const effective = pixels && opacity !== 1 ? pixels.map((value) => Math.round(value * opacity)) : pixels;
+            pixels = solveLayerMergePixels(onPaper, paperBackdrop, opacity, effective ?? undefined);
+          }
+          if (!pixels) {
+            // When non-normal blend modes or 8-bit rounding cannot be algebraically inverted against
+            // the backdrop as a single normal-blend raster, fall back to flattening the selected
+            // layers/groups directly together instead of blocking the user from merging.
+            const ownPixels = preferred ?? await readCut(ownCut);
+            if (!current() || ownPixels.length !== desired.length) return null;
+            pixels = ownPixels;
+          }
         }
         if (!pixels) return null;
         if (!isEmpty(pixels)) {

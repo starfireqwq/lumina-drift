@@ -102,7 +102,7 @@ export function LayerFilterDialog({
       if (alive && src) setThumbSource(src);
     });
     return () => { alive = false; };
-  }, [inLibrary, onReadThumbnail, target?.applyToNewLayer, target?.includeBackground]);
+  }, [inLibrary, onReadThumbnail, target?.applyToNewLayer, target?.includeBackground, target?.targetKey]);
 
   // The centre lives outside the settings (the canvas handle moves it too) and joins them for each run
   const pointParam = filterPointParam(activeDef);
@@ -127,7 +127,7 @@ export function LayerFilterDialog({
       else onPreviewJob?.({ id: activeDef.id, values: jobValues });
     }, 160);
     return () => clearTimeout(timer);
-  }, [definition, activeDef, preview, jobValues, onPreview, onPreviewJob, busy, target?.applyToNewLayer, target?.includeBackground]);
+  }, [definition, activeDef, preview, jobValues, onPreview, onPreviewJob, busy, target?.applyToNewLayer, target?.includeBackground, target?.targetKey]);
 
   const pickGroup = (next: FilterGroup) => {
     if (group === 'library' && next !== 'library' && libraryPick) {
