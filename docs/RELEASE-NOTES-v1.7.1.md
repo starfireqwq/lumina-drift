@@ -32,9 +32,10 @@
 
 ### 大畫布效能、PNG 匯出與時光回放升級
 
+- 升級無損緊湊 `.lumina` 瓦片封裝（`ltiles-v2`，完整向下相容舊版檔案）與桌面端原生串流 ZIP 增量存檔：自動略過空瓦片、極簡編碼純色瓦片與無損差分壓縮，大幅縮減專案檔體積；首次存檔不再重讀未變更常駐圖層，後續 `Ctrl+S` 增量存檔僅寫入異動圖層，並確保開檔時可見畫布瓦片完整載入後才進入繪圖。
 - 全面加速大畫布開檔、存檔（略過未變更圖層）、GPU 高斯模糊、濾鏡預覽沿用與大量重播紀錄載入。
 - 平面圖片匯出（PNG／JPEG／WebP／BMP／TGA）即時顯示進度條並大幅加快大畫布寫出速度、降低記憶體峰值。
-- 畫布時光回放新增「預估總時長」顯示，改為記憶體預算制以應對 200 圖層以上大畫布，修復圖層蒙版與剪裁效果，並將影片匯出升級為離線固定 30fps `fastStart` MP4／WebM，流暢不卡頓且可正常顯示總時長與拖動進度條。
+- 畫布時光回放新增「預估總時長」與 5 種片尾成圖動效（無動效、淡出收尾、圓形擴散、柔焦浮現、光幕掃描），記錄圖層眼睛開關、用紙顏色與用紙材質切換，並修復舊紀錄最終隱藏草稿與線稿在回放中消失的問題；匯出預設檔名統一改為流光前綴（`lumina_timelapse_`）；影片匯出升級為離線固定 30fps `fastStart` MP4／WebM，流暢不卡頓且可正常顯示總時長與拖動進度條。
 
 ---
 
@@ -66,9 +67,10 @@
 
 ### 大画布性能、PNG 导出与时光回放升级
 
+- 升级无损紧凑 `.lumina` 瓦片封装（`ltiles-v2`，完整向下兼容旧版文件）与桌面端原生流式 ZIP 增量保存：自动跳过空瓦片、极简编码纯色瓦片与无损差分压缩，大幅缩减工程文件体积；首次保存不再重读未修改常驻图层，后续 `Ctrl+S` 增量保存仅写入改动图层，并确保打开文件时可见画布瓦片完全加载后再进入绘图。
 - 全面加速大画布开档、保存（跳过未修改图层）、GPU 高斯模糊、滤镜预览复用与大量回放记录加载。
 - 平面图片导出（PNG／JPEG／WebP／BMP／TGA）即时显示进度条并大幅加快大画布导出速度、降低内存峰值。
-- 画布时光回放新增"预估总时长"显示，改用内存预算机制以应对 200 图层以上大画布，修复图层蒙版与剪裁效果，并将视频导出升级为离线固定 30fps `fastStart` MP4／WebM，流畅不卡顿且可正常显示总时长与拖动进度条。
+- 画布时光回放新增"预估总时长"与 5 种片尾成图动效（无动效、淡出收尾、圆形扩散、柔焦浮现、光幕扫描），记录图层可见性、纸张颜色与纸张纹理切换，并修复旧记录中最终隐藏的草稿与线稿在回放中消失的问题；导出默认文件名统一为流光前缀（`lumina_timelapse_`）；视频导出升级为离线固定 30fps `fastStart` MP4／WebM，流畅不卡顿且可正常显示总时长与拖动进度条。
 
 ---
 
@@ -100,9 +102,10 @@
 
 ### Large-Canvas Performance, Fast PNG Export & Time-Lapse Upgrade
 
+- Introduced compact lossless `.lumina` tile packing (`ltiles-v2`, fully backward compatible with `ltiles-v1`) and desktop native streaming-ZIP incremental saves: empty tiles are omitted, solid tiles pack to 4 bytes, grayscale/RGBA tiles use lossless delta + DEFLATE compression to dramatically cut project file size, resident layers seed their export cache on load, subsequent `Ctrl+S` saves reuse unchanged layers byte-for-byte, and visible viewport tiles finish hydrating before drawing unlocks.
 - Accelerated large-canvas loading, saving (skipping unchanged layers), GPU Gaussian blur, filter preview reuse, and 25,000+ op replay restoration.
 - Flat image export (PNG/JPEG/WebP/BMP/TGA) now displays the progress bar immediately, reads chunks asynchronously, and releases staging memory right after export.
-- Upgraded Time-Lapse Replay & video export: added an estimated total duration badge beside playback speeds, memory-budgeted working canvases for 200+ layer projects, restored layer masks and scaled layer effects, and switched video export to offline constant-30fps `WebCodecs` fast-start MP4/WebM with accurate duration and instant seeking.
+- Upgraded Time-Lapse Replay & video export: added an estimated total duration badge and 5 showcase end effects (None, Fade out, Radial expand, Soft zoom, Light wipe); recorded layer visibility/opacity/blend, paper color, and paper texture changes while revealing legacy hidden drafts/lineart during active painting; unified export filename prefixes to `lumina_timelapse_` / `lumina_artwork`; switched video export to offline constant-30fps `WebCodecs` fast-start MP4/WebM with accurate duration and instant seeking.
 
 ---
 
@@ -134,6 +137,7 @@
 
 ### 大キャンバス高速化・PNG 書き出し・タイムラプス刷新
 
+- 可逆圧縮 `.lumina` タイル形式（`ltiles-v2`、旧形式と完全後方互換）およびデスクトップ向けネイティブ ZIP 差分保存を導入：透明タイルの省略、単色タイルの 4 バイト格納、グレースケール／RGBA の可逆差分圧縮によりファイルサイズを大幅に削減。読み込み時に常駐レイヤーの書き出しキャッシュを構築して初回保存を高速化し、以降の `Ctrl+S` は未変更レイヤーを無再圧縮で再利用、さらに表示領域内の全タイル読み込み完了後に描画を開始するように改善しました。
 - 大キャンバスのファイル読み込み、保存（未変更レイヤーのスキップ）、GPU ガウスぼかし、フィルタープレビュー再利用、大量履歴の復元を高速化しました。
 - 統合画像書き出し（PNG／JPEG／WebP／BMP／TGA）で進捗バーが即座に表示され、非同期チャンク処理と即時メモリ解放により高速化・省メモリ化しました。
-- タイムラプス再生に「推定再生時間」表示を追加し、200 レイヤー超の大キャンバスでも安全なメモリ予算設計へ刷新。レイヤーマスクとエフェクト倍率を正しく再現し、動画書き出しをオフライン固定 30fps の `WebCodecs` fast-start MP4／WebM へ強化して、滑らかな再生・正確な総時間表示・自由なシークに対応しました。
+- タイムラプス再生に「推定再生時間」と 5 種の終了エフェクト（なし・フェードアウト・円形拡散・ソフトズーム・ライトワイプ）を追加。レイヤー表示・用紙色・用紙テクスチャの切り替えを記録し、旧履歴で最終非表示となった下書きや線画も描画中に表示するよう改善、書き出しファイル名も `lumina_timelapse_` へ統一しました。動画書き出しはオフライン固定 30fps の `WebCodecs` fast-start MP4／WebM へ強化しています。

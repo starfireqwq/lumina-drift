@@ -11,6 +11,7 @@ import {
 import { useI18n } from '../context/I18nContext';
 import { useWheelStep } from '../hooks/useWheelStep';
 import { PAPER_TEXTURE_SIZE, generatePaperTexture, savePaperTexture, usePaperTexture } from '../engine/paperTexture';
+import { OfflineSessionStore } from '../services/offlineStore';
 import { AtelierSwitch } from './AtelierSwitch';
 import { OverlayPresence } from './OverlayPresence';
 
@@ -76,7 +77,19 @@ export const PaperTextureControls: React.FC<{ canvasId: string }> = ({ canvasId 
   const { t } = useI18n();
   const p = t.paperTexture;
   const settings = usePaperTexture(canvasId);
-  const patch = (next: Partial<CanvasPaperTexture>) => savePaperTexture(canvasId, { ...settings, ...next });
+  const patch = (next: Partial<CanvasPaperTexture>) => {
+    const prev = settings;
+    const saved = savePaperTexture(canvasId, { ...settings, ...next });
+    if (
+      prev.enabled !== saved.enabled ||
+      prev.kind !== saved.kind ||
+      prev.scale !== saved.scale ||
+      prev.strength !== saved.strength ||
+      prev.blendMode !== saved.blendMode
+    ) {
+      OfflineSessionStore.recordPaperTextureChange(canvasId, { ...prev }, { ...saved });
+    }
+  };
 
   return (
     <div className="space-y-2 border-t border-neutral-700/60 pt-2" data-testid="paper-texture-controls">

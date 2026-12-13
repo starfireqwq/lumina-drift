@@ -2,8 +2,12 @@ import {
   LayerModel,
   decompressTileBuffer,
   DEFAULT_TILE_SIZE,
+  isPaperTextureVisible,
+  normalizePaperTexture,
   renderVectorStrokeToCanvas,
+  type CanvasPaperTexture,
 } from '@atelier/shared';
+import { bakePaperTextureIntoCanvas, loadPaperTexture } from './paperTexture';
 import { animationDisplay } from './AnimationEngine';
 import { scaledTileRect } from './luminaHistory';
 import { historyTilesFromWebp } from './luminaHistoryWebp';
@@ -127,6 +131,20 @@ export class TimeLapseEngine {
   private clipAnchorLayerIds: Set<string> = new Set();
   private scaledLayersCache: { scale: number; layers: LayerModel[] } | null = null;
   private ops: any[] = [];
+  /** Dynamic replay state for paper color, paper texture & per-layer visibility/opacity/blendMode */
+  private replayBgColor: string = '#FFFFFF';
+  private initialReplayBgColor: string = '#FFFFFF';
+  private finalPaperTexture: CanvasPaperTexture = normalizePaperTexture(null);
+  private initialReplayPaperTexture: CanvasPaperTexture = normalizePaperTexture(null);
+  private replayPaperTexture: CanvasPaperTexture = normalizePaperTexture(null);
+  private finalLayerState = new Map<string, { isVisible: boolean; opacity: number; blendMode: LayerModel['blendMode'] }>();
+  private initialLayerState = new Map<string, { isVisible: boolean; opacity: number; blendMode: LayerModel['blendMode'] }>();
+  private replayLayerState = new Map<string, { isVisible: boolean; opacity: number; blendMode: LayerModel['blendMode'] }>();
+  private layerParentById = new Map<string, string | null>();
+  /** Legacy hidden layers/groups without explicit LAYER_META ops: temporarily shown while drawn so drafts & lineart remain visible */
+  private legacyHiddenIds = new Set<string>();
+  private legacyRevealedIds = new Set<string>();
+  private forceFinalVisibility = false;
 
   // Rendering canvases
   private previewCanvas: HTMLCanvasElement;
@@ -326,6 +344,7 @@ export class TimeLapseEngine {
       if (controller.signal.aborted) return 0;
       this.ops = reconcileTimeLapseOpsWithSnapshot(decodedOps, snapRes?.bundle, rawOps);
       this.maskLayerIds = filtered.maskLayerIds;
+      this.initReplayMetaTimeline();
       this.loadedOps = this.ops.length;
       this.expectedTotalOps = this.ops.length;
       this.buildParticipantsIndex(res?.participants || {});
@@ -554,6 +573,99 @@ export class TimeLapseEngine {
   }
 
   /**
+   * Initializes replay visibility / opacity / blendMode / paper-color timelines.
+   * - Layers with explicit `LAYER_META` ops replay their exact recorded transitions.
+   * - Legacy hidden layers/groups (final `isVisible === false` with no recorded visibility ops,
+   *   such as hidden drafts or lineart folders) are tracked in `legacyHiddenIds` so they appear
+   *   once drawn and stay visible during painting until the final completed artwork showcase.
+   */
+  private initReplayMetaTimeline() {
+    this.finalLayerState.clear();
+    this.initialLayerState.clear();
+    this.replayLayerState.clear();
+    this.layerParentById.clear();
+    this.legacyHiddenIds.clear();
+    this.legacyRevealedIds.clear();
+    this.forceFinalVisibility = false;
+
+    for (const l of this.layers) {
+      this.layerParentById.set(l.id, l.parentId ?? null);
+      const st = { isVisible: l.isVisible !== false, opacity: l.opacity, blendMode: l.blendMode };
+      this.finalLayerState.set(l.id, st);
+      this.initialLayerState.set(l.id, { ...st });
+    }
+
+    let firstBgSet = false;
+    let firstPaperSet = false;
+    this.initialReplayBgColor = this.bgColor;
+    this.finalPaperTexture = loadPaperTexture(this.canvasId);
+    this.initialReplayPaperTexture = { ...this.finalPaperTexture };
+    const explicitVisSeen = new Set<string>();
+    const explicitOpacitySeen = new Set<string>();
+    const explicitBlendSeen = new Set<string>();
+
+    for (const op of this.ops) {
+      const opType = (op?.opType || '').toUpperCase();
+      if (opType === 'CANVAS_BG' && !firstBgSet) {
+        if (typeof op.payload?.prevBgColor === 'string' && op.payload.prevBgColor) {
+          this.initialReplayBgColor = op.payload.prevBgColor;
+        }
+        firstBgSet = true;
+      } else if (opType === 'PAPER_TEXTURE' && !firstPaperSet) {
+        if (op.payload?.prevPaper && typeof op.payload.prevPaper === 'object') {
+          this.initialReplayPaperTexture = normalizePaperTexture(op.payload.prevPaper);
+        }
+        firstPaperSet = true;
+      } else if (opType === 'LAYER_META' && op?.layerId) {
+        const init = this.initialLayerState.get(op.layerId);
+        if (!init) continue;
+        if (typeof op.payload?.isVisible === 'boolean' && !explicitVisSeen.has(op.layerId)) {
+          explicitVisSeen.add(op.layerId);
+          init.isVisible = typeof op.payload?.prevIsVisible === 'boolean' ? op.payload.prevIsVisible : !op.payload.isVisible;
+        }
+        if (typeof op.payload?.opacity === 'number' && !explicitOpacitySeen.has(op.layerId)) {
+          explicitOpacitySeen.add(op.layerId);
+          if (typeof op.payload?.prevOpacity === 'number') init.opacity = op.payload.prevOpacity;
+        }
+        if (typeof op.payload?.blendMode === 'string' && !explicitBlendSeen.has(op.layerId)) {
+          explicitBlendSeen.add(op.layerId);
+          if (typeof op.payload?.prevBlendMode === 'string') init.blendMode = op.payload.prevBlendMode as LayerModel['blendMode'];
+        }
+      }
+    }
+
+    for (const l of this.layers) {
+      if (l.isVisible === false && !explicitVisSeen.has(l.id)) {
+        this.legacyHiddenIds.add(l.id);
+      }
+    }
+    this.resetReplayMetaState();
+  }
+
+  private resetReplayMetaState() {
+    this.replayBgColor = this.initialReplayBgColor;
+    this.replayPaperTexture = { ...this.initialReplayPaperTexture };
+    this.replayLayerState.clear();
+    for (const [id, st] of this.initialLayerState) {
+      this.replayLayerState.set(id, { ...st });
+    }
+    this.legacyRevealedIds.clear();
+    this.forceFinalVisibility = false;
+  }
+
+  /** Marks a drawn layer (and any legacy-hidden ancestor group) as visible during active replay. */
+  private noteLayerDrawnInReplay(layerId: string) {
+    let cur: string | null = layerId;
+    let guard = 0;
+    while (cur && guard++ < 32) {
+      if (this.legacyHiddenIds.has(cur)) {
+        this.legacyRevealedIds.add(cur);
+      }
+      cur = this.layerParentById.get(cur) ?? null;
+    }
+  }
+
+  /**
    * Clears all layer canvases and draws base canvas
    */
   private clearAll() {
@@ -562,6 +674,7 @@ export class TimeLapseEngine {
     }
     this.nonEmptyLayers.clear();
     this.activeCursors.clear();
+    this.resetReplayMetaState();
     this.compositePreview();
   }
 
@@ -590,7 +703,18 @@ export class TimeLapseEngine {
    * followed by active collaborator brush cursors (with avatars & names).
    */
   private compositePreview(now = performance.now()) {
-    const shown = animationDisplay(this.getScaledLayersForWorkScale(), null, this.workWidth, this.workHeight);
+    const baseScaled = this.getScaledLayersForWorkScale();
+    const useFinal = this.forceFinalVisibility || (this.ops.length > 0 && this.currentOpIndex >= this.ops.length);
+    const activeLayers = baseScaled.map((layer) => {
+      const target = useFinal ? this.finalLayerState.get(layer.id) : this.replayLayerState.get(layer.id);
+      if (!target) return layer;
+      const isVisible = !useFinal && this.legacyRevealedIds.has(layer.id) ? true : target.isVisible;
+      if (isVisible === layer.isVisible && target.opacity === layer.opacity && target.blendMode === layer.blendMode) {
+        return layer;
+      }
+      return { ...layer, isVisible, opacity: target.opacity, blendMode: target.blendMode };
+    });
+    const shown = animationDisplay(activeLayers, null, this.workWidth, this.workHeight);
     const items: LayerCanvasItem[] = [];
     for (const layer of shown) {
       if (layer.layerType === 'mask') continue;
@@ -617,7 +741,15 @@ export class TimeLapseEngine {
           : {}),
       });
     }
-    compositeLayers(items, this.workWidth, this.workHeight, this.bgColor, this.previewCanvas);
+    const bg = useFinal ? this.bgColor : (this.replayBgColor || this.bgColor);
+    compositeLayers(items, this.workWidth, this.workHeight, bg, this.previewCanvas);
+    const activePaper = useFinal ? this.finalPaperTexture : this.replayPaperTexture;
+    if (isPaperTextureVisible(activePaper)) {
+      bakePaperTextureIntoCanvas(this.previewCanvas, {
+        ...activePaper,
+        scale: Math.max(0.1, activePaper.scale * this.workScale),
+      });
+    }
 
     if (this.showCursors && this.activeCursors.size > 0) {
       this.drawPainterCursors(now);
@@ -919,6 +1051,7 @@ export class TimeLapseEngine {
       if (targetLayer) {
         this.applyTileToContext(targetLayer.ctx, entry.tile);
         this.nonEmptyLayers.add(entry.layerId);
+        this.noteLayerDrawnInReplay(entry.layerId);
       }
     }
 
@@ -1039,8 +1172,9 @@ export class TimeLapseEngine {
       const bytes = normalizeReplayTileBytes(t.data);
       if (bytes.length === 0) return;
       const expectedLen = sw * sh * 4;
-      const rawBytes = (t.compression || 'lz4') === 'lz4'
-        ? decompressTileBuffer(bytes, 'lz4', expectedLen, this.scratchRgba)
+      const scaledComp = t.compression || 'lz4';
+      const rawBytes = scaledComp === 'lz4' || scaledComp === 'ltile'
+        ? decompressTileBuffer(bytes, scaledComp, expectedLen, this.scratchRgba)
         : bytes.subarray(0, expectedLen);
       if (rawBytes.length < expectedLen) return;
       const imgData = this.getPooledImageData(sw, sh);
@@ -1066,8 +1200,8 @@ export class TimeLapseEngine {
       const expectedLen = dim.width * dim.height * 4;
       const compression = t.compression || 'lz4';
       const rawBytes =
-        compression === 'lz4'
-          ? decompressTileBuffer(bytes, 'lz4', expectedLen, this.scratchRgba)
+        compression === 'lz4' || compression === 'ltile'
+          ? decompressTileBuffer(bytes, compression, expectedLen, this.scratchRgba)
           : bytes.subarray(0, expectedLen);
       if (rawBytes.length < expectedLen) return;
 
@@ -1104,6 +1238,7 @@ export class TimeLapseEngine {
         if (targetLayer) {
           this.applyTileToContext(targetLayer.ctx, tile);
           this.nonEmptyLayers.add(layerId);
+          this.noteLayerDrawnInReplay(layerId);
         }
       }
       pendingTiles.clear();
@@ -1139,14 +1274,40 @@ export class TimeLapseEngine {
    * Executes a single operation on the designated layer canvas
    */
   private executeOp(op: any) {
-    if (!op || !op.layerId || isMaskTimeLapseOp(op, this.maskLayerIds)) return;
+    if (!op) return;
+    const opType = (op.opType || '').toUpperCase();
+    const payload = op.payload;
+
+    if (opType === 'CANVAS_BG') {
+      if (typeof payload?.bgColor === 'string' && payload.bgColor) {
+        this.replayBgColor = payload.bgColor;
+      }
+      return;
+    }
+
+    if (opType === 'PAPER_TEXTURE') {
+      if (payload?.paper && typeof payload.paper === 'object') {
+        this.replayPaperTexture = normalizePaperTexture(payload.paper);
+      }
+      return;
+    }
+
+    if (opType === 'LAYER_META' && op.layerId) {
+      const st = this.replayLayerState.get(op.layerId);
+      if (st) {
+        if (typeof payload?.isVisible === 'boolean') st.isVisible = payload.isVisible;
+        if (typeof payload?.opacity === 'number') st.opacity = payload.opacity;
+        if (typeof payload?.blendMode === 'string') st.blendMode = payload.blendMode as LayerModel['blendMode'];
+      }
+      return;
+    }
+
+    if (!op.layerId || isMaskTimeLapseOp(op, this.maskLayerIds)) return;
 
     const targetLayer = this.ensureLayerCanvas(op.layerId);
     if (!targetLayer) return;
 
     const { ctx } = targetLayer;
-    const payload = op.payload;
-    const opType = (op.opType || '').toUpperCase();
 
     if (opType === 'LAYER_CLEAR') {
       ctx.clearRect(0, 0, this.workWidth, this.workHeight);
@@ -1161,6 +1322,7 @@ export class TimeLapseEngine {
         this.applyTileToContext(ctx, t);
       }
       this.nonEmptyLayers.add(op.layerId);
+      this.noteLayerDrawnInReplay(op.layerId);
       return;
     }
 
@@ -1211,6 +1373,7 @@ export class TimeLapseEngine {
       }
       ctx.restore();
       this.nonEmptyLayers.add(op.layerId);
+      this.noteLayerDrawnInReplay(op.layerId);
       return;
     }
 
@@ -1232,6 +1395,7 @@ export class TimeLapseEngine {
       }
       ctx.restore();
       this.nonEmptyLayers.add(op.layerId);
+      this.noteLayerDrawnInReplay(op.layerId);
     }
   }
 
@@ -1404,10 +1568,18 @@ export class TimeLapseEngine {
     this.seek(0);
     this.setStatus('recording');
 
-    const styled = finish.crop !== 'original' || Boolean(finish.watermark.trim());
+    const styled = finish.crop !== 'original' || Boolean(finish.watermark.trim()) || finish.endEffect !== 'none';
     const surface = styled
       ? createFinishSurface(this.previewCanvas, candidate.width, candidate.height, finish)
       : createScaledRecordingSurface(this.previewCanvas, candidate.width, candidate.height);
+    let prevShowcaseCanvas: HTMLCanvasElement | null = null;
+    const disposePrevShowcase = () => {
+      if (prevShowcaseCanvas) {
+        prevShowcaseCanvas.width = 0;
+        prevShowcaseCanvas.height = 0;
+        prevShowcaseCanvas = null;
+      }
+    };
 
     let encoderError: Error | null = null;
     const encoder = new VideoEncoder({
@@ -1449,7 +1621,7 @@ export class TimeLapseEngine {
         ? finish.targetSec
         : Math.max(0.5, this.ops.length / computeReplayOpsPerSec(exportSpeed));
       const replayFrames = Math.max(1, Math.round(replaySec * fps));
-      const holdFrames = Math.max(1, Math.round((endHoldMs(finish.endHoldSec) / 1000) * fps));
+      const holdFrames = Math.max(1, Math.round((endHoldMs(finish.endHoldSec, finish.endEffect) / 1000) * fps));
       const totalFrames = replayFrames + holdFrames;
       const keyInterval = fps * 2;
       let lastReportedPct = -1;
@@ -1472,12 +1644,27 @@ export class TimeLapseEngine {
           this.stepCursorSmoothing(simTimeMs);
           this.compositePreview(simTimeMs);
           surface.syncFrame();
-        } else if (!finalFrameRendered) {
-          // Clear cursors cleanly on final held frame and render once
-          this.activeCursors.clear();
-          this.compositePreview(simTimeMs);
-          surface.syncFrame();
-          finalFrameRendered = true;
+          if (f === replayFrames - 1 && finish.endEffect !== 'none') {
+            prevShowcaseCanvas = document.createElement('canvas');
+            prevShowcaseCanvas.width = this.previewCanvas.width;
+            prevShowcaseCanvas.height = this.previewCanvas.height;
+            prevShowcaseCanvas.getContext('2d')?.drawImage(this.previewCanvas, 0, 0);
+          }
+        } else {
+          if (!finalFrameRendered) {
+            // Clear cursors cleanly on final held frame and switch to true final visibility
+            this.activeCursors.clear();
+            this.forceFinalVisibility = true;
+            this.compositePreview(simTimeMs);
+            finalFrameRendered = true;
+          }
+          if (finish.endEffect !== 'none' && 'renderEndEffect' in surface && typeof surface.renderEndEffect === 'function') {
+            const holdIdx = f - replayFrames;
+            const tHold = holdFrames <= 1 ? 1 : holdIdx / (holdFrames - 1);
+            surface.renderEndEffect(prevShowcaseCanvas, this.previewCanvas, finish.endEffect, tHold, this.bgColor);
+          } else if (f === replayFrames) {
+            surface.syncFrame();
+          }
         }
 
         const timestamp = computeFrameTimestampUs(f, fps);
@@ -1531,6 +1718,7 @@ export class TimeLapseEngine {
       } catch {
         // Ignore close errors
       }
+      disposePrevShowcase();
       surface.dispose();
     }
   }
@@ -1557,7 +1745,7 @@ export class TimeLapseEngine {
     this.seek(0);
     this.setStatus('recording');
 
-    const styled = finish.crop !== 'original' || Boolean(finish.watermark.trim());
+    const styled = finish.crop !== 'original' || Boolean(finish.watermark.trim()) || finish.endEffect !== 'none';
     const surface = styled
       ? createFinishSurface(this.previewCanvas, candidate.width, candidate.height, finish)
       : createScaledRecordingSurface(this.previewCanvas, candidate.width, candidate.height);
@@ -1673,7 +1861,9 @@ export class TimeLapseEngine {
         : Math.max(0.5, this.ops.length / computeReplayOpsPerSec(exportSpeed));
       let lastReportedPct = -1;
       let pacedStart = -1;
-      let holdUntil = -1;
+      let holdStart = -1;
+      let holdDurationMs = 0;
+      let prevShowcaseCanvas: HTMLCanvasElement | null = null;
 
       const checkCompletion = (now: number) => {
         if (settled || this.recordingCancelled || this.status !== 'recording') {
@@ -1698,18 +1888,37 @@ export class TimeLapseEngine {
 
           rafId = requestAnimationFrame(checkCompletion);
         } else {
-          this.compositePreview(now);
-          surface.syncFrame();
-          requestStreamFrame();
-          if (holdUntil < 0) {
-            holdUntil = now + endHoldMs(finish.endHoldSec);
+          if (holdStart < 0) {
+            if (finish.endEffect !== 'none') {
+              prevShowcaseCanvas = document.createElement('canvas');
+              prevShowcaseCanvas.width = this.previewCanvas.width;
+              prevShowcaseCanvas.height = this.previewCanvas.height;
+              prevShowcaseCanvas.getContext('2d')?.drawImage(this.previewCanvas, 0, 0);
+            }
+            this.activeCursors.clear();
+            this.forceFinalVisibility = true;
+            this.compositePreview(now);
+            holdStart = now;
+            holdDurationMs = endHoldMs(finish.endHoldSec, finish.endEffect);
             this.emitProgress();
             if (onProgress) onProgress(100);
           }
+          const tHold = holdDurationMs <= 0 ? 1 : Math.min(1, (now - holdStart) / holdDurationMs);
+          if (finish.endEffect !== 'none' && 'renderEndEffect' in surface && typeof surface.renderEndEffect === 'function') {
+            surface.renderEndEffect(prevShowcaseCanvas, this.previewCanvas, finish.endEffect, tHold, this.bgColor);
+          } else {
+            surface.syncFrame();
+          }
+          requestStreamFrame();
           // Keep feeding the finished picture so the hold is in the video, not just silence in time
-          if (now < holdUntil) {
+          if (now - holdStart < holdDurationMs) {
             rafId = requestAnimationFrame(checkCompletion);
             return;
+          }
+          if (prevShowcaseCanvas) {
+            prevShowcaseCanvas.width = 0;
+            prevShowcaseCanvas.height = 0;
+            prevShowcaseCanvas = null;
           }
 
           stopTimer = setTimeout(() => {

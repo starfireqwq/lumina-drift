@@ -479,7 +479,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   ];
 
   const selectedFormatMeta = formats.find((f) => f.id === selectedFormat);
-  const safeTitle = (canvas.title || 'atelier_artwork').replace(/[\\/:*?"<>|]/g, '_');
+  const safeTitle = (canvas.title || 'lumina_artwork').replace(/[\\/:*?"<>|]/g, '_');
   const defaultExportFilename = (() => {
     switch (selectedFormat) {
       case 'cmyk_tiff': return `${safeTitle}_CMYK.tif`;

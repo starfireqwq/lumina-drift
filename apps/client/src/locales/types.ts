@@ -719,6 +719,12 @@ export interface Translations {
     onionKeysOnly: string;
     onionKeysOnlyHint: string;
     tlEndHold: string;
+    tlEndEffect: string;
+    tlEndEffectNone: string;
+    tlEndEffectFade: string;
+    tlEndEffectExpand: string;
+    tlEndEffectZoom: string;
+    tlEndEffectWipe: string;
     tlTarget: string;
     tlTargetHint: string;
     tlTargetOff: string;

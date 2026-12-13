@@ -262,12 +262,13 @@ export function filterTimeLapseOps(
     }
   }
   const enforceActiveLayers = activeLayerIds.size > 0;
-  const filtered = ops.filter(
-    (op) =>
-      Boolean(op) &&
-      !isMaskTimeLapseOp(op, maskLayerIds) &&
-      (!enforceActiveLayers || (typeof op.layerId === 'string' && activeLayerIds.has(op.layerId)))
-  );
+  const filtered = ops.filter((op) => {
+    if (!op) return false;
+    const opType = typeof op.opType === 'string' ? op.opType.toUpperCase() : '';
+    if (opType === 'CANVAS_BG' || opType === 'PAPER_TEXTURE') return true;
+    if (isMaskTimeLapseOp(op, maskLayerIds)) return false;
+    return !enforceActiveLayers || (typeof op.layerId === 'string' && activeLayerIds.has(op.layerId));
+  });
   return { ops: filtered, maskLayerIds, activeLayerIds };
 }
 
@@ -359,6 +360,11 @@ export function reconcileTimeLapseOpsWithSnapshot(
 
   const reconciled: any[] = [];
   for (const op of ops) {
+    const opType = typeof op?.opType === 'string' ? op.opType.toUpperCase() : '';
+    if (opType === 'CANVAS_BG' || opType === 'PAPER_TEXTURE' || opType === 'LAYER_META') {
+      reconciled.push(op);
+      continue;
+    }
     const seq = Number(op?.seq) || 0;
     if (seq > snapSeq || !op?.layerId || !snapTileKeysByLayer.has(op.layerId)) {
       reconciled.push(op);
@@ -451,7 +457,13 @@ export function computeSeekReplayPlan(ops: any[], targetIndex: number): SeekRepl
   const sequentialOps: any[] = [];
   for (let i = 0; i < clamped; i++) {
     const op = ops[i];
-    if (!op?.layerId) continue;
+    if (!op) continue;
+    const opType = (op.opType || '').toUpperCase();
+    if (opType === 'CANVAS_BG' || opType === 'PAPER_TEXTURE' || opType === 'LAYER_META') {
+      sequentialOps.push(op);
+      continue;
+    }
+    if (!op.layerId) continue;
     const clearIdx = lastClearByLayer.get(op.layerId) ?? -1;
     if (i <= clearIdx) continue;
     const tilelessIdx = lastTilelessByLayer.get(op.layerId) ?? -1;

@@ -180,7 +180,7 @@ test('E1: crop rects, pacing and end hold', () => {
 
 test('E1: normalizeTimeLapseFinish only accepts the offered values', () => {
   assert.deepEqual(normalizeTimeLapseFinish({ endHoldSec: 7 as never, targetSec: 30, crop: '4:5', watermark: 'x'.repeat(80) }), {
-    endHoldSec: 1.5, targetSec: 30, crop: '4:5', watermark: 'x'.repeat(40),
+    endHoldSec: 1.5, endEffect: 'none', targetSec: 30, crop: '4:5', watermark: 'x'.repeat(40),
   });
   assert.equal(normalizeTimeLapseFinish({ crop: '2:3' as never }).crop, 'original');
 });

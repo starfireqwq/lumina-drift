@@ -30,12 +30,14 @@ import {
 } from '../engine/videoExport';
 import {
   TIMELAPSE_CROPS,
+  TIMELAPSE_END_EFFECTS,
   TIMELAPSE_END_HOLDS,
   TIMELAPSE_TARGETS,
   TIMELAPSE_WATERMARK_MAX,
   estimateTimeLapseDurationSec,
   formatTimeLapseDuration,
   normalizeTimeLapseFinish,
+  type TimeLapseEndEffect,
   type TimeLapseFinish,
 } from '../engine/timeLapseFinish';
 
@@ -467,7 +469,12 @@ export const TimeLapseModal: React.FC<TimeLapseModalProps> = ({
                   {t.replay.estimatedDuration.replace(
                     '{duration}',
                     formatTimeLapseDuration(
-                      estimateTimeLapseDurationSec(progress.totalOps, speed, finish.targetSec, finish.endHoldSec),
+                      estimateTimeLapseDurationSec(
+                        progress.totalOps,
+                        speed,
+                        finish.targetSec,
+                        Math.max(finish.endHoldSec, finish.endEffect !== 'none' ? 0.9 : 0),
+                      ),
                     ),
                   )}
                 </span>
@@ -480,6 +487,21 @@ export const TimeLapseModal: React.FC<TimeLapseModalProps> = ({
                 <select aria-label={t.studioPlus.tlEndHold} data-testid="timelapse-end-hold" value={String(finish.endHoldSec)} disabled={isRecording}
                   onChange={(e) => setFinish({ endHoldSec: Number(e.target.value) as TimeLapseFinish['endHoldSec'] })} className="bg-neutral-800 border border-neutral-700 text-neutral-300 rounded-lg text-xs px-2 py-1.5 outline-none">
                   {TIMELAPSE_END_HOLDS.map((s) => <option key={s} value={String(s)}>{s}s</option>)}
+                </select>
+              </label>
+              <label className="flex items-center gap-1">{t.studioPlus.tlEndEffect}
+                <select aria-label={t.studioPlus.tlEndEffect} data-testid="timelapse-end-effect" value={finish.endEffect} disabled={isRecording}
+                  onChange={(e) => setFinish({ endEffect: e.target.value as TimeLapseEndEffect })} className="bg-neutral-800 border border-neutral-700 text-neutral-300 rounded-lg text-xs px-2 py-1.5 outline-none">
+                  {TIMELAPSE_END_EFFECTS.map((ef) => {
+                    const labels: Record<TimeLapseEndEffect, string> = {
+                      none: t.studioPlus.tlEndEffectNone,
+                      fade: t.studioPlus.tlEndEffectFade,
+                      expand: t.studioPlus.tlEndEffectExpand,
+                      zoom: t.studioPlus.tlEndEffectZoom,
+                      wipe: t.studioPlus.tlEndEffectWipe,
+                    };
+                    return <option key={ef} value={ef}>{labels[ef]}</option>;
+                  })}
                 </select>
               </label>
               <label className="flex items-center gap-1" title={t.studioPlus.tlTargetHint}>{t.studioPlus.tlTarget}
@@ -559,7 +581,7 @@ export const TimeLapseModal: React.FC<TimeLapseModalProps> = ({
               </div>
               <a
                 href={recordedVideoUrl}
-                download={`atelier_timelapse_${canvas?.title || 'drawing'}.${recordedExtension}`}
+                download={`lumina_timelapse_${canvas?.title || 'drawing'}.${recordedExtension}`}
                 className="flex items-center gap-1.5 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white font-bold rounded-lg shadow transition"
               >
                 <Download className="w-3.5 h-3.5" />
