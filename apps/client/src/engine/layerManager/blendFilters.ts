@@ -1,4 +1,15 @@
-import { BlendModeFilter, defaultFilterVert, Filter } from 'pixi.js';
+import {
+  BlendModeFilter,
+  Filter,
+  GlProgram,
+  Matrix,
+  UniformGroup,
+  type Container,
+  type FilterSystem,
+  type RenderSurface,
+  type Sprite,
+  type Texture,
+} from 'pixi.js';
 // Overlay, soft light, colour dodge… are filter-based in Pixi 8 and fall back to normal without this
 import 'pixi.js/advanced-blend-modes';
 import {
@@ -103,62 +114,235 @@ export function createGroupBlendFilter(mode: string): Filter | undefined {
   });
 }
 
-export function createScreentoneFilter(density: number, angleRad: number, dotScale: number, canvasWidth: number, canvasHeight: number): Filter {
-  const fragShader = `#version 300 es
-      precision highp float;
-      in vec2 vTextureCoord;
-      out vec4 finalColor;
-      uniform sampler2D uTexture;
-      uniform vec2 uResolution;
-      uniform float uDensity;
-      uniform float uAngle;
-      uniform float uDotScale;
+const screentoneVert = `in vec2 aPosition;
+out vec2 vTextureCoord;
+out vec2 vCanvasCoord;
 
-      void main() {
-          vec4 sampleCol = texture(uTexture, vTextureCoord);
-          if (sampleCol.a <= 0.001) {
-              finalColor = vec4(0.0);
-              return;
-          }
+uniform vec4 uInputSize;
+uniform vec4 uOutputFrame;
+uniform vec4 uOutputTexture;
+uniform mat3 uCanvasMatrix;
 
-          vec2 p = vTextureCoord * uResolution;
-          float cosA = cos(uAngle);
-          float sinA = sin(uAngle);
-          mat2 rot = mat2(cosA, -sinA, sinA, cosA);
-          vec2 rotP = rot * p;
+vec4 filterVertexPosition(vec2 position)
+{
+    vec2 p = position * uOutputFrame.zw + uOutputFrame.xy;
+    p.x = p.x * (2.0 / uOutputTexture.x) - 1.0;
+    p.y = p.y * (2.0 * uOutputTexture.z / uOutputTexture.y) - uOutputTexture.z;
+    return vec4(p, 0.0, 1.0);
+}
 
-          float cellSize = max(2.0, uResolution.x / max(1.0, uDensity));
-          vec2 cellId = floor(rotP / cellSize);
-          vec2 cellCoord = fract(rotP / cellSize) - vec2(0.5);
+void main(void)
+{
+    gl_Position = filterVertexPosition(aPosition);
+    vTextureCoord = aPosition * (uOutputFrame.zw * uInputSize.zw);
+    vCanvasCoord = (uCanvasMatrix * vec3(vTextureCoord, 1.0)).xy;
+}
+`;
 
-          // Calculate perceptual luminance
-          float lum = dot(sampleCol.rgb, vec3(0.299, 0.587, 0.114));
-          float maxRadius = 0.5 * clamp(uDotScale, 0.5, 1.8);
-          float dotRadius = maxRadius * sqrt(clamp(1.0 - lum, 0.0, 1.0));
+const screentoneFrag = `#version 300 es
+precision highp float;
+in vec2 vTextureCoord;
+in vec2 vCanvasCoord;
+out vec4 finalColor;
+uniform sampler2D uTexture;
+uniform vec2 uResolution;
+uniform float uDensity;
+uniform float uAngle;
+uniform float uDotScale;
 
-          float dist = length(cellCoord);
-          float edgeSmooth = fwidth(dist) * 1.5;
-          float dotAlpha = smoothstep(dotRadius + edgeSmooth, dotRadius - edgeSmooth, dist);
+void main() {
+    // Compute canvas-space grid coordinates and screen derivatives in uniform control flow
+    // before any per-pixel early return (required by GLSL ES 3.00).
+    float cosA = cos(uAngle);
+    float sinA = sin(uAngle);
+    vec2 rotP = vec2(
+        vCanvasCoord.x * cosA - vCanvasCoord.y * sinA,
+        vCanvasCoord.x * sinA + vCanvasCoord.y * cosA
+    );
+    float cellSize = max(2.0, uResolution.x / max(1.0, uDensity));
+    vec2 gridPos = rotP / cellSize;
+    float pxInCell = max(length(dFdx(gridPos)), length(dFdy(gridPos)));
 
-          // Halftone dots: Preserve original color, modulate opacity/density
-          finalColor = vec4(sampleCol.rgb, sampleCol.a * dotAlpha);
-      }
-    `;
+    vec4 sampleCol = texture(uTexture, vTextureCoord);
+    if (sampleCol.a <= 0.001) {
+        finalColor = vec4(0.0);
+        return;
+    }
 
-  return Filter.from({
-    gl: {
-      vertex: defaultFilterVert,
-      fragment: fragShader,
-    },
-    resources: {
-      screentoneUniforms: {
-        uResolution: { value: [canvasWidth, canvasHeight], type: 'vec2<f32>' },
-        uDensity: { value: density, type: 'f32' },
-        uAngle: { value: angleRad, type: 'f32' },
-        uDotScale: { value: dotScale, type: 'f32' },
+    // Unpremultiply RGB for accurate perceptual luminance on semi-transparent paint
+    vec3 rgb = clamp(sampleCol.rgb / sampleCol.a, 0.0, 1.0);
+    float lum = dot(rgb, vec3(0.299, 0.587, 0.114));
+    float maxRadius = 0.5 * clamp(uDotScale, 0.5, 1.8);
+    float dotRadius = maxRadius * sqrt(clamp(1.0 - lum, 0.0, 1.0));
+    if (dotRadius <= 0.0001) {
+        finalColor = vec4(0.0);
+        return;
+    }
+
+    vec2 cellCoord = fract(gridPos) - vec2(0.5);
+    float dist = length(cellCoord);
+    float edgeSmooth = max(0.001, pxInCell * 0.75);
+    float dotAlpha = 1.0 - smoothstep(dotRadius - edgeSmooth, dotRadius + edgeSmooth, dist);
+
+    // Smoothly blend toward average dot area when zoomed far out past Nyquist to avoid moire
+    float moireBlend = smoothstep(0.35, 0.85, pxInCell);
+    if (moireBlend > 0.0) {
+        float avgCoverage = clamp(3.14159265 * dotRadius * dotRadius, 0.0, 1.0);
+        dotAlpha = mix(dotAlpha, avgCoverage, moireBlend);
+    }
+
+    // Keep premultiplied alpha valid so gaps between dots remain transparent
+    finalColor = sampleCol * dotAlpha;
+}
+`;
+
+const UNIT_SPRITE_TEXTURE = { orig: { width: 1, height: 1 } };
+const ZERO_ANCHOR = { x: 0, y: 0 };
+
+type RenderGroupLike = {
+  worldTransform: Matrix;
+  renderGroupParent?: RenderGroupLike | null;
+};
+
+type GlobalUniformRendererLike = {
+  globalUniforms?: {
+    globalUniformData?: {
+      worldTransformMatrix?: Matrix;
+    };
+  };
+};
+
+/**
+ * Computes the affine matrix mapping canvas pixels (`refContainer` local space) into the
+ * active render pass target space. Replaces the root render group's transform whenever
+ * `renderer.render({ container, target, transform })` overrides `globalUniforms.worldTransformMatrix`.
+ */
+export function resolveCanvasWorldTransform(
+  refContainer: Pick<Container, 'worldTransform' | 'renderGroup' | 'parentRenderGroup'>,
+  globalWorldTransform: Matrix | null | undefined,
+  out = new Matrix(),
+): Matrix {
+  out.copyFrom(refContainer.worldTransform);
+  if (!globalWorldTransform) return out;
+  const activeGroup = (refContainer.renderGroup ?? refContainer.parentRenderGroup) as RenderGroupLike | null | undefined;
+  const groupWorld = activeGroup?.worldTransform;
+  if (groupWorld && groupWorld === globalWorldTransform) return out;
+  if (
+    groupWorld &&
+    Math.abs(groupWorld.a - globalWorldTransform.a) < 1e-6 &&
+    Math.abs(groupWorld.b - globalWorldTransform.b) < 1e-6 &&
+    Math.abs(groupWorld.c - globalWorldTransform.c) < 1e-6 &&
+    Math.abs(groupWorld.d - globalWorldTransform.d) < 1e-6 &&
+    Math.abs(groupWorld.tx - globalWorldTransform.tx) < 1e-4 &&
+    Math.abs(groupWorld.ty - globalWorldTransform.ty) < 1e-4
+  ) {
+    return out;
+  }
+  if (
+    groupWorld &&
+    (groupWorld.a !== 1 || groupWorld.b !== 0 || groupWorld.c !== 0 || groupWorld.d !== 1 || groupWorld.tx !== 0 || groupWorld.ty !== 0)
+  ) {
+    out.prepend(new Matrix().copyFrom(groupWorld).invert());
+  }
+  out.prepend(globalWorldTransform);
+  return out;
+}
+
+export class ScreentoneFilter extends Filter {
+  private readonly screentoneUniforms: UniformGroup;
+  private refContainer: Container | null;
+  private readonly combinedWorld = new Matrix();
+  private readonly refProxy: Sprite;
+  private paramsKey = '';
+
+  constructor(
+    density: number,
+    angleRad: number,
+    dotScale: number,
+    canvasWidth: number,
+    canvasHeight: number,
+    refContainer: Container | null = null,
+  ) {
+    const screentoneUniforms = new UniformGroup({
+      uCanvasMatrix: { value: new Matrix(), type: 'mat3x3<f32>' },
+      uResolution: { value: new Float32Array([canvasWidth, canvasHeight]), type: 'vec2<f32>' },
+      uDensity: { value: density, type: 'f32' },
+      uAngle: { value: angleRad, type: 'f32' },
+      uDotScale: { value: dotScale, type: 'f32' },
+    });
+    super({
+      glProgram: GlProgram.from({
+        vertex: screentoneVert,
+        fragment: screentoneFrag,
+        name: 'lumina-screentone-filter',
+      }),
+      resolution: 'inherit',
+      resources: { screentoneUniforms },
+    });
+    this.screentoneUniforms = screentoneUniforms;
+    this.refContainer = refContainer;
+    const self = this;
+    this.refProxy = {
+      get worldTransform() {
+        return self.combinedWorld;
       },
-    },
-  });
+      get renderGroup() {
+        return self.refContainer?.renderGroup ?? null;
+      },
+      get parentRenderGroup() {
+        return self.refContainer?.parentRenderGroup ?? null;
+      },
+      texture: UNIT_SPRITE_TEXTURE,
+      anchor: ZERO_ANCHOR,
+    } as unknown as Sprite;
+    this.setParams(density, angleRad, dotScale, canvasWidth, canvasHeight);
+  }
+
+  public setReferenceContainer(container: Container | null): void {
+    this.refContainer = container;
+  }
+
+  public setParams(density: number, angleRad: number, dotScale: number, canvasWidth?: number, canvasHeight?: number): void {
+    const u = this.screentoneUniforms.uniforms;
+    const res = u.uResolution as Float32Array;
+    const w = canvasWidth ?? res[0];
+    const h = canvasHeight ?? res[1];
+    const key = `${density}|${angleRad}|${dotScale}|${w}|${h}`;
+    if (key === this.paramsKey) return;
+    this.paramsKey = key;
+    res[0] = w;
+    res[1] = h;
+    u.uDensity = density;
+    u.uAngle = angleRad;
+    u.uDotScale = dotScale;
+    this.screentoneUniforms.update();
+  }
+
+  public override apply(filterManager: FilterSystem, input: Texture, output: RenderSurface, clearMode: boolean): void {
+    const u = this.screentoneUniforms.uniforms;
+    const canvasMatrix = u.uCanvasMatrix as Matrix;
+    if (this.refContainer) {
+      const globalMat = (filterManager.renderer as GlobalUniformRendererLike | undefined)
+        ?.globalUniforms?.globalUniformData?.worldTransformMatrix;
+      resolveCanvasWorldTransform(this.refContainer, globalMat, this.combinedWorld);
+      filterManager.calculateSpriteMatrix(canvasMatrix, this.refProxy);
+    } else {
+      canvasMatrix.set(input.source.width, 0, 0, input.source.height, 0, 0);
+    }
+    this.screentoneUniforms.update();
+    filterManager.applyFilter(this, input, output, clearMode);
+  }
+}
+
+export function createScreentoneFilter(
+  density: number,
+  angleRad: number,
+  dotScale: number,
+  canvasWidth: number,
+  canvasHeight: number,
+  refContainer: Container | null = null,
+): ScreentoneFilter {
+  return new ScreentoneFilter(density, angleRad, dotScale, canvasWidth, canvasHeight, refContainer);
 }
 
 export function mapPixiBlendMode(blendMode: BlendMode) {

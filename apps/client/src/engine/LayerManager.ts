@@ -17,7 +17,7 @@ import {
   TilingSprite,
   type TextureSource,
 } from 'pixi.js';
-import { ADVANCED_BLEND_FILTERS, createGroupBlendFilter, createScreentoneFilter, mapPixiBlendMode } from './layerManager/blendFilters';
+import { ADVANCED_BLEND_FILTERS, createGroupBlendFilter, createScreentoneFilter, mapPixiBlendMode, ScreentoneFilter } from './layerManager/blendFilters';
 import {
   compressTileBuffer,
   computeRecommendedGpuTileBudget,
@@ -272,7 +272,7 @@ class LayerItem implements PixiLayerItem {
   destroyed = false;
   thumb: (ThumbVersion & { url: string }) | null = null;
   thumbPending: ThumbVersion | null = null;
-  screentoneFilter?: Filter | null;
+  screentoneFilter?: ScreentoneFilter | null;
   layerColorFilter?: LayerColorFilter | null;
   layerColorKey?: string;
   layerEffectsFilter?: LayerEffectsFilter | null;
@@ -928,7 +928,10 @@ export class LayerManager {
           for (const [key, f] of item.maskFilters) if (!used?.has(key)) f.destroy();
         }
         item.maskFilters = used.size ? used : undefined;
-        item.screentoneFilter = null;
+        if (item.screentoneFilter) {
+          item.screentoneFilter.destroy();
+          item.screentoneFilter = null;
+        }
         if (item.blendFilter) {
           item.blendFilter.filter.destroy();
           item.blendFilter = null;
@@ -951,18 +954,21 @@ export class LayerManager {
       // Comic screentone
       if (model.screentoneEnabled) {
         try {
+          const density = model.screentoneLpi ?? 40;
+          const angleRad = ((model.screentoneAngle ?? 45) * Math.PI) / 180;
+          const dotScale = model.screentoneDotScale ?? 1.0;
           if (!item.screentoneFilter) {
-            item.screentoneFilter = this.createScreentoneFilter(
-              model.screentoneLpi ?? 40,
-              ((model.screentoneAngle ?? 45) * Math.PI) / 180,
-              model.screentoneDotScale ?? 1.0
-            );
+            item.screentoneFilter = this.createScreentoneFilter(density, angleRad, dotScale);
+          } else {
+            item.screentoneFilter.setParams(density, angleRad, dotScale, this.canvasWidth, this.canvasHeight);
           }
         } catch (err) {
           console.warn('Screentone filter creation:', err);
+          item.screentoneFilter?.destroy();
           item.screentoneFilter = null;
         }
-      } else {
+      } else if (item.screentoneFilter) {
+        item.screentoneFilter.destroy();
         item.screentoneFilter = null;
       }
 
@@ -6395,6 +6401,7 @@ export class LayerManager {
     item.cleanCache.clear();
     item.display.parent?.removeChild(item.display);
     item.maskFilters?.forEach((f) => f.destroy());
+    item.screentoneFilter?.destroy();
     item.layerColorFilter?.destroy();
     item.layerEffectsFilter?.destroy();
     item.blendFilter?.filter.destroy();
@@ -6533,8 +6540,8 @@ export class LayerManager {
     this.rootContainer.destroy({ children: true });
   }
 
-  private createScreentoneFilter(density: number, angleRad: number, dotScale: number): Filter {
-    return createScreentoneFilter(density, angleRad, dotScale, this.canvasWidth, this.canvasHeight);
+  private createScreentoneFilter(density: number, angleRad: number, dotScale: number): ScreentoneFilter {
+    return createScreentoneFilter(density, angleRad, dotScale, this.canvasWidth, this.canvasHeight, this.layersContainer);
   }
 
   public mapPixiBlendMode(blendMode: BlendMode): any {
