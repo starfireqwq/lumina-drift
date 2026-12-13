@@ -1898,6 +1898,9 @@ export interface Translations {
     exportNoCels: string;
     newTrack: string;
     framesHeader: string;
+    timelineZoomIn: string;
+    timelineZoomOut: string;
+    timelineZoomTitle: string;
     timeAria: string;
     trackShared: string;
     sharedFolderTooltip: string;

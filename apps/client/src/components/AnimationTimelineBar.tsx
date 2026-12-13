@@ -48,6 +48,7 @@ import { getPaletteContrastColor } from '../utils/layerColorDisplay';
 import { useI18n } from '../context/I18nContext';
 import { isReducedMotion } from '../theme/motion';
 import { useIsCanvasBusyLocked } from '../hooks/useCanvasBusyLock';
+import { BASE_CELL, CELL_KEY, TIMELINE_CELL_MAX, TIMELINE_CELL_MIN, clampCell, readCellWidth, timelineRulerStep } from '../utils/timelineZoom';
 
 /** What to put in a GIF / video / sequence: one folder (solo), every animation folder (team), or the whole picture */
 export type AnimationExportScope = 'folder' | 'folders' | 'all';
@@ -217,7 +218,6 @@ interface AnimationTimelineBarProps {
 }
 
 const TRACK_LABEL_WIDTH = 96;
-const CELL = 36; // px per timeline frame
 const RULER_HEIGHT = 20;
 const ROW = 58;
 const PANEL_LEAVE_MS = 110;
@@ -365,6 +365,8 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
   } | null>(null);
   const kfSuppressClickRef = useRef(false);
   const [gridViewport, setGridViewport] = useState({ left: 0, width: 960 });
+  const [cellWidth, setCellWidth] = useState(readCellWidth);
+  const CELL = cellWidth;
   const [showExportModal, setShowExportModal] = useState(false);
   const [celMenu, setCelMenu] = useState<{ entryId: string; folderId: string; frame: number; clipIndex: number; x: number; y: number } | null>(null);
   const [noteModal, setNoteModal] = useState<{ entryId: string; label: string; text: string } | null>(null);
@@ -425,6 +427,41 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
     const ro = new ResizeObserver(update);
     ro.observe(el);
     return () => ro.disconnect();
+  }, [isOpen, cellWidth]);
+
+  /** Zoom the frame width about a frame that stays under the same screen x (the pointer, or the playhead) */
+  const zoomCells = (next: number, anchorClientX?: number) => {
+    const el = gridRef.current;
+    const width = clampCell(next);
+    if (width === cellWidth) return;
+    try { localStorage.setItem(CELL_KEY, String(width)); } catch { /* private mode */ }
+    if (el) {
+      const left = el.getBoundingClientRect().left;
+      const offset = anchorClientX !== undefined ? anchorClientX - left : trackLabelWidth + time * cellWidth - el.scrollLeft;
+      const frame = (el.scrollLeft + offset - trackLabelWidth) / cellWidth;
+      setCellWidth(width);
+      requestAnimationFrame(() => { el.scrollLeft = Math.max(0, trackLabelWidth + frame * width - offset); });
+    } else {
+      setCellWidth(width);
+    }
+  };
+  const zoomCellsRef = useRef(zoomCells);
+  zoomCellsRef.current = zoomCells;
+  const cellWidthRef = useRef(cellWidth);
+  cellWidthRef.current = cellWidth;
+  // Ctrl / ⌘ + wheel over the tracks zooms the timeline (a native listener: React's wheel is passive)
+  useEffect(() => {
+    // On the timeline's root: the tracks grid only mounts once there is an animation folder
+    const el = rootRef.current;
+    if (!el || !isOpen) return;
+    const onWheel = (e: WheelEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || !(e.target instanceof Node) || !gridRef.current?.contains(e.target)) return;
+      e.preventDefault();
+      const factor = Math.exp(-Math.max(-60, Math.min(60, e.deltaY)) * 0.006);
+      zoomCellsRef.current(cellWidthRef.current * factor, e.clientX);
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
   }, [isOpen]);
 
   // Keep the playhead in view (playback, keyboard stepping)
@@ -434,7 +471,7 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
     if (!el) return;
     const x = trackLabelWidth + time * CELL;
     if (x < el.scrollLeft + trackLabelWidth || x + CELL > el.scrollLeft + el.clientWidth) el.scrollLeft = Math.max(0, x - trackLabelWidth - CELL * 2);
-  }, [time, isOpen, trackLabelWidth]);
+  }, [time, isOpen, trackLabelWidth, cellWidth]);
 
   // While dragging: follow the pointer over the tracks; drop moves the cel or sets its hold
   const activeLabels = tracks.find((tr) => tr.folderId === activeFolderId)?.labels ?? [];
@@ -804,7 +841,9 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
           ? Math.max(0, drag.clipEndFrame + drag.delta)
           : 0
     : 0;
-  const shownLength = Math.min(MAX_TIMELINE_FRAMES, Math.max(length, dragEnd)) + TIMELINE_SLACK;
+  // Zoomed out, empty frames fill the visible width so the ruler shows how much time fits
+  const fillFrames = Math.ceil(Math.max(0, gridViewport.width - trackLabelWidth) / CELL);
+  const shownLength = Math.min(MAX_TIMELINE_FRAMES, Math.max(length + TIMELINE_SLACK, dragEnd + TIMELINE_SLACK, fillFrames));
   const timeAt = (e: React.MouseEvent<HTMLElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
     return Math.max(0, Math.min(shownLength - 1, Math.floor((e.clientX - rect.left) / CELL)));
@@ -1652,6 +1691,7 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
             const visFrameStart = Math.max(0, Math.floor((gridViewport.left - trackLabelWidth) / CELL) - 4);
             const visFrameEnd = Math.min(shownLength - 1, Math.ceil((gridViewport.left - trackLabelWidth + gridViewport.width) / CELL) + 4);
             const visFrames: number[] = [];
+            const rulerStep = timelineRulerStep(CELL, fps);
             for (let f = visFrameStart; f <= visFrameEnd; f++) visFrames.push(f);
             return (
           <div ref={gridRef} className="relative min-h-0 flex-1 select-none overflow-auto" style={{ touchAction: 'pan-x pan-y' }}
@@ -1665,7 +1705,16 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
             <div className="relative" style={{ width: trackLabelWidth + shownLength * CELL, minWidth: '100%' }}>
               {/* Ruler */}
               <div className="sticky top-0 z-20 flex border-b border-neutral-800 bg-neutral-900" style={{ height: RULER_HEIGHT }}>
-                <div style={{ width: trackLabelWidth }} className="sticky left-0 z-10 shrink-0 border-r border-neutral-800 bg-neutral-900 px-1 text-[10px] leading-5 text-neutral-500">{t.animation.framesHeader}</div>
+                <div style={{ width: trackLabelWidth }} className="sticky left-0 z-10 flex shrink-0 items-center gap-0.5 border-r border-neutral-800 bg-neutral-900 px-1 text-[10px] leading-5 text-neutral-500"
+                  title={t.animation.timelineZoomTitle}>
+                  <span className="min-w-0 flex-1 truncate">{t.animation.framesHeader}</span>
+                  <button type="button" data-testid="timeline-zoom-out" aria-label={t.animation.timelineZoomOut} title={t.animation.timelineZoomOut}
+                    disabled={cellWidth <= TIMELINE_CELL_MIN} onClick={() => zoomCells(cellWidth / 1.5)}
+                    className="flex h-4 w-4 items-center justify-center rounded text-neutral-400 hover:bg-white/10 hover:text-white disabled:opacity-30"><Minus className="h-3 w-3" /></button>
+                  <button type="button" data-testid="timeline-zoom-in" aria-label={t.animation.timelineZoomIn} title={t.animation.timelineZoomIn}
+                    disabled={cellWidth >= TIMELINE_CELL_MAX} onClick={() => zoomCells(cellWidth * 1.5)}
+                    className="flex h-4 w-4 items-center justify-center rounded text-neutral-400 hover:bg-white/10 hover:text-white disabled:opacity-30"><Plus className="h-3 w-3" /></button>
+                </div>
                 <div role="slider" aria-label={t.animation.timeAria} aria-valuemin={1} aria-valuemax={shownLength} aria-valuenow={time + 1} tabIndex={0}
                   onClick={(e) => engine.goTo(timeAt(e))}
                   onDoubleClick={(e) => {
@@ -1698,11 +1747,23 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
                         style={{ left: r.start * CELL, width: (r.end - r.start + 1) * CELL }} />
                     ))}
                   {visFrames.map((f) => {
-                    // Seconds + frames: each second starts with a bright "s+1", the frames after it count up
-                    const second = timecode === 'sf' ? f % fps === 0 : f % 6 === 0;
+                    // Zoomed in: every frame labelled. Zoomed out: every 2 / 5 / 10 frames, then whole seconds
+                    if (rulerStep.every === 1) {
+                      // Seconds + frames: each second starts with a bright "s+1", the frames after it count up
+                      const second = timecode === 'sf' ? f % fps === 0 : f % 6 === 0;
+                      return (
+                        <span key={f} className={`absolute top-0 h-5 border-l text-[9px] leading-5 ${second ? 'border-neutral-500 font-bold text-neutral-200' : 'border-neutral-800 text-neutral-600'} ${f >= length ? 'opacity-40' : ''}`}
+                          style={{ left: f * CELL, width: CELL, paddingLeft: 2 }}>{timecode === 'sf' && !second ? (f % fps) + 1 : tc(f)}</span>
+                      );
+                    }
+                    const labelled = f % rulerStep.every === 0;
+                    const second = f % Math.max(1, Math.round(fps)) === 0;
+                    if (!labelled && !second && CELL < 6) return null;
+                    const text = rulerStep.seconds ? `${Math.round(f / Math.max(1, fps))}s` : timecode === 'sf' ? tc(f) : String(f + 1);
                     return (
-                      <span key={f} className={`absolute top-0 h-5 border-l text-[9px] leading-5 ${second ? 'border-neutral-500 font-bold text-neutral-200' : 'border-neutral-800 text-neutral-600'} ${f >= length ? 'opacity-40' : ''}`}
-                        style={{ left: f * CELL, width: CELL, paddingLeft: 2 }}>{timecode === 'sf' && !second ? (f % fps) + 1 : tc(f)}</span>
+                      <span key={f} data-ruler-label={labelled ? 'true' : undefined}
+                        className={`absolute top-0 border-l text-[9px] leading-5 whitespace-nowrap ${labelled ? 'h-5 border-neutral-500 font-bold text-neutral-200' : second ? 'h-3 border-neutral-600' : 'h-2 border-neutral-800'} ${f >= length ? 'opacity-40' : ''}`}
+                        style={{ left: f * CELL, paddingLeft: labelled ? 2 : 0 }}>{labelled ? text : null}</span>
                     );
                   })}
                   {/* End of the timeline */}
