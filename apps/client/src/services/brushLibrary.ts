@@ -14,7 +14,9 @@ interface BrushLibraryIndex {
 
 const oldStorageKey = 'atelier_user_brush_presets';
 const databaseName = 'lumina_brush_library';
-const BRUSH_DEFAULTS_VERSION = 2;
+const BRUSH_DEFAULTS_VERSION = 3;
+/** v3 (1.7.1): these built-ins were re-tuned to match CSP's soft airbrush and mixing round brush */
+const RETUNED_BUILT_INS_V3 = new Set(['preset_soft_airbrush', 'preset_thick_oil_impasto']);
 export const previousBuiltInNames = new Map([
   ['preset_csp_gpen', '經典 G 筆 (G-Pen)'],
   ['preset_csp_watercolor', '逼真濃淡水彩 (Wet Watercolor)'],
@@ -154,6 +156,10 @@ function withCurrentBrushDefaults(library: BrushLibrary, index?: BrushLibraryInd
       if (properties.spacing !== MIN_BRUSH_SPACING || properties.minSize !== minSize) {
         properties = { ...properties, spacing: MIN_BRUSH_SPACING, minSize };
       }
+    }
+    if (version < 3 && RETUNED_BUILT_INS_V3.has(brush.id)) {
+      const retuned = DEFAULT_COMMUNITY_PRESETS.find((preset) => preset.id === brush.id);
+      if (retuned) properties = { ...retuned.properties, color: properties.color };
     }
     if (inkPen && brush.name === builtInNames.get(brush.id) && properties.brushType === 'pen' &&
         properties.hardness === 0.95 && properties.pressureCurve === 's-curve') {

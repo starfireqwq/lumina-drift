@@ -17,6 +17,26 @@ export interface BrushDynamicChannel {
   random?: number;
   /** Minimum output floor (0..1) when modulated by dynamics */
   min?: number;
+  /**
+   * Optional per-channel pressure response, flat [x0, y0, x1, y1, …] with x ascending in 0..1
+   * (e.g. imported from a CSP effector curve). Applied to the pen pressure before `min` scaling.
+   */
+  pressureCurve?: number[];
+}
+
+/** Piecewise-linear lookup in a flat [x0, y0, x1, y1, …] curve; identity for a malformed curve. */
+export function evaluateChannelCurve(curve: readonly number[] | undefined, x: number): number {
+  const v = clamp01(x);
+  if (!curve || curve.length < 4 || curve.length % 2 !== 0) return v;
+  if (v <= curve[0]) return clamp01(curve[1]);
+  for (let i = 2; i < curve.length; i += 2) {
+    const x0 = curve[i - 2], y0 = curve[i - 1], x1 = curve[i], y1 = curve[i + 1];
+    if (v <= x1) {
+      const t = x1 > x0 ? (v - x0) / (x1 - x0) : 1;
+      return clamp01(y0 + (y1 - y0) * t);
+    }
+  }
+  return clamp01(curve[curve.length - 1]);
 }
 
 export interface BrushDynamicsConfig {
@@ -292,6 +312,10 @@ export function normalizeDynamicChannel(ch?: BrushDynamicChannel | null): BrushD
   if (typeof ch.velocityInvert === 'boolean') out.velocityInvert = ch.velocityInvert;
   if (typeof ch.random === 'number' && Number.isFinite(ch.random)) out.random = clamp01(ch.random);
   if (typeof ch.min === 'number' && Number.isFinite(ch.min)) out.min = clamp01(ch.min);
+  if (Array.isArray(ch.pressureCurve) && ch.pressureCurve.length >= 4 && ch.pressureCurve.length <= 64
+    && ch.pressureCurve.length % 2 === 0 && ch.pressureCurve.every((v) => typeof v === 'number' && Number.isFinite(v))) {
+    out.pressureCurve = ch.pressureCurve.map(clamp01);
+  }
   return Object.keys(out).length > 0 ? out : undefined;
 }
 
@@ -367,7 +391,7 @@ export function evaluateDynamicChannel(
   let hasController = false;
 
   if (ch.pressure) {
-    factor *= clamp01(input.pressure);
+    factor *= ch.pressureCurve ? evaluateChannelCurve(ch.pressureCurve, input.pressure) : clamp01(input.pressure);
     hasController = true;
   }
   if (ch.tilt) {

@@ -120,6 +120,11 @@ export interface PixiLayerItem {
 /** Something a brush draws into: given the batch's box, it renders the batch where it lands */
 export interface DrawTarget {
   draw(container: Container, x: number, y: number, w: number, h: number, regions?: readonly Rect[]): void;
+  /**
+   * Copies the layer's premultiplied pixels in the canvas rect (x, y, w, h) into `dest` at (0, 0),
+   * clearing the rest. False when some of them are not on the GPU yet (the copy is then unusable).
+   */
+  copyTo?(dest: RenderTexture, x: number, y: number, w: number, h: number): boolean;
 }
 /** A whole layer texture (resident layer), or a sparse layer drawn tile by tile */
 export type BrushTarget = RenderTexture | DrawTarget;
@@ -2450,7 +2455,45 @@ export class LayerManager {
         this.lastLocalDrawAt = performance.now();
         this.drawSparse(item, c, x, y, w, h, ink, regions);
       },
+      copyTo: (dest, x, y, w, h) => this.copySparse(item, dest, x, y, w, h),
     };
+  }
+
+  /** DrawTarget.copyTo for a sparse layer: its tiles in the rect, drawn into `dest` (0, 0 = x, y). */
+  private copySparse(item: LayerItem, dest: RenderTexture, x: number, y: number, w: number, h: number): boolean {
+    if (this.isContextLost()) return false;
+    const holder = new Container();
+    const views: Texture[] = [];
+    let complete = true;
+    try {
+      const c0 = Math.max(0, Math.floor(x / TS));
+      const c1 = Math.min(this.cols - 1, Math.floor((x + w - 1) / TS));
+      const r0 = Math.max(0, Math.floor(y / TS));
+      const r1 = Math.min(this.rows - 1, Math.floor((y + h - 1) / TS));
+      for (let row = r0; row <= r1 && complete; row++) {
+        for (let col = c0; col <= c1; col++) {
+          const key = keyOf(col, row);
+          const t = item.gpu?.get(key) ?? (item.coldTiles.has(key) ? this.reheatTile(item, col, row) : undefined);
+          if (!t) {
+            // A cold tile still on its way back (swapped out) holds pixels we cannot see yet
+            if (item.coldTiles.has(key)) { complete = false; break; }
+            continue;
+          }
+          const { w: tw, h: th } = this.tileSize(col, row);
+          const view = this.atlas.view(t.slot, tw, th);
+          views.push(view);
+          const sprite = new Sprite(view);
+          sprite.position.set(col * TS - x, row * TS - y);
+          sprite.blendMode = 'none';
+          holder.addChild(sprite);
+        }
+      }
+      if (complete) this.renderer.render({ container: holder, target: dest, clear: true, clearColor: [0, 0, 0, 0] });
+      return complete;
+    } finally {
+      holder.destroy({ children: true });
+      for (const view of views) view.destroy(false);
+    }
   }
 
   /** Rasterize the same batch over transparency, including coverage that a tile diff cannot see. */

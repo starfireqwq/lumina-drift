@@ -21,6 +21,55 @@ import { isSqlite3Buffer, SqliteReader, type SqliteRow, type SqliteValue } from 
 
 const clamp01 = (v: number): number => (Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : 0);
 const percentOrRatio = (value: number): number => Math.abs(value) > 1 ? value / 100 : value;
+
+/** True when `needle` (ASCII) occurs anywhere in `buf`. */
+function containsAscii(buf: Uint8Array, needle: string): boolean {
+  const n = needle.length;
+  const first = needle.charCodeAt(0);
+  outer: for (let i = 0; i <= buf.length - n; i++) {
+    if (buf[i] !== first) continue;
+    for (let j = 1; j < n; j++) if (buf[i + j] !== needle.charCodeAt(j)) continue outer;
+    return true;
+  }
+  return false;
+}
+
+/** Printable UTF-16BE runs (CSP stores material paths that way inside Variant blobs). */
+export function extractUtf16BeStrings(blob: Uint8Array, minLength = 5): string[] {
+  const out: string[] = [];
+  for (const start of [0, 1]) {
+    let run = '';
+    for (let i = start; i + 1 < blob.length; i += 2) {
+      const code = (blob[i] << 8) | blob[i + 1];
+      const printable = code >= 0x20 && code !== 0x7f && !(code >= 0xd800 && code <= 0xdfff) && code !== 0xfffe && code !== 0xffff;
+      if (printable) run += String.fromCharCode(code);
+      else {
+        if (run.length >= minLength) out.push(run);
+        run = '';
+      }
+    }
+    if (run.length >= minLength) out.push(run);
+  }
+  return out;
+}
+
+/** End offset (exclusive) of a structurally valid PNG starting at `start`, walking its chunks; -1 if broken. */
+function pngEndByChunks(buf: Uint8Array, start: number): number {
+  const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+  let p = start + 8;
+  let first = true;
+  while (p + 12 <= buf.length) {
+    const length = view.getUint32(p, false);
+    const type = String.fromCharCode(buf[p + 4], buf[p + 5], buf[p + 6], buf[p + 7]);
+    if (!/^[A-Za-z]{4}$/.test(type) || (first && type !== 'IHDR')) return -1;
+    first = false;
+    const next = p + 12 + length;
+    if (next > buf.length) return -1;
+    if (type === 'IEND') return next;
+    p = next;
+  }
+  return -1;
+}
 const dualBlendModes: readonly DualBrushBlendMode[] = ['multiply', 'darken', 'subtract', 'screen', 'overlay'];
 const dualTipShapes: readonly DualTipShape[] = ['same', 'round', 'soft', 'speckle', 'bristle', 'square', 'custom'];
 const tipPlayModes: readonly BrushTipPlayMode[] = ['single', 'sequential', 'sequential', 'random', 'randomNoRepeat'];
@@ -48,6 +97,41 @@ export function parseSutEffectorBlob(blob: Uint8Array | null | undefined): Brush
   // [8..11] or [12..15]: optional min value (float32 or int32 percentage 0..100 / 0..1000)
   const w0 = view.getUint32(0, false);
   const w1 = view.getUint32(4, false);
+
+  // CSP 1.x+ layout: [0] header size 0x30, [4] controllers the setting offers (0xf0 / 0x1f0),
+  // [8] enabled controllers (0x10 pressure, 0x20 tilt, 0x40 velocity, 0x80 random),
+  // [12] pressure minimum %, then (from offset 48) one point list per enabled curve:
+  // 0x0c, pointCount, 0x10, then pointCount × (x, y) float64.
+  if (w0 === 0x30 && blob.length >= 48 && (w1 & ~0x1f0) === 0 && (w1 & 0xf0) !== 0) {
+    const enabled = view.getUint32(8, false);
+    const minPct = view.getInt32(12, false);
+    const channel: BrushDynamicChannel = {
+      pressure: (enabled & 0x10) !== 0,
+      // CSP's tilt curves are relative to the pen angle in ways our 0..1 tilt reading does not
+      // match, and a mouse or tilt-less pen reads 0 there, which would collapse the setting to
+      // its minimum. Keep tilt off; pressure, speed and random carry the feel.
+      tilt: false,
+      velocity: (enabled & 0x40) !== 0,
+      random: (enabled & 0x80) !== 0 ? 0.35 : 0,
+      min: (enabled & 0x10) !== 0 && minPct > 0 && minPct <= 100 ? minPct / 100 : 0,
+    };
+    if (channel.pressure && blob.length >= 60) {
+      const marker = view.getUint32(48, false);
+      const count = view.getUint32(52, false);
+      if (marker === 0x0c && count >= 2 && count <= 32 && blob.length >= 60 + count * 16) {
+        const curve: number[] = [];
+        for (let i = 0; i < count; i++) {
+          const x = view.getFloat64(60 + i * 16, false);
+          const y = view.getFloat64(68 + i * 16, false);
+          if (!Number.isFinite(x) || !Number.isFinite(y)) { curve.length = 0; break; }
+          curve.push(clamp01(x), clamp01(y));
+        }
+        const isLinear = curve.length === 4 && curve[0] === 0 && curve[1] === 0 && curve[2] === 1 && curve[3] === 1;
+        if (curve.length >= 4 && !isLinear) channel.pressureCurve = curve;
+      }
+    }
+    return channel;
+  }
 
   // Detect which word carries the bitmask flags (some versions put flags at offset 4, others at offset 8)
   let flags = w1;
@@ -139,32 +223,6 @@ export class SutParser {
     const variants = reader.readTable('Variant');
     const materials = reader.readTable('MaterialFile');
 
-    // Classify MaterialFile images before falling back to a scan of the whole database.
-    const tipImages: EmbeddedImage[] = [];
-    const dualTipImages: EmbeddedImage[] = [];
-    const textureImages: EmbeddedImage[] = [];
-    for (const mat of materials) {
-      const pathStr = ['OriginalPath', 'CatalogPath', 'FilePath']
-        .map((key) => this.pickString(mat, [key]) ?? '').join('/').toLowerCase();
-      const isDual = /dual|second|2nd|subtip|[雙双][筆笔]|[雙双]重|第二[筆笔]尖|副[筆笔]尖|デュアル|サブブラシ/.test(pathStr);
-      const isTexture = /texture|paper|grain|紙|テクスチャ/.test(pathStr);
-      const fileData = this.pickColumn(mat, ['FileData', 'Data', 'ImageData']);
-      if (fileData instanceof Uint8Array && fileData.length > 16) {
-        const imgs = this.scanEmbeddedImages(fileData, isTexture);
-        for (const img of imgs) {
-          if (isDual) dualTipImages.push(img);
-          else if (img.isTextureHint) textureImages.push(img);
-          else tipImages.push(img);
-        }
-      }
-    }
-    // Fallback raw scan if MaterialFile stored images elsewhere in the SQLite file
-    if (tipImages.length === 0) {
-      const classifiedUrls = new Set([...dualTipImages, ...textureImages].map((img) => img.dataUrl));
-      const rawImgs = this.scanEmbeddedImages(this.buffer, false).filter((img) => !classifiedUrls.has(img.dataUrl));
-      tipImages.push(...rawImgs);
-    }
-
     // Index variants by VariantID (or rowid)
     const variantById = new Map<number, SqliteRow>();
     for (const v of variants) {
@@ -191,6 +249,52 @@ export class SutParser {
       (targetVariantId !== null ? variantById.get(targetVariantId) : undefined) ??
       variants[0] ??
       null;
+
+    // Classify MaterialFile images. CSP references each material by path from the Variant row
+    // (TextureImage = paper texture, BrushPatternImageArray = tip shapes), so match those first;
+    // only fall back to path keywords when the row carries no reference.
+    const textureRefs = this.materialRefs(primaryVariant, ['TextureImage', 'BrushTextureImage']);
+    const tipRefs = this.materialRefs(primaryVariant, ['BrushPatternImageArray']);
+    const dualTipRefs = this.materialRefs(primaryVariant, ['DualPatternImageArray']);
+    const dualTextureRefs = this.materialRefs(primaryVariant, ['DualTextureImage']);
+    // BrushUsePatternImage = 0 means CSP draws a procedural round tip: no material is a tip shape.
+    const usesPatternTip = this.pickNumber(primaryVariant ?? undefined, ['BrushUsePatternImage']) !== 0;
+    const tipImages: EmbeddedImage[] = [];
+    const dualTipImages: EmbeddedImage[] = [];
+    const textureImages: EmbeddedImage[] = [];
+    let materialHadImages = false;
+    for (const mat of materials) {
+      const keys = ['OriginalPath', 'CatalogPath', 'FilePath', 'MaterialUuid']
+        .map((key) => (this.pickString(mat, [key]) ?? '').trim().toLowerCase())
+        .filter((key) => key.length > 4);
+      const pathStr = keys.join('/');
+      const referencedBy = (refs: string[]) => keys.some((key) => refs.some((ref) => ref === key || ref.includes(key) || key.includes(ref)));
+      const fileData = this.pickColumn(mat, ['FileData', 'Data', 'ImageData']);
+      if (!(fileData instanceof Uint8Array) || fileData.length <= 16) continue;
+      let role: 'tip' | 'dual' | 'texture' | 'skip';
+      if (referencedBy(dualTipRefs)) role = 'dual';
+      else if (referencedBy(tipRefs)) role = usesPatternTip ? 'tip' : 'skip';
+      else if (referencedBy(textureRefs)) role = 'texture';
+      else if (referencedBy(dualTextureRefs)) role = 'skip';
+      else if (/dual|second|2nd|subtip|[雙双][筆笔]|[雙双]重|第二[筆笔]尖|副[筆笔]尖|デュアル|サブブラシ/.test(pathStr)) role = 'dual';
+      else if (/texture|paper|grain|紙|テクスチャ/.test(pathStr) || containsAscii(fileData, 'PaperTexture')) role = 'texture';
+      else role = usesPatternTip ? 'tip' : (textureRefs.length ? 'texture' : 'skip');
+      if (role === 'skip') continue;
+      const imgs = this.scanEmbeddedImages(fileData, role === 'texture');
+      if (imgs.length) materialHadImages = true;
+      // A CSP material archive holds the image plus its catalog thumbnail; keep one image per material.
+      const img = imgs[0];
+      if (!img) continue;
+      if (role === 'dual') dualTipImages.push(img);
+      else if (role === 'texture') textureImages.push(img);
+      else tipImages.push(img);
+    }
+    // Fallback raw scan if MaterialFile stored images elsewhere in the SQLite file
+    if (tipImages.length === 0 && usesPatternTip && !materialHadImages) {
+      const classifiedUrls = new Set([...dualTipImages, ...textureImages].map((img) => img.dataUrl));
+      const rawImgs = this.scanEmbeddedImages(this.buffer, false).filter((img) => !classifiedUrls.has(img.dataUrl));
+      tipImages.push(...rawImgs);
+    }
 
     const restored = primaryVariant ? this.mapVariantToProps(primaryVariant) : {};
     const textureDataUrl = textureImages[0]?.dataUrl ?? null;
@@ -324,9 +428,14 @@ export class SutParser {
     if (tipOrder !== null) out.tipPlayMode = tipPlayModes[tipOrder];
 
     // Color Mixing / Amount of Paint / Color Stretch
-    const mixFlag = this.pickNumber(row, ['BrushMixColor', 'BrushUseMixColor', 'BrushMixGroundColor']);
-    const rawAmount = this.pickNumber(row, ['BrushAmountOfPaint']);
-    const rawStretch = this.pickNumber(row, ['BrushColorStretch']);
+    // Modern CSP rows keep the 色混ぜ checkbox in BrushUseWaterColor and store 絵の具量 /
+    // 色延び in BrushMixColor / BrushMixColorExtension (non-zero defaults even when mixing is off).
+    const cspWaterColor = this.pickNumber(row, ['BrushUseWaterColor']);
+    const mixFlag = cspWaterColor !== null
+      ? (cspWaterColor > 0 ? 1 : 0)
+      : this.pickNumber(row, ['BrushMixColor', 'BrushUseMixColor', 'BrushMixGroundColor']);
+    const rawAmount = this.pickNumber(row, cspWaterColor !== null ? ['BrushAmountOfPaint', 'BrushMixColor'] : ['BrushAmountOfPaint']);
+    const rawStretch = this.pickNumber(row, cspWaterColor !== null ? ['BrushColorStretch', 'BrushMixColorExtension'] : ['BrushColorStretch']);
     const rawMixMode = this.pickNumber(row, ['BrushMixColorMode']);
 
     if (rawAmount !== null) {
@@ -366,20 +475,29 @@ export class SutParser {
     if (wetDarkness !== null) out.wetEdgeDarkness = clamp01(percentOrRatio(wetDarkness));
 
     // Paper Texture
+    // Modern CSP rows always carry TextureDensity (default 50) even without a texture, so the
+    // TextureImage reference decides whether the sub-tool really uses one.
+    const hasTextureColumn = row.TextureImage !== undefined || row.BrushTextureImage !== undefined;
+    const textureAssigned = this.materialRefs(row, ['TextureImage', 'BrushTextureImage']).length > 0;
     const useTexture = this.pickNumber(row, ['BrushUseTexture', 'UseTexture']);
     const rawTexDensity = this.pickNumber(row, ['BrushTextureDensity', 'TextureDensity']);
     const rawTexScale = this.pickNumber(row, ['BrushTextureScale', 'BrushTextureZoom', 'TextureScale']);
-    const rawTexInvert = this.pickNumber(row, ['BrushTextureInvert', 'TextureInvert']);
+    const rawTexInvert = this.pickNumber(row, ['BrushTextureInvert', 'TextureInvert', 'TextureReverseDensity']);
     const rawTexMode = this.pickNumber(row, ['BrushTextureMode', 'TextureBlendMode']);
-    const texBrightness = this.pickNumber(row, ['BrushTextureBrightness']);
-    const texContrast = this.pickNumber(row, ['BrushTextureContrast']);
+    const texBrightness = this.pickNumber(row, ['BrushTextureBrightness', 'TextureBrightness']);
+    const texContrast = this.pickNumber(row, ['BrushTextureContrast', 'TextureContrast']);
 
-    if ((useTexture ?? 0) > 0 || (rawTexDensity ?? 0) > 0
-      || (useTexture === null && (texBrightness !== null || texContrast !== null))) {
+    const textureOn = hasTextureColumn && useTexture === null
+      ? textureAssigned
+      : (useTexture ?? 0) > 0 || (rawTexDensity ?? 0) > 0
+        || (useTexture === null && (texBrightness !== null || texContrast !== null));
+    if (textureOn) {
       const density = rawTexDensity === null ? 0.4 : clamp01(percentOrRatio(rawTexDensity));
-      const brightness = percentOrRatio(texBrightness ?? 0);
-      const contrast = percentOrRatio(texContrast ?? 0);
-      out.textureDensity = clamp01(density + (density - 0.5) * contrast + brightness);
+      // CSP brightness lifts the paper towards white and negative contrast flattens it; both
+      // weaken how much grain reaches the stroke (e.g. 柔軟 airbrush: +80 / -70 ≈ almost no grain).
+      const brightness = Math.max(-1, Math.min(1, percentOrRatio(texBrightness ?? 0)));
+      const contrast = Math.max(-1, Math.min(1, percentOrRatio(texContrast ?? 0)));
+      out.textureDensity = clamp01(density * (1 - brightness) * (1 + contrast));
       if (rawTexScale !== null && rawTexScale > 0) {
         out.textureScale = Math.max(0.5, Math.min(4, rawTexScale > 4 ? rawTexScale / 100 : rawTexScale));
       }
@@ -438,7 +556,7 @@ export class SutParser {
     const opEff = parseSutEffectorBlob(this.pickBlob(row, ['OpacityEffector', 'BrushOpacityEffector']));
     if (opEff) dynamics.opacity = opEff;
 
-    const flowEff = parseSutEffectorBlob(this.pickBlob(row, ['BrushDensityOfPaintEffector', 'BrushDensityEffector']));
+    const flowEff = parseSutEffectorBlob(this.pickBlob(row, ['BrushDensityOfPaintEffector', 'BrushDensityEffector', 'BrushFlowEffector']));
     if (flowEff) dynamics.flow = flowEff;
 
     const angleEff = parseSutEffectorBlob(this.pickBlob(row, ['BrushAngleEffector', 'BrushDirectionEffector']));
@@ -455,6 +573,16 @@ export class SutParser {
     }
 
     return out;
+  }
+
+  /** Lower-cased material paths referenced by a Variant blob column (e.g. TextureImage). */
+  private materialRefs(row: SqliteRow | null | undefined, candidates: string[]): string[] {
+    const blob = this.pickBlob(row ?? undefined, candidates);
+    if (!blob) {
+      const text = this.pickString(row ?? undefined, candidates);
+      return text && text.trim().length > 4 ? [text.trim().toLowerCase()] : [];
+    }
+    return extractUtf16BeStrings(blob).map((ref) => ref.trim().toLowerCase()).filter((ref) => ref.length > 4);
   }
 
   private pickColumn(row: SqliteRow | undefined, candidates: string[]): SqliteValue | undefined {
@@ -506,17 +634,12 @@ export class SutParser {
         buf[pos + 7] === 0x0a
       ) {
         const pngStart = pos;
-        let pngEnd = -1;
-        for (let i = pngStart + 8; i <= len - 8; i++) {
-          if (
-            buf[i] === 0x49 &&
-            buf[i + 1] === 0x45 &&
-            buf[i + 2] === 0x4e &&
-            buf[i + 3] === 0x44
-          ) {
-            pngEnd = i + 8;
-            break;
-          }
+        // Walk the chunks instead of searching for "IEND": compressed data can contain those bytes,
+        // and CSP material layers split PNGs into blocks that no browser can decode.
+        const pngEnd = pngEndByChunks(buf, pngStart);
+        if (pngEnd === -1) {
+          pos += 8;
+          continue;
         }
         if (pngEnd !== -1 && pngEnd > pngStart) {
           const pngBytes = buf.subarray(pngStart, pngEnd);

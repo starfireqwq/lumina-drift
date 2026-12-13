@@ -107,6 +107,10 @@ export interface BrushProperties {
 
 const TIP_BUCKETS = [4, 6, 8, 12, 16, 24, 32, 48, 64, 96, 128, 192, 256] as const;
 const AIRBRUSH_SCRATCH_LIMIT = 2048;
+/** Stroke shadow tiles: 256² rgba16float = 512 KB each; 160 tiles ≈ 80 MB covers a 3000 px wide sweep */
+const SHADOW_TILE = 256;
+const SHADOW_TILE_BUDGET = 160;
+const SHADOW_POOL_LIMIT = 24;
 
 interface CachedTipEntry {
   texture: Texture;
@@ -330,6 +334,17 @@ export class BrushRenderer {
   // Brush-engine scratch buffers: the batch is drawn here first when texture / dual brush / selection mask shape it
   private scratchRT: RenderTexture | null = null;
   private airbrushRT: RenderTexture | null = null;
+  /**
+   * Stroke shadow (soft brushes): a float copy of the layer pixels the stroke touches, so every
+   * batch blends at full precision and the layer receives a single rounding of the exact result.
+   * Compositing each batch straight onto 8-bit pixels rounds again and again: faint dab edges stall
+   * and leave the visible rings / steps CSP-style airbrushes do not have.
+   */
+  private shadowKey: string | null = null;
+  private shadowActiveKey: string | null = null;
+  private shadowDisabled = false;
+  private readonly shadowTiles = new Map<string, RenderTexture>();
+  private readonly shadowPool: RenderTexture[] = [];
   private readonly supportsFloatColorBuffer: boolean;
   private readonly scratchLimit: number;
   private dualRT: RenderTexture | null = null;
@@ -497,6 +512,113 @@ export class BrushRenderer {
 
   public resetStrokeState() {
     this.strokeState = createStrokeState();
+    // A new stroke (or a QuickShape redraw after reverting the layer) must copy the layer afresh
+    this.releaseStrokeShadow(null);
+  }
+
+  /**
+   * The local stroke pipeline names the stroke + layer its next stampDabs calls paint (null for any
+   * other drawing: remote strokes, previews, collaborative ink capture). resetStrokeState or a new
+   * key drops the old shadow.
+   */
+  public setStrokeShadow(key: string | null) {
+    this.shadowKey = key;
+  }
+
+  /** The stroke ended: hand its float tiles back (a few stay pooled for the next stroke). */
+  public endStrokeShadow() {
+    this.releaseStrokeShadow(null);
+  }
+
+  private releaseStrokeShadow(nextKey: string | null) {
+    for (const rt of this.shadowTiles.values()) {
+      if (this.shadowPool.length < SHADOW_POOL_LIMIT) this.shadowPool.push(rt);
+      else rt.destroy(true);
+    }
+    this.shadowTiles.clear();
+    this.shadowActiveKey = nextKey;
+    this.shadowDisabled = false;
+  }
+
+  /**
+   * Blends `stroke` (canvas box bx, by, bw, bh) into the float shadow, then copies the exact result
+   * to the layer. False (nothing drawn) when the shadow cannot be used; the caller then composites.
+   */
+  private compositeThroughShadow(
+    targetRT: BrushTarget, stroke: Sprite, bx: number, by: number, bw: number, bh: number, regions?: readonly Rect[],
+  ): boolean {
+    if (!this.shadowKey || this.shadowDisabled || this.previewMode || !this.supportsFloatColorBuffer) return false;
+    if (this.shadowKey !== this.shadowActiveKey) this.releaseStrokeShadow(this.shadowKey);
+    const S = SHADOW_TILE;
+    const c0 = Math.floor(bx / S), c1 = Math.floor((bx + bw - 1) / S);
+    const r0 = Math.floor(by / S), r1 = Math.floor((by + bh - 1) / S);
+    const keys: Array<{ key: string; tx: number; ty: number }> = [];
+    let missing = 0;
+    for (let r = r0; r <= r1; r++) {
+      for (let c = c0; c <= c1; c++) {
+        const key = `${c}_${r}`;
+        keys.push({ key, tx: c * S, ty: r * S });
+        if (!this.shadowTiles.has(key)) missing++;
+      }
+    }
+    if (this.shadowTiles.size + missing > SHADOW_TILE_BUDGET) {
+      // Too large a stroke for the float copy: what was copied is already on the layer, carry on directly
+      this.shadowDisabled = true;
+      return false;
+    }
+    for (const { key, tx, ty } of keys) {
+      if (this.shadowTiles.has(key)) continue;
+      const rt = this.shadowPool.pop() ?? RenderTexture.create({ width: S, height: S, resolution: 1, format: 'rgba16float' });
+      const w = Math.min(S, this.canvasWidth - tx), h = Math.min(S, this.canvasHeight - ty);
+      let copied = false;
+      if (targetRT instanceof RenderTexture) {
+        const view = new Texture({ source: targetRT.source, frame: new Rectangle(tx, ty, w, h) });
+        const sprite = new Sprite(view);
+        sprite.blendMode = 'none';
+        const holder = new Container();
+        holder.addChild(sprite);
+        this.renderer.render({ container: holder, target: rt, clear: true, clearColor: [0, 0, 0, 0] });
+        holder.destroy({ children: true });
+        view.destroy(false);
+        copied = true;
+      } else if (targetRT.copyTo) {
+        copied = targetRT.copyTo(rt, tx, ty, w, h);
+      }
+      if (!copied) {
+        this.shadowPool.push(rt);
+        this.shadowDisabled = true;
+        return false;
+      }
+      this.shadowTiles.set(key, rt);
+    }
+    const holder = new Container();
+    const views: Texture[] = [];
+    try {
+      for (const { key, tx, ty } of keys) {
+        const rt = this.shadowTiles.get(key)!;
+        stroke.position.set(bx - tx, by - ty);
+        this.composite.removeChildren();
+        this.composite.addChild(stroke);
+        this.renderer.render({ container: this.composite, target: rt, clear: false });
+        // Copy back only this batch's box: pixels outside it are exactly what the layer holds already
+        const x0 = Math.max(bx, tx), y0 = Math.max(by, ty);
+        const x1 = Math.min(bx + bw, tx + S, this.canvasWidth), y1 = Math.min(by + bh, ty + S, this.canvasHeight);
+        if (x1 <= x0 || y1 <= y0) continue;
+        const view = new Texture({ source: rt.source, frame: new Rectangle(x0 - tx, y0 - ty, x1 - x0, y1 - y0) });
+        views.push(view);
+        const copy = new Sprite(view);
+        copy.position.set(x0, y0);
+        copy.blendMode = 'none';
+        holder.addChild(copy);
+      }
+      this.composite.removeChildren();
+      stroke.position.set(bx, by);
+      if (holder.children.length) this.drawInto(targetRT, holder, bx, by, bw, bh, regions);
+    } finally {
+      holder.destroy({ children: true });
+      for (const view of views) view.destroy(false);
+    }
+    return true;
   }
 
   public async setMultiTipImages(urls: string[] | null | undefined) {
@@ -1235,7 +1357,10 @@ export class BrushRenderer {
       // Accumulate faint dabs before rounding to the layer's 8-bit channels. Repeatedly rounding
       // each dab cuts off its tail and creates visible bands where overlapping dabs cross a byte boundary.
       const scratchFits = sbw <= this.scratchLimit && sbh <= this.scratchLimit;
-      const precise = explicitAirbrush && this.supportsFloatColorBuffer && (!isAlphaLocked || useScratch);
+      // Every soft-edged or partly transparent paint brush (airbrush, mixer, watercolour…) blends in
+      // float; only crisp full-strength ink and pixel brushes keep the direct path.
+      const softPaint = airbrush || (!isEraser && !isPencil && antiAlias !== 'none' && !antialiasFineInk);
+      const precise = softPaint && this.supportsFloatColorBuffer && (!isAlphaLocked || useScratch);
       if (useScratch || precise) {
         const renderRegion = ({ x, y, w, h }: Rect) =>
           this.renderShaped(targetRT, x, y, w, h, textureDensity, dual, isEraser,
@@ -1473,6 +1598,12 @@ export class BrushRenderer {
     const stroke = new Sprite(new Texture({ source: scratch.source, frame: new Rectangle(0, 0, bw, bh) }));
     stroke.position.set(bx, by);
     stroke.blendMode = isEraser ? 'erase' : isAlphaLocked ? ('source-atop' as any) : 'normal';
+    this.composite.mask = null;
+    if (precise && this.compositeThroughShadow(targetRT, stroke, bx, by, bw, bh, regions)) {
+      stroke.texture.destroy(false);
+      stroke.destroy();
+      return;
+    }
     this.composite.removeChildren();
     this.composite.addChild(stroke);
     this.composite.mask = null;
