@@ -393,6 +393,53 @@ export async function runV15Phase3BrushV3Checks(): Promise<void> {
   assert.equal(sutTip.textureBlendMode, 'overlay');
   assert.ok(sutTip.textureDataUrl?.startsWith('data:image/png;base64,'));
 
+  // 4b. Modern CSP airbrush (柔軟): procedural round tip + paper texture material referenced by
+  // TextureImage. The texture must never become the tip, brightness/contrast must soften it, and
+  // the non-zero BrushMixColor default must not switch on colour mixing (BrushUseWaterColor = 0).
+  const utf16be = (text: string) => {
+    const out = new Uint8Array(text.length * 2);
+    for (let i = 0; i < text.length; i++) { out[i * 2] = text.charCodeAt(i) >> 8; out[i * 2 + 1] = text.charCodeAt(i) & 0xff; }
+    return out;
+  };
+  const paperPath = '.:Paint005:d76a59f45f-f548:data:material.layer';
+  const texRef = new Uint8Array([0, 0, 0, 8, 0, 0, 0, 1, ...utf16be(paperPath), 0, 0]);
+  const paperMaterial = new Uint8Array([...new TextEncoder().encode('<data>PaperTexture</data>'), ...PNG_1X1, ...PNG_1X1]);
+  const airbrushDb = buildSyntheticSqlite([
+    {
+      name: 'Node',
+      sql: 'CREATE TABLE Node (_PW_ID INTEGER PRIMARY KEY, NodeName TEXT, NodeVariantID INTEGER)',
+      rows: [{ rowId: 1, values: [null, '柔軟', 647] }],
+    },
+    {
+      name: 'Variant',
+      sql: 'CREATE TABLE Variant (VariantID INTEGER PRIMARY KEY, BrushSize REAL, BrushFlow INTEGER, BrushHardness INTEGER, BrushUsePatternImage INTEGER, TextureImage BLOB, TextureDensity INTEGER, TextureBrightness INTEGER, TextureContrast INTEGER, BrushUseWaterColor INTEGER, BrushMixColor INTEGER, BrushUseSpray INTEGER)',
+      rows: [{ rowId: 647, values: [647, 417.1, 50, 1, 0, texRef, 50, 80, -70, 0, 50, 0] }],
+    },
+    {
+      name: 'MaterialFile',
+      sql: 'CREATE TABLE MaterialFile (_PW_ID INTEGER PRIMARY KEY, OriginalPath TEXT, FileData BLOB)',
+      rows: [{ rowId: 1, values: [null, paperPath, paperMaterial] }],
+    },
+  ]);
+  const airbrushTips = new SutParser(airbrushDb.buffer).parse();
+  assert.equal(airbrushTips.length, 1, 'Airbrush with a paper texture must import as one brush');
+  const airbrush = airbrushTips[0];
+  assert.equal(airbrush.dataUrl, null, 'Paper texture must not be used as the brush tip');
+  assert.ok(airbrush.textureDataUrl?.startsWith('data:image/png;base64,'), 'Referenced material becomes the paper texture');
+  assert.ok((airbrush.textureDensity ?? 0) < 0.1, `Bright, low-contrast paper must barely show (got ${airbrush.textureDensity})`);
+  assert.equal(airbrush.colorMixing, undefined, 'BrushUseWaterColor = 0 keeps colour mixing off');
+  assert.equal(airbrush.scatter, undefined);
+
+  // Same row without a TextureImage reference: TextureDensity alone must not add paper grain.
+  const plainDb = buildSyntheticSqlite([
+    {
+      name: 'Variant',
+      sql: 'CREATE TABLE Variant (VariantID INTEGER PRIMARY KEY, BrushSize REAL, BrushUsePatternImage INTEGER, TextureImage BLOB, TextureDensity INTEGER)',
+      rows: [{ rowId: 1, values: [1, 40, 0, null, 50] }],
+    },
+  ]);
+  assert.equal(new SutParser(plainDb.buffer).parse()[0].textureDensity, undefined, 'No TextureImage means no paper grain');
+
   // 5. Deep .brushset / Procreate v3 parsing & BrushPackageManager round-trip (3.4)
   const plistXml = `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

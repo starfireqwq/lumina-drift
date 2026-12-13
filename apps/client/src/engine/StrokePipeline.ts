@@ -299,6 +299,8 @@ export class StrokePipeline {
           whole: this.brushRenderer.needsWholeLayer(), ink: this.strokeInk,
         });
         if (target) {
+          // Soft brushes blend this stroke in a float copy of the layer (no collaborative ink capture)
+          this.brushRenderer.setStrokeShadow?.(this.strokeInk ? null : this.activeLayerId);
           if (this.strokeWrapAroundEnabled) {
             this.stampWrappedDabs(target, dabsArray, count, isAlphaLocked, props);
           } else {
@@ -379,11 +381,13 @@ export class StrokePipeline {
           ) {
             this.emitFreehandPreview(props.isEraser, now);
           }
+          this.brushRenderer.setStrokeShadow?.(null);
         }
       }
     }
 
     if (isFinish) {
+      this.brushRenderer.endStrokeShadow?.();
       if (this.strokeWrapAroundEnabled && !this.quickShapeCurrent && this.pendingPreviewDabs.length) {
         this.emitFreehandPreview(props.isEraser, performance.now());
       }

@@ -10,6 +10,7 @@ import {
   MIN_BRUSH_SPACING,
   evaluatePressureCurve,
   evaluateDynamicChannel,
+  hasActiveDynamicSource,
   nextStrokeVelocity,
   evaluateAngleJitterRadians,
   evaluateStrokeTaper,
@@ -302,7 +303,7 @@ export class StrokeWorkerEngine {
     }
     const overlap = this.opacityPen
       ? Math.max(1, 0.85 * size / this.spacingForSize(size))
-      : Math.max(1.2, 0.55 / this.spacing);
+      : Math.max(1.2, 0.55 / this.paintSpacingRatio());
     const alpha = 1 - Math.pow(1 - passAlpha, 1 / overlap);
     return { size, alpha };
   }
@@ -334,7 +335,19 @@ export class StrokeWorkerEngine {
     }
     const soft = !this.config.eraserMode &&
       (this.config.brushType === 'airbrush' || (this.config.antiAlias !== 'none' && this.config.hardness <= 0.25));
-    return soft ? Math.max(0.25, size * Math.min(0.08, this.spacing)) : Math.max(minStep, size * this.spacing);
+    if (soft) return Math.max(0.25, size * Math.min(0.08, this.spacing));
+    // Translucent paint (low flow, pressure-driven flow / opacity, colour mixing): each dab edge shows as
+    // an arc as strong as one dab's alpha. Denser dabs at a lower alpha each (see overlap) keep it smooth.
+    return Math.max(minStep, size * this.paintSpacingRatio());
+  }
+
+  /** Dab spacing ratio of a paint brush; see spacingForSize */
+  private paintSpacingRatio() {
+    const dyn = this.config.dynamics;
+    const translucent = !this.config.eraserMode && this.config.brushType !== 'pen' && this.config.antiAlias !== 'none' &&
+      (this.config.flow * this.config.opacity < 0.98 || (this.config.colorMixing ?? 0) > 0 ||
+        hasActiveDynamicSource(dyn?.flow) || hasActiveDynamicSource(dyn?.opacity));
+    return translucent ? Math.min(0.05, this.spacing) : this.spacing;
   }
 
   private appendSmoothedPoint(pt: RawPoint, generatedDabsList: number[]) {
