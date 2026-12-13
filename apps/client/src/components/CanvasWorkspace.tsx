@@ -6424,13 +6424,15 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       audioLayersRef.current
         .filter((l) => l.isVisible && l.meta?.audio)
         .map((l) => ({ layerId: l.id, meta: normalizeAudioTrackMeta(l.meta!.audio) }));
+    // Playback at another speed than ×1 is silent (the audio would drift from the pictures)
+    const playingAudioItems = () => (engine.getPlaybackSpeed() === 1 ? playableAudioItems() : []);
     const unsubFrame = engine.onFrameChange((t, byUser) => {
       show();
       if (cameraPreviewActiveRef.current) syncCameraPreviewViewportRef.current(t);
       if (engine.getIsPlaying()) {
         if (adaptiveResolution && !reducedPreview) {
           const now = performance.now();
-          const slow = lastPlaybackAt && !byUser && now - lastPlaybackAt > 1600 / engine.getFps();
+          const slow = lastPlaybackAt && !byUser && now - lastPlaybackAt > 1600 / (engine.getFps() * engine.getPlaybackSpeed());
           slowFrames = slow ? slowFrames + 1 : Math.max(0, slowFrames - 1);
           lastPlaybackAt = now;
           if (slowFrames >= 3) {
@@ -6440,7 +6442,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         }
         // Re-sync local audio on loop wrap or user seek during playback
         if (t < prevPlayFrame || byUser) {
-          void audioPlayerRef.current?.startPlayback(playableAudioItems(), t, engine.getFps(), engine.getRange()?.end);
+          void audioPlayerRef.current?.startPlayback(playingAudioItems(), t, engine.getFps(), engine.getRange()?.end);
         }
         prevPlayFrame = t;
       } else {
@@ -6458,7 +6460,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       prevPlayFrame = engine.getTime();
       if (playing) {
         void audioPlayerRef.current?.startPlayback(
-          playableAudioItems(),
+          playingAudioItems(),
           engine.getTime(),
           engine.getFps(),
           engine.getRange()?.end
@@ -6533,6 +6535,60 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     const fps = animationEngine?.getFps() ?? 12; // a new track plays at the same speed as the others
     const folder = await onCreateLayer(`動畫 ${animFolders.length + 1}`, 'normal', 'group', null, null, { meta: { animation: { fps } }, select: false });
     if (folder) await onCreateLayer('1', 'normal', 'raster', folder.id, folder.id);
+  };
+  /**
+   * A new track with the same timing as `folderId` and nothing drawn: one empty cel for each cel
+   * (same holds, gaps and clip breaks), reuses pointing at the new track's own cels, blank frames
+   * kept. For colour, shadow or effect passes over a finished animation. One undo step.
+   */
+  const duplicateTrackAsBlank = async (folderId: string) => {
+    const source = layersRef.current.find((l) => l.id === folderId);
+    if (!onCreateLayer || !source || canvasBusyLock.isLocked()) return;
+    const entries = celEntriesOf(layersRef.current, folderId);
+    const groupId = `blank_track_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const desc = t.animation.duplicateTrackBlank;
+    const make = async (...args: Parameters<NonNullable<typeof onCreateLayer>>) => {
+      const created = await onCreateLayer(...args);
+      if (created) recordLayerCreation(created, [], { groupId, desc });
+      return created || null;
+    };
+    const animation = { fps: source.meta?.animation?.fps ?? animationEngine?.getFps() ?? 12, ...(source.meta?.animation?.length ? { length: source.meta.animation.length } : {}) };
+    const folder = await make(t.animation.blankTrackName.replace('{name}', source.name), 'normal', 'group', source.id, source.parentId ?? null, { meta: { animation }, select: false });
+    if (!folder) return;
+    const copies = new Map<string, string>();
+    const laterRefs: Array<{ id: string; ref: string }> = [];
+    let above = folder.id;
+    for (const e of entries) {
+      const timing: NonNullable<LayerMeta['cel']> = {
+        ...(e.hold > 1 ? { hold: e.hold } : {}),
+        ...(e.gapBefore ? { gapBefore: e.gapBefore } : {}),
+        ...(e.clipBreak ? { clipBreak: true } : {}),
+      };
+      let created: LayerModel | null;
+      if (e.ref !== undefined) {
+        const target = e.ref ? copies.get(e.ref) : '';
+        created = await make(e.blank || !e.ref ? BLANK_CEL_NAME : e.label, 'normal', 'group', above, folder.id, { meta: { cel: { ...timing, ref: target ?? '' } }, select: false });
+        if (created && target === undefined && e.ref) laterRefs.push({ id: created.id, ref: e.ref });
+      } else {
+        created = await make(e.label, 'normal', 'raster', above, folder.id, { meta: buildNewCelMeta(folder, null, Object.keys(timing).length ? timing : null), select: false });
+        if (created) copies.set(e.id, created.id);
+      }
+      if (!created) return;
+      above = created.id;
+    }
+    if (entries.length === 0) {
+      const first = await make('1', 'normal', 'raster', folder.id, folder.id, { select: false });
+      if (first) copies.set('', first.id);
+    }
+    // A reuse of a cel that comes later on the track points at it once it exists
+    await waitForLayerModels(laterRefs.map((r) => r.id));
+    for (const r of laterRefs) {
+      const layer = entryLayer(r.id);
+      const to = copies.get(r.ref);
+      if (layer && to) onUpdateLayerProps?.(layer.id, { meta: { ...layer.meta, cel: { ...layer.meta?.cel, ref: to } } });
+    }
+    const firstCel = copies.values().next().value;
+    if (firstCel) onSelectLayer?.(firstCel);
   };
   // 順移 (ripple): on, a new / deleted cel moves everything after it; off (the default, as in CSP),
   // its neighbours give or take the frames so later cels keep their timing. A viewer's own setting.
@@ -6737,7 +6793,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     commitAnimationPlacement, placeAnimationEntries, copyAnimationEntries, pasteAnimationEntries,
     moveAnimationTrackClip, batchMoveAnimationTrackClips, trimAnimationTrackClip,
     captureCanvasForStoryboard, applyStoryboardToTimeline, splitAnimationTrackClip, mergeAnimationTrackClips,
-    updateAnimationCelMeta, setAnimationLabels, repeatAnimationEntries,
+    updateAnimationCelMeta, setAnimationLabels, repeatAnimationEntries, setAnimationEntriesHold,
   } = useTimelineClipOps({
     canvas, layersRef, layerManagerRef, tileEngineRef, animEngineRef, animFolder, animTimelineLength, t, warn,
     canAddCel, entryLayer, buildNewCelMeta, mirrorPersonalCelColor, createLayerWithUndo, deleteLayerWithUndo,
@@ -9701,7 +9757,9 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                 pegSide={pegSide}
                 onPegSideChange={changePegSide}
                 onSetEntryHold={setEntryHold}
+                onSetEntriesHold={setAnimationEntriesHold}
                 onCreateFolder={() => void createAnimationFolder()}
+                onDuplicateTrackBlank={(folderId) => void duplicateTrackAsBlank(folderId)}
                 onAddFrame={() => void addAnimationFrame()}
                 onDuplicateFrame={() => void duplicateAnimationFrame()}
                 onReuseCel={(id) => void reuseAnimationCel(id)}

@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useRef, useState, useSyncExternalStore } fro
 import { createPortal } from 'react-dom';
 import {
   drawingStops, scrubStopIndex,
-  AnimationEngine, AnimationTrack, MAX_FLIP_SPAN, MAX_HOLD, MAX_ONION, MAX_TIMELINE_FRAMES, ONION_MODES, OnionSkinConfig, TIMELINE_SLACK, celLayerOf, entryIndexAt, entryStart,
+  AnimationEngine, AnimationTrack, MAX_FLIP_SPAN, MAX_HOLD, MAX_ONION, MAX_TIMELINE_FRAMES, ONION_MODES, OnionSkinConfig, PLAYBACK_SPEEDS, TIMELINE_SLACK, celLayerOf, entryIndexAt, entryStart,
   formatTimecode, parseTimecode, planBatchMoveTrackClips, planMergeTrackClips, planMoveTrackClip, planRepeatCels, planSplitTrackClip, planTrimTrackClip, removeTimelineLabel, trackClipsOf, trackLength, upsertTimelineLabel, upsertTransformKeyframe, removeTransformKeyframe, moveTransformKeyframe, addOpacityFade, type AnimationClip, type OnionMode, type TimecodeMode,
 } from '../engine/AnimationEngine';
 import {
@@ -32,7 +32,7 @@ import {
   type TransformKeyframe,
 } from '@atelier/shared';
 import {
-  Camera, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Clapperboard, ClipboardPaste, Copy, Download, Eye, EyeOff, Film, Folder, Headphones, Lamp, Link2, ListOrdered, Loader2, MessageSquare, Minus, Music, Pause, Play, Plus,
+  Camera, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Clapperboard, ClipboardPaste, Copy, Download, Eye, EyeOff, Film, Folder, FolderPlus, Headphones, Lamp, Link2, ListOrdered, Loader2, MessageSquare, Minus, Music, Pause, Play, Plus,
   Repeat, Repeat2, Scissors, SkipBack, SkipForward, SlidersHorizontal, TableProperties, Tag, Trash2, Users, Volume2, VolumeX, X,
 } from 'lucide-react';
 import { AtelierModal, modalButton } from './AtelierModal';
@@ -154,7 +154,11 @@ interface AnimationTimelineBarProps {
   onPegSideChange?: (side: 'prev' | 'next') => void;
   /** Drag of an entry's right edge */
   onSetEntryHold: (entryId: string, hold: number) => void;
+  /** Shoot on Ns: the cels (every cel of the track when null) each stay `hold` frames */
+  onSetEntriesHold?: (folderId: string, entryIds: string[] | null, hold: number) => void;
   onCreateFolder: () => void;
+  /** A new track with the same timing and nothing drawn (one empty cel per cel) */
+  onDuplicateTrackBlank?: (folderId: string) => void;
   onAddFrame: () => void;
   onDuplicateFrame: () => void;
   onReuseCel: (celId: string) => void;
@@ -256,7 +260,7 @@ const AnimThumbImg: React.FC<{
 export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.memo(({
   engine, isOpen, onClose, tracks, activeFolderId, thumbnails = EMPTY_THUMBS, subscribeThumbnails, getThumbnailsSnapshot, ownerNames, can,
   onCreateFolder, onAddFrame, onDuplicateFrame, onReuseCel, onAddBlank, onKeyframePanelChange, onDeleteFrame, onMoveFrame, onSetHold, onUpdateCelMeta, onUpdateLabels, onRepeatEntries, onRenameInOrder, onJumpKeyframe, onToggleShared, onFpsChange,
-  onSelectCell, planExport, planCelExport, onPlaceEntries, onMoveTrackClip, onBatchMoveTrackClips, onTrimTrackClip, onSplitTrackClip, onMergeTrackClips, celPaletteColors, onCopyEntries, onPasteEntries, onSetEntryHold, ripple, onToggleRipple,
+  onSelectCell, onDuplicateTrackBlank, planExport, planCelExport, onPlaceEntries, onMoveTrackClip, onBatchMoveTrackClips, onTrimTrackClip, onSplitTrackClip, onMergeTrackClips, celPaletteColors, onCopyEntries, onPasteEntries, onSetEntryHold, onSetEntriesHold, ripple, onToggleRipple,
   timelineLength, lengthIsSet, onSetLength, lightTable, onUpdateLightTable,
   pegEdit = false, onPegEditChange, pegSide = 'prev', onPegSideChange,
   activeLayer, canvasWidth = 1920, canvasHeight = 1080, onUpdateLayerKeyframes,
@@ -331,6 +335,7 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
     return () => window.clearTimeout(id);
   }, [isOpen]);
   const [loop, setLoop] = useState(engine.getLoop());
+  const [playback, setPlayback] = useState(() => ({ speed: engine.getPlaybackSpeed(), dropFrames: engine.getDropFrames() }));
   // Seconds + frames (CSP "1+5") or frame numbers: this viewer's own
   const [timecode, setTimecode] = useState<TimecodeMode>(() => {
     try {
@@ -401,6 +406,10 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
     const unsubPlay = engine.onPlaybackStateChange((playing) => {
       setIsPlaying(playing);
       setLoop(engine.getLoop());
+      setPlayback((prev) => {
+        const speed = engine.getPlaybackSpeed(), dropFrames = engine.getDropFrames();
+        return prev.speed === speed && prev.dropFrames === dropFrames ? prev : { speed, dropFrames };
+      });
     });
     setRamProxy(engine.getRamProxyEnabled());
     setCachedFrames(engine.getCachedFrames());
@@ -850,6 +859,22 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
   };
 
   if (!isOpen && !retained) return null;
+  /** Playback speed × and frame dropping: this viewer's own, the animation's timing stays */
+  const playbackControls = (big: boolean) => (
+    <>
+      <label className={`flex shrink-0 items-center gap-1 ${big ? 'text-[11px] text-neutral-400' : ''}`} title={t.animation.playbackSpeedTitle}>
+        <span className={big ? '' : 'text-[10px] font-bold text-neutral-500'}>{t.animation.playbackSpeed}</span>
+        <select value={playback.speed} data-testid="timeline-playback-speed" aria-label={t.animation.playbackSpeed}
+          onChange={(e) => engine.setPlaybackOptions({ speed: Number(e.target.value) })}
+          className={`atelier-field px-1 ${big ? 'h-7 text-xs' : 'h-6 text-[11px]'}`}>
+          {PLAYBACK_SPEEDS.map((v) => <option key={v} value={v}>×{v}</option>)}
+        </select>
+      </label>
+      <button type="button" data-testid="timeline-drop-frames" aria-pressed={playback.dropFrames} title={t.animation.dropFramesTitle}
+        onClick={() => engine.setPlaybackOptions({ dropFrames: !playback.dropFrames })}
+        className={chip(playback.dropFrames)}>{t.animation.dropFrames}</button>
+    </>
+  );
   const iconBtn = 'flex h-7 min-w-7 shrink-0 whitespace-nowrap items-center justify-center gap-0.5 rounded px-1 text-neutral-300 hover:bg-neutral-800 hover:text-white disabled:opacity-35 disabled:hover:bg-transparent';
   const chip = (on: boolean) => `flex h-7 shrink-0 whitespace-nowrap items-center gap-1 rounded-lg border px-2 text-[11px] font-bold disabled:opacity-40 ${on ? 'border-amber-500/60 bg-amber-500/15 text-amber-300' : 'border-neutral-700/70 text-neutral-300 hover:bg-neutral-800'}`;
   const stepper = (label: string, value: number, set: (n: number) => void, min: number, max: number) => (
@@ -1141,6 +1166,7 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
                 {[6, 8, 12, 15, 24, 30].map((f) => <option key={f} value={f}>{f}</option>)}
               </select>
             </label>
+            {playbackControls(false)}
             <button type="button" data-testid="timeline-onion-btn" onClick={() => setPanel(panel === 'onion' ? null : 'onion')} aria-pressed={panel === 'onion'}
               title={t.animation.onionSkinTooltip} className={chip(onionSkin.enabled)}>
               <Eye className="h-3.5 w-3.5" />{t.animation.onionSkin}
@@ -1642,6 +1668,21 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
                 {current
                   ? holdStepper(t.animation.celHoldFrames, current.hold, (n) => onSetHold(Math.max(1, Math.min(MAX_HOLD, n))), canEditEntry)
                   : <span className="shrink-0 text-neutral-500">—</span>}
+                {onSetEntriesHold && activeFolderId && (
+                  <span className="flex shrink-0 items-center gap-0.5" data-testid="timeline-shoot-on">
+                    <span className="text-[10px] text-neutral-500">{t.animation.shootOn}</span>
+                    {[1, 2, 3, 4].map((n) => {
+                      const picked = selection?.folderId === activeFolderId && selection.ids.size > 0 ? [...selection.ids] : null;
+                      const tip = (picked ? t.animation.shootOnSelectedTitle : t.animation.shootOnTrackTitle).replace(/\{n\}/g, String(n));
+                      return (
+                        <button key={n} type="button" data-testid={`timeline-shoot-on-${n}`} disabled={entries.length === 0}
+                          title={tip} aria-label={tip}
+                          onClick={() => onSetEntriesHold(activeFolderId, picked, n)}
+                          className={`${iconBtn} !px-1.5 font-mono`}>{n}</button>
+                      );
+                    })}
+                  </span>
+                )}
                 <button type="button" onClick={() => onMoveFrame(-1)} disabled={!canEditEntry || currentIdx <= 0} title={t.animation.prevCel} aria-label={t.animation.prevCel} className={iconBtn}>◀</button>
                 <button type="button" onClick={() => onMoveFrame(1)} disabled={!canEditEntry || currentIdx < 0 || currentIdx >= entries.length - 1} title={t.animation.nextCel} aria-label={t.animation.nextCel} className={iconBtn}>▶</button>
                 <button type="button" onClick={onDeleteFrame} disabled={!canEditEntry || entries.length <= 1} title={t.animation.deleteCel} aria-label={t.animation.deleteCel} className={`${iconBtn} hover:!text-rose-400`}><Trash2 className="h-3.5 w-3.5" /></button>
@@ -1681,6 +1722,12 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
                 <button type="button" onClick={onCreateFolder} disabled={!can.createFolder} title={t.animation.createFolder} className={`${iconBtn} ml-auto`}>
                   <Folder className="h-3.5 w-3.5" />{t.animation.newTrack}
                 </button>
+                {onDuplicateTrackBlank && (
+                  <button type="button" data-testid="timeline-duplicate-track-blank" onClick={() => activeFolderId && onDuplicateTrackBlank(activeFolderId)}
+                    disabled={!can.createFolder || !activeFolderId} title={t.animation.duplicateTrackBlankTitle} className={iconBtn}>
+                    <FolderPlus className="h-3.5 w-3.5" />{t.animation.duplicateTrackBlank}
+                  </button>
+                )}
               </>
             )}
           </div>
@@ -2824,6 +2871,12 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
                 <button type="button" onClick={() => { onCreateFolder(); setPhoneDrawerOpen(false); }} disabled={!can.createFolder} className={chip(false)}>
                   <Folder className="h-3.5 w-3.5" />{t.animation.newTrack}
                 </button>
+                {onDuplicateTrackBlank && (
+                  <button type="button" onClick={() => { if (activeFolderId) onDuplicateTrackBlank(activeFolderId); setPhoneDrawerOpen(false); }}
+                    disabled={!can.createFolder || !activeFolderId} title={t.animation.duplicateTrackBlankTitle} className={chip(false)}>
+                    <FolderPlus className="h-3.5 w-3.5" />{t.animation.duplicateTrackBlank}
+                  </button>
+                )}
               </div>
               {current && (
                 <div className="flex flex-wrap items-center gap-2 pt-1">
@@ -2929,6 +2982,7 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
                     {[6, 8, 12, 15, 24, 30].map((f) => <option key={f} value={f}>{f}</option>)}
                   </select>
                 </label>
+                {playbackControls(true)}
                 <button type="button" onClick={() => { setPhoneDrawerOpen(false); setPanel('range'); }} className={chip(Boolean(range))}>
                   <Repeat className="h-3.5 w-3.5" />{t.animation.range}
                 </button>

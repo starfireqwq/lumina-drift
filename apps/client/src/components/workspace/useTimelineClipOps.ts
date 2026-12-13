@@ -102,6 +102,15 @@ export function useTimelineClipOps(deps: TimelineClipOpsDeps) {
     }
     return true;
   };
+  /** One click "on 1s / 2s / 3s / 4s": these cels (every cel of the track when none are given) each stay `hold` frames; later cels follow */
+  const setAnimationEntriesHold = (folderId: string, entryIds: string[] | null, hold: number) => {
+    if (canvasBusyLock.isLocked()) return;
+    const n = Math.max(1, Math.min(MAX_HOLD, Math.round(hold) || 1));
+    const pick = entryIds && entryIds.length ? new Set(entryIds) : null;
+    const entries = celEntriesOf(layersRef.current, folderId);
+    if (!entries.length) return;
+    commitAnimationPlacement(folderId, entries.map((e) => ({ id: e.id, hold: !pick || pick.has(e.id) ? n : e.hold })));
+  };
   /** Drag and drop on the timeline: the cels move `delta` frames (into another track too); every other cel keeps its frames */
   const placeAnimationEntries = (entryIds: string[], folderId: string, delta: number) => {
     if (canvasBusyLock.isLocked()) return;
@@ -553,6 +562,6 @@ export function useTimelineClipOps(deps: TimelineClipOpsDeps) {
     commitAnimationPlacement, placeAnimationEntries, copyAnimationEntries, pasteAnimationEntries,
     moveAnimationTrackClip, batchMoveAnimationTrackClips, trimAnimationTrackClip,
     captureCanvasForStoryboard, applyStoryboardToTimeline, splitAnimationTrackClip, mergeAnimationTrackClips,
-    updateAnimationCelMeta, setAnimationLabels, repeatAnimationEntries,
+    updateAnimationCelMeta, setAnimationLabels, repeatAnimationEntries, setAnimationEntriesHold,
   };
 }

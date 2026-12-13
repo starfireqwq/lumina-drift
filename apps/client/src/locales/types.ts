@@ -1901,6 +1901,16 @@ export interface Translations {
     timelineZoomIn: string;
     timelineZoomOut: string;
     timelineZoomTitle: string;
+    shootOn: string;
+    shootOnTrackTitle: string;
+    shootOnSelectedTitle: string;
+    playbackSpeed: string;
+    playbackSpeedTitle: string;
+    dropFrames: string;
+    dropFramesTitle: string;
+    duplicateTrackBlank: string;
+    duplicateTrackBlankTitle: string;
+    blankTrackName: string;
     timeAria: string;
     trackShared: string;
     sharedFolderTooltip: string;
