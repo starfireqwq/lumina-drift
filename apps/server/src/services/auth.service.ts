@@ -4,10 +4,25 @@ import { eq, lt } from 'drizzle-orm';
 import { db, sqlite } from '../db';
 import { users } from '../db/schema';
 import {
+  AuthErrorCode,
   RegisterDto,
   UserModel,
   UserPayload,
 } from '@atelier/shared';
+
+/** A rejected account request: `code` lets clients show the message in the user's language. */
+export class AuthError extends Error {
+  constructor(readonly code: AuthErrorCode, message: string) {
+    super(message);
+    this.name = 'AuthError';
+  }
+}
+
+/** `{ error, code }` reply body for a thrown error; `code` only when the error carries one. */
+export function authErrorBody(err: unknown): { error: string; code?: AuthErrorCode } {
+  const error = err instanceof Error ? err.message : String(err);
+  return err instanceof AuthError ? { error, code: err.code } : { error };
+}
 
 export async function hashPassword(password: string): Promise<string> {
   return hash(password, {
@@ -27,16 +42,16 @@ export async function verifyPassword(password: string, passwordHash: string): Pr
 }
 
 export function sanitizeDisplayName(raw: string): string {
-  if (typeof raw !== 'string') throw new Error('顯示名稱必須是文字');
+  if (typeof raw !== 'string') throw new AuthError('AUTH_DISPLAY_NAME_INVALID', '顯示名稱必須是文字');
   const name = raw.replace(/[\u0000-\u001F\u007F-\u009F]/g, '').trim();
-  if (!name || Array.from(name).length > 40) throw new Error('顯示名稱長度須為 1～40 個字元');
+  if (!name || Array.from(name).length > 40) throw new AuthError('AUTH_DISPLAY_NAME_INVALID', '顯示名稱長度須為 1～40 個字元');
   return name;
 }
 
 export function validateAvatarUrl(raw: string | null): string | null {
   if (raw === null || raw === '') return null;
-  if (typeof raw !== 'string') throw new Error('頭像網址必須是文字');
-  if (raw.length > 256 * 1024) throw new Error('頭像網址不可超過 256 KiB');
+  if (typeof raw !== 'string') throw new AuthError('AUTH_AVATAR_INVALID', '頭像網址必須是文字');
+  if (raw.length > 256 * 1024) throw new AuthError('AUTH_AVATAR_TOO_LARGE', '頭像網址不可超過 256 KiB');
   if (!/[\s\u0000-\u001F\u007F-\u009F]/u.test(raw)) {
     if (/^https:\/\//i.test(raw)) {
       try {
@@ -52,7 +67,7 @@ export function validateAvatarUrl(raw: string | null): string | null {
       if (remainder !== 1 && (!padding || remainder + padding.length === 4)) return raw;
     }
   }
-  throw new Error('頭像必須使用有效的 HTTPS 網址或 PNG、JPEG、WebP Base64 圖片');
+  throw new AuthError('AUTH_AVATAR_INVALID', '頭像必須使用有效的 HTTPS 網址或 PNG、JPEG、WebP Base64 圖片');
 }
 
 export function findUserByUsername(username: string): UserModel | null {
@@ -92,7 +107,7 @@ export async function registerUser(dto: RegisterDto): Promise<UserPayload> {
   const displayName = sanitizeDisplayName(dto.displayName);
   const existing = findUserByUsername(normalizedUsername);
   if (existing) {
-    throw new Error('該使用者帳號已存在，請使用其他帳號');
+    throw new AuthError('AUTH_USERNAME_TAKEN', '該使用者帳號已存在，請使用其他帳號');
   }
 
   const id = crypto.randomUUID();
@@ -211,7 +226,7 @@ export function updateUserProfile(
   updates: { displayName?: string; avatarUrl?: string | null }
 ): UserPayload {
   const user = findUserById(userId);
-  if (!user) throw new Error('使用者不存在');
+  if (!user) throw new AuthError('AUTH_USER_NOT_FOUND', '使用者不存在');
 
   const patch: Partial<typeof users.$inferInsert> = { updatedAt: Date.now() };
   if (updates.displayName !== undefined) {

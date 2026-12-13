@@ -1,3 +1,4 @@
+import type { AuthErrorCode } from '@atelier/shared';
 import type { PanelId } from '../components/workspace/dockStore';
 import type { CommandPaletteCategory } from '../utils/commandPaletteRegistry';
 
@@ -2758,6 +2759,8 @@ export interface Translations {
     apiRequestFailed: string;
     /** The reply was not the server's JSON */
     apiBadResponse: string;
+    /** Account errors by the server's `code` (see AUTH_ERROR_CODES) */
+    authErrors: Record<AuthErrorCode, string>;
     modeSplitTitle: string;
     modeP2PTitle: string;
     modeP2PDesc: string;
@@ -3529,6 +3532,12 @@ export interface Translations {
     primaryServerUrl: string;
     setAsPrimary: string;
     primaryTooltip: string;
+    /** Sign-in or registration failed without a readable reason */
+    failed: string;
+    /** Accessible name of the sign-in / register tabs */
+    modeTabs: string;
+    invalidServerUrl: string;
+    serverIdentityUnverified: string;
   };
 
   admin: {

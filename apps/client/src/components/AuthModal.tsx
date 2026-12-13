@@ -3,7 +3,7 @@ import { Lock, LogIn, User, UserPlus } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { AtelierModal, modalButton } from './AtelierModal';
 import { useI18n } from '../context/I18nContext';
-import { ApiService } from '../services/api';
+import { ApiService, type ApiRequestError } from '../services/api';
 import { accountBridgeAvailable, getPrimaryAccount, setPrimaryFromSession } from '../services/accountBridge';
 
 interface AuthModalProps {
@@ -46,6 +46,7 @@ const AuthForm: React.FC<{ origin: string; onClose: () => void }> = ({ origin, o
   const [password, setPassword] = useState('');
   const [displayName, setDisplayName] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const [usernameTaken, setUsernameTaken] = useState(false);
   const [loading, setLoading] = useState(false);
   const dirtyRef = useRef(false);
 
@@ -79,11 +80,13 @@ const AuthForm: React.FC<{ origin: string; onClose: () => void }> = ({ origin, o
     setUsername(register ? '' : localStorage.getItem(storageKey) ?? '');
     setPassword('');
     setError(null);
+    setUsernameTaken(false);
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+    setUsernameTaken(false);
     setLoading(true);
     try {
       const account = username.trim();
@@ -101,8 +104,10 @@ const AuthForm: React.FC<{ origin: string; onClose: () => void }> = ({ origin, o
         if (me?.user) await setPrimaryFromSession(origin, me.user);
       }
       onClose();
-    } catch (err: any) {
-      setError(err.message || '驗證失敗，請檢查輸入');
+    } catch (err) {
+      const failure = err as ApiRequestError;
+      setError(failure?.message || t.auth.failed);
+      setUsernameTaken(failure?.code === 'AUTH_USERNAME_TAKEN');
     } finally {
       setLoading(false);
     }
@@ -135,7 +140,7 @@ const AuthForm: React.FC<{ origin: string; onClose: () => void }> = ({ origin, o
       }
     >
       <div className="flex flex-col gap-4">
-        <div role="tablist" aria-label="登入或註冊" className="flex gap-1 rounded-lg border border-neutral-800 bg-neutral-950 p-1">
+        <div role="tablist" aria-label={t.auth.modeTabs} className="flex gap-1 rounded-lg border border-neutral-800 bg-neutral-950 p-1">
           {tab(false, t.auth.tabLogin)}
           {tab(true, t.auth.tabRegister)}
         </div>
@@ -143,7 +148,7 @@ const AuthForm: React.FC<{ origin: string; onClose: () => void }> = ({ origin, o
         {error && (
           <div role="alert" className="flex flex-col gap-1.5 rounded-md border border-rose-700 bg-rose-950/60 px-2.5 py-2 text-rose-200">
             <span>{error}</span>
-            {error.includes('已存在') && isRegisterMode && (
+            {usernameTaken && isRegisterMode && (
               <button type="button" onClick={() => switchMode(false)} className="self-start font-semibold text-indigo-300 underline hover:text-indigo-200">
                 {t.auth.alreadyRegistered}
               </button>

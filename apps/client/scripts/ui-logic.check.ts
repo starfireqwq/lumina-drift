@@ -233,7 +233,8 @@ import {
 import { getDockLayout } from '../src/components/workspace/dockStore';
 import { buildCanvasGroupEntries, toggleCollapsedCanvasGroup } from '../src/utils/canvasGroups';
 import { buildRoomShareUrl } from '../src/utils/serverLinks';
-import { apiErrorMessage, isForeignApiReply } from '../src/utils/apiErrors';
+import { AUTH_ERROR_CODES } from '@atelier/shared';
+import { apiErrorCode, apiErrorMessage, isForeignApiReply } from '../src/utils/apiErrors';
 import { translations, type Language } from '../src/locales/all';
 import {
   DEFAULT_COMMUNITY_PRESETS, MIN_BRUSH_SPACING, PIXEL_FILTER_RUNNERS, distanceField, downscale, runDraftFilter, runPixelFilter, toneHistogram, upscale,
@@ -1292,6 +1293,19 @@ assert.deepEqual(findContentBounds(px, w, h), { minX: 3, minY: 2, maxX: 6, maxY:
     assert.ok(text.apiNotFound.includes('404'), `${lang}: the 404 message names the status`);
     assert.ok(text.apiRequestFailed.includes('{status}'), `${lang}: the generic message keeps its {status} slot`);
     assert.ok(apiErrorMessage(text, 503, {}).includes('503'), `${lang}: the generic message shows the status`);
+  }
+  // Account errors: the server's code is translated, so the zh-TW sentence never reaches other languages
+  const zhTwTaken = { error: '該使用者帳號已存在，請使用其他帳號', code: 'AUTH_USERNAME_TAKEN' };
+  assert.equal(apiErrorCode(zhTwTaken), 'AUTH_USERNAME_TAKEN');
+  assert.equal(apiErrorCode({ error: 'x', code: 'NOT_A_CODE' }), undefined);
+  assert.equal(apiErrorMessage(translations['en-US'].server, 400, zhTwTaken), translations['en-US'].server.authErrors.AUTH_USERNAME_TAKEN);
+  assert.equal(apiErrorMessage(translations['ja-JP'].server, 400, { error: 'x', code: 'NOT_A_CODE' }), 'x');
+  for (const lang of Object.keys(translations) as Language[]) {
+    for (const code of AUTH_ERROR_CODES) {
+      const message = translations[lang].server.authErrors[code];
+      assert.ok(message?.trim(), `${lang}: ${code} has a translation`);
+      assert.equal(apiErrorMessage(translations[lang].server, 401, { error: '帳號或密碼錯誤', code }), message);
+    }
   }
 
   // Brush presets: no third-party software names in preset titles, and pressure modulates opacity for painting/airbrush

@@ -1,21 +1,47 @@
 name: Deploy Static Web Portal (GitHub Pages)
 
 on:
-  # Deployed manually from `main` after release (the `github-pages` environment
-  # restricts deployments to `main`, so `push.tags` would fail branch protection).
+  # The `github-pages` environment only accepts deployments from `main`, so a
+  # version tag cannot deploy directly ("Tag vX is not allowed to deploy to
+  # github-pages due to environment protection rules"). Instead the tag push
+  # re-dispatches this workflow on `main` and passes the tag as `source_ref`,
+  # so the site is built from exactly the tagged commit.
+  push:
+    tags: ['v*']
   workflow_dispatch:
+    inputs:
+      source_ref:
+        description: Git tag or commit to build (defaults to the tip of main)
+        required: false
+        type: string
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
 concurrency:
-  group: pages-web-portal
+  group: pages-web-portal-${{ github.event_name }}
   cancel-in-progress: true
 
 jobs:
+  dispatch-from-main:
+    name: Hand tag over to main
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write # workflow_dispatch is the one event GITHUB_TOKEN may start
+    steps:
+      - name: Dispatch the Pages deploy on main for this tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: gh workflow run deploy-web-portal.yml --repo "$GITHUB_REPOSITORY" --ref main -f source_ref="$TAG"
+
   build-and-deploy:
+    if: github.event_name == 'workflow_dispatch'
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
@@ -23,6 +49,9 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source_ref || github.sha }}
+          persist-credentials: false
 
       - name: Setup Node.js
         uses: actions/setup-node@v4

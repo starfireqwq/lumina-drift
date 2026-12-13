@@ -1,6 +1,8 @@
 import type { UserPayload } from '@atelier/shared';
 import { ApiService } from './api';
 import { parseServerLink } from '../utils/serverLinks';
+import { apiErrorCode, apiErrorMessage } from '../utils/apiErrors';
+import { currentTranslations } from '../locales';
 
 /**
  * Carries one account across servers and server addresses.
@@ -182,8 +184,9 @@ export async function restoreSession(origin: string): Promise<string | null> {
       if (primary.avatarUrl) await patchProfile(origin, data.token, { avatarUrl: primary.avatarUrl });
       return ApiService.getToken(origin);
     }
-    const error = res.status === 400 ? String((await res.json().catch(() => ({}))).error || '') : '';
-    if (!/已存在|exists/i.test(error)) return null;
+    const body = res.status === 400 ? await res.json().catch(() => ({})) : {};
+    // Older servers send no code, only the zh-TW sentence.
+    if (apiErrorCode(body) !== 'AUTH_USERNAME_TAKEN' && !/已存在|exists/i.test(String(body.error || ''))) return null;
   }
   return null;
 }
@@ -246,12 +249,12 @@ export async function setPrimaryFromSession(origin: string, user: UserPayload): 
 /** Signs in to the primary account at `serverUrl` (works in solo mode, without switching servers). */
 export async function signInPrimary(serverUrl: string, username: string, password: string): Promise<PrimaryAccount> {
   const origin = parseServerLink(serverUrl)?.origin;
-  if (!origin) throw new Error('伺服器網址格式不正確');
+  if (!origin) throw new Error(currentTranslations().auth.invalidServerUrl);
   const res = await fetchWithTimeout(`${origin}/api/auth/login`, jsonInit('POST', { username: username.trim(), password }));
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+  if (!res.ok) throw new Error(apiErrorMessage(currentTranslations().server, res.status, data));
   ApiService.setToken(data.token, origin);
-  if (!await setPrimaryFromSession(origin, data.user)) throw new Error('無法確認這台伺服器的身分');
+  if (!await setPrimaryFromSession(origin, data.user)) throw new Error(currentTranslations().auth.serverIdentityUnverified);
   return getPrimaryAccount()!;
 }
 

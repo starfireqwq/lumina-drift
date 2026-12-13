@@ -129,12 +129,12 @@ export async function buildApp(options: { corsOrigin?: string } = {}): Promise<F
     try {
       await request.jwtVerify();
     } catch (err) {
-      return reply.code(401).send({ error: '未授權或登入憑證已過期，請重新登入' });
+      return reply.code(401).send({ error: '未授權或登入憑證已過期，請重新登入', code: 'AUTH_SESSION_EXPIRED' });
     }
     // Re-read the account so frozen or deleted users are locked out and role changes apply at once.
     const current = findUserById((request.user as UserPayload).id);
     if (!current || !current.isActive) {
-      return reply.code(401).send({ error: '帳號不存在或已被停用，請重新登入' });
+      return reply.code(401).send({ error: '帳號不存在或已被停用，請重新登入', code: 'AUTH_ACCOUNT_UNAVAILABLE' });
     }
     request.user = toUserPayload(current);
   });

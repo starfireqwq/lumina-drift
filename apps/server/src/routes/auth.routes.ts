@@ -7,6 +7,7 @@ import {
   UserPayload,
 } from '@atelier/shared';
 import {
+  authErrorBody,
   findUserById,
   findUserByUsername,
   registerGuestUser,
@@ -50,8 +51,8 @@ export const authRoutes: FastifyPluginAsync = async (fastify) => {
       const token = signToken(user);
       const res: AuthResponse = { token, user };
       return reply.code(201).send(res);
-    } catch (err: any) {
-      return reply.code(400).send({ error: err.message });
+    } catch (err) {
+      return reply.code(400).send(authErrorBody(err));
     }
   });
   // POST /api/auth/register
@@ -61,10 +62,10 @@ export const authRoutes: FastifyPluginAsync = async (fastify) => {
     const { username, password, displayName } = request.body || ({} as RegisterDto);
 
     if (typeof username !== 'string' || typeof password !== 'string' || !username.trim() || !password) {
-      return reply.code(400).send({ error: '帳號與密碼為必填項目' });
+      return reply.code(400).send({ error: '帳號與密碼為必填項目', code: 'AUTH_CREDENTIALS_REQUIRED' });
     }
     if (password.length < 6) {
-      return reply.code(400).send({ error: '密碼長度至少需 6 個字元' });
+      return reply.code(400).send({ error: '密碼長度至少需 6 個字元', code: 'AUTH_PASSWORD_TOO_SHORT' });
     }
 
     try {
@@ -80,8 +81,8 @@ export const authRoutes: FastifyPluginAsync = async (fastify) => {
       await clearUnusedGuest(request, user.id);
       const res: AuthResponse = { token, user };
       return reply.code(201).send(res);
-    } catch (err: any) {
-      return reply.code(400).send({ error: err.message });
+    } catch (err) {
+      return reply.code(400).send(authErrorBody(err));
     }
   });
 
@@ -90,7 +91,7 @@ export const authRoutes: FastifyPluginAsync = async (fastify) => {
     const { username, password } = request.body || ({} as LoginDto);
 
     if (typeof username !== 'string' || typeof password !== 'string' || !username || !password) {
-      return reply.code(400).send({ error: '請輸入帳號與密碼' });
+      return reply.code(400).send({ error: '請輸入帳號與密碼', code: 'AUTH_CREDENTIALS_REQUIRED' });
     }
 
     const key = `${getClientIp(request)}:${username.trim().toLowerCase()}`;
@@ -100,10 +101,10 @@ export const authRoutes: FastifyPluginAsync = async (fastify) => {
       const user = findUserByUsername(username);
       if (!user?.passwordHash || !(await verifyPassword(password, user.passwordHash))) {
         loginLimiter.record(key);
-        return reply.code(401).send({ error: '帳號或密碼錯誤' });
+        return reply.code(401).send({ error: '帳號或密碼錯誤', code: 'AUTH_INVALID_CREDENTIALS' });
       }
       if (!user.isActive) {
-        return reply.code(403).send({ error: '此帳號已被管理員停用' });
+        return reply.code(403).send({ error: '此帳號已被管理員停用', code: 'AUTH_ACCOUNT_DISABLED' });
       }
 
       loginLimiter.clear(key);
@@ -132,7 +133,7 @@ export const authRoutes: FastifyPluginAsync = async (fastify) => {
       const user = request.user as UserPayload;
       const current = findUserById(user.id);
       if (!current) {
-        return reply.code(404).send({ error: '使用者不存在' });
+        return reply.code(404).send({ error: '使用者不存在', code: 'AUTH_USER_NOT_FOUND' });
       }
       return reply.send({ user: toUserPayload(current) });
     },
@@ -149,8 +150,8 @@ export const authRoutes: FastifyPluginAsync = async (fastify) => {
           const updated = updateUserProfile(user.id, request.body || {});
           const token = signToken(updated);
           return reply.send({ token, user: updated });
-        } catch (err: any) {
-          return reply.code(400).send({ error: err.message });
+        } catch (err) {
+          return reply.code(400).send(authErrorBody(err));
         }
       },
     }

@@ -22,7 +22,7 @@ export const PrimaryAccountDialog: React.FC<{ onClose: () => void }> = ({ onClos
       await signInPrimary(serverUrl, username, password);
       onClose();
     } catch (err: any) {
-      setError(err?.message || t.auth.processing);
+      setError(err?.message || t.auth.failed);
     } finally {
       setLoading(false);
     }
