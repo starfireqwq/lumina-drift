@@ -303,3 +303,42 @@ test('navigator reconciles hydration and eviction during a background snapshot',
   assert.deepEqual([...item('paint').coldTiles.keys()], ['0_0']);
   assert.equal(renderCount(), 2);
 });
+
+test('decodeSnapshotTiles classifies empty, solid-color, and mixed tiles cleanly', async () => {
+  const { decodeSnapshotTiles } = await import('../src/engine/commitWorkers.ts');
+  const { compressTileBuffer } = await import('@atelier/shared');
+  const mk = (fill: (buf: Uint8Array) => void) => {
+    const raw = new Uint8Array(16 * 16 * 4);
+    fill(raw);
+    const { data, compression } = compressTileBuffer(raw, 'lz4');
+    return { data, compression, w: 16, h: 16 };
+  };
+  const empty = mk(() => {});
+  const solidBlack = mk((b) => { for (let i = 3; i < b.length; i += 4) b[i] = 255; });
+  const solidWhite = mk((b) => b.fill(255));
+  const mixed = mk((b) => { b[0] = 12; b[3] = 255; });
+  const [rEmpty, rBlack, rWhite, rMixed] = await decodeSnapshotTiles([empty, solidBlack, solidWhite, mixed]);
+  assert.equal(rEmpty, null);
+  assert.equal(rBlack, 0xff000000);
+  assert.equal(rWhite, 0xffffffff);
+  assert.ok(rMixed instanceof Uint8Array);
+  assert.equal(rMixed[0], 12);
+  assert.equal(rMixed[3], 255);
+});
+
+test('setReplaying defers navigator readbacks and hydration until replay finishes', async (t) => {
+  const { manager, item, flushFrames, renderCount } = fixture(t, 8);
+  manager.syncLayers([layer('paint')]);
+  manager.setReplaying(true);
+  manager.ingestSnapshotTiles('paint', [tile(0, 90)]);
+  const target = new TestCanvas();
+  assert.equal(manager.renderNavigatorPreview(target.asElement(), 80), false);
+  assert.equal(renderCount(), 0);
+  assert.equal(item('paint').gpu.size, 0);
+
+  manager.setReplaying(false);
+  await flushFrames();
+  assert.equal(item('paint').gpu.size, 1);
+  assert.equal(manager.renderNavigatorPreview(target.asElement(), 80), true);
+  assert.equal(renderCount(), 1);
+});

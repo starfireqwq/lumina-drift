@@ -54,6 +54,8 @@ export interface LayerThumbnailHost {
   isActivelyDrawing(windowMs?: number): boolean;
   getActivityTimestamps(): { lastLocalDrawAt: number; lastInteractionAt: number };
   getPendingReadCount(): number;
+  isHydrating?(): boolean;
+  hasHydrateBudget?(): boolean;
   emitThumbnail(layerId: string, url: string): void;
 }
 
@@ -156,19 +158,35 @@ export class LayerThumbnailService {
     if (this.host.isDestroyed() || this.host.isContextLost()) return;
     if (this.thumbsPaused) return;
     const now = performance.now();
-    // Pick a local/active item first so user feedback stays snappy while remote thumbs yield
+    const layersMap = this.host.getLayersMap();
+    const deferCold = Boolean(this.host.isHydrating?.() && this.host.hasHydrateBudget?.());
+    const isColdOnly = (id: string) => {
+      const it = layersMap.get(id);
+      return Boolean(it && !it.rt && !it.gpu?.size && (it.cpu?.size || it.coldTiles.size));
+    };
+    // Pick a local/active item first so user feedback stays snappy while remote thumbs yield.
+    // While progressive hydration is actively moving cold tiles onto the GPU atlas, prefer layers
+    // already on the GPU so thumbnails don't CPU-decompress hundreds of cold tiles on the main thread.
     let picked: [string, ThumbSize & { local: boolean }] | undefined;
+    let deferredCold = false;
     for (const entry of this.thumbQueue) {
+      if (deferCold && isColdOnly(entry[0])) {
+        deferredCold = true;
+        continue;
+      }
       if (entry[1].local) {
         picked = entry;
         break;
       }
       if (!picked) picked = entry;
     }
+    if (!picked && deferredCold) {
+      this.scheduleThumbDrain(this.hasLocalThumbsQueued(), 120);
+      return;
+    }
     if (picked) {
       if (!picked[1].local) {
         const { lastLocalDrawAt, lastInteractionAt } = this.host.getActivityTimestamps();
-        const layersMap = this.host.getLayersMap();
         const busy =
           now - lastLocalDrawAt < 1000 ||
           now - lastInteractionAt < 900 ||

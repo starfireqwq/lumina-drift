@@ -30,13 +30,13 @@ export class FilterWorkerClient {
    * With `draft` (2 or more), a filter that allows it is worked out on a copy shrunk that many times.
    */
   run(id: string, pixels: Uint8Array<ArrayBuffer>, width: number, height: number, values: FilterValues, mask?: Uint8Array | null,
-    options?: { histogram?: boolean; draft?: number }) {
+    options?: { histogram?: boolean; draft?: number; cpu?: boolean }) {
     this.clearIdle();
     const worker = this.ensure();
     const request = ++this.seq;
     return new Promise<FilterResult | null>((resolve, reject) => {
       this.pending.set(request, { resolve, reject, postedAt: performance.now() });
-      worker.postMessage({ request, id, pixels, width, height, values, mask, histogram: options?.histogram, draft: options?.draft }, [pixels.buffer]);
+      worker.postMessage({ request, id, pixels, width, height, values, mask, histogram: options?.histogram, draft: options?.draft, cpu: options?.cpu }, [pixels.buffer]);
     });
   }
 

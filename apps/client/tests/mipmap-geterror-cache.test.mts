@@ -17,7 +17,7 @@ function source(internalFormat = 0x8058) {
 }
 
 function fixture() {
-  const calls = { getError: 0, hardware: 0, sharp: 0 };
+  const calls = { getError: 0, hardware: 0, sharp: 0, fboCheck: 0, getTexParam: 0 };
   let failHardware = false;
   let pendingError = 0;
   let maxLevel: number | undefined;
@@ -43,9 +43,9 @@ function fixture() {
       if (name === gl.TEXTURE_MAX_LEVEL) maxLevel = value;
     },
     getParameter: () => null,
-    getTexParameter: () => 0,
+    getTexParameter: () => { calls.getTexParam++; return 0; },
     isEnabled: () => false,
-    checkFramebufferStatus: (): number => gl.FRAMEBUFFER_COMPLETE,
+    checkFramebufferStatus: (): number => { calls.fboCheck++; return gl.FRAMEBUFFER_COMPLETE; },
     bindFramebuffer: noop,
     framebufferTexture2D: noop,
     activeTexture: noop,
@@ -142,4 +142,21 @@ test('a failed initial hardware build clamps to level 0 and is validated again',
   assert.equal(maxLevel(), 1);
   assert.equal(view.hasReadyMips(tile), true);
   assert.equal(calls.getError, 4);
+});
+
+test('sharp mips cache scratch FBO completeness and avoid gl.getTexParameter round-trips', () => {
+  const { renderer, calls } = fixture();
+  const view = new MipmapView(renderer as never);
+  const tile = source() as never;
+
+  view.ensure(tile, 2);
+  assert.equal(calls.sharp, 1);
+  assert.equal(calls.fboCheck, 1);
+  assert.equal(calls.getTexParam, 0);
+
+  view.markDirty(tile);
+  view.ensure(tile, 2);
+  assert.equal(calls.sharp, 2);
+  assert.equal(calls.fboCheck, 1, 'unchanged scratch FBO should not re-run checkFramebufferStatus');
+  assert.equal(calls.getTexParam, 0, 'filters should be restored from source.style without GPU readback');
 });

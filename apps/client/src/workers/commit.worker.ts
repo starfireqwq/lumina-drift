@@ -9,6 +9,8 @@ type Request =
   | { id: number; kind: 'compress'; tiles: Array<{ col: number; row: number; width: number; height: number; raw: Uint8Array }> }
   /** Cold layer tiles (animation frames about to play): LZ4 → premultiplied RGBA; null = empty / undecodable */
   | { id: number; kind: 'decode'; tiles: Array<{ data: Uint8Array; compression: 'lz4' | 'raw'; w: number; h: number }> }
+  /** Resident snapshot tiles: returns Uint8Array (mixed), packed RGBA uint32 (solid uniform), or null (empty) */
+  | { id: number; kind: 'decodeSnapshot'; tiles: Array<{ data: Uint8Array; compression: 'lz4' | 'raw'; w: number; h: number }> }
   | {
       id: number;
       kind: 'outline';
@@ -27,6 +29,26 @@ export function decodeTileHere(t: { data: Uint8Array; compression: 'lz4' | 'raw'
   const u = new Uint32Array(raw.buffer, raw.byteOffset, len >> 2);
   for (let i = 0; i < u.length; i++) if (u[i]) return raw;
   return null;
+}
+
+/**
+ * Decodes a snapshot tile and classifies it in one pass:
+ * - `null`: completely transparent (all 0)
+ * - `number`: uniform solid RGBA packed as `(r | (g << 8) | (b << 16) | (a << 24)) >>> 0` (zero buffer transfer!)
+ * - `Uint8Array`: mixed pixels
+ */
+export function decodeSnapshotTileHere(t: { data: Uint8Array; compression: 'lz4' | 'raw'; w: number; h: number }): Uint8Array | number | null {
+  const len = t.w * t.h * 4;
+  if (len <= 0) return null;
+  const raw = t.compression === 'lz4' ? decompressTileBuffer(t.data, 'lz4', len) : t.data.slice(0, len);
+  if (!raw || raw.length < len) return null;
+  const u = new Uint32Array(raw.buffer, raw.byteOffset, len >> 2);
+  const first = u[0];
+  for (let i = 1; i < u.length; i++) {
+    if (u[i] !== first) return raw;
+  }
+  if (first === 0) return null;
+  return (raw[0] | (raw[1] << 8) | (raw[2] << 16) | (raw[3] << 24)) >>> 0;
 }
 
 self.onmessage = ({ data }: MessageEvent<Request>) => {
@@ -52,6 +74,14 @@ self.onmessage = ({ data }: MessageEvent<Request>) => {
     if (data.kind === 'decode') {
       const out = data.tiles.map((t) => decodeTileHere(t));
       self.postMessage({ id: data.id, result: out }, { transfer: out.flatMap((p) => (p ? [p.buffer as ArrayBuffer] : [])) });
+      return;
+    }
+    if (data.kind === 'decodeSnapshot') {
+      const out = data.tiles.map((t) => decodeSnapshotTileHere(t));
+      self.postMessage(
+        { id: data.id, result: out },
+        { transfer: out.flatMap((p) => (p instanceof Uint8Array ? [p.buffer as ArrayBuffer] : [])) },
+      );
       return;
     }
     const rings = data.regions.map((r) => {

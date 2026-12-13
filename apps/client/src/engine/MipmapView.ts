@@ -28,6 +28,7 @@ interface MipResampler {
   scratchTex: WebGLTexture | null;
   scratchW: number;
   scratchH: number;
+  fboVerified: boolean;
   uTex: WebGLUniformLocation | null;
   uSrcLevel: WebGLUniformLocation | null;
   uSrcSize: WebGLUniformLocation | null;
@@ -575,6 +576,7 @@ export class MipmapView {
       scratchTex,
       scratchW: 0,
       scratchH: 0,
+      fboVerified: false,
       uTex: gl.getUniformLocation(program, 'uTex'),
       uSrcLevel: gl.getUniformLocation(program, 'uSrcLevel'),
       uSrcSize: gl.getUniformLocation(program, 'uSrcSize'),
@@ -583,6 +585,23 @@ export class MipmapView {
       uKernel: gl.getUniformLocation(program, 'uKernel'),
     };
     return this.resampler;
+  }
+
+  private resolveRestoredFilters(gl: WebGL2RenderingContext, source: TextureSource): { min: number; mag: number } {
+    const style = source.style as {
+      scaleMode?: string;
+      minFilter?: string;
+      magFilter?: string;
+      mipmapFilter?: string;
+    } | undefined;
+    const nearestMag = (style?.magFilter ?? style?.scaleMode) === 'nearest';
+    const nearestMin = (style?.minFilter ?? style?.scaleMode) === 'nearest';
+    const nearestMip = style?.mipmapFilter === 'nearest';
+    const mag = nearestMag ? gl.NEAREST : gl.LINEAR;
+    const min = nearestMin
+      ? (nearestMip ? gl.NEAREST_MIPMAP_NEAREST : gl.NEAREST_MIPMAP_LINEAR)
+      : (nearestMip ? gl.LINEAR_MIPMAP_NEAREST : gl.LINEAR_MIPMAP_LINEAR);
+    return { min, mag };
   }
 
   private buildSharpMips(
@@ -596,24 +615,9 @@ export class MipmapView {
     const resampler = this.ensureResampler(gl);
     if (!resampler?.scratchTex) return false;
 
-    const prevActiveTex = gl.getParameter(gl.ACTIVE_TEXTURE) as number;
+    const restoredFilters = this.resolveRestoredFilters(gl, source);
     gl.activeTexture(gl.TEXTURE0);
-    const prevTex0 = gl.getParameter(gl.TEXTURE_BINDING_2D) as WebGLTexture | null;
     gl.bindTexture(info.target, info.texture);
-    const prevFbo = gl.getParameter(gl.FRAMEBUFFER_BINDING) as WebGLFramebuffer | null;
-    const prevReadFbo = gl.getParameter(gl.READ_FRAMEBUFFER_BINDING) as WebGLFramebuffer | null;
-    const prevProgram = gl.getParameter(gl.CURRENT_PROGRAM) as WebGLProgram | null;
-    const prevVao = gl.getParameter(gl.VERTEX_ARRAY_BINDING) as WebGLVertexArrayObject | null;
-    const prevSampler = gl.getParameter(gl.SAMPLER_BINDING) as WebGLSampler | null;
-    const prevViewport = gl.getParameter(gl.VIEWPORT) as Int32Array | number[] | null;
-    const prevColorMask = gl.getParameter(gl.COLOR_WRITEMASK) as boolean[] | null;
-    const prevScissor = gl.isEnabled(gl.SCISSOR_TEST);
-    const prevBlend = gl.isEnabled(gl.BLEND);
-    const prevDepth = gl.isEnabled(gl.DEPTH_TEST);
-    const prevStencil = gl.isEnabled(gl.STENCIL_TEST);
-    const prevCull = gl.isEnabled(gl.CULL_FACE);
-    const prevMinFilter = gl.getTexParameter(info.target, gl.TEXTURE_MIN_FILTER) as number;
-    const prevMagFilter = gl.getTexParameter(info.target, gl.TEXTURE_MAG_FILTER) as number;
 
     try {
       gl.bindFramebuffer(gl.FRAMEBUFFER, resampler.fbo);
@@ -634,21 +638,25 @@ export class MipmapView {
         if (validationKey !== null && gl.getError() !== gl.NO_ERROR) return false;
         resampler.scratchW = nextW;
         resampler.scratchH = nextH;
+        resampler.fboVerified = false;
       }
 
       gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, resampler.scratchTex, 0);
-      if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) return false;
+      if (!resampler.fboVerified) {
+        if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) return false;
+        resampler.fboVerified = true;
+      }
 
-      if (prevScissor) gl.disable(gl.SCISSOR_TEST);
-      if (prevBlend) gl.disable(gl.BLEND);
-      if (prevDepth) gl.disable(gl.DEPTH_TEST);
-      if (prevStencil) gl.disable(gl.STENCIL_TEST);
-      if (prevCull) gl.disable(gl.CULL_FACE);
+      gl.disable?.(gl.SCISSOR_TEST);
+      gl.disable?.(gl.BLEND);
+      gl.disable?.(gl.DEPTH_TEST);
+      gl.disable?.(gl.STENCIL_TEST);
+      gl.disable?.(gl.CULL_FACE);
       gl.colorMask(true, true, true, true);
 
       gl.useProgram(resampler.program);
       gl.bindVertexArray(resampler.vao);
-      if (prevSampler) gl.bindSampler(0, null);
+      gl.bindSampler?.(0, null);
       gl.uniform1i(resampler.uTex, 0);
       // texelFetch requires a mipmapped min filter for levels above the base level.
       gl.texParameteri(info.target, gl.TEXTURE_MIN_FILTER, gl.NEAREST_MIPMAP_NEAREST);
@@ -680,30 +688,17 @@ export class MipmapView {
     } finally {
       gl.bindFramebuffer(gl.FRAMEBUFFER, resampler.fbo);
       gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, null, 0);
-      gl.bindFramebuffer(gl.FRAMEBUFFER, prevFbo);
-      if (prevReadFbo !== prevFbo) gl.bindFramebuffer(gl.READ_FRAMEBUFFER, prevReadFbo);
-      gl.bindVertexArray(prevVao);
-      gl.useProgram(prevProgram);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      if (gl.READ_FRAMEBUFFER !== undefined) gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null);
+      gl.bindVertexArray(null);
+      gl.useProgram(null);
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(info.target, info.texture);
-      if (prevSampler) gl.bindSampler(0, prevSampler);
       gl.texParameteri(info.target, gl.TEXTURE_BASE_LEVEL, 0);
       gl.texParameteri(info.target, gl.TEXTURE_MAX_LEVEL, s.levels - 1);
-      if (prevMinFilter) gl.texParameteri(info.target, gl.TEXTURE_MIN_FILTER, prevMinFilter);
-      if (prevMagFilter) gl.texParameteri(info.target, gl.TEXTURE_MAG_FILTER, prevMagFilter);
-      gl.bindTexture(gl.TEXTURE_2D, prevTex0);
-      if (prevActiveTex !== gl.TEXTURE0) gl.activeTexture(prevActiveTex);
-      if (prevViewport && prevViewport.length >= 4) {
-        gl.viewport(prevViewport[0], prevViewport[1], prevViewport[2], prevViewport[3]);
-      }
-      if (prevColorMask && prevColorMask.length >= 4) {
-        gl.colorMask(prevColorMask[0], prevColorMask[1], prevColorMask[2], prevColorMask[3]);
-      }
-      if (prevScissor) gl.enable(gl.SCISSOR_TEST);
-      if (prevBlend) gl.enable(gl.BLEND);
-      if (prevDepth) gl.enable(gl.DEPTH_TEST);
-      if (prevStencil) gl.enable(gl.STENCIL_TEST);
-      if (prevCull) gl.enable(gl.CULL_FACE);
+      if (restoredFilters.min) gl.texParameteri(info.target, gl.TEXTURE_MIN_FILTER, restoredFilters.min);
+      if (restoredFilters.mag) gl.texParameteri(info.target, gl.TEXTURE_MAG_FILTER, restoredFilters.mag);
+      gl.colorMask(true, true, true, true);
       this.resetRendererState(gl);
     }
   }
