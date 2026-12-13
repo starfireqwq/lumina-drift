@@ -4,13 +4,15 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # Superseded PR pushes are cancelled; every commit on main keeps its own result.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   verify:
@@ -48,6 +50,24 @@ jobs:
           echo "Running ${#client_tests[@]} client unit test files"
           test "${#client_tests[@]}" -gt 0
           ./apps/server/node_modules/.bin/tsx --test "${client_tests[@]}"
+
+      - name: Run client logic checks
+        shell: bash
+        run: |
+          set -euo pipefail
+          mapfile -t checks < <(find apps/client/scripts -maxdepth 1 -type f -name '*.checks.ts' | sort)
+          checks+=(apps/client/scripts/abr-export.check.ts apps/client/scripts/plugin-v3-security.check.ts)
+          echo "Running ${#checks[@]} client check scripts"
+          failed=()
+          for check in "${checks[@]}"; do
+            echo "::group::$check"
+            if ! ./apps/server/node_modules/.bin/tsx "$check"; then failed+=("$check"); fi
+            echo "::endgroup::"
+          done
+          if (( ${#failed[@]} )); then
+            printf '::error::Client check failed: %s\n' "${failed[@]}"
+            exit 1
+          fi
 
       - name: Check four-locale i18n coverage
         run: ./apps/server/node_modules/.bin/tsx apps/client/scripts/i18n-coverage.check.ts

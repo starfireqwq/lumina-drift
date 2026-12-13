@@ -4,6 +4,20 @@ import { TimeCapsuleEngine } from '../../client/src/engine/TimeCapsuleEngine';
 import { ApiService } from '../../client/src/services/api';
 import { buildApp } from '../src/app';
 
+// ApiService reads window/localStorage; give it a minimal browser-like shell under Node.
+const memoryStorage = new Map<string, string>();
+Object.defineProperties(globalThis, {
+  localStorage: { configurable: true, value: {
+    getItem: (key: string) => memoryStorage.get(key) ?? null,
+    setItem: (key: string, value: string) => { memoryStorage.set(key, String(value)); },
+    removeItem: (key: string) => { memoryStorage.delete(key); },
+  } },
+  window: { configurable: true, value: {
+    location: { origin: 'http://localhost', protocol: 'http:' },
+    dispatchEvent: () => true, addEventListener: () => {}, removeEventListener: () => {},
+  } },
+});
+
 async function main() {
   const app = await buildApp();
   const originalFetch = globalThis.fetch;
