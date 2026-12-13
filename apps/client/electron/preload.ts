@@ -90,6 +90,22 @@ contextBridge.exposeInMainWorld('atelierDesktop', {
     format?: ProjectSaveFormat;
     data: Uint8Array;
   }) => ipcRenderer.invoke('lumina:save-file', payload),
+  saveLuminaNative: (payload: {
+    defaultName: string;
+    existingFilePath?: string;
+    onlyExisting?: boolean;
+    mimetype: string;
+    previewPngBytes?: Uint8Array;
+    hierarchyJson: string;
+    vectorsJson: string;
+    animationJson: string;
+    projectJson: string;
+    changedLayers: Array<{ layerId: string; tiles: Array<{ col: number; row: number; width: number; height: number; compression: 'raw' | 'lz4' | 'ltile'; data: Uint8Array }> }>;
+    reuseLayerIds?: string[];
+    expectedSourceFingerprint?: string;
+    extraEntries?: Array<{ name: string; data: Uint8Array | string; compression: 'STORE' | 'DEFLATE' }>;
+  }) => ipcRenderer.invoke('lumina:save-file-native', payload),
+  readParsedLuminaFile: (filePath: string) => ipcRenderer.invoke('lumina:read-parsed-file', filePath),
   getStorageDirectory: () => ipcRenderer.invoke('lumina:storage-directory') as Promise<string>,
   clipboard: {
     /** Transparent PNG bytes onto the system clipboard (nativeImage keeps the alpha for other apps) */

@@ -1,5 +1,6 @@
 import * as lz4 from 'lz4js';
-import { TileCompression } from '../types/tiles';
+import { TileCompression, type TileData } from '../types/tiles';
+import { decodeLTileSync } from './ltile-codec';
 
 /**
  * Compresses raw RGBA pixel byte buffer using LZ4 or passes through raw
@@ -31,6 +32,16 @@ export function decompressTileBuffer(
   /** Reused output buffer (at least expectedLength bytes): no allocation at all */
   out?: Uint8Array
 ): Uint8Array {
+  if (format === 'ltile') {
+    try {
+      if (!expectedLength) return data;
+      return decodeLTileSync(data, expectedLength, out);
+    } catch (err) {
+      console.error('[TileCompress] ltile decompression failed:', err);
+      return expectedLength ? new Uint8Array(expectedLength) : data;
+    }
+  }
+
   if (format === 'lz4') {
     try {
       // lz4.decompress() without a size allocates the frame's upper bound first: 8 MB for every 256 KB tile
@@ -48,4 +59,15 @@ export function decompressTileBuffer(
   }
 
   return data;
+}
+
+/** Converts an `ltile`-encoded tile back to standard `lz4` for remote server / P2P wire compatibility. */
+export function ensureNetworkTile(tile: TileData): TileData {
+  if (tile.compression !== 'ltile') return tile;
+  const bytes = tile.data instanceof Uint8Array ? tile.data : new Uint8Array(0);
+  const expected = tile.width * tile.height * 4;
+  if (expected <= 0 || bytes.byteLength === 0) return tile;
+  const raw = decodeLTileSync(bytes, expected);
+  const { compression, data } = compressTileBuffer(raw, 'lz4');
+  return { ...tile, compression, data, byteLength: data.byteLength };
 }

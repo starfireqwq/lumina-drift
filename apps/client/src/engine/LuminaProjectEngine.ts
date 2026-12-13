@@ -18,6 +18,7 @@ import { getProjectHistoryInFile, getProjectHistoryResolution } from '../service
 import { compressTiles } from './commitWorkers';
 import { compositeLayers, type LayerCanvasItem } from './layerComposite';
 import { projectIoWorkerClient } from './projectIoWorkerClient';
+import { decodeLayerTilesBinary } from './luminaTilePack';
 import { loadSafeZipArchive, ZipSafetyError } from './zipSafeGuard';
 import { ORA_MIMETYPE } from './oraCodec';
 import type { CroppedLayerPixels } from './LayerManager';
@@ -59,7 +60,7 @@ export interface LuminaProjectMeta {
   schemaVersion: number;
   appVersion: string;
   format: 'lumina-drift-project';
-  pixelEncoding?: 'png' | 'ltiles-v1';
+  pixelEncoding?: 'png' | 'ltiles-v1' | 'ltiles-v2';
   createdAt: number;
   updatedAt: number;
   canvas: {
@@ -193,7 +194,9 @@ export function migrateLuminaProject(raw: any): LuminaProjectMeta {
     schemaVersion: typeof raw.schemaVersion === 'number' ? raw.schemaVersion : LUMINA_SCHEMA_VERSION,
     appVersion: typeof raw.appVersion === 'string' ? raw.appVersion : LUMINA_APP_VERSION,
     format: 'lumina-drift-project',
-    ...(raw.pixelEncoding === 'png' || raw.pixelEncoding === 'ltiles-v1' ? { pixelEncoding: raw.pixelEncoding } : {}),
+    ...(raw.pixelEncoding === 'png' || raw.pixelEncoding === 'ltiles-v1' || raw.pixelEncoding === 'ltiles-v2'
+      ? { pixelEncoding: raw.pixelEncoding }
+      : {}),
     createdAt: typeof raw.createdAt === 'number' ? raw.createdAt : now,
     updatedAt: typeof raw.updatedAt === 'number' ? raw.updatedAt : now,
     canvas: {
@@ -235,8 +238,42 @@ type OnProjectProgress = (progress: LuminaProjectProgress) => void;
 
 interface TilePackAccess {
   readLayerTiles: (layerId: string) => Promise<TileData[]>;
+  getLayerVersions?: () => Record<string, number>;
   readVectorStrokes?: (layerId: string) => VectorStroke[] | undefined;
   renderPreviewDataUrl?: (maxSide: number) => Promise<string | null>;
+}
+
+export interface NativeParsedLuminaInput {
+  projectJson: string;
+  hierarchyJson: string;
+  vectorsJson: string | null;
+  animationJson: string | null;
+  previewPngBytes: Uint8Array | null;
+  layerTileBlobs: Record<string, Uint8Array>;
+  layerPngBlobs: Record<string, Uint8Array>;
+  historyIndexJson: string | null;
+  historyChunks: Record<string, Uint8Array>;
+  fingerprint: string;
+  byteLength: number;
+}
+
+interface SavedLuminaSnapshotRef {
+  filePath: string;
+  fingerprint: string;
+  width: number;
+  height: number;
+  layerVersions: Record<string, number>;
+  nonEmptyLayerIds: Set<string>;
+}
+
+const savedLuminaSnapshots = new Map<string, SavedLuminaSnapshotRef>();
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let bin = '';
+  for (let i = 0; i < bytes.byteLength; i += 0x8000) {
+    bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  }
+  return btoa(bin);
 }
 
 export interface ProjectFastAccess extends TilePackAccess {
@@ -369,7 +406,7 @@ export class LuminaProjectEngine {
       schemaVersion: LUMINA_SCHEMA_VERSION,
       appVersion: LUMINA_APP_VERSION,
       format: 'lumina-drift-project',
-      ...(fastAccess ? { pixelEncoding: 'ltiles-v1' as const } : {}),
+      ...(fastAccess ? { pixelEncoding: 'ltiles-v2' as const } : {}),
       createdAt: canvas.createdAt || now,
       updatedAt: now,
       canvas: {
@@ -533,6 +570,77 @@ export class LuminaProjectEngine {
   }
 
   /**
+   * Unpacks a `.lumina` archive that was already parsed natively in Electron's main process
+   * (zero JSZip overhead, zero main-thread SHA-256, zero per-layer worker round-trips).
+   */
+  public static unpackParsedLumina(
+    parsed: NativeParsedLuminaInput,
+    filePath?: string,
+  ): UnpackedLuminaProject {
+    const rawMeta = JSON.parse(parsed.projectJson);
+    const meta = migrateLuminaProject(rawMeta);
+    const layers = normalizeLuminaLayers(JSON.parse(parsed.hierarchyJson));
+
+    let vectorStrokes: Record<string, VectorStroke[]> = {};
+    if (parsed.vectorsJson) {
+      try {
+        vectorStrokes = JSON.parse(parsed.vectorsJson) || {};
+      } catch {
+        vectorStrokes = {};
+      }
+    }
+
+    const layerPngDataUrls: Record<string, string> = {};
+    const layerTileProviders: NonNullable<UnpackedLuminaProject['layerTileProviders']> = Object.create(null);
+    for (const layer of layers) {
+      if (layer.layerType === 'adjustment') continue;
+      const tileBlob = parsed.layerTileBlobs[layer.id];
+      if (tileBlob && tileBlob.byteLength > 0) {
+        layerTileProviders[layer.id] = async () => decodeLayerTilesBinary(tileBlob);
+        continue;
+      }
+      const pngBlob = parsed.layerPngBlobs[layer.id];
+      if (pngBlob && pngBlob.byteLength > 0) {
+        layerPngDataUrls[layer.id] = `data:image/png;base64,${bytesToBase64(pngBlob)}`;
+      }
+    }
+
+    const previewDataUrl = parsed.previewPngBytes && parsed.previewPngBytes.byteLength > 0
+      ? `data:image/png;base64,${bytesToBase64(parsed.previewPngBytes)}`
+      : null;
+
+    let storyboard: StoryboardDocument | undefined;
+    if (parsed.animationJson) {
+      try {
+        const parsedAnim = JSON.parse(parsed.animationJson);
+        const normalized = normalizeStoryboardDocument(parsedAnim?.storyboard);
+        if (normalized) storyboard = normalized;
+      } catch {
+        storyboard = undefined;
+      }
+    }
+
+    const historyProvider: UnpackedLuminaProject['historyProvider'] = parsed.historyIndexJson
+      ? async () => decodeLuminaHistory(
+          async () => parsed.historyIndexJson,
+          async (name) => parsed.historyChunks[name] ?? null,
+        )
+      : undefined;
+
+    return {
+      meta,
+      layers,
+      layerPngDataUrls,
+      ...(Object.keys(layerTileProviders).length ? { layerTileProviders } : {}),
+      vectorStrokes,
+      previewDataUrl,
+      ...(storyboard ? { storyboard } : {}),
+      ...(historyProvider ? { historyProvider } : {}),
+      filePath,
+    };
+  }
+
+  /**
    * Unpacks and validates a `.lumina` ZIP archive from disk or drag-and-drop.
    */
   public static async unpackProject(
@@ -656,6 +764,51 @@ export class LuminaProjectEngine {
     const src = meta.canvas;
     const offline = OfflineSessionStore.isOfflineMode();
     const serverUrl = ApiService.getServerUrl();
+
+    // Fast single-pass offline restore: eliminates 70+ sequential createLayer / 220+ writeLayerTiles / 62 setTimeout(0) yields
+    if (offline && !shareEditableLayers && !groupId && layers.length > 0) {
+      const byId = new Map(layers.map((l) => [l.id, l]));
+      const pixelIds = new Set([...Object.keys(layerPngDataUrls), ...Object.keys(layerTileProviders ?? {})]);
+      const pixelEntries = [...pixelIds].filter((id) => {
+        const layer = byId.get(id);
+        return layer && layer.layerType !== 'adjustment';
+      });
+      const total = Math.max(1, pixelEntries.length + 1);
+      const tilesByOldLayerId = new Map<string, TileData[]>();
+      let done = 0;
+      for (const oldId of pixelEntries) {
+        const provider = layerTileProviders && Object.hasOwn(layerTileProviders, oldId)
+          ? layerTileProviders[oldId]
+          : undefined;
+        const tiles = provider
+          ? await provider()
+          : await pngDataUrlToTiles(layerPngDataUrls[oldId], src.width, src.height);
+        if (tiles.length) tilesByOldLayerId.set(oldId, tiles);
+        onProgress?.(++done, total);
+      }
+      const { canvas, idMap } = await OfflineSessionStore.bulkRestoreProject({
+        canvas: { title: src.title, width: src.width, height: src.height, dpi: src.dpi, bgColor: src.bgColor },
+        layers,
+        tilesByOldLayerId,
+        vectorsByOldLayerId: vectorStrokes,
+      });
+      onProgress?.(total, total);
+      if (unpacked.storyboard) {
+        await StoryboardStore.save(canvas.id, unpacked.storyboard).catch(() => undefined);
+      }
+      let historyCameWithFile = false;
+      const fileHadHistory = await restoreReplayHistory(canvas.id, unpacked.historyProvider, idMap).catch((error) => {
+        console.warn('[lumina] Could not restore the replay history:', error);
+        return false;
+      });
+      historyCameWithFile = fileHadHistory;
+      if (filePath && /\.(lumina|psd|ora)$/i.test(filePath)) {
+        OfflineSessionStore.setCanvasFilePath(canvas.id, filePath);
+        OfflineSessionStore.setCanvasFileHasHistory(canvas.id, historyCameWithFile);
+      }
+      return canvas;
+    }
+
     const { canvas, layers: defaults } = await ApiService.createCanvas({
       title: src.title,
       width: src.width,
@@ -923,6 +1076,233 @@ export class LuminaProjectEngine {
         });
         packed = { blob, uint8: new Uint8Array(await blob.arrayBuffer()), previewDataUrl };
       }
+    } else if (format === 'lumina' && desktop?.saveLuminaNative && fastAccess) {
+      const assertNotAborted = () => {
+        if (options?.signal?.aborted) {
+          throw typeof DOMException !== 'undefined'
+            ? new DOMException('Project packing aborted.', 'AbortError')
+            : Object.assign(new Error('Project packing aborted.'), { name: 'AbortError' });
+        }
+      };
+      assertNotAborted();
+      onProgress?.({ stage: 'prepare', done: 0, total: 1, percent: 0 });
+      const orderedLayers = [...layers].sort((a, b) => a.sortOrder - b.sortOrder);
+      const hierarchyJson = JSON.stringify(orderedLayers, null, 2);
+      const animFolders = orderedLayers
+        .filter((l) => l.layerType === 'group' && l.meta?.animation)
+        .map((l) => ({
+          folderId: l.id,
+          name: l.name,
+          animation: l.meta?.animation,
+          cels: orderedLayers
+            .filter((c) => c.parentId === l.id)
+            .map((c) => ({ id: c.id, name: c.name, cel: c.meta?.cel })),
+        }));
+      const resolvedStoryboard =
+        (await StoryboardStore.load(canvas.id)) ??
+        normalizeStoryboardDocument(
+          orderedLayers.find((l) => l.layerType === 'group' && l.meta?.animation?.storyboard)?.meta?.animation?.storyboard,
+        );
+      const animationJson = JSON.stringify(
+        {
+          tracks: animFolders,
+          ...(resolvedStoryboard ? { storyboard: resolvedStoryboard } : {}),
+        },
+        null,
+        2,
+      );
+      const now = Date.now();
+      const checksum = await computeSha256Hex(`${canvas.width}x${canvas.height}:${orderedLayers.length}:${hierarchyJson}`);
+      const meta: LuminaProjectMeta = {
+        schemaVersion: LUMINA_SCHEMA_VERSION,
+        appVersion: LUMINA_APP_VERSION,
+        format: 'lumina-drift-project',
+        pixelEncoding: 'ltiles-v2',
+        createdAt: canvas.createdAt || now,
+        updatedAt: now,
+        canvas: {
+          id: canvas.id,
+          title: canvas.title || '未命名畫布',
+          width: canvas.width,
+          height: canvas.height,
+          bgColor: canvas.bgColor || '#FFFFFF',
+          dpi: canvas.dpi || 300,
+        },
+        layerCount: orderedLayers.length,
+        checksum,
+      };
+      const projectJson = JSON.stringify(meta, null, 2);
+
+      onProgress?.({ stage: 'preview', done: 0, total: 1, percent: 0 });
+      let previewDataUrl = '';
+      let previewPngBytes: Uint8Array | undefined;
+      const previewUrl = await fastAccess.renderPreviewDataUrl?.(512);
+      const pngMatch = /^data:image\/png;base64,(.+)$/i.exec(previewUrl ?? '');
+      if (previewUrl && pngMatch) {
+        previewDataUrl = previewUrl;
+        previewPngBytes = Uint8Array.from(atob(pngMatch[1]), (ch) => ch.charCodeAt(0));
+      }
+      onProgress?.({ stage: 'preview', done: 1, total: 1, percent: 100 });
+      assertNotAborted();
+
+      const pixelLayers = layers.filter(({ layerType }) => layerType !== 'group' && layerType !== 'adjustment');
+      const currentVersions = fastAccess.getLayerVersions?.() ?? {};
+      const savedRef = savedLuminaSnapshots.get(canvas.id);
+      const currentFingerprint = OfflineSessionStore.getCanvasFileFingerprint(canvas.id);
+      const canIncremental = Boolean(
+        targetPath &&
+        !options?.saveAs &&
+        savedRef &&
+        savedRef.filePath === targetPath &&
+        savedRef.width === canvas.width &&
+        savedRef.height === canvas.height &&
+        currentFingerprint &&
+        savedRef.fingerprint === currentFingerprint &&
+        Object.keys(currentVersions).length > 0,
+      );
+
+      const vectorStrokes: Record<string, VectorStroke[]> = {};
+      const reuseLayerIds: string[] = [];
+      const changedLayers: Array<{ layerId: string; tiles: TileData[] }> = [];
+      const nextNonEmptyIds = new Set<string>();
+      const layersToRead: LayerModel[] = [];
+
+      for (const layer of pixelLayers) {
+        if (layer.layerType === 'vector') {
+          const strokes = fastAccess.readVectorStrokes?.(layer.id);
+          if (strokes?.length) vectorStrokes[layer.id] = strokes;
+        }
+        if (
+          canIncremental &&
+          savedRef &&
+          currentVersions[layer.id] !== undefined &&
+          currentVersions[layer.id] === savedRef.layerVersions[layer.id]
+        ) {
+          if (savedRef.nonEmptyLayerIds.has(layer.id)) {
+            reuseLayerIds.push(layer.id);
+            nextNonEmptyIds.add(layer.id);
+          }
+          continue;
+        }
+        layersToRead.push(layer);
+      }
+
+      const readTotal = Math.max(1, layersToRead.length);
+      onProgress?.({ stage: 'layers', done: 0, total: readTotal, percent: 0 });
+      for (const [idx, layer] of layersToRead.entries()) {
+        assertNotAborted();
+        const tiles = await fastAccess.readLayerTiles(layer.id);
+        if (tiles.length) {
+          changedLayers.push({ layerId: layer.id, tiles });
+          nextNonEmptyIds.add(layer.id);
+        }
+        onProgress?.({ stage: 'layers', done: idx + 1, total: readTotal, percent: Math.round((100 * (idx + 1)) / readTotal) });
+      }
+      assertNotAborted();
+
+      const vectorsJson = JSON.stringify(vectorStrokes, null, 2);
+      let history: LuminaHistoryReport | undefined;
+      let extraEntries: LuminaHistoryEntry[] = [];
+      if (includeHistory && OfflineSessionStore.isOfflineCanvas(canvas.id)) {
+        const ops = await OfflineSessionStore.getHistoryOpsForExport(canvas.id);
+        assertNotAborted();
+        if (ops.length) {
+          const resolution = getProjectHistoryResolution();
+          const scale = historyScaleFor(canvas.width, canvas.height, resolution);
+          const needsWebpDecode = scale < 1 && ops.some((op) =>
+            Array.isArray(op?.payload?.tiles) && op.payload.tiles.some((t: any) =>
+              t?.compression === 'webp' && ((t.scale && t.scale > 0 ? t.scale : 1) > scale)));
+          const readyForScale = needsWebpDecode ? await historyTilesFromWebp(ops) : ops;
+          assertNotAborted();
+          const scaled = await scaleHistoryOps(readyForScale, scale, canvas.width, canvas.height);
+          assertNotAborted();
+          const compact = await historyTilesToWebp(scaled);
+          assertNotAborted();
+          let layerBytes = vectorsJson.length + (previewPngBytes?.byteLength ?? 0);
+          for (const { tiles } of changedLayers) for (const t of tiles) layerBytes += (typeof t.data === 'string' ? t.data.length : t.data?.byteLength ?? 0) + 32;
+          const budget = HISTORY_MAX_BYTES - HISTORY_FILE_OVERHEAD_BYTES - layerBytes - hierarchyJson.length - animationJson.length - projectJson.length;
+          const encoded = budget > 0 ? encodeLuminaHistory(compact, budget) : null;
+          history = encoded
+            ? { written: true, thinned: encoded.thinned, opCount: encoded.opCount, tileBytes: encoded.tileBytes, resolution }
+            : { written: false, thinned: false, opCount: 0, tileBytes: 0, resolution };
+          extraEntries = encoded?.entries ?? [];
+        }
+      }
+
+      const toNativeTiles = (items: Array<{ layerId: string; tiles: TileData[] }>) =>
+        items.map(({ layerId, tiles }) => ({
+          layerId,
+          tiles: tiles
+            .filter((t) => t && t.width > 0 && t.height > 0 && t.data instanceof Uint8Array && (t.compression === 'raw' || t.compression === 'lz4' || t.compression === 'ltile'))
+            .map((t) => ({
+              col: t.col,
+              row: t.row,
+              width: t.width,
+              height: t.height,
+              compression: t.compression as 'raw' | 'lz4' | 'ltile',
+              data: t.data as Uint8Array,
+            })),
+        }));
+
+      onProgress?.({ stage: 'write', done: 0, total: 1, percent: 0 });
+      let res = await desktop.saveLuminaNative({
+        defaultName: filename,
+        existingFilePath: targetPath,
+        onlyExisting: options?.onlyExisting,
+        mimetype: LUMINA_MIMETYPE,
+        previewPngBytes,
+        hierarchyJson,
+        vectorsJson,
+        animationJson,
+        projectJson,
+        changedLayers: toNativeTiles(changedLayers),
+        reuseLayerIds: reuseLayerIds.length ? reuseLayerIds : undefined,
+        expectedSourceFingerprint: canIncremental && savedRef ? savedRef.fingerprint : undefined,
+        extraEntries: extraEntries.length ? extraEntries : undefined,
+      });
+
+      if (res?.needsFullSave) {
+        // Source file changed or was legacy v1: read the remaining layers and write a full v2 archive
+        const fullLayers = [...changedLayers];
+        for (const [idx, layerId] of reuseLayerIds.entries()) {
+          assertNotAborted();
+          const tiles = await fastAccess.readLayerTiles(layerId);
+          if (tiles.length) fullLayers.push({ layerId, tiles });
+          onProgress?.({ stage: 'layers', done: idx + 1, total: Math.max(1, reuseLayerIds.length), percent: Math.round((100 * (idx + 1)) / Math.max(1, reuseLayerIds.length)) });
+        }
+        onProgress?.({ stage: 'write', done: 0, total: 1, percent: 0 });
+        res = await desktop.saveLuminaNative({
+          defaultName: filename,
+          existingFilePath: targetPath,
+          onlyExisting: options?.onlyExisting,
+          mimetype: LUMINA_MIMETYPE,
+          previewPngBytes,
+          hierarchyJson,
+          vectorsJson,
+          animationJson,
+          projectJson,
+          changedLayers: toNativeTiles(fullLayers),
+          extraEntries: extraEntries.length ? extraEntries : undefined,
+        });
+      }
+
+      if (!res?.saved) return { saved: false };
+      if (res.filePath) {
+        OfflineSessionStore.setCanvasFilePath(canvas.id, res.filePath);
+        if (res.fingerprint) {
+          OfflineSessionStore.setCanvasFileFingerprint(canvas.id, res.fingerprint);
+          savedLuminaSnapshots.set(canvas.id, {
+            filePath: res.filePath,
+            fingerprint: res.fingerprint,
+            width: canvas.width,
+            height: canvas.height,
+            layerVersions: fastAccess.getLayerVersions?.() ?? currentVersions,
+            nonEmptyLayerIds: nextNonEmptyIds,
+          });
+        }
+        OfflineSessionStore.setCanvasFileHasHistory(canvas.id, Boolean(history?.written));
+      }
+      return { saved: true, filename, filePath: res.filePath, previewDataUrl, format, history };
     } else {
       packed = await this.packProject(canvas, layers, getLayerCanvases, onProgress, fastAccess, options?.signal, undefined, {
         includeHistory,

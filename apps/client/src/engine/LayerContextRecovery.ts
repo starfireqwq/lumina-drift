@@ -1,5 +1,5 @@
 import { Container, Filter, RenderTexture, Renderer, Sprite, Texture } from 'pixi.js';
-import type { TileData } from '@atelier/shared';
+import type { StoredTileCompression, TileData } from '@atelier/shared';
 
 export interface LayerContextRecoverySnapshot {
   tilesByLayer: Map<string, TileData[]>;
@@ -8,7 +8,7 @@ export interface LayerContextRecoverySnapshot {
 
 export interface RecoverableCpuTile {
   data: Uint8Array;
-  compression: 'lz4' | 'raw';
+  compression: StoredTileCompression;
   w: number;
   h: number;
 }

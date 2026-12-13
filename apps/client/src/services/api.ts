@@ -11,6 +11,7 @@ import {
   CreateCanvasDto,
   CreateLayerDto,
   decodePacket,
+  ensureNetworkTile,
   FolderAccessRequest,
   JoinCanvasDto,
   LayerModel,
@@ -593,7 +594,7 @@ export class ApiService {
       for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
       return btoa(s);
     };
-    const body = { actionDesc, tiles: tiles.map((t) => ({ col: t.col, row: t.row, width: t.width, height: t.height, compression: t.compression, data: b64(t.data as Uint8Array) })) };
+    const body = { actionDesc, tiles: tiles.map((raw) => { const t = ensureNetworkTile(raw); return { col: t.col, row: t.row, width: t.width, height: t.height, compression: t.compression, data: b64(t.data as Uint8Array) }; }) };
     const res = await this.request<{ seq: number }>(`/canvases/${canvasId}/layers/${layerId}/tiles`, {
       method: 'POST',
       body: JSON.stringify(body),

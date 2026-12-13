@@ -2134,7 +2134,12 @@ const AppContent: React.FC = () => {
   }, []);
 
   const handleLoadLuminaData = useCallback(
-    async (data: Blob | ArrayBuffer | Uint8Array, filePath?: string, locally = false) => {
+    async (
+      data: Blob | ArrayBuffer | Uint8Array | null,
+      filePath?: string,
+      locally = false,
+      parsedLumina?: import('./engine/LuminaProjectEngine').NativeParsedLuminaInput,
+    ) => {
       if (importingLumina.current || canvasBusyLock.hasReason('project-open')) return;
       importingLumina.current = true;
       const file = data instanceof File ? data : undefined;
@@ -2149,13 +2154,20 @@ const AppContent: React.FC = () => {
       try {
         const offline = OfflineSessionStore.isOfflineMode();
         const collaborative = !OfflineSessionStore.canUseOfflineMode() || (!locally && !showGateway && !offline);
-        if (file && !filePath) {
-          const { atelierDesktop } = window as Window & {
-            atelierDesktop?: { getPathForFile?: (file: File) => string | Promise<string> };
+        const { atelierDesktop } = window as Window & {
+          atelierDesktop?: {
+            getPathForFile?: (file: File) => string | Promise<string>;
+            readParsedLuminaFile?: (path: string) => Promise<import('./engine/LuminaProjectEngine').NativeParsedLuminaInput | null>;
           };
+        };
+        if (file && !filePath) {
           filePath = await atelierDesktop?.getPathForFile?.(file) || (file as File & { path?: string }).path;
         }
-        let incomingFingerprint: string | null = null;
+        // Fast native `.lumina` parse on Electron drag-and-drop (avoids renderer JSZip + WebCrypto SHA-256)
+        if (!parsedLumina && filePath && /\.lumina$/i.test(filePath) && atelierDesktop?.readParsedLuminaFile) {
+          parsedLumina = (await atelierDesktop.readParsedLuminaFile(filePath).catch(() => null)) ?? undefined;
+        }
+        let incomingFingerprint: string | null = parsedLumina?.fingerprint ?? null;
         let changedElsewhereNotice: string | null = null;
         let putAwayCanvasId: string | null = null;
         if (!collaborative && filePath) {
@@ -2165,7 +2177,9 @@ const AppContent: React.FC = () => {
           const existing = findOpenCanvasByFilePath(openCandidates, filePath, (id) =>
             openedProjectPathByCanvasIdRef.current.get(id) ?? OfflineSessionStore.getCanvasFilePath(id),
           );
-          incomingFingerprint = await projectFileFingerprint(data);
+          if (!incomingFingerprint && data) {
+            incomingFingerprint = await projectFileFingerprint(data);
+          }
           if (existing && projectFileChangedElsewhere(OfflineSessionStore.getCanvasFileFingerprint(existing.id), incomingFingerprint)) {
             // The file was saved somewhere else since this tab last opened or saved it (another device, a
             // cloud sync folder): read it again. The older tab lets go of the path so its saves can't
@@ -2198,10 +2212,21 @@ const AppContent: React.FC = () => {
         const displayName = (fileName?.split(/[/\\]/).pop() || '專案檔').trim();
         openBusy.update({ messageKey: 'projectParse', progress: 15, detail: displayName });
         showProjectToast(`⏳ 正在解析「${displayName}」…`);
-        const { unpackSupportedProject } = await import('./engine/ExternalProjectImporter');
-        const browserOraName = !(window as any).atelierMobile && detectProjectSaveFormat(fileName) === 'ora' ? fileName : undefined;
-        const sourcePath = filePath || browserOraName;
-        const { format, project: unpacked } = await unpackSupportedProject(data, fileName, sourcePath);
+        const { LuminaProjectEngine } = await import('./engine/LuminaProjectEngine');
+        let format: 'psd' | 'kra' | 'ora' | 'clip' | 'svg' | 'procreate' | 'lumina' | 'xdts-zip';
+        let unpacked: import('./engine/LuminaProjectEngine').UnpackedLuminaProject;
+        if (parsedLumina) {
+          format = 'lumina';
+          unpacked = LuminaProjectEngine.unpackParsedLumina(parsedLumina, filePath);
+        } else {
+          if (!data) throw new Error('無法讀取專案檔內容');
+          const { unpackSupportedProject } = await import('./engine/ExternalProjectImporter');
+          const browserOraName = !(window as any).atelierMobile && detectProjectSaveFormat(fileName) === 'ora' ? fileName : undefined;
+          const sourcePath = filePath || browserOraName;
+          const res = await unpackSupportedProject(data, fileName, sourcePath);
+          format = res.format;
+          unpacked = res.project;
+        }
         openBusy.update({ messageKey: 'projectRestore', progress: 25, detail: unpacked.meta.canvas.title });
         if (!collaborative && !OfflineSessionStore.isOfflineMode()) {
           clearActiveCanvas();
@@ -2220,7 +2245,6 @@ const AppContent: React.FC = () => {
           lumina: '流光專案',
           'xdts-zip': `XDTS ${t.animation.exportInteropBundle}`,
         }[format];
-        const { LuminaProjectEngine } = await import('./engine/LuminaProjectEngine');
         const restored = await LuminaProjectEngine.restoreToCanvas(
           unpacked,
           (done, total) => {
@@ -2243,7 +2267,8 @@ const AppContent: React.FC = () => {
         );
         if (filePath) openedProjectPathByCanvasIdRef.current.set(restored.id, filePath);
         if (!collaborative && filePath) {
-          OfflineSessionStore.setCanvasFileFingerprint(restored.id, incomingFingerprint ?? await projectFileFingerprint(data));
+          const fp = incomingFingerprint ?? (data ? await projectFileFingerprint(data) : null);
+          OfflineSessionStore.setCanvasFileFingerprint(restored.id, fp);
         }
         uncloseOfflineCanvas(restored.id);
         uncloseOnlineCanvas(restored.id);
@@ -2325,8 +2350,8 @@ const AppContent: React.FC = () => {
     const desktop = typeof window !== 'undefined' ? (window as any).atelierDesktop : undefined;
     if (desktop?.openLuminaFile) {
       const res = await desktop.openLuminaFile();
-      if (res?.opened && res.data) {
-        await handleLoadLuminaData(res.data, res.filePath);
+      if (res?.opened && (res.parsedLumina || res.data)) {
+        await handleLoadLuminaData(res.data ?? null, res.filePath, false, res.parsedLumina);
       }
       return;
     }
@@ -2398,15 +2423,15 @@ const AppContent: React.FC = () => {
     let unsubElectronOpen: (() => void) | undefined;
     if (desktop?.consumePendingLumina) {
       desktop.consumePendingLumina().then((pending: any) => {
-        if (pending?.data) {
-          void loadLuminaRef.current(pending.data, pending.filePath, true);
+        if (pending?.parsedLumina || pending?.data) {
+          void loadLuminaRef.current(pending.data ?? null, pending.filePath, true, pending.parsedLumina);
         }
       }).catch(() => {});
     }
     if (desktop?.onOpenLumina) {
       unsubElectronOpen = desktop.onOpenLumina((payload: any) => {
-        if (payload?.data) {
-          void loadLuminaRef.current(payload.data, payload.filePath, true);
+        if (payload?.parsedLumina || payload?.data) {
+          void loadLuminaRef.current(payload.data ?? null, payload.filePath, true, payload.parsedLumina);
         }
       });
     }

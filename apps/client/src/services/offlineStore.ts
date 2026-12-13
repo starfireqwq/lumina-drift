@@ -16,6 +16,7 @@ import {
   VectorAnchor,
   VectorStroke,
   compressTileBuffer,
+  computeTidiedAscendingNonMaskIds,
   decompressTileBuffer,
   getTileBounds,
   isPixelOrVectorOp,
@@ -27,6 +28,7 @@ import {
 import { compositeLayers, type LayerCanvasItem } from '../engine/layerComposite';
 import { currentTranslations } from '../locales';
 import { isLoopbackServer } from '../utils/serverLinks';
+import { canvasBusyLock } from './canvasBusyLock';
 
 export const LOCAL_ARTIST_ID = 'local-artist';
 export const LOCAL_OFFLINE_CANVAS_PREFIX = 'local_';
@@ -189,8 +191,8 @@ function decodeRawTile(tile: TileData): Uint8Array | null {
   if (bytes.length === 0 || expectedLen <= 0) return null;
   try {
     const raw =
-      tile.compression === 'lz4'
-        ? decompressTileBuffer(bytes, 'lz4', expectedLen)
+      tile.compression === 'lz4' || tile.compression === 'ltile'
+        ? decompressTileBuffer(bytes, tile.compression, expectedLen)
         : bytes.subarray(0, expectedLen);
     return raw.length >= expectedLen ? raw : null;
   } catch {
@@ -733,6 +735,12 @@ class OfflineSessionStoreImpl {
     }
     if (this.saveTimers.has(canvasId)) return;
     const timer = window.setTimeout(() => {
+      this.saveTimers.delete(canvasId);
+      // Never stall an active project open / canvas hydrate / save with a massive IndexedDB write
+      if (canvasBusyLock.isLocked() && this.dirtyFullRewrite.has(canvasId)) {
+        this.schedulePersist(canvasId, 1500);
+        return;
+      }
       void this.persistRecordNow(canvasId).catch((error) => console.error('Offline canvas autosave failed:', error));
     }, delayMs);
     this.saveTimers.set(canvasId, timer);
@@ -1165,6 +1173,151 @@ class OfflineSessionStoreImpl {
   }
 
   /**
+   * Single-pass in-memory bulk restore for `.lumina` / external project imports on offline canvases.
+   * Replaces hundreds of sequential createLayer / writeLayerTiles / updateLayer / tidyLayerModels calls
+   * with one synchronous batch and schedules a single deferred IndexedDB persistence write.
+   */
+  public async bulkRestoreProject(params: {
+    canvas: { title: string; width: number; height: number; dpi?: number; bgColor?: string; unit?: CanvasModel['unit'] };
+    layers: LayerModel[];
+    tilesByOldLayerId: Map<string, TileData[]>;
+    vectorsByOldLayerId?: Record<string, VectorStroke[]>;
+  }): Promise<{ canvas: CanvasModel; layers: LayerModel[]; idMap: Map<string, string> }> {
+    await this.ensureInitialized();
+    const now = Date.now();
+    const canvasId = `local_${now}_${Math.random().toString(36).slice(2, 8)}`;
+    const canvas: CanvasModel = {
+      id: canvasId,
+      ownerId: LOCAL_ARTIST_ID,
+      title: params.canvas.title?.trim() || '未命名畫布',
+      width: params.canvas.width || 2048,
+      height: params.canvas.height || 2048,
+      dpi: clampDpi(params.canvas.dpi ?? 300),
+      unit: params.canvas.unit || 'px',
+      bgColor: params.canvas.bgColor || '#FFFFFF',
+      accessMode: 'invite',
+      inviteCode: null,
+      roomPassHash: null,
+      hasPassword: false,
+      latestSeq: 1,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    const byId = new Map(params.layers.map((l) => [l.id, l]));
+    const depth = (l: LayerModel) => {
+      let d = 0;
+      for (let p = l.parentId; p && d < 32; p = byId.get(p)?.parentId ?? null) d++;
+      return d;
+    };
+    const ordered = [...params.layers].sort((a, b) => depth(a) - depth(b) || a.sortOrder - b.sortOrder);
+    const idMap = new Map<string, string>();
+    const createdLayers: LayerModel[] = [];
+
+    for (let i = 0; i < ordered.length; i++) {
+      const l = ordered[i];
+      const newId = `layer_${now + i}_${Math.random().toString(36).slice(2, 7)}`;
+      idMap.set(l.id, newId);
+      const layerType = l.layerType || 'raster';
+      const sanitized = sanitizeLayerMetaForType(layerType, l.meta ?? null);
+      createdLayers.push({
+        id: newId,
+        canvasId,
+        parentId: l.parentId ? idMap.get(l.parentId) ?? null : null,
+        ownerId: LOCAL_ARTIST_ID,
+        ownerDisplayName: '本機畫師',
+        name: l.name || '新圖層',
+        layerType,
+        blendMode: l.blendMode || 'normal',
+        opacity: l.opacity ?? 1,
+        isVisible: l.isVisible !== false,
+        isLocked: Boolean(l.isLocked),
+        alphaLocked: Boolean(l.alphaLocked),
+        clipToBelow: Boolean(l.clipToBelow),
+        sortOrder: l.sortOrder,
+        aclMode: 'owner_only',
+        isPublic: true,
+        screentoneEnabled: Boolean(l.screentoneEnabled),
+        screentoneLpi: l.screentoneLpi ?? 45,
+        screentoneAngle: l.screentoneAngle ?? 45,
+        screentoneDotScale: l.screentoneDotScale ?? 1,
+        meta: sanitized.ok ? (sanitized.meta ?? null) : null,
+        createdAt: now,
+        updatedAt: now,
+      });
+    }
+
+    // Remap cel.ref if any animation cel references another layer ID
+    for (const layer of createdLayers) {
+      if (layer.meta?.cel?.ref && idMap.has(layer.meta.cel.ref)) {
+        layer.meta = {
+          ...layer.meta,
+          cel: { ...layer.meta.cel, ref: idMap.get(layer.meta.cel.ref)! },
+        };
+      }
+    }
+
+    // Preserve exact tidied ascending non-mask order
+    const ascendingOldIds = computeTidiedAscendingNonMaskIds(params.layers);
+    const orderMap = new Map<string, number>();
+    ascendingOldIds.forEach((oldId, idx) => {
+      const newId = idMap.get(oldId);
+      if (newId) orderMap.set(newId, (idx + 1) * 10);
+    });
+    for (const l of createdLayers) {
+      const ord = orderMap.get(l.id);
+      if (ord !== undefined) l.sortOrder = ord;
+    }
+    for (const l of createdLayers) {
+      if (l.layerType === 'mask' && l.parentId) {
+        const pOrder = orderMap.get(l.parentId);
+        if (pOrder !== undefined) l.sortOrder = pOrder + 5;
+      }
+    }
+    const tidiedLayers = tidyLayerModels(createdLayers).layers;
+
+    const tilesByLayer: Record<string, Record<string, TileData>> = {};
+    let seq = 1;
+    for (const [oldId, tiles] of params.tilesByOldLayerId) {
+      const newId = idMap.get(oldId);
+      if (!newId || !tiles.length) continue;
+      const map: Record<string, TileData> = {};
+      for (const tile of tiles) {
+        if (!tile) continue;
+        map[`${tile.col}_${tile.row}`] = tile;
+      }
+      tilesByLayer[newId] = map;
+      seq++;
+    }
+
+    const vectorsByLayer: Record<string, VectorStroke[]> = {};
+    if (params.vectorsByOldLayerId) {
+      for (const [oldId, strokes] of Object.entries(params.vectorsByOldLayerId)) {
+        const newId = idMap.get(oldId);
+        if (!newId || !strokes?.length) continue;
+        vectorsByLayer[newId] = strokes.map((s) => ({ ...s, layerId: newId }));
+        seq++;
+      }
+    }
+
+    canvas.latestSeq = seq;
+    const record: OfflineCanvasRecord = {
+      canvas,
+      layers: tidiedLayers,
+      tilesByLayer,
+      vectorsByLayer,
+      seq,
+      updatedAt: now,
+    };
+
+    this.records.set(canvasId, record);
+    this.loadedTilesFromDb.add(canvasId);
+    this.dirtyFullRewrite.add(canvasId);
+    this.schedulePersist(canvasId, 4500);
+    return { canvas: { ...canvas }, layers: tidiedLayers.map((l) => ({ ...l })), idMap };
+  }
+
+  /**
    * 建立／同步 P2P 成員端本機畫布（保留與房主 1:1 一致的圖層 ID，並天然受本機 IndexedDB 防白畫保檔）
    */
   public async createP2PGuestCanvas(
@@ -1310,12 +1463,48 @@ class OfflineSessionStoreImpl {
   public async updateCanvas(canvasId: string, dto: UpdateCanvasDto): Promise<CanvasModel> {
     await this.ensureInitialized();
     const rec = this.ensureRecord(canvasId);
+    const prevBgColor = rec.canvas.bgColor;
     if (dto.title !== undefined) rec.canvas.title = dto.title;
     if (dto.bgColor !== undefined) rec.canvas.bgColor = dto.bgColor;
-    rec.canvas.updatedAt = Date.now();
-    rec.updatedAt = rec.canvas.updatedAt;
+    const now = Date.now();
+    if (!this.bulkImporting.has(canvasId) && dto.bgColor !== undefined && dto.bgColor !== prevBgColor) {
+      rec.seq += 1;
+      rec.canvas.latestSeq = rec.seq;
+      this.recordOfflineOp(canvasId, rec.seq, '__canvas__', 'CANVAS_BG', {
+        prevBgColor,
+        bgColor: dto.bgColor,
+      }, now);
+    }
+    rec.canvas.updatedAt = now;
+    rec.updatedAt = now;
     this.schedulePersist(canvasId);
     return { ...rec.canvas };
+  }
+
+  /** Records a paper texture switch into offline replay history (coalescing rapid slider drags). */
+  public recordPaperTextureChange(
+    canvasId: string,
+    prevPaper: Record<string, unknown>,
+    paper: Record<string, unknown>,
+  ): void {
+    if (!isLocalOfflineCanvasId(canvasId) || this.bulkImporting.has(canvasId)) return;
+    const rec = this.records.get(canvasId);
+    if (!rec) return;
+    const now = Date.now();
+    const pending = this.pendingOpsByCanvas.get(canvasId);
+    const last = pending && pending.length > 0 ? pending[pending.length - 1] : null;
+    if (last && last.opType === 'PAPER_TEXTURE' && now - last.createdAt < 1000) {
+      last.payload = { prevPaper: last.payload?.prevPaper ?? prevPaper, paper };
+      last.createdAt = now;
+      rec.updatedAt = now;
+      this.schedulePersist(canvasId);
+      return;
+    }
+    rec.seq += 1;
+    rec.canvas.latestSeq = rec.seq;
+    this.recordOfflineOp(canvasId, rec.seq, '__canvas__', 'PAPER_TEXTURE', { prevPaper, paper }, now);
+    rec.updatedAt = now;
+    this.schedulePersist(canvasId);
   }
 
   public async deleteCanvas(canvasId: string): Promise<void> {
@@ -1481,6 +1670,10 @@ class OfflineSessionStoreImpl {
     const sanitized = dto.meta === undefined ? undefined : sanitizeLayerMetaForType(target.layerType, dto.meta);
     if (sanitized && !sanitized.ok) throw new Error(sanitized.error);
     const rasterize = dto.layerType === 'raster' && target.layerType === 'text';
+    const prevIsVisible = target.isVisible;
+    const prevOpacity = target.opacity;
+    const prevBlendMode = target.blendMode;
+    const now = Date.now();
     Object.assign(target, {
       ...(dto.name !== undefined ? { name: dto.name } : {}),
       ...(dto.blendMode !== undefined ? { blendMode: dto.blendMode } : {}),
@@ -1498,12 +1691,24 @@ class OfflineSessionStoreImpl {
       ...(dto.screentoneAngle !== undefined ? { screentoneAngle: dto.screentoneAngle } : {}),
       ...(dto.screentoneDotScale !== undefined ? { screentoneDotScale: dto.screentoneDotScale } : {}),
       ...(rasterize ? { layerType: 'raster', meta: null } : sanitized ? { meta: sanitized.meta } : {}),
-      updatedAt: Date.now(),
+      updatedAt: now,
     });
     if (dto.parentId !== undefined || dto.sortOrder !== undefined) {
       rec.layers = tidyLayerModels(rec.layers).layers;
     }
-    rec.updatedAt = Date.now();
+    const visChanged = dto.isVisible !== undefined && dto.isVisible !== prevIsVisible;
+    const opacityChanged = dto.opacity !== undefined && dto.opacity !== prevOpacity;
+    const blendChanged = dto.blendMode !== undefined && dto.blendMode !== prevBlendMode;
+    if (!this.bulkImporting.has(canvasId) && target.layerType !== 'mask' && (visChanged || opacityChanged || blendChanged)) {
+      rec.seq += 1;
+      rec.canvas.latestSeq = rec.seq;
+      this.recordOfflineOp(canvasId, rec.seq, layerId, 'LAYER_META', {
+        ...(visChanged ? { prevIsVisible, isVisible: dto.isVisible } : {}),
+        ...(opacityChanged ? { prevOpacity, opacity: dto.opacity } : {}),
+        ...(blendChanged ? { prevBlendMode, blendMode: dto.blendMode } : {}),
+      }, now);
+    }
+    rec.updatedAt = now;
     this.schedulePersist(canvasId);
     const saved = rec.layers.find((l) => l.id === layerId) ?? target;
     return { ...saved };

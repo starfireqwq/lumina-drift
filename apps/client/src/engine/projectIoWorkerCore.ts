@@ -13,7 +13,7 @@ import {
   type KraTileBlock,
 } from './kraDecoder';
 import { encodeKraDocument, type KraAnimationRangeInput, type KraNodeInput } from './kraEncoder';
-import { decodeLayerTilesBinary, encodeLayerTilesBinary } from './luminaTilePack';
+import { decodeLayerTilesBinary, encodeLayerTilesBinary, encodeLayerTilesBinaryV2Async } from './luminaTilePack';
 import { decodeOraPngToTiles, encodeOraDocument, type OraDecodePngTileOptions, type OraDocumentInput, type OraSafetyErrorCode } from './oraCodecCore';
 import { psdPreviewDataUrl } from './psdTileComposite';
 import { extractPsdLayerTiles, extractPsdMaskTiles } from './psdTileDecoder';
@@ -355,7 +355,8 @@ export async function executeProjectIoTask(
         checkCancelled();
         const { layerId, tiles } = payload.layersTiles[i];
         if (tiles.length > 0) {
-          zip.file(`tiles/layer_${layerId}.ltiles`, encodeLayerTilesBinary(tiles), { compression: 'STORE' });
+          const packed = await encodeLayerTilesBinaryV2Async(tiles);
+          zip.file(`tiles/layer_${layerId}.ltiles`, packed, { compression: 'STORE' });
         }
         options?.onProgress?.({
           stage: 'layers',

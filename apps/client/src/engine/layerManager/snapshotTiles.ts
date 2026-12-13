@@ -1,10 +1,10 @@
-import { DEFAULT_TILE_SIZE as TS, type TileData } from '@atelier/shared';
+import { DEFAULT_TILE_SIZE as TS, type StoredTileCompression, type TileData } from '@atelier/shared';
 import type { CroppedLayerPixels } from '../LayerManager';
 import type { CpuTile } from './tilePixelCodec';
 
 export interface ExportTile extends TileData {
   data: Uint8Array;
-  compression: 'raw' | 'lz4';
+  compression: StoredTileCompression;
 }
 
 export function createExportTile(
@@ -25,7 +25,7 @@ export function createSnapshotCpuTile(
 ): CpuTile {
   return {
     data: normalizeTileBytes(t.data),
-    compression: t.compression === 'lz4' ? 'lz4' : 'raw',
+    compression: t.compression === 'ltile' ? 'ltile' : t.compression === 'lz4' ? 'lz4' : 'raw',
     w: t.width,
     h: t.height,
     lastAccessMs: now,

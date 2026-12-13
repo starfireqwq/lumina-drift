@@ -478,6 +478,7 @@ export interface CanvasProjectAccess {
   readLayers: () => Promise<LayerCanvasItem[]>;
   readExportLayers: () => LayerModel[];
   readLayerTiles: (layerId: string) => Promise<TileData[]>;
+  getLayerVersions?: () => Record<string, number>;
   readLayerCroppedPixels: (layerId: string) => Promise<CroppedLayerPixels | null>;
   readVectorStrokes: (layerId: string) => VectorStroke[] | undefined;
   renderPreviewDataUrl: (maxSide?: number) => Promise<string | null>;
@@ -2394,17 +2395,17 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         const constrainedProfile = detectConstrainedDevice().isConstrained;
         const decodeBatchSize = constrainedProfile ? 64 : 256;
         const decodeBatch = (batch: TileData[]) => {
-          const compressed = batch.filter((tile) => tile && tile.width > 0 && tile.height > 0 && tile.compression === 'lz4');
-          if (compressed.length < 4) return Promise.resolve<WeakMap<TileData, Uint8Array | number | null> | undefined>(undefined);
+          const compressed = batch.filter((tile) => tile && tile.width > 0 && tile.height > 0 && (tile.compression === 'lz4' || tile.compression === 'ltile'));
+          if (compressed.length < 4 && !compressed.some((tile) => tile.compression === 'ltile')) return Promise.resolve<WeakMap<TileData, Uint8Array | number | null> | undefined>(undefined);
           return decodeSnapshotTiles(compressed.map((tile) => ({
             data: normalizeTileBytes(tile.data),
-            compression: 'lz4' as const,
+            compression: tile.compression === 'ltile' ? 'ltile' as const : 'lz4' as const,
             w: tile.width,
             h: tile.height,
           }))).then((pixels) => new WeakMap(compressed.map((tile, idx) => [tile, pixels[idx]])));
         };
 
-        type ResidentBatch = { layerId: string; tiles: TileData[]; blank: boolean; lastOfLayer: boolean };
+        type ResidentBatch = { layerId: string; tiles: TileData[]; blank: boolean; lastOfLayer: boolean; allTiles: TileData[] };
         const residentBatches: ResidentBatch[] = [];
         let layersDone = 0;
 
@@ -2425,6 +2426,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                   tiles: slice,
                   blank,
                   lastOfLayer: off + decodeBatchSize >= layerSnap.tiles.length,
+                  allTiles: layerSnap.tiles,
                 });
               }
               continue;
@@ -2450,6 +2452,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
             const job = residentBatches[b];
             layerManager.ingestSnapshotTiles(job.layerId, job.tiles, predecoded, job.blank);
             if (job.lastOfLayer) {
+              // Seed exportTileCache so first Ctrl+S skips 200MB/layer GPU readPixels on unedited layers
+              layerManager.seedExportTileCache(job.layerId, job.allTiles);
               layersDone++;
               hydrateBusyRef.current?.update({
                 progress: 25 + Math.round((layersDone / totalSnapLayers) * 45),
@@ -2490,6 +2494,13 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         layerManager.setReplaying(false);
         isReplayingRef.current = false;
         for (const op of takeBroadcastOps()) applyRemoteOp(op);
+        // Hydrate all visible in-viewport cold tiles before unlocking drawing so tiles never pop in mid-stroke
+        await layerManager.hydrateViewportNow((done, total) => {
+          hydrateBusyRef.current?.update({
+            progress: 90 + Math.round((done / Math.max(1, total)) * 9),
+          });
+        });
+        if (!isCurrent()) return;
         presentCanvas();
       }
     }
@@ -5133,7 +5144,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         }
         const source = inkTiles.get(tileKey);
         const ink = source && source.width === b.width && source.height === b.height &&
-          (source.compression === 'raw' || source.compression === 'lz4') ? normalize(source) : undefined;
+          (source.compression === 'raw' || source.compression === 'lz4' || source.compression === 'ltile') ? normalize(source) : undefined;
         const ops = opsByTile.get(tileKey) ?? [];
         if (ink && tileToRgba(ink).length === incoming.length) {
           const before = baselineTile.compression === 'raw'
@@ -5164,10 +5175,10 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     const item = lm?.getLayerItem(layerId);
     if (!lm || !item) return;
     const decodeLargeBatch = (tiles: TileData[]) => {
-      const compressed = tiles.filter((tile) => tile.compression === 'lz4');
-      if (compressed.length < 16) return;
+      const compressed = tiles.filter((tile) => tile.compression === 'lz4' || tile.compression === 'ltile');
+      if (compressed.length < 16 && !compressed.some((tile) => tile.compression === 'ltile')) return;
       return decodeTiles(compressed.map((tile) => ({
-        data: normalizeTileBytes(tile.data), compression: 'lz4', w: tile.width, h: tile.height,
+        data: normalizeTileBytes(tile.data), compression: tile.compression === 'ltile' ? 'ltile' : 'lz4', w: tile.width, h: tile.height,
       }))).then((pixels) => new WeakMap(compressed.map((tile, i) => [tile, pixels[i]])));
     };
     if (OfflineSessionStore.isOfflineCanvas(canvas?.id)) {
@@ -6312,17 +6323,17 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
           const coalesced = remoteCoalescer.coalesceBatch(rawBatch);
           const batch = coalesced.ops;
           const tilesToDecode: TileData[] = [];
-          const decodeReqs: Array<{ data: Uint8Array; compression: 'lz4' | 'raw'; w: number; h: number }> = [];
+          const decodeReqs: Array<{ data: Uint8Array; compression: 'lz4' | 'raw' | 'ltile'; w: number; h: number }> = [];
           for (const op of batch) {
             if (op.canvasId !== canvas?.id || wasCheckpointReplayed(op)) continue;
             const payload = op.payload as { tiles?: TileData[] } | undefined;
             if ((op.opType === 'TILE_PATCH' || payload?.tiles) && Array.isArray(payload?.tiles)) {
               for (const t of payload.tiles) {
-                if (t && t.compression === 'lz4' && t.width > 0 && t.height > 0) {
+                if (t && (t.compression === 'lz4' || t.compression === 'ltile') && t.width > 0 && t.height > 0) {
                   tilesToDecode.push(t);
                   decodeReqs.push({
                     data: normalizeTileBytes(t.data),
-                    compression: 'lz4',
+                    compression: t.compression,
                     w: t.width,
                     h: t.height,
                   });

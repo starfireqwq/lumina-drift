@@ -332,8 +332,8 @@ function drawTileOntoContext(ctx: CanvasRenderingContext2D, tile: TileData): voi
   const expectedLen = w * h * 4;
   const bytes = normalizeTileBytes(tile.data);
   if (!bytes || bytes.length === 0) return;
-  const raw = tile.compression === 'lz4'
-    ? decompressTileBuffer(bytes, 'lz4', expectedLen)
+  const raw = tile.compression === 'lz4' || tile.compression === 'ltile'
+    ? decompressTileBuffer(bytes, tile.compression, expectedLen)
     : bytes;
   if (!raw || raw.length < expectedLen) return;
   const clamped = new Uint8ClampedArray(expectedLen);

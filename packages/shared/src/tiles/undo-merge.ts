@@ -36,7 +36,9 @@ export function mergeUndoPixels(
 
 export function tileToRgba(tile: TileData): Uint8Array {
   const raw = tile.data instanceof Uint8Array ? tile.data : new Uint8Array(0);
-  return tile.compression === 'lz4' ? decompressTileBuffer(raw, 'lz4', tile.width * tile.height * 4) : raw;
+  return tile.compression === 'lz4' || tile.compression === 'ltile'
+    ? decompressTileBuffer(raw, tile.compression, tile.width * tile.height * 4)
+    : raw;
 }
 
 /** mergeUndoPixels for one tile; `current` is the layer's RGBA for the same tile bounds */

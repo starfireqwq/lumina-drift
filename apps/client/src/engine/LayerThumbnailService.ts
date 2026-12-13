@@ -1,5 +1,5 @@
 import { CanvasSource, Container, RenderTexture, Renderer, Sprite, Texture } from 'pixi.js';
-import { DEFAULT_TILE_SIZE } from '@atelier/shared';
+import { DEFAULT_TILE_SIZE, type StoredTileCompression } from '@atelier/shared';
 import { computeProportionalThumbSize } from './layerThumb';
 
 const TS = DEFAULT_TILE_SIZE;
@@ -11,7 +11,7 @@ export type ThumbVersion = ThumbSize & { version: number };
 
 export interface ThumbnailCpuTile {
   data: Uint8Array;
-  compression: 'lz4' | 'raw';
+  compression: StoredTileCompression;
   w: number;
   h: number;
 }

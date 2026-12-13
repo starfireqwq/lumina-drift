@@ -5,6 +5,8 @@ export * from './types/protocol';
 export * from './types/chat';
 export * from './types/tiles';
 export * from './tiles/tile-math';
+export * from './tiles/raw-inflate';
+export * from './tiles/ltile-codec';
 export * from './tiles/tile-compress';
 export * from './tiles/tile-lru-pool';
 export * from './tiles/tile-stream';

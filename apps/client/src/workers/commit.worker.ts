@@ -1,16 +1,22 @@
-import { compressTileBuffer, decompressTileBuffer, type TileData } from '@atelier/shared';
+import {
+  compressTileBuffer,
+  decompressTileBuffer,
+  readSolidLTileColor,
+  type StoredTileCompression,
+  type TileData,
+} from '@atelier/shared';
 import { applyColorOutline, type OutlineSettings } from '../engine/colorOutline';
 import { bucketMask, paintGradientTiles, type GradientPaint } from '../engine/rasterToolPixels';
 
-/** Commit work off the main thread: LZ4 for tiles read back from the GPU, and outline-brush rings */
+/** Commit work off the main thread: LZ4 / ltile codecs for tiles, and outline-brush rings */
 type Request =
   | { id: number; kind: 'bucket'; args: Parameters<typeof bucketMask> }
   | { id: number; kind: 'gradient'; tiles: TileData[]; options: GradientPaint }
   | { id: number; kind: 'compress'; tiles: Array<{ col: number; row: number; width: number; height: number; raw: Uint8Array }> }
-  /** Cold layer tiles (animation frames about to play): LZ4 → premultiplied RGBA; null = empty / undecodable */
-  | { id: number; kind: 'decode'; tiles: Array<{ data: Uint8Array; compression: 'lz4' | 'raw'; w: number; h: number }> }
+  /** Cold layer tiles (animation frames / hydration): compressed → premultiplied RGBA; null = empty / undecodable */
+  | { id: number; kind: 'decode'; tiles: Array<{ data: Uint8Array; compression: StoredTileCompression; w: number; h: number }> }
   /** Resident snapshot tiles: returns Uint8Array (mixed), packed RGBA uint32 (solid uniform), or null (empty) */
-  | { id: number; kind: 'decodeSnapshot'; tiles: Array<{ data: Uint8Array; compression: 'lz4' | 'raw'; w: number; h: number }> }
+  | { id: number; kind: 'decodeSnapshot'; tiles: Array<{ data: Uint8Array; compression: StoredTileCompression; w: number; h: number }> }
   | {
       id: number;
       kind: 'outline';
@@ -21,10 +27,16 @@ type Request =
     };
 
 /** An empty tile comes back as null (nothing to put on the GPU) */
-export function decodeTileHere(t: { data: Uint8Array; compression: 'lz4' | 'raw'; w: number; h: number }): Uint8Array | null {
+export function decodeTileHere(t: { data: Uint8Array; compression: StoredTileCompression; w: number; h: number }): Uint8Array | null {
   const len = t.w * t.h * 4;
   if (len <= 0) return null;
-  const raw = t.compression === 'lz4' ? decompressTileBuffer(t.data, 'lz4', len) : t.data.slice(0, len);
+  if (t.compression === 'ltile') {
+    const solid = readSolidLTileColor(t.data);
+    if (solid === 0) return null;
+  }
+  const raw = t.compression === 'lz4' || t.compression === 'ltile'
+    ? decompressTileBuffer(t.data, t.compression, len)
+    : t.data.slice(0, len);
   if (!raw || raw.length < len) return null;
   const u = new Uint32Array(raw.buffer, raw.byteOffset, len >> 2);
   for (let i = 0; i < u.length; i++) if (u[i]) return raw;
@@ -37,10 +49,18 @@ export function decodeTileHere(t: { data: Uint8Array; compression: 'lz4' | 'raw'
  * - `number`: uniform solid RGBA packed as `(r | (g << 8) | (b << 16) | (a << 24)) >>> 0` (zero buffer transfer!)
  * - `Uint8Array`: mixed pixels
  */
-export function decodeSnapshotTileHere(t: { data: Uint8Array; compression: 'lz4' | 'raw'; w: number; h: number }): Uint8Array | number | null {
+export function decodeSnapshotTileHere(
+  t: { data: Uint8Array; compression: StoredTileCompression; w: number; h: number },
+): Uint8Array | number | null {
   const len = t.w * t.h * 4;
   if (len <= 0) return null;
-  const raw = t.compression === 'lz4' ? decompressTileBuffer(t.data, 'lz4', len) : t.data.slice(0, len);
+  if (t.compression === 'ltile') {
+    const solid = readSolidLTileColor(t.data);
+    if (solid !== null) return solid === 0 ? null : solid;
+  }
+  const raw = t.compression === 'lz4' || t.compression === 'ltile'
+    ? decompressTileBuffer(t.data, t.compression, len)
+    : t.data.slice(0, len);
   if (!raw || raw.length < len) return null;
   const u = new Uint32Array(raw.buffer, raw.byteOffset, len >> 2);
   const first = u[0];

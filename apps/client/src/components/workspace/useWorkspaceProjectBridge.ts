@@ -118,6 +118,7 @@ export function useWorkspaceProjectAccessBridge(options: WorkspaceProjectAccessB
       readLayers: getLayerCanvases,
       readExportLayers,
       readLayerTiles: (id) => saveManager().exportLayerTilesAsync(id),
+      getLayerVersions: () => saveManager().getLayerVersions(),
       readLayerCroppedPixels: (id) => saveManager().readLayerCroppedPixelsAsync(id),
       readVectorStrokes: (id) => latestRef.current.vectorEngineRef.current?.getStrokes(id),
       renderPreviewDataUrl: (maxSide) =>

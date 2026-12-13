@@ -25,6 +25,14 @@ import { PluginV3BridgeManager, type BridgeInvokeRequest } from './pluginV3Bridg
 import { LocalMcpServer } from './mcpServer';
 import { AUTOSAVE_KEEP, autoSaveStem, nextAutoSaveName, parseAutoSaveName, planAutoSavePrune, sortAutoSaveVersions } from './autosaveVersions';
 import { addAuthorizedProjectPath, getAuthorizedProjectPathKey, normalizeProjectPathKey, parseAuthorizedProjectPaths } from './projectPathAuthorization';
+import {
+  readLuminaNative,
+  writeLuminaZipNative,
+  type NativeLuminaExtraEntry,
+  type NativeLuminaSaveLayer,
+  type NativeLuminaSaveResult,
+  type NativeParsedLumina,
+} from './luminaZipNative';
 import path from 'node:path';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -582,6 +590,13 @@ if (!gotSingleLock) {
       if (luminaFile) {
         registerAuthorizedProjectPath(luminaFile);
         try {
+          if (/\.lumina$/i.test(luminaFile)) {
+            const parsedLumina = await readLuminaNative(luminaFile).catch(() => null);
+            if (parsedLumina) {
+              mainWindow.webContents.send('lumina:open-file-event', { filePath: luminaFile, parsedLumina });
+              return;
+            }
+          }
           const buf = await fs.promises.readFile(luminaFile);
           mainWindow.webContents.send('lumina:open-file-event', {
             filePath: luminaFile,
@@ -1025,8 +1040,75 @@ ipcMain.handle(
 );
 
 ipcMain.handle(
+  'lumina:save-file-native',
+  async (
+    event,
+    payload: {
+      defaultName: string;
+      existingFilePath?: string;
+      onlyExisting?: boolean;
+      mimetype: string;
+      previewPngBytes?: Uint8Array;
+      hierarchyJson: string;
+      vectorsJson: string;
+      animationJson: string;
+      projectJson: string;
+      changedLayers: NativeLuminaSaveLayer[];
+      reuseLayerIds?: string[];
+      expectedSourceFingerprint?: string;
+      extraEntries?: NativeLuminaExtraEntry[];
+    }
+  ): Promise<NativeLuminaSaveResult> => {
+    if (!isAuthorizedMainSender(event)) return { saved: false };
+    const existingPath = payload.existingFilePath;
+    const existingPathAuthorized = isAuthorizedProjectPath(existingPath);
+    let targetPath = existingPathAuthorized && path.isAbsolute(existingPath!) ? path.resolve(existingPath!) : undefined;
+    if (targetPath) {
+      const validPath = path.extname(targetPath).toLowerCase() === '.lumina';
+      const dir = validPath ? await fs.promises.stat(path.dirname(targetPath)).catch(() => null) : null;
+      if (!dir?.isDirectory()) targetPath = undefined;
+    }
+    if (!targetPath) {
+      if (existingPathAuthorized && payload.onlyExisting) {
+        throw new Error('上次的專案儲存資料夾已無法存取，請另存新檔。');
+      }
+      const result = await pickProjectSavePath(payload.defaultName, 'lumina', false);
+      if (result.canceled || !result.filePath) {
+        return { saved: false };
+      }
+      targetPath = result.filePath;
+    }
+
+    const sourcePath = existingPathAuthorized && path.isAbsolute(existingPath!) ? path.resolve(existingPath!) : undefined;
+    return writeLuminaZipNative({
+      targetPath,
+      existingSourcePath: sourcePath,
+      mimetype: payload.mimetype,
+      previewPngBytes: payload.previewPngBytes,
+      hierarchyJson: payload.hierarchyJson,
+      vectorsJson: payload.vectorsJson,
+      animationJson: payload.animationJson,
+      projectJson: payload.projectJson,
+      changedLayers: payload.changedLayers,
+      reuseLayerIds: payload.reuseLayerIds,
+      expectedSourceFingerprint: payload.expectedSourceFingerprint,
+      extraEntries: payload.extraEntries,
+    });
+  }
+);
+
+ipcMain.handle(
+  'lumina:read-parsed-file',
+  async (event, filePath: string): Promise<NativeParsedLumina | null> => {
+    if (!isAuthorizedMainSender(event)) return null;
+    if (!filePath || !/\.lumina$/i.test(filePath) || !isAuthorizedProjectPath(filePath)) return null;
+    return readLuminaNative(path.resolve(filePath)).catch(() => null);
+  }
+);
+
+ipcMain.handle(
   'lumina:open-file',
-  async (event): Promise<{ opened: boolean; filePath?: string; data?: Uint8Array }> => {
+  async (event): Promise<{ opened: boolean; filePath?: string; data?: Uint8Array; parsedLumina?: NativeParsedLumina }> => {
     if (!isAuthorizedMainSender(event)) return { opened: false };
     const result = await dialog.showOpenDialog(mainWindow!, {
       title: '開啟專案 (.lumina / .psd / .kra / .clip / .svg / .ora / .procreate / XDTS .zip)',
@@ -1048,6 +1130,12 @@ ipcMain.handle(
     }
     const filePath = result.filePaths[0];
     registerAuthorizedProjectPath(filePath);
+    if (/\.lumina$/i.test(filePath)) {
+      const parsedLumina = await readLuminaNative(filePath).catch(() => null);
+      if (parsedLumina) {
+        return { opened: true, filePath, parsedLumina };
+      }
+    }
     const buf = await fs.promises.readFile(filePath);
     return {
       opened: true,
@@ -1059,12 +1147,18 @@ ipcMain.handle(
 
 ipcMain.handle(
   'lumina:consume-pending',
-  async (event): Promise<{ filePath: string; data: Uint8Array } | null> => {
+  async (event): Promise<{ filePath: string; data?: Uint8Array; parsedLumina?: NativeParsedLumina } | null> => {
     if (!isAuthorizedMainSender(event) || !pendingLuminaPath) return null;
     const target = pendingLuminaPath;
     pendingLuminaPath = null;
     registerAuthorizedProjectPath(target);
     try {
+      if (/\.lumina$/i.test(target)) {
+        const parsedLumina = await readLuminaNative(target).catch(() => null);
+        if (parsedLumina) {
+          return { filePath: target, parsedLumina };
+        }
+      }
       const buf = await fs.promises.readFile(target);
       return {
         filePath: target,

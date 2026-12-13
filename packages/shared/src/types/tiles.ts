@@ -1,6 +1,15 @@
 import type { LayerMeta } from './models';
 
-export type TileCompression = 'lz4' | 'webp' | 'png' | 'raw';
+export type TileCompression = 'lz4' | 'webp' | 'png' | 'raw' | 'ltile';
+export type StoredTileCompression = 'lz4' | 'raw' | 'ltile';
+
+export function isCompressedTileCompression(compression?: string | null): compression is 'lz4' | 'ltile' {
+  return compression === 'lz4' || compression === 'ltile';
+}
+
+export function isStoredTileCompression(compression?: string | null): compression is StoredTileCompression {
+  return compression === 'lz4' || compression === 'raw' || compression === 'ltile';
+}
 
 /** Undoable layer properties carried by ScopedUndoOp.propsBefore / propsAfter */
 export interface LayerPropsSnapshot {

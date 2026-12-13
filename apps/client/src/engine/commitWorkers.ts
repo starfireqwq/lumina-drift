@@ -1,4 +1,4 @@
-import { compressTileBuffer, decompressTileBuffer, type TileData } from '@atelier/shared';
+import { compressTileBuffer, decompressTileBuffer, readSolidLTileColor, type StoredTileCompression, type TileData } from '@atelier/shared';
 import { applyColorOutline, type OutlineSettings } from './colorOutline';
 import { bucketMask, paintGradientTiles, type GradientPaint } from './rasterToolPixels';
 
@@ -18,7 +18,7 @@ let proven = false;
 function workers(): Worker[] {
   if (broken) return [];
   if (!pool.length) {
-    const size = Math.max(1, Math.min(4, ((typeof navigator !== 'undefined' && navigator.hardwareConcurrency) || 2) - 1));
+    const size = Math.max(1, Math.min(8, ((typeof navigator !== 'undefined' && navigator.hardwareConcurrency) || 2) - 1));
     try {
       for (let i = 0; i < size; i++) {
         const w = new Worker(new URL('../workers/commit.worker.ts', import.meta.url), { type: 'module' });
@@ -131,7 +131,7 @@ export async function compressTiles(raw: TileData[]): Promise<TileData[]> {
  * LZ4 → RGBA for cold layer tiles, off the main thread (null = empty tile). The compressed bytes are
  * copied, not handed over: the layer keeps them as its cold copy. Falls back to this thread.
  */
-export async function decodeTiles(tiles: Array<{ data: Uint8Array; compression: 'lz4' | 'raw'; w: number; h: number }>): Promise<Array<Uint8Array | null>> {
+export async function decodeTiles(tiles: Array<{ data: Uint8Array; compression: StoredTileCompression; w: number; h: number }>): Promise<Array<Uint8Array | null>> {
   const pool = workers();
   if (pool.length && tiles.length) {
     try {
@@ -151,7 +151,7 @@ export async function decodeTiles(tiles: Array<{ data: Uint8Array; compression: 
  * - `Uint8Array` for mixed pixel tiles
  */
 export async function decodeSnapshotTiles(
-  tiles: Array<{ data: Uint8Array; compression: 'lz4' | 'raw'; w: number; h: number }>,
+  tiles: Array<{ data: Uint8Array; compression: StoredTileCompression; w: number; h: number }>,
 ): Promise<Array<Uint8Array | number | null>> {
   const pool = workers();
   if (pool.length && tiles.length) {
@@ -166,10 +166,16 @@ export async function decodeSnapshotTiles(
   return tiles.map(decodeSnapshotHere);
 }
 
-const decodeSnapshotHere = (t: { data: Uint8Array; compression: 'lz4' | 'raw'; w: number; h: number }): Uint8Array | number | null => {
+const decodeSnapshotHere = (t: { data: Uint8Array; compression: StoredTileCompression; w: number; h: number }): Uint8Array | number | null => {
   const len = t.w * t.h * 4;
   if (len <= 0) return null;
-  const raw = t.compression === 'lz4' ? decompressTileBuffer(t.data, 'lz4', len) : t.data.slice(0, len);
+  if (t.compression === 'ltile') {
+    const solid = readSolidLTileColor(t.data);
+    if (solid !== null) return solid === 0 ? null : solid;
+  }
+  const raw = t.compression === 'lz4' || t.compression === 'ltile'
+    ? decompressTileBuffer(t.data, t.compression, len)
+    : t.data.slice(0, len);
   if (!raw || raw.length < len) return null;
   const u = new Uint32Array(raw.buffer, raw.byteOffset, len >> 2);
   const first = u[0];
@@ -177,10 +183,16 @@ const decodeSnapshotHere = (t: { data: Uint8Array; compression: 'lz4' | 'raw'; w
   if (first === 0) return null;
   return (raw[0] | (raw[1] << 8) | (raw[2] << 16) | (raw[3] << 24)) >>> 0;
 };
-const decodeHere = (t: { data: Uint8Array; compression: 'lz4' | 'raw'; w: number; h: number }): Uint8Array | null => {
+const decodeHere = (t: { data: Uint8Array; compression: StoredTileCompression; w: number; h: number }): Uint8Array | null => {
   const len = t.w * t.h * 4;
   if (len <= 0) return null;
-  const raw = t.compression === 'lz4' ? decompressTileBuffer(t.data, 'lz4', len) : t.data.slice(0, len);
+  if (t.compression === 'ltile') {
+    const solid = readSolidLTileColor(t.data);
+    if (solid === 0) return null;
+  }
+  const raw = t.compression === 'lz4' || t.compression === 'ltile'
+    ? decompressTileBuffer(t.data, t.compression, len)
+    : t.data.slice(0, len);
   if (!raw || raw.length < len) return null;
   const u = new Uint32Array(raw.buffer, raw.byteOffset, len >> 2);
   for (let i = 0; i < u.length; i++) if (u[i]) return raw;

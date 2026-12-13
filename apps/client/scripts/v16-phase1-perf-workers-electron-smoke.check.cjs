@@ -332,7 +332,7 @@ async function verifyLarge5100x8500SaveAndReopen(electronApp, page, tmpDir) {
   // Verify the saved archive uses ltiles-v1 streaming tile format (238eacc invariant)
   const zip = await JSZip.loadAsync(savedBytes);
   const metaJson = JSON.parse(await zip.file('project.json').async('string'));
-  assert.equal(metaJson.pixelEncoding, 'ltiles-v1');
+  assert.ok(metaJson.pixelEncoding === 'ltiles-v1' || metaJson.pixelEncoding === 'ltiles-v2');
   assert.equal(metaJson.canvas.width, 5100);
   assert.equal(metaJson.canvas.height, 8500);
   const ltilesEntries = Object.keys(zip.files).filter((name) => name.startsWith('tiles/layer_') && name.endsWith('.ltiles'));

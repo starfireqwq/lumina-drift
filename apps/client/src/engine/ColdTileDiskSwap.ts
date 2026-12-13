@@ -1,3 +1,4 @@
+import type { StoredTileCompression } from '@atelier/shared';
 import { detectConstrainedDevice, type DeviceMemoryTier } from './gpuProfile';
 
 export const MIB = 1024 * 1024;
@@ -13,7 +14,7 @@ export type TileSwapBackendKind = 'opfs' | 'indexeddb' | 'memory' | 'none';
 
 export interface SwappableColdTile {
   data: Uint8Array;
-  compression: 'lz4' | 'raw';
+  compression: StoredTileCompression;
   w: number;
   h: number;
   swapKey?: string;

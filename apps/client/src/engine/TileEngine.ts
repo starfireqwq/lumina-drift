@@ -774,8 +774,8 @@ export class TileEngine {
       let rawRgba: Uint8Array;
       const expectedLen = tile.width * tile.height * 4;
 
-      if (tile.compression === 'lz4') {
-        rawRgba = decompressTileBuffer(rawBytes, 'lz4', expectedLen);
+      if (tile.compression === 'lz4' || tile.compression === 'ltile') {
+        rawRgba = decompressTileBuffer(rawBytes, tile.compression, expectedLen);
       } else {
         rawRgba = rawBytes;
       }

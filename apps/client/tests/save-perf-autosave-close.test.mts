@@ -218,7 +218,7 @@ test('LayerManager reuses clean GPU tiles and reads back pixels after the cache 
   assert.equal(reads, 2);
 });
 
-test('LuminaProjectEngine packs ltiles-v1 without full canvases and unpacks deferred tile providers', async () => {
+test('LuminaProjectEngine packs ltiles-v2 without full canvases and unpacks deferred tile providers losslessly', async () => {
   const canvas = makeCanvas({ width: 5100, height: 8500 });
   const layers = [
     makeLayer('l1', 'Lineart', { sortOrder: 0 }),
@@ -240,7 +240,7 @@ test('LuminaProjectEngine packs ltiles-v1 without full canvases and unpacks defe
       renderPreviewDataUrl: async () => previewPng,
     }
   );
-  assert.equal(packed.meta.pixelEncoding, 'ltiles-v1');
+  assert.equal(packed.meta.pixelEncoding, 'ltiles-v2');
   const headers = new DataView(packed.uint8.buffer, packed.uint8.byteOffset, packed.uint8.byteLength);
   const entryName = (offset: number) => {
     assert.equal(headers.getUint32(offset, true), 0x04034b50);
@@ -260,14 +260,26 @@ test('LuminaProjectEngine packs ltiles-v1 without full canvases and unpacks defe
   assert.equal(zip.file('tiles/layer_l2.ltiles'), null);
 
   const unpacked = await LuminaProjectEngine.unpackProject(packed.uint8, 'C:\\art\\fido.lumina');
-  assert.equal(unpacked.meta.pixelEncoding, 'ltiles-v1');
+  assert.equal(unpacked.meta.pixelEncoding, 'ltiles-v2');
   assert.equal(unpacked.filePath, 'C:\\art\\fido.lumina');
   assert.equal(unpacked.previewDataUrl, previewPng);
   assert.ok(unpacked.layerTileProviders?.l1);
   assert.ok(unpacked.layerTileProviders?.m1);
   assert.equal(unpacked.layerTileProviders?.l2, undefined);
-  assert.deepEqual(await unpacked.layerTileProviders!.l1(), l1Tiles);
-  assert.deepEqual(await unpacked.layerTileProviders!.m1(), m1Tiles);
+  const decodedL1 = await unpacked.layerTileProviders!.l1();
+  const decodedM1 = await unpacked.layerTileProviders!.m1();
+  assert.equal(decodedL1.length, 1);
+  assert.equal(decodedM1.length, 1);
+  assert.equal(decodedL1[0].compression, 'ltile');
+  assert.equal(decodedM1[0].compression, 'ltile');
+  assert.deepEqual(
+    decompressTileBuffer(decodedL1[0].data as Uint8Array, 'ltile', 256 * 256 * 4),
+    decompressTileBuffer(l1Tiles[0].data as Uint8Array, 'lz4', 256 * 256 * 4),
+  );
+  assert.deepEqual(
+    decompressTileBuffer(decodedM1[0].data as Uint8Array, 'ltile', 256 * 256 * 4),
+    decompressTileBuffer(m1Tiles[0].data as Uint8Array, 'lz4', 256 * 256 * 4),
+  );
 });
 
 test('opening a PSD preserves its path and Ctrl+S writes back valid PSD (8BPS) instead of .lumina', async (t) => {

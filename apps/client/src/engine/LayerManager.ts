@@ -48,7 +48,7 @@ import { normalizeTileBytes } from './TileEngine';
 import { applyMagFilter, ATLAS_MIP_LEVELS, GUTTER, PITCH, TileAtlas, type MagFilter, type Slot } from './TileAtlas';
 import { computeProportionalThumbSize } from './layerThumb';
 import { fullMipLevels, MipmapView } from './MipmapView';
-import { compressTiles, decodeTiles } from './commitWorkers';
+import { compressTiles, decodeSnapshotTiles, decodeTiles } from './commitWorkers';
 import { PaperTextureOverlay } from './paperTexture';
 import type { CanvasPaperTexture } from '@atelier/shared';
 import { canAllocateFullCanvasTexture, computeSafeTextureScale, detectConstrainedDevice, queryMaxTextureSize } from './gpuProfile';
@@ -1822,6 +1822,121 @@ export class LayerManager {
     this.scheduleHydrate();
   }
 
+  /** Returns the number of visible/mask in-viewport cold tiles not yet uploaded to the GPU. */
+  public getVisibleColdTileCount(): number {
+    let total = 0;
+    for (const item of this.layersMap.values()) {
+      if (item.rt || !item.coldTiles.size) continue;
+      if (!item.shown && !(item.model.layerType === 'mask' && this.keepWarm(item))) continue;
+      for (const _ of this.coldTilesInView(item, 0)) total++;
+    }
+    return total;
+  }
+
+  /**
+   * Synchronously (awaitably) hydrates all visible in-viewport cold tiles before presenting the canvas,
+   * using pipelined multi-worker decoding so the user never enters drawing with missing tile blocks.
+   */
+  public async hydrateViewportNow(onProgress?: (done: number, total: number) => void): Promise<void> {
+    if (this.destroyed || this.isContextLost()) return;
+    for (const item of this.layersMap.values()) {
+      if (!item.rt && !item.gpu && (item.shown || this.keepWarm(item))) this.stageColdLayer(item);
+    }
+
+    const queue: HydrateTile[] = [];
+    const items = [...this.layersMap.values()]
+      .filter((item) => item.gpu && item.coldTiles.size && (item.shown || (item.model.layerType === 'mask' && this.keepWarm(item))))
+      .sort((a, b) => b.display.zIndex - a.display.zIndex);
+    for (const item of items) {
+      for (const tile of this.coldTilesInView(item, 0)) {
+        queue.push(tile);
+      }
+    }
+    if (queue.length === 0) {
+      this.scheduleHydrate();
+      return;
+    }
+
+    this.clearHydrateSchedule();
+    const epoch = ++this.hydrateEpoch;
+    this.hydrateInFlight = true;
+    this.hydrateUpload = null;
+    this.hydrateProgressAt = performance.now();
+    const current = () => !this.destroyed && !this.isContextLost() && epoch === this.hydrateEpoch;
+    const BATCH = this.deviceProfile.isConstrained ? 64 : 192;
+    let done = 0;
+    let maskUpdated = false;
+
+    const decodeSlice = async (slice: HydrateTile[]) => {
+      if (slice.some(({ cpu }) => isSwappedColdTile(cpu))) {
+        await this.sandwichCache.getColdTileSwap().restoreTiles(slice.map(({ cpu }) => cpu));
+      }
+      if (!current()) return null;
+      return decodeSnapshotTiles(slice.map(({ cpu }) => cpu));
+    };
+
+    let lastSolidColor = -1;
+    let lastSolidLen = -1;
+    const expandSolidScratch = (len: number, color: number): Uint8Array => {
+      const view = len === SCRATCH.length ? SCRATCH : SCRATCH.subarray(0, len);
+      if (lastSolidColor !== color || lastSolidLen < len) {
+        new Uint32Array(SCRATCH.buffer, 0, len >>> 2).fill(color);
+        lastSolidColor = color;
+        lastSolidLen = len;
+      }
+      return view;
+    };
+
+    try {
+      const slices: HydrateTile[][] = [];
+      for (let i = 0; i < queue.length; i += BATCH) {
+        slices.push(queue.slice(i, i + BATCH));
+      }
+      let nextDecode = decodeSlice(slices[0]);
+      for (let s = 0; s < slices.length; s++) {
+        const decoded = await nextDecode;
+        if (!current() || !decoded) return;
+        if (s + 1 < slices.length) {
+          nextDecode = decodeSlice(slices[s + 1]);
+        }
+        const slice = slices[s];
+        this.hydrateProgressAt = performance.now();
+        let budgetExhausted = false;
+        for (let i = 0; i < slice.length; i++) {
+          const { item, key, cpu, col, row } = slice[i];
+          const entry = decoded[i];
+          if (item.destroyed || this.layersMap.get(item.model.id) !== item || !item.gpu || item.coldTiles.get(key) !== cpu) {
+            continue;
+          }
+          if (entry !== null && entry !== undefined) {
+            if (!this.hasHydrateBudget()) {
+              budgetExhausted = true;
+              break;
+            }
+            const raw = typeof entry === 'number' ? expandSolidScratch(cpu.w * cpu.h * 4, entry) : entry;
+            this.uploadColdTile(item, key, col, row, cpu, raw);
+            if (item.model.layerType === 'mask') {
+              item.version++;
+              maskUpdated = true;
+            }
+          }
+          this.removeColdTile(item, key, col, row, cpu);
+        }
+        done += slice.length;
+        onProgress?.(done, queue.length);
+        if (budgetExhausted) break;
+      }
+      if (maskUpdated && !this.allowFullCanvasTextures) this.refreshSparseMaskSamples();
+      this.onStageChange?.();
+    } finally {
+      if (epoch === this.hydrateEpoch) {
+        this.hydrateInFlight = false;
+        this.hydrateUpload = null;
+        this.scheduleHydrate();
+      }
+    }
+  }
+
   public resumeViewHydration() {
     if (this.destroyed || this.isContextLost()) return;
     this.clearHydrateSchedule();
@@ -2799,11 +2914,11 @@ export class LayerManager {
     if (!item || item.destroyed || item.rt || !item.gpu) return;
     if (expectedVersion !== undefined && item.version !== expectedVersion) return;
     for (const t of tiles) {
-      if (t.compression !== 'lz4' || t.width <= 0 || t.height <= 0) continue;
+      if ((t.compression !== 'lz4' && t.compression !== 'ltile') || t.width <= 0 || t.height <= 0) continue;
       const key = keyOf(t.col, t.row);
       const live = item.gpu.get(key);
       if (!live || live.w !== t.width || live.h !== t.height || item.bak?.has(key)) continue;
-      item.cleanCache.set(key, { data: normalizeTileBytes(t.data), compression: 'lz4', w: t.width, h: t.height });
+      item.cleanCache.set(key, { data: normalizeTileBytes(t.data), compression: t.compression, w: t.width, h: t.height });
     }
   }
 
@@ -3399,7 +3514,7 @@ export class LayerManager {
     // payload directly until there are live pixels or a local edit to merge against.
     if (tiles.length > this.viewThawThreshold && !item.rt && !item.gpu?.size && !item.bak?.size && !concurrency && !predecoded &&
         tiles.every((t) => {
-          if (!t || (t.compression !== 'raw' && t.compression !== 'lz4')) return false;
+          if (!t || (t.compression !== 'raw' && t.compression !== 'lz4' && t.compression !== 'ltile')) return false;
           const { w, h } = this.tileSize(t.col, t.row);
           return t.width === w && t.height === h;
         })) {
@@ -3411,6 +3526,10 @@ export class LayerManager {
     const baseTiles = concurrency?.baseTiles;
     const expandSolid = (len: number, color: number, scratch?: Uint8Array): Uint8Array => {
       const dst = scratch && scratch.length >= len ? (len === scratch.length ? scratch : scratch.subarray(0, len)) : new Uint8Array(len);
+      if (dst.byteOffset % 4 === 0 && (len & 3) === 0) {
+        new Uint32Array(dst.buffer, dst.byteOffset, len >>> 2).fill(color >>> 0);
+        return dst;
+      }
       const r0 = color & 255;
       const g0 = (color >>> 8) & 255;
       const b0 = (color >>> 16) & 255;
@@ -3550,7 +3669,7 @@ export class LayerManager {
               }
             }
             this.atlas.writePixels(nextBak, mergedBak, 0, 0, t.width, t.height, w, h);
-            if (!common && t.width === w && t.height === h && (t.compression === 'lz4' || t.compression === 'raw')) {
+            if (!common && t.width === w && t.height === h && (t.compression === 'lz4' || t.compression === 'raw' || t.compression === 'ltile')) {
               bakClean.set(key, { data: normalizeTileBytes(t.data).slice(), compression: t.compression, w, h });
             } else {
               bakClean.delete(key);
@@ -3583,7 +3702,7 @@ export class LayerManager {
             (!activeBak && this.viewBounds !== null && !this.isTileInView(t.col, t.row) &&
               item.gpu.size + item.coldTiles.size > this.viewThawThreshold));
         if (canKeepColdOffscreen) {
-          if (!common && !activeBak && (t.compression === 'lz4' || t.compression === 'raw')) {
+          if (!common && !activeBak && (t.compression === 'lz4' || t.compression === 'raw' || t.compression === 'ltile')) {
             const bytes = normalizeTileBytes(t.data);
             item.coldTiles.set(key, {
               data: bytes.slice(),
@@ -3610,10 +3729,10 @@ export class LayerManager {
           this.writeTilePixels(tile, null, 0, 0, tile.w, tile.h);
         }
         this.writeTilePixels(tile, finalRaw, 0, 0, t.width, t.height);
-        if (!common && !activeBak && t.compression === 'lz4' && t.width === tile.w && t.height === tile.h) {
+        if (!common && !activeBak && (t.compression === 'lz4' || t.compression === 'ltile') && t.width === tile.w && t.height === tile.h) {
           item.cleanCache.set(key, {
             data: normalizeTileBytes(t.data).slice(),
-            compression: 'lz4',
+            compression: t.compression,
             w: t.width,
             h: t.height,
           });
@@ -3643,7 +3762,7 @@ export class LayerManager {
           cpu.set(key, { data: compressed.data, compression: compressed.compression, w: t.width, h: t.height });
         }
       } else {
-        cpu.set(key, { data: normalizeTileBytes(t.data), compression: t.compression === 'lz4' ? 'lz4' : 'raw', w: t.width, h: t.height });
+        cpu.set(key, { data: normalizeTileBytes(t.data), compression: t.compression === 'ltile' ? 'ltile' : t.compression === 'lz4' ? 'lz4' : 'raw', w: t.width, h: t.height });
       }
     }
   }
@@ -5763,6 +5882,39 @@ export class LayerManager {
       yield { stored, raw };
     }
     checkCurrent();
+  }
+
+  /**
+   * Seeds the export tile cache for an unmodified resident whole-texture layer right after snapshot
+   * restore so the first Ctrl+S skips full-canvas GPU readPixels + recompression on untouched layers.
+   */
+  public seedExportTileCache(layerId: string, tiles: TileData[]): void {
+    const item = this.layersMap.get(layerId);
+    if (!item || !item.rt || item.destroyed || !tiles.length) return;
+    const valid: TileData[] = [];
+    for (const t of tiles) {
+      if (!t || t.width <= 0 || t.height <= 0 || t.col < 0 || t.row < 0 || t.col >= this.cols || t.row >= this.rows) continue;
+      const compression = t.compression === 'ltile' ? 'ltile' : t.compression === 'lz4' ? 'lz4' : 'raw';
+      const data = normalizeTileBytes(t.data);
+      if (!data.byteLength) continue;
+      valid.push({ col: t.col, row: t.row, width: t.width, height: t.height, compression, data, byteLength: data.byteLength });
+    }
+    this.exportTileCache?.set(item, {
+      version: item.version,
+      width: this.canvasWidth,
+      height: this.canvasHeight,
+      tiles: valid,
+    });
+  }
+
+  /** Returns current mutation version per pixel layer ID (used for incremental `.lumina` saves). */
+  public getLayerVersions(): Record<string, number> {
+    const out: Record<string, number> = Object.create(null);
+    for (const [id, item] of this.layersMap) {
+      if (item.model.layerType === 'group' || item.model.layerType === 'adjustment') continue;
+      out[id] = item.version;
+    }
+    return out;
   }
 
   public async exportLayerTilesAsync(layerId: string): Promise<TileData[]> {

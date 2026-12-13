@@ -69,7 +69,9 @@ export function decodeTile(
   const len = w * h * 4;
   if (len <= 0) return null;
   const bytes = normalizeTileBytes(t.data);
-  const raw = t.compression === 'lz4' ? decompressTileBuffer(bytes, 'lz4', len, out) : bytes;
+  const raw = t.compression === 'lz4' || t.compression === 'ltile'
+    ? decompressTileBuffer(bytes, t.compression, len, out)
+    : bytes;
   return raw && raw.length >= len ? raw : null;
 }
 
