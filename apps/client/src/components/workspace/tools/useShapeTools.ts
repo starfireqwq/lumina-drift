@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { FillGradient, Graphics, RenderTexture } from 'pixi.js';
+import { Container, FillGradient, Graphics, RenderTexture } from 'pixi.js';
 import { getTileBounds, type TileData, type ToolType } from '@atelier/shared';
 import { RulerManager } from '../../../engine/RulerManager';
 import { calculateGradientTiles, compressTiles } from '../../../engine/commitWorkers';
@@ -11,33 +11,68 @@ import { commitInOrder, diffTilesAsync } from './asyncTiles';
 
 export const SHAPE_TOOLS: ToolType[] = ['shape', 'shape_rect', 'shape_ellipse', 'shape_line', 'shape_arrow'];
 
-export type ShapeSubtype = 'rect' | 'triangle' | 'diamond' | 'pentagon' | 'star' | 'ellipse' | 'line' | 'arrow';
-export const CORNER_RADIUS_SHAPES: readonly ShapeSubtype[] = ['rect', 'triangle', 'diamond', 'pentagon', 'star'];
+export type ShapeSubtype = 'rect' | 'polygon' | 'star' | 'ellipse' | 'line' | 'arrow';
+export const CORNER_RADIUS_SHAPES: readonly ShapeSubtype[] = ['rect', 'polygon', 'star'];
+export const POLYGON_SIDES_MIN = 3;
+export const POLYGON_SIDES_MAX = 32;
+export const DEFAULT_POLYGON_SIDES = 5;
+
+export const clampPolygonSides = (n: unknown): number =>
+  typeof n === 'number' && Number.isFinite(n)
+    ? Math.max(POLYGON_SIDES_MIN, Math.min(POLYGON_SIDES_MAX, Math.round(n)))
+    : DEFAULT_POLYGON_SIDES;
+
+/** Older saves had triangle / diamond / pentagon: they are polygons with 3 / 4 / 5 sides now. */
+export function normalizeShapeSubtype(raw: unknown): { subtype: ShapeSubtype; sides?: number } | undefined {
+  if (raw === 'triangle') return { subtype: 'polygon', sides: 3 };
+  if (raw === 'diamond') return { subtype: 'polygon', sides: 4 };
+  if (raw === 'pentagon') return { subtype: 'polygon', sides: 5 };
+  if (raw === 'rect' || raw === 'polygon' || raw === 'star' || raw === 'ellipse' || raw === 'line' || raw === 'arrow') {
+    return { subtype: raw };
+  }
+  return undefined;
+}
+
+const ERASE_PREVIEW_COLOR = 0x9ca3af;
 
 type PointerLike = { clientX: number; clientY: number; shiftKey: boolean; altKey: boolean };
 
-function shapePolygonPoints(shape: string, x: number, y: number, w: number, h: number): Point[] {
-  const cx = x + w / 2;
-  const cy = y + h / 2;
-  const rx = w / 2;
-  const ry = h / 2;
-  if (shape === 'triangle') {
-    return [{ x: cx, y }, { x: x + w, y: y + h }, { x, y: y + h }];
+/**
+ * Corners of a regular n-gon (first corner pointing up) stretched to fill the box, so 3 sides give
+ * the old triangle and 4 the diamond. `regular` keeps it undistorted, centred in the box (Shift).
+ */
+export function polygonPoints(sides: number, x: number, y: number, w: number, h: number, regular = false): Point[] {
+  const n = clampPolygonSides(sides);
+  const unit = Array.from({ length: n }, (_, i) => {
+    const a = -Math.PI / 2 + (i * Math.PI * 2) / n;
+    return { x: Math.cos(a), y: Math.sin(a) };
+  });
+  const minX = Math.min(...unit.map((p) => p.x));
+  const maxX = Math.max(...unit.map((p) => p.x));
+  const minY = Math.min(...unit.map((p) => p.y));
+  const maxY = Math.max(...unit.map((p) => p.y));
+  let sx = w / (maxX - minX);
+  let sy = h / (maxY - minY);
+  let ox = x;
+  let oy = y;
+  if (regular) {
+    const k = Math.min(sx, sy);
+    ox = x + (w - k * (maxX - minX)) / 2;
+    oy = y + (h - k * (maxY - minY)) / 2;
+    sx = sy = k;
   }
-  if (shape === 'diamond') {
-    return [{ x: cx, y }, { x: x + w, y: cy }, { x: cx, y: y + h }, { x, y: cy }];
-  }
-  if (shape === 'pentagon') {
-    return Array.from({ length: 5 }, (_, i) => {
-      const a = -Math.PI / 2 + (i * Math.PI * 2) / 5;
-      return { x: cx + Math.cos(a) * rx, y: cy + Math.sin(a) * ry };
-    });
-  }
+  return unit.map((p) => ({ x: ox + (p.x - minX) * sx, y: oy + (p.y - minY) * sy }));
+}
+
+function shapePolygonPoints(shape: string, x: number, y: number, w: number, h: number, sides: number, regular: boolean): Point[] {
+  if (shape === 'polygon') return polygonPoints(sides, x, y, w, h, regular);
   if (shape === 'star') {
+    const cx = x + w / 2;
+    const cy = y + h / 2;
     return Array.from({ length: 10 }, (_, i) => {
       const a = -Math.PI / 2 + (i * Math.PI) / 5;
       const k = i % 2 === 0 ? 1 : 0.42;
-      return { x: cx + Math.cos(a) * rx * k, y: cy + Math.sin(a) * ry * k };
+      return { x: cx + Math.cos(a) * (w / 2) * k, y: cy + Math.sin(a) * (h / 2) * k };
     });
   }
   return [{ x, y }, { x: x + w, y }, { x: x + w, y: y + h }, { x, y: y + h }];
@@ -97,6 +132,8 @@ export function useShapeTools(ctx: ToolContext) {
   const [shapeFillMode, setShapeFillMode] = useState<'stroke' | 'fill' | 'stroke_and_fill'>('stroke');
   const [shapeLineWidth, setShapeLineWidth] = useState<number>(3);
   const [shapeCornerRadius, setShapeCornerRadius] = useState<number>(0);
+  const [shapePolygonSides, setShapePolygonSidesRaw] = useState<number>(DEFAULT_POLYGON_SIDES);
+  const setShapePolygonSides = (n: number) => setShapePolygonSidesRaw(clampPolygonSides(n));
   const [gradientMode, setGradientMode] = useState<'fg_to_bg' | 'fg_to_trans'>('fg_to_bg');
   const [gradientType, setGradientType] = useState<'linear' | 'radial'>('linear');
 
@@ -137,7 +174,7 @@ export function useShapeTools(ctx: ToolContext) {
     }
     const startX = e.altKey ? origin.x - dx : origin.x;
     const startY = e.altKey ? origin.y - dy : origin.y;
-    return { effectiveShape, startX, startY, endX: origin.x + dx, endY: origin.y + dy };
+    return { effectiveShape, startX, startY, endX: origin.x + dx, endY: origin.y + dy, regular: e.shiftKey };
   };
 
   /** Live preview while dragging; false when no shape / gradient drag is active. */
@@ -152,8 +189,11 @@ export function useShapeTools(ctx: ToolContext) {
       preview.clear();
       wrapped?.clear();
       wrappedShapeRef.current = null;
+      // Transparent Color (C): the shape erases. The preview shows it in a neutral tint, half see-through.
+      const erasing = Boolean(brushProps.isEraser);
       const parsedHex = parseInt(brushProps.color.replace('#', ''), 16);
-      const hexNum = Number.isNaN(parsedHex) ? 0x000000 : parsedHex;
+      const hexNum = erasing ? ERASE_PREVIEW_COLOR : Number.isNaN(parsedHex) ? 0x000000 : parsedHex;
+      g.alpha = erasing ? 0.5 : 1;
       const lineW = currentTool === 'shape' ? shapeLineWidth : Math.max(1, brushProps.size);
       const strokeStyle = { width: lineW, color: hexNum, alpha: brushProps.opacity };
       const shouldFill = currentTool === 'shape' && (shapeFillMode === 'fill' || shapeFillMode === 'stroke_and_fill');
@@ -191,7 +231,7 @@ export function useShapeTools(ctx: ToolContext) {
             if (shapeCornerRadius > 0) g.roundRect(x, y, w, h, Math.min(shapeCornerRadius, w / 2, h / 2));
             else g.rect(x, y, w, h);
           } else {
-            traceRoundedPolygon(g, shapePolygonPoints(effectiveShape, x, y, w, h), shapeCornerRadius);
+            traceRoundedPolygon(g, shapePolygonPoints(effectiveShape, x, y, w, h, shapePolygonSides, ends.regular), shapeCornerRadius);
           }
         }
         if (shouldFill) g.fill({ color: hexNum, alpha: brushProps.opacity });
@@ -217,6 +257,7 @@ export function useShapeTools(ctx: ToolContext) {
     const g = preview;
     if (isDrawingGradient.current && gradientStartPos.current && g) {
       g.clear();
+      g.alpha = 1;
       g.beginPath();
       g.moveTo(gradientStartPos.current.x, gradientStartPos.current.y);
       g.lineTo(local.x, local.y);
@@ -238,11 +279,24 @@ export function useShapeTools(ctx: ToolContext) {
     isDrawingShape.current = false;
     const { effectiveShape, startX, startY, endX, endY } = shapeEnds(e, local, shapeStartPos.current);
 
-    const item = Math.hypot(endX - startX, endY - startY) >= 3 ? layerManagerRef.current.getLayerItem(activeLayer.id) : null;
+    const erasing = Boolean(brushProps.isEraser);
+    // Erasing on an alpha-locked layer would change its alpha: nothing to do, like the lasso fill.
+    const blocked = erasing && Boolean(activeLayer.alphaLocked);
+    const item = !blocked && Math.hypot(endX - startX, endY - startY) >= 3 ? layerManagerRef.current.getLayerItem(activeLayer.id) : null;
     if (item) {
       const wrapped = wrappedShapeRef.current;
-      const g = wrapped?.graphic ?? shapeGraphicRef.current;
-      const { x, y, width, height } = g.getLocalBounds();
+      const preview = wrapped?.graphic ?? shapeGraphicRef.current;
+      const { x, y, width, height } = preview.getLocalBounds();
+      // Blend modes only apply below a root container: the shape is drawn as a child that erases.
+      let holder: Container | null = null;
+      let g: Container = preview;
+      if (erasing) {
+        holder = new Container();
+        const eraser = new Graphics(preview.context);
+        eraser.blendMode = 'erase';
+        holder.addChild(eraser);
+        g = holder;
+      }
       const lm = layerManagerRef.current;
       const layerId = activeLayer.id;
       const renderer = pixiAppRef.current.renderer;
@@ -258,16 +312,17 @@ export function useShapeTools(ctx: ToolContext) {
         if ('draw' in target) target.draw(g, x - 1, y - 1, width + 2, height + 2, wrapped?.regions);
         else renderer.render({ container: g, target, clear: false });
       });
+      holder?.destroy({ children: true }); // the borrowed context stays with the preview
       lm.syncPingPong(layerId);
       const effectiveUserId = ctx.userRef.current?.id || user?.id || 'guest';
       commitInOrder(diff, ({ beforeTiles, afterTiles }) => {
         scopedUndoRef.current.push({
           opId: `op_shape_${Date.now()}`, userId: effectiveUserId, layerId, opType: 'STROKE',
-          beforeTiles, afterTiles, timestamp: Date.now(), desc: `繪製形狀 (${effectiveShape})`,
+          beforeTiles, afterTiles, timestamp: Date.now(), desc: `${erasing ? '擦除形狀' : '繪製形狀'} (${effectiveShape})`,
         });
         ctx.updateUndoRedoState();
         ctx.commitOp(layerId, 'STROKE', { tool: currentTool, shapeSubtype: effectiveShape, tiles: afterTiles }, true);
-        if (afterTiles.length > 0) recordUsedColor(brushProps.color);
+        if (!erasing && afterTiles.length > 0) recordUsedColor(brushProps.color);
       });
     }
     shapeGraphicRef.current.clear();
@@ -406,6 +461,7 @@ export function useShapeTools(ctx: ToolContext) {
     shapeFillMode, setShapeFillMode,
     shapeLineWidth, setShapeLineWidth,
     shapeCornerRadius, setShapeCornerRadius,
+    shapePolygonSides, setShapePolygonSides,
     gradientMode, setGradientMode,
     gradientType, setGradientType,
     start,

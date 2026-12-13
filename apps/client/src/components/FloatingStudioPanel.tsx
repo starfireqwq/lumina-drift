@@ -31,7 +31,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { useWheelStep } from '../hooks/useWheelStep';
-import { CORNER_RADIUS_SHAPES, ShapeSubtype } from './workspace/tools/useShapeTools';
+import { CORNER_RADIUS_SHAPES, POLYGON_SIDES_MAX, POLYGON_SIDES_MIN, type ShapeSubtype } from './workspace/tools/useShapeTools';
 
 const WheelRangeInput: React.FC<
   Omit<React.InputHTMLAttributes<HTMLInputElement>, 'type' | 'onChange' | 'value'> & {
@@ -120,7 +120,8 @@ interface FloatingStudioPanelProps {
   onChangeSmudgeMode?: (mode: SmudgeMode) => void;
   // Shape Tool Integrated Options
   shapeSubtype?: ShapeSubtype;
-  onChangeShapeSubtype?: (st: ShapeSubtype) => void;
+  shapePolygonSides?: number;
+  onChangeShapePolygonSides?: (n: number) => void;
   shapeFillMode?: 'stroke' | 'fill' | 'stroke_and_fill';
   onChangeShapeFillMode?: (mode: 'stroke' | 'fill' | 'stroke_and_fill') => void;
   shapeLineWidth?: number;
@@ -200,7 +201,8 @@ export const FloatingStudioPanel: React.FC<FloatingStudioPanelProps> = ({
   smudgeMode = 'smudge',
   onChangeSmudgeMode,
   shapeSubtype = 'rect',
-  onChangeShapeSubtype,
+  shapePolygonSides = 5,
+  onChangeShapePolygonSides,
   shapeFillMode = 'stroke',
   onChangeShapeFillMode,
   shapeLineWidth = 3,
@@ -308,31 +310,6 @@ export const FloatingStudioPanel: React.FC<FloatingStudioPanelProps> = ({
           {currentTool === 'shape' && (
             <div className="flex flex-col gap-2 p-2.5 bg-neutral-900/60 rounded-xl border border-neutral-800">
               <span className="text-[10px] text-indigo-400 font-bold block">{t.tools.shape} {t.tools.selectionOptions}</span>
-              <div className="grid grid-cols-4 gap-1 text-[10px]">
-                {([
-                  { id: 'rect', label: t.toolOptions.shapeRect },
-                  { id: 'triangle', label: t.toolOptions.shapeTriangle },
-                  { id: 'diamond', label: t.toolOptions.shapeDiamond },
-                  { id: 'pentagon', label: t.toolOptions.shapePentagon },
-                  { id: 'star', label: t.toolOptions.shapeStar },
-                  { id: 'ellipse', label: t.toolOptions.shapeEllipse },
-                  { id: 'line', label: t.toolOptions.shapeLine },
-                  { id: 'arrow', label: t.toolOptions.shapeArrow },
-                ] as const).map((opt) => (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    onClick={() => onChangeShapeSubtype?.(opt.id)}
-                    className={`py-1 rounded font-medium border transition ${
-                      shapeSubtype === opt.id
-                        ? 'bg-indigo-600 border-indigo-400 text-white'
-                        : 'bg-neutral-800 border-neutral-700/80 text-neutral-400 hover:text-white'
-                    }`}
-                  >
-                    {opt.label}
-                  </button>
-                ))}
-              </div>
               <div className="flex gap-1 text-[10px]">
                 {([
                   { id: 'stroke', label: t.toolOptions.shapeStroke },
@@ -375,6 +352,28 @@ export const FloatingStudioPanel: React.FC<FloatingStudioPanelProps> = ({
                   <button type="button" onClick={() => onChangeShapeLineWidth?.(Math.min(200, shapeLineWidth + 10))} className="px-1 py-0.5 rounded bg-neutral-800 hover:bg-neutral-700 text-[10px] font-mono text-neutral-300">&gt;&gt;</button>
                 </div>
               </div>
+              {shapeSubtype === 'polygon' && (
+                <div className="space-y-1 pt-1 border-t border-neutral-800">
+                  <div className="flex justify-between items-center text-[10px]">
+                    <span className="text-neutral-400 font-medium">{t.toolOptions.shapePolygonSides}</span>
+                    <span className="font-mono text-indigo-400 font-semibold">{shapePolygonSides}</span>
+                  </div>
+                  <div className="flex items-center gap-1">
+                    <button type="button" onClick={() => onChangeShapePolygonSides?.(Math.max(POLYGON_SIDES_MIN, shapePolygonSides - 1))} className="px-1.5 py-0.5 rounded bg-neutral-800 hover:bg-neutral-700 text-[10px] font-mono text-neutral-300">&lt;</button>
+                    <WheelRangeInput
+                      min={POLYGON_SIDES_MIN}
+                      max={POLYGON_SIDES_MAX}
+                      step={1}
+                      wheelStep={1}
+                      aria-label={t.toolOptions.shapePolygonSides}
+                      value={shapePolygonSides}
+                      onValueChange={(v) => onChangeShapePolygonSides?.(v)}
+                      className="flex-1 h-1.5 bg-neutral-800 rounded-lg appearance-none cursor-pointer accent-indigo-500"
+                    />
+                    <button type="button" onClick={() => onChangeShapePolygonSides?.(Math.min(POLYGON_SIDES_MAX, shapePolygonSides + 1))} className="px-1.5 py-0.5 rounded bg-neutral-800 hover:bg-neutral-700 text-[10px] font-mono text-neutral-300">&gt;</button>
+                  </div>
+                </div>
+              )}
               {CORNER_RADIUS_SHAPES.includes(shapeSubtype) && (
                 <div className="space-y-1 pt-1 border-t border-neutral-800">
                   <div className="flex justify-between items-center text-[10px]">

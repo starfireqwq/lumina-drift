@@ -28,7 +28,8 @@ import { findSubTool, findTool, getLocalizedSubTool, getLocalizedTool, type SubT
 import { useShortcutLabel } from './ToolRail';
 import { ColorWheelStudio } from '../ColorWheelStudio';
 import { CommandBar } from './QuickActions';
-import { CORNER_RADIUS_SHAPES, ShapeSubtype } from './tools/useShapeTools';
+import { setLassoStabilizer, useLassoStabilizer } from '../../services/lassoStabilizer';
+import { CORNER_RADIUS_SHAPES, POLYGON_SIDES_MAX, POLYGON_SIDES_MIN, type ShapeSubtype } from './tools/useShapeTools';
 import { useWheelStep } from '../../hooks/useWheelStep';
 import { resolvePluginText } from '../../plugins/pluginApi';
 import { getPluginLabels } from '../../plugins/pluginLabels';
@@ -341,7 +342,8 @@ export interface ToolOptionsBarProps {
   onSmudgeMode: (m: SmudgeMode) => void;
   // shape
   shapeSubtype: ShapeSubtype;
-  onShapeSubtype: (s: ShapeSubtype) => void;
+  shapePolygonSides: number;
+  onShapePolygonSides: (n: number) => void;
   shapeFillMode: 'stroke' | 'fill' | 'stroke_and_fill';
   onShapeFillMode: (m: 'stroke' | 'fill' | 'stroke_and_fill') => void;
   shapeLineWidth: number;
@@ -393,6 +395,8 @@ export const ToolOptionsBar: React.FC<ToolOptionsBarProps> = (p) => {
   const shortcut = useShortcutLabel();
   const isClickFill = t === 'bucket' && p.bucketMode === 'click';
   const isLassoFill = t === 'bucket' && p.bucketMode === 'lasso';
+  const lassoStabilizer = useLassoStabilizer();
+  const usesLasso = t === 'lasso' || isLassoFill || t === 'smart_fill' || (t === 'eraser' && p.lassoErase);
   const isPaintUnfilled = t === 'paint_unfilled';
   const fillReference = isPaintUnfilled && p.bucketReference === 'none' ? 'current' : p.bucketReference;
   const isSelectTool = ['select_rect', 'select_ellipse', 'lasso', 'select_polygon', 'magic_wand', 'select_brush', 'select_eraser'].includes(t);
@@ -704,6 +708,12 @@ export const ToolOptionsBar: React.FC<ToolOptionsBarProps> = (p) => {
           </label>
         </>
       )}
+      {usesLasso && (
+        <>
+          <Sep />
+          <SliderField label={tr.toolOptions.lassoStabilizer} value={lassoStabilizer} suffix="" onChange={setLassoStabilizer} />
+        </>
+      )}
       {isSelectTool && (
         <>
           <Sep />
@@ -864,17 +874,6 @@ export const ToolOptionsBar: React.FC<ToolOptionsBarProps> = (p) => {
       {t === 'shape' && (
         <>
           <Sep />
-          <Segmented label={tr.toolOptions.shapeSubtype} value={p.shapeSubtype} onChange={p.onShapeSubtype}
-            options={[
-              { id: 'rect', label: tr.toolOptions.shapeRect },
-              { id: 'triangle', label: tr.toolOptions.shapeTriangle },
-              { id: 'diamond', label: tr.toolOptions.shapeDiamond },
-              { id: 'pentagon', label: tr.toolOptions.shapePentagon },
-              { id: 'star', label: tr.toolOptions.shapeStar },
-              { id: 'ellipse', label: tr.toolOptions.shapeEllipse },
-              { id: 'line', label: tr.toolOptions.shapeLine },
-              { id: 'arrow', label: tr.toolOptions.shapeArrow },
-            ]} />
           <Segmented label={tr.toolOptions.shapeFillMode} value={p.shapeFillMode} onChange={p.onShapeFillMode}
             options={[
               { id: 'stroke', label: tr.toolOptions.shapeStroke },
@@ -883,6 +882,12 @@ export const ToolOptionsBar: React.FC<ToolOptionsBarProps> = (p) => {
             ]} />
           <Sep />
           <StepNumberField label={tr.toolOptions.shapeLineWidth} value={p.shapeLineWidth} min={1} max={200} onCommit={p.onShapeLineWidth} suffix="px" />
+          {p.shapeSubtype === 'polygon' && (
+            <>
+              <Sep />
+              <StepNumberField label={tr.toolOptions.shapePolygonSides} value={p.shapePolygonSides} min={POLYGON_SIDES_MIN} max={POLYGON_SIDES_MAX} onCommit={p.onShapePolygonSides} />
+            </>
+          )}
           {CORNER_RADIUS_SHAPES.includes(p.shapeSubtype) && (
             <>
               <Sep />

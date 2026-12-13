@@ -469,9 +469,15 @@ export interface Translations {
     // Shapes
     shapeSubtype: string;
     shapeRect: string;
-    shapeTriangle: string;
-    shapeDiamond: string;
-    shapePentagon: string;
+    shapePolygon: string;
+    shapePolygonSides: string;
+    lassoStabilizer: string;
+    shapeRectHint: string;
+    shapeEllipseHint: string;
+    shapePolygonHint: string;
+    shapeStarHint: string;
+    shapeLineHint: string;
+    shapeArrowHint: string;
     shapeStar: string;
     shapeEllipse: string;
     shapeLine: string;

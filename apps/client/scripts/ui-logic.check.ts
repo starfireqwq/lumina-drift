@@ -5574,7 +5574,7 @@ await (async () => {
   store.updateSubToolParams('vector_eraser', { brushSize: 42 });
   store.updateSubToolParams('vector_width', { vectorWidthMode: 'thin' });
   store.updateSubToolParams('select_rect', { selectionFeather: 6, selectionAntialias: false });
-  store.updateSubToolParams('shape', { shapeSubtype: 'star', shapeLineWidth: 10 });
+  store.updateSubToolParams('shape_sub_star', { shapeLineWidth: 10 });
   store.updateSubToolParams('gradient', { gradientType: 'radial' });
 
   const restored = createSubToolStore(storage);
@@ -5586,7 +5586,7 @@ await (async () => {
   assert.deepEqual(restored.getSubToolParams('select_ellipse'), {
     selectionMode: 'replace', selectionFeather: 0, selectionAntialias: true,
   });
-  assert.deepEqual(restored.getSubToolParams('shape'), {
+  assert.deepEqual(restored.getSubToolParams('shape_sub_star'), {
     shapeSubtype: 'star', shapeLineWidth: 10, shapeFillMode: 'stroke', shapeCornerRadius: 0,
   });
   assert.deepEqual(restored.getSubToolParams('gradient'), { gradientType: 'radial' });
