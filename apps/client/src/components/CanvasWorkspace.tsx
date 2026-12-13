@@ -205,6 +205,7 @@ import {
   subscribeSliderSideFlip,
 } from './workspace/touchCanvasPrefs';
 import { ALL_SUB_TOOLS, ALL_TOOLS, TOOL_CATEGORIES, findSubTool, getLocalizedCategoryLabel, MAX_BRUSH_SIZE, nextSizeStep } from './workspace/toolCatalog';
+import { cloneGradientConfig, defaultGradientConfig, normalizeGradientConfig } from '../engine/gradientTool';
 import type { SubToolDef, SubToolId, SubToolParams, ToolCategoryId } from './workspace/toolCatalog';
 import { subToolStore, useSubToolStore } from './workspace/subToolStore';
 import { SubToolPanel } from './workspace/SubToolPanel';
@@ -2044,7 +2045,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   };
   const liquify = useLiquifyTool(toolCtx);
   const shapes = useShapeTools(toolCtx);
-  const { shapeSubtype, setShapeSubtype, shapeFillMode, setShapeFillMode, shapeLineWidth, setShapeLineWidth, shapeCornerRadius, setShapeCornerRadius, shapePolygonSides, setShapePolygonSides, gradientMode, setGradientMode, gradientType, setGradientType } = shapes;
+  const { shapeSubtype, setShapeSubtype, shapeFillMode, setShapeFillMode, shapeLineWidth, setShapeLineWidth, shapeCornerRadius, setShapeCornerRadius, shapePolygonSides, setShapePolygonSides, gradientConfig, setGradientConfig } = shapes;
   const selection = useSelectionTools(toolCtx);
   const { wandTolerance, setWandTolerance, wandContiguous, setWandContiguous, hasSelectionState, setHasSelectionState, selectionMode, setSelectionMode, handleClearSelection, growSelection } = selection;
   const { selectionAntialias, setSelectionAntialias, selectionFeather, setSelectionFeather } = selection;
@@ -3600,7 +3601,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       const previousToolForSync = currentToolRef.current;
       const sub = subToolStore.syncFromToolType(tool, { bucketMode, bucketReference });
       if (sub?.categoryId === 'fill' || sub?.categoryId === 'select' || sub?.categoryId === 'vector' ||
-        sub?.categoryId === 'blend' || sub?.categoryId === 'comic' || sub?.categoryId === 'gradient' ||
+        sub?.categoryId === 'blend' || sub?.categoryId === 'comic' ||
+        (sub?.categoryId === 'gradient' && previousToolForSync !== 'gradient') ||
         (sub?.categoryId === 'shape' && previousToolForSync !== 'shape')) {
         applySubTool(sub, preset);
         return;
@@ -3628,7 +3630,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     // The fill tools keep the Transparent Color: the bucket and smart fill then erase.
     const currentBrushProps = brushPropsRef.current ?? brushProps;
     const keepsTransparent = tool === 'pencil' || tool === 'brush' ||
-      ((tool === 'bucket' || tool === 'smart_fill' || tool === 'shape') && previousTool !== 'eraser');
+      ((tool === 'bucket' || tool === 'smart_fill' || tool === 'shape' || tool === 'gradient') && previousTool !== 'eraser');
     if (tool !== 'eraser' && currentBrushProps.isEraser && !keepsTransparent) {
       const next = { ...currentBrushProps, isEraser: false };
       brushPropsRef.current = next;
@@ -3721,6 +3723,15 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         if (params.shapeCornerRadius !== undefined) setShapeCornerRadius(params.shapeCornerRadius);
         if (params.shapePolygonSides !== undefined) setShapePolygonSides(params.shapePolygonSides);
       }
+      if (sub.categoryId === 'gradient') {
+        const fallback = defaultGradientConfig(sub.id);
+        const nextCfg = normalizeGradientConfig(params.gradientConfig ?? sub.defaultParams?.gradientConfig ?? fallback, sub.id);
+        if (!params.gradientConfig && params.gradientType !== undefined) {
+          setGradientConfig({ ...nextCfg, shape: params.gradientType });
+        } else {
+          setGradientConfig(nextCfg);
+        }
+      }
       if (sub.categoryId === 'vector') {
         if (params.vectorEraserMode !== undefined) setVectorEraserMode(params.vectorEraserMode);
         if (params.vectorWidthMode !== undefined) setVectorWidthMode(params.vectorWidthMode);
@@ -3745,9 +3756,6 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
           if (params.liquifyHardness !== undefined) setLiquifyHardness(params.liquifyHardness);
           if (params.liquifyRefAreaOnly !== undefined) setLiquifyRefAreaOnly(params.liquifyRefAreaOnly);
           if (typeof params.brushSize === 'number' && Number.isFinite(params.brushSize)) setLiquifyRadius(params.brushSize);
-          break;
-        case 'gradient':
-          if (params.gradientType !== undefined) setGradientType(params.gradientType);
           break;
       }
       setAppliedSubToolId(sub.id);
@@ -3863,6 +3871,17 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       }
       return;
     }
+    if (shapeSub?.categoryId === 'gradient') {
+      if (currentTool !== 'gradient') return;
+      const savedGrad = subToolStore.getSubToolParams(id);
+      if (savedGrad.gradientType !== gradientConfig.shape || JSON.stringify(savedGrad.gradientConfig) !== JSON.stringify(gradientConfig)) {
+        subToolStore.updateSubToolParams(id, {
+          gradientType: gradientConfig.shape,
+          gradientConfig: cloneGradientConfig(gradientConfig),
+        });
+      }
+      return;
+    }
     if (currentTool !== id) return;
     const brushSize = brushProps.size;
     let params: SubToolParams;
@@ -3877,7 +3896,6 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       case 'liquify':
         params = { brushSize: liquifyRadius, liquifyMode, liquifyStrength, liquifyHardness, liquifyRefAreaOnly };
         break;
-      case 'gradient': params = { gradientType }; break;
       default: return;
     }
     const saved = subToolStore.getSubToolParams(id);
@@ -3886,7 +3904,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     }
   }, [subToolState.activeSubToolId, appliedSubToolId, currentTool, brushProps.size, bezierMode, vectorWidthMode, vectorEraserMode,
     brushProps.flow, smudgeMode, liquifyRadius, liquifyMode, liquifyStrength, liquifyHardness, liquifyRefAreaOnly,
-    shapeSubtype, shapeFillMode, shapeLineWidth, shapeCornerRadius, shapePolygonSides, gradientType]);
+    shapeSubtype, shapeFillMode, shapeLineWidth, shapeCornerRadius, shapePolygonSides, gradientConfig]);
 
   const handleUploadCustomBrush = async (file: File) => {
     const renderer = brushRendererRef.current;
@@ -8619,7 +8637,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       render: () => (
         <SubToolPanel activeCategoryId={subToolState.activeCategoryId} activeSubToolId={subToolState.activeSubToolId}
           onSelectSubTool={handleSelectSubTool} onResetSubTool={handleResetSubTool}
-          currentBrushProps={brushProps} selectedBrushId={selectedBrushId} onApplyPreset={handleApplyPreset} />
+          currentBrushProps={brushProps} selectedBrushId={selectedBrushId} onApplyPreset={handleApplyPreset}
+          activeGradientConfig={currentTool === 'gradient' ? gradientConfig : undefined} />
       ),
     },
     {
@@ -8653,10 +8672,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
             onOpenPresetModal={openBrushToolset}
             onOpenColorWheel={() => setIsColorStudioOpen(true)}
             onActivateCanvasEyedropper={() => handleSelectTool('eyedropper')}
-            gradientMode={gradientMode}
-            onChangeGradientMode={setGradientMode}
-            gradientType={gradientType}
-            onChangeGradientType={setGradientType}
+            gradientConfig={gradientConfig}
+            onChangeGradientConfig={setGradientConfig}
             bucketMode={bucketMode}
             bucketReference={bucketReference}
             onChangeBucketReference={handleBucketReferenceChange}
@@ -8943,8 +8960,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         outline={outlineBrush}
         onOutline={updateOutlineBrush}
         onPickOutlineColor={() => brush.armOutlinePick(currentTool, handleSelectTool)}
-        gradientType={gradientType}
-        onGradientType={setGradientType}
+        gradientConfig={gradientConfig}
+        onGradientConfig={setGradientConfig}
         liquifyMode={liquifyMode}
         onLiquifyMode={setLiquifyMode}
         liquifyStrength={liquifyStrength}

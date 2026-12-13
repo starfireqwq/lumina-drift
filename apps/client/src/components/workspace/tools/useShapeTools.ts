@@ -1,8 +1,16 @@
 import { useRef, useState } from 'react';
-import { Container, FillGradient, Graphics, RenderTexture } from 'pixi.js';
+import { Container, Graphics } from 'pixi.js';
 import { getTileBounds, type TileData, type ToolType } from '@atelier/shared';
 import { RulerManager } from '../../../engine/RulerManager';
 import { calculateGradientTiles, compressTiles } from '../../../engine/commitWorkers';
+import {
+  defaultGradientConfig,
+  isOpaqueGradient,
+  resolveGradientStops,
+  snapGradientEndpoint,
+  type GradientShape,
+  type GradientToolConfig,
+} from '../../../engine/gradientTool';
 import type { Rect } from '../../../engine/LayerManager';
 import { getWrapAroundBoundsOffsets, getWrappedDirtyTilesForBounds } from '../../../engine/wrapAround';
 import { recordUsedColor } from '../../../services/colorHistoryStore';
@@ -134,8 +142,12 @@ export function useShapeTools(ctx: ToolContext) {
   const [shapeCornerRadius, setShapeCornerRadius] = useState<number>(0);
   const [shapePolygonSides, setShapePolygonSidesRaw] = useState<number>(DEFAULT_POLYGON_SIDES);
   const setShapePolygonSides = (n: number) => setShapePolygonSidesRaw(clampPolygonSides(n));
-  const [gradientMode, setGradientMode] = useState<'fg_to_bg' | 'fg_to_trans'>('fg_to_bg');
-  const [gradientType, setGradientType] = useState<'linear' | 'radial'>('linear');
+  const [gradientConfig, setGradientConfig] = useState<GradientToolConfig>(() => defaultGradientConfig());
+  const gradientType = gradientConfig.shape;
+  const setGradientType = (shape: GradientShape) =>
+    setGradientConfig((prev) => (prev.shape === shape ? prev : { ...prev, shape }));
+  const patchGradientConfig = (patch: Partial<GradientToolConfig>) =>
+    setGradientConfig((prev) => ({ ...prev, ...patch }));
 
   const shapeStartPos = useRef<Point | null>(null);
   const wrappedShapeRef = useRef<{ graphic: Graphics; bounds: Rect; regions: Rect[] } | null>(null);
@@ -256,14 +268,42 @@ export function useShapeTools(ctx: ToolContext) {
 
     const g = preview;
     if (isDrawingGradient.current && gradientStartPos.current && g) {
+      const startPt = gradientStartPos.current;
+      const shouldSnap = gradientConfig.angleStepEnabled || Boolean(e.shiftKey);
+      const endPt = shouldSnap
+        ? snapGradientEndpoint(startPt, local, gradientConfig.angleStepEnabled ? gradientConfig.angleStepDeg : 45)
+        : local;
+      const isErase = gradientConfig.blendMode === 'erase' || Boolean(brushProps.isEraser);
+      const lineColor = isErase ? 0xf43f5e : 0x6366f1;
+      const endColor = isErase ? 0xfda4af : 0x38bdf8;
       g.clear();
       g.alpha = 1;
+      const radius = Math.hypot(endPt.x - startPt.x, endPt.y - startPt.y);
+      if (gradientConfig.shape === 'radial' && radius >= 4) {
+        g.circle(startPt.x, startPt.y, radius).stroke({ width: 1.5, color: lineColor, alpha: 0.5 });
+      } else if (gradientConfig.shape === 'ellipse' && radius >= 4) {
+        const ang = Math.atan2(endPt.y - startPt.y, endPt.x - startPt.x);
+        const cosA = Math.cos(ang), sinA = Math.sin(ang);
+        const minor = radius * 0.5;
+        const steps = 48;
+        g.beginPath();
+        for (let i = 0; i <= steps; i++) {
+          const theta = (i / steps) * Math.PI * 2;
+          const lx = Math.cos(theta) * radius;
+          const ly = Math.sin(theta) * minor;
+          const px = startPt.x + lx * cosA - ly * sinA;
+          const py = startPt.y + lx * sinA + ly * cosA;
+          if (i === 0) g.moveTo(px, py);
+          else g.lineTo(px, py);
+        }
+        g.stroke({ width: 1.5, color: lineColor, alpha: 0.5 });
+      }
       g.beginPath();
-      g.moveTo(gradientStartPos.current.x, gradientStartPos.current.y);
-      g.lineTo(local.x, local.y);
-      g.stroke({ width: 2, color: 0x6366f1, alpha: 0.9 });
-      g.circle(gradientStartPos.current.x, gradientStartPos.current.y, 5).fill({ color: 0x6366f1 });
-      g.circle(local.x, local.y, 5).fill({ color: 0x38bdf8 });
+      g.moveTo(startPt.x, startPt.y);
+      g.lineTo(endPt.x, endPt.y);
+      g.stroke({ width: 2, color: lineColor, alpha: 0.9 });
+      g.circle(startPt.x, startPt.y, 5).fill({ color: lineColor });
+      g.circle(endPt.x, endPt.y, 5).fill({ color: endColor });
       ctx.requestRender();
       return true;
     }
@@ -334,24 +374,29 @@ export function useShapeTools(ctx: ToolContext) {
   };
 
   /** Paints the gradient tile-by-tile (clipped to selection) without promoting large canvases to resident textures. */
-  const finishGradient = (local: Point): boolean => {
+  const finishGradient = (e: PointerLike, local: Point): boolean => {
     const { shapeGraphicRef, activeLayer, layerManagerRef, tileEngineRef, canvas, brushProps, selectionEngineRef, user, scopedUndoRef } = ctx;
     if (!isDrawingGradient.current || !gradientStartPos.current || !shapeGraphicRef.current || !activeLayer
       || !layerManagerRef.current || !tileEngineRef.current || !canvas) return false;
     isDrawingGradient.current = false;
-    const { x: startX, y: startY } = gradientStartPos.current;
-    const { x: endX, y: endY } = local;
-    const item = Math.hypot(endX - startX, endY - startY) >= 4 ? layerManagerRef.current.getLayerItem(activeLayer.id) : null;
+    const startPt = gradientStartPos.current;
+    const shouldSnap = gradientConfig.angleStepEnabled || Boolean(e.shiftKey);
+    const endPt = shouldSnap
+      ? snapGradientEndpoint(startPt, local, gradientConfig.angleStepEnabled ? gradientConfig.angleStepDeg : 45)
+      : local;
+    const { x: startX, y: startY } = startPt;
+    const { x: endX, y: endY } = endPt;
+    const effectiveBlend = brushProps.isEraser ? 'erase' : gradientConfig.blendMode;
+    const alphaLocked = Boolean(activeLayer.alphaLocked);
+    const blocked = effectiveBlend === 'erase' && alphaLocked;
+    const item = !blocked && Math.hypot(endX - startX, endY - startY) >= 4
+      ? layerManagerRef.current.getLayerItem(activeLayer.id)
+      : null;
     if (item) {
       const fg = brushProps.color || '#000000';
-      const hexToRgba = (hex: string, alpha: number) => {
-        let c = hex.replace('#', '');
-        if (c.length === 3) c = c[0] + c[0] + c[1] + c[1] + c[2] + c[2];
-        const num = parseInt(c, 16);
-        if (isNaN(num)) return `rgba(0,0,0,${alpha})`;
-        return `rgba(${(num >> 16) & 255},${(num >> 8) & 255},${num & 255},${alpha})`;
-      };
-      const bg = gradientMode === 'fg_to_trans' ? hexToRgba(fg, 0) : brushProps.secondaryColor || '#FFFFFF';
+      const bg = brushProps.secondaryColor || '#FFFFFF';
+      const resolvedStops = resolveGradientStops(gradientConfig.stops, fg, bg);
+      const effectiveOpacity = gradientConfig.opacity;
       const rulerMgr = RulerManager.getInstance();
       const isSym = rulerMgr.state.mode === 'symmetry';
       const startSyms = isSym ? rulerMgr.getSymmetryPoints({ x: startX, y: startY }) : [{ x: startX, y: startY }];
@@ -364,78 +409,89 @@ export function useShapeTools(ctx: ToolContext) {
       const by0 = maskData ? maskData.bounds.minY : 0;
       const bx1 = maskData ? maskData.bounds.maxX + 1 : canvas.width;
       const by1 = maskData ? maskData.bounds.maxY + 1 : canvas.height;
-      const dirtyCoords = te.getDirtyTilesForBounds(bx0, by0, bx1, by1);
+      let dirtyCoords = te.getDirtyTilesForBounds(bx0, by0, bx1, by1);
+      if (effectiveBlend === 'erase' || alphaLocked) {
+        const occupied = lm.occupiedTiles(layerId);
+        if (occupied) {
+          const occSet = new Set(occupied.map((c) => `${c.col}_${c.row}`));
+          dirtyCoords = dirtyCoords.filter((c) => occSet.has(`${c.col}_${c.row}`));
+        }
+      }
       const effectiveUserId = ctx.userRef.current?.id || user?.id || 'guest';
 
-      commitInOrder(async () => {
-        const stillHere = () => layerManagerRef.current === lm && lm.getLayerItem(layerId) === item;
-        if (!stillHere()) return null;
-        const opaqueHex = /^#(?:[\da-f]{3}|[\da-f]{6})$/i;
-        if (!maskData && !isSym && brushProps.opacity === 1 && opaqueHex.test(fg) && opaqueHex.test(bg)) {
-          // An opaque gradient covers the whole layer. Build the new tiles while the
-          // existing pixels are read for undo, without cloning them into the workers.
-          const empty = new Uint8Array(0);
-          const geometry: TileData[] = dirtyCoords.map(({ col, row }) => {
-            const { width, height } = getTileBounds(col, row, te.tileSize, canvas.width, canvas.height);
-            return { col, row, width, height, compression: 'raw', data: empty, byteLength: 0 };
+      if (dirtyCoords.length > 0) {
+        const canReplace =
+          !maskData &&
+          !isSym &&
+          !alphaLocked &&
+          effectiveBlend === 'normal' &&
+          isOpaqueGradient(resolvedStops, effectiveOpacity, gradientConfig.edgeMode);
+        commitInOrder(async () => {
+          const stillHere = () => layerManagerRef.current === lm && lm.getLayerItem(layerId) === item;
+          if (!stillHere()) return null;
+          if (canReplace) {
+            const empty = new Uint8Array(0);
+            const geometry: TileData[] = dirtyCoords.map(({ col, row }) => {
+              const { width, height } = getTileBounds(col, row, te.tileSize, canvas.width, canvas.height);
+              return { col, row, width, height, compression: 'raw', data: empty, byteLength: 0 };
+            });
+            const [beforeTiles, afterRaw] = await Promise.all([
+              lm.readTilesAsync(layerId, dirtyCoords).then(compressTiles),
+              calculateGradientTiles(geometry, {
+                rays: [{ start: { x: startX, y: startY }, end: { x: endX, y: endY } }],
+                type: gradientConfig.shape,
+                stops: resolvedStops,
+                edgeMode: gradientConfig.edgeMode,
+                blendMode: effectiveBlend,
+                alphaLocked: false,
+                opacity: 1,
+                tileSize: te.tileSize,
+                canvasWidth: canvas.width,
+                replace: true,
+              }),
+            ]);
+            if (!stillHere()) return null;
+            lm.applyTiles(layerId, afterRaw);
+            lm.syncPingPong(layerId);
+            const afterTiles = await compressTiles(afterRaw);
+            return stillHere() ? { beforeTiles, afterTiles } : null;
+          }
+          const beforeRaw = await lm.readTilesAsync(layerId, dirtyCoords);
+          if (!stillHere()) return null;
+          const afterRaw = await calculateGradientTiles(beforeRaw, {
+            rays: startSyms.map((start, i) => ({ start, end: endSyms[i] ?? { x: endX, y: endY } })),
+            type: gradientConfig.shape,
+            stops: resolvedStops,
+            edgeMode: gradientConfig.edgeMode,
+            blendMode: effectiveBlend,
+            alphaLocked,
+            opacity: effectiveOpacity,
+            tileSize: te.tileSize,
+            canvasWidth: canvas.width,
+            mask: maskData?.data,
           });
-          const [beforeTiles, afterRaw] = await Promise.all([
-            lm.readTilesAsync(layerId, dirtyCoords).then(compressTiles),
-            calculateGradientTiles(geometry, {
-              rays: [{ start: { x: startX, y: startY }, end: { x: endX, y: endY } }],
-              type: gradientType, fg, bg, opacity: 1, tileSize: te.tileSize, canvasWidth: canvas.width, replace: true,
-            }),
-          ]);
           if (!stillHere()) return null;
           lm.applyTiles(layerId, afterRaw);
           lm.syncPingPong(layerId);
-          const afterTiles = await compressTiles(afterRaw);
+          const [beforeTiles, afterTiles] = await Promise.all([compressTiles(beforeRaw), compressTiles(afterRaw)]);
           return stillHere() ? { beforeTiles, afterTiles } : null;
-        }
-        if (!maskData && !isSym) {
-          const start = { x: startX, y: startY };
-          const end = { x: endX, y: endY };
-          const stops = [{ offset: 0, color: fg }, { offset: 1, color: bg }];
-          const common = { textureSpace: 'global' as const, colorStops: stops };
-          const gradient = new FillGradient(gradientType === 'radial'
-            ? { ...common, type: 'radial', center: start, outerCenter: start, innerRadius: 0,
-                outerRadius: Math.hypot(endX - startX, endY - startY) }
-            : { ...common, type: 'linear', start, end, textureSize: 1024 });
-          const graphic = new Graphics().rect(0, 0, canvas.width, canvas.height)
-            .fill({ fill: gradient, alpha: brushProps.opacity });
-          const diff = diffTilesAsync(lm, layerId, dirtyCoords, () => {
-            const target = lm.drawTarget(layerId);
-            if (target instanceof RenderTexture) ctx.pixiAppRef.current?.renderer.render({ container: graphic, target, clear: false });
-            else target?.draw(graphic, 0, 0, canvas.width, canvas.height);
+        }, (res) => {
+          if (!res) return;
+          scopedUndoRef.current.push({
+            opId: `op_gradient_${Date.now()}`,
+            userId: effectiveUserId,
+            layerId,
+            opType: 'STROKE',
+            beforeTiles: res.beforeTiles,
+            afterTiles: res.afterTiles,
+            timestamp: Date.now(),
+            desc: effectiveBlend === 'erase' ? '漸層橡皮擦' : '漸層填色',
           });
-          graphic.destroy();
-          gradient.destroy();
-          lm.syncPingPong(layerId);
-          const result = await diff;
-          return stillHere() ? result : null;
-        }
-        const beforeRaw = await lm.readTilesAsync(layerId, dirtyCoords);
-        if (!stillHere()) return null;
-        const afterRaw = await calculateGradientTiles(beforeRaw, {
-          rays: startSyms.map((start, i) => ({ start, end: endSyms[i] ?? { x: endX, y: endY } })),
-          type: gradientType, fg, bg, opacity: brushProps.opacity, tileSize: te.tileSize,
-          canvasWidth: canvas.width, mask: maskData?.data,
+          ctx.updateUndoRedoState();
+          ctx.commitOp(layerId, 'STROKE', { tool: 'gradient', tiles: res.afterTiles }, true);
+          if (effectiveBlend !== 'erase' && res.afterTiles.length > 0) recordUsedColor(fg);
         });
-        if (!stillHere()) return null;
-        lm.applyTiles(layerId, afterRaw);
-        lm.syncPingPong(layerId);
-        const [beforeTiles, afterTiles] = await Promise.all([compressTiles(beforeRaw), compressTiles(afterRaw)]);
-        return stillHere() ? { beforeTiles, afterTiles } : null;
-      }, (res) => {
-        if (!res) return;
-        scopedUndoRef.current.push({
-          opId: `op_gradient_${Date.now()}`, userId: effectiveUserId, layerId, opType: 'STROKE',
-          beforeTiles: res.beforeTiles, afterTiles: res.afterTiles, timestamp: Date.now(), desc: '漸層填色',
-        });
-        ctx.updateUndoRedoState();
-        ctx.commitOp(layerId, 'STROKE', { tool: 'gradient', tiles: res.afterTiles }, true);
-        if (res.afterTiles.length > 0) recordUsedColor(fg);
-      });
+      }
     }
     shapeGraphicRef.current.clear();
     gradientStartPos.current = null;
@@ -444,7 +500,7 @@ export function useShapeTools(ctx: ToolContext) {
   };
 
   /** Ends a drag; false when no shape / gradient drag was active. */
-  const finish = (e: PointerLike, local: Point): boolean => finishShape(e, local) || finishGradient(local);
+  const finish = (e: PointerLike, local: Point): boolean => finishShape(e, local) || finishGradient(e, local);
 
   /** Drops a drag without painting (multi-touch gesture, canvas switch). */
   const cancel = () => {
@@ -462,7 +518,7 @@ export function useShapeTools(ctx: ToolContext) {
     shapeLineWidth, setShapeLineWidth,
     shapeCornerRadius, setShapeCornerRadius,
     shapePolygonSides, setShapePolygonSides,
-    gradientMode, setGradientMode,
+    gradientConfig, setGradientConfig, patchGradientConfig,
     gradientType, setGradientType,
     start,
     move,

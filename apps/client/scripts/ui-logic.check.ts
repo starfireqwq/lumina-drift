@@ -5575,7 +5575,7 @@ await (async () => {
   store.updateSubToolParams('vector_width', { vectorWidthMode: 'thin' });
   store.updateSubToolParams('select_rect', { selectionFeather: 6, selectionAntialias: false });
   store.updateSubToolParams('shape_sub_star', { shapeLineWidth: 10 });
-  store.updateSubToolParams('gradient', { gradientType: 'radial' });
+  store.updateSubToolParams('gradient_fg_to_trans', { gradientType: 'radial' });
 
   const restored = createSubToolStore(storage);
   assert.deepEqual(restored.getSubToolParams('vector_eraser'), { vectorEraserMode: 'partial', brushSize: 42 });
@@ -5589,7 +5589,7 @@ await (async () => {
   assert.deepEqual(restored.getSubToolParams('shape_sub_star'), {
     shapeSubtype: 'star', shapeLineWidth: 10, shapeFillMode: 'stroke', shapeCornerRadius: 0,
   });
-  assert.deepEqual(restored.getSubToolParams('gradient'), { gradientType: 'radial' });
+  assert.equal(restored.getSubToolParams('gradient_fg_to_trans').gradientType, 'radial');
 }
 
 // Phase 3: default shortcuts distinguish categories from individual tools.

@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { MAX_STABILIZER_LEVEL, STABILIZER_LEVEL_STEP, ToolType, VectorEraserMode, VectorWidthMode } from '@atelier/shared';
 import {
   AlignLeft,
+  ArrowLeftRight,
   ClipboardPaste,
   Copy,
   Crop,
@@ -24,6 +25,15 @@ import { FontPicker } from '../FontPicker';
 import { LiquifyMode } from '../../engine/LiquifyEngine';
 import { SmudgeMode } from '../../engine/BlurSmudgeEngine';
 import { OutlineSettings } from '../../engine/colorOutline';
+import {
+  buildGradientCss,
+  reverseGradientStops,
+  type GradientBlendMode,
+  type GradientEdgeMode,
+  type GradientShape,
+  type GradientToolConfig,
+} from '../../engine/gradientTool';
+import { GradientToolEditor } from './GradientToolEditor';
 import { findSubTool, findTool, getLocalizedSubTool, getLocalizedTool, type SubToolId } from './toolCatalog';
 import { useShortcutLabel } from './ToolRail';
 import { ColorWheelStudio } from '../ColorWheelStudio';
@@ -98,6 +108,81 @@ export const ColorPopoverButton: React.FC<{
             onActivateCanvasEyedropper={onPick ? () => { setOpen(false); onPick(); } : undefined} />
         </div>,
         document.body
+      )}
+    </>
+  );
+};
+
+const GRADIENT_BAR_CHECKERBOARD: React.CSSProperties = {
+  backgroundImage:
+    'linear-gradient(45deg, #52525b 25%, transparent 25%), linear-gradient(-45deg, #52525b 25%, transparent 25%), linear-gradient(45deg, transparent 75%, #52525b 75%), linear-gradient(-45deg, transparent 75%, #52525b 75%)',
+  backgroundSize: '8px 8px',
+  backgroundPosition: '0 0, 0 4px, 4px -4px, -4px 0',
+  backgroundColor: '#27272a',
+};
+
+const GradientPopoverButton: React.FC<{
+  config: GradientToolConfig;
+  fgColor: string;
+  bgColor: string;
+  onChange: (next: GradientToolConfig) => void;
+  label: string;
+}> = ({ config, fgColor, bgColor, onChange, label }) => {
+  const [open, setOpen] = useState(false);
+  const btnRef = useRef<HTMLButtonElement>(null);
+  const popRef = useRef<HTMLDivElement>(null);
+  const pos = useAnchoredPopover(open, btnRef, popRef, { align: 'left', gap: 6, margin: 8, fallbackWidth: Math.round(288 * getUiScale()) });
+  useEffect(() => {
+    if (!open) return;
+    const close = (e: PointerEvent) => {
+      const target = e.target as Node | null;
+      if (!btnRef.current?.contains(target) && !popRef.current?.contains(target)) setOpen(false);
+    };
+    const esc = (e: KeyboardEvent) => e.key === 'Escape' && setOpen(false);
+    window.addEventListener('pointerdown', close, true);
+    window.addEventListener('keydown', esc);
+    return () => {
+      window.removeEventListener('pointerdown', close, true);
+      window.removeEventListener('keydown', esc);
+    };
+  }, [open]);
+
+  const bgCss = buildGradientCss(config.stops, fgColor, bgColor, config.blendMode === 'erase');
+
+  return (
+    <>
+      <button
+        ref={btnRef}
+        type="button"
+        data-testid="gradient-bar-popover-trigger"
+        aria-label={label}
+        aria-expanded={open}
+        title={label}
+        onClick={() => setOpen((v) => !v)}
+        className="relative h-7 w-24 shrink-0 overflow-hidden rounded-md border border-neutral-600 hover:border-indigo-400 transition"
+        style={GRADIENT_BAR_CHECKERBOARD}
+      >
+        <span className="absolute inset-0" style={{ background: bgCss }} />
+      </button>
+      {open && typeof document !== 'undefined' && createPortal(
+        <div
+          ref={pos.setPopoverEl}
+          role="dialog"
+          aria-label={label}
+          style={{ left: pos.left, top: pos.top, maxHeight: pos.maxHeight }}
+          className="fixed z-[95] w-72 max-w-[calc(100vw-16px)] overflow-y-auto atelier-popover atelier-menu-in p-3"
+        >
+          <div className="mb-2 text-[11px] font-bold text-neutral-200">{label}</div>
+          <GradientToolEditor
+            config={config}
+            fgColor={fgColor}
+            bgColor={bgColor}
+            onChange={onChange}
+            showPresets
+            showToolControls={false}
+          />
+        </div>,
+        document.body,
       )}
     </>
   );
@@ -327,8 +412,8 @@ export interface ToolOptionsBarProps {
   onOutline: (patch: Partial<OutlineSettings>) => void;
   /** Canvas eyedropper for the outline colour (picks once, then returns to the brush) */
   onPickOutlineColor?: () => void;
-  gradientType: 'linear' | 'radial';
-  onGradientType: (t: 'linear' | 'radial') => void;
+  gradientConfig: GradientToolConfig;
+  onGradientConfig: (config: GradientToolConfig) => void;
   // liquify
   liquifyMode: LiquifyMode;
   onLiquifyMode: (m: LiquifyMode) => void;
@@ -866,8 +951,70 @@ export const ToolOptionsBar: React.FC<ToolOptionsBarProps> = (p) => {
       {t === 'gradient' && (
         <>
           <Sep />
-          <Segmented label={tr.toolOptions.gradientType} value={p.gradientType} onChange={p.onGradientType}
-            options={[{ id: 'linear', label: tr.toolOptions.gradientLinear }, { id: 'radial', label: tr.toolOptions.gradientRadial }]} />
+          <GradientPopoverButton
+            config={p.gradientConfig}
+            fgColor={p.brushProps.color || '#000000'}
+            bgColor={p.brushProps.secondaryColor || '#ffffff'}
+            onChange={p.onGradientConfig}
+            label={tr.toolOptions.gradientEditStops}
+          />
+          <button
+            type="button"
+            title={tr.toolOptions.gradientReverse}
+            aria-label={tr.toolOptions.gradientReverse}
+            onClick={() => p.onGradientConfig({ ...p.gradientConfig, stops: reverseGradientStops(p.gradientConfig.stops) })}
+            className="atelier-icon-btn h-7 w-7 shrink-0"
+          >
+            <ArrowLeftRight className="h-3.5 w-3.5" />
+          </button>
+          <Sep />
+          <Segmented<GradientShape>
+            label={tr.toolOptions.gradientType}
+            value={p.gradientConfig.shape}
+            onChange={(shape) => p.onGradientConfig({ ...p.gradientConfig, shape })}
+            options={[
+              { id: 'linear', label: tr.toolOptions.gradientLinear },
+              { id: 'radial', label: tr.toolOptions.gradientRadial },
+              { id: 'ellipse', label: tr.toolOptions.gradientEllipse },
+            ]}
+          />
+          <Sep />
+          <Segmented<GradientEdgeMode>
+            label={tr.toolOptions.gradientEdgeMode}
+            value={p.gradientConfig.edgeMode}
+            onChange={(edgeMode) => p.onGradientConfig({ ...p.gradientConfig, edgeMode })}
+            options={[
+              { id: 'clamp', label: tr.toolOptions.gradientEdgeClamp },
+              { id: 'repeat', label: tr.toolOptions.gradientEdgeRepeat },
+              { id: 'mirror', label: tr.toolOptions.gradientEdgeMirror },
+              { id: 'none', label: tr.toolOptions.gradientEdgeNone },
+            ]}
+          />
+          <Sep />
+          <label className="flex shrink-0 items-center gap-1.5 text-[11px] text-neutral-300">
+            <span>{tr.toolOptions.gradientBlendMode}</span>
+            <select
+              aria-label={tr.toolOptions.gradientBlendMode}
+              value={p.gradientConfig.blendMode}
+              onChange={(e) => p.onGradientConfig({ ...p.gradientConfig, blendMode: e.target.value as GradientBlendMode })}
+              className="atelier-field h-7 px-1.5 text-[11px]"
+            >
+              <option value="normal">{tr.toolOptions.gradientBlendNormal}</option>
+              <option value="multiply">{tr.toolOptions.gradientBlendMultiply}</option>
+              <option value="screen">{tr.toolOptions.gradientBlendScreen}</option>
+              <option value="overlay">{tr.toolOptions.gradientBlendOverlay}</option>
+              <option value="erase">{tr.toolOptions.gradientBlendErase}</option>
+            </select>
+          </label>
+          <Sep />
+          <SliderField
+            label={tr.toolOptions.gradientOpacity}
+            value={Math.max(1, Math.round(p.gradientConfig.opacity * 100))}
+            min={1}
+            max={100}
+            suffix="%"
+            onChange={(v) => p.onGradientConfig({ ...p.gradientConfig, opacity: v / 100 })}
+          />
         </>
       )}
 

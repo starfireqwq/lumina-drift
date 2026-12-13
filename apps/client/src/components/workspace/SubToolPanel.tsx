@@ -1,6 +1,12 @@
 import { lazy, Suspense, useEffect, useRef } from 'react';
 import type { AtelierBrushPreset } from '@atelier/shared';
 import type { BrushProperties } from '../../engine/BrushRenderer';
+import {
+  buildGradientCss,
+  defaultGradientConfig,
+  normalizeGradientConfig,
+  type GradientToolConfig,
+} from '../../engine/gradientTool';
 import { useI18n } from '../../context/I18nContext';
 import { resolveTheme } from '../../theme/themes';
 import { findCategory, findSubTool, getLocalizedCategoryLabel, getLocalizedSubTool } from './toolCatalog';
@@ -74,11 +80,20 @@ interface SubToolPanelProps {
   currentBrushProps: BrushProperties;
   selectedBrushId: string | null;
   onApplyPreset: (preset: AtelierBrushPreset) => void;
+  activeGradientConfig?: GradientToolConfig;
 }
+
+const GRADIENT_CHECKERBOARD = {
+  backgroundImage:
+    'linear-gradient(45deg, #52525b 25%, transparent 25%), linear-gradient(-45deg, #52525b 25%, transparent 25%), linear-gradient(45deg, transparent 75%, #52525b 75%), linear-gradient(-45deg, transparent 75%, #52525b 75%)',
+  backgroundSize: '8px 8px',
+  backgroundPosition: '0 0, 0 4px, 4px -4px, -4px 0',
+  backgroundColor: '#27272a',
+};
 
 export function SubToolPanel({
   activeCategoryId, activeSubToolId, onSelectSubTool, onResetSubTool,
-  currentBrushProps, selectedBrushId, onApplyPreset,
+  currentBrushProps, selectedBrushId, onApplyPreset, activeGradientConfig,
 }: SubToolPanelProps) {
   const { t, themeId, customTheme } = useI18n();
   const isLight = resolveTheme(themeId, customTheme).base === 'light';
@@ -88,6 +103,7 @@ export function SubToolPanel({
   const title = getLocalizedCategoryLabel(activeCategoryId, t);
   const showBrushPresets = activeCategoryId === 'paint';
   const showEraserPreviews = activeCategoryId === 'eraser';
+  const showGradientPreviews = activeCategoryId === 'gradient';
 
   return (
     <div className={`flex min-h-0 flex-col ${showBrushPresets ? 'h-full' : ''}`}>
@@ -136,7 +152,12 @@ export function SubToolPanel({
                 eraserOpacity: currentBrushProps.opacity,
               }
               : sub.defaultParams;
-            return (
+              const gradPreviewCfg = showGradientPreviews
+                ? (active && activeGradientConfig
+                  ? activeGradientConfig
+                  : normalizeGradientConfig(sub.defaultParams?.gradientConfig ?? defaultGradientConfig(sub.id), sub.id))
+                : null;
+              return (
               <button
                 key={sub.id}
                 type="button"
@@ -144,7 +165,7 @@ export function SubToolPanel({
                 aria-pressed={active}
                 title={hint}
                 onClick={() => onSelectSubTool(sub.id)}
-                className={`flex min-w-0 items-center gap-2 border-b border-neutral-700/60 px-2.5 ${showEraserPreviews ? 'py-1.5' : 'py-2'} text-left text-xs transition ${
+                className={`flex min-w-0 items-center gap-2 border-b border-neutral-700/60 px-2.5 ${showEraserPreviews || showGradientPreviews ? 'py-1.5' : 'py-2'} text-left text-xs transition ${
                   active
                     ? 'bg-indigo-600/25 text-neutral-50'
                     : 'text-neutral-200 hover:bg-neutral-800/70'
@@ -152,6 +173,24 @@ export function SubToolPanel({
               >
                 {showEraserPreviews ? (
                   <EraserStrokePreview params={liveEraserParams} isLight={isLight} />
+                ) : gradPreviewCfg ? (
+                  <span
+                    aria-hidden="true"
+                    className="relative h-5 w-16 shrink-0 overflow-hidden rounded-[3px] border border-neutral-600/80"
+                    style={GRADIENT_CHECKERBOARD}
+                  >
+                    <span
+                      className="absolute inset-0"
+                      style={{
+                        background: buildGradientCss(
+                          gradPreviewCfg.stops,
+                          currentBrushProps.color || '#000000',
+                          currentBrushProps.secondaryColor || '#ffffff',
+                          gradPreviewCfg.blendMode === 'erase',
+                        ),
+                      }}
+                    />
+                  </span>
                 ) : (
                   <Icon className="h-3.5 w-3.5 shrink-0 text-neutral-300" />
                 )}

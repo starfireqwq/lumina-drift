@@ -2,6 +2,14 @@ import React from 'react';
 import type { ToolType, VectorEraserMode, VectorWidthMode } from '@atelier/shared';
 import type { SmudgeMode } from '../../engine/BlurSmudgeEngine';
 import type { LiquifyMode } from '../../engine/LiquifyEngine';
+import {
+  cloneGradientConfig,
+  DEFAULT_GRADIENT_SUBTOOL_ID,
+  GRADIENT_TOOL_PRESETS,
+  type GradientPresetSubToolId,
+  type GradientShape,
+  type GradientToolConfig,
+} from '../../engine/gradientTool';
 import type { Translations } from '../../locales';
 import type { ShapeSubtype } from './tools/useShapeTools';
 import {
@@ -252,7 +260,8 @@ export interface SubToolParams {
   liquifyStrength?: number;
   liquifyHardness?: number;
   liquifyRefAreaOnly?: boolean;
-  gradientType?: 'linear' | 'radial';
+  gradientType?: GradientShape;
+  gradientConfig?: GradientToolConfig;
   shapeSubtype?: ShapeSubtype;
   shapeFillMode?: 'stroke' | 'fill' | 'stroke_and_fill';
   shapeLineWidth?: number;
@@ -483,7 +492,25 @@ export const TOOL_CATEGORIES: ToolCategoryDef[] = [
       }),
     ],
   },
-  defineCategory('gradient', '漸層', 'gradient', [], { gradientType: 'linear' }),
+  {
+    id: 'gradient',
+    label: '漸層',
+    icon: Blend,
+    shortcutId: 'tool_gradient',
+    defaultSubToolId: DEFAULT_GRADIENT_SUBTOOL_ID,
+    subTools: GRADIENT_TOOL_PRESETS.map((preset) =>
+      defineSubTool('gradient', 'gradient', {
+        id: preset.id,
+        label: preset.id,
+        hint: '',
+        icon: preset.id === 'gradient_eraser' ? Eraser : Blend,
+        defaultParams: {
+          gradientType: preset.config.shape,
+          gradientConfig: cloneGradientConfig(preset.config),
+        },
+      }),
+    ),
+  },
   defineCategory('eyedropper', '滴管', 'eyedropper'),
   {
     id: 'select',
@@ -596,9 +623,24 @@ const subToolLocaleKeys: Partial<Record<SubToolId, readonly [keyof Translations[
   fill_lasso: ['fillLasso', 'fillLassoHint'],
 };
 
+const gradientLocaleKeys: Record<GradientPresetSubToolId, readonly [keyof Translations['toolOptions'], keyof Translations['toolOptions']]> = {
+  gradient_fg_to_trans: ['gradientPresetFgTrans', 'gradientPresetFgTransHint'],
+  gradient_fg_to_bg: ['gradientPresetFgBg', 'gradientPresetFgBgHint'],
+  gradient_eraser: ['gradientPresetEraser', 'gradientPresetEraserHint'],
+  gradient_day_sky: ['gradientPresetDaySky', 'gradientPresetDaySkyHint'],
+  gradient_sunset: ['gradientPresetSunset', 'gradientPresetSunsetHint'],
+  gradient_night_sky: ['gradientPresetNightSky', 'gradientPresetNightSkyHint'],
+  gradient_rainbow: ['gradientPresetRainbow', 'gradientPresetRainbowHint'],
+  gradient_manga: ['gradientPresetManga', 'gradientPresetMangaHint'],
+};
+
 export const getLocalizedSubTool = (id: SubToolId, t: Translations): { label: string; hint: string } => {
   const sub = findSubTool(id);
   if (!sub) return { label: id, hint: '' };
+  if (sub.categoryId === 'gradient' && id in gradientLocaleKeys) {
+    const [labelKey, hintKey] = gradientLocaleKeys[id as GradientPresetSubToolId];
+    return { label: t.toolOptions[labelKey], hint: t.toolOptions[hintKey] };
+  }
   if (sub.categoryId === 'shape') {
     const subtype = sub.defaultParams?.shapeSubtype;
     if (subtype && subtype in shapeLocaleKeys) {

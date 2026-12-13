@@ -1,9 +1,11 @@
 import React, { useRef } from 'react';
 import { BrushProperties } from '../engine/BrushRenderer';
 import { isBrushTool } from '../engine/brushToolSettings';
+import { defaultGradientConfig, type GradientToolConfig } from '../engine/gradientTool';
 import { LiquifyMode } from '../engine/LiquifyEngine';
 import { SmudgeMode } from '../engine/BlurSmudgeEngine';
 import { ColorWheelStudio } from './ColorWheelStudio';
+import { GradientToolEditor } from './workspace/GradientToolEditor';
 import { LayerModel, MAX_STABILIZER_LEVEL, STABILIZER_LEVEL_STEP, ToolType, VectorEraserMode, VectorWidthMode } from '@atelier/shared';
 import { AntiAliasSelector } from './AntiAliasSelector';
 import { useI18n } from '../context/I18nContext';
@@ -83,10 +85,8 @@ interface FloatingStudioPanelProps {
   onClearCustomBrush: () => void;
   onOpenPresetModal?: () => void;
   onOpenColorWheel?: () => void;
-  gradientMode?: 'fg_to_bg' | 'fg_to_trans';
-  onChangeGradientMode?: (mode: 'fg_to_bg' | 'fg_to_trans') => void;
-  gradientType?: 'linear' | 'radial';
-  onChangeGradientType?: (type: 'linear' | 'radial') => void;
+  gradientConfig?: GradientToolConfig;
+  onChangeGradientConfig?: (config: GradientToolConfig) => void;
   // Phase 7: AI Smart Fill
   layers?: LayerModel[];
   smartFillReference?: 'current' | 'all' | 'reference';
@@ -168,10 +168,8 @@ export const FloatingStudioPanel: React.FC<FloatingStudioPanelProps> = ({
   onClearCustomBrush,
   onOpenPresetModal,
   onOpenColorWheel,
-  gradientMode = 'fg_to_bg',
-  onChangeGradientMode,
-  gradientType = 'linear',
-  onChangeGradientType,
+  gradientConfig,
+  onChangeGradientConfig,
   layers = [],
   smartFillReference = 'reference',
   onChangeSmartFillReference,
@@ -271,39 +269,17 @@ export const FloatingStudioPanel: React.FC<FloatingStudioPanelProps> = ({
           {/* Tool-specific options (colour lives in the 色彩 panel) */}
           {currentTool === 'gradient' && (
             <div className="flex flex-col gap-2 p-2.5 bg-neutral-900/60 rounded-xl border border-neutral-800">
-              {/* Gradient Tool Specific Options */}
-              {currentTool === 'gradient' && (
-                <div className="pt-2 border-t border-neutral-800 space-y-2">
-                  <span className="text-[10px] text-indigo-400 font-bold block">{t.tools.gradient} {t.tools.selectionOptions}</span>
-                  <div className="flex gap-1.5 text-[11px]">
-                    <button
-                      type="button"
-                      onClick={() => onChangeGradientMode?.('fg_to_bg')}
-                      className={`flex-1 py-1 rounded text-center font-medium transition ${
-                        gradientMode === 'fg_to_bg'
-                          ? 'bg-indigo-600 text-white'
-                          : 'bg-neutral-800 text-neutral-400'
-                      }`}
-                    >
-                      {t.toolOptions.gradFgBg}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onChangeGradientMode?.('fg_to_trans')}
-                      className={`flex-1 py-1 rounded text-center font-medium transition ${
-                        gradientMode === 'fg_to_trans'
-                          ? 'bg-indigo-600 text-white'
-                          : 'bg-neutral-800 text-neutral-400'
-                      }`}
-                    >
-                      {t.toolOptions.gradFgTransparent}
-                    </button>
-                  </div>
-                </div>
-              )}
-
-
-
+              <span className="text-[10px] text-indigo-400 font-bold block">
+                {t.tools.gradient} {t.tools.selectionOptions}
+              </span>
+              <GradientToolEditor
+                config={gradientConfig ?? defaultGradientConfig()}
+                fgColor={brushProps.color || '#000000'}
+                bgColor={brushProps.secondaryColor || '#ffffff'}
+                onChange={(next) => onChangeGradientConfig?.(next)}
+                showPresets
+                showToolControls
+              />
             </div>
           )}
 

@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from 'react';
 import type { ToolType } from '@atelier/shared';
+import { defaultGradientConfig, normalizeGradientConfig } from '../../engine/gradientTool';
 import { ALL_SUB_TOOLS, TOOL_CATEGORIES, findCategory, findSubTool, findSubToolForTool } from './toolCatalog';
 import type { SubToolDef, SubToolId, SubToolParams, ToolCategoryId } from './toolCatalog';
 
@@ -52,6 +53,8 @@ const LEGACY_SUBTOOL_MAP: Record<string, SubToolId> = {
   eraser: 'eraser_hard',
   // Before each shape became its own sub tool (v1.7.1) there was one 圖形 sub tool
   shape: 'shape_sub_rect',
+  // Before gradient presets became their own sub tools (v1.7.1) there was one 漸層 sub tool
+  gradient: 'gradient_fg_to_trans',
 };
 
 /** The old single 圖形 sub tool's shape → the sub tool that draws it now (and the polygon's sides) */
@@ -137,6 +140,16 @@ function loadState(storage: StorageLike | undefined): SubToolStoreState {
   }
   if (!paramsBySubTool.fill_enclose && isRecord(savedParams.fill_paint_unfilled)) {
     paramsBySubTool.fill_enclose = { ...savedParams.fill_paint_unfilled, smartFillMode: 'paint' };
+  }
+  if (!paramsBySubTool.gradient_fg_to_trans && isRecord(savedParams.gradient)) {
+    const legacyGrad = savedParams.gradient;
+    const baseCfg = defaultGradientConfig('gradient_fg_to_trans');
+    const shape = legacyGrad.gradientType === 'radial' ? 'radial' : legacyGrad.gradientType === 'ellipse' ? 'ellipse' : baseCfg.shape;
+    paramsBySubTool.gradient_fg_to_trans = {
+      ...legacyGrad,
+      gradientType: shape,
+      gradientConfig: normalizeGradientConfig({ ...baseCfg, shape }, 'gradient_fg_to_trans'),
+    };
   }
 
   return {
