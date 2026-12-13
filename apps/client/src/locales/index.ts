@@ -55,6 +55,10 @@ const FALLBACK_SYSTEM_TRANSLATIONS = {
     apiRequestFailed: 'Server request failed (HTTP {status}).',
     apiBadResponse: "Couldn't read the server's reply. Check the server URL.",
   },
+  auth: {
+    invalidServerUrl: "The server URL isn't valid.",
+    serverIdentityUnverified: "Couldn't verify this server's identity.",
+  },
   alerts: {
     zipSlipBlocked: 'The archive contains an unsafe path, such as a .. segment or an absolute path. Opening was stopped.',
     zipTooManyEntries: 'The archive contains more entries than the safety limit allows.',

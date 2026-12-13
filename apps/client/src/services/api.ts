@@ -1,6 +1,7 @@
 import {
   AddCanvasMemberDto,
   AssignableCanvasRole,
+  AuthErrorCode,
   AuthResponse,
   CanvasDetailResponse,
   CanvasMemberModel,
@@ -25,8 +26,11 @@ import {
 } from '@atelier/shared';
 import { OfflineSessionStore } from './offlineStore';
 import { isLoopbackServer, parseServerLink, resolveServerTargetOrigin } from '../utils/serverLinks';
-import { apiErrorMessage } from '../utils/apiErrors';
+import { apiErrorCode, apiErrorMessage } from '../utils/apiErrors';
 import { currentTranslations } from '../locales';
+
+/** A failed API call: `message` is already translated, `code` is the server's error code when it sent one. */
+export type ApiRequestError = Error & { status?: number; code?: AuthErrorCode };
 
 const API_BASE = '/api';
 
@@ -275,8 +279,9 @@ export class ApiService {
         this.setToken(null, origin);
         if (origin === this.getServerOrigin()) window.dispatchEvent(new Event('atelier:auth-expired'));
       }
-      const err = new Error(apiErrorMessage(currentTranslations().server, res.status, data)) as Error & { status?: number };
+      const err = new Error(apiErrorMessage(currentTranslations().server, res.status, data)) as ApiRequestError;
       err.status = res.status;
+      err.code = apiErrorCode(data);
       throw err;
     }
     return res;
