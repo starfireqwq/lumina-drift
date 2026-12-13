@@ -505,6 +505,8 @@ const CORE_ALIASES: Record<CommandPaletteCoreCommandId, readonly string[]> = {
   zoomIn: ['放大', 'Zoom In', '拡大'],
   zoomOut: ['縮小', '缩小', 'Zoom Out'],
   toggleSeamlessTile: ['切換無縫平鋪檢視', '切换无缝平铺视图', 'Toggle Seamless Tiling', 'シームレスタイル表示を切り替え'],
+  toggleGrayscaleView: ['切換灰階檢視', '切换灰度视图', 'Toggle Grayscale View', 'グレースケール表示を切り替え', '黑白', '明暗'],
+  toggleGrayscaleColorWheel: ['切換黑白色環', '切换黑白色环', 'Toggle Grayscale Color Wheel', '白黒カラーホイールを切り替え'],
   timeLapse: ['繪圖縮時回放', '绘图延时回放', 'Drawing Time-lapse', 'タイムラプス再生'],
   managePlugins: ['外掛管理', '插件管理', 'Manage Plugins', 'プラグインの管理'],
   openSettings: ['開啟設定', '打开设置', 'Open Settings', '設定を開く'],

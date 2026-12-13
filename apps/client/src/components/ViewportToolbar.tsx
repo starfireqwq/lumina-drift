@@ -2,6 +2,7 @@ import React, { useRef } from 'react';
 import { ViewportState } from '../engine/Viewport';
 import {
   Compass,
+  Contrast,
   Crop,
   FlipHorizontal,
   Grid3X3,
@@ -18,6 +19,7 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import { useI18n } from '../context/I18nContext';
+import { ShortcutManager } from '../engine/ShortcutManager';
 import { useEffectiveWidth } from '../hooks/useEffectiveWidth';
 
 interface ViewportToolbarProps {
@@ -32,6 +34,9 @@ interface ViewportToolbarProps {
   onRotate: (deltaRadians: number) => void;
   onResetRotation: () => void;
   onToggleMirror: () => void;
+  /** 一鍵灰階檢視 (display only) */
+  grayscaleView?: boolean;
+  onToggleGrayscaleView?: () => void;
   wrapAroundEnabled?: boolean;
   onToggleWrapAround?: () => void;
   gridSlotsEnabled?: boolean;
@@ -71,6 +76,8 @@ export const ViewportToolbar: React.FC<ViewportToolbarProps> = ({
   onRotate,
   onResetRotation,
   onToggleMirror,
+  grayscaleView,
+  onToggleGrayscaleView,
   wrapAroundEnabled,
   onToggleWrapAround,
   gridSlotsEnabled,
@@ -94,6 +101,8 @@ export const ViewportToolbar: React.FC<ViewportToolbarProps> = ({
   const showRefLabel = effectiveWidth >= 940;
   const showFilterLabel = effectiveWidth >= 720;
   const showAlignLabel = effectiveWidth >= 780;
+  const shortcutMgr = ShortcutManager.getInstance();
+  const grayscaleHint = shortcutMgr.getDisplayLabel(shortcutMgr.getComboForAction('action_view_grayscale'));
   const rotationDeg = Math.round(((viewportState.rotation * 180) / Math.PI) % 360);
   const zoomPercent = Math.round(viewportState.zoom * displayScale * 100);
 
@@ -126,6 +135,14 @@ export const ViewportToolbar: React.FC<ViewportToolbarProps> = ({
         <button type="button" onClick={onToggleMirror} aria-pressed={viewportState.mirrorX} title={t.canvas.flipView} aria-label={t.canvas.flipView} className={btn}>
           <FlipHorizontal className="h-3.5 w-3.5" />{showFlipLabel && <span>{t.canvas.flipViewButton}</span>}
         </button>
+        {onToggleGrayscaleView && (
+          <button type="button" data-testid="viewport-grayscale-toggle" onClick={onToggleGrayscaleView}
+            aria-pressed={Boolean(grayscaleView)} aria-label={t.canvas.grayscaleView}
+            title={grayscaleHint ? `${t.canvas.grayscaleView} (${grayscaleHint})` : t.canvas.grayscaleView}
+            className={`${btn} ${grayscaleView ? 'border-neutral-300/70 bg-neutral-700/80 text-white' : ''}`}>
+            <Contrast className="h-3.5 w-3.5" />{showFlipLabel && <span>{t.canvas.grayscaleViewButton}</span>}
+          </button>
+        )}
         {onToggleWrapAround && (
           <button type="button" data-testid="viewport-wrap-around-toggle" onClick={onToggleWrapAround}
             aria-pressed={Boolean(wrapAroundEnabled)} aria-label={t.canvas.wrapAround} title={t.canvas.wrapAroundHint} className={btn}>

@@ -310,10 +310,11 @@ export const HELP_TOPICS: HelpTopic[] = [
       { action: 'action_view_rotate_left', label: '左轉' },
       { action: 'action_view_rotate_right', label: '右轉' },
       { action: 'action_view_flip', label: '左右翻轉畫面' },
+      { action: 'action_view_grayscale', label: '灰階檢視（看明暗）' },
       { action: 'action_reset_view', label: '重設視角' },
     ],
     art: 'space-pan',
-    keywords: ['平移', '移動畫面', '縮放', '放大', '縮小', '旋轉', '翻轉', '鏡像', 'zoom', 'pan', 'rotate', 'flip', '空白鍵', 'space', '抓手'],
+    keywords: ['平移', '移動畫面', '縮放', '放大', '縮小', '旋轉', '翻轉', '鏡像', '灰階', '黑白', '明暗', 'grayscale', 'zoom', 'pan', 'rotate', 'flip', '空白鍵', 'space', '抓手'],
   },
   {
     id: 'eyedropper', category: 'start', title: '吸取顏色',

@@ -34,11 +34,14 @@ test('offset turns the ring and pointer reads map back to the same hue', () => {
 });
 
 test('stored values are cleaned up', () => {
-  assert.deepEqual(normalizeColorWheelLayout(null), { hueOffset: 0 });
-  assert.deepEqual(normalizeColorWheelLayout({ hueOffset: 450.4 }), { hueOffset: 90 });
-  assert.deepEqual(normalizeColorWheelLayout({ hueOffset: -30 }), { hueOffset: 330 });
-  assert.deepEqual(normalizeColorWheelLayout({ hueOffset: Number.NaN }), { hueOffset: 0 });
-  assert.deepEqual(normalizeColorWheelLayout({ hueOffset: '90' as unknown as number }), { hueOffset: 0 });
+  assert.deepEqual(normalizeColorWheelLayout(null), { hueOffset: 0, grayscale: false });
+  assert.deepEqual(normalizeColorWheelLayout({ hueOffset: 450.4 }), { hueOffset: 90, grayscale: false });
+  assert.deepEqual(normalizeColorWheelLayout({ hueOffset: -30 }), { hueOffset: 330, grayscale: false });
+  assert.deepEqual(normalizeColorWheelLayout({ hueOffset: Number.NaN }), { hueOffset: 0, grayscale: false });
+  assert.deepEqual(normalizeColorWheelLayout({ hueOffset: '90' as unknown as number }), { hueOffset: 0, grayscale: false });
+  // Old saves have no grayscale flag; only a real `true` turns the fun mode on
+  assert.equal(normalizeColorWheelLayout({ hueOffset: 30, grayscale: true }).grayscale, true);
+  assert.equal(normalizeColorWheelLayout({ hueOffset: 30, grayscale: 'yes' as unknown as boolean }).grayscale, false);
 });
 
 test('presets are distinct angles and every locale names them', () => {
@@ -47,7 +50,8 @@ test('presets are distinct angles and every locale names them', () => {
   for (const locale of [zhTW, zhCN, enUS, jaJP]) {
     const s = locale.settings;
     for (const key of ['colorWheelTitle', 'colorWheelDesc', 'colorWheelStartAngle', 'colorWheelPresetRight', 'colorWheelPresetTop',
-      'colorWheelPresetTopLeft', 'colorWheelPresetLeft', 'colorWheelReset', 'colorWheelPreviewAria'] as const) {
+      'colorWheelPresetTopLeft', 'colorWheelPresetLeft', 'colorWheelReset', 'colorWheelPreviewAria',
+      'colorWheelGrayscale', 'colorWheelGrayscaleDesc'] as const) {
       assert.ok(s[key].trim().length > 0, key);
       assert.ok(!/CSP|Clip Studio/i.test(s[key]), key);
     }

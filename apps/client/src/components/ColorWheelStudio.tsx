@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { gamutMaxSaturation, gamutSaturationRanges, snapHsvToGamut, useGamutMask } from '../engine/color/gamutMask';
 import { GamutMaskControls } from './GamutMaskControls';
 import { hueToScreenAngle, screenAngleToHue, useColorWheelLayout } from '../engine/color/colorWheelLayout';
+import { grayscaleFilterStyle } from '../engine/color/grayscaleView';
 
 /** Saturation spans NOT allowed for a hue: the gaps between the mask's ranges inside 0..1 */
 function gamutGaps(ranges: Array<[number, number]>): Array<[number, number]> {
@@ -170,7 +171,7 @@ export const ColorWheelStudio: React.FC<ColorWheelStudioProps> = React.memo(({
   const gamutRef = useRef(gamut);
   gamutRef.current = gamut;
   // 詳細色環設定: where red starts on the ring (screen angle = hue + offset)
-  const hueOffset = useColorWheelLayout().hueOffset;
+  const { hueOffset, grayscale: grayWheel } = useColorWheelLayout();
   const hueOffsetRef = useRef(hueOffset);
   hueOffsetRef.current = hueOffset;
   const isDraggingWheel = useRef(false);
@@ -727,7 +728,8 @@ export const ColorWheelStudio: React.FC<ColorWheelStudioProps> = React.memo(({
   );
 
   const innerContent = (
-    <div className={`flex w-full flex-col ${compactEmbedded ? 'gap-2' : 'gap-2.5'} text-white`}>
+    <div className={`flex w-full flex-col ${compactEmbedded ? 'gap-2' : 'gap-2.5'} text-white`}
+      data-grayscale-wheel={grayWheel || undefined} style={{ filter: grayscaleFilterStyle(grayWheel) }}>
 
         {/* Docked panel: one compact row (swatches, transparent eraser, swap, reset, eyedropper, hex) */}
         {(
