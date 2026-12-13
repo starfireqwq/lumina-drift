@@ -1385,6 +1385,39 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
     }
     return mode;
   };
+  // Hover the blend mode menu and turn the wheel to step through the modes (no need to open it)
+  const blendWheelRef = useRef({ modes: [] as BlendMode[], current: 'normal' as BlendMode, pick: null as ((mode: BlendMode) => void) | null, acc: 0, detach: null as (() => void) | null });
+  blendWheelRef.current.modes = blendGroups.flatMap((grp) => grp.items.map((item) => item.value as BlendMode));
+  blendWheelRef.current.current = active?.blendMode ?? 'normal';
+  blendWheelRef.current.pick = canEditActive && active && onUpdateLayerProps
+    ? (mode) => onUpdateLayerProps(active.id, { blendMode: mode })
+    : null;
+  // Callback ref: the menu can mount after the panel (collapsed sections, docking)
+  const blendSelectRef = useCallback((el: HTMLSelectElement | null) => {
+    const prev = blendWheelRef.current.detach;
+    blendWheelRef.current.detach = null;
+    prev?.();
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      const state = blendWheelRef.current;
+      if (!state.pick || e.ctrlKey || e.metaKey) return;
+      e.preventDefault();
+      const delta = e.deltaMode === 1 ? e.deltaY * 40 : e.deltaY;
+      // A mouse notch (~100) is one step; a touchpad's small deltas add up
+      state.acc = Math.abs(delta) >= 50 ? Math.sign(delta) * 50 : state.acc + delta;
+      if (Math.abs(state.acc) < 50) return;
+      const step = Math.sign(state.acc);
+      state.acc = 0;
+      const index = state.modes.indexOf(state.current);
+      const next = state.modes[Math.max(0, Math.min(state.modes.length - 1, (index < 0 ? 0 : index) + step))];
+      if (next && next !== state.current) {
+        state.current = next;
+        state.pick(next);
+      }
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    blendWheelRef.current.detach = () => el.removeEventListener('wheel', onWheel);
+  }, []);
   const searchShortcut = (() => {
     const shortcuts = ShortcutManager.getInstance();
     return shortcuts.getDisplayLabel(shortcuts.getComboForAction('action_layer_search'));
@@ -1464,6 +1497,7 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
           />
           <label className="sr-only" htmlFor="layer-blend">{t.layers.blendMode}</label>
           <select
+            ref={blendSelectRef}
             id="layer-blend"
             value={active?.blendMode ?? 'normal'}
             disabled={!canEditActive}
