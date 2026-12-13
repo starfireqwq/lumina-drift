@@ -16,9 +16,9 @@ export interface SymmetryConfig {
   kaleidoscope?: boolean;
 }
 
-export type PerspectiveMode = '1-point' | '2-point' | '3-point' | 'isometric';
+export type PerspectiveMode = '1-point' | '2-point' | '3-point' | 'isometric' | 'fisheye';
 
-export type PerspectiveLockedAxis = 'auto' | 'VP1' | 'VP2' | 'VP3' | 'Vertical';
+export type PerspectiveLockedAxis = 'auto' | 'VP1' | 'VP2' | 'VP3' | 'Vertical' | 'Horizontal' | 'Center';
 
 export interface Point2D {
   x: number;
@@ -53,6 +53,19 @@ export interface PerspectiveConfig {
   vpLocked?: boolean;
   lockedAxis?: PerspectiveLockedAxis;
   grid?: PerspectiveGridConfig;
+  /** Curvilinear (fisheye) perspective: the circle of vision. Used when mode === 'fisheye'. */
+  fisheye?: FisheyeConfig;
+}
+
+/**
+ * Curvilinear (fisheye / 5-point) perspective. The four vanishing points sit on the circle of
+ * vision (left, right, top, bottom of `center`); the fifth is the centre itself.
+ * Horizontal lines become circular arcs through the left/right points, vertical lines arcs
+ * through the top/bottom points, and depth lines are straight rays from the centre.
+ */
+export interface FisheyeConfig {
+  center: Point2D;
+  radius: number;
 }
 
 export interface ParallelConfig {
@@ -214,6 +227,10 @@ export function snapPerspectivePoint(
   // Build candidate guideline directions through anchorPt
   const candidates: Array<{ dir: Point2D; label: string }> = [];
 
+  if (mode === 'fisheye') {
+    return snapFisheyePoint(currentPt, anchorPt, resolveFisheyeConfig(config), effectiveLockedAxis, len);
+  }
+
   if (mode === 'isometric') {
     const cos30 = Math.cos(Math.PI / 6);
     const sin30 = Math.sin(Math.PI / 6);
@@ -285,6 +302,159 @@ export function snapPerspectivePoint(
     snapped: true,
     axisLabel: bestCandidate.label,
   };
+}
+
+export const FISHEYE_MIN_RADIUS = 40;
+
+/** The fisheye circle of vision, falling back to one centred on the horizon between VP1 and VP2. */
+export function resolveFisheyeConfig(config: PerspectiveConfig): FisheyeConfig {
+  const fe = config.fisheye;
+  if (fe && Number.isFinite(fe.center?.x) && Number.isFinite(fe.center?.y) && Number.isFinite(fe.radius)) {
+    return { center: { x: fe.center.x, y: fe.center.y }, radius: Math.max(FISHEYE_MIN_RADIUS, fe.radius) };
+  }
+  const cx = (config.vp1.x + config.vp2.x) / 2;
+  return {
+    center: { x: cx, y: config.horizonY },
+    radius: Math.max(FISHEYE_MIN_RADIUS, Math.abs(config.vp2.x - config.vp1.x) / 2),
+  };
+}
+
+export type FisheyeGuide =
+  | { kind: 'circle'; center: Point2D; radius: number }
+  | { kind: 'line'; point: Point2D; dir: Point2D };
+
+/**
+ * The guide of one fisheye family through `pt`.
+ * 'Horizontal': circle through the left/right vanishing points; 'Vertical': circle through the
+ * top/bottom points; 'Center': straight ray through the centre. Degenerate circles become lines.
+ */
+export function fisheyeGuideThrough(pt: Point2D, fisheye: FisheyeConfig, family: 'Horizontal' | 'Vertical' | 'Center'): FisheyeGuide {
+  const { center: c, radius: r } = fisheye;
+  if (family === 'Center') {
+    const dx = pt.x - c.x;
+    const dy = pt.y - c.y;
+    const len = Math.hypot(dx, dy);
+    return len < 1e-6 ? { kind: 'line', point: c, dir: { x: 1, y: 0 } } : { kind: 'line', point: c, dir: { x: dx / len, y: dy / len } };
+  }
+  // Work in a frame where the two vanishing points lie on the u axis at ±r.
+  const u = family === 'Horizontal' ? pt.x - c.x : pt.y - c.y;
+  const v = family === 'Horizontal' ? pt.y - c.y : pt.x - c.x;
+  if (Math.abs(v) < 1e-6 * Math.max(1, r)) {
+    return family === 'Horizontal'
+      ? { kind: 'line', point: c, dir: { x: 1, y: 0 } }
+      : { kind: 'line', point: c, dir: { x: 0, y: 1 } };
+  }
+  // Circle centre (0, k) through (±r, 0) and (u, v): u² + (v − k)² = r² + k².
+  const k = (u * u + v * v - r * r) / (2 * v);
+  const radius = Math.hypot(r, k);
+  const center = family === 'Horizontal' ? { x: c.x, y: c.y + k } : { x: c.x + k, y: c.y };
+  return { kind: 'circle', center, radius };
+}
+
+/** The guide of one fisheye family crossing the family's middle axis at signed `offset` from the centre. */
+export function fisheyeGuideAtOffset(fisheye: FisheyeConfig, family: 'Horizontal' | 'Vertical', offset: number): FisheyeGuide {
+  const { center: c } = fisheye;
+  const pt = family === 'Horizontal' ? { x: c.x, y: c.y + offset } : { x: c.x + offset, y: c.y };
+  return fisheyeGuideThrough(pt, fisheye, family);
+}
+
+function guideTangent(guide: FisheyeGuide, at: Point2D): Point2D {
+  if (guide.kind === 'line') return guide.dir;
+  const dx = at.x - guide.center.x;
+  const dy = at.y - guide.center.y;
+  const len = Math.hypot(dx, dy) || 1;
+  return { x: -dy / len, y: dx / len };
+}
+
+export function projectOntoFisheyeGuide(pt: Point2D, guide: FisheyeGuide): Point2D {
+  if (guide.kind === 'line') {
+    const t = (pt.x - guide.point.x) * guide.dir.x + (pt.y - guide.point.y) * guide.dir.y;
+    return { x: guide.point.x + t * guide.dir.x, y: guide.point.y + t * guide.dir.y };
+  }
+  const dx = pt.x - guide.center.x;
+  const dy = pt.y - guide.center.y;
+  const len = Math.hypot(dx, dy);
+  if (len < 1e-9) return { x: guide.center.x + guide.radius, y: guide.center.y };
+  return { x: guide.center.x + (dx / len) * guide.radius, y: guide.center.y + (dy / len) * guide.radius };
+}
+
+const FISHEYE_FAMILIES = ['Horizontal', 'Vertical', 'Center'] as const;
+
+function snapFisheyePoint(
+  currentPt: Point2D,
+  anchorPt: Point2D,
+  fisheye: FisheyeConfig,
+  lockedAxis: string | undefined,
+  len: number,
+): { point: Point2D; snapped: boolean; axisLabel?: string } {
+  // Older locks from straight-line modes map onto the nearest fisheye family.
+  const lock = lockedAxis === 'VP1' || lockedAxis === 'VP2' ? 'Horizontal'
+    : lockedAxis === 'VP3' ? 'Center'
+      : lockedAxis;
+  const families = FISHEYE_FAMILIES.filter((f) => !lock || f === lock);
+  const active = families.length > 0 ? families : FISHEYE_FAMILIES;
+  const vx = currentPt.x - anchorPt.x;
+  const vy = currentPt.y - anchorPt.y;
+  let best: { family: (typeof FISHEYE_FAMILIES)[number]; guide: FisheyeGuide } | null = null;
+  let bestAlign = -1;
+  for (const family of active) {
+    const guide = fisheyeGuideThrough(anchorPt, fisheye, family);
+    const tangent = guideTangent(guide, anchorPt);
+    const align = len < 1e-9 ? 0 : Math.abs(vx * tangent.x + vy * tangent.y) / len;
+    if (align > bestAlign) {
+      bestAlign = align;
+      best = { family, guide };
+    }
+  }
+  if (!best) return { point: currentPt, snapped: false };
+  return { point: projectOntoFisheyeGuide(currentPt, best.guide), snapped: true, axisLabel: best.family };
+}
+
+/**
+ * Samples the fisheye guide arcs (canvas coordinates) for the overlay: `count` arcs per family
+ * spread evenly inside the circle of vision, each running from one vanishing point to the other,
+ * plus `rays` straight depth lines from the centre to the circle.
+ */
+export function computeFisheyeGuidePolylines(
+  fisheye: FisheyeConfig,
+  count = 7,
+  rays = 16,
+  segments = 48,
+): Array<{ family: 'Horizontal' | 'Vertical' | 'Center'; points: Point2D[] }> {
+  const { center: c, radius: r } = fisheye;
+  const out: Array<{ family: 'Horizontal' | 'Vertical' | 'Center'; points: Point2D[] }> = [];
+  for (const family of ['Horizontal', 'Vertical'] as const) {
+    const a = family === 'Horizontal' ? { x: c.x - r, y: c.y } : { x: c.x, y: c.y - r };
+    const b = family === 'Horizontal' ? { x: c.x + r, y: c.y } : { x: c.x, y: c.y + r };
+    for (let i = -count; i <= count; i++) {
+      const offset = (i / (count + 1)) * r;
+      const guide = fisheyeGuideAtOffset(fisheye, family, offset);
+      if (guide.kind === 'line') {
+        out.push({ family, points: [a, b] });
+        continue;
+      }
+      const mid = family === 'Horizontal' ? { x: c.x, y: c.y + offset } : { x: c.x + offset, y: c.y };
+      const angleOf = (p: Point2D) => Math.atan2(p.y - guide.center.y, p.x - guide.center.x);
+      const a0 = angleOf(a);
+      const am = angleOf(mid);
+      const a1 = angleOf(b);
+      // Sweep from a to b in the direction that passes through the midpoint.
+      const norm = (x: number) => ((x % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI);
+      const ccw = norm(am - a0) < norm(a1 - a0);
+      const sweep = ccw ? norm(a1 - a0) : -norm(a0 - a1);
+      const points: Point2D[] = [];
+      for (let s = 0; s <= segments; s++) {
+        const ang = a0 + (sweep * s) / segments;
+        points.push({ x: guide.center.x + Math.cos(ang) * guide.radius, y: guide.center.y + Math.sin(ang) * guide.radius });
+      }
+      out.push({ family, points });
+    }
+  }
+  for (let i = 0; i < rays; i++) {
+    const ang = (i * 2 * Math.PI) / rays;
+    out.push({ family: 'Center', points: [c, { x: c.x + Math.cos(ang) * r, y: c.y + Math.sin(ang) * r }] });
+  }
+  return out;
 }
 
 /**

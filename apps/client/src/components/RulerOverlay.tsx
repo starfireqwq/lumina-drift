@@ -1,9 +1,24 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
+  computeFisheyeGuidePolylines,
   computePerspectiveGridLines,
+  resolveFisheyeConfig,
   sampleCurveRulerPoints,
   type PerspectiveGridPlane,
 } from '@atelier/shared';
+import {
+  getRulerLineStyle,
+  inflateRect,
+  polylinesToPath,
+  rulerStrokeOpacity,
+  segmentsToPath,
+  subscribeRulerLineStyle,
+  circleTouchesRect,
+  DEFAULT_RULER_LINE_STYLE,
+  type RulerLineStyle,
+  type ScreenRect,
+  type Segment,
+} from '../utils/rulerLineStyle';
 import { RulerManager, RulerState } from '../engine/RulerManager';
 import type { ViewportState } from '../engine/Viewport';
 import { Compass, Grid3x3, Layers, Minus, Plus, Trash2 } from 'lucide-react';
@@ -32,6 +47,8 @@ type DragTarget =
   | { type: 'vp2' }
   | { type: 'vp3' }
   | { type: 'grid_origin' }
+  | { type: 'fisheye_center' }
+  | { type: 'fisheye_radius' }
   | { type: 'curve_anchor'; id: string }
   | { type: 'curve_handle'; id: string; side: 'handleIn' | 'handleOut' }
   | { type: 'parallel_angle'; startX: number; startY: number; startAngle: number }
@@ -42,6 +59,54 @@ const GRID_PLANE_COLORS: Record<PerspectiveGridPlane, string> = {
   xz: '#34D399',
   yz: '#FBBF24',
 };
+
+const getDefaultLineStyle = () => DEFAULT_RULER_LINE_STYLE;
+
+/**
+ * One family of guide lines as a single path: an optional dark under-stroke for contrast, then
+ * the coloured stroke. Uses stroke-opacity (never element opacity) so nothing paints offscreen.
+ */
+const GuidePath: React.FC<{
+  d: string;
+  color: string;
+  lineStyle: RulerLineStyle;
+  emphasis?: number;
+  widthScale?: number;
+  dash?: string;
+  testId?: string;
+}> = ({ d, color, lineStyle, emphasis = 1, widthScale = 1, dash, testId }) => {
+  if (!d) return null;
+  const opacity = rulerStrokeOpacity(lineStyle, emphasis);
+  const width = lineStyle.width * widthScale;
+  return (
+    <g data-testid={testId}>
+      {lineStyle.outline && (
+        <path
+          d={d}
+          fill="none"
+          stroke="#000000"
+          strokeOpacity={Math.min(0.7, opacity * 0.5)}
+          strokeWidth={width + 2}
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+      )}
+      <path
+        d={d}
+        fill="none"
+        stroke={color}
+        strokeOpacity={opacity}
+        strokeWidth={width}
+        strokeDasharray={dash}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </g>
+  );
+};
+
+const circlePath = (cx: number, cy: number, r: number) =>
+  `M${(cx - r).toFixed(1)} ${cy.toFixed(1)}a${r.toFixed(1)} ${r.toFixed(1)} 0 1 0 ${(2 * r).toFixed(1)} 0a${r.toFixed(1)} ${r.toFixed(1)} 0 1 0 ${(-2 * r).toFixed(1)} 0`;
 
 export const RulerOverlay: React.FC<RulerOverlayProps> = ({
   canvasWidth,
@@ -56,6 +121,9 @@ export const RulerOverlay: React.FC<RulerOverlayProps> = ({
   const rulerMgr = RulerManager.getInstance();
   const [state, setState] = useState<RulerState>(rulerMgr.state);
   const dragTargetRef = useRef<DragTarget | null>(null);
+  const svgRef = useRef<SVGSVGElement | null>(null);
+  const [svgSize, setSvgSize] = useState({ w: 0, h: 0 });
+  const lineStyle = useSyncExternalStore(subscribeRulerLineStyle, getRulerLineStyle, getDefaultLineStyle);
 
   useEffect(() => {
     return rulerMgr.subscribe((newState) => setState({ ...newState }));
@@ -77,12 +145,44 @@ export const RulerOverlay: React.FC<RulerOverlayProps> = ({
     return computePerspectiveGridLines(state.perspective, canvasWidth, canvasHeight);
   }, [isRulerVisible, state.mode, state.perspective, canvasWidth, canvasHeight]);
 
+  const fisheyeConfig = useMemo(
+    () => (state.perspective.mode === 'fisheye' ? resolveFisheyeConfig(state.perspective) : null),
+    [state.perspective],
+  );
+  const fisheyePolylines = useMemo(
+    () => (isRulerVisible && state.mode === 'perspective' && fisheyeConfig ? computeFisheyeGuidePolylines(fisheyeConfig) : []),
+    [isRulerVisible, state.mode, fisheyeConfig],
+  );
+
   const sampledCurvePoints = useMemo(() => {
     if (!isRulerVisible || state.mode !== 'curve') return [];
     return sampleCurveRulerPoints(state.curve, 28);
   }, [isRulerVisible, state.mode, state.curve]);
 
-  if (!isRulerVisible && !hasGuides) return null;
+  const showSvg = isRulerVisible || hasGuides;
+  useEffect(() => {
+    const el = svgRef.current;
+    if (!showSvg || !el) return;
+    const measure = () => {
+      const w = el.clientWidth;
+      const h = el.clientHeight;
+      setSvgSize((prev) => (prev.w === w && prev.h === h ? prev : { w, h }));
+    };
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [showSvg]);
+
+  if (!showSvg) return null;
+
+  // Visible area (screen px) that guide lines are clipped to; generous until the SVG is measured.
+  const viewRect: ScreenRect = inflateRect(
+    svgSize.w > 0 ? { minX: 0, minY: 0, maxX: svgSize.w, maxY: svgSize.h } : { minX: 0, minY: 0, maxX: 4096, maxY: 4096 },
+    8,
+  );
+  const toSeg = (ax: number, ay: number, bx: number, by: number): Segment => [ax, ay, bx, by];
 
   const commitIfBound = () => {
     if (rulerMgr.state.boundSource?.editable) {
@@ -94,7 +194,8 @@ export const RulerOverlay: React.FC<RulerOverlayProps> = ({
     if (
       state.mode === 'perspective' &&
       state.perspective.vpLocked &&
-      (target.type === 'vp1' || target.type === 'vp2' || target.type === 'vp3' || target.type === 'horizon')
+      (target.type === 'vp1' || target.type === 'vp2' || target.type === 'vp3' || target.type === 'horizon' ||
+        target.type === 'fisheye_center' || target.type === 'fisheye_radius')
     ) {
       return;
     }
@@ -150,6 +251,17 @@ export const RulerOverlay: React.FC<RulerOverlayProps> = ({
             vp3: { x: Math.round(canvasPt.x), y: Math.round(canvasPt.y) },
           });
           break;
+        case 'fisheye_center': {
+          const fe = resolveFisheyeConfig(rulerMgr.state.perspective);
+          rulerMgr.updateFisheye({ center: { x: Math.round(canvasPt.x), y: Math.round(canvasPt.y) }, radius: fe.radius });
+          break;
+        }
+        case 'fisheye_radius': {
+          const fe = resolveFisheyeConfig(rulerMgr.state.perspective);
+          const radius = Math.round(Math.hypot(canvasPt.x - fe.center.x, canvasPt.y - fe.center.y));
+          rulerMgr.updateFisheye({ center: fe.center, radius });
+          break;
+        }
         case 'grid_origin':
           rulerMgr.updatePerspectiveGrid({
             gridOrigin: { x: Math.round(canvasPt.x), y: Math.round(canvasPt.y) },
@@ -239,6 +351,8 @@ export const RulerOverlay: React.FC<RulerOverlayProps> = ({
       case 'parallel':
         return t.rulers.parallel;
       case 'perspective':
+        if (state.perspective.mode === 'isometric') return t.rulers.isometric;
+        if (state.perspective.mode === 'fisheye') return t.rulers.fisheye;
         return `${state.perspective.mode === '1-point' ? t.rulers.point1 : state.perspective.mode === '2-point' ? t.rulers.point2 : t.rulers.point3} ${t.rulers.perspective}`;
       case 'concentric':
         return t.rulers.concentricRuler;
@@ -253,17 +367,11 @@ export const RulerOverlay: React.FC<RulerOverlayProps> = ({
 
   return (
     <>
-      <svg className="absolute inset-0 w-full h-full pointer-events-none z-20 select-none overflow-visible" data-testid="ruler-overlay-svg">
-        <defs>
-          <filter id="glow-neon" x="-20%" y="-20%" width="140%" height="140%">
-            <feGaussianBlur stdDeviation="3" result="blur" />
-            <feMerge>
-              <feMergeNode in="blur" />
-              <feMergeNode in="SourceGraphic" />
-            </feMerge>
-          </filter>
-        </defs>
-
+      <svg
+        ref={svgRef}
+        className="absolute inset-0 w-full h-full pointer-events-none z-20 select-none overflow-visible"
+        data-testid="ruler-overlay-svg"
+      >
         {/* 1. 對稱尺 (Symmetry Ruler) Overlay */}
         {isRulerVisible && state.mode === 'symmetry' && (() => {
           const centerScreen = canvasToScreen(state.symmetry.centerX, state.symmetry.centerY);
@@ -273,33 +381,16 @@ export const RulerOverlay: React.FC<RulerOverlayProps> = ({
             2400,
             Math.hypot(canvasBottomRight.x - canvasTopLeft.x, canvasBottomRight.y - canvasTopLeft.y) * 1.5,
           );
-          const lines: React.ReactNode[] = [];
-          const pushRay = (key: string, angleRad: number, stroke = '#C084FC') => {
+          const segsByColor = new Map<string, Segment[]>();
+          const pushSeg = (color: string, seg: Segment) => {
+            const list = segsByColor.get(color);
+            if (list) list.push(seg);
+            else segsByColor.set(color, [seg]);
+          };
+          const pushRay = (angleRad: number, stroke = '#C084FC') => {
             const dx = Math.cos(angleRad) * extent;
             const dy = Math.sin(angleRad) * extent;
-            lines.push(
-              <g key={key}>
-                <line
-                  x1={centerScreen.x - dx}
-                  y1={centerScreen.y - dy}
-                  x2={centerScreen.x + dx}
-                  y2={centerScreen.y + dy}
-                  stroke="#000000"
-                  strokeWidth="4"
-                  opacity="0.35"
-                />
-                <line
-                  x1={centerScreen.x - dx}
-                  y1={centerScreen.y - dy}
-                  x2={centerScreen.x + dx}
-                  y2={centerScreen.y + dy}
-                  stroke={stroke}
-                  strokeWidth="2"
-                  strokeDasharray="10 5"
-                  opacity="0.92"
-                />
-              </g>,
-            );
+            pushSeg(stroke, toSeg(centerScreen.x - dx, centerScreen.y - dy, centerScreen.x + dx, centerScreen.y + dy));
           };
 
           const count = state.symmetry.axesCount || 2;
@@ -309,41 +400,25 @@ export const RulerOverlay: React.FC<RulerOverlayProps> = ({
 
           if (isBilateral) {
             const angle = ((state.symmetry.angleDeg ?? 90) * Math.PI) / 180;
-            pushRay('bilateral-axis', angle, '#E879F9');
+            pushRay(angle, '#E879F9');
           } else if (isTwoAxis) {
-            pushRay('2axis-v', Math.PI / 2, '#C084FC');
-            pushRay('2axis-h', 0, '#C084FC');
+            pushRay(Math.PI / 2, '#C084FC');
+            pushRay(0, '#C084FC');
           } else {
             const step = (Math.PI * 2) / count;
             for (let i = 0; i < count; i++) {
               const angle = i * step;
-              const x2 = centerScreen.x + Math.cos(angle) * extent;
-              const y2 = centerScreen.y + Math.sin(angle) * extent;
-              lines.push(
-                <g key={`rad-${i}`}>
-                  <line
-                    x1={centerScreen.x}
-                    y1={centerScreen.y}
-                    x2={x2}
-                    y2={y2}
-                    stroke="#000000"
-                    strokeWidth="3.5"
-                    opacity="0.3"
-                  />
-                  <line
-                    x1={centerScreen.x}
-                    y1={centerScreen.y}
-                    x2={x2}
-                    y2={y2}
-                    stroke="#A855F7"
-                    strokeWidth="1.8"
-                    strokeDasharray="6 4"
-                    opacity="0.9"
-                  />
-                </g>,
-              );
+              pushSeg('#A855F7', toSeg(
+                centerScreen.x,
+                centerScreen.y,
+                centerScreen.x + Math.cos(angle) * extent,
+                centerScreen.y + Math.sin(angle) * extent,
+              ));
             }
           }
+          const lines = [...segsByColor].map(([color, segs]) => (
+            <GuidePath key={color} d={segmentsToPath(segs, viewRect)} color={color} lineStyle={lineStyle} widthScale={1.4} />
+          ));
 
           return (
             <g>
@@ -402,52 +477,108 @@ export const RulerOverlay: React.FC<RulerOverlayProps> = ({
           const sGridOrigin = canvasToScreen(gridOrigin.x, gridOrigin.y);
           const gridOpacity = grid?.opacity ?? 0.35;
 
-          const drawRays = (vpScreen: { x: number; y: number }, color: string) => {
-            const rays = [];
+          const isFisheye = mode === 'fisheye';
+          const rayLength = Math.hypot(viewRect.maxX - viewRect.minX, viewRect.maxY - viewRect.minY) + 64;
+          const raysPath = (vpScreen: { x: number; y: number }) => {
+            const segs: Segment[] = [];
             const numRays = 8;
             for (let i = -numRays; i < numRays; i++) {
               const angle = (i * Math.PI) / (numRays * 2);
-              const rx = vpScreen.x + Math.cos(angle) * 3000;
-              const ry = vpScreen.y + Math.sin(angle) * 3000;
-              rays.push(
-                <line
-                  key={`vp-ray-${color}-${i}`}
-                  x1={2 * vpScreen.x - rx}
-                  y1={2 * vpScreen.y - ry}
-                  x2={rx}
-                  y2={ry}
-                  stroke={color}
-                  strokeWidth="1"
-                  strokeDasharray="4 6"
-                  opacity="0.22"
-                />,
-              );
+              const dx = Math.cos(angle) * rayLength;
+              const dy = Math.sin(angle) * rayLength;
+              segs.push(toSeg(vpScreen.x - dx, vpScreen.y - dy, vpScreen.x + dx, vpScreen.y + dy));
             }
-            return rays;
+            return segmentsToPath(segs, viewRect);
           };
+          const gridEmphasis = (gridOpacity / DEFAULT_RULER_LINE_STYLE.opacity) * 1.4;
+          const gridPaths = (['xy', 'xz', 'yz'] as const).map((plane) => {
+            const segs: Segment[] = [];
+            for (const line of perspectiveGridLines) {
+              if (line.plane !== plane) continue;
+              const p1 = canvasToScreen(line.x1, line.y1);
+              const p2 = canvasToScreen(line.x2, line.y2);
+              segs.push(toSeg(p1.x, p1.y, p2.x, p2.y));
+            }
+            return { plane, d: segmentsToPath(segs, viewRect) };
+          });
+
+          if (isFisheye && fisheyeConfig) {
+            const { center, radius } = fisheyeConfig;
+            const sCenter = canvasToScreen(center.x, center.y);
+            const vps = [
+              { key: 'L', x: center.x - radius, y: center.y },
+              { key: 'R', x: center.x + radius, y: center.y },
+              { key: 'T', x: center.x, y: center.y - radius },
+              { key: 'B', x: center.x, y: center.y + radius },
+            ].map((vp) => ({ ...vp, s: canvasToScreen(vp.x, vp.y) }));
+            const toScreen = (family: 'Horizontal' | 'Vertical' | 'Center') =>
+              polylinesToPath(
+                fisheyePolylines.filter((pl) => pl.family === family).map((pl) => pl.points.map((pt) => canvasToScreen(pt.x, pt.y))),
+                viewRect,
+              );
+            const rimPoints = Array.from({ length: 97 }, (_, i) => {
+              const ang = (i / 96) * Math.PI * 2;
+              return canvasToScreen(center.x + Math.cos(ang) * radius, center.y + Math.sin(ang) * radius);
+            });
+            const sRadiusHandle = vps[1].s;
+            return (
+              <g data-testid="fisheye-ruler-overlay">
+                <GuidePath d={toScreen('Center')} color="#FBBF24" lineStyle={lineStyle} emphasis={0.5} testId="fisheye-rays" />
+                <GuidePath d={toScreen('Vertical')} color="#FB7185" lineStyle={lineStyle} emphasis={0.75} testId="fisheye-vertical" />
+                <GuidePath d={toScreen('Horizontal')} color="#38BDF8" lineStyle={lineStyle} emphasis={0.75} testId="fisheye-horizontal" />
+                <GuidePath d={polylinesToPath([rimPoints], viewRect)} color="#06B6D4" lineStyle={lineStyle} widthScale={1.6} testId="fisheye-rim" />
+                {vps.map((vp) => (
+                  <circle key={vp.key} cx={vp.s.x} cy={vp.s.y} r={4} fill="#FFFFFF" stroke="#0E7490" strokeWidth="1.5" />
+                ))}
+                <circle
+                  data-testid="fisheye-radius-handle"
+                  cx={sRadiusHandle.x}
+                  cy={sRadiusHandle.y}
+                  r={10}
+                  fill="#0E7490"
+                  fillOpacity={vpLocked ? '0.2' : '0.45'}
+                  stroke="#22D3EE"
+                  strokeWidth="2"
+                  strokeDasharray={vpLocked ? '3 3' : undefined}
+                  className={canDragVp ? 'pointer-events-auto cursor-ew-resize' : ''}
+                  onPointerDown={canDragVp ? (e) => handlePointerDown({ type: 'fisheye_radius' }, e) : undefined}
+                />
+                <circle
+                  data-testid="fisheye-center-handle"
+                  cx={sCenter.x}
+                  cy={sCenter.y}
+                  r={12}
+                  fill="#B45309"
+                  fillOpacity={vpLocked ? '0.2' : '0.45'}
+                  stroke="#FBBF24"
+                  strokeWidth="2"
+                  strokeDasharray={vpLocked ? '3 3' : undefined}
+                  className={canDragVp ? 'pointer-events-auto cursor-move' : ''}
+                  onPointerDown={canDragVp ? (e) => handlePointerDown({ type: 'fisheye_center' }, e) : undefined}
+                />
+                <circle cx={sCenter.x} cy={sCenter.y} r={4} fill="#FFFFFF" />
+                <text x={sCenter.x + 16} y={sCenter.y - 10} fill="#FDE68A" fontSize="11" fontWeight="bold">
+                  {vpLocked ? `🔒 ${t.rulers.fisheye}` : t.rulers.fisheye}
+                </text>
+              </g>
+            );
+          }
 
           return (
             <g>
               {/* 2D Perspective Spatial Grid (XY / XZ / YZ) */}
               {grid?.enabled && perspectiveGridLines.length > 0 && (
                 <g data-testid="perspective-grid-lines">
-                  {perspectiveGridLines.map((line, idx) => {
-                    const p1 = canvasToScreen(line.x1, line.y1);
-                    const p2 = canvasToScreen(line.x2, line.y2);
-                    return (
-                      <line
-                        key={`pgrid-${line.plane}-${idx}`}
-                        data-grid-plane={line.plane}
-                        x1={p1.x}
-                        y1={p1.y}
-                        x2={p2.x}
-                        y2={p2.y}
-                        stroke={GRID_PLANE_COLORS[line.plane]}
-                        strokeWidth="1"
-                        opacity={gridOpacity}
-                      />
-                    );
-                  })}
+                  {gridPaths.map(({ plane, d }) => (
+                    <GuidePath
+                      key={plane}
+                      d={d}
+                      color={GRID_PLANE_COLORS[plane]}
+                      lineStyle={lineStyle}
+                      emphasis={gridEmphasis}
+                      testId={`perspective-grid-${plane}`}
+                    />
+                  ))}
                 </g>
               )}
 
@@ -456,17 +587,16 @@ export const RulerOverlay: React.FC<RulerOverlayProps> = ({
                 const cos30 = Math.cos(Math.PI / 6);
                 const sin30 = Math.sin(Math.PI / 6);
                 const span = Math.max(canvasWidth, canvasHeight) * 2;
-                const pA1 = canvasToScreen(gridOrigin.x - cos30 * span, gridOrigin.y - sin30 * span);
-                const pA2 = canvasToScreen(gridOrigin.x + cos30 * span, gridOrigin.y + sin30 * span);
-                const pB1 = canvasToScreen(gridOrigin.x - cos30 * span, gridOrigin.y + sin30 * span);
-                const pB2 = canvasToScreen(gridOrigin.x + cos30 * span, gridOrigin.y - sin30 * span);
-                const pV1 = canvasToScreen(gridOrigin.x, gridOrigin.y - span);
-                const pV2 = canvasToScreen(gridOrigin.x, gridOrigin.y + span);
+                const axis = (dx: number, dy: number) => {
+                  const p1 = canvasToScreen(gridOrigin.x - dx * span, gridOrigin.y - dy * span);
+                  const p2 = canvasToScreen(gridOrigin.x + dx * span, gridOrigin.y + dy * span);
+                  return segmentsToPath([toSeg(p1.x, p1.y, p2.x, p2.y)], viewRect);
+                };
                 return (
-                  <g opacity="0.45">
-                    <line x1={pA1.x} y1={pA1.y} x2={pA2.x} y2={pA2.y} stroke="#38BDF8" strokeWidth="1.5" strokeDasharray="6 6" />
-                    <line x1={pB1.x} y1={pB1.y} x2={pB2.x} y2={pB2.y} stroke="#FB7185" strokeWidth="1.5" strokeDasharray="6 6" />
-                    <line x1={pV1.x} y1={pV1.y} x2={pV2.x} y2={pV2.y} stroke="#34D399" strokeWidth="1.5" strokeDasharray="6 6" />
+                  <g>
+                    <GuidePath d={axis(cos30, sin30)} color="#38BDF8" lineStyle={lineStyle} emphasis={0.8} />
+                    <GuidePath d={axis(cos30, -sin30)} color="#FB7185" lineStyle={lineStyle} emphasis={0.8} />
+                    <GuidePath d={axis(0, 1)} color="#34D399" lineStyle={lineStyle} emphasis={0.8} />
                   </g>
                 );
               })()}
@@ -474,16 +604,23 @@ export const RulerOverlay: React.FC<RulerOverlayProps> = ({
               {/* Horizon Line (non-isometric modes) */}
               {!isIsometric && (
                 <>
-                  <line
-                    x1={sHorizonL.x}
-                    y1={sHorizonL.y}
-                    x2={sHorizonR.x}
-                    y2={sHorizonR.y}
-                    stroke="#06B6D4"
-                    strokeWidth="2"
-                    strokeDasharray={vpLocked ? '6 4' : undefined}
-                    opacity={vpLocked ? '0.6' : '0.9'}
-                    filter="url(#glow-neon)"
+                  {/* Rays */}
+                  <GuidePath d={raysPath(sVP1)} color="#38BDF8" lineStyle={lineStyle} emphasis={0.45} testId="perspective-rays-vp1" />
+                  {(mode === '2-point' || mode === '3-point') && (
+                    <GuidePath d={raysPath(sVP2)} color="#F43F5E" lineStyle={lineStyle} emphasis={0.45} testId="perspective-rays-vp2" />
+                  )}
+                  {mode === '3-point' && (
+                    <GuidePath d={raysPath(sVP3)} color="#10B981" lineStyle={lineStyle} emphasis={0.45} testId="perspective-rays-vp3" />
+                  )}
+
+                  <GuidePath
+                    d={segmentsToPath([toSeg(sHorizonL.x, sHorizonL.y, sHorizonR.x, sHorizonR.y)], viewRect)}
+                    color="#06B6D4"
+                    lineStyle={lineStyle}
+                    emphasis={vpLocked ? 0.75 : 1.2}
+                    widthScale={1.6}
+                    dash={vpLocked ? '6 4' : undefined}
+                    testId="perspective-horizon"
                   />
                   <g
                     transform={`translate(${sHorizonHandle.x + 18}, ${sHorizonHandle.y - 8})`}
@@ -505,11 +642,6 @@ export const RulerOverlay: React.FC<RulerOverlayProps> = ({
                       {vpLocked ? `🔒 ${t.rulers.horizonEyeLevel}` : t.rulers.horizonEyeLevel}
                     </text>
                   </g>
-
-                  {/* Rays */}
-                  {drawRays(sVP1, '#38BDF8')}
-                  {(mode === '2-point' || mode === '3-point') && drawRays(sVP2, '#F43F5E')}
-                  {mode === '3-point' && drawRays(sVP3, '#10B981')}
                 </>
               )}
 
@@ -608,25 +740,25 @@ export const RulerOverlay: React.FC<RulerOverlayProps> = ({
           const uy = Math.sin(rad);
           const perpX = -uy;
           const perpY = ux;
-          const lines = [];
-
-          for (let i = -12; i <= 12; i++) {
-            const ox = center.x + perpX * i * 60 * viewportZoom;
-            const oy = center.y + perpY * i * 60 * viewportZoom;
-            lines.push(
-              <line
-                key={`par-${i}`}
-                x1={ox - ux * 2000}
-                y1={oy - uy * 2000}
-                x2={ox + ux * 2000}
-                y2={oy + uy * 2000}
-                stroke="#34D399"
-                strokeWidth={i === 0 ? '2' : '1'}
-                strokeDasharray={i === 0 ? 'none' : '4 6'}
-                opacity={i === 0 ? '0.85' : '0.35'}
-              />,
-            );
+          const minorSegs: Segment[] = [];
+          let mainSeg: Segment | null = null;
+          // Enough lines to cover the view at any zoom, at least 60 canvas px apart on screen.
+          const gap = Math.max(60 * viewportZoom, 12);
+          const reach = Math.hypot(viewRect.maxX - viewRect.minX, viewRect.maxY - viewRect.minY) + Math.hypot(center.x, center.y);
+          const half = Math.min(200, Math.ceil(reach / gap));
+          for (let i = -half; i <= half; i++) {
+            const ox = center.x + perpX * i * gap;
+            const oy = center.y + perpY * i * gap;
+            const seg = toSeg(ox - ux * reach, oy - uy * reach, ox + ux * reach, oy + uy * reach);
+            if (i === 0) mainSeg = seg;
+            else minorSegs.push(seg);
           }
+          const lines = (
+            <>
+              <GuidePath d={segmentsToPath(minorSegs, viewRect)} color="#34D399" lineStyle={lineStyle} emphasis={0.5} />
+              <GuidePath d={mainSeg ? segmentsToPath([mainSeg], viewRect) : ''} color="#34D399" lineStyle={lineStyle} widthScale={1.6} />
+            </>
+          );
 
           const handleDist = 80;
           const hx = center.x + ux * handleDist;
@@ -663,24 +795,15 @@ export const RulerOverlay: React.FC<RulerOverlayProps> = ({
         {/* 4. 同心圓尺規 (Concentric Ruler) Overlay */}
         {isRulerVisible && state.mode === 'concentric' && (() => {
           const center = canvasToScreen(state.concentric.centerX, state.concentric.centerY);
-          const circles = [];
           const step = (state.concentric.stepRadius || 50) * viewportZoom;
-
-          for (let i = 1; i <= 20; i++) {
-            circles.push(
-              <circle
-                key={`conc-${i}`}
-                cx={center.x}
-                cy={center.y}
-                r={i * step}
-                fill="none"
-                stroke="#FACC15"
-                strokeWidth={i % 2 === 0 ? '1.2' : '0.8'}
-                strokeDasharray="6 4"
-                opacity="0.35"
-              />,
-            );
+          let circlesD = '';
+          if (step > 0.5) {
+            for (let i = 1; i <= 20; i++) {
+              const r = i * step;
+              if (circleTouchesRect(center.x, center.y, r, viewRect)) circlesD += circlePath(center.x, center.y, r);
+            }
           }
+          const circles = <GuidePath d={circlesD} color="#FACC15" lineStyle={lineStyle} emphasis={0.6} />;
 
           return (
             <g>
@@ -710,28 +833,25 @@ export const RulerOverlay: React.FC<RulerOverlayProps> = ({
           const rayCount = Math.max(4, Math.min(72, Math.floor(state.radialLine.rayCount ?? 24)));
           const innerRadiusCanvas = Math.max(0, state.radialLine.innerRadius ?? 0);
           const innerRadiusScreen = innerRadiusCanvas * viewportZoom;
-          const extent = 2600;
-          const rays: React.ReactNode[] = [];
-
+          const extent = Math.hypot(viewRect.maxX - viewRect.minX, viewRect.maxY - viewRect.minY) +
+            Math.hypot(center.x, center.y);
+          const majorSegs: Segment[] = [];
+          const minorSegs: Segment[] = [];
           for (let i = 0; i < rayCount; i++) {
             const angle = (i * Math.PI * 2) / rayCount;
             const cos = Math.cos(angle);
             const sin = Math.sin(angle);
             const startR = innerRadiusScreen > 0 ? innerRadiusScreen : 16;
-            rays.push(
-              <line
-                key={`radial-line-${i}`}
-                x1={center.x + cos * startR}
-                y1={center.y + sin * startR}
-                x2={center.x + cos * extent}
-                y2={center.y + sin * extent}
-                stroke="#FB7185"
-                strokeWidth={i % 4 === 0 ? '1.5' : '1'}
-                strokeDasharray={i % 4 === 0 ? '8 5' : '4 7'}
-                opacity={i % 4 === 0 ? '0.68' : '0.38'}
-              />,
+            (i % 4 === 0 ? majorSegs : minorSegs).push(
+              toSeg(center.x + cos * startR, center.y + sin * startR, center.x + cos * extent, center.y + sin * extent),
             );
           }
+          const rays = (
+            <>
+              <GuidePath d={segmentsToPath(minorSegs, viewRect)} color="#FB7185" lineStyle={lineStyle} emphasis={0.55} />
+              <GuidePath d={segmentsToPath(majorSegs, viewRect)} color="#FB7185" lineStyle={lineStyle} emphasis={0.9} widthScale={1.3} />
+            </>
+          );
 
           const radiusHandleX = center.x + Math.max(28, innerRadiusScreen);
           const radiusHandleY = center.y;
@@ -748,7 +868,7 @@ export const RulerOverlay: React.FC<RulerOverlayProps> = ({
                   stroke="#FDA4AF"
                   strokeWidth="1.5"
                   strokeDasharray="6 4"
-                  opacity="0.75"
+                  strokeOpacity="0.75"
                 />
               )}
               {/* Inner radius drag handle */}
@@ -798,29 +918,7 @@ export const RulerOverlay: React.FC<RulerOverlayProps> = ({
 
           return (
             <g data-testid="curve-ruler-overlay">
-              {pathD && (
-                <>
-                  <path
-                    d={pathD}
-                    fill="none"
-                    stroke="#000000"
-                    strokeWidth="5"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    opacity="0.35"
-                  />
-                  <path
-                    d={pathD}
-                    fill="none"
-                    stroke="#E879F9"
-                    strokeWidth="2.4"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    opacity="0.95"
-                    filter="url(#glow-neon)"
-                  />
-                </>
-              )}
+              <GuidePath d={pathD} color="#E879F9" lineStyle={lineStyle} emphasis={1.25} widthScale={1.8} />
               {state.curve.anchors.map((anchor, idx) => {
                 const sAnchor = canvasToScreen(anchor.x, anchor.y);
                 const sIn = showHandles && anchor.handleIn ? canvasToScreen(anchor.handleIn.x, anchor.handleIn.y) : null;
@@ -829,7 +927,7 @@ export const RulerOverlay: React.FC<RulerOverlayProps> = ({
                   <g key={anchor.id}>
                     {sIn && (
                       <>
-                        <line x1={sAnchor.x} y1={sAnchor.y} x2={sIn.x} y2={sIn.y} stroke="#C084FC" strokeWidth="1.2" opacity="0.75" />
+                        <line x1={sAnchor.x} y1={sAnchor.y} x2={sIn.x} y2={sIn.y} stroke="#C084FC" strokeWidth="1.2" strokeOpacity="0.75" />
                         <circle
                           cx={sIn.x}
                           cy={sIn.y}
@@ -844,7 +942,7 @@ export const RulerOverlay: React.FC<RulerOverlayProps> = ({
                     )}
                     {sOut && (
                       <>
-                        <line x1={sAnchor.x} y1={sAnchor.y} x2={sOut.x} y2={sOut.y} stroke="#C084FC" strokeWidth="1.2" opacity="0.75" />
+                        <line x1={sAnchor.x} y1={sAnchor.y} x2={sOut.x} y2={sOut.y} stroke="#C084FC" strokeWidth="1.2" strokeOpacity="0.75" />
                         <circle
                           cx={sOut.x}
                           cy={sOut.y}
@@ -907,14 +1005,15 @@ export const RulerOverlay: React.FC<RulerOverlayProps> = ({
             <g key={guide.id} data-guide-id={guide.id} data-guide-selected={isSelected ? 'true' : 'false'}>
               <line
                 x1={p0.x} y1={p0.y} x2={p1.x} y2={p1.y}
-                stroke="#000000" strokeWidth={isSelected ? '3' : '2.2'} opacity="0.45"
+                stroke="#000000"
+                strokeWidth={lineStyle.width * (isSelected ? 1.5 : 1) + 2}
+                strokeOpacity={lineStyle.outline ? Math.min(0.85, rulerStrokeOpacity(lineStyle, 1.2) * 0.7) : 0}
               />
               <line
                 x1={p0.x} y1={p0.y} x2={p1.x} y2={p1.y}
                 stroke={strokeColor}
-                strokeWidth={isSelected ? '1.8' : '1.2'}
-                strokeDasharray={isSelected ? 'none' : '6 4'}
-                opacity={isSelected ? '0.95' : '0.85'}
+                strokeWidth={lineStyle.width * (isSelected ? 1.5 : 1)}
+                strokeOpacity={rulerStrokeOpacity(lineStyle, isSelected ? 1.3 : 1.15)}
               />
               <line
                 x1={p0.x} y1={p0.y} x2={p1.x} y2={p1.y}
@@ -1077,7 +1176,7 @@ export const RulerOverlay: React.FC<RulerOverlayProps> = ({
             </button>
           )}
 
-          {state.mode === 'perspective' && canEdit && (
+          {state.mode === 'perspective' && state.perspective.mode !== 'fisheye' && canEdit && (
             <button
               type="button"
               aria-pressed={Boolean(state.perspective.grid?.enabled)}

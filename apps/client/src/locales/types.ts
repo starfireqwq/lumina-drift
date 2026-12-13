@@ -2147,6 +2147,17 @@ export interface Translations {
     lockedAxisLabel: string;
     axisAuto: string;
     axisVertical: string;
+    fisheye: string;
+    fisheyeAxisHorizontal: string;
+    fisheyeAxisCenter: string;
+    fisheyeRadius: string;
+    fisheyeFitCanvas: string;
+    fisheyeHint: string;
+    lineStyleTitle: string;
+    lineStyleOutline: string;
+    lineStyleOpacity: string;
+    lineStyleWidth: string;
+    lineStyleHint: string;
     perspectiveHint: string;
     concentricStep: string;
     radialRayCount: string;

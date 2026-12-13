@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState, useSyncExternalStore } from 'react';
 import { Compass, Layers, Link2, Lock, Plus, RotateCw, Trash2, Unlink2, Unlock, X } from 'lucide-react';
 import type {
   CurveRulerType,
@@ -9,7 +9,14 @@ import type {
   PerspectiveLockedAxis,
   RulerMode,
 } from '@atelier/shared';
+import { resolveFisheyeConfig } from '@atelier/shared';
 import { RulerManager, RulerState } from '../engine/RulerManager';
+import {
+  DEFAULT_RULER_LINE_STYLE,
+  getRulerLineStyle,
+  subscribeRulerLineStyle,
+  updateRulerLineStyle,
+} from '../utils/rulerLineStyle';
 import { ToolWindow } from './workspace/ToolWindow';
 import { Segmented } from './workspace/ToolOptionsBar';
 import { useI18n } from '../context/I18nContext';
@@ -85,6 +92,7 @@ export const RulerControlsModal: React.FC<RulerControlsModalProps> = ({
   const [pendingScope, setPendingScope] = useState<LayerRulerScope>('same_folder');
 
   useEffect(() => rulerMgr.subscribe((newState) => setState({ ...newState })), [rulerMgr]);
+  const lineStyle = useSyncExternalStore(subscribeRulerLineStyle, getRulerLineStyle, () => DEFAULT_RULER_LINE_STYLE);
 
   if (!isOpen) return null;
 
@@ -458,6 +466,7 @@ export const RulerControlsModal: React.FC<RulerControlsModalProps> = ({
                 { id: '2-point', label: t.rulers.point2 },
                 { id: '3-point', label: t.rulers.point3 },
                 { id: 'isometric', label: t.rulers.isometric },
+                { id: 'fisheye', label: t.rulers.fisheye },
               ]}
             />
 
@@ -491,7 +500,12 @@ export const RulerControlsModal: React.FC<RulerControlsModalProps> = ({
                 <div className="flex flex-wrap gap-1">
                   {(() => {
                     const pMode = state.perspective.mode;
-                    const axisOpts: Array<{ id: PerspectiveLockedAxis; label: string }> = [
+                    const axisOpts: Array<{ id: PerspectiveLockedAxis; label: string }> = pMode === 'fisheye' ? [
+                      { id: 'auto', label: t.rulers.axisAuto },
+                      { id: 'Horizontal', label: t.rulers.fisheyeAxisHorizontal },
+                      { id: 'Vertical', label: t.rulers.axisVertical },
+                      { id: 'Center', label: t.rulers.fisheyeAxisCenter },
+                    ] : [
                       { id: 'auto', label: t.rulers.axisAuto },
                       { id: 'VP1', label: pMode === 'isometric' ? '+30°' : 'VP1' },
                       ...(pMode !== '1-point' ? [{ id: 'VP2' as const, label: pMode === 'isometric' ? '-30°' : 'VP2' }] : []),
@@ -525,7 +539,44 @@ export const RulerControlsModal: React.FC<RulerControlsModalProps> = ({
               </div>
             </div>
 
+            {state.perspective.mode === 'fisheye' && (() => {
+              const fe = resolveFisheyeConfig(state.perspective);
+              const maxRadius = Math.max(400, Math.round(Math.max(canvasWidth, canvasHeight) * 1.5));
+              return (
+                <Row label={t.rulers.fisheyeRadius} value={`${Math.round(fe.radius)} px`}>
+                  <input
+                    type="range"
+                    data-testid="fisheye-radius"
+                    min="40"
+                    max={maxRadius}
+                    step="10"
+                    disabled={!canEditActiveRuler || Boolean(state.perspective.vpLocked)}
+                    value={Math.round(Math.min(maxRadius, fe.radius))}
+                    aria-label={t.rulers.fisheyeRadius}
+                    className="h-1.5 w-full cursor-pointer"
+                    onChange={(e) => rulerMgr.updateFisheye({ center: fe.center, radius: parseInt(e.target.value, 10) })}
+                    onPointerUp={commitIfBound}
+                  />
+                  <button
+                    type="button"
+                    className="atelier-btn atelier-btn--ghost !h-6 w-full text-[11px]"
+                    disabled={!canEditActiveRuler || Boolean(state.perspective.vpLocked)}
+                    onClick={() => {
+                      rulerMgr.updateFisheye({
+                        center: { x: Math.round(canvasWidth / 2), y: Math.round(canvasHeight / 2) },
+                        radius: Math.round(Math.min(canvasWidth, canvasHeight) * 0.48),
+                      });
+                      commitIfBound();
+                    }}
+                  >
+                    {t.rulers.fisheyeFitCanvas}
+                  </button>
+                </Row>
+              );
+            })()}
+
             {/* 2.3 Perspective 2D Spatial Grid */}
+            {state.perspective.mode !== 'fisheye' && (
             <div className="space-y-2 rounded-lg border border-neutral-800 bg-neutral-950/45 p-2.5">
               <div className="flex items-center justify-between">
                 <span className="text-[11px] font-medium text-neutral-200">{t.rulers.perspectiveGridTitle}</span>
@@ -619,8 +670,9 @@ export const RulerControlsModal: React.FC<RulerControlsModalProps> = ({
                 </>
               )}
             </div>
+            )}
 
-            <Hint>{t.rulers.perspectiveHint}</Hint>
+            <Hint>{state.perspective.mode === 'fisheye' ? t.rulers.fisheyeHint : t.rulers.perspectiveHint}</Hint>
           </>
         )}
 
@@ -797,6 +849,49 @@ export const RulerControlsModal: React.FC<RulerControlsModalProps> = ({
             <Hint>{t.rulers.curveHint}</Hint>
           </>
         )}
+
+        {/* Guide line display (all rulers + canvas guides), stored per device */}
+        <div className="space-y-2 border-t border-neutral-800 pt-2.5" data-testid="ruler-line-style">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] font-medium text-neutral-300">{t.rulers.lineStyleTitle}</span>
+            <label className="flex cursor-pointer items-center gap-1 text-[11px] text-neutral-400">
+              <input
+                type="checkbox"
+                data-testid="ruler-line-outline"
+                checked={lineStyle.outline}
+                onChange={(e) => updateRulerLineStyle({ outline: e.target.checked })}
+              />
+              <span>{t.rulers.lineStyleOutline}</span>
+            </label>
+          </div>
+          <Row label={t.rulers.lineStyleOpacity} value={`${Math.round(lineStyle.opacity * 100)}%`}>
+            <input
+              type="range"
+              data-testid="ruler-line-opacity"
+              min="20"
+              max="100"
+              step="5"
+              value={Math.round(lineStyle.opacity * 100)}
+              aria-label={t.rulers.lineStyleOpacity}
+              className="h-1.5 w-full cursor-pointer"
+              onChange={(e) => updateRulerLineStyle({ opacity: parseInt(e.target.value, 10) / 100 })}
+            />
+          </Row>
+          <Row label={t.rulers.lineStyleWidth} value={`${lineStyle.width.toFixed(2).replace(/\.?0+$/, '')} px`}>
+            <input
+              type="range"
+              data-testid="ruler-line-width"
+              min="0.5"
+              max="4"
+              step="0.25"
+              value={lineStyle.width}
+              aria-label={t.rulers.lineStyleWidth}
+              className="h-1.5 w-full cursor-pointer"
+              onChange={(e) => updateRulerLineStyle({ width: parseFloat(e.target.value) })}
+            />
+          </Row>
+          <Hint>{t.rulers.lineStyleHint}</Hint>
+        </div>
 
         {/* Horizontal & vertical canvas guides for alignment / distribution */}
         <div className="space-y-2 border-t border-neutral-800 pt-2.5">
