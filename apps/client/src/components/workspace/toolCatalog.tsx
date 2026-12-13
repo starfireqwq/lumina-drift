@@ -6,7 +6,12 @@ import type { Translations } from '../../locales';
 import type { ShapeSubtype } from './tools/useShapeTools';
 import {
   Activity,
+  ArrowUpRight,
+  Circle,
   CircleDashed,
+  Hexagon,
+  Slash,
+  Star,
   Highlighter,
   Blend,
   Columns,
@@ -252,6 +257,7 @@ export interface SubToolParams {
   shapeFillMode?: 'stroke' | 'fill' | 'stroke_and_fill';
   shapeLineWidth?: number;
   shapeCornerRadius?: number;
+  shapePolygonSides?: number;
   vectorEraserMode?: VectorEraserMode;
   vectorWidthMode?: VectorWidthMode;
   bezierMode?: 'pen' | 'curve';
@@ -313,6 +319,39 @@ const defineCategory = (
     subTools: [primary, ...otherTools.map((tool) => defineSubTool(id, tool))],
   };
 };
+
+export const shapeSubToolId = (subtype: ShapeSubtype): SubToolId => `shape_sub_${subtype}`;
+
+const SHAPE_SUB_TOOLS: [ShapeSubtype, string, string, React.ComponentType<{ className?: string }>][] = [
+  ['rect', '矩形', '拖曳畫矩形；Shift 正方形、Alt 從中心', Square],
+  ['ellipse', '橢圓', '拖曳畫橢圓；Shift 正圓、Alt 從中心', Circle],
+  ['polygon', '多邊形', '拖曳畫多邊形，邊數可在工具屬性調整；Shift 保持正多邊形', Hexagon],
+  ['star', '星形', '拖曳畫星形；Shift 等比、Alt 從中心', Star],
+  ['line', '直線', '拖曳畫直線；Shift 鎖定 45°', Slash],
+  ['arrow', '箭頭', '拖曳畫箭頭；Shift 鎖定 45°', ArrowUpRight],
+];
+
+const shapeLocaleKeys = {
+  rect: ['shapeRect', 'shapeRectHint'],
+  ellipse: ['shapeEllipse', 'shapeEllipseHint'],
+  polygon: ['shapePolygon', 'shapePolygonHint'],
+  star: ['shapeStar', 'shapeStarHint'],
+  line: ['shapeLine', 'shapeLineHint'],
+  arrow: ['shapeArrow', 'shapeArrowHint'],
+} as const satisfies Record<ShapeSubtype, readonly [keyof Translations['toolOptions'], keyof Translations['toolOptions']]>;
+
+/** Lasso with its loop shaded light gray: tells 套索塗抹 apart from the 套索選取 icon. */
+function LassoFillIcon({ className }: { className?: string }) {
+  return (
+    <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
+      <ellipse cx="12" cy="10" rx="9" ry="7" fill="#d4d4d4" fillOpacity="0.45" stroke="none" />
+      <path d="M7 22a5 5 0 0 1-2-4" />
+      <path d="M3.3 14A6.8 6.8 0 0 1 2 10c0-4.4 4.5-8 10-8s10 3.6 10 8-4.5 8-10 8a12 12 0 0 1-5-1" />
+      <path d="M5 18a2 2 0 1 0 0-4 2 2 0 0 0 0 4z" />
+    </svg>
+  );
+}
 
 const selectionDefaults: SubToolParams = { selectionMode: 'replace', selectionAntialias: true, selectionFeather: 0 };
 const wandDefaults: SubToolParams = { ...selectionDefaults, wandTolerance: 32, wandContiguous: true };
@@ -439,7 +478,7 @@ export const TOOL_CATEGORIES: ToolCategoryDef[] = [
         id: 'fill_lasso',
         label: '套索塗抹',
         hint: '拖曳套索填色或擦除圈選範圍',
-        icon: Lasso,
+        icon: LassoFillIcon,
         defaultParams: { bucketMode: 'lasso', antialias: 'medium', outlineEnabled: false, lassoErase: false },
       }),
     ],
@@ -478,9 +517,24 @@ export const TOOL_CATEGORIES: ToolCategoryDef[] = [
       defineSubTool('vector', 'vector_eraser', { defaultParams: { brushSize: 28, vectorEraserMode: 'intersect' } }),
     ],
   },
-  defineCategory('shape', '圖形', 'shape', [], {
-    shapeSubtype: 'rect', shapeFillMode: 'stroke', shapeLineWidth: 4, shapeCornerRadius: 0,
-  }),
+  {
+    // Like CSP's 圖形 sub tools: each shape is its own sub tool, all of them the shape tool.
+    id: 'shape',
+    label: '圖形',
+    icon: Square,
+    shortcutId: 'tool_shape',
+    defaultSubToolId: 'shape_sub_rect',
+    subTools: SHAPE_SUB_TOOLS.map(([subtype, label, hint, icon]) => defineSubTool('shape', 'shape', {
+      id: shapeSubToolId(subtype),
+      label,
+      hint,
+      icon,
+      defaultParams: {
+        shapeSubtype: subtype, shapeFillMode: 'stroke', shapeLineWidth: 4, shapeCornerRadius: 0,
+        ...(subtype === 'polygon' ? { shapePolygonSides: 5 } : {}),
+      },
+    })),
+  },
   defineCategory('text', '文字', 'text'),
   defineCategory('comic', '漫畫', 'comic_balloon', ['comic_panel']),
   defineCategory('animation', '動畫', 'animation'),
@@ -545,6 +599,13 @@ const subToolLocaleKeys: Partial<Record<SubToolId, readonly [keyof Translations[
 export const getLocalizedSubTool = (id: SubToolId, t: Translations): { label: string; hint: string } => {
   const sub = findSubTool(id);
   if (!sub) return { label: id, hint: '' };
+  if (sub.categoryId === 'shape') {
+    const subtype = sub.defaultParams?.shapeSubtype;
+    if (subtype && subtype in shapeLocaleKeys) {
+      const [labelKey, hintKey] = shapeLocaleKeys[subtype];
+      return { label: t.toolOptions[labelKey], hint: t.toolOptions[hintKey] };
+    }
+  }
   const keys = subToolLocaleKeys[id];
   if (!keys) return getLocalizedTool(sub.tool, t);
   const [labelKey, hintKey] = keys;

@@ -2029,7 +2029,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   };
   const liquify = useLiquifyTool(toolCtx);
   const shapes = useShapeTools(toolCtx);
-  const { shapeSubtype, setShapeSubtype, shapeFillMode, setShapeFillMode, shapeLineWidth, setShapeLineWidth, shapeCornerRadius, setShapeCornerRadius, gradientMode, setGradientMode, gradientType, setGradientType } = shapes;
+  const { shapeSubtype, setShapeSubtype, shapeFillMode, setShapeFillMode, shapeLineWidth, setShapeLineWidth, shapeCornerRadius, setShapeCornerRadius, shapePolygonSides, setShapePolygonSides, gradientMode, setGradientMode, gradientType, setGradientType } = shapes;
   const selection = useSelectionTools(toolCtx);
   const { wandTolerance, setWandTolerance, wandContiguous, setWandContiguous, hasSelectionState, setHasSelectionState, selectionMode, setSelectionMode, handleClearSelection, growSelection } = selection;
   const { selectionAntialias, setSelectionAntialias, selectionFeather, setSelectionFeather } = selection;
@@ -3546,9 +3546,11 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     // A lifted 停筆變形 shape is written before another tool can touch the layer
     strokePipelineRef.current?.commitQuickShapeEdit();
     if (!applyingSubToolRef.current) {
+      const previousToolForSync = currentToolRef.current;
       const sub = subToolStore.syncFromToolType(tool, { bucketMode, bucketReference });
       if (sub?.categoryId === 'fill' || sub?.categoryId === 'select' || sub?.categoryId === 'vector' ||
-        sub?.categoryId === 'blend' || sub?.categoryId === 'comic' || sub?.categoryId === 'gradient') {
+        sub?.categoryId === 'blend' || sub?.categoryId === 'comic' || sub?.categoryId === 'gradient' ||
+        (sub?.categoryId === 'shape' && previousToolForSync !== 'shape')) {
         applySubTool(sub, preset);
         return;
       }
@@ -3575,7 +3577,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     // The fill tools keep the Transparent Color: the bucket and smart fill then erase.
     const currentBrushProps = brushPropsRef.current ?? brushProps;
     const keepsTransparent = tool === 'pencil' || tool === 'brush' ||
-      ((tool === 'bucket' || tool === 'smart_fill') && previousTool !== 'eraser');
+      ((tool === 'bucket' || tool === 'smart_fill' || tool === 'shape') && previousTool !== 'eraser');
     if (tool !== 'eraser' && currentBrushProps.isEraser && !keepsTransparent) {
       const next = { ...currentBrushProps, isEraser: false };
       brushPropsRef.current = next;
@@ -3659,6 +3661,15 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
           },
         });
       }
+      if (sub.categoryId === 'shape') {
+        // The shape is the sub tool's own (圖形 sub tools); the rest is remembered per sub tool
+        const subtype = sub.defaultParams?.shapeSubtype;
+        if (subtype) setShapeSubtype(subtype);
+        if (params.shapeFillMode !== undefined) setShapeFillMode(params.shapeFillMode);
+        if (params.shapeLineWidth !== undefined) setShapeLineWidth(params.shapeLineWidth);
+        if (params.shapeCornerRadius !== undefined) setShapeCornerRadius(params.shapeCornerRadius);
+        if (params.shapePolygonSides !== undefined) setShapePolygonSides(params.shapePolygonSides);
+      }
       if (sub.categoryId === 'vector') {
         if (params.vectorEraserMode !== undefined) setVectorEraserMode(params.vectorEraserMode);
         if (params.vectorWidthMode !== undefined) setVectorWidthMode(params.vectorWidthMode);
@@ -3683,12 +3694,6 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
           if (params.liquifyHardness !== undefined) setLiquifyHardness(params.liquifyHardness);
           if (params.liquifyRefAreaOnly !== undefined) setLiquifyRefAreaOnly(params.liquifyRefAreaOnly);
           if (typeof params.brushSize === 'number' && Number.isFinite(params.brushSize)) setLiquifyRadius(params.brushSize);
-          break;
-        case 'shape':
-          if (params.shapeSubtype !== undefined) setShapeSubtype(params.shapeSubtype);
-          if (params.shapeFillMode !== undefined) setShapeFillMode(params.shapeFillMode);
-          if (params.shapeLineWidth !== undefined) setShapeLineWidth(params.shapeLineWidth);
-          if (params.shapeCornerRadius !== undefined) setShapeCornerRadius(params.shapeCornerRadius);
           break;
         case 'gradient':
           if (params.gradientType !== undefined) setGradientType(params.gradientType);
@@ -3795,7 +3800,19 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
 
   useEffect(() => {
     const id = subToolState.activeSubToolId;
-    if (id !== appliedSubToolId || id !== subToolStore.getState().activeSubToolId || currentTool !== id) return;
+    if (id !== appliedSubToolId || id !== subToolStore.getState().activeSubToolId) return;
+    const shapeSub = findSubTool(id);
+    if (shapeSub?.categoryId === 'shape') {
+      if (currentTool !== 'shape' || shapeSub.defaultParams?.shapeSubtype !== shapeSubtype) return;
+      const shapeParams: SubToolParams = { shapeFillMode, shapeLineWidth, shapeCornerRadius };
+      if (shapeSubtype === 'polygon') shapeParams.shapePolygonSides = shapePolygonSides;
+      const savedShape = subToolStore.getSubToolParams(id);
+      if (Object.entries(shapeParams).some(([key, value]) => !Object.is(value, savedShape[key]))) {
+        subToolStore.updateSubToolParams(id, shapeParams);
+      }
+      return;
+    }
+    if (currentTool !== id) return;
     const brushSize = brushProps.size;
     let params: SubToolParams;
     switch (id) {
@@ -3809,7 +3826,6 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       case 'liquify':
         params = { brushSize: liquifyRadius, liquifyMode, liquifyStrength, liquifyHardness, liquifyRefAreaOnly };
         break;
-      case 'shape': params = { shapeSubtype, shapeFillMode, shapeLineWidth, shapeCornerRadius }; break;
       case 'gradient': params = { gradientType }; break;
       default: return;
     }
@@ -3819,7 +3835,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     }
   }, [subToolState.activeSubToolId, appliedSubToolId, currentTool, brushProps.size, bezierMode, vectorWidthMode, vectorEraserMode,
     brushProps.flow, smudgeMode, liquifyRadius, liquifyMode, liquifyStrength, liquifyHardness, liquifyRefAreaOnly,
-    shapeSubtype, shapeFillMode, shapeLineWidth, shapeCornerRadius, gradientType]);
+    shapeSubtype, shapeFillMode, shapeLineWidth, shapeCornerRadius, shapePolygonSides, gradientType]);
 
   const handleUploadCustomBrush = async (file: File) => {
     const renderer = brushRendererRef.current;
@@ -8596,7 +8612,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
             smudgeMode={smudgeMode}
             onChangeSmudgeMode={setSmudgeMode}
             shapeSubtype={shapeSubtype}
-            onChangeShapeSubtype={setShapeSubtype}
+            shapePolygonSides={shapePolygonSides}
+            onChangeShapePolygonSides={setShapePolygonSides}
             shapeFillMode={shapeFillMode}
             onChangeShapeFillMode={setShapeFillMode}
             shapeLineWidth={shapeLineWidth}
@@ -8865,7 +8882,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         smudgeMode={smudgeMode}
         onSmudgeMode={setSmudgeMode}
         shapeSubtype={shapeSubtype}
-        onShapeSubtype={setShapeSubtype}
+        shapePolygonSides={shapePolygonSides}
+        onShapePolygonSides={setShapePolygonSides}
         shapeFillMode={shapeFillMode}
         onShapeFillMode={setShapeFillMode}
         shapeLineWidth={shapeLineWidth}
