@@ -16,6 +16,7 @@ import {
   applyMaskRectPatch,
   applySelectionPostProcess,
   computeMaskBoundsAndCount,
+  computeMaskBoundsAndCountInRect,
   computeMarqueeRect,
   featherMaskBuffer,
   rasterizeEllipseMask,
@@ -391,7 +392,6 @@ export class SelectionEngine {
     }
 
     this.renderActiveSelection();
-    this.renderMarchingAnts();
   }
 
   /**
@@ -429,8 +429,12 @@ export class SelectionEngine {
       }
     }
 
-    const newBounds =
-      activeCount > 0 ? { minX, minY, maxX, maxY } : { minX: 0, minY: 0, maxX: 0, maxY: 0 };
+    if (activeCount === 0) {
+      this.clearSelection();
+      return;
+    }
+
+    const newBounds = { minX, minY, maxX, maxY };
 
     this.activeMaskData = {
       width: this.canvasWidth,
@@ -448,7 +452,6 @@ export class SelectionEngine {
     }
 
     this.renderActiveSelection();
-    this.renderMarchingAnts();
   }
 
   /**
@@ -694,8 +697,22 @@ export class SelectionEngine {
   public featherSelection(radius: number) {
     const mask = this.activeMaskData;
     const r = Math.round(radius);
-    if (!mask || r < 1) return;
-    this.applyMask(featherMaskBuffer(mask.data, this.canvasWidth, this.canvasHeight, r));
+    if (!mask || mask.activePixelCount <= 0 || r < 1) return;
+    const pad = r * 3;
+    const data = featherMaskBuffer(mask.data, this.canvasWidth, this.canvasHeight, r, mask.bounds);
+    const next = computeMaskBoundsAndCountInRect(data, this.canvasWidth, this.canvasHeight, {
+      minX: Math.max(0, mask.bounds.minX - pad),
+      minY: Math.max(0, mask.bounds.minY - pad),
+      maxX: Math.min(this.canvasWidth - 1, mask.bounds.maxX + pad),
+      maxY: Math.min(this.canvasHeight - 1, mask.bounds.maxY + pad),
+    });
+    if (!next.activePixelCount) {
+      this.clearSelection();
+      return;
+    }
+    this.activeMaskData = next;
+    this.activeSelection = { type: 'lasso', points: [], bounds: next.bounds };
+    this.renderActiveSelection();
   }
 
   /** 平滑: rounds jagged corners and drops specks smaller than `radius`, keeping a hard edge */
@@ -703,7 +720,21 @@ export class SelectionEngine {
     const mask = this.activeMaskData;
     const r = Math.round(radius);
     if (!mask || mask.activePixelCount <= 0 || r < 1) return;
-    this.applyMask(smoothMaskBuffer(mask.data, this.canvasWidth, this.canvasHeight, r));
+    const pad = r * 3;
+    const data = smoothMaskBuffer(mask.data, this.canvasWidth, this.canvasHeight, r, mask.bounds);
+    const next = computeMaskBoundsAndCountInRect(data, this.canvasWidth, this.canvasHeight, {
+      minX: Math.max(0, mask.bounds.minX - pad),
+      minY: Math.max(0, mask.bounds.minY - pad),
+      maxX: Math.min(this.canvasWidth - 1, mask.bounds.maxX + pad),
+      maxY: Math.min(this.canvasHeight - 1, mask.bounds.maxY + pad),
+    });
+    if (!next.activePixelCount) {
+      this.clearSelection();
+      return;
+    }
+    this.activeMaskData = next;
+    this.activeSelection = { type: 'lasso', points: [], bounds: next.bounds };
+    this.renderActiveSelection();
   }
 
   // 選取筆 / 選取橡皮擦: paint the selection with a round tip, merged in on release

@@ -391,25 +391,26 @@ export function expandSelectionMask(
   for (let y = minY; y <= maxY; y++) {
     const rowOffset = y * width;
     for (let x = minX; x <= maxX; x++) {
-      if (mask[rowOffset + x] === 255) {
-        const isBoundary =
-          x === 0 ||
-          x === width - 1 ||
-          y === 0 ||
-          y === height - 1 ||
-          mask[rowOffset + (x - 1)] === 0 ||
-          mask[rowOffset + (x + 1)] === 0 ||
-          mask[(y - 1) * width + x] === 0 ||
-          mask[(y + 1) * width + x] === 0;
+      const v = mask[rowOffset + x];
+      if (v === 0) continue;
 
-        if (isBoundary) {
-          for (let i = 0; i < offsets.length; i++) {
-            const nx = x + offsets[i][0];
-            const ny = y + offsets[i][1];
-            if (nx >= 0 && nx < width && ny >= 0 && ny < height) {
-              output[ny * width + nx] = 255;
-            }
-          }
+      // Full-coverage interior pixels whose 4-neighbors are also 255 cannot beat a boundary pixel
+      if (
+        v === 255 &&
+        (x === 0 || mask[rowOffset + (x - 1)] === 255) &&
+        (x === width - 1 || mask[rowOffset + (x + 1)] === 255) &&
+        (y === 0 || mask[rowOffset - width + x] === 255) &&
+        (y === height - 1 || mask[rowOffset + width + x] === 255)
+      ) {
+        continue;
+      }
+
+      for (let i = 0; i < offsets.length; i++) {
+        const nx = x + offsets[i][0];
+        const ny = y + offsets[i][1];
+        if (nx >= 0 && nx < width && ny >= 0 && ny < height) {
+          const idx = ny * width + nx;
+          if (v > output[idx]) output[idx] = v;
         }
       }
     }
@@ -420,8 +421,8 @@ export function expandSelectionMask(
 
 /**
  * High-performance Morphological Erosion:
- * Contracts (erodes) the selection mask by radius pixels using background boundary disk stamping.
- * Runs in O(perimeter * rad) instead of O(W * H * rad^2), eliminating UI lag completely.
+ * Contracts (erodes) the selection mask by radius pixels using grayscale disk erosion.
+ * Supports both binary (0/255) and feathered/anti-aliased (0..255) masks.
  */
 export function contractSelectionMask(
   mask: Uint8Array,
@@ -450,34 +451,32 @@ export function contractSelectionMask(
   const minY = bounds ? Math.max(0, bounds.minY - 1) : 0;
   const maxY = bounds ? Math.min(height - 1, bounds.maxY + 1) : height - 1;
 
-  // Collect boundary background pixels (mask === 0) that touch selected foreground (mask === 255)
-  const bgEdgePixels: number[] = [];
+  const output = new Uint8Array(mask);
+
   for (let y = minY; y <= maxY; y++) {
     const rowOffset = y * width;
     for (let x = minX; x <= maxX; x++) {
-      if (mask[rowOffset + x] === 0) {
-        const touchesForeground =
-          (x > 0 && mask[rowOffset + (x - 1)] === 255) ||
-          (x < width - 1 && mask[rowOffset + (x + 1)] === 255) ||
-          (y > 0 && mask[(y - 1) * width + x] === 255) ||
-          (y < height - 1 && mask[(y + 1) * width + x] === 255);
+      const v = mask[rowOffset + x];
+      // Full-coverage pixels cannot lower any neighbor's value
+      if (v === 255) continue;
 
-        if (touchesForeground) {
-          bgEdgePixels.push(x, y);
-        }
+      // Exterior zero pixels that do not touch any non-zero pixel cannot beat a boundary zero pixel
+      if (v === 0) {
+        const touchesSelected =
+          (x > 0 && mask[rowOffset + (x - 1)] > 0) ||
+          (x < width - 1 && mask[rowOffset + (x + 1)] > 0) ||
+          (y > 0 && mask[rowOffset - width + x] > 0) ||
+          (y < height - 1 && mask[rowOffset + width + x] > 0);
+        if (!touchesSelected) continue;
       }
-    }
-  }
 
-  const output = new Uint8Array(mask);
-  for (let i = 0; i < bgEdgePixels.length; i += 2) {
-    const bx = bgEdgePixels[i];
-    const by = bgEdgePixels[i + 1];
-    for (let j = 0; j < offsets.length; j++) {
-      const nx = bx + offsets[j][0];
-      const ny = by + offsets[j][1];
-      if (nx >= 0 && nx < width && ny >= 0 && ny < height) {
-        output[ny * width + nx] = 0;
+      for (let i = 0; i < offsets.length; i++) {
+        const nx = x + offsets[i][0];
+        const ny = y + offsets[i][1];
+        if (nx >= 0 && nx < width && ny >= 0 && ny < height) {
+          const idx = ny * width + nx;
+          if (v < output[idx]) output[idx] = v;
+        }
       }
     }
   }

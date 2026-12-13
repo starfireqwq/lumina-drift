@@ -83,7 +83,7 @@ export const SelectionAdvancedPopover: React.FC<{
         <OverlayPresence open={open} kind="popover">
           <div ref={pos.setPopoverEl} role="dialog" aria-label={tr.title} data-selection-advanced
             style={{ left: pos.left, top: pos.top, maxHeight: pos.maxHeight }}
-            className="atelier-popover atelier-p4-reveal fixed z-[95] w-[17rem] max-w-[calc(100vw-16px)] overflow-y-auto p-3 text-xs">
+            className="atelier-popover fixed z-[95] w-[17rem] max-w-[calc(100vw-16px)] overflow-y-auto p-3 text-xs">
             {/* 描邊 */}
             <div className="mb-1.5 flex items-center gap-1.5 text-[11px] font-bold text-neutral-200"><PenLine className="h-3.5 w-3.5" />{tr.stroke}</div>
             <div role="radiogroup" aria-label={tr.strokePosition} className="mb-2 flex rounded-lg border border-neutral-700 bg-neutral-950/60 p-0.5">

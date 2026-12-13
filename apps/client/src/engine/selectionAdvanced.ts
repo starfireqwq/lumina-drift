@@ -10,11 +10,27 @@ export type SelectionStrokePosition = 'inside' | 'center' | 'outside';
 export interface MaskBounds { minX: number; minY: number; maxX: number; maxY: number }
 
 /** Blur then cut at half coverage: corners round off and specks smaller than the radius vanish */
-export function smoothMaskBuffer(data: Uint8Array, width: number, height: number, radius: number): Uint8Array {
+export function smoothMaskBuffer(
+  data: Uint8Array,
+  width: number,
+  height: number,
+  radius: number,
+  bounds?: MaskBounds,
+): Uint8Array {
   const r = Math.max(1, Math.min(64, Math.round(radius)));
-  const blurred = featherMaskBuffer(data, width, height, r);
+  const blurred = featherMaskBuffer(data, width, height, r, bounds);
   const out = new Uint8Array(blurred.length);
-  for (let i = 0; i < blurred.length; i++) out[i] = blurred[i] >= 128 ? 255 : 0;
+  const pad = r * 3;
+  const x0 = bounds ? Math.max(0, bounds.minX - pad) : 0;
+  const y0 = bounds ? Math.max(0, bounds.minY - pad) : 0;
+  const x1 = bounds ? Math.min(width - 1, bounds.maxX + pad) : width - 1;
+  const y1 = bounds ? Math.min(height - 1, bounds.maxY + pad) : height - 1;
+  for (let y = y0; y <= y1; y++) {
+    const row = y * width;
+    for (let x = x0; x <= x1; x++) {
+      if (blurred[row + x] >= 128) out[row + x] = 255;
+    }
+  }
   return out;
 }
 
