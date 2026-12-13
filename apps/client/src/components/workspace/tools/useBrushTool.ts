@@ -269,6 +269,8 @@ export function useBrushTool(ctx: ToolContext) {
     const pipeline = ctx.strokePipelineRef.current;
     const layerManager = ctx.layerManagerRef.current;
     const sameCanvas = () => ctx.strokePipelineRef.current === pipeline && ctx.layerManagerRef.current === layerManager;
+    // A shape still being edited after the pen lifted is written first, so undo takes it back as one step
+    pipeline?.commitQuickShapeEdit();
     while (sameCanvas() && (pipeline?.getIsDrawing() || heldRef.current)) {
       await new Promise<void>(resolve => strokeWaitersRef.current.push(resolve));
     }
@@ -360,6 +362,8 @@ export function useBrushTool(ctx: ToolContext) {
       return false;
     }
     const drawing = Boolean(ctx.strokePipelineRef.current?.getIsDrawing());
+    // Pinch / pan while a lifted shape is being edited: keep editing it
+    if (!drawing && ctx.strokePipelineRef.current?.isEditingQuickShape()) return false;
     ctx.strokePipelineRef.current?.cancelStroke();
     clearOutlinePreview();
     notifyStrokeSettled();

@@ -46,7 +46,7 @@ export function createSettingsSearchIndex(t: Translations): SettingsSection[] {
     { id: 'desktop-popup-palette', tab: 'workspace', title: s.popupPaletteTitle, description: s.popupPaletteEnabledDesc,
       keywords: ['popup palette', 'right-click', 'pen side button', s.popupPaletteTriggerRightClick, s.popupPaletteTriggerPenSide, '調色盤', '调色盘', '右鍵', '右键', '右クリック'] },
     { id: 'quickshape', tab: 'drawing', title: s.quickShapeTitle, description: s.quickShapeEnabledDesc,
-      keywords: ['QuickShape', 'hold to snap', 'shape correction', '按住拉直', '形狀修正', '形状修正', '図形補正', s.quickShapeDelayLabel] },
+      keywords: ['QuickShape', 'hold to snap', 'shape correction', '按住拉直', '形狀修正', '形状修正', '図形補正', '停筆變形', '停笔成型', s.quickShapeDelayLabel, s.quickShapeSensitivity, s.quickShapeKindsLabel, s.quickShapeEditAfterLift] },
     { id: 'wheel-rotation', tab: 'drawing', title: s.wheelRotationTitle, description: d.wheelRotation,
       keywords: ['wheel rotation', 'rotate canvas', 'rotation angle', s.shiftWheelRotation, s.ctrlShiftWheelRotation, '滾輪旋轉', '滚轮旋转', 'ホイール回転'] },
     { id: 'color-wheel', tab: 'drawing', title: s.colorWheelTitle, description: s.colorWheelDesc,

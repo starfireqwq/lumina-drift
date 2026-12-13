@@ -109,6 +109,7 @@ import { BrushProperties, BrushRenderer } from '../engine/BrushRenderer';
 import { StrokePipeline } from '../engine/StrokePipeline';
 import { PredictedStrokeOverlay } from '../engine/predictedStroke';
 import type { QuickShapeCandidate } from '../engine/quickShape';
+import type { QuickShapeEditInfo } from '../engine/StrokePipeline';
 import { normalizeTileBytes, TileEngine } from '../engine/TileEngine';
 import { OFFLINE_UNDO_LIMIT, ONLINE_UNDO_LIMIT, ScopedUndoManager } from '../engine/ScopedUndoManager';
 import {
@@ -407,6 +408,7 @@ const RulerControlsModal = lazy(() => import('./RulerControlsModal').then((m) =>
 const ReferenceViewportHUD = lazy(() => import('./ReferenceViewportHUD').then((m) => ({ default: m.ReferenceViewportHUD })));
 const TransformOverlay = lazy(() => import('./TransformOverlay').then((m) => ({ default: m.TransformOverlay })));
 const KeyframeTransformOverlay = lazy(() => import('./KeyframeTransformOverlay').then((m) => ({ default: m.KeyframeTransformOverlay })));
+const QuickShapeEditOverlay = lazy(() => import('./QuickShapeEditOverlay').then((m) => ({ default: m.QuickShapeEditOverlay })));
 const KeyframeMotionPathOverlay = lazy(() => import('./KeyframeMotionPathOverlay').then((m) => ({ default: m.KeyframeMotionPathOverlay })));
 const MeshWarpOverlay = lazy(() => import('./MeshWarpOverlay').then((m) => ({ default: m.MeshWarpOverlay })));
 const PuppetWarpOverlay = lazy(() => import('./PuppetWarpOverlay').then((m) => ({ default: m.PuppetWarpOverlay })));
@@ -755,6 +757,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   const brushRendererRef = useRef<BrushRenderer | null>(null);
   const strokePipelineRef = useRef<StrokePipeline | null>(null);
   const [activeQuickShape, setActiveQuickShape] = useState<QuickShapeCandidate | null>(null);
+  const [quickShapeInfo, setQuickShapeInfo] = useState<QuickShapeEditInfo | null>(null);
   const remoteQuickShapePreviews = useRef(new Map<string, { received?: number; shown?: number; committed?: number }>());
   const tileEngineRef = useRef<TileEngine | null>(null);
   const undoByCanvasRef = useRef(new Map<string, ScopedUndoManager>());
@@ -3005,8 +3008,9 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
           }
         },
         onCommitStroke: (strokeData, inkTiles) => brushCommitRef.current(strokeData, inkTiles),
-        onQuickShapeChange: (shape) => {
+        onQuickShapeChange: (shape, info) => {
           setActiveQuickShape(shape);
+          setQuickShapeInfo(info ?? null);
           if (shape) brush.refreshOutlinePreview();
         },
       });
@@ -3537,6 +3541,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   };
 
   const handleSelectTool = (tool: ToolType, preset?: BrushProperties) => {
+    // A lifted 停筆變形 shape is written before another tool can touch the layer
+    strokePipelineRef.current?.commitQuickShapeEdit();
     if (!applyingSubToolRef.current) {
       const sub = subToolStore.syncFromToolType(tool, { bucketMode, bucketReference });
       if (sub?.categoryId === 'fill' || sub?.categoryId === 'select' || sub?.categoryId === 'vector' ||
@@ -5601,6 +5607,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       if (on) {
         const tool = currentToolRef.current;
         if (altEyedropperBackRef.current || !ALT_EYEDROPPER_TOOLS.has(tool) || activePluginToolRef.current || pointer.hasActivePointer()) return false;
+        // Alt is the frame-only rotate modifier while a lifted 停筆變形 shape is being edited
+        if (strokePipelineRef.current?.isEditingQuickShape()) return false;
         altEyedropperBackRef.current = tool;
         handleSelectTool('eyedropper');
         return true;
@@ -8973,7 +8981,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
               >
                 <div className="atelier-popover flex flex-wrap justify-center gap-x-2 gap-y-0.5 rounded-full px-3 py-1.5 text-center text-xs text-neutral-100 shadow-md">
                   <strong>{t.canvas.quickShapeKinds[activeQuickShape.kind]}</strong>
-                  <span className="text-neutral-300">{t.canvas.quickShapeHint}</span>
+                  <span className="text-neutral-300">{quickShapeInfo?.editing ? t.canvas.quickShapeEditHint : t.canvas.quickShapeHint}</span>
                 </div>
               </div>
             )}
@@ -9067,6 +9075,24 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
               {/* Dedicated Pixi Canvas Host Layer (isolated from React DOM reconciler) */}
               <div ref={canvasMountRef} data-canvas-presented={isCanvasPresented}
                 className="atelier-canvas-surface pointer-events-none absolute inset-0 z-0 select-none" />
+              {activeQuickShape && quickShapeInfo && (
+                <ViewportConsumer subscribe={subscribeViewport} getSnapshot={getViewportSnapshot}>
+                  {() => (
+                    <Suspense fallback={null}>
+                      <QuickShapeEditOverlay
+                        shape={activeQuickShape}
+                        info={quickShapeInfo}
+                        canvasToScreen={(cx, cy) => (viewportRef.current ? viewportRef.current.canvasToScreen(cx, cy) : { x: cx, y: cy })}
+                        screenToCanvas={(sx, sy) => (viewportRef.current ? viewportRef.current.screenToCanvas(sx, sy) : { x: sx, y: sy })}
+                        onShapeChange={(shape, index) => strokePipelineRef.current?.setQuickShapeEditShape(shape, index)}
+                        onSelectCandidate={(index) => strokePipelineRef.current?.selectQuickShapeCandidate(index)}
+                        onCommit={() => strokePipelineRef.current?.commitQuickShapeEdit()}
+                        onRevert={() => strokePipelineRef.current?.revertQuickShapeEdit()}
+                      />
+                    </Suspense>
+                  )}
+                </ViewportConsumer>
+              )}
               <WorkspaceAnimPlayingConsumer>
                 {(animPlaying) => (
                   <>

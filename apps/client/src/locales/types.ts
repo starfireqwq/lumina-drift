@@ -708,6 +708,11 @@ export interface Translations {
     engineLoadFailed: string;
     engineLoadRetry: string;
     quickShapeHint: string;
+    quickShapeEditHint: string;
+    quickShapeCandidates: string;
+    quickShapeRotateHint: string;
+    quickShapeRevert: string;
+    quickShapeCommit: string;
     quickShapeKinds: Record<import('../engine/quickShape').QuickShapeKind, string>;
     resizeTitle: string;
     currentSize: string;
@@ -2896,6 +2901,12 @@ export interface Translations {
     quickShapeEnabledDesc: string;
     quickShapeDelayLabel: string;
     quickShapeDelayDesc: string;
+    quickShapeKindsLabel: string;
+    quickShapeKindsDesc: string;
+    quickShapeSensitivity: string;
+    quickShapeSensitivityDesc: string;
+    quickShapeEditAfterLift: string;
+    quickShapeEditAfterLiftDesc: string;
     popupPaletteTriggerLabel: string;
     popupPaletteTriggerRightClick: string;
     popupPaletteTriggerPenSide: string;
