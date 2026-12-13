@@ -53,17 +53,25 @@ function parseSignalingUrlList(raw: string | undefined | null): string[] {
 }
 
 /**
- * 內建免費 Cloudflare Worker 輕量信令節點清單（支援逗號分隔多節點備援）。
- * 部署 infra/p2p-signaling-worker 後於建置環境注入 VITE_DEFAULT_P2P_SIGNALING_URL 即可開箱啟用。
+ * 官方內建的免費信令節點（infra/p2p-signaling-worker）。所有版本（桌機、Android、網頁）都會帶上，
+ * 讓房主一鍵用 6 碼開房，不必再交換長長的邀請碼／應答碼。
+ */
+export const OFFICIAL_SIGNALING_URL = 'https://lumina-p2p-signaling.lumina-drift.workers.dev';
+
+/**
+ * 內建信令節點清單（支援逗號分隔多節點備援）。建置時若注入 VITE_DEFAULT_P2P_SIGNALING_URL，
+ * 以它取代官方節點（自架分支用）；否則使用 OFFICIAL_SIGNALING_URL。
  */
 export const DEFAULT_BUILT_IN_SIGNALING_URLS: readonly string[] = (() => {
   try {
     const envVal = (import.meta as unknown as { env?: Record<string, string | undefined> })?.env
       ?.VITE_DEFAULT_P2P_SIGNALING_URL;
-    return parseSignalingUrlList(envVal);
+    const fromEnv = parseSignalingUrlList(envVal);
+    if (fromEnv.length > 0) return fromEnv;
   } catch {
-    return [];
+    // fall through to the official node
   }
+  return parseSignalingUrlList(OFFICIAL_SIGNALING_URL);
 })();
 
 export function getEffectiveSignalingUrls(override?: string): string[] {

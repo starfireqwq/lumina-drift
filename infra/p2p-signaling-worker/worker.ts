@@ -3,11 +3,38 @@
  *
  * - 僅轉發純文字 WebRTC SDP / ICE 握手訊息（單筆上限 32 KB），完全不經手任何畫布像素或筆畫
  * - 每個 6 位房間碼對應獨立 Durable Object，無人連線時自動休眠、零儲存成本
- * - 免費方案（Cloudflare Workers Free）每日 10 萬次請求，足夠數萬場好友開房握手
+ * - 免費方案（Cloudflare Workers Free）每日 10 萬次請求；超額只會暫停到隔天，不會扣款
+ * - 心跳自動回覆不喚醒 DO；每 IP 每分鐘最多 30 次連線
  */
 
 const MAX_SIGNAL_BYTES = 32 * 1024;
 const MAX_ROOM_PEERS = 6;
+const PING_TEXT = '{"type":"ping"}';
+const PONG_TEXT = '{"type":"pong"}';
+
+/**
+ * 盡力而為的每 IP 連線節流（存在單一 Worker 實例記憶體中，不花任何儲存額度）。
+ * 擋下一般的亂灌與洗房間；被擋的請求仍算 Worker 請求，但不會喚醒 Durable Object。
+ */
+const IP_WINDOW_MS = 60_000;
+const IP_MAX_CONNECTS = 30;
+const ipHits = new Map<string, number[]>();
+
+function allowIp(ip: string, now: number): boolean {
+  const recent = (ipHits.get(ip) ?? []).filter((t) => now - t < IP_WINDOW_MS);
+  if (recent.length >= IP_MAX_CONNECTS) {
+    ipHits.set(ip, recent);
+    return false;
+  }
+  recent.push(now);
+  ipHits.set(ip, recent);
+  if (ipHits.size > 5000) {
+    for (const [key, hits] of ipHits) {
+      if (hits.every((t) => now - t >= IP_WINDOW_MS)) ipHits.delete(key);
+    }
+  }
+  return true;
+}
 
 export interface Env {
   SIGNAL_ROOMS: DurableObjectNamespace;
@@ -24,6 +51,10 @@ export class SignalRoomDO implements DurableObject {
 
   constructor(state: DurableObjectState) {
     this.state = state;
+    // 心跳由 Cloudflare 邊緣直接回覆：不喚醒 Durable Object，也不計入請求與運算額度
+    this.state.setWebSocketAutoResponse(
+      new WebSocketRequestResponsePair(PING_TEXT, PONG_TEXT)
+    );
   }
 
   async fetch(request: Request): Promise<Response> {
@@ -163,6 +194,14 @@ export default {
     const match = /^\/room\/([A-Z0-9]{6})$/i.exec(url.pathname);
     if (!match) {
       return new Response('Not Found', { status: 404 });
+    }
+
+    const ip = request.headers.get('CF-Connecting-IP') || 'unknown';
+    if (!allowIp(ip, Date.now())) {
+      return new Response('Too many connections, try again later', {
+        status: 429,
+        headers: { 'retry-after': '60' },
+      });
     }
 
     const roomCode = match[1].toUpperCase();
