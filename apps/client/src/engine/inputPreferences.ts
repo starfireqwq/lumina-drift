@@ -1,3 +1,4 @@
+import { QUICK_SHAPE_KINDS, quickShapeToleranceFor, type QuickShapeKind, type QuickShapeRecognizeOptions } from './quickShape';
 export const SHOW_BRUSH_CROSSHAIR_KEY = 'atelier_show_brush_crosshair';
 export const TOUCH_SIMULATED_PRESSURE_KEY = 'atelier_touch_simulated_pressure';
 export const MOUSE_SIMULATED_PRESSURE_KEY = 'atelier_mouse_simulated_pressure';
@@ -171,6 +172,69 @@ export function setQuickShapeDelayMs(next: number): void {
 export function subscribeQuickShapeDelayMs(listener: () => void): () => void {
   quickShapeDelayListeners.add(listener);
   return () => { quickShapeDelayListeners.delete(listener); };
+}
+
+/* ---------- 停筆變形: which shapes, how forgiving, and editing after the pen lifts ---------- */
+
+export const QUICK_SHAPE_OPTIONS_KEY = 'atelier_quick_shape_options_v1';
+
+export interface QuickShapeOptions {
+  /** Kinds the recogniser and the candidate bar leave out */
+  disabledKinds: QuickShapeKind[];
+  /** 0 strict … 100 forgiving; 50 is the tuned default */
+  sensitivity: number;
+  /** Keep the shape editable (frame, nodes, candidate bar) after the pen lifts */
+  editAfterLift: boolean;
+}
+
+export const DEFAULT_QUICK_SHAPE_OPTIONS: Readonly<QuickShapeOptions> = Object.freeze({
+  disabledKinds: [], sensitivity: 50, editAfterLift: true,
+});
+
+export function normalizeQuickShapeOptions(value: unknown): QuickShapeOptions {
+  const raw = value && typeof value === 'object' ? value as Partial<QuickShapeOptions> : {};
+  const disabled = Array.isArray(raw.disabledKinds)
+    ? raw.disabledKinds.filter((k): k is QuickShapeKind => (QUICK_SHAPE_KINDS as readonly string[]).includes(k as string))
+    : [];
+  const sensitivity = Number(raw.sensitivity);
+  return {
+    disabledKinds: [...new Set(disabled)],
+    sensitivity: Number.isFinite(sensitivity) ? Math.round(clamp(sensitivity, 0, 100)) : DEFAULT_QUICK_SHAPE_OPTIONS.sensitivity,
+    editAfterLift: typeof raw.editAfterLift === 'boolean' ? raw.editAfterLift : DEFAULT_QUICK_SHAPE_OPTIONS.editAfterLift,
+  };
+}
+
+let quickShapeOptions: Readonly<QuickShapeOptions> = (() => {
+  try {
+    return Object.freeze(normalizeQuickShapeOptions(JSON.parse(readPreference(QUICK_SHAPE_OPTIONS_KEY) ?? 'null')));
+  } catch {
+    return DEFAULT_QUICK_SHAPE_OPTIONS;
+  }
+})();
+const quickShapeOptionsListeners = new Set<() => void>();
+
+export const getQuickShapeOptions = () => quickShapeOptions;
+
+export function setQuickShapeOptions(patch: Partial<QuickShapeOptions>): void {
+  const next = normalizeQuickShapeOptions({ ...quickShapeOptions, ...patch });
+  if (JSON.stringify(next) === JSON.stringify(quickShapeOptions)) return;
+  quickShapeOptions = Object.freeze(next);
+  writePreference(QUICK_SHAPE_OPTIONS_KEY, JSON.stringify(next));
+  quickShapeOptionsListeners.forEach(listener => listener());
+}
+
+export function subscribeQuickShapeOptions(listener: () => void): () => void {
+  quickShapeOptionsListeners.add(listener);
+  return () => { quickShapeOptionsListeners.delete(listener); };
+}
+
+/** The recogniser options the current settings ask for */
+export function quickShapeRecognizeOptions(): QuickShapeRecognizeOptions {
+  const { disabledKinds, sensitivity } = quickShapeOptions;
+  return {
+    tolerance: quickShapeToleranceFor(sensitivity),
+    enabled: disabledKinds.length ? new Set(QUICK_SHAPE_KINDS.filter(k => !disabledKinds.includes(k))) : undefined,
+  };
 }
 
 export const getShowBrushCrosshair = () => showBrushCrosshair;

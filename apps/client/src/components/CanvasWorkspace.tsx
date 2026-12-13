@@ -109,6 +109,7 @@ import { BrushProperties, BrushRenderer } from '../engine/BrushRenderer';
 import { StrokePipeline } from '../engine/StrokePipeline';
 import { PredictedStrokeOverlay } from '../engine/predictedStroke';
 import type { QuickShapeCandidate } from '../engine/quickShape';
+import type { QuickShapeEditInfo } from '../engine/StrokePipeline';
 import { normalizeTileBytes, TileEngine } from '../engine/TileEngine';
 import { OFFLINE_UNDO_LIMIT, ONLINE_UNDO_LIMIT, ScopedUndoManager } from '../engine/ScopedUndoManager';
 import {
@@ -407,6 +408,7 @@ const RulerControlsModal = lazy(() => import('./RulerControlsModal').then((m) =>
 const ReferenceViewportHUD = lazy(() => import('./ReferenceViewportHUD').then((m) => ({ default: m.ReferenceViewportHUD })));
 const TransformOverlay = lazy(() => import('./TransformOverlay').then((m) => ({ default: m.TransformOverlay })));
 const KeyframeTransformOverlay = lazy(() => import('./KeyframeTransformOverlay').then((m) => ({ default: m.KeyframeTransformOverlay })));
+const QuickShapeEditOverlay = lazy(() => import('./QuickShapeEditOverlay').then((m) => ({ default: m.QuickShapeEditOverlay })));
 const KeyframeMotionPathOverlay = lazy(() => import('./KeyframeMotionPathOverlay').then((m) => ({ default: m.KeyframeMotionPathOverlay })));
 const MeshWarpOverlay = lazy(() => import('./MeshWarpOverlay').then((m) => ({ default: m.MeshWarpOverlay })));
 const PuppetWarpOverlay = lazy(() => import('./PuppetWarpOverlay').then((m) => ({ default: m.PuppetWarpOverlay })));
@@ -755,6 +757,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   const brushRendererRef = useRef<BrushRenderer | null>(null);
   const strokePipelineRef = useRef<StrokePipeline | null>(null);
   const [activeQuickShape, setActiveQuickShape] = useState<QuickShapeCandidate | null>(null);
+  const [quickShapeInfo, setQuickShapeInfo] = useState<QuickShapeEditInfo | null>(null);
   const remoteQuickShapePreviews = useRef(new Map<string, { received?: number; shown?: number; committed?: number }>());
   const tileEngineRef = useRef<TileEngine | null>(null);
   const undoByCanvasRef = useRef(new Map<string, ScopedUndoManager>());
@@ -2120,7 +2123,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   const transform = useTransformTool(toolCtx, selection.refreshSelection, applyVectorPayload, selectedLayerIdsRef);
   const {
     isTransformActive, transformPreviewUrl, transformBox, setTransformBox, distortMode, setDistortMode, isMeshWarpActive, isPuppetWarpActive,
-    transformLayerIdRef, transformTargetIdsRef, transformSourceCanvasRef, meshWarpInitialBoundsRef, startTransformMode, startFloatingPaste, applyTransform, cancelTransform, applyMeshWarp,
+    transformLayerIdRef, transformTargetIdsRef, transformSourceCanvasRef, transformInitialBoxRef, meshWarpInitialBoundsRef, startTransformMode, startFloatingPaste, applyTransform, cancelTransform, applyMeshWarp,
   } = transform;
   // 智慧對齊: content frames of the other visible layers (topmost 12), read once as a transform opens
   const [transformSnapRects, setTransformSnapRects] = useState<SnapRect[]>([]);
@@ -3005,8 +3008,9 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
           }
         },
         onCommitStroke: (strokeData, inkTiles) => brushCommitRef.current(strokeData, inkTiles),
-        onQuickShapeChange: (shape) => {
+        onQuickShapeChange: (shape, info) => {
           setActiveQuickShape(shape);
+          setQuickShapeInfo(info ?? null);
           if (shape) brush.refreshOutlinePreview();
         },
       });
@@ -3537,6 +3541,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   };
 
   const handleSelectTool = (tool: ToolType, preset?: BrushProperties) => {
+    // A lifted 停筆變形 shape is written before another tool can touch the layer
+    strokePipelineRef.current?.commitQuickShapeEdit();
     if (!applyingSubToolRef.current) {
       const sub = subToolStore.syncFromToolType(tool, { bucketMode, bucketReference });
       if (sub?.categoryId === 'fill' || sub?.categoryId === 'select' || sub?.categoryId === 'vector' ||
@@ -5601,6 +5607,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       if (on) {
         const tool = currentToolRef.current;
         if (altEyedropperBackRef.current || !ALT_EYEDROPPER_TOOLS.has(tool) || activePluginToolRef.current || pointer.hasActivePointer()) return false;
+        // Alt is the frame-only rotate modifier while a lifted 停筆變形 shape is being edited
+        if (strokePipelineRef.current?.isEditingQuickShape()) return false;
         altEyedropperBackRef.current = tool;
         handleSelectTool('eyedropper');
         return true;
@@ -6416,13 +6424,15 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       audioLayersRef.current
         .filter((l) => l.isVisible && l.meta?.audio)
         .map((l) => ({ layerId: l.id, meta: normalizeAudioTrackMeta(l.meta!.audio) }));
+    // Playback at another speed than ×1 is silent (the audio would drift from the pictures)
+    const playingAudioItems = () => (engine.getPlaybackSpeed() === 1 ? playableAudioItems() : []);
     const unsubFrame = engine.onFrameChange((t, byUser) => {
       show();
       if (cameraPreviewActiveRef.current) syncCameraPreviewViewportRef.current(t);
       if (engine.getIsPlaying()) {
         if (adaptiveResolution && !reducedPreview) {
           const now = performance.now();
-          const slow = lastPlaybackAt && !byUser && now - lastPlaybackAt > 1600 / engine.getFps();
+          const slow = lastPlaybackAt && !byUser && now - lastPlaybackAt > 1600 / (engine.getFps() * engine.getPlaybackSpeed());
           slowFrames = slow ? slowFrames + 1 : Math.max(0, slowFrames - 1);
           lastPlaybackAt = now;
           if (slowFrames >= 3) {
@@ -6432,7 +6442,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         }
         // Re-sync local audio on loop wrap or user seek during playback
         if (t < prevPlayFrame || byUser) {
-          void audioPlayerRef.current?.startPlayback(playableAudioItems(), t, engine.getFps(), engine.getRange()?.end);
+          void audioPlayerRef.current?.startPlayback(playingAudioItems(), t, engine.getFps(), engine.getRange()?.end);
         }
         prevPlayFrame = t;
       } else {
@@ -6450,7 +6460,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       prevPlayFrame = engine.getTime();
       if (playing) {
         void audioPlayerRef.current?.startPlayback(
-          playableAudioItems(),
+          playingAudioItems(),
           engine.getTime(),
           engine.getFps(),
           engine.getRange()?.end
@@ -6525,6 +6535,60 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     const fps = animationEngine?.getFps() ?? 12; // a new track plays at the same speed as the others
     const folder = await onCreateLayer(`動畫 ${animFolders.length + 1}`, 'normal', 'group', null, null, { meta: { animation: { fps } }, select: false });
     if (folder) await onCreateLayer('1', 'normal', 'raster', folder.id, folder.id);
+  };
+  /**
+   * A new track with the same timing as `folderId` and nothing drawn: one empty cel for each cel
+   * (same holds, gaps and clip breaks), reuses pointing at the new track's own cels, blank frames
+   * kept. For colour, shadow or effect passes over a finished animation. One undo step.
+   */
+  const duplicateTrackAsBlank = async (folderId: string) => {
+    const source = layersRef.current.find((l) => l.id === folderId);
+    if (!onCreateLayer || !source || canvasBusyLock.isLocked()) return;
+    const entries = celEntriesOf(layersRef.current, folderId);
+    const groupId = `blank_track_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const desc = t.animation.duplicateTrackBlank;
+    const make = async (...args: Parameters<NonNullable<typeof onCreateLayer>>) => {
+      const created = await onCreateLayer(...args);
+      if (created) recordLayerCreation(created, [], { groupId, desc });
+      return created || null;
+    };
+    const animation = { fps: source.meta?.animation?.fps ?? animationEngine?.getFps() ?? 12, ...(source.meta?.animation?.length ? { length: source.meta.animation.length } : {}) };
+    const folder = await make(t.animation.blankTrackName.replace('{name}', source.name), 'normal', 'group', source.id, source.parentId ?? null, { meta: { animation }, select: false });
+    if (!folder) return;
+    const copies = new Map<string, string>();
+    const laterRefs: Array<{ id: string; ref: string }> = [];
+    let above = folder.id;
+    for (const e of entries) {
+      const timing: NonNullable<LayerMeta['cel']> = {
+        ...(e.hold > 1 ? { hold: e.hold } : {}),
+        ...(e.gapBefore ? { gapBefore: e.gapBefore } : {}),
+        ...(e.clipBreak ? { clipBreak: true } : {}),
+      };
+      let created: LayerModel | null;
+      if (e.ref !== undefined) {
+        const target = e.ref ? copies.get(e.ref) : '';
+        created = await make(e.blank || !e.ref ? BLANK_CEL_NAME : e.label, 'normal', 'group', above, folder.id, { meta: { cel: { ...timing, ref: target ?? '' } }, select: false });
+        if (created && target === undefined && e.ref) laterRefs.push({ id: created.id, ref: e.ref });
+      } else {
+        created = await make(e.label, 'normal', 'raster', above, folder.id, { meta: buildNewCelMeta(folder, null, Object.keys(timing).length ? timing : null), select: false });
+        if (created) copies.set(e.id, created.id);
+      }
+      if (!created) return;
+      above = created.id;
+    }
+    if (entries.length === 0) {
+      const first = await make('1', 'normal', 'raster', folder.id, folder.id, { select: false });
+      if (first) copies.set('', first.id);
+    }
+    // A reuse of a cel that comes later on the track points at it once it exists
+    await waitForLayerModels(laterRefs.map((r) => r.id));
+    for (const r of laterRefs) {
+      const layer = entryLayer(r.id);
+      const to = copies.get(r.ref);
+      if (layer && to) onUpdateLayerProps?.(layer.id, { meta: { ...layer.meta, cel: { ...layer.meta?.cel, ref: to } } });
+    }
+    const firstCel = copies.values().next().value;
+    if (firstCel) onSelectLayer?.(firstCel);
   };
   // 順移 (ripple): on, a new / deleted cel moves everything after it; off (the default, as in CSP),
   // its neighbours give or take the frames so later cels keep their timing. A viewer's own setting.
@@ -6729,7 +6793,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     commitAnimationPlacement, placeAnimationEntries, copyAnimationEntries, pasteAnimationEntries,
     moveAnimationTrackClip, batchMoveAnimationTrackClips, trimAnimationTrackClip,
     captureCanvasForStoryboard, applyStoryboardToTimeline, splitAnimationTrackClip, mergeAnimationTrackClips,
-    updateAnimationCelMeta, setAnimationLabels, repeatAnimationEntries,
+    updateAnimationCelMeta, setAnimationLabels, repeatAnimationEntries, setAnimationEntriesHold, placeMouthShapes, importVideoFrames,
   } = useTimelineClipOps({
     canvas, layersRef, layerManagerRef, tileEngineRef, animEngineRef, animFolder, animTimelineLength, t, warn,
     canAddCel, entryLayer, buildNewCelMeta, mirrorPersonalCelColor, createLayerWithUndo, deleteLayerWithUndo,
@@ -8973,7 +9037,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
               >
                 <div className="atelier-popover flex flex-wrap justify-center gap-x-2 gap-y-0.5 rounded-full px-3 py-1.5 text-center text-xs text-neutral-100 shadow-md">
                   <strong>{t.canvas.quickShapeKinds[activeQuickShape.kind]}</strong>
-                  <span className="text-neutral-300">{t.canvas.quickShapeHint}</span>
+                  <span className="text-neutral-300">{quickShapeInfo?.editing ? t.canvas.quickShapeEditHint : t.canvas.quickShapeHint}</span>
                 </div>
               </div>
             )}
@@ -9067,6 +9131,24 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
               {/* Dedicated Pixi Canvas Host Layer (isolated from React DOM reconciler) */}
               <div ref={canvasMountRef} data-canvas-presented={isCanvasPresented}
                 className="atelier-canvas-surface pointer-events-none absolute inset-0 z-0 select-none" />
+              {activeQuickShape && quickShapeInfo && (
+                <ViewportConsumer subscribe={subscribeViewport} getSnapshot={getViewportSnapshot}>
+                  {() => (
+                    <Suspense fallback={null}>
+                      <QuickShapeEditOverlay
+                        shape={activeQuickShape}
+                        info={quickShapeInfo}
+                        canvasToScreen={(cx, cy) => (viewportRef.current ? viewportRef.current.canvasToScreen(cx, cy) : { x: cx, y: cy })}
+                        screenToCanvas={(sx, sy) => (viewportRef.current ? viewportRef.current.screenToCanvas(sx, sy) : { x: sx, y: sy })}
+                        onShapeChange={(shape, index) => strokePipelineRef.current?.setQuickShapeEditShape(shape, index)}
+                        onSelectCandidate={(index) => strokePipelineRef.current?.selectQuickShapeCandidate(index)}
+                        onCommit={() => strokePipelineRef.current?.commitQuickShapeEdit()}
+                        onRevert={() => strokePipelineRef.current?.revertQuickShapeEdit()}
+                      />
+                    </Suspense>
+                  )}
+                </ViewportConsumer>
+              )}
               <WorkspaceAnimPlayingConsumer>
                 {(animPlaying) => (
                   <>
@@ -9206,6 +9288,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                         <TransformOverlay
                           isActive
                           box={transformBox}
+                          liftedBox={transformInitialBoxRef.current}
                           onChangeBox={setTransformBox}
                           // The selection moves with the pixels (a marquee left behind would clip brushes to an empty spot)
                           onApply={() => { applyTransform(); selection.refreshSelection(); }}
@@ -9674,7 +9757,11 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                 pegSide={pegSide}
                 onPegSideChange={changePegSide}
                 onSetEntryHold={setEntryHold}
+                onSetEntriesHold={setAnimationEntriesHold}
+                onPlaceMouthShapes={(folderId, items) => void placeMouthShapes(folderId, items)}
+                onImportVideoFrames={importVideoFrames}
                 onCreateFolder={() => void createAnimationFolder()}
+                onDuplicateTrackBlank={(folderId) => void duplicateTrackAsBlank(folderId)}
                 onAddFrame={() => void addAnimationFrame()}
                 onDuplicateFrame={() => void duplicateAnimationFrame()}
                 onReuseCel={(id) => void reuseAnimationCel(id)}

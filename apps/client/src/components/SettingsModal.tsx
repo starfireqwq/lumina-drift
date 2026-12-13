@@ -1,3 +1,4 @@
+import { QUICK_SHAPE_KINDS } from '../engine/quickShape';
 import { ColorDropSettingsSection } from './workspace/ColorDropSettingsSection';
 import { ColorWheelSettingsSection } from './workspace/ColorWheelSettingsSection';
 import { GamepadSettingsSection } from './gamepad/GamepadSettingsSection';
@@ -65,6 +66,9 @@ import {
   subscribeDesktopPopupPaletteEnabled,
   subscribeDesktopPopupPaletteTrigger,
   subscribeQuickShapeDelayMs,
+  getQuickShapeOptions,
+  setQuickShapeOptions,
+  subscribeQuickShapeOptions,
   subscribeQuickShapeEnabled,
   subscribeShowBrushCrosshair,
   QUICK_SHAPE_MAX_DELAY_MS,
@@ -383,6 +387,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const popupPaletteTrigger = useSyncExternalStore(subscribeDesktopPopupPaletteTrigger, getDesktopPopupPaletteTrigger, getDesktopPopupPaletteTrigger);
   const quickShapeEnabled = useSyncExternalStore(subscribeQuickShapeEnabled, getQuickShapeEnabled, getQuickShapeEnabled);
   const quickShapeDelayMs = useSyncExternalStore(subscribeQuickShapeDelayMs, getQuickShapeDelayMs, getQuickShapeDelayMs);
+  const quickShapeOptions = useSyncExternalStore(subscribeQuickShapeOptions, getQuickShapeOptions, getQuickShapeOptions);
   const touchGestures = useSyncExternalStore(subscribeTouchGestureSettings, getTouchGestureSettings, getTouchGestureSettings);
   const predictedStroke = useSyncExternalStore(subscribePredictedStroke, getPredictedStrokeEnabled, getPredictedStrokeEnabled);
   const simpleModePref = useSyncExternalStore(subscribeSimpleMode, getSimpleMode, getSimpleMode);
@@ -1583,6 +1588,60 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       className="w-full accent-indigo-400 disabled:opacity-50"
                     />
                     <span className="text-[11px] text-neutral-400">{settings.quickShapeDelayDesc}</span>
+                  </label>
+                  <label className="flex flex-col gap-1 border-t border-neutral-800 pt-2.5">
+                    <span className="flex items-center justify-between gap-2">
+                      <span>{settings.quickShapeSensitivity}</span>
+                      <span className="tabular-nums">{quickShapeOptions.sensitivity}</span>
+                    </span>
+                    <input
+                      type="range"
+                      data-testid="quickshape-sensitivity-input"
+                      min={0}
+                      max={100}
+                      step={1}
+                      value={quickShapeOptions.sensitivity}
+                      disabled={!quickShapeEnabled}
+                      onChange={(event) => setQuickShapeOptions({ sensitivity: event.target.valueAsNumber })}
+                      className="w-full accent-indigo-400 disabled:opacity-50"
+                    />
+                    <span className="text-[11px] text-neutral-400">{settings.quickShapeSensitivityDesc}</span>
+                  </label>
+                  <div className="flex flex-col gap-1.5 border-t border-neutral-800 pt-2.5">
+                    <span>{settings.quickShapeKindsLabel}</span>
+                    <div className="grid grid-cols-2 gap-x-3 gap-y-1 sm:grid-cols-3" data-testid="quickshape-kinds">
+                      {QUICK_SHAPE_KINDS.map((kind) => (
+                        <label key={kind} className="flex cursor-pointer items-center gap-1.5">
+                          <input
+                            type="checkbox"
+                            data-testid={`quickshape-kind-${kind}`}
+                            checked={!quickShapeOptions.disabledKinds.includes(kind)}
+                            disabled={!quickShapeEnabled}
+                            onChange={(event) => setQuickShapeOptions({
+                              disabledKinds: event.target.checked
+                                ? quickShapeOptions.disabledKinds.filter((k) => k !== kind)
+                                : [...quickShapeOptions.disabledKinds, kind],
+                            })}
+                          />
+                          <span>{t.canvas.quickShapeKinds[kind]}</span>
+                        </label>
+                      ))}
+                    </div>
+                    <span className="text-[11px] text-neutral-400">{settings.quickShapeKindsDesc}</span>
+                  </div>
+                  <label className="flex cursor-pointer items-start justify-between gap-3 border-t border-neutral-800 pt-2.5">
+                    <span className="flex flex-col gap-0.5">
+                      <span>{settings.quickShapeEditAfterLift}</span>
+                      <span className="text-[11px] text-neutral-400">{settings.quickShapeEditAfterLiftDesc}</span>
+                    </span>
+                    <input
+                      type="checkbox"
+                      data-testid="quickshape-edit-after-lift"
+                      checked={quickShapeOptions.editAfterLift}
+                      disabled={!quickShapeEnabled}
+                      onChange={(event) => setQuickShapeOptions({ editAfterLift: event.target.checked })}
+                      className="mt-0.5 shrink-0"
+                    />
                   </label>
                 </div>
               </div>

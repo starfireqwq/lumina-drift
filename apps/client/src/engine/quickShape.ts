@@ -1,4 +1,15 @@
-export type QuickShapeKind = 'line' | 'arc' | 'circle' | 'ellipse' | 'rectangle' | 'quadrilateral' | 'triangle';
+export type QuickShapeKind =
+  | 'line' | 'arc' | 'curve' | 'polyline'
+  | 'circle' | 'ellipse' | 'rectangle' | 'square' | 'quadrilateral' | 'triangle' | 'polygon';
+
+/** Every kind, in the order the settings list and the candidate bar show them */
+export const QUICK_SHAPE_KINDS: readonly QuickShapeKind[] = [
+  'line', 'arc', 'curve', 'polyline', 'circle', 'ellipse', 'rectangle', 'square', 'quadrilateral', 'triangle', 'polygon',
+];
+
+/** Open kinds end where they start nowhere; the rest are drawn as one closed loop */
+export const isClosedQuickShapeKind = (kind: QuickShapeKind) =>
+  kind !== 'line' && kind !== 'arc' && kind !== 'curve' && kind !== 'polyline';
 
 export interface QuickShapePoint {
   x: number;
@@ -6,7 +17,7 @@ export interface QuickShapePoint {
   pressure?: number;
 }
 
-type Point = Pick<QuickShapePoint, 'x' | 'y'>;
+export type Point = Pick<QuickShapePoint, 'x' | 'y'>;
 type Triangle = [Point, Point, Point];
 type Quad = [Point, Point, Point, Point];
 
@@ -15,9 +26,14 @@ export type QuickShapeCandidate = { score: number } & (
   | { kind: 'arc'; start: Point; end: Point; center: Point; radius: number; startAngle: number; endAngle: number; anticlockwise: boolean; sweep: number }
   | { kind: 'circle'; center: Point; radius: number; rotation: number }
   | { kind: 'ellipse'; center: Point; rx: number; ry: number; rotation: number }
-  | { kind: 'rectangle'; center: Point; width: number; height: number; rotation: number; corners: Quad }
+  | { kind: 'rectangle' | 'square'; center: Point; width: number; height: number; rotation: number; corners: Quad }
   | { kind: 'quadrilateral'; corners: Quad }
   | { kind: 'triangle'; corners: Triangle }
+  | { kind: 'polygon'; corners: Point[] }
+  /** Straight segments through every point, left open */
+  | { kind: 'polyline'; points: Point[] }
+  /** A smooth spline through every point (the nodes the user drags) */
+  | { kind: 'curve'; points: Point[] }
 );
 
 const TAU = 2 * Math.PI;
@@ -45,6 +61,17 @@ const wrapAngle = (angle: number) => Math.atan2(Math.sin(angle), Math.cos(angle)
 const angleStep = Math.PI / 12;
 const snapAngle = (angle: number, snap: boolean) => snap ? Math.round(angle / angleStep) * angleStep : angle;
 const quality = (error: number) => clamp(1 - 10 * error, 0, 1);
+/**
+ * How much hand wobble a fit forgives (靈敏度). 1 is the tuned default; recognizeQuickShape sets it
+ * for the length of one call from its options, so every threshold below reads the same value.
+ */
+let tol = 1;
+/** Sensitivity 0–100 (50 = default) → error tolerance factor, 0.6 (strict) … 1.6 (forgiving) */
+export function quickShapeToleranceFor(sensitivity: number): number {
+  if (!Number.isFinite(sensitivity)) return 1;
+  const s = clamp(sensitivity, 0, 100);
+  return s <= 50 ? 0.6 + 0.4 * s / 50 : 1 + 0.6 * (s - 50) / 50;
+}
 
 function meanPoint(points: readonly Point[]): Point {
   const sum = points.reduce((total, p) => ({ x: total.x + p.x, y: total.y + p.y }), { x: 0, y: 0 });
@@ -154,7 +181,7 @@ function recognizeOpen(points: readonly Point[], pathLength: number): QuickShape
   const end = points[points.length - 1];
   const length = distance(start, end);
   const straight = errors(points, p => pointToSegment(p, start, end));
-  if (length / pathLength >= 0.73 && straight.max < length * 0.065 && straight.rms < length * 0.032) {
+  if (length / pathLength >= 0.73 && straight.max < length * 0.065 * tol && straight.rms < length * 0.032 * tol) {
     const axis = subtract(end, start);
     let reversal = 0;
     for (let i = 1; i < points.length; i++) {
@@ -171,7 +198,7 @@ function recognizeOpen(points: readonly Point[], pathLength: number): QuickShape
   const sweep = Math.abs(net);
   const sagitta = 2 * radius * Math.sin(sweep / 4) ** 2;
   if (sweep < 29 * Math.PI / 180 || sweep > 326 * Math.PI / 180 || reversal > sweep * 0.09 ||
-    sagitta < length * 0.062 || radial.rms > Math.min(0.024, sagitta * 0.19) || radial.max > 0.065) return null;
+    sagitta < length * 0.062 || radial.rms > Math.min(0.024, sagitta * 0.19) * tol || radial.max > 0.065 * tol) return null;
   const startAngle = direction(center, start);
   const endAngle = startAngle + net;
   return {
@@ -203,7 +230,7 @@ function recognizeOval(points: readonly Point[]): QuickShapeCandidate | null {
     const circle = fitCircle(points);
     if (circle) {
       const radial = errors(points, p => Math.abs(distance(p, circle.center) - circle.radius));
-      if (radial.rms < 0.024 && radial.max < 0.059) {
+      if (radial.rms < 0.024 * tol && radial.max < 0.059 * tol) {
         return { kind: 'circle', ...circle, rotation: direction(circle.center, points[0]), score: quality(radial.combined) };
       }
     }
@@ -213,7 +240,7 @@ function recognizeOval(points: readonly Point[]): QuickShapeCandidate | null {
   // Distance in pixels to a dense polyline of the ellipse, so this can compete with polygon fits.
   const perimeter = Array.from({ length: FIT_INTERVALS }, (_, i) => ellipsePoint(ellipse, i * TAU / FIT_INTERVALS));
   const error = polygonErrors(points, perimeter);
-  return error.rms < 0.024 && error.max < 0.065
+  return error.rms < 0.024 * tol && error.max < 0.065 * tol
     ? { kind: 'ellipse', ...ellipse, score: quality(error.combined) } : null;
 }
 
@@ -315,7 +342,7 @@ function recognizePolygon(loop: readonly Point[], trace: readonly Point[]): Quic
     if (!fit || !wrapsOnce(trace, fit.inside)) return null;
     const { corners } = fit;
     const error = polygonErrors(trace, corners);
-    if (error.rms >= 0.032 || error.max >= 0.082) return null;
+    if (error.rms >= 0.032 * tol || error.max >= 0.082 * tol) return null;
     const score = quality(error.combined);
     return corners.length === 3
       ? { kind: 'triangle', corners: corners as Triangle, score }
@@ -362,7 +389,26 @@ function recognizePolygon(loop: readonly Point[], trace: readonly Point[]): Quic
   return triangle && (!quad || triangle.score >= quad.score - 0.025) ? triangle : quad;
 }
 
-export function recognizeQuickShape(points: ReadonlyArray<QuickShapePoint>): QuickShapeCandidate | null {
+export interface QuickShapeRecognizeOptions {
+  /** Error tolerance factor (see quickShapeToleranceFor); 1 = default */
+  tolerance?: number;
+  /** Kinds the user allows; a recognised kind outside it falls back to the best allowed fit */
+  enabled?: ReadonlySet<QuickShapeKind>;
+}
+
+interface Trace {
+  origin: Point;
+  diagonal: number;
+  /** Resampled stroke in bounding-box-normalised coordinates */
+  normalized: Point[];
+  pathLength: number;
+  closed: boolean;
+  /** Closed strokes: the trace up to where it meets its start, and that loop evenly resampled */
+  trace: Point[];
+  loop: Point[];
+}
+
+function analyzeTrace(points: ReadonlyArray<QuickShapePoint>): Trace | null {
   if (points.length < 5 || !points.every(finitePoint)) return null;
   const lengths = cumulativeLengths(points);
   const length = lengths[lengths.length - 1];
@@ -390,33 +436,449 @@ export function recognizeQuickShape(points: ReadonlyArray<QuickShapePoint>): Qui
       closingIndex = i;
     }
   }
-  let shape: QuickShapeCandidate | null;
-  if (gap <= Math.min(0.22, pathLength * 0.10)) {
-    const trace = normalized.slice(0, closingIndex + 1);
-    const closed = [...trace, start];
-    const loop = resample(closed, cumulativeLengths(closed), FIT_INTERVALS).slice(0, -1);
-    const polygon = recognizePolygon(loop, trace);
-    const oval = recognizeOval(trace);
-    shape = polygon && (!oval || polygon.score >= oval.score + 0.025) ? polygon : oval;
-  } else {
-    shape = recognizeOpen(normalized, pathLength);
+  const closed = gap <= Math.min(0.22, pathLength * 0.10);
+  const trace = closed ? normalized.slice(0, closingIndex + 1) : normalized;
+  const ring = [...trace, start];
+  const loop = closed ? resample(ring, cumulativeLengths(ring), FIT_INTERVALS).slice(0, -1) : [];
+  return { origin, diagonal, normalized, pathLength, closed, trace, loop };
+}
+
+const toCanvasShape = (shape: QuickShapeCandidate, t: Trace) =>
+  transformQuickShape(shape, { a: t.diagonal, b: 0, c: 0, d: t.diagonal, e: t.origin.x, f: t.origin.y });
+
+/* ---------- Open strokes: polyline and smooth curve ---------- */
+
+/** Douglas–Peucker on an open path; returns the kept indices */
+function simplifyIndices(points: readonly Point[], epsilon: number, from = 0, to = points.length - 1): number[] {
+  let worst = -1;
+  let worstError = epsilon;
+  for (let i = from + 1; i < to; i++) {
+    const error = pointToSegment(points[i], points[from], points[to]);
+    if (error > worstError) {
+      worstError = error;
+      worst = i;
+    }
   }
-  if (!shape) return null;
-  const toCanvas = (p: Point): Point => ({ x: origin.x + p.x * diagonal, y: origin.y + p.y * diagonal });
+  if (worst < 0) return [from, to];
+  const left = simplifyIndices(points, epsilon, from, worst);
+  return [...left.slice(0, -1), ...simplifyIndices(points, epsilon, worst, to)];
+}
+
+/** Drops vertices whose turn is too gentle to be a corner */
+function sharpCorners(points: Point[], minTurn: number, closed: boolean): Point[] {
+  const result = [...points];
+  let changed = true;
+  while (changed && result.length > (closed ? 3 : 2)) {
+    changed = false;
+    let weakest = -1;
+    let weakestTurn = minTurn;
+    for (let i = closed ? 0 : 1; i < (closed ? result.length : result.length - 1); i++) {
+      const a = subtract(result[i], result[(i + result.length - 1) % result.length]);
+      const b = subtract(result[(i + 1) % result.length], result[i]);
+      const turn = Math.abs(Math.atan2(cross(a, b), dot(a, b)));
+      if (turn < weakestTurn) {
+        weakestTurn = turn;
+        weakest = i;
+      }
+    }
+    if (weakest >= 0) {
+      result.splice(weakest, 1);
+      changed = true;
+    }
+  }
+  return result;
+}
+
+function polylineErrors(points: readonly Point[], vertices: readonly Point[]) {
+  return errors(points, p => {
+    let min = Infinity;
+    for (let i = 1; i < vertices.length; i++) min = Math.min(min, pointToSegment(p, vertices[i - 1], vertices[i]));
+    return min;
+  });
+}
+
+function fitPolyline(points: readonly Point[], strict: boolean): QuickShapeCandidate | null {
+  const kept = simplifyIndices(points, 0.03).map(i => points[i]);
+  const vertices = sharpCorners(kept, (strict ? 32 : 12) * Math.PI / 180, false);
+  if (vertices.length < 3 || vertices.length > 9) return null;
+  const segments = vertices.slice(1).map((p, i) => distance(vertices[i], p));
+  if (strict && segments.some(length => length < 0.06)) return null;
+  const error = polylineErrors(points, vertices);
+  if (strict && (error.rms >= 0.016 * tol || error.max >= 0.045 * tol)) return null;
+  return { kind: 'polyline', points: vertices, score: quality(error.combined) };
+}
+
+/** Uniform Catmull–Rom through the nodes, as one cubic Bézier per span */
+export function curveSpans(nodes: readonly Point[]): Array<[Point, Point, Point, Point]> {
+  const spans: Array<[Point, Point, Point, Point]> = [];
+  for (let i = 0; i < nodes.length - 1; i++) {
+    const p1 = nodes[i];
+    const p2 = nodes[i + 1];
+    const p0 = nodes[i - 1] ?? { x: 2 * p1.x - p2.x, y: 2 * p1.y - p2.y };
+    const p3 = nodes[i + 2] ?? { x: 2 * p2.x - p1.x, y: 2 * p2.y - p1.y };
+    spans.push([
+      p1,
+      { x: p1.x + (p2.x - p0.x) / 6, y: p1.y + (p2.y - p0.y) / 6 },
+      { x: p2.x - (p3.x - p1.x) / 6, y: p2.y - (p3.y - p1.y) / 6 },
+      p2,
+    ]);
+  }
+  return spans;
+}
+
+function bezierPoint([a, b, c, d]: readonly [Point, Point, Point, Point], t: number): Point {
+  const u = 1 - t;
+  const w0 = u * u * u;
+  const w1 = 3 * u * u * t;
+  const w2 = 3 * u * t * t;
+  const w3 = t * t * t;
+  return { x: w0 * a.x + w1 * b.x + w2 * c.x + w3 * d.x, y: w0 * a.y + w1 * b.y + w2 * c.y + w3 * d.y };
+}
+
+/** A dense polyline along the curve through the nodes */
+export function curvePolyline(nodes: readonly Point[], perSpan = 24): Point[] {
+  if (nodes.length < 2) return [...nodes];
+  const result: Point[] = [nodes[0]];
+  for (const span of curveSpans(nodes)) {
+    for (let i = 1; i <= perSpan; i++) result.push(bezierPoint(span, i / perSpan));
+  }
+  return result;
+}
+
+function fitCurve(points: readonly Point[], strict: boolean): QuickShapeCandidate | null {
+  // A light moving average keeps a node off a single jittery sample
+  const smooth = points.map((p, i) => {
+    if (i === 0 || i === points.length - 1) return p;
+    const window = points.slice(Math.max(0, i - 2), Math.min(points.length, i + 3));
+    return meanPoint(window);
+  });
+  const lengths = cumulativeLengths(smooth);
+  let best: { nodes: Point[]; error: ReturnType<typeof errors> } | null = null;
+  for (let count = 3; count <= 7; count++) {
+    const nodes = resample(smooth, lengths, count - 1);
+    const error = polylineErrors(points, curvePolyline(nodes));
+    if (!best || error.combined < best.error.combined) best = { nodes, error };
+    if (error.rms < 0.008 * tol && error.max < 0.024 * tol) break;
+  }
+  if (!best) return null;
+  if (strict && (best.error.rms >= 0.02 * tol || best.error.max >= 0.06 * tol)) return null;
+  return { kind: 'curve', points: best.nodes, score: quality(best.error.combined) * 0.9 };
+}
+
+/* ---------- Closed strokes: polygons with five or more corners ---------- */
+
+function fitManyGon(loop: readonly Point[], trace: readonly Point[], strict: boolean): QuickShapeCandidate | null {
+  // Start the simplification at the point farthest from the centre, which is always a corner
+  const centre = meanPoint(loop);
+  let far = 0;
+  loop.forEach((p, i) => { if (distance(p, centre) > distance(loop[far], centre)) far = i; });
+  const rotated = [...loop.slice(far), ...loop.slice(0, far), loop[far]];
+  const kept = simplifyIndices(rotated, 0.025).slice(0, -1).map(i => rotated[i]);
+  const corners = sharpCorners(kept, (strict ? 22 : 10) * Math.PI / 180, true);
+  if (corners.length < 5 || corners.length > 10) return null;
+  const error = polygonErrors(trace, corners);
+  // Sides must be straight: a wobbly circle cut into arcs bulges by a tenth of each side
+  const meanSide = corners.reduce((sum, p, i) => sum + distance(p, corners[(i + 1) % corners.length]), 0) / corners.length;
+  if (strict && (error.rms >= 0.028 * tol || error.max >= Math.min(0.075, meanSide * 0.07) * tol)) return null;
+  return { kind: 'polygon', corners, score: quality(error.combined) };
+}
+
+/* ---------- Forced fits: what the candidate bar offers even when the stroke is not that shape ---------- */
+
+function forcedLine(points: readonly Point[]): QuickShapeCandidate | null {
+  const start = points[0];
+  const end = points[points.length - 1];
+  const length = distance(start, end);
+  if (length < 0.02) return null;
+  return { kind: 'line', start, end, length, score: quality(errors(points, p => pointToSegment(p, start, end)).combined) };
+}
+
+/** The circular arc through three points, or null when they are (nearly) in a line */
+export function arcThroughPoints(start: Point, mid: Point, end: Point): Extract<QuickShapeCandidate, { kind: 'arc' }> | null {
+  const d = 2 * (start.x * (mid.y - end.y) + mid.x * (end.y - start.y) + end.x * (start.y - mid.y));
+  const chord = distance(start, end);
+  if (!chord || Math.abs(d) < 1e-9 * Math.max(1, chord * chord)) return null;
+  const sq = (p: Point) => p.x * p.x + p.y * p.y;
+  const center = {
+    x: (sq(start) * (mid.y - end.y) + sq(mid) * (end.y - start.y) + sq(end) * (start.y - mid.y)) / d,
+    y: (sq(start) * (end.x - mid.x) + sq(mid) * (start.x - end.x) + sq(end) * (mid.x - start.x)) / d,
+  };
+  const radius = distance(center, start);
+  if (!finitePoint(center) || !Number.isFinite(radius) || radius > chord * 1e4) return null;
+  const startAngle = direction(center, start);
+  const toMid = (direction(center, mid) - startAngle + 2 * TAU) % TAU;
+  const toEnd = (direction(center, end) - startAngle + 2 * TAU) % TAU;
+  const net = toMid <= toEnd ? toEnd : toEnd - TAU;
+  return {
+    kind: 'arc', center, radius, startAngle, endAngle: startAngle + net, anticlockwise: net < 0, sweep: Math.abs(net),
+    start, end, score: 0,
+  };
+}
+
+/** The point halfway along an arc */
+export function arcMidpoint(shape: Extract<QuickShapeCandidate, { kind: 'arc' }>): Point {
+  return polar(shape.center, shape.radius, (shape.startAngle + shape.endAngle) / 2);
+}
+
+function forcedArc(points: readonly Point[]): QuickShapeCandidate | null {
+  const mid = resample(points, cumulativeLengths(points), 2)[1];
+  const arc = arcThroughPoints(points[0], mid, points[points.length - 1]);
+  if (!arc || arc.sweep < 0.2) return null;
+  return { ...arc, score: quality(errors(points, p => Math.abs(distance(p, arc.center) - arc.radius)).combined) };
+}
+
+/** Smallest-area bounding rectangle over rotations (1° steps), centred on the stroke */
+function boundingRectangle(points: readonly Point[]) {
+  let best = { area: Infinity, rotation: 0, min: { x: 0, y: 0 }, max: { x: 0, y: 0 } };
+  for (let degree = 0; degree < 90; degree++) {
+    const rotation = degree * Math.PI / 180;
+    let minX = Infinity; let minY = Infinity; let maxX = -Infinity; let maxY = -Infinity;
+    for (const p of points) {
+      const r = rotate(p, -rotation);
+      minX = Math.min(minX, r.x); maxX = Math.max(maxX, r.x);
+      minY = Math.min(minY, r.y); maxY = Math.max(maxY, r.y);
+    }
+    const area = (maxX - minX) * (maxY - minY);
+    if (area < best.area - 1e-12) best = { area, rotation, min: { x: minX, y: minY }, max: { x: maxX, y: maxY } };
+  }
+  const { rotation, min, max } = best;
+  return {
+    center: rotate({ x: (min.x + max.x) / 2, y: (min.y + max.y) / 2 }, rotation),
+    width: max.x - min.x, height: max.y - min.y, rotation,
+  };
+}
+
+export function rectangleCorners(center: Point, width: number, height: number, rotation: number): Quad {
+  const local: Quad = [
+    { x: -width / 2, y: -height / 2 }, { x: width / 2, y: -height / 2 },
+    { x: width / 2, y: height / 2 }, { x: -width / 2, y: height / 2 },
+  ];
+  return local.map(p => {
+    const r = rotate(p, rotation);
+    return { x: center.x + r.x, y: center.y + r.y };
+  }) as Quad;
+}
+
+function forcedClosed(trace: readonly Point[], loop: readonly Point[], primary: QuickShapeCandidate | null) {
+  const result: QuickShapeCandidate[] = [];
+  const box = primary && (primary.kind === 'rectangle' || primary.kind === 'square')
+    ? { center: primary.center, width: primary.width, height: primary.height, rotation: primary.rotation }
+    : boundingRectangle(loop);
+  const score = (corners: readonly Point[]) => quality(polygonErrors(trace, corners).combined);
+  if (box.width > 0.02 && box.height > 0.02) {
+    const corners = rectangleCorners(box.center, box.width, box.height, box.rotation);
+    result.push({ kind: 'rectangle', ...box, corners, score: score(corners) });
+    const side = (box.width + box.height) / 2;
+    const square = rectangleCorners(box.center, side, side, box.rotation);
+    result.push({ kind: 'square', center: box.center, width: side, height: side, rotation: box.rotation, corners: square, score: score(square) });
+  }
+  const ellipse = fitEllipse(trace);
+  if (ellipse) {
+    const perimeter = Array.from({ length: FIT_INTERVALS }, (_, i) => ellipsePoint(ellipse, i * TAU / FIT_INTERVALS));
+    result.push({ kind: 'ellipse', ...ellipse, score: quality(polygonErrors(trace, perimeter).combined) });
+  } else if (box.width > 0.02 && box.height > 0.02) {
+    result.push({ kind: 'ellipse', center: box.center, rx: box.width / 2, ry: box.height / 2, rotation: box.rotation, score: 0 });
+  }
+  const centre = meanPoint(loop);
+  const radius = loop.reduce((sum, p) => sum + distance(p, centre), 0) / loop.length;
+  if (radius > 0.01) {
+    result.push({
+      kind: 'circle', center: centre, radius, rotation: direction(centre, trace[0]),
+      score: quality(errors(trace, p => Math.abs(distance(p, centre) - radius)).combined),
+    });
+  }
+  const polygon = recognizePolygon(loop, trace);
+  if (polygon) {
+    result.push(polygon);
+    // A drawn rectangle can still be kept as the free four-corner shape it was drawn as
+    if (polygon.kind === 'rectangle' || polygon.kind === 'square') result.push({ kind: 'quadrilateral', corners: polygon.corners, score: polygon.score });
+  }
+  else if (box.width > 0.02 && box.height > 0.02) {
+    const corners = rectangleCorners(box.center, box.width, box.height, box.rotation);
+    result.push({ kind: 'quadrilateral', corners, score: score(corners) });
+  }
+  const many = fitManyGon(loop, trace, false);
+  if (many) result.push(many);
+  return result;
+}
+
+function preferred(primary: QuickShapeCandidate | null, options?: QuickShapeRecognizeOptions) {
+  return primary && (!options?.enabled || options.enabled.has(primary.kind)) ? primary : null;
+}
+
+function recognizeNormalized(t: Trace): QuickShapeCandidate | null {
+  if (t.closed) {
+    const polygon = recognizePolygon(t.loop, t.trace);
+    const oval = recognizeOval(t.trace);
+    const shape = polygon && (!oval || polygon.score >= oval.score + 0.025) ? polygon : oval;
+    // Five or more real corners fit far better as a polygon than as an oval
+    const many = fitManyGon(t.loop, t.trace, true);
+    if (many && (!shape || (shape.kind !== 'triangle' && shape.kind !== 'quadrilateral' &&
+      shape.kind !== 'rectangle' && many.score >= shape.score + 0.03))) return many;
+    return shape;
+  }
+  return recognizeOpen(t.normalized, t.pathLength) ?? fitPolyline(t.normalized, true) ?? fitCurve(t.normalized, true);
+}
+
+function withTolerance<T>(options: QuickShapeRecognizeOptions | undefined, run: () => T): T {
+  const previous = tol;
+  tol = Number.isFinite(options?.tolerance) ? clamp(options!.tolerance!, 0.3, 3) : 1;
+  try {
+    return run();
+  } finally {
+    tol = previous;
+  }
+}
+
+/**
+ * The shape a held stroke snaps to, or null. With options.enabled, a recognised kind the user turned
+ * off gives way to the best allowed alternative that still fits the stroke reasonably.
+ */
+export function recognizeQuickShape(
+  points: ReadonlyArray<QuickShapePoint>, options?: QuickShapeRecognizeOptions,
+): QuickShapeCandidate | null {
+  return quickShapeCandidates(points, options).primary;
+}
+
+/**
+ * The recognised shape plus every alternative the candidate bar offers for this stroke, in canvas
+ * coordinates. Alternatives are forced fits (a line between the ends, the bounding rectangle, …).
+ */
+export function quickShapeCandidates(
+  points: ReadonlyArray<QuickShapePoint>, options?: QuickShapeRecognizeOptions,
+): { primary: QuickShapeCandidate | null; candidates: QuickShapeCandidate[] } {
+  return withTolerance(options, () => {
+    const t = analyzeTrace(points);
+    if (!t) return { primary: null, candidates: [] };
+    const recognised = recognizeNormalized(t);
+    const alternatives = t.closed
+      ? forcedClosed(t.trace, t.loop, recognised)
+      : [forcedLine(t.normalized), forcedArc(t.normalized), fitCurve(t.normalized, false), fitPolyline(t.normalized, false)]
+        .filter((c): c is QuickShapeCandidate => c !== null);
+    const allowed = (c: QuickShapeCandidate) => !options?.enabled || options.enabled.has(c.kind);
+    let primary = preferred(recognised, options);
+    if (!primary && recognised) {
+      // The recognised kind is turned off: take the closest allowed alternative if it still fits
+      const fallback = alternatives.filter(allowed).sort((a, b) => b.score - a.score)[0];
+      primary = fallback && fallback.score >= 0.55 ? fallback : null;
+    }
+    const seen = new Set<QuickShapeKind>();
+    const candidates: QuickShapeCandidate[] = [];
+    for (const c of [primary, ...alternatives]) {
+      if (!c || seen.has(c.kind) || !allowed(c)) continue;
+      seen.add(c.kind);
+      candidates.push(c);
+    }
+    return {
+      primary: primary ? toCanvasShape(primary, t) : null,
+      candidates: candidates.map(c => toCanvasShape(c, t)),
+    };
+  });
+}
+
+/** x' = a·x + c·y + e, y' = b·x + d·y + f (the canvas / DOMMatrix convention) */
+export interface Affine { a: number; b: number; c: number; d: number; e: number; f: number }
+
+export const applyAffine = (m: Affine, p: Point): Point => ({ x: m.a * p.x + m.c * p.y + m.e, y: m.b * p.x + m.d * p.y + m.f });
+
+/** Singular values and the angles of an affine's linear part: m = R(θ)·diag(s1, s2)·R(φ)ᵀ */
+function decompose2x2(a: number, b: number, c: number, d: number) {
+  // Columns are the images of the x and y axes
+  const e = (a + d) / 2; const f = (a - d) / 2; const g = (b + c) / 2; const h = (b - c) / 2;
+  const q = Math.hypot(e, h); const r = Math.hypot(f, g);
+  const a1 = Math.atan2(g, f); const a2 = Math.atan2(h, e);
+  return { s1: q + r, s2: q - r, theta: (a2 + a1) / 2, phi: (a2 - a1) / 2 };
+}
+
+/** The ellipse (or circle) an affine maps a rotated ellipse onto */
+function transformEllipse(center: Point, rx: number, ry: number, rotation: number, m: Affine) {
+  // A = M·R(rotation)·diag(rx, ry), the matrix whose columns are the conjugate semi-axes
+  const cos = Math.cos(rotation); const sin = Math.sin(rotation);
+  const ux = { x: m.a * cos * rx + m.c * sin * rx, y: m.b * cos * rx + m.d * sin * rx };
+  const uy = { x: (-m.a * sin + m.c * cos) * ry, y: (-m.b * sin + m.d * cos) * ry };
+  const { s1, s2, theta } = decompose2x2(ux.x, ux.y, uy.x, uy.y);
+  return { center: applyAffine(m, center), rx: Math.abs(s1), ry: Math.abs(s2), rotation: theta };
+}
+
+const isSimilarity = (m: Affine) =>
+  Math.abs(m.a - m.d) < 1e-9 * (Math.abs(m.a) + Math.abs(m.d) + 1) && Math.abs(m.b + m.c) < 1e-9 * (Math.abs(m.b) + Math.abs(m.c) + 1);
+
+/**
+ * The shape mapped by an affine (move / scale / rotate / skew). A kind that cannot survive the map
+ * changes: a skewed rectangle becomes a quadrilateral, a stretched circle an ellipse; an arc keeps
+ * its ends and midpoint and passes through them again.
+ */
+export function transformQuickShape(shape: QuickShapeCandidate, m: Affine): QuickShapeCandidate {
+  const map = (p: Point) => applyAffine(m, p);
+  const scale = Math.sqrt(Math.abs(m.a * m.d - m.b * m.c));
   switch (shape.kind) {
-    case 'line':
-      return { ...shape, start: toCanvas(shape.start), end: toCanvas(shape.end), length: shape.length * diagonal };
-    case 'arc':
-      return { ...shape, start: toCanvas(shape.start), end: toCanvas(shape.end), center: toCanvas(shape.center), radius: shape.radius * diagonal };
-    case 'circle':
-      return { ...shape, center: toCanvas(shape.center), radius: shape.radius * diagonal };
-    case 'ellipse':
-      return { ...shape, center: toCanvas(shape.center), rx: shape.rx * diagonal, ry: shape.ry * diagonal };
-    case 'rectangle':
-      return { ...shape, center: toCanvas(shape.center), width: shape.width * diagonal, height: shape.height * diagonal, corners: shape.corners.map(toCanvas) as Quad };
-    case 'quadrilateral':
+    case 'line': {
+      const start = map(shape.start); const end = map(shape.end);
+      return { ...shape, start, end, length: distance(start, end) };
+    }
+    case 'arc': {
+      const arc = arcThroughPoints(map(shape.start), map(arcMidpoint(shape)), map(shape.end));
+      return arc ? { ...arc, score: shape.score } : { kind: 'line', start: map(shape.start), end: map(shape.end), length: distance(map(shape.start), map(shape.end)), score: shape.score };
+    }
+    case 'curve':
+    case 'polyline':
+      return { ...shape, points: shape.points.map(map) };
+    case 'polygon':
+      return { ...shape, corners: shape.corners.map(map) };
     case 'triangle':
-      return { ...shape, corners: shape.corners.map(toCanvas) } as typeof shape;
+      return { ...shape, corners: shape.corners.map(map) as Triangle };
+    case 'quadrilateral':
+      return { ...shape, corners: shape.corners.map(map) as Quad };
+    case 'circle':
+      if (isSimilarity(m)) {
+        return { ...shape, center: map(shape.center), radius: shape.radius * scale, rotation: shape.rotation + Math.atan2(m.b, m.a) };
+      }
+      return { kind: 'ellipse', ...transformEllipse(shape.center, shape.radius, shape.radius, shape.rotation, m), score: shape.score };
+    case 'ellipse':
+      return { ...shape, ...transformEllipse(shape.center, shape.rx, shape.ry, shape.rotation, m) };
+    case 'rectangle':
+    case 'square': {
+      const corners = shape.corners.map(map) as Quad;
+      const e0 = subtract(corners[1], corners[0]);
+      const e1 = subtract(corners[2], corners[1]);
+      const width = Math.hypot(e0.x, e0.y);
+      const height = Math.hypot(e1.x, e1.y);
+      if (!width || !height || Math.abs(dot(e0, e1)) / (width * height) > 1e-6) {
+        return { kind: 'quadrilateral', corners, score: shape.score };
+      }
+      const kind = shape.kind === 'square' && Math.abs(width - height) <= 1e-6 * Math.max(width, height) ? 'square' : 'rectangle';
+      return { ...shape, kind, corners, width, height, center: meanPoint(corners), rotation: direction(corners[0], corners[1]) };
+    }
+  }
+}
+
+/** Points that outline the shape (for bounding boxes and hit tests), in canvas coordinates */
+export function quickShapeOutline(shape: QuickShapeCandidate): Point[] {
+  switch (shape.kind) {
+    case 'line': return [shape.start, shape.end];
+    case 'polyline': return [...shape.points];
+    case 'curve': return curvePolyline(shape.points, 16);
+    case 'triangle': case 'quadrilateral': case 'polygon': case 'rectangle': case 'square':
+      return [...shape.corners];
+    default: {
+      // Arcs, circles and ellipses: sample the curve itself
+      return sampleQuickShapePoints(shape, Math.max(1, quickShapeSize(shape) / 48)).map(({ x, y }) => ({ x, y }));
+    }
+  }
+}
+
+/** A rough size (largest extent) of the shape, for spacing and handle tolerances */
+export function quickShapeSize(shape: QuickShapeCandidate): number {
+  switch (shape.kind) {
+    case 'line': return shape.length;
+    case 'arc': return 2 * shape.radius;
+    case 'circle': return 2 * shape.radius;
+    case 'ellipse': return 2 * Math.max(shape.rx, shape.ry);
+    default: {
+      const pts = shape.kind === 'curve' || shape.kind === 'polyline' ? shape.points : shape.corners;
+      const xs = pts.map(p => p.x); const ys = pts.map(p => p.y);
+      return Math.hypot(Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys));
+    }
   }
 }
 
@@ -440,6 +902,24 @@ export function adjustQuickShapeByPointer(
   initial: QuickShapeCandidate, anchor: Point, pointer: Point, snapAngle15 = false,
 ): QuickShapeCandidate {
   if (!finitePoint(pointer) || !finitePoint(anchor)) return initial;
+  if (initial.kind === 'curve' || initial.kind === 'polyline') {
+    // Like a line: the start stays, the far end follows the pointer, the rest scales and turns along
+    const start = initial.points[0];
+    const end = initial.points[initial.points.length - 1];
+    const chord = distance(start, end);
+    const dragLength = distance(start, pointer);
+    if (!chord || !Number.isFinite(dragLength) || dragLength > Number.MAX_SAFE_INTEGER) return initial;
+    const oldAngle = direction(start, end);
+    const angle = snapAngle(dragLength > 0 ? direction(start, pointer) : oldAngle, snapAngle15);
+    const scale = Math.max(MIN_DIMENSION, dragLength) / chord;
+    const turn = angle - oldAngle;
+    const cos = Math.cos(turn) * scale;
+    const sin = Math.sin(turn) * scale;
+    return transformQuickShape(initial, {
+      a: cos, b: sin, c: -sin, d: cos,
+      e: start.x - cos * start.x + sin * start.y, f: start.y - sin * start.x - cos * start.y,
+    });
+  }
   if (initial.kind === 'line' || initial.kind === 'arc') {
     const { start } = initial;
     const dragLength = distance(start, pointer);
@@ -491,7 +971,7 @@ export function adjustQuickShapeByPointer(
     return { x: center.x + offset.x * scale, y: center.y + offset.y * scale };
   });
   if (!corners.every(finitePoint)) return initial;
-  if (initial.kind === 'rectangle') {
+  if (initial.kind === 'rectangle' || initial.kind === 'square') {
     return { ...initial, corners: corners as Quad, rotation, width: initial.width * scale, height: initial.height * scale };
   }
   return { ...initial, corners } as typeof initial;
@@ -525,6 +1005,19 @@ export function sampleQuickShapePoints(
     path.push(path[0]);
     const lengths = cumulativeLengths(path);
     points = resample(path, lengths, Math.max(4, steps(lengths[lengths.length - 1])));
+  } else if (shape.kind === 'curve') {
+    const path = curvePolyline(shape.points, 48);
+    const lengths = cumulativeLengths(path);
+    points = resample(path, lengths, steps(lengths[lengths.length - 1]));
+  } else if (shape.kind === 'polyline') {
+    points = [];
+    shape.points.forEach((start, i, all) => {
+      const end = all[i + 1];
+      if (!end) return;
+      const count = steps(distance(start, end));
+      for (let j = 0; j < count; j++) points.push(lerp(start, end, j / count));
+    });
+    points.push(shape.points[shape.points.length - 1]);
   } else {
     points = [];
     shape.corners.forEach((start, i, corners) => {

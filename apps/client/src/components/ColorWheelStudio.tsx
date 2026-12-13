@@ -15,6 +15,7 @@ function gamutGaps(ranges: Array<[number, number]>): Array<[number, number]> {
   return gaps;
 }
 import {
+  ImagePlus,
   Pipette,
   RotateCcw,
   Palette,
@@ -36,6 +37,7 @@ import { useAuth } from '../context/AuthContext';
 import { OfflineSessionStore } from '../services/offlineStore';
 import { canEditRoomCollab, canManageRoomCollab } from '@atelier/shared';
 import { colorHistoryStore, recordUsedColor, useColorHistoryState } from '../services/colorHistoryStore';
+import { paletteFromPixels } from '../utils/paletteFromImage';
 import { isValidAseHeader, normalizeHexColor, parseAcoPalette, parseAsePalette, parseGplPalette, serializeAcoPalette, serializeGplPalette } from '../utils/colorPaletteIO';
 import {
   type ColorWheelMode,
@@ -159,6 +161,7 @@ export const ColorWheelStudio: React.FC<ColorWheelStudioProps> = React.memo(({
   const setDisplayName = (set: { id: string; name: string }) => (set.id === 'default-favorites' && set.name === 'Favorites' ? studio.paletteSetDefault : set.name);
   const activeSetName = setDisplayName(activeSet);
   const paletteInput = useRef<HTMLInputElement>(null);
+  const paletteImageInput = useRef<HTMLInputElement>(null);
   const showWheel = single || tab === 'wheel';
 
   const wheelCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -658,6 +661,33 @@ export const ColorWheelStudio: React.FC<ColorWheelStudioProps> = React.memo(({
     }
   };
 
+  /** A new palette set from the colours of a picture (up to 16, most used first) */
+  const importPaletteFromImage = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.currentTarget.files?.[0];
+    event.currentTarget.value = '';
+    if (!file) return;
+    setPaletteStatus(null);
+    try {
+      const bitmap = await createImageBitmap(file);
+      const scale = Math.min(1, 256 / Math.max(bitmap.width, bitmap.height));
+      const w = Math.max(1, Math.round(bitmap.width * scale));
+      const h = Math.max(1, Math.round(bitmap.height * scale));
+      const off = document.createElement('canvas');
+      off.width = w;
+      off.height = h;
+      const ctx = off.getContext('2d', { willReadFrequently: true });
+      if (!ctx) throw new Error();
+      ctx.drawImage(bitmap, 0, 0, w, h);
+      bitmap.close();
+      const colors = paletteFromPixels(ctx.getImageData(0, 0, w, h).data, 16);
+      if (!colors.length) throw new Error();
+      colorHistoryStore.importPaletteSet(file.name.replace(/\.[^.]+$/, '').trim() || studio.paletteSetUntitled, colors);
+      setPaletteStatus('imported');
+    } catch {
+      setPaletteStatus('importError');
+    }
+  };
+
   const exportPalette = (format: 'gpl' | 'aco') => {
     setPaletteStatus(null);
     try {
@@ -893,6 +923,11 @@ export const ColorWheelStudio: React.FC<ColorWheelStudioProps> = React.memo(({
                 <button type="button" data-testid="color-import-palette" onClick={() => paletteInput.current?.click()}
                   title={studio.importPalette} className="atelier-icon-btn h-7 gap-1 px-1.5 text-[11px]">
                   <Upload className="h-3.5 w-3.5" /> {studio.importPalette}
+                </button>
+                <input ref={paletteImageInput} type="file" accept="image/*" data-testid="color-palette-image-input" onChange={importPaletteFromImage} hidden />
+                <button type="button" data-testid="color-palette-from-image" onClick={() => paletteImageInput.current?.click()}
+                  title={studio.paletteFromImageTitle} className="atelier-icon-btn h-7 gap-1 px-1.5 text-[11px]">
+                  <ImagePlus className="h-3.5 w-3.5" /> {studio.paletteFromImage}
                 </button>
                 <button type="button" data-testid="color-export-gpl" onClick={() => exportPalette('gpl')}
                   title={studio.exportGpl} aria-label={studio.exportGpl} className="atelier-icon-btn h-7 px-1.5 text-[11px]">GPL</button>

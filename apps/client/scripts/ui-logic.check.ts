@@ -6008,7 +6008,10 @@ await (async () => {
     const scribble = Array.from({ length: 81 }, (_, i) => ({
       x: i * 2, y: 25 * Math.sin(cycles * 2 * Math.PI * i / 80),
     }));
-    assert.equal(recognizeQuickShape(scribble), null, `A ${cycles}-cycle wave should not snap`);
+    // 停筆變形 smooths a gentle S into a curve (CSP-style); a busier wave and the classic kinds stay unsnapped
+    const classic = new Set(['line', 'arc', 'circle', 'ellipse', 'rectangle', 'quadrilateral', 'triangle'] as const);
+    assert.equal(recognizeQuickShape(scribble, { enabled: classic }), null, `A ${cycles}-cycle wave should not snap to a classic shape`);
+    assert.equal(recognizeQuickShape(scribble)?.kind ?? null, cycles === 1 ? 'curve' : null, `A ${cycles}-cycle wave`);
   }
 
   const spacing = 5;

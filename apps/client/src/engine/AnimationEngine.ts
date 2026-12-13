@@ -1512,6 +1512,13 @@ export function onionNeighbour(entries: ReadonlyArray<CelEntry>, time: number, s
 const ONION_KEY = 'atelier_onion_skin';
 const LOOP_KEY = 'atelier_anim_loop';
 const FLIP_SPAN_KEY = 'atelier_anim_flip_span';
+const PLAYBACK_KEY = 'atelier_anim_playback_v1';
+/** Playback speed choices (this viewer's own; the frame rate of the animation stays as it is) */
+export const PLAYBACK_SPEEDS = [0.25, 0.5, 0.75, 1, 1.5, 2] as const;
+export const clampPlaybackSpeed = (v: unknown) => {
+  const n = Number(v);
+  return Number.isFinite(n) && n > 0 ? Math.max(PLAYBACK_SPEEDS[0], Math.min(PLAYBACK_SPEEDS[PLAYBACK_SPEEDS.length - 1], n)) : 1;
+};
 /** A gap between ticks longer than this (a hidden tab gets none) restarts the count instead of jumping ahead */
 const RESYNC_AFTER_MS = 500;
 const nowMs = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
@@ -1535,6 +1542,9 @@ export class AnimationEngine {
   private rafId = 0;
   /** Playback counts frames from here: when it (re)started and the frame it was on */
   private clock = { at: 0, frame: 0, lastTick: 0, shown: 0 };
+  /** Playback speed ×, and whether a slow screen may skip frames to keep the timing (off: every frame shows, slower) */
+  private speed = 1;
+  private dropFrames = true;
   /** Flipbook (手翻書): frame to return to on release, span N to each side, and active timer */
   private flipOrigin: number | null = null;
   private flipSpan = 2;
@@ -1563,6 +1573,11 @@ export class AnimationEngine {
       const saved = JSON.parse(localStorage.getItem(ONION_KEY) || 'null');
       if (saved && typeof saved === 'object') this.onionSkinConfig = AnimationEngine.cleanOnion({ ...this.onionSkinConfig, ...saved });
       this.loop = localStorage.getItem(LOOP_KEY) !== '0';
+      const playback = JSON.parse(localStorage.getItem(PLAYBACK_KEY) || 'null');
+      if (playback && typeof playback === 'object') {
+        this.speed = clampPlaybackSpeed(playback.speed);
+        this.dropFrames = playback.dropFrames !== false;
+      }
       const savedFlip = Number(localStorage.getItem(FLIP_SPAN_KEY));
       if (Number.isFinite(savedFlip) && savedFlip >= 1) {
         this.flipSpan = Math.max(1, Math.min(MAX_FLIP_SPAN, Math.round(savedFlip)));
@@ -1657,6 +1672,30 @@ export class AnimationEngine {
     else this.play();
   }
 
+  public getPlaybackSpeed(): number {
+    return this.speed;
+  }
+
+  public getDropFrames(): boolean {
+    return this.dropFrames;
+  }
+
+  /** Speed × and frame dropping are this viewer's own (saved on this device), never the animation's timing */
+  public setPlaybackOptions(opts: { speed?: number; dropFrames?: boolean }) {
+    const speed = opts.speed === undefined ? this.speed : clampPlaybackSpeed(opts.speed);
+    const dropFrames = opts.dropFrames ?? this.dropFrames;
+    if (speed === this.speed && dropFrames === this.dropFrames) return;
+    this.speed = speed;
+    this.dropFrames = dropFrames;
+    try {
+      localStorage.setItem(PLAYBACK_KEY, JSON.stringify({ speed, dropFrames }));
+    } catch {
+      // storage blocked: kept for this session
+    }
+    if (this.playing) this.startClock(nowMs());
+    this.notifyPlaybackState();
+  }
+
   public play() {
     const span = this.range ? this.range.end - this.range.start + 1 : this.length;
     if (this.playing || span < 2) return;
@@ -1701,7 +1740,17 @@ export class AnimationEngine {
     this.clock.lastTick = now;
     const start = this.range?.start ?? 0;
     const end = this.range?.end ?? this.length - 1;
-    const { frame, ended } = playbackFrame(this.clock.frame, now - this.clock.at, this.fps, start, end, this.loop);
+    let next: { frame: number; ended: boolean };
+    if (this.dropFrames) {
+      next = playbackFrame(this.clock.frame, (now - this.clock.at) * this.speed, this.fps, start, end, this.loop);
+    } else {
+      // Every frame shows: one step per due tick; a slow screen plays slower instead of skipping
+      const stepMs = 1000 / (this.fps * this.speed);
+      if (now - this.clock.at < stepMs) return;
+      next = playbackFrame(this.time, 1000 / this.fps, this.fps, start, end, this.loop);
+      this.clock.at = Math.max(this.clock.at + stepMs, now - stepMs);
+    }
+    const { frame, ended } = next;
     if (frame !== this.time) this.goTo(frame);
     this.clock.shown = this.time;
     if (ended) this.pause(); // played once: stays on the last frame

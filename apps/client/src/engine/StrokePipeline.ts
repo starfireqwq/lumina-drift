@@ -13,8 +13,10 @@ import { LayerManager, type BrushTarget, type StrokeInk } from './LayerManager';
 import { FLOATS_PER_DAB, RawPoint, StrokeWorkerEngine, type WorkerBrushConfig } from '../workers/stroke.worker';
 import { RulerManager } from './RulerManager';
 import { startTabletStroke, type TabletMotion, type TabletPoint, type TabletStroke } from './tabletInput';
-import { applySimulatedReleaseTaper, getQuickShapeDelayMs, getQuickShapeEnabled } from './inputPreferences';
-import { adjustQuickShapeByPointer, buildQuickShapeDabs, recognizeQuickShape, sampleQuickShapePoints,
+import {
+  applySimulatedReleaseTaper, getQuickShapeDelayMs, getQuickShapeEnabled, getQuickShapeOptions, quickShapeRecognizeOptions,
+} from './inputPreferences';
+import { adjustQuickShapeByPointer, buildQuickShapeDabs, isClosedQuickShapeKind, quickShapeCandidates, sampleQuickShapePoints,
   type QuickShapeCandidate, type QuickShapeKind, type QuickShapePoint } from './quickShape';
 import { getWrappedStampPoints } from './wrapAround';
 import {
@@ -61,7 +63,17 @@ export interface StrokePipelineCallbacks {
     dabs: StrokePoint[], isEraser: boolean, quickShapePreviewId?: number, layerId?: string,
   ) => void;
   onCommitStroke?: (strokeData: StrokeCommitData, inkTiles?: Promise<TileData[]>) => void;
-  onQuickShapeChange?: (shape: QuickShapeCandidate | null) => void;
+  onQuickShapeChange?: (shape: QuickShapeCandidate | null, info?: QuickShapeEditInfo) => void;
+}
+
+/** What the candidate bar and the edit overlay show while a snapped shape is live */
+export interface QuickShapeEditInfo {
+  /** Alternatives for this stroke; the first is what it was recognised as */
+  candidates: QuickShapeCandidate[];
+  /** Which candidate the current shape came from (-1 once it has been edited away from all of them) */
+  index: number;
+  /** The pen has lifted and the shape waits for edits or a commit */
+  editing: boolean;
 }
 
 export class StrokePipeline {
@@ -121,6 +133,12 @@ export class StrokePipeline {
   private quickShapeOriginalTiles: TileCoord[] = [];
   private quickShapeOriginalPoints: StrokePoint[] = [];
   private quickShapeAllowed = false;
+  private quickShapeCandidates: QuickShapeCandidate[] = [];
+  private quickShapeCandidateIndex = 0;
+  /** The pen lifted with a snapped shape: it stays uncommitted until commitQuickShapeEdit */
+  private quickShapeEditing = false;
+  /** The stroke as drawn up to the snap, to put it back (Esc) */
+  private quickShapeRawStroke: RawPoint[] = [];
   private strokeProps?: BrushProperties;
   private lastEventTime = 0;
   private strokePeakPressure = 0;
@@ -200,7 +218,9 @@ export class StrokePipeline {
 
   public setActiveLayer(layerId: string | null) {
     if (this.activeLayerId !== layerId) {
-      if (this.quickShapeCurrent && this.activeLayerId) {
+      if (this.quickShapeEditing) {
+        this.commitQuickShapeEdit();
+      } else if (this.quickShapeCurrent && this.activeLayerId) {
         this.layerManager.revertToPingPong(this.activeLayerId);
         this.cancelStroke();
       } else {
@@ -475,8 +495,11 @@ export class StrokePipeline {
       this.quickShapeTimer = undefined;
       const currentMode = RulerManager.getInstance().state.mode;
       if (!this.quickShapeAllowed || !getQuickShapeEnabled() || (currentMode !== 'off' && currentMode !== 'symmetry')) return;
-      const candidate = recognizeQuickShape(this.rawQuickShapePoints);
+      const { primary: candidate, candidates } = quickShapeCandidates(this.rawQuickShapePoints, quickShapeRecognizeOptions());
       if (!candidate || !this.activeLayerId) return;
+      this.quickShapeCandidates = candidates;
+      this.quickShapeCandidateIndex = Math.max(0, candidates.findIndex(c => c.kind === candidate.kind));
+      this.quickShapeRawStroke = [...this.strokeRawPoints];
       let weightedPressure = 0;
       let length = 0;
       for (let i = 1; i < this.rawQuickShapePoints.length; i++) {
@@ -512,7 +535,7 @@ export class StrokePipeline {
     this.currentStrokePoints = [];
     this.pendingPreviewDabs = [];
     const points = sampleQuickShapePoints(candidate, size * props.spacing, pressure);
-    const closed = candidate.kind !== 'line' && candidate.kind !== 'arc';
+    const closed = isClosedQuickShapeKind(candidate.kind);
     const dabs = buildQuickShapeDabs(points, size, alpha, props.angleMode === 'fixed' ? 0 : undefined);
     // The closing sample supplies the seam tangent. Stamp that position once.
     const limit = closed ? dabs.length - FLOATS_PER_DAB : dabs.length;
@@ -521,7 +544,14 @@ export class StrokePipeline {
     }
     this.emitQuickShapePreview();
     this.onNeedsRender?.();
-    this.callbacks.onQuickShapeChange?.(candidate);
+    this.notifyQuickShape();
+  }
+
+  private notifyQuickShape() {
+    const shape = this.quickShapeCurrent;
+    this.callbacks.onQuickShapeChange?.(shape ?? null, shape ? {
+      candidates: this.quickShapeCandidates, index: this.quickShapeCandidateIndex, editing: this.quickShapeEditing,
+    } : undefined);
   }
 
   private emitQuickShapePreview(force = false) {
@@ -568,6 +598,10 @@ export class StrokePipeline {
     this.quickShapePreviewId = undefined;
     this.quickShapeOriginalTiles = [];
     this.quickShapeOriginalPoints = [];
+    this.quickShapeCandidates = [];
+    this.quickShapeCandidateIndex = 0;
+    this.quickShapeEditing = false;
+    this.quickShapeRawStroke = [];
     this.callbacks.onQuickShapeChange?.(null);
   }
 
@@ -576,6 +610,7 @@ export class StrokePipeline {
    */
   public handlePointerDown(e: React.PointerEvent<HTMLCanvasElement> | PointerEvent, eraserProps?: BrushProperties, captureInk = false) {
     if (!this.activeLayerId || this.isDrawing) return;
+    this.commitQuickShapeEdit();
 
     const tablet = startTabletStroke(e);
     this.tabletStroke = tablet;
@@ -889,6 +924,12 @@ export class StrokePipeline {
     if (this.quickShapeCurrent) {
       if (this.strokeProps?.snapToRuler !== false) RulerManager.getInstance().onStrokeEnd();
       this.emitQuickShapePreview(true);
+      if (getQuickShapeOptions().editAfterLift) {
+        // Keep the shape live: the frame, nodes and candidate bar edit it until it is committed
+        this.quickShapeEditing = true;
+        this.notifyQuickShape();
+        return;
+      }
       this.emitDabs(new Float32Array(), this.strokeId, false, true);
       return;
     }
@@ -1157,7 +1198,91 @@ export class StrokePipeline {
   }
 
   public getIsAdjustingQuickShape() {
-    return this.quickShapeCurrent !== undefined;
+    return this.quickShapeCurrent !== undefined && !this.quickShapeEditing;
+  }
+
+  /* ---------- 停筆變形: editing after the pen lifts ---------- */
+
+  public isEditingQuickShape() {
+    return this.quickShapeEditing;
+  }
+
+  public getQuickShapeEditShape(): QuickShapeCandidate | null {
+    return this.quickShapeEditing ? this.quickShapeCurrent ?? null : null;
+  }
+
+  /** Redraws the live shape (a node or frame drag); index says which candidate it still is, if any */
+  public setQuickShapeEditShape(shape: QuickShapeCandidate, index = -1): boolean {
+    if (!this.quickShapeEditing || !this.activeLayerId) return false;
+    this.quickShapeCandidateIndex = index;
+    this.renderSnappedQuickShape(shape);
+    this.emitQuickShapePreview();
+    return true;
+  }
+
+  /** Candidate bar / Tab: switch to another fit of the same stroke (while held or after lifting) */
+  public selectQuickShapeCandidate(index: number): boolean {
+    const count = this.quickShapeCandidates.length;
+    if (!this.quickShapeCurrent || !count) return false;
+    const i = ((index % count) + count) % count;
+    const candidate = this.quickShapeCandidates[i];
+    this.quickShapeCandidateIndex = i;
+    this.quickShapeInitial = candidate;
+    const pointer = this.quickShapePointer;
+    if (this.isDrawing && pointer && this.quickShapeAnchor) {
+      this.renderSnappedQuickShape(adjustQuickShapeByPointer(candidate, this.quickShapeAnchor, pointer.point, pointer.shift));
+    } else {
+      this.renderSnappedQuickShape(candidate);
+    }
+    this.emitQuickShapePreview(true);
+    return true;
+  }
+
+  public cycleQuickShapeCandidate(step = 1): boolean {
+    const base = this.quickShapeCandidateIndex < 0 ? 0 : this.quickShapeCandidateIndex;
+    return this.selectQuickShapeCandidate(base + step);
+  }
+
+  /** Writes the edited shape as the stroke (one undo step). Returns false when nothing was waiting. */
+  public commitQuickShapeEdit(): boolean {
+    if (!this.quickShapeEditing) return false;
+    this.quickShapeEditing = false;
+    this.emitQuickShapePreview(true);
+    this.emitDabs(new Float32Array(), this.strokeId, false, true);
+    return true;
+  }
+
+  /** Esc: drop the shape and commit the stroke as it was drawn (re-stamped from its recorded points) */
+  public revertQuickShapeEdit(): boolean {
+    if (!this.quickShapeEditing) return false;
+    const layerId = this.activeLayerId;
+    const config = this.strokeEngineConfig;
+    const raw = this.quickShapeRawStroke;
+    if (!layerId || !config || raw.length < 2) return this.commitQuickShapeEdit();
+    this.quickShapeEditing = false;
+    this.layerManager.revertToPingPong(layerId);
+    if (this.strokeInk) this.layerManager.releaseStrokeInk(this.strokeInk);
+    this.strokeInk = this.captureInkForStroke ? new Map() : undefined;
+    this.brushRenderer.resetStrokeState();
+    this.currentStrokePoints = [];
+    this.pendingPreviewDabs = [];
+    const emit = (dabs: Float32Array, isFinish = false) => {
+      if (!dabs.length) {
+        if (isFinish) this.emitDabs(dabs, this.strokeId, false, true);
+        return;
+      }
+      for (let i = 0; i < dabs.length; i += maxFrameDabFloats) {
+        const end = Math.min(i + maxFrameDabFloats, dabs.length);
+        this.emitDabs(dabs.subarray(i, end), this.strokeId, false, isFinish && end === dabs.length);
+      }
+    };
+    emit(this.engine.initStroke(config, raw[0]));
+    for (let i = 1; i < raw.length - 1; i += 256) {
+      emit(this.engine.addRawPoints(raw.slice(i, Math.min(raw.length - 1, i + 256))));
+    }
+    this.emitQuickShapePreview(true);
+    emit(this.engine.finishStroke(raw[raw.length - 1]), true);
+    return true;
   }
 
   public destroy() {

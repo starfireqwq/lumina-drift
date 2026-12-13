@@ -7,11 +7,12 @@ import {
   FlipHorizontal2,
   FlipVertical2,
   Magnet,
+  Frame,
 } from 'lucide-react';
 import { getDistortModeOptions, type DistortMode } from '../utils/distortModes';
 import { useI18n } from '../context/I18nContext';
 import { BarSelect, BarToggle, CanvasActionBar } from './workspace/CanvasActionBar';
-import { projectTransformBox, getBoxPivotCanvasPoint, type TransformBox } from '../utils/transformProjection';
+import { projectTransformBox, getBoxPivotCanvasPoint, previewImageMatrix, rotateTransformFrame, type TransformBox } from '../utils/transformProjection';
 import { applyBoxNumber, boxToNumbers, buildSnapLines, flipBox, snapBoxMove, type BoxNumbers, type SnapLine, type SnapRect } from '../utils/transformSnap';
 
 const SNAP_KEY = 'atelier_transform_snap';
@@ -58,6 +59,8 @@ export type { TransformBox } from '../utils/transformProjection';
 interface TransformOverlayProps {
   isActive: boolean;
   box: TransformBox;
+  /** The box as lifted: needed to turn the frame alone and to place the preview inside a turned frame */
+  liftedBox?: TransformBox;
   onChangeBox: (newBox: TransformBox) => void;
   onApply: () => void;
   onCancel: () => void;
@@ -88,6 +91,7 @@ type HandleType =
 export const TransformOverlay: React.FC<TransformOverlayProps> = ({
   isActive,
   box,
+  liftedBox,
   onChangeBox,
   onApply,
   onCancel,
@@ -109,6 +113,8 @@ export const TransformOverlay: React.FC<TransformOverlayProps> = ({
     [canvasWidth, canvasHeight, snapRects],
   );
   const [rotateOutside, setRotateOutside] = useState(readRotateOutsidePref);
+  /** Touch-friendly switch for Alt: the rotate knob turns the frame only */
+  const [frameOnly, setFrameOnly] = useState(false);
   const toggleRotateOutside = () => {
     const next = !rotateOutside;
     setRotateOutside(next);
@@ -219,6 +225,12 @@ export const TransformOverlay: React.FC<TransformOverlayProps> = ({
       if (isShift) {
         const snap = Math.PI / 12;
         newRot = Math.round(newRot / snap) * snap;
+      }
+
+      // Alt (or the frame-only switch): turn the frame, not the picture; later scaling slants along it
+      if ((e.altKey || frameOnly) && liftedBox) {
+        onChangeBox(rotateTransformFrame(liftedBox, startBox, newRot - startBox.rotation));
+        return;
       }
 
       // Rotate box center rigidly around fixed canvas pivot point
@@ -371,13 +383,21 @@ export const TransformOverlay: React.FC<TransformOverlayProps> = ({
         onPointerCancel={handlePointerUp}
       >
         {/* Real-time Visual Preview of Transformed Pixels */}
-        {previewUrl && (
+        {previewUrl && (box.basis && liftedBox ? (
+          // A turned frame: the picture sits slanted inside it
+          <img
+            src={previewUrl}
+            alt="transform-preview"
+            className="absolute left-0 top-0 max-w-none pointer-events-none select-none"
+            style={{ width: liftedBox.width, height: liftedBox.height, transformOrigin: '0 0', transform: previewImageMatrix(liftedBox, box, viewportZoom) }}
+          />
+        ) : (
           <img
             src={previewUrl}
             alt="transform-preview"
             className="w-full h-full object-fill pointer-events-none select-none"
           />
-        )}
+        ))}
         {/* Dragging just outside the box rotates it (no need to grab the rotation knob) */}
         {rotateOutside && ([
           { top: -ROTATE_BAND, left: -ROTATE_BAND, right: -ROTATE_BAND, height: ROTATE_BAND },
@@ -393,8 +413,9 @@ export const TransformOverlay: React.FC<TransformOverlayProps> = ({
         <div className="pointer-events-none absolute -top-6 left-1/2 -translate-x-1/2 w-0.5 h-6 bg-indigo-400" />
         <div
           className="absolute -top-7 left-1/2 -translate-x-1/2 w-4 h-4 rounded-full bg-indigo-500 border-2 border-white shadow-md flex items-center justify-center cursor-grab active:cursor-grabbing hover:scale-125 transition-transform z-20"
+          data-testid="transform-rotate-knob"
           onPointerDown={(e) => handlePointerDown('rotate', e)}
-          title="旋轉把手 (拖曳以旋轉角度)"
+          title={tp.rotateKnobTitle}
         >
           <RotateCw className="w-2.5 h-2.5 text-white pointer-events-none" />
         </div>
@@ -441,6 +462,9 @@ export const TransformOverlay: React.FC<TransformOverlayProps> = ({
           icon={<Crosshair />} label={tp.center} title={tp.centerTitle} />
         <BarToggle on={snapOn} onClick={toggleSnap} icon={<Magnet />} label={tp.snap} title={tp.snapTitle} />
         <BarToggle on={rotateOutside} onClick={toggleRotateOutside} icon={<RotateCw />} label={tp.rotateOutside} title={tp.rotateOutsideTitle} />
+        {liftedBox && (
+          <BarToggle on={frameOnly} onClick={() => setFrameOnly(v => !v)} icon={<Frame />} label={tp.rotateFrameOnly} title={tp.rotateFrameOnlyTitle} />
+        )}
       </CanvasActionBar>
 
       {/* 精準數值列: X / Y / W / H (W·H follow each other with 等比), angle, flips */}
