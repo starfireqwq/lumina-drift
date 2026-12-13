@@ -48,6 +48,7 @@ import { getPaletteContrastColor } from '../utils/layerColorDisplay';
 import { useI18n } from '../context/I18nContext';
 import { isReducedMotion } from '../theme/motion';
 import { useIsCanvasBusyLocked } from '../hooks/useCanvasBusyLock';
+import { MAX_VIDEO_FRAMES, videoFrameTimes } from '../utils/videoFrames';
 import { LIP_SHAPES, lipSyncCues, resolveLipSyncMap, type LipShape, type LipSyncMap } from '../utils/lipSync';
 import { BASE_CELL, CELL_KEY, TIMELINE_CELL_MAX, TIMELINE_CELL_MIN, clampCell, readCellWidth, timelineRulerStep } from '../utils/timelineZoom';
 
@@ -162,6 +163,8 @@ interface AnimationTimelineBarProps {
   onDuplicateTrackBlank?: (folderId: string) => void;
   /** Lip-sync: from each frame on, the track shows that cel (a mouth drawing of the same track) */
   onPlaceMouthShapes?: (folderId: string, items: Array<{ frame: number; celId: string }>) => void;
+  /** Rotoscope: a video's frames as the cels of a new track */
+  onImportVideoFrames?: (file: File, opts: { start: number; end: number; step: number; fps: number }) => Promise<boolean>;
   onAddFrame: () => void;
   onDuplicateFrame: () => void;
   onReuseCel: (celId: string) => void;
@@ -264,7 +267,7 @@ const AnimThumbImg: React.FC<{
 export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.memo(({
   engine, isOpen, onClose, tracks, activeFolderId, thumbnails = EMPTY_THUMBS, subscribeThumbnails, getThumbnailsSnapshot, ownerNames, can,
   onCreateFolder, onAddFrame, onDuplicateFrame, onReuseCel, onAddBlank, onKeyframePanelChange, onDeleteFrame, onMoveFrame, onSetHold, onUpdateCelMeta, onUpdateLabels, onRepeatEntries, onRenameInOrder, onJumpKeyframe, onToggleShared, onFpsChange,
-  onSelectCell, onDuplicateTrackBlank, onPlaceMouthShapes, planExport, planCelExport, onPlaceEntries, onMoveTrackClip, onBatchMoveTrackClips, onTrimTrackClip, onSplitTrackClip, onMergeTrackClips, celPaletteColors, onCopyEntries, onPasteEntries, onSetEntryHold, onSetEntriesHold, ripple, onToggleRipple,
+  onSelectCell, onDuplicateTrackBlank, onPlaceMouthShapes, onImportVideoFrames, planExport, planCelExport, onPlaceEntries, onMoveTrackClip, onBatchMoveTrackClips, onTrimTrackClip, onSplitTrackClip, onMergeTrackClips, celPaletteColors, onCopyEntries, onPasteEntries, onSetEntryHold, onSetEntriesHold, ripple, onToggleRipple,
   timelineLength, lengthIsSet, onSetLength, lightTable, onUpdateLightTable,
   pegEdit = false, onPegEditChange, pegSide = 'prev', onPegSideChange,
   activeLayer, canvasWidth = 1920, canvasHeight = 1080, onUpdateLayerKeyframes,
@@ -302,7 +305,27 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
   const [range, setRange] = useState(engine.getRange());
   const [onionSkin, setOnionSkin] = useState<OnionSkinConfig>(engine.getOnionSkinConfig());
   const [isCollapsed, setIsCollapsed] = useState(false);
-  type Panel = null | 'onion' | 'range' | 'reuse' | 'keyframes' | 'light' | 'lipsync';
+  type Panel = null | 'onion' | 'range' | 'reuse' | 'keyframes' | 'light' | 'lipsync' | 'video';
+  const [videoDraft, setVideoDraft] = useState<null | { file: File; duration: number; start: number; end: number; step: number; busy: boolean }>(null);
+  const videoInputRef = useRef<HTMLInputElement>(null);
+  const pickVideo = (file: File | undefined) => {
+    if (!file) return;
+    const url = URL.createObjectURL(file);
+    const probe = document.createElement('video');
+    probe.preload = 'metadata';
+    probe.muted = true;
+    const finish = (duration: number) => {
+      URL.revokeObjectURL(url);
+      probe.removeAttribute('src');
+      if (!(duration > 0) || !Number.isFinite(duration)) { setVideoDraft(null); setVideoError(true); return; }
+      setVideoError(false);
+      setVideoDraft({ file, duration, start: 0, end: Math.round(Math.min(duration, MAX_VIDEO_FRAMES / Math.max(1, fps)) * 100) / 100, step: 1, busy: false });
+    };
+    probe.onloadedmetadata = () => finish(probe.duration);
+    probe.onerror = () => finish(0);
+    probe.src = url;
+  };
+  const [videoError, setVideoError] = useState(false);
   // Which cel is which mouth, per track (this viewer's own; cels named A / I / U / E / O / N are found by name)
   const [lipSaved, setLipSaved] = useState<Record<string, LipSyncMap>>(() => {
     try {
@@ -1453,6 +1476,52 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
                 </>
               );
             })()}
+            {panel === 'video' && onImportVideoFrames && (() => {
+              const d = videoDraft;
+              const count = d ? videoFrameTimes(d.start, d.end, fps, d.step).length : 0;
+              const num = (v: string, max: number) => Math.max(0, Math.min(max, Math.round((Number(v) || 0) * 100) / 100));
+              return (
+                <>
+                  <span className="shrink-0 text-neutral-400" title={t.animation.videoFramesTitle}>{t.animation.videoFrames}:</span>
+                  <input ref={videoInputRef} type="file" accept="video/*" className="hidden" data-testid="timeline-video-input"
+                    onChange={(e) => { pickVideo(e.target.files?.[0]); e.target.value = ''; }} />
+                  <button type="button" onClick={() => videoInputRef.current?.click()} disabled={d?.busy} className={chip(Boolean(d))}>
+                    {d ? d.file.name.slice(0, 28) : t.animation.videoPick}
+                  </button>
+                  {videoError && !d && <span className="shrink-0 text-[11px] text-rose-400">{t.animation.videoUnsupported}</span>}
+                  {d && (
+                    <>
+                      <label className="flex shrink-0 items-center gap-1 text-[11px] text-neutral-400">{t.animation.videoFrom}
+                        <input type="number" min={0} max={d.duration} step={0.1} value={d.start} data-testid="timeline-video-start"
+                          onChange={(e) => setVideoDraft({ ...d, start: num(e.target.value, d.duration) })} className="atelier-field h-6 w-16 px-1 text-[11px]" />
+                      </label>
+                      <label className="flex shrink-0 items-center gap-1 text-[11px] text-neutral-400">{t.animation.videoTo}
+                        <input type="number" min={0} max={d.duration} step={0.1} value={d.end} data-testid="timeline-video-end"
+                          onChange={(e) => setVideoDraft({ ...d, end: num(e.target.value, d.duration) })} className="atelier-field h-6 w-16 px-1 text-[11px]" />
+                        <span className="text-neutral-500">/ {d.duration.toFixed(1)}s</span>
+                      </label>
+                      <label className="flex shrink-0 items-center gap-1 text-[11px] text-neutral-400">{t.animation.shootOn}
+                        <select value={d.step} data-testid="timeline-video-step" onChange={(e) => setVideoDraft({ ...d, step: Number(e.target.value) })} className="atelier-field h-6 px-1 text-[11px]">
+                          {[1, 2, 3, 4].map((n) => <option key={n} value={n}>{n}</option>)}
+                        </select>
+                      </label>
+                      <button type="button" data-testid="timeline-video-import" disabled={count === 0 || d.busy}
+                        title={t.animation.videoImportTitle.replace('{max}', String(MAX_VIDEO_FRAMES))}
+                        onClick={async () => {
+                          setVideoDraft({ ...d, busy: true });
+                          const ok = await onImportVideoFrames(d.file, { start: d.start, end: d.end, step: d.step, fps });
+                          setVideoDraft(ok ? null : { ...d, busy: false });
+                          if (ok) setPanel(null);
+                        }}
+                        className={chip(true)}>
+                        {d.busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}{t.animation.videoImport.replace('{count}', String(count))}
+                      </button>
+                    </>
+                  )}
+                  <button type="button" onClick={() => setPanel(null)} className={`${iconBtn} ml-auto`}>{t.common.close}</button>
+                </>
+              );
+            })()}
             {panel === 'keyframes' && activeLayer && onUpdateLayerKeyframes && (() => {
               const kfs = activeLayer.meta?.keyframes ?? [];
               const defPx = Math.round(canvasWidth / 2);
@@ -1631,6 +1700,10 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
                 {onPlaceMouthShapes && (
                   <button type="button" data-testid="timeline-lipsync-btn" onClick={() => setPanel('lipsync')} disabled={!can.addCel || realCels.length === 0}
                     title={t.animation.lipSyncTitle} className={iconBtn}><Smile className="h-3.5 w-3.5" />{t.animation.lipSync}</button>
+                )}
+                {onImportVideoFrames && (
+                  <button type="button" data-testid="timeline-video-btn" onClick={() => setPanel('video')} disabled={!can.createFolder}
+                    title={t.animation.videoFramesTitle} className={iconBtn}><Film className="h-3.5 w-3.5" />{t.animation.videoFrames}</button>
                 )}
                 <button type="button" onClick={onAddBlank} disabled={!can.addCel} title={t.animation.blankFrame} className={iconBtn}>
                   <span aria-hidden className="text-sm leading-none text-neutral-400">×</span>{t.animation.blankFrame}

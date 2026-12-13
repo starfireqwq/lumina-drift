@@ -6793,7 +6793,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     commitAnimationPlacement, placeAnimationEntries, copyAnimationEntries, pasteAnimationEntries,
     moveAnimationTrackClip, batchMoveAnimationTrackClips, trimAnimationTrackClip,
     captureCanvasForStoryboard, applyStoryboardToTimeline, splitAnimationTrackClip, mergeAnimationTrackClips,
-    updateAnimationCelMeta, setAnimationLabels, repeatAnimationEntries, setAnimationEntriesHold, placeMouthShapes,
+    updateAnimationCelMeta, setAnimationLabels, repeatAnimationEntries, setAnimationEntriesHold, placeMouthShapes, importVideoFrames,
   } = useTimelineClipOps({
     canvas, layersRef, layerManagerRef, tileEngineRef, animEngineRef, animFolder, animTimelineLength, t, warn,
     canAddCel, entryLayer, buildNewCelMeta, mirrorPersonalCelColor, createLayerWithUndo, deleteLayerWithUndo,
@@ -9759,6 +9759,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                 onSetEntryHold={setEntryHold}
                 onSetEntriesHold={setAnimationEntriesHold}
                 onPlaceMouthShapes={(folderId, items) => void placeMouthShapes(folderId, items)}
+                onImportVideoFrames={importVideoFrames}
                 onCreateFolder={() => void createAnimationFolder()}
                 onDuplicateTrackBlank={(folderId) => void duplicateTrackAsBlank(folderId)}
                 onAddFrame={() => void addAnimationFrame()}

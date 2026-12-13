@@ -1917,6 +1917,14 @@ export interface Translations {
     lipSyncMapAria: string;
     lipSyncApplyCues: string;
     lipSyncApplyCuesTitle: string;
+    videoFrames: string;
+    videoFramesTitle: string;
+    videoPick: string;
+    videoFrom: string;
+    videoTo: string;
+    videoImport: string;
+    videoImportTitle: string;
+    videoUnsupported: string;
     timeAria: string;
     trackShared: string;
     sharedFolderTooltip: string;

@@ -12,6 +12,7 @@ import { canvasBusyLock } from '../../services/canvasBusyLock';
 import type { CanvasWorkspace } from '../CanvasWorkspace';
 import { tilesAsync, type diffTilesAsync } from './tools/asyncTiles';
 import { planMouthPlacement } from '../../utils/lipSync';
+import { videoFrameTimes } from '../../utils/videoFrames';
 
 interface TimelineClipOpsDeps extends Pick<ComponentProps<typeof CanvasWorkspace>,
   'canvas' | 'onCreateLayer' | 'onReorderLayer' | 'onSelectLayer' | 'onUpdateLayerProps'
@@ -440,6 +441,85 @@ export function useTimelineClipOps(deps: TimelineClipOpsDeps) {
       busy.release();
     }
   };
+  /**
+   * Rotoscope: a video's frames, decoded by the browser, as the cels of a new half-transparent track
+   * (one cel every `step` timeline frames, fitted inside the canvas) to trace over on another track.
+   */
+  const importVideoFrames = async (
+    file: File,
+    opts: { start: number; end: number; step: number; fps: number },
+  ): Promise<boolean> => {
+    if (!canvas || !onCreateLayer || canvasBusyLock.isLocked()) return false;
+    const fps = Math.max(1, Math.round(opts.fps));
+    const step = Math.max(1, Math.min(MAX_HOLD, Math.round(opts.step)));
+    const times = videoFrameTimes(opts.start, opts.end, fps, step);
+    if (!times.length) return false;
+    const url = URL.createObjectURL(file);
+    const video = document.createElement('video');
+    video.muted = true;
+    video.playsInline = true;
+    video.preload = 'auto';
+    video.src = url;
+    const busy = canvasBusyLock.acquire({ reason: 'image-import', messageKey: 'imageImport', progress: 2, detail: `0/${times.length}`, timeoutMs: 60_000 });
+    const waitFor = (event: 'loadeddata' | 'seeked') => new Promise<boolean>((resolve) => {
+      const done = (ok: boolean) => { video.removeEventListener(event, onOk); video.removeEventListener('error', onErr); clearTimeout(timer); resolve(ok); };
+      const onOk = () => done(true);
+      const onErr = () => done(false);
+      const timer = setTimeout(() => done(false), 15_000);
+      video.addEventListener(event, onOk);
+      video.addEventListener('error', onErr);
+    });
+    try {
+      if (!(await waitFor('loadeddata')) || !video.videoWidth || !video.videoHeight) {
+        warn(t.animation.videoUnsupported, 4000);
+        return false;
+      }
+      const scale = Math.min(canvas.width / video.videoWidth, canvas.height / video.videoHeight);
+      const drawW = Math.max(1, Math.round(video.videoWidth * scale));
+      const drawH = Math.max(1, Math.round(video.videoHeight * scale));
+      const x = Math.round((canvas.width - drawW) / 2);
+      const y = Math.round((canvas.height - drawH) / 2);
+      const groupId = `video_frames_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      const desc = t.animation.videoFrames;
+      const name = file.name.replace(/\.[^.]+$/, '').slice(0, 60) || t.animation.videoFrames;
+      const folder = await onCreateLayer(name, 'normal', 'group', null, null, { meta: { animation: { fps } }, select: false });
+      if (!folder) return false;
+      recordLayerCreation(folder, [], { groupId, desc });
+      void onUpdateLayerProps?.(folder.id, { opacity: 0.5 });
+      let prevId = folder.id;
+      const stamped: Promise<unknown>[] = [];
+      for (let i = 0; i < times.length; i++) {
+        busy.update({ progress: Math.round(((i + 0.5) / times.length) * 95) + 2, detail: `${i + 1}/${times.length}` });
+        const target = Math.min(times[i], Math.max(0, (video.duration || times[i]) - 0.001));
+        if (Math.abs(video.currentTime - target) > 1e-4) {
+          video.currentTime = target;
+          if (!(await waitFor('seeked'))) break;
+        }
+        const off = document.createElement('canvas');
+        off.width = drawW;
+        off.height = drawH;
+        const ctx = off.getContext('2d');
+        if (!ctx) break;
+        ctx.drawImage(video, 0, 0, drawW, drawH);
+        const created = await onCreateLayer(String(i + 1), 'normal', 'raster', prevId, folder.id, {
+          meta: step > 1 ? { cel: { hold: step } } : null, select: false,
+        });
+        if (!created) break;
+        recordLayerCreation(created, [], { groupId, desc });
+        prevId = created.id;
+        await waitForLayerItem(created.id);
+        stamped.push(deps.stampImportedImage(created, off, x, y));
+      }
+      await Promise.allSettled(stamped);
+      setIsAnimationTimelineOpen(true);
+      return true;
+    } finally {
+      busy.release();
+      video.removeAttribute('src');
+      video.load();
+      URL.revokeObjectURL(url);
+    }
+  };
   /** Split a track clip at `frame` (CSP-style "Split Clip") */
   const splitAnimationTrackClip = async (folderId: string, frame: number) => {
     const ls = layersRef.current;
@@ -595,6 +675,6 @@ export function useTimelineClipOps(deps: TimelineClipOpsDeps) {
     commitAnimationPlacement, placeAnimationEntries, copyAnimationEntries, pasteAnimationEntries,
     moveAnimationTrackClip, batchMoveAnimationTrackClips, trimAnimationTrackClip,
     captureCanvasForStoryboard, applyStoryboardToTimeline, splitAnimationTrackClip, mergeAnimationTrackClips,
-    updateAnimationCelMeta, setAnimationLabels, repeatAnimationEntries, setAnimationEntriesHold, placeMouthShapes,
+    updateAnimationCelMeta, setAnimationLabels, repeatAnimationEntries, setAnimationEntriesHold, placeMouthShapes, importVideoFrames,
   };
 }
