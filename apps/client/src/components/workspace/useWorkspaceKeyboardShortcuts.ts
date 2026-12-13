@@ -1,6 +1,7 @@
 import type { Dispatch, MutableRefObject, SetStateAction } from 'react';
 import type { LayerModel, LayerType, BlendMode, ToolType } from '@atelier/shared';
 import { ShortcutManager } from '../../engine/ShortcutManager';
+import { toggleGrayscaleView } from '../../engine/color/grayscaleView';
 import { canvasBusyLock } from '../../services/canvasBusyLock';
 import { ALL_SUB_TOOLS, ALL_TOOLS, TOOL_CATEGORIES, type ToolCategoryId } from './toolCatalog';
 import { getDesktopPopupPaletteEnabled } from '../../engine/inputPreferences';
@@ -537,6 +538,9 @@ export function createWorkspaceKeyboardHandlers(
     } else if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_view_flip'), ev)) {
       ev.preventDefault();
       ctx.viewportRef.current?.toggleMirrorX();
+    } else if (hit('action_view_grayscale')) {
+      ev.preventDefault();
+      if (!ev.repeat) toggleGrayscaleView();
     } else if (hit('action_view_wrap_around') && ctx.toggleWrapAroundRef.current) {
       ev.preventDefault();
       if (!ev.repeat) ctx.toggleWrapAroundRef.current();

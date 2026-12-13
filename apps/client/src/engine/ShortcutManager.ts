@@ -817,6 +817,14 @@ export const DEFAULT_SHORTCUTS: ShortcutItem[] = [
     currentCombo: 'Shift+KeyF',
   },
   {
+    id: 'action_view_grayscale',
+    category: 'navigation',
+    name: '灰階檢視 (Grayscale View)',
+    description: '一鍵切換黑白畫面檢查明暗關係（只改你的顯示，不改圖）',
+    defaultCombo: 'Alt+KeyG',
+    currentCombo: 'Alt+KeyG',
+  },
+  {
     id: 'action_view_wrap_around',
     category: 'navigation',
     name: '四方連續平鋪 (Wrap-Around)',

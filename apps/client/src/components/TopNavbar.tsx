@@ -41,6 +41,7 @@ import {
   Timer,
   ZoomIn,
   Users,
+  Contrast,
 } from 'lucide-react';
 import { ADJUSTMENT_KINDS, CanvasModel, CanvasUnit, clampDpi, formatCanvasDimensions, type AdjustmentKind } from '@atelier/shared';
 import { useAuth } from '../context/AuthContext';
@@ -56,6 +57,7 @@ import { VoiceChatBar } from './VoiceChatBar';
 import { OverlayPresence } from './OverlayPresence';
 import { ADJUSTMENT_KIND_ICONS } from './adjustmentLayerMenu';
 import { getSoftProofStore, useSoftProof } from '../engine/color/softProofStore';
+import { toggleGrayscaleView, useGrayscaleView } from '../engine/color/grayscaleView';
 const ConnectGuideModal = React.lazy(() => import('./ConnectGuideModal'));
 const ThemePicker = React.lazy(() => import('./ThemePicker').then((m) => ({ default: m.ThemePicker })));
 const SoftProofSettingsModal = React.lazy(() => import('./SoftProofSettingsModal').then((m) => ({ default: m.SoftProofSettingsModal })));
@@ -324,6 +326,7 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({
 
   // 檢視: soft proof and gamut warning only recolour this screen (see SoftProofController)
   const softProof = useSoftProof();
+  const grayscaleView = useGrayscaleView();
   const [proofSettingsOpen, setProofSettingsOpen] = useState(false);
   const [workspaceMenuOpen, setWorkspaceMenuOpen] = useState(false);
   const customWorkspaces = useCustomWorkspaces();
@@ -331,6 +334,9 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({
   const windowFullscreen = useWindowFullscreen();
   const canvasViewItems: MenuItem[] = currentCanvas ? [
     { kind: 'sep' },
+    { kind: 'item', label: t.canvas.grayscaleViewButton, icon: <Contrast />, checked: grayscaleView, title: t.canvas.grayscaleView,
+      hint: ShortcutManager.getInstance().getDisplayLabel(ShortcutManager.getInstance().getComboForAction('action_view_grayscale')) || undefined,
+      testId: 'view-menu-grayscale', onSelect: () => toggleGrayscaleView() },
     { kind: 'item', label: t.softProof.menuProof, icon: <Printer />, checked: softProof.settings.enabled, title: proofProfileLabel,
       testId: 'view-menu-soft-proof', onSelect: () => getSoftProofStore().toggleEnabled() },
     { kind: 'item', label: t.softProof.menuGamut, icon: <TriangleAlert />, checked: softProof.settings.gamutWarning, title: proofProfileLabel,

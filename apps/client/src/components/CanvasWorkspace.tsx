@@ -347,6 +347,7 @@ import {
 import { VectorOverlay } from './VectorOverlay';
 import { VectorEngine } from '../engine/VectorEngine';
 import { SoftProofController } from '../engine/color/SoftProofController';
+import { grayscaleFilterStyle, toggleGrayscaleView, useGrayscaleView } from '../engine/color/grayscaleView';
 import { filterDraftFactor, filterFitsLayer, filterLabel, filterPointParam, getFilter, type FilterJob } from '../utils/filterRegistry';
 import { collectGroupTransformLayers } from './workspace/tools/groupTransform';
 import { filterPoint } from '../utils/filterPoint';
@@ -747,6 +748,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
 
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasMountRef = useRef<HTMLDivElement>(null);
+  const grayscaleView = useGrayscaleView();
   const pixiAppRef = useRef<Application | null>(null);
   const viewportRef = useRef<CanvasViewport | null>(null);
   const wheelZoomRef = useRef<ReturnType<typeof createSmoothZoomController> | null>(null);
@@ -9129,7 +9131,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
               className={`atelier-canvas-viewport relative min-h-0 min-w-0 flex-1 overflow-hidden ${defaultCanvasCursorClass}`}
             >
               {/* Dedicated Pixi Canvas Host Layer (isolated from React DOM reconciler) */}
-              <div ref={canvasMountRef} data-canvas-presented={isCanvasPresented}
+              <div ref={canvasMountRef} data-canvas-presented={isCanvasPresented} data-grayscale-view={grayscaleView || undefined}
+                style={{ filter: grayscaleFilterStyle(grayscaleView) }}
                 className="atelier-canvas-surface pointer-events-none absolute inset-0 z-0 select-none" />
               {activeQuickShape && quickShapeInfo && (
                 <ViewportConsumer subscribe={subscribeViewport} getSnapshot={getViewportSnapshot}>
@@ -9974,6 +9977,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                   onRotate={(rad) => viewportRef.current?.rotateBy(rad)}
                   onResetRotation={() => viewportRef.current?.resetRotation()}
                   onToggleMirror={() => viewportRef.current?.toggleMirrorX()}
+                  grayscaleView={grayscaleView}
+                  onToggleGrayscaleView={toggleGrayscaleView}
                   wrapAroundEnabled={wrapAroundEnabled}
                   onToggleWrapAround={onToggleWrapAround}
                   gridSlotsEnabled={roomGrid.enabled}

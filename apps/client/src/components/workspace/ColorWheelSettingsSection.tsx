@@ -7,6 +7,7 @@ import {
   saveColorWheelLayout,
   useColorWheelLayout,
 } from '../../engine/color/colorWheelLayout';
+import { grayscaleFilterStyle } from '../../engine/color/grayscaleView';
 
 const PREVIEW_SIZE = 56;
 
@@ -14,7 +15,7 @@ const PREVIEW_SIZE = 56;
 export const ColorWheelSettingsSection: React.FC = () => {
   const { t } = useI18n();
   const s = t.settings;
-  const { hueOffset } = useColorWheelLayout();
+  const { hueOffset, grayscale } = useColorWheelLayout();
   const presetLabels = {
     right: s.colorWheelPresetRight,
     top: s.colorWheelPresetTop,
@@ -40,6 +41,7 @@ export const ColorWheelSettingsSection: React.FC = () => {
               width: PREVIEW_SIZE,
               height: PREVIEW_SIZE,
               background: `conic-gradient(from ${hueOffset + 90}deg, #f00, #ff0, #0f0, #0ff, #00f, #f0f, #f00)`,
+              filter: grayscaleFilterStyle(grayscale),
               WebkitMask: 'radial-gradient(circle, transparent 54%, #000 55%)',
               mask: 'radial-gradient(circle, transparent 54%, #000 55%)',
             }}
@@ -79,12 +81,25 @@ export const ColorWheelSettingsSection: React.FC = () => {
         <button
           type="button"
           data-setting="color-wheel-reset"
-          onClick={() => saveColorWheelLayout(DEFAULT_COLOR_WHEEL_LAYOUT)}
+          onClick={() => saveColorWheelLayout({ hueOffset: DEFAULT_COLOR_WHEEL_LAYOUT.hueOffset })}
           className="flex items-center gap-1 self-start rounded-md border border-neutral-700 px-2 py-1 hover:bg-neutral-800"
         >
           <RotateCcw className="h-3 w-3" aria-hidden />
           {s.colorWheelReset}
         </button>
+        <label className="flex items-start gap-2 border-t border-neutral-800 pt-2.5">
+          <input
+            type="checkbox"
+            data-setting="color-wheel-grayscale"
+            checked={grayscale}
+            onChange={(event) => saveColorWheelLayout({ grayscale: event.target.checked })}
+            className="mt-0.5 shrink-0 accent-indigo-400"
+          />
+          <span className="flex min-w-0 flex-col gap-0.5">
+            <span className="break-words">{s.colorWheelGrayscale}</span>
+            <span className="break-words text-[11px] text-neutral-400">{s.colorWheelGrayscaleDesc}</span>
+          </span>
+        </label>
       </div>
     </section>
   );

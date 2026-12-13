@@ -17,6 +17,8 @@ export type CommandPaletteCoreCommandId =
   | 'zoomIn'
   | 'zoomOut'
   | 'toggleSeamlessTile'
+  | 'toggleGrayscaleView'
+  | 'toggleGrayscaleColorWheel'
   | 'timeLapse'
   | 'managePlugins'
   | 'openSettings'
@@ -774,6 +776,8 @@ export interface Translations {
     straighten: string;
     flipView: string;
     flipViewButton: string;
+    grayscaleView: string;
+    grayscaleViewButton: string;
     wrapAround: string;
     wrapAroundHint: string;
     rulers: string;
@@ -2975,6 +2979,8 @@ export interface Translations {
     colorWheelPresetTopLeft: string;
     colorWheelPresetLeft: string;
     colorWheelReset: string;
+    colorWheelGrayscale: string;
+    colorWheelGrayscaleDesc: string;
     colorWheelPreviewAria: string;
     autosaveTitle: string;
     autosaveEnabled: string;

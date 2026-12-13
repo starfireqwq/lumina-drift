@@ -9,9 +9,11 @@ import { useSyncExternalStore } from 'react';
 export interface ColorWheelLayout {
   /** Degrees 0–359, clockwise on screen from the right */
   hueOffset: number;
+  /** Fun mode: the wheels are drawn in greys (display only; picked colours keep their hue) */
+  grayscale: boolean;
 }
 
-export const DEFAULT_COLOR_WHEEL_LAYOUT: ColorWheelLayout = { hueOffset: 0 };
+export const DEFAULT_COLOR_WHEEL_LAYOUT: ColorWheelLayout = { hueOffset: 0, grayscale: false };
 
 /** Where red sits for each quick preset (screen angle, clockwise from the right) */
 export const COLOR_WHEEL_OFFSET_PRESETS = [
@@ -26,7 +28,7 @@ const wrap = (deg: number) => ((deg % 360) + 360) % 360;
 export function normalizeColorWheelLayout(raw?: Partial<ColorWheelLayout> | null): ColorWheelLayout {
   if (!raw || typeof raw !== 'object') return { ...DEFAULT_COLOR_WHEEL_LAYOUT };
   const offset = typeof raw.hueOffset === 'number' && Number.isFinite(raw.hueOffset) ? wrap(Math.round(raw.hueOffset)) : 0;
-  return { hueOffset: offset };
+  return { hueOffset: offset, grayscale: raw.grayscale === true };
 }
 
 /** Hue (degrees) → screen angle (degrees, clockwise from the right) */

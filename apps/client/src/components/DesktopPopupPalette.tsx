@@ -8,6 +8,7 @@ import { brushDisplayName } from '../services/brushDisplayNames';
 import { recordUsedColor, useColorHistoryState } from '../services/colorHistoryStore';
 import { hexToRgb, hsvToRgb, rgbToHex, rgbToHsv } from '../utils/colorWheelMath';
 import { hueToScreenAngle, screenAngleToHue, useColorWheelLayout } from '../engine/color/colorWheelLayout';
+import { grayscaleFilterStyle } from '../engine/color/grayscaleView';
 import { computePopupPalettePosition, computeRadialSlotPositions, hitTestPopupRing } from '../utils/popupPaletteMath';
 import { findSubTool, findSubToolForTool, getLocalizedSubTool, type SubToolId } from './workspace/toolCatalog';
 
@@ -116,7 +117,7 @@ function PopupColorWheel({ color, label, dpr, onSelect }: {
   const hex = rgbToHex(...rgb);
   const [hue, saturation, value] = lastPick?.hex === hex ? lastPick.hsv : rgbToHsv(...rgb);
   const bufferSize = Math.round(WHEEL_SIZE * dpr);
-  const { hueOffset } = useColorWheelLayout();
+  const { hueOffset, grayscale } = useColorWheelLayout();
 
   useLayoutEffect(() => {
     const ctx = canvasRef.current?.getContext('2d');
@@ -152,7 +153,8 @@ function PopupColorWheel({ color, label, dpr, onSelect }: {
       aria-label={label}
       width={bufferSize}
       height={bufferSize}
-      style={{ width: WHEEL_SIZE, height: WHEEL_SIZE }}
+      data-grayscale-wheel={grayscale || undefined}
+      style={{ width: WHEEL_SIZE, height: WHEEL_SIZE, filter: grayscaleFilterStyle(grayscale) }}
       className="block cursor-crosshair touch-none"
       onPointerDown={(event) => {
         if (event.button !== 0 || dragRef.current) return;

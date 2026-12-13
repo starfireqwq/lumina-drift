@@ -1,4 +1,6 @@
 import React, { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { toggleGrayscaleView, useGrayscaleView } from './engine/color/grayscaleView';
+import { getColorWheelLayout, saveColorWheelLayout, useColorWheelLayout } from './engine/color/colorWheelLayout';
 import { BlendMode, CanvasMemberModel, CanvasModel, CanvasUnit, CreateCanvasDto, LayerMeta, LayerModel, LayerType, RoomCollabActorRole, clampDpi, getCanvasRoleCapabilities, tidyLayerModels, type AdjustmentKind } from '@atelier/shared';
 import { ApiService } from './services/api';
 import { OfflineSessionStore } from './services/offlineStore';
@@ -301,6 +303,8 @@ const AppContent: React.FC = () => {
   canvasesRef.current = canvases;
   const openedProjectPathByCanvasIdRef = useRef<Map<string, string>>(new Map());
   const [wrapAroundEnabled, setWrapAroundEnabled] = useState(false);
+  const grayscaleView = useGrayscaleView();
+  const colorWheelGray = useColorWheelLayout().grayscale;
   const toggleWrapAround = useCallback(() => setWrapAroundEnabled((enabled) => !enabled), []);
   const canvasIdRef = useRef(activeCanvasId);
   const layerRequestRef = useRef(0);
@@ -2551,6 +2555,10 @@ const AppContent: React.FC = () => {
     add('zoomIn', 'view', callCanvas('zoomIn'), canvasReady);
     add('zoomOut', 'view', callCanvas('zoomOut'), canvasReady);
     add('toggleSeamlessTile', 'view', toggleWrapAround, { ...canvasReady, active: wrapAroundEnabled });
+    add('toggleGrayscaleView', 'view', () => { toggleGrayscaleView(); }, { ...canvasReady, active: grayscaleView });
+    add('toggleGrayscaleColorWheel', 'view', () => { saveColorWheelLayout({ grayscale: !getColorWheelLayout().grayscale }); }, {
+      active: colorWheelGray,
+    });
     add('timeLapse', 'view', () => setIsReplayModalOpen(true), requiresCanvas);
     add('managePlugins', 'workspace', () => setIsPluginManagerOpen(true));
     add('openSettings', 'workspace', () => { setSettingsTab(undefined); setIsSettingsModalOpen(true); });
@@ -2626,7 +2634,7 @@ const AppContent: React.FC = () => {
       onRunPluginCommand: canvasPaletteState ? (pluginId, commandId) => void handleRunPluginRef.current(pluginId, commandId) : undefined,
     });
   }, [commandPaletteOpen, canvasPaletteState, paletteContext, t, language, activeLayer?.layerType, wrapAroundEnabled,
-    toggleWrapAround, dockLayout, customWorkspaces, autoActions, filterRegistryVersion, plugins, openBatchAutoAction]);
+    grayscaleView, colorWheelGray, toggleWrapAround, dockLayout, customWorkspaces, autoActions, filterRegistryVersion, plugins, openBatchAutoAction]);
 
   // If gateway is active, render ConnectionGateway first.
   if (showGateway) {
