@@ -111,7 +111,7 @@ export const ValuePickerPanel: React.FC<ValuePickerPanelProps> = ({ color, onPic
     if (!canvas) return;
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     const side = Math.round(PLANE_SIZE * uiScale * dpr);
-    if (canvas.width !== side) { canvas.width = side; canvas.height = side; }
+    if (canvas.width !== side || canvas.height !== side) { canvas.width = side; canvas.height = side; }
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
     const image = ctx.createImageData(side, side);
