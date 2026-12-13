@@ -1911,6 +1911,12 @@ export interface Translations {
     duplicateTrackBlank: string;
     duplicateTrackBlankTitle: string;
     blankTrackName: string;
+    lipSync: string;
+    lipSyncTitle: string;
+    lipSyncPutTitle: string;
+    lipSyncMapAria: string;
+    lipSyncApplyCues: string;
+    lipSyncApplyCuesTitle: string;
     timeAria: string;
     trackShared: string;
     sharedFolderTooltip: string;

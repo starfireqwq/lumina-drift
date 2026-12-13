@@ -11,6 +11,7 @@ import type { Translations } from '../../locales';
 import { canvasBusyLock } from '../../services/canvasBusyLock';
 import type { CanvasWorkspace } from '../CanvasWorkspace';
 import { tilesAsync, type diffTilesAsync } from './tools/asyncTiles';
+import { planMouthPlacement } from '../../utils/lipSync';
 
 interface TimelineClipOpsDeps extends Pick<ComponentProps<typeof CanvasWorkspace>,
   'canvas' | 'onCreateLayer' | 'onReorderLayer' | 'onSelectLayer' | 'onUpdateLayerProps'
@@ -110,6 +111,38 @@ export function useTimelineClipOps(deps: TimelineClipOpsDeps) {
     const entries = celEntriesOf(layersRef.current, folderId);
     if (!entries.length) return;
     commitAnimationPlacement(folderId, entries.map((e) => ({ id: e.id, hold: !pick || pick.has(e.id) ? n : e.hold })));
+  };
+  /**
+   * Lip-sync: from each frame on, the track shows that mouth drawing (a cel of the same track), as a
+   * reuse put on the frame, or by retargeting a reuse that starts there. Drawn cels are never changed.
+   */
+  const placeMouthShapes = async (folderId: string, items: Array<{ frame: number; celId: string }>) => {
+    const folder = layersRef.current.find((l) => l.id === folderId) ?? null;
+    if (!onCreateLayer || !folder || !canAddCel(folder) || canvasBusyLock.isLocked() || !items.length) return;
+    const plan = planMouthPlacement(celEntriesOf(layersRef.current, folderId), items);
+    for (const r of plan.retarget) {
+      const layer = entryLayer(r.entryId);
+      if (layer && deps.canManageLayer(layer)) void onUpdateLayerProps?.(layer.id, { meta: { ...layer.meta, cel: { ...layer.meta?.cel, ref: r.ref } } });
+    }
+    if (!plan.add.length) return;
+    const groupId = `lipsync_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const added: Array<{ id: string; frame: number }> = [];
+    let after = celEntriesOf(layersRef.current, folderId).at(-1)?.id ?? folderId;
+    for (const a of plan.add) {
+      const target = entryLayer(a.celId);
+      const created = await onCreateLayer(`↻ ${target?.name ?? ''}`, 'normal', 'group', after, folderId, {
+        meta: buildNewCelMeta(folder, target, { ref: a.celId }), select: false,
+      });
+      if (!created) break;
+      recordLayerCreation(created, [], { groupId, desc: t.animation.lipSync });
+      added.push({ id: created.id, frame: a.frame });
+      after = created.id;
+    }
+    if (!added.length) return;
+    await waitForLayerModels(added.map((a) => a.id));
+    const addedIds = new Set(added.map((a) => a.id));
+    const others = celEntriesOf(layersRef.current, folderId).filter((e) => !addedIds.has(e.id));
+    commitAnimationPlacement(folderId, placeEntries(others, new Map(added.map((a) => [a.id, a.frame])), added.map((a) => ({ id: a.id, hold: 1 }))));
   };
   /** Drag and drop on the timeline: the cels move `delta` frames (into another track too); every other cel keeps its frames */
   const placeAnimationEntries = (entryIds: string[], folderId: string, delta: number) => {
@@ -562,6 +595,6 @@ export function useTimelineClipOps(deps: TimelineClipOpsDeps) {
     commitAnimationPlacement, placeAnimationEntries, copyAnimationEntries, pasteAnimationEntries,
     moveAnimationTrackClip, batchMoveAnimationTrackClips, trimAnimationTrackClip,
     captureCanvasForStoryboard, applyStoryboardToTimeline, splitAnimationTrackClip, mergeAnimationTrackClips,
-    updateAnimationCelMeta, setAnimationLabels, repeatAnimationEntries, setAnimationEntriesHold,
+    updateAnimationCelMeta, setAnimationLabels, repeatAnimationEntries, setAnimationEntriesHold, placeMouthShapes,
   };
 }

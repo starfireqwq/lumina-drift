@@ -32,7 +32,7 @@ import {
   type TransformKeyframe,
 } from '@atelier/shared';
 import {
-  Camera, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Clapperboard, ClipboardPaste, Copy, Download, Eye, EyeOff, Film, Folder, FolderPlus, Headphones, Lamp, Link2, ListOrdered, Loader2, MessageSquare, Minus, Music, Pause, Play, Plus,
+  Camera, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Clapperboard, ClipboardPaste, Copy, Download, Eye, EyeOff, Film, Folder, FolderPlus, Headphones, Lamp, Smile, Link2, ListOrdered, Loader2, MessageSquare, Minus, Music, Pause, Play, Plus,
   Repeat, Repeat2, Scissors, SkipBack, SkipForward, SlidersHorizontal, TableProperties, Tag, Trash2, Users, Volume2, VolumeX, X,
 } from 'lucide-react';
 import { AtelierModal, modalButton } from './AtelierModal';
@@ -48,6 +48,7 @@ import { getPaletteContrastColor } from '../utils/layerColorDisplay';
 import { useI18n } from '../context/I18nContext';
 import { isReducedMotion } from '../theme/motion';
 import { useIsCanvasBusyLocked } from '../hooks/useCanvasBusyLock';
+import { LIP_SHAPES, lipSyncCues, resolveLipSyncMap, type LipShape, type LipSyncMap } from '../utils/lipSync';
 import { BASE_CELL, CELL_KEY, TIMELINE_CELL_MAX, TIMELINE_CELL_MIN, clampCell, readCellWidth, timelineRulerStep } from '../utils/timelineZoom';
 
 /** What to put in a GIF / video / sequence: one folder (solo), every animation folder (team), or the whole picture */
@@ -159,6 +160,8 @@ interface AnimationTimelineBarProps {
   onCreateFolder: () => void;
   /** A new track with the same timing and nothing drawn (one empty cel per cel) */
   onDuplicateTrackBlank?: (folderId: string) => void;
+  /** Lip-sync: from each frame on, the track shows that cel (a mouth drawing of the same track) */
+  onPlaceMouthShapes?: (folderId: string, items: Array<{ frame: number; celId: string }>) => void;
   onAddFrame: () => void;
   onDuplicateFrame: () => void;
   onReuseCel: (celId: string) => void;
@@ -223,6 +226,7 @@ interface AnimationTimelineBarProps {
 
 const TRACK_LABEL_WIDTH = 96;
 const RULER_HEIGHT = 20;
+const LIP_SYNC_KEY = 'atelier_lip_sync_map_v1';
 const ROW = 58;
 const PANEL_LEAVE_MS = 110;
 const TIMELINE_LEAVE_MS = 200;
@@ -260,7 +264,7 @@ const AnimThumbImg: React.FC<{
 export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.memo(({
   engine, isOpen, onClose, tracks, activeFolderId, thumbnails = EMPTY_THUMBS, subscribeThumbnails, getThumbnailsSnapshot, ownerNames, can,
   onCreateFolder, onAddFrame, onDuplicateFrame, onReuseCel, onAddBlank, onKeyframePanelChange, onDeleteFrame, onMoveFrame, onSetHold, onUpdateCelMeta, onUpdateLabels, onRepeatEntries, onRenameInOrder, onJumpKeyframe, onToggleShared, onFpsChange,
-  onSelectCell, onDuplicateTrackBlank, planExport, planCelExport, onPlaceEntries, onMoveTrackClip, onBatchMoveTrackClips, onTrimTrackClip, onSplitTrackClip, onMergeTrackClips, celPaletteColors, onCopyEntries, onPasteEntries, onSetEntryHold, onSetEntriesHold, ripple, onToggleRipple,
+  onSelectCell, onDuplicateTrackBlank, onPlaceMouthShapes, planExport, planCelExport, onPlaceEntries, onMoveTrackClip, onBatchMoveTrackClips, onTrimTrackClip, onSplitTrackClip, onMergeTrackClips, celPaletteColors, onCopyEntries, onPasteEntries, onSetEntryHold, onSetEntriesHold, ripple, onToggleRipple,
   timelineLength, lengthIsSet, onSetLength, lightTable, onUpdateLightTable,
   pegEdit = false, onPegEditChange, pegSide = 'prev', onPegSideChange,
   activeLayer, canvasWidth = 1920, canvasHeight = 1080, onUpdateLayerKeyframes,
@@ -298,7 +302,23 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
   const [range, setRange] = useState(engine.getRange());
   const [onionSkin, setOnionSkin] = useState<OnionSkinConfig>(engine.getOnionSkinConfig());
   const [isCollapsed, setIsCollapsed] = useState(false);
-  type Panel = null | 'onion' | 'range' | 'reuse' | 'keyframes' | 'light';
+  type Panel = null | 'onion' | 'range' | 'reuse' | 'keyframes' | 'light' | 'lipsync';
+  // Which cel is which mouth, per track (this viewer's own; cels named A / I / U / E / O / N are found by name)
+  const [lipSaved, setLipSaved] = useState<Record<string, LipSyncMap>>(() => {
+    try {
+      const v = JSON.parse(localStorage.getItem(LIP_SYNC_KEY) || '{}');
+      return v && typeof v === 'object' ? v : {};
+    } catch {
+      return {};
+    }
+  });
+  const saveLipMap = (folderId: string, map: LipSyncMap) => {
+    setLipSaved((prev) => {
+      const next = { ...prev, [folderId]: map };
+      try { localStorage.setItem(LIP_SYNC_KEY, JSON.stringify(next)); } catch { /* private mode */ }
+      return next;
+    });
+  };
   const [panel, setPanelNow] = useState<Panel>(null);
   // Settings rows glide out before the next one glides in (the row is swapped, not stacked)
   const [panelLeaving, setPanelLeaving] = useState(false);
@@ -1396,6 +1416,43 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
                 <button type="button" onClick={() => setPanel(null)} className={`${iconBtn} ml-auto`}>{t.common.cancel}</button>
               </>
             )}
+            {panel === 'lipsync' && activeFolderId && onPlaceMouthShapes && (() => {
+              const map = resolveLipSyncMap(realCels, lipSaved[activeFolderId]);
+              const shapeName = (shape: LipShape) => (shape === 'closed' ? t.animation.audioCueMouthClosed : shape);
+              const cues = lipSyncCues(audioLayers.filter((l) => l.isVisible).map((l) => normalizeAudioTrackMeta(l.meta?.audio).cueMarkers));
+              const cueItems = cues.flatMap((c) => (map[c.shape] ? [{ frame: c.frame, celId: map[c.shape]! }] : []));
+              return (
+                <>
+                  <span className="shrink-0 text-neutral-400" title={t.animation.lipSyncTitle}>{t.animation.lipSync}:</span>
+                  {LIP_SHAPES.map((shape) => {
+                    const celId = map[shape];
+                    const put = t.animation.lipSyncPutTitle.replace('{shape}', shapeName(shape));
+                    return (
+                      <span key={shape} className="flex shrink-0 items-center gap-0.5 rounded-lg border border-neutral-700/70 pl-0.5">
+                        <button type="button" data-testid={`lipsync-put-${shape}`} disabled={!celId} title={put} aria-label={put}
+                          onClick={() => celId && onPlaceMouthShapes(activeFolderId, [{ frame: time, celId }])}
+                          className="flex h-6 items-center gap-1 rounded px-1 text-[11px] font-bold text-neutral-200 hover:bg-neutral-800 disabled:opacity-40">
+                          {celId && <AnimThumbImg layerId={celId} thumbnails={thumbnails} subscribeThumbnails={subscribeThumbnails} getThumbnailsSnapshot={getThumbnailsSnapshot} className="h-5 w-5 rounded bg-white object-contain" />}
+                          {shapeName(shape)}
+                        </button>
+                        <select value={celId ?? ''} data-testid={`lipsync-map-${shape}`} aria-label={t.animation.lipSyncMapAria.replace('{shape}', shapeName(shape))}
+                          title={t.animation.lipSyncMapAria.replace('{shape}', shapeName(shape))}
+                          onChange={(e) => saveLipMap(activeFolderId, { ...map, [shape]: e.target.value || undefined })}
+                          className="atelier-field h-6 w-6 px-0 text-[10px]">
+                          <option value="">—</option>
+                          {realCels.map((c) => <option key={c.id} value={c.id}>{c.label}</option>)}
+                        </select>
+                      </span>
+                    );
+                  })}
+                  <button type="button" data-testid="lipsync-apply-cues" disabled={cueItems.length === 0} title={t.animation.lipSyncApplyCuesTitle}
+                    onClick={() => onPlaceMouthShapes(activeFolderId, cueItems)} className={chip(false)}>
+                    {t.animation.lipSyncApplyCues.replace('{count}', String(cueItems.length))}
+                  </button>
+                  <button type="button" onClick={() => setPanel(null)} className={`${iconBtn} ml-auto`}>{t.common.close}</button>
+                </>
+              );
+            })()}
             {panel === 'keyframes' && activeLayer && onUpdateLayerKeyframes && (() => {
               const kfs = activeLayer.meta?.keyframes ?? [];
               const defPx = Math.round(canvasWidth / 2);
@@ -1571,6 +1628,10 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
                 <button type="button" onClick={onAddFrame} disabled={!can.addCel} title={t.animation.addCel} className={iconBtn}><Plus className="h-3.5 w-3.5" />{t.animation.addCel}</button>
                 <button type="button" onClick={onDuplicateFrame} disabled={!can.addCel || !current || current.ref !== undefined || current.isGroup} title={t.animation.duplicateCel} className={iconBtn}><Copy className="h-3.5 w-3.5" />{t.animation.duplicateCel}</button>
                 <button type="button" onClick={() => setPanel('reuse')} disabled={!can.addCel || realCels.length === 0} title={t.animation.cel} className={iconBtn}><Repeat className="h-3.5 w-3.5" /></button>
+                {onPlaceMouthShapes && (
+                  <button type="button" data-testid="timeline-lipsync-btn" onClick={() => setPanel('lipsync')} disabled={!can.addCel || realCels.length === 0}
+                    title={t.animation.lipSyncTitle} className={iconBtn}><Smile className="h-3.5 w-3.5" />{t.animation.lipSync}</button>
+                )}
                 <button type="button" onClick={onAddBlank} disabled={!can.addCel} title={t.animation.blankFrame} className={iconBtn}>
                   <span aria-hidden className="text-sm leading-none text-neutral-400">×</span>{t.animation.blankFrame}
                 </button>
