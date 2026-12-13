@@ -96,15 +96,21 @@ function normalizePerspective(input: unknown): PerspectiveConfig | null {
   const config = asRecord(input);
   if (!config) return null;
   const { mode, horizonY, snapThreshold, vpLocked, lockedAxis } = config;
-  if ((mode !== '1-point' && mode !== '2-point' && mode !== '3-point' && mode !== 'isometric') ||
+  if ((mode !== '1-point' && mode !== '2-point' && mode !== '3-point' && mode !== 'isometric' && mode !== 'fisheye') ||
       !isFiniteNumber(horizonY) || !isOptionalNumber(snapThreshold)) return null;
   const vp1 = normalizePoint(config.vp1);
   const vp2 = normalizePoint(config.vp2);
   const vp3 = normalizePoint(config.vp3);
   const grid = normalizeGrid(config.grid);
   if (!vp1 || !vp2 || !vp3 || (config.grid !== undefined && !grid)) return null;
+  const fisheyeRecord = asRecord(config.fisheye);
+  const fisheyeCenter = fisheyeRecord ? normalizePoint(fisheyeRecord.center) : null;
+  const fisheye = fisheyeRecord && fisheyeCenter && isFiniteNumber(fisheyeRecord.radius)
+    ? { center: fisheyeCenter, radius: clamp(fisheyeRecord.radius, 40, 200000) }
+    : null;
   const validLockedAxis =
-    lockedAxis === 'auto' || lockedAxis === 'VP1' || lockedAxis === 'VP2' || lockedAxis === 'VP3' || lockedAxis === 'Vertical'
+    lockedAxis === 'auto' || lockedAxis === 'VP1' || lockedAxis === 'VP2' || lockedAxis === 'VP3' || lockedAxis === 'Vertical' ||
+    lockedAxis === 'Horizontal' || lockedAxis === 'Center'
       ? lockedAxis
       : undefined;
   return {
@@ -113,6 +119,7 @@ function normalizePerspective(input: unknown): PerspectiveConfig | null {
     ...(typeof vpLocked === 'boolean' ? { vpLocked } : {}),
     ...(validLockedAxis ? { lockedAxis: validLockedAxis } : {}),
     ...(grid ? { grid } : {}),
+    ...(fisheye ? { fisheye } : {}),
   };
 }
 

@@ -7,6 +7,7 @@ import {
   createDefaultCurveRuler,
   CurveAnchorPoint,
   CurveRulerConfig,
+  FisheyeConfig,
   evaluateCurveSegment,
   GuidesConfig,
   LayerModel as Layer,
@@ -131,6 +132,7 @@ function resizeRulerSettings(settings: RulerSettings, width: number, height: num
       vp2: { x: Math.round(width * 0.9), y: cy },
       vp3: { x: cx, y: Math.round(height * 1.5) },
       grid: { ...perspective.grid, gridOrigin: { x: cx, y: Math.round(height * 0.78) } },
+      fisheye: { center: { x: cx, y: cy }, radius: Math.round(Math.min(width, height) * 0.48) },
     },
     concentric: { ...settings.concentric, centerX: cx, centerY: cy },
     radialLine: { ...settings.radialLine, centerX: cx, centerY: cy },
@@ -266,6 +268,15 @@ export class RulerManager {
       grid: mergePerspectiveGrid(previous.grid, partial.grid),
     };
     this.updateRulerSettings({ perspective });
+  }
+
+  /** Move / resize the fisheye circle of vision (ignored while vanishing points are locked). */
+  public updateFisheye(fisheye: FisheyeConfig) {
+    const previous = this.state.perspective;
+    if (previous.vpLocked) return;
+    const radius = Math.max(40, Math.round(fisheye.radius));
+    if (!Number.isFinite(radius) || !Number.isFinite(fisheye.center.x) || !Number.isFinite(fisheye.center.y)) return;
+    this.updateRulerSettings({ perspective: { ...previous, fisheye: { center: { ...fisheye.center }, radius } } });
   }
 
   public updatePerspectiveGrid(partial: PerspectiveGridUpdate) {
