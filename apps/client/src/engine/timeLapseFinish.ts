@@ -73,6 +73,131 @@ export function endHoldMs(endHoldSec: number): number {
   return Math.max(200, Math.round((Number.isFinite(endHoldSec) ? endHoldSec : 0) * 1000));
 }
 
+/** Operations replayed per second at a given speed multiplier (1x = 30 ops/s, 64x = 1920 ops/s). */
+export function computeReplayOpsPerSec(speed: number): number {
+  const s = Number.isFinite(speed) && speed > 0 ? speed : 1;
+  return 30 * s;
+}
+
+/**
+ * Estimates total replay / exported video duration in seconds from op count, speed multiplier,
+ * optional paced target length, and end-hold tail.
+ */
+export function estimateTimeLapseDurationSec(
+  totalOps: number,
+  speed: number,
+  targetSec: number,
+  endHoldSec: number,
+): number {
+  if (!(totalOps > 0)) return 0;
+  const hold = Number.isFinite(endHoldSec) && endHoldSec > 0 ? endHoldSec : 0;
+  if (Number.isFinite(targetSec) && targetSec > 0) {
+    return targetSec + hold;
+  }
+  const replaySec = totalOps / computeReplayOpsPerSec(speed);
+  return replaySec + hold;
+}
+
+/** Formats seconds into a compact human-readable duration (e.g. "22s", "1m 24s", "1h 02m"). */
+export function formatTimeLapseDuration(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds <= 0) return '0s';
+  if (seconds < 10) return `${seconds.toFixed(1)}s`;
+  const total = Math.round(seconds);
+  if (total < 60) return `${total}s`;
+  const mins = Math.floor(total / 60);
+  const secs = total % 60;
+  if (mins < 60) return secs > 0 ? `${mins}m ${String(secs).padStart(2, '0')}s` : `${mins}m`;
+  const hrs = Math.floor(mins / 60);
+  const remMins = mins % 60;
+  return `${hrs}h ${String(remMins).padStart(2, '0')}m`;
+}
+
+/** Computes a bounded working canvas size to keep multi-layer replay memory & frame times low. */
+export function computeReplayWorkSize(
+  canvasWidth: number,
+  canvasHeight: number,
+  maxLongEdge: number,
+): { width: number; height: number; scale: number } {
+  const w = Math.max(1, Math.round(canvasWidth));
+  const h = Math.max(1, Math.round(canvasHeight));
+  const limit = Math.max(64, Math.round(maxLongEdge));
+  const longest = Math.max(w, h);
+  if (longest <= limit) return { width: w, height: h, scale: 1 };
+  const scale = limit / longest;
+  return {
+    width: Math.max(1, Math.round(w * scale)),
+    height: Math.max(1, Math.round(h * scale)),
+    scale,
+  };
+}
+
+/**
+ * Caps the replay working long edge so that `layerCount` backing canvases stay within `budgetMB`
+ * even on 200+ layer 6K-8K projects (never below `minLongEdge`).
+ */
+export function computeReplayMemoryBudgetedEdge(
+  canvasWidth: number,
+  canvasHeight: number,
+  layerCount: number,
+  requestedMaxEdge: number,
+  budgetMB: number = 480,
+  minLongEdge: number = 720,
+): number {
+  const w = Math.max(1, Math.round(canvasWidth));
+  const h = Math.max(1, Math.round(canvasHeight));
+  const count = Math.max(1, Math.round(layerCount));
+  const aspectRatio = Math.min(w, h) / Math.max(w, h);
+  const budgetBytes = Math.max(64, budgetMB) * 1024 * 1024;
+  // bytes = count * (edge * edge * aspectRatio) * 4
+  const budgetedEdge = Math.floor(Math.sqrt(budgetBytes / (count * aspectRatio * 4)));
+  const clamped = Math.max(minLongEdge, Math.min(requestedMaxEdge, budgetedEdge));
+  return Math.max(64, Math.min(Math.max(w, h), clamped));
+}
+
+/**
+ * Scales pixel-based layer effect radii/offsets when compositing at a reduced working scale
+ * so borders, drop shadows, and outer glows match the full-resolution artwork proportionally.
+ */
+export function scaleLayerEffectsForWorkScale<T extends {
+  enabled?: boolean;
+  border?: { enabled?: boolean; width?: number; watercolorBlur?: number } | null;
+  dropShadow?: { enabled?: boolean; offsetX?: number; offsetY?: number; blur?: number; spread?: number } | null;
+  outerGlow?: { enabled?: boolean; radius?: number; spread?: number } | null;
+}>(effects: T | null | undefined, scale: number): T | null | undefined {
+  if (!effects || !effects.enabled || !Number.isFinite(scale) || scale <= 0 || scale >= 0.999) {
+    return effects;
+  }
+  return {
+    ...effects,
+    border: effects.border
+      ? {
+          ...effects.border,
+          width: typeof effects.border.width === 'number' ? Math.max(1, effects.border.width * scale) : effects.border.width,
+          watercolorBlur:
+            typeof effects.border.watercolorBlur === 'number'
+              ? Math.max(0, effects.border.watercolorBlur * scale)
+              : effects.border.watercolorBlur,
+        }
+      : effects.border,
+    dropShadow: effects.dropShadow
+      ? {
+          ...effects.dropShadow,
+          offsetX: typeof effects.dropShadow.offsetX === 'number' ? effects.dropShadow.offsetX * scale : effects.dropShadow.offsetX,
+          offsetY: typeof effects.dropShadow.offsetY === 'number' ? effects.dropShadow.offsetY * scale : effects.dropShadow.offsetY,
+          blur: typeof effects.dropShadow.blur === 'number' ? Math.max(0, effects.dropShadow.blur * scale) : effects.dropShadow.blur,
+          spread: typeof effects.dropShadow.spread === 'number' ? effects.dropShadow.spread * scale : effects.dropShadow.spread,
+        }
+      : effects.dropShadow,
+    outerGlow: effects.outerGlow
+      ? {
+          ...effects.outerGlow,
+          radius: typeof effects.outerGlow.radius === 'number' ? Math.max(0, effects.outerGlow.radius * scale) : effects.outerGlow.radius,
+          spread: typeof effects.outerGlow.spread === 'number' ? effects.outerGlow.spread * scale : effects.outerGlow.spread,
+        }
+      : effects.outerGlow,
+  };
+}
+
 /** Font size and padding of the watermark for an output frame */
 export function watermarkLayout(width: number, height: number): { size: number; pad: number } {
   const short = Math.max(1, Math.min(width, height));

@@ -509,19 +509,31 @@ export const ExportModal: React.FC<ExportModalProps> = ({
     const exportBusy = canvasBusyLock.acquire({
       reason: 'export-critical',
       messageKey: 'exportCritical',
-      progress: null,
+      progress: 2,
       detail: canvas.title,
-      timeoutMs: 60_000,
+      timeoutMs: 120_000,
     });
     try {
       setIsExporting(true);
       setExportSuccess(false);
       setError(null);
+      // Let React paint the exporting state & progress bar immediately before heavy work starts
+      await new Promise<void>((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0)));
 
       const readCanvasItems = async () => {
         const items = await getLayerCanvases();
         if (!items?.length) throw new Error(t.export.noValidData);
         return items;
+      };
+
+      const readFastFlat = async (includeBg: boolean): Promise<HTMLCanvasElement | null> => {
+        if (!activeFastAccess?.renderFlatCompositeCanvas) return null;
+        await activeFastAccess.flushEdits();
+        const flatCanvas = await activeFastAccess.renderFlatCompositeCanvas(includeBg, (fraction) => {
+          exportBusy.update({ progress: Math.round(5 + fraction * 80) });
+        });
+        if (flatCanvas) exportBusy.update({ progress: 90 });
+        return flatCanvas;
       };
 
       const icc = ICC_EMBED_FORMATS.has(selectedFormat) ? resolveIccEmbedChoice(iccValue, rgbProfiles) : null;
@@ -693,75 +705,118 @@ export const ExportModal: React.FC<ExportModalProps> = ({
           break;
         }
 
-        case 'merged_png':
-          blob = await ExportEngine.exportPng(
-            await readCanvasItems(),
-            canvas.width,
-            canvas.height,
-            imageOpts.transparent ? null : canvas.bgColor,
-            `${safeTitle}.png`,
-            { icc, finish, transform }
-          );
+        case 'merged_png': {
+          const flatCanvas = await readFastFlat(!imageOpts.transparent);
+          try {
+            blob = await ExportEngine.exportPng(
+              flatCanvas ? [] : await readCanvasItems(),
+              canvas.width,
+              canvas.height,
+              imageOpts.transparent ? null : canvas.bgColor,
+              `${safeTitle}.png`,
+              { icc, finish, transform, flatCanvas }
+            );
+          } finally {
+            if (flatCanvas) { flatCanvas.width = 0; flatCanvas.height = 0; }
+          }
+          exportBusy.update({ progress: 100 });
           filename = `${safeTitle}.png`;
           break;
+        }
 
-        case 'jpeg':
-          blob = await ExportEngine.exportJpeg(
-            await readCanvasItems(),
-            canvas.width,
-            canvas.height,
-            canvas.bgColor || '#FFFFFF',
-            quality,
-            { icc, finish, transform }
-          );
+        case 'jpeg': {
+          const flatCanvas = await readFastFlat(true);
+          try {
+            blob = await ExportEngine.exportJpeg(
+              flatCanvas ? [] : await readCanvasItems(),
+              canvas.width,
+              canvas.height,
+              canvas.bgColor || '#FFFFFF',
+              quality,
+              { icc, finish, transform, flatCanvas }
+            );
+          } finally {
+            if (flatCanvas) { flatCanvas.width = 0; flatCanvas.height = 0; }
+          }
+          exportBusy.update({ progress: 100 });
           filename = `${safeTitle}.jpg`;
           break;
+        }
 
-        case 'webp':
-          blob = await ExportEngine.exportWebp(
-            await readCanvasItems(),
-            canvas.width,
-            canvas.height,
-            imageOpts.transparent ? null : canvas.bgColor,
-            quality,
-            { finish, transform }
-          );
+        case 'webp': {
+          const flatCanvas = await readFastFlat(!imageOpts.transparent);
+          try {
+            blob = await ExportEngine.exportWebp(
+              flatCanvas ? [] : await readCanvasItems(),
+              canvas.width,
+              canvas.height,
+              imageOpts.transparent ? null : canvas.bgColor,
+              quality,
+              { finish, transform, flatCanvas }
+            );
+          } finally {
+            if (flatCanvas) { flatCanvas.width = 0; flatCanvas.height = 0; }
+          }
+          exportBusy.update({ progress: 100 });
           filename = `${safeTitle}.webp`;
           break;
+        }
 
-        case 'transparent_png':
-          blob = await ExportEngine.exportPng(
-            await readCanvasItems(),
-            canvas.width,
-            canvas.height,
-            imageOpts.transparent ? null : canvas.bgColor,
-            `${safeTitle}_transparent.png`,
-            { icc, finish, transform }
-          );
+        case 'transparent_png': {
+          const flatCanvas = await readFastFlat(!imageOpts.transparent);
+          try {
+            blob = await ExportEngine.exportPng(
+              flatCanvas ? [] : await readCanvasItems(),
+              canvas.width,
+              canvas.height,
+              imageOpts.transparent ? null : canvas.bgColor,
+              `${safeTitle}_transparent.png`,
+              { icc, finish, transform, flatCanvas }
+            );
+          } finally {
+            if (flatCanvas) { flatCanvas.width = 0; flatCanvas.height = 0; }
+          }
+          exportBusy.update({ progress: 100 });
           filename = `${safeTitle}_transparent.png`;
           break;
+        }
 
-        case 'bmp':
-          blob = await ExportEngine.exportBmp(
-            await readCanvasItems(),
-            canvas.width,
-            canvas.height,
-            canvas.bgColor || '#FFFFFF',
-            { finish, transform }
-          );
+        case 'bmp': {
+          const flatCanvas = await readFastFlat(true);
+          try {
+            blob = await ExportEngine.exportBmp(
+              flatCanvas ? [] : await readCanvasItems(),
+              canvas.width,
+              canvas.height,
+              canvas.bgColor || '#FFFFFF',
+              { finish, transform, flatCanvas }
+            );
+          } finally {
+            if (flatCanvas) { flatCanvas.width = 0; flatCanvas.height = 0; }
+          }
+          exportBusy.update({ progress: 100 });
           filename = `${safeTitle}.bmp`;
           break;
+        }
 
-        case 'tga':
-          blob = await ExportEngine.exportTga(
-            await readCanvasItems(),
-            canvas.width,
-            canvas.height,
-            imageOpts.transparent ? null : canvas.bgColor || '#FFFFFF',
-            { bitsPerPixel: imageOpts.transparent ? 32 : 24, finish, transform }
-          );
+        case 'tga': {
+          const bpp = imageOpts.transparent ? 32 : 24;
+          const flatCanvas = await readFastFlat(bpp === 24);
+          try {
+            blob = await ExportEngine.exportTga(
+              flatCanvas ? [] : await readCanvasItems(),
+              canvas.width,
+              canvas.height,
+              imageOpts.transparent ? null : canvas.bgColor || '#FFFFFF',
+              { bitsPerPixel: bpp, finish, transform, flatCanvas }
+            );
+          } finally {
+            if (flatCanvas) { flatCanvas.width = 0; flatCanvas.height = 0; }
+          }
+          exportBusy.update({ progress: 100 });
           filename = `${safeTitle}.tga`;
           break;
+        }
 
         case 'layers_zip':
           blob = await ExportEngine.exportLayersZip(

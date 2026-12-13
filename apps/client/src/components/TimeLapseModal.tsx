@@ -33,6 +33,8 @@ import {
   TIMELAPSE_END_HOLDS,
   TIMELAPSE_TARGETS,
   TIMELAPSE_WATERMARK_MAX,
+  estimateTimeLapseDurationSec,
+  formatTimeLapseDuration,
   normalizeTimeLapseFinish,
   type TimeLapseFinish,
 } from '../engine/timeLapseFinish';
@@ -435,26 +437,41 @@ export const TimeLapseModal: React.FC<TimeLapseModalProps> = ({
               </button>
             </div>
 
-            {/* Speeds */}
-            <div className="flex items-center gap-1 bg-neutral-900 p-1 rounded-xl border border-neutral-800 text-xs">
-              <span className="px-2 text-neutral-400 flex items-center gap-1 text-[11px]">
-                <FastForward className="w-3.5 h-3.5" />
-                {t.replay.speed}:
-              </span>
-              {[1, 4, 16, 64].map((s) => (
-                <button
-                  key={s}
-                  type="button"
-                  onClick={() => handleSpeedChange(s)}
-                  className={`px-2.5 py-1 rounded-lg font-medium transition ${
-                    speed === s
-                      ? 'bg-indigo-600 text-white'
-                      : 'text-neutral-400 hover:text-white'
-                  }`}
+            {/* Speeds + Estimated Total Duration */}
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="flex items-center gap-1 bg-neutral-900 p-1 rounded-xl border border-neutral-800 text-xs">
+                <span className="px-2 text-neutral-400 flex items-center gap-1 text-[11px]">
+                  <FastForward className="w-3.5 h-3.5" />
+                  {t.replay.speed}:
+                </span>
+                {[1, 4, 16, 64].map((s) => (
+                  <button
+                    key={s}
+                    type="button"
+                    onClick={() => handleSpeedChange(s)}
+                    className={`px-2.5 py-1 rounded-lg font-medium transition ${
+                      speed === s
+                        ? 'bg-indigo-600 text-white'
+                        : 'text-neutral-400 hover:text-white'
+                    }`}
+                  >
+                    {s}x
+                  </button>
+                ))}
+              </div>
+              {progress.totalOps > 0 && (
+                <span
+                  data-testid="timelapse-estimated-duration"
+                  className="px-2.5 py-1 rounded-lg bg-neutral-900/90 border border-neutral-800 text-[11px] text-indigo-300 font-mono tabular-nums"
                 >
-                  {s}x
-                </button>
-              ))}
+                  {t.replay.estimatedDuration.replace(
+                    '{duration}',
+                    formatTimeLapseDuration(
+                      estimateTimeLapseDurationSec(progress.totalOps, speed, finish.targetSec, finish.endHoldSec),
+                    ),
+                  )}
+                </span>
+              )}
             </div>
 
             {/* E1 finishing: end hold, paced length, social crop, signature */}

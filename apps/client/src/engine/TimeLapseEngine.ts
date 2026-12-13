@@ -23,21 +23,30 @@ import {
 } from './timeLapseHelpers';
 import {
   buildVideoRecorderCandidates,
+  buildWebCodecsCandidates,
+  computeFrameDurationUs,
+  computeFrameTimestampUs,
   createMediaRecorderForStream,
   createScaledRecordingSurface,
   getVideoBitrateForResolution,
+  isWebCodecsVideoEncoderAvailable,
   stopMediaStream,
   unwrapMediaRecorderError,
   type VideoExportFormat,
   type VideoExportResolution,
   type VideoRecorderCandidate,
+  type WebCodecsVideoCandidate,
 } from './videoExport';
 import {
   DEFAULT_TIMELAPSE_FINISH,
+  computeReplayMemoryBudgetedEdge,
+  computeReplayOpsPerSec,
+  computeReplayWorkSize,
   createFinishSurface,
   endHoldMs,
   normalizeTimeLapseFinish,
   pacedOpTarget,
+  scaleLayerEffectsForWorkScale,
   timeLapseCropRect,
   type TimeLapseFinish,
 } from './timeLapseFinish';
@@ -98,21 +107,32 @@ interface ReplayCursorState {
 const CURSOR_HOLD_MS = 1000;
 const CURSOR_FADE_MS = 700;
 const CURSOR_WINDOW_OPS = 25;
+/** Max long edge for live replay preview working canvases (keeps 6K-8K multi-layer RAM under ~300 MB). */
+const REPLAY_PREVIEW_MAX_LONG_EDGE = 1280;
 
 export class TimeLapseEngine {
   private canvasId: string = '';
   private width: number = 2048;
   private height: number = 2048;
+  private workWidth: number = 1280;
+  private workHeight: number = 1280;
+  private workScale: number = 1;
   private bgColor: string = '#FFFFFF';
   private layers: LayerModel[] = [];
   private knownLayerIds: Set<string> = new Set();
   private maskLayerIds: Set<string> = new Set();
+  private maskLayersByParent: Map<string, LayerModel> = new Map();
+  private maskSnapshotTiles: Map<string, readonly any[]> = new Map();
+  private maskCanvases: Map<string, HTMLCanvasElement> = new Map();
+  private clipAnchorLayerIds: Set<string> = new Set();
+  private scaledLayersCache: { scale: number; layers: LayerModel[] } | null = null;
   private ops: any[] = [];
 
   // Rendering canvases
   private previewCanvas: HTMLCanvasElement;
   private previewCtx: CanvasRenderingContext2D;
   private layerCanvases: Map<string, { canvas: HTMLCanvasElement; ctx: CanvasRenderingContext2D }> = new Map();
+  private nonEmptyLayers: Set<string> = new Set();
   private emptyCanvas: HTMLCanvasElement;
 
   // Tile decode pooling
@@ -138,6 +158,7 @@ export class TimeLapseEngine {
   private speed: number = 4;
   private animationFrameId: number | null = null;
   private lastStepTimestamp: number = 0;
+  private opCarry: number = 0;
 
   // Video recording
   private mediaRecorder: MediaRecorder | null = null;
@@ -240,7 +261,16 @@ export class TimeLapseEngine {
       .sort((a, b) => a.sortOrder - b.sortOrder);
     this.knownLayerIds = new Set(this.layers.map((l) => l.id));
     this.maskLayerIds = new Set(layers.filter((l) => l.layerType === 'mask').map((l) => l.id));
-    this.layerCanvases.clear();
+    this.maskLayersByParent.clear();
+    for (const l of layers) {
+      if (l.layerType === 'mask' && l.parentId) {
+        this.maskLayersByParent.set(l.parentId, l);
+      }
+    }
+    this.maskSnapshotTiles.clear();
+    this.scaledLayersCache = null;
+    this.rebuildClipAnchorSet();
+    this.releaseLayerCanvases();
     this.imageDataPool.clear();
     this.activeCursors.clear();
     this.participants.clear();
@@ -250,9 +280,10 @@ export class TimeLapseEngine {
     this.ops = [];
 
     this.setSeedParticipants(seedParticipants);
-
-    this.previewCanvas.width = this.width;
-    this.previewCanvas.height = this.height;
+    const rasterCount = Math.max(1, this.layers.filter((l) => l.layerType !== 'group' && l.layerType !== 'adjustment').length);
+    this.configureWorkingSize(
+      computeReplayMemoryBudgetedEdge(this.width, this.height, rasterCount, REPLAY_PREVIEW_MAX_LONG_EDGE, 300, 720),
+    );
     this.clearAll();
     this.setStatus('loading');
     this.emitProgress();
@@ -272,6 +303,20 @@ export class TimeLapseEngine {
       ]);
 
       if (controller.signal.aborted) return 0;
+
+      // Capture active mask layer tiles from the canvas snapshot so masked regions stay properly clipped
+      // throughout replay & video export without drawing mask strokes as visible raster pixels.
+      this.maskSnapshotTiles.clear();
+      const snapLayers = snapRes?.bundle?.layers;
+      if (Array.isArray(snapLayers) && this.maskLayersByParent.size > 0) {
+        const activeMaskIds = new Set(Array.from(this.maskLayersByParent.values()).map((m) => m.id));
+        for (const sl of snapLayers) {
+          if (sl?.layerId && activeMaskIds.has(sl.layerId) && Array.isArray(sl.tiles) && sl.tiles.length > 0) {
+            this.maskSnapshotTiles.set(sl.layerId, sl.tiles);
+          }
+        }
+      }
+      this.rebuildMaskCanvases();
 
       const rawOps = Array.isArray(res?.ops) ? res.ops : [];
       const filtered = filterTimeLapseOps(rawOps, layers);
@@ -383,6 +428,86 @@ export class TimeLapseEngine {
     img.src = avatarUrl;
   }
 
+  private rebuildClipAnchorSet() {
+    this.clipAnchorLayerIds.clear();
+    // Group siblings by parentId in sortOrder; if any sibling has clipToBelow, preserve its anchor base
+    // even while the base has no pixels yet so LayerTree.clipBase never binds to the wrong layer below.
+    const byParent = new Map<string, LayerModel[]>();
+    for (const l of this.layers) {
+      const key = l.parentId ?? '__root__';
+      let list = byParent.get(key);
+      if (!list) {
+        list = [];
+        byParent.set(key, list);
+      }
+      list.push(l);
+    }
+    for (const siblings of byParent.values()) {
+      for (let i = 1; i < siblings.length; i++) {
+        if (siblings[i].clipToBelow) {
+          let anchor = i - 1;
+          while (anchor > 0 && siblings[anchor].clipToBelow) anchor--;
+          this.clipAnchorLayerIds.add(siblings[anchor].id);
+        }
+      }
+    }
+  }
+
+  private releaseMaskCanvases() {
+    for (const canvas of this.maskCanvases.values()) {
+      canvas.width = 0;
+      canvas.height = 0;
+    }
+    this.maskCanvases.clear();
+  }
+
+  private rebuildMaskCanvases() {
+    this.releaseMaskCanvases();
+    if (this.maskSnapshotTiles.size === 0 || this.workWidth <= 0 || this.workHeight <= 0) return;
+    for (const [maskId, tiles] of this.maskSnapshotTiles.entries()) {
+      const c = document.createElement('canvas');
+      c.width = this.workWidth;
+      c.height = this.workHeight;
+      const ctx = c.getContext('2d', { willReadFrequently: true });
+      if (!ctx) {
+        c.width = 0;
+        c.height = 0;
+        continue;
+      }
+      for (const t of tiles) {
+        this.applyTileToContext(ctx, t);
+      }
+      this.maskCanvases.set(maskId, c);
+    }
+  }
+
+  private releaseLayerCanvases() {
+    for (const { canvas } of this.layerCanvases.values()) {
+      canvas.width = 0;
+      canvas.height = 0;
+    }
+    this.layerCanvases.clear();
+    this.nonEmptyLayers.clear();
+    this.releaseMaskCanvases();
+  }
+
+  private configureWorkingSize(maxLongEdge: number) {
+    const next = computeReplayWorkSize(this.width, this.height, maxLongEdge);
+    const changed = next.width !== this.workWidth || next.height !== this.workHeight;
+    this.workWidth = next.width;
+    this.workHeight = next.height;
+    this.workScale = next.scale;
+    if (changed) {
+      this.scaledLayersCache = null;
+      this.releaseLayerCanvases();
+      this.rebuildMaskCanvases();
+    }
+    if (this.previewCanvas.width !== this.workWidth || this.previewCanvas.height !== this.workHeight) {
+      this.previewCanvas.width = this.workWidth;
+      this.previewCanvas.height = this.workHeight;
+    }
+  }
+
   private ensureLayerCanvas(layerId: string): { canvas: HTMLCanvasElement; ctx: CanvasRenderingContext2D } | null {
     if (this.maskLayerIds.has(layerId)) return null;
     if (this.knownLayerIds.size > 0 && !this.knownLayerIds.has(layerId)) return null;
@@ -390,8 +515,10 @@ export class TimeLapseEngine {
     if (existing) return existing;
 
     const c = document.createElement('canvas');
-    c.width = this.width;
-    c.height = this.height;
+    c.width = this.workWidth;
+    c.height = this.workHeight;
+    // Software-backed 2D canvas at bounded working resolution avoids Chromium Skia GPU CoW texture bloat
+    // when replaying thousands of putImageData + drawImage tiles across 50+ layers.
     const ctx = c.getContext('2d', { willReadFrequently: true });
     if (!ctx) return null;
     ctx.lineCap = 'round';
@@ -431,10 +558,31 @@ export class TimeLapseEngine {
    */
   private clearAll() {
     for (const { ctx } of this.layerCanvases.values()) {
-      ctx.clearRect(0, 0, this.width, this.height);
+      ctx.clearRect(0, 0, this.workWidth, this.workHeight);
     }
+    this.nonEmptyLayers.clear();
     this.activeCursors.clear();
     this.compositePreview();
+  }
+
+  private getScaledLayersForWorkScale(): LayerModel[] {
+    if (this.workScale >= 0.999) return this.layers;
+    if (this.scaledLayersCache && this.scaledLayersCache.scale === this.workScale) {
+      return this.scaledLayersCache.layers;
+    }
+    const scaled = this.layers.map((layer) => {
+      const fx = layer.meta?.effects;
+      if (!fx?.enabled) return layer;
+      return {
+        ...layer,
+        meta: {
+          ...layer.meta,
+          effects: scaleLayerEffectsForWorkScale(fx, this.workScale) ?? fx,
+        },
+      };
+    });
+    this.scaledLayersCache = { scale: this.workScale, layers: scaled };
+    return scaled;
   }
 
   /**
@@ -442,16 +590,34 @@ export class TimeLapseEngine {
    * followed by active collaborator brush cursors (with avatars & names).
    */
   private compositePreview(now = performance.now()) {
-    const shown = animationDisplay(this.layers, null, this.width, this.height);
+    const shown = animationDisplay(this.getScaledLayersForWorkScale(), null, this.workWidth, this.workHeight);
     const items: LayerCanvasItem[] = [];
     for (const layer of shown) {
       if (layer.layerType === 'mask') continue;
+      const isEmptyLeaf =
+        layer.layerType !== 'group' &&
+        layer.layerType !== 'adjustment' &&
+        !this.nonEmptyLayers.has(layer.id) &&
+        !this.clipAnchorLayerIds.has(layer.id);
+      if (isEmptyLeaf) continue;
+      const maskModel = this.maskLayersByParent.get(layer.id);
+      const maskCanvas = maskModel ? this.maskCanvases.get(maskModel.id) : undefined;
       items.push({
         layer,
         canvas: this.layerCanvases.get(layer.id)?.canvas ?? this.emptyCanvas,
+        ...(maskModel && maskCanvas
+          ? {
+              mask: {
+                id: maskModel.id,
+                canvas: maskCanvas,
+                enabled: maskModel.isVisible,
+                inverted: Boolean(maskModel.meta?.maskInverted),
+              },
+            }
+          : {}),
       });
     }
-    compositeLayers(items, this.width, this.height, this.bgColor, this.previewCanvas);
+    compositeLayers(items, this.workWidth, this.workHeight, this.bgColor, this.previewCanvas);
 
     if (this.showCursors && this.activeCursors.size > 0) {
       this.drawPainterCursors(now);
@@ -531,6 +697,8 @@ export class TimeLapseEngine {
 
   private drawPainterCursors(now: number) {
     const ctx = this.previewCtx;
+    ctx.save();
+    if (this.workScale !== 1) ctx.scale(this.workScale, this.workScale);
     const maxDim = Math.max(this.width, this.height);
     const uiScale = Math.max(0.75, Math.min(3.5, maxDim / 1000));
     const isLivePlayback = this.status === 'playing' || this.status === 'recording';
@@ -685,6 +853,7 @@ export class TimeLapseEngine {
 
       ctx.restore();
     }
+    ctx.restore();
   }
 
   /**
@@ -697,6 +866,7 @@ export class TimeLapseEngine {
     }
     this.setStatus('playing');
     this.lastStepTimestamp = performance.now();
+    this.opCarry = 0;
     this.scheduleNextStep();
   }
 
@@ -748,6 +918,7 @@ export class TimeLapseEngine {
       const targetLayer = this.ensureLayerCanvas(entry.layerId);
       if (targetLayer) {
         this.applyTileToContext(targetLayer.ctx, entry.tile);
+        this.nonEmptyLayers.add(entry.layerId);
       }
     }
 
@@ -778,14 +949,15 @@ export class TimeLapseEngine {
     this.animationFrameId = requestAnimationFrame((timestamp) => {
       if (this.status !== 'playing' && this.status !== 'recording') return;
 
-      const elapsed = timestamp - this.lastStepTimestamp;
-      const baseDelay = 30 / this.speed;
+      const elapsed = Math.min(250, Math.max(0, timestamp - this.lastStepTimestamp));
+      this.lastStepTimestamp = timestamp;
+      this.opCarry += (elapsed * computeReplayOpsPerSec(this.speed)) / 1000;
+      const opsToProcess = Math.min(512, Math.floor(this.opCarry));
       let executedAny = false;
 
-      if (elapsed >= baseDelay || this.speed >= 16) {
-        const opsToProcess = this.speed >= 16 ? Math.min(Math.floor(this.speed / 4), 24) : 1;
+      if (opsToProcess > 0) {
+        this.opCarry -= opsToProcess;
         executedAny = this.executeOpBatch(opsToProcess, timestamp);
-        this.lastStepTimestamp = timestamp;
       }
 
       this.stepCursorSmoothing(timestamp);
@@ -819,7 +991,44 @@ export class TimeLapseEngine {
 
   private scaledTileCanvas: HTMLCanvasElement | null = null;
 
-  /** A tile a .lumina file stored scaled down (replay history): decode at its stored size, draw at full size */
+  /** Draws an unpremultiplied tile buffer onto the working-resolution layer canvas. */
+  private blitTileImageData(
+    ctx: CanvasRenderingContext2D,
+    imgData: ImageData,
+    sw: number,
+    sh: number,
+    fullX: number,
+    fullY: number,
+    fullW: number,
+    fullH: number,
+  ) {
+    if (this.workScale === 1 && sw === fullW && sh === fullH) {
+      ctx.putImageData(imgData, fullX, fullY);
+      return;
+    }
+    const scratch = this.scaledTileCanvas ?? (this.scaledTileCanvas = document.createElement('canvas'));
+    if (scratch.width < sw || scratch.height < sh) {
+      scratch.width = DEFAULT_TILE_SIZE;
+      scratch.height = DEFAULT_TILE_SIZE;
+    }
+    const sctx = scratch.getContext('2d', { willReadFrequently: true });
+    if (!sctx) return;
+    sctx.putImageData(imgData, 0, 0);
+    const dx0 = Math.floor(fullX * this.workScale);
+    const dy0 = Math.floor(fullY * this.workScale);
+    const dx1 = Math.min(this.workWidth, Math.ceil((fullX + fullW) * this.workScale));
+    const dy1 = Math.min(this.workHeight, Math.ceil((fullY + fullH) * this.workScale));
+    const dw = Math.max(1, dx1 - dx0);
+    const dh = Math.max(1, dy1 - dy0);
+    ctx.clearRect(dx0, dy0, dw, dh);
+    ctx.save();
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'medium';
+    ctx.drawImage(scratch, 0, 0, sw, sh, dx0, dy0, dw, dh);
+    ctx.restore();
+  }
+
+  /** A tile a .lumina file stored scaled down (replay history): decode at its stored size, draw at working size */
   private applyScaledTileToContext(ctx: CanvasRenderingContext2D, t: any) {
     const scale = Number(t.scale);
     const full = scaledTileRect(t.col, t.row, this.width, this.height, 1);
@@ -836,20 +1045,7 @@ export class TimeLapseEngine {
       if (rawBytes.length < expectedLen) return;
       const imgData = this.getPooledImageData(sw, sh);
       unpremultiplyRgba(rawBytes.subarray(0, expectedLen), imgData.data);
-      const scratch = this.scaledTileCanvas ?? (this.scaledTileCanvas = document.createElement('canvas'));
-      if (scratch.width < sw || scratch.height < sh) {
-        scratch.width = DEFAULT_TILE_SIZE;
-        scratch.height = DEFAULT_TILE_SIZE;
-      }
-      const sctx = scratch.getContext('2d');
-      if (!sctx) return;
-      sctx.putImageData(imgData, 0, 0);
-      ctx.clearRect(full.x, full.y, full.w, full.h);
-      ctx.save();
-      ctx.imageSmoothingEnabled = true;
-      ctx.imageSmoothingQuality = 'high';
-      ctx.drawImage(scratch, 0, 0, sw, sh, full.x, full.y, full.w, full.h);
-      ctx.restore();
+      this.blitTileImageData(ctx, imgData, sw, sh, full.x, full.y, full.w, full.h);
     } catch {
       // Skip corrupt tile
     }
@@ -877,7 +1073,7 @@ export class TimeLapseEngine {
 
       const imgData = this.getPooledImageData(dim.width, dim.height);
       unpremultiplyRgba(rawBytes.subarray(0, expectedLen), imgData.data);
-      ctx.putImageData(imgData, dim.x, dim.y);
+      this.blitTileImageData(ctx, imgData, dim.width, dim.height, dim.x, dim.y, dim.width, dim.height);
     } catch {
       // Skip corrupt tile
     }
@@ -907,6 +1103,7 @@ export class TimeLapseEngine {
         const targetLayer = this.ensureLayerCanvas(layerId);
         if (targetLayer) {
           this.applyTileToContext(targetLayer.ctx, tile);
+          this.nonEmptyLayers.add(layerId);
         }
       }
       pendingTiles.clear();
@@ -952,7 +1149,8 @@ export class TimeLapseEngine {
     const opType = (op.opType || '').toUpperCase();
 
     if (opType === 'LAYER_CLEAR') {
-      ctx.clearRect(0, 0, this.width, this.height);
+      ctx.clearRect(0, 0, this.workWidth, this.workHeight);
+      this.nonEmptyLayers.delete(op.layerId);
       return;
     }
 
@@ -962,6 +1160,7 @@ export class TimeLapseEngine {
       for (const t of payload.tiles) {
         this.applyTileToContext(ctx, t);
       }
+      this.nonEmptyLayers.add(op.layerId);
       return;
     }
 
@@ -974,6 +1173,7 @@ export class TimeLapseEngine {
       const opacity = payload?.opacity !== undefined ? payload.opacity : 1.0;
 
       ctx.save();
+      if (this.workScale !== 1) ctx.scale(this.workScale, this.workScale);
       if (isEraser) {
         ctx.globalCompositeOperation = 'destination-out';
         ctx.strokeStyle = 'rgba(0,0,0,1)';
@@ -1010,6 +1210,7 @@ export class TimeLapseEngine {
         }
       }
       ctx.restore();
+      this.nonEmptyLayers.add(op.layerId);
       return;
     }
 
@@ -1020,6 +1221,8 @@ export class TimeLapseEngine {
         ? [payload.vectorStroke]
         : null;
     if (addedVectors && addedVectors.length > 0) {
+      ctx.save();
+      if (this.workScale !== 1) ctx.scale(this.workScale, this.workScale);
       for (const s of addedVectors) {
         try {
           renderVectorStrokeToCanvas(ctx, s);
@@ -1027,6 +1230,8 @@ export class TimeLapseEngine {
           // Skip malformed vector stroke
         }
       }
+      ctx.restore();
+      this.nonEmptyLayers.add(op.layerId);
     }
   }
 
@@ -1046,18 +1251,41 @@ export class TimeLapseEngine {
     // No options keeps the old behaviour: full canvas, 1 s tail
     const finish = finishInput ? normalizeTimeLapseFinish(finishInput) : { ...DEFAULT_TIMELAPSE_FINISH, endHoldSec: 1 };
     const crop = timeLapseCropRect(this.width, this.height, finish.crop);
-    const candidates = buildVideoRecorderCandidates(crop.sw, crop.sh, format, resolution);
     const originalSpeed = this.speed;
     this.recordingCancelled = false;
     let lastError: Error | null = null;
 
     try {
+      // Prefer offline constant-frame-rate WebCodecs + mp4-muxer (fastStart) / webm-muxer:
+      // produces smooth 30fps videos with exact total duration and full seek index, faster than real-time.
+      if (isWebCodecsVideoEncoderAvailable()) {
+        const containerPref: 'mp4' | 'webm' = format === 'webm' ? 'webm' : 'mp4';
+        const webCodecsCandidates = buildWebCodecsCandidates(crop.sw, crop.sh, containerPref, resolution);
+        for (const candidate of webCodecsCandidates) {
+          if (this.recordingCancelled) {
+            throw new Error('縮時影片匯出已取消');
+          }
+          try {
+            const blob = await this.encodeTimeLapseOfflineWebCodecs(candidate, onProgress, finish, originalSpeed);
+            if (blob) return blob;
+          } catch (err) {
+            lastError = unwrapMediaRecorderError(err);
+            if (this.recordingCancelled) throw lastError;
+            console.warn(
+              `[TimeLapseEngine] Offline VideoEncoder candidate failed (${candidate.container}/${candidate.webCodecsCodec} ${candidate.width}x${candidate.height}), trying next:`,
+              lastError.message
+            );
+          }
+        }
+      }
+
+      const candidates = buildVideoRecorderCandidates(crop.sw, crop.sh, format, resolution);
       for (let i = 0; i < candidates.length; i++) {
         if (this.recordingCancelled) {
           throw new Error('縮時影片匯出已取消');
         }
         try {
-          return await this.recordTimeLapseAttempt(candidates[i], onProgress, resolution, finish);
+          return await this.recordTimeLapseAttempt(candidates[i], onProgress, resolution, finish, originalSpeed);
         } catch (err) {
           lastError = unwrapMediaRecorderError(err);
           if (this.recordingCancelled || i === candidates.length - 1) {
@@ -1072,6 +1300,238 @@ export class TimeLapseEngine {
       throw lastError ?? new Error('無法初始化視訊編碼器');
     } finally {
       this.speed = originalSpeed;
+      // Restore compact preview working size and release export-resolution backing canvases
+      const prevIdx = this.currentOpIndex;
+      const rasterCount = Math.max(1, this.layers.filter((l) => l.layerType !== 'group' && l.layerType !== 'adjustment').length);
+      this.configureWorkingSize(
+        computeReplayMemoryBudgetedEdge(this.width, this.height, rasterCount, REPLAY_PREVIEW_MAX_LONG_EDGE, 300, 720),
+      );
+      if (this.ops.length > 0 && prevIdx > 0) {
+        this.seek(prevIdx);
+      }
+    }
+  }
+
+  /**
+   * Offline constant-30fps WebCodecs encoder with fast-start MP4 / WebM muxing.
+   * Ensures accurate duration metadata, instant scrubbing/seeking, zero real-time lag spikes,
+   * and bounded memory on large multi-layer canvases.
+   */
+  private async encodeTimeLapseOfflineWebCodecs(
+    candidate: WebCodecsVideoCandidate,
+    onProgress?: (percent: number) => void,
+    finish: Omit<TimeLapseFinish, 'endHoldSec'> & { endHoldSec: number } = DEFAULT_TIMELAPSE_FINISH,
+    exportSpeed: number = this.speed,
+  ): Promise<Blob | null> {
+    const fps = 30;
+    const baseConfig: VideoEncoderConfig = {
+      codec: candidate.webCodecsCodec,
+      width: candidate.width,
+      height: candidate.height,
+      bitrate: candidate.bitrate,
+      framerate: fps,
+      ...(candidate.muxerCodec === 'avc' ? { avc: { format: 'avc' as const } } : {}),
+    };
+
+    let selectedConfig: VideoEncoderConfig | null = null;
+    for (const hw of ['no-preference', 'prefer-software'] as const) {
+      const probe: VideoEncoderConfig = { ...baseConfig, hardwareAcceleration: hw };
+      try {
+        const res = await VideoEncoder.isConfigSupported(probe);
+        if (res.supported) {
+          selectedConfig = res.config ?? probe;
+          break;
+        }
+      } catch {
+        // Ignore unsupported hardware acceleration hint
+      }
+    }
+    if (!selectedConfig) return null;
+
+    let addVideoChunk: (chunk: EncodedVideoChunk, meta?: EncodedVideoChunkMetadata) => void;
+    let finalizeMuxer: () => ArrayBuffer;
+
+    if (candidate.container === 'mp4') {
+      const { Muxer, ArrayBufferTarget } = await import('mp4-muxer');
+      const target = new ArrayBufferTarget();
+      const muxer = new Muxer({
+        target,
+        video: {
+          codec: candidate.muxerCodec === 'vp9' ? 'vp9' : 'avc',
+          width: candidate.width,
+          height: candidate.height,
+          frameRate: fps,
+        },
+        fastStart: 'in-memory',
+        firstTimestampBehavior: 'offset',
+      });
+      addVideoChunk = (chunk, meta) => muxer.addVideoChunk(chunk, meta);
+      finalizeMuxer = () => {
+        muxer.finalize();
+        return target.buffer;
+      };
+    } else {
+      const { Muxer, ArrayBufferTarget } = await import('webm-muxer');
+      const target = new ArrayBufferTarget();
+      const muxer = new Muxer({
+        target,
+        video: {
+          codec: candidate.muxerCodec === 'V_VP8' ? 'V_VP8' : 'V_VP9',
+          width: candidate.width,
+          height: candidate.height,
+          frameRate: fps,
+        },
+        firstTimestampBehavior: 'offset',
+      });
+      addVideoChunk = (chunk, meta) => muxer.addVideoChunk(chunk, meta);
+      finalizeMuxer = () => {
+        muxer.finalize();
+        return target.buffer;
+      };
+    }
+
+    this.pause();
+    const layerCount = Math.max(1, this.layers.filter((l) => l.layerType !== 'group' && l.layerType !== 'mask').length);
+    const exportMaxEdge = computeReplayMemoryBudgetedEdge(
+      this.width,
+      this.height,
+      layerCount,
+      Math.max(candidate.width, candidate.height),
+      480,
+      720,
+    );
+    this.configureWorkingSize(exportMaxEdge);
+    this.seek(0);
+    this.setStatus('recording');
+
+    const styled = finish.crop !== 'original' || Boolean(finish.watermark.trim());
+    const surface = styled
+      ? createFinishSurface(this.previewCanvas, candidate.width, candidate.height, finish)
+      : createScaledRecordingSurface(this.previewCanvas, candidate.width, candidate.height);
+
+    let encoderError: Error | null = null;
+    const encoder = new VideoEncoder({
+      output: (chunk, meta) => {
+        try {
+          addVideoChunk(chunk, meta);
+        } catch (err) {
+          encoderError = unwrapMediaRecorderError(err);
+        }
+      },
+      error: (err) => {
+        encoderError = unwrapMediaRecorderError(err);
+      },
+    });
+
+    const waitForQueueDrain = async () => {
+      if (encoder.encodeQueueSize <= 6) return;
+      await new Promise<void>((resolve) => {
+        let done = false;
+        const finishDrain = () => {
+          if (done) return;
+          done = true;
+          clearTimeout(timer);
+          encoder.removeEventListener('dequeue', onDequeue);
+          resolve();
+        };
+        const onDequeue = () => {
+          if (encoder.encodeQueueSize <= 3) finishDrain();
+        };
+        const timer = setTimeout(finishDrain, 30);
+        encoder.addEventListener('dequeue', onDequeue);
+      });
+    };
+
+    try {
+      encoder.configure(selectedConfig);
+      this.speed = exportSpeed;
+      const replaySec = finish.targetSec > 0
+        ? finish.targetSec
+        : Math.max(0.5, this.ops.length / computeReplayOpsPerSec(exportSpeed));
+      const replayFrames = Math.max(1, Math.round(replaySec * fps));
+      const holdFrames = Math.max(1, Math.round((endHoldMs(finish.endHoldSec) / 1000) * fps));
+      const totalFrames = replayFrames + holdFrames;
+      const keyInterval = fps * 2;
+      let lastReportedPct = -1;
+      let lastYieldAt = performance.now();
+      let finalFrameRendered = false;
+
+      for (let f = 0; f < totalFrames; f++) {
+        if (this.recordingCancelled) {
+          throw new Error('縮時影片匯出已取消');
+        }
+        if (encoderError) throw encoderError;
+
+        const simTimeMs = (f / fps) * 1000;
+        if (f < replayFrames) {
+          const want = f === replayFrames - 1
+            ? this.ops.length
+            : pacedOpTarget(this.ops.length, simTimeMs, replaySec);
+          const n = want - this.currentOpIndex;
+          if (n > 0) this.executeOpBatch(n, simTimeMs);
+          this.stepCursorSmoothing(simTimeMs);
+          this.compositePreview(simTimeMs);
+          surface.syncFrame();
+        } else if (!finalFrameRendered) {
+          // Clear cursors cleanly on final held frame and render once
+          this.activeCursors.clear();
+          this.compositePreview(simTimeMs);
+          surface.syncFrame();
+          finalFrameRendered = true;
+        }
+
+        const timestamp = computeFrameTimestampUs(f, fps);
+        const duration = computeFrameDurationUs(f, 1, fps);
+        const frame = new VideoFrame(surface.canvas, { timestamp, duration });
+        try {
+          encoder.encode(frame, { keyFrame: f % keyInterval === 0 });
+        } finally {
+          frame.close();
+        }
+
+        await waitForQueueDrain();
+        if (encoderError) throw encoderError;
+
+        const pct = Math.min(99, Math.round(((f + 1) / totalFrames) * 99));
+        if (pct !== lastReportedPct) {
+          lastReportedPct = pct;
+          this.emitProgress();
+          onProgress?.(pct);
+        }
+
+        const wallNow = performance.now();
+        if (wallNow - lastYieldAt >= 24) {
+          lastYieldAt = wallNow;
+          await new Promise<void>((resolve) => setTimeout(resolve, 0));
+        }
+      }
+
+      if (this.recordingCancelled) {
+        throw new Error('縮時影片匯出已取消');
+      }
+      await encoder.flush();
+      if (encoderError) throw encoderError;
+
+      const buffer = finalizeMuxer();
+      const blob = new Blob([buffer], { type: candidate.mimeType });
+      if (blob.size === 0) {
+        throw new Error(`視訊編碼器未輸出有效影像資料 (${candidate.mimeType})`);
+      }
+      onProgress?.(100);
+      this.setStatus('completed');
+      this.emitProgress();
+      return blob;
+    } catch (err) {
+      this.setStatus('paused');
+      this.emitProgress();
+      throw err;
+    } finally {
+      try {
+        if (encoder.state !== 'closed') encoder.close();
+      } catch {
+        // Ignore close errors
+      }
+      surface.dispose();
     }
   }
 
@@ -1079,9 +1539,21 @@ export class TimeLapseEngine {
     candidate: VideoRecorderCandidate,
     onProgress?: (percent: number) => void,
     resolution: VideoExportResolution = '4k',
-    finish: Omit<TimeLapseFinish, 'endHoldSec'> & { endHoldSec: number } = DEFAULT_TIMELAPSE_FINISH
+    finish: Omit<TimeLapseFinish, 'endHoldSec'> & { endHoldSec: number } = DEFAULT_TIMELAPSE_FINISH,
+    exportSpeed: number = this.speed,
   ): Promise<Blob> {
     this.pause();
+    // Size working canvases to the export output resolution (memory-budgeted for 200+ layer 6K-8K canvases)
+    const layerCount = Math.max(1, this.layers.filter((l) => l.layerType !== 'group' && l.layerType !== 'mask').length);
+    const exportMaxEdge = computeReplayMemoryBudgetedEdge(
+      this.width,
+      this.height,
+      layerCount,
+      Math.max(candidate.width, candidate.height),
+      480,
+      720,
+    );
+    this.configureWorkingSize(exportMaxEdge);
     this.seek(0);
     this.setStatus('recording');
 
@@ -1193,8 +1665,12 @@ export class TimeLapseEngine {
         return;
       }
 
-      this.speed = 16;
-      const batch = Math.max(1, Math.min(24, Math.ceil(this.ops.length / 540)));
+      this.speed = exportSpeed;
+      // When targetSec is 0 ("Keep pace"), pace cleanly by the user's chosen speed multiplier so
+      // 39,000+ op canvases export in seconds instead of being throttled by a 24-op/frame cap.
+      const effectiveTargetSec = finish.targetSec > 0
+        ? finish.targetSec
+        : Math.max(0.5, this.ops.length / computeReplayOpsPerSec(exportSpeed));
       let lastReportedPct = -1;
       let pacedStart = -1;
       let holdUntil = -1;
@@ -1204,15 +1680,10 @@ export class TimeLapseEngine {
           return;
         }
         if (this.currentOpIndex < this.ops.length) {
-          if (finish.targetSec > 0) {
-            // Paced by the clock so the replay part of the video lasts the chosen length
-            if (pacedStart < 0) pacedStart = now;
-            const want = pacedOpTarget(this.ops.length, now - pacedStart, finish.targetSec);
-            const n = want - this.currentOpIndex;
-            if (n > 0) this.executeOpBatch(n, now);
-          } else {
-            this.executeOpBatch(batch, now);
-          }
+          if (pacedStart < 0) pacedStart = now;
+          const want = pacedOpTarget(this.ops.length, now - pacedStart, effectiveTargetSec);
+          const n = want - this.currentOpIndex;
+          if (n > 0) this.executeOpBatch(n, now);
           this.stepCursorSmoothing(now);
           this.compositePreview(now);
           surface.syncFrame();
@@ -1300,11 +1771,12 @@ export class TimeLapseEngine {
     stopMediaStream(this.recordingStream);
     this.recordingStream = null;
     this.stop();
-    for (const { canvas } of this.layerCanvases.values()) {
-      canvas.width = 0;
-      canvas.height = 0;
+    this.releaseLayerCanvases();
+    if (this.scaledTileCanvas) {
+      this.scaledTileCanvas.width = 0;
+      this.scaledTileCanvas.height = 0;
+      this.scaledTileCanvas = null;
     }
-    this.layerCanvases.clear();
     this.imageDataPool.clear();
     this.activeCursors.clear();
     this.avatarImages.clear();

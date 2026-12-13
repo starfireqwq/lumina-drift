@@ -122,6 +122,63 @@ export function useWorkspaceProjectAccessBridge(options: WorkspaceProjectAccessB
       readVectorStrokes: (id) => latestRef.current.vectorEngineRef.current?.getStrokes(id),
       renderPreviewDataUrl: (maxSide) =>
         saveManager().getCanvasThumbnailAsync(maxSide, { mimeType: 'image/png' }),
+      renderFlatCompositeCanvas: async (includeBg, onProgress) => {
+        const lm = saveManager();
+        if (lm.isContextLost()) return null;
+        const w = canvas.width;
+        const h = canvas.height;
+        const out = document.createElement('canvas');
+        out.width = w;
+        out.height = h;
+        // Software-backed staging canvas avoids allocating a multi-hundred-MB GPU Skia surface for 6K-8K PNG export
+        const ctx = out.getContext('2d', { willReadFrequently: true });
+        if (!ctx) {
+          out.width = 0;
+          out.height = 0;
+          return null;
+        }
+        const chunk = 2048;
+        const rects: Array<{ x: number; y: number; w: number; h: number }> = [];
+        for (let y = 0; y < h; y += chunk) {
+          for (let x = 0; x < w; x += chunk) {
+            rects.push({ x, y, w: Math.min(chunk, w - x), h: Math.min(chunk, h - y) });
+          }
+        }
+        const total = Math.max(1, rects.length);
+        let done = 0;
+        for (const rect of rects) {
+          const [pm] = await lm.readCompositeRegionsAsync([rect], includeBg);
+          if (!pm || pm.length !== rect.w * rect.h * 4) {
+            out.width = 0;
+            out.height = 0;
+            return null;
+          }
+          const img = ctx.createImageData(rect.w, rect.h);
+          const dst = img.data;
+          for (let i = 0; i < pm.length; i += 4) {
+            const a = pm[i + 3];
+            if (a === 0) continue;
+            if (a === 255) {
+              dst[i] = pm[i];
+              dst[i + 1] = pm[i + 1];
+              dst[i + 2] = pm[i + 2];
+              dst[i + 3] = 255;
+            } else {
+              const inv = 255 / a;
+              dst[i] = Math.min(255, Math.round(pm[i] * inv));
+              dst[i + 1] = Math.min(255, Math.round(pm[i + 1] * inv));
+              dst[i + 2] = Math.min(255, Math.round(pm[i + 2] * inv));
+              dst[i + 3] = a;
+            }
+          }
+          ctx.putImageData(img, rect.x, rect.y);
+          done++;
+          onProgress?.(done / total);
+          // Yield periodically so the progress UI repaints smoothly on 6K-8K canvases
+          await new Promise<void>((r) => setTimeout(r, 0));
+        }
+        return out;
+      },
       isActivelyDrawing: () =>
         Boolean(
           manager?.isActivelyDrawing() ||

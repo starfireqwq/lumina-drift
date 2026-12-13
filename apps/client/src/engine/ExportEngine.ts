@@ -570,8 +570,9 @@ export class ExportEngine {
     bgColor: string | null,
     finish?: ExportImageFinish | null,
     transform?: ExportImageTransform | null,
+    preComposited?: HTMLCanvasElement | null,
   ): HTMLCanvasElement {
-    const mergedCanvas = this.compositeLayers(layerItems, width, height, bgColor);
+    const mergedCanvas = preComposited ?? this.compositeLayers(layerItems, width, height, bgColor);
     this.applyImageFinish(mergedCanvas, finish);
     if (
       transform &&
@@ -603,11 +604,11 @@ export class ExportEngine {
     height: number,
     bgColor: string | null,
     filename: string = 'canvas.png',
-    options: { icc?: IccEmbedChoice | null; finish?: ExportImageFinish | null; transform?: ExportImageTransform | null } = {}
+    options: { icc?: IccEmbedChoice | null; finish?: ExportImageFinish | null; transform?: ExportImageTransform | null; flatCanvas?: HTMLCanvasElement | null } = {}
   ): Promise<Blob> {
     const { icc, transform } = options;
     if (icc && !canEmbedIccInRgbImage(icc.bytes)) throw new Error('icc_not_rgb');
-    const mergedCanvas = this.prepareFlatCanvas(layerItems, width, height, bgColor, options.finish, transform);
+    const mergedCanvas = this.prepareFlatCanvas(layerItems, width, height, bgColor, options.finish, transform, options.flatCanvas);
     const blob = await this.canvasToBlob(mergedCanvas, 'image/png');
     mergedCanvas.width = 0;
     mergedCanvas.height = 0;
@@ -629,11 +630,11 @@ export class ExportEngine {
     height: number,
     bgColor: string = '#FFFFFF',
     quality: number = 0.92,
-    options: { icc?: IccEmbedChoice | null; finish?: ExportImageFinish | null; transform?: ExportImageTransform | null } = {}
+    options: { icc?: IccEmbedChoice | null; finish?: ExportImageFinish | null; transform?: ExportImageTransform | null; flatCanvas?: HTMLCanvasElement | null } = {}
   ): Promise<Blob> {
     const { icc, transform } = options;
     if (icc && !canEmbedIccInRgbImage(icc.bytes)) throw new Error('icc_not_rgb');
-    const mergedCanvas = this.prepareFlatCanvas(layerItems, width, height, bgColor || '#FFFFFF', options.finish, transform);
+    const mergedCanvas = this.prepareFlatCanvas(layerItems, width, height, bgColor || '#FFFFFF', options.finish, transform, options.flatCanvas);
     const blob = await new Promise<Blob>((resolve, reject) => {
       mergedCanvas.toBlob(
         (b) => {
@@ -664,9 +665,9 @@ export class ExportEngine {
     height: number,
     bgColor: string | null = '#FFFFFF',
     quality: number = 0.92,
-    options: { finish?: ExportImageFinish | null; transform?: ExportImageTransform | null } = {},
+    options: { finish?: ExportImageFinish | null; transform?: ExportImageTransform | null; flatCanvas?: HTMLCanvasElement | null } = {},
   ): Promise<Blob> {
-    const mergedCanvas = this.prepareFlatCanvas(layerItems, width, height, bgColor, options.finish, options.transform);
+    const mergedCanvas = this.prepareFlatCanvas(layerItems, width, height, bgColor, options.finish, options.transform, options.flatCanvas);
     const blob = await new Promise<Blob>((resolve, reject) => {
       mergedCanvas.toBlob(
         (b) => {
@@ -690,9 +691,9 @@ export class ExportEngine {
     width: number,
     height: number,
     bgColor: string = '#FFFFFF',
-    options: { finish?: ExportImageFinish | null; transform?: ExportImageTransform | null } = {},
+    options: { finish?: ExportImageFinish | null; transform?: ExportImageTransform | null; flatCanvas?: HTMLCanvasElement | null } = {},
   ): Promise<Blob> {
-    const mergedCanvas = this.prepareFlatCanvas(layerItems, width, height, bgColor || '#FFFFFF', options.finish, options.transform);
+    const mergedCanvas = this.prepareFlatCanvas(layerItems, width, height, bgColor || '#FFFFFF', options.finish, options.transform, options.flatCanvas);
     const ctx = mergedCanvas.getContext('2d');
     if (!ctx) throw new Error('BMP canvas context failed');
     const imgData = ctx.getImageData(0, 0, mergedCanvas.width, mergedCanvas.height);
@@ -713,11 +714,11 @@ export class ExportEngine {
     width: number,
     height: number,
     bgColor: string | null = '#FFFFFF',
-    options: { bitsPerPixel?: 24 | 32; finish?: ExportImageFinish | null; transform?: ExportImageTransform | null } = {},
+    options: { bitsPerPixel?: 24 | 32; finish?: ExportImageFinish | null; transform?: ExportImageTransform | null; flatCanvas?: HTMLCanvasElement | null } = {},
   ): Promise<Blob> {
     const bpp = options.bitsPerPixel ?? (bgColor === null ? 32 : 24);
     const effectiveBg = bpp === 24 ? bgColor || '#FFFFFF' : bgColor;
-    const mergedCanvas = this.prepareFlatCanvas(layerItems, width, height, effectiveBg, options.finish, options.transform);
+    const mergedCanvas = this.prepareFlatCanvas(layerItems, width, height, effectiveBg, options.finish, options.transform, options.flatCanvas);
     const ctx = mergedCanvas.getContext('2d');
     if (!ctx) throw new Error('TGA canvas context failed');
     const imgData = ctx.getImageData(0, 0, mergedCanvas.width, mergedCanvas.height);

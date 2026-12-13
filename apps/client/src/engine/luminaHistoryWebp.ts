@@ -12,19 +12,34 @@ export const HISTORY_WEBP_QUALITY = 0.85;
 
 type Canvas2D = { canvas: OffscreenCanvas | HTMLCanvasElement; ctx: OffscreenCanvasRenderingContext2D | CanvasRenderingContext2D };
 
+const pooledCanvases = new Map<string, Canvas2D>();
+
 function makeCanvas(w: number, h: number): Canvas2D | null {
+  const key = `${w}x${h}`;
+  const cached = pooledCanvases.get(key);
+  if (cached) return cached;
   try {
     if (typeof OffscreenCanvas !== 'undefined') {
       const canvas = new OffscreenCanvas(w, h);
       const ctx = canvas.getContext('2d', { willReadFrequently: true });
-      return ctx ? { canvas, ctx } : null;
+      if (ctx) {
+        const entry = { canvas, ctx };
+        if (pooledCanvases.size < 16) pooledCanvases.set(key, entry);
+        return entry;
+      }
+      return null;
     }
     if (typeof document !== 'undefined') {
       const canvas = document.createElement('canvas');
       canvas.width = w;
       canvas.height = h;
       const ctx = canvas.getContext('2d', { willReadFrequently: true });
-      return ctx ? { canvas, ctx } : null;
+      if (ctx) {
+        const entry = { canvas, ctx };
+        if (pooledCanvases.size < 16) pooledCanvases.set(key, entry);
+        return entry;
+      }
+      return null;
     }
   } catch {
     // No canvas here
