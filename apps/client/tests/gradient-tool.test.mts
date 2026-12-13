@@ -159,8 +159,12 @@ test('paintGradientTiles renders multi-stop linear, radial, ellipse, edge modes,
   });
   const eData = erased.data as Uint8Array;
   assert.ok(pxAt(eData, 100, 0, 5)[3] <= 3, 'start of gradient eraser should erase to ~0 alpha');
-  const midA = pxAt(eData, 100, 50, 5)[3];
+  const midPx = pxAt(eData, 100, 50, 5);
+  const midA = midPx[3];
   assert.ok(midA >= 120 && midA <= 136, `midpoint alpha should be ~128, got ${midA}`);
+  // Premultiplied RGBA invariant: RGB channels scale down with alpha so erased edges never glow
+  assert.ok(midPx[0] <= midA && midPx[1] <= midA && midPx[2] <= midA, `erased pixel must stay premultiplied, got ${midPx}`);
+  assert.ok(midPx[0] >= 90 && midPx[0] <= 110, `erased red should premultiply to ~100, got ${midPx[0]}`);
   assert.ok(pxAt(eData, 100, 99, 5)[3] >= 250, 'end of gradient eraser should stay ~opaque');
 
   // 3. Alpha lock blocks gradient eraser completely

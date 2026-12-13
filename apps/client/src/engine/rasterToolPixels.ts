@@ -179,10 +179,19 @@ export function paintGradientTiles(
           if (t === null) continue;
           const lutIdx = Math.min(1023, Math.max(0, (t * 1023 + 0.5) | 0)) * 4;
           const outIdx = rowOffset + col * 4;
-          output[outIdx] = lut[lutIdx];
-          output[outIdx + 1] = lut[lutIdx + 1];
-          output[outIdx + 2] = lut[lutIdx + 2];
-          output[outIdx + 3] = lut[lutIdx + 3];
+          const a255 = lut[lutIdx + 3];
+          if (a255 === 255) {
+            output[outIdx] = lut[lutIdx];
+            output[outIdx + 1] = lut[lutIdx + 1];
+            output[outIdx + 2] = lut[lutIdx + 2];
+            output[outIdx + 3] = 255;
+          } else if (a255 > 0) {
+            const a = a255 / 255;
+            output[outIdx] = Math.min(a255, Math.round(lut[lutIdx] * a));
+            output[outIdx + 1] = Math.min(a255, Math.round(lut[lutIdx + 1] * a));
+            output[outIdx + 2] = Math.min(a255, Math.round(lut[lutIdx + 2] * a));
+            output[outIdx + 3] = a255;
+          }
         }
       }
       return { ...tile, compression: 'raw', data: output, byteLength: output.byteLength };
@@ -229,11 +238,17 @@ export function paintGradientTiles(
           if (blendMode === 'erase') {
             if (dstA255 === 0) continue;
             const nextA = Math.round(dstA255 * (1 - effA));
-            output[outIdx + 3] = nextA;
             if (nextA === 0) {
               output[outIdx] = 0;
               output[outIdx + 1] = 0;
               output[outIdx + 2] = 0;
+              output[outIdx + 3] = 0;
+            } else {
+              const scale = nextA / dstA255;
+              output[outIdx] = Math.min(nextA, Math.round(output[outIdx] * scale));
+              output[outIdx + 1] = Math.min(nextA, Math.round(output[outIdx + 1] * scale));
+              output[outIdx + 2] = Math.min(nextA, Math.round(output[outIdx + 2] * scale));
+              output[outIdx + 3] = nextA;
             }
             continue;
           }
@@ -242,31 +257,32 @@ export function paintGradientTiles(
           const sg = lut[lutIdx + 1] / 255;
           const sb = lut[lutIdx + 2] / 255;
           const da = dstA255 / 255;
-          const dr = output[outIdx] / 255;
-          const dg = output[outIdx + 1] / 255;
-          const db = output[outIdx + 2] / 255;
+          // Tile buffers store premultiplied RGBA; unpremultiply dst for blend math, then re-premultiply.
+          const dr = dstA255 > 0 ? Math.min(1, output[outIdx] / dstA255) : 0;
+          const dg = dstA255 > 0 ? Math.min(1, output[outIdx + 1] / dstA255) : 0;
+          const db = dstA255 > 0 ? Math.min(1, output[outIdx + 2] / dstA255) : 0;
 
           const br = blendMode === 'normal' ? sr : blendChannel(blendMode, dr, sr);
           const bg = blendMode === 'normal' ? sg : blendChannel(blendMode, dg, sg);
           const bb = blendMode === 'normal' ? sb : blendChannel(blendMode, db, sb);
 
           if (alphaLocked) {
-            output[outIdx] = Math.round((dr * (1 - effA) + br * effA) * 255);
-            output[outIdx + 1] = Math.round((dg * (1 - effA) + bg * effA) * 255);
-            output[outIdx + 2] = Math.round((db * (1 - effA) + bb * effA) * 255);
+            output[outIdx] = Math.min(dstA255, Math.max(0, Math.round((dr * (1 - effA) + br * effA) * dstA255)));
+            output[outIdx + 1] = Math.min(dstA255, Math.max(0, Math.round((dg * (1 - effA) + bg * effA) * dstA255)));
+            output[outIdx + 2] = Math.min(dstA255, Math.max(0, Math.round((db * (1 - effA) + bb * effA) * dstA255)));
             continue;
           }
 
           const outA = effA + da * (1 - effA);
           if (outA <= 0) continue;
-          const invOutA = 1 / outA;
+          const outA255 = Math.min(255, Math.max(0, Math.round(outA * 255)));
           const both = da * effA;
           const srcOnly = effA * (1 - da);
           const dstOnly = da * (1 - effA);
-          output[outIdx] = Math.min(255, Math.max(0, Math.round((br * both + sr * srcOnly + dr * dstOnly) * invOutA * 255)));
-          output[outIdx + 1] = Math.min(255, Math.max(0, Math.round((bg * both + sg * srcOnly + dg * dstOnly) * invOutA * 255)));
-          output[outIdx + 2] = Math.min(255, Math.max(0, Math.round((bb * both + sb * srcOnly + db * dstOnly) * invOutA * 255)));
-          output[outIdx + 3] = Math.min(255, Math.max(0, Math.round(outA * 255)));
+          output[outIdx] = Math.min(outA255, Math.max(0, Math.round((br * both + sr * srcOnly + dr * dstOnly) * 255)));
+          output[outIdx + 1] = Math.min(outA255, Math.max(0, Math.round((bg * both + sg * srcOnly + dg * dstOnly) * 255)));
+          output[outIdx + 2] = Math.min(outA255, Math.max(0, Math.round((bb * both + sb * srcOnly + db * dstOnly) * 255)));
+          output[outIdx + 3] = outA255;
         }
       }
     }
