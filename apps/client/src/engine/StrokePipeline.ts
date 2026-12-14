@@ -12,7 +12,7 @@ import {
 import { LayerManager, type BrushTarget, type StrokeInk } from './LayerManager';
 import { FLOATS_PER_DAB, RawPoint, StrokeWorkerEngine, type WorkerBrushConfig } from '../workers/stroke.worker';
 import { RulerManager } from './RulerManager';
-import { startTabletStroke, type TabletMotion, type TabletPoint, type TabletStroke } from './tabletInput';
+import { isAndroidInputHost, startTabletStroke, type TabletMotion, type TabletPoint, type TabletStroke } from './tabletInput';
 import {
   applySimulatedReleaseTaper, getQuickShapeDelayMs, getQuickShapeEnabled, getQuickShapeOptions, quickShapeRecognizeOptions,
 } from './inputPreferences';
@@ -684,7 +684,9 @@ export class StrokePipeline {
       opacity: props.opacity,
       stabilizerLevel: props.stabilizerLevel,
       // Pen and raw strokes reach the latest sample without a half-packet of spline lag.
-      followSamples: tablet.isPen || props.stabilizerLevel === 0,
+      // On Android (including external pen displays under DeX), keep C¹ quadratic midpoint splines
+      // when stabilizer > 0 so fast curves stay smooth instead of forming polygonal kinks.
+      followSamples: (!isAndroidInputHost() && tablet.isPen) || props.stabilizerLevel === 0,
       lowRateInput: !tablet.isPen,
       scatter: props.scatter,
       pressureCurve: tablet.curve ?? props.pressureCurve,

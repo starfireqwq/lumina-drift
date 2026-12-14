@@ -34,6 +34,7 @@ public final class NativeBridgeSelfTest {
         networkPolicy();
         nativeEvents();
         palmFilter();
+        stylusNormalizer();
         bridgeServer();
         System.out.println("PASS " + checks);
     }
@@ -319,6 +320,107 @@ public final class NativeBridgeSelfTest {
         } finally {
             server.stop();
         }
+    }
+
+    // ---------------------------------------------------------------- StylusInputNormalizer
+    static void stylusNormalizer() {
+        StylusInputNormalizer n = new StylusInputNormalizer();
+
+        // selectRawPressure prefers analog AXIS_PRESSURE when getPressure() is flat 0 or 1.
+        check(Math.abs(StylusInputNormalizer.selectRawPressure(1.0f, 0.32f) - 0.32f) < 1e-4f, "axis beats flat 1");
+        check(Math.abs(StylusInputNormalizer.selectRawPressure(0.0f, 0.25f) - 0.25f) < 1e-4f, "axis beats flat 0");
+        check(Math.abs(StylusInputNormalizer.selectRawPressure(0.60f, 0.30f) - 0.60f) < 1e-4f, "analog getPressure kept");
+
+        // Normalization for range > 1.0 (e.g. 16383 levels), Android heavy-press overdrive (1.06..1.5),
+        // and raw HID > 16 without declared range.
+        check(Math.abs(n.normalizePressure(10, 8191.5f, true, 0f, 16383f) - 0.5f) < 0.001f, "range 16383 normalized");
+        check(Math.abs(n.normalizePressure(13, 1.08f, true, 0f, 1f) - 1.0f) < 1e-4f, "heavy press 1.08 clamps cleanly to 1.0");
+        check(Math.abs(n.normalizePressure(13, 1.45f, false, 0f, 1f) - 1.0f) < 1e-4f, "heavy press 1.45 clamps cleanly to 1.0");
+        check(Math.abs(n.normalizePressure(11, 3000f, false, 0f, 1f) - (3000f / 4095f)) < 0.01f, "unnormalized 4095 peak learned");
+        check(Math.abs(n.normalizePressure(11, 2047.5f, false, 0f, 1f) - 0.5f) < 0.01f, "unnormalized 4095 scale normalized");
+        check(Math.abs(n.normalizePressure(12, 0.42f, true, 0f, 1f) - 0.42f) < 1e-4f, "normal 0..1 preserved");
+
+        // Built-in phone bare finger stays TOOL_FINGER even when toggle is ON.
+        n.setConvertPressureTouchToStylus(true);
+        int phoneFinger = n.resolveToolType(1, F, StylusInputNormalizer.SOURCE_TOUCHSCREEN,
+            false, false, true, 0f, 1f, 1.0f, 1.0f, 45f, 1);
+        check(phoneFinger == F, "built-in finger stays finger");
+
+        // External USB pen display downgraded to TOOL_FINGER is promoted automatically even with toggle OFF.
+        n.setConvertPressureTouchToStylus(false);
+        int huionFinger = n.resolveToolType(20, F, StylusInputNormalizer.SOURCE_TOUCHSCREEN,
+            true, false, true, 0f, 1f, 0.35f, 0.35f, 0f, 1);
+        check(huionFinger == S, "external pressure finger promoted to stylus");
+
+        // External USB pen display downgraded to TOOL_MOUSE is promoted automatically and strips SOURCE_MOUSE.
+        int dexMouse = n.resolveToolType(21, PalmRejectionFilter.TOOL_MOUSE, StylusInputNormalizer.SOURCE_MOUSE,
+            true, false, true, 0f, 1f, 0.5f, 0.5f, 0f, 1);
+        check(dexMouse == S, "external pressure mouse promoted to stylus");
+        int src = StylusInputNormalizer.promotedSource(StylusInputNormalizer.SOURCE_MOUSE, PalmRejectionFilter.TOOL_MOUSE);
+        check((src & StylusInputNormalizer.SOURCE_STYLUS) == StylusInputNormalizer.SOURCE_STYLUS, "promoted source has stylus");
+        check((src & StylusInputNormalizer.SOURCE_MOUSE) != StylusInputNormalizer.SOURCE_MOUSE, "promoted source strips mouse");
+
+        // Virtual display DeX pen (isExternal=false): only promoted when toggle is ON; remembers deviceId;
+        // 2-finger pinch is never promoted.
+        int virtOff = n.resolveToolType(30, F, StylusInputNormalizer.SOURCE_TOUCHSCREEN,
+            false, false, true, 0f, 1f, 0.28f, 0.28f, 0f, 1);
+        check(virtOff == F, "virtual finger untouched when toggle off");
+        n.setConvertPressureTouchToStylus(true);
+        int virtOn = n.resolveToolType(30, F, StylusInputNormalizer.SOURCE_TOUCHSCREEN,
+            false, false, true, 0f, 1f, 0.28f, 0.28f, 0f, 1);
+        check(virtOn == S, "virtual analog finger promoted when toggle on");
+        int virtNextDown = n.resolveToolType(30, F, StylusInputNormalizer.SOURCE_TOUCHSCREEN,
+            false, false, true, 0f, 1f, 0f, 0f, 0f, 1);
+        check(virtNextDown == S, "learned virtual device stays stylus on next down");
+        int pinch = n.resolveToolType(30, F, StylusInputNormalizer.SOURCE_TOUCHSCREEN,
+            false, false, true, 0f, 1f, 0.28f, 0.28f, 0f, 2);
+        check(pinch == F, "multi-touch pinch never promoted");
+
+        n.recordDiag(0, F, S, StylusInputNormalizer.SOURCE_TOUCHSCREEN, 20, "Huion Kamvas 16",
+            true, false, true, 0f, 1f, 0.4f, 0.4f, 0.4f, 0f, 0f, 0f, 1);
+        String json = n.toDiagJson("[]");
+        check(json.contains("\"deviceName\":\"Huion Kamvas 16\"") && json.contains("\"promotedToolType\":2"), "diag json");
+
+        // Active promoted pointer tracking keeps a fast stroke locked to TOOL_STYLUS until lift.
+        n.markPointerPromoted(7);
+        check(n.isPointerPromoted(7), "pointer 7 marked promoted");
+        n.clearPointerPromoted(7);
+        check(!n.isPointerPromoted(7), "pointer 7 cleared on lift");
+
+        String hwScript = NativeEvents.hardwareKeyScript(
+            "hw:k54:s44:m1", "key", "Ctrl+Z", 54, 44, 1, "", 0.0, "Huion Kamvas 16", true, 0
+        );
+        check(hwScript.contains("lumina-hardware-key") && hwScript.contains("\"id\":\"hw:k54:s44:m1\""), "hardware key script");
+
+        // UsbHidDialParser: 3-byte Surface Dial CW/CCW + button, 9-byte keyboard report, release resets dedupe.
+        UsbHidDialParser parser = new UsbHidDialParser();
+        // 3-byte Surface Dial: reportId=1, +10 deg => (10 << 1) = 0x14, 0x00
+        UsbHidDialParser.ParsedEvent cw = parser.parse(new byte[] {0x01, 0x14, 0x00}, 3);
+        check(cw != null && "dial".equals(cw.kind) && "dial:usb_r1:+".equals(cw.id), "usb surface dial CW");
+        // -10 deg in 15-bit two's complement = 0x7FF6 => low7=0x76<<1=0xEC, hi8=0xFF
+        UsbHidDialParser.ParsedEvent ccw = parser.parse(new byte[] {0x01, (byte) 0xEC, (byte) 0xFF}, 3);
+        check(ccw != null && "dial".equals(ccw.kind) && "dial:usb_r1:-".equals(ccw.id), "usb surface dial CCW");
+        // Button press deduplicates until release report
+        UsbHidDialParser.ParsedEvent btn1 = parser.parse(new byte[] {0x01, 0x01, 0x00}, 3);
+        check(btn1 != null && "key".equals(btn1.kind), "usb dial button press");
+        check(parser.parse(new byte[] {0x01, 0x01, 0x00}, 3) == null, "usb dial button held deduped");
+        check(parser.parse(new byte[] {0x01, 0x00, 0x00}, 3) == null, "usb dial release ignored");
+        check(parser.parse(new byte[] {0x01, 0x01, 0x00}, 3) != null, "usb dial button fires again after release");
+        // 9-byte HID keyboard report: reportId=3, Ctrl+Alt (0x05), reserved 0, Z (0x1D)
+        UsbHidDialParser.ParsedEvent kb = parser.parse(new byte[] {0x03, 0x05, 0x00, 0x1D, 0, 0, 0, 0, 0}, 9);
+        check(kb != null && "Ctrl+Alt+Z".equals(kb.label), "usb hid keyboard Ctrl+Alt+Z");
+
+        // Huion GS1563 9-byte reportId 0x11 dial packets across slow & fast speeds unify to CW (+) / CCW (-).
+        UsbHidDialParser.ParsedEvent hCwSlow = parser.parse(new byte[] {0x11, 0x00, 0x01, 0x00, 0, 0, 0, 0, 0}, 9);
+        UsbHidDialParser.ParsedEvent hCwFast = parser.parse(new byte[] {0x11, 0x00, 0x21, 0x00, 0, 0, 0, 0, 0}, 9);
+        check(hCwSlow != null && "dial:usb_r17:+".equals(hCwSlow.id), "huion 0x11 CW slow unified");
+        check(hCwFast != null && "dial:usb_r17:+".equals(hCwFast.id), "huion 0x11 CW fast unified");
+        UsbHidDialParser.ParsedEvent hCcwSlow = parser.parse(new byte[] {0x11, 0x00, (byte) 0xF8, (byte) 0xFF, 0, 0, 0, 0, 0}, 9);
+        UsbHidDialParser.ParsedEvent hCcwFast = parser.parse(new byte[] {0x11, 0x00, (byte) 0xDD, (byte) 0xFF, 0, 0, 0, 0, 0}, 9);
+        check(hCcwSlow != null && "dial:usb_r17:-".equals(hCcwSlow.id), "huion 0x11 CCW slow unified");
+        check(hCcwFast != null && "dial:usb_r17:-".equals(hCcwFast.id), "huion 0x11 CCW fast unified");
+        UsbHidDialParser.ParsedEvent hBtn = parser.parse(new byte[] {0x11, 0x01, 0x00, 0x00, 0, 0, 0, 0, 0}, 9);
+        check(hBtn != null && "usb:r17:btn1".equals(hBtn.id) && "key".equals(hBtn.kind), "huion 0x11 center button");
     }
 
     // ---------------------------------------------------------------- serve mode for the JS bridge test

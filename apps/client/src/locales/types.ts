@@ -3063,6 +3063,9 @@ export interface Translations {
     showBrushCrosshairDesc: string;
     touchSimulatedPressure: string;
     touchSimulatedPressureDesc: string;
+    pressureTouchAsStylus: string;
+    pressureTouchAsStylusDesc: string;
+    androidInputDiagLabel: string;
     motionTitle: string;
     motionDesc: string;
     motionOn: string;
@@ -4485,5 +4488,25 @@ export interface Translations {
     reset: string;
     overlayBrushSize: string;
     unsupported: string;
+  };
+  expressKeys: {
+    title: string;
+    desc: string;
+    enabled: string;
+    captureButton: string;
+    capturing: string;
+    cancelCapture: string;
+    lastDetected: string;
+    emptyHint: string;
+    colKey: string;
+    colAction: string;
+    unassigned: string;
+    remove: string;
+    reset: string;
+    connectUsbDial: string;
+    disconnectUsbDial: string;
+    usbDialConnected: string;
+    searchActionPlaceholder: string;
+    noMatchingActions: string;
   };
 }

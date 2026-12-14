@@ -214,6 +214,7 @@ import { OpLogPanel } from './workspace/OpLogPanel';
 import { QuickKeysPanel } from './workspace/QuickActions';
 import { ValuePickerPanel } from './valuePicker/ValuePickerPanel';
 import { GamepadLayer } from './gamepad/GamepadLayer';
+import { TabletExpressKeysLayer } from './tablet/TabletExpressKeysLayer';
 import { playWorkspaceEntrance } from './workspace/workspaceEntrance';
 import type { ToolContext } from './workspace/tools/toolContext';
 import { LIQUIFY_TOOLS, useLiquifyTool } from './workspace/tools/useLiquifyTool';
@@ -10362,6 +10363,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       />
 
       <GamepadLayer />
+      <TabletExpressKeysLayer />
 
       {isResizeModalOpen && (
         <Suspense fallback={null}>

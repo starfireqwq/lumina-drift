@@ -23,6 +23,7 @@ final class NativeEvents {
     static final String SAVE_PROGRESS_EVENT = "lumina-native-save-progress";
     static final String APP_PAUSE_EVENT = "lumina-app-pause";
     static final String APP_RESUME_EVENT = "lumina-app-resume";
+    static final String HARDWARE_KEY_EVENT = "lumina-hardware-key";
 
     /**
      * Maps onTrimMemory levels to the `lumina-memory-pressure` detail consumed by
@@ -64,6 +65,34 @@ final class NativeEvents {
         String detail = "{\"session\":" + quote(session) + ",\"phase\":" + quote(phase)
             + ",\"done\":" + Math.max(0, done) + ",\"total\":" + Math.max(0, total) + "}";
         return dispatch(SAVE_PROGRESS_EVENT, detail);
+    }
+
+    static String hardwareKeyScript(
+        String id,
+        String kind,
+        String label,
+        int keyCode,
+        int scanCode,
+        int mods,
+        String axis,
+        double delta,
+        String deviceName,
+        boolean external,
+        int repeat
+    ) {
+        String detail = "{\"id\":" + quote(id)
+            + ",\"kind\":" + quote(kind)
+            + ",\"label\":" + quote(label)
+            + ",\"keyCode\":" + keyCode
+            + ",\"scanCode\":" + scanCode
+            + ",\"mods\":" + mods
+            + ",\"axis\":" + quote(axis)
+            + ",\"delta\":" + String.format(Locale.ROOT, "%.3f", delta)
+            + ",\"deviceName\":" + quote(deviceName)
+            + ",\"external\":" + external
+            + ",\"repeat\":" + Math.max(0, repeat)
+            + "}";
+        return dispatch(HARDWARE_KEY_EVENT, detail);
     }
 
     static String dispatch(String event, String detailJson) {

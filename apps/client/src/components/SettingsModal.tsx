@@ -2,6 +2,7 @@ import { QUICK_SHAPE_KINDS } from '../engine/quickShape';
 import { ColorDropSettingsSection } from './workspace/ColorDropSettingsSection';
 import { ColorWheelSettingsSection } from './workspace/ColorWheelSettingsSection';
 import { GamepadSettingsSection } from './gamepad/GamepadSettingsSection';
+import { TabletExpressKeysSection } from './tablet/TabletExpressKeysSection';
 import { SimulatedPressureSettingsSection } from './workspace/SimulatedPressureSettingsSection';
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
@@ -55,16 +56,19 @@ import {
   applySimulatedReleaseTaper,
   getDesktopPopupPaletteEnabled,
   getDesktopPopupPaletteTrigger,
+  getPressureTouchAsStylus,
   getQuickShapeDelayMs,
   getQuickShapeEnabled,
   getShowBrushCrosshair,
   setDesktopPopupPaletteEnabled,
   setDesktopPopupPaletteTrigger,
+  setPressureTouchAsStylus,
   setQuickShapeDelayMs,
   setQuickShapeEnabled,
   setShowBrushCrosshair,
   subscribeDesktopPopupPaletteEnabled,
   subscribeDesktopPopupPaletteTrigger,
+  subscribePressureTouchAsStylus,
   subscribeQuickShapeDelayMs,
   getQuickShapeOptions,
   setQuickShapeOptions,
@@ -382,6 +386,40 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     saveStylusPressureCurve(curve);
   }, []);
   const tablet = useSyncExternalStore(subscribeTablet, getTabletSnapshot);
+  const pressureTouchAsStylus = useSyncExternalStore(
+    subscribePressureTouchAsStylus,
+    getPressureTouchAsStylus,
+    getPressureTouchAsStylus,
+  );
+  const [androidInputDiag, setAndroidInputDiag] = useState<string | null>(null);
+  const refreshAndroidInputDiag = useCallback(() => {
+    const mobile = typeof window !== 'undefined'
+      ? (window as { atelierMobile?: { getInputDiagnostics?: () => Promise<Record<string, unknown>> } }).atelierMobile
+      : undefined;
+    if (!mobile?.getInputDiagnostics) return;
+    void mobile.getInputDiagnostics().then((diag) => {
+      if (!diag || typeof diag !== 'object') return;
+      const toolNames = ['UNK', 'FINGER', 'STYLUS', 'MOUSE', 'ERASER', 'PALM'];
+      const tool = toolNames[Number(diag.toolType)] ?? String(diag.toolType ?? '?');
+      const eff = toolNames[Number(diag.promotedToolType)] ?? String(diag.promotedToolType ?? '?');
+      const src = typeof diag.source === 'number' ? `0x${(diag.source >>> 0).toString(16)}` : '?';
+      const rawP = Number(diag.rawPressure ?? 0).toFixed(3);
+      const axisP = Number(diag.axisPressure ?? 0).toFixed(3);
+      const normP = Number(diag.normalizedPressure ?? 0).toFixed(3);
+      const range = diag.hasPressureRange
+        ? `${Number(diag.rangeMin ?? 0).toFixed(2)}..${Number(diag.rangeMax ?? 1).toFixed(2)}`
+        : 'none';
+      const ext = diag.external ? 'ext' : 'int';
+      const major = Number(diag.touchMajor ?? 0).toFixed(1);
+      const dev = typeof diag.deviceName === 'string' && diag.deviceName ? diag.deviceName : `#${String(diag.deviceId ?? -1)}`;
+      setAndroidInputDiag(
+        `${tool}→${eff} | src=${src} ${ext} | p=${rawP} axis=${axisP} norm=${normP} (${range}) | maj=${major} | ${dev}`,
+      );
+    }).catch(() => {});
+  }, []);
+  useEffect(() => {
+    if (isOpen && activeTab === 'pressure') refreshAndroidInputDiag();
+  }, [isOpen, activeTab, pressureTouchAsStylus, refreshAndroidInputDiag]);
   const showBrushCrosshair = useSyncExternalStore(subscribeShowBrushCrosshair, getShowBrushCrosshair, getShowBrushCrosshair);
   const popupPaletteEnabled = useSyncExternalStore(subscribeDesktopPopupPaletteEnabled, getDesktopPopupPaletteEnabled, getDesktopPopupPaletteEnabled);
   const popupPaletteTrigger = useSyncExternalStore(subscribeDesktopPopupPaletteTrigger, getDesktopPopupPaletteTrigger, getDesktopPopupPaletteTrigger);
@@ -685,6 +723,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     lastTestPoint.current = null;
     simulatedTestPath.current = null;
     setPressureReading((reading) => ({ ...reading, raw: 0, mapped: 0 }));
+    refreshAndroidInputDiag();
   };
 
   useEffect(() => () => {
@@ -706,6 +745,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     ctx.fillStyle = theme === 'dark' ? '#181920' : '#f8fafc';
     ctx.fillRect(0, 0, canvas.width, canvas.height);
     setPressureReading((reading) => ({ ...reading, raw: 0, mapped: 0 }));
+    refreshAndroidInputDiag();
   };
 
   const handleSaveServerUrl = () => {
@@ -1076,6 +1116,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </details>
                 );
               })()}
+
+              <div data-settings-section="tablet-express-keys">
+                <TabletExpressKeysSection />
+              </div>
 
               <div data-settings-section="gamepad">
                 <GamepadSettingsSection />
@@ -1729,6 +1773,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <span>{settings.tabletActive}</span>
                   <output data-tablet-mode={tablet.mode} data-tablet-native-source={tablet.nativeSource ?? 'none'}>{modeLabel[tablet.mode]}</output>
                 </div>
+                <label className="mt-3 pt-2.5 border-t border-neutral-800/80 flex items-start justify-between gap-3 cursor-pointer">
+                  <span className="flex flex-col gap-0.5">
+                    <span className="font-medium text-neutral-100">{settings.pressureTouchAsStylus}</span>
+                    <span className="text-[11px] text-neutral-400">{settings.pressureTouchAsStylusDesc}</span>
+                  </span>
+                  <input
+                    type="checkbox"
+                    data-setting="pressure-touch-as-stylus"
+                    checked={pressureTouchAsStylus}
+                    onChange={(e) => setPressureTouchAsStylus(e.target.checked)}
+                    className="mt-0.5 shrink-0"
+                  />
+                </label>
                 {tablet.preference === 'ink' && tablet.mode === 'wintab' && (
                   <p className="mt-2 text-neutral-400">{settings.tabletPending}</p>
                 )}
@@ -1796,6 +1853,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     </div>
                   </div>
                 </div>
+                {androidInputDiag && (
+                  <div
+                    data-android-input-diag="true"
+                    className="rounded-lg border border-neutral-800 bg-neutral-950/80 px-2.5 py-1.5 text-[10px] font-mono text-neutral-400 break-all"
+                  >
+                    <span className="text-neutral-300 font-semibold mr-1.5">{settings.androidInputDiagLabel}:</span>
+                    <span>{androidInputDiag}</span>
+                  </div>
+                )}
               </div>
             </div>
           )}

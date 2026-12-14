@@ -1,5 +1,5 @@
 import type { InkSample, TabletMode, TabletPreference, WinTabSample, WinTabStatus, WinTabUpdate } from '../../electron/tabletProtocol';
-import { getMouseSimulatedPressure, getSimulatedPressureSettings, getTouchSimulatedPressure, TouchPressureSimulator } from './inputPreferences';
+import { getMouseSimulatedPressure, getPressureTouchAsStylus, getSimulatedPressureSettings, getTouchSimulatedPressure, TouchPressureSimulator } from './inputPreferences';
 import { DEFAULT_PRESSURE_CURVE, readStylusPressureCurve } from './stylusPressure';
 
 type DesktopTablet = {
@@ -189,14 +189,32 @@ export function isTabletEraser(event: InputEvent, starting = false): boolean {
   return false;
 }
 
+export function isAndroidInputHost(): boolean {
+  if ((globalThis as { atelierMobile?: { isAndroid?: boolean } }).atelierMobile?.isAndroid) return true;
+  return typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent || '');
+}
+
+export function hasAnalogPressure(event: Pick<PointerEvent, 'pressure'>): boolean {
+  return Number.isFinite(event.pressure) && event.pressure > 0.0005 && event.pressure < 0.9995 && Math.abs(event.pressure - 0.5) > 0.0005;
+}
+
+export function isPressureTouchAsStylus(event: Pick<PointerEvent, 'pointerType' | 'pressure'> & { width?: number; height?: number }): boolean {
+  if (!getPressureTouchAsStylus()) return false;
+  if (event.pointerType === 'touch') {
+    return hasAnalogPressure(event) || (typeof event.width === 'number' && event.width <= 1 && typeof event.height === 'number' && event.height <= 1);
+  }
+  return event.pointerType === 'mouse' && hasAnalogPressure(event);
+}
+
 export class TabletStroke {
   readonly generation = generation;
   readonly pointerId: number;
   private readonly pointerIsPen: boolean;
   private readonly pointerIsTouch: boolean;
   private readonly pointerIsMouse: boolean;
+  private pressureTouchPromoted: boolean;
   private readonly pressureSimulator?: TouchPressureSimulator;
-  private readonly penCurve;
+  private penCurve;
   private readonly contactMask: number;
   private readonly expectsEraser: boolean;
   private lastNativePressure: number;
@@ -220,6 +238,10 @@ export class TabletStroke {
     this.pointerIsPen = event.pointerType === 'pen';
     this.pointerIsTouch = event.pointerType === 'touch';
     this.pointerIsMouse = event.pointerType === 'mouse';
+    const convertTouch = getPressureTouchAsStylus();
+    this.pressureTouchPromoted = Boolean(
+      convertTouch && (this.pointerIsTouch || (this.pointerIsMouse && hasAnalogPressure(event)))
+    );
     this.pressureSimulator = !this.isPen && ((this.pointerIsTouch && getTouchSimulatedPressure()) ||
         (this.pointerIsMouse && getMouseSimulatedPressure()))
       ? new TouchPressureSimulator(sample ? this.nativePoint(sample, event) : event, getSimulatedPressureSettings())
@@ -238,7 +260,7 @@ export class TabletStroke {
     this.previousPoint = this.initialPoint;
     this.latestEvent = event;
     if (trackMotion && sample && source) this.queueAfter(sample, source);
-    if (trackMotion && 'isTrusted' in event && event.isTrusted && event.pointerType !== 'touch' && typeof window !== 'undefined' &&
+    if (trackMotion && !isAndroidInputHost() && 'isTrusted' in event && event.isTrusted && event.pointerType !== 'touch' && typeof window !== 'undefined' &&
         'onpointerrawupdate' in window) {
       window.addEventListener('pointerrawupdate', this.onRawPointer, true);
     }
@@ -249,7 +271,7 @@ export class TabletStroke {
   }
 
   get isPen() {
-    return this.pointerIsPen || (this.nativeSource !== undefined && this.nativeSource !== 'mouse');
+    return this.pointerIsPen || this.pressureTouchPromoted || (this.nativeSource !== undefined && this.nativeSource !== 'mouse');
   }
 
   get isSimulatedPressure() {
@@ -292,6 +314,10 @@ export class TabletStroke {
       const pressure = matchedSample(event, this.nativeLast?.cursor, this.nativeSource === 'ink' ? nativeInk : samples)?.pressure;
       if (pressure !== undefined) this.lastNativePressure = pressure;
     }
+    if (!this.pressureTouchPromoted && this.pointerIsMouse && getPressureTouchAsStylus() && hasAnalogPressure(event)) {
+      this.pressureTouchPromoted = true;
+      if (!this.penCurve) this.penCurve = readStylusPressureCurve() ?? DEFAULT_PRESSURE_CURVE;
+    }
     // A 0.5 contact packet can be real pen pressure. The raster pipeline resolves ambiguous rebound at lift.
     const raw = event.nativePressure ?? (this.nativeSource ? this.lastNativePressure : event.pressure);
     if (!this.isPen) {
@@ -314,6 +340,14 @@ export class TabletStroke {
 
   isContact(event: InputEvent) {
     if (event.pointerType === 'touch') return true;
+    // On Android WebView, external / promoted stylus move & coalesced packets can carry buttons === 0
+    // while the pen tip is still pressed with positive pressure.
+    if (isAndroidInputHost() && event.pointerType === 'pen') {
+      if (this.contactMask === PEN_ERASER_MASK) {
+        return (event.buttons & PEN_ERASER_MASK) !== 0 || event.pressure > 0;
+      }
+      return ((event.buttons & 1) !== 0 || event.pressure > 0) && (event.buttons & PEN_ERASER_MASK) === 0;
+    }
     // Windows can deliver an isolated zero-pressure sample while tip contact remains down.
     return (event.buttons & this.contactMask) !== 0 &&
       (this.contactMask === PEN_ERASER_MASK || (event.buttons & PEN_ERASER_MASK) === 0);
@@ -350,9 +384,13 @@ export class TabletStroke {
     let batch: PointerEvent[] = [];
     try { batch = event.getCoalescedEvents?.() ?? []; } catch { /* Some synthetic pointers have no batch. */ }
     const points: TabletPoint[] = [];
+    let lastTs = -Infinity;
     for (const point of batch) {
-      if (this.isContact(point)) points.push(point);
-      else if (lifted) break;
+      if (this.isContact(point)) {
+        if (point.timeStamp < lastTs) continue;
+        lastTs = point.timeStamp;
+        points.push(point);
+      } else if (lifted) break;
     }
     // The dispatched trusted event can have interpolated coordinates.
     if (!lifted && (!points.length || (!event.isTrusted && points.at(-1) !== event))) points.push(event);

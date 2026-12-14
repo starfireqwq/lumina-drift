@@ -2,6 +2,7 @@ import { QUICK_SHAPE_KINDS, quickShapeToleranceFor, type QuickShapeKind, type Qu
 export const SHOW_BRUSH_CROSSHAIR_KEY = 'atelier_show_brush_crosshair';
 export const TOUCH_SIMULATED_PRESSURE_KEY = 'atelier_touch_simulated_pressure';
 export const MOUSE_SIMULATED_PRESSURE_KEY = 'atelier_mouse_simulated_pressure';
+export const PRESSURE_TOUCH_AS_STYLUS_KEY = 'atelier_pressure_touch_as_stylus';
 export const SIMULATED_PRESSURE_SETTINGS_KEY = 'atelier_simulated_pressure_settings';
 export const DESKTOP_POPUP_PALETTE_ENABLED_KEY = 'atelier_desktop_popup_palette_enabled';
 export const DESKTOP_POPUP_PALETTE_TRIGGER_KEY = 'atelier_desktop_popup_palette_trigger';
@@ -125,6 +126,7 @@ function normalizeQuickShapeDelay(value: number) {
 let showBrushCrosshair = readBooleanPreference(SHOW_BRUSH_CROSSHAIR_KEY, true);
 let touchSimulatedPressure = readBooleanPreference(TOUCH_SIMULATED_PRESSURE_KEY, false);
 let mouseSimulatedPressure = readBooleanPreference(MOUSE_SIMULATED_PRESSURE_KEY, false);
+let pressureTouchAsStylus = readBooleanPreference(PRESSURE_TOUCH_AS_STYLUS_KEY, false);
 let simulatedPressureSettings = readSimulatedPressureSettings();
 let desktopPopupPaletteEnabled = readBooleanPreference(DESKTOP_POPUP_PALETTE_ENABLED_KEY, true);
 const savedPopupPaletteTrigger = readPreference(DESKTOP_POPUP_PALETTE_TRIGGER_KEY);
@@ -135,6 +137,7 @@ let desktopPopupPaletteTrigger: DesktopPopupPaletteTrigger = isDesktopPopupPalet
 const crosshairListeners = new Set<() => void>();
 const touchPressureListeners = new Set<() => void>();
 const mousePressureListeners = new Set<() => void>();
+const pressureTouchAsStylusListeners = new Set<() => void>();
 const simulatedPressureSettingsListeners = new Set<() => void>();
 const desktopPopupPaletteEnabledListeners = new Set<() => void>();
 const desktopPopupPaletteTriggerListeners = new Set<() => void>();
@@ -284,6 +287,35 @@ export function setMouseSimulatedPressure(next: boolean) {
 export function subscribeMouseSimulatedPressure(listener: () => void) {
   mousePressureListeners.add(listener);
   return () => { mousePressureListeners.delete(listener); };
+}
+
+type AndroidInputBridge = {
+  setInputPreferences?: (prefs: { pressureTouchToStylus?: boolean }) => Promise<unknown>;
+};
+
+function syncAndroidPressureTouchPref(enabled: boolean) {
+  try {
+    const mobile = (globalThis as { atelierMobile?: AndroidInputBridge }).atelierMobile;
+    void mobile?.setInputPreferences?.({ pressureTouchToStylus: enabled })?.catch?.(() => {});
+  } catch {
+    // Ignore when bridge is absent.
+  }
+}
+
+export const getPressureTouchAsStylus = () => pressureTouchAsStylus;
+
+export function setPressureTouchAsStylus(next: boolean) {
+  const normalized = Boolean(next);
+  if (normalized === pressureTouchAsStylus) return;
+  pressureTouchAsStylus = normalized;
+  writeBooleanPreference(PRESSURE_TOUCH_AS_STYLUS_KEY, normalized);
+  syncAndroidPressureTouchPref(normalized);
+  pressureTouchAsStylusListeners.forEach(listener => listener());
+}
+
+export function subscribePressureTouchAsStylus(listener: () => void) {
+  pressureTouchAsStylusListeners.add(listener);
+  return () => { pressureTouchAsStylusListeners.delete(listener); };
 }
 
 export const getSimulatedPressureSettings = () => simulatedPressureSettings;

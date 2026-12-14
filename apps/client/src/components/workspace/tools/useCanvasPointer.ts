@@ -5,7 +5,7 @@ import { RulerManager } from '../../../engine/RulerManager';
 import type { BrushProperties } from '../../../engine/BrushRenderer';
 import type { OutlineSettings } from '../../../engine/colorOutline';
 import { eraserStrokeProperties, loadBrushTool } from '../../../engine/brushToolSettings';
-import { hasDrawingContact, isTabletEraser } from '../../../engine/tabletInput';
+import { hasDrawingContact, isPressureTouchAsStylus, isTabletEraser } from '../../../engine/tabletInput';
 import {
   classifyMultiFingerTap,
   detectThreeFingerSwipeDown,
@@ -437,7 +437,7 @@ export function useCanvasPointer(ctx: ToolContext, tools: CanvasTools, deps: Poi
     if (e.button !== 0 && (e.buttons & 1) === 0 && e.pointerType !== 'touch' && e.pointerType !== 'pen') return;
     if (isTransformActive) return;
 
-    if (e.pointerType === 'touch') {
+    if (e.pointerType === 'touch' && !isPressureTouchAsStylus(e.nativeEvent)) {
       const gestures = getTouchGestureSettings();
       // Stylus-only mode: ignore single-finger touch completely (multi-finger gestures still work above)
       if (gestures.singleFingerMode === 'ignore') {

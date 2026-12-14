@@ -1,0 +1,199 @@
+import { useSyncExternalStore } from 'react';
+
+export interface ExpressKeyBinding {
+  id: string;
+  label: string;
+  actionId: string;
+  kind: 'key' | 'dial';
+  deviceName?: string;
+}
+
+export interface ExpressKeySettings {
+  enabled: boolean;
+  bindings: ExpressKeyBinding[];
+}
+
+export interface HardwareKeySignal {
+  id: string;
+  kind: 'key' | 'dial';
+  label: string;
+  keyCode?: number;
+  scanCode?: number;
+  mods?: number;
+  axis?: string;
+  delta?: number;
+  deviceName?: string;
+  external?: boolean;
+  repeat?: number;
+}
+
+export const EXPRESS_KEYS_STORAGE_KEY = 'atelier_tablet_express_keys_v1';
+export const HARDWARE_KEY_EVENT = 'lumina-hardware-key';
+
+const DEFAULT_SETTINGS: ExpressKeySettings = {
+  enabled: true,
+  bindings: [],
+};
+
+const listeners = new Set<() => void>();
+let captureActive = false;
+
+function normalizeBinding(raw: unknown): ExpressKeyBinding | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  const id = typeof obj.id === 'string' ? obj.id.trim() : '';
+  if (!id) return null;
+  const label = typeof obj.label === 'string' && obj.label.trim() ? obj.label.trim() : id;
+  const actionId = typeof obj.actionId === 'string' ? obj.actionId.trim() : '';
+  const kind = obj.kind === 'dial' ? 'dial' : 'key';
+  const deviceName = typeof obj.deviceName === 'string' && obj.deviceName.trim() ? obj.deviceName.trim() : undefined;
+  return { id, label, actionId, kind, ...(deviceName ? { deviceName } : {}) };
+}
+
+function readSettings(): ExpressKeySettings {
+  try {
+    const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(EXPRESS_KEYS_STORAGE_KEY) : null;
+    if (!raw) return DEFAULT_SETTINGS;
+    const parsed = JSON.parse(raw) as Partial<ExpressKeySettings>;
+    const bindings = Array.isArray(parsed?.bindings)
+      ? parsed.bindings.map(normalizeBinding).filter((b): b is ExpressKeyBinding => b !== null)
+      : [];
+    return {
+      enabled: typeof parsed?.enabled === 'boolean' ? parsed.enabled : true,
+      bindings,
+    };
+  } catch {
+    return DEFAULT_SETTINGS;
+  }
+}
+
+let cached: ExpressKeySettings = readSettings();
+
+type AndroidExpressKeyBridge = {
+  setExpressKeyConfig?: (cfg: { enabled?: boolean; capture?: boolean; mappedIds?: string[] }) => Promise<unknown>;
+};
+
+export function syncExpressKeysToAndroid() {
+  try {
+    const mobile = (globalThis as { atelierMobile?: AndroidExpressKeyBridge }).atelierMobile;
+    if (!mobile?.setExpressKeyConfig) return;
+    const mappedIds = cached.bindings.filter((b) => Boolean(b.actionId)).map((b) => b.id);
+    void mobile.setExpressKeyConfig({
+      enabled: cached.enabled,
+      capture: captureActive,
+      mappedIds,
+    }).catch(() => {});
+  } catch {
+    // Ignore outside Android host.
+  }
+}
+
+function commit(next: ExpressKeySettings) {
+  cached = next;
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(EXPRESS_KEYS_STORAGE_KEY, JSON.stringify(next));
+    }
+  } catch {
+    // Storage unavailable.
+  }
+  syncExpressKeysToAndroid();
+  listeners.forEach((fn) => fn());
+}
+
+export function getExpressKeySettings(): ExpressKeySettings {
+  return cached;
+}
+
+export function subscribeExpressKeySettings(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => { listeners.delete(listener); };
+}
+
+export function useExpressKeySettings(): ExpressKeySettings {
+  return useSyncExternalStore(subscribeExpressKeySettings, getExpressKeySettings, getExpressKeySettings);
+}
+
+export function saveExpressKeySettings(patch: Partial<ExpressKeySettings>): ExpressKeySettings {
+  const next: ExpressKeySettings = {
+    enabled: patch.enabled !== undefined ? Boolean(patch.enabled) : cached.enabled,
+    bindings: patch.bindings !== undefined ? patch.bindings : cached.bindings,
+  };
+  commit(next);
+  return next;
+}
+
+export function upsertExpressKeyBinding(binding: ExpressKeyBinding): ExpressKeySettings {
+  const idx = cached.bindings.findIndex((b) => b.id === binding.id);
+  const nextBindings = idx >= 0
+    ? cached.bindings.map((b, i) => (i === idx ? { ...b, ...binding } : b))
+    : [...cached.bindings, binding];
+  return saveExpressKeySettings({ bindings: nextBindings });
+}
+
+export function updateExpressKeyAction(id: string, actionId: string): ExpressKeySettings {
+  const nextBindings = cached.bindings.map((b) => (b.id === id ? { ...b, actionId } : b));
+  return saveExpressKeySettings({ bindings: nextBindings });
+}
+
+export function removeExpressKeyBinding(id: string): ExpressKeySettings {
+  return saveExpressKeySettings({ bindings: cached.bindings.filter((b) => b.id !== id) });
+}
+
+export function resetExpressKeyBindings(): ExpressKeySettings {
+  return saveExpressKeySettings({ bindings: [] });
+}
+
+export function isExpressKeyCaptureActive(): boolean {
+  return captureActive;
+}
+
+export function setExpressKeyCaptureActive(active: boolean) {
+  const normalized = Boolean(active);
+  if (normalized === captureActive) return;
+  captureActive = normalized;
+  syncExpressKeysToAndroid();
+}
+
+const MODIFIER_ONLY_KEYS = new Set([
+  'Control', 'Shift', 'Alt', 'Meta', 'CapsLock', 'NumLock', 'ScrollLock',
+]);
+
+export function signalFromKeyboardEvent(ev: Pick<KeyboardEvent, 'key' | 'code' | 'ctrlKey' | 'altKey' | 'shiftKey' | 'metaKey' | 'repeat'>): HardwareKeySignal | null {
+  if (!ev.key || MODIFIER_ONLY_KEYS.has(ev.key)) return null;
+  const mods: string[] = [];
+  if (ev.ctrlKey) mods.push('Ctrl');
+  if (ev.altKey) mods.push('Alt');
+  if (ev.shiftKey) mods.push('Shift');
+  if (ev.metaKey) mods.push('Meta');
+  const code = ev.code || ev.key;
+  const keyDisplay = ev.key === ' ' ? 'Space' : ev.key.length === 1 ? ev.key.toUpperCase() : ev.key;
+  const label = mods.length ? `${mods.join('+')}+${keyDisplay}` : keyDisplay;
+  const id = `web:${mods.join('+')}${mods.length ? '+' : ''}${code}`;
+  return {
+    id,
+    kind: 'key',
+    label,
+    repeat: ev.repeat ? 1 : 0,
+  };
+}
+
+export function signalFromWheelEvent(ev: Pick<WheelEvent, 'deltaX' | 'deltaY'>): HardwareKeySignal | null {
+  const useX = Math.abs(ev.deltaX) > Math.abs(ev.deltaY);
+  const delta = useX ? ev.deltaX : ev.deltaY;
+  if (Math.abs(delta) < 0.01) return null;
+  const axis = useX ? 'hscroll' : 'vscroll';
+  const dir = delta > 0 ? '+' : '-';
+  return {
+    id: `dial:${axis}:${dir}`,
+    kind: 'dial',
+    label: `Dial ${axis.toUpperCase()} ${dir}`,
+    axis,
+    delta,
+  };
+}
+
+export function findExpressKeyBinding(settings: ExpressKeySettings, signalId: string): ExpressKeyBinding | undefined {
+  if (!settings.enabled || !signalId) return undefined;
+  return settings.bindings.find((b) => b.id === signalId && Boolean(b.actionId));
+}

@@ -219,6 +219,50 @@
     }
   };
 
+  const syncInputPreferences = async (prefs = {}) => {
+    const params = new URLSearchParams();
+    if (prefs.pressureTouchToStylus !== undefined) {
+      params.set('pressureTouchToStylus', prefs.pressureTouchToStylus ? '1' : '0');
+    }
+    const response = await nativeFetch(`${BRIDGE}input?${params}`, { cache: 'no-store' });
+    return readJson(response);
+  };
+  const getInputDiagnostics = async () => {
+    const response = await nativeFetch(`${BRIDGE}input-diag`, { cache: 'no-store' });
+    return readJson(response);
+  };
+  const setExpressKeyConfig = async (cfg = {}) => {
+    const params = new URLSearchParams();
+    if (cfg.enabled !== undefined) params.set('enabled', cfg.enabled ? '1' : '0');
+    if (cfg.capture !== undefined) params.set('capture', cfg.capture ? '1' : '0');
+    if (Array.isArray(cfg.mappedIds)) params.set('ids', cfg.mappedIds.join(','));
+    const response = await nativeFetch(`${BRIDGE}express-keys?${params}`, { cache: 'no-store' });
+    return readJson(response);
+  };
+  const getExpressKeyDiagnostics = async () => {
+    const response = await nativeFetch(`${BRIDGE}express-keys-diag`, { cache: 'no-store' });
+    return readJson(response);
+  };
+  const controlUsbDial = async (action = 'status') => {
+    const response = await nativeFetch(`${BRIDGE}usb-dial?action=${encodeURIComponent(action)}`, { cache: 'no-store' });
+    return readJson(response);
+  };
+  try {
+    const saved = window.localStorage.getItem('atelier_pressure_touch_as_stylus');
+    if (saved === '1' || saved === 'true') {
+      syncInputPreferences({ pressureTouchToStylus: true }).catch(() => {});
+    }
+    const savedExpress = JSON.parse(window.localStorage.getItem('atelier_tablet_express_keys_v1') || 'null');
+    if (savedExpress && typeof savedExpress === 'object') {
+      const ids = Array.isArray(savedExpress.bindings)
+        ? savedExpress.bindings.map((b) => (b && typeof b.id === 'string' && b.actionId ? b.id : '')).filter(Boolean)
+        : [];
+      setExpressKeyConfig({ enabled: Boolean(savedExpress.enabled), capture: false, mappedIds: ids }).catch(() => {});
+    }
+  } catch {
+    // localStorage unavailable
+  }
+
   let beforeClose;
   window.atelierMobile = {
     isAndroid: true,
@@ -234,6 +278,11 @@
       if (target.kind === 'public-insecure') throw new Error(insecureMessage);
       if (target.kind === 'lan') await unlockLan(target.url);
     },
+    setInputPreferences: syncInputPreferences,
+    getInputDiagnostics,
+    setExpressKeyConfig,
+    getExpressKeyDiagnostics,
+    controlUsbDial,
     onBeforeClose(callback) {
       beforeClose = callback;
       return () => { if (beforeClose === callback) beforeClose = undefined; };
