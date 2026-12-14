@@ -463,12 +463,38 @@ export class TileAtlas {
   /** dst becomes a copy of src, gutter included (through a scratch texture: both may share a page) */
   copy(src: Slot, dst: Slot) {
     if (this.isContextLost()) return;
-    this.scratch ??= RenderTexture.create({ width: PITCH, height: PITCH, resolution: 1 });
+    if (!this.scratch) {
+      this.scratch = RenderTexture.create({ width: PITCH, height: PITCH, resolution: 1 });
+      this.scratch.source.magFilter = 'nearest';
+      this.scratch.source.minFilter = 'nearest';
+      this.scratch.source.mipmapFilter = 'nearest';
+      this.scratch.source.style.update();
+    }
+    const srcSource = this.texture(src).source;
+    const prevMag = srcSource.magFilter;
+    const prevMin = srcSource.minFilter;
+    const prevMip = srcSource.mipmapFilter;
+    const changedFilter = prevMag !== 'nearest' || prevMin !== 'nearest' || prevMip !== 'nearest';
+    if (changedFilter) {
+      srcSource.magFilter = 'nearest';
+      srcSource.minFilter = 'nearest';
+      srcSource.mipmapFilter = 'nearest';
+      srcSource.style.update();
+    }
     const from = this.target(src);
     const s = new Sprite(from);
-    this.renderer.render({ container: s, target: this.scratch, clear: true, clearColor: [0, 0, 0, 0] }); // over transparent = exact copy
-    s.destroy();
-    from.destroy(false);
+    try {
+      this.renderer.render({ container: s, target: this.scratch, clear: true, clearColor: [0, 0, 0, 0] }); // over transparent = exact copy
+    } finally {
+      s.destroy();
+      from.destroy(false);
+      if (changedFilter) {
+        srcSource.magFilter = prevMag;
+        srcSource.minFilter = prevMin;
+        srcSource.mipmapFilter = prevMip;
+        srcSource.style.update();
+      }
+    }
     const holder = new Container();
     const back = new Sprite(this.scratch);
     back.blendMode = 'none';

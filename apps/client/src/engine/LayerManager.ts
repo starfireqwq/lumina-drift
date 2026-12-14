@@ -2425,18 +2425,52 @@ export class LayerManager {
     if (!bak?.size) return;
     this.flushPendingReads();
     item.version++;
+    item.stackRevision++;
     const gpu = item.gpu ?? (item.gpu = new Map());
+    let restoredCold = false;
     for (const [key, s] of bak) {
       item.cleanCache.delete(key);
       let t = gpu.get(key);
       if (!s) {
+        const clean = bakClean?.get(key);
+        if (clean) {
+          // Rewrite an already-resident GPU tile in-place from its clean backup instead of demoting
+          // it to coldTiles (which falls back to the low-res 384px sparse preview and turns existing
+          // strokes blurry/jagged when QuickShape snaps, adjusts, or reverts on the same layer).
+          if (!isSwappedColdTile(clean)) {
+            const raw = decodeTile(clean, SCRATCH);
+            if (raw) {
+              if (isEmpty(raw)) {
+                if (t) {
+                  this.freeTile(t);
+                  gpu.delete(key);
+                }
+                item.coldTiles.delete(key);
+                continue;
+              }
+              const [col, row] = key.split('_').map(Number);
+              const target = t ?? (this.hasTileBudget() ? this.addTile(item, col, row, false) : undefined);
+              if (target) {
+                item.coldTiles.delete(key);
+                if (clean.w < target.w || clean.h < target.h) this.writeTilePixels(target, null, 0, 0, target.w, target.h);
+                this.writeTilePixels(target, raw, 0, 0, clean.w, clean.h);
+                if (clean.w === target.w && clean.h === target.h) item.cleanCache.set(key, clean);
+                continue;
+              }
+            }
+          }
+          if (t) {
+            this.freeTile(t);
+            gpu.delete(key);
+          }
+          item.coldTiles.set(key, clean);
+          restoredCold = true;
+          continue;
+        }
         if (t) {
           this.freeTile(t);
           gpu.delete(key);
-        }
-        const clean = bakClean?.get(key);
-        if (clean) item.coldTiles.set(key, clean);
-        else if (item.coldTiles.delete(key) && !t) {
+        } else if (item.coldTiles.delete(key)) {
           const [col, row] = key.split('_').map(Number);
           this.markGutterNeighbors(item, col, row);
         }
@@ -2458,6 +2492,11 @@ export class LayerManager {
       this.markGutterNeighbors(item, t.col, t.row, t);
       const clean = bakClean?.get(key);
       if (clean) item.cleanCache.set(key, clean);
+    }
+    if (!item.coldTiles.size) {
+      this.dropSparsePreview(item);
+    } else if (restoredCold && (item.shown || this.keepWarm(item))) {
+      this.scheduleHydrate();
     }
   }
 

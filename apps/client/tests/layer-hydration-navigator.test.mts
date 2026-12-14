@@ -342,3 +342,86 @@ test('setReplaying defers navigator readbacks and hydration until replay finishe
   assert.equal(manager.renderNavigatorPreview(target.asElement(), 80), true);
   assert.equal(renderCount(), 1);
 });
+
+test('revertToPingPong restores clean-cached tiles in-place on GPU instead of demoting to blurry coldTiles', async (t) => {
+  const frames = new Map<number, FrameRequestCallback>();
+  const restoreGlobals: (() => void)[] = [];
+  let frameId = 0;
+  const setGlobal = (name: string, value: unknown) => {
+    const previous = Object.getOwnPropertyDescriptor(globalThis, name);
+    Object.defineProperty(globalThis, name, { configurable: true, value });
+    restoreGlobals.push(() => {
+      if (previous) Object.defineProperty(globalThis, name, previous);
+      else Reflect.deleteProperty(globalThis, name);
+    });
+  };
+  setGlobal('__ATELIER_TEST_DEVICE_PROFILE__', { userAgent: 'Mozilla/5.0 (Linux; Android 14)', deviceMemory: 8 });
+  setGlobal('document', { createElement: () => new TestCanvas() });
+  setGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
+    frames.set(++frameId, cb);
+    return frameId;
+  });
+  setGlobal('cancelAnimationFrame', (id: number) => frames.delete(id));
+
+  const renderer = {
+    gl: { MAX_TEXTURE_SIZE: 0, getParameter: () => 4096, isContextLost: () => false },
+    render() {},
+    extract: { canvas: () => new TestCanvas() },
+  } as unknown as Renderer;
+  // 4096×4096 on Android forces allowFullCanvasTextures = false (64 MB >= constrained cap).
+  const manager = new LayerManager(renderer, 4096, 4096);
+  t.after(() => {
+    manager.destroy();
+    for (const restore of restoreGlobals.reverse()) restore();
+  });
+
+  assert.equal(manager.allowFullCanvasTextures, false);
+  manager.syncLayers([layer('paint')]);
+  const initialTile = tile(0, 180);
+  manager.applyTiles('paint', [initialTile]);
+  const version = manager.getLayerVersion('paint');
+  const { compressTileBuffer } = await import('@atelier/shared');
+  const compressed = compressTileBuffer(initialTile.data, 'lz4');
+  manager.recordCleanTiles('paint', [{ ...initialTile, data: compressed.data, compression: compressed.compression }], version);
+
+  const layerItem = (manager as unknown as {
+    layersMap: Map<string, {
+      gpu: Map<string, unknown>;
+      coldTiles: Map<string, unknown>;
+      cleanCache: Map<string, unknown>;
+      bak: Map<string, unknown> | null;
+      bakClean: Map<string, unknown> | null;
+    }>;
+    backup: (item: unknown, key: string, tile: unknown) => void;
+  });
+  const entry = layerItem.layersMap.get('paint')!;
+  assert.equal(entry.gpu.has('0_0'), true);
+  assert.equal(entry.cleanCache.has('0_0'), true);
+
+  // Simulate stroke 2 touching tile 0_0 (backs up to bakClean), then QuickShape snapping via revertToPingPong.
+  layerItem.backup(entry, '0_0', entry.gpu.get('0_0'));
+  assert.equal(entry.bak?.get('0_0'), null);
+  assert.ok(entry.bakClean?.get('0_0'));
+
+  manager.revertToPingPong('paint');
+
+  assert.equal(entry.gpu.has('0_0'), true, 'restored tile must remain resident on GPU instead of falling back to 384px sparsePreview');
+  assert.equal(entry.coldTiles.size, 0, 'restored clean backup tile must not be left in coldTiles');
+  assert.equal(entry.cleanCache.has('0_0'), true, 'cleanCache entry should remain intact for subsequent QuickShape adjustments');
+
+  // If a restored backup cannot be uploaded synchronously (e.g. swapped to disk), it schedules hydration.
+  entry.bak = new Map([['1_0', null]]);
+  entry.bakClean = new Map([['1_0', {
+    data: new Uint8Array(0),
+    compression: 'lz4',
+    w: TS,
+    h: TS,
+    swapKey: 'mock-disk-key',
+    swappedBytes: 128,
+  }]]);
+  frames.clear();
+  manager.revertToPingPong('paint');
+  assert.equal(entry.coldTiles.has('1_0'), true);
+  const hydrateState = manager as unknown as { hydrateRaf: number; hydrateTimer: ReturnType<typeof setTimeout> | null };
+  assert.ok(frames.size > 0 || hydrateState.hydrateRaf !== 0 || hydrateState.hydrateTimer !== null, 'restoring swapped cold tiles must schedule hydration');
+});
