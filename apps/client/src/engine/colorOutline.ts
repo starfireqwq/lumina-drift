@@ -15,13 +15,19 @@ const parseHex = (hex: string): [number, number, number] => {
   return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
 };
 
-// Colour distance per channel (anti-aliased / mixed edges just outside it get the ring)
-const TOLERANCE = 40;
+// Tight per-channel match for opaque pixels so unrelated anti-aliased edges (e.g. dark contour
+// lines or prior outlines blended with a light background) never match the stroke colour and
+// background-tinted stroke fringes are replaced cleanly instead of leaving a seam gap.
+// Translucent pixels on transparent layers receive extra slack for 8-bit premultiplied rounding.
+const CORE_TOLERANCE = 10;
 const MIN_ALPHA = 96;
 /** Fainter stroke-coloured pixels are the stroke's own soft edge: the ring goes under them */
 const FAINT_ALPHA = 8;
 /** The ring also reaches this far under the region's edge, behind its anti-aliased pixels */
 const UNDER_EDGE = 2;
+
+const channelTolerance = (a: number): number =>
+  a >= 240 ? CORE_TOLERANCE : Math.max(CORE_TOLERANCE, Math.ceil(255 / a) + 4);
 
 /** Two-pass chamfer distance (orthogonal 1, diagonal √2) to the nearest 0: close to Euclidean, linear time */
 const chamfer = (dist: Float32Array, w: number, h: number) => {
@@ -57,10 +63,68 @@ const chamfer = (dist: Float32Array, w: number, h: number) => {
 };
 
 /**
+ * Restricts candidate region pixels to components connected to newly painted seed pixels so
+ * same-colour overlapping shapes still merge under one outer ring while disconnected pixels in
+ * the bounding box are never outlined.
+ */
+const filterConnectedToSeeds = (
+  candidate: Uint8Array,
+  seedCoverage: Uint8Array,
+  w: number,
+  h: number,
+): Uint8Array => {
+  const n = w * h;
+  const kept = new Uint8Array(n);
+  const queue = new Int32Array(n);
+  let head = 0;
+  let tail = 0;
+
+  for (let p = 0; p < n; p++) {
+    if (candidate[p] && seedCoverage[p] > 0) {
+      kept[p] = 1;
+      queue[tail++] = p;
+    }
+  }
+
+  while (head < tail) {
+    const p = queue[head++];
+    const x = p % w;
+    const y = (p - x) / w;
+    const y0 = y > 0 ? y - 1 : y;
+    const y1 = y < h - 1 ? y + 1 : y;
+    const x0 = x > 0 ? x - 1 : x;
+    const x1 = x < w - 1 ? x + 1 : x;
+    for (let ny = y0; ny <= y1; ny++) {
+      const rowOff = ny * w;
+      for (let nx = x0; nx <= x1; nx++) {
+        const np = rowOff + nx;
+        if (candidate[np] && !kept[np]) {
+          kept[np] = 1;
+          queue[tail++] = np;
+        }
+      }
+    }
+  }
+
+  return kept;
+};
+
+/**
  * px: premultiplied RGBA of a w×h window, modified in place.
+ * seedCoverage: optional w×h mask (0..255) of newly painted stroke/lasso coverage. When provided,
+ * only stroke-coloured components connected to the seed are outlined, and partially covered outer
+ * anti-aliased pixels over opaque backgrounds blend directly from stroke colour into outline colour
+ * with zero background-colour seam gap.
  * Returns true when any pixel changed.
  */
-export const applyColorOutline = (px: Uint8Array, w: number, h: number, strokeColor: string, outline: OutlineSettings): boolean => {
+export const applyColorOutline = (
+  px: Uint8Array,
+  w: number,
+  h: number,
+  strokeColor: string,
+  outline: OutlineSettings,
+  seedCoverage?: Uint8Array,
+): boolean => {
   const [cr, cg, cb] = parseHex(strokeColor);
   const [or, og, ob] = parseHex(outline.color);
   const n = w * h;
@@ -69,19 +133,37 @@ export const applyColorOutline = (px: Uint8Array, w: number, h: number, strokeCo
   const inner = new Float32Array(n); // inside the region: to the nearest pixel outside it
   /** 1 where the pixel has the stroke colour (any visible alpha): the stroke or its soft edge */
   const strokeish = new Uint8Array(n);
-  let any = false;
+  const candidate = new Uint8Array(n);
+  let anyCandidate = false;
 
   for (let p = 0; p < n; p++) {
     const i = p * 4;
     const a = px[i + 3];
-    let inRegion = false;
     if (a >= FAINT_ALPHA) {
       const k = 255 / a;
-      if (Math.abs(px[i] * k - cr) <= TOLERANCE && Math.abs(px[i + 1] * k - cg) <= TOLERANCE && Math.abs(px[i + 2] * k - cb) <= TOLERANCE) {
+      const tol = channelTolerance(a);
+      if (
+        Math.abs(px[i] * k - cr) <= tol &&
+        Math.abs(px[i + 1] * k - cg) <= tol &&
+        Math.abs(px[i + 2] * k - cb) <= tol
+      ) {
         strokeish[p] = 1;
-        inRegion = a >= MIN_ALPHA;
+        if (a >= MIN_ALPHA) {
+          candidate[p] = 1;
+          anyCandidate = true;
+        }
       }
     }
+  }
+  if (!anyCandidate) return false;
+
+  const region = seedCoverage && seedCoverage.length === n
+    ? filterConnectedToSeeds(candidate, seedCoverage, w, h)
+    : candidate;
+
+  let any = false;
+  for (let p = 0; p < n; p++) {
+    const inRegion = region[p] === 1;
     dist[p] = inRegion ? 0 : INF;
     inner[p] = inRegion ? INF : 0;
     if (inRegion) any = true;
@@ -93,15 +175,27 @@ export const applyColorOutline = (px: Uint8Array, w: number, h: number, strokeCo
   let changed = false;
   // Solid for `width` px, then a one-pixel anti-aliased fade
   const reach = outline.width + 1;
+  const hasSeed = Boolean(seedCoverage && seedCoverage.length === n);
   for (let p = 0; p < n; p++) {
     const d = dist[p];
     const i = p * 4;
     const a = px[i + 3] / 255;
-    if (strokeish[p]) {
-      // The stroke's own pixels: the ring is laid UNDER them (a border drawn below the stroke, as
-      // in CSP), up to UNDER_EDGE px inside the region's edge. Its semi-transparent anti-aliased
-      // edge then blends into the ring instead of letting the background show between them (the
-      // gap the old ring-on-top left). Deeper inside, a translucent stroke is left as it is.
+    if (strokeish[p] && (!hasSeed || d < reach)) {
+      // On an opaque background, a newly painted anti-aliased inner rim pixel can still contain a
+      // trace of the old background colour while staying within CORE_TOLERANCE. Replace that
+      // background trace with the outline colour so there is zero halo/gap even at high zoom.
+      const seedVal = hasSeed ? seedCoverage![p] : 0;
+      if (d === 0 && inner[p] <= 1.5 && seedVal > 0 && seedVal < 255 && px[i + 3] === 255) {
+        const m = seedVal / 255;
+        px[i] = Math.min(255, Math.round(cr * m + or * (1 - m)));
+        px[i + 1] = Math.min(255, Math.round(cg * m + og * (1 - m)));
+        px[i + 2] = Math.min(255, Math.round(cb * m + ob * (1 - m)));
+        changed = true;
+        continue;
+      }
+      // The stroke's own pixels: the ring is laid UNDER them, up to UNDER_EDGE px inside the
+      // region's edge, so semi-transparent anti-aliased edges blend into the ring without a
+      // see-through seam. Deeper inside, a translucent stroke is left as it is.
       const cover = d === 0 ? Math.min(1, Math.max(0, UNDER_EDGE + 1 - inner[p])) : Math.min(1, Math.max(0, reach - d));
       if (cover <= a) continue;
       const add = cover - a; // premultiplied: stroke OVER (ring at `cover`) = px + ring × (cover − a)
@@ -113,8 +207,24 @@ export const applyColorOutline = (px: Uint8Array, w: number, h: number, strokeCo
       continue;
     }
     if (d === 0 || d >= reach) continue;
-    // Anything else in the ring (empty space, other colours): the ring is painted on top
     const ao = Math.min(1, reach - d);
+    // On an opaque other-colour background, a newly painted anti-aliased edge pixel holds
+    // m*stroke + (1-m)*background. Replace the background portion with the outline colour so
+    // the fill transitions smoothly straight into the outline with zero seam gap.
+    const seedVal = hasSeed ? seedCoverage![p] : 0;
+    if (seedVal > 0 && seedVal < 255) {
+      const m = seedVal / 255;
+      const targetR = cr * m + or * (1 - m);
+      const targetG = cg * m + og * (1 - m);
+      const targetB = cb * m + ob * (1 - m);
+      px[i] = Math.min(255, Math.round(targetR * ao + px[i] * (1 - ao)));
+      px[i + 1] = Math.min(255, Math.round(targetG * ao + px[i + 1] * (1 - ao)));
+      px[i + 2] = Math.min(255, Math.round(targetB * ao + px[i + 2] * (1 - ao)));
+      px[i + 3] = Math.min(255, Math.round(255 * ao + px[i + 3] * (1 - ao)));
+      changed = true;
+      continue;
+    }
+    // Anything else in the ring (empty space, other colours): the ring is painted on top
     px[i] = Math.round(or * ao + px[i] * (1 - ao));
     px[i + 1] = Math.round(og * ao + px[i + 1] * (1 - ao));
     px[i + 2] = Math.round(ob * ao + px[i + 2] * (1 - ao));

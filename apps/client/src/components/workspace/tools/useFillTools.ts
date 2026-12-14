@@ -400,24 +400,27 @@ export function useFillTools(ctx: ToolContext) {
     const cw = canvas.width;
     function fillLasso(px: Uint8Array, locked: boolean) {
       const rgb = hexToRgb(props.color);
+      const seedCoverage = ring && !locked ? new Uint8Array(w * h) : undefined;
       let erased = false;
       for (let row = 0; row < maskHeight; row++) {
         for (let col = 0; col < maskWidth; col++) {
           const ci = (maskY + row) * cw + maskX + col;
           const m = (coverage[row * maskWidth + col] / 255) * props.opacity * ((selMask?.[ci] ?? 255) / 255);
           if (m <= 0) continue;
-          const i = ((maskY - y + row) * w + maskX - x + col) * 4;
+          const p = (maskY - y + row) * w + maskX - x + col;
+          const i = p * 4;
           if (erasing) {
             erased ||= Math.round(px[i + 3] * (1 - m)) !== px[i + 3];
             for (let k = 0; k < 4; k++) px[i + k] = Math.round(px[i + k] * (1 - m));
           } else {
             blendFillPixel(px, i, rgb, m, locked);
+            if (seedCoverage) seedCoverage[p] = Math.min(255, Math.round(m * 255));
           }
         }
       }
       if (ring && !locked) {
         const filled = selMask ? px.slice() : null;
-        applyColorOutline(px, w, h, props.color, ring);
+        applyColorOutline(px, w, h, props.color, ring, seedCoverage);
         // The ring stays inside an active selection, like the fill
         if (filled && selMask) {
           for (let row = 0; row < h; row++) {
