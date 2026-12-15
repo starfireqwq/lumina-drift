@@ -1000,6 +1000,18 @@ export function getVectorCleanupHelpTopic(t: Translations): HelpTopic {
   };
 }
 
+function getSpringToolKeysHelpTopic(t: Translations): HelpTopic {
+  return {
+    id: 'spring-tool-keys',
+    category: 'keys',
+    title: t.settings.springToolKeys,
+    summary: t.settings.springToolKeysDesc,
+    keys: [{ action: 'tool_hand', label: t.tools.hand }, { action: 'tool_eraser', label: t.tools.eraser }],
+    keywords: [t.settings.springToolKeys, t.settings.tabShortcuts, 'spring', 'hold', 'temporary tool', 'hand', 'eraser',
+      '長按', '长按', '暫時切換', '临时切换', '抓手', '橡皮擦', '長押し', '一時切替', '消しゴム'],
+  };
+}
+
 function getSimulatedPressureHelpTopic(t: Translations): HelpTopic {
   const { title, help, touch, mouse, curvePreset, smoothing } = t.simulatedPressure;
   return {
@@ -1041,6 +1053,7 @@ export function getHelpTopics(t: Translations): HelpTopic[] {
     getExportProtectHelpTopic(t), getRamProxyHelpTopic(t), getOutOfPegsHelpTopic(t), getFastFlipHelpTopic(t),
     getVectorCleanupHelpTopic(t),
     getSimulatedPressureHelpTopic(t),
+    getSpringToolKeysHelpTopic(t),
     ...getWorkflowHelpTopics(t),
   ];
 }

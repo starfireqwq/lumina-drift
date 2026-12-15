@@ -3114,6 +3114,8 @@ export const jaJP: Translations = {
     shortcutCustomTitle: 'ショートカットのカスタマイズ',
     shortcutSearch: 'ショートカットを検索',
     shortcutSearchEmpty: '該当するショートカットがありません。',
+    springToolKeys: 'ツールのショートカット長押しで一時切替',
+    springToolKeysDesc: '押している間だけそのツールを使い、離すと元のツールに戻ります。短く押すと通常どおり切り替わります。',
     shortcutCustomDesc: 'Ctrl、Alt、Shiftなどの修飾キーを単独で設定できます。キーを押してEnterで確定、Escでキャンセル。',
     resetShortcutsTitle: 'デフォルトのショートカットに戻す',
     panelsTitle: 'パネル',

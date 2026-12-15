@@ -3113,6 +3113,8 @@ export const enUS: Translations = {
     shortcutCustomTitle: 'Custom Shortcuts',
     shortcutSearch: 'Search shortcuts',
     shortcutSearchEmpty: 'No matching shortcuts.',
+    springToolKeys: 'Hold tool shortcuts to switch temporarily',
+    springToolKeysDesc: 'Hold the key to use that tool and release to return to the previous one. A quick tap switches as usual.',
     shortcutCustomDesc: 'Ctrl, Alt, Shift and other modifiers can be used alone. Press the shortcut, then Enter to confirm or Esc to cancel.',
     resetShortcutsTitle: 'Reset to Default Shortcuts',
     panelsTitle: 'Panels',

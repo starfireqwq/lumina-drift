@@ -67,6 +67,9 @@ import {
   setQuickShapeEnabled,
   setShowBrushCrosshair,
   subscribeDesktopPopupPaletteEnabled,
+  getSpringToolKeysEnabled,
+  setSpringToolKeysEnabled,
+  subscribeSpringToolKeysEnabled,
   subscribeDesktopPopupPaletteTrigger,
   subscribePressureTouchAsStylus,
   subscribeQuickShapeDelayMs,
@@ -422,6 +425,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   }, [isOpen, activeTab, pressureTouchAsStylus, refreshAndroidInputDiag]);
   const showBrushCrosshair = useSyncExternalStore(subscribeShowBrushCrosshair, getShowBrushCrosshair, getShowBrushCrosshair);
   const popupPaletteEnabled = useSyncExternalStore(subscribeDesktopPopupPaletteEnabled, getDesktopPopupPaletteEnabled, getDesktopPopupPaletteEnabled);
+  const springToolKeys = useSyncExternalStore(subscribeSpringToolKeysEnabled, getSpringToolKeysEnabled, getSpringToolKeysEnabled);
   const popupPaletteTrigger = useSyncExternalStore(subscribeDesktopPopupPaletteTrigger, getDesktopPopupPaletteTrigger, getDesktopPopupPaletteTrigger);
   const quickShapeEnabled = useSyncExternalStore(subscribeQuickShapeEnabled, getQuickShapeEnabled, getQuickShapeEnabled);
   const quickShapeDelayMs = useSyncExternalStore(subscribeQuickShapeDelayMs, getQuickShapeDelayMs, getQuickShapeDelayMs);
@@ -1072,6 +1076,21 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </label>
                 {matchingShortcuts.length === 0 && <p role="status" className="text-xs text-neutral-400">{t.settings.shortcutSearchEmpty}</p>}
               </div>
+
+              <label data-settings-section="spring-tool-keys"
+                className="flex cursor-pointer items-start justify-between gap-3 rounded-xl border border-neutral-800 bg-neutral-900/60 px-3 py-2.5 text-xs text-neutral-200">
+                <span className="flex min-w-0 flex-col gap-0.5">
+                  <span className="font-medium text-white">{t.settings.springToolKeys}</span>
+                  <span className="text-[11px] text-neutral-400">{t.settings.springToolKeysDesc}</span>
+                </span>
+                <input
+                  type="checkbox"
+                  data-setting="spring-tool-keys"
+                  checked={springToolKeys}
+                  onChange={(event) => setSpringToolKeysEnabled(event.target.checked)}
+                  className="mt-0.5 shrink-0"
+                />
+              </label>
 
               {/* TourBox: its console maps every control to a key; this is the layout, with the keys in use now */}
               {query.length === 0 && (() => {

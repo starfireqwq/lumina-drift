@@ -6,6 +6,7 @@ export const PRESSURE_TOUCH_AS_STYLUS_KEY = 'atelier_pressure_touch_as_stylus';
 export const SIMULATED_PRESSURE_SETTINGS_KEY = 'atelier_simulated_pressure_settings';
 export const DESKTOP_POPUP_PALETTE_ENABLED_KEY = 'atelier_desktop_popup_palette_enabled';
 export const DESKTOP_POPUP_PALETTE_TRIGGER_KEY = 'atelier_desktop_popup_palette_trigger';
+export const SPRING_TOOL_KEYS_KEY = 'atelier_spring_tool_keys';
 export const QUICK_SHAPE_ENABLED_KEY = 'atelier_quick_shape_enabled';
 export const QUICK_SHAPE_DELAY_MS_KEY = 'atelier_quick_shape_delay_ms';
 export const QUICK_SHAPE_MIN_DELAY_MS = 180;
@@ -354,6 +355,29 @@ export function subscribeDesktopPopupPaletteEnabled(listener: () => void): () =>
   desktopPopupPaletteEnabledListeners.add(listener);
   return () => {
     desktopPopupPaletteEnabledListeners.delete(listener);
+  };
+}
+
+// Hold a tool shortcut: the tool stays only while the key is down (on by default)
+let springToolKeys = readBooleanPreference(SPRING_TOOL_KEYS_KEY, true);
+const springToolKeysListeners = new Set<() => void>();
+
+export function getSpringToolKeysEnabled(): boolean {
+  return springToolKeys;
+}
+
+export function setSpringToolKeysEnabled(next: boolean): void {
+  const normalized = Boolean(next);
+  if (normalized === springToolKeys) return;
+  springToolKeys = normalized;
+  writeBooleanPreference(SPRING_TOOL_KEYS_KEY, normalized);
+  springToolKeysListeners.forEach((listener) => listener());
+}
+
+export function subscribeSpringToolKeysEnabled(listener: () => void): () => void {
+  springToolKeysListeners.add(listener);
+  return () => {
+    springToolKeysListeners.delete(listener);
   };
 }
 

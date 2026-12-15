@@ -2983,6 +2983,8 @@ export interface Translations {
     shortcutCustomTitle: string;
     shortcutSearch: string;
     shortcutSearchEmpty: string;
+    springToolKeys: string;
+    springToolKeysDesc: string;
     shortcutCustomDesc: string;
     resetShortcutsTitle: string;
     panelsTitle: string;

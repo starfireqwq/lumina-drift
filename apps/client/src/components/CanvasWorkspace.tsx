@@ -1825,6 +1825,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     deleteLayer: (_layerId: string) => {},
     selectTool: (_tool: ToolType) => {},
     holdEyedropper: (_on: boolean): boolean => false,
+    getToolSnapshot: (): { tool: ToolType; subToolId?: string } => ({ tool: 'brush' }),
+    hasActivePointer: (): boolean => false,
     selectSubTool: (_subToolId: SubToolId) => {},
     activateCategoryShortcut: (_categoryId: ToolCategoryId) => {},
     undo: () => {},
@@ -5936,6 +5938,13 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       if (currentToolRef.current === 'eyedropper') handleSelectTool(back);
       return true;
     },
+    getToolSnapshot: () => {
+      const tool = currentToolRef.current;
+      const subToolId = subToolStore.getState().activeSubToolId;
+      // Only remember the sub tool when it is the one actually driving the current tool
+      return findSubTool(subToolId)?.tool === tool && !activePluginToolRef.current ? { tool, subToolId } : { tool };
+    },
+    hasActivePointer: () => pointer.hasActivePointer(),
     selectSubTool: handleSelectSubTool,
     activateCategoryShortcut: handleCategoryShortcut,
     undo: handleScopedUndo,

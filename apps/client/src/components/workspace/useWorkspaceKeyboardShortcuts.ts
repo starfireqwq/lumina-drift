@@ -4,7 +4,8 @@ import { ShortcutManager } from '../../engine/ShortcutManager';
 import { toggleGrayscaleView } from '../../engine/color/grayscaleView';
 import { canvasBusyLock } from '../../services/canvasBusyLock';
 import { ALL_SUB_TOOLS, ALL_TOOLS, TOOL_CATEGORIES, type ToolCategoryId } from './toolCatalog';
-import { getDesktopPopupPaletteEnabled } from '../../engine/inputPreferences';
+import { getDesktopPopupPaletteEnabled, getSpringToolKeysEnabled } from '../../engine/inputPreferences';
+import { createSpringToolKey, type ToolSnapshot } from './springToolKey';
 import { currentTranslations } from '../../locales';
 import { isCommandPaletteShortcut } from '../../utils/commandPaletteRegistry';
 
@@ -40,6 +41,10 @@ export interface WorkspaceKeyboardShortcutActions {
   selectTool: (tool: ToolType) => void;
   /** Hold Alt: temporary eyedropper (true = start, false = release). Returns whether it acted. */
   holdEyedropper?: (on: boolean) => boolean;
+  /** Current tool (and its sub tool) for spring-loaded tool keys */
+  getToolSnapshot?: () => ToolSnapshot;
+  /** A pen / mouse stroke is in progress on the canvas */
+  hasActivePointer?: () => boolean;
   stepSize: (delta: 1 | -1) => void;
   stepOpacity: (delta: 1 | -1) => void;
   toggleTransparentColor: () => void;
@@ -138,6 +143,52 @@ export interface WorkspaceKeyboardHandlers {
 export function createWorkspaceKeyboardHandlers(
   ctx: WorkspaceKeyboardContext,
 ): WorkspaceKeyboardHandlers {
+  // Spring-loaded tool keys: hold a tool shortcut to use that tool, release to go back
+  const spring = createSpringToolKey();
+  const markSpringUsed = () => spring.markUsed();
+  const stopWatchingSpring = () => window.removeEventListener('pointerdown', markSpringUsed, true);
+  const restoreSpring = (result: { back: ToolSnapshot; target: ToolSnapshot } | null) => {
+    stopWatchingSpring();
+    if (!result) return;
+    const restore = () => {
+      const actions = ctx.shortcutActionsRef.current;
+      // The user picked another tool meanwhile: leave it
+      if (actions.getToolSnapshot?.().tool !== result.target.tool) return;
+      if (result.back.subToolId) actions.selectSubTool(result.back.subToolId);
+      else actions.selectTool(result.back.tool as ToolType);
+    };
+    if (!ctx.shortcutActionsRef.current.hasActivePointer?.()) {
+      restore();
+      return;
+    }
+    // Released mid-stroke: finish the stroke with the temporary tool first
+    const done = () => {
+      window.removeEventListener('pointerup', done, true);
+      window.removeEventListener('pointercancel', done, true);
+      setTimeout(restore, 0);
+    };
+    window.addEventListener('pointerup', done, true);
+    window.addEventListener('pointercancel', done, true);
+  };
+  const switchTool = (ev: KeyboardEvent, run: () => void) => {
+    const actions = ctx.shortcutActionsRef.current;
+    const springable = !ev.repeat && !ev.ctrlKey && !ev.metaKey && !ev.altKey && !ctx.transformLayerIdRef.current &&
+      getSpringToolKeysEnabled() && Boolean(actions.getToolSnapshot);
+    const back = springable ? actions.getToolSnapshot?.() : undefined;
+    run();
+    if (ev.repeat) return;
+    const target = ctx.shortcutActionsRef.current.getToolSnapshot?.();
+    if (!back || !target) {
+      spring.cancel();
+      stopWatchingSpring();
+      return;
+    }
+    const wasActive = spring.isActive();
+    spring.press(ev.code, performance.now(), back, target);
+    if (spring.isActive() && !wasActive) window.addEventListener('pointerdown', markSpringUsed, true);
+    else if (!spring.isActive()) stopWatchingSpring();
+  };
+
   const handleKeyDown = (ev: KeyboardEvent) => {
     if (isCommandPaletteShortcut(ev)) return;
     if (
@@ -491,7 +542,7 @@ export function createWorkspaceKeyboardHandlers(
     // --- 4. Toolbox Tools & Navigation / Animation ---
     if (categoryHit) {
       ev.preventDefault();
-      if (!ev.repeat) ctx.shortcutActionsRef.current.activateCategoryShortcut(categoryHit.id);
+      if (!ev.repeat) switchTool(ev, () => ctx.shortcutActionsRef.current.activateCategoryShortcut(categoryHit.id));
       return;
     }
     const subToolHit = ALL_SUB_TOOLS.find(
@@ -499,7 +550,7 @@ export function createWorkspaceKeyboardHandlers(
     );
     if (subToolHit) {
       ev.preventDefault();
-      ctx.shortcutActionsRef.current.selectSubTool(subToolHit.id);
+      switchTool(ev, () => ctx.shortcutActionsRef.current.selectSubTool(subToolHit.id));
       return;
     }
     const toolHit = ALL_TOOLS.find(
@@ -507,7 +558,7 @@ export function createWorkspaceKeyboardHandlers(
     );
     if (toolHit) {
       ev.preventDefault();
-      ctx.shortcutActionsRef.current.selectTool(toolHit.id);
+      switchTool(ev, () => ctx.shortcutActionsRef.current.selectTool(toolHit.id));
     } else if (hit('action_filter_free_transform')) {
       ev.preventDefault();
       if (!ev.repeat) ctx.shortcutActionsRef.current.activateCategoryShortcut('transform');
@@ -611,6 +662,10 @@ export function createWorkspaceKeyboardHandlers(
   };
 
   const handleKeyUp = (ev: KeyboardEvent) => {
+    if (spring.isActive()) {
+      const result = spring.release(ev.code, performance.now());
+      if (!spring.isActive()) restoreSpring(result);
+    }
     if (ev.key === 'Alt' && ctx.shortcutActionsRef.current.holdEyedropper?.(false)) ev.preventDefault();
     if (ev.code === 'Space') {
       if (ctx.pointer.isSpacePressedRef.current) ev.preventDefault();
@@ -628,6 +683,7 @@ export function createWorkspaceKeyboardHandlers(
   };
 
   const handleWindowBlur = () => {
+    if (spring.isActive()) restoreSpring(spring.blur(performance.now()));
     ctx.shortcutActionsRef.current.holdEyedropper?.(false);
     ctx.animProKeysRef.current.endScrub();
     if (ctx.getActiveFlipKeyCode() || ctx.animEngineRef.current?.isFlipping()) {

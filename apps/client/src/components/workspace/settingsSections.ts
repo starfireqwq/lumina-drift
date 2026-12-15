@@ -70,6 +70,8 @@ export function createSettingsSearchIndex(t: Translations): SettingsSection[] {
       keywords: ['shortcuts', 'hotkeys', 'keybindings', '快捷鍵', '快捷键', 'ショートカット', s.shortcutSearch,
         s.shortcutCatToolCategories, s.shortcutCatSubTools, s.shortcutCatLayers, s.shortcutCatFilterTransform,
         s.shortcutCatAssistStudio, s.shortcutCatEdit, s.shortcutCatViewVoice, s.shortcutCatPlugins] },
+    { id: 'spring-tool-keys', tab: 'shortcuts', title: s.springToolKeys, description: s.springToolKeysDesc,
+      keywords: ['spring', 'hold', 'temporary tool', '長按', '长按', '暫時切換', '临时切换', '長押し', '一時切替'] },
     { id: 'tourbox', tab: 'shortcuts', title: s.tourboxTitle, description: s.tourboxDesc,
       keywords: ['TourBox', 'TourBox Console'] },
     { id: 'tablet-express-keys', tab: 'shortcuts', title: t.expressKeys.title, description: t.expressKeys.desc,

@@ -3113,6 +3113,8 @@ export const zhCN: Translations = {
     shortcutCustomTitle: '自定义快捷键',
     shortcutSearch: '搜索快捷键',
     shortcutSearchEmpty: '找不到符合的快捷键。',
+    springToolKeys: '长按工具快捷键临时切换',
+    springToolKeysDesc: '按住时使用该工具，松开后切回原来的工具；短按则正常切换。',
     shortcutCustomDesc: '可单独设置 Ctrl、Alt、Shift 等功能键。按下快捷键后用 Enter 确认，Esc 取消。',
     resetShortcutsTitle: '恢复默认快捷键',
     panelsTitle: '面板',
