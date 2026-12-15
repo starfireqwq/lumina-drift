@@ -1,6 +1,6 @@
 import React, { useEffect, useId, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
-import { Download, FolderPlus, MoreHorizontal, Package, Plus, Search, Upload, X } from 'lucide-react';
+import { Download, FolderPlus, MoreHorizontal, Plus, Search, Upload, X } from 'lucide-react';
 import { BrushPackageManager, type AtelierBrushPreset } from '@atelier/shared';
 import { computeBrushPreviewDabs, DEFAULT_BRUSH_PROPERTIES, type BrushPreviewDab } from '../engine/brushPreviewProfile';
 import type { BrushProperties } from '../engine/BrushRenderer';
@@ -247,13 +247,23 @@ export function BrushToolset({ currentBrushProps, selectedId, onApplyPreset }: B
     setImporting(true);
     setError('');
     try {
-      const parsed = await BrushPackageManager.parseBrushFile(await file.arrayBuffer(), file.name);
+      // Read from the file in chunks where the format allows, so a large pack fits on a tablet.
+      const parsed = await BrushPackageManager.parseBrushBlob(file, file.name);
+      const valid = parsed.filter((brush) => typeof brush?.name === 'string' && brush.name.trim() && brush.properties);
       const abrGroup = /\.abr$/i.test(file.name) ? file.name.slice(0, -4).trim() : '';
       const procreateSetGroup = /\.brushset$/i.test(file.name)
-        ? (parsed[0]?.category?.trim() || file.name.slice(0, -9).trim())
+        ? (valid[0]?.category?.trim() || file.name.slice(0, -9).trim())
         : '';
-      const brushes = parsed.filter((brush) => typeof brush?.name === 'string' && brush.name.trim() && brush.properties)
-        .map((brush) => ({ ...brush, id: newBrushId(), category: abrGroup || procreateSetGroup || (displayGroup ?? brushGroup(brush)) }));
+      // A single brush joins the group in view instead of opening a group of its own. Under
+      // "All brushes" it joins the selected brush's group, else the custom brushes group.
+      const single = valid.length === 1;
+      const selected = single && !displayGroup ? library.brushes.find((brush) => brush.id === selectedId) : undefined;
+      const singleGroup = displayGroup ?? (selected ? brushGroup(selected) : brushGroup({ ...valid[0], category: '' }));
+      const brushes = valid.map((brush) => ({
+        ...brush,
+        id: newBrushId(),
+        category: single ? singleGroup : abrGroup || procreateSetGroup || (displayGroup ?? brushGroup(brush)),
+      }));
       if (!brushes.length) throw new Error('No brush tips');
       if (await mutate((state) => ({
         brushes: [...state.brushes, ...brushes],
@@ -467,21 +477,6 @@ export function BrushToolset({ currentBrushProps, selectedId, onApplyPreset }: B
           e.currentTarget.value = '';
           if (file) void importFile(file);
         }} />
-        <button
-          type="button"
-          data-testid="brush-export-category-pack"
-          className="atelier-icon-btn h-7 gap-1 px-1.5 text-[11px]"
-          aria-label={displayGroup ? labels.exportCurrentGroupPack.replace('{name}', () => groupLabel) : labels.exportAllPack}
-          title={displayGroup ? labels.exportCurrentGroupPack.replace('{name}', () => groupLabel) : labels.exportAllPack}
-          disabled={!groupBrushesAll.length || exporting}
-          onClick={() => {
-            const targetName = displayGroup ?? 'Lumina Drift';
-            exportAsPack(groupBrushesAll, targetName, displayGroup ?? 'Lumina-Drift');
-          }}
-        >
-          <Package size={13} />
-          <span className="hidden sm:inline">.asbrushpack</span>
-        </button>
         <button type="button" className="atelier-icon-btn h-7 w-7" aria-label={t.common.export}
           aria-haspopup="menu" aria-expanded={menu?.kind === 'export'} title={t.common.export}
           disabled={!library.brushes.length || exporting} onClick={(e) => {
