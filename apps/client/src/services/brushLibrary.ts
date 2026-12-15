@@ -1,4 +1,11 @@
-import { DEFAULT_COMMUNITY_PRESETS, MIN_BRUSH_SPACING, type AtelierBrushPreset } from '@atelier/shared';
+import {
+  DEFAULT_COMMUNITY_PRESETS,
+  MIN_BRUSH_SPACING,
+  brushAssetReferences,
+  externalizeBrushAssets,
+  resolveBrushAssets,
+  type AtelierBrushPreset,
+} from '@atelier/shared';
 
 export interface BrushLibrary {
   brushes: AtelierBrushPreset[];
@@ -10,6 +17,16 @@ interface BrushLibraryIndex {
   groups: string[];
   revision: string;
   brushDefaultsVersion?: number;
+  /** Keys of the shared images stored as `asset/<key>`. */
+  assets?: string[];
+}
+
+/** What the stored records say about images, alongside the library they hold. */
+interface StoredAssets {
+  /** Brush id → keys of the images it references. */
+  keysByBrush: Map<string, string[]>;
+  /** Brushes whose record still carries large images inline. */
+  inline: Set<string>;
 }
 
 const oldStorageKey = 'atelier_user_brush_presets';
@@ -64,6 +81,7 @@ function fromLegacy(): BrushLibrary {
 
 let current: BrushLibrary = fromLegacy();
 let currentRevision: string | undefined;
+let currentAssets: StoredAssets = { keysByBrush: new Map(), inline: new Set() };
 let ready: Promise<void> | undefined;
 let writes: Promise<void> = Promise.resolve();
 const listeners = new Set<() => void>();
@@ -88,10 +106,11 @@ function load() {
   if (!ready) {
     ready = database().then((db) => new Promise<void>((resolve, reject) => {
       const tx = db.transaction('library');
-      readStoredLibrary(tx, (stored, index) => {
+      readStoredLibrary(tx, (stored, index, assets) => {
+        currentAssets = assets;
         publish(withCurrentBrushDefaults(withCurrentBuiltInNames(stored), index), index?.revision);
         resolve();
-        if ((index?.brushDefaultsVersion ?? 0) < BRUSH_DEFAULTS_VERSION) {
+        if ((index?.brushDefaultsVersion ?? 0) < BRUSH_DEFAULTS_VERSION || assets.inline.size) {
           void updateBrushLibrary(library => library).catch(error => console.warn('Brush defaults migration failed:', error));
         }
       });
@@ -101,39 +120,77 @@ function load() {
   return ready;
 }
 
-function readStoredLibrary(tx: IDBTransaction, done: (library: BrushLibrary, index?: BrushLibraryIndex) => void) {
+function readStoredLibrary(
+  tx: IDBTransaction,
+  done: (library: BrushLibrary, index: BrushLibraryIndex | undefined, assets: StoredAssets) => void,
+) {
   const store = tx.objectStore('library');
   const request = store.get('brush-index');
   request.onsuccess = () => {
     const saved = request.result as BrushLibraryIndex | undefined;
     if (!saved) {
       const legacy = store.get('presets');
-      legacy.onsuccess = () => done(legacy.result ?? current);
+      legacy.onsuccess = () => {
+        const library = (legacy.result as BrushLibrary | undefined) ?? current;
+        // Nothing is stored per brush yet, so the first write stores every brush and its images.
+        done(library, undefined, { keysByBrush: new Map(), inline: new Set() });
+      };
       return;
     }
     if (saved.revision === currentRevision && (saved.brushDefaultsVersion ?? 0) >= BRUSH_DEFAULTS_VERSION) {
-      done(current, saved);
+      done(current, saved, currentAssets);
       return;
     }
-    const brushes = new Map<string, AtelierBrushPreset>();
+    const records = new Map<string, AtelierBrushPreset>();
     const cursor = store.openCursor(IDBKeyRange.bound('brush/', 'brush0', false, true));
     cursor.onsuccess = () => {
       const row = cursor.result;
       if (row) {
         const brush = row.value as AtelierBrushPreset;
-        brushes.set(brush.id, brush);
+        records.set(brush.id, brush);
         row.continue();
-      } else {
-        done({
-          groups: saved.groups,
-          brushes: saved.ids.flatMap(id => {
-            const brush = brushes.get(id);
-            return brush ? [brush] : [];
-          }),
-        }, saved);
+        return;
       }
+      const wanted = new Set(saved.ids.flatMap(id => {
+        const record = records.get(id);
+        return record ? brushAssetReferences(record) : [];
+      }));
+      readAssets(store, wanted, (images) => {
+        const keysByBrush = new Map<string, string[]>();
+        const inline = new Set<string>();
+        const intern = new Map<string, string>();
+        const brushes = saved.ids.flatMap(id => {
+          const record = records.get(id);
+          if (!record) return [];
+          const resolved = resolveBrushAssets(record, images, intern);
+          if (resolved.missing.length) console.warn(`Brush ${id} is missing ${resolved.missing.length} stored image(s).`);
+          keysByBrush.set(id, resolved.keys);
+          if (resolved.inline) inline.add(id);
+          return [resolved.brush];
+        });
+        done({ groups: saved.groups, brushes }, saved, { keysByBrush, inline });
+      });
     };
   };
+}
+
+/** Reads only the images the stored brushes reference. */
+function readAssets(store: IDBObjectStore, wanted: Set<string>, done: (images: Map<string, string>) => void) {
+  const images = new Map<string, string>();
+  const keys = Array.from(wanted);
+  if (!keys.length) {
+    done(images);
+    return;
+  }
+  let pending = keys.length;
+  for (const key of keys) {
+    const request = store.get(`asset/${key}`);
+    request.onsuccess = () => {
+      if (typeof request.result === 'string') images.set(key, request.result);
+      pending -= 1;
+      if (!pending) done(images);
+    };
+  }
 }
 
 function withCurrentBuiltInNames(library: BrushLibrary): BrushLibrary {
@@ -179,27 +236,54 @@ export async function updateBrushLibrary(update: (library: BrushLibrary) => Brus
       const store = tx.objectStore('library');
       let next = current;
       let revision = currentRevision;
-      readStoredLibrary(tx, (stored, index) => {
+      let nextAssets = currentAssets;
+      readStoredLibrary(tx, (stored, index, storedAssets) => {
         try {
           const prior = withCurrentBrushDefaults(withCurrentBuiltInNames(stored), index);
           next = update(prior);
           revision = index?.revision;
-          if (next === stored && (index?.brushDefaultsVersion ?? 0) >= BRUSH_DEFAULTS_VERSION) return;
+          nextAssets = storedAssets;
+          if (next === stored && (index?.brushDefaultsVersion ?? 0) >= BRUSH_DEFAULTS_VERSION && !storedAssets.inline.size) return;
           revision = newBrushId();
           const oldBrushes = new Map(index ? stored.brushes.map(brush => [brush.id, brush]) : []);
+          const storedImages = new Set(index?.assets ?? []);
+          const keyCache = new Map<string, string>();
+          const keysByBrush = new Map<string, string[]>();
           for (const brush of next.brushes) {
-            if (oldBrushes.get(brush.id) !== brush) store.put(brush, `brush/${brush.id}`);
+            if (oldBrushes.get(brush.id) !== brush || storedAssets.inline.has(brush.id)) {
+              // Each image is stored once, however many brushes or fields use it.
+              const { record, assets, keys } = externalizeBrushAssets(brush, keyCache);
+              for (const [key, image] of assets) {
+                if (storedImages.has(key)) continue;
+                store.put(image, `asset/${key}`);
+                storedImages.add(key);
+              }
+              store.put(record, `brush/${brush.id}`);
+              keysByBrush.set(brush.id, keys);
+            } else {
+              keysByBrush.set(brush.id, storedAssets.keysByBrush.get(brush.id) ?? []);
+            }
             oldBrushes.delete(brush.id);
           }
           for (const id of oldBrushes.keys()) store.delete(`brush/${id}`);
+          const referenced = new Set(Array.from(keysByBrush.values()).flat());
+          for (const key of storedImages) if (!referenced.has(key)) store.delete(`asset/${key}`);
+          nextAssets = { keysByBrush, inline: new Set() };
           // One value per tip keeps large brush sets within IndexedDB's per-value limit.
-          store.put({ ids: next.brushes.map(brush => brush.id), groups: next.groups, revision, brushDefaultsVersion: Math.max(BRUSH_DEFAULTS_VERSION, index?.brushDefaultsVersion ?? 0) }, 'brush-index');
+          store.put({
+            ids: next.brushes.map(brush => brush.id),
+            groups: next.groups,
+            revision,
+            brushDefaultsVersion: Math.max(BRUSH_DEFAULTS_VERSION, index?.brushDefaultsVersion ?? 0),
+            assets: Array.from(referenced),
+          }, 'brush-index');
         } catch (error) {
           reject(error);
           tx.abort();
         }
       });
       tx.oncomplete = () => {
+        currentAssets = nextAssets;
         publish(next, revision);
         resolve();
       };
