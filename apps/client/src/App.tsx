@@ -51,6 +51,7 @@ import {
 import { ShortcutManager, type ParsedPluginShortcutId } from './engine/ShortcutManager';
 import type { PluginPanelValues } from './components/PluginPanelWindow';
 import type { InitialCanvasOptions } from './components/ConnectionGateway';
+import { pickGatewaySaveTarget, waitUntil } from './utils/gatewayCloseSave';
 import { OverlayPresence } from './components/OverlayPresence';
 import { getNextCanvasTitle } from './utils/canvasName';
 import { findOpenCanvasByFilePath, projectFileChangedElsewhere, projectFileFingerprint } from './utils/projectOpenGuard';
@@ -2070,6 +2071,10 @@ const AppContent: React.FC = () => {
     await flushCanvasWrites();
   }, [flushCanvasWrites]);
 
+  const showGatewayRef = useRef(showGateway);
+  showGatewayRef.current = showGateway;
+  const handleSaveLuminaProjectRef = useRef(handleSaveLuminaProject);
+  handleSaveLuminaProjectRef.current = handleSaveLuminaProject;
   const closeSaveRef = useRef<() => Promise<'close' | 'cancel'>>(async () => 'close');
   closeSaveRef.current = async (): Promise<'close' | 'cancel'> => {
     if (savingProjectRef.current) await savingProjectRef.current;
@@ -2661,6 +2666,71 @@ const AppContent: React.FC = () => {
   }, [commandPaletteOpen, canvasPaletteState, paletteContext, t, language, activeLayer?.layerType, wrapAroundEnabled,
     grayscaleView, colorWheelGray, toggleWrapAround, dockLayout, customWorkspaces, autoActions, filterRegistryVersion, plugins, openBatchAutoAction]);
 
+  // Rendered on the mode picker too: closing the window from there waits on this prompt.
+  const unsavedCloseModal = Boolean(unsavedClosePrompt) && (
+    <Suspense fallback={null}>
+      <UnsavedCloseModal
+        isOpen={Boolean(unsavedClosePrompt)}
+        canvasTitles={unsavedClosePrompt?.titles ?? []}
+        saving={Boolean(unsavedClosePrompt?.saving)}
+        onCancel={() => {
+          const prompt = unsavedClosePrompt;
+          if (!prompt || prompt.saving) return;
+          setUnsavedClosePrompt(null);
+          prompt.resolve('cancel');
+        }}
+        onDiscardAndClose={() => {
+          const prompt = unsavedClosePrompt;
+          if (!prompt || prompt.saving) return;
+          setUnsavedClosePrompt(null);
+          void flushAndPrepareClose()
+            .catch((err) => console.warn('[Close] Flush failed:', err))
+            .finally(() => prompt.resolve('close'));
+        }}
+        onSaveAndClose={() => {
+          const prompt = unsavedClosePrompt;
+          if (!prompt || prompt.saving) return;
+          setUnsavedClosePrompt({ ...prompt, saving: true });
+          const fromGateway = showGateway;
+          void (async () => {
+            let saved: boolean;
+            if (fromGateway) {
+              // The project file can only be written from an open canvas: reopen it, then save.
+              const target = pickGatewaySaveTarget(currentCanvas?.id, canvases.map((c) => c.id), isCanvasDirty);
+              if (target) {
+                if (OfflineSessionStore.isOfflineCanvas(target)) {
+                  void handleGatewayResolve('offline', undefined, { canvasId: target, offline: true });
+                } else {
+                  void handleGatewayResolve(ApiService.getServerUrl(), undefined, { canvasId: target });
+                }
+                const ready = await waitUntil(() => {
+                  const access = projectAccessRef.current;
+                  return !showGatewayRef.current && Boolean(access?.ready) && access?.canvasId === target &&
+                    !canvasBusyLock.isLocked();
+                });
+                saved = ready ? await handleSaveLuminaProjectRef.current(false) : false;
+              } else {
+                saved = true;
+              }
+            } else {
+              saved = currentCanvas && isCanvasDirty(currentCanvas.id)
+                ? await handleSaveLuminaProject(false)
+                : true;
+            }
+            if (!saved) {
+              setUnsavedClosePrompt(null);
+              prompt.resolve('cancel');
+              return;
+            }
+            await flushAndPrepareClose().catch((err) => console.warn('[Close] Flush failed:', err));
+            setUnsavedClosePrompt(null);
+            prompt.resolve('close');
+          })();
+        }}
+      />
+    </Suspense>
+  );
+
   // If gateway is active, render ConnectionGateway first.
   if (showGateway) {
     return (
@@ -2712,6 +2782,7 @@ const AppContent: React.FC = () => {
             />
           </Suspense>
         )}
+        {unsavedCloseModal}
       </>
     );
   }
@@ -3030,47 +3101,7 @@ const AppContent: React.FC = () => {
         </AtelierModal>
       )}
 
-      {Boolean(unsavedClosePrompt) && (
-        <Suspense fallback={null}>
-          <UnsavedCloseModal
-            isOpen={Boolean(unsavedClosePrompt)}
-            canvasTitles={unsavedClosePrompt?.titles ?? []}
-            saving={Boolean(unsavedClosePrompt?.saving)}
-            onCancel={() => {
-              const prompt = unsavedClosePrompt;
-              if (!prompt || prompt.saving) return;
-              setUnsavedClosePrompt(null);
-              prompt.resolve('cancel');
-            }}
-            onDiscardAndClose={() => {
-              const prompt = unsavedClosePrompt;
-              if (!prompt || prompt.saving) return;
-              setUnsavedClosePrompt(null);
-              void flushAndPrepareClose()
-                .catch((err) => console.warn('[Close] Flush failed:', err))
-                .finally(() => prompt.resolve('close'));
-            }}
-            onSaveAndClose={() => {
-              const prompt = unsavedClosePrompt;
-              if (!prompt || prompt.saving) return;
-              setUnsavedClosePrompt({ ...prompt, saving: true });
-              void (async () => {
-                const saved = currentCanvas && isCanvasDirty(currentCanvas.id)
-                  ? await handleSaveLuminaProject(false)
-                  : true;
-                if (!saved) {
-                  setUnsavedClosePrompt(null);
-                  prompt.resolve('cancel');
-                  return;
-                }
-                await flushAndPrepareClose().catch((err) => console.warn('[Close] Flush failed:', err));
-                setUnsavedClosePrompt(null);
-                prompt.resolve('close');
-              })();
-            }}
-          />
-        </Suspense>
-      )}
+      {unsavedCloseModal}
 
       {Boolean(canvasToDelete) && (
         <Suspense fallback={null}>
