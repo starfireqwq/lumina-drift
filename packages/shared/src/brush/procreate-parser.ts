@@ -12,6 +12,8 @@
  */
 
 import { MIN_BRUSH_SPACING } from './brush-spacing';
+import { inflateRawSync } from '../tiles/raw-inflate';
+import type { BrushFileSource } from './brush-pack-reader';
 import type { ParsedBrushTip } from './abr-parser';
 import {
   normalizeColorDynamics,
@@ -64,12 +66,31 @@ function bytesToBase64(bytes: Uint8Array): string {
   if (globalBuf) {
     return globalBuf.from(bytes).toString('base64');
   }
-  let binary = '';
-  const chunk = 8192;
-  for (let i = 0; i < bytes.length; i += chunk) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  // Encode in 3-byte aligned slices so no image-sized binary string is ever built (large grains on tablets)
+  const btoa = (globalThis as { btoa(str: string): string }).btoa;
+  const slice = 3 * 8190;
+  const parts: string[] = [];
+  for (let i = 0; i < bytes.length; i += slice) {
+    let binary = '';
+    const end = Math.min(bytes.length, i + slice);
+    for (let j = i; j < end; j += 8190) {
+      binary += String.fromCharCode(...bytes.subarray(j, Math.min(end, j + 8190)));
+    }
+    parts.push(btoa(binary));
   }
-  return (globalThis as { btoa(str: string): string }).btoa(binary);
+  return parts.join('');
+}
+
+/** FNV-1a over the bytes plus the length: identifies repeated images inside one archive. */
+function bytesKey(bytes: Uint8Array): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x01000193;
+  for (let i = 0; i < bytes.length; i++) {
+    const b = bytes[i];
+    h1 = Math.imul(h1 ^ b, 0x01000193);
+    h2 = Math.imul(h2 + b, 0x5bd1e995) ^ (h2 >>> 13);
+  }
+  return `${bytes.length}:${(h1 >>> 0).toString(36)}:${(h2 >>> 0).toString(36)}`;
 }
 
 function base64ToBytes(b64: string): Uint8Array {
@@ -85,12 +106,21 @@ function base64ToBytes(b64: string): Uint8Array {
   return out;
 }
 
-async function inflateRaw(compressed: Uint8Array): Promise<Uint8Array> {
+async function inflateRaw(compressed: Uint8Array, expectedSize?: number): Promise<Uint8Array> {
   const DS = (globalThis as { DecompressionStream?: new (format: string) => TransformStream<Uint8Array, Uint8Array> }).DecompressionStream;
-  if (!DS) {
-    throw new Error('Current runtime does not support DecompressionStream("deflate-raw") for Procreate ZIP archives.');
+  let stream: TransformStream<Uint8Array, Uint8Array> | undefined;
+  try {
+    if (DS) stream = new DS('deflate-raw');
+  } catch {
+    // Older WebViews (Chromium < 103) have DecompressionStream without 'deflate-raw'
   }
-  const stream = new DS('deflate-raw');
+  if (!stream) {
+    if (expectedSize === undefined) {
+      throw new Error('Current runtime does not support DecompressionStream("deflate-raw") for Procreate ZIP archives.');
+    }
+    const out = inflateRawSync(compressed, expectedSize);
+    return out.byteLength === expectedSize ? out : out.subarray(0, expectedSize);
+  }
   const writer = stream.writable.getWriter();
   const copy = new Uint8Array(compressed.byteLength);
   copy.set(compressed);
@@ -129,20 +159,30 @@ function normalizeZipPath(raw: string): string {
 /**
  * Lightweight ZIP archive extractor supporting Stored (0) and Deflate (8).
  */
-export async function readZipEntries(input: Uint8Array): Promise<Map<string, Uint8Array>> {
-  const view = new DataView(input.buffer, input.byteOffset, input.byteLength);
-  const len = input.byteLength;
+export async function readZipEntries(
+  input: Uint8Array | BrushFileSource,
+  /** Only inflate and keep the entries this accepts (thumbnails etc. would only cost memory) */
+  wanted?: (name: string) => boolean,
+): Promise<Map<string, Uint8Array>> {
+  // A source (a File on a tablet) is read piece by piece: only the directory and the wanted
+  // entries are ever in memory, never the whole archive.
+  const source: BrushFileSource = input instanceof Uint8Array
+    ? { size: input.byteLength, read: async (start, end) => input.subarray(start, end) }
+    : input;
+  const len = source.size;
   if (len < 22) {
     throw new Error('Invalid Procreate archive: file is too small to be a ZIP.');
   }
 
   // Locate End of Central Directory (EOCD) scanning backwards up to 65557 bytes
-  const minEocd = Math.max(0, len - 65557);
+  const tailStart = Math.max(0, len - 65557);
+  const tail = await source.read(tailStart, len);
+  const tailView = new DataView(tail.buffer, tail.byteOffset, tail.byteLength);
   let eocdOffset = -1;
-  for (let pos = len - 22; pos >= minEocd; pos--) {
-    if (view.getUint32(pos, true) === ZIP_EOCD_SIG) {
-      const commentLen = view.getUint16(pos + 20, true);
-      if (pos + 22 + commentLen <= len) {
+  for (let pos = tail.byteLength - 22; pos >= 0; pos--) {
+    if (tailView.getUint32(pos, true) === ZIP_EOCD_SIG) {
+      const commentLen = tailView.getUint16(pos + 20, true);
+      if (pos + 22 + commentLen <= tail.byteLength) {
         eocdOffset = pos;
         break;
       }
@@ -152,28 +192,31 @@ export async function readZipEntries(input: Uint8Array): Promise<Map<string, Uin
     throw new Error('Invalid Procreate archive: ZIP central directory not found.');
   }
 
-  const totalEntries = view.getUint16(eocdOffset + 10, true);
-  const cdSize = view.getUint32(eocdOffset + 12, true);
-  const cdOffset = view.getUint32(eocdOffset + 16, true);
+  const totalEntries = tailView.getUint16(eocdOffset + 10, true);
+  const cdSize = tailView.getUint32(eocdOffset + 12, true);
+  const cdOffset = tailView.getUint32(eocdOffset + 16, true);
   if (cdOffset + cdSize > len) {
     throw new Error('Invalid Procreate archive: central directory exceeds file size.');
   }
 
   const entries = new Map<string, Uint8Array>();
-  let pos = cdOffset;
-  const cdEnd = cdOffset + cdSize;
+  const directory = await source.read(cdOffset, cdOffset + cdSize);
+  const view = new DataView(directory.buffer, directory.byteOffset, directory.byteLength);
+  let pos = 0;
+  const cdEnd = cdSize;
 
   for (let i = 0; i < totalEntries && pos + 46 <= cdEnd; i++) {
     if (view.getUint32(pos, true) !== ZIP_CENTRAL_HEADER) break;
     const flags = view.getUint16(pos + 8, true);
     const method = view.getUint16(pos + 10, true);
     const compressedSize = view.getUint32(pos + 20, true);
+    const uncompressedSize = view.getUint32(pos + 24, true);
     const nameLen = view.getUint16(pos + 28, true);
     const extraLen = view.getUint16(pos + 30, true);
     const commentLen = view.getUint16(pos + 32, true);
     const localHeaderOffset = view.getUint32(pos + 42, true);
 
-    const nameBytes = input.subarray(pos + 46, pos + 46 + nameLen);
+    const nameBytes = directory.subarray(pos + 46, pos + 46 + nameLen);
     const rawName = (flags & 0x0800) !== 0
       ? textDecoderUtf8.decode(nameBytes)
       : textDecoderUtf8.decode(nameBytes);
@@ -183,21 +226,23 @@ export async function readZipEntries(input: Uint8Array): Promise<Map<string, Uin
     if (!name || name.endsWith('/') || name.startsWith('__MACOSX/') || name.includes('/__MACOSX/')) {
       continue;
     }
-    if (localHeaderOffset + 30 > len || view.getUint32(localHeaderOffset, true) !== ZIP_LOCAL_HEADER) {
-      continue;
-    }
+    if (wanted && !wanted(name)) continue;
+    if (localHeaderOffset + 30 > len) continue;
+    const local = await source.read(localHeaderOffset, localHeaderOffset + 30);
+    const localView = new DataView(local.buffer, local.byteOffset, local.byteLength);
+    if (localView.getUint32(0, true) !== ZIP_LOCAL_HEADER) continue;
 
-    const localNameLen = view.getUint16(localHeaderOffset + 26, true);
-    const localExtraLen = view.getUint16(localHeaderOffset + 28, true);
+    const localNameLen = localView.getUint16(26, true);
+    const localExtraLen = localView.getUint16(28, true);
     const dataStart = localHeaderOffset + 30 + localNameLen + localExtraLen;
     const dataEnd = dataStart + compressedSize;
     if (dataEnd > len) continue;
 
-    const rawSlice = input.subarray(dataStart, dataEnd);
+    const rawSlice = await source.read(dataStart, dataEnd);
     if (method === 0) {
       entries.set(name, rawSlice);
     } else if (method === 8) {
-      entries.set(name, await inflateRaw(rawSlice));
+      entries.set(name, await inflateRaw(rawSlice, uncompressedSize === 0xffffffff ? undefined : uncompressedSize));
     }
   }
 
@@ -609,8 +654,19 @@ function readPngDimensions(bytes: Uint8Array): { width: number; height: number }
   return { width: 256, height: 256 };
 }
 
+/**
+ * Brush sets often repeat the same grain / shape image across many brushes. While a parse runs, equal
+ * images resolve to one shared string instead of one copy per brush (tablets ran out of memory).
+ */
+let imageCache: Map<string, string | Promise<string>> | null = null;
+
 function pngBytesToDataUrl(bytes: Uint8Array): string {
-  return `data:image/png;base64,${bytesToBase64(bytes)}`;
+  const key = imageCache ? 'raw:' + bytesKey(bytes) : '';
+  const cached = imageCache?.get(key);
+  if (typeof cached === 'string') return cached;
+  const url = `data:image/png;base64,${bytesToBase64(bytes)}`;
+  imageCache?.set(key, url);
+  return url;
 }
 
 /**
@@ -618,28 +674,42 @@ function pngBytesToDataUrl(bytes: Uint8Array): string {
  * flipped when `shapeInverted` is true). Lumina Drift's Pixi brush engine tints white RGB with alpha.
  * Converts luminance -> RGBA(255,255,255,alpha) in Browser/Electron, with raw PNG fallback in Node.
  */
-async function convertProcreateShapeToTipDataUrl(
+function convertProcreateShapeToTipDataUrl(pngBytes: Uint8Array, shapeInverted: boolean): Promise<string> {
+  if (!imageCache) return convertShapeUncached(pngBytes, shapeInverted);
+  const key = `tip:${shapeInverted ? 1 : 0}:${bytesKey(pngBytes)}`;
+  const cached = imageCache.get(key);
+  if (cached !== undefined) return Promise.resolve(cached);
+  const pending = convertShapeUncached(pngBytes, shapeInverted);
+  imageCache.set(key, pending);
+  return pending;
+}
+
+async function convertShapeUncached(
   pngBytes: Uint8Array,
   shapeInverted: boolean,
 ): Promise<string> {
-  const rawUrl = pngBytesToDataUrl(pngBytes);
   if (typeof document === 'undefined' || typeof Image === 'undefined') {
-    return rawUrl;
+    return pngBytesToDataUrl(pngBytes);
   }
+  // Decode from a Blob URL: no base64 copy of the raw PNG unless the conversion fails
+  const blobUrl = typeof URL !== 'undefined' && typeof Blob !== 'undefined' && typeof URL.createObjectURL === 'function'
+    ? URL.createObjectURL(new Blob([pngBytes as BlobPart], { type: 'image/png' }))
+    : null;
+  let canvas: HTMLCanvasElement | null = null;
   try {
     const img = await new Promise<HTMLImageElement>((resolve, reject) => {
       const el = new Image();
       el.onload = () => resolve(el);
       el.onerror = () => reject(new Error('Failed to decode Shape.png'));
-      el.src = rawUrl;
+      el.src = blobUrl ?? pngBytesToDataUrl(pngBytes);
     });
     const w = Math.max(1, Math.min(1024, img.naturalWidth || 256));
     const h = Math.max(1, Math.min(1024, img.naturalHeight || 256));
-    const canvas = document.createElement('canvas');
+    canvas = document.createElement('canvas');
     canvas.width = w;
     canvas.height = h;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return rawUrl;
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    if (!ctx) return pngBytesToDataUrl(pngBytes);
     ctx.drawImage(img, 0, 0, w, h);
     const imgData = ctx.getImageData(0, 0, w, h);
     const data = imgData.data;
@@ -664,7 +734,11 @@ async function convertProcreateShapeToTipDataUrl(
     ctx.putImageData(imgData, 0, 0);
     return canvas.toDataURL('image/png');
   } catch {
-    return rawUrl;
+    return pngBytesToDataUrl(pngBytes);
+  } finally {
+    if (blobUrl) URL.revokeObjectURL(blobUrl);
+    // Drop the backing store now; old WebViews keep detached canvases alive until a full GC
+    if (canvas) canvas.width = canvas.height = 0;
   }
 }
 
@@ -706,6 +780,13 @@ interface BrushFolderFiles {
 }
 
 const dualShapeNames = new Set(['dualshape.png', 'secondaryshape.png', 'shape2.png']);
+
+/** The ZIP entries the parser reads; thumbnails, author and signature pictures are skipped. */
+function isProcreateBrushEntry(path: string): boolean {
+  const base = path.slice(path.lastIndexOf('/') + 1).toLowerCase();
+  return base === 'brushset.plist' || base === 'brush.archive' || base === 'shape.png' || base === 'grain.png' ||
+    dualShapeNames.has(base) || /^shape_\d+\.png$/.test(base);
+}
 const dualBlendModes: readonly DualBrushBlendMode[] = ['multiply', 'subtract', 'darken', 'screen', 'overlay'];
 const dualTipShapes: readonly DualTipShape[] = ['same', 'round', 'soft', 'speckle', 'bristle', 'square', 'custom'];
 const textureBlendModes: readonly BrushTextureBlendMode[] = ['multiply', 'subtract', 'overlay'];
@@ -964,20 +1045,33 @@ async function mapSilicaBrushToParsed(
 }
 
 export class ProcreateParser {
-  private readonly bytes: Uint8Array;
+  private readonly bytes: Uint8Array | BrushFileSource;
   private readonly fileName: string;
 
-  constructor(input: ArrayBuffer | ArrayBufferView, fileName = 'Procreate.brush') {
+  /** `input` may also be a BrushFileSource, so a large set is read from the file a piece at a time. */
+  constructor(input: ArrayBuffer | ArrayBufferView | BrushFileSource, fileName = 'Procreate.brush') {
     this.bytes = input instanceof Uint8Array
       ? input
       : ArrayBuffer.isView(input)
         ? new Uint8Array(input.buffer, input.byteOffset, input.byteLength)
-        : new Uint8Array(input);
+        : input instanceof ArrayBuffer
+          ? new Uint8Array(input)
+          : input;
     this.fileName = fileName;
   }
 
   public async parse(): Promise<ProcreateParseResult> {
-    const entries = await readZipEntries(this.bytes);
+    const previousCache = imageCache;
+    imageCache = new Map();
+    try {
+      return await this.parseEntries();
+    } finally {
+      imageCache = previousCache;
+    }
+  }
+
+  private async parseEntries(): Promise<ProcreateParseResult> {
+    const entries = await readZipEntries(this.bytes, isProcreateBrushEntry);
     if (entries.size === 0) {
       throw new Error('Empty Procreate archive.');
     }

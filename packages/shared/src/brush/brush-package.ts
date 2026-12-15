@@ -11,6 +11,8 @@ import { MIN_BRUSH_SPACING } from './brush-spacing';
 import type { PigmentBlendModel } from '../color/pigment-blend';
 import type { PressureCurveConfig } from './pressure-curve';
 import { normalizeBrushDynamics, normalizeColorDynamics } from './brush-dynamics';
+import { externalizeBrushListAssets, resolveBrushFileAssets } from './brush-assets';
+import { blobBrushFileSource, readBrushJson, type BrushFileSource } from './brush-pack-reader';
 import type {
   BrushColorDynamicsConfig,
   BrushDynamicsConfig,
@@ -314,7 +316,40 @@ export class BrushPackageManager {
    * Export a pack of presets to JSON string (.asbrushpack)
    */
   public static exportPackToJson(pack: AtelierBrushPack): string {
-    return JSON.stringify(pack, null, 2);
+    // Each image is written once in `assets`: a set that shares one grain across its brushes
+    // would otherwise repeat it in every brush (one real 167-brush set came to 217 MB).
+    const { brushes, assets } = externalizeBrushListAssets(pack.brushes);
+    return JSON.stringify(Object.keys(assets).length ? { ...pack, brushes, assets } : pack, null, 2);
+  }
+
+  /** Brushes from parsed .asbrush / .asbrushpack JSON, or null when it holds none. */
+  public static brushesFromJson(parsed: unknown): AtelierBrushPreset[] | null {
+    const value = resolveBrushFileAssets(parsed) as { properties?: unknown; name?: unknown; brushes?: unknown } | null;
+    if (!value || typeof value !== 'object') return null;
+    if (value.properties && value.name) return [sanitizeBrushPresetDynamics(value as AtelierBrushPreset)];
+    if (Array.isArray(value.brushes)) return (value.brushes as AtelierBrushPreset[]).map(sanitizeBrushPresetDynamics);
+    return null;
+  }
+
+  /**
+   * Like parseBrushFile, for a File or Blob. Lumina brush files are read in chunks so a large
+   * pack never has to sit in memory as one decoded string.
+   */
+  public static async parseBrushBlob(blob: Blob, fileName: string): Promise<AtelierBrushPreset[]> {
+    if (/\.(asbrush|asbrushpack|json)$/i.test(fileName)) {
+      try {
+        const brushes = BrushPackageManager.brushesFromJson(await readBrushJson(blobBrushFileSource(blob)));
+        if (brushes) return brushes;
+      } catch (err) {
+        console.warn('Brush file parsing failed:', err);
+      }
+      if (!/\.json$/i.test(fileName)) throw new Error('Unsupported brush file');
+    }
+    if (/\.(brush|brushset)$/i.test(fileName)) {
+      // Procreate sets are ZIPs: read the directory and the entries we use, not the whole file.
+      return BrushPackageManager.parseBrushFile(new Uint8Array(0), fileName, blobBrushFileSource(blob));
+    }
+    return BrushPackageManager.parseBrushFile(await blob.arrayBuffer(), fileName);
   }
 
   public static async exportPresetToAbr(preset: AtelierBrushPreset, options?: AbrExportOptions): Promise<Uint8Array> {
@@ -331,7 +366,9 @@ export class BrushPackageManager {
    */
   public static async parseBrushFile(
     buffer: ArrayBuffer | ArrayBufferView,
-    fileName: string
+    fileName: string,
+    /** For .brush / .brushset: read the archive from here instead of `buffer` */
+    zipSource?: BrushFileSource,
   ): Promise<AtelierBrushPreset[]> {
     const lowerName = fileName.toLowerCase();
     const byteView =
@@ -347,13 +384,8 @@ export class BrushPackageManager {
     if (lowerName.endsWith('.asbrush') || lowerName.endsWith('.json')) {
       try {
         const text = new TextDecoder('utf-8').decode(byteView).trim();
-        const parsed = JSON.parse(text);
-        if (parsed.properties && parsed.name) {
-          return [sanitizeBrushPresetDynamics(parsed as AtelierBrushPreset)];
-        }
-        if (parsed.brushes && Array.isArray(parsed.brushes)) {
-          return (parsed.brushes as AtelierBrushPreset[]).map(sanitizeBrushPresetDynamics);
-        }
+        const brushes = BrushPackageManager.brushesFromJson(JSON.parse(text));
+        if (brushes) return brushes;
       } catch (err) {
         console.warn('JSON brush parsing failed:', err);
       }
@@ -363,10 +395,8 @@ export class BrushPackageManager {
     if (lowerName.endsWith('.asbrushpack')) {
       try {
         const text = new TextDecoder('utf-8').decode(byteView).trim();
-        const parsed = JSON.parse(text);
-        if (parsed.brushes && Array.isArray(parsed.brushes)) {
-          return (parsed.brushes as AtelierBrushPreset[]).map(sanitizeBrushPresetDynamics);
-        }
+        const brushes = BrushPackageManager.brushesFromJson(JSON.parse(text));
+        if (brushes) return brushes;
       } catch (err) {
         console.warn('Pack parsing failed:', err);
       }
@@ -515,7 +545,7 @@ export class BrushPackageManager {
 
     // 4.5. .brush / .brushset (Procreate)
     if (lowerName.endsWith('.brush') || lowerName.endsWith('.brushset')) {
-      const parser = new ProcreateParser(byteView, fileName);
+      const parser = new ProcreateParser(zipSource ?? byteView, fileName);
       const { setName, brushes: parsedBrushes } = await parser.parse();
       if (parsedBrushes.length > 0) {
         const category = setName || 'Procreate 筆刷匯入';
