@@ -79,10 +79,12 @@ const Pill: React.FC<{
   label: string;
   onClick: () => void;
   testId?: string;
-}> = ({ active, label, onClick, testId }) => (
+  title?: string;
+}> = ({ active, label, onClick, testId, title }) => (
   <button
     type="button"
     data-testid={testId}
+    title={title}
     aria-pressed={active}
     onClick={onClick}
     className={`rounded-md border px-1.5 py-0.5 text-[10px] leading-tight transition-colors ${
@@ -532,6 +534,18 @@ export const BrushEnginePanel: React.FC<BrushEnginePanelProps> = React.memo(({ b
               active={Boolean(p.textureInvert)}
               label={t.studio.textureInvert}
               onClick={() => onChange({ textureInvert: !p.textureInvert })}
+            />
+            <Pill
+              active={Boolean(p.textureSoft)}
+              label={t.studio.textureSoft}
+              title={t.studio.textureSoftHint}
+              onClick={() => onChange({ textureSoft: !p.textureSoft })}
+            />
+            <Pill
+              active={Boolean(p.textureEraserInvert)}
+              label={t.studio.textureEraserInvert}
+              title={t.studio.textureEraserInvertHint}
+              onClick={() => onChange({ textureEraserInvert: !p.textureEraserInvert })}
             />
             <button
               type="button"

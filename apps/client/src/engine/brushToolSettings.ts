@@ -24,6 +24,8 @@ const COMMON: Partial<BrushProperties> = {
   textureDensity: 0,
   textureScale: 1,
   textureInvert: false,
+  textureSoft: false,
+  textureEraserInvert: false,
   textureBlendMode: 'subtract',
   customTextureUrl: null,
   dualBrush: false,

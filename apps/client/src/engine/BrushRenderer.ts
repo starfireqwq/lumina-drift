@@ -42,6 +42,7 @@ import { computeBrushPreviewDabs, DEFAULT_BRUSH_PROPERTIES } from './brushPrevie
 import { wrapCoord } from './wrapAround';
 import { detectConstrainedDevice, queryMaxTextureSize } from './gpuProfile';
 import { compensatedEdgeCoverage, quantizeAntiAliasProfile, type AntiAliasLevel } from './antiAliasProfile';
+import { softTextureStrength } from './softTexture';
 
 export type { AntiAliasLevel } from './antiAliasProfile';
 export type EraserMode = 'hard' | 'soft';
@@ -71,6 +72,8 @@ export interface BrushProperties {
   textureDensity?: number; // 紙紋強度 0–1: paper grain fixed to the canvas eats into the stroke
   textureScale?: number; // 紙紋大小 0.5–4
   textureInvert?: boolean; // 反轉紙紋明暗
+  textureSoft?: boolean; // 柔和紋理: grain strength follows pressure (light = almost smooth, firm = full grain)
+  textureEraserInvert?: boolean; // 橡皮擦自動反轉紙紋: erasing with this brush uses the inverted grain
   textureBlendMode?: BrushTextureBlendMode; // 紙紋混合模式：subtract / multiply / overlay
   customTextureUrl?: string | null; // 自訂或匯入的紙紋貼圖
   dualBrush?: boolean; // 雙重筆刷: the stroke only shows where a second, scattered tip also lands
@@ -1117,6 +1120,11 @@ export class BrushRenderer {
 
     const rulerMgr = RulerManager.getInstance();
     const isSymmetry = !this.previewMode && rulerMgr.state.mode === 'symmetry';
+    let pressureSum = 0;
+    for (let i = 0; i < count; i++) pressureSum += dabsArray[i * 7 + 3];
+    // 柔和紋理: this batch's grain follows its pen pressure (a batch is one short run of the stroke)
+    const batchTextureDensity = textureDensity > 0 && props.textureSoft && count > 0
+      ? textureDensity * softTextureStrength(pressureSum / count) : textureDensity;
     for (let i = 0; i < count; i++) {
       const offset = i * 7;
       const x = dabsArray[offset];
@@ -1363,7 +1371,7 @@ export class BrushRenderer {
       const precise = softPaint && this.supportsFloatColorBuffer && (!isAlphaLocked || useScratch);
       if (useScratch || precise) {
         const renderRegion = ({ x, y, w, h }: Rect) =>
-          this.renderShaped(targetRT, x, y, w, h, textureDensity, dual, isEraser,
+          this.renderShaped(targetRT, x, y, w, h, batchTextureDensity, dual, isEraser,
             Boolean(isAlphaLocked), needsSelectionClip, precise, wetEdges, regions);
         if (!scratchFits) {
           // Opposite-edge copies can make the combined bounds cover the entire canvas.
@@ -1538,7 +1546,8 @@ export class BrushRenderer {
 
     if (textureDensity > 0) {
       const holder = new Container();
-      const paperTex = this.getPaperTexture(Boolean(props.textureInvert));
+      // 橡皮擦自動反轉: the eraser takes the grain away where painting with it would have put paint
+      const paperTex = this.getPaperTexture(Boolean(props.textureInvert) !== (isEraser && Boolean(props.textureEraserInvert)));
       const paper = new TilingSprite({ texture: paperTex, width: bw, height: bh });
       const scale = Math.max(0.25, props.textureScale ?? 1);
       paper.tileScale.set(scale);

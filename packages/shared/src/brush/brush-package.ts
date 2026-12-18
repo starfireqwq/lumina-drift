@@ -51,6 +51,10 @@ export interface AtelierBrushPreset {
     textureDensity?: number;
     textureScale?: number;
     textureInvert?: boolean;
+    /** 柔和紋理: grain strength follows pen pressure */
+    textureSoft?: boolean;
+    /** Erasing with this brush inverts its grain */
+    textureEraserInvert?: boolean;
     textureBlendMode?: BrushTextureBlendMode;
     customTextureUrl?: string | null;
     dualBrush?: boolean;

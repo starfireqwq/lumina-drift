@@ -1377,6 +1377,10 @@ export interface Translations {
     mixModeDilute: string;
     wetEdges: string;
     textureInvert: string;
+    textureSoft: string;
+    textureSoftHint: string;
+    textureEraserInvert: string;
+    textureEraserInvertHint: string;
     texModeSubtract: string;
     texModeMultiply: string;
     texModeOverlay: string;
