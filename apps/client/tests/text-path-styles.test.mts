@@ -72,3 +72,22 @@ test('styles: built-ins clear per-character runs, saved ones are cleaned', () =>
   assert.equal(saved[0].style.color, undefined);
   assert.equal(saved[0].style.align, 'end');
 });
+
+test('path mapper puts the caret and clicks on the characters along the path', async () => {
+  const { textPathMapper, pathIndexAt } = await import('../src/engine/textPath.ts');
+  const layout = { width: 300, lines: [{ y: 0 }] };
+  const meta = { fontSize: 20, path: { kind: 'arc' as const, bend: 60, offset: 0, shift: 0 } };
+  const mapper = textPathMapper(meta, layout);
+  const glyphs = Array.from({ length: 10 }, (_, i) => ({ index: i, length: 1, x: i * 30, y: 0, w: 30, h: 20 }));
+  // A glyph's own baseline point lands on the path
+  const onPath = mapper.map(150, 150, mapper.base0);
+  const place = mapper.placeAt(150);
+  near(onPath.x, place.x, 1e-6);
+  near(onPath.y, place.y, 1e-6);
+  // Clicking just left / right of glyph 4's centre on the curve gives index 4 / 5
+  const c = mapper.map(135, 135, 10);
+  const tx = Math.cos(c.angle), ty = Math.sin(c.angle);
+  assert.equal(pathIndexAt(glyphs, mapper, c.x - tx * 3, c.y - ty * 3, 10), 4);
+  assert.equal(pathIndexAt(glyphs, mapper, c.x + tx * 3, c.y + ty * 3, 10), 5);
+  assert.equal(pathIndexAt([], mapper, 0, 0, 7), 7);
+});

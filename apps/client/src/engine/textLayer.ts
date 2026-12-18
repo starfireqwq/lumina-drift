@@ -2,7 +2,7 @@ import {
   DEFAULT_LAYER_TEXT, KINSOKU_NOT_AT_LINE_END, KINSOKU_NOT_AT_LINE_START, normalizeTextMeta, resolveTextStyleAt,
   type LayerTextMeta, type TextWarpMeta, type TextWarpStyle,
 } from '@atelier/shared';
-import { TEXT_PATH_BASELINE, placeOnPath, textPathPolyline, type PathPlacement } from './textPath';
+import { textPathMapper, type PathPlacement } from './textPath';
 
 type TextFontPreset = {
   id: string;
@@ -576,12 +576,8 @@ function warpCanvas(src: HTMLCanvasElement, warp: TextWarpMeta, vertical: boolea
  * to the text's x / y.
  */
 function pathCanvas(src: HTMLCanvasElement, layout: TextLayout, meta: LayerTextMeta, originX: number, originY: number) {
-  const path = meta.path!;
-  const line = textPathPolyline(path, layout.width, meta.fontSize);
-  const base0 = (layout.lines[0]?.y ?? 0) + meta.fontSize * TEXT_PATH_BASELINE + path.shift;
-  // A drawn path is usually longer than the text: centre / end alignment slides the text along it
-  const slack = path.kind === 'custom' ? Math.max(0, line.total - layout.width) : 0;
-  const alignShift = meta.align === 'center' ? slack / 2 : meta.align === 'end' ? slack : 0;
+  const mapper = textPathMapper(meta, layout);
+  const base0 = mapper.base0;
   type Slice = { sx: number; sy: number; sw: number; sh: number; cx: number; place: PathPlacement };
   const slices: Slice[] = [];
   const srcRight = originX + src.width;
@@ -598,7 +594,7 @@ function pathCanvas(src: HTMLCanvasElement, layout: TextLayout, meta: LayerTextM
       const sx = Math.max(originX, Math.floor(cuts[i]));
       const ex = Math.min(srcRight, Math.ceil(cuts[i + 1]));
       if (ex <= sx || bottom <= top) continue;
-      slices.push({ sx, sy: top, sw: ex - sx, sh: bottom - top, cx, place: placeOnPath(line, path.offset + alignShift + cx) });
+      slices.push({ sx, sy: top, sw: ex - sx, sh: bottom - top, cx, place: mapper.placeAt(cx) });
     }
   });
   // Bounds of every placed strip

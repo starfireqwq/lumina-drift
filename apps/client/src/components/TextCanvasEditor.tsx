@@ -8,7 +8,7 @@ import { getImportedFonts, subscribeFontLibrary } from '../services/fontLibrary'
 import { FontPicker } from './FontPicker';
 import { TextNumberField, TextStylePopover, textToolButton } from './TextStylePopover';
 import { TextStylePresetsMenu } from './TextStylePresetsMenu';
-import { DEFAULT_TEXT_PATH, simplifyDrawnPath, smoothPath, textPathPolyline } from '../engine/textPath';
+import { DEFAULT_TEXT_PATH, pathIndexAt, simplifyDrawnPath, smoothPath, textPathMapper, textPathPolyline } from '../engine/textPath';
 import { getToolbarTextStyle, initialTextBox, resizeTextBox, updateTextContent } from './textEditorState';
 import { ColorPopoverButton } from './workspace/ToolOptionsBar';
 
@@ -87,6 +87,22 @@ export const TextCanvasEditor: React.FC<TextCanvasEditorProps> = ({ meta, isNew,
     return () => observer.disconnect();
   }, [origin?.x, origin?.y]);
 
+  // 路徑文字: caret, selection and clicks follow the characters along the path
+  const pathMapper = useMemo(() => (meta.path && !meta.vertical && !pathDraft ? textPathMapper(meta, layout) : null), [meta, layout, pathDraft]);
+  const pathGlyphBox = useMemo(() => {
+    if (!pathMapper) return null;
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    for (const g of layout.glyphs) {
+      const cx = g.x + g.w / 2;
+      for (const [lx, ly] of [[g.x, g.y], [g.x + g.w, g.y], [g.x, g.y + g.h], [g.x + g.w, g.y + g.h]]) {
+        const p = pathMapper.map(cx, lx, ly);
+        minX = Math.min(minX, p.x); minY = Math.min(minY, p.y); maxX = Math.max(maxX, p.x); maxY = Math.max(maxY, p.y);
+      }
+    }
+    if (!Number.isFinite(minX)) return null;
+    const pad = meta.fontSize / 2;
+    return { x: minX - pad, y: minY - pad, w: maxX - minX + pad * 2, h: maxY - minY + pad * 2 };
+  }, [pathMapper, layout, meta.fontSize]);
   const pathPreview = useMemo(() => {
     if (pathDraft) return pathDraft;
     if (!meta.path || meta.vertical) return null;
@@ -135,7 +151,20 @@ export const TextCanvasEditor: React.FC<TextCanvasEditorProps> = ({ meta, isNew,
   };
 
   const pointAt = (event: React.PointerEvent) => viewport.screenToCanvas(event.clientX, event.clientY);
-  const textIndexAt = (point: Point) => indexAtPoint(layout, meta, point.x - meta.x, point.y - meta.y);
+  const textIndexAt = (point: Point) => pathMapper
+    ? pathIndexAt(layout.glyphs, pathMapper, point.x - meta.x, point.y - meta.y, meta.content.length)
+    : indexAtPoint(layout, meta, point.x - meta.x, point.y - meta.y);
+  const startPathSelection = (event: React.PointerEvent<HTMLDivElement>) => {
+    const area = areaRef.current;
+    if (!area || event.button !== 0 || !event.isPrimary || composition.current) return;
+    event.preventDefault();
+    const at = textIndexAt(pointAt(event));
+    const anchor = event.shiftKey ? (area.selectionDirection === 'backward' ? area.selectionEnd : area.selectionStart) : at;
+    area.focus({ preventScroll: true });
+    selectBetween(anchor, at);
+    drag.current = { kind: 'select', id: event.pointerId, anchor };
+    capturePointer(event);
+  };
   const selectBetween = (anchor: number, at: number) => {
     areaRef.current?.setSelectionRange(Math.min(anchor, at), Math.max(anchor, at), at < anchor ? 'backward' : 'forward');
     readSelection();
@@ -253,16 +282,36 @@ export const TextCanvasEditor: React.FC<TextCanvasEditorProps> = ({ meta, isNew,
             letterSpacing: `${(meta.letterSpacing ?? 0) / 1000}em`,
             color: 'transparent',
             caretColor: 'transparent',
-            outline: `${1.5 / zoom}px dashed rgba(99, 102, 241, 0.9)`,
+            outline: pathMapper ? 'none' : `${1.5 / zoom}px dashed rgba(99, 102, 241, 0.9)`,
             whiteSpace: meta.box ? 'pre-wrap' : 'pre',
             overflowWrap: meta.box ? 'anywhere' : undefined,
           }} />
-        {highlights.map((rect, i) => (
-          <span key={i} aria-hidden className="pointer-events-none absolute bg-indigo-400/[0.35]"
-            style={{ left: rect.x, top: rect.y, width: rect.w, height: rect.h }} />
-        ))}
-        {caret && <span aria-hidden className="atelier-text-caret pointer-events-none absolute"
-          style={{ left: caret.x, top: caret.y, width: caret.w, height: caret.h, background: style.color.toLowerCase() === '#ffffff' ? '#6366f1' : style.color }} />}
+        {pathMapper && pathGlyphBox && (
+          <div data-testid="text-editor-path-hit" className="absolute cursor-text touch-none"
+            style={{ left: pathGlyphBox.x, top: pathGlyphBox.y, width: pathGlyphBox.w, height: pathGlyphBox.h }}
+            onPointerDown={startPathSelection} />
+        )}
+        {pathMapper
+          ? layout.glyphs.filter((g) => g.w > 0 && g.index >= selection.start && g.index + g.length <= selection.end && selection.end > selection.start).map((g) => {
+            const cx = g.x + g.w / 2;
+            const p = pathMapper.map(cx, g.x, g.y);
+            return <span key={g.index} aria-hidden data-testid="text-editor-path-highlight" className="pointer-events-none absolute bg-indigo-400/[0.35]"
+              style={{ left: p.x, top: p.y, width: g.w, height: g.h, transform: `rotate(${p.angle}rad)`, transformOrigin: '0 0' }} />;
+          })
+          : highlights.map((rect, i) => (
+            <span key={i} aria-hidden className="pointer-events-none absolute bg-indigo-400/[0.35]"
+              style={{ left: rect.x, top: rect.y, width: rect.w, height: rect.h }} />
+          ))}
+        {caret && (() => {
+          const color = style.color.toLowerCase() === '#ffffff' ? '#6366f1' : style.color;
+          if (!pathMapper) {
+            return <span aria-hidden className="atelier-text-caret pointer-events-none absolute"
+              style={{ left: caret.x, top: caret.y, width: caret.w, height: caret.h, background: color }} />;
+          }
+          const p = pathMapper.map(caret.x, caret.x, caret.y);
+          return <span aria-hidden data-testid="text-editor-path-caret" className="atelier-text-caret pointer-events-none absolute"
+            style={{ left: p.x, top: p.y, width: caret.w, height: caret.h, background: color, transform: `rotate(${p.angle}rad)`, transformOrigin: '0 0' }} />;
+        })()}
         {pathPreview && pathPreview.length > 1 && (
           <svg aria-hidden data-testid="text-editor-path-preview" className="pointer-events-none absolute left-0 top-0 overflow-visible" width={1} height={1}>
             <polyline points={pathPreview.map((q) => `${q.x},${q.y}`).join(' ')} fill="none"

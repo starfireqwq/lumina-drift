@@ -128,3 +128,54 @@ export function smoothPath(points: PathPoint[], passes = 2): PathPoint[] {
   }
   return out;
 }
+
+/** What the path mapping needs from a text layout */
+export interface PathLayoutLike { width: number; lines: ReadonlyArray<{ y: number }> }
+export interface PathMetaLike { path?: TextPathMeta | null; fontSize: number; align?: 'start' | 'center' | 'end' }
+
+/**
+ * Maps a point of the flat (unpathed) text layout to where it shows on the path, and the
+ * direction there. Used by the renderer to place each character and by the editor for the caret.
+ */
+export function textPathMapper(meta: PathMetaLike, layout: PathLayoutLike) {
+  const path = meta.path!;
+  const line = textPathPolyline(path, layout.width, meta.fontSize);
+  const base0 = (layout.lines[0]?.y ?? 0) + meta.fontSize * TEXT_PATH_BASELINE + path.shift;
+  // A drawn path is usually longer than the text: centre / end alignment slides the text along it
+  const slack = path.kind === 'custom' ? Math.max(0, line.total - layout.width) : 0;
+  const alignShift = meta.align === 'center' ? slack / 2 : meta.align === 'end' ? slack : 0;
+  /** Where the character whose centre is at flat x stands */
+  const placeAt = (x: number) => placeOnPath(line, path.offset + alignShift + x);
+  /** A flat point (lx, ly) carried by the character centred at `anchorX` */
+  const map = (anchorX: number, lx: number, ly: number) => {
+    const place = placeAt(anchorX);
+    const cos = Math.cos(place.angle);
+    const sin = Math.sin(place.angle);
+    const dx = lx - anchorX;
+    const dy = ly - base0;
+    return { x: place.x + dx * cos - dy * sin, y: place.y + dx * sin + dy * cos, angle: place.angle };
+  };
+  return { line, base0, placeAt, map };
+}
+
+export interface PathGlyphLike { index: number; length: number; x: number; y: number; w: number; h: number }
+
+/** The text index nearest a point on the pathed text (caret before or after the closest character) */
+export function pathIndexAt(glyphs: readonly PathGlyphLike[], mapper: ReturnType<typeof textPathMapper>, px: number, py: number, fallback: number): number {
+  let best: PathGlyphLike | null = null;
+  let bestDist = Infinity;
+  let bestAlong = 0;
+  for (const g of glyphs) {
+    if (!(g.w > 0)) continue;
+    const cx = g.x + g.w / 2;
+    const c = mapper.map(cx, cx, g.y + g.h / 2);
+    const d = Math.hypot(px - c.x, py - c.y);
+    if (d < bestDist) {
+      bestDist = d;
+      best = g;
+      bestAlong = (px - c.x) * Math.cos(c.angle) + (py - c.y) * Math.sin(c.angle);
+    }
+  }
+  if (!best) return fallback;
+  return bestAlong > 0 ? best.index + best.length : best.index;
+}
