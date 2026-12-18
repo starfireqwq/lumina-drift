@@ -849,6 +849,22 @@ export const DEFAULT_SHORTCUTS: ShortcutItem[] = [
     currentCombo: 'Shift+Minus',
   },
   {
+    id: 'action_brush_vary',
+    category: 'actions',
+    name: '筆刷隨機變化 (Vary Brush)',
+    description: '在設定的範圍內隨機調整大小、角度、不透明度、流量與顏色；再按一次換一組',
+    defaultCombo: 'Alt+KeyX',
+    currentCombo: 'Alt+KeyX',
+  },
+  {
+    id: 'action_brush_vary_revert',
+    category: 'actions',
+    name: '還原筆刷變化 (Revert Brush Variation)',
+    description: '回到隨機變化前的筆刷與顏色',
+    defaultCombo: 'Alt+Shift+KeyX',
+    currentCombo: 'Alt+Shift+KeyX',
+  },
+  {
     id: 'action_anim_prev_frame',
     category: 'studio',
     name: '動畫：上一格 (Previous Frame)',

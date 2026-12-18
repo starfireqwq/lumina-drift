@@ -47,6 +47,9 @@ export interface WorkspaceKeyboardShortcutActions {
   hasActivePointer?: () => boolean;
   stepSize: (delta: 1 | -1) => void;
   stepOpacity: (delta: 1 | -1) => void;
+  /** 筆刷隨機變化 and back */
+  varyBrush: () => void;
+  revertBrushVariation: () => void;
   toggleTransparentColor: () => void;
   animAddCel: () => Promise<unknown> | void;
   animAddBlank: () => Promise<unknown> | void;
@@ -589,6 +592,12 @@ export function createWorkspaceKeyboardHandlers(
     } else if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_view_flip'), ev)) {
       ev.preventDefault();
       ctx.viewportRef.current?.toggleMirrorX();
+    } else if (hit('action_brush_vary')) {
+      ev.preventDefault();
+      if (!ev.repeat) ctx.shortcutActionsRef.current.varyBrush();
+    } else if (hit('action_brush_vary_revert')) {
+      ev.preventDefault();
+      if (!ev.repeat) ctx.shortcutActionsRef.current.revertBrushVariation();
     } else if (hit('action_view_grayscale')) {
       ev.preventDefault();
       if (!ev.repeat) toggleGrayscaleView();

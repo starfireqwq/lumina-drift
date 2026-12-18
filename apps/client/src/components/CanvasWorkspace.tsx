@@ -19,6 +19,7 @@ import { startPluginToolSessionInWorkerLazy } from '../plugins/lazyPluginToolSes
 import { Application, Container, type Filter, Graphics, MaskFilter, Rectangle, RenderTexture, Sprite, Texture } from 'pixi.js';
 import { computeSafeDisplayResolution, computeSafeTextureScale, detectConstrainedDevice, queryMaxTextureSize } from '../engine/gpuProfile';
 import { installBackTextureCopyFix } from '../engine/pixiBackTextureFix';
+import { BrushVariationSession, loadBrushVariation, normalizeBrushVariation, saveBrushVariation, type BrushVariationAmounts } from '../engine/brushVariation';
 
 function getTargetDisplayResolution(canvasWidth = 0, canvasHeight = 0): number {
   return computeSafeDisplayResolution(canvasWidth, canvasHeight, globalThis.devicePixelRatio, detectConstrainedDevice());
@@ -1834,6 +1835,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     transform: (_mode?: DistortMode) => {},
     stepSize: (_direction: 1 | -1) => {},
     stepOpacity: (_direction: 1 | -1) => {},
+    varyBrush: () => {},
+    revertBrushVariation: () => {},
     toggleTransparentColor: () => {},
     vectorKey: (_ev: KeyboardEvent): boolean => false,
     selectionKey: (_ev: KeyboardEvent): boolean => false,
@@ -3675,6 +3678,35 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     setBrushProps(next);
     brushRendererRef.current?.setProperties(next);
   };
+
+  // 筆刷隨機變化: nudge the current brush and colour; every press starts from the same base, revert goes back
+  const brushVariationSessionRef = useRef<BrushVariationSession | null>(null);
+  const [brushVariation, setBrushVariationState] = useState<BrushVariationAmounts>(() => loadBrushVariation());
+  const [brushVariationRevertable, setBrushVariationRevertable] = useState(false);
+  const setBrushVariation = (amounts: BrushVariationAmounts) => {
+    const next = normalizeBrushVariation(amounts);
+    setBrushVariationState(next);
+    saveBrushVariation(next);
+  };
+  const varyBrush = () => {
+    if (!isBrushTool(currentToolRef.current)) return;
+    const session = (brushVariationSessionRef.current ??= new BrushVariationSession());
+    const current = brushPropsRef.current ?? brushProps;
+    const varied = session.vary(current, brushVariation, {
+      maxSize: MAX_BRUSH_SIZE,
+      keepColor: Boolean(current.isEraser) || currentToolRef.current === 'eraser',
+    });
+    handleBrushPropsChange(varied);
+    setBrushVariationRevertable(true);
+  };
+  const revertBrushVariation = () => {
+    const session = brushVariationSessionRef.current;
+    const base = session?.revert(brushPropsRef.current ?? brushProps);
+    setBrushVariationRevertable(false);
+    if (base) handleBrushPropsChange(base);
+  };
+  const canRevertBrushVariation = brushVariationRevertable
+    && Boolean(brushVariationSessionRef.current?.canRevert(brushProps));
 
   function applySubTool(sub: SubToolDef, preset?: BrushProperties) {
     const params = subToolStore.getSubToolParams(sub.id);
@@ -5956,6 +5988,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       const cur = brushPropsRef.current?.opacity ?? 1;
       handleBrushPropsChange({ opacity: Math.max(0.01, Math.min(1, Math.round((cur + direction * 0.05) * 100) / 100)) });
     },
+    varyBrush,
+    revertBrushVariation,
     // C: flip between the drawing colour and the transparent colour
     toggleTransparentColor: () => handleBrushPropsChange({ isEraser: !brushPropsRef.current?.isEraser }),
     vectorKey: handleVectorKey,
@@ -10302,6 +10336,11 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                 onClose={() => setIsBrushSettingsOpen(false)}
                 savePresetName={savePreset && savePreset.id === selectedBrushId ? savePreset.name : null}
                 onSaveToPreset={handleSaveBrushToPreset}
+                variation={brushVariation}
+                onChangeVariation={setBrushVariation}
+                onVary={varyBrush}
+                onRevertVary={revertBrushVariation}
+                canRevertVary={canRevertBrushVariation}
               />
             </Suspense>
           )}

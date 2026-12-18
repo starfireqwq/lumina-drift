@@ -1386,6 +1386,11 @@ export interface Translations {
     textureSoftHint: string;
     textureEraserInvert: string;
     textureEraserInvertHint: string;
+    brushVariation: string;
+    brushVariationHint: string;
+    brushVary: string;
+    brushVaryRevert: string;
+    brushVaryAmounts: { size: string; angle: string; opacity: string; flow: string; hue: string; saturation: string; value: string };
     texModeSubtract: string;
     texModeMultiply: string;
     texModeOverlay: string;

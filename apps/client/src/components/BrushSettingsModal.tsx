@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { DEFAULT_STABILIZER_FAST_LEVEL, MAX_STABILIZER_LEVEL, STABILIZER_LEVEL_STEP, MIN_BRUSH_SPACING } from '@atelier/shared';
-import { Paintbrush, RotateCcw, Upload } from 'lucide-react';
+import { Dices, Paintbrush, RotateCcw, Undo2, Upload } from 'lucide-react';
 import { AtelierModal, modalButton } from './AtelierModal';
 import { atelierConfirm } from './atelierDialogStore';
 import { usePanelWindow } from './workspace/panelPopout';
@@ -9,6 +9,7 @@ import { BrushEnginePanel } from './BrushEnginePanel';
 import { useWheelStep } from '../hooks/useWheelStep';
 import type { BrushProperties } from '../engine/BrushRenderer';
 import type { BrushToolId } from '../engine/brushToolSettings';
+import { BRUSH_VARIATION_KEYS, type BrushVariationAmounts } from '../engine/brushVariation';
 import {
   getTouchSimulatedPressure,
   setTouchSimulatedPressure,
@@ -29,6 +30,12 @@ interface BrushSettingsModalProps {
   onClose: () => void;
   savePresetName?: string | null;
   onSaveToPreset?: () => Promise<boolean> | boolean;
+  /** 筆刷隨機變化 */
+  variation?: BrushVariationAmounts;
+  onChangeVariation?: (amounts: BrushVariationAmounts) => void;
+  onVary?: () => void;
+  onRevertVary?: () => void;
+  canRevertVary?: boolean;
 }
 
 /** A switch row with a one-line explanation, styled like the other brush settings rows */
@@ -66,7 +73,7 @@ const Field: React.FC<{ label: string; hint: string; value: number; min: number;
 /** 筆刷詳細設定: every setting of one brush tool, with reset to default, tip upload and brush import */
 export const BrushSettingsModal: React.FC<BrushSettingsModalProps> = ({
   tool, brushProps: p, onChange, onReset, onUploadTip, onClearTip, onImportBrushes, renderPreview, onClose,
-  savePresetName, onSaveToPreset,
+  savePresetName, onSaveToPreset, variation, onChangeVariation, onVary, onRevertVary, canRevertVary,
 }) => {
   const { t } = useI18n();
   const panelWin = usePanelWindow();
@@ -189,6 +196,28 @@ export const BrushSettingsModal: React.FC<BrushSettingsModalProps> = ({
               />
             </label>
           </section>
+          {!isEraser && variation && onVary && <section className="space-y-2" data-section="brush-variation">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-xs font-semibold text-white" title={t.studio.brushVariationHint}>{t.studio.brushVariation}</h3>
+              <div className="flex items-center gap-1">
+                <button type="button" data-action="brush-vary" onClick={onVary} title={t.studio.brushVariationHint}
+                  className="flex items-center gap-1 rounded-md border border-indigo-500/60 bg-indigo-500/15 px-2 py-1 text-[11px] text-indigo-100 hover:bg-indigo-500/30">
+                  <Dices className="h-3 w-3" />{t.studio.brushVary}
+                </button>
+                <button type="button" data-action="brush-vary-revert" onClick={onRevertVary} disabled={!canRevertVary}
+                  className="flex items-center gap-1 rounded-md border border-neutral-700 px-2 py-1 text-[11px] text-neutral-200 hover:bg-neutral-800 disabled:opacity-40 disabled:hover:bg-transparent">
+                  <Undo2 className="h-3 w-3" />{t.studio.brushVaryRevert}
+                </button>
+              </div>
+            </div>
+            <p className="text-[10px] text-neutral-500">{t.studio.brushVariationHint}</p>
+            <div className="grid grid-cols-2 gap-x-3 gap-y-1.5">
+              {BRUSH_VARIATION_KEYS.map((key) => (
+                <Field key={key} label={t.studio.brushVaryAmounts[key]} hint="" value={variation[key]} min={0} max={1} step={0.01} format={pct}
+                  onChange={(v) => onChangeVariation?.({ ...variation, [key]: v })} />
+              ))}
+            </div>
+          </section>}
           {!isEraser && <section className="space-y-1.5">
             <h3 className="text-xs font-semibold text-white">{t.studio.brushTipShape}</h3>
             <div className="flex items-center gap-2">
