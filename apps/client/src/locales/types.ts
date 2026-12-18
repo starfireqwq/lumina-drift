@@ -3273,6 +3273,10 @@ export interface Translations {
     handFlipDesc: string;
   };
   touchGestures: {
+    tapTitle: string;
+    tapDesc: string;
+    tapFingers: Record<'two' | 'three' | 'four' | 'five', string>;
+    tapActionNames: Record<'none' | 'undo' | 'redo' | 'fullscreen' | 'fitView' | 'deselect' | 'layerAbove' | 'layerBelow' | 'eraser' | 'eyedropper' | 'grayscale', string>;
     sectionTitle: string;
     sectionDesc: string;
     quickPinchToFit: string;

@@ -217,3 +217,22 @@ test('computeLoupePosition lifts above finger and flips below near the top edge 
   const right = computeLoupePosition(385, 300, 390, 844, 68, 48);
   assert.equal(right.x, 332);
 });
+
+test('per-finger tap actions: defaults, old four-finger switch, custom choices', async () => {
+  const { normalizeTouchGestureSettings, multiFingerTapCount, touchTapAction } = await import('../src/engine/touchGestures.ts');
+  const d = normalizeTouchGestureSettings(null);
+  assert.deepEqual(d.tapActions, { two: 'undo', three: 'redo', four: 'fullscreen', five: 'none' });
+  assert.equal(d.fourFingerTapFullscreen, true);
+  const old = normalizeTouchGestureSettings({ fourFingerTapFullscreen: false });
+  assert.equal(old.tapActions.four, 'none');
+  assert.equal(old.fourFingerTapFullscreen, false);
+  const custom = normalizeTouchGestureSettings({ tapActions: { two: 'eyedropper', three: 'bogus', five: 'deselect' } as never });
+  assert.deepEqual(custom.tapActions, { two: 'eyedropper', three: 'redo', four: 'fullscreen', five: 'deselect' });
+  const tap = { hasMoved: false, durationMs: 200, cancelled: false, rapidTriggered: false, swipeTriggered: false, quickPinchTriggered: false };
+  assert.equal(multiFingerTapCount({ ...tap, maxPointers: 5 }), 'five');
+  assert.equal(multiFingerTapCount({ ...tap, maxPointers: 7 }), 'five');
+  assert.equal(multiFingerTapCount({ ...tap, maxPointers: 1 }), null);
+  assert.equal(multiFingerTapCount({ ...tap, maxPointers: 3, hasMoved: true }), null);
+  assert.equal(touchTapAction('five', custom), 'deselect');
+  assert.equal(touchTapAction(null, custom), 'none');
+});

@@ -3405,6 +3405,10 @@ export const jaJP: Translations = {
     handFlipDesc: 'タッチのサイドスライダーを反対側へ移します。',
   },
   touchGestures: {
+    tapTitle: "複数指タップ",
+    tapDesc: "複数の指で素早くタップしたときの動作（移動・ピンチ・長押しは含みません）",
+    tapFingers: {"two": "2 本指タップ", "three": "3 本指タップ", "four": "4 本指タップ", "five": "5 本指タップ"},
+    tapActionNames: {"none": "何もしない", "undo": "取り消し", "redo": "やり直し", "fullscreen": "UI を隠す／表示", "fitView": "キャンバスを画面に合わせる", "deselect": "選択解除", "layerAbove": "上のレイヤーを選択", "layerBelow": "下のレイヤーを選択", "eraser": "ブラシ／消しゴム切り替え", "eyedropper": "スポイトに切り替え", "grayscale": "グレースケール表示"},
     sectionTitle: 'タッチジェスチャーとペン専用描画',
     sectionDesc: 'Procraft風のマルチタッチ操作をキャンバスへ即時反映します。',
     quickPinchToFit: '2本指クイックピンチで画面に合わせる',

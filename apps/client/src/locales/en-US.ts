@@ -3404,6 +3404,10 @@ export const enUS: Translations = {
     handFlipDesc: 'Moves the touch side sliders to the other edge.',
   },
   touchGestures: {
+    tapTitle: "Multi-finger taps",
+    tapDesc: "What a quick tap with several fingers does (moving, pinching or holding doesn't count)",
+    tapFingers: {"two": "Two-finger tap", "three": "Three-finger tap", "four": "Four-finger tap", "five": "Five-finger tap"},
+    tapActionNames: {"none": "Nothing", "undo": "Undo", "redo": "Redo", "fullscreen": "Hide / show the interface", "fitView": "Fit canvas to screen", "deselect": "Deselect", "layerAbove": "Select layer above", "layerBelow": "Select layer below", "eraser": "Switch brush / eraser", "eyedropper": "Switch to eyedropper", "grayscale": "Grayscale view"},
     sectionTitle: 'Touch Gestures & Stylus-Only Mode',
     sectionDesc: 'Procraft-inspired multi-touch controls applied immediately to the canvas.',
     quickPinchToFit: 'Quick Pinch to Fit',

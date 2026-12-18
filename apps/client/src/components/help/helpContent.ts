@@ -828,9 +828,9 @@ export const HELP_TOPICS: HelpTopic[] = [
   },
   {
     id: 'gesture-procraft-more', category: 'touch', title: '三指下滑剪貼／四指全螢幕',
-    summary: '三指同時下滑喚出剪貼選單（剪下、複製、複製全部、再製、貼上、清除圖層）；四指輕點切換純畫布全螢幕（再四指輕點或點右上按鈕恢復）。',
+    summary: '三指同時下滑喚出剪貼選單（剪下、複製、複製全部、再製、貼上、清除圖層）；四指輕點切換純畫布全螢幕（再四指輕點或點右上按鈕恢復）。二到五指輕點各自要做什麼都能在「設定 → {settingsTouch} → 多指輕點」改：復原、重做、隱藏介面、畫布符合畫面、取消選取、選上／下一個圖層、切換筆刷／橡皮擦、切到滴管、灰階檢視或不做事。',
     art: 'three-finger-tap',
-    keywords: ['三指下滑', '剪貼', '複製全部', '清除圖層', '四指', '全螢幕', '隱藏介面', 'fullscreen', 'clipboard', 'procraft'],
+    keywords: ['三指下滑', '剪貼', '複製全部', '清除圖層', '四指', '五指', '多指輕點', '自訂手勢', '全螢幕', '隱藏介面', 'fullscreen', 'clipboard', 'procraft', 'tap', 'gesture'],
   },
   {
     id: 'palm-rejection-prediction', category: 'touch', title: '防誤觸與筆觸預測',

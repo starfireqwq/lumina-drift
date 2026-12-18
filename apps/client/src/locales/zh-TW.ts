@@ -3404,6 +3404,10 @@ export const zhTW: Translations = {
     handFlipDesc: '把觸控側邊滑桿移到另一側。',
   },
   touchGestures: {
+    tapTitle: "多指輕點",
+    tapDesc: "用幾根手指快速點一下畫布時要做什麼（移動、捏合或長按都不算）",
+    tapFingers: {"two": "兩指輕點", "three": "三指輕點", "four": "四指輕點", "five": "五指輕點"},
+    tapActionNames: {"none": "不做事", "undo": "復原", "redo": "重做", "fullscreen": "隱藏／顯示介面", "fitView": "畫布符合畫面", "deselect": "取消選取", "layerAbove": "選上一個圖層", "layerBelow": "選下一個圖層", "eraser": "切換筆刷／橡皮擦", "eyedropper": "切到滴管", "grayscale": "灰階檢視"},
     sectionTitle: '觸控手勢與僅觸控筆作畫',
     sectionDesc: '參考 Procraft 專業平板手勢設計，立即套用於畫布觸控操作。',
     quickPinchToFit: '雙指快捏符合畫面',

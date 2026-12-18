@@ -8592,6 +8592,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     warn(t.layers.layerPicked.replace('{name}', layer.name), 1400);
   };
 
+  // a tap that switched to the eraser switches back to the tool it came from
+  const touchEraserBackRef = useRef<ToolType>('brush');
   const pointer = useCanvasPointer(toolCtx, { brush, liquify, shapes, selection, fill, vector, transform }, {
     lassoOutline: outlineBrush,
     setEraserHover,
@@ -8613,6 +8615,24 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     },
     onQuickFitCanvas: () => {
       fitViewport(true);
+    },
+    onTouchTapAction: (action) => {
+      const names = t.touchGestures.tapActionNames;
+      if (action === 'deselect') shortcutActionsRef.current.clearSelection();
+      else if (action === 'layerAbove' || action === 'layerBelow') {
+        const sorted = [...(layersRef.current || [])].sort((a, b) => b.sortOrder - a.sortOrder);
+        const idx = sorted.findIndex((l) => l.id === activeLayerRef.current?.id);
+        const next = action === 'layerAbove' ? sorted[idx - 1] : idx === -1 ? undefined : sorted[idx + 1];
+        if (next) onSelectLayer?.(next.id);
+      } else if (action === 'eraser') {
+        if (currentToolRef.current === 'eraser') handleSelectTool(touchEraserBackRef.current);
+        else {
+          if (isBrushTool(currentToolRef.current)) touchEraserBackRef.current = currentToolRef.current;
+          handleSelectTool('eraser');
+        }
+      } else if (action === 'eyedropper') handleSelectTool('eyedropper');
+      else if (action === 'grayscale') toggleGrayscaleView();
+      warn(names[action], 1200);
     },
     onToggleFullscreen: () => {
       const next = toggleCanvasFullscreen();

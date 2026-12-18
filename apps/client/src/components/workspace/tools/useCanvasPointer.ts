@@ -7,7 +7,9 @@ import type { OutlineSettings } from '../../../engine/colorOutline';
 import { eraserStrokeProperties, loadBrushTool } from '../../../engine/brushToolSettings';
 import { hasDrawingContact, isPressureTouchAsStylus, isTabletEraser } from '../../../engine/tabletInput';
 import {
-  classifyMultiFingerTap,
+  multiFingerTapCount,
+  touchTapAction,
+  type TouchTapAction,
   detectThreeFingerSwipeDown,
   getTouchGestureSettings,
   palmRejector,
@@ -81,6 +83,8 @@ interface PointerDeps {
   onOpenClipboardMenu?: (pos: Point) => void;
   onQuickFitCanvas?: () => void;
   onToggleFullscreen?: () => void;
+  /** 觸控手勢自訂: the other multi-finger tap actions (undo / redo / fullscreen are handled here) */
+  onTouchTapAction?: (action: TouchTapAction) => void;
   onTouchEyedropperChange?: (state: TouchEyedropperState | null) => void;
   onTouchEyedropperCommit?: (hex: string) => void;
   emitCursor: (x: number, y: number, isDrawing: boolean, brushSize?: number) => void;
@@ -124,7 +128,7 @@ export function useCanvasPointer(ctx: ToolContext, tools: CanvasTools, deps: Poi
   } = ctx;
   const {
     containerRef, filterModalOpenRef, radialMenuOpenRef, desktopPopupOpenRef, clipboardMenuOpenRef, resizeModalOpenRef, updateBrushCursor, hideBrushCursor,
-    openRadialMenu, onOpenClipboardMenu, onQuickFitCanvas, onToggleFullscreen, onTouchEyedropperChange, onTouchEyedropperCommit,
+    openRadialMenu, onOpenClipboardMenu, onQuickFitCanvas, onToggleFullscreen, onTouchTapAction, onTouchEyedropperChange, onTouchEyedropperCommit,
     emitCursor, setEraserHover, undo, redo, setCurrentTool, eyedropperReturnTool, onSelectLayer, onPickLayer, onRequestCreateMyLayer, onTextTool, pluginTool, lassoOutline,
   } = deps;
   const isLassoErase = () => currentTool === 'eraser' && selection.lassoErase;
@@ -1021,8 +1025,8 @@ export function useCanvasPointer(ctx: ToolContext, tools: CanvasTools, deps: Poi
         if (activePointersRef.current.size === 0) {
           const session = touchSessionRef.current;
           const duration = session ? Date.now() - session.startTime : 0;
-          const action = session && !isTransformActive
-            ? classifyMultiFingerTap({
+          const fingers = session && !isTransformActive
+            ? multiFingerTapCount({
                 maxPointers: session.maxPointers,
                 hasMoved: session.hasMoved,
                 durationMs: duration,
@@ -1030,9 +1034,9 @@ export function useCanvasPointer(ctx: ToolContext, tools: CanvasTools, deps: Poi
                 rapidTriggered: session.rapidTriggered,
                 swipeTriggered: session.swipeTriggered,
                 quickPinchTriggered: session.quickPinchTriggered,
-                fourFingerFullscreenEnabled: getTouchGestureSettings().fourFingerTapFullscreen,
               })
             : null;
+          const action = touchTapAction(fingers, getTouchGestureSettings());
           if (action === 'undo') {
             undo();
             try { navigator.vibrate?.(35); } catch {}
@@ -1043,6 +1047,11 @@ export function useCanvasPointer(ctx: ToolContext, tools: CanvasTools, deps: Poi
             warn('↪️ 三指輕點：已重做 (Redo)', 1500);
           } else if (action === 'fullscreen') {
             onToggleFullscreen?.();
+            try { navigator.vibrate?.(30); } catch {}
+          } else if (action === 'fitView') {
+            onQuickFitCanvas?.();
+          } else if (action !== 'none') {
+            onTouchTapAction?.(action);
             try { navigator.vibrate?.(30); } catch {}
           }
           isMultiTouchGestureRef.current = false;
