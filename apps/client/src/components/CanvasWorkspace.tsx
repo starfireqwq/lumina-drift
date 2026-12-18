@@ -2123,7 +2123,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     },
   }));
   useEffect(() => registerColorDropController(colorDrop, () => colorDropDepsRef.current.fill.bucketTolerance), [colorDrop]);
-  const { bucketReference, setBucketReference, bucketTolerance, setBucketTolerance, bucketExpand, setBucketExpand, bucketMode, setBucketMode, smartFillReference, setSmartFillReference, gapClosingRadius, setGapClosingRadius, expandRadius, setExpandRadius } = fill;
+  const { bucketReference, setBucketReference, bucketTolerance, setBucketTolerance, bucketExpand, setBucketExpand, bucketGap, setBucketGap, bucketMode, setBucketMode, smartFillReference, setSmartFillReference, gapClosingRadius, setGapClosingRadius, expandRadius, setExpandRadius } = fill;
   const { lassoFillErase, setLassoFillErase } = fill;
   const vector = useVectorTools(toolCtx);
   const {
@@ -3684,6 +3684,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       // The reference choice (marked layers / visible / current) is global: switching tools keeps it.
       if (params.bucketTolerance !== undefined) setBucketTolerance(params.bucketTolerance);
       if (params.bucketExpand !== undefined) setBucketExpand(params.bucketExpand);
+      if (sub.id === 'fill_bucket') setBucketGap(params.bucketGap ?? 0);
       if (params.gapClosingRadius !== undefined) setGapClosingRadius(params.gapClosingRadius);
       if (params.expandRadius !== undefined) setExpandRadius(params.expandRadius);
       if (sub.id === 'fill_lasso') {
@@ -3825,7 +3826,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     switch (id) {
       case 'fill_bucket':
         if (bucketMode !== 'click') return;
-        params = { bucketMode, bucketTolerance, bucketExpand };
+        params = { bucketMode, bucketTolerance, bucketExpand, bucketGap };
         break;
       case 'fill_enclose':
         params = {
@@ -3859,7 +3860,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     if (Object.entries(params).some(([key, value]) => !Object.is(value, saved[key] ?? null))) {
       subToolStore.updateSubToolParams(id, params);
     }
-  }, [subToolState.activeSubToolId, appliedSubToolId, currentTool, bucketMode, bucketTolerance, bucketExpand,
+  }, [subToolState.activeSubToolId, appliedSubToolId, currentTool, bucketMode, bucketTolerance, bucketExpand, bucketGap,
     gapClosingRadius, expandRadius, brushProps.antiAlias, brushProps.eraserMode, brushProps.opacity, brushProps.minSize, brushProps.dynamics, lassoOutlineEnabled, lassoFillErase, brushProps.size]);
 
   useEffect(() => {
@@ -8903,6 +8904,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
             onChangeBucketTolerance={setBucketTolerance}
             bucketExpand={bucketExpand}
             onChangeBucketExpand={setBucketExpand}
+            bucketGap={bucketGap}
+            onChangeBucketGap={setBucketGap}
             onSmartFillMode={handleSmartFillModeChange}
             layers={layers}
             smartFillReference={smartFillReference}
@@ -9164,6 +9167,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         onBucketTolerance={setBucketTolerance}
         bucketExpand={bucketExpand}
         onBucketExpand={setBucketExpand}
+        bucketGap={bucketGap}
+        onBucketGap={setBucketGap}
         bucketReference={bucketReference}
         onBucketReference={handleBucketReferenceChange}
         layers={layers}

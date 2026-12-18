@@ -14,7 +14,13 @@ import { floodFillMagicWand, type SelectionMaskData } from '@atelier/shared';
  * region). Returns null when there is no core near the seed (the drop landed in a strip thinner
  * than the gap): the caller then falls back to the plain fill.
  */
-export const GAP_CLOSING_MAX_PX = 12;
+/** Upper end of every gap-closing slider (bucket, ColorDrop, smart fill): gaps up to 2 × 32 px wide. */
+export const GAP_CLOSING_MAX_PX = 32;
+/** A gap setting as a whole number of px in 0..GAP_CLOSING_MAX_PX (anything unreadable is 0). */
+export const clampGapPx = (gap: unknown) => {
+  const n = Math.round(Number(gap));
+  return Number.isFinite(n) ? Math.max(0, Math.min(GAP_CLOSING_MAX_PX, n)) : 0;
+};
 const INF = 0xffff;
 
 /** In-place 3-4 chamfer transform of a field initialized to zero at walls and INF elsewhere. */
@@ -60,7 +66,7 @@ export function gapClosedFloodMask(
   tolerance: number,
   gap: number,
 ): SelectionMaskData | null {
-  const g = Math.max(0, Math.min(GAP_CLOSING_MAX_PX, Math.round(gap)));
+  const g = clampGapPx(gap);
   if (g <= 0 || width <= 0 || height <= 0) return null;
   const sx = Math.round(seedX);
   const sy = Math.round(seedY);

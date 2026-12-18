@@ -25,6 +25,7 @@ import { FontPicker } from '../FontPicker';
 import { LiquifyMode } from '../../engine/LiquifyEngine';
 import { SmudgeMode } from '../../engine/BlurSmudgeEngine';
 import { OutlineSettings } from '../../engine/colorOutline';
+import { GAP_CLOSING_MAX_PX } from '../../engine/gapClosingFill';
 import {
   buildGradientCss,
   reverseGradientStops,
@@ -392,6 +393,9 @@ export interface ToolOptionsBarProps {
   onBucketTolerance: (n: number) => void;
   bucketExpand?: number;
   onBucketExpand?: (n: number) => void;
+  /** Click fill gap closing, px (0 = off) */
+  bucketGap?: number;
+  onBucketGap?: (n: number) => void;
   bucketReference: 'current' | 'all' | 'reference' | 'none';
   onBucketReference: (r: 'current' | 'all' | 'reference' | 'none') => void;
   layers?: Array<{ id: string; name: string; layerType?: string }>;
@@ -882,6 +886,10 @@ export const ToolOptionsBar: React.FC<ToolOptionsBarProps> = (p) => {
           {isClickFill && p.bucketExpand !== undefined && p.onBucketExpand && (
             <SliderField label={tr.toolOptions.bucketExpand} value={p.bucketExpand} min={0} max={10} suffix="px" onChange={p.onBucketExpand} />
           )}
+          {isClickFill && p.bucketGap !== undefined && p.onBucketGap && (
+            <SliderField label={tr.toolOptions.gapClosing} value={p.bucketGap} max={GAP_CLOSING_MAX_PX}
+              suffix="px" onChange={p.onBucketGap} />
+          )}
           {isClickFill && p.onBucketFillSlivers && (
             <label className="flex max-w-full items-center gap-1.5 text-[11px] text-neutral-300" title={tr.toolOptions.bucketFillSliversHint}>
               <input type="checkbox" checked={Boolean(p.bucketFillSlivers)}
@@ -921,7 +929,7 @@ export const ToolOptionsBar: React.FC<ToolOptionsBarProps> = (p) => {
         <>
           <Sep />
           {p.gapClosingRadius !== undefined && p.onGapClosingRadius && (
-            <SliderField label={tr.toolOptions.gapClosing} value={p.gapClosingRadius} max={10}
+            <SliderField label={tr.toolOptions.gapClosing} value={p.gapClosingRadius} max={GAP_CLOSING_MAX_PX}
               suffix="px" onChange={p.onGapClosingRadius} />
           )}
           {p.expandRadius !== undefined && p.onExpandRadius && (

@@ -11,8 +11,11 @@
 
 import { SelectionMaskData } from './selection-mask';
 
+/** Upper end of the smart fill gap-closing slider (same as the bucket's), px. */
+export const SMART_FILL_MAX_GAP_PX = 32;
+
 export interface SmartFillOptions {
-  gapClosingRadius?: number; // 0..10 px (gap bridging)
+  gapClosingRadius?: number; // 0..SMART_FILL_MAX_GAP_PX px (gap bridging)
   expandRadius?: number; // 0..6 px (tuck under lineart)
   lineThreshold?: number; // 0..255 (line detection sensitivity)
   isWhiteBackgroundLineart?: boolean;
@@ -165,7 +168,7 @@ export function computeSmartEncloseFillMask(
   onProgress?.(0.15);
 
   // 3. Gap closing (separable dilation then erosion): seals small line breaks so colour does not leak.
-  const closedLineMask = closeBarriers(lineMask, bW, bH, Math.max(0, Math.min(8, Math.round(gapClosingRadius))));
+  const closedLineMask = closeBarriers(lineMask, bW, bH, Math.max(0, Math.min(SMART_FILL_MAX_GAP_PX, Math.round(gapClosingRadius))));
   onProgress?.(0.35);
 
   // 4. Lasso polygon
@@ -328,7 +331,7 @@ export function getPaintUnfilledAreaBounds(
   { brushRadius, gapClosingRadius = 0, expandRadius = 0 }: PaintUnfilledAreaOptions,
 ): SelectionMaskData['bounds'] | null {
   const padding = Math.max(1, brushRadius) + Math.max(64,
-    Math.min(6, Math.abs(expandRadius)) + Math.max(0, Math.min(10, gapClosingRadius)) * 2 + 8);
+    Math.min(6, Math.abs(expandRadius)) + Math.max(0, Math.min(SMART_FILL_MAX_GAP_PX, gapClosingRadius)) * 2 + 8);
   let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
   for (const { x, y } of strokePoints) {
     left = Math.min(left, x);
@@ -488,7 +491,7 @@ export function computePaintUnfilledAreaMask(
         : alpha > alphaThreshold || isEditFilled);
     }
   }
-  const closed = closeBarriers(barriers, w, h, Math.max(0, Math.min(10, Math.round(gapClosingRadius))));
+  const closed = closeBarriers(barriers, w, h, Math.max(0, Math.min(SMART_FILL_MAX_GAP_PX, Math.round(gapClosingRadius))));
   const queue = new Int32Array(size);
   const brush = rasterizeBrush(strokePoints, roi, w, h, Math.max(1, options.brushRadius), queue);
   const exterior = new Uint8Array(size);

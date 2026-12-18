@@ -33,6 +33,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { useWheelStep } from '../hooks/useWheelStep';
+import { GAP_CLOSING_MAX_PX } from '../engine/gapClosingFill';
 import { CORNER_RADIUS_SHAPES, POLYGON_SIDES_MAX, POLYGON_SIDES_MIN, type ShapeSubtype } from './workspace/tools/useShapeTools';
 
 const WheelRangeInput: React.FC<
@@ -101,6 +102,8 @@ interface FloatingStudioPanelProps {
   bucketTolerance?: number;
   onChangeBucketTolerance?: (tol: number) => void;
   bucketExpand?: number;
+  bucketGap?: number;
+  onChangeBucketGap?: (gap: number) => void;
   onChangeBucketExpand?: (exp: number) => void;
   onSmartFillMode?: (mode: 'enclose' | 'paint') => void;
   expandRadius?: number;
@@ -182,6 +185,8 @@ export const FloatingStudioPanel: React.FC<FloatingStudioPanelProps> = ({
   bucketTolerance = 32,
   onChangeBucketTolerance,
   bucketExpand = 1,
+  bucketGap = 0,
+  onChangeBucketGap,
   onChangeBucketExpand,
   onSmartFillMode,
   expandRadius = 2,
@@ -629,11 +634,12 @@ export const FloatingStudioPanel: React.FC<FloatingStudioPanelProps> = ({
 
                 {(isPaintUnfilled ? [
                   { label: t.toolOptions.tolerance, value: bucketTolerance, min: 0, max: 255, onChange: onChangeBucketTolerance },
-                  { label: t.toolOptions.gapClosing, value: gapClosingRadius, min: 0, max: 10, unit: ' px', onChange: onChangeGapClosingRadius },
+                  { label: t.toolOptions.gapClosing, value: gapClosingRadius, min: 0, max: GAP_CLOSING_MAX_PX, unit: ' px', onChange: onChangeGapClosingRadius },
                   { label: t.toolOptions.areaScaling, value: expandRadius, min: -6, max: 6, unit: ' px', signed: true, onChange: onChangeExpandRadius },
                 ] : [
                   { label: t.toolOptions.tolerance, value: bucketTolerance, min: 0, max: 255, onChange: onChangeBucketTolerance },
                   { label: t.toolOptions.bucketExpand, value: bucketExpand, min: 0, max: 10, unit: ' px', signed: true, onChange: onChangeBucketExpand },
+                  ...(onChangeBucketGap ? [{ label: t.toolOptions.gapClosing, value: bucketGap, min: 0, max: GAP_CLOSING_MAX_PX, unit: ' px', onChange: onChangeBucketGap }] : []),
                 ]).map(({ label, value, min, max, unit, signed, onChange }) => (
                   <label key={label} className="block space-y-1">
                     <span className="flex justify-between items-center gap-2 text-[11px]">
@@ -727,7 +733,7 @@ export const FloatingStudioPanel: React.FC<FloatingStudioPanelProps> = ({
                   </div>
                   <WheelRangeInput
                     min="0"
-                    max="10"
+                    max={String(GAP_CLOSING_MAX_PX)}
                     step="1"
                     value={gapClosingRadius}
                     onValueChange={(v) =>
