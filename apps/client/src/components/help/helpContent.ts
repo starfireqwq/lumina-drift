@@ -355,7 +355,8 @@ export const HELP_TOPICS: HelpTopic[] = [
   {
     id: 'pressure', category: 'draw', title: '繪圖板與感壓',
     summary: '支援 Wacom、Apple Pencil、Surface Pen 的感壓與傾斜。到「設定 → {settingsStylus}」試筆。',
-    keywords: ['感壓', '壓感', '筆壓', '繪圖板', '數位板', 'wacom', 'apple pencil', 'pressure', 'tilt', '傾斜'],
+    steps: ['感壓曲線可點空白處加節點、拖出框外或雙擊刪除；Ctrl＋點節點變成尖角，曲線會在那裡直接轉折（色調曲線也一樣）'],
+    keywords: ['感壓曲線', '尖角', '節點', 'curve', 'corner', '感壓', '壓感', '筆壓', '繪圖板', '數位板', 'wacom', 'apple pencil', 'pressure', 'tilt', '傾斜'],
   },
   {
     id: 'outline-brush', category: 'draw', title: '描邊筆刷',

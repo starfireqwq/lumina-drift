@@ -37,6 +37,7 @@ export * from './selection/color-range';
 export * from './filters/blend-modes';
 export * from './filters/shader-sources';
 export * from './filters/pixel-filters';
+export * from './filters/node-curve';
 export * from './filters/filter-runners';
 export * from './filters/color-filters';
 export * from './filters/lineart-filters';

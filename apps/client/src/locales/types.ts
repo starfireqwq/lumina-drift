@@ -1501,6 +1501,7 @@ export interface Translations {
     inputCoord: string;
     outputCoord: string;
     deletePoint: string;
+    curveCornerHint: string;
     presetSCurve: string;
     presetWarm: string;
     presetSunset: string;
@@ -2966,6 +2967,8 @@ export interface Translations {
     pressureSofter: string;
     pressureFirmer: string;
     pressureThreshold: string;
+    pressureCurveNodesHint: string;
+    pressureCornerNode: string;
     pressureInput: string;
     pressureOutput: string;
     pressureLinear: string;

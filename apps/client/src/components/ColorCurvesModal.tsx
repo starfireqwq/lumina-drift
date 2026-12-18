@@ -140,6 +140,15 @@ export const ColorCurvesModal: React.FC<ColorCurvesModalProps> = ({
       (p) => Math.hypot(p.x - px, p.y - py) < 14
     );
 
+    // Ctrl / ⌘ + click on a point: toggle 尖角節點 (not the two end points)
+    if (hitIdx !== -1 && (e.ctrlKey || e.metaKey)) {
+      if (hitIdx > 0 && hitIdx < currentPoints.length - 1) {
+        setCurrentPoints(currentPoints.map((p, i) => (i === hitIdx ? { ...p, corner: !p.corner } : p)));
+      }
+      setSelectedPointIndex(hitIdx);
+      return;
+    }
+
     if (hitIdx !== -1) {
       setSelectedPointIndex(hitIdx);
       setDraggedPointIndex(hitIdx);
@@ -167,7 +176,7 @@ export const ColorCurvesModal: React.FC<ColorCurvesModalProps> = ({
 
     // First point locked to x=0, last point locked to x=255
     const finalX = isFirst ? 0 : isLast ? 255 : px;
-    pts[draggedPointIndex] = { x: finalX, y: py };
+    pts[draggedPointIndex] = { ...pts[draggedPointIndex], x: finalX, y: py };
 
     pts.sort((a, b) => a.x - b.x);
     const newIdx = pts.findIndex((p) => p.x === finalX && p.y === py);
@@ -331,12 +340,26 @@ export const ColorCurvesModal: React.FC<ColorCurvesModalProps> = ({
               {/* Control Point Nodes */}
               {currentPoints.map((pt, idx) => {
                 const isSelected = selectedPointIndex === idx;
-                return (
+                const r = isSelected ? 6 : 4;
+                return pt.corner ? (
+                  <rect
+                    key={idx}
+                    data-corner="true"
+                    x={pt.x - r}
+                    y={255 - pt.y - r}
+                    width={r * 2}
+                    height={r * 2}
+                    fill={isSelected ? '#fbbf24' : channelColor}
+                    stroke="#ffffff"
+                    strokeWidth="1.5"
+                    className="cursor-pointer"
+                  />
+                ) : (
                   <circle
                     key={idx}
                     cx={pt.x}
                     cy={255 - pt.y}
-                    r={isSelected ? 6 : 4}
+                    r={r}
                     fill={isSelected ? '#fbbf24' : channelColor}
                     stroke="#ffffff"
                     strokeWidth="1.5"
@@ -359,6 +382,8 @@ export const ColorCurvesModal: React.FC<ColorCurvesModalProps> = ({
               </button>
             )}
           </div>
+
+          <p className="text-[10px] text-neutral-500">{t.studio.curveCornerHint}</p>
 
           {/* Quick Preset Buttons */}
           <div className="flex flex-wrap items-center gap-1.5">
