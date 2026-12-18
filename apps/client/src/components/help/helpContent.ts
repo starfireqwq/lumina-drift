@@ -603,7 +603,11 @@ export const HELP_TOPICS: HelpTopic[] = [
     id: 'text', category: 'text', title: '文字（橫排與直排）',
     summary: '點畫布直接打字，可切直排；標點、英文與數字會自動轉成直排樣式。Ctrl+Enter 或點畫布其他地方完成。',
     keys: [{ action: 'tool_text', label: '文字' }, { fixed: 'Ctrl+Enter', label: '完成' }, { fixed: 'Esc', label: '取消' }],
-    keywords: ['文字', '打字', '直排', '橫排', '字型', '字級', 'text', 'font', 'vertical', '注音'],
+    steps: [
+      '文字工具列的「T」是文字樣式：對白、旁白、標題、擬聲字一鍵套用字型、字級、行距、對齊與顏色；調好後輸入名稱按＋，就能存成自己的樣式。',
+      '「⋯ → 路徑文字」讓橫書文字沿著弧形、繞圓或波浪排列，「彎曲」設負數會反過來；選「在畫布上畫路徑」後在畫布拖一條線，文字就會沿著這條線走（置中對齊時會放在線的中間）。「沿路徑位移」與「離路徑距離」可微調位置。',
+    ],
+    keywords: ['文字', '打字', '直排', '橫排', '字型', '字級', 'text', 'font', 'vertical', '注音', '文字樣式', '樣式', '對白', '旁白', '標題', '擬聲', '路徑文字', '繞圓', 'text on path', 'style'],
   },
   {
     id: 'comic', category: 'text', title: '漫畫分格與對話氣泡',

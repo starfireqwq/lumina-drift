@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { BoxSelect, Ellipsis, Strikethrough, Underline } from 'lucide-react';
-import type { LayerTextMeta, TextBackgroundMeta, TextGradientMeta, TextWarpMeta, TextWarpStyle } from '@atelier/shared';
+import type { LayerTextMeta, TextBackgroundMeta, TextGradientMeta, TextPathKind, TextPathMeta, TextWarpMeta, TextWarpStyle } from '@atelier/shared';
+import { DEFAULT_TEXT_PATH } from '../engine/textPath';
 import { useI18n } from '../context/I18nContext';
 import { useAnchoredPopover } from '../utils/popoverPosition';
 import { OverlayPresence } from './OverlayPresence';
@@ -41,7 +42,8 @@ const DEFAULT_BACKGROUND: TextBackgroundMeta = { color: '#ffffff', opacity: 0.85
 const DEFAULT_WARP: TextWarpMeta = { style: 'arc', amount: 40 };
 const WARP_STYLES: TextWarpStyle[] = ['none', 'arc', 'wave', 'flag'];
 type TextShadow = NonNullable<LayerTextMeta['shadow']>;
-type SubPanel = 'shadow' | 'background' | 'gradient' | 'warp';
+type SubPanel = 'shadow' | 'background' | 'gradient' | 'warp' | 'path';
+const PATH_KINDS: Array<TextPathKind | 'none'> = ['none', 'arc', 'circle', 'wave', 'custom'];
 
 function SubPopover({ open, label, anchor, panel, children }: {
   open: boolean; label: string; anchor: React.RefObject<HTMLButtonElement | null>; panel: SubPanel; children: React.ReactNode;
@@ -59,10 +61,12 @@ function SubPopover({ open, label, anchor, panel, children }: {
   );
 }
 
-export function TextStylePopover({ meta, onPatch, onToggleBox }: {
+export function TextStylePopover({ meta, onPatch, onToggleBox, onDrawPath }: {
   meta: LayerTextMeta;
   onPatch: (patch: Partial<LayerTextMeta>) => void;
   onToggleBox: () => void;
+  /** Starts drawing a path on the canvas (the popover closes) */
+  onDrawPath?: () => void;
 }) {
   const { t: { textEditor: t, textPlus: tp } } = useI18n();
   const [moreOpen, setMoreOpen] = useState(false);
@@ -72,6 +76,7 @@ export function TextStylePopover({ meta, onPatch, onToggleBox }: {
   const backgroundButton = useRef<HTMLButtonElement>(null);
   const gradientButton = useRef<HTMLButtonElement>(null);
   const warpButton = useRef<HTMLButtonElement>(null);
+  const pathButton = useRef<HTMLButtonElement>(null);
   const morePos = useAnchoredPopover(moreOpen, moreButton, null, { align: 'right', fallbackWidth: 256 });
   const paintOrder = meta.paintOrder ?? 'stroke-behind';
   const shadow = meta.shadow ?? DEFAULT_SHADOW;
@@ -81,6 +86,9 @@ export function TextStylePopover({ meta, onPatch, onToggleBox }: {
   const gradient: TextGradientMeta = meta.gradientFill ?? { from: meta.color, to: '#ffffff', angle: 90 };
   const setGradient = (patch: Partial<TextGradientMeta>) => onPatch({ gradientFill: { ...gradient, ...patch } });
   const warp = meta.warp ?? DEFAULT_WARP;
+  const textPath: TextPathMeta = meta.path ?? DEFAULT_TEXT_PATH;
+  const setPath = (patch: Partial<TextPathMeta>) => onPatch({ path: { ...textPath, ...patch } });
+  const pathLabel = (kind: TextPathKind | 'none') => ({ none: tp.pathNone, arc: tp.pathArc, circle: tp.pathCircle, wave: tp.pathWave, custom: tp.pathCustom })[kind];
   const outerWidth = meta.outerStrokeWidth ?? 0;
   const toggleSub = (panel: SubPanel) => setSub((open) => open === panel ? null : panel);
   const warpLabel = (style: TextWarpStyle) => ({ none: tp.warpNone, arc: tp.warpArc, wave: tp.warpWave, flag: tp.warpFlag })[style];
@@ -155,6 +163,7 @@ export function TextStylePopover({ meta, onPatch, onToggleBox }: {
                 {subButton('background', backgroundButton, tp.background, Boolean(meta.background))}
                 {subButton('gradient', gradientButton, tp.gradient, Boolean(meta.gradientFill))}
                 {subButton('warp', warpButton, tp.warp, Boolean(meta.warp && meta.warp.style !== 'none'))}
+                {subButton('path', pathButton, tp.path, Boolean(meta.path))}
               </div>
             </div>
           </OverlayPresence>
@@ -220,6 +229,37 @@ export function TextStylePopover({ meta, onPatch, onToggleBox }: {
               <TextNumberField label={tp.warpAmount} min={-100} max={100} step={5} value={warp.amount}
                 testId="text-editor-warp-amount" onChange={(amount) => onPatch({ warp: { ...warp, amount } })} />
             )}
+          </SubPopover>
+          <SubPopover open={moreOpen && sub === 'path'} label={tp.path} anchor={pathButton} panel="path">
+            {meta.vertical && <p className="text-[11px] text-amber-300">{tp.pathVerticalNote}</p>}
+            <div role="radiogroup" aria-label={tp.path} className="grid grid-cols-2 gap-1">
+              {PATH_KINDS.map((kind) => {
+                const checked = (meta.path?.kind ?? 'none') === kind;
+                return (
+                  <button key={kind} type="button" role="radio" aria-checked={checked} data-testid={`text-editor-path-${kind}`}
+                    onClick={() => {
+                      if (kind === 'none') onPatch({ path: null });
+                      else if (kind === 'custom' && !textPath.points) { close(); onDrawPath?.(); }
+                      else setPath({ kind });
+                    }}
+                    className={`${textToolButton} min-w-0 break-words ${checked ? 'bg-indigo-600/80' : ''}`}>{pathLabel(kind)}</button>
+                );
+              })}
+            </div>
+            {onDrawPath && (
+              <button type="button" data-testid="text-editor-path-draw" title={tp.pathDrawHint}
+                onClick={() => { close(); onDrawPath(); }} className={`${textToolButton} gap-1`}>{tp.pathDraw}</button>
+            )}
+            {meta.path && <>
+              {meta.path.kind !== 'custom' && (
+                <TextNumberField label={tp.pathBend} min={-100} max={100} step={5} value={textPath.bend}
+                  testId="text-editor-path-bend" onChange={(bend) => setPath({ bend })} />
+              )}
+              <TextNumberField label={tp.pathOffset} min={-5000} max={5000} step={5} value={textPath.offset}
+                testId="text-editor-path-offset" onChange={(offset) => setPath({ offset })} />
+              <TextNumberField label={tp.pathShift} min={-500} max={500} step={1} value={textPath.shift}
+                testId="text-editor-path-shift" onChange={(shift) => setPath({ shift })} />
+            </>}
           </SubPopover>
         </>,
         document.body,

@@ -60,12 +60,21 @@ export interface LayerTextMeta {
   gradientFill?: TextGradientMeta | null;
   /** Arc / wave / flag warp of the rendered block; amount −100..100 */
   warp?: TextWarpMeta | null;
+  /** 路徑文字: horizontal text set along a curve (replaces warp while set) */
+  path?: TextPathMeta | null;
 }
 
 export interface TextBackgroundMeta { color: string; opacity: number; padding: number; radius: number }
 export interface TextGradientMeta { from: string; to: string; angle: number }
 export type TextWarpStyle = 'none' | 'arc' | 'wave' | 'flag';
 export interface TextWarpMeta { style: TextWarpStyle; amount: number }
+export type TextPathKind = 'arc' | 'circle' | 'wave' | 'custom';
+/**
+ * The path is the first line's baseline. `bend` (−100..100) shapes the preset curves (negative
+ * flips them); `points` are the drawn path for 'custom', flat [x0, y0, x1, y1, …] in canvas
+ * pixels relative to the text's x / y. `offset` moves the text along the path, `shift` lifts it off it.
+ */
+export interface TextPathMeta { kind: TextPathKind; bend: number; offset: number; shift: number; points?: number[] }
 
 /** Free-form per-layer data the server stores as JSON */
 import type { TransformKeyframe } from '../animation/keyframes';
