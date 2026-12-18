@@ -2,6 +2,7 @@ import {
   DEFAULT_LAYER_TEXT, KINSOKU_NOT_AT_LINE_END, KINSOKU_NOT_AT_LINE_START, normalizeTextMeta, resolveTextStyleAt,
   type LayerTextMeta, type TextWarpMeta, type TextWarpStyle,
 } from '@atelier/shared';
+import { textPathMapper, type PathPlacement } from './textPath';
 
 type TextFontPreset = {
   id: string;
@@ -568,6 +569,68 @@ function warpCanvas(src: HTMLCanvasElement, warp: TextWarpMeta, vertical: boolea
   return { canvas: out, offX: vertical ? -margin : 0, offY: vertical ? 0 : -margin };
 }
 
+/**
+ * 路徑文字: cuts the flat text into one strip per character (full line height, so outlines and
+ * shadows go along) and stands each strip upright on the path at its centre. Lines below the
+ * first keep their distance under it. Returns the new canvas and where its (0, 0) sits relative
+ * to the text's x / y.
+ */
+function pathCanvas(src: HTMLCanvasElement, layout: TextLayout, meta: LayerTextMeta, originX: number, originY: number) {
+  const mapper = textPathMapper(meta, layout);
+  const base0 = mapper.base0;
+  type Slice = { sx: number; sy: number; sw: number; sh: number; cx: number; place: PathPlacement };
+  const slices: Slice[] = [];
+  const srcRight = originX + src.width;
+  const srcBottom = originY + src.height;
+  layout.lines.forEach((textLine, li) => {
+    const top = li === 0 ? originY : textLine.y;
+    const bottom = li === layout.lines.length - 1 ? srcBottom : layout.lines[li + 1].y;
+    const glyphs = layout.glyphs.filter((g) => g.line === li && g.w > 0).sort((a, b) => a.x - b.x);
+    const cuts = glyphs.length ? glyphs.map((g, i) => (i === 0 ? originX : g.x)) : [originX];
+    cuts.push(srcRight);
+    for (let i = 0; i + 1 < cuts.length; i++) {
+      const g = glyphs[i];
+      const cx = g ? g.x + g.w / 2 : (cuts[i] + cuts[i + 1]) / 2;
+      const sx = Math.max(originX, Math.floor(cuts[i]));
+      const ex = Math.min(srcRight, Math.ceil(cuts[i + 1]));
+      if (ex <= sx || bottom <= top) continue;
+      slices.push({ sx, sy: top, sw: ex - sx, sh: bottom - top, cx, place: mapper.placeAt(cx) });
+    }
+  });
+  // Bounds of every placed strip
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const { sx, sy, sw, sh, cx, place } of slices) {
+    const cos = Math.cos(place.angle);
+    const sin = Math.sin(place.angle);
+    for (const [lx, ly] of [[sx - cx, sy - base0], [sx + sw - cx, sy - base0], [sx - cx, sy + sh - base0], [sx + sw - cx, sy + sh - base0]]) {
+      const x = place.x + lx * cos - ly * sin;
+      const y = place.y + lx * sin + ly * cos;
+      minX = Math.min(minX, x);
+      minY = Math.min(minY, y);
+      maxX = Math.max(maxX, x);
+      maxY = Math.max(maxY, y);
+    }
+  }
+  if (!slices.length) return { canvas: src, offX: originX, offY: originY };
+  minX = Math.floor(minX) - 1;
+  minY = Math.floor(minY) - 1;
+  const out = document.createElement('canvas');
+  out.width = Math.max(1, Math.ceil(maxX) + 1 - minX);
+  out.height = Math.max(1, Math.ceil(maxY) + 1 - minY);
+  const ctx = out.getContext('2d')!;
+  ctx.imageSmoothingQuality = 'high';
+  for (const { sx, sy, sw, sh, cx, place } of slices) {
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.translate(place.x - minX, place.y - minY);
+    ctx.rotate(place.angle);
+    ctx.drawImage(src, sx - originX, sy - originY, sw, sh, sx - cx, sy - base0, sw, sh);
+  }
+  return { canvas: out, offX: minX, offY: minY };
+}
+
 /** Rotates `src` about (px, py) (its own pixels); returns the new canvas and where its (0, 0) moved */
 function rotateCanvas(src: HTMLCanvasElement, deg: number, px: number, py: number) {
   const a = (deg * Math.PI) / 180;
@@ -705,7 +768,12 @@ export function renderText(meta: LayerTextMeta): RenderedText {
   // Position of the canvas's (0, 0) on the page, carried through warp and rotation
   let posX = source.x + originX;
   let posY = source.y + originY;
-  if (source.warp && source.warp.style !== 'none' && source.warp.amount !== 0) {
+  if (source.path && !source.vertical) {
+    const pathed = pathCanvas(canvas, layout, source, originX, originY);
+    canvas = pathed.canvas;
+    posX = source.x + pathed.offX;
+    posY = source.y + pathed.offY;
+  } else if (source.warp && source.warp.style !== 'none' && source.warp.amount !== 0) {
     const warped = warpCanvas(canvas, source.warp, source.vertical);
     canvas = warped.canvas;
     posX += warped.offX;

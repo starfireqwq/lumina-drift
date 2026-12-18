@@ -6,6 +6,7 @@ import { ApiService } from './services/api';
 import { OfflineSessionStore } from './services/offlineStore';
 import { restoreImportedFonts } from './services/fontLibrary';
 import { detectProjectSaveFormat, isSupportedProjectFileName } from './utils/projectFileFormat';
+import { nextIncrementalName } from '../electron/incrementalSave';
 import {
   buildAutoSaveFilename,
   getAutoSaveSettings,
@@ -1852,7 +1853,10 @@ const AppContent: React.FC = () => {
     };
   };
 
-  const handleSaveLuminaProject = (saveAs = false): Promise<boolean> => {
+  const handleSaveLuminaProject = (
+    saveAs = false,
+    extra?: { targetFilePath?: string; defaultName?: string },
+  ): Promise<boolean> => {
     if (!currentCanvas || showGateway || roomLocked) return Promise.resolve(false);
     if (savingProjectRef.current) return savingProjectRef.current;
     if (canvasBusyLock.isLocked()) return Promise.resolve(false);
@@ -1886,6 +1890,7 @@ const AppContent: React.FC = () => {
         access.readLayers,
         {
           saveAs,
+          ...extra,
           fastAccess: access,
           prepare: async () => {
             await access.flushEdits();
@@ -1962,6 +1967,21 @@ const AppContent: React.FC = () => {
     });
     savingProjectRef.current = job;
     return job;
+  };
+
+  // Save Incremental Version (Ctrl+Alt+Shift+S): 畫作_001.lumina → 畫作_002.lumina next to the current file,
+  // no dialog, and later saves go to the new file. Without a file yet (or on the web / Android, which can't
+  // name a sibling file) it opens Save As with the next name filled in.
+  const handleSaveIncremental = async (): Promise<boolean> => {
+    if (!currentCanvas || savingProjectRef.current) return false;
+    const existingPath = OfflineSessionStore.getCanvasFilePath(currentCanvas.id);
+    const desktop = (window as any).atelierDesktop;
+    if (existingPath && desktop?.nextIncrementalSavePath) {
+      const next = await desktop.nextIncrementalSavePath(existingPath).catch(() => null);
+      if (next?.ok && next.filePath) return handleSaveLuminaProject(false, { targetFilePath: next.filePath });
+    }
+    const currentName = existingPath?.split(/[\\/]/).pop() || `${currentCanvas.title || 'artwork'}.lumina`;
+    return handleSaveLuminaProject(true, { defaultName: nextIncrementalName(currentName) });
   };
 
   const readStorageInfo = async () => {
@@ -2366,12 +2386,22 @@ const AppContent: React.FC = () => {
   // Global keyboard shortcuts for Ctrl+S (Save .lumina), Ctrl+Shift+S (Save As .lumina), Ctrl+O (Open .lumina)
   const saveRef = useRef(handleSaveLuminaProject);
   saveRef.current = handleSaveLuminaProject;
+  const saveIncrementalRef = useRef(handleSaveIncremental);
+  saveIncrementalRef.current = handleSaveIncremental;
   const openRef = useRef(handleOpenLuminaProject);
   openRef.current = handleOpenLuminaProject;
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (canvasBusyLock.isLocked()) return;
-      if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+      if (!(e.ctrlKey || e.metaKey)) return;
+      if (e.altKey) {
+        // Ctrl+Alt+Shift+S = save incremental (Ctrl+Alt+S without Shift stays the screentone toggle)
+        if (e.shiftKey && e.code === 'KeyS') {
+          e.preventDefault();
+          if (!e.repeat) void saveIncrementalRef.current();
+        }
+        return;
+      }
       const key = e.key.toLowerCase();
       if (key === 's') {
         e.preventDefault();
@@ -2573,6 +2603,7 @@ const AppContent: React.FC = () => {
     add('openProject', 'file', () => openRef.current(), { shortcut: 'Ctrl+O' });
     add('saveProject', 'file', () => { void saveRef.current(false); }, { ...canvasReady, shortcut: 'Ctrl+S' });
     add('saveAs', 'file', () => { void saveRef.current(true); }, { ...canvasReady, shortcut: 'Ctrl+Shift+S' });
+    add('saveIncremental', 'file', () => { void saveIncrementalRef.current(); }, { ...canvasReady, shortcut: 'Ctrl+Alt+Shift+S' });
     add('exportArtwork', 'file', () => setIsExportModalOpen(true), canvasReady);
     add('batchMigrateProjects', 'file', () => setBatchMigrateOpen(true));
     add('resizeCanvas', 'canvas', () => setResizeRequest((n) => n + 1), {
@@ -2899,6 +2930,7 @@ const AppContent: React.FC = () => {
           onOpenBatchMigrate={() => setBatchMigrateOpen(true)}
           onSaveProject={() => void handleSaveLuminaProject(false)}
           onSaveProjectAs={() => void handleSaveLuminaProject(true)}
+          onSaveIncremental={() => void handleSaveIncremental()}
           onShowStorage={() => void readStorageInfo()}
           onOpenAuth={() => setIsAuthModalOpen(true)}
           onOpenProfile={() => setIsProfileModalOpen(true)}

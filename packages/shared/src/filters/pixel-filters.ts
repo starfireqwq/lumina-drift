@@ -14,6 +14,7 @@
  */
 
 import { getSelectionMaskFactor } from '../selection/selection-mask';
+import { hermiteAt, nodeCurveTangents } from './node-curve';
 
 export interface FilterContext {
   pixels: Uint8Array | Uint8ClampedArray;
@@ -395,6 +396,8 @@ export function applyHsvAdjust(
 export interface CurvePoint {
   x: number; // 0..255 or 0..1
   y: number; // 0..255 or 0..1
+  /** 尖角節點: the curve bends sharply here */
+  corner?: boolean;
 }
 
 export interface ColorCurvesOptions {
@@ -422,9 +425,12 @@ export function buildCurveLUT(points?: CurvePoint[]): Uint8Array {
   }
 
   // Normalize points to 0..255 space and sort by x
-  const normalized: Array<{ x: number; y: number }> = points.map((p) => ({
-    x: p.x <= 1.0 && points.every((pt) => pt.x <= 1.0) ? p.x * 255 : p.x,
-    y: p.y <= 1.0 && points.every((pt) => pt.y <= 1.0) ? p.y * 255 : p.y,
+  const allUnit = points.every((pt) => pt.x <= 1.0);
+  const allUnitY = points.every((pt) => pt.y <= 1.0);
+  const normalized: Array<{ x: number; y: number; corner?: boolean }> = points.map((p) => ({
+    x: p.x <= 1.0 && allUnit ? p.x * 255 : p.x,
+    y: p.y <= 1.0 && allUnitY ? p.y * 255 : p.y,
+    corner: Boolean(p.corner),
   })).sort((a, b) => a.x - b.x);
 
   // Ensure (0,0) and (255,255) bounds exist if not provided
@@ -448,38 +454,10 @@ export function buildCurveLUT(points?: CurvePoint[]): Uint8Array {
     return lut;
   }
 
-  // Monotone Cubic Spline (Fritsch-Carlson)
+  // Monotone Cubic Spline (Fritsch-Carlson); a corner point bends sharply
   const x = normalized.map((p) => p.x);
   const y = normalized.map((p) => p.y);
-  const delta: number[] = [];
-  const m: number[] = new Array(n).fill(0);
-
-  for (let i = 0; i < n - 1; i++) {
-    const dx = x[i + 1] - x[i];
-    delta.push(dx !== 0 ? (y[i + 1] - y[i]) / dx : 0);
-  }
-
-  m[0] = delta[0];
-  m[n - 1] = delta[n - 2];
-  for (let i = 1; i < n - 1; i++) {
-    m[i] = (delta[i - 1] + delta[i]) / 2;
-  }
-
-  for (let i = 0; i < n - 1; i++) {
-    if (delta[i] === 0) {
-      m[i] = 0;
-      m[i + 1] = 0;
-    } else {
-      const alpha = m[i] / delta[i];
-      const beta = m[i + 1] / delta[i];
-      const dist = alpha * alpha + beta * beta;
-      if (dist > 9) {
-        const tau = 3 / Math.sqrt(dist);
-        m[i] = tau * alpha * delta[i];
-        m[i + 1] = tau * beta * delta[i];
-      }
-    }
-  }
+  const { mIn, mOut } = nodeCurveTangents(x, y, normalized.map((p) => Boolean(p.corner)));
 
   for (let px = 0; px < 256; px++) {
     // Find interval [x[i], x[i+1]] containing px
@@ -487,18 +465,7 @@ export function buildCurveLUT(points?: CurvePoint[]): Uint8Array {
     while (i < n - 2 && px > x[i + 1]) {
       i++;
     }
-
-    const h = x[i + 1] - x[i];
-    const t = h !== 0 ? (px - x[i]) / h : 0;
-    const t2 = t * t;
-    const t3 = t2 * t;
-
-    const h00 = 2 * t3 - 3 * t2 + 1;
-    const h10 = t3 - 2 * t2 + t;
-    const h01 = -2 * t3 + 3 * t2;
-    const h11 = t3 - t2;
-
-    const val = h00 * y[i] + h10 * h * m[i] + h01 * y[i + 1] + h11 * h * m[i + 1];
+    const val = hermiteAt(x, y, mOut, mIn, i, px);
     lut[px] = Math.round(Math.max(0, Math.min(255, val)));
   }
 

@@ -1432,7 +1432,7 @@ assert.deepEqual(findContentBounds(px, w, h), { minX: 3, minY: 2, maxX: 6, maxY:
   assert.equal(fill.shortcutId, 'tool_bucket');
   assert.equal(fill.defaultSubToolId, 'fill_bucket');
   assert.deepEqual(fill.subTools.map(({ id, tool, defaultParams }) => ({ id, tool, defaultParams })), [
-    { id: 'fill_bucket', tool: 'bucket', defaultParams: { bucketMode: 'click', bucketReference: 'all', bucketTolerance: 32, bucketExpand: 1 } },
+    { id: 'fill_bucket', tool: 'bucket', defaultParams: { bucketMode: 'click', bucketReference: 'all', bucketTolerance: 32, bucketExpand: 1, bucketGap: 0 } },
     {
       id: 'fill_enclose', tool: 'smart_fill',
       defaultParams: { smartFillMode: 'enclose', gapClosingRadius: 4, expandRadius: 2, bucketReference: 'all', bucketRefLayerId: null, bucketTolerance: 32, brushSize: 24 },
@@ -1468,13 +1468,13 @@ assert.deepEqual(findContentBounds(px, w, h), { minX: 3, minY: 2, maxX: 6, maxY:
   assert.equal(restored.getState().railMode, 'classic');
   for (const { categoryId, subToolId } of remembered) assert.equal(restored.selectCategory(categoryId).id, subToolId);
   assert.deepEqual(restored.getSubToolParams('fill_bucket'), {
-    bucketMode: 'click', bucketReference: 'all', bucketTolerance: 44, bucketExpand: 4,
+    bucketMode: 'click', bucketReference: 'all', bucketTolerance: 44, bucketExpand: 4, bucketGap: 0,
   });
   assert.deepEqual(restored.getSubToolParams('fill_enclose'), {
     smartFillMode: 'paint', gapClosingRadius: 6, expandRadius: -2, bucketReference: 'all', bucketRefLayerId: null, bucketTolerance: 32, brushSize: 24,
   });
 
-  const defaultBucket = { bucketMode: 'click', bucketReference: 'all', bucketTolerance: 32, bucketExpand: 1 };
+  const defaultBucket = { bucketMode: 'click', bucketReference: 'all', bucketTolerance: 32, bucketExpand: 1, bucketGap: 0 };
   assert.deepEqual(restored.resetSubToolParams('fill_bucket'), defaultBucket);
   assert.deepEqual(restored.getSubToolParams('fill_bucket'), defaultBucket);
   restored.setRailMode('compact');

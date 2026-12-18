@@ -4491,6 +4491,30 @@ export class LayerManager {
     return this.layersMap.get(layerId);
   }
 
+  /**
+   * Pick a layer on the canvas (Ctrl+Shift+click): the topmost shown pixel layer with ink at a canvas point.
+   * Reads one pixel of every candidate at once (queued with the drawing, never stalls) and walks them in
+   * display order, top first. Layers at 0 % opacity, masks, folders and adjustment layers never match.
+   */
+  public async pickLayerAt(x: number, y: number, alphaMin = 16): Promise<string | null> {
+    if (this.isContextLost()) return null;
+    const px = Math.floor(x);
+    const py = Math.floor(y);
+    if (px < 0 || py < 0 || px >= this.canvasWidth || py >= this.canvasHeight) return null;
+    const candidates = [...this.layersMap.values()]
+      .filter((item) => item.shown && !item.destroyed && item.display.alpha > 0 && item.model.opacity > 0
+        && item.model.layerType !== 'group' && item.model.layerType !== 'adjustment' && item.model.layerType !== 'mask')
+      .sort((a, b) => b.display.zIndex - a.display.zIndex);
+    if (!candidates.length) return null;
+    const rect = { x: px, y: py, w: 1, h: 1 };
+    const pixels = await Promise.all(candidates.map((item) => this.readAsync(item.model.id, [rect]).then(([p]) => p, () => null)));
+    for (let i = 0; i < candidates.length; i++) {
+      const alpha = pixels[i]?.[3] ?? 0;
+      if (alpha * candidates[i].display.alpha >= alphaMin) return candidates[i].model.id;
+    }
+    return null;
+  }
+
   /** Effective model visibility, including ancestor groups, independent of render caches. */
   public isLayerShown(layerId: string): boolean {
     return this.layersMap.get(layerId)?.shown === true;

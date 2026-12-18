@@ -79,10 +79,12 @@ const Pill: React.FC<{
   label: string;
   onClick: () => void;
   testId?: string;
-}> = ({ active, label, onClick, testId }) => (
+  title?: string;
+}> = ({ active, label, onClick, testId, title }) => (
   <button
     type="button"
     data-testid={testId}
+    title={title}
     aria-pressed={active}
     onClick={onClick}
     className={`rounded-md border px-1.5 py-0.5 text-[10px] leading-tight transition-colors ${
@@ -374,7 +376,17 @@ export const BrushEnginePanel: React.FC<BrushEnginePanelProps> = React.memo(({ b
 
       {/* Color Mixing & Wet Edges */}
       <div className={section} data-testid="brush-mixing-section">
-        <div className={head}>{t.studio.colorMixing}</div>
+        <div className="flex flex-wrap items-center justify-between gap-1">
+          <div className={head}>{t.studio.colorMixing}</div>
+          {!p.isEraser && (
+            <Pill
+              active={Boolean(p.markerMode)}
+              label={t.studio.markerMode}
+              title={t.studio.markerModeHint}
+              onClick={() => onChange({ markerMode: !p.markerMode })}
+            />
+          )}
+        </div>
         <div role="radiogroup" aria-label={t.studio.colorMixing} className="flex flex-wrap gap-1">
           {(
             [
@@ -532,6 +544,18 @@ export const BrushEnginePanel: React.FC<BrushEnginePanelProps> = React.memo(({ b
               active={Boolean(p.textureInvert)}
               label={t.studio.textureInvert}
               onClick={() => onChange({ textureInvert: !p.textureInvert })}
+            />
+            <Pill
+              active={Boolean(p.textureSoft)}
+              label={t.studio.textureSoft}
+              title={t.studio.textureSoftHint}
+              onClick={() => onChange({ textureSoft: !p.textureSoft })}
+            />
+            <Pill
+              active={Boolean(p.textureEraserInvert)}
+              label={t.studio.textureEraserInvert}
+              title={t.studio.textureEraserInvertHint}
+              onClick={() => onChange({ textureEraserInvert: !p.textureEraserInvert })}
             />
             <button
               type="button"

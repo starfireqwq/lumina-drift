@@ -9,7 +9,7 @@ import type {
   PerspectiveLockedAxis,
   RulerMode,
 } from '@atelier/shared';
-import { resolveFisheyeConfig } from '@atelier/shared';
+import { resolveFisheyeConfig, symmetryArrayLayout, SYMMETRY_ARRAY_GAP_MAX, SYMMETRY_ARRAY_GAP_MIN, SYMMETRY_ARRAY_MAX_COPIES, SYMMETRY_ARRAY_MAX_SIDE } from '@atelier/shared';
 import { RulerManager, RulerState } from '../engine/RulerManager';
 import {
   DEFAULT_RULER_LINE_STYLE,
@@ -19,6 +19,7 @@ import {
 } from '../utils/rulerLineStyle';
 import { ToolWindow } from './workspace/ToolWindow';
 import { Segmented } from './workspace/ToolOptionsBar';
+import { CANVAS_GRID_MAX_SUBDIVISIONS, CANVAS_GRID_SIZE_MAX, CANVAS_GRID_SIZE_MIN } from '../engine/canvasGrid';
 import { useI18n } from '../context/I18nContext';
 
 interface RulerControlsModalProps {
@@ -90,6 +91,7 @@ export const RulerControlsModal: React.FC<RulerControlsModalProps> = ({
   const rulerMgr = RulerManager.getInstance();
   const [state, setState] = useState<RulerState>(rulerMgr.state);
   const [pendingScope, setPendingScope] = useState<LayerRulerScope>('same_folder');
+  const [arrayGapLinked, setArrayGapLinked] = useState(true);
 
   useEffect(() => rulerMgr.subscribe((newState) => setState({ ...newState })), [rulerMgr]);
   const lineStyle = useSyncExternalStore(subscribeRulerLineStyle, getRulerLineStyle, () => DEFAULT_RULER_LINE_STYLE);
@@ -127,6 +129,7 @@ export const RulerControlsModal: React.FC<RulerControlsModalProps> = ({
 
   const axes = state.symmetry.axesCount || 2;
   const guides = state.guides;
+  const canvasGrid = state.canvasGrid;
   const grid = state.perspective.grid ?? {
     enabled: false,
     planes: { xy: false, xz: true, yz: false },
@@ -392,8 +395,97 @@ export const RulerControlsModal: React.FC<RulerControlsModalProps> = ({
                 { id: 'bilateral', label: t.rulers.symmetry },
                 { id: '2-axis', label: t.rulers.quadrants },
                 { id: 'radial', label: t.rulers.radial },
+                { id: 'array', label: t.rulers.symmetryArray },
               ]}
             />
+            {state.symmetry.mode === 'array' && (() => {
+              const arr = symmetryArrayLayout(state.symmetry);
+              const setGap = (axis: 'x' | 'y', v: number) => {
+                const n = Math.round(v);
+                rulerMgr.updateSymmetry(arrayGapLinked
+                  ? { arrayGapX: n, arrayGapY: n }
+                  : axis === 'x' ? { arrayGapX: n } : { arrayGapY: n });
+              };
+              const gapRow = (axis: 'x' | 'y') => {
+                const value = axis === 'x' ? arr.gapX : arr.gapY;
+                return (
+                  <Row key={axis} label={axis === 'x' ? t.rulers.arrayGapX : t.rulers.arrayGapY} value={`${value} px`}>
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="range"
+                        min={SYMMETRY_ARRAY_GAP_MIN}
+                        max={Math.max(400, Math.round(Math.max(canvasWidth, canvasHeight) / 2))}
+                        step="1"
+                        disabled={!canEditActiveRuler}
+                        value={value}
+                        aria-label={axis === 'x' ? t.rulers.arrayGapX : t.rulers.arrayGapY}
+                        data-setting={`symmetry-array-gap-${axis}`}
+                        className="h-1.5 w-full cursor-pointer"
+                        onChange={(e) => setGap(axis, Number(e.target.value))}
+                        onPointerUp={commitIfBound}
+                      />
+                      <input
+                        type="number"
+                        min={SYMMETRY_ARRAY_GAP_MIN}
+                        max={SYMMETRY_ARRAY_GAP_MAX}
+                        disabled={!canEditActiveRuler}
+                        value={value}
+                        aria-label={axis === 'x' ? t.rulers.arrayGapX : t.rulers.arrayGapY}
+                        className="atelier-input !h-6 w-16 !px-1 text-right font-mono text-[11px]"
+                        onChange={(e) => {
+                          const n = Number(e.target.value);
+                          if (Number.isFinite(n) && n >= SYMMETRY_ARRAY_GAP_MIN) setGap(axis, Math.min(SYMMETRY_ARRAY_GAP_MAX, n));
+                        }}
+                        onBlur={commitIfBound}
+                      />
+                    </div>
+                  </Row>
+                );
+              };
+              const countRow = (key: 'arrayCols' | 'arrayRows', label: string, value: number) => (
+                <Row key={key} label={label} value={`${value}`}>
+                  <input
+                    type="range"
+                    min="1"
+                    max={SYMMETRY_ARRAY_MAX_SIDE}
+                    step="1"
+                    disabled={!canEditActiveRuler}
+                    value={value}
+                    aria-label={label}
+                    data-setting={`symmetry-${key}`}
+                    className="h-1.5 w-full cursor-pointer"
+                    onChange={(e) => rulerMgr.updateSymmetry({ [key]: parseInt(e.target.value, 10) })}
+                    onPointerUp={commitIfBound}
+                  />
+                </Row>
+              );
+              return (
+                <>
+                  {gapRow('x')}
+                  {gapRow('y')}
+                  <label className="flex cursor-pointer items-center justify-between text-[11px] text-neutral-300">
+                    {t.rulers.arrayGapLinked}
+                    <input
+                      type="checkbox"
+                      data-setting="symmetry-array-gap-linked"
+                      disabled={!canEditActiveRuler}
+                      checked={arrayGapLinked}
+                      onChange={(e) => {
+                        setArrayGapLinked(e.target.checked);
+                        if (e.target.checked && arr.gapY !== arr.gapX) {
+                          rulerMgr.updateSymmetry({ arrayGapY: arr.gapX });
+                          commitIfBound();
+                        }
+                      }}
+                    />
+                  </label>
+                  {countRow('arrayCols', t.rulers.arrayCols, arr.cols)}
+                  {countRow('arrayRows', t.rulers.arrayRows, arr.rows)}
+                  <Hint>{t.rulers.symmetryArrayHint.replace('{count}', String(arr.cols * arr.rows)).replace('{max}', String(SYMMETRY_ARRAY_MAX_COPIES))}</Hint>
+                </>
+              );
+            })()}
+            {state.symmetry.mode !== 'array' && <>
             <Row label={t.rulers.symmetryLines} value={`${axes}`}>
               <Chips
                 values={[2, 3, 4, 5, 6, 8, 12, 16]}
@@ -448,6 +540,7 @@ export const RulerControlsModal: React.FC<RulerControlsModalProps> = ({
               />
             </label>
             <Hint>{t.rulers.symmetryHint}</Hint>
+            </>}
           </>
         )}
 
@@ -891,6 +984,79 @@ export const RulerControlsModal: React.FC<RulerControlsModalProps> = ({
             />
           </Row>
           <Hint>{t.rulers.lineStyleHint}</Hint>
+        </div>
+
+        {/* 方格／六角網格: shows with any ruler, saved with this canvas */}
+        <div className="space-y-2 border-t border-neutral-800 pt-2.5" data-section="canvas-grid">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] font-medium text-neutral-300">{t.rulers.gridTitle}</span>
+            <label className="flex cursor-pointer items-center gap-1 text-[11px] text-neutral-400">
+              <input type="checkbox" data-testid="canvas-grid-toggle" checked={canvasGrid.enabled}
+                onChange={(e) => rulerMgr.updateCanvasGrid({ enabled: e.target.checked })} />
+              <span>{t.rulers.guidesShow}</span>
+            </label>
+          </div>
+          {canvasGrid.enabled && (
+            <>
+              <Segmented
+                label={t.rulers.gridKind}
+                value={canvasGrid.kind}
+                onChange={(kind) => rulerMgr.updateCanvasGrid({ kind })}
+                options={[
+                  { id: 'square', label: t.rulers.gridSquare },
+                  { id: 'hex', label: t.rulers.gridHex },
+                ]}
+              />
+              <Row label={canvasGrid.kind === 'hex' ? t.rulers.gridHexSize : t.rulers.gridSize} value={`${Math.round(canvasGrid.size)} px`}>
+                <div className="flex items-center gap-2">
+                  <input type="range" data-testid="canvas-grid-size" min={CANVAS_GRID_SIZE_MIN} max={512} step={1}
+                    value={Math.min(512, canvasGrid.size)} aria-label={t.rulers.gridSize} className="h-1.5 w-full cursor-pointer"
+                    onChange={(e) => rulerMgr.updateCanvasGrid({ size: Number(e.target.value) })} />
+                  <input type="number" min={CANVAS_GRID_SIZE_MIN} max={CANVAS_GRID_SIZE_MAX} step={1} value={Math.round(canvasGrid.size)}
+                    aria-label={t.rulers.gridSize} className="atelier-field !h-6 w-16 px-1.5 font-mono text-[11px] tabular-nums"
+                    onChange={(e) => { const v = Number(e.target.value); if (Number.isFinite(v) && v > 0) rulerMgr.updateCanvasGrid({ size: v }); }} />
+                </div>
+              </Row>
+              {canvasGrid.kind === 'square' && (
+                <>
+                  <Segmented
+                    label={t.rulers.gridLines}
+                    value={canvasGrid.lines}
+                    onChange={(lines) => rulerMgr.updateCanvasGrid({ lines })}
+                    options={[
+                      { id: 'both', label: t.rulers.gridLinesBoth },
+                      { id: 'horizontal', label: t.rulers.gridLinesHorizontal },
+                      { id: 'vertical', label: t.rulers.gridLinesVertical },
+                    ]}
+                  />
+                  <Row label={t.rulers.gridSubdivisions} value={canvasGrid.subdivisions}>
+                    <input type="range" data-testid="canvas-grid-subdivisions" min={1} max={CANVAS_GRID_MAX_SUBDIVISIONS} step={1}
+                      value={canvasGrid.subdivisions} aria-label={t.rulers.gridSubdivisions} className="h-1.5 w-full cursor-pointer"
+                      onChange={(e) => rulerMgr.updateCanvasGrid({ subdivisions: Number(e.target.value) })} />
+                  </Row>
+                </>
+              )}
+              <Row label={t.rulers.gridOffset} value={`${Math.round(canvasGrid.offsetX)}, ${Math.round(canvasGrid.offsetY)} px`}>
+                <div className="flex items-center gap-1.5">
+                  {(['offsetX', 'offsetY'] as const).map((key) => (
+                    <input key={key} type="number" step={1} value={Math.round(canvasGrid[key])} aria-label={`${t.rulers.gridOffset} ${key === 'offsetX' ? 'X' : 'Y'}`}
+                      className="atelier-field !h-6 min-w-0 flex-1 px-1.5 font-mono text-[11px] tabular-nums"
+                      onChange={(e) => { const v = Number(e.target.value); if (Number.isFinite(v)) rulerMgr.updateCanvasGrid({ [key]: v }); }} />
+                  ))}
+                </div>
+              </Row>
+              <Row label={t.rulers.gridColor} value={`${Math.round(canvasGrid.opacity * 100)}%`}>
+                <div className="flex items-center gap-2">
+                  <input type="color" value={canvasGrid.color} aria-label={t.rulers.gridColor}
+                    className="h-6 w-8 shrink-0 cursor-pointer rounded border border-neutral-700 bg-transparent"
+                    onChange={(e) => rulerMgr.updateCanvasGrid({ color: e.target.value })} />
+                  <input type="range" min={5} max={100} step={5} value={Math.round(canvasGrid.opacity * 100)} aria-label={t.rulers.lineStyleOpacity}
+                    className="h-1.5 w-full cursor-pointer" onChange={(e) => rulerMgr.updateCanvasGrid({ opacity: Number(e.target.value) / 100 })} />
+                </div>
+              </Row>
+              <Hint>{t.rulers.gridHint}</Hint>
+            </>
+          )}
         </div>
 
         {/* Horizontal & vertical canvas guides for alignment / distribution */}

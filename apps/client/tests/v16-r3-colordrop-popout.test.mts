@@ -24,7 +24,7 @@ const read = (rel: string) => readFileSync(new URL(rel, import.meta.url), 'utf8'
 test('ColorDrop settings: defaults, clamping and saving', () => {
   assert.deepEqual(normalizeColorDropSettings(null), DEFAULT_COLOR_DROP_SETTINGS);
   assert.deepEqual(normalizeColorDropSettings({ gapClosing: 99, reference: 'x', jelly: 'no', spread: false }),
-    { gapClosing: 12, expand: 2, reference: 'auto', jelly: true, spread: false });
+    { gapClosing: 32, expand: 2, reference: 'auto', jelly: true, spread: false });
   assert.equal(normalizeColorDropSettings({ gapClosing: -3 }).gapClosing, 0);
   assert.equal(normalizeColorDropSettings({ expand: 40 }).expand, 10);
   assert.equal(normalizeColorDropSettings({ expand: -1 }).expand, 0);

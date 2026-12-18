@@ -1,4 +1,4 @@
-import type { PressureCurveConfig } from '@atelier/shared';
+import { bezierToCurveNodes, normalizeCurveNodes, type CurveNode, type PressureCurveConfig } from '@atelier/shared';
 
 const KEY = 'atelier_stylus_pressure_curve';
 export const DEFAULT_PRESSURE_CURVE: PressureCurveConfig = { type: 'custom', bezierPoints: [0.25, 0.25, 0.75, 0.75], deadZone: 0 };
@@ -8,19 +8,32 @@ const clamp = (value: number, low: number, high: number) => Math.max(low, Math.m
 
 export function constrainStylusCurve(curve: PressureCurveConfig): PressureCurveConfig {
   const [x1, y1, x2, y2] = curve.bezierPoints ?? DEFAULT_PRESSURE_CURVE.bezierPoints!;
-  return {
+  const nodes = curve.nodes ? normalizeCurveNodes(curve.nodes) : null;
+  const next: PressureCurveConfig = {
     ...curve,
     bezierPoints: [clamp(x1, 0, 1), clamp(y1, 0, 1), clamp(x2, 0, 1), clamp(y2, 0, 1)],
     deadZone: clamp(curve.deadZone ?? 0, 0, MAX_STYLUS_DEAD_ZONE),
   };
+  if (nodes) next.nodes = nodes;
+  else delete next.nodes;
+  return next;
 }
+
+/** The curve's nodes for the editor: its own, or ones that follow an older two-handle curve */
+export function stylusCurveNodes(curve: PressureCurveConfig): CurveNode[] {
+  return (curve.nodes && normalizeCurveNodes(curve.nodes)) || bezierToCurveNodes(curve.bezierPoints ?? DEFAULT_PRESSURE_CURVE.bezierPoints!);
+}
+
+const validNodes = (nodes: unknown) => Array.isArray(nodes) && nodes.length >= 2 && nodes.length <= 64
+  && nodes.every((p) => p && typeof p === 'object' && Number.isFinite((p as CurveNode).x) && Number.isFinite((p as CurveNode).y));
 
 export function readStylusPressureCurve(): PressureCurveConfig | undefined {
   try {
     const value = JSON.parse(localStorage.getItem(KEY) ?? 'null') as PressureCurveConfig | null;
-    if (value?.type === 'custom' && value.bezierPoints?.length === 4 &&
-      value.bezierPoints.every((point) => Number.isFinite(point) && point >= 0 && point <= 1) &&
-      (value.deadZone === undefined || Number.isFinite(value.deadZone) && value.deadZone >= 0 && value.deadZone <= 0.5)) {
+    const deadOk = value && (value.deadZone === undefined || Number.isFinite(value.deadZone) && value.deadZone >= 0 && value.deadZone <= 0.5);
+    const bezierOk = value?.bezierPoints?.length === 4 && value.bezierPoints.every((point) => Number.isFinite(point) && point >= 0 && point <= 1);
+    if (value?.type === 'custom' && deadOk && (validNodes(value.nodes) || bezierOk)) {
+      if (!validNodes(value.nodes)) delete value.nodes;
       return constrainStylusCurve(value);
     }
   } catch {

@@ -7,6 +7,7 @@ export type CommandPaletteCoreCommandId =
   | 'openProject'
   | 'saveProject'
   | 'saveAs'
+  | 'saveIncremental'
   | 'exportArtwork'
   | 'batchMigrateProjects'
   | 'resizeCanvas'
@@ -187,6 +188,7 @@ export interface Translations {
     psdAdjustmentSkipped: string;
     psdAdjustmentPartial: string;
     saveProjectAs: string;
+    saveIncremental: string;
     openProject: string;
     batchMigrate: string;
     importCollaborativeProject: string;
@@ -657,6 +659,28 @@ export interface Translations {
     gradientAngle: string;
     warp: string;
     warpAmount: string;
+    path: string;
+    pathNone: string;
+    pathArc: string;
+    pathCircle: string;
+    pathWave: string;
+    pathCustom: string;
+    pathDraw: string;
+    pathDrawHint: string;
+    pathBend: string;
+    pathOffset: string;
+    pathShift: string;
+    pathVerticalNote: string;
+    styles: string;
+    styleDialogue: string;
+    styleNarration: string;
+    styleTitle: string;
+    styleSfx: string;
+    styleSaved: string;
+    styleSave: string;
+    styleNamePlaceholder: string;
+    styleDelete: string;
+    styleHint: string;
     warpNone: string;
     warpArc: string;
     warpWave: string;
@@ -894,6 +918,10 @@ export interface Translations {
 
   layers: {
     defaultRasterName: string;
+    /** Ctrl+Shift+click picked a layer on the canvas ({name}) */
+    layerPicked: string;
+    /** Ctrl+Shift+click found no layer with ink under the pointer */
+    layerPickNone: string;
     defaultVectorName: string;
     defaultGroupName: string;
     // Existing keys
@@ -1053,6 +1081,29 @@ export interface Translations {
     rasterizeText: string;
     rasterizeTextHint: string;
     rasterizeTextConfirm: string;
+    splitByColor: {
+      menuItem: string;
+      title: string;
+      subtitle: string;
+      tolerance: string;
+      toleranceHint: string;
+      lockAlpha: string;
+      intoFolder: string;
+      hideOriginal: string;
+      swatchNames: string;
+      order: string;
+      orderArea: string;
+      orderColor: string;
+      analyzing: string;
+      preview: string;
+      split: string;
+      working: string;
+      empty: string;
+      oneColor: string;
+      folderName: string;
+      action: string;
+      done: string;
+    };
     mask: string;
     maskDisabled: string;
     maskInvert: string;
@@ -1214,6 +1265,17 @@ export interface Translations {
     popupQuickBrushes: string;
     popupQuickTools: string;
     popupSwapColors: string;
+    popupPageColor: string;
+    popupPageBrush: string;
+    popupPageLayers: string;
+    popupBrushSize: string;
+    popupBrushOpacity: string;
+    popupBrushFlow: string;
+    popupBrushAngle: string;
+    popupBrushAngleHint: string;
+    popupLayersEmpty: string;
+    popupLayerShow: string;
+    popupLayerOpacity: string;
     popupCloseHint: string;
     // Existing keys
     title: string;
@@ -1371,6 +1433,22 @@ export interface Translations {
     mixModeDilute: string;
     wetEdges: string;
     textureInvert: string;
+    textureSoft: string;
+    stabilizerSpeed: string;
+    stabilizerSpeedHint: string;
+    stabilizerFast: string;
+    pixelPerfect: string;
+    pixelPerfectHint: string;
+    markerMode: string;
+    markerModeHint: string;
+    textureSoftHint: string;
+    textureEraserInvert: string;
+    textureEraserInvertHint: string;
+    brushVariation: string;
+    brushVariationHint: string;
+    brushVary: string;
+    brushVaryRevert: string;
+    brushVaryAmounts: { size: string; angle: string; opacity: string; flow: string; hue: string; saturation: string; value: string };
     texModeSubtract: string;
     texModeMultiply: string;
     texModeOverlay: string;
@@ -1458,6 +1536,7 @@ export interface Translations {
     inputCoord: string;
     outputCoord: string;
     deletePoint: string;
+    curveCornerHint: string;
     presetSCurve: string;
     presetWarm: string;
     presetSunset: string;
@@ -2153,6 +2232,16 @@ export interface Translations {
     lineHeight: string;
     panelSplit: string;
     panelBorderWidth: string;
+    panelMode: string;
+    panelModeSelect: string;
+    panelModeCut: string;
+    panelModeMerge: string;
+    panelGutterH: string;
+    panelGutterV: string;
+    panelCutHint: string;
+    panelMergeHint: string;
+    panelCutMissed: string;
+    panelMergeFailed: string;
     panelPadding: string;
     screentoneBake: string;
   };
@@ -2181,6 +2270,20 @@ export interface Translations {
     axesCount: string;
     angle: string;
     guidesTitle: string;
+    gridTitle: string;
+    gridKind: string;
+    gridSquare: string;
+    gridHex: string;
+    gridSize: string;
+    gridHexSize: string;
+    gridLines: string;
+    gridLinesBoth: string;
+    gridLinesHorizontal: string;
+    gridLinesVertical: string;
+    gridSubdivisions: string;
+    gridOffset: string;
+    gridColor: string;
+    gridHint: string;
     guidesShow: string;
     addVerticalGuide: string;
     addHorizontalGuide: string;
@@ -2198,6 +2301,13 @@ export interface Translations {
     mirrorUpDown: string;
     kaleidoscope: string;
     symmetryHint: string;
+    symmetryArray: string;
+    arrayGapX: string;
+    arrayGapY: string;
+    arrayGapLinked: string;
+    arrayCols: string;
+    arrayRows: string;
+    symmetryArrayHint: string;
     vanishingPointLabel: string;
     point1: string;
     point2: string;
@@ -2854,6 +2964,21 @@ export interface Translations {
     customizeBarHint: string;
     chooseButtons: string;
     customizeButtons: string;
+    workflowTitle: string;
+    workflowHint: string;
+    workflowSave: string;
+    workflowSaveHint: string;
+    workflowEmpty: string;
+    workflowEdit: string;
+    workflowAddGroup: string;
+    workflowRemoveGroup: string;
+    workflowGroupName: string;
+    workflowButtonName: string;
+    workflowRemove: string;
+    workflowMoveLeft: string;
+    workflowMoveRight: string;
+    workflowUpdate: string;
+    workflowMissingBrush: string;
     restoreDefaults: string;
     categories: {
       toolbox: string;
@@ -2916,6 +3041,8 @@ export interface Translations {
     pressureSofter: string;
     pressureFirmer: string;
     pressureThreshold: string;
+    pressureCurveNodesHint: string;
+    pressureCornerNode: string;
     pressureInput: string;
     pressureOutput: string;
     pressureLinear: string;
@@ -3194,6 +3321,10 @@ export interface Translations {
     handFlipDesc: string;
   };
   touchGestures: {
+    tapTitle: string;
+    tapDesc: string;
+    tapFingers: Record<'two' | 'three' | 'four' | 'five', string>;
+    tapActionNames: Record<'none' | 'undo' | 'redo' | 'fullscreen' | 'fitView' | 'deselect' | 'layerAbove' | 'layerBelow' | 'eraser' | 'eyedropper' | 'grayscale', string>;
     sectionTitle: string;
     sectionDesc: string;
     quickPinchToFit: string;
@@ -3207,6 +3338,7 @@ export interface Translations {
     longPressAction: string;
     longPressRadial: string;
     longPressEyedropper: string;
+    longPressLayerPick: string;
     longPressDelay: string;
     singleFingerMode: string;
     singleFingerDraw: string;
@@ -3786,6 +3918,103 @@ export interface Translations {
     };
   };
 
+  liveLayers: {
+    menuClone: string;
+    menuCloneArray: string;
+    menuTransform: string;
+    menuNewFill: string;
+    menuLinkFile: string;
+    menuJumpSource: string;
+    menuDetach: string;
+    menuSplitArray: string;
+    menuEditArray: string;
+    menuApplyTransform: string;
+    menuEditFill: string;
+    menuReloadFile: string;
+    menuRelinkFile: string;
+    cloneSuffix: string;
+    originalSuffix: string;
+    arrayFolder: string;
+    kindClone: string;
+    kindArray: string;
+    kindTransform: string;
+    kindFill: string;
+    kindFile: string;
+    kindDetached: string;
+    paintBlockedClone: string;
+    paintBlockedFill: string;
+    paintBlockedFile: string;
+    detachedEdited: string;
+    detachedSource: string;
+    problemSelf: string;
+    problemCycle: string;
+    problemDepth: string;
+    problemSourceType: string;
+    arrayTitle: string;
+    cols: string;
+    rows: string;
+    gapX: string;
+    gapY: string;
+    arrayHint: string;
+    create: string;
+    apply: string;
+    cancel: string;
+    arrayOnlyMove: string;
+    fillNoTransform: string;
+    fileMoveScale: string;
+    liquifyBlocked: string;
+    tooManySteps: string;
+    transformDone: string;
+    fillTitle: string;
+    generator: string;
+    color: string;
+    seed: string;
+    reseed: string;
+    color2None: string;
+    fillBusy: string;
+    fillSelectionMask: string;
+    fileUnsupported: string;
+    fileMissing: string;
+    fileTooBig: string;
+    fileUpdated: string;
+    fileNeedsPermission: string;
+    fileFormat: string;
+    detachedHint: string;
+    generators: {
+      focusLines: string;
+      speedLines: string;
+      halftone: string;
+      noise: string;
+      paper: string;
+    };
+    params: {
+      cx: string;
+      cy: string;
+      innerX: string;
+      innerY: string;
+      count: string;
+      width: string;
+      jitter: string;
+      taper: string;
+      angle: string;
+      length: string;
+      clear: string;
+      lpi: string;
+      dotScale: string;
+      toneFrom: string;
+      toneTo: string;
+      gradAngle: string;
+      gradStart: string;
+      gradEnd: string;
+      scale: string;
+      octaves: string;
+      contrast: string;
+      balance: string;
+      color2: string;
+      kind: string;
+      strength: string;
+    };
+  };
   paperTexture: {
     title: string;
     toggleHint: string;
