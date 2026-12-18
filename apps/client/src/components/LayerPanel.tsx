@@ -345,6 +345,8 @@ interface LayerPanelProps {
   onMergeLayers?: (layerIds: string[]) => void;
   /** Selects the layer and opens the align window (對齊) */
   onOpenAlign?: (layerId?: string) => void;
+  /** 依顏色拆分: opens the split dialog for a raster layer */
+  onSplitByColor?: (layerId: string) => void;
   selectedLayerIds?: Set<string>;
   onSelectedLayerIdsChange?: (next: Set<string> | ((prev: Set<string>) => Set<string>)) => void;
   /** Puts these layers into a new group (inside their common group) */
@@ -672,6 +674,7 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
   onLoadLayerSelection,
   onMergeLayers,
   onOpenAlign,
+  onSplitByColor,
   selectedLayerIds: controlledSelectedLayerIds,
   onSelectedLayerIdsChange,
   onGroupLayers,
@@ -2531,6 +2534,11 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
             )}
             {onOpenAlign && layer.layerType !== 'mask' && layer.layerType !== 'adjustment' && (
               <MenuItem label={t.align.menuItem} onClick={close(() => onOpenAlign(layer.id))} />
+            )}
+            {onSplitByColor && layer.layerType === 'raster' && (
+              <MenuItem testId="layer-menu-split-by-color" label={t.layers.splitByColor.menuItem}
+                disabledReason={readOnly ? (isGuest ? t.layers.guestCannotPaste : t.collab.viewerReadOnlyWarn) : null}
+                onClick={close(() => onSplitByColor(layer.id))} />
             )}
             {layer.layerType !== 'mask' && layer.layerType !== 'adjustment' && (
               layer.meta?.ruler ? (

@@ -19,6 +19,7 @@ import { startPluginToolSessionInWorkerLazy } from '../plugins/lazyPluginToolSes
 import { Application, Container, type Filter, Graphics, MaskFilter, Rectangle, RenderTexture, Sprite, Texture } from 'pixi.js';
 import { computeSafeDisplayResolution, computeSafeTextureScale, detectConstrainedDevice, queryMaxTextureSize } from '../engine/gpuProfile';
 import { installBackTextureCopyFix } from '../engine/pixiBackTextureFix';
+import { useSplitLayerByColor } from './workspace/useSplitLayerByColor';
 import { BrushVariationSession, loadBrushVariation, normalizeBrushVariation, saveBrushVariation, type BrushVariationAmounts } from '../engine/brushVariation';
 
 function getTargetDisplayResolution(canvasWidth = 0, canvasHeight = 0): number {
@@ -405,6 +406,7 @@ function ConditionalViewportConsumer({
 }
 
 // Opened rarely and heavy (WebGL filter editors, brush packs, timeline, modals): loaded on first use
+const SplitLayerByColorModal = lazy(() => import('./SplitLayerByColorModal').then((m) => ({ default: m.SplitLayerByColorModal })));
 const BrushSettingsModal = lazy(() => import('./BrushSettingsModal').then((m) => ({ default: m.BrushSettingsModal })));
 const ResizeCanvasModal = lazy(() => import('./ResizeCanvasModal').then((m) => ({ default: m.ResizeCanvasModal })));
 const CanvasResizeOverlay = lazy(() => import('./CanvasResizeOverlay').then((m) => ({ default: m.CanvasResizeOverlay })));
@@ -8048,6 +8050,19 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     get clearActiveLayerWithUndo() { return clearActiveLayerWithUndo; },
   });
 
+  // ---------- 依顏色拆分圖層 ----------
+  const [splitColorLayerId, setSplitColorLayerId] = useState<string | null>(null);
+  const splitByColor = useSplitLayerByColor({
+    layersRef, layerManagerRef, scopedUndoRef, userRef, t, warn,
+    onCreateLayer, onUpdateLayerProps, onReorderLayer, onSelectLayer,
+    snapshotLayerTiles: async (l) => (await snapshotLayerContent(l)).tiles,
+    waitForLayerItem, commitTilePatch, updateUndoRedoState, trackAutoActionEdit,
+  });
+  const openSplitByColor = (layerId: string) => {
+    if (autoActionBusyRef.current || canvasBusyLock.isLocked() || isGuest || isCanvasViewer) return;
+    setSplitColorLayerId(layerId);
+  };
+
   shortcutActionsRef.current.mergeLayers = mergeLayersFromUser;
   shortcutActionsRef.current.groupLayers = groupLayers;
   shortcutActionsRef.current.copyLayers = copyLayers;
@@ -9052,6 +9067,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
           onAddMask={(id) => { if (!autoActionBusyRef.current && !canvasBusyLock.isLocked()) void trackAutoActionEdit(addLayerMask(id)); }}
           onMergeLayers={mergeLayersFromUser}
           onOpenAlign={openAlign}
+          onSplitByColor={openSplitByColor}
           selectedLayerIds={selectedLayerIds}
           onSelectedLayerIdsChange={setSelectedLayerIds}
           onGroupLayers={(ids) => { if (!autoActionBusyRef.current && !canvasBusyLock.isLocked()) void trackAutoActionEdit(groupLayers(ids)); }}
@@ -10321,6 +10337,21 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
               )}
             </WorkspaceAnimRuntimeConsumer>
           )}
+          {splitColorLayerId && (() => {
+            const target = layers.find((l) => l.id === splitColorLayerId);
+            if (!target) return null;
+            return (
+              <Suspense fallback={null}>
+                <SplitLayerByColorModal
+                  key={target.id}
+                  layerName={target.name}
+                  analyze={() => splitByColor.analyze(target.id)}
+                  onSplit={(settings) => splitByColor.split(target.id, settings)}
+                  onClose={() => { splitByColor.forget(); setSplitColorLayerId(null); }}
+                />
+              </Suspense>
+            );
+          })()}
           {isBrushSettingsOpen && isBrushTool(currentTool) && (
             <Suspense fallback={null}>
               <BrushSettingsModal
