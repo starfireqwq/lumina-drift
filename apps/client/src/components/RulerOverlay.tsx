@@ -3,6 +3,7 @@ import {
   computeFisheyeGuidePolylines,
   computePerspectiveGridLines,
   resolveFisheyeConfig,
+  symmetryArrayLayout,
   sampleCurveRulerPoints,
   type PerspectiveGridPlane,
 } from '@atelier/shared';
@@ -343,6 +344,7 @@ export const RulerOverlay: React.FC<RulerOverlayProps> = ({
   const activeModeLabel = () => {
     switch (state.mode) {
       case 'symmetry':
+        if (state.symmetry.mode === 'array') return t.rulers.symmetryArray;
         return state.symmetry.mode === 'bilateral'
           ? t.rulers.symmetry
           : state.symmetry.mode === '2-axis'
@@ -394,17 +396,32 @@ export const RulerOverlay: React.FC<RulerOverlayProps> = ({
           };
 
           const count = state.symmetry.axesCount || 2;
-          const isRadial = state.symmetry.mode === 'radial' || count > 2;
+          const isArray = state.symmetry.mode === 'array';
+          const isRadial = !isArray && (state.symmetry.mode === 'radial' || count > 2);
           const isBilateral = !isRadial && (state.symmetry.mode === 'bilateral' || count === 2);
           const isTwoAxis = !isRadial && state.symmetry.mode === '2-axis';
 
-          if (isBilateral) {
+          const arrayCells: React.ReactNode[] = [];
+          if (isArray) {
+            // 平鋪陣列: one dashed cell per copy, the centre handle marks the first one
+            const arr = symmetryArrayLayout(state.symmetry);
+            for (let r = 0; r < arr.rows; r++) {
+              for (let c = 0; c < arr.cols; c++) {
+                const a = canvasToScreen(state.symmetry.centerX + c * arr.gapX, state.symmetry.centerY + r * arr.gapY);
+                const b = canvasToScreen(state.symmetry.centerX + (c + 1) * arr.gapX, state.symmetry.centerY + (r + 1) * arr.gapY);
+                arrayCells.push(
+                  <rect key={`${r}-${c}`} x={Math.min(a.x, b.x)} y={Math.min(a.y, b.y)} width={Math.abs(b.x - a.x)} height={Math.abs(b.y - a.y)}
+                    fill={r === 0 && c === 0 ? '#A855F7' : 'none'} fillOpacity={0.08} stroke="#C084FC" strokeOpacity={0.7} strokeWidth={1} strokeDasharray="4 4" />,
+                );
+              }
+            }
+          } else if (isBilateral) {
             const angle = ((state.symmetry.angleDeg ?? 90) * Math.PI) / 180;
             pushRay(angle, '#E879F9');
           } else if (isTwoAxis) {
             pushRay(Math.PI / 2, '#C084FC');
             pushRay(0, '#C084FC');
-          } else {
+          } else if (isRadial) {
             const step = (Math.PI * 2) / count;
             for (let i = 0; i < count; i++) {
               const angle = i * step;
@@ -422,6 +439,7 @@ export const RulerOverlay: React.FC<RulerOverlayProps> = ({
 
           return (
             <g>
+              {arrayCells}
               {lines}
               <circle
                 cx={centerScreen.x}
@@ -448,7 +466,9 @@ export const RulerOverlay: React.FC<RulerOverlayProps> = ({
                   strokeWidth="1"
                 />
                 <text x="6" y="0" fill="#F0ABFC" fontSize="10" fontWeight="bold">
-                  {state.symmetry.mode === 'bilateral'
+                  {isArray
+                    ? `${t.rulers.symmetryArray} (${symmetryArrayLayout(state.symmetry).cols}×${symmetryArrayLayout(state.symmetry).rows})`
+                    : state.symmetry.mode === 'bilateral'
                     ? `${t.rulers.symmetry} (${state.symmetry.angleDeg ?? 90}°)`
                     : state.symmetry.mode === '2-axis'
                       ? t.rulers.quadrants

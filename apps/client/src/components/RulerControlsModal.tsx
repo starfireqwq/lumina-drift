@@ -9,7 +9,7 @@ import type {
   PerspectiveLockedAxis,
   RulerMode,
 } from '@atelier/shared';
-import { resolveFisheyeConfig } from '@atelier/shared';
+import { resolveFisheyeConfig, symmetryArrayLayout, SYMMETRY_ARRAY_GAP_MAX, SYMMETRY_ARRAY_GAP_MIN, SYMMETRY_ARRAY_MAX_COPIES, SYMMETRY_ARRAY_MAX_SIDE } from '@atelier/shared';
 import { RulerManager, RulerState } from '../engine/RulerManager';
 import {
   DEFAULT_RULER_LINE_STYLE,
@@ -90,6 +90,7 @@ export const RulerControlsModal: React.FC<RulerControlsModalProps> = ({
   const rulerMgr = RulerManager.getInstance();
   const [state, setState] = useState<RulerState>(rulerMgr.state);
   const [pendingScope, setPendingScope] = useState<LayerRulerScope>('same_folder');
+  const [arrayGapLinked, setArrayGapLinked] = useState(true);
 
   useEffect(() => rulerMgr.subscribe((newState) => setState({ ...newState })), [rulerMgr]);
   const lineStyle = useSyncExternalStore(subscribeRulerLineStyle, getRulerLineStyle, () => DEFAULT_RULER_LINE_STYLE);
@@ -392,8 +393,97 @@ export const RulerControlsModal: React.FC<RulerControlsModalProps> = ({
                 { id: 'bilateral', label: t.rulers.symmetry },
                 { id: '2-axis', label: t.rulers.quadrants },
                 { id: 'radial', label: t.rulers.radial },
+                { id: 'array', label: t.rulers.symmetryArray },
               ]}
             />
+            {state.symmetry.mode === 'array' && (() => {
+              const arr = symmetryArrayLayout(state.symmetry);
+              const setGap = (axis: 'x' | 'y', v: number) => {
+                const n = Math.round(v);
+                rulerMgr.updateSymmetry(arrayGapLinked
+                  ? { arrayGapX: n, arrayGapY: n }
+                  : axis === 'x' ? { arrayGapX: n } : { arrayGapY: n });
+              };
+              const gapRow = (axis: 'x' | 'y') => {
+                const value = axis === 'x' ? arr.gapX : arr.gapY;
+                return (
+                  <Row key={axis} label={axis === 'x' ? t.rulers.arrayGapX : t.rulers.arrayGapY} value={`${value} px`}>
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="range"
+                        min={SYMMETRY_ARRAY_GAP_MIN}
+                        max={Math.max(400, Math.round(Math.max(canvasWidth, canvasHeight) / 2))}
+                        step="1"
+                        disabled={!canEditActiveRuler}
+                        value={value}
+                        aria-label={axis === 'x' ? t.rulers.arrayGapX : t.rulers.arrayGapY}
+                        data-setting={`symmetry-array-gap-${axis}`}
+                        className="h-1.5 w-full cursor-pointer"
+                        onChange={(e) => setGap(axis, Number(e.target.value))}
+                        onPointerUp={commitIfBound}
+                      />
+                      <input
+                        type="number"
+                        min={SYMMETRY_ARRAY_GAP_MIN}
+                        max={SYMMETRY_ARRAY_GAP_MAX}
+                        disabled={!canEditActiveRuler}
+                        value={value}
+                        aria-label={axis === 'x' ? t.rulers.arrayGapX : t.rulers.arrayGapY}
+                        className="atelier-input !h-6 w-16 !px-1 text-right font-mono text-[11px]"
+                        onChange={(e) => {
+                          const n = Number(e.target.value);
+                          if (Number.isFinite(n) && n >= SYMMETRY_ARRAY_GAP_MIN) setGap(axis, Math.min(SYMMETRY_ARRAY_GAP_MAX, n));
+                        }}
+                        onBlur={commitIfBound}
+                      />
+                    </div>
+                  </Row>
+                );
+              };
+              const countRow = (key: 'arrayCols' | 'arrayRows', label: string, value: number) => (
+                <Row key={key} label={label} value={`${value}`}>
+                  <input
+                    type="range"
+                    min="1"
+                    max={SYMMETRY_ARRAY_MAX_SIDE}
+                    step="1"
+                    disabled={!canEditActiveRuler}
+                    value={value}
+                    aria-label={label}
+                    data-setting={`symmetry-${key}`}
+                    className="h-1.5 w-full cursor-pointer"
+                    onChange={(e) => rulerMgr.updateSymmetry({ [key]: parseInt(e.target.value, 10) })}
+                    onPointerUp={commitIfBound}
+                  />
+                </Row>
+              );
+              return (
+                <>
+                  {gapRow('x')}
+                  {gapRow('y')}
+                  <label className="flex cursor-pointer items-center justify-between text-[11px] text-neutral-300">
+                    {t.rulers.arrayGapLinked}
+                    <input
+                      type="checkbox"
+                      data-setting="symmetry-array-gap-linked"
+                      disabled={!canEditActiveRuler}
+                      checked={arrayGapLinked}
+                      onChange={(e) => {
+                        setArrayGapLinked(e.target.checked);
+                        if (e.target.checked && arr.gapY !== arr.gapX) {
+                          rulerMgr.updateSymmetry({ arrayGapY: arr.gapX });
+                          commitIfBound();
+                        }
+                      }}
+                    />
+                  </label>
+                  {countRow('arrayCols', t.rulers.arrayCols, arr.cols)}
+                  {countRow('arrayRows', t.rulers.arrayRows, arr.rows)}
+                  <Hint>{t.rulers.symmetryArrayHint.replace('{count}', String(arr.cols * arr.rows)).replace('{max}', String(SYMMETRY_ARRAY_MAX_COPIES))}</Hint>
+                </>
+              );
+            })()}
+            {state.symmetry.mode !== 'array' && <>
             <Row label={t.rulers.symmetryLines} value={`${axes}`}>
               <Chips
                 values={[2, 3, 4, 5, 6, 8, 12, 16]}
@@ -448,6 +538,7 @@ export const RulerControlsModal: React.FC<RulerControlsModalProps> = ({
               />
             </label>
             <Hint>{t.rulers.symmetryHint}</Hint>
+            </>}
           </>
         )}
 

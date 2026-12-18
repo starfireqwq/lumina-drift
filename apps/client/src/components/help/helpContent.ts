@@ -382,9 +382,9 @@ export const HELP_TOPICS: HelpTopic[] = [
   },
   {
     id: 'rulers', category: 'draw', title: '對稱、透視與平行尺規',
-    summary: '尺規視窗可開對稱（鏡像、放射）、1–3 點透視、平行線與同心圓。拖曳畫布上的中心點或滅點調整位置。',
+    summary: '尺規視窗可開對稱（鏡像、放射、平鋪陣列）、1–3 點透視、平行線與同心圓。拖曳畫布上的中心點或滅點調整位置。',
     keys: [{ action: 'action_studio_ruler', label: '尺規' }],
-    keywords: ['尺規', '對稱', '鏡像', '萬花筒', '透視', '滅點', '平行線', '同心圓', 'ruler', 'symmetry', 'perspective', 'mandala'],
+    keywords: ['尺規', '對稱', '鏡像', '萬花筒', '透視', '滅點', '平行線', '同心圓', '平鋪', '陣列', '圖案', 'array', 'tile', 'pattern', 'ruler', 'symmetry', 'perspective', 'mandala'],
   },
 
   // ---- 填色

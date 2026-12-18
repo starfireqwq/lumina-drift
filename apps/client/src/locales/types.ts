@@ -2218,6 +2218,13 @@ export interface Translations {
     mirrorUpDown: string;
     kaleidoscope: string;
     symmetryHint: string;
+    symmetryArray: string;
+    arrayGapX: string;
+    arrayGapY: string;
+    arrayGapLinked: string;
+    arrayCols: string;
+    arrayRows: string;
+    symmetryArrayHint: string;
     vanishingPointLabel: string;
     point1: string;
     point2: string;

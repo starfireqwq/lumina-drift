@@ -11,6 +11,7 @@ import type {
   RulerMode,
   SymmetryConfig,
 } from './ruler-math';
+import { symmetryArrayLayout } from './ruler-math';
 
 export type LayerRulerScope = 'all_layers' | 'same_folder' | 'target_layer';
 export type ActiveRulerMode = Exclude<RulerMode, 'off'>;
@@ -60,10 +61,13 @@ function normalizePoint(input: unknown): Point2D | null {
 function normalizeSymmetry(input: unknown): SymmetryConfig | null {
   const config = asRecord(input);
   if (!config) return null;
-  const { mode, axesCount, centerX, centerY, angleDeg, kaleidoscope } = config;
-  if ((mode !== '2-axis' && mode !== 'radial' && mode !== 'bilateral') ||
+  const { mode, axesCount, centerX, centerY, angleDeg, kaleidoscope, arrayGapX, arrayGapY, arrayCols, arrayRows } = config;
+  if ((mode !== '2-axis' && mode !== 'radial' && mode !== 'bilateral' && mode !== 'array') ||
       !isFiniteNumber(axesCount) || !isFiniteNumber(centerX) || !isFiniteNumber(centerY) ||
-      !isOptionalNumber(angleDeg) || (kaleidoscope !== undefined && typeof kaleidoscope !== 'boolean')) return null;
+      !isOptionalNumber(angleDeg) || (kaleidoscope !== undefined && typeof kaleidoscope !== 'boolean') ||
+      !isOptionalNumber(arrayGapX) || !isOptionalNumber(arrayGapY) || !isOptionalNumber(arrayCols) || !isOptionalNumber(arrayRows)) return null;
+  const hasArray = arrayGapX !== undefined || arrayGapY !== undefined || arrayCols !== undefined || arrayRows !== undefined;
+  const array = hasArray ? symmetryArrayLayout({ arrayGapX, arrayGapY, arrayCols, arrayRows }) : null;
   return {
     mode,
     axesCount: Math.floor(clamp(axesCount, 2, 24)),
@@ -71,6 +75,7 @@ function normalizeSymmetry(input: unknown): SymmetryConfig | null {
     centerY: clampCoordinate(centerY),
     ...(angleDeg === undefined ? {} : { angleDeg: normalizeAngle(angleDeg) }),
     ...(kaleidoscope === undefined ? {} : { kaleidoscope }),
+    ...(array ? { arrayGapX: array.gapX, arrayGapY: array.gapY, arrayCols: array.cols, arrayRows: array.rows } : {}),
   };
 }
 
