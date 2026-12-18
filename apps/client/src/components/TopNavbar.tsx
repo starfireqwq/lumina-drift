@@ -35,6 +35,7 @@ import {
   ArrowLeftRight,
   RotateCcw,
   Save,
+  CopyPlus,
   Search,
   Server,
   Settings,
@@ -126,6 +127,8 @@ interface TopNavbarProps {
   onOpenBatchMigrate?: () => void;
   onSaveProject?: () => void;
   onSaveProjectAs?: () => void;
+  /** Save Incremental Version: 畫作_001 → 畫作_002 */
+  onSaveIncremental?: () => void;
   onShowStorage?: () => void;
   plugins: InstalledPlugin[];
   openPluginPanels?: readonly string[];
@@ -259,6 +262,7 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({
   onOpenBatchMigrate,
   onSaveProject,
   onSaveProjectAs,
+  onSaveIncremental,
   onShowStorage,
   plugins,
   openPluginPanels = [],
@@ -304,6 +308,7 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({
     ...(onOpenBatchMigrate ? [{ kind: 'item' as const, label: t.navbar.batchMigrate, icon: <ArrowLeftRight />, onSelect: onOpenBatchMigrate, disabled: busyLocked, testId: 'navbar-batch-migrate' }] : []),
     ...(onSaveProject && currentCanvas ? [{ kind: 'item' as const, label: t.navbar.saveProject, icon: <Save />, hint: 'Ctrl+S', onSelect: onSaveProject, disabled: busyLocked, testId: 'navbar-save-project' }] : []),
     ...(onSaveProjectAs && currentCanvas ? [{ kind: 'item' as const, label: t.navbar.saveProjectAs, icon: <Download />, hint: 'Ctrl+Shift+S', onSelect: onSaveProjectAs, disabled: busyLocked }] : []),
+    ...(onSaveIncremental && currentCanvas ? [{ kind: 'item' as const, label: t.navbar.saveIncremental, icon: <CopyPlus />, hint: 'Ctrl+Alt+Shift+S', onSelect: onSaveIncremental, disabled: busyLocked, testId: 'navbar-save-incremental' }] : []),
     ...(onShowStorage && currentCanvas ? [{ kind: 'item' as const, label: t.navbar.projectStorage, icon: <FolderOpen />, onSelect: onShowStorage, disabled: busyLocked }] : []),
     ...(onOpenResize && currentCanvas ? [{ kind: 'item' as const, label: `${t.canvas.resizeTitle}…`, icon: <Crop />, onSelect: onOpenResize, disabled: busyLocked }] : []),
     { kind: 'sep' },

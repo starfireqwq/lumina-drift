@@ -288,6 +288,8 @@ interface SaveProjectOptions {
   fastAccess?: ProjectFastAccess;
   preferredFormat?: ProjectSaveFormat;
   targetFilePath?: string;
+  /** File name offered in the save dialog / download instead of the canvas title (save incremental) */
+  defaultName?: string;
   prepare?: () => Promise<void>;
   signal?: AbortSignal;
 }
@@ -1003,9 +1005,12 @@ export class LuminaProjectEngine {
     let format = targetPath ? detectProjectSaveFormat(targetPath)
       : options?.preferredFormat ?? detectProjectSaveFormat(previousPath);
     const { onProgress, fastAccess } = options ?? {};
-    const pickName = (f: ProjectSaveFormat) => historySaveAs && f === 'lumina'
-      ? projectFilename(canvas, f).replace(/\.lumina$/i, '-replay.lumina')
+    const nameFor = (f: ProjectSaveFormat) => options?.defaultName
+      ? `${options.defaultName.replace(/[\\/:*?"<>|]/g, '_').replace(/\.(lumina|psd|ora)$/i, '')}.${f}`
       : projectFilename(canvas, f);
+    const pickName = (f: ProjectSaveFormat) => historySaveAs && f === 'lumina'
+      ? nameFor(f).replace(/\.lumina$/i, '-replay.lumina')
+      : nameFor(f);
     const reportWrite = () => onProgress?.({ stage: 'write', done: 0, total: 1, percent: 0 });
 
     if (desktop?.saveLuminaFile && desktop.pickProjectSavePath && !targetPath && !options?.onlyExisting) {
@@ -1029,7 +1034,7 @@ export class LuminaProjectEngine {
     }
 
     await options?.prepare?.();
-    const filename = projectFilename(canvas, format);
+    const filename = nameFor(format);
     let packed: { blob?: Blob; uint8: Uint8Array; previewDataUrl?: string; history?: LuminaHistoryReport };
     if (format === 'psd') {
       onProgress?.({ stage: 'prepare', done: 0, total: 1, percent: 0 });

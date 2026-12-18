@@ -7,6 +7,7 @@ export type CommandPaletteCoreCommandId =
   | 'openProject'
   | 'saveProject'
   | 'saveAs'
+  | 'saveIncremental'
   | 'exportArtwork'
   | 'batchMigrateProjects'
   | 'resizeCanvas'
@@ -187,6 +188,7 @@ export interface Translations {
     psdAdjustmentSkipped: string;
     psdAdjustmentPartial: string;
     saveProjectAs: string;
+    saveIncremental: string;
     openProject: string;
     batchMigrate: string;
     importCollaborativeProject: string;

@@ -943,9 +943,10 @@ export const HELP_TOPICS: HelpTopic[] = [
     steps: [
       '在首頁選擇「單人離線作畫」即可免開伺服器直接進畫布，自動存進本機 IndexedDB',
       '檔案 → 儲存專案 (.lumina)（Ctrl+S）或另存新檔（Ctrl+Shift+S）',
+      '檔案 → 增量存檔（Ctrl+Alt+Shift+S）：畫作_001 自動另存成畫作_002，之後的儲存寫到新檔，舊版本留著當里程碑',
       '檔案 → 開啟專案 (.lumina)…（Ctrl+O），或直接把 .lumina 檔拖進視窗／在檔案總管連點兩下開啟',
     ],
-    keywords: ['lumina', '專案檔', '單人', '離線', '單機', '存檔', '開啟專案', '另存新檔', 'ctrl+s', 'ctrl+o', '縮圖', 'offline', 'project'],
+    keywords: ['lumina', '專案檔', '單人', '離線', '單機', '存檔', '開啟專案', '另存新檔', '增量存檔', '版本', 'incremental', 'ctrl+s', 'ctrl+o', '縮圖', 'offline', 'project'],
   },
 ];
 

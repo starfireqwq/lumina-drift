@@ -83,6 +83,8 @@ contextBridge.exposeInMainWorld('atelierDesktop', {
   },
   pickProjectSavePath: (payload: { defaultName: string; preferredFormat?: ProjectSaveFormat }) =>
     ipcRenderer.invoke('lumina:pick-save-path', payload) as Promise<{ canceled: boolean; filePath?: string }>,
+  nextIncrementalSavePath: (existingFilePath: string) =>
+    ipcRenderer.invoke('lumina:incremental-save-path', existingFilePath) as Promise<{ ok: boolean; filePath?: string }>,
   saveLuminaFile: (payload: {
     defaultName: string;
     existingFilePath?: string;
