@@ -1,4 +1,5 @@
 import React, { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { VH_UNIT } from '../../utils/viewportUnits';
 import { createPortal } from 'react-dom';
 import { ArrowLeftRight, ArrowUpDown, ChevronDown, ChevronRight, ExternalLink, GripHorizontal, GripVertical, Minimize2, MoreVertical, PanelBottom, PanelLeft, PanelRight, Square, Undo2, X } from 'lucide-react';
 import { DockSide, dockActions, type FloatGroupState, type FloatPillOrientation, type FloatPillPos, FloatRect, getDockLayout, getFloatGroupState, isToolDockPanel, PanelId, PanelPlace, type ToolDockPanelId, useDockLayout, useFloatsAllowed } from './dockStore';
@@ -881,7 +882,7 @@ const FloatingPillGroup: React.FC<FloatingGroupProps & { groupState: FloatGroupS
       onPointerDown={onFocus}
       style={{ left: pos.x, top: pos.y, zIndex, ...(single
         ? { width: pillSize, height: pillSize }
-        : { width: 'max-content', maxWidth: 'calc(100vw - 16px)', maxHeight: 'calc(100dvh - 56px)' }) }}
+        : { width: 'max-content', maxWidth: 'calc(100vw - 16px)', maxHeight: `calc(100${VH_UNIT} - 56px)` }) }}
       className={`atelier-popover atelier-float-pill fixed flex select-none items-center rounded-full ${vertical ? 'flex-col' : 'flex-row'} ${single ? '' : 'gap-1 overflow-auto p-1 no-scrollbar'}`}>
       {!single && (
         <button type="button" data-pill-grip={group} aria-label={t.dock.dragPillHint} title={t.dock.dragPillHint}

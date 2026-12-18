@@ -1,5 +1,6 @@
-import type { AtelierBrushPreset } from '@atelier/shared';
+import { MIN_BRUSH_SPACING, type AtelierBrushPreset } from '@atelier/shared';
 import type { BrushProperties } from '../engine/BrushRenderer';
+import { BRUSH_TOOL_DEFAULTS, type BrushToolId } from '../engine/brushToolSettings';
 
 type BrushPresetBase = Pick<AtelierBrushPreset, 'id' | 'name' | 'createdAt'> & Partial<AtelierBrushPreset>;
 
@@ -22,4 +23,39 @@ export function brushPresetFromProps(props: BrushProperties, base: BrushPresetBa
     textureDataUrl: customTextureUrl ?? null,
     dualTipDataUrl: dualTipUrl ?? null,
   };
+}
+
+/** The brush tool a library brush belongs to */
+export function brushToolForPreset(preset: AtelierBrushPreset): BrushToolId {
+  return preset.properties.isEraser ? 'eraser' : preset.properties.brushType === 'pencil' ? 'pencil' : 'brush';
+}
+
+/**
+ * What picking a library brush sets on its tool: the tool defaults, then everything the brush stores
+ * (the inverse of brushPresetFromProps), keeping the colours the painter already has.
+ */
+export function brushPropsFromPreset(
+  preset: AtelierBrushPreset,
+  colors: Pick<BrushProperties, 'color' | 'secondaryColor'>,
+): BrushProperties {
+  const tool = brushToolForPreset(preset);
+  const presetTips = Array.isArray(preset.tipUrls) ? preset.tipUrls : preset.properties.tipUrls;
+  const tipUrls = Array.isArray(presetTips)
+    ? presetTips.filter((url) => typeof url === 'string' && url.trim().length > 0)
+    : [];
+  return {
+    ...BRUSH_TOOL_DEFAULTS[tool],
+    ...(preset.properties as Partial<BrushProperties>),
+    spacing: preset.properties.spacing ?? MIN_BRUSH_SPACING,
+    color: colors.color,
+    secondaryColor: colors.secondaryColor,
+    brushType: (preset.properties.brushType as BrushProperties['brushType']) || 'brush',
+    pressureCurve: (preset.properties.pressureCurve as BrushProperties['pressureCurve']) || 'linear',
+    paintAmount: preset.properties.paintAmount ?? 0.8,
+    customBrushUrl: preset.tipDataUrl || null,
+    customTextureUrl: preset.textureDataUrl ?? preset.properties.customTextureUrl ?? null,
+    dualTipUrl: preset.dualTipDataUrl ?? preset.properties.dualTipUrl ?? null,
+    tipUrls,
+    colorDynamics: preset.properties.colorDynamics ? { ...preset.properties.colorDynamics } : undefined,
+  } as BrushProperties;
 }

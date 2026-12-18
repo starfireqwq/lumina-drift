@@ -463,6 +463,7 @@ export const jaJP: Translations = {
     selectionFeather: 'ぼかし',
     selectionFeatherTooltip: '境界をぼかして滑らかにします (連続実行可)',
     selectionClear: '選択解除',
+    selectionMove: '選択範囲を移動',
     selectionSelectAll: 'すべて選択',
     pasteToNewLayer: '新規レイヤーに貼り付け',
     pasteToNewLayerTooltip: '貼り付け時に自動で新規レイヤーを作成して配置',

@@ -123,9 +123,25 @@ export function useCanvasPointer(ctx: ToolContext, tools: CanvasTools, deps: Poi
   const isTransformActive = transform.isTransformActive;
   const paintUnfilledPointerRef = useRef<number | null>(null);
   const marqueePointerRef = useRef<number | null>(null);
+  const selectionMovePointerRef = useRef<number | null>(null);
+  const selectionMoveHoverRef = useRef(false);
   const cancelMarquee = () => {
     marqueePointerRef.current = null;
     selection.cancelMarquee();
+    selectionMovePointerRef.current = null;
+    selection.cancelSelectionMove();
+  };
+  /** Selection tools whose drag on the marching ants moves the selection outline */
+  const canDragSelectionEdge = (tool: string) =>
+    tool === 'select_rect' || tool === 'select_ellipse' || tool === 'select_polygon' || tool === 'lasso';
+  /** Mouse / pen hover over the outline shows the move cursor */
+  const updateSelectionMoveHover = (e: React.PointerEvent<HTMLDivElement>, local: Point) => {
+    if (e.pointerType === 'touch') return;
+    const over = e.buttons === 0 && !isSpacePressedRef.current && canDragSelectionEdge(currentTool) &&
+      selection.isOnSelectionEdge(local, viewportRef.current?.getState().zoom ?? 1, e.pointerType);
+    if (over === selectionMoveHoverRef.current) return;
+    selectionMoveHoverRef.current = over;
+    if (containerRef.current) containerRef.current.style.cursor = over ? 'move' : '';
   };
   const cancelPaintUnfilled = () => {
     paintUnfilledPointerRef.current = null;
@@ -653,6 +669,12 @@ export function useCanvasPointer(ctx: ToolContext, tools: CanvasTools, deps: Poi
       return;
     }
 
+    // Dragging the marching ants (no modifier: Shift / Alt / Ctrl still add or cut) moves the selection
+    if (local && canDragSelectionEdge(currentTool) && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey &&
+      selection.beginSelectionMove(local, viewportRef.current?.getState().zoom ?? 1, e.pointerType)) {
+      selectionMovePointerRef.current = e.pointerId;
+      return;
+    }
     if (currentTool === 'select_rect' || currentTool === 'select_ellipse') {
       if (local) {
         marqueePointerRef.current = e.pointerId;
@@ -881,6 +903,11 @@ export function useCanvasPointer(ctx: ToolContext, tools: CanvasTools, deps: Poi
         return;
       }
 
+      if (selectionMovePointerRef.current === e.pointerId) {
+        selection.updateSelectionMove(local);
+        return;
+      }
+      updateSelectionMoveHover(e, local);
       if (currentTool === 'select_rect' || currentTool === 'select_ellipse') {
         if (marqueePointerRef.current === e.pointerId) selection.updateMarquee(e, local);
         return;
@@ -1077,6 +1104,16 @@ export function useCanvasPointer(ctx: ToolContext, tools: CanvasTools, deps: Poi
       return;
     }
 
+    if (selectionMovePointerRef.current === e.pointerId) {
+      selectionMovePointerRef.current = null;
+      if (cancelled) selection.cancelSelectionMove();
+      else {
+        const moveLocal = viewportRef.current?.screenToCanvas(e.clientX, e.clientY);
+        if (moveLocal) selection.updateSelectionMove(moveLocal);
+        selection.finishSelectionMove();
+      }
+      return;
+    }
     const pluginUpLocal = viewportRef.current?.screenToCanvas(e.clientX, e.clientY) ?? null;
     if (pluginTool?.onUp(e.nativeEvent, pluginUpLocal, cancelled)) return;
 

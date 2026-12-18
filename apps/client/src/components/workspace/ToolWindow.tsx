@@ -1,4 +1,5 @@
 import React, { useEffect, useId, useRef, useState } from 'react';
+import { VH_UNIT } from '../../utils/viewportUnits';
 import { PanelLeft, PanelRight, X } from 'lucide-react';
 import { dragDockableTool, EDGE_HANDLES, Edge, resizeRect, startDrag } from './DockSystem';
 import { dockActions, type ToolDockPanelId, usePhoneLayout } from './dockStore';
@@ -243,7 +244,7 @@ export const ToolWindow: React.FC<ToolWindowProps> = ({
       {...dataAttributes}
       onPointerDown={bringToFront}
       style={{ zIndex, left: rect.x, top: rect.y, width: rect.w, height: rect.h || undefined,
-        maxHeight: fitViewport ? `calc(100dvh - ${rect.y + 8}px)` : rect.h ? undefined : `max(12rem, calc(100dvh - ${rect.y + 12}px))` }}
+        maxHeight: fitViewport ? `calc(100${VH_UNIT} - ${rect.y + 8}px)` : rect.h ? undefined : `max(12rem, calc(100${VH_UNIT} - ${rect.y + 12}px))` }}
       className="atelier-popover atelier-window atelier-menu-in fixed flex select-none flex-col"
     >
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-[inherit]">{body}</div>

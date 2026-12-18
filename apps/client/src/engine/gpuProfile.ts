@@ -85,7 +85,10 @@ export function computeSafeDisplayResolution(
 ): number {
   const pixels = canvasWidth * canvasHeight;
   let cap = 2;
-  if (profile.isMobileOrTablet) cap = pixels >= 48_000_000 ? 1 : pixels >= 16_000_000 ? 1.25 : 1.5;
+  // A phone or tablet with 4 GB or less has a weak GPU too: drawing the canvas at 1× screen pixels
+  // halves the fill work (the interface itself stays sharp, only the canvas view is drawn coarser).
+  if (profile.isMobileOrTablet && profile.deviceMemoryGb <= 4) cap = 1;
+  else if (profile.isMobileOrTablet) cap = pixels >= 48_000_000 ? 1 : pixels >= 16_000_000 ? 1.25 : 1.5;
   else if (profile.deviceMemoryGb <= 4 && pixels >= 48_000_000) cap = 1.5;
   return Math.min(Number.isFinite(rawDpr) && rawDpr > 0 ? rawDpr : 1, cap);
 }

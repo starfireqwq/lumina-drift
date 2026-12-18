@@ -5,10 +5,12 @@ import {
   ChevronRight,
   ChevronUp,
   Eraser,
+  FlipHorizontal2,
   Focus,
   Grid2x2,
   GripHorizontal,
   Keyboard,
+  Move,
   Layers,
   Paintbrush,
   PenTool,
@@ -17,6 +19,7 @@ import {
   SlidersHorizontal,
   Undo2,
   Users,
+  X,
 } from 'lucide-react';
 import type { ToolType } from '@atelier/shared';
 import { MAX_BRUSH_SIZE, TOOL_CATEGORIES, findCategory, findSubTool, findSubToolForTool, getLocalizedCategoryLabel, getLocalizedSubTool } from './toolCatalog';
@@ -909,6 +912,39 @@ export const SimpleModePill: React.FC<SimpleModePillProps> = ({ color, currentTo
           <Focus className="h-4 w-4 text-indigo-300" />
         </button>
       </div>
+    </div>
+  );
+};
+
+interface TouchSelectionBarProps {
+  onTransform: () => void;
+  onInvert: () => void;
+  onDelete: () => void;
+  onDeselect: () => void;
+}
+
+/**
+ * Touch layouts hide the desktop tool bar, so a live selection gets its own small bar at the top of
+ * the canvas: transform, invert, delete and (most needed) deselect, each one tap away.
+ */
+export const TouchSelectionBar: React.FC<TouchSelectionBarProps> = ({ onTransform, onInvert, onDelete, onDeselect }) => {
+  const { t } = useI18n();
+  const btn = 'flex h-8 shrink-0 items-center gap-1 rounded-full px-2.5 text-[11px] font-medium text-neutral-100 transition hover:bg-neutral-800 active:bg-neutral-700';
+  return (
+    <div
+      role="toolbar"
+      aria-label={t.toolOptions.selectionActions}
+      data-testid="touch-selection-bar"
+      onPointerDown={(e) => e.stopPropagation()}
+      className="atelier-popover atelier-menu-in pointer-events-auto absolute left-1/2 top-2 z-30 flex w-max max-w-[calc(100%-1rem)] -translate-x-1/2 items-center gap-0.5 overflow-x-auto rounded-full p-1"
+    >
+      <button type="button" className={btn} onClick={onTransform}><Move className="h-3.5 w-3.5" />{t.toolOptions.selectionTransform}</button>
+      <button type="button" className={btn} onClick={onInvert}><FlipHorizontal2 className="h-3.5 w-3.5" />{t.toolOptions.selectionInvert}</button>
+      <button type="button" className={`${btn} hover:!bg-rose-600/40`} onClick={onDelete}><Eraser className="h-3.5 w-3.5" />{t.toolOptions.selectionDelete}</button>
+      <button type="button" data-testid="touch-selection-deselect" onClick={onDeselect}
+        className="flex h-8 shrink-0 items-center gap-1 rounded-full bg-indigo-600 px-3 text-[11px] font-semibold text-white transition hover:bg-indigo-500">
+        <X className="h-3.5 w-3.5" />{t.toolOptions.selectionClear}
+      </button>
     </div>
   );
 };

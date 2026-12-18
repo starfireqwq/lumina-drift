@@ -463,6 +463,7 @@ export const zhTW: Translations = {
     selectionFeather: '羽化',
     selectionFeatherTooltip: '羽化邊緣讓邊界更柔和 (可連按)',
     selectionClear: '取消選取',
+    selectionMove: '移動選取範圍',
     selectionSelectAll: '全選',
     pasteToNewLayer: '貼到新圖層',
     pasteToNewLayerTooltip: '貼上時自動建立新圖層存放內容',

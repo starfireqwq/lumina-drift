@@ -13,6 +13,7 @@ import type {
   BrushTipPlayMode,
   DualBrushBlendMode,
   DualTipShape,
+  StrokeTaperConfig,
 } from './brush-dynamics';
 
 export interface ParsedBrushTip {
@@ -64,6 +65,8 @@ export interface ParsedBrushTip {
   pigmentStrength?: number;
   chargeDepletion?: number;
   dynamics?: BrushDynamicsConfig;
+  /** 起收筆自動收尖 read from the source brush */
+  strokeTaper?: StrokeTaperConfig;
   sourceFormat?: 'abr' | 'sut' | 'procreate';
 }
 
