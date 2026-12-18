@@ -32,8 +32,12 @@ function checkProfile() {
   assert.equal(detectConstrainedDevice({ screenMinSide: 767 }).isConstrained, true);
   assert.equal(detectConstrainedDevice({ deviceMemory: 4 }).isConstrained, true);
   assert.equal(computeSafeDisplayResolution(W, H, 3, phone), 1);
-  assert.equal(computeSafeDisplayResolution(4096, 4096, 3, phone), 1.25);
-  assert.equal(computeSafeDisplayResolution(2048, 2048, 3, phone), 1.5);
+  // A phone with 4 GB or less draws every canvas at 1×; one with more memory steps down with canvas size
+  assert.equal(computeSafeDisplayResolution(2048, 2048, 3, phone), 1);
+  const roomyPhone = detectConstrainedDevice({ ...mobile, deviceMemory: 8 });
+  assert.equal(computeSafeDisplayResolution(W, H, 3, roomyPhone), 1);
+  assert.equal(computeSafeDisplayResolution(4096, 4096, 3, roomyPhone), 1.25);
+  assert.equal(computeSafeDisplayResolution(2048, 2048, 3, roomyPhone), 1.5);
   assert.equal(computeSafeDisplayResolution(W, H, 2, computer), 2);
   assert.equal(computeSafeDisplayResolution(W, H, 2, detectConstrainedDevice({ deviceMemory: 4 })), 1.5);
   assert.equal(queryMaxTextureSize(), 4096);
