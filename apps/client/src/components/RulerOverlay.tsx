@@ -1097,7 +1097,7 @@ export const RulerOverlay: React.FC<RulerOverlayProps> = ({
             </span>
           )}
 
-          {state.mode === 'symmetry' && canEdit && (
+          {state.mode === 'symmetry' && state.symmetry.mode !== 'array' && canEdit && (
             <div className="flex items-center">
               <button
                 type="button"

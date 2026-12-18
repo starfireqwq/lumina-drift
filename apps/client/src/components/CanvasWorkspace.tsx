@@ -3691,7 +3691,15 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     setBrushVariationState(next);
     saveBrushVariation(next);
   };
+  // Alt+X starts with Alt, which already swapped in the held eyedropper: go back to the brush first
+  const leaveAltEyedropper = () => {
+    const back = altEyedropperBackRef.current;
+    if (!back) return;
+    altEyedropperBackRef.current = null;
+    if (currentToolRef.current === 'eyedropper') handleSelectTool(back);
+  };
   const varyBrush = () => {
+    leaveAltEyedropper();
     if (!isBrushTool(currentToolRef.current)) return;
     const session = (brushVariationSessionRef.current ??= new BrushVariationSession());
     const current = brushPropsRef.current ?? brushProps;
@@ -3703,6 +3711,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     setBrushVariationRevertable(true);
   };
   const revertBrushVariation = () => {
+    leaveAltEyedropper();
     const session = brushVariationSessionRef.current;
     const base = session?.revert(brushPropsRef.current ?? brushProps);
     setBrushVariationRevertable(false);

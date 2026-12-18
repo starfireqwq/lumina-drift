@@ -66,3 +66,16 @@ test('split by colour: swatch names and the colour order', () => {
   assert.ok(colorSortKey(0xff0000) < colorSortKey(0x00ff00));
   assert.ok(colorSortKey(0x00ff00) < colorSortKey(0x0000ff));
 });
+
+test('a faint anti-aliased rim never becomes a layer of its own', () => {
+  const px: number[] = [];
+  for (let i = 0; i < 400; i++) px.push(255, 32, 32, 255); // #FF2020
+  for (let i = 0; i < 40; i++) px.push(4, 0, 0, 4); // its faint rim, un-premultiplied #FF0000
+  for (let i = 0; i < 400; i++) px.push(32, 96, 255, 255); // #2060FF
+  for (let i = 0; i < 40; i++) px.push(0, 0, 3, 3); // #0000FF rim
+  const h = createColorHistogram();
+  addPixelsToHistogram(h, new Uint8Array(px));
+  const groups = groupColors(h, { tolerance: 12 });
+  assert.deepEqual(groups.colors.map(colorKeyToHex).sort(), ['#2060FF', '#FF2020']);
+  assert.deepEqual(groups.counts, [440, 440]);
+});

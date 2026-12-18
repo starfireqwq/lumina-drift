@@ -314,9 +314,9 @@ export class StrokePipeline {
             const isSymmetry = shouldSnap && rulerMgr.state.mode === 'symmetry';
 
             if (isSymmetry) {
-              // Collect and immediately stamp all mirrored dabs across symmetry axes on GPU
-              const extraDabs: number[] = [];
-
+              // stampDabs above already drew every symmetric copy; here they are only collected for
+              // preview streaming and the op. Stamping them again drew each mirror twice and turned a
+              // 3×3 tile array into 5×5.
               for (let i = 0; i < count; i++) {
                 const offset = i * FLOATS_PER_DAB;
                 const origPt = {
@@ -334,30 +334,7 @@ export class StrokePipeline {
                   const symDab = { x: sp.x, y: sp.y, pressure: origPt.pressure };
                   this.currentStrokePoints.push(symDab);
                   if (this.callbacks.onEmitPreviewDabs && !this.redrawingStroke) this.pendingPreviewDabs.push(symDab);
-
-                  extraDabs.push(
-                    sp.x,
-                    sp.y,
-                    dabsArray[offset + 2], // size
-                    dabsArray[offset + 3], // pressure
-                    dabsArray[offset + 4], // alpha
-                    dabsArray[offset + 5], // rotation
-                    dabsArray[offset + 6]  // tilt
-                  );
                 }
-              }
-
-              if (extraDabs.length > 0) {
-                const extraDabsArray = new Float32Array(extraDabs);
-                this.brushRenderer.stampDabs(
-                  target,
-                  extraDabsArray,
-                  extraDabs.length / FLOATS_PER_DAB,
-                  undefined,
-                  undefined,
-                  isAlphaLocked,
-                  this.eraserProps
-                );
               }
             } else {
               for (let i = 0; i < count; i++) {

@@ -11,6 +11,9 @@ export interface ColorHistogram {
   /** packed 0xRRGGBB (un-premultiplied) → painted pixel count */
   counts: Map<number, number>;
   total: number;
+  /** the same for mostly opaque pixels only: just these can start a group */
+  solid: Map<number, number>;
+  solidTotal: number;
 }
 
 export interface SplitColorOptions {
@@ -35,9 +38,14 @@ export const SPLIT_COLOR_MAX_GROUPS = 64;
 export const SPLIT_COLOR_DEFAULT_TOLERANCE = 12;
 const DEFAULT_MIN_SHARE = 0.0005;
 const MIN_SEED_PIXELS = 16;
+/**
+ * Below this alpha a pixel's colour is unreliable once un-premultiplied (8-bit rounding turns the
+ * faint rim of #FF2020 into #FF0000, of #2060FF into #0000FF…), so it joins a group but never starts one.
+ */
+const SOLID_ALPHA = 128;
 
 export function createColorHistogram(): ColorHistogram {
-  return { counts: new Map(), total: 0 };
+  return { counts: new Map(), total: 0, solid: new Map(), solidTotal: 0 };
 }
 
 /** The un-premultiplied colour of one premultiplied pixel */
@@ -66,6 +74,10 @@ export function addPixelsToHistogram(h: ColorHistogram, rgba: Uint8Array): void 
     lastR = r; lastG = g; lastB = b; lastA = a; lastKey = key;
     counts.set(key, (counts.get(key) ?? 0) + 1);
     h.total++;
+    if (a >= SOLID_ALPHA) {
+      h.solid.set(key, (h.solid.get(key) ?? 0) + 1);
+      h.solidTotal++;
+    }
   }
 }
 
@@ -85,10 +97,15 @@ const distSq = (a: number, b: number) => {
 export function groupColors(h: ColorHistogram, options: SplitColorOptions): ColorGroups {
   const tol = Math.max(0, Math.min(100, options.tolerance)) * 2.55;
   const maxGroups = Math.max(1, Math.min(SPLIT_COLOR_MAX_GROUPS, Math.floor(options.maxGroups ?? SPLIT_COLOR_MAX_GROUPS)));
-  const minSeed = Math.max(1, Math.min(MIN_SEED_PIXELS, h.total), Math.ceil(h.total * (options.minShare ?? DEFAULT_MIN_SHARE)));
-  const sorted = [...h.counts.entries()].sort((a, b) => b[1] - a[1] || a[0] - b[0]);
+  // A layer of nothing but faint pixels still splits, by all of them
+  const seedCounts = h.solidTotal > 0 ? h.solid : h.counts;
+  const seedTotal = h.solidTotal > 0 ? h.solidTotal : h.total;
+  const minSeed = Math.max(1, Math.min(MIN_SEED_PIXELS, seedTotal), Math.ceil(seedTotal * (options.minShare ?? DEFAULT_MIN_SHARE)));
+  const bySeedCount = (a: [number, number], b: [number, number]) => b[1] - a[1] || a[0] - b[0];
+  const sorted = [...h.counts.entries()].sort(bySeedCount);
+  const candidates = seedCounts === h.counts ? sorted : [...seedCounts.entries()].sort(bySeedCount);
   const seeds: number[] = [];
-  for (const [color, count] of sorted) {
+  for (const [color, count] of candidates) {
     if (seeds.length >= maxGroups || count < minSeed) break;
     if (!seeds.some((s) => channelDiff(s, color) <= tol)) seeds.push(color);
   }
