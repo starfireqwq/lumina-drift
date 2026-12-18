@@ -500,6 +500,7 @@ export const HELP_TOPICS: HelpTopic[] = [
       { action: 'tool_transform', label: '自由變形' },
       { fixed: 'Shift', label: '等比' },
       { fixed: 'Alt', label: '以中心縮放' },
+      { fixed: 'Ctrl', label: '拖角點：直接透視' },
       { fixed: 'Enter', label: '套用' },
       { fixed: 'Esc', label: '取消' },
     ],
@@ -508,15 +509,15 @@ export const HELP_TOPICS: HelpTopic[] = [
   },
   {
     id: 'warp', category: 'select', title: '網格變形與歪斜',
-    summary: '變形列的模式選單可換成網格變形、遠近歪斜、平行歪斜或自由歪斜，拖曳控制點即可。',
+    summary: '變形列的模式選單可換成網格變形、遠近歪斜、平行歪斜或自由歪斜，拖曳控制點即可。自由變形時按住 Ctrl 拖角點，會直接切到遠近歪斜並讓那個角自由移動；遠近歪斜中按住 Ctrl 拖角點也一樣。',
     keys: [{ action: 'action_filter_mesh_warp', label: '網格變形' }],
     keywords: ['網格變形', '歪斜', '透視變形', '扭曲', 'mesh', 'warp', 'distort', 'perspective'],
   },
   {
     id: 'liquify', category: 'select', title: '液化',
-    summary: '推移、膨脹、縮小或旋轉像素；筆刷大小決定影響範圍。',
+    summary: '推移、膨脹、縮小或旋轉像素；筆刷大小決定影響範圍。在圖層面板多選圖層，或選取整個資料夾，就能一次液化多個圖層，線稿和上色會一起變形。',
     keys: [{ action: 'action_filter_liquify', label: '液化' }],
-    keywords: ['液化', '推移', '膨脹', '縮小', '旋轉', 'liquify', 'push', 'bloat', 'pinch'],
+    keywords: ['液化', '推移', '膨脹', '縮小', '旋轉', '多圖層', '資料夾', 'liquify', 'push', 'bloat', 'pinch'],
   },
 
   // ---- 圖層

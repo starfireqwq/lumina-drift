@@ -560,6 +560,12 @@ export function useCanvasPointer(ctx: ToolContext, tools: CanvasTools, deps: Poi
         void transform.startTransformMode('mesh', targetLayer);
         return;
       }
+      // Liquify warps every editable layer of the folder together
+      if (currentTool === 'liquify') {
+        const at = viewportRef.current?.screenToCanvas(e.clientX, e.clientY);
+        if (at) liquify.start(targetLayer, at);
+        return;
+      }
       // The eyedropper samples the canvas as shown, so a folder being active does not matter.
       if (currentTool === 'eyedropper') {
         const at = viewportRef.current?.screenToCanvas(e.clientX, e.clientY);

@@ -31,6 +31,13 @@ interface MeshWarpOverlayProps {
   viewportKey?: string;
   canvasToScreen: (cx: number, cy: number) => { x: number; y: number };
   screenToCanvas: (sx: number, sy: number) => { x: number; y: number };
+  /**
+   * Ctrl+drag on a free-transform corner: the transform so far (an affine map in canvas units) as
+   * the starting corners, and the corner (0 top-left, 1 top-right, 2 bottom-left, 3 bottom-right)
+   * that keeps following the pointer, moved freely.
+   */
+  handoff?: { affine: { a: number; b: number; c: number; d: number; e: number; f: number }; corner: number; clientX: number; clientY: number } | null;
+  onHandoffUsed?: () => void;
 }
 
 export const MeshWarpOverlay: React.FC<MeshWarpOverlayProps> = ({
@@ -46,8 +53,12 @@ export const MeshWarpOverlay: React.FC<MeshWarpOverlayProps> = ({
   viewportKey,
   canvasToScreen,
   screenToCanvas,
+  handoff,
+  onHandoffUsed,
 }) => {
   const { t } = useI18n();
+  const handoffRef = useRef(handoff);
+  handoffRef.current = handoff;
   const [meshSize, setGridSize] = useState(4);
   const gridSize = mode === 'mesh' ? meshSize : 2;
   const [nodes, setNodes] = useState<MeshWarpNode[]>([]);
@@ -88,12 +99,54 @@ export const MeshWarpOverlay: React.FC<MeshWarpOverlayProps> = ({
           newNodes.push({ x, y, u: (x - minX) / (width || 1), v: (y - minY) / (height || 1) });
         }
       }
+      // Coming from the free transform: start where its box is now, and keep dragging the corner
+      const start = mode === 'perspective' && size === 2 ? handoffRef.current : null;
+      if (start) {
+        const { a, b, c, d, e, f } = start.affine;
+        for (const node of newNodes) {
+          const { x, y } = node;
+          node.x = a * x + c * y + e;
+          node.y = b * x + d * y + f;
+        }
+      }
       restNodesRef.current = newNodes;
       setNodes(newNodes);
-      setSelectedNodeIdx(null);
+      setSelectedNodeIdx(start ? start.corner : null);
+      if (start) {
+        draggingNodeIdxRef.current = start.corner;
+        dragNodesRef.current = newNodes;
+        dragPointRef.current = screenToCanvas(start.clientX, start.clientY);
+        freeDragRef.current = true;
+        onHandoffUsed?.();
+      }
     },
-    [initialBounds]
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [initialBounds, mode]
   );
+  /** The handed-off drag runs on window events: the press began on the transform box */
+  const freeDragRef = useRef(false);
+  useEffect(() => {
+    if (!isActive) return;
+    const move = (e: PointerEvent) => {
+      if (!freeDragRef.current) return;
+      if (e.buttons === 0) { end(); return; }
+      moveNodeTo(e.clientX, e.clientY, e.altKey, true);
+    };
+    const end = () => {
+      if (!freeDragRef.current) return;
+      freeDragRef.current = false;
+      draggingNodeIdxRef.current = null;
+      dragPointRef.current = null;
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', end);
+    window.addEventListener('pointercancel', end);
+    return () => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', end);
+      window.removeEventListener('pointercancel', end);
+    };
+  });
 
   useEffect(() => {
     if (isActive) {
@@ -369,11 +422,17 @@ export const MeshWarpOverlay: React.FC<MeshWarpOverlayProps> = ({
   };
 
   const moveNode = (event: React.PointerEvent<SVGGElement>) => {
+    if (draggingNodeIdxRef.current === null || !dragPointRef.current) return;
+    event.stopPropagation();
+    // Ctrl / ⌘ in 遠近歪斜: this corner moves on its own (free perspective)
+    moveNodeTo(event.clientX, event.clientY, event.altKey, event.ctrlKey || event.metaKey);
+  };
+
+  const moveNodeTo = (clientX: number, clientY: number, altKey: boolean, freeCorner: boolean) => {
     const index = draggingNodeIdxRef.current;
     const start = dragPointRef.current;
     if (index === null || !start) return;
-    event.stopPropagation();
-    const point = screenToCanvas(event.clientX, event.clientY);
+    const point = screenToCanvas(clientX, clientY);
     const original = dragNodesRef.current;
     const node = original[index];
     const x = Math.min(canvasWidth * 2, Math.max(-canvasWidth, node.x + point.x - start.x));
@@ -395,7 +454,7 @@ export const MeshWarpOverlay: React.FC<MeshWarpOverlayProps> = ({
     let mirrorIdx = -1;
     let mirrorSignX = -1;
     let mirrorSignY = 1;
-    if (event.altKey && (mode === 'mesh' || mode === 'free')) {
+    if (altKey && (mode === 'mesh' || mode === 'free')) {
       const r = Math.floor(index / gridSize);
       const c = index % gridSize;
       const oppositeC = gridSize - 1 - c;
@@ -422,6 +481,7 @@ export const MeshWarpOverlay: React.FC<MeshWarpOverlayProps> = ({
         if (!horizontal && entryCol === col) return along(entry, 1, false);
         return entry;
       }
+      if (mode === 'perspective' && freeCorner) return i === index ? { ...entry, x, y } : entry;
       if (mode === 'perspective') {
         const horizontal = Math.abs(ldx) >= Math.abs(ldy);
         const rest = restNodesRef.current;

@@ -20,6 +20,7 @@ import { Application, Container, type Filter, Graphics, MaskFilter, Rectangle, R
 import { computeSafeDisplayResolution, computeSafeTextureScale, detectConstrainedDevice, queryMaxTextureSize } from '../engine/gpuProfile';
 import { installBackTextureCopyFix } from '../engine/pixiBackTextureFix';
 import { useSplitLayerByColor } from './workspace/useSplitLayerByColor';
+import { transformBoxAffine } from '../utils/transformProjection';
 import { BrushVariationSession, loadBrushVariation, normalizeBrushVariation, saveBrushVariation, type BrushVariationAmounts } from '../engine/brushVariation';
 
 function getTargetDisplayResolution(canvasWidth = 0, canvasHeight = 0): number {
@@ -2056,7 +2057,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     selectTool: (tool) => handleSelectTool(tool),
     requestRender: () => requestRenderRef.current(),
   };
-  const liquify = useLiquifyTool(toolCtx);
+  const liquify = useLiquifyTool(toolCtx, selectedLayerIdsRef);
   const shapes = useShapeTools(toolCtx);
   const { shapeSubtype, setShapeSubtype, shapeFillMode, setShapeFillMode, shapeLineWidth, setShapeLineWidth, shapeCornerRadius, setShapeCornerRadius, shapePolygonSides, setShapePolygonSides, gradientConfig, setGradientConfig } = shapes;
   const selection = useSelectionTools(toolCtx);
@@ -8050,6 +8051,9 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     get clearActiveLayerWithUndo() { return clearActiveLayerWithUndo; },
   });
 
+  /** Ctrl+drag on a free-transform corner hands the box over to 遠近歪斜 */
+  const [perspectiveHandoff, setPerspectiveHandoff] = useState<{ affine: { a: number; b: number; c: number; d: number; e: number; f: number }; corner: number; clientX: number; clientY: number; at: number } | null>(null);
+
   // ---------- 依顏色拆分圖層 ----------
   const [splitColorLayerId, setSplitColorLayerId] = useState<string | null>(null);
   const splitByColor = useSplitLayerByColor({
@@ -9700,6 +9704,12 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                           onApply={() => { applyTransform(); selection.refreshSelection(); }}
                           onCancel={cancelTransform}
                           onChangeMode={setDistortMode}
+                          onPerspectiveCornerDrag={(corner, clientX, clientY) => {
+                            // The box so far becomes the starting corners; rows top to bottom, then left to right
+                            const affine = transformBoxAffine(transformInitialBoxRef.current, transformBox);
+                            setPerspectiveHandoff({ affine, corner: { nw: 0, ne: 1, sw: 2, se: 3 }[corner], clientX, clientY, at: Date.now() });
+                            setDistortMode('perspective');
+                          }}
                           canvasToScreen={(cx, cy) => (viewportRef.current ? viewportRef.current.canvasToScreen(cx, cy) : { x: cx, y: cy })}
                           screenToCanvas={(sx, sy) => (viewportRef.current ? viewportRef.current.screenToCanvas(sx, sy) : { x: sx, y: sy })}
                           viewportZoom={viewportState.zoom}
@@ -9945,6 +9955,9 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                         onCancel={cancelTransform}
                         canvasToScreen={(cx, cy) => (viewportRef.current ? viewportRef.current.canvasToScreen(cx, cy) : { x: cx, y: cy })}
                         screenToCanvas={(sx, sy) => (viewportRef.current ? viewportRef.current.screenToCanvas(sx, sy) : { x: sx, y: sy })}
+                        // A hand-over not picked up within a few seconds (the lift failed) is dropped
+                        handoff={distortMode === 'perspective' && perspectiveHandoff && Date.now() - perspectiveHandoff.at < 4000 ? perspectiveHandoff : null}
+                        onHandoffUsed={() => setPerspectiveHandoff(null)}
                       />
                     </Suspense>
                   )}
