@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { connectVectorStrokes, evaluatePressureCurve, hitTestVectorStroke, LayerModel, simplifyVectorStroke, TileData, ToolType, VectorEraserMode, vectorSimplifyTolerance, VectorStroke, VectorWidthMode, type VectorSimplifyStrength } from '@atelier/shared';
+import { LayerHierarchy } from '../../../engine/layerHierarchy';
 import { VectorEditResult } from '../../../engine/VectorEngine';
 import { RulerManager } from '../../../engine/RulerManager';
 import { startTabletStroke, type TabletStroke } from '../../../engine/tabletInput';
@@ -38,6 +39,8 @@ export function useVectorTools(ctx: ToolContext) {
     brushPropsRef, currentToolRef, commitOp, updateUndoRedoState, canEditPixels,
   } = ctx;
   const [vectorEraserMode, setVectorEraserMode] = useState<VectorEraserMode>('intersect');
+  /** 擦到交點 also cuts at lines of the other visible vector layers */
+  const [vectorIntersectOtherLayers, setVectorIntersectOtherLayers] = useState(false);
   const [vectorWidthMode, setVectorWidthMode] = useState<VectorWidthMode>('thicken');
   const [vectorStrokesList, setVectorStrokesList] = useState<VectorStroke[]>([]);
   const currentVectorPointsRef = useRef<StrokePoint[]>([]);
@@ -433,12 +436,25 @@ export function useVectorTools(ctx: ToolContext) {
   const erasesVectors = (tool: ToolType, layer: LayerModel) =>
     tool === 'vector_eraser' || (layer.layerType === 'vector' && (tool === 'eraser' || brushProps.isEraser));
 
+  /** Lines of the other visible layers, for 擦到交點 with 參照其他圖層 */
+  const otherLayerCutters = (layerId: string): VectorStroke[] => {
+    const engine = vectorEngineRef.current;
+    if (!engine) return [];
+    const layers = ctx.layersRef.current;
+    const hierarchy = new LayerHierarchy(layers);
+    return layers
+      .filter((l) => l.id !== layerId && hierarchy.visible(l))
+      .flatMap((l) => engine.getStrokes(l.id));
+  };
+
   const eraseAt = (layer: LayerModel, local: Point, size = brushProps.size) => {
     const engine = vectorEngineRef.current!;
     const args = [engine.targetForLayer(layerManagerRef.current!, layer.id), layer.id, local.x, local.y, size] as const;
     let res: VectorEditResult;
     switch (vectorEraserMode) {
-      case 'intersect': res = engine.eraseToIntersections(...args); break;
+      case 'intersect':
+        res = engine.eraseToIntersections(...args, vectorIntersectOtherLayers ? otherLayerCutters(layer.id) : []);
+        break;
       case 'partial': res = engine.erasePartialStrokes(...args); break;
       default: res = engine.eraseEntireStrokes(...args); break;
     }
@@ -603,6 +619,7 @@ export function useVectorTools(ctx: ToolContext) {
 
   return {
     vectorEraserMode, setVectorEraserMode,
+    vectorIntersectOtherLayers, setVectorIntersectOtherLayers,
     vectorWidthMode, setVectorWidthMode,
     vectorStrokesList, setVectorStrokesList,
     bezierMode, setBezierMode,

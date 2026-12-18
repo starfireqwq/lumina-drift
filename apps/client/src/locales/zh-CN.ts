@@ -550,6 +550,8 @@ export const zhCN: Translations = {
     shapeCornerRadius: '圆角',
     vectorEraserMode: '矢量擦除方式',
     vectorIntersect: '擦至交点',
+    vectorIntersectOtherLayers: '参照其他图层',
+    vectorIntersectOtherLayersHint: '其他可见矢量图层的线也算交点（只擦当前图层）',
     vectorPartial: '局部擦除',
     vectorEntire: '整条删除',
     vectorWidthMode: '线宽方向',

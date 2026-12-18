@@ -268,6 +268,7 @@ export interface SubToolParams {
   shapeCornerRadius?: number;
   shapePolygonSides?: number;
   vectorEraserMode?: VectorEraserMode;
+  vectorIntersectOtherLayers?: boolean;
   vectorWidthMode?: VectorWidthMode;
   bezierMode?: 'pen' | 'curve';
   selectionMode?: 'replace' | 'add' | 'subtract';
@@ -541,7 +542,7 @@ export const TOOL_CATEGORIES: ToolCategoryDef[] = [
       defineSubTool('vector', 'vector_edit'),
       defineSubTool('vector', 'vector_reshape', { defaultParams: { brushSize: 36 } }),
       defineSubTool('vector', 'vector_width', { defaultParams: { brushSize: 32, vectorWidthMode: 'thicken' } }),
-      defineSubTool('vector', 'vector_eraser', { defaultParams: { brushSize: 28, vectorEraserMode: 'intersect' } }),
+      defineSubTool('vector', 'vector_eraser', { defaultParams: { brushSize: 28, vectorEraserMode: 'intersect', vectorIntersectOtherLayers: false } }),
     ],
   },
   {

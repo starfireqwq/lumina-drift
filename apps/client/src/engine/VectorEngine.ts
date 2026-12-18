@@ -15,6 +15,7 @@ import {
   VectorStroke,
 } from '@atelier/shared';
 import { TileEngine } from './TileEngine';
+import { overlappingStrokes } from './vectorEditing';
 import type { LayerManager } from './LayerManager';
 
 type VectorTarget = RenderTexture | { manager: LayerManager; layerId: string };
@@ -262,13 +263,18 @@ export class VectorEngine {
     return this.applyEdit(targetRT, layerId, next, removed, added);
   }
 
-  /** Vector Eraser 'intersect' (交點消除): erases the touched segment up to its intersections. */
+  /**
+   * Vector Eraser 'intersect' (交點消除): erases the touched segment up to its intersections.
+   * extraCutters are lines of other layers that also count as intersections; they are never
+   * changed themselves.
+   */
   public eraseToIntersections(
     targetRT: VectorTarget,
     layerId: string,
     eraserX: number,
     eraserY: number,
-    eraserRadius: number
+    eraserRadius: number,
+    extraCutters: readonly VectorStroke[] = []
   ): VectorEditResult {
     const list = this.getStrokes(layerId);
     const removed: VectorStroke[] = [];
@@ -277,7 +283,8 @@ export class VectorEngine {
     for (const stroke of list) {
       if (hitTestVectorStroke(stroke, eraserX, eraserY, eraserRadius)) {
         removed.push(stroke);
-        const pieces = eraseStrokeToIntersection(stroke, list, eraserX, eraserY, eraserRadius);
+        const cutters = extraCutters.length > 0 ? [...list, ...overlappingStrokes(stroke, extraCutters)] : list;
+        const pieces = eraseStrokeToIntersection(stroke, cutters, eraserX, eraserY, eraserRadius);
         added.push(...pieces);
         next.push(...pieces);
       } else {

@@ -268,3 +268,13 @@ export function subscribeVectorCleanup(cb: () => void): () => void {
 
 /** A new line id in the app's own format (a joined or simplified line is a new line) */
 export const newVectorStrokeId = () => `vec_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+
+/** Strokes whose control-point boxes overlap the target's: only those can cross it. */
+export function overlappingStrokes(target: VectorStroke, candidates: readonly VectorStroke[]): VectorStroke[] {
+  const a = computeStrokeBounds(target.anchors, target.baseWidth);
+  return candidates.filter((other) => {
+    if (other.id === target.id) return false;
+    const b = computeStrokeBounds(other.anchors, other.baseWidth);
+    return b.minX <= a.maxX && b.maxX >= a.minX && b.minY <= a.maxY && b.maxY >= a.minY;
+  });
+}

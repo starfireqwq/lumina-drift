@@ -550,6 +550,8 @@ export const zhTW: Translations = {
     shapeCornerRadius: '圓角',
     vectorEraserMode: '向量擦除方式',
     vectorIntersect: '擦到交點',
+    vectorIntersectOtherLayers: '參照其他圖層',
+    vectorIntersectOtherLayersHint: '其他可見向量圖層的線也算交點（只擦目前圖層）',
     vectorPartial: '局部擦除',
     vectorEntire: '整條刪除',
     vectorWidthMode: '線寬方向',

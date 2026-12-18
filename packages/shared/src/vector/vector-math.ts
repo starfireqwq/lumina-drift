@@ -485,9 +485,78 @@ export function eraseStrokePartial(
   }));
 }
 
+/** Steps per Bézier segment when looking for crossings; lines are cut at the exact crossing on that polyline. */
+const INTERSECT_STEPS = 24;
+
+/** A stroke as a polyline whose points carry their curve parameter u = segment index + t. */
+function sampleStrokeParams(stroke: VectorStroke, steps: number): Array<Point2D & { u: number }> {
+  const { anchors } = stroke;
+  const out: Array<Point2D & { u: number }> = [];
+  for (let i = 0; i < anchors.length - 1; i++) {
+    const a = anchors[i];
+    const b = anchors[i + 1];
+    const pts = sampleBezierSegment(a, { x: a.cp2x ?? a.x, y: a.cp2y ?? a.y }, { x: b.cp1x ?? b.x, y: b.cp1y ?? b.y }, b, steps);
+    for (let k = i > 0 ? 1 : 0; k <= steps; k++) out.push({ ...pts[k], u: i + k / steps });
+  }
+  return out;
+}
+
+/** The anchors of a stroke between curve parameters u0 < u1, split exactly, widths and pressure interpolated. */
+function sliceStrokeAnchors(anchors: VectorAnchor[], u0: number, u1: number): VectorAnchor[] {
+  const out: VectorAnchor[] = [];
+  const last = anchors.length - 1;
+  for (let i = Math.max(0, Math.floor(u0)); i < Math.min(last, Math.ceil(u1)); i++) {
+    const start = Math.max(0, u0 - i);
+    const end = Math.min(1, u1 - i);
+    if (end - start <= 1e-9) continue;
+    const a = anchors[i];
+    const b = anchors[i + 1];
+    const curve: CubicBezier = [a, { x: a.cp2x ?? a.x, y: a.cp2y ?? a.y }, { x: b.cp1x ?? b.x, y: b.cp1y ?? b.y }, b];
+    const head = end === 1 ? curve : splitBezierCurve(curve, end)[0];
+    const [p0, p1, p2, p3] = start === 0 ? head : splitBezierCurve(head, start / end)[1];
+    const styleAt = (t: number) => ({ pressure: a.pressure + (b.pressure - a.pressure) * t, width: a.width + (b.width - a.width) * t });
+    const outgoing = { cp2x: p1.x, cp2y: p1.y };
+    if (out.length) Object.assign(out[out.length - 1], outgoing);
+    else out.push({ x: p0.x, y: p0.y, ...(start === 0 ? { cp1x: a.cp1x, cp1y: a.cp1y } : {}), ...styleAt(start), ...outgoing });
+    out.push({ x: p3.x, y: p3.y, ...styleAt(end), cp1x: p2.x, cp1y: p2.y });
+  }
+  if (out.length && Math.abs(u1 - last) < 1e-9) {
+    out[out.length - 1].cp2x = anchors[last].cp2x;
+    out[out.length - 1].cp2y = anchors[last].cp2y;
+  }
+  return out;
+}
+
+/** Where other strokes cross the target, as curve parameters of the target, sorted. */
+export function strokeCrossingParams(target: VectorStroke, others: readonly VectorStroke[]): number[] {
+  const a = sampleStrokeParams(target, INTERSECT_STEPS);
+  const params: number[] = [];
+  for (const other of others) {
+    if (other.id === target.id || other.anchors.length < 2) continue;
+    const b = sampleStrokeParams(other, INTERSECT_STEPS);
+    for (let i = 0; i < a.length - 1; i++) {
+      const minX = Math.min(a[i].x, a[i + 1].x);
+      const maxX = Math.max(a[i].x, a[i + 1].x);
+      const minY = Math.min(a[i].y, a[i + 1].y);
+      const maxY = Math.max(a[i].y, a[i + 1].y);
+      for (let j = 0; j < b.length - 1; j++) {
+        if (Math.max(b[j].x, b[j + 1].x) < minX || Math.min(b[j].x, b[j + 1].x) > maxX
+          || Math.max(b[j].y, b[j + 1].y) < minY || Math.min(b[j].y, b[j + 1].y) > maxY) continue;
+        const hit = lineSegmentsIntersect(a[i], a[i + 1], b[j], b[j + 1]);
+        if (hit.intersects && hit.t1 !== undefined) params.push(a[i].u + (a[i + 1].u - a[i].u) * hit.t1);
+      }
+    }
+  }
+  params.sort((x, y) => x - y);
+  // One crossing can be found twice where it falls on a shared sample point.
+  return params.filter((u, i) => i === 0 || u - params[i - 1] > 1e-6);
+}
+
 /**
  * Vector Eraser: Mode 2 - Erase Up To Intersection (交點消除)
- * Splits stroke at intersections with other strokes, and deletes the segment touched by the eraser
+ * Deletes the part of the stroke the eraser touched, between the nearest crossings with other
+ * strokes on either side. The rest stays one piece on each side, cut exactly at the crossing,
+ * with its curve, taper and pressure kept. A stroke that crosses nothing is deleted whole.
  */
 export function eraseStrokeToIntersection(
   targetStroke: VectorStroke,
@@ -496,85 +565,61 @@ export function eraseStrokeToIntersection(
   eraserY: number,
   eraserRadius: number
 ): VectorStroke[] {
-  // 1. Check if target stroke is even touched by eraser
-  const hit = hitTestVectorStroke(targetStroke, eraserX, eraserY, eraserRadius);
-  if (!hit) {
-    return [targetStroke];
-  }
+  if (!hitTestVectorStroke(targetStroke, eraserX, eraserY, eraserRadius)) return [targetStroke];
+  const { anchors } = targetStroke;
+  const last = anchors.length - 1;
+  if (last < 1) return [];
 
-  // 2. Find all intersections of targetStroke with other strokes
-  const intersections: Array<{ x: number; y: number; sampleIdxA: number }> = [];
-  for (const other of otherStrokes) {
-    if (other.id === targetStroke.id) continue;
-    const inters = findIntersectionsBetweenStrokes(targetStroke, other);
-    intersections.push(...inters);
-  }
+  const crossings = strokeCrossingParams(targetStroke, otherStrokes).filter((u) => u > 1e-6 && u < last - 1e-6);
+  // No crossings: the whole stroke goes (CSP behaviour).
+  if (crossings.length === 0) return [];
 
-  // If no intersections found, whole stroke is erased (CSP behavior)
-  if (intersections.length === 0) {
-    return [];
-  }
-
-  // Sort intersections along stroke sample index
-  intersections.sort((a, b) => a.sampleIdxA - b.sampleIdxA);
-
-  // Cluster close duplicate intersection indices (within 2 samples of each other)
-  const mergedIntersections: number[] = [];
-  for (const it of intersections) {
-    if (mergedIntersections.length === 0 || it.sampleIdxA - mergedIntersections[mergedIntersections.length - 1] > 2) {
-      mergedIntersections.push(it.sampleIdxA);
+  // Curve parameter of the point the eraser touched
+  const samples = sampleStrokeParams(targetStroke, INTERSECT_STEPS);
+  let touch = 0;
+  let best = Infinity;
+  for (let i = 0; i < samples.length - 1; i++) {
+    const p = samples[i];
+    const q = samples[i + 1];
+    const { distanceSq, t } = distancePointToLineSegment(eraserX, eraserY, p.x, p.y, q.x, q.y);
+    if (distanceSq < best) {
+      best = distanceSq;
+      touch = p.u + (q.u - p.u) * t;
     }
   }
 
-  const samples = sampleVectorStroke(targetStroke, 10);
-  const totalSamples = samples.length;
-
-  // Find sample index closest to eraser touch point
-  const { closestIndex } = distancePointToStroke(eraserX, eraserY, targetStroke, 10);
-
-  // Divide sample intervals into chunks by intersections
-  const cutIndices = [0, ...mergedIntersections, totalSamples - 1];
-  // Deduplicate and sort cutIndices
-  const uniqueCuts = Array.from(new Set(cutIndices)).sort((a, b) => a - b);
-
-  // Identify which sub-segment the eraser touched
-  let touchedSegmentIndex = -1;
-  for (let s = 0; s < uniqueCuts.length - 1; s++) {
-    const startIdx = uniqueCuts[s];
-    const endIdx = uniqueCuts[s + 1];
-    if (closestIndex >= startIdx && closestIndex <= endIdx) {
-      touchedSegmentIndex = s;
-      break;
-    }
-  }
-
-  // Build resulting sub-strokes, discarding the touched one
-  const resultingStrokes: VectorStroke[] = [];
-
-  for (let s = 0; s < uniqueCuts.length - 1; s++) {
-    if (s === touchedSegmentIndex) {
-      // Discard this segment! (Erase to intersection)
-      continue;
-    }
-
-    const startIdx = uniqueCuts[s];
-    const endIdx = uniqueCuts[s + 1];
-    const segPoints = samples.slice(startIdx, endIdx + 1);
-
-    if (segPoints.length >= 2) {
-      const newAnchors = fitPointsToBezier(segPoints, targetStroke.baseWidth);
-      if (newAnchors.length >= 2) {
-        resultingStrokes.push({
-          ...targetStroke,
-          id: `${targetStroke.id}_part_${s}_${Date.now()}`,
-          anchors: newAnchors,
-          bounds: computeStrokeBounds(newAnchors, targetStroke.baseWidth),
-        });
+  const before = crossings.filter((u) => u <= touch);
+  const after = crossings.filter((u) => u > touch);
+  const pieces: VectorAnchor[][] = [];
+  if (targetStroke.closed) {
+    // A loop: the touched run may wrap through the start, and what's left is one piece.
+    const from = after.length ? after[0] : crossings[0];
+    const to = before.length ? before[before.length - 1] : crossings[crossings.length - 1];
+    if (from < to) pieces.push(sliceStrokeAnchors(anchors, from, to));
+    else if (from > to) {
+      const tail = sliceStrokeAnchors(anchors, from, last);
+      const head = sliceStrokeAnchors(anchors, 0, to);
+      if (tail.length && head.length) {
+        tail[tail.length - 1].cp2x = head[0].cp2x;
+        tail[tail.length - 1].cp2y = head[0].cp2y;
+        pieces.push(tail.concat(head.slice(1)));
       }
     }
+  } else {
+    if (before.length) pieces.push(sliceStrokeAnchors(anchors, 0, before[before.length - 1]));
+    if (after.length) pieces.push(sliceStrokeAnchors(anchors, after[0], last));
   }
 
-  return resultingStrokes;
+  const editId = globalThis.crypto?.randomUUID?.() ?? `${Date.now()}_${Math.random().toString(36).slice(2)}`;
+  return pieces
+    .filter((piece) => piece.length >= 2)
+    .map((piece, index) => ({
+      ...targetStroke,
+      id: `vec_part_${editId}_${index}`,
+      anchors: piece,
+      closed: false,
+      bounds: computeStrokeBounds(piece, targetStroke.baseWidth),
+    }));
 }
 
 /**

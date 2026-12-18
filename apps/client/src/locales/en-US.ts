@@ -550,6 +550,8 @@ export const enUS: Translations = {
     shapeCornerRadius: 'Corner Radius',
     vectorEraserMode: 'Vector Eraser Mode',
     vectorIntersect: 'Erase up to Intersection',
+    vectorIntersectOtherLayers: 'Use other layers',
+    vectorIntersectOtherLayersHint: 'Lines on other visible vector layers also count as intersections (only the current layer is erased)',
     vectorPartial: 'Touched area',
     vectorEntire: 'Erase Entire Line',
     vectorWidthMode: 'Line Width Adjustment',

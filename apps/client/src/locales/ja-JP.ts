@@ -550,6 +550,8 @@ export const jaJP: Translations = {
     shapeCornerRadius: '角の丸さ',
     vectorEraserMode: '消去方法',
     vectorIntersect: '交点まで消去',
+    vectorIntersectOtherLayers: '他のレイヤーを参照',
+    vectorIntersectOtherLayersHint: '表示中の他のベクターレイヤーの線も交点として扱います（消去するのは現在のレイヤーだけ）',
     vectorPartial: '触れた部分',
     vectorEntire: '線全体を消去',
     vectorWidthMode: '線幅修正方向',
