@@ -21,6 +21,7 @@ import type {
   BrushTipPlayMode,
   DualBrushBlendMode,
   DualTipShape,
+  StrokeTaperConfig,
 } from './brush-dynamics';
 
 export interface AtelierBrushPreset {
@@ -79,6 +80,8 @@ export interface AtelierBrushPreset {
     pigmentStrength?: number;
     chargeDepletion?: number;
     dynamics?: BrushDynamicsConfig;
+    strokeTaper?: StrokeTaperConfig;
+    postCorrection?: number;
   };
   tipDataUrl?: string | null;
   tipUrls?: string[];
@@ -470,6 +473,7 @@ export class BrushPackageManager {
         pigmentStrength: tip.pigmentStrength,
         chargeDepletion: tip.chargeDepletion,
         dynamics: tip.dynamics,
+        strokeTaper: tip.strokeTaper,
       };
     };
 

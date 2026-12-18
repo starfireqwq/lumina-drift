@@ -370,3 +370,49 @@ test('parses Procreate .brushset preserving brushset.plist order and set name', 
   assert.ok(presets[0].textureDataUrl?.startsWith('data:image/png;base64,'));
   assert.equal(presets[1].textureDataUrl, null);
 });
+
+test('Procreate 5 settings: StreamLine, taper, wet edges and pressure amounts line up', async () => {
+  const archiveBytes = makeKeyedBrushArchive({
+    name: '海報馬克筆',
+    paintSize: { real: 0.4 },
+    minSize: { real: 0 },
+    minOpacity: { real: 0 },
+    // Pressure only moves opacity by 16 % and size by 9 %: a light touch is still almost full strength
+    dynamicsPressureOpacity: { real: 0.163 },
+    dynamicsPressureSize: { real: 0.0917 },
+    plotSmoothing: { real: 0.46 },
+    pencilTaperStartLength: { real: 0.1 },
+    pencilTaperEndLength: { real: 0.25 },
+    pencilTaperSize: { real: 0.8 },
+    pencilTaperOpacity: { real: 0.6 },
+    taperStartLength: { real: 0.5 },
+    taperSize: { real: 1 },
+    wetEdgesAmount: { real: 0.19 },
+  });
+  const zipBytes = buildZip([{ name: 'Brush.archive', data: archiveBytes, deflate: true }]);
+  const [b] = (await parseProcreateArchive(zipBytes, 'Marker.brush')).brushes;
+  assert.equal(b.stabilizerLevel, 5);
+  assert.ok(Math.abs((b.dynamics?.opacity?.min ?? 0) - 0.837) < 0.001);
+  assert.ok(Math.abs((b.dynamics?.size?.min ?? 0) - 0.9083) < 0.001);
+  assert.ok(Math.abs((b.minSize ?? 0) / (b.size ?? 1) - 0.9083) < 0.01);
+  // The Apple Pencil taper wins over the touch taper
+  assert.deepEqual(b.strokeTaper, { enabled: true, taperStartPx: 30, taperEndPx: 75, taperMinSizeRatio: 0.2, taperOpacity: true });
+  assert.equal(b.wetEdges, true);
+  assert.ok(Math.abs((b.wetEdgeStrength ?? 0) - 0.19) < 0.001);
+
+  const [preset] = await BrushPackageManager.parseBrushFile(zipBytes, 'Marker.brush');
+  assert.equal(preset.properties.stabilizerLevel, 5);
+  assert.deepEqual(preset.properties.strokeTaper, b.strokeTaper);
+});
+
+test('a Procreate brush with no taper and full pressure keeps the old mapping', async () => {
+  const archiveBytes = makeKeyedBrushArchive({
+    name: 'plain', paintSize: { real: 0.4 }, minSize: { real: 0.1 }, dynamicsPressureSize: { real: 1 }, dynamicsPressureOpacity: { real: 0 },
+  });
+  const [b] = (await parseProcreateArchive(buildZip([{ name: 'Brush.archive', data: archiveBytes, deflate: true }]), 'p.brush')).brushes;
+  assert.equal(b.strokeTaper, undefined);
+  assert.equal(b.stabilizerLevel, 3);
+  assert.ok(Math.abs((b.dynamics?.size?.min ?? 0) - 0.1) < 0.001);
+  assert.equal(b.dynamics?.opacity?.pressure, false);
+  assert.equal(b.wetEdges, false);
+});
