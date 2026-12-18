@@ -1243,6 +1243,17 @@ export interface Translations {
     popupQuickBrushes: string;
     popupQuickTools: string;
     popupSwapColors: string;
+    popupPageColor: string;
+    popupPageBrush: string;
+    popupPageLayers: string;
+    popupBrushSize: string;
+    popupBrushOpacity: string;
+    popupBrushFlow: string;
+    popupBrushAngle: string;
+    popupBrushAngleHint: string;
+    popupLayersEmpty: string;
+    popupLayerShow: string;
+    popupLayerOpacity: string;
     popupCloseHint: string;
     // Existing keys
     title: string;
@@ -2931,6 +2942,21 @@ export interface Translations {
     customizeBarHint: string;
     chooseButtons: string;
     customizeButtons: string;
+    workflowTitle: string;
+    workflowHint: string;
+    workflowSave: string;
+    workflowSaveHint: string;
+    workflowEmpty: string;
+    workflowEdit: string;
+    workflowAddGroup: string;
+    workflowRemoveGroup: string;
+    workflowGroupName: string;
+    workflowButtonName: string;
+    workflowRemove: string;
+    workflowMoveLeft: string;
+    workflowMoveRight: string;
+    workflowUpdate: string;
+    workflowMissingBrush: string;
     restoreDefaults: string;
     categories: {
       toolbox: string;

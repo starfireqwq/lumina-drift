@@ -208,7 +208,7 @@ import {
   subscribeSimpleMode,
   subscribeSliderSideFlip,
 } from './workspace/touchCanvasPrefs';
-import { ALL_SUB_TOOLS, ALL_TOOLS, TOOL_CATEGORIES, findSubTool, getLocalizedCategoryLabel, MAX_BRUSH_SIZE, nextSizeStep } from './workspace/toolCatalog';
+import { ALL_SUB_TOOLS, ALL_TOOLS, TOOL_CATEGORIES, findSubTool, getLocalizedCategoryLabel, getLocalizedSubTool, MAX_BRUSH_SIZE, nextSizeStep } from './workspace/toolCatalog';
 import { cloneGradientConfig, defaultGradientConfig, normalizeGradientConfig } from '../engine/gradientTool';
 import type { SubToolDef, SubToolId, SubToolParams, ToolCategoryId } from './workspace/toolCatalog';
 import { subToolStore, useSubToolStore } from './workspace/subToolStore';
@@ -254,6 +254,9 @@ import { RulerOverlay } from './RulerOverlay';
 import { FilterPointOverlay } from './FilterPointOverlay';
 import { TouchRadialMenu } from './TouchRadialMenu';
 import { DesktopPopupPalette } from './DesktopPopupPalette';
+import { registerWorkflowHost, type WorkflowHost } from '../engine/workflowPresets';
+import { getBrushLibrary } from '../services/brushLibrary';
+import { brushDisplayName } from '../services/brushDisplayNames';
 import { TouchClipboardMenu } from './TouchClipboardMenu';
 import { TouchEyedropperLoupe, type TouchEyedropperState } from './TouchEyedropperLoupe';
 import {
@@ -4029,6 +4032,39 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     });
     setSelectedBrushId(preset.id);
   };
+
+  // 工作流按鈕: the buttons read and put back tool + brush + colour through this host
+  const workflowHostRef = useRef<WorkflowHost | null>(null);
+  workflowHostRef.current = {
+    capture: () => {
+      const props = brushPropsRef.current ?? brushProps;
+      const subToolId = subToolState.activeSubToolId;
+      const brush = selectedBrushId && isBrushTool(currentToolRef.current)
+        ? getBrushLibrary().brushes.find((item) => item.id === selectedBrushId) ?? null
+        : null;
+      const sub = findSubTool(subToolId);
+      const name = brush ? brushDisplayName(brush, t) : sub ? getLocalizedSubTool(sub.id, t).label : subToolId;
+      return { name, subToolId, brushId: brush?.id ?? null, color: props.color, size: props.size, opacity: props.opacity };
+    },
+    apply: (preset) => {
+      const brush = preset.brushId ? getBrushLibrary().brushes.find((item) => item.id === preset.brushId) : undefined;
+      if (brush) handleApplyPreset(brush);
+      else {
+        if (findSubTool(preset.subToolId as SubToolId)) handleSelectSubTool(preset.subToolId as SubToolId);
+        if (preset.brushId) warn(t.quickActions.workflowMissingBrush, 2000);
+      }
+      const patch: Partial<BrushProperties> = {};
+      if (preset.color) patch.color = preset.color;
+      if (preset.opacity !== null) patch.opacity = preset.opacity;
+      if (Object.keys(patch).length) handleBrushPropsChange(patch);
+      if (preset.size !== null && isBrushTool(currentToolRef.current)) setSizeValue(preset.size);
+      if (preset.color) recordUsedColor(preset.color);
+    },
+  };
+  useEffect(() => registerWorkflowHost({
+    capture: () => workflowHostRef.current!.capture(),
+    apply: (preset) => workflowHostRef.current?.apply(preset),
+  }), []);
 
   const [savePreset, setSavePreset] = useState<{ id: string; name: string } | null>(null);
   useEffect(() => {
@@ -10631,6 +10667,20 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
           secondaryColor: brushProps.color,
           isEraser: false,
         })}
+        brush={{ size: sizeValue, opacity: brushProps.opacity, flow: brushProps.flow, tipAngle: brushProps.tipAngle ?? 0 }}
+        onBrushChange={({ size, ...rest }) => {
+          if (size !== undefined) setSizeValue(size);
+          if (Object.keys(rest).length) handleBrushPropsChange(rest);
+        }}
+        layers={isDesktopPopupOpen ? layers : undefined}
+        activeLayerId={activeLayer?.id ?? null}
+        onSelectLayer={(id) => { if (!autoActionBusyRef.current && !canvasBusyLock.isLocked()) onSelectLayer?.(id); }}
+        onToggleLayerVisible={(layer) => {
+          if (canvasBusyLock.isLocked()) return;
+          if (isOffline) updateLayerPropsFromPanel(layer.id, { isVisible: !layer.isVisible });
+          else onToggleVisibility?.(layer);
+        }}
+        onLayerOpacity={(id, opacity) => { if (!canvasBusyLock.isLocked()) updateLayerPropsFromPanel(id, { opacity }); }}
       />
 
       {!alignDocked && <ToolDockSlot host={toolDockHosts.align} />}

@@ -5,6 +5,7 @@ import { useI18n } from '../../context/I18nContext';
 import { ShortcutItem, ShortcutManager } from '../../engine/ShortcutManager';
 import { useAnchoredPopover } from '../../utils/popoverPosition';
 import { localizeShortcut } from '../../utils/shortcutLabels';
+import { WorkflowButtons } from './WorkflowButtons';
 
 /**
  * CSP-style customisable command bar (指令列) and shortcut panel (快捷鍵面板, like CSP's edge
@@ -153,7 +154,7 @@ export const QuickKeysPanel: React.FC = () => {
   const items = byId();
   const mgr = ShortcutManager.getInstance();
   return (
-    <div className="flex h-full flex-col gap-2 p-2 text-xs">
+    <div className="flex h-full flex-col gap-2 overflow-y-auto p-2 text-xs">
       {editing ? (
         <>
           <ActionPicker ids={ids} onChange={setIds} />
@@ -164,6 +165,7 @@ export const QuickKeysPanel: React.FC = () => {
         </>
       ) : (
         <>
+          <WorkflowButtons />
           <div className="grid grid-cols-3 gap-1.5">
             {ids.map((id) => items.get(id)).filter((s): s is ShortcutItem => Boolean(s)).map((s) => {
               const { label, hint } = localizeShortcut(s, t);
