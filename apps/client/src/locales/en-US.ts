@@ -921,6 +921,8 @@ export const enUS: Translations = {
   },
 
   layers: {
+    layerPicked: "Switched to layer \"{name}\"",
+    layerPickNone: "No layer has ink here",
     defaultRasterName: 'Layer {n}',
     defaultVectorName: 'Vector Line Art {n}',
     defaultGroupName: 'Layer Group {n}',
@@ -3339,6 +3341,7 @@ export const enUS: Translations = {
     longPressAction: 'Single-Finger Canvas Long Press',
     longPressRadial: 'Radial Quick Menu (Default)',
     longPressEyedropper: 'Live Eyedropper Loupe',
+    longPressLayerPick: "Pick the Layer Under the Finger",
     longPressDelay: 'Long-Press Delay',
     singleFingerMode: 'Single-Finger Touch Mode',
     singleFingerDraw: 'Draw Normally (Default)',

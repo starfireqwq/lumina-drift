@@ -921,6 +921,8 @@ export const zhCN: Translations = {
   },
 
   layers: {
+    layerPicked: "已切换到图层“{name}”",
+    layerPickNone: "这里没有可选的图层",
     defaultRasterName: '图层 {n}',
     defaultVectorName: '矢量线稿 {n}',
     defaultGroupName: '图层组 {n}',
@@ -3339,6 +3341,7 @@ export const zhCN: Translations = {
     longPressAction: '单指长按画布行为',
     longPressRadial: '快捷轮盘（默认）',
     longPressEyedropper: '长按吸色（含对比色环）',
+    longPressLayerPick: "长按切到该处的图层",
     longPressDelay: '长按触发延迟',
     singleFingerMode: '单指触控模式',
     singleFingerDraw: '正常绘画（默认）',

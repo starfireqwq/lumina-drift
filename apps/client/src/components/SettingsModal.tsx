@@ -1974,6 +1974,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     >
                       <option value="radial">{t.touchGestures.longPressRadial}</option>
                       <option value="eyedropper">{t.touchGestures.longPressEyedropper}</option>
+                      <option value="layerPick">{t.touchGestures.longPressLayerPick}</option>
                     </select>
                   </label>
 

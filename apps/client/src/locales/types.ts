@@ -896,6 +896,10 @@ export interface Translations {
 
   layers: {
     defaultRasterName: string;
+    /** Ctrl+Shift+click picked a layer on the canvas ({name}) */
+    layerPicked: string;
+    /** Ctrl+Shift+click found no layer with ink under the pointer */
+    layerPickNone: string;
     defaultVectorName: string;
     defaultGroupName: string;
     // Existing keys
@@ -3209,6 +3213,7 @@ export interface Translations {
     longPressAction: string;
     longPressRadial: string;
     longPressEyedropper: string;
+    longPressLayerPick: string;
     longPressDelay: string;
     singleFingerMode: string;
     singleFingerDraw: string;

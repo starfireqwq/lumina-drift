@@ -8513,6 +8513,21 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   });
 
   // Pointer & touch input: layer checks, tool routing and navigation gestures (workspace/tools/useCanvasPointer)
+  // Ctrl+Shift+click (or a long press set to it): switch to the topmost layer with ink under the pointer
+  const pickLayerUnder = async (clientX: number, clientY: number) => {
+    const lm = layerManagerRef.current;
+    const at = viewportRef.current?.screenToCanvas(clientX, clientY);
+    if (!lm || !at) return;
+    const id = await lm.pickLayerAt(at.x, at.y);
+    const layer = id ? layersRef.current.find((l) => l.id === id) : undefined;
+    if (!layer) {
+      warn(t.layers.layerPickNone, 1400);
+      return;
+    }
+    if (layer.id !== activeLayerRef.current?.id) onSelectLayer?.(layer.id);
+    warn(t.layers.layerPicked.replace('{name}', layer.name), 1400);
+  };
+
   const pointer = useCanvasPointer(toolCtx, { brush, liquify, shapes, selection, fill, vector, transform }, {
     lassoOutline: outlineBrush,
     setEraserHover,
@@ -8555,6 +8570,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     // Holding Alt keeps the eyedropper until Alt is released; otherwise go back to the tool it came from
     eyedropperReturnTool: () => (altEyedropperBackRef.current ? null : toolBeforeEyedropperRef.current),
     onSelectLayer,
+    onPickLayer: (clientX, clientY) => { void pickLayerUnder(clientX, clientY); },
     onRequestCreateMyLayer: isOffline ? undefined : onRequestCreateMyLayer,
     onTextTool: (local) => handleTextTool(local),
     pluginTool: {

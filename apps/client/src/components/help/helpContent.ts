@@ -516,7 +516,7 @@ export const HELP_TOPICS: HelpTopic[] = [
   // ---- 圖層
   {
     id: 'layer-basics', category: 'layers', title: '新增與管理圖層',
-    summary: '新圖層建立在目前圖層上方並自動選取。雙擊名稱或按 F2 重新命名，拖曳排序。',
+    summary: '新圖層建立在目前圖層上方並自動選取。雙擊名稱或按 F2 重新命名，拖曳排序。畫圖時按住 Ctrl+Shift 點畫面，會切到那裡最上層有筆跡的圖層（觸控可在設定把長按改成這個動作）。',
     keys: [
       { action: 'action_layer_new_raster', label: '新點陣圖層' },
       { action: 'action_layer_new_vector', label: '新向量圖層' },
@@ -524,7 +524,7 @@ export const HELP_TOPICS: HelpTopic[] = [
       { action: 'action_layer_duplicate', label: '製作副本' },
       { action: 'action_layer_delete', label: '刪除圖層' },
     ],
-    keywords: ['圖層', '新增圖層', '新圖層', '刪除圖層', '重新命名', '改名', '副本', 'layer', 'rename', 'duplicate'],
+    keywords: ['圖層', '新增圖層', '新圖層', '刪除圖層', '重新命名', '改名', '副本', '點選圖層', '選取圖層', 'layer', 'rename', 'duplicate', 'pick layer'],
   },
   {
     id: 'layer-menu', category: 'layers', title: '圖層右鍵選單',

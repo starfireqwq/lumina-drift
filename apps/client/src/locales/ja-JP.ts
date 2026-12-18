@@ -921,6 +921,8 @@ export const jaJP: Translations = {
   },
 
   layers: {
+    layerPicked: "レイヤー「{name}」に切り替えました",
+    layerPickNone: "ここに選べるレイヤーはありません",
     defaultRasterName: 'レイヤー {n}',
     defaultVectorName: 'ベクター線画 {n}',
     defaultGroupName: 'レイヤーグループ {n}',
@@ -3340,6 +3342,7 @@ export const jaJP: Translations = {
     longPressAction: 'キャンバス長押し動作',
     longPressRadial: 'クイック輪盤（デフォルト）',
     longPressEyedropper: '長押しスポイト（拡大リング付き）',
+    longPressLayerPick: "長押しでその場所のレイヤーを選択",
     longPressDelay: '長押し反応時間',
     singleFingerMode: '1本指タッチ動作',
     singleFingerDraw: '通常描画（デフォルト）',

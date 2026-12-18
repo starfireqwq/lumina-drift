@@ -90,6 +90,8 @@ interface PointerDeps {
   /** Tool to return to after an eyedropper pick; null stays on the eyedropper (Alt is still held) */
   eyedropperReturnTool?: () => ToolType | null;
   onSelectLayer?: (layerId: string) => void;
+  /** Ctrl+Shift+click on the canvas: switch to the layer whose ink is under the pointer */
+  onPickLayer?: (clientX: number, clientY: number) => void;
   onRequestCreateMyLayer?: () => void;
   /** Text tool click: edit the text layer under the point, or start a new one there */
   onTextTool?: (local: Point) => void;
@@ -102,6 +104,12 @@ interface PointerDeps {
     onCancel: () => void;
   };
 }
+
+/** Tools where Ctrl+Shift+click picks the layer under the pointer */
+const LAYER_PICK_TOOLS: ReadonlySet<string> = new Set([
+  'brush', 'pencil', 'eraser', 'bucket', 'smart_fill', 'paint_unfilled', 'eyedropper', 'gradient',
+  'transform', 'mesh_warp', 'liquify', 'blur', 'smudge',
+]);
 
 /**
  * Pointer input on the canvas: picks the layer to work on (and checks it may be edited), routes
@@ -117,7 +125,7 @@ export function useCanvasPointer(ctx: ToolContext, tools: CanvasTools, deps: Poi
   const {
     containerRef, filterModalOpenRef, radialMenuOpenRef, desktopPopupOpenRef, clipboardMenuOpenRef, resizeModalOpenRef, updateBrushCursor, hideBrushCursor,
     openRadialMenu, onOpenClipboardMenu, onQuickFitCanvas, onToggleFullscreen, onTouchEyedropperChange, onTouchEyedropperCommit,
-    emitCursor, setEraserHover, undo, redo, setCurrentTool, eyedropperReturnTool, onSelectLayer, onRequestCreateMyLayer, onTextTool, pluginTool, lassoOutline,
+    emitCursor, setEraserHover, undo, redo, setCurrentTool, eyedropperReturnTool, onSelectLayer, onPickLayer, onRequestCreateMyLayer, onTextTool, pluginTool, lassoOutline,
   } = deps;
   const isLassoErase = () => currentTool === 'eraser' && selection.lassoErase;
   const isTransformActive = transform.isTransformActive;
@@ -437,6 +445,14 @@ export function useCanvasPointer(ctx: ToolContext, tools: CanvasTools, deps: Poi
     if (e.button !== 0 && (e.buttons & 1) === 0 && e.pointerType !== 'touch' && e.pointerType !== 'pen') return;
     if (isTransformActive) return;
 
+    // Ctrl+Shift+click: pick the layer under the pointer instead of using the tool (selection and vector
+    // tools keep their own Ctrl / Shift meanings).
+    if (onPickLayer && e.pointerType !== 'touch' && (e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey
+      && LAYER_PICK_TOOLS.has(currentTool)) {
+      onPickLayer(e.clientX, e.clientY);
+      return;
+    }
+
     if (e.pointerType === 'touch' && !isPressureTouchAsStylus(e.nativeEvent)) {
       const gestures = getTouchGestureSettings();
       // Stylus-only mode: ignore single-finger touch completely (multi-finger gestures still work above)
@@ -465,7 +481,10 @@ export function useCanvasPointer(ctx: ToolContext, tools: CanvasTools, deps: Poi
           pendingTouchDownRef.current = null;
         }
         hideBrushCursor();
-        if (gestures.longPressAction === 'eyedropper') {
+        if (gestures.longPressAction === 'layerPick' && onPickLayer) {
+          try { navigator.vibrate?.(22); } catch {}
+          onPickLayer(down.clientX, down.clientY);
+        } else if (gestures.longPressAction === 'eyedropper') {
           eyedropperTouchRef.current = {
             pointerId: down.pointerId,
             previousColor: brushProps.color,

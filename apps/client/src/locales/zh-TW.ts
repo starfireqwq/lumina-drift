@@ -921,6 +921,8 @@ export const zhTW: Translations = {
   },
 
   layers: {
+    layerPicked: "已切換到圖層「{name}」",
+    layerPickNone: "這裡沒有可選的圖層",
     defaultRasterName: '圖層 {n}',
     defaultVectorName: '向量線稿 {n}',
     defaultGroupName: '圖層組 {n}',
@@ -3339,6 +3341,7 @@ export const zhTW: Translations = {
     longPressAction: '單指長按畫布行為',
     longPressRadial: '快捷輪盤（預設）',
     longPressEyedropper: '長按吸色（含對比色環）',
+    longPressLayerPick: "長按切到該處的圖層",
     longPressDelay: '長按觸發延遲',
     singleFingerMode: '單指觸控模式',
     singleFingerDraw: '正常繪畫（預設）',

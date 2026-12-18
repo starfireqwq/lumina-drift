@@ -1,4 +1,4 @@
-export type TouchLongPressAction = 'radial' | 'eyedropper';
+export type TouchLongPressAction = 'radial' | 'eyedropper' | 'layerPick';
 /** 'ignore' is the pre-v1.6 stylus-only switch; it now migrates to palmRejectionMode 'stylus-only'. */
 export type TouchSingleFingerMode = 'draw' | 'pan' | 'ignore';
 /**
@@ -41,7 +41,7 @@ const clampDelay = (ms: unknown): number => {
   return Math.max(MIN_LONG_PRESS_DELAY_MS, Math.min(MAX_LONG_PRESS_DELAY_MS, Math.round(ms)));
 };
 
-const isLongPressAction = (v: unknown): v is TouchLongPressAction => v === 'radial' || v === 'eyedropper';
+const isLongPressAction = (v: unknown): v is TouchLongPressAction => v === 'radial' || v === 'eyedropper' || v === 'layerPick';
 const isSingleFingerMode = (v: unknown): v is TouchSingleFingerMode => v === 'draw' || v === 'pan' || v === 'ignore';
 const isPalmRejectionMode = (v: unknown): v is PalmRejectionMode => v === 'off' || v === 'smart' || v === 'stylus-only';
 
