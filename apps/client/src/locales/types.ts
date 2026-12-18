@@ -1406,6 +1406,8 @@ export interface Translations {
     stabilizerFast: string;
     pixelPerfect: string;
     pixelPerfectHint: string;
+    markerMode: string;
+    markerModeHint: string;
     textureSoftHint: string;
     textureEraserInvert: string;
     textureEraserInvertHint: string;

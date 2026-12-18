@@ -1424,6 +1424,8 @@ export const jaJP: Translations = {
     stabilizerFast: "高速時の手ブレ補正",
     pixelPerfect: "ピクセルパーフェクト",
     pixelPerfectHint: "アンチエイリアスなしの 1 px ブラシで、斜めの線の角に余分に付くピクセルを自動で取り除きます",
+    markerMode: "マーカー合成",
+    markerModeHint: "不透明度はストロークの濃さの上限だけを決め（1 ストローク内で重ねても濃くならない）、色は 100% のようにきれいにブラシ色へ置き換わります。透明度ロック中は色だけを置き換えます",
     textureSoftHint: "紙目の強さが筆圧に従います。弱い筆圧ではほぼ滑らか、強く描くほど紙目が出ます",
     textureEraserInvert: "消しゴムで反転",
     textureEraserInvertHint: "このブラシで消すときに紙目を自動で反転し、消した跡の粒子を描いた粒子とそろえます",

@@ -1424,6 +1424,8 @@ export const enUS: Translations = {
     stabilizerFast: "Stabilizer when fast",
     pixelPerfect: "Pixel perfect",
     pixelPerfectHint: "For 1 px aliased brushes: removes the extra corner pixels where a freehand line steps diagonally",
+    markerMode: "Marker blending",
+    markerModeHint: "Opacity only caps how dense a stroke can get (going back and forth in one stroke never builds up), while the colour changes cleanly to the brush colour as if at 100%. With alpha lock on it only recolours",
     textureSoftHint: "Grain strength follows pen pressure: light strokes stay almost smooth, firm strokes bring out the paper",
     textureEraserInvert: "Invert for eraser",
     textureEraserInvertHint: "Erasing with this brush inverts the grain, so erased grain matches the painted grain",

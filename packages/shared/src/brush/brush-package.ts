@@ -58,6 +58,8 @@ export interface AtelierBrushPreset {
     textureSoft?: boolean;
     /** Erasing with this brush inverts its grain */
     textureEraserInvert?: boolean;
+    /** 馬克筆混合: opacity only caps the stroke's density; colour replaces cleanly */
+    markerMode?: boolean;
     textureBlendMode?: BrushTextureBlendMode;
     customTextureUrl?: string | null;
     dualBrush?: boolean;

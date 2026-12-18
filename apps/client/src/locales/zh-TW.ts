@@ -1424,6 +1424,8 @@ export const zhTW: Translations = {
     stabilizerFast: "快速時防手震",
     pixelPerfect: "像素完美",
     pixelPerfectHint: "1 px 無反鋸齒的筆畫斜線時，自動去掉轉角多出來的像素",
+    markerMode: "馬克筆混合",
+    markerModeHint: "不透明度只限制筆畫最多疊到多濃（同一筆來回塗不會越疊越深），顏色則像 100% 一樣乾淨地換成筆刷色；搭配鎖定透明度時只會換色",
     textureSoftHint: "紙紋強度跟著筆壓：輕壓幾乎看不到紙紋，越用力紙紋越明顯",
     textureEraserInvert: "擦除反轉",
     textureEraserInvertHint: "用這支筆擦除時自動反轉紙紋，擦出的顆粒和畫出來的一致",

@@ -179,6 +179,10 @@ export const BrushSettingsModal: React.FC<BrushSettingsModalProps> = ({
               <CheckRow label={t.studio.pixelPerfect} hint={t.studio.pixelPerfectHint} setting="pixel-perfect"
                 checked={Boolean(p.pixelPerfect)} onChange={(on) => onChange({ pixelPerfect: on })} />
             )}
+            {!isEraser && (
+              <CheckRow label={t.studio.markerMode} hint={t.studio.markerModeHint} setting="marker-mode"
+                checked={Boolean(p.markerMode)} onChange={(on) => onChange({ markerMode: on })} />
+            )}
             <label
               className="flex items-start justify-between gap-2 rounded-lg border border-neutral-800 bg-neutral-900/60 px-2.5 py-2 text-[11px] text-neutral-200 cursor-pointer"
               title={t.settings.touchSimulatedPressureDesc}

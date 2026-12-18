@@ -43,6 +43,7 @@ import { wrapCoord } from './wrapAround';
 import { detectConstrainedDevice, queryMaxTextureSize } from './gpuProfile';
 import { compensatedEdgeCoverage, quantizeAntiAliasProfile, type AntiAliasLevel } from './antiAliasProfile';
 import { softTextureStrength } from './softTexture';
+import { MARKER_COLOR_BLEND, markerColorBlendFactors } from './markerBlend';
 
 export type { AntiAliasLevel } from './antiAliasProfile';
 export type EraserMode = 'hard' | 'soft';
@@ -79,6 +80,12 @@ export interface BrushProperties {
   textureInvert?: boolean; // 反轉紙紋明暗
   textureSoft?: boolean; // 柔和紋理: grain strength follows pressure (light = almost smooth, firm = full grain)
   textureEraserInvert?: boolean; // 橡皮擦自動反轉紙紋: erasing with this brush uses the inverted grain
+  /**
+   * 馬克筆混合: opacity and flow only cap how opaque the stroke gets (overlapping dabs never build
+   * up past it); the colour itself moves to the brush colour as if at full strength, so going over
+   * existing paint recolours it cleanly. Respects alpha lock (then it only recolours).
+   */
+  markerMode?: boolean;
   textureBlendMode?: BrushTextureBlendMode; // 紙紋混合模式：subtract / multiply / overlay
   customTextureUrl?: string | null; // 自訂或匯入的紙紋貼圖
   dualBrush?: boolean; // 雙重筆刷: the stroke only shows where a second, scattered tip also lands
@@ -376,7 +383,12 @@ export class BrushRenderer {
     // dst-in: keep the destination only where the source has alpha (dual brush intersection)
     try {
       const glState = (renderer as any).stateSystem || (renderer as any).state;
-      if (gl && glState?.blendModesMap) glState.blendModesMap['dst-in'] = [gl.ZERO, gl.SRC_ALPHA, gl.ZERO, gl.SRC_ALPHA];
+      if (gl && glState?.blendModesMap) {
+        glState.blendModesMap['dst-in'] = [gl.ZERO, gl.SRC_ALPHA, gl.ZERO, gl.SRC_ALPHA];
+        // marker colour pass: premultiplied lerp towards the source by its coverage, scaled to the
+        // destination's own alpha, which stays as it is
+        glState.blendModesMap[MARKER_COLOR_BLEND] = markerColorBlendFactors(gl);
+      }
     } catch {
       // without it the dual brush draws like a plain brush
     }
@@ -1084,6 +1096,9 @@ export class BrushRenderer {
 
     const needsSelectionClip = Boolean(this.activeSelectionMask && !this.previewMode);
     const useScratch = shaped || needsSelectionClip;
+    const marker = Boolean(props.markerMode) && !isEraser;
+    // Direct path: every dab's alpha (max) pass goes first, then their colour passes (see markerMode)
+    const markerColorSprites: Sprite[] = [];
 
     // Mixer brush: prefer sparse per-tile lazy cache (reads at most once per entered 256x256 tile, 0 GPU sync stall per batch)
     const mixerTileReader = this.previewMode ? null : this.mixerTileReader;
@@ -1334,6 +1349,29 @@ export class BrushRenderer {
           sprite.blendMode = useScratch ? 'normal' : 'erase';
           sprite.tint = 0xffffff;
           sprite.alpha = dedicatedEraser ? alpha : effectiveAlpha;
+        } else if (marker) {
+          sprite.tint = dabColor;
+          if (isAlphaLocked && !useScratch) {
+            sprite.alpha = 1;
+            sprite.blendMode = MARKER_COLOR_BLEND as any;
+          } else {
+            // alpha never builds past this dab's strength: the stroke caps at its opacity
+            sprite.alpha = effectiveAlpha;
+            sprite.blendMode = 'max';
+            if (!useScratch) {
+              const colorPass = this.spritePool.pop() || new Sprite(dabEntry.texture);
+              colorPass.texture = dabEntry.texture;
+              colorPass.roundPixels = sprite.roundPixels;
+              colorPass.anchor.copyFrom(sprite.anchor);
+              colorPass.position.copyFrom(sprite.position);
+              colorPass.scale.copyFrom(sprite.scale);
+              colorPass.rotation = sprite.rotation;
+              colorPass.tint = dabColor;
+              colorPass.alpha = 1;
+              colorPass.blendMode = MARKER_COLOR_BLEND as any;
+              markerColorSprites.push(colorPass);
+            }
+          }
         } else if (isAlphaLocked && !useScratch) {
           sprite.tint = dabColor;
           sprite.alpha = effectiveAlpha;
@@ -1373,7 +1411,9 @@ export class BrushRenderer {
       // Every soft-edged or partly transparent paint brush (airbrush, mixer, watercolour…) blends in
       // float; only crisp full-strength ink and pixel brushes keep the direct path.
       const softPaint = airbrush || (!isEraser && !isPencil && antiAlias !== 'none' && !antialiasFineInk);
-      const precise = softPaint && this.supportsFloatColorBuffer && (!isAlphaLocked || useScratch);
+      // Marker strokes take the max of their dabs, so there are no faint tails to accumulate
+      const precise = !marker && softPaint && this.supportsFloatColorBuffer && (!isAlphaLocked || useScratch);
+      for (const colorPass of markerColorSprites) this.stampBatch.addChild(colorPass);
       if (useScratch || precise) {
         const renderRegion = ({ x, y, w, h }: Rect) =>
           this.renderShaped(targetRT, x, y, w, h, batchTextureDensity, dual, isEraser,
@@ -1612,6 +1652,17 @@ export class BrushRenderer {
     const stroke = new Sprite(new Texture({ source: scratch.source, frame: new Rectangle(0, 0, bw, bh) }));
     stroke.position.set(bx, by);
     stroke.blendMode = isEraser ? 'erase' : isAlphaLocked ? ('source-atop' as any) : 'normal';
+    const marker = Boolean(props.markerMode) && !isEraser;
+    let markerColor: Sprite | null = null;
+    if (marker) {
+      // the scratch holds the stroke's capped alpha: raise the layer's alpha to it, then recolour
+      stroke.blendMode = isAlphaLocked ? (MARKER_COLOR_BLEND as any) : 'max';
+      if (!isAlphaLocked) {
+        markerColor = new Sprite(stroke.texture);
+        markerColor.position.set(bx, by);
+        markerColor.blendMode = MARKER_COLOR_BLEND as any;
+      }
+    }
     this.composite.mask = null;
     if (precise && this.compositeThroughShadow(targetRT, stroke, bx, by, bw, bh, regions)) {
       stroke.texture.destroy(false);
@@ -1620,9 +1671,11 @@ export class BrushRenderer {
     }
     this.composite.removeChildren();
     this.composite.addChild(stroke);
+    if (markerColor) this.composite.addChild(markerColor);
     this.composite.mask = null;
     this.drawInto(targetRT, this.composite, bx, by, bw, bh, regions);
     this.composite.removeChildren();
+    markerColor?.destroy();
     stroke.texture.destroy(false);
     stroke.destroy();
   }

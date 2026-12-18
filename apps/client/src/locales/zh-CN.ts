@@ -1424,6 +1424,8 @@ export const zhCN: Translations = {
     stabilizerFast: "快速时防抖",
     pixelPerfect: "像素完美",
     pixelPerfectHint: "1 px 无抗锯齿的笔画斜线时，自动去掉转角多出来的像素",
+    markerMode: "马克笔混合",
+    markerModeHint: "不透明度只限制笔画最多叠到多浓（同一笔来回涂不会越叠越深），颜色则像 100% 一样干净地换成笔刷色；搭配锁定透明度时只会换色",
     textureSoftHint: "纸纹强度跟随笔压：轻压几乎看不到纸纹，越用力纸纹越明显",
     textureEraserInvert: "擦除反转",
     textureEraserInvertHint: "用这支笔擦除时自动反转纸纹，擦出的颗粒与画出来的一致",

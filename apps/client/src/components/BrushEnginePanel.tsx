@@ -376,7 +376,17 @@ export const BrushEnginePanel: React.FC<BrushEnginePanelProps> = React.memo(({ b
 
       {/* Color Mixing & Wet Edges */}
       <div className={section} data-testid="brush-mixing-section">
-        <div className={head}>{t.studio.colorMixing}</div>
+        <div className="flex flex-wrap items-center justify-between gap-1">
+          <div className={head}>{t.studio.colorMixing}</div>
+          {!p.isEraser && (
+            <Pill
+              active={Boolean(p.markerMode)}
+              label={t.studio.markerMode}
+              title={t.studio.markerModeHint}
+              onClick={() => onChange({ markerMode: !p.markerMode })}
+            />
+          )}
+        </div>
         <div role="radiogroup" aria-label={t.studio.colorMixing} className="flex flex-wrap gap-1">
           {(
             [

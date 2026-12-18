@@ -345,12 +345,13 @@ export const HELP_TOPICS: HelpTopic[] = [
       '匯入外部筆刷檔（.abr／.sut／.brush／.brushset）時，會自動還原筆尖貼圖與內嵌的尺寸、間距、動態、混色及紙紋設定',
       '筆刷、鉛筆、橡皮擦各自記住自己的設定；既有防手震演算法維持獨立運作',
       '隨機變化：按「變化」或 Alt+X，在設定的範圍內隨機調整大小、角度、不透明度、流量與顏色，不會改到筆刷預設；Alt+Shift+X 還原',
+      '馬克筆混合：不透明度只限制一筆最多疊到多濃，同一筆來回塗不會越疊越深；疊在既有顏色上時會乾淨地換成筆刷色，開著鎖定透明度就只換色不加範圍',
     ],
     keys: [
       { action: 'action_brush_vary', label: '筆刷隨機變化' },
       { action: 'action_brush_vary_revert', label: '還原筆刷變化' },
     ],
-    keywords: ['隨機變化', '變化', 'vary', 'randomize', '筆刷設定', '硬度', '防手震', '穩定', '間距', '散佈', '動態', '筆壓', '不透明度', '流量', '傾斜', '速度', '紋理', '紙紋', '混色', '純塗抹', '稀釋', '濕邊緣', '主副色', '雙重筆刷', '筆尖', '匯入', 'abr', 'sut', 'stabilizer', 'spacing', 'texture', 'hardness', 'dynamics', 'wet mix'],
+    keywords: ['隨機變化', '變化', 'vary', 'randomize', '馬克筆', 'marker', '罩染', '筆刷設定', '硬度', '防手震', '穩定', '間距', '散佈', '動態', '筆壓', '不透明度', '流量', '傾斜', '速度', '紋理', '紙紋', '混色', '純塗抹', '稀釋', '濕邊緣', '主副色', '雙重筆刷', '筆尖', '匯入', 'abr', 'sut', 'stabilizer', 'spacing', 'texture', 'hardness', 'dynamics', 'wet mix'],
   },
   {
     id: 'pressure', category: 'draw', title: '繪圖板與感壓',
