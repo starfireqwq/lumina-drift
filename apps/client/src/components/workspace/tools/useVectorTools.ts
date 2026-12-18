@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { connectVectorStrokes, evaluatePressureCurve, hitTestVectorStroke, LayerModel, simplifyVectorStroke, TileData, ToolType, VectorEraserMode, vectorSimplifyTolerance, VectorStroke, VectorWidthMode, type VectorSimplifyStrength } from '@atelier/shared';
 import { LayerHierarchy } from '../../../engine/layerHierarchy';
+import { useRasterIntersectEraser } from './useRasterIntersectEraser';
 import { VectorEditResult } from '../../../engine/VectorEngine';
 import { RulerManager } from '../../../engine/RulerManager';
 import { startTabletStroke, type TabletStroke } from '../../../engine/tabletInput';
@@ -41,6 +42,8 @@ export function useVectorTools(ctx: ToolContext) {
   const [vectorEraserMode, setVectorEraserMode] = useState<VectorEraserMode>('intersect');
   /** 擦到交點 also cuts at lines of the other visible vector layers */
   const [vectorIntersectOtherLayers, setVectorIntersectOtherLayers] = useState(false);
+  /** The vector eraser on a raster layer: 擦到交點 traced from the pixels */
+  const rasterIntersect = useRasterIntersectEraser(ctx);
   const [vectorWidthMode, setVectorWidthMode] = useState<VectorWidthMode>('thicken');
   const [vectorStrokesList, setVectorStrokesList] = useState<VectorStroke[]>([]);
   const currentVectorPointsRef = useRef<StrokePoint[]>([]);
@@ -465,6 +468,10 @@ export function useVectorTools(ctx: ToolContext) {
     const item = layerManagerRef.current?.getLayerItem(layer.id);
     const engine = vectorEngineRef.current;
     if (!item || !engine || !tileEngineRef.current) return;
+    if (ctx.currentTool === 'vector_eraser' && tailSize === undefined && layer.layerType !== 'vector') {
+      isVectorDrawingRef.current = rasterIntersect.start(layer, local, brushProps.size, vectorIntersectOtherLayers);
+      return;
+    }
     RulerManager.getInstance().onStrokeStart(local);
     isVectorDrawingRef.current = true;
     lastVectorPointerPosRef.current = { x: local.x, y: local.y };
@@ -504,6 +511,10 @@ export function useVectorTools(ctx: ToolContext) {
     const layer = ctx.activeLayer;
     const engine = vectorEngineRef.current;
     if (!isVectorDrawingRef.current || !layer || !layerManagerRef.current || !engine) return false;
+    if (rasterIntersect.active()) {
+      rasterIntersect.move(local);
+      return true;
+    }
     const item = layerManagerRef.current.getLayerItem(layer.id);
     if (!item) return true;
     const tool = ctx.currentTool;
@@ -537,6 +548,10 @@ export function useVectorTools(ctx: ToolContext) {
   const finishDrag = (tail = false): boolean => {
     if (!isVectorDrawingRef.current) return false;
     isVectorDrawingRef.current = false;
+    if (rasterIntersect.active()) {
+      rasterIntersect.finish();
+      return true;
+    }
     tabletStrokeRef.current?.finish();
     tabletStrokeRef.current = null;
     const layer = ctx.activeLayer;
@@ -595,6 +610,7 @@ export function useVectorTools(ctx: ToolContext) {
 
   /** Drops a drag without committing (multi-touch gesture) */
   const cancelDrag = () => {
+    rasterIntersect.cancel();
     tabletStrokeRef.current?.finish();
     tabletStrokeRef.current = null;
     currentVectorPointsRef.current = [];
