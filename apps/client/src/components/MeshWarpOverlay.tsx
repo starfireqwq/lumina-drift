@@ -26,6 +26,7 @@ interface MeshWarpOverlayProps {
     warpedCanvas: HTMLCanvasElement,
     bounds: { minX: number; minY: number; width: number; height: number },
     warpSource: (source: HTMLCanvasElement) => HTMLCanvasElement,
+    warp: { mode: 'mesh' | 'perspective'; bounds: { x: number; y: number; width: number; height: number }; grid: number; points: number[]; uv: number[] },
   ) => void;
   onCancel: () => void;
   viewportKey?: string;
@@ -409,7 +410,13 @@ export const MeshWarpOverlay: React.FC<MeshWarpOverlayProps> = ({
       renderMesh(outputCanvas, (x, y) => ({ x: x - minX, y: y - minY }), source);
       return outputCanvas;
     };
-    onApply(warpSource(sourceCanvas), { minX, minY, width: w, height: h }, warpSource);
+    onApply(warpSource(sourceCanvas), { minX, minY, width: w, height: h }, warpSource, {
+      mode: mode === 'perspective' ? 'perspective' : 'mesh',
+      bounds: { x: initialBounds.minX, y: initialBounds.minY, width: initialBounds.width, height: initialBounds.height },
+      grid: gridSize,
+      points: nodes.flatMap((n) => [n.x, n.y]),
+      uv: nodes.flatMap((n) => [n.u, n.v]),
+    });
   };
 
   const startDrag = (index: number, event: React.PointerEvent<SVGGElement>) => {

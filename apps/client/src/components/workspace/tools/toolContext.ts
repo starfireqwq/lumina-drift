@@ -1,6 +1,6 @@
 import type { Dispatch, MutableRefObject, SetStateAction } from 'react';
 import type { Application, Graphics } from 'pixi.js';
-import type { CanvasModel, LayerModel, TileData, ToolType, UserPayload } from '@atelier/shared';
+import type { CanvasModel, LayerModel, TileData, ToolType, UserPayload, LiveTransformStep } from '@atelier/shared';
 import type { CanvasViewport } from '../../../engine/Viewport';
 import type { LayerManager } from '../../../engine/LayerManager';
 import type { TileEngine } from '../../../engine/TileEngine';
@@ -58,6 +58,13 @@ export interface ToolContext {
   refreshLayerThumbnail: (layerId: string) => void;
   canEditPixels: (layer: LayerModel) => boolean;
   rejectAdjustmentPixels: (layer: LayerModel | null | undefined) => boolean;
+  /** Why a brush may not paint on this live layer (第四批), or null */
+  livePaintBlock?: (layer: LayerModel | null | undefined) => string | null;
+  /**
+   * The transform tool finished on a live layer: record it in the recipe. 'handled' = done (no
+   * pixels move), 'rejected' = not allowed (a message was shown), null = not a live layer.
+   */
+  liveTransform?: (layerId: string, step: LiveTransformStep) => 'handled' | 'rejected' | null;
   /** Short notice over the canvas (permission problems, results) */
   warn: (message: string, ms?: number) => void;
   selectTool: (tool: ToolType) => void;

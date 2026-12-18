@@ -15,6 +15,14 @@ import {
 
 type WarpBounds = { minX: number; minY: number; width: number; height: number };
 type WarpSource = (source: HTMLCanvasElement) => HTMLCanvasElement;
+/** The distort grid as data (for live layers): node i at (points[2i], points[2i+1]) shows (uv[2i], uv[2i+1]) of bounds */
+export type WarpRecipe = {
+  mode: 'mesh' | 'perspective';
+  bounds: { x: number; y: number; width: number; height: number };
+  grid: number;
+  points: number[];
+  uv: number[];
+};
 let nextGroupOp = 0;
 
 /** A free transform previewed by moving the layers' displays (no selection): nothing is lifted until apply */
@@ -441,6 +449,12 @@ export function useTransformTool(
       warn('操控變形一次只能處理一個圖層。請選取組內的一個圖層，或使用網格變形。', 3500);
       return;
     }
+    // A live layer (第四批) changes its recipe, not its pixels: whole layer, no puppet warp
+    const liveLayer = !isGroup && ctx.liveTransform && ctx.livePaintBlock?.(layer) ? layer.id : null;
+    if (liveLayer && mode === 'puppet') {
+      ctx.liveTransform?.(liveLayer, { kind: 'warp', mode: 'mesh', bounds: { x: 0, y: 0, width: 0, height: 0 }, grid: 0, points: [], uv: [] });
+      return;
+    }
     const request = { layerId: layer.id };
     pendingTransformRef.current = request;
     multiTargetsRef.current = multi;
@@ -471,7 +485,7 @@ export function useTransformTool(
     try {
       // Without a selection the layers are previewed where they are in the stack (lines above stay
       // above, clipping and masks show live) and lifted only on apply; the distort modes lift now.
-      if (mode === 'transform' && !forceLift && !selectionEngineRef.current?.hasSelection() &&
+      if (mode === 'transform' && !forceLift && (liveLayer || !selectionEngineRef.current?.hasSelection()) &&
           manager?.canPreviewTransformInPlace(ids)) {
         const measured = await measureInPlace(ids, isCurrent);
         if (!isCurrent()) return;
@@ -727,6 +741,18 @@ export function useTransformTool(
       cancelTransform();
       warn(message, 3500);
     };
+    // A live layer: the box's matrix goes into its recipe
+    if (!live.isGroup && ctx.livePaintBlock?.(layer)) {
+      const { a, b, c, d, e, f } = transformBoxAffine(initBox, curBox);
+      const result = ctx.liveTransform?.(layerId, { kind: 'affine', matrix: [a, b, c, d, e, f] });
+      if (result) {
+        applyingGroupRef.current = false;
+        lm.setTransformPreview(null);
+        finishTransform();
+        ctx.requestRender();
+        return;
+      }
+    }
     void (async () => {
       try {
         if (live.isGroup) {
@@ -938,11 +964,19 @@ export function useTransformTool(
     bounds: WarpBounds,
     labelOverride?: string,
     warpSource?: WarpSource,
+    warp?: WarpRecipe,
   ) => {
     const layerId = transformLayerIdRef.current;
     if (!layerId || !layerManagerRef.current || !pixiAppRef.current || !tileEngineRef.current) {
       cancelTransform();
       return;
+    }
+    // A live layer keeps its pixels: the grid goes into its recipe and it is redrawn from the source
+    const liveModel = !groupSourcesRef.current ? layersRef.current.find((l) => l.id === layerId) : undefined;
+    if (liveModel && ctx.livePaintBlock?.(liveModel)) {
+      const result = warp ? ctx.liveTransform?.(layerId, { kind: 'warp', ...warp }) : ctx.liveTransform?.(layerId, { kind: 'warp', mode: 'mesh', bounds: { x: 0, y: 0, width: 0, height: 0 }, grid: 0, points: [], uv: [] });
+      cancelTransform();
+      if (result) return;
     }
     const item = layerManagerRef.current.getLayerItem(layerId);
     const groupSources = groupSourcesRef.current;

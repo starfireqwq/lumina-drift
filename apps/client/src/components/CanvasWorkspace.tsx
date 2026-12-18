@@ -20,6 +20,7 @@ import { Application, Container, type Filter, Graphics, MaskFilter, Rectangle, R
 import { computeSafeDisplayResolution, computeSafeTextureScale, detectConstrainedDevice, queryMaxTextureSize } from '../engine/gpuProfile';
 import { installBackTextureCopyFix } from '../engine/pixiBackTextureFix';
 import { useSplitLayerByColor } from './workspace/useSplitLayerByColor';
+import { isDrivenLiveLayer, useLiveLayers } from './workspace/useLiveLayers';
 import { transformBoxAffine } from '../utils/transformProjection';
 import { loadCanvasGrid } from '../engine/canvasGrid';
 import { BrushVariationSession, loadBrushVariation, normalizeBrushVariation, saveBrushVariation, type BrushVariationAmounts } from '../engine/brushVariation';
@@ -790,6 +791,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   const webglFilterEngineRef = useRef<WebGLFilterEngine | null>(null);
   const vectorEngineRef = useRef<VectorEngine | null>(null);
   const lastReplayedCanvasIdRef = useRef<string | null>(null);
+  /** 第四批 即時圖層 (clone / transform / fill / linked image), set once its hook is created below */
+  const liveLayersRef = useRef<ReturnType<typeof useLiveLayers> | null>(null);
   const [isEngineReady, setIsEngineReady] = useState<boolean>(false);
   const [isCanvasPresented, setIsCanvasPresented] = useState(false);
   const requestRenderRef = useRef<() => void>(() => pixiAppRef.current?.render());
@@ -1377,6 +1380,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     if (!OfflineSessionStore.isOfflineCanvas(canvas?.id)) rememberOpId(localClientOpsRef.current, clientOpId);
     const baseSeq = typeof pObj?.baseSeq === 'number' ? pObj.baseSeq : getLatestSeq();
     const tiles = Array.isArray(pObj?.tiles) ? (pObj!.tiles as TileData[]) : null;
+    if (tiles?.length) liveLayersRef.current?.noteTiles(layerId, tiles);
     if (tiles?.length) {
       const latestUndo = scopedUndoRef.current.peekLatestForLayer(layerId);
       if (latestUndo?.beforeTiles?.length) {
@@ -1408,6 +1412,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     const clientOpId = `cop_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
     if (!OfflineSessionStore.isOfflineCanvas(canvas?.id)) rememberOpId(localClientOpsRef.current, clientOpId);
     const baseSeq = getLatestSeq();
+    if (tiles?.length) liveLayersRef.current?.noteTiles(layerId, tiles);
     if (tiles?.length) {
       const latestUndo = !isUndo && actionDesc !== 'REDO' ? scopedUndoRef.current.peekLatestForLayer(layerId) : undefined;
       const before = explicitBeforeTiles ?? latestUndo?.beforeTiles;
@@ -2057,6 +2062,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     refreshLayerThumbnail,
     canEditPixels,
     rejectAdjustmentPixels,
+    livePaintBlock: (layer) => liveLayersRef.current?.paintBlockMessage(layer) ?? null,
+    liveTransform: (layerId, step) => liveLayersRef.current?.handleTransform(layerId, step) ?? null,
     warn,
     selectTool: (tool) => handleSelectTool(tool),
     requestRender: () => requestRenderRef.current(),
@@ -4341,7 +4348,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   };
 
   /** Text and vector layers are redrawn from their text or strokes, which would wipe a filter out */
-  const isRedrawnLayer = (layer: LayerModel | null | undefined) => layer?.layerType === 'text' || layer?.layerType === 'vector';
+  const isRedrawnLayer = (layer: LayerModel | null | undefined) =>
+    layer?.layerType === 'text' || layer?.layerType === 'vector' || isDrivenLiveLayer(layer);
 
   const getFilterLayers = (def?: ReturnType<typeof getFilter>) => {
     if (!canvas || !isEngineReady || transformLayerIdRef.current) return [];
@@ -6320,6 +6328,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       ) {
         layerManagerRef.current.applyTiles(latestBroadcastOp.layerId, payload.tiles, concurrency, predecoded);
         layerManagerRef.current.markRemoteActivity(latestBroadcastOp.layerId, payload.tiles);
+        liveLayersRef.current?.noteTiles(latestBroadcastOp.layerId, payload.tiles);
+        if (isDrivenLiveLayer(layersRef.current.find((l) => l.id === latestBroadcastOp.layerId))) liveLayersRef.current?.noteForeignEdit(latestBroadcastOp.layerId);
       } else if (
         (latestBroadcastOp.opType === 'STROKE' || latestBroadcastOp.opType === 'ERASE') &&
         payload?.samplePoints &&
@@ -8109,6 +8119,41 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     snapshotLayerTiles: async (l) => (await snapshotLayerContent(l)).tiles,
     waitForLayerItem, commitTilePatch, updateUndoRedoState, trackAutoActionEdit,
   });
+  const liveLayers = useLiveLayers({
+    canvasId: canvas?.id ?? null,
+    canvasWidth: canvas?.width ?? 0,
+    canvasHeight: canvas?.height ?? 0,
+    dpi: canvas?.dpi,
+    layers,
+    layersRef,
+    layerManagerRef,
+    tileSize: () => tileEngineRef.current?.tileSize ?? 256,
+    scopedUndoRef,
+    userId: () => userRef.current?.id || user?.id || 'guest',
+    t,
+    warn,
+    isEngineReady,
+    isLoaded: () => isEngineReady && !isReplayingRef.current && lastReplayedCanvasIdRef.current === canvas?.id,
+    isRoom: !isOffline || isP2PRoomActive,
+    readOnly: isGuest || isCanvasViewer,
+    canEditPixels,
+    canManageLayer,
+    isTransforming: (id) => transformLayerIdRef.current === id,
+    onCreateLayer: onCreateLayer ? (...args) => onCreateLayer(...args) : undefined,
+    onUpdateLayerProps,
+    onSelectLayer,
+    deleteLayer: (id) => deleteLayerWithUndo(id),
+    addMaskFromSelection: async (id) => {
+      await addLayerMask(id);
+      return layersRef.current.some((l) => l.layerType === 'mask' && l.parentId === id);
+    },
+    hasSelection: () => Boolean(selectionEngineRef.current?.hasSelection()),
+    commitTilePatch: (id, tiles, isUndo, desc) => commitTilePatch(id, tiles, isUndo, desc),
+    waitForLayerItem,
+    requestRender: () => requestRenderRef.current(),
+    updateUndoRedoState,
+  });
+  liveLayersRef.current = liveLayers;
   const openSplitByColor = (layerId: string) => {
     if (autoActionBusyRef.current || canvasBusyLock.isLocked() || isGuest || isCanvasViewer) return;
     setSplitColorLayerId(layerId);
@@ -9139,6 +9184,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
           onMergeLayers={mergeLayersFromUser}
           onOpenAlign={openAlign}
           onSplitByColor={openSplitByColor}
+          liveMenuItems={liveLayers.menuItems}
           selectedLayerIds={selectedLayerIds}
           onSelectedLayerIdsChange={setSelectedLayerIds}
           onGroupLayers={(ids) => { if (!autoActionBusyRef.current && !canvasBusyLock.isLocked()) void trackAutoActionEdit(groupLayers(ids)); }}
@@ -10015,8 +10061,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                         canvasHeight={canvas.height}
                         initialBounds={meshWarpInitialBoundsRef.current}
                         viewportKey={`${viewportState.zoom}:${viewportState.panX}:${viewportState.panY}:${viewportState.rotation}:${viewportState.mirrorX}:${viewportState.mirrorY}`}
-                        onApply={(warped, bounds, warpSource) => {
-                          applyMeshWarp(warped, bounds, undefined, warpSource);
+                        onApply={(warped, bounds, warpSource, warp) => {
+                          applyMeshWarp(warped, bounds, undefined, warpSource, warp);
                           selection.refreshSelection();
                         }}
                         onCancel={cancelTransform}
@@ -10417,6 +10463,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
               )}
             </WorkspaceAnimRuntimeConsumer>
           )}
+          {liveLayers.dialogs}
           {splitColorLayerId && (() => {
             const target = layers.find((l) => l.id === splitColorLayerId);
             if (!target) return null;
