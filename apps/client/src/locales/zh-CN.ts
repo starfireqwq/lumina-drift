@@ -463,6 +463,7 @@ export const zhCN: Translations = {
     selectionFeather: '羽化',
     selectionFeatherTooltip: '羽化边缘使边界平滑过渡 (可连续按)',
     selectionClear: '取消选择',
+    selectionMove: '移动选区',
     selectionSelectAll: '全选',
     pasteToNewLayer: '粘贴到新图层',
     pasteToNewLayerTooltip: '粘贴时自动建立新图层存放内容',
