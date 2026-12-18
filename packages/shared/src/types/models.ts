@@ -86,6 +86,7 @@ import type { LayerColorMeta } from '../canvas/layer-color';
 import type { LayerEffectsMeta } from '../canvas/layer-effects';
 import type { LayerAdjustment } from '../adjustment/adjustment-layer';
 import type { LayerRulerMeta } from '../ruler/layer-ruler';
+import type { LiveLayerMeta } from '../live/live-layer';
 
 export type CelMark = 'key' | 'inbetween';
 
@@ -133,6 +134,8 @@ export interface LayerMeta {
   /** Non-destructive color adjustment applied at this layer's position. */
   adjustment?: LayerAdjustment;
   text?: LayerTextMeta;
+  /** Live layer recipe (clone / transform / fill / file); see live/live-layer.ts */
+  live?: LiveLayerMeta;
 }
 export type LayerACLMode = 'owner_only' | 'shared_all' | 'custom';
 export type BlendMode =
