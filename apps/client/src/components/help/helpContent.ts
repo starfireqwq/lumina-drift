@@ -384,9 +384,9 @@ export const HELP_TOPICS: HelpTopic[] = [
   },
   {
     id: 'rulers', category: 'draw', title: '對稱、透視與平行尺規',
-    summary: '尺規視窗可開對稱（鏡像、放射、平鋪陣列）、1–3 點透視、平行線與同心圓。拖曳畫布上的中心點或滅點調整位置。',
-    keys: [{ action: 'action_studio_ruler', label: '尺規' }],
-    keywords: ['尺規', '對稱', '鏡像', '萬花筒', '透視', '滅點', '平行線', '同心圓', '平鋪', '陣列', '圖案', 'array', 'tile', 'pattern', 'ruler', 'symmetry', 'perspective', 'mandala'],
+    summary: '尺規視窗可開對稱（鏡像、放射、平鋪陣列）、1–3 點透視、平行線與同心圓。拖曳畫布上的中心點或滅點調整位置。同一個視窗下方的「網格」可開方格或六角網格（格子大小、細分、只顯示橫線或直線、起點偏移、顏色），網格會跟著畫布記住，也會存進 .lumina；Ctrl+\' 或「檢視」選單可快速開關。',
+    keys: [{ action: 'action_studio_ruler', label: '尺規' }, { action: 'action_view_grid', label: '顯示網格' }],
+    keywords: ['網格', '方格', '六角', 'grid', 'hex', '字帖', '尺規', '對稱', '鏡像', '萬花筒', '透視', '滅點', '平行線', '同心圓', '平鋪', '陣列', '圖案', 'array', 'tile', 'pattern', 'ruler', 'symmetry', 'perspective', 'mandala'],
   },
 
   // ---- 填色

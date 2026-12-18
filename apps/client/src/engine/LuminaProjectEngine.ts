@@ -14,6 +14,7 @@ import { ApiService } from '../services/api';
 import { OfflineSessionStore } from '../services/offlineStore';
 import { getProjectSavePicker, pickProjectFile, writeProjectFile } from '../services/projectFileHandles';
 import { StoryboardStore } from '../services/storyboardStore';
+import { loadCanvasGrid, normalizeCanvasGrid, saveCanvasGrid, type CanvasGridConfig } from './canvasGrid';
 import { getProjectHistoryInFile, getProjectHistoryResolution } from '../services/projectHistorySettings';
 import { compressTiles } from './commitWorkers';
 import { compositeLayers, type LayerCanvasItem } from './layerComposite';
@@ -73,6 +74,8 @@ export interface LuminaProjectMeta {
   };
   layerCount: number;
   checksum: string;
+  /** 方格／六角網格 of this canvas (older versions ignore it) */
+  canvasGrid?: CanvasGridConfig;
 }
 
 /** What a save did with the canvas's replay history */
@@ -184,6 +187,12 @@ export async function pngDataUrlToTiles(url: string, width: number, height: numb
 /**
  * Schema migration pipeline for forward/backward compatibility of .lumina project metadata.
  */
+/** The canvas's grid goes into project.json once it has been set up */
+function canvasGridMeta(canvasId: string): { canvasGrid?: CanvasGridConfig } {
+  const grid = loadCanvasGrid(canvasId);
+  return grid ? { canvasGrid: grid } : {};
+}
+
 export function migrateLuminaProject(raw: any): LuminaProjectMeta {
   if (!raw || typeof raw !== 'object') {
     throw new Error('無效的 .lumina 專案中繼資料 (project.json)');
@@ -209,6 +218,7 @@ export function migrateLuminaProject(raw: any): LuminaProjectMeta {
     },
     layerCount: typeof raw.layerCount === 'number' ? raw.layerCount : 0,
     checksum: typeof raw.checksum === 'string' ? raw.checksum : '',
+    ...(raw.canvasGrid && typeof raw.canvasGrid === 'object' ? { canvasGrid: normalizeCanvasGrid(raw.canvasGrid) } : {}),
   };
 }
 
@@ -421,6 +431,7 @@ export class LuminaProjectEngine {
       },
       layerCount: orderedLayers.length,
       checksum,
+      ...canvasGridMeta(canvas.id),
     };
     const projectJson = JSON.stringify(meta, null, 2);
 
@@ -798,6 +809,7 @@ export class LuminaProjectEngine {
       if (unpacked.storyboard) {
         await StoryboardStore.save(canvas.id, unpacked.storyboard).catch(() => undefined);
       }
+      if (unpacked.meta.canvasGrid) saveCanvasGrid(canvas.id, unpacked.meta.canvasGrid);
       let historyCameWithFile = false;
       const fileHadHistory = await restoreReplayHistory(canvas.id, unpacked.historyProvider, idMap).catch((error) => {
         console.warn('[lumina] Could not restore the replay history:', error);
@@ -946,6 +958,7 @@ export class LuminaProjectEngine {
       if (unpacked.storyboard) {
         await StoryboardStore.save(canvas.id, unpacked.storyboard).catch(() => undefined);
       }
+      if (unpacked.meta.canvasGrid) saveCanvasGrid(canvas.id, unpacked.meta.canvasGrid);
 
       let historyCameWithFile = false;
       // Solo canvas: carry on the file's replay history, or start the replay from what the file holds
@@ -1135,6 +1148,7 @@ export class LuminaProjectEngine {
         },
         layerCount: orderedLayers.length,
         checksum,
+        ...canvasGridMeta(canvas.id),
       };
       const projectJson = JSON.stringify(meta, null, 2);
 

@@ -825,6 +825,14 @@ export const DEFAULT_SHORTCUTS: ShortcutItem[] = [
     currentCombo: 'Alt+KeyG',
   },
   {
+    id: 'action_view_grid',
+    category: 'navigation',
+    name: '顯示網格 (Show Grid)',
+    description: '開關這張畫布的方格／六角網格（在尺規視窗設定）',
+    defaultCombo: 'Control+Quote',
+    currentCombo: 'Control+Quote',
+  },
+  {
     id: 'action_view_wrap_around',
     category: 'navigation',
     name: '四方連續平鋪 (Wrap-Around)',

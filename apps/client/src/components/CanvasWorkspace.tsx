@@ -21,6 +21,7 @@ import { computeSafeDisplayResolution, computeSafeTextureScale, detectConstraine
 import { installBackTextureCopyFix } from '../engine/pixiBackTextureFix';
 import { useSplitLayerByColor } from './workspace/useSplitLayerByColor';
 import { transformBoxAffine } from '../utils/transformProjection';
+import { loadCanvasGrid } from '../engine/canvasGrid';
 import { BrushVariationSession, loadBrushVariation, normalizeBrushVariation, saveBrushVariation, type BrushVariationAmounts } from '../engine/brushVariation';
 
 function getTargetDisplayResolution(canvasWidth = 0, canvasHeight = 0): number {
@@ -3066,6 +3067,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
 
       // 6.1 Initialize Rulers
       RulerManager.getInstance().initDimensions(canvas.width, canvas.height);
+      RulerManager.getInstance().loadCanvasGrid(canvas.id, loadCanvasGrid(canvas.id));
 
       // 6. Stroke Pipeline with Tile Dirty Detection & Zero-Latency Ping-Pong
       const pipeline = new StrokePipeline(brushRenderer, layerManager, viewport, {

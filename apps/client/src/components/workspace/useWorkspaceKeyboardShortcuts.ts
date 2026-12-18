@@ -1,6 +1,7 @@
 import type { Dispatch, MutableRefObject, SetStateAction } from 'react';
 import type { LayerModel, LayerType, BlendMode, ToolType } from '@atelier/shared';
 import { ShortcutManager } from '../../engine/ShortcutManager';
+import { RulerManager } from '../../engine/RulerManager';
 import { toggleGrayscaleView } from '../../engine/color/grayscaleView';
 import { canvasBusyLock } from '../../services/canvasBusyLock';
 import { ALL_SUB_TOOLS, ALL_TOOLS, TOOL_CATEGORIES, type ToolCategoryId } from './toolCatalog';
@@ -598,6 +599,9 @@ export function createWorkspaceKeyboardHandlers(
     } else if (hit('action_brush_vary_revert')) {
       ev.preventDefault();
       if (!ev.repeat) ctx.shortcutActionsRef.current.revertBrushVariation();
+    } else if (hit('action_view_grid')) {
+      ev.preventDefault();
+      if (!ev.repeat) RulerManager.getInstance().toggleCanvasGrid();
     } else if (hit('action_view_grayscale')) {
       ev.preventDefault();
       if (!ev.repeat) toggleGrayscaleView();

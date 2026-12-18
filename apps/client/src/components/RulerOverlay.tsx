@@ -24,6 +24,7 @@ import { RulerManager, RulerState } from '../engine/RulerManager';
 import type { ViewportState } from '../engine/Viewport';
 import { Compass, Grid3x3, Layers, Minus, Plus, Trash2 } from 'lucide-react';
 import { useI18n } from '../context/I18nContext';
+import { canvasGridGeometry, gridSegmentsToPath } from '../engine/canvasGrid';
 
 interface RulerOverlayProps {
   canvasWidth: number;
@@ -131,11 +132,12 @@ export const RulerOverlay: React.FC<RulerOverlayProps> = ({
   }, [rulerMgr]);
 
   const hasGuides = state.guides.visible && state.guides.items.length > 0;
+  const hasGrid = state.canvasGrid.enabled;
   const isRulerVisible = state.mode !== 'off' && state.boundSource?.enabled !== false;
   const canEdit = state.boundSource?.editable ?? true;
   const noopSub = useCallback(() => () => {}, []);
   const snap = useSyncExternalStore(
-    (isRulerVisible || hasGuides) && subscribeViewport ? subscribeViewport : noopSub,
+    (isRulerVisible || hasGuides || hasGrid) && subscribeViewport ? subscribeViewport : noopSub,
     getViewportSnapshot ?? getDefaultVp,
     getViewportSnapshot ?? getDefaultVp,
   );
@@ -160,7 +162,7 @@ export const RulerOverlay: React.FC<RulerOverlayProps> = ({
     return sampleCurveRulerPoints(state.curve, 28);
   }, [isRulerVisible, state.mode, state.curve]);
 
-  const showSvg = isRulerVisible || hasGuides;
+  const showSvg = isRulerVisible || hasGuides || hasGrid;
   useEffect(() => {
     const el = svgRef.current;
     if (!showSvg || !el) return;
@@ -374,6 +376,31 @@ export const RulerOverlay: React.FC<RulerOverlayProps> = ({
         className="absolute inset-0 w-full h-full pointer-events-none z-20 select-none overflow-visible"
         data-testid="ruler-overlay-svg"
       >
+        {/* 0. 方格／六角網格: one path per weight keeps a dense grid cheap */}
+        {hasGrid && (() => {
+          const grid = state.canvasGrid;
+          // screenToCanvas takes client coordinates: the overlay's own box on the page
+          const box = svgSize.w > 0 && svgSize.h > 0 ? svgRef.current?.getBoundingClientRect() : undefined;
+          const corners = box
+            ? [screenToCanvas(box.left, box.top), screenToCanvas(box.right, box.top), screenToCanvas(box.left, box.bottom), screenToCanvas(box.right, box.bottom)]
+            : [{ x: 0, y: 0 }, { x: canvasWidth, y: canvasHeight }];
+          const xs = corners.map((c) => c.x);
+          const ys = corners.map((c) => c.y);
+          const o = canvasToScreen(0, 0);
+          const e = canvasToScreen(1, 0);
+          const zoom = Math.hypot(e.x - o.x, e.y - o.y) || viewportZoom;
+          const geo = canvasGridGeometry(grid, canvasWidth, canvasHeight, {
+            x: Math.min(...xs), y: Math.min(...ys), w: Math.max(...xs) - Math.min(...xs), h: Math.max(...ys) - Math.min(...ys), zoom,
+          });
+          const major = gridSegmentsToPath(geo.major, canvasToScreen);
+          const minor = gridSegmentsToPath(geo.minor, canvasToScreen);
+          return (
+            <g data-testid="canvas-grid" data-grid-kind={grid.kind} data-grid-lines={geo.major.length + geo.minor.length}>
+              {minor && <path d={minor} stroke={grid.color} strokeOpacity={grid.opacity * 0.45} strokeWidth={1} fill="none" />}
+              {major && <path d={major} stroke={grid.color} strokeOpacity={grid.opacity} strokeWidth={1} fill="none" />}
+            </g>
+          );
+        })()}
         {/* 1. 對稱尺 (Symmetry Ruler) Overlay */}
         {isRulerVisible && state.mode === 'symmetry' && (() => {
           const centerScreen = canvasToScreen(state.symmetry.centerX, state.symmetry.centerY);

@@ -27,6 +27,7 @@ import {
   snapRadialLinePoint,
   SymmetryConfig,
 } from '@atelier/shared';
+import { DEFAULT_CANVAS_GRID, normalizeCanvasGrid, saveCanvasGrid, type CanvasGridConfig } from './canvasGrid';
 
 export interface BoundLayerRulerSource {
   ownerLayerId: string;
@@ -45,12 +46,14 @@ export interface RulerState {
   radialLine: RadialLineConfig;
   curve: CurveRulerConfig;
   guides: GuidesConfig;
+  /** 方格／六角網格, kept per canvas (not a ruler mode: shows alongside any ruler) */
+  canvasGrid: CanvasGridConfig;
   boundSource: BoundLayerRulerSource | null;
 }
 
 export type RulerChangeListener = (state: RulerState) => void;
 
-type RulerSettings = Omit<RulerState, 'guides' | 'boundSource'>;
+type RulerSettings = Omit<RulerState, 'guides' | 'canvasGrid' | 'boundSource'>;
 type PerspectiveGridUpdate = Partial<Omit<PerspectiveGridConfig, 'planes'>> & {
   planes?: Partial<PerspectiveGridConfig['planes']>;
 };
@@ -115,6 +118,7 @@ function createDetachedRulerState(settings: RulerSettings): RulerState {
   return {
     ...structuredClone(settings),
     guides: { visible: true, items: [], selectedIds: [] },
+    canvasGrid: { ...DEFAULT_CANVAS_GRID },
     boundSource: null,
   };
 }
@@ -175,6 +179,7 @@ export class RulerManager {
   private strokeAnchorPoint: Point2D | null = null;
   private radialLineAnchor: Point2D | null = null;
   private perspectiveAxis: string | undefined;
+  private canvasGridOwner: string | null = null;
 
   private constructor() {}
 
@@ -414,10 +419,30 @@ export class RulerManager {
     if (width !== 2048 || height !== 2048) {
       this.detachedState = { ...this.detachedState, ...resizeRulerSettings(this.detachedState, width, height) };
     }
-    this.state = createDetachedRulerState(this.detachedState);
+    const { canvasGrid } = this.state;
+    this.state = { ...createDetachedRulerState(this.detachedState), canvasGrid };
     this.layerContext = {};
     this.onStrokeEnd();
     this.notify();
+  }
+
+  /** The grid of the canvas just opened (null: that canvas has none yet) */
+  public loadCanvasGrid(canvasId: string, config: CanvasGridConfig | null) {
+    this.canvasGridOwner = canvasId;
+    this.state = { ...this.state, canvasGrid: normalizeCanvasGrid(config ?? DEFAULT_CANVAS_GRID) };
+    this.notify();
+  }
+
+  public updateCanvasGrid(partial: Partial<CanvasGridConfig>) {
+    const next = normalizeCanvasGrid({ ...this.state.canvasGrid, ...partial });
+    if (equalRulerValues(this.state.canvasGrid, next)) return;
+    this.state = { ...this.state, canvasGrid: next };
+    if (this.canvasGridOwner) saveCanvasGrid(this.canvasGridOwner, next);
+    this.notify();
+  }
+
+  public toggleCanvasGrid() {
+    this.updateCanvasGrid({ enabled: !this.state.canvasGrid.enabled });
   }
 
   public setGuidesVisible(visible: boolean) {
