@@ -2199,6 +2199,16 @@ export interface Translations {
     lineHeight: string;
     panelSplit: string;
     panelBorderWidth: string;
+    panelMode: string;
+    panelModeSelect: string;
+    panelModeCut: string;
+    panelModeMerge: string;
+    panelGutterH: string;
+    panelGutterV: string;
+    panelCutHint: string;
+    panelMergeHint: string;
+    panelCutMissed: string;
+    panelMergeFailed: string;
     panelPadding: string;
     screentoneBake: string;
   };

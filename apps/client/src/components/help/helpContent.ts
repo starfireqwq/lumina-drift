@@ -607,9 +607,9 @@ export const HELP_TOPICS: HelpTopic[] = [
   },
   {
     id: 'comic', category: 'text', title: '漫畫分格與對話氣泡',
-    summary: '分格工具拖曳切割分格；氣泡可拖曳縮放、移動尾巴。完成後按「套用」畫進圖層。',
+    summary: '分格工具可先選版型（4 格、2 橫、2 直等）。切到「切割」後在分格上拖一條線，橫、直、斜都能切開，會自動留出間距（偏橫的線用「橫向間距」，偏直的線用「直向間距」，按住 Shift 鎖定 45°）；切到「合併」後拖一條線穿過兩格之間的間隙，就能把兩格合回去。氣泡可拖曳縮放、移動尾巴。完成後按「套用」畫進圖層。',
     keys: [{ action: 'tool_comic_panel', label: '分格' }, { action: 'action_studio_comic', label: '漫畫工具' }],
-    keywords: ['漫畫', '分格', '分鏡', '對話框', '氣泡', 'comic', 'panel', 'balloon'],
+    keywords: ['漫畫', '分格', '分鏡', '切割', '合併', '間距', '對話框', '氣泡', 'comic', 'panel', 'gutter', 'cut', 'merge', 'balloon'],
   },
 
   // ---- 動畫
