@@ -40,6 +40,9 @@ export interface AtelierBrushPreset {
     spacing: number;
     isEraser: boolean;
     stabilizerLevel: number;
+    stabilizerSpeedAdaptive?: boolean;
+    stabilizerFastLevel?: number;
+    pixelPerfect?: boolean;
     scatter: number;
     colorMixing?: number; // 0.0 to 1.0 (混色度)
     paintAmount?: number; // 0.0 to 1.0 (水分 / 顏料量)

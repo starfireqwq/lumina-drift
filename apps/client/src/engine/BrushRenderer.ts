@@ -60,6 +60,11 @@ export interface BrushProperties {
   isEraser: boolean;
   eraserMode?: EraserMode;
   stabilizerLevel: number;
+  /** 依速度調整: fast strokes ease towards stabilizerFastLevel, slow ones keep stabilizerLevel */
+  stabilizerSpeedAdaptive?: boolean;
+  stabilizerFastLevel?: number;
+  /** 像素完美: 1 px aliased lines drop their L-corner pixels */
+  pixelPerfect?: boolean;
   scatter: number;
   customBrushUrl?: string | null;
   brushType?: 'brush' | 'pencil' | 'pen' | 'airbrush';

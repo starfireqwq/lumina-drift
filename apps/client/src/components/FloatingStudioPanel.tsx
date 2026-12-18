@@ -6,7 +6,7 @@ import { LiquifyMode } from '../engine/LiquifyEngine';
 import { SmudgeMode } from '../engine/BlurSmudgeEngine';
 import { ColorWheelStudio } from './ColorWheelStudio';
 import { GradientToolEditor } from './workspace/GradientToolEditor';
-import { LayerModel, MAX_STABILIZER_LEVEL, STABILIZER_LEVEL_STEP, ToolType, VectorEraserMode, VectorWidthMode } from '@atelier/shared';
+import { DEFAULT_STABILIZER_FAST_LEVEL, LayerModel, MAX_STABILIZER_LEVEL, STABILIZER_LEVEL_STEP, ToolType, VectorEraserMode, VectorWidthMode } from '@atelier/shared';
 import { AntiAliasSelector } from './AntiAliasSelector';
 import { useI18n } from '../context/I18nContext';
 import {
@@ -549,6 +549,21 @@ export const FloatingStudioPanel: React.FC<FloatingStudioPanelProps> = ({
                     </button>
                   ))}
                 </div>
+                <label className="flex items-center gap-1.5 pt-0.5 text-[10px] text-neutral-300" title={t.studio.stabilizerSpeedHint}>
+                  <input
+                    type="checkbox"
+                    data-setting="stabilizer-speed-compact"
+                    checked={Boolean(brushProps.stabilizerSpeedAdaptive)}
+                    onChange={(e) => onChangeBrushProps({
+                      stabilizerSpeedAdaptive: e.target.checked,
+                      ...(e.target.checked && brushProps.stabilizerFastLevel === undefined ? { stabilizerFastLevel: DEFAULT_STABILIZER_FAST_LEVEL } : {}),
+                    })}
+                  />
+                  {t.studio.stabilizerSpeed}
+                  {brushProps.stabilizerSpeedAdaptive && (
+                    <span className="ml-auto font-mono text-amber-400">→ Lv. {brushProps.stabilizerFastLevel ?? DEFAULT_STABILIZER_FAST_LEVEL}</span>
+                  )}
+                </label>
               </div>
             )}
 

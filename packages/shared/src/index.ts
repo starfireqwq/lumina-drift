@@ -22,6 +22,7 @@ export * from './color/cmyk-export';
 export * from './brush/pressure-curve';
 export * from './brush/brush-dynamics';
 export * from './brush/stabilizer';
+export * from './brush/pixelPerfect';
 export * from './brush/abr-parser';
 export * from './brush/abr-exporter';
 export * from './brush/sqlite-reader';

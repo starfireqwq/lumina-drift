@@ -7,6 +7,7 @@
 
 import {
   DynamicStabilizer,
+  PixelPerfectFilter,
   MIN_BRUSH_SPACING,
   evaluatePressureCurve,
   evaluateDynamicChannel,
@@ -43,6 +44,10 @@ export interface WorkerBrushConfig {
   eraserMode?: 'hard' | 'soft';
   opacity: number;
   stabilizerLevel: number; // 0 (raw) to 10 (maximum smoothing)
+  /** 依速度調整: the stabilizer level at fast strokes (stabilizerLevel is then the slow one); unset = off */
+  stabilizerFastLevel?: number;
+  /** 像素完美: drop the L-corner pixels of a 1 px aliased line */
+  pixelPerfect?: boolean;
   followSamples?: boolean;
   lowRateInput?: boolean;
   scatter: number; // 0 to 1
@@ -80,6 +85,8 @@ export class StrokeWorkerEngine {
   };
 
   private stabilizer = new DynamicStabilizer(3);
+  private pixelFilter = new PixelPerfectFilter(FLOATS_PER_DAB);
+  private pixelPerfect = false;
 
   // Causal C¹ quadratic midpoint spline state (zero full-segment lookahead delay & zero endpoint hooks)
   private prevAnchor: RawPoint | null = null;
@@ -151,7 +158,11 @@ export class StrokeWorkerEngine {
     // On a dense pen, distributing low opacity over too many dabs loses it to 8-bit alpha rounding.
     this.spacing = Math.max(this.opacityPen ? 0.08 : MIN_BRUSH_SPACING, config.spacing);
     this.stabilizer.setLevel(config.stabilizerLevel ?? 3);
+    this.stabilizer.setSpeedAdaptive(config.stabilizerFastLevel);
     this.stabilizer.setLowRateInput(config.lowRateInput ?? false);
+    // Only a 1 px aliased line has pixel corners to clean up
+    this.pixelPerfect = Boolean(config.pixelPerfect) && config.antiAlias === 'none' && config.size < 1.5;
+    this.pixelFilter.reset();
     this.stabilizer.reset(initialPoint);
 
     this.distanceToNextDab = 0;
@@ -174,7 +185,7 @@ export class StrokeWorkerEngine {
     this.trackPen(initialPoint);
 
     // Generate the initial dab at start of stroke
-    return this.generateInitialDab(initialPoint);
+    return this.pixelFiltered(this.generateInitialDab(initialPoint));
   }
 
   public setPressureCurve(curve: PressureCurveConfig, followSamples = false) {
@@ -424,7 +435,15 @@ export class StrokeWorkerEngine {
       this.appendSmoothedPoint(smoothed, generatedDabsList);
     }
 
-    return new Float32Array(generatedDabsList);
+    return this.pixelFiltered(generatedDabsList);
+  }
+
+  /** 像素完美 pass over freshly generated dabs (no-op for other brushes); `end` also releases the held pixel. */
+  private pixelFiltered(dabs: ArrayLike<number>, end = false): Float32Array {
+    if (!this.pixelPerfect) return dabs instanceof Float32Array ? dabs : new Float32Array(dabs);
+    const out = this.pixelFilter.push(dabs);
+    if (end) this.pixelFilter.flush(out);
+    return new Float32Array(out);
   }
 
   public finishStroke(lastPoint?: RawPoint): Float32Array {
@@ -492,7 +511,7 @@ export class StrokeWorkerEngine {
     this.rawTailLow = 1;
     this.isSettling = false;
     this.stabilizer.reset();
-    return new Float32Array(generatedDabsList);
+    return this.pixelFiltered(generatedDabsList, true);
   }
 
   /**

@@ -2,6 +2,7 @@ import { BrushProperties, BrushRenderer } from './BrushRenderer';
 import { CanvasViewport } from './Viewport';
 import {
   applyPostCorrection,
+  DEFAULT_STABILIZER_FAST_LEVEL,
   isStrokeTaperActive,
   normalizeStrokeTaper,
   resolveStrokeFinishing,
@@ -683,6 +684,8 @@ export class StrokePipeline {
       eraserMode: this.eraserProps?.eraserMode,
       opacity: props.opacity,
       stabilizerLevel: props.stabilizerLevel,
+      stabilizerFastLevel: props.stabilizerSpeedAdaptive ? props.stabilizerFastLevel ?? DEFAULT_STABILIZER_FAST_LEVEL : undefined,
+      pixelPerfect: props.pixelPerfect,
       // Pen and raw strokes reach the latest sample without a half-packet of spline lag.
       // On Android (including external pen displays under DeX), keep C¹ quadratic midpoint splines
       // when stabilizer > 0 so fast curves stay smooth instead of forming polygonal kinks.

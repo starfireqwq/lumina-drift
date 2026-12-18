@@ -1378,6 +1378,11 @@ export interface Translations {
     wetEdges: string;
     textureInvert: string;
     textureSoft: string;
+    stabilizerSpeed: string;
+    stabilizerSpeedHint: string;
+    stabilizerFast: string;
+    pixelPerfect: string;
+    pixelPerfectHint: string;
     textureSoftHint: string;
     textureEraserInvert: string;
     textureEraserInvertHint: string;

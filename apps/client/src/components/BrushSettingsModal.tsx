@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { MAX_STABILIZER_LEVEL, STABILIZER_LEVEL_STEP, MIN_BRUSH_SPACING } from '@atelier/shared';
+import { DEFAULT_STABILIZER_FAST_LEVEL, MAX_STABILIZER_LEVEL, STABILIZER_LEVEL_STEP, MIN_BRUSH_SPACING } from '@atelier/shared';
 import { Paintbrush, RotateCcw, Upload } from 'lucide-react';
 import { AtelierModal, modalButton } from './AtelierModal';
 import { atelierConfirm } from './atelierDialogStore';
@@ -30,6 +30,19 @@ interface BrushSettingsModalProps {
   savePresetName?: string | null;
   onSaveToPreset?: () => Promise<boolean> | boolean;
 }
+
+/** A switch row with a one-line explanation, styled like the other brush settings rows */
+const CheckRow: React.FC<{ label: string; hint: string; setting: string; checked: boolean; onChange: (on: boolean) => void }> = ({
+  label, hint, setting, checked, onChange,
+}) => (
+  <label className="flex items-start justify-between gap-2 rounded-lg border border-neutral-800 bg-neutral-900/60 px-2.5 py-2 text-[11px] text-neutral-200 cursor-pointer" title={hint}>
+    <span className="flex flex-col gap-0.5">
+      <span className="font-medium text-neutral-100">{label}</span>
+      <span className="text-[10px] text-neutral-400">{hint}</span>
+    </span>
+    <input type="checkbox" data-setting={setting} checked={checked} onChange={(e) => onChange(e.target.checked)} className="mt-0.5 shrink-0" />
+  </label>
+);
 
 const Field: React.FC<{ label: string; hint: string; value: number; min: number; max: number; step?: number; format: (v: number) => string; onChange: (v: number) => void }> = ({
   label, hint, value, min, max, step = 1, format, onChange,
@@ -147,6 +160,18 @@ export const BrushSettingsModal: React.FC<BrushSettingsModalProps> = ({
             <Field label={t.toolOptions.stabilizer} hint={t.studio.stabilizerHint} value={p.stabilizerLevel}
               min={0} max={MAX_STABILIZER_LEVEL} step={STABILIZER_LEVEL_STEP} format={String}
               onChange={(v) => onChange({ stabilizerLevel: v })} />
+            <CheckRow label={t.studio.stabilizerSpeed} hint={t.studio.stabilizerSpeedHint} setting="stabilizer-speed"
+              checked={Boolean(p.stabilizerSpeedAdaptive)}
+              onChange={(on) => onChange({ stabilizerSpeedAdaptive: on, ...(on && p.stabilizerFastLevel === undefined ? { stabilizerFastLevel: DEFAULT_STABILIZER_FAST_LEVEL } : {}) })} />
+            {p.stabilizerSpeedAdaptive && (
+              <Field label={t.studio.stabilizerFast} hint={t.studio.stabilizerSpeedHint} value={p.stabilizerFastLevel ?? DEFAULT_STABILIZER_FAST_LEVEL}
+                min={0} max={MAX_STABILIZER_LEVEL} step={STABILIZER_LEVEL_STEP} format={String}
+                onChange={(v) => onChange({ stabilizerFastLevel: v })} />
+            )}
+            {!isEraser && (
+              <CheckRow label={t.studio.pixelPerfect} hint={t.studio.pixelPerfectHint} setting="pixel-perfect"
+                checked={Boolean(p.pixelPerfect)} onChange={(on) => onChange({ pixelPerfect: on })} />
+            )}
             <label
               className="flex items-start justify-between gap-2 rounded-lg border border-neutral-800 bg-neutral-900/60 px-2.5 py-2 text-[11px] text-neutral-200 cursor-pointer"
               title={t.settings.touchSimulatedPressureDesc}
