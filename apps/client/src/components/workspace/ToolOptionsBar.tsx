@@ -337,6 +337,8 @@ const SliderField: React.FC<{
 
 export interface ToolOptionsBarProps {
   currentTool: ToolType;
+  /** Layers marked as reference (light bulb) that still exist: the eyedropper's 參考圖層 source */
+  markedReferenceCount?: number;
   textVertical: boolean;
   textFontFamily: string;
   onTextVertical: (vertical: boolean) => void;
@@ -850,6 +852,7 @@ export const ToolOptionsBar: React.FC<ToolOptionsBarProps> = (p) => {
             onChange={(sampleSource) => updateValuePickerSettings({ sampleSource })}
             options={[
               { id: 'canvas', label: tr.toolOptions.eyedropperAllLayers },
+              { id: 'reference', label: tr.toolOptions.refMarked },
               { id: 'layer', label: tr.toolOptions.refCurrentLayer },
             ]} />
           {eyedropper.sampleSource === 'canvas' ? (
@@ -866,7 +869,10 @@ export const ToolOptionsBar: React.FC<ToolOptionsBarProps> = (p) => {
               </label>
             </span>
           ) : (
-            <span className="shrink-0 text-[11px] text-neutral-500">{tr.toolOptions.eyedropperLayerHint}</span>
+            <span className="shrink-0 text-[11px] text-neutral-500" data-eyedropper-source-hint>
+              {eyedropper.sampleSource === 'layer' ? tr.toolOptions.eyedropperLayerHint
+                : p.markedReferenceCount ? tr.toolOptions.eyedropperReferenceHint : tr.toolOptions.refNoMarkedHint}
+            </span>
           )}
           <Sep />
           <SliderField label={tr.valuePicker.sampleRadius} value={eyedropper.sampleRadius} max={EYEDROPPER_RADIUS_MAX} suffix="px"

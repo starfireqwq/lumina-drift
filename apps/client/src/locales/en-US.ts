@@ -439,6 +439,7 @@ export const enUS: Translations = {
     eyedropperIgnoreOpacity: 'Ignore Layer Opacity',
     eyedropperIgnoreOpacityHint: 'Picks as if every layer and folder were 100% opaque, so you get the colour that was painted',
     eyedropperLayerHint: 'Picks only the colours on the current layer itself, which blending modes and opacity never change',
+    eyedropperReferenceHint: 'Picks the painted colour of the layers marked as reference (light bulb in the Layers panel), unaffected by blending modes and opacity',
     gapClosing: 'Close Gap',
     gapStrict: 'Strict (0px)',
     gapMid: 'Subtle Gap (4px)',

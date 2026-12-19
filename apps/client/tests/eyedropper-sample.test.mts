@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { eyedropperSampleLayers } from '../src/engine/color/eyedropperSample.ts';
+import { compositeOver, eyedropperSampleLayers } from '../src/engine/color/eyedropperSample.ts';
 import { normalizeValuePickerSettings } from '../src/components/valuePicker/valuePickerSettings.ts';
 
 type L = { id: string; blendMode: 'normal' | 'multiply' | 'screen'; opacity: number; layerType: 'raster' | 'group' | 'adjustment' | 'mask' };
@@ -34,4 +34,14 @@ test('eyedropper settings default to the whole canvas with nothing ignored', () 
   const n = normalizeValuePickerSettings({ sampleSource: 'layer', sampleIgnoreBlend: true, sampleIgnoreOpacity: true });
   assert.deepEqual([n.sampleSource, n.sampleIgnoreBlend, n.sampleIgnoreOpacity], ['layer', true, true]);
   assert.equal(normalizeValuePickerSettings({ sampleSource: 'bogus' as never }).sampleSource, 'canvas');
+});
+
+test('reference layers are composited bottom to top with premultiplied over', () => {
+  assert.equal(compositeOver([]), undefined);
+  const bottom = new Uint8Array([255, 128, 0, 255, 0, 0, 0, 0]);
+  const top = new Uint8Array([32, 48, 128, 128, 0, 0, 0, 0]); // half-covered blue
+  const out = compositeOver([bottom, top])!;
+  assert.deepEqual([...out], [159, 112, 128, 255, 0, 0, 0, 0]);
+  assert.deepEqual([...bottom.slice(0, 4)], [255, 128, 0, 255]); // inputs untouched
+  assert.equal(normalizeValuePickerSettings({ sampleSource: 'reference' }).sampleSource, 'reference');
 });

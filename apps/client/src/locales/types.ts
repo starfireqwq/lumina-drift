@@ -420,6 +420,7 @@ export interface Translations {
     eyedropperIgnoreOpacity: string;
     eyedropperIgnoreOpacityHint: string;
     eyedropperLayerHint: string;
+    eyedropperReferenceHint: string;
     gapClosing: string;
     gapStrict: string;
     gapMid: string;

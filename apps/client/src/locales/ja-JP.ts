@@ -439,6 +439,7 @@ export const jaJP: Translations = {
     eyedropperIgnoreOpacity: 'レイヤーの不透明度を無視',
     eyedropperIgnoreOpacityHint: 'すべてのレイヤーとフォルダーを不透明度 100% として色を取得し、塗った元の色を返します',
     eyedropperLayerHint: '現在のレイヤー自身の色だけを取得します。合成モードや不透明度の影響はもともと受けません',
+    eyedropperReferenceHint: '参照レイヤー（レイヤーパネルの電球ボタン）に指定したレイヤーの元の色を取得します。合成モードや不透明度の影響は受けません',
     gapClosing: '隙間閉じ',
     gapStrict: '厳密 (0px)',
     gapMid: '小 (4px)',

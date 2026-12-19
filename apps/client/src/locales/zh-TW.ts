@@ -439,6 +439,7 @@ export const zhTW: Translations = {
     eyedropperIgnoreOpacity: '忽略圖層不透明度',
     eyedropperIgnoreOpacityHint: '吸色時把每個圖層和資料夾都當成 100% 不透明，取回原本畫上的顏色',
     eyedropperLayerHint: '只吸當前圖層自己的顏色，本來就不受混合模式和不透明度影響',
+    eyedropperReferenceHint: '只吸標記為參考圖層（圖層面板燈泡按鈕）的原本顏色，不受混合模式和不透明度影響',
     gapClosing: '補縫',
     gapStrict: '嚴格閉合',
     gapMid: '微小缺口自動補合',

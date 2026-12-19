@@ -439,6 +439,7 @@ export const zhCN: Translations = {
     eyedropperIgnoreOpacity: '忽略图层不透明度',
     eyedropperIgnoreOpacityHint: '吸色时把每个图层和文件夹都当成 100% 不透明，取回原本画上的颜色',
     eyedropperLayerHint: '只吸当前图层自己的颜色，本来就不受混合模式和不透明度影响',
+    eyedropperReferenceHint: '只吸标记为参考图层（图层面板灯泡按钮）的原本颜色，不受混合模式和不透明度影响',
     gapClosing: '闭合间隙',
     gapStrict: '严格闭合',
     gapMid: '微小缺口自动补合',

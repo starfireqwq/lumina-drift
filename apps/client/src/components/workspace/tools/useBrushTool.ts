@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react';
 import { averageSampleBlock, getValuePickerSettings, sampleRect } from '../../valuePicker/valuePickerSettings';
+import { compositeOver, loadReferenceLayerIds } from '../../../engine/color/eyedropperSample';
 import { Sprite, Texture } from 'pixi.js';
 import { DEFAULT_TILE_SIZE, type CanvasModel, type LayerModel, type ScopedUndoOp, type TileData, type ToolType } from '@atelier/shared';
 import { applyColorOutline, OutlineSettings } from '../../../engine/colorOutline';
@@ -560,11 +561,19 @@ export function useBrushTool(ctx: ToolContext) {
     const rect = sampleRect(local.x, local.y, sampleRadius, canvas.width, canvas.height);
     const region = { x: rect.x, y: rect.y, w: rect.w, h: rect.h };
     let px: Uint8Array | undefined;
+    const readOwn = async (id: string) => (lm.isGroup(id) ? await lm.readGroupRegionsAsync(id, [region]) : await lm.readAsync(id, [region]))[0];
+    // 參考圖層: the marked layers' own pixels, bottom to top (none marked: the whole canvas, like the bucket)
+    const order = new Map(ctx.layers.map((l) => [l.id, l.sortOrder ?? 0]));
+    const references = settings.sampleSource === 'reference'
+      ? loadReferenceLayerIds(canvas.id).filter((id) => order.has(id) && (lm.isGroup(id) || lm.getLayerItem(id)))
+        .sort((a, b) => (order.get(a) ?? 0) - (order.get(b) ?? 0))
+      : [];
     if (settings.sampleSource === 'layer' && layer && layer.layerType !== 'adjustment') {
       // The layer's own colour: its blend mode and opacity never touch these pixels
-      if (layer.layerType === 'group') [px] = await lm.readGroupRegionsAsync(layer.id, [region]);
-      else if (lm.getLayerItem(layer.id)) [px] = await lm.readAsync(layer.id, [region]);
+      if (layer.layerType === 'group' || lm.getLayerItem(layer.id)) px = await readOwn(layer.id);
       else return null;
+    } else if (references.length) {
+      px = compositeOver(await Promise.all(references.map(readOwn)));
     } else {
       px = await lm.readCompositeSampleAsync(region, true, {
         ignoreBlend: settings.sampleIgnoreBlend, ignoreOpacity: settings.sampleIgnoreOpacity,
