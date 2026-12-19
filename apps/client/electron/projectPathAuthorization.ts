@@ -1,7 +1,7 @@
 import path from 'node:path';
 
 const MAX_AUTHORIZED_PROJECT_PATHS = 500;
-const PROJECT_EXTENSIONS = new Set(['.lumina', '.psd', '.ora']);
+const PROJECT_EXTENSIONS = new Set(['.lumina', '.luminaproj', '.psd', '.ora']);
 
 export function normalizeProjectPathKey(filePath: string): string {
   const resolvedPath = path.resolve(filePath);

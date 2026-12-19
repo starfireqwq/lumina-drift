@@ -12,6 +12,7 @@ import {
   normalizeLayerComps,
   remapLayerComps,
   type LayerComp,
+  shotFoldersOf,
 } from '@atelier/shared';
 import { ApiService } from '../services/api';
 import { OfflineSessionStore } from '../services/offlineStore';
@@ -58,7 +59,7 @@ const HISTORY_FILE_OVERHEAD_BYTES = 8 * 1024 * 1024;
 
 export function projectFilename(canvas: CanvasModel, format: ProjectSaveFormat = 'lumina'): string {
   const title = (canvas.title || 'artwork').replace(/[\\/:*?"<>|]/g, '_');
-  return title.toLowerCase().endsWith(`.${format}`) ? title : `${title.replace(/\.(lumina|psd|ora)$/i, '')}.${format}`;
+  return title.toLowerCase().endsWith(`.${format}`) ? title : `${title.replace(/\.(luminaproj|lumina|psd|ora)$/i, '')}.${format}`;
 }
 
 export interface LuminaProjectMeta {
@@ -251,7 +252,7 @@ export interface LuminaProjectProgress {
   percent: number;
 }
 
-type OnProjectProgress = (progress: LuminaProjectProgress) => void;
+export type OnProjectProgress = (progress: LuminaProjectProgress) => void;
 
 interface TilePackAccess {
   readLayerTiles: (layerId: string) => Promise<TileData[]>;
@@ -676,6 +677,10 @@ export class LuminaProjectEngine {
       throw new Error('此檔案不包含 project.json，不是有效的 .lumina 專案檔。');
     }
     const rawMeta = JSON.parse(await budget.readString(projectFile));
+    const { isShotProjectJson, unpackShotProject } = await import('./shotProjectFile');
+    if (isShotProjectJson(rawMeta)) {
+      return unpackShotProject(zip, budget, rawMeta, (bytes) => LuminaProjectEngine.unpackProject(bytes, undefined, signal), filePath);
+    }
     const meta = migrateLuminaProject(rawMeta);
 
     const hierarchyFile = zip.file('layers/hierarchy.json');
@@ -1027,9 +1032,14 @@ export class LuminaProjectEngine {
     if (options?.onlyExisting && (!desktop?.saveLuminaFile || !targetPath)) return { saved: false };
     let format = targetPath ? detectProjectSaveFormat(targetPath)
       : options?.preferredFormat ?? detectProjectSaveFormat(previousPath);
+    // 多鏡頭: a canvas with shots is an animation project (.luminaproj); a .lumina it came from stays as it was
+    if (format === 'lumina' && shotFoldersOf(layers).length) {
+      format = 'luminaproj';
+      if (targetPath && detectProjectSaveFormat(targetPath) !== 'luminaproj') targetPath = undefined;
+    }
     const { onProgress, fastAccess } = options ?? {};
     const nameFor = (f: ProjectSaveFormat) => options?.defaultName
-      ? `${options.defaultName.replace(/[\\/:*?"<>|]/g, '_').replace(/\.(lumina|psd|ora)$/i, '')}.${f}`
+      ? `${options.defaultName.replace(/[\\/:*?"<>|]/g, '_').replace(/\.(luminaproj|lumina|psd|ora)$/i, '')}.${f}`
       : projectFilename(canvas, f);
     const pickName = (f: ProjectSaveFormat) => historySaveAs && f === 'lumina'
       ? nameFor(f).replace(/\.lumina$/i, '-replay.lumina')
@@ -1333,6 +1343,12 @@ export class LuminaProjectEngine {
         OfflineSessionStore.setCanvasFileHasHistory(canvas.id, Boolean(history?.written));
       }
       return { saved: true, filename, filePath: res.filePath, previewDataUrl, format, history };
+    } else if (format === 'luminaproj') {
+      const { packShotProject } = await import('./shotProjectFile');
+      packed = await packShotProject({
+        canvas, layers, getLayerCanvases, onProgress, appVersion: LUMINA_APP_VERSION, createdAt: canvas.createdAt,
+        packOne: (c, ls, read) => this.packProject(c, ls, read, undefined, undefined, options?.signal),
+      });
     } else {
       packed = await this.packProject(canvas, layers, getLayerCanvases, onProgress, fastAccess, options?.signal, undefined, {
         includeHistory,
@@ -1367,7 +1383,7 @@ export class LuminaProjectEngine {
       return { saved: true, filename, filePath: res.filePath, previewDataUrl, format, history };
     }
 
-    const mime = { lumina: LUMINA_MIMETYPE, psd: 'image/vnd.adobe.photoshop', ora: ORA_MIMETYPE }[format];
+    const mime = { lumina: LUMINA_MIMETYPE, luminaproj: 'application/x-lumina-drift-shot-project', psd: 'image/vnd.adobe.photoshop', ora: ORA_MIMETYPE }[format];
     const blob = packed.blob ?? new Blob([packed.uint8 as BlobPart], { type: mime });
     if (handle) {
       await writeProjectFile(canvas.id, handle, blob);

@@ -115,7 +115,7 @@ final class ProjectFiles implements LocalBridgeServer.SaveTarget {
     static boolean isSupportedProjectFileName(String name) {
         if (name == null) return false;
         String lower = name.trim().toLowerCase(Locale.ROOT);
-        return lower.endsWith(".lumina") || lower.endsWith(".psd")
+        return lower.endsWith(".lumina") || lower.endsWith(".luminaproj") || lower.endsWith(".psd")
             || lower.endsWith(".kra") || lower.endsWith(".clip") || lower.endsWith(".svg")
             || lower.endsWith(".ora") || lower.endsWith(".procreate");
     }

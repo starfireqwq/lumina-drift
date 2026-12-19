@@ -1867,7 +1867,7 @@ const AppContent: React.FC = () => {
     }
     const existingPath = OfflineSessionStore.getCanvasFilePath(currentCanvas.id);
     const initialFormat = detectProjectSaveFormat(existingPath);
-    const saveFormatLabels = { lumina: '專案', psd: 'PSD', ora: 'ORA' };
+    const saveFormatLabels = { lumina: '專案', luminaproj: '動畫專案', psd: 'PSD', ora: 'ORA' };
     const initialFormatLabel = saveFormatLabels[initialFormat];
     const savingLabel = `⏳ 正在${saveAs ? '另存' : '儲存'}${initialFormatLabel}「${currentCanvas.title}」`;
     showProjectToast(`${savingLabel}…`, true);
@@ -2784,7 +2784,7 @@ const AppContent: React.FC = () => {
         <input
           ref={luminaInputRef}
           type="file"
-          accept=".lumina,.psd,.kra,.clip,.svg,.ora,.procreate,.zip"
+          accept=".lumina,.luminaproj,.psd,.kra,.clip,.svg,.ora,.procreate,.zip"
           hidden
           onChange={(e) => {
             const file = e.target.files?.[0];
@@ -2854,7 +2854,7 @@ const AppContent: React.FC = () => {
       <input
         ref={luminaInputRef}
         type="file"
-        accept=".lumina,.psd,.kra,.clip,.svg,.ora,.procreate,.zip"
+        accept=".lumina,.luminaproj,.psd,.kra,.clip,.svg,.ora,.procreate,.zip"
         hidden
         onChange={(e) => {
           const file = e.target.files?.[0];

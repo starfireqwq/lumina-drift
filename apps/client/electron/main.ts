@@ -99,7 +99,7 @@ function isAuthorizedProjectPath(filePath: string | null | undefined): filePath 
 function extractLuminaPathFromArgs(args: string[]): string | null {
   for (const arg of args) {
     if (!arg || arg.startsWith('-')) continue;
-    if (/\.(lumina|psd|kra|clip|svg|ora|procreate)$/i.test(arg) && fs.existsSync(arg)) {
+    if (/\.(luminaproj|lumina|psd|kra|clip|svg|ora|procreate)$/i.test(arg) && fs.existsSync(arg)) {
       return path.resolve(arg);
     }
   }
@@ -111,7 +111,7 @@ pendingLuminaPath = extractLuminaPathFromArgs(process.argv.slice(1));
 /**
  * Atomically writes binary data to targetPath via a temporary `.tmp` file + fsync + rename.
  */
-type ProjectSaveFormat = 'lumina' | 'psd' | 'ora';
+type ProjectSaveFormat = 'lumina' | 'luminaproj' | 'psd' | 'ora';
 
 async function writeProjectAtomically(targetPath: string, data: Uint8Array, format: ProjectSaveFormat): Promise<void> {
   // Lumina and OpenRaster both start with a ZIP local file header.
@@ -970,12 +970,13 @@ ipcMain.handle(
 
 const projectSaveFilters: Record<ProjectSaveFormat, Electron.FileFilter> = {
   lumina: { name: 'Lumina Drift Project (.lumina)', extensions: ['lumina'] },
+  luminaproj: { name: 'Lumina Drift Animation Project (.luminaproj)', extensions: ['luminaproj'] },
   psd: { name: 'Adobe Photoshop (.psd)', extensions: ['psd'] },
   ora: { name: 'OpenRaster (.ora)', extensions: ['ora'] },
 };
 
 function resolveProjectSaveFormat(format?: ProjectSaveFormat): ProjectSaveFormat {
-  return format === 'psd' || format === 'ora' ? format : 'lumina';
+  return format === 'psd' || format === 'ora' || format === 'luminaproj' ? format : 'lumina';
 }
 
 async function pickProjectSavePath(defaultName: string, format: ProjectSaveFormat, chooseFormat: boolean) {
@@ -1136,12 +1137,13 @@ ipcMain.handle(
   async (event): Promise<{ opened: boolean; filePath?: string; data?: Uint8Array; parsedLumina?: NativeParsedLumina }> => {
     if (!isAuthorizedMainSender(event)) return { opened: false };
     const result = await dialog.showOpenDialog(mainWindow!, {
-      title: '開啟專案 (.lumina / .psd / .kra / .clip / .svg / .ora / .procreate / XDTS .zip)',
+      title: '開啟專案 (.lumina / .luminaproj / .psd / .kra / .clip / .svg / .ora / .procreate / XDTS .zip)',
       properties: ['openFile'],
       filters: [
-        { name: '支援的繪圖專案與動畫互通包', extensions: ['lumina', 'psd', 'kra', 'clip', 'svg', 'ora', 'procreate', 'zip'] },
+        { name: '支援的繪圖專案與動畫互通包', extensions: ['lumina', 'luminaproj', 'psd', 'kra', 'clip', 'svg', 'ora', 'procreate', 'zip'] },
         { name: 'XDTS 動畫互通包 (.zip)', extensions: ['zip'] },
         { name: 'Lumina Drift Project (.lumina)', extensions: ['lumina'] },
+        projectSaveFilters.luminaproj,
         { name: 'Adobe Photoshop (.psd)', extensions: ['psd'] },
         { name: 'Krita Document (.kra)', extensions: ['kra'] },
         projectSaveFilters.ora,
