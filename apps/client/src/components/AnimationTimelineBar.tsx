@@ -2,8 +2,8 @@ import React, { useEffect, useMemo, useRef, useState, useSyncExternalStore } fro
 import { createPortal } from 'react-dom';
 import {
   drawingStops, scrubStopIndex,
-  AnimationEngine, AnimationTrack, MAX_FLIP_SPAN, MAX_HOLD, MAX_ONION, MAX_TIMELINE_FRAMES, ONION_MODES, OnionSkinConfig, PLAYBACK_SPEEDS, TIMELINE_SLACK, celLayerOf, entryIndexAt, entryStart,
-  formatTimecode, parseTimecode, planBatchMoveTrackClips, planMergeTrackClips, planMoveTrackClip, planRepeatCels, planSplitTrackClip, planTrimTrackClip, removeTimelineLabel, trackClipsOf, trackLength, upsertTimelineLabel, upsertTransformKeyframe, removeTransformKeyframe, moveTransformKeyframe, addOpacityFade, type AnimationClip, type OnionMode, type TimecodeMode,
+  ANIMATION_FPS_CHOICES, AnimationEngine, AnimationTrack, MAX_FLIP_SPAN, MAX_HOLD, MAX_ONION, MAX_TIMELINE_FRAMES, ONION_MODES, OnionSkinConfig, PLAYBACK_SPEEDS, TIMELINE_SLACK, celLayerOf, entryIndexAt, entryStart,
+  formatTimecode, parseTimecode, sameOnionConfig, planBatchMoveTrackClips, planMergeTrackClips, planMoveTrackClip, planRepeatCels, planSplitTrackClip, planTrimTrackClip, removeTimelineLabel, trackClipsOf, trackLength, upsertTimelineLabel, upsertTransformKeyframe, removeTransformKeyframe, moveTransformKeyframe, addOpacityFade, type AnimationClip, type OnionMode, type TimecodeMode,
 } from '../engine/AnimationEngine';
 import {
   clearLightTable,
@@ -34,6 +34,7 @@ import {
 import {
   Camera, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Clapperboard, ClipboardPaste, Copy, Download, Eye, EyeOff, Film, Folder, FolderPlus, Headphones, Lamp, Smile, Link2, ListOrdered, Loader2, MessageSquare, Minus, Music, Pause, Play, Plus,
   Repeat, Repeat2, Scissors, SkipBack, SkipForward, SlidersHorizontal, TableProperties, Tag, Trash2, Users, Volume2, VolumeX, X,
+  ExternalLink,
 } from 'lucide-react';
 import { AtelierModal, modalButton } from './AtelierModal';
 import { AtelierSwitch } from './AtelierSwitch';
@@ -146,7 +147,7 @@ interface AnimationTimelineBarProps {
   lengthIsSet: boolean;
   /** Frames, or null for automatic */
   onSetLength: (frames: number | null) => void;
-  /** Light table (透光桌): reference cels this viewer picked */
+  /** Light table (透光台): reference cels this viewer picked */
   lightTable: LightTableState;
   onUpdateLightTable: (fn: (state: LightTableState) => LightTableState) => void;
   /** Out-of-Pegs (離位描繪): handles on the canvas for the previous / next onion-skin drawing */
@@ -210,6 +211,11 @@ interface AnimationTimelineBarProps {
   /** Phase E2: Light Table floating ToolWindow toggle */
   lightWindowOpen?: boolean;
   onToggleLightWindow?: () => void;
+  /** Opens the onion skin tab of the onion skin & light table window */
+  onOpenOnionWindow?: () => void;
+  /** The floating playback panel */
+  playbackWindowOpen?: boolean;
+  onTogglePlaybackWindow?: () => void;
   /** Phase E3: Local Audio Tracks & metadata */
   audioLayers?: LayerModel[];
   audioAssetSummaries?: Record<string, AudioAssetSummary>;
@@ -273,7 +279,7 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
   activeLayer, canvasWidth = 1920, canvasHeight = 1080, onUpdateLayerKeyframes,
   liveKeyframeEval, showKeyframeHandles, onToggleKeyframeHandles, showMotionPath, onToggleMotionPath,
   cameraLayer = null, cameraWindowOpen = false, onToggleCameraWindow, cameraPreviewActive = false, onToggleCameraPreview,
-  lightWindowOpen = false, onToggleLightWindow,
+  lightWindowOpen = false, onToggleLightWindow, onOpenOnionWindow, playbackWindowOpen = false, onTogglePlaybackWindow,
   audioLayers = [], audioAssetSummaries = {}, audioWindowOpen = false, onToggleAudioWindow, audioScrubEnabled = false, onToggleAudioScrub, onToggleAudioMute, onUpdateAudioTrack,
   storyboardOpen = false, storyboardCutCount = 0, onToggleStoryboard,
   xsheetOpen = false, onToggleXSheet,
@@ -434,17 +440,7 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
       const nextRange = engine.getRange();
       setRange((prev) => (prev?.start === nextRange?.start && prev?.end === nextRange?.end ? prev : nextRange));
       const nextOnion = engine.getOnionSkinConfig();
-      setOnionSkin((prev) =>
-        prev.enabled === nextOnion.enabled &&
-        prev.prevFramesCount === nextOnion.prevFramesCount &&
-        prev.nextFramesCount === nextOnion.nextFramesCount &&
-        prev.opacity === nextOnion.opacity &&
-        prev.prevColor === nextOnion.prevColor &&
-        prev.nextColor === nextOnion.nextColor &&
-        prev.mode === nextOnion.mode
-          ? prev
-          : nextOnion
-      );
+      setOnionSkin((prev) => (sameOnionConfig(prev, nextOnion) ? prev : nextOnion));
     });
     const unsubPlay = engine.onPlaybackStateChange((playing) => {
       setIsPlaying(playing);
@@ -1206,10 +1202,16 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
               <span className="text-[10px] font-bold text-neutral-500">FPS</span>
               <select value={fps} disabled={!can.editFolder} onChange={(e) => onFpsChange(Number(e.target.value))} aria-label={t.animation.fpsAria}
                 className="atelier-field h-6 px-1 text-[11px]">
-                {[6, 8, 12, 15, 24, 30].map((f) => <option key={f} value={f}>{f}</option>)}
+                {ANIMATION_FPS_CHOICES.map((f) => <option key={f} value={f}>{f}</option>)}
               </select>
             </label>
             {playbackControls(false)}
+            {onTogglePlaybackWindow && (
+              <button type="button" data-testid="timeline-playback-window-btn" onClick={onTogglePlaybackWindow} aria-pressed={playbackWindowOpen}
+                title={t.animation.playbackWindowHint} aria-label={t.animation.playbackWindowTitle} className={chip(playbackWindowOpen)}>
+                <Clapperboard className="h-3.5 w-3.5" />
+              </button>
+            )}
             <button type="button" data-testid="timeline-onion-btn" onClick={() => setPanel(panel === 'onion' ? null : 'onion')} aria-pressed={panel === 'onion'}
               title={t.animation.onionSkinTooltip} className={chip(onionSkin.enabled)}>
               <Eye className="h-3.5 w-3.5" />{t.animation.onionSkin}
@@ -1312,6 +1314,12 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
                 <button type="button" onClick={() => updateOnion({ enabled: !onionSkin.enabled })} aria-pressed={onionSkin.enabled} className={chip(onionSkin.enabled)}>
                   {onionSkin.enabled ? t.animation.onionSkinOn : t.animation.onionSkinOff}
                 </button>
+                {onOpenOnionWindow && (
+                  <button type="button" onClick={() => { setPanel(null); onOpenOnionWindow(); }} title={t.animation.onionOpenWindowHint}
+                    data-testid="anim-onion-open-window" className={chip(false)}>
+                    <ExternalLink className="h-3.5 w-3.5" />{t.animation.onionOpenWindow}
+                  </button>
+                )}
                 {stepper(t.animation.onionPrev, onionSkin.prevFramesCount, (n) => updateOnion({ prevFramesCount: n }), 0, MAX_ONION)}
                 {stepper(t.animation.onionNext, onionSkin.nextFramesCount, (n) => updateOnion({ nextFramesCount: n }), 0, MAX_ONION)}
                 <span role="radiogroup" aria-label={t.animation.onionMode} className="flex shrink-0 overflow-hidden rounded-lg border border-neutral-700/70">
@@ -3048,6 +3056,11 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
                 <button type="button" onClick={() => updateOnion({ enabled: !onionSkin.enabled })} aria-pressed={onionSkin.enabled} className={chip(onionSkin.enabled)}>
                   <Eye className="h-3.5 w-3.5" />{onionSkin.enabled ? t.animation.onionSkinOn : t.animation.onionSkinOff}
                 </button>
+                {onOpenOnionWindow && (
+                  <button type="button" data-testid="phone-drawer-onion-window" onClick={() => { setPhoneDrawerOpen(false); onOpenOnionWindow(); }} className={chip(false)}>
+                    <ExternalLink className="h-3.5 w-3.5" />{t.animation.onionOpenWindow}
+                  </button>
+                )}
                 {stepper(t.animation.onionPrev, onionSkin.prevFramesCount, (n) => updateOnion({ prevFramesCount: n }), 0, MAX_ONION)}
                 {stepper(t.animation.onionNext, onionSkin.nextFramesCount, (n) => updateOnion({ nextFramesCount: n }), 0, MAX_ONION)}
                 {stepper(t.animation.flipbookSpan, flipSpan, (n) => { engine.setFlipSpan(n); setFlipSpan(engine.getFlipSpan()); }, 1, MAX_FLIP_SPAN)}
@@ -3113,7 +3126,7 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
                   <span>FPS</span>
                   <select value={fps} disabled={!can.editFolder} onChange={(e) => onFpsChange(Number(e.target.value))} aria-label={t.animation.fpsAria}
                     className="atelier-field h-7 px-1.5 text-xs">
-                    {[6, 8, 12, 15, 24, 30].map((f) => <option key={f} value={f}>{f}</option>)}
+                    {ANIMATION_FPS_CHOICES.map((f) => <option key={f} value={f}>{f}</option>)}
                   </select>
                 </label>
                 {playbackControls(true)}

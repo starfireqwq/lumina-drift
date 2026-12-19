@@ -139,7 +139,33 @@ export interface OnionSkinConfig {
   mode?: OnionMode;
   /** A3: only key drawings (cels marked ○) count as onion skin; a track with no ○ marks shows every drawing */
   keysOnly?: boolean;
+  /**
+   * Each neighbouring drawing's own strength, 0–1 (index 0 = the nearest drawing). Missing (or shorter
+   * than the count) = the even fade (1, 0.8, 0.6… of 5); 0 hides that one drawing
+   */
+  prevFades?: number[];
+  nextFades?: number[];
 }
+
+/** Strength of the onion drawing `distance` steps away (1 = nearest) out of `count` */
+export const onionFadeAt = (fades: readonly number[] | undefined, distance: number, count: number): number => {
+  const own = fades?.[distance - 1];
+  if (typeof own === 'number' && Number.isFinite(own)) return Math.max(0, Math.min(1, own));
+  return count > 0 ? 1 - (distance - 1) / count : 1;
+};
+
+const sameFades = (a?: readonly number[], b?: readonly number[]) =>
+  a === b || (!!a && !!b && a.length === b.length && a.every((v, i) => v === b[i]));
+
+/** Two onion skin settings show the same thing (lets a React state keep its old object) */
+export const sameOnionConfig = (a: OnionSkinConfig, b: OnionSkinConfig): boolean =>
+  a.enabled === b.enabled && a.prevFramesCount === b.prevFramesCount && a.nextFramesCount === b.nextFramesCount &&
+  a.opacity === b.opacity && a.prevColor === b.prevColor && a.nextColor === b.nextColor && a.mode === b.mode &&
+  Boolean(a.keysOnly) === Boolean(b.keysOnly) && sameFades(a.prevFades, b.prevFades) && sameFades(a.nextFades, b.nextFades);
+
+/** The even fade written out, one value per drawing (what the per-drawing sliders start from) */
+export const evenOnionFades = (count: number): number[] =>
+  Array.from({ length: Math.max(0, Math.min(MAX_ONION, count)) }, (_, i) => Math.round((1 - i / Math.max(1, count)) * 100) / 100);
 
 /** Longest timeline that can be set (250 s at 24 FPS) */
 export const MAX_TIMELINE_FRAMES = 6000;
@@ -505,6 +531,37 @@ export const celLayerOf = (e: CelEntry | undefined): string | null => (!e ? null
 
 export const trackLength = (entries: ReadonlyArray<Pick<CelEntry, 'hold' | 'gapBefore'>>) =>
   entries.reduce((n, e) => n + (e.gapBefore ?? 0) + e.hold, 0);
+
+/** In / out points from the frame on screen (playback panel): setting one never leaves the range inside out */
+export function markPlaybackRange(range: { start: number; end: number } | null, frame: number, side: 'in' | 'out', length: number) {
+  const last = Math.max(0, length - 1);
+  const f = Math.max(0, Math.min(last, Math.round(frame)));
+  if (side === 'in') return { start: f, end: Math.max(f, range?.end ?? last) };
+  return { start: Math.min(f, range?.start ?? 0), end: f };
+}
+
+/**
+ * Drawing steps: the frame where the next (dir 1) or previous (dir -1) drawing of a track
+ * starts, seen from frame `t`. Inside a held drawing, going back lands on its own first frame.
+ * `keysOnly`: only drawings marked ○ (key) count. Null when there is none that way.
+ */
+export function adjacentDrawingFrame(
+  entries: ReadonlyArray<Pick<CelEntry, 'hold' | 'gapBefore' | 'mark'>>,
+  t: number,
+  dir: -1 | 1,
+  keysOnly = false,
+): number | null {
+  let cursor = 0;
+  let found: number | null = null;
+  for (const e of entries) {
+    const start = cursor + (e.gapBefore ?? 0);
+    cursor = start + e.hold;
+    if (keysOnly && e.mark !== 'key') continue;
+    if (dir > 0 && start > t) return start;
+    if (dir < 0 && start < t) found = start;
+  }
+  return dir < 0 ? found : null;
+}
 
 /** Timeline frame where entry i starts */
 export function entryStart(entries: ReadonlyArray<Pick<CelEntry, 'hold' | 'gapBefore'>>, i: number): number {
@@ -1289,7 +1346,7 @@ export function animationDisplay<T extends AnimLayer>(
     const onion = folder.id === view?.activeFolderId ? view?.onion : null;
     if (!onion?.enabled || idx < 0) continue;
     const keysOnly = Boolean(onion.keysOnly) && entries.some((e) => e.mark === 'key');
-    const walk = (step: -1 | 1, count: number, color: string) => {
+    const walk = (step: -1 | 1, count: number, color: string, fades: number[] | undefined) => {
       const seen = new Set<string>(shown ? [shown] : []);
       let distance = 0;
       for (let i = idx + step; i >= 0 && i < entries.length && distance < count; i += step) {
@@ -1298,21 +1355,23 @@ export function animationDisplay<T extends AnimLayer>(
         if (keysOnly && entries[i].mark !== 'key') continue;
         seen.add(id);
         distance++;
-        // The nearest drawing at the set opacity, each one further away fainter (1, 0.8, 0.6… of 5).
-        // 'original' only fades it: no colour, so no filter to run
+        // The nearest drawing at the set opacity, each one further away fainter (1, 0.8, 0.6… of 5),
+        // or each drawing's own strength from the onion skin window. 'original' only fades it: no colour, so no filter to run
+        const fade = onionFadeAt(fades, distance, count);
+        if (fade <= 0) continue;
         if (!celState.has(id)) {
           const peg = view?.pegs?.get(id);
           celState.set(id, {
             tint: onion.mode === 'original' ? undefined : tint(color),
             tintShade: onion.mode === 'shade',
-            fade: 1 - (distance - 1) / count,
+            fade,
             ...(peg && !peg.isIdentity ? { lightTransform: peg } : {}),
           });
         }
       }
     };
-    walk(-1, onion.prevFramesCount, onion.prevColor);
-    walk(1, onion.nextFramesCount, onion.nextColor);
+    walk(-1, onion.prevFramesCount, onion.prevColor, onion.prevFades);
+    walk(1, onion.nextFramesCount, onion.nextColor, onion.nextFades);
   }
 
   // A tinted or light-transformed cel folder cascades its tint and light transform to everything inside it
@@ -1510,9 +1569,20 @@ export function onionNeighbour(entries: ReadonlyArray<CelEntry>, time: number, s
 }
 
 const ONION_KEY = 'atelier_onion_skin';
+/** Per-drawing onion strengths as saved: up to 10 values 0–1, anything else dropped (= the even fade) */
+const cleanFades = (v: unknown): number[] | undefined => {
+  if (!Array.isArray(v) || v.length === 0) return undefined;
+  const out = v.slice(0, MAX_ONION).map((n) => {
+    const x = Number(n);
+    return Number.isFinite(x) ? Math.round(Math.max(0, Math.min(1, x)) * 100) / 100 : 1;
+  });
+  return out;
+};
 const LOOP_KEY = 'atelier_anim_loop';
 const FLIP_SPAN_KEY = 'atelier_anim_flip_span';
 const PLAYBACK_KEY = 'atelier_anim_playback_v1';
+/** Frame rates offered by the timeline and the playback panel (3 to 30) */
+export const ANIMATION_FPS_CHOICES = [3, 6, 8, 10, 12, 15, 24, 25, 30] as const;
 /** Playback speed choices (this viewer's own; the frame rate of the animation stays as it is) */
 export const PLAYBACK_SPEEDS = [0.25, 0.5, 0.75, 1, 1.5, 2] as const;
 export const clampPlaybackSpeed = (v: unknown) => {
@@ -1598,6 +1668,8 @@ export class AnimationEngine {
       nextFramesCount: count(c.nextFramesCount),
       mode: ONION_MODES.includes(c.mode as OnionMode) ? c.mode : 'tint',
       keysOnly: Boolean(c.keysOnly),
+      ...(cleanFades(c.prevFades) ? { prevFades: cleanFades(c.prevFades) } : {}),
+      ...(cleanFades(c.nextFades) ? { nextFades: cleanFades(c.nextFades) } : {}),
     };
   }
 

@@ -1,6 +1,7 @@
 import 'pixi.js/unsafe-eval';
 import React, { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
+import type { AnimReferenceTab } from './LightTableWindow';
 import type { PluginAction, PluginManifestModern } from '../plugins/pluginApi';
 import type { PluginV2Result } from '../plugins/pluginRpc';
 import { PluginCanvasTransaction } from '../plugins/pluginCanvasBridge';
@@ -51,6 +52,8 @@ import {
   getShowBrushCrosshair,
   shouldOpenDesktopPopupOnContextMenu,
   subscribeShowBrushCrosshair,
+  getCanvasCursorStyle,
+  canvasCursorCss,
 } from '../engine/inputPreferences';
 import {
   AtelierBrushPreset,
@@ -290,7 +293,7 @@ import { StoryboardStore } from '../services/storyboardStore';
 import { getEffectivePaperColor, readLayerColorPreferences, resolveInheritedCelColorMeta, updateColorOverrides } from '../utils/layerColorDisplay';
 import { getUserColor } from '../utils/userColors';
 import {
-  AnimationEngine, AnimationTrack, animationDisplay, BLANK_CEL_NAME, celEntriesOf, celInsertAt, celLayerOf, celOfLayer, entryIndexAt, entryStart, exportSegments, findAdjacentKeyframe, frameSignature, isAnimationFolder, MAX_HOLD, MAX_TIMELINE_FRAMES, movedByKeyframes,
+  AnimationEngine, AnimationTrack, animationDisplay, BLANK_CEL_NAME, celEntriesOf, celInsertAt, celLayerOf, celOfLayer, entryIndexAt, entryStart, exportSegments, findAdjacentKeyframe, adjacentDrawingFrame, frameSignature, isAnimationFolder, MAX_HOLD, MAX_TIMELINE_FRAMES, movedByKeyframes,
   normalizeTimelineLabels, placeEntries, planSequentialCelRenames, trackLength, upsertTransformKeyframe,
   drawingStops, FLIP_SCRUB_SPAN, FLIP_SCRUB_STEP_PX, onionNeighbour, scrubStopIndex,
   type LightTableDisplayItem,
@@ -432,6 +435,8 @@ const XSheetDrawer = lazy(() => import('./XSheetDrawer').then((m) => ({ default:
 const CameraFrameOverlay = lazy(() => import('./CameraFrameOverlay').then((m) => ({ default: m.CameraFrameOverlay })));
 const CameraToolWindow = lazy(() => import('./CameraToolWindow').then((m) => ({ default: m.CameraToolWindow })));
 const LightTableWindow = lazy(() => import('./LightTableWindow').then((m) => ({ default: m.LightTableWindow })));
+const PlaybackPanelWindow = lazy(() => import('./PlaybackPanelWindow').then((m) => ({ default: m.PlaybackPanelWindow })));
+const OnionSkinPanel = lazy(() => import('./OnionSkinPanel').then((m) => ({ default: m.OnionSkinPanel })));
 const LightTableOverlay = lazy(() => import('./LightTableOverlay').then((m) => ({ default: m.LightTableOverlay })));
 const AudioTrackWindow = lazy(() => import('./AudioTrackWindow').then((m) => ({ default: m.AudioTrackWindow })));
 const LayerFilterDialog = lazy(() => import('./LayerFilterDialog').then((m) => ({ default: m.LayerFilterDialog })));
@@ -699,9 +704,11 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   const [toolDockHosts] = useState(() => {
     const align = document.createElement('div');
     const filters = document.createElement('div');
+    const onion = document.createElement('div');
     align.className = 'contents';
     filters.className = 'contents';
-    return { align, filters };
+    onion.className = 'contents';
+    return { align, filters, onion };
   });
   const railRight = !isTouchCanvasMode && dockLayout.railSide === 'right';
   const [mobileSheet, setMobileSheet] = useState<MobilePanelDef['id'] | null>(null);
@@ -959,7 +966,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   // Onion skin is drawn only while this viewer has the timeline open: painters who merely see an
   // animation folder (or never opened the timeline) get no tinted neighbours on their screen
   const animTimelineOpenRef = useRef(false);
-  // Light table (透光桌): reference cels this viewer picked, per canvas (like onion skin, never in the file)
+  // Light table (透光台): reference cels this viewer picked, per canvas (like onion skin, never in the file)
   const [lightTable, setLightTable] = useState<LightTableState>(() => loadLightTable(canvas?.id));
   const lightTableRef = useRef(lightTable);
   lightTableRef.current = lightTable;
@@ -1005,6 +1012,10 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   const [cameraPreviewRect, setCameraPreviewRect] = useState<{ x: number; y: number; width: number; height: number } | null>(null);
   const savedViewportBeforeCamRef = useRef<ViewportState | null>(null);
   const [lightWindowOpen, setLightWindowOpen] = useState(false);
+  /** Which tab the onion skin & light table window shows */
+  const [animRefTab, setAnimRefTab] = useState<AnimReferenceTab>('light');
+  /** The floating playback panel (播放面板) */
+  const [playbackWindowOpen, setPlaybackWindowOpen] = useState(false);
   const [selectedLightRefId, setSelectedLightRefId] = useState<string | null>(null);
   const [lightCanvasDragMode, setLightCanvasDragMode] = useState(false);
   // 線條簡化・自動接線 (Phase 5.3): this painter's settings; the actions report what they did
@@ -1666,9 +1677,12 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
 
   // Hand-drawn animation state
   const [isAnimationTimelineOpen, setIsAnimationTimelineOpen] = useState<boolean>(false);
-  // 逐格動畫 workspace: applying it opens the timeline too
+  // 動畫模式 workspace: applying it opens the timeline and the onion skin window too
   useEffect(() => subscribeWorkspaceApplied((id) => {
-    if (TIMELINE_WORKSPACE_IDS.has(id)) setIsAnimationTimelineOpen(true);
+    if (!TIMELINE_WORKSPACE_IDS.has(id)) return;
+    setIsAnimationTimelineOpen(true);
+    setAnimRefTab('onion');
+    setLightWindowOpen(true);
   }), []);
   animTimelineOpenRef.current = isAnimationTimelineOpen;
   // 原位作畫: with a drawing tool on a layer moved by keyframes, that layer (and the groups around
@@ -1862,6 +1876,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     animAddCel: async () => {},
     animAddBlank: async () => {},
     animJumpKeyframe: (_dir: -1 | 1) => {},
+    animJumpDrawing: (_dir: -1 | 1, _keysOnly: boolean) => {},
+    animToggleKeyMark: () => {},
     openLayerSearch: () => {},
     selection: { has: (): boolean => false, canPaste: (): boolean => false, invert: () => {}, copy: () => {}, copyMerged: () => {}, cut: () => {}, clear: () => {}, paste: () => {} },
   });
@@ -2263,6 +2279,9 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     : showBrushCursor && !showBrushCrosshair
       ? 'cursor-none'
       : 'cursor-crosshair';
+  const canvasCursorStyle = useSyncExternalStore(subscribeShowBrushCrosshair, getCanvasCursorStyle, getCanvasCursorStyle);
+  // 游標樣式: arrow, dot or circle instead of the crosshair (a plugin tool's own cursor still wins)
+  const canvasCursorOverride = defaultCanvasCursorClass === 'cursor-crosshair' ? canvasCursorCss(canvasCursorStyle) : null;
 
   // The number the options bar / [ ] keys edit: liquify keeps its own radius, the rest the brush size
   const sizeValue = currentTool === 'liquify' ? liquifyRadius : brushProps.size;
@@ -8167,6 +8186,18 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   shortcutActionsRef.current.animAddCel = addAnimationFrame;
   shortcutActionsRef.current.animAddBlank = addBlankAnimationFrame;
   shortcutActionsRef.current.animJumpKeyframe = jumpAdjacentKeyframe;
+  shortcutActionsRef.current.animJumpDrawing = (direction, keysOnly) => {
+    const engine = animEngineRef.current;
+    if (!engine) return;
+    const target = adjacentDrawingFrame(animEntries, engine.getTime(), direction, keysOnly);
+    if (target !== null) engine.goTo(target);
+  };
+  shortcutActionsRef.current.animToggleKeyMark = () => {
+    const engine = animEngineRef.current;
+    if (!engine) return;
+    const current = animEntries[entryIndexAt(animEntries, engine.getTime())];
+    if (current) updateAnimationCelMeta(current.id, { mark: current.mark === 'key' ? null : 'key' });
+  };
 
   // ---------- 匯入圖片 (drop on the canvas or the layer list, 檔案 → 匯入圖片) ----------
   /** aboveId / parentId for onCreateLayer; an undefined parent lets App pick it from the active layer, as 新增圖層 does */
@@ -8912,6 +8943,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
 
   const alignDocked = !isTouchCanvasMode && (!floatsAllowed || dockLayout.panels.align.place !== 'float');
   const filterDocked = !isTouchCanvasMode && (!floatsAllowed || dockLayout.panels.filters.place !== 'float');
+  const onionDocked = !isTouchCanvasMode && (!floatsAllowed || dockLayout.panels.onion.place !== 'float');
   const closeAlign = () => setAlignOpen(false);
   const panelDefs: PanelDef[] = [
     {
@@ -9266,6 +9298,11 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       ),
     },
   ];
+  if (onionDocked && lightWindowOpen && isAnimationTimelineOpen) panelDefs.push({
+    id: 'onion', title: getPanelDisplayTitle('onion', t), icon: renderPanelIcon('onion'),
+    onClose: () => { setLightWindowOpen(false); setLightCanvasDragMode(false); },
+    render: () => <ToolDockSlot host={toolDockHosts.onion} />,
+  });
   if (alignDocked && alignOpen) panelDefs.push({
     id: 'align', title: getPanelDisplayTitle('align', t), icon: renderPanelIcon('align'), onClose: closeAlign,
     render: () => <ToolDockSlot host={toolDockHosts.align} />,
@@ -9645,6 +9682,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
               data-brush-crosshair={showBrushCrosshair ? 'true' : 'false'}
               style={{
                 touchAction: 'none',
+                ...(canvasCursorOverride ? { cursor: canvasCursorOverride } : {}),
                 ...(activePluginTool?.tool.cursor ? { cursor: activePluginTool.tool.cursor } : {}),
               }}
               className={`atelier-canvas-viewport relative min-h-0 min-w-0 flex-1 overflow-hidden ${defaultCanvasCursorClass}`}
@@ -10327,7 +10365,14 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                 cameraPreviewActive={cameraPreviewActive}
                 onToggleCameraPreview={() => setCameraPreviewMode(!cameraPreviewActive)}
                 lightWindowOpen={lightWindowOpen}
-                onToggleLightWindow={() => setLightWindowOpen((v) => !v)}
+                onToggleLightWindow={() => {
+                  if (lightWindowOpen && animRefTab !== 'light') return setAnimRefTab('light');
+                  setAnimRefTab('light');
+                  setLightWindowOpen((v) => !v);
+                }}
+                onOpenOnionWindow={() => { setAnimRefTab('onion'); setLightWindowOpen(true); }}
+                playbackWindowOpen={playbackWindowOpen}
+                onTogglePlaybackWindow={() => setPlaybackWindowOpen((v) => !v)}
                 audioLayers={audioLayers}
                 audioAssetSummaries={audioAssetSummaries}
                 audioWindowOpen={audioWindowOpen}
@@ -10368,7 +10413,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
               />
             </Suspense>
           )}
-          {isAnimationTimelineOpen && (cameraWindowOpen || lightWindowOpen || audioWindowOpen || xsheetOpen) && (
+          {isAnimationTimelineOpen && (cameraWindowOpen || lightWindowOpen || audioWindowOpen || xsheetOpen || playbackWindowOpen) && (
             <WorkspaceAnimRuntimeConsumer>
               {({ animFrame }) => (
                 <>
@@ -10415,10 +10460,14 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                       />
                     </Suspense>
                   )}
-                  {lightWindowOpen && (
+                  {lightWindowOpen && createPortal(
                     <Suspense fallback={null}>
                       <LightTableWindow
                         open={lightWindowOpen}
+                        embedded={onionDocked}
+                        tab={animRefTab}
+                        onTabChange={setAnimRefTab}
+                        onionPanel={animationEngine ? <OnionSkinPanel engine={animationEngine} /> : null}
                         onClose={() => {
                           setLightWindowOpen(false);
                           setLightCanvasDragMode(false);
@@ -10437,6 +10486,13 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                         onToggleCanvasDragMode={() => setLightCanvasDragMode((v) => !v)}
                         onUpdateLightTable={updateLightTable}
                       />
+                    </Suspense>,
+                    toolDockHosts.onion,
+                  )}
+                  {playbackWindowOpen && animationEngine && (
+                    <Suspense fallback={null}>
+                      <PlaybackPanelWindow engine={animationEngine} canEditFps={Boolean(animFolder && canManageLayer(animFolder))}
+                        onFpsChange={setAnimationFps} onClose={() => setPlaybackWindowOpen(false)} />
                     </Suspense>
                   )}
                   {audioWindowOpen && (
@@ -10732,6 +10788,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
 
       {!alignDocked && <ToolDockSlot host={toolDockHosts.align} />}
       {!filterDocked && <ToolDockSlot host={toolDockHosts.filters} />}
+      {!onionDocked && <ToolDockSlot host={toolDockHosts.onion} />}
       {createPortal(<OverlayPresence open={alignOpen && Boolean(canvas)} kind="popover">
         <Suspense fallback={null}><LayerAlignWindow embedded={alignDocked} targetLabel={alignTargetLabel} targetCount={alignTargetsList.length}
           blocker={alignBlockReason} hasSelection={hasSelectionState}

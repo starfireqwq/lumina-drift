@@ -39,7 +39,7 @@ import {
 import { setUiScale, UI_SCALE_MAX, UI_SCALE_MIN, useUiScale } from '../theme/uiScale';
 import { isReducedMotion, setMotionMode, useMotionMode, type MotionMode } from '../theme/motion';
 import { useI18n, Language } from '../context/I18nContext';
-import { ShortcutItem, ShortcutManager } from '../engine/ShortcutManager';
+import { ShortcutItem, ShortcutManager, ANIMATION_SHORTCUT_PRESET } from '../engine/ShortcutManager';
 import { localizeShortcut } from '../utils/shortcutLabels';
 import { ThemePicker } from './ThemePicker';
 import { evaluatePressureCurve, type PressureCurveConfig } from '@atelier/shared';
@@ -78,6 +78,9 @@ import {
   subscribeQuickShapeOptions,
   subscribeQuickShapeEnabled,
   subscribeShowBrushCrosshair,
+  getCanvasCursorStyle,
+  setCanvasCursorStyle,
+  CANVAS_CURSOR_STYLES,
   QUICK_SHAPE_MAX_DELAY_MS,
   QUICK_SHAPE_MIN_DELAY_MS,
   type DesktopPopupPaletteTrigger,
@@ -427,6 +430,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     if (isOpen && activeTab === 'pressure') refreshAndroidInputDiag();
   }, [isOpen, activeTab, pressureTouchAsStylus, refreshAndroidInputDiag]);
   const showBrushCrosshair = useSyncExternalStore(subscribeShowBrushCrosshair, getShowBrushCrosshair, getShowBrushCrosshair);
+  const canvasCursorStyle = useSyncExternalStore(subscribeShowBrushCrosshair, getCanvasCursorStyle, getCanvasCursorStyle);
   const popupPaletteEnabled = useSyncExternalStore(subscribeDesktopPopupPaletteEnabled, getDesktopPopupPaletteEnabled, getDesktopPopupPaletteEnabled);
   const springToolKeys = useSyncExternalStore(subscribeSpringToolKeysEnabled, getSpringToolKeysEnabled, getSpringToolKeysEnabled);
   const popupPaletteTrigger = useSyncExternalStore(subscribeDesktopPopupPaletteTrigger, getDesktopPopupPaletteTrigger, getDesktopPopupPaletteTrigger);
@@ -1071,6 +1075,21 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </button>
                 </div>
 
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-neutral-800 bg-neutral-900/60 px-3 py-2.5">
+                  <span className="flex min-w-0 flex-col gap-0.5">
+                    <span className="text-xs font-medium text-white">{t.settings.shortcutPresetAnim}</span>
+                    <span className="text-[11px] text-neutral-400">{t.settings.shortcutPresetAnimDesc}</span>
+                  </span>
+                  <button type="button" data-setting="shortcut-preset-animation"
+                    onClick={async () => {
+                      if (!await atelierConfirm(t.settings.shortcutPresetAnimConfirm, { targetWindow: panelWin })) return;
+                      shortcutMgr.applyPreset(ANIMATION_SHORTCUT_PRESET);
+                    }}
+                    className="shrink-0 rounded-lg border border-neutral-700 bg-neutral-800 px-2.5 py-1 text-[11px] text-neutral-200 transition hover:bg-neutral-700 hover:text-white">
+                    {t.settings.shortcutPresetApply}
+                  </button>
+                </div>
+
                 <label className="relative">
                   <Search aria-hidden="true" className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-neutral-400" />
                   <input type="search" value={shortcutSearch} onChange={(event) => setShortcutSearch(event.target.value)}
@@ -1575,6 +1594,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     className="mt-0.5 shrink-0"
                   />
                 </label>
+                <div className="flex flex-col gap-1.5 rounded-xl border border-neutral-800 bg-neutral-900/60 px-3 py-2.5 text-xs text-neutral-200">
+                  <span className="font-medium text-white">{t.settings.canvasCursorStyle}</span>
+                  <span className="text-[11px] text-neutral-400">{t.settings.canvasCursorStyleDesc}</span>
+                  <div role="radiogroup" aria-label={t.settings.canvasCursorStyle} className="flex overflow-hidden rounded-lg border border-neutral-700/70">
+                    {CANVAS_CURSOR_STYLES.map((style) => (
+                      <button key={style} type="button" role="radio" aria-checked={canvasCursorStyle === style} data-setting={`canvas-cursor-${style}`}
+                        onClick={() => setCanvasCursorStyle(style)}
+                        className={`flex h-7 flex-1 items-center justify-center text-[11px] font-bold transition-colors ${canvasCursorStyle === style ? 'bg-indigo-600/80 text-white' : 'text-neutral-300 hover:bg-neutral-800'}`}>
+                        {t.settings.canvasCursorStyles[style]}
+                      </button>
+                    ))}
+                  </div>
+                </div>
               </div>
 
               <div data-settings-section="desktop-popup-palette" className="flex flex-col gap-2.5">

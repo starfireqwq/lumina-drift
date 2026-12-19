@@ -24,7 +24,7 @@ const MAX_RUNS = 500;
 const HEX_COLOR = /^#(?:[\da-f]{3}|[\da-f]{6}|[\da-f]{8})$/i;
 
 export const TEXT_PATH_MAX_POINTS = 512;
-const TEXT_PATH_KINDS: ReadonlySet<string> = new Set(['arc', 'circle', 'wave', 'custom']);
+const TEXT_PATH_KINDS: ReadonlySet<string> = new Set(['arc', 'circle', 'ellipse', 'polygon', 'wave', 'custom']);
 
 function record(value: unknown): value is object {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -214,6 +214,10 @@ function normalizeTextExtras(raw: object, meta: LayerTextMeta): void {
       shift: number(own(path, 'shift'), 0, -1e4, 1e4),
       ...(points && points.length >= 4 ? { points: points.length % 2 ? points.slice(0, -1) : points } : {}),
     };
+    const radius = number(own(path, 'radius'), 0, 0, 1e5);
+    if (radius > 0) meta.path.radius = radius;
+    if (own(path, 'aspect') !== undefined) meta.path.aspect = number(own(path, 'aspect'), 0.6, 0.2, 5);
+    if (own(path, 'sides') !== undefined) meta.path.sides = Math.round(number(own(path, 'sides'), 6, 3, 12));
     if (meta.path.kind === 'custom' && !meta.path.points) meta.path = null;
   }
 }

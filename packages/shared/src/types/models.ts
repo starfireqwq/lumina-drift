@@ -68,13 +68,21 @@ export interface TextBackgroundMeta { color: string; opacity: number; padding: n
 export interface TextGradientMeta { from: string; to: string; angle: number }
 export type TextWarpStyle = 'none' | 'arc' | 'wave' | 'flag';
 export interface TextWarpMeta { style: TextWarpStyle; amount: number }
-export type TextPathKind = 'arc' | 'circle' | 'wave' | 'custom';
+export type TextPathKind = 'arc' | 'circle' | 'ellipse' | 'polygon' | 'wave' | 'custom';
 /**
  * The path is the first line's baseline. `bend` (−100..100) shapes the preset curves (negative
  * flips them); `points` are the drawn path for 'custom', flat [x0, y0, x1, y1, …] in canvas
  * pixels relative to the text's x / y. `offset` moves the text along the path, `shift` lifts it off it.
+ *
+ * Closed shapes ('circle', 'ellipse', 'polygon') go all the way round: the text starts centred at the
+ * top (negative bend: centred at the bottom, read on the inside) and `offset` turns the start point.
+ * `radius` is the shape's radius in canvas pixels (missing / 0 = sized so the text just fits once round),
+ * `aspect` the ellipse's height ÷ width, `sides` the polygon's number of sides.
  */
-export interface TextPathMeta { kind: TextPathKind; bend: number; offset: number; shift: number; points?: number[] }
+export interface TextPathMeta {
+  kind: TextPathKind; bend: number; offset: number; shift: number; points?: number[];
+  radius?: number; aspect?: number; sides?: number;
+}
 
 /** Free-form per-layer data the server stores as JSON */
 import type { TransformKeyframe } from '../animation/keyframes';

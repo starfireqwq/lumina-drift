@@ -28,12 +28,13 @@ test('zero bend is a straight baseline and the ends carry straight on', () => {
   near(placeOnPath(line, -10).x, -10, 0.01);
 });
 
-test('circle wraps almost all the way round', () => {
+test('circle goes all the way round: the text plus a one-em gap', () => {
   const line = textPathPolyline({ kind: 'circle', bend: 100, offset: 0, shift: 0 }, 600, 30);
-  near(line.total, 600, 2);
+  assert.equal(line.closed, true);
+  near(line.total, 630, 2);
   const first = line.points[0];
   const last = line.points[line.points.length - 1];
-  assert.ok(Math.hypot(first.x - last.x, first.y - last.y) < 60, 'ends meet near the bottom');
+  assert.ok(Math.hypot(first.x - last.x, first.y - last.y) < 0.01, 'the loop closes');
 });
 
 test('custom path uses the drawn points; simplify and smooth keep the ends', () => {
