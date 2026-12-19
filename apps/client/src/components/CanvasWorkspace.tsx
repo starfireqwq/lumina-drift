@@ -2127,7 +2127,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   const { lassoFillErase, setLassoFillErase } = fill;
   const vector = useVectorTools(toolCtx);
   const {
-    vectorEraserMode, setVectorEraserMode, vectorWidthMode, setVectorWidthMode, vectorStrokesList, setVectorStrokesList,
+    vectorEraserMode, setVectorEraserMode, vectorIntersectOtherLayers, setVectorIntersectOtherLayers, vectorWidthMode, setVectorWidthMode, vectorStrokesList, setVectorStrokesList,
     bezierMode, setBezierMode, penPoints, vectorSel, selectedStrokeIds, selectedStrokeIdsRef, setSelectedStrokeIds, vectorPreview, penPreview, selectedAnchorExists,
     applyVectorPayload, finishPenPath, toggleSelectedAnchorCorner, deleteSelectedAnchor, handleVectorKey,
   } = vector;
@@ -3752,6 +3752,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       }
       if (sub.categoryId === 'vector') {
         if (params.vectorEraserMode !== undefined) setVectorEraserMode(params.vectorEraserMode);
+        if (params.vectorIntersectOtherLayers !== undefined) setVectorIntersectOtherLayers(params.vectorIntersectOtherLayers);
         if (params.vectorWidthMode !== undefined) setVectorWidthMode(params.vectorWidthMode);
         if (params.bezierMode !== undefined) setBezierMode(params.bezierMode);
         if (typeof params.brushSize === 'number' && Number.isFinite(params.brushSize)) {
@@ -3908,7 +3909,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       case 'vector_reshape': params = { brushSize }; break;
       case 'vector_bezier': params = { brushSize, bezierMode }; break;
       case 'vector_width': params = { brushSize, vectorWidthMode }; break;
-      case 'vector_eraser': params = { brushSize, vectorEraserMode }; break;
+      case 'vector_eraser': params = { brushSize, vectorEraserMode, vectorIntersectOtherLayers }; break;
       case 'smudge': params = { brushSize, brushStrength: brushProps.flow, smudgeMode }; break;
       case 'blur': params = { brushSize, brushStrength: brushProps.flow }; break;
       case 'liquify':
@@ -3920,7 +3921,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     if (Object.entries(params).some(([key, value]) => !Object.is(value, saved[key]))) {
       subToolStore.updateSubToolParams(id, params);
     }
-  }, [subToolState.activeSubToolId, appliedSubToolId, currentTool, brushProps.size, bezierMode, vectorWidthMode, vectorEraserMode,
+  }, [subToolState.activeSubToolId, appliedSubToolId, currentTool, brushProps.size, bezierMode, vectorWidthMode, vectorEraserMode, vectorIntersectOtherLayers,
     brushProps.flow, smudgeMode, liquifyRadius, liquifyMode, liquifyStrength, liquifyHardness, liquifyRefAreaOnly,
     shapeSubtype, shapeFillMode, shapeLineWidth, shapeCornerRadius, shapePolygonSides, gradientConfig]);
 
@@ -9205,6 +9206,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         onShapeCornerRadius={setShapeCornerRadius}
         vectorEraserMode={vectorEraserMode}
         onVectorEraserMode={setVectorEraserMode}
+        vectorIntersectOtherLayers={vectorIntersectOtherLayers}
+        onVectorIntersectOtherLayers={setVectorIntersectOtherLayers}
         vectorWidthMode={vectorWidthMode}
         onVectorWidthMode={setVectorWidthMode}
         bezierMode={bezierMode}

@@ -536,6 +536,9 @@ export interface Translations {
     // Vector options
     vectorEraserMode: string;
     vectorIntersect: string;
+    vectorIntersectOtherLayers: string;
+    vectorIntersectOtherLayersHint: string;
+    rasterIntersectTooLong: string;
     vectorPartial: string;
     vectorEntire: string;
     vectorWidthMode: string;

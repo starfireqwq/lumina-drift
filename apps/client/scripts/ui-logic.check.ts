@@ -5578,7 +5578,7 @@ await (async () => {
   store.updateSubToolParams('gradient_fg_to_trans', { gradientType: 'radial' });
 
   const restored = createSubToolStore(storage);
-  assert.deepEqual(restored.getSubToolParams('vector_eraser'), { vectorEraserMode: 'partial', brushSize: 42 });
+  assert.deepEqual(restored.getSubToolParams('vector_eraser'), { vectorEraserMode: 'partial', vectorIntersectOtherLayers: false, brushSize: 42 });
   assert.deepEqual(restored.getSubToolParams('vector_width'), { vectorWidthMode: 'thin', brushSize: 32 });
   assert.deepEqual(restored.getSubToolParams('select_rect'), {
     selectionMode: 'replace', selectionFeather: 6, selectionAntialias: false,
