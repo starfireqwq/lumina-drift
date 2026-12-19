@@ -1,14 +1,17 @@
-export type ProjectSaveFormat = 'lumina' | 'psd' | 'ora';
+export type ProjectSaveFormat = 'lumina' | 'luminaproj' | 'psd' | 'ora';
 
 export function detectProjectSaveFormat(filePath?: string | null): ProjectSaveFormat {
   if (filePath && /\.psd$/i.test(filePath)) return 'psd';
   if (filePath && /\.ora$/i.test(filePath)) return 'ora';
+  if (filePath && /\.luminaproj$/i.test(filePath)) return 'luminaproj';
+  // 動畫專案資料夾 (desktop) is named by its project.json
+  if (filePath && /(^|[\\/])project\.json$/i.test(filePath)) return 'luminaproj';
   return 'lumina';
 }
 
-export type SupportedProjectFormat = ProjectSaveFormat | 'kra' | 'clip' | 'svg' | 'procreate' | 'xdts-zip';
+export type SupportedProjectFormat = Exclude<ProjectSaveFormat, 'luminaproj'> | 'kra' | 'clip' | 'svg' | 'procreate' | 'xdts-zip';
 
-export const PROJECT_FILE_EXT_RE = /\.(lumina|psd|kra|clip|svg|ora|procreate)$/i;
+export const PROJECT_FILE_EXT_RE = /\.(luminaproj|lumina|psd|kra|clip|svg|ora|procreate)$/i;
 
 export function isSupportedProjectFileName(name: string | null | undefined): boolean {
   return Boolean(name && PROJECT_FILE_EXT_RE.test(name.trim()));
@@ -17,7 +20,8 @@ export function isSupportedProjectFileName(name: string | null | undefined): boo
 export function detectProjectFormatFromName(name: string | null | undefined): SupportedProjectFormat | null {
   if (!name) return null;
   const lower = name.trim().toLowerCase();
-  if (lower.endsWith('.lumina')) return 'lumina';
+  if (lower.endsWith('.lumina') || lower.endsWith('.luminaproj')) return 'lumina';
+  if (/(^|[\\/])project\.json$/.test(lower)) return 'lumina';
   if (lower.endsWith('.psd')) return 'psd';
   if (lower.endsWith('.kra')) return 'kra';
   if (lower.endsWith('.clip')) return 'clip';

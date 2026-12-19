@@ -128,6 +128,8 @@ export interface CursorPacket {
   color?: string;
   brushSize?: number;
   isDrawing?: boolean;
+  /** 多鏡頭: the shot this painter is on (strip presence) */
+  shotId?: string | null;
 }
 
 export interface DabPoint {

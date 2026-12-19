@@ -16,6 +16,7 @@ type SavePicker = (options: {
 
 const projectFileTypes: Record<ProjectSaveFormat, SavePickerFileType> = {
   lumina: { description: 'Lumina Drift Project', accept: { 'application/x-lumina-drift-project': ['.lumina'] } },
+  luminaproj: { description: 'Lumina Drift Animation Project', accept: { 'application/x-lumina-drift-shot-project': ['.luminaproj'] } },
   psd: { description: 'Adobe Photoshop', accept: { 'image/vnd.adobe.photoshop': ['.psd'] } },
   ora: { description: 'OpenRaster', accept: { 'image/openraster': ['.ora'] } },
 };

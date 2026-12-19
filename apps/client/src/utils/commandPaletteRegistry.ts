@@ -608,5 +608,6 @@ const PANEL_ALIASES: Record<PanelId, readonly string[]> = {
   valuePicker: ['固定灰度取色板', '灰度', '明度', 'Value-Locked Picker', 'value picker', 'grey', '明度固定カラーピッカー'],
   filters: ['濾鏡', '滤镜', 'Filters', 'フィルター'],
   align: ['對齊', '对齐', 'Align', '整列'],
+  shots: ['鏡頭列', '镜头列', '鏡頭', 'Shots', 'shot', 'ショット'],
   onion: ['洋蔥皮', '透光台', '洋葱皮', 'Onion Skin', 'Light Table', 'オニオンスキン', 'ライトテーブル'],
 };

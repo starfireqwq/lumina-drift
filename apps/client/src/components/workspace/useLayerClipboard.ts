@@ -147,7 +147,10 @@ export function useLayerClipboard(deps: LayerClipboardDeps) {
     if (revision === clipboardRevision.current) updateLayerClipboard(clip, next);
   };
   /** 貼上圖層: new layers of this painter, right above the active layer, in its group */
-  const pasteCopiedLayers = async (clip: LayerClipboard | null, duplicateAnchor?: LayerModel): Promise<string | null> => {
+  /** `at`: put the pasted layers there instead of next to the active layer (多鏡頭: a shot imported from a file) */
+  const pasteCopiedLayers = async (
+    clip: LayerClipboard | null, duplicateAnchor?: LayerModel, at?: { above: string | null; parentId: string | null; keepNames?: boolean },
+  ): Promise<string | null> => {
     // The paste ends by selecting what it made, unless the painter picked another layer meanwhile
     const selectedAtStart = activeLayerRef.current?.id ?? null;
     const te = tileEngineRef.current;
@@ -181,7 +184,7 @@ export function useLayerClipboard(deps: LayerClipboardDeps) {
     const fits = (tiles: TileData[]) => (resized ? tiles.filter((t) => t.col * 256 < canvas.width && t.row * 256 < canvas.height) : tiles);
     const paste = async (c: CopiedLayer, above: string | null, parentId: string | null): Promise<string | null> => {
       const m = c.model;
-      const name = m.layerType === 'group' || m.layerType === 'mask' ? m.name : `${m.name} 複製`;
+      const name = at?.keepNames || m.layerType === 'group' || m.layerType === 'mask' ? m.name : `${m.name} 複製`;
       const created = await onCreateLayer(name, m.blendMode, m.layerType, above, parentId, { meta: m.meta ?? null, select: false });
       if (!created) {
         if (duplicateAnchor) throw new AutoActionStepError('not_editable');
@@ -247,10 +250,10 @@ export function useLayerClipboard(deps: LayerClipboardDeps) {
       }
       return created.id;
     };
-    let above = insertionAbove ?? anchor?.id ?? null;
+    let above = at ? at.above : insertionAbove ?? anchor?.id ?? null;
     let last: string | null = null;
     for (const c of clip.items) {
-      last = (await paste(c, above, anchor?.parentId ?? null)) ?? last;
+      last = (await paste(c, above, at ? at.parentId : anchor?.parentId ?? null)) ?? last;
       above = last ?? above;
     }
     if (last && (duplicateAnchor || (activeLayerRef.current?.id ?? null) === selectedAtStart)) onSelectLayer?.(last);

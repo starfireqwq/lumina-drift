@@ -1,4 +1,7 @@
+import { loadCurrentShot } from '../services/shotStore';
 import {
+  isShotFolder,
+  resolveCurrentShot,
   IDENTITY_AFFINE,
   multiplyAffine,
   transformToAffineMatrix,
@@ -314,6 +317,18 @@ export function canvasCompositeOp(mode: BlendMode): GlobalCompositeOperation {
  * Merges the layers into one picture (screentone is a display filter: bake it to keep it).
  * Draws onto `target` when given (it is resized to fit), else onto a new canvas.
  */
+/**
+ * 多鏡頭: a picture of a multi-shot canvas is its current shot (plus the layers outside every
+ * shot); the other shots' folders are left out whatever their eye says.
+ */
+export function itemsInCurrentShot(items: LayerCanvasItem[]): LayerCanvasItem[] {
+  if (!items.some((item) => isShotFolder(item.layer))) return items;
+  const layers = items.map((item) => item.layer);
+  const current = resolveCurrentShot(layers, loadCurrentShot(layers[0]?.canvasId));
+  return items.map((item) => (item.layer.id !== current && item.layer.isVisible && isShotFolder(item.layer)
+    ? { ...item, layer: { ...item.layer, isVisible: false } } : item));
+}
+
 export function compositeLayers(
   layerItems: LayerCanvasItem[],
   width: number,
@@ -322,6 +337,7 @@ export function compositeLayers(
   target?: HTMLCanvasElement,
   region?: CompositeRegion,
 ): HTMLCanvasElement {
+  layerItems = itemsInCurrentShot(layerItems);
   const merged = target ?? document.createElement('canvas');
   if (merged.width !== width) merged.width = width;
   if (merged.height !== height) merged.height = height;

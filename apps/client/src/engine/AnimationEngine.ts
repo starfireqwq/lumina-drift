@@ -1780,7 +1780,27 @@ export class AnimationEngine {
     this.notifyPlaybackState();
   }
 
+  /**
+   * 全片播放: plays from frame 0 to the end of the timeline without the range or looping; at the end
+   * `next` moves on (it switches the shot and returns true) or ends the film (false).
+   */
+  private film: (() => boolean) | null = null;
+
+  public playFilm(next: () => boolean) {
+    this.film = next;
+    this.goTo(0);
+    this.playing = true;
+    this.notifyPlaybackState();
+    this.startClock(nowMs());
+    this.scheduleTick();
+  }
+
+  public isPlayingFilm(): boolean {
+    return this.playing && this.film !== null;
+  }
+
   public play() {
+    this.film = null;
     const span = this.range ? this.range.end - this.range.start + 1 : this.length;
     if (this.playing || span < 2) return;
     if (this.range && (this.time < this.range.start || this.time > this.range.end)) this.goTo(this.range.start);
@@ -1792,6 +1812,7 @@ export class AnimationEngine {
   }
 
   public pause() {
+    this.film = null;
     if (!this.playing) return;
     this.playing = false;
     if (this.rafId) {
@@ -1822,21 +1843,33 @@ export class AnimationEngine {
   private tick(now: number) {
     if (now - this.clock.lastTick > RESYNC_AFTER_MS || this.time !== this.clock.shown) this.startClock(now);
     this.clock.lastTick = now;
-    const start = this.range?.start ?? 0;
-    const end = this.range?.end ?? this.length - 1;
+    const film = this.film;
+    const start = film ? 0 : this.range?.start ?? 0;
+    const end = film ? this.length - 1 : this.range?.end ?? this.length - 1;
+    const loop = film ? false : this.loop;
     let next: { frame: number; ended: boolean };
+    // A shot in a film ends once its last frame has had its time, like a play that doesn't loop
     if (this.dropFrames) {
-      next = playbackFrame(this.clock.frame, (now - this.clock.at) * this.speed, this.fps, start, end, this.loop);
+      next = playbackFrame(this.clock.frame, (now - this.clock.at) * this.speed, this.fps, start, end, loop);
     } else {
       // Every frame shows: one step per due tick; a slow screen plays slower instead of skipping
       const stepMs = 1000 / (this.fps * this.speed);
       if (now - this.clock.at < stepMs) return;
-      next = playbackFrame(this.time, 1000 / this.fps, this.fps, start, end, this.loop);
+      next = playbackFrame(this.time, 1000 / this.fps, this.fps, start, end, loop);
       this.clock.at = Math.max(this.clock.at + stepMs, now - stepMs);
     }
     const { frame, ended } = next;
     if (frame !== this.time) this.goTo(frame);
     this.clock.shown = this.time;
+    if (ended && film) {
+      if (film()) {
+        this.goTo(0);
+        this.startClock(now);
+      } else {
+        this.pause();
+      }
+      return;
+    }
     if (ended) this.pause(); // played once: stays on the last frame
   }
 

@@ -98,7 +98,7 @@ const CRC32_TABLE = (() => {
   return t;
 })();
 
-function computeCrc32(buf: Uint8Array): number {
+export function computeCrc32(buf: Uint8Array): number {
   const nativeCrc = (zlib as unknown as { crc32?: (data: Uint8Array, value?: number) => number }).crc32;
   if (typeof nativeCrc === 'function') {
     return nativeCrc(buf) >>> 0;

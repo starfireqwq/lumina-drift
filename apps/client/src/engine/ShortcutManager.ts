@@ -993,6 +993,22 @@ export const DEFAULT_SHORTCUTS: ShortcutItem[] = [
     currentCombo: '',
   },
   {
+    id: 'action_shot_prev',
+    category: 'studio',
+    name: '鏡頭：上一個鏡頭 (Previous Shot)',
+    description: '切到鏡頭列中的前一個鏡頭',
+    defaultCombo: '',
+    currentCombo: '',
+  },
+  {
+    id: 'action_shot_next',
+    category: 'studio',
+    name: '鏡頭：下一個鏡頭 (Next Shot)',
+    description: '切到鏡頭列中的下一個鏡頭',
+    defaultCombo: '',
+    currentCombo: '',
+  },
+  {
     id: 'action_anim_flip',
     category: 'studio',
     name: '動畫：手翻書（按住翻看） (Flipbook)',
@@ -1397,4 +1413,6 @@ export const ANIMATION_SHORTCUT_PRESET: Readonly<Record<string, string>> = {
   action_anim_prev_key_drawing: 'KeyQ',
   action_anim_next_key_drawing: 'KeyR',
   action_anim_mark_key: 'KeyK',
+  action_shot_prev: 'PageUp',
+  action_shot_next: 'PageDown',
 };
