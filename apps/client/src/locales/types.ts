@@ -2527,6 +2527,7 @@ export interface Translations {
       filters: string;
       align: string;
       onion: string;
+      shots: string;
       mirrorView: string;
       history: string;
     };
@@ -4866,5 +4867,29 @@ export interface Translations {
     skipped: string;
     applied: string;
     updated: string;
+  };
+  shots: {
+    title: string;
+    emptyHint: string;
+    convert: string;
+    convertHint: string;
+    add: string;
+    defaultName: string;
+    remove: string;
+    removeHint: string;
+    rename: string;
+    number: string;
+    numberPlaceholder: string;
+    note: string;
+    color: string;
+    noColor: string;
+    skip: string;
+    frames: string;
+    moveUp: string;
+    moveDown: string;
+    edit: string;
+    prev: string;
+    next: string;
+    readOnly: string;
   };
 }

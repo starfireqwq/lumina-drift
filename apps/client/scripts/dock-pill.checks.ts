@@ -15,7 +15,7 @@ import { translations, type Language } from '../src/locales/all';
 
 const allPanelIds: readonly PanelId[] = [
   'navigator', 'info', 'color', 'subView', 'mirrorView', 'history', 'autoActions', 'brushToolset', 'toolProps', 'layers',
-  'members', 'oplog', 'quickKeys', 'valuePicker', 'filters', 'align', 'onion',
+  'members', 'oplog', 'quickKeys', 'valuePicker', 'shots', 'filters', 'align', 'onion',
 ];
 
 const dockLabels = [
