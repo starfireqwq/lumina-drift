@@ -139,6 +139,7 @@ import {
   workspaceRuntimeStore,
 } from './workspace/workspaceRuntimeStore';
 import { canvasBusyLock, type CanvasBusyHandle } from '../services/canvasBusyLock';
+import { recordBrushUse } from '../services/brushUsage';
 import { useWorkspaceBusyLockGuard } from './workspace/useWorkspaceBusyLockGuard';
 import { useWorkspacePluginBridge } from './workspace/useWorkspacePluginBridge';
 import { useCommandPaletteBridge, type CanvasCommandPaletteBridge } from './workspace/useCommandPaletteBridge';
@@ -4048,6 +4049,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   };
 
   const handleApplyPreset = (preset: AtelierBrushPreset) => {
+    recordBrushUse(preset.id);
     const tool = preset.properties.isEraser ? 'eraser' : preset.properties.brushType === 'pencil' ? 'pencil' : 'brush';
     const presetTips = Array.isArray(preset.tipUrls) ? preset.tipUrls : preset.properties.tipUrls;
     const tipUrls = Array.isArray(presetTips)

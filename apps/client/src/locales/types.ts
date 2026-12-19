@@ -1877,6 +1877,10 @@ export interface Translations {
     emptyGroup: string;
     searchPlaceholder: string;
     searchEmpty: string;
+    recent: string;
+    recentHint: string;
+    sortBy: string;
+    sortModes: Record<'manual' | 'name' | 'recent' | 'usage' | 'newest', string>;
     brushActions: string;
     renameBrush: string;
     copyBrush: string;
