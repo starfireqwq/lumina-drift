@@ -1202,6 +1202,7 @@ const AppContent: React.FC = () => {
           pressure: 0.5,
           isDrawing: packet.isDrawing,
           brushSize: packet.brushSize,
+          ...(typeof packet.shotId === 'string' ? { shotId: packet.shotId } : {}),
         });
       },
       onRemotePreviewDab: (packet) => {

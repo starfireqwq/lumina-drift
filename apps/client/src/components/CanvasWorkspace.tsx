@@ -97,6 +97,8 @@ import {
   type AdjustmentKind,
   type AdjustmentKey,
   hideOtherShots,
+  SHOT_NOTE_MAX,
+  SHOT_NUMBER_MAX,
   shotLabel,
   layersInShot,
   mergeShotOrder,
@@ -9592,6 +9594,60 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       ),
     },
   ];
+  // 多鏡頭 ↔ 分鏡表: a shot per cut, linked by the cut id
+  const storyboardShotLinks = useMemo(() => {
+    const out: Record<string, string> = {};
+    for (const s of shotFolders) {
+      const cutId = s.meta?.shot?.storyboardCutId;
+      if (cutId && !out[cutId]) out[cutId] = s.id;
+    }
+    return out;
+  }, [shotFolders]);
+  const createShotsFromStoryboard = async () => {
+    if (!canvas || !canEditShots || !onCreateLayer || autoActionBusyRef.current || canvasBusyLock.isLocked()) return;
+    const pending = storyboardDoc.cuts.filter((c) => !storyboardShotLinks[c.id]);
+    if (!pending.length) return;
+    const fps = animationEngine?.getFps() ?? 12;
+    const metaFor = (cut: (typeof pending)[number]): ShotMeta => ({
+      storyboardCutId: cut.id,
+      ...([cut.sceneNumber, cut.cutNumber].filter(Boolean).join('-') ? { number: [cut.sceneNumber, cut.cutNumber].filter(Boolean).join('-').slice(0, SHOT_NUMBER_MAX) } : {}),
+      ...(cut.colorTag ? { color: cut.colorTag } : {}),
+      ...(cut.actionNotes ? { note: cut.actionNotes.slice(0, SHOT_NOTE_MAX) } : {}),
+    });
+    const nameFor = (cut: (typeof pending)[number], n: number) => (cut.title || cut.cutNumber || shotName(n)).slice(0, 80);
+    let made = 0;
+    let firstId: string | null = null;
+    // The picture drawn so far becomes the first cut's shot
+    if (!shotFoldersOf(layersRef.current).length) {
+      const top = layersRef.current.filter((l) => !l.parentId && l.layerType !== 'mask').map((l) => l.id);
+      if (top.length) {
+        const cut = pending.shift()!;
+        const shot = await trackAutoActionEdit(groupLayers(top, { name: nameFor(cut, 1), meta: { shot: metaFor(cut) } }));
+        if (shot) {
+          made += 1;
+          firstId = shot.id;
+        }
+      }
+    }
+    for (const cut of pending) {
+      const all = layersRef.current;
+      const shots = shotFoldersOf(all);
+      const last = shots[shots.length - 1];
+      const bottom = last ? layersInShot(all, last.id).filter((l) => shotOfLayer(all, l.id) === last.id).sort((a, b) => a.sortOrder - b.sortOrder)[0] : null;
+      const shot = await trackAutoActionEdit(createLayerWithUndo(nameFor(cut, shots.length + 1), 'normal', 'group', undefined, null,
+        { meta: { shot: metaFor(cut) }, select: false, ...(bottom ? { belowLayerId: bottom.id } : {}) }));
+      if (!shot) continue;
+      made += 1;
+      firstId ??= shot.id;
+      // A track as long as the cut, ready to draw on
+      const folder = await onCreateLayer(`動畫 1`, 'normal', 'group', undefined, shot.id,
+        { meta: { animation: { fps, length: Math.max(1, Math.min(MAX_TIMELINE_FRAMES, Math.round(cut.durationFrames) || 1)) } }, select: false, belowLayerId: shot.id });
+      if (folder) await onCreateLayer('1', 'normal', 'raster', folder.id, folder.id, { select: false });
+    }
+    if (firstId) switchShot(firstId);
+    warn(t.shots.madeFromStoryboard.replace('{n}', String(made)), 3000);
+  };
+
   // 多鏡頭 ↔ 一般 .lumina
   const exportShotAsLumina = async (shotId: string) => {
     const access = projectAccessLocalRef.current;
@@ -9673,7 +9729,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   panelDefs.push({
     id: 'shots', title: getPanelDisplayTitle('shots', t), icon: renderPanelIcon('shots'),
     render: () => (
-      <ShotStripPanel shots={shotFolders} currentId={currentShotId} framesOf={(id) => shotFrames.get(id) ?? 0} thumbSource={shotThumbSource}
+      <ShotStripPanel shots={shotFolders} currentId={currentShotId} framesOf={(id) => shotFrames.get(id) ?? 0} thumbSource={shotThumbSource} selfId={user?.id ?? null}
         filmPlaying={filmPlaying} onPlayFilm={playFilm}
         onImportLumina={importLuminaAsShot} onExportLumina={(id) => void exportShotAsLumina(id)}
         canEdit={canEditShots} onSelect={switchShot} onConvert={() => void convertToShots()} onAdd={() => void addShot()}
@@ -10789,6 +10845,9 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                 onClose={() => setStoryboardOpen(false)}
                 canvasTitle={canvas.title}
                 onCaptureCanvas={captureCanvasForStoryboard}
+                shotLinks={storyboardShotLinks}
+                onCreateShots={canEditShots ? () => void createShotsFromStoryboard() : undefined}
+                onJumpToShot={switchShot}
                 onApplyToTimeline={applyStoryboardToTimeline}
                 onStartAudio={(startFrame, fpsVal, endFrame) => {
                   const items = audioLayersRef.current

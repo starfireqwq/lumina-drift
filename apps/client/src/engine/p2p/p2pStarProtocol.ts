@@ -278,6 +278,7 @@ export type P2PStarPacket =
       y: number;
       isDrawing: boolean;
       brushSize: number;
+      shotId?: string | null;
     }
   | {
       type: 'PREVIEW_DAB';

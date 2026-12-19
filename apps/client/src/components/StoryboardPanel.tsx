@@ -4,6 +4,7 @@ import {
   ArrowUp,
   Brush,
   Camera,
+  Clapperboard,
   Copy,
   Download,
   Film,
@@ -70,6 +71,11 @@ export interface StoryboardPanelProps {
   onStopAudio?: () => void;
   hasAudioTracks?: boolean;
   onNotify?: (message: string) => void;
+  /** 多鏡頭: cut id → the shot made from it */
+  shotLinks?: Record<string, string>;
+  /** 多鏡頭: make a shot for every cut that has none yet (name, number, colour and frames from the cut) */
+  onCreateShots?: () => void;
+  onJumpToShot?: (shotId: string) => void;
 }
 
 type ViewMode = 'grid' | 'sheet';
@@ -87,6 +93,9 @@ export const StoryboardPanel: React.FC<StoryboardPanelProps> = ({
   onStopAudio,
   hasAudioTracks = false,
   onNotify,
+  shotLinks,
+  onCreateShots,
+  onJumpToShot,
 }) => {
   const { t } = useI18n();
   const sb = t.storyboard;
@@ -439,6 +448,20 @@ export const StoryboardPanel: React.FC<StoryboardPanelProps> = ({
               <span className="hidden sm:inline">{sb.animatic.open}</span>
             </button>
 
+            {onCreateShots && (
+              <button
+                type="button"
+                data-testid="storyboard-create-shots-btn"
+                onClick={onCreateShots}
+                disabled={doc.cuts.length === 0 || doc.cuts.every((c) => shotLinks?.[c.id])}
+                title={t.shots.fromStoryboardHint}
+                className="atelier-btn !h-7 gap-1 border-amber-700/60 bg-amber-950/40 px-2.5 text-xs text-amber-200 hover:bg-amber-900/60 disabled:opacity-40"
+              >
+                <Clapperboard className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">{t.shots.fromStoryboard}</span>
+              </button>
+            )}
+
             {onApplyToTimeline && (
               <button
                 type="button"
@@ -676,6 +699,16 @@ export const StoryboardPanel: React.FC<StoryboardPanelProps> = ({
                         </div>
                       )}
                       <div className="absolute inset-x-1.5 bottom-1.5 flex items-center justify-end gap-1 opacity-95">
+                        {shotLinks?.[cut.id] && onJumpToShot && (
+                          <button
+                            type="button"
+                            data-testid={`storyboard-goto-shot-${cut.cutNumber}`}
+                            onClick={() => onJumpToShot(shotLinks[cut.id])}
+                            className="mr-auto inline-flex items-center gap-1 rounded bg-amber-600/90 px-2 py-1 text-[11px] text-white hover:bg-amber-500"
+                          >
+                            <Clapperboard className="h-3 w-3" /> {t.shots.gotoShot}
+                          </button>
+                        )}
                         {onCaptureCanvas && (
                           <button
                             type="button"

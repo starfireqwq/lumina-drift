@@ -4873,6 +4873,10 @@ export interface Translations {
     emptyHint: string;
     convert: string;
     convertHint: string;
+    fromStoryboard: string;
+    fromStoryboardHint: string;
+    gotoShot: string;
+    madeFromStoryboard: string;
     importLumina: string;
     exportLumina: string;
     importSizeTitle: string;

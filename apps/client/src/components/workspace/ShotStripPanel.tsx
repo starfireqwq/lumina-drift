@@ -6,6 +6,7 @@ import {
 } from '@atelier/shared';
 import { useI18n } from '../../context/I18nContext';
 import { useShotThumbnails, type ShotThumbSource } from './useShotThumbnails';
+import { useShotPresence } from './useShotPresence';
 
 export interface ShotStripPanelProps {
   /** Shot folders in strip order */
@@ -13,6 +14,8 @@ export interface ShotStripPanelProps {
   currentId: string | null;
   /** Frames per shot (its longest track) */
   framesOf: (shotId: string) => number;
+  /** This viewer (left out of the strip's who-is-where marks) */
+  selfId?: string | null;
   /** Where the shots' first-frame pictures come from */
   thumbSource?: ShotThumbSource | null;
   canEdit: boolean;
@@ -34,7 +37,7 @@ export interface ShotStripPanelProps {
 
 /** 鏡頭列: one tile per shot (number, name, frames, color); click to switch */
 export const ShotStripPanel: React.FC<ShotStripPanelProps> = ({
-  shots, currentId, framesOf, thumbSource, canEdit, filmPlaying, onPlayFilm, onImportLumina, onExportLumina, onSelect, onConvert, onAdd, onDelete, onMove, onRename, onUpdateShot,
+  shots, currentId, framesOf, thumbSource, selfId, canEdit, filmPlaying, onPlayFilm, onImportLumina, onExportLumina, onSelect, onConvert, onAdd, onDelete, onMove, onRename, onUpdateShot,
 }) => {
   const { t } = useI18n();
   const tr = t.shots;
@@ -42,6 +45,7 @@ export const ShotStripPanel: React.FC<ShotStripPanelProps> = ({
   const current = shots.find((s) => s.id === editing) ?? null;
   const btn = 'atelier-icon-btn h-6 w-6 shrink-0 disabled:opacity-40';
   const thumbs = useShotThumbnails(thumbSource ?? null, shots.map((s) => s.id));
+  const presence = useShotPresence(selfId);
 
   if (!shots.length) {
     return (
@@ -93,6 +97,15 @@ export const ShotStripPanel: React.FC<ShotStripPanelProps> = ({
                   <span className="flex items-center gap-1">
                     <span className="rounded bg-neutral-800 px-1 font-mono text-[10px] text-neutral-300">{shotLabel(shot, index)}</span>
                     <span className="truncate text-neutral-100">{shot.name}</span>
+                    {(presence[shot.id] ?? []).length > 0 && (
+                      <span className="ml-auto flex shrink-0 -space-x-1" data-testid="shot-presence" title={(presence[shot.id] ?? []).map((u) => u.name).join(', ')}>
+                        {(presence[shot.id] ?? []).slice(0, 3).map((u) => (
+                          <span key={u.userId} className="flex h-4 w-4 items-center justify-center rounded-full border border-neutral-900 text-[9px] font-bold text-neutral-950"
+                            style={{ background: u.color }}>{u.name.slice(0, 1)}</span>
+                        ))}
+                        {(presence[shot.id] ?? []).length > 3 && <span className="pl-1.5 text-[9px] text-neutral-400">+{(presence[shot.id] ?? []).length - 3}</span>}
+                      </span>
+                    )}
                   </span>
                   <span className="text-[10px] text-neutral-500">{tr.frames.replace('{n}', String(framesOf(shot.id)))}{meta.note ? ` · ${meta.note}` : ''}</span>
                 </span>
