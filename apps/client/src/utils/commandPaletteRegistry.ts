@@ -605,6 +605,7 @@ const PANEL_ALIASES: Record<PanelId, readonly string[]> = {
   members: ['成員', '成员', 'Members', 'メンバー'],
   oplog: ['操作日誌', '操作日志', 'Operation Log', '操作ログ'],
   quickKeys: ['快捷鍵面板', '快捷键面板', 'Quick Keys', 'クイックキー'],
+  reference3d: ['3D 參考', '3D 参考', '方塊人', '方块人', '3D', 'mannequin', '3D Reference', 'デッサン人形', '模型', 'model'],
   valuePicker: ['固定灰度取色板', '灰度', '明度', 'Value-Locked Picker', 'value picker', 'grey', '明度固定カラーピッカー'],
   filters: ['濾鏡', '滤镜', 'Filters', 'フィルター'],
   align: ['對齊', '对齐', 'Align', '整列'],

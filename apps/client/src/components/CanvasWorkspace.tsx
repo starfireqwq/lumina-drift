@@ -221,6 +221,9 @@ import { RemoteCursorsLayer } from './workspace/RemoteCursorsLayer';
 import { OpLogPanel } from './workspace/OpLogPanel';
 import { QuickKeysPanel } from './workspace/QuickActions';
 import { ValuePickerPanel } from './valuePicker/ValuePickerPanel';
+import { Reference3DPanel } from './reference3d/Reference3DPanel';
+import { Reference3DOverlay } from './reference3d/Reference3DOverlay';
+import { scene3dStore } from '../engine/reference3d/scene3dStore';
 import { GamepadLayer } from './gamepad/GamepadLayer';
 import { TabletExpressKeysLayer } from './tablet/TabletExpressKeysLayer';
 import { playWorkspaceEntrance } from './workspace/workspaceEntrance';
@@ -3097,6 +3100,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       // 6.1 Initialize Rulers
       RulerManager.getInstance().initDimensions(canvas.width, canvas.height);
       RulerManager.getInstance().loadCanvasGrid(canvas.id, loadCanvasGrid(canvas.id));
+      // 3D 參考: this canvas's own scene (stored per canvas and in .lumina)
+      scene3dStore.open(canvas.id, canvas.width, canvas.height);
 
       // 6. Stroke Pipeline with Tile Dirty Detection & Zero-Latency Ping-Pong
       const pipeline = new StrokePipeline(brushRenderer, layerManager, viewport, {
@@ -9289,6 +9294,23 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       ),
     },
     {
+      id: 'reference3d',
+      title: getPanelDisplayTitle('reference3d', t),
+      icon: renderPanelIcon('reference3d'),
+      render: () => (
+        <Reference3DPanel
+          canvasWidth={canvas.width}
+          canvasHeight={canvas.height}
+          onRasterize={async (picture, name) => {
+            if (autoActionBusyRef.current || canvasBusyLock.isLocked()) return;
+            const created = await onCreateLayer?.(name, 'normal', 'raster', activeLayerRef.current?.id ?? null);
+            if (!created || !(await waitForLayerItem(created.id))) return;
+            await stampImportedImage(created, picture, 0, 0);
+          }}
+        />
+      ),
+    },
+    {
       id: 'info',
       title: getPanelDisplayTitle('info', t),
       icon: renderPanelIcon('info'),
@@ -10055,6 +10077,14 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                   )}
                 </ConditionalViewportConsumer>
               )}
+
+              <Reference3DOverlay
+                canvasWidth={canvas.width}
+                canvasHeight={canvas.height}
+                canvasToScreen={(cx, cy) => (viewportRef.current ? viewportRef.current.canvasToScreen(cx, cy) : { x: cx, y: cy })}
+                subscribeViewport={subscribeViewport}
+                getViewportSnapshot={getViewportSnapshot}
+              />
 
               <RulerOverlay
                 canvasWidth={canvas.width}

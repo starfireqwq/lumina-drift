@@ -1,0 +1,22 @@
+/**
+ * 3D 參考 panel: loads the 3D engine only when the panel is first shown.
+ */
+import { Suspense, lazy } from 'react';
+import { useI18n } from '../../context/I18nContext';
+
+const Reference3DEditor = lazy(() => import('./Reference3DEditor'));
+
+interface Props {
+  canvasWidth: number;
+  canvasHeight: number;
+  onRasterize: (picture: HTMLCanvasElement, name: string) => Promise<void> | void;
+}
+
+export function Reference3DPanel(props: Props) {
+  const { t } = useI18n();
+  return (
+    <Suspense fallback={<div className="p-3 text-[11px] text-neutral-400">{t.reference3d.loading}</div>}>
+      <Reference3DEditor {...props} />
+    </Suspense>
+  );
+}
