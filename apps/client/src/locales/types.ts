@@ -2913,6 +2913,8 @@ export interface Translations {
     svg: string;
     svgDesc: string;
     svgScopeLabel: string;
+    perLayerComp: string;
+    perLayerCompHint: string;
     svgScopeAllVisible: string;
     svgScopeActiveLayer: string;
     svgModeLabel: string;
@@ -4855,7 +4857,6 @@ export interface Translations {
     update: string;
     rename: string;
     remove: string;
-    restore: string;
     exportAll: string;
     exportHint: string;
     exporting: string;

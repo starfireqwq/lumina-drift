@@ -1,4 +1,7 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import JSZip from 'jszip';
+import { loadLayerComps, subscribeLayerComps } from '../engine/layerCompsStore';
+import { compFileNames, layersForComp } from '../engine/layerCompsExport';
 import {
   AlertTriangle,
   Archive,
@@ -97,6 +100,7 @@ interface ExportModalProps {
 const FLAT_IMAGE_FORMATS: ReadonlySet<ExportFormat> = new Set([
   'merged_png', 'transparent_png', 'jpeg', 'webp', 'bmp', 'tga',
 ]);
+const LAYER_COMP_FORMATS: ReadonlySet<ExportFormat> = new Set(['merged_png', 'transparent_png', 'jpeg', 'webp']);
 const DPI_CAPABLE_FORMATS: ReadonlySet<ExportFormat> = new Set([
   'merged_png', 'transparent_png', 'jpeg', 'webp', 'bmp', 'tga', 'cmyk_tiff', 'cmyk_psd', 'ora', 'kra',
 ]);
@@ -123,6 +127,9 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   const [batchProgress, setBatchProgress] = useState<BatchExportProgress | null>(null);
   const [batchSuccessCount, setBatchSuccessCount] = useState<number | null>(null);
   const [selectedFormat, setSelectedFormat] = useState<ExportFormat>('lumina');
+  // 圖層組合: one image per comp (PNG / JPG / WebP), zipped
+  const layerComps = useSyncExternalStore(subscribeLayerComps, () => loadLayerComps(canvas?.id ?? ''));
+  const [perLayerComp, setPerLayerComp] = useState(false);
   const [svgScope, setSvgScope] = useState<SvgExportScope>('all_visible');
   const [svgMode, setSvgMode] = useState<SvgExportMode>('centerline');
   // 用紙紋理: flat exports can bake this viewer's paper grain in (on by default when a grain is shown)
@@ -564,10 +571,31 @@ export const ExportModal: React.FC<ExportModalProps> = ({
         watermark: mark ? { settings: protection.watermark, mark } : null,
         noise: flat && protection.noise !== 'off' ? { level: protection.noise, seed } : null,
       };
-      let blob: Blob;
-      let filename: string;
+      let blob!: Blob;
+      let filename!: string;
+      const compsActive = perLayerComp && exportMode === 'single' && layerComps.length > 0 && LAYER_COMP_FORMATS.has(selectedFormat);
 
-      switch (selectedFormat) {
+      if (compsActive) {
+        const ext = selectedFormat === 'jpeg' ? 'jpg' : selectedFormat === 'webp' ? 'webp' : 'png';
+        const names = compFileNames(layerComps, safeTitle).map((name) => name.replace(/\.png$/, `.${ext}`));
+        const zip = new JSZip();
+        const transparent = selectedFormat !== 'jpeg' && imageOpts.transparent;
+        for (let i = 0; i < layerComps.length; i += 1) {
+          const read = await readCanvasItems();
+          const shown = layersForComp(layerComps[i], read.map((item) => item.layer));
+          const items = read.map((item, k) => ({ ...item, layer: shown[k] }));
+          const bg = transparent ? null : canvas.bgColor || '#FFFFFF';
+          const image = selectedFormat === 'jpeg'
+            ? await ExportEngine.exportJpeg(items, canvas.width, canvas.height, bg ?? '#FFFFFF', quality, { icc, finish, transform })
+            : selectedFormat === 'webp'
+              ? await ExportEngine.exportWebp(items, canvas.width, canvas.height, bg, quality, { finish, transform })
+              : await ExportEngine.exportPng(items, canvas.width, canvas.height, bg, names[i], { icc, finish, transform });
+          zip.file(names[i], image);
+          exportBusy.update({ progress: Math.round(5 + ((i + 1) / layerComps.length) * 85) });
+        }
+        blob = await zip.generateAsync({ type: 'blob', compression: 'STORE' });
+        filename = `${safeTitle}_comps.zip`;
+      } else switch (selectedFormat) {
         case 'lumina': {
           const saved = await LuminaProjectEngine.saveProject(
             canvas, activeFastAccess?.readExportLayers() ?? layers, activeFastAccess ? getLayerCanvases : readCanvasItems,
@@ -833,11 +861,11 @@ export const ExportModal: React.FC<ExportModalProps> = ({
           throw new Error(t.export.unsupportedFormat);
       }
 
-      const ext = (selectedFormatMeta?.ext ?? '.png').replace(/^\./, '');
-      const activePicked = pickedSave && pickedSave.format === selectedFormat ? pickedSave : null;
+      const ext = compsActive ? 'zip' : (selectedFormatMeta?.ext ?? '.png').replace(/^\./, '');
+      const activePicked = !compsActive && pickedSave && pickedSave.format === selectedFormat ? pickedSave : null;
       const saveResult = await ExportEngine.saveExportBlob(blob, filename, {
         extension: ext,
-        filterName: selectedFormatMeta?.title,
+        filterName: compsActive ? 'ZIP' : selectedFormatMeta?.title,
         title: t.export.title,
         pickedFileId: activePicked?.fileId ?? null,
       });
@@ -1208,6 +1236,16 @@ export const ExportModal: React.FC<ExportModalProps> = ({
             previewDataUrl={renderPreviewUrl}
             previewLoading={renderPreviewLoading}
           />
+        )}
+        {exportMode === 'single' && layerComps.length > 0 && LAYER_COMP_FORMATS.has(selectedFormat) && (
+          <label className="mt-1 flex items-start gap-2 rounded-xl border border-neutral-700 bg-neutral-900/75 p-3 text-sm text-neutral-200">
+            <input type="checkbox" data-testid="export-per-layer-comp" className="mt-0.5 accent-indigo-500"
+              checked={perLayerComp} onChange={(e) => setPerLayerComp(e.target.checked)} />
+            <span className="min-w-0">
+              <span className="block">{t.export.perLayerComp.replace('{n}', String(layerComps.length))}</span>
+              <span className="block text-xs text-neutral-500">{t.export.perLayerCompHint}</span>
+            </span>
+          </label>
         )}
         {selectedFormat === 'svg' && (
           <div className="mt-1 space-y-3 rounded-xl border border-neutral-700 bg-neutral-900/75 p-3 text-sm text-neutral-200">

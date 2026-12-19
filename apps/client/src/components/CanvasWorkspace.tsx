@@ -9303,7 +9303,29 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
               canChange={canManageLayer}
               disabled={isCanvasViewer}
               onApply={async (patches) => {
-                for (const patch of patches) updateLayerPropsFromPanel(patch.layerId, patch.props as Partial<LayerModel>);
+                // One undo step for the whole comp (each layer's props before / after, grouped)
+                const groupId = `op_layer_comp_${crypto.randomUUID()}`;
+                const userId = userRef.current?.id || user?.id || 'guest';
+                const applied = await Promise.all(patches.map(async (patch) => {
+                  const layer = layersRef.current.find((entry) => entry.id === patch.layerId);
+                  if (!layer || !canManageLayer(layer)) return null;
+                  const after = patch.props as LayerPropsSnapshot;
+                  const before: LayerPropsSnapshot = {};
+                  if (after.isVisible !== undefined) before.isVisible = layer.isVisible;
+                  if (after.opacity !== undefined) before.opacity = layer.opacity;
+                  if (after.blendMode !== undefined) before.blendMode = layer.blendMode;
+                  if (after.meta !== undefined) before.meta = layer.meta ?? null;
+                  return await applyLayerProps(layer.id, after) ? { layerId: layer.id, before, after } : null;
+                }));
+                for (const done of applied) {
+                  if (!done) continue;
+                  scopedUndoRef.current.push({
+                    opId: crypto.randomUUID(), opType: 'LAYER_PROPS', userId, layerId: done.layerId, groupId,
+                    beforeTiles: [], afterTiles: [], propsBefore: done.before, propsAfter: done.after,
+                    timestamp: Date.now(), desc: t.layerComps.title,
+                  });
+                }
+                updateUndoRedoState();
               }}
               onExportAll={async (comps) => {
                 const access = projectAccessLocalRef.current;

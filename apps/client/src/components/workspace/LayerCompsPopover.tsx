@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
-import { Check, Download, Layers3, Pencil, RefreshCw, Trash2, Undo2, X } from 'lucide-react';
+import { Check, Download, Layers3, Pencil, RefreshCw, Trash2, X } from 'lucide-react';
 import {
   LAYER_COMP_MAX, LAYER_COMP_NAME_MAX, captureLayerStates, createLayerComp, layerCompPatches,
   type LayerComp, type LayerCompPatch, type LayerModel,
@@ -37,8 +37,6 @@ export const LayerCompsPopover: React.FC<Props> = ({ canvasId, layers, canChange
   const [renameText, setRenameText] = useState('');
   const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
-  /** The state before the last apply, so it can be put back (layer property changes have no undo step) */
-  const [before, setBefore] = useState<LayerComp | null>(null);
   const btnRef = useRef<HTMLButtonElement>(null);
   const popRef = useRef<HTMLDivElement>(null);
   const pos = useAnchoredPopover(open, btnRef, popRef, { align: 'right', gap: 6, margin: 8, fallbackWidth: Math.round(256 * getUiScale()) });
@@ -82,9 +80,7 @@ export const LayerCompsPopover: React.FC<Props> = ({ canvasId, layers, canChange
     if (!all.length) { setNotice(tr.alreadyShown); return; }
     setBusy(true);
     try {
-      const snapshot: LayerComp = { id: 'before', name: tr.restore, createdAt: Date.now(), updatedAt: Date.now(), layers: captureLayerStates(layers) };
       await onApply(allowed);
-      setBefore(comp.id === 'before' ? null : snapshot);
       const skipped = all.length - allowed.length;
       setNotice(skipped ? tr.skipped.replace('{n}', String(skipped)) : tr.applied.replace('{name}', comp.name));
     } finally {
@@ -161,10 +157,6 @@ export const LayerCompsPopover: React.FC<Props> = ({ canvasId, layers, canChange
             </ul>
           )}
           <div className="flex flex-wrap gap-1.5">
-            {before && (
-              <button type="button" disabled={busy} data-testid="layer-comps-restore" onClick={() => void applyPatches(before)}
-                className="atelier-btn flex-1 justify-center"><Undo2 className="h-3.5 w-3.5" />{tr.restore}</button>
-            )}
             {onExportAll && comps.length > 0 && (
               <button type="button" disabled={busy} data-testid="layer-comps-export" onClick={() => void exportAll()} title={tr.exportHint}
                 className="atelier-btn flex-1 justify-center"><Download className="h-3.5 w-3.5" />{tr.exportAll}</button>
