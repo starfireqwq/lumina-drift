@@ -2020,6 +2020,8 @@ const AppContent: React.FC = () => {
   };
 
   // Periodic background auto-save to the configured desktop auto-save directory (non-destructive .lumina backup)
+  /** 動畫專案 autosave: each shot's last packed files, so unchanged shots are not packed again */
+  const shotAutosaveCacheRef = useRef(new Map<string, import('./engine/shotProjectFile').ShotPackCache>());
   const runAutoSaveRef = useRef<() => Promise<void>>(async () => {});
   runAutoSaveRef.current = async () => {
     const cfg = getAutoSaveSettings();
@@ -2043,7 +2045,48 @@ const AppContent: React.FC = () => {
       await access.flushEdits();
       if (projectAccessRef.current?.canvasId !== canvasId) return;
       const revSnapshot = dirtyRevRef.current.get(canvasId) ?? dirtyRev;
-      const { LuminaProjectEngine } = await import('./engine/LuminaProjectEngine');
+      const { LuminaProjectEngine, LUMINA_APP_VERSION } = await import('./engine/LuminaProjectEngine');
+      const exportLayers = access.readExportLayers?.() ?? layers;
+      // 動畫專案: one autosave folder per canvas, only the shots that changed are packed and written
+      if (shotFoldersOf(exportLayers).length && desktopAutosave.writeShotFolder) {
+        const { saveShotFolder } = await import('./engine/shotProjectFile');
+        const [{ StoryboardStore }, { layerCompsMeta }, { loadCanvasGrid }] = await Promise.all([
+          import('./services/storyboardStore'), import('./engine/layerCompsStore'), import('./engine/canvasGrid'),
+        ]);
+        const folderName = buildAutoSaveFilename(currentCanvas.title, canvasId).replace(/\.autosave\.lumina$/i, '.autosave-project');
+        const directory = cfg.directory || undefined;
+        let cache = shotAutosaveCacheRef.current.get(canvasId);
+        if (!cache) shotAutosaveCacheRef.current.set(canvasId, (cache = new Map()));
+        const versions = access.getLayerVersions?.() ?? {};
+        const common = JSON.stringify([
+          currentCanvas.title, currentCanvas.width, currentCanvas.height, currentCanvas.bgColor, LUMINA_APP_VERSION,
+          layerCompsMeta(canvasId), loadCanvasGrid(canvasId), await StoryboardStore.load(canvasId).catch(() => null),
+        ]);
+        const res = await saveShotFolder({
+          canvas: currentCanvas, layers: exportLayers, getLayerCanvases: access.readLayers,
+          packOne: (c, ls, read) => LuminaProjectEngine.packProject(c, ls, read, undefined, undefined),
+          appVersion: LUMINA_APP_VERSION, createdAt: currentCanvas.createdAt,
+          projectPath: 'project.json',
+          desktop: {
+            shotFolderDigests: () => desktopAutosave.shotFolderDigests({ directory, folderName }),
+            writeShotFolder: (payload: unknown) => desktopAutosave.writeShotFolder({ ...(payload as object), directory, folderName }),
+          },
+          reuse: {
+            cache,
+            // Unchanged when its layers (props and meta), their pixel versions and their vector strokes are
+            signatureOf: (sub) => {
+              // Pixel versions are only known when the engine reports them; without them, always pack
+              if (!Object.keys(versions).length) return null;
+              return JSON.stringify([common, sub, sub.map((l) => [versions[l.id] ?? -1, l.layerType === 'vector' ? access.readVectorStrokes?.(l.id) ?? null : null])]);
+            },
+          },
+        });
+        if (res.saved) {
+          autoSavedRevRef.current.set(canvasId, Math.max(autoSavedRevRef.current.get(canvasId) ?? 0, revSnapshot));
+          showProjectToast(`💾 ${t.shots.autosaved.replace('{written}', String(res.written)).replace('{total}', String(res.total))}`);
+        }
+        return;
+      }
       const packed = await LuminaProjectEngine.packProject(
         currentCanvas,
         access.readExportLayers?.() ?? layers,
@@ -3359,7 +3402,7 @@ const AppContent: React.FC = () => {
         <Suspense fallback={null}>
           <AutoSaveRestoreModal
             onClose={() => setIsAutoSaveRestoreOpen(false)}
-            onRestore={(data, fileName) => loadLuminaRef.current(new File([data as BlobPart], fileName.replace(/[.]autosave(-[0-9-]+)?[.]lumina$/i, '.lumina')))}
+            onRestore={(data, fileName) => loadLuminaRef.current(new File([data as BlobPart], fileName.replace(/[.]autosave(-[0-9-]+)?[.]lumina$/i, '.lumina').replace(/[.]autosave-project$/i, '.luminaproj')))}
           />
         </Suspense>
       </OverlayPresence>

@@ -5085,6 +5085,8 @@ export const zhTW: Translations = {
     emptyHint: "把這張畫布分成多個鏡頭：每個鏡頭有自己的圖層和時間軸，從第 1 格算起。",
     convert: "轉成多鏡頭",
     convertHint: "目前的圖層會成為第 1 個鏡頭",
+    autosaved: "已自動備份動畫專案（{written}/{total} 個鏡頭有更新）",
+    autosaveNote: "動畫專案的自動備份是一個資料夾，每次只重寫有變的鏡頭（只保留最新一份）。",
     folderLockedHere: "這個動畫專案資料夾正在另一個 Lumina 視窗裡開著，暫時無法儲存。請先關閉那個視窗再試，或另存新檔。",
     duplicate: "複製鏡頭",
     copyName: "{name} 複製",

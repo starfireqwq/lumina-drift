@@ -5085,6 +5085,8 @@ export const zhCN: Translations = {
     emptyHint: "把这张画布分成多个镜头：每个镜头有自己的图层和时间轴，从第 1 帧算起。",
     convert: "转成多镜头",
     convertHint: "当前的图层会成为第 1 个镜头",
+    autosaved: "已自动备份动画项目（{written}/{total} 个镜头有更新）",
+    autosaveNote: "动画项目的自动备份是一个文件夹，每次只重写有变化的镜头（只保留最新一份）。",
     folderLockedHere: "这个动画项目文件夹正在另一个 Lumina 窗口中打开，暂时无法保存。请先关闭那个窗口再试，或另存为新文件。",
     duplicate: "复制镜头",
     copyName: "{name} 副本",

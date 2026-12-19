@@ -5085,6 +5085,8 @@ export const enUS: Translations = {
     emptyHint: "Split this canvas into shots: each shot has its own layers and timeline, starting at frame 1.",
     convert: "Make it multi-shot",
     convertHint: "The current layers become shot 1",
+    autosaved: "Animation project backed up ({written} of {total} shots changed)",
+    autosaveNote: "An animation project is backed up as one folder; each backup rewrites only the shots that changed (only the latest copy is kept).",
     folderLockedHere: "This animation project folder is open in another Lumina window, so it can't be saved right now. Close that window and try again, or use Save As.",
     duplicate: "Duplicate shot",
     copyName: "{name} copy",

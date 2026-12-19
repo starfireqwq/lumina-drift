@@ -4892,6 +4892,8 @@ export interface Translations {
     emptyHint: string;
     convert: string;
     convertHint: string;
+    autosaved: string;
+    autosaveNote: string;
     folderLockedHere: string;
     duplicate: string;
     copyName: string;

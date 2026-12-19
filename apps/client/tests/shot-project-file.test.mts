@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import JSZip from 'jszip';
-import { packShotProject, unpackShotProject, isShotProjectJson, shotSubLayers } from '../src/engine/shotProjectFile.ts';
+import { packShotProject, packShotProjectGroups, unpackShotProject, isShotProjectJson, shotSubLayers, type ShotPackCache } from '../src/engine/shotProjectFile.ts';
+import { autoSaveProjectStem } from '../electron/autosaveVersions.ts';
 
 const L = (id: string, parentId: string | null, sortOrder: number, extra: Record<string, unknown> = {}) =>
   ({ id, parentId, sortOrder, layerType: 'raster', isVisible: true, name: id, ...extra }) as any;
@@ -69,4 +70,24 @@ test('a project packs to shots/<id>/ + shared/ and comes back as shot folders', 
 
 test('a newer project format is refused', async () => {
   await assert.rejects(unpackShotProject(new JSZip(), budget, { format: 'lumina-drift-shot-project', schemaVersion: 99 } as any, unpackOne as any));
+});
+
+test('autosave packs only the shots whose signature changed', async () => {
+  const items = layers.filter((l) => l.layerType === 'raster').map((layer) => ({ layer }));
+  let packs = 0;
+  const counting = async (...args: Parameters<typeof packOne>) => { packs += 1; return packOne(...args); };
+  const cache: ShotPackCache = new Map();
+  let version = 1;
+  const reuse = { cache, signatureOf: (sub: any[], id: string | null) => JSON.stringify([id, sub.map((l) => l.id), id === 's1' ? version : 0]) };
+  const run = () => packShotProjectGroups({ canvas, layers, getLayerCanvases: async () => items as any, packOne: counting, appVersion: 'test', reuse });
+  const first = await run();
+  assert.equal(packs, 3); // s1, s2, shared
+  const again = await run();
+  assert.equal(packs, 3);
+  assert.deepEqual(again.groups.map((g) => g.digest), first.groups.map((g) => g.digest));
+  version = 2;
+  await run();
+  assert.equal(packs, 4); // only s1 again
+  assert.equal(autoSaveProjectStem('Film_cv.autosave-project'), 'Film_cv');
+  assert.equal(autoSaveProjectStem('Film_cv.autosave.lumina'), null);
 });
