@@ -14,7 +14,7 @@ import {
   MANNEQUIN_JOINTS, MANNEQUIN_POSES, POSE_IDS, PROP_KINDS, createMannequin, createProp, loadModelPlacement, mirrorPose,
   newObjectId, saveModelPlacement, type MannequinJoint, type ModelFormat, type Obj3D, type OverlayStyle, type PropKind, type Vec3,
 } from '../../engine/reference3d/scene3d';
-import { MODEL_MAX_BYTES, putModel, scene3dStore } from '../../engine/reference3d/scene3dStore';
+import { MODEL_MAX_BYTES, hasModel, putModel, scene3dStore } from '../../engine/reference3d/scene3dStore';
 import { useI18n } from '../../context/I18nContext';
 import { effectiveLens, followsRuler, pushLensToRuler, rulerCamera, useRulerState, useScene3D, writeLens } from './scene3dHooks';
 import { renderScenePicture } from './pictureHost';
@@ -49,6 +49,7 @@ export default function Reference3DEditor({ onRasterize, canvasWidth, canvasHeig
   const [view, setView] = useState<ViewMode>('camera');
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+  const missingModels = useMissingModels(scene);
   const [frame, setFrame] = useState<{ x: number; y: number; w: number; h: number } | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const selected = scene.objects.find((o) => o.id === selectedId) ?? null;
@@ -205,6 +206,8 @@ export default function Reference3DEditor({ onRasterize, canvasWidth, canvasHeig
       transform.camera = v === 'free' ? freeCam : viewCam;
       orbit.enabled = v === 'free';
       const curvedView = v === 'camera' && (l.projection ?? 'rectilinear') !== 'rectilinear';
+      // Build the scene first, so the gizmo holds the object that will be drawn (not one just replaced)
+      graph.sync(s);
       const o = s.objects.find((x) => x.id === id);
       const target = !o || !o.visible || curvedView ? null : j && o.kind === 'mannequin' ? graph.getJoint(o.id, j) : graph.getEntryRoot(o.id);
       if (target) {
@@ -316,7 +319,9 @@ export default function Reference3DEditor({ onRasterize, canvasWidth, canvasHeig
   // Redraw / re-attach the gizmo whenever what it shows changes
   const lensKey = JSON.stringify(lens);
   const sceneKey = JSON.stringify(scene);
-  useEffect(() => { api.current?.attach(); }, [sceneKey, lensKey, view, selectedId, joint, gizmo, poseMode]);
+  // A model file arriving swaps a stand-in box for the model: the gizmo follows the new object
+  const modelEpoch = scene3dStore.getModelEpoch();
+  useEffect(() => { api.current?.attach(); }, [sceneKey, lensKey, view, selectedId, joint, gizmo, poseMode, modelEpoch]);
   useEffect(() => { api.current?.resize(); }, [canvasWidth, canvasHeight]);
 
   // ---------------------------------------------------------------- actions
@@ -353,6 +358,14 @@ export default function Reference3DEditor({ onRasterize, canvasWidth, canvasHeig
       const bytes = new Uint8Array(await file.arrayBuffer());
       const parsed = await parseModelBytes(bytes, format);
       const stored = await putModel(bytes, format, file.name);
+      // The shared scene already places this file (someone in the room brought it): it appears there
+      const placed = scene3dStore.get().objects.find((o) => o.kind === 'model' && o.modelHash === stored.hash);
+      if (placed) {
+        setSelectedId(placed.id);
+        setJoint(null);
+        setNotice(r3.importLinked);
+        return;
+      }
       const remembered = loadModelPlacement(stored.hash);
       const carried = remembered ? null : placementFromModel(parsed);
       let scale: Vec3 = [1, 1, 1];
@@ -364,9 +377,11 @@ export default function Reference3DEditor({ onRasterize, canvasWidth, canvasHeig
         scale = [f, f, f];
       }
       const place = remembered ?? carried;
+      const bounds = new THREE.Box3().setFromObject(parsed);
+      const modelBounds = bounds.isEmpty() ? undefined : { min: bounds.min.toArray() as Vec3, max: bounds.max.toArray() as Vec3 };
       const name = file.name.replace(/\.[^.]+$/, '').slice(0, 60) || 'model';
       add({
-        id: newObjectId(), kind: 'model', name, modelHash: stored.hash, modelFormat: format,
+        id: newObjectId(), kind: 'model', name, modelHash: stored.hash, modelFormat: format, modelBounds,
         position: place?.position ?? inFront(4), rotation: place?.rotation ?? [0, 0, 0], scale: place?.scale ?? scale,
         color: '#c8ccd4', visible: true,
       });
@@ -550,6 +565,9 @@ export default function Reference3DEditor({ onRasterize, canvasWidth, canvasHeig
                   <Trash2 className="h-3.5 w-3.5" />
                 </button>
               </div>
+              {selected.kind === 'model' && selected.modelHash && missingModels.includes(selected.modelHash) && (
+                <p className="rounded bg-sky-500/10 px-2 py-1 text-sky-200" data-testid="r3d-missing-model">{r3.modelMissing}</p>
+              )}
               <VecRow label={r3.position} value={selected.position} step={0.05} onChange={(v) => update((o) => { o.position = v; if (o.kind === 'model' && o.modelHash) saveModelPlacement(o.modelHash, o); })} />
               <VecRow label={r3.rotation} value={selected.rotation} step={5} onChange={(v) => update((o) => { o.rotation = v; if (o.kind === 'model' && o.modelHash) saveModelPlacement(o.modelHash, o); })} />
               <Slider label={r3.size} value={selected.scale[1]} min={0.05} max={5} step={0.05} format={(v) => `${Math.round(v * 100)}%`}
@@ -663,6 +681,22 @@ export default function Reference3DEditor({ onRasterize, canvasWidth, canvasHeig
       </div>
     </div>
   );
+}
+
+/** Model files the scene places that this device does not have (the scene came from someone else) */
+function useMissingModels(scene: { objects: Obj3D[] }): string[] {
+  const epoch = scene3dStore.getModelEpoch();
+  const key = [...new Set(scene.objects.filter((o) => o.kind === 'model' && o.modelHash).map((o) => o.modelHash as string))].sort().join(',');
+  const [missing, setMissing] = useState<string[]>([]);
+  useEffect(() => {
+    let live = true;
+    const hashes = key ? key.split(',') : [];
+    void Promise.all(hashes.map(async (h) => ((await hasModel(h)) ? null : h))).then((list) => {
+      if (live) setMissing(list.filter((h): h is string => Boolean(h)));
+    });
+    return () => { live = false; };
+  }, [key, epoch]);
+  return missing;
 }
 
 function Section({ title, children }: { title: string; children: ReactNode }) {

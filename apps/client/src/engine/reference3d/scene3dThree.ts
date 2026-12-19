@@ -12,7 +12,7 @@ import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader.js';
 import { GLTFExporter } from 'three/examples/jsm/exporters/GLTFExporter.js';
 import { clampLensFov, lensScale, type CameraPerspectiveConfig, type LensProjection } from '@atelier/shared';
 import { MANNEQUIN_JOINTS, type MannequinJoint, type Obj3D, type OverlayStyle, type PropKind, type Scene3D } from './scene3d';
-import { getModel } from './scene3dStore';
+import { getModel, scene3dStore } from './scene3dStore';
 
 const DEG = Math.PI / 180;
 
@@ -163,8 +163,26 @@ function loadModelTemplate(hash: string): Promise<THREE.Object3D | null> {
       return null;
     });
     modelCache.set(hash, p);
+    // A file this device does not have yet may be imported later: ask again then
+    void p.then((template) => { if (!template && modelCache.get(hash) === p) modelCache.delete(hash); });
   }
   return p;
+}
+
+/**
+ * The box shown for an imported model this device does not have (someone else's room, or a file
+ * opened without its models): the model's own bounds when known, else a 1 m cube on the ground.
+ */
+function buildStandIn(o: Obj3D, material: THREE.Material): THREE.Mesh {
+  const min = o.modelBounds?.min ?? [-0.5, 0, -0.5];
+  const max = o.modelBounds?.max ?? [0.5, 1, 0.5];
+  const size = [max[0] - min[0], max[1] - min[1], max[2] - min[2]];
+  const mesh = new THREE.Mesh(new THREE.BoxGeometry(size[0], size[1], size[2]), material);
+  mesh.position.set((min[0] + max[0]) / 2, (min[1] + max[1]) / 2, (min[2] + max[2]) / 2);
+  mesh.castShadow = true;
+  mesh.receiveShadow = true;
+  mesh.userData.standIn = true;
+  return mesh;
 }
 
 // ---------------------------------------------------------------- scene graph
@@ -176,6 +194,8 @@ interface Entry {
   joints?: Map<MannequinJoint, THREE.Group>;
   body?: THREE.Group;
   poseKey?: string;
+  /** Imported model whose file is not on this device: a stand-in box, rebuilt when a file arrives */
+  standIn?: { epoch: number };
 }
 
 const signatureOf = (o: Obj3D) => `${o.kind}|${o.prop ?? ''}|${o.modelHash ?? ''}|${o.build ?? 1}`;
@@ -221,7 +241,7 @@ export class Scene3DGraph {
       seen.add(o.id);
       let e = this.entries.get(o.id);
       const signature = signatureOf(o);
-      if (!e || e.signature !== signature) {
+      if (!e || e.signature !== signature || (e.standIn && e.standIn.epoch !== scene3dStore.getModelEpoch())) {
         if (e) this.dispose(o.id);
         e = this.build(o, signature);
         this.entries.set(o.id, e);
@@ -266,8 +286,15 @@ export class Scene3DGraph {
     } else if (o.kind === 'prop') {
       root.add(buildProp(o.prop ?? 'box', material));
     } else if (o.modelHash) {
+      const standIn = buildStandIn(o, material);
+      root.add(standIn);
+      entry.standIn = { epoch: scene3dStore.getModelEpoch() };
       void loadModelTemplate(o.modelHash).then((template) => {
         if (!template || this.entries.get(o.id) !== entry) return;
+        root.remove(standIn);
+        standIn.geometry.dispose();
+        (standIn.userData.edges as THREE.LineSegments | undefined)?.geometry.dispose();
+        entry.standIn = undefined;
         const copy = template.clone(true);
         copy.traverse((child) => {
           const mesh = child as THREE.Mesh;

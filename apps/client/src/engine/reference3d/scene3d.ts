@@ -37,6 +37,8 @@ export interface Obj3D {
   modelHash?: string;
   /** Imported model: file extension, glb / gltf / obj */
   modelFormat?: ModelFormat;
+  /** Imported model: its bounding box before scaling, so a device without the file can show a stand-in box */
+  modelBounds?: { min: Vec3; max: Vec3 };
   position: Vec3;
   /** Degrees, applied X then Y then Z */
   rotation: Vec3;
@@ -141,6 +143,12 @@ export function normalizeObject(raw: unknown): Obj3D | null {
   if (kind === 'model') {
     obj.modelHash = o.modelHash as string;
     obj.modelFormat = format;
+    const b = o.modelBounds as { min?: unknown; max?: unknown } | undefined;
+    if (b && typeof b === 'object' && Array.isArray(b.min) && Array.isArray(b.max)) {
+      const min = vec(b.min, [-0.5, 0, -0.5], -1e5, 1e5);
+      const max = vec(b.max, [0.5, 1, 0.5], -1e5, 1e5);
+      if (max[0] > min[0] && max[1] > min[1] && max[2] > min[2]) obj.modelBounds = { min, max };
+    }
   }
   if (kind === 'mannequin') {
     obj.pose = normalizePose(o.pose);
@@ -288,3 +296,31 @@ export function saveModelPlacement(hash: string, placement: Omit<ModelPlacement,
 export function cloneScene(scene: Scene3D): Scene3D {
   return JSON.parse(JSON.stringify(scene)) as Scene3D;
 }
+
+// ---------------------------------------------------------------- shared rooms
+
+/**
+ * What everyone in a shared room sees the same: the objects (poses, blocks, where imported models
+ * stand), the camera and the light. Each painter keeps their own overlay settings and ruler link.
+ * Imported model files are not part of it: a painter who has the same file sees the model, others
+ * a stand-in box.
+ */
+export interface SharedScene3D {
+  objects: Obj3D[];
+  camera: Scene3DCamera;
+  light: Scene3D['light'];
+}
+
+/** The shared part of a scene, looking through `lens` (the ruler's camera when the scene follows it) */
+export function sharedScene3D(scene: Scene3D, lens: CameraPerspectiveConfig = scene.camera.lens): SharedScene3D {
+  return { objects: scene.objects, camera: { ...scene.camera, lens }, light: scene.light };
+}
+
+/** A room's shared scene laid over this painter's own scene (overlay and ruler link stay theirs) */
+export function mergeSharedScene3D(local: Scene3D, raw: unknown, canvasWidth = 2048, canvasHeight = 2048): Scene3D {
+  const shared = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  return normalizeScene3D({ ...shared, linkRuler: local.linkRuler, overlay: local.overlay }, canvasWidth, canvasHeight);
+}
+
+/** Biggest shared scene sent to a room (JSON characters): a full scene of 200 posed objects is ~150 KB */
+export const SHARED_SCENE3D_MAX_CHARS = 256 * 1024;

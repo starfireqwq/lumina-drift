@@ -5145,5 +5145,7 @@ export const zhCN: Translations = {
       shinR: "右小腿",
       footR: "右脚",
     },
+    importLinked: "共享场景里已经有这个模型，现在会显示在原来的位置。",
+    modelMissing: "这台设备没有这个模型文件，先用方块代替。导入同一个文件就会出现在原位。",
   },
 };

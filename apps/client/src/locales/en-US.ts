@@ -5145,5 +5145,7 @@ export const enUS: Translations = {
       shinR: "Right shin",
       footR: "Right foot",
     },
+    importLinked: "The shared scene already places this model; it now shows where it stands.",
+    modelMissing: "This device doesn't have this model file, so a box stands in. Import the same file and it appears in place.",
   },
 };

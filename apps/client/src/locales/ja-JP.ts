@@ -5146,5 +5146,7 @@ export const jaJP: Translations = {
       shinR: "右すね",
       footR: "右足",
     },
+    importLinked: "共有シーンにこのモデルが置かれているので、その位置に表示しました。",
+    modelMissing: "この端末にはモデルファイルがないため、箱で代用しています。同じファイルを読み込むとその位置に表示されます。",
   },
 };

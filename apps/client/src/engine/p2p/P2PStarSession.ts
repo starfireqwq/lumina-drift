@@ -47,6 +47,7 @@ import {
   type NatDiagnosisResult,
 } from './p2pSettings';
 import { decodeOfflineSignal, encodeOfflineSignal } from './offlineSdpCodec';
+import { SHARED_SCENE3D_MAX_CHARS } from '../reference3d/scene3d';
 import {
   generateRoomCode,
   normalizeRoomCode,
@@ -84,9 +85,20 @@ export type P2PRejectedPacket = Extract<P2PStarPacket, { type: 'OP_REJECTED' }>;
 export type P2PSharedRoomState =
   | { kind: 'swatches'; swatches: RoomSwatch[] }
   | { kind: 'grid'; grid: CanvasGridConfig }
-  | { kind: 'board'; board: RoomReferenceBoardState };
+  | { kind: 'board'; board: RoomReferenceBoardState }
+  | { kind: 'scene3d'; scene: unknown };
 /** Layer pictures a member may share per minute (the server rooms use the same budget) */
 const P2P_CHAT_ATTACHMENTS_PER_MINUTE = 6;
+
+/** A shared 3D scene as it may travel through the room: a plain object of bounded size */
+function acceptSharedScene3D(raw: unknown): unknown {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  try {
+    return JSON.stringify(raw).length <= SHARED_SCENE3D_MAX_CHARS ? raw : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 export type P2PRoomRole = 'idle' | 'host' | 'guest';
 export type P2PRoomMode = 'signaling' | 'offline';
@@ -252,7 +264,7 @@ export class P2PStarSession {
   private laserListeners = new Set<(packet: LaserPointerPacket) => void>();
   private rejectListeners = new Set<(packet: P2PRejectedPacket) => void>();
   private roomStateListeners = new Set<(state: P2PSharedRoomState) => void>();
-  private roomShared: { swatches?: RoomSwatch[]; grid?: CanvasGridConfig; board?: RoomReferenceBoardState } = {};
+  private roomShared: { swatches?: RoomSwatch[]; grid?: CanvasGridConfig; board?: RoomReferenceBoardState; scene3d?: unknown } = {};
   private chatAttachmentLog = new Map<string, number[]>();
 
   // 客端狀態
@@ -1373,7 +1385,8 @@ export class P2PStarSession {
         }
         case 'ROOM_SWATCHES_STATE':
         case 'ROOM_GRID_STATE':
-        case 'ROOM_REF_BOARD_STATE': {
+        case 'ROOM_REF_BOARD_STATE':
+        case 'ROOM_SCENE3D_STATE': {
           const state = this.acceptRoomState(packet);
           this.dispatchRoomState(state);
           this.broadcastFromHost(this.roomStatePacket(state), link.peerId);
@@ -1664,7 +1677,8 @@ export class P2PStarSession {
         }
         case 'ROOM_SWATCHES_STATE':
         case 'ROOM_GRID_STATE':
-        case 'ROOM_REF_BOARD_STATE': {
+        case 'ROOM_REF_BOARD_STATE':
+        case 'ROOM_SCENE3D_STATE': {
           this.dispatchRoomState(this.acceptRoomState(packet));
           return;
         }
@@ -1787,6 +1801,7 @@ export class P2PStarSession {
       if (this.roomShared.swatches) await this.sendPacketToLink(link, { type: 'ROOM_SWATCHES_STATE', swatches: this.roomShared.swatches });
       if (this.roomShared.grid) await this.sendPacketToLink(link, { type: 'ROOM_GRID_STATE', grid: this.roomShared.grid });
       if (this.roomShared.board) await this.sendPacketToLink(link, { type: 'ROOM_REF_BOARD_STATE', board: this.roomShared.board });
+      if (this.roomShared.scene3d) await this.sendPacketToLink(link, { type: 'ROOM_SCENE3D_STATE', scene: this.roomShared.scene3d });
     } finally {
       link.syncing = false;
       link.queuedDuringSync = [];
@@ -2218,7 +2233,7 @@ export class P2PStarSession {
     return () => this.roomStateListeners.delete(cb);
   }
 
-  public getRoomSharedState(): { swatches?: RoomSwatch[]; grid?: CanvasGridConfig; board?: RoomReferenceBoardState } {
+  public getRoomSharedState(): { swatches?: RoomSwatch[]; grid?: CanvasGridConfig; board?: RoomReferenceBoardState; scene3d?: unknown } {
     return { ...this.roomShared };
   }
 
@@ -2353,6 +2368,7 @@ export class P2PStarSession {
   private roomStatePacket(state: P2PSharedRoomState): P2PStarPacket {
     if (state.kind === 'swatches') return { type: 'ROOM_SWATCHES_STATE', swatches: state.swatches };
     if (state.kind === 'grid') return { type: 'ROOM_GRID_STATE', grid: state.grid };
+    if (state.kind === 'scene3d') return { type: 'ROOM_SCENE3D_STATE', scene: state.scene };
     return { type: 'ROOM_REF_BOARD_STATE', board: state.board };
   }
 
@@ -2364,6 +2380,12 @@ export class P2PStarSession {
     if (packet.type === 'ROOM_GRID_STATE') {
       this.roomShared.grid = normalizeGridConfig(packet.grid);
       return { kind: 'grid', grid: this.roomShared.grid };
+    }
+    if (packet.type === 'ROOM_SCENE3D_STATE') {
+      // Kept as sent (each painter normalizes it on arrival); too big or not an object is dropped
+      const scene = acceptSharedScene3D(packet.scene);
+      if (scene !== undefined) this.roomShared.scene3d = scene;
+      return { kind: 'scene3d', scene: this.roomShared.scene3d ?? null };
     }
     if (packet.type !== 'ROOM_REF_BOARD_STATE') throw new Error(`not a room state packet: ${packet.type}`);
     this.roomShared.board = normalizeReferenceBoard(packet.board);

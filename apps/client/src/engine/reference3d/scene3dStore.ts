@@ -3,7 +3,7 @@
  * like the canvas grid, and written into .lumina on save) and the imported model files (kept once
  * per file content in IndexedDB, shared by every canvas, and packed into .lumina up to a size cap).
  */
-import { cloneScene, createDefaultScene, normalizeScene3D, sceneModelHashes, type ModelFormat, type Scene3D } from './scene3d';
+import { cloneScene, createDefaultScene, mergeSharedScene3D, normalizeScene3D, sceneModelHashes, type ModelFormat, type Scene3D } from './scene3d';
 
 const SCENE_KEY = 'atelier_3d_scenes_v1';
 const SCENE_LIMIT = 40;
@@ -24,6 +24,7 @@ const undoStack: string[] = [];
 const redoStack: string[] = [];
 /** The open canvas's scene was changed this session (an untouched default scene is never saved) */
 let edited = false;
+let modelEpoch = 0;
 
 const emit = () => {
   revision += 1;
@@ -124,6 +125,32 @@ export const scene3dStore = {
     undoStack.push(JSON.stringify(scene3dStore.get()));
     scene3dStore.update(() => JSON.parse(next), { checkpoint: false });
   },
+  /**
+   * A shared room changed the scene: its objects, camera and light replace this painter's (their own
+   * overlay settings and ruler link stay). Not an undo step, and the undo history is dropped, so an
+   * undo never takes back what someone else did.
+   */
+  applyShared(id: string, raw: unknown) {
+    if (canvasId === id && scene) {
+      scene = mergeSharedScene3D(scene, raw, canvasSize.width, canvasSize.height);
+      edited = true;
+      undoStack.length = 0;
+      redoStack.length = 0;
+      if (saveTimer) clearTimeout(saveTimer);
+      saveTimer = setTimeout(persistNow, 400);
+      emit();
+      return;
+    }
+    // Not open yet (the room answered before the canvas finished loading): store it for open()
+    try {
+      const all = readAll();
+      const local = all[id] ? normalizeScene3D(all[id].scene) : createDefaultScene(2048, 2048);
+      all[id] = { scene: mergeSharedScene3D(local, raw), t: Date.now() };
+      localStorage.setItem(SCENE_KEY, JSON.stringify(all));
+    } catch { /* see persistNow */ }
+  },
+  /** Grows each time a model file is stored, so stand-in boxes are swapped for the model */
+  getModelEpoch: () => modelEpoch,
   /** A .lumina file brought its own scene: it replaces this canvas's scene */
   restore(id: string, raw: unknown, width: number, height: number) {
     const restored = normalizeScene3D(raw, width, height);
@@ -196,7 +223,14 @@ export async function putModel(bytes: Uint8Array, format: ModelFormat, name: str
   } catch {
     // Kept in memory for this session only
   }
+  modelEpoch += 1;
+  emit();
   return row;
+}
+
+/** Whether this device has the model file (the scene may come from someone else's room) */
+export async function hasModel(hash: string): Promise<boolean> {
+  return Boolean(await getModel(hash));
 }
 
 export async function getModel(hash: string): Promise<StoredModel | null> {

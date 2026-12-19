@@ -4954,5 +4954,7 @@ export interface Translations {
       shinR: string;
       footR: string;
     },
+    importLinked: string;
+    modelMissing: string;
   },
 }

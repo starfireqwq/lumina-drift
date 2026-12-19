@@ -148,6 +148,26 @@ const MAX_GUEST_BINARY_PACKET_BYTES = 256 * 1024;
 /** Anonymous guests may share smaller layer pictures than signed-in painters */
 const MAX_GUEST_CHAT_ATTACHMENT_BYTES = 256 * 1024;
 
+/** Shared 3D scenes kept in memory at most (oldest dropped; members still have their own copy) */
+const MAX_ROOM_SCENES3D = 500;
+/** Biggest shared 3D scene accepted (JSON characters), same as the client's limit */
+const SCENE3D_MAX_CHARS = 256 * 1024;
+
+function normalizeScene3DUpdate(data: unknown): { canvasId: string; scene: Record<string, unknown> } | null {
+  if (!data || typeof data !== 'object') return null;
+  const { canvasId, scene } = data as { canvasId?: unknown; scene?: unknown };
+  if (typeof canvasId !== 'string' || !canvasId || canvasId.length > 128) return null;
+  if (!scene || typeof scene !== 'object' || Array.isArray(scene)) return null;
+  const objects = (scene as { objects?: unknown }).objects;
+  if (!Array.isArray(objects) || objects.length > 200) return null;
+  try {
+    if (JSON.stringify(scene).length > SCENE3D_MAX_CHARS) return null;
+  } catch {
+    return null;
+  }
+  return { canvasId, scene: scene as Record<string, unknown> };
+}
+
 export class RealtimeRoomManager {
   private io: SocketIOServer;
   private socketLimits = new Map<string, {
@@ -156,10 +176,13 @@ export class RealtimeRoomManager {
     collabAction: SlidingWindowRateLimiter;
     chatAttachment: SlidingWindowRateLimiter;
     laser: TokenBucketRateLimiter;
+    scene3d: TokenBucketRateLimiter;
     nextBinaryWarningAt: number;
   }>();
   // canvasId -> Map<socketId, RoomMemberInfo>
   private roomMembers = new Map<string, Map<string, RoomMemberInfo>>();
+  // canvasId -> the room's shared 3D reference scene (objects, camera, light; never model files)
+  private roomScenes3d = new Map<string, unknown>();
   // canvasId -> Map<stickerId, CanvasSticker>
   private canvasStickers = new Map<string, Map<string, CanvasSticker>>();
   // canvasId -> Set<socketId> of users currently in WebRTC Voice Room
@@ -266,6 +289,7 @@ export class RealtimeRoomManager {
         collabAction: new SlidingWindowRateLimiter({ windowMs: 10_000, max: 20, maxKeys: 1 }),
         chatAttachment: new SlidingWindowRateLimiter({ windowMs: 60_000, max: 6, maxKeys: 1 }),
         laser: new TokenBucketRateLimiter({ capacity: 40, refillPerSecond: 30 }),
+        scene3d: new TokenBucketRateLimiter({ capacity: 30, refillPerSecond: 15 }),
         nextBinaryWarningAt: 0,
       });
       const user = socket.data.user as UserPayload;
@@ -622,6 +646,21 @@ export class RealtimeRoomManager {
         this.io.to(roomName).emit('chat_message', chatItem);
       });
 
+      // 3D reference scene: last writer wins; each painter normalizes it on arrival
+      on('scene3d_update', (data: unknown) => {
+        const packet = normalizeScene3DUpdate(data);
+        if (!packet || !socket.rooms.has(`canvas_${packet.canvasId}`)) return;
+        if (this.isCanvasReadOnly(socket, packet.canvasId)) return;
+        if (!this.socketLimits.get(socket.id)?.scene3d.consume()) return;
+        this.roomScenes3d.delete(packet.canvasId);
+        this.roomScenes3d.set(packet.canvasId, packet.scene);
+        if (this.roomScenes3d.size > MAX_ROOM_SCENES3D) {
+          const oldest = this.roomScenes3d.keys().next().value;
+          if (oldest !== undefined) this.roomScenes3d.delete(oldest);
+        }
+        socket.to(`canvas_${packet.canvasId}`).emit('scene3d_state', { canvasId: packet.canvasId, scene: packet.scene });
+      });
+
       // M2 laser pointer: a fading trail other painters see; never stored, never part of undo
       on('laser_pointer', (data: unknown) => {
         const packet = normalizeLaserPointerPacket(data);
@@ -743,6 +782,9 @@ export class RealtimeRoomManager {
     } catch (err) {
       console.error('[Collab] Failed to sync room collab state on join:', err);
     }
+
+    // The room's 3D reference scene (null: none yet, the joiner's own scene seeds it)
+    socket.emit('scene3d_state', { canvasId, scene: this.roomScenes3d.get(canvasId) ?? null });
 
     // Sync active stickers for this canvas
     const stickersMap = this.canvasStickers.get(canvasId);
@@ -1672,6 +1714,7 @@ export class RealtimeRoomManager {
     this.io.in(`canvas_${canvasId}`).socketsLeave(`canvas_${canvasId}`);
     this.roomMembers.delete(canvasId);
     this.canvasStickers.delete(canvasId);
+    this.roomScenes3d.delete(canvasId);
     this.voiceRooms.delete(canvasId);
     this.roomFollowTargets.delete(canvasId);
     this.roomLatestCameras.delete(canvasId);

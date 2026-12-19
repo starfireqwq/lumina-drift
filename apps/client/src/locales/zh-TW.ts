@@ -5145,5 +5145,7 @@ export const zhTW: Translations = {
       shinR: "右小腿",
       footR: "右腳",
     },
+    importLinked: "共用場景裡已經有這個模型，現在會顯示在原本的位置。",
+    modelMissing: "這台裝置沒有這個模型檔，先用方塊代替。匯入同一個檔案就會出現在原位。",
   },
 };
