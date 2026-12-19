@@ -738,9 +738,11 @@ export class ExportEngine {
     width: number,
     height: number,
     fps: number = 12,
-    options?: { signal?: AbortSignal; cropRegion?: ExportCropRect | null }
+    /** transparent: frames keep their see-through pixels (1-bit, cut at half opacity) instead of white */
+    options?: { signal?: AbortSignal; cropRegion?: ExportCropRect | null; transparent?: boolean }
   ): Promise<Blob> {
     const { GIFEncoder, quantize, applyPalette } = await import('gifenc');
+    const transparent = Boolean(options?.transparent);
     const gif = GIFEncoder();
     const region = resolveExportRegion(width, height, options?.cropRegion);
     const outW = region.width;
@@ -750,14 +752,23 @@ export class ExportEngine {
     for (let i = 0; i < frameCount; i++) {
       if (options?.signal?.aborted) throw createAbortError();
       const { canvas, hold } = await nextFrame(i);
-      const frameCanvas = needsCrop ? cropAndScaleCanvas(canvas, region, outW, outH, '#FFFFFF') : canvas;
+      const frameCanvas = needsCrop ? cropAndScaleCanvas(canvas, region, outW, outH, transparent ? null : '#FFFFFF') : canvas;
       const ctx = frameCanvas.getContext('2d');
       if (!ctx) continue;
       const data = ctx.getImageData(0, 0, outW, outH).data;
-      const palette = quantize(data, 256);
-      const index = applyPalette(data, palette);
       // A held cel is one GIF frame with a longer delay
-      gif.writeFrame(index, outW, outH, { palette, delay: Math.round((1000 / fps) * Math.max(1, hold)) });
+      const delay = Math.round((1000 / fps) * Math.max(1, hold));
+      if (transparent) {
+        // One palette slot is see-through; each frame clears the last (dispose 2) so nothing shows through
+        const palette = quantize(data, 256, { format: 'rgba4444', oneBitAlpha: true });
+        const index = applyPalette(data, palette, 'rgba4444');
+        const clear = palette.findIndex((c) => c[3] === 0);
+        gif.writeFrame(index, outW, outH, { palette, delay, transparent: clear >= 0, transparentIndex: Math.max(0, clear), dispose: 2 });
+      } else {
+        const palette = quantize(data, 256);
+        const index = applyPalette(data, palette);
+        gif.writeFrame(index, outW, outH, { palette, delay });
+      }
       if (needsCrop) {
         frameCanvas.width = 0;
         frameCanvas.height = 0;

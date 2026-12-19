@@ -59,7 +59,16 @@ export interface LightTableWindowProps {
   canvasDragMode: boolean;
   onToggleCanvasDragMode: () => void;
   onUpdateLightTable: (fn: (s: LightTableState) => LightTableState) => void;
+  /** Which tab is shown: the onion skin settings or the light table */
+  tab?: AnimReferenceTab;
+  onTabChange?: (tab: AnimReferenceTab) => void;
+  /** The onion skin tab's content (OnionSkinPanel) */
+  onionPanel?: React.ReactNode;
+  /** Shown inside a dock instead of as a floating window */
+  embedded?: boolean;
 }
+
+export type AnimReferenceTab = 'onion' | 'light';
 
 export const LightTableWindow: React.FC<LightTableWindowProps> = ({
   open,
@@ -73,6 +82,10 @@ export const LightTableWindow: React.FC<LightTableWindowProps> = ({
   canvasDragMode,
   onToggleCanvasDragMode,
   onUpdateLightTable,
+  tab = 'light',
+  onTabChange,
+  onionPanel,
+  embedded = false,
 }) => {
   const { t } = useI18n();
   const [scopeKind, setScopeKind] = useState<'cel' | 'track'>('track');
@@ -173,14 +186,26 @@ export const LightTableWindow: React.FC<LightTableWindowProps> = ({
   return (
     <ToolWindow
       id="anim_light_table"
-      title={t.animation.lightWindowTitle}
+      title={t.animation.refWindowTitle}
       icon={<Lamp className="h-3.5 w-3.5 text-amber-400" />}
       onClose={onClose}
       initial={{ x: -332, y: 76, w: 312, h: 0 }}
       minW={272}
       minH={220}
-      bodyClassName="p-3 space-y-2.5 max-h-[75vh] overflow-y-auto"
+      dockPanel="onion"
+      embedded={embedded}
+      bodyClassName={embedded ? 'p-3 space-y-2.5' : 'p-3 space-y-2.5 max-h-[75vh] overflow-y-auto'}
     >
+      <div role="tablist" aria-label={t.animation.refWindowTitle} className="flex overflow-hidden rounded-lg border border-neutral-700/70" data-testid="anim-ref-tabs">
+        {(['onion', 'light'] as const).map((id) => (
+          <button key={id} type="button" role="tab" aria-selected={tab === id} data-testid={`anim-ref-tab-${id}`}
+            onClick={() => onTabChange?.(id)}
+            className={`flex h-7 flex-1 items-center justify-center text-[11px] font-bold transition-colors ${tab === id ? 'bg-amber-500/15 text-amber-300' : 'text-neutral-300 hover:bg-neutral-800'}`}>
+            {id === 'onion' ? t.animation.onionSkin : t.animation.lightTable}
+          </button>
+        ))}
+      </div>
+      {tab === 'onion' ? onionPanel : (
       <div className="space-y-2.5 text-xs" data-testid="light-table-window">
         {/* Top bar: master switch, pinned target lock, canvas drag adjust */}
         <div className="flex flex-wrap items-center gap-1.5">
@@ -640,6 +665,7 @@ export const LightTableWindow: React.FC<LightTableWindowProps> = ({
           </div>
         )}
       </div>
+      )}
     </ToolWindow>
   );
 };

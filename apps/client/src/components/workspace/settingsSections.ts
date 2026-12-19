@@ -42,7 +42,7 @@ export function createSettingsSearchIndex(t: Translations): SettingsSection[] {
     { id: 'panels', tab: 'workspace', title: s.panelsTitle, description: d.panels,
       keywords: ['workspace layout', 'panel visibility', 'reset layout', '工作區', '工作区', '面板', '重設排版', '重置布局', 'パネル', 'レイアウト'] },
     { id: 'canvas-cursor', tab: 'workspace', title: s.canvasCursorTitle, description: s.showBrushCrosshairDesc,
-      keywords: ['crosshair', 'brush cursor', s.showBrushCrosshair, '十字游標', '十字光标', '十字カーソル'] },
+      keywords: ['crosshair', 'brush cursor', 'arrow', 'cursor', s.showBrushCrosshair, s.canvasCursorStyle, '十字游標', '十字光标', '十字カーソル', '箭頭', '游標樣式'] },
     { id: 'desktop-popup-palette', tab: 'workspace', title: s.popupPaletteTitle, description: s.popupPaletteEnabledDesc,
       keywords: ['popup palette', 'right-click', 'pen side button', s.popupPaletteTriggerRightClick, s.popupPaletteTriggerPenSide, '調色盤', '调色盘', '右鍵', '右键', '右クリック'] },
     { id: 'quickshape', tab: 'drawing', title: s.quickShapeTitle, description: s.quickShapeEnabledDesc,

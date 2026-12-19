@@ -6,9 +6,9 @@ import { getUiScale, onUiRescale } from '../../theme/uiScale';
  * Panel docking layout (CSP / Krita style): every panel lives in the left, right or bottom dock,
  * or floats as a resizable window. Shared by the top bar's 視窗 menu and the workspace.
  */
-export type ToolDockPanelId = 'filters' | 'align';
+export type ToolDockPanelId = 'filters' | 'align' | 'onion';
 export type PanelId = 'navigator' | 'info' | 'color' | 'subView' | 'mirrorView' | 'history' | 'autoActions' | 'brushToolset' | 'toolProps' | 'layers' | 'members' | 'oplog' | 'quickKeys' | 'valuePicker' | ToolDockPanelId;
-export const isToolDockPanel = (id: PanelId): id is ToolDockPanelId => id === 'filters' || id === 'align';
+export const isToolDockPanel = (id: PanelId): id is ToolDockPanelId => id === 'filters' || id === 'align' || id === 'onion';
 export type DockSide = 'left' | 'right' | 'bottom';
 export type PanelPlace = DockSide | 'float';
 export type SlidersSlot = 'outer' | 'betweenRailAndDock' | 'inner';
@@ -71,7 +71,7 @@ export const TOOL_RAIL_WIDTH_MAX = 220;
 const clampNum = (v: number, min: number, max: number) => Math.max(min, Math.min(max, Math.round(v)));
 
 export const PANEL_IDS: PanelId[] = ['navigator', 'info', 'color', 'subView', 'mirrorView', 'history', 'autoActions', 'brushToolset', 'toolProps', 'layers', 'members', 'oplog', 'quickKeys', 'valuePicker'];
-const LAYOUT_PANEL_IDS: PanelId[] = [...PANEL_IDS, 'filters', 'align'];
+const LAYOUT_PANEL_IDS: PanelId[] = [...PANEL_IDS, 'filters', 'align', 'onion'];
 /**
  * v1.6 default stacking (Clip Studio style): left dock = sub tools / tool properties, then the colour
  * wheel with swatches and history; right dock = navigator + info tabs on top, layers below
@@ -122,6 +122,8 @@ const defaultLayout = (): DockLayoutState => ({
     valuePicker: { visible: false, place: 'float', collapsed: false, weight: 1.2, float: { x: 300, y: 130, w: 280, h: 560 }, group: 'valuePicker' },
     filters: { visible: false, place: 'float', collapsed: false, weight: 1, float: { x: -352, y: 96, w: 340, h: 420 }, group: 'filters' },
     align: { visible: false, place: 'float', collapsed: false, weight: 1, float: { x: -304, y: 132, w: 280, h: 420 }, group: 'align' },
+    // 洋蔥皮與透光台 (animation): a tool window that floats until docked left or right
+    onion: { visible: false, place: 'float', collapsed: false, weight: 1, float: { x: -332, y: 76, w: 312, h: 460 }, group: 'onion' },
   },
   order: defaultOrder(),
   dockSize: { left: 280, right: 300, bottom: 190 },
@@ -645,11 +647,12 @@ export const PANEL_TITLES: Record<PanelId, string> = {
   valuePicker: '固定灰度取色板',
   filters: '濾鏡',
   align: '對齊',
+  onion: '洋蔥皮與透光台',
 };
 
 // ---------------------------------------------------------------- workspace presets (工作區預設集)
 
-/** Built-in workspaces: 插畫標準 / 漫畫分鏡 / 逐格動畫 / 多人繪茶 */
+/** Built-in workspaces: 插畫標準 / 漫畫分鏡 / 動畫模式 / 多人繪茶 */
 export const BUILTIN_WORKSPACE_IDS = ['illustration', 'comic', 'animation', 'collab'] as const;
 export type BuiltinWorkspaceId = typeof BUILTIN_WORKSPACE_IDS[number];
 export const isBuiltinWorkspaceId = (id: unknown): id is BuiltinWorkspaceId =>
@@ -677,8 +680,10 @@ export function builtinWorkspaceLayout(id: BuiltinWorkspaceId): DockLayoutState 
       set('history', { visible: true, place: 'right', weight: 1 });
       set('layers', { weight: 1.6 });
       set('brushToolset', { visible: false });
-      base.order = [...base.order.filter((p) => p !== 'history')];
-      base.order.splice(base.order.indexOf('info') + 1, 0, 'history');
+      // 動畫模式: the onion skin & light table window docks on the right, under the history
+      set('onion', { place: 'right', weight: 1.3 });
+      base.order = [...base.order.filter((p) => p !== 'history' && p !== 'onion')];
+      base.order.splice(base.order.indexOf('info') + 1, 0, 'history', 'onion');
       break;
     case 'collab':
       // Drawing together: who is here on the right, the room's activity at the bottom

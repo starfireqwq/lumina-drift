@@ -547,6 +547,7 @@ const FILTER_ALIASES: Record<FilterItemKey, readonly string[]> = {
   twirl: ['漩渦扭曲', '旋涡扭曲', 'Twirl', 'うずまき'],
   curves: ['色調曲線', '色调曲线', 'Curves', 'トーンカーブ'],
   gradient: ['漸層對應', '渐变映射', 'Gradient Map', 'グラデーションマップ'],
+  colorTransfer: ['色彩參考', '色彩参考', 'Color reference', 'color transfer', 'カラー参照', '配色參考', '色調轉移'],
   liquify: ['液化', 'Liquify', 'ゆがみ'],
   meshWarp: ['網格變形', '网格变形', 'Mesh Warp', 'メッシュ変形'],
   colorAdjust: ['色彩調整', '色彩调整', 'Color Adjust', '色の調整'],
@@ -607,4 +608,5 @@ const PANEL_ALIASES: Record<PanelId, readonly string[]> = {
   valuePicker: ['固定灰度取色板', '灰度', '明度', 'Value-Locked Picker', 'value picker', 'grey', '明度固定カラーピッカー'],
   filters: ['濾鏡', '滤镜', 'Filters', 'フィルター'],
   align: ['對齊', '对齐', 'Align', '整列'],
+  onion: ['洋蔥皮', '透光台', '洋葱皮', 'Onion Skin', 'Light Table', 'オニオンスキン', 'ライトテーブル'],
 };

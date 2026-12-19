@@ -27,6 +27,7 @@ const COMMON: Partial<BrushProperties> = {
   textureSoft: false,
   textureEraserInvert: false,
   markerMode: false,
+  tipKeepColor: false,
   textureBlendMode: 'subtract',
   customTextureUrl: null,
   dualBrush: false,

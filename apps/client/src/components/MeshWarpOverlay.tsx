@@ -1,4 +1,6 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { perspectivePlaneAxes, perspectivePlaneDepth, perspectivePlaneFitCenter, perspectivePlaneQuad, type PerspectivePlane } from '@atelier/shared';
+import { RulerManager } from '../engine/RulerManager';
 import { Frame, RefreshCw } from 'lucide-react';
 import { BarSelect, CanvasActionBar } from './workspace/CanvasActionBar';
 import { Segmented } from './workspace/ToolOptionsBar';
@@ -72,6 +74,16 @@ export const MeshWarpOverlay: React.FC<MeshWarpOverlayProps> = ({
   const [frameRotation, setFrameRotation] = useState(0);
   const [frameOnly, setFrameOnly] = useState(false);
   const restNodesRef = useRef<MeshWarpNode[]>([]);
+  // 透視平面: the picture laid on a plane of the perspective ruler, slid along it by dragging inside
+  const rulerMgr = RulerManager.getInstance();
+  const rulerState = useSyncExternalStore(
+    useCallback((fn: () => void) => rulerMgr.subscribe(fn), [rulerMgr]),
+    () => rulerMgr.state,
+  );
+  const planeRuler = rulerState.mode === 'perspective' && perspectivePlaneAxes(rulerState.perspective) ? rulerState.perspective : null;
+  const [plane, setPlane] = useState<PerspectivePlane | null>(null);
+  const planeRef = useRef<{ sizeU: number; sizeV: number; depth: number | null } | null>(null);
+  const planeDragRef = useRef<{ start: { x: number; y: number }; centre: { x: number; y: number } } | null>(null);
   const rotateDragRef = useRef<{ start: number; centre: { x: number; y: number }; nodes: MeshWarpNode[]; rotation: number } | null>(null);
 
   // Initialize grid nodes on a frame at `rotation` that holds the picture. Each node keeps the source
@@ -421,6 +433,7 @@ export const MeshWarpOverlay: React.FC<MeshWarpOverlayProps> = ({
 
   const startDrag = (index: number, event: React.PointerEvent<SVGGElement>) => {
     event.stopPropagation();
+    setPlane(null);
     event.currentTarget.setPointerCapture(event.pointerId);
     setSelectedNodeIdx(index);
     draggingNodeIdxRef.current = index;
@@ -532,8 +545,68 @@ export const MeshWarpOverlay: React.FC<MeshWarpOverlayProps> = ({
     const corners = [0, gridSize - 1, gridSize * gridSize - 1, gridSize * (gridSize - 1)].map(i => nodes[i]).filter(Boolean);
     return { x: corners.reduce((a, p) => a + p.x, 0) / corners.length, y: corners.reduce((a, p) => a + p.y, 0) / corners.length };
   };
+  /** Lay the 4 corners on `target` around `centre`; sizes are image pixels through the centre. */
+  const placeOnPlane = (target: PerspectivePlane, centre: { x: number; y: number }, sizeU: number, sizeV: number, base = nodes) => {
+    if (!planeRuler || gridSize !== 2 || base.length !== 4) return false;
+    const quad = perspectivePlaneQuad(planeRuler, target, centre, sizeU, sizeV);
+    if (!quad) return false;
+    const [tl, tr, br, bl] = quad;
+    const order = [tl, tr, bl, br];
+    setNodes(base.map((node, i) => ({ ...node, x: order[i].x, y: order[i].y })));
+    return true;
+  };
+  const choosePlane = (next: PerspectivePlane | null) => {
+    if (!next) {
+      setPlane(null);
+      planeRef.current = null;
+      return;
+    }
+    if (!planeRuler || nodes.length !== 4) return;
+    const d = (a: MeshWarpNode, b: MeshWarpNode) => Math.hypot(a.x - b.x, a.y - b.y);
+    const sizeU = (d(nodes[0], nodes[1]) + d(nodes[2], nodes[3])) / 2;
+    const sizeV = (d(nodes[0], nodes[2]) + d(nodes[1], nodes[3])) / 2;
+    const centre = perspectivePlaneFitCenter(planeRuler, next, gridCentre(), Math.max(sizeU, sizeV));
+    if (!placeOnPlane(next, centre, sizeU, sizeV)) return;
+    planeRef.current = { sizeU, sizeV, depth: perspectivePlaneDepth(planeRuler, next, centre) };
+    setPlane(next);
+  };
+  const startPlaneDrag = (event: React.PointerEvent<SVGPolygonElement>) => {
+    if (!plane) return;
+    event.stopPropagation();
+    event.currentTarget.setPointerCapture(event.pointerId);
+    planeDragRef.current = { start: screenToCanvas(event.clientX, event.clientY), centre: gridCentre() };
+    dragNodesRef.current = nodes;
+  };
+  const movePlaneDrag = (event: React.PointerEvent<SVGPolygonElement>) => {
+    const drag = planeDragRef.current;
+    const info = planeRef.current;
+    if (!drag || !info || !plane || !planeRuler) return;
+    event.stopPropagation();
+    const p = screenToCanvas(event.clientX, event.clientY);
+    const centre = { x: drag.centre.x + p.x - drag.start.x, y: drag.centre.y + p.y - drag.start.y };
+    const depth = perspectivePlaneDepth(planeRuler, plane, centre);
+    let scale = 1;
+    if (info.depth !== null && depth !== null) {
+      // Past the vanishing line the plane is behind the viewer: stop there.
+      if (Math.sign(depth) !== Math.sign(info.depth) || Math.abs(depth) < 2) return;
+      scale = Math.abs(depth) / Math.abs(info.depth);
+    }
+    placeOnPlane(plane, centre, info.sizeU * scale, info.sizeV * scale, dragNodesRef.current);
+  };
+  const endPlaneDrag = (event: React.PointerEvent<SVGPolygonElement>) => {
+    event.stopPropagation();
+    planeDragRef.current = null;
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
+  };
+  useEffect(() => {
+    if (mode !== 'perspective' || !planeRuler) {
+      setPlane(null);
+      planeRef.current = null;
+    }
+  }, [mode, planeRuler]);
   const startRotate = (event: React.PointerEvent<SVGGElement>) => {
     event.stopPropagation();
+    setPlane(null);
     event.currentTarget.setPointerCapture(event.pointerId);
     const centre = gridCentre();
     const p = screenToCanvas(event.clientX, event.clientY);
@@ -638,6 +711,25 @@ export const MeshWarpOverlay: React.FC<MeshWarpOverlayProps> = ({
           return lines;
         })()}
 
+        {plane && nodes.length === 4 && (() => {
+          const pts = [nodes[0], nodes[1], nodes[3], nodes[2]].map((n) => canvasToScreen(n.x, n.y));
+          return (
+            <polygon
+              data-testid="mesh-warp-plane-body"
+              points={pts.map((pt) => `${pt.x},${pt.y}`).join(' ')}
+              fill="#34D399"
+              fillOpacity="0.08"
+              stroke="#34D399"
+              strokeWidth="1.5"
+              className="pointer-events-auto touch-none cursor-move"
+              onPointerDown={startPlaneDrag}
+              onPointerMove={movePlaneDrag}
+              onPointerUp={endPlaneDrag}
+              onPointerCancel={endPlaneDrag}
+            />
+          );
+        })()}
+
         {knob && (
           <g data-testid="mesh-warp-rotate" className="pointer-events-auto touch-none cursor-grab"
             onPointerDown={startRotate} onPointerMove={moveRotate} onPointerUp={endRotate} onPointerCancel={endRotate}>
@@ -702,6 +794,23 @@ export const MeshWarpOverlay: React.FC<MeshWarpOverlayProps> = ({
           <Segmented label="網格密度" value={String(gridSize)} onChange={(v) => setGridSize(Number(v))}
             options={[3, 4, 5].map((n) => ({ id: String(n), label: `${n}×${n}` }))} />
         )}
+        {mode === 'perspective' && (planeRuler ? (
+          <span title={t.transformPlus.perspectivePlaneHint} data-testid="mesh-warp-plane">
+            <Segmented
+              label={t.transformPlus.perspectivePlane}
+              value={plane ?? 'none'}
+              onChange={(v) => choosePlane(v === 'none' ? null : (v as PerspectivePlane))}
+              options={[
+                { id: 'none', label: t.transformPlus.perspectivePlaneNone },
+                { id: 'ground', label: t.transformPlus.perspectivePlaneGround },
+                { id: 'left', label: t.transformPlus.perspectivePlaneLeft },
+                { id: 'right', label: t.transformPlus.perspectivePlaneRight },
+              ]}
+            />
+          </span>
+        ) : (
+          <span className="text-[11px] text-neutral-500" data-testid="mesh-warp-plane-off">{t.transformPlus.perspectivePlaneNeedsRuler}</span>
+        ))}
         <button type="button" data-testid="mesh-warp-frame-only" aria-pressed={frameOnly} onClick={() => setFrameOnly(v => !v)}
           title={t.transformPlus.rotateFrameOnlyTitle} className={`atelier-btn ${frameOnly ? 'atelier-btn--primary' : 'atelier-btn--ghost'}`}>
           <Frame />{t.transformPlus.rotateFrameOnly}

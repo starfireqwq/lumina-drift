@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { BoxSelect, Ellipsis, Strikethrough, Underline } from 'lucide-react';
 import type { LayerTextMeta, TextBackgroundMeta, TextGradientMeta, TextPathKind, TextPathMeta, TextWarpMeta, TextWarpStyle } from '@atelier/shared';
-import { DEFAULT_TEXT_PATH } from '../engine/textPath';
+import { DEFAULT_TEXT_PATH, TEXT_PATH_MAX_SIDES, TEXT_PATH_MIN_SIDES, isClosedTextPath } from '../engine/textPath';
 import { useI18n } from '../context/I18nContext';
 import { useAnchoredPopover } from '../utils/popoverPosition';
 import { OverlayPresence } from './OverlayPresence';
@@ -43,7 +43,7 @@ const DEFAULT_WARP: TextWarpMeta = { style: 'arc', amount: 40 };
 const WARP_STYLES: TextWarpStyle[] = ['none', 'arc', 'wave', 'flag'];
 type TextShadow = NonNullable<LayerTextMeta['shadow']>;
 type SubPanel = 'shadow' | 'background' | 'gradient' | 'warp' | 'path';
-const PATH_KINDS: Array<TextPathKind | 'none'> = ['none', 'arc', 'circle', 'wave', 'custom'];
+const PATH_KINDS: Array<TextPathKind | 'none'> = ['none', 'arc', 'circle', 'ellipse', 'polygon', 'wave', 'custom'];
 
 function SubPopover({ open, label, anchor, panel, children }: {
   open: boolean; label: string; anchor: React.RefObject<HTMLButtonElement | null>; panel: SubPanel; children: React.ReactNode;
@@ -61,8 +61,10 @@ function SubPopover({ open, label, anchor, panel, children }: {
   );
 }
 
-export function TextStylePopover({ meta, onPatch, onToggleBox, onDrawPath }: {
+export function TextStylePopover({ meta, onPatch, onToggleBox, onDrawPath, tracking }: {
   meta: LayerTextMeta;
+  /** 選取字距: extra space after each selected character (needs a selection) */
+  tracking?: { value: number; enabled: boolean; onChange: (value: number) => void };
   onPatch: (patch: Partial<LayerTextMeta>) => void;
   onToggleBox: () => void;
   /** Starts drawing a path on the canvas (the popover closes) */
@@ -88,7 +90,8 @@ export function TextStylePopover({ meta, onPatch, onToggleBox, onDrawPath }: {
   const warp = meta.warp ?? DEFAULT_WARP;
   const textPath: TextPathMeta = meta.path ?? DEFAULT_TEXT_PATH;
   const setPath = (patch: Partial<TextPathMeta>) => onPatch({ path: { ...textPath, ...patch } });
-  const pathLabel = (kind: TextPathKind | 'none') => ({ none: tp.pathNone, arc: tp.pathArc, circle: tp.pathCircle, wave: tp.pathWave, custom: tp.pathCustom })[kind];
+  const pathLabel = (kind: TextPathKind | 'none') => ({ none: tp.pathNone, arc: tp.pathArc, circle: tp.pathCircle, ellipse: tp.pathEllipse, polygon: tp.pathPolygon, wave: tp.pathWave, custom: tp.pathCustom })[kind];
+  const closedPath = Boolean(meta.path && isClosedTextPath(meta.path.kind));
   const outerWidth = meta.outerStrokeWidth ?? 0;
   const toggleSub = (panel: SubPanel) => setSub((open) => open === panel ? null : panel);
   const warpLabel = (style: TextWarpStyle) => ({ none: tp.warpNone, arc: tp.warpArc, wave: tp.warpWave, flag: tp.warpFlag })[style];
@@ -128,6 +131,18 @@ export function TextStylePopover({ meta, onPatch, onToggleBox, onDrawPath }: {
               style={{ left: morePos.left, top: morePos.top, maxHeight: morePos.maxHeight }}>
               <TextNumberField label={t.letterSpacing} min={-200} max={1000} step={10} value={meta.letterSpacing ?? 0}
                 testId="text-editor-letter-spacing" onChange={(letterSpacing) => onPatch({ letterSpacing })} />
+              {tracking && (
+                <div title={t.trackingHint} className={tracking.enabled ? '' : 'pointer-events-none opacity-45'} data-testid="text-editor-tracking-wrap">
+                  <TextNumberField label={t.tracking} min={-1000} max={1000} step={10} value={tracking.value}
+                    testId="text-editor-tracking" onChange={tracking.onChange} />
+                </div>
+              )}
+              <div className="grid grid-cols-2 gap-2">
+                <TextNumberField label={t.scaleX} min={10} max={1000} step={5} value={Math.round((meta.scaleX ?? 1) * 100)}
+                  testId="text-editor-scale-x" onChange={(v) => onPatch({ scaleX: v === 100 ? undefined : v / 100 })} />
+                <TextNumberField label={t.scaleY} min={10} max={1000} step={5} value={Math.round((meta.scaleY ?? 1) * 100)}
+                  testId="text-editor-scale-y" onChange={(v) => onPatch({ scaleY: v === 100 ? undefined : v / 100 })} />
+              </div>
               <TextNumberField label={t.lineHeight} min={0.8} max={3} step={0.1} value={meta.lineHeight}
                 testId="text-editor-line-height" onChange={(lineHeight) => onPatch({ lineHeight })} />
               <TextNumberField label={t.strokeWidth} min={0} max={30} value={meta.strokeWidth}
@@ -251,11 +266,28 @@ export function TextStylePopover({ meta, onPatch, onToggleBox, onDrawPath }: {
                 onClick={() => { close(); onDrawPath(); }} className={`${textToolButton} gap-1`}>{tp.pathDraw}</button>
             )}
             {meta.path && <>
-              {meta.path.kind !== 'custom' && (
+              {meta.path.kind !== 'custom' && !closedPath && (
                 <TextNumberField label={tp.pathBend} min={-100} max={100} step={5} value={textPath.bend}
                   testId="text-editor-path-bend" onChange={(bend) => setPath({ bend })} />
               )}
-              <TextNumberField label={tp.pathOffset} min={-5000} max={5000} step={5} value={textPath.offset}
+              {closedPath && <>
+                <label className="flex items-center gap-2 text-[11px] text-neutral-300">
+                  <input type="checkbox" checked={textPath.bend < 0} data-testid="text-editor-path-inside"
+                    onChange={(e) => setPath({ bend: e.target.checked ? -Math.abs(textPath.bend || 50) : Math.abs(textPath.bend || 50) })} />
+                  {tp.pathInside}
+                </label>
+                <TextNumberField label={tp.pathRadius} min={0} max={20000} step={10} value={Math.round(textPath.radius ?? 0)}
+                  testId="text-editor-path-radius" onChange={(radius) => setPath({ radius: radius > 0 ? radius : undefined })} />
+                {meta.path.kind === 'ellipse' && (
+                  <TextNumberField label={tp.pathAspect} min={20} max={500} step={5} value={Math.round((textPath.aspect ?? 0.6) * 100)}
+                    testId="text-editor-path-aspect" onChange={(v) => setPath({ aspect: v / 100 })} />
+                )}
+                {meta.path.kind === 'polygon' && (
+                  <TextNumberField label={tp.pathSides} min={TEXT_PATH_MIN_SIDES} max={TEXT_PATH_MAX_SIDES} step={1} value={textPath.sides ?? 6}
+                    testId="text-editor-path-sides" onChange={(sides) => setPath({ sides })} />
+                )}
+              </>}
+              <TextNumberField label={closedPath ? tp.pathStart : tp.pathOffset} min={-5000} max={5000} step={5} value={textPath.offset}
                 testId="text-editor-path-offset" onChange={(offset) => setPath({ offset })} />
               <TextNumberField label={tp.pathShift} min={-500} max={500} step={1} value={textPath.shift}
                 testId="text-editor-path-shift" onChange={(shift) => setPath({ shift })} />

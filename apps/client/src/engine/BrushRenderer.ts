@@ -86,6 +86,8 @@ export interface BrushProperties {
    * existing paint recolours it cleanly. Respects alpha lock (then it only recolours).
    */
   markerMode?: boolean;
+  /** 保留筆尖原色: a custom tip paints with its own colours (a colour stamp) instead of the brush colour */
+  tipKeepColor?: boolean;
   textureBlendMode?: BrushTextureBlendMode; // 紙紋混合模式：subtract / multiply / overlay
   customTextureUrl?: string | null; // 自訂或匯入的紙紋貼圖
   dualBrush?: boolean; // 雙重筆刷: the stroke only shows where a second, scattered tip also lands
@@ -1097,6 +1099,8 @@ export class BrushRenderer {
     const needsSelectionClip = Boolean(this.activeSelectionMask && !this.previewMode);
     const useScratch = shaped || needsSelectionClip;
     const marker = Boolean(props.markerMode) && !isEraser;
+    // Colour stamp: the tip's own RGB shows through an untinted sprite
+    const keepTipColor = Boolean(props.tipKeepColor && customTip) && engine && !isEraser && !marker;
     // Direct path: every dab's alpha (max) pass goes first, then their colour passes (see markerMode)
     const markerColorSprites: Sprite[] = [];
 
@@ -1373,11 +1377,11 @@ export class BrushRenderer {
             }
           }
         } else if (isAlphaLocked && !useScratch) {
-          sprite.tint = dabColor;
+          sprite.tint = keepTipColor ? 0xffffff : dabColor;
           sprite.alpha = effectiveAlpha;
           sprite.blendMode = 'source-atop' as any;
         } else {
-          sprite.tint = dabColor;
+          sprite.tint = keepTipColor ? 0xffffff : dabColor;
           sprite.alpha = effectiveAlpha;
           sprite.blendMode = 'normal';
         }

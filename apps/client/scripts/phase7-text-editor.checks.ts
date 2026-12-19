@@ -9,9 +9,9 @@ export async function runPhase7TextEditorChecks(): Promise<void> {
   assert.deepEqual(normalizeTextMeta(legacy), legacy);
   const styled = applyTextStyleToRange(legacy, 1, 3, { color: '#ff0000', fontSize: 40, bold: true, italic: true });
   const mixed = getToolbarTextStyle(styled, 0, 3);
-  assert.deepEqual(mixed.mixed, { color: true, fontSize: true, bold: true, italic: true });
+  assert.deepEqual(mixed.mixed, { color: true, fontSize: true, bold: true, italic: true, tracking: false });
   const uniform = getToolbarTextStyle(styled, 1, 3);
-  assert.deepEqual(uniform.style, { color: '#ff0000', fontSize: 40, bold: true, italic: true });
+  assert.deepEqual(uniform.style, { color: '#ff0000', fontSize: 40, bold: true, italic: true, tracking: 0 });
   assert.ok(Object.values(uniform.mixed).every((value) => !value));
   assert.equal(getToolbarTextStyle(styled, 2, 2).style.color, '#ff0000');
   assert.equal(getToolbarTextStyle(styled, 3, 3).style.color, legacy.color);

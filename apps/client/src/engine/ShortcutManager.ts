@@ -953,6 +953,46 @@ export const DEFAULT_SHORTCUTS: ShortcutItem[] = [
     currentCombo: 'Alt+Slash',
   },
   {
+    id: 'action_anim_prev_drawing',
+    category: 'studio',
+    name: '動畫：上一張畫 (Prev Drawing)',
+    description: '跳到目前軌道上一張畫開始的那一格',
+    defaultCombo: '',
+    currentCombo: '',
+  },
+  {
+    id: 'action_anim_next_drawing',
+    category: 'studio',
+    name: '動畫：下一張畫 (Next Drawing)',
+    description: '跳到目前軌道下一張畫開始的那一格',
+    defaultCombo: '',
+    currentCombo: '',
+  },
+  {
+    id: 'action_anim_mark_key',
+    category: 'studio',
+    name: '動畫：標記／取消關鍵張 (Mark Key Drawing)',
+    description: '把目前這張畫標成 ○ 關鍵張，再按一次取消',
+    defaultCombo: '',
+    currentCombo: '',
+  },
+  {
+    id: 'action_anim_prev_key_drawing',
+    category: 'studio',
+    name: '動畫：上一張關鍵張 (Prev Key Drawing)',
+    description: '只在標了 ○ 的關鍵張之間往前跳',
+    defaultCombo: '',
+    currentCombo: '',
+  },
+  {
+    id: 'action_anim_next_key_drawing',
+    category: 'studio',
+    name: '動畫：下一張關鍵張 (Next Key Drawing)',
+    description: '只在標了 ○ 的關鍵張之間往後跳',
+    defaultCombo: '',
+    currentCombo: '',
+  },
+  {
     id: 'action_anim_flip',
     category: 'studio',
     name: '動畫：手翻書（按住翻看） (Flipbook)',
@@ -1207,6 +1247,34 @@ export class ShortcutManager {
     }
   }
 
+  /**
+   * Sets several shortcuts at once (a preset such as the frame-animation keys). Any other action that used one
+   * of the new keys loses it, so no key ends up doing two things. Returns the actions that were unbound.
+   */
+  public applyPreset(preset: Readonly<Record<string, string>>): string[] {
+    const wanted = new Map(Object.entries(preset).filter(([id]) => this.shortcuts.some((s) => s.id === id)));
+    const taken = new Set([...wanted.values()].filter(Boolean).map((c) => c.toLowerCase()));
+    const unbound: string[] = [];
+    for (const item of this.shortcuts) {
+      const next = wanted.get(item.id);
+      if (next !== undefined) item.currentCombo = next;
+      else if (item.currentCombo && taken.has(item.currentCombo.toLowerCase())) {
+        item.currentCombo = '';
+        unbound.push(item.id);
+      }
+    }
+    for (const item of this.pluginShortcuts) {
+      if (item.currentCombo && taken.has(item.currentCombo.toLowerCase())) {
+        item.currentCombo = '';
+        this.savedPluginCombos.set(item.id, '');
+        unbound.push(item.id);
+      }
+    }
+    this.save();
+    this.notify();
+    return unbound;
+  }
+
   public resetToDefaults() {
     this.shortcuts = defaultShortcuts();
     this.savedPluginCombos.clear();
@@ -1314,3 +1382,19 @@ export class ShortcutManager {
     return combo.toLowerCase() === evCombo.toLowerCase();
   }
 }
+
+/**
+ * Frame-animation keys: D pencil, B brush, F2 bucket, F4 eraser, F / G previous /
+ * next drawing, Q / R previous / next key drawing, K mark a key drawing. Space stays the hand tool.
+ */
+export const ANIMATION_SHORTCUT_PRESET: Readonly<Record<string, string>> = {
+  tool_pencil: 'KeyD',
+  tool_brush: 'KeyB',
+  tool_bucket: 'F2',
+  tool_eraser: 'F4',
+  action_anim_prev_drawing: 'KeyF',
+  action_anim_next_drawing: 'KeyG',
+  action_anim_prev_key_drawing: 'KeyQ',
+  action_anim_next_key_drawing: 'KeyR',
+  action_anim_mark_key: 'KeyK',
+};

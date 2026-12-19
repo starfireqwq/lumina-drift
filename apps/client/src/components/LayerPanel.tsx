@@ -391,6 +391,8 @@ interface LayerPanelProps {
   onTogglePaperVisible: () => void;
   /** 用紙紋理 controls for the paper popover (this viewer's setting for this canvas) */
   paperTextureSlot?: React.ReactNode;
+  /** 圖層組合 button + popover, shown in the header next to layer search */
+  layerCompsSlot?: React.ReactNode;
   paperTextureActiveLabel?: string | null;
   localPaperColor: string | null;
   onChangePaperColor: (color: string | null, scope: ColorScope) => void;
@@ -703,6 +705,7 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
   paperVisible,
   onTogglePaperVisible,
   paperTextureSlot,
+  layerCompsSlot,
   paperTextureActiveLabel,
   localPaperColor,
   onChangePaperColor,
@@ -1660,6 +1663,7 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
 
           {/* Ownership icons: compact CSP style instead of full-width banners */}
           <div className="ml-auto flex items-center gap-0.5">
+            {layerCompsSlot}
             <button type="button" data-testid="layer-search-toggle" onClick={toggleSearch}
               aria-pressed={searchOpen} aria-expanded={searchOpen}
               title={searchShortcut ? `${t.layerSearch.toggle} (${searchShortcut})` : t.layerSearch.toggle}

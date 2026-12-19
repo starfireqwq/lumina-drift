@@ -1,6 +1,7 @@
 import 'pixi.js/unsafe-eval';
 import React, { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
+import type { AnimReferenceTab } from './LightTableWindow';
 import type { PluginAction, PluginManifestModern } from '../plugins/pluginApi';
 import type { PluginV2Result } from '../plugins/pluginRpc';
 import { PluginCanvasTransaction } from '../plugins/pluginCanvasBridge';
@@ -51,6 +52,8 @@ import {
   getShowBrushCrosshair,
   shouldOpenDesktopPopupOnContextMenu,
   subscribeShowBrushCrosshair,
+  getCanvasCursorStyle,
+  canvasCursorCss,
 } from '../engine/inputPreferences';
 import {
   AtelierBrushPreset,
@@ -92,14 +95,16 @@ import {
   normalizeAdjustment,
   toneHistogram,
   type AdjustmentKind,
+  type AdjustmentKey,
   type LayerAdjustment,
   type LayerPropsSnapshot,
   cameraToViewportState,
+  computeColorStats,
   getGridSlotCamera,
   viewportStateToCamera,
   type ViewportCameraState,
 } from '@atelier/shared';
-import { adjustmentParamsKey, buildAdjustmentEditUndo, nextAdjustmentLayerName } from './workspace/adjustmentEditing';
+import { adjustmentParamsKey, buildAdjustmentEditUndo, buildAdjustmentKeysUndo, nextAdjustmentLayerName } from './workspace/adjustmentEditing';
 import { autoActionRecorder, AutoActionStepError, type AutoActionErrorCode } from '../engine/ActionRecorder';
 import { useAuth } from '../context/AuthContext';
 import { useSocket } from '../context/SocketContext';
@@ -135,6 +140,7 @@ import {
   workspaceRuntimeStore,
 } from './workspace/workspaceRuntimeStore';
 import { canvasBusyLock, type CanvasBusyHandle } from '../services/canvasBusyLock';
+import { recordBrushUse } from '../services/brushUsage';
 import { useWorkspaceBusyLockGuard } from './workspace/useWorkspaceBusyLockGuard';
 import { useWorkspacePluginBridge } from './workspace/useWorkspacePluginBridge';
 import { useCommandPaletteBridge, type CanvasCommandPaletteBridge } from './workspace/useCommandPaletteBridge';
@@ -276,6 +282,10 @@ import { ApiService } from '../services/api';
 import type { LayerCanvasItem } from '../engine/layerComposite';
 import { LayerPanel } from './LayerPanel';
 import { PaperTextureControls } from './PaperTextureControls';
+import { LayerCompsPopover } from './workspace/LayerCompsPopover';
+import { AdjustmentKeysSyncPrompt } from './workspace/AdjustmentKeysSyncPrompt';
+import { exportLayerCompsZip } from '../engine/layerCompsExport';
+import { sanitizeFileNameSegment } from '../engine/animationExport';
 import { FilterSplitOverlay } from './FilterSplitOverlay';
 import { FilterSplitView, filterSplit, useFilterSplit } from '../engine/filterSplit';
 import { sampleHistogramSource, type HistogramSample } from '../engine/color/histogram';
@@ -290,7 +300,7 @@ import { StoryboardStore } from '../services/storyboardStore';
 import { getEffectivePaperColor, readLayerColorPreferences, resolveInheritedCelColorMeta, updateColorOverrides } from '../utils/layerColorDisplay';
 import { getUserColor } from '../utils/userColors';
 import {
-  AnimationEngine, AnimationTrack, animationDisplay, BLANK_CEL_NAME, celEntriesOf, celInsertAt, celLayerOf, celOfLayer, entryIndexAt, entryStart, exportSegments, findAdjacentKeyframe, frameSignature, isAnimationFolder, MAX_HOLD, MAX_TIMELINE_FRAMES, movedByKeyframes,
+  AnimationEngine, AnimationTrack, animationDisplay, BLANK_CEL_NAME, celEntriesOf, celInsertAt, celLayerOf, celOfLayer, entryIndexAt, entryStart, exportSegments, findAdjacentKeyframe, adjacentDrawingFrame, frameSignature, isAnimationFolder, MAX_HOLD, MAX_TIMELINE_FRAMES, movedByKeyframes,
   normalizeTimelineLabels, placeEntries, planSequentialCelRenames, trackLength, upsertTransformKeyframe,
   drawingStops, FLIP_SCRUB_SPAN, FLIP_SCRUB_STEP_PX, onionNeighbour, scrubStopIndex,
   type LightTableDisplayItem,
@@ -432,6 +442,8 @@ const XSheetDrawer = lazy(() => import('./XSheetDrawer').then((m) => ({ default:
 const CameraFrameOverlay = lazy(() => import('./CameraFrameOverlay').then((m) => ({ default: m.CameraFrameOverlay })));
 const CameraToolWindow = lazy(() => import('./CameraToolWindow').then((m) => ({ default: m.CameraToolWindow })));
 const LightTableWindow = lazy(() => import('./LightTableWindow').then((m) => ({ default: m.LightTableWindow })));
+const PlaybackPanelWindow = lazy(() => import('./PlaybackPanelWindow').then((m) => ({ default: m.PlaybackPanelWindow })));
+const OnionSkinPanel = lazy(() => import('./OnionSkinPanel').then((m) => ({ default: m.OnionSkinPanel })));
 const LightTableOverlay = lazy(() => import('./LightTableOverlay').then((m) => ({ default: m.LightTableOverlay })));
 const AudioTrackWindow = lazy(() => import('./AudioTrackWindow').then((m) => ({ default: m.AudioTrackWindow })));
 const LayerFilterDialog = lazy(() => import('./LayerFilterDialog').then((m) => ({ default: m.LayerFilterDialog })));
@@ -439,6 +451,7 @@ const AdjustmentLayerDialog = lazy(() => import('./AdjustmentLayerDialog').then(
 const LayerAlignWindow = lazy(() => import('./LayerAlignWindow'));
 const ColorCurvesModal = lazy(() => import('./ColorCurvesModal').then((m) => ({ default: m.ColorCurvesModal })));
 const GradientMapModal = lazy(() => import('./GradientMapModal').then((m) => ({ default: m.GradientMapModal })));
+const ColorReferenceModal = lazy(() => import('./ColorReferenceModal').then((m) => ({ default: m.ColorReferenceModal })));
 const ColorRangeDialog = lazy(() => import('./ColorRangeDialog').then((m) => ({ default: m.ColorRangeDialog })));
 const SubViewPanel = lazy(() => import('./SubViewPanel').then((m) => ({ default: m.SubViewPanel })));
 const AutoActionsPanel = lazy(() => import('./AutoActionsPanel').then((m) => ({ default: m.AutoActionsPanel })));
@@ -699,9 +712,11 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   const [toolDockHosts] = useState(() => {
     const align = document.createElement('div');
     const filters = document.createElement('div');
+    const onion = document.createElement('div');
     align.className = 'contents';
     filters.className = 'contents';
-    return { align, filters };
+    onion.className = 'contents';
+    return { align, filters, onion };
   });
   const railRight = !isTouchCanvasMode && dockLayout.railSide === 'right';
   const [mobileSheet, setMobileSheet] = useState<MobilePanelDef['id'] | null>(null);
@@ -872,6 +887,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     layer: LayerModel; sequence: number; open: boolean;
     targetWindow: (Window & typeof globalThis) | null;
     editedDraft: { current: LayerAdjustment | null };
+    /** Timeline frame when the window opened: where a keyframe goes */
+    frame: number;
   } | null>(null);
   const adjustmentEditorRef = useRef(adjustmentEditor);
   const creatingAdjustmentRef = useRef(false);
@@ -959,7 +976,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   // Onion skin is drawn only while this viewer has the timeline open: painters who merely see an
   // animation folder (or never opened the timeline) get no tinted neighbours on their screen
   const animTimelineOpenRef = useRef(false);
-  // Light table (透光桌): reference cels this viewer picked, per canvas (like onion skin, never in the file)
+  // Light table (透光台): reference cels this viewer picked, per canvas (like onion skin, never in the file)
   const [lightTable, setLightTable] = useState<LightTableState>(() => loadLightTable(canvas?.id));
   const lightTableRef = useRef(lightTable);
   lightTableRef.current = lightTable;
@@ -1005,6 +1022,10 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   const [cameraPreviewRect, setCameraPreviewRect] = useState<{ x: number; y: number; width: number; height: number } | null>(null);
   const savedViewportBeforeCamRef = useRef<ViewportState | null>(null);
   const [lightWindowOpen, setLightWindowOpen] = useState(false);
+  /** Which tab the onion skin & light table window shows */
+  const [animRefTab, setAnimRefTab] = useState<AnimReferenceTab>('light');
+  /** The floating playback panel (播放面板) */
+  const [playbackWindowOpen, setPlaybackWindowOpen] = useState(false);
   const [selectedLightRefId, setSelectedLightRefId] = useState<string | null>(null);
   const [lightCanvasDragMode, setLightCanvasDragMode] = useState(false);
   // 線條簡化・自動接線 (Phase 5.3): this painter's settings; the actions report what they did
@@ -1438,6 +1459,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   // Phase 10: Vector Engine & Color Curves / Gradient Map Modals
   const [isColorCurvesOpen, setIsColorCurvesOpen] = useState<boolean>(false);
   const [isGradientMapOpen, setIsGradientMapOpen] = useState<boolean>(false);
+  const [isColorRefOpen, setIsColorRefOpen] = useState<boolean>(false);
   const [isColorRangeOpen, setIsColorRangeOpen] = useState<boolean>(false);
   const [filterMenuOpen, setFilterMenuOpen] = useState(false);
   const filterMenuOpenRef = useRef(false);
@@ -1666,9 +1688,12 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
 
   // Hand-drawn animation state
   const [isAnimationTimelineOpen, setIsAnimationTimelineOpen] = useState<boolean>(false);
-  // 逐格動畫 workspace: applying it opens the timeline too
+  // 動畫模式 workspace: applying it opens the timeline and the onion skin window too
   useEffect(() => subscribeWorkspaceApplied((id) => {
-    if (TIMELINE_WORKSPACE_IDS.has(id)) setIsAnimationTimelineOpen(true);
+    if (!TIMELINE_WORKSPACE_IDS.has(id)) return;
+    setIsAnimationTimelineOpen(true);
+    setAnimRefTab('onion');
+    setLightWindowOpen(true);
   }), []);
   animTimelineOpenRef.current = isAnimationTimelineOpen;
   // 原位作畫: with a drawing tool on a layer moved by keyframes, that layer (and the groups around
@@ -1862,6 +1887,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     animAddCel: async () => {},
     animAddBlank: async () => {},
     animJumpKeyframe: (_dir: -1 | 1) => {},
+    animJumpDrawing: (_dir: -1 | 1, _keysOnly: boolean) => {},
+    animToggleKeyMark: () => {},
     openLayerSearch: () => {},
     selection: { has: (): boolean => false, canPaste: (): boolean => false, invert: () => {}, copy: () => {}, copyMerged: () => {}, cut: () => {}, clear: () => {}, paste: () => {} },
   });
@@ -2263,6 +2290,9 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     : showBrushCursor && !showBrushCrosshair
       ? 'cursor-none'
       : 'cursor-crosshair';
+  const canvasCursorStyle = useSyncExternalStore(subscribeShowBrushCrosshair, getCanvasCursorStyle, getCanvasCursorStyle);
+  // 游標樣式: arrow, dot or circle instead of the crosshair (a plugin tool's own cursor still wins)
+  const canvasCursorOverride = defaultCanvasCursorClass === 'cursor-crosshair' ? canvasCursorCss(canvasCursorStyle) : null;
 
   // The number the options bar / [ ] keys edit: liquify keeps its own radius, the rest the brush size
   const sizeValue = currentTool === 'liquify' ? liquifyRadius : brushProps.size;
@@ -4007,6 +4037,17 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     applyBrushProps({ ...brushProps, ...BRUSH_TOOL_DEFAULTS[currentTool], color: brushProps.color } as BrushProperties);
   };
 
+  /** 選取範圍轉筆尖: the selection becomes the brush tip (switching to the brush when another tool is active) */
+  const handleTipFromSelection = async (keepColor = false) => {
+    const url = await selection.selectionToBrushTip(keepColor);
+    if (!url) return;
+    const current = brushPropsRef.current ?? brushProps;
+    const next = { ...current, customBrushUrl: url, tipKeepColor: keepColor };
+    if (isBrushTool(currentToolRef.current) && !current.isEraser) applyBrushProps(next);
+    else handleSelectTool('brush', { ...next, isEraser: false });
+    warn(t.selectionPlus.brushTipDone, 1800);
+  };
+
   const handleClearCustomBrush = () => {
     if (brushRendererRef.current) {
       brushRendererRef.current.clearCustomBrush();
@@ -4015,6 +4056,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   };
 
   const handleApplyPreset = (preset: AtelierBrushPreset) => {
+    recordBrushUse(preset.id);
     const tool = preset.properties.isEraser ? 'eraser' : preset.properties.brushType === 'pencil' ? 'pencil' : 'brush';
     const presetTips = Array.isArray(preset.tipUrls) ? preset.tipUrls : preset.properties.tipUrls;
     const tipUrls = Array.isArray(presetTips)
@@ -4315,6 +4357,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     setFilterMenuOpen(false);
     setIsColorCurvesOpen(false);
     setIsGradientMapOpen(false);
+    setIsColorRefOpen(false);
   };
 
   const chooseFilter = (id: string | null, applyToNewLayer = filterApplyNewLayerRef.current) => {
@@ -4345,6 +4388,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     setFilterMenuOpen(!def?.dialog);
     setIsColorCurvesOpen(def?.dialog === 'curves');
     setIsGradientMapOpen(def?.dialog === 'gradient');
+    setIsColorRefOpen(def?.dialog === 'colorTransfer');
   };
 
   /** Text and vector layers are redrawn from their text or strokes, which would wipe a filter out */
@@ -5082,6 +5126,22 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     curves: (options: ColorCurvesOptions | null) => filterRunnerRef.current(options ? { id: 'curves', values: { options } } : null, true),
     gradient: (stops: GradientStop[] | null, opacity: number) =>
       filterRunnerRef.current(stops ? { id: 'gradient', values: { stops, opacity } } : null, true),
+    colorTransfer: (values: FilterValues | null) =>
+      filterRunnerRef.current(values ? { id: 'colorTransfer', values } : null, true),
+    /** Lab statistics of a layer (or the visible canvas for null), from a small render */
+    colorStats: async (layerId: string | null) => {
+      const lm = layerManagerRef.current;
+      const thumb = lm ? await lm.readFilterThumbnailPixels(layerId, false, 256) : null;
+      return thumb ? computeColorStats(thumb.pixels, true) : null;
+    },
+    /** Statistics of what the filter changes: the active layer, or the canvas when applying to a new layer */
+    colorSourceStats: async () => {
+      const lm = layerManagerRef.current;
+      const toNewLayer = filterApplyNewLayerRef.current;
+      const thumb = lm ? await lm.readFilterThumbnailPixels(toNewLayer ? null : (activeLayerRef.current?.id ?? null),
+        toNewLayer ? filterIncludeBgRef.current : false, 256) : null;
+      return thumb ? computeColorStats(thumb.pixels, true) : null;
+    },
     parameters: (values: FilterValues | null) => {
       // A preview timer that fires while the window fades out must not start a new preview
       const id = filterIdRef.current;
@@ -6556,6 +6616,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
           const { a, b, c, d, tx, ty } = l.renderTransform;
           s += `@${a.toFixed(3)},${b.toFixed(3)},${c.toFixed(3)},${d.toFixed(3)},${tx.toFixed(1)},${ty.toFixed(1)}`;
         }
+        const adjustmentKey = (l as { renderAdjustmentKey?: string }).renderAdjustmentKey;
+        if (adjustmentKey) s += `~${adjustmentKey}`;
         s += '|';
       }
       return s;
@@ -6737,6 +6799,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       const active = activeLayerRef.current;
       if (!shown || !active) return;
       if (active.id === shown || celOfLayer(layersRef.current, active.id)?.celId === shown) return; // already on it (or inside its cel folder)
+      // An adjustment layer outside the tracks stays picked: its keys are edited while the frame moves
+      if (active.layerType === 'adjustment' && !celOfLayer(layersRef.current, active.id)) return;
       onSelectLayer?.(shown);
     };
     // RAM Proxy in the background: while paused with the timeline open and nobody touching the
@@ -7670,6 +7734,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       layer, sequence: (adjustmentEditorRef.current?.sequence ?? 0) + 1, open: true,
       targetWindow: targetWindow && !targetWindow.closed ? targetWindow : null,
       editedDraft: { current: null },
+      frame: Math.max(0, Math.round(animEngineRef.current?.getTime() ?? 0)),
     };
     adjustmentEditorRef.current = next;
     setAdjustmentEditor(next);
@@ -7757,12 +7822,13 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     adjustmentSavesRef.current.clear();
   }, []);
 
-  const commitAdjustmentDialog = (sequence: number, adjustment: LayerAdjustment) => {
+  const commitAdjustmentDialog = (sequence: number, adjustment: LayerAdjustment, addKey = false) => {
     if (autoActionBusyRef.current || adjustmentEditorRef.current?.sequence !== sequence) return;
     const layer = liveAdjustmentEditorLayer(sequence);
     if (!layer || !canManageLayer(layer) || !onUpdateLayerProps) return closeAdjustmentDialog();
     const op = buildAdjustmentEditUndo(layer, adjustment, userRef.current?.id ?? user?.id ?? 'guest',
-      t.layers.adjustment.undo, `op_adjustment_${crypto.randomUUID()}`, Date.now());
+      t.layers.adjustment.undo, `op_adjustment_${crypto.randomUUID()}`, Date.now(),
+      { frame: adjustmentEditorRef.current.frame, force: addKey });
     if (!op) return closeAdjustmentDialog();
     const recordingStep = autoActionRecorder.getSnapshot().steps.at(-1);
     if (recordingStep && adjustmentRecordingIdsRef.current.get(recordingStep) === layer.id) {
@@ -7843,6 +7909,18 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     });
     updateUndoRedoState();
     onUpdateLayerProps?.(layerId, { meta: metaAfter });
+  };
+
+  /** Timeline edits of an adjustment layer's keys (move, easing, delete); `adjustment` follows the current frame */
+  const updateAdjustmentKeys = (layerId: string, keys: AdjustmentKey[]) => {
+    const target = layersRef.current.find((l) => l.id === layerId);
+    if (!target || target.layerType !== 'adjustment' || !canManageLayer(target) || !onUpdateLayerProps) return;
+    const op = buildAdjustmentKeysUndo(target, keys, workspaceRuntimeStore.getAnimFrame(), userRef.current?.id || user?.id || 'guest',
+      t.layers.adjustment.keysUndo, `op_adjkeys_${crypto.randomUUID()}`, Date.now());
+    if (!op) return;
+    scopedUndoRef.current.push(op);
+    updateUndoRedoState();
+    onUpdateLayerProps(layerId, { meta: op.metaAfter });
   };
 
   const handleKeyframePreviewChange = (next: EvaluatedTransform | null) => {
@@ -8167,6 +8245,18 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   shortcutActionsRef.current.animAddCel = addAnimationFrame;
   shortcutActionsRef.current.animAddBlank = addBlankAnimationFrame;
   shortcutActionsRef.current.animJumpKeyframe = jumpAdjacentKeyframe;
+  shortcutActionsRef.current.animJumpDrawing = (direction, keysOnly) => {
+    const engine = animEngineRef.current;
+    if (!engine) return;
+    const target = adjacentDrawingFrame(animEntries, engine.getTime(), direction, keysOnly);
+    if (target !== null) engine.goTo(target);
+  };
+  shortcutActionsRef.current.animToggleKeyMark = () => {
+    const engine = animEngineRef.current;
+    if (!engine) return;
+    const current = animEntries[entryIndexAt(animEntries, engine.getTime())];
+    if (current) updateAnimationCelMeta(current.id, { mark: current.mark === 'key' ? null : 'key' });
+  };
 
   // ---------- 匯入圖片 (drop on the canvas or the layer list, 檔案 → 匯入圖片) ----------
   /** aboveId / parentId for onCreateLayer; an undefined parent lets App pick it from the active layer, as 新增圖層 does */
@@ -8912,6 +9002,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
 
   const alignDocked = !isTouchCanvasMode && (!floatsAllowed || dockLayout.panels.align.place !== 'float');
   const filterDocked = !isTouchCanvasMode && (!floatsAllowed || dockLayout.panels.filters.place !== 'float');
+  const onionDocked = !isTouchCanvasMode && (!floatsAllowed || dockLayout.panels.onion.place !== 'float');
   const closeAlign = () => setAlignOpen(false);
   const panelDefs: PanelDef[] = [
     {
@@ -9205,6 +9296,49 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
           canvasBgColor={canvas.bgColor || '#FFFFFF'}
           paperVisible={paperVisible}
           paperTextureSlot={<PaperTextureControls canvasId={canvas.id} />}
+          layerCompsSlot={(
+            <LayerCompsPopover
+              canvasId={canvas.id}
+              layers={layers}
+              canChange={canManageLayer}
+              disabled={isCanvasViewer}
+              onApply={async (patches) => {
+                // One undo step for the whole comp (each layer's props before / after, grouped)
+                const groupId = `op_layer_comp_${crypto.randomUUID()}`;
+                const userId = userRef.current?.id || user?.id || 'guest';
+                const applied = await Promise.all(patches.map(async (patch) => {
+                  const layer = layersRef.current.find((entry) => entry.id === patch.layerId);
+                  if (!layer || !canManageLayer(layer)) return null;
+                  const after = patch.props as LayerPropsSnapshot;
+                  const before: LayerPropsSnapshot = {};
+                  if (after.isVisible !== undefined) before.isVisible = layer.isVisible;
+                  if (after.opacity !== undefined) before.opacity = layer.opacity;
+                  if (after.blendMode !== undefined) before.blendMode = layer.blendMode;
+                  if (after.meta !== undefined) before.meta = layer.meta ?? null;
+                  return await applyLayerProps(layer.id, after) ? { layerId: layer.id, before, after } : null;
+                }));
+                for (const done of applied) {
+                  if (!done) continue;
+                  scopedUndoRef.current.push({
+                    opId: crypto.randomUUID(), opType: 'LAYER_PROPS', userId, layerId: done.layerId, groupId,
+                    beforeTiles: [], afterTiles: [], propsBefore: done.before, propsAfter: done.after,
+                    timestamp: Date.now(), desc: t.layerComps.title,
+                  });
+                }
+                updateUndoRedoState();
+              }}
+              onExportAll={async (comps) => {
+                const access = projectAccessLocalRef.current;
+                if (!access) throw new Error('Layers are not ready');
+                const blob = await exportLayerCompsZip({
+                  comps, readLayers: () => access.readLayers(), width: canvas.width, height: canvas.height,
+                  bgColor: canvas.bgColor || '#FFFFFF', stem: canvas.title || 'lumina',
+                });
+                const { ExportEngine } = await import('../engine/ExportEngine');
+                await ExportEngine.saveExportBlob(blob, `${sanitizeFileNameSegment(canvas.title || 'lumina') || 'lumina'}_comps.zip`, { extension: 'zip', filterName: 'ZIP', title: t.layerComps.exportAll });
+              }}
+            />
+          )}
           paperTextureActiveLabel={isPaperTextureVisible(paperTexture) ? t.paperTexture.activeBadge : null}
           onTogglePaperVisible={() => setColorPreferences((prev) => ({
             ...prev, values: { ...prev.values, paperVisible: !prev.values.paperVisible },
@@ -9266,6 +9400,11 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       ),
     },
   ];
+  if (onionDocked && lightWindowOpen && isAnimationTimelineOpen) panelDefs.push({
+    id: 'onion', title: getPanelDisplayTitle('onion', t), icon: renderPanelIcon('onion'),
+    onClose: () => { setLightWindowOpen(false); setLightCanvasDragMode(false); },
+    render: () => <ToolDockSlot host={toolDockHosts.onion} />,
+  });
   if (alignDocked && alignOpen) panelDefs.push({
     id: 'align', title: getPanelDisplayTitle('align', t), icon: renderPanelIcon('align'), onClose: closeAlign,
     render: () => <ToolDockSlot host={toolDockHosts.align} />,
@@ -9323,7 +9462,9 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         selectionAdvanced={(
           <SelectionAdvancedPopover brushColor={brushProps.color} slots={selection.selectionSlots}
             onStroke={selection.strokeSelection} onSmooth={selection.smoothSelection}
-            onSaveSlot={selection.saveSelectionToSlot} onLoadSlot={selection.loadSelectionFromSlot} onDeleteSlot={selection.removeSelectionSlot} />
+            onSaveSlot={selection.saveSelectionToSlot} onLoadSlot={selection.loadSelectionFromSlot} onDeleteSlot={selection.removeSelectionSlot}
+            onMakeBrushTip={() => void handleTipFromSelection()}
+            onMakeColorStamp={() => void handleTipFromSelection(true)} />
         )}
         onColorRange={() => setIsColorRangeOpen(true)}
         quickMaskActive={selection.quickMaskActive}
@@ -9430,12 +9571,16 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
 
   const adjustmentDialog = (
     <OverlayPresence open={Boolean(adjustmentEditor?.open)} kind="popover">
+      {!isCanvasViewer && <AdjustmentKeysSyncPrompt layers={layers} canChange={canManageLayer}
+        onResolve={(layer, keepKeys) => updateAdjustmentKeys(layer.id, keepKeys ? [...(layer.meta?.adjustmentKeys ?? [])] : [])} />}
       {adjustmentEditor && <Suspense fallback={null}><AdjustmentLayerDialog key={adjustmentEditor.sequence}
         layer={layers.find((entry) => entry.id === adjustmentEditor.layer.id) ?? adjustmentEditor.layer}
         open={adjustmentEditor.open} embedded={!adjustmentEditor.targetWindow && filterDocked}
         editedDraft={adjustmentEditor.editedDraft} readOnly={!canManageLayer(adjustmentEditor.layer)}
         onCancel={() => closeAdjustmentDialog()}
         onCommit={(adjustment) => commitAdjustmentDialog(adjustmentEditor.sequence, adjustment)}
+        keyFrame={isAnimationTimelineOpen || adjustmentEditor.layer.meta?.adjustmentKeys?.length ? adjustmentEditor.frame : undefined}
+        onAddKey={(adjustment) => commitAdjustmentDialog(adjustmentEditor.sequence, adjustment, true)}
         getHistogram={() => readAdjustmentHistogram(adjustmentEditor.sequence)}
         getHistogramSample={() => readAdjustmentHistogramSample(adjustmentEditor.sequence)}
         onPreview={(adjustment) => {
@@ -9645,6 +9790,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
               data-brush-crosshair={showBrushCrosshair ? 'true' : 'false'}
               style={{
                 touchAction: 'none',
+                ...(canvasCursorOverride ? { cursor: canvasCursorOverride } : {}),
                 ...(activePluginTool?.tool.cursor ? { cursor: activePluginTool.tool.cursor } : {}),
               }}
               className={`atelier-canvas-viewport relative min-h-0 min-w-0 flex-1 overflow-hidden ${defaultCanvasCursorClass}`}
@@ -10261,6 +10407,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                 canvasWidth={canvas.width}
                 canvasHeight={canvas.height}
                 onUpdateLayerKeyframes={activeLayer && canManageLayer(activeLayer) ? updateLayerKeyframes : undefined}
+                onUpdateAdjustmentKeys={activeLayer && canManageLayer(activeLayer) ? updateAdjustmentKeys : undefined}
                 liveKeyframeEval={liveKeyframePreview && activeLayer && liveKeyframePreview.layerId === activeLayer.id ? liveKeyframePreview.evaluated : null}
                 showKeyframeHandles={showKeyframeHandles}
                 onToggleKeyframeHandles={() => setShowKeyframeHandles((v) => !v)}
@@ -10327,7 +10474,14 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                 cameraPreviewActive={cameraPreviewActive}
                 onToggleCameraPreview={() => setCameraPreviewMode(!cameraPreviewActive)}
                 lightWindowOpen={lightWindowOpen}
-                onToggleLightWindow={() => setLightWindowOpen((v) => !v)}
+                onToggleLightWindow={() => {
+                  if (lightWindowOpen && animRefTab !== 'light') return setAnimRefTab('light');
+                  setAnimRefTab('light');
+                  setLightWindowOpen((v) => !v);
+                }}
+                onOpenOnionWindow={() => { setAnimRefTab('onion'); setLightWindowOpen(true); }}
+                playbackWindowOpen={playbackWindowOpen}
+                onTogglePlaybackWindow={() => setPlaybackWindowOpen((v) => !v)}
                 audioLayers={audioLayers}
                 audioAssetSummaries={audioAssetSummaries}
                 audioWindowOpen={audioWindowOpen}
@@ -10368,7 +10522,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
               />
             </Suspense>
           )}
-          {isAnimationTimelineOpen && (cameraWindowOpen || lightWindowOpen || audioWindowOpen || xsheetOpen) && (
+          {isAnimationTimelineOpen && (cameraWindowOpen || lightWindowOpen || audioWindowOpen || xsheetOpen || playbackWindowOpen) && (
             <WorkspaceAnimRuntimeConsumer>
               {({ animFrame }) => (
                 <>
@@ -10415,10 +10569,14 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                       />
                     </Suspense>
                   )}
-                  {lightWindowOpen && (
+                  {lightWindowOpen && createPortal(
                     <Suspense fallback={null}>
                       <LightTableWindow
                         open={lightWindowOpen}
+                        embedded={onionDocked}
+                        tab={animRefTab}
+                        onTabChange={setAnimRefTab}
+                        onionPanel={animationEngine ? <OnionSkinPanel engine={animationEngine} /> : null}
                         onClose={() => {
                           setLightWindowOpen(false);
                           setLightCanvasDragMode(false);
@@ -10437,6 +10595,13 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                         onToggleCanvasDragMode={() => setLightCanvasDragMode((v) => !v)}
                         onUpdateLightTable={updateLightTable}
                       />
+                    </Suspense>,
+                    toolDockHosts.onion,
+                  )}
+                  {playbackWindowOpen && animationEngine && (
+                    <Suspense fallback={null}>
+                      <PlaybackPanelWindow engine={animationEngine} canEditFps={Boolean(animFolder && canManageLayer(animFolder))}
+                        onFpsChange={setAnimationFps} onClose={() => setPlaybackWindowOpen(false)} />
                     </Suspense>
                   )}
                   {audioWindowOpen && (
@@ -10489,6 +10654,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                 onReset={resetBrushTool}
                 onUploadTip={(file) => void handleUploadCustomBrush(file)}
                 onClearTip={handleClearCustomBrush}
+                onTipFromSelection={hasSelectionState ? () => void handleTipFromSelection() : undefined}
                 onImportBrushes={() => { setIsBrushSettingsOpen(false); openBrushToolset(); }}
                 renderPreview={() => brushRendererRef.current?.renderPreview() ?? null}
                 onClose={() => setIsBrushSettingsOpen(false)}
@@ -10732,6 +10898,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
 
       {!alignDocked && <ToolDockSlot host={toolDockHosts.align} />}
       {!filterDocked && <ToolDockSlot host={toolDockHosts.filters} />}
+      {!onionDocked && <ToolDockSlot host={toolDockHosts.onion} />}
       {createPortal(<OverlayPresence open={alignOpen && Boolean(canvas)} kind="popover">
         <Suspense fallback={null}><LayerAlignWindow embedded={alignDocked} targetLabel={alignTargetLabel} targetCount={alignTargetsList.length}
           blocker={alignBlockReason} hasSelection={hasSelectionState}
@@ -10777,6 +10944,19 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         onClose={closeFilters}
         onPreview={filterCallbacks.gradient}
         onApply={(stops, opacity) => runLayerFilter({ id: 'gradient', values: { stops, opacity } }, false)}
+      /></Suspense>}
+
+      {isColorRefOpen && <Suspense fallback={null}><ColorReferenceModal
+        isOpen={isColorRefOpen}
+        busy={filterBusy}
+        target={filterTargetOptions}
+        layers={layers.filter((l) => l.id !== activeLayer?.id && l.layerType !== 'adjustment' && l.layerType !== 'mask')
+          .map((l) => ({ id: l.id, name: l.name }))}
+        readStats={filterCallbacks.colorStats}
+        readSourceStats={filterCallbacks.colorSourceStats}
+        onClose={closeFilters}
+        onPreview={filterCallbacks.colorTransfer}
+        onApply={(values) => runLayerFilter({ id: 'colorTransfer', values }, false)}
       /></Suspense>}
 
       {isColorRangeOpen && (

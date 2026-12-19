@@ -9,8 +9,9 @@ import type {
   PerspectiveLockedAxis,
   RulerMode,
 } from '@atelier/shared';
-import { resolveFisheyeConfig, symmetryArrayLayout, SYMMETRY_ARRAY_GAP_MAX, SYMMETRY_ARRAY_GAP_MIN, SYMMETRY_ARRAY_MAX_COPIES, SYMMETRY_ARRAY_MAX_SIDE } from '@atelier/shared';
+import { CAMERA_FOV_MAX, CAMERA_FOV_MIN, CAMERA_LENS_PRESETS_MM, CAMERA_PITCH_LIMIT, CAMERA_ROLL_LIMIT, CAMERA_YAW_LIMIT, createDefaultCameraConfig, fovToLens, lensToFov, normalizeCameraConfig, resolveFisheyeConfig, symmetryArrayLayout, SYMMETRY_ARRAY_GAP_MAX, SYMMETRY_ARRAY_GAP_MIN, SYMMETRY_ARRAY_MAX_COPIES, SYMMETRY_ARRAY_MAX_SIDE } from '@atelier/shared';
 import { RulerManager, RulerState } from '../engine/RulerManager';
+import { getRulerShapeSnapMode, setRulerShapeSnapMode, subscribeRulerShapeSnapMode, type RulerShapeSnapMode } from '../engine/rulerShapeSnap';
 import {
   DEFAULT_RULER_LINE_STYLE,
   getRulerLineStyle,
@@ -95,6 +96,7 @@ export const RulerControlsModal: React.FC<RulerControlsModalProps> = ({
 
   useEffect(() => rulerMgr.subscribe((newState) => setState({ ...newState })), [rulerMgr]);
   const lineStyle = useSyncExternalStore(subscribeRulerLineStyle, getRulerLineStyle, () => DEFAULT_RULER_LINE_STYLE);
+  const shapeSnap = useSyncExternalStore(subscribeRulerShapeSnapMode, getRulerShapeSnapMode, getRulerShapeSnapMode);
 
   if (!isOpen) return null;
 
@@ -560,6 +562,7 @@ export const RulerControlsModal: React.FC<RulerControlsModalProps> = ({
                 { id: '3-point', label: t.rulers.point3 },
                 { id: 'isometric', label: t.rulers.isometric },
                 { id: 'fisheye', label: t.rulers.fisheye },
+                { id: 'camera', label: t.rulers.camera },
               ]}
             />
 
@@ -598,6 +601,11 @@ export const RulerControlsModal: React.FC<RulerControlsModalProps> = ({
                       { id: 'Horizontal', label: t.rulers.fisheyeAxisHorizontal },
                       { id: 'Vertical', label: t.rulers.axisVertical },
                       { id: 'Center', label: t.rulers.fisheyeAxisCenter },
+                    ] : pMode === 'camera' ? [
+                      { id: 'auto', label: t.rulers.axisAuto },
+                      { id: 'VP1', label: 'VP1' },
+                      { id: 'VP2', label: 'VP2' },
+                      { id: 'VP3', label: 'VP3' },
                     ] : [
                       { id: 'auto', label: t.rulers.axisAuto },
                       { id: 'VP1', label: pMode === 'isometric' ? '+30°' : 'VP1' },
@@ -665,6 +673,105 @@ export const RulerControlsModal: React.FC<RulerControlsModalProps> = ({
                     {t.rulers.fisheyeFitCanvas}
                   </button>
                 </Row>
+              );
+            })()}
+
+            {state.perspective.mode === 'camera' && (() => {
+              const cam = normalizeCameraConfig(state.perspective.camera) ?? createDefaultCameraConfig(canvasWidth, canvasHeight);
+              const locked = !canEditActiveRuler || Boolean(state.perspective.vpLocked);
+              const projection = cam.projection ?? 'rectilinear';
+              const lens = fovToLens(cam.fov);
+              const slider = (
+                key: 'fov' | 'yaw' | 'pitch' | 'roll',
+                label: string,
+                min: number,
+                max: number,
+                suffix = '°',
+              ) => (
+                <Row label={label} value={`${Math.round(cam[key])}${suffix}`}>
+                  <input
+                    type="range"
+                    data-testid={`camera-${key}`}
+                    min={min}
+                    max={max}
+                    step="1"
+                    disabled={locked}
+                    value={Math.round(cam[key])}
+                    aria-label={label}
+                    className="h-1.5 w-full cursor-pointer"
+                    onChange={(e) => rulerMgr.updateCamera({ [key]: parseInt(e.target.value, 10) })}
+                    onPointerUp={commitIfBound}
+                    onKeyUp={commitIfBound}
+                  />
+                </Row>
+              );
+              return (
+                <div className="space-y-2 rounded-lg border border-neutral-800 bg-neutral-950/45 p-2.5" data-testid="camera-perspective-controls">
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between text-[11px] font-medium text-neutral-300">
+                      <span>{t.rulers.cameraLens}</span>
+                      <span className="font-mono text-neutral-500">{Math.round(lens)} mm</span>
+                    </div>
+                    <div className="flex gap-1">
+                      {CAMERA_LENS_PRESETS_MM.map((mm) => (
+                        <button
+                          key={mm}
+                          type="button"
+                          data-testid={`camera-lens-${mm}`}
+                          aria-pressed={Math.abs(lens - mm) < 0.5}
+                          disabled={locked}
+                          onClick={() => {
+                            rulerMgr.updateCamera({ fov: Math.round(lensToFov(mm) * 10) / 10 });
+                            commitIfBound();
+                          }}
+                          className={`flex-1 rounded px-1 py-1 text-[10px] font-medium transition disabled:opacity-45 ${
+                            Math.abs(lens - mm) < 0.5
+                              ? 'bg-indigo-600 text-white'
+                              : 'bg-neutral-900 text-neutral-400 hover:bg-neutral-800 hover:text-neutral-100'
+                          }`}
+                        >
+                          {mm}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  {slider('fov', t.rulers.cameraFov, CAMERA_FOV_MIN, CAMERA_FOV_MAX)}
+                  {slider('yaw', t.rulers.cameraYaw, -CAMERA_YAW_LIMIT, CAMERA_YAW_LIMIT)}
+                  {slider('pitch', t.rulers.cameraPitch, -CAMERA_PITCH_LIMIT, CAMERA_PITCH_LIMIT)}
+                  {slider('roll', t.rulers.cameraRoll, -CAMERA_ROLL_LIMIT, CAMERA_ROLL_LIMIT)}
+                  <div className="text-[11px] font-medium text-neutral-300">{t.rulers.cameraProjection}</div>
+                  <Segmented
+                    label={t.rulers.cameraProjection}
+                    value={projection}
+                    onChange={(next) => {
+                      if (locked) return;
+                      rulerMgr.updateCamera({ projection: next });
+                      commitIfBound();
+                    }}
+                    options={[
+                      { id: 'rectilinear', label: t.rulers.cameraProjRectilinear },
+                      { id: 'panini', label: t.rulers.cameraProjPanini },
+                      { id: 'fisheye', label: t.rulers.cameraProjFisheye },
+                    ]}
+                  />
+                  {projection === 'rectilinear' && cam.fov > 110 && (
+                    <p className="text-[10px] leading-snug text-amber-300/90" data-testid="camera-wide-warning">{t.rulers.cameraWideWarn}</p>
+                  )}
+                  <button
+                    type="button"
+                    className="atelier-btn atelier-btn--ghost !h-6 w-full text-[11px]"
+                    disabled={locked}
+                    onClick={() => {
+                      rulerMgr.updateCamera({
+                        center: { x: Math.round(canvasWidth / 2), y: Math.round(canvasHeight / 2) },
+                        frameWidth: Math.max(16, Math.round(canvasWidth)),
+                      });
+                      commitIfBound();
+                    }}
+                  >
+                    {t.rulers.cameraCenterCanvas}
+                  </button>
+                </div>
               );
             })()}
 
@@ -765,7 +872,24 @@ export const RulerControlsModal: React.FC<RulerControlsModalProps> = ({
             </div>
             )}
 
-            <Hint>{state.perspective.mode === 'fisheye' ? t.rulers.fisheyeHint : t.rulers.perspectiveHint}</Hint>
+            <div className="space-y-1.5 rounded-lg border border-neutral-800 bg-neutral-950/45 p-2.5" data-testid="ruler-shape-snap">
+              <div className="text-[11px] font-medium text-neutral-200">{t.rulers.shapeSnapLabel}</div>
+              <Segmented
+                label={t.rulers.shapeSnapLabel}
+                value={shapeSnap}
+                onChange={(v) => setRulerShapeSnapMode(v as RulerShapeSnapMode)}
+                options={[
+                  { id: 'off', label: t.rulers.shapeSnapOff },
+                  { id: 'auto', label: t.rulers.shapeSnapAuto },
+                  { id: 'ground', label: t.rulers.shapeSnapGround },
+                  { id: 'left', label: t.rulers.shapeSnapLeft },
+                  { id: 'right', label: t.rulers.shapeSnapRight },
+                ]}
+              />
+              <p className="text-[10px] leading-snug text-neutral-500">{t.rulers.shapeSnapHint}</p>
+            </div>
+
+            <Hint>{state.perspective.mode === 'fisheye' ? t.rulers.fisheyeHint : state.perspective.mode === 'camera' ? t.rulers.cameraHint : t.rulers.perspectiveHint}</Hint>
           </>
         )}
 

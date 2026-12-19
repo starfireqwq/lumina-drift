@@ -154,6 +154,8 @@ export const AnimationExportModal: React.FC<AnimationExportModalProps> = ({
   const [seqStartNum, setSeqStartNum] = useState(1);
   const [seqZeroPad, setSeqZeroPad] = useState(4);
   const [seqTransparent, setSeqTransparent] = useState(true);
+  /** GIF: keep the see-through background instead of white */
+  const [gifTransparent, setGifTransparent] = useState(false);
   const [seqFrameMode, setSeqFrameMode] = useState<SequenceFrameMode>('every-frame');
   const [sizeMode, setSizeMode] = useState<'original' | 'scale'>('original');
   const [scalePercent, setScalePercent] = useState(100);
@@ -393,7 +395,7 @@ export const AnimationExportModal: React.FC<AnimationExportModalProps> = ({
           scope,
           useRange: rangeMode === 'playback',
           range: { start: resolvedRange.start, end: resolvedRange.end },
-          transparent: false,
+          transparent: mode === 'gif' && gifTransparent,
           useCamera: applyingCamera,
         });
         if (!plan || plan.segments.length === 0) {
@@ -419,6 +421,7 @@ export const AnimationExportModal: React.FC<AnimationExportModalProps> = ({
             blob = await ExportEngine.exportGifAnimation(next, total, plan.width, plan.height, fps, {
               signal: controller.signal,
               cropRegion: effectiveCrop,
+              transparent: gifTransparent,
             });
           } else {
             const playableAudioTracks: PlayableAudioTrackItem[] = audioLayers
@@ -864,6 +867,17 @@ export const AnimationExportModal: React.FC<AnimationExportModalProps> = ({
               }`}
             >
               {statusNotice.text}
+            </div>
+          )}
+
+          {mode === 'gif' && (
+            <div className="space-y-1 rounded-xl border border-neutral-800 bg-neutral-900/40 p-2.5">
+              <label className="flex items-center gap-2 text-xs text-neutral-200">
+                <input type="checkbox" data-testid="anim-gif-transparent" checked={gifTransparent} disabled={busy}
+                  onChange={(e) => setGifTransparent(e.target.checked)} />
+                <span>{t.animation.exportTransparentBg}</span>
+              </label>
+              <p className="text-[11px] leading-snug text-neutral-500">{t.animation.exportGifTransparentHint}</p>
             </div>
           )}
 

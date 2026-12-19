@@ -55,6 +55,10 @@ export interface WorkspaceKeyboardShortcutActions {
   animAddCel: () => Promise<unknown> | void;
   animAddBlank: () => Promise<unknown> | void;
   animJumpKeyframe: (dir: -1 | 1) => void;
+  /** Next / previous drawing of the active track (keysOnly: only ○ key drawings) */
+  animJumpDrawing: (dir: -1 | 1, keysOnly: boolean) => void;
+  /** Marks the drawing on screen as a ○ key drawing, or clears the mark */
+  animToggleKeyMark: () => void;
 }
 
 export interface WorkspaceKeyboardContext {
@@ -643,6 +647,21 @@ export function createWorkspaceKeyboardHandlers(
     } else if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_anim_next_keyframe'), ev)) {
       ev.preventDefault();
       ctx.shortcutActionsRef.current.animJumpKeyframe(1);
+    } else if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_anim_prev_drawing'), ev)) {
+      ev.preventDefault();
+      ctx.shortcutActionsRef.current.animJumpDrawing(-1, false);
+    } else if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_anim_next_drawing'), ev)) {
+      ev.preventDefault();
+      ctx.shortcutActionsRef.current.animJumpDrawing(1, false);
+    } else if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_anim_prev_key_drawing'), ev)) {
+      ev.preventDefault();
+      ctx.shortcutActionsRef.current.animJumpDrawing(-1, true);
+    } else if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_anim_next_key_drawing'), ev)) {
+      ev.preventDefault();
+      ctx.shortcutActionsRef.current.animJumpDrawing(1, true);
+    } else if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_anim_mark_key'), ev)) {
+      ev.preventDefault();
+      ctx.shortcutActionsRef.current.animToggleKeyMark();
     } else if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_anim_flip'), ev)) {
       ev.preventDefault();
       if (!ev.repeat && ctx.animEngineRef.current) {

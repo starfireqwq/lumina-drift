@@ -1,6 +1,6 @@
 import React, { useEffect, useId, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
-import { Download, FolderPlus, MoreHorizontal, Plus, Search, Upload, X } from 'lucide-react';
+import { ArrowUpDown, Clock, Download, FolderPlus, MoreHorizontal, Plus, Search, Upload, X } from 'lucide-react';
 import { BrushPackageManager, type AtelierBrushPreset } from '@atelier/shared';
 import { computeBrushPreviewDabs, DEFAULT_BRUSH_PROPERTIES, type BrushPreviewDab } from '../engine/brushPreviewProfile';
 import type { BrushProperties } from '../engine/BrushRenderer';
@@ -8,6 +8,9 @@ import { clearBrushPresetAdjustments } from '../engine/brushToolSettings';
 import { useI18n } from '../context/I18nContext';
 import { brushGroup, getBrushLibrary, newBrushId, subscribeBrushLibrary, updateBrushLibrary } from '../services/brushLibrary';
 import { brushDisplayName, brushGroupLabel } from '../services/brushDisplayNames';
+import {
+  BRUSH_SORT_MODES, getBrushUsage, loadBrushSort, recentBrushes, saveBrushSort, sortBrushes, subscribeBrushUsage, type BrushSortMode,
+} from '../services/brushUsage';
 import { resolveTheme } from '../theme/themes';
 import { getUiScale } from '../theme/uiScale';
 import { brushPresetFromProps } from '../utils/brushPresetSnapshot';
@@ -17,6 +20,8 @@ import { usePanelWindow } from './workspace/panelPopout';
 const DRAG_TYPE = 'application/x-lumina-brush-id';
 const thumbnailSize = { width: 144, height: 36 };
 let activeGroup: string | null = null;
+/** Pseudo-group for the recently used brushes tab (never a real group name: those come from the library). */
+const RECENT_TAB = '\u0000recent';
 
 function BrushStroke({ brush, isLight }: { brush: AtelierBrushPreset; isLight: boolean }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -127,6 +132,8 @@ export function BrushToolset({ currentBrushProps, selectedId, onApplyPreset }: B
   const library = useSyncExternalStore(subscribeBrushLibrary, getBrushLibrary);
   const [group, setGroup] = useState(activeGroup);
   const [searchQuery, setSearchQuery] = useState('');
+  const usage = useSyncExternalStore(subscribeBrushUsage, getBrushUsage);
+  const [sortMode, setSortMode] = useState<BrushSortMode>(loadBrushSort);
   const [dropGroup, setDropGroup] = useState<string | null>(null);
   const [edit, setEdit] = useState<Edit | null>(null);
   const [name, setName] = useState('');
@@ -146,9 +153,15 @@ export function BrushToolset({ currentBrushProps, selectedId, onApplyPreset }: B
   };
   const displayGroup = group && library.groups.includes(group) ? group : null;
   const groupLabel = displayGroup ? brushGroupLabel(displayGroup, t) : '';
-  const groupBrushesAll = displayGroup ? library.brushes.filter((brush) => brushGroup(brush) === displayGroup) : library.brushes;
   const title = (brush: AtelierBrushPreset) => brush.id === 'preset_thick_oil_impasto' && brush.name === '經典油畫厚塗筆 (Thick Impasto)'
     ? t.studio.impastoMixer : brushDisplayName(brush, t);
+  const recent = recentBrushes(library.brushes, usage);
+  const showingRecent = group === RECENT_TAB && recent.length > 0;
+  // The recent tab keeps its own newest-first order; other tabs follow the chosen sort
+  const groupBrushesAll = showingRecent ? recent : sortBrushes(
+    displayGroup ? library.brushes.filter((brush) => brushGroup(brush) === displayGroup) : library.brushes,
+    sortMode, usage, title);
+  const changeSort = (mode: BrushSortMode) => { setSortMode(mode); saveBrushSort(mode); };
   const normalizedQuery = searchQuery.trim().toLowerCase();
   const displayed = normalizedQuery
     ? groupBrushesAll.filter((brush) => {
@@ -377,8 +390,9 @@ export function BrushToolset({ currentBrushProps, selectedId, onApplyPreset }: B
         <div aria-label={labels.groupsLabel} className="flex min-w-0 flex-1 gap-0.5 overflow-x-auto p-1"
           onWheel={(e) => { if (!e.deltaX) e.currentTarget.scrollLeft += e.deltaY; }}>
           {[null, ...library.groups].map((value) => (
-            <button type="button" key={value === null ? 'all' : `group_${value}`} aria-pressed={displayGroup === value}
-              className={`shrink-0 rounded-sm border px-2 py-1 whitespace-nowrap ${value && dropGroup === value ? 'border-indigo-400 bg-indigo-600/45' : displayGroup === value ? 'border-indigo-500/50 bg-indigo-600/25 text-neutral-100' : 'border-transparent text-neutral-300 hover:bg-neutral-800'}`}
+            <React.Fragment key={value === null ? 'all' : `group_${value}`}>
+            <button type="button" aria-pressed={!showingRecent && displayGroup === value}
+              className={`shrink-0 rounded-sm border px-2 py-1 whitespace-nowrap ${value && dropGroup === value ? 'border-indigo-400 bg-indigo-600/45' : !showingRecent && displayGroup === value ? 'border-indigo-500/50 bg-indigo-600/25 text-neutral-100' : 'border-transparent text-neutral-300 hover:bg-neutral-800'}`}
               onClick={() => selectGroup(value)}
               onContextMenu={value === null ? undefined : (e) => {
                 e.preventDefault();
@@ -394,6 +408,14 @@ export function BrushToolset({ currentBrushProps, selectedId, onApplyPreset }: B
               onDrop={value ? (e) => void drop(e, value) : undefined}>
               {value === null ? labels.allBrushes : brushGroupLabel(value, t)}
             </button>
+            {value === null && recent.length > 0 && (
+              <button type="button" data-testid="brush-recent-tab" aria-pressed={showingRecent} title={labels.recentHint}
+                className={`flex shrink-0 items-center gap-1 rounded-sm border px-2 py-1 whitespace-nowrap ${showingRecent ? 'border-indigo-500/50 bg-indigo-600/25 text-neutral-100' : 'border-transparent text-neutral-300 hover:bg-neutral-800'}`}
+                onClick={() => selectGroup(RECENT_TAB)}>
+                <Clock size={12} aria-hidden="true" />{labels.recent}
+              </button>
+            )}
+            </React.Fragment>
           ))}
         </div>
         <button type="button" onClick={() => beginEdit({ kind: 'group' })} className="atelier-icon-btn mr-1 h-7 w-7 shrink-0"
@@ -421,6 +443,16 @@ export function BrushToolset({ currentBrushProps, selectedId, onApplyPreset }: B
           >
             <X size={12} />
           </button>
+        )}
+        {!showingRecent && (
+          <label className="flex shrink-0 items-center gap-0.5 text-neutral-400" title={labels.sortBy}>
+            <ArrowUpDown size={12} aria-hidden="true" />
+            <select data-testid="brush-sort" value={sortMode} aria-label={labels.sortBy}
+              onChange={(e) => changeSort(e.target.value as BrushSortMode)}
+              className="max-w-[88px] rounded bg-transparent text-[11px] text-neutral-200 focus:outline-none">
+              {BRUSH_SORT_MODES.map((mode) => <option key={mode} value={mode} className="bg-neutral-900">{labels.sortModes[mode]}</option>)}
+            </select>
+          </label>
         )}
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto">

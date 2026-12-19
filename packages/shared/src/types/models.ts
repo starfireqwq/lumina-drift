@@ -21,6 +21,8 @@ export interface TextStyleRun {
   fontSize?: number;
   bold?: boolean;
   italic?: boolean;
+  /** Extra space after each character of the run, thousandths of an em (kerning of selected pairs). */
+  tracking?: number;
 }
 
 export interface LayerTextMeta {
@@ -42,7 +44,11 @@ export interface LayerTextMeta {
   italic?: boolean;
   /** Thousandths of an em. */
   letterSpacing?: number;
-  align?: 'start' | 'center' | 'end';
+  /** 'justify' spreads every line but a paragraph's last to the full width; 'distribute' spreads every line. */
+  align?: 'start' | 'center' | 'end' | 'justify' | 'distribute';
+  /** Glyph scale: horizontal (長體 < 1 < 平體) and vertical, 1 = 100 %. */
+  scaleX?: number;
+  scaleY?: number;
   box?: { width: number; height: number } | null;
   paintOrder?: 'stroke-behind' | 'stroke-front';
   shadow?: { color: string; offsetX: number; offsetY: number; blur: number; opacity: number } | null;
@@ -68,13 +74,21 @@ export interface TextBackgroundMeta { color: string; opacity: number; padding: n
 export interface TextGradientMeta { from: string; to: string; angle: number }
 export type TextWarpStyle = 'none' | 'arc' | 'wave' | 'flag';
 export interface TextWarpMeta { style: TextWarpStyle; amount: number }
-export type TextPathKind = 'arc' | 'circle' | 'wave' | 'custom';
+export type TextPathKind = 'arc' | 'circle' | 'ellipse' | 'polygon' | 'wave' | 'custom';
 /**
  * The path is the first line's baseline. `bend` (−100..100) shapes the preset curves (negative
  * flips them); `points` are the drawn path for 'custom', flat [x0, y0, x1, y1, …] in canvas
  * pixels relative to the text's x / y. `offset` moves the text along the path, `shift` lifts it off it.
+ *
+ * Closed shapes ('circle', 'ellipse', 'polygon') go all the way round: the text starts centred at the
+ * top (negative bend: centred at the bottom, read on the inside) and `offset` turns the start point.
+ * `radius` is the shape's radius in canvas pixels (missing / 0 = sized so the text just fits once round),
+ * `aspect` the ellipse's height ÷ width, `sides` the polygon's number of sides.
  */
-export interface TextPathMeta { kind: TextPathKind; bend: number; offset: number; shift: number; points?: number[] }
+export interface TextPathMeta {
+  kind: TextPathKind; bend: number; offset: number; shift: number; points?: number[];
+  radius?: number; aspect?: number; sides?: number;
+}
 
 /** Free-form per-layer data the server stores as JSON */
 import type { TransformKeyframe } from '../animation/keyframes';
@@ -85,6 +99,7 @@ import type { CanvasUnit } from '../canvas/canvas-units';
 import type { LayerColorMeta } from '../canvas/layer-color';
 import type { LayerEffectsMeta } from '../canvas/layer-effects';
 import type { LayerAdjustment } from '../adjustment/adjustment-layer';
+import type { AdjustmentKey } from '../adjustment/adjustment-keys';
 import type { LayerRulerMeta } from '../ruler/layer-ruler';
 import type { LiveLayerMeta } from '../live/live-layer';
 
@@ -133,6 +148,10 @@ export interface LayerMeta {
   maskInverted?: boolean;
   /** Non-destructive color adjustment applied at this layer's position. */
   adjustment?: LayerAdjustment;
+  /** On an adjustment layer: its parameters keyed on the timeline (adjustment-keys.ts) */
+  adjustmentKeys?: AdjustmentKey[];
+  /** The frame whose value `adjustment` holds while keys are set */
+  adjustmentKeysFrame?: number;
   text?: LayerTextMeta;
   /** Live layer recipe (clone / transform / fill / file); see live/live-layer.ts */
   live?: LiveLayerMeta;

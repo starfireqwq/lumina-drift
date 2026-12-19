@@ -25,6 +25,8 @@ interface BrushSettingsModalProps {
   onReset: () => void;
   onUploadTip: (file: File) => void;
   onClearTip: () => void;
+  /** Present while there is a selection: use it as the tip */
+  onTipFromSelection?: () => void;
   onImportBrushes: () => void;
   renderPreview: () => HTMLCanvasElement | null;
   onClose: () => void;
@@ -72,7 +74,7 @@ const Field: React.FC<{ label: string; hint: string; value: number; min: number;
 
 /** 筆刷詳細設定: every setting of one brush tool, with reset to default, tip upload and brush import */
 export const BrushSettingsModal: React.FC<BrushSettingsModalProps> = ({
-  tool, brushProps: p, onChange, onReset, onUploadTip, onClearTip, onImportBrushes, renderPreview, onClose,
+  tool, brushProps: p, onChange, onReset, onUploadTip, onClearTip, onTipFromSelection, onImportBrushes, renderPreview, onClose,
   savePresetName, onSaveToPreset, variation, onChangeVariation, onVary, onRevertVary, canRevertVary,
 }) => {
   const { t } = useI18n();
@@ -232,6 +234,12 @@ export const BrushSettingsModal: React.FC<BrushSettingsModalProps> = ({
                 <button type="button" onClick={() => fileRef.current?.click()} className="flex items-center gap-1 rounded-md border border-neutral-700 px-2 py-1 text-[11px] text-neutral-200 hover:bg-neutral-800">
                   <Upload className="h-3 w-3" />{t.studio.uploadTipImage}
                 </button>
+                {onTipFromSelection && (
+                  <button type="button" data-testid="brush-tip-from-selection" onClick={onTipFromSelection} title={t.selectionPlus.brushTipHint}
+                    className="flex items-center gap-1 rounded-md border border-neutral-700 px-2 py-1 text-[11px] text-neutral-200 hover:bg-neutral-800">
+                    {t.studio.tipFromSelection}
+                  </button>
+                )}
                 {p.customBrushUrl && (
                   <button type="button" onClick={onClearTip} className="rounded-md px-2 py-0.5 text-left text-[11px] text-neutral-400 hover:text-white">{t.studio.revertCircleTip}</button>
                 )}
@@ -240,6 +248,10 @@ export const BrushSettingsModal: React.FC<BrushSettingsModalProps> = ({
                 onChange={(e) => { const f = e.target.files?.[0]; if (f) onUploadTip(f); e.target.value = ''; }} />
             </div>
             <p className="text-[10px] text-neutral-500">{t.studio.tipPngHint}</p>
+            {p.customBrushUrl && (
+              <CheckRow label={t.studio.tipKeepColor} hint={t.studio.tipKeepColorHint} setting="tip-keep-color"
+                checked={Boolean(p.tipKeepColor)} onChange={(on) => onChange({ tipKeepColor: on })} />
+            )}
           </section>}
         </div>
         {!isEraser && <div>
