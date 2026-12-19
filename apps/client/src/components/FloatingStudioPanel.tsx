@@ -33,6 +33,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { useWheelStep } from '../hooks/useWheelStep';
+import { EYEDROPPER_RADIUS_MAX, updateValuePickerSettings, useValuePickerSettings } from './valuePicker/valuePickerSettings';
 import { CORNER_RADIUS_SHAPES, POLYGON_SIDES_MAX, POLYGON_SIDES_MIN, type ShapeSubtype } from './workspace/tools/useShapeTools';
 
 const WheelRangeInput: React.FC<
@@ -214,6 +215,7 @@ export const FloatingStudioPanel: React.FC<FloatingStudioPanelProps> = ({
   onActivateCanvasEyedropper,
 }) => {
   const { t } = useI18n();
+  const eyedropper = useValuePickerSettings();
   const fileInputRef = useRef<HTMLInputElement>(null);
   const isSnapEnabled = brushProps.snapToRuler !== false;
 
@@ -263,6 +265,58 @@ export const FloatingStudioPanel: React.FC<FloatingStudioPanelProps> = ({
                   {t.tools.vectorReshape}
                 </span>
               </div>
+            </div>
+          )}
+
+          {currentTool === 'eyedropper' && (
+            <div className="flex flex-col gap-2 p-2.5 bg-neutral-900/60 rounded-xl border border-neutral-800" data-eyedropper-panel-options>
+              <span className="text-[11px] text-neutral-300 font-medium">{t.toolOptions.eyedropperSource}</span>
+              <div className="grid grid-cols-3 gap-1">
+                {([
+                  ['canvas', t.toolOptions.eyedropperAllLayers],
+                  ['reference', t.toolOptions.refMarked],
+                  ['layer', t.toolOptions.refCurrentLayer],
+                ] as const).map(([source, label]) => (
+                  <button key={source} type="button" aria-pressed={eyedropper.sampleSource === source}
+                    onClick={() => updateValuePickerSettings({ sampleSource: source })}
+                    className={`py-1 px-0.5 text-[10px] leading-tight rounded border transition font-medium ${
+                      eyedropper.sampleSource === source
+                        ? 'bg-indigo-600 border-indigo-400 text-white shadow'
+                        : 'bg-neutral-800 border-neutral-700 text-neutral-400 hover:text-white'
+                    }`}>
+                    {label}
+                  </button>
+                ))}
+              </div>
+              {eyedropper.sampleSource === 'canvas' ? (
+                <>
+                  <label className="flex items-start gap-1.5 text-[11px] text-neutral-300">
+                    <input type="checkbox" className="mt-0.5" checked={eyedropper.sampleIgnoreBlend}
+                      onChange={(e) => updateValuePickerSettings({ sampleIgnoreBlend: e.target.checked })} />
+                    <span>{t.toolOptions.eyedropperIgnoreBlend}
+                      <span className="block text-[10px] leading-snug text-neutral-500">{t.toolOptions.eyedropperIgnoreBlendHint}</span></span>
+                  </label>
+                  <label className="flex items-start gap-1.5 text-[11px] text-neutral-300">
+                    <input type="checkbox" className="mt-0.5" checked={eyedropper.sampleIgnoreOpacity}
+                      onChange={(e) => updateValuePickerSettings({ sampleIgnoreOpacity: e.target.checked })} />
+                    <span>{t.toolOptions.eyedropperIgnoreOpacity}
+                      <span className="block text-[10px] leading-snug text-neutral-500">{t.toolOptions.eyedropperIgnoreOpacityHint}</span></span>
+                  </label>
+                </>
+              ) : (
+                <p className="text-[10px] leading-snug text-neutral-400">
+                  {eyedropper.sampleSource === 'layer' ? t.toolOptions.eyedropperLayerHint
+                    : markedReferenceCount ? t.toolOptions.eyedropperReferenceHint : t.toolOptions.refNoMarkedHint}
+                </p>
+              )}
+              <label className="block space-y-1">
+                <span className="flex justify-between items-center text-[11px]">
+                  <span className="text-neutral-300 font-medium">{t.valuePicker.sampleRadius}</span>
+                  <span className="tabular-nums text-neutral-400">{eyedropper.sampleRadius} px</span>
+                </span>
+                <input type="range" min={0} max={EYEDROPPER_RADIUS_MAX} step={1} value={eyedropper.sampleRadius}
+                  onChange={(e) => updateValuePickerSettings({ sampleRadius: e.target.valueAsNumber })} className="w-full accent-indigo-400" />
+              </label>
             </div>
           )}
 

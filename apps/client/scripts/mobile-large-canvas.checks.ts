@@ -225,7 +225,7 @@ async function main() {
   assert.match(manager, /constrained = this\.deviceProfile\.isConstrained/);
   for (const tool of ['useBrushTool', 'useFillTools', 'useSelectionTools']) {
     const source = read(`components/workspace/tools/${tool}.ts`);
-    assert.match(source, /readCompositeRegionsAsync\(/);
+    assert.match(source, /readComposite(?:Regions|Sample)Async\(/); // region reads, never the whole composite
     assert.doesNotMatch(source, /getCompositeTexture\(/);
   }
   console.log('mobile-large-canvas checks passed (renderer and GPU pressure simulation)');
