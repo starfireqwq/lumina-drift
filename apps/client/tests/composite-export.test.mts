@@ -103,23 +103,61 @@ test('the script runs against a stand-in of the compositing app', () => {
   const script = buildCompositeScript(plan.doc, { noProject: 'n', missing: 'm', undo: 'u', precomps: 'p', footage: 'f', done: 'd' });
   assert.ok(/^[\x00-\x7f]*$/.test(script), 'ASCII only');
   const log: string[] = [];
-  const prop = (name: string): any => {
+  const madeLayers: any[] = [];
+  // Keys like the real thing: setting a value at a time adds (or replaces) a key there, and once the
+  // last time-remap key is removed the property is switched off and refuses key edits
+  const prop = (name: string, layer?: any): any => {
+    const keys: Array<{ t: number; v: unknown }> = [];
+    const live = () => {
+      if (name === 'ADBE Time Remapping' && layer && !layer.timeRemapEnabled) throw new Error(`hidden ${name}`);
+    };
     const p: any = {
-      numKeys: 2, keys: [] as unknown[],
+      get numKeys() { return keys.length; },
+      keyTime: (i: number) => keys[i - 1].t,
       setValue: (v: unknown) => log.push(`${name}=${JSON.stringify(v)}`),
       setValuesAtTimes: (t: number[], v: unknown[]) => log.push(`${name}@${t.length}`),
-      removeKey: () => { p.numKeys -= 1; },
-      addKey: (t: number) => { p.keys.push(t); return p.keys.length; },
-      setValueAtKey: () => {}, setInterpolationTypeAtKey: () => {},
-      setValueAtTime: (t: number, v: any) => log.push(`${name}:${t}:${v.text ?? v}`),
-      property: (n: string) => prop(n),
+      removeKey: (i: number) => {
+        live();
+        keys.splice(i - 1, 1);
+        if (name === 'ADBE Time Remapping' && !keys.length) layer.timeRemapEnabled = false;
+      },
+      setInterpolationTypeAtKey: () => live(),
+      addKey: (t: number) => {
+        live();
+        if (!keys.some((k) => k.t === t)) { keys.push({ t, v: t }); keys.sort((x, y) => x.t - y.t); }
+        return keys.findIndex((k) => k.t === t) + 1;
+      },
+      setValueAtKey: (i: number, v: unknown) => { live(); keys[i - 1].v = v; },
+      setValueAtTime: (t: number, v: any) => {
+        live();
+        const at = keys.findIndex((k) => k.t === t);
+        if (at >= 0) keys[at].v = v; else { keys.push({ t, v }); keys.sort((a, b) => a.t - b.t); }
+        log.push(`${name}:${t}:${v?.text ?? v}`);
+      },
+      property: (n: string) => prop(n, layer),
+      _keys: keys,
     };
     return p;
   };
-  const mkLayer = (src: any) => ({ src, name: '', property: (n: string) => prop(n), setTrackMatte: (m: any) => log.push(`matte:${m.name}`) });
+  const mkLayer = (src: any) => {
+    const layer: any = { src, name: '', setTrackMatte: (m: any) => log.push(`matte:${m.name}`) };
+    const props = new Map<string, any>();
+    let remap = false;
+    Object.defineProperty(layer, 'timeRemapEnabled', {
+      get: () => remap,
+      set: (v: boolean) => {
+        const was = remap;
+        remap = v;
+        // Switching it on adds a key at the start and one at the end of the source
+        if (v && !was) { const p = layer.property('ADBE Time Remapping'); p._keys.push({ t: 0, v: 0 }, { t: 9, v: 9 }); }
+      },
+    });
+    layer.property = (n: string) => { if (!props.has(n)) props.set(n, prop(n, layer)); return props.get(n); };
+    return layer;
+  };
   const mkComp = (name: string) => {
     const comp: any = { name, layers: [] as any[], markerProperty: prop('marker'), openInViewer: () => log.push(`open:${name}`) };
-    comp.layers.add = (src: any) => { const l = mkLayer(src); comp.layers.push(l); log.push(`add:${name}`); return l; };
+    comp.layers.add = (src: any) => { const l = mkLayer(src); comp.layers.push(l); madeLayers.push(l); log.push(`add:${name}`); return l; };
     comp.layers.addSolid = () => { const l = mkLayer(null); comp.layers.push(l); return l; };
     return comp;
   };
@@ -141,4 +179,7 @@ test('the script runs against a stand-in of the compositing app', () => {
   assert.ok(log.includes('matte:paper'), 'clipped layer masked by the layer below');
   assert.ok(log.some((l) => l.startsWith('ADBE Position@3')), 'per-frame moves');
   assert.ok(log.some((l) => l.startsWith('open:')));
+  // The track layer's remap keys are exactly ours (the two added on switching it on are gone)
+  const track = madeLayers.find((l) => l.timeRemapEnabled);
+  assert.deepEqual(track.property('ADBE Time Remapping')._keys.map((k: any) => [k.t * 24, k.v * 24]), [[0, 1], [2, 2], [3, 1], [5, 0]]);
 });

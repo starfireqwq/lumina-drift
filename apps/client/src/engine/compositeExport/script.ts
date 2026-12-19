@@ -80,13 +80,22 @@ const BUILDER = String.raw`
     return op;
   }
   function applyRemap(layer, remap) {
+    // Turning time remapping on adds two keys of its own. Removing every key turns it off again
+    // (later key edits then fail), so ours are set first and only then the leftovers go.
     layer.timeRemapEnabled = true;
     var p = layer.property('ADBE Time Remapping');
-    for (var r = p.numKeys; r >= 1; r--) p.removeKey(r);
+    var ours = [];
     for (var q = 0; q < remap.length; q++) {
-      var idx = p.addKey(sec(remap[q][0]));
-      p.setValueAtKey(idx, sec(remap[q][1]));
-      p.setInterpolationTypeAtKey(idx, KeyframeInterpolationType.HOLD, KeyframeInterpolationType.HOLD);
+      p.setValueAtTime(sec(remap[q][0]), sec(remap[q][1]));
+      ours.push(sec(remap[q][0]));
+    }
+    for (var r = p.numKeys; r >= 1 && p.numKeys > 1; r--) {
+      var kt = p.keyTime(r), mine = false;
+      for (var o = 0; o < ours.length; o++) { if (Math.abs(ours[o] - kt) < 0.5 / fps) { mine = true; break; } }
+      if (!mine) p.removeKey(r);
+    }
+    for (var h = 1; h <= p.numKeys; h++) {
+      p.setInterpolationTypeAtKey(h, KeyframeInterpolationType.HOLD, KeyframeInterpolationType.HOLD);
     }
   }
   function matte(comp, layer, below) {
