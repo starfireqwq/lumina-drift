@@ -61,8 +61,10 @@ function SubPopover({ open, label, anchor, panel, children }: {
   );
 }
 
-export function TextStylePopover({ meta, onPatch, onToggleBox, onDrawPath }: {
+export function TextStylePopover({ meta, onPatch, onToggleBox, onDrawPath, tracking }: {
   meta: LayerTextMeta;
+  /** 選取字距: extra space after each selected character (needs a selection) */
+  tracking?: { value: number; enabled: boolean; onChange: (value: number) => void };
   onPatch: (patch: Partial<LayerTextMeta>) => void;
   onToggleBox: () => void;
   /** Starts drawing a path on the canvas (the popover closes) */
@@ -129,6 +131,18 @@ export function TextStylePopover({ meta, onPatch, onToggleBox, onDrawPath }: {
               style={{ left: morePos.left, top: morePos.top, maxHeight: morePos.maxHeight }}>
               <TextNumberField label={t.letterSpacing} min={-200} max={1000} step={10} value={meta.letterSpacing ?? 0}
                 testId="text-editor-letter-spacing" onChange={(letterSpacing) => onPatch({ letterSpacing })} />
+              {tracking && (
+                <div title={t.trackingHint} className={tracking.enabled ? '' : 'pointer-events-none opacity-45'} data-testid="text-editor-tracking-wrap">
+                  <TextNumberField label={t.tracking} min={-1000} max={1000} step={10} value={tracking.value}
+                    testId="text-editor-tracking" onChange={tracking.onChange} />
+                </div>
+              )}
+              <div className="grid grid-cols-2 gap-2">
+                <TextNumberField label={t.scaleX} min={10} max={1000} step={5} value={Math.round((meta.scaleX ?? 1) * 100)}
+                  testId="text-editor-scale-x" onChange={(v) => onPatch({ scaleX: v === 100 ? undefined : v / 100 })} />
+                <TextNumberField label={t.scaleY} min={10} max={1000} step={5} value={Math.round((meta.scaleY ?? 1) * 100)}
+                  testId="text-editor-scale-y" onChange={(v) => onPatch({ scaleY: v === 100 ? undefined : v / 100 })} />
+              </div>
               <TextNumberField label={t.lineHeight} min={0.8} max={3} step={0.1} value={meta.lineHeight}
                 testId="text-editor-line-height" onChange={(lineHeight) => onPatch({ lineHeight })} />
               <TextNumberField label={t.strokeWidth} min={0} max={30} value={meta.strokeWidth}

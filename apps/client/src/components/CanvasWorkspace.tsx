@@ -98,6 +98,7 @@ import {
   type LayerAdjustment,
   type LayerPropsSnapshot,
   cameraToViewportState,
+  computeColorStats,
   getGridSlotCamera,
   viewportStateToCamera,
   type ViewportCameraState,
@@ -444,6 +445,7 @@ const AdjustmentLayerDialog = lazy(() => import('./AdjustmentLayerDialog').then(
 const LayerAlignWindow = lazy(() => import('./LayerAlignWindow'));
 const ColorCurvesModal = lazy(() => import('./ColorCurvesModal').then((m) => ({ default: m.ColorCurvesModal })));
 const GradientMapModal = lazy(() => import('./GradientMapModal').then((m) => ({ default: m.GradientMapModal })));
+const ColorReferenceModal = lazy(() => import('./ColorReferenceModal').then((m) => ({ default: m.ColorReferenceModal })));
 const ColorRangeDialog = lazy(() => import('./ColorRangeDialog').then((m) => ({ default: m.ColorRangeDialog })));
 const SubViewPanel = lazy(() => import('./SubViewPanel').then((m) => ({ default: m.SubViewPanel })));
 const AutoActionsPanel = lazy(() => import('./AutoActionsPanel').then((m) => ({ default: m.AutoActionsPanel })));
@@ -1449,6 +1451,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   // Phase 10: Vector Engine & Color Curves / Gradient Map Modals
   const [isColorCurvesOpen, setIsColorCurvesOpen] = useState<boolean>(false);
   const [isGradientMapOpen, setIsGradientMapOpen] = useState<boolean>(false);
+  const [isColorRefOpen, setIsColorRefOpen] = useState<boolean>(false);
   const [isColorRangeOpen, setIsColorRangeOpen] = useState<boolean>(false);
   const [filterMenuOpen, setFilterMenuOpen] = useState(false);
   const filterMenuOpenRef = useRef(false);
@@ -4026,6 +4029,16 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     applyBrushProps({ ...brushProps, ...BRUSH_TOOL_DEFAULTS[currentTool], color: brushProps.color } as BrushProperties);
   };
 
+  /** 選取範圍轉筆尖: the selection becomes the brush tip (switching to the brush when another tool is active) */
+  const handleTipFromSelection = async () => {
+    const url = await selection.selectionToBrushTip();
+    if (!url) return;
+    const current = brushPropsRef.current ?? brushProps;
+    if (isBrushTool(currentToolRef.current) && !current.isEraser) applyBrushProps({ ...current, customBrushUrl: url });
+    else handleSelectTool('brush', { ...current, isEraser: false, customBrushUrl: url });
+    warn(t.selectionPlus.brushTipDone, 1800);
+  };
+
   const handleClearCustomBrush = () => {
     if (brushRendererRef.current) {
       brushRendererRef.current.clearCustomBrush();
@@ -4334,6 +4347,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     setFilterMenuOpen(false);
     setIsColorCurvesOpen(false);
     setIsGradientMapOpen(false);
+    setIsColorRefOpen(false);
   };
 
   const chooseFilter = (id: string | null, applyToNewLayer = filterApplyNewLayerRef.current) => {
@@ -4364,6 +4378,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     setFilterMenuOpen(!def?.dialog);
     setIsColorCurvesOpen(def?.dialog === 'curves');
     setIsGradientMapOpen(def?.dialog === 'gradient');
+    setIsColorRefOpen(def?.dialog === 'colorTransfer');
   };
 
   /** Text and vector layers are redrawn from their text or strokes, which would wipe a filter out */
@@ -5101,6 +5116,22 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     curves: (options: ColorCurvesOptions | null) => filterRunnerRef.current(options ? { id: 'curves', values: { options } } : null, true),
     gradient: (stops: GradientStop[] | null, opacity: number) =>
       filterRunnerRef.current(stops ? { id: 'gradient', values: { stops, opacity } } : null, true),
+    colorTransfer: (values: FilterValues | null) =>
+      filterRunnerRef.current(values ? { id: 'colorTransfer', values } : null, true),
+    /** Lab statistics of a layer (or the visible canvas for null), from a small render */
+    colorStats: async (layerId: string | null) => {
+      const lm = layerManagerRef.current;
+      const thumb = lm ? await lm.readFilterThumbnailPixels(layerId, false, 256) : null;
+      return thumb ? computeColorStats(thumb.pixels, true) : null;
+    },
+    /** Statistics of what the filter changes: the active layer, or the canvas when applying to a new layer */
+    colorSourceStats: async () => {
+      const lm = layerManagerRef.current;
+      const toNewLayer = filterApplyNewLayerRef.current;
+      const thumb = lm ? await lm.readFilterThumbnailPixels(toNewLayer ? null : (activeLayerRef.current?.id ?? null),
+        toNewLayer ? filterIncludeBgRef.current : false, 256) : null;
+      return thumb ? computeColorStats(thumb.pixels, true) : null;
+    },
     parameters: (values: FilterValues | null) => {
       // A preview timer that fires while the window fades out must not start a new preview
       const id = filterIdRef.current;
@@ -9360,7 +9391,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         selectionAdvanced={(
           <SelectionAdvancedPopover brushColor={brushProps.color} slots={selection.selectionSlots}
             onStroke={selection.strokeSelection} onSmooth={selection.smoothSelection}
-            onSaveSlot={selection.saveSelectionToSlot} onLoadSlot={selection.loadSelectionFromSlot} onDeleteSlot={selection.removeSelectionSlot} />
+            onSaveSlot={selection.saveSelectionToSlot} onLoadSlot={selection.loadSelectionFromSlot} onDeleteSlot={selection.removeSelectionSlot}
+            onMakeBrushTip={() => void handleTipFromSelection()} />
         )}
         onColorRange={() => setIsColorRangeOpen(true)}
         quickMaskActive={selection.quickMaskActive}
@@ -10545,6 +10577,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                 onReset={resetBrushTool}
                 onUploadTip={(file) => void handleUploadCustomBrush(file)}
                 onClearTip={handleClearCustomBrush}
+                onTipFromSelection={hasSelectionState ? () => void handleTipFromSelection() : undefined}
                 onImportBrushes={() => { setIsBrushSettingsOpen(false); openBrushToolset(); }}
                 renderPreview={() => brushRendererRef.current?.renderPreview() ?? null}
                 onClose={() => setIsBrushSettingsOpen(false)}
@@ -10834,6 +10867,19 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         onClose={closeFilters}
         onPreview={filterCallbacks.gradient}
         onApply={(stops, opacity) => runLayerFilter({ id: 'gradient', values: { stops, opacity } }, false)}
+      /></Suspense>}
+
+      {isColorRefOpen && <Suspense fallback={null}><ColorReferenceModal
+        isOpen={isColorRefOpen}
+        busy={filterBusy}
+        target={filterTargetOptions}
+        layers={layers.filter((l) => l.id !== activeLayer?.id && l.layerType !== 'adjustment' && l.layerType !== 'mask')
+          .map((l) => ({ id: l.id, name: l.name }))}
+        readStats={filterCallbacks.colorStats}
+        readSourceStats={filterCallbacks.colorSourceStats}
+        onClose={closeFilters}
+        onPreview={filterCallbacks.colorTransfer}
+        onApply={(values) => runLayerFilter({ id: 'colorTransfer', values }, false)}
       /></Suspense>}
 
       {isColorRangeOpen && (

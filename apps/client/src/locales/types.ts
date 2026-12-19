@@ -634,6 +634,10 @@ export interface Translations {
     smooth: string;
     smoothRadius: string;
     applySmooth: string;
+    brushTip: string;
+    brushTipHint: string;
+    brushTipEmpty: string;
+    brushTipDone: string;
     slots: string;
     slotName: string;
     slotDefaultName: string;
@@ -1408,6 +1412,7 @@ export interface Translations {
     brushTipShape: string;
     circleTip: string;
     uploadTipImage: string;
+    tipFromSelection: string;
     revertCircleTip: string;
     tipPngHint: string;
     brushEngine: string;
@@ -1514,6 +1519,15 @@ export interface Translations {
     loadCustomBrush: string;
     colorCurvesTitle: string;
     gradientMapTitle: string;
+    colorRefTitle: string;
+    colorRefHint: string;
+    colorRefSource: string;
+    colorRefImage: string;
+    colorRefCanvas: string;
+    colorRefLayerPrefix: string;
+    colorRefKeepLightness: string;
+    colorRefPick: string;
+    colorRefEmpty: string;
     adjustment: {
       hue: string;
       saturation: string;
@@ -1667,6 +1681,7 @@ export interface Translations {
       twirl: string;
       curves: string;
       gradient: string;
+      colorTransfer: string;
       liquify: string;
       meshWarp: string;
       colorAdjust: string;
@@ -3878,11 +3893,17 @@ export interface Translations {
     italic: string;
     alignLeft: string;
     alignCenter: string;
+    alignJustify: string;
+    alignDistribute: string;
     alignRight: string;
     alignTop: string;
     alignBottom: string;
     more: string;
     letterSpacing: string;
+    scaleX: string;
+    scaleY: string;
+    tracking: string;
+    trackingHint: string;
     strokeBehind: string;
     strokeFront: string;
     wrapBox: string;

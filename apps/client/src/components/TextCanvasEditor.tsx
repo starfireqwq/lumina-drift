@@ -1,5 +1,5 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { AlignCenter, AlignLeft, AlignRight, Bold, Check, Italic, Move, X } from 'lucide-react';
+import { AlignCenter, AlignHorizontalSpaceAround, AlignJustify, AlignLeft, AlignRight, Bold, Check, Italic, Move, X } from 'lucide-react';
 import { applyTextStyleToRange, type LayerTextMeta } from '@atelier/shared';
 import type { CanvasViewport, ViewportState } from '../engine/Viewport';
 import { caretRectFromLayout, createCanvasMeasurer, indexAtPoint, layoutText, selectionRectsFromLayout, textBoxRect } from '../engine/textLayer';
@@ -242,6 +242,8 @@ export const TextCanvasEditor: React.FC<TextCanvasEditorProps> = ({ meta, isNew,
     { value: 'start', label: meta.vertical ? t.alignTop : t.alignLeft, Icon: AlignLeft },
     { value: 'center', label: t.alignCenter, Icon: AlignCenter },
     { value: 'end', label: meta.vertical ? t.alignBottom : t.alignRight, Icon: AlignRight },
+    { value: 'justify', label: t.alignJustify, Icon: AlignJustify },
+    { value: 'distribute', label: t.alignDistribute, Icon: AlignHorizontalSpaceAround },
   ] as const;
   const { style, mixed } = toolbarStyle;
   return (
@@ -278,7 +280,8 @@ export const TextCanvasEditor: React.FC<TextCanvasEditorProps> = ({ meta, isNew,
             font: `${meta.fontSize}px ${meta.fontFamily}`,
             lineHeight: meta.lineHeight,
             writingMode: meta.vertical ? 'vertical-rl' : 'horizontal-tb',
-            textAlign: align,
+            textAlign: align === 'distribute' ? 'justify' : align,
+            textAlignLast: align === 'distribute' ? 'justify' : undefined,
             letterSpacing: `${(meta.letterSpacing ?? 0) / 1000}em`,
             color: 'transparent',
             caretColor: 'transparent',
@@ -369,7 +372,15 @@ export const TextCanvasEditor: React.FC<TextCanvasEditorProps> = ({ meta, isNew,
           ))}
         </div>
         <TextStylePresetsMenu meta={meta} onPatch={patch} />
-        <TextStylePopover meta={meta} onPatch={patch} onToggleBox={toggleBox} onDrawPath={() => setDrawingPath(true)} />
+        <TextStylePopover meta={meta} onPatch={patch} onToggleBox={toggleBox} onDrawPath={() => setDrawingPath(true)}
+          tracking={{
+            value: Math.round(toolbarStyle.style.tracking ?? 0),
+            enabled: selection.start !== selection.end,
+            onChange: (tracking) => {
+              const { start, end } = readRange();
+              if (start !== end) styleRange({ tracking: tracking || null });
+            },
+          }} />
         <div className="flex shrink-0 gap-1">
           <button type="button" data-testid="text-editor-apply" onClick={onCommit} disabled={!meta.content.trim()} title={t.apply} aria-label={t.apply}
             className={`${textToolButton} bg-indigo-600 text-white hover:bg-indigo-500 disabled:opacity-40`}><Check size={15} /></button>

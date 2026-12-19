@@ -32,7 +32,7 @@ function checkMetadata(): void {
   assert.ok(!Object.hasOwn(clean, '__proto__'));
   const clamped = normalizeTextMeta({
     content: 'x'.repeat(20_010), fontSize: 2400, lineHeight: 0, strokeWidth: 140, letterSpacing: -800,
-    color: 'red', strokeColor: '#abcd', align: 'justify', box: { width: -1, height: 90_000, extra: true },
+    color: 'red', strokeColor: '#abcd', align: 'stretch', box: { width: -1, height: 90_000, extra: true },
     shadow: { color: '#12345678', offsetX: -2000, offsetY: 2000, blur: 500, opacity: 3 },
   })!;
   assert.equal(clamped.content.length, 20_000);
@@ -55,7 +55,7 @@ function checkMetadata(): void {
   const overlapping = base('abcdef', { runs: [
     { start: 2, end: 4, color: '#fff' }, { start: 0, end: 6, color: '#000', italic: true },
   ] });
-  const overlapStyle = { color: '#fff', italic: true, bold: false, fontSize: 20 };
+  const overlapStyle = { color: '#fff', italic: true, bold: false, fontSize: 20, tracking: 0 };
   assert.deepEqual(resolveTextStyleAt(overlapping, 2), overlapStyle);
   assert.deepEqual(resolveTextStyleAt(normalizeTextMeta(overlapping)!, 2), overlapStyle);
 
@@ -73,7 +73,7 @@ function checkMetadata(): void {
   assert.equal(resolveTextStyleAt(applyTextStyleToRange(changed, 2, 4, { color: null }), 3).color, original.color);
   const global = applyTextStyleToRange(changed, 2, 2, { color: '#0f0', italic: true, fontSize: 30 });
   assert.deepEqual(global.runs, [{ start: 1, end: 5, bold: true }]);
-  assert.deepEqual(resolveTextStyleAt(global, 4), { color: '#0f0', fontSize: 30, italic: true, bold: true });
+  assert.deepEqual(resolveTextStyleAt(global, 4), { color: '#0f0', fontSize: 30, italic: true, bold: true, tracking: 0 });
 
   const left = { start: 0, end: 2, bold: true };
   const right = { start: 2, end: 4, italic: true };

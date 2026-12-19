@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Bookmark, PenLine, Sparkles, Trash2, Upload } from 'lucide-react';
+import { Bookmark, Brush, PenLine, Sparkles, Trash2, Upload } from 'lucide-react';
 import { useI18n } from '../../context/I18nContext';
 import { getUiScale } from '../../theme/uiScale';
 import { useAnchoredPopover } from '../../utils/popoverPosition';
@@ -38,7 +38,8 @@ export const SelectionAdvancedPopover: React.FC<{
   onSaveSlot: (name: string) => void;
   onLoadSlot: (id: string) => void;
   onDeleteSlot: (id: string) => void;
-}> = ({ brushColor, slots, onStroke, onSmooth, onSaveSlot, onLoadSlot, onDeleteSlot }) => {
+  onMakeBrushTip?: () => void;
+}> = ({ brushColor, slots, onStroke, onSmooth, onSaveSlot, onLoadSlot, onDeleteSlot, onMakeBrushTip }) => {
   const { t } = useI18n();
   const tr = t.selectionPlus;
   const [open, setOpen] = useState(false);
@@ -119,6 +120,12 @@ export const SelectionAdvancedPopover: React.FC<{
               <span className="w-10 shrink-0 text-right tabular-nums text-neutral-400">{prefs.smooth} px</span>
               <button type="button" data-testid="selection-smooth-apply" onClick={() => onSmooth(prefs.smooth)} className="atelier-btn shrink-0">{tr.applySmooth}</button>
             </div>
+
+            {onMakeBrushTip && (
+              <button type="button" data-testid="selection-make-brush-tip" title={tr.brushTipHint}
+                onClick={() => { setOpen(false); onMakeBrushTip(); }}
+                className="atelier-btn mb-3 w-full justify-center"><Brush className="h-3.5 w-3.5" />{tr.brushTip}</button>
+            )}
 
             {/* 選區暫存槽 */}
             <div className="mb-1.5 flex items-center gap-1.5 text-[11px] font-bold text-neutral-200"><Bookmark className="h-3.5 w-3.5" />{tr.slots}</div>

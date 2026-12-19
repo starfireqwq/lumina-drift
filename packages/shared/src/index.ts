@@ -45,6 +45,7 @@ export * from './filters/effect-filters';
 export * from './filters/blur-distort-filters';
 export * from './filters/render-filters';
 export * from './filters/resample';
+export * from './filters/color-transfer';
 
 export * from './adjustment/adjustment-layer';
 export * from './adjustment/adjustment-meta';

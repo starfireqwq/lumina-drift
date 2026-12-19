@@ -69,7 +69,7 @@ export interface FilterDef {
   tilePadding?: number;
   params: readonly FilterParam[];
   /** Opens a window of its own instead of the parameter window */
-  dialog?: 'curves' | 'gradient';
+  dialog?: 'curves' | 'gradient' | 'colorTransfer';
   /** Only opens an existing tool */
   tool?: 'liquify' | 'mesh';
   /** One line shown when the filter has no parameters */
@@ -108,6 +108,7 @@ export const BUILTIN_FILTERS: readonly FilterDef[] = [
   ] },
   { id: 'curves', group: 'color', label: 'curves', source: 'builtin', params: [], dialog: 'curves' },
   { id: 'gradient', group: 'color', label: 'gradient', source: 'builtin', params: [], dialog: 'gradient' },
+  { id: 'colorTransfer', group: 'color', label: 'colorTransfer', source: 'builtin', params: [], dialog: 'colorTransfer' },
   { id: 'grayscale', group: 'color', label: 'grayscale', source: 'builtin', params: [], hint: 'grayscaleHint' },
   { id: 'monoTint', group: 'color', label: 'monoTint', source: 'builtin', params: [
     { kind: 'color', key: 'color', label: 'inkColor', initial: '#9a6b4c' },

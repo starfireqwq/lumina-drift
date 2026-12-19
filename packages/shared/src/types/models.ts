@@ -21,6 +21,8 @@ export interface TextStyleRun {
   fontSize?: number;
   bold?: boolean;
   italic?: boolean;
+  /** Extra space after each character of the run, thousandths of an em (kerning of selected pairs). */
+  tracking?: number;
 }
 
 export interface LayerTextMeta {
@@ -42,7 +44,11 @@ export interface LayerTextMeta {
   italic?: boolean;
   /** Thousandths of an em. */
   letterSpacing?: number;
-  align?: 'start' | 'center' | 'end';
+  /** 'justify' spreads every line but a paragraph's last to the full width; 'distribute' spreads every line. */
+  align?: 'start' | 'center' | 'end' | 'justify' | 'distribute';
+  /** Glyph scale: horizontal (長體 < 1 < 平體) and vertical, 1 = 100 %. */
+  scaleX?: number;
+  scaleY?: number;
   box?: { width: number; height: number } | null;
   paintOrder?: 'stroke-behind' | 'stroke-front';
   shadow?: { color: string; offsetX: number; offsetY: number; blur: number; opacity: number } | null;

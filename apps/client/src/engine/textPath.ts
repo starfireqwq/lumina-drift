@@ -193,7 +193,7 @@ export function smoothPath(points: PathPoint[], passes = 2): PathPoint[] {
 
 /** What the path mapping needs from a text layout */
 export interface PathLayoutLike { width: number; lines: ReadonlyArray<{ y: number }> }
-export interface PathMetaLike { path?: TextPathMeta | null; fontSize: number; align?: 'start' | 'center' | 'end' }
+export interface PathMetaLike { path?: TextPathMeta | null; fontSize: number; align?: 'start' | 'center' | 'end' | 'justify' | 'distribute' }
 
 /**
  * Maps a point of the flat (unpathed) text layout to where it shows on the path, and the

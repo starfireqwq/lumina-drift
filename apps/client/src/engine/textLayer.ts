@@ -60,10 +60,16 @@ const WORD_CHAR = /^[a-z0-9]$/i;
 const SPACE = /^[\t ]$/;
 
 export interface TextFontSpec { size: number; family: string; bold: boolean; italic: boolean }
-export interface TextMeasurer { measure(text: string, font: TextFontSpec): number }
+export interface TextMeasurer {
+  measure(text: string, font: TextFontSpec): number;
+  /** Glyph scale along the reading direction (set by the layout for 長體 / 平體) */
+  flowScale?: number;
+}
 export interface PositionedGlyph {
   index: number; length: number; text: string; x: number; y: number; w: number; h: number;
   font: TextFontSpec; color: string; mode: 'upright' | 'sideways' | 'tcy' | 'rotated'; scaleX?: number; line: number;
+  /** Horizontal and vertical glyph scale when not 100 % */
+  stretch?: [number, number];
 }
 type Rect = { x: number; y: number; w: number; h: number };
 type TextLine = Rect & { start: number; end: number };
@@ -121,7 +127,7 @@ export function verticalRuns(line: string): VerticalRun[] {
   }));
 }
 
-type GlyphStyle = { font: TextFontSpec; color: string };
+type GlyphStyle = { font: TextFontSpec; color: string; /** em after the character */ tracking?: number };
 type Character = GlyphStyle & { index: number; text: string };
 type Unit = GlyphStyle & {
   chars: Character[];
@@ -134,6 +140,8 @@ type Unit = GlyphStyle & {
 type LinePlan = {
   start: number; end: number; size: number; flow: number; stops: number[];
   flowBeforeHanging?: number;
+  /** Last line of its paragraph (justify leaves it unspread) */
+  paragraphEnd?: boolean;
   offset(index: number): number;
   units?: { unit: Unit; offset: number; extent: number }[];
   whole?: { text: string; style: GlyphStyle };
@@ -147,7 +155,9 @@ function stylePicker(meta: LayerTextMeta): (index: number) => GlyphStyle {
   let lastRun: (NonNullable<LayerTextMeta['runs']>[number]) | undefined;
   const convert = (index: number) => {
     const style = resolveTextStyleAt(meta, index);
-    return { font: { size: style.fontSize, family: meta.fontFamily, bold: style.bold, italic: style.italic }, color: style.color };
+    const tracking = (style.tracking ?? 0) / 1000;
+    return { font: { size: style.fontSize, family: meta.fontFamily, bold: style.bold, italic: style.italic }, color: style.color,
+      ...(tracking ? { tracking } : {}) };
   };
   let current = convert(-1);
   return (index) => {
@@ -202,11 +212,11 @@ function unitFor(chars: Character[], text: string, mode: Mode, vertical: boolean
     const tcyParts = mixed ? chars.map((char) => ({ char, width: measurer.measure(char.text, char.font) })) : undefined;
     const largest = chars.reduce((a, b) => a.font.size >= b.font.size ? a : b);
     const width = tcyParts?.reduce((sum, part) => sum + part.width, 0) ?? measurer.measure(text, font);
-    return { chars, text, mode, color, font: largest.font, extent: largest.font.size,
+    return { chars, text, mode, color, font: largest.font, extent: largest.font.size * (measurer.flowScale ?? 1),
       scaleX: Math.min(1, largest.font.size * 0.95 / Math.max(1, width)), tcyParts };
   }
   const extent = mode === 'sideways' ? Math.max(font.size * 0.5, measurer.measure(text, font))
-    : vertical ? font.size : measurer.measure(text, font);
+    : vertical ? font.size * (measurer.flowScale ?? 1) : measurer.measure(text, font);
   return { chars, text, mode, color, font, extent };
 }
 
@@ -233,7 +243,8 @@ function verticalUnits(chars: Character[], meta: LayerTextMeta, measurer: TextMe
 
 const firstChar = (unit: Unit) => unit.chars[0].text;
 const lastChar = (unit: Unit) => unit.chars[unit.chars.length - 1].text;
-const step = (unit: Unit, spacing: number) => Math.max(0, unit.extent + unit.font.size * spacing);
+const step = (unit: Unit, spacing: number) =>
+  Math.max(0, unit.extent + unit.font.size * (spacing + (unit.chars[unit.chars.length - 1].tracking ?? 0)));
 
 function breakAfter(units: Unit[], start: number, fit: number, flow: number, limit: number, spacing: number, kinsoku: boolean): number {
   const legal = (end: number) => end === units.length || !kinsoku || (
@@ -257,7 +268,8 @@ function unitEnd(unit: Unit): number {
   return last.index + last.text.length;
 }
 
-function planUnits(units: Unit[], start: number, end: number, size: number, spacing: number, measurer: TextMeasurer, trimAt = Infinity, limit = Infinity): LinePlan {
+function planUnits(units: Unit[], start: number, end: number, size: number, spacing: number, measurer: TextMeasurer, trimAt = Infinity, limit = Infinity,
+  gap = 0, gapUntil = 0): LinePlan {
   const stops: number[] = [];
   const offsets = new Map<number, number>();
   let distance = 0;
@@ -270,7 +282,7 @@ function planUnits(units: Unit[], start: number, end: number, size: number, spac
       if (j === 0) offsets.set(char.index, offset);
       else if (unit.mode === 'tcy') offsets.set(char.index, offset + extent * j / unit.chars.length);
     });
-    distance += step(unit, spacing);
+    distance += step(unit, spacing) + (i < gapUntil ? gap : 0);
     flow = offset + extent;
     return { unit, offset, extent };
   });
@@ -327,7 +339,25 @@ function alignedOffset(space: number, align: LayerTextMeta['align']): number {
   return align === 'center' ? space / 2 : align === 'end' ? space : 0;
 }
 
-function appendGlyphs(glyphs: PositionedGlyph[], plan: LinePlan, line: TextLine, n: number, vertical: boolean, center: number): void {
+/** 左右對齊 / 均分: the gaps between characters grow so the line fills `target` (trailing spaces excluded). */
+function spreadPlan(plan: LinePlan, target: number, spacing: number, measurer: TextMeasurer): LinePlan | null {
+  const positions = plan.units;
+  if (!positions || positions.length < 2) return null;
+  let last = positions.length - 1;
+  while (last > 0 && SPACE.test(firstChar(positions[last].unit))) last--;
+  if (last < 1) return null;
+  const used = positions[last].offset + positions[last].extent;
+  const gap = (target - used) / last;
+  if (!(gap > 0.01)) return null;
+  const spread = planUnits(positions.map((p) => p.unit), plan.start, plan.end, plan.size, spacing, measurer, Infinity, Infinity, gap, last);
+  spread.paragraphEnd = plan.paragraphEnd;
+  return spread;
+}
+
+function appendGlyphs(glyphs: PositionedGlyph[], plan: LinePlan, line: TextLine, n: number, vertical: boolean, center: number,
+  stretch?: [number, number]): void {
+  const [sx, sy] = stretch ?? [1, 1];
+  const cross = vertical ? sx : sy;
   if (plan.whole) {
     const { text, style } = plan.whole;
     for (let i = 0; i + 1 < plan.stops.length; i++) {
@@ -335,7 +365,8 @@ function appendGlyphs(glyphs: PositionedGlyph[], plan: LinePlan, line: TextLine,
       const end = plan.stops[i + 1];
       glyphs.push({ ...style, index, length: end - index, text: text.slice(index - line.start, end - line.start),
         get x() { return line.x + plan.offset(index); }, y: line.y,
-        get w() { return plan.offset(end) - plan.offset(index); }, h: plan.size, mode: 'upright', line: n });
+        get w() { return plan.offset(end) - plan.offset(index); }, h: plan.size * cross, mode: 'upright', line: n,
+        ...(stretch ? { stretch } : {}) });
     }
     return;
   }
@@ -345,7 +376,8 @@ function appendGlyphs(glyphs: PositionedGlyph[], plan: LinePlan, line: TextLine,
     if (!vertical) {
       // Approximate a common baseline when multiple font sizes share a line.
       glyphs.push({ index, length: unitEnd(unit) - index, text, font, color, mode, line: n,
-        x: line.x + offset, y: line.y + (plan.size - font.size) * 0.8, w: extent, h: font.size });
+        x: line.x + offset, y: line.y + (plan.size - font.size) * 0.8 * cross, w: extent, h: font.size * cross,
+        ...(stretch ? { stretch } : {}) });
       continue;
     }
     const top = line.y + offset;
@@ -355,28 +387,39 @@ function appendGlyphs(glyphs: PositionedGlyph[], plan: LinePlan, line: TextLine,
       for (const { char, width } of unit.tcyParts) {
         const w = width * scale;
         glyphs.push({ ...char, length: char.text.length, mode, scaleX, line: n,
-          x, y: top + (font.size - char.font.size) * 0.8, w, h: char.font.size });
+          x, y: top + (font.size - char.font.size) * 0.8, w, h: char.font.size, ...(stretch ? { stretch } : {}) });
         x += w;
       }
     } else {
       const kanaShift = SMALL_KANA.has(text) ? font.size * 0.1 : 0;
       glyphs.push({ index, length: unitEnd(unit) - index, text, font, color, mode, scaleX, line: n,
-        x: center - font.size / 2 + kanaShift, y: top - kanaShift, w: font.size, h: extent });
+        x: center - font.size * sx / 2 + kanaShift * sx, y: top - kanaShift * sy, w: font.size * sx, h: extent,
+        ...(stretch ? { stretch } : {}) });
     }
   }
 }
 
 function isLegacy(meta: LayerTextMeta): boolean {
   return meta.runs === undefined && meta.bold === undefined && meta.italic === undefined && meta.letterSpacing === undefined &&
-    meta.align === undefined && meta.box === undefined && meta.paintOrder === undefined && meta.shadow === undefined && meta.kinsoku === undefined;
+    meta.align === undefined && meta.box === undefined && meta.paintOrder === undefined && meta.shadow === undefined && meta.kinsoku === undefined &&
+    meta.scaleX === undefined && meta.scaleY === undefined;
 }
 
-export function layoutText(meta: LayerTextMeta, measurer: TextMeasurer): TextLayout {
+export function layoutText(meta: LayerTextMeta, baseMeasurer: TextMeasurer): TextLayout {
   const legacy = isLegacy(meta);
   const source = legacy ? { ...meta, content: meta.content || '', fontSize: Math.max(4, meta.fontSize), lineHeight: Math.max(0.5, meta.lineHeight) }
     : normalizeTextMeta(meta)!;
+  // 長體 / 平體: advances scale along the reading direction, line pitch across it
+  const sx = source.scaleX ?? 1;
+  const sy = source.scaleY ?? 1;
+  const stretch: [number, number] | undefined = sx !== 1 || sy !== 1 ? [sx, sy] : undefined;
+  const flowScale = source.vertical ? sy : sx;
+  const crossScale = source.vertical ? sx : sy;
+  const measurer: TextMeasurer = flowScale === 1 ? baseMeasurer
+    : { flowScale, measure: (text, font) => baseMeasurer.measure(text, font) * flowScale };
+  const spread = source.align === 'justify' || source.align === 'distribute';
   const pickStyle = stylePicker(source);
-  const whole = !source.vertical && !source.box && !source.letterSpacing && !source.runs?.length;
+  const whole = !source.vertical && !source.box && !source.letterSpacing && !source.runs?.length && !spread;
   const plans: LinePlan[] = [];
   let start = 0;
   for (const text of source.content.split('\n')) {
@@ -388,23 +431,35 @@ export function layoutText(meta: LayerTextMeta, measurer: TextMeasurer): TextLay
         : chars.map((char) => unitFor([char], char.text, 'upright', false, measurer));
       plans.push(...paragraphPlans(units, start, end, source, measurer));
     }
+    plans[plans.length - 1].paragraphEnd = true;
     start = end + 1;
   }
   const longest = plans.reduce((max, plan) => Math.max(max, plan.flow), source.vertical && !source.content ? source.fontSize : 1);
-  const advances = plans.map((plan) => plan.size * source.lineHeight);
+  const advances = plans.map((plan) => plan.size * source.lineHeight * crossScale);
   const crossSize = legacy ? advances.length * advances[0] : advances.reduce((total, advance) => total + advance, 0);
   const width = source.box?.width ?? (source.vertical ? crossSize : longest);
   const height = source.box?.height ?? (source.vertical ? longest : crossSize);
+  if (spread) {
+    const target = source.vertical ? height : width;
+    const spacing = (source.letterSpacing ?? 0) / 1000;
+    plans.forEach((plan, i) => {
+      if (source.align === 'justify' && plan.paragraphEnd) return;
+      const next = spreadPlan(plan, target, spacing, measurer);
+      if (next) plans[i] = next;
+    });
+  }
+  const lineAlign = (plan: LinePlan): LayerTextMeta['align'] =>
+    !spread ? source.align : source.align === 'distribute' && (plan.units?.length ?? 0) < 2 ? 'center' : 'start';
   const glyphs: PositionedGlyph[] = [];
   let cross = 0;
   const lines = plans.map((plan, i) => {
     const advance = advances[i];
-    const flow = alignedOffset((source.vertical ? height : width) - (plan.flowBeforeHanging ?? plan.flow), source.align);
+    const flow = alignedOffset((source.vertical ? height : width) - (plan.flowBeforeHanging ?? plan.flow), lineAlign(plan));
     const line: TextLine = source.vertical
       ? { start: plan.start, end: plan.end, x: width - cross - advance, y: flow, w: advance, h: plan.flow }
       : { start: plan.start, end: plan.end, x: flow, y: cross, w: plan.flow, h: advance };
     const center = legacy ? width - (i + 0.5) * advance : line.x + line.w / 2;
-    appendGlyphs(glyphs, plan, line, i, source.vertical, center);
+    appendGlyphs(glyphs, plan, line, i, source.vertical, center, stretch);
     cross = legacy ? (i + 1) * advance : cross + advance;
     return line;
   });
@@ -493,10 +548,13 @@ function drawGlyph(ctx: CanvasRenderingContext2D, glyph: PositionedGlyph, vertic
   if (!stroke) ctx.fillStyle = fill ?? glyph.color;
   ctx.textAlign = vertical ? 'center' : 'left';
   ctx.textBaseline = 'top';
+  const [sx, sy] = glyph.stretch ?? [1, 1];
   if (mode === 'sideways' || mode === 'rotated') {
     ctx.save();
     ctx.translate(x + w / 2, y + h / 2);
     ctx.rotate(Math.PI / 2);
+    // Turned a quarter: local x runs down the column, local y across it
+    if (glyph.stretch) ctx.scale(sy, sx);
     ctx.textBaseline = 'middle';
     if (mode === 'sideways') ctx.textAlign = 'left';
     draw(mode === 'sideways' ? -h / 2 : 0, 0);
@@ -504,7 +562,13 @@ function drawGlyph(ctx: CanvasRenderingContext2D, glyph: PositionedGlyph, vertic
   } else if (mode === 'tcy') {
     ctx.save();
     ctx.translate(x + w / 2, y);
-    ctx.scale(glyph.scaleX ?? 1, 1);
+    ctx.scale((glyph.scaleX ?? 1) * sx, sy);
+    draw(0, 0);
+    ctx.restore();
+  } else if (glyph.stretch) {
+    ctx.save();
+    ctx.translate(vertical ? x + w / 2 : x, y);
+    ctx.scale(sx, sy);
     draw(0, 0);
     ctx.restore();
   } else draw(vertical ? x + w / 2 : x, y);
