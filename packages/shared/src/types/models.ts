@@ -99,6 +99,7 @@ import type { CanvasUnit } from '../canvas/canvas-units';
 import type { LayerColorMeta } from '../canvas/layer-color';
 import type { LayerEffectsMeta } from '../canvas/layer-effects';
 import type { LayerAdjustment } from '../adjustment/adjustment-layer';
+import type { AdjustmentKey } from '../adjustment/adjustment-keys';
 import type { LayerRulerMeta } from '../ruler/layer-ruler';
 import type { LiveLayerMeta } from '../live/live-layer';
 
@@ -147,6 +148,10 @@ export interface LayerMeta {
   maskInverted?: boolean;
   /** Non-destructive color adjustment applied at this layer's position. */
   adjustment?: LayerAdjustment;
+  /** On an adjustment layer: its parameters keyed on the timeline (adjustment-keys.ts) */
+  adjustmentKeys?: AdjustmentKey[];
+  /** The frame whose value `adjustment` holds while keys are set */
+  adjustmentKeysFrame?: number;
   text?: LayerTextMeta;
   /** Live layer recipe (clone / transform / fill / file); see live/live-layer.ts */
   live?: LiveLayerMeta;

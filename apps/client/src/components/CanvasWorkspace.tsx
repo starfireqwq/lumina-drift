@@ -95,6 +95,7 @@ import {
   normalizeAdjustment,
   toneHistogram,
   type AdjustmentKind,
+  type AdjustmentKey,
   type LayerAdjustment,
   type LayerPropsSnapshot,
   cameraToViewportState,
@@ -103,7 +104,7 @@ import {
   viewportStateToCamera,
   type ViewportCameraState,
 } from '@atelier/shared';
-import { adjustmentParamsKey, buildAdjustmentEditUndo, nextAdjustmentLayerName } from './workspace/adjustmentEditing';
+import { adjustmentParamsKey, buildAdjustmentEditUndo, buildAdjustmentKeysUndo, nextAdjustmentLayerName } from './workspace/adjustmentEditing';
 import { autoActionRecorder, AutoActionStepError, type AutoActionErrorCode } from '../engine/ActionRecorder';
 import { useAuth } from '../context/AuthContext';
 import { useSocket } from '../context/SocketContext';
@@ -282,6 +283,7 @@ import type { LayerCanvasItem } from '../engine/layerComposite';
 import { LayerPanel } from './LayerPanel';
 import { PaperTextureControls } from './PaperTextureControls';
 import { LayerCompsPopover } from './workspace/LayerCompsPopover';
+import { AdjustmentKeysSyncPrompt } from './workspace/AdjustmentKeysSyncPrompt';
 import { exportLayerCompsZip } from '../engine/layerCompsExport';
 import { sanitizeFileNameSegment } from '../engine/animationExport';
 import { FilterSplitOverlay } from './FilterSplitOverlay';
@@ -885,6 +887,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     layer: LayerModel; sequence: number; open: boolean;
     targetWindow: (Window & typeof globalThis) | null;
     editedDraft: { current: LayerAdjustment | null };
+    /** Timeline frame when the window opened: where a keyframe goes */
+    frame: number;
   } | null>(null);
   const adjustmentEditorRef = useRef(adjustmentEditor);
   const creatingAdjustmentRef = useRef(false);
@@ -6612,6 +6616,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
           const { a, b, c, d, tx, ty } = l.renderTransform;
           s += `@${a.toFixed(3)},${b.toFixed(3)},${c.toFixed(3)},${d.toFixed(3)},${tx.toFixed(1)},${ty.toFixed(1)}`;
         }
+        const adjustmentKey = (l as { renderAdjustmentKey?: string }).renderAdjustmentKey;
+        if (adjustmentKey) s += `~${adjustmentKey}`;
         s += '|';
       }
       return s;
@@ -6793,6 +6799,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       const active = activeLayerRef.current;
       if (!shown || !active) return;
       if (active.id === shown || celOfLayer(layersRef.current, active.id)?.celId === shown) return; // already on it (or inside its cel folder)
+      // An adjustment layer outside the tracks stays picked: its keys are edited while the frame moves
+      if (active.layerType === 'adjustment' && !celOfLayer(layersRef.current, active.id)) return;
       onSelectLayer?.(shown);
     };
     // RAM Proxy in the background: while paused with the timeline open and nobody touching the
@@ -7726,6 +7734,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       layer, sequence: (adjustmentEditorRef.current?.sequence ?? 0) + 1, open: true,
       targetWindow: targetWindow && !targetWindow.closed ? targetWindow : null,
       editedDraft: { current: null },
+      frame: Math.max(0, Math.round(animEngineRef.current?.getTime() ?? 0)),
     };
     adjustmentEditorRef.current = next;
     setAdjustmentEditor(next);
@@ -7813,12 +7822,13 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     adjustmentSavesRef.current.clear();
   }, []);
 
-  const commitAdjustmentDialog = (sequence: number, adjustment: LayerAdjustment) => {
+  const commitAdjustmentDialog = (sequence: number, adjustment: LayerAdjustment, addKey = false) => {
     if (autoActionBusyRef.current || adjustmentEditorRef.current?.sequence !== sequence) return;
     const layer = liveAdjustmentEditorLayer(sequence);
     if (!layer || !canManageLayer(layer) || !onUpdateLayerProps) return closeAdjustmentDialog();
     const op = buildAdjustmentEditUndo(layer, adjustment, userRef.current?.id ?? user?.id ?? 'guest',
-      t.layers.adjustment.undo, `op_adjustment_${crypto.randomUUID()}`, Date.now());
+      t.layers.adjustment.undo, `op_adjustment_${crypto.randomUUID()}`, Date.now(),
+      { frame: adjustmentEditorRef.current.frame, force: addKey });
     if (!op) return closeAdjustmentDialog();
     const recordingStep = autoActionRecorder.getSnapshot().steps.at(-1);
     if (recordingStep && adjustmentRecordingIdsRef.current.get(recordingStep) === layer.id) {
@@ -7899,6 +7909,18 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     });
     updateUndoRedoState();
     onUpdateLayerProps?.(layerId, { meta: metaAfter });
+  };
+
+  /** Timeline edits of an adjustment layer's keys (move, easing, delete); `adjustment` follows the current frame */
+  const updateAdjustmentKeys = (layerId: string, keys: AdjustmentKey[]) => {
+    const target = layersRef.current.find((l) => l.id === layerId);
+    if (!target || target.layerType !== 'adjustment' || !canManageLayer(target) || !onUpdateLayerProps) return;
+    const op = buildAdjustmentKeysUndo(target, keys, workspaceRuntimeStore.getAnimFrame(), userRef.current?.id || user?.id || 'guest',
+      t.layers.adjustment.keysUndo, `op_adjkeys_${crypto.randomUUID()}`, Date.now());
+    if (!op) return;
+    scopedUndoRef.current.push(op);
+    updateUndoRedoState();
+    onUpdateLayerProps(layerId, { meta: op.metaAfter });
   };
 
   const handleKeyframePreviewChange = (next: EvaluatedTransform | null) => {
@@ -9527,12 +9549,16 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
 
   const adjustmentDialog = (
     <OverlayPresence open={Boolean(adjustmentEditor?.open)} kind="popover">
+      {!isCanvasViewer && <AdjustmentKeysSyncPrompt layers={layers} canChange={canManageLayer}
+        onResolve={(layer, keepKeys) => updateAdjustmentKeys(layer.id, keepKeys ? [...(layer.meta?.adjustmentKeys ?? [])] : [])} />}
       {adjustmentEditor && <Suspense fallback={null}><AdjustmentLayerDialog key={adjustmentEditor.sequence}
         layer={layers.find((entry) => entry.id === adjustmentEditor.layer.id) ?? adjustmentEditor.layer}
         open={adjustmentEditor.open} embedded={!adjustmentEditor.targetWindow && filterDocked}
         editedDraft={adjustmentEditor.editedDraft} readOnly={!canManageLayer(adjustmentEditor.layer)}
         onCancel={() => closeAdjustmentDialog()}
         onCommit={(adjustment) => commitAdjustmentDialog(adjustmentEditor.sequence, adjustment)}
+        keyFrame={isAnimationTimelineOpen || adjustmentEditor.layer.meta?.adjustmentKeys?.length ? adjustmentEditor.frame : undefined}
+        onAddKey={(adjustment) => commitAdjustmentDialog(adjustmentEditor.sequence, adjustment, true)}
         getHistogram={() => readAdjustmentHistogram(adjustmentEditor.sequence)}
         getHistogramSample={() => readAdjustmentHistogramSample(adjustmentEditor.sequence)}
         onPreview={(adjustment) => {
@@ -10359,6 +10385,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                 canvasWidth={canvas.width}
                 canvasHeight={canvas.height}
                 onUpdateLayerKeyframes={activeLayer && canManageLayer(activeLayer) ? updateLayerKeyframes : undefined}
+                onUpdateAdjustmentKeys={activeLayer && canManageLayer(activeLayer) ? updateAdjustmentKeys : undefined}
                 liveKeyframeEval={liveKeyframePreview && activeLayer && liveKeyframePreview.layerId === activeLayer.id ? liveKeyframePreview.evaluated : null}
                 showKeyframeHandles={showKeyframeHandles}
                 onToggleKeyframeHandles={() => setShowKeyframeHandles((v) => !v)}

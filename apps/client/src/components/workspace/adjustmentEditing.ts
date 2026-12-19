@@ -1,6 +1,6 @@
 import {
-  buildGradientLUT, normalizeAdjustment,
-  type AdjustmentCurvePoint, type GradientMapStop, type LayerAdjustment, type LayerModel, type ScopedUndoOp,
+  buildGradientLUT, evaluateAdjustmentKeys, metaWithAdjustmentKeys, normalizeAdjustment, upsertAdjustmentKey,
+  type AdjustmentKey, type AdjustmentCurvePoint, type GradientMapStop, type LayerAdjustment, type LayerModel, type ScopedUndoOp,
 } from '@atelier/shared';
 
 export function nextAdjustmentLayerName(name: string, layers: readonly Pick<LayerModel, 'name'>[]): string {
@@ -21,17 +21,52 @@ export function adjustmentParamsKey(raw: unknown): string {
   return JSON.stringify(normalizeAdjustment(raw));
 }
 
+/**
+ * Undo step for an adjustment edit. `key`: write it as a keyframe at that frame — always when the
+ * layer already has keys (then the frame's current value is what counts as "unchanged"), or on
+ * request (`force`, the dialog's add-key button).
+ */
 export function buildAdjustmentEditUndo(
   layer: Pick<LayerModel, 'id' | 'meta'>, adjustment: LayerAdjustment, userId: string,
-  desc: string, opId: string, timestamp: number,
+  desc: string, opId: string, timestamp: number, key?: { frame: number; force?: boolean },
 ): (ScopedUndoOp & { metaAfter: NonNullable<LayerModel['meta']> }) | null {
   const normalized = normalizeAdjustment(adjustment);
-  if (!normalized || adjustmentParamsKey(layer.meta?.adjustment) === JSON.stringify(normalized)) return null;
+  if (!normalized) return null;
+  const keys = layer.meta?.adjustmentKeys ?? [];
+  const keyed = key && (keys.length > 0 || key.force);
+  if (keyed) {
+    const frame = Math.max(0, Math.round(key.frame));
+    const exact = keys.some((k) => k.frame === frame);
+    if (!key.force || exact) {
+      const current = evaluateAdjustmentKeys(keys, frame) ?? normalizeAdjustment(layer.meta?.adjustment);
+      if (JSON.stringify(current) === JSON.stringify(normalized) && (exact || !key.force)) return null;
+    }
+    return {
+      opId, timestamp, userId, layerId: layer.id, opType: 'ADJUSTMENT', desc,
+      beforeTiles: [], afterTiles: [],
+      metaBefore: layer.meta ?? null,
+      metaAfter: metaWithAdjustmentKeys({ ...layer.meta }, upsertAdjustmentKey(keys, frame, normalized), frame),
+    };
+  }
+  if (adjustmentParamsKey(layer.meta?.adjustment) === JSON.stringify(normalized)) return null;
   return {
     opId, timestamp, userId, layerId: layer.id, opType: 'ADJUSTMENT', desc,
     beforeTiles: [], afterTiles: [],
     metaBefore: layer.meta ?? null,
     metaAfter: { ...layer.meta, adjustment: normalized },
+  };
+}
+
+/** Undo step that only changes the keys (timeline: move, delete, easing); null when nothing changes */
+export function buildAdjustmentKeysUndo(
+  layer: Pick<LayerModel, 'id' | 'meta'>, keys: readonly AdjustmentKey[], frame: number, userId: string,
+  desc: string, opId: string, timestamp: number,
+): (ScopedUndoOp & { metaAfter: NonNullable<LayerModel['meta']> }) | null {
+  const metaAfter = metaWithAdjustmentKeys({ ...layer.meta }, keys, frame);
+  if (JSON.stringify(metaAfter) === JSON.stringify(layer.meta ?? {})) return null;
+  return {
+    opId, timestamp, userId, layerId: layer.id, opType: 'ADJUSTMENT', desc,
+    beforeTiles: [], afterTiles: [], metaBefore: layer.meta ?? null, metaAfter,
   };
 }
 

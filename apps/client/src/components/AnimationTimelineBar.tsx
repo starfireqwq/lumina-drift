@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
+import { AdjustmentKeysLane } from './workspace/AdjustmentKeysLane';
 import {
   drawingStops, scrubStopIndex,
   ANIMATION_FPS_CHOICES, AnimationEngine, AnimationTrack, MAX_FLIP_SPAN, MAX_HOLD, MAX_ONION, MAX_TIMELINE_FRAMES, ONION_MODES, OnionSkinConfig, PLAYBACK_SPEEDS, TIMELINE_SLACK, celLayerOf, entryIndexAt, entryStart,
@@ -29,6 +30,7 @@ import {
   type KeyframeEasing,
   type LayerModel,
   type TimelineLabel,
+  type AdjustmentKey,
   type TransformKeyframe,
 } from '@atelier/shared';
 import {
@@ -196,6 +198,8 @@ interface AnimationTimelineBarProps {
   canvasWidth?: number;
   canvasHeight?: number;
   onUpdateLayerKeyframes?: (layerId: string, keyframes: TransformKeyframe[]) => void;
+  /** Active adjustment layer's timeline keys (absent = read only) */
+  onUpdateAdjustmentKeys?: (layerId: string, keys: AdjustmentKey[]) => void;
   /** Live transform preview during direct canvas handle drag (before pointerup commit) */
   liveKeyframeEval?: EvaluatedTransform | null;
   showKeyframeHandles?: boolean;
@@ -276,7 +280,7 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
   onSelectCell, onDuplicateTrackBlank, onPlaceMouthShapes, onImportVideoFrames, planExport, planCelExport, onPlaceEntries, onMoveTrackClip, onBatchMoveTrackClips, onTrimTrackClip, onSplitTrackClip, onMergeTrackClips, celPaletteColors, onCopyEntries, onPasteEntries, onSetEntryHold, onSetEntriesHold, ripple, onToggleRipple,
   timelineLength, lengthIsSet, onSetLength, lightTable, onUpdateLightTable,
   pegEdit = false, onPegEditChange, pegSide = 'prev', onPegSideChange,
-  activeLayer, canvasWidth = 1920, canvasHeight = 1080, onUpdateLayerKeyframes,
+  activeLayer, canvasWidth = 1920, canvasHeight = 1080, onUpdateLayerKeyframes, onUpdateAdjustmentKeys,
   liveKeyframeEval, showKeyframeHandles, onToggleKeyframeHandles, showMotionPath, onToggleMotionPath,
   cameraLayer = null, cameraWindowOpen = false, onToggleCameraWindow, cameraPreviewActive = false, onToggleCameraPreview,
   lightWindowOpen = false, onToggleLightWindow, onOpenOnionWindow, playbackWindowOpen = false, onTogglePlaybackWindow,
@@ -526,6 +530,8 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
   const showLabelRow = activeLabels.length > 0;
   const activeKfs = activeLayer?.meta?.keyframes ?? [];
   const showKfRow = Boolean(activeLayer && (panel === 'keyframes' || activeKfs.length > 0));
+  const activeAdjustmentKeys = activeLayer?.layerType === 'adjustment' ? activeLayer.meta?.adjustmentKeys ?? [] : [];
+  const showAdjustmentRow = activeAdjustmentKeys.length > 0;
   const startKeyframeDiamondDrag = (
     e: React.PointerEvent<HTMLButtonElement>,
     layerId: string,
@@ -576,7 +582,7 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
     const at = (e: PointerEvent) => {
       const el = gridRef.current!;
       const r = el.getBoundingClientRect();
-      const trackTop = RULER_HEIGHT * (1 + (showLabelRow ? 1 : 0) + (showKfRow ? 1 : 0));
+      const trackTop = RULER_HEIGHT * (1 + (showLabelRow ? 1 : 0) + (showKfRow ? 1 : 0) + (showAdjustmentRow ? 1 : 0));
       return { t: (e.clientX - r.left + el.scrollLeft - trackLabelWidth) / CELL, row: Math.floor((e.clientY - r.top + el.scrollTop - trackTop) / ROW) };
     };
     const onMove = (e: PointerEvent) => {
@@ -667,7 +673,7 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onUp);
     };
-  }, [dragging, tracks, can.addableFolderIds, onPlaceEntries, onMoveTrackClip, onBatchMoveTrackClips, onTrimTrackClip, onSetEntryHold, showLabelRow, showKfRow, trackLabelWidth]);
+  }, [dragging, tracks, can.addableFolderIds, onPlaceEntries, onMoveTrackClip, onBatchMoveTrackClips, onTrimTrackClip, onSetEntryHold, showLabelRow, showKfRow, showAdjustmentRow, trackLabelWidth]);
 
   // Dismiss cel context menu on outside click or Escape
   useEffect(() => {
@@ -2073,6 +2079,13 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
                     )}
                   </div>
                 </div>
+              )}
+              {showAdjustmentRow && activeLayer && (
+                <AdjustmentKeysLane layer={activeLayer} keys={activeAdjustmentKeys} cell={CELL} height={RULER_HEIGHT}
+                  labelWidth={trackLabelWidth} maxFrame={Math.max(0, length - 1)} time={time}
+                  visStart={visFrameStart} visEnd={visFrameEnd} width={shownLength * CELL}
+                  onGoTo={(frame) => engine.goTo(frame)}
+                  onChange={onUpdateAdjustmentKeys ? (keys) => onUpdateAdjustmentKeys(activeLayer.id, keys) : undefined} />
               )}
               {tracks.map((track) => {
                 const isActive = track.folderId === activeFolderId;

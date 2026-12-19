@@ -1,4 +1,7 @@
 import {
+  AdjustmentKey,
+  LayerAdjustment,
+  evaluateAdjustmentKeys,
   Affine2D,
   CelMark,
   IDENTITY_AFFINE,
@@ -193,6 +196,8 @@ type AnimLayer = {
     animation?: { fps?: number; shared?: boolean; length?: number; labels?: TimelineLabel[] } | unknown;
     cel?: { hold?: number; ref?: string; mark?: CelMark; note?: string; gapBefore?: number; clipBreak?: boolean };
     keyframes?: TransformKeyframe[];
+    adjustment?: LayerAdjustment;
+    adjustmentKeys?: AdjustmentKey[];
   } | null;
 };
 
@@ -1251,17 +1256,23 @@ export function animationDisplay<T extends AnimLayer>(
   view: AnimationView | null,
   canvasWidth = 0,
   canvasHeight = 0
-): Array<T & { onionTint?: number; onionMode?: 'shade'; renderTransform?: Affine2D; renderOpacityApplied?: boolean }> {
+): Array<T & { onionTint?: number; onionMode?: 'shade'; renderTransform?: Affine2D; renderOpacityApplied?: boolean; renderAdjustmentKey?: string }> {
   const folders = layers.filter(isAnimationFolder);
   let hasKeyframes = false;
+  let hasAdjustmentKeys = false;
   for (let i = 0; i < layers.length; i++) {
-    if (layers[i].meta?.keyframes?.length) {
-      hasKeyframes = true;
-      break;
-    }
+    if (layers[i].meta?.keyframes?.length) hasKeyframes = true;
+    if (layers[i].meta?.adjustmentKeys?.length) hasAdjustmentKeys = true;
+    if (hasKeyframes && hasAdjustmentKeys) break;
   }
-  if (folders.length === 0 && !view?.only && !hasKeyframes) return layers;
+  if (folders.length === 0 && !view?.only && !hasKeyframes && !hasAdjustmentKeys) return layers;
   const time = view?.time ?? 0;
+  // Keyed adjustment layers: their parameters at this frame (the string tells frames apart)
+  const adjustedAt = (l: T): T & { renderAdjustmentKey?: string } => {
+    const evaluated = l.meta?.adjustmentKeys?.length ? evaluateAdjustmentKeys(l.meta.adjustmentKeys, time) : null;
+    return evaluated ? { ...l, meta: { ...l.meta, adjustment: evaluated }, renderAdjustmentKey: JSON.stringify(evaluated.params) } : l;
+  };
+  if (hasAdjustmentKeys) layers = layers.map(adjustedAt);
   const tint = (hex: string) => parseInt(hex.replace('#', ''), 16) || 0;
   const byId = new Map<string, T>();
   const children = new Map<string, T[]>();
@@ -1451,7 +1462,7 @@ export function animationDisplay<T extends AnimLayer>(
  * every group around it shown) with its opacity and keyframe transform. Same string = same picture.
  */
 export function frameSignature(
-  list: ReadonlyArray<AnimLayer & { renderTransform?: Affine2D }>,
+  list: ReadonlyArray<AnimLayer & { renderTransform?: Affine2D; renderAdjustmentKey?: string }>,
   /** More per shown layer (RAM Proxy: its pixel version), so a repaint changes the string too */
   extra?: (layer: AnimLayer) => string
 ): string {
@@ -1472,6 +1483,7 @@ export function frameSignature(
     s += `${l.id}:${l.opacity.toFixed(3)}`;
     const m = l.renderTransform;
     if (m && !m.isIdentity) s += `@${m.a.toFixed(4)},${m.b.toFixed(4)},${m.c.toFixed(4)},${m.d.toFixed(4)},${m.tx.toFixed(2)},${m.ty.toFixed(2)}`;
+    if (l.renderAdjustmentKey) s += `~${l.renderAdjustmentKey}`;
     if (extra) s += `#${extra(l)}`;
     s += '|';
   }
@@ -1493,7 +1505,7 @@ export function exportSegments<T extends AnimLayer>(
 ): Array<{ time: number; hold: number }> {
   const segments: Array<{ time: number; hold: number }> = [];
   let keyAt: (t: number) => string;
-  if (layers.some((l) => l.meta?.keyframes?.length)) {
+  if (layers.some((l) => l.meta?.keyframes?.length || l.meta?.adjustmentKeys?.length)) {
     keyAt = (t) => frameSignature(animationDisplay(layers, { time: t, activeFolderId: null, onion: null, only }, canvasWidth, canvasHeight));
   } else {
     // Nothing moves by keyframes: the picture changes only where a track's drawing does, so the

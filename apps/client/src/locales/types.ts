@@ -1033,6 +1033,19 @@ export interface Translations {
       edit: string;
       undo: string;
       pixelWarning: string;
+      keyAdd: string;
+      keyNone: string;
+      keyInfo: string;
+      keyLane: string;
+      keyLaneHint: string;
+      keyRemove: string;
+      keyRemoveAll: string;
+      keyEasing: string;
+      keysUndo: string;
+      outOfSyncTitle: string;
+      outOfSyncBody: string;
+      outOfSyncKeepKeys: string;
+      outOfSyncKeepEdit: string;
       readOnly: string;
       kinds: {
         hsl: string;
