@@ -96,6 +96,13 @@ import {
   toneHistogram,
   type AdjustmentKind,
   type AdjustmentKey,
+  hideOtherShots,
+  layersInShot,
+  mergeShotOrder,
+  resolveCurrentShot,
+  shotFoldersOf,
+  shotOfLayer,
+  type ShotMeta,
   type LayerAdjustment,
   type LayerPropsSnapshot,
   cameraToViewportState,
@@ -283,6 +290,8 @@ import type { LayerCanvasItem } from '../engine/layerComposite';
 import { LayerPanel } from './LayerPanel';
 import { PaperTextureControls } from './PaperTextureControls';
 import { LayerCompsPopover } from './workspace/LayerCompsPopover';
+import { ShotStripPanel } from './workspace/ShotStripPanel';
+import { loadCurrentShot, saveCurrentShot, subscribeCurrentShot } from '../services/shotStore';
 import { AdjustmentKeysSyncPrompt } from './workspace/AdjustmentKeysSyncPrompt';
 import { exportLayerCompsZip } from '../engine/layerCompsExport';
 import { sanitizeFileNameSegment } from '../engine/animationExport';
@@ -1197,6 +1206,13 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     window.addEventListener('resize', onResize);
     return () => window.removeEventListener('resize', onResize);
   }, [cameraPreviewActive]);
+  // 多鏡頭專案: the shot this viewer is on; the layer panel, timeline and picture only see it
+  const shotPref = useSyncExternalStore(subscribeCurrentShot, () => loadCurrentShot(canvas?.id));
+  const shotFolders = useMemo(() => shotFoldersOf(layers), [layers]);
+  const currentShotId = shotFolders.length ? resolveCurrentShot(layers, shotPref) : null;
+  const currentShotIdRef = useRef(currentShotId);
+  currentShotIdRef.current = currentShotId;
+  const shotLayers = useMemo(() => (currentShotId ? layersInShot(layers, currentShotId) : layers), [layers, currentShotId]);
   /**
    * What this viewer's screen shows: the personal eyes, and in every animation folder the cel at
    * the current frame (the edited folder plus onion skin). `time` renders one frame for export;
@@ -1208,6 +1224,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   const displayLayersFor = (ls: LayerModel[], opts: { personal?: boolean; time?: number; only?: Set<string> | null } = {}) => {
     const vis = localVisibilityRef.current;
     let local = opts.personal === false ? ls : ls.map((l) => (l.id in vis ? { ...l, isVisible: vis[l.id] } : l));
+    local = hideOtherShots(local, currentShotIdRef.current);
     const engine = animEngineRef.current;
     const exporting = opts.time !== undefined;
     const preview = !exporting ? liveKeyframePreviewRef.current : null;
@@ -1729,7 +1746,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   // Every animation folder is a track (top of the layer list first). The edited one holds the
   // active layer, else it is the last one edited, else the first.
   const lastAnimFolderRef = useRef<string | null>(null);
-  const animFolders = layers.filter((layer) =>
+  const animFolders = shotLayers.filter((layer) =>
     isAnimationFolder(layer) && (folderAccess.canAdd(layer) || layer.ownerId === user?.id || layer.meta?.animation?.shared === true)
   ).sort((a, b) => b.sortOrder - a.sortOrder);
   const activeAnimFolderId = activeLayer?.meta?.animation ? activeLayer.id : (activeLayer && celOfLayer(layers, activeLayer.id)?.folderId) ?? null;
@@ -7369,6 +7386,17 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     // Back to automatic: every length this painter may change goes
     for (const f of animFolders) if (f.meta?.animation?.length && canManageLayer(f)) withLength(f, null);
   };
+  // Another shot picked: its picture now, and the active layer follows into it
+  useEffect(() => {
+    const lm = layerManagerRef.current;
+    if (lm && isEngineReady) lm.syncLayers(displayLayersFor(layersRef.current));
+    const active = activeLayerRef.current;
+    if (currentShotId && active) {
+      const owner = shotOfLayer(layersRef.current, active.id);
+      if (owner && owner !== currentShotId) onSelectLayer?.(currentShotId);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentShotId]);
   // The light table changed: show (or hide) its cels now
   useEffect(() => {
     const lm = layerManagerRef.current;
@@ -8148,19 +8176,20 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     }).catch(() => warn(t.layers.mergeFailed));
   };
   /** 群組: a new group (inside the layers' common group, so groups nest) holding these layers */
-  const groupLayers = async (ids: string[]) => {
+  const groupLayers = async (ids: string[], opts?: { name?: string; meta?: LayerMeta }): Promise<LayerModel | null> => {
     const current = tidyLayerModels(layersRef.current).layers;
     const ls = filterTopLevelSelectedLayers(current, ids);
-    if (!ls.length || !onCreateLayer) return;
+    if (!ls.length || !onCreateLayer) return null;
     const blocked = ls.filter((l) => !canManageLayer(l));
-    if (blocked.length) return warn(`不能群組別人的圖層：${blocked.map((b) => b.name).join('、')}`);
+    if (blocked.length) { warn(`不能群組別人的圖層：${blocked.map((b) => b.name).join('、')}`); return null; }
     const parents = new Set(ls.map((l) => l.parentId ?? null));
     const parent = parents.size === 1 ? [...parents][0] : null;
     const top = ls[ls.length - 1];
     const anchor = findTopAnchorForParent(current, top, parent);
     // Ctrl+Z ungroups (the group goes, the layers stay)
-    const group = await createLayerWithUndo(nextGroupName(current, t.layers.defaultGroupName), 'normal', 'group', anchor.id, parent, { select: false });
-    if (!group) return;
+    const group = await createLayerWithUndo(opts?.name ?? nextGroupName(current, t.layers.defaultGroupName), 'normal', 'group', anchor.id, parent,
+      { select: false, ...(opts?.meta ? { meta: opts.meta } : {}) });
+    if (!group) return null;
     const selectedRootIds = new Set(ls.map((l) => l.id));
     const ascendingIds = computeGroupedAscendingNonMaskIds(current, group, anchor.id, parent, selectedRootIds);
     const preLoopWithGroup = [...current, { ...group, parentId: parent, sortOrder: anchor.sortOrder + 5 }];
@@ -8169,7 +8198,71 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     }
     await Promise.resolve(onReorderLayer?.(group.id, 0, ascendingIds));
     onSelectLayer?.(group.id);
+    return group;
   };
+
+  // ---------- 多鏡頭專案: shot strip actions ----------
+  const canEditShots = !isCanvasViewer && !isGuest;
+  const shotName = (n: number) => t.shots.defaultName.replace('{n}', String(n));
+  const switchShot = (shotId: string) => {
+    if (!canvas) return;
+    saveCurrentShot(canvas.id, shotId);
+    const kids = layersRef.current.filter((l) => l.parentId === shotId && l.layerType !== 'mask').sort((a, b) => b.sortOrder - a.sortOrder);
+    onSelectLayer?.(kids[0]?.id ?? shotId);
+    animEngineRef.current?.goTo(0);
+  };
+  const convertToShots = async () => {
+    if (!canvas || !canEditShots || autoActionBusyRef.current || canvasBusyLock.isLocked()) return;
+    const top = layersRef.current.filter((l) => !l.parentId && l.layerType !== 'mask' && !shotFoldersOf([l]).length).map((l) => l.id);
+    const shot = top.length
+      ? await trackAutoActionEdit(groupLayers(top, { name: shotName(1), meta: { shot: {} } }))
+      : await trackAutoActionEdit(createLayerWithUndo(shotName(1), 'normal', 'group', undefined, null, { meta: { shot: {} }, select: false }));
+    if (shot) switchShot(shot.id);
+  };
+  const addShot = async () => {
+    if (!canvas || !canEditShots || autoActionBusyRef.current || canvasBusyLock.isLocked()) return;
+    const all = layersRef.current;
+    const shots = shotFoldersOf(all);
+    const last = shots[shots.length - 1];
+    // Below everything the last shot holds, so it lands at the end of the strip
+    const bottom = last ? layersInShot(all, last.id).filter((l) => shotOfLayer(all, l.id) === last.id).sort((a, b) => a.sortOrder - b.sortOrder)[0] : null;
+    const created = await trackAutoActionEdit(createLayerWithUndo(shotName(shots.length + 1), 'normal', 'group', undefined, null,
+      { meta: { shot: {} }, select: false, ...(bottom ? { belowLayerId: bottom.id } : {}) }));
+    if (created) switchShot(created.id);
+  };
+  const moveShot = async (shotId: string, dir: -1 | 1) => {
+    if (!canEditShots || canvasBusyLock.isLocked()) return;
+    const all = tidyLayerModels(layersRef.current).layers.filter((l) => l.layerType !== 'mask');
+    const shots = shotFoldersOf(all);
+    const at = shots.findIndex((s) => s.id === shotId);
+    const other = shots[at + dir];
+    if (at < 0 || !other) return;
+    const descending = [...all].sort((a, b) => b.sortOrder - a.sortOrder);
+    const block = descending.filter((l) => shotOfLayer(all, l.id) === shotId);
+    const rest = descending.filter((l) => shotOfLayer(all, l.id) !== shotId);
+    const otherBlock = rest.filter((l) => shotOfLayer(all, l.id) === other.id);
+    // Earlier in the strip = higher in the layer list
+    const insertAt = dir < 0 ? rest.indexOf(otherBlock[0]) : rest.indexOf(otherBlock[otherBlock.length - 1]) + 1;
+    rest.splice(insertAt, 0, ...block);
+    await Promise.resolve(onReorderLayer?.(shotId, 0, [...rest].reverse().map((l) => l.id)));
+  };
+  const updateShotMeta = (shotId: string, patch: ShotMeta) => {
+    const shot = layersRef.current.find((l) => l.id === shotId);
+    if (!shot || !canEditShots) return;
+    updateLayerPropsFromPanel(shotId, { meta: { ...(shot.meta ?? {}), shot: patch } });
+  };
+  const shotFrames = useMemo(() => {
+    const out = new Map<string, number>();
+    for (const folder of layers) {
+      if (!isAnimationFolder(folder)) continue;
+      const shot = shotOfLayer(layers, folder.id);
+      if (!shot) continue;
+      const set = Number(folder.meta?.animation?.length) || 0;
+      const len = set > 0 ? set : trackLength(celEntriesOf(layers, folder.id));
+      out.set(shot, Math.max(out.get(shot) ?? 0, len));
+    }
+    return out;
+  }, [layers]);
 
   const {
     snapshotCopiedLayers,
@@ -8238,7 +8331,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   };
 
   shortcutActionsRef.current.mergeLayers = mergeLayersFromUser;
-  shortcutActionsRef.current.groupLayers = groupLayers;
+  shortcutActionsRef.current.groupLayers = async (ids: string[]) => { await groupLayers(ids); };
   shortcutActionsRef.current.copyLayers = copyLayers;
   shortcutActionsRef.current.pasteLayers = pasteLayers;
   shortcutActionsRef.current.duplicateLayers = duplicateLayersFromUser;
@@ -8417,7 +8510,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     get createLayerFromDock() { return createLayerFromDock; },
     openMobileSheet,
     closeMobileSheet,
-    groupLayers,
+    groupLayers: async (ids: string[]) => { await groupLayers(ids); },
     updateLayerPropsFromPanel,
     onToggleVisibility,
     onToggleLock,
@@ -9230,7 +9323,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       render: () => (
         <LayerPanel
           key={canvas.id}
-          layers={layers}
+          layers={shotLayers}
           canvasWidth={canvas.width}
           canvasHeight={canvas.height}
           activeLayerId={activeLayer?.id || null}
@@ -9264,7 +9357,11 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
           onClaimLayer={(id) => { if (!canvasBusyLock.isLocked()) onClaimLayer?.(id); }}
           onReorderLayer={(layerId, newSortOrder, ascendingIds) => {
             if (canvasBusyLock.isLocked()) return;
-            return onReorderLayer?.(layerId, newSortOrder, ascendingIds);
+            // One shot listed: its new order slots into the whole canvas' order
+            const ids = ascendingIds && currentShotIdRef.current
+              ? mergeShotOrder(tidyLayerModels(layersRef.current).layers.filter((l) => l.layerType !== 'mask').sort((a, b) => a.sortOrder - b.sortOrder).map((l) => l.id), ascendingIds)
+              : ascendingIds;
+            return onReorderLayer?.(layerId, newSortOrder, ids);
           }}
           onUpdateLayerProps={updateLayerPropsFromPanel}
           onPreviewLayerEffects={(layerId, effects) => layerManagerRef.current?.setLayerEffectsPreview(layerId, effects)}
@@ -9400,6 +9497,15 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       ),
     },
   ];
+  panelDefs.push({
+    id: 'shots', title: getPanelDisplayTitle('shots', t), icon: renderPanelIcon('shots'),
+    render: () => (
+      <ShotStripPanel shots={shotFolders} currentId={currentShotId} framesOf={(id) => shotFrames.get(id) ?? 0}
+        canEdit={canEditShots} onSelect={switchShot} onConvert={() => void convertToShots()} onAdd={() => void addShot()}
+        onDelete={(id) => deleteLayerFromUser(id)} onMove={(id, dir) => void moveShot(id, dir)}
+        onRename={(id, name) => updateLayerPropsFromPanel(id, { name })} onUpdateShot={updateShotMeta} />
+    ),
+  });
   if (onionDocked && lightWindowOpen && isAnimationTimelineOpen) panelDefs.push({
     id: 'onion', title: getPanelDisplayTitle('onion', t), icon: renderPanelIcon('onion'),
     onClose: () => { setLightWindowOpen(false); setLightCanvasDragMode(false); },
