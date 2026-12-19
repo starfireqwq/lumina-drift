@@ -21,6 +21,9 @@ interface Plan {
   h: number;
   /** 255 where the pixel goes, w × h */
   mask: Uint8Array;
+  /** Crossing repairs, as canvas pixel indices (y × canvas width + x): healTo[k] takes healFrom[k]'s colour */
+  healTo: Int32Array;
+  healFrom: Int32Array;
   sprite: Sprite;
   texture: Texture;
 }
@@ -35,8 +38,19 @@ interface Session {
   queue: Promise<void>;
   container: Container;
   lastPlanned: Point | null;
+  /** Half width of the widest run picked so far in this press */
+  lineWidth: number | null;
   closed: boolean;
 }
+
+/**
+ * While dragging, a run clearly wider than every run picked before it is taken to be two
+ * lines lying on top of each other (the dragged one and one that stays) and is left alone.
+ * Both limits must be passed, so thin lines (where widths step by whole pixels) and pressure
+ * tapers (which widen little from one run to the next) are still picked.
+ */
+const MERGED_WIDTH_RATIO = 1.35;
+const MERGED_WIDTH_STEP = 0.85;
 
 /** Layers whose pixels count as crossings: visible, with pixels of their own, not the target */
 function cutterLayers(layers: readonly LayerModel[], targetId: string): LayerModel[] {
@@ -97,7 +111,19 @@ export function useRasterIntersectEraser(ctx: ToolContext) {
         cutter = new Uint8Array(w * h);
         for (const [px] of others) for (let i = 0; i < w * h; i++) if (px[i * 4 + 3] > cutter[i]) cutter[i] = px[i * 4 + 3];
       }
-      const plan = await planRasterIntersectEraseAsync({ width: w, height: h, alpha, cutter, x: pt.x - x, y: pt.y - y, radius: s.radius });
+      // What this press already picked: those lines are not kept at the crossings
+      let doomed: Uint8Array | null = null;
+      for (const p of s.plans) {
+        for (let py = Math.max(0, p.y - y); py < Math.min(h, p.y + p.h - y); py++) {
+          for (let px = Math.max(0, p.x - x); px < Math.min(w, p.x + p.w - x); px++) {
+            if (!p.mask[(py + y - p.y) * p.w + px + x - p.x]) continue;
+            doomed ??= new Uint8Array(w * h);
+            doomed[py * w + px] = 1;
+          }
+        }
+      }
+      const maxWidth = s.lineWidth === null ? undefined : Math.max(s.lineWidth * MERGED_WIDTH_RATIO, s.lineWidth + MERGED_WIDTH_STEP);
+      const plan = await planRasterIntersectEraseAsync({ width: w, height: h, alpha, cutter, doomed, maxWidth, dragging: s.plans.length > 0, x: pt.x - x, y: pt.y - y, radius: s.radius });
       if (s.closed || sessionRef.current !== s) return;
       if (plan.kind === 'grow') {
         if (w >= canvas.width && h >= canvas.height) return;
@@ -108,12 +134,17 @@ export function useRasterIntersectEraser(ctx: ToolContext) {
         continue;
       }
       if (plan.kind !== 'erase') return;
-      addPlan(s, x + plan.x0, y + plan.y0, plan.x1 - plan.x0, plan.y1 - plan.y0, (px, py) => plan.mask[(py + plan.y0) * w + px + plan.x0]);
+      s.lineWidth = Math.max(s.lineWidth ?? 0, plan.lineWidth);
+      const cw = canvas.width;
+      const toCanvas = (i: number) => (y + Math.floor(i / w)) * cw + x + (i % w);
+      addPlan(s, x + plan.x0, y + plan.y0, plan.x1 - plan.x0, plan.y1 - plan.y0, (px, py) => plan.mask[(py + plan.y0) * w + px + plan.x0],
+        plan.healTo.map(toCanvas), plan.healFrom.map(toCanvas));
       return;
     }
   };
 
-  const addPlan = (s: Session, x: number, y: number, w: number, h: number, at: (px: number, py: number) => number) => {
+  const addPlan = (s: Session, x: number, y: number, w: number, h: number, at: (px: number, py: number) => number,
+    healTo: Int32Array, healFrom: Int32Array) => {
     const mask = new Uint8Array(w * h);
     const rgba = new Uint8Array(w * h * 4);
     for (let py = 0; py < h; py++) {
@@ -129,7 +160,7 @@ export function useRasterIntersectEraser(ctx: ToolContext) {
     const sprite = new Sprite(texture);
     sprite.position.set(x, y);
     s.container.addChild(sprite);
-    s.plans.push({ x, y, w, h, mask, sprite, texture });
+    s.plans.push({ x, y, w, h, mask, healTo, healFrom, sprite, texture });
     ctx.requestRender();
   };
 
@@ -151,7 +182,7 @@ export function useRasterIntersectEraser(ctx: ToolContext) {
     container.eventMode = 'none';
     vp.canvasContainer.addChild(container);
     const s: Session = {
-      layerId: layer.id, lm, radius: Math.max(2, radius / 2), otherLayers, plans: [], queue: Promise.resolve(), container, lastPlanned: null, closed: false,
+      layerId: layer.id, lm, radius: Math.max(2, radius / 2), otherLayers, plans: [], queue: Promise.resolve(), container, lastPlanned: null, lineWidth: null, closed: false,
     };
     sessionRef.current = s;
     enqueue(s, local);
@@ -194,19 +225,45 @@ export function useRasterIntersectEraser(ctx: ToolContext) {
       dropPreview(s);
       return;
     }
-    const x = Math.min(...plans.map((p) => p.x));
-    const y = Math.min(...plans.map((p) => p.y));
-    const w = Math.max(...plans.map((p) => p.x + p.w)) - x;
-    const h = Math.max(...plans.map((p) => p.y + p.h)) - y;
+    const cw = canvas.width;
+    let x = Math.min(...plans.map((p) => p.x));
+    let y = Math.min(...plans.map((p) => p.y));
+    let x1 = Math.max(...plans.map((p) => p.x + p.w));
+    let y1 = Math.max(...plans.map((p) => p.y + p.h));
+    // Crossing repairs read pixels a little beside the erased part
+    for (const p of plans) {
+      for (const i of p.healFrom) {
+        const hx = i % cw;
+        const hy = (i - hx) / cw;
+        x = Math.min(x, hx);
+        y = Math.min(y, hy);
+        x1 = Math.max(x1, hx + 1);
+        y1 = Math.max(y1, hy + 1);
+      }
+    }
+    const w = x1 - x;
+    const h = y1 - y;
     const sel = ctx.selectionEngineRef.current;
     const selMask = sel?.hasSelection() ? sel.getMaskArray() : null;
-    const cw = canvas.width;
     const coords = te.getDirtyTilesForBounds(x, y, x + w, y + h);
     commitInOrder(
       () => lm.readAsync(layerId, [{ x, y, w, h }]).then(([px]) => {
         dropPreview(s);
         if (ctx.layerManagerRef.current !== lm || lm.getLayerItem(layerId) !== item || !ctx.canEditPixels(item.model) || item.model.alphaLocked) return null;
         let changed = false;
+        // Crossings first, from the pixels as they were, then the erasing
+        const orig = px.slice();
+        const local = (i: number) => (((i - (i % cw)) / cw - y) * w + (i % cw) - x) * 4;
+        for (const p of plans) {
+          for (let k = 0; k < p.healTo.length; k++) {
+            const to = p.healTo[k];
+            const t = local(to);
+            const f = local(p.healFrom[k]);
+            const sel = selMask ? selMask[to] / 255 : 1;
+            for (let c = 0; c < 4; c++) px[t + c] = Math.round(orig[t + c] + (orig[f + c] - orig[t + c]) * sel);
+            changed = true;
+          }
+        }
         for (const p of plans) {
           for (let py = 0; py < p.h; py++) {
             for (let qx = 0; qx < p.w; qx++) {

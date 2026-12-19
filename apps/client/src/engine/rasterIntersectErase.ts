@@ -31,6 +31,24 @@ export interface RasterIntersectInput {
   radius: number;
   /** Alpha that counts as ink (0–255); by default 40% of the strongest alpha under the tap */
   threshold?: number;
+  /**
+   * Pixels already picked for erasing in this press (width × height), or null. Lines mostly
+   * under it still shape the crossings, but are not kept: the crossing is healed from the
+   * lines that stay.
+   */
+  doomed?: Uint8Array | null;
+  /**
+   * Skip (plan nothing for) a run whose median half width is above this: while dragging, a run
+   * much wider than the first one is usually two lines lying on top of each other.
+   */
+  maxWidth?: number;
+  /**
+   * A tap made while dragging. It plans nothing right at a crossing (which run is meant is unclear
+   * there; the drag taps again just past it), nor for a run that two lines share: where a line
+   * runs along another before parting from it, at one end of the shared run both other runs
+   * carry straight on. So dragging along one of the lines leaves the other whole.
+   */
+  dragging?: boolean;
   /** Filled with the centre line, crossings and tapped run, for tests */
   debug?: { skeleton?: Uint8Array; junction?: Uint8Array; branch?: Uint8Array };
 }
@@ -44,6 +62,15 @@ export type RasterIntersectPlan =
     mask: Uint8Array;
     /** The line crossed nothing and was erased whole */
     whole: boolean;
+    /** Median half width of the tapped run's centre line */
+    lineWidth: number;
+    /**
+     * Where the run crossed a kept line: pixel healTo[k] takes the colour of pixel healFrom[k]
+     * (window indices), a stretch of the kept line just beside the crossing. That clears the
+     * darker overlap of see-through lines and the run's edges poking out of the kept line.
+     */
+    healTo: Int32Array;
+    healFrom: Int32Array;
     /** Bounds of the mask, inclusive min / exclusive max */
     x0: number; y0: number; x1: number; y1: number;
   };
@@ -338,6 +365,14 @@ export function planRasterIntersectErase(input: RasterIntersectInput): RasterInt
     const y = (i - x) / w;
     for (let k = 0; k < 8; k++) if (at(x + NX[k], y + NY[k])) junction[(y + NY[k]) * w + x + NX[k]] = 1;
   }
+  if (input.dragging) {
+    const r = Math.max(rad, 3);
+    for (let y = Math.max(0, ty - r); y <= Math.min(h - 1, ty + r); y++) {
+      for (let x = Math.max(0, tx - r); x <= Math.min(w - 1, tx + r); x++) {
+        if (junction[y * w + x] && (x - tx) ** 2 + (y - ty) ** 2 <= r * r) return { kind: 'none' };
+      }
+    }
+  }
   let start = skel[s0] ? s0 : nearestSkeleton(seed);
   if (start >= 0 && junction[start]) start = nearestSkeleton(start, junction);
   if (start < 0) return { kind: 'none' };
@@ -382,6 +417,11 @@ export function planRasterIntersectErase(input: RasterIntersectInput): RasterInt
   }
   if (input.debug) Object.assign(input.debug, { skeleton: skel, junction, branch });
   if (touchesEdge) return { kind: 'grow' };
+  const branchDist: number[] = [];
+  for (let k = 0; k < tail; k++) branchDist.push(dist[queue[k]]);
+  branchDist.sort((p, q) => p - q);
+  const lineWidth = branchDist[branchDist.length >> 1] ?? 1;
+  if (input.maxWidth !== undefined && lineWidth > input.maxWidth) return { kind: 'none' };
   // Only the area around the run matters from here on
   const margin = Math.ceil(widest * 3) + 8;
   rx0 = Math.max(bx0, rx0 - margin);
@@ -390,6 +430,8 @@ export function planRasterIntersectErase(input: RasterIntersectInput): RasterInt
   ry1 = Math.min(by1, ry1 + margin);
 
   const mask = new Uint8Array(n);
+  const healTo: number[] = [];
+  const healFrom: number[] = [];
   let mx0 = w;
   let my0 = h;
   let mx1 = 0;
@@ -414,6 +456,104 @@ export function planRasterIntersectErase(input: RasterIntersectInput): RasterInt
       }
     }
   };
+
+  // The crossings at the ends of the tapped run, and the directions runs leave them in
+  const reach = Math.max(10, Math.ceil(widest * 4));
+  const straight = Math.cos((35 * Math.PI) / 180);
+  const parting = Math.cos((55 * Math.PI) / 180);
+  const heading = (cx: number, cy: number, take: (i: number) => boolean) => {
+    let sx = 0;
+    let sy = 0;
+    for (let y = Math.max(ry0, Math.floor(cy - reach)); y <= Math.min(ry1, Math.ceil(cy + reach)); y++) {
+      for (let x = Math.max(rx0, Math.floor(cx - reach)); x <= Math.min(rx1, Math.ceil(cx + reach)); x++) {
+        if ((x - cx) ** 2 + (y - cy) ** 2 > reach * reach || !take(y * w + x)) continue;
+        sx += x - cx;
+        sy += y - cy;
+      }
+    }
+    const len = Math.hypot(sx, sy);
+    return len > 0 ? [sx / len, sy / len] as const : null;
+  };
+  const runEnds = (run: Int32Array) => {
+    const seen = new Uint8Array(n);
+    const ends: { cx: number; cy: number; leaving: number[]; cluster: Set<number> }[] = [];
+    for (let y = ry0; y <= ry1; y++) {
+      for (let x = rx0; x <= rx1; x++) {
+        const i = y * w + x;
+        if (!junction[i] || seen[i]) continue;
+        const cluster = [i];
+        seen[i] = 1;
+        const leaving = new Set<number>();
+        let ours = false;
+        for (let c = 0; c < cluster.length; c++) {
+          const px = cluster[c] % w;
+          const py = (cluster[c] - px) / w;
+          for (let k = 0; k < 8; k++) {
+            const nx = px + NX[k];
+            const ny = py + NY[k];
+            if (nx < rx0 || ny < ry0 || nx > rx1 || ny > ry1 || !at(nx, ny)) continue;
+            const j = ny * w + nx;
+            if (junction[j]) {
+              if (!seen[j]) {
+                seen[j] = 1;
+                cluster.push(j);
+              }
+            } else if (branch[j]) ours = true;
+            else if (run[j] >= 0) leaving.add(run[j]);
+          }
+        }
+        if (!ours) continue;
+        let cx = 0;
+        let cy = 0;
+        for (const c of cluster) {
+          cx += c % w;
+          cy += Math.floor(c / w);
+        }
+        ends.push({ cx: cx / cluster.length, cy: cy / cluster.length, leaving: [...leaving], cluster: new Set(cluster) });
+      }
+    }
+    return ends;
+  };
+  /**
+   * Where the tapped run meets a line it runs along: of the two runs leaving that crossing, one
+   * carries the tapped run straight on (the stretch the two lines share) and the other leaves on
+   * the tapped run's side (the other line, parting). along: the shared stretch's heading.
+   */
+  const partings = (run: Int32Array) => {
+    const found: { cx: number; cy: number; along: readonly [number, number]; shared: number; other: number; cluster: Set<number> }[] = [];
+    for (const e of runEnds(run)) {
+      if (e.leaving.length !== 2) continue;
+      const own = heading(e.cx, e.cy, (j) => branch[j] === 1);
+      if (!own) continue;
+      let shared = -1;
+      let other = -1;
+      let along: readonly [number, number] = own;
+      for (const r of e.leaving) {
+        const d = heading(e.cx, e.cy, (j) => run[j] === r);
+        if (!d) continue;
+        const dot = d[0] * own[0] + d[1] * own[1];
+        if (dot < -straight) {
+          shared = r;
+          along = d;
+        } else if (dot > 0) other = r;
+      }
+      if (shared >= 0 && other >= 0) found.push({ cx: e.cx, cy: e.cy, along, shared, other, cluster: e.cluster });
+    }
+    return found;
+  };
+  /** Whether the run under the tap is shared by two lines (see dragging). */
+  const sharedRun = (run: Int32Array): boolean => runEnds(run).some((e) => {
+    if (e.leaving.length !== 2) return false;
+    const own = heading(e.cx, e.cy, (j) => branch[j] === 1);
+    if (!own) return false;
+    // One carries straight on; the other parts at a shallow angle (a crossing's centre line
+    // bends the runs leaving it, so a parting reads steeper there than the lines are)
+    const dots = e.leaving.map((r) => {
+      const d = heading(e.cx, e.cy, (j) => run[j] === r);
+      return d ? -(d[0] * own[0] + d[1] * own[1]) : -1;
+    }).sort((p, q) => q - p);
+    return dots[0] > straight && dots[1] > parting;
+  });
 
   if (!meetsCrossing) {
     // Crosses nothing: the whole line goes (only the layer's own pixels)
@@ -462,6 +602,25 @@ export function planRasterIntersectErase(input: RasterIntersectInput): RasterInt
         runs++;
       }
     }
+    if (input.dragging && sharedRun(run)) return { kind: 'none' };
+    if (input.doomed) {
+      const total = new Int32Array(runs);
+      const gone = new Int32Array(runs);
+      for (let y = ry0; y <= ry1; y++) {
+        for (let x = rx0; x <= rx1; x++) {
+          const i = y * w + x;
+          if (run[i] < 0) continue;
+          total[run[i]]++;
+          if (input.doomed[i]) gone[run[i]]++;
+        }
+      }
+      for (let y = ry0; y <= ry1; y++) {
+        for (let x = rx0; x <= rx1; x++) {
+          const i = y * w + x;
+          if (run[i] >= 0 && gone[run[i]] * 2 >= total[run[i]]) run[i] = -1;
+        }
+      }
+    }
     // A run's width is read where the tapped run's pixels don't reach it (there the two
     // distances agree): beside the crossing it would read too thin.
     const clear = (i: number) => otherDist[i] >= dist[i] - 0.5;
@@ -479,6 +638,7 @@ export function planRasterIntersectErase(input: RasterIntersectInput): RasterInt
     };
     const runWidth = runClear.map((v) => median(v.slice()));
     const keep = new Uint8Array(n);
+    const keepR = new Float32Array(n);
     for (let y = ry0; y <= ry1; y++) {
       for (let x = rx0; x <= rx1; x++) {
         const i = y * w + x;
@@ -492,7 +652,8 @@ export function planRasterIntersectErase(input: RasterIntersectInput): RasterInt
           }
         }
         const local = around.length >= 3 ? median(around) : runWidth[run[i]];
-        stampDisk(keep, i, Math.max(otherDist[i], local));
+        keepR[i] = Math.max(otherDist[i], local);
+        stampDisk(keep, i, keepR[i]);
       }
     }
     // The crossing centres: as wide as the thinnest run meeting there
@@ -538,8 +699,175 @@ export function planRasterIntersectErase(input: RasterIntersectInput): RasterInt
         }
       }
     }
+
+    // 8b. Where the run parts from a line it ran along, the stretch the two share is kept (it is
+    //     the other line too), but the run's ink poking out of the other line there goes: across
+    //     the run, the other line is the outermost ink on its side, one line width deep, and
+    //     what lies beyond that on the run's side is the run's alone.
+    for (const pt of partings(run)) {
+      // Axes: t along the shared stretch, growing into it; s across it
+      const [ux, uy] = pt.along;
+      const span = reach * 3;
+      let ownS = 0;
+      let ownCount = 0;
+      let otherS = 0;
+      let otherCount = 0;
+      const pixels: { i: number; t: number; s: number }[] = [];
+      for (let y = Math.max(ry0, Math.floor(pt.cy - span)); y <= Math.min(ry1, Math.ceil(pt.cy + span)); y++) {
+        for (let x = Math.max(rx0, Math.floor(pt.cx - span)); x <= Math.min(rx1, Math.ceil(pt.cx + span)); x++) {
+          const i = y * w + x;
+          const t = (x - pt.cx) * ux + (y - pt.cy) * uy;
+          const sv = -(x - pt.cx) * uy + (y - pt.cy) * ux;
+          if (t < -reach || t > span) continue;
+          if (t < 0 && skel[i]) {
+            if (branch[i]) {
+              ownS += sv;
+              ownCount++;
+            } else if (run[i] === pt.other) {
+              otherS += sv;
+              otherCount++;
+            }
+          }
+          if (!comp[i] || alpha[i] === 0) continue;
+          const o = owner[i];
+          if (o < 0 || !(run[o] === pt.shared || run[o] === pt.other || branch[o] || pt.cluster.has(o))) continue;
+          pixels.push({ i, t, s: sv });
+        }
+      }
+      if (!ownCount || !otherCount) continue;
+      // The side of the run the other line lies on
+      const side = Math.sign(otherS / otherCount - ownS / ownCount);
+      if (!side) continue;
+      const edge = new Map<number, number>();
+      for (const q of pixels) {
+        const k = Math.round(q.t);
+        edge.set(k, Math.max(edge.get(k) ?? -Infinity, q.s * side));
+      }
+      // A line is about 2d − 1 pixels across, d being its centre's distance to the edge; one more
+      // pixel is allowed for grainy edges
+      const depth = 2 * runWidth[pt.other] - 1;
+      // Not beside another crossing: the shared stretch's far end is left as it is
+      const nearOtherCrossing = (i: number) => {
+        const x = i % w;
+        const y = (i - x) / w;
+        const r = Math.ceil(widest * 2) + 3;
+        for (let yy = Math.max(ry0, y - r); yy <= Math.min(ry1, y + r); yy++) {
+          for (let xx = Math.max(rx0, x - r); xx <= Math.min(rx1, x + r); xx++) {
+            const j = yy * w + xx;
+            if (junction[j] && !pt.cluster.has(j)) return true;
+          }
+        }
+        return false;
+      };
+      for (const q of pixels) {
+        // Before the parting only the run's own pixels go (the other line slants away there)
+        if (mask[q.i] || run[owner[q.i]] === pt.other || (q.t < -widest - 1 && !branch[owner[q.i]]) || edge.get(Math.round(q.t))! - q.s * side <= depth) continue;
+        if (!nearOtherCrossing(q.i)) mark(q.i);
+      }
+    }
+
+    // 9. Heal the crossings. The run's own footprint there (its disks, a little wider) is
+    //    repainted from the kept line: each pixel takes the pixel at the same offset from the
+    //    kept line's centre, slid along that line to where the run doesn't reach.
+    const body = new Uint8Array(n);
+    const clearOfBody = new Uint8Array(n);
+    let crossWidest = 1;
+    for (let i = 0; i < n; i++) if (run[i] >= 0 && otherDist[i] > crossWidest) crossWidest = otherDist[i];
+    for (let y = ry0; y <= ry1; y++) {
+      for (let x = rx0; x <= rx1; x++) {
+        const i = y * w + x;
+        if (!branch[i]) continue;
+        stampDisk(body, i, dist[i] + 1.5);
+        stampDisk(clearOfBody, i, dist[i] + 1.5 + crossWidest + 2);
+      }
+    }
+    const nearKept = new Uint8Array(n);
+    for (let y = ry0; y <= ry1; y++) {
+      for (let x = rx0; x <= rx1; x++) {
+        const i = y * w + x;
+        if (run[i] >= 0) nearKept[i] = 1;
+      }
+    }
+    const area = new Uint8Array(n);
+    for (let y = ry0; y <= ry1; y++) {
+      for (let x = rx0; x <= rx1; x++) {
+        const i = y * w + x;
+        if (body[i] || comp[i]) area[i] = 1;
+      }
+    }
+    const keptOwner = nearestOwner(area, nearKept, w, h, rx0, ry0, rx1, ry1);
+    const slid = new Map<number, number>();
+    const slideAlong = (q: number): number => {
+      const cached = slid.get(q);
+      if (cached !== undefined) return cached;
+      // Nearest kept centre-line pixel, along the kept centre line, clear of the run
+      let found = -1;
+      const seen = new Set<number>([q]);
+      let frontier = [q];
+      for (let step = 0; step < 4 * (crossWidest + widest) + 24 && frontier.length && found < 0; step++) {
+        const next: number[] = [];
+        for (const c of frontier) {
+          if (!clearOfBody[c] && run[c] >= 0) {
+            found = c;
+            break;
+          }
+          const cx = c % w;
+          const cy = (c - cx) / w;
+          for (let k = 0; k < 8; k++) {
+            const nx = cx + NX[k];
+            const ny = cy + NY[k];
+            if (nx < rx0 || ny < ry0 || nx > rx1 || ny > ry1) continue;
+            const j = ny * w + nx;
+            if (nearKept[j] && !seen.has(j)) {
+              seen.add(j);
+              next.push(j);
+            }
+          }
+        }
+        frontier = next;
+      }
+      slid.set(q, found);
+      return found;
+    };
+    for (let y = ry0; y <= ry1; y++) {
+      for (let x = rx0; x <= rx1; x++) {
+        const i = y * w + x;
+        if (!body[i] || mask[i] || alpha[i] === 0) continue;
+        const q = keptOwner[i];
+        if (q < 0) continue;
+        // Pixels that also lie on another kept run (the run's own continuation past the
+        // crossing) stay as they are
+        let shared = false;
+        const reachOther = Math.ceil(crossWidest) + 1;
+        for (let yy = Math.max(ry0, y - reachOther); yy <= Math.min(ry1, y + reachOther) && !shared; yy++) {
+          for (let xx = Math.max(rx0, x - reachOther); xx <= Math.min(rx1, x + reachOther); xx++) {
+            const j = yy * w + xx;
+            if (run[j] >= 0 && run[j] !== run[q] && (xx - x) ** 2 + (yy - y) ** 2 <= keepR[j] ** 2) {
+              shared = true;
+              break;
+            }
+          }
+        }
+        if (shared) continue;
+        const q2 = slideAlong(q);
+        if (q2 < 0) continue;
+        const qx = q % w;
+        const qy = (q - qx) / w;
+        const sx = (q2 % w) + x - qx;
+        const sy = Math.floor(q2 / w) + y - qy;
+        if (sx < 0 || sy < 0 || sx >= w || sy >= h) continue;
+        const src = sy * w + sx;
+        if (body[src]) continue;
+        if (alpha[src] === 0) {
+          mark(i);
+          continue;
+        }
+        healTo.push(i);
+        healFrom.push(src);
+      }
+    }
   }
-  if (mx1 <= mx0) return { kind: 'none' };
+  if (mx1 <= mx0 && !healTo.length) return { kind: 'none' };
 
   // 8. Faint edge pixels (below the ink threshold) beside the erased part, but not beside a
   //    kept line, go too: no grey outline is left behind.
@@ -566,7 +894,21 @@ export function planRasterIntersectErase(input: RasterIntersectInput): RasterInt
     if (!add.length) break;
   }
 
-  return { kind: 'erase', mask, whole: !meetsCrossing, x0: mx0, y0: my0, x1: mx1, y1: my1 };
+  // A healed pixel's bounds count too
+  for (const i of healTo) {
+    const x = i % w;
+    const y = (i - x) / w;
+    if (x < mx0) mx0 = x;
+    if (x >= mx1) mx1 = x + 1;
+    if (y < my0) my0 = y;
+    if (y >= my1) my1 = y + 1;
+  }
+  const keepHeal = healTo.map((i) => !mask[i]);
+  return {
+    kind: 'erase', mask, whole: !meetsCrossing, lineWidth, x0: mx0, y0: my0, x1: mx1, y1: my1,
+    healTo: Int32Array.from(healTo.filter((_, k) => keepHeal[k])),
+    healFrom: Int32Array.from(healFrom.filter((_, k) => keepHeal[k])),
+  };
 }
 
 /** Chamfer (1 / √2) distance from each set pixel of mask to the nearest unset one, within the bounds. */

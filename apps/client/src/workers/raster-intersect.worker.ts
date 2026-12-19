@@ -18,5 +18,7 @@ self.onmessage = ({ data: { id, input } }: MessageEvent<RasterIntersectWorkerReq
     plan = { kind: 'none' };
   }
   const result: RasterIntersectWorkerResult = { id, plan };
-  self.postMessage(result, { transfer: plan.kind === 'erase' ? [plan.mask.buffer as ArrayBuffer] : [] });
+  self.postMessage(result, {
+    transfer: plan.kind === 'erase' ? [plan.mask.buffer as ArrayBuffer, plan.healTo.buffer as ArrayBuffer, plan.healFrom.buffer as ArrayBuffer] : [],
+  });
 };

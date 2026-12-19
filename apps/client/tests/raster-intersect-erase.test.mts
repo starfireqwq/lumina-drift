@@ -96,3 +96,64 @@ test('a line leaving the window asks for a larger one', () => {
   drawLine(alpha, W, H, -20, 100, 220, 100, 5);
   assert.equal(planRasterIntersectErase({ width: W, height: H, alpha, x: 100, y: 100, radius: 5 }).kind, 'grow');
 });
+
+/** A straight line, a crossing line, and a line that runs along the straight one for a stretch. */
+function sharedStretchScene() {
+  const line = new Uint8Array(W * H);
+  const along = new Uint8Array(W * H);
+  const cross = new Uint8Array(W * H);
+  drawLine(line, W, H, 10, 60, 190, 60, 5);
+  drawLine(cross, W, H, 30, 20, 30, 120, 5);
+  drawLine(along, W, H, 10, 92, 90, 61, 5);
+  drawLine(along, W, H, 90, 61, 130, 61, 5);
+  drawLine(along, W, H, 130, 61, 190, 92, 5);
+  const alpha = line.map((v, i) => Math.max(v, along[i], cross[i]));
+  return { alpha, along };
+}
+
+test('while dragging, a stretch two lines share is left alone', () => {
+  const { alpha } = sharedStretchScene();
+  assert.equal(planRasterIntersectErase({ width: W, height: H, alpha, x: 110, y: 61, radius: 3 }).kind, 'erase');
+  assert.equal(planRasterIntersectErase({ width: W, height: H, alpha, x: 110, y: 61, radius: 3, dragging: true }).kind, 'none');
+  // Right at a crossing it is unclear which run is meant: the drag taps again past it
+  assert.equal(planRasterIntersectErase({ width: W, height: H, alpha, x: 30, y: 60, radius: 3, dragging: true }).kind, 'none');
+});
+
+test('where a line parts from the one it ran along, its ink poking out there goes', () => {
+  const { alpha, along } = sharedStretchScene();
+  const plan = planRasterIntersectErase({ width: W, height: H, alpha, x: 60, y: 60, radius: 3, dragging: true });
+  assert.equal(plan.kind, 'erase');
+  if (plan.kind !== 'erase') return;
+  // Beside the parting (x 78..94) the straight line's own ink above the other line is gone
+  for (let y = 50; y < 62; y++) {
+    for (let x = 80; x < 94; x++) {
+      const i = y * W + x;
+      if (along[i] === 0 && alpha[i] >= 96) assert.equal(plan.mask[i], 255, `pixel ${x},${y} left`);
+    }
+  }
+  // The other line keeps its solid pixels, before and along the shared stretch
+  let lost = 0;
+  for (let i = 0; i < W * H; i++) if (along[i] >= 200 && plan.mask[i]) lost++;
+  assert.ok(lost <= 2, `${lost} pixels of the other line erased`);
+});
+
+test('the crossing is repainted from the kept line beside it', () => {
+  const horiz = new Uint8Array(W * H);
+  const vert = new Uint8Array(W * H);
+  drawLine(horiz, W, H, 20, 60, 180, 64, 6);
+  drawLine(vert, W, H, 100, 15, 102, 185, 8);
+  // See-through lines: darker where they overlap
+  const alpha = horiz.map((v, i) => Math.min(255, Math.round(v * 0.6 + vert[i] * 0.6 - (v * vert[i] * 0.36) / 255)));
+  const plan = planRasterIntersectErase({ width: W, height: H, alpha, x: 160, y: 63, radius: 6 });
+  assert.equal(plan.kind, 'erase');
+  if (plan.kind !== 'erase') return;
+  assert.ok(plan.healTo.length > 0);
+  for (let k = 0; k < plan.healTo.length; k++) {
+    const to = plan.healTo[k];
+    const from = plan.healFrom[k];
+    assert.equal(plan.mask[to], 0);
+    // Taken from the kept line, away from the overshoot
+    assert.ok(vert[from] > 0 && horiz[from] === 0, `heal source ${from % W},${Math.floor(from / W)}`);
+    assert.ok(Math.abs((to % W) - (from % W)) <= 3);
+  }
+});

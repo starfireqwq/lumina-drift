@@ -42,6 +42,7 @@ export function planRasterIntersectEraseAsync(input: Omit<RasterIntersectInput, 
     const request: RasterIntersectWorkerRequest = { id, input };
     const transfer = [input.alpha.buffer as ArrayBuffer];
     if (input.cutter) transfer.push(input.cutter.buffer as ArrayBuffer);
+    if (input.doomed) transfer.push(input.doomed.buffer as ArrayBuffer);
     w.postMessage(request, transfer);
   });
 }
