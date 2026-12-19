@@ -13,6 +13,8 @@ export function getAuthorizedProjectPathKey(filePath: unknown): string | undefin
 
   const key = normalizeProjectPathKey(filePath);
   if (PROJECT_EXTENSIONS.has(path.extname(key).toLowerCase())) return key;
+  // 動畫專案資料夾 is named by its project.json
+  if (path.basename(key).toLowerCase() === 'project.json') return key;
 }
 
 function rememberProjectPath(paths: Set<string>, key: string): void {

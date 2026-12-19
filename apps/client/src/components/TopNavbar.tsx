@@ -131,6 +131,7 @@ interface TopNavbarProps {
   onSaveProjectAs?: () => void;
   /** Save Incremental Version: 畫作_001 → 畫作_002 */
   onSaveIncremental?: () => void;
+  onPackShotProject?: () => void;
   onShowStorage?: () => void;
   plugins: InstalledPlugin[];
   openPluginPanels?: readonly string[];
@@ -268,6 +269,7 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({
   onSaveProject,
   onSaveProjectAs,
   onSaveIncremental,
+  onPackShotProject,
   onShowStorage,
   plugins,
   openPluginPanels = [],
@@ -314,6 +316,7 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({
     ...(onSaveProject && currentCanvas ? [{ kind: 'item' as const, label: t.navbar.saveProject, icon: <Save />, hint: 'Ctrl+S', onSelect: onSaveProject, disabled: busyLocked, testId: 'navbar-save-project' }] : []),
     ...(onSaveProjectAs && currentCanvas ? [{ kind: 'item' as const, label: t.navbar.saveProjectAs, icon: <Download />, hint: 'Ctrl+Shift+S', onSelect: onSaveProjectAs, disabled: busyLocked }] : []),
     ...(onSaveIncremental && currentCanvas ? [{ kind: 'item' as const, label: t.navbar.saveIncremental, icon: <CopyPlus />, hint: 'Ctrl+Alt+Shift+S', onSelect: onSaveIncremental, disabled: busyLocked, testId: 'navbar-save-incremental' }] : []),
+    ...(onPackShotProject && currentCanvas ? [{ kind: 'item' as const, label: t.shots.pack, icon: <Archive />, onSelect: onPackShotProject, disabled: busyLocked, testId: 'navbar-pack-shot-project' }] : []),
     ...(onShowStorage && currentCanvas ? [{ kind: 'item' as const, label: t.navbar.projectStorage, icon: <FolderOpen />, onSelect: onShowStorage, disabled: busyLocked }] : []),
     ...(onOpenResize && currentCanvas ? [{ kind: 'item' as const, label: `${t.canvas.resizeTitle}…`, icon: <Crop />, onSelect: onOpenResize, disabled: busyLocked }] : []),
     { kind: 'sep' },

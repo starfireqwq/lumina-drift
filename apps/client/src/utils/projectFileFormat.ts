@@ -4,6 +4,8 @@ export function detectProjectSaveFormat(filePath?: string | null): ProjectSaveFo
   if (filePath && /\.psd$/i.test(filePath)) return 'psd';
   if (filePath && /\.ora$/i.test(filePath)) return 'ora';
   if (filePath && /\.luminaproj$/i.test(filePath)) return 'luminaproj';
+  // 動畫專案資料夾 (desktop) is named by its project.json
+  if (filePath && /(^|[\\/])project\.json$/i.test(filePath)) return 'luminaproj';
   return 'lumina';
 }
 
@@ -19,6 +21,7 @@ export function detectProjectFormatFromName(name: string | null | undefined): Su
   if (!name) return null;
   const lower = name.trim().toLowerCase();
   if (lower.endsWith('.lumina') || lower.endsWith('.luminaproj')) return 'lumina';
+  if (/(^|[\\/])project\.json$/.test(lower)) return 'lumina';
   if (lower.endsWith('.psd')) return 'psd';
   if (lower.endsWith('.kra')) return 'kra';
   if (lower.endsWith('.clip')) return 'clip';

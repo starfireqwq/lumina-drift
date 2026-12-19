@@ -56,7 +56,53 @@ type PackOne = (
   canvas: CanvasModel, layers: LayerModel[], read: () => Promise<LayerCanvasItem[]>,
 ) => Promise<{ blob: Blob; previewDataUrl: string; meta: LuminaProjectMeta }>;
 
-export async function packShotProject(opts: {
+export interface ShotProjectGroup {
+  /** Shot folder id, or null for the shared layers */
+  id: string | null;
+  dir: string;
+  files: Array<{ path: string; data: Uint8Array }>;
+  /** SHA-256 of the content (time stamps left out), so an unchanged shot isn't rewritten */
+  digest: string;
+}
+
+export class ShotFolderError extends Error {
+  constructor(public readonly code: 'locked' | 'not-project-folder', public readonly detail?: string) {
+    super(code === 'locked' ? `This project folder is in use on ${detail || 'another computer'}.` : 'This folder is not an animation project folder.');
+  }
+}
+
+export function isShotFolderProjectPath(filePath: string | null | undefined): boolean {
+  return Boolean(filePath && /(^|[\\/])project\.json$/i.test(filePath));
+}
+
+const hex = (buf: ArrayBuffer) => Array.from(new Uint8Array(buf), (b) => b.toString(16).padStart(2, '0')).join('');
+
+async function sha256(data: Uint8Array | string): Promise<string> {
+  const bytes = typeof data === 'string' ? new TextEncoder().encode(data) : data;
+  return hex(await crypto.subtle.digest('SHA-256', bytes as Uint8Array<ArrayBuffer>));
+}
+
+/** A shot folder's digest: every file by path, with the inner project.json's time stamps left out */
+export async function digestShotGroup(files: ReadonlyArray<{ path: string; data: Uint8Array }>): Promise<string> {
+  const parts: string[] = [];
+  for (const f of [...files].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))) {
+    let data: Uint8Array | string = f.data;
+    if (f.path === 'project.json') {
+      try {
+        const json = JSON.parse(new TextDecoder().decode(f.data));
+        delete json.createdAt;
+        delete json.updatedAt;
+        data = JSON.stringify(json);
+      } catch {
+        // keep the bytes
+      }
+    }
+    parts.push(`${f.path}\0${await sha256(data)}`);
+  }
+  return sha256(parts.join('\n'));
+}
+
+export async function packShotProjectGroups(opts: {
   canvas: CanvasModel;
   layers: LayerModel[];
   getLayerCanvases: () => Promise<LayerCanvasItem[]>;
@@ -64,31 +110,32 @@ export async function packShotProject(opts: {
   appVersion: string;
   createdAt?: number;
   onProgress?: OnProjectProgress;
-}): Promise<{ blob: Blob; uint8: Uint8Array; previewDataUrl: string; json: ShotProjectJson }> {
+}): Promise<{ groups: ShotProjectGroup[]; previewDataUrl: string; json: ShotProjectJson }> {
   const { canvas, layers } = opts;
   const shots = shotFoldersOf(layers);
   const items = await opts.getLayerCanvases();
-  const outer = new JSZip();
+  const groups: ShotProjectGroup[] = [];
   const entries: ShotProjectEntry[] = [];
   let previewDataUrl = '';
-  const groups: Array<{ id: string | null; dir: string }> = [
+  const plan: Array<{ id: string | null; dir: string }> = [
     ...shots.map((s, i) => ({ id: s.id, dir: `shots/${SAFE_ID.test(s.id) ? s.id : `shot${i + 1}`}/` })),
   ];
   const sharedLayers = shotSubLayers(layers, null);
-  if (sharedLayers.length) groups.push({ id: null, dir: 'shared/' });
+  if (sharedLayers.length) plan.push({ id: null, dir: 'shared/' });
 
-  for (let g = 0; g < groups.length; g += 1) {
-    const { id, dir } = groups[g];
+  for (let g = 0; g < plan.length; g += 1) {
+    const { id, dir } = plan[g];
     const sub = id === null ? sharedLayers : shotSubLayers(layers, id);
     const byId = new Map(sub.map((l) => [l.id, l]));
     const subItems = items.filter((item) => byId.has(item.layer.id)).map((item) => ({ ...item, layer: byId.get(item.layer.id)! }));
     const packed = await opts.packOne(canvas, sub, async () => subItems);
     if (!previewDataUrl && id !== null) previewDataUrl = packed.previewDataUrl;
     const inner = await JSZip.loadAsync(await packed.blob.arrayBuffer());
+    const files: ShotProjectGroup['files'] = [];
     for (const [path, file] of Object.entries(inner.files)) {
-      if (file.dir) continue;
-      outer.file(`${dir}${path}`, await file.async('uint8array'), { compression: 'STORE' });
+      if (!file.dir) files.push({ path, data: await file.async('uint8array') });
     }
+    groups.push({ id, dir, files, digest: await digestShotGroup(files) });
     if (id !== null) {
       const folder = shots.find((s) => s.id === id)!;
       entries.push({
@@ -96,7 +143,7 @@ export async function packShotProject(opts: {
         folder,
       });
     }
-    opts.onProgress?.({ stage: 'zip', done: g + 1, total: groups.length, percent: Math.round(((g + 1) / groups.length) * 100) });
+    opts.onProgress?.({ stage: 'zip', done: g + 1, total: plan.length, percent: Math.round(((g + 1) / plan.length) * 100) });
   }
   const now = Date.now();
   const json: ShotProjectJson = {
@@ -109,13 +156,55 @@ export async function packShotProject(opts: {
     shots: entries,
     shared: sharedLayers.length > 0,
   };
+  return { groups, previewDataUrl, json };
+}
+
+export function previewPngBytes(previewDataUrl: string): Uint8Array | undefined {
+  if (!previewDataUrl.startsWith('data:image/png')) return undefined;
+  const bin = atob(previewDataUrl.slice(previewDataUrl.indexOf(',') + 1));
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i += 1) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+export async function packShotProject(opts: Parameters<typeof packShotProjectGroups>[0]): Promise<{
+  blob: Blob; uint8: Uint8Array; previewDataUrl: string; json: ShotProjectJson;
+}> {
+  const { groups, previewDataUrl, json } = await packShotProjectGroups(opts);
+  const outer = new JSZip();
+  for (const g of groups) for (const f of g.files) outer.file(`${g.dir}${f.path}`, f.data, { compression: 'STORE' });
   outer.file('project.json', JSON.stringify(json, null, 2));
-  if (previewDataUrl.startsWith('data:image/')) {
-    const comma = previewDataUrl.indexOf(',');
-    outer.file('preview.png', previewDataUrl.slice(comma + 1), { base64: true, compression: 'STORE' });
-  }
+  const preview = previewPngBytes(previewDataUrl);
+  if (preview) outer.file('preview.png', preview, { compression: 'STORE' });
   const uint8 = await outer.generateAsync({ type: 'uint8array', compression: 'DEFLATE', compressionOptions: { level: 1 } });
   return { blob: new Blob([uint8 as Uint8Array<ArrayBuffer>], { type: 'application/zip' }), uint8, previewDataUrl, json };
+}
+
+/** Desktop folder save: only the shot folders whose digest changed are sent to be written */
+export async function saveShotFolder(opts: Parameters<typeof packShotProjectGroups>[0] & {
+  projectPath: string;
+  desktop: {
+    shotFolderDigests: (p: string) => Promise<{ digests: Record<string, string> }>;
+    writeShotFolder: (payload: unknown) => Promise<{ saved: boolean; filePath?: string; error?: string; lockHost?: string }>;
+  };
+}): Promise<{ saved: boolean; filePath?: string; previewDataUrl: string; written: number; total: number }> {
+  const { groups, previewDataUrl, json } = await packShotProjectGroups(opts);
+  const { digests } = await opts.desktop.shotFolderDigests(opts.projectPath).catch(() => ({ digests: {} as Record<string, string> }));
+  const changed = groups.filter((g) => digests[g.dir] !== g.digest);
+  opts.onProgress?.({ stage: 'write', done: 0, total: 1, percent: 0 });
+  const res = await opts.desktop.writeShotFolder({
+    projectPath: opts.projectPath,
+    projectJson: JSON.stringify(json, null, 2),
+    previewPng: previewPngBytes(previewDataUrl),
+    groups: changed.map((g) => ({ dir: g.dir, digest: g.digest, files: g.files })),
+    keepDirs: groups.map((g) => g.dir),
+    digests,
+  });
+  if (!res?.saved) {
+    if (res?.error === 'locked' || res?.error === 'not-project-folder') throw new ShotFolderError(res.error, res.lockHost);
+    return { saved: false, previewDataUrl, written: 0, total: groups.length };
+  }
+  return { saved: true, filePath: res.filePath, previewDataUrl, written: changed.length, total: groups.length };
 }
 
 type UnpackOne = (bytes: Uint8Array) => Promise<UnpackedLuminaProject>;

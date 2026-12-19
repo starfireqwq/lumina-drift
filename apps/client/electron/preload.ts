@@ -85,6 +85,18 @@ contextBridge.exposeInMainWorld('atelierDesktop', {
     ipcRenderer.invoke('lumina:pick-save-path', payload) as Promise<{ canceled: boolean; filePath?: string }>,
   nextIncrementalSavePath: (existingFilePath: string) =>
     ipcRenderer.invoke('lumina:incremental-save-path', existingFilePath) as Promise<{ ok: boolean; filePath?: string }>,
+  pickShotFolder: (payload: { defaultName: string }) =>
+    ipcRenderer.invoke('lumina:pick-shot-folder', payload) as Promise<{ canceled: boolean; filePath?: string; error?: string }>,
+  shotFolderDigests: (projectPath: string) =>
+    ipcRenderer.invoke('lumina:shot-folder-digests', projectPath) as Promise<{ digests: Record<string, string> }>,
+  writeShotFolder: (payload: {
+    projectPath: string;
+    projectJson: string;
+    previewPng?: Uint8Array;
+    groups: Array<{ dir: string; digest: string; files: Array<{ path: string; data: Uint8Array }> }>;
+    keepDirs: string[];
+    digests: Record<string, string>;
+  }) => ipcRenderer.invoke('lumina:write-shot-folder', payload) as Promise<{ saved: boolean; filePath?: string; error?: string; lockHost?: string }>,
   saveLuminaFile: (payload: {
     defaultName: string;
     existingFilePath?: string;

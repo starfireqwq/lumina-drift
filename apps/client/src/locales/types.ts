@@ -4873,6 +4873,10 @@ export interface Translations {
     emptyHint: string;
     convert: string;
     convertHint: string;
+    pack: string;
+    packed: string;
+    folderLocked: string;
+    folderNotProject: string;
     add: string;
     defaultName: string;
     remove: string;

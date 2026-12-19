@@ -1,7 +1,7 @@
 import React, { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { toggleGrayscaleView, useGrayscaleView } from './engine/color/grayscaleView';
 import { getColorWheelLayout, saveColorWheelLayout, useColorWheelLayout } from './engine/color/colorWheelLayout';
-import { BlendMode, CanvasMemberModel, CanvasModel, CanvasUnit, CreateCanvasDto, LayerMeta, LayerModel, LayerType, RoomCollabActorRole, clampDpi, getCanvasRoleCapabilities, tidyLayerModels, type AdjustmentKind } from '@atelier/shared';
+import { BlendMode, CanvasMemberModel, CanvasModel, CanvasUnit, CreateCanvasDto, LayerMeta, LayerModel, LayerType, RoomCollabActorRole, clampDpi, getCanvasRoleCapabilities, shotFoldersOf, tidyLayerModels, type AdjustmentKind } from '@atelier/shared';
 import { ApiService } from './services/api';
 import { OfflineSessionStore } from './services/offlineStore';
 import { restoreImportedFonts } from './services/fontLibrary';
@@ -318,6 +318,7 @@ const AppContent: React.FC = () => {
     items: EMPTY_LAYERS,
   });
   const layers = layerState.canvasId === activeCanvasId ? layerState.items : EMPTY_LAYERS;
+  const currentCanvasHasShots = useMemo(() => shotFoldersOf(layers).length > 0, [layers]);
   const layersRef = useRef<LayerModel[]>(layers);
   layersRef.current = layers;
   const closedOfflineTabsRef = useRef<Set<string>>(loadClosedOfflineCanvasIds());
@@ -1855,7 +1856,7 @@ const AppContent: React.FC = () => {
 
   const handleSaveLuminaProject = (
     saveAs = false,
-    extra?: { targetFilePath?: string; defaultName?: string },
+    extra?: { targetFilePath?: string; defaultName?: string; packedCopy?: boolean },
   ): Promise<boolean> => {
     if (!currentCanvas || showGateway || roomLocked) return Promise.resolve(false);
     if (savingProjectRef.current) return savingProjectRef.current;
@@ -1939,6 +1940,10 @@ const AppContent: React.FC = () => {
         }
       );
       workspaceRuntimeStore.setSaveProgress(null);
+      if (res.saved && res.copy) {
+        showProjectToast(`✅ ${t.shots.packed}：${res.filePath || res.filename || currentCanvas.title}`);
+        return true;
+      }
       if (res.saved) {
         if (res.filePath) openedProjectPathByCanvasIdRef.current.set(canvasId, res.filePath);
         markCanvasClean(canvasId, startRev);
@@ -1959,7 +1964,13 @@ const AppContent: React.FC = () => {
     })().catch((error: unknown) => {
       workspaceRuntimeStore.setSaveProgress(null);
       showProjectToast(null);
-      void atelierAlert(error instanceof Error ? error.message : t.navbar.projectSaveFailed, { tone: 'danger' });
+      const folderCode = (error as { code?: string } | null)?.code;
+      const message = folderCode === 'locked'
+        ? t.shots.folderLocked.replace('{host}', String((error as { detail?: string }).detail || ''))
+        : folderCode === 'not-project-folder'
+        ? t.shots.folderNotProject
+        : error instanceof Error ? error.message : t.navbar.projectSaveFailed;
+      void atelierAlert(message, { tone: 'danger' });
       return false;
     }).finally(() => {
       saveBusy.release();
@@ -2931,6 +2942,7 @@ const AppContent: React.FC = () => {
           onSaveProject={() => void handleSaveLuminaProject(false)}
           onSaveProjectAs={() => void handleSaveLuminaProject(true)}
           onSaveIncremental={() => void handleSaveIncremental()}
+          onPackShotProject={(window as any).atelierDesktop?.writeShotFolder && currentCanvasHasShots ? () => void handleSaveLuminaProject(true, { packedCopy: true }) : undefined}
           onShowStorage={() => void readStorageInfo()}
           onOpenAuth={() => setIsAuthModalOpen(true)}
           onOpenProfile={() => setIsProfileModalOpen(true)}
