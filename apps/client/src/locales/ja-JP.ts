@@ -3187,6 +3187,8 @@ export const jaJP: Translations = {
     action_anim_prev_key_drawing: { name: '前の原画', desc: '○（原画）の付いた絵だけを前へたどります。' },
     action_anim_next_key_drawing: { name: '次の原画', desc: '○（原画）の付いた絵だけを後へたどります。' },
     action_anim_mark_key: { name: '原画マーク', desc: '表示中の絵に ○（原画）を付けます。もう一度押すと外します。' },
+    action_shot_prev: { name: "前のショット", desc: "ショットリストの前のショットに切り替えます。" },
+    action_shot_next: { name: "次のショット", desc: "ショットリストの次のショットに切り替えます。" },
     action_anim_flip: { name: 'パラパラ再生', desc: '押している間は前後の原画をめくり、離すと元のフレームに戻ります。' },
     action_anim_flip_scrub: { name: 'パラパラめくり', desc: '押しながらマウスを左右に動かすかホイールを回すと、前後3枚の原画を確認できます。' },
     action_anim_toggle_pegs: { name: 'オニオンスキンの位置ずれ切替', desc: '設定値を保持したまま、オニオンスキンの位置ずれを一括で無効化または復元します。' },

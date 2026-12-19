@@ -5,6 +5,7 @@ import {
   type LayerModel, type ShotMeta,
 } from '@atelier/shared';
 import { useI18n } from '../../context/I18nContext';
+import { useShotThumbnails, type ShotThumbSource } from './useShotThumbnails';
 
 export interface ShotStripPanelProps {
   /** Shot folders in strip order */
@@ -12,8 +13,8 @@ export interface ShotStripPanelProps {
   currentId: string | null;
   /** Frames per shot (its longest track) */
   framesOf: (shotId: string) => number;
-  /** Small picture of a shot's first frame, when one was made */
-  thumbOf?: (shotId: string) => string | null;
+  /** Where the shots' first-frame pictures come from */
+  thumbSource?: ShotThumbSource | null;
   canEdit: boolean;
   onSelect(shotId: string): void;
   onConvert(): void;
@@ -26,13 +27,14 @@ export interface ShotStripPanelProps {
 
 /** 鏡頭列: one tile per shot (number, name, frames, color); click to switch */
 export const ShotStripPanel: React.FC<ShotStripPanelProps> = ({
-  shots, currentId, framesOf, thumbOf, canEdit, onSelect, onConvert, onAdd, onDelete, onMove, onRename, onUpdateShot,
+  shots, currentId, framesOf, thumbSource, canEdit, onSelect, onConvert, onAdd, onDelete, onMove, onRename, onUpdateShot,
 }) => {
   const { t } = useI18n();
   const tr = t.shots;
   const [editing, setEditing] = useState<string | null>(null);
   const current = shots.find((s) => s.id === editing) ?? null;
   const btn = 'atelier-icon-btn h-6 w-6 shrink-0 disabled:opacity-40';
+  const thumbs = useShotThumbnails(thumbSource ?? null, shots.map((s) => s.id));
 
   if (!shots.length) {
     return (
@@ -59,7 +61,7 @@ export const ShotStripPanel: React.FC<ShotStripPanelProps> = ({
         {shots.map((shot, index) => {
           const meta = shot.meta?.shot ?? {};
           const active = shot.id === currentId;
-          const thumb = thumbOf?.(shot.id) ?? null;
+          const thumb = thumbs[shot.id] ?? null;
           return (
             <li key={shot.id} data-testid="shot-tile" data-shot-id={shot.id} data-active={active || undefined}
               className={`group flex items-stretch gap-2 rounded-md border p-1 ${active ? 'border-indigo-400/70 bg-indigo-600/15' : 'border-neutral-800 bg-neutral-950/40 hover:border-neutral-700'} ${meta.disabled ? 'opacity-60' : ''}`}>
@@ -67,7 +69,7 @@ export const ShotStripPanel: React.FC<ShotStripPanelProps> = ({
                 aria-current={active || undefined} title={meta.note || shot.name}>
                 <span className="relative flex h-10 w-16 shrink-0 items-center justify-center overflow-hidden rounded bg-neutral-800 text-[10px] text-neutral-500"
                   style={meta.color ? { boxShadow: `inset 3px 0 0 ${meta.color}` } : undefined}>
-                  {thumb ? <img src={thumb} alt="" className="h-full w-full object-contain" /> : <Clapperboard className="h-4 w-4" />}
+                  {thumb ? <img src={thumb} alt="" data-testid="shot-thumb" className="h-full w-full object-contain" /> : <Clapperboard className="h-4 w-4" />}
                 </span>
                 <span className="flex min-w-0 flex-1 flex-col justify-center">
                   <span className="flex items-center gap-1">

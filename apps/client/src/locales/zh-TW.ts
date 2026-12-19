@@ -3186,6 +3186,8 @@ export const zhTW: Translations = {
     action_anim_prev_key_drawing: { name: '動畫：上一張關鍵張', desc: '只在標了 ○ 的關鍵張之間往前跳' },
     action_anim_next_key_drawing: { name: '動畫：下一張關鍵張', desc: '只在標了 ○ 的關鍵張之間往後跳' },
     action_anim_mark_key: { name: '動畫：標記／取消關鍵張', desc: '把目前這張畫標成 ○ 關鍵張，再按一次取消' },
+    action_shot_prev: { name: "鏡頭：上一個鏡頭", desc: "切到鏡頭列中的前一個鏡頭" },
+    action_shot_next: { name: "鏡頭：下一個鏡頭", desc: "切到鏡頭列中的下一個鏡頭" },
     action_anim_flip: { name: '動畫：手翻書（按住翻看）', desc: '按住時於前後數張之間來回翻看，放開回到原格' },
     action_anim_flip_scrub: { name: '動畫：高速翻頁（按住＋左右移動／滾輪）', desc: '按住時左右移動滑鼠或轉滾輪，在前後 3 張原畫間翻看，放開回原格' },
     action_anim_toggle_pegs: { name: '動畫：套用／暫停離位', desc: '一鍵暫停或恢復全部洋蔥皮離位，數值保留' },

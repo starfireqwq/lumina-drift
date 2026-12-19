@@ -3186,6 +3186,8 @@ export const zhCN: Translations = {
     action_anim_prev_key_drawing: { name: '上一张关键张', desc: '只在标了 ○ 的关键张之间往前跳。' },
     action_anim_next_key_drawing: { name: '下一张关键张', desc: '只在标了 ○ 的关键张之间往后跳。' },
     action_anim_mark_key: { name: '标记／取消关键张', desc: '把当前这张画标成 ○ 关键张，再按一次取消。' },
+    action_shot_prev: { name: "上一个镜头", desc: "切到镜头列中的前一个镜头。" },
+    action_shot_next: { name: "下一个镜头", desc: "切到镜头列中的下一个镜头。" },
     action_anim_flip: { name: '手翻书', desc: '按住时来回翻看前后的原画，松开后回到原帧。' },
     action_anim_flip_scrub: { name: '高速翻页', desc: '按住时左右移动鼠标或滚动滚轮，翻看前后三张原画。松开后回到原帧。' },
     action_anim_toggle_pegs: { name: '切换洋葱皮偏移', desc: '暂停或恢复所有洋葱皮偏移，同时保留偏移数值。' },

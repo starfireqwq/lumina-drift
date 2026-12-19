@@ -59,6 +59,8 @@ export interface WorkspaceKeyboardShortcutActions {
   animJumpDrawing: (dir: -1 | 1, keysOnly: boolean) => void;
   /** Marks the drawing on screen as a ○ key drawing, or clears the mark */
   animToggleKeyMark: () => void;
+  /** 多鏡頭: switch to the previous / next shot in the strip */
+  stepShot: (dir: -1 | 1) => void;
 }
 
 export interface WorkspaceKeyboardContext {
@@ -659,6 +661,12 @@ export function createWorkspaceKeyboardHandlers(
     } else if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_anim_next_key_drawing'), ev)) {
       ev.preventDefault();
       ctx.shortcutActionsRef.current.animJumpDrawing(1, true);
+    } else if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_shot_prev'), ev)) {
+      ev.preventDefault();
+      ctx.shortcutActionsRef.current.stepShot(-1);
+    } else if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_shot_next'), ev)) {
+      ev.preventDefault();
+      ctx.shortcutActionsRef.current.stepShot(1);
     } else if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_anim_mark_key'), ev)) {
       ev.preventDefault();
       ctx.shortcutActionsRef.current.animToggleKeyMark();

@@ -3186,6 +3186,8 @@ export const enUS: Translations = {
     action_anim_prev_key_drawing: { name: 'Previous Key Drawing', desc: 'Jump back between drawings marked ○ (key) only.' },
     action_anim_next_key_drawing: { name: 'Next Key Drawing', desc: 'Jump ahead between drawings marked ○ (key) only.' },
     action_anim_mark_key: { name: 'Mark Key Drawing', desc: 'Mark the drawing on screen as a ○ key drawing; press again to clear it.' },
+    action_shot_prev: { name: "Previous Shot", desc: "Switch to the previous shot in the shot strip." },
+    action_shot_next: { name: "Next Shot", desc: "Switch to the next shot in the shot strip." },
     action_anim_flip: { name: 'Flipbook', desc: 'Hold to flip through nearby drawings. Release to return to the original frame.' },
     action_anim_flip_scrub: { name: 'Scrub Flipbook', desc: 'Hold and move the mouse left or right, or scroll, to flip through three drawings on either side.' },
     action_anim_toggle_pegs: { name: 'Toggle Onion Skin Offsets', desc: 'Pause or restore all onion skin offsets while keeping their values.' },

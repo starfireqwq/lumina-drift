@@ -291,6 +291,7 @@ import { LayerPanel } from './LayerPanel';
 import { PaperTextureControls } from './PaperTextureControls';
 import { LayerCompsPopover } from './workspace/LayerCompsPopover';
 import { ShotStripPanel } from './workspace/ShotStripPanel';
+import type { ShotThumbSource } from './workspace/useShotThumbnails';
 import { loadCurrentShot, saveCurrentShot, subscribeCurrentShot } from '../services/shotStore';
 import { AdjustmentKeysSyncPrompt } from './workspace/AdjustmentKeysSyncPrompt';
 import { exportLayerCompsZip } from '../engine/layerCompsExport';
@@ -1906,6 +1907,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     animJumpKeyframe: (_dir: -1 | 1) => {},
     animJumpDrawing: (_dir: -1 | 1, _keysOnly: boolean) => {},
     animToggleKeyMark: () => {},
+    stepShot: (_dir: -1 | 1) => {},
     openLayerSearch: () => {},
     selection: { has: (): boolean => false, canPaste: (): boolean => false, invert: () => {}, copy: () => {}, copyMerged: () => {}, cut: () => {}, clear: () => {}, paste: () => {} },
   });
@@ -8251,6 +8253,17 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     if (!shot || !canEditShots) return;
     updateLayerPropsFromPanel(shotId, { meta: { ...(shot.meta ?? {}), shot: patch } });
   };
+  const shotThumbSource = useMemo<ShotThumbSource | null>(() => (canvas && shotFolders.length ? {
+    getLayers: () => layersRef.current,
+    getLayerThumb: (id) => layerManagerRef.current?.getLayerThumbnail(id, 64) ?? null,
+    subscribe: (cb) => {
+      thumbListenersRef.current.add(cb);
+      return () => { thumbListenersRef.current.delete(cb); };
+    },
+    width: canvas.width,
+    height: canvas.height,
+    bgColor: canvas.bgColor || '#FFFFFF',
+  } : null), [canvas, shotFolders.length, layers]);
   const shotFrames = useMemo(() => {
     const out = new Map<string, number>();
     for (const folder of layers) {
@@ -8343,6 +8356,11 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     if (!engine) return;
     const target = adjacentDrawingFrame(animEntries, engine.getTime(), direction, keysOnly);
     if (target !== null) engine.goTo(target);
+  };
+  shortcutActionsRef.current.stepShot = (dir) => {
+    const at = shotFolders.findIndex((s) => s.id === currentShotId);
+    const next = shotFolders[at + dir];
+    if (next) switchShot(next.id);
   };
   shortcutActionsRef.current.animToggleKeyMark = () => {
     const engine = animEngineRef.current;
@@ -9500,7 +9518,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   panelDefs.push({
     id: 'shots', title: getPanelDisplayTitle('shots', t), icon: renderPanelIcon('shots'),
     render: () => (
-      <ShotStripPanel shots={shotFolders} currentId={currentShotId} framesOf={(id) => shotFrames.get(id) ?? 0}
+      <ShotStripPanel shots={shotFolders} currentId={currentShotId} framesOf={(id) => shotFrames.get(id) ?? 0} thumbSource={shotThumbSource}
         canEdit={canEditShots} onSelect={switchShot} onConvert={() => void convertToShots()} onAdd={() => void addShot()}
         onDelete={(id) => deleteLayerFromUser(id)} onMove={(id, dir) => void moveShot(id, dir)}
         onRename={(id, name) => updateLayerPropsFromPanel(id, { name })} onUpdateShot={updateShotMeta} />
