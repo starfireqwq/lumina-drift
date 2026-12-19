@@ -62,6 +62,8 @@ export class SelectionEngine {
     kind: 'rect' | 'ellipse';
     start: { x: number; y: number };
     rect: ReturnType<typeof computeMarqueeRect>;
+    /** Set when the marquee follows a perspective plane: the closed outline replaces the box */
+    outline?: Array<{ x: number; y: number }> | null;
   } | null = null;
   private polygonPoints: Array<{ x: number; y: number }> = [];
   private polygonHover: { x: number; y: number } | null = null;
@@ -611,9 +613,14 @@ export class SelectionEngine {
     this.marquee = { kind, start: { x, y }, rect: { x, y, width: 0, height: 0 } };
   }
 
-  public updateMarquee(x: number, y: number, opts?: { square?: boolean; fromCenter?: boolean }) {
+  public updateMarquee(
+    x: number,
+    y: number,
+    opts?: { square?: boolean; fromCenter?: boolean; outline?: (rect: ReturnType<typeof computeMarqueeRect>, start: { x: number; y: number }) => Array<{ x: number; y: number }> | null },
+  ) {
     if (!this.marquee) return;
     this.marquee.rect = computeMarqueeRect(this.marquee.start, { x, y }, opts);
+    this.marquee.outline = opts?.outline?.(this.marquee.rect, this.marquee.start) ?? null;
     this.renderDraftMarquee();
   }
 
@@ -631,6 +638,7 @@ export class SelectionEngine {
       else this.renderActiveSelection();
       return this.activeSelection;
     }
+    if (draft.outline && draft.outline.length >= 3) return this.selectPolygon(draft.outline, mode, options);
     return draft.kind === 'rect'
       ? this.selectRect(x, y, width, height, mode, options)
       : this.selectEllipse(x, y, width, height, mode, options);
@@ -668,6 +676,11 @@ export class SelectionEngine {
 
   public isPolygonLassoActive(): boolean {
     return this.polygonPoints.length > 0;
+  }
+
+  public getPolygonLastPoint(): { x: number; y: number } | null {
+    const last = this.polygonPoints[this.polygonPoints.length - 1];
+    return last ? { ...last } : null;
   }
 
   public getPolygonFirstPoint(): { x: number; y: number } | null {
@@ -941,12 +954,13 @@ export class SelectionEngine {
     if (!draft) return;
     const { x, y, width, height } = draft.rect;
     const g = this.selectionGraphic.clear();
-    if (draft.kind === 'rect') g.rect(x, y, width, height);
+    if (draft.outline && draft.outline.length >= 3) g.poly(draft.outline.flatMap((p) => [p.x, p.y]), true);
+    else if (draft.kind === 'rect') g.rect(x, y, width, height);
     else g.ellipse(x + width / 2, y + height / 2, width / 2, height / 2);
     g.fill({ color: 0x60a5fa, alpha: 0.18 }).beginPath();
 
     const corners = [{ x, y }, { x: x + width, y }, { x: x + width, y: y + height }, { x, y: y + height }, { x, y }];
-    const outline = draft.kind === 'rect' ? corners : Array.from({ length: 129 }, (_, i) => {
+    const outline = draft.outline && draft.outline.length >= 3 ? [...draft.outline, draft.outline[0]] : draft.kind === 'rect' ? corners : Array.from({ length: 129 }, (_, i) => {
       const angle = i * Math.PI / 64;
       return { x: x + (1 + Math.cos(angle)) * width / 2, y: y + (1 + Math.sin(angle)) * height / 2 };
     });

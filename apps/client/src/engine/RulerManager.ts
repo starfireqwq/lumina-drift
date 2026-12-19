@@ -2,6 +2,10 @@ import {
   ActiveRulerMode,
   CanvasGuide,
   CanvasGuideAxis,
+  type CameraPerspectiveConfig,
+  createDefaultCameraConfig,
+  deriveCameraLegacyPoints,
+  normalizeCameraConfig,
   computeSymmetryPoints,
   ConcentricConfig,
   createDefaultCurveRuler,
@@ -99,6 +103,7 @@ function createDefaultRulerSettings(): RulerSettings {
       vpLocked: false,
       lockedAxis: 'auto',
       grid: structuredClone(defaultPerspectiveGrid),
+      camera: createDefaultCameraConfig(2048, 2048),
     },
     parallel: {
       angleDeg: 30,
@@ -129,7 +134,7 @@ function resizeRulerSettings(settings: RulerSettings, width: number, height: num
   const { perspective } = settings;
   return {
     symmetry: { ...settings.symmetry, centerX: cx, centerY: cy },
-    perspective: {
+    perspective: withCameraLegacy({
       ...perspective,
       horizonY: cy,
       vp1: { x: perspective.mode === '1-point' ? cx : Math.round(width * 0.1), y: cy },
@@ -137,11 +142,19 @@ function resizeRulerSettings(settings: RulerSettings, width: number, height: num
       vp3: { x: cx, y: Math.round(height * 1.5) },
       grid: { ...perspective.grid, gridOrigin: { x: cx, y: Math.round(height * 0.78) } },
       fisheye: { center: { x: cx, y: cy }, radius: Math.round(Math.min(width, height) * 0.48) },
-    },
+      camera: { ...(perspective.camera ?? createDefaultCameraConfig(width, height)), center: { x: cx, y: cy }, frameWidth: Math.max(16, Math.round(width)) },
+    }),
     concentric: { ...settings.concentric, centerX: cx, centerY: cy },
     radialLine: { ...settings.radialLine, centerX: cx, centerY: cy },
     curve: createDefaultCurveRuler(width, height),
   };
+}
+
+/** Keeps vp1/vp2/vp3/horizonY in step with the camera so older tools see the same scene. */
+function withCameraLegacy<T extends PerspectiveConfig>(perspective: T): T {
+  if (perspective.mode !== 'camera') return perspective;
+  const camera = normalizeCameraConfig(perspective.camera) ?? createDefaultCameraConfig(2048, 2048);
+  return { ...perspective, camera, ...deriveCameraLegacyPoints(camera) };
 }
 
 function clamp(value: number, min: number, max: number): number {
@@ -272,7 +285,17 @@ export class RulerManager {
       lockedAxis: partial.lockedAxis ?? previous.lockedAxis ?? 'auto',
       grid: mergePerspectiveGrid(previous.grid, partial.grid),
     };
-    this.updateRulerSettings({ perspective });
+    this.updateRulerSettings({ perspective: withCameraLegacy(perspective) });
+  }
+
+  /** Change the wide-angle camera (field of view, yaw, pitch, roll, centre, projection). */
+  public updateCamera(partial: Partial<CameraPerspectiveConfig>) {
+    const previous = this.state.perspective;
+    if (previous.vpLocked) return;
+    const base = previous.camera ?? createDefaultCameraConfig(previous.horizonY * 2 || 2048, previous.horizonY * 2 || 2048);
+    const camera = normalizeCameraConfig({ ...base, ...partial, center: { ...base.center, ...partial.center } }, base);
+    if (!camera) return;
+    this.updateRulerSettings({ perspective: withCameraLegacy({ ...previous, camera }) });
   }
 
   /** Move / resize the fisheye circle of vision (ignored while vanishing points are locked). */

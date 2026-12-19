@@ -1,5 +1,16 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
+  cameraGuideFan,
+  cameraHorizonPolylines,
+  cameraPitchForHorizonPoint,
+  cameraPitchForVerticalPoint,
+  cameraRollForPoint,
+  cameraRollHandle,
+  cameraYawForPoint,
+  normalizeCameraConfig,
+  projectCameraDirection,
+  resolveCameraVanishingPoints,
+  worldToCamera,
   computeFisheyeGuidePolylines,
   computePerspectiveGridLines,
   resolveFisheyeConfig,
@@ -51,6 +62,10 @@ type DragTarget =
   | { type: 'grid_origin' }
   | { type: 'fisheye_center' }
   | { type: 'fisheye_radius' }
+  | { type: 'camera_center' }
+  | { type: 'camera_vp'; label: 'VP1' | 'VP2' | 'VP3' }
+  | { type: 'camera_horizon' }
+  | { type: 'camera_roll' }
   | { type: 'curve_anchor'; id: string }
   | { type: 'curve_handle'; id: string; side: 'handleIn' | 'handleOut' }
   | { type: 'parallel_angle'; startX: number; startY: number; startAngle: number }
@@ -157,6 +172,21 @@ export const RulerOverlay: React.FC<RulerOverlayProps> = ({
     [isRulerVisible, state.mode, fisheyeConfig],
   );
 
+  const cameraConfig = useMemo(
+    () => (state.perspective.mode === 'camera' ? normalizeCameraConfig(state.perspective.camera) : null),
+    [state.perspective],
+  );
+  const cameraGuides = useMemo(() => {
+    if (!isRulerVisible || state.mode !== 'perspective' || !cameraConfig) return null;
+    return {
+      fans: (['VP1', 'VP2', 'VP3'] as const).map((label) => ({ label, lines: cameraGuideFan(cameraConfig, label) })),
+      horizon: cameraHorizonPolylines(cameraConfig),
+      vps: resolveCameraVanishingPoints(cameraConfig),
+      horizonAnchor: projectCameraDirection(cameraConfig, worldToCamera(cameraConfig, [0, 0, 1])),
+      rollHandle: cameraRollHandle(cameraConfig),
+    };
+  }, [isRulerVisible, state.mode, cameraConfig]);
+
   const sampledCurvePoints = useMemo(() => {
     if (!isRulerVisible || state.mode !== 'curve') return [];
     return sampleCurveRulerPoints(state.curve, 28);
@@ -198,7 +228,7 @@ export const RulerOverlay: React.FC<RulerOverlayProps> = ({
       state.mode === 'perspective' &&
       state.perspective.vpLocked &&
       (target.type === 'vp1' || target.type === 'vp2' || target.type === 'vp3' || target.type === 'horizon' ||
-        target.type === 'fisheye_center' || target.type === 'fisheye_radius')
+        target.type === 'fisheye_center' || target.type === 'fisheye_radius' || target.type.startsWith('camera_'))
     ) {
       return;
     }
@@ -263,6 +293,26 @@ export const RulerOverlay: React.FC<RulerOverlayProps> = ({
           const fe = resolveFisheyeConfig(rulerMgr.state.perspective);
           const radius = Math.round(Math.hypot(canvasPt.x - fe.center.x, canvasPt.y - fe.center.y));
           rulerMgr.updateFisheye({ center: fe.center, radius });
+          break;
+        }
+        case 'camera_center':
+          rulerMgr.updateCamera({ center: { x: Math.round(canvasPt.x), y: Math.round(canvasPt.y) } });
+          break;
+        case 'camera_vp':
+        case 'camera_horizon':
+        case 'camera_roll': {
+          const cam = normalizeCameraConfig(rulerMgr.state.perspective.camera);
+          if (!cam) break;
+          const target = dragTargetRef.current;
+          if (target.type === 'camera_horizon') {
+            rulerMgr.updateCamera({ pitch: Math.round(cameraPitchForHorizonPoint(cam, canvasPt) * 10) / 10 });
+          } else if (target.type === 'camera_roll') {
+            rulerMgr.updateCamera({ roll: Math.round(cameraRollForPoint(cam, canvasPt) * 10) / 10 });
+          } else if (target.label === 'VP3') {
+            rulerMgr.updateCamera({ pitch: Math.round(cameraPitchForVerticalPoint(cam, canvasPt) * 10) / 10 });
+          } else {
+            rulerMgr.updateCamera({ yaw: Math.round(cameraYawForPoint(cam, target.label, canvasPt) * 10) / 10 });
+          }
           break;
         }
         case 'grid_origin':
@@ -357,6 +407,7 @@ export const RulerOverlay: React.FC<RulerOverlayProps> = ({
       case 'perspective':
         if (state.perspective.mode === 'isometric') return t.rulers.isometric;
         if (state.perspective.mode === 'fisheye') return t.rulers.fisheye;
+        if (state.perspective.mode === 'camera') return t.rulers.camera;
         return `${state.perspective.mode === '1-point' ? t.rulers.point1 : state.perspective.mode === '2-point' ? t.rulers.point2 : t.rulers.point3} ${t.rulers.perspective}`;
       case 'concentric':
         return t.rulers.concentricRuler;
@@ -548,6 +599,130 @@ export const RulerOverlay: React.FC<RulerOverlayProps> = ({
             }
             return { plane, d: segmentsToPath(segs, viewRect) };
           });
+
+          if (mode === 'camera' && cameraConfig && cameraGuides) {
+            const vpColors = { VP1: '#38BDF8', VP2: '#FB7185', VP3: '#34D399' } as const;
+            const toPath = (lines: { x: number; y: number }[][]) =>
+              polylinesToPath(lines.map((line) => line.map((pt) => canvasToScreen(pt.x, pt.y))), viewRect);
+            const sCenter = canvasToScreen(cameraConfig.center.x, cameraConfig.center.y);
+            const sRoll = canvasToScreen(cameraGuides.rollHandle.x, cameraGuides.rollHandle.y);
+            const sHorizon = cameraGuides.horizonAnchor ? canvasToScreen(cameraGuides.horizonAnchor.x, cameraGuides.horizonAnchor.y) : null;
+            const handleClass = canDragVp ? 'pointer-events-auto cursor-move touch-none' : '';
+            return (
+              <g data-testid="camera-ruler-overlay">
+                {grid?.enabled && perspectiveGridLines.length > 0 && (
+                  <g data-testid="perspective-grid-lines">
+                    {gridPaths.map(({ plane, d }) => (
+                      <GuidePath key={plane} d={d} color={GRID_PLANE_COLORS[plane]} lineStyle={lineStyle} emphasis={gridEmphasis} testId={`perspective-grid-${plane}`} />
+                    ))}
+                  </g>
+                )}
+                {cameraGuides.fans.map(({ label, lines }) => (
+                  <GuidePath key={label} d={toPath(lines)} color={vpColors[label]} lineStyle={lineStyle} emphasis={0.45} testId={`camera-rays-${label.toLowerCase()}`} />
+                ))}
+                <GuidePath
+                  d={toPath(cameraGuides.horizon)}
+                  color="#06B6D4"
+                  lineStyle={lineStyle}
+                  emphasis={vpLocked ? 0.75 : 1.2}
+                  widthScale={1.6}
+                  dash={vpLocked ? '6 4' : undefined}
+                  testId="camera-horizon"
+                />
+                {sHorizon && (
+                  <g
+                    data-testid="camera-horizon-handle"
+                    transform={`translate(${sHorizon.x + 18}, ${sHorizon.y - 8})`}
+                    className={handleClass}
+                    onPointerDown={canDragVp ? (event) => handlePointerDown({ type: 'camera_horizon' }, event) : undefined}
+                  >
+                    <rect x="0" y="-12" width="128" height="18" rx="3" fill="#083344" fillOpacity="0.82" stroke="#06B6D4" strokeWidth="1" />
+                    <text x="6" y="0" fill="#67E8F9" fontSize="10" fontFamily="sans-serif" fontWeight="bold">
+                      {vpLocked ? `🔒 ${t.rulers.horizonEyeLevel}` : t.rulers.horizonEyeLevel}
+                    </text>
+                  </g>
+                )}
+                {(grid?.enabled) && (
+                  <g
+                    data-testid="perspective-grid-origin"
+                    className={canEdit ? 'pointer-events-auto cursor-move touch-none' : ''}
+                    onPointerDown={(e) => handlePointerDown({ type: 'grid_origin' }, e)}
+                  >
+                    <polygon
+                      points={`${sGridOrigin.x},${sGridOrigin.y - 9} ${sGridOrigin.x + 9},${sGridOrigin.y} ${sGridOrigin.x},${sGridOrigin.y + 9} ${sGridOrigin.x - 9},${sGridOrigin.y}`}
+                      fill="#065F46"
+                      fillOpacity="0.72"
+                      stroke="#34D399"
+                      strokeWidth="2"
+                    />
+                    <circle cx={sGridOrigin.x} cy={sGridOrigin.y} r={2.5} fill="#FFFFFF" />
+                  </g>
+                )}
+                {cameraGuides.vps.map((vp) => {
+                  const color = vpColors[vp.label];
+                  const marks: React.ReactNode[] = [];
+                  if (vp.opposite) {
+                    const so = canvasToScreen(vp.opposite.x, vp.opposite.y);
+                    marks.push(<circle key="o" cx={so.x} cy={so.y} r={4} fill="#FFFFFF" stroke={color} strokeWidth="1.5" />);
+                  }
+                  if (vp.point) {
+                    const sp = canvasToScreen(vp.point.x, vp.point.y);
+                    marks.push(
+                      <circle
+                        key="h"
+                        data-testid={`camera-${vp.label.toLowerCase()}-handle`}
+                        cx={sp.x}
+                        cy={sp.y}
+                        r={12}
+                        fill={color}
+                        fillOpacity={vpLocked ? '0.2' : '0.4'}
+                        stroke={color}
+                        strokeWidth="2"
+                        strokeDasharray={vpLocked ? '3 3' : undefined}
+                        className={canDragVp ? 'pointer-events-auto cursor-move' : ''}
+                        onPointerDown={canDragVp ? (e) => handlePointerDown({ type: 'camera_vp', label: vp.label }, e) : undefined}
+                      />,
+                      <circle key="d" cx={sp.x} cy={sp.y} r={4} fill="#FFFFFF" />,
+                      <text key="t" x={sp.x + 12} y={sp.y - 8} fill={color} fontSize="11" fontWeight="bold">
+                        {vpLocked ? `🔒 ${vp.label.replace('VP', 'VP ')}` : vp.label.replace('VP', 'VP ')}
+                      </text>,
+                    );
+                  }
+                  return <g key={vp.label}>{marks}</g>;
+                })}
+                <line x1={sCenter.x} y1={sCenter.y} x2={sRoll.x} y2={sRoll.y} stroke="#FBBF24" strokeOpacity="0.6" strokeWidth="1.5" strokeDasharray="4 3" />
+                <circle
+                  data-testid="camera-roll-handle"
+                  cx={sRoll.x}
+                  cy={sRoll.y}
+                  r={9}
+                  fill="#B45309"
+                  fillOpacity={vpLocked ? '0.2' : '0.45'}
+                  stroke="#FBBF24"
+                  strokeWidth="2"
+                  className={canDragVp ? 'pointer-events-auto cursor-grab' : ''}
+                  onPointerDown={canDragVp ? (e) => handlePointerDown({ type: 'camera_roll' }, e) : undefined}
+                />
+                <circle
+                  data-testid="camera-center-handle"
+                  cx={sCenter.x}
+                  cy={sCenter.y}
+                  r={12}
+                  fill="#B45309"
+                  fillOpacity={vpLocked ? '0.2' : '0.45'}
+                  stroke="#FBBF24"
+                  strokeWidth="2"
+                  strokeDasharray={vpLocked ? '3 3' : undefined}
+                  className={canDragVp ? 'pointer-events-auto cursor-move' : ''}
+                  onPointerDown={canDragVp ? (e) => handlePointerDown({ type: 'camera_center' }, e) : undefined}
+                />
+                <circle cx={sCenter.x} cy={sCenter.y} r={4} fill="#FFFFFF" />
+                <text x={sCenter.x + 16} y={sCenter.y + 22} fill="#FDE68A" fontSize="11" fontWeight="bold">
+                  {`${vpLocked ? '🔒 ' : ''}${Math.round(cameraConfig.fov)}°`}
+                </text>
+              </g>
+            );
+          }
 
           if (isFisheye && fisheyeConfig) {
             const { center, radius } = fisheyeConfig;

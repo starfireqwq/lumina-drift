@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { hexToRgb, rasterizeLassoMask, type LayerModel, type SelectionSnapshot, type ToolType } from '@atelier/shared';
+import { hexToRgb, perspectiveShapeOutline, rasterizeLassoMask, type LayerModel, type SelectionSnapshot, type ToolType } from '@atelier/shared';
 import { useI18n } from '../../../context/I18nContext';
 import { ClipboardStore } from '../../../services/clipboardStore';
 import type { SelectionMode } from '../ToolOptionsBar';
@@ -9,6 +9,7 @@ import { writeCanvasToSystemClipboard } from '../../../utils/clipboardImage';
 import { paintCoverage, selectionStrokeMask, type SelectionStrokePosition } from '../../../engine/selectionAdvanced';
 import { TILE_SIDE, tiledBucketFill } from '../../../engine/tiledBucketFill';
 import type { Rect } from '../../../engine/LayerManager';
+import { perspectiveQuadFor, snapEdgeToPerspective } from '../../../engine/rulerShapeSnap';
 import { deleteSelectionSlot, loadSelectionSlots, saveSelectionSlot, type SelectionSlot } from '../../../utils/selectionSlots';
 
 type ModifierKeys = { shiftKey: boolean; ctrlKey: boolean; metaKey: boolean; altKey?: boolean };
@@ -638,7 +639,17 @@ export function useSelectionTools(ctx: ToolContext) {
   };
 
   const updateMarquee = (e: { shiftKey: boolean; altKey: boolean }, local: Point) => {
-    selectionEngineRef.current?.updateMarquee(local.x, local.y, { square: e.shiftKey, fromCenter: e.altKey });
+    const kind = ctx.currentToolRef.current === 'select_ellipse' ? 'ellipse' : 'rect';
+    selectionEngineRef.current?.updateMarquee(local.x, local.y, {
+      square: e.shiftKey,
+      fromCenter: e.altKey,
+      // Perspective ruler: the box lies on a perspective plane (Shift keeps a flat square / circle)
+      outline: e.shiftKey ? undefined : (rect, start) => {
+        if (rect.width < 2 || rect.height < 2) return null;
+        const quad = perspectiveQuadFor(start, local);
+        return quad ? perspectiveShapeOutline(quad, kind, 96) : null;
+      },
+    });
   };
 
   const startMarquee = (kind: 'rect' | 'ellipse', e: ModifierKeys, local: Point) => {
@@ -686,10 +697,17 @@ export function useSelectionTools(ctx: ToolContext) {
       }
     }
     polygonLastClickRef.current = { point: local, time: now };
-    setPolygonPointCount(engine.startOrAddPolygonPoint(local.x, local.y));
+    const prev = engine.getPolygonLastPoint();
+    const at = prev ? snapEdgeToPerspective(prev, local) : local;
+    setPolygonPointCount(engine.startOrAddPolygonPoint(at.x, at.y));
   };
 
-  const updatePolygonHover = (local: Point) => selectionEngineRef.current?.updatePolygonHover(local.x, local.y);
+  const updatePolygonHover = (local: Point) => {
+    const engine = selectionEngineRef.current;
+    const prev = engine?.getPolygonLastPoint();
+    const at = prev ? snapEdgeToPerspective(prev, local) : local;
+    engine?.updatePolygonHover(at.x, at.y);
+  };
 
   const undoPolygonPoint = () => {
     polygonLastClickRef.current = null;

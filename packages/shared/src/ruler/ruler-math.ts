@@ -1,3 +1,4 @@
+import { computeCameraGridSegments, normalizeCameraConfig, snapCameraPoint, type CameraPerspectiveConfig } from './camera-perspective';
 /**
  * AtelierSync Ruler & Guideline System Math
  * Supports symmetry, perspective, parallel, concentric, radial line, and curve rulers.
@@ -48,7 +49,7 @@ export function symmetryArrayOffsets(config: Pick<SymmetryConfig, 'arrayGapX' | 
   return out;
 }
 
-export type PerspectiveMode = '1-point' | '2-point' | '3-point' | 'isometric' | 'fisheye';
+export type PerspectiveMode = '1-point' | '2-point' | '3-point' | 'isometric' | 'fisheye' | 'camera';
 
 export type PerspectiveLockedAxis = 'auto' | 'VP1' | 'VP2' | 'VP3' | 'Vertical' | 'Horizontal' | 'Center';
 
@@ -87,6 +88,8 @@ export interface PerspectiveConfig {
   grid?: PerspectiveGridConfig;
   /** Curvilinear (fisheye) perspective: the circle of vision. Used when mode === 'fisheye'. */
   fisheye?: FisheyeConfig;
+  /** Wide-angle camera perspective. Used when mode === 'camera'; vp1/vp2/vp3/horizonY mirror it. */
+  camera?: CameraPerspectiveConfig;
 }
 
 /**
@@ -259,6 +262,11 @@ export function snapPerspectivePoint(
 
   // Build candidate guideline directions through anchorPt
   const candidates: Array<{ dir: Point2D; label: string }> = [];
+
+  if (mode === 'camera') {
+    const cam = normalizeCameraConfig(config.camera);
+    if (cam) return snapCameraPoint(currentPt, anchorPt, cam, effectiveLockedAxis);
+  }
 
   if (mode === 'fisheye') {
     return snapFisheyePoint(currentPt, anchorPt, resolveFisheyeConfig(config), effectiveLockedAxis, len);
@@ -609,6 +617,10 @@ export function computePerspectiveGridLines(
     x: Number.isFinite(x) ? x : canvasWidth / 2,
     y: Number.isFinite(y) ? y : defaultY,
   };
+  if (mode === 'camera') {
+    const cam = normalizeCameraConfig(config.camera);
+    return cam ? computeCameraGridSegments(cam, grid.planes, spacing, origin) : [];
+  }
   const xTicks = gridTicks(0, canvasWidth, origin.x, spacing, GRID_LINES_PER_FAMILY);
   const yTicks = gridTicks(0, canvasHeight, origin.y, spacing, GRID_LINES_PER_FAMILY);
   const lines: PerspectiveGridLine[] = [];
