@@ -4831,4 +4831,26 @@ export interface Translations {
     searchActionPlaceholder: string;
     noMatchingActions: string;
   };
+  layerComps: {
+    title: string;
+    hint: string;
+    name: string;
+    add: string;
+    defaultName: string;
+    empty: string;
+    apply: string;
+    update: string;
+    rename: string;
+    remove: string;
+    restore: string;
+    exportAll: string;
+    exportHint: string;
+    exporting: string;
+    exported: string;
+    full: string;
+    alreadyShown: string;
+    skipped: string;
+    applied: string;
+    updated: string;
+  };
 }

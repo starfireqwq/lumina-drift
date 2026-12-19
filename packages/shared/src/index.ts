@@ -75,6 +75,7 @@ export * from './animation/storyboard';
 export * from './canvas/canvas-units';
 export * from './canvas/layer-color';
 export * from './canvas/layer-effects';
+export * from './layers/layer-comps';
 export * from './canvas/layer-tree';
 export * from './text/text-meta';
 export * from './collab/collab-room';

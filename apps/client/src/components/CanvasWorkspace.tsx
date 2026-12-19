@@ -281,6 +281,9 @@ import { ApiService } from '../services/api';
 import type { LayerCanvasItem } from '../engine/layerComposite';
 import { LayerPanel } from './LayerPanel';
 import { PaperTextureControls } from './PaperTextureControls';
+import { LayerCompsPopover } from './workspace/LayerCompsPopover';
+import { exportLayerCompsZip } from '../engine/layerCompsExport';
+import { sanitizeFileNameSegment } from '../engine/animationExport';
 import { FilterSplitOverlay } from './FilterSplitOverlay';
 import { FilterSplitView, filterSplit, useFilterSplit } from '../engine/filterSplit';
 import { sampleHistogramSource, type HistogramSample } from '../engine/color/histogram';
@@ -9271,6 +9274,27 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
           canvasBgColor={canvas.bgColor || '#FFFFFF'}
           paperVisible={paperVisible}
           paperTextureSlot={<PaperTextureControls canvasId={canvas.id} />}
+          layerCompsSlot={(
+            <LayerCompsPopover
+              canvasId={canvas.id}
+              layers={layers}
+              canChange={canManageLayer}
+              disabled={isCanvasViewer}
+              onApply={async (patches) => {
+                for (const patch of patches) updateLayerPropsFromPanel(patch.layerId, patch.props as Partial<LayerModel>);
+              }}
+              onExportAll={async (comps) => {
+                const access = projectAccessLocalRef.current;
+                if (!access) throw new Error('Layers are not ready');
+                const blob = await exportLayerCompsZip({
+                  comps, readLayers: () => access.readLayers(), width: canvas.width, height: canvas.height,
+                  bgColor: canvas.bgColor || '#FFFFFF', stem: canvas.title || 'lumina',
+                });
+                const { ExportEngine } = await import('../engine/ExportEngine');
+                await ExportEngine.saveExportBlob(blob, `${sanitizeFileNameSegment(canvas.title || 'lumina') || 'lumina'}_comps.zip`, { extension: 'zip', filterName: 'ZIP', title: t.layerComps.exportAll });
+              }}
+            />
+          )}
           paperTextureActiveLabel={isPaperTextureVisible(paperTexture) ? t.paperTexture.activeBadge : null}
           onTogglePaperVisible={() => setColorPreferences((prev) => ({
             ...prev, values: { ...prev.values, paperVisible: !prev.values.paperVisible },
