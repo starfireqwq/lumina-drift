@@ -1786,8 +1786,8 @@ function flushWebStorage(window?: BrowserWindow | null) {
   }
 }
 
+app.on('before-quit', () => flushWebStorage(mainWindow));
 app.on('before-quit', () => {
-  flushWebStorage(mainWindow);
   for (const dir of lockedShotFolders) void releaseShotFolderLock(dir);
 });
 

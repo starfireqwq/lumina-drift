@@ -4873,6 +4873,8 @@ export interface Translations {
     emptyHint: string;
     convert: string;
     convertHint: string;
+    duplicate: string;
+    copyName: string;
     fromStoryboard: string;
     fromStoryboardHint: string;
     gotoShot: string;

@@ -5067,6 +5067,8 @@ export const jaJP: Translations = {
     emptyHint: "このキャンバスを複数のショットに分けます。各ショットは独自のレイヤーとタイムラインを持ち、1 フレーム目から始まります。",
     convert: "マルチショットにする",
     convertHint: "現在のレイヤーがショット 1 になります",
+    duplicate: "ショットを複製",
+    copyName: "{name} のコピー",
     fromStoryboard: "ショットにする",
     fromStoryboardHint: "ショットのないカットごとにショットを作ります（名前・番号・色・コマ数はカットから）。以後は両方がリンクされます",
     gotoShot: "ショットへ",

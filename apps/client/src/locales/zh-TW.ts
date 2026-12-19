@@ -5066,6 +5066,8 @@ export const zhTW: Translations = {
     emptyHint: "把這張畫布分成多個鏡頭：每個鏡頭有自己的圖層和時間軸，從第 1 格算起。",
     convert: "轉成多鏡頭",
     convertHint: "目前的圖層會成為第 1 個鏡頭",
+    duplicate: "複製鏡頭",
+    copyName: "{name} 複製",
     fromStoryboard: "建立成鏡頭",
     fromStoryboardHint: "替還沒有鏡頭的分鏡格各建立一個鏡頭（名稱、編號、顏色、格數照分鏡格），之後兩邊保持連結",
     gotoShot: "前往鏡頭",

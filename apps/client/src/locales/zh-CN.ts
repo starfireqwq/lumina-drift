@@ -5066,6 +5066,8 @@ export const zhCN: Translations = {
     emptyHint: "把这张画布分成多个镜头：每个镜头有自己的图层和时间轴，从第 1 帧算起。",
     convert: "转成多镜头",
     convertHint: "当前的图层会成为第 1 个镜头",
+    duplicate: "复制镜头",
+    copyName: "{name} 副本",
     fromStoryboard: "创建为镜头",
     fromStoryboardHint: "为还没有镜头的分镜格各创建一个镜头（名称、编号、颜色、格数按分镜格），之后两边保持关联",
     gotoShot: "前往镜头",

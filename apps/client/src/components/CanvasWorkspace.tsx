@@ -9665,10 +9665,11 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       warn(err instanceof Error ? err.message : String(err), 4000);
     }
   };
-  const moveShotToEnd = async (shotId: string) => {
+  /** Puts a shot (with everything in it) right after `afterId` in the strip, or at the end */
+  const moveShotToEnd = async (shotId: string, afterId?: string) => {
     const all = tidyLayerModels(layersRef.current).layers.filter((l) => l.layerType !== 'mask');
     const shots = shotFoldersOf(all);
-    const last = shots[shots.length - 1];
+    const last = (afterId && shots.find((s) => s.id === afterId)) || shots[shots.length - 1];
     if (!last || last.id === shotId) return;
     const descending = [...all].sort((a, b) => b.sortOrder - a.sortOrder);
     const block = descending.filter((l) => shotOfLayer(all, l.id) === shotId);
@@ -9676,6 +9677,24 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     const lastBlock = rest.filter((l) => shotOfLayer(all, l.id) === last.id);
     rest.splice(rest.indexOf(lastBlock[lastBlock.length - 1]) + 1, 0, ...block);
     await Promise.resolve(onReorderLayer?.(shotId, 0, [...rest].reverse().map((l) => l.id)));
+  };
+  const duplicateShot = async (shotId: string) => {
+    const shot = layersRef.current.find((l) => l.id === shotId);
+    if (!shot || !canEditShots || autoActionBusyRef.current || canvasBusyLock.isLocked()) return;
+    try {
+      const clip = await snapshotCopiedLayers([shotId]);
+      if (!clip?.items.length) return;
+      const top = clip.items[0];
+      const { storyboardCutId: _link, ...shotMeta } = shot.meta?.shot ?? {};
+      top.model = { ...top.model, name: t.shots.copyName.replace('{name}', shot.name).slice(0, 80), meta: { ...(top.model.meta ?? {}), shot: shotMeta } };
+      const first = shotFoldersOf(layersRef.current)[0];
+      const created = await trackAutoActionEdit(pasteCopiedLayers(clip, undefined, { above: first?.id ?? null, parentId: null, keepNames: true }));
+      if (!created) return;
+      await moveShotToEnd(created, shotId);
+      switchShot(created);
+    } catch (err) {
+      warn(err instanceof Error ? err.message : String(err), 4000);
+    }
   };
   const importLuminaAsShot = () => {
     if (!canvas || !canEditShots || canvasBusyLock.isLocked()) return;
@@ -9731,7 +9750,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     render: () => (
       <ShotStripPanel shots={shotFolders} currentId={currentShotId} framesOf={(id) => shotFrames.get(id) ?? 0} thumbSource={shotThumbSource} selfId={user?.id ?? null}
         filmPlaying={filmPlaying} onPlayFilm={playFilm}
-        onImportLumina={importLuminaAsShot} onExportLumina={(id) => void exportShotAsLumina(id)}
+        onImportLumina={importLuminaAsShot} onExportLumina={(id) => void exportShotAsLumina(id)} onDuplicate={(id) => void duplicateShot(id)}
         canEdit={canEditShots} onSelect={switchShot} onConvert={() => void convertToShots()} onAdd={() => void addShot()}
         onDelete={(id) => deleteLayerFromUser(id)} onMove={(id, dir) => void moveShot(id, dir)}
         onRename={(id, name) => updateLayerPropsFromPanel(id, { name })} onUpdateShot={updateShotMeta} />

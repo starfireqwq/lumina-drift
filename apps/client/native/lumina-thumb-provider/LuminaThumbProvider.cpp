@@ -463,6 +463,8 @@ STDAPI DllRegisterServer() {
     const wchar_t* clsidKey = L"Software\\Classes\\CLSID\\{8E4A9D21-5C7B-4F3A-9B1E-6D2C8A4F0E19}";
     const wchar_t* inprocKey = L"Software\\Classes\\CLSID\\{8E4A9D21-5C7B-4F3A-9B1E-6D2C8A4F0E19}\\InprocServer32";
     const wchar_t* shellExKey = L"Software\\Classes\\.lumina\\ShellEx\\{e357fccd-a995-4576-b01f-234630154e96}";
+    // 多鏡頭動畫專案 (.luminaproj) keeps the same top-level preview.png
+    const wchar_t* projShellExKey = L"Software\\Classes\\.luminaproj\\ShellEx\\{e357fccd-a995-4576-b01f-234630154e96}";
 
     HRESULT hr = SetRegStringValue(HKEY_CURRENT_USER, clsidKey, nullptr, L"Lumina Drift Thumbnail Provider");
     if (SUCCEEDED(hr)) {
@@ -475,6 +477,9 @@ STDAPI DllRegisterServer() {
         hr = SetRegStringValue(HKEY_CURRENT_USER, shellExKey, nullptr, L"{8E4A9D21-5C7B-4F3A-9B1E-6D2C8A4F0E19}");
     }
     if (SUCCEEDED(hr)) {
+        hr = SetRegStringValue(HKEY_CURRENT_USER, projShellExKey, nullptr, L"{8E4A9D21-5C7B-4F3A-9B1E-6D2C8A4F0E19}");
+    }
+    if (SUCCEEDED(hr)) {
         SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, nullptr, nullptr);
     }
     return hr;
@@ -483,6 +488,7 @@ STDAPI DllRegisterServer() {
 STDAPI DllUnregisterServer() {
     RegDeleteTreeW(HKEY_CURRENT_USER, L"Software\\Classes\\CLSID\\{8E4A9D21-5C7B-4F3A-9B1E-6D2C8A4F0E19}");
     RegDeleteTreeW(HKEY_CURRENT_USER, L"Software\\Classes\\.lumina\\ShellEx\\{e357fccd-a995-4576-b01f-234630154e96}");
+    RegDeleteTreeW(HKEY_CURRENT_USER, L"Software\\Classes\\.luminaproj\\ShellEx\\{e357fccd-a995-4576-b01f-234630154e96}");
     SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, nullptr, nullptr);
     return S_OK;
 }

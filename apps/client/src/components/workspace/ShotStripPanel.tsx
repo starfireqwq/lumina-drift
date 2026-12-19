@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { ArrowDown, ArrowUp, Clapperboard, FileDown, FileUp, Film, Pencil, Plus, Square, Trash2 } from 'lucide-react';
+import { ArrowDown, ArrowUp, Clapperboard, Copy, FileDown, FileUp, Film, Pencil, Plus, Square, Trash2 } from 'lucide-react';
 import {
   SHOT_NOTE_MAX, SHOT_NUMBER_MAX, STORYBOARD_COLOR_TAGS, shotLabel,
   type LayerModel, type ShotMeta,
@@ -26,6 +26,8 @@ export interface ShotStripPanelProps {
   onImportLumina?: () => void;
   /** One shot (plus the shared layers) → an ordinary .lumina */
   onExportLumina?: (shotId: string) => void;
+  /** A copy of the shot with all its layers, right after it in the strip */
+  onDuplicate?: (shotId: string) => void;
   onSelect(shotId: string): void;
   onConvert(): void;
   onAdd(): void;
@@ -37,7 +39,7 @@ export interface ShotStripPanelProps {
 
 /** 鏡頭列: one tile per shot (number, name, frames, color); click to switch */
 export const ShotStripPanel: React.FC<ShotStripPanelProps> = ({
-  shots, currentId, framesOf, thumbSource, selfId, canEdit, filmPlaying, onPlayFilm, onImportLumina, onExportLumina, onSelect, onConvert, onAdd, onDelete, onMove, onRename, onUpdateShot,
+  shots, currentId, framesOf, thumbSource, selfId, canEdit, filmPlaying, onPlayFilm, onImportLumina, onExportLumina, onDuplicate, onSelect, onConvert, onAdd, onDelete, onMove, onRename, onUpdateShot,
 }) => {
   const { t } = useI18n();
   const tr = t.shots;
@@ -131,13 +133,14 @@ export const ShotStripPanel: React.FC<ShotStripPanelProps> = ({
       {current && canEdit && (
         <ShotEditor key={current.id} shot={current} onRename={(name) => onRename(current.id, name)}
           onExport={onExportLumina ? () => onExportLumina(current.id) : undefined}
+          onDuplicate={onDuplicate ? () => onDuplicate(current.id) : undefined}
           onUpdate={(patch) => onUpdateShot(current.id, patch)} onClose={() => setEditing(null)} />
       )}
     </div>
   );
 };
 
-const ShotEditor: React.FC<{ shot: LayerModel; onRename(name: string): void; onUpdate(patch: ShotMeta): void; onClose(): void; onExport?: () => void }> = ({ shot, onRename, onUpdate, onClose, onExport }) => {
+const ShotEditor: React.FC<{ shot: LayerModel; onRename(name: string): void; onUpdate(patch: ShotMeta): void; onClose(): void; onExport?: () => void; onDuplicate?: () => void }> = ({ shot, onRename, onUpdate, onClose, onExport, onDuplicate }) => {
   const { t } = useI18n();
   const tr = t.shots;
   const meta = shot.meta?.shot ?? {};
@@ -179,11 +182,18 @@ const ShotEditor: React.FC<{ shot: LayerModel; onRename(name: string): void; onU
         <input type="checkbox" className="accent-indigo-500" checked={Boolean(meta.disabled)} onChange={(e) => onUpdate({ ...meta, disabled: e.target.checked || undefined })} />
         {tr.skip}
       </label>
-      {onExport && (
-        <button type="button" className="atelier-btn w-full justify-center" data-testid="shot-export-lumina" onClick={onExport}>
-          <FileDown className="h-3.5 w-3.5" />{tr.exportLumina}
-        </button>
-      )}
+      <div className="flex gap-1">
+        {onDuplicate && (
+          <button type="button" className="atelier-btn flex-1 justify-center" data-testid="shot-duplicate" onClick={onDuplicate}>
+            <Copy className="h-3.5 w-3.5" />{tr.duplicate}
+          </button>
+        )}
+        {onExport && (
+          <button type="button" className="atelier-btn flex-1 justify-center" data-testid="shot-export-lumina" onClick={onExport}>
+            <FileDown className="h-3.5 w-3.5" />{tr.exportLumina}
+          </button>
+        )}
+      </div>
     </form>
   );
 };

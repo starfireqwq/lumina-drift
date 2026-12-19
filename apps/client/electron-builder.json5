@@ -36,6 +36,14 @@
       description: "Lumina Drift Artwork Project (.lumina)",
       role: "Editor",
       icon: "resources/lumina-file.ico"
+    },
+    {
+      ext: "luminaproj",
+      mimeType: "application/x-lumina-drift-shot-project",
+      name: "Lumina Drift Animation Project",
+      description: "Lumina Drift Animation Project (.luminaproj)",
+      role: "Editor",
+      icon: "resources/lumina-file.ico"
     }
   ],
   win: {

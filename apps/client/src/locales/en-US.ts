@@ -5066,6 +5066,8 @@ export const enUS: Translations = {
     emptyHint: "Split this canvas into shots: each shot has its own layers and timeline, starting at frame 1.",
     convert: "Make it multi-shot",
     convertHint: "The current layers become shot 1",
+    duplicate: "Duplicate shot",
+    copyName: "{name} copy",
     fromStoryboard: "Make shots",
     fromStoryboardHint: "Make a shot for each cut that has none yet (name, number, colour and frames from the cut); the two stay linked",
     gotoShot: "Go to shot",
