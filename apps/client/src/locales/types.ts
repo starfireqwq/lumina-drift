@@ -1699,6 +1699,7 @@ export interface Translations {
       zigzagRipple: string;
       pinch: string;
       highPass: string;
+      lensProjection: string;
     };
     /** Parameter names; a select's option names share this table */
     params: {
@@ -1779,7 +1780,27 @@ export interface Translations {
       ripplePond: string;
       rippleRadial: string;
       ridges: string;
+      lensFrom: string;
+      lensTo: string;
+      lensFovIn: string;
+      lensFovOut: string;
+      lensYaw: string;
+      lensPitch: string;
+      lensRoll: string;
+      lensDistortion: string;
+      lensRectilinear: string;
+      lensPanini: string;
+      lensFisheye: string;
+      lensEquisolid: string;
+      lensStereographic: string;
+      lensOrthographic: string;
+      lensCylindrical: string;
+      lensCylindricalVertical: string;
+      lensEquirectangular: string;
+      lensMercator: string;
     };
+    lensFromRuler: string;
+    lensFromRulerMissing: string;
   };
 
   /** Align & distribute layers, vector strokes, text bounds, and guides (對齊 L3) */
@@ -4802,4 +4823,16 @@ export interface Translations {
     searchActionPlaceholder: string;
     noMatchingActions: string;
   };
+  lens: {
+    rectilinear: string;
+    panini: string;
+    fisheye: string;
+    equisolid: string;
+    stereographic: string;
+    orthographic: string;
+    cylindrical: string;
+    cylindricalVertical: string;
+    equirectangular: string;
+    mercator: string;
+  },
 }

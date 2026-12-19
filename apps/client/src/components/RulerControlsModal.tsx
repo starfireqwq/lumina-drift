@@ -9,7 +9,7 @@ import type {
   PerspectiveLockedAxis,
   RulerMode,
 } from '@atelier/shared';
-import { CAMERA_FOV_MAX, CAMERA_FOV_MIN, CAMERA_LENS_PRESETS_MM, CAMERA_PITCH_LIMIT, CAMERA_ROLL_LIMIT, CAMERA_YAW_LIMIT, createDefaultCameraConfig, fovToLens, lensToFov, normalizeCameraConfig, resolveFisheyeConfig, symmetryArrayLayout, SYMMETRY_ARRAY_GAP_MAX, SYMMETRY_ARRAY_GAP_MIN, SYMMETRY_ARRAY_MAX_COPIES, SYMMETRY_ARRAY_MAX_SIDE } from '@atelier/shared';
+import { cameraFovMax, CAMERA_FOV_MIN, LENS_PROJECTIONS, type LensProjection, CAMERA_LENS_PRESETS_MM, CAMERA_PITCH_LIMIT, CAMERA_ROLL_LIMIT, CAMERA_YAW_LIMIT, createDefaultCameraConfig, fovToLens, lensToFov, normalizeCameraConfig, resolveFisheyeConfig, symmetryArrayLayout, SYMMETRY_ARRAY_GAP_MAX, SYMMETRY_ARRAY_GAP_MIN, SYMMETRY_ARRAY_MAX_COPIES, SYMMETRY_ARRAY_MAX_SIDE } from '@atelier/shared';
 import { RulerManager, RulerState } from '../engine/RulerManager';
 import { getRulerShapeSnapMode, setRulerShapeSnapMode, subscribeRulerShapeSnapMode, type RulerShapeSnapMode } from '../engine/rulerShapeSnap';
 import {
@@ -735,25 +735,27 @@ export const RulerControlsModal: React.FC<RulerControlsModalProps> = ({
                       ))}
                     </div>
                   </div>
-                  {slider('fov', t.rulers.cameraFov, CAMERA_FOV_MIN, CAMERA_FOV_MAX)}
+                  {slider('fov', t.rulers.cameraFov, CAMERA_FOV_MIN, cameraFovMax(projection))}
                   {slider('yaw', t.rulers.cameraYaw, -CAMERA_YAW_LIMIT, CAMERA_YAW_LIMIT)}
                   {slider('pitch', t.rulers.cameraPitch, -CAMERA_PITCH_LIMIT, CAMERA_PITCH_LIMIT)}
                   {slider('roll', t.rulers.cameraRoll, -CAMERA_ROLL_LIMIT, CAMERA_ROLL_LIMIT)}
                   <div className="text-[11px] font-medium text-neutral-300">{t.rulers.cameraProjection}</div>
-                  <Segmented
-                    label={t.rulers.cameraProjection}
+                  <select
+                    data-testid="camera-projection"
+                    aria-label={t.rulers.cameraProjection}
+                    disabled={locked}
                     value={projection}
-                    onChange={(next) => {
+                    onChange={(e) => {
                       if (locked) return;
-                      rulerMgr.updateCamera({ projection: next });
+                      rulerMgr.updateCamera({ projection: e.target.value as LensProjection });
                       commitIfBound();
                     }}
-                    options={[
-                      { id: 'rectilinear', label: t.rulers.cameraProjRectilinear },
-                      { id: 'panini', label: t.rulers.cameraProjPanini },
-                      { id: 'fisheye', label: t.rulers.cameraProjFisheye },
-                    ]}
-                  />
+                    className="h-7 w-full rounded border border-neutral-800 bg-neutral-900 px-2 text-[11px] text-neutral-200 outline-none focus:border-indigo-500 disabled:opacity-45"
+                  >
+                    {LENS_PROJECTIONS.map((id) => (
+                      <option key={id} value={id}>{t.lens[id]}</option>
+                    ))}
+                  </select>
                   {projection === 'rectilinear' && cam.fov > 110 && (
                     <p className="text-[10px] leading-snug text-amber-300/90" data-testid="camera-wide-warning">{t.rulers.cameraWideWarn}</p>
                   )}

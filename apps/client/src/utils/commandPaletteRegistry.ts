@@ -565,6 +565,7 @@ const FILTER_ALIASES: Record<FilterItemKey, readonly string[]> = {
   soften: ['柔化', 'Soften', 'やわらかく'],
   wave: ['波浪', 'Wave', 'ウェーブ'],
   spherize: ['球面化', 'Spherize'],
+  lensProjection: ['鏡頭投影', '镜头投影', 'Lens Projection', 'レンズ投影', '魚眼', '鱼眼', 'fisheye', 'panorama'],
   sharpen: ['銳化', '锐化', 'Sharpen', 'シャープにする'],
   unsharp: ['進階銳化', '高级锐化', 'Fine Sharpen', '細かなシャープ'],
   monoTint: ['單色著色', '单色着色', 'Monochrome Tint', '単色カラー化'],

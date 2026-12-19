@@ -5,7 +5,7 @@
  * the distortions, and unsharp masking.
  */
 import { tripleBoxBlur } from './effect-filters';
-
+import { lensForward, lensInverse, lensRadialDistort, lensScale, lensViewRotation, type LensProjection } from '../ruler/lens-projection';
 export type MotionDirection = 'both' | 'forward' | 'backward';
 
 /**
@@ -347,4 +347,50 @@ export function highPass(pixels: Uint8Array | Uint8ClampedArray, width: number, 
     }
   }
   return output;
+}
+
+export interface LensReprojectOptions {
+  from: LensProjection;
+  to: LensProjection;
+  /** Horizontal field of view the picture already covers across its width (degrees). */
+  fovIn: number;
+  /** Horizontal field of view the result should show across its width (degrees). */
+  fovOut: number;
+  /** Turns the view: right, up, counter-clockwise (degrees). */
+  yaw: number;
+  pitch: number;
+  roll: number;
+  /** Barrel (+) / pincushion (−) lens distortion on the result, −100…100. */
+  distortion: number;
+  /** Optical centre in pixels. */
+  cx: number;
+  cy: number;
+  /** Width the fields of view span (defaults to the picture width). */
+  frameWidth?: number;
+}
+
+/**
+ * 鏡頭投影: treats the picture as a photo taken through one lens projection and re-shoots the same
+ * view through another (and/or a turned camera). Parts of the view the source never saw stay clear.
+ */
+export function lensReproject(pixels: Uint8Array | Uint8ClampedArray, width: number, height: number, o: LensReprojectOptions) {
+  const frame = o.frameWidth && o.frameWidth > 0 ? o.frameWidth : width;
+  const kIn = lensScale(o.from, o.fovIn, frame);
+  const kOut = lensScale(o.to, o.fovOut, frame);
+  const turn = lensViewRotation(o.yaw, o.pitch, o.roll);
+  const identityTurn = !o.yaw && !o.pitch && !o.roll;
+  const normRadius = Math.hypot(width, height) / 2;
+  return remap(pixels, width, height, (x, y) => {
+    let ox = x - o.cx;
+    let oy = y - o.cy;
+    if (o.distortion) [ox, oy] = lensRadialDistort(ox, oy, -o.distortion, normRadius);
+    const d = lensInverse(o.to, ox / kOut, oy / kOut);
+    if (!d) return [-10, -10];
+    const src = lensForward(o.from, identityTurn ? d : turn(d));
+    if (!src) return [-10, -10];
+    const sx = o.cx + src[0] * kIn;
+    const sy = o.cy + src[1] * kIn;
+    if (sx < -1 || sy < -1 || sx > width || sy > height) return [-10, -10];
+    return [sx, sy];
+  });
 }

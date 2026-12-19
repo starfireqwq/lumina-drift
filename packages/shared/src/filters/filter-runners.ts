@@ -11,9 +11,13 @@ import {
 import { adjustColor, grayscalePixels, levelsLut, mapChannels, monoTintPixels, thresholdPixels } from './color-filters';
 import { changeLineWidth, despeckle, extractLines, recolorLines, smoothJaggies } from './lineart-filters';
 import { boxBlur, dropShadow, edgeToLineart, emboss, glow, mosaic, outline, radialChromatic } from './effect-filters';
-import { highPass, motionBlur, pinch, polarCoords, soften, spherize, unsharpMask, wave, zigzagRipple, zoomBlur } from './blur-distort-filters';
+import { highPass, lensReproject, motionBlur, pinch, polarCoords, soften, spherize, unsharpMask, wave, zigzagRipple, zoomBlur } from './blur-distort-filters';
 import { focusLines, gridPattern, perlinNoise } from './render-filters';
 import { downscale, upscale } from './resample';
+import { LENS_PROJECTIONS, type LensProjection } from '../ruler/lens-projection';
+
+/** Lens projection filter targets, the default (panorama) first */
+const LENS_TARGETS: readonly LensProjection[] = ['panini', ...LENS_PROJECTIONS.filter((p) => p !== 'panini')];
 
 /** A '#rrggbb' setting, or the fallback */
 function filterColor(values: FilterValues, key: string, fallback: string) {
@@ -156,6 +160,25 @@ export const PIXEL_FILTER_RUNNERS: Readonly<Record<string, PixelFilterRunner>> =
         filterChoice(v, 'style', ['pond', 'radial'] as const),
         filterNumber(v, 'amount', 30), filterNumber(v, 'ridges', 5),
       );
+    },
+  },
+  lensProjection: {
+    draft: { points: ['center'] },
+    run: ({ pixels, width, height }, v) => {
+      const c = filterPoint(v, 'center', width, height);
+      return lensReproject(pixels, width, height, {
+        from: filterChoice(v, 'from', LENS_PROJECTIONS),
+        to: filterChoice(v, 'to', LENS_TARGETS),
+        fovIn: filterNumber(v, 'fovIn', 90),
+        fovOut: filterNumber(v, 'fovOut', 90),
+        yaw: filterNumber(v, 'yaw', 0),
+        pitch: filterNumber(v, 'pitch', 0),
+        roll: filterNumber(v, 'roll', 0),
+        distortion: filterNumber(v, 'distortion', 0),
+        cx: c.x,
+        cy: c.y,
+        frameWidth: width * Math.min(20, Math.max(0.05, filterNumber(v, 'frameScale', 1))),
+      });
     },
   },
   pinch: {
