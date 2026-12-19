@@ -97,6 +97,7 @@ import {
   type AdjustmentKind,
   type AdjustmentKey,
   hideOtherShots,
+  shotLabel,
   layersInShot,
   mergeShotOrder,
   resolveCurrentShot,
@@ -1222,10 +1223,10 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   // The keyframed layer being drawn on (set below once the tool and the timeline are known)
   const originalEditRef = useRef<string | null>(null);
   const liveKeyframePreviewRef = useRef<{ layerId: string; frame: number; evaluated: EvaluatedTransform } | null>(null);
-  const displayLayersFor = (ls: LayerModel[], opts: { personal?: boolean; time?: number; only?: Set<string> | null } = {}) => {
+  const displayLayersFor = (ls: LayerModel[], opts: { personal?: boolean; time?: number; only?: Set<string> | null; shot?: string | null } = {}) => {
     const vis = localVisibilityRef.current;
     let local = opts.personal === false ? ls : ls.map((l) => (l.id in vis ? { ...l, isVisible: vis[l.id] } : l));
-    local = hideOtherShots(local, currentShotIdRef.current);
+    local = hideOtherShots(local, opts.shot ?? currentShotIdRef.current);
     const engine = animEngineRef.current;
     const exporting = opts.time !== undefined;
     const preview = !exporting ? liveKeyframePreviewRef.current : null;
@@ -7557,7 +7558,9 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     onSelectLayer?.(celLayerOf(entry) ?? folderId);
   };
   /** GIF / video / sequence frames: one segment per distinct picture (held cels become one longer frame, keyframed moves get every step) */
-  const planAnimationExport = ({ scope, useRange, range: explicitRange, transparent, useCamera }: AnimationExportPlanRequest): AnimationExportPlan | null => {
+  const planAnimationExport = (req: AnimationExportPlanRequest): AnimationExportPlan | null => {
+    if (req.film || req.shotId) return planShotsExport(req);
+    const { scope, useRange, range: explicitRange, transparent, useCamera } = req;
     const lm = layerManagerRef.current;
     const engine = animationEngine;
     if (!lm || !engine || !canvas || !animFolder) return null;
@@ -7613,6 +7616,52 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       },
     };
   };
+
+  /**
+   * 多鏡頭 export: one shot, or the whole film (every shot not marked skip, one after another).
+   * Each shot is the whole picture from its first frame to its last; the film's frame numbers run on
+   * across shots. The camera is left out (each shot may frame differently).
+   */
+  const planShotsExport = ({ film, shotId, transparent }: AnimationExportPlanRequest): AnimationExportPlan | null => {
+    const lm = layerManagerRef.current;
+    if (!lm || !canvas) return null;
+    const all = layersRef.current;
+    const order = film
+      ? shotFoldersOf(all).filter((s) => !s.meta?.shot?.disabled)
+      : shotFoldersOf(all).filter((s) => s.id === shotId);
+    if (!order.length) return null;
+    const parts: Array<{ id: string; offset: number; length: number }> = [];
+    const segments: Array<{ time: number; hold: number }> = [];
+    let offset = 0;
+    for (const shot of order) {
+      const length = Math.max(1, shotFrames.get(shot.id) ?? 0);
+      const sub = hideOtherShots(layersInShot(all, shot.id), shot.id);
+      for (const seg of exportSegments(sub, 0, length - 1, null, canvas.width, canvas.height)) {
+        segments.push({ time: offset + seg.time, hold: seg.hold });
+      }
+      parts.push({ id: shot.id, offset, length });
+      offset += length;
+    }
+    return {
+      width: canvas.width,
+      height: canvas.height,
+      bgColor: canvas.bgColor || '#FFFFFF',
+      segments,
+      render: (time) => {
+        const part = parts.find((p) => time >= p.offset && time < p.offset + p.length) ?? parts[parts.length - 1];
+        lm.syncLayers(displayLayersFor(layersRef.current, { personal: false, time: time - part.offset, only: null, shot: part.id }));
+        return lm.renderCompositeCanvas({ transparent: Boolean(transparent) });
+      },
+      done: () => {
+        lm.syncLayers(displayLayersFor(layersRef.current));
+        requestRenderRef.current();
+      },
+    };
+  };
+  const exportShots = useMemo(
+    () => (shotFolders.length ? shotFolders.map((s, i) => ({ id: s.id, label: `${shotLabel(s, i)} ${s.name}`.trim(), disabled: Boolean(s.meta?.shot?.disabled) })) : undefined),
+    [shotFolders],
+  );
 
   // Phase E1/E3 CRUD helpers (reuse existing layer sync, scoped undo, and room ACL)
   const createCameraLayer = async (meta: CameraFrameMeta) => {
@@ -8252,6 +8301,34 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     const shot = layersRef.current.find((l) => l.id === shotId);
     if (!shot || !canEditShots) return;
     updateLayerPropsFromPanel(shotId, { meta: { ...(shot.meta ?? {}), shot: patch } });
+  };
+  // 全片播放: every shot not marked skip, one after another; the strip follows the shot on screen
+  const [filmPlaying, setFilmPlaying] = useState(false);
+  useEffect(() => {
+    const engine = animationEngine;
+    if (!engine) return;
+    return engine.onPlaybackStateChange(() => setFilmPlaying(engine.isPlayingFilm()));
+  }, [animationEngine]);
+  const playFilm = () => {
+    const engine = animEngineRef.current;
+    if (!engine) return;
+    if (engine.isPlayingFilm()) {
+      engine.pause();
+      return;
+    }
+    const playable = () => shotFoldersOf(layersRef.current).filter((s) => !s.meta?.shot?.disabled);
+    const first = playable()[0];
+    if (!first) return;
+    engine.pause();
+    switchShot(first.id);
+    engine.playFilm(() => {
+      const order = playable();
+      const at = order.findIndex((s) => s.id === currentShotIdRef.current);
+      const next = order[at + 1];
+      if (!next) return false;
+      switchShot(next.id);
+      return true;
+    });
   };
   const shotThumbSource = useMemo<ShotThumbSource | null>(() => (canvas && shotFolders.length ? {
     getLayers: () => layersRef.current,
@@ -9519,6 +9596,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     id: 'shots', title: getPanelDisplayTitle('shots', t), icon: renderPanelIcon('shots'),
     render: () => (
       <ShotStripPanel shots={shotFolders} currentId={currentShotId} framesOf={(id) => shotFrames.get(id) ?? 0} thumbSource={shotThumbSource}
+        filmPlaying={filmPlaying} onPlayFilm={playFilm}
         canEdit={canEditShots} onSelect={switchShot} onConvert={() => void convertToShots()} onAdd={() => void addShot()}
         onDelete={(id) => deleteLayerFromUser(id)} onMove={(id, dir) => void moveShot(id, dir)}
         onRename={(id, name) => updateLayerPropsFromPanel(id, { name })} onUpdateShot={updateShotMeta} />
@@ -10591,6 +10669,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                 onFpsChange={setAnimationFps}
                 onSelectCell={selectAnimationCell}
                 planExport={planAnimationExport}
+                exportShots={exportShots}
                 planCelExport={planCelExport}
                 cameraLayer={cameraLayer}
                 cameraWindowOpen={cameraWindowOpen}
@@ -10725,7 +10804,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                   {playbackWindowOpen && animationEngine && (
                     <Suspense fallback={null}>
                       <PlaybackPanelWindow engine={animationEngine} canEditFps={Boolean(animFolder && canManageLayer(animFolder))}
-                        onFpsChange={setAnimationFps} onClose={() => setPlaybackWindowOpen(false)} />
+                        onFpsChange={setAnimationFps} onClose={() => setPlaybackWindowOpen(false)}
+                        onPlayFilm={shotFolders.length ? playFilm : undefined} />
                     </Suspense>
                   )}
                   {audioWindowOpen && (

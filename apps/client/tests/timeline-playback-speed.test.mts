@@ -53,3 +53,38 @@ test('without frame dropping every frame shows, one per due tick', () => {
   engine.setPlaybackOptions({ speed: 1, dropFrames: true });
   engine.pause();
 });
+
+test('whole-film playback runs each shot to its end, then asks for the next one', () => {
+  const engine = new AnimationEngine();
+  engine.setFps(10);
+  engine.setPlaybackOptions({ speed: 1, dropFrames: true });
+  engine.setLoop(true);
+  engine.setLength(3);
+  engine.setRange({ start: 1, end: 1 }); // a film ignores the range and the loop
+  const lengths = [2];
+  let calls = 0;
+  engine.playFilm(() => {
+    calls += 1;
+    const next = lengths.shift();
+    if (next === undefined) return false;
+    engine.setLength(next);
+    return true;
+  });
+  (engine as unknown as Ticking).startClock(1000);
+  tickAt(engine, 1110);
+  assert.equal(engine.getTime(), 1);
+  tickAt(engine, 1210);
+  assert.equal(engine.getTime(), 2);
+  assert.equal(calls, 0, 'the last frame keeps its time');
+  tickAt(engine, 1310);
+  assert.equal(calls, 1);
+  assert.equal(engine.getTime(), 0);
+  assert.ok(engine.isPlayingFilm());
+  tickAt(engine, 1410);
+  assert.equal(engine.getTime(), 1);
+  tickAt(engine, 1510);
+  assert.equal(calls, 2);
+  assert.equal(engine.getIsPlaying(), false);
+  assert.equal(engine.isPlayingFilm(), false);
+  engine.setRange(null);
+});

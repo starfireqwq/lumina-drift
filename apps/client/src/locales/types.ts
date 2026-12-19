@@ -4873,6 +4873,13 @@ export interface Translations {
     emptyHint: string;
     convert: string;
     convertHint: string;
+    exportShots: string;
+    exportCurrent: string;
+    exportFilm: string;
+    exportEach: string;
+    exportFilmHint: string;
+    playFilm: string;
+    stopFilm: string;
     pack: string;
     packed: string;
     folderLocked: string;

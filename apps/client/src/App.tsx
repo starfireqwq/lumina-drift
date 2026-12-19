@@ -1,11 +1,12 @@
 import React, { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { toggleGrayscaleView, useGrayscaleView } from './engine/color/grayscaleView';
 import { getColorWheelLayout, saveColorWheelLayout, useColorWheelLayout } from './engine/color/colorWheelLayout';
-import { BlendMode, CanvasMemberModel, CanvasModel, CanvasUnit, CreateCanvasDto, LayerMeta, LayerModel, LayerType, RoomCollabActorRole, clampDpi, getCanvasRoleCapabilities, shotFoldersOf, tidyLayerModels, type AdjustmentKind } from '@atelier/shared';
+import { BlendMode, CanvasMemberModel, CanvasModel, CanvasUnit, CreateCanvasDto, LayerMeta, LayerModel, LayerType, RoomCollabActorRole, clampDpi, getCanvasRoleCapabilities, resolveCurrentShot, shotFoldersOf, shotOfLayer, tidyLayerModels, type AdjustmentKind } from '@atelier/shared';
 import { ApiService } from './services/api';
 import { OfflineSessionStore } from './services/offlineStore';
 import { restoreImportedFonts } from './services/fontLibrary';
 import { detectProjectSaveFormat, isSupportedProjectFileName } from './utils/projectFileFormat';
+import { loadCurrentShot } from './services/shotStore';
 import { nextIncrementalName } from '../electron/incrementalSave';
 import {
   buildAutoSaveFilename,
@@ -1368,6 +1369,18 @@ const AppContent: React.FC = () => {
           targetParent = leftGroup.parentId;
           const inside = (l: LayerModel): boolean => { for (let p = l.parentId; p; p = layers.find((x) => x.id === p)?.parentId ?? null) if (p === leftGroup!.id) return true; return false; };
           targetAbove = [leftGroup, ...layers.filter(inside)].sort((a, b) => b.sortOrder - a.sortOrder)[0].id; // above everything it held
+        }
+      }
+      // 多鏡頭: a layer made outside every shot (no layer picked, or one in another shot) lands at the top
+      // of this viewer's current shot; layers made next to a shared layer stay shared, and new shots stay on top
+      if (!targetParent && layerType !== 'mask' && !extra?.meta?.shot && !extra?.belowLayerId && shotFoldersOf(layers).length) {
+        const current = resolveCurrentShot(layers, loadCurrentShot(activeCanvasId));
+        const anchor = targetAbove ? layers.find((l) => l.id === targetAbove) : null;
+        const anchorShot = anchor ? shotOfLayer(layers, anchor.id) : null;
+        if (current && (!anchor || (anchorShot && anchorShot !== current))) {
+          targetParent = current;
+          targetAbove = undefined;
+          extra = { ...extra, belowLayerId: current };
         }
       }
       const autoClip = Boolean(extra?.autoClip) && layerType !== 'group' && layerType !== 'mask' &&

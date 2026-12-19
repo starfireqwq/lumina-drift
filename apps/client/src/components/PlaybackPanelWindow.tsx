@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { ChevronLeft, ChevronRight, Clapperboard, Pause, Play, Repeat, SkipBack, SkipForward } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Clapperboard, Film, Pause, Play, Repeat, SkipBack, SkipForward } from 'lucide-react';
 import { useI18n } from '../context/I18nContext';
 import { type AnimationEngine, ANIMATION_FPS_CHOICES as PLAYBACK_PANEL_FPS, PLAYBACK_SPEEDS, markPlaybackRange as markRange } from '../engine/AnimationEngine';
 import { ToolWindow } from './workspace/ToolWindow';
@@ -14,7 +14,9 @@ export const PlaybackPanelWindow: React.FC<{
   canEditFps: boolean;
   onFpsChange: (fps: number) => void;
   onClose: () => void;
-}> = ({ engine, canEditFps, onFpsChange, onClose }) => {
+  /** 多鏡頭: play every shot in order */
+  onPlayFilm?: () => void;
+}> = ({ engine, canEditFps, onFpsChange, onClose, onPlayFilm }) => {
   const { t } = useI18n();
   const a = t.animation;
   const [, setTick] = useState(0);
@@ -54,6 +56,13 @@ export const PlaybackPanelWindow: React.FC<{
         <button type="button" onClick={() => engine.setLoop(!loop)} aria-pressed={loop} aria-label={a.loop} title={a.loop}
           className={`${btn} ${loop ? 'text-amber-300' : ''}`}><Repeat className="h-4 w-4" /></button>
       </div>
+
+      {onPlayFilm && (
+        <button type="button" data-testid="playback-panel-film" onClick={onPlayFilm} aria-pressed={engine.isPlayingFilm()}
+          className={`flex w-full items-center justify-center gap-1.5 rounded-lg border px-2 py-1 text-[11px] font-medium transition ${engine.isPlayingFilm() ? 'border-amber-400/70 bg-amber-500/20 text-amber-100' : 'border-neutral-700/80 bg-neutral-900/70 text-neutral-300 hover:bg-neutral-800'}`}>
+          <Film className="h-3.5 w-3.5" />{engine.isPlayingFilm() ? t.shots.stopFilm : t.shots.playFilm}
+        </button>
+      )}
 
       <div className="flex items-center justify-between font-mono text-[11px] text-neutral-400">
         <span data-testid="playback-panel-frame">{a.playbackFrame.replace('{frame}', String(time + 1))}</span>

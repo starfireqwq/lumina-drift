@@ -63,6 +63,7 @@ import type {
   AnimationCelExportPlan,
   AnimationExportPlan,
   AnimationExportPlanRequest,
+  AnimationExportShot,
   AnimationExportScope,
 } from './AnimationTimelineBar';
 
@@ -96,6 +97,8 @@ export interface AnimationExportModalProps {
   /** Phase E1: active 2D camera frame output dimensions when a visible camera layer exists */
   cameraFrameSize?: { width: number; height: number } | null;
   planExport: (opts: AnimationExportPlanRequest) => AnimationExportPlan | null;
+  /** 多鏡頭: the shots in strip order (export the current shot, the whole film, or each shot) */
+  exportShots?: AnimationExportShot[];
   planCelExport?: (opts: { folderIds: string[] }) => AnimationCelExportPlan | null;
   /** Phase 6.1: Audio layers & local asset summaries for MP4/WebM audio mixing */
   audioLayers?: LayerModel[];
@@ -116,6 +119,7 @@ export const AnimationExportModal: React.FC<AnimationExportModalProps> = ({
   cameraCropRect = null,
   cameraFrameSize = null,
   planExport,
+  exportShots,
   planCelExport,
   audioLayers = [],
   audioAssetSummaries = {},
@@ -141,6 +145,8 @@ export const AnimationExportModal: React.FC<AnimationExportModalProps> = ({
   const [includeAudio, setIncludeAudio] = useState<boolean>(true);
   const [videoResolution, setVideoResolution] = useState<VideoExportResolution>('4k');
   const [scope, setScope] = useState<AnimationExportScope>('folder');
+  /** 多鏡頭: the current shot (the usual options), the whole film as one file, or one file per shot */
+  const [shotScope, setShotScope] = useState<'current' | 'film' | 'each'>('current');
   const [useCameraFrame, setUseCameraFrame] = useState<boolean>(Boolean(cameraFrameSize));
   const [rangeMode, setRangeMode] = useState<ExportRangeMode>('all');
   const [customStartText, setCustomStartText] = useState('1');
@@ -303,6 +309,13 @@ export const AnimationExportModal: React.FC<AnimationExportModalProps> = ({
     let pickedDirId: string | null = null;
     const ensureFolderWriter = async (dest: 'zip' | 'folder') => {
       if (dest !== 'folder' || !folderBridge) return undefined;
+      if (pickedDirId) {
+        const dirId = pickedDirId;
+        return async (fileName: string, data: Uint8Array) => {
+          const res = await folderBridge.writeFile(dirId, fileName, data);
+          if (!res.ok) throw new Error(res.error || 'Write failed');
+        };
+      }
       const pick = await folderBridge.pickDirectory(t.animation.exportPickFolder);
       if (pick.canceled || !pick.dirId) return null;
       pickedDirId = pick.dirId;
@@ -324,234 +337,282 @@ export const AnimationExportModal: React.FC<AnimationExportModalProps> = ({
       setProgressText(t.animation.preparing);
       const { ExportEngine } = await import('../engine/ExportEngine');
 
-      if (mode === 'apng' || mode === 'spritesheet') {
-        // Transparent frames: APNG keeps full alpha, a sprite sheet is cut out by game engines
-        const plan = planExport({
-          scope,
-          useRange: rangeMode === 'playback',
-          range: { start: resolvedRange.start, end: resolvedRange.end },
-          transparent: true,
-          useCamera: applyingCamera,
-        });
-        if (!plan || plan.segments.length === 0) {
-          setStatusNotice({ kind: 'error', text: t.animation.noFramesToExport });
-          return;
-        }
-        try {
-          const crop = applyingCamera ? null : cameraCropRect;
-          const region = crop ?? { x: 0, y: 0, width: plan.width, height: plan.height };
-          const total = plan.segments.length;
-          const sheet = mode === 'spritesheet'
-            ? planSpriteSheet(total, region.width, region.height, { columns: spriteColumns, padding: spritePadding })
-            : null;
-          const out = document.createElement('canvas');
-          out.width = sheet ? sheet.sheetWidth : region.width;
-          out.height = sheet ? sheet.sheetHeight : region.height;
-          const octx = out.getContext('2d', { willReadFrequently: !sheet })!;
-          const apngFrames: ApngFrame[] = [];
-          for (let i = 0; i < total; i++) {
-            if (controller.signal.aborted) throw new DOMException('aborted', 'AbortError');
-            exportBusy.update({ progress: Math.round(((i + 1) / total) * 100), detail: `${i + 1}/${total}` });
-            setProgressText(t.animation.renderingFrame.replace('{current}', String(i + 1)).replace('{total}', String(total)));
-            await new Promise((r) => setTimeout(r, 0));
-            const frame = plan.render(plan.segments[i].time);
-            if (sheet) {
-              const r = sheet.rects[i];
-              octx.imageSmoothingQuality = 'high';
-              octx.drawImage(frame, region.x, region.y, region.width, region.height, r.x, r.y, r.w, r.h);
-            } else {
-              octx.clearRect(0, 0, out.width, out.height);
-              octx.drawImage(frame, region.x, region.y, region.width, region.height, 0, 0, region.width, region.height);
-              apngFrames.push({
-                rgba: octx.getImageData(0, 0, out.width, out.height).data.slice(),
-                delayMs: (Math.max(1, plan.segments[i].hold) * 1000) / Math.max(1, fps),
-              });
-            }
-          }
-          setProgressText(t.studioPlus.encoding);
-          const stamp = Date.now();
-          if (sheet) {
-            const png = await new Promise<Blob>((resolve, reject) => out.toBlob((b) => (b ? resolve(b) : reject(new Error('png encode failed'))), 'image/png'));
-            const imageName = `spritesheet_${stamp}.png`;
-            const atlas = buildSpriteAtlas(sheet, plan.segments.map((s) => s.hold), fps, imageName);
-            const { default: JSZip } = await import('jszip');
-            const zip = new JSZip();
-            zip.file(imageName, png);
-            zip.file(`spritesheet_${stamp}.json`, JSON.stringify(atlas, null, 2));
-            ExportEngine.downloadBlob(await zip.generateAsync({ type: 'blob' }), `spritesheet_${stamp}.zip`);
-          } else {
-            const bytes = await encodeApng(apngFrames, out.width, out.height);
-            ExportEngine.downloadBlob(new Blob([bytes as BlobPart], { type: 'image/apng' }), `animation_${stamp}.png`);
-          }
-          onClose();
-        } finally {
-          plan.done();
-        }
-        return;
-      }
-
-      if (mode === 'mp4' || mode === 'gif') {
-        const plan = planExport({
-          scope,
-          useRange: rangeMode === 'playback',
-          range: { start: resolvedRange.start, end: resolvedRange.end },
-          transparent: mode === 'gif' && gifTransparent,
-          useCamera: applyingCamera,
-        });
-        if (!plan || plan.segments.length === 0) {
-          setStatusNotice({ kind: 'error', text: t.animation.noFramesToExport });
-          return;
-        }
-        try {
-          const total = plan.segments.length;
-          const next = async (i: number) => {
-            exportBusy.update({
-              progress: Math.round(((i + 1) / Math.max(1, total)) * 100),
-              detail: `${i + 1}/${total}`,
-            });
-            setProgressText(
-              t.animation.renderingFrame.replace('{current}', String(i + 1)).replace('{total}', String(total))
-            );
-            await new Promise((r) => setTimeout(r, 0));
-            return { canvas: plan.render(plan.segments[i].time), hold: plan.segments[i].hold };
-          };
-          let blob: Blob;
-          const effectiveCrop = applyingCamera ? null : cameraCropRect;
-          if (mode === 'gif') {
-            blob = await ExportEngine.exportGifAnimation(next, total, plan.width, plan.height, fps, {
-              signal: controller.signal,
-              cropRegion: effectiveCrop,
-              transparent: gifTransparent,
-            });
-          } else {
-            const playableAudioTracks: PlayableAudioTrackItem[] = audioLayers
-              .filter((layer) => isAudioLayer(layer) && layer.isVisible)
-              .map((layer) => ({
-                layerId: layer.id,
-                meta: normalizeAudioTrackMeta(layer.meta?.audio),
-              }));
-            const audioMix =
-              includeAudio && playableAudioTracks.length > 0
-                ? await renderMixedAudioTrack(
-                    playableAudioTracks,
-                    resolvedRange.start,
-                    resolvedRange.end,
-                    fps,
-                    48000
-                  )
-                : null;
-            const audioFallbackRef: { reason: AudioMuxFallbackReason } = { reason: 'none' };
-            blob = await ExportEngine.exportVideoAnimation(
-              next,
-              total,
-              plan.width,
-              plan.height,
-              fps,
-              videoContainer,
-              videoResolution,
-              {
-                signal: controller.signal,
-                cropRegion: effectiveCrop,
-                includeAudio,
-                audioMix,
-                onAudioFallback: (reason) => {
-                  audioFallbackRef.reason = reason;
-                },
-                onProgress: ({ currentFrame, totalFrames }) => {
-                  setProgressText(
-                    t.animation.exportEncodingFrame
-                      .replace('{current}', String(currentFrame))
-                      .replace('{total}', String(totalFrames))
-                  );
-                },
-              }
-            );
-            const ext = getVideoExtensionFromBlob(blob, videoContainer);
-            ExportEngine.downloadBlob(blob, `animation_${Date.now()}.${ext}`);
-            if (
-              includeAudio &&
-              audioMix &&
-              audioMix.mixedTrackCount > 0 &&
-              (audioFallbackRef.reason === 'encoder-unsupported' || audioFallbackRef.reason === 'encode-failed')
-            ) {
-              setStatusNotice({
-                kind: 'success',
-                text:
-                  audioFallbackRef.reason === 'encoder-unsupported'
-                    ? t.animation.exportAudioEncoderUnsupported
-                    : t.animation.exportAudioMixFallback,
-              });
-            } else {
-              onClose();
-            }
+      // 多鏡頭: the whole film or one file per shot (each shot's files are put in one ZIP)
+      const multiShot = shotScope !== 'current' && Boolean(exportShots?.length);
+      const eachShots = shotScope === 'each' && exportShots?.length ? exportShots.filter((sh) => !sh.disabled) : null;
+      let run: AnimationExportShot | null = null;
+      const collected: Array<{ name: string; blob: Blob }> = [];
+      const fileSafe = (name: string) => name.replace(/[\\/:*?"<>|\s]+/g, '_').replace(/^_+|_+$/g, '') || 'shot';
+      const planFor = (req: AnimationExportPlanRequest) => planExport({
+        ...req,
+        ...(shotScope === 'film' && multiShot ? { film: true } : {}),
+        ...(run ? { shotId: run.id } : {}),
+      });
+      const deliver = (blob: Blob, name: string) => {
+        if (eachShots) collected.push({ name: run ? `${fileSafe(run.label)}_${name}` : name, blob });
+        else ExportEngine.downloadBlob(blob, name);
+      };
+      const finish = () => {
+        if (!eachShots) onClose();
+      };
+      const runOne = async (): Promise<void> => {
+        if (mode === 'apng' || mode === 'spritesheet') {
+          // Transparent frames: APNG keeps full alpha, a sprite sheet is cut out by game engines
+          const plan = planFor({
+            scope,
+            useRange: rangeMode === 'playback',
+            range: { start: resolvedRange.start, end: resolvedRange.end },
+            transparent: true,
+            useCamera: applyingCamera,
+          });
+          if (!plan || plan.segments.length === 0) {
+            setStatusNotice({ kind: 'error', text: t.animation.noFramesToExport });
             return;
           }
-          const ext = mode === 'gif' ? 'gif' : getVideoExtensionFromBlob(blob, videoContainer);
-          ExportEngine.downloadBlob(blob, `animation_${Date.now()}.${ext}`);
-          onClose();
-        } finally {
-          plan.done();
-        }
-        return;
-      }
-
-      if (mode === 'sequence') {
-        const writer = await ensureFolderWriter(seqDestination);
-        if (writer === null) return; // User cancelled directory picker
-        const plan = planExport({
-          scope,
-          useRange: rangeMode === 'playback',
-          range: { start: resolvedRange.start, end: resolvedRange.end },
-          transparent: seqTransparent,
-          useCamera: applyingCamera,
-        });
-        if (!plan || plan.segments.length === 0) {
-          setStatusNotice({ kind: 'error', text: t.animation.noFramesToExport });
+          try {
+            const crop = applyingCamera ? null : cameraCropRect;
+            const region = crop ?? { x: 0, y: 0, width: plan.width, height: plan.height };
+            const total = plan.segments.length;
+            const sheet = mode === 'spritesheet'
+              ? planSpriteSheet(total, region.width, region.height, { columns: spriteColumns, padding: spritePadding })
+              : null;
+            const out = document.createElement('canvas');
+            out.width = sheet ? sheet.sheetWidth : region.width;
+            out.height = sheet ? sheet.sheetHeight : region.height;
+            const octx = out.getContext('2d', { willReadFrequently: !sheet })!;
+            const apngFrames: ApngFrame[] = [];
+            for (let i = 0; i < total; i++) {
+              if (controller.signal.aborted) throw new DOMException('aborted', 'AbortError');
+              exportBusy.update({ progress: Math.round(((i + 1) / total) * 100), detail: `${i + 1}/${total}` });
+              setProgressText(t.animation.renderingFrame.replace('{current}', String(i + 1)).replace('{total}', String(total)));
+              await new Promise((r) => setTimeout(r, 0));
+              const frame = plan.render(plan.segments[i].time);
+              if (sheet) {
+                const r = sheet.rects[i];
+                octx.imageSmoothingQuality = 'high';
+                octx.drawImage(frame, region.x, region.y, region.width, region.height, r.x, r.y, r.w, r.h);
+              } else {
+                octx.clearRect(0, 0, out.width, out.height);
+                octx.drawImage(frame, region.x, region.y, region.width, region.height, 0, 0, region.width, region.height);
+                apngFrames.push({
+                  rgba: octx.getImageData(0, 0, out.width, out.height).data.slice(),
+                  delayMs: (Math.max(1, plan.segments[i].hold) * 1000) / Math.max(1, fps),
+                });
+              }
+            }
+            setProgressText(t.studioPlus.encoding);
+            const stamp = Date.now();
+            if (sheet) {
+              const png = await new Promise<Blob>((resolve, reject) => out.toBlob((b) => (b ? resolve(b) : reject(new Error('png encode failed'))), 'image/png'));
+              const imageName = `spritesheet_${stamp}.png`;
+              const atlas = buildSpriteAtlas(sheet, plan.segments.map((s) => s.hold), fps, imageName);
+              const { default: JSZip } = await import('jszip');
+              const zip = new JSZip();
+              zip.file(imageName, png);
+              zip.file(`spritesheet_${stamp}.json`, JSON.stringify(atlas, null, 2));
+              deliver(await zip.generateAsync({ type: 'blob' }), `spritesheet_${stamp}.zip`);
+            } else {
+              const bytes = await encodeApng(apngFrames, out.width, out.height);
+              deliver(new Blob([bytes as BlobPart], { type: 'image/apng' }), `animation_${stamp}.png`);
+            }
+            finish();
+          } finally {
+            plan.done();
+          }
           return;
         }
-        try {
-          const res = await ExportEngine.exportImageSequence({
-            segments: plan.segments,
-            renderFrame: (time) => plan.render(time),
-            srcWidth: plan.width,
-            srcHeight: plan.height,
-            targetWidth: scaledDims.width,
-            targetHeight: scaledDims.height,
-            cropRegion: applyingCamera ? null : cameraCropRect,
-            transparent: seqTransparent,
-            bgColor: plan.bgColor,
-            frameMode: seqFrameMode,
-            naming: {
-              prefix: seqPrefix,
-              suffix: seqSuffix,
-              separator: seqSeparator,
-              startNumber: seqStartNum,
-              zeroPad: seqZeroPad,
-              extension: 'png',
-            },
-            signal: controller.signal,
-            onProgress: (cur, tot) => {
+
+        if (mode === 'mp4' || mode === 'gif') {
+          const plan = planFor({
+            scope,
+            useRange: rangeMode === 'playback',
+            range: { start: resolvedRange.start, end: resolvedRange.end },
+            transparent: mode === 'gif' && gifTransparent,
+            useCamera: applyingCamera,
+          });
+          if (!plan || plan.segments.length === 0) {
+            setStatusNotice({ kind: 'error', text: t.animation.noFramesToExport });
+            return;
+          }
+          try {
+            const total = plan.segments.length;
+            const next = async (i: number) => {
               exportBusy.update({
-                progress: Math.round((cur / Math.max(1, tot)) * 100),
-                detail: `${cur}/${tot}`,
+                progress: Math.round(((i + 1) / Math.max(1, total)) * 100),
+                detail: `${i + 1}/${total}`,
               });
               setProgressText(
-                t.animation.renderingFrame.replace('{current}', String(cur)).replace('{total}', String(tot))
+                t.animation.renderingFrame.replace('{current}', String(i + 1)).replace('{total}', String(total))
               );
-            },
-            onWriteFile: writer,
-          });
-          if (res.blob) {
-            ExportEngine.downloadBlob(res.blob, `${seqPrefix || 'sequence'}_${Date.now()}.zip`);
-            onClose();
-          } else {
-            setStatusNotice({
-              kind: 'success',
-              text: t.animation.exportFolderDone.replace('{count}', String(res.fileCount)),
-            });
+              await new Promise((r) => setTimeout(r, 0));
+              return { canvas: plan.render(plan.segments[i].time), hold: plan.segments[i].hold };
+            };
+            let blob: Blob;
+            const effectiveCrop = applyingCamera ? null : cameraCropRect;
+            if (mode === 'gif') {
+              blob = await ExportEngine.exportGifAnimation(next, total, plan.width, plan.height, fps, {
+                signal: controller.signal,
+                cropRegion: effectiveCrop,
+                transparent: gifTransparent,
+              });
+            } else {
+              const playableAudioTracks: PlayableAudioTrackItem[] = audioLayers
+                .filter((layer) => isAudioLayer(layer) && layer.isVisible)
+                .map((layer) => ({
+                  layerId: layer.id,
+                  meta: normalizeAudioTrackMeta(layer.meta?.audio),
+                }));
+              const audioMix =
+                includeAudio && !multiShot && playableAudioTracks.length > 0
+                  ? await renderMixedAudioTrack(
+                      playableAudioTracks,
+                      resolvedRange.start,
+                      resolvedRange.end,
+                      fps,
+                      48000
+                    )
+                  : null;
+              const audioFallbackRef: { reason: AudioMuxFallbackReason } = { reason: 'none' };
+              blob = await ExportEngine.exportVideoAnimation(
+                next,
+                total,
+                plan.width,
+                plan.height,
+                fps,
+                videoContainer,
+                videoResolution,
+                {
+                  signal: controller.signal,
+                  cropRegion: effectiveCrop,
+                  includeAudio,
+                  audioMix,
+                  onAudioFallback: (reason) => {
+                    audioFallbackRef.reason = reason;
+                  },
+                  onProgress: ({ currentFrame, totalFrames }) => {
+                    setProgressText(
+                      t.animation.exportEncodingFrame
+                        .replace('{current}', String(currentFrame))
+                        .replace('{total}', String(totalFrames))
+                    );
+                  },
+                }
+              );
+              const ext = getVideoExtensionFromBlob(blob, videoContainer);
+              deliver(blob, `animation_${Date.now()}.${ext}`);
+              if (
+                includeAudio &&
+                audioMix &&
+                audioMix.mixedTrackCount > 0 &&
+                (audioFallbackRef.reason === 'encoder-unsupported' || audioFallbackRef.reason === 'encode-failed')
+              ) {
+                setStatusNotice({
+                  kind: 'success',
+                  text:
+                    audioFallbackRef.reason === 'encoder-unsupported'
+                      ? t.animation.exportAudioEncoderUnsupported
+                      : t.animation.exportAudioMixFallback,
+                });
+              } else {
+                finish();
+              }
+              return;
+            }
+            const ext = mode === 'gif' ? 'gif' : getVideoExtensionFromBlob(blob, videoContainer);
+            deliver(blob, `animation_${Date.now()}.${ext}`);
+            finish();
+          } finally {
+            plan.done();
           }
-        } finally {
-          plan.done();
+          return;
+        }
+
+        if (mode === 'sequence') {
+          const writer = await ensureFolderWriter(seqDestination);
+          if (writer === null) return; // User cancelled directory picker
+          const plan = planFor({
+            scope,
+            useRange: rangeMode === 'playback',
+            range: { start: resolvedRange.start, end: resolvedRange.end },
+            transparent: seqTransparent,
+            useCamera: applyingCamera,
+          });
+          if (!plan || plan.segments.length === 0) {
+            setStatusNotice({ kind: 'error', text: t.animation.noFramesToExport });
+            return;
+          }
+          try {
+            const res = await ExportEngine.exportImageSequence({
+              segments: plan.segments,
+              renderFrame: (time) => plan.render(time),
+              srcWidth: plan.width,
+              srcHeight: plan.height,
+              targetWidth: scaledDims.width,
+              targetHeight: scaledDims.height,
+              cropRegion: applyingCamera ? null : cameraCropRect,
+              transparent: seqTransparent,
+              bgColor: plan.bgColor,
+              frameMode: seqFrameMode,
+              naming: {
+                prefix: run ? `${fileSafe(run.label)}_${seqPrefix}` : seqPrefix,
+                suffix: seqSuffix,
+                separator: seqSeparator,
+                startNumber: seqStartNum,
+                zeroPad: seqZeroPad,
+                extension: 'png',
+              },
+              signal: controller.signal,
+              onProgress: (cur, tot) => {
+                exportBusy.update({
+                  progress: Math.round((cur / Math.max(1, tot)) * 100),
+                  detail: `${cur}/${tot}`,
+                });
+                setProgressText(
+                  t.animation.renderingFrame.replace('{current}', String(cur)).replace('{total}', String(tot))
+                );
+              },
+              onWriteFile: writer,
+            });
+            if (res.blob) {
+              deliver(res.blob, `${seqPrefix || 'sequence'}_${Date.now()}.zip`);
+              finish();
+            } else {
+              setStatusNotice({
+                kind: 'success',
+                text: t.animation.exportFolderDone.replace('{count}', String(res.fileCount)),
+              });
+            }
+          } finally {
+            plan.done();
+          }
+          return;
+        }
+      };
+      if (mode === 'apng' || mode === 'spritesheet' || mode === 'mp4' || mode === 'gif' || mode === 'sequence') {
+        for (const r of eachShots ?? [null]) {
+          run = r;
+          await runOne();
+          if (controller.signal.aborted) break;
+        }
+        if (eachShots && collected.length) {
+          const { default: JSZip } = await import('jszip');
+          const zip = new JSZip();
+          for (const item of collected) {
+            if (/\.zip$/i.test(item.name)) {
+              // An image sequence: its frames go in a folder named after the shot
+              const inner = await JSZip.loadAsync(await item.blob.arrayBuffer());
+              const dir = item.name.replace(/\.zip$/i, '');
+              for (const [path, file] of Object.entries(inner.files)) {
+                if (!file.dir) zip.file(`${dir}/${path}`, await file.async('uint8array'));
+              }
+            } else {
+              zip.file(item.name, item.blob);
+            }
+          }
+          ExportEngine.downloadBlob(await zip.generateAsync({ type: 'blob' }), `shots_${Date.now()}.zip`);
+          onClose();
+        } else if (eachShots && pickedDirId) {
+          setStatusNotice({ kind: 'success', text: t.animation.exportFolderDone.replace('{count}', String(eachShots.length)) });
         }
         return;
       }
@@ -1044,8 +1105,31 @@ export const AnimationExportModal: React.FC<AnimationExportModalProps> = ({
             </div>
           )}
 
+          {/* 多鏡頭: which shots go into the file */}
+          {!isCelAssetExport && Boolean(exportShots?.length) && (
+            <div className="space-y-1.5 rounded-xl border border-neutral-800 bg-neutral-900/40 p-2.5" data-testid="anim-export-shots">
+              <div className="text-[11px] font-medium text-neutral-400">{t.shots.exportShots}</div>
+              <div role="radiogroup" aria-label={t.shots.exportShots} className="grid grid-cols-3 gap-1">
+                {([
+                  ['current', t.shots.exportCurrent],
+                  ['film', t.shots.exportFilm],
+                  ['each', t.shots.exportEach],
+                ] as const).map(([id, label]) => (
+                  <button key={id} type="button" role="radio" aria-checked={shotScope === id} disabled={busy}
+                    data-testid={`anim-export-shots-${id}`} onClick={() => setShotScope(id)}
+                    className={`truncate rounded-lg border px-1.5 py-1.5 text-[11px] transition disabled:opacity-40 ${
+                      shotScope === id ? 'border-indigo-500/80 bg-indigo-600/20 text-white' : 'border-neutral-800 text-neutral-400 hover:bg-neutral-800/70'
+                    }`}>
+                    {label}
+                  </button>
+                ))}
+              </div>
+              {shotScope !== 'current' && <p className="text-[10px] leading-snug text-neutral-500">{t.shots.exportFilmHint}</p>}
+            </div>
+          )}
+
           {/* Timeline Scope & Range (shared by Video, GIF, Image Sequence) */}
-          {!isCelAssetExport && (
+          {!isCelAssetExport && (shotScope === 'current' || !exportShots?.length) && (
             <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
               <div className="space-y-1.5 rounded-xl border border-neutral-800 bg-neutral-900/40 p-2.5">
                 <div className="text-[11px] font-medium text-neutral-400">{t.animation.exportContent}</div>

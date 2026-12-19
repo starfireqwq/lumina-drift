@@ -67,7 +67,14 @@ export interface AnimationExportPlanRequest {
   transparent?: boolean;
   /** Apply active 2D camera frame crop/transform per frame (Phase E1) */
   useCamera?: boolean;
+  /** 多鏡頭: every shot not marked skip, one after another (the whole picture of each, no range) */
+  film?: boolean;
+  /** 多鏡頭: this shot from its first frame to its last (the whole picture, no range) */
+  shotId?: string;
 }
+
+/** 多鏡頭: a shot the export can name (strip order) */
+export interface AnimationExportShot { id: string; label: string; disabled?: boolean }
 
 /** Frames to encode: each segment is one distinct picture shown for `hold` frames */
 export interface AnimationExportPlan {
@@ -193,6 +200,8 @@ interface AnimationTimelineBarProps {
   /** A click on a track: that folder becomes the edited one, at that frame */
   onSelectCell: (folderId: string, time: number) => void;
   planExport: (opts: AnimationExportPlanRequest) => AnimationExportPlan | null;
+  /** 多鏡頭: the shots, for exporting the whole film or each shot */
+  exportShots?: AnimationExportShot[];
   planCelExport?: (opts: { folderIds: string[] }) => AnimationCelExportPlan | null;
   activeLayer?: LayerModel | null;
   canvasWidth?: number;
@@ -277,7 +286,7 @@ const AnimThumbImg: React.FC<{
 export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.memo(({
   engine, isOpen, onClose, tracks, activeFolderId, thumbnails = EMPTY_THUMBS, subscribeThumbnails, getThumbnailsSnapshot, ownerNames, can,
   onCreateFolder, onAddFrame, onDuplicateFrame, onReuseCel, onAddBlank, onKeyframePanelChange, onDeleteFrame, onMoveFrame, onSetHold, onUpdateCelMeta, onUpdateLabels, onRepeatEntries, onRenameInOrder, onJumpKeyframe, onToggleShared, onFpsChange,
-  onSelectCell, onDuplicateTrackBlank, onPlaceMouthShapes, onImportVideoFrames, planExport, planCelExport, onPlaceEntries, onMoveTrackClip, onBatchMoveTrackClips, onTrimTrackClip, onSplitTrackClip, onMergeTrackClips, celPaletteColors, onCopyEntries, onPasteEntries, onSetEntryHold, onSetEntriesHold, ripple, onToggleRipple,
+  onSelectCell, onDuplicateTrackBlank, onPlaceMouthShapes, onImportVideoFrames, planExport, exportShots, planCelExport, onPlaceEntries, onMoveTrackClip, onBatchMoveTrackClips, onTrimTrackClip, onSplitTrackClip, onMergeTrackClips, celPaletteColors, onCopyEntries, onPasteEntries, onSetEntryHold, onSetEntriesHold, ripple, onToggleRipple,
   timelineLength, lengthIsSet, onSetLength, lightTable, onUpdateLightTable,
   pegEdit = false, onPegEditChange, pegSide = 'prev', onPegSideChange,
   activeLayer, canvasWidth = 1920, canvasHeight = 1080, onUpdateLayerKeyframes, onUpdateAdjustmentKeys,
@@ -3216,6 +3225,7 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
             : null
         }
         planExport={planExport}
+        exportShots={exportShots}
         planCelExport={planCelExport}
         audioLayers={audioLayers}
         audioAssetSummaries={audioAssetSummaries}

@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { ArrowDown, ArrowUp, Clapperboard, Pencil, Plus, Trash2 } from 'lucide-react';
+import { ArrowDown, ArrowUp, Clapperboard, Film, Pencil, Plus, Square, Trash2 } from 'lucide-react';
 import {
   SHOT_NOTE_MAX, SHOT_NUMBER_MAX, STORYBOARD_COLOR_TAGS, shotLabel,
   type LayerModel, type ShotMeta,
@@ -16,6 +16,9 @@ export interface ShotStripPanelProps {
   /** Where the shots' first-frame pictures come from */
   thumbSource?: ShotThumbSource | null;
   canEdit: boolean;
+  /** 全片播放 is running */
+  filmPlaying?: boolean;
+  onPlayFilm?: () => void;
   onSelect(shotId: string): void;
   onConvert(): void;
   onAdd(): void;
@@ -27,7 +30,7 @@ export interface ShotStripPanelProps {
 
 /** 鏡頭列: one tile per shot (number, name, frames, color); click to switch */
 export const ShotStripPanel: React.FC<ShotStripPanelProps> = ({
-  shots, currentId, framesOf, thumbSource, canEdit, onSelect, onConvert, onAdd, onDelete, onMove, onRename, onUpdateShot,
+  shots, currentId, framesOf, thumbSource, canEdit, filmPlaying, onPlayFilm, onSelect, onConvert, onAdd, onDelete, onMove, onRename, onUpdateShot,
 }) => {
   const { t } = useI18n();
   const tr = t.shots;
@@ -53,6 +56,12 @@ export const ShotStripPanel: React.FC<ShotStripPanelProps> = ({
     <div className="flex h-full min-h-0 flex-col text-xs" data-testid="shot-strip">
       <div className="flex shrink-0 items-center gap-1 border-b border-neutral-800 px-2 py-1.5">
         <span className="min-w-0 flex-1 truncate text-[11px] font-semibold text-neutral-300">{tr.title} · {shots.length}</span>
+        {onPlayFilm && (
+          <button type="button" className={`${btn} ${filmPlaying ? 'text-amber-300' : ''}`} title={filmPlaying ? tr.stopFilm : tr.playFilm}
+            aria-label={filmPlaying ? tr.stopFilm : tr.playFilm} aria-pressed={Boolean(filmPlaying)} data-testid="shot-play-film" onClick={onPlayFilm}>
+            {filmPlaying ? <Square className="h-3.5 w-3.5" /> : <Film className="h-3.5 w-3.5" />}
+          </button>
+        )}
         <button type="button" className={btn} disabled={!canEdit} title={tr.add} aria-label={tr.add} data-testid="shot-add" onClick={onAdd}>
           <Plus className="h-3.5 w-3.5" />
         </button>
