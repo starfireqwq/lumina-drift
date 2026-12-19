@@ -546,34 +546,46 @@ export function useBrushTool(ctx: ToolContext) {
     select('eyedropper');
   };
 
-  /** Sample the visible composite canvas at a point without changing tool state; returns #RRGGBB or null if transparent. */
-  const sampleColorAt = async (local: Point): Promise<string | null> => {
+  /**
+   * The eyedropper's read (取樣範圍 + 忽略混合模式／不透明度, from the eyedropper settings): the
+   * visible canvas, or only the layer's own pixels. Returns #RRGGBB, or null where it is transparent.
+   */
+  const readSample = async (local: Point, layer: LayerModel | null): Promise<string | null> => {
     const { canvas, layerManagerRef } = ctx;
     const lm = layerManagerRef.current;
     if (!canvas || !lm) return null;
+    const settings = getValuePickerSettings();
     // 範圍取色: average a circle of the chosen radius (0 = the one pixel)
-    const { sampleRadius, sampleGaussian } = getValuePickerSettings();
+    const { sampleRadius, sampleGaussian } = settings;
     const rect = sampleRect(local.x, local.y, sampleRadius, canvas.width, canvas.height);
+    const region = { x: rect.x, y: rect.y, w: rect.w, h: rect.h };
+    let px: Uint8Array | undefined;
+    if (settings.sampleSource === 'layer' && layer && layer.layerType !== 'adjustment') {
+      // The layer's own colour: its blend mode and opacity never touch these pixels
+      if (layer.layerType === 'group') [px] = await lm.readGroupRegionsAsync(layer.id, [region]);
+      else if (lm.getLayerItem(layer.id)) [px] = await lm.readAsync(layer.id, [region]);
+      else return null;
+    } else {
+      px = await lm.readCompositeSampleAsync(region, true, {
+        ignoreBlend: settings.sampleIgnoreBlend, ignoreOpacity: settings.sampleIgnoreOpacity,
+      });
+    }
+    if (!px) return null;
+    return averageSampleBlock(px, rect.w, rect.h, rect.cx, rect.cy, sampleRadius, sampleGaussian);
+  };
+
+  /** Sample at a point without changing tool state (touch loupe); returns #RRGGBB or null if transparent. */
+  const sampleColorAt = async (local: Point): Promise<string | null> => {
     try {
-      const [px] = await lm.readCompositeRegionsAsync([{ x: rect.x, y: rect.y, w: rect.w, h: rect.h }], true);
-      if (!px) return null;
-      return averageSampleBlock(px, rect.w, rect.h, rect.cx, rect.cy, sampleRadius, sampleGaussian);
+      return await readSample(local, ctx.activeLayerRef.current);
     } catch {
       return null;
     }
   };
 
-  /** Sample the visible canvas, including layers underneath an empty active layer. */
+  /** Eyedropper pick on the canvas (or on `layer` alone when 取樣範圍 is 目前圖層). */
   const pickColor = (local: Point, layer: LayerModel) => {
-    const { canvas, layerManagerRef } = ctx;
-    const lm = layerManagerRef.current;
-    // Folders have no pixels of their own: the pick reads the composite either way
-    if (!canvas || !lm || (layer.layerType !== 'group' && !lm.getLayerItem(layer.id))) return;
-    const { sampleRadius, sampleGaussian } = getValuePickerSettings();
-    const rect = sampleRect(local.x, local.y, sampleRadius, canvas.width, canvas.height);
-    void lm.readCompositeRegionsAsync([{ x: rect.x, y: rect.y, w: rect.w, h: rect.h }], true).then(([px]) => {
-      if (!px) return;
-      const hex = averageSampleBlock(px, rect.w, rect.h, rect.cx, rect.cy, sampleRadius, sampleGaussian);
+    void readSample(local, layer).then((hex) => {
       if (hex) applyPick(hex); // transparent: keep the current colour
     }).catch(() => {
       // unreadable texture (context lost): keep the colour
