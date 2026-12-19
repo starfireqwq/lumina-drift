@@ -157,6 +157,11 @@ export async function pngDataUrlToTiles(url: string, width: number, height: numb
   const img = new Image();
   img.src = url;
   await img.decode();
+  return drawableToTiles(img, width, height);
+}
+
+/** Any straight-alpha picture (image, canvas) drawn at 0,0 into premultiplied 256×256 LZ4 tiles */
+export async function drawableToTiles(img: CanvasImageSource, width: number, height: number): Promise<TileData[]> {
   const ts = DEFAULT_TILE_SIZE;
   const strip = document.createElement('canvas');
   strip.width = width;

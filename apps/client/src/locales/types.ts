@@ -4873,6 +4873,14 @@ export interface Translations {
     emptyHint: string;
     convert: string;
     convertHint: string;
+    importLumina: string;
+    exportLumina: string;
+    importSizeTitle: string;
+    importSizeAsk: string;
+    importScale: string;
+    importCenter: string;
+    importNotLumina: string;
+    imported: string;
     exportShots: string;
     exportCurrent: string;
     exportFilm: string;

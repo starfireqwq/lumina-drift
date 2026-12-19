@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { ArrowDown, ArrowUp, Clapperboard, Film, Pencil, Plus, Square, Trash2 } from 'lucide-react';
+import { ArrowDown, ArrowUp, Clapperboard, FileDown, FileUp, Film, Pencil, Plus, Square, Trash2 } from 'lucide-react';
 import {
   SHOT_NOTE_MAX, SHOT_NUMBER_MAX, STORYBOARD_COLOR_TAGS, shotLabel,
   type LayerModel, type ShotMeta,
@@ -19,6 +19,10 @@ export interface ShotStripPanelProps {
   /** 全片播放 is running */
   filmPlaying?: boolean;
   onPlayFilm?: () => void;
+  /** 一般 .lumina → a new shot at the end of the strip */
+  onImportLumina?: () => void;
+  /** One shot (plus the shared layers) → an ordinary .lumina */
+  onExportLumina?: (shotId: string) => void;
   onSelect(shotId: string): void;
   onConvert(): void;
   onAdd(): void;
@@ -30,7 +34,7 @@ export interface ShotStripPanelProps {
 
 /** 鏡頭列: one tile per shot (number, name, frames, color); click to switch */
 export const ShotStripPanel: React.FC<ShotStripPanelProps> = ({
-  shots, currentId, framesOf, thumbSource, canEdit, filmPlaying, onPlayFilm, onSelect, onConvert, onAdd, onDelete, onMove, onRename, onUpdateShot,
+  shots, currentId, framesOf, thumbSource, canEdit, filmPlaying, onPlayFilm, onImportLumina, onExportLumina, onSelect, onConvert, onAdd, onDelete, onMove, onRename, onUpdateShot,
 }) => {
   const { t } = useI18n();
   const tr = t.shots;
@@ -60,6 +64,11 @@ export const ShotStripPanel: React.FC<ShotStripPanelProps> = ({
           <button type="button" className={`${btn} ${filmPlaying ? 'text-amber-300' : ''}`} title={filmPlaying ? tr.stopFilm : tr.playFilm}
             aria-label={filmPlaying ? tr.stopFilm : tr.playFilm} aria-pressed={Boolean(filmPlaying)} data-testid="shot-play-film" onClick={onPlayFilm}>
             {filmPlaying ? <Square className="h-3.5 w-3.5" /> : <Film className="h-3.5 w-3.5" />}
+          </button>
+        )}
+        {onImportLumina && (
+          <button type="button" className={btn} disabled={!canEdit} title={tr.importLumina} aria-label={tr.importLumina} data-testid="shot-import-lumina" onClick={onImportLumina}>
+            <FileUp className="h-3.5 w-3.5" />
           </button>
         )}
         <button type="button" className={btn} disabled={!canEdit} title={tr.add} aria-label={tr.add} data-testid="shot-add" onClick={onAdd}>
@@ -108,13 +117,14 @@ export const ShotStripPanel: React.FC<ShotStripPanelProps> = ({
       </ul>
       {current && canEdit && (
         <ShotEditor key={current.id} shot={current} onRename={(name) => onRename(current.id, name)}
+          onExport={onExportLumina ? () => onExportLumina(current.id) : undefined}
           onUpdate={(patch) => onUpdateShot(current.id, patch)} onClose={() => setEditing(null)} />
       )}
     </div>
   );
 };
 
-const ShotEditor: React.FC<{ shot: LayerModel; onRename(name: string): void; onUpdate(patch: ShotMeta): void; onClose(): void }> = ({ shot, onRename, onUpdate, onClose }) => {
+const ShotEditor: React.FC<{ shot: LayerModel; onRename(name: string): void; onUpdate(patch: ShotMeta): void; onClose(): void; onExport?: () => void }> = ({ shot, onRename, onUpdate, onClose, onExport }) => {
   const { t } = useI18n();
   const tr = t.shots;
   const meta = shot.meta?.shot ?? {};
@@ -156,6 +166,11 @@ const ShotEditor: React.FC<{ shot: LayerModel; onRename(name: string): void; onU
         <input type="checkbox" className="accent-indigo-500" checked={Boolean(meta.disabled)} onChange={(e) => onUpdate({ ...meta, disabled: e.target.checked || undefined })} />
         {tr.skip}
       </label>
+      {onExport && (
+        <button type="button" className="atelier-btn w-full justify-center" data-testid="shot-export-lumina" onClick={onExport}>
+          <FileDown className="h-3.5 w-3.5" />{tr.exportLumina}
+        </button>
+      )}
     </form>
   );
 };

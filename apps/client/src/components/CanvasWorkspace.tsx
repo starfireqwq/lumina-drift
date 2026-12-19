@@ -9592,11 +9592,90 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       ),
     },
   ];
+  // 多鏡頭 ↔ 一般 .lumina
+  const exportShotAsLumina = async (shotId: string) => {
+    const access = projectAccessLocalRef.current;
+    const shot = layersRef.current.find((l) => l.id === shotId);
+    if (!access || !canvas || !shot) return;
+    try {
+      await access.flushEdits?.();
+      const { packShotAsLumina } = await import('../engine/shotInterop');
+      const blob = await packShotAsLumina({ canvas, layers: layersRef.current, shotId, readLayers: () => access.readLayers() });
+      const index = shotFoldersOf(layersRef.current).findIndex((s) => s.id === shotId);
+      const stem = `${sanitizeFileNameSegment(canvas.title || 'lumina') || 'lumina'}_${sanitizeFileNameSegment(shotLabel(shot, index)) || index + 1}`;
+      const { ExportEngine } = await import('../engine/ExportEngine');
+      await ExportEngine.saveExportBlob(blob, `${stem}.lumina`, { extension: 'lumina', filterName: 'Lumina Drift Project', title: t.shots.exportLumina });
+    } catch (err) {
+      warn(err instanceof Error ? err.message : String(err), 4000);
+    }
+  };
+  const moveShotToEnd = async (shotId: string) => {
+    const all = tidyLayerModels(layersRef.current).layers.filter((l) => l.layerType !== 'mask');
+    const shots = shotFoldersOf(all);
+    const last = shots[shots.length - 1];
+    if (!last || last.id === shotId) return;
+    const descending = [...all].sort((a, b) => b.sortOrder - a.sortOrder);
+    const block = descending.filter((l) => shotOfLayer(all, l.id) === shotId);
+    const rest = descending.filter((l) => shotOfLayer(all, l.id) !== shotId);
+    const lastBlock = rest.filter((l) => shotOfLayer(all, l.id) === last.id);
+    rest.splice(rest.indexOf(lastBlock[lastBlock.length - 1]) + 1, 0, ...block);
+    await Promise.resolve(onReorderLayer?.(shotId, 0, [...rest].reverse().map((l) => l.id)));
+  };
+  const importLuminaAsShot = () => {
+    if (!canvas || !canEditShots || canvasBusyLock.isLocked()) return;
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = '.lumina';
+    input.onchange = async () => {
+      const file = input.files?.[0];
+      if (!file) return;
+      try {
+        const { LuminaProjectEngine } = await import('../engine/LuminaProjectEngine');
+        const { isShotProjectJson } = await import('../engine/shotProjectFile');
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        const project = await LuminaProjectEngine.unpackProject(bytes);
+        if (isShotProjectJson(project.meta) || shotFoldersOf(project.layers).length) {
+          warn(t.shots.importNotLumina, 4000);
+          return;
+        }
+        const src = project.meta.canvas;
+        let mode: 'center' | 'fit' = 'center';
+        if (src.width !== canvas.width || src.height !== canvas.height) {
+          const fit = await atelierConfirm(
+            t.shots.importSizeAsk.replace('{src}', `${src.width}×${src.height}`).replace('{dst}', `${canvas.width}×${canvas.height}`),
+            { title: t.shots.importSizeTitle, confirmLabel: t.shots.importScale, cancelLabel: t.shots.importCenter },
+          );
+          mode = fit ? 'fit' : 'center';
+        }
+        const name = (file.name.replace(/\.lumina$/i, '') || src.title || '').slice(0, 80) || shotName(shotFoldersOf(layersRef.current).length + 1);
+        const { luminaAsShotClipboard } = await import('../engine/shotInterop');
+        const now = Date.now();
+        const clip = await luminaAsShotClipboard({
+          project, width: canvas.width, height: canvas.height, mode, name, shot: {},
+          shotModel: {
+            id: 'shot', canvasId: canvas.id, parentId: null, name, layerType: 'group', blendMode: 'normal', opacity: 1, isVisible: true,
+            isLocked: false, alphaLocked: false, clipToBelow: false, sortOrder: 0, ownerId: null, aclMode: 'owner_only', isPublic: false,
+            createdAt: now, updatedAt: now, meta: {},
+          } as unknown as LayerModel,
+        });
+        const top = shotFoldersOf(layersRef.current)[0];
+        const created = await pasteCopiedLayers(clip, undefined, { above: top?.id ?? null, parentId: null, keepNames: true });
+        if (!created) return;
+        await moveShotToEnd(created);
+        switchShot(created);
+        warn(t.shots.imported.replace('{name}', name), 3000);
+      } catch (err) {
+        warn(err instanceof Error ? err.message : String(err), 4000);
+      }
+    };
+    input.click();
+  };
   panelDefs.push({
     id: 'shots', title: getPanelDisplayTitle('shots', t), icon: renderPanelIcon('shots'),
     render: () => (
       <ShotStripPanel shots={shotFolders} currentId={currentShotId} framesOf={(id) => shotFrames.get(id) ?? 0} thumbSource={shotThumbSource}
         filmPlaying={filmPlaying} onPlayFilm={playFilm}
+        onImportLumina={importLuminaAsShot} onExportLumina={(id) => void exportShotAsLumina(id)}
         canEdit={canEditShots} onSelect={switchShot} onConvert={() => void convertToShots()} onAdd={() => void addShot()}
         onDelete={(id) => deleteLayerFromUser(id)} onMove={(id, dir) => void moveShot(id, dir)}
         onRename={(id, name) => updateLayerPropsFromPanel(id, { name })} onUpdateShot={updateShotMeta} />
