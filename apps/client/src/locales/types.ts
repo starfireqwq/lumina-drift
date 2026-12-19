@@ -4873,6 +4873,7 @@ export interface Translations {
     emptyHint: string;
     convert: string;
     convertHint: string;
+    folderLockedHere: string;
     duplicate: string;
     copyName: string;
     fromStoryboard: string;

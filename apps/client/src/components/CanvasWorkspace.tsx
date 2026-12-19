@@ -7391,6 +7391,10 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     // Back to automatic: every length this painter may change goes
     for (const f of animFolders) if (f.meta?.animation?.length && canManageLayer(f)) withLength(f, null);
   };
+  const topLayerOfShot = (shotId: string) => {
+    const kids = layersRef.current.filter((l) => l.parentId === shotId && l.layerType !== 'mask').sort((a, b) => b.sortOrder - a.sortOrder);
+    return kids[0]?.id ?? shotId;
+  };
   // Another shot picked: its picture now, and the active layer follows into it
   useEffect(() => {
     const lm = layerManagerRef.current;
@@ -7398,7 +7402,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     const active = activeLayerRef.current;
     if (currentShotId && active) {
       const owner = shotOfLayer(layersRef.current, active.id);
-      if (owner && owner !== currentShotId) onSelectLayer?.(currentShotId);
+      // The shot's top layer, never the shot folder itself (a folder can't be painted on)
+      if (owner && owner !== currentShotId) onSelectLayer?.(topLayerOfShot(currentShotId));
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [currentShotId]);
@@ -8260,8 +8265,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   const switchShot = (shotId: string) => {
     if (!canvas) return;
     saveCurrentShot(canvas.id, shotId);
-    const kids = layersRef.current.filter((l) => l.parentId === shotId && l.layerType !== 'mask').sort((a, b) => b.sortOrder - a.sortOrder);
-    onSelectLayer?.(kids[0]?.id ?? shotId);
+    onSelectLayer?.(topLayerOfShot(shotId));
     animEngineRef.current?.goTo(0);
   };
   const convertToShots = async () => {
@@ -9685,7 +9689,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       const clip = await snapshotCopiedLayers([shotId]);
       if (!clip?.items.length) return;
       const top = clip.items[0];
-      const { storyboardCutId: _link, ...shotMeta } = shot.meta?.shot ?? {};
+      const { storyboardCutId: _link, folderKey: _folder, ...shotMeta } = shot.meta?.shot ?? {};
       top.model = { ...top.model, name: t.shots.copyName.replace('{name}', shot.name).slice(0, 80), meta: { ...(top.model.meta ?? {}), shot: shotMeta } };
       const first = shotFoldersOf(layersRef.current)[0];
       const created = await trackAutoActionEdit(pasteCopiedLayers(clip, undefined, { above: first?.id ?? null, parentId: null, keepNames: true }));

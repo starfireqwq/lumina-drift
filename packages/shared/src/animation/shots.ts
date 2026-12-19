@@ -12,6 +12,8 @@ export interface ShotMeta {
   disabled?: boolean;
   /** Storyboard cut this shot was made from (kept linked) */
   storyboardCutId?: string | null;
+  /** Folder name under shots/ in a saved project, kept so a reopened project saves into the same folders */
+  folderKey?: string;
 }
 
 export const SHOT_NUMBER_MAX = 24;
@@ -37,6 +39,7 @@ export function normalizeShotMeta(raw: unknown): ShotMeta | null {
   if (typeof r.note === 'string' && r.note) out.note = r.note.slice(0, SHOT_NOTE_MAX);
   if (r.disabled === true) out.disabled = true;
   if (typeof r.storyboardCutId === 'string' && r.storyboardCutId) out.storyboardCutId = r.storyboardCutId.slice(0, 80);
+  if (typeof r.folderKey === 'string' && /^[A-Za-z0-9_-]{1,80}$/.test(r.folderKey)) out.folderKey = r.folderKey;
   return out;
 }
 

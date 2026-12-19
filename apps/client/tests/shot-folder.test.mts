@@ -8,7 +8,7 @@ import {
   checkShotFolderTarget, isSafeRelPath, otherShotFolderLock, readShotFolderDigests, writeShotFolder, writeShotFolderLock,
   zipShotFolder, SHOT_FOLDER_LOCK,
 } from '../electron/shotFolder.ts';
-import { saveShotFolder, digestShotGroup, isShotFolderProjectPath } from '../src/engine/shotProjectFile.ts';
+import { saveShotFolder, digestShotGroup, isShotFolderProjectPath, shotFolderKeys } from '../src/engine/shotProjectFile.ts';
 
 const enc = (s: string) => new TextEncoder().encode(s);
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'shotfolder-'));
@@ -122,5 +122,35 @@ test('saving again sends only the shots that changed', async () => {
   assert.notEqual(
     await digestShotGroup([{ path: 'a', data: enc('1') }]),
     await digestShotGroup([{ path: 'a', data: enc('2') }]),
+  );
+});
+
+test('a reopened shot (new ids, times and sort numbers) keeps its digest and its folder', async () => {
+  const group = (ids: [string, string], canvasId: string, shotId: string, t: number, base: number, pixel = 'P') => {
+    const hierarchy = [
+      { id: ids[0], canvasId, parentId: shotId, name: 'A', sortOrder: base + 2, createdAt: t, updatedAt: t, ownerId: 'x', isPublic: true },
+      { id: ids[1], canvasId, parentId: shotId, name: 'B', sortOrder: base + 1, createdAt: t, updatedAt: t, ownerId: 'x', isPublic: true },
+    ];
+    return [
+      { path: 'layers/hierarchy.json', data: enc(JSON.stringify(hierarchy)) },
+      { path: `layers/layer_${ids[0]}.png`, data: enc(pixel) },
+      { path: `layers/layer_${ids[1]}.png`, data: enc('Q') },
+      { path: 'animation.json', data: enc(JSON.stringify({ tracks: [{ folderId: ids[1] }] })) },
+      { path: 'project.json', data: enc(JSON.stringify({ createdAt: t, updatedAt: t, checksum: String(t), canvas: { id: canvasId, width: 10 } })) },
+    ];
+  };
+  const before = await digestShotGroup(group(['a1', 'b1'], 'c1', 's1', 1, 10), 's1');
+  const reopened = await digestShotGroup(group(['a2x', 'b2x'], 'c2', 's2', 99, 500), 's2');
+  const edited = await digestShotGroup(group(['a2x', 'b2x'], 'c2', 's2', 99, 500, 'P2'), 's2');
+  assert.equal(reopened, before);
+  assert.notEqual(edited, before);
+
+  assert.deepEqual(
+    shotFolderKeys([
+      { id: 'n1', meta: { shot: { folderKey: 'old1' } } },
+      { id: 'n2', meta: { shot: { folderKey: 'old1' } } }, // a duplicate that kept the key
+      { id: 'n3', meta: { shot: {} } },
+    ]),
+    ['old1', 'n2', 'n3'],
   );
 });

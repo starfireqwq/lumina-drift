@@ -59,7 +59,8 @@ test('a project packs to shots/<id>/ + shared/ and comes back as shot folders', 
   assert.equal(byId.get('c')!.parentId, 's2');
   assert.equal(byId.get('bg')!.parentId, null);
   assert.equal(byId.get('s1')!.opacity, 0.5);
-  assert.deepEqual(byId.get('s1')!.meta?.shot, { number: 'C001' });
+  // The folder it came from is kept, so saving the reopened project writes into the same folder
+  assert.deepEqual(byId.get('s1')!.meta?.shot, { number: 'C001', folderKey: 's1' });
   // Strip order (sortOrder desc) survives, and the shared layer stays at the bottom
   const top = back.layers.filter((l) => l.parentId === null).sort((x, y) => y.sortOrder - x.sortOrder).map((l) => l.id);
   assert.deepEqual(top, ['s1', 's2', 'bg']);

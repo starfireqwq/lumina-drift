@@ -57,8 +57,14 @@ export const LUMINA_APP_VERSION = '1.7.3';
 /** Room kept free in the 512 MB budget for vectors.json, the mimetype and archive headers */
 const HISTORY_FILE_OVERHEAD_BYTES = 8 * 1024 * 1024;
 
+// Paths a canvas keeps saving back to: project files, packed animation projects and a project folder's project.json
+function remembersProjectPath(filePath: string): boolean {
+  return /\.(luminaproj|lumina|psd|ora)$/i.test(filePath) || /(^|[\\/])project\.json$/i.test(filePath);
+}
+
 export function projectFilename(canvas: CanvasModel, format: ProjectSaveFormat = 'lumina'): string {
-  const title = (canvas.title || 'artwork').replace(/[\\/:*?"<>|]/g, '_');
+  // Emoji in a canvas title (the solo canvas is "🎨 …") make awkward file and folder names
+  const title = ((canvas.title || '').replace(/[\p{Extended_Pictographic}\uFE0F\u200D]/gu, '').trim() || 'artwork').replace(/[\\/:*?"<>|]/g, '_');
   return title.toLowerCase().endsWith(`.${format}`) ? title : `${title.replace(/\.(luminaproj|lumina|psd|ora)$/i, '')}.${format}`;
 }
 
@@ -837,7 +843,7 @@ export class LuminaProjectEngine {
         return false;
       });
       historyCameWithFile = fileHadHistory;
-      if (filePath && /\.(lumina|psd|ora)$/i.test(filePath)) {
+      if (filePath && remembersProjectPath(filePath)) {
         OfflineSessionStore.setCanvasFilePath(canvas.id, filePath);
         OfflineSessionStore.setCanvasFileHasHistory(canvas.id, historyCameWithFile);
       }
@@ -992,7 +998,7 @@ export class LuminaProjectEngine {
         historyCameWithFile = fileHadHistory;
       }
 
-      if (filePath && /\.(lumina|psd|ora)$/i.test(filePath) && !shareEditableLayers) {
+      if (filePath && remembersProjectPath(filePath) && !shareEditableLayers) {
         OfflineSessionStore.setCanvasFilePath(canvas.id, filePath);
         OfflineSessionStore.setCanvasFileHasHistory(canvas.id, historyCameWithFile);
       }
@@ -1087,10 +1093,11 @@ export class LuminaProjectEngine {
     }
 
     if (desktop?.saveLuminaFile && desktop.pickProjectSavePath && !targetPath && !options?.onlyExisting) {
-      const picked = await desktop.pickProjectSavePath({ defaultName: pickName(format), preferredFormat: format });
+      const picked = await desktop.pickProjectSavePath({ defaultName: pickName(format), preferredFormat: format, onlyFormat: !!options?.packedCopy });
       if (picked?.canceled || !picked?.filePath) return { saved: false };
       targetPath = picked.filePath;
       format = detectProjectSaveFormat(targetPath);
+      if (options?.packedCopy && format !== 'luminaproj') return { saved: false };
     }
 
     const picker = desktop?.saveLuminaFile || options?.packedCopy ? undefined : getProjectSavePicker();

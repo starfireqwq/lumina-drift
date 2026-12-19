@@ -66,7 +66,7 @@ export interface ShotProjectGroup {
 }
 
 export class ShotFolderError extends Error {
-  constructor(public readonly code: 'locked' | 'not-project-folder', public readonly detail?: string) {
+  constructor(public readonly code: 'locked' | 'not-project-folder', public readonly detail?: string, public readonly sameComputer = false) {
     super(code === 'locked' ? `This project folder is in use on ${detail || 'another computer'}.` : 'This folder is not an animation project folder.');
   }
 }
@@ -82,22 +82,81 @@ async function sha256(data: Uint8Array | string): Promise<string> {
   return hex(await crypto.subtle.digest('SHA-256', bytes as Uint8Array<ArrayBuffer>));
 }
 
-/** A shot folder's digest: every file by path, with the inner project.json's time stamps left out */
-export async function digestShotGroup(files: ReadonlyArray<{ path: string; data: Uint8Array }>): Promise<string> {
+/** Each shot keeps the folder it was opened from; a new or clashing one gets its id (or its position) */
+export function shotFolderKeys(shots: ReadonlyArray<{ id: string; meta?: { shot?: { folderKey?: string } | null } | null }>): string[] {
+  const used = new Set<string>();
+  const keys = shots.map((s) => {
+    const key = s.meta?.shot?.folderKey;
+    if (key && SAFE_ID.test(key) && !used.has(key)) { used.add(key); return key; }
+    return null;
+  });
+  return keys.map((key, i) => {
+    if (key) return key;
+    let next = SAFE_ID.test(shots[i].id) ? shots[i].id : `shot${i + 1}`;
+    for (let n = 2; used.has(next); n += 1) next = `${shots[i].id.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 70) || 'shot'}_${n}`;
+    used.add(next);
+    return next;
+  });
+}
+
+const VOLATILE_LAYER_KEYS = ['createdAt', 'updatedAt', 'sortOrder', 'canvasId', 'ownerId', 'ownerDisplayName'];
+
+/**
+ * A shot folder's digest. Opening a project gives every layer a new id, new time stamps and new sort
+ * numbers, so those are swapped for stable stand-ins (layer position, canvas, shot) before hashing:
+ * a shot that was opened and saved unchanged keeps its digest and its folder is not rewritten.
+ */
+export async function digestShotGroup(files: ReadonlyArray<{ path: string; data: Uint8Array }>, groupId?: string | null): Promise<string> {
+  const decoder = new TextDecoder();
+  const ids = new Map<string, string>();
+  const hierarchy = files.find((f) => f.path === 'layers/hierarchy.json');
+  let hierarchyLayers: Array<Record<string, unknown>> | null = null;
+  if (hierarchy) {
+    try {
+      const parsed = JSON.parse(decoder.decode(hierarchy.data));
+      if (Array.isArray(parsed)) hierarchyLayers = parsed;
+    } catch {
+      // hash the bytes as they are
+    }
+  }
+  if (hierarchyLayers) {
+    const ordered = hierarchyLayers
+      .map((l, i) => ({ l, i }))
+      .sort((a, b) => (Number(a.l.sortOrder) || 0) - (Number(b.l.sortOrder) || 0) || a.i - b.i);
+    ordered.forEach(({ l }, i) => { if (typeof l.id === 'string' && l.id) ids.set(l.id, `@L${i}`); });
+    const canvasId = hierarchyLayers.find((l) => typeof l.canvasId === 'string')?.canvasId;
+    if (typeof canvasId === 'string' && canvasId) ids.set(canvasId, '@C');
+    hierarchyLayers = ordered.map(({ l }) => {
+      const copy = { ...l };
+      for (const k of VOLATILE_LAYER_KEYS) delete copy[k];
+      return copy;
+    });
+  }
+  if (groupId) ids.set(groupId, '@S');
+  const swapList = [...ids.entries()].sort((a, b) => b[0].length - a[0].length);
+  const swap = (text: string) => swapList.reduce((t, [id, stand]) => t.split(id).join(stand), text);
+
   const parts: string[] = [];
-  for (const f of [...files].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))) {
+  const entries = files.map((f) => ({ f, path: swap(f.path) }));
+  for (const { f, path } of entries.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))) {
     let data: Uint8Array | string = f.data;
-    if (f.path === 'project.json') {
+    if (f.path === 'layers/hierarchy.json' && hierarchyLayers) {
+      data = swap(JSON.stringify(hierarchyLayers));
+    } else if (f.path === 'project.json') {
       try {
-        const json = JSON.parse(new TextDecoder().decode(f.data));
+        const json = JSON.parse(decoder.decode(f.data));
         delete json.createdAt;
         delete json.updatedAt;
-        data = JSON.stringify(json);
+        delete json.checksum;
+        if (json.canvas && typeof json.canvas === 'object') delete json.canvas.id;
+        data = swap(JSON.stringify(json));
       } catch {
         // keep the bytes
       }
+    } else if (f.path.endsWith('.json') && ids.size) {
+      data = swap(decoder.decode(f.data));
     }
-    parts.push(`${f.path}\0${await sha256(data)}`);
+    parts.push(`${path}\0${await sha256(data)}`);
   }
   return sha256(parts.join('\n'));
 }
@@ -118,7 +177,7 @@ export async function packShotProjectGroups(opts: {
   const entries: ShotProjectEntry[] = [];
   let previewDataUrl = '';
   const plan: Array<{ id: string | null; dir: string }> = [
-    ...shots.map((s, i) => ({ id: s.id, dir: `shots/${SAFE_ID.test(s.id) ? s.id : `shot${i + 1}`}/` })),
+    ...shotFolderKeys(shots).map((key, i) => ({ id: shots[i].id, dir: `shots/${key}/` })),
   ];
   const sharedLayers = shotSubLayers(layers, null);
   if (sharedLayers.length) plan.push({ id: null, dir: 'shared/' });
@@ -135,7 +194,7 @@ export async function packShotProjectGroups(opts: {
     for (const [path, file] of Object.entries(inner.files)) {
       if (!file.dir) files.push({ path, data: await file.async('uint8array') });
     }
-    groups.push({ id, dir, files, digest: await digestShotGroup(files) });
+    groups.push({ id, dir, files, digest: await digestShotGroup(files, id) });
     if (id !== null) {
       const folder = shots.find((s) => s.id === id)!;
       entries.push({
@@ -185,7 +244,7 @@ export async function saveShotFolder(opts: Parameters<typeof packShotProjectGrou
   projectPath: string;
   desktop: {
     shotFolderDigests: (p: string) => Promise<{ digests: Record<string, string> }>;
-    writeShotFolder: (payload: unknown) => Promise<{ saved: boolean; filePath?: string; error?: string; lockHost?: string }>;
+    writeShotFolder: (payload: unknown) => Promise<{ saved: boolean; filePath?: string; error?: string; lockHost?: string; lockSameComputer?: boolean }>;
   };
 }): Promise<{ saved: boolean; filePath?: string; previewDataUrl: string; written: number; total: number }> {
   const { groups, previewDataUrl, json } = await packShotProjectGroups(opts);
@@ -201,7 +260,7 @@ export async function saveShotFolder(opts: Parameters<typeof packShotProjectGrou
     digests,
   });
   if (!res?.saved) {
-    if (res?.error === 'locked' || res?.error === 'not-project-folder') throw new ShotFolderError(res.error, res.lockHost);
+    if (res?.error === 'locked' || res?.error === 'not-project-folder') throw new ShotFolderError(res.error, res.lockHost, Boolean(res.lockSameComputer));
     return { saved: false, previewDataUrl, written: 0, total: groups.length };
   }
   return { saved: true, filePath: res.filePath, previewDataUrl, written: changed.length, total: groups.length };
@@ -256,7 +315,7 @@ export async function unpackShotProject(
     const part = await read(entry.dir);
     if (part) take(part, entry.id);
     order += 10;
-    const meta = { ...(entry.folder?.meta ?? {}), shot: entry.shot ?? {} };
+    const meta = { ...(entry.folder?.meta ?? {}), shot: { ...(entry.shot ?? {}), folderKey: entry.dir.slice(6, -1) } };
     const now = Date.now();
     const defaults: Partial<LayerModel> = {
       canvasId: json.canvas.id, ownerId: null, isLocked: false, alphaLocked: false, clipToBelow: false,

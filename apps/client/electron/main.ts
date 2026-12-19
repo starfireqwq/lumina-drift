@@ -1020,10 +1020,11 @@ async function pickProjectSavePath(defaultName: string, format: ProjectSaveForma
 }
 
 ipcMain.handle('lumina:pick-save-path', (event, payload: {
-  defaultName: string; preferredFormat?: ProjectSaveFormat;
+  defaultName: string; preferredFormat?: ProjectSaveFormat; onlyFormat?: boolean;
 }) => {
   if (!isAuthorizedMainSender(event)) return { canceled: true };
-  return pickProjectSavePath(payload.defaultName, resolveProjectSaveFormat(payload.preferredFormat), true);
+  // onlyFormat: a packed copy offers just its own type, so the canvas never ends up tied to another file
+  return pickProjectSavePath(payload.defaultName, resolveProjectSaveFormat(payload.preferredFormat), !payload.onlyFormat);
 });
 
 // Save Incremental Version: the next free numbered name next to a file the user already chose
@@ -1122,7 +1123,7 @@ ipcMain.handle('lumina:write-shot-folder', async (event, payload: ShotFolderWrit
   const dir = path.dirname(path.resolve(projectPath));
   if (await checkShotFolderTarget(dir) !== 'ok') return { saved: false, error: 'not-project-folder' };
   const lock = await otherShotFolderLock(dir);
-  if (lock) return { saved: false, error: 'locked', lockHost: lock.host };
+  if (lock) return { saved: false, error: 'locked', lockHost: lock.host, lockSameComputer: lock.host === os.hostname() };
   await fs.promises.mkdir(dir, { recursive: true });
   await writeShotFolderLock(dir);
   lockedShotFolders.add(dir);

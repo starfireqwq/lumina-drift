@@ -81,7 +81,7 @@ contextBridge.exposeInMainWorld('atelierDesktop', {
       return () => ipcRenderer.removeListener('atelier:tunnel-status', handler);
     },
   },
-  pickProjectSavePath: (payload: { defaultName: string; preferredFormat?: ProjectSaveFormat }) =>
+  pickProjectSavePath: (payload: { defaultName: string; preferredFormat?: ProjectSaveFormat; onlyFormat?: boolean }) =>
     ipcRenderer.invoke('lumina:pick-save-path', payload) as Promise<{ canceled: boolean; filePath?: string }>,
   nextIncrementalSavePath: (existingFilePath: string) =>
     ipcRenderer.invoke('lumina:incremental-save-path', existingFilePath) as Promise<{ ok: boolean; filePath?: string }>,
@@ -96,7 +96,7 @@ contextBridge.exposeInMainWorld('atelierDesktop', {
     groups: Array<{ dir: string; digest: string; files: Array<{ path: string; data: Uint8Array }> }>;
     keepDirs: string[];
     digests: Record<string, string>;
-  }) => ipcRenderer.invoke('lumina:write-shot-folder', payload) as Promise<{ saved: boolean; filePath?: string; error?: string; lockHost?: string }>,
+  }) => ipcRenderer.invoke('lumina:write-shot-folder', payload) as Promise<{ saved: boolean; filePath?: string; error?: string; lockHost?: string; lockSameComputer?: boolean }>,
   saveLuminaFile: (payload: {
     defaultName: string;
     existingFilePath?: string;

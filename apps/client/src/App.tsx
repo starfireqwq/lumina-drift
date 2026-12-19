@@ -1979,7 +1979,9 @@ const AppContent: React.FC = () => {
       workspaceRuntimeStore.setSaveProgress(null);
       showProjectToast(null);
       const folderCode = (error as { code?: string } | null)?.code;
-      const message = folderCode === 'locked'
+      const message = folderCode === 'locked' && (error as { sameComputer?: boolean }).sameComputer
+        ? t.shots.folderLockedHere
+        : folderCode === 'locked'
         ? t.shots.folderLocked.replace('{host}', String((error as { detail?: string }).detail || ''))
         : folderCode === 'not-project-folder'
         ? t.shots.folderNotProject
