@@ -1,0 +1,144 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { planCompositeExport, trackDrawings, remapKeys, compositeBlend, affineToKey } from '../src/engine/compositeExport/plan.ts';
+import { buildCompositeScript } from '../src/engine/compositeExport/script.ts';
+
+const L = (id: string, o: Record<string, unknown> = {}) => ({
+  id, parentId: null, name: id, layerType: 'raster', sortOrder: 0, isVisible: true, opacity: 1, blendMode: 'normal',
+  clipToBelow: false, meta: null, ...o,
+}) as never;
+
+const canvas = { title: '🎨 測試', width: 100, height: 50, bgColor: '#FFFFFF' };
+
+// Animation folder: A (2 frames), B (1), reuse of A (2), blank (1)
+const anim = [
+  L('anim', { layerType: 'group', sortOrder: 30, meta: { animation: { fps: 24 } } }),
+  L('a', { parentId: 'anim', sortOrder: 1, meta: { cel: { hold: 2 } } }),
+  L('b', { parentId: 'anim', sortOrder: 2, meta: { cel: { hold: 1 } } }),
+  L('a2', { parentId: 'anim', sortOrder: 3, meta: { cel: { hold: 2, ref: 'a' } } }),
+  L('gap', { parentId: 'anim', sortOrder: 4, meta: { cel: { hold: 1, ref: '' } } }),
+];
+
+test('a track becomes distinct drawings and hold keys', () => {
+  const { cels, perFrame } = trackDrawings(anim, 'anim', 8);
+  assert.deepEqual(cels, ['a', 'b']);
+  assert.deepEqual(perFrame, [1, 1, 2, 1, 1, 0, 0, 0]);
+  assert.deepEqual(remapKeys(perFrame), [[0, 1], [2, 2], [3, 1], [5, 0]]);
+});
+
+test('layers, clipping, folders and blend modes map onto comps', () => {
+  const layers = [
+    ...anim,
+    L('paper', { sortOrder: 10, blendMode: 'multiply', opacity: 0.5 }),
+    L('clip', { sortOrder: 11, clipToBelow: true }),
+    L('adj', { layerType: 'adjustment', sortOrder: 12 }),
+    L('grp', { layerType: 'group', sortOrder: 5, isVisible: false }),
+    L('inner', { parentId: 'grp', sortOrder: 1, blendMode: 'marker-color' }),
+  ];
+  const plan = planCompositeExport(layers, canvas, { scope: 'canvas' });
+  assert.equal(plan.doc.fps, 24);
+  assert.equal(plan.doc.name, '測試');
+  const main = plan.doc.comps.find((c) => c.id === plan.doc.open[0])!;
+  assert.equal(main.frames, 6);
+  assert.deepEqual(main.layers.map((l) => l.name), ['anim', 'paper', 'grp', 'Paper']);
+  const paper = main.layers[1];
+  assert.equal(paper.blend, 'MULTIPLY');
+  assert.equal(paper.opacity, 50);
+  // The clipping layer rides in the picture of the layer it clips to
+  const paperJob = plan.renders.find((r) => r.unit.show.includes('paper'))!;
+  assert.deepEqual(paperJob.unit.show, ['paper', 'clip']);
+  assert.deepEqual(paperJob.unit.neutral, ['paper']);
+  assert.equal(main.layers[2].enabled, false);
+  const track = plan.doc.comps.find((c) => c.id === main.layers[0].comp)!.layers[0];
+  assert.deepEqual(track.remap, [[0, 1], [2, 2], [3, 1], [5, 0]]);
+  // blank + 2 drawings for the track
+  assert.equal(plan.renders.filter((r) => r.path.includes('/cel_')).length, 3);
+  assert.deepEqual(plan.notes.map((n) => n.kind).sort(), ['adjustment', 'blend']);
+
+  const kept = planCompositeExport(layers, canvas, { scope: 'canvas', clipMode: 'matte', flattenFolders: true, fullSequence: true });
+  const main2 = kept.doc.comps.find((c) => c.id === kept.doc.open[0])!;
+  assert.deepEqual(main2.layers.map((l) => l.name), ['anim', 'clip', 'paper', 'inner', 'Paper']);
+  assert.equal(main2.layers[1].clipToBelow, true);
+  assert.equal(main2.layers[3].enabled, false); // its folder is hidden
+  assert.equal(kept.renders.filter((r) => r.path.includes('/frame_')).length, 6);
+});
+
+test('shots become comps and the film strings them together', () => {
+  const layers = [
+    L('s1', { layerType: 'group', sortOrder: 100, meta: { shot: { number: 'C1' } } }),
+    ...anim.map((l: any) => (l.id === 'anim' ? { ...l, parentId: 's1' } : l)),
+    L('s2', { layerType: 'group', sortOrder: 50, meta: { shot: {} } }),
+    L('x', { parentId: 's2', sortOrder: 1 }),
+    L('bg', { sortOrder: 1 }),
+  ];
+  const film = planCompositeExport(layers, canvas, { scope: 'film' });
+  const top = film.doc.comps.find((c) => c.id === film.doc.open[0])!;
+  assert.equal(top.frames, 7);
+  assert.deepEqual(top.layers.map((l) => [l.name, l.start]), [['2 s2', 6], ['C1 s1', 0]]);
+  const shot1 = film.doc.comps.find((c) => c.name === 'C1 s1')!;
+  assert.deepEqual(shot1.layers.map((l) => l.name), ['anim', 'bg', 'Paper']);
+  const each = planCompositeExport(layers, canvas, { scope: 'each' });
+  assert.equal(each.doc.open.length, 2);
+  const cur = planCompositeExport(layers, canvas, { scope: 'current', currentShotId: 's2' });
+  assert.deepEqual(cur.doc.comps.find((c) => c.id === cur.doc.open[0])!.layers.map((l) => l.name), ['x', 'bg', 'Paper']);
+});
+
+test('blend names and matrices', () => {
+  assert.equal(compositeBlend('color_dodge'), 'COLOR_DODGE');
+  assert.equal(compositeBlend('marker-color'), null);
+  const k = affineToKey({ a: 0, b: 2, c: -2, d: 0, tx: 5, ty: 6, isIdentity: false }, 3, 0.5);
+  assert.deepEqual(k, { frame: 3, px: 5, py: 6, sx: 200, sy: 200, rot: 90, opacity: 50 });
+});
+
+test('the script runs against a stand-in of the compositing app', () => {
+  const layers = [
+    ...anim,
+    L('paper', { sortOrder: 10, keyframes: undefined, meta: { keyframes: [
+      { frame: 0, x: 0, y: 0, scaleX: 1, scaleY: 1, rotation: 0, pivotX: 0, pivotY: 0, easing: 'linear' },
+      { frame: 2, x: 10, y: 0, scaleX: 1, scaleY: 1, rotation: 0, pivotX: 0, pivotY: 0, easing: 'linear', opacity: 0.5 },
+    ] } }),
+    L('clip', { sortOrder: 11, clipToBelow: true }),
+  ];
+  const plan = planCompositeExport(layers, canvas, { scope: 'canvas', clipMode: 'matte' });
+  const script = buildCompositeScript(plan.doc, { noProject: 'n', missing: 'm', undo: 'u', precomps: 'p', footage: 'f', done: 'd' });
+  assert.ok(/^[\x00-\x7f]*$/.test(script), 'ASCII only');
+  const log: string[] = [];
+  const prop = (name: string): any => {
+    const p: any = {
+      numKeys: 2, keys: [] as unknown[],
+      setValue: (v: unknown) => log.push(`${name}=${JSON.stringify(v)}`),
+      setValuesAtTimes: (t: number[], v: unknown[]) => log.push(`${name}@${t.length}`),
+      removeKey: () => { p.numKeys -= 1; },
+      addKey: (t: number) => { p.keys.push(t); return p.keys.length; },
+      setValueAtKey: () => {}, setInterpolationTypeAtKey: () => {},
+      setValueAtTime: (t: number, v: any) => log.push(`${name}:${t}:${v.text ?? v}`),
+      property: (n: string) => prop(n),
+    };
+    return p;
+  };
+  const mkLayer = (src: any) => ({ src, name: '', property: (n: string) => prop(n), setTrackMatte: (m: any) => log.push(`matte:${m.name}`) });
+  const mkComp = (name: string) => {
+    const comp: any = { name, layers: [] as any[], markerProperty: prop('marker'), openInViewer: () => log.push(`open:${name}`) };
+    comp.layers.add = (src: any) => { const l = mkLayer(src); comp.layers.push(l); log.push(`add:${name}`); return l; };
+    comp.layers.addSolid = () => { const l = mkLayer(null); comp.layers.push(l); return l; };
+    return comp;
+  };
+  const project = {
+    items: { addFolder: (n: string) => ({ name: n }), addComp: (n: string) => mkComp(n) },
+    importFile: (io: any) => ({ io, mainSource: {} }),
+  };
+  const sandbox = {
+    app: { project, beginUndoGroup: () => {}, endUndoGroup: () => {} },
+    alert: (m: string) => log.push(`alert:${m}`),
+    File: function (p: string) { return { fsName: p, exists: true, parent: { fsName: '/pkg' } }; },
+    $: { fileName: '/pkg/build.jsx' },
+    ImportOptions: function (this: any, f: any) { this.file = f; },
+    AlphaMode: { STRAIGHT: 1 }, KeyframeInterpolationType: { HOLD: 1 }, TrackMatteType: { ALPHA: 1 },
+    BlendingMode: { NORMAL: 0, MULTIPLY: 1 }, MarkerValue: function (this: any, t: string) { this.text = t; },
+  };
+  new Function(...Object.keys(sandbox), script)(...Object.values(sandbox));
+  assert.equal(log[log.length - 1], 'alert:d');
+  assert.ok(log.includes('matte:paper'), 'clipped layer masked by the layer below');
+  assert.ok(log.some((l) => l.startsWith('ADBE Position@3')), 'per-frame moves');
+  assert.ok(log.some((l) => l.startsWith('open:')));
+});

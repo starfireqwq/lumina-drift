@@ -4868,6 +4868,25 @@ export interface Translations {
     applied: string;
     updated: string;
   };
+  compositeExport: {
+    mode: string;
+    fullSequence: string;
+    flattenFolders: string;
+    keepClipping: string;
+    hint: string;
+    precomps: string;
+    footage: string;
+    undo: string;
+    done: string;
+    noProject: string;
+    missing: string;
+    notesTitle: string;
+    noteAdjustment: string;
+    noteBlend: string;
+    noteEmpty: string;
+    noteAudio: string;
+    saved: string;
+  };
   shots: {
     title: string;
     emptyHint: string;
