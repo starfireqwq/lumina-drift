@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Bookmark, Brush, PenLine, Sparkles, Trash2, Upload } from 'lucide-react';
+import { Bookmark, Brush, PenLine, Sparkles, Stamp, Trash2, Upload } from 'lucide-react';
 import { useI18n } from '../../context/I18nContext';
 import { getUiScale } from '../../theme/uiScale';
 import { useAnchoredPopover } from '../../utils/popoverPosition';
@@ -39,7 +39,8 @@ export const SelectionAdvancedPopover: React.FC<{
   onLoadSlot: (id: string) => void;
   onDeleteSlot: (id: string) => void;
   onMakeBrushTip?: () => void;
-}> = ({ brushColor, slots, onStroke, onSmooth, onSaveSlot, onLoadSlot, onDeleteSlot, onMakeBrushTip }) => {
+  onMakeColorStamp?: () => void;
+}> = ({ brushColor, slots, onStroke, onSmooth, onSaveSlot, onLoadSlot, onDeleteSlot, onMakeBrushTip, onMakeColorStamp }) => {
   const { t } = useI18n();
   const tr = t.selectionPlus;
   const [open, setOpen] = useState(false);
@@ -122,9 +123,16 @@ export const SelectionAdvancedPopover: React.FC<{
             </div>
 
             {onMakeBrushTip && (
-              <button type="button" data-testid="selection-make-brush-tip" title={tr.brushTipHint}
-                onClick={() => { setOpen(false); onMakeBrushTip(); }}
-                className="atelier-btn mb-3 w-full justify-center"><Brush className="h-3.5 w-3.5" />{tr.brushTip}</button>
+              <div className="mb-3 flex gap-1.5">
+                <button type="button" data-testid="selection-make-brush-tip" title={tr.brushTipHint}
+                  onClick={() => { setOpen(false); onMakeBrushTip(); }}
+                  className="atelier-btn min-w-0 flex-1 justify-center"><Brush className="h-3.5 w-3.5" />{tr.brushTip}</button>
+                {onMakeColorStamp && (
+                  <button type="button" data-testid="selection-make-color-stamp" title={tr.colorStampHint}
+                    onClick={() => { setOpen(false); onMakeColorStamp(); }}
+                    className="atelier-btn min-w-0 flex-1 justify-center"><Stamp className="h-3.5 w-3.5" />{tr.colorStamp}</button>
+                )}
+              </div>
             )}
 
             {/* 選區暫存槽 */}

@@ -248,6 +248,10 @@ export const BrushSettingsModal: React.FC<BrushSettingsModalProps> = ({
                 onChange={(e) => { const f = e.target.files?.[0]; if (f) onUploadTip(f); e.target.value = ''; }} />
             </div>
             <p className="text-[10px] text-neutral-500">{t.studio.tipPngHint}</p>
+            {p.customBrushUrl && (
+              <CheckRow label={t.studio.tipKeepColor} hint={t.studio.tipKeepColorHint} setting="tip-keep-color"
+                checked={Boolean(p.tipKeepColor)} onChange={(on) => onChange({ tipKeepColor: on })} />
+            )}
           </section>}
         </div>
         {!isEraser && <div>

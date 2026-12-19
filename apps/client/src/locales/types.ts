@@ -638,6 +638,8 @@ export interface Translations {
     brushTipHint: string;
     brushTipEmpty: string;
     brushTipDone: string;
+    colorStamp: string;
+    colorStampHint: string;
     slots: string;
     slotName: string;
     slotDefaultName: string;
@@ -1413,6 +1415,8 @@ export interface Translations {
     circleTip: string;
     uploadTipImage: string;
     tipFromSelection: string;
+    tipKeepColor: string;
+    tipKeepColorHint: string;
     revertCircleTip: string;
     tipPngHint: string;
     brushEngine: string;

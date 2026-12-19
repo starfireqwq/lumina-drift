@@ -29,6 +29,22 @@ test('tip from an opaque sketch uses darkness, masked by the selection', () => {
   assert.equal(tip.data[3], 255);
 });
 
+test('colour stamp tips keep the picture colours, opaque areas included', () => {
+  // opaque leaf picture: left half green, right half yellow
+  const px = region(4, 2, (x) => (x < 2 ? [0, 200, 0, 255] : [250, 220, 0, 255]));
+  const tip = buildTipFromPixels(px, 4, 2, new Uint8Array(8).fill(255), { keepColor: true })!;
+  assert.equal(tip.source, 'color');
+  assert.equal(tip.width, 4);
+  assert.deepEqual([...tip.data.slice(0, 4)], [0, 200, 0, 255]);
+  assert.deepEqual([...tip.data.slice(12, 16)], [250, 220, 0, 255]);
+  // downscaled edges average colour by coverage, so transparency does not darken them
+  const big = region(1200, 1, (x) => (x % 2 === 0 ? [255, 0, 0, 255] : [0, 0, 0, 0]));
+  const scaled = buildTipFromPixels(big, 1200, 1, new Uint8Array(1200).fill(255), { keepColor: true })!;
+  assert.equal(scaled.width, TIP_MAX_SIDE);
+  assert.equal(scaled.data[0], 255);
+  assert.ok(scaled.data[3] > 100 && scaled.data[3] < 160);
+});
+
 test('large selections are scaled down and empty ones give nothing', () => {
   const w = 1200, h = 300;
   const tip = buildTipFromPixels(region(w, h, () => [0, 0, 0, 255 - 1]), w, h, new Uint8Array(w * h).fill(255))!;

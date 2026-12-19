@@ -4030,12 +4030,13 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   };
 
   /** 選取範圍轉筆尖: the selection becomes the brush tip (switching to the brush when another tool is active) */
-  const handleTipFromSelection = async () => {
-    const url = await selection.selectionToBrushTip();
+  const handleTipFromSelection = async (keepColor = false) => {
+    const url = await selection.selectionToBrushTip(keepColor);
     if (!url) return;
     const current = brushPropsRef.current ?? brushProps;
-    if (isBrushTool(currentToolRef.current) && !current.isEraser) applyBrushProps({ ...current, customBrushUrl: url });
-    else handleSelectTool('brush', { ...current, isEraser: false, customBrushUrl: url });
+    const next = { ...current, customBrushUrl: url, tipKeepColor: keepColor };
+    if (isBrushTool(currentToolRef.current) && !current.isEraser) applyBrushProps(next);
+    else handleSelectTool('brush', { ...next, isEraser: false });
     warn(t.selectionPlus.brushTipDone, 1800);
   };
 
@@ -9392,7 +9393,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
           <SelectionAdvancedPopover brushColor={brushProps.color} slots={selection.selectionSlots}
             onStroke={selection.strokeSelection} onSmooth={selection.smoothSelection}
             onSaveSlot={selection.saveSelectionToSlot} onLoadSlot={selection.loadSelectionFromSlot} onDeleteSlot={selection.removeSelectionSlot}
-            onMakeBrushTip={() => void handleTipFromSelection()} />
+            onMakeBrushTip={() => void handleTipFromSelection()}
+            onMakeColorStamp={() => void handleTipFromSelection(true)} />
         )}
         onColorRange={() => setIsColorRangeOpen(true)}
         quickMaskActive={selection.quickMaskActive}

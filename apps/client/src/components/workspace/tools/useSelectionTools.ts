@@ -260,7 +260,7 @@ export function useSelectionTools(ctx: ToolContext) {
   };
 
   /** 選取範圍轉筆尖: the selected pixels of the active layer as a PNG brush tip (data URL) */
-  const selectionToBrushTip = async (): Promise<string | null> => {
+  const selectionToBrushTip = async (keepColor = false): Promise<string | null> => {
     const r = selectedRegion();
     const lm = layerManagerRef.current;
     if (!r || !canvas || !lm) return null;
@@ -281,7 +281,7 @@ export function useSelectionTools(ctx: ToolContext) {
         straight[p + 3] = a;
       }
     }
-    const tip = buildTipFromPixels(straight, r.w, r.h, mask);
+    const tip = buildTipFromPixels(straight, r.w, r.h, mask, { keepColor });
     if (!tip) {
       ctx.warn(t.selectionPlus.brushTipEmpty);
       return null;
