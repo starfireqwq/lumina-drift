@@ -2205,6 +2205,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         </button>
                       ))}
                     </div>
+                    {desktopAutosave && <p className="text-[10px] leading-snug text-neutral-500" data-testid="autosave-project-note">{t.shots.autosaveNote}</p>}
                   </div>
 
                   <div className="flex flex-col gap-2 border-t border-neutral-800 pt-2.5">

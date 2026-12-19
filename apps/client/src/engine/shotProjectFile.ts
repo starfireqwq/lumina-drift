@@ -161,6 +161,9 @@ export async function digestShotGroup(files: ReadonlyArray<{ path: string; data:
   return sha256(parts.join('\n'));
 }
 
+/** Last packed files of each shot, by folder and shot id (autosave keeps one per canvas) */
+export type ShotPackCache = Map<string, { signature: string; files: ShotProjectGroup['files']; digest: string; previewDataUrl: string }>;
+
 export async function packShotProjectGroups(opts: {
   canvas: CanvasModel;
   layers: LayerModel[];
@@ -169,6 +172,11 @@ export async function packShotProjectGroups(opts: {
   appVersion: string;
   createdAt?: number;
   onProgress?: OnProjectProgress;
+  /**
+   * Autosave: a shot whose signature (its layers, their pixel versions…) is the same as last time
+   * reuses last time's files instead of being packed again. Null signature = always pack.
+   */
+  reuse?: { cache: ShotPackCache; signatureOf: (sub: LayerModel[], id: string | null) => string | null };
 }): Promise<{ groups: ShotProjectGroup[]; previewDataUrl: string; json: ShotProjectJson }> {
   const { canvas, layers } = opts;
   const shots = shotFoldersOf(layers);
@@ -185,16 +193,26 @@ export async function packShotProjectGroups(opts: {
   for (let g = 0; g < plan.length; g += 1) {
     const { id, dir } = plan[g];
     const sub = id === null ? sharedLayers : shotSubLayers(layers, id);
-    const byId = new Map(sub.map((l) => [l.id, l]));
-    const subItems = items.filter((item) => byId.has(item.layer.id)).map((item) => ({ ...item, layer: byId.get(item.layer.id)! }));
-    const packed = await opts.packOne(canvas, sub, async () => subItems);
-    if (!previewDataUrl && id !== null) previewDataUrl = packed.previewDataUrl;
-    const inner = await JSZip.loadAsync(await packed.blob.arrayBuffer());
-    const files: ShotProjectGroup['files'] = [];
-    for (const [path, file] of Object.entries(inner.files)) {
-      if (!file.dir) files.push({ path, data: await file.async('uint8array') });
+    const sig = opts.reuse ? opts.reuse.signatureOf(sub, id) : null;
+    const cacheKey = `${dir}|${id ?? ''}`;
+    const hit = sig !== null ? opts.reuse!.cache.get(cacheKey) : undefined;
+    if (hit && hit.signature === sig) {
+      if (!previewDataUrl && id !== null) previewDataUrl = hit.previewDataUrl;
+      groups.push({ id, dir, files: hit.files, digest: hit.digest });
+    } else {
+      const byId = new Map(sub.map((l) => [l.id, l]));
+      const subItems = items.filter((item) => byId.has(item.layer.id)).map((item) => ({ ...item, layer: byId.get(item.layer.id)! }));
+      const packed = await opts.packOne(canvas, sub, async () => subItems);
+      if (!previewDataUrl && id !== null) previewDataUrl = packed.previewDataUrl;
+      const inner = await JSZip.loadAsync(await packed.blob.arrayBuffer());
+      const files: ShotProjectGroup['files'] = [];
+      for (const [path, file] of Object.entries(inner.files)) {
+        if (!file.dir) files.push({ path, data: await file.async('uint8array') });
+      }
+      const digest = await digestShotGroup(files, id);
+      groups.push({ id, dir, files, digest });
+      if (sig !== null) opts.reuse!.cache.set(cacheKey, { signature: sig, files, digest, previewDataUrl: packed.previewDataUrl });
     }
-    groups.push({ id, dir, files, digest: await digestShotGroup(files, id) });
     if (id !== null) {
       const folder = shots.find((s) => s.id === id)!;
       entries.push({

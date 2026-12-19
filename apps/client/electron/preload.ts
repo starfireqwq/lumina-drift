@@ -127,6 +127,11 @@ contextBridge.exposeInMainWorld('atelierDesktop', {
   },
   autosave: {
     getDefaultDir: () => ipcRenderer.invoke('atelier:autosave-get-default-dir') as Promise<string>,
+    /** Animation project autosave folder: last digests, and a write of the shots that changed */
+    shotFolderDigests: (payload: { directory?: string; folderName: string }) =>
+      ipcRenderer.invoke('atelier:autosave-shot-digests', payload) as Promise<{ digests: Record<string, string> }>,
+    writeShotFolder: (payload: unknown) =>
+      ipcRenderer.invoke('atelier:autosave-write-shot-folder', payload) as Promise<{ saved: boolean; filePath?: string; error?: string }>,
     pickDir: (currentDir?: string) =>
       ipcRenderer.invoke('atelier:autosave-pick-dir', { currentDir }) as Promise<{ canceled: boolean; dirPath?: string }>,
     openDir: (dirPath?: string) =>

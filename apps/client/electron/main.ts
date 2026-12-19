@@ -23,7 +23,7 @@ if (process.platform === 'win32') {
 import { connectWinTab } from './winTab';
 import { PluginV3BridgeManager, type BridgeInvokeRequest } from './pluginV3Bridge';
 import { LocalMcpServer } from './mcpServer';
-import { AUTOSAVE_KEEP, autoSaveStem, nextAutoSaveName, parseAutoSaveName, planAutoSavePrune, sortAutoSaveVersions } from './autosaveVersions';
+import { AUTOSAVE_KEEP, autoSaveProjectStem, autoSaveStem, nextAutoSaveName, parseAutoSaveName, planAutoSavePrune, sortAutoSaveVersions } from './autosaveVersions';
 import { addAuthorizedProjectPath, getAuthorizedProjectPathKey, normalizeProjectPathKey, parseAuthorizedProjectPaths } from './projectPathAuthorization';
 import { nextIncrementalName } from './incrementalSave';
 import {
@@ -35,6 +35,7 @@ import {
   writeShotFolder,
   writeShotFolderLock,
   zipShotFolder,
+  listShotFolderFiles,
   SHOT_FOLDER_JSON,
   type ShotFolderWrite,
 } from './shotFolder';
@@ -962,6 +963,20 @@ ipcMain.handle(
       const names = await fs.promises.readdir(targetDir);
       const versions: Array<{ fileName: string; stem: string; at: number; size: number; legacy: boolean }> = [];
       for (const n of names) {
+        const projectStem = autoSaveProjectStem(n);
+        if (projectStem) {
+          // An animation project's autosave folder: one entry, dated by its project.json
+          if (payload?.stem && projectStem !== payload.stem) continue;
+          const dir = path.join(targetDir, n);
+          const st = await fs.promises.stat(path.join(dir, SHOT_FOLDER_JSON)).catch(() => null);
+          if (!st?.isFile()) continue;
+          let size = 0;
+          for (const rel of await listShotFolderFiles(dir).catch(() => [] as string[])) {
+            size += (await fs.promises.stat(path.join(dir, rel)).catch(() => null))?.size ?? 0;
+          }
+          versions.push({ fileName: n, stem: projectStem, at: st.mtimeMs, size, legacy: false });
+          continue;
+        }
         if (!autoSaveStem(n)) continue;
         if (payload?.stem && autoSaveStem(n) !== payload.stem) continue;
         const st = await fs.promises.stat(path.join(targetDir, n)).catch(() => null);
@@ -981,9 +996,11 @@ ipcMain.handle(
   async (event, payload?: { directory?: string; fileName?: string }): Promise<{ ok: boolean; data?: Uint8Array; error?: string }> => {
     if (!isAuthorizedMainSender(event)) return { ok: false, error: 'Unauthorized IPC sender' };
     const fileName = payload?.fileName;
-    if (!isSafeFlatFileName(fileName) || !autoSaveStem(fileName)) return { ok: false, error: 'Invalid autosave filename' };
+    if (!isSafeFlatFileName(fileName) || (!autoSaveStem(fileName) && !autoSaveProjectStem(fileName))) return { ok: false, error: 'Invalid autosave filename' };
     try {
       const targetDir = resolveAutoSaveDirectory(payload?.directory);
+      // A project autosave folder opens as a packed project
+      if (autoSaveProjectStem(fileName)) return { ok: true, data: await zipShotFolder(path.join(targetDir, fileName)) };
       const buf = await fs.promises.readFile(path.join(targetDir, fileName));
       return { ok: true, data: new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength) };
     } catch (error) {
@@ -991,6 +1008,34 @@ ipcMain.handle(
     }
   }
 );
+
+/** The autosave folder of an animation project, or null when the name is not one */
+function autoSaveProjectDir(directory: unknown, folderName: unknown): string | null {
+  if (!isSafeFlatFileName(folderName) || !autoSaveProjectStem(folderName)) return null;
+  return path.join(resolveAutoSaveDirectory(directory), folderName);
+}
+
+ipcMain.handle('atelier:autosave-shot-digests', async (event, payload?: { directory?: string; folderName?: string }) => {
+  if (!isAuthorizedMainSender(event)) return { digests: {} };
+  const dir = autoSaveProjectDir(payload?.directory, payload?.folderName);
+  return { digests: dir ? await readShotFolderDigests(dir) : {} };
+});
+
+// Animation project autosave: the shots that changed are rewritten in the autosave folder (no lock:
+// the folder belongs to this canvas's autosave alone)
+ipcMain.handle('atelier:autosave-write-shot-folder', async (event, payload: ShotFolderWrite & { directory?: string; folderName?: string }) => {
+  if (!isAuthorizedMainSender(event)) return { saved: false, error: 'Unauthorized IPC sender' };
+  const dir = autoSaveProjectDir(payload?.directory, payload?.folderName);
+  if (!dir) return { saved: false, error: 'Invalid autosave folder' };
+  try {
+    if (await checkShotFolderTarget(dir) !== 'ok') return { saved: false, error: 'not-project-folder' };
+    await fs.promises.mkdir(dir, { recursive: true });
+    await writeShotFolder(dir, payload);
+    return { saved: true, filePath: dir };
+  } catch (error) {
+    return { saved: false, error: error instanceof Error ? error.message : String(error) };
+  }
+});
 
 const projectSaveFilters: Record<ProjectSaveFormat, Electron.FileFilter> = {
   lumina: { name: 'Lumina Drift Project (.lumina)', extensions: ['lumina'] },
