@@ -9,13 +9,17 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { ToolType } from '@atelier/shared';
 import {
   ArrowDownToLine,
+  ArrowUpDown,
   Box,
   Camera,
   ChevronLeft,
   ChevronRight,
+  Compass,
   Eye,
+  Grid3x3,
   Maximize2,
   Move,
+  MoveHorizontal,
   Paintbrush,
   RotateCcw,
   RotateCw,
@@ -26,9 +30,10 @@ import type { ViewportState } from '../../engine/Viewport';
 import type { AnimationEngine } from '../../engine/AnimationEngine';
 import { scene3dStore } from '../../engine/reference3d/scene3dStore';
 import { evaluateScene3DAtFrame } from '../../engine/reference3d/scene3dKeyframes';
+import { computeCameraDollyXZ, computePlaneMoveXZ, snapAngleDeg } from '../../engine/reference3d/scene3dSnap';
 import { useI18n } from '../../context/I18nContext';
 import { effectiveLens, useRulerState, useScene3D, useSelected3DObjectId, writeLens } from './scene3dHooks';
-import { onPictureAsyncChange, renderScenePicture } from './pictureHost';
+import { onPictureAsyncChange, renderScenePicture, snapSceneObjectToSurface } from './pictureHost';
 import { onSurfacePaintChange } from '../../engine/reference3d/surfacePaintBus';
 import { useSurfaceMaterial } from '../../engine/materialBrush';
 
@@ -47,11 +52,14 @@ interface Props {
 }
 
 type OverlayManipMode =
+  | 'obj_plane'
   | 'obj_move'
+  | 'obj_rotate_y'
   | 'obj_rotate'
   | 'obj_scale'
   | 'cam_orbit'
   | 'cam_pan'
+  | 'cam_dolly'
   | 'cam_zoom';
 
 /** Longest side of the on-screen guide (the layer version renders at full size) */
@@ -105,7 +113,9 @@ export function Reference3DOverlay({
   const toScreenRef = useRef(canvasToScreen);
   toScreenRef.current = canvasToScreen;
   const [asyncTick, setAsyncTick] = useState(0);
-  const [manipMode, setManipMode] = useState<OverlayManipMode>('obj_rotate');
+  const [manipMode, setManipMode] = useState<OverlayManipMode>('obj_plane');
+  const [showFloorGrid, setShowFloorGrid] = useState(true);
+  const snapBusyRef = useRef(false);
   const dragRef = useRef<{
     pointerId: number;
     startX: number;
@@ -118,6 +128,7 @@ export function Reference3DOverlay({
     startCamX: number;
     startCamZ: number;
     startCamH: number;
+    startCamQuarter: number;
     startYaw: number;
     startPitch: number;
     startFov: number;
@@ -155,6 +166,7 @@ export function Reference3DOverlay({
         outWidth: Math.round(canvasWidth * fit),
         outHeight: Math.round(canvasHeight * fit),
         style: scene.overlay.style,
+        showFloorGrid: isObjectMode && showFloorGrid,
       }).then((picture) => {
         const holder = holderRef.current;
         if (!alive || !holder) return;
@@ -169,7 +181,7 @@ export function Reference3DOverlay({
       clearTimeout(timer);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [visible, sceneKey, lensKey, canvasWidth, canvasHeight, asyncTick]);
+  }, [visible, sceneKey, lensKey, canvasWidth, canvasHeight, asyncTick, isObjectMode, showFloorGrid]);
 
   // Follow pan / zoom / rotate / mirror with a CSS matrix from three canvas corners
   useEffect(() => {
@@ -203,12 +215,20 @@ export function Reference3DOverlay({
     if (next) scene3dStore.setSelectedObjectId(next.id);
   };
 
-  const snapToFloor = () => {
-    if (!selectedObj) return;
-    scene3dStore.update((d) => {
-      const target = d.objects.find((o) => o.id === selectedObj.id);
-      if (target) target.position[1] = 0;
-    });
+  const snapToSurface = async (objId = selectedObj?.id, checkpoint = true) => {
+    if (!objId || snapBusyRef.current) return;
+    snapBusyRef.current = true;
+    try {
+      const current = scene3dStore.get();
+      const targetY = await snapSceneObjectToSurface(current, objId);
+      if (targetY === null) return;
+      scene3dStore.update((d) => {
+        const target = d.objects.find((o) => o.id === objId);
+        if (target) target.position[1] = targetY;
+      }, { checkpoint });
+    } finally {
+      snapBusyRef.current = false;
+    }
   };
 
   const resetSelectedTransform = () => {
@@ -241,6 +261,7 @@ export function Reference3DOverlay({
       startCamX: storeScene.camera.x,
       startCamZ: storeScene.camera.z,
       startCamH: storeScene.camera.height,
+      startCamQuarter: storeScene.camera.quarter,
       startYaw: lens.yaw,
       startPitch: lens.pitch,
       startFov: lens.fov,
@@ -253,24 +274,46 @@ export function Reference3DOverlay({
     e.stopPropagation();
     const dx = e.clientX - d.startX;
     const dy = e.clientY - d.startY;
-    if (d.mode === 'obj_move' && d.objId) {
-      const shiftDepth = e.shiftKey;
+    if (d.mode === 'obj_plane' && d.objId) {
+      const [nx, nz] = computePlaneMoveXZ({
+        startPos: d.startPos,
+        dx,
+        dy,
+        cameraYawDeg: d.startYaw,
+        cameraQuarter: d.startCamQuarter,
+      });
+      scene3dStore.update((draft) => {
+        const obj = draft.objects.find((o) => o.id === d.objId);
+        if (!obj) return;
+        obj.position[0] = nx;
+        obj.position[2] = nz;
+      }, { checkpoint: false });
+      if (e.shiftKey) void snapToSurface(d.objId, false);
+    } else if (d.mode === 'obj_move' && d.objId) {
       scene3dStore.update((draft) => {
         const obj = draft.objects.find((o) => o.id === d.objId);
         if (!obj) return;
         obj.position[0] = Math.round((d.startPos[0] + dx * 0.015) * 1000) / 1000;
-        if (shiftDepth) {
-          obj.position[2] = Math.round((d.startPos[2] + dy * 0.02) * 1000) / 1000;
-        } else {
+        if (!e.shiftKey) {
           obj.position[1] = Math.round((d.startPos[1] - dy * 0.015) * 1000) / 1000;
         }
       }, { checkpoint: false });
+      if (e.shiftKey) void snapToSurface(d.objId, false);
+    } else if (d.mode === 'obj_rotate_y' && d.objId) {
+      const rawY = d.startRot[1] + dx * 0.7;
+      const nextY = e.shiftKey ? snapAngleDeg(rawY, 15) : Math.round(rawY * 10) / 10;
+      scene3dStore.update((draft) => {
+        const obj = draft.objects.find((o) => o.id === d.objId);
+        if (obj) obj.rotation[1] = nextY;
+      }, { checkpoint: false });
     } else if (d.mode === 'obj_rotate' && d.objId) {
+      const rawY = d.startRot[1] + dx * 0.65;
+      const rawX = d.startRot[0] + dy * 0.5;
       scene3dStore.update((draft) => {
         const obj = draft.objects.find((o) => o.id === d.objId);
         if (!obj) return;
-        obj.rotation[1] = Math.round((d.startRot[1] + dx * 0.65) * 10) / 10;
-        obj.rotation[0] = Math.round((d.startRot[0] + dy * 0.5) * 10) / 10;
+        obj.rotation[1] = e.shiftKey ? snapAngleDeg(rawY, 15) : Math.round(rawY * 10) / 10;
+        obj.rotation[0] = e.shiftKey ? snapAngleDeg(rawX, 15) : Math.round(rawX * 10) / 10;
       }, { checkpoint: false });
     } else if (d.mode === 'obj_scale' && d.objId) {
       const factor = Math.max(0.15, Math.min(8, Math.pow(2, (dx - dy) / 180)));
@@ -291,6 +334,18 @@ export function Reference3DOverlay({
       scene3dStore.update((draft) => {
         draft.camera.x = Math.round((d.startCamX - dx * 0.015) * 1000) / 1000;
         draft.camera.height = Math.max(0.1, Math.min(20, Math.round((d.startCamH + dy * 0.015) * 1000) / 1000));
+      }, { checkpoint: false });
+    } else if (d.mode === 'cam_dolly') {
+      const [cx, cz] = computeCameraDollyXZ({
+        startCamX: d.startCamX,
+        startCamZ: d.startCamZ,
+        dy,
+        cameraYawDeg: d.startYaw,
+        cameraQuarter: d.startCamQuarter,
+      });
+      scene3dStore.update((draft) => {
+        draft.camera.x = cx;
+        draft.camera.z = cz;
       }, { checkpoint: false });
     } else if (d.mode === 'cam_zoom') {
       const nextFov = Math.max(15, Math.min(120, Math.round(d.startFov * Math.pow(2, dy / 220))));
@@ -415,7 +470,9 @@ export function Reference3DOverlay({
 
               <div className="h-4 w-px bg-neutral-700/80" />
 
+              {manipBtn('obj_plane', t.reference3d.manipMovePlane, <MoveHorizontal className="h-3.5 w-3.5" />)}
               {manipBtn('obj_move', t.reference3d.manipMoveObject, <Move className="h-3.5 w-3.5" />)}
+              {manipBtn('obj_rotate_y', t.reference3d.manipRotateYaw, <Compass className="h-3.5 w-3.5" />)}
               {manipBtn('obj_rotate', t.reference3d.manipRotateObject, <RotateCw className="h-3.5 w-3.5" />)}
               {manipBtn('obj_scale', t.reference3d.manipScaleObject, <Maximize2 className="h-3.5 w-3.5" />)}
 
@@ -423,17 +480,33 @@ export function Reference3DOverlay({
 
               {manipBtn('cam_orbit', t.reference3d.manipOrbitCamera, <Camera className="h-3.5 w-3.5" />)}
               {manipBtn('cam_pan', t.reference3d.manipPanCamera, <Box className="h-3.5 w-3.5" />)}
+              {manipBtn('cam_dolly', t.reference3d.manipDollyCamera, <ArrowUpDown className="h-3.5 w-3.5" />)}
               {manipBtn('cam_zoom', t.reference3d.manipZoomCamera, <ZoomIn className="h-3.5 w-3.5" />)}
 
               <div className="h-4 w-px bg-neutral-700/80" />
 
               <button
                 type="button"
-                onClick={snapToFloor}
+                data-testid="overlay-3d-snap-surface"
+                onClick={() => void snapToSurface()}
                 title={t.reference3d.snapToFloor}
-                className="flex h-7 w-7 items-center justify-center rounded-md text-neutral-300 hover:bg-neutral-800 hover:text-white"
+                className="flex h-7 items-center gap-1 rounded-md border border-emerald-500/40 bg-emerald-500/15 px-1.5 text-[10px] text-emerald-200 hover:bg-emerald-500/25"
               >
                 <ArrowDownToLine className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">{t.reference3d.snapShort}</span>
+              </button>
+              <button
+                type="button"
+                data-testid="overlay-3d-floor-grid"
+                onClick={() => setShowFloorGrid((v) => !v)}
+                title={t.reference3d.floorGridToggle}
+                className={`flex h-7 w-7 items-center justify-center rounded-md border transition ${
+                  showFloorGrid
+                    ? 'border-indigo-400/60 bg-indigo-500/25 text-indigo-100'
+                    : 'border-transparent text-neutral-400 hover:bg-neutral-800 hover:text-white'
+                }`}
+              >
+                <Grid3x3 className="h-3.5 w-3.5" />
               </button>
               <button
                 type="button"

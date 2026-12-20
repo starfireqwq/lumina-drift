@@ -14,6 +14,7 @@ import { clampLensFov, lensScale, type CameraPerspectiveConfig, type LensProject
 import { MANNEQUIN_JOINTS, type AmbientPresetId, type MannequinJoint, type Obj3D, type OverlayStyle, type PropKind, type Scene3D, type Scene3DLight } from './scene3d';
 import { getModel, scene3dStore } from './scene3dStore';
 import { AMBIENT_PRESET_PALETTES, buildCelGradientData, buildEnvironmentCanvas } from './scene3dLighting';
+import { resolveSnapTargetY } from './scene3dSnap';
 
 const DEG = Math.PI / 180;
 
@@ -287,6 +288,7 @@ export class Scene3DGraph {
   readonly ambient = new THREE.AmbientLight(0xdbeafe, 0.45);
   readonly sun = new THREE.DirectionalLight(0xffffff, 2.2);
   readonly shadowCatcher: THREE.Mesh;
+  readonly floorGrid: THREE.GridHelper;
   private entries = new Map<string, Entry>();
   private style: OverlayStyle = 'shaded';
   private lineColor = new THREE.Color('#1f2937');
@@ -332,6 +334,15 @@ export class Scene3DGraph {
     this.shadowCatcher.receiveShadow = true;
     this.shadowCatcher.userData.helper = true;
     this.scene.add(this.shadowCatcher);
+    this.floorGrid = new THREE.GridHelper(40, 40, 0x6366f1, 0x64748b);
+    this.floorGrid.position.y = 0.002;
+    this.floorGrid.visible = false;
+    this.floorGrid.userData.helper = true;
+    this.floorGrid.raycast = () => {};
+    const gm = this.floorGrid.material;
+    if (Array.isArray(gm)) gm.forEach((m) => { m.transparent = true; m.opacity = 0.36; });
+    else { gm.transparent = true; gm.opacity = 0.36; }
+    this.scene.add(this.floorGrid);
   }
 
   getEntryRoot(id: string) {
@@ -340,6 +351,77 @@ export class Scene3DGraph {
 
   getJoint(id: string, joint: MannequinJoint) {
     return this.entries.get(id)?.joints?.get(joint) ?? null;
+  }
+
+  /**
+   * Compute the exact Y position so `targetId`'s lowest world-space point rests flush on either
+   * an underlying 3D mesh surface (e.g. a building floor, stairs, or table) or the default floor plane (Y = 0).
+   */
+  computeSnapY(targetId: string, scene: Scene3D): number | null {
+    this.sync(scene);
+    this.objects.updateMatrixWorld(true);
+    const entry = this.entries.get(targetId);
+    if (!entry) return null;
+    const targetObj = scene.objects.find((o) => o.id === targetId);
+    if (!targetObj) return null;
+
+    // Measure tight world bounding box of the target object (excluding edge/outline helper meshes)
+    const box = new THREE.Box3();
+    entry.root.traverse((child) => {
+      const mesh = child as THREE.Mesh;
+      if (!mesh.isMesh || mesh.userData.edgeOf || mesh.userData.outlineOf || mesh.userData.helper) return;
+      mesh.geometry.computeBoundingBox();
+      if (mesh.geometry.boundingBox) {
+        const mb = mesh.geometry.boundingBox.clone().applyMatrix4(mesh.matrixWorld);
+        box.union(mb);
+      }
+    });
+    if (box.isEmpty()) return 0;
+
+    // Collect candidate supporting meshes from all OTHER visible 3D objects
+    const otherMeshes: THREE.Object3D[] = [];
+    for (const [id, other] of this.entries) {
+      if (id === targetId || !other.root.visible) continue;
+      other.root.traverse((child) => {
+        const mesh = child as THREE.Mesh;
+        if (mesh.isMesh && mesh.visible && !mesh.userData.edgeOf && !mesh.userData.outlineOf && !mesh.userData.helper) {
+          otherMeshes.push(mesh);
+        }
+      });
+    }
+
+    const hitYs: number[] = [];
+    if (otherMeshes.length > 0) {
+      const cx = (box.min.x + box.max.x) * 0.5;
+      const cz = (box.min.z + box.max.z) * 0.5;
+      const rx = Math.max(0.02, (box.max.x - box.min.x) * 0.35);
+      const rz = Math.max(0.02, (box.max.z - box.min.z) * 0.35);
+      const samplePoints: Array<[number, number]> = [
+        [cx, cz],
+        [cx - rx, cz - rz],
+        [cx + rx, cz - rz],
+        [cx - rx, cz + rz],
+        [cx + rx, cz + rz],
+      ];
+      const raycaster = new THREE.Raycaster();
+      const down = new THREE.Vector3(0, -1, 0);
+      const startY = Math.max(box.max.y + 0.5, 50);
+      for (const [sx, sz] of samplePoints) {
+        raycaster.set(new THREE.Vector3(sx, startY, sz), down);
+        const hits = raycaster.intersectObjects(otherMeshes, false);
+        for (const h of hits) {
+          hitYs.push(h.point.y);
+        }
+      }
+    }
+
+    return resolveSnapTargetY({
+      currentPosY: targetObj.position[1],
+      worldMinY: box.min.y,
+      worldMaxY: box.max.y,
+      hitYs,
+      floorY: 0,
+    });
   }
 
   private ensureCelTexture(light: Scene3DLight): THREE.DataTexture | null {
@@ -927,6 +1009,8 @@ export interface RenderPictureOptions {
   outWidth: number;
   outHeight: number;
   style: OverlayStyle;
+  /** Optional perspective floor reference grid shown only in interactive object select mode */
+  showFloorGrid?: boolean;
 }
 
 /**
@@ -963,6 +1047,7 @@ export class PictureRenderer {
     const sy = o.canvasHeight / out.height;
     this.graph.sync(o.scene);
     this.graph.setStyle(o.style);
+    this.graph.floorGrid.visible = Boolean(o.showFloorGrid);
     this.graph.centreShadowsOn(o.scene.camera.x, o.scene.camera.z);
     orientCamera(this.camera, o.lens, o.scene.camera);
     const curved = (o.lens.projection ?? 'rectilinear') !== 'rectilinear';

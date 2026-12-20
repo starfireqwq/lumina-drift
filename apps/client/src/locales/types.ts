@@ -5059,13 +5059,18 @@ export interface Translations {
     objectModeHiddenHint: string;
     prevObject: string;
     nextObject: string;
+    manipMovePlane: string;
     manipMoveObject: string;
+    manipRotateYaw: string;
     manipRotateObject: string;
     manipScaleObject: string;
     manipOrbitCamera: string;
     manipPanCamera: string;
+    manipDollyCamera: string;
     manipZoomCamera: string;
     snapToFloor: string;
+    snapShort: string;
+    floorGridToggle: string;
     resetTransform: string;
     lightSphereHint: string;
     lightPresetFront: string;

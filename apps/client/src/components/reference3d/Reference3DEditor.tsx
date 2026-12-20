@@ -3,7 +3,7 @@
  * place block props and imported models, and turn the camera that the perspective ruler shares.
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { Box, Camera, Copy, Download, Eye, EyeOff, Layers, Move3d, Paintbrush, PersonStanding, Redo2, RotateCw, Scaling, Trash2, Undo2, Upload } from 'lucide-react';
+import { ArrowDownToLine, Box, Camera, Copy, Download, Eye, EyeOff, Layers, Move3d, Paintbrush, PersonStanding, Redo2, RotateCw, Scaling, Trash2, Undo2, Upload } from 'lucide-react';
 import { CAMERA_FOV_MIN, CAMERA_PITCH_LIMIT, CAMERA_ROLL_LIMIT, CAMERA_YAW_LIMIT, LENS_PROJECTIONS, cameraFovMax, type LensProjection } from '@atelier/shared';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js';
@@ -17,7 +17,7 @@ import {
 import { MODEL_MAX_BYTES, hasModel, putModel, scene3dStore } from '../../engine/reference3d/scene3dStore';
 import { useI18n } from '../../context/I18nContext';
 import { effectiveLens, followsRuler, pushLensToRuler, rulerCamera, useRulerState, useScene3D, useSelected3DObjectId, writeLens } from './scene3dHooks';
-import { renderScenePicture } from './pictureHost';
+import { renderScenePicture, snapSceneObjectToSurface } from './pictureHost';
 import { LightSphereControl } from './LightSphereControl';
 import { MaterialBrushControls } from './MaterialBrushControls';
 import { materialBrushStore } from '../../engine/materialBrush';
@@ -666,6 +666,23 @@ export default function Reference3DEditor({ onRasterize, canvasWidth, canvasHeig
                   onChange={(e) => update((o) => { o.name = e.target.value || o.name; }, false)}
                 />
                 <input type="color" className="h-6 w-7" value={selected.color} aria-label={r3.color} onChange={(e) => update((o) => { o.color = e.target.value; }, false)} />
+                <button
+                  type="button"
+                  className="atelier-icon-btn h-6 w-6"
+                  title={r3.snapToFloor}
+                  data-testid="r3d-snap-surface"
+                  onClick={() => {
+                    void snapSceneObjectToSurface(scene3dStore.get(), selected.id).then((targetY) => {
+                      if (targetY === null) return;
+                      update((o) => {
+                        o.position[1] = targetY;
+                        if (o.kind === 'model' && o.modelHash) saveModelPlacement(o.modelHash, o);
+                      });
+                    });
+                  }}
+                >
+                  <ArrowDownToLine className="h-3.5 w-3.5" />
+                </button>
                 <button type="button" className="atelier-icon-btn h-6 w-6" title={r3.duplicate}
                   onClick={() => add({ ...JSON.parse(JSON.stringify(selected)), id: newObjectId(), position: [selected.position[0] + 0.6, selected.position[1], selected.position[2]] })}>
                   <Copy className="h-3.5 w-3.5" />

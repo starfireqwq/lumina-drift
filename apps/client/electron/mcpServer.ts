@@ -225,6 +225,17 @@ const MCP_TOOLS: readonly McpToolDescriptor[] = [
     },
   },
   {
+    name: 'scene3d.snap_to_surface',
+    description: 'Snap a 3D object flush onto either the horizon floor (Y=0) or any underlying 3D building/table surface.',
+    write: true,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        objectId: { type: 'string' },
+      },
+    },
+  },
+  {
     name: 'materials.list',
     description: 'List folders, tags, and items in the Material Library (images, textures, brushes, gradients, 3D objects, poses, panoramas).',
     write: false,

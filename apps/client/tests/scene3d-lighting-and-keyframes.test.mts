@@ -9,6 +9,12 @@ import {
   removeScene3DKeyframe,
   upsertScene3DKeyframe,
 } from '../src/engine/reference3d/scene3dKeyframes.ts';
+import {
+  computeCameraDollyXZ,
+  computePlaneMoveXZ,
+  resolveSnapTargetY,
+  snapAngleDeg,
+} from '../src/engine/reference3d/scene3dSnap.ts';
 
 test('normalizeScene3D upgrades legacy light payloads with cel shading and ambient defaults', () => {
   const normalized = normalizeScene3D({
@@ -78,4 +84,46 @@ test('3D keyframes interpolate transforms, mannequin poses, camera, and shortest
   const removed = removeScene3DKeyframe(base.keyframes, 10);
   assert.equal(removed.length, 1);
   assert.equal(removed[0].frame, 0);
+});
+
+test('resolveSnapTargetY snaps floating chairs, center-origin models, and building floors accurately', () => {
+  // 1. Floating chair (origin at bottom) snaps down to default horizon floor Y = 0
+  assert.equal(
+    resolveSnapTargetY({ currentPosY: 1.8, worldMinY: 1.8, worldMaxY: 2.7, hitYs: [] }),
+    0,
+  );
+
+  // 2. Center-origin imported model (min.y = pos.y - 0.5) snaps so its bottom sits flush at Y = 0 (pos.y = 0.5)
+  assert.equal(
+    resolveSnapTargetY({ currentPosY: 2.0, worldMinY: 1.5, worldMaxY: 2.5, hitYs: [] }),
+    0.5,
+  );
+
+  // 3. Chair above a building 2nd-floor slab (Y = 3.2) and a ceiling above it (Y = 6.0):
+  //    must snap onto the 3.2 floor slab and ignore the 6.0 ceiling!
+  assert.equal(
+    resolveSnapTargetY({ currentPosY: 4.1, worldMinY: 4.1, worldMaxY: 5.0, hitYs: [0, 3.2, 6.0] }),
+    3.2,
+  );
+
+  // 4. Center-origin prop resting on a table (Y = 0.75) inside a building (floor Y = 0.2)
+  assert.equal(
+    resolveSnapTargetY({ currentPosY: 2.0, worldMinY: 1.6, worldMaxY: 2.4, hitYs: [0.2, 0.75] }),
+    1.15,
+  );
+});
+
+test('plane move XZ, camera dolly XZ, and 15-degree angle snap behave cleanly', () => {
+  // Looking straight down -Z (yaw = 0, quarter = 0): dragging up (dy < 0) moves deeper into -Z
+  const [px, pz] = computePlaneMoveXZ({ startPos: [0, 0, -4], dx: 100, dy: -100, cameraYawDeg: 0, cameraQuarter: 0, sensitivity: 0.01 });
+  assert.equal(px, 1);
+  assert.equal(pz, -5);
+
+  // Dolly forward (dy < 0) moves camera closer toward -Z
+  const [cx, cz] = computeCameraDollyXZ({ startCamX: 0, startCamZ: 0, dy: -50, cameraYawDeg: 0, cameraQuarter: 0, sensitivity: 0.02 });
+  assert.equal(cx, 0);
+  assert.equal(cz, -1);
+
+  assert.equal(snapAngleDeg(23, 15), 30);
+  assert.equal(snapAngleDeg(-8, 15), -15);
 });

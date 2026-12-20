@@ -25,6 +25,7 @@ import {
   type ShadingStyle,
 } from '../engine/reference3d/scene3d';
 import { captureScene3DKeyframe, upsertScene3DKeyframe } from '../engine/reference3d/scene3dKeyframes';
+import { snapSceneObjectToSurface } from '../components/reference3d/pictureHost';
 import { filterMaterialItems, materialLibraryStore } from '../services/materialLibrary';
 import { MATERIAL_BRUSH_PRESETS, materialBrushStore, type MaterialBrushPresetId } from '../engine/materialBrush';
 
@@ -726,6 +727,21 @@ export async function executeMcpCanvasTool(options: {
         result: { frame, keyframeFrames: (scene3dStore.get().keyframes ?? []).map((k) => k.frame) },
         mutated: false,
       };
+    }
+
+    case 'scene3d.snap_to_surface': {
+      const sc = scene3dStore.get();
+      const targetId = typeof args.objectId === 'string' && sc.objects.some((o) => o.id === args.objectId)
+        ? args.objectId
+        : (scene3dStore.getSelectedObjectId() ?? sc.objects[0]?.id ?? null);
+      if (!targetId) throw new Error('No 3D object to snap.');
+      const targetY = await snapSceneObjectToSurface(sc, targetId);
+      if (targetY === null) throw new Error('Failed to compute surface snap height.');
+      scene3dStore.update((d) => {
+        const obj = d.objects.find((o) => o.id === targetId);
+        if (obj) obj.position[1] = targetY;
+      });
+      return { result: { objectId: targetId, y: targetY }, mutated: false };
     }
 
     case 'materials.list': {

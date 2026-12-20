@@ -452,6 +452,7 @@ export const MCP_CANVAS_WRITE_TOOLS = [
   'scene3d.set_light',
   'scene3d.add_object',
   'scene3d.set_keyframe',
+  'scene3d.snap_to_surface',
   'material_brush.set_preset',
 ] as const;
 

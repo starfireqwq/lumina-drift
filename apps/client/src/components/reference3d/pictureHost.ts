@@ -30,10 +30,21 @@ export async function renderScenePicture(opts: {
   outWidth: number;
   outHeight: number;
   style: OverlayStyle;
+  showFloorGrid?: boolean;
 }): Promise<HTMLCanvasElement> {
   const mod = await loadThreeModule();
   if (!renderer) renderer = new mod.PictureRenderer(() => asyncListeners.forEach((fn) => fn()));
   return renderer.render(opts);
+}
+
+/**
+ * Snap a 3D object cleanly onto either the default horizon floor (Y = 0)
+ * or the top surface of an underlying 3D mesh (building floor, stairs, table, etc.).
+ */
+export async function snapSceneObjectToSurface(scene: Scene3D, objectId: string): Promise<number | null> {
+  const mod = await loadThreeModule();
+  if (!renderer) renderer = new mod.PictureRenderer(() => asyncListeners.forEach((fn) => fn()));
+  return renderer.graph.computeSnapY(objectId, scene);
 }
 
 export function disposePictureRenderer() {
