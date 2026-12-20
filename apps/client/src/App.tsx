@@ -2374,7 +2374,21 @@ const AppContent: React.FC = () => {
         if (unpacked.previewDataUrl) {
           handleCanvasThumbnail(restored.id, unpacked.previewDataUrl);
         }
-        setCanvases((prev) => [...prev.filter((c) => c.id !== restored.id && c.id !== putAwayCanvasId && (collaborative || c.id.startsWith('local_'))), restored]);
+        setCanvases((prev) => {
+          const kept = prev.filter((c) => c.id !== restored.id && c.id !== putAwayCanvasId && (collaborative || c.id.startsWith('local_')));
+          // On a fresh profile opened directly via file association, hide the untouched placeholder blank canvas tab
+          if (!collaborative && fromAssociation && kept.length === 1) {
+            const candidate = kept[0];
+            const tel = OfflineSessionStore.getCanvasTelemetry(candidate.id);
+            const hasPath = Boolean(OfflineSessionStore.getCanvasFilePath(candidate.id) || openedProjectPathByCanvasIdRef.current.get(candidate.id));
+            if (!hasPath && !isCanvasDirty(candidate.id) && tel.strokeCount === 0 && (candidate.latestSeq ?? 0) <= 1) {
+              closedOfflineTabsRef.current.add(candidate.id);
+              saveClosedOfflineCanvasIds(closedOfflineTabsRef.current);
+              return [restored];
+            }
+          }
+          return [...kept, restored];
+        });
         joinCanvas(restored.id);
         setShowGateway(false);
         openBusy.update({ progress: 92, detail: restored.title });

@@ -337,7 +337,7 @@ export async function unpackShotProject(
     const now = Date.now();
     const defaults: Partial<LayerModel> = {
       canvasId: json.canvas.id, ownerId: null, isLocked: false, alphaLocked: false, clipToBelow: false,
-      aclMode: 'owner_only', isPublic: false, blendMode: 'normal', opacity: 1, isVisible: true, createdAt: now, updatedAt: now,
+      aclMode: 'owner_only', isPublic: true, blendMode: 'normal', opacity: 1, isVisible: true, createdAt: now, updatedAt: now,
     };
     layers.push({
       ...defaults,

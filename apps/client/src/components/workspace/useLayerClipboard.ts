@@ -182,6 +182,8 @@ export function useLayerClipboard(deps: LayerClipboardDeps) {
     }
     const resized = clip.width !== canvas.width || clip.height !== canvas.height;
     const fits = (tiles: TileData[]) => (resized ? tiles.filter((t) => t.col * 256 < canvas.width && t.row * 256 < canvas.height) : tiles);
+    const idMap = new Map<string, string>();
+    const pendingCelRefs: Array<{ newId: string; oldRef: string; meta: NonNullable<LayerModel['meta']> }> = [];
     const paste = async (c: CopiedLayer, above: string | null, parentId: string | null): Promise<string | null> => {
       const m = c.model;
       const name = at?.keepNames || m.layerType === 'group' || m.layerType === 'mask' ? m.name : `${m.name} 複製`;
@@ -189,6 +191,10 @@ export function useLayerClipboard(deps: LayerClipboardDeps) {
       if (!created) {
         if (duplicateAnchor) throw new AutoActionStepError('not_editable');
         return null;
+      }
+      if (m.id) idMap.set(m.id, created.id);
+      if (m.meta?.cel?.ref) {
+        pendingCelRefs.push({ newId: created.id, oldRef: m.meta.cel.ref, meta: m.meta });
       }
       const props: LayerPropsSnapshot = {};
       for (const key of ['opacity', 'isVisible', 'clipToBelow', 'alphaLocked'] as const) {
@@ -255,6 +261,18 @@ export function useLayerClipboard(deps: LayerClipboardDeps) {
     for (const c of clip.items) {
       last = (await paste(c, above, at ? at.parentId : anchor?.parentId ?? null)) ?? last;
       above = last ?? above;
+    }
+    // Remap animation cel reuse references (meta.cel.ref) to the newly created layer IDs
+    for (const pending of pendingCelRefs) {
+      const mappedRef = idMap.get(pending.oldRef);
+      if (mappedRef && mappedRef !== pending.oldRef) {
+        const nextMeta = { ...pending.meta, cel: { ...pending.meta.cel, ref: mappedRef } };
+        if (duplicateAnchor) {
+          await applyLayerProps(pending.newId, { meta: nextMeta });
+        } else {
+          await onUpdateLayerProps?.(pending.newId, { meta: nextMeta });
+        }
+      }
     }
     if (last && (duplicateAnchor || (activeLayerRef.current?.id ?? null) === selectedAtStart)) onSelectLayer?.(last);
     if (resized) warn('畫布尺寸不同：超出這張畫布的部分沒有貼上。', 3000);

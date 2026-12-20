@@ -2,6 +2,7 @@ import path from 'node:path';
 import fs from 'node:fs';
 import os from 'node:os';
 import crypto from 'node:crypto';
+import { execFile } from 'node:child_process';
 import { computeCrc32 } from './luminaZipNative';
 
 /**
@@ -169,7 +170,10 @@ export async function writeShotFolder(dir: string, req: ShotFolderWrite): Promis
     }
   }
 
-  if (req.previewPng) await writeFileAtomic(path.join(dir, 'preview.png'), req.previewPng);
+  if (req.previewPng) {
+    await writeFileAtomic(path.join(dir, 'preview.png'), req.previewPng);
+    await writeWindowsFolderThumbnail(dir).catch(() => {});
+  }
   await writeFileAtomic(path.join(dir, SHOT_FOLDER_JSON), req.projectJson);
   const digests: Record<string, string> = {};
   for (const keep of req.keepDirs) {
@@ -189,6 +193,22 @@ export async function writeShotFolder(dir: string, req: ShotFolderWrite): Promis
     }
   }
   if (!keep.has('shared')) await fs.promises.rm(path.join(dir, 'shared'), { recursive: true, force: true }).catch(() => {});
+}
+
+/**
+ * On Windows, configure desktop.ini so File Explorer displays preview.png as the folder thumbnail.
+ * Best-effort: never fails saving and is excluded from listShotFolderFiles/ZIP packing.
+ */
+async function writeWindowsFolderThumbnail(dir: string): Promise<void> {
+  if (process.platform !== 'win32') return;
+  const iniPath = path.join(dir, 'desktop.ini');
+  const iniContent = '[ViewState]\r\nMode=\r\nVid=\r\nFolderType=Pictures\r\nLogo=preview.png\r\n';
+  await writeFileAtomic(iniPath, iniContent);
+  const runAttrib = (args: string[]) => new Promise<void>((resolve) => {
+    execFile('attrib', args, { windowsHide: true }, () => resolve());
+  });
+  await runAttrib(['+s', '+h', iniPath]);
+  await runAttrib(['+r', dir]);
 }
 
 /** Every project file under the folder (not the lock, digests, or temporary folders), `/`-separated */

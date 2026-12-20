@@ -2486,6 +2486,12 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         const residentBatches: ResidentBatch[] = [];
         let layersDone = 0;
 
+        const multiShotLayers = layersRef.current;
+        const multiShotFolders = shotFoldersOf(multiShotLayers);
+        const activeShotForLoad = multiShotFolders.length > 1
+          ? (currentShotIdRef.current ?? resolveCurrentShot(multiShotLayers, null))
+          : null;
+
         for (let i = 0; i < snapRes.bundle.layers.length; i++) {
           if (!isCurrent()) return;
           const layerSnap = snapRes.bundle.layers[i];
@@ -2494,7 +2500,9 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
             vectorEngineRef.current?.addStroke(layerSnap.layerId, vectorStroke);
           }
           if (layerSnap.tiles?.length) {
-            if (layerManager.isResident(layerSnap.layerId)) {
+            const layerShotId = activeShotForLoad ? shotOfLayer(multiShotLayers, layerSnap.layerId) : null;
+            const belongsToInactiveShot = Boolean(activeShotForLoad && layerShotId && layerShotId !== activeShotForLoad);
+            if (!belongsToInactiveShot && layerManager.isResident(layerSnap.layerId)) {
               const blank = layerManager.isBlankResident(layerSnap.layerId);
               for (let off = 0; off < layerSnap.tiles.length; off += decodeBatchSize) {
                 const slice = layerSnap.tiles.slice(off, off + decodeBatchSize);
@@ -2508,7 +2516,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
               }
               continue;
             }
-            // Non-resident layers only store compressed cold tile references (no main-thread decode)
+            // Non-resident or inactive-shot layers keep compressed cold tile references until switched to
             layerManager.ingestSnapshotTiles(layerSnap.layerId, layerSnap.tiles);
           }
           layersDone++;
@@ -8371,18 +8379,27 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     if (created) switchShot(created.id);
   };
   const moveShot = async (shotId: string, dir: -1 | 1) => {
-    if (!canEditShots || canvasBusyLock.isLocked()) return;
     const all = tidyLayerModels(layersRef.current).layers.filter((l) => l.layerType !== 'mask');
     const shots = shotFoldersOf(all);
     const at = shots.findIndex((s) => s.id === shotId);
-    const other = shots[at + dir];
-    if (at < 0 || !other) return;
+    if (at < 0) return;
+    await reorderShot(shotId, at + dir);
+  };
+  const reorderShot = async (shotId: string, toIndex: number) => {
+    if (!canEditShots || canvasBusyLock.isLocked()) return;
+    const all = tidyLayerModels(layersRef.current).layers.filter((l) => l.layerType !== 'mask');
+    const shots = shotFoldersOf(all);
+    const fromIndex = shots.findIndex((s) => s.id === shotId);
+    const clampedTo = Math.max(0, Math.min(shots.length - 1, toIndex));
+    if (fromIndex < 0 || clampedTo === fromIndex) return;
+    const target = shots[clampedTo];
     const descending = [...all].sort((a, b) => b.sortOrder - a.sortOrder);
     const block = descending.filter((l) => shotOfLayer(all, l.id) === shotId);
     const rest = descending.filter((l) => shotOfLayer(all, l.id) !== shotId);
-    const otherBlock = rest.filter((l) => shotOfLayer(all, l.id) === other.id);
+    const targetBlock = rest.filter((l) => shotOfLayer(all, l.id) === target.id);
+    if (!targetBlock.length) return;
     // Earlier in the strip = higher in the layer list
-    const insertAt = dir < 0 ? rest.indexOf(otherBlock[0]) : rest.indexOf(otherBlock[otherBlock.length - 1]) + 1;
+    const insertAt = clampedTo < fromIndex ? rest.indexOf(targetBlock[0]) : rest.indexOf(targetBlock[targetBlock.length - 1]) + 1;
     rest.splice(insertAt, 0, ...block);
     await Promise.resolve(onReorderLayer?.(shotId, 0, [...rest].reverse().map((l) => l.id)));
   };
@@ -9857,6 +9874,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         onImportLumina={importLuminaAsShot} onExportLumina={(id) => void exportShotAsLumina(id)} onDuplicate={(id) => void duplicateShot(id)}
         canEdit={canEditShots} onSelect={switchShot} onConvert={() => void convertToShots()} onAdd={() => void addShot()}
         onDelete={(id) => deleteLayerFromUser(id)} onMove={(id, dir) => void moveShot(id, dir)}
+        onReorder={(id, toIndex) => void reorderShot(id, toIndex)}
         onRename={(id, name) => updateLayerPropsFromPanel(id, { name })} onUpdateShot={updateShotMeta} />
     ),
   });

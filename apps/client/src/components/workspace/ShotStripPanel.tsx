@@ -33,17 +33,20 @@ export interface ShotStripPanelProps {
   onAdd(): void;
   onDelete(shotId: string): void;
   onMove(shotId: string, dir: -1 | 1): void;
+  onReorder?: (shotId: string, toIndex: number) => void;
   onRename(shotId: string, name: string): void;
   onUpdateShot(shotId: string, patch: ShotMeta): void;
 }
 
 /** 鏡頭列: one tile per shot (number, name, frames, color); click to switch */
 export const ShotStripPanel: React.FC<ShotStripPanelProps> = ({
-  shots, currentId, framesOf, thumbSource, selfId, canEdit, filmPlaying, onPlayFilm, onImportLumina, onExportLumina, onDuplicate, onSelect, onConvert, onAdd, onDelete, onMove, onRename, onUpdateShot,
+  shots, currentId, framesOf, thumbSource, selfId, canEdit, filmPlaying, onPlayFilm, onImportLumina, onExportLumina, onDuplicate, onSelect, onConvert, onAdd, onDelete, onMove, onReorder, onRename, onUpdateShot,
 }) => {
   const { t } = useI18n();
   const tr = t.shots;
   const [editing, setEditing] = useState<string | null>(null);
+  const [dragShotId, setDragShotId] = useState<string | null>(null);
+  const [dropTargetIndex, setDropTargetIndex] = useState<number | null>(null);
   const current = shots.find((s) => s.id === editing) ?? null;
   const btn = 'atelier-icon-btn h-6 w-6 shrink-0 disabled:opacity-40';
   const thumbs = useShotThumbnails(thumbSource ?? null, shots.map((s) => s.id));
@@ -86,9 +89,44 @@ export const ShotStripPanel: React.FC<ShotStripPanelProps> = ({
           const meta = shot.meta?.shot ?? {};
           const active = shot.id === currentId;
           const thumb = thumbs[shot.id] ?? null;
+          const isDragging = dragShotId === shot.id;
+          const isDropTarget = dropTargetIndex === index && dragShotId !== null && dragShotId !== shot.id;
           return (
             <li key={shot.id} data-testid="shot-tile" data-shot-id={shot.id} data-active={active || undefined}
-              className={`group flex items-stretch gap-2 rounded-md border p-1 ${active ? 'border-indigo-400/70 bg-indigo-600/15' : 'border-neutral-800 bg-neutral-950/40 hover:border-neutral-700'} ${meta.disabled ? 'opacity-60' : ''}`}>
+              draggable={canEdit}
+              onDragStart={(e) => {
+                if (!canEdit) return;
+                setDragShotId(shot.id);
+                e.dataTransfer.effectAllowed = 'move';
+                e.dataTransfer.setData('text/plain', shot.id);
+              }}
+              onDragOver={(e) => {
+                if (!canEdit || !dragShotId) return;
+                e.preventDefault();
+                e.dataTransfer.dropEffect = 'move';
+                if (dropTargetIndex !== index) setDropTargetIndex(index);
+              }}
+              onDragLeave={() => {
+                if (dropTargetIndex === index) setDropTargetIndex(null);
+              }}
+              onDrop={(e) => {
+                e.preventDefault();
+                const dragged = dragShotId || e.dataTransfer.getData('text/plain');
+                setDragShotId(null);
+                setDropTargetIndex(null);
+                if (!canEdit || !dragged || dragged === shot.id) return;
+                if (onReorder) {
+                  onReorder(dragged, index);
+                } else {
+                  const from = shots.findIndex((s) => s.id === dragged);
+                  if (from >= 0 && from !== index) onMove(dragged, index < from ? -1 : 1);
+                }
+              }}
+              onDragEnd={() => {
+                setDragShotId(null);
+                setDropTargetIndex(null);
+              }}
+              className={`group flex items-stretch gap-2 rounded-md border p-1 transition ${active ? 'border-indigo-400/70 bg-indigo-600/15' : 'border-neutral-800 bg-neutral-950/40 hover:border-neutral-700'} ${meta.disabled ? 'opacity-60' : ''} ${isDragging ? 'opacity-40' : ''} ${isDropTarget ? 'ring-2 ring-cyan-400/80' : ''}`}>
               <button type="button" className="flex min-w-0 flex-1 items-stretch gap-2 text-left" onClick={() => onSelect(shot.id)}
                 aria-current={active || undefined} title={meta.note || shot.name}>
                 <span className="relative flex h-10 w-16 shrink-0 items-center justify-center overflow-hidden rounded bg-neutral-800 text-[10px] text-neutral-500"
