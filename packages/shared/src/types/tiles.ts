@@ -141,6 +141,7 @@ export interface ScopedUndoOp {
 }
 
 export type ToolType =
+  | 'object_select'
   | 'select_rect'
   | 'select_ellipse'
   | 'select_polygon'

@@ -1412,7 +1412,7 @@ assert.deepEqual(findContentBounds(px, w, h), { minX: 3, minY: 2, maxX: 6, maxY:
 // Phase 2: category definitions, eraser toolset, and unified fill sub-tool defaults
 {
   assert.deepEqual(TOOL_CATEGORIES.map(({ id }) => id), [
-    'paint', 'eraser', 'blend', 'fill', 'gradient', 'eyedropper', 'select',
+    'object', 'paint', 'eraser', 'blend', 'fill', 'gradient', 'eyedropper', 'select',
     'transform', 'vector', 'shape', 'text', 'comic', 'animation', 'hand',
   ]);
   for (const category of TOOL_CATEGORIES) {
@@ -5595,7 +5595,7 @@ await (async () => {
 // Phase 3: default shortcuts distinguish categories from individual tools.
 {
   const toolbox = new Map(DEFAULT_SHORTCUTS.filter(({ category }) => category === 'toolbox').map((shortcut) => [shortcut.id, shortcut]));
-  assert.equal(TOOL_CATEGORIES.length, 14);
+  assert.equal(TOOL_CATEGORIES.length, 15);
   const categoryShortcutIds = new Set<string>();
   for (const { id, shortcutId } of TOOL_CATEGORIES) {
     assert.ok(shortcutId, `Missing shortcut ID for category ${id}`);

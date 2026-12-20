@@ -32,6 +32,7 @@ import {
   Minus,
   Move,
   MousePointer2,
+  MousePointerClick,
   Paintbrush,
   PaintBucket,
   PaintRoller,
@@ -100,6 +101,7 @@ export const TOOL_GROUPS: ToolGroup[] = [
     id: 'select',
     label: '選取與變形',
     tools: [
+      { id: 'object_select', label: '物件選取', icon: MousePointerClick, shortcutId: 'tool_object_select', hint: '點選並直接在畫布上調整 3D 物件與攝影機' },
       { id: 'select_rect', label: '矩形選框', icon: SquareDashed, shortcutId: 'tool_select_rect', hint: '拖曳矩形選框，Shift 鎖定正方形，Alt 從中心展開' },
       { id: 'select_ellipse', label: '橢圓選框', icon: CircleDashed, shortcutId: 'tool_select_ellipse', hint: '拖曳橢圓選框，Shift 鎖定正圓，Alt 從中心展開' },
       { id: 'lasso', label: '套索選取', icon: Lasso, shortcutId: 'tool_lasso', hint: '拖曳圈選；Shift 加選、Ctrl 減選' },
@@ -153,6 +155,7 @@ export const getLocalizedTool = (id: ToolType, t: Translations): { label: string
     case 'paint_unfilled': return { label: t.tools.fillPaintUnfilled, hint: t.tools.paintUnfilledHint };
     case 'gradient': return { label: t.tools.gradient, hint: t.tools.gradientHint };
     case 'eyedropper': return { label: t.tools.eyedropper, hint: t.tools.eyedropperHint };
+    case 'object_select': return { label: t.tools.objectSelect, hint: t.tools.objectSelectHint };
     case 'select_rect': return { label: t.tools.selectRect, hint: t.tools.selectRectHint };
     case 'select_ellipse': return { label: t.tools.selectEllipse, hint: t.tools.selectEllipseHint };
     case 'lasso': return { label: t.tools.lasso, hint: t.tools.lassoHint };
@@ -221,6 +224,7 @@ export const nextSizeStep = (size: number, direction: 1 | -1) => {
 };
 
 export type ToolCategoryId =
+  | 'object'
   | 'paint'
   | 'eraser'
   | 'blend'
@@ -370,6 +374,7 @@ const wandDefaults: SubToolParams = { ...selectionDefaults, wandTolerance: 32, w
 const selectionBrushDefaults: SubToolParams = { ...selectionDefaults, brushSize: 24 };
 
 export const TOOL_CATEGORIES: ToolCategoryDef[] = [
+  defineCategory('object', '物件選取', 'object_select'),
   defineCategory('paint', '繪畫', 'brush', ['pencil']),
   {
     id: 'eraser',
@@ -596,6 +601,7 @@ export const findSubToolForTool = (
 };
 
 const categoryLocaleKeys = {
+  object: 'categoryObject',
   paint: 'categoryPaint',
   eraser: 'categoryEraser',
   blend: 'categoryBlend',

@@ -48,6 +48,9 @@ import { isPluginToolOptionVisible, type RegisteredPluginTool } from '../../plug
 import { getPluginToolIcon } from './pluginToolIcons';
 import { getUiScale } from '../../theme/uiScale';
 import { useI18n } from '../../context/I18nContext';
+import { useScene3D } from '../reference3d/scene3dHooks';
+import { scene3dStore } from '../../engine/reference3d/scene3dStore';
+import { dockActions } from './dockStore';
 import { AtelierSwitch } from '../AtelierSwitch';
 import { VECTOR_CONNECT_TOLERANCE, type VectorCleanupSettings } from '../../engine/vectorEditing';
 import { useAnchoredPopover } from '../../utils/popoverPosition';
@@ -495,6 +498,7 @@ export const ToolOptionsBar: React.FC<ToolOptionsBarProps> = (p) => {
   const isPaintUnfilled = t === 'paint_unfilled';
   const fillReference = isPaintUnfilled && p.bucketReference === 'none' ? 'current' : p.bucketReference;
   const isSelectTool = ['select_rect', 'select_ellipse', 'lasso', 'select_polygon', 'magic_wand', 'select_brush', 'select_eraser'].includes(t);
+  const scene3d = useScene3D();
   const selBtn = 'flex shrink-0 items-center gap-1 rounded-md px-1.5 py-1 text-[11px] text-neutral-100 hover:bg-indigo-600/40';
 
   const barRef = useRef<HTMLDivElement>(null);
@@ -760,6 +764,52 @@ export const ToolOptionsBar: React.FC<ToolOptionsBarProps> = (p) => {
             <input type="checkbox" checked={p.liquifyRefAreaOnly} onChange={(e) => p.onLiquifyRefAreaOnly(e.target.checked)} />
             {tr.toolOptions.liquifyRefArea}
           </label>
+        </>
+      )}
+
+      {t === 'object_select' && (
+        <>
+          <Sep />
+          <label className="flex shrink-0 items-center gap-1.5 text-[11px] text-neutral-300">
+            <input
+              type="checkbox"
+              checked={scene3d.overlay.visible}
+              onChange={(e) => scene3dStore.update((d) => { d.overlay.visible = e.target.checked; })}
+            />
+            {tr.reference3d.showOnCanvas}
+          </label>
+          <SliderField
+            label={tr.reference3d.opacity}
+            value={Math.round(scene3d.overlay.opacity * 100)}
+            min={5}
+            max={100}
+            suffix="%"
+            onChange={(v) => scene3dStore.update((d) => { d.overlay.opacity = v / 100; }, { checkpoint: false })}
+          />
+          <Segmented
+            label={tr.reference3d.shadingStyle}
+            value={scene3d.light.shading}
+            onChange={(v) => scene3dStore.update((d) => { d.light.shading = v; })}
+            options={[
+              { id: 'smooth', label: tr.reference3d.shadingSmooth },
+              { id: 'cel2', label: tr.reference3d.shadingCel2 },
+              { id: 'cel3', label: tr.reference3d.shadingCel3 },
+            ]}
+          />
+          <button
+            type="button"
+            onClick={() => dockActions.show('reference3d')}
+            className="shrink-0 rounded-md border border-neutral-700 bg-neutral-800/80 px-2 py-1 text-[11px] text-neutral-200 hover:bg-neutral-700"
+          >
+            {tr.reference3d.title}
+          </button>
+          <button
+            type="button"
+            onClick={() => dockActions.show('materials')}
+            className="shrink-0 rounded-md border border-neutral-700 bg-neutral-800/80 px-2 py-1 text-[11px] text-neutral-200 hover:bg-neutral-700"
+          >
+            {tr.materials.title}
+          </button>
         </>
       )}
 

@@ -187,6 +187,15 @@ export const DEFAULT_SHORTCUTS: ShortcutItem[] = [
     currentCombo: '',
   },
   {
+    id: 'tool_object_select',
+    category: 'toolbox',
+    toolScope: 'category',
+    name: '物件選取 (Object Select)',
+    description: '選取並在畫布上直接調整 3D 物件與攝影機視角',
+    defaultCombo: 'Alt+KeyO',
+    currentCombo: 'Alt+KeyO',
+  },
+  {
     id: 'tool_transform',
     category: 'toolbox',
     toolScope: 'category',

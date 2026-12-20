@@ -565,8 +565,10 @@ export function useCanvasPointer(ctx: ToolContext, tools: CanvasTools, deps: Poi
       if (at) selection.startSelectBrush(at, currentTool === 'select_brush');
       return;
     }
+    // Object select mode interacts with the 3D overlay directly (never paints 2D pixels)
+    if (currentTool === 'object_select') return;
     // Check & Auto-select Active Layer (Always allow seamless painting on reconnect)
-    const isReadOnlyTool = ['eyedropper', 'lasso', 'magic_wand', 'select_rect', 'select_ellipse', 'select_polygon'].includes(currentTool);
+    const isReadOnlyTool = ['eyedropper', 'lasso', 'magic_wand', 'select_rect', 'select_ellipse', 'select_polygon', 'object_select'].includes(currentTool);
     let targetLayer = activeLayer;
     if (!isReadOnlyTool && ctx.rejectAdjustmentPixels(targetLayer)) return;
     if (targetLayer?.layerType === 'group') {
