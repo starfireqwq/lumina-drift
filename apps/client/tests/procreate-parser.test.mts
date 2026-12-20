@@ -416,3 +416,38 @@ test('a Procreate brush with no taper and full pressure keeps the old mapping', 
   assert.equal(b.dynamics?.opacity?.pressure, false);
   assert.equal(b.wetEdges, false);
 });
+
+test('Procreate extended dynamics: tilt opacity, speed, glazed flow, burnt edges and shapeCount', async () => {
+  const archiveBytes = makeKeyedBrushArchive({
+    name: '釉彩濕邊噴筆',
+    paintSize: { real: 0.35 },
+    plotSpacing: { real: 0.24 },
+    shapeCount: 4,
+    shapeCountJitter: { real: 0.25 },
+    dynamicsTiltOpacity: { real: 0.5 },
+    dynamicsSpeedSize: { real: -0.4 },
+    dynamicsSpeedOpacity: { real: 0.35 },
+    dynamicsGlazedFlow: { real: 0.65 },
+    burntEdgesAmount: { real: 0.42 },
+  });
+  const zipBytes = buildZip([{ name: 'Brush.archive', data: archiveBytes, deflate: true }]);
+  const [b] = (await parseProcreateArchive(zipBytes, 'Glazed.brush')).brushes;
+  assert.equal(b.dynamics?.opacity?.tilt, true);
+  assert.equal(b.dynamics?.size?.velocity, true);
+  assert.equal(b.dynamics?.size?.velocityInvert, true);
+  assert.equal(b.dynamics?.opacity?.velocity, true);
+  assert.equal(b.dynamics?.opacity?.velocityInvert, false);
+  assert.equal(b.markerMode, true);
+  assert.ok((b.flow ?? 1) <= 0.651);
+  assert.equal(b.wetEdges, true);
+  assert.ok(Math.abs((b.wetEdgeDarkness ?? 0) - 0.42) < 0.001);
+  // shapeCount=4 halves effective spacing (0.24 / sqrt(4) = 0.12) and adds subtle cluster scatter
+  assert.ok(Math.abs((b.spacing ?? 0) - 0.12) < 0.005);
+  assert.ok((b.scatter ?? 0) >= 0.12);
+
+  const [preset] = await BrushPackageManager.parseBrushFile(zipBytes, 'Glazed.brush');
+  assert.equal(preset.properties.markerMode, true);
+  assert.equal(preset.properties.wetEdges, true);
+  assert.equal(preset.properties.dynamics?.opacity?.tilt, true);
+  assert.equal(preset.properties.dynamics?.size?.velocity, true);
+});

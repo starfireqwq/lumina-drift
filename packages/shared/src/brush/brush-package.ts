@@ -480,6 +480,7 @@ export class BrushPackageManager {
         wetEdgeStrength: tip.wetEdgeStrength,
         wetEdgeWidth: tip.wetEdgeWidth,
         wetEdgeDarkness: tip.wetEdgeDarkness,
+        markerMode: tip.markerMode,
         pigmentBlendMode: tip.pigmentBlendMode,
         pigmentStrength: tip.pigmentStrength,
         chargeDepletion: tip.chargeDepletion,
@@ -525,8 +526,8 @@ export class BrushPackageManager {
       if (brushes.length) return brushes;
     }
 
-    // 4. .sut
-    if (lowerName.endsWith('.sut')) {
+    // 4. .sut / .sutg
+    if (lowerName.endsWith('.sut') || lowerName.endsWith('.sutg')) {
       const parser = new SutParser(byteView.buffer.slice(byteView.byteOffset, byteView.byteOffset + byteView.byteLength) as ArrayBuffer);
       const tips = parser.parse();
       if (tips.length > 0) {

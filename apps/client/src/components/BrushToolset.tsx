@@ -504,7 +504,7 @@ export function BrushToolset({ currentBrushProps, selectedId, onApplyPreset }: B
           title={labels.saveCurrentBrush} onClick={() => beginEdit({ kind: 'save' })}><Plus size={16} /></button>
         <button type="button" className="atelier-icon-btn h-7 w-7" aria-label={labels.importBrushes}
           title={labels.importBrushes} disabled={importing} onClick={() => input.current?.click()}><Upload size={14} /></button>
-        <input ref={input} type="file" hidden accept=".abr,.sut,.brush,.brushset,.asbrush,.asbrushpack,.json,image/*" onChange={(e) => {
+        <input ref={input} type="file" hidden accept=".abr,.sut,.sutg,.brush,.brushset,.asbrush,.asbrushpack,.json,image/*" onChange={(e) => {
           const file = e.currentTarget.files?.[0];
           e.currentTarget.value = '';
           if (file) void importFile(file);

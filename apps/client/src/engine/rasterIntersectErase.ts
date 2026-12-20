@@ -761,7 +761,10 @@ export function planRasterIntersectErase(input: RasterIntersectInput): RasterInt
       };
       for (const q of pixels) {
         // Before the parting only the run's own pixels go (the other line slants away there)
-        if (mask[q.i] || run[owner[q.i]] === pt.other || (q.t < -widest - 1 && !branch[owner[q.i]]) || edge.get(Math.round(q.t))! - q.s * side <= depth) continue;
+        const distFromOuterEdge = edge.get(Math.round(q.t))! - q.s * side;
+        const isFaintFringe = !inked(q.i) && distFromOuterEdge > Math.max(0.5, depth - 0.85);
+        const isExcessSharedEdge = distFromOuterEdge > depth;
+        if (mask[q.i] || run[owner[q.i]] === pt.other || (q.t < -widest - 1 && !branch[owner[q.i]]) || (!isFaintFringe && !isExcessSharedEdge)) continue;
         if (!nearOtherCrossing(q.i)) mark(q.i);
       }
     }

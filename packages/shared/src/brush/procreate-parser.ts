@@ -868,17 +868,34 @@ async function mapSilicaBrushToParsed(
   const maxSizeFactor = num(rawObj, 'maxSize') ?? 1.0;
   const size = clamp(Math.round(Math.max(0.03, paintSize) * clamp(maxSizeFactor, 0.3, 6) * 120), 4, 240);
 
-  // Spacing & scatter
+  // Spacing, scatter & shapeCount (clustered multi-stamp density)
   const plotSpacing = num(rawObj, 'plotSpacing', 'spacing');
-  const spacing = plotSpacing !== undefined ? clamp(plotSpacing, MIN_BRUSH_SPACING, 1.5) : 0.1;
+  const rawShapeCount = num(rawObj, 'shapeCount');
+  const shapeCount = rawShapeCount !== undefined ? clamp(Math.round(rawShapeCount), 1, 16) : 1;
+  const baseSpacing = plotSpacing !== undefined ? clamp(plotSpacing, MIN_BRUSH_SPACING, 1.5) : 0.1;
+  const spacing = shapeCount > 1
+    ? clamp(baseSpacing / Math.sqrt(shapeCount), MIN_BRUSH_SPACING, 1.5)
+    : baseSpacing;
   const plotJitter = num(rawObj, 'plotJitter', 'scatter', 'shapeScatter') ?? 0;
-  const scatter = clamp(plotJitter, 0, 1);
+  const shapeCountJitter = clamp(num(rawObj, 'shapeCountJitter') ?? 0, 0, 1);
+  const scatter = clamp(
+    shapeCount > 1
+      ? Math.max(plotJitter, Math.min(0.35, 0.04 * (shapeCount - 1) + shapeCountJitter * 0.12))
+      : plotJitter,
+    0,
+    1
+  );
 
-  // Opacity & flow
+  // Opacity, flow & glazed flow (marker-style capped stroke buildup)
   const paintOpacity = num(rawObj, 'paintOpacity', 'maxOpacity', 'opacity') ?? 1;
   const opacity = clamp(paintOpacity, 0.05, 1);
   const load = num(rawObj, 'dynamicsLoad', 'charge', 'flow');
-  const flow = load !== undefined ? clamp(load, 0.05, 1) : 1;
+  const glazedFlow = boundedNumber(rawObj, 0.05, 1, 'dynamicsGlazedFlow', 'glazedFlow');
+  const renderingMode = num(rawObj, 'renderingMode', 'paintRenderingMode');
+  const isGlazed = Boolean(bool(rawObj, 'glazed') || renderingMode === 0 || (glazedFlow !== undefined && glazedFlow < 0.99));
+  const rawFlow = load !== undefined ? clamp(load, 0.05, 1) : 1;
+  const flow = glazedFlow !== undefined ? Math.min(rawFlow, glazedFlow) : rawFlow;
+  const markerMode = isGlazed ? true : undefined;
 
   // Shape attributes
   const shapeInverted = bool(rawObj, 'shapeInverted', 'inverted') ?? false;
@@ -898,26 +915,36 @@ async function mapSilicaBrushToParsed(
   // Color mixing / wet edges
   const colorMixing = clamp(num(rawObj, 'wetMix', 'dynamicsMix', 'smudge') ?? 0, 0, 1);
   const paintAmount = clamp(num(rawObj, 'dynamicsLoad', 'charge') ?? 0.75, 0.05, 1);
-  // Procreate 5 keeps wet edges as an amount (wetEdgesAmount), older files as a switch
+  // Procreate 5 keeps wet edges / burnt edges as amounts, older files as switches
   const wetEdgesAmount = boundedNumber(rawObj, 0, 1, 'wetEdgesAmount');
-  const wetEdges = wetEdgesAmount !== undefined
-    ? wetEdgesAmount > 0.01
-    : bool(rawObj, 'wetEdges', 'dynamicsWetEdges', 'burntEdges') ?? false;
-  const wetEdgeStrength = wetEdgesAmount !== undefined && wetEdges
+  const burntEdgesAmount = boundedNumber(rawObj, 0, 1, 'burntEdgesAmount', 'burntEdges');
+  const hasBurntEdges = burntEdgesAmount !== undefined && burntEdgesAmount > 0.01;
+  const wetEdges = (wetEdgesAmount !== undefined ? wetEdgesAmount > 0.01 : bool(rawObj, 'wetEdges', 'dynamicsWetEdges') ?? false) || hasBurntEdges;
+  const baseWetEdgeStrength = wetEdgesAmount !== undefined && wetEdgesAmount > 0.01
     ? wetEdgesAmount
     : boundedNumber(rawObj, 0, 1, 'wetEdgesStrength', 'wetMixDilution');
-  const wetEdgeWidth = boundedNumber(rawObj, 0.05, 0.5, 'wetEdgesWidth', 'burntEdges');
-  const wetEdgeDarkness = boundedNumber(rawObj, 0, 1, 'wetEdgesDarkness');
+  const wetEdgeStrength = hasBurntEdges
+    ? Math.max(baseWetEdgeStrength ?? 0, clamp(burntEdgesAmount * 0.85, 0, 1))
+    : baseWetEdgeStrength;
+  const wetEdgeWidth = boundedNumber(rawObj, 0.05, 0.5, 'wetEdgesWidth', 'burntEdgesAmount', 'burntEdges');
+  const baseWetEdgeDarkness = boundedNumber(rawObj, 0, 1, 'wetEdgesDarkness');
+  const wetEdgeDarkness = hasBurntEdges
+    ? Math.max(baseWetEdgeDarkness ?? 0, burntEdgesAmount)
+    : baseWetEdgeDarkness;
   const pigmentBlendMode = colorMixing > 0
     ? getEnumSetting(rawObj, pigmentBlendModes, 'pigmentBlendMode') ?? 'subtractive' : undefined;
   const pigmentStrength = colorMixing > 0 ? boundedNumber(rawObj, 0, 1, 'pigmentStrength') ?? 0.85 : undefined;
   const colorStretch = colorMixing > 0 ? boundedNumber(rawObj, 0, 1, 'dynamicsPull', 'colorStretch') : undefined;
   const chargeDepletion = colorMixing > 0 ? boundedNumber(rawObj, 0, 1, 'dynamicsDepletion', 'chargeDepletion') : undefined;
 
-  // Dynamics
+  // Dynamics (pressure, tilt, speed/velocity, jitter)
   const pressureSizeAmt = num(rawObj, 'dynamicsPressureSize', 'pressureSize');
   const pressureOpacityAmt = num(rawObj, 'dynamicsPressureOpacity', 'pressureOpacity');
   const pressureFlowAmt = num(rawObj, 'dynamicsPressureBleed', 'dynamicsPressureFlow');
+  const speedSizeAmt = num(rawObj, 'dynamicsSpeedSize', 'speedSize');
+  const speedOpacityAmt = num(rawObj, 'dynamicsSpeedOpacity', 'speedOpacity');
+  const speedFlowAmt = num(rawObj, 'dynamicsSpeedFlow', 'speedFlow');
+  const tiltOpacityAmt = num(rawObj, 'dynamicsTiltOpacity', 'tiltOpacity');
   const jitterSize = clamp(num(rawObj, 'dynamicsJitterSize', 'sizeJitter') ?? 0, 0, 1);
   const jitterOpacity = clamp(num(rawObj, 'dynamicsJitterOpacity', 'opacityJitter') ?? 0, 0, 1);
   const tiltSize = clamp(Math.abs(num(rawObj, 'dynamicsTiltSize', 'tiltSize') ?? 0), 0, 1);
@@ -926,24 +953,44 @@ async function mapSilicaBrushToParsed(
   // fainter or thinner than in Procreate.
   const pressureFloor = (amount: number | undefined, floor: number) =>
     amount !== undefined && Math.abs(amount) > 0.01 ? Math.max(floor, 1 - clamp(Math.abs(amount), 0, 1)) : floor;
-  const minSizeRatio = pressureFloor(pressureSizeAmt, clamp(num(rawObj, 'minSize') ?? 0.05, 0, 1));
+  const baseMinSize = clamp(num(rawObj, 'minSize') ?? 0.05, 0, 1);
+  const minSizeRatio = Math.min(
+    pressureFloor(pressureSizeAmt, baseMinSize),
+    speedSizeAmt !== undefined && Math.abs(speedSizeAmt) > 0.01 ? pressureFloor(speedSizeAmt, baseMinSize) : 1
+  );
   const minSize = Math.round(size * minSizeRatio * 10) / 10;
-  const minOpacity = pressureFloor(pressureOpacityAmt, clamp(num(rawObj, 'minOpacity') ?? 0, 0, 1));
+  const baseMinOpacity = clamp(num(rawObj, 'minOpacity') ?? 0, 0, 1);
+  const hasTiltOpacity = tiltOpacityAmt !== undefined && Math.abs(tiltOpacityAmt) > 0.01;
+  const hasSpeedSize = speedSizeAmt !== undefined && Math.abs(speedSizeAmt) > 0.01;
+  const hasSpeedOpacity = speedOpacityAmt !== undefined && Math.abs(speedOpacityAmt) > 0.01;
+  const hasSpeedFlow = speedFlowAmt !== undefined && Math.abs(speedFlowAmt) > 0.01;
+  const minOpacity = Math.min(
+    pressureFloor(pressureOpacityAmt, baseMinOpacity),
+    hasTiltOpacity ? pressureFloor(tiltOpacityAmt, baseMinOpacity) : 1,
+    hasSpeedOpacity ? pressureFloor(speedOpacityAmt, baseMinOpacity) : 1
+  );
 
   const dynamics: BrushDynamicsConfig = {
     size: {
       pressure: pressureSizeAmt !== undefined ? Math.abs(pressureSizeAmt) > 0.01 : true,
+      ...(hasSpeedSize ? { velocity: true, velocityInvert: speedSizeAmt! < 0 } : {}),
       min: minSizeRatio,
       random: jitterSize,
     },
     opacity: {
       pressure: pressureOpacityAmt !== undefined ? Math.abs(pressureOpacityAmt) > 0.01 : false,
+      ...(hasTiltOpacity ? { tilt: true } : {}),
+      ...(hasSpeedOpacity ? { velocity: true, velocityInvert: speedOpacityAmt! < 0 } : {}),
       min: minOpacity,
       random: jitterOpacity,
     },
     flow: {
       pressure: pressureFlowAmt !== undefined ? Math.abs(pressureFlowAmt) > 0.01 : false,
-      min: pressureFloor(pressureFlowAmt, 0.15),
+      ...(hasSpeedFlow ? { velocity: true, velocityInvert: speedFlowAmt! < 0 } : {}),
+      min: Math.min(
+        pressureFloor(pressureFlowAmt, 0.15),
+        hasSpeedFlow ? pressureFloor(speedFlowAmt, 0.15) : 1
+      ),
     },
     scatter: {
       pressure: false,
@@ -1056,6 +1103,7 @@ async function mapSilicaBrushToParsed(
     wetEdgeStrength,
     wetEdgeWidth,
     wetEdgeDarkness,
+    markerMode,
     tiltSize,
     hueJitter: stampHue ?? 0,
     satJitter: stampSaturation ?? 0,

@@ -61,6 +61,7 @@ export interface ParsedBrushTip {
   wetEdgeStrength?: number;
   wetEdgeWidth?: number;
   wetEdgeDarkness?: number;
+  markerMode?: boolean;
   pigmentBlendMode?: PigmentBlendModel;
   pigmentStrength?: number;
   chargeDepletion?: number;
