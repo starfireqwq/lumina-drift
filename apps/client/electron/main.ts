@@ -1096,6 +1096,87 @@ ipcMain.handle('lumina:incremental-save-path', async (event, existingFilePath: u
   return { ok: false as const };
 });
 
+const LINKED_IMAGE_MIME: Record<string, string> = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+};
+
+function resolveSafeLinkedImagePath(projectFilePath: string, relativePath: string): string | null {
+  if (!relativePath || relativePath.length > 400 || relativePath.startsWith('/') || relativePath.includes('\\')) return null;
+  const segments = relativePath.split('/');
+  if (segments.some((s) => !s || s === '.' || s === '..' || /[:*?"<>|\0]/.test(s))) return null;
+  const projectDir = path.resolve(path.dirname(projectFilePath));
+  const resolved = path.resolve(projectDir, ...segments);
+  const relCheck = path.relative(projectDir, resolved);
+  if (!relCheck || relCheck.startsWith('..') || path.isAbsolute(relCheck)) return null;
+  const ext = path.extname(resolved).toLowerCase();
+  if (!LINKED_IMAGE_MIME[ext]) return null;
+  return resolved;
+}
+
+ipcMain.handle('lumina:pick-linked-image', async (event, projectFilePath: unknown) => {
+  if (!isAuthorizedMainSender(event)) return { canceled: true };
+  const parentWin = BrowserWindow.fromWebContents(event.sender) ?? mainWindow;
+  const defaultPath =
+    typeof projectFilePath === 'string' && isAuthorizedProjectPath(projectFilePath)
+      ? path.dirname(path.resolve(projectFilePath))
+      : undefined;
+  const res = await dialog.showOpenDialog(parentWin ?? undefined as never, {
+    defaultPath,
+    properties: ['openFile'],
+    filters: [{ name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'webp'] }],
+  });
+  if (res.canceled || !res.filePaths?.[0]) return { canceled: true };
+  const pickedPath = path.resolve(res.filePaths[0]);
+  const ext = path.extname(pickedPath).toLowerCase();
+  const mimeType = LINKED_IMAGE_MIME[ext];
+  if (!mimeType) return { canceled: true };
+  const stat = await fs.promises.stat(pickedPath).catch(() => null);
+  if (!stat?.isFile() || stat.size > 64 * 1024 * 1024) return { canceled: true };
+  const buf = await fs.promises.readFile(pickedPath);
+  let relativePath: string | undefined;
+  if (defaultPath) {
+    const rel = path.relative(defaultPath, pickedPath);
+    if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) {
+      relativePath = rel.split(path.sep).join('/');
+    }
+  }
+  return {
+    canceled: false,
+    fileName: path.basename(pickedPath),
+    ...(relativePath ? { relativePath } : {}),
+    mimeType,
+    lastModified: stat.mtimeMs,
+    data: new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength),
+  };
+});
+
+ipcMain.handle('lumina:read-linked-image', async (event, payload: { projectFilePath?: unknown; relativePath?: unknown }) => {
+  if (
+    !isAuthorizedMainSender(event) ||
+    typeof payload?.projectFilePath !== 'string' ||
+    typeof payload?.relativePath !== 'string' ||
+    !isAuthorizedProjectPath(payload.projectFilePath)
+  ) {
+    return { ok: false };
+  }
+  const target = resolveSafeLinkedImagePath(payload.projectFilePath, payload.relativePath);
+  if (!target) return { ok: false };
+  const stat = await fs.promises.stat(target).catch(() => null);
+  if (!stat?.isFile() || stat.size > 64 * 1024 * 1024) return { ok: false };
+  const ext = path.extname(target).toLowerCase();
+  const buf = await fs.promises.readFile(target);
+  return {
+    ok: true,
+    fileName: path.basename(target),
+    mimeType: LINKED_IMAGE_MIME[ext] || 'image/png',
+    lastModified: stat.mtimeMs,
+    data: new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength),
+  };
+});
+
 ipcMain.handle('lumina:bind-dropped-project', async (event, filePath: unknown) => {
   if (!isAuthorizedMainSender(event) || typeof filePath !== 'string' || getAuthorizedProjectPathKey(filePath) === undefined) return;
 

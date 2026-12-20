@@ -1,5 +1,6 @@
 import type { LiveFillParams } from '@atelier/shared';
 import { createFillRenderer } from './liveFill';
+import { renderFillTilesGpu } from './liveFillGpu';
 
 export type FillTileJob = { col: number; row: number; x: number; y: number; w: number; h: number };
 export type FillTileResult = { col: number; row: number; px: Uint8Array | null };
@@ -40,22 +41,26 @@ function ensure(): Worker | null {
  * Draws the tiles of a fill layer, a batch at a time (in a worker when there is one).
  * Resolves false when `signal` aborted it.
  */
-export function renderFillTiles(
+export async function renderFillTiles(
   fill: LiveFillParams,
   ctx: { width: number; height: number; dpi?: number; paper?: Uint8Array | null },
   tiles: FillTileJob[],
   onBatch: (batch: FillTileResult[]) => void,
   signal?: AbortSignal,
 ): Promise<boolean> {
+  // WebGL2 GPU shader fast path for supported procedural generators (falls back to worker when unavailable)
+  const gpuResult = await renderFillTilesGpu(fill, ctx, tiles, onBatch, signal).catch(() => null);
+  if (gpuResult !== null) return gpuResult;
+
   const w = ensure();
   if (!w) {
     // No worker (tests, very old browsers): draw here
     const render = createFillRenderer(fill, { width: ctx.width, height: ctx.height, dpi: ctx.dpi, paperTile: () => ctx.paper ?? null });
     for (const t of tiles) {
-      if (signal?.aborted) return Promise.resolve(false);
+      if (signal?.aborted) return false;
       onBatch([{ col: t.col, row: t.row, px: render(t.x, t.y, t.w, t.h) }]);
     }
-    return Promise.resolve(true);
+    return true;
   }
   const id = nextId++;
   return new Promise<boolean>((resolve, reject) => {

@@ -40,7 +40,7 @@ export interface LiveHostDeps {
   canBake(layer: LayerModel): boolean;
   /** The layer is being transformed or otherwise held: try later */
   isBusy(layerId: string): boolean;
-  commitTiles(layerId: string, tiles: TileData[]): void;
+  commitTiles(layerId: string, tiles: TileData[], kind?: LiveLayerMeta['kind']): void;
   updateMeta(layerId: string, meta: LayerModel['meta']): void | Promise<void>;
   requestRender(): void;
   onDetached(layer: LayerModel, reason: 'edited' | 'source-missing'): void;
@@ -479,7 +479,7 @@ export class LiveLayerHost {
     const tiles = [...s.pending.values()];
     s.pending.clear();
     if (!layer || !live || !grid) return;
-    this.deps.commitTiles(id, tiles);
+    this.deps.commitTiles(id, tiles, live.kind);
     void (async () => {
       const lm = this.deps.getManager();
       if (!s.sums && lm) await this.readSums(id, s, lm, grid);

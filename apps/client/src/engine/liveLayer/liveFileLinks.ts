@@ -18,7 +18,49 @@ type Handle = FileSystemFileHandle & {
 
 export const LINKABLE_TYPES = ['image/png', 'image/jpeg', 'image/webp'];
 
+/**
+ * Computes a safe forward-slash relative path from a project file's directory to an image path.
+ * Returns undefined if the image is outside the project folder or crosses drive/root boundaries.
+ */
+export function computeSafeRelativePath(projectFilePath: string | null | undefined, imageFilePath: string | null | undefined): string | undefined {
+  if (!projectFilePath || !imageFilePath) return undefined;
+  const normProj = projectFilePath.replace(/\\/g, '/').replace(/\/+$/, '');
+  const normImg = imageFilePath.replace(/\\/g, '/');
+  const slash = normProj.lastIndexOf('/');
+  if (slash < 0) return undefined;
+  const baseDir = normProj.slice(0, slash + 1);
+  if (!normImg.toLowerCase().startsWith(baseDir.toLowerCase())) return undefined;
+  const rel = normImg.slice(baseDir.length);
+  if (!rel || rel.startsWith('/') || rel.split('/').some((seg) => !seg || seg === '.' || seg === '..')) {
+    return undefined;
+  }
+  return rel;
+}
+
+interface DesktopLinkBridge {
+  pickLinkedImage?: (projectFilePath?: string | null) => Promise<{
+    canceled: boolean;
+    fileName?: string;
+    relativePath?: string;
+    mimeType?: string;
+    lastModified?: number;
+    data?: Uint8Array;
+  }>;
+  readLinkedImage?: (payload: { projectFilePath: string; relativePath: string }) => Promise<{
+    ok: boolean;
+    fileName?: string;
+    mimeType?: string;
+    lastModified?: number;
+    data?: Uint8Array;
+  }>;
+}
+
+function desktopBridge(): DesktopLinkBridge | undefined {
+  return typeof window !== 'undefined' ? (window as unknown as { atelierDesktop?: DesktopLinkBridge }).atelierDesktop : undefined;
+}
+
 export function canFollowFiles(): boolean {
+  if (desktopBridge()?.readLinkedImage) return true;
   return typeof window !== 'undefined' && typeof (window as unknown as { showOpenFilePicker?: unknown }).showOpenFilePicker === 'function'
     && typeof indexedDB !== 'undefined';
 }
@@ -62,8 +104,30 @@ export async function loadLinkHandle(canvasId: string, layerId: string): Promise
   return handle ?? null;
 }
 
-/** Asks for an image: a handle that can be read again where possible, else just the file */
-export async function pickLinkedImage(): Promise<{ file: File; handle: FileSystemFileHandle | null } | null> {
+/** Asks for an image: a desktop relative-path link or browser handle where possible, else just the file */
+export async function pickLinkedImage(
+  projectFilePath?: string | null
+): Promise<{ file: File; handle: FileSystemFileHandle | null; relativePath?: string } | null> {
+  const desktop = desktopBridge();
+  if (projectFilePath && desktop?.pickLinkedImage) {
+    try {
+      const picked = await desktop.pickLinkedImage(projectFilePath);
+      if (picked && !picked.canceled && picked.data && picked.fileName) {
+        const bytes = picked.data instanceof Uint8Array ? picked.data : new Uint8Array(picked.data);
+        const file = new File([bytes as BlobPart], picked.fileName, {
+          type: picked.mimeType || 'image/png',
+          lastModified: picked.lastModified ?? Date.now(),
+        });
+        if (picked.relativePath) {
+          return { file, handle: null, relativePath: picked.relativePath };
+        }
+        return { file, handle: null };
+      }
+      if (picked?.canceled) return null;
+    } catch {
+      // fall through to browser picker
+    }
+  }
   const picker = (window as unknown as {
     showOpenFilePicker?: (opts: unknown) => Promise<FileSystemFileHandle[]>;
   }).showOpenFilePicker;
@@ -95,8 +159,32 @@ export type LinkRead =
   | { ok: true; file: File }
   | { ok: false; reason: 'missing' | 'permission' | 'unsupported' };
 
-/** The linked file as it is now; `ask` may show the browser's permission prompt (needs a click) */
-export async function readLinkedFile(canvasId: string, layerId: string, ask = false): Promise<LinkRead> {
+/** The linked file as it is now; prefers desktop relative path when available, else File System Access handle */
+export async function readLinkedFile(
+  canvasId: string,
+  layerId: string,
+  ask = false,
+  opts?: { projectFilePath?: string | null; relativePath?: string }
+): Promise<LinkRead> {
+  const desktop = desktopBridge();
+  if (opts?.projectFilePath && opts?.relativePath && desktop?.readLinkedImage) {
+    try {
+      const res = await desktop.readLinkedImage({
+        projectFilePath: opts.projectFilePath,
+        relativePath: opts.relativePath,
+      });
+      if (res?.ok && res.data && res.fileName) {
+        const bytes = res.data instanceof Uint8Array ? res.data : new Uint8Array(res.data);
+        const file = new File([bytes as BlobPart], res.fileName, {
+          type: res.mimeType || 'image/png',
+          lastModified: res.lastModified ?? Date.now(),
+        });
+        return { ok: true, file };
+      }
+    } catch {
+      // fall back to IndexedDB handle
+    }
+  }
   if (!canFollowFiles()) return { ok: false, reason: 'unsupported' };
   const handle = await loadLinkHandle(canvasId, layerId);
   if (!handle) return { ok: false, reason: 'missing' };

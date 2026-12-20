@@ -31,6 +31,7 @@ import {
   canFollowFiles, fileContentHash, forgetLinkHandle, LINKABLE_TYPES, pickLinkedImage, readLinkedFile, saveLinkHandle,
 } from '../../engine/liveLayer/liveFileLinks';
 import { generatePaperTexture } from '../../engine/paperTexture';
+import { OfflineSessionStore } from '../../services/offlineStore';
 import { LiveArrayDialog, LiveFillPanel } from '../LiveLayerPanels';
 import { atelierConfirm } from '../atelierDialogStore';
 
@@ -116,7 +117,15 @@ export function useLiveLayers(deps: Deps) {
       isReady: () => depsRef.current.isLoaded(),
       canBake: (layer) => !depsRef.current.readOnly && depsRef.current.canEditPixels(layer),
       isBusy: (id) => depsRef.current.isTransforming(id),
-      commitTiles: (id, tiles) => depsRef.current.commitTilePatch(id, tiles, false, depsRef.current.t.liveLayers.kindClone),
+      commitTiles: (id, tiles, kind) => {
+        const ll = depsRef.current.t.liveLayers;
+        const label =
+          kind === 'transform' ? ll.kindTransform
+            : kind === 'fill' ? ll.kindFill
+              : kind === 'file' ? ll.kindFile
+                : ll.kindClone;
+        depsRef.current.commitTilePatch(id, tiles, false, label);
+      },
       updateMeta: (id, meta) => depsRef.current.onUpdateLayerProps?.(id, { meta }),
       requestRender: () => depsRef.current.requestRender(),
       onDetached: (layer, reason) => {
@@ -131,7 +140,11 @@ export function useLiveLayers(deps: Deps) {
         }
       },
       readLinkedImage: async (layer, live) => {
-        const read = await readLinkedFile(canvasId, layer.id, false);
+        const projectFilePath = OfflineSessionStore.getCanvasFilePath(canvasId);
+        const read = await readLinkedFile(canvasId, layer.id, false, {
+          projectFilePath,
+          relativePath: live.params.relativePath,
+        });
         const d = depsRef.current;
         if (!read.ok) {
           // Keep the last picture; say why once per session
@@ -390,7 +403,8 @@ export function useLiveLayers(deps: Deps) {
 
   const linkFile = async (relink: LayerModel | null) => {
     const d = depsRef.current;
-    const picked = await pickLinkedImage();
+    const projectFilePath = d.canvasId ? OfflineSessionStore.getCanvasFilePath(d.canvasId) : null;
+    const picked = await pickLinkedImage(projectFilePath);
     if (!picked || !d.canvasId) return;
     if (!LINKABLE_TYPES.includes(picked.file.type)) return d.warn(s.fileFormat, 3000);
     let bitmap: ImageBitmap;
@@ -409,6 +423,7 @@ export function useLiveLayers(deps: Deps) {
     }
     const params = {
       fileName: picked.file.name,
+      ...(picked.relativePath ? { relativePath: picked.relativePath } : {}),
       contentHash: await fileContentHash(picked.file),
       width,
       height,
@@ -424,7 +439,7 @@ export function useLiveLayers(deps: Deps) {
     }
     const active = d.layersRef.current?.find((l) => l.id === activeIdRef.current) ?? null;
     const name = picked.file.name.replace(/\.[^.]+$/, '');
-    if (!picked.handle) {
+    if (!picked.handle && !picked.relativePath) {
       // This device cannot read the file again: an ordinary import
       await importOnce(picked.file, name, active, params.placement);
       d.warn(s.fileUnsupported, 4000);
@@ -433,7 +448,7 @@ export function useLiveLayers(deps: Deps) {
     const live: LiveLayerMeta = { kind: 'file', params, bake: newBake() };
     const created = await d.onCreateLayer?.(name, 'normal', 'raster', active?.id ?? null, active?.parentId ?? null, { meta: { live } });
     if (!created) return;
-    await saveLinkHandle(d.canvasId, created.id, picked.handle);
+    if (picked.handle) await saveLinkHandle(d.canvasId, created.id, picked.handle);
     await d.waitForLayerItem(created.id);
     pushCreated(created, s.kindFile);
     d.onSelectLayer?.(created.id);
@@ -630,6 +645,8 @@ export function useLiveLayers(deps: Deps) {
     openNewFill: () => void openFill(null),
     linkNewFile: () => void linkFile(null),
     dialogs,
+    fillEdit,
+    changeFill,
     problemText,
     keyOf: parseTileKey,
   };

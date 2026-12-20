@@ -451,6 +451,7 @@ const KeyframeTransformOverlay = lazy(() => import('./KeyframeTransformOverlay')
 const QuickShapeEditOverlay = lazy(() => import('./QuickShapeEditOverlay').then((m) => ({ default: m.QuickShapeEditOverlay })));
 const KeyframeMotionPathOverlay = lazy(() => import('./KeyframeMotionPathOverlay').then((m) => ({ default: m.KeyframeMotionPathOverlay })));
 const MeshWarpOverlay = lazy(() => import('./MeshWarpOverlay').then((m) => ({ default: m.MeshWarpOverlay })));
+const LiveFillHandlesOverlay = lazy(() => import('./LiveFillHandlesOverlay').then((m) => ({ default: m.LiveFillHandlesOverlay })));
 const PuppetWarpOverlay = lazy(() => import('./PuppetWarpOverlay').then((m) => ({ default: m.PuppetWarpOverlay })));
 const TextCanvasEditor = lazy(() => import('./TextCanvasEditor').then((m) => ({ default: m.TextCanvasEditor })));
 const ComicStudioOverlay = lazy(() => import('./ComicStudioOverlay').then((m) => ({ default: m.ComicStudioOverlay })));
@@ -10706,6 +10707,27 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                         // A hand-over not picked up within a few seconds (the lift failed) is dropped
                         handoff={distortMode === 'perspective' && perspectiveHandoff && Date.now() - perspectiveHandoff.at < 4000 ? perspectiveHandoff : null}
                         onHandoffUsed={() => setPerspectiveHandoff(null)}
+                      />
+                    </Suspense>
+                  )}
+                </ConditionalViewportConsumer>
+              )}
+              {liveLayers.fillEdit && canvas && (
+                <ConditionalViewportConsumer
+                  active
+                  subscribe={subscribeViewport}
+                  getSnapshot={getViewportSnapshot}
+                >
+                  {(viewportState) => (
+                    <Suspense fallback={null}>
+                      <LiveFillHandlesOverlay
+                        value={liveLayers.fillEdit!.value}
+                        canvasWidth={canvas.width}
+                        canvasHeight={canvas.height}
+                        viewportKey={`${viewportState.zoom}:${viewportState.panX}:${viewportState.panY}:${viewportState.rotation}:${viewportState.mirrorX}:${viewportState.mirrorY}`}
+                        canvasToScreen={(cx, cy) => (viewportRef.current ? viewportRef.current.canvasToScreen(cx, cy) : { x: cx, y: cy })}
+                        screenToCanvas={(sx, sy) => (viewportRef.current ? viewportRef.current.screenToCanvas(sx, sy) : { x: sx, y: sy })}
+                        onChange={liveLayers.changeFill}
                       />
                     </Suspense>
                   )}

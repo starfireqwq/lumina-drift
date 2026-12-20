@@ -8,6 +8,8 @@ import {
   appendStep, applyAffine, invertAffine, multiplyAffine, stepsAsTranslation, stepsBounds, triangleAffine, warpCellPoint,
 } from '../src/engine/liveLayer/liveTransform.ts';
 import { createFillRenderer, defaultFillParams, gradientNoise } from '../src/engine/liveLayer/liveFill.ts';
+import { computeSafeRelativePath } from '../src/engine/liveLayer/liveFileLinks.ts';
+import { canRenderFillOnGpu, renderFillTilesGpu } from '../src/engine/liveLayer/liveFillGpu.ts';
 import { LIVE_FILL_GENERATORS, type LiveTransformStep } from '@atelier/shared';
 
 const grid: TileGrid = { width: 600, height: 300, tileSize: 256 };
@@ -180,4 +182,32 @@ test('gradient noise stays in range', () => {
     hi = Math.max(hi, v);
   }
   assert.ok(lo > -1 && hi < 1 && hi - lo > 0.5);
+});
+
+test('linked file relative path stays strictly inside the project folder', () => {
+  assert.equal(
+    computeSafeRelativePath('C:\\Art\\Proj\\scene.lumina', 'C:\\Art\\Proj\\refs\\logo.png'),
+    'refs/logo.png'
+  );
+  assert.equal(
+    computeSafeRelativePath('/work/book/p01.lumina', '/work/book/logo.webp'),
+    'logo.webp'
+  );
+  // Outside the project folder or traversal returns undefined
+  assert.equal(computeSafeRelativePath('C:\\Art\\Proj\\scene.lumina', 'C:\\Art\\Other\\logo.png'), undefined);
+  assert.equal(computeSafeRelativePath('C:\\Art\\Proj\\scene.lumina', 'D:\\refs\\logo.png'), undefined);
+});
+
+test('GPU fill fast path identifies shader-accelerated generators and falls back cleanly without WebGL', async () => {
+  assert.equal(canRenderFillOnGpu('halftone'), true);
+  assert.equal(canRenderFillOnGpu('noise'), true);
+  assert.equal(canRenderFillOnGpu('focusLines'), false);
+  const res = await renderFillTilesGpu(
+    { generator: 'halftone', seed: 1, color: '#000000', params: defaultFillParams('halftone') },
+    { width: 256, height: 256, dpi: 300 },
+    [{ col: 0, row: 0, x: 0, y: 0, w: 256, h: 256 }],
+    () => {}
+  );
+  // In Node (no document/WebGL2), returns null so caller falls back to CPU worker
+  assert.equal(res, null);
 });
