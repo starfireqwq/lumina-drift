@@ -4,7 +4,7 @@
  * shown) plus the list of pictures to render. Pure: no canvas, no DOM; the workspace renders the jobs.
  */
 import {
-  evaluateCameraFrame, computeCameraCanvasToOutputMatrix, evaluateTransformKeyframes, findCameraLayer,
+  evaluateCameraFrame, computeCameraCanvasToOutputMatrix, evaluateTransformKeyframes, findCameraLayer, hasActiveLayerEffects,
   multiplyAffine, normalizeCameraMeta, shotFoldersOf, transformToAffineMatrix, IDENTITY_AFFINE,
   type Affine2D, type LayerModel,
 } from '@atelier/shared';
@@ -101,6 +101,17 @@ export interface CompositeRenderUnit {
   show: string[];
   /** Drawn at full opacity with normal blending (their own opacity and blend go to the comp layer) */
   neutral: string[];
+  /**
+   * Merged picture: the layers drawn exactly as the canvas shows them at this frame (keys, drawings,
+   * keyed adjustments), each with its own eye, opacity and blend
+   */
+  frame?: number;
+  /** Shot the frame belongs to */
+  shot?: string | null;
+  /** Folders around the layers that keep their own eye, opacity and blend (they were opened up into this comp) */
+  keep?: string[];
+  /** Drawn on the paper colour (the bottom of a scene) */
+  paper?: boolean;
 }
 
 export interface CompositeRenderJob {
@@ -113,9 +124,11 @@ export interface CompositeAudioJob {
   assetId: string;
 }
 
+/** Why layers were merged: the comp app cannot show this one the same way */
+export type CompositeMergeCause = 'adjustment' | 'blend' | 'clip' | 'folder';
+
 export type CompositeNote =
-  | { kind: 'adjustment'; name: string }
-  | { kind: 'blend'; name: string; mode: string }
+  | { kind: 'merged'; name: string; cause: CompositeMergeCause; into: string; count: number }
   | { kind: 'empty' };
 
 export interface CompositePlan {
@@ -128,13 +141,29 @@ export interface CompositePlan {
 type Layer = Pick<LayerModel, 'id' | 'parentId' | 'name' | 'layerType' | 'sortOrder' | 'isVisible' | 'opacity' | 'blendMode' | 'clipToBelow' | 'meta'>;
 
 const AE_BLEND: Record<string, string> = {
-  normal: 'NORMAL', multiply: 'MULTIPLY', screen: 'SCREEN', overlay: 'OVERLAY', darken: 'DARKEN', lighten: 'LIGHTEN',
+  'linear-dodge': 'ADD', glow: 'ADD', normal: 'NORMAL', multiply: 'MULTIPLY', screen: 'SCREEN', overlay: 'OVERLAY', darken: 'DARKEN', lighten: 'LIGHTEN',
   'color-dodge': 'COLOR_DODGE', 'color-burn': 'COLOR_BURN', 'linear-burn': 'LINEAR_BURN', 'darker-color': 'DARKER_COLOR',
   'lighter-color': 'LIGHTER_COLOR', 'hard-light': 'HARD_LIGHT', 'soft-light': 'SOFT_LIGHT', 'vivid-light': 'VIVID_LIGHT',
   'linear-light': 'LINEAR_LIGHT', 'pin-light': 'PIN_LIGHT', 'hard-mix': 'HARD_MIX', difference: 'DIFFERENCE',
   exclusion: 'EXCLUSION', subtract: 'SUBTRACT', divide: 'DIVIDE', hue: 'HUE', saturation: 'SATURATION', color: 'COLOR',
   luminosity: 'LUMINOSITY', add: 'ADD',
 };
+
+/**
+ * Modes whose maths are the same in both programs (8/16 bit, blending not linearised). The rest
+ * (soft light, the hue family, darker/lighter colour, hard mix, pin/vivid light, subtract, divide)
+ * differ in small ways, so layers using them are merged into a picture instead of changing colour.
+ */
+const EXACT_BLEND = new Set([
+  'NORMAL', 'MULTIPLY', 'SCREEN', 'ADD', 'DARKEN', 'LIGHTEN', 'DIFFERENCE', 'EXCLUSION', 'OVERLAY', 'HARD_LIGHT',
+  'COLOR_DODGE', 'COLOR_BURN', 'LINEAR_BURN', 'LINEAR_LIGHT',
+]);
+
+/** True when the comp app draws this blend mode exactly as Lumina does */
+export function exactCompositeBlend(mode: string | null | undefined): boolean {
+  const b = compositeBlend(mode);
+  return Boolean(b && EXACT_BLEND.has(b));
+}
 
 /** The compositing app's blend mode for a Lumina one (null: it has none) */
 export function compositeBlend(mode: string | null | undefined): string | null {
@@ -257,11 +286,19 @@ export function planCompositeExport(
     return id;
   };
 
-  const blendOf = (l: Layer) => {
-    const b = compositeBlend(l.blendMode);
-    if (!b) note({ kind: 'blend', name: l.name, mode: String(l.blendMode) }, `blend:${l.id}`);
-    return b ?? 'NORMAL';
+  /** Every frame as its own picture (the unit drawn as the canvas shows it at that frame) */
+  const sequenceOf = (unit: CompositeRenderUnit, frames: number, label: string): string => {
+    const known = stills.get(`seq:${unit.key}`);
+    if (known) return known;
+    const id = `f${++footSeq}`;
+    const dir = `footage/${id}_${safe(label) || 'merged'}`;
+    for (let f = 0; f < frames; f += 1) renders.push({ path: `${dir}/frame_${pad(f)}.png`, unit: { ...unit, key: `${unit.key}@${f}`, frame: f } });
+    footage.push({ id, path: `${dir}/frame_${pad(0)}.png`, kind: 'sequence', frames });
+    stills.set(`seq:${unit.key}`, id);
+    return id;
   };
+  const blendName = (l: Layer) => compositeBlend(l.blendMode) ?? 'NORMAL';
+  const isNormal = (l: Layer) => blendName(l) === 'NORMAL';
   const localAt = (l: Layer, f: number) => {
     const kfs = l.meta?.keyframes;
     if (!kfs?.length) return { m: IDENTITY_AFFINE, o: 1 };
@@ -294,57 +331,140 @@ export function planCompositeExport(
     for (let i = at - 1; i >= 0 && siblings[i].clipToBelow; i -= 1) out.push(siblings[i]);
     return out;
   };
+  const descendants = (id: string): Layer[] => {
+    const out: Layer[] = [];
+    const walk = (k: string) => { for (const c of children.get(k) ?? []) { out.push(c); walk(c.id); } };
+    walk(id);
+    return out;
+  };
+  const hasMask = (l: Layer) => (children.get(l.id) ?? []).some((c) => c.layerType === 'mask' && c.isVisible !== false);
+  const hasEffects = (l: Layer) => hasActiveLayerEffects((l.meta as { effects?: Parameters<typeof hasActiveLayerEffects>[0] } | undefined)?.effects);
+  const moves = (l: Layer) => Boolean(l.meta?.keyframes?.length || isAnimationFolder(l as never)
+    || (l.meta as { adjustmentKeys?: unknown[] } | undefined)?.adjustmentKeys?.length);
+  /** Anything in these layers (or inside them) that changes from frame to frame */
+  const animated = (ls: readonly Layer[]) => ls.some((l) => moves(l) || descendants(l.id).some(moves));
+  /** Lumina draws these folders on their own first (the rest let their layers blend straight through) */
+  const isolatedFolder = (g: Layer, siblings: readonly Layer[]) => {
+    const i = siblings.indexOf(g);
+    return (g.blendMode && g.blendMode !== 'normal') || hasEffects(g) || Boolean(g.clipToBelow) || (i > 0 && Boolean(siblings[i - 1].clipToBelow));
+  };
+  const bakeClips = options.clipMode !== 'matte';
+  // Only a plain layer can carry the layers clipped onto it in its own picture
+  const canCarry = (b: Layer | undefined) => Boolean(b && b.layerType !== 'group' && b.layerType !== 'adjustment' && !isSpecial(b));
+  const outerOpacity = (outer: readonly Layer[]) => outer.reduce((o, g) => o * (g.opacity ?? 1), 1);
 
+  /** One thing the comp gets: a layer (with what is clipped onto it), a folder, or an animation folder */
+  type Entry = { l: Layer; outer: Layer[]; clips: Layer[] };
   /**
-   * Comp layers for `list` (siblings, top first). `outer` = flattened folders around them, whose
-   * transform keys and opacity fold into each layer.
+   * `list` (siblings, top first) as comp entries. Folders that let their layers blend straight
+   * through are opened up when drawing them on their own would look different (or when asked to).
    */
-  const layersFor = (list: readonly Layer[], frames: number, outer: readonly Layer[]): CompositeLayer[] => {
-    const out: CompositeLayer[] = [];
-    const outerOpacity = outer.reduce((o, g) => o * (g.opacity ?? 1), 1);
-    const outerVisible = outer.every((g) => g.isVisible !== false);
-    const base = (l: Layer): Omit<CompositeLayer, 'name'> & { name: string } => ({
+  const expand = (list: readonly Layer[], outer: readonly Layer[]): Entry[] => {
+    const out: Entry[] = [];
+    const baseOf = (l: Layer) => list.slice(list.indexOf(l) + 1).find((b) => !b.clipToBelow);
+    for (const l of list) {
+      if (isSpecial(l)) continue;
+      if (l.clipToBelow && bakeClips && canCarry(baseOf(l))) continue; // folded into the layer it clips to
+      if (l.layerType === 'group' && !isAnimationFolder(l as never) && !isolatedFolder(l, list)
+          && (options.flattenFolders || !standsAlone(l))) {
+        out.push(...expand(kidsOf(l.id), [...outer, l]));
+        continue;
+      }
+      out.push({ l, outer: [...outer], clips: bakeClips && canCarry(l) && !l.clipToBelow ? clippedOnto(list, l) : [] });
+    }
+    return out;
+  };
+  /** A see-through folder looks the same as a precomp when it is fully opaque, unmasked and holds only normal layers */
+  const standsAlone = (g: Layer): boolean => (g.opacity ?? 1) >= 1 && !hasMask(g)
+    && expand(kidsOf(g.id), []).every((e) => isNormal(e.l) && e.clips.every(isNormal) && !whyNotExact(e));
+  /** Why the comp app could not show this entry exactly as Lumina does (null: it can) */
+  const whyNotExact = (e: Entry): CompositeMergeCause | null => {
+    const { l } = e;
+    // Hidden: drawn by neither program (its comp layer is switched off)
+    if (l.isVisible === false || e.outer.some((g) => g.isVisible === false)) return null;
+    if (l.layerType === 'adjustment') return 'adjustment';
+    if (!exactCompositeBlend(l.blendMode)) return 'blend';
+    if (e.clips.length) {
+      // The layer and its clipped layers become one picture: only right when they blend normally
+      // and nothing moves them apart or fades them together
+      if (!isNormal(l) || e.clips.some((c) => c.layerType !== 'adjustment' && !isNormal(c))) return 'clip';
+      if (outerOpacity(e.outer) < 1 || [l, ...e.clips, ...e.outer].some((x) => x.meta?.keyframes?.length)) return 'clip';
+    }
+    if (l.clipToBelow && bakeClips) return 'clip'; // what it clips to cannot carry it
+    if (isAnimationFolder(l as never)) {
+      if (hasEffects(l) || hasMask(l)) return 'folder';
+      if (descendants(l.id).some((c) => c.layerType !== 'group' && c.layerType !== 'mask' && !isNormal(c))) return 'blend';
+    }
+    return null;
+  };
+
+  type Scene = { root: boolean; shot: string | null };
+  /**
+   * Comp layers for `list` (siblings, top first). Everything from the bottom up to the highest entry
+   * the comp app cannot show exactly is merged into one picture drawn by Lumina itself.
+   */
+  const layersFor = (list: readonly Layer[], frames: number, scene: Scene): { layers: CompositeLayer[]; merged: boolean } => {
+    const entries = expand(list, []);
+    const cut = entries.findIndex((e) => whyNotExact(e));
+    const layers = (cut < 0 ? entries : entries.slice(0, cut)).map((e) => entryLayer(e, frames, scene));
+    if (cut >= 0) layers.push(mergedLayer(entries.slice(cut), frames, scene));
+    return { layers, merged: cut >= 0 };
+  };
+
+  const base = (e: Entry, frames: number): CompositeLayer => {
+    const { l, outer } = e;
+    return {
       name: l.name || 'Layer',
       start: 0,
       inFrame: 0,
       outFrame: frames,
-      enabled: outerVisible && l.isVisible !== false,
-      opacity: round(Math.max(0, Math.min(1, (l.opacity ?? 1) * outerOpacity)) * 100),
-      blend: blendOf(l),
+      enabled: outer.every((g) => g.isVisible !== false) && l.isVisible !== false,
+      opacity: round(Math.max(0, Math.min(1, (l.opacity ?? 1) * outerOpacity(outer))) * 100),
+      blend: blendName(l),
       transform: keysFor([...outer, l], frames),
       label: (l.meta as { paletteColor?: string | null } | undefined)?.paletteColor ?? null,
-    });
-    const bakeClips = options.clipMode !== 'matte';
-    // Only a plain layer can carry the layers clipped onto it in its own picture
-    const canCarry = (b: Layer | undefined) => Boolean(b && b.layerType !== 'group' && b.layerType !== 'adjustment' && !isSpecial(b));
-    const baseOf = (l: Layer) => list.slice(list.indexOf(l) + 1).find((b) => !b.clipToBelow);
-    for (const l of list) {
-      if (isSpecial(l)) continue;
-      const carried = l.clipToBelow && bakeClips && canCarry(baseOf(l));
-      if (carried) continue; // folded into the layer it clips to
-      if (l.layerType === 'adjustment') { note({ kind: 'adjustment', name: l.name }, `adj:${l.id}`); continue; }
-      const clips = bakeClips && canCarry(l) && !l.clipToBelow ? clippedOnto(list, l) : [];
-      if (isAnimationFolder(l as never)) {
-        const pre = newComp(l.name || 'Animation', frames, 'precomp');
-        pre.layers.push(trackLayer(l, frames));
-        for (const lab of normalizeTimelineLabels(l.meta?.animation?.labels)) if (lab.frame < frames) pre.markers.push({ frame: lab.frame, text: lab.text });
-        out.push({ ...base(l), comp: pre.id, ...(l.clipToBelow ? { clipToBelow: true } : {}) });
-        continue;
-      }
-      if (l.layerType === 'group') {
-        if (options.flattenFolders) {
-          out.push(...layersFor(kidsOf(l.id), frames, [...outer, l]));
-          continue;
-        }
-        const pre = newComp(l.name || 'Folder', frames, 'precomp');
-        pre.layers = layersFor(kidsOf(l.id), frames, []);
-        out.push({ ...base(l), comp: pre.id, ...(l.clipToBelow ? { clipToBelow: true } : {}) });
-        continue;
-      }
-      const unit: CompositeRenderUnit = { key: [l.id, ...clips.map((c) => c.id)].join('+'), show: [l.id, ...clips.map((c) => c.id)], neutral: [l.id] };
-      out.push({ ...base(l), footage: stillFootage(unit, l.name), ...(l.clipToBelow ? { clipToBelow: true } : {}) });
+    };
+  };
+
+  const entryLayer = (e: Entry, frames: number, scene: Scene): CompositeLayer => {
+    const { l, clips } = e;
+    const clipFlag = l.clipToBelow ? { clipToBelow: true } : {};
+    if (isAnimationFolder(l as never)) {
+      const pre = newComp(l.name || 'Animation', frames, 'precomp');
+      pre.layers.push(trackLayer(l, frames));
+      for (const lab of normalizeTimelineLabels(l.meta?.animation?.labels)) if (lab.frame < frames) pre.markers.push({ frame: lab.frame, text: lab.text });
+      return { ...base(e, frames), comp: pre.id, ...clipFlag };
     }
-    return out;
+    if (l.layerType === 'group') {
+      if (hasEffects(l) || hasMask(l)) {
+        // Its effects and mask act on everything inside together: one picture of the whole folder
+        const unit: CompositeRenderUnit = { key: `folder:${l.id}`, show: [l.id], neutral: [l.id], shot: scene.shot };
+        const id = animated(descendants(l.id)) ? sequenceOf(unit, frames, l.name) : stillFootage({ ...unit, frame: 0 }, l.name);
+        return { ...base(e, frames), footage: id, ...clipFlag };
+      }
+      const pre = newComp(l.name || 'Folder', frames, 'precomp');
+      pre.layers = layersFor(kidsOf(l.id), frames, { root: false, shot: scene.shot }).layers;
+      return { ...base(e, frames), comp: pre.id, ...clipFlag };
+    }
+    if (clips.length) {
+      // Drawn with their own opacity; the folders opened up around them are fully opaque here
+      const unit: CompositeRenderUnit = { key: [l.id, ...clips.map((c) => c.id)].join('+'), show: [l.id, ...clips.map((c) => c.id)], neutral: [] };
+      return { ...base(e, frames), opacity: 100, footage: stillFootage(unit, l.name), ...clipFlag };
+    }
+    const unit: CompositeRenderUnit = { key: l.id, show: [l.id], neutral: [l.id] };
+    return { ...base(e, frames), footage: stillFootage(unit, l.name), ...clipFlag };
+  };
+
+  /** The bottom of a comp, from `run[0]` down, as Lumina draws it (on the paper at the bottom of a scene) */
+  const mergedLayer = (run: Entry[], frames: number, scene: Scene): CompositeLayer => {
+    const top = run[0];
+    const ids = run.flatMap((e) => [e.l.id, ...e.clips.map((c) => c.id)]);
+    const keep = [...new Set(run.flatMap((e) => e.outer.map((g) => g.id)))];
+    const into = `${top.l.name || 'Layer'} (merged)`;
+    note({ kind: 'merged', name: top.l.name || 'Layer', cause: whyNotExact(top)!, into, count: ids.length }, `merge:${scene.shot}:${top.l.id}`);
+    const unit: CompositeRenderUnit = { key: `run:${scene.shot ?? ''}:${scene.root ? 'paper' : ''}:${ids.join('+')}`, show: ids, neutral: [], keep, paper: scene.root, shot: scene.shot };
+    const id = animated(run.flatMap((e) => [e.l, ...e.clips, ...e.outer])) ? sequenceOf(unit, frames, into) : stillFootage({ ...unit, frame: 0 }, into);
+    return { name: into, footage: id, start: 0, inFrame: 0, outFrame: frames, enabled: true, opacity: 100, blend: 'NORMAL' };
   };
 
   /** The animation folder's track: its drawings as a sequence, time remapped (or every frame as a file) */
@@ -390,11 +510,13 @@ export function planCompositeExport(
   };
 
   /** One scene (a shot, or the whole canvas) → its comp, wrapped in a camera comp when it has a camera */
-  const sceneComp = (sceneName: string, top: readonly Layer[], every: readonly Layer[]): { comp: CompositeComp; frames: number } => {
+  const sceneComp = (sceneName: string, top: readonly Layer[], every: readonly Layer[], shot: string | null): { comp: CompositeComp; frames: number } => {
     const frames = sceneLength(every, all);
     const comp = newComp(sceneName, frames, 'main');
-    comp.layers = [...audioLayers(every, frames), ...layersFor(top, frames, [])];
-    comp.layers.push({ name: 'Paper', solid: bgColor, start: 0, inFrame: 0, outFrame: frames, enabled: true, opacity: 100, blend: 'NORMAL' });
+    const built = layersFor(top, frames, { root: true, shot });
+    comp.layers = [...audioLayers(every, frames), ...built.layers];
+    // A merged bottom already has the paper in it
+    if (!built.merged) comp.layers.push({ name: 'Paper', solid: bgColor, start: 0, inFrame: 0, outFrame: frames, enabled: true, opacity: 100, blend: 'NORMAL' });
     const cam = findCameraLayer(every as never, { visibleOnly: true }) as Layer | null;
     if (!cam?.meta?.camera) return { comp, frames };
     const meta = normalizeCameraMeta(cam.meta.camera, W, H);
@@ -433,18 +555,18 @@ export function planCompositeExport(
   const open: string[] = [];
   if (!shots.length || options.scope === 'canvas') {
     const top = kidsOf(null).filter((l) => !shots.includes(l));
-    const { comp } = sceneComp(name, top, all.filter((l) => !shotFoldersOf([l] as never).length));
+    const { comp } = sceneComp(name, top, all.filter((l) => !shotFoldersOf([l] as never).length), null);
     open.push(comp.id);
   } else if (options.scope === 'current') {
     const shot = shots.find((s) => s.id === options.currentShotId) ?? shots[0];
     const { top, every } = sceneOf(shot);
-    open.push(sceneComp(shotName(shot, shots.indexOf(shot)), top, every).comp.id);
+    open.push(sceneComp(shotName(shot, shots.indexOf(shot)), top, every, shot.id).comp.id);
   } else {
     const parts: Array<{ comp: CompositeComp; frames: number; label: string }> = [];
     shots.forEach((s, i) => {
       if (options.scope === 'film' && s.meta?.shot?.disabled) return;
       const { top, every } = sceneOf(s);
-      const made = sceneComp(shotName(s, i), top, every);
+      const made = sceneComp(shotName(s, i), top, every, s.id);
       parts.push({ ...made, label: shotName(s, i) });
     });
     if (options.scope === 'film' && parts.length) {

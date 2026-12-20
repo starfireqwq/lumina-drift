@@ -40,27 +40,74 @@ test('layers, clipping, folders and blend modes map onto comps', () => {
   assert.equal(plan.doc.name, '測試');
   const main = plan.doc.comps.find((c) => c.id === plan.doc.open[0])!;
   assert.equal(main.frames, 6);
-  assert.deepEqual(main.layers.map((l) => l.name), ['anim', 'paper', 'grp', 'Paper']);
-  const paper = main.layers[1];
-  assert.equal(paper.blend, 'MULTIPLY');
-  assert.equal(paper.opacity, 50);
-  // The clipping layer rides in the picture of the layer it clips to
-  const paperJob = plan.renders.find((r) => r.unit.show.includes('paper'))!;
-  assert.deepEqual(paperJob.unit.show, ['paper', 'clip']);
-  assert.deepEqual(paperJob.unit.neutral, ['paper']);
-  assert.equal(main.layers[2].enabled, false);
+  // The adjustment layer cannot be rebuilt: it and everything under it become one picture drawn on
+  // the paper (so no paper solid), the hidden see-through folder opened up into it
+  assert.deepEqual(main.layers.map((l) => l.name), ['anim', 'adj (merged)']);
+  const merged = plan.renders.find((r) => r.unit.key.startsWith('run:'))!;
+  assert.deepEqual(merged.unit.show, ['adj', 'paper', 'clip', 'inner']);
+  assert.deepEqual(merged.unit.keep, ['grp']);
+  assert.equal(merged.unit.paper, true);
+  assert.equal(merged.unit.frame, 0);
+  assert.deepEqual(plan.notes, [{ kind: 'merged', name: 'adj', cause: 'adjustment', into: 'adj (merged)', count: 4 }]);
   const track = plan.doc.comps.find((c) => c.id === main.layers[0].comp)!.layers[0];
   assert.deepEqual(track.remap, [[0, 1], [2, 2], [3, 1], [5, 0]]);
   // blank + 2 drawings for the track
   assert.equal(plan.renders.filter((r) => r.path.includes('/cel_')).length, 3);
-  assert.deepEqual(plan.notes.map((n) => n.kind).sort(), ['adjustment', 'blend']);
 
-  const kept = planCompositeExport(layers, canvas, { scope: 'canvas', clipMode: 'matte', flattenFolders: true, fullSequence: true });
+  const noAdj = layers.filter((l: any) => l.id !== 'adj');
+  const kept = planCompositeExport(noAdj, canvas, { scope: 'canvas', clipMode: 'matte', flattenFolders: true, fullSequence: true });
   const main2 = kept.doc.comps.find((c) => c.id === kept.doc.open[0])!;
   assert.deepEqual(main2.layers.map((l) => l.name), ['anim', 'clip', 'paper', 'inner', 'Paper']);
   assert.equal(main2.layers[1].clipToBelow, true);
+  assert.equal(main2.layers[2].blend, 'MULTIPLY');
+  assert.equal(main2.layers[2].opacity, 50);
   assert.equal(main2.layers[3].enabled, false); // its folder is hidden
   assert.equal(kept.renders.filter((r) => r.path.includes('/frame_')).length, 6);
+});
+
+test('only what the comp app draws the same way stays apart', () => {
+  const plan = (ls: unknown[], o = {}) => {
+    const p = planCompositeExport(ls as never, canvas, { scope: 'canvas', ...o });
+    return { p, main: p.doc.comps.find((c) => c.id === p.doc.open[0])!, comp: (id?: string) => p.doc.comps.find((c) => c.id === id)! };
+  };
+  // A normal layer at half opacity carries what is clipped onto it, drawn with its own opacity
+  let r = plan([L('base', { sortOrder: 1, opacity: 0.5 }), L('c', { sortOrder: 2, clipToBelow: true }), L('m', { sortOrder: 3, blendMode: 'multiply' })]);
+  assert.deepEqual(r.main.layers.map((l) => [l.name, l.blend, l.opacity]), [['m', 'MULTIPLY', 100], ['base', 'NORMAL', 100], ['Paper', 'NORMAL', 100]]);
+  assert.deepEqual(r.p.renders.find((j) => j.unit.show[0] === 'base')!.unit.neutral, []);
+  // A multiply layer under the clip: they cannot be one picture
+  r = plan([L('base', { sortOrder: 1, blendMode: 'multiply' }), L('c', { sortOrder: 2, clipToBelow: true }), L('top', { sortOrder: 3 })]);
+  assert.deepEqual(r.main.layers.map((l) => l.name), ['top', 'base (merged)']);
+  assert.equal(r.p.notes[0].kind === 'merged' && r.p.notes[0].cause, 'clip');
+  // Soft light differs between the programs: merged, layers above it stay
+  r = plan([L('bg', { sortOrder: 1 }), L('soft', { sortOrder: 2, blendMode: 'soft_light' }), L('ink', { sortOrder: 3, blendMode: 'linear_burn' })]);
+  assert.deepEqual(r.main.layers.map((l) => [l.name, l.blend]), [['ink', 'LINEAR_BURN'], ['soft (merged)', 'NORMAL']]);
+  // See-through folder with a multiply layer: opened up so it still blends with what is below the folder
+  r = plan([L('bg', { sortOrder: 1 }), L('f', { layerType: 'group', sortOrder: 2, opacity: 1 }), L('mul', { parentId: 'f', sortOrder: 1, blendMode: 'multiply' })]);
+  assert.deepEqual(r.main.layers.map((l) => l.name), ['mul', 'bg', 'Paper']);
+  // ...and a half-opacity one too (its opacity goes onto each layer, as Lumina does)
+  r = plan([L('f', { layerType: 'group', sortOrder: 2, opacity: 0.5 }), L('x', { parentId: 'f', sortOrder: 1 }), L('y', { parentId: 'f', sortOrder: 2 })]);
+  assert.deepEqual(r.main.layers.map((l) => [l.name, l.opacity]), [['y', 50], ['x', 50], ['Paper', 100]]);
+  // A fully opaque see-through folder of normal layers, and a screen folder, stay precomps
+  r = plan([L('f', { layerType: 'group', sortOrder: 2 }), L('x', { parentId: 'f', sortOrder: 1 }),
+    L('s', { layerType: 'group', sortOrder: 3, blendMode: 'screen' }), L('mul', { parentId: 's', sortOrder: 1, blendMode: 'multiply' })]);
+  assert.deepEqual(r.main.layers.map((l) => [l.name, l.blend, Boolean(l.comp)]), [['s', 'SCREEN', true], ['f', 'NORMAL', true], ['Paper', 'NORMAL', false]]);
+  assert.deepEqual(r.comp(r.main.layers[0].comp).layers.map((l) => l.blend), ['MULTIPLY']);
+  // Merging inside a precomp stays inside it (no paper) and follows the drawings frame by frame
+  r = plan([...anim.map((l: any) => (l.id === 'anim' ? { ...l, parentId: 's', sortOrder: 1 } : l)),
+    L('s', { layerType: 'group', sortOrder: 3, blendMode: 'screen' }), L('hue', { parentId: 's', sortOrder: 2, blendMode: 'hue' })]);
+  const inner = r.comp(r.main.layers[0].comp);
+  assert.deepEqual(inner.layers.map((l) => l.name), ['hue (merged)']);
+  const frames = r.p.renders.filter((j) => j.unit.key.startsWith('run:'));
+  assert.equal(frames.length, 6);
+  assert.deepEqual(frames.map((j) => j.unit.frame), [0, 1, 2, 3, 4, 5]);
+  assert.equal(frames[0].unit.paper, false);
+  // A see-through folder's mask cuts each layer (opened up); a drawn-alone folder's mask cuts it whole
+  const masked = (blendMode: string) => plan([L('f', { layerType: 'group', sortOrder: 2, blendMode }), L('x', { parentId: 'f', sortOrder: 1 }),
+    L('y', { parentId: 'f', sortOrder: 2 }), L('mk', { parentId: 'f', layerType: 'mask', sortOrder: 9 })]);
+  assert.deepEqual(masked('normal').p.renders.map((j) => j.unit.show), [['y'], ['x']]);
+  r = masked('multiply');
+  assert.deepEqual(r.p.renders.map((j) => [j.unit.show, j.unit.neutral]), [[['f'], ['f']]]);
+  assert.equal(r.main.layers[0].blend, 'MULTIPLY');
 });
 
 test('shots become comps and the film strings them together', () => {

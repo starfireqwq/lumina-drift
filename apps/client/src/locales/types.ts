@@ -4881,8 +4881,12 @@ export interface Translations {
     noProject: string;
     missing: string;
     notesTitle: string;
-    noteAdjustment: string;
-    noteBlend: string;
+    noteMerged: string;
+    whyAdjustment: string;
+    whyBlend: string;
+    whyClip: string;
+    whyFolder: string;
+    settingsWarn: string;
     noteEmpty: string;
     noteAudio: string;
     saved: string;

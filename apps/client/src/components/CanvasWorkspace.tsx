@@ -7691,7 +7691,9 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     const byId = new Map(all.map((l) => [l.id, l]));
     const kids = new Map<string, LayerModel[]>();
     for (const l of all) if (l.parentId) { const list = kids.get(l.parentId) ?? []; list.push(l); kids.set(l.parentId, list); }
-    const renderUnit = (unit: { show: string[]; neutral: string[] }): HTMLCanvasElement => {
+    type Unit = (typeof plan.renders)[number]['unit'];
+    const plainOf = (l: LayerModel): LayerModel => (l.meta?.keyframes ? { ...l, meta: { ...l.meta, keyframes: undefined } } : l);
+    const renderUnit = (unit: Unit): HTMLCanvasElement => {
       // The unit and everything inside it as it is; the folders around it shown, plain; the rest hidden
       const inside = new Set<string>();
       const walk = (id: string) => { inside.add(id); for (const c of kids.get(id) ?? []) walk(c.id); };
@@ -7700,10 +7702,23 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       for (const id of unit.show) for (let p = byId.get(id)?.parentId; p; p = byId.get(p)?.parentId ?? null) around.add(p);
       const roots = new Set(unit.show);
       const neutral = new Set(unit.neutral);
+      const keep = new Set(unit.keep ?? []);
+      const plainShown = (l: LayerModel): LayerModel => ({ ...plainOf(l), isVisible: true, opacity: 1, blendMode: 'normal' });
+      if (unit.frame !== undefined) {
+        // As the canvas shows it at that frame; folders whose opacity, blend and keys belong to the comp layer are plain
+        const prepared = all.map((l) => ((around.has(l.id) && !keep.has(l.id)) || neutral.has(l.id) ? plainShown(l) : l));
+        const shown = displayLayersFor(prepared, { personal: false, time: unit.frame, shot: unit.shot ?? undefined }).map((l) => {
+          if (inside.has(l.id) || around.has(l.id)) return l;
+          if (l.layerType === 'mask' && l.parentId && around.has(l.parentId)) return l;
+          return { ...l, isVisible: false };
+        });
+        lm.syncLayers(shown as LayerModel[]);
+        return lm.renderCompositeCanvas({ transparent: !unit.paper });
+      }
       const isolated = all.map((l) => {
-        const plain = { ...l, meta: l.meta?.keyframes ? { ...l.meta, keyframes: undefined } : l.meta };
-        if (around.has(l.id)) return { ...plain, isVisible: true, opacity: 1, blendMode: 'normal' };
-        if (roots.has(l.id)) return neutral.has(l.id) ? { ...plain, isVisible: true, opacity: 1, blendMode: 'normal' } : { ...plain, isVisible: true };
+        const plain = plainOf(l);
+        if (around.has(l.id)) return plainShown(l);
+        if (roots.has(l.id)) return neutral.has(l.id) ? plainShown(l) : { ...plain, isVisible: true };
         if (inside.has(l.id)) return plain;
         // A mask on a folder around the unit still cuts it
         if (l.layerType === 'mask' && l.parentId && around.has(l.parentId)) return plain;
@@ -7745,12 +7760,13 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     }
     const tc = t.compositeExport;
     zip.file('build-comps.jsx', buildCompositeScript(plan.doc, {
-      noProject: tc.noProject, missing: tc.missing, undo: tc.undo, precomps: tc.precomps, footage: tc.footage, done: tc.done,
+      noProject: tc.noProject, missing: tc.missing, undo: tc.undo, precomps: tc.precomps, footage: tc.footage, done: tc.done, settingsWarn: tc.settingsWarn,
     }));
     for (const n of plan.notes) {
-      if (n.kind === 'adjustment') lines.push(tc.noteAdjustment.replace('{name}', n.name));
-      else if (n.kind === 'blend') lines.push(tc.noteBlend.replace('{name}', n.name).replace('{mode}', n.mode));
-      else lines.push(tc.noteEmpty);
+      if (n.kind === 'merged') {
+        const why = { adjustment: tc.whyAdjustment, blend: tc.whyBlend, clip: tc.whyClip, folder: tc.whyFolder }[n.cause];
+        lines.push(tc.noteMerged.replace('{name}', n.name).replace('{why}', why).replace('{count}', String(n.count)).replace('{into}', n.into));
+      } else lines.push(tc.noteEmpty);
     }
     zip.file('README.txt', [tc.hint, '', ...(lines.length ? [`${tc.notesTitle}:`, ...lines.map((l) => `- ${l}`)] : [])].join('\r\n'));
     const blob = await zip.generateAsync({ type: 'blob', compression: 'DEFLATE' });

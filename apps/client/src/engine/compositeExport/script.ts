@@ -22,6 +22,20 @@ const BUILDER = String.raw`
   }
   app.beginUndoGroup(T.undo);
   var proj = app.project;
+  // Blend modes match Lumina only with gamma (not linear) blending in 8 or 16 bits: set it on a new
+  // project, warn on one that already has work in it
+  var warn = '';
+  try {
+    var ws = String(proj.workingSpace || '');
+    var linear = proj.linearBlending === true || proj.linearizeWorkingSpace === true || proj.bitsPerChannel === 32;
+    if (linear && proj.numItems === 0) {
+      proj.linearBlending = false;
+      try { proj.linearizeWorkingSpace = false; } catch (e3) {}
+      if (proj.bitsPerChannel === 32) proj.bitsPerChannel = 16;
+      linear = proj.linearBlending === true || proj.linearizeWorkingSpace === true || proj.bitsPerChannel === 32;
+    }
+    if (linear || (ws && ws !== 'None' && ws.indexOf('sRGB') < 0)) warn = T.settingsWarn;
+  } catch (e4) {}
   var root = proj.items.addFolder(D.name);
   var binMain = root;
   var binPre = proj.items.addFolder(T.precomps); binPre.parentFolder = root;
@@ -157,7 +171,7 @@ const BUILDER = String.raw`
   }
   app.endUndoGroup();
   for (var op2 = 0; op2 < D.open.length; op2++) { if (comps[D.open[op2]]) comps[D.open[op2]].openInViewer(); }
-  alert(T.done);
+  alert(warn ? T.done + '\n\n' + warn : T.done);
 })();
 `;
 
@@ -168,6 +182,8 @@ export interface CompositeScriptText {
   precomps: string;
   footage: string;
   done: string;
+  /** Shown when the project blends colours differently from Lumina */
+  settingsWarn: string;
 }
 
 /** The whole script file (ASCII only) */
