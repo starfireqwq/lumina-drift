@@ -23,6 +23,9 @@ import type {
   DualTipShape,
   StrokeTaperConfig,
 } from './brush-dynamics';
+import type { StabilizerConfigV3, StabilizerMode } from './stabilizer';
+import type { StrokeEndingStyle } from './stroke-taper-v3';
+import { normalizeBrushEngineV3, type BrushEngineV3Config } from './paint-engines-v3';
 
 export interface AtelierBrushPreset {
   id: string;
@@ -41,8 +44,12 @@ export interface AtelierBrushPreset {
     spacing: number;
     isEraser: boolean;
     stabilizerLevel: number;
+    stabilizerMode?: StabilizerMode;
+    stabilizerConfig?: Partial<StabilizerConfigV3>;
     stabilizerSpeedAdaptive?: boolean;
     stabilizerFastLevel?: number;
+    strokeEndingStyle?: StrokeEndingStyle;
+    engineV3?: BrushEngineV3Config;
     pixelPerfect?: boolean;
     scatter: number;
     colorMixing?: number; // 0.0 to 1.0 (混色度)
@@ -295,6 +302,196 @@ export const DEFAULT_COMMUNITY_PRESETS: AtelierBrushPreset[] = [
     tags: ['Pastel', 'Texture', 'Grain'],
     createdAt: Date.now(),
   },
+  {
+    id: 'preset_v3_bristle_oil',
+    name: '物理排毛油畫筆 (Bristle Oil)',
+    category: '厚塗插畫',
+    author: 'Lumina Drift Studio',
+    version: '3.0',
+    description: '多束獨立彈性刷毛，壓感張開且具獨立耗墨層次',
+    properties: {
+      size: 42,
+      minSize: 12,
+      color: '#d97706',
+      opacity: 0.95,
+      flow: 0.9,
+      hardness: 0.72,
+      spacing: MIN_BRUSH_SPACING,
+      isEraser: false,
+      stabilizerLevel: 4,
+      stabilizerMode: 'weighted',
+      scatter: 0,
+      brushType: 'brush',
+      colorMixing: 0.35,
+      paintAmount: 0.78,
+      pressureCurve: 'linear',
+      strokeEndingStyle: 'natural',
+      engineV3: {
+        mode: 'bristle',
+        bristle: { bristleCount: 16, stiffness: 0.55, spread: 0.95, inkDepletion: 0.32, randomness: 0.42 },
+      },
+    },
+    tipDataUrl: null,
+    tags: ['Oil', 'Bristle', 'v3'],
+    createdAt: Date.now(),
+  },
+  {
+    id: 'preset_v3_impasto_relief',
+    name: '立體厚塗油畫刀 (2D Impasto)',
+    category: '厚塗插畫',
+    author: 'Lumina Drift Studio',
+    version: '3.0',
+    description: '帶定向高光脊與背光浮雕陰影的 2D 立體厚塗堆疊',
+    properties: {
+      size: 48,
+      minSize: 16,
+      color: '#e11d48',
+      opacity: 1,
+      flow: 0.95,
+      hardness: 0.88,
+      spacing: MIN_BRUSH_SPACING,
+      isEraser: false,
+      stabilizerLevel: 3,
+      stabilizerMode: 'weighted',
+      scatter: 0,
+      brushType: 'brush',
+      roundness: 0.45,
+      pressureCurve: 'linear',
+      strokeEndingStyle: 'soft',
+      engineV3: {
+        mode: 'impasto',
+        impasto: { depth: 0.72, lightAngle: 135, specular: 0.62, shadow: 0.55, ridge: 0.65 },
+      },
+    },
+    tipDataUrl: null,
+    tags: ['Impasto', 'Relief', 'v3'],
+    createdAt: Date.now(),
+  },
+  {
+    id: 'preset_v3_sketch_web',
+    name: '速寫絲線草圖筆 (Sketch Web)',
+    category: '草圖線稿',
+    author: 'Lumina Drift Studio',
+    version: '3.0',
+    description: '自動編織細緻絲線張力網格，極速構思結構草圖',
+    properties: {
+      size: 18,
+      minSize: 4,
+      color: '#1e293b',
+      opacity: 0.85,
+      flow: 0.9,
+      hardness: 0.95,
+      spacing: MIN_BRUSH_SPACING,
+      isEraser: false,
+      stabilizerLevel: 2,
+      stabilizerMode: 'light',
+      scatter: 0,
+      brushType: 'pencil',
+      pressureCurve: 'linear',
+      strokeEndingStyle: 'crisp',
+      engineV3: {
+        mode: 'sketch',
+        sketchHatch: { connectRadius: 36, lineDensity: 0.58, lineWeight: 0.14 },
+      },
+    },
+    tipDataUrl: null,
+    tags: ['Sketch', 'Webbing', 'v3'],
+    createdAt: Date.now(),
+  },
+  {
+    id: 'preset_v3_cross_hatch',
+    name: '交叉排線鋼筆 (Cross Hatch)',
+    category: '草圖線稿',
+    author: 'Lumina Drift Studio',
+    version: '3.0',
+    description: '依壓感自動開啟單向至三向等距交叉排線陰影',
+    properties: {
+      size: 44,
+      minSize: 0,
+      color: '#0f172a',
+      opacity: 0.9,
+      flow: 1,
+      hardness: 0.95,
+      spacing: MIN_BRUSH_SPACING,
+      isEraser: false,
+      stabilizerLevel: 2,
+      stabilizerMode: 'light',
+      scatter: 0,
+      brushType: 'pen',
+      pressureCurve: 'linear',
+      strokeEndingStyle: 'natural',
+      engineV3: {
+        mode: 'hatching',
+        sketchHatch: { hatchAngle: 45, hatchSpacing: 8, crossHatchLayers: 2, lineWeight: 0.16 },
+      },
+    },
+    tipDataUrl: null,
+    tags: ['Hatching', 'Ink', 'v3'],
+    createdAt: Date.now(),
+  },
+  {
+    id: 'preset_v3_silhouette_shape',
+    name: '剪影速寫塊面筆 (Silhouette)',
+    category: '草圖線稿',
+    author: 'Lumina Drift Studio',
+    version: '3.0',
+    description: '隨筆劃即時自動封閉實心剪影，一筆定造型大關係',
+    properties: {
+      size: 20,
+      minSize: 8,
+      color: '#334155',
+      opacity: 0.92,
+      flow: 1,
+      hardness: 1,
+      spacing: MIN_BRUSH_SPACING,
+      isEraser: false,
+      stabilizerLevel: 4,
+      stabilizerMode: 'streamline',
+      scatter: 0,
+      brushType: 'brush',
+      pressureCurve: 'linear',
+      strokeEndingStyle: 'off',
+      engineV3: {
+        mode: 'silhouette',
+        silhouette: { fillOpacity: 0.92, autoClose: true, edgeSoftness: 0, outlineWidth: 0 },
+      },
+    },
+    tipDataUrl: null,
+    tags: ['Silhouette', 'Concept', 'v3'],
+    createdAt: Date.now(),
+  },
+  {
+    id: 'preset_v3_star_particle',
+    name: '星塵絲帶粒子筆 (Starlight Spray)',
+    category: '特殊效果',
+    author: 'Lumina Drift Studio',
+    version: '3.0',
+    description: '參數化五芒星筆尖結合粒子噴灑，快速點綴星塵光斑',
+    properties: {
+      size: 38,
+      minSize: 10,
+      color: '#38bdf8',
+      opacity: 0.92,
+      flow: 0.88,
+      hardness: 0.85,
+      spacing: MIN_BRUSH_SPACING,
+      isEraser: false,
+      stabilizerLevel: 3,
+      stabilizerMode: 'light',
+      scatter: 0.18,
+      brushType: 'brush',
+      pressureCurve: 'linear',
+      strokeEndingStyle: 'soft',
+      engineV3: {
+        mode: 'particle',
+        parametricTip: { enabled: true, shape: 'star', spikes: 5, spikeRatio: 0.42, fade: 0.12, noise: 0, hollow: 0, ratio: 1 },
+        ribbonParticle: { particleCount: 9, particleSpread: 1.8, particleDrift: 0.4, particleSizeJitter: 0.6 },
+      },
+    },
+    tipDataUrl: null,
+    tags: ['Particle', 'Star', 'Parametric', 'v3'],
+    createdAt: Date.now(),
+  },
 ];
 
 /**
@@ -314,6 +511,9 @@ export function sanitizeBrushPresetDynamics(preset: AtelierBrushPreset): Atelier
     const colorDynamics = normalizeColorDynamics(next.colorDynamics);
     if (colorDynamics) next.colorDynamics = colorDynamics;
     else delete next.colorDynamics;
+  }
+  if ('engineV3' in next && next.engineV3) {
+    next.engineV3 = normalizeBrushEngineV3(next.engineV3);
   }
   return { ...preset, properties: next };
 }

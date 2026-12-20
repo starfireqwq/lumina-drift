@@ -17,6 +17,8 @@ export function brushPresetFromProps(props: BrushProperties, base: BrushPresetBa
       ...settings, color, pressureCurve, customTextureUrl, dualTipUrl,
       tipUrls: tipUrls ? [...tipUrls] : undefined,
       colorDynamics: colorDynamics ? { ...colorDynamics } : undefined,
+      ...(props.stabilizerConfig ? { stabilizerConfig: { ...props.stabilizerConfig } } : {}),
+      ...(props.engineV3 ? { engineV3: JSON.parse(JSON.stringify(props.engineV3)) } : {}),
     },
     tipDataUrl: customBrushUrl,
     tipUrls: tipUrls ? [...tipUrls] : undefined,
@@ -57,5 +59,7 @@ export function brushPropsFromPreset(
     dualTipUrl: preset.dualTipDataUrl ?? preset.properties.dualTipUrl ?? null,
     tipUrls,
     colorDynamics: preset.properties.colorDynamics ? { ...preset.properties.colorDynamics } : undefined,
+    ...(preset.properties.stabilizerConfig ? { stabilizerConfig: { ...preset.properties.stabilizerConfig } } : {}),
+    ...(preset.properties.engineV3 ? { engineV3: JSON.parse(JSON.stringify(preset.properties.engineV3)) } : {}),
   } as BrushProperties;
 }

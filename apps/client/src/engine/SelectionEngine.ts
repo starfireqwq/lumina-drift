@@ -1,6 +1,12 @@
 import { BufferImageSource, CanvasSource, Container, Graphics, Sprite, Texture } from 'pixi.js';
 import { smoothMaskBuffer } from './selectionAdvanced';
-import { getLassoStabilizer, stabilizeLassoPath } from '../services/lassoStabilizer';
+import {
+  getEffectiveLassoRopeRadius,
+  getLassoStabilizerConfig,
+  stabilizeLassoPath,
+  type LassoPoint,
+  type LassoStabilizerConfig,
+} from '../services/lassoStabilizer';
 import {
   compressTileBuffer,
   contractSelectionMask,
@@ -71,8 +77,9 @@ export class SelectionEngine {
   private isSelecting: boolean = false;
   private currentPoints: Array<{ x: number; y: number }> = [];
   /** The lasso as drawn; currentPoints is it after stabilization (防抖) */
-  private rawLassoPoints: Array<{ x: number; y: number }> = [];
-  private lassoStabilizer = 0;
+  private rawLassoPoints: LassoPoint[] = [];
+  private lassoStabilizerConfig: LassoStabilizerConfig = getLassoStabilizerConfig();
+  private lassoCursor: { x: number; y: number } | null = null;
   private marquee: {
     kind: 'rect' | 'ellipse';
     start: { x: number; y: number };
@@ -246,20 +253,27 @@ export class SelectionEngine {
   public startLasso(x: number, y: number, thinDraft = false) {
     this.thinLassoDraft = thinDraft;
     this.isSelecting = true;
-    this.lassoStabilizer = getLassoStabilizer();
-    this.rawLassoPoints = [{ x, y }];
+    this.lassoStabilizerConfig = getLassoStabilizerConfig();
+    const now = performance.now();
+    this.lassoCursor = { x, y };
+    this.rawLassoPoints = [{ x, y, time: now }];
     this.currentPoints = [{ x, y }];
     this.renderDraftLasso();
   }
 
   public addLassoPoint(x: number, y: number) {
     if (!this.isSelecting) return;
-    const raw = this.rawLassoPoints.length ? this.rawLassoPoints : this.currentPoints;
+    this.lassoCursor = { x, y };
+    const raw: LassoPoint[] = this.rawLassoPoints.length
+      ? this.rawLassoPoints
+      : this.currentPoints.map((pt) => ({ x: pt.x, y: pt.y }));
     const last = raw[raw.length - 1];
-    if (Math.hypot(x - last.x, y - last.y) > 2) {
-      raw.push({ x, y });
+    if (Math.hypot(x - last.x, y - last.y) > 1.5) {
+      raw.push({ x, y, time: performance.now() });
       this.rawLassoPoints = raw;
-      this.currentPoints = this.lassoStabilizer > 0 ? stabilizeLassoPath(raw, this.lassoStabilizer) : [...raw];
+      this.currentPoints = this.lassoStabilizerConfig.strength > 0
+        ? stabilizeLassoPath(raw, this.lassoStabilizerConfig)
+        : raw.map((pt) => ({ x: pt.x, y: pt.y }));
       this.renderDraftLasso();
     }
   }
@@ -1347,6 +1361,19 @@ export class SelectionEngine {
         this.selectionGraphic.lineTo(this.currentPoints[i].x, this.currentPoints[i].y);
       }
       this.selectionGraphic.stroke({ width, color, alpha, join: 'round', cap: 'round' });
+    }
+
+    // Optional pulled-string delay ring + tether line for lasso stabilizer
+    const ropeR = getEffectiveLassoRopeRadius(this.lassoStabilizerConfig);
+    if (ropeR > 0.5 && this.lassoCursor) {
+      const tip = this.currentPoints[this.currentPoints.length - 1];
+      const ringW = 1.25 / this.viewScale;
+      this.selectionGraphic.circle(tip.x, tip.y, ropeR);
+      this.selectionGraphic.stroke({ width: ringW, color: 0x38bdf8, alpha: 0.75 });
+      this.selectionGraphic.beginPath();
+      this.selectionGraphic.moveTo(tip.x, tip.y);
+      this.selectionGraphic.lineTo(this.lassoCursor.x, this.lassoCursor.y);
+      this.selectionGraphic.stroke({ width: ringW, color: 0xfef08a, alpha: 0.9, cap: 'round' });
     }
     this.onStageChange?.();
   }

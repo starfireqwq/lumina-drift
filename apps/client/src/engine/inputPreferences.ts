@@ -1,4 +1,16 @@
+import {
+  applyUnifiedEndingTaper,
+  DEFAULT_MOUSE_LIVE_TAPER,
+  DEFAULT_TOUCH_LIVE_TAPER,
+  normalizeDeviceLiveTaper,
+  normalizeStrokeEndingStyle,
+  type DeviceLiveTaperConfig,
+  type StrokeEndingStyle,
+} from '@atelier/shared';
 import { QUICK_SHAPE_KINDS, quickShapeToleranceFor, type QuickShapeKind, type QuickShapeRecognizeOptions } from './quickShape';
+export const STROKE_ENDING_STYLE_KEY = 'atelier_stroke_ending_style_v3';
+export const MOUSE_LIVE_TAPER_KEY = 'atelier_mouse_live_taper_v3';
+export const TOUCH_LIVE_TAPER_KEY = 'atelier_touch_live_taper_v3';
 export const SHOW_BRUSH_CROSSHAIR_KEY = 'atelier_show_brush_crosshair';
 export const TOUCH_SIMULATED_PRESSURE_KEY = 'atelier_touch_simulated_pressure';
 export const MOUSE_SIMULATED_PRESSURE_KEY = 'atelier_mouse_simulated_pressure';
@@ -553,8 +565,10 @@ export class TouchPressureSimulator {
 
     if (this.leadOutLength > 0) {
       const fastFactor = clamp(this.smoothedSpeed / TouchPressureSimulator.FAST_SPEED, 0, 1);
-      const tailLimit = Math.max(0.05, Math.min(this.minPressure, 0.22 - fastFactor * 0.13));
-      this.currentPressure = clamp(this.currentPressure * 0.52, Math.min(0.08, tailLimit), tailLimit);
+      // Gentle release target instead of harsh 0.52 chop; C² arc-length ending taper finishes the tip smoothly.
+      const tailTarget = Math.max(0.08, Math.min(this.minPressure, 0.24 - fastFactor * 0.10));
+      this.currentPressure = clamp(Math.min(this.currentPressure, tailTarget + (this.currentPressure - tailTarget) * 0.65),
+        Math.min(0.08, tailTarget), this.maxPressure);
     } else {
       this.currentPressure = clamp(this.currentPressure, this.minPressure, this.maxPressure);
     }
@@ -564,17 +578,83 @@ export class TouchPressureSimulator {
 
 export function applySimulatedReleaseTaper<T extends { x: number; y: number; pressure: number }>(
   points: T[], leadOutDistance: number, endPressure: number,
+  options?: { style?: StrokeEndingStyle; brushSize?: number; device?: 'mouse' | 'touch'; startLengthPx?: number; minSizeRatio?: number },
 ): T[] {
-  if (!(leadOutDistance > 0) || points.length < 2) return points;
-  const tapered = points.slice();
-  let distance = 0;
-  for (let i = points.length - 1; i >= 0; i--) {
-    const point = points[i];
-    if (i < points.length - 1) distance += Math.hypot(points[i + 1].x - point.x, points[i + 1].y - point.y);
-    if (distance >= leadOutDistance) break;
-    if (point.pressure <= endPressure) continue;
-    const blend = smoothstep(1 - distance / leadOutDistance);
-    tapered[i] = { ...point, pressure: endPressure + (point.pressure - endPressure) * (1 - blend) };
+  if (!(leadOutDistance > 0) && !(options?.startLengthPx && options.startLengthPx > 0)) return points;
+  if (points.length < 2) return points;
+  return applyUnifiedEndingTaper(points, {
+    device: options?.device ?? 'mouse',
+    style: options?.style ?? 'natural',
+    brushSize: options?.brushSize ?? 16,
+    startLengthPx: options?.startLengthPx ?? 0,
+    endLengthPx: leadOutDistance,
+    minSizeRatio: options?.minSizeRatio ?? 0.08,
+    releasePressure: endPressure,
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Brush Pipeline v3 — Device Ending Style & Mouse / Touch Live Auto-Taper
+// ---------------------------------------------------------------------------
+
+const v3TaperListeners = new Set<() => void>();
+const notifyV3TaperListeners = () => {
+  v3TaperListeners.forEach((l) => l());
+};
+
+export function subscribeBrushPipelineV3Prefs(listener: () => void): () => void {
+  v3TaperListeners.add(listener);
+  return () => { v3TaperListeners.delete(listener); };
+}
+
+export function getGlobalStrokeEndingStyle(): StrokeEndingStyle {
+  try {
+    return normalizeStrokeEndingStyle(globalThis.localStorage?.getItem(STROKE_ENDING_STYLE_KEY), 'natural');
+  } catch {
+    return 'natural';
   }
-  return tapered;
+}
+
+export function setGlobalStrokeEndingStyle(style: StrokeEndingStyle): void {
+  const next = normalizeStrokeEndingStyle(style, 'natural');
+  try {
+    globalThis.localStorage?.setItem(STROKE_ENDING_STYLE_KEY, next);
+  } catch { /* ignore */ }
+  notifyV3TaperListeners();
+}
+
+export function getMouseLiveTaper(): DeviceLiveTaperConfig {
+  try {
+    const raw = globalThis.localStorage?.getItem(MOUSE_LIVE_TAPER_KEY);
+    return raw ? normalizeDeviceLiveTaper(JSON.parse(raw), 'mouse') : { ...DEFAULT_MOUSE_LIVE_TAPER };
+  } catch {
+    return { ...DEFAULT_MOUSE_LIVE_TAPER };
+  }
+}
+
+export function setMouseLiveTaper(patch: Partial<DeviceLiveTaperConfig>): DeviceLiveTaperConfig {
+  const next = normalizeDeviceLiveTaper({ ...getMouseLiveTaper(), ...patch }, 'mouse');
+  try {
+    globalThis.localStorage?.setItem(MOUSE_LIVE_TAPER_KEY, JSON.stringify(next));
+  } catch { /* ignore */ }
+  notifyV3TaperListeners();
+  return next;
+}
+
+export function getTouchLiveTaper(): DeviceLiveTaperConfig {
+  try {
+    const raw = globalThis.localStorage?.getItem(TOUCH_LIVE_TAPER_KEY);
+    return raw ? normalizeDeviceLiveTaper(JSON.parse(raw), 'touch') : { ...DEFAULT_TOUCH_LIVE_TAPER };
+  } catch {
+    return { ...DEFAULT_TOUCH_LIVE_TAPER };
+  }
+}
+
+export function setTouchLiveTaper(patch: Partial<DeviceLiveTaperConfig>): DeviceLiveTaperConfig {
+  const next = normalizeDeviceLiveTaper({ ...getTouchLiveTaper(), ...patch }, 'touch');
+  try {
+    globalThis.localStorage?.setItem(TOUCH_LIVE_TAPER_KEY, JSON.stringify(next));
+  } catch { /* ignore */ }
+  notifyV3TaperListeners();
+  return next;
 }

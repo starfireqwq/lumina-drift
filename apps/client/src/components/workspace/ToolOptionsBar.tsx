@@ -43,7 +43,12 @@ import { findSubTool, findTool, getLocalizedSubTool, getLocalizedTool, type SubT
 import { useShortcutLabel } from './ToolRail';
 import { ColorWheelStudio } from '../ColorWheelStudio';
 import { CommandBar } from './QuickActions';
-import { setLassoStabilizer, useLassoStabilizer } from '../../services/lassoStabilizer';
+import {
+  setLassoStabilizer,
+  setLassoStabilizerConfig,
+  useLassoStabilizer,
+  useLassoStabilizerConfig,
+} from '../../services/lassoStabilizer';
 import { CORNER_RADIUS_SHAPES, POLYGON_SIDES_MAX, POLYGON_SIDES_MIN, type ShapeSubtype } from './tools/useShapeTools';
 import { useWheelStep } from '../../hooks/useWheelStep';
 import { resolvePluginText } from '../../plugins/pluginApi';
@@ -498,6 +503,7 @@ export const ToolOptionsBar: React.FC<ToolOptionsBarProps> = (p) => {
   const isClickFill = t === 'bucket' && p.bucketMode === 'click';
   const isLassoFill = t === 'bucket' && p.bucketMode === 'lasso';
   const lassoStabilizer = useLassoStabilizer();
+  const lassoStabCfg = useLassoStabilizerConfig();
   const eyedropper = useValuePickerSettings();
   const usesLasso = t === 'lasso' || isLassoFill || t === 'smart_fill' || (t === 'eraser' && p.lassoErase);
   const isPaintUnfilled = t === 'paint_unfilled';
@@ -734,6 +740,25 @@ export const ToolOptionsBar: React.FC<ToolOptionsBarProps> = (p) => {
           <SliderField label={tr.toolOptions.stabilizer} value={p.brushProps.stabilizerLevel}
             max={MAX_STABILIZER_LEVEL} step={STABILIZER_LEVEL_STEP} suffix="" className="w-16"
             onChange={(v) => p.onBrushProps({ stabilizerLevel: v })} />
+          <select
+            data-testid="tool-stabilizer-mode-select"
+            aria-label={tr.brushV3.stabilizerTitle}
+            value={p.brushProps.stabilizerMode ?? (p.brushProps.stabilizerSpeedAdaptive ? 'weighted' : 'light')}
+            onChange={(e) => {
+              const mode = e.target.value as 'light' | 'weighted' | 'pulled_string' | 'streamline';
+              p.onBrushProps({
+                stabilizerMode: mode,
+                stabilizerSpeedAdaptive: mode === 'weighted',
+                stabilizerConfig: { ...(p.brushProps.stabilizerConfig ?? {}), mode },
+              });
+            }}
+            className="shrink-0 rounded-md border border-neutral-700 bg-neutral-900/80 px-1.5 py-0.5 text-[11px] text-neutral-200 hover:bg-neutral-800"
+          >
+            <option value="light">{tr.brushV3.stabLight}</option>
+            <option value="weighted">{tr.brushV3.stabWeighted}</option>
+            <option value="pulled_string">{tr.brushV3.stabPulledString}</option>
+            <option value="streamline">{tr.brushV3.stabStreamline}</option>
+          </select>
         </>
       )}
 
@@ -950,6 +975,28 @@ export const ToolOptionsBar: React.FC<ToolOptionsBarProps> = (p) => {
         <>
           <Sep />
           <SliderField label={tr.toolOptions.lassoStabilizer} value={lassoStabilizer} suffix="" onChange={setLassoStabilizer} />
+          <label
+            data-testid="lasso-corner-guard-toggle"
+            className="flex shrink-0 items-center gap-1 text-[11px] text-neutral-300 cursor-pointer"
+          >
+            <input
+              type="checkbox"
+              checked={lassoStabCfg.cornerProtection}
+              onChange={(e) => setLassoStabilizerConfig({ cornerProtection: e.target.checked })}
+            />
+            {tr.brushV3.lassoCornerGuard}
+          </label>
+          <label
+            data-testid="lasso-rope-toggle"
+            className="flex shrink-0 items-center gap-1 text-[11px] text-neutral-300 cursor-pointer"
+          >
+            <input
+              type="checkbox"
+              checked={lassoStabCfg.pulledString}
+              onChange={(e) => setLassoStabilizerConfig({ pulledString: e.target.checked })}
+            />
+            {tr.brushV3.lassoRope}
+          </label>
         </>
       )}
       {isSelectTool && (

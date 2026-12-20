@@ -3205,6 +3205,11 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       // 3D 參考: this canvas's own scene (stored per canvas and in .lumina)
       scene3dStore.open(canvas.id, canvas.width, canvas.height);
 
+      // 6.1 Pulled-string stabilizer delay ring overlay (above layers, local view only)
+      const pulledStringGraphic = new Graphics();
+      pulledStringGraphic.label = 'pulled-string-overlay';
+      viewport.canvasContainer.addChild(pulledStringGraphic);
+
       // 6. Stroke Pipeline with Tile Dirty Detection & Zero-Latency Ping-Pong
       const pipeline = new StrokePipeline(brushRenderer, layerManager, viewport, {
         coalesceTouch: OfflineSessionStore.isOfflineCanvas(canvas.id),
@@ -3228,6 +3233,25 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
           setActiveQuickShape(shape);
           setQuickShapeInfo(info ?? null);
           if (shape) brush.refreshOutlinePreview();
+        },
+        onPulledStringChange: (rope) => {
+          pulledStringGraphic.clear();
+          if (rope && rope.active && rope.radiusCanvasPx > 0.5) {
+            const zoom = Math.max(0.1, viewport.getState().zoom);
+            const ringW = 1.5 / zoom;
+            const haloW = 3.2 / zoom;
+            pulledStringGraphic.circle(rope.anchorX, rope.anchorY, rope.radiusCanvasPx)
+              .stroke({ width: haloW, color: 0x0b1020, alpha: 0.45 });
+            pulledStringGraphic.circle(rope.anchorX, rope.anchorY, rope.radiusCanvasPx)
+              .stroke({ width: ringW, color: 0x38bdf8, alpha: 0.85 });
+            pulledStringGraphic.beginPath();
+            pulledStringGraphic.moveTo(rope.anchorX, rope.anchorY);
+            pulledStringGraphic.lineTo(rope.cursorX, rope.cursorY);
+            pulledStringGraphic.stroke({ width: ringW, color: 0xfef08a, alpha: 0.92, cap: 'round' });
+            pulledStringGraphic.circle(rope.anchorX, rope.anchorY, 2.6 / zoom)
+              .fill({ color: 0x38bdf8, alpha: 0.95 });
+          }
+          scheduleRender();
         },
       });
       strokePipelineRef.current = pipeline;

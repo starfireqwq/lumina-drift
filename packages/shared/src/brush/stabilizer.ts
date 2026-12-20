@@ -11,6 +11,53 @@
  *    uneven spacing (slowing down, the dense end of a stroke) bends without hooks or loops.
  */
 
+import { smootherStep } from './stroke-taper-v3';
+
+export type StabilizerMode = 'light' | 'weighted' | 'pulled_string' | 'streamline';
+
+export interface StabilizerConfigV3 {
+  mode: StabilizerMode;
+  /** Pulled-string rope radius in screen px (when 0/unset, derived from stabilizer level) */
+  ropeRadiusPx?: number;
+  /** Keep pulled-string radius consistent in screen pixels regardless of canvas zoom */
+  zoomCompensation?: boolean;
+  /** Pulled-string Finish Line: pull the remaining rope smoothly to cursor on pointer-up */
+  finishLine?: boolean;
+  /** Streamline corner release: snap filter anchor on sharp direction changes */
+  cornerRelease?: boolean;
+  /** Corner angle threshold in degrees (default 55) */
+  cornerAngleDeg?: number;
+  /** Independent pressure smoothing strength 0..1 (streamline / advanced) */
+  pressureSmoothing?: number;
+  /** Independent tilt smoothing strength 0..1 (streamline / advanced) */
+  tiltSmoothing?: number;
+}
+
+export interface PulledStringState {
+  active: boolean;
+  anchorX: number;
+  anchorY: number;
+  cursorX: number;
+  cursorY: number;
+  radiusCanvasPx: number;
+}
+
+export const DEFAULT_STABILIZER_V3: Required<StabilizerConfigV3> = {
+  mode: 'weighted',
+  ropeRadiusPx: 0,
+  zoomCompensation: true,
+  finishLine: true,
+  cornerRelease: true,
+  cornerAngleDeg: 55,
+  pressureSmoothing: 0.45,
+  tiltSmoothing: 0.4,
+};
+
+export function normalizeStabilizerMode(raw: unknown, fallback: StabilizerMode = 'weighted'): StabilizerMode {
+  if (raw === 'light' || raw === 'weighted' || raw === 'pulled_string' || raw === 'streamline') return raw;
+  return fallback;
+}
+
 export interface StrokePoint {
   x: number;
   y: number;
@@ -23,8 +70,8 @@ export interface StrokePoint {
 /**
  * Per-stage time constant (ms) for levels 0–15.
  * Tuned for 60–240Hz displays: Levels 1–4 filter jitter with sub-frame/near-zero cursor drag;
- * Levels 5–10 provide progressive lazy-string line smoothing; Levels 11–15 offer heavy
- * CSP-like ultra-smooth lineart stabilization (higher lag, jitter-free path & thickness).
+ * Levels 5–10 provide progressive smooth line correction; Levels 11–15 offer heavy
+ * ultra-smooth clean-line stabilization (higher lag, jitter-free path & thickness).
  */
 const STAGE_TAU_MS = [0, 1.5, 3, 5, 7.5, 10.5, 14, 18.5, 24, 31, 40, 52, 66, 82, 100, 120];
 export const MAX_STABILIZER_LEVEL = STAGE_TAU_MS.length - 1;
@@ -73,28 +120,105 @@ export class DynamicStabilizer {
   private baseLevel = 0;
   /** Speed adaptive: the level at fast strokes; null = off */
   private fastLevel: number | null = null;
+  private mode: StabilizerMode = 'weighted';
+  private ropeRadiusPx = 0;
+  private zoomCompensation = true;
+  private finishLine = true;
+  private cornerRelease = true;
+  private cornerAngleDeg = 55;
+  private pressureSmoothing: number | null = null;
+  private tiltSmoothing: number | null = null;
+  private viewportZoom = 1;
   private speed = 0;
   private lastRawX = 0;
   private lastRawY = 0;
+  private prevRawDx = 0;
+  private prevRawDy = 0;
+  private hasRawDir = false;
   /** The level in effect for the current sample */
   private level = 0;
   private lowerLevel = 0;
   private levelFraction = 0;
   private secondStageWeight = 0;
   private pressureTau = 1.5;
+  private tiltTau = 6;
   private lowRateInput = false;
-  // Two low-pass stages in series for both position AND pressure so size/position stay phase-aligned
+  // Two low-pass stages in series for position, pressure and tilt so width & trajectory stay phase-aligned
   private ax = 0;
   private ay = 0;
   private bx = 0;
   private by = 0;
   private ap = 0.5;
   private bp = 0.5;
+  private atx = 0;
+  private aty = 0;
+  private btx = 0;
+  private bty = 0;
   private lastTime: number | undefined;
   private isInitialized = false;
 
   constructor(level: number = 3) {
     this.setLevel(level);
+  }
+
+  public setMode(mode: StabilizerMode) {
+    this.mode = normalizeStabilizerMode(mode, 'weighted');
+    this.applyLevel(this.baseLevel);
+  }
+
+  public getMode(): StabilizerMode {
+    return this.mode;
+  }
+
+  public configureV3(cfg?: Partial<StabilizerConfigV3> | null, viewportZoom?: number) {
+    if (viewportZoom !== undefined && Number.isFinite(viewportZoom) && viewportZoom > 0.05) {
+      this.viewportZoom = viewportZoom;
+    }
+    if (!cfg) return;
+    if (cfg.mode !== undefined) this.mode = normalizeStabilizerMode(cfg.mode, this.mode);
+    if (cfg.ropeRadiusPx !== undefined && Number.isFinite(cfg.ropeRadiusPx)) {
+      this.ropeRadiusPx = Math.max(0, Math.min(200, cfg.ropeRadiusPx));
+    }
+    if (cfg.zoomCompensation !== undefined) this.zoomCompensation = Boolean(cfg.zoomCompensation);
+    if (cfg.finishLine !== undefined) this.finishLine = Boolean(cfg.finishLine);
+    if (cfg.cornerRelease !== undefined) this.cornerRelease = Boolean(cfg.cornerRelease);
+    if (cfg.cornerAngleDeg !== undefined && Number.isFinite(cfg.cornerAngleDeg)) {
+      this.cornerAngleDeg = Math.max(20, Math.min(135, cfg.cornerAngleDeg));
+    }
+    if (cfg.pressureSmoothing !== undefined && Number.isFinite(cfg.pressureSmoothing)) {
+      this.pressureSmoothing = Math.max(0, Math.min(1, cfg.pressureSmoothing));
+    }
+    if (cfg.tiltSmoothing !== undefined && Number.isFinite(cfg.tiltSmoothing)) {
+      this.tiltSmoothing = Math.max(0, Math.min(1, cfg.tiltSmoothing));
+    }
+    this.applyLevel(this.baseLevel);
+  }
+
+  public setViewportZoom(zoom: number) {
+    if (Number.isFinite(zoom) && zoom > 0.05) this.viewportZoom = zoom;
+  }
+
+  public getEffectiveRopeRadiusCanvasPx(): number {
+    if (this.mode !== 'pulled_string') return 0;
+    const screenRadius = this.ropeRadiusPx > 0
+      ? this.ropeRadiusPx
+      : this.baseLevel > 0
+        ? Math.max(6, this.baseLevel * 5.2)
+        : 0;
+    if (screenRadius <= 0) return 0;
+    return this.zoomCompensation ? screenRadius / Math.max(0.1, this.viewportZoom) : screenRadius;
+  }
+
+  public getRopeState(): PulledStringState {
+    const r = this.getEffectiveRopeRadiusCanvasPx();
+    return {
+      active: this.isInitialized && this.mode === 'pulled_string' && r > 0.5,
+      anchorX: this.bx,
+      anchorY: this.by,
+      cursorX: this.lastRawX,
+      cursorY: this.lastRawY,
+      radiusCanvasPx: r,
+    };
   }
 
   public setLevel(level: number) {
@@ -113,6 +237,7 @@ export class DynamicStabilizer {
   }
 
   private get passThrough() {
+    if (this.mode === 'pulled_string' && this.getEffectiveRopeRadiusCanvasPx() > 0.5) return false;
     return this.baseLevel === 0 && (this.fastLevel === null || this.fastLevel === 0);
   }
 
@@ -121,15 +246,30 @@ export class DynamicStabilizer {
     this.level = Math.max(0, Math.min(MAX_STABILIZER_LEVEL, level));
     this.lowerLevel = Math.floor(this.level);
     this.levelFraction = this.level - this.lowerLevel;
-    this.secondStageWeight = Math.max(0, Math.min(1, this.level - 3));
+    // Light mode stays single-stage for minimum lag; streamline mode always engages dual-stage for clean arcs.
+    if (this.mode === 'light') {
+      this.secondStageWeight = 0;
+    } else if (this.mode === 'streamline') {
+      this.secondStageWeight = this.level > 0 ? Math.max(0.55, Math.min(1, this.level / 4)) : 0;
+    } else {
+      this.secondStageWeight = Math.max(0, Math.min(1, this.level - 3));
+    }
     const lowerTau = STAGE_TAU_MS[this.lowerLevel];
     const upperTau = STAGE_TAU_MS[Math.min(MAX_STABILIZER_LEVEL, Math.ceil(this.level))];
     const baseTau = lowerTau + (upperTau - lowerTau) * this.levelFraction;
-    // Scale pressure smoothing with stabilizer level so higher levels also smooth out
-    // micro-tremors in line width (phase-aligned with position), while keeping levels 1–4 snappy.
-    this.pressureTau = this.level <= 4
-      ? Math.max(1.5, Math.min(6, baseTau * 0.45))
-      : Math.max(4, Math.min(24, baseTau * 0.5));
+    // Phase-aligned pressure tau: matches position dynamics (never shrinks to a steep phase-lagged spike)
+    if (this.pressureSmoothing !== null && (this.mode === 'streamline' || this.mode === 'pulled_string')) {
+      this.pressureTau = 1.5 + this.pressureSmoothing * 38;
+    } else {
+      this.pressureTau = this.level <= 4
+        ? Math.max(2.5, Math.min(10, baseTau * 0.72))
+        : Math.max(6, Math.min(34, baseTau * 0.78));
+    }
+    if (this.tiltSmoothing !== null) {
+      this.tiltTau = 2 + this.tiltSmoothing * 45;
+    } else {
+      this.tiltTau = Math.max(4, this.pressureTau * 1.15);
+    }
   }
 
   public getLevel(): number {
@@ -143,20 +283,47 @@ export class DynamicStabilizer {
 
   public reset(initialPoint?: StrokePoint) {
     this.speed = 0;
+    this.prevRawDx = 0;
+    this.prevRawDy = 0;
+    this.hasRawDir = false;
     this.applyLevel(this.baseLevel);
     if (initialPoint) {
       this.lastRawX = initialPoint.x;
       this.lastRawY = initialPoint.y;
       const p = initialPoint.pressure ?? 0.5;
+      const tx = initialPoint.tiltX ?? 0;
+      const ty = initialPoint.tiltY ?? 0;
       this.ax = this.bx = initialPoint.x;
       this.ay = this.by = initialPoint.y;
       this.ap = this.bp = p;
+      this.atx = this.btx = tx;
+      this.aty = this.bty = ty;
       this.lastTime = initialPoint.time;
       this.isInitialized = true;
     } else {
       this.lastTime = undefined;
       this.isInitialized = false;
     }
+  }
+
+  private smoothPressureAndTilt(raw: StrokePoint, dt: number) {
+    const rawP = raw.pressure ?? 0.5;
+    const pAlpha = 1 - Math.exp(-dt / Math.max(1.5, this.pressureTau));
+    if (this.secondStageWeight === 0) {
+      this.ap = this.bp += (rawP - this.bp) * pAlpha;
+    } else {
+      this.ap += (rawP - this.ap) * pAlpha;
+      const pb = this.secondStageWeight === 1 ? pAlpha : 1 - Math.exp(-dt / Math.max(1.5, this.pressureTau * this.secondStageWeight));
+      this.bp += (this.ap - this.bp) * pb;
+    }
+
+    const rawTx = raw.tiltX ?? 0;
+    const rawTy = raw.tiltY ?? 0;
+    const tAlpha = 1 - Math.exp(-dt / Math.max(2, this.tiltTau));
+    this.atx += (rawTx - this.atx) * tAlpha;
+    this.aty += (rawTy - this.aty) * tAlpha;
+    this.btx += (this.atx - this.btx) * tAlpha;
+    this.bty += (this.aty - this.bty) * tAlpha;
   }
 
   /** Pushes a raw pointer sample and returns the smoothed point */
@@ -167,81 +334,164 @@ export class DynamicStabilizer {
     }
     const dt = this.elapsed(raw.time);
     const rawP = raw.pressure ?? 0.5;
-    if (this.fastLevel !== null) {
-      const v = Math.hypot(raw.x - this.lastRawX, raw.y - this.lastRawY) / dt;
-      this.speed += (v - this.speed) * (1 - Math.exp(-dt / SPEED_TAU_MS));
+    const dx = raw.x - this.lastRawX;
+    const dy = raw.y - this.lastRawY;
+    const rawDist = Math.hypot(dx, dy);
+    const instSpeed = rawDist / dt;
+    this.speed += (instSpeed - this.speed) * (1 - Math.exp(-dt / SPEED_TAU_MS));
+
+    // Weighted mode automatically blends toward fastLevel (or a responsive lower level if fastLevel not set)
+    if (this.mode === 'weighted') {
+      const targetFast = this.fastLevel !== null
+        ? this.fastLevel
+        : Math.max(0, this.baseLevel * 0.35);
+      this.applyLevel(this.baseLevel + (targetFast - this.baseLevel) * stabilizerSpeedMix(this.speed));
+    } else if (this.fastLevel !== null && this.mode === 'light') {
       this.applyLevel(this.baseLevel + (this.fastLevel - this.baseLevel) * stabilizerSpeedMix(this.speed));
     }
+
+    // Streamline corner release: detect sharp direction turn + brief deceleration and release lag cleanly
+    if (this.mode === 'streamline' && this.cornerRelease && rawDist > 1.2) {
+      if (this.hasRawDir) {
+        const dot = (dx * this.prevRawDx + dy * this.prevRawDy) / Math.max(1e-6, rawDist * Math.hypot(this.prevRawDx, this.prevRawDy));
+        const clampedDot = Math.max(-1, Math.min(1, dot));
+        const turnDeg = (Math.acos(clampedDot) * 180) / Math.PI;
+        if (turnDeg >= this.cornerAngleDeg) {
+          // Anchor stage-1 & stage-2 toward the corner vertex so sharp angles never round off
+          const snapBlend = Math.min(0.92, 0.55 + (turnDeg - this.cornerAngleDeg) / 90);
+          this.ax += (this.lastRawX - this.ax) * snapBlend;
+          this.ay += (this.lastRawY - this.ay) * snapBlend;
+          this.bx += (this.lastRawX - this.bx) * snapBlend;
+          this.by += (this.lastRawY - this.by) * snapBlend;
+        }
+      }
+      this.prevRawDx = dx;
+      this.prevRawDy = dy;
+      this.hasRawDir = true;
+    }
+
     this.lastRawX = raw.x;
     this.lastRawY = raw.y;
+
     if (this.passThrough) {
       this.ax = this.bx = raw.x;
       this.ay = this.by = raw.y;
       this.ap = this.bp = rawP;
+      this.atx = this.btx = raw.tiltX ?? 0;
+      this.aty = this.bty = raw.tiltY ?? 0;
       return { ...raw };
     }
-    this.stepPosition(raw.x, raw.y, dt);
-    // Smooth pressure along with position; falling pressure uses a shorter tau and sharp-unload catch-up
-    // so high stabilizer levels (8-10) don't smear flick tails into blunt stumps while leaving +/-0.14 jitter smooth.
-    let effectivePressureTau = this.pressureTau;
-    if (rawP < this.bp) {
-      const dropGap = this.bp - rawP;
-      const unloadCatchUp = dropGap > 0.14 ? 1 + Math.min(2.8, (dropGap - 0.14) / 0.12) : 1;
-      effectivePressureTau = Math.max(1.5, (this.pressureTau * 0.72) / unloadCatchUp);
+
+    if (this.mode === 'pulled_string') {
+      const radius = this.getEffectiveRopeRadiusCanvasPx();
+      const rx = raw.x - this.bx;
+      const ry = raw.y - this.by;
+      const dist = Math.hypot(rx, ry);
+      if (dist > radius && dist > 1e-4) {
+        const pull = dist - radius;
+        const nx = rx / dist;
+        const ny = ry / dist;
+        const targetX = this.bx + nx * pull;
+        const targetY = this.by + ny * pull;
+        // Subtle low-pass on the pulled tip eliminates pixel-grid jitter without shortening the rope
+        const ropeAlpha = 1 - Math.exp(-dt / Math.max(2, 2.5 + this.level * 0.45));
+        this.ax = this.bx += (targetX - this.bx) * ropeAlpha;
+        this.ay = this.by += (targetY - this.by) * ropeAlpha;
+      }
+      this.smoothPressureAndTilt(raw, dt);
+      return {
+        x: this.bx,
+        y: this.by,
+        pressure: this.bp,
+        tiltX: raw.tiltX !== undefined ? this.btx : undefined,
+        tiltY: raw.tiltY !== undefined ? this.bty : undefined,
+        time: raw.time,
+      };
     }
-    const apAlpha = 1 - Math.exp(-dt / effectivePressureTau);
-    this.ap += (rawP - this.ap) * apAlpha;
-    this.bp += (this.ap - this.bp) * apAlpha;
-    return { x: this.bx, y: this.by, pressure: this.bp, tiltX: raw.tiltX, tiltY: raw.tiltY, time: raw.time };
+
+    this.stepPosition(raw.x, raw.y, dt);
+    this.smoothPressureAndTilt(raw, dt);
+    return {
+      x: this.bx,
+      y: this.by,
+      pressure: this.bp,
+      tiltX: raw.tiltX !== undefined ? this.btx : undefined,
+      tiltY: raw.tiltY !== undefined ? this.bty : undefined,
+      time: raw.time,
+    };
   }
 
   /**
-   * Points that carry a lagging line on to `raw` (where the pen lifted), easing in cleanly and
-   * smoothly tapering pressure over the remaining arc length so lifting never leaves an abrupt
-   * needle-wire step.
+   * Carries a lagging stabilized tip smoothly to `raw` (where the pen lifted) using C² quintic
+   * interpolation synchronized over real arc length so position and pressure never diverge or
+   * snap into an abrupt needle cliff.
    */
   public settle(raw: StrokePoint): StrokePoint[] {
     if (!this.isInitialized || this.passThrough) return [];
+    if (this.mode === 'pulled_string' && !this.finishLine) {
+      // Finish Line disabled: stop cleanly at the pulled anchor without snapping forward
+      return [];
+    }
+
     const positions: Array<{ x: number; y: number; dist: number }> = [];
     let prevX = this.bx;
     let prevY = this.by;
     const startP = this.bp;
-    // Finish at the measured contact pressure without rebounding above the live stroke.
-    const endP = Math.min(startP, raw.pressure);
+    // Finish at the measured contact pressure without rebounding upward or artificially chopping downward.
+    const endP = Math.min(startP, raw.pressure ?? startP);
+    const startTx = this.btx;
+    const startTy = this.bty;
+    const endTx = raw.tiltX ?? startTx;
+    const endTy = raw.tiltY ?? startTy;
 
     let totalDist = 0;
-    const maxSettleSteps = this.level > 10 ? 240 : 120;
-    for (let i = 0; i < maxSettleSteps && Math.hypot(raw.x - this.bx, raw.y - this.by) > 0.35; i++) {
-      this.stepPosition(raw.x, raw.y, DEFAULT_DT_MS, true);
-      const seg = Math.hypot(this.bx - prevX, this.by - prevY);
-      totalDist += seg;
-      positions.push({ x: this.bx, y: this.by, dist: totalDist });
-      prevX = this.bx;
-      prevY = this.by;
-    }
+    if (this.mode === 'pulled_string') {
+      const remDist = Math.hypot(raw.x - prevX, raw.y - prevY);
+      if (remDist > 0.25) {
+        const steps = Math.max(4, Math.min(64, Math.ceil(remDist / 2.5)));
+        for (let i = 1; i <= steps; i++) {
+          const u = i / steps;
+          const x = prevX + (raw.x - prevX) * u;
+          const y = prevY + (raw.y - prevY) * u;
+          totalDist = remDist * u;
+          positions.push({ x, y, dist: totalDist });
+        }
+      }
+    } else {
+      const maxSettleSteps = this.level > 10 ? 220 : 110;
+      for (let i = 0; i < maxSettleSteps && Math.hypot(raw.x - this.bx, raw.y - this.by) > 0.35; i++) {
+        this.stepPosition(raw.x, raw.y, DEFAULT_DT_MS, true);
+        const seg = Math.hypot(this.bx - prevX, this.by - prevY);
+        totalDist += seg;
+        positions.push({ x: this.bx, y: this.by, dist: totalDist });
+        prevX = this.bx;
+        prevY = this.by;
+      }
 
-    const finalSeg = Math.hypot(raw.x - prevX, raw.y - prevY);
-    if (finalSeg > 0.01 || positions.length > 0) {
-      totalDist += finalSeg;
-      positions.push({ x: raw.x, y: raw.y, dist: totalDist });
+      const finalSeg = Math.hypot(raw.x - prevX, raw.y - prevY);
+      if (finalSeg > 0.01 || positions.length > 0) {
+        totalDist += finalSeg;
+        positions.push({ x: raw.x, y: raw.y, dist: totalDist });
+      }
     }
 
     this.ax = this.bx = raw.x;
     this.ay = this.by = raw.y;
     this.ap = this.bp = endP;
+    this.atx = this.btx = endTx;
+    this.aty = this.bty = endTy;
 
     const invTotal = totalDist > 1e-4 ? 1 / totalDist : 0;
-    const falling = endP < startP;
     return positions.map((pos, idx) => {
       const u = invTotal > 0 ? Math.min(1, pos.dist * invTotal) : (idx + 1) / Math.max(1, positions.length);
-      // When pressure is falling on lift, avoid zero-slope plateau at u=1 so the tip keeps tapering cleanly.
-      const curve = falling ? u * (0.4 + 0.6 * u) : u * u * (3 - 2 * u);
+      // C² quintic smootherStep keeps first and second derivatives continuous across live -> settle transition
+      const ease = smootherStep(u);
       return {
         x: pos.x,
         y: pos.y,
-        pressure: startP + (endP - startP) * curve,
-        tiltX: raw.tiltX,
-        tiltY: raw.tiltY,
+        pressure: startP + (endP - startP) * ease,
+        tiltX: raw.tiltX !== undefined ? startTx + (endTx - startTx) * ease : undefined,
+        tiltY: raw.tiltY !== undefined ? startTy + (endTy - startTy) * ease : undefined,
         time: raw.time,
       };
     });

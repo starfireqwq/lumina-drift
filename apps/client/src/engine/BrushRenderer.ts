@@ -16,7 +16,16 @@ import {
   blendPigmentColors,
   computeWetEdgeParams,
   evaluateColorDynamics,
+  evaluateSensorMatrixChannel,
+  generateBristleStrands,
+  generateHatchSegments,
+  generateParametricTipAlpha,
+  generateParticleSubDabs,
+  generateRibbonSubDabs,
+  hslToRgb,
+  isEngineV3Active,
   nextStrokeVelocity,
+  normalizeBrushEngineV3,
   getSelectionMaskFactor,
   hasActiveColorDynamics,
   hexToRgb,
@@ -25,16 +34,22 @@ import {
   PressureCurveType,
   RgbColor,
   rgbToHex,
+  rgbToHsl,
   selectBrushTipIndex,
   stepPigmentReservoir,
   type BrushColorDynamicsConfig,
   type BrushDynamicsConfig,
+  type BrushEngineV3Config,
   type BrushMixMode,
   type BrushTextureBlendMode,
   type BrushTipPlayMode,
   type DualBrushBlendMode,
   type DualTipShape,
+  type ParametricTipConfigV3,
   type PigmentBlendModel,
+  type StabilizerConfigV3,
+  type StabilizerMode,
+  type StrokeEndingStyle,
   type StrokeTaperConfig,
 } from '@atelier/shared';
 import { RulerManager } from './RulerManager';
@@ -61,9 +76,16 @@ export interface BrushProperties {
   isEraser: boolean;
   eraserMode?: EraserMode;
   stabilizerLevel: number;
+  /** 4-mode stabilizer v3: light | weighted | pulled_string | streamline */
+  stabilizerMode?: StabilizerMode;
+  stabilizerConfig?: Partial<StabilizerConfigV3>;
   /** 依速度調整: fast strokes ease towards stabilizerFastLevel, slow ones keep stabilizerLevel */
   stabilizerSpeedAdaptive?: boolean;
   stabilizerFastLevel?: number;
+  /** Ending taper style for Brush Pipeline v3 */
+  strokeEndingStyle?: StrokeEndingStyle;
+  /** Brush Engine v3 advanced PaintOp configuration (9 engines) */
+  engineV3?: BrushEngineV3Config;
   /** 像素完美: 1 px aliased lines drop their L-corner pixels */
   pixelPerfect?: boolean;
   scatter: number;
@@ -155,6 +177,10 @@ function createStrokeState() {
     reservoirColor: null as RgbColor | null,
     smudgeSampled: false,
     mixerTileCache: new Map<string, Uint8Array | null>(),
+    /** Brush Engine v3 per-stroke history & anchors */
+    sketchHistory: [] as Array<{ x: number; y: number }>,
+    silhouettePoints: [] as Array<{ x: number; y: number }>,
+    cloneStrokeAnchor: null as { x: number; y: number } | null,
   };
 }
 
@@ -375,6 +401,9 @@ export class BrushRenderer {
   private paperTexture: Texture | null = null;
   private composite = new Container();
   private previewMode = false;
+  /** Brush Engine v3 procedural parametric tip cache & reusable vector overlay graphics */
+  private parametricTipCache = new Map<string, Texture>();
+  private v3Graphics = new Graphics();
 
   constructor(renderer: Renderer) {
     this.renderer = renderer;
@@ -529,7 +558,42 @@ export class BrushRenderer {
 
   public canBatchStrokeDabs(): boolean {
     const props = this.currentProperties;
-    return !this.activeSelectionMask && !props.isEraser && !props.colorMixing && !props.textureDensity && !props.dualBrush && !props.wetEdges;
+    return !this.activeSelectionMask && !props.isEraser && !props.colorMixing && !props.textureDensity && !props.dualBrush && !props.wetEdges && !isEngineV3Active(props.engineV3);
+  }
+
+  private getOrCreateParametricTipTexture(cfg: ParametricTipConfigV3): Texture {
+    const key = `${cfg.shape}_${cfg.spikes}_${cfg.spikeRatio.toFixed(2)}_${cfg.fade.toFixed(2)}_${cfg.noise.toFixed(2)}_${cfg.hollow.toFixed(2)}_${cfg.ratio.toFixed(2)}`;
+    const existing = this.parametricTipCache.get(key);
+    if (existing) return existing;
+    if (this.parametricTipCache.size > 24) {
+      const oldestKey = this.parametricTipCache.keys().next().value;
+      if (oldestKey) {
+        this.parametricTipCache.get(oldestKey)?.destroy(true);
+        this.parametricTipCache.delete(oldestKey);
+      }
+    }
+    const res = 128;
+    const alphaMask = generateParametricTipAlpha(res, cfg);
+    const rgba = new Uint8Array(res * res * 4);
+    for (let i = 0; i < alphaMask.length; i++) {
+      const a = alphaMask[i];
+      const o = i * 4;
+      rgba[o] = a;
+      rgba[o + 1] = a;
+      rgba[o + 2] = a;
+      rgba[o + 3] = a;
+    }
+    const tex = new Texture({
+      source: new BufferImageSource({
+        resource: rgba,
+        width: res,
+        height: res,
+        format: 'rgba8unorm',
+        alphaMode: 'premultiplied-alpha',
+      }),
+    });
+    this.parametricTipCache.set(key, tex);
+    return tex;
   }
 
   public resetStrokeState() {
@@ -1059,9 +1123,15 @@ export class BrushRenderer {
     const prependCustomTip = Boolean(multiTipTextures.length && customTip &&
       !multiTipTextures.some(({ url }) => url === this.customTipUrlLoaded));
     const multiTipCount = multiTipTextures.length + Number(prependCustomTip);
-    const usesMixer = colorMixing > 0 && antiAlias !== 'none';
+    const v3Raw = localPaint && !isEraser ? props.engineV3 : undefined;
+    const v3Active = isEngineV3Active(v3Raw);
+    const v3 = v3Active ? normalizeBrushEngineV3(v3Raw) : null;
+    const v3Mode = v3?.mode ?? 'standard';
+    const isColorSmudgeV3 = v3Mode === 'color_smudge';
+    const isCloneOrFilterV3 = v3Mode === 'clone' || v3Mode === 'filter';
+    const usesMixer = (colorMixing > 0 || isColorSmudgeV3 || isCloneOrFilterV3) && antiAlias !== 'none';
     const antialiasFineInk = engine && !isEraser && !isPencil && !airbrush && hardness >= 0.85 &&
-      antiAlias !== 'none' && !customTip && multiTipCount === 0 && !shaped && roundness === 1 && colorMixing === 0;
+      antiAlias !== 'none' && !customTip && multiTipCount === 0 && !shaped && roundness === 1 && colorMixing === 0 && !v3Active;
     // Match StrokeWorkerEngine.initStroke and spacingForSize for procedural tips.
     const opacityPen = !this.previewMode && !isEraser && props.brushType === 'pen' && hardness >= 0.85 &&
       props.flow >= 0.99 && antiAlias !== 'none' && props.dynamics?.opacity?.pressure === true;
@@ -1074,6 +1144,16 @@ export class BrushRenderer {
       }
     }
     this.stampBatch.removeChildren();
+    this.v3Graphics.clear();
+    let v3GraphicsUsed = false;
+    let v3MinX = Infinity, v3MinY = Infinity, v3MaxX = -Infinity, v3MaxY = -Infinity;
+    const expandV3Bounds = (px: number, py: number, pad = 2) => {
+      v3MinX = Math.min(v3MinX, px - pad);
+      v3MaxX = Math.max(v3MaxX, px + pad);
+      v3MinY = Math.min(v3MinY, py - pad);
+      v3MaxY = Math.max(v3MaxY, py + pad);
+    };
+    const parametricTipTex = v3?.parametricTip.enabled ? this.getOrCreateParametricTipTexture(v3.parametricTip) : null;
 
     // The batch's box on the canvas: scratch buffers and mixer sampling cover only this
     let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
@@ -1159,9 +1239,10 @@ export class BrushRenderer {
       const tilt = dabsArray[offset + 6]; // 0 upright … 1 flat (worker), 0 when the device has no tilt
       if (size <= 0 || alpha <= 0) continue;
 
-      let selectedTip = customTip;
+      let selectedTip = parametricTipTex ?? customTip;
+      let dabIndex = stroke.strokeDabIndex;
       if (localPaint) {
-        const dabIndex = stroke.strokeDabIndex++;
+        dabIndex = stroke.strokeDabIndex++;
         if (stroke.lastDabPos) {
           let dx = x - stroke.lastDabPos.x;
           let dy = y - stroke.lastDabPos.y;
@@ -1233,8 +1314,110 @@ export class BrushRenderer {
 
       let dabRgb = targetRgb;
       let alphaMultiplier = 1;
-      if (usesMixer) {
-        const sampleR = Math.max(1, size * 0.34);
+      // Brush Engine v3: Sensor matrix hue modulation
+      if (v3?.sensorMatrix?.hue) {
+        const hueShift = evaluateSensorMatrixChannel(v3.sensorMatrix, 'hue', {
+          pressure,
+          tilt,
+          velocity: stroke.velocity,
+          distance: Math.min(1, stroke.strokeDistancePx / 500),
+          fade: Math.max(0, 1 - stroke.strokeDistancePx / 500),
+          random: Math.random(),
+          angle: (strokeAngle + Math.PI) / (Math.PI * 2),
+        }, 0.5);
+        if (Math.abs(hueShift - 0.5) > 0.005) {
+          const { h, s, l } = rgbToHsl(dabRgb.r, dabRgb.g, dabRgb.b);
+          const shifted = hslToRgb(((h + (hueShift - 0.5) * 360) % 360 + 360) % 360, s, l);
+          dabRgb = { r: shifted.r, g: shifted.g, b: shifted.b };
+        }
+      }
+
+      if (v3Mode === 'clone' && v3) {
+        if (!stroke.cloneStrokeAnchor) stroke.cloneStrokeAnchor = { x, y };
+        const ox = v3.cloneFilter.sourceOffsetX;
+        const oy = v3.cloneFilter.sourceOffsetY;
+        const [ur, ug, ub, ua] = sampleMixerUnder(x + ox, y + oy);
+        if (ua > 8) {
+          dabRgb = {
+            r: Math.min(255, Math.max(0, (ur * 255) / ua)),
+            g: Math.min(255, Math.max(0, (ug * 255) / ua)),
+            b: Math.min(255, Math.max(0, (ub * 255) / ua)),
+          };
+          alphaMultiplier = Math.min(1, ua / 255);
+        } else {
+          continue;
+        }
+      } else if (v3Mode === 'filter' && v3) {
+        const rad = Math.max(2, size * 0.32);
+        const fKind = v3.cloneFilter.filterKind;
+        const fStr = v3.cloneFilter.filterStrength;
+        const [cr, cg, cb, ca] = sampleMixerUnder(x, y);
+        if (ca < 8) continue;
+        const baseR = Math.min(255, (cr * 255) / ca);
+        const baseG = Math.min(255, (cg * 255) / ca);
+        const baseB = Math.min(255, (cb * 255) / ca);
+        let outR = baseR, outG = baseG, outB = baseB;
+        if (fKind === 'blur' || fKind === 'sharpen') {
+          const ring: Array<[number, number]> = [
+            [-rad, 0], [rad, 0], [0, -rad], [0, rad],
+            [-rad * 0.7, -rad * 0.7], [rad * 0.7, -rad * 0.7],
+            [-rad * 0.7, rad * 0.7], [rad * 0.7, rad * 0.7],
+          ];
+          let sr = baseR, sg = baseG, sb = baseB, cnt = 1;
+          for (const [dx, dy] of ring) {
+            const [nr, ng, nb, na] = sampleMixerUnder(x + dx, y + dy);
+            if (na >= 16) {
+              sr += Math.min(255, (nr * 255) / na);
+              sg += Math.min(255, (ng * 255) / na);
+              sb += Math.min(255, (nb * 255) / na);
+              cnt++;
+            }
+          }
+          const avgR = sr / cnt, avgG = sg / cnt, avgB = sb / cnt;
+          if (fKind === 'blur') {
+            outR = baseR + (avgR - baseR) * fStr;
+            outG = baseG + (avgG - baseG) * fStr;
+            outB = baseB + (avgB - baseB) * fStr;
+          } else {
+            const gain = 1 + fStr * 1.4;
+            outR = Math.max(0, Math.min(255, avgR + (baseR - avgR) * gain));
+            outG = Math.max(0, Math.min(255, avgG + (baseG - avgG) * gain));
+            outB = Math.max(0, Math.min(255, avgB + (baseB - avgB) * gain));
+          }
+        } else if (fKind === 'dodge') {
+          const lift = 1 + fStr * 0.65;
+          outR = Math.min(255, baseR * lift + fStr * 28);
+          outG = Math.min(255, baseG * lift + fStr * 28);
+          outB = Math.min(255, baseB * lift + fStr * 28);
+        } else if (fKind === 'burn') {
+          const dark = Math.max(0.15, 1 - fStr * 0.55);
+          outR = baseR * dark;
+          outG = baseG * dark;
+          outB = baseB * dark;
+        } else {
+          const { h, s, l } = rgbToHsl(baseR, baseG, baseB);
+          const nextS = fKind === 'saturate'
+            ? Math.min(1, s + fStr * (1 - s) * 0.85)
+            : Math.max(0, s * (1 - fStr * 0.85));
+          const converted = hslToRgb(h, nextS, l);
+          outR = converted.r;
+          outG = converted.g;
+          outB = converted.b;
+        }
+        dabRgb = { r: outR, g: outG, b: outB };
+        alphaMultiplier = Math.max(0.15, Math.min(0.85, fStr * 0.72));
+      } else if (usesMixer) {
+        const smudgeCfg = isColorSmudgeV3 && v3 ? v3.colorSmudge : null;
+        const smMatrixMod = v3?.sensorMatrix?.smudge
+          ? evaluateSensorMatrixChannel(v3.sensorMatrix, 'smudge', {
+              pressure, tilt, velocity: stroke.velocity,
+              distance: Math.min(1, stroke.strokeDistancePx / 500),
+              fade: Math.max(0, 1 - stroke.strokeDistancePx / 500),
+              random: Math.random(),
+              angle: (strokeAngle + Math.PI) / (Math.PI * 2),
+            }, 1)
+          : 1;
+        const sampleR = Math.max(1, size * 0.34 * (smudgeCfg ? smudgeCfg.smudgeRadius : 1));
         const acrossX = -Math.sin(strokeAngle) * sampleR;
         const acrossY = Math.cos(strokeAngle) * sampleR;
         const aheadX = acrossY * 0.65;
@@ -1258,13 +1441,19 @@ export class BrushRenderer {
           }
         }
         const sampledRgb = sumW > 0 ? { r: sumR / sumW, g: sumG / sumW, b: sumB / sumW } : null;
+        const effMix = smudgeCfg ? Math.min(1, smudgeCfg.smudgeRate * smMatrixMod) : colorMixing;
+        const effAmount = smudgeCfg ? smudgeCfg.colorRate : paintAmount;
+        const effStretch = smudgeCfg ? smudgeCfg.smudgeLength : colorStretch;
+        const effMixMode: BrushMixMode = smudgeCfg
+          ? (smudgeCfg.mode === 'dulling' ? 'blend' : 'smudge')
+          : mixMode;
         const result = stepPigmentReservoir(stroke.reservoirColor, targetRgb, sampledRgb, {
-          mixMode,
+          mixMode: effMixMode,
           pigmentBlendMode,
           pigmentStrength,
-          colorMixing,
-          paintAmount,
-          colorStretch,
+          colorMixing: effMix,
+          paintAmount: effAmount,
+          colorStretch: effStretch,
           pressure,
           sampledAlpha: sumW / offsets.length,
           strokeDistancePx: stroke.strokeDistancePx,
@@ -1326,6 +1515,159 @@ export class BrushRenderer {
         stroke.dualDistanceAcc %= dualStep;
       }
       for (const pt of pointsToStamp) {
+        const effectiveAlpha = isPixelEdge ? alphaMultiplier : Math.max(0, Math.min(1, alpha * alphaMultiplier));
+        const tintHex = keepTipColor ? 0xffffff : dabColor;
+
+        // Brush Engine v3 specialized PaintOps:
+        if (v3 && v3Mode === 'sketch') {
+          const hist = stroke.sketchHistory;
+          const rMax = v3.sketchHatch.connectRadius;
+          const lineW = Math.max(0.7, size * v3.sketchHatch.lineWeight);
+          const colorInt = Number.parseInt(dabColor.slice(1), 16);
+          if (hist.length > 0) {
+            const prevPt = hist[hist.length - 1];
+            this.v3Graphics.moveTo(prevPt.x, prevPt.y).lineTo(pt.x, pt.y)
+              .stroke({ width: lineW * 1.15, color: colorInt, alpha: effectiveAlpha * 0.85, cap: 'round' });
+            expandV3Bounds(prevPt.x, prevPt.y, lineW + 2);
+            expandV3Bounds(pt.x, pt.y, lineW + 2);
+            v3GraphicsUsed = true;
+            const stepSkip = Math.max(1, Math.round(1 / Math.max(0.1, v3.sketchHatch.lineDensity)));
+            for (let hi = hist.length - 2; hi >= 0; hi -= stepSkip) {
+              const hp = hist[hi];
+              const dist = Math.hypot(pt.x - hp.x, pt.y - hp.y);
+              if (dist > 2 && dist <= rMax) {
+                const fade = (1 - dist / rMax) * v3.sketchHatch.lineDensity;
+                this.v3Graphics.moveTo(hp.x, hp.y).lineTo(pt.x, pt.y)
+                  .stroke({ width: Math.max(0.5, lineW * 0.72), color: colorInt, alpha: Math.min(0.85, effectiveAlpha * fade * 0.75), cap: 'round' });
+                expandV3Bounds(hp.x, hp.y, lineW + 2);
+              }
+            }
+          }
+          hist.push({ x: pt.x, y: pt.y });
+          if (hist.length > 56) hist.shift();
+          continue;
+        }
+
+        if (v3 && v3Mode === 'hatching') {
+          const segs = generateHatchSegments(pt.x, pt.y, size, effectiveAlpha, pressure, v3.sketchHatch);
+          const colorInt = Number.parseInt(dabColor.slice(1), 16);
+          for (const seg of segs) {
+            this.v3Graphics.moveTo(seg.x0, seg.y0).lineTo(seg.x1, seg.y1)
+              .stroke({ width: seg.width, color: colorInt, alpha: seg.alpha, cap: 'round' });
+            expandV3Bounds(seg.x0, seg.y0, seg.width + 2);
+            expandV3Bounds(seg.x1, seg.y1, seg.width + 2);
+            v3GraphicsUsed = true;
+          }
+          continue;
+        }
+
+        if (v3 && v3Mode === 'silhouette') {
+          const poly = stroke.silhouettePoints;
+          if (poly.length === 0 || Math.hypot(pt.x - poly[poly.length - 1].x, pt.y - poly[poly.length - 1].y) >= 2.5) {
+            poly.push({ x: pt.x, y: pt.y });
+          }
+          const colorInt = Number.parseInt(dabColor.slice(1), 16);
+          if (poly.length >= 3) {
+            const first = poly[0];
+            const prev = poly[poly.length - 2];
+            this.v3Graphics.poly([first.x, first.y, prev.x, prev.y, pt.x, pt.y], true)
+              .fill({ color: colorInt, alpha: v3.silhouette.fillOpacity });
+            expandV3Bounds(first.x, first.y, 3);
+            expandV3Bounds(prev.x, prev.y, 3);
+            expandV3Bounds(pt.x, pt.y, 3);
+            if (v3.silhouette.outlineWidth > 0) {
+              this.v3Graphics.moveTo(prev.x, prev.y).lineTo(pt.x, pt.y)
+                .stroke({ width: v3.silhouette.outlineWidth, color: colorInt, alpha: 1, cap: 'round' });
+            }
+            v3GraphicsUsed = true;
+          } else {
+            this.v3Graphics.circle(pt.x, pt.y, Math.max(1.5, size * 0.25))
+              .fill({ color: colorInt, alpha: v3.silhouette.fillOpacity });
+            expandV3Bounds(pt.x, pt.y, size * 0.35 + 2);
+            v3GraphicsUsed = true;
+          }
+          continue;
+        }
+
+        if (v3 && (v3Mode === 'bristle' || v3Mode === 'ribbon' || v3Mode === 'particle')) {
+          const subDabs = v3Mode === 'bristle'
+            ? generateBristleStrands(pt.x, pt.y, size, effectiveAlpha, rotation, pressure, stroke.strokeDistancePx, v3.bristle)
+            : v3Mode === 'ribbon'
+              ? generateRibbonSubDabs(pt.x, pt.y, size, effectiveAlpha, rotation, stroke.strokeDistancePx, v3.ribbonParticle)
+              : generateParticleSubDabs(pt.x, pt.y, size, effectiveAlpha, rotation, dabIndex, v3.ribbonParticle);
+          for (const sd of subDabs) {
+            const sub = this.spritePool.pop() || new Sprite(dabEntry.texture);
+            sub.texture = dabEntry.texture;
+            sub.roundPixels = false;
+            sub.anchor.set(0.5);
+            sub.position.set(sd.x, sd.y);
+            sub.width = sd.size * dabEntry.scaleRatio;
+            sub.height = sd.size * (v3Mode === 'ribbon' ? Math.max(0.35, roundness) : roundness) * dabEntry.scaleRatio;
+            sub.rotation = sd.angle;
+            sub.tint = tintHex;
+            sub.alpha = sd.alpha;
+            sub.blendMode = isAlphaLocked && !useScratch ? ('source-atop' as any) : 'normal';
+            this.stampBatch.addChild(sub);
+          }
+          continue;
+        }
+
+        if (v3 && v3Mode === 'impasto') {
+          const lightRad = (v3.impasto.lightAngle * Math.PI) / 180;
+          const shift = Math.max(1, size * 0.14 * v3.impasto.depth);
+          const lx = Math.cos(lightRad) * shift;
+          const ly = Math.sin(lightRad) * shift;
+          if (v3.impasto.shadow > 0.02) {
+            const sh = this.spritePool.pop() || new Sprite(dabEntry.texture);
+            sh.texture = dabEntry.texture;
+            sh.roundPixels = false;
+            sh.anchor.set(0.5);
+            sh.position.set(pt.x - lx, pt.y - ly);
+            sh.width = size * dabEntry.scaleRatio * (1 + v3.impasto.ridge * 0.08);
+            sh.height = size * roundness * dabEntry.scaleRatio * (1 + v3.impasto.ridge * 0.08);
+            sh.rotation = rotation;
+            sh.tint = rgbToHex(
+              Math.max(0, Math.round(dabRgb.r * 0.42)),
+              Math.max(0, Math.round(dabRgb.g * 0.42)),
+              Math.max(0, Math.round(dabRgb.b * 0.48)),
+            );
+            sh.alpha = Math.min(0.85, effectiveAlpha * v3.impasto.shadow * 0.55);
+            sh.blendMode = isAlphaLocked && !useScratch ? ('source-atop' as any) : 'normal';
+            this.stampBatch.addChild(sh);
+          }
+          const body = this.spritePool.pop() || new Sprite(dabEntry.texture);
+          body.texture = dabEntry.texture;
+          body.roundPixels = false;
+          body.anchor.set(0.5);
+          body.position.set(pt.x, pt.y);
+          body.width = size * dabEntry.scaleRatio;
+          body.height = size * roundness * dabEntry.scaleRatio;
+          body.rotation = rotation;
+          body.tint = tintHex;
+          body.alpha = effectiveAlpha;
+          body.blendMode = isAlphaLocked && !useScratch ? ('source-atop' as any) : 'normal';
+          this.stampBatch.addChild(body);
+          if (v3.impasto.specular > 0.02) {
+            const hi = this.spritePool.pop() || new Sprite(dabEntry.texture);
+            hi.texture = dabEntry.texture;
+            hi.roundPixels = false;
+            hi.anchor.set(0.5);
+            hi.position.set(pt.x + lx * 0.72, pt.y + ly * 0.72);
+            hi.width = size * dabEntry.scaleRatio * (0.62 - v3.impasto.ridge * 0.14);
+            hi.height = size * roundness * dabEntry.scaleRatio * (0.62 - v3.impasto.ridge * 0.14);
+            hi.rotation = rotation;
+            hi.tint = rgbToHex(
+              Math.min(255, Math.round(dabRgb.r + (255 - dabRgb.r) * 0.78)),
+              Math.min(255, Math.round(dabRgb.g + (255 - dabRgb.g) * 0.78)),
+              Math.min(255, Math.round(dabRgb.b + (255 - dabRgb.b) * 0.78)),
+            );
+            hi.alpha = Math.min(0.75, effectiveAlpha * v3.impasto.specular * 0.42);
+            hi.blendMode = isAlphaLocked && !useScratch ? ('source-atop' as any) : 'normal';
+            this.stampBatch.addChild(hi);
+          }
+          continue;
+        }
+
         const sprite = this.spritePool.pop() || new Sprite(dabEntry.texture);
         sprite.texture = dabEntry.texture;
         sprite.roundPixels = isPixelEdge;
@@ -1347,7 +1689,6 @@ export class BrushRenderer {
           sprite.rotation = isPencil ? rotation + (Math.sin(grainX * 12.9898 + grainY * 78.233) * Math.PI) : rotation;
         }
 
-        const effectiveAlpha = isPixelEdge ? alphaMultiplier : Math.max(0, Math.min(1, alpha * alphaMultiplier));
         if (isEraser) {
           // Selection clipping uses coverage in a scratch texture before erasing the layer.
           sprite.blendMode = useScratch ? 'normal' : 'erase';
@@ -1377,11 +1718,11 @@ export class BrushRenderer {
             }
           }
         } else if (isAlphaLocked && !useScratch) {
-          sprite.tint = keepTipColor ? 0xffffff : dabColor;
+          sprite.tint = tintHex;
           sprite.alpha = effectiveAlpha;
           sprite.blendMode = 'source-atop' as any;
         } else {
-          sprite.tint = keepTipColor ? 0xffffff : dabColor;
+          sprite.tint = tintHex;
           sprite.alpha = effectiveAlpha;
           sprite.blendMode = 'normal';
         }
@@ -1393,17 +1734,28 @@ export class BrushRenderer {
       }
     }
 
+    if (v3GraphicsUsed) {
+      this.v3Graphics.blendMode = isAlphaLocked && !useScratch ? ('source-atop' as any) : 'normal';
+      this.stampBatch.addChild(this.v3Graphics);
+    }
+
     if (this.stampBatch.children.length > 0) {
       // The box of what was really stamped (symmetry adds mirrored dabs outside the input's box)
       let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
       const regions: Rect[] = [];
-      for (const c of this.stampBatch.children as Sprite[]) {
-        const r = Math.max(c.width, c.height) * 0.75 + 2; // covers any rotation
-        const x = c.roundPixels ? c.x + c.width / 2 : c.x;
-        const y = c.roundPixels ? c.y + c.height / 2 : c.y;
-        regions.push({ x: x - r, y: y - r, w: 2 * r, h: 2 * r });
-        x0 = Math.min(x0, x - r); x1 = Math.max(x1, x + r);
-        y0 = Math.min(y0, y - r); y1 = Math.max(y1, y + r);
+      for (const child of this.stampBatch.children) {
+        if (child instanceof Sprite) {
+          const r = Math.max(child.width, child.height) * 0.75 + 2; // covers any rotation
+          const cx = child.roundPixels ? child.x + child.width / 2 : child.x;
+          const cy = child.roundPixels ? child.y + child.height / 2 : child.y;
+          regions.push({ x: cx - r, y: cy - r, w: 2 * r, h: 2 * r });
+          x0 = Math.min(x0, cx - r); x1 = Math.max(x1, cx + r);
+          y0 = Math.min(y0, cy - r); y1 = Math.max(y1, cy + r);
+        } else if (child === this.v3Graphics && Number.isFinite(v3MinX)) {
+          regions.push({ x: v3MinX, y: v3MinY, w: Math.max(1, v3MaxX - v3MinX), h: Math.max(1, v3MaxY - v3MinY) });
+          x0 = Math.min(x0, v3MinX); x1 = Math.max(x1, v3MaxX);
+          y0 = Math.min(y0, v3MinY); y1 = Math.max(y1, v3MaxY);
+        }
       }
       const sbx = Math.max(0, Math.floor(x0));
       const sby = Math.max(0, Math.floor(y0));

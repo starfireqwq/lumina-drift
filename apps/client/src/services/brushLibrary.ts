@@ -31,7 +31,7 @@ interface StoredAssets {
 
 const oldStorageKey = 'atelier_user_brush_presets';
 const databaseName = 'lumina_brush_library';
-const BRUSH_DEFAULTS_VERSION = 3;
+const BRUSH_DEFAULTS_VERSION = 4;
 /** v3 (1.7.1): these built-ins were re-tuned to match CSP's soft airbrush and mixing round brush */
 const RETUNED_BUILT_INS_V3 = new Set(['preset_soft_airbrush', 'preset_thick_oil_impasto']);
 export const previousBuiltInNames = new Map([
@@ -224,7 +224,18 @@ function withCurrentBrushDefaults(library: BrushLibrary, index?: BrushLibraryInd
     }
     return properties === brush.properties ? brush : { ...brush, properties };
   });
-  return brushes.some((brush, index) => brush !== library.brushes[index]) ? { ...library, brushes } : library;
+  let appended = brushes;
+  let groups = library.groups;
+  if (version < 4) {
+    const existingIds = new Set(brushes.map((b) => b.id));
+    const missingV3 = DEFAULT_COMMUNITY_PRESETS.filter((preset) => preset.id.startsWith('preset_v3_') && !existingIds.has(preset.id));
+    if (missingV3.length > 0) {
+      appended = [...brushes, ...missingV3];
+      groups = Array.from(new Set([...groups, ...missingV3.map(brushGroup)]));
+    }
+  }
+  const changed = appended !== brushes || appended.some((brush, index) => brush !== library.brushes[index]);
+  return changed ? { ...library, brushes: appended, groups } : library;
 }
 
 export async function updateBrushLibrary(update: (library: BrushLibrary) => BrushLibrary) {

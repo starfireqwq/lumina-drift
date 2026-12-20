@@ -2,11 +2,16 @@ import { BrushProperties, BrushRenderer } from './BrushRenderer';
 import { CanvasViewport } from './Viewport';
 import {
   applyPostCorrection,
+  applyUnifiedEndingTaper,
   DEFAULT_STABILIZER_FAST_LEVEL,
   isStrokeTaperActive,
+  normalizeStrokeEndingStyle,
   normalizeStrokeTaper,
   resolveStrokeFinishing,
+  type PulledStringState,
+  type StrokeEndingStyle,
   type StrokeFinishingPlan,
+  type StrokeInputDevice,
   type TileCoord,
   type TileData,
 } from '@atelier/shared';
@@ -15,7 +20,13 @@ import { FLOATS_PER_DAB, RawPoint, StrokeWorkerEngine, type WorkerBrushConfig } 
 import { RulerManager } from './RulerManager';
 import { isAndroidInputHost, startTabletStroke, type TabletMotion, type TabletPoint, type TabletStroke } from './tabletInput';
 import {
-  applySimulatedReleaseTaper, getQuickShapeDelayMs, getQuickShapeEnabled, getQuickShapeOptions, quickShapeRecognizeOptions,
+  getGlobalStrokeEndingStyle,
+  getMouseLiveTaper,
+  getQuickShapeDelayMs,
+  getQuickShapeEnabled,
+  getQuickShapeOptions,
+  getTouchLiveTaper,
+  quickShapeRecognizeOptions,
 } from './inputPreferences';
 import { adjustQuickShapeByPointer, buildQuickShapeDabs, isClosedQuickShapeKind, quickShapeCandidates, sampleQuickShapePoints,
   type QuickShapeCandidate, type QuickShapeKind, type QuickShapePoint } from './quickShape';
@@ -32,8 +43,15 @@ import {
 const eventTime = (e: { timeStamp?: number }) => (e.timeStamp && e.timeStamp > 0 ? e.timeStamp : performance.now());
 const maxFrameDabFloats = 500 * FLOATS_PER_DAB;
 
-type SimulatedLeadOut = { simulatedLeadOutCanvasPx: number; releasePressure: number };
-type PipelineFinishingPlan = StrokeFinishingPlan & { simulatedLeadOut?: SimulatedLeadOut };
+type UnifiedReleaseTaper = {
+  device: StrokeInputDevice;
+  style: StrokeEndingStyle;
+  startLengthPx: number;
+  endLengthPx: number;
+  minSizeRatio: number;
+  releasePressure?: number;
+};
+type PipelineFinishingPlan = StrokeFinishingPlan & { unifiedTaper?: UnifiedReleaseTaper };
 
 type StrokePoint = { x: number; y: number; pressure: number };
 
@@ -65,6 +83,7 @@ export interface StrokePipelineCallbacks {
   ) => void;
   onCommitStroke?: (strokeData: StrokeCommitData, inkTiles?: Promise<TileData[]>) => void;
   onQuickShapeChange?: (shape: QuickShapeCandidate | null, info?: QuickShapeEditInfo) => void;
+  onPulledStringChange?: (state: PulledStringState | null) => void;
 }
 
 /** What the candidate bar and the edit overlay show while a snapped shape is live */
@@ -142,12 +161,7 @@ export class StrokePipeline {
   private quickShapeRawStroke: RawPoint[] = [];
   private strokeProps?: BrushProperties;
   private lastEventTime = 0;
-  private strokePeakPressure = 0;
-  private prevPositivePressure = 0;
-  private inTailTaper = false;
-  private taperLowPressure = 1;
-  private taperLowTime = 0;
-  private pendingSpikePoints: RawPoint[] = [];
+  private activeInputDevice: StrokeInputDevice = 'pen';
   /** Every point fed to the stroke engine, so the finished stroke can be redrawn (taper / post-correction) */
   private strokeRawPoints: RawPoint[] = [];
   private strokeEngineConfig?: WorkerBrushConfig;
@@ -622,6 +636,28 @@ export class StrokePipeline {
     if (this.motionPending) this.onNeedsRender?.();
   }
 
+  private resolveInputDevice(tablet: TabletStroke, initial: TabletPoint): StrokeInputDevice {
+    if (tablet.isPen) return 'pen';
+    if (initial.pointerType === 'touch' || tablet.isTouchSimulated) return 'touch';
+    return 'mouse';
+  }
+
+  public getPulledStringState(): PulledStringState | null {
+    if (!this.isDrawing) return null;
+    const state = this.engine.getPulledStringState();
+    return state.active ? state : null;
+  }
+
+  private emitPulledStringState(active = this.isDrawing) {
+    if (!this.callbacks.onPulledStringChange) return;
+    if (!active) {
+      this.callbacks.onPulledStringChange(null);
+      return;
+    }
+    const state = this.engine.getPulledStringState();
+    this.callbacks.onPulledStringChange(state.active ? state : null);
+  }
+
   private beginStroke(tablet: TabletStroke, initial: TabletPoint) {
     const props = this.strokeProps!;
     const shouldSnap = props.snapToRuler !== false;
@@ -632,6 +668,8 @@ export class StrokePipeline {
     const snapped = shouldSnap ? rulerMgr.snapPoint(localPt) : { point: localPt, snapped: false };
     const strokeStartPt = snapped.point;
 
+    const inputDevice = this.resolveInputDevice(tablet, initial);
+    this.activeInputDevice = inputDevice;
     const pressure = this.eraserProps && !tablet.isPen && !tablet.isTouchSimulated ? 1 : tablet.pressure(initial).normalized;
     const time = eventTime(initial);
     this.lastEventTime = time;
@@ -647,10 +685,35 @@ export class StrokePipeline {
     };
     this.lastValidPoint = initialPoint;
     this.trackQuickShapePoint({ ...localPt, pressure });
-    this.resetTailTaperState(initialPoint);
 
     const isEraserStroke = Boolean(this.eraserProps || props.isEraser);
-    const taper = !isEraserStroke && isStrokeTaperActive(props.strokeTaper) ? normalizeStrokeTaper(props.strokeTaper) : undefined;
+    const deviceLiveTaper = inputDevice === 'mouse'
+      ? getMouseLiveTaper()
+      : inputDevice === 'touch'
+        ? getTouchLiveTaper()
+        : null;
+    const endingStyle = normalizeStrokeEndingStyle(
+      props.strokeEndingStyle ?? (deviceLiveTaper?.enabled ? deviceLiveTaper.style : undefined) ?? getGlobalStrokeEndingStyle(),
+      'natural',
+    );
+    const explicitTaper = !isEraserStroke && isStrokeTaperActive(props.strokeTaper)
+      ? normalizeStrokeTaper(props.strokeTaper)
+      : undefined;
+    // Mouse/touch live start lead-in without double-stacking explicit brush strokeTaper
+    const effectiveLiveTaper = explicitTaper
+      ? explicitTaper
+      : (!isEraserStroke && deviceLiveTaper?.enabled && endingStyle !== 'off' && deviceLiveTaper.startLengthPx > 0
+        ? {
+            enabled: true,
+            taperStartPx: deviceLiveTaper.startLengthPx,
+            taperEndPx: 0,
+            taperMinSizeRatio: deviceLiveTaper.minSizeRatio,
+            taperOpacity: endingStyle === 'soft',
+          }
+        : undefined);
+    const viewportZoom = Math.max(0.1, this.viewport.getState().zoom);
+    const stabilizerMode = props.stabilizerMode ?? (props.stabilizerSpeedAdaptive ? 'weighted' : 'light');
+
     this.strokeEngineConfig = {
       size: props.size,
       minSize: props.minSize,
@@ -661,7 +724,17 @@ export class StrokePipeline {
       eraserMode: this.eraserProps?.eraserMode,
       opacity: props.opacity,
       stabilizerLevel: props.stabilizerLevel,
+      stabilizerMode,
+      stabilizerConfig: {
+        mode: stabilizerMode,
+        ...props.stabilizerConfig,
+      },
+      viewportZoom,
       stabilizerFastLevel: props.stabilizerSpeedAdaptive ? props.stabilizerFastLevel ?? DEFAULT_STABILIZER_FAST_LEVEL : undefined,
+      inputDevice,
+      endingStyle,
+      liveVelocityTaper: !isEraserStroke && deviceLiveTaper?.enabled ? deviceLiveTaper.liveVelocityTaper : 0,
+      sensorMatrix: !isEraserStroke ? props.engineV3?.sensorMatrix : undefined,
       pixelPerfect: props.pixelPerfect,
       // Pen and raw strokes reach the latest sample without a half-packet of spline lag.
       // On Android (including external pen displays under DeX), keep C¹ quadratic midpoint splines
@@ -676,13 +749,14 @@ export class StrokePipeline {
       antiAlias: props.antiAlias,
       angleMode: props.angleMode,
       dynamics: props.dynamics,
-      // Live drawing knows only the start; the end shrinks when the finished stroke is redrawn
-      taper,
+      // Live drawing applies start taper only; end taper is unified once at finish
+      taper: effectiveLiveTaper,
     };
     this.strokeRawPoints = [initialPoint];
     this.strokeHadGap = false;
     const dabs = this.engine.initStroke(this.strokeEngineConfig, initialPoint);
     this.emitDabs(dabs, this.strokeId, true, false);
+    this.emitPulledStringState(true);
   }
 
   /**
@@ -779,19 +853,18 @@ export class StrokePipeline {
       if (index > 0) {
         this.strokeHadGap = true;
         // Finish the last known path without drawing across the location gap. Both runs stay in one undo step.
-        this.flushPendingSpikePoints(true);
         this.flushFrameDabs();
         this.emitDabs(this.engine.finishStroke(this.lastValidPoint ?? undefined), this.strokeId, false, false);
-        this.resetTailTaperState(points[0]);
         this.emitDabs(this.engine.startSegment(points[0]), this.strokeId, false, false);
         this.lastValidPoint = points[0];
       }
       this.lastEventTime = points[points.length - 1].time ?? this.lastEventTime;
-      const filteredPoints = this.filterPenTailPoints(index > 0 ? points.slice(1) : points, tablet.isPen);
-      if (filteredPoints.length > 0) {
-        this.lastValidPoint = filteredPoints[filteredPoints.length - 1];
-        this.recordRawPoints(filteredPoints);
-        this.queueFrameDabs(this.engine.addRawPoints(filteredPoints));
+      const incoming = index > 0 ? points.slice(1) : points;
+      if (incoming.length > 0) {
+        this.lastValidPoint = incoming[incoming.length - 1];
+        this.recordRawPoints(incoming);
+        this.queueFrameDabs(this.engine.addRawPoints(incoming));
+        this.emitPulledStringState(true);
       }
     });
 
@@ -802,107 +875,13 @@ export class StrokePipeline {
     }
   }
 
-  private resetTailTaperState(initialPoint?: RawPoint) {
-    const p = initialPoint?.pressure ?? 0;
-    this.strokePeakPressure = p;
-    this.prevPositivePressure = p > 0 ? p : 0;
-    this.inTailTaper = false;
-    this.taperLowPressure = 1;
-    this.taperLowTime = initialPoint?.time ?? this.lastEventTime;
-    this.pendingSpikePoints = [];
-  }
-
-  private filterPenTailPoints(points: RawPoint[], isPen: boolean): RawPoint[] {
-    if (!isPen) return points;
-    const accepted: RawPoint[] = [];
-    for (const pt of points) {
-      const p = pt.pressure;
-      const t = pt.time ?? this.lastEventTime;
-
-      if (this.inTailTaper) {
-        const spikeCeiling = Math.max(this.taperLowPressure + 0.035, this.taperLowPressure * 1.35);
-        if (p <= spikeCeiling && p < 0.18) {
-          if (this.pendingSpikePoints.length > 0) {
-            for (const sp of this.pendingSpikePoints) {
-              accepted.push({ ...sp, pressure: Math.min(sp.pressure, this.taperLowPressure) });
-            }
-            this.pendingSpikePoints = [];
-          }
-          if (p > 0 && p < this.taperLowPressure) {
-            this.taperLowPressure = p;
-          }
-          this.taperLowTime = t;
-          if (p > 0) this.prevPositivePressure = p;
-          accepted.push(pt);
-          continue;
-        }
-
-        const dt = t - this.taperLowTime;
-        if (this.pendingSpikePoints.length < 2 && dt <= 32) {
-          this.pendingSpikePoints.push(pt);
-          continue;
-        }
-
-        for (const sp of this.pendingSpikePoints) {
-          this.strokePeakPressure = Math.max(this.strokePeakPressure, sp.pressure);
-          if (sp.pressure > 0) this.prevPositivePressure = sp.pressure;
-          accepted.push(sp);
-        }
-        this.pendingSpikePoints = [];
-        if (p > 0 && p < 0.18) {
-          this.inTailTaper = true;
-          this.taperLowPressure = p;
-          this.taperLowTime = t;
-        } else {
-          this.inTailTaper = false;
-          this.taperLowPressure = 1;
-        }
-        this.strokePeakPressure = Math.max(this.strokePeakPressure, p);
-        if (p > 0) this.prevPositivePressure = p;
-        accepted.push(pt);
-        continue;
-      }
-
-      if (
-        this.strokePeakPressure >= 0.12 &&
-        p > 0 &&
-        p < 0.18 &&
-        p <= this.strokePeakPressure * 0.65 &&
-        p <= this.prevPositivePressure
-      ) {
-        this.inTailTaper = true;
-        this.taperLowPressure = p;
-        this.taperLowTime = t;
-      } else {
-        this.strokePeakPressure = Math.max(this.strokePeakPressure, p);
-      }
-      if (p > 0) this.prevPositivePressure = p;
-      accepted.push(pt);
-    }
-    return accepted;
-  }
-
-  private flushPendingSpikePoints(clamp: boolean) {
-    if (this.pendingSpikePoints.length === 0) return;
-    const toFlush = clamp
-      ? this.pendingSpikePoints.map((sp) => ({
-          ...sp,
-          pressure: Math.min(sp.pressure, this.taperLowPressure),
-        }))
-      : this.pendingSpikePoints;
-    this.pendingSpikePoints = [];
-    this.lastValidPoint = toFlush[toFlush.length - 1];
-    this.lastEventTime = this.lastValidPoint.time ?? this.lastEventTime;
-    this.recordRawPoints(toFlush);
-    this.queueFrameDabs(this.engine.addRawPoints(toFlush));
-  }
-
   public finishInterruptedStroke(pointerId: number, releasePressure?: number) {
     const tablet = this.tabletStroke;
     if (!this.isDrawing || !tablet || tablet.pointerId !== pointerId) return;
     this.predictedOverlay?.clear();
     this.flushTouchMotion();
     this.isDrawing = false;
+    this.emitPulledStringState(false);
     this.clearPendingRelease();
     this.motionPending = false;
     this.tabletStroke = null;
@@ -919,17 +898,17 @@ export class StrokePipeline {
       this.emitDabs(new Float32Array(), this.strokeId, false, true);
       return;
     }
-    this.flushPendingSpikePoints(true);
     if (!this.lastValidPoint) {
       this.cancelStroke();
       return;
     }
     const props = this.strokeProps!;
     if (props.snapToRuler !== false) RulerManager.getInstance().onStrokeEnd();
-    let endPt = tablet.isPen && !tablet.hasNativeMotion && props.brushType !== 'pen' && props.minSize > 0
-      ? { ...this.lastValidPoint, pressure: Math.min(this.lastValidPoint.pressure, Math.max(0.04, this.lastValidPoint.pressure * 0.55)) }
+    // Brush Pipeline v3: never chop release pressure by 0.55; preserve true contact pressure and let
+    // the spatial slew-rate limiter + unified C² ending curve finish gracefully.
+    const endPt = releasePressure !== undefined
+      ? { ...this.lastValidPoint, pressure: releasePressure }
       : this.lastValidPoint;
-    if (releasePressure !== undefined) endPt = { ...endPt, pressure: releasePressure };
     this.finishStrokeDabs(endPt, tablet, releasePressure);
   }
 
@@ -992,6 +971,7 @@ export class StrokePipeline {
     }
     // Clear synchronously before finishing so trailing hover/duplicate pointerup events cannot re-enter
     this.isDrawing = false;
+    this.emitPulledStringState(false);
     this.motionPending = false;
     this.tabletStroke = null;
 
@@ -1053,21 +1033,34 @@ export class StrokePipeline {
   }
 
   /** What the finished stroke is redrawn with, or a plan with redraw = false to commit it as drawn */
-  private finishingPlan(raw: RawPoint[], simulatedLeadOut?: SimulatedLeadOut): PipelineFinishingPlan {
+  private finishingPlan(raw: RawPoint[], unifiedTaper?: UnifiedReleaseTaper): PipelineFinishingPlan {
     const props = this.strokeProps;
     const none = { taperEndPx: 0, postCorrection: 0, redraw: false };
     if (!props || this.eraserProps || props.isEraser || this.quickShapeCurrent || this.strokeWrapAroundEnabled ||
       this.strokeHadGap || raw.length < 2 || !this.strokeEngineConfig || !this.activeLayerId) return none;
+    // Silhouette strokes render as closed vector fills rather than tapered dab redraws
+    if (props.engineV3?.mode === 'silhouette') return none;
     const mode = RulerManager.getInstance().state.mode;
     // Smoothing the path again would pull a ruler-snapped line off its guide
     const snapping = props.snapToRuler !== false && mode !== 'off' && mode !== 'symmetry';
     const plan = this.strokeRawPoints.length >= 2
       ? resolveStrokeFinishing(props.strokeTaper, props.postCorrection, { allowPostCorrection: !snapping }) : none;
-    if (simulatedLeadOut) {
+    if (unifiedTaper && unifiedTaper.style !== 'off' && unifiedTaper.endLengthPx > 0) {
       let distance = 0;
       for (let i = 1; i < raw.length; i++) {
         distance += Math.hypot(raw[i].x - raw[i - 1].x, raw[i].y - raw[i - 1].y);
-        if (distance >= 4) return { ...plan, redraw: true, simulatedLeadOut };
+        if (distance >= 4) {
+          // Single unified C² taper: never stack both fixed brush taperEndPx and device lead-out taper
+          return {
+            taperEndPx: 0,
+            postCorrection: plan.postCorrection,
+            redraw: true,
+            unifiedTaper: {
+              ...unifiedTaper,
+              endLengthPx: Math.max(unifiedTaper.endLengthPx, plan.taperEndPx),
+            },
+          };
+        }
       }
     }
     return plan;
@@ -1075,12 +1068,34 @@ export class StrokePipeline {
 
   /** Ends the engine's stroke and stamps its last dabs, redrawing the whole stroke first if asked */
   private finishStrokeDabs(endPoint: RawPoint | undefined, tablet?: TabletStroke, releasePressure?: number) {
-    const simulatedLeadOutCanvasPx = tablet?.isSimulatedPressure && tablet.simulatedLeadOutLength > 0
-      ? tablet.simulatedLeadOutLength / Math.max(0.1, this.viewport.getState().zoom) : 0;
-    const simulatedLeadOut = simulatedLeadOutCanvasPx > 0 && releasePressure !== undefined
-      ? { simulatedLeadOutCanvasPx, releasePressure } : undefined;
+    const props = this.strokeProps;
+    const device = this.activeInputDevice;
+    const zoom = Math.max(0.1, this.viewport.getState().zoom);
+    let unifiedTaper: UnifiedReleaseTaper | undefined;
+    if (device !== 'pen' && props && !props.isEraser && !this.eraserProps) {
+      const devCfg = device === 'touch' ? getTouchLiveTaper() : getMouseLiveTaper();
+      const style = normalizeStrokeEndingStyle(
+        props.strokeEndingStyle ?? (devCfg.enabled ? devCfg.style : 'off'),
+        'natural',
+      );
+      const simulatedLeadOutCanvasPx = tablet?.isSimulatedPressure && tablet.simulatedLeadOutLength > 0
+        ? tablet.simulatedLeadOutLength / zoom : 0;
+      const endLengthPx = devCfg.enabled
+        ? Math.max(devCfg.endLengthPx / Math.max(0.5, Math.min(2, zoom)), simulatedLeadOutCanvasPx)
+        : simulatedLeadOutCanvasPx;
+      if (style !== 'off' && endLengthPx > 0) {
+        unifiedTaper = {
+          device,
+          style,
+          startLengthPx: devCfg.enabled ? devCfg.startLengthPx : 0,
+          endLengthPx,
+          minSizeRatio: devCfg.minSizeRatio,
+          releasePressure,
+        };
+      }
+    }
     const raw = endPoint ? [...this.strokeRawPoints, endPoint] : this.strokeRawPoints;
-    const plan = this.finishingPlan(raw, simulatedLeadOut);
+    const plan = this.finishingPlan(raw, unifiedTaper);
     const tail = this.engine.finishStroke(endPoint);
     this.flushFrameDabs();
     this.strokeRawPoints = [];
@@ -1090,18 +1105,24 @@ export class StrokePipeline {
   }
 
   /**
-   * 筆劃後修正 + 收尾收尖: smooth the recorded path (post-correction), measure it, put the layer
-   * back to its ping-pong before-state and draw the stroke again with the end taper, all before
-   * the stroke is committed. Nothing is lost: the before-state is the copy every stroke keeps.
+   * 筆劃後修正 + 統一 C² 弧長收尾: smooth the recorded path (post-correction) and apply a single
+   * unified C² ending envelope before committing — zero double-taper attenuation.
    */
   private redrawFinishedStroke(rawPoints: RawPoint[], plan: PipelineFinishingPlan): boolean {
     const layerId = this.activeLayerId;
     const config = this.strokeEngineConfig;
     if (!layerId || !config || rawPoints.length < 2) return false;
     let points = plan.postCorrection > 0 ? applyPostCorrection(rawPoints, plan.postCorrection) : rawPoints;
-    if (plan.simulatedLeadOut) {
-      const { simulatedLeadOutCanvasPx, releasePressure } = plan.simulatedLeadOut;
-      points = applySimulatedReleaseTaper(points, simulatedLeadOutCanvasPx, releasePressure);
+    if (plan.unifiedTaper) {
+      points = applyUnifiedEndingTaper(points, {
+        device: plan.unifiedTaper.device,
+        style: plan.unifiedTaper.style,
+        brushSize: config.size,
+        startLengthPx: plan.unifiedTaper.startLengthPx,
+        endLengthPx: plan.unifiedTaper.endLengthPx,
+        minSizeRatio: plan.unifiedTaper.minSizeRatio,
+        releasePressure: plan.unifiedTaper.releasePressure,
+      });
     }
     if (points.length < 2) return false;
     const measure = new StrokeWorkerEngine();
@@ -1128,7 +1149,10 @@ export class StrokePipeline {
     this.pendingPreviewDabs = [];
     this.redrawingStroke = true;
     try {
-      const taper = config.taper ? { ...config.taper, taperEndPx: plan.taperEndPx, totalLength } : undefined;
+      // When unifiedTaper already shaped the points, disable worker taper so it never double-attenuates
+      const taper = plan.unifiedTaper
+        ? undefined
+        : (config.taper ? { ...config.taper, taperEndPx: plan.taperEndPx, totalLength } : undefined);
       const emit = (dabs: Float32Array, isFinish = false) => {
         if (!dabs.length) {
           if (isFinish) this.emitDabs(dabs, this.strokeId, false, true);
@@ -1153,6 +1177,7 @@ export class StrokePipeline {
 
   public cancelStroke() {
     this.predictedOverlay?.clear();
+    this.emitPulledStringState(false);
     this.clearQuickShape(true);
     this.touchMotion.length = 0;
     if (this.strokeInk) this.layerManager.releaseStrokeInk(this.strokeInk);
@@ -1171,7 +1196,6 @@ export class StrokePipeline {
     this.eraserProps = undefined;
     this.strokeRawPoints = [];
     this.strokeHadGap = false;
-    this.resetTailTaperState();
   }
 
   /** Points stamped so far in the stroke being drawn (live outline preview); not a copy */

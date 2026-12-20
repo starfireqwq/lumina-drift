@@ -15,6 +15,10 @@ const COMMON: Partial<BrushProperties> = {
   spacing: MIN_BRUSH_SPACING,
   scatter: 0,
   stabilizerLevel: 0,
+  stabilizerMode: 'weighted',
+  stabilizerConfig: undefined,
+  strokeEndingStyle: 'natural',
+  engineV3: undefined,
   pressureCurve: 'linear',
   customBrushUrl: null,
   colorMixing: 0,
@@ -103,6 +107,7 @@ export const eraserStrokeProperties = (props: BrushProperties): BrushProperties 
   // The eraser keeps a plain round tip: no start / end taper and no redraw at pen-up
   strokeTaper: undefined,
   postCorrection: 0,
+  engineV3: undefined,
 });
 
 const KEY = 'atelier_brush_tools';
