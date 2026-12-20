@@ -9,7 +9,7 @@ import { recordUsedColor, useColorHistoryState } from '../services/colorHistoryS
 import { hexToRgb, hsvToRgb, rgbToHex, rgbToHsv } from '../utils/colorWheelMath';
 import { hueToScreenAngle, screenAngleToHue, useColorWheelLayout } from '../engine/color/colorWheelLayout';
 import { grayscaleFilterStyle } from '../engine/color/grayscaleView';
-import { computePopupPalettePosition, computeRadialSlotPositions, hitTestPopupRing } from '../utils/popupPaletteMath';
+import { computePopupPalettePosition, computeRadialSlotPositions, computeWheelGeometry, hitTestPopupRing } from '../utils/popupPaletteMath';
 import { MAX_BRUSH_SIZE, findSubTool, findSubToolForTool, getLocalizedSubTool, type SubToolDef, type SubToolId } from './workspace/toolCatalog';
 import { WorkflowButtons } from './workspace/WorkflowButtons';
 import {
@@ -21,17 +21,12 @@ import {
 import { BrushSlotVisual, PopupWheelSlotEditor, WHEEL_ACTION_ICONS } from './workspace/PopupWheelSlotEditor';
 
 // Rings from the centre out: color wheel + quick bar (inner disc), recent colors, customizable brushes / tools / actions.
-const PALETTE_RADIUS = 204;
-const PALETTE_MARGIN = 12;
-const INNER_DISC_RADIUS = 106;
-const MIDDLE_RING_RADIUS = 144;
-const SWATCH_RADIUS = 125;
-const SLOT_RADIUS = 173;
+const PALETTE_MARGIN = 14;
 const HOLD_MS = 180;
 const CLOSE_MS = 160;
-const WHEEL_SIZE = 124;
+const WHEEL_SIZE = 122;
 const WHEEL_CENTER = WHEEL_SIZE / 2;
-const HUE_RADIUS = 53;
+const HUE_RADIUS = 52;
 const HUE_WIDTH = 12;
 const SV_START = 32;
 const SV_SIZE = WHEEL_SIZE - SV_START * 2;
@@ -271,7 +266,7 @@ function PopupBrushPage({ brush, onBrushChange, onApplied }: {
   if (!brush || !onBrushChange) return null;
   return (
     <div className="flex flex-col items-center gap-1.5" data-testid="popup-brush-page">
-      <div className="flex flex-col gap-1 rounded-xl border border-neutral-700 bg-[#25262E] px-2 py-1.5">
+      <div className="flex flex-col gap-1 rounded-xl border border-neutral-700/80 bg-neutral-900/70 px-2 py-1.5">
         <PopupSlider label={studio.popupBrushSize} value={sizeToSliderPos(brush.size)} min={0} max={1} step={0.001}
           display={`${Math.round(brush.size)}`} testId="popup-brush-size" onChange={(v) => onBrushChange({ size: sliderPosToSize(v) })} />
         <PopupSlider label={studio.popupBrushOpacity} value={Math.round(brush.opacity * 100)} min={1} max={100} step={1}
@@ -299,7 +294,7 @@ function PopupLayersPage({ layers, activeLayerId, onSelectLayer, onToggleLayerVi
   const active = layers.find((l) => l.id === activeLayerId) ?? null;
   return (
     <div className="flex flex-col items-center gap-1.5" data-testid="popup-layers-page">
-      <div className="flex h-[118px] w-[168px] flex-col overflow-y-auto rounded-xl border border-neutral-700 bg-[#25262E] py-0.5" role="listbox" aria-label={studio.popupPageLayers}>
+      <div className="flex h-[118px] w-[168px] flex-col overflow-y-auto rounded-xl border border-neutral-700/80 bg-neutral-900/70 py-0.5" role="listbox" aria-label={studio.popupPageLayers}>
         {rows.length === 0 && <span className="px-2 py-1 text-[10px] text-neutral-500">{studio.popupLayersEmpty}</span>}
         {rows.map(({ layer, depth }) => (
           <div key={layer.id} role="option" aria-selected={layer.id === activeLayerId} data-testid="popup-layer-row" data-layer-id={layer.id}
@@ -317,7 +312,7 @@ function PopupLayersPage({ layers, activeLayerId, onSelectLayer, onToggleLayerVi
         ))}
       </div>
       {active && onLayerOpacity && (
-        <div className="rounded-xl border border-neutral-700 bg-[#25262E] px-2 py-1">
+        <div className="rounded-xl border border-neutral-700/80 bg-neutral-900/70 px-2 py-1">
           <PopupSlider label={studio.popupBrushOpacity} title={studio.popupLayerOpacity} value={Math.round(active.opacity * 100)} min={0} max={100} step={1}
             display={`${Math.round(active.opacity * 100)}%`} testId="popup-layer-opacity" onChange={(v) => onLayerOpacity(active.id, v / 100)} />
         </div>
@@ -352,7 +347,7 @@ function PopupActionsPage({
     { id: 'clearSelection', run: quickActions?.onClearSelection },
   ];
   return (
-    <div className="grid w-[166px] grid-cols-4 gap-1 rounded-xl border border-neutral-700 bg-[#25262E] p-1.5" data-testid="popup-actions-page">
+    <div className="grid w-[166px] grid-cols-4 gap-1 rounded-xl border border-neutral-700/80 bg-neutral-900/70 p-1.5" data-testid="popup-actions-page">
       {items.map((item) => {
         const Icon = WHEEL_ACTION_ICONS[item.id];
         return (
@@ -463,11 +458,16 @@ function OpenDesktopPopupPalette({
   const activeLabelKey = hoveredLabelKey || focusedLabelKey;
   const activeLabel = slots.find((slot) => slot.key === activeLabelKey)?.label
     ?? colors.find((color) => `color-${color}` === activeLabelKey);
-  const pos = computePopupPalettePosition(position.x, position.y, PALETTE_RADIUS, viewport.width, viewport.height, PALETTE_MARGIN);
-  const size = PALETTE_RADIUS * 2;
-  const scale = Math.min(1, Math.max(0.72, (Math.min(viewport.width, viewport.height) - PALETTE_MARGIN * 2) / size));
-  const colorPositions = computeRadialSlotPositions(PALETTE_RADIUS, PALETTE_RADIUS, SWATCH_RADIUS, colors.length, -90);
-  const slotPositions = computeRadialSlotPositions(PALETTE_RADIUS, PALETTE_RADIUS, SLOT_RADIUS, slots.length, -90);
+  const editingOnMobile = editingSlots && viewport.width < 680;
+  const geom = computeWheelGeometry(slots.length, viewport.width, viewport.height, editingOnMobile);
+  const { paletteRadius, innerDiscRadius, middleRingRadius, swatchRadius, slotRadius, slotSize, scale } = geom;
+  const effectiveRadius = paletteRadius * scale;
+  const targetAnchor = editingOnMobile ? { x: viewport.width / 2, y: Math.max(effectiveRadius + PALETTE_MARGIN, viewport.height * 0.27) } : position;
+  const pos = computePopupPalettePosition(targetAnchor.x, targetAnchor.y, effectiveRadius, viewport.width, viewport.height, PALETTE_MARGIN);
+  const size = paletteRadius * 2;
+  const colorPositions = computeRadialSlotPositions(paletteRadius, paletteRadius, swatchRadius, colors.length, -90);
+  const slotPositions = computeRadialSlotPositions(paletteRadius, paletteRadius, slotRadius, slots.length, -90);
+  const showTipAbove = pos.cy + effectiveRadius + 38 > viewport.height;
 
   useLayoutEffect(() => {
     openedAtRef.current = performance.now();
@@ -550,8 +550,8 @@ function OpenDesktopPopupPalette({
       if (event.button !== 2 || performance.now() - openedAtRef.current < HOLD_MS) return;
       const dx = (event.clientX - pos.cx) / scale;
       const dy = (event.clientY - pos.cy) / scale;
-      const colorIndex = hitTestPopupRing(dx, dy, SWATCH_RADIUS - 16, SWATCH_RADIUS + 16, colors.length);
-      const slotIndex = hitTestPopupRing(dx, dy, SLOT_RADIUS - 22, PALETTE_RADIUS, slots.length);
+      const colorIndex = hitTestPopupRing(dx, dy, swatchRadius - 16, swatchRadius + 16, colors.length);
+      const slotIndex = hitTestPopupRing(dx, dy, slotRadius - slotSize / 2, paletteRadius, slots.length);
       if (colorIndex === null && slotIndex === null) return;
       // Keep intercepting the native context menu through the release event.
       window.requestAnimationFrame(() => {
@@ -603,27 +603,35 @@ function OpenDesktopPopupPalette({
         data-testid="desktop-popup-palette"
         data-cx={Math.round(pos.cx)}
         data-cy={Math.round(pos.cy)}
-        data-radius={PALETTE_RADIUS}
+        data-radius={paletteRadius}
+        data-slot-size={slotSize}
         data-state={closing ? 'closing' : 'open'}
         role="dialog"
         aria-label={studio.popupPaletteTitle}
         aria-describedby={closeHintId}
         tabIndex={-1}
         aria-hidden={closing || undefined}
-        className={`atelier-popup-palette fixed z-[92] touch-none select-none rounded-full bg-[#1C1D23] text-neutral-100 shadow-[0_14px_42px_#0008,inset_0_0_0_1px_#555660] outline-none ${closing ? 'is-closing pointer-events-none' : ''}`}
-        style={{ left: pos.cx - PALETTE_RADIUS, top: pos.cy - PALETTE_RADIUS, width: size, height: size, transform: `scale(${scale})` }}
+        className={`atelier-popover atelier-popup-palette fixed z-[92] touch-none select-none !rounded-full border text-neutral-100 shadow-2xl outline-none ${closing ? 'is-closing pointer-events-none' : ''}`}
+        style={{
+          left: pos.cx - paletteRadius,
+          top: pos.cy - paletteRadius,
+          width: size,
+          height: size,
+          transformOrigin: 'center center',
+          transform: `scale(${scale})`,
+        }}
         onContextMenu={(event) => event.preventDefault()}
         onPointerDown={(event) => {
           if (event.button === 2) openedAtRef.current = performance.now();
         }}
       >
         <span id={closeHintId} className="sr-only">{studio.popupCloseHint}</span>
-        <div aria-hidden className="atelier-popup-ring pointer-events-none absolute rounded-full border border-[#41434D] bg-[#25262E]"
-          style={{ inset: PALETTE_RADIUS - MIDDLE_RING_RADIUS }} />
-        <div aria-hidden className="atelier-popup-ring pointer-events-none absolute rounded-full border border-[#41434D] bg-[#1C1D23]"
-          style={{ inset: PALETTE_RADIUS - INNER_DISC_RADIUS }} />
+        <div aria-hidden className="atelier-popup-ring pointer-events-none absolute rounded-full border border-neutral-700/70 bg-neutral-800/45"
+          style={{ inset: paletteRadius - middleRingRadius }} />
+        <div aria-hidden className="atelier-popup-ring pointer-events-none absolute rounded-full border border-neutral-700/80 bg-neutral-900/75"
+          style={{ inset: paletteRadius - innerDiscRadius }} />
         <div className="atelier-popup-center absolute left-1/2 top-1/2 flex -translate-x-1/2 -translate-y-1/2 flex-col items-center gap-1.5">
-          <div className="flex items-center gap-0.5 rounded-full border border-neutral-600 bg-[#30313B] px-0.5" role="tablist" aria-label={studio.popupPaletteTitle}>
+          <div className="flex items-center gap-0.5 rounded-full border border-neutral-600/80 bg-neutral-800/80 px-0.5" role="tablist" aria-label={studio.popupPaletteTitle}>
             {([
               ['color', Palette, studio.popupPageColor],
               ['brush', SlidersHorizontal, studio.popupPageBrush],
@@ -664,7 +672,7 @@ function OpenDesktopPopupPalette({
             />
           ) : (<>
           <PopupColorWheel color={currentColor} label={studio.tabWheel} dpr={viewport.dpr} onSelect={onSelectColor} />
-          <div className="flex items-center gap-1 rounded-full border border-neutral-600 bg-[#30313B] px-1">
+          <div className="flex items-center gap-1 rounded-full border border-neutral-600/80 bg-neutral-800/80 px-1">
             <button type="button" className={`${quickButtonStyle} w-14`} data-testid="popup-swap-colors"
               aria-label={studio.popupSwapColors} title={studio.popupSwapColors} onClick={onSwapColors}>
               <span className="flex items-center gap-1" aria-hidden>
@@ -688,8 +696,8 @@ function OpenDesktopPopupPalette({
           {colors.map((color, index) => (
             <button key={color} type="button" data-testid="popup-color-swatch" data-color={color}
               aria-label={color} aria-pressed={currentColor.toUpperCase() === color.toUpperCase()}
-              className={`atelier-popup-item absolute h-5 w-5 -translate-x-1/2 -translate-y-1/2 rounded-full border border-white/40 hover:ring-2 hover:ring-white aria-pressed:ring-2 aria-pressed:ring-indigo-300 ${focusStyle}`}
-              style={{ left: colorPositions[index].x, top: colorPositions[index].y, backgroundColor: color, animationDelay: `${40 + index * 14}ms` }}
+              className={`atelier-popup-item absolute h-5 w-5 -translate-x-1/2 -translate-y-1/2 rounded-full border border-neutral-200/60 hover:ring-2 hover:ring-indigo-300 aria-pressed:ring-2 aria-pressed:ring-indigo-400 ${focusStyle}`}
+              style={{ left: colorPositions[index].x, top: colorPositions[index].y, backgroundColor: color }}
               onClick={() => chooseColor(color)} {...labelEvents(`color-${color}`)}
             />
           ))}
@@ -718,26 +726,28 @@ function OpenDesktopPopupPalette({
                 data-subtool-id={isTool ? id : undefined}
                 data-action-id={!isBrush && !isTool ? id : undefined}
                 aria-pressed={pressed}
-                className={`atelier-popup-item absolute flex h-12 w-12 -translate-x-1/2 -translate-y-1/2 flex-col items-center justify-center rounded-full border px-0.5 hover:border-neutral-200 hover:bg-[#565867] aria-pressed:border-indigo-300 aria-pressed:bg-indigo-800 ${
+                className={`atelier-popup-item absolute flex -translate-x-1/2 -translate-y-1/2 flex-col items-center justify-center gap-0.5 rounded-full border px-0.5 hover:border-indigo-300 hover:bg-neutral-700/85 aria-pressed:border-indigo-400 aria-pressed:bg-indigo-600/35 aria-pressed:text-indigo-100 ${
                   isEditingTarget
                     ? 'border-amber-400 bg-amber-500/25 ring-2 ring-amber-400/80'
                     : isBrush
-                      ? 'border-[#5A5C6B] bg-[#353743]'
-                      : 'border-[#50515D] bg-[#282930]'
+                      ? 'border-neutral-600/90 bg-neutral-800/85'
+                      : 'border-neutral-700/90 bg-neutral-900/80'
                 } ${focusStyle}`}
-                style={{ left: slotPositions[index].x, top: slotPositions[index].y, animationDelay: `${70 + index * 14}ms` }}
+                style={{ left: slotPositions[index].x, top: slotPositions[index].y, width: slotSize, height: slotSize }}
                 onClick={() => chooseSlot(slot)}
                 {...labelEvents(slot.key)}
               >
                 {isBrush ? (
-                  <BrushSlotVisual preset={slot.preset} size={22} />
+                  <span className="flex h-5 w-5 shrink-0 items-center justify-center">
+                    <BrushSlotVisual preset={slot.preset} size={20} />
+                  </span>
                 ) : ToolOrActionIcon ? (
-                  <span aria-hidden><ToolOrActionIcon className="h-4 w-4" /></span>
+                  <span aria-hidden className="flex h-4 w-4 shrink-0 items-center justify-center"><ToolOrActionIcon className="h-4 w-4" /></span>
                 ) : null}
                 <span
                   data-testid="popup-slot-badge"
                   aria-hidden
-                  className="mt-0.5 max-w-[42px] truncate text-[8.5px] font-semibold leading-none tracking-tight text-neutral-100/95"
+                  className="max-w-[92%] truncate text-[8.5px] font-semibold leading-none tracking-tight text-neutral-100"
                 >
                   {slot.badge}
                 </span>
@@ -746,7 +756,12 @@ function OpenDesktopPopupPalette({
           })}
         </div>
         {(activeLabel || editingSlots) && (
-          <span aria-hidden className="pointer-events-none absolute left-1/2 z-20 max-w-[180px] -translate-x-1/2 truncate rounded-full border border-white/15 bg-[#121318]/95 px-2.5 py-0.5 text-center text-[10px] font-medium leading-tight text-white shadow-lg" style={{ top: PALETTE_RADIUS + INNER_DISC_RADIUS - 2 }}>
+          <span
+            data-testid="popup-wheel-hint"
+            aria-hidden
+            className="atelier-popover pointer-events-none absolute left-1/2 z-20 max-w-[260px] -translate-x-1/2 truncate rounded-full border px-3 py-1 text-center text-[10.5px] font-medium leading-tight text-neutral-100 shadow-lg"
+            style={showTipAbove ? { top: -34 } : { top: size + 10 }}
+          >
             {activeLabel || pw.slotHint}
           </span>
         )}

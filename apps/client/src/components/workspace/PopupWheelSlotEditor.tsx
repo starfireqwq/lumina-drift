@@ -210,6 +210,7 @@ export const PopupWheelSlotEditor: React.FC<PopupWheelSlotEditorProps> = ({
     [],
   );
 
+  const isCompactMobile = typeof window !== 'undefined' && window.innerWidth < 680;
   return (
     <div
       data-testid="popup-wheel-slot-editor"
@@ -217,9 +218,13 @@ export const PopupWheelSlotEditor: React.FC<PopupWheelSlotEditorProps> = ({
       aria-label={pw.slotEditorTitle}
       onPointerDown={(e) => e.stopPropagation()}
       onContextMenu={(e) => e.preventDefault()}
-      className="atelier-popover fixed bottom-3 right-3 z-[96] flex max-h-[min(560px,calc(100dvh-24px))] w-[min(360px,calc(100vw-24px))] flex-col overflow-hidden rounded-2xl border border-white/15 bg-neutral-950/95 text-neutral-100 shadow-2xl backdrop-blur-xl"
+      className={`atelier-popover fixed z-[96] flex flex-col overflow-hidden rounded-2xl border text-neutral-100 shadow-2xl ${
+        isCompactMobile
+          ? 'inset-x-2 bottom-2 max-h-[44dvh]'
+          : 'bottom-3 right-3 max-h-[min(560px,calc(100dvh-24px))] w-[min(360px,calc(100vw-24px))]'
+      }`}
     >
-      <div className="flex items-center justify-between border-b border-white/10 px-3 py-2">
+      <div className="flex items-center justify-between border-b border-neutral-700/70 px-3 py-2">
         <span className="text-xs font-semibold">{pw.slotEditorTitle}</span>
         <div className="flex items-center gap-1">
           <button

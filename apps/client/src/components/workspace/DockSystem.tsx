@@ -1,7 +1,7 @@
 import React, { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { VH_UNIT } from '../../utils/viewportUnits';
 import { createPortal } from 'react-dom';
-import { ArrowLeftRight, ArrowUpDown, ChevronDown, ChevronRight, ChevronsLeft, ChevronsRight, Columns2, ExternalLink, GripHorizontal, GripVertical, Minimize2, MoreVertical, PanelBottom, PanelLeft, PanelRight, Square, Undo2, X } from 'lucide-react';
+import { ArrowLeftRight, ArrowUpDown, ChevronDown, ChevronRight, ChevronsLeft, ChevronsRight, Columns2, ExternalLink, GripHorizontal, GripVertical, Maximize2, Minimize2, MoreVertical, PanelBottom, PanelLeft, PanelRight, Square, Undo2, X } from 'lucide-react';
 import {
   dockColKey, DockSide, dockActions, type FloatGroupState, type FloatPillOrientation, type FloatPillPos, FloatRect,
   getDockColumnState, getDockColumnWidth, getDockLayout, getFloatGroupState, getSideDockColumns, getSideDockTotalWidth,
@@ -1531,12 +1531,22 @@ export const MobilePanelSheet: React.FC<{
 }> = ({ def, placement = 'bottom', quickTabs, onSelectTab, canFloat = false, onDetachFloat, onMinimizePill, onClose }) => {
   const { t } = useI18n();
   const [dragOffset, setDragOffset] = useState(0);
+  const [sheetMode, setSheetMode] = useState<'drawer' | 'split' | 'fullscreen'>('drawer');
   const dragRef = useRef<{ pointerId: number; start: number } | null>(null);
+
+  useEffect(() => {
+    if (!def) { setSheetMode('drawer'); return; }
+    // 3D reference editing defaults to split-screen (half canvas, half 3D controls) for touch clarity
+    setSheetMode(def.id === 'reference3d' ? 'split' : 'drawer');
+  }, [def?.id]);
 
   if (!def) return null;
   const isRight = placement === 'right';
+  const isSplit = sheetMode === 'split';
+  const isFullscreen = sheetMode === 'fullscreen';
 
   const onGripDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (isFullscreen) return;
     if ((e.target as HTMLElement | null)?.closest?.('button')) return;
     try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* synthetic */ }
     dragRef.current = { pointerId: e.pointerId, start: isRight ? e.clientX : e.clientY };
@@ -1558,36 +1568,44 @@ export const MobilePanelSheet: React.FC<{
     if (delta > 68) onClose();
   };
 
+  const sheetClasses = isFullscreen
+    ? 'atelier-popover pointer-events-auto relative flex h-full w-full min-h-0 flex-col rounded-none border-0 shadow-2xl'
+    : isRight
+      ? `atelier-popover pointer-events-auto relative flex h-full min-h-0 flex-col rounded-none border-l shadow-2xl ${isSplit ? 'w-1/2 min-w-[300px]' : 'w-[min(360px,88vw)]'}`
+      : `atelier-popover pointer-events-auto relative flex min-h-0 flex-col rounded-b-none rounded-t-2xl border-t shadow-2xl ${isSplit ? 'h-[50dvh]' : 'max-h-[min(78dvh,100%)]'}`;
+
   return (
     <div
       data-mobile-panel={def.id}
       data-drawer-placement={placement}
-      className={`fixed inset-0 z-[60] flex ${isRight ? 'justify-end' : 'flex-col justify-end'}`}
+      data-drawer-mode={sheetMode}
+      className={`fixed inset-0 z-[60] flex ${isRight ? 'justify-end' : 'flex-col justify-end'} ${isSplit ? 'pointer-events-none' : ''}`}
       role="dialog"
       aria-label={def.title}
     >
-      <div className="absolute inset-0 bg-black/40 backdrop-blur-[1px]" onClick={onClose} />
+      {!isSplit && !isFullscreen && <div className="absolute inset-0 bg-black/35 backdrop-blur-[1px]" onClick={onClose} />}
       <div
-        className={
-          isRight
-            ? 'atelier-popover relative flex h-full w-[min(360px,88vw)] min-h-0 flex-col rounded-none border-l bg-neutral-950/85 shadow-2xl backdrop-blur-xl'
-            : 'atelier-popover relative flex max-h-[min(78dvh,100%)] min-h-0 flex-col rounded-b-none rounded-t-2xl border-t bg-neutral-950/85 shadow-2xl backdrop-blur-xl'
-        }
+        className={sheetClasses}
         style={{
-          ...(isRight
+          ...(isFullscreen
             ? {
                 paddingTop: 'env(safe-area-inset-top, 0px)',
                 paddingBottom: 'env(safe-area-inset-bottom, 0px)',
-                paddingRight: 'env(safe-area-inset-right, 0px)',
-                transform: dragOffset > 0 ? `translate3d(${dragOffset}px, 0, 0)` : undefined,
               }
-            : {
-                paddingBottom: 'env(safe-area-inset-bottom, 0px)',
-                paddingLeft: 'env(safe-area-inset-left, 0px)',
-                paddingRight: 'env(safe-area-inset-right, 0px)',
-                transform: dragOffset > 0 ? `translate3d(0, ${dragOffset}px, 0)` : undefined,
-              }),
-          transition: dragOffset > 0 ? 'none' : 'transform 180ms cubic-bezier(.2, .8, .2, 1)',
+            : isRight
+              ? {
+                  paddingTop: 'env(safe-area-inset-top, 0px)',
+                  paddingBottom: 'env(safe-area-inset-bottom, 0px)',
+                  paddingRight: 'env(safe-area-inset-right, 0px)',
+                  transform: dragOffset > 0 ? `translate3d(${dragOffset}px, 0, 0)` : undefined,
+                }
+              : {
+                  paddingBottom: 'env(safe-area-inset-bottom, 0px)',
+                  paddingLeft: 'env(safe-area-inset-left, 0px)',
+                  paddingRight: 'env(safe-area-inset-right, 0px)',
+                  transform: dragOffset > 0 ? `translate3d(0, ${dragOffset}px, 0)` : undefined,
+                }),
+          transition: dragOffset > 0 ? 'none' : 'transform 220ms cubic-bezier(.22, 1.32, .36, 1)',
         }}
       >
         <div
@@ -1597,10 +1615,32 @@ export const MobilePanelSheet: React.FC<{
           onPointerUp={onGripUp}
           onPointerCancel={() => { dragRef.current = null; setDragOffset(0); }}
         >
-          {!isRight && <div className="mx-auto mt-2 h-1 w-10 rounded-full bg-white/30" />}
-          <div className="flex h-11 shrink-0 items-center gap-1.5 border-b border-white/10 px-3 text-sm font-semibold text-neutral-100">
+          {!isRight && !isFullscreen && <div className="mx-auto mt-2 h-1 w-10 rounded-full bg-neutral-500/50" />}
+          <div className="flex h-11 shrink-0 items-center gap-1 border-b border-neutral-700/70 px-3 text-sm font-semibold text-neutral-100">
             <span className="shrink-0 text-indigo-400 [&>svg]:h-4 [&>svg]:w-4">{def.icon}</span>
             <span className="min-w-0 flex-1 truncate">{def.title}</span>
+            <button
+              type="button"
+              data-testid="drawer-mode-split"
+              aria-pressed={isSplit}
+              onClick={() => setSheetMode((m) => (m === 'split' ? 'drawer' : 'split'))}
+              title={isSplit ? t.workspaceModes.drawerRestore : t.workspaceModes.drawerSplit}
+              aria-label={isSplit ? t.workspaceModes.drawerRestore : t.workspaceModes.drawerSplit}
+              className={`atelier-icon-btn h-8 w-8 shrink-0 ${isSplit ? 'bg-indigo-500/25 text-indigo-200 ring-1 ring-indigo-400/70' : 'text-neutral-300 hover:bg-neutral-800/70 hover:text-neutral-100'}`}
+            >
+              <Columns2 className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              data-testid="drawer-mode-fullscreen"
+              aria-pressed={isFullscreen}
+              onClick={() => setSheetMode((m) => (m === 'fullscreen' ? 'drawer' : 'fullscreen'))}
+              title={isFullscreen ? t.workspaceModes.drawerRestore : t.workspaceModes.drawerFullscreen}
+              aria-label={isFullscreen ? t.workspaceModes.drawerRestore : t.workspaceModes.drawerFullscreen}
+              className={`atelier-icon-btn h-8 w-8 shrink-0 ${isFullscreen ? 'bg-indigo-500/25 text-indigo-200 ring-1 ring-indigo-400/70' : 'text-neutral-300 hover:bg-neutral-800/70 hover:text-neutral-100'}`}
+            >
+              <Maximize2 className="h-3.5 w-3.5" />
+            </button>
             {canFloat && def.id !== 'toolPicker' && onDetachFloat && (
               <button
                 type="button"
@@ -1608,7 +1648,7 @@ export const MobilePanelSheet: React.FC<{
                 onClick={() => onDetachFloat(def.id as PanelId)}
                 title={t.workspaceModes.drawerFloat}
                 aria-label={t.workspaceModes.drawerFloat}
-                className="atelier-icon-btn h-8 w-8 shrink-0 text-neutral-300 hover:bg-white/10 hover:text-white"
+                className="atelier-icon-btn h-8 w-8 shrink-0 text-neutral-300 hover:bg-neutral-800/70 hover:text-neutral-100"
               >
                 <Square className="h-3.5 w-3.5" />
               </button>
@@ -1620,7 +1660,7 @@ export const MobilePanelSheet: React.FC<{
                 onClick={() => onMinimizePill(def.id as PanelId)}
                 title={t.workspaceModes.drawerMinimizePill}
                 aria-label={t.workspaceModes.drawerMinimizePill}
-                className="atelier-icon-btn h-8 w-8 shrink-0 text-neutral-300 hover:bg-white/10 hover:text-white"
+                className="atelier-icon-btn h-8 w-8 shrink-0 text-neutral-300 hover:bg-neutral-800/70 hover:text-neutral-100"
               >
                 <Minimize2 className="h-3.5 w-3.5" />
               </button>

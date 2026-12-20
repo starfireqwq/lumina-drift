@@ -71,8 +71,8 @@ export const WorkspaceModeCards: React.FC<WorkspaceModeSwitcherProps> = ({ isPho
             }}
             className={`relative flex items-start gap-2.5 rounded-xl border p-2.5 text-left transition ${
               active
-                ? 'border-indigo-400/80 bg-indigo-500/20 text-white shadow-sm'
-                : 'border-white/10 bg-neutral-900/70 text-neutral-200 hover:border-white/25 hover:bg-neutral-800/80'
+                ? 'border-indigo-400/80 bg-indigo-500/20 text-neutral-100 shadow-sm'
+                : 'border-neutral-700/70 bg-neutral-900/60 text-neutral-200 hover:border-neutral-500 hover:bg-neutral-800/70'
             }`}
           >
             <span className={`mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg ${active ? 'bg-indigo-500/30 text-indigo-200' : 'bg-white/5 text-neutral-400'}`}>
@@ -130,9 +130,9 @@ export const DesktopMinimalCustomizer: React.FC<DesktopMinimalCustomizerProps> =
       role="dialog"
       aria-label={wm.desktopCustomTitle}
       onPointerDown={(e) => e.stopPropagation()}
-      className="atelier-popover fixed right-3 top-14 z-[88] flex max-h-[calc(100dvh-76px)] w-[min(390px,calc(100vw-24px))] flex-col overflow-hidden rounded-2xl border border-white/15 bg-neutral-950/90 text-neutral-100 shadow-2xl backdrop-blur-xl"
+      className="atelier-popover fixed right-3 top-14 z-[88] flex max-h-[calc(100dvh-76px)] w-[min(390px,calc(100vw-24px))] flex-col overflow-hidden rounded-2xl border text-neutral-100 shadow-2xl"
     >
-      <div className="flex items-center justify-between border-b border-white/10 px-3.5 py-2.5">
+      <div className="flex items-center justify-between border-b border-neutral-700/70 px-3.5 py-2.5">
         <div className="flex items-center gap-2">
           <Sparkles className="h-4 w-4 text-indigo-300" aria-hidden />
           <span className="text-xs font-semibold">{wm.desktopCustomTitle}</span>
@@ -153,7 +153,7 @@ export const DesktopMinimalCustomizer: React.FC<DesktopMinimalCustomizerProps> =
           <WorkspaceModeCards isPhone={isPhone} />
         </section>
 
-        <section className="space-y-2.5 rounded-xl border border-white/10 bg-white/[0.03] p-2.5">
+        <section className="space-y-2.5 rounded-xl border border-neutral-700/70 bg-neutral-900/40 p-2.5">
           <label className="flex cursor-pointer items-start justify-between gap-3">
             <span className="flex flex-col gap-0.5">
               <span className="flex items-center gap-1.5 font-medium text-neutral-100">
@@ -198,7 +198,7 @@ export const DesktopMinimalCustomizer: React.FC<DesktopMinimalCustomizerProps> =
                   <label
                     key={key}
                     className={`flex cursor-pointer items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 transition ${
-                      checked ? 'border-indigo-400/60 bg-indigo-500/15 text-white' : 'border-white/10 bg-white/[0.02] text-neutral-300 hover:bg-white/5'
+                      checked ? 'border-indigo-400/70 bg-indigo-500/20 text-neutral-100' : 'border-neutral-700/70 bg-neutral-900/40 text-neutral-300 hover:bg-neutral-800/60'
                     }`}
                   >
                     <span className="truncate text-[11px]">{wm.modules[key]}</span>

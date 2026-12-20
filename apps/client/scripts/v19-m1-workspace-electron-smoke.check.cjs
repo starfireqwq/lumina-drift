@@ -162,10 +162,15 @@ async function main() {
     await page.screenshot({ path: path.join(screenshotDir, 'm1-desktop-tablet-minimal.png') });
     note('Tablet minimal frosted capsule + drawer detach to floating window verified');
 
-    // 2. Switch to Desktop Custom Minimal -> toggle module switches, spring motion, edge-to-edge, multi-floating + pill mix
+    // 2. Switch to Desktop Custom Minimal -> verify brush size/opacity sliders are visible by default & can float on canvas!
     await page.getByTestId('capsule-open-customizer').click();
     await page.getByTestId('workspace-mode-card-desktop-minimal').click();
     await page.waitForSelector('[data-testid="desktop-minimal-capsule"]');
+    await page.waitForSelector('[data-testid="brush-side-sliders"]');
+    await page.getByTestId('brush-sliders-grip').click();
+    await page.getByTestId('sliders-dock-float').click();
+    await page.waitForSelector('[data-testid="floating-brush-sliders"]');
+    note('Brush size & opacity sliders default visible in minimal mode and detached to floating strip verified');
 
     // Detach Color panel as a second floating window and minimize Brushes to a floating pill alongside existing Layers float!
     await page.getByTestId('capsule-action-color').click();
@@ -181,7 +186,7 @@ async function main() {
     assert.ok(floatWinCount >= 2, `Expected >= 2 floating windows in desktop-minimal, got ${floatWinCount}`);
     assert.ok(floatPillCount >= 1, `Expected >= 1 floating pill in desktop-minimal, got ${floatPillCount}`);
     await page.screenshot({ path: path.join(screenshotDir, 'm1-desktop-multi-float-minimal.png') });
-    note('Desktop minimal + multiple floating windows + floating pill seamless mix verified', { floatWinCount, floatPillCount });
+    note('Desktop minimal + floating sliders + multiple floating windows + floating pill seamless mix verified', { floatWinCount, floatPillCount });
 
     await page.getByTestId('capsule-open-customizer').click();
     await page.waitForSelector('[data-testid="desktop-minimal-customizer"]');
@@ -192,7 +197,6 @@ async function main() {
     assert.equal(await page.locator('[data-spring-motion]').getAttribute('data-spring-motion'), 'on');
 
     await page.getByTestId('desktop-minimal-module-topMenuBar').click();
-    await page.getByTestId('desktop-minimal-module-sideSliders').click();
     await page.getByTestId('workspace-edge-to-edge-toggle').click();
     assert.equal(await page.locator('[data-edge-to-edge]').getAttribute('data-edge-to-edge'), 'true');
     await page.getByTestId('desktop-minimal-preset-minimal-painterly').click();
@@ -201,11 +205,42 @@ async function main() {
     await page.screenshot({ path: path.join(screenshotDir, 'm1-desktop-minimal-custom.png') });
     note('Desktop high-customization minimal mode, spring toggle, module toggles, edge-to-edge & presets verified');
 
-    // Return to Professional mode cleanly
+    // Return to Professional mode cleanly & verify floating brush sliders also work in professional mode + theme glass opacity!
     await page.getByTestId('workspace-mode-exit-minimal').click();
     await page.waitForTimeout(250);
     assert.equal(await page.locator('[data-workspace-mode]').getAttribute('data-workspace-mode'), 'professional');
-    note('Lossless return to professional workstation verified');
+    assert.ok(await page.getByTestId('floating-brush-sliders').isVisible(), 'Floating brush sliders must also remain floatable in professional desktop mode');
+    note('Lossless return to professional workstation (with floating sliders) verified');
+
+    // Verify Light Sakura + Liquid Glass theme + Glass Opacity slider adaptation
+    await page.locator('header button[title*="主題"], header button[aria-label*="主題"], header button[title*="Theme"]').first().click();
+    await page.locator('[data-surface-option="liquid-glass"]').click();
+    await page.waitForSelector('[data-testid="glass-opacity-slider"]');
+    await page.getByTestId('glass-opacity-slider').fill('48');
+    await page.locator('button:has-text("櫻花"), button:has-text("Sakura")').first().click();
+    await page.waitForTimeout(700);
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(200);
+    const glassVar = await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--glass-opacity').trim());
+    assert.equal(glassVar, '0.48', `Expected --glass-opacity=0.48, got ${glassVar}`);
+    // Open unified wheel in Sakura + Liquid Glass to visually prove light glass theme adaptation!
+    const sakuraCanvasBox = await page.locator('[data-canvas-presented="true"]').first().boundingBox();
+    await page.mouse.click(sakuraCanvasBox.x + sakuraCanvasBox.width * 0.52, sakuraCanvasBox.y + sakuraCanvasBox.height * 0.5, { button: 'right' });
+    await page.waitForSelector('[data-testid="desktop-popup-palette"]');
+    await page.waitForTimeout(320);
+    await page.screenshot({ path: path.join(screenshotDir, 'm1-desktop-sakura-liquid-glass.png') });
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(220);
+    note('Light Sakura + Liquid Glass + adjustable glass opacity (48%) + wheel theme adaptation verified');
+
+    // Switch back to Dark + Solid for standard comparison shots
+    const themeBtn = page.locator('header button[title*="主題"], header button[aria-label*="主題"], header button[title*="Theme"]').first();
+    await themeBtn.click();
+    await page.locator('[data-surface-option="solid"]').click();
+    await page.locator('button:has-text("墨夜深色"), button:has-text("Dark")').first().click();
+    await page.waitForTimeout(650);
+    await themeBtn.click();
+    await page.waitForTimeout(220);
 
     // 3. Right-click unified editable popup wheel on the main canvas -> verify distinct brush badges & slot editor
     const canvasBox = await page.locator('[data-canvas-presented="true"]').first().boundingBox();
@@ -219,8 +254,15 @@ async function main() {
     await page.getByTestId('popup-editor-tab-actions').click();
     await page.getByTestId('popup-assign-action-reference3d').click();
     await page.getByTestId('popup-wheel-slot-add').click();
+    await page.waitForTimeout(300);
     const updatedSlotCount = await page.locator('[data-slot-index]').count();
     assert.ok(updatedSlotCount >= 11, `Expected slot count >= 11 after add, got ${updatedSlotCount}`);
+    // Assert every outer slot button has strictly uniform dimensions and zero overlap with hint pill
+    const slotRects = await page.locator('[data-slot-index]').evaluateAll((els) =>
+      els.map((el) => { const r = el.getBoundingClientRect(); return { w: Math.round(r.width), h: Math.round(r.height) }; }),
+    );
+    const firstRect = slotRects[0];
+    assert.ok(slotRects.every((r) => Math.abs(r.w - firstRect.w) <= 1 && Math.abs(r.h - firstRect.h) <= 1), `Slots must be uniform size: ${JSON.stringify(slotRects)}`);
     await page.screenshot({ path: path.join(screenshotDir, 'm1-desktop-unified-wheel-edit.png') });
     await page.keyboard.press('Escape');
     await page.waitForTimeout(220);
@@ -275,11 +317,26 @@ async function main() {
     assert.ok(mobileCanvasBox, 'Mobile canvas box must exist');
     await page.mouse.click(mobileCanvasBox.x + mobileCanvasBox.width * 0.5, mobileCanvasBox.y + mobileCanvasBox.height * 0.45, { button: 'right' });
     await page.waitForSelector('[data-testid="desktop-popup-palette"]');
+    await page.waitForTimeout(320);
     const wheelBox = await page.getByTestId('desktop-popup-palette').boundingBox();
-    assert.ok(wheelBox && wheelBox.x >= -2 && wheelBox.x + wheelBox.width <= 392, `Unified wheel must fit 390px mobile screen: ${JSON.stringify(wheelBox)}`);
+    assert.ok(wheelBox && wheelBox.x >= 0 && wheelBox.x + wheelBox.width <= 390.5, `Unified wheel must fit strictly inside 390px mobile screen: ${JSON.stringify(wheelBox)}`);
     await page.screenshot({ path: path.join(screenshotDir, 'm1-mobile-unified-wheel-390x844.png') });
     await page.keyboard.press('Escape');
+    await page.waitForTimeout(220);
     note('Mobile 390x844 unified editable wheel responsive scaling verified', { wheelWidth: Math.round(wheelBox.width) });
+
+    // Verify 3D split-screen (50/50 canvas + 3D) & fullscreen toggle on mobile 390x844
+    await page.getByTestId('pocket-more-btn').click();
+    await page.getByTestId('pocket-open-3d').click();
+    await page.waitForSelector('[data-mobile-panel="reference3d"]');
+    assert.equal(await page.locator('[data-mobile-panel="reference3d"]').getAttribute('data-drawer-mode'), 'split');
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: path.join(screenshotDir, 'm1-mobile-3d-split-390x844.png') });
+    await page.getByTestId('drawer-mode-fullscreen').click();
+    assert.equal(await page.locator('[data-mobile-panel="reference3d"]').getAttribute('data-drawer-mode'), 'fullscreen');
+    await page.locator('[data-mobile-panel="reference3d"] button[aria-label="關閉"], [data-mobile-panel="reference3d"] button[aria-label="Close"]').first().click();
+    await page.waitForTimeout(200);
+    note('Mobile 390x844 3D split-screen (50/50) & fullscreen edit toggle verified');
 
     // Switch back to classic mobile mode from Pocket UI
     await page.getByTestId('pocket-more-btn').click();

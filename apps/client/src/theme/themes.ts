@@ -23,7 +23,51 @@ export const SURFACE_STYLES: SurfaceStylePreset[] = [
 ];
 
 export const SURFACE_STYLE_KEY = 'atelier_surface_style';
+export const GLASS_OPACITY_KEY = 'atelier_glass_opacity';
+export const DEFAULT_GLASS_OPACITY = 0.62;
+export const MIN_GLASS_OPACITY = 0.2;
+export const MAX_GLASS_OPACITY = 0.95;
 export const LUMINA_GLOW_KEY = 'atelier_lumina_glow_settings';
+
+export const isGlassSurface = (surface: SurfaceStyle): boolean =>
+  surface === 'liquid-glass' || surface === 'chromatic-glass' || surface === 'frosted-matte';
+
+export const clampGlassOpacity = (value: unknown): number => {
+  const n = typeof value === 'number' ? value : Number(value);
+  if (!Number.isFinite(n)) return DEFAULT_GLASS_OPACITY;
+  return Math.max(MIN_GLASS_OPACITY, Math.min(MAX_GLASS_OPACITY, Math.round(n * 100) / 100));
+};
+
+export const applyGlassOpacity = (opacity: number) => {
+  if (typeof document === 'undefined' || !document.documentElement) return;
+  const clamped = clampGlassOpacity(opacity);
+  const soft = Math.max(0.14, Math.round((clamped - 0.12) * 100) / 100);
+  const strong = Math.min(0.96, Math.round((clamped + 0.14) * 100) / 100);
+  const root = document.documentElement;
+  root.style.setProperty('--glass-opacity', String(clamped));
+  root.style.setProperty('--glass-opacity-soft', String(soft));
+  root.style.setProperty('--glass-opacity-strong', String(strong));
+};
+
+export const loadGlassOpacity = (): number => {
+  try {
+    if (typeof localStorage === 'undefined') return DEFAULT_GLASS_OPACITY;
+    const raw = localStorage.getItem(GLASS_OPACITY_KEY);
+    if (raw !== null) return clampGlassOpacity(Number(raw));
+  } catch {
+    // ignore
+  }
+  return DEFAULT_GLASS_OPACITY;
+};
+
+export const saveGlassOpacity = (opacity: number) => {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    localStorage.setItem(GLASS_OPACITY_KEY, String(clampGlassOpacity(opacity)));
+  } catch {
+    // ignore
+  }
+};
 
 export type LuminaGlowMode = 'rainbow' | 'mono' | 'dual';
 

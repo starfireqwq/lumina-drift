@@ -30,6 +30,8 @@ import {
   resolvePopupWheelSlots,
   shortBrushBadgeLabel,
 } from '../src/components/workspace/popupPaletteStore';
+import { computePopupPalettePosition, computeRadialSlotPositions, computeWheelGeometry } from '../src/utils/popupPaletteMath';
+import { clampGlassOpacity, isGlassSurface } from '../src/theme/themes';
 
 // Lightweight in-memory localStorage mock for Node check execution
 const memoryStore = new Map<string, string>();
@@ -367,4 +369,38 @@ assert.equal(
   'oil',
 );
 console.log('✓ popupPaletteStore & brush visual identification passed');
+
+// 5. Uniform wheel slot spacing (6..12 slots, zero overlap, strict mobile fit) + floating sliders + glass opacity
+for (let count = POPUP_WHEEL_MIN_SLOTS; count <= POPUP_WHEEL_MAX_SLOTS; count++) {
+  const gDesktop = computeWheelGeometry(count, 1280, 800, false);
+  const pts = computeRadialSlotPositions(gDesktop.paletteRadius, gDesktop.paletteRadius, gDesktop.slotRadius, count);
+  for (let i = 0; i < count; i++) {
+    const a = pts[i];
+    const b = pts[(i + 1) % count];
+    const chord = Math.hypot(b.x - a.x, b.y - a.y);
+    assert.ok(chord >= gDesktop.slotSize + 8, `Slot overlap at count=${count}: chord=${chord}, size=${gDesktop.slotSize}`);
+  }
+  const gMobile = computeWheelGeometry(count, 360, 740, false);
+  const scaledDiam = gMobile.paletteRadius * 2 * gMobile.scale;
+  assert.ok(scaledDiam <= 360 - 20, `Mobile 360px wheel overflow at count=${count}: ${scaledDiam}`);
+  const pos = computePopupPalettePosition(20, 40, gMobile.paletteRadius * gMobile.scale, 360, 740, 14);
+  assert.ok(pos.cx - gMobile.paletteRadius * gMobile.scale >= 0);
+  assert.ok(pos.cx + gMobile.paletteRadius * gMobile.scale <= 360.5);
+}
+
+workspaceModeActions.resetForTests();
+assert.equal(getWorkspaceModeState().desktopMinimal.modules.sideSliders, true);
+assert.equal(getWorkspaceModeState().floatingSliders.enabled, false);
+workspaceModeActions.setFloatingSliders({ enabled: true, pos: { x: 120, y: 180 } });
+assert.equal(getWorkspaceModeState().floatingSliders.enabled, true);
+assert.deepEqual(getWorkspaceModeState().floatingSliders.pos, { x: 120, y: 180 });
+
+assert.equal(isGlassSurface('liquid-glass'), true);
+assert.equal(isGlassSurface('chromatic-glass'), true);
+assert.equal(isGlassSurface('frosted-matte'), true);
+assert.equal(isGlassSurface('solid'), false);
+assert.equal(clampGlassOpacity(0.05), 0.2);
+assert.equal(clampGlassOpacity(1.5), 0.95);
+assert.equal(clampGlassOpacity(0.42), 0.42);
+console.log('✓ wheel geometry, floating sliders & glass opacity checks passed');
 console.log('ALL v1.9.0 M1 UNIT CHECKS PASSED');

@@ -10409,7 +10409,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   const showDesktopDocks = chrome.showDesktopDocks;
   const railSide = railRight ? 'right' : 'left';
   const slidersDock = dockLayout.slidersDock;
-  const renderSlidersSlot = (edge: SlidersDock['edge'], slot: SlidersSlot = 'outer') => chrome.showSideSliders && (
+  const renderSlidersSlot = (edge: SlidersDock['edge'], slot: SlidersSlot = 'outer') => chrome.showSideSliders && !workspaceModeState.floatingSliders.enabled && (
     <div className="flex shrink-0" data-sliders-anchor={`${edge}:${slot}`}>
       {slidersDock.edge === edge && slidersDock.slot === slot && (
         <BrushSideSliders size={sizeValue} onSize={setSizeValue} opacity={brushProps.opacity} onOpacity={(opacity) => handleBrushPropsChange({ opacity })}
@@ -11334,6 +11334,21 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                 onRedo={handleScopedRedo}
                 onOpenSheet={openMobileSheet}
                 onOpenMixPad={() => openMobileSheet('color')}
+              />
+            )}
+            {chrome.showSideSliders && workspaceModeState.floatingSliders.enabled && (
+              <BrushSideSliders
+                floating
+                containerRef={containerRef}
+                size={sizeValue}
+                onSize={setSizeValue}
+                opacity={brushProps.opacity}
+                onOpacity={(opacity) => handleBrushPropsChange({ opacity })}
+                color={brushProps.color}
+                onSizeDrag={setSizeDragging}
+                width={dockLayout.slidersWidth}
+                dock={slidersDock}
+                orientation="vertical"
               />
             )}
             {chrome.showDesktopMinimalCapsule && (

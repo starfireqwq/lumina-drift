@@ -6,6 +6,8 @@ import { NumberBox } from './ToolOptionsBar';
 import { startDrag } from './DockSystem';
 import { dockActions, SLIDERS_WIDTH_MAX, SLIDERS_WIDTH_MIN, type SlidersDock } from './dockStore';
 import { SLIDERS_DOCK_OPTIONS, slidersDockKey, useBrushSlidersDock } from './useBrushSlidersDock';
+import { useWorkspaceModeState, workspaceModeActions } from './workspaceModeStore';
+import { clampFloatingToolbarPosition } from '../../utils/floatingToolbar';
 import { useWheelStep } from '../../hooks/useWheelStep';
 import { useUiScale } from '../../theme/uiScale';
 import { useI18n } from '../../context/I18nContext';
@@ -264,7 +266,11 @@ export function MobileBrushSliders({ size, onSize, opacity, onOpacity, onSizeDra
   );
 }
 
-function BrushSlidersGrip({ dock }: { dock: SlidersDock }) {
+function BrushSlidersGrip({ dock, floating = false, onFloatDragStart }: {
+  dock: SlidersDock;
+  floating?: boolean;
+  onFloatDragStart?: (e: React.PointerEvent<HTMLButtonElement>) => void;
+}) {
   const { t } = useI18n();
   const menuId = useId();
   const [menuOpen, setMenuOpen] = useState(false);
@@ -291,12 +297,17 @@ function BrushSlidersGrip({ dock }: { dock: SlidersDock }) {
   const selectDock = (next: SlidersDock) => {
     const root = gripRef.current?.closest<HTMLElement>('[data-dock-root]');
     setMenuOpen(false);
+    workspaceModeActions.setFloatingSliders({ enabled: false });
     dockActions.setSlidersDock(next);
     if (root) {
       root.ownerDocument.defaultView?.requestAnimationFrame(() =>
         root.querySelector<HTMLButtonElement>('[data-testid="brush-sliders-grip"]')?.focus({ preventScroll: true }),
       );
     }
+  };
+  const selectFloat = () => {
+    setMenuOpen(false);
+    workspaceModeActions.setFloatingSliders({ enabled: true });
   };
 
   return (
@@ -340,9 +351,9 @@ function BrushSlidersGrip({ dock }: { dock: SlidersDock }) {
       <button ref={gripRef} type="button" data-testid="brush-sliders-grip"
         aria-label={t.slidersDock.title} title={t.slidersDock.title}
         aria-haspopup="menu" aria-expanded={menuOpen} aria-controls={menuOpen ? menuId : undefined}
-        className="flex h-4 w-6 touch-none cursor-grab items-center justify-center rounded text-neutral-400 hover:bg-white/10 hover:text-neutral-100 focus-visible:outline focus-visible:outline-indigo-400 active:cursor-grabbing"
-        {...gripDrag}
-        onPointerDown={menuOpen ? undefined : gripDrag.onPointerDown}
+        className="flex h-4 w-6 touch-none cursor-grab items-center justify-center rounded text-neutral-400 hover:bg-neutral-800/70 hover:text-neutral-100 focus-visible:outline focus-visible:outline-indigo-400 active:cursor-grabbing"
+        {...(floating ? {} : gripDrag)}
+        onPointerDown={menuOpen ? undefined : (floating ? onFloatDragStart : gripDrag.onPointerDown)}
         onContextMenu={(e) => {
           e.preventDefault();
           e.stopPropagation();
@@ -358,10 +369,17 @@ function BrushSlidersGrip({ dock }: { dock: SlidersDock }) {
       </button>
       {menuOpen && (
         <div ref={menuRef} id={menuId} role="menu" aria-label={t.slidersDock.title}
-          className={`atelier-popover absolute w-max max-w-[calc(100vw-1rem)] max-h-[60vh] overflow-auto rounded-lg border p-1 text-xs shadow-lg
-            ${dock.edge === 'right' ? 'right-0' : 'left-0'} ${dock.edge === 'bottom' ? 'bottom-full mb-1' : 'top-full mt-1'}`}>
+          className={`atelier-popover absolute z-40 w-max max-w-[calc(100vw-1rem)] max-h-[60vh] overflow-auto rounded-lg border p-1 text-xs shadow-lg
+            ${dock.edge === 'right' && !floating ? 'right-0' : 'left-0'} ${dock.edge === 'bottom' && !floating ? 'bottom-full mb-1' : 'top-full mt-1'}`}>
+          <button type="button" role="menuitemradio" data-testid="sliders-dock-float" tabIndex={-1} aria-checked={floating}
+            className={`block w-full rounded px-2 py-1 text-left outline-none hover:bg-indigo-500/20 focus:bg-indigo-500/20 ${floating ? 'font-semibold text-indigo-300' : ''}`}
+            onClick={selectFloat}
+          >
+            {t.slidersDock.floatOnCanvas}
+          </button>
+          <div className="my-1 h-px bg-neutral-700/70" />
           {SLIDERS_DOCK_OPTIONS.map((option) => {
-            const selected = option.edge === dock.edge && option.slot === dock.slot;
+            const selected = !floating && option.edge === dock.edge && option.slot === dock.slot;
             return (
               <button key={option.label} type="button" role="menuitemradio" tabIndex={-1} aria-checked={selected}
                 className={`block w-full rounded px-2 py-1 text-left outline-none hover:bg-indigo-500/20 focus:bg-indigo-500/20 ${selected ? 'font-semibold text-indigo-300' : ''}`}
@@ -388,30 +406,83 @@ function BrushSlidersGrip({ dock }: { dock: SlidersDock }) {
   );
 }
 
-/** Brush size and opacity in a docked strip. */
-export const BrushSideSliders: React.FC<BrushSideSlidersProps> = ({ size, onSize, opacity, onOpacity, color, onSizeDrag, orientation, dock, width, onResizeWidth }) => {
+/** Brush size and opacity in a docked or free-floating strip. */
+export const BrushSideSliders: React.FC<BrushSideSlidersProps & {
+  floating?: boolean;
+  containerRef?: React.RefObject<HTMLDivElement | null>;
+}> = ({ size, onSize, opacity, onOpacity, color, onSizeDrag, orientation, dock, width, onResizeWidth, floating = false, containerRef }) => {
   const ui = useUiScale();
-  const horizontal = orientation === 'horizontal';
+  const modeState = useWorkspaceModeState();
+  const hostRef = useRef<HTMLDivElement>(null);
+  const [floatDragging, setFloatDragging] = useState(false);
+  const [floatTilt, setFloatTilt] = useState(0);
+  const horizontal = !floating && orientation === 'horizontal';
   const actualThickness = width ?? Math.round(44 * ui);
   const wide = actualThickness >= 68 * ui;
   const dotLimit = Math.min(wide ? 26 : 22, horizontal ? actualThickness - 4 : Infinity);
   const dot = Math.max(2, Math.min(dotLimit, Math.sqrt(size) * 2.2));
   const sizeBookmarks = useSliderBookmarks('size', size, sizeToPos, (v) => `${v}`, onSize);
   const opacityBookmarks = useSliderBookmarks('opacity', opacity, (v) => v, (v) => `${Math.round(v * 100)}%`, onOpacity);
+
+  const onFloatDragStart = (e: React.PointerEvent<HTMLButtonElement>) => {
+    if (!floating || e.button !== 0) return;
+    const box = hostRef.current?.getBoundingClientRect();
+    const host = containerRef?.current?.getBoundingClientRect();
+    if (!box || !host) return;
+    const startX = e.clientX;
+    const startY = e.clientY;
+    let lastX = startX;
+    const originX = box.left - host.left;
+    const originY = box.top - host.top;
+    let moved = false;
+    setFloatDragging(true);
+    startDrag(e, (dx, dy) => {
+      if (Math.hypot(dx, dy) > 4) moved = true;
+      const curX = startX + dx;
+      const vx = curX - lastX;
+      lastX = curX;
+      if (modeState.springMotion) setFloatTilt(Math.max(-3, Math.min(3, vx * 0.25)));
+      if (!moved) return;
+      const clamped = clampFloatingToolbarPosition(originX + dx, originY + dy, box.width, box.height, host.width, host.height, 8);
+      workspaceModeActions.setFloatingSliders({ enabled: true, pos: clamped });
+    }, () => {
+      setFloatDragging(false);
+      setFloatTilt(0);
+    });
+  };
+
+  const floatPos = floating ? modeState.floatingSliders.pos : null;
+  const containerStyle: React.CSSProperties = floating
+    ? {
+        width: Math.max(46, actualThickness),
+        height: 296,
+        left: floatPos ? `${Math.round(floatPos.x)}px` : '14px',
+        top: floatPos ? `${Math.round(floatPos.y)}px` : '50%',
+        transform: floatPos
+          ? (floatDragging && modeState.springMotion ? `scale(1.03) rotate(${floatTilt.toFixed(2)}deg)` : undefined)
+          : `translateY(-50%)${floatDragging && modeState.springMotion ? ` scale(1.03) rotate(${floatTilt.toFixed(2)}deg)` : ''}`,
+      }
+    : (horizontal ? { height: actualThickness } : { width: actualThickness });
+
   return (
     <div
-      className={`atelier-chrome relative flex shrink-0 select-none ${horizontal
-        ? `w-full min-w-0 items-stretch px-1 ${dock.edge === 'bottom' ? 'border-t' : 'border-b'}`
-        : `flex-col py-1 ${dock.edge === 'right' ? 'border-l' : 'border-r'}`}`}
-      style={horizontal ? { height: actualThickness } : { width: actualThickness }}
-      data-testid="brush-side-sliders"
-      data-orientation={orientation}
-      data-sliders-edge={dock.edge}
-      data-sliders-slot={dock.slot}
+      ref={hostRef}
+      onPointerDown={floating ? (e) => e.stopPropagation() : undefined}
+      className={floating
+        ? 'atelier-popover atelier-frosted-capsule pointer-events-auto absolute z-30 flex flex-col rounded-2xl border py-1.5 select-none shadow-2xl'
+        : `atelier-chrome relative flex shrink-0 select-none ${horizontal
+          ? `w-full min-w-0 items-stretch px-1 ${dock.edge === 'bottom' ? 'border-t' : 'border-b'}`
+          : `flex-col py-1 ${dock.edge === 'right' ? 'border-l' : 'border-r'}`}`}
+      style={containerStyle}
+      data-testid={floating ? 'floating-brush-sliders' : 'brush-side-sliders'}
+      data-dragging={floatDragging ? 'true' : 'false'}
+      data-orientation={horizontal ? 'horizontal' : 'vertical'}
+      data-sliders-edge={floating ? 'float' : dock.edge}
+      data-sliders-slot={floating ? 'float' : dock.slot}
       role="group"
       aria-label="筆刷大小與不透明度"
     >
-      <BrushSlidersGrip dock={dock} />
+      <BrushSlidersGrip dock={dock} floating={floating} onFloatDragStart={onFloatDragStart} />
       <BrushSlider orientation={orientation} label="筆刷大小" position={sizeToPos(size)} valueText={`${size}`} onChange={(p) => onSize(posToSize(p))} onDragChange={onSizeDrag}
         wide={wide} bookmark={sizeBookmarks}
         exact={{ value: size, min: 1, max: MAX_BRUSH_SIZE, onCommit: onSize, wheelStep: (v) => (v >= 100 ? Math.max(5, Math.round(v * 0.08)) : v >= 20 ? 2 : 1) }}

@@ -75,8 +75,8 @@ export const PocketChrome: React.FC<PocketChromeProps> = ({
   const btn = (active: boolean) =>
     `flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition ${
       active
-        ? 'bg-indigo-500/35 text-white ring-1 ring-indigo-400/80'
-        : 'text-neutral-200 hover:bg-white/10 active:scale-95'
+        ? 'bg-indigo-500/30 text-indigo-100 ring-1 ring-indigo-400/80'
+        : 'text-neutral-200 hover:bg-neutral-800/70 active:scale-95'
     }`;
 
   return (
@@ -86,7 +86,7 @@ export const PocketChrome: React.FC<PocketChromeProps> = ({
         <div
           data-testid="pocket-side-sliders"
           onPointerDown={(e) => e.stopPropagation()}
-          className={`atelier-popover pointer-events-auto absolute top-1/2 z-30 flex -translate-y-1/2 flex-col items-center gap-3 rounded-full border border-white/15 bg-neutral-900/75 px-1.5 py-2.5 shadow-xl backdrop-blur-xl ${
+          className={`atelier-popover pointer-events-auto absolute top-1/2 z-30 flex -translate-y-1/2 flex-col items-center gap-3 rounded-full border px-1.5 py-2.5 shadow-xl ${
             sliderSide === 'right' ? 'right-2' : 'left-2'
           }`}
         >
@@ -128,7 +128,7 @@ export const PocketChrome: React.FC<PocketChromeProps> = ({
           data-testid="pocket-more-popover"
           onPointerDown={(e) => e.stopPropagation()}
           style={{ bottom: 'calc(max(0.65rem, env(safe-area-inset-bottom, 0px)) + 3.8rem)' }}
-          className="atelier-popover pointer-events-auto absolute left-1/2 z-30 flex w-[min(352px,calc(100vw-20px))] -translate-x-1/2 flex-col gap-2.5 rounded-2xl border border-white/15 bg-neutral-950/90 p-3 text-xs text-neutral-100 shadow-2xl backdrop-blur-xl"
+          className="atelier-popover pointer-events-auto absolute left-1/2 z-30 flex w-[min(352px,calc(100vw-20px))] -translate-x-1/2 flex-col gap-2.5 rounded-2xl border p-3 text-xs text-neutral-100 shadow-2xl"
         >
           <div className="flex items-center justify-between">
             <span className="text-[11px] font-semibold text-neutral-300">{wm.pocketTools}</span>
@@ -226,7 +226,7 @@ export const PocketChrome: React.FC<PocketChromeProps> = ({
           role="toolbar"
           aria-label={wm.modes.pocket.name}
           onPointerDown={(e) => e.stopPropagation()}
-          className="atelier-popover atelier-frosted-capsule pointer-events-auto flex max-w-full items-center gap-1 rounded-full border border-white/15 bg-neutral-900/80 p-1 shadow-2xl backdrop-blur-xl"
+          className="atelier-popover atelier-frosted-capsule pointer-events-auto flex max-w-full items-center gap-1 !rounded-full border p-1 shadow-2xl"
         >
           {collapsed ? (
             <button

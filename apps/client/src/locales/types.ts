@@ -3400,6 +3400,8 @@ export interface Translations {
     surfaceFrostedMatte: string;
     surfaceLuminaGlow: string;
     surfaceSoftPaper: string;
+    glassOpacityLabel: string;
+    glassOpacityHint: string;
     luminaGlowModeLabel: string;
     luminaGlowModeRainbow: string;
     luminaGlowModeMono: string;
@@ -3494,6 +3496,7 @@ export interface Translations {
   };
   slidersDock: {
     title: string;
+    floatOnCanvas: string;
     top: string;
     bottom: string;
     leftOuter: string;
@@ -3544,6 +3547,9 @@ export interface Translations {
     builtinPresets: Record<'minimal-lineart' | 'minimal-painterly' | 'minimal-pose3d', string>;
     drawerFloat: string;
     drawerMinimizePill: string;
+    drawerSplit: string;
+    drawerFullscreen: string;
+    drawerRestore: string;
     backToProfessional: string;
     backToClassicMobile: string;
     pocketMore: string;

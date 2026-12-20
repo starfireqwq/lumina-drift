@@ -28,11 +28,17 @@ export type DesktopMinimalPreset = {
   updatedAt: number;
 };
 
+export type FloatingSlidersState = {
+  enabled: boolean;
+  pos: { x: number; y: number } | null;
+};
+
 export type WorkspaceModeState = {
   mode: WorkspaceInterfaceMode;
   previousMode: WorkspaceInterfaceMode;
   edgeToEdgeCanvas: boolean;
   springMotion: boolean;
+  floatingSliders: FloatingSlidersState;
   tabletCapsuleItems: QuickCapsuleActionId[];
   desktopMinimal: {
     modules: DesktopMinimalModules;
@@ -77,7 +83,7 @@ const DEFAULT_MODULES: DesktopMinimalModules = {
   statusBar: false,
   canvasTabsBar: true,
   leftToolRail: false,
-  sideSliders: false,
+  sideSliders: true,
 };
 const DEFAULT_CAPSULE: QuickCapsuleConfig = {
   items: ['brush', 'eraser', 'undo', 'redo', 'color', 'layers', 'brushes', 'fitView'],
@@ -93,7 +99,7 @@ const TABLET_CAPSULE_ITEMS: readonly QuickCapsuleActionId[] = [
 export const BUILTIN_DESKTOP_MINIMAL_PRESETS: readonly DesktopMinimalPreset[] = [
   {
     id: 'minimal-lineart', name: 'Line Art', builtin: true, updatedAt: 0, edgeToEdgeCanvas: false,
-    modules: { ...DEFAULT_MODULES, toolOptionsBar: true },
+    modules: { ...DEFAULT_MODULES, toolOptionsBar: true, sideSliders: true },
     capsule: { ...DEFAULT_CAPSULE, items: ['brush', 'eraser', 'lasso', 'undo', 'redo', 'layers', 'mirrorX', 'fitView'] },
   },
   {
@@ -103,7 +109,7 @@ export const BUILTIN_DESKTOP_MINIMAL_PRESETS: readonly DesktopMinimalPreset[] = 
   },
   {
     id: 'minimal-pose3d', name: '3D Pose', builtin: true, updatedAt: 0, edgeToEdgeCanvas: false,
-    modules: { ...DEFAULT_MODULES, statusBar: true },
+    modules: { ...DEFAULT_MODULES, statusBar: true, sideSliders: true },
     capsule: { ...DEFAULT_CAPSULE, items: ['reference3d', 'hand', 'brush', 'eraser', 'layers', 'fitView'] },
   },
 ];
@@ -193,11 +199,18 @@ export function normalizeWorkspaceModeState(raw: unknown): WorkspaceModeState {
   const customPresets = normalizeCustomPresets(desktop.customPresets);
   const activePresetId = [...BUILTIN_DESKTOP_MINIMAL_PRESETS, ...customPresets]
     .find(preset => preset.id === desktop.activePresetId)?.id ?? null;
+  const floatingRaw = asRecord(source.floatingSliders);
+  const floatPosRaw = asRecord(floatingRaw.pos);
+  const floatingSliders: FloatingSlidersState = {
+    enabled: floatingRaw.enabled === true,
+    pos: isFiniteNumber(floatPosRaw.x) && isFiniteNumber(floatPosRaw.y) ? { x: floatPosRaw.x, y: floatPosRaw.y } : null,
+  };
   return {
     mode: normalizeMode(source.mode),
     previousMode: normalizeMode(source.previousMode),
     edgeToEdgeCanvas: source.edgeToEdgeCanvas === true,
     springMotion: typeof source.springMotion === 'boolean' ? source.springMotion : true,
+    floatingSliders,
     tabletCapsuleItems: normalizeItems(source.tabletCapsuleItems, TABLET_CAPSULE_ITEMS),
     desktopMinimal: {
       modules: normalizeModules(desktop.modules),
@@ -383,6 +396,14 @@ export const workspaceModeActions = {
   setSpringMotion(enabled: boolean): void {
     if (enabled === state.springMotion) return;
     commit({ ...state, springMotion: enabled });
+  },
+  setFloatingSliders(patch: Partial<FloatingSlidersState>): void {
+    const next: FloatingSlidersState = {
+      enabled: typeof patch.enabled === 'boolean' ? patch.enabled : state.floatingSliders.enabled,
+      pos: patch.pos === undefined ? state.floatingSliders.pos : patch.pos,
+    };
+    if (next.enabled === state.floatingSliders.enabled && JSON.stringify(next.pos) === JSON.stringify(state.floatingSliders.pos)) return;
+    commit({ ...state, floatingSliders: next });
   },
   setDesktopMinimalModule(key: DesktopMinimalModuleKey, visible: boolean): void {
     setDesktopMinimalModules({ [key]: visible });

@@ -291,7 +291,7 @@ export const QuickCapsuleBar: React.FC<QuickCapsuleBarProps> = ({
         data-dragging={dragging ? 'true' : 'false'}
         onPointerDown={(e) => e.stopPropagation()}
         style={inlineStyle}
-        className={`atelier-popover atelier-frosted-capsule pointer-events-auto absolute z-30 flex max-w-[calc(100vw-20px)] items-center gap-1 rounded-full border border-white/15 bg-neutral-900/75 p-1.5 text-neutral-100 shadow-2xl backdrop-blur-xl ${
+        className={`atelier-popover atelier-frosted-capsule pointer-events-auto absolute z-30 flex max-w-[calc(100vw-20px)] items-center gap-1 !rounded-full border p-1.5 text-neutral-100 shadow-2xl ${
           isVertical ? 'flex-col max-h-[calc(100%-24px)]' : 'flex-row'
         } ${positionClass}`}
       >
@@ -306,9 +306,9 @@ export const QuickCapsuleBar: React.FC<QuickCapsuleBarProps> = ({
             onPointerUp={onDragEnd}
             onPointerCancel={onDragEnd}
             style={{ touchAction: 'none' }}
-            className="flex h-7 w-7 shrink-0 cursor-grab items-center justify-center rounded-full text-neutral-400 hover:bg-white/10 hover:text-white active:cursor-grabbing"
+            className="flex h-8 w-8 shrink-0 cursor-grab items-center justify-center rounded-full text-neutral-400 hover:bg-neutral-800/70 hover:text-neutral-100 active:cursor-grabbing"
           >
-            <GripHorizontal className="h-3.5 w-3.5" />
+            <GripHorizontal className="h-4 w-4" />
           </button>
         )}
 
@@ -333,9 +333,9 @@ export const QuickCapsuleBar: React.FC<QuickCapsuleBarProps> = ({
                     title={wm.actions.color}
                     aria-label={wm.actions.color}
                     style={{ touchAction: 'none' }}
-                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full hover:bg-white/10"
+                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full hover:bg-neutral-800/70"
                   >
-                    <span className="h-5 w-5 rounded-full border-2 border-white/85 shadow" style={{ backgroundColor: color }} />
+                    <span className="h-5 w-5 rounded-full border-2 border-neutral-100/85 shadow" style={{ backgroundColor: color }} />
                   </button>
                 );
               }
@@ -351,8 +351,8 @@ export const QuickCapsuleBar: React.FC<QuickCapsuleBarProps> = ({
                   onClick={() => runAction(id)}
                   className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition disabled:opacity-35 ${
                     active
-                      ? 'bg-indigo-500/35 text-white ring-1 ring-indigo-400/80'
-                      : 'text-neutral-200 hover:bg-white/10'
+                      ? 'bg-indigo-500/30 text-indigo-100 ring-1 ring-indigo-400/80'
+                      : 'text-neutral-200 hover:bg-neutral-800/70'
                   }`}
                 >
                   <Icon className="h-4 w-4" aria-hidden />
@@ -362,7 +362,7 @@ export const QuickCapsuleBar: React.FC<QuickCapsuleBarProps> = ({
           </div>
         )}
 
-        <div className={isVertical ? 'my-0.5 h-px w-5 bg-white/15' : 'mx-0.5 h-5 w-px bg-white/15'} />
+        <div className={isVertical ? 'my-0.5 h-px w-5 bg-neutral-700/80' : 'mx-0.5 h-5 w-px bg-neutral-700/80'} />
 
         <button
           type="button"
@@ -372,7 +372,7 @@ export const QuickCapsuleBar: React.FC<QuickCapsuleBarProps> = ({
           aria-label={wm.capsuleCustomize}
           onClick={() => setCustomizerOpen((v) => !v)}
           className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition ${
-            customizerOpen ? 'bg-indigo-500/35 text-white ring-1 ring-indigo-400/80' : 'text-neutral-300 hover:bg-white/10 hover:text-white'
+            customizerOpen ? 'bg-indigo-500/30 text-indigo-100 ring-1 ring-indigo-400/80' : 'text-neutral-300 hover:bg-neutral-800/70 hover:text-neutral-100'
           }`}
         >
           <SlidersHorizontal className="h-4 w-4" aria-hidden />
@@ -385,7 +385,7 @@ export const QuickCapsuleBar: React.FC<QuickCapsuleBarProps> = ({
             title={collapsed ? wm.capsuleExpand : wm.capsuleCollapse}
             aria-label={collapsed ? wm.capsuleExpand : wm.capsuleCollapse}
             onClick={() => workspaceModeActions.setDesktopCapsule({ collapsed: !collapsed })}
-            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-neutral-300 hover:bg-white/10 hover:text-white"
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-neutral-300 hover:bg-neutral-800/70 hover:text-neutral-100"
           >
             {collapsed ? <ChevronDown className="h-4 w-4" /> : <ChevronUp className="h-4 w-4" />}
           </button>
@@ -397,7 +397,7 @@ export const QuickCapsuleBar: React.FC<QuickCapsuleBarProps> = ({
           title={wm.backToProfessional}
           aria-label={wm.backToProfessional}
           onClick={() => workspaceModeActions.setMode('professional')}
-          className="flex h-8 shrink-0 items-center gap-1 rounded-full bg-indigo-500/25 px-2.5 text-[11px] font-medium text-indigo-100 hover:bg-indigo-500/40"
+          className="flex h-8 shrink-0 items-center gap-1 rounded-full bg-indigo-500/25 px-2.5 text-[11px] font-medium text-indigo-200 hover:bg-indigo-500/40"
         >
           <Monitor className="h-3.5 w-3.5" aria-hidden />
           {!isVertical && !collapsed && <span className="hidden sm:inline">{wm.modes.professional.short}</span>}

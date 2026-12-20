@@ -1,15 +1,19 @@
 import React, { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
+  applyGlassOpacity,
   applyLuminaGlowSettings,
   applySurfaceStyle,
   applyTheme,
+  clampGlassOpacity,
   CustomThemeSettings,
+  loadGlassOpacity,
   loadLuminaGlowSettings,
   loadSurfaceStyle,
   loadThemeSettings,
   LuminaGlowSettings,
   normalizeLuminaGlowSettings,
   resolveTheme,
+  saveGlassOpacity,
   saveLuminaGlowSettings,
   saveSurfaceStyle,
   saveThemeSettings,
@@ -42,6 +46,8 @@ interface I18nContextType {
   setCustomTheme: (custom: CustomThemeSettings) => void;
   surfaceStyle: SurfaceStyle;
   setSurfaceStyle: (surface: SurfaceStyle) => void;
+  glassOpacity: number;
+  setGlassOpacity: (opacity: number) => void;
   luminaGlowSettings: LuminaGlowSettings;
   setLuminaGlowSettings: (settings: LuminaGlowSettings) => void;
 }
@@ -76,6 +82,7 @@ export const I18nProvider: React.FC<I18nProviderProps> = ({
   const { id: themeId, custom: customTheme } = themeState;
   const theme: 'dark' | 'light' = resolveTheme(themeId, customTheme).base === 'light' ? 'light' : 'dark';
   const [surfaceStyle, setSurfaceStyleState] = useState<SurfaceStyle>(loadSurfaceStyle);
+  const [glassOpacity, setGlassOpacityState] = useState<number>(loadGlassOpacity);
   const [luminaGlowSettings, setLuminaGlowState] = useState<LuminaGlowSettings>(loadLuminaGlowSettings);
 
   // Fallback async hydration when I18nProvider is mounted without preloaded initialTranslations.
@@ -122,6 +129,7 @@ export const I18nProvider: React.FC<I18nProviderProps> = ({
   const setTheme = (newTheme: 'dark' | 'light') => setThemeId(newTheme);
   const toggleTheme = () => setThemeId(theme === 'dark' ? 'light' : 'dark');
   const setSurfaceStyle = (surface: SurfaceStyle) => setSurfaceStyleState(surface);
+  const setGlassOpacity = (opacity: number) => setGlassOpacityState(clampGlassOpacity(opacity));
   const setLuminaGlowSettings = (settings: LuminaGlowSettings) => setLuminaGlowState(normalizeLuminaGlowSettings(settings));
 
   // Layout effect: the theme is on the page in the same commit (the animated switch snapshots right after it)
@@ -134,6 +142,11 @@ export const I18nProvider: React.FC<I18nProviderProps> = ({
     applySurfaceStyle(surfaceStyle);
     saveSurfaceStyle(surfaceStyle);
   }, [surfaceStyle]);
+
+  useLayoutEffect(() => {
+    applyGlassOpacity(glassOpacity);
+    saveGlassOpacity(glassOpacity);
+  }, [glassOpacity]);
 
   useLayoutEffect(() => {
     applyLuminaGlowSettings(luminaGlowSettings);
@@ -157,6 +170,8 @@ export const I18nProvider: React.FC<I18nProviderProps> = ({
     setCustomTheme,
     surfaceStyle,
     setSurfaceStyle,
+    glassOpacity,
+    setGlassOpacity,
     luminaGlowSettings,
     setLuminaGlowSettings,
   };

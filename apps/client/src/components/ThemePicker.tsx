@@ -6,6 +6,9 @@ import {
   applyTheme,
   contrastRatio,
   CustomThemeSettings,
+  isGlassSurface,
+  MAX_GLASS_OPACITY,
+  MIN_GLASS_OPACITY,
   LuminaGlowMode,
   LuminaGlowSettings,
   resolveTheme,
@@ -131,7 +134,7 @@ const centerOf = (e: React.MouseEvent) => {
 export const ThemePicker: React.FC<{ compact?: boolean }> = ({ compact }) => {
   const {
     t, themeId, setThemeId, customTheme, setCustomTheme,
-    surfaceStyle, setSurfaceStyle, luminaGlowSettings, setLuminaGlowSettings,
+    surfaceStyle, setSurfaceStyle, glassOpacity, setGlassOpacity, luminaGlowSettings, setLuminaGlowSettings,
   } = useI18n();
   const ids: ThemeId[] = [...THEME_PRESETS.map((p) => p.id), 'custom'];
   const [anim, setAnim] = useState<ThemeAnim>(loadThemeAnim);
@@ -346,6 +349,28 @@ export const ThemePicker: React.FC<{ compact?: boolean }> = ({ compact }) => {
             );
           })}
         </div>
+        {isGlassSurface(surfaceStyle) && (
+          <div className="mt-1 flex flex-col gap-1.5 rounded-lg border border-neutral-700 bg-neutral-950/50 p-2.5 text-xs" data-testid="glass-opacity-panel">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] font-medium text-neutral-200">{t.settings.glassOpacityLabel}</span>
+              <span className="font-mono text-[11px] tabular-nums text-indigo-300" data-testid="glass-opacity-value">
+                {Math.round(glassOpacity * 100)}%
+              </span>
+            </div>
+            <input
+              type="range"
+              data-testid="glass-opacity-slider"
+              aria-label={t.settings.glassOpacityLabel}
+              min={Math.round(MIN_GLASS_OPACITY * 100)}
+              max={Math.round(MAX_GLASS_OPACITY * 100)}
+              step={1}
+              value={Math.round(glassOpacity * 100)}
+              onChange={(e) => setGlassOpacity(Number(e.target.value) / 100)}
+              className="w-full cursor-pointer"
+            />
+            <span className="text-[10px] leading-snug text-neutral-400">{t.settings.glassOpacityHint}</span>
+          </div>
+        )}
         {surfaceStyle === 'lumina-glow' && (
           <div className="mt-1 flex flex-col gap-2 rounded-lg border border-neutral-700 bg-neutral-950/50 p-2.5 text-xs">
             <div className="flex flex-wrap items-center justify-between gap-2">
