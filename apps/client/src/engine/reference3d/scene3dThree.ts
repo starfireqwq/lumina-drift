@@ -11,8 +11,9 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader.js';
 import { GLTFExporter } from 'three/examples/jsm/exporters/GLTFExporter.js';
 import { clampLensFov, lensScale, type CameraPerspectiveConfig, type LensProjection } from '@atelier/shared';
-import { MANNEQUIN_JOINTS, type MannequinJoint, type Obj3D, type OverlayStyle, type PropKind, type Scene3D } from './scene3d';
+import { MANNEQUIN_JOINTS, type AmbientPresetId, type MannequinJoint, type Obj3D, type OverlayStyle, type PropKind, type Scene3D, type Scene3DLight } from './scene3d';
 import { getModel, scene3dStore } from './scene3dStore';
+import { AMBIENT_PRESET_PALETTES, buildCelGradientData, buildEnvironmentCanvas } from './scene3dLighting';
 
 const DEG = Math.PI / 180;
 
@@ -131,8 +132,74 @@ function propParts(kind: PropKind): Part[] {
   }
 }
 
+function buildFoldedCardGeometry(): THREE.BufferGeometry {
+  // Open greeting card: left page (-x) and right page (+x) hinged along x=0, clean UV [0..1] across full spread
+  const halfW = 0.85;
+  const h = 1.25;
+  const foldRad = 18 * DEG;
+  const zEdge = Math.sin(foldRad) * halfW;
+  const xEdge = Math.cos(foldRad) * halfW;
+  const positions = new Float32Array([
+    // Left page (u: 0 -> 0.5)
+    -xEdge, 0, zEdge,
+    0, 0, 0,
+    0, h, 0,
+    -xEdge, h, zEdge,
+    // Right page (u: 0.5 -> 1.0)
+    0, 0, 0,
+    xEdge, 0, zEdge,
+    xEdge, h, zEdge,
+    0, h, 0,
+  ]);
+  const uvs = new Float32Array([
+    0, 0, 0.5, 0, 0.5, 1, 0, 1,
+    0.5, 0, 1, 0, 1, 1, 0.5, 1,
+  ]);
+  const indices = [0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7];
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  g.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+  g.setIndex(indices);
+  g.computeVertexNormals();
+  return g;
+}
+
+const foldedCardGeom = buildFoldedCardGeometry();
+const flatCardGeom = new THREE.PlaneGeometry(1.4, 1.8, 1, 1);
+const mugBodyGeom = new THREE.CylinderGeometry(0.36, 0.33, 0.88, 36, 1, false);
+const mugHandleGeom = new THREE.TorusGeometry(0.22, 0.045, 14, 24, Math.PI);
+
 function buildProp(kind: PropKind, material: THREE.Material): THREE.Group {
   const g = new THREE.Group();
+  if (kind === 'folded_card') {
+    const m = new THREE.Mesh(foldedCardGeom, material);
+    m.position.set(0, 0.15, 0);
+    m.castShadow = true;
+    m.receiveShadow = true;
+    g.add(m);
+    return g;
+  }
+  if (kind === 'flat_card') {
+    const m = new THREE.Mesh(flatCardGeom, material);
+    m.position.set(0, 0.95, 0);
+    m.castShadow = true;
+    m.receiveShadow = true;
+    g.add(m);
+    return g;
+  }
+  if (kind === 'mug') {
+    const body = new THREE.Mesh(mugBodyGeom, material);
+    body.position.set(0, 0.44, 0);
+    body.castShadow = true;
+    body.receiveShadow = true;
+    const handle = new THREE.Mesh(mugHandleGeom, material);
+    handle.position.set(0.35, 0.46, 0);
+    handle.rotation.z = -Math.PI / 2;
+    handle.castShadow = true;
+    handle.receiveShadow = true;
+    g.add(body, handle);
+    return g;
+  }
   for (const p of propParts(kind)) {
     const geom = p.g === 'cyl' ? unitCylinder : p.g === 'sphere' ? unitSphere : p.g === 'cone' ? unitCone : unitBox;
     const m = block(geom, p.s, p.c, material);
@@ -187,13 +254,26 @@ function buildStandIn(o: Obj3D, material: THREE.Material): THREE.Mesh {
 
 // ---------------------------------------------------------------- scene graph
 
+import { getSurfacePaintTextures } from './surfacePaintBus';
+
+export interface SurfacePaintTextures {
+  albedoMap: THREE.CanvasTexture;
+  mrMap: THREE.CanvasTexture;
+  bumpMap: THREE.CanvasTexture;
+  bumpScale: number;
+  revision: number;
+}
+
 interface Entry {
   root: THREE.Group;
   signature: string;
   material: THREE.MeshStandardMaterial;
+  toonMaterial: THREE.MeshToonMaterial;
+  unlitMaterial: THREE.MeshBasicMaterial;
   joints?: Map<MannequinJoint, THREE.Group>;
   body?: THREE.Group;
   poseKey?: string;
+  paintRevision?: number;
   /** Imported model whose file is not on this device: a stand-in box, rebuilt when a file arrives */
   standIn?: { epoch: number };
 }
@@ -203,17 +283,24 @@ const signatureOf = (o: Obj3D) => `${o.kind}|${o.prop ?? ''}|${o.modelHash ?? ''
 export class Scene3DGraph {
   readonly scene = new THREE.Scene();
   readonly objects = new THREE.Group();
-  readonly hemi = new THREE.HemisphereLight(0xffffff, 0x8a8f99, 1.1);
+  readonly hemi = new THREE.HemisphereLight(0xffffff, 0x8a8f99, 0.7);
+  readonly ambient = new THREE.AmbientLight(0xdbeafe, 0.45);
   readonly sun = new THREE.DirectionalLight(0xffffff, 2.2);
   readonly shadowCatcher: THREE.Mesh;
   private entries = new Map<string, Entry>();
   private style: OverlayStyle = 'shaded';
   private lineColor = new THREE.Color('#1f2937');
   private onAsyncChange: () => void;
+  private celKey = '';
+  private celTexture: THREE.DataTexture | null = null;
+  private envKey = '';
+  private envTexture: THREE.Texture | null = null;
+  private lastLight: Scene3DLight | null = null;
+  private outlineMat = new THREE.MeshBasicMaterial({ color: 0x111827, side: THREE.BackSide });
 
   constructor(onAsyncChange: () => void = () => {}) {
     this.onAsyncChange = onAsyncChange;
-    this.scene.add(this.objects, this.hemi, this.sun, this.sun.target);
+    this.scene.add(this.objects, this.hemi, this.ambient, this.sun, this.sun.target);
     this.sun.castShadow = true;
     this.sun.shadow.mapSize.set(2048, 2048);
     const sc = this.sun.shadow.camera;
@@ -235,7 +322,71 @@ export class Scene3DGraph {
     return this.entries.get(id)?.joints?.get(joint) ?? null;
   }
 
+  private ensureCelTexture(light: Scene3DLight): THREE.DataTexture | null {
+    if (light.shading === 'smooth') return null;
+    const key = `${light.shading}|${light.sharpness.toFixed(3)}|${light.celThreshold.toFixed(3)}|${light.shadowColor}`;
+    if (key === this.celKey && this.celTexture) return this.celTexture;
+    this.celKey = key;
+    this.celTexture?.dispose();
+    const data = buildCelGradientData(light.shading, light.sharpness, light.celThreshold, light.shadowColor, 256);
+    const tex = new THREE.DataTexture(data, 256, 1, THREE.RGBAFormat);
+    tex.minFilter = THREE.LinearFilter;
+    tex.magFilter = THREE.LinearFilter;
+    tex.generateMipmaps = false;
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.needsUpdate = true;
+    this.celTexture = tex;
+    return tex;
+  }
+
+  private ensureEnvironment(light: Scene3DLight) {
+    const amb = light.ambient;
+    const key = amb.mode === 'image'
+      ? `image|${amb.imageDataUrl ?? ''}`
+      : amb.mode === 'preset'
+        ? `preset|${amb.preset}`
+        : `color|${amb.color}`;
+    if (key === this.envKey && this.envTexture) return;
+    this.envKey = key;
+    if (this.envTexture) {
+      this.envTexture.dispose();
+      this.envTexture = null;
+    }
+    if (amb.mode === 'image' && amb.imageDataUrl && typeof Image !== 'undefined') {
+      const img = new Image();
+      img.crossOrigin = 'anonymous';
+      const targetKey = key;
+      img.onload = () => {
+        if (this.envKey !== targetKey) return;
+        const tex = new THREE.Texture(img);
+        tex.mapping = THREE.EquirectangularReflectionMapping;
+        tex.colorSpace = THREE.SRGBColorSpace;
+        tex.needsUpdate = true;
+        this.envTexture?.dispose();
+        this.envTexture = tex;
+        this.scene.environment = tex;
+        this.onAsyncChange();
+      };
+      img.src = amb.imageDataUrl;
+      return;
+    }
+    if (typeof document === 'undefined') return;
+    const preset: AmbientPresetId = amb.mode === 'preset' ? amb.preset : 'metallicStudio';
+    const canvas = buildEnvironmentCanvas(preset, amb.mode === 'color' ? amb.color : undefined);
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.mapping = THREE.EquirectangularReflectionMapping;
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.needsUpdate = true;
+    this.envTexture = tex;
+    this.scene.environment = tex;
+  }
+
   sync(scene: Scene3D) {
+    const light = scene.light;
+    this.lastLight = light;
+    const celTex = this.ensureCelTexture(light);
+    this.ensureEnvironment(light);
+
     const seen = new Set<string>();
     for (const o of scene.objects) {
       seen.add(o.id);
@@ -250,19 +401,91 @@ export class Scene3DGraph {
       e.root.rotation.set(o.rotation[0] * DEG, o.rotation[1] * DEG, o.rotation[2] * DEG, 'XYZ');
       e.root.scale.set(...o.scale);
       e.root.visible = o.visible;
-      e.material.color.set(o.color);
+
+      const paint = (getSurfacePaintTextures(o.id) as SurfacePaintTextures | null) ?? null;
+      const paintChanged = (paint?.revision ?? -1) !== (e.paintRevision ?? -1);
+      if (paintChanged) {
+        e.paintRevision = paint?.revision ?? -1;
+        this.bindPaintTextures(e, paint, o.color);
+      }
+      if (!paint) {
+        e.material.color.set(o.color);
+        e.toonMaterial.color.set(o.color);
+        e.unlitMaterial.color.set(o.color);
+      } else {
+        e.material.color.set('#ffffff');
+        e.toonMaterial.color.set('#ffffff');
+        e.unlitMaterial.color.set('#ffffff');
+      }
+      e.toonMaterial.gradientMap = celTex;
+      e.toonMaterial.needsUpdate = true;
+      const envBoost = light.ambient.mode === 'preset'
+        ? AMBIENT_PRESET_PALETTES[light.ambient.preset].envIntensity
+        : 1.25;
+      e.material.envMapIntensity = Math.max(0.2, envBoost * (0.65 + light.ambient.intensity * 0.85));
+
       if (o.kind === 'mannequin') this.applyPose(e, o);
     }
     for (const id of [...this.entries.keys()]) if (!seen.has(id)) this.dispose(id);
-    const { azimuth, elevation, intensity, shadows } = scene.light;
-    const el = elevation * DEG;
-    const az = azimuth * DEG;
+
+    const el = light.elevation * DEG;
+    const az = light.azimuth * DEG;
     this.sun.position.set(Math.cos(el) * Math.sin(az) * 30, Math.sin(el) * 30, Math.cos(el) * Math.cos(az) * 30);
-    this.sun.intensity = 2.2 * intensity;
-    this.hemi.intensity = 0.6 + 0.5 * intensity;
-    this.sun.castShadow = shadows;
-    this.shadowCatcher.visible = shadows;
+    this.sun.color.set(light.color);
+    this.sun.intensity = light.receiveLight ? 2.4 * light.intensity : 0;
+    this.sun.castShadow = light.shadows && light.receiveLight;
+    this.shadowCatcher.visible = light.shadows && this.style === 'shaded';
+
+    const amb = light.ambient;
+    if (amb.mode === 'preset') {
+      const pal = AMBIENT_PRESET_PALETTES[amb.preset];
+      this.hemi.color.set(pal.sky);
+      this.hemi.groundColor.set(pal.ground);
+      this.hemi.intensity = light.receiveLight ? (0.45 + amb.intensity * 0.95) : 0;
+      this.ambient.color.set(pal.sky);
+      this.ambient.intensity = light.receiveLight ? amb.intensity * 0.35 : 0;
+    } else {
+      this.hemi.color.set(amb.color);
+      this.hemi.groundColor.set(light.shadowColor);
+      this.hemi.intensity = light.receiveLight ? (0.35 + amb.intensity * 0.7) : 0;
+      this.ambient.color.set(amb.color);
+      this.ambient.intensity = light.receiveLight ? amb.intensity * 0.55 : 0;
+    }
+
     this.lineColor.set(scene.overlay.lineColor);
+    this.outlineMat.color.set(scene.overlay.lineColor);
+    for (const e of this.entries.values()) this.applyStyleTo(e.root, e);
+  }
+
+  private bindPaintTextures(e: Entry, paint: SurfacePaintTextures | null, baseColor: string) {
+    if (paint) {
+      e.material.map = paint.albedoMap;
+      e.material.roughnessMap = paint.mrMap;
+      e.material.metalnessMap = paint.mrMap;
+      e.material.bumpMap = paint.bumpMap;
+      e.material.bumpScale = paint.bumpScale;
+      e.material.roughness = 1.0;
+      e.material.metalness = 1.0;
+      e.material.flatShading = false;
+      e.material.side = THREE.DoubleSide;
+      e.toonMaterial.map = paint.albedoMap;
+      e.toonMaterial.side = THREE.DoubleSide;
+      e.unlitMaterial.map = paint.albedoMap;
+      e.unlitMaterial.side = THREE.DoubleSide;
+    } else {
+      e.material.map = null;
+      e.material.roughnessMap = null;
+      e.material.metalnessMap = null;
+      e.material.bumpMap = null;
+      e.material.roughness = 0.82;
+      e.material.metalness = 0.04;
+      e.material.color.set(baseColor);
+      e.toonMaterial.map = null;
+      e.unlitMaterial.map = null;
+    }
+    e.material.needsUpdate = true;
+    e.toonMaterial.needsUpdate = true;
+    e.unlitMaterial.needsUpdate = true;
   }
 
   /** Keeps the shadow box around the camera so shadows stay sharp wherever it stands */
@@ -273,10 +496,27 @@ export class Scene3DGraph {
   }
 
   private build(o: Obj3D, signature: string): Entry {
-    const material = new THREE.MeshStandardMaterial({ color: o.color, roughness: 0.85, metalness: 0, flatShading: true });
+    const smoothSurface = o.prop === 'folded_card' || o.prop === 'flat_card' || o.prop === 'mug' || o.prop === 'sphere' || o.prop === 'cylinder';
+    const doubleSide = o.prop === 'folded_card' || o.prop === 'flat_card';
+    const material = new THREE.MeshStandardMaterial({
+      color: o.color,
+      roughness: smoothSurface ? 0.72 : 0.85,
+      metalness: 0.04,
+      flatShading: !smoothSurface,
+      side: doubleSide ? THREE.DoubleSide : THREE.FrontSide,
+    });
+    const toonMaterial = new THREE.MeshToonMaterial({
+      color: o.color,
+      gradientMap: this.celTexture,
+      side: doubleSide ? THREE.DoubleSide : THREE.FrontSide,
+    });
+    const unlitMaterial = new THREE.MeshBasicMaterial({
+      color: o.color,
+      side: doubleSide ? THREE.DoubleSide : THREE.FrontSide,
+    });
     const root = new THREE.Group();
     root.userData.objectId = o.id;
-    const entry: Entry = { root, signature, material };
+    const entry: Entry = { root, signature, material, toonMaterial, unlitMaterial };
     if (o.kind === 'mannequin') {
       const { body, joints } = buildMannequin(material);
       body.scale.setScalar(o.build ?? 1);
@@ -305,13 +545,13 @@ export class Scene3DGraph {
           }
         });
         root.add(copy);
-        this.applyStyleTo(root);
+        this.applyStyleTo(root, entry);
         this.onAsyncChange();
       });
     }
     root.traverse((child) => { child.userData.objectId = o.id; });
     this.objects.add(root);
-    this.applyStyleTo(root);
+    this.applyStyleTo(root, entry);
     return entry;
   }
 
@@ -351,6 +591,8 @@ export class Scene3DGraph {
     if (!e) return;
     this.objects.remove(e.root);
     e.material.dispose();
+    e.toonMaterial.dispose();
+    e.unlitMaterial.dispose();
     e.root.traverse((child) => {
       const edges = child.userData.edges as THREE.LineSegments | undefined;
       edges?.geometry.dispose();
@@ -363,20 +605,26 @@ export class Scene3DGraph {
   setStyle(style: OverlayStyle) {
     if (this.style === style) return;
     this.style = style;
-    for (const e of this.entries.values()) this.applyStyleTo(e.root);
+    for (const e of this.entries.values()) this.applyStyleTo(e.root, e);
   }
 
   private depthOnly = new THREE.MeshBasicMaterial({ colorWrite: false, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 });
   private flat = new THREE.MeshBasicMaterial({ color: 0x1f2937 });
   private lineMaterial = new THREE.LineBasicMaterial({ color: 0x1f2937 });
 
-  private applyStyleTo(root: THREE.Object3D) {
+  private applyStyleTo(root: THREE.Object3D, entry?: Entry) {
     this.flat.color.copy(this.lineColor);
     this.lineMaterial.color.copy(this.lineColor);
+    const light = this.lastLight;
+    const useCel = Boolean(light && light.receiveLight && light.shading !== 'smooth');
+    const useUnlit = Boolean(light && !light.receiveLight);
+    const showOutline = Boolean(this.style === 'shaded' && light?.outlineEnabled && (light?.outlineWidth ?? 0) > 0);
+    const outlineScale = 1 + (light?.outlineWidth ?? 0) * 0.0045;
+
     const meshes: THREE.Mesh[] = [];
     root.traverse((child) => {
       const mesh = child as THREE.Mesh;
-      if (mesh.isMesh && !mesh.userData.edgeOf) meshes.push(mesh);
+      if (mesh.isMesh && !mesh.userData.edgeOf && !mesh.userData.outlineOf) meshes.push(mesh);
     });
     for (const mesh of meshes) {
       if (!mesh.userData.ownMaterial) mesh.userData.ownMaterial = mesh.material;
@@ -389,8 +637,44 @@ export class Scene3DGraph {
         mesh.userData.edges = edges;
       }
       if (edges) edges.visible = this.style === 'lineart';
-      mesh.material = this.style === 'lineart' ? this.depthOnly : this.style === 'silhouette' ? this.flat : mesh.userData.ownMaterial;
-      mesh.castShadow = this.style === 'shaded';
+
+      let outline = mesh.userData.outline as THREE.Mesh | undefined;
+      if (showOutline && !outline) {
+        outline = new THREE.Mesh(mesh.geometry, this.outlineMat);
+        outline.userData.outlineOf = true;
+        outline.raycast = () => {};
+        mesh.add(outline);
+        mesh.userData.outline = outline;
+      }
+      if (outline) {
+        outline.visible = showOutline;
+        outline.scale.setScalar(outlineScale);
+      }
+
+      if (this.style === 'lineart') {
+        mesh.material = this.depthOnly;
+      } else if (this.style === 'silhouette') {
+        mesh.material = this.flat;
+      } else if (entry && !mesh.userData.keepMaterial) {
+        mesh.material = useUnlit ? entry.unlitMaterial : useCel ? entry.toonMaterial : entry.material;
+      } else if (mesh.userData.keepMaterial && useCel) {
+        if (!mesh.userData.celClone) {
+          const src = Array.isArray(mesh.userData.ownMaterial) ? mesh.userData.ownMaterial[0] : mesh.userData.ownMaterial;
+          const toon = new THREE.MeshToonMaterial({
+            color: (src as THREE.MeshStandardMaterial)?.color?.clone?.() ?? new THREE.Color('#ffffff'),
+            map: (src as THREE.MeshStandardMaterial)?.map ?? null,
+            gradientMap: this.celTexture,
+          });
+          mesh.userData.celClone = toon;
+        }
+        const toon = mesh.userData.celClone as THREE.MeshToonMaterial;
+        toon.gradientMap = this.celTexture;
+        toon.needsUpdate = true;
+        mesh.material = toon;
+      } else {
+        mesh.material = mesh.userData.ownMaterial;
+      }
+      mesh.castShadow = this.style === 'shaded' && (light?.shadows !== false);
     }
     if (this.style !== 'shaded') this.shadowCatcher.visible = false;
   }
@@ -403,7 +687,7 @@ export class Scene3DGraph {
       const copy = e.root.clone(true);
       copy.traverse((child) => {
         const mesh = child as THREE.Mesh;
-        if (mesh.userData.edgeOf) child.removeFromParent();
+        if (mesh.userData.edgeOf || mesh.userData.outlineOf) child.removeFromParent();
         else if (mesh.isMesh && mesh.userData.ownMaterial) mesh.material = mesh.userData.ownMaterial;
       });
       copy.userData = { luminaPlacement: { position: copy.position.toArray(), rotation: [copy.rotation.x / DEG, copy.rotation.y / DEG, copy.rotation.z / DEG], scale: copy.scale.toArray() } };

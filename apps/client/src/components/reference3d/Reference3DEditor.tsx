@@ -3,7 +3,7 @@
  * place block props and imported models, and turn the camera that the perspective ruler shares.
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { Box, Camera, Copy, Download, Eye, EyeOff, Layers, Move3d, PersonStanding, Redo2, RotateCw, Scaling, Trash2, Undo2, Upload } from 'lucide-react';
+import { Box, Camera, Copy, Download, Eye, EyeOff, Layers, Move3d, Paintbrush, PersonStanding, Redo2, RotateCw, Scaling, Trash2, Undo2, Upload } from 'lucide-react';
 import { CAMERA_FOV_MIN, CAMERA_PITCH_LIMIT, CAMERA_ROLL_LIMIT, CAMERA_YAW_LIMIT, LENS_PROJECTIONS, cameraFovMax, type LensProjection } from '@atelier/shared';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js';
@@ -12,12 +12,16 @@ import {
 } from '../../engine/reference3d/scene3dThree';
 import {
   MANNEQUIN_JOINTS, MANNEQUIN_POSES, POSE_IDS, PROP_KINDS, createMannequin, createProp, loadModelPlacement, mirrorPose,
-  newObjectId, saveModelPlacement, type MannequinJoint, type ModelFormat, type Obj3D, type OverlayStyle, type PropKind, type Vec3,
+  newObjectId, saveModelPlacement, type AmbientPresetId, type MannequinJoint, type ModelFormat, type Obj3D, type OverlayStyle, type PropKind, type ShadingStyle, type Vec3,
 } from '../../engine/reference3d/scene3d';
 import { MODEL_MAX_BYTES, hasModel, putModel, scene3dStore } from '../../engine/reference3d/scene3dStore';
 import { useI18n } from '../../context/I18nContext';
-import { effectiveLens, followsRuler, pushLensToRuler, rulerCamera, useRulerState, useScene3D, writeLens } from './scene3dHooks';
+import { effectiveLens, followsRuler, pushLensToRuler, rulerCamera, useRulerState, useScene3D, useSelected3DObjectId, writeLens } from './scene3dHooks';
 import { renderScenePicture } from './pictureHost';
+import { LightSphereControl } from './LightSphereControl';
+import { MaterialBrushControls } from './MaterialBrushControls';
+import { materialBrushStore } from '../../engine/materialBrush';
+import { onSurfacePaintChange, surfacePaint3d, type UVPoint } from '../../engine/reference3d/surfacePaint3d';
 
 const DEG = Math.PI / 180;
 type GizmoMode = 'translate' | 'rotate' | 'scale';
@@ -28,23 +32,40 @@ interface Props {
   onRasterize: (picture: HTMLCanvasElement, name: string) => Promise<void> | void;
   canvasWidth: number;
   canvasHeight: number;
+  onOpenMaterials?: () => void;
+  brushColor?: string;
+  onPickBrushColor?: (hex: string) => void;
 }
 
 const round = (v: number, d = 3) => Math.round(v * 10 ** d) / 10 ** d;
 const toVec = (v: THREE.Vector3): Vec3 => [round(v.x), round(v.y), round(v.z)];
 const toDeg = (e: THREE.Euler): Vec3 => [round(e.x / DEG, 1), round(e.y / DEG, 1), round(e.z / DEG, 1)];
 
-export default function Reference3DEditor({ onRasterize, canvasWidth, canvasHeight }: Props) {
+export default function Reference3DEditor({ onRasterize, canvasWidth, canvasHeight, onOpenMaterials, brushColor = '#f5c542', onPickBrushColor }: Props) {
   const { t } = useI18n();
   const r3 = t.reference3d;
   const scene = useScene3D();
+  const sharedSelectedId = useSelected3DObjectId();
   const ruler = useRulerState();
   const lens = effectiveLens(scene, ruler);
   const linked = followsRuler(scene, ruler);
   const hostRef = useRef<HTMLDivElement>(null);
-  const [selectedId, setSelectedId] = useState<string | null>(scene.objects[0]?.id ?? null);
+  const [selectedId, setSelectedIdRaw] = useState<string | null>(sharedSelectedId ?? scene.objects[0]?.id ?? null);
+  const setSelectedId = useCallback((id: string | null) => {
+    setSelectedIdRaw(id);
+    scene3dStore.setSelectedObjectId(id);
+  }, []);
+  useEffect(() => {
+    if (sharedSelectedId && sharedSelectedId !== selectedId && scene.objects.some((o) => o.id === sharedSelectedId)) {
+      setSelectedIdRaw(sharedSelectedId);
+    }
+  }, [sharedSelectedId, selectedId, scene.objects]);
   const [joint, setJoint] = useState<MannequinJoint | null>(null);
   const [poseMode, setPoseMode] = useState(false);
+  const [paint3DActive, setPaint3DActive] = useState(false);
+  const [paint3DEraser, setPaint3DEraser] = useState(false);
+  const [paint3DRadius, setPaint3DRadius] = useState(26);
+  const [paintTick, setPaintTick] = useState(0);
   const [gizmo, setGizmo] = useState<GizmoMode>('translate');
   const [view, setView] = useState<ViewMode>('camera');
   const [busy, setBusy] = useState(false);
@@ -52,11 +73,12 @@ export default function Reference3DEditor({ onRasterize, canvasWidth, canvasHeig
   const missingModels = useMissingModels(scene);
   const [frame, setFrame] = useState<{ x: number; y: number; w: number; h: number } | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+  const envFileRef = useRef<HTMLInputElement>(null);
   const selected = scene.objects.find((o) => o.id === selectedId) ?? null;
 
   // Live values the three.js callbacks read without re-creating the view
-  const live = useRef({ scene, lens, view, selectedId, joint, poseMode, gizmo, canvasWidth, canvasHeight });
-  live.current = { scene, lens, view, selectedId, joint, poseMode, gizmo, canvasWidth, canvasHeight };
+  const live = useRef({ scene, lens, view, selectedId, joint, poseMode, gizmo, canvasWidth, canvasHeight, paint3DActive, paint3DEraser, paint3DRadius, brushColor });
+  live.current = { scene, lens, view, selectedId, joint, poseMode, gizmo, canvasWidth, canvasHeight, paint3DActive, paint3DEraser, paint3DRadius, brushColor };
   const api = useRef<{ redraw: () => void; attach: () => void; resize: () => void } | null>(null);
 
   // ---------------------------------------------------------------- the 3D view
@@ -202,14 +224,17 @@ export default function Reference3DEditor({ onRasterize, canvasWidth, canvasHeig
     resize();
 
     const attach = () => {
-      const { selectedId: id, joint: j, gizmo: g, view: v, scene: s, lens: l } = live.current;
+      const { selectedId: id, joint: j, gizmo: g, view: v, scene: s, lens: l, paint3DActive: painting } = live.current;
       transform.camera = v === 'free' ? freeCam : viewCam;
       orbit.enabled = v === 'free';
+      orbit.mouseButtons = painting
+        ? { LEFT: null as unknown as THREE.MOUSE, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.ROTATE }
+        : { LEFT: THREE.MOUSE.ROTATE, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.PAN };
       const curvedView = v === 'camera' && (l.projection ?? 'rectilinear') !== 'rectilinear';
       // Build the scene first, so the gizmo holds the object that will be drawn (not one just replaced)
       graph.sync(s);
       const o = s.objects.find((x) => x.id === id);
-      const target = !o || !o.visible || curvedView ? null : j && o.kind === 'mannequin' ? graph.getJoint(o.id, j) : graph.getEntryRoot(o.id);
+      const target = painting || !o || !o.visible || curvedView ? null : j && o.kind === 'mannequin' ? graph.getJoint(o.id, j) : graph.getEntryRoot(o.id);
       if (target) {
         transform.attach(target);
         transform.setMode(j ? 'rotate' : g);
@@ -219,11 +244,49 @@ export default function Reference3DEditor({ onRasterize, canvasWidth, canvasHeig
     };
     api.current = { redraw, attach, resize };
 
-    // ---------------------------------------------------------------- pointer: pick, and turn / move the camera in the camera view
+    // ---------------------------------------------------------------- pointer: pick, 3D surface paint, and camera controls
     const ray = new THREE.Raycaster();
     let down: { x: number; y: number; button: number; shift: boolean; lens: typeof lens; cam: { x: number; z: number; quarter: number } } | null = null;
     let moved = false;
+    let paintStroke: { objId: string; baseColor: string; prevUV: UVPoint; pointerId: number } | null = null;
+    const hitSurface = (e: PointerEvent) => {
+      const rect = renderer.domElement.getBoundingClientRect();
+      const ndc = new THREE.Vector2(((e.clientX - rect.left) / rect.width) * 2 - 1, -((e.clientY - rect.top) / rect.height) * 2 + 1);
+      const { view: v, lens: l } = live.current;
+      if (v === 'camera' && (l.projection ?? 'rectilinear') !== 'rectilinear') return null;
+      ray.setFromCamera(ndc, v === 'free' ? freeCam : viewCam);
+      const hit = ray.intersectObjects(graph.objects.children, true).find((h) => h.object.visible && !h.object.userData.edgeOf && !h.object.userData.outlineOf && h.uv);
+      if (!hit || !hit.uv) return null;
+      const objId = hit.object.userData.objectId as string | undefined;
+      if (!objId) return null;
+      const obj = live.current.scene.objects.find((x) => x.id === objId);
+      if (!obj) return null;
+      return { objId, baseColor: obj.color, uv: { u: hit.uv.x, v: hit.uv.y } };
+    };
+    const buildPaintOpts = () => {
+      const mat = materialBrushStore.get();
+      return {
+        color: live.current.brushColor,
+        radiusPx: live.current.paint3DRadius,
+        opacity: 0.95,
+        eraser: live.current.paint3DEraser,
+        material: mat,
+      };
+    };
     const onDown = (e: PointerEvent) => {
+      if (live.current.paint3DActive && e.button === 0 && !e.altKey) {
+        const hit = hitSurface(e);
+        if (hit) {
+          e.preventDefault();
+          renderer.domElement.setPointerCapture(e.pointerId);
+          setSelectedId(hit.objId);
+          surfacePaint3d.beginStroke(hit.objId, hit.baseColor);
+          surfacePaint3d.paintDab(hit.objId, hit.baseColor, hit.uv, buildPaintOpts());
+          paintStroke = { objId: hit.objId, baseColor: hit.baseColor, prevUV: hit.uv, pointerId: e.pointerId };
+          redraw();
+          return;
+        }
+      }
       if (transform.dragging || (transform.axis && e.button === 0)) return;
       down = { x: e.clientX, y: e.clientY, button: e.button, shift: e.shiftKey, lens: live.current.lens, cam: { x: live.current.scene.camera.x, z: live.current.scene.camera.z, quarter: live.current.scene.camera.quarter } };
       moved = false;
@@ -233,6 +296,15 @@ export default function Reference3DEditor({ onRasterize, canvasWidth, canvasHeig
       }
     };
     const onMove = (e: PointerEvent) => {
+      if (paintStroke && paintStroke.pointerId === e.pointerId) {
+        const hit = hitSurface(e);
+        if (hit && hit.objId === paintStroke.objId) {
+          surfacePaint3d.paintSegment(paintStroke.objId, paintStroke.baseColor, paintStroke.prevUV, hit.uv, buildPaintOpts());
+          paintStroke.prevUV = hit.uv;
+          redraw();
+        }
+        return;
+      }
       if (!down) return;
       const dx = e.clientX - down.x;
       const dy = e.clientY - down.y;
@@ -275,6 +347,11 @@ export default function Reference3DEditor({ onRasterize, canvasWidth, canvasHeig
       setJoint(j);
     };
     const onUp = (e: PointerEvent) => {
+      if (paintStroke && paintStroke.pointerId === e.pointerId) {
+        paintStroke = null;
+        try { renderer.domElement.releasePointerCapture(e.pointerId); } catch { /* ignore */ }
+        return;
+      }
       if (!down) return;
       const wasMoved = moved;
       const wasCamera = live.current.view === 'camera';
@@ -298,7 +375,13 @@ export default function Reference3DEditor({ onRasterize, canvasWidth, canvasHeig
     renderer.domElement.addEventListener('wheel', onWheel, { passive: false });
     renderer.domElement.addEventListener('contextmenu', onContext);
 
+    const unsubPaint = onSurfacePaintChange(() => {
+      setPaintTick((n) => n + 1);
+      redraw();
+    });
+
     return () => {
+      unsubPaint();
       cancelAnimationFrame(frameId);
       observer.disconnect();
       renderer.domElement.removeEventListener('pointerdown', onDown);
@@ -321,7 +404,7 @@ export default function Reference3DEditor({ onRasterize, canvasWidth, canvasHeig
   const sceneKey = JSON.stringify(scene);
   // A model file arriving swaps a stand-in box for the model: the gizmo follows the new object
   const modelEpoch = scene3dStore.getModelEpoch();
-  useEffect(() => { api.current?.attach(); }, [sceneKey, lensKey, view, selectedId, joint, gizmo, poseMode, modelEpoch]);
+  useEffect(() => { api.current?.attach(); }, [sceneKey, lensKey, view, selectedId, joint, gizmo, poseMode, paint3DActive, paintTick, modelEpoch]);
   useEffect(() => { api.current?.resize(); }, [canvasWidth, canvasHeight]);
 
   // ---------------------------------------------------------------- actions
@@ -483,8 +566,25 @@ export default function Reference3DEditor({ onRasterize, canvasWidth, canvasHeig
         <button type="button" className={modeBtn(!joint && gizmo === 'translate')} onClick={() => { setGizmo('translate'); setJoint(null); }} title={`${r3.move} (W)`}><Move3d className="h-3.5 w-3.5" /></button>
         <button type="button" className={modeBtn(!joint && gizmo === 'rotate')} onClick={() => { setGizmo('rotate'); setJoint(null); }} title={`${r3.rotate} (E)`}><RotateCw className="h-3.5 w-3.5" /></button>
         <button type="button" className={modeBtn(!joint && gizmo === 'scale')} onClick={() => { setGizmo('scale'); setJoint(null); }} title={`${r3.scale} (R)`}><Scaling className="h-3.5 w-3.5" /></button>
-        <button type="button" className={modeBtn(poseMode)} onClick={() => { setPoseMode((v) => !v); setJoint(null); }} title={r3.poseModeHint} data-testid="r3d-pose-mode">
+        <button type="button" className={modeBtn(poseMode)} onClick={() => { setPoseMode((v) => !v); setPaint3DActive(false); setJoint(null); }} title={r3.poseModeHint} data-testid="r3d-pose-mode">
           <PersonStanding className="h-3.5 w-3.5" />{r3.poseMode}
+        </button>
+        <button
+          type="button"
+          className={modeBtn(paint3DActive)}
+          onClick={() => {
+            const next = !paint3DActive;
+            setPaint3DActive(next);
+            if (next) {
+              setPoseMode(false);
+              setJoint(null);
+              if (!materialBrushStore.get().enabled) materialBrushStore.update({ enabled: true });
+            }
+          }}
+          title={t.materialBrush.paintOn3DHint}
+          data-testid="r3d-toolbar-paint-mode"
+        >
+          <Paintbrush className="h-3.5 w-3.5" />{t.materialBrush.paintOn3DShort}
         </button>
         <span className="flex-1" />
         <button type="button" className="atelier-icon-btn h-7 w-7" title={r3.undo} disabled={!scene3dStore.canUndo()} onClick={() => scene3dStore.undo()}><Undo2 className="h-3.5 w-3.5" /></button>
@@ -639,15 +739,284 @@ export default function Reference3DEditor({ onRasterize, canvasWidth, canvasHeig
           <button type="button" className="atelier-btn !h-6 w-full !px-2 text-[11px]" onClick={() => scene3dStore.update((d) => { d.camera.x = 0; d.camera.z = 0; d.camera.quarter = 0; d.camera.height = 1.5; })}>{r3.resetCamera}</button>
         </Section>
 
+        {/* 3D surface painting & plain-language material brush */}
+        <Section title={t.materialBrush.sectionTitle}>
+          <MaterialBrushControls
+            in3DPanel
+            paint3DActive={paint3DActive}
+            onTogglePaint3D={(active) => {
+              setPaint3DActive(active);
+              if (active) {
+                setPoseMode(false);
+                setJoint(null);
+              }
+            }}
+            paint3DEraser={paint3DEraser}
+            onTogglePaint3DEraser={setPaint3DEraser}
+            paint3DRadius={paint3DRadius}
+            onChangePaint3DRadius={setPaint3DRadius}
+            canUndo3DPaint={Boolean(selected && surfacePaint3d.canUndo(selected.id))}
+            onUndo3DPaint={() => { if (selected) surfacePaint3d.undo(selected.id); }}
+            onClear3DPaint={() => { if (selected) surfacePaint3d.clear(selected.id, selected.color); }}
+            onApplySuggestedColor={onPickBrushColor}
+            onCreateFoilCardDemo={() => {
+              const card = createProp('folded_card', [0, 0.25, -2.6], r3.props.folded_card);
+              card.color = '#f8fafc';
+              scene3dStore.update((d) => {
+                d.objects = [card];
+                d.light.shading = 'smooth';
+                d.light.ambient.mode = 'preset';
+                d.light.ambient.preset = 'metallicStudio';
+                d.light.ambient.intensity = 1.1;
+                d.light.intensity = 1.35;
+                d.overlay.visible = true;
+                d.overlay.opacity = 1;
+              });
+              setSelectedId(card.id);
+              setView('free');
+              setPoseMode(false);
+              setPaint3DActive(true);
+              const preset = materialBrushStore.applyPreset('gold_foil', true);
+              if (preset) onPickBrushColor?.(preset.suggestedColor);
+            }}
+          />
+        </Section>
+
         {/* light */}
         <Section title={r3.light}>
-          <Slider label={r3.lightAzimuth} value={scene.light.azimuth} min={-180} max={180} step={1} format={(v) => `${Math.round(v)}°`} onChange={(v) => scene3dStore.update((d) => { d.light.azimuth = v; }, { checkpoint: false })} />
-          <Slider label={r3.lightElevation} value={scene.light.elevation} min={1} max={90} step={1} format={(v) => `${Math.round(v)}°`} onChange={(v) => scene3dStore.update((d) => { d.light.elevation = v; }, { checkpoint: false })} />
-          <Slider label={r3.lightIntensity} value={scene.light.intensity} min={0} max={3} step={0.05} format={(v) => `${Math.round(v * 100)}%`} onChange={(v) => scene3dStore.update((d) => { d.light.intensity = v; }, { checkpoint: false })} />
-          <label className="flex items-center gap-1.5">
-            <input type="checkbox" checked={scene.light.shadows} onChange={(e) => scene3dStore.update((d) => { d.light.shadows = e.target.checked; })} />
-            <span>{r3.shadows}</span>
+          <div className="flex items-start gap-2.5">
+            <LightSphereControl
+              light={scene.light}
+              size={104}
+              onStartDrag={() => scene3dStore.checkpoint()}
+              onChangeDirection={(azimuth, elevation) => {
+                scene3dStore.update((d) => {
+                  d.light.azimuth = azimuth;
+                  d.light.elevation = elevation;
+                }, { checkpoint: false });
+              }}
+            />
+            <div className="flex min-w-0 flex-1 flex-col gap-1">
+              <span className="text-[10px] text-neutral-400">{r3.lightSphereHint}</span>
+              <div className="grid grid-cols-2 gap-1">
+                {([
+                  [r3.lightPresetFront, 15, 35],
+                  [r3.lightPresetTopLeft, -45, 52],
+                  [r3.lightPresetTopRight, 48, 52],
+                  [r3.lightPresetRim, 155, 25],
+                ] as const).map(([label, az, el]) => (
+                  <button
+                    key={label}
+                    type="button"
+                    onClick={() => scene3dStore.update((d) => { d.light.azimuth = az; d.light.elevation = el; })}
+                    className="rounded border border-neutral-800 bg-neutral-900/90 px-1.5 py-0.5 text-[10px] text-neutral-300 hover:border-neutral-600 hover:text-white"
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+              <div className="flex items-center justify-between text-[10px] text-neutral-500">
+                <span>{Math.round(scene.light.azimuth)}° / {Math.round(scene.light.elevation)}°</span>
+              </div>
+            </div>
+          </div>
+
+          <div className="space-y-1 pt-0.5">
+            <label className="flex items-center gap-1.5">
+              <input type="checkbox" checked={scene.light.receiveLight} onChange={(e) => scene3dStore.update((d) => { d.light.receiveLight = e.target.checked; })} />
+              <span>{r3.receiveLight}</span>
+            </label>
+            <label className="flex items-center gap-1.5">
+              <input type="checkbox" checked={scene.light.shadows} onChange={(e) => scene3dStore.update((d) => { d.light.shadows = e.target.checked; })} />
+              <span>{r3.shadows}</span>
+            </label>
+          </div>
+
+          <label className="flex items-center gap-2">
+            <span className="text-neutral-400">{r3.directLightColor}</span>
+            <input
+              type="color"
+              className="h-5 flex-1 cursor-pointer rounded border border-neutral-700 bg-neutral-900"
+              value={scene.light.color}
+              onChange={(e) => scene3dStore.update((d) => { d.light.color = e.target.value; }, { checkpoint: false })}
+            />
           </label>
+          <Slider label={r3.lightIntensity} value={scene.light.intensity} min={0} max={2.5} step={0.05} format={(v) => v.toFixed(2)} onChange={(v) => scene3dStore.update((d) => { d.light.intensity = v; }, { checkpoint: false })} />
+
+          {/* Shading style: smooth vs cel 2-tone / 3-tone */}
+          <div className="space-y-1.5 rounded-md border border-neutral-800/90 bg-neutral-900/50 p-1.5">
+            <div className="flex items-center justify-between text-[10px] text-neutral-400">
+              <span>{r3.shadingStyle}</span>
+            </div>
+            <div className="grid grid-cols-3 gap-1">
+              {([
+                ['smooth', r3.shadingSmooth],
+                ['cel2', r3.shadingCel2],
+                ['cel3', r3.shadingCel3],
+              ] as [ShadingStyle, string][]).map(([id, label]) => (
+                <button
+                  key={id}
+                  type="button"
+                  data-testid={`r3d-shading-${id}`}
+                  onClick={() => scene3dStore.update((d) => { d.light.shading = id; })}
+                  className={`${modeBtn(scene.light.shading === id)} justify-center !px-1.5 !py-1 text-[10px]`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            {scene.light.shading !== 'smooth' && (
+              <>
+                <Slider
+                  label={r3.lightSharpness}
+                  value={scene.light.sharpness}
+                  min={0}
+                  max={1}
+                  step={0.02}
+                  format={(v) => `${Math.round(v * 100)}%`}
+                  onChange={(v) => scene3dStore.update((d) => { d.light.sharpness = v; }, { checkpoint: false })}
+                />
+                <Slider
+                  label={r3.celThreshold}
+                  value={scene.light.celThreshold}
+                  min={0.1}
+                  max={0.9}
+                  step={0.02}
+                  format={(v) => `${Math.round(v * 100)}%`}
+                  onChange={(v) => scene3dStore.update((d) => { d.light.celThreshold = v; }, { checkpoint: false })}
+                />
+                <label className="flex items-center gap-2">
+                  <span className="text-[10px] text-neutral-400">{r3.shadowTint}</span>
+                  <input
+                    type="color"
+                    className="h-5 flex-1 cursor-pointer rounded border border-neutral-700 bg-neutral-900"
+                    value={scene.light.shadowColor}
+                    onChange={(e) => scene3dStore.update((d) => { d.light.shadowColor = e.target.value; }, { checkpoint: false })}
+                  />
+                </label>
+              </>
+            )}
+            <div className="flex items-center gap-1.5 pt-0.5">
+              <input
+                type="checkbox"
+                checked={scene.light.outlineEnabled}
+                onChange={(e) => scene3dStore.update((d) => { d.light.outlineEnabled = e.target.checked; })}
+              />
+              <span className="text-[10px]">{r3.outlineWidth}</span>
+              <input
+                type="range"
+                min={0}
+                max={30}
+                step={1}
+                disabled={!scene.light.outlineEnabled}
+                value={scene.light.outlineWidth}
+                onChange={(e) => scene3dStore.update((d) => { d.light.outlineWidth = Number(e.target.value); }, { checkpoint: false })}
+                className="flex-1 accent-indigo-500"
+              />
+              <span className="w-6 text-right text-[10px] text-neutral-400">{Math.round(scene.light.outlineWidth)}</span>
+            </div>
+          </div>
+
+          {/* Ambient light & environment reflection */}
+          <div className="space-y-1.5 rounded-md border border-neutral-800/90 bg-neutral-900/50 p-1.5">
+            <span className="text-[10px] text-neutral-400">{r3.ambientLight}</span>
+            <div className="grid grid-cols-3 gap-1">
+              <button
+                type="button"
+                onClick={() => scene3dStore.update((d) => { d.light.ambient.mode = 'color'; })}
+                className={`${modeBtn(scene.light.ambient.mode === 'color')} justify-center !px-1 text-[10px]`}
+              >
+                {r3.ambientSolid}
+              </button>
+              <button
+                type="button"
+                onClick={() => scene3dStore.update((d) => { d.light.ambient.mode = 'preset'; })}
+                className={`${modeBtn(scene.light.ambient.mode === 'preset')} justify-center !px-1 text-[10px]`}
+              >
+                {r3.ambientPanorama}
+              </button>
+              <button
+                type="button"
+                onClick={() => envFileRef.current?.click()}
+                className={`${modeBtn(scene.light.ambient.mode === 'image')} justify-center !px-1 text-[10px]`}
+              >
+                {r3.ambientImage}
+              </button>
+              <input
+                ref={envFileRef}
+                type="file"
+                accept="image/*"
+                className="hidden"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  e.target.value = '';
+                  if (!file) return;
+                  const reader = new FileReader();
+                  reader.onload = () => {
+                    if (typeof reader.result === 'string') {
+                      scene3dStore.update((d) => {
+                        d.light.ambient.mode = 'image';
+                        d.light.ambient.imageDataUrl = reader.result as string;
+                      });
+                    }
+                  };
+                  reader.readAsDataURL(file);
+                }}
+              />
+            </div>
+
+            {scene.light.ambient.mode === 'color' && (
+              <label className="flex items-center gap-2">
+                <span className="text-[10px] text-neutral-400">{r3.ambientColor}</span>
+                <input
+                  type="color"
+                  className="h-5 flex-1 cursor-pointer rounded border border-neutral-700 bg-neutral-900"
+                  value={scene.light.ambient.color}
+                  onChange={(e) => scene3dStore.update((d) => { d.light.ambient.color = e.target.value; }, { checkpoint: false })}
+                />
+              </label>
+            )}
+
+            {scene.light.ambient.mode === 'preset' && (
+              <div className="grid grid-cols-2 gap-1">
+                {([
+                  ['studio', r3.envStudio],
+                  ['warmSun', r3.envWarmSun],
+                  ['coolNight', r3.envCoolNight],
+                  ['metallicStudio', r3.envMetallic],
+                ] as [AmbientPresetId, string][]).map(([id, label]) => (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => scene3dStore.update((d) => { d.light.ambient.mode = 'preset'; d.light.ambient.preset = id; })}
+                    className={`${modeBtn(scene.light.ambient.preset === id)} justify-center !px-1.5 text-[10px]`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {onOpenMaterials && (
+              <button
+                type="button"
+                onClick={onOpenMaterials}
+                className="w-full rounded border border-neutral-800 bg-neutral-900/90 py-1 text-[10px] text-neutral-300 hover:border-indigo-500/50 hover:text-indigo-200"
+              >
+                {r3.pickFromMaterials}
+              </button>
+            )}
+
+            <Slider
+              label={r3.ambientIntensity}
+              value={scene.light.ambient.intensity}
+              min={0}
+              max={2}
+              step={0.05}
+              format={(v) => v.toFixed(2)}
+              onChange={(v) => scene3dStore.update((d) => { d.light.ambient.intensity = v; }, { checkpoint: false })}
+            />
+          </div>
         </Section>
 
         {/* on the canvas */}

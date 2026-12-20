@@ -9,6 +9,16 @@ export function useScene3D(): Scene3D {
   return scene3dStore.get();
 }
 
+export function useSelected3DObjectId(): string | null {
+  useSyncExternalStore(scene3dStore.subscribe, scene3dStore.getRevision, scene3dStore.getRevision);
+  return scene3dStore.getSelectedObjectId();
+}
+
+export function useSurfacePaintActive(): boolean {
+  useSyncExternalStore(scene3dStore.subscribe, scene3dStore.getRevision, scene3dStore.getRevision);
+  return scene3dStore.getSurfacePaintActive();
+}
+
 export function useRulerState(): RulerState {
   const mgr = RulerManager.getInstance();
   const [state, setState] = useState(() => mgr.state);

@@ -25,6 +25,8 @@ const redoStack: string[] = [];
 /** The open canvas's scene was changed this session (an untouched default scene is never saved) */
 let edited = false;
 let modelEpoch = 0;
+let selectedObjectId: string | null = null;
+let surfacePaintActive = false;
 
 const emit = () => {
   revision += 1;
@@ -151,6 +153,22 @@ export const scene3dStore = {
   },
   /** Grows each time a model file is stored, so stand-in boxes are swapped for the model */
   getModelEpoch: () => modelEpoch,
+  getSelectedObjectId(): string | null {
+    const cur = scene3dStore.get();
+    if (selectedObjectId && cur.objects.some((o) => o.id === selectedObjectId)) return selectedObjectId;
+    return cur.objects[0]?.id ?? null;
+  },
+  setSelectedObjectId(id: string | null) {
+    if (selectedObjectId === id) return;
+    selectedObjectId = id;
+    emit();
+  },
+  getSurfacePaintActive: () => surfacePaintActive,
+  setSurfacePaintActive(active: boolean) {
+    if (surfacePaintActive === active) return;
+    surfacePaintActive = active;
+    emit();
+  },
   /** A .lumina file brought its own scene: it replaces this canvas's scene */
   restore(id: string, raw: unknown, width: number, height: number) {
     const restored = normalizeScene3D(raw, width, height);

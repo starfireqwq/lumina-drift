@@ -1,0 +1,245 @@
+/**
+ * Plain-language Material Brush Controls:
+ * One-click material spheres (Matte, Gold Foil, Glossy Silver, Lacquer, Brushed Metal, Emboss)
+ * + 3 beginner-friendly sliders (Metallic Sheen, Smoothness, Raised Relief) + Foil Grain.
+ */
+import React from 'react';
+import { Eraser, Paintbrush, Sparkles, Trash2, Undo2 } from 'lucide-react';
+import { useI18n } from '../../context/I18nContext';
+import {
+  MATERIAL_BRUSH_PRESETS,
+  materialBrushStore,
+  useSurfaceMaterial,
+  type MaterialBrushPreset,
+} from '../../engine/materialBrush';
+import { scene3dStore } from '../../engine/reference3d/scene3dStore';
+import { useScene3D } from './scene3dHooks';
+
+interface Props {
+  /** Whether we are inside the 3D panel (shows 3D surface paint toggle + clear/undo) */
+  in3DPanel?: boolean;
+  paint3DActive?: boolean;
+  onTogglePaint3D?: (active: boolean) => void;
+  paint3DEraser?: boolean;
+  onTogglePaint3DEraser?: (eraser: boolean) => void;
+  paint3DRadius?: number;
+  onChangePaint3DRadius?: (r: number) => void;
+  onUndo3DPaint?: () => void;
+  canUndo3DPaint?: boolean;
+  onClear3DPaint?: () => void;
+  onApplySuggestedColor?: (hex: string) => void;
+  onCreateFoilCardDemo?: () => void;
+}
+
+export function MaterialBrushControls({
+  in3DPanel = false,
+  paint3DActive = false,
+  onTogglePaint3D,
+  paint3DEraser = false,
+  onTogglePaint3DEraser,
+  paint3DRadius = 26,
+  onChangePaint3DRadius,
+  onUndo3DPaint,
+  canUndo3DPaint = false,
+  onClear3DPaint,
+  onApplySuggestedColor,
+  onCreateFoilCardDemo,
+}: Props) {
+  const { t } = useI18n();
+  const mb = t.materialBrush;
+  const mat = useSurfaceMaterial();
+  const scene3d = useScene3D();
+
+  const presetLabel = (id: MaterialBrushPreset['id']) => {
+    switch (id) {
+      case 'matte': return mb.presetMatte;
+      case 'gold_foil': return mb.presetGoldFoil;
+      case 'glossy_silver': return mb.presetSilver;
+      case 'lacquer': return mb.presetLacquer;
+      case 'brushed_metal': return mb.presetBrushedMetal;
+      case 'emboss': return mb.presetEmboss;
+    }
+  };
+
+  const sliderRow = (label: string, value: number, onChange: (v: number) => void) => (
+    <label className="flex items-center gap-2 text-[10px] text-neutral-300">
+      <span className="w-20 shrink-0 text-neutral-400">{label}</span>
+      <input
+        type="range"
+        min={0}
+        max={1}
+        step={0.02}
+        value={value}
+        onChange={(e) => onChange(Number(e.target.value))}
+        className="flex-1 accent-amber-400"
+      />
+      <span className="w-8 text-right text-neutral-400">{Math.round(value * 100)}%</span>
+    </label>
+  );
+
+  return (
+    <div className="space-y-2 rounded-md border border-neutral-800/90 bg-neutral-900/50 p-2 text-[11px]" data-testid="material-brush-controls">
+      {in3DPanel && onTogglePaint3D && (
+        <div className="space-y-1.5">
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              data-testid="r3d-surface-paint-toggle"
+              onClick={() => {
+                const next = !paint3DActive;
+                if (next && !mat.enabled) materialBrushStore.update({ enabled: true });
+                onTogglePaint3D(next);
+              }}
+              className={`flex h-7 flex-1 items-center justify-center gap-1.5 rounded-md border px-2 font-medium transition ${
+                paint3DActive
+                  ? 'border-amber-400/70 bg-amber-500/25 text-amber-100'
+                  : 'border-neutral-700 bg-neutral-800/80 text-neutral-200 hover:bg-neutral-700'
+              }`}
+            >
+              <Paintbrush className="h-3.5 w-3.5" />
+              <span>{paint3DActive ? mb.paintingOn3DActive : mb.paintOn3DBtn}</span>
+            </button>
+            {paint3DActive && onTogglePaint3DEraser && (
+              <button
+                type="button"
+                title={mb.eraser3D}
+                onClick={() => onTogglePaint3DEraser(!paint3DEraser)}
+                className={`flex h-7 w-7 items-center justify-center rounded-md border ${
+                  paint3DEraser
+                    ? 'border-indigo-400 bg-indigo-500/30 text-indigo-100'
+                    : 'border-neutral-700 bg-neutral-800 text-neutral-300 hover:text-white'
+                }`}
+              >
+                <Eraser className="h-3.5 w-3.5" />
+              </button>
+            )}
+            {onUndo3DPaint && (
+              <button
+                type="button"
+                disabled={!canUndo3DPaint}
+                onClick={onUndo3DPaint}
+                title={mb.undo3DPaint}
+                className="flex h-7 w-7 items-center justify-center rounded-md border border-neutral-700 bg-neutral-800 text-neutral-300 hover:text-white disabled:opacity-40"
+              >
+                <Undo2 className="h-3.5 w-3.5" />
+              </button>
+            )}
+            {onClear3DPaint && (
+              <button
+                type="button"
+                onClick={onClear3DPaint}
+                title={mb.clear3DPaint}
+                className="flex h-7 w-7 items-center justify-center rounded-md border border-neutral-700 bg-neutral-800 text-neutral-400 hover:border-rose-500/50 hover:text-rose-300"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+              </button>
+            )}
+          </div>
+          {paint3DActive && onChangePaint3DRadius && (
+            <label className="flex items-center gap-2 text-[10px] text-neutral-300">
+              <span className="w-20 shrink-0 text-neutral-400">{mb.brushSize3D}</span>
+              <input
+                type="range"
+                min={4}
+                max={120}
+                step={2}
+                value={paint3DRadius}
+                onChange={(e) => onChangePaint3DRadius(Number(e.target.value))}
+                className="flex-1 accent-amber-400"
+              />
+              <span className="w-8 text-right text-neutral-400">{paint3DRadius}px</span>
+            </label>
+          )}
+          <p className="text-[10px] leading-snug text-neutral-400">{mb.paintOn3DHint}</p>
+          {onCreateFoilCardDemo && (
+            <button
+              type="button"
+              data-testid="r3d-foil-card-quickstart"
+              onClick={onCreateFoilCardDemo}
+              className="flex h-6 w-full items-center justify-center gap-1 rounded border border-amber-500/40 bg-amber-500/15 px-2 text-[10px] text-amber-200 hover:bg-amber-500/25"
+            >
+              <Sparkles className="h-3 w-3" />
+              <span>{mb.quickStartFoilCard}</span>
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* Enable toggle + 2D sheen preview */}
+      <div className="flex flex-wrap items-center justify-between gap-1.5 border-t border-neutral-800/80 pt-1.5">
+        <label className="flex cursor-pointer items-center gap-1.5">
+          <input
+            type="checkbox"
+            checked={mat.enabled}
+            onChange={(e) => materialBrushStore.update({ enabled: e.target.checked })}
+            className="accent-amber-400"
+          />
+          <span className="font-medium text-neutral-200">{mb.enableMaterialBrush}</span>
+        </label>
+        {!in3DPanel && (
+          <label className="flex cursor-pointer items-center gap-1 text-[10px] text-neutral-400">
+            <input
+              type="checkbox"
+              checked={mat.preview2D}
+              onChange={(e) => materialBrushStore.update({ preview2D: e.target.checked })}
+              className="accent-amber-400"
+            />
+            <span>{mb.preview2DSheen}</span>
+          </label>
+        )}
+      </div>
+
+      {/* Visual one-click material spheres */}
+      <div className="grid grid-cols-3 gap-1.5">
+        {MATERIAL_BRUSH_PRESETS.map((preset) => {
+          const active = mat.enabled && mat.presetId === preset.id;
+          return (
+            <button
+              key={preset.id}
+              type="button"
+              data-testid={`mat-preset-${preset.id}`}
+              onClick={() => {
+                materialBrushStore.applyPreset(preset.id, true);
+                onApplySuggestedColor?.(preset.suggestedColor);
+              }}
+              className={`flex flex-col items-center gap-1 rounded-lg border px-1 py-1.5 transition ${
+                active
+                  ? 'border-amber-400/80 bg-amber-500/15 text-amber-100'
+                  : 'border-neutral-800 bg-neutral-950/60 text-neutral-300 hover:border-neutral-600'
+              }`}
+            >
+              <span
+                className="h-6 w-6 rounded-full border border-white/20 shadow-inner"
+                style={{ background: preset.previewGradient }}
+              />
+              <span className="truncate text-[10px]">{presetLabel(preset.id)}</span>
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Plain-language sliders */}
+      <div className="space-y-1 pt-0.5">
+        {sliderRow(mb.metallicLabel, mat.metallic, (v) => materialBrushStore.update({ enabled: true, presetId: 'custom', metallic: v }))}
+        {sliderRow(mb.smoothnessLabel, mat.smoothness, (v) => materialBrushStore.update({ enabled: true, presetId: 'custom', smoothness: v }))}
+        {sliderRow(mb.bumpLabel, mat.bump, (v) => materialBrushStore.update({ enabled: true, presetId: 'custom', bump: v }))}
+        {sliderRow(mb.foilGrainLabel, mat.foilGrain, (v) => materialBrushStore.update({ enabled: true, presetId: 'custom', foilGrain: v }))}
+        {!in3DPanel && mat.preview2D && (
+          <label className="flex items-center gap-2 text-[10px] text-neutral-300">
+            <span className="w-20 shrink-0 text-neutral-400">{mb.lightAngleLabel}</span>
+            <input
+              type="range"
+              min={-180}
+              max={180}
+              step={2}
+              value={Math.round(scene3d.light.azimuth)}
+              onChange={(e) => scene3dStore.update((d) => { d.light.azimuth = Number(e.target.value); }, { checkpoint: false })}
+              className="flex-1 accent-amber-400"
+            />
+            <span className="w-8 text-right text-neutral-400">{Math.round(scene3d.light.azimuth)}°</span>
+          </label>
+        )}
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,193 @@
+/**
+ * Plain-language PBR material brush presets & state store.
+ * Designed so artists never need to memorize 3D jargon:
+ * - "金屬反光" (metallic 0..1)
+ * - "表面光滑度" (smoothness 0..1 -> roughness = 1 - smoothness)
+ * - "立體凹凸感" (bump 0..1)
+ * - "金箔微粒" (foilGrain 0..1)
+ */
+import { useSyncExternalStore } from 'react';
+
+export type MaterialBrushPresetId =
+  | 'matte'
+  | 'gold_foil'
+  | 'glossy_silver'
+  | 'lacquer'
+  | 'brushed_metal'
+  | 'emboss'
+  | 'custom';
+
+export interface SurfaceMaterialConfig {
+  /** Whether brush strokes write PBR material channels (metallic / smoothness / bump) */
+  enabled: boolean;
+  /** Whether 2D canvas shows live directional-light metallic sheen preview */
+  preview2D: boolean;
+  presetId: MaterialBrushPresetId;
+  /** 0..1: 0 = paper/matte, 1 = full metallic foil */
+  metallic: number;
+  /** 0..1: 0 = rough matte, 1 = mirror-smooth glossy */
+  smoothness: number;
+  /** 0..1: embossed / raised height relief */
+  bump: number;
+  /** 0..1: fine foil sparkle / grain texture */
+  foilGrain: number;
+  /** Preview light angle is unified with scene3dStore.light.azimuth so 2D & 3D share one light source */
+}
+
+export interface MaterialBrushPreset {
+  id: Exclude<MaterialBrushPresetId, 'custom'>;
+  metallic: number;
+  smoothness: number;
+  bump: number;
+  foilGrain: number;
+  /** Suggested swatch color (optional when user applies preset) */
+  suggestedColor: string;
+  /** Swatch gradient for instant visual recognition in UI */
+  previewGradient: string;
+}
+
+export const MATERIAL_BRUSH_PRESETS: readonly MaterialBrushPreset[] = [
+  {
+    id: 'matte',
+    metallic: 0.0,
+    smoothness: 0.15,
+    bump: 0.0,
+    foilGrain: 0.0,
+    suggestedColor: '#1f2937',
+    previewGradient: 'radial-gradient(circle at 35% 30%, #94a3b8, #475569 70%, #1e293b)',
+  },
+  {
+    id: 'gold_foil',
+    metallic: 0.96,
+    smoothness: 0.84,
+    bump: 0.38,
+    foilGrain: 0.65,
+    suggestedColor: '#f5c542',
+    previewGradient: 'radial-gradient(circle at 30% 25%, #fffbeb, #facc15 35%, #a16207 72%, #422006)',
+  },
+  {
+    id: 'glossy_silver',
+    metallic: 0.98,
+    smoothness: 0.92,
+    bump: 0.18,
+    foilGrain: 0.25,
+    suggestedColor: '#e2e8f0',
+    previewGradient: 'radial-gradient(circle at 30% 25%, #ffffff, #cbd5e1 40%, #64748b 78%, #1e293b)',
+  },
+  {
+    id: 'lacquer',
+    metallic: 0.12,
+    smoothness: 0.95,
+    bump: 0.28,
+    foilGrain: 0.0,
+    suggestedColor: '#dc2626',
+    previewGradient: 'radial-gradient(circle at 28% 24%, #ffffff, #f87171 28%, #b91c1c 70%, #450a0a)',
+  },
+  {
+    id: 'brushed_metal',
+    metallic: 0.88,
+    smoothness: 0.48,
+    bump: 0.45,
+    foilGrain: 0.45,
+    suggestedColor: '#94a3b8',
+    previewGradient: 'linear-gradient(135deg, #f8fafc 0%, #64748b 38%, #e2e8f0 56%, #334155 100%)',
+  },
+  {
+    id: 'emboss',
+    metallic: 0.18,
+    smoothness: 0.58,
+    bump: 0.88,
+    foilGrain: 0.2,
+    suggestedColor: '#f8fafc',
+    previewGradient: 'radial-gradient(circle at 35% 28%, #ffffff, #e2e8f0 50%, #94a3b8 85%, #475569)',
+  },
+] as const;
+
+export const DEFAULT_SURFACE_MATERIAL: SurfaceMaterialConfig = {
+  enabled: false,
+  preview2D: false,
+  presetId: 'gold_foil',
+  metallic: 0.96,
+  smoothness: 0.84,
+  bump: 0.38,
+  foilGrain: 0.65,
+};
+
+export function findMaterialPreset(id: MaterialBrushPresetId): MaterialBrushPreset | undefined {
+  return MATERIAL_BRUSH_PRESETS.find((p) => p.id === id);
+}
+
+/** Convert plain-language material sliders into Three.js PBR channel bytes (0..255). */
+export function materialToPbrBytes(cfg: Pick<SurfaceMaterialConfig, 'metallic' | 'smoothness' | 'bump'>): {
+  roughnessByte: number;
+  metalnessByte: number;
+  bumpByte: number;
+} {
+  const clamp = (v: number) => Math.max(0, Math.min(1, Number.isFinite(v) ? v : 0));
+  const roughness = 1 - clamp(cfg.smoothness);
+  const metalness = clamp(cfg.metallic);
+  const bump = clamp(cfg.bump);
+  return {
+    roughnessByte: Math.round(roughness * 255),
+    metalnessByte: Math.round(metalness * 255),
+    bumpByte: Math.round(128 + bump * 127),
+  };
+}
+
+const STORAGE_KEY = 'lumina_surface_material_v1';
+const listeners = new Set<() => void>();
+let rev = 0;
+
+function loadInitial(): SurfaceMaterialConfig {
+  try {
+    const raw = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? 'null');
+    if (raw && typeof raw === 'object') {
+      return {
+        ...DEFAULT_SURFACE_MATERIAL,
+        ...raw,
+      };
+    }
+  } catch { /* ignore */ }
+  return { ...DEFAULT_SURFACE_MATERIAL };
+}
+
+let state: SurfaceMaterialConfig = loadInitial();
+
+function emit() {
+  rev += 1;
+  try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch { /* ignore */ }
+  listeners.forEach((fn) => fn());
+}
+
+export const materialBrushStore = {
+  subscribe(fn: () => void) {
+    listeners.add(fn);
+    return () => { listeners.delete(fn); };
+  },
+  getRevision: () => rev,
+  get: (): SurfaceMaterialConfig => state,
+  update(patch: Partial<SurfaceMaterialConfig>) {
+    state = { ...state, ...patch };
+    emit();
+  },
+  applyPreset(id: Exclude<MaterialBrushPresetId, 'custom'>, enableNow = true) {
+    const preset = findMaterialPreset(id);
+    if (!preset) return preset;
+    state = {
+      ...state,
+      enabled: enableNow ? true : state.enabled,
+      presetId: id,
+      metallic: preset.metallic,
+      smoothness: preset.smoothness,
+      bump: preset.bump,
+      foilGrain: preset.foilGrain,
+    };
+    emit();
+    return preset;
+  },
+};
+
+export function useSurfaceMaterial(): SurfaceMaterialConfig {
+  useSyncExternalStore(materialBrushStore.subscribe, materialBrushStore.getRevision, materialBrushStore.getRevision);
+  return materialBrushStore.get();
+}

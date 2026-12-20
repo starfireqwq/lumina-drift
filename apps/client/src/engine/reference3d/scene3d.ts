@@ -20,6 +20,7 @@ export type MannequinJoint = typeof MANNEQUIN_JOINTS[number];
 export type MannequinPose = Partial<Record<MannequinJoint, Vec3>>;
 
 export const PROP_KINDS = [
+  'folded_card', 'flat_card', 'mug',
   'box', 'cube', 'cylinder', 'sphere', 'cone', 'floor', 'wall', 'doorWall', 'stairs', 'pillar',
   'table', 'chair', 'bed', 'bookshelf', 'sofa', 'car',
 ] as const;
@@ -49,10 +50,71 @@ export interface Obj3D {
   pose?: MannequinPose;
   /** Mannequin body build: 0.6 (child) … 1.3 (large) */
   build?: number;
+  /** Optional surface-paint texture id (stored in IndexedDB for 3D direct painting) */
+  paintTextureId?: string;
 }
 
 export type ModelFormat = 'glb' | 'gltf' | 'obj';
 export type OverlayStyle = 'shaded' | 'lineart' | 'silhouette';
+export type ShadingStyle = 'smooth' | 'cel2' | 'cel3';
+export type AmbientLightMode = 'color' | 'preset' | 'image';
+export type AmbientPresetId = 'studio' | 'warmSun' | 'coolNight' | 'metallicStudio';
+
+export interface Scene3DAmbient {
+  mode: AmbientLightMode;
+  color: string;
+  intensity: number;
+  preset: AmbientPresetId;
+  /** Optional custom environment image / panorama data URL */
+  imageDataUrl?: string;
+}
+
+export interface Scene3DLight {
+  azimuth: number;
+  elevation: number;
+  intensity: number;
+  color: string;
+  shadows: boolean;
+  receiveLight: boolean;
+  shading: ShadingStyle;
+  /** 0 = soft gradient, 1 = crisp hard cel edge */
+  sharpness: number;
+  /** 0..1 shadow terminator threshold for cel shading */
+  celThreshold: number;
+  shadowColor: string;
+  outlineEnabled: boolean;
+  outlineWidth: number;
+  ambient: Scene3DAmbient;
+}
+
+export interface Scene3DObjectPoseSnapshot {
+  position: Vec3;
+  rotation: Vec3;
+  scale: Vec3;
+  pose?: MannequinPose;
+}
+
+export interface Scene3DKeyframe {
+  frame: number;
+  easing: 'linear' | 'easeIn' | 'easeOut' | 'easeInOut' | 'hold' | 'cubicBezier';
+  bezier?: [number, number, number, number];
+  objects: Record<string, Scene3DObjectPoseSnapshot>;
+  camera?: {
+    x: number;
+    z: number;
+    height: number;
+    quarter: number;
+    yaw?: number;
+    pitch?: number;
+    fov?: number;
+  };
+  light?: {
+    azimuth: number;
+    elevation: number;
+    intensity: number;
+    color?: string;
+  };
+}
 
 export interface Scene3DCamera {
   /** Camera position on the ground plane and eye height */
@@ -71,8 +133,9 @@ export interface Scene3D {
   camera: Scene3DCamera;
   /** Follow and drive the camera perspective ruler */
   linkRuler: boolean;
-  light: { azimuth: number; elevation: number; intensity: number; shadows: boolean };
+  light: Scene3DLight;
   overlay: { visible: boolean; opacity: number; style: OverlayStyle; lineColor: string };
+  keyframes?: Scene3DKeyframe[];
 }
 
 const finite = (v: unknown, fallback: number) => (typeof v === 'number' && Number.isFinite(v) ? v : fallback);
@@ -100,6 +163,13 @@ export function createProp(prop: PropKind, position: Vec3 = [1.2, 0, -4.5], name
   return { id: newObjectId(), kind: 'prop', prop, name, position, rotation: [0, 0, 0], scale: [1, 1, 1], color: PROP_COLOR, visible: true };
 }
 
+export const DEFAULT_SCENE3D_AMBIENT: Scene3DAmbient = {
+  mode: 'color',
+  color: '#dbeafe',
+  intensity: 0.5,
+  preset: 'studio',
+};
+
 export function createDefaultScene(canvasWidth: number, canvasHeight: number): Scene3D {
   const lens = { ...createDefaultCameraConfig(canvasWidth, canvasHeight), yaw: 0 };
   return {
@@ -107,7 +177,21 @@ export function createDefaultScene(canvasWidth: number, canvasHeight: number): S
     objects: [createMannequin([0, 0, -4])],
     camera: { x: 0, z: 0, height: 1.5, quarter: 0, lens },
     linkRuler: true,
-    light: { azimuth: 45, elevation: 50, intensity: 1, shadows: true },
+    light: {
+      azimuth: 45,
+      elevation: 50,
+      intensity: 1,
+      color: '#ffffff',
+      shadows: true,
+      receiveLight: true,
+      shading: 'smooth',
+      sharpness: 0.85,
+      celThreshold: 0.48,
+      shadowColor: '#3b4358',
+      outlineEnabled: false,
+      outlineWidth: 10,
+      ambient: { ...DEFAULT_SCENE3D_AMBIENT },
+    },
     overlay: { visible: false, opacity: 0.6, style: 'shaded', lineColor: '#1f2937' },
   };
 }
@@ -154,7 +238,92 @@ export function normalizeObject(raw: unknown): Obj3D | null {
     obj.pose = normalizePose(o.pose);
     obj.build = clamp(finite(o.build, 1), 0.6, 1.3);
   }
+  if (typeof o.paintTextureId === 'string' && /^[\w-]{1,64}$/.test(o.paintTextureId)) {
+    obj.paintTextureId = o.paintTextureId;
+  }
   return obj;
+}
+
+function normalizeAmbient(raw: unknown): Scene3DAmbient {
+  const a = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  const mode: AmbientLightMode = a.mode === 'preset' || a.mode === 'image' ? a.mode : 'color';
+  const preset: AmbientPresetId =
+    a.preset === 'warmSun' || a.preset === 'coolNight' || a.preset === 'metallicStudio'
+      ? a.preset
+      : 'studio';
+  const out: Scene3DAmbient = {
+    mode,
+    color: color(a.color, DEFAULT_SCENE3D_AMBIENT.color),
+    intensity: clamp(finite(a.intensity, DEFAULT_SCENE3D_AMBIENT.intensity), 0, 2),
+    preset,
+  };
+  if (typeof a.imageDataUrl === 'string' && a.imageDataUrl.startsWith('data:image/') && a.imageDataUrl.length < 2_500_000) {
+    out.imageDataUrl = a.imageDataUrl;
+  }
+  return out;
+}
+
+function normalizeKeyframes(raw: unknown): Scene3DKeyframe[] | undefined {
+  if (!Array.isArray(raw) || raw.length === 0) return undefined;
+  const out: Scene3DKeyframe[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const k = item as Record<string, unknown>;
+    const frame = Math.max(0, Math.round(finite(k.frame, -1)));
+    if (frame < 0) continue;
+    const easing: Scene3DKeyframe['easing'] =
+      k.easing === 'linear' || k.easing === 'easeIn' || k.easing === 'easeOut' || k.easing === 'easeInOut' || k.easing === 'hold' || k.easing === 'cubicBezier'
+        ? k.easing
+        : 'easeInOut';
+    const objects: Record<string, Scene3DObjectPoseSnapshot> = {};
+    if (k.objects && typeof k.objects === 'object') {
+      for (const [id, snapRaw] of Object.entries(k.objects as Record<string, unknown>)) {
+        if (!/^[\w-]{1,40}$/.test(id) || !snapRaw || typeof snapRaw !== 'object') continue;
+        const sr = snapRaw as Record<string, unknown>;
+        const snap: Scene3DObjectPoseSnapshot = {
+          position: vec(sr.position, [0, 0, -4]),
+          rotation: vec(sr.rotation, [0, 0, 0], -3600, 3600),
+          scale: vec(sr.scale, [1, 1, 1], 0.001, 1000),
+        };
+        if (sr.pose && typeof sr.pose === 'object') snap.pose = normalizePose(sr.pose);
+        objects[id] = snap;
+      }
+    }
+    const kf: Scene3DKeyframe = { frame, easing, objects };
+    if (Array.isArray(k.bezier) && k.bezier.length === 4) {
+      kf.bezier = [
+        clamp(finite(k.bezier[0], 0.42), 0, 1),
+        clamp(finite(k.bezier[1], 0), -2, 2),
+        clamp(finite(k.bezier[2], 0.58), 0, 1),
+        clamp(finite(k.bezier[3], 1), -2, 2),
+      ];
+    }
+    if (k.camera && typeof k.camera === 'object') {
+      const c = k.camera as Record<string, unknown>;
+      kf.camera = {
+        x: clamp(finite(c.x, 0), -1e4, 1e4),
+        z: clamp(finite(c.z, 0), -1e4, 1e4),
+        height: clamp(finite(c.height, 1.5), -1e3, 1e4),
+        quarter: ((Math.round(finite(c.quarter, 0)) % 4) + 4) % 4,
+        ...(typeof c.yaw === 'number' && Number.isFinite(c.yaw) ? { yaw: clamp(c.yaw, -89, 89) } : {}),
+        ...(typeof c.pitch === 'number' && Number.isFinite(c.pitch) ? { pitch: clamp(c.pitch, -80, 80) } : {}),
+        ...(typeof c.fov === 'number' && Number.isFinite(c.fov) ? { fov: clamp(c.fov, 10, 150) } : {}),
+      };
+    }
+    if (k.light && typeof k.light === 'object') {
+      const l = k.light as Record<string, unknown>;
+      kf.light = {
+        azimuth: clamp(finite(l.azimuth, 45), -360, 360),
+        elevation: clamp(finite(l.elevation, 50), -90, 90),
+        intensity: clamp(finite(l.intensity, 1), 0, 3),
+        ...(typeof l.color === 'string' && HEX.test(l.color) ? { color: l.color.toLowerCase() } : {}),
+      };
+    }
+    out.push(kf);
+  }
+  if (!out.length) return undefined;
+  out.sort((a, b) => a.frame - b.frame);
+  return out.slice(0, 600);
 }
 
 export function normalizeScene3D(raw: unknown, canvasWidth = 2048, canvasHeight = 2048): Scene3D {
@@ -182,9 +351,18 @@ export function normalizeScene3D(raw: unknown, canvasWidth = 2048, canvasHeight 
     linkRuler: s.linkRuler !== false,
     light: {
       azimuth: clamp(finite(light.azimuth, 45), -360, 360),
-      elevation: clamp(finite(light.elevation, 50), 1, 90),
+      elevation: clamp(finite(light.elevation, 50), -90, 90),
       intensity: clamp(finite(light.intensity, 1), 0, 3),
+      color: color(light.color, '#ffffff'),
       shadows: light.shadows !== false,
+      receiveLight: light.receiveLight !== false,
+      shading: light.shading === 'cel2' || light.shading === 'cel3' ? light.shading : 'smooth',
+      sharpness: clamp(finite(light.sharpness, 0.85), 0, 1),
+      celThreshold: clamp(finite(light.celThreshold, 0.48), 0.05, 0.95),
+      shadowColor: color(light.shadowColor, '#3b4358'),
+      outlineEnabled: light.outlineEnabled === true,
+      outlineWidth: clamp(finite(light.outlineWidth, 10), 0, 30),
+      ambient: normalizeAmbient(light.ambient),
     },
     overlay: {
       visible: overlay.visible === true,
@@ -192,6 +370,7 @@ export function normalizeScene3D(raw: unknown, canvasWidth = 2048, canvasHeight 
       style,
       lineColor: color(overlay.lineColor, '#1f2937'),
     },
+    ...(normalizeKeyframes(s.keyframes) ? { keyframes: normalizeKeyframes(s.keyframes) } : {}),
   };
 }
 

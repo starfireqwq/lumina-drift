@@ -10,6 +10,9 @@ interface Props {
   canvasWidth: number;
   canvasHeight: number;
   onRasterize: (picture: HTMLCanvasElement, name: string) => Promise<void> | void;
+  onOpenMaterials?: () => void;
+  brushColor?: string;
+  onPickBrushColor?: (hex: string) => void;
 }
 
 export function Reference3DPanel(props: Props) {
