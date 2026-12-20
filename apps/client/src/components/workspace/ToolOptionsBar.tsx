@@ -9,6 +9,8 @@ import {
   Copy,
   Crop,
   Eraser,
+  Eye,
+  EyeOff,
   FlipHorizontal2,
   Magnet,
   Minus,
@@ -503,6 +505,10 @@ export const ToolOptionsBar: React.FC<ToolOptionsBarProps> = (p) => {
   const isSelectTool = ['select_rect', 'select_ellipse', 'lasso', 'select_polygon', 'magic_wand', 'select_brush', 'select_eraser'].includes(t);
   const scene3d = useScene3D();
   const surfacePaint3D = useSurfacePaintActive();
+  const [show3DVisibilityPill, setShow3DVisibilityPill] = useState(false);
+  useEffect(() => {
+    if (scene3d.overlay.visible || t === 'object_select') setShow3DVisibilityPill(true);
+  }, [scene3d.overlay.visible, t]);
   const rulerState = useRulerState();
   const selBtn = 'flex shrink-0 items-center gap-1 rounded-md px-1.5 py-1 text-[11px] text-neutral-100 hover:bg-indigo-600/40';
 
@@ -818,23 +824,45 @@ export const ToolOptionsBar: React.FC<ToolOptionsBarProps> = (p) => {
         </>
       )}
 
-      {scene3d.overlay.visible && (
+      {(scene3d.overlay.visible || show3DVisibilityPill) && (
         <>
           <Sep />
           <button
             type="button"
-            data-testid="tool-options-3d-paint"
-            onClick={() => scene3dStore.setSurfacePaintActive(!surfacePaint3D)}
-            title={tr.materialBrush.paintOn3DHint}
+            data-testid="tool-options-3d-visibility"
+            onClick={() => {
+              const nextVis = !scene3dStore.get().overlay.visible;
+              if (!nextVis && scene3dStore.getSurfacePaintActive()) {
+                scene3dStore.setSurfacePaintActive(false);
+              }
+              scene3dStore.update((d) => { d.overlay.visible = nextVis; }, { checkpoint: false });
+            }}
+            title={scene3d.overlay.visible ? `${tr.reference3d.hide} 3D` : tr.reference3d.showOnCanvas}
             className={`flex shrink-0 items-center gap-1 rounded-md border px-2 py-1 text-[11px] transition ${
-              surfacePaint3D
-                ? 'border-amber-400/70 bg-amber-500/25 text-amber-100'
-                : 'border-neutral-700 bg-neutral-800/70 text-neutral-300 hover:text-white'
+              scene3d.overlay.visible
+                ? 'border-indigo-400/50 bg-indigo-500/20 text-indigo-100 hover:bg-indigo-500/30'
+                : 'border-neutral-700 bg-neutral-800/70 text-neutral-400 hover:text-neutral-200'
             }`}
           >
-            <Box className="h-3.5 w-3.5" />
-            <span>{tr.materialBrush.paintOn3DShort}</span>
+            {scene3d.overlay.visible ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
+            <span>3D</span>
           </button>
+          {scene3d.overlay.visible && (
+            <button
+              type="button"
+              data-testid="tool-options-3d-paint"
+              onClick={() => scene3dStore.setSurfacePaintActive(!surfacePaint3D)}
+              title={tr.materialBrush.paintOn3DHint}
+              className={`flex shrink-0 items-center gap-1 rounded-md border px-2 py-1 text-[11px] transition ${
+                surfacePaint3D
+                  ? 'border-amber-400/70 bg-amber-500/25 text-amber-100'
+                  : 'border-neutral-700 bg-neutral-800/70 text-neutral-300 hover:text-white'
+              }`}
+            >
+              <Box className="h-3.5 w-3.5" />
+              <span>{tr.materialBrush.paintOn3DShort}</span>
+            </button>
+          )}
         </>
       )}
 

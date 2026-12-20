@@ -21,6 +21,7 @@ import {
   Compass,
   Eraser,
   Eye,
+  EyeOff,
   Grid3x3,
   GripVertical,
   Lock,
@@ -1149,6 +1150,18 @@ export function Reference3DOverlay({
                 }`}
               >
                 <Grid3x3 className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                data-testid="overlay-3d-hide-btn"
+                onClick={() => {
+                  scene3dStore.setSurfacePaintActive(false);
+                  scene3dStore.update((d) => { d.overlay.visible = false; }, { checkpoint: false });
+                }}
+                title={`${t.reference3d.hide} 3D`}
+                className="flex h-7 w-7 items-center justify-center rounded-md border border-transparent text-neutral-300 hover:bg-neutral-800 hover:text-white"
+              >
+                <EyeOff className="h-3.5 w-3.5" />
               </button>
               <button
                 type="button"
