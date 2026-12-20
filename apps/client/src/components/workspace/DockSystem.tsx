@@ -1244,7 +1244,7 @@ const FloatingGroup: React.FC<FloatingGroupProps> = ({ group, defs, zIndex, onFo
     }, (ev) => {
       const target = drag && ev.type !== 'pointercancel' ? findTarget(ev.clientX, ev.clientY, source, floats, el) : null;
       setDrag(null);
-      if (target) applyDrop(source, target);
+      if (target) applyDrop(source, target, { screenX: ev.screenX, screenY: ev.screenY });
       else save();
     });
   };

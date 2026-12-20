@@ -3,7 +3,7 @@
  * place block props and imported models, and turn the camera that the perspective ruler shares.
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { ArrowDownToLine, Box, Camera, Copy, Download, Eye, EyeOff, Layers, Lock, Magnet, Move3d, Paintbrush, PersonStanding, Redo2, RotateCw, Scaling, Trash2, Undo2, Unlock, Upload } from 'lucide-react';
+import { ArrowDownToLine, Box, Camera, Copy, Download, Eye, EyeOff, Layers, Lock, Magnet, Maximize2, Minimize2, Move3d, Paintbrush, PersonStanding, Redo2, RotateCw, Scaling, Trash2, Undo2, Unlock, Upload } from 'lucide-react';
 import { CAMERA_FOV_MIN, CAMERA_PITCH_LIMIT, CAMERA_ROLL_LIMIT, CAMERA_YAW_LIMIT, LENS_PROJECTIONS, cameraFovMax, type LensProjection } from '@atelier/shared';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js';
@@ -52,6 +52,36 @@ export default function Reference3DEditor({ onRasterize, canvasWidth, canvasHeig
   const lens = effectiveLens(scene, ruler);
   const linked = followsRuler(scene, ruler);
   const hostRef = useRef<HTMLDivElement>(null);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const [viewportPct, setViewportPct] = useState<number>(() => {
+    try {
+      const saved = Number(localStorage.getItem('atelier_3d_viewport_pct'));
+      if (Number.isFinite(saved) && saved >= 22 && saved <= 85) return saved;
+    } catch { /* ignore */ }
+    return 44;
+  });
+  const viewportDragRef = useRef<{ pointerId: number; startY: number; startPct: number; rootH: number } | null>(null);
+  const startViewportResize = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const rootH = Math.max(260, rootRef.current?.getBoundingClientRect().height ?? 600);
+    e.currentTarget.setPointerCapture(e.pointerId);
+    viewportDragRef.current = { pointerId: e.pointerId, startY: e.clientY, startPct: viewportPct, rootH };
+  };
+  const moveViewportResize = (e: React.PointerEvent<HTMLDivElement>) => {
+    const d = viewportDragRef.current;
+    if (!d || d.pointerId !== e.pointerId) return;
+    const next = Math.max(22, Math.min(84, Math.round(d.startPct + ((e.clientY - d.startY) / d.rootH) * 100)));
+    setViewportPct(next);
+  };
+  const endViewportResize = (e: React.PointerEvent<HTMLDivElement>) => {
+    const d = viewportDragRef.current;
+    if (!d || d.pointerId !== e.pointerId) return;
+    viewportDragRef.current = null;
+    try { e.currentTarget.releasePointerCapture(e.pointerId); } catch { /* ignore */ }
+    try { localStorage.setItem('atelier_3d_viewport_pct', String(viewportPct)); } catch { /* ignore */ }
+  };
   const [selectedId, setSelectedIdRaw] = useState<string | null>(sharedSelectedId ?? scene.objects[0]?.id ?? null);
   const setSelectedId = useCallback((id: string | null) => {
     setSelectedIdRaw(id);
@@ -98,8 +128,9 @@ export default function Reference3DEditor({ onRasterize, canvasWidth, canvasHeig
   useEffect(() => {
     const host = hostRef.current;
     if (!host) return;
+    const ownerWin = host.ownerDocument.defaultView ?? window;
     const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false });
-    renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
+    renderer.setPixelRatio(Math.min(2, ownerWin.devicePixelRatio || 1));
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -294,7 +325,7 @@ export default function Reference3DEditor({ onRasterize, canvasWidth, canvasHeig
         ev.stopPropagation();
       }
     };
-    window.addEventListener('contextmenu', blockContextDuringDrag, true);
+    ownerWin.addEventListener('contextmenu', blockContextDuringDrag, true);
     const hitSurface = (e: PointerEvent): SurfaceHitInfo | null => {
       const rect = renderer.domElement.getBoundingClientRect();
       const ndc = new THREE.Vector2(((e.clientX - rect.left) / rect.width) * 2 - 1, -((e.clientY - rect.top) / rect.height) * 2 + 1);
@@ -472,7 +503,7 @@ export default function Reference3DEditor({ onRasterize, canvasWidth, canvasHeig
 
     return () => {
       unsubPaint();
-      window.removeEventListener('contextmenu', blockContextDuringDrag, true);
+      ownerWin.removeEventListener('contextmenu', blockContextDuringDrag, true);
       cancelAnimationFrame(frameId);
       observer.disconnect();
       renderer.domElement.removeEventListener('pointerdown', onDown);
@@ -649,7 +680,7 @@ export default function Reference3DEditor({ onRasterize, canvasWidth, canvasHeig
   ], [r3]);
 
   return (
-    <div className="flex h-full min-h-0 flex-col text-[11px] text-neutral-200" tabIndex={-1} onKeyDown={onKeyDown} data-testid="reference3d-editor">
+    <div ref={rootRef} className="flex h-full min-h-0 flex-col text-[11px] text-neutral-200" tabIndex={-1} onKeyDown={onKeyDown} data-testid="reference3d-editor">
       {/* toolbar */}
       <div className="flex flex-wrap items-center gap-1 border-b border-neutral-800 p-1.5">
         <button type="button" className={modeBtn(view === 'camera')} onClick={() => setView('camera')} title={r3.viewCameraHint} data-testid="r3d-view-camera">
@@ -688,16 +719,53 @@ export default function Reference3DEditor({ onRasterize, canvasWidth, canvasHeig
       </div>
 
       {/* viewport */}
-      <div className="relative h-[42%] min-h-[180px] shrink-0 overflow-hidden bg-neutral-950" ref={hostRef}>
+      <div
+        className="relative min-h-[150px] shrink-0 overflow-hidden bg-neutral-950"
+        style={{ height: `${viewportPct}%` }}
+        ref={hostRef}
+      >
         {view === 'camera' && frame && (
           <div
             className="pointer-events-none absolute border border-indigo-400/70"
             style={{ left: frame.x, top: frame.y, width: frame.w, height: frame.h, boxShadow: '0 0 0 9999px rgba(0,0,0,0.35)' }}
           />
         )}
+        <button
+          type="button"
+          data-testid="r3d-viewport-expand-btn"
+          onClick={() => {
+            const next = viewportPct >= 70 ? 44 : 78;
+            setViewportPct(next);
+            try { localStorage.setItem('atelier_3d_viewport_pct', String(next)); } catch { /* ignore */ }
+          }}
+          title={viewportPct >= 70 ? '還原 3D 編輯視口高度' : '放大 3D 編輯視口高度'}
+          className="absolute right-1.5 top-1.5 z-10 flex h-6 w-6 items-center justify-center rounded border border-neutral-700/80 bg-neutral-950/75 text-neutral-300 backdrop-blur-sm hover:bg-neutral-800 hover:text-white"
+        >
+          {viewportPct >= 70 ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
+        </button>
         <div className="pointer-events-none absolute bottom-1 left-1.5 right-1.5 truncate text-[10px] text-neutral-400">
           {paint3DActive ? t.materialBrush.paintOn3DHint : view === 'camera' ? r3.viewCameraHint : r3.viewFreeHint}
         </div>
+      </div>
+
+      {/* draggable divider to resize 3D viewport height */}
+      <div
+        role="separator"
+        aria-orientation="horizontal"
+        data-testid="r3d-viewport-resize-handle"
+        title="上下拖曳調整 3D 編輯視窗高度（雙擊重設）"
+        onPointerDown={startViewportResize}
+        onPointerMove={moveViewportResize}
+        onPointerUp={endViewportResize}
+        onPointerCancel={endViewportResize}
+        onDoubleClick={() => {
+          setViewportPct(44);
+          try { localStorage.removeItem('atelier_3d_viewport_pct'); } catch { /* ignore */ }
+        }}
+        style={{ touchAction: 'none' }}
+        className="group flex h-2 shrink-0 cursor-ns-resize items-center justify-center border-y border-neutral-800 bg-neutral-900/80 hover:bg-indigo-500/30"
+      >
+        <span className="h-0.5 w-10 rounded-full bg-neutral-600 transition group-hover:bg-indigo-300" />
       </div>
 
       <div className="min-h-0 flex-1 space-y-2.5 overflow-y-auto p-2">

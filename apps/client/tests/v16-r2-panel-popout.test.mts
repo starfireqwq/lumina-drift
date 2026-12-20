@@ -81,7 +81,8 @@ test('pop-out: dock wiring, panel windows measure themselves', () => {
 
 test('pop-out: Electron allows only panel windows and reports where they were dropped', () => {
   const main = read('../electron/main.ts');
-  assert.match(main, /url === 'about:blank' && \/\^atelier-panel-\[A-Za-z\]\+\$\/\.test\(frameName\)/);
+  assert.match(main, /url === 'about:blank' && \/\^atelier-panel-\[A-Za-z0-9\]\+\$\/\.test\(frameName\)/);
+  assert.equal(/^atelier-panel-[A-Za-z0-9]+$/.test('atelier-panel-reference3d'), true, 'reference3d panel name must be allowed');
   assert.match(main, /parent: mainWindow/);
   assert.match(main, /child\.on\('moved'[\s\S]{0,200}atelier:popout-moved/);
   assert.match(main, /return \{ action: 'deny' \};/, 'everything else is still denied');

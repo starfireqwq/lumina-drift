@@ -480,7 +480,7 @@ function createWindow() {
   // 獨立視窗: a panel pulled out of the app opens as a same-origin about:blank window the renderer
   // fills itself (the panel is portalled into it). It stays above the app window and closes with it.
   mainWindow.webContents.setWindowOpenHandler(({ url, frameName }) => {
-    if (url === 'about:blank' && /^atelier-panel-[A-Za-z]+$/.test(frameName) && mainWindow) {
+    if (url === 'about:blank' && /^atelier-panel-[A-Za-z0-9]+$/.test(frameName) && mainWindow) {
       return {
         action: 'allow',
         overrideBrowserWindowOptions: {
@@ -505,7 +505,7 @@ function createWindow() {
     return { action: 'deny' };
   });
   mainWindow.webContents.on('did-create-window', (child, details) => {
-    if (!/^atelier-panel-[A-Za-z]+$/.test(details.frameName)) return;
+    if (!/^atelier-panel-[A-Za-z0-9]+$/.test(details.frameName)) return;
     panelPopoutWindows.add(child);
     child.once('closed', () => { panelPopoutWindows.delete(child); });
     attachFullscreenHotkey(child.webContents);
