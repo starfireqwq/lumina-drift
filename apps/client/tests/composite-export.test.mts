@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { planCompositeExport, trackDrawings, remapKeys, compositeBlend, affineToKey } from '../src/engine/compositeExport/plan.ts';
+import { planCompositeExport, soloClipRoots, trackDrawings, remapKeys, compositeBlend, affineToKey } from '../src/engine/compositeExport/plan.ts';
 import { buildCompositeScript } from '../src/engine/compositeExport/script.ts';
 
 const L = (id: string, o: Record<string, unknown> = {}) => ({
@@ -24,6 +24,20 @@ test('a track becomes distinct drawings and hold keys', () => {
   assert.deepEqual(cels, ['a', 'b']);
   assert.deepEqual(perFrame, [1, 1, 2, 1, 1, 0, 0, 0]);
   assert.deepEqual(remapKeys(perFrame), [[0, 1], [2, 2], [3, 1], [5, 0]]);
+});
+
+test('solo clip roots use the first non-clipped sibling below them', () => {
+  const layers = [
+    L('clip', { sortOrder: 3, clipToBelow: true }),
+    L('base', { sortOrder: 1 }),
+    L('topClip', { sortOrder: 4, clipToBelow: true }),
+    L('otherParent', { parentId: 'folder', sortOrder: 2 }),
+    L('mask', { sortOrder: 2, layerType: 'mask' }),
+  ];
+  assert.deepEqual(soloClipRoots(layers, ['clip']), new Set(['clip']));
+  assert.deepEqual(soloClipRoots(layers, ['base', 'clip']), new Set());
+  assert.deepEqual(soloClipRoots(layers, ['clip', 'topClip']), new Set(['clip', 'topClip']));
+  assert.deepEqual(soloClipRoots(layers, ['base', 'topClip']), new Set());
 });
 
 test('layers, clipping, folders and blend modes map onto comps', () => {
@@ -145,9 +159,13 @@ test('the script runs against a stand-in of the compositing app', () => {
       { frame: 2, x: 10, y: 0, scaleX: 1, scaleY: 1, rotation: 0, pivotX: 0, pivotY: 0, easing: 'linear', opacity: 0.5 },
     ] } }),
     L('clip', { sortOrder: 11, clipToBelow: true }),
+    L('topClip', { sortOrder: 12, clipToBelow: true }),
   ];
   const plan = planCompositeExport(layers, canvas, { scope: 'canvas', clipMode: 'matte' });
+  const main = plan.doc.comps.find((c) => c.id === plan.doc.open[0])!;
+  assert.deepEqual(main.layers.filter((l) => l.clipToBelow).map((l) => l.name), ['topClip', 'clip']);
   const script = buildCompositeScript(plan.doc, { noProject: 'n', missing: 'm', undo: 'u', precomps: 'p', footage: 'f', done: 'd' });
+  assert.ok(script.includes('below.enabled = wasEnabled;'));
   assert.ok(/^[\x00-\x7f]*$/.test(script), 'ASCII only');
   const log: string[] = [];
   const madeLayers: any[] = [];
@@ -187,7 +205,10 @@ test('the script runs against a stand-in of the compositing app', () => {
     return p;
   };
   const mkLayer = (src: any) => {
-    const layer: any = { src, name: '', setTrackMatte: (m: any) => log.push(`matte:${m.name}`) };
+    const layer: any = { src, name: '', enabled: true, setTrackMatte: (m: any) => {
+      m.enabled = false;
+      log.push(`matte:${layer.name}:${m.name}`);
+    } };
     const props = new Map<string, any>();
     let remap = false;
     Object.defineProperty(layer, 'timeRemapEnabled', {
@@ -223,7 +244,8 @@ test('the script runs against a stand-in of the compositing app', () => {
   };
   new Function(...Object.keys(sandbox), script)(...Object.values(sandbox));
   assert.equal(log[log.length - 1], 'alert:d');
-  assert.ok(log.includes('matte:paper'), 'clipped layer masked by the layer below');
+  assert.deepEqual(log.filter((l) => l.startsWith('matte:')), ['matte:topClip:paper', 'matte:clip:paper']);
+  assert.equal(madeLayers.find((l) => l.name === 'paper')?.enabled, true);
   assert.ok(log.some((l) => l.startsWith('ADBE Position@3')), 'per-frame moves');
   assert.ok(log.some((l) => l.startsWith('open:')));
   // The track layer's remap keys are exactly ours (the two added on switching it on are gone)

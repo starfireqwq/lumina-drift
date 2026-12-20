@@ -115,7 +115,9 @@ const BUILDER = String.raw`
   function matte(comp, layer, below) {
     if (!below) return;
     if (typeof layer.setTrackMatte === 'function') {
+      var wasEnabled = below.enabled;
       layer.setTrackMatte(below, TrackMatteType.ALPHA);
+      below.enabled = wasEnabled;
     } else {
       var copy = below.duplicate();
       copy.moveBefore(layer);
@@ -163,7 +165,12 @@ const BUILDER = String.raw`
       made.unshift(layer);
     }
     for (var j2 = 0; j2 < cd2.layers.length; j2++) {
-      if (cd2.layers[j2].clipToBelow && made[j2]) matte(comp2, made[j2], made[j2 + 1]);
+      if (!cd2.layers[j2].clipToBelow || !made[j2]) continue;
+      for (var k = j2 + 1; k < cd2.layers.length; k++) {
+        if (cd2.layers[k].clipToBelow) continue;
+        if (made[k]) matte(comp2, made[j2], made[k]);
+        break;
+      }
     }
     for (var mk = 0; mk < cd2.markers.length; mk++) {
       comp2.markerProperty.setValueAtTime(sec(cd2.markers[mk].frame), new MarkerValue(cd2.markers[mk].text));

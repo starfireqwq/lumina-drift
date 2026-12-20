@@ -7680,7 +7680,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   const exportComposite = async (req: CompositeExportRequest) => {
     const lm = layerManagerRef.current;
     if (!lm || !canvas) throw new Error('Canvas is not ready');
-    const [{ planCompositeExport }, { buildCompositeScript }, { default: JSZip }, { ExportEngine }] = await Promise.all([
+    const [{ planCompositeExport, soloClipRoots }, { buildCompositeScript }, { default: JSZip }, { ExportEngine }] = await Promise.all([
       import('../engine/compositeExport/plan'), import('../engine/compositeExport/script'), import('jszip'), import('../engine/ExportEngine'),
     ]);
     const all = layersRef.current;
@@ -7703,10 +7703,12 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       const roots = new Set(unit.show);
       const neutral = new Set(unit.neutral);
       const keep = new Set(unit.keep ?? []);
+      const solo = soloClipRoots(all, unit.show);
+      const renderLayers = solo.size ? all.map((l) => (solo.has(l.id) ? { ...l, clipToBelow: false } : l)) : all;
       const plainShown = (l: LayerModel): LayerModel => ({ ...plainOf(l), isVisible: true, opacity: 1, blendMode: 'normal' });
       if (unit.frame !== undefined) {
         // As the canvas shows it at that frame; folders whose opacity, blend and keys belong to the comp layer are plain
-        const prepared = all.map((l) => ((around.has(l.id) && !keep.has(l.id)) || neutral.has(l.id) ? plainShown(l) : l));
+        const prepared = renderLayers.map((l) => ((around.has(l.id) && !keep.has(l.id)) || neutral.has(l.id) ? plainShown(l) : l));
         const shown = displayLayersFor(prepared, { personal: false, time: unit.frame, shot: unit.shot ?? undefined }).map((l) => {
           if (inside.has(l.id) || around.has(l.id)) return l;
           if (l.layerType === 'mask' && l.parentId && around.has(l.parentId)) return l;
@@ -7715,7 +7717,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         lm.syncLayers(shown as LayerModel[]);
         return lm.renderCompositeCanvas({ transparent: !unit.paper });
       }
-      const isolated = all.map((l) => {
+      const isolated = renderLayers.map((l) => {
         const plain = plainOf(l);
         if (around.has(l.id)) return plainShown(l);
         if (roots.has(l.id)) return neutral.has(l.id) ? plainShown(l) : { ...plain, isVisible: true };

@@ -239,6 +239,38 @@ export function sceneLength(layers: readonly Layer[], all: readonly Layer[]): nu
 
 const isSpecial = (l: Layer) => Boolean(l.meta?.camera || l.meta?.audio);
 
+function layersByParent<T extends Pick<LayerModel, 'parentId' | 'sortOrder'>>(layers: readonly T[]): Map<string | null, T[]> {
+  const children = new Map<string | null, T[]>();
+  for (const l of layers) {
+    const k = l.parentId ?? null;
+    if (!children.has(k)) children.set(k, []);
+    children.get(k)!.push(l);
+  }
+  for (const list of children.values()) list.sort((a, b) => b.sortOrder - a.sortOrder); // top first
+  return children;
+}
+
+/** Clipped render roots whose base is outside the unit. */
+export function soloClipRoots(
+  all: readonly Pick<LayerModel, 'id' | 'parentId' | 'sortOrder' | 'clipToBelow' | 'layerType'>[],
+  show: readonly string[],
+): Set<string> {
+  const shown = new Set(show);
+  const solo = new Set<string>();
+  if (!all.some((l) => l.clipToBelow && shown.has(l.id))) return solo;
+
+  for (const siblings of layersByParent(all).values()) {
+    let baseId: string | undefined;
+    for (let i = siblings.length - 1; i >= 0; i -= 1) {
+      const l = siblings[i];
+      if (l.layerType === 'mask') continue;
+      if (!l.clipToBelow) baseId = l.id;
+      else if (baseId !== undefined && shown.has(l.id) && !shown.has(baseId)) solo.add(l.id);
+    }
+  }
+  return solo;
+}
+
 export function planCompositeExport(
   allLayers: readonly Layer[],
   canvas: { title?: string; width: number; height: number; bgColor?: string | null },
@@ -247,13 +279,7 @@ export function planCompositeExport(
   const all = allLayers.filter((l) => l.layerType !== 'mask' || l.parentId);
   const W = canvas.width;
   const H = canvas.height;
-  const children = new Map<string | null, Layer[]>();
-  for (const l of all) {
-    const k = l.parentId ?? null;
-    if (!children.has(k)) children.set(k, []);
-    children.get(k)!.push(l);
-  }
-  for (const list of children.values()) list.sort((a, b) => b.sortOrder - a.sortOrder); // top first
+  const children = layersByParent(all);
   const kidsOf = (id: string | null) => (children.get(id) ?? []).filter((l) => l.layerType !== 'mask');
   const firstFolder = all.find((l) => isAnimationFolder(l as never));
   const fps = Math.max(1, Math.min(120, Math.round(Number(firstFolder?.meta?.animation?.fps) || 12)));
