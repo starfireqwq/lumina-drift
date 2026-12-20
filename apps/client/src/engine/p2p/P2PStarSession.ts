@@ -903,7 +903,7 @@ export class P2PStarSession {
     }
   }
 
-  public sendCursor(x: number, y: number, isDrawing: boolean, brushSize: number): void {
+  public sendCursor(x: number, y: number, isDrawing: boolean, brushSize: number, shotId?: string | null): void {
     if (!this.snapshot.active || this.snapshot.status !== 'connected') return;
     const packet: Extract<P2PStarPacket, { type: 'CURSOR' }> = {
       type: 'CURSOR',
@@ -914,6 +914,7 @@ export class P2PStarSession {
       y,
       isDrawing,
       brushSize,
+      ...(shotId ? { shotId } : {}),
     };
     if (this.snapshot.role === 'host') {
       this.broadcastFromHost(packet);

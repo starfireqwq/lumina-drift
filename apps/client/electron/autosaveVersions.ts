@@ -9,6 +9,19 @@
  */
 export const AUTOSAVE_KEEP = 5;
 
+/**
+ * An animation project's autosave is one folder (same layout as a project folder), rewritten in
+ * place shot by shot: `<title>_<id>.autosave-project/`
+ */
+export const AUTOSAVE_PROJECT_SUFFIX = '.autosave-project';
+
+/** The picture a project autosave folder belongs to, or null */
+export function autoSaveProjectStem(name: string): string | null {
+  return name.toLowerCase().endsWith(AUTOSAVE_PROJECT_SUFFIX) && name.length > AUTOSAVE_PROJECT_SUFFIX.length
+    ? name.slice(0, -AUTOSAVE_PROJECT_SUFFIX.length)
+    : null;
+}
+
 const BASE_SUFFIX = '.autosave.lumina';
 const VERSION_RE = /^(.+)\.autosave-(\d{8})-(\d{6})(?:-(\d{1,3}))?\.lumina$/i;
 

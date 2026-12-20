@@ -1,6 +1,7 @@
 import React, { createContext, useContext, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { io as socketIO, Socket } from 'socket.io-client';
 import * as socketParser from 'socket.io-parser';
+import { loadCurrentShot } from '../services/shotStore';
 import {
   addRoomSwatch as addRoomSwatchHelper,
   applyRoomPollVote,
@@ -1240,8 +1241,9 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const emitCursor = (x: number, y: number, isDrawing: boolean = false, brushSize: number = 8) => {
     const canvasId = activeCanvasIdRef.current;
     if (!canvasId) return;
+    const shotId = loadCurrentShot(canvasId);
     if (p2pStarSessionRef.current.isActive()) {
-      p2pStarSessionRef.current.sendCursor(x, y, isDrawing, brushSize);
+      p2pStarSessionRef.current.sendCursor(x, y, isDrawing, brushSize, shotId);
     }
     if (!socketRef.current) return;
     socketRef.current.volatile.emit('cursor', {
@@ -1251,6 +1253,7 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       pressure: 0.5,
       isDrawing: isGuestRef.current ? false : isDrawing,
       brushSize,
+      ...(shotId ? { shotId } : {}),
     });
   };
 

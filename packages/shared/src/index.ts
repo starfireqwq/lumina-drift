@@ -74,6 +74,7 @@ export * from './animation/keyframes';
 export * from './animation/camera';
 export * from './animation/audio';
 export * from './animation/storyboard';
+export * from './animation/shots';
 export * from './canvas/canvas-units';
 export * from './canvas/layer-color';
 export * from './canvas/layer-effects';

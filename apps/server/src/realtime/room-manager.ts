@@ -353,7 +353,7 @@ export class RealtimeRoomManager {
       });
 
       // Transient Cursor stream
-      on('cursor', (data: { canvasId: string; x: number; y: number; pressure?: number; isDrawing?: boolean; brushSize?: number }) => {
+      on('cursor', (data: { canvasId: string; x: number; y: number; pressure?: number; isDrawing?: boolean; brushSize?: number; shotId?: string | null }) => {
         this.handleCursor(socket, data);
       });
 
@@ -873,7 +873,7 @@ export class RealtimeRoomManager {
 
   private handleCursor(
     socket: Socket,
-    data: { canvasId: string; x: number; y: number; pressure?: number; isDrawing?: boolean; brushSize?: number }
+    data: { canvasId: string; x: number; y: number; pressure?: number; isDrawing?: boolean; brushSize?: number; shotId?: string | null }
   ) {
     const user = socket.data.user as UserPayload;
     const isGuest = Boolean(socket.data.isGuest);
@@ -891,6 +891,8 @@ export class RealtimeRoomManager {
       color: socket.data.color,
       brushSize: data.brushSize || 8,
       isDrawing: isGuest ? false : data.isDrawing, // Guests cannot draw
+      // 多鏡頭: which shot this painter is on (a short id only)
+      ...(typeof data.shotId === 'string' && data.shotId.length <= 80 ? { shotId: data.shotId } : {}),
     };
 
     // Transient: volatile, so a congested receiver skips stale positions instead of queueing them

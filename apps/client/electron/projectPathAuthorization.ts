@@ -1,7 +1,7 @@
 import path from 'node:path';
 
 const MAX_AUTHORIZED_PROJECT_PATHS = 500;
-const PROJECT_EXTENSIONS = new Set(['.lumina', '.psd', '.ora']);
+const PROJECT_EXTENSIONS = new Set(['.lumina', '.luminaproj', '.psd', '.ora']);
 
 export function normalizeProjectPathKey(filePath: string): string {
   const resolvedPath = path.resolve(filePath);
@@ -13,6 +13,8 @@ export function getAuthorizedProjectPathKey(filePath: unknown): string | undefin
 
   const key = normalizeProjectPathKey(filePath);
   if (PROJECT_EXTENSIONS.has(path.extname(key).toLowerCase())) return key;
+  // 動畫專案資料夾 is named by its project.json
+  if (path.basename(key).toLowerCase() === 'project.json') return key;
 }
 
 function rememberProjectPath(paths: Set<string>, key: string): void {

@@ -5,6 +5,7 @@ import type { LayerMeta, LayerType } from '../types/models';
 import { DRAW_OP_TYPES } from '../types/protocol';
 import { normalizeAdjustment } from './adjustment-layer';
 import { normalizeAdjustmentKeys } from './adjustment-keys';
+import { normalizeShotMeta } from '../animation/shots';
 
 export function sanitizeLayerMetaForType(
   layerType: LayerType | undefined,
@@ -38,6 +39,12 @@ export function sanitizeLayerMetaForType(
       if (!normalized) return { ok: false, error: '圖層尺規參數無效' };
       if (layerType !== 'mask' && layerType !== 'adjustment') sanitized = { ...rest, ruler: normalized };
     }
+  }
+
+  if (sanitized && Object.hasOwn(sanitized, 'shot')) {
+    const { shot, ...rest } = sanitized;
+    const normalized = layerType === 'group' ? normalizeShotMeta(shot) : null;
+    sanitized = normalized ? { ...rest, shot: normalized } : rest;
   }
 
   if (sanitized && Object.hasOwn(sanitized, 'effects')) {

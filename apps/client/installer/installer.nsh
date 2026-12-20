@@ -100,11 +100,12 @@ InstallButtonText "$LuminaAction"
 
 !macro customInstall
   ; Register .lumina IThumbnailProvider COM Shell Extension (x64) if bundled in resources
-  IfFileExists "$INSTDIR\resources\LuminaThumbProvider.dll" 0 +6
+  IfFileExists "$INSTDIR\resources\LuminaThumbProvider.dll" 0 +7
     WriteRegStr HKCU "Software\Classes\CLSID\{8E4A9D21-5C7B-4F3A-9B1E-6D2C8A4F0E19}" "" "Lumina Drift Thumbnail Provider"
     WriteRegStr HKCU "Software\Classes\CLSID\{8E4A9D21-5C7B-4F3A-9B1E-6D2C8A4F0E19}\InprocServer32" "" "$INSTDIR\resources\LuminaThumbProvider.dll"
     WriteRegStr HKCU "Software\Classes\CLSID\{8E4A9D21-5C7B-4F3A-9B1E-6D2C8A4F0E19}\InprocServer32" "ThreadingModel" "Apartment"
     WriteRegStr HKCU "Software\Classes\.lumina\ShellEx\{e357fccd-a995-4576-b01f-234630154e96}" "" "{8E4A9D21-5C7B-4F3A-9B1E-6D2C8A4F0E19}"
+    WriteRegStr HKCU "Software\Classes\.luminaproj\ShellEx\{e357fccd-a995-4576-b01f-234630154e96}" "" "{8E4A9D21-5C7B-4F3A-9B1E-6D2C8A4F0E19}"
     ExecWait 'regsvr32.exe /s "$INSTDIR\resources\LuminaThumbProvider.dll"'
 
   ; Notify Windows Shell to refresh file icons and thumbnails immediately (SHCNE_ASSOCCHANGED)
@@ -116,5 +117,6 @@ InstallButtonText "$LuminaAction"
     ExecWait 'regsvr32.exe /u /s "$INSTDIR\resources\LuminaThumbProvider.dll"'
   DeleteRegKey HKCU "Software\Classes\CLSID\{8E4A9D21-5C7B-4F3A-9B1E-6D2C8A4F0E19}"
   DeleteRegKey HKCU "Software\Classes\.lumina\ShellEx\{e357fccd-a995-4576-b01f-234630154e96}"
+  DeleteRegKey HKCU "Software\Classes\.luminaproj\ShellEx\{e357fccd-a995-4576-b01f-234630154e96}"
   System::Call 'Shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
 !macroend

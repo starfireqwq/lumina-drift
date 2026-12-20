@@ -23,9 +23,22 @@ if (process.platform === 'win32') {
 import { connectWinTab } from './winTab';
 import { PluginV3BridgeManager, type BridgeInvokeRequest } from './pluginV3Bridge';
 import { LocalMcpServer } from './mcpServer';
-import { AUTOSAVE_KEEP, autoSaveStem, nextAutoSaveName, parseAutoSaveName, planAutoSavePrune, sortAutoSaveVersions } from './autosaveVersions';
+import { AUTOSAVE_KEEP, autoSaveProjectStem, autoSaveStem, nextAutoSaveName, parseAutoSaveName, planAutoSavePrune, sortAutoSaveVersions } from './autosaveVersions';
 import { addAuthorizedProjectPath, getAuthorizedProjectPathKey, normalizeProjectPathKey, parseAuthorizedProjectPaths } from './projectPathAuthorization';
 import { nextIncrementalName } from './incrementalSave';
+import {
+  checkShotFolderTarget,
+  isShotFolderProjectPath,
+  otherShotFolderLock,
+  readShotFolderDigests,
+  releaseShotFolderLock,
+  writeShotFolder,
+  writeShotFolderLock,
+  zipShotFolder,
+  listShotFolderFiles,
+  SHOT_FOLDER_JSON,
+  type ShotFolderWrite,
+} from './shotFolder';
 import {
   readLuminaNative,
   writeLuminaZipNative,
@@ -99,7 +112,15 @@ function isAuthorizedProjectPath(filePath: string | null | undefined): filePath 
 function extractLuminaPathFromArgs(args: string[]): string | null {
   for (const arg of args) {
     if (!arg || arg.startsWith('-')) continue;
-    if (/\.(lumina|psd|kra|clip|svg|ora|procreate)$/i.test(arg) && fs.existsSync(arg)) {
+    // 動畫專案資料夾: the folder itself or its project.json
+    try {
+      const stat = fs.statSync(arg);
+      const projectJson = stat.isDirectory() ? path.join(arg, SHOT_FOLDER_JSON) : arg;
+      if (isShotFolderProjectPath(projectJson) && fs.existsSync(projectJson)) return path.resolve(projectJson);
+    } catch {
+      // not a path
+    }
+    if (/\.(luminaproj|lumina|psd|kra|clip|svg|ora|procreate)$/i.test(arg) && fs.existsSync(arg)) {
       return path.resolve(arg);
     }
   }
@@ -111,7 +132,7 @@ pendingLuminaPath = extractLuminaPathFromArgs(process.argv.slice(1));
 /**
  * Atomically writes binary data to targetPath via a temporary `.tmp` file + fsync + rename.
  */
-type ProjectSaveFormat = 'lumina' | 'psd' | 'ora';
+type ProjectSaveFormat = 'lumina' | 'luminaproj' | 'psd' | 'ora';
 
 async function writeProjectAtomically(targetPath: string, data: Uint8Array, format: ProjectSaveFormat): Promise<void> {
   // Lumina and OpenRaster both start with a ZIP local file header.
@@ -598,6 +619,10 @@ if (!gotSingleLock) {
               return;
             }
           }
+          if (isShotFolderProjectPath(luminaFile)) {
+            mainWindow.webContents.send('lumina:open-file-event', { filePath: luminaFile, data: await zipShotFolder(path.dirname(luminaFile)) });
+            return;
+          }
           const buf = await fs.promises.readFile(luminaFile);
           mainWindow.webContents.send('lumina:open-file-event', {
             filePath: luminaFile,
@@ -938,6 +963,20 @@ ipcMain.handle(
       const names = await fs.promises.readdir(targetDir);
       const versions: Array<{ fileName: string; stem: string; at: number; size: number; legacy: boolean }> = [];
       for (const n of names) {
+        const projectStem = autoSaveProjectStem(n);
+        if (projectStem) {
+          // An animation project's autosave folder: one entry, dated by its project.json
+          if (payload?.stem && projectStem !== payload.stem) continue;
+          const dir = path.join(targetDir, n);
+          const st = await fs.promises.stat(path.join(dir, SHOT_FOLDER_JSON)).catch(() => null);
+          if (!st?.isFile()) continue;
+          let size = 0;
+          for (const rel of await listShotFolderFiles(dir).catch(() => [] as string[])) {
+            size += (await fs.promises.stat(path.join(dir, rel)).catch(() => null))?.size ?? 0;
+          }
+          versions.push({ fileName: n, stem: projectStem, at: st.mtimeMs, size, legacy: false });
+          continue;
+        }
         if (!autoSaveStem(n)) continue;
         if (payload?.stem && autoSaveStem(n) !== payload.stem) continue;
         const st = await fs.promises.stat(path.join(targetDir, n)).catch(() => null);
@@ -957,9 +996,11 @@ ipcMain.handle(
   async (event, payload?: { directory?: string; fileName?: string }): Promise<{ ok: boolean; data?: Uint8Array; error?: string }> => {
     if (!isAuthorizedMainSender(event)) return { ok: false, error: 'Unauthorized IPC sender' };
     const fileName = payload?.fileName;
-    if (!isSafeFlatFileName(fileName) || !autoSaveStem(fileName)) return { ok: false, error: 'Invalid autosave filename' };
+    if (!isSafeFlatFileName(fileName) || (!autoSaveStem(fileName) && !autoSaveProjectStem(fileName))) return { ok: false, error: 'Invalid autosave filename' };
     try {
       const targetDir = resolveAutoSaveDirectory(payload?.directory);
+      // A project autosave folder opens as a packed project
+      if (autoSaveProjectStem(fileName)) return { ok: true, data: await zipShotFolder(path.join(targetDir, fileName)) };
       const buf = await fs.promises.readFile(path.join(targetDir, fileName));
       return { ok: true, data: new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength) };
     } catch (error) {
@@ -968,14 +1009,43 @@ ipcMain.handle(
   }
 );
 
+/** The autosave folder of an animation project, or null when the name is not one */
+function autoSaveProjectDir(directory: unknown, folderName: unknown): string | null {
+  if (!isSafeFlatFileName(folderName) || !autoSaveProjectStem(folderName)) return null;
+  return path.join(resolveAutoSaveDirectory(directory), folderName);
+}
+
+ipcMain.handle('atelier:autosave-shot-digests', async (event, payload?: { directory?: string; folderName?: string }) => {
+  if (!isAuthorizedMainSender(event)) return { digests: {} };
+  const dir = autoSaveProjectDir(payload?.directory, payload?.folderName);
+  return { digests: dir ? await readShotFolderDigests(dir) : {} };
+});
+
+// Animation project autosave: the shots that changed are rewritten in the autosave folder (no lock:
+// the folder belongs to this canvas's autosave alone)
+ipcMain.handle('atelier:autosave-write-shot-folder', async (event, payload: ShotFolderWrite & { directory?: string; folderName?: string }) => {
+  if (!isAuthorizedMainSender(event)) return { saved: false, error: 'Unauthorized IPC sender' };
+  const dir = autoSaveProjectDir(payload?.directory, payload?.folderName);
+  if (!dir) return { saved: false, error: 'Invalid autosave folder' };
+  try {
+    if (await checkShotFolderTarget(dir) !== 'ok') return { saved: false, error: 'not-project-folder' };
+    await fs.promises.mkdir(dir, { recursive: true });
+    await writeShotFolder(dir, payload);
+    return { saved: true, filePath: dir };
+  } catch (error) {
+    return { saved: false, error: error instanceof Error ? error.message : String(error) };
+  }
+});
+
 const projectSaveFilters: Record<ProjectSaveFormat, Electron.FileFilter> = {
   lumina: { name: 'Lumina Drift Project (.lumina)', extensions: ['lumina'] },
+  luminaproj: { name: 'Lumina Drift Animation Project (.luminaproj)', extensions: ['luminaproj'] },
   psd: { name: 'Adobe Photoshop (.psd)', extensions: ['psd'] },
   ora: { name: 'OpenRaster (.ora)', extensions: ['ora'] },
 };
 
 function resolveProjectSaveFormat(format?: ProjectSaveFormat): ProjectSaveFormat {
-  return format === 'psd' || format === 'ora' ? format : 'lumina';
+  return format === 'psd' || format === 'ora' || format === 'luminaproj' ? format : 'lumina';
 }
 
 async function pickProjectSavePath(defaultName: string, format: ProjectSaveFormat, chooseFormat: boolean) {
@@ -995,10 +1065,11 @@ async function pickProjectSavePath(defaultName: string, format: ProjectSaveForma
 }
 
 ipcMain.handle('lumina:pick-save-path', (event, payload: {
-  defaultName: string; preferredFormat?: ProjectSaveFormat;
+  defaultName: string; preferredFormat?: ProjectSaveFormat; onlyFormat?: boolean;
 }) => {
   if (!isAuthorizedMainSender(event)) return { canceled: true };
-  return pickProjectSavePath(payload.defaultName, resolveProjectSaveFormat(payload.preferredFormat), true);
+  // onlyFormat: a packed copy offers just its own type, so the canvas never ends up tied to another file
+  return pickProjectSavePath(payload.defaultName, resolveProjectSaveFormat(payload.preferredFormat), !payload.onlyFormat);
 });
 
 // Save Incremental Version: the next free numbered name next to a file the user already chose
@@ -1063,6 +1134,47 @@ ipcMain.handle(
     return { saved: true, filePath: targetPath };
   }
 );
+
+// 動畫專案資料夾 (multi-shot project kept as a folder)
+const lockedShotFolders = new Set<string>();
+
+ipcMain.handle('lumina:pick-shot-folder', async (event, payload: { defaultName: string }) => {
+  if (!isAuthorizedMainSender(event)) return { canceled: true };
+  const result = await dialog.showSaveDialog(mainWindow!, {
+    title: '儲存動畫專案資料夾',
+    defaultPath: (payload?.defaultName || 'animation').replace(/\.(luminaproj|lumina)$/i, ''),
+    properties: ['createDirectory', 'showOverwriteConfirmation'],
+  });
+  if (result.canceled || !result.filePath) return { canceled: true };
+  const dir = result.filePath.replace(/\.(luminaproj|lumina|json)$/i, '');
+  if (await checkShotFolderTarget(dir) !== 'ok') return { canceled: false, error: 'not-project-folder' };
+  await fs.promises.mkdir(dir, { recursive: true });
+  const filePath = path.join(dir, SHOT_FOLDER_JSON);
+  registerAuthorizedProjectPath(filePath);
+  return { canceled: false, filePath };
+});
+
+ipcMain.handle('lumina:shot-folder-digests', async (event, projectPath: string) => {
+  if (!isAuthorizedMainSender(event) || !isShotFolderProjectPath(projectPath) || !isAuthorizedProjectPath(projectPath)) return { digests: {} };
+  return { digests: await readShotFolderDigests(path.dirname(path.resolve(projectPath))) };
+});
+
+ipcMain.handle('lumina:write-shot-folder', async (event, payload: ShotFolderWrite & { projectPath: string }) => {
+  if (!isAuthorizedMainSender(event)) return { saved: false };
+  const projectPath = payload?.projectPath;
+  if (!isShotFolderProjectPath(projectPath) || !isAuthorizedProjectPath(projectPath) || !path.isAbsolute(projectPath)) {
+    return { saved: false, error: 'not-project-folder' };
+  }
+  const dir = path.dirname(path.resolve(projectPath));
+  if (await checkShotFolderTarget(dir) !== 'ok') return { saved: false, error: 'not-project-folder' };
+  const lock = await otherShotFolderLock(dir);
+  if (lock) return { saved: false, error: 'locked', lockHost: lock.host, lockSameComputer: lock.host === os.hostname() };
+  await fs.promises.mkdir(dir, { recursive: true });
+  await writeShotFolderLock(dir);
+  lockedShotFolders.add(dir);
+  await writeShotFolder(dir, payload);
+  return { saved: true, filePath: path.join(dir, SHOT_FOLDER_JSON) };
+});
 
 ipcMain.handle(
   'lumina:save-file-native',
@@ -1136,12 +1248,14 @@ ipcMain.handle(
   async (event): Promise<{ opened: boolean; filePath?: string; data?: Uint8Array; parsedLumina?: NativeParsedLumina }> => {
     if (!isAuthorizedMainSender(event)) return { opened: false };
     const result = await dialog.showOpenDialog(mainWindow!, {
-      title: '開啟專案 (.lumina / .psd / .kra / .clip / .svg / .ora / .procreate / XDTS .zip)',
+      title: '開啟專案 (.lumina / .luminaproj / .psd / .kra / .clip / .svg / .ora / .procreate / XDTS .zip)',
       properties: ['openFile'],
       filters: [
-        { name: '支援的繪圖專案與動畫互通包', extensions: ['lumina', 'psd', 'kra', 'clip', 'svg', 'ora', 'procreate', 'zip'] },
+        { name: '支援的繪圖專案與動畫互通包', extensions: ['lumina', 'luminaproj', 'psd', 'kra', 'clip', 'svg', 'ora', 'procreate', 'zip'] },
         { name: 'XDTS 動畫互通包 (.zip)', extensions: ['zip'] },
         { name: 'Lumina Drift Project (.lumina)', extensions: ['lumina'] },
+        projectSaveFilters.luminaproj,
+        { name: 'Lumina Drift 動畫專案資料夾 (project.json)', extensions: ['json'] },
         { name: 'Adobe Photoshop (.psd)', extensions: ['psd'] },
         { name: 'Krita Document (.kra)', extensions: ['kra'] },
         projectSaveFilters.ora,
@@ -1161,6 +1275,7 @@ ipcMain.handle(
         return { opened: true, filePath, parsedLumina };
       }
     }
+    if (isShotFolderProjectPath(filePath)) return { opened: true, filePath, data: await zipShotFolder(path.dirname(filePath)) };
     const buf = await fs.promises.readFile(filePath);
     return {
       opened: true,
@@ -1184,6 +1299,7 @@ ipcMain.handle(
           return { filePath: target, parsedLumina };
         }
       }
+      if (isShotFolderProjectPath(target)) return { filePath: target, data: await zipShotFolder(path.dirname(target)) };
       const buf = await fs.promises.readFile(target);
       return {
         filePath: target,
@@ -1717,6 +1833,9 @@ function flushWebStorage(window?: BrowserWindow | null) {
 }
 
 app.on('before-quit', () => flushWebStorage(mainWindow));
+app.on('before-quit', () => {
+  for (const dir of lockedShotFolders) void releaseShotFolderLock(dir);
+});
 
 app.on('window-all-closed', () => {
   pluginV3Bridge.killAll('Application closing.');

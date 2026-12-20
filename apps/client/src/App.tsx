@@ -1,11 +1,12 @@
 import React, { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { toggleGrayscaleView, useGrayscaleView } from './engine/color/grayscaleView';
 import { getColorWheelLayout, saveColorWheelLayout, useColorWheelLayout } from './engine/color/colorWheelLayout';
-import { BlendMode, CanvasMemberModel, CanvasModel, CanvasUnit, CreateCanvasDto, LayerMeta, LayerModel, LayerType, RoomCollabActorRole, clampDpi, getCanvasRoleCapabilities, tidyLayerModels, type AdjustmentKind } from '@atelier/shared';
+import { BlendMode, CanvasMemberModel, CanvasModel, CanvasUnit, CreateCanvasDto, LayerMeta, LayerModel, LayerType, RoomCollabActorRole, clampDpi, getCanvasRoleCapabilities, resolveCurrentShot, shotFoldersOf, shotOfLayer, tidyLayerModels, type AdjustmentKind } from '@atelier/shared';
 import { ApiService } from './services/api';
 import { OfflineSessionStore } from './services/offlineStore';
 import { restoreImportedFonts } from './services/fontLibrary';
 import { detectProjectSaveFormat, isSupportedProjectFileName } from './utils/projectFileFormat';
+import { loadCurrentShot } from './services/shotStore';
 import { nextIncrementalName } from '../electron/incrementalSave';
 import {
   buildAutoSaveFilename,
@@ -318,6 +319,7 @@ const AppContent: React.FC = () => {
     items: EMPTY_LAYERS,
   });
   const layers = layerState.canvasId === activeCanvasId ? layerState.items : EMPTY_LAYERS;
+  const currentCanvasHasShots = useMemo(() => shotFoldersOf(layers).length > 0, [layers]);
   const layersRef = useRef<LayerModel[]>(layers);
   layersRef.current = layers;
   const closedOfflineTabsRef = useRef<Set<string>>(loadClosedOfflineCanvasIds());
@@ -1200,6 +1202,7 @@ const AppContent: React.FC = () => {
           pressure: 0.5,
           isDrawing: packet.isDrawing,
           brushSize: packet.brushSize,
+          ...(typeof packet.shotId === 'string' ? { shotId: packet.shotId } : {}),
         });
       },
       onRemotePreviewDab: (packet) => {
@@ -1367,6 +1370,18 @@ const AppContent: React.FC = () => {
           targetParent = leftGroup.parentId;
           const inside = (l: LayerModel): boolean => { for (let p = l.parentId; p; p = layers.find((x) => x.id === p)?.parentId ?? null) if (p === leftGroup!.id) return true; return false; };
           targetAbove = [leftGroup, ...layers.filter(inside)].sort((a, b) => b.sortOrder - a.sortOrder)[0].id; // above everything it held
+        }
+      }
+      // 多鏡頭: a layer made outside every shot (no layer picked, or one in another shot) lands at the top
+      // of this viewer's current shot; layers made next to a shared layer stay shared, and new shots stay on top
+      if (!targetParent && layerType !== 'mask' && !extra?.meta?.shot && !extra?.belowLayerId && shotFoldersOf(layers).length) {
+        const current = resolveCurrentShot(layers, loadCurrentShot(activeCanvasId));
+        const anchor = targetAbove ? layers.find((l) => l.id === targetAbove) : null;
+        const anchorShot = anchor ? shotOfLayer(layers, anchor.id) : null;
+        if (current && (!anchor || (anchorShot && anchorShot !== current))) {
+          targetParent = current;
+          targetAbove = undefined;
+          extra = { ...extra, belowLayerId: current };
         }
       }
       const autoClip = Boolean(extra?.autoClip) && layerType !== 'group' && layerType !== 'mask' &&
@@ -1855,7 +1870,7 @@ const AppContent: React.FC = () => {
 
   const handleSaveLuminaProject = (
     saveAs = false,
-    extra?: { targetFilePath?: string; defaultName?: string },
+    extra?: { targetFilePath?: string; defaultName?: string; packedCopy?: boolean },
   ): Promise<boolean> => {
     if (!currentCanvas || showGateway || roomLocked) return Promise.resolve(false);
     if (savingProjectRef.current) return savingProjectRef.current;
@@ -1867,7 +1882,7 @@ const AppContent: React.FC = () => {
     }
     const existingPath = OfflineSessionStore.getCanvasFilePath(currentCanvas.id);
     const initialFormat = detectProjectSaveFormat(existingPath);
-    const saveFormatLabels = { lumina: '專案', psd: 'PSD', ora: 'ORA' };
+    const saveFormatLabels = { lumina: '專案', luminaproj: '動畫專案', psd: 'PSD', ora: 'ORA' };
     const initialFormatLabel = saveFormatLabels[initialFormat];
     const savingLabel = `⏳ 正在${saveAs ? '另存' : '儲存'}${initialFormatLabel}「${currentCanvas.title}」`;
     showProjectToast(`${savingLabel}…`, true);
@@ -1939,6 +1954,10 @@ const AppContent: React.FC = () => {
         }
       );
       workspaceRuntimeStore.setSaveProgress(null);
+      if (res.saved && res.copy) {
+        showProjectToast(`✅ ${t.shots.packed}：${res.filePath || res.filename || currentCanvas.title}`);
+        return true;
+      }
       if (res.saved) {
         if (res.filePath) openedProjectPathByCanvasIdRef.current.set(canvasId, res.filePath);
         markCanvasClean(canvasId, startRev);
@@ -1959,7 +1978,15 @@ const AppContent: React.FC = () => {
     })().catch((error: unknown) => {
       workspaceRuntimeStore.setSaveProgress(null);
       showProjectToast(null);
-      void atelierAlert(error instanceof Error ? error.message : t.navbar.projectSaveFailed, { tone: 'danger' });
+      const folderCode = (error as { code?: string } | null)?.code;
+      const message = folderCode === 'locked' && (error as { sameComputer?: boolean }).sameComputer
+        ? t.shots.folderLockedHere
+        : folderCode === 'locked'
+        ? t.shots.folderLocked.replace('{host}', String((error as { detail?: string }).detail || ''))
+        : folderCode === 'not-project-folder'
+        ? t.shots.folderNotProject
+        : error instanceof Error ? error.message : t.navbar.projectSaveFailed;
+      void atelierAlert(message, { tone: 'danger' });
       return false;
     }).finally(() => {
       saveBusy.release();
@@ -1993,6 +2020,8 @@ const AppContent: React.FC = () => {
   };
 
   // Periodic background auto-save to the configured desktop auto-save directory (non-destructive .lumina backup)
+  /** 動畫專案 autosave: each shot's last packed files, so unchanged shots are not packed again */
+  const shotAutosaveCacheRef = useRef(new Map<string, import('./engine/shotProjectFile').ShotPackCache>());
   const runAutoSaveRef = useRef<() => Promise<void>>(async () => {});
   runAutoSaveRef.current = async () => {
     const cfg = getAutoSaveSettings();
@@ -2016,7 +2045,48 @@ const AppContent: React.FC = () => {
       await access.flushEdits();
       if (projectAccessRef.current?.canvasId !== canvasId) return;
       const revSnapshot = dirtyRevRef.current.get(canvasId) ?? dirtyRev;
-      const { LuminaProjectEngine } = await import('./engine/LuminaProjectEngine');
+      const { LuminaProjectEngine, LUMINA_APP_VERSION } = await import('./engine/LuminaProjectEngine');
+      const exportLayers = access.readExportLayers?.() ?? layers;
+      // 動畫專案: one autosave folder per canvas, only the shots that changed are packed and written
+      if (shotFoldersOf(exportLayers).length && desktopAutosave.writeShotFolder) {
+        const { saveShotFolder } = await import('./engine/shotProjectFile');
+        const [{ StoryboardStore }, { layerCompsMeta }, { loadCanvasGrid }] = await Promise.all([
+          import('./services/storyboardStore'), import('./engine/layerCompsStore'), import('./engine/canvasGrid'),
+        ]);
+        const folderName = buildAutoSaveFilename(currentCanvas.title, canvasId).replace(/\.autosave\.lumina$/i, '.autosave-project');
+        const directory = cfg.directory || undefined;
+        let cache = shotAutosaveCacheRef.current.get(canvasId);
+        if (!cache) shotAutosaveCacheRef.current.set(canvasId, (cache = new Map()));
+        const versions = access.getLayerVersions?.() ?? {};
+        const common = JSON.stringify([
+          currentCanvas.title, currentCanvas.width, currentCanvas.height, currentCanvas.bgColor, LUMINA_APP_VERSION,
+          layerCompsMeta(canvasId), loadCanvasGrid(canvasId), await StoryboardStore.load(canvasId).catch(() => null),
+        ]);
+        const res = await saveShotFolder({
+          canvas: currentCanvas, layers: exportLayers, getLayerCanvases: access.readLayers,
+          packOne: (c, ls, read) => LuminaProjectEngine.packProject(c, ls, read, undefined, undefined),
+          appVersion: LUMINA_APP_VERSION, createdAt: currentCanvas.createdAt,
+          projectPath: 'project.json',
+          desktop: {
+            shotFolderDigests: () => desktopAutosave.shotFolderDigests({ directory, folderName }),
+            writeShotFolder: (payload: unknown) => desktopAutosave.writeShotFolder({ ...(payload as object), directory, folderName }),
+          },
+          reuse: {
+            cache,
+            // Unchanged when its layers (props and meta), their pixel versions and their vector strokes are
+            signatureOf: (sub) => {
+              // Pixel versions are only known when the engine reports them; without them, always pack
+              if (!Object.keys(versions).length) return null;
+              return JSON.stringify([common, sub, sub.map((l) => [versions[l.id] ?? -1, l.layerType === 'vector' ? access.readVectorStrokes?.(l.id) ?? null : null])]);
+            },
+          },
+        });
+        if (res.saved) {
+          autoSavedRevRef.current.set(canvasId, Math.max(autoSavedRevRef.current.get(canvasId) ?? 0, revSnapshot));
+          showProjectToast(`💾 ${t.shots.autosaved.replace('{written}', String(res.written)).replace('{total}', String(res.total))}`);
+        }
+        return;
+      }
       const packed = await LuminaProjectEngine.packProject(
         currentCanvas,
         access.readExportLayers?.() ?? layers,
@@ -2784,7 +2854,7 @@ const AppContent: React.FC = () => {
         <input
           ref={luminaInputRef}
           type="file"
-          accept=".lumina,.psd,.kra,.clip,.svg,.ora,.procreate,.zip"
+          accept=".lumina,.luminaproj,.psd,.kra,.clip,.svg,.ora,.procreate,.zip"
           hidden
           onChange={(e) => {
             const file = e.target.files?.[0];
@@ -2854,7 +2924,7 @@ const AppContent: React.FC = () => {
       <input
         ref={luminaInputRef}
         type="file"
-        accept=".lumina,.psd,.kra,.clip,.svg,.ora,.procreate,.zip"
+        accept=".lumina,.luminaproj,.psd,.kra,.clip,.svg,.ora,.procreate,.zip"
         hidden
         onChange={(e) => {
           const file = e.target.files?.[0];
@@ -2931,6 +3001,7 @@ const AppContent: React.FC = () => {
           onSaveProject={() => void handleSaveLuminaProject(false)}
           onSaveProjectAs={() => void handleSaveLuminaProject(true)}
           onSaveIncremental={() => void handleSaveIncremental()}
+          onPackShotProject={(window as any).atelierDesktop?.writeShotFolder && currentCanvasHasShots ? () => void handleSaveLuminaProject(true, { packedCopy: true }) : undefined}
           onShowStorage={() => void readStorageInfo()}
           onOpenAuth={() => setIsAuthModalOpen(true)}
           onOpenProfile={() => setIsProfileModalOpen(true)}
@@ -3331,7 +3402,7 @@ const AppContent: React.FC = () => {
         <Suspense fallback={null}>
           <AutoSaveRestoreModal
             onClose={() => setIsAutoSaveRestoreOpen(false)}
-            onRestore={(data, fileName) => loadLuminaRef.current(new File([data as BlobPart], fileName.replace(/[.]autosave(-[0-9-]+)?[.]lumina$/i, '.lumina')))}
+            onRestore={(data, fileName) => loadLuminaRef.current(new File([data as BlobPart], fileName.replace(/[.]autosave(-[0-9-]+)?[.]lumina$/i, '.lumina').replace(/[.]autosave-project$/i, '.luminaproj')))}
           />
         </Suspense>
       </OverlayPresence>

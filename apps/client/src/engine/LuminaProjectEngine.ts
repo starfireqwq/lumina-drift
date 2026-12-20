@@ -12,6 +12,7 @@ import {
   normalizeLayerComps,
   remapLayerComps,
   type LayerComp,
+  shotFoldersOf,
 } from '@atelier/shared';
 import { ApiService } from '../services/api';
 import { OfflineSessionStore } from '../services/offlineStore';
@@ -57,9 +58,15 @@ export const LUMINA_APP_VERSION = '1.7.3';
 /** Room kept free in the 512 MB budget for vectors.json, the mimetype and archive headers */
 const HISTORY_FILE_OVERHEAD_BYTES = 8 * 1024 * 1024;
 
+// Paths a canvas keeps saving back to: project files, packed animation projects and a project folder's project.json
+function remembersProjectPath(filePath: string): boolean {
+  return /\.(luminaproj|lumina|psd|ora)$/i.test(filePath) || /(^|[\\/])project\.json$/i.test(filePath);
+}
+
 export function projectFilename(canvas: CanvasModel, format: ProjectSaveFormat = 'lumina'): string {
-  const title = (canvas.title || 'artwork').replace(/[\\/:*?"<>|]/g, '_');
-  return title.toLowerCase().endsWith(`.${format}`) ? title : `${title.replace(/\.(lumina|psd|ora)$/i, '')}.${format}`;
+  // Emoji in a canvas title (the solo canvas is "🎨 …") make awkward file and folder names
+  const title = ((canvas.title || '').replace(/[\p{Extended_Pictographic}\uFE0F\u200D]/gu, '').trim() || 'artwork').replace(/[\\/:*?"<>|]/g, '_');
+  return title.toLowerCase().endsWith(`.${format}`) ? title : `${title.replace(/\.(luminaproj|lumina|psd|ora)$/i, '')}.${format}`;
 }
 
 export interface LuminaProjectMeta {
@@ -159,6 +166,11 @@ export async function pngDataUrlToTiles(url: string, width: number, height: numb
   const img = new Image();
   img.src = url;
   await img.decode();
+  return drawableToTiles(img, width, height);
+}
+
+/** Any straight-alpha picture (image, canvas) drawn at 0,0 into premultiplied 256×256 LZ4 tiles */
+export async function drawableToTiles(img: CanvasImageSource, width: number, height: number): Promise<TileData[]> {
   const ts = DEFAULT_TILE_SIZE;
   const strip = document.createElement('canvas');
   strip.width = width;
@@ -276,7 +288,7 @@ export interface LuminaProjectProgress {
   percent: number;
 }
 
-type OnProjectProgress = (progress: LuminaProjectProgress) => void;
+export type OnProjectProgress = (progress: LuminaProjectProgress) => void;
 
 interface TilePackAccess {
   readLayerTiles: (layerId: string) => Promise<TileData[]>;
@@ -334,6 +346,8 @@ interface SaveProjectOptions {
   defaultName?: string;
   prepare?: () => Promise<void>;
   signal?: AbortSignal;
+  /** 打包: write a packed .luminaproj copy and keep saving to the current file or folder */
+  packedCopy?: boolean;
 }
 
 async function packPngLayers(
@@ -702,6 +716,10 @@ export class LuminaProjectEngine {
       throw new Error('此檔案不包含 project.json，不是有效的 .lumina 專案檔。');
     }
     const rawMeta = JSON.parse(await budget.readString(projectFile));
+    const { isShotProjectJson, unpackShotProject } = await import('./shotProjectFile');
+    if (isShotProjectJson(rawMeta)) {
+      return unpackShotProject(zip, budget, rawMeta, (bytes) => LuminaProjectEngine.unpackProject(bytes, undefined, signal), filePath);
+    }
     const meta = migrateLuminaProject(rawMeta);
 
     const hierarchyFile = zip.file('layers/hierarchy.json');
@@ -872,7 +890,7 @@ export class LuminaProjectEngine {
         return false;
       });
       historyCameWithFile = fileHadHistory;
-      if (filePath && /\.(lumina|psd|ora)$/i.test(filePath)) {
+      if (filePath && remembersProjectPath(filePath)) {
         OfflineSessionStore.setCanvasFilePath(canvas.id, filePath);
         OfflineSessionStore.setCanvasFileHasHistory(canvas.id, historyCameWithFile);
       }
@@ -1028,7 +1046,7 @@ export class LuminaProjectEngine {
         historyCameWithFile = fileHadHistory;
       }
 
-      if (filePath && /\.(lumina|psd|ora)$/i.test(filePath) && !shareEditableLayers) {
+      if (filePath && remembersProjectPath(filePath) && !shareEditableLayers) {
         OfflineSessionStore.setCanvasFilePath(canvas.id, filePath);
         OfflineSessionStore.setCanvasFileHasHistory(canvas.id, historyCameWithFile);
       }
@@ -1060,6 +1078,8 @@ export class LuminaProjectEngine {
     previewDataUrl?: string;
     format?: ProjectSaveFormat;
     history?: LuminaHistoryReport;
+    /** A packed copy: the canvas keeps its own file */
+    copy?: boolean;
   }> {
     const desktop = typeof window !== 'undefined' ? ((window as any).atelierDesktop ?? (window as any).atelierMobile) : undefined;
     const previousPath = OfflineSessionStore.getCanvasFilePath(canvas.id);
@@ -1075,23 +1095,60 @@ export class LuminaProjectEngine {
     if (options?.onlyExisting && (!desktop?.saveLuminaFile || !targetPath)) return { saved: false };
     let format = targetPath ? detectProjectSaveFormat(targetPath)
       : options?.preferredFormat ?? detectProjectSaveFormat(previousPath);
+    // 多鏡頭: a canvas with shots is an animation project (.luminaproj); a .lumina it came from stays as it was
+    if (format === 'lumina' && shotFoldersOf(layers).length) {
+      format = 'luminaproj';
+      if (targetPath && detectProjectSaveFormat(targetPath) !== 'luminaproj') targetPath = undefined;
+    }
+    const { isShotFolderProjectPath } = await import('./shotProjectFile');
+    if (options?.packedCopy) {
+      if (options.onlyExisting) return { saved: false };
+      format = 'luminaproj';
+      targetPath = undefined;
+    }
     const { onProgress, fastAccess } = options ?? {};
     const nameFor = (f: ProjectSaveFormat) => options?.defaultName
-      ? `${options.defaultName.replace(/[\\/:*?"<>|]/g, '_').replace(/\.(lumina|psd|ora)$/i, '')}.${f}`
+      ? `${options.defaultName.replace(/[\\/:*?"<>|]/g, '_').replace(/\.(luminaproj|lumina|psd|ora)$/i, '')}.${f}`
       : projectFilename(canvas, f);
     const pickName = (f: ProjectSaveFormat) => historySaveAs && f === 'lumina'
       ? nameFor(f).replace(/\.lumina$/i, '-replay.lumina')
       : nameFor(f);
     const reportWrite = () => onProgress?.({ stage: 'write', done: 0, total: 1, percent: 0 });
 
+    // 動畫專案資料夾: on the desktop a multi-shot project is a folder unless it is a packed .luminaproj
+    if (format === 'luminaproj' && desktop?.writeShotFolder && !options?.packedCopy && (!targetPath || isShotFolderProjectPath(targetPath))) {
+      if (!targetPath) {
+        if (options?.onlyExisting) return { saved: false };
+        const picked = await desktop.pickShotFolder({ defaultName: nameFor(format) });
+        if (picked?.error === 'not-project-folder') {
+          const { ShotFolderError } = await import('./shotProjectFile');
+          throw new ShotFolderError('not-project-folder');
+        }
+        if (picked?.canceled || !picked?.filePath) return { saved: false };
+        targetPath = picked.filePath as string;
+      }
+      await options?.prepare?.();
+      const { saveShotFolder } = await import('./shotProjectFile');
+      const res = await saveShotFolder({
+        canvas, layers, getLayerCanvases, onProgress, appVersion: LUMINA_APP_VERSION, createdAt: canvas.createdAt,
+        packOne: (c, ls, read) => this.packProject(c, ls, read, undefined, undefined, options?.signal),
+        projectPath: targetPath,
+        desktop,
+      });
+      if (!res.saved) return { saved: false };
+      if (res.filePath) OfflineSessionStore.setCanvasFilePath(canvas.id, res.filePath);
+      return { saved: true, filename: nameFor(format), filePath: res.filePath, previewDataUrl: res.previewDataUrl, format };
+    }
+
     if (desktop?.saveLuminaFile && desktop.pickProjectSavePath && !targetPath && !options?.onlyExisting) {
-      const picked = await desktop.pickProjectSavePath({ defaultName: pickName(format), preferredFormat: format });
+      const picked = await desktop.pickProjectSavePath({ defaultName: pickName(format), preferredFormat: format, onlyFormat: !!options?.packedCopy });
       if (picked?.canceled || !picked?.filePath) return { saved: false };
       targetPath = picked.filePath;
       format = detectProjectSaveFormat(targetPath);
+      if (options?.packedCopy && format !== 'luminaproj') return { saved: false };
     }
 
-    const picker = desktop?.saveLuminaFile ? undefined : getProjectSavePicker();
+    const picker = desktop?.saveLuminaFile || options?.packedCopy ? undefined : getProjectSavePicker();
     let handle: Awaited<ReturnType<typeof pickProjectFile>> | undefined;
     if (picker) {
       try {
@@ -1383,6 +1440,12 @@ export class LuminaProjectEngine {
         OfflineSessionStore.setCanvasFileHasHistory(canvas.id, Boolean(history?.written));
       }
       return { saved: true, filename, filePath: res.filePath, previewDataUrl, format, history };
+    } else if (format === 'luminaproj') {
+      const { packShotProject } = await import('./shotProjectFile');
+      packed = await packShotProject({
+        canvas, layers, getLayerCanvases, onProgress, appVersion: LUMINA_APP_VERSION, createdAt: canvas.createdAt,
+        packOne: (c, ls, read) => this.packProject(c, ls, read, undefined, undefined, options?.signal),
+      });
     } else {
       packed = await this.packProject(canvas, layers, getLayerCanvases, onProgress, fastAccess, options?.signal, undefined, {
         includeHistory,
@@ -1409,6 +1472,7 @@ export class LuminaProjectEngine {
         } : {}),
       });
       if (!res?.saved) return { saved: false };
+      if (options?.packedCopy) return { saved: true, filename, filePath: res.filePath, previewDataUrl, format, copy: true };
       if (res.filePath) {
         OfflineSessionStore.setCanvasFilePath(canvas.id, res.filePath);
         OfflineSessionStore.setCanvasFileFingerprint(canvas.id, await projectFileFingerprint(packed.uint8));
@@ -1417,9 +1481,9 @@ export class LuminaProjectEngine {
       return { saved: true, filename, filePath: res.filePath, previewDataUrl, format, history };
     }
 
-    const mime = { lumina: LUMINA_MIMETYPE, psd: 'image/vnd.adobe.photoshop', ora: ORA_MIMETYPE }[format];
+    const mime = { lumina: LUMINA_MIMETYPE, luminaproj: 'application/x-lumina-drift-shot-project', psd: 'image/vnd.adobe.photoshop', ora: ORA_MIMETYPE }[format];
     const blob = packed.blob ?? new Blob([packed.uint8 as BlobPart], { type: mime });
-    if (handle) {
+    if (handle && !options?.packedCopy) {
       await writeProjectFile(canvas.id, handle, blob);
       OfflineSessionStore.setCanvasFilePath(canvas.id, handle.name);
       OfflineSessionStore.setCanvasFileFingerprint(canvas.id, await projectFileFingerprint(packed.uint8));
