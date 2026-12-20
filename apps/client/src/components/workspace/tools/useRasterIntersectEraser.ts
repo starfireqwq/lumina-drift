@@ -103,7 +103,7 @@ export function useRasterIntersectEraser(ctx: ToolContext) {
       const y = Math.max(0, Math.min(canvas.height - h, Math.round(pt.y - h / 2)));
       const rect = { x, y, w, h };
       const [own, ...others] = await Promise.all([s.lm.readAsync(s.layerId, [rect]), ...cutters.map((l) => s.lm.readAsync(l.id, [rect]))]);
-      if (s.closed || sessionRef.current !== s) return;
+      if (s.closed) return;
       const alpha = new Uint8Array(w * h);
       for (let i = 0; i < w * h; i++) alpha[i] = own[0][i * 4 + 3];
       let cutter: Uint8Array | null = null;
@@ -124,7 +124,7 @@ export function useRasterIntersectEraser(ctx: ToolContext) {
       }
       const maxWidth = s.lineWidth === null ? undefined : Math.max(s.lineWidth * MERGED_WIDTH_RATIO, s.lineWidth + MERGED_WIDTH_STEP);
       const plan = await planRasterIntersectEraseAsync({ width: w, height: h, alpha, cutter, doomed, maxWidth, dragging: s.plans.length > 0, x: pt.x - x, y: pt.y - y, radius: s.radius });
-      if (s.closed || sessionRef.current !== s) return;
+      if (s.closed) return;
       if (plan.kind === 'grow') {
         if (w >= canvas.width && h >= canvas.height) return;
         if (size >= MAX_WINDOW) {
@@ -205,6 +205,7 @@ export function useRasterIntersectEraser(ctx: ToolContext) {
   const finish = () => {
     const s = sessionRef.current;
     if (!s) return;
+    // Stop accepting moves while queued plans finish.
     sessionRef.current = null;
     void s.queue.then(() => {
       s.closed = true;
