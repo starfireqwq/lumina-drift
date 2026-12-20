@@ -3678,6 +3678,10 @@ export interface Translations {
     signalingUrlPlaceholder: string;
     signalingUrlHint: string;
     signalingMissingWarn: string;
+    testSignalingBtn: string;
+    testingSignaling: string;
+    signalingProbeOk: string;
+    signalingProbeFail: string;
     offlineFlowSummary: string;
     offlineHostStep1: string;
     offlineHostGenerateOffer: string;

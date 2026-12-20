@@ -28,6 +28,8 @@ import {
   buildP2PShareUrl,
   normalizeRoomCode,
   parseP2PShareParams,
+  probeSignalingServer,
+  type SignalingProbeResult,
 } from '../engine/p2p/p2pSignalingClient';
 import type { CanvasModel, LayerModel } from '@atelier/shared';
 import {
@@ -80,6 +82,8 @@ export const P2PRoomPanel: React.FC<P2PRoomPanelProps> = ({
 
   const [busy, setBusy] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
+  const [probingSignaling, setProbingSignaling] = useState(false);
+  const [probeResult, setProbeResult] = useState<SignalingProbeResult | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [qrPayload, setQrPayload] = useState<string | null>(null);
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
@@ -115,7 +119,25 @@ export const P2PRoomPanel: React.FC<P2PRoomPanelProps> = ({
 
   const handleSaveSignalingUrl = (val: string) => {
     setSignalingUrl(val);
+    setProbeResult(null);
     setP2PNetworkSettings({ signalingUrl: val.trim() });
+  };
+
+  const handleTestSignaling = async () => {
+    const targetUrl = getEffectiveSignalingUrl(signalingUrl);
+    if (!targetUrl) {
+      setLocalError(t.p2p.signalingMissingWarn);
+      return;
+    }
+    setLocalError(null);
+    setProbingSignaling(true);
+    setProbeResult(null);
+    try {
+      const res = await probeSignalingServer(targetUrl, 6000);
+      setProbeResult(res);
+    } finally {
+      setProbingSignaling(false);
+    }
   };
 
   const handleCreateRoom = async () => {
@@ -508,13 +530,34 @@ export const P2PRoomPanel: React.FC<P2PRoomPanelProps> = ({
                 <label className="block text-[11px] font-medium text-neutral-300">
                   {t.p2p.signalingUrlLabel}
                 </label>
-                <input
-                  type="text"
-                  value={signalingUrl}
-                  onChange={(e) => handleSaveSignalingUrl(e.target.value)}
-                  placeholder={t.p2p.signalingUrlPlaceholder}
-                  className="w-full rounded-xl border border-neutral-700 bg-neutral-900 px-3 py-1.5 font-mono text-xs text-neutral-100 outline-none focus:border-cyan-400"
-                />
+                <div className="flex gap-1.5">
+                  <input
+                    type="text"
+                    value={signalingUrl}
+                    onChange={(e) => handleSaveSignalingUrl(e.target.value)}
+                    placeholder={t.p2p.signalingUrlPlaceholder}
+                    className="min-w-0 flex-1 rounded-xl border border-neutral-700 bg-neutral-900 px-3 py-1.5 font-mono text-xs text-neutral-100 outline-none focus:border-cyan-400"
+                  />
+                  <button
+                    type="button"
+                    data-testid="p2p-test-signaling-btn"
+                    disabled={probingSignaling || busy}
+                    onClick={() => void handleTestSignaling()}
+                    className="shrink-0 rounded-xl border border-neutral-700 bg-neutral-800 px-2.5 py-1.5 text-[11px] font-medium text-neutral-200 transition hover:border-cyan-400/60 hover:text-white disabled:opacity-50"
+                  >
+                    {probingSignaling ? t.p2p.testingSignaling : t.p2p.testSignalingBtn}
+                  </button>
+                </div>
+                {probeResult && (
+                  <p
+                    data-testid="p2p-signaling-probe-result"
+                    className={`text-[10px] font-medium ${probeResult.ok ? 'text-emerald-300' : 'text-amber-300'}`}
+                  >
+                    {probeResult.ok
+                      ? t.p2p.signalingProbeOk.replace('{ms}', String(probeResult.latencyMs))
+                      : t.p2p.signalingProbeFail.replace('{reason}', probeResult.error || 'Error')}
+                  </p>
+                )}
                 <p className="text-[10px] leading-relaxed text-neutral-400">{t.p2p.signalingUrlHint}</p>
               </div>
 

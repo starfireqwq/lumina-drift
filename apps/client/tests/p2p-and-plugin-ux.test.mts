@@ -7,6 +7,7 @@ import {
   getEffectiveSignalingUrl,
   hasBuiltInSignalingUrl,
 } from '../src/engine/p2p/p2pSettings';
+import { buildSignalingHealthUrl, probeSignalingServer } from '../src/engine/p2p/p2pSignalingClient';
 import { P2PStarSession } from '../src/engine/p2p/P2PStarSession';
 import { getPluginLabels } from '../src/plugins/pluginLabels';
 import type { Language } from '../src/locales';
@@ -58,6 +59,25 @@ describe('P2P built-in signaling & host canvas binding', () => {
   it('prioritizes globally and mainland-reachable STUN before Google STUN', () => {
     assert.ok(DEFAULT_PUBLIC_STUN_URLS.length <= 5);
     assert.equal(DEFAULT_PUBLIC_STUN_URLS[0], 'stun:stun.cloudflare.com:3478');
+  });
+
+  it('builds /health probe URLs and reports ok/fail latency cleanly', async () => {
+    assert.equal(buildSignalingHealthUrl('wss://sig.example.com/'), 'https://sig.example.com/health');
+    assert.equal(buildSignalingHealthUrl('http://127.0.0.1:8787'), 'http://127.0.0.1:8787/health');
+    const okRes = await probeSignalingServer(
+      'https://sig.example.com',
+      2000,
+      (async () => ({ ok: true, status: 200 }) as Response) as typeof fetch
+    );
+    assert.equal(okRes.ok, true);
+    assert.ok(okRes.latencyMs >= 1);
+    const failRes = await probeSignalingServer(
+      'https://sig.example.com',
+      2000,
+      (async () => ({ ok: false, status: 503 }) as Response) as typeof fetch
+    );
+    assert.equal(failRes.ok, false);
+    assert.equal(failRes.error, 'HTTP 503');
   });
 
   it('binds createHostRoom to initialCanvas/initialLayers even if bridge still points at an older canvas', async () => {

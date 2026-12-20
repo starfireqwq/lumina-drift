@@ -212,7 +212,7 @@ import {
   usePhoneLayout, useTouchTabletLayout, type SlidersDock, type SlidersSlot,
 } from './workspace/dockStore';
 import { getPanelDisplayTitle, renderPanelIcon } from './workspace/panelIcons';
-import { brushPropsFromPreset, brushToolForPreset } from '../utils/brushPresetSnapshot';
+import { brushPresetFromProps, brushPropsFromPreset, brushToolForPreset } from '../utils/brushPresetSnapshot';
 import { ColorDropOverlay, SimpleModePill, TouchSelectionBar, TouchSideIsland, TouchToolIsland } from './workspace/TouchCanvasChrome';
 import { ColorDropController, registerColorDropController } from './workspace/ColorDropController';
 import { getColorDropSettings, pickColorDropReference } from './workspace/colorDropSettings';
@@ -275,7 +275,7 @@ import { FilterPointOverlay } from './FilterPointOverlay';
 import { TouchRadialMenu } from './TouchRadialMenu';
 import { DesktopPopupPalette } from './DesktopPopupPalette';
 import { registerWorkflowHost, type WorkflowHost } from '../engine/workflowPresets';
-import { getBrushLibrary } from '../services/brushLibrary';
+import { getBrushLibrary, subscribeBrushLibrary, updateBrushLibrary } from '../services/brushLibrary';
 import { brushDisplayName } from '../services/brushDisplayNames';
 import { TouchClipboardMenu } from './TouchClipboardMenu';
 import { TouchEyedropperLoupe, type TouchEyedropperState } from './TouchEyedropperLoupe';
@@ -4134,37 +4134,25 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       setSavePreset(null);
       return;
     }
-    let active = true;
-    let unsubscribe: (() => void) | undefined;
-    void Promise.all([import('../services/brushLibrary'), import('../services/brushDisplayNames')]).then(([
-      { getBrushLibrary, subscribeBrushLibrary }, { brushDisplayName },
-    ]) => {
-      if (!active) return;
-      const updateName = () => {
-        const brush = getBrushLibrary().brushes.find((item) => item.id === selectedBrushId);
-        setSavePreset((previous) => {
-          if (!brush) return null;
-          const name = brushDisplayName(brush, t);
-          if (previous?.id === brush.id && previous.name === name) return previous;
-          return { id: brush.id, name };
-        });
-      };
-      unsubscribe = subscribeBrushLibrary(updateName);
-      updateName();
-    }, () => { if (active) setSavePreset(null); });
+    const updateName = () => {
+      const brush = getBrushLibrary().brushes.find((item) => item.id === selectedBrushId);
+      setSavePreset((previous) => {
+        if (!brush) return null;
+        const name = brushDisplayName(brush, t);
+        if (previous?.id === brush.id && previous.name === name) return previous;
+        return { id: brush.id, name };
+      });
+    };
+    const unsubscribe = subscribeBrushLibrary(updateName);
+    updateName();
     return () => {
-      active = false;
-      unsubscribe?.();
+      unsubscribe();
     };
   }, [isBrushSettingsOpen, selectedBrushId, t]);
 
   const handleSaveBrushToPreset = async () => {
     if (!selectedBrushId) return false;
     try {
-      const [{ getBrushLibrary, updateBrushLibrary }, { brushPresetFromProps }] = await Promise.all([
-        import('../services/brushLibrary'),
-        import('../utils/brushPresetSnapshot'),
-      ]);
       if (!getBrushLibrary().brushes.some((brush) => brush.id === selectedBrushId)) return false;
       await updateBrushLibrary((library) => {
         const current = library.brushes.find((brush) => brush.id === selectedBrushId);

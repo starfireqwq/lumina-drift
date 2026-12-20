@@ -168,6 +168,77 @@ export function buildSignalingWebSocketUrl(
   return url.toString();
 }
 
+export interface SignalingProbeResult {
+  ok: boolean;
+  latencyMs: number;
+  status?: number;
+  error?: string;
+}
+
+/**
+ * 將信令伺服器網址轉換為 HTTP(S) /health 探測網址
+ */
+export function buildSignalingHealthUrl(baseUrl: string): string {
+  const trimmed = baseUrl.trim().replace(/\/+$/, '');
+  if (!trimmed) {
+    throw new Error('Signaling URL is required');
+  }
+  let httpBase = trimmed;
+  if (/^wss:\/\//i.test(httpBase)) {
+    httpBase = 'https://' + httpBase.slice('wss://'.length);
+  } else if (/^ws:\/\//i.test(httpBase)) {
+    httpBase = 'http://' + httpBase.slice('ws://'.length);
+  } else if (!/^https?:\/\//i.test(httpBase)) {
+    httpBase = `https://${httpBase}`;
+  }
+  return `${httpBase}/health`;
+}
+
+/**
+ * 測試輕量信令伺服器是否可達（供行動網路／跨區直連事前診斷）
+ */
+export async function probeSignalingServer(
+  baseUrl: string,
+  timeoutMs = 5_000,
+  fetchImpl: typeof fetch = fetch
+): Promise<SignalingProbeResult> {
+  const started = Date.now();
+  let healthUrl: string;
+  try {
+    healthUrl = buildSignalingHealthUrl(baseUrl);
+  } catch (err) {
+    return {
+      ok: false,
+      latencyMs: 0,
+      error: err instanceof Error ? err.message : 'Invalid URL',
+    };
+  }
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+  try {
+    const res = await fetchImpl(healthUrl, {
+      method: 'GET',
+      cache: 'no-store',
+      ...(controller ? { signal: controller.signal } : {}),
+    });
+    const latencyMs = Math.max(1, Date.now() - started);
+    if (res.ok) {
+      return { ok: true, latencyMs, status: res.status };
+    }
+    return { ok: false, latencyMs, status: res.status, error: `HTTP ${res.status}` };
+  } catch (err) {
+    const latencyMs = Math.max(1, Date.now() - started);
+    const isAbort = err instanceof Error && err.name === 'AbortError';
+    return {
+      ok: false,
+      latencyMs,
+      error: isAbort ? 'Timeout' : (err instanceof Error ? err.message : 'Network error'),
+    };
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 /**
  * 免費輕量信令 WebSocket 實作（搭配 Cloudflare Worker Durable Object 或任意相容 WS 信令服務）
  */

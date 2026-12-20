@@ -82,6 +82,8 @@ import {
 import type { LayerCanvasItem } from './engine/layerComposite';
 import { shouldAutoClipInsertedLayer } from './engine/layerHierarchy';
 import { useFolderAccess } from './components/workspace/useFolderAccess';
+import { getSoftProofStore } from './engine/color/softProofStore';
+import { loadCanvasGrid } from './engine/canvasGrid';
 import { P2P_AUTOSAVE_INTERVAL_MS, endedP2PCanvas, isAutoSavedCanvas } from './utils/p2pAutoSave';
 // Loaded when first needed: the workspace (Pixi), exports (ag-psd / jszip), time-lapse, settings…
 const CanvasWorkspace = lazy(() => import('./components/CanvasWorkspace').then((m) => ({ default: m.CanvasWorkspace })));
@@ -1812,7 +1814,6 @@ const AppContent: React.FC = () => {
           { DEFAULT_EXPORT_PROTECTION },
           { loadPaperTexture },
           { normalizeIccEmbedValue, resolveIccEmbedChoice },
-          { getSoftProofStore },
         ] = await Promise.all([
           import('./engine/ExportEngine'),
           import('./engine/batchExport'),
@@ -1820,7 +1821,6 @@ const AppContent: React.FC = () => {
           import('./engine/exportWatermark'),
           import('./engine/paperTexture'),
           import('./components/phase8Ui'),
-          import('./engine/color/softProofStore'),
         ]);
         const extension = getExtensionForBatchFormat(format);
         const filename = `${sanitizeExportFilenameSegment(canvas.title, 'export')}.${extension}`;
@@ -2054,8 +2054,8 @@ const AppContent: React.FC = () => {
       // 動畫專案: one autosave folder per canvas, only the shots that changed are packed and written
       if (shotFoldersOf(exportLayers).length && desktopAutosave.writeShotFolder) {
         const { saveShotFolder } = await import('./engine/shotProjectFile');
-        const [{ StoryboardStore }, { layerCompsMeta }, { loadCanvasGrid }] = await Promise.all([
-          import('./services/storyboardStore'), import('./engine/layerCompsStore'), import('./engine/canvasGrid'),
+        const [{ StoryboardStore }, { layerCompsMeta }] = await Promise.all([
+          import('./services/storyboardStore'), import('./engine/layerCompsStore'),
         ]);
         const folderName = buildAutoSaveFilename(currentCanvas.title, canvasId).replace(/\.autosave\.lumina$/i, '.autosave-project');
         const directory = cfg.directory || undefined;
