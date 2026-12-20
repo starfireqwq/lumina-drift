@@ -160,6 +160,8 @@ export type P2PRoomStatePacket =
   | { type: 'ROOM_SWATCHES_STATE'; swatches: RoomSwatch[] }
   | { type: 'ROOM_GRID_STATE'; grid: CanvasGridConfig }
   | { type: 'ROOM_REF_BOARD_STATE'; board: RoomReferenceBoardState }
+  /** The shared 3D reference scene (objects, camera, light; never model files) */
+  | { type: 'ROOM_SCENE3D_STATE'; scene: unknown }
   | { type: 'LASER_POINTER'; packet: LaserPointerPacket }
   | {
       type: 'OP_LAYER_ACL_REQ';

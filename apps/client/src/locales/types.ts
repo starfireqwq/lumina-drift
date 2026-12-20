@@ -1743,6 +1743,7 @@ export interface Translations {
       zigzagRipple: string;
       pinch: string;
       highPass: string;
+      lensProjection: string;
     };
     /** Parameter names; a select's option names share this table */
     params: {
@@ -1823,7 +1824,27 @@ export interface Translations {
       ripplePond: string;
       rippleRadial: string;
       ridges: string;
+      lensFrom: string;
+      lensTo: string;
+      lensFovIn: string;
+      lensFovOut: string;
+      lensYaw: string;
+      lensPitch: string;
+      lensRoll: string;
+      lensDistortion: string;
+      lensRectilinear: string;
+      lensPanini: string;
+      lensFisheye: string;
+      lensEquisolid: string;
+      lensStereographic: string;
+      lensOrthographic: string;
+      lensCylindrical: string;
+      lensCylindricalVertical: string;
+      lensEquirectangular: string;
+      lensMercator: string;
     };
+    lensFromRuler: string;
+    lensFromRulerMissing: string;
   };
 
   /** Align & distribute layers, vector strokes, text bounds, and guides (對齊 L3) */
@@ -2541,6 +2562,7 @@ export interface Translations {
       onion: string;
       mirrorView: string;
       history: string;
+      reference3d: string;
     };
   };
 
@@ -4878,5 +4900,138 @@ export interface Translations {
     skipped: string;
     applied: string;
     updated: string;
+  };
+  lens: {
+    rectilinear: string;
+    panini: string;
+    fisheye: string;
+    equisolid: string;
+    stereographic: string;
+    orthographic: string;
+    cylindrical: string;
+    cylindricalVertical: string;
+    equirectangular: string;
+    mercator: string;
+  },
+  reference3d: {
+    title: string;
+    loading: string;
+    viewCamera: string;
+    viewCameraHint: string;
+    viewFree: string;
+    viewFreeHint: string;
+    move: string;
+    rotate: string;
+    scale: string;
+    poseMode: string;
+    poseModeHint: string;
+    undo: string;
+    redo: string;
+    add: string;
+    mannequin: string;
+    addBlock: string;
+    importModel: string;
+    importHint: string;
+    importUnsupported: string;
+    importTooBig: string;
+    importFailed: string;
+    importRemembered: string;
+    importCarried: string;
+    objects: string;
+    empty: string;
+    hide: string;
+    show: string;
+    name: string;
+    color: string;
+    duplicate: string;
+    remove: string;
+    position: string;
+    rotation: string;
+    size: string;
+    pose: string;
+    mirrorPose: string;
+    build: string;
+    joint: string;
+    jointNone: string;
+    bend: string;
+    camera: string;
+    linkRuler: string;
+    setRulerCamera: string;
+    linkedHint: string;
+    unlinkedHint: string;
+    eyeHeight: string;
+    resetCamera: string;
+    light: string;
+    lightAzimuth: string;
+    lightElevation: string;
+    lightIntensity: string;
+    shadows: string;
+    onCanvas: string;
+    showOnCanvas: string;
+    styleShaded: string;
+    styleLineart: string;
+    styleSilhouette: string;
+    lineColor: string;
+    opacity: string;
+    rasterize: string;
+    rasterizeFailed: string;
+    layerName: string;
+    exportGlb: string;
+    exportHint: string;
+    props: {
+      box: string;
+      cube: string;
+      cylinder: string;
+      sphere: string;
+      cone: string;
+      floor: string;
+      wall: string;
+      doorWall: string;
+      stairs: string;
+      pillar: string;
+      table: string;
+      chair: string;
+      bed: string;
+      bookshelf: string;
+      sofa: string;
+      car: string;
+    },
+    poses: {
+      stand: string;
+      relaxed: string;
+      tpose: string;
+      walk: string;
+      run: string;
+      sit: string;
+      kneel: string;
+      wave: string;
+      jump: string;
+      point: string;
+      think: string;
+      lie: string;
+    },
+    joints: {
+      hips: string;
+      spine: string;
+      chest: string;
+      neck: string;
+      head: string;
+      shoulderL: string;
+      upperArmL: string;
+      forearmL: string;
+      handL: string;
+      thighL: string;
+      shinL: string;
+      footL: string;
+      shoulderR: string;
+      upperArmR: string;
+      forearmR: string;
+      handR: string;
+      thighR: string;
+      shinR: string;
+      footR: string;
+    },
+    importLinked: string;
+    modelMissing: string;
   };
 }

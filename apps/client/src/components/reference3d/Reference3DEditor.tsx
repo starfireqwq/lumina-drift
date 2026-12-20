@@ -1,0 +1,743 @@
+/**
+ * 3D 參考 panel body (loaded on demand with the 3D engine): a small 3D view to pose box mannequins,
+ * place block props and imported models, and turn the camera that the perspective ruler shares.
+ */
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Box, Camera, Copy, Download, Eye, EyeOff, Layers, Move3d, PersonStanding, Redo2, RotateCw, Scaling, Trash2, Undo2, Upload } from 'lucide-react';
+import { CAMERA_FOV_MIN, CAMERA_PITCH_LIMIT, CAMERA_ROLL_LIMIT, CAMERA_YAW_LIMIT, LENS_PROJECTIONS, cameraFovMax, type LensProjection } from '@atelier/shared';
+import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js';
+import {
+  CurvedLensPass, Scene3DGraph, THREE, cubeSizeFor, orientCamera, parseModelBytes, placementFromModel, setStraightFrustum,
+} from '../../engine/reference3d/scene3dThree';
+import {
+  MANNEQUIN_JOINTS, MANNEQUIN_POSES, POSE_IDS, PROP_KINDS, createMannequin, createProp, loadModelPlacement, mirrorPose,
+  newObjectId, saveModelPlacement, type MannequinJoint, type ModelFormat, type Obj3D, type OverlayStyle, type PropKind, type Vec3,
+} from '../../engine/reference3d/scene3d';
+import { MODEL_MAX_BYTES, hasModel, putModel, scene3dStore } from '../../engine/reference3d/scene3dStore';
+import { useI18n } from '../../context/I18nContext';
+import { effectiveLens, followsRuler, pushLensToRuler, rulerCamera, useRulerState, useScene3D, writeLens } from './scene3dHooks';
+import { renderScenePicture } from './pictureHost';
+
+const DEG = Math.PI / 180;
+type GizmoMode = 'translate' | 'rotate' | 'scale';
+type ViewMode = 'free' | 'camera';
+
+interface Props {
+  /** 轉成圖層: receives the full-size picture */
+  onRasterize: (picture: HTMLCanvasElement, name: string) => Promise<void> | void;
+  canvasWidth: number;
+  canvasHeight: number;
+}
+
+const round = (v: number, d = 3) => Math.round(v * 10 ** d) / 10 ** d;
+const toVec = (v: THREE.Vector3): Vec3 => [round(v.x), round(v.y), round(v.z)];
+const toDeg = (e: THREE.Euler): Vec3 => [round(e.x / DEG, 1), round(e.y / DEG, 1), round(e.z / DEG, 1)];
+
+export default function Reference3DEditor({ onRasterize, canvasWidth, canvasHeight }: Props) {
+  const { t } = useI18n();
+  const r3 = t.reference3d;
+  const scene = useScene3D();
+  const ruler = useRulerState();
+  const lens = effectiveLens(scene, ruler);
+  const linked = followsRuler(scene, ruler);
+  const hostRef = useRef<HTMLDivElement>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(scene.objects[0]?.id ?? null);
+  const [joint, setJoint] = useState<MannequinJoint | null>(null);
+  const [poseMode, setPoseMode] = useState(false);
+  const [gizmo, setGizmo] = useState<GizmoMode>('translate');
+  const [view, setView] = useState<ViewMode>('camera');
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
+  const missingModels = useMissingModels(scene);
+  const [frame, setFrame] = useState<{ x: number; y: number; w: number; h: number } | null>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
+  const selected = scene.objects.find((o) => o.id === selectedId) ?? null;
+
+  // Live values the three.js callbacks read without re-creating the view
+  const live = useRef({ scene, lens, view, selectedId, joint, poseMode, gizmo, canvasWidth, canvasHeight });
+  live.current = { scene, lens, view, selectedId, joint, poseMode, gizmo, canvasWidth, canvasHeight };
+  const api = useRef<{ redraw: () => void; attach: () => void; resize: () => void } | null>(null);
+
+  // ---------------------------------------------------------------- the 3D view
+  useEffect(() => {
+    const host = hostRef.current;
+    if (!host) return;
+    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false });
+    renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+    renderer.setClearColor(0x22262e, 1);
+    renderer.domElement.style.display = 'block';
+    renderer.domElement.style.touchAction = 'none';
+    renderer.domElement.dataset.testid = 'reference3d-view';
+    host.appendChild(renderer.domElement);
+
+    let frameId = 0;
+    const redraw = () => {
+      if (!frameId) frameId = requestAnimationFrame(draw);
+    };
+    const graph = new Scene3DGraph(redraw);
+    const grid = new THREE.GridHelper(40, 40, 0x5b6474, 0x3a414d);
+    grid.userData.helper = true;
+    graph.scene.add(grid);
+    graph.scene.background = new THREE.Color(0x22262e);
+
+    const freeCam = new THREE.PerspectiveCamera(45, 1, 0.05, 2000);
+    freeCam.position.set(4.5, 3.2, 3.5);
+    const viewCam = new THREE.PerspectiveCamera();
+    const orbit = new OrbitControls(freeCam, renderer.domElement);
+    orbit.target.set(0, 1, -4);
+    orbit.enableDamping = false;
+    orbit.update();
+    orbit.addEventListener('change', redraw);
+
+    // Where the ruler camera stands, drawn as a small frustum in the free view
+    const markerCam = new THREE.PerspectiveCamera();
+    const marker = new THREE.CameraHelper(markerCam);
+    marker.userData.helper = true;
+    graph.scene.add(marker);
+
+    const transform = new TransformControls(freeCam, renderer.domElement);
+    transform.setSize(0.8);
+    const gizmoRoot = transform.getHelper();
+    graph.scene.add(gizmoRoot);
+    let dragCheckpoint = false;
+    transform.addEventListener('dragging-changed', (e) => {
+      const dragging = Boolean((e as unknown as { value: boolean }).value);
+      orbit.enabled = !dragging && live.current.view === 'free';
+      if (dragging && !dragCheckpoint) {
+        scene3dStore.checkpoint();
+        dragCheckpoint = true;
+      }
+      if (!dragging) dragCheckpoint = false;
+    });
+    transform.addEventListener('change', redraw);
+    transform.addEventListener('objectChange', () => {
+      const target = transform.object;
+      const { selectedId: id, joint: j } = live.current;
+      if (!target || !id) return;
+      scene3dStore.update((d) => {
+        const o = d.objects.find((x) => x.id === id);
+        if (!o) return;
+        if (j && o.kind === 'mannequin') {
+          o.pose = { ...(o.pose ?? {}), [j]: toDeg(target.rotation) };
+        } else {
+          o.position = toVec(target.position);
+          o.rotation = toDeg(target.rotation);
+          o.scale = toVec(target.scale);
+          if (o.kind === 'model' && o.modelHash) saveModelPlacement(o.modelHash, { position: o.position, rotation: o.rotation, scale: o.scale });
+        }
+      }, { checkpoint: false });
+    });
+
+    let curved: CurvedLensPass | null = null;
+    let curvedSize = 0;
+    let size = { w: 1, h: 1 };
+
+    const cameraRegion = () => {
+      const { canvasWidth: W, canvasHeight: H } = live.current;
+      const s = Math.min(size.w / W, size.h / H) * 0.94;
+      const offX = (size.w - W * s) / 2;
+      const offY = (size.h - H * s) / 2;
+      return { s, offX, offY, region: { x0: -offX / s, y0: -offY / s, x1: (size.w - offX) / s, y1: (size.h - offY) / s } };
+    };
+
+    function draw() {
+      frameId = 0;
+      const { scene: s, lens: l, view: v } = live.current;
+      graph.sync(s);
+      graph.setStyle('shaded');
+      graph.shadowCatcher.visible = s.light.shadows;
+      graph.centreShadowsOn(s.camera.x, s.camera.z);
+      orientCamera(viewCam, l, s.camera);
+      orientCamera(markerCam, l, s.camera);
+      setStraightFrustum(markerCam, { ...l, fov: Math.min(l.fov, 150) }, { x0: 0, y0: 0, x1: live.current.canvasWidth, y1: live.current.canvasHeight }, 0.05, 1.2);
+      marker.update();
+      const isCurved = (l.projection ?? 'rectilinear') !== 'rectilinear';
+      if (v === 'free') {
+        marker.visible = true;
+        grid.visible = true;
+        renderer.render(graph.scene, freeCam);
+        return;
+      }
+      marker.visible = false;
+      grid.visible = true;
+      const { region } = cameraRegion();
+      if (isCurved) {
+        gizmoRoot.visible = false;
+        const want = cubeSizeFor(l, size.w * renderer.getPixelRatio(), Math.min(2048, renderer.capabilities.maxCubemapSize));
+        if (!curved || curvedSize !== want) {
+          curved?.dispose();
+          curved = new CurvedLensPass(want);
+          curvedSize = want;
+        }
+        const bg = graph.scene.background;
+        graph.scene.background = null;
+        renderer.setClearColor(0x22262e, 1);
+        curved.render(renderer, graph.scene, viewCam, l, region);
+        graph.scene.background = bg;
+        gizmoRoot.visible = true;
+      } else {
+        setStraightFrustum(viewCam, l, region);
+        renderer.render(graph.scene, viewCam);
+      }
+    }
+
+    const resize = () => {
+      const rect = host.getBoundingClientRect();
+      size = { w: Math.max(1, Math.round(rect.width)), h: Math.max(1, Math.round(rect.height)) };
+      renderer.setSize(size.w, size.h, false);
+      renderer.domElement.style.width = `${size.w}px`;
+      renderer.domElement.style.height = `${size.h}px`;
+      freeCam.aspect = size.w / size.h;
+      freeCam.updateProjectionMatrix();
+      const { s, offX, offY } = cameraRegion();
+      setFrame({ x: offX, y: offY, w: live.current.canvasWidth * s, h: live.current.canvasHeight * s });
+      redraw();
+    };
+    const observer = new ResizeObserver(resize);
+    observer.observe(host);
+    resize();
+
+    const attach = () => {
+      const { selectedId: id, joint: j, gizmo: g, view: v, scene: s, lens: l } = live.current;
+      transform.camera = v === 'free' ? freeCam : viewCam;
+      orbit.enabled = v === 'free';
+      const curvedView = v === 'camera' && (l.projection ?? 'rectilinear') !== 'rectilinear';
+      // Build the scene first, so the gizmo holds the object that will be drawn (not one just replaced)
+      graph.sync(s);
+      const o = s.objects.find((x) => x.id === id);
+      const target = !o || !o.visible || curvedView ? null : j && o.kind === 'mannequin' ? graph.getJoint(o.id, j) : graph.getEntryRoot(o.id);
+      if (target) {
+        transform.attach(target);
+        transform.setMode(j ? 'rotate' : g);
+        transform.setSpace(j ? 'local' : 'world');
+      } else transform.detach();
+      redraw();
+    };
+    api.current = { redraw, attach, resize };
+
+    // ---------------------------------------------------------------- pointer: pick, and turn / move the camera in the camera view
+    const ray = new THREE.Raycaster();
+    let down: { x: number; y: number; button: number; shift: boolean; lens: typeof lens; cam: { x: number; z: number; quarter: number } } | null = null;
+    let moved = false;
+    const onDown = (e: PointerEvent) => {
+      if (transform.dragging || (transform.axis && e.button === 0)) return;
+      down = { x: e.clientX, y: e.clientY, button: e.button, shift: e.shiftKey, lens: live.current.lens, cam: { x: live.current.scene.camera.x, z: live.current.scene.camera.z, quarter: live.current.scene.camera.quarter } };
+      moved = false;
+      if (live.current.view === 'camera') {
+        renderer.domElement.setPointerCapture(e.pointerId);
+        scene3dStore.checkpoint();
+      }
+    };
+    const onMove = (e: PointerEvent) => {
+      if (!down) return;
+      const dx = e.clientX - down.x;
+      const dy = e.clientY - down.y;
+      if (Math.hypot(dx, dy) > 4) moved = true;
+      if (!moved || live.current.view !== 'camera') return;
+      if (down.button === 2 || down.shift) {
+        // Walk: sideways and forwards along the ground
+        const heading = -(down.lens.yaw + 90 * down.cam.quarter) * DEG;
+        const step = 0.01;
+        const fx = -Math.sin(heading);
+        const fz = -Math.cos(heading);
+        const rx = Math.cos(heading);
+        const rz = -Math.sin(heading);
+        scene3dStore.update((d) => {
+          d.camera.x = round(down!.cam.x - dx * step * rx + dy * step * fx, 3);
+          d.camera.z = round(down!.cam.z - dx * step * rz + dy * step * fz, 3);
+        }, { checkpoint: false });
+        return;
+      }
+      // Turn: the ruler's turn is ±90°, extra quarter turns keep going round
+      let yaw = down.lens.yaw + dx * 0.25;
+      let quarter = down.cam.quarter;
+      while (yaw > 45) { yaw -= 90; quarter += 1; }
+      while (yaw < -45) { yaw += 90; quarter -= 1; }
+      const pitch = Math.max(-CAMERA_PITCH_LIMIT, Math.min(CAMERA_PITCH_LIMIT, down.lens.pitch - dy * 0.25));
+      quarter = ((quarter % 4) + 4) % 4;
+      if (quarter !== live.current.scene.camera.quarter) scene3dStore.update((d) => { d.camera.quarter = quarter; }, { checkpoint: false });
+      writeLens({ yaw: round(yaw, 1), pitch: round(pitch, 1) }, { commit: false });
+    };
+    const pick = (e: PointerEvent) => {
+      const rect = renderer.domElement.getBoundingClientRect();
+      const ndc = new THREE.Vector2(((e.clientX - rect.left) / rect.width) * 2 - 1, -((e.clientY - rect.top) / rect.height) * 2 + 1);
+      const { view: v, lens: l } = live.current;
+      if (v === 'camera' && (l.projection ?? 'rectilinear') !== 'rectilinear') return;
+      ray.setFromCamera(ndc, v === 'free' ? freeCam : viewCam);
+      const hit = ray.intersectObjects(graph.objects.children, true).find((h) => h.object.visible && !h.object.userData.edgeOf);
+      const id = (hit?.object.userData.objectId as string | undefined) ?? null;
+      setSelectedId(id);
+      const j = id && live.current.poseMode ? (hit?.object.userData.joint as MannequinJoint | undefined) ?? null : null;
+      setJoint(j);
+    };
+    const onUp = (e: PointerEvent) => {
+      if (!down) return;
+      const wasMoved = moved;
+      const wasCamera = live.current.view === 'camera';
+      down = null;
+      if (wasCamera && wasMoved) RulerCommit();
+      if (!wasMoved && e.button === 0) pick(e);
+    };
+    const RulerCommit = () => writeLens({}, { commit: true });
+    const onWheel = (e: WheelEvent) => {
+      if (live.current.view !== 'camera') return;
+      e.preventDefault();
+      const l = live.current.lens;
+      const projection = (l.projection ?? 'rectilinear') as LensProjection;
+      const fov = Math.max(CAMERA_FOV_MIN, Math.min(cameraFovMax(projection), l.fov * (e.deltaY > 0 ? 1.05 : 1 / 1.05)));
+      writeLens({ fov: round(fov, 1) }, { commit: true });
+    };
+    const onContext = (e: Event) => e.preventDefault();
+    renderer.domElement.addEventListener('pointerdown', onDown);
+    renderer.domElement.addEventListener('pointermove', onMove);
+    renderer.domElement.addEventListener('pointerup', onUp);
+    renderer.domElement.addEventListener('wheel', onWheel, { passive: false });
+    renderer.domElement.addEventListener('contextmenu', onContext);
+
+    return () => {
+      cancelAnimationFrame(frameId);
+      observer.disconnect();
+      renderer.domElement.removeEventListener('pointerdown', onDown);
+      renderer.domElement.removeEventListener('pointermove', onMove);
+      renderer.domElement.removeEventListener('pointerup', onUp);
+      renderer.domElement.removeEventListener('wheel', onWheel);
+      renderer.domElement.removeEventListener('contextmenu', onContext);
+      transform.detach();
+      transform.dispose();
+      orbit.dispose();
+      curved?.dispose();
+      renderer.dispose();
+      renderer.domElement.remove();
+      api.current = null;
+    };
+  }, []);
+
+  // Redraw / re-attach the gizmo whenever what it shows changes
+  const lensKey = JSON.stringify(lens);
+  const sceneKey = JSON.stringify(scene);
+  // A model file arriving swaps a stand-in box for the model: the gizmo follows the new object
+  const modelEpoch = scene3dStore.getModelEpoch();
+  useEffect(() => { api.current?.attach(); }, [sceneKey, lensKey, view, selectedId, joint, gizmo, poseMode, modelEpoch]);
+  useEffect(() => { api.current?.resize(); }, [canvasWidth, canvasHeight]);
+
+  // ---------------------------------------------------------------- actions
+  const update = (fn: (o: Obj3D) => void, checkpoint = true) => {
+    if (!selectedId) return;
+    scene3dStore.update((d) => {
+      const o = d.objects.find((x) => x.id === selectedId);
+      if (o) fn(o);
+    }, { checkpoint });
+  };
+
+  /** A spot on the ground in front of the camera, so new things show up in view */
+  const inFront = useCallback((distance = 4, sideways = 0): Vec3 => {
+    const heading = -(lens.yaw + 90 * scene.camera.quarter) * DEG;
+    const x = scene.camera.x - Math.sin(heading) * distance + Math.cos(heading) * sideways;
+    const z = scene.camera.z - Math.cos(heading) * distance - Math.sin(heading) * sideways;
+    return [round(x, 2), 0, round(z, 2)];
+  }, [lens.yaw, scene.camera]);
+
+  const add = (o: Obj3D) => {
+    scene3dStore.update((d) => { d.objects.push(o); });
+    setSelectedId(o.id);
+    setJoint(null);
+  };
+
+  const importModel = async (file: File) => {
+    setNotice(null);
+    const ext = file.name.toLowerCase().split('.').pop();
+    const format: ModelFormat | null = ext === 'glb' || ext === 'gltf' || ext === 'obj' ? ext : null;
+    if (!format) { setNotice(r3.importUnsupported); return; }
+    if (file.size > MODEL_MAX_BYTES) { setNotice(r3.importTooBig.replace('{mb}', String(Math.round(MODEL_MAX_BYTES / 1048576)))); return; }
+    setBusy(true);
+    try {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      const parsed = await parseModelBytes(bytes, format);
+      const stored = await putModel(bytes, format, file.name);
+      // The shared scene already places this file (someone in the room brought it): it appears there
+      const placed = scene3dStore.get().objects.find((o) => o.kind === 'model' && o.modelHash === stored.hash);
+      if (placed) {
+        setSelectedId(placed.id);
+        setJoint(null);
+        setNotice(r3.importLinked);
+        return;
+      }
+      const remembered = loadModelPlacement(stored.hash);
+      const carried = remembered ? null : placementFromModel(parsed);
+      let scale: Vec3 = [1, 1, 1];
+      if (!remembered && !carried) {
+        // Models made in centimetres (or tiny ones) come in at a drawable size
+        const box = new THREE.Box3().setFromObject(parsed);
+        const h = box.isEmpty() ? 1 : box.max.y - box.min.y;
+        const f = h > 30 ? 0.01 : h < 0.05 ? 10 : 1;
+        scale = [f, f, f];
+      }
+      const place = remembered ?? carried;
+      const bounds = new THREE.Box3().setFromObject(parsed);
+      const modelBounds = bounds.isEmpty() ? undefined : { min: bounds.min.toArray() as Vec3, max: bounds.max.toArray() as Vec3 };
+      const name = file.name.replace(/\.[^.]+$/, '').slice(0, 60) || 'model';
+      add({
+        id: newObjectId(), kind: 'model', name, modelHash: stored.hash, modelFormat: format, modelBounds,
+        position: place?.position ?? inFront(4), rotation: place?.rotation ?? [0, 0, 0], scale: place?.scale ?? scale,
+        color: '#c8ccd4', visible: true,
+      });
+      setNotice(remembered ? r3.importRemembered : carried ? r3.importCarried : null);
+    } catch (error) {
+      console.warn('[3d] import failed:', error);
+      setNotice(r3.importFailed);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const exportGlb = async (onlySelected: boolean) => {
+    setBusy(true);
+    try {
+      const mod = await import('../../engine/reference3d/scene3dThree');
+      const graph = new mod.Scene3DGraph();
+      graph.sync(scene3dStore.get());
+      // Imported models load on their own; give them a moment before exporting
+      await new Promise((r) => setTimeout(r, 300));
+      const bytes = await graph.exportGlb(onlySelected && selectedId ? [selectedId] : undefined);
+      const blob = new Blob([bytes as unknown as BlobPart], { type: 'model/gltf-binary' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = `${onlySelected && selected ? selected.name : 'scene'}.glb`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const rasterize = async () => {
+    setBusy(true);
+    try {
+      const picture = await renderScenePicture({
+        scene: scene3dStore.get(), lens, canvasWidth, canvasHeight, outWidth: canvasWidth, outHeight: canvasHeight, style: scene.overlay.style,
+      });
+      await onRasterize(picture, r3.layerName);
+    } catch (error) {
+      console.warn('[3d] rasterize failed:', error);
+      setNotice(r3.rasterizeFailed);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // Keys inside the panel: delete, undo / redo (kept away from the canvas's own undo)
+  const onKeyDown = (e: React.KeyboardEvent) => {
+    const tag = (e.target as HTMLElement).tagName;
+    if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
+    const mod = e.ctrlKey || e.metaKey;
+    if (mod && e.key.toLowerCase() === 'z') {
+      e.preventDefault(); e.stopPropagation();
+      if (e.shiftKey) scene3dStore.redo(); else scene3dStore.undo();
+    } else if (mod && e.key.toLowerCase() === 'y') {
+      e.preventDefault(); e.stopPropagation();
+      scene3dStore.redo();
+    } else if ((e.key === 'Delete' || e.key === 'Backspace') && selectedId) {
+      e.preventDefault(); e.stopPropagation();
+      scene3dStore.update((d) => { d.objects = d.objects.filter((o) => o.id !== selectedId); });
+      setSelectedId(null);
+    } else if (!mod && ['w', 'e', 'r'].includes(e.key.toLowerCase())) {
+      e.stopPropagation();
+      setGizmo(e.key.toLowerCase() === 'w' ? 'translate' : e.key.toLowerCase() === 'e' ? 'rotate' : 'scale');
+      setJoint(null);
+    }
+  };
+
+  const propLabel = (k: PropKind) => r3.props[k];
+  /** Untouched default names (stored language-neutral) show in the current language */
+  const displayName = (o: Obj3D) =>
+    o.kind === 'mannequin' && /^mannequin$/i.test(o.name) ? r3.mannequin
+      : o.kind === 'prop' && o.prop && o.name === o.prop ? propLabel(o.prop) : o.name;
+  const poseLabel = (id: string) => (r3.poses as Record<string, string>)[id] ?? id;
+  const jointLabel = (j: MannequinJoint) => r3.joints[j];
+  const jointRot: Vec3 = (selected?.kind === 'mannequin' && joint ? selected.pose?.[joint] : null) ?? [0, 0, 0];
+  const projection = (lens.projection ?? 'rectilinear') as LensProjection;
+  const rulerIsCamera = Boolean(rulerCamera(ruler));
+
+  const modeBtn = (active: boolean) =>
+    `inline-flex h-7 items-center gap-1 rounded px-2 text-[11px] transition ${active ? 'bg-indigo-600 text-white' : 'bg-neutral-900 text-neutral-300 hover:bg-neutral-800'}`;
+
+  const stylesOptions = useMemo<{ id: OverlayStyle; label: string }[]>(() => [
+    { id: 'shaded', label: r3.styleShaded }, { id: 'lineart', label: r3.styleLineart }, { id: 'silhouette', label: r3.styleSilhouette },
+  ], [r3]);
+
+  return (
+    <div className="flex h-full min-h-0 flex-col text-[11px] text-neutral-200" tabIndex={-1} onKeyDown={onKeyDown} data-testid="reference3d-editor">
+      {/* toolbar */}
+      <div className="flex flex-wrap items-center gap-1 border-b border-neutral-800 p-1.5">
+        <button type="button" className={modeBtn(view === 'camera')} onClick={() => setView('camera')} title={r3.viewCameraHint} data-testid="r3d-view-camera">
+          <Camera className="h-3.5 w-3.5" />{r3.viewCamera}
+        </button>
+        <button type="button" className={modeBtn(view === 'free')} onClick={() => setView('free')} title={r3.viewFreeHint} data-testid="r3d-view-free">
+          <Move3d className="h-3.5 w-3.5" />{r3.viewFree}
+        </button>
+        <span className="mx-0.5 h-5 w-px bg-neutral-800" />
+        <button type="button" className={modeBtn(!joint && gizmo === 'translate')} onClick={() => { setGizmo('translate'); setJoint(null); }} title={`${r3.move} (W)`}><Move3d className="h-3.5 w-3.5" /></button>
+        <button type="button" className={modeBtn(!joint && gizmo === 'rotate')} onClick={() => { setGizmo('rotate'); setJoint(null); }} title={`${r3.rotate} (E)`}><RotateCw className="h-3.5 w-3.5" /></button>
+        <button type="button" className={modeBtn(!joint && gizmo === 'scale')} onClick={() => { setGizmo('scale'); setJoint(null); }} title={`${r3.scale} (R)`}><Scaling className="h-3.5 w-3.5" /></button>
+        <button type="button" className={modeBtn(poseMode)} onClick={() => { setPoseMode((v) => !v); setJoint(null); }} title={r3.poseModeHint} data-testid="r3d-pose-mode">
+          <PersonStanding className="h-3.5 w-3.5" />{r3.poseMode}
+        </button>
+        <span className="flex-1" />
+        <button type="button" className="atelier-icon-btn h-7 w-7" title={r3.undo} disabled={!scene3dStore.canUndo()} onClick={() => scene3dStore.undo()}><Undo2 className="h-3.5 w-3.5" /></button>
+        <button type="button" className="atelier-icon-btn h-7 w-7" title={r3.redo} disabled={!scene3dStore.canRedo()} onClick={() => scene3dStore.redo()}><Redo2 className="h-3.5 w-3.5" /></button>
+      </div>
+
+      {/* viewport */}
+      <div className="relative h-[42%] min-h-[180px] shrink-0 overflow-hidden bg-neutral-950" ref={hostRef}>
+        {view === 'camera' && frame && (
+          <div
+            className="pointer-events-none absolute border border-indigo-400/70"
+            style={{ left: frame.x, top: frame.y, width: frame.w, height: frame.h, boxShadow: '0 0 0 9999px rgba(0,0,0,0.35)' }}
+          />
+        )}
+        <div className="pointer-events-none absolute bottom-1 left-1.5 right-1.5 truncate text-[10px] text-neutral-400">
+          {view === 'camera' ? r3.viewCameraHint : r3.viewFreeHint}
+        </div>
+      </div>
+
+      <div className="min-h-0 flex-1 space-y-2.5 overflow-y-auto p-2">
+        {notice && <p className="rounded bg-amber-500/10 px-2 py-1 text-amber-200" data-testid="r3d-notice">{notice}</p>}
+
+        {/* add */}
+        <Section title={r3.add}>
+          <div className="flex flex-wrap gap-1">
+            <button type="button" className="atelier-btn !h-7 !px-2 text-[11px]" data-testid="r3d-add-mannequin" onClick={() => add(createMannequin(inFront(4)))}>
+              <PersonStanding className="mr-1 h-3.5 w-3.5" />{r3.mannequin}
+            </button>
+            <select
+              className="h-7 rounded border border-neutral-800 bg-neutral-900 px-1.5 text-[11px]"
+              value=""
+              aria-label={r3.addBlock}
+              data-testid="r3d-add-prop"
+              onChange={(e) => { if (e.target.value) add(createProp(e.target.value as PropKind, inFront(5, 1.4))); }}
+            >
+              <option value="">{r3.addBlock}</option>
+              {PROP_KINDS.map((k) => <option key={k} value={k}>{propLabel(k)}</option>)}
+            </select>
+            <button type="button" className="atelier-btn !h-7 !px-2 text-[11px]" disabled={busy} onClick={() => fileRef.current?.click()} title={r3.importHint}>
+              <Upload className="mr-1 h-3.5 w-3.5" />{r3.importModel}
+            </button>
+            <input ref={fileRef} type="file" accept=".glb,.gltf,.obj" className="hidden" onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) void importModel(f); }} />
+          </div>
+        </Section>
+
+        {/* objects */}
+        <Section title={r3.objects}>
+          <div className="max-h-28 space-y-0.5 overflow-y-auto" data-testid="r3d-object-list">
+            {scene.objects.length === 0 && <p className="text-neutral-500">{r3.empty}</p>}
+            {scene.objects.map((o) => (
+              <div key={o.id} className={`flex items-center gap-1 rounded px-1 ${o.id === selectedId ? 'bg-indigo-600/25' : 'hover:bg-neutral-800/60'}`}>
+                <button type="button" className="min-w-0 flex-1 truncate py-0.5 text-left" onClick={() => { setSelectedId(o.id); setJoint(null); }}>
+                  {o.kind === 'mannequin' ? <PersonStanding className="mr-1 inline h-3 w-3" /> : <Box className="mr-1 inline h-3 w-3" />}{displayName(o)}
+                </button>
+                <button type="button" className="atelier-icon-btn h-5 w-5" title={o.visible ? r3.hide : r3.show}
+                  onClick={() => scene3dStore.update((d) => { const x = d.objects.find((y) => y.id === o.id); if (x) x.visible = !x.visible; })}>
+                  {o.visible ? <Eye className="h-3 w-3" /> : <EyeOff className="h-3 w-3" />}
+                </button>
+              </div>
+            ))}
+          </div>
+          {selected && (
+            <div className="mt-1.5 space-y-1.5">
+              <div className="flex items-center gap-1">
+                <input
+                  className="h-6 min-w-0 flex-1 rounded border border-neutral-800 bg-neutral-900 px-1.5"
+                  value={displayName(selected)}
+                  aria-label={r3.name}
+                  onChange={(e) => update((o) => { o.name = e.target.value || o.name; }, false)}
+                />
+                <input type="color" className="h-6 w-7" value={selected.color} aria-label={r3.color} onChange={(e) => update((o) => { o.color = e.target.value; }, false)} />
+                <button type="button" className="atelier-icon-btn h-6 w-6" title={r3.duplicate}
+                  onClick={() => add({ ...JSON.parse(JSON.stringify(selected)), id: newObjectId(), position: [selected.position[0] + 0.6, selected.position[1], selected.position[2]] })}>
+                  <Copy className="h-3.5 w-3.5" />
+                </button>
+                <button type="button" className="atelier-icon-btn h-6 w-6" title={r3.remove} data-testid="r3d-remove"
+                  onClick={() => { scene3dStore.update((d) => { d.objects = d.objects.filter((o) => o.id !== selected.id); }); setSelectedId(null); }}>
+                  <Trash2 className="h-3.5 w-3.5" />
+                </button>
+              </div>
+              {selected.kind === 'model' && selected.modelHash && missingModels.includes(selected.modelHash) && (
+                <p className="rounded bg-sky-500/10 px-2 py-1 text-sky-200" data-testid="r3d-missing-model">{r3.modelMissing}</p>
+              )}
+              <VecRow label={r3.position} value={selected.position} step={0.05} onChange={(v) => update((o) => { o.position = v; if (o.kind === 'model' && o.modelHash) saveModelPlacement(o.modelHash, o); })} />
+              <VecRow label={r3.rotation} value={selected.rotation} step={5} onChange={(v) => update((o) => { o.rotation = v; if (o.kind === 'model' && o.modelHash) saveModelPlacement(o.modelHash, o); })} />
+              <Slider label={r3.size} value={selected.scale[1]} min={0.05} max={5} step={0.05} format={(v) => `${Math.round(v * 100)}%`}
+                onChange={(v) => update((o) => { const k = v / (o.scale[1] || 1); o.scale = [round(o.scale[0] * k), round(v), round(o.scale[2] * k)]; if (o.kind === 'model' && o.modelHash) saveModelPlacement(o.modelHash, o); }, false)} />
+              {selected.kind === 'mannequin' && (
+                <>
+                  <div className="flex items-center gap-1">
+                    <select
+                      className="h-6 min-w-0 flex-1 rounded border border-neutral-800 bg-neutral-900 px-1.5"
+                      value=""
+                      aria-label={r3.pose}
+                      data-testid="r3d-pose"
+                      onChange={(e) => { const id = e.target.value; if (id) update((o) => { o.pose = JSON.parse(JSON.stringify(MANNEQUIN_POSES[id])); }); }}
+                    >
+                      <option value="">{r3.pose}</option>
+                      {POSE_IDS.map((id) => <option key={id} value={id}>{poseLabel(id)}</option>)}
+                    </select>
+                    <button type="button" className="atelier-btn !h-6 !px-2 text-[11px]" onClick={() => update((o) => { o.pose = mirrorPose(o.pose ?? {}); })}>{r3.mirrorPose}</button>
+                  </div>
+                  <Slider label={r3.build} value={selected.build ?? 1} min={0.6} max={1.3} step={0.01} format={(v) => `${Math.round(v * 100)}%`} onChange={(v) => update((o) => { o.build = v; }, false)} />
+                  <select
+                    className="h-6 w-full rounded border border-neutral-800 bg-neutral-900 px-1.5"
+                    value={joint ?? ''}
+                    aria-label={r3.joint}
+                    data-testid="r3d-joint"
+                    onChange={(e) => setJoint((e.target.value || null) as MannequinJoint | null)}
+                  >
+                    <option value="">{r3.jointNone}</option>
+                    {MANNEQUIN_JOINTS.map((j) => <option key={j} value={j}>{jointLabel(j)}</option>)}
+                  </select>
+                  {joint && (
+                    <div className="space-y-1">
+                      {(['X', 'Y', 'Z'] as const).map((axis, i) => (
+                        <Slider key={axis} label={`${r3.bend} ${axis}`} value={jointRot[i]} min={-180} max={180} step={1} format={(v) => `${Math.round(v)}°`}
+                          onChange={(v) => update((o) => { const cur = [...(o.pose?.[joint] ?? [0, 0, 0])] as Vec3; cur[i] = v; o.pose = { ...(o.pose ?? {}), [joint]: cur }; }, false)} />
+                      ))}
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+          )}
+        </Section>
+
+        {/* camera */}
+        <Section title={r3.camera}>
+          <label className="flex items-center gap-1.5">
+            <input type="checkbox" checked={scene.linkRuler} data-testid="r3d-link-ruler" onChange={(e) => scene3dStore.update((d) => { d.linkRuler = e.target.checked; })} />
+            <span>{r3.linkRuler}</span>
+          </label>
+          {scene.linkRuler && !rulerIsCamera && (
+            <button type="button" className="atelier-btn !h-6 w-full !px-2 text-[11px]" data-testid="r3d-push-ruler" onClick={() => pushLensToRuler()}>{r3.setRulerCamera}</button>
+          )}
+          <p className="text-[10px] text-neutral-500">{linked ? r3.linkedHint : r3.unlinkedHint}</p>
+          <select
+            className="h-6 w-full rounded border border-neutral-800 bg-neutral-900 px-1.5"
+            value={projection}
+            aria-label={t.rulers.cameraProjection}
+            data-testid="r3d-projection"
+            onChange={(e) => writeLens({ projection: e.target.value as LensProjection }, { commit: true })}
+          >
+            {LENS_PROJECTIONS.map((p) => <option key={p} value={p}>{t.lens[p]}</option>)}
+          </select>
+          <Slider label={t.rulers.cameraFov} value={lens.fov} min={CAMERA_FOV_MIN} max={cameraFovMax(projection)} step={1} format={(v) => `${Math.round(v)}°`} onChange={(v) => writeLens({ fov: v }, { commit: true })} />
+          <Slider label={t.rulers.cameraYaw} value={lens.yaw} min={-CAMERA_YAW_LIMIT} max={CAMERA_YAW_LIMIT} step={1} format={(v) => `${Math.round(v)}°`} onChange={(v) => writeLens({ yaw: v }, { commit: true })} />
+          <Slider label={t.rulers.cameraPitch} value={lens.pitch} min={-CAMERA_PITCH_LIMIT} max={CAMERA_PITCH_LIMIT} step={1} format={(v) => `${Math.round(v)}°`} onChange={(v) => writeLens({ pitch: v }, { commit: true })} />
+          <Slider label={t.rulers.cameraRoll} value={lens.roll} min={-CAMERA_ROLL_LIMIT} max={CAMERA_ROLL_LIMIT} step={1} format={(v) => `${Math.round(v)}°`} onChange={(v) => writeLens({ roll: v }, { commit: true })} />
+          <Slider label={r3.eyeHeight} value={scene.camera.height} min={0.05} max={30} step={0.05} format={(v) => `${v.toFixed(2)} m`} onChange={(v) => scene3dStore.update((d) => { d.camera.height = v; }, { checkpoint: false })} />
+          <button type="button" className="atelier-btn !h-6 w-full !px-2 text-[11px]" onClick={() => scene3dStore.update((d) => { d.camera.x = 0; d.camera.z = 0; d.camera.quarter = 0; d.camera.height = 1.5; })}>{r3.resetCamera}</button>
+        </Section>
+
+        {/* light */}
+        <Section title={r3.light}>
+          <Slider label={r3.lightAzimuth} value={scene.light.azimuth} min={-180} max={180} step={1} format={(v) => `${Math.round(v)}°`} onChange={(v) => scene3dStore.update((d) => { d.light.azimuth = v; }, { checkpoint: false })} />
+          <Slider label={r3.lightElevation} value={scene.light.elevation} min={1} max={90} step={1} format={(v) => `${Math.round(v)}°`} onChange={(v) => scene3dStore.update((d) => { d.light.elevation = v; }, { checkpoint: false })} />
+          <Slider label={r3.lightIntensity} value={scene.light.intensity} min={0} max={3} step={0.05} format={(v) => `${Math.round(v * 100)}%`} onChange={(v) => scene3dStore.update((d) => { d.light.intensity = v; }, { checkpoint: false })} />
+          <label className="flex items-center gap-1.5">
+            <input type="checkbox" checked={scene.light.shadows} onChange={(e) => scene3dStore.update((d) => { d.light.shadows = e.target.checked; })} />
+            <span>{r3.shadows}</span>
+          </label>
+        </Section>
+
+        {/* on the canvas */}
+        <Section title={r3.onCanvas}>
+          <label className="flex items-center gap-1.5">
+            <input type="checkbox" checked={scene.overlay.visible} data-testid="r3d-overlay" onChange={(e) => scene3dStore.update((d) => { d.overlay.visible = e.target.checked; })} />
+            <span>{r3.showOnCanvas}</span>
+          </label>
+          <div className="flex gap-1">
+            {stylesOptions.map((s) => (
+              <button key={s.id} type="button" className={`${modeBtn(scene.overlay.style === s.id)} flex-1 justify-center`} data-testid={`r3d-style-${s.id}`}
+                onClick={() => scene3dStore.update((d) => { d.overlay.style = s.id; })}>{s.label}</button>
+            ))}
+          </div>
+          {scene.overlay.style !== 'shaded' && (
+            <label className="flex items-center gap-1.5">
+              <span className="flex-1">{r3.lineColor}</span>
+              <input type="color" className="h-6 w-7" value={scene.overlay.lineColor} onChange={(e) => scene3dStore.update((d) => { d.overlay.lineColor = e.target.value; }, { checkpoint: false })} />
+            </label>
+          )}
+          <Slider label={r3.opacity} value={scene.overlay.opacity} min={0.05} max={1} step={0.05} format={(v) => `${Math.round(v * 100)}%`} onChange={(v) => scene3dStore.update((d) => { d.overlay.opacity = v; }, { checkpoint: false })} />
+          <div className="flex gap-1">
+            <button type="button" className="atelier-btn atelier-btn--primary !h-7 flex-1 !px-2 text-[11px]" disabled={busy} data-testid="r3d-rasterize" onClick={() => void rasterize()}>
+              <Layers className="mr-1 h-3.5 w-3.5" />{r3.rasterize}
+            </button>
+            <button type="button" className="atelier-btn !h-7 !px-2 text-[11px]" disabled={busy} title={r3.exportHint} onClick={() => void exportGlb(Boolean(selected?.kind === 'model'))}>
+              <Download className="mr-1 h-3.5 w-3.5" />{r3.exportGlb}
+            </button>
+          </div>
+        </Section>
+      </div>
+    </div>
+  );
+}
+
+/** Model files the scene places that this device does not have (the scene came from someone else) */
+function useMissingModels(scene: { objects: Obj3D[] }): string[] {
+  const epoch = scene3dStore.getModelEpoch();
+  const key = [...new Set(scene.objects.filter((o) => o.kind === 'model' && o.modelHash).map((o) => o.modelHash as string))].sort().join(',');
+  const [missing, setMissing] = useState<string[]>([]);
+  useEffect(() => {
+    let live = true;
+    const hashes = key ? key.split(',') : [];
+    void Promise.all(hashes.map(async (h) => ((await hasModel(h)) ? null : h))).then((list) => {
+      if (live) setMissing(list.filter((h): h is string => Boolean(h)));
+    });
+    return () => { live = false; };
+  }, [key, epoch]);
+  return missing;
+}
+
+function Section({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <div className="space-y-1.5 rounded-lg border border-neutral-800 bg-neutral-950/45 p-2">
+      <div className="text-[11px] font-medium text-neutral-300">{title}</div>
+      {children}
+    </div>
+  );
+}
+
+function Slider({ label, value, min, max, step, format, onChange }: {
+  label: string; value: number; min: number; max: number; step: number; format: (v: number) => string; onChange: (v: number) => void;
+}) {
+  return (
+    <label className="block">
+      <span className="flex items-center justify-between text-neutral-400">
+        <span>{label}</span><span className="font-mono text-neutral-500">{format(value)}</span>
+      </span>
+      <input type="range" className="h-1.5 w-full cursor-pointer" min={min} max={max} step={step} value={value} aria-label={label}
+        onPointerDown={() => scene3dStore.checkpoint()}
+        onChange={(e) => onChange(parseFloat(e.target.value))} />
+    </label>
+  );
+}
+
+function VecRow({ label, value, step, onChange }: { label: string; value: Vec3; step: number; onChange: (v: Vec3) => void }) {
+  return (
+    <div className="flex items-center gap-1">
+      <span className="w-12 shrink-0 text-neutral-400">{label}</span>
+      {value.map((v, i) => (
+        <input key={i} type="number" step={step} value={Math.round(v * 1000) / 1000} aria-label={`${label} ${'XYZ'[i]}`}
+          className="h-6 min-w-0 flex-1 rounded border border-neutral-800 bg-neutral-900 px-1 font-mono text-[10px]"
+          onChange={(e) => {
+            const n = parseFloat(e.target.value);
+            if (!Number.isFinite(n)) return;
+            const next = [...value] as Vec3;
+            next[i] = n;
+            onChange(next);
+          }} />
+      ))}
+    </div>
+  );
+}

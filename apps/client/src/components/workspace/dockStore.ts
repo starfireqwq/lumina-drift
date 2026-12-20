@@ -7,7 +7,7 @@ import { getUiScale, onUiRescale } from '../../theme/uiScale';
  * or floats as a resizable window. Shared by the top bar's 視窗 menu and the workspace.
  */
 export type ToolDockPanelId = 'filters' | 'align' | 'onion';
-export type PanelId = 'navigator' | 'info' | 'color' | 'subView' | 'mirrorView' | 'history' | 'autoActions' | 'brushToolset' | 'toolProps' | 'layers' | 'members' | 'oplog' | 'quickKeys' | 'valuePicker' | ToolDockPanelId;
+export type PanelId = 'navigator' | 'info' | 'color' | 'subView' | 'mirrorView' | 'history' | 'autoActions' | 'brushToolset' | 'toolProps' | 'layers' | 'members' | 'oplog' | 'quickKeys' | 'valuePicker' | 'reference3d' | ToolDockPanelId;
 export const isToolDockPanel = (id: PanelId): id is ToolDockPanelId => id === 'filters' || id === 'align' || id === 'onion';
 export type DockSide = 'left' | 'right' | 'bottom';
 export type PanelPlace = DockSide | 'float';
@@ -70,7 +70,7 @@ export const TOOL_RAIL_WIDTH_MAX = 220;
 
 const clampNum = (v: number, min: number, max: number) => Math.max(min, Math.min(max, Math.round(v)));
 
-export const PANEL_IDS: PanelId[] = ['navigator', 'info', 'color', 'subView', 'mirrorView', 'history', 'autoActions', 'brushToolset', 'toolProps', 'layers', 'members', 'oplog', 'quickKeys', 'valuePicker'];
+export const PANEL_IDS: PanelId[] = ['navigator', 'info', 'color', 'subView', 'mirrorView', 'history', 'autoActions', 'brushToolset', 'toolProps', 'layers', 'members', 'oplog', 'quickKeys', 'valuePicker', 'reference3d'];
 const LAYOUT_PANEL_IDS: PanelId[] = [...PANEL_IDS, 'filters', 'align', 'onion'];
 /**
  * v1.6 default stacking (Clip Studio style): left dock = sub tools / tool properties, then the colour
@@ -120,6 +120,8 @@ const defaultLayout = (): DockLayoutState => ({
     quickKeys: { visible: false, place: 'left', collapsed: false, weight: 1, float: { x: 80, y: 140, w: 240, h: 320 }, group: 'quickKeys' },
     // 固定灰度取色板: off until opened from 視窗, floats beside the colour panel; can dock anywhere
     valuePicker: { visible: false, place: 'float', collapsed: false, weight: 1.2, float: { x: 300, y: 130, w: 280, h: 560 }, group: 'valuePicker' },
+    // 3D 參考: box mannequins and props seen through the perspective ruler's camera; off until opened from 視窗
+    reference3d: { visible: false, place: 'float', collapsed: false, weight: 1.4, float: { x: -380, y: 96, w: 360, h: 640 }, group: 'reference3d' },
     filters: { visible: false, place: 'float', collapsed: false, weight: 1, float: { x: -352, y: 96, w: 340, h: 420 }, group: 'filters' },
     align: { visible: false, place: 'float', collapsed: false, weight: 1, float: { x: -304, y: 132, w: 280, h: 420 }, group: 'align' },
     // 洋蔥皮與透光台 (animation): a tool window that floats until docked left or right
@@ -645,6 +647,7 @@ export const PANEL_TITLES: Record<PanelId, string> = {
   oplog: '操作日誌',
   quickKeys: '快捷鍵面板',
   valuePicker: '固定灰度取色板',
+  reference3d: '3D 參考',
   filters: '濾鏡',
   align: '對齊',
   onion: '洋蔥皮與透光台',

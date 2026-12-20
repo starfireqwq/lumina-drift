@@ -19,6 +19,7 @@ const tests = [
   'test-v158-admin-delete-purge',
   'test-v16-phase3-timer-poll',
   'test-v16-b3-chat-attachment-laser',
+  'test-scene3d-sync',
   'canvas-groups.check',
   'capsule-restore.check',
   'share-preview.check',

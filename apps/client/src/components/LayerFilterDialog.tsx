@@ -1,6 +1,7 @@
 import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react';
 import { ArrowLeft, ArrowUpRight, Check, ChevronDown, Crosshair, Puzzle, RotateCcw, SlidersHorizontal, Star, X } from 'lucide-react';
-import { levelsLut, type FilterValues } from '@atelier/shared';
+import { clampLensFov, levelsLut, normalizeCameraConfig, type FilterValues } from '@atelier/shared';
+import { RulerManager } from '../engine/RulerManager';
 import {
   defaultFilterValues, filterFitsLayer, filterGroupLabel, filterGroupsInUse, filterLabel, filterParamLabel, filterPointParam,
   filterSectionLabel, filtersInGroup, getFilter, getFilterRegistryVersion, loadFilterValues, paramShown, saveFilterValues, snapRange,
@@ -408,6 +409,9 @@ export function LayerFilterDialog({
           {definition.id === 'colorAdjust' && (
             <ColorPresetStrip values={values} busy={busy} phone={phone} onPick={(next) => setValues((current) => ({ ...current, ...next }))} />
           )}
+          {definition.id === 'lensProjection' && (
+            <LensFromRulerButton busy={busy} onPick={(next) => setValues((current) => ({ ...current, ...next }))} />
+          )}
           {definition.histogram && (histogramSample
             ? <LevelsChannelHistogram sample={histogramSample} values={values} />
             : <ToneHistogram data={histogram ?? null} values={values} />)}
@@ -671,6 +675,41 @@ function RangeControl({ param, id, label, value, busy, onChange, className, styl
       <input id={id} disabled={busy} className={`col-span-2 w-full cursor-pointer ${bipolar ? 'atelier-bipolar-range h-3.5' : 'h-1.5'}`} style={fill}
         type="range" min={param.min} max={param.max} step={step} value={value}
         onChange={(event) => onChange(Number(event.target.value))} />
+    </div>
+  );
+}
+
+/** 鏡頭投影: takes the camera perspective ruler's lens, so a straight drawing bends to match its grid */
+function LensFromRulerButton({ busy, onPick }: { busy: boolean; onPick: (values: FilterValues) => void }) {
+  const { t } = useI18n();
+  const rulerMgr = RulerManager.getInstance();
+  const [rulerState, setRulerState] = useState(() => rulerMgr.state);
+  useEffect(() => rulerMgr.subscribe(setRulerState), [rulerMgr]);
+  const cam = rulerState.perspective.mode === 'camera' ? normalizeCameraConfig(rulerState.perspective.camera) : null;
+  return (
+    <div className="flex items-center gap-2">
+      <button
+        type="button"
+        data-testid="lens-from-ruler"
+        disabled={busy || !cam}
+        title={cam ? undefined : t.filters.lensFromRulerMissing}
+        onClick={() => {
+          if (!cam) return;
+          const projection = cam.projection ?? 'rectilinear';
+          onPick({
+            from: 'rectilinear', fovIn: clampLensFov('rectilinear', cam.fov, 10),
+            to: projection, fovOut: clampLensFov(projection, cam.fov, 10),
+            yaw: 0, pitch: 0, roll: 0,
+            // the ruler's frame as a share of the picture width, so a smaller draft copy scales with it
+            frameScale: cam.frameWidth / Math.max(1, filterPoint.get()?.bounds.width ?? cam.frameWidth),
+          });
+          filterPoint.move(cam.center.x, cam.center.y);
+        }}
+        className="atelier-btn !h-6 !px-2 text-[11px] disabled:opacity-45"
+      >
+        {t.filters.lensFromRuler}
+      </button>
+      {!cam && <span className="text-[10px] text-neutral-500">{t.filters.lensFromRulerMissing}</span>}
     </div>
   );
 }

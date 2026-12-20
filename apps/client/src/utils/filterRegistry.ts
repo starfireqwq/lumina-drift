@@ -94,6 +94,13 @@ const toggle = (key: string, label: FilterParamKey, initial: boolean, when?: Par
 const choice = (key: string, label: FilterParamKey, options: readonly (readonly [string, FilterParamKey])[], when?: ParamBase['when']): FilterParam =>
   ({ kind: 'select', key, label, initial: options[0][0], options: options.map(([value, name]) => ({ value, label: name })), when });
 
+/** Lens projections in the order of the shared list (the filter's own names, same wording as the ruler) */
+const LENS_OPTIONS: readonly (readonly [string, FilterParamKey])[] = [
+  ['rectilinear', 'lensRectilinear'], ['panini', 'lensPanini'], ['fisheye', 'lensFisheye'], ['equisolid', 'lensEquisolid'],
+  ['stereographic', 'lensStereographic'], ['orthographic', 'lensOrthographic'], ['cylindrical', 'lensCylindrical'],
+  ['cylindricalVertical', 'lensCylindricalVertical'], ['equirectangular', 'lensEquirectangular'], ['mercator', 'lensMercator'],
+];
+
 export const BUILTIN_FILTERS: readonly FilterDef[] = [
   { id: 'colorAdjust', group: 'color', label: 'colorAdjust', source: 'builtin', params: [
     ...inSection('tone', [range('brightness', 'brightness', 0, -100, 100), range('contrast', 'contrast', 0, -100, 100)]),
@@ -223,6 +230,14 @@ export const BUILTIN_FILTERS: readonly FilterDef[] = [
     choice('style', 'rippleStyle', [['pond', 'ripplePond'], ['radial', 'rippleRadial']]),
     range('amount', 'amount', 30, -100, 100),
     range('ridges', 'ridges', 5, 1, 20),
+    center(),
+  ] },
+  { id: 'lensProjection', group: 'distort', label: 'lensProjection', source: 'builtin', draft: true, params: [
+    choice('from', 'lensFrom', LENS_OPTIONS),
+    choice('to', 'lensTo', [LENS_OPTIONS[1], LENS_OPTIONS[0], ...LENS_OPTIONS.slice(2)]),
+    range('fovIn', 'lensFovIn', 90, 10, 360), range('fovOut', 'lensFovOut', 90, 10, 360),
+    range('yaw', 'lensYaw', 0, -180, 180), range('pitch', 'lensPitch', 0, -90, 90), range('roll', 'lensRoll', 0, -180, 180),
+    range('distortion', 'lensDistortion', 0, -100, 100),
     center(),
   ] },
   { id: 'pinch', group: 'distort', label: 'pinch', source: 'builtin', pointRadius: 'radius', params: [

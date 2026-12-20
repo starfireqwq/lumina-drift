@@ -1,4 +1,5 @@
 import type { Point2D } from './ruler-math';
+import { clampLensFov, isCurvedProjection, isLensProjection, LENS_MAX_FOV, lensForward, lensInverse, lensScale, lensShowsBehind, type LensProjection } from './lens-projection';
 
 /**
  * Camera ("wide-angle") perspective. Instead of placing vanishing points by hand, the user sets
@@ -11,7 +12,7 @@ import type { Point2D } from './ruler-math';
  * - camera: x right, y DOWN (screen), z forward. Projections map camera directions to image
  *   offsets from `center`, measured in canvas pixels.
  */
-export type CameraProjection = 'rectilinear' | 'panini' | 'fisheye';
+export type CameraProjection = LensProjection;
 
 export interface CameraPerspectiveConfig {
   /** Principal point (optical centre) in canvas pixels. */
@@ -31,6 +32,10 @@ export interface CameraPerspectiveConfig {
 
 export const CAMERA_FOV_MIN = 20;
 export const CAMERA_FOV_MAX = 170;
+/** Widest field of view the camera ruler allows for a projection (curved ones go past 170°). */
+export function cameraFovMax(projection: CameraProjection | undefined): number {
+  return Math.min(300, LENS_MAX_FOV[projection ?? 'rectilinear'] ?? CAMERA_FOV_MAX);
+}
 export const CAMERA_YAW_LIMIT = 90;
 export const CAMERA_PITCH_LIMIT = 80;
 export const CAMERA_ROLL_LIMIT = 45;
@@ -69,14 +74,14 @@ export function normalizeCameraConfig(input: unknown, fallback?: CameraPerspecti
   const c = input as Record<string, unknown>;
   const base = fallback ?? createDefaultCameraConfig(2048, 2048);
   const center = c.center && typeof c.center === 'object' ? (c.center as Record<string, unknown>) : {};
-  const projection = c.projection === 'panini' || c.projection === 'fisheye' ? c.projection : 'rectilinear';
+  const projection: CameraProjection = isLensProjection(c.projection) ? c.projection : 'rectilinear';
   return {
     center: {
       x: clampNum(finite(center.x, base.center.x), -1e6, 1e6),
       y: clampNum(finite(center.y, base.center.y), -1e6, 1e6),
     },
     frameWidth: clampNum(finite(c.frameWidth, base.frameWidth), 16, 200000),
-    fov: clampNum(finite(c.fov, base.fov), CAMERA_FOV_MIN, CAMERA_FOV_MAX),
+    fov: clampNum(finite(c.fov, base.fov), CAMERA_FOV_MIN, cameraFovMax(projection)),
     yaw: clampNum(finite(c.yaw, base.yaw), -CAMERA_YAW_LIMIT, CAMERA_YAW_LIMIT),
     pitch: clampNum(finite(c.pitch, base.pitch), -CAMERA_PITCH_LIMIT, CAMERA_PITCH_LIMIT),
     roll: clampNum(finite(c.roll, base.roll), -CAMERA_ROLL_LIMIT, CAMERA_ROLL_LIMIT),
@@ -129,65 +134,35 @@ export function cameraToWorld(cam: CameraPerspectiveConfig, d: Vec3): Vec3 {
 }
 
 function projectionScale(cam: CameraPerspectiveConfig): number {
-  const half = cam.frameWidth / 2;
-  const h = (cam.fov * DEG) / 2;
-  switch (cam.projection) {
-    case 'fisheye': return half / h;
-    case 'panini': return half / (2 * Math.tan(h / 2));
-    default: return half / Math.tan(h);
-  }
+  const p = cam.projection ?? 'rectilinear';
+  return lensScale(p, clampLensFov(p, cam.fov), cam.frameWidth);
 }
-
-const FISHEYE_MAX_ANGLE = Math.PI * 0.97;
-const PANINI_MAX_LONGITUDE = Math.PI * 0.95;
 
 /** Camera direction → canvas point, or null when it has no image (behind the camera). */
 export function projectCameraDirection(cam: CameraPerspectiveConfig, d: Vec3): Point2D | null {
   const k = projectionScale(cam);
-  const [x, y, z] = d;
-  let u: number;
-  let v: number;
-  if (cam.projection === 'fisheye') {
-    const r = Math.hypot(x, y);
-    const theta = Math.atan2(r, z);
-    if (theta > FISHEYE_MAX_ANGLE) return null;
-    if (r < 1e-12) return { x: cam.center.x, y: cam.center.y };
-    u = (k * theta * x) / r;
-    v = (k * theta * y) / r;
-  } else if (cam.projection === 'panini') {
-    const lambda = Math.atan2(x, z);
-    if (Math.abs(lambda) > PANINI_MAX_LONGITUDE) return null;
-    const rho = Math.hypot(x, z);
-    if (rho < 1e-9) return null;
-    const s = 2 / (1 + Math.cos(lambda));
-    u = k * 2 * Math.tan(lambda / 2);
-    v = k * s * (y / rho);
-  } else {
-    if (z <= 1e-6) return null;
-    u = (k * x) / z;
-    v = (k * y) / z;
-  }
+  const uv = lensForward(cam.projection ?? 'rectilinear', d);
+  if (!uv) return null;
+  const u = k * uv[0];
+  const v = k * uv[1];
   if (!Number.isFinite(u) || !Number.isFinite(v) || Math.abs(u) > 1e7 || Math.abs(v) > 1e7) return null;
   return { x: cam.center.x + u, y: cam.center.y + v };
 }
 
-/** Canvas point → unit camera direction. */
+/** Canvas point → unit camera direction (outside a projection's image: the nearest it can show). */
 export function unprojectCanvasPoint(cam: CameraPerspectiveConfig, p: Point2D): Vec3 {
   const k = projectionScale(cam);
+  const proj = cam.projection ?? 'rectilinear';
   const u = (p.x - cam.center.x) / k;
   const v = (p.y - cam.center.y) / k;
-  if (cam.projection === 'fisheye') {
-    const r = Math.hypot(u, v);
-    if (r < 1e-12) return [0, 0, 1];
-    const theta = Math.min(r, FISHEYE_MAX_ANGLE);
-    return [(Math.sin(theta) * u) / r, (Math.sin(theta) * v) / r, Math.cos(theta)];
+  const d = lensInverse(proj, u, v);
+  if (d) return d;
+  // Beyond the edge of a bounded projection: pull the point back inside along the same ray.
+  for (let f = 0.98; f > 0.05; f *= 0.9) {
+    const inside = lensInverse(proj, u * f, v * f);
+    if (inside) return inside;
   }
-  if (cam.projection === 'panini') {
-    const lambda = 2 * Math.atan(u / 2);
-    const s = 2 / (1 + Math.cos(lambda));
-    return norm([Math.sin(lambda), v / s, Math.cos(lambda)]) ?? [0, 0, 1];
-  }
-  return norm([u, v, 1]) ?? [0, 0, 1];
+  return [0, 0, 1];
 }
 
 export interface CameraVanishingPoint {
@@ -205,12 +180,12 @@ export interface CameraVanishingPoint {
 export function resolveCameraVanishingPoints(cam: CameraPerspectiveConfig): CameraVanishingPoint[] {
   return cameraBoxAxes(cam).map(({ label, world }) => {
     const axis = worldToCamera(cam, world);
-    if (cam.projection === 'panini' || cam.projection === 'fisheye') {
+    if (isCurvedProjection(cam.projection)) {
       return {
         label,
         axis,
         point: projectCameraDirection(cam, axis),
-        opposite: projectCameraDirection(cam, [-axis[0], -axis[1], -axis[2]]),
+        opposite: lensShowsBehind(cam.projection) ? projectCameraDirection(cam, [-axis[0], -axis[1], -axis[2]]) : null,
         direction: null,
       };
     }
@@ -276,7 +251,7 @@ export function cameraGreatCircle(cam: CameraPerspectiveConfig, a: Vec3, b: Vec3
     pts.push(projectCameraDirection(cam, [u[0] * c + bPerp[0] * n, u[1] * c + bPerp[1] * n, u[2] * c + bPerp[2] * n]));
   }
   const runs = splitRuns(pts, cam.frameWidth * 0.75);
-  if (cam.projection === 'panini' || cam.projection === 'fisheye') return runs;
+  if (isCurvedProjection(cam.projection)) return runs;
   // Rectilinear: every run is straight, keep just its ends.
   return runs.map((run) => [run[0], run[run.length - 1]]);
 }
@@ -330,7 +305,7 @@ export function snapCameraPoint(
   const vx = current.x - anchor.x;
   const vy = current.y - anchor.y;
 
-  if (!cam.projection || cam.projection === 'rectilinear') {
+  if (!isCurvedProjection(cam.projection)) {
     let best: { label: string; dir: Point2D; proj: number } | null = null;
     for (const vp of vps) {
       if (!usable(vp.label)) continue;
@@ -454,7 +429,7 @@ export function computeCameraGridSegments(
   const dist = Math.hypot(O[0], O[1], O[2]);
   const pxPerUnit = (cam.frameWidth / 2) / Math.tan((Math.min(cam.fov, 120) * DEG) / 2);
   const s = Math.max(1e-3, (clampNum(spacingPx, 20, 300) * dist) / pxPerUnit);
-  const curved = cam.projection === 'panini' || cam.projection === 'fisheye';
+  const curved = isCurvedProjection(cam.projection);
   const segments: CameraGridSegment[] = [];
   const add = (plane: CameraGridSegment['plane'], base: Vec3, dir: Vec3, half: boolean) => {
     const samples = curved ? 40 : 24;

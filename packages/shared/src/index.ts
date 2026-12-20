@@ -64,6 +64,7 @@ export * from './capsule/capsule-format';
 export * from './ruler/ruler-math';
 export * from './ruler/camera-perspective';
 export * from './ruler/perspective-plane';
+export * from './ruler/lens-projection';
 export * from './ruler/layer-ruler';
 
 // Phase 10: Vector Lineart Layer & Reshape Engine
