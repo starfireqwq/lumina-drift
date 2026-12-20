@@ -1,4 +1,4 @@
-import { BufferImageSource, Container, Graphics, Sprite, Texture } from 'pixi.js';
+import { BufferImageSource, CanvasSource, Container, Graphics, Sprite, Texture } from 'pixi.js';
 import { smoothMaskBuffer } from './selectionAdvanced';
 import { getLassoStabilizer, stabilizeLassoPath } from '../services/lassoStabilizer';
 import {
@@ -52,6 +52,21 @@ export class SelectionEngine {
   private quickMaskAdds = true;
   private quickMaskHardness = 0.85;
   private quickMaskOpacity = 1;
+  // Persistent Quick Mask canvas + GPU texture for zero-alloc, dirty-rect 60fps brushing
+  private qmCanvas: HTMLCanvasElement | null = null;
+  private qmCtx: CanvasRenderingContext2D | null = null;
+  private qmImgData: ImageData | null = null;
+  private qmTexture: Texture | null = null;
+  private qmStride = 1;
+  private qmW = 0;
+  private qmH = 0;
+  private qmDirtyRect: { x0: number; y0: number; x1: number; y1: number } | null = null;
+  private qmRafId: number | null = null;
+  private qmActiveCount = 0;
+  private qmMinX = 0;
+  private qmMinY = 0;
+  private qmMaxX = -1;
+  private qmMaxY = -1;
 
   private isSelecting: boolean = false;
   private currentPoints: Array<{ x: number; y: number }> = [];
@@ -140,7 +155,11 @@ export class SelectionEngine {
    */
   public isNearSelectionEdge(x: number, y: number, radius: number): boolean {
     const mask = this.activeMaskData;
-    if (!mask || !mask.activePixelCount || this.quickMaskMode) return false;
+    if (!mask || !mask.activePixelCount) return false;
+    // In Quick Mask mode, dragging anywhere on the painted red mask moves the Quick Mask with live preview
+    if (this.quickMaskMode) {
+      return this.isPointSelected(x, y);
+    }
     const r = Math.max(1, Math.min(512, radius));
     const { bounds } = mask;
     if (x < bounds.minX - r || x > bounds.maxX + 1 + r || y < bounds.minY - r || y > bounds.maxY + 1 + r) return false;
@@ -163,6 +182,12 @@ export class SelectionEngine {
   /** While the outline is dragged: draws it shifted by (dx, dy) canvas px without touching the mask. */
   public previewOffset(dx: number, dy: number) {
     this.rootContainer.position.set(Math.round(dx), Math.round(dy));
+    this.onStageChange?.();
+  }
+
+  /** Temporarily hide/show the selection overlay (e.g. while TransformOverlay renders the live Quick Mask preview). */
+  public setOverlayHidden(hidden: boolean) {
+    this.rootContainer.visible = !hidden;
     this.onStageChange?.();
   }
 
@@ -899,6 +924,109 @@ export class SelectionEngine {
     return this.quickMaskBuf !== null;
   }
 
+  private ensureQuickMaskSurface(): boolean {
+    if (typeof document === 'undefined') return false;
+    const stride = Math.max(1, Math.ceil(Math.max(this.canvasWidth, this.canvasHeight) / 1536));
+    const ovW = Math.max(1, Math.ceil(this.canvasWidth / stride));
+    const ovH = Math.max(1, Math.ceil(this.canvasHeight / stride));
+    if (this.qmCanvas && this.qmTexture && this.qmW === ovW && this.qmH === ovH && this.qmStride === stride) {
+      return true;
+    }
+    this.disposeQuickMaskSurface();
+    const canvas = document.createElement('canvas');
+    canvas.width = ovW;
+    canvas.height = ovH;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return false;
+    this.qmCanvas = canvas;
+    this.qmCtx = ctx;
+    this.qmImgData = ctx.createImageData(ovW, ovH);
+    this.qmTexture = new Texture({ source: new CanvasSource({ resource: canvas }) });
+    this.qmStride = stride;
+    this.qmW = ovW;
+    this.qmH = ovH;
+    return true;
+  }
+
+  private disposeQuickMaskSurface(): void {
+    if (this.qmRafId !== null && typeof cancelAnimationFrame !== 'undefined') {
+      cancelAnimationFrame(this.qmRafId);
+      this.qmRafId = null;
+    }
+    this.qmDirtyRect = null;
+    if (this.qmTexture) {
+      if (this.selectionOverlaySprite.texture === this.qmTexture) {
+        this.selectionOverlaySprite.texture = Texture.EMPTY;
+      }
+      this.qmTexture.destroy(true);
+      this.qmTexture = null;
+    }
+    this.qmCanvas = null;
+    this.qmCtx = null;
+    this.qmImgData = null;
+    this.qmW = 0;
+    this.qmH = 0;
+  }
+
+  private syncQuickMaskCanvasRect(buf: Uint8Array, cx0: number, cy0: number, cx1: number, cy1: number): void {
+    if (!this.qmCtx || !this.qmImgData || !this.qmTexture) return;
+    const w = this.canvasWidth;
+    const h = this.canvasHeight;
+    const stride = this.qmStride;
+    const ovW = this.qmW;
+    const ovH = this.qmH;
+    const ox0 = Math.max(0, Math.floor(cx0 / stride));
+    const oy0 = Math.max(0, Math.floor(cy0 / stride));
+    const ox1 = Math.min(ovW - 1, Math.ceil(cx1 / stride));
+    const oy1 = Math.min(ovH - 1, Math.ceil(cy1 / stride));
+    if (ox1 < ox0 || oy1 < oy0) return;
+
+    const rgba = this.qmImgData.data;
+    for (let oy = oy0; oy <= oy1; oy++) {
+      const sy = Math.min(h - 1, oy * stride);
+      const srcRow = sy * w;
+      const dstRow = oy * ovW * 4;
+      for (let ox = ox0; ox <= ox1; ox++) {
+        const sx = Math.min(w - 1, ox * stride);
+        const cov = buf[srcRow + sx];
+        const k = dstRow + ox * 4;
+        if (cov > 0) {
+          const a = Math.max(1, Math.round((cov * 122) / 255));
+          rgba[k] = 239;
+          rgba[k + 1] = 68;
+          rgba[k + 2] = 68;
+          rgba[k + 3] = a;
+        } else {
+          rgba[k] = 0;
+          rgba[k + 1] = 0;
+          rgba[k + 2] = 0;
+          rgba[k + 3] = 0;
+        }
+      }
+    }
+    this.qmCtx.putImageData(this.qmImgData, 0, 0, ox0, oy0, ox1 - ox0 + 1, oy1 - oy0 + 1);
+    this.qmTexture.source.update();
+  }
+
+  private flushQuickMaskDirtyRect(): void {
+    this.qmRafId = null;
+    const rect = this.qmDirtyRect;
+    this.qmDirtyRect = null;
+    const buf = this.quickMaskBuf ?? this.activeMaskData?.data ?? null;
+    if (!rect || !buf || !this.qmTexture) return;
+    this.syncQuickMaskCanvasRect(buf, rect.x0, rect.y0, rect.x1, rect.y1);
+    if (this.selectionOverlaySprite.texture !== this.qmTexture) {
+      if (this.selectionOverlaySprite.texture !== Texture.EMPTY) {
+        this.selectionOverlaySprite.texture.destroy(true);
+      }
+      this.selectionOverlaySprite.texture = this.qmTexture;
+    }
+    this.selectionOverlaySprite.position.set(0, 0);
+    this.selectionOverlaySprite.scale.set(this.qmStride);
+    this.selectionOverlaySprite.visible = this.qmActiveCount > 0 || Boolean(this.activeMaskData?.activePixelCount);
+    this.onStageChange?.();
+  }
+
   public startQuickMaskBrush(
     x: number,
     y: number,
@@ -909,14 +1037,31 @@ export class SelectionEngine {
   ): void {
     this.quickMaskBefore = this.exportSnapshot();
     const total = this.canvasWidth * this.canvasHeight;
-    this.quickMaskBuf = this.activeMaskData && this.activeMaskData.data.length === total
-      ? new Uint8Array(this.activeMaskData.data)
-      : new Uint8Array(total);
+    const existing = this.activeMaskData && this.activeMaskData.data.length === total ? this.activeMaskData : null;
+    this.quickMaskBuf = existing ? new Uint8Array(existing.data) : new Uint8Array(total);
+    this.qmActiveCount = existing ? existing.activePixelCount : 0;
+    this.qmMinX = existing ? existing.bounds.minX : this.canvasWidth;
+    this.qmMinY = existing ? existing.bounds.minY : this.canvasHeight;
+    this.qmMaxX = existing ? existing.bounds.maxX : -1;
+    this.qmMaxY = existing ? existing.bounds.maxY : -1;
+
     this.quickMaskRadius = Math.max(1, radius);
     this.quickMaskAdds = adds;
     this.quickMaskHardness = Math.max(0, Math.min(1, hardness));
     this.quickMaskOpacity = Math.max(0.05, Math.min(1, opacity));
     this.quickMaskLast = null;
+
+    if (this.ensureQuickMaskSurface() && this.qmTexture) {
+      if (this.selectionOverlaySprite.texture !== this.qmTexture) {
+        if (this.selectionOverlaySprite.texture !== Texture.EMPTY) {
+          this.selectionOverlaySprite.texture.destroy(true);
+        }
+        this.syncQuickMaskCanvasRect(this.quickMaskBuf, 0, 0, this.canvasWidth - 1, this.canvasHeight - 1);
+        this.selectionOverlaySprite.texture = this.qmTexture;
+        this.selectionOverlaySprite.position.set(0, 0);
+        this.selectionOverlaySprite.scale.set(this.qmStride);
+      }
+    }
     this.addQuickMaskBrushPoint(x, y);
   }
 
@@ -926,13 +1071,21 @@ export class SelectionEngine {
     const w = this.canvasWidth;
     const h = this.canvasHeight;
     const r = this.quickMaskRadius;
+    const r2 = r * r;
     const innerR = r * this.quickMaskHardness;
+    const innerR2 = innerR * innerR;
     const span = Math.max(0.5, r - innerR);
+    const invSpan = 1 / span;
     const op = this.quickMaskOpacity;
     const adds = this.quickMaskAdds;
     const from = this.quickMaskLast ?? { x, y };
     const dist = Math.hypot(x - from.x, y - from.y);
-    const steps = Math.max(1, Math.ceil(dist / Math.max(1, r * 0.28)));
+    const steps = Math.max(1, Math.ceil(dist / Math.max(1, r * 0.3)));
+
+    let dirtyX0 = w;
+    let dirtyY0 = h;
+    let dirtyX1 = -1;
+    let dirtyY1 = -1;
 
     for (let s = 1; s <= steps; s++) {
       const cx = from.x + ((x - from.x) * s) / steps;
@@ -941,45 +1094,126 @@ export class SelectionEngine {
       const y1 = Math.min(h - 1, Math.ceil(cy + r));
       const x0 = Math.max(0, Math.floor(cx - r));
       const x1 = Math.min(w - 1, Math.ceil(cx + r));
+      if (x0 < dirtyX0) dirtyX0 = x0;
+      if (y0 < dirtyY0) dirtyY0 = y0;
+      if (x1 > dirtyX1) dirtyX1 = x1;
+      if (y1 > dirtyY1) dirtyY1 = y1;
       for (let py = y0; py <= y1; py++) {
         const dy = py - cy;
+        const dy2 = dy * dy;
         const row = py * w;
         for (let px = x0; px <= x1; px++) {
           const dx = px - cx;
-          const d = Math.hypot(dx, dy);
-          if (d > r) continue;
-          const falloff = d <= innerR ? 1 : Math.max(0, 1 - (d - innerR) / span);
-          const strength = falloff * falloff * (3 - 2 * falloff) * op;
+          const d2 = dx * dx + dy2;
+          if (d2 > r2) continue;
+          let strength: number;
+          if (d2 <= innerR2) {
+            strength = op;
+          } else {
+            const falloff = Math.max(0, 1 - (Math.sqrt(d2) - innerR) * invSpan);
+            strength = falloff * falloff * (3 - 2 * falloff) * op;
+          }
           const idx = row + px;
           const cur = buf[idx];
           if (adds) {
-            const target = Math.min(255, Math.round(cur + (255 - cur) * strength));
-            if (target > cur) buf[idx] = target;
-          } else {
-            const target = Math.max(0, Math.round(cur * (1 - strength)));
-            if (target < cur) buf[idx] = target;
+            const target = cur + Math.round((255 - cur) * strength);
+            const clamped = target > 255 ? 255 : target;
+            if (clamped > cur) {
+              if (cur === 0) {
+                this.qmActiveCount += 1;
+                if (px < this.qmMinX) this.qmMinX = px;
+                if (px > this.qmMaxX) this.qmMaxX = px;
+                if (py < this.qmMinY) this.qmMinY = py;
+                if (py > this.qmMaxY) this.qmMaxY = py;
+              }
+              buf[idx] = clamped;
+            }
+          } else if (cur > 0) {
+            const target = Math.round(cur * (1 - strength));
+            const clamped = target < 0 ? 0 : target;
+            if (clamped < cur) {
+              if (clamped === 0) this.qmActiveCount = Math.max(0, this.qmActiveCount - 1);
+              buf[idx] = clamped;
+            }
           }
         }
       }
     }
     this.quickMaskLast = { x, y };
-    const { bounds, activePixelCount } = computeMaskBoundsAndCount(buf, w, h);
-    if (activePixelCount > 0) {
-      this.activeMaskData = { width: w, height: h, data: buf, bounds, activePixelCount };
+
+    if (this.qmActiveCount > 0 && this.qmMaxX >= this.qmMinX && this.qmMaxY >= this.qmMinY) {
+      const bounds = { minX: this.qmMinX, minY: this.qmMinY, maxX: this.qmMaxX, maxY: this.qmMaxY };
+      this.activeMaskData = { width: w, height: h, data: buf, bounds, activePixelCount: this.qmActiveCount };
       this.activeSelection = { type: 'lasso', points: [], bounds };
-    } else {
+    } else if (this.qmActiveCount === 0) {
       this.activeMaskData = null;
       this.activeSelection = null;
     }
-    this.renderActiveSelection();
+
+    if (dirtyX1 >= dirtyX0 && dirtyY1 >= dirtyY0) {
+      if (this.qmTexture) {
+        if (!this.qmDirtyRect) {
+          this.qmDirtyRect = { x0: dirtyX0, y0: dirtyY0, x1: dirtyX1, y1: dirtyY1 };
+        } else {
+          if (dirtyX0 < this.qmDirtyRect.x0) this.qmDirtyRect.x0 = dirtyX0;
+          if (dirtyY0 < this.qmDirtyRect.y0) this.qmDirtyRect.y0 = dirtyY0;
+          if (dirtyX1 > this.qmDirtyRect.x1) this.qmDirtyRect.x1 = dirtyX1;
+          if (dirtyY1 > this.qmDirtyRect.y1) this.qmDirtyRect.y1 = dirtyY1;
+        }
+        if (typeof requestAnimationFrame !== 'undefined') {
+          if (this.qmRafId === null) {
+            this.qmRafId = requestAnimationFrame(() => this.flushQuickMaskDirtyRect());
+          }
+        } else {
+          this.flushQuickMaskDirtyRect();
+        }
+      } else {
+        this.renderActiveSelection();
+      }
+    }
   }
 
   public finishQuickMaskBrush(): SelectionSnapshot | null {
+    if (this.qmRafId !== null && typeof cancelAnimationFrame !== 'undefined') {
+      cancelAnimationFrame(this.qmRafId);
+      this.qmRafId = null;
+    }
+    const buf = this.quickMaskBuf;
+    const wasErasing = !this.quickMaskAdds;
+    if (this.qmDirtyRect && this.qmTexture) {
+      this.flushQuickMaskDirtyRect();
+    }
     const before = this.quickMaskBefore;
     this.quickMaskBuf = null;
     this.quickMaskBefore = null;
     this.quickMaskLast = null;
-    this.renderActiveSelection();
+    // Only tighten bounds once at stroke end when erasing (avoids full-canvas scan on every pointermove)
+    if (buf && wasErasing && this.activeMaskData) {
+      const prev = this.activeMaskData.bounds;
+      const tightened = computeMaskBoundsAndCountInRect(
+        buf,
+        this.canvasWidth,
+        this.canvasHeight,
+        prev,
+      );
+      if (tightened.activePixelCount > 0) {
+        this.activeMaskData = {
+          width: this.canvasWidth,
+          height: this.canvasHeight,
+          data: buf,
+          bounds: tightened.bounds,
+          activePixelCount: tightened.activePixelCount,
+        };
+        this.activeSelection = { type: 'lasso', points: [], bounds: tightened.bounds };
+      } else {
+        this.activeMaskData = null;
+        this.activeSelection = null;
+        this.selectionOverlaySprite.visible = false;
+      }
+      this.onStageChange?.();
+    } else if (!this.qmTexture) {
+      this.renderActiveSelection();
+    }
     return before;
   }
 
@@ -1120,7 +1354,7 @@ export class SelectionEngine {
   public updateMaskGraphic() {
     this.maskGraphic.clear();
     this.maskEdges = [];
-    if (this.selectionOverlaySprite.texture !== Texture.EMPTY) {
+    if (this.selectionOverlaySprite.texture !== Texture.EMPTY && this.selectionOverlaySprite.texture !== this.qmTexture) {
       this.selectionOverlaySprite.texture.destroy(true);
       this.selectionOverlaySprite.texture = Texture.EMPTY;
     }
@@ -1128,6 +1362,16 @@ export class SelectionEngine {
 
     const mask = this.activeMaskData;
     if (!mask || !mask.activePixelCount) return;
+
+    // Fast path for Quick Mask: reuse persistent CanvasSource texture with zero GPU alloc/destroy churn
+    if (this.quickMaskMode && this.ensureQuickMaskSurface() && this.qmTexture) {
+      this.syncQuickMaskCanvasRect(mask.data, 0, 0, mask.width - 1, mask.height - 1);
+      this.selectionOverlaySprite.texture = this.qmTexture;
+      this.selectionOverlaySprite.position.set(0, 0);
+      this.selectionOverlaySprite.scale.set(this.qmStride);
+      this.selectionOverlaySprite.visible = true;
+      return;
+    }
 
     const { width, height, data, bounds } = mask;
     const minX = Math.max(0, bounds.minX);
@@ -1314,6 +1558,7 @@ export class SelectionEngine {
       cancelAnimationFrame(this.animFrameId);
       this.animFrameId = null;
     }
+    this.disposeQuickMaskSurface();
     if (this.selectionOverlaySprite.texture !== Texture.EMPTY) {
       this.selectionOverlaySprite.texture.destroy(true);
     }

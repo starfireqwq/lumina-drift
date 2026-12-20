@@ -230,6 +230,7 @@ import { cloneGradientConfig, defaultGradientConfig, normalizeGradientConfig } f
 import type { SubToolDef, SubToolId, SubToolParams, ToolCategoryId } from './workspace/toolCatalog';
 import { subToolStore, useSubToolStore } from './workspace/subToolStore';
 import { SubToolPanel } from './workspace/SubToolPanel';
+import { RulerToolPropertiesPanel } from './workspace/RulerToolPropertiesPanel';
 import { RemoteCursorsLayer } from './workspace/RemoteCursorsLayer';
 import { OpLogPanel } from './workspace/OpLogPanel';
 import { QuickKeysPanel } from './workspace/QuickActions';
@@ -3886,6 +3887,18 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
           setGradientConfig({ ...nextCfg, shape: params.gradientType });
         } else {
           setGradientConfig(nextCfg);
+        }
+      }
+      if (sub.categoryId === 'ruler') {
+        RulerManager.getInstance().activateRulerSubTool(sub.id);
+        if (sub.id === 'ruler_wide' || sub.id === 'ruler_fisheye' || sub.id === 'ruler_planet') {
+          scene3dStore.update((d) => {
+            d.linkRuler = true;
+            if (sub.id === 'ruler_planet') {
+              d.camera.height = 3.6;
+              d.camera.z = 0.6;
+            }
+          }, { checkpoint: false });
         }
       }
       if (sub.categoryId === 'vector') {
@@ -9678,7 +9691,13 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
               {renderToolOptions(true)}
             </>
           )}
-          <FloatingStudioPanel
+          {currentTool === 'ruler' ? (
+            <RulerToolPropertiesPanel
+              onOpenFullRulerModal={() => setIsRulerModalOpen(true)}
+              onOpen3DPanel={() => dockActions.show('reference3d')}
+            />
+          ) : (
+            <FloatingStudioPanel
             currentTool={currentTool}
             compact={isTouchCanvasMode}
             brushProps={brushProps}
@@ -9742,6 +9761,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
             vectorWidthMode={vectorWidthMode}
             onChangeVectorWidthMode={setVectorWidthMode}
           />
+          )}
           {!isPhone && isBrushTool(currentTool) && (
             <>
               <button type="button" onClick={() => setIsBrushSettingsOpen(true)}
@@ -10927,9 +10947,11 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                 canvasWidth={canvas.width}
                 canvasHeight={canvas.height}
                 canvasToScreen={(cx, cy) => (viewportRef.current ? viewportRef.current.canvasToScreen(cx, cy) : { x: cx, y: cy })}
+                screenToCanvas={(sx, sy) => (viewportRef.current ? viewportRef.current.screenToCanvas(sx, sy) : { x: sx, y: sy })}
                 subscribeViewport={subscribeViewport}
                 getViewportSnapshot={getViewportSnapshot}
                 currentTool={currentTool}
+                brushColor={brushProps.color || '#f5c542'}
                 animationEngine={animationEngine}
                 onOpen3DPanel={() => dockActions.show('reference3d')}
                 onSwitchToBrush={() => handleSelectTool('brush')}

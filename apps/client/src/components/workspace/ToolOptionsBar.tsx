@@ -4,11 +4,13 @@ import { MAX_STABILIZER_LEVEL, STABILIZER_LEVEL_STEP, ToolType, VectorEraserMode
 import {
   AlignLeft,
   ArrowLeftRight,
+  Box,
   ClipboardPaste,
   Copy,
   Crop,
   Eraser,
   FlipHorizontal2,
+  Magnet,
   Minus,
   Move,
   Plus,
@@ -48,9 +50,10 @@ import { isPluginToolOptionVisible, type RegisteredPluginTool } from '../../plug
 import { getPluginToolIcon } from './pluginToolIcons';
 import { getUiScale } from '../../theme/uiScale';
 import { useI18n } from '../../context/I18nContext';
-import { useScene3D } from '../reference3d/scene3dHooks';
+import { useRulerState, useScene3D, useSurfacePaintActive } from '../reference3d/scene3dHooks';
 import { scene3dStore } from '../../engine/reference3d/scene3dStore';
 import { dockActions } from './dockStore';
+import { RulerManager } from '../../engine/RulerManager';
 import { AtelierSwitch } from '../AtelierSwitch';
 import { VECTOR_CONNECT_TOLERANCE, type VectorCleanupSettings } from '../../engine/vectorEditing';
 import { useAnchoredPopover } from '../../utils/popoverPosition';
@@ -499,6 +502,8 @@ export const ToolOptionsBar: React.FC<ToolOptionsBarProps> = (p) => {
   const fillReference = isPaintUnfilled && p.bucketReference === 'none' ? 'current' : p.bucketReference;
   const isSelectTool = ['select_rect', 'select_ellipse', 'lasso', 'select_polygon', 'magic_wand', 'select_brush', 'select_eraser'].includes(t);
   const scene3d = useScene3D();
+  const surfacePaint3D = useSurfacePaintActive();
+  const rulerState = useRulerState();
   const selBtn = 'flex shrink-0 items-center gap-1 rounded-md px-1.5 py-1 text-[11px] text-neutral-100 hover:bg-indigo-600/40';
 
   const barRef = useRef<HTMLDivElement>(null);
@@ -809,6 +814,66 @@ export const ToolOptionsBar: React.FC<ToolOptionsBarProps> = (p) => {
             className="shrink-0 rounded-md border border-neutral-700 bg-neutral-800/80 px-2 py-1 text-[11px] text-neutral-200 hover:bg-neutral-700"
           >
             {tr.materials.title}
+          </button>
+        </>
+      )}
+
+      {scene3d.overlay.visible && (
+        <>
+          <Sep />
+          <button
+            type="button"
+            data-testid="tool-options-3d-paint"
+            onClick={() => scene3dStore.setSurfacePaintActive(!surfacePaint3D)}
+            title={tr.materialBrush.paintOn3DHint}
+            className={`flex shrink-0 items-center gap-1 rounded-md border px-2 py-1 text-[11px] transition ${
+              surfacePaint3D
+                ? 'border-amber-400/70 bg-amber-500/25 text-amber-100'
+                : 'border-neutral-700 bg-neutral-800/70 text-neutral-300 hover:text-white'
+            }`}
+          >
+            <Box className="h-3.5 w-3.5" />
+            <span>{tr.materialBrush.paintOn3DShort}</span>
+          </button>
+        </>
+      )}
+
+      {rulerState.mode !== 'off' && (
+        <>
+          <Sep />
+          <button
+            type="button"
+            data-testid="tool-options-ruler-snap"
+            onClick={() => RulerManager.getInstance().toggleSnapEnabled()}
+            title={tr.rulers.snapToRulerHint}
+            className={`flex shrink-0 items-center gap-1 rounded-md border px-2 py-1 text-[11px] transition ${
+              rulerState.snapEnabled
+                ? 'border-indigo-400/60 bg-indigo-500/25 text-indigo-100'
+                : 'border-neutral-700 bg-neutral-800/70 text-neutral-400 hover:text-neutral-200'
+            }`}
+          >
+            <Magnet className="h-3.5 w-3.5" />
+            <span>{tr.rulers.snapToRuler}</span>
+          </button>
+        </>
+      )}
+
+      {t === 'ruler' && (
+        <>
+          <Sep />
+          <button
+            type="button"
+            onClick={() => dockActions.show('toolProps')}
+            className="shrink-0 rounded-md border border-neutral-700 bg-neutral-800/80 px-2 py-1 text-[11px] text-neutral-200 hover:bg-neutral-700"
+          >
+            {tr.toolOptions.title}
+          </button>
+          <button
+            type="button"
+            onClick={() => dockActions.show('reference3d')}
+            className="shrink-0 rounded-md border border-neutral-700 bg-neutral-800/80 px-2 py-1 text-[11px] text-neutral-200 hover:bg-neutral-700"
+          >
+            {tr.reference3d.title}
           </button>
         </>
       )}

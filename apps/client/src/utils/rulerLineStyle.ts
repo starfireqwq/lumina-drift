@@ -17,21 +17,31 @@ export interface RulerLineStyle {
   width: number;
   /** Dark under-stroke so lines stay readable on both light and dark artwork */
   outline: boolean;
+  /** Optional custom hex color override (empty string = default multi-axis colors) */
+  color?: string;
 }
 
-export const DEFAULT_RULER_LINE_STYLE: RulerLineStyle = { opacity: 0.75, width: 1.25, outline: true };
+export const DEFAULT_RULER_LINE_STYLE: RulerLineStyle = { opacity: 0.75, width: 1.25, outline: true, color: '' };
 export const RULER_LINE_STYLE_STORE_KEY = 'atelier_ruler_line_style_v1';
 
 const clamp = (v: number, min: number, max: number) => Math.max(min, Math.min(max, v));
+const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
 
 export function normalizeRulerLineStyle(input: unknown): RulerLineStyle {
   const src = input && typeof input === 'object' ? (input as Record<string, unknown>) : {};
   const num = (v: unknown, fallback: number) => (typeof v === 'number' && Number.isFinite(v) ? v : fallback);
+  const rawColor = typeof src.color === 'string' ? src.color.trim() : '';
   return {
     opacity: clamp(num(src.opacity, DEFAULT_RULER_LINE_STYLE.opacity), 0.2, 1),
     width: clamp(num(src.width, DEFAULT_RULER_LINE_STYLE.width), 0.5, 4),
     outline: typeof src.outline === 'boolean' ? src.outline : DEFAULT_RULER_LINE_STYLE.outline,
+    color: HEX_COLOR_RE.test(rawColor) ? rawColor : '',
   };
+}
+
+/** Resolve active ruler line color: uses custom color when set, otherwise keeps each axis's default color. */
+export function resolveRulerColor(style: RulerLineStyle, fallback: string): string {
+  return style.color && HEX_COLOR_RE.test(style.color) ? style.color : fallback;
 }
 
 const listeners = new Set<() => void>();

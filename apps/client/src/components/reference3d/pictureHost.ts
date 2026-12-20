@@ -37,14 +37,44 @@ export async function renderScenePicture(opts: {
   return renderer.render(opts);
 }
 
+export async function renderScenePictureToCanvas(
+  opts: {
+    scene: Scene3D;
+    lens: CameraPerspectiveConfig;
+    canvasWidth: number;
+    canvasHeight: number;
+    outWidth: number;
+    outHeight: number;
+    style: OverlayStyle;
+    showFloorGrid?: boolean;
+    interactive?: boolean;
+    mobilePerf?: boolean;
+  },
+  target: HTMLCanvasElement,
+): Promise<HTMLCanvasElement> {
+  const mod = await loadThreeModule();
+  if (!renderer) renderer = new mod.PictureRenderer(() => asyncListeners.forEach((fn) => fn()));
+  return renderer.renderToCanvas(opts, target);
+}
+
+/** Synchronous fast path once the 3D renderer is already initialized (used for 60fps main-canvas dragging & painting). */
+export function getLoadedPictureRenderer(): Renderer | null {
+  return renderer;
+}
+
+export async function ensurePictureRenderer(): Promise<Renderer> {
+  const mod = await loadThreeModule();
+  if (!renderer) renderer = new mod.PictureRenderer(() => asyncListeners.forEach((fn) => fn()));
+  return renderer;
+}
+
 /**
  * Snap a 3D object cleanly onto either the default horizon floor (Y = 0)
  * or the top surface of an underlying 3D mesh (building floor, stairs, table, etc.).
  */
 export async function snapSceneObjectToSurface(scene: Scene3D, objectId: string): Promise<number | null> {
-  const mod = await loadThreeModule();
-  if (!renderer) renderer = new mod.PictureRenderer(() => asyncListeners.forEach((fn) => fn()));
-  return renderer.graph.computeSnapY(objectId, scene);
+  const r = await ensurePictureRenderer();
+  return r.graph.computeSnapY(objectId, scene);
 }
 
 export function disposePictureRenderer() {

@@ -26,6 +26,10 @@ export interface SurfacePaintDabOptions {
   opacity: number;
   eraser?: boolean;
   material: Pick<SurfaceMaterialConfig, 'enabled' | 'metallic' | 'smoothness' | 'bump' | 'foilGrain'>;
+  /** Optional disjoint UV face rectangle [u0, v0, u1, v1] to clip strokes cleanly inside the hit face */
+  clipRect?: [number, number, number, number];
+  /** Optional world-to-UV density scale so brush strokes have uniform physical width across atlas tiles */
+  uvScale?: number;
 }
 
 /**
@@ -58,7 +62,15 @@ interface PaintSurfaceEntry {
   mrCtx: CanvasRenderingContext2D;
   bumpCtx: CanvasRenderingContext2D;
   textures: SurfacePaintTextures;
-  undoStack: Array<{ albedo: ImageData; mr: ImageData; bump: ImageData }>;
+  undoStack: Array<{ albedo: HTMLCanvasElement; mr: HTMLCanvasElement; bump: HTMLCanvasElement }>;
+}
+
+function cloneCanvas(src: HTMLCanvasElement): HTMLCanvasElement {
+  const c = document.createElement('canvas');
+  c.width = src.width;
+  c.height = src.height;
+  c.getContext('2d')!.drawImage(src, 0, 0);
+  return c;
 }
 
 const surfaces = new Map<string, PaintSurfaceEntry>();
@@ -68,14 +80,21 @@ function emitChange() {
   emitSurfacePaintChange();
 }
 
-function fillBaseSurface(entry: PaintSurfaceEntry, baseColor: string) {
+function fillBaseSurface(entry: PaintSurfaceEntry, baseColor: string, seedImage?: CanvasImageSource | null) {
   entry.baseColor = baseColor;
   const s = SURFACE_TEX_SIZE;
-  // Albedo: object base color (matte paper / clay)
+  // Albedo: object base color (or imported model's embedded UV texture when available)
   entry.albedoCtx.globalCompositeOperation = 'source-over';
   entry.albedoCtx.globalAlpha = 1;
   entry.albedoCtx.fillStyle = baseColor;
   entry.albedoCtx.fillRect(0, 0, s, s);
+  if (seedImage) {
+    try {
+      entry.albedoCtx.drawImage(seedImage, 0, 0, s, s);
+    } catch {
+      // ignore cross-origin or unready image sources
+    }
+  }
 
   // Metalness/Roughness: matte default (G = roughness 224 (~0.88), B = metalness 0)
   entry.mrCtx.globalCompositeOperation = 'source-over';
@@ -109,7 +128,7 @@ function createCanvasTexture(canvas: HTMLCanvasElement, srgb: boolean): THREE.Ca
   return tex;
 }
 
-function ensureSurface(objId: string, baseColor: string): PaintSurfaceEntry {
+function ensureSurface(objId: string, baseColor: string, seedImage?: CanvasImageSource | null): PaintSurfaceEntry {
   const existing = surfaces.get(objId);
   if (existing) return existing;
 
@@ -122,9 +141,9 @@ function ensureSurface(objId: string, baseColor: string): PaintSurfaceEntry {
   const albedoCanvas = makeCanvas();
   const mrCanvas = makeCanvas();
   const bumpCanvas = makeCanvas();
-  const albedoCtx = albedoCanvas.getContext('2d', { willReadFrequently: true })!;
-  const mrCtx = mrCanvas.getContext('2d', { willReadFrequently: true })!;
-  const bumpCtx = bumpCanvas.getContext('2d', { willReadFrequently: true })!;
+  const albedoCtx = albedoCanvas.getContext('2d')!;
+  const mrCtx = mrCanvas.getContext('2d')!;
+  const bumpCtx = bumpCanvas.getContext('2d')!;
 
   const entry: PaintSurfaceEntry = {
     objId,
@@ -144,21 +163,35 @@ function ensureSurface(objId: string, baseColor: string): PaintSurfaceEntry {
     },
     undoStack: [],
   };
-  fillBaseSurface(entry, baseColor);
+  fillBaseSurface(entry, baseColor, seedImage);
   surfaces.set(objId, entry);
   return entry;
+}
+
+function applyClipRect(ctx: CanvasRenderingContext2D, clipRect: [number, number, number, number] | undefined, s: number) {
+  if (!clipRect) return;
+  const [u0, v0, u1, v1] = clipRect;
+  const x0 = Math.max(0, u0 * s - 1);
+  const y0 = Math.max(0, (1 - v1) * s - 1);
+  const w = Math.min(s - x0, (u1 - u0) * s + 2);
+  const h = Math.min(s - y0, (v1 - v0) * s + 2);
+  ctx.beginPath();
+  ctx.rect(x0, y0, w, h);
+  ctx.clip();
 }
 
 function stampDab(entry: PaintSurfaceEntry, uv: UVPoint, opts: SurfacePaintDabOptions) {
   const s = SURFACE_TEX_SIZE;
   const cx = uv.u * s;
   const cy = (1 - uv.v) * s; // Canvas Y=0 is top, UV V=1 is top
-  const r = Math.max(2, Math.min(180, opts.radiusPx));
+  const scale = opts.uvScale ?? 1;
+  const r = Math.max(1.5, Math.min(180, opts.radiusPx * scale));
   const alpha = Math.max(0.05, Math.min(1, opts.opacity));
 
   // 1. Albedo dab
   const aCtx = entry.albedoCtx;
   aCtx.save();
+  applyClipRect(aCtx, opts.clipRect, s);
   aCtx.globalAlpha = alpha;
   aCtx.fillStyle = opts.eraser ? entry.baseColor : opts.color;
   aCtx.beginPath();
@@ -175,6 +208,7 @@ function stampDab(entry: PaintSurfaceEntry, uv: UVPoint, opts: SurfacePaintDabOp
       : { roughnessByte: 215, metalnessByte: 6, bumpByte: 132 };
 
   mCtx.save();
+  applyClipRect(mCtx, opts.clipRect, s);
   mCtx.globalAlpha = Math.min(1, alpha * 1.15);
   mCtx.fillStyle = `rgb(0, ${pbr.roughnessByte}, ${pbr.metalnessByte})`;
   mCtx.beginPath();
@@ -185,6 +219,7 @@ function stampDab(entry: PaintSurfaceEntry, uv: UVPoint, opts: SurfacePaintDabOp
   // 3. Bump height + optional foil micro-grain sparkles
   const bCtx = entry.bumpCtx;
   bCtx.save();
+  applyClipRect(bCtx, opts.clipRect, s);
   bCtx.globalAlpha = alpha;
   const grad = bCtx.createRadialGradient(cx, cy, r * 0.15, cx, cy, r);
   const peak = pbr.bumpByte;
@@ -198,7 +233,7 @@ function stampDab(entry: PaintSurfaceEntry, uv: UVPoint, opts: SurfacePaintDabOp
 
   const grain = !opts.eraser && opts.material.enabled ? opts.material.foilGrain : 0;
   if (grain > 0.05) {
-    const specks = Math.max(4, Math.round(r * grain * 0.85));
+    const specks = Math.max(3, Math.round(r * grain * 0.85));
     for (let i = 0; i < specks; i++) {
       const ang = Math.random() * Math.PI * 2;
       const dist = Math.sqrt(Math.random()) * r * 0.92;
@@ -206,7 +241,7 @@ function stampDab(entry: PaintSurfaceEntry, uv: UVPoint, opts: SurfacePaintDabOp
       const gy = cy + Math.sin(ang) * dist;
       const lum = Math.max(60, Math.min(255, Math.round(peak + (Math.random() - 0.45) * 90 * grain)));
       bCtx.fillStyle = `rgb(${lum}, ${lum}, ${lum})`;
-      bCtx.fillRect(gx, gy, 2, 2);
+      bCtx.fillRect(gx, gy, 1.8, 1.8);
     }
   }
   bCtx.restore();
@@ -219,13 +254,12 @@ export const surfacePaint3d = {
   getTextures(objId: string): SurfacePaintTextures | null {
     return surfaces.get(objId)?.textures ?? null;
   },
-  beginStroke(objId: string, baseColor: string) {
-    const entry = ensureSurface(objId, baseColor);
-    const s = SURFACE_TEX_SIZE;
+  beginStroke(objId: string, baseColor: string, seedImage?: CanvasImageSource | null) {
+    const entry = ensureSurface(objId, baseColor, seedImage);
     entry.undoStack.push({
-      albedo: entry.albedoCtx.getImageData(0, 0, s, s),
-      mr: entry.mrCtx.getImageData(0, 0, s, s),
-      bump: entry.bumpCtx.getImageData(0, 0, s, s),
+      albedo: cloneCanvas(entry.albedoCanvas),
+      mr: cloneCanvas(entry.mrCanvas),
+      bump: cloneCanvas(entry.bumpCanvas),
     });
     if (entry.undoStack.length > MAX_UNDO) entry.undoStack.shift();
   },
@@ -237,7 +271,8 @@ export const surfacePaint3d = {
   },
   paintSegment(objId: string, baseColor: string, from: UVPoint, to: UVPoint, opts: SurfacePaintDabOptions) {
     const entry = ensureSurface(objId, baseColor);
-    const pts = interpolateUVStroke(from, to, Math.max(2, opts.radiusPx * 0.35), SURFACE_TEX_SIZE);
+    const effR = Math.max(1.5, opts.radiusPx * (opts.uvScale ?? 1));
+    const pts = interpolateUVStroke(from, to, Math.max(1.5, effR * 0.35), SURFACE_TEX_SIZE);
     for (const pt of pts) stampDab(entry, pt, opts);
     markTexturesDirty(entry);
     emitChange();
@@ -249,9 +284,12 @@ export const surfacePaint3d = {
     const entry = surfaces.get(objId);
     const snap = entry?.undoStack.pop();
     if (!entry || !snap) return false;
-    entry.albedoCtx.putImageData(snap.albedo, 0, 0);
-    entry.mrCtx.putImageData(snap.mr, 0, 0);
-    entry.bumpCtx.putImageData(snap.bump, 0, 0);
+    entry.albedoCtx.clearRect(0, 0, SURFACE_TEX_SIZE, SURFACE_TEX_SIZE);
+    entry.albedoCtx.drawImage(snap.albedo, 0, 0);
+    entry.mrCtx.clearRect(0, 0, SURFACE_TEX_SIZE, SURFACE_TEX_SIZE);
+    entry.mrCtx.drawImage(snap.mr, 0, 0);
+    entry.bumpCtx.clearRect(0, 0, SURFACE_TEX_SIZE, SURFACE_TEX_SIZE);
+    entry.bumpCtx.drawImage(snap.bump, 0, 0);
     markTexturesDirty(entry);
     emitChange();
     return true;

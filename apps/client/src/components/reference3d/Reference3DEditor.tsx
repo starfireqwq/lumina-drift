@@ -3,12 +3,13 @@
  * place block props and imported models, and turn the camera that the perspective ruler shares.
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { ArrowDownToLine, Box, Camera, Copy, Download, Eye, EyeOff, Layers, Move3d, Paintbrush, PersonStanding, Redo2, RotateCw, Scaling, Trash2, Undo2, Upload } from 'lucide-react';
+import { ArrowDownToLine, Box, Camera, Copy, Download, Eye, EyeOff, Layers, Lock, Magnet, Move3d, Paintbrush, PersonStanding, Redo2, RotateCw, Scaling, Trash2, Undo2, Unlock, Upload } from 'lucide-react';
 import { CAMERA_FOV_MIN, CAMERA_PITCH_LIMIT, CAMERA_ROLL_LIMIT, CAMERA_YAW_LIMIT, LENS_PROJECTIONS, cameraFovMax, type LensProjection } from '@atelier/shared';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js';
 import {
-  CurvedLensPass, Scene3DGraph, THREE, cubeSizeFor, orientCamera, parseModelBytes, placementFromModel, setStraightFrustum,
+  CurvedLensPass, Scene3DGraph, THREE, cubeSizeFor, describeSurfaceHit, orientCamera, parseModelBytes, placementFromModel, setStraightFrustum,
+  type SurfaceHitInfo,
 } from '../../engine/reference3d/scene3dThree';
 import {
   MANNEQUIN_JOINTS, MANNEQUIN_POSES, POSE_IDS, PROP_KINDS, createMannequin, createProp, loadModelPlacement, mirrorPose,
@@ -16,7 +17,8 @@ import {
 } from '../../engine/reference3d/scene3d';
 import { MODEL_MAX_BYTES, hasModel, putModel, scene3dStore } from '../../engine/reference3d/scene3dStore';
 import { useI18n } from '../../context/I18nContext';
-import { effectiveLens, followsRuler, pushLensToRuler, rulerCamera, useRulerState, useScene3D, useSelected3DObjectId, writeLens } from './scene3dHooks';
+import { effectiveLens, followsRuler, pushLensToRuler, rulerCamera, useMagneticSnapSettings, useRulerState, useScene3D, useSelected3DObjectId, useSurfacePaintActive, writeLens } from './scene3dHooks';
+import { findNearestObjectPivot, shiftPivotKeepInPlace } from '../../engine/reference3d/scene3dSnap';
 import { renderScenePicture, snapSceneObjectToSurface } from './pictureHost';
 import { LightSphereControl } from './LightSphereControl';
 import { MaterialBrushControls } from './MaterialBrushControls';
@@ -61,8 +63,19 @@ export default function Reference3DEditor({ onRasterize, canvasWidth, canvasHeig
     }
   }, [sharedSelectedId, selectedId, scene.objects]);
   const [joint, setJoint] = useState<MannequinJoint | null>(null);
+  const [modelBone, setModelBone] = useState<string | null>(null);
+  const [modelBoneNames, setModelBoneNames] = useState<string[]>([]);
   const [poseMode, setPoseMode] = useState(false);
-  const [paint3DActive, setPaint3DActive] = useState(false);
+  const paint3DActive = useSurfacePaintActive();
+  const snapCfg = useMagneticSnapSettings();
+  const [keepPivotInPlace, setKeepPivotInPlace] = useState(true);
+  const setPaint3DActive = useCallback((next: boolean | ((prev: boolean) => boolean)) => {
+    const resolved = typeof next === 'function' ? next(scene3dStore.getSurfacePaintActive()) : next;
+    scene3dStore.setSurfacePaintActive(resolved);
+    if (resolved && !scene3dStore.get().overlay.visible) {
+      scene3dStore.update((d) => { d.overlay.visible = true; }, { checkpoint: false });
+    }
+  }, []);
   const [paint3DEraser, setPaint3DEraser] = useState(false);
   const [paint3DRadius, setPaint3DRadius] = useState(26);
   const [paintTick, setPaintTick] = useState(0);
@@ -77,9 +90,9 @@ export default function Reference3DEditor({ onRasterize, canvasWidth, canvasHeig
   const selected = scene.objects.find((o) => o.id === selectedId) ?? null;
 
   // Live values the three.js callbacks read without re-creating the view
-  const live = useRef({ scene, lens, view, selectedId, joint, poseMode, gizmo, canvasWidth, canvasHeight, paint3DActive, paint3DEraser, paint3DRadius, brushColor });
-  live.current = { scene, lens, view, selectedId, joint, poseMode, gizmo, canvasWidth, canvasHeight, paint3DActive, paint3DEraser, paint3DRadius, brushColor };
-  const api = useRef<{ redraw: () => void; attach: () => void; resize: () => void; focusOn: (target: Vec3, dist?: number) => void } | null>(null);
+  const live = useRef({ scene, lens, view, selectedId, joint, modelBone, poseMode, gizmo, canvasWidth, canvasHeight, paint3DActive, paint3DEraser, paint3DRadius, brushColor });
+  live.current = { scene, lens, view, selectedId, joint, modelBone, poseMode, gizmo, canvasWidth, canvasHeight, paint3DActive, paint3DEraser, paint3DRadius, brushColor };
+  const api = useRef<{ redraw: () => void; attach: () => void; resize: () => void; focusOn: (target: Vec3, dist?: number) => void; getBoneNames: (id: string) => string[] } | null>(null);
 
   // ---------------------------------------------------------------- the 3D view
   useEffect(() => {
@@ -146,8 +159,12 @@ export default function Reference3DEditor({ onRasterize, canvasWidth, canvasHeig
       scene3dStore.update((d) => {
         const o = d.objects.find((x) => x.id === id);
         if (!o) return;
+        const { modelBone: mb } = live.current;
         if (j && o.kind === 'mannequin') {
           o.pose = { ...(o.pose ?? {}), [j]: toDeg(target.rotation) };
+        } else if (mb && o.kind === 'model') {
+          const delta = graph.getModelBoneDeltaDeg(o.id, mb);
+          if (delta) o.bonePose = { ...(o.bonePose ?? {}), [mb]: delta };
         } else {
           o.position = toVec(target.position);
           o.rotation = toDeg(target.rotation);
@@ -227,7 +244,7 @@ export default function Reference3DEditor({ onRasterize, canvasWidth, canvasHeig
     resize();
 
     const attach = () => {
-      const { selectedId: id, joint: j, gizmo: g, view: v, scene: s, lens: l, paint3DActive: painting } = live.current;
+      const { selectedId: id, joint: j, modelBone: mb, gizmo: g, view: v, scene: s, lens: l, paint3DActive: painting } = live.current;
       transform.camera = v === 'free' ? freeCam : viewCam;
       orbit.enabled = v === 'free';
       orbit.mouseButtons = painting
@@ -237,11 +254,23 @@ export default function Reference3DEditor({ onRasterize, canvasWidth, canvasHeig
       // Build the scene first, so the gizmo holds the object that will be drawn (not one just replaced)
       graph.sync(s);
       const o = s.objects.find((x) => x.id === id);
-      const target = painting || !o || !o.visible || curvedView ? null : j && o.kind === 'mannequin' ? graph.getJoint(o.id, j) : graph.getEntryRoot(o.id);
+      if (o && o.kind === 'model') {
+        const names = graph.getModelBoneNames(o.id);
+        setModelBoneNames((prev) => (prev.length === names.length && prev.every((x, idx) => x === names[idx]) ? prev : names));
+      } else {
+        setModelBoneNames((prev) => (prev.length === 0 ? prev : []));
+      }
+      const boneObj = mb && o?.kind === 'model' ? graph.getModelBone(o.id, mb) : null;
+      const isBoneTarget = Boolean((j && o?.kind === 'mannequin') || boneObj);
+      const target = painting || !o || !o.visible || o.locked || curvedView
+        ? null
+        : j && o.kind === 'mannequin'
+          ? graph.getJoint(o.id, j)
+          : boneObj ?? graph.getEntryRoot(o.id);
       if (target) {
         transform.attach(target);
-        transform.setMode(j ? 'rotate' : g);
-        transform.setSpace(j ? 'local' : 'world');
+        transform.setMode(isBoneTarget ? 'rotate' : g);
+        transform.setSpace(isBoneTarget ? 'local' : 'world');
       } else transform.detach();
       redraw();
     };
@@ -251,28 +280,31 @@ export default function Reference3DEditor({ onRasterize, canvasWidth, canvasHeig
       orbit.update();
       redraw();
     };
-    api.current = { redraw, attach, resize, focusOn };
+    api.current = { redraw, attach, resize, focusOn, getBoneNames: (id: string) => graph.getModelBoneNames(id) };
 
     // ---------------------------------------------------------------- pointer: pick, 3D surface paint, and camera controls
     const ray = new THREE.Raycaster();
-    let down: { x: number; y: number; button: number; shift: boolean; lens: typeof lens; cam: { x: number; z: number; quarter: number } } | null = null;
+    let down: { x: number; y: number; button: number; shift: boolean; lens: typeof lens; cam: { x: number; z: number; height: number; quarter: number } } | null = null;
     let moved = false;
-    let paintStroke: { objId: string; baseColor: string; prevUV: UVPoint; pointerId: number } | null = null;
-    const hitSurface = (e: PointerEvent) => {
+    let paintStroke: { objId: string; baseColor: string; prevUV: UVPoint; meshUuid: string; faceGroup: number; pointerId: number } | null = null;
+    let blockWindowContextUntil = 0;
+    const blockContextDuringDrag = (ev: MouseEvent) => {
+      if (down?.button === 2 || Date.now() < blockWindowContextUntil) {
+        ev.preventDefault();
+        ev.stopPropagation();
+      }
+    };
+    window.addEventListener('contextmenu', blockContextDuringDrag, true);
+    const hitSurface = (e: PointerEvent): SurfaceHitInfo | null => {
       const rect = renderer.domElement.getBoundingClientRect();
       const ndc = new THREE.Vector2(((e.clientX - rect.left) / rect.width) * 2 - 1, -((e.clientY - rect.top) / rect.height) * 2 + 1);
       const { view: v, lens: l } = live.current;
       if (v === 'camera' && (l.projection ?? 'rectilinear') !== 'rectilinear') return null;
       ray.setFromCamera(ndc, v === 'free' ? freeCam : viewCam);
       const hit = ray.intersectObjects(graph.objects.children, true).find((h) => h.object.visible && !h.object.userData.edgeOf && !h.object.userData.outlineOf && h.uv);
-      if (!hit || !hit.uv) return null;
-      const objId = hit.object.userData.objectId as string | undefined;
-      if (!objId) return null;
-      const obj = live.current.scene.objects.find((x) => x.id === objId);
-      if (!obj) return null;
-      return { objId, baseColor: obj.color, uv: { u: hit.uv.x, v: hit.uv.y } };
+      return hit ? describeSurfaceHit(hit, live.current.scene) : null;
     };
-    const buildPaintOpts = () => {
+    const buildPaintOpts = (hit: SurfaceHitInfo) => {
       const mat = materialBrushStore.get();
       return {
         color: live.current.brushColor,
@@ -280,24 +312,50 @@ export default function Reference3DEditor({ onRasterize, canvasWidth, canvasHeig
         opacity: 0.95,
         eraser: live.current.paint3DEraser,
         material: mat,
+        clipRect: hit.clipRect,
+        uvScale: hit.uvScale,
       };
     };
     const onDown = (e: PointerEvent) => {
+      if (e.button === 2) {
+        // Prevent canvas radial menu from popping up if the user drags outside the 3D panel and releases right-click
+        blockWindowContextUntil = Date.now() + 60_000;
+      }
       if (live.current.paint3DActive && e.button === 0 && !e.altKey) {
         const hit = hitSurface(e);
         if (hit) {
           e.preventDefault();
           renderer.domElement.setPointerCapture(e.pointerId);
           setSelectedId(hit.objId);
-          surfacePaint3d.beginStroke(hit.objId, hit.baseColor);
-          surfacePaint3d.paintDab(hit.objId, hit.baseColor, hit.uv, buildPaintOpts());
-          paintStroke = { objId: hit.objId, baseColor: hit.baseColor, prevUV: hit.uv, pointerId: e.pointerId };
+          surfacePaint3d.beginStroke(hit.objId, hit.baseColor, hit.seedImage);
+          surfacePaint3d.paintDab(hit.objId, hit.baseColor, hit.uv, buildPaintOpts(hit));
+          paintStroke = {
+            objId: hit.objId,
+            baseColor: hit.baseColor,
+            prevUV: hit.uv,
+            meshUuid: hit.meshUuid,
+            faceGroup: hit.faceGroup,
+            pointerId: e.pointerId,
+          };
+          setPaintTick((n) => n + 1);
           redraw();
           return;
         }
       }
       if (transform.dragging || (transform.axis && e.button === 0)) return;
-      down = { x: e.clientX, y: e.clientY, button: e.button, shift: e.shiftKey, lens: live.current.lens, cam: { x: live.current.scene.camera.x, z: live.current.scene.camera.z, quarter: live.current.scene.camera.quarter } };
+      down = {
+        x: e.clientX,
+        y: e.clientY,
+        button: e.button,
+        shift: e.shiftKey,
+        lens: live.current.lens,
+        cam: {
+          x: live.current.scene.camera.x,
+          z: live.current.scene.camera.z,
+          height: live.current.scene.camera.height,
+          quarter: live.current.scene.camera.quarter,
+        },
+      };
       moved = false;
       if (live.current.view === 'camera') {
         renderer.domElement.setPointerCapture(e.pointerId);
@@ -308,8 +366,15 @@ export default function Reference3DEditor({ onRasterize, canvasWidth, canvasHeig
       if (paintStroke && paintStroke.pointerId === e.pointerId) {
         const hit = hitSurface(e);
         if (hit && hit.objId === paintStroke.objId) {
-          surfacePaint3d.paintSegment(paintStroke.objId, paintStroke.baseColor, paintStroke.prevUV, hit.uv, buildPaintOpts());
+          const sameFace = hit.meshUuid === paintStroke.meshUuid && hit.faceGroup === paintStroke.faceGroup;
+          if (sameFace) {
+            surfacePaint3d.paintSegment(paintStroke.objId, paintStroke.baseColor, paintStroke.prevUV, hit.uv, buildPaintOpts(hit));
+          } else {
+            surfacePaint3d.paintDab(paintStroke.objId, paintStroke.baseColor, hit.uv, buildPaintOpts(hit));
+          }
           paintStroke.prevUV = hit.uv;
+          paintStroke.meshUuid = hit.meshUuid;
+          paintStroke.faceGroup = hit.faceGroup;
           redraw();
         }
         return;
@@ -319,18 +384,27 @@ export default function Reference3DEditor({ onRasterize, canvasWidth, canvasHeig
       const dy = e.clientY - down.y;
       if (Math.hypot(dx, dy) > 4) moved = true;
       if (!moved || live.current.view !== 'camera') return;
-      if (down.button === 2 || down.shift) {
-        // Walk: sideways and forwards along the ground
+      if (down.button === 2 || down.button === 1 || down.shift) {
         const heading = -(down.lens.yaw + 90 * down.cam.quarter) * DEG;
-        const step = 0.01;
+        const step = 0.012;
         const fx = -Math.sin(heading);
         const fz = -Math.cos(heading);
         const rx = Math.cos(heading);
         const rz = -Math.sin(heading);
-        scene3dStore.update((d) => {
-          d.camera.x = round(down!.cam.x - dx * step * rx + dy * step * fx, 3);
-          d.camera.z = round(down!.cam.z - dx * step * rz + dy * step * fz, 3);
-        }, { checkpoint: false });
+        if (down.shift) {
+          // Shift + drag: walk forward/back & strafe along ground plane
+          scene3dStore.update((d) => {
+            d.camera.x = round(down!.cam.x - dx * step * rx + dy * step * fx, 3);
+            d.camera.z = round(down!.cam.z - dx * step * rz + dy * step * fz, 3);
+          }, { checkpoint: false });
+        } else {
+          // Right/Middle drag: pan camera left/right AND up/down (height)
+          scene3dStore.update((d) => {
+            d.camera.x = round(down!.cam.x - dx * step * rx, 3);
+            d.camera.z = round(down!.cam.z - dx * step * rz, 3);
+            d.camera.height = Math.max(-20, Math.min(40, round(down!.cam.height + dy * step, 3)));
+          }, { checkpoint: false });
+        }
         return;
       }
       // Turn: the ruler's turn is ±90°, extra quarter turns keep going round
@@ -356,6 +430,9 @@ export default function Reference3DEditor({ onRasterize, canvasWidth, canvasHeig
       setJoint(j);
     };
     const onUp = (e: PointerEvent) => {
+      if (e.button === 2) {
+        blockWindowContextUntil = Date.now() + 180;
+      }
       if (paintStroke && paintStroke.pointerId === e.pointerId) {
         paintStroke = null;
         try { renderer.domElement.releasePointerCapture(e.pointerId); } catch { /* ignore */ }
@@ -377,25 +454,31 @@ export default function Reference3DEditor({ onRasterize, canvasWidth, canvasHeig
       const fov = Math.max(CAMERA_FOV_MIN, Math.min(cameraFovMax(projection), l.fov * (e.deltaY > 0 ? 1.05 : 1 / 1.05)));
       writeLens({ fov: round(fov, 1) }, { commit: true });
     };
-    const onContext = (e: Event) => e.preventDefault();
+    const onContext = (e: Event) => {
+      e.preventDefault();
+      e.stopPropagation();
+    };
     renderer.domElement.addEventListener('pointerdown', onDown);
     renderer.domElement.addEventListener('pointermove', onMove);
     renderer.domElement.addEventListener('pointerup', onUp);
+    renderer.domElement.addEventListener('pointercancel', onUp);
     renderer.domElement.addEventListener('wheel', onWheel, { passive: false });
     renderer.domElement.addEventListener('contextmenu', onContext);
 
     const unsubPaint = onSurfacePaintChange(() => {
-      setPaintTick((n) => n + 1);
+      // Directly schedule WebGL redraw without triggering a full React re-render per dab!
       redraw();
     });
 
     return () => {
       unsubPaint();
+      window.removeEventListener('contextmenu', blockContextDuringDrag, true);
       cancelAnimationFrame(frameId);
       observer.disconnect();
       renderer.domElement.removeEventListener('pointerdown', onDown);
       renderer.domElement.removeEventListener('pointermove', onMove);
       renderer.domElement.removeEventListener('pointerup', onUp);
+      renderer.domElement.removeEventListener('pointercancel', onUp);
       renderer.domElement.removeEventListener('wheel', onWheel);
       renderer.domElement.removeEventListener('contextmenu', onContext);
       transform.detach();
@@ -414,7 +497,10 @@ export default function Reference3DEditor({ onRasterize, canvasWidth, canvasHeig
   const sceneKey = JSON.stringify(scene);
   // A model file arriving swaps a stand-in box for the model: the gizmo follows the new object
   const modelEpoch = scene3dStore.getModelEpoch();
-  useEffect(() => { api.current?.attach(); }, [sceneKey, lensKey, view, selectedId, joint, gizmo, poseMode, paint3DActive, paintTick, modelEpoch]);
+  useEffect(() => {
+    setModelBone(null);
+  }, [selectedId]);
+  useEffect(() => { api.current?.attach(); }, [sceneKey, lensKey, view, selectedId, joint, modelBone, gizmo, poseMode, paint3DActive, paintTick, modelEpoch]);
   useEffect(() => { api.current?.resize(); }, [canvasWidth, canvasHeight]);
 
   // ---------------------------------------------------------------- actions
@@ -649,6 +735,15 @@ export default function Reference3DEditor({ onRasterize, canvasWidth, canvasHeig
                 <button type="button" className="min-w-0 flex-1 truncate py-0.5 text-left" onClick={() => { setSelectedId(o.id); setJoint(null); }}>
                   {o.kind === 'mannequin' ? <PersonStanding className="mr-1 inline h-3 w-3" /> : <Box className="mr-1 inline h-3 w-3" />}{displayName(o)}
                 </button>
+                <button
+                  type="button"
+                  className={`atelier-icon-btn h-5 w-5 ${o.locked ? 'text-amber-300' : ''}`}
+                  title={o.locked ? r3.unlockObject : r3.lockObject}
+                  data-testid={`r3d-lock-${o.id}`}
+                  onClick={() => scene3dStore.update((d) => { const x = d.objects.find((y) => y.id === o.id); if (x) x.locked = x.locked ? undefined : true; })}
+                >
+                  {o.locked ? <Lock className="h-3 w-3" /> : <Unlock className="h-3 w-3 opacity-60" />}
+                </button>
                 <button type="button" className="atelier-icon-btn h-5 w-5" title={o.visible ? r3.hide : r3.show}
                   onClick={() => scene3dStore.update((d) => { const x = d.objects.find((y) => y.id === o.id); if (x) x.visible = !x.visible; })}>
                   {o.visible ? <Eye className="h-3 w-3" /> : <EyeOff className="h-3 w-3" />}
@@ -699,6 +794,186 @@ export default function Reference3DEditor({ onRasterize, canvasWidth, canvasHeig
               <VecRow label={r3.rotation} value={selected.rotation} step={5} onChange={(v) => update((o) => { o.rotation = v; if (o.kind === 'model' && o.modelHash) saveModelPlacement(o.modelHash, o); })} />
               <Slider label={r3.size} value={selected.scale[1]} min={0.05} max={5} step={0.05} format={(v) => `${Math.round(v * 100)}%`}
                 onChange={(v) => update((o) => { const k = v / (o.scale[1] || 1); o.scale = [round(o.scale[0] * k), round(v), round(o.scale[2] * k)]; if (o.kind === 'model' && o.modelHash) saveModelPlacement(o.modelHash, o); }, false)} />
+              {selected.kind !== 'mannequin' && (
+                <VecRow
+                  label={r3.dimensions}
+                  value={selected.scale}
+                  step={0.05}
+                  onChange={(v) => update((o) => {
+                    o.scale = [
+                      Math.max(0.05, Math.min(20, round(v[0]))),
+                      Math.max(0.05, Math.min(20, round(v[1]))),
+                      Math.max(0.05, Math.min(20, round(v[2]))),
+                    ];
+                    if (o.kind === 'model' && o.modelHash) saveModelPlacement(o.modelHash, o);
+                  })}
+                />
+              )}
+              <div className="space-y-1">
+                <div className="flex items-center justify-between gap-1">
+                  <label className="flex items-center gap-1 text-[10px] text-neutral-400">
+                    <input
+                      type="checkbox"
+                      checked={keepPivotInPlace}
+                      onChange={(e) => setKeepPivotInPlace(e.target.checked)}
+                    />
+                    {r3.keepPivotInPlace}
+                  </label>
+                  <button
+                    type="button"
+                    data-testid="r3d-snap-pivot-nearest"
+                    title={r3.snapPivotToNearestHint}
+                    onClick={() => {
+                      const others = scene.objects.filter((o) => o.visible && o.id !== selected.id);
+                      const nearest = findNearestObjectPivot(selected.position, others);
+                      if (!nearest) return;
+                      update((o) => {
+                        o.position = [...nearest.position];
+                      });
+                    }}
+                    className="flex items-center gap-0.5 rounded border border-cyan-500/40 bg-cyan-500/15 px-1.5 py-0.5 text-[10px] text-cyan-200 hover:bg-cyan-500/25"
+                  >
+                    <Magnet className="h-3 w-3" />
+                    {r3.snapPivotToNearest}
+                  </button>
+                </div>
+                <VecRow
+                  label={r3.pivot}
+                  value={selected.pivot ?? [0, 0, 0]}
+                  step={0.05}
+                  onChange={(v) => update((o) => {
+                    const next: Vec3 = [round(v[0]), round(v[1]), round(v[2])];
+                    if (keepPivotInPlace) {
+                      const shifted = shiftPivotKeepInPlace({
+                        position: o.position,
+                        rotation: o.rotation,
+                        scale: o.scale,
+                        currentPivot: o.pivot,
+                        nextPivot: next,
+                      });
+                      o.position = shifted.position;
+                      o.pivot = shifted.pivot;
+                    } else {
+                      o.pivot = next[0] === 0 && next[1] === 0 && next[2] === 0 ? undefined : next;
+                    }
+                  })}
+                />
+                <div className="flex gap-1 pl-10">
+                  <button
+                    type="button"
+                    onClick={() => update((o) => {
+                      if (keepPivotInPlace) {
+                        const shifted = shiftPivotKeepInPlace({ position: o.position, rotation: o.rotation, scale: o.scale, currentPivot: o.pivot, nextPivot: [0, 0, 0] });
+                        o.position = shifted.position;
+                        o.pivot = shifted.pivot;
+                      } else {
+                        o.pivot = undefined;
+                      }
+                    })}
+                    className="flex-1 rounded border border-neutral-700/80 bg-neutral-900/80 px-1.5 py-0.5 text-[10px] text-neutral-300 hover:bg-neutral-800"
+                  >
+                    {r3.pivotBottom}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => update((o) => {
+                      const midY = o.kind === 'mannequin' ? 0.85 : o.prop === 'cube' ? 0.25 : o.prop === 'wedge' ? 0.4 : 0.5;
+                      const next: Vec3 = [0, midY, 0];
+                      if (keepPivotInPlace) {
+                        const shifted = shiftPivotKeepInPlace({ position: o.position, rotation: o.rotation, scale: o.scale, currentPivot: o.pivot, nextPivot: next });
+                        o.position = shifted.position;
+                        o.pivot = shifted.pivot;
+                      } else {
+                        o.pivot = next;
+                      }
+                    })}
+                    className="flex-1 rounded border border-neutral-700/80 bg-neutral-900/80 px-1.5 py-0.5 text-[10px] text-neutral-300 hover:bg-neutral-800"
+                  >
+                    {r3.pivotCenter}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => update((o) => {
+                      const edgeX = o.prop === 'cube' ? -0.25 : o.prop === 'wall' ? -2 : -0.5;
+                      const next: Vec3 = [edgeX, 0, 0];
+                      if (keepPivotInPlace) {
+                        const shifted = shiftPivotKeepInPlace({ position: o.position, rotation: o.rotation, scale: o.scale, currentPivot: o.pivot, nextPivot: next });
+                        o.position = shifted.position;
+                        o.pivot = shifted.pivot;
+                      } else {
+                        o.pivot = next;
+                      }
+                    })}
+                    className="flex-1 rounded border border-neutral-700/80 bg-neutral-900/80 px-1.5 py-0.5 text-[10px] text-neutral-300 hover:bg-neutral-800"
+                  >
+                    {r3.pivotEdge}
+                  </button>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 rounded border border-neutral-800/80 bg-neutral-900/50 px-2 py-1 text-[10px] text-neutral-300">
+                  <label className="flex items-center gap-1">
+                    <input type="checkbox" checked={snapCfg.magneticSnap} onChange={(e) => scene3dStore.setMagneticSnap(e.target.checked)} />
+                    {r3.magneticFaceSnap}
+                  </label>
+                  <label className="flex items-center gap-1">
+                    <input type="checkbox" checked={snapCfg.snapPivot} onChange={(e) => scene3dStore.setSnapPivot(e.target.checked)} />
+                    {r3.magneticPivotSnap}
+                  </label>
+                  <label className="flex items-center gap-1">
+                    <input type="checkbox" checked={snapCfg.snapGrid} onChange={(e) => scene3dStore.setSnapGrid(e.target.checked)} />
+                    {r3.magneticGridSnap}
+                  </label>
+                </div>
+              </div>
+              {selected.kind === 'model' && modelBoneNames.length > 0 && (
+                <div className="space-y-1 rounded border border-indigo-500/30 bg-indigo-500/10 p-1.5">
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="text-[10px] font-medium text-indigo-200">{r3.modelSkeleton} ({modelBoneNames.length})</span>
+                    <button
+                      type="button"
+                      className="rounded border border-neutral-700 bg-neutral-900 px-1.5 py-0.5 text-[10px] text-neutral-300 hover:bg-neutral-800"
+                      onClick={() => {
+                        setModelBone(null);
+                        update((o) => { o.bonePose = undefined; });
+                      }}
+                    >
+                      {r3.resetSkeleton}
+                    </button>
+                  </div>
+                  <select
+                    className="h-6 w-full rounded border border-neutral-800 bg-neutral-900 px-1.5 text-[11px]"
+                    value={modelBone ?? ''}
+                    aria-label={r3.modelSkeleton}
+                    data-testid="r3d-model-bone"
+                    onChange={(e) => setModelBone(e.target.value || null)}
+                  >
+                    <option value="">{r3.modelBoneNone}</option>
+                    {modelBoneNames.map((b) => <option key={b} value={b}>{b}</option>)}
+                  </select>
+                  {modelBone && (
+                    <div className="space-y-1">
+                      {(['X', 'Y', 'Z'] as const).map((axis, i) => {
+                        const curRot = selected.bonePose?.[modelBone] ?? [0, 0, 0];
+                        return (
+                          <Slider
+                            key={axis}
+                            label={`${r3.bend} ${axis}`}
+                            value={curRot[i]}
+                            min={-180}
+                            max={180}
+                            step={1}
+                            format={(v) => `${Math.round(v)}°`}
+                            onChange={(v) => update((o) => {
+                              const next = [...(o.bonePose?.[modelBone] ?? [0, 0, 0])] as Vec3;
+                              next[i] = v;
+                              o.bonePose = { ...(o.bonePose ?? {}), [modelBone]: next };
+                            }, false)}
+                          />
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
               {selected.kind === 'mannequin' && (
                 <>
                   <div className="flex items-center gap-1">
@@ -754,15 +1029,73 @@ export default function Reference3DEditor({ onRasterize, canvasWidth, canvasHeig
             value={projection}
             aria-label={t.rulers.cameraProjection}
             data-testid="r3d-projection"
-            onChange={(e) => writeLens({ projection: e.target.value as LensProjection }, { commit: true })}
+            onChange={(e) => {
+              const nextProj = e.target.value as LensProjection;
+              const sweetSpot: Partial<Record<LensProjection, number>> = {
+                panini: 120,
+                fisheye: 155,
+                equisolid: 170,
+                stereographic: 215,
+                orthographic: 150,
+                cylindrical: 125,
+                cylindricalVertical: 125,
+                equirectangular: 160,
+                mercator: 145,
+              };
+              const minWide = sweetSpot[nextProj];
+              const nextFov = minWide && lens.fov < 100
+                ? Math.min(cameraFovMax(nextProj), minWide)
+                : Math.min(cameraFovMax(nextProj), lens.fov);
+              writeLens({ projection: nextProj, fov: nextFov }, { commit: true });
+            }}
           >
             {LENS_PROJECTIONS.map((p) => <option key={p} value={p}>{t.lens[p]}</option>)}
           </select>
+          <div className="grid grid-cols-2 gap-1 pt-0.5" data-testid="r3d-lens-presets">
+            <button
+              type="button"
+              onClick={() => {
+                writeLens({ projection: 'rectilinear', fov: 50, pitch: 0, roll: 0 }, { commit: true });
+                scene3dStore.update((d) => { d.camera.height = 1.5; }, { checkpoint: false });
+              }}
+              className="rounded border border-neutral-700/80 bg-neutral-900/80 px-1.5 py-1 text-[10px] text-neutral-200 hover:bg-neutral-800"
+            >
+              {r3.lensPresetNormal}
+            </button>
+            <button
+              type="button"
+              onClick={() => writeLens({ projection: 'panini', fov: 128 }, { commit: true })}
+              className="rounded border border-neutral-700/80 bg-neutral-900/80 px-1.5 py-1 text-[10px] text-neutral-200 hover:bg-neutral-800"
+            >
+              {r3.lensPresetWide}
+            </button>
+            <button
+              type="button"
+              onClick={() => writeLens({ projection: 'equisolid', fov: 180 }, { commit: true })}
+              className="rounded border border-neutral-700/80 bg-neutral-900/80 px-1.5 py-1 text-[10px] text-neutral-200 hover:bg-neutral-800"
+            >
+              {r3.lensPresetFisheye}
+            </button>
+            <button
+              type="button"
+              data-testid="r3d-preset-planet"
+              onClick={() => {
+                writeLens({ projection: 'stereographic', fov: 265, pitch: -68, roll: 0 }, { commit: true });
+                scene3dStore.update((d) => {
+                  d.camera.height = 3.6;
+                  d.camera.z = 0.6;
+                }, { checkpoint: false });
+              }}
+              className="rounded border border-indigo-500/50 bg-indigo-500/15 px-1.5 py-1 text-[10px] font-medium text-indigo-200 hover:bg-indigo-500/25"
+            >
+              {r3.lensPresetPlanet}
+            </button>
+          </div>
           <Slider label={t.rulers.cameraFov} value={lens.fov} min={CAMERA_FOV_MIN} max={cameraFovMax(projection)} step={1} format={(v) => `${Math.round(v)}°`} onChange={(v) => writeLens({ fov: v }, { commit: true })} />
           <Slider label={t.rulers.cameraYaw} value={lens.yaw} min={-CAMERA_YAW_LIMIT} max={CAMERA_YAW_LIMIT} step={1} format={(v) => `${Math.round(v)}°`} onChange={(v) => writeLens({ yaw: v }, { commit: true })} />
           <Slider label={t.rulers.cameraPitch} value={lens.pitch} min={-CAMERA_PITCH_LIMIT} max={CAMERA_PITCH_LIMIT} step={1} format={(v) => `${Math.round(v)}°`} onChange={(v) => writeLens({ pitch: v }, { commit: true })} />
           <Slider label={t.rulers.cameraRoll} value={lens.roll} min={-CAMERA_ROLL_LIMIT} max={CAMERA_ROLL_LIMIT} step={1} format={(v) => `${Math.round(v)}°`} onChange={(v) => writeLens({ roll: v }, { commit: true })} />
-          <Slider label={r3.eyeHeight} value={scene.camera.height} min={0.05} max={30} step={0.05} format={(v) => `${v.toFixed(2)} m`} onChange={(v) => scene3dStore.update((d) => { d.camera.height = v; }, { checkpoint: false })} />
+          <Slider label={r3.eyeHeight} value={scene.camera.height} min={-10} max={30} step={0.05} format={(v) => `${v.toFixed(2)} m`} onChange={(v) => scene3dStore.update((d) => { d.camera.height = v; }, { checkpoint: false })} />
           <button type="button" className="atelier-btn !h-6 w-full !px-2 text-[11px]" onClick={() => scene3dStore.update((d) => { d.camera.x = 0; d.camera.z = 0; d.camera.quarter = 0; d.camera.height = 1.5; })}>{r3.resetCamera}</button>
         </Section>
 
@@ -783,8 +1116,8 @@ export default function Reference3DEditor({ onRasterize, canvasWidth, canvasHeig
             paint3DRadius={paint3DRadius}
             onChangePaint3DRadius={setPaint3DRadius}
             canUndo3DPaint={Boolean(selected && surfacePaint3d.canUndo(selected.id))}
-            onUndo3DPaint={() => { if (selected) surfacePaint3d.undo(selected.id); }}
-            onClear3DPaint={() => { if (selected) surfacePaint3d.clear(selected.id, selected.color); }}
+            onUndo3DPaint={() => { if (selected) { surfacePaint3d.undo(selected.id); setPaintTick((n) => n + 1); } }}
+            onClear3DPaint={() => { if (selected) { surfacePaint3d.clear(selected.id, selected.color); setPaintTick((n) => n + 1); } }}
             onApplySuggestedColor={onPickBrushColor}
             onCreateFoilCardDemo={() => {
               const card = createProp('folded_card', [0, 0.52, -2.2], r3.props.folded_card);

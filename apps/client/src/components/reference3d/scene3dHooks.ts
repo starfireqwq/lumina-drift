@@ -19,6 +19,15 @@ export function useSurfacePaintActive(): boolean {
   return scene3dStore.getSurfacePaintActive();
 }
 
+export function useMagneticSnapSettings(): { magneticSnap: boolean; snapPivot: boolean; snapGrid: boolean } {
+  useSyncExternalStore(scene3dStore.subscribe, scene3dStore.getRevision, scene3dStore.getRevision);
+  return {
+    magneticSnap: scene3dStore.getMagneticSnap(),
+    snapPivot: scene3dStore.getSnapPivot(),
+    snapGrid: scene3dStore.getSnapGrid(),
+  };
+}
+
 export function useRulerState(): RulerState {
   const mgr = RulerManager.getInstance();
   const [state, setState] = useState(() => mgr.state);

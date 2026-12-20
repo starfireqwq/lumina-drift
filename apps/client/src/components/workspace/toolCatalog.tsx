@@ -15,9 +15,16 @@ import type { ShapeSubtype } from './tools/useShapeTools';
 import {
   Activity,
   ArrowUpRight,
+  Camera,
   Circle,
   CircleDashed,
+  Compass,
+  FlipHorizontal2,
+  Focus,
+  Globe2,
+  Grid3x3,
   Hexagon,
+  Ruler,
   Slash,
   Star,
   Highlighter,
@@ -131,6 +138,7 @@ export const TOOL_GROUPS: ToolGroup[] = [
     label: '形狀與漫畫',
     tools: [
       { id: 'shape', label: '形狀', icon: Square, shortcutId: 'tool_shape', hint: '拖曳畫矩形、橢圓、直線、箭頭；Shift 等比' },
+      { id: 'ruler', label: '尺規', icon: Ruler, shortcutId: 'tool_ruler', hint: '透視、對稱、輔助線、廣角／魚眼／小星球與圓形／平行尺規' },
       { id: 'text', label: '文字', icon: Type, shortcutId: 'tool_text', hint: '點擊畫布輸入文字' },
       { id: 'comic_balloon', label: '對話氣泡', icon: MessageCircle, shortcutId: 'tool_comic_balloon', hint: '放置漫畫對話氣泡' },
       { id: 'comic_panel', label: '漫畫分格', icon: Columns, shortcutId: 'tool_comic_panel', hint: '拖曳切割分格' },
@@ -174,6 +182,7 @@ export const getLocalizedTool = (id: ToolType, t: Translations): { label: string
     case 'vector_width': return { label: t.tools.vectorWidth, hint: t.tools.vectorWidthHint };
     case 'vector_eraser': return { label: t.tools.vectorEraser, hint: t.tools.vectorEraserHint };
     case 'shape': return { label: t.tools.shape, hint: t.tools.shapeHint };
+    case 'ruler': return { label: t.tools.categoryRuler, hint: t.tools.rulerToolHint };
     case 'text': return { label: t.tools.text, hint: t.tools.textHint };
     case 'comic_balloon': return { label: t.tools.comicBalloon, hint: t.tools.comicBalloonHint };
     case 'comic_panel': return { label: t.tools.comicPanel, hint: t.tools.comicPanelHint };
@@ -235,6 +244,7 @@ export type ToolCategoryId =
   | 'transform'
   | 'vector'
   | 'shape'
+  | 'ruler'
   | 'text'
   | 'comic'
   | 'animation'
@@ -570,6 +580,26 @@ export const TOOL_CATEGORIES: ToolCategoryDef[] = [
       },
     })),
   },
+  {
+    id: 'ruler',
+    label: '尺規',
+    icon: Ruler,
+    shortcutId: 'tool_ruler',
+    defaultSubToolId: 'ruler_2pt',
+    subTools: [
+      defineSubTool('ruler', 'ruler', { id: 'ruler_1pt', label: '一點透視尺規', hint: '單一消失點透視尺與空間網格', icon: Compass }),
+      defineSubTool('ruler', 'ruler', { id: 'ruler_2pt', label: '兩點透視尺規', hint: '雙消失點透視尺與空間網格', icon: Compass }),
+      defineSubTool('ruler', 'ruler', { id: 'ruler_3pt', label: '三點透視尺規', hint: '三消失點高仰／俯角透視尺', icon: Compass }),
+      defineSubTool('ruler', 'ruler', { id: 'ruler_wide', label: '廣角透視（3D 同步）', hint: '大廣角 Panini 透視攝影機並同步 3D 場景', icon: Camera }),
+      defineSubTool('ruler', 'ruler', { id: 'ruler_fisheye', label: '魚眼透視（3D 同步）', hint: '180° 等立體角魚眼透視並同步 3D 場景', icon: Focus }),
+      defineSubTool('ruler', 'ruler', { id: 'ruler_planet', label: '球狀小星球（3D 同步）', hint: '站在圓球上的球極平面小星球透視並同步 3D 場景', icon: Globe2 }),
+      defineSubTool('ruler', 'ruler', { id: 'ruler_symmetry', label: '對稱尺規', hint: '雙側／二軸／放射／陣列對稱作畫', icon: FlipHorizontal2 }),
+      defineSubTool('ruler', 'ruler', { id: 'ruler_guides', label: '輔助線／畫布網格', hint: '水平／垂直參考線與方格／六角網格', icon: Grid3x3 }),
+      defineSubTool('ruler', 'ruler', { id: 'ruler_concentric', label: '圓形／同心圓尺規', hint: '同心圓與圓弧輔助吸附', icon: Circle }),
+      defineSubTool('ruler', 'ruler', { id: 'ruler_parallel', label: '平行線尺規', hint: '固定角度平行排線輔助', icon: Slash }),
+      defineSubTool('ruler', 'ruler', { id: 'ruler_curve', label: '曲線尺規', hint: '貝茲曲線路徑吸附輔助', icon: Spline }),
+    ],
+  },
   defineCategory('text', '文字', 'text'),
   defineCategory('comic', '漫畫', 'comic_balloon', ['comic_panel']),
   defineCategory('animation', '動畫', 'animation'),
@@ -612,6 +642,7 @@ const categoryLocaleKeys = {
   transform: 'categoryTransform',
   vector: 'categoryVector',
   shape: 'shape',
+  ruler: 'categoryRuler',
   text: 'text',
   comic: 'categoryComic',
   animation: 'animation',
@@ -630,6 +661,17 @@ const subToolLocaleKeys: Partial<Record<SubToolId, readonly [keyof Translations[
   fill_bucket: ['fillBucket', 'fillBucketHint'],
   fill_enclose: ['smartFill', 'fillEncloseHint'],
   fill_lasso: ['fillLasso', 'fillLassoHint'],
+  ruler_1pt: ['rulerSub1pt', 'rulerSub1ptHint'],
+  ruler_2pt: ['rulerSub2pt', 'rulerSub2ptHint'],
+  ruler_3pt: ['rulerSub3pt', 'rulerSub3ptHint'],
+  ruler_wide: ['rulerSubWide', 'rulerSubWideHint'],
+  ruler_fisheye: ['rulerSubFisheye', 'rulerSubFisheyeHint'],
+  ruler_planet: ['rulerSubPlanet', 'rulerSubPlanetHint'],
+  ruler_symmetry: ['rulerSubSymmetry', 'rulerSubSymmetryHint'],
+  ruler_guides: ['rulerSubGuides', 'rulerSubGuidesHint'],
+  ruler_concentric: ['rulerSubConcentric', 'rulerSubConcentricHint'],
+  ruler_parallel: ['rulerSubParallel', 'rulerSubParallelHint'],
+  ruler_curve: ['rulerSubCurve', 'rulerSubCurveHint'],
 };
 
 const gradientLocaleKeys: Record<GradientPresetSubToolId, readonly [keyof Translations['toolOptions'], keyof Translations['toolOptions']]> = {

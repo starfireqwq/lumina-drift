@@ -22,6 +22,7 @@ import {
   getRulerLineStyle,
   inflateRect,
   polylinesToPath,
+  resolveRulerColor,
   rulerStrokeOpacity,
   segmentsToPath,
   subscribeRulerLineStyle,
@@ -33,7 +34,7 @@ import {
 } from '../utils/rulerLineStyle';
 import { RulerManager, RulerState } from '../engine/RulerManager';
 import type { ViewportState } from '../engine/Viewport';
-import { Compass, Grid3x3, Layers, Minus, Plus, Trash2 } from 'lucide-react';
+import { Compass, Grid3x3, GripVertical, Layers, Minus, Plus, Trash2 } from 'lucide-react';
 import { useI18n } from '../context/I18nContext';
 import { canvasGridGeometry, gridSegmentsToPath } from '../engine/canvasGrid';
 
@@ -111,7 +112,7 @@ const GuidePath: React.FC<{
       <path
         d={d}
         fill="none"
-        stroke={color}
+        stroke={resolveRulerColor(lineStyle, color)}
         strokeOpacity={opacity}
         strokeWidth={width}
         strokeDasharray={dash}
@@ -140,6 +141,39 @@ export const RulerOverlay: React.FC<RulerOverlayProps> = ({
   const dragTargetRef = useRef<DragTarget | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
   const [svgSize, setSvgSize] = useState({ w: 0, h: 0 });
+  const [hudOffset, setHudOffset] = useState<{ x: number; y: number }>(() => {
+    try {
+      const raw = localStorage.getItem('atelier_ruler_hud_offset');
+      if (raw) {
+        const p = JSON.parse(raw) as { x?: number; y?: number };
+        if (typeof p.x === 'number' && typeof p.y === 'number') return { x: p.x, y: p.y };
+      }
+    } catch { /* ignore */ }
+    return { x: 0, y: 0 };
+  });
+  const hudDragRef = useRef<{ pointerId: number; sx: number; sy: number; ox: number; oy: number } | null>(null);
+  const startHudDrag = (e: React.PointerEvent<HTMLElement>) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    hudDragRef.current = { pointerId: e.pointerId, sx: e.clientX, sy: e.clientY, ox: hudOffset.x, oy: hudOffset.y };
+  };
+  const moveHudDrag = (e: React.PointerEvent<HTMLElement>) => {
+    const d = hudDragRef.current;
+    if (!d || d.pointerId !== e.pointerId) return;
+    e.stopPropagation();
+    const nx = Math.max(-520, Math.min(520, Math.round(d.ox + (e.clientX - d.sx))));
+    const ny = Math.max(-4, Math.min(680, Math.round(d.oy + (e.clientY - d.sy))));
+    setHudOffset({ x: nx, y: ny });
+  };
+  const endHudDrag = (e: React.PointerEvent<HTMLElement>) => {
+    const d = hudDragRef.current;
+    if (!d || d.pointerId !== e.pointerId) return;
+    hudDragRef.current = null;
+    try { e.currentTarget.releasePointerCapture(e.pointerId); } catch { /* ignore */ }
+    try { localStorage.setItem('atelier_ruler_hud_offset', JSON.stringify(hudOffset)); } catch { /* ignore */ }
+  };
   const lineStyle = useSyncExternalStore(subscribeRulerLineStyle, getRulerLineStyle, getDefaultLineStyle);
 
   useEffect(() => {
@@ -718,7 +752,7 @@ export const RulerOverlay: React.FC<RulerOverlayProps> = ({
                 />
                 <circle cx={sCenter.x} cy={sCenter.y} r={4} fill="#FFFFFF" />
                 <text x={sCenter.x + 16} y={sCenter.y + 22} fill="#FDE68A" fontSize="11" fontWeight="bold">
-                  {`${vpLocked ? '🔒 ' : ''}${Math.round(cameraConfig.fov)}°`}
+                  {`${vpLocked ? '🔒 ' : ''}FOV ${Math.round(cameraConfig.fov)}°${Math.round(cameraConfig.roll) !== 0 ? ` · ${Math.round(cameraConfig.roll)}°` : ''}`}
                 </text>
               </g>
             );
@@ -1275,14 +1309,31 @@ export const RulerOverlay: React.FC<RulerOverlayProps> = ({
         })}
       </svg>
 
-      {/* On-canvas ruler bar: active mode, layer binding pill, quick adjuster and remove */}
+      {/* On-canvas ruler bar: active mode, layer binding pill, quick adjuster and remove (freely draggable) */}
       {isRulerVisible && (
         <div
           data-testid="ruler-hud-bar"
-          className="atelier-popover atelier-menu-in absolute left-1/2 top-3 z-30 flex -translate-x-1/2 select-none flex-wrap items-center gap-1.5 p-1.5 text-xs pointer-events-auto"
+          className="atelier-popover atelier-menu-in absolute left-1/2 z-30 flex select-none flex-wrap items-center gap-1.5 p-1.5 text-xs pointer-events-auto"
+          style={{ top: 12 + hudOffset.y, transform: `translateX(calc(-50% + ${hudOffset.x}px))` }}
           onPointerDown={(e) => e.stopPropagation()}
         >
-          <span className="flex items-center gap-1.5 pl-1.5 pr-1 font-medium text-neutral-100">
+          <span
+            data-testid="ruler-hud-drag"
+            title={t.dock.dragPanelHint}
+            onPointerDown={startHudDrag}
+            onPointerMove={moveHudDrag}
+            onPointerUp={endHudDrag}
+            onPointerCancel={endHudDrag}
+            onDoubleClick={() => {
+              setHudOffset({ x: 0, y: 0 });
+              try { localStorage.removeItem('atelier_ruler_hud_offset'); } catch { /* ignore */ }
+            }}
+            style={{ touchAction: 'none' }}
+            className="flex h-6 w-5 cursor-grab items-center justify-center rounded text-neutral-400 hover:bg-neutral-800 hover:text-neutral-200 active:cursor-grabbing"
+          >
+            <GripVertical className="h-3.5 w-3.5" />
+          </span>
+          <span className="flex items-center gap-1.5 pl-0.5 pr-1 font-medium text-neutral-100">
             <Compass className="h-3.5 w-3.5 text-indigo-400" />
             {activeModeLabel()}
           </span>

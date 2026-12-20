@@ -713,8 +713,15 @@ export function useSelectionTools(ctx: ToolContext) {
     Boolean(selectionEngineRef.current?.isNearSelectionEdge(local.x, local.y, selectionEdgeGrab(pointerType, zoom)));
   const beginSelectionMove = (local: Point, zoom: number, pointerType: string): boolean => {
     const engine = selectionEngineRef.current;
-    if (!engine || quickMaskActiveRef.current || engine.isMarqueeActive() || engine.isPolygonLassoActive()) return false;
+    if (!engine || engine.isMarqueeActive() || engine.isPolygonLassoActive()) return false;
     if (!isOnSelectionEdge(local, zoom, pointerType)) return false;
+    selectionMoveRef.current = { start: local, before: engine.exportSnapshot(), dx: 0, dy: 0 };
+    return true;
+  };
+  /** Move the painted Quick Mask anywhere on canvas with instant GPU live preview (used by Transform/Move tool in Quick Mask mode). */
+  const beginQuickMaskMove = (local: Point): boolean => {
+    const engine = selectionEngineRef.current;
+    if (!engine || !quickMaskActiveRef.current || !engine.hasSelection()) return false;
     selectionMoveRef.current = { start: local, before: engine.exportSnapshot(), dx: 0, dy: 0 };
     return true;
   };
@@ -851,7 +858,7 @@ export function useSelectionTools(ctx: ToolContext) {
     addLassoPoint,
     finishLasso,
     startMarquee, updateMarquee, finishMarquee, cancelMarquee,
-    isOnSelectionEdge, beginSelectionMove, updateSelectionMove, finishSelectionMove, cancelSelectionMove,
+    isOnSelectionEdge, beginSelectionMove, beginQuickMaskMove, updateSelectionMove, finishSelectionMove, cancelSelectionMove,
     handlePolygonPointerDown, updatePolygonHover, undoPolygonPoint, finishPolygonLasso, cancelPolygonLasso,
     handleSelectionKey,
   };

@@ -196,6 +196,15 @@ export const DEFAULT_SHORTCUTS: ShortcutItem[] = [
     currentCombo: 'Alt+KeyO',
   },
   {
+    id: 'tool_ruler',
+    category: 'toolbox',
+    toolScope: 'category',
+    name: '尺規工具 (Ruler)',
+    description: '切換透視、對稱、輔助線、廣角／魚眼／小星球與圓形／平行尺規',
+    defaultCombo: 'Alt+KeyR',
+    currentCombo: 'Alt+KeyR',
+  },
+  {
     id: 'tool_transform',
     category: 'toolbox',
     toolScope: 'category',

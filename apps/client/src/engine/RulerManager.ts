@@ -43,6 +43,8 @@ export interface BoundLayerRulerSource {
 
 export interface RulerState {
   mode: RulerMode;
+  /** Global snap toggle: when false, rulers stay visible as visual guides while brushes draw freely */
+  snapEnabled: boolean;
   symmetry: SymmetryConfig;
   perspective: PerspectiveConfig & { grid: PerspectiveGridConfig };
   parallel: ParallelConfig;
@@ -57,7 +59,7 @@ export interface RulerState {
 
 export type RulerChangeListener = (state: RulerState) => void;
 
-type RulerSettings = Omit<RulerState, 'guides' | 'canvasGrid' | 'boundSource'>;
+type RulerSettings = Omit<RulerState, 'guides' | 'canvasGrid' | 'boundSource' | 'snapEnabled'>;
 type PerspectiveGridUpdate = Partial<Omit<PerspectiveGridConfig, 'planes'>> & {
   planes?: Partial<PerspectiveGridConfig['planes']>;
 };
@@ -122,6 +124,7 @@ function createDefaultRulerSettings(): RulerSettings {
 function createDetachedRulerState(settings: RulerSettings): RulerState {
   return {
     ...structuredClone(settings),
+    snapEnabled: true,
     guides: { visible: true, items: [], selectedIds: [] },
     canvasGrid: { ...DEFAULT_CANVAS_GRID },
     boundSource: null,
@@ -577,11 +580,74 @@ export class RulerManager {
     this.lockedConcentricRadius = null;
   }
 
+  public setSnapEnabled(enabled: boolean) {
+    if (this.state.snapEnabled === enabled) return;
+    this.state = { ...this.state, snapEnabled: enabled };
+    this.notify();
+  }
+
+  public toggleSnapEnabled() {
+    this.setSnapEnabled(!this.state.snapEnabled);
+  }
+
+  /** Activate a ruler preset directly from the left-toolbar Ruler category sub-tools */
+  public activateRulerSubTool(subToolId: string) {
+    switch (subToolId) {
+      case 'ruler_symmetry':
+        this.setMode('symmetry');
+        break;
+      case 'ruler_guides':
+        this.setGuidesVisible(true);
+        if (!this.state.canvasGrid.enabled && this.state.guides.items.length === 0) {
+          this.updateCanvasGrid({ enabled: true });
+        }
+        break;
+      case 'ruler_1pt':
+        this.setMode('perspective');
+        this.updatePerspective({ mode: '1-point', grid: { ...this.state.perspective.grid, enabled: true } });
+        break;
+      case 'ruler_2pt':
+        this.setMode('perspective');
+        this.updatePerspective({ mode: '2-point', grid: { ...this.state.perspective.grid, enabled: true } });
+        break;
+      case 'ruler_3pt':
+        this.setMode('perspective');
+        this.updatePerspective({ mode: '3-point', grid: { ...this.state.perspective.grid, enabled: true } });
+        break;
+      case 'ruler_wide':
+        this.setMode('perspective');
+        this.updatePerspective({ mode: 'camera', grid: { ...this.state.perspective.grid, enabled: true } });
+        this.updateCamera({ projection: 'panini', fov: 128 });
+        break;
+      case 'ruler_fisheye':
+        this.setMode('perspective');
+        this.updatePerspective({ mode: 'camera', grid: { ...this.state.perspective.grid, enabled: true } });
+        this.updateCamera({ projection: 'equisolid', fov: 180 });
+        break;
+      case 'ruler_planet':
+        this.setMode('perspective');
+        this.updatePerspective({ mode: 'camera', grid: { ...this.state.perspective.grid, enabled: true } });
+        this.updateCamera({ projection: 'stereographic', fov: 265, pitch: -68, roll: 0 });
+        break;
+      case 'ruler_concentric':
+        this.setMode('concentric');
+        break;
+      case 'ruler_parallel':
+        this.setMode('parallel');
+        break;
+      case 'ruler_curve':
+        this.setMode('curve');
+        break;
+      default:
+        break;
+    }
+  }
+
   /**
    * Transforms input stroke point to snapped point based on active ruler
    */
   public snapPoint(currentPt: Point2D): { point: Point2D; snapped: boolean; axisLabel?: string } {
-    if (this.state.mode === 'off' || this.state.mode === 'symmetry' || this.state.boundSource?.enabled === false) {
+    if (!this.state.snapEnabled || this.state.mode === 'off' || this.state.mode === 'symmetry' || this.state.boundSource?.enabled === false) {
       return { point: currentPt, snapped: false };
     }
 
@@ -630,7 +696,7 @@ export class RulerManager {
    * If symmetry ruler is active, returns all mirrored counterpart points for stamping
    */
   public getSymmetryPoints(pt: Point2D): Point2D[] {
-    if (this.state.mode !== 'symmetry' || this.state.boundSource?.enabled === false) {
+    if (!this.state.snapEnabled || this.state.mode !== 'symmetry' || this.state.boundSource?.enabled === false) {
       return [pt];
     }
     return computeSymmetryPoints(pt, this.state.symmetry);

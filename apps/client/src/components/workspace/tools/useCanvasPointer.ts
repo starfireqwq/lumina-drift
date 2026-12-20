@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react';
 import type React from 'react';
 import type { LayerModel, ToolType } from '@atelier/shared';
 import { RulerManager } from '../../../engine/RulerManager';
+import { scene3dStore } from '../../../engine/reference3d/scene3dStore';
 import type { BrushProperties } from '../../../engine/BrushRenderer';
 import type { OutlineSettings } from '../../../engine/colorOutline';
 import { eraserStrokeProperties, loadBrushTool } from '../../../engine/brushToolSettings';
@@ -149,8 +150,12 @@ export function useCanvasPointer(ctx: ToolContext, tools: CanvasTools, deps: Poi
   /** Mouse / pen hover over the outline shows the move cursor */
   const updateSelectionMoveHover = (e: React.PointerEvent<HTMLDivElement>, local: Point) => {
     if (e.pointerType === 'touch') return;
-    const over = e.buttons === 0 && !isSpacePressedRef.current && canDragSelectionEdge(currentTool) &&
-      selection.isOnSelectionEdge(local, viewportRef.current?.getState().zoom ?? 1, e.pointerType);
+    const over =
+      e.buttons === 0 &&
+      !isSpacePressedRef.current &&
+      ((selection.isQuickMaskActive() && currentTool === 'transform' && Boolean(selectionEngineRef.current?.hasSelection())) ||
+        (canDragSelectionEdge(currentTool) &&
+          selection.isOnSelectionEdge(local, viewportRef.current?.getState().zoom ?? 1, e.pointerType)));
     if (over === selectionMoveHoverRef.current) return;
     selectionMoveHoverRef.current = over;
     if (containerRef.current) containerRef.current.style.cursor = over ? 'move' : '';
@@ -537,6 +542,14 @@ export function useCanvasPointer(ctx: ToolContext, tools: CanvasTools, deps: Poi
       if (at) pluginTool.onDown(e, at);
       return;
     }
+    // Quick Mask (快速遮色片): Transform/Move tool drags the ruby red mask directly with real-time live preview
+    if (selection.isQuickMaskActive() && currentTool === 'transform') {
+      const at = viewportRef.current?.screenToCanvas(e.clientX, e.clientY);
+      if (at && selection.beginQuickMaskMove(at)) {
+        selectionMovePointerRef.current = e.pointerId;
+        return;
+      }
+    }
     // Quick Mask (快速遮色片): brush/pencil/eraser paint the ruby red selection mask directly
     if (selection.isQuickMaskActive() && (
       eraserTail ||
@@ -565,10 +578,10 @@ export function useCanvasPointer(ctx: ToolContext, tools: CanvasTools, deps: Poi
       if (at) selection.startSelectBrush(at, currentTool === 'select_brush');
       return;
     }
-    // Object select mode interacts with the 3D overlay directly (never paints 2D pixels)
-    if (currentTool === 'object_select') return;
+    // Object select, ruler tool, or active 3D surface painting interacts with overlays directly (never paints 2D pixels)
+    if (currentTool === 'object_select' || currentTool === 'ruler' || (scene3dStore.getSurfacePaintActive() && scene3dStore.get().overlay.visible)) return;
     // Check & Auto-select Active Layer (Always allow seamless painting on reconnect)
-    const isReadOnlyTool = ['eyedropper', 'lasso', 'magic_wand', 'select_rect', 'select_ellipse', 'select_polygon', 'object_select'].includes(currentTool);
+    const isReadOnlyTool = ['eyedropper', 'lasso', 'magic_wand', 'select_rect', 'select_ellipse', 'select_polygon', 'object_select', 'ruler'].includes(currentTool);
     let targetLayer = activeLayer;
     if (!isReadOnlyTool && ctx.rejectAdjustmentPixels(targetLayer)) return;
     if (targetLayer?.layerType === 'group') {

@@ -21,7 +21,8 @@ export type MannequinPose = Partial<Record<MannequinJoint, Vec3>>;
 
 export const PROP_KINDS = [
   'folded_card', 'flat_card', 'mug',
-  'box', 'cube', 'cylinder', 'sphere', 'cone', 'floor', 'wall', 'doorWall', 'stairs', 'pillar',
+  'box', 'cube', 'sphere', 'cylinder', 'cone', 'wedge', 'plane', 'capsule', 'torus',
+  'floor', 'wall', 'doorWall', 'stairs', 'pillar',
   'table', 'chair', 'bed', 'bookshelf', 'sofa', 'car',
 ] as const;
 export type PropKind = typeof PROP_KINDS[number];
@@ -44,10 +45,16 @@ export interface Obj3D {
   /** Degrees, applied X then Y then Z */
   rotation: Vec3;
   scale: Vec3;
+  /** Optional local rotation/scale pivot offset (metres, default [0, 0, 0] = base center) */
+  pivot?: Vec3;
+  /** When true, prevents accidental selection/dragging on canvas while still acting as a snap target */
+  locked?: boolean;
   color: string;
   visible: boolean;
   /** Mannequin joint rotations (degrees) */
   pose?: MannequinPose;
+  /** Imported rigged model bone rotation offsets from rest pose (degrees, keyed by bone name) */
+  bonePose?: Record<string, Vec3>;
   /** Mannequin body build: 0.6 (child) … 1.3 (large) */
   build?: number;
   /** Optional surface-paint texture id (stored in IndexedDB for 3D direct painting) */
@@ -240,6 +247,24 @@ export function normalizeObject(raw: unknown): Obj3D | null {
   }
   if (typeof o.paintTextureId === 'string' && /^[\w-]{1,64}$/.test(o.paintTextureId)) {
     obj.paintTextureId = o.paintTextureId;
+  }
+  if (Array.isArray(o.pivot)) {
+    const pv = vec(o.pivot, [0, 0, 0], -50, 50);
+    if (pv[0] !== 0 || pv[1] !== 0 || pv[2] !== 0) obj.pivot = pv;
+  }
+  if (o.locked === true) obj.locked = true;
+  if (o.bonePose && typeof o.bonePose === 'object' && !Array.isArray(o.bonePose)) {
+    const bp: Record<string, Vec3> = {};
+    let count = 0;
+    for (const [boneName, rawRot] of Object.entries(o.bonePose as Record<string, unknown>)) {
+      if (count >= 120 || !boneName || boneName.length > 80 || !Array.isArray(rawRot)) continue;
+      const r = vec(rawRot, [0, 0, 0], -360, 360);
+      if (r[0] !== 0 || r[1] !== 0 || r[2] !== 0) {
+        bp[boneName] = r;
+        count += 1;
+      }
+    }
+    if (count > 0) obj.bonePose = bp;
   }
   return obj;
 }

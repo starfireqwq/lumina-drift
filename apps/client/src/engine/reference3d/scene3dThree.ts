@@ -10,11 +10,13 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader.js';
 import { GLTFExporter } from 'three/examples/jsm/exporters/GLTFExporter.js';
+import * as SkeletonUtils from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { clampLensFov, lensScale, type CameraPerspectiveConfig, type LensProjection } from '@atelier/shared';
 import { MANNEQUIN_JOINTS, type AmbientPresetId, type MannequinJoint, type Obj3D, type OverlayStyle, type PropKind, type Scene3D, type Scene3DLight } from './scene3d';
 import { getModel, scene3dStore } from './scene3dStore';
 import { AMBIENT_PRESET_PALETTES, buildCelGradientData, buildEnvironmentCanvas } from './scene3dLighting';
-import { resolveSnapTargetY } from './scene3dSnap';
+import { resolveSnapTargetY, type BoxBounds3D } from './scene3dSnap';
+import { computeBoxFaceRect, computeGridTile, type UVRect } from './scene3dUvAtlas';
 
 const DEG = Math.PI / 180;
 
@@ -51,10 +53,93 @@ const JOINTS: Record<MannequinJoint, JointSpec> = {
   ...limbs(-1, 'R'),
 } as Record<MannequinJoint, JointSpec>;
 
-const unitBox = new THREE.BoxGeometry(1, 1, 1);
 const unitCylinder = new THREE.CylinderGeometry(0.5, 0.5, 1, 24);
 const unitSphere = new THREE.SphereGeometry(0.5, 32, 16);
 const unitCone = new THREE.ConeGeometry(0.5, 1, 24);
+const unitPlane = new THREE.PlaneGeometry(1, 1, 1, 1);
+const unitCapsule = new THREE.CapsuleGeometry(0.32, 0.56, 8, 18);
+const unitTorus = new THREE.TorusGeometry(0.38, 0.14, 16, 32);
+
+function buildWedgeGeometry(): THREE.BufferGeometry {
+  // Right-triangular ramp prism spanning x∈[-0.5,0.5], y∈[-0.5,0.5], z∈[-0.5,0.5]
+  // Rises from front (+z, y=-0.5) to back (-z, y=+0.5); 5 disjoint UV tiles for 3D painting.
+  const pos: number[] = [];
+  const uv: number[] = [];
+  const idx: number[] = [];
+  const pushQuad = (a: number[], b: number[], c: number[], d: number[], tile: UVRect) => {
+    const base = pos.length / 3;
+    pos.push(...a, ...b, ...c, ...d);
+    const [u0, v0, u1, v1] = tile;
+    uv.push(u0, v0, u1, v0, u1, v1, u0, v1);
+    idx.push(base, base + 1, base + 2, base, base + 2, base + 3);
+  };
+  const pushTri = (a: number[], b: number[], c: number[], tile: UVRect) => {
+    const base = pos.length / 3;
+    pos.push(...a, ...b, ...c);
+    const [u0, v0, u1, v1] = tile;
+    uv.push(u0, v0, u1, v0, u0, v1);
+    idx.push(base, base + 1, base + 2);
+  };
+  // 0: Sloped ramp face (+y/+z normal)
+  pushQuad([-0.5, -0.5, 0.5], [0.5, -0.5, 0.5], [0.5, 0.5, -0.5], [-0.5, 0.5, -0.5], computeGridTile(0, 5));
+  // 1: Back vertical face (-z normal)
+  pushQuad([0.5, -0.5, -0.5], [-0.5, -0.5, -0.5], [-0.5, 0.5, -0.5], [0.5, 0.5, -0.5], computeGridTile(1, 5));
+  // 2: Bottom face (-y normal)
+  pushQuad([-0.5, -0.5, -0.5], [0.5, -0.5, -0.5], [0.5, -0.5, 0.5], [-0.5, -0.5, 0.5], computeGridTile(2, 5));
+  // 3: Left triangle (-x normal)
+  pushTri([-0.5, -0.5, -0.5], [-0.5, -0.5, 0.5], [-0.5, 0.5, -0.5], computeGridTile(3, 5));
+  // 4: Right triangle (+x normal)
+  pushTri([0.5, -0.5, 0.5], [0.5, -0.5, -0.5], [0.5, 0.5, -0.5], computeGridTile(4, 5));
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  g.setIndex(idx);
+  g.computeVertexNormals();
+  return g;
+}
+const unitWedge = buildWedgeGeometry();
+
+function createUnwrappedBoxGeometry(tile: UVRect): THREE.BoxGeometry {
+  const geom = new THREE.BoxGeometry(1, 1, 1);
+  const uv = geom.getAttribute('uv');
+  if (uv) {
+    for (let i = 0; i < uv.count; i++) {
+      const faceIdx = Math.floor(i / 4);
+      const [u0, v0, u1, v1] = computeBoxFaceRect(tile, faceIdx);
+      uv.setXY(i, u0 + uv.getX(i) * (u1 - u0), v0 + uv.getY(i) * (v1 - v0));
+    }
+    uv.needsUpdate = true;
+  }
+  return geom;
+}
+
+function cloneGeometryWithUVTile(source: THREE.BufferGeometry, tile: UVRect): THREE.BufferGeometry {
+  const geom = source.clone();
+  const uv = geom.getAttribute('uv');
+  if (uv) {
+    const [u0, v0, u1, v1] = tile;
+    const uw = u1 - u0;
+    const vh = v1 - v0;
+    for (let i = 0; i < uv.count; i++) {
+      uv.setXY(i, u0 + uv.getX(i) * uw, v0 + uv.getY(i) * vh);
+    }
+    uv.needsUpdate = true;
+  }
+  return geom;
+}
+
+const mannequinPartGeoms = new Map<string, { geom: THREE.BoxGeometry; tile: UVRect }>();
+function getMannequinPartGeom(partKey: string, partIndex: number, totalParts: number) {
+  let entry = mannequinPartGeoms.get(partKey);
+  if (!entry) {
+    const tile = computeGridTile(partIndex, totalParts);
+    entry = { geom: createUnwrappedBoxGeometry(tile), tile };
+    mannequinPartGeoms.set(partKey, entry);
+  }
+  return entry;
+}
+
+const propPartGeomsCache = new Map<string, Array<{ geom: THREE.BufferGeometry; tile: UVRect; isBox: boolean }>>();
 
 function block(geometry: THREE.BufferGeometry, size: [number, number, number], center: [number, number, number], material: THREE.Material) {
   const mesh = new THREE.Mesh(geometry, material);
@@ -69,6 +154,10 @@ function buildMannequin(material: THREE.Material): { body: THREE.Group; joints: 
   const body = new THREE.Group();
   body.name = 'body';
   const joints = new Map<MannequinJoint, THREE.Group>();
+  const boxedJoints = MANNEQUIN_JOINTS.filter((id) => Boolean(JOINTS[id].box));
+  const totalParts = boxedJoints.length + 1; // +1 for nose
+  let partCursor = 0;
+
   for (const id of MANNEQUIN_JOINTS) {
     const spec = JOINTS[id];
     const g = new THREE.Group();
@@ -76,14 +165,18 @@ function buildMannequin(material: THREE.Material): { body: THREE.Group; joints: 
     g.userData.joint = id;
     g.position.set(...spec.at);
     if (spec.box) {
-      const m = block(unitBox, spec.box.size, spec.box.center, material);
+      const { geom, tile } = getMannequinPartGeom(id, partCursor++, totalParts);
+      const m = block(geom, spec.box.size, spec.box.center, material);
       m.userData.joint = id;
+      m.userData.uvBoxTile = tile;
       g.add(m);
     }
     if (id === 'head') {
       // A small nose block shows which way the face looks
-      const nose = block(unitBox, [0.05, 0.05, 0.04], [0, 0.11, 0.13], material);
+      const { geom, tile } = getMannequinPartGeom('nose', totalParts - 1, totalParts);
+      const nose = block(geom, [0.05, 0.05, 0.04], [0, 0.11, 0.13], material);
       nose.userData.joint = id;
+      nose.userData.uvBoxTile = tile;
       g.add(nose);
     }
     joints.set(id, g);
@@ -94,7 +187,7 @@ function buildMannequin(material: THREE.Material): { body: THREE.Group; joints: 
 
 // ---------------------------------------------------------------- block props
 
-type Part = { g: 'box' | 'cyl' | 'sphere' | 'cone'; s: [number, number, number]; c: [number, number, number]; r?: [number, number, number] };
+type Part = { g: 'box' | 'cyl' | 'sphere' | 'cone' | 'wedge' | 'plane' | 'capsule' | 'torus'; s: [number, number, number]; c: [number, number, number]; r?: [number, number, number] };
 const B = (s: [number, number, number], c: [number, number, number], r?: [number, number, number]): Part => ({ g: 'box', s, c, r });
 const C = (s: [number, number, number], c: [number, number, number], r?: [number, number, number]): Part => ({ g: 'cyl', s, c, r });
 
@@ -104,6 +197,10 @@ function propParts(kind: PropKind): Part[] {
     case 'cylinder': return [C([0.8, 1, 0.8], [0, 0.5, 0])];
     case 'sphere': return [{ g: 'sphere', s: [1, 1, 1], c: [0, 0.5, 0] }];
     case 'cone': return [{ g: 'cone', s: [0.9, 1, 0.9], c: [0, 0.5, 0] }];
+    case 'wedge': return [{ g: 'wedge', s: [1, 0.8, 1], c: [0, 0.4, 0] }];
+    case 'plane': return [{ g: 'plane', s: [1.2, 1.2, 1], c: [0, 0.6, 0] }];
+    case 'capsule': return [{ g: 'capsule', s: [1, 1, 1], c: [0, 0.6, 0] }];
+    case 'torus': return [{ g: 'torus', s: [1, 1, 1], c: [0, 0.52, 0] }];
     case 'floor': return [B([6, 0.02, 6], [0, 0.01, 0])];
     case 'wall': return [B([4, 2.6, 0.15], [0, 1.3, 0])];
     case 'doorWall': return [
@@ -167,8 +264,32 @@ function buildFoldedCardGeometry(): THREE.BufferGeometry {
 
 const foldedCardGeom = buildFoldedCardGeometry();
 const flatCardGeom = new THREE.PlaneGeometry(1.4, 1.8, 1, 1);
-const mugBodyGeom = new THREE.CylinderGeometry(0.36, 0.33, 0.88, 36, 1, false);
-const mugHandleGeom = new THREE.TorusGeometry(0.22, 0.045, 14, 24, Math.PI);
+const mugBodyTile: UVRect = [0.01, 0.01, 0.78, 0.99];
+const mugHandleTile: UVRect = [0.80, 0.01, 0.99, 0.99];
+const mugBodyGeom = cloneGeometryWithUVTile(new THREE.CylinderGeometry(0.36, 0.33, 0.88, 36, 1, false), mugBodyTile);
+const mugHandleGeom = cloneGeometryWithUVTile(new THREE.TorusGeometry(0.22, 0.045, 14, 24, Math.PI), mugHandleTile);
+
+function getPropPartGeometries(kind: PropKind, parts: Part[]) {
+  let cached = propPartGeomsCache.get(kind);
+  if (!cached) {
+    cached = parts.map((p, idx) => {
+      const tile = computeGridTile(idx, parts.length);
+      if (p.g === 'box') return { geom: createUnwrappedBoxGeometry(tile), tile, isBox: true };
+      const base =
+        p.g === 'cyl' ? unitCylinder
+        : p.g === 'sphere' ? unitSphere
+        : p.g === 'cone' ? unitCone
+        : p.g === 'wedge' ? unitWedge
+        : p.g === 'plane' ? unitPlane
+        : p.g === 'capsule' ? unitCapsule
+        : unitTorus;
+      const geom = parts.length === 1 ? base : cloneGeometryWithUVTile(base, tile);
+      return { geom, tile, isBox: false };
+    });
+    propPartGeomsCache.set(kind, cached);
+  }
+  return cached;
+}
 
 function buildProp(kind: PropKind, material: THREE.Material): THREE.Group {
   const g = new THREE.Group();
@@ -193,17 +314,24 @@ function buildProp(kind: PropKind, material: THREE.Material): THREE.Group {
     body.position.set(0, 0.44, 0);
     body.castShadow = true;
     body.receiveShadow = true;
+    body.userData.uvTile = mugBodyTile;
     const handle = new THREE.Mesh(mugHandleGeom, material);
     handle.position.set(0.35, 0.46, 0);
     handle.rotation.z = -Math.PI / 2;
     handle.castShadow = true;
     handle.receiveShadow = true;
+    handle.userData.uvTile = mugHandleTile;
     g.add(body, handle);
     return g;
   }
-  for (const p of propParts(kind)) {
-    const geom = p.g === 'cyl' ? unitCylinder : p.g === 'sphere' ? unitSphere : p.g === 'cone' ? unitCone : unitBox;
-    const m = block(geom, p.s, p.c, material);
+  const parts = propParts(kind);
+  const geoms = getPropPartGeometries(kind, parts);
+  for (let i = 0; i < parts.length; i++) {
+    const p = parts[i];
+    const entry = geoms[i];
+    const m = block(entry.geom, p.s, p.c, material);
+    if (entry.isBox) m.userData.uvBoxTile = entry.tile;
+    else m.userData.uvTile = entry.tile;
     if (p.r) m.rotation.set(p.r[0] * DEG, p.r[1] * DEG, p.r[2] * DEG);
     g.add(m);
   }
@@ -267,11 +395,15 @@ export interface SurfacePaintTextures {
 
 interface Entry {
   root: THREE.Group;
+  /** Offset by -pivot inside root so root's origin acts as the live rotation/scale pivot */
+  pivotHolder: THREE.Group;
   signature: string;
   material: THREE.MeshStandardMaterial;
   toonMaterial: THREE.MeshToonMaterial;
   unlitMaterial: THREE.MeshBasicMaterial;
   joints?: Map<MannequinJoint, THREE.Group>;
+  bones?: Map<string, { bone: THREE.Bone; rest: [number, number, number] }>;
+  bonePoseKey?: string;
   body?: THREE.Group;
   poseKey?: string;
   paintRevision?: number;
@@ -324,7 +456,9 @@ export class Scene3DGraph {
     this.onAsyncChange = onAsyncChange;
     this.scene.add(this.objects, this.hemi, this.ambient, this.sun, this.sun.target);
     this.sun.castShadow = true;
-    this.sun.shadow.mapSize.set(2048, 2048);
+    const isMobileGpu = typeof window !== 'undefined' && (window.matchMedia?.('(pointer: coarse)').matches || Math.min(window.innerWidth, window.innerHeight) < 768);
+    const shadowSize = isMobileGpu ? 1024 : 2048;
+    this.sun.shadow.mapSize.set(shadowSize, shadowSize);
     const sc = this.sun.shadow.camera;
     sc.left = -12; sc.right = 12; sc.top = 12; sc.bottom = -12; sc.near = 0.5; sc.far = 80;
     this.sun.shadow.bias = -0.0006;
@@ -426,11 +560,14 @@ export class Scene3DGraph {
 
   private ensureCelTexture(light: Scene3DLight): THREE.DataTexture | null {
     if (light.shading === 'smooth') return null;
-    const key = `${light.shading}|${light.sharpness.toFixed(3)}|${light.celThreshold.toFixed(3)}|${light.shadowColor}`;
+    // Higher light intensity (> 1) pushes the terminator backward (smaller threshold -> wider 2/3-tone lit area);
+    // lower intensity (< 1) pulls it forward so shadows grow naturally.
+    const effectiveThreshold = Math.max(0.04, Math.min(0.96, light.celThreshold + (1.0 - light.intensity) * 0.24));
+    const key = `${light.shading}|${light.sharpness.toFixed(3)}|${effectiveThreshold.toFixed(3)}|${light.shadowColor}`;
     if (key === this.celKey && this.celTexture) return this.celTexture;
     this.celKey = key;
     this.celTexture?.dispose();
-    const data = buildCelGradientData(light.shading, light.sharpness, light.celThreshold, light.shadowColor, 256);
+    const data = buildCelGradientData(light.shading, light.sharpness, effectiveThreshold, light.shadowColor, 256);
     const tex = new THREE.DataTexture(data, 256, 1, THREE.RGBAFormat);
     tex.minFilter = THREE.LinearFilter;
     tex.magFilter = THREE.LinearFilter;
@@ -507,12 +644,19 @@ export class Scene3DGraph {
       e.root.rotation.set(o.rotation[0] * DEG, o.rotation[1] * DEG, o.rotation[2] * DEG, 'XYZ');
       e.root.scale.set(...o.scale);
       e.root.visible = o.visible;
+      const pv = o.pivot ?? [0, 0, 0];
+      e.pivotHolder.position.set(-pv[0], -pv[1], -pv[2]);
 
       const paint = (getSurfacePaintTextures(o.id) as SurfacePaintTextures | null) ?? null;
       const paintChanged = (paint?.revision ?? -1) !== (e.paintRevision ?? -1);
       if (paintChanged) {
+        const hadPaint = (e.paintRevision ?? -1) > 0;
+        const nowHasPaint = (paint?.revision ?? -1) > 0;
         e.paintRevision = paint?.revision ?? -1;
         this.bindPaintTextures(e, paint, o.color);
+        if (o.kind === 'model' && hadPaint !== nowHasPaint) {
+          this.applyStyleTo(e.root, e);
+        }
       }
       if (!paint) {
         e.material.color.set(o.color);
@@ -523,14 +667,17 @@ export class Scene3DGraph {
         e.toonMaterial.color.set('#ffffff');
         e.unlitMaterial.color.set('#ffffff');
       }
-      e.toonMaterial.gradientMap = celTex;
-      e.toonMaterial.needsUpdate = true;
+      if (e.toonMaterial.gradientMap !== celTex) {
+        e.toonMaterial.gradientMap = celTex;
+        e.toonMaterial.needsUpdate = true;
+      }
       const envBoost = light.ambient.mode === 'preset'
         ? AMBIENT_PRESET_PALETTES[light.ambient.preset].envIntensity
         : 1.35;
       e.material.envMapIntensity = Math.max(0.35, envBoost * (0.9 + light.ambient.intensity * 1.15));
 
       if (o.kind === 'mannequin') this.applyPose(e, o);
+      if (o.kind === 'model' && e.bones && e.bones.size > 0) this.applyModelBonePose(e, o);
     }
     for (const id of [...this.entries.keys()]) if (!seen.has(id)) this.dispose(id);
 
@@ -568,6 +715,7 @@ export class Scene3DGraph {
 
   private bindPaintTextures(e: Entry, paint: SurfacePaintTextures | null, baseColor: string) {
     if (paint) {
+      const structureChanged = e.material.map !== paint.albedoMap;
       e.material.map = paint.albedoMap;
       e.material.roughnessMap = paint.mrMap;
       e.material.metalnessMap = paint.mrMap;
@@ -581,7 +729,13 @@ export class Scene3DGraph {
       e.toonMaterial.side = THREE.DoubleSide;
       e.unlitMaterial.map = paint.albedoMap;
       e.unlitMaterial.side = THREE.DoubleSide;
-    } else {
+      // Only trigger GPU shader recompile when first binding textures; subsequent paint dabs upload via texture.needsUpdate!
+      if (structureChanged) {
+        e.material.needsUpdate = true;
+        e.toonMaterial.needsUpdate = true;
+        e.unlitMaterial.needsUpdate = true;
+      }
+    } else if (e.material.map !== null) {
       e.material.map = null;
       e.material.roughnessMap = null;
       e.material.metalnessMap = null;
@@ -591,10 +745,10 @@ export class Scene3DGraph {
       e.material.color.set(baseColor);
       e.toonMaterial.map = null;
       e.unlitMaterial.map = null;
+      e.material.needsUpdate = true;
+      e.toonMaterial.needsUpdate = true;
+      e.unlitMaterial.needsUpdate = true;
     }
-    e.material.needsUpdate = true;
-    e.toonMaterial.needsUpdate = true;
-    e.unlitMaterial.needsUpdate = true;
   }
 
   /** Keeps the shadow box around the camera so shadows stay sharp wherever it stands */
@@ -605,8 +759,11 @@ export class Scene3DGraph {
   }
 
   private build(o: Obj3D, signature: string): Entry {
-    const smoothSurface = o.prop === 'folded_card' || o.prop === 'flat_card' || o.prop === 'mug' || o.prop === 'sphere' || o.prop === 'cylinder';
-    const doubleSide = o.prop === 'folded_card' || o.prop === 'flat_card';
+    const smoothSurface =
+      o.prop === 'folded_card' || o.prop === 'flat_card' || o.prop === 'plane' ||
+      o.prop === 'mug' || o.prop === 'sphere' || o.prop === 'cylinder' ||
+      o.prop === 'cone' || o.prop === 'capsule' || o.prop === 'torus';
+    const doubleSide = o.prop === 'folded_card' || o.prop === 'flat_card' || o.prop === 'plane';
     const material = new THREE.MeshStandardMaterial({
       color: o.color,
       roughness: smoothSurface ? 0.72 : 0.85,
@@ -625,26 +782,31 @@ export class Scene3DGraph {
     });
     const root = new THREE.Group();
     root.userData.objectId = o.id;
-    const entry: Entry = { root, signature, material, toonMaterial, unlitMaterial };
+    const pivotHolder = new THREE.Group();
+    pivotHolder.userData.objectId = o.id;
+    root.add(pivotHolder);
+    const entry: Entry = { root, pivotHolder, signature, material, toonMaterial, unlitMaterial };
     if (o.kind === 'mannequin') {
       const { body, joints } = buildMannequin(material);
       body.scale.setScalar(o.build ?? 1);
-      root.add(body);
+      pivotHolder.add(body);
       entry.body = body;
       entry.joints = joints;
     } else if (o.kind === 'prop') {
-      root.add(buildProp(o.prop ?? 'box', material));
+      pivotHolder.add(buildProp(o.prop ?? 'box', material));
     } else if (o.modelHash) {
       const standIn = buildStandIn(o, material);
-      root.add(standIn);
+      pivotHolder.add(standIn);
       entry.standIn = { epoch: scene3dStore.getModelEpoch() };
       void loadModelTemplate(o.modelHash).then((template) => {
         if (!template || this.entries.get(o.id) !== entry) return;
-        root.remove(standIn);
+        pivotHolder.remove(standIn);
         standIn.geometry.dispose();
         (standIn.userData.edges as THREE.LineSegments | undefined)?.geometry.dispose();
         entry.standIn = undefined;
-        const copy = template.clone(true);
+        const copy = SkeletonUtils.clone(template);
+        const bones = new Map<string, { bone: THREE.Bone; rest: [number, number, number] }>();
+        let boneIdx = 0;
         copy.traverse((child) => {
           const mesh = child as THREE.Mesh;
           if (mesh.isMesh) {
@@ -652,8 +814,20 @@ export class Scene3DGraph {
             mesh.receiveShadow = true;
             mesh.userData.keepMaterial = true;
           }
+          const bone = child as THREE.Bone;
+          if (bone.isBone) {
+            const rawName = (bone.name || `Bone_${boneIdx}`).trim();
+            const uniqueName = bones.has(rawName) ? `${rawName}_${boneIdx}` : rawName;
+            boneIdx += 1;
+            bones.set(uniqueName, { bone, rest: [bone.rotation.x, bone.rotation.y, bone.rotation.z] });
+            bone.userData.modelBoneName = uniqueName;
+          }
         });
-        root.add(copy);
+        entry.bones = bones;
+        entry.bonePoseKey = undefined;
+        pivotHolder.add(copy);
+        if (o.bonePose) this.applyModelBonePose(entry, o);
+        root.traverse((child) => { child.userData.objectId = o.id; });
         this.applyStyleTo(root, entry);
         this.onAsyncChange();
       });
@@ -693,6 +867,46 @@ export class Scene3DGraph {
     e.root.position.copy(saved.p);
     e.root.rotation.copy(saved.r);
     e.root.scale.copy(saved.s);
+  }
+
+  private applyModelBonePose(e: Entry, o: Obj3D) {
+    if (!e.bones || e.bones.size === 0) return;
+    const key = JSON.stringify(o.bonePose ?? {});
+    if (e.bonePoseKey === key) return;
+    e.bonePoseKey = key;
+    for (const [name, info] of e.bones) {
+      const delta = o.bonePose?.[name];
+      if (delta) {
+        info.bone.rotation.set(
+          info.rest[0] + delta[0] * DEG,
+          info.rest[1] + delta[1] * DEG,
+          info.rest[2] + delta[2] * DEG,
+          'XYZ',
+        );
+      } else {
+        info.bone.rotation.set(info.rest[0], info.rest[1], info.rest[2], 'XYZ');
+      }
+    }
+  }
+
+  getModelBoneNames(id: string): string[] {
+    const bones = this.entries.get(id)?.bones;
+    return bones ? [...bones.keys()] : [];
+  }
+
+  getModelBone(id: string, boneName: string): THREE.Bone | null {
+    return this.entries.get(id)?.bones?.get(boneName)?.bone ?? null;
+  }
+
+  getModelBoneDeltaDeg(id: string, boneName: string): [number, number, number] | null {
+    const info = this.entries.get(id)?.bones?.get(boneName);
+    if (!info) return null;
+    const r = (rad: number) => Math.round((rad / DEG) * 10) / 10;
+    return [
+      r(info.bone.rotation.x - info.rest[0]),
+      r(info.bone.rotation.y - info.rest[1]),
+      r(info.bone.rotation.z - info.rest[2]),
+    ];
   }
 
   private dispose(id: string) {
@@ -760,11 +974,12 @@ export class Scene3DGraph {
         outline.scale.setScalar(outlineScale);
       }
 
+      const hasPaint = Boolean(entry && entry.paintRevision !== undefined && entry.paintRevision > 0);
       if (this.style === 'lineart') {
         mesh.material = this.depthOnly;
       } else if (this.style === 'silhouette') {
         mesh.material = this.flat;
-      } else if (entry && !mesh.userData.keepMaterial) {
+      } else if (entry && (!mesh.userData.keepMaterial || hasPaint)) {
         mesh.material = useUnlit ? entry.unlitMaterial : useCel ? entry.toonMaterial : entry.material;
       } else if (mesh.userData.keepMaterial && useCel) {
         if (!mesh.userData.celClone) {
@@ -777,8 +992,10 @@ export class Scene3DGraph {
           mesh.userData.celClone = toon;
         }
         const toon = mesh.userData.celClone as THREE.MeshToonMaterial;
-        toon.gradientMap = this.celTexture;
-        toon.needsUpdate = true;
+        if (toon.gradientMap !== this.celTexture) {
+          toon.gradientMap = this.celTexture;
+          toon.needsUpdate = true;
+        }
         mesh.material = toon;
       } else {
         mesh.material = mesh.userData.ownMaterial;
@@ -1011,6 +1228,87 @@ export interface RenderPictureOptions {
   style: OverlayStyle;
   /** Optional perspective floor reference grid shown only in interactive object select mode */
   showFloorGrid?: boolean;
+  /** True during active pointer drag/paint: uses faster interactive cubemap/shadow budget, sharpens on release */
+  interactive?: boolean;
+  /** True on touch/mobile/low-power devices: tightens interactive cubemap budget to keep dragging smooth */
+  mobilePerf?: boolean;
+}
+
+export interface SurfaceHitInfo {
+  objId: string;
+  baseColor: string;
+  uv: { u: number; v: number };
+  meshUuid: string;
+  faceGroup: number;
+  clipRect?: UVRect;
+  /** Ratio to scale brush pixel radius so stroke width stays physically consistent across UV atlas tiles */
+  uvScale: number;
+  /** Optional embedded albedo image from an imported model's UV material so painting layers on top of it */
+  seedImage?: CanvasImageSource | null;
+}
+
+const _vA = new THREE.Vector3();
+const _vB = new THREE.Vector3();
+const _vC = new THREE.Vector3();
+const _uvA = new THREE.Vector2();
+const _uvB = new THREE.Vector2();
+const _uvC = new THREE.Vector2();
+
+/** Extract UV hit coordinates, seam-clipping rectangle, and consistent physical brush UV scale from a Three.js Raycaster hit. */
+export function describeSurfaceHit(hit: THREE.Intersection, scene: Scene3D): SurfaceHitInfo | null {
+  if (!hit.uv) return null;
+  const objId = hit.object.userData.objectId as string | undefined;
+  if (!objId) return null;
+  const obj = scene.objects.find((x) => x.id === objId);
+  if (!obj) return null;
+
+  const mesh = hit.object as THREE.Mesh;
+  const faceGroup = hit.face ? Math.floor((hit.faceIndex ?? 0) / 2) : 0;
+  let clipRect: UVRect | undefined;
+  const boxTile = mesh.userData.uvBoxTile as UVRect | undefined;
+  const partTile = mesh.userData.uvTile as UVRect | undefined;
+  if (boxTile) {
+    clipRect = computeBoxFaceRect(boxTile, Math.min(5, faceGroup));
+  } else if (partTile) {
+    clipRect = partTile;
+  }
+
+  // Compute local UV-density (UV units per world meter) so brush thickness looks uniform on small atlas faces vs full-card UVs
+  let uvScale = 1;
+  if (hit.face && mesh.geometry) {
+    const pos = mesh.geometry.getAttribute('position');
+    const uvAttr = mesh.geometry.getAttribute('uv');
+    if (pos && uvAttr) {
+      _vA.fromBufferAttribute(pos, hit.face.a).applyMatrix4(mesh.matrixWorld);
+      _vB.fromBufferAttribute(pos, hit.face.b).applyMatrix4(mesh.matrixWorld);
+      _vC.fromBufferAttribute(pos, hit.face.c).applyMatrix4(mesh.matrixWorld);
+      _uvA.set(uvAttr.getX(hit.face.a), uvAttr.getY(hit.face.a));
+      _uvB.set(uvAttr.getX(hit.face.b), uvAttr.getY(hit.face.b));
+      _uvC.set(uvAttr.getX(hit.face.c), uvAttr.getY(hit.face.c));
+      const worldArea = _vB.clone().sub(_vA).cross(_vC.clone().sub(_vA)).length() * 0.5;
+      const uvArea = Math.abs((_uvB.x - _uvA.x) * (_uvC.y - _uvA.y) - (_uvC.x - _uvA.x) * (_uvB.y - _uvA.y)) * 0.5;
+      if (worldArea > 1e-6 && uvArea > 1e-8) {
+        // Baseline reference: Folded Card has ~0.58 UV units per world meter
+        const uvPerMeter = Math.sqrt(uvArea / worldArea);
+        uvScale = Math.max(0.12, Math.min(2.2, uvPerMeter / 0.58));
+      }
+    }
+  }
+
+  const ownMat = Array.isArray(mesh.userData.ownMaterial) ? mesh.userData.ownMaterial[0] : mesh.userData.ownMaterial;
+  const ownMap = (ownMat as THREE.MeshStandardMaterial | undefined)?.map;
+  const seedImage = (ownMap?.image as CanvasImageSource | undefined) ?? null;
+
+  return {
+    objId,
+    baseColor: obj.color,
+    uv: { u: hit.uv.x, v: hit.uv.y },
+    meshUuid: mesh.uuid,
+    faceGroup: boxTile ? Math.min(5, faceGroup) : 0,
+    clipRect,
+    uvScale,
+    seedImage,
+  };
 }
 
 /**
@@ -1021,8 +1319,11 @@ export class PictureRenderer {
   private renderer: THREE.WebGLRenderer;
   readonly graph: Scene3DGraph;
   private camera = new THREE.PerspectiveCamera();
+  private raycaster = new THREE.Raycaster();
   private curved: CurvedLensPass | null = null;
   private curvedSize = 0;
+  private lastW = 0;
+  private lastH = 0;
   readonly maxTile: number;
 
   constructor(onAsyncChange: () => void) {
@@ -1038,13 +1339,153 @@ export class PictureRenderer {
     this.graph.attachRenderer(this.renderer);
   }
 
-  render(o: RenderPictureOptions): HTMLCanvasElement {
-    const out = document.createElement('canvas');
-    out.width = Math.max(1, Math.round(o.outWidth));
-    out.height = Math.max(1, Math.round(o.outHeight));
-    const ctx = out.getContext('2d')!;
-    const sx = o.canvasWidth / out.width;
-    const sy = o.canvasHeight / out.height;
+  private setupRay(o: Pick<RenderPictureOptions, 'scene' | 'lens' | 'canvasWidth' | 'canvasHeight'>, canvasX: number, canvasY: number) {
+    this.graph.sync(o.scene);
+    this.graph.objects.updateMatrixWorld(true);
+    orientCamera(this.camera, o.lens, o.scene.camera);
+    setStraightFrustum(this.camera, o.lens, { x0: 0, y0: 0, x1: o.canvasWidth, y1: o.canvasHeight });
+    this.camera.updateMatrixWorld(true);
+    const ndcX = (canvasX / Math.max(1, o.canvasWidth)) * 2 - 1;
+    const ndcY = 1 - (canvasY / Math.max(1, o.canvasHeight)) * 2;
+    this.raycaster.setFromCamera(new THREE.Vector2(ndcX, ndcY), this.camera);
+  }
+
+  /** Pick a 3D object surface right from main canvas pixel coordinates (for direct 3D painting & object selection). */
+  pickSurfaceAt(
+    o: Pick<RenderPictureOptions, 'scene' | 'lens' | 'canvasWidth' | 'canvasHeight'>,
+    canvasX: number,
+    canvasY: number,
+  ): SurfaceHitInfo | null {
+    this.setupRay(o, canvasX, canvasY);
+    const hit = this.raycaster
+      .intersectObjects(this.graph.objects.children, true)
+      .find((h) => h.object.visible && !h.object.userData.edgeOf && !h.object.userData.outlineOf && h.uv);
+    return hit ? describeSurfaceHit(hit, o.scene) : null;
+  }
+
+  /** Intersect main-canvas pointer ray with a 3D plane (for 1:1 zoom-locked model dragging). */
+  intersectPlaneAt(
+    o: Pick<RenderPictureOptions, 'scene' | 'lens' | 'canvasWidth' | 'canvasHeight'>,
+    canvasX: number,
+    canvasY: number,
+    planePoint: [number, number, number],
+    planeNormal: [number, number, number] | 'camera',
+  ): [number, number, number] | null {
+    this.setupRay(o, canvasX, canvasY);
+    const origin = new THREE.Vector3(planePoint[0], planePoint[1], planePoint[2]);
+    const normal = planeNormal === 'camera'
+      ? new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion).normalize()
+      : new THREE.Vector3(planeNormal[0], planeNormal[1], planeNormal[2]).normalize();
+    const denom = Math.abs(this.raycaster.ray.direction.dot(normal));
+    if (denom < 0.035) return null; // avoid infinite projection near exact horizon grazing
+    const plane = new THREE.Plane().setFromNormalAndCoplanarPoint(normal, origin);
+    const out = new THREE.Vector3();
+    const ok = this.raycaster.ray.intersectPlane(plane, out);
+    if (!ok) return null;
+    // Clamp extreme projections to keep model sane
+    if (out.distanceTo(origin) > 120) return null;
+    return [out.x, out.y, out.z];
+  }
+
+  /** Return world-space camera basis vectors for zoom-accurate panning (left/right + up/down). */
+  cameraBasis(o: Pick<RenderPictureOptions, 'scene' | 'lens' | 'canvasWidth' | 'canvasHeight'>) {
+    orientCamera(this.camera, o.lens, o.scene.camera);
+    this.camera.updateMatrixWorld(true);
+    const right = new THREE.Vector3(1, 0, 0).applyQuaternion(this.camera.quaternion).normalize();
+    const up = new THREE.Vector3(0, 1, 0).applyQuaternion(this.camera.quaternion).normalize();
+    const forward = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion).normalize();
+    return {
+      pos: [this.camera.position.x, this.camera.position.y, this.camera.position.z] as [number, number, number],
+      right: [right.x, right.y, right.z] as [number, number, number],
+      up: [up.x, up.y, up.z] as [number, number, number],
+      forward: [forward.x, forward.y, forward.z] as [number, number, number],
+    };
+  }
+
+  /** Compute an object's world AABB relative to its `position` (pivot), for face-to-face magnetic snapping. */
+  getObjectWorldBoundsOffset(scene: Scene3D, objId: string): { minOffset: [number, number, number]; maxOffset: [number, number, number] } | null {
+    this.graph.sync(scene);
+    this.graph.objects.updateMatrixWorld(true);
+    const obj = scene.objects.find((o) => o.id === objId);
+    const root = this.graph.objects.children.find((c) => c.userData.objectId === objId);
+    if (!obj || !root) return null;
+    const box = new THREE.Box3().setFromObject(root);
+    if (box.isEmpty()) return null;
+    return {
+      minOffset: [box.min.x - obj.position[0], box.min.y - obj.position[1], box.min.z - obj.position[2]],
+      maxOffset: [box.max.x - obj.position[0], box.max.y - obj.position[1], box.max.z - obj.position[2]],
+    };
+  }
+
+  /** Collect solid world bounding boxes of all other visible objects (including locked walls/floors) for snapping. */
+  collectSnapBoxes(scene: Scene3D, excludeObjId: string): BoxBounds3D[] {
+    this.graph.sync(scene);
+    this.graph.objects.updateMatrixWorld(true);
+    const out: BoxBounds3D[] = [];
+    for (const o of scene.objects) {
+      if (!o.visible || o.id === excludeObjId) continue;
+      const root = this.graph.objects.children.find((c) => c.userData.objectId === o.id);
+      if (!root) continue;
+      const pivotWorld: [number, number, number] = [o.position[0], o.position[1], o.position[2]];
+      const meshes: THREE.Mesh[] = [];
+      root.traverse((child) => {
+        const m = child as THREE.Mesh;
+        if (m.isMesh && m.visible && !m.userData.edgeOf && !m.userData.outlineOf) meshes.push(m);
+      });
+      if (meshes.length > 0 && meshes.length <= 16) {
+        for (const m of meshes) {
+          const box = new THREE.Box3().setFromObject(m);
+          if (box.isEmpty()) continue;
+          out.push({
+            objId: o.id,
+            name: o.name,
+            min: [box.min.x, box.min.y, box.min.z],
+            max: [box.max.x, box.max.y, box.max.z],
+            pivotWorld,
+          });
+        }
+      } else {
+        const box = new THREE.Box3().setFromObject(root);
+        if (!box.isEmpty()) {
+          out.push({
+            objId: o.id,
+            name: o.name,
+            min: [box.min.x, box.min.y, box.min.z],
+            max: [box.max.x, box.max.y, box.max.z],
+            pivotWorld,
+          });
+        }
+      }
+    }
+    return out;
+  }
+
+  /** Project a 3D world point to main-canvas pixel coordinates for live snap contact indicators. */
+  projectWorldPoint(
+    o: Pick<RenderPictureOptions, 'scene' | 'lens' | 'canvasWidth' | 'canvasHeight'>,
+    worldPoint: [number, number, number],
+  ): { x: number; y: number } | null {
+    orientCamera(this.camera, o.lens, o.scene.camera);
+    setStraightFrustum(this.camera, o.lens, { x0: 0, y0: 0, x1: o.canvasWidth, y1: o.canvasHeight });
+    this.camera.updateMatrixWorld(true);
+    const v = new THREE.Vector3(worldPoint[0], worldPoint[1], worldPoint[2]).project(this.camera);
+    if (!Number.isFinite(v.x) || !Number.isFinite(v.y) || v.z > 1) return null;
+    return {
+      x: ((v.x + 1) * 0.5) * o.canvasWidth,
+      y: ((1 - v.y) * 0.5) * o.canvasHeight,
+    };
+  }
+
+  /** Fast render directly into an existing persistent `<canvas>` (avoids DOM churn & WebGL resize stalls). */
+  renderToCanvas(o: RenderPictureOptions, target: HTMLCanvasElement): HTMLCanvasElement {
+    const outW = Math.max(1, Math.round(o.outWidth));
+    const outH = Math.max(1, Math.round(o.outHeight));
+    if (target.width !== outW) target.width = outW;
+    if (target.height !== outH) target.height = outH;
+    const ctx = target.getContext('2d')!;
+    ctx.clearRect(0, 0, outW, outH);
+    const sx = o.canvasWidth / outW;
+    const sy = o.canvasHeight / outH;
     this.graph.sync(o.scene);
     this.graph.setStyle(o.style);
     this.graph.floorGrid.visible = Boolean(o.showFloorGrid);
@@ -1052,7 +1493,10 @@ export class PictureRenderer {
     orientCamera(this.camera, o.lens, o.scene.camera);
     const curved = (o.lens.projection ?? 'rectilinear') !== 'rectilinear';
     if (curved) {
-      const size = cubeSizeFor(o.lens, out.width * sx, Math.min(4096, this.renderer.capabilities.maxCubemapSize));
+      const maxCubeCap = o.interactive
+        ? (o.mobilePerf ? 256 : 512)
+        : (o.mobilePerf ? 1024 : Math.min(4096, this.renderer.capabilities.maxCubemapSize));
+      const size = cubeSizeFor(o.lens, outW * sx, maxCubeCap);
       if (!this.curved || this.curvedSize !== size) {
         this.curved?.dispose();
         this.curved = new CurvedLensPass(size);
@@ -1060,12 +1504,16 @@ export class PictureRenderer {
       }
     }
     const tile = this.maxTile;
-    for (let ty = 0; ty < out.height; ty += tile) {
-      for (let tx = 0; tx < out.width; tx += tile) {
-        const w = Math.min(tile, out.width - tx);
-        const h = Math.min(tile, out.height - ty);
+    for (let ty = 0; ty < outH; ty += tile) {
+      for (let tx = 0; tx < outW; tx += tile) {
+        const w = Math.min(tile, outW - tx);
+        const h = Math.min(tile, outH - ty);
         const region = { x0: tx * sx, y0: ty * sy, x1: (tx + w) * sx, y1: (ty + h) * sy };
-        this.renderer.setSize(w, h, false);
+        if (this.lastW !== w || this.lastH !== h) {
+          this.renderer.setSize(w, h, false);
+          this.lastW = w;
+          this.lastH = h;
+        }
         this.renderer.setClearColor(0x000000, 0);
         this.renderer.clear();
         if (curved) this.curved!.render(this.renderer, this.graph.scene, this.camera, o.lens, region);
@@ -1076,7 +1524,12 @@ export class PictureRenderer {
         ctx.drawImage(this.renderer.domElement, 0, 0, w, h, tx, ty, w, h);
       }
     }
-    return out;
+    return target;
+  }
+
+  render(o: RenderPictureOptions): HTMLCanvasElement {
+    const out = document.createElement('canvas');
+    return this.renderToCanvas(o, out);
   }
 
   dispose() {

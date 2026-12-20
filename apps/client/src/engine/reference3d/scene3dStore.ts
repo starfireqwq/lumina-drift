@@ -27,6 +27,9 @@ let edited = false;
 let modelEpoch = 0;
 let selectedObjectId: string | null = null;
 let surfacePaintActive = false;
+let magneticSnapEnabled = true;
+let snapPivotEnabled = true;
+let snapGridEnabled = false;
 
 const emit = () => {
   revision += 1;
@@ -167,6 +170,24 @@ export const scene3dStore = {
   setSurfacePaintActive(active: boolean) {
     if (surfacePaintActive === active) return;
     surfacePaintActive = active;
+    emit();
+  },
+  getMagneticSnap: () => magneticSnapEnabled,
+  setMagneticSnap(enabled: boolean) {
+    if (magneticSnapEnabled === enabled) return;
+    magneticSnapEnabled = enabled;
+    emit();
+  },
+  getSnapPivot: () => snapPivotEnabled,
+  setSnapPivot(enabled: boolean) {
+    if (snapPivotEnabled === enabled) return;
+    snapPivotEnabled = enabled;
+    emit();
+  },
+  getSnapGrid: () => snapGridEnabled,
+  setSnapGrid(enabled: boolean) {
+    if (snapGridEnabled === enabled) return;
+    snapGridEnabled = enabled;
     emit();
   },
   /** A .lumina file brought its own scene: it replaces this canvas's scene */

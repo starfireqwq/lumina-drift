@@ -84,6 +84,7 @@ export function useTransformTool(
   const transformSourceCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const transformInitialBoxRef = useRef<TransformBox>({ x: 0, y: 0, width: 200, height: 200, rotation: 0 });
   const isPasteRef = useRef(false);
+  const quickMaskOnlyRef = useRef(false);
   const inPlaceRef = useRef<InPlaceTransform | null>(null);
   // The selection lifted with the pixels (alpha = coverage): transformed with them on apply, so the
   // selection follows the moved content instead of being dropped
@@ -434,6 +435,71 @@ export function useTransformTool(
       return;
     }
     if (pendingTransformRef.current) return;
+
+    // Quick Mask mode: Transform moves/scales/rotates the ruby-red Quick Mask itself with real-time live preview
+    const qmEngine = selectionEngineRef.current;
+    if (mode === 'transform' && qmEngine?.isQuickMaskMode() && qmEngine.hasSelection() && canvas) {
+      const mask = qmEngine.getMaskData();
+      if (mask && mask.activePixelCount > 0) {
+        const minX = Math.max(0, mask.bounds.minX);
+        const minY = Math.max(0, mask.bounds.minY);
+        const maxX = Math.min(mask.width - 1, mask.bounds.maxX);
+        const maxY = Math.min(mask.height - 1, mask.bounds.maxY);
+        const w = maxX - minX + 1;
+        const h = maxY - minY + 1;
+        if (w > 0 && h > 0) {
+          const maskCanvas = document.createElement('canvas');
+          maskCanvas.width = w;
+          maskCanvas.height = h;
+          const mCtx = maskCanvas.getContext('2d')!;
+          const mImg = mCtx.createImageData(w, h);
+          const mPx = mImg.data;
+
+          const previewCanvas = document.createElement('canvas');
+          previewCanvas.width = w;
+          previewCanvas.height = h;
+          const pCtx = previewCanvas.getContext('2d')!;
+          const pImg = pCtx.createImageData(w, h);
+          const pPx = pImg.data;
+
+          for (let row = 0; row < h; row++) {
+            const srcRow = (minY + row) * mask.width;
+            for (let col = 0; col < w; col++) {
+              const cov = mask.data[srcRow + minX + col];
+              if (!cov) continue;
+              const k = (row * w + col) * 4;
+              mPx[k] = mPx[k + 1] = mPx[k + 2] = 255;
+              mPx[k + 3] = cov;
+              pPx[k] = 239;
+              pPx[k + 1] = 68;
+              pPx[k + 2] = 68;
+              pPx[k + 3] = Math.max(1, Math.round((cov * 122) / 255));
+            }
+          }
+          mCtx.putImageData(mImg, 0, 0);
+          pCtx.putImageData(pImg, 0, 0);
+
+          const selBefore = qmEngine.exportSnapshot();
+          const initialBox: TransformBox = { x: minX, y: minY, width: w, height: h, rotation: 0 };
+          quickMaskOnlyRef.current = true;
+          transformMaskCanvasRef.current = maskCanvas;
+          transformSelectionBeforeRef.current = selBefore;
+          transformLayerIdRef.current = layer?.id ?? '__quick_mask__';
+          transformTargetIdsRef.current = [];
+          transformInitialBoxRef.current = initialBox;
+          transformSourceCanvasRef.current = previewCanvas;
+          meshWarpInitialBoundsRef.current = { minX, minY, width: w, height: h };
+          setTransformBox(initialBox);
+          setTransformPreviewUrl(previewCanvas.toDataURL());
+          setDistortMode('transform');
+          setIsTransformActive(true);
+          qmEngine.setOverlayHidden(true);
+          ctx.requestRender();
+          return;
+        }
+      }
+    }
+
     const multi = layer && mode !== 'puppet' ? multiSelectTargets(layer) : null;
     const isGroup = layer?.layerType === 'group' || Boolean(multi);
     if (!layer || (!isGroup && !canEditPixels(layer))) {
@@ -600,6 +666,10 @@ export function useTransformTool(
       ctx.layerManagerRef.current?.setTransformPreview(null);
     }
     isPasteRef.current = false;
+    if (quickMaskOnlyRef.current) {
+      quickMaskOnlyRef.current = false;
+      selectionEngineRef.current?.setOverlayHidden(false);
+    }
     transformMaskCanvasRef.current = null;
     transformSelectionBeforeRef.current = null;
     transformLayerIdRef.current = null;
@@ -785,6 +855,34 @@ export function useTransformTool(
 
   /** Returns true when the selection was moved with the content (else the caller drops it) */
   const applyTransform = (): boolean => {
+    if (quickMaskOnlyRef.current) {
+      const initBox = transformInitialBoxRef.current;
+      const curBox = transformBox;
+      const selBefore = transformSelectionBeforeRef.current;
+      if (curBox !== initBox) {
+        moveSelectionWith(curBox, initBox);
+        const selAfter = selectionEngineRef.current?.exportSnapshot() ?? null;
+        const effectiveUserId = ctx.userRef.current?.id || user?.id || 'guest';
+        const layerId = activeLayerRef.current?.id ?? transformLayerIdRef.current ?? '__quick_mask__';
+        scopedUndoRef.current.push({
+          opId: `op_quickmask_transform_${Date.now()}`,
+          userId: effectiveUserId,
+          layerId,
+          opType: 'STROKE',
+          beforeTiles: [],
+          afterTiles: [],
+          selectionBefore: selBefore,
+          selectionAfter: selAfter,
+          timestamp: Date.now(),
+          desc: '移動快速遮色片',
+        });
+        updateUndoRedoState();
+        refreshSelection();
+      }
+      finishTransform();
+      ctx.requestRender();
+      return true;
+    }
     const live = inPlaceRef.current;
     if (live) {
       if (applyingGroupRef.current) return false;
@@ -941,6 +1039,11 @@ export function useTransformTool(
   };
 
   const cancelTransform = () => {
+    if (quickMaskOnlyRef.current) {
+      finishTransform();
+      ctx.requestRender();
+      return;
+    }
     // Put the lifted pixels back: ping-pong still holds the layer as it was before the lift
     const lm = layerManagerRef.current;
     // An in-place preview lifted nothing: clearing the preview puts the layers back

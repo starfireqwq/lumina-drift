@@ -11,10 +11,14 @@ import {
 } from '../src/engine/reference3d/scene3dKeyframes.ts';
 import {
   computeCameraDollyXZ,
+  computeMagneticSnap,
   computePlaneMoveXZ,
+  findNearestObjectPivot,
   resolveSnapTargetY,
+  shiftPivotKeepInPlace,
   snapAngleDeg,
 } from '../src/engine/reference3d/scene3dSnap.ts';
+import { computeBoxFaceRect, computeGridTile, uvRectsOverlap, type UVRect } from '../src/engine/reference3d/scene3dUvAtlas.ts';
 
 test('normalizeScene3D upgrades legacy light payloads with cel shading and ambient defaults', () => {
   const normalized = normalizeScene3D({
@@ -126,4 +130,124 @@ test('plane move XZ, camera dolly XZ, and 15-degree angle snap behave cleanly', 
 
   assert.equal(snapAngleDeg(23, 15), 30);
   assert.equal(snapAngleDeg(-8, 15), -15);
+});
+
+test('non-overlapping UV atlas guarantees zero face overlaps across all 18 mannequin parts (108 faces) and multi-part props', () => {
+  for (const partCount of [1, 3, 5, 6, 8, 18]) {
+    const rects: UVRect[] = [];
+    for (let p = 0; p < partCount; p++) {
+      const tile = computeGridTile(p, partCount);
+      for (let f = 0; f < 6; f++) {
+        const r = computeBoxFaceRect(tile, f);
+        assert.ok(r[0] >= 0 && r[1] >= 0 && r[2] <= 1 && r[3] <= 1, 'UV rect stays within [0, 1]');
+        assert.ok(r[2] > r[0] && r[3] > r[1], 'UV rect has positive area');
+        rects.push(r);
+      }
+    }
+    for (let i = 0; i < rects.length; i++) {
+      for (let j = i + 1; j < rects.length; j++) {
+        assert.equal(uvRectsOverlap(rects[i], rects[j]), false, `partCount=${partCount} face ${i} must not overlap face ${j}`);
+      }
+    }
+  }
+});
+
+test('shiftPivotKeepInPlace keeps world vertices fixed under arbitrary rotation and scale', () => {
+  const pos: [number, number, number] = [1, 0.5, -3];
+  const rot: [number, number, number] = [15, 40, -10];
+  const scale: [number, number, number] = [2, 1.5, 0.8];
+  const shifted = shiftPivotKeepInPlace({
+    position: pos,
+    rotation: rot,
+    scale,
+    currentPivot: [0, 0, 0],
+    nextPivot: [-0.5, 0.25, 0.1],
+  });
+  assert.deepEqual(shifted.pivot, [-0.5, 0.25, 0.1]);
+  // Shifting back to [0, 0, 0] must return to the original world position within rounding tolerance
+  const back = shiftPivotKeepInPlace({
+    position: shifted.position,
+    rotation: rot,
+    scale,
+    currentPivot: shifted.pivot,
+    nextPivot: [0, 0, 0],
+  });
+  assert.equal(back.pivot, undefined);
+  assert.ok(Math.abs(back.position[0] - pos[0]) < 0.005);
+  assert.ok(Math.abs(back.position[1] - pos[1]) < 0.005);
+  assert.ok(Math.abs(back.position[2] - pos[2]) < 0.005);
+});
+
+test('computeMagneticSnap snaps face-to-face, prevents box penetration, and supports pivot-to-pivot snap', () => {
+  const wall = {
+    objId: 'wall-1',
+    name: '牆壁',
+    min: [0, 0, -5] as [number, number, number],
+    max: [4, 2.6, -4.8] as [number, number, number],
+    pivotWorld: [2, 0, -4.9] as [number, number, number],
+  };
+  // Moving 1x1x1 box approaching front of wall (+Z face at -4.8): candidate center at z=-4.2 => minZ=-4.7 (0.1m away)
+  const faceRes = computeMagneticSnap({
+    candidatePos: [1.5, 0, -4.2],
+    minOffset: [-0.5, 0, -0.5],
+    maxOffset: [0.5, 1, 0.5],
+    others: [wall],
+    snapFace: true,
+    snapPivot: false,
+    preventPenetration: true,
+    lockY: true,
+  });
+  assert.equal(faceRes.snapped, true);
+  assert.equal(faceRes.position[2], -4.3); // minZ = -4.3 - 0.5 = -4.8 flush against wall maxZ!
+
+  // Pushing box *into* the wall (candidate z=-4.5 => minZ=-5.0 clips 0.2m inside wall): MTV ejects cleanly to -4.3!
+  const antiClip = computeMagneticSnap({
+    candidatePos: [1.5, 0, -4.5],
+    minOffset: [-0.5, 0, -0.5],
+    maxOffset: [0.5, 1, 0.5],
+    others: [wall],
+    snapFace: true,
+    snapPivot: false,
+    preventPenetration: true,
+    lockY: true,
+  });
+  assert.equal(antiClip.snapped, true);
+  assert.ok(antiClip.position[2] - 0.5 >= -4.801 || antiClip.position[2] + 0.5 <= -4.999, 'Must not penetrate wall');
+
+  // Pivot-to-pivot snap within threshold
+  const pivotRes = computeMagneticSnap({
+    candidatePos: [2.1, 0, -4.85],
+    minOffset: [-0.25, 0, -0.25],
+    maxOffset: [0.25, 0.5, 0.25],
+    others: [wall],
+    snapFace: true,
+    snapPivot: true,
+    lockY: true,
+  });
+  assert.equal(pivotRes.guides[0]?.kind, 'pivot');
+  assert.deepEqual(pivotRes.position, [2, 0, -4.9]);
+
+  const nearest = findNearestObjectPivot([2.2, 0, -4.7], [{ id: 'w', name: 'Wall', position: [2, 0, -4.9] }]);
+  assert.equal(nearest?.id, 'w');
+});
+
+test('normalizeScene3D preserves locked flag, pivot, bonePose, and new basic primitives', () => {
+  const s = normalizeScene3D({
+    version: 1,
+    objects: [
+      { id: 'w1', kind: 'prop', prop: 'wedge', name: 'Slope', position: [0, 0, -3], rotation: [0, 0, 0], scale: [1, 2, 3], pivot: [-0.5, 0, 0], locked: true },
+      { id: 'p1', kind: 'prop', prop: 'plane', name: 'Board', position: [1, 0, -3], rotation: [0, 0, 0], scale: [1, 1, 1] },
+      { id: 'c1', kind: 'prop', prop: 'capsule', name: 'Cap', position: [2, 0, -3], rotation: [0, 0, 0], scale: [1, 1, 1] },
+      { id: 't1', kind: 'prop', prop: 'torus', name: 'Ring', position: [3, 0, -3], rotation: [0, 0, 0], scale: [1, 1, 1] },
+      { id: 'm1', kind: 'model', modelHash: '0123456789abcdef0123456789abcdef', name: 'Rig', position: [0, 0, -4], rotation: [0, 0, 0], scale: [1, 1, 1], bonePose: { Head: [10, -25, 5] } },
+    ],
+  });
+  assert.equal(s.objects.length, 5);
+  assert.equal(s.objects[0].prop, 'wedge');
+  assert.equal(s.objects[0].locked, true);
+  assert.deepEqual(s.objects[0].pivot, [-0.5, 0, 0]);
+  assert.equal(s.objects[1].prop, 'plane');
+  assert.equal(s.objects[2].prop, 'capsule');
+  assert.equal(s.objects[3].prop, 'torus');
+  assert.deepEqual(s.objects[4].bonePose?.Head, [10, -25, 5]);
 });
