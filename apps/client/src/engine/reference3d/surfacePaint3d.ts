@@ -139,7 +139,7 @@ function ensureSurface(objId: string, baseColor: string): PaintSurfaceEntry {
       albedoMap: createCanvasTexture(albedoCanvas, true),
       mrMap: createCanvasTexture(mrCanvas, false),
       bumpMap: createCanvasTexture(bumpCanvas, false),
-      bumpScale: 0.045,
+      bumpScale: 0.085,
       revision: 1,
     },
     undoStack: [],

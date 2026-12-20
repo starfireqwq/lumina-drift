@@ -146,11 +146,13 @@ export function buildEnvironmentCanvas(preset: AmbientPresetId, tintHex?: string
   };
 
   if (preset === 'metallicStudio') {
-    drawSoftbox(36, 18, 170, 56, '#ffffff', 0.98);
-    drawSoftbox(260, 26, 195, 62, '#fff7ed', 0.96);
-    drawSoftbox(110, 96, 85, 42, '#fef08a', 0.85);
-    drawSoftbox(350, 92, 110, 44, '#e0f2fe', 0.82);
-    drawSoftbox(18, 152, 476, 18, '#fde68a', 0.32);
+    // High-contrast studio light strips across all azimuths so rotating foil cards sweeps bright specular reflections
+    drawSoftbox(0, 12, 512, 34, '#ffffff', 0.98);
+    drawSoftbox(24, 58, 128, 72, '#fffbeb', 1.0);
+    drawSoftbox(196, 52, 118, 80, '#ffffff', 1.0);
+    drawSoftbox(366, 60, 122, 70, '#fef08a', 0.96);
+    drawSoftbox(95, 146, 130, 32, '#fde68a', 0.72);
+    drawSoftbox(295, 142, 140, 34, '#e0f2fe', 0.68);
   } else if (preset === 'warmSun') {
     ctx.save();
     const sun = ctx.createRadialGradient(340, 74, 4, 340, 74, 54);

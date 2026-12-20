@@ -438,6 +438,9 @@ export const MCP_CANVAS_READ_TOOLS = [
   'pixels.read_region',
   'timeline.get_state',
   'keyframes.list',
+  'scene3d.get_state',
+  'materials.list',
+  'material_brush.get_state',
 ] as const;
 
 export const MCP_CANVAS_WRITE_TOOLS = [
@@ -446,6 +449,10 @@ export const MCP_CANVAS_WRITE_TOOLS = [
   'pixels.fill_rect',
   'timeline.set_frame',
   'keyframes.set',
+  'scene3d.set_light',
+  'scene3d.add_object',
+  'scene3d.set_keyframe',
+  'material_brush.set_preset',
 ] as const;
 
 export type McpCanvasReadTool = (typeof MCP_CANVAS_READ_TOOLS)[number];

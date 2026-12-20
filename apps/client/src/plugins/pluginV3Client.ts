@@ -14,6 +14,19 @@ import {
   type V3RuntimeEnvironment,
   type V3RuntimePolicyDecision,
 } from './pluginV3Policy';
+import { scene3dStore } from '../engine/reference3d/scene3dStore';
+import {
+  PROP_KINDS,
+  createMannequin,
+  createProp,
+  type AmbientPresetId,
+  type PropKind,
+  type Scene3DKeyframe,
+  type ShadingStyle,
+} from '../engine/reference3d/scene3d';
+import { captureScene3DKeyframe, upsertScene3DKeyframe } from '../engine/reference3d/scene3dKeyframes';
+import { filterMaterialItems, materialLibraryStore } from '../services/materialLibrary';
+import { MATERIAL_BRUSH_PRESETS, materialBrushStore, type MaterialBrushPresetId } from '../engine/materialBrush';
 
 export interface TrustedBridgeToolProfileView {
   id: string;
@@ -629,6 +642,138 @@ export async function executeMcpCanvasTool(options: {
       const { layerId, ...kf } = args;
       const res = await rpc('keyframes.set', { layerId, keyframe: kf });
       return { result: res.result, mutated: true };
+    }
+
+    case 'scene3d.get_state': {
+      const sc = scene3dStore.get();
+      return {
+        result: {
+          selectedObjectId: scene3dStore.getSelectedObjectId(),
+          objectCount: sc.objects.length,
+          objects: sc.objects.map((o) => ({
+            id: o.id,
+            kind: o.kind,
+            prop: o.prop,
+            name: o.name,
+            visible: o.visible,
+            color: o.color,
+            position: o.position,
+            rotation: o.rotation,
+            scale: o.scale,
+          })),
+          light: sc.light,
+          overlay: sc.overlay,
+          keyframeFrames: (sc.keyframes ?? []).map((k) => k.frame),
+        },
+        mutated: false,
+      };
+    }
+
+    case 'scene3d.set_light': {
+      scene3dStore.update((d) => {
+        if (typeof args.azimuth === 'number' && Number.isFinite(args.azimuth)) d.light.azimuth = args.azimuth;
+        if (typeof args.elevation === 'number' && Number.isFinite(args.elevation)) d.light.elevation = args.elevation;
+        if (typeof args.intensity === 'number' && Number.isFinite(args.intensity)) d.light.intensity = args.intensity;
+        if (typeof args.color === 'string' && /^#[0-9a-f]{6}$/i.test(args.color)) d.light.color = args.color.toLowerCase();
+        if (typeof args.shadows === 'boolean') d.light.shadows = args.shadows;
+        if (typeof args.receiveLight === 'boolean') d.light.receiveLight = args.receiveLight;
+        if (args.shading === 'smooth' || args.shading === 'cel2' || args.shading === 'cel3') d.light.shading = args.shading as ShadingStyle;
+        if (typeof args.sharpness === 'number' && Number.isFinite(args.sharpness)) d.light.sharpness = args.sharpness;
+        if (typeof args.celThreshold === 'number' && Number.isFinite(args.celThreshold)) d.light.celThreshold = args.celThreshold;
+        if (typeof args.shadowColor === 'string' && /^#[0-9a-f]{6}$/i.test(args.shadowColor)) d.light.shadowColor = args.shadowColor.toLowerCase();
+        if (typeof args.outlineEnabled === 'boolean') d.light.outlineEnabled = args.outlineEnabled;
+        if (typeof args.outlineWidth === 'number' && Number.isFinite(args.outlineWidth)) d.light.outlineWidth = args.outlineWidth;
+        if (args.ambientMode === 'color' || args.ambientMode === 'preset' || args.ambientMode === 'image') d.light.ambient.mode = args.ambientMode;
+        if (typeof args.ambientColor === 'string' && /^#[0-9a-f]{6}$/i.test(args.ambientColor)) d.light.ambient.color = args.ambientColor.toLowerCase();
+        if (typeof args.ambientIntensity === 'number' && Number.isFinite(args.ambientIntensity)) d.light.ambient.intensity = args.ambientIntensity;
+        if (args.ambientPreset === 'studio' || args.ambientPreset === 'warmSun' || args.ambientPreset === 'coolNight' || args.ambientPreset === 'metallicStudio') {
+          d.light.ambient.preset = args.ambientPreset as AmbientPresetId;
+        }
+      });
+      return { result: { light: scene3dStore.get().light }, mutated: false };
+    }
+
+    case 'scene3d.add_object': {
+      let createdId = '';
+      scene3dStore.update((d) => {
+        const isMannequin = args.kind === 'mannequin';
+        const propName = typeof args.prop === 'string' && (PROP_KINDS as readonly string[]).includes(args.prop)
+          ? (args.prop as PropKind)
+          : 'folded_card';
+        const obj = isMannequin
+          ? createMannequin([0, 0, -4], typeof args.name === 'string' ? args.name : 'Mannequin')
+          : createProp(propName, [0, 0.45, -2.2], typeof args.name === 'string' ? args.name : propName);
+        if (typeof args.color === 'string' && /^#[0-9a-f]{6}$/i.test(args.color)) obj.color = args.color.toLowerCase();
+        d.objects.push(obj);
+        d.overlay.visible = true;
+        createdId = obj.id;
+      });
+      if (createdId) scene3dStore.setSelectedObjectId(createdId);
+      return { result: { id: createdId, objectCount: scene3dStore.get().objects.length }, mutated: false };
+    }
+
+    case 'scene3d.set_keyframe': {
+      const frame = Math.max(0, Math.round(Number(args.frame) || 0));
+      const easing: Scene3DKeyframe['easing'] =
+        args.easing === 'linear' || args.easing === 'easeIn' || args.easing === 'easeOut' || args.easing === 'easeInOut' || args.easing === 'hold'
+          ? args.easing
+          : 'easeInOut';
+      scene3dStore.update((d) => {
+        d.keyframes = upsertScene3DKeyframe(d.keyframes, captureScene3DKeyframe(d, frame, easing));
+        d.overlay.visible = true;
+      });
+      return {
+        result: { frame, keyframeFrames: (scene3dStore.get().keyframes ?? []).map((k) => k.frame) },
+        mutated: false,
+      };
+    }
+
+    case 'materials.list': {
+      const folders = materialLibraryStore.getFolders();
+      const allItems = materialLibraryStore.getItems();
+      const items = filterMaterialItems(allItems, folders, {
+        folderId: typeof args.folderId === 'string' ? args.folderId : undefined,
+        search: typeof args.search === 'string' ? args.search : undefined,
+      });
+      return {
+        result: {
+          folders: folders.map((f) => ({ id: f.id, name: f.name, parentId: f.parentId })),
+          tags: materialLibraryStore.getAllTags(),
+          items: items.map((i) => ({ id: i.id, name: i.name, category: i.category, folderId: i.folderId, tags: i.tags })),
+        },
+        mutated: false,
+      };
+    }
+
+    case 'material_brush.get_state': {
+      return {
+        result: {
+          config: materialBrushStore.get(),
+          presets: MATERIAL_BRUSH_PRESETS.map((p) => ({
+            id: p.id,
+            metallic: p.metallic,
+            smoothness: p.smoothness,
+            bump: p.bump,
+            foilGrain: p.foilGrain,
+          })),
+        },
+        mutated: false,
+      };
+    }
+
+    case 'material_brush.set_preset': {
+      if (typeof args.presetId === 'string' && MATERIAL_BRUSH_PRESETS.some((p) => p.id === args.presetId)) {
+        materialBrushStore.applyPreset(args.presetId as Exclude<MaterialBrushPresetId, 'custom'>, args.enabled !== false);
+      }
+      const patch: Record<string, unknown> = {};
+      if (typeof args.enabled === 'boolean') patch.enabled = args.enabled;
+      if (typeof args.preview2D === 'boolean') patch.preview2D = args.preview2D;
+      if (typeof args.metallic === 'number' && Number.isFinite(args.metallic)) patch.metallic = Math.max(0, Math.min(1, args.metallic));
+      if (typeof args.smoothness === 'number' && Number.isFinite(args.smoothness)) patch.smoothness = Math.max(0, Math.min(1, args.smoothness));
+      if (typeof args.bump === 'number' && Number.isFinite(args.bump)) patch.bump = Math.max(0, Math.min(1, args.bump));
+      if (typeof args.foilGrain === 'number' && Number.isFinite(args.foilGrain)) patch.foilGrain = Math.max(0, Math.min(1, args.foilGrain));
+      if (Object.keys(patch).length > 0) materialBrushStore.update(patch);
+      return { result: materialBrushStore.get(), mutated: false };
     }
 
     default:

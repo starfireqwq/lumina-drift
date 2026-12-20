@@ -134,9 +134,9 @@ function propParts(kind: PropKind): Part[] {
 
 function buildFoldedCardGeometry(): THREE.BufferGeometry {
   // Open greeting card: left page (-x) and right page (+x) hinged along x=0, clean UV [0..1] across full spread
-  const halfW = 0.85;
-  const h = 1.25;
-  const foldRad = 18 * DEG;
+  const halfW = 0.96;
+  const h = 1.36;
+  const foldRad = 15 * DEG;
   const zEdge = Math.sin(foldRad) * halfW;
   const xEdge = Math.cos(foldRad) * halfW;
   const positions = new Float32Array([
@@ -295,8 +295,28 @@ export class Scene3DGraph {
   private celTexture: THREE.DataTexture | null = null;
   private envKey = '';
   private envTexture: THREE.Texture | null = null;
+  private envRenderTarget: THREE.WebGLRenderTarget | null = null;
+  private pmrem: THREE.PMREMGenerator | null = null;
   private lastLight: Scene3DLight | null = null;
   private outlineMat = new THREE.MeshBasicMaterial({ color: 0x111827, side: THREE.BackSide });
+
+  attachRenderer(renderer: THREE.WebGLRenderer) {
+    this.pmrem?.dispose();
+    this.pmrem = new THREE.PMREMGenerator(renderer);
+    this.pmrem.compileEquirectangularShader();
+    this.envKey = '';
+  }
+
+  disposeResources() {
+    this.envRenderTarget?.dispose();
+    this.envRenderTarget = null;
+    this.envTexture?.dispose();
+    this.envTexture = null;
+    this.pmrem?.dispose();
+    this.pmrem = null;
+    this.celTexture?.dispose();
+    this.celTexture = null;
+  }
 
   constructor(onAsyncChange: () => void = () => {}) {
     this.onAsyncChange = onAsyncChange;
@@ -339,6 +359,25 @@ export class Scene3DGraph {
     return tex;
   }
 
+  private applyEnvTexture(rawTex: THREE.Texture) {
+    rawTex.mapping = THREE.EquirectangularReflectionMapping;
+    rawTex.colorSpace = THREE.SRGBColorSpace;
+    rawTex.needsUpdate = true;
+    this.envRenderTarget?.dispose();
+    this.envRenderTarget = null;
+    this.envTexture?.dispose();
+    if (this.pmrem) {
+      const rt = this.pmrem.fromEquirectangular(rawTex);
+      rawTex.dispose();
+      this.envRenderTarget = rt;
+      this.envTexture = rt.texture;
+      this.scene.environment = rt.texture;
+    } else {
+      this.envTexture = rawTex;
+      this.scene.environment = rawTex;
+    }
+  }
+
   private ensureEnvironment(light: Scene3DLight) {
     const amb = light.ambient;
     const key = amb.mode === 'image'
@@ -348,23 +387,13 @@ export class Scene3DGraph {
         : `color|${amb.color}`;
     if (key === this.envKey && this.envTexture) return;
     this.envKey = key;
-    if (this.envTexture) {
-      this.envTexture.dispose();
-      this.envTexture = null;
-    }
     if (amb.mode === 'image' && amb.imageDataUrl && typeof Image !== 'undefined') {
       const img = new Image();
       img.crossOrigin = 'anonymous';
       const targetKey = key;
       img.onload = () => {
         if (this.envKey !== targetKey) return;
-        const tex = new THREE.Texture(img);
-        tex.mapping = THREE.EquirectangularReflectionMapping;
-        tex.colorSpace = THREE.SRGBColorSpace;
-        tex.needsUpdate = true;
-        this.envTexture?.dispose();
-        this.envTexture = tex;
-        this.scene.environment = tex;
+        this.applyEnvTexture(new THREE.Texture(img));
         this.onAsyncChange();
       };
       img.src = amb.imageDataUrl;
@@ -373,12 +402,7 @@ export class Scene3DGraph {
     if (typeof document === 'undefined') return;
     const preset: AmbientPresetId = amb.mode === 'preset' ? amb.preset : 'metallicStudio';
     const canvas = buildEnvironmentCanvas(preset, amb.mode === 'color' ? amb.color : undefined);
-    const tex = new THREE.CanvasTexture(canvas);
-    tex.mapping = THREE.EquirectangularReflectionMapping;
-    tex.colorSpace = THREE.SRGBColorSpace;
-    tex.needsUpdate = true;
-    this.envTexture = tex;
-    this.scene.environment = tex;
+    this.applyEnvTexture(new THREE.CanvasTexture(canvas));
   }
 
   sync(scene: Scene3D) {
@@ -421,8 +445,8 @@ export class Scene3DGraph {
       e.toonMaterial.needsUpdate = true;
       const envBoost = light.ambient.mode === 'preset'
         ? AMBIENT_PRESET_PALETTES[light.ambient.preset].envIntensity
-        : 1.25;
-      e.material.envMapIntensity = Math.max(0.2, envBoost * (0.65 + light.ambient.intensity * 0.85));
+        : 1.35;
+      e.material.envMapIntensity = Math.max(0.35, envBoost * (0.9 + light.ambient.intensity * 1.15));
 
       if (o.kind === 'mannequin') this.applyPose(e, o);
     }
@@ -437,19 +461,22 @@ export class Scene3DGraph {
     this.shadowCatcher.visible = light.shadows && this.style === 'shaded';
 
     const amb = light.ambient;
+    const isCel = light.shading !== 'smooth';
+    // In cel mode, keep diffuse ambient restrained so 2-tone / 3-tone hard shadow splits stay crisp and dramatic
+    const celAmbScale = isCel ? 0.24 : 1.0;
     if (amb.mode === 'preset') {
       const pal = AMBIENT_PRESET_PALETTES[amb.preset];
       this.hemi.color.set(pal.sky);
       this.hemi.groundColor.set(pal.ground);
-      this.hemi.intensity = light.receiveLight ? (0.45 + amb.intensity * 0.95) : 0;
+      this.hemi.intensity = light.receiveLight ? (0.45 + amb.intensity * 0.95) * celAmbScale : 0;
       this.ambient.color.set(pal.sky);
-      this.ambient.intensity = light.receiveLight ? amb.intensity * 0.35 : 0;
+      this.ambient.intensity = light.receiveLight ? amb.intensity * 0.35 * celAmbScale : 0;
     } else {
       this.hemi.color.set(amb.color);
       this.hemi.groundColor.set(light.shadowColor);
-      this.hemi.intensity = light.receiveLight ? (0.35 + amb.intensity * 0.7) : 0;
+      this.hemi.intensity = light.receiveLight ? (0.35 + amb.intensity * 0.7) * celAmbScale : 0;
       this.ambient.color.set(amb.color);
-      this.ambient.intensity = light.receiveLight ? amb.intensity * 0.55 : 0;
+      this.ambient.intensity = light.receiveLight ? amb.intensity * 0.55 * celAmbScale : 0;
     }
 
     this.lineColor.set(scene.overlay.lineColor);
@@ -920,8 +947,11 @@ export class PictureRenderer {
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.2;
     this.maxTile = Math.min(2048, this.renderer.capabilities.maxTextureSize);
     this.graph = new Scene3DGraph(onAsyncChange);
+    this.graph.attachRenderer(this.renderer);
   }
 
   render(o: RenderPictureOptions): HTMLCanvasElement {
@@ -966,6 +996,7 @@ export class PictureRenderer {
 
   dispose() {
     this.curved?.dispose();
+    this.graph.disposeResources();
     this.renderer.dispose();
   }
 }

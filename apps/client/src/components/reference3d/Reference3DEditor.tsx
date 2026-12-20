@@ -79,7 +79,7 @@ export default function Reference3DEditor({ onRasterize, canvasWidth, canvasHeig
   // Live values the three.js callbacks read without re-creating the view
   const live = useRef({ scene, lens, view, selectedId, joint, poseMode, gizmo, canvasWidth, canvasHeight, paint3DActive, paint3DEraser, paint3DRadius, brushColor });
   live.current = { scene, lens, view, selectedId, joint, poseMode, gizmo, canvasWidth, canvasHeight, paint3DActive, paint3DEraser, paint3DRadius, brushColor };
-  const api = useRef<{ redraw: () => void; attach: () => void; resize: () => void } | null>(null);
+  const api = useRef<{ redraw: () => void; attach: () => void; resize: () => void; focusOn: (target: Vec3, dist?: number) => void } | null>(null);
 
   // ---------------------------------------------------------------- the 3D view
   useEffect(() => {
@@ -90,6 +90,8 @@ export default function Reference3DEditor({ onRasterize, canvasWidth, canvasHeig
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     renderer.outputColorSpace = THREE.SRGBColorSpace;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.2;
     renderer.setClearColor(0x22262e, 1);
     renderer.domElement.style.display = 'block';
     renderer.domElement.style.touchAction = 'none';
@@ -101,6 +103,7 @@ export default function Reference3DEditor({ onRasterize, canvasWidth, canvasHeig
       if (!frameId) frameId = requestAnimationFrame(draw);
     };
     const graph = new Scene3DGraph(redraw);
+    graph.attachRenderer(renderer);
     const grid = new THREE.GridHelper(40, 40, 0x5b6474, 0x3a414d);
     grid.userData.helper = true;
     graph.scene.add(grid);
@@ -179,7 +182,7 @@ export default function Reference3DEditor({ onRasterize, canvasWidth, canvasHeig
       marker.update();
       const isCurved = (l.projection ?? 'rectilinear') !== 'rectilinear';
       if (v === 'free') {
-        marker.visible = true;
+        marker.visible = !live.current.paint3DActive;
         grid.visible = true;
         renderer.render(graph.scene, freeCam);
         return;
@@ -242,7 +245,13 @@ export default function Reference3DEditor({ onRasterize, canvasWidth, canvasHeig
       } else transform.detach();
       redraw();
     };
-    api.current = { redraw, attach, resize };
+    const focusOn = (target: Vec3, dist = 2.4) => {
+      orbit.target.set(target[0], target[1], target[2]);
+      freeCam.position.set(target[0] + dist * 0.12, target[1] + dist * 0.14, target[2] + dist);
+      orbit.update();
+      redraw();
+    };
+    api.current = { redraw, attach, resize, focusOn };
 
     // ---------------------------------------------------------------- pointer: pick, 3D surface paint, and camera controls
     const ray = new THREE.Raycaster();
@@ -393,6 +402,7 @@ export default function Reference3DEditor({ onRasterize, canvasWidth, canvasHeig
       transform.dispose();
       orbit.dispose();
       curved?.dispose();
+      graph.disposeResources();
       renderer.dispose();
       renderer.domElement.remove();
       api.current = null;
@@ -600,7 +610,7 @@ export default function Reference3DEditor({ onRasterize, canvasWidth, canvasHeig
           />
         )}
         <div className="pointer-events-none absolute bottom-1 left-1.5 right-1.5 truncate text-[10px] text-neutral-400">
-          {view === 'camera' ? r3.viewCameraHint : r3.viewFreeHint}
+          {paint3DActive ? t.materialBrush.paintOn3DHint : view === 'camera' ? r3.viewCameraHint : r3.viewFreeHint}
         </div>
       </div>
 
@@ -760,15 +770,17 @@ export default function Reference3DEditor({ onRasterize, canvasWidth, canvasHeig
             onClear3DPaint={() => { if (selected) surfacePaint3d.clear(selected.id, selected.color); }}
             onApplySuggestedColor={onPickBrushColor}
             onCreateFoilCardDemo={() => {
-              const card = createProp('folded_card', [0, 0.25, -2.6], r3.props.folded_card);
-              card.color = '#f8fafc';
+              const card = createProp('folded_card', [0, 0.52, -2.2], r3.props.folded_card);
+              card.color = '#f1ede4';
               scene3dStore.update((d) => {
                 d.objects = [card];
                 d.light.shading = 'smooth';
+                d.light.azimuth = 38;
+                d.light.elevation = 42;
                 d.light.ambient.mode = 'preset';
                 d.light.ambient.preset = 'metallicStudio';
-                d.light.ambient.intensity = 1.1;
-                d.light.intensity = 1.35;
+                d.light.ambient.intensity = 1.15;
+                d.light.intensity = 1.45;
                 d.overlay.visible = true;
                 d.overlay.opacity = 1;
               });
@@ -778,6 +790,7 @@ export default function Reference3DEditor({ onRasterize, canvasWidth, canvasHeig
               setPaint3DActive(true);
               const preset = materialBrushStore.applyPreset('gold_foil', true);
               if (preset) onPickBrushColor?.(preset.suggestedColor);
+              window.setTimeout(() => api.current?.focusOn([0, 1.32, -2.2], 2.25), 60);
             }}
           />
         </Section>

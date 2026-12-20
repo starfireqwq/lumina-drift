@@ -165,6 +165,100 @@ const MCP_TOOLS: readonly McpToolDescriptor[] = [
       required: ['layerId', 'frame'],
     },
   },
+  {
+    name: 'scene3d.get_state',
+    description: 'Read current 3D scene objects, camera, lighting (cel shading, sharpness, ambient), overlay, and 3D keyframes.',
+    write: false,
+    inputSchema: { type: 'object', properties: {} },
+  },
+  {
+    name: 'scene3d.set_light',
+    description: 'Update 3D directional light, cel shading (smooth/cel2/cel3), sharpness, threshold, outline, or ambient light settings.',
+    write: true,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        azimuth: { type: 'number' },
+        elevation: { type: 'number' },
+        intensity: { type: 'number' },
+        color: { type: 'string' },
+        shadows: { type: 'boolean' },
+        receiveLight: { type: 'boolean' },
+        shading: { type: 'string', enum: ['smooth', 'cel2', 'cel3'] },
+        sharpness: { type: 'number' },
+        celThreshold: { type: 'number' },
+        shadowColor: { type: 'string' },
+        outlineEnabled: { type: 'boolean' },
+        outlineWidth: { type: 'number' },
+        ambientMode: { type: 'string', enum: ['color', 'preset', 'image'] },
+        ambientColor: { type: 'string' },
+        ambientIntensity: { type: 'number' },
+        ambientPreset: { type: 'string', enum: ['studio', 'warmSun', 'coolNight', 'metallicStudio'] },
+      },
+    },
+  },
+  {
+    name: 'scene3d.add_object',
+    description: 'Add a built-in 3D object (mannequin, folded_card, flat_card, mug, sphere, box, etc.) and enable canvas overlay.',
+    write: true,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        kind: { type: 'string', enum: ['mannequin', 'prop'] },
+        prop: { type: 'string' },
+        name: { type: 'string' },
+        color: { type: 'string' },
+      },
+    },
+  },
+  {
+    name: 'scene3d.set_keyframe',
+    description: 'Capture or update a 3D keyframe at the specified timeline frame.',
+    write: true,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        frame: { type: 'integer' },
+        easing: { type: 'string', enum: ['linear', 'easeIn', 'easeOut', 'easeInOut', 'hold'] },
+      },
+      required: ['frame'],
+    },
+  },
+  {
+    name: 'materials.list',
+    description: 'List folders, tags, and items in the Material Library (images, textures, brushes, gradients, 3D objects, poses, panoramas).',
+    write: false,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        folderId: { type: 'string' },
+        search: { type: 'string' },
+      },
+    },
+  },
+  {
+    name: 'material_brush.get_state',
+    description: 'Read plain-language PBR material brush configuration (metallic sheen, smoothness, bump relief, foil grain, presets).',
+    write: false,
+    inputSchema: { type: 'object', properties: {} },
+  },
+  {
+    name: 'material_brush.set_preset',
+    description: 'Apply a material brush preset (matte, gold_foil, glossy_silver, lacquer, brushed_metal, emboss) or tweak PBR parameters.',
+    write: true,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        presetId: { type: 'string', enum: ['matte', 'gold_foil', 'glossy_silver', 'lacquer', 'brushed_metal', 'emboss'] },
+        enabled: { type: 'boolean' },
+        preview2D: { type: 'boolean' },
+        metallic: { type: 'number' },
+        smoothness: { type: 'number' },
+        bump: { type: 'number' },
+        foilGrain: { type: 'number' },
+      },
+    },
+  },
 ];
 
 function timingSafeTokenEquals(actual: string, expected: string): boolean {

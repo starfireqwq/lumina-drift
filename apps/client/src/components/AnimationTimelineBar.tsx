@@ -1011,7 +1011,7 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
   const lightScope: LightTableScope | null = lightKind === 'track' ? (activeFolderId ? { kind: 'track', id: activeFolderId } : null) : currentCel ? { kind: 'cel', id: currentCel } : null;
   const lightNow = lightIdsFor(lightTable, activeFolderId, currentCel);
   const lightExternalNow = externalRefsFor(lightTable, activeFolderId, currentCel, { visibleOnly: true });
-  const hasTimelineContent = tracks.length > 0 || Boolean(cameraLayer) || audioLayers.length > 0;
+  const hasTimelineContent = tracks.length > 0 || Boolean(cameraLayer) || audioLayers.length > 0 || (scene3d.keyframes?.length ?? 0) > 0;
   const lightCount = lightNow.size + lightExternalNow.length;
   const commitLength = () => {
     if (lengthDraft === null) return;
@@ -1337,6 +1337,19 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
                 <span className="font-mono text-[10px]">{activeLayer!.meta!.keyframes!.length}</span>
               )}
             </button>
+            <button
+              type="button"
+              data-testid="timeline-3d-kf-top-btn"
+              onClick={() => setPanel(panel === 'scene3d' ? null : 'scene3d')}
+              aria-pressed={panel === 'scene3d'}
+              title={t.animation.scene3dKeyframesTitle}
+              className={chip(panel === 'scene3d' || (scene3d.keyframes?.length ?? 0) > 0)}
+            >
+              <Box className="h-3.5 w-3.5" />{t.animation.scene3dKeyframes}
+              {(scene3d.keyframes?.length ?? 0) > 0 && (
+                <span className="font-mono text-[10px]">{scene3d.keyframes!.length}</span>
+              )}
+            </button>
             <button type="button" data-testid="timeline-export-btn" onClick={() => setShowExportModal(true)} title={t.animation.exportModalTitle}
               className="ml-auto flex h-7 shrink-0 whitespace-nowrap items-center gap-1 rounded-lg border border-emerald-500/40 bg-emerald-600/20 px-2 text-[11px] font-bold text-emerald-300 hover:bg-emerald-600/30">
               <Download className="h-3 w-3" /><span className="hidden sm:inline">{t.common.export}</span>
@@ -1351,17 +1364,31 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
         </div>
       </div>
 
-      {!isCollapsed && !hasTimelineContent && (
+      {!isCollapsed && !hasTimelineContent && panel !== 'scene3d' && panel !== 'video' && (
         <div className="flex flex-1 flex-col items-center justify-center gap-2 p-3 text-center text-[11px] text-neutral-400">
           <span>{t.animation.createFolderDesc}</span>
-          <button type="button" onClick={onCreateFolder} disabled={!can.createFolder}
-            className="atelier-btn atelier-btn--primary">
-            <Plus className="h-3.5 w-3.5" />{t.animation.createFolder}
-          </button>
+          <div className="flex flex-wrap items-center justify-center gap-2">
+            <button type="button" onClick={onCreateFolder} disabled={!can.createFolder}
+              className="atelier-btn atelier-btn--primary">
+              <Plus className="h-3.5 w-3.5" />{t.animation.createFolder}
+            </button>
+            <button type="button" data-testid="timeline-3d-kf-btn" onClick={() => setPanel('scene3d')}
+              title={t.animation.scene3dKeyframesTitle}
+              className="atelier-btn">
+              <Box className="h-3.5 w-3.5" />{t.animation.scene3dKeyframes}
+            </button>
+            {onImportVideoFrames && (
+              <button type="button" data-testid="timeline-video-empty-btn" onClick={() => setPanel('video')} disabled={!can.createFolder}
+                title={t.animation.videoFramesTitle}
+                className="atelier-btn">
+                <Film className="h-3.5 w-3.5" />{t.animation.videoFrames}
+              </button>
+            )}
+          </div>
         </div>
       )}
 
-      {!isCollapsed && hasTimelineContent && (
+      {!isCollapsed && (hasTimelineContent || panel === 'scene3d' || panel === 'video') && (
         <>
           {/* Edit row, or the settings panel that is open (hidden on phone unless a sub-panel is active) */}
           {(!isPhone || panel !== null) && (
