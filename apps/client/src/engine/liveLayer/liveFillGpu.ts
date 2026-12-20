@@ -1,11 +1,12 @@
 /**
  * WebGL2 GPU fragment-shader fast path for procedural live fill layers (halftone & noise).
- * Produces premultiplied RGBA tiles matching `liveFill.ts` and returns null when WebGL2
- * is unavailable (Node tests, headless environments, or unsupported generators) so callers
+ * Uses the exact same math and seeded Perlin gradient table (`mulberry32(seed ^ 0x9e3779b9)`)
+ * as CPU `liveFill.ts` so GPU-baked and CPU-baked tiles match within rounding and preserve
+ * cross-device live-layer fingerprints. Returns null when WebGL2 is unavailable so callers
  * seamlessly fall back to the CPU worker.
  */
 import type { LiveFillParams } from '@atelier/shared';
-import { FILL_PARAM_SPECS } from './liveFill';
+import { FILL_PARAM_SPECS, mulberry32 } from './liveFill';
 import type { FillTileJob, FillTileResult } from './liveFillWorkerClient';
 
 const VERT_SRC = `#version 300 es
@@ -20,40 +21,41 @@ const HALFTONE_FRAG_SRC = `#version 300 es
 precision highp float;
 uniform vec2 u_tileOrigin;
 uniform float u_tileH;
-uniform vec2 u_canvasSize;
 uniform vec3 u_color;
-uniform float u_spacing;
-uniform vec2 u_rot; // cos(a), sin(a)
+uniform float u_cell;
+uniform vec2 u_rot; // cos(angle), sin(angle)
 uniform float u_dotScale;
 uniform float u_toneFrom;
 uniform float u_toneTo;
 uniform vec2 u_gradDir; // cos(ga), sin(ga)
+uniform float u_gMin;
+uniform float u_gSpan;
 uniform float u_gradStart;
 uniform float u_gradEnd;
 out vec4 fragColor;
 
 void main() {
-  // WebGL gl_FragCoord.y is bottom-up; flip to top-down canvas pixel center
+  // gl_FragCoord gives pixel centers (i + 0.5); flip Y from bottom-up WebGL to top-down canvas
   float px = u_tileOrigin.x + gl_FragCoord.x;
   float py = u_tileOrigin.y + (u_tileH - gl_FragCoord.y);
-  float nx = px / max(1.0, u_canvasSize.x) - 0.5;
-  float ny = py / max(1.0, u_canvasSize.y) - 0.5;
-  float proj = nx * u_gradDir.x + ny * u_gradDir.y + 0.5;
-  float span = max(0.0001, u_gradEnd - u_gradStart);
-  float t = clamp((proj - u_gradStart) / span, 0.0, 1.0);
-  float tone = mix(u_toneFrom, u_toneTo, t);
-  if (tone <= 0.001) {
+  float pos = ((px * u_gradDir.x + py * u_gradDir.y) - u_gMin) / u_gSpan;
+  float k;
+  if (abs(u_gradEnd - u_gradStart) < 1e-6) {
+    k = pos >= u_gradStart ? 1.0 : 0.0;
+  } else {
+    k = clamp((pos - u_gradStart) / (u_gradEnd - u_gradStart), 0.0, 1.0);
+  }
+  float tone = u_toneFrom + (u_toneTo - u_toneFrom) * k;
+  if (tone <= 0.0) {
     fragColor = vec4(0.0);
     return;
   }
-  float rx = px * u_rot.x + py * u_rot.y;
-  float ry = -px * u_rot.y + py * u_rot.x;
-  float cx = (floor(rx / u_spacing) + 0.5) * u_spacing;
-  float cy = (floor(ry / u_spacing) + 0.5) * u_spacing;
-  float dist = length(vec2(rx - cx, ry - cy));
-  float maxR = 0.56418958 * u_spacing * u_dotScale;
-  float r = sqrt(clamp(tone, 0.0, 1.0)) * maxR;
-  float cov = clamp(r + 0.5 - dist, 0.0, 1.0);
+  float u = (px * u_rot.x + py * u_rot.y) / u_cell;
+  float v = (-px * u_rot.y + py * u_rot.x) / u_cell;
+  float du = (u - floor(u) - 0.5) * u_cell;
+  float dv = (v - floor(v) - 0.5) * u_cell;
+  float radius = u_cell * sqrt(tone / 3.141592653589793) * u_dotScale;
+  float cov = clamp(radius + 0.5 - length(vec2(du, dv)), 0.0, 1.0);
   if (cov <= 0.0) {
     fragColor = vec4(0.0);
     return;
@@ -70,51 +72,70 @@ uniform float u_scale;
 uniform int u_octaves;
 uniform float u_contrast;
 uniform float u_balance;
-uniform float u_seed;
 uniform vec3 u_color1;
 uniform vec3 u_color2;
 uniform int u_hasColor2;
+uniform sampler2D u_lut; // 256x1 RGBA32F: r = perm[i], g = gx[i], b = gy[i]
 out vec4 fragColor;
 
-float hash21(vec2 p) {
-  vec3 p3 = fract(vec3(p.xyx + u_seed) * 0.1031);
-  p3 += dot(p3, p3.yzx + 33.33);
-  return fract((p3.x + p3.y) * p3.z);
+int permAt(int idx) {
+  int i = idx & 255;
+  return int(floor(texelFetch(u_lut, ivec2(i, 0), 0).r + 0.5));
 }
 
-float valueNoise(vec2 p) {
-  vec2 i = floor(p);
-  vec2 f = fract(p);
-  vec2 u = f * f * (3.0 - 2.0 * f);
-  float a = hash21(i);
-  float b = hash21(i + vec2(1.0, 0.0));
-  float c = hash21(i + vec2(0.0, 1.0));
-  float d = hash21(i + vec2(1.0, 1.0));
-  return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+float gradDot(int h, float dx, float dy) {
+  vec4 g = texelFetch(u_lut, ivec2(h & 255, 0), 0);
+  return g.g * dx + g.b * dy;
+}
+
+float fade(float t) {
+  return t * t * t * (t * (t * 6.0 - 15.0) + 10.0);
+}
+
+float perlin(float x, float y) {
+  float fxi = floor(x);
+  float fyi = floor(y);
+  int xi = int(fxi);
+  int yi = int(fyi);
+  float xf = x - fxi;
+  float yf = y - fyi;
+  int X = xi & 255;
+  int Y = yi & 255;
+  int pX = permAt(X);
+  int pX1 = permAt((X + 1) & 255);
+  int h00 = permAt((pX + Y) & 255);
+  int h10 = permAt((pX1 + Y) & 255);
+  int h01 = permAt((pX + Y + 1) & 255);
+  int h11 = permAt((pX1 + Y + 1) & 255);
+  float u = fade(xf);
+  float v = fade(yf);
+  float a = mix(gradDot(h00, xf, yf), gradDot(h10, xf - 1.0, yf), u);
+  float b = mix(gradDot(h01, xf, yf - 1.0), gradDot(h11, xf - 1.0, yf - 1.0), u);
+  return mix(a, b, v);
 }
 
 void main() {
   float px = u_tileOrigin.x + gl_FragCoord.x;
   float py = u_tileOrigin.y + (u_tileH - gl_FragCoord.y);
-  vec2 p = vec2(px, py) / max(1.0, u_scale);
-  float amp = 0.5;
-  float freq = 1.0;
   float sum = 0.0;
+  float amp = 0.5;
+  float freq = 1.0 / max(1.0, u_scale);
   float norm = 0.0;
   for (int o = 0; o < 6; o++) {
     if (o >= u_octaves) break;
-    sum += valueNoise(p * freq) * amp;
+    float fo = float(o);
+    sum += perlin(px * freq + fo * 17.3, py * freq - fo * 9.1) * amp;
     norm += amp;
-    freq *= 2.0;
     amp *= 0.5;
+    freq *= 2.0;
   }
-  float v = norm > 0.0 ? sum / norm : 0.0;
-  v = clamp((v - 0.5) * u_contrast + 0.5 + u_balance * 0.5, 0.0, 1.0);
+  float n = norm > 0.0 ? sum / norm : 0.0;
+  float v = clamp((n * 0.9 + u_balance * 0.5) * u_contrast + 0.5, 0.0, 1.0);
   if (u_hasColor2 == 1) {
     vec3 col = mix(u_color2, u_color1, v);
     fragColor = vec4(col, 1.0);
   } else {
-    if (v <= 0.002) {
+    if (v <= 0.001) {
       fragColor = vec4(0.0);
     } else {
       fragColor = vec4(u_color1 * v, v);
@@ -128,6 +149,8 @@ interface GpuState {
   gl: WebGL2RenderingContext;
   halftoneProg: WebGLProgram;
   noiseProg: WebGLProgram;
+  lutTex: WebGLTexture;
+  lastSeed: number | null;
 }
 
 let cachedGpu: GpuState | null | undefined;
@@ -166,6 +189,24 @@ function link(gl: WebGL2RenderingContext, vertSrc: string, fragSrc: string): Web
   return prog;
 }
 
+function buildSeedLut(seed: number): Float32Array {
+  const rand = mulberry32(seed ^ 0x9e3779b9);
+  const base = Array.from({ length: 256 }, (_, i) => i);
+  for (let i = 255; i > 0; i--) {
+    const j = Math.floor(rand() * (i + 1));
+    [base[i], base[j]] = [base[j], base[i]];
+  }
+  const data = new Float32Array(256 * 4);
+  for (let i = 0; i < 256; i++) {
+    const a = rand() * Math.PI * 2;
+    data[i * 4] = base[i];
+    data[i * 4 + 1] = Math.cos(a);
+    data[i * 4 + 2] = Math.sin(a);
+    data[i * 4 + 3] = 0;
+  }
+  return data;
+}
+
 function getGpuState(): GpuState | null {
   if (cachedGpu !== undefined) {
     if (cachedGpu && cachedGpu.gl.isContextLost()) cachedGpu = undefined;
@@ -193,11 +234,17 @@ function getGpuState(): GpuState | null {
     }
     const halftoneProg = link(gl, VERT_SRC, HALFTONE_FRAG_SRC);
     const noiseProg = link(gl, VERT_SRC, NOISE_FRAG_SRC);
-    if (!halftoneProg || !noiseProg) {
+    const lutTex = gl.createTexture();
+    if (!halftoneProg || !noiseProg || !lutTex) {
       cachedGpu = null;
       return null;
     }
-    cachedGpu = { canvas, gl, halftoneProg, noiseProg };
+    gl.bindTexture(gl.TEXTURE_2D, lutTex);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    cachedGpu = { canvas, gl, halftoneProg, noiseProg, lutTex, lastSeed: null };
     return cachedGpu;
   } catch {
     cachedGpu = null;
@@ -244,29 +291,44 @@ export async function renderFillTilesGpu(
 
   const [r1, g1, b1] = hexRgbNorm(fill.color);
   if (fill.generator === 'halftone') {
-    const dpi = ctx.dpi && ctx.dpi > 0 ? ctx.dpi : 300;
-    const lpi = numParam(fill, 'lpi');
-    const spacing = Math.max(2, dpi / Math.max(1, lpi));
+    const dpi = ctx.dpi && ctx.dpi > 0 ? ctx.dpi : 350;
+    const cell = Math.max(2, dpi / Math.max(1, numParam(fill, 'lpi')));
     const angleRad = (numParam(fill, 'angle') * Math.PI) / 180;
     const gradRad = (numParam(fill, 'gradAngle') * Math.PI) / 180;
-    gl.uniform2f(gl.getUniformLocation(prog, 'u_canvasSize'), ctx.width, ctx.height);
+    const gx = Math.cos(gradRad);
+    const gy = Math.sin(gradRad);
+    const corners = [0, gx * ctx.width, gy * ctx.height, gx * ctx.width + gy * ctx.height];
+    const gMin = Math.min(...corners);
+    const gSpan = Math.max(1e-6, Math.max(...corners) - gMin);
     gl.uniform3f(gl.getUniformLocation(prog, 'u_color'), r1, g1, b1);
-    gl.uniform1f(gl.getUniformLocation(prog, 'u_spacing'), spacing);
+    gl.uniform1f(gl.getUniformLocation(prog, 'u_cell'), cell);
     gl.uniform2f(gl.getUniformLocation(prog, 'u_rot'), Math.cos(angleRad), Math.sin(angleRad));
     gl.uniform1f(gl.getUniformLocation(prog, 'u_dotScale'), numParam(fill, 'dotScale'));
     gl.uniform1f(gl.getUniformLocation(prog, 'u_toneFrom'), numParam(fill, 'toneFrom'));
     gl.uniform1f(gl.getUniformLocation(prog, 'u_toneTo'), numParam(fill, 'toneTo'));
-    gl.uniform2f(gl.getUniformLocation(prog, 'u_gradDir'), Math.cos(gradRad), Math.sin(gradRad));
+    gl.uniform2f(gl.getUniformLocation(prog, 'u_gradDir'), gx, gy);
+    gl.uniform1f(gl.getUniformLocation(prog, 'u_gMin'), gMin);
+    gl.uniform1f(gl.getUniformLocation(prog, 'u_gSpan'), gSpan);
     gl.uniform1f(gl.getUniformLocation(prog, 'u_gradStart'), numParam(fill, 'gradStart'));
     gl.uniform1f(gl.getUniformLocation(prog, 'u_gradEnd'), numParam(fill, 'gradEnd'));
   } else {
+    if (gpu.lastSeed !== fill.seed) {
+      const lutData = buildSeedLut(fill.seed);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, gpu.lutTex);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, 256, 1, 0, gl.RGBA, gl.FLOAT, lutData);
+      gpu.lastSeed = fill.seed;
+    } else {
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, gpu.lutTex);
+    }
     const c2Raw = typeof fill.params.color2 === 'string' && /^#[0-9a-fA-F]{6}$/.test(fill.params.color2) ? fill.params.color2 : '';
     const [r2, g2, b2] = c2Raw ? hexRgbNorm(c2Raw) : [0, 0, 0];
+    gl.uniform1i(gl.getUniformLocation(prog, 'u_lut'), 0);
     gl.uniform1f(gl.getUniformLocation(prog, 'u_scale'), numParam(fill, 'scale'));
     gl.uniform1i(gl.getUniformLocation(prog, 'u_octaves'), Math.round(numParam(fill, 'octaves')));
     gl.uniform1f(gl.getUniformLocation(prog, 'u_contrast'), numParam(fill, 'contrast'));
     gl.uniform1f(gl.getUniformLocation(prog, 'u_balance'), numParam(fill, 'balance'));
-    gl.uniform1f(gl.getUniformLocation(prog, 'u_seed'), ((fill.seed >>> 0) % 10000) * 0.137);
     gl.uniform3f(gl.getUniformLocation(prog, 'u_color1'), r1, g1, b1);
     gl.uniform3f(gl.getUniformLocation(prog, 'u_color2'), r2, g2, b2);
     gl.uniform1i(gl.getUniformLocation(prog, 'u_hasColor2'), c2Raw ? 1 : 0);
@@ -291,7 +353,6 @@ export async function renderFillTilesGpu(
 
     const raw = new Uint8Array(t.w * t.h * 4);
     gl.readPixels(0, 0, t.w, t.h, gl.RGBA, gl.UNSIGNED_BYTE, raw);
-    // Flip rows from bottom-up WebGL readback to top-down canvas tile order
     const flipped = new Uint8Array(raw.length);
     const rowBytes = t.w * 4;
     let nonEmpty = false;

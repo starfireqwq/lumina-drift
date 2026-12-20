@@ -84,6 +84,7 @@ import { shouldAutoClipInsertedLayer } from './engine/layerHierarchy';
 import { useFolderAccess } from './components/workspace/useFolderAccess';
 import { getSoftProofStore } from './engine/color/softProofStore';
 import { loadCanvasGrid } from './engine/canvasGrid';
+import { parseP2PShareParams } from './engine/p2p/p2pSignalingClient';
 import { P2P_AUTOSAVE_INTERVAL_MS, endedP2PCanvas, isAutoSavedCanvas } from './utils/p2pAutoSave';
 // Loaded when first needed: the workspace (Pixi), exports (ag-psd / jszip), time-lapse, settings…
 const CanvasWorkspace = lazy(() => import('./components/CanvasWorkspace').then((m) => ({ default: m.CanvasWorkspace })));
@@ -264,6 +265,7 @@ const AppContent: React.FC = () => {
   // Connection & Host Mode Gateway Portal
   const [showGateway, setShowGateway] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
+    if (parseP2PShareParams(window.location.search)) return true;
     const hasDesktopHost = Boolean((window as any).atelierDesktop?.server);
     const resolved = localStorage.getItem(hasDesktopHost ? 'atelier_gateway_skip_on_launch' : 'atelier_gateway_resolved');
     const enteredViaPortal = typeof sessionStorage !== 'undefined' && sessionStorage.getItem('atelier_portal_entered') === '1';

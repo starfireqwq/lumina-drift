@@ -67,7 +67,10 @@ export const P2PRoomPanel: React.FC<P2PRoomPanelProps> = ({
   const [track, setTrack] = useState<'signaling' | 'offline'>(() =>
     getEffectiveSignalingUrl() ? 'signaling' : 'offline'
   );
-  const [signalingUrl, setSignalingUrl] = useState<string>(() => getP2PNetworkSettings().signalingUrl);
+  const [signalingUrl, setSignalingUrl] = useState<string>(() => {
+    const sharedSig = typeof window !== 'undefined' ? parseP2PShareParams(window.location.search)?.signalingUrl : undefined;
+    return sharedSig || getP2PNetworkSettings().signalingUrl;
+  });
   const [pendingHostCanvasId, setPendingHostCanvasId] = useState<string | null>(null);
   const [joinCode, setJoinCode] = useState<string>(() => {
     if (typeof window === 'undefined') return '';

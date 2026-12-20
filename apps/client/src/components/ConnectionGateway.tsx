@@ -5,6 +5,7 @@ import {
 import type { CanvasModel } from '@atelier/shared';
 import { ApiService } from '../services/api';
 import { OfflineSessionStore } from '../services/offlineStore';
+import { parseP2PShareParams } from '../engine/p2p/p2pSignalingClient';
 import { useAuth } from '../context/AuthContext';
 import { PRESETS } from './ResizeCanvasModal';
 import { useI18n } from '../context/I18nContext';
@@ -89,16 +90,19 @@ export const ConnectionGateway: React.FC<ConnectionGatewayProps> = ({ onResolve,
       (isLoopbackServer(v.server!) && !isLoopbackServer(window.location.origin))
     );
   const lastVisit = visits.find(visitOpenable) ?? null;
+  const hasP2PShareInvite = typeof window !== 'undefined' && Boolean(parseP2PShareParams(window.location.search));
   // Open in the mode last used, so a regular of an online room lands on its room list
   const [gatewayMode, setGatewayMode] = useState<'offline' | 'online'>(() =>
-    supportsOfflineMode && lastVisit?.mode !== 'online' ? 'offline' : 'online'
+    hasP2PShareInvite ? 'online' : supportsOfflineMode && lastVisit?.mode !== 'online' ? 'offline' : 'online'
   );
   const [tab, setTab] = useState<'join' | 'create' | 'create-group'>('join');
   // Primary account: solo mode paints as it, other servers get its name and avatar.
   const [primary, setPrimary] = useState(getPrimaryAccount);
   const [primaryDialogOpen, setPrimaryDialogOpen] = useState(false);
   const [connectGuideOpen, setConnectGuideOpen] = useState(false);
-  const [p2pGatewayOpen, setP2PGatewayOpen] = useState<boolean>(() => Boolean((window as any).atelierMobile?.isAndroid));
+  const [p2pGatewayOpen, setP2PGatewayOpen] = useState<boolean>(() =>
+    hasP2PShareInvite || Boolean((window as any).atelierMobile?.isAndroid)
+  );
   useEffect(() => {
     const refresh = () => setPrimary(getPrimaryAccount());
     window.addEventListener(PRIMARY_ACCOUNT_EVENT, refresh);
