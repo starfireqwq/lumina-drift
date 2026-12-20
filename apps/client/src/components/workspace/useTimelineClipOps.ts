@@ -12,7 +12,7 @@ import { canvasBusyLock } from '../../services/canvasBusyLock';
 import type { CanvasWorkspace } from '../CanvasWorkspace';
 import { tilesAsync, type diffTilesAsync } from './tools/asyncTiles';
 import { planMouthPlacement } from '../../utils/lipSync';
-import { videoFrameTimes } from '../../utils/videoFrames';
+import { planVideoFrameSamples, type VideoImportRateMode } from '../../utils/videoFrames';
 
 interface TimelineClipOpsDeps extends Pick<ComponentProps<typeof CanvasWorkspace>,
   'canvas' | 'onCreateLayer' | 'onReorderLayer' | 'onSelectLayer' | 'onUpdateLayerProps'
@@ -447,12 +447,29 @@ export function useTimelineClipOps(deps: TimelineClipOpsDeps) {
    */
   const importVideoFrames = async (
     file: File,
-    opts: { start: number; end: number; step: number; fps: number },
+    opts: {
+      start: number;
+      end: number;
+      step: number;
+      fps: number;
+      mode?: VideoImportRateMode;
+      importFps?: number;
+      keepRealtimeHold?: boolean;
+    },
   ): Promise<boolean> => {
     if (!canvas || !onCreateLayer || canvasBusyLock.isLocked()) return false;
     const fps = Math.max(1, Math.round(opts.fps));
-    const step = Math.max(1, Math.min(MAX_HOLD, Math.round(opts.step)));
-    const times = videoFrameTimes(opts.start, opts.end, fps, step);
+    const plan = planVideoFrameSamples({
+      start: opts.start,
+      end: opts.end,
+      timelineFps: fps,
+      mode: opts.mode,
+      step: opts.step,
+      importFps: opts.importFps,
+      keepRealtimeHold: opts.keepRealtimeHold,
+    });
+    const times = plan.times;
+    const celHold = Math.max(1, Math.min(MAX_HOLD, Math.round(plan.hold)));
     if (!times.length) return false;
     const url = URL.createObjectURL(file);
     const video = document.createElement('video');
@@ -502,7 +519,7 @@ export function useTimelineClipOps(deps: TimelineClipOpsDeps) {
         if (!ctx) break;
         ctx.drawImage(video, 0, 0, drawW, drawH);
         const created = await onCreateLayer(String(i + 1), 'normal', 'raster', prevId, folder.id, {
-          meta: step > 1 ? { cel: { hold: step } } : null, select: false,
+          meta: celHold > 1 ? { cel: { hold: celHold } } : null, select: false,
         });
         if (!created) break;
         recordLayerCreation(created, [], { groupId, desc });

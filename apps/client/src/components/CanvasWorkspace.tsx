@@ -236,7 +236,20 @@ import { QuickKeysPanel } from './workspace/QuickActions';
 import { ValuePickerPanel } from './valuePicker/ValuePickerPanel';
 import { Reference3DPanel } from './reference3d/Reference3DPanel';
 import { Reference3DOverlay } from './reference3d/Reference3DOverlay';
+import { MaterialBrushControls } from './reference3d/MaterialBrushControls';
+import { MaterialLibraryPanel } from './MaterialLibraryPanel';
 import { scene3dStore } from '../engine/reference3d/scene3dStore';
+import { createMannequin, createProp, newObjectId } from '../engine/reference3d/scene3d';
+import { evaluateScene3DAtFrame } from '../engine/reference3d/scene3dKeyframes';
+import { renderScenePicture } from './reference3d/pictureHost';
+import { effectiveLens } from './reference3d/scene3dHooks';
+import { materialBrushStore } from '../engine/materialBrush';
+import {
+  MATERIAL_DRAG_MIME,
+  materialLibraryStore,
+  renderProceduralTextureCanvas,
+  type MaterialItem,
+} from '../services/materialLibrary';
 import { GamepadLayer } from './gamepad/GamepadLayer';
 import { TabletExpressKeysLayer } from './tablet/TabletExpressKeysLayer';
 import { playWorkspaceEntrance } from './workspace/workspaceEntrance';
@@ -9295,6 +9308,227 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     }
   };
 
+  const applyMaterialItem = async (item: MaterialItem) => {
+    const p = item.payload;
+    if (p.kind === 'image') {
+      if (autoActionBusyRef.current || canvasBusyLock.isLocked()) return;
+      const img = await new Promise<HTMLImageElement | null>((resolve) => {
+        const el = new Image();
+        el.onload = () => resolve(el);
+        el.onerror = () => resolve(null);
+        el.src = p.dataUrl;
+      });
+      if (!img || !img.naturalWidth) return;
+      const scale = Math.min(canvas.width / img.naturalWidth, canvas.height / img.naturalHeight, 1);
+      const off = document.createElement('canvas');
+      off.width = Math.max(1, Math.round(img.naturalWidth * scale));
+      off.height = Math.max(1, Math.round(img.naturalHeight * scale));
+      off.getContext('2d')?.drawImage(img, 0, 0, off.width, off.height);
+      const created = await onCreateLayer?.(item.name, 'normal', 'raster', activeLayerRef.current?.id ?? null);
+      if (!created || !(await waitForLayerItem(created.id))) return;
+      await stampImportedImage(created, off, Math.round((canvas.width - off.width) / 2), Math.round((canvas.height - off.height) / 2));
+      return;
+    }
+    if (p.kind === 'texture') {
+      if (autoActionBusyRef.current || canvasBusyLock.isLocked()) return;
+      const off = renderProceduralTextureCanvas(p.pattern, canvas.width, canvas.height);
+      const blend = p.pattern === 'watercolor_paper' ? 'multiply' : 'normal';
+      const created = await onCreateLayer?.(item.name, blend, 'raster', activeLayerRef.current?.id ?? null);
+      if (!created || !(await waitForLayerItem(created.id))) return;
+      await stampImportedImage(created, off, 0, 0);
+      return;
+    }
+    if (p.kind === 'brush') {
+      if (p.materialPreset) {
+        const preset = materialBrushStore.applyPreset(p.materialPreset, true);
+        if (p.suggestedColor ?? preset?.suggestedColor) {
+          handleBrushPropsChange({ color: p.suggestedColor ?? preset!.suggestedColor, isEraser: false });
+        }
+        handleSelectTool('brush');
+      }
+      return;
+    }
+    if (p.kind === 'gradient') {
+      setGradientConfig({
+        ...gradientConfig,
+        stops: p.stops.map((s, idx) => ({
+          id: `mat_stop_${idx}`,
+          offset: Math.max(0, Math.min(1, s.pos)),
+          colorSource: 'custom',
+          color: s.color,
+          opacity: 1,
+        })),
+      });
+      handleSelectTool('gradient');
+      return;
+    }
+    if (p.kind === 'model3d') {
+      let createdId: string | null = null;
+      scene3dStore.update((d) => {
+        if (p.mannequin) {
+          const obj = createMannequin([0, 0, -4], item.name);
+          d.objects.push(obj);
+          createdId = obj.id;
+        } else if (p.prop) {
+          const obj = createProp(p.prop, [0, 0, -3.5], item.name);
+          if (p.color) obj.color = p.color;
+          d.objects.push(obj);
+          createdId = obj.id;
+        } else if (p.modelHash) {
+          const obj = {
+            id: newObjectId(),
+            kind: 'model' as const,
+            name: item.name,
+            modelHash: p.modelHash,
+            modelFormat: p.modelFormat ?? ('glb' as const),
+            position: [0, 0, -4] as [number, number, number],
+            rotation: [0, 0, 0] as [number, number, number],
+            scale: [1, 1, 1] as [number, number, number],
+            color: p.color ?? '#c8ccd4',
+            visible: true,
+          };
+          d.objects.push(obj);
+          createdId = obj.id;
+        }
+        d.overlay.visible = true;
+        if (d.overlay.opacity < 0.85) d.overlay.opacity = 1;
+      });
+      if (createdId) scene3dStore.setSelectedObjectId(createdId);
+      dockActions.show('reference3d');
+      handleSelectTool('object_select');
+      return;
+    }
+    if (p.kind === 'pose3d') {
+      scene3dStore.update((d) => {
+        const selId = scene3dStore.getSelectedObjectId();
+        let target = d.objects.find((o) => o.id === selId && o.kind === 'mannequin')
+          ?? d.objects.find((o) => o.kind === 'mannequin');
+        if (!target) {
+          target = createMannequin([0, 0, -4]);
+          d.objects.push(target);
+        }
+        target.pose = JSON.parse(JSON.stringify(p.pose));
+        d.overlay.visible = true;
+      });
+      dockActions.show('reference3d');
+      return;
+    }
+    if (p.kind === 'panorama') {
+      scene3dStore.update((d) => {
+        if (p.imageDataUrl) {
+          d.light.ambient.mode = 'image';
+          d.light.ambient.imageDataUrl = p.imageDataUrl;
+        } else if (p.preset) {
+          d.light.ambient.mode = 'preset';
+          d.light.ambient.preset = p.preset;
+        }
+      });
+      dockActions.show('reference3d');
+    }
+  };
+
+  const registerCurrentLayerToMaterials = async () => {
+    const layer = activeLayerRef.current;
+    if (!layer || !layerManagerRef.current) return;
+    const cropped = await layerManagerRef.current.readLayerCroppedPixelsAsync(layer.id);
+    if (!cropped || cropped.width <= 0 || cropped.height <= 0) return;
+    const src = document.createElement('canvas');
+    src.width = cropped.width;
+    src.height = cropped.height;
+    src.getContext('2d')?.putImageData(new ImageData(new Uint8ClampedArray(cropped.data), cropped.width, cropped.height), 0, 0);
+    const thumb = document.createElement('canvas');
+    const maxSide = 512;
+    const scale = Math.min(1, maxSide / Math.max(cropped.width, cropped.height));
+    thumb.width = Math.max(1, Math.round(cropped.width * scale));
+    thumb.height = Math.max(1, Math.round(cropped.height * scale));
+    thumb.getContext('2d')?.drawImage(src, 0, 0, thumb.width, thumb.height);
+    const dataUrl = thumb.toDataURL('image/png');
+    materialLibraryStore.addItem({
+      name: layer.name || t.materials.catImage,
+      category: 'image',
+      folderId: 'user_custom',
+      tags: [t.materials.catImage],
+      thumbnail: dataUrl,
+      payload: { kind: 'image', dataUrl },
+    });
+  };
+
+  const registerCurrentBrushToMaterials = () => {
+    const mat = materialBrushStore.get();
+    const colorHex = brushProps.color || '#f5c542';
+    const thumb = `data:image/svg+xml;utf8,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96"><rect width="96" height="96" fill="#18181b"/><path d="M18 66 C34 26 58 70 78 30" fill="none" stroke="${colorHex}" stroke-width="14" stroke-linecap="round"/></svg>`)}`;
+    materialLibraryStore.addItem({
+      name: `${t.materials.catBrush} (${colorHex})`,
+      category: 'brush',
+      folderId: 'user_custom',
+      tags: [t.materials.catBrush],
+      thumbnail: thumb,
+      payload: {
+        kind: 'brush',
+        materialPreset: mat.presetId === 'custom' ? 'gold_foil' : mat.presetId,
+        suggestedColor: colorHex,
+      },
+    });
+  };
+
+  const registerCurrent3DPoseToMaterials = () => {
+    const sc = scene3dStore.get();
+    const selId = scene3dStore.getSelectedObjectId();
+    const man = sc.objects.find((o) => o.id === selId && o.kind === 'mannequin')
+      ?? sc.objects.find((o) => o.kind === 'mannequin');
+    if (!man?.pose) return;
+    const thumb = `data:image/svg+xml;utf8,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96"><rect width="96" height="96" fill="#18181b"/><circle cx="48" cy="24" r="8" fill="#a5b4fc"/><path d="M48 34v24M48 40l16 8M48 40l-16 8M48 58l-10 22M48 58l10 22" stroke="#e0e7ff" stroke-width="5" stroke-linecap="round"/></svg>`)}`;
+    materialLibraryStore.addItem({
+      name: `${man.name} - ${t.materials.cat3DPose}`,
+      category: 'pose3d',
+      folderId: 'user_custom',
+      tags: ['3D', t.materials.cat3DPose],
+      thumbnail: thumb,
+      payload: { kind: 'pose3d', pose: JSON.parse(JSON.stringify(man.pose)) },
+    });
+  };
+
+  const bake3DKeyframesToTrack = async (): Promise<boolean> => {
+    const baseScene = scene3dStore.get();
+    const kfs = baseScene.keyframes;
+    if (!kfs || kfs.length === 0 || !onCreateLayer || canvasBusyLock.isLocked()) return false;
+    const sorted = [...kfs].sort((a, b) => a.frame - b.frame);
+    const startF = Math.max(0, Math.round(sorted[0].frame));
+    const endF = Math.max(startF, Math.min(startF + 240, Math.round(sorted[sorted.length - 1].frame)));
+    const total = endF - startF + 1;
+    const fps = animationEngine?.getFps() ?? 12;
+    const rulerState = RulerManager.getInstance().state;
+    const busy = canvasBusyLock.acquire({ reason: 'image-import', messageKey: 'imageImport', progress: 2, detail: `0/${total}`, timeoutMs: 120_000 });
+    try {
+      const folder = await onCreateLayer(`${t.reference3d.layerName} 3D`, 'normal', 'group', null, null, { meta: { animation: { fps } }, select: false });
+      if (!folder) return false;
+      let prevId = folder.id;
+      for (let f = startF; f <= endF; f++) {
+        busy.update({ progress: Math.round(((f - startF + 0.5) / total) * 95) + 2, detail: `${f - startF + 1}/${total}` });
+        const evalScene = evaluateScene3DAtFrame(baseScene, f);
+        const lens = effectiveLens(evalScene, rulerState);
+        const picture = await renderScenePicture({
+          scene: evalScene,
+          lens,
+          canvasWidth: canvas.width,
+          canvasHeight: canvas.height,
+          outWidth: canvas.width,
+          outHeight: canvas.height,
+          style: evalScene.overlay.style,
+        });
+        const created = await onCreateLayer(String(f - startF + 1), 'normal', 'raster', prevId, folder.id, { select: false });
+        if (!created) break;
+        prevId = created.id;
+        await waitForLayerItem(created.id);
+        await stampImportedImage(created, picture, 0, 0);
+      }
+      setIsAnimationTimelineOpen(true);
+      return true;
+    } finally {
+      busy.release();
+    }
+  };
+
   const alignDocked = !isTouchCanvasMode && (!floatsAllowed || dockLayout.panels.align.place !== 'float');
   const filterDocked = !isTouchCanvasMode && (!floatsAllowed || dockLayout.panels.filters.place !== 'float');
   const onionDocked = !isTouchCanvasMode && (!floatsAllowed || dockLayout.panels.onion.place !== 'float');
@@ -9509,10 +9743,25 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
             onChangeVectorWidthMode={setVectorWidthMode}
           />
           {!isPhone && isBrushTool(currentTool) && (
-            <button type="button" onClick={() => setIsBrushSettingsOpen(true)}
-              className="mt-2 w-full rounded-lg border border-indigo-500/50 bg-indigo-600/20 px-2 py-1.5 text-xs font-semibold text-indigo-100 hover:bg-indigo-600/30">
-              {t.studio.brushDetailSettings}
-            </button>
+            <>
+              <button type="button" onClick={() => setIsBrushSettingsOpen(true)}
+                className="mt-2 w-full rounded-lg border border-indigo-500/50 bg-indigo-600/20 px-2 py-1.5 text-xs font-semibold text-indigo-100 hover:bg-indigo-600/30">
+                {t.studio.brushDetailSettings}
+              </button>
+              <details className="mt-2 rounded-lg border border-neutral-800/80 bg-neutral-950/40">
+                <summary className="cursor-pointer select-none px-2 py-1.5 text-[11px] font-medium text-amber-200/90 hover:text-amber-100">
+                  {t.materialBrush.sectionTitle}
+                </summary>
+                <div className="p-1.5 pt-0">
+                  <MaterialBrushControls
+                    onApplySuggestedColor={(hex) => {
+                      handleBrushPropsChange({ color: hex, isEraser: false });
+                      recordUsedColor(hex);
+                    }}
+                  />
+                </div>
+              </details>
+            </>
           )}
         </div>
       ),
@@ -9697,12 +9946,31 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         <Reference3DPanel
           canvasWidth={canvas.width}
           canvasHeight={canvas.height}
+          brushColor={brushProps.color || '#f5c542'}
+          onPickBrushColor={(hex) => {
+            handleBrushPropsChange({ color: hex, isEraser: false });
+            recordUsedColor(hex);
+          }}
+          onOpenMaterials={() => dockActions.show('materials')}
           onRasterize={async (picture, name) => {
             if (autoActionBusyRef.current || canvasBusyLock.isLocked()) return;
             const created = await onCreateLayer?.(name, 'normal', 'raster', activeLayerRef.current?.id ?? null);
             if (!created || !(await waitForLayerItem(created.id))) return;
             await stampImportedImage(created, picture, 0, 0);
           }}
+        />
+      ),
+    },
+    {
+      id: 'materials',
+      title: getPanelDisplayTitle('materials', t),
+      icon: renderPanelIcon('materials'),
+      render: () => (
+        <MaterialLibraryPanel
+          onApplyMaterial={applyMaterialItem}
+          onRegisterCurrentLayer={registerCurrentLayerToMaterials}
+          onRegisterCurrentBrush={registerCurrentBrushToMaterials}
+          onRegisterCurrent3DPose={registerCurrent3DPoseToMaterials}
         />
       ),
     },
@@ -10154,7 +10422,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
           {/* isolate: overlays inside the canvas (transform preview, rulers, mesh) can never stack above the docks */}
           <div className="relative isolate flex min-h-0 min-w-0 flex-1 overflow-hidden"
             onDragOver={(e) => {
-              if (!isImageDrag(e.dataTransfer)) return;
+              const isMaterial = Array.from(e.dataTransfer?.types ?? []).includes(MATERIAL_DRAG_MIME);
+              if (!isMaterial && !isImageDrag(e.dataTransfer)) return;
               if (autoActionBusyRef.current || webglRecoveryCanvasIdRef.current || canvasBusyLock.isLocked()) {
                 e.preventDefault();
                 e.dataTransfer.dropEffect = 'none';
@@ -10169,6 +10438,14 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
               if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setImageDragOver(false);
             }}
             onDrop={(e) => {
+              const matId = e.dataTransfer?.getData(MATERIAL_DRAG_MIME);
+              if (matId) {
+                e.preventDefault();
+                setImageDragOver(false);
+                const matItem = materialLibraryStore.getItem(matId);
+                if (matItem) void applyMaterialItem(matItem);
+                return;
+              }
               if (!isImageDrag(e.dataTransfer)) return;
               e.preventDefault();
               setImageDragOver(false);
@@ -10652,6 +10929,10 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                 canvasToScreen={(cx, cy) => (viewportRef.current ? viewportRef.current.canvasToScreen(cx, cy) : { x: cx, y: cy })}
                 subscribeViewport={subscribeViewport}
                 getViewportSnapshot={getViewportSnapshot}
+                currentTool={currentTool}
+                animationEngine={animationEngine}
+                onOpen3DPanel={() => dockActions.show('reference3d')}
+                onSwitchToBrush={() => handleSelectTool('brush')}
               />
 
               <RulerOverlay
@@ -10967,6 +11248,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                 onSetEntriesHold={setAnimationEntriesHold}
                 onPlaceMouthShapes={(folderId, items) => void placeMouthShapes(folderId, items)}
                 onImportVideoFrames={importVideoFrames}
+                onBake3DKeyframes={bake3DKeyframesToTrack}
                 onCreateFolder={() => void createAnimationFolder()}
                 onDuplicateTrackBlank={(folderId) => void duplicateTrackAsBlank(folderId)}
                 onAddFrame={() => void addAnimationFrame()}

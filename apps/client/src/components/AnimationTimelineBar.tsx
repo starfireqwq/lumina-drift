@@ -34,7 +34,7 @@ import {
   type TransformKeyframe,
 } from '@atelier/shared';
 import {
-  Camera, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Clapperboard, ClipboardPaste, Copy, Download, Eye, EyeOff, Film, Folder, FolderPlus, Headphones, Lamp, Smile, Link2, ListOrdered, Loader2, MessageSquare, Minus, Music, Pause, Play, Plus,
+  Box, Camera, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Clapperboard, ClipboardPaste, Copy, Download, Eye, EyeOff, Film, Folder, FolderPlus, Headphones, Lamp, Smile, Link2, ListOrdered, Loader2, MessageSquare, Minus, Music, Pause, Play, Plus,
   Repeat, Repeat2, Scissors, SkipBack, SkipForward, SlidersHorizontal, TableProperties, Tag, Trash2, Users, Volume2, VolumeX, X,
   ExternalLink,
 } from 'lucide-react';
@@ -51,7 +51,11 @@ import { getPaletteContrastColor } from '../utils/layerColorDisplay';
 import { useI18n } from '../context/I18nContext';
 import { isReducedMotion } from '../theme/motion';
 import { useIsCanvasBusyLocked } from '../hooks/useCanvasBusyLock';
-import { MAX_VIDEO_FRAMES, videoFrameTimes } from '../utils/videoFrames';
+import { MAX_VIDEO_FRAMES, VIDEO_IMPORT_FPS_PRESETS, planVideoFrameSamples, type VideoImportRateMode } from '../utils/videoFrames';
+import { scene3dStore } from '../engine/reference3d/scene3dStore';
+import { useScene3D } from './reference3d/scene3dHooks';
+import { captureScene3DKeyframe, removeScene3DKeyframe, upsertScene3DKeyframe } from '../engine/reference3d/scene3dKeyframes';
+import type { Scene3DKeyframe } from '../engine/reference3d/scene3d';
 import { LIP_SHAPES, lipSyncCues, resolveLipSyncMap, type LipShape, type LipSyncMap } from '../utils/lipSync';
 import { BASE_CELL, CELL_KEY, TIMELINE_CELL_MAX, TIMELINE_CELL_MIN, clampCell, readCellWidth, timelineRulerStep } from '../utils/timelineZoom';
 
@@ -174,7 +178,20 @@ interface AnimationTimelineBarProps {
   /** Lip-sync: from each frame on, the track shows that cel (a mouth drawing of the same track) */
   onPlaceMouthShapes?: (folderId: string, items: Array<{ frame: number; celId: string }>) => void;
   /** Rotoscope: a video's frames as the cels of a new track */
-  onImportVideoFrames?: (file: File, opts: { start: number; end: number; step: number; fps: number }) => Promise<boolean>;
+  onImportVideoFrames?: (
+    file: File,
+    opts: {
+      start: number;
+      end: number;
+      step: number;
+      fps: number;
+      mode?: VideoImportRateMode;
+      importFps?: number;
+      keepRealtimeHold?: boolean;
+    },
+  ) => Promise<boolean>;
+  /** Bake 3D keyframe range into standard raster animation cels for tracing or video export */
+  onBake3DKeyframes?: () => Promise<boolean>;
   onAddFrame: () => void;
   onDuplicateFrame: () => void;
   onReuseCel: (celId: string) => void;
@@ -288,7 +305,7 @@ const AnimThumbImg: React.FC<{
 export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.memo(({
   engine, isOpen, onClose, tracks, activeFolderId, thumbnails = EMPTY_THUMBS, subscribeThumbnails, getThumbnailsSnapshot, ownerNames, can,
   onCreateFolder, onAddFrame, onDuplicateFrame, onReuseCel, onAddBlank, onKeyframePanelChange, onDeleteFrame, onMoveFrame, onSetHold, onUpdateCelMeta, onUpdateLabels, onRepeatEntries, onRenameInOrder, onJumpKeyframe, onToggleShared, onFpsChange,
-  onSelectCell, onDuplicateTrackBlank, onPlaceMouthShapes, onImportVideoFrames, planExport, exportShots, planCelExport, onExportComposite, onPlaceEntries, onMoveTrackClip, onBatchMoveTrackClips, onTrimTrackClip, onSplitTrackClip, onMergeTrackClips, celPaletteColors, onCopyEntries, onPasteEntries, onSetEntryHold, onSetEntriesHold, ripple, onToggleRipple,
+  onSelectCell, onDuplicateTrackBlank, onPlaceMouthShapes, onImportVideoFrames, onBake3DKeyframes, planExport, exportShots, planCelExport, onExportComposite, onPlaceEntries, onMoveTrackClip, onBatchMoveTrackClips, onTrimTrackClip, onSplitTrackClip, onMergeTrackClips, celPaletteColors, onCopyEntries, onPasteEntries, onSetEntryHold, onSetEntriesHold, ripple, onToggleRipple,
   timelineLength, lengthIsSet, onSetLength, lightTable, onUpdateLightTable,
   pegEdit = false, onPegEditChange, pegSide = 'prev', onPegSideChange,
   activeLayer, canvasWidth = 1920, canvasHeight = 1080, onUpdateLayerKeyframes, onUpdateAdjustmentKeys,
@@ -326,8 +343,21 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
   const [range, setRange] = useState(engine.getRange());
   const [onionSkin, setOnionSkin] = useState<OnionSkinConfig>(engine.getOnionSkinConfig());
   const [isCollapsed, setIsCollapsed] = useState(false);
-  type Panel = null | 'onion' | 'range' | 'reuse' | 'keyframes' | 'light' | 'lipsync' | 'video';
-  const [videoDraft, setVideoDraft] = useState<null | { file: File; duration: number; start: number; end: number; step: number; busy: boolean }>(null);
+  type Panel = null | 'onion' | 'range' | 'reuse' | 'keyframes' | 'light' | 'lipsync' | 'video' | 'scene3d';
+  const scene3d = useScene3D();
+  const [scene3dEasing, setScene3dEasing] = useState<Scene3DKeyframe['easing']>('easeInOut');
+  const [baking3D, setBaking3D] = useState(false);
+  const [videoDraft, setVideoDraft] = useState<null | {
+    file: File;
+    duration: number;
+    start: number;
+    end: number;
+    mode: VideoImportRateMode;
+    importFps: number;
+    step: number;
+    keepRealtimeHold: boolean;
+    busy: boolean;
+  }>(null);
   const videoInputRef = useRef<HTMLInputElement>(null);
   const pickVideo = (file: File | undefined) => {
     if (!file) return;
@@ -340,7 +370,18 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
       probe.removeAttribute('src');
       if (!(duration > 0) || !Number.isFinite(duration)) { setVideoDraft(null); setVideoError(true); return; }
       setVideoError(false);
-      setVideoDraft({ file, duration, start: 0, end: Math.round(Math.min(duration, MAX_VIDEO_FRAMES / Math.max(1, fps)) * 100) / 100, step: 1, busy: false });
+      const defaultImportFps = Math.max(1, Math.min(30, fps));
+      setVideoDraft({
+        file,
+        duration,
+        start: 0,
+        end: Math.round(Math.min(duration, MAX_VIDEO_FRAMES / defaultImportFps) * 100) / 100,
+        mode: 'fps',
+        importFps: defaultImportFps,
+        step: 1,
+        keepRealtimeHold: true,
+        busy: false,
+      });
     };
     probe.onloadedmetadata = () => finish(probe.duration);
     probe.onerror = () => finish(0);
@@ -1501,9 +1542,112 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
                 </>
               );
             })()}
+            {panel === 'scene3d' && (() => {
+              const kfs = scene3d.keyframes ?? [];
+              const exact = kfs.find((k) => Math.round(k.frame) === time);
+              const jump3D = (dir: -1 | 1) => {
+                if (!kfs.length) return;
+                if (dir < 0) {
+                  const prev = [...kfs].reverse().find((k) => k.frame < time);
+                  if (prev) engine.goTo(prev.frame);
+                } else {
+                  const next = kfs.find((k) => k.frame > time);
+                  if (next) engine.goTo(next.frame);
+                }
+              };
+              const commit3DKf = (easingOverride?: Scene3DKeyframe['easing']) => {
+                const easing = easingOverride ?? exact?.easing ?? scene3dEasing;
+                scene3dStore.update((d) => {
+                  const snap = captureScene3DKeyframe(d, time, easing);
+                  d.keyframes = upsertScene3DKeyframe(d.keyframes, snap);
+                  d.overlay.visible = true;
+                });
+              };
+              return (
+                <>
+                  <span className="flex shrink-0 items-center gap-1 text-indigo-300 font-semibold">
+                    <Box className="h-3.5 w-3.5" />{t.animation.scene3dKeyframes}:
+                  </span>
+                  <button type="button" onClick={() => jump3D(-1)} disabled={!kfs.length} title={t.animation.prevKeyframe} className={iconBtn}>◀◆</button>
+                  <button type="button" onClick={() => jump3D(1)} disabled={!kfs.length} title={t.animation.nextKeyframe} className={iconBtn}>◆▶</button>
+                  <button type="button" data-testid="timeline-3d-kf-add" onClick={() => commit3DKf()} className={chip(Boolean(exact))}>
+                    ◆ {exact ? t.animation.scene3dKfUpdate : t.animation.scene3dKfAdd}
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="timeline-3d-kf-remove"
+                    disabled={!exact}
+                    onClick={() => scene3dStore.update((d) => {
+                      const next = removeScene3DKeyframe(d.keyframes, time);
+                      d.keyframes = next.length ? next : undefined;
+                    })}
+                    className={iconBtn}
+                  >
+                    <Trash2 className="h-3 w-3" />{t.animation.keyframeRemove}
+                  </button>
+                  <select
+                    value={exact?.easing ?? scene3dEasing}
+                    onChange={(e) => {
+                      const v = e.target.value as Scene3DKeyframe['easing'];
+                      setScene3dEasing(v);
+                      if (exact) commit3DKf(v);
+                    }}
+                    className="atelier-field h-6 px-1 text-[11px]"
+                  >
+                    <option value="easeInOut">{t.animation.easingEaseInOut}</option>
+                    <option value="linear">{t.animation.easingLinear}</option>
+                    <option value="easeIn">{t.animation.easingEaseIn}</option>
+                    <option value="easeOut">{t.animation.easingEaseOut}</option>
+                    <option value="hold">{t.animation.easingStep}</option>
+                  </select>
+                  {kfs.length > 0 && (
+                    <div className="flex items-center gap-1 overflow-x-auto">
+                      {kfs.map((k) => (
+                        <button
+                          key={k.frame}
+                          type="button"
+                          onClick={() => engine.goTo(k.frame)}
+                          className={`rounded px-1.5 py-0.5 text-[10px] ${Math.round(k.frame) === time ? 'bg-amber-500/35 text-amber-100 ring-1 ring-amber-400/60' : 'bg-neutral-800/80 text-neutral-300 hover:text-white'}`}
+                        >
+                          F{k.frame + 1}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                  {onBake3DKeyframes && kfs.length > 0 && (
+                    <button
+                      type="button"
+                      data-testid="timeline-3d-kf-bake"
+                      disabled={baking3D}
+                      title={t.animation.scene3dBakeToTrackTitle}
+                      onClick={async () => {
+                        setBaking3D(true);
+                        try { await onBake3DKeyframes(); } finally { setBaking3D(false); }
+                      }}
+                      className={chip(true)}
+                    >
+                      {baking3D ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
+                      {t.animation.scene3dBakeToTrack}
+                    </button>
+                  )}
+                  <button type="button" onClick={() => setPanel(null)} className={`${iconBtn} ml-auto`}>{t.common.close}</button>
+                </>
+              );
+            })()}
             {panel === 'video' && onImportVideoFrames && (() => {
               const d = videoDraft;
-              const count = d ? videoFrameTimes(d.start, d.end, fps, d.step).length : 0;
+              const plan = d
+                ? planVideoFrameSamples({
+                    start: d.start,
+                    end: d.end,
+                    timelineFps: fps,
+                    mode: d.mode,
+                    step: d.step,
+                    importFps: d.importFps,
+                    keepRealtimeHold: d.keepRealtimeHold,
+                  })
+                : null;
+              const count = plan?.times.length ?? 0;
               const num = (v: string, max: number) => Math.max(0, Math.min(max, Math.round((Number(v) || 0) * 100) / 100));
               return (
                 <>
@@ -1511,35 +1655,78 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
                   <input ref={videoInputRef} type="file" accept="video/*" className="hidden" data-testid="timeline-video-input"
                     onChange={(e) => { pickVideo(e.target.files?.[0]); e.target.value = ''; }} />
                   <button type="button" onClick={() => videoInputRef.current?.click()} disabled={d?.busy} className={chip(Boolean(d))}>
-                    {d ? d.file.name.slice(0, 28) : t.animation.videoPick}
+                    {d ? d.file.name.slice(0, 24) : t.animation.videoPick}
                   </button>
                   {videoError && !d && <span className="shrink-0 text-[11px] text-rose-400">{t.animation.videoUnsupported}</span>}
                   {d && (
                     <>
                       <label className="flex shrink-0 items-center gap-1 text-[11px] text-neutral-400">{t.animation.videoFrom}
                         <input type="number" min={0} max={d.duration} step={0.1} value={d.start} data-testid="timeline-video-start"
-                          onChange={(e) => setVideoDraft({ ...d, start: num(e.target.value, d.duration) })} className="atelier-field h-6 w-16 px-1 text-[11px]" />
+                          onChange={(e) => setVideoDraft({ ...d, start: num(e.target.value, d.duration) })} className="atelier-field h-6 w-14 px-1 text-[11px]" />
                       </label>
                       <label className="flex shrink-0 items-center gap-1 text-[11px] text-neutral-400">{t.animation.videoTo}
                         <input type="number" min={0} max={d.duration} step={0.1} value={d.end} data-testid="timeline-video-end"
-                          onChange={(e) => setVideoDraft({ ...d, end: num(e.target.value, d.duration) })} className="atelier-field h-6 w-16 px-1 text-[11px]" />
+                          onChange={(e) => setVideoDraft({ ...d, end: num(e.target.value, d.duration) })} className="atelier-field h-6 w-14 px-1 text-[11px]" />
                         <span className="text-neutral-500">/ {d.duration.toFixed(1)}s</span>
                       </label>
-                      <label className="flex shrink-0 items-center gap-1 text-[11px] text-neutral-400">{t.animation.shootOn}
-                        <select value={d.step} data-testid="timeline-video-step" onChange={(e) => setVideoDraft({ ...d, step: Number(e.target.value) })} className="atelier-field h-6 px-1 text-[11px]">
-                          {[1, 2, 3, 4].map((n) => <option key={n} value={n}>{n}</option>)}
-                        </select>
-                      </label>
+                      <div className="flex shrink-0 items-center overflow-hidden rounded border border-neutral-700/80 text-[10px]">
+                        <button type="button" onClick={() => setVideoDraft({ ...d, mode: 'fps' })}
+                          className={`px-1.5 py-0.5 ${d.mode === 'fps' ? 'bg-indigo-500/30 text-indigo-100' : 'text-neutral-400 hover:text-neutral-200'}`}>
+                          {t.animation.videoRateModeFps}
+                        </button>
+                        <button type="button" onClick={() => setVideoDraft({ ...d, mode: 'step' })}
+                          className={`px-1.5 py-0.5 ${d.mode === 'step' ? 'bg-indigo-500/30 text-indigo-100' : 'text-neutral-400 hover:text-neutral-200'}`}>
+                          {t.animation.videoRateModeStep}
+                        </button>
+                      </div>
+                      {d.mode === 'fps' ? (
+                        <div className="flex shrink-0 items-center gap-1 text-[11px] text-neutral-400">
+                          <input type="number" min={1} max={60} step={1} value={d.importFps} data-testid="timeline-video-fps"
+                            onChange={(e) => setVideoDraft({ ...d, importFps: Math.max(1, Math.min(60, Math.round(Number(e.target.value) || 1))) })}
+                            className="atelier-field h-6 w-12 px-1 text-center text-[11px]" />
+                          <span className="text-[10px] text-neutral-500">fps</span>
+                          <div className="flex items-center gap-0.5">
+                            {VIDEO_IMPORT_FPS_PRESETS.map((preset) => (
+                              <button key={preset} type="button" onClick={() => setVideoDraft({ ...d, importFps: preset })}
+                                className={`rounded px-1 py-0.5 text-[10px] ${d.importFps === preset ? 'bg-indigo-500/30 text-indigo-100' : 'bg-neutral-800/70 text-neutral-400 hover:text-neutral-200'}`}>
+                                {preset}
+                              </button>
+                            ))}
+                          </div>
+                          <label className="ml-1 flex cursor-pointer items-center gap-1 text-[10px] text-neutral-400" title={t.animation.videoKeepTimingTitle}>
+                            <input type="checkbox" checked={d.keepRealtimeHold}
+                              onChange={(e) => setVideoDraft({ ...d, keepRealtimeHold: e.target.checked })}
+                              className="h-3 w-3 accent-indigo-500" />
+                            <span>{t.animation.videoKeepTiming}</span>
+                          </label>
+                        </div>
+                      ) : (
+                        <label className="flex shrink-0 items-center gap-1 text-[11px] text-neutral-400">{t.animation.shootOn}
+                          <select value={d.step} data-testid="timeline-video-step" onChange={(e) => setVideoDraft({ ...d, step: Number(e.target.value) })} className="atelier-field h-6 px-1 text-[11px]">
+                            {[1, 2, 3, 4, 6, 8].map((n) => <option key={n} value={n}>{n}</option>)}
+                          </select>
+                        </label>
+                      )}
                       <button type="button" data-testid="timeline-video-import" disabled={count === 0 || d.busy}
                         title={t.animation.videoImportTitle.replace('{max}', String(MAX_VIDEO_FRAMES))}
                         onClick={async () => {
                           setVideoDraft({ ...d, busy: true });
-                          const ok = await onImportVideoFrames(d.file, { start: d.start, end: d.end, step: d.step, fps });
+                          const ok = await onImportVideoFrames(d.file, {
+                            start: d.start,
+                            end: d.end,
+                            step: d.step,
+                            fps,
+                            mode: d.mode,
+                            importFps: d.importFps,
+                            keepRealtimeHold: d.keepRealtimeHold,
+                          });
                           setVideoDraft(ok ? null : { ...d, busy: false });
                           if (ok) setPanel(null);
                         }}
                         className={chip(true)}>
-                        {d.busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}{t.animation.videoImport.replace('{count}', String(count))}
+                        {d.busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
+                        {t.animation.videoImport.replace('{count}', String(count))}
+                        {plan && plan.hold > 1 ? ` (×${plan.hold})` : ''}
                       </button>
                     </>
                   )}
@@ -1730,6 +1917,17 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
                   <button type="button" data-testid="timeline-video-btn" onClick={() => setPanel('video')} disabled={!can.createFolder}
                     title={t.animation.videoFramesTitle} className={iconBtn}><Film className="h-3.5 w-3.5" />{t.animation.videoFrames}</button>
                 )}
+                <button
+                  type="button"
+                  data-testid="timeline-3d-kf-btn"
+                  onClick={() => setPanel('scene3d')}
+                  title={t.animation.scene3dKeyframesTitle}
+                  className={chip((scene3d.keyframes?.length ?? 0) > 0)}
+                >
+                  <Box className="h-3.5 w-3.5" />
+                  {t.animation.scene3dKeyframes}
+                  {(scene3d.keyframes?.length ?? 0) > 0 ? ` (${scene3d.keyframes!.length})` : ''}
+                </button>
                 <button type="button" onClick={onAddBlank} disabled={!can.addCel} title={t.animation.blankFrame} className={iconBtn}>
                   <span aria-hidden className="text-sm leading-none text-neutral-400">×</span>{t.animation.blankFrame}
                 </button>
