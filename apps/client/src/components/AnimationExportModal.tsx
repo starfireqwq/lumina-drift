@@ -10,6 +10,7 @@ import {
   Loader2,
   Music,
   Package,
+  Clapperboard,
   Plus,
   Sparkles,
   Trash2,
@@ -67,7 +68,17 @@ import type {
   AnimationExportScope,
 } from './AnimationTimelineBar';
 
-export type AnimationExportMode = 'mp4' | 'gif' | 'apng' | 'spritesheet' | 'sequence' | 'cels' | 'interop';
+export type AnimationExportMode = 'mp4' | 'gif' | 'apng' | 'spritesheet' | 'sequence' | 'cels' | 'interop' | 'composite';
+
+/** 合成腳本: what the workspace packs (layers as pictures + a script that builds the comps) */
+export interface CompositeExportRequest {
+  scope: 'canvas' | 'current' | 'film' | 'each';
+  fullSequence: boolean;
+  flattenFolders: boolean;
+  clipMode: 'bake' | 'matte';
+  signal: AbortSignal;
+  onProgress: (done: number, total: number) => void;
+}
 
 interface DesktopExportFolderBridge {
   pickDirectory: (title?: string) => Promise<{ canceled: boolean; dirId?: string; dirPath?: string }>;
@@ -100,6 +111,8 @@ export interface AnimationExportModalProps {
   /** 多鏡頭: the shots in strip order (export the current shot, the whole film, or each shot) */
   exportShots?: AnimationExportShot[];
   planCelExport?: (opts: { folderIds: string[] }) => AnimationCelExportPlan | null;
+  /** 合成腳本: pack the layers for a compositing app (the workspace renders and saves the ZIP) */
+  onExportComposite?: (req: CompositeExportRequest) => Promise<void>;
   /** Phase 6.1: Audio layers & local asset summaries for MP4/WebM audio mixing */
   audioLayers?: LayerModel[];
   audioAssetSummaries?: Record<string, AudioAssetSummary>;
@@ -121,6 +134,7 @@ export const AnimationExportModal: React.FC<AnimationExportModalProps> = ({
   planExport,
   exportShots,
   planCelExport,
+  onExportComposite,
   audioLayers = [],
   audioAssetSummaries = {},
 }) => {
@@ -147,6 +161,9 @@ export const AnimationExportModal: React.FC<AnimationExportModalProps> = ({
   const [scope, setScope] = useState<AnimationExportScope>('folder');
   /** 多鏡頭: the current shot (the usual options), the whole film as one file, or one file per shot */
   const [shotScope, setShotScope] = useState<'current' | 'film' | 'each'>('current');
+  const [compositeFullSequence, setCompositeFullSequence] = useState(false);
+  const [compositeFlatten, setCompositeFlatten] = useState(false);
+  const [compositeKeepClips, setCompositeKeepClips] = useState(false);
   const [useCameraFrame, setUseCameraFrame] = useState<boolean>(Boolean(cameraFrameSize));
   const [rangeMode, setRangeMode] = useState<ExportRangeMode>('all');
   const [customStartText, setCustomStartText] = useState('1');
@@ -202,6 +219,7 @@ export const AnimationExportModal: React.FC<AnimationExportModalProps> = ({
 
   const activeTrack = tracks.find((tr) => tr.folderId === activeFolderId) ?? tracks[0];
   const isCelAssetExport = mode === 'cels' || mode === 'interop';
+  const isComposite = mode === 'composite';
   const applyingCamera = Boolean(cameraFrameSize) && useCameraFrame && !isCelAssetExport;
   const exportRegion = useMemo(
     () =>
@@ -279,6 +297,7 @@ export const AnimationExportModal: React.FC<AnimationExportModalProps> = ({
     if (mode === 'mp4') return (webCodecsReady || canRecord) && resolvedRange.valid;
     if (mode === 'gif' || mode === 'apng' || mode === 'spritesheet' || mode === 'sequence') return resolvedRange.valid;
     if (isCelAssetExport) return Boolean(planCelExport) && selectedCelCount > 0;
+    if (isComposite) return Boolean(onExportComposite);
     return false;
   })();
 
@@ -336,6 +355,22 @@ export const AnimationExportModal: React.FC<AnimationExportModalProps> = ({
     try {
       setProgressText(t.animation.preparing);
       const { ExportEngine } = await import('../engine/ExportEngine');
+
+      if (mode === 'composite' && onExportComposite) {
+        await onExportComposite({
+          scope: exportShots?.length ? shotScope : 'canvas',
+          fullSequence: compositeFullSequence,
+          flattenFolders: compositeFlatten,
+          clipMode: compositeKeepClips ? 'matte' : 'bake',
+          signal: controller.signal,
+          onProgress: (cur, tot) => {
+            exportBusy.update({ progress: Math.round((cur / Math.max(1, tot)) * 100), detail: `${cur}/${tot}` });
+            setProgressText(t.animation.renderingFrame.replace('{current}', String(cur)).replace('{total}', String(tot)));
+          },
+        });
+        onClose();
+        return;
+      }
 
       // 多鏡頭: the whole film or one file per shot (each shot's files are put in one ZIP)
       const multiShot = shotScope !== 'current' && Boolean(exportShots?.length);
@@ -753,6 +788,7 @@ export const AnimationExportModal: React.FC<AnimationExportModalProps> = ({
     { id: 'sequence', label: t.animation.exportSequence, hint: 'PNG', icon: <Images className="h-3.5 w-3.5" /> },
     { id: 'cels', label: t.animation.exportCels, hint: 'PNG / TGA / BMP', icon: <Layers className="h-3.5 w-3.5" /> },
     { id: 'interop', label: t.animation.exportInteropBundle, hint: 'PSD / PNG + XDTS', icon: <Package className="h-3.5 w-3.5" /> },
+    ...(onExportComposite ? [{ id: 'composite' as const, label: t.compositeExport.mode, hint: 'PNG + JSX', icon: <Clapperboard className="h-3.5 w-3.5" /> }] : []),
   ];
 
   const inputCls =
@@ -845,7 +881,7 @@ export const AnimationExportModal: React.FC<AnimationExportModalProps> = ({
                 : `${exportRegion.width}×${exportRegion.height}`}
               {mode === 'interop' && ` · ${t.animation.exportInteropTrackCount.replace('{count}', String(selectedTracks.length))} · ${timelineLength}f`}
               {mode === 'cels' && ` · ${selectedCelCount}`}
-              {!isCelAssetExport && ` · ${resolvedRange.frameCount}f (${(resolvedRange.frameCount / Math.max(1, fps)).toFixed(1)}${t.common.seconds})`}
+              {!isCelAssetExport && !isComposite && ` · ${resolvedRange.frameCount}f (${(resolvedRange.frameCount / Math.max(1, fps)).toFixed(1)}${t.common.seconds})`}
             </span>
             <div className="flex shrink-0 items-center gap-2">
               {busy ? (
@@ -1065,7 +1101,7 @@ export const AnimationExportModal: React.FC<AnimationExportModalProps> = ({
           })()}
 
           {/* Phase E1: Camera framing region toggle when a visible camera layer exists */}
-          {!isCelAssetExport && cameraFrameSize && (
+          {!isCelAssetExport && !isComposite && cameraFrameSize && (
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-sky-500/30 bg-sky-500/10 px-2.5 py-2">
               <span className="text-[11px] font-medium text-sky-200">
                 {t.animation.camera} ({cameraFrameSize.width}×{cameraFrameSize.height})
@@ -1124,12 +1160,12 @@ export const AnimationExportModal: React.FC<AnimationExportModalProps> = ({
                   </button>
                 ))}
               </div>
-              {shotScope !== 'current' && <p className="text-[10px] leading-snug text-neutral-500">{t.shots.exportFilmHint}</p>}
+              {shotScope !== 'current' && !isComposite && <p className="text-[10px] leading-snug text-neutral-500">{t.shots.exportFilmHint}</p>}
             </div>
           )}
 
           {/* Timeline Scope & Range (shared by Video, GIF, Image Sequence) */}
-          {!isCelAssetExport && (shotScope === 'current' || !exportShots?.length) && (
+          {!isCelAssetExport && !isComposite && (shotScope === 'current' || !exportShots?.length) && (
             <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
               <div className="space-y-1.5 rounded-xl border border-neutral-800 bg-neutral-900/40 p-2.5">
                 <div className="text-[11px] font-medium text-neutral-400">{t.animation.exportContent}</div>
@@ -1376,6 +1412,23 @@ export const AnimationExportModal: React.FC<AnimationExportModalProps> = ({
                   </label>
                 </div>
               </div>
+            </div>
+          )}
+
+          {isComposite && (
+            <div className="space-y-2 rounded-xl border border-neutral-800 bg-neutral-900/40 p-2.5" data-testid="anim-composite-options">
+              {([
+                ['full', compositeFullSequence, setCompositeFullSequence, t.compositeExport.fullSequence],
+                ['flatten', compositeFlatten, setCompositeFlatten, t.compositeExport.flattenFolders],
+                ['clips', compositeKeepClips, setCompositeKeepClips, t.compositeExport.keepClipping],
+              ] as const).map(([id, value, set, label]) => (
+                <label key={id} className="flex items-start gap-2 text-xs text-neutral-200">
+                  <input type="checkbox" className="mt-0.5" data-testid={`anim-composite-${id}`} checked={value} disabled={busy}
+                    onChange={(e) => set(e.target.checked)} />
+                  <span>{label}</span>
+                </label>
+              ))}
+              <p className="text-[10px] leading-snug text-neutral-500">{t.compositeExport.hint}</p>
             </div>
           )}
 
