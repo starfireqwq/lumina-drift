@@ -344,8 +344,10 @@ import {
   type LightTableState,
 } from '../engine/lightTable';
 import { renderCameraFrameCanvas } from '../engine/animationExport';
+import type { CompositeExportRequest } from './AnimationExportModal';
 import {
   AudioTrackPlayer,
+  getStoredAudioAsset,
   loadAudioAssetSummaries,
   subscribeAudioAssets,
   type AudioAssetSummary,
@@ -7659,6 +7661,110 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     [shotFolders],
   );
 
+  /**
+   * 合成腳本: every layer (and every distinct drawing of each animation folder) on its own as a PNG,
+   * plus a script that rebuilds the comps in a compositing app. Pictures are drawn untransformed;
+   * keyframed moves, opacity and blend go to the comp layers.
+   */
+  const exportComposite = async (req: CompositeExportRequest) => {
+    const lm = layerManagerRef.current;
+    if (!lm || !canvas) throw new Error('Canvas is not ready');
+    const [{ planCompositeExport, soloClipRoots }, { buildCompositeScript }, { default: JSZip }, { ExportEngine }] = await Promise.all([
+      import('../engine/compositeExport/plan'), import('../engine/compositeExport/script'), import('jszip'), import('../engine/ExportEngine'),
+    ]);
+    const all = layersRef.current;
+    const plan = planCompositeExport(all, canvas, {
+      scope: req.scope, currentShotId: loadCurrentShot(canvas.id), fullSequence: req.fullSequence,
+      flattenFolders: req.flattenFolders, clipMode: req.clipMode,
+    });
+    const byId = new Map(all.map((l) => [l.id, l]));
+    const kids = new Map<string, LayerModel[]>();
+    for (const l of all) if (l.parentId) { const list = kids.get(l.parentId) ?? []; list.push(l); kids.set(l.parentId, list); }
+    type Unit = (typeof plan.renders)[number]['unit'];
+    const plainOf = (l: LayerModel): LayerModel => (l.meta?.keyframes ? { ...l, meta: { ...l.meta, keyframes: undefined } } : l);
+    const renderUnit = (unit: Unit): HTMLCanvasElement => {
+      // The unit and everything inside it as it is; the folders around it shown, plain; the rest hidden
+      const inside = new Set<string>();
+      const walk = (id: string) => { inside.add(id); for (const c of kids.get(id) ?? []) walk(c.id); };
+      unit.show.forEach(walk);
+      const around = new Set<string>();
+      for (const id of unit.show) for (let p = byId.get(id)?.parentId; p; p = byId.get(p)?.parentId ?? null) around.add(p);
+      const roots = new Set(unit.show);
+      const neutral = new Set(unit.neutral);
+      const keep = new Set(unit.keep ?? []);
+      const solo = soloClipRoots(all, unit.show);
+      const renderLayers = solo.size ? all.map((l) => (solo.has(l.id) ? { ...l, clipToBelow: false } : l)) : all;
+      const plainShown = (l: LayerModel): LayerModel => ({ ...plainOf(l), isVisible: true, opacity: 1, blendMode: 'normal' });
+      if (unit.frame !== undefined) {
+        // As the canvas shows it at that frame; folders whose opacity, blend and keys belong to the comp layer are plain
+        const prepared = renderLayers.map((l) => ((around.has(l.id) && !keep.has(l.id)) || neutral.has(l.id) ? plainShown(l) : l));
+        const shown = displayLayersFor(prepared, { personal: false, time: unit.frame, shot: unit.shot ?? undefined }).map((l) => {
+          if (inside.has(l.id) || around.has(l.id)) return l;
+          if (l.layerType === 'mask' && l.parentId && around.has(l.parentId)) return l;
+          return { ...l, isVisible: false };
+        });
+        lm.syncLayers(shown as LayerModel[]);
+        return lm.renderCompositeCanvas({ transparent: !unit.paper });
+      }
+      const isolated = renderLayers.map((l) => {
+        const plain = plainOf(l);
+        if (around.has(l.id)) return plainShown(l);
+        if (roots.has(l.id)) return neutral.has(l.id) ? plainShown(l) : { ...plain, isVisible: true };
+        if (inside.has(l.id)) return plain;
+        // A mask on a folder around the unit still cuts it
+        if (l.layerType === 'mask' && l.parentId && around.has(l.parentId)) return plain;
+        return { ...l, isVisible: false };
+      });
+      lm.syncLayers(isolated as LayerModel[]);
+      return lm.renderCompositeCanvas({ transparent: true });
+    };
+    const toPng = (c: HTMLCanvasElement) => new Promise<Uint8Array>((resolve, reject) => c.toBlob((b) => {
+      c.width = 0; c.height = 0;
+      if (!b) { reject(new Error('PNG encode failed')); return; }
+      void b.arrayBuffer().then((buf) => resolve(new Uint8Array(buf)), reject);
+    }, 'image/png'));
+    const zip = new JSZip();
+    const done = new Map<string, Uint8Array>();
+    const total = plan.renders.length;
+    try {
+      for (let i = 0; i < total; i += 1) {
+        if (req.signal.aborted) throw new DOMException('Aborted', 'AbortError');
+        const job = plan.renders[i];
+        let bytes = done.get(job.unit.key);
+        if (!bytes) {
+          bytes = await toPng(renderUnit(job.unit));
+          done.set(job.unit.key, bytes);
+        }
+        zip.file(job.path, bytes, { compression: 'STORE' });
+        req.onProgress(i + 1, total);
+        if (i % 8 === 7) await new Promise((r) => setTimeout(r, 0));
+      }
+    } finally {
+      lm.syncLayers(displayLayersFor(layersRef.current));
+      requestRenderRef.current();
+    }
+    const lines: string[] = [];
+    for (const job of plan.audio) {
+      const asset = await getStoredAudioAsset(job.assetId).catch(() => null);
+      if (asset?.blob) zip.file(job.path, asset.blob, { compression: 'STORE' });
+      else lines.push(t.compositeExport.noteAudio.replace('{name}', job.path.split('/').pop() ?? job.path));
+    }
+    const tc = t.compositeExport;
+    zip.file('build-comps.jsx', buildCompositeScript(plan.doc, {
+      noProject: tc.noProject, missing: tc.missing, undo: tc.undo, precomps: tc.precomps, footage: tc.footage, done: tc.done, settingsWarn: tc.settingsWarn,
+    }));
+    for (const n of plan.notes) {
+      if (n.kind === 'merged') {
+        const why = { adjustment: tc.whyAdjustment, blend: tc.whyBlend, clip: tc.whyClip, folder: tc.whyFolder }[n.cause];
+        lines.push(tc.noteMerged.replace('{name}', n.name).replace('{why}', why).replace('{count}', String(n.count)).replace('{into}', n.into));
+      } else lines.push(tc.noteEmpty);
+    }
+    zip.file('README.txt', [tc.hint, '', ...(lines.length ? [`${tc.notesTitle}:`, ...lines.map((l) => `- ${l}`)] : [])].join('\r\n'));
+    const blob = await zip.generateAsync({ type: 'blob', compression: 'DEFLATE' });
+    const stem = sanitizeFileNameSegment(plan.doc.name) || 'lumina';
+    await ExportEngine.saveExportBlob(blob, `${stem}_composite.zip`, { extension: 'zip', filterName: 'ZIP', title: tc.mode });
+  };
+
   // Phase E1/E3 CRUD helpers (reuse existing layer sync, scoped undo, and room ACL)
   const createCameraLayer = async (meta: CameraFrameMeta) => {
     if (!canvas || isGuest || isCanvasViewer) return;
@@ -10853,6 +10959,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                 onSelectCell={selectAnimationCell}
                 planExport={planAnimationExport}
                 exportShots={exportShots}
+                onExportComposite={exportComposite}
                 planCelExport={planCelExport}
                 cameraLayer={cameraLayer}
                 cameraWindowOpen={cameraWindowOpen}

@@ -5035,6 +5035,29 @@ export interface Translations {
     importLinked: string;
     modelMissing: string;
   };
+  compositeExport: {
+    mode: string;
+    fullSequence: string;
+    flattenFolders: string;
+    keepClipping: string;
+    hint: string;
+    precomps: string;
+    footage: string;
+    undo: string;
+    done: string;
+    noProject: string;
+    missing: string;
+    notesTitle: string;
+    noteMerged: string;
+    whyAdjustment: string;
+    whyBlend: string;
+    whyClip: string;
+    whyFolder: string;
+    settingsWarn: string;
+    noteEmpty: string;
+    noteAudio: string;
+    saved: string;
+  };
   shots: {
     title: string;
     emptyHint: string;
