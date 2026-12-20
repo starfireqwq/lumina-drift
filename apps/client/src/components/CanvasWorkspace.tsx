@@ -214,6 +214,14 @@ import {
 import { getPanelDisplayTitle, renderPanelIcon } from './workspace/panelIcons';
 import { brushPresetFromProps, brushPropsFromPreset, brushToolForPreset } from '../utils/brushPresetSnapshot';
 import { ColorDropOverlay, SimpleModePill, TouchSelectionBar, TouchSideIsland, TouchToolIsland } from './workspace/TouchCanvasChrome';
+import { QuickCapsuleBar } from './workspace/QuickCapsuleBar';
+import { PocketChrome } from './workspace/PocketChrome';
+import {
+  BUILTIN_DESKTOP_MINIMAL_PRESETS,
+  resolveWorkspaceChromeVisibility,
+  useWorkspaceModeState,
+  workspaceModeActions,
+} from './workspace/workspaceModeStore';
 import { ColorDropController, registerColorDropController } from './workspace/ColorDropController';
 import { getColorDropSettings, pickColorDropReference } from './workspace/colorDropSettings';
 import {
@@ -286,7 +294,6 @@ import type { TransformBox } from './TransformOverlay';
 import { RulerManager } from '../engine/RulerManager';
 import { RulerOverlay } from './RulerOverlay';
 import { FilterPointOverlay } from './FilterPointOverlay';
-import { TouchRadialMenu } from './TouchRadialMenu';
 import { DesktopPopupPalette } from './DesktopPopupPalette';
 import { registerWorkflowHost, type WorkflowHost } from '../engine/workflowPresets';
 import { getBrushLibrary, subscribeBrushLibrary, updateBrushLibrary } from '../services/brushLibrary';
@@ -1827,6 +1834,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   radialMenuOpenRef.current = isRadialMenuOpen;
   const [radialMenuPos, setRadialMenuPos] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const [isDesktopPopupOpen, setIsDesktopPopupOpen] = useState(false);
+  const [popupTriggerSource, setPopupTriggerSource] = useState<'desktop' | 'touch'>('desktop');
   const [desktopPopupPos, setDesktopPopupPos] = useState({ x: 0, y: 0 });
   const desktopPopupOpenRef = useRef(isDesktopPopupOpen);
   desktopPopupOpenRef.current = isDesktopPopupOpen;
@@ -1843,11 +1851,46 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   // v1.6.0 Phase 2.3: Simple Mode (touch canvas only) and the left/right-hand flip of the side sliders
   const simpleModePref = useSyncExternalStore(subscribeSimpleMode, getSimpleMode, getSimpleMode);
   const sliderSideFlip = useSyncExternalStore(subscribeSliderSideFlip, getSliderSideFlip, getSliderSideFlip);
-  const simpleModeActive = simpleModePref && isTouchCanvasMode && !canvasFullscreen;
+  const workspaceModeState = useWorkspaceModeState();
+  const simpleModeActive = simpleModePref && isTouchCanvasMode && workspaceModeState.mode === 'professional' && !canvasFullscreen;
+  const chrome = resolveWorkspaceChromeVisibility({
+    mode: workspaceModeState.mode,
+    canvasFullscreen,
+    simpleModeActive,
+    isPhone,
+    isTouchTablet,
+    desktopMinimal: workspaceModeState.desktopMinimal,
+    edgeToEdgeCanvas: workspaceModeState.edgeToEdgeCanvas,
+  });
   useEffect(() => {
     publishSimpleModeActive(simpleModeActive);
   }, [simpleModeActive]);
   useEffect(() => () => publishSimpleModeActive(false), []);
+  useEffect(() => {
+    const id = requestAnimationFrame(() => window.dispatchEvent(new Event('resize')));
+    return () => cancelAnimationFrame(id);
+  }, [workspaceModeState.mode, workspaceModeState.edgeToEdgeCanvas, workspaceModeState.desktopMinimal.modules]);
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!e.altKey || !e.shiftKey || e.ctrlKey || e.metaKey) return;
+      const target = e.target as HTMLElement | null;
+      if (target?.closest('input, textarea, select, [contenteditable]')) return;
+      if (e.code === 'KeyM') {
+        e.preventDefault();
+        workspaceModeActions.toggleMinimalMode(isPhone);
+      } else if (e.code === 'Digit1' || e.code === 'Digit2' || e.code === 'Digit3') {
+        const presetIdx = Number(e.code.slice(-1)) - 1;
+        const preset = BUILTIN_DESKTOP_MINIMAL_PRESETS[presetIdx];
+        if (preset) {
+          e.preventDefault();
+          if (workspaceModeState.mode !== 'desktop-minimal' && !isPhone) workspaceModeActions.setMode('desktop-minimal');
+          workspaceModeActions.applyDesktopMinimalPreset(preset.id);
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isPhone, workspaceModeState.mode]);
 
   // Undo / Redo availability
   const [canUndoState, setCanUndoState] = useState<boolean>(false);
@@ -2692,8 +2735,9 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     if (screen) viewportRef.current?.panToCanvasPoint(x, y, screen.width, screen.height);
   }, []);
 
-  const openDesktopPopupAt = (position: { x: number; y: number }) => {
+  const openDesktopPopupAt = (position: { x: number; y: number }, source: 'desktop' | 'touch' = 'desktop') => {
     setIsRadialMenuOpen(false);
+    setPopupTriggerSource(source);
     setDesktopPopupPos(position);
     setIsDesktopPopupOpen(true);
   };
@@ -9098,12 +9142,14 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     updateBrushCursor,
     hideBrushCursor,
     openRadialMenu: (pos) => {
-      setIsDesktopPopupOpen(false);
-      setRadialMenuPos(pos);
-      setIsRadialMenuOpen(true);
+      openDesktopPopupAt(pos, 'touch');
     },
     onOpenClipboardMenu: () => {
       setIsClipboardMenuOpen(true);
+    },
+    onThreeFingerScrubClear: () => {
+      clearActiveLayerWithUndo();
+      warn(t.touchGestures.threeFingerScrubCleared, 1800);
     },
     onQuickFitCanvas: () => {
       fitViewport(true);
@@ -10360,10 +10406,10 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     </OverlayPresence>
   );
 
-  const showDesktopDocks = !canvasFullscreen && !isTouchCanvasMode;
+  const showDesktopDocks = chrome.showDesktopDocks;
   const railSide = railRight ? 'right' : 'left';
   const slidersDock = dockLayout.slidersDock;
-  const renderSlidersSlot = (edge: SlidersDock['edge'], slot: SlidersSlot = 'outer') => showDesktopDocks && (
+  const renderSlidersSlot = (edge: SlidersDock['edge'], slot: SlidersSlot = 'outer') => chrome.showSideSliders && (
     <div className="flex shrink-0" data-sliders-anchor={`${edge}:${slot}`}>
       {slidersDock.edge === edge && slidersDock.slot === slot && (
         <BrushSideSliders size={sizeValue} onSize={setSizeValue} opacity={brushProps.opacity} onOpacity={(opacity) => handleBrushPropsChange({ opacity })}
@@ -10373,8 +10419,22 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     </div>
   );
 
+  const openPanelOrDrawer = (id: MobilePanelDef['id']) => {
+    if (workspaceModeState.mode === 'tablet-minimal' || workspaceModeState.mode === 'pocket' || workspaceModeState.mode === 'desktop-minimal' || isTouchCanvasMode) {
+      openMobileSheet(id);
+    } else if (id !== 'toolPicker') {
+      dockActions.activate(id);
+    }
+  };
+
   return (
-    <div ref={workspaceRef} className="atelier-workspace relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden select-none">
+    <div
+      ref={workspaceRef}
+      data-workspace-mode={workspaceModeState.mode}
+      data-edge-to-edge={chrome.edgeToEdgeCanvas ? 'true' : 'false'}
+      data-spring-motion={workspaceModeState.springMotion ? 'on' : 'off'}
+      className={`atelier-workspace relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden select-none ${chrome.edgeToEdgeCanvas ? 'atelier-workspace--edge-to-edge' : ''}`}
+    >
       {permissionWarning && (
         <div role="status" className="pointer-events-none fixed left-1/2 top-24 z-[80] flex -translate-x-1/2 items-center gap-2 rounded-xl border border-amber-500/70 bg-amber-950/95 px-4 py-2 text-xs text-amber-100 shadow-2xl">
           <AlertCircle className="h-4 w-4 shrink-0 text-amber-400" />
@@ -10404,13 +10464,14 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
           {fill.fillBusy.progress !== null && <span className="tabular-nums text-neutral-400">{Math.round(fill.fillBusy.progress * 100)}%</span>}
         </div>
       )}
-      {!canvasFullscreen && !simpleModeActive && renderToolOptions()}
+      {chrome.showToolOptionsBar && renderToolOptions()}
       <div className="flex min-h-0 min-w-0 flex-1" data-dock-root="">
         {/* The tool rail sits on the left, or on the right for left-handed painters */}
-        {showDesktopDocks && (
+        {(chrome.showLeftToolRail || chrome.showSideSliders) && (
         <div data-workspace-entry={`${railSide}-tools`}
           className={`flex min-h-0 shrink-0 ${railRight ? 'order-last flex-row-reverse' : ''}`}>
             {renderSlidersSlot(railSide)}
+            {chrome.showLeftToolRail && (
             <ToolRail
               orientation="vertical"
               side={railSide}
@@ -10429,6 +10490,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
               activePluginToolKey={activePluginTool?.key ?? null}
               onSelectPluginTool={selectPluginTool}
             />
+            )}
             {renderSlidersSlot(railSide, 'betweenRailAndDock')}
         </div>
         )}
@@ -10677,7 +10739,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                 )}
               </ViewportConsumer>
 
-              <PerformanceStatusBar />
+              {chrome.showStatusBar && <PerformanceStatusBar />}
               <RemoteCursorsLayer
                 viewport={viewportRef.current}
                 subscribeViewport={subscribeViewport}
@@ -11149,7 +11211,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                 <span>{t.touchGestures.exitFullscreen}</span>
               </button>
             )}
-            {!canvasFullscreen && isTouchCanvasMode && (
+            {chrome.showLegacyTouchChrome && (
               <>
                 {hasSelectionState && !isTransformActive && !simpleModeActive && (
                   <TouchSelectionBar
@@ -11202,6 +11264,103 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                   />
                 )}
               </>
+            )}
+            {chrome.showTabletMinimalChrome && (
+              <>
+                {hasSelectionState && !isTransformActive && (
+                  <TouchSelectionBar
+                    onTransform={() => startTransformMode()}
+                    onInvert={() => editSelectionFromUser('selection.invert')}
+                    onDelete={() => selection.deleteSelection()}
+                    onDeselect={() => editSelectionFromUser('selection.clear')}
+                  />
+                )}
+                <QuickCapsuleBar
+                  variant="tablet"
+                  isPhone={isPhone}
+                  containerRef={containerRef}
+                  currentTool={currentTool}
+                  color={brushProps.color}
+                  canUndo={canUndoState}
+                  canRedo={canRedoState}
+                  mirrorX={viewportStateRef.current.mirrorX}
+                  onSelectTool={handleSelectTool}
+                  onUndo={handleScopedUndo}
+                  onRedo={handleScopedRedo}
+                  onOpenColor={() => openPanelOrDrawer('color')}
+                  onOpenLayers={() => openPanelOrDrawer('layers')}
+                  onOpenBrushes={() => openPanelOrDrawer('brushToolset')}
+                  onToggle3D={() => openPanelOrDrawer('reference3d')}
+                  onOpenMixPad={() => openPanelOrDrawer('color')}
+                  onOpenFilters={() => openFilterRef.current()}
+                  onToggleMirrorX={() => viewportRef.current?.toggleMirrorX()}
+                  onFitView={() => fitViewport()}
+                  onClearLayer={clearActiveLayerWithUndo}
+                  onOpenPlugins={() => openPanelOrDrawer('quickKeys')}
+                  onToggleFullscreen={() => setCanvasFullscreen(!canvasFullscreen)}
+                />
+                <TouchSideIsland
+                  side={resolveSliderSide(dockLayout.railSide === 'right' ? 'right' : 'left', sliderSideFlip)}
+                  size={sizeValue}
+                  opacity={brushProps.opacity}
+                  color={brushProps.color}
+                  currentTool={currentTool}
+                  canUndo={canUndoState}
+                  canRedo={canRedoState}
+                  stylusOnlyActive={touchGestureSettings.singleFingerMode !== 'draw' || touchGestureSettings.palmRejectionMode === 'stylus-only'}
+                  onSize={setSizeValue}
+                  onOpacity={(opacity) => handleBrushPropsChange({ opacity })}
+                  onSizeDrag={setSizeDragging}
+                  onToggleEyedropper={() => handleSelectTool(currentTool === 'eyedropper' ? 'brush' : 'eyedropper')}
+                  onUndo={handleScopedUndo}
+                  onRedo={handleScopedRedo}
+                />
+              </>
+            )}
+            {chrome.showPocketChrome && (
+              <PocketChrome
+                currentTool={currentTool}
+                color={brushProps.color}
+                size={sizeValue}
+                opacity={brushProps.opacity}
+                layerCount={layers.length}
+                canUndo={canUndoState}
+                canRedo={canRedoState}
+                sliderSide={resolveSliderSide(dockLayout.railSide === 'right' ? 'right' : 'left', sliderSideFlip)}
+                onSelectTool={handleSelectTool}
+                onSize={setSizeValue}
+                onOpacity={(opacity) => handleBrushPropsChange({ opacity })}
+                onUndo={handleScopedUndo}
+                onRedo={handleScopedRedo}
+                onOpenSheet={openMobileSheet}
+                onOpenMixPad={() => openMobileSheet('color')}
+              />
+            )}
+            {chrome.showDesktopMinimalCapsule && (
+              <QuickCapsuleBar
+                variant="desktop"
+                isPhone={isPhone}
+                containerRef={containerRef}
+                currentTool={currentTool}
+                color={brushProps.color}
+                canUndo={canUndoState}
+                canRedo={canRedoState}
+                mirrorX={viewportStateRef.current.mirrorX}
+                onSelectTool={handleSelectTool}
+                onUndo={handleScopedUndo}
+                onRedo={handleScopedRedo}
+                onOpenColor={() => openPanelOrDrawer('color')}
+                onOpenLayers={() => openPanelOrDrawer('layers')}
+                onOpenBrushes={() => openPanelOrDrawer('brushToolset')}
+                onToggle3D={() => openPanelOrDrawer('reference3d')}
+                onOpenMixPad={() => openPanelOrDrawer('color')}
+                onOpenFilters={() => openFilterRef.current()}
+                onToggleMirrorX={() => viewportRef.current?.toggleMirrorX()}
+                onFitView={() => fitViewport()}
+                onClearLayer={clearActiveLayerWithUndo}
+                onOpenPlugins={() => openPanelOrDrawer('quickKeys')}
+                onToggleFullscreen={() => setCanvasFullscreen(!canvasFullscreen)}
+              />
             )}
           </div>
 
@@ -11513,7 +11672,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
             />
           )}
 
-          {!canvasFullscreen && !simpleModeActive && (
+          {chrome.showStatusBar && (
             <ViewportConsumer subscribe={subscribeViewportZoom} getSnapshot={getViewportZoomSnapshot}>
               {(viewportState) => (
                 <ViewportToolbar
@@ -11546,9 +11705,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                   onOpenResize={() => setIsResizeModalOpen(true)}
                   onOpenRadial={() => {
                     if (transformLayerIdRef.current || filterModalOpenRef.current) return;
-                    setIsDesktopPopupOpen(false);
-                    setRadialMenuPos(getViewCenter() ?? { x: window.innerWidth / 2, y: window.innerHeight / 2 });
-                    setIsRadialMenuOpen(true);
+                    openDesktopPopupAt(getViewCenter() ?? { x: window.innerWidth / 2, y: window.innerHeight / 2 }, 'touch');
                   }}
                 />
               )}
@@ -11564,12 +11721,21 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         {!railRight && renderSlidersSlot('right')}
       </div>
 
-      {/* Floating windows: phones & non-desktop touch tablets use frosted slide-out drawers; desktops float */}
-      <FloatingPanels panels={canvasFullscreen || isTouchCanvasMode ? [] : panelDefs} popoutPanels={isTouchCanvasMode ? [] : panelDefs} />
+      {/* Floating windows: seamlessly available in professional desktop, tablet-minimal, and desktop-minimal modes */}
+      <FloatingPanels panels={chrome.showFloatingPanels ? panelDefs : []} popoutPanels={chrome.showPopoutPanels ? panelDefs : []} />
       <ColorDropOverlay controller={colorDrop} />
       <MobilePanelSheet
-        def={!canvasFullscreen && isTouchCanvasMode ? mobilePanel : null}
-        placement={isTouchTablet ? 'right' : 'bottom'}
+        def={!canvasFullscreen && (isTouchCanvasMode || workspaceModeState.mode !== 'professional') ? mobilePanel : null}
+        placement={chrome.drawerPlacement}
+        canFloat={chrome.showFloatingPanels}
+        onDetachFloat={(id) => {
+          closeMobileSheet();
+          dockActions.moveTo(id, 'float');
+        }}
+        onMinimizePill={(id) => {
+          closeMobileSheet();
+          dockActions.minimizePanelToPill(id);
+        }}
         quickTabs={[
           { id: 'toolPicker', label: t.navbar.tools, icon: <Grid2x2 /> },
           { id: 'navigator', label: getPanelDisplayTitle('navigator', t), icon: <Compass /> },
@@ -11578,6 +11744,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
           { id: 'autoActions', label: t.autoActions.title, icon: <ListVideo /> },
           { id: 'brushToolset', label: t.brushPreset.toolset, icon: <Paintbrush /> },
           { id: 'layers', label: PANEL_TITLES.layers, icon: <Layers /> },
+          { id: 'reference3d', label: getPanelDisplayTitle('reference3d', t), icon: renderPanelIcon('reference3d') },
           { id: 'toolProps', label: t.toolOptions.title, icon: <Sliders /> },
         ]}
         onSelectTab={openMobileSheet}
@@ -11670,29 +11837,10 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         />
       )}
 
-      {isRadialMenuOpen && (
-        <TouchRadialMenu
-          isOpen
-          position={radialMenuPos}
-          onClose={() => setIsRadialMenuOpen(false)}
-          canUndo={canUndoState}
-          canRedo={canRedoState}
-          isEraser={brushProps.isEraser}
-          currentColor={brushProps.color}
-          onUndo={handleScopedUndo}
-          onRedo={handleScopedRedo}
-          onSelectEyedropper={() => handleSelectTool('eyedropper')}
-          onToggleEraser={() => handleSelectTool(brushProps.isEraser ? 'brush' : 'eraser')}
-          onFlipCanvas={() => viewportRef.current?.toggleMirrorX()}
-          onToggleRuler={() => openRulerModal()}
-          onToggleReference={() => setIsReferenceHUDOpen(true)}
-          onClearSelection={() => editSelectionFromUser('selection.clear')}
-        />
-      )}
-
       <DesktopPopupPalette
         isOpen={isDesktopPopupOpen}
         position={desktopPopupPos}
+        triggerSource={popupTriggerSource}
         onClose={() => setIsDesktopPopupOpen(false)}
         currentColor={brushProps.color}
         secondaryColor={brushProps.secondaryColor || '#FFFFFF'}
@@ -11709,6 +11857,21 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
           secondaryColor: brushProps.color,
           isEraser: false,
         })}
+        quickActions={{
+          canUndo: canUndoState,
+          canRedo: canRedoState,
+          onUndo: handleScopedUndo,
+          onRedo: handleScopedRedo,
+          onFlipCanvas: () => viewportRef.current?.toggleMirrorX(),
+          onToggleRuler: () => openRulerModal(),
+          onToggleReference: () => setIsReferenceHUDOpen(true),
+          onToggle3D: () => openPanelOrDrawer('reference3d'),
+          onClearSelection: () => editSelectionFromUser('selection.clear'),
+          onClearLayer: clearActiveLayerWithUndo,
+          onFitView: () => fitViewport(),
+          onToggleMinimal: () => workspaceModeActions.toggleMinimalMode(isPhone),
+          onOpenMixPad: () => openPanelOrDrawer('color'),
+        }}
         brush={{ size: sizeValue, opacity: brushProps.opacity, flow: brushProps.flow, tipAngle: brushProps.tipAngle ?? 0 }}
         onBrushChange={({ size, ...rest }) => {
           if (size !== undefined) setSizeValue(size);

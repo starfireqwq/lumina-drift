@@ -1,0 +1,290 @@
+import React, { useState } from 'react';
+import {
+  Blend,
+  Box,
+  ChevronDown,
+  ChevronUp,
+  Eraser,
+  Lasso,
+  Layers,
+  MoreHorizontal,
+  PaintBucket,
+  Paintbrush,
+  Palette,
+  Pipette,
+  Redo2,
+  Sliders,
+  Sparkles,
+  Tablet,
+  Undo2,
+  X,
+} from 'lucide-react';
+import type { ToolType } from '@atelier/shared';
+import { useI18n } from '../../context/I18nContext';
+import { startColorDrop } from './ColorDropController';
+import { workspaceModeActions } from './workspaceModeStore';
+import type { MobilePanelDef } from './DockSystem';
+
+export interface PocketChromeProps {
+  currentTool: ToolType;
+  color: string;
+  size: number;
+  opacity: number;
+  layerCount: number;
+  canUndo: boolean;
+  canRedo: boolean;
+  sliderSide: 'left' | 'right';
+  onSelectTool: (tool: ToolType) => void;
+  onSize: (size: number) => void;
+  onOpacity: (opacity: number) => void;
+  onUndo: () => void;
+  onRedo: () => void;
+  onOpenSheet: (id: MobilePanelDef['id']) => void;
+  onOpenMixPad: () => void;
+}
+
+const POCKET_EXTRA_TOOLS: ReadonlyArray<{ id: ToolType; icon: React.ComponentType<{ className?: string }> }> = [
+  { id: 'lasso', icon: Lasso },
+  { id: 'bucket', icon: PaintBucket },
+  { id: 'eyedropper', icon: Pipette },
+  { id: 'smudge', icon: Blend },
+];
+
+export const PocketChrome: React.FC<PocketChromeProps> = ({
+  currentTool,
+  color,
+  size,
+  opacity,
+  layerCount,
+  canUndo,
+  canRedo,
+  sliderSide,
+  onSelectTool,
+  onSize,
+  onOpacity,
+  onUndo,
+  onRedo,
+  onOpenSheet,
+  onOpenMixPad,
+}) => {
+  const { t } = useI18n();
+  const wm = t.workspaceModes;
+  const [collapsed, setCollapsed] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
+
+  const btn = (active: boolean) =>
+    `flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition ${
+      active
+        ? 'bg-indigo-500/35 text-white ring-1 ring-indigo-400/80'
+        : 'text-neutral-200 hover:bg-white/10 active:scale-95'
+    }`;
+
+  return (
+    <>
+      {/* Slim thumb-reachable side sliders on the preferred edge */}
+      {!collapsed && (
+        <div
+          data-testid="pocket-side-sliders"
+          onPointerDown={(e) => e.stopPropagation()}
+          className={`atelier-popover pointer-events-auto absolute top-1/2 z-30 flex -translate-y-1/2 flex-col items-center gap-3 rounded-full border border-white/15 bg-neutral-900/75 px-1.5 py-2.5 shadow-xl backdrop-blur-xl ${
+            sliderSide === 'right' ? 'right-2' : 'left-2'
+          }`}
+        >
+          <div className="flex flex-col items-center gap-1">
+            <span className="text-[9px] font-mono tabular-nums text-neutral-300">{Math.round(size)}</span>
+            <input
+              type="range"
+              aria-label={t.studio.popupBrushSize}
+              data-testid="pocket-size-slider"
+              min={1}
+              max={500}
+              value={Math.round(size)}
+              onChange={(e) => onSize(Number(e.target.value))}
+              className="h-24 w-4 cursor-pointer accent-indigo-400"
+              style={{ writingMode: 'vertical-lr', direction: 'rtl' }}
+            />
+          </div>
+          <div className="h-px w-4 bg-white/15" />
+          <div className="flex flex-col items-center gap-1">
+            <span className="text-[9px] font-mono tabular-nums text-neutral-300">{Math.round(opacity * 100)}</span>
+            <input
+              type="range"
+              aria-label={t.toolOptions.opacity}
+              data-testid="pocket-opacity-slider"
+              min={1}
+              max={100}
+              value={Math.round(opacity * 100)}
+              onChange={(e) => onOpacity(Number(e.target.value) / 100)}
+              className="h-20 w-4 cursor-pointer accent-sky-400"
+              style={{ writingMode: 'vertical-lr', direction: 'rtl' }}
+            />
+          </div>
+        </div>
+      )}
+
+      {/* Expandable quick popover above the bottom thumb dock */}
+      {moreOpen && !collapsed && (
+        <div
+          data-testid="pocket-more-popover"
+          onPointerDown={(e) => e.stopPropagation()}
+          style={{ bottom: 'calc(max(0.65rem, env(safe-area-inset-bottom, 0px)) + 3.8rem)' }}
+          className="atelier-popover pointer-events-auto absolute left-1/2 z-30 flex w-[min(352px,calc(100vw-20px))] -translate-x-1/2 flex-col gap-2.5 rounded-2xl border border-white/15 bg-neutral-950/90 p-3 text-xs text-neutral-100 shadow-2xl backdrop-blur-xl"
+        >
+          <div className="flex items-center justify-between">
+            <span className="text-[11px] font-semibold text-neutral-300">{wm.pocketTools}</span>
+            <button type="button" onClick={() => setMoreOpen(false)} aria-label={t.common.close} className="rounded-lg p-1 text-neutral-400 hover:bg-white/10">
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+          <div className="grid grid-cols-4 gap-1.5">
+            {POCKET_EXTRA_TOOLS.map(({ id, icon: Icon }) => (
+              <button
+                key={id}
+                type="button"
+                data-testid={`pocket-tool-${id}`}
+                aria-pressed={currentTool === id}
+                onClick={() => {
+                  onSelectTool(id);
+                  setMoreOpen(false);
+                }}
+                className={`flex flex-col items-center gap-1 rounded-xl border py-2 text-[11px] ${
+                  currentTool === id ? 'border-indigo-400/70 bg-indigo-500/25 text-white' : 'border-white/10 bg-white/[0.03] text-neutral-300'
+                }`}
+              >
+                <Icon className="h-4 w-4" aria-hidden />
+                <span>{wm.actions[id as keyof typeof wm.actions] ?? id}</span>
+              </button>
+            ))}
+          </div>
+          <div className="grid grid-cols-4 gap-1.5 border-t border-white/10 pt-2">
+            <button
+              type="button"
+              data-testid="pocket-open-brushes"
+              onClick={() => { onOpenSheet('brushToolset'); setMoreOpen(false); }}
+              className="flex flex-col items-center gap-1 rounded-xl border border-white/10 bg-white/[0.03] py-2 text-[11px] text-neutral-200"
+            >
+              <Sparkles className="h-4 w-4 text-indigo-300" aria-hidden />
+              <span>{wm.actions.brushes}</span>
+            </button>
+            <button
+              type="button"
+              data-testid="pocket-open-props"
+              onClick={() => { onOpenSheet('toolProps'); setMoreOpen(false); }}
+              className="flex flex-col items-center gap-1 rounded-xl border border-white/10 bg-white/[0.03] py-2 text-[11px] text-neutral-200"
+            >
+              <Sliders className="h-4 w-4 text-sky-300" aria-hidden />
+              <span>{t.toolOptions.title}</span>
+            </button>
+            <button
+              type="button"
+              data-testid="pocket-open-3d"
+              onClick={() => { onOpenSheet('reference3d'); setMoreOpen(false); }}
+              className="flex flex-col items-center gap-1 rounded-xl border border-white/10 bg-white/[0.03] py-2 text-[11px] text-neutral-200"
+            >
+              <Box className="h-4 w-4 text-emerald-300" aria-hidden />
+              <span>{wm.actions.reference3d}</span>
+            </button>
+            <button
+              type="button"
+              data-testid="pocket-open-mixpad"
+              onClick={() => { onOpenMixPad(); setMoreOpen(false); }}
+              className="flex flex-col items-center gap-1 rounded-xl border border-white/10 bg-white/[0.03] py-2 text-[11px] text-neutral-200"
+            >
+              <Palette className="h-4 w-4 text-amber-300" aria-hidden />
+              <span>{wm.actions.mixPad}</span>
+            </button>
+          </div>
+          <div className="flex items-center gap-1.5 border-t border-white/10 pt-2">
+            <button
+              type="button"
+              data-testid="pocket-switch-tablet"
+              onClick={() => { workspaceModeActions.setMode('tablet-minimal'); setMoreOpen(false); }}
+              className="flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-white/10 bg-white/5 py-1.5 text-[11px] font-medium text-neutral-200 hover:bg-white/10"
+            >
+              <Tablet className="h-3.5 w-3.5" aria-hidden />
+              {wm.modes.tabletMinimal.short}
+            </button>
+            <button
+              type="button"
+              data-testid="pocket-switch-classic"
+              onClick={() => { workspaceModeActions.setMode('professional'); setMoreOpen(false); }}
+              className="flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-indigo-600/80 py-1.5 text-[11px] font-medium text-white hover:bg-indigo-500"
+            >
+              {wm.backToClassicMobile}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Thumb-zone bottom collapsible capsule */}
+      <div
+        data-testid="pocket-chrome-bar"
+        className="pointer-events-none absolute inset-x-0 z-30 flex justify-center px-2"
+        style={{ bottom: 'max(0.65rem, env(safe-area-inset-bottom, 0px))' }}
+      >
+        <div
+          role="toolbar"
+          aria-label={wm.modes.pocket.name}
+          onPointerDown={(e) => e.stopPropagation()}
+          className="atelier-popover atelier-frosted-capsule pointer-events-auto flex max-w-full items-center gap-1 rounded-full border border-white/15 bg-neutral-900/80 p-1 shadow-2xl backdrop-blur-xl"
+        >
+          {collapsed ? (
+            <button
+              type="button"
+              data-testid="pocket-collapse-toggle"
+              onClick={() => setCollapsed(false)}
+              aria-label={wm.capsuleExpand}
+              className="flex h-9 items-center gap-1.5 rounded-full px-3 text-xs font-medium text-neutral-100 hover:bg-white/10"
+            >
+              <span className="h-4 w-4 rounded-full border border-white/80" style={{ backgroundColor: color }} />
+              <span>{wm.modes.pocket.short}</span>
+              <ChevronUp className="h-3.5 w-3.5 text-indigo-300" />
+            </button>
+          ) : (
+            <>
+              <button
+                type="button"
+                data-testid="pocket-color-ball"
+                data-color-drop-source="pocket"
+                onClick={() => onOpenSheet('color')}
+                onPointerDown={(e) => {
+                  e.stopPropagation();
+                  startColorDrop(e.nativeEvent, color);
+                }}
+                aria-label={wm.actions.color}
+                style={{ touchAction: 'none' }}
+                className={btn(false)}
+              >
+                <span className="h-6 w-6 rounded-full border-2 border-white/85 shadow" style={{ backgroundColor: color }} />
+              </button>
+              <button type="button" data-testid="pocket-brush" onClick={() => onSelectTool('brush')} aria-pressed={currentTool === 'brush'} aria-label={wm.actions.brush} className={btn(currentTool === 'brush')}>
+                <Paintbrush className="h-4 w-4" />
+              </button>
+              <button type="button" data-testid="pocket-eraser" onClick={() => onSelectTool('eraser')} aria-pressed={currentTool === 'eraser'} aria-label={wm.actions.eraser} className={btn(currentTool === 'eraser')}>
+                <Eraser className="h-4 w-4" />
+              </button>
+              <button type="button" data-testid="pocket-undo" disabled={!canUndo} onClick={onUndo} aria-label={wm.actions.undo} className={`${btn(false)} disabled:opacity-35`}>
+                <Undo2 className="h-4 w-4" />
+              </button>
+              <button type="button" data-testid="pocket-redo" disabled={!canRedo} onClick={onRedo} aria-label={wm.actions.redo} className={`${btn(false)} disabled:opacity-35`}>
+                <Redo2 className="h-4 w-4" />
+              </button>
+              <button type="button" data-testid="pocket-layers" onClick={() => onOpenSheet('layers')} aria-label={wm.actions.layers} className={`${btn(false)} relative`}>
+                <Layers className="h-4 w-4" />
+                <span className="absolute -right-0.5 -top-0.5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-indigo-500 px-1 text-[9px] font-bold text-white">
+                  {layerCount}
+                </span>
+              </button>
+              <button type="button" data-testid="pocket-more-btn" aria-pressed={moreOpen} onClick={() => setMoreOpen((v) => !v)} aria-label={wm.pocketMore} className={btn(moreOpen)}>
+                <MoreHorizontal className="h-4 w-4" />
+              </button>
+              <button type="button" data-testid="pocket-collapse-toggle" onClick={() => { setMoreOpen(false); setCollapsed(true); }} aria-label={wm.capsuleCollapse} className="flex h-9 w-8 shrink-0 items-center justify-center rounded-full text-neutral-400 hover:bg-white/10 hover:text-white">
+                <ChevronDown className="h-4 w-4" />
+              </button>
+            </>
+          )}
+        </div>
+      </div>
+    </>
+  );
+};

@@ -1134,6 +1134,10 @@ export interface Translations {
     screentoneDotScale: string;
     keepClipboard: string;
     deleteConfirm: string;
+    swipeDuplicate: string;
+    swipeSolo: string;
+    swipeUnsolo: string;
+    swipeDelete: string;
     mergeConfirm: string;
     layerCount: string;
     clippingMaskTooltip: string;
@@ -3508,6 +3512,72 @@ export interface Translations {
     handFlip: string;
     handFlipDesc: string;
   };
+  workspaceModes: {
+    title: string;
+    subtitle: string;
+    switchMode: string;
+    modes: Record<'professional' | 'tabletMinimal' | 'pocket' | 'desktopMinimal', { name: string; short: string; desc: string }>;
+    edgeToEdge: string;
+    edgeToEdgeDesc: string;
+    springMotion: string;
+    springMotionDesc: string;
+    desktopCustomTitle: string;
+    modulesTitle: string;
+    modules: Record<'topMenuBar' | 'toolOptionsBar' | 'statusBar' | 'canvasTabsBar' | 'leftToolRail' | 'sideSliders', string>;
+    capsuleTitle: string;
+    capsuleSearchPlaceholder: string;
+    capsuleOrientation: string;
+    capsuleHorizontal: string;
+    capsuleVertical: string;
+    capsuleDockEdge: string;
+    capsuleEdges: Record<'top' | 'bottom' | 'left' | 'right' | 'float', string>;
+    capsuleCollapse: string;
+    capsuleExpand: string;
+    capsuleDragHint: string;
+    capsuleCustomize: string;
+    presetsTitle: string;
+    presetNamePlaceholder: string;
+    presetSave: string;
+    presetDelete: string;
+    presetCycle: string;
+    presetReset: string;
+    builtinPresets: Record<'minimal-lineart' | 'minimal-painterly' | 'minimal-pose3d', string>;
+    drawerFloat: string;
+    drawerMinimizePill: string;
+    backToProfessional: string;
+    backToClassicMobile: string;
+    pocketMore: string;
+    pocketTools: string;
+    actions: Record<
+      'brush' | 'eraser' | 'lasso' | 'bucket' | 'eyedropper' | 'smudge' | 'shape' | 'text' | 'hand' | 'undo' | 'redo' |
+      'color' | 'layers' | 'brushes' | 'reference3d' | 'mixPad' | 'filters' | 'mirrorX' | 'fitView' | 'clearLayer' |
+      'edgeToEdge' | 'plugins' | 'fullscreen',
+      string
+    >;
+  };
+  popupWheel: {
+    editSlots: string;
+    doneEditing: string;
+    slotEditorTitle: string;
+    slotCount: string;
+    addSlot: string;
+    removeSlot: string;
+    moveEarlier: string;
+    moveLater: string;
+    resetDefaults: string;
+    searchBrushes: string;
+    tabBrushes: string;
+    tabTools: string;
+    tabActions: string;
+    groups: Record<'balanced' | 'sketch' | 'actions', string>;
+    slotHint: string;
+    pageActions: string;
+    actions: Record<
+      'undo' | 'redo' | 'flipX' | 'ruler' | 'reference' | 'reference3d' | 'clearSelection' | 'clearLayer' |
+      'eyedropper' | 'eraserToggle' | 'fitView' | 'toggleMinimal' | 'mixPad',
+      string
+    >;
+  };
   touchGestures: {
     tapTitle: string;
     tapDesc: string;
@@ -3523,6 +3593,9 @@ export interface Translations {
     rapidUndoRedoHoldDesc: string;
     threeFingerCopyPaste: string;
     threeFingerCopyPasteDesc: string;
+    threeFingerScrubClear: string;
+    threeFingerScrubClearDesc: string;
+    threeFingerScrubCleared: string;
     longPressAction: string;
     longPressRadial: string;
     longPressEyedropper: string;

@@ -40,6 +40,8 @@ import { filterFitsLayer, getAllFilters, getFilterRegistryVersion, subscribeFilt
 import { getPlugins, subscribePlugins } from './plugins/pluginStore';
 import { getCanvasFullscreen, setCanvasFullscreen, subscribeCanvasFullscreen } from './engine/touchGestures';
 import { getSimpleModeActive, subscribeSimpleModeActive } from './components/workspace/touchCanvasPrefs';
+import { usePhoneLayout, useTouchTabletLayout } from './components/workspace/dockStore';
+import { resolveWorkspaceChromeVisibility, useWorkspaceModeState } from './components/workspace/workspaceModeStore';
 import { getPluginLabels } from './plugins/pluginLabels';
 import { isModernPluginManifest, resolvePluginName, type PluginManifestModern } from './plugins/pluginApi';
 import {
@@ -167,7 +169,20 @@ const AppContent: React.FC = () => {
   const canvasFullscreen = useSyncExternalStore(subscribeCanvasFullscreen, getCanvasFullscreen, getCanvasFullscreen);
   // Touch canvas Simple Mode (v1.6.0 Phase 2.3) folds the app bars away too
   const simpleModeActive = useSyncExternalStore(subscribeSimpleModeActive, getSimpleModeActive, getSimpleModeActive);
-  const chromeHidden = canvasFullscreen || simpleModeActive;
+  const workspaceModeState = useWorkspaceModeState();
+  const appIsPhone = usePhoneLayout();
+  const appIsTouchTablet = useTouchTabletLayout();
+  const appChrome = resolveWorkspaceChromeVisibility({
+    mode: workspaceModeState.mode,
+    canvasFullscreen,
+    simpleModeActive,
+    isPhone: appIsPhone,
+    isTouchTablet: appIsTouchTablet,
+    desktopMinimal: workspaceModeState.desktopMinimal,
+    edgeToEdgeCanvas: workspaceModeState.edgeToEdgeCanvas,
+  });
+  const showTopMenuBar = appChrome.showTopMenuBar;
+  const showCanvasTabs = appChrome.showCanvasTabs;
   useEffect(() => {
     if (!canvasFullscreen) return;
     const onKey = (e: KeyboardEvent) => {
@@ -3000,7 +3015,7 @@ const AppContent: React.FC = () => {
           </button>
         </div>
       )}
-      {!chromeHidden && (
+      {showTopMenuBar && (
         <TopNavbar
           currentCanvas={currentCanvas}
           wrapAroundEnabled={wrapAroundEnabled}
@@ -3050,7 +3065,7 @@ const AppContent: React.FC = () => {
         />
       )}
 
-      {!chromeHidden && tabsPlacement === 'top' && canvasTabs}
+      {showCanvasTabs && tabsPlacement === 'top' && canvasTabs}
       <div key="canvas-workspace" data-canvas-workspace="" className="relative flex min-h-0 flex-1 overflow-hidden">
         {roomLocked ? (
           <div className="atelier-workspace flex flex-1 items-center justify-center">
@@ -3141,7 +3156,7 @@ const AppContent: React.FC = () => {
         )}
       </div>
 
-      {!chromeHidden && tabsPlacement === 'bottom' && canvasTabs}
+      {showCanvasTabs && tabsPlacement === 'bottom' && canvasTabs}
 
       {currentCanvas && roomLocked && !checkingMembership && promptHiddenFor !== currentCanvas.id && (
         <Suspense fallback={null}>

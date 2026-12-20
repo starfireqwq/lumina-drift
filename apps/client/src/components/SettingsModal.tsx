@@ -2006,6 +2006,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   />
                 </label>
 
+                <label className="flex items-start justify-between gap-3 cursor-pointer">
+                  <span className="flex flex-col gap-0.5">
+                    <span className="font-medium text-neutral-100">{t.touchGestures.threeFingerScrubClear}</span>
+                    <span className="text-[11px] text-neutral-400">{t.touchGestures.threeFingerScrubClearDesc}</span>
+                  </span>
+                  <input
+                    type="checkbox"
+                    data-setting="touch-three-finger-scrub-clear"
+                    checked={touchGestures.threeFingerScrubClear}
+                    onChange={(e) => updateTouchGestureSettings({ threeFingerScrubClear: e.target.checked })}
+                    className="mt-0.5 shrink-0"
+                  />
+                </label>
+
                 <div className="border-t border-neutral-800 pt-2.5 flex flex-col gap-2">
                   <label className="flex items-center justify-between gap-3">
                     <span className="font-medium text-neutral-100">{t.touchGestures.longPressAction}</span>

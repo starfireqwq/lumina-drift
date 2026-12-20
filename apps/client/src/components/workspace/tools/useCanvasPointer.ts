@@ -15,6 +15,7 @@ import {
   getTouchGestureSettings,
   palmRejector,
   QuickPinchTracker,
+  ThreeFingerScrubDetector,
   RAPID_UNDO_HOLD_DELAY_MS,
   RAPID_UNDO_REPEAT_MS,
 } from '../../../engine/touchGestures';
@@ -82,6 +83,7 @@ interface PointerDeps {
   setEraserHover: (active: boolean) => void;
   openRadialMenu: (pos: Point) => void;
   onOpenClipboardMenu?: (pos: Point) => void;
+  onThreeFingerScrubClear?: () => void;
   onQuickFitCanvas?: () => void;
   onToggleFullscreen?: () => void;
   /** 觸控手勢自訂: the other multi-finger tap actions (undo / redo / fullscreen are handled here) */
@@ -129,7 +131,7 @@ export function useCanvasPointer(ctx: ToolContext, tools: CanvasTools, deps: Poi
   } = ctx;
   const {
     containerRef, filterModalOpenRef, radialMenuOpenRef, desktopPopupOpenRef, clipboardMenuOpenRef, resizeModalOpenRef, updateBrushCursor, hideBrushCursor,
-    openRadialMenu, onOpenClipboardMenu, onQuickFitCanvas, onToggleFullscreen, onTouchTapAction, onTouchEyedropperChange, onTouchEyedropperCommit,
+    openRadialMenu, onOpenClipboardMenu, onThreeFingerScrubClear, onQuickFitCanvas, onToggleFullscreen, onTouchTapAction, onTouchEyedropperChange, onTouchEyedropperCommit,
     emitCursor, setEraserHover, undo, redo, setCurrentTool, eyedropperReturnTool, onSelectLayer, onPickLayer, onRequestCreateMyLayer, onTextTool, pluginTool, lassoOutline,
   } = deps;
   const isLassoErase = () => currentTool === 'eraser' && selection.lassoErase;
@@ -201,6 +203,7 @@ export function useCanvasPointer(ctx: ToolContext, tools: CanvasTools, deps: Poi
   const rapidRepeatIntervalRef = useRef<ReturnType<typeof setInterval> | undefined>(undefined);
   // Quick inward pinch-to-fit tracker
   const quickPinchRef = useRef<QuickPinchTracker | null>(null);
+  const threeFingerScrubRef = useRef(new ThreeFingerScrubDetector());
   // Latest undo/redo refs so rapid interval always invokes fresh callbacks
   const undoRef = useRef(undo);
   const redoRef = useRef(redo);
@@ -362,6 +365,7 @@ export function useCanvasPointer(ctx: ToolContext, tools: CanvasTools, deps: Poi
       pendingSingleFingerPanRef.current = null;
       eyedropperTouchRef.current = null;
       quickPinchRef.current = null;
+      threeFingerScrubRef.current.reset();
       clearRapidTimers();
       palmPointersRef.current.clear();
     }
@@ -822,6 +826,24 @@ export function useCanvasPointer(ctx: ToolContext, tools: CanvasTools, deps: Poi
 
       // If in multi-touch gesture mode (pinch-to-zoom / quick-pinch / 2-finger pan / 3-finger swipe / multi-finger undo-redo)
       if (isMultiTouchGestureRef.current || activePointersRef.current.size >= 2) {
+        // 3-finger horizontal scrub: clear active layer (undoable)
+        if (
+          activePointersRef.current.size === 3 &&
+          touchSessionRef.current &&
+          !touchSessionRef.current.swipeTriggered &&
+          !touchSessionRef.current.rapidTriggered &&
+          getTouchGestureSettings().threeFingerScrubClear
+        ) {
+          if (threeFingerScrubRef.current.record(activePointersRef.current, Date.now())) {
+            clearRapidTimers();
+            touchSessionRef.current.swipeTriggered = true;
+            touchSessionRef.current.hasMoved = true;
+            try { navigator.vibrate?.([20, 30, 20]); } catch {}
+            onThreeFingerScrubClear?.();
+            return;
+          }
+        }
+
         // 3-finger swipe down: open Copy & Paste menu
         if (
           activePointersRef.current.size === 3 &&

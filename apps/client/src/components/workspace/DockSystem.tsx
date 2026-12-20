@@ -1524,8 +1524,11 @@ export const MobilePanelSheet: React.FC<{
   placement?: 'bottom' | 'right';
   quickTabs?: Array<{ id: MobilePanelDef['id']; label: string; icon: React.ReactNode }>;
   onSelectTab?: (id: MobilePanelDef['id']) => void;
+  canFloat?: boolean;
+  onDetachFloat?: (id: PanelId) => void;
+  onMinimizePill?: (id: PanelId) => void;
   onClose: () => void;
-}> = ({ def, placement = 'bottom', quickTabs, onSelectTab, onClose }) => {
+}> = ({ def, placement = 'bottom', quickTabs, onSelectTab, canFloat = false, onDetachFloat, onMinimizePill, onClose }) => {
   const { t } = useI18n();
   const [dragOffset, setDragOffset] = useState(0);
   const dragRef = useRef<{ pointerId: number; start: number } | null>(null);
@@ -1567,8 +1570,8 @@ export const MobilePanelSheet: React.FC<{
       <div
         className={
           isRight
-            ? 'atelier-popover relative flex h-full w-[min(360px,88vw)] min-h-0 flex-col rounded-none border-l shadow-2xl'
-            : 'atelier-popover relative flex max-h-[min(78dvh,100%)] min-h-0 flex-col rounded-b-none rounded-t-2xl border-t shadow-2xl'
+            ? 'atelier-popover relative flex h-full w-[min(360px,88vw)] min-h-0 flex-col rounded-none border-l bg-neutral-950/85 shadow-2xl backdrop-blur-xl'
+            : 'atelier-popover relative flex max-h-[min(78dvh,100%)] min-h-0 flex-col rounded-b-none rounded-t-2xl border-t bg-neutral-950/85 shadow-2xl backdrop-blur-xl'
         }
         style={{
           ...(isRight
@@ -1595,10 +1598,34 @@ export const MobilePanelSheet: React.FC<{
           onPointerCancel={() => { dragRef.current = null; setDragOffset(0); }}
         >
           {!isRight && <div className="mx-auto mt-2 h-1 w-10 rounded-full bg-white/30" />}
-          <div className="flex h-11 shrink-0 items-center gap-2 border-b border-white/10 px-3 text-sm font-semibold text-neutral-100">
+          <div className="flex h-11 shrink-0 items-center gap-1.5 border-b border-white/10 px-3 text-sm font-semibold text-neutral-100">
             <span className="shrink-0 text-indigo-400 [&>svg]:h-4 [&>svg]:w-4">{def.icon}</span>
-            <span className="min-w-0 truncate">{def.title}</span>
-            <button type="button" onClick={onClose} aria-label={t.common.close} className="atelier-icon-btn ml-auto h-8 w-8 shrink-0">
+            <span className="min-w-0 flex-1 truncate">{def.title}</span>
+            {canFloat && def.id !== 'toolPicker' && onDetachFloat && (
+              <button
+                type="button"
+                data-testid="drawer-detach-float"
+                onClick={() => onDetachFloat(def.id as PanelId)}
+                title={t.workspaceModes.drawerFloat}
+                aria-label={t.workspaceModes.drawerFloat}
+                className="atelier-icon-btn h-8 w-8 shrink-0 text-neutral-300 hover:bg-white/10 hover:text-white"
+              >
+                <Square className="h-3.5 w-3.5" />
+              </button>
+            )}
+            {canFloat && def.id !== 'toolPicker' && onMinimizePill && (
+              <button
+                type="button"
+                data-testid="drawer-minimize-pill"
+                onClick={() => onMinimizePill(def.id as PanelId)}
+                title={t.workspaceModes.drawerMinimizePill}
+                aria-label={t.workspaceModes.drawerMinimizePill}
+                className="atelier-icon-btn h-8 w-8 shrink-0 text-neutral-300 hover:bg-white/10 hover:text-white"
+              >
+                <Minimize2 className="h-3.5 w-3.5" />
+              </button>
+            )}
+            <button type="button" onClick={onClose} aria-label={t.common.close} className="atelier-icon-btn h-8 w-8 shrink-0">
               <X className="h-4 w-4" />
             </button>
           </div>

@@ -451,6 +451,52 @@ html[data-motion="on"] .atelier-colordrop-ripple { animation: atelierDropRipple 
 html[data-motion="on"] .atelier-colordrop-ripple::after { content: ''; position: absolute; inset: -2px; border-radius: inherit; border: 2px solid currentColor; animation: atelierDropRipple .9s cubic-bezier(.2, .7, .3, 1) .45s infinite; }
 @keyframes atelierDropRipple { 0% { transform: scale(.35); opacity: .95; } 100% { transform: scale(2.1); opacity: 0; } }
 html[data-motion="on"] .atelier-simple-pill { animation: atelierRowIn .22s cubic-bezier(.2, .8, .3, 1) both; }
+.atelier-frosted-capsule {
+  box-shadow: 0 12px 32px rgb(0 0 0 / .45), inset 0 1px 0 rgb(255 255 255 / .14);
+}
+/* Spring drag & pop animations (active only when both global motion and springMotion are enabled) */
+@keyframes atelierSpringPop {
+  0% { opacity: 0; transform: scale(.86) translateY(6px); }
+  62% { opacity: 1; transform: scale(1.035) translateY(-1px); }
+  100% { opacity: 1; transform: scale(1) translateY(0); }
+}
+@keyframes atelierSpringWheelPop {
+  0% { opacity: 0; filter: blur(2px); }
+  65% { opacity: 1; filter: blur(0); }
+  100% { opacity: 1; }
+}
+html[data-motion="on"] [data-spring-motion="on"] .atelier-frosted-capsule {
+  transition: transform 320ms cubic-bezier(.34, 1.56, .64, 1), box-shadow 220ms ease;
+}
+html[data-motion="on"] [data-spring-motion="on"] .atelier-frosted-capsule[data-dragging="true"] {
+  transition: box-shadow 120ms ease;
+  box-shadow: 0 20px 44px rgb(0 0 0 / .6), 0 0 0 1px rgb(129 140 248 / .45);
+}
+html[data-motion="on"] [data-spring-motion="on"] [data-float-group] {
+  animation: atelierSpringPop .28s cubic-bezier(.34, 1.56, .64, 1) both;
+}
+html[data-motion="on"] [data-spring-motion="on"] [data-float-pill] {
+  transition: transform 260ms cubic-bezier(.34, 1.56, .64, 1), box-shadow 180ms ease;
+}
+html[data-motion="on"] [data-spring-motion="on"] [data-float-pill]:hover {
+  transform: scale(1.06);
+}
+html[data-motion="on"] [data-spring-motion="on"] .atelier-layer-swipe-row {
+  transition: transform 280ms cubic-bezier(.22, 1.38, .36, 1);
+}
+html[data-motion="on"] .atelier-popup-palette .atelier-popup-item {
+  transition: transform 220ms cubic-bezier(.34, 1.56, .64, 1), background-color 140ms ease, border-color 140ms ease;
+}
+html[data-motion="on"] .atelier-popup-palette .atelier-popup-item:active {
+  transform: translate(-50%, -50%) scale(.9);
+}
+.atelier-workspace--edge-to-edge,
+.atelier-workspace--edge-to-edge [data-dock-center=""] {
+  padding: 0 !important;
+  margin: 0 !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+}
 /* 圖層搜尋列: it unfolds under the layer header with the streak of light and folds away when closed;
    rows shown only as the path to a match are dimmed */
 .atelier-layer-search, .atelier-mirror-bar { position: relative; overflow: hidden; }

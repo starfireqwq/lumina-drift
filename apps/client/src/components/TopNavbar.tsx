@@ -31,6 +31,8 @@ import {
   Printer,
   Puzzle,
   SlidersHorizontal,
+  Smartphone,
+  Tablet,
   TriangleAlert,
   ArrowLeftRight,
   RotateCcw,
@@ -78,6 +80,7 @@ import {
 } from '../engine/ShortcutManager';
 import { getPluginToolIcon } from './workspace/pluginToolIcons';
 import { makePluginToolKey } from '../plugins/pluginTools';
+import { useWorkspaceModeState, workspaceModeActions } from './workspace/workspaceModeStore';
 import { getUserColor } from '../utils/userColors';
 import {
   BUILTIN_WORKSPACE_IDS, dockActions, PANEL_IDS, PANEL_TITLES, PanelId, useCustomWorkspaces, useDesktopModeAvailable, useDockLayout,
@@ -289,6 +292,7 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({
   const isOffline = OfflineSessionStore.isOfflineMode();
   const isLocalDesktop = ApiService.isLocalDesktopServer();
   const layout = useDockLayout();
+  const modeState = useWorkspaceModeState();
   const desktopModeAvailable = useDesktopModeAvailable();
   const phoneLayout = usePhoneLayout();
   const busyLocked = useIsCanvasBusyLocked();
@@ -379,6 +383,53 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({
   useEffect(() => shortcutMgr.subscribe(() => setShortcutTick((v) => v + 1)), [shortcutMgr]);
 
   const windowItems: MenuItem[] = [
+    { kind: 'title', label: t.workspaceModes.title },
+    {
+      kind: 'item',
+      label: t.workspaceModes.modes.professional.name,
+      icon: <Monitor />,
+      checked: modeState.mode === 'professional',
+      title: t.workspaceModes.modes.professional.desc,
+      testId: 'window-mode-professional',
+      onSelect: () => workspaceModeActions.setMode('professional'),
+    },
+    {
+      kind: 'item',
+      label: t.workspaceModes.modes.tabletMinimal.name,
+      icon: <Tablet />,
+      checked: modeState.mode === 'tablet-minimal',
+      title: t.workspaceModes.modes.tabletMinimal.desc,
+      testId: 'window-mode-tablet-minimal',
+      onSelect: () => workspaceModeActions.setMode('tablet-minimal'),
+    },
+    {
+      kind: 'item',
+      label: t.workspaceModes.modes.pocket.name,
+      icon: <Smartphone />,
+      checked: modeState.mode === 'pocket',
+      title: t.workspaceModes.modes.pocket.desc,
+      testId: 'window-mode-pocket',
+      onSelect: () => workspaceModeActions.setMode('pocket'),
+    },
+    ...(!phoneLayout ? [{
+      kind: 'item' as const,
+      label: t.workspaceModes.modes.desktopMinimal.name,
+      icon: <SlidersHorizontal />,
+      checked: modeState.mode === 'desktop-minimal',
+      title: t.workspaceModes.modes.desktopMinimal.desc,
+      testId: 'window-mode-desktop-minimal',
+      onSelect: () => workspaceModeActions.setMode('desktop-minimal'),
+    }] : []),
+    {
+      kind: 'item',
+      label: t.workspaceModes.edgeToEdge,
+      icon: <Maximize2 />,
+      checked: modeState.edgeToEdgeCanvas,
+      title: t.workspaceModes.edgeToEdgeDesc,
+      testId: 'window-edge-to-edge',
+      onSelect: () => workspaceModeActions.setEdgeToEdgeCanvas(!modeState.edgeToEdgeCanvas),
+    },
+    { kind: 'sep' },
     { kind: 'title', label: t.navbar.window },
     ...(onToggleWrapAround ? [{
       kind: 'item' as const,

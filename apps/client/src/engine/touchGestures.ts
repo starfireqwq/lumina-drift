@@ -27,6 +27,7 @@ export interface TouchGestureSettings {
   longPressAction: TouchLongPressAction;
   longPressDelayMs: number;
   threeFingerSwipeCopyPaste: boolean;
+  threeFingerScrubClear: boolean;
   singleFingerMode: TouchSingleFingerMode;
   palmRejectionMode: PalmRejectionMode;
   /** 2–5 finger taps; fourFingerTapFullscreen mirrors tapActions.four === 'fullscreen' for older code */
@@ -46,6 +47,7 @@ export const DEFAULT_TOUCH_GESTURE_SETTINGS: TouchGestureSettings = {
   longPressAction: 'radial',
   longPressDelayMs: 450,
   threeFingerSwipeCopyPaste: true,
+  threeFingerScrubClear: true,
   singleFingerMode: 'draw',
   palmRejectionMode: 'smart',
   tapActions: { ...DEFAULT_TOUCH_TAP_ACTIONS },
@@ -85,6 +87,7 @@ export function normalizeTouchGestureSettings(raw: Partial<TouchGestureSettings>
     longPressAction: isLongPressAction(s.longPressAction) ? s.longPressAction : DEFAULT_TOUCH_GESTURE_SETTINGS.longPressAction,
     longPressDelayMs: clampDelay(s.longPressDelayMs),
     threeFingerSwipeCopyPaste: typeof s.threeFingerSwipeCopyPaste === 'boolean' ? s.threeFingerSwipeCopyPaste : DEFAULT_TOUCH_GESTURE_SETTINGS.threeFingerSwipeCopyPaste,
+    threeFingerScrubClear: typeof s.threeFingerScrubClear === 'boolean' ? s.threeFingerScrubClear : DEFAULT_TOUCH_GESTURE_SETTINGS.threeFingerScrubClear,
     singleFingerMode: legacyStylusOnly
       ? 'draw'
       : isSingleFingerMode(s.singleFingerMode) ? s.singleFingerMode : DEFAULT_TOUCH_GESTURE_SETTINGS.singleFingerMode,
@@ -258,7 +261,7 @@ export function subscribeCanvasFullscreen(listener: () => void): () => void {
   };
 }
 
-// ---------- Pure Gesture Detection Helpers (Procraft-inspired) ----------
+// ---------- Pure Gesture Detection Helpers ----------
 
 export interface Point2D {
   x: number;
@@ -272,8 +275,7 @@ export interface PinchSample {
 
 /**
  * Tracks a two-finger pinch gesture to detect a quick inward pinch-to-fit.
- * Inspired by Procraft's `QUICK_PINCH_SPEED` (-2.5 normalized spread/sec over recent window)
- * with browser PointerEvent sampling resilience.
+ * Uses recent and overall pinch speeds to account for uneven PointerEvent sampling.
  */
 export class QuickPinchTracker {
   private readonly startDist: number;
@@ -343,7 +345,7 @@ export interface ThreeFingerSwipeResult {
 }
 
 /**
- * Detects a Procraft-style 3-finger swipe down gesture to open the Copy & Paste menu.
+ * Detects a 3-finger swipe down gesture to open the Copy & Paste menu.
  * Requires all 3 active fingers to move decisively downward (`>= 42px` each, average `>= 68px`,
  * and clearly vertical rather than horizontal scrub).
  */
@@ -379,6 +381,88 @@ export function detectThreeFingerSwipeDown(
     triggered,
     centroid: { x: sumX / 3, y: sumY / 3 },
   };
+}
+
+const SCRUB_MIN_SEGMENT_PX = 32;
+const SCRUB_MAX_DURATION_MS = 1400;
+
+type ScrubTrace = {
+  pointerIds: number[];
+  startTime: number;
+  startY: number;
+  last: Point2D;
+  horizontalTravel: number;
+  verticalTravel: number;
+  direction: -1 | 0 | 1;
+  extremeX: number;
+  reversals: number;
+};
+
+export class ThreeFingerScrubDetector {
+  private trace: ScrubTrace | null = null;
+  private triggered = false;
+
+  reset(): void {
+    this.trace = null;
+    this.triggered = false;
+  }
+
+  record(currents: ReadonlyMap<number, Point2D>, now: number): boolean {
+    if (this.triggered) return true;
+    if (currents.size !== 3 || !Number.isFinite(now)) {
+      this.trace = null;
+      return false;
+    }
+
+    let sumX = 0;
+    let sumY = 0;
+    for (const { x, y } of currents.values()) {
+      sumX += x;
+      sumY += y;
+    }
+    const centroid = { x: sumX / 3, y: sumY / 3 };
+    if (!Number.isFinite(centroid.x) || !Number.isFinite(centroid.y)) {
+      this.trace = null;
+      return false;
+    }
+
+    const trace = this.trace;
+    if (!trace || !trace.pointerIds.every(id => currents.has(id)) || now < trace.startTime) {
+      this.trace = {
+        pointerIds: [...currents.keys()],
+        startTime: now,
+        startY: centroid.y,
+        last: centroid,
+        horizontalTravel: 0,
+        verticalTravel: 0,
+        direction: 0,
+        extremeX: centroid.x,
+        reversals: 0,
+      };
+      return false;
+    }
+    if (now - trace.startTime > SCRUB_MAX_DURATION_MS) return false;
+
+    trace.horizontalTravel += Math.abs(centroid.x - trace.last.x);
+    trace.verticalTravel += Math.abs(centroid.y - trace.last.y);
+    trace.last = centroid;
+
+    // Confirm each new direction only after moving a full segment from the last extreme.
+    const fromExtreme = centroid.x - trace.extremeX;
+    if (trace.direction !== 0 && fromExtreme * trace.direction > 0) {
+      trace.extremeX = centroid.x;
+    } else if (Math.abs(fromExtreme) >= SCRUB_MIN_SEGMENT_PX) {
+      if (trace.direction !== 0) trace.reversals++;
+      trace.direction = fromExtreme > 0 ? 1 : -1;
+      trace.extremeX = centroid.x;
+    }
+
+    this.triggered = trace.reversals >= 2
+      && trace.horizontalTravel >= 110
+      && trace.horizontalTravel >= Math.max(90, trace.verticalTravel * 1.6)
+      && Math.abs(centroid.y - trace.startY) < 90;
+    return this.triggered;
+  }
 }
 
 export type MultiFingerTapAction = 'undo' | 'redo' | 'fullscreen' | null;

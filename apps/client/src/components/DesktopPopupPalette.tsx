@@ -1,7 +1,7 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type PointerEvent as ReactPointerEvent } from 'react';
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type PointerEvent as ReactPointerEvent } from 'react';
 import { createPortal } from 'react-dom';
-import { ArrowLeftRight, Brush, Eraser, Eye, EyeOff, Folder, Layers, Palette, Pipette, SlidersHorizontal } from 'lucide-react';
-import { computeTidiedAscendingNonMaskIds, type AtelierBrushPreset, type LayerModel } from '@atelier/shared';
+import { ArrowLeftRight, Eraser, Eye, EyeOff, Folder, Layers, Palette, Pipette, Settings2, SlidersHorizontal, Zap } from 'lucide-react';
+import { computeTidiedAscendingNonMaskIds, type AtelierBrushPreset, type LayerModel, type ToolType } from '@atelier/shared';
 import { useI18n } from '../context/I18nContext';
 import { getBrushLibrary, subscribeBrushLibrary } from '../services/brushLibrary';
 import { brushDisplayName } from '../services/brushDisplayNames';
@@ -10,16 +10,23 @@ import { hexToRgb, hsvToRgb, rgbToHex, rgbToHsv } from '../utils/colorWheelMath'
 import { hueToScreenAngle, screenAngleToHue, useColorWheelLayout } from '../engine/color/colorWheelLayout';
 import { grayscaleFilterStyle } from '../engine/color/grayscaleView';
 import { computePopupPalettePosition, computeRadialSlotPositions, hitTestPopupRing } from '../utils/popupPaletteMath';
-import { MAX_BRUSH_SIZE, findSubTool, findSubToolForTool, getLocalizedSubTool, type SubToolId } from './workspace/toolCatalog';
+import { MAX_BRUSH_SIZE, findSubTool, findSubToolForTool, getLocalizedSubTool, type SubToolDef, type SubToolId } from './workspace/toolCatalog';
 import { WorkflowButtons } from './workspace/WorkflowButtons';
+import {
+  resolvePopupWheelSlots,
+  shortBrushBadgeLabel,
+  usePopupWheelConfig,
+  type PopupWheelActionId,
+} from './workspace/popupPaletteStore';
+import { BrushSlotVisual, PopupWheelSlotEditor, WHEEL_ACTION_ICONS } from './workspace/PopupWheelSlotEditor';
 
-// Rings from the centre out: color wheel + quick bar (inner disc), recent colors, brushes / tools.
-const PALETTE_RADIUS = 196;
-const PALETTE_MARGIN = 16;
+// Rings from the centre out: color wheel + quick bar (inner disc), recent colors, customizable brushes / tools / actions.
+const PALETTE_RADIUS = 204;
+const PALETTE_MARGIN = 12;
 const INNER_DISC_RADIUS = 106;
-const MIDDLE_RING_RADIUS = 146;
-const SWATCH_RADIUS = 126;
-const SLOT_RADIUS = 169;
+const MIDDLE_RING_RADIUS = 144;
+const SWATCH_RADIUS = 125;
+const SLOT_RADIUS = 173;
 const HOLD_MS = 180;
 const CLOSE_MS = 160;
 const WHEEL_SIZE = 124;
@@ -28,11 +35,22 @@ const HUE_RADIUS = 53;
 const HUE_WIDTH = 12;
 const SV_START = 32;
 const SV_SIZE = WHEEL_SIZE - SV_START * 2;
-const QUICK_SUB_TOOLS: SubToolId[] = ['eraser', 'bucket', 'lasso', 'smudge'];
-const quickSubTools = QUICK_SUB_TOOLS.flatMap((id) => {
-  const subTool = findSubTool(id) ?? (id === 'bucket' ? findSubToolForTool('bucket') : undefined);
-  return subTool ? [subTool] : [];
-});
+
+export interface PopupWheelQuickActions {
+  canUndo?: boolean;
+  canRedo?: boolean;
+  onUndo?: () => void;
+  onRedo?: () => void;
+  onFlipCanvas?: () => void;
+  onToggleRuler?: () => void;
+  onToggleReference?: () => void;
+  onToggle3D?: () => void;
+  onClearSelection?: () => void;
+  onClearLayer?: () => void;
+  onFitView?: () => void;
+  onToggleMinimal?: () => void;
+  onOpenMixPad?: () => void;
+}
 
 export interface DesktopPopupPaletteProps {
   isOpen: boolean;
@@ -49,6 +67,10 @@ export interface DesktopPopupPaletteProps {
   onSelectEyedropper: () => void;
   onToggleEraser: () => void;
   onSwapColors: () => void;
+  /** Unified quick actions (replaces legacy separate touch radial menu) */
+  quickActions?: PopupWheelQuickActions;
+  /** Touch long-press trigger prevents immediate accidental backdrop close on lift */
+  triggerSource?: 'desktop' | 'touch';
   /** 筆刷快調 page */
   brush?: { size: number; opacity: number; flow: number; tipAngle: number };
   onBrushChange?: (patch: Partial<{ size: number; opacity: number; flow: number; tipAngle: number }>) => void;
@@ -60,7 +82,7 @@ export interface DesktopPopupPaletteProps {
   onLayerOpacity?: (id: string, opacity: number) => void;
 }
 
-export type PopupPalettePage = 'color' | 'brush' | 'layers';
+export type PopupPalettePage = 'color' | 'brush' | 'layers' | 'actions';
 // The page last shown comes back the next time the palette opens (this session)
 let lastPage: PopupPalettePage = 'color';
 
@@ -304,18 +326,75 @@ function PopupLayersPage({ layers, activeLayerId, onSelectLayer, onToggleLayerVi
   );
 }
 
+function PopupActionsPage({
+  isEraser,
+  quickActions,
+  onSelectEyedropper,
+  onToggleEraser,
+  onClose,
+}: {
+  isEraser: boolean;
+  quickActions?: PopupWheelQuickActions;
+  onSelectEyedropper: () => void;
+  onToggleEraser: () => void;
+  onClose: () => void;
+}) {
+  const { t } = useI18n();
+  const pw = t.popupWheel;
+  const items: Array<{ id: PopupWheelActionId; disabled?: boolean; active?: boolean; run?: () => void }> = [
+    { id: 'undo', disabled: quickActions?.canUndo === false, run: quickActions?.onUndo },
+    { id: 'redo', disabled: quickActions?.canRedo === false, run: quickActions?.onRedo },
+    { id: 'eyedropper', run: onSelectEyedropper },
+    { id: 'eraserToggle', active: isEraser, run: onToggleEraser },
+    { id: 'flipX', run: quickActions?.onFlipCanvas },
+    { id: 'ruler', run: quickActions?.onToggleRuler },
+    { id: 'reference', run: quickActions?.onToggleReference },
+    { id: 'clearSelection', run: quickActions?.onClearSelection },
+  ];
+  return (
+    <div className="grid w-[166px] grid-cols-4 gap-1 rounded-xl border border-neutral-700 bg-[#25262E] p-1.5" data-testid="popup-actions-page">
+      {items.map((item) => {
+        const Icon = WHEEL_ACTION_ICONS[item.id];
+        return (
+          <button
+            key={item.id}
+            type="button"
+            disabled={item.disabled || !item.run}
+            data-testid={`popup-quick-action-${item.id}`}
+            title={pw.actions[item.id]}
+            aria-label={pw.actions[item.id]}
+            onClick={() => {
+              item.run?.();
+              onClose();
+            }}
+            className={`flex flex-col items-center justify-center gap-0.5 rounded-lg py-1.5 text-[9px] transition disabled:opacity-35 ${
+              item.active ? 'bg-indigo-700 text-white' : 'text-neutral-200 hover:bg-neutral-700'
+            }`}
+          >
+            <Icon className="h-3.5 w-3.5" aria-hidden />
+            <span className="max-w-[36px] truncate leading-none">{pw.actions[item.id]}</span>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
 function OpenDesktopPopupPalette({
   position, onClose, currentColor, secondaryColor, isEraser, activeSubToolId, selectedBrushId,
   onSelectColor, onSelectPreset, onSelectSubTool, onSelectEyedropper, onToggleEraser, onSwapColors, closing,
   brush, onBrushChange, layers, activeLayerId, onSelectLayer, onToggleLayerVisible, onLayerOpacity,
+  quickActions, triggerSource = 'desktop',
 }: OpenPaletteProps) {
   const [page, setPageState] = useState<PopupPalettePage>(lastPage);
+  const [editingSlots, setEditingSlots] = useState(false);
+  const [editingIndex, setEditingIndex] = useState(0);
   const setPage = (next: PopupPalettePage) => {
     lastPage = next;
     setPageState(next);
   };
   const { t } = useI18n();
-  const { studio } = t;
+  const { studio, popupWheel: pw } = t;
   const closeHintId = useId();
   const paletteRef = useRef<HTMLDivElement>(null);
   const openedAtRef = useRef(0);
@@ -325,21 +404,68 @@ function OpenDesktopPopupPalette({
   const [focusedLabelKey, setFocusedLabelKey] = useState('');
   const { history } = useColorHistoryState();
   const { brushes } = useSyncExternalStore(subscribeBrushLibrary, getBrushLibrary);
+  const wheelConfig = usePopupWheelConfig();
   const colors = history.slice(0, 10);
-  const slots = [
-    ...brushes.slice(0, 6).map((preset) => ({
-      kind: 'brush' as const, preset, key: `brush-${preset.id}`, label: brushDisplayName(preset, t),
-    })),
-    ...quickSubTools.map((subTool) => ({
-      kind: 'tool' as const, subTool, key: `tool-${subTool.id}`, label: getLocalizedSubTool(subTool.id, t).label,
-    })),
-  ];
+
+  const brushById = useMemo(() => new Map(brushes.map((b) => [b.id, b])), [brushes]);
+  const brushIds = useMemo(() => brushes.map((b) => b.id), [brushes]);
+  const rawSlots = useMemo(() => resolvePopupWheelSlots(wheelConfig, brushIds), [wheelConfig, brushIds]);
+
+  type ResolvedWheelSlot =
+    | { kind: 'brush'; slotIndex: number; preset: AtelierBrushPreset; key: string; label: string; badge: string }
+    | { kind: 'tool'; slotIndex: number; subTool: SubToolDef; key: string; label: string; badge: string }
+    | { kind: 'action'; slotIndex: number; actionId: PopupWheelActionId; key: string; label: string; badge: string };
+
+  const slots = useMemo<ResolvedWheelSlot[]>(() => {
+    const out: ResolvedWheelSlot[] = [];
+    rawSlots.forEach((slot, idx) => {
+      if (slot.kind === 'brush') {
+        const preset = brushById.get(slot.presetId);
+        if (!preset) return;
+        const fullLabel = brushDisplayName(preset, t);
+        out.push({
+          kind: 'brush',
+          slotIndex: idx,
+          preset,
+          key: `slot-${idx}-brush-${preset.id}`,
+          label: fullLabel,
+          badge: shortBrushBadgeLabel(fullLabel),
+        });
+        return;
+      }
+      if (slot.kind === 'subtool') {
+        const subTool = findSubTool(slot.subToolId) ?? findSubToolForTool(slot.subToolId as ToolType);
+        if (!subTool) return;
+        const fullLabel = getLocalizedSubTool(subTool.id, t).label;
+        out.push({
+          kind: 'tool',
+          slotIndex: idx,
+          subTool,
+          key: `slot-${idx}-tool-${subTool.id}`,
+          label: fullLabel,
+          badge: shortBrushBadgeLabel(fullLabel),
+        });
+        return;
+      }
+      const fullLabel = pw.actions[slot.actionId];
+      out.push({
+        kind: 'action',
+        slotIndex: idx,
+        actionId: slot.actionId,
+        key: `slot-${idx}-action-${slot.actionId}`,
+        label: fullLabel,
+        badge: shortBrushBadgeLabel(fullLabel),
+      });
+    });
+    return out;
+  }, [rawSlots, brushById, t, pw.actions]);
+
   const activeLabelKey = hoveredLabelKey || focusedLabelKey;
   const activeLabel = slots.find((slot) => slot.key === activeLabelKey)?.label
     ?? colors.find((color) => `color-${color}` === activeLabelKey);
   const pos = computePopupPalettePosition(position.x, position.y, PALETTE_RADIUS, viewport.width, viewport.height, PALETTE_MARGIN);
   const size = PALETTE_RADIUS * 2;
-  const scale = Math.min(1, Math.max(1, Math.min(viewport.width, viewport.height) - PALETTE_MARGIN * 2) / size);
+  const scale = Math.min(1, Math.max(0.72, (Math.min(viewport.width, viewport.height) - PALETTE_MARGIN * 2) / size));
   const colorPositions = computeRadialSlotPositions(PALETTE_RADIUS, PALETTE_RADIUS, SWATCH_RADIUS, colors.length, -90);
   const slotPositions = computeRadialSlotPositions(PALETTE_RADIUS, PALETTE_RADIUS, SLOT_RADIUS, slots.length, -90);
 
@@ -383,9 +509,32 @@ function OpenDesktopPopupPalette({
     recordUsedColor(color);
     onClose();
   };
+  const runWheelAction = (actionId: PopupWheelActionId) => {
+    switch (actionId) {
+      case 'undo': quickActions?.onUndo?.(); break;
+      case 'redo': quickActions?.onRedo?.(); break;
+      case 'flipX': quickActions?.onFlipCanvas?.(); break;
+      case 'ruler': quickActions?.onToggleRuler?.(); break;
+      case 'reference': quickActions?.onToggleReference?.(); break;
+      case 'reference3d': quickActions?.onToggle3D?.(); break;
+      case 'clearSelection': quickActions?.onClearSelection?.(); break;
+      case 'clearLayer': quickActions?.onClearLayer?.(); break;
+      case 'eyedropper': onSelectEyedropper(); break;
+      case 'eraserToggle': onToggleEraser(); break;
+      case 'fitView': quickActions?.onFitView?.(); break;
+      case 'toggleMinimal': quickActions?.onToggleMinimal?.(); break;
+      case 'mixPad': quickActions?.onOpenMixPad?.(); break;
+    }
+  };
+
   const chooseSlot = (slot: typeof slots[number]) => {
+    if (editingSlots) {
+      setEditingIndex(slot.slotIndex);
+      return;
+    }
     if (slot.kind === 'brush') onSelectPreset(slot.preset);
-    else onSelectSubTool(slot.subTool.id);
+    else if (slot.kind === 'tool') onSelectSubTool(slot.subTool.id);
+    else runWheelAction(slot.actionId);
     onClose();
   };
 
@@ -397,6 +546,7 @@ function OpenDesktopPopupPalette({
       onClose();
     };
     const onPointerUp = (event: PointerEvent) => {
+      if (editingSlots) return;
       if (event.button !== 2 || performance.now() - openedAtRef.current < HOLD_MS) return;
       const dx = (event.clientX - pos.cx) / scale;
       const dy = (event.clientY - pos.cy) / scale;
@@ -431,7 +581,20 @@ function OpenDesktopPopupPalette({
         <div
           className="fixed inset-0 z-[92] touch-none"
           aria-hidden
-          onPointerDown={(event) => { if (event.button === 0) onClose(); }}
+          onPointerDown={(event) => {
+            if (triggerSource === 'touch') {
+              event.currentTarget.dataset.armed = '1';
+              return;
+            }
+            if (event.button === 0) onClose();
+          }}
+          onPointerCancel={(event) => { delete event.currentTarget.dataset.armed; }}
+          onClick={(event) => {
+            if (triggerSource !== 'touch') return;
+            if (event.currentTarget.dataset.armed !== '1') return;
+            delete event.currentTarget.dataset.armed;
+            onClose();
+          }}
           onContextMenu={(event) => event.preventDefault()}
         />
       )}
@@ -465,20 +628,40 @@ function OpenDesktopPopupPalette({
               ['color', Palette, studio.popupPageColor],
               ['brush', SlidersHorizontal, studio.popupPageBrush],
               ['layers', Layers, studio.popupPageLayers],
+              ['actions', Zap, pw.pageActions],
             ] as const).map(([id, Icon, label]) => (
               <button key={id} type="button" role="tab" aria-selected={page === id} aria-label={label} title={label}
                 data-testid={`popup-page-${id}`}
-                className={`grid h-5 w-7 place-items-center rounded-full ${page === id ? 'bg-indigo-700 text-white' : 'text-neutral-300 hover:bg-neutral-700'} ${focusStyle}`}
+                className={`grid h-5 w-6 place-items-center rounded-full ${page === id ? 'bg-indigo-700 text-white' : 'text-neutral-300 hover:bg-neutral-700'} ${focusStyle}`}
                 onClick={() => setPage(id)}>
                 <Icon className="h-3 w-3" aria-hidden />
               </button>
             ))}
+            <button
+              type="button"
+              data-testid="popup-edit-slots-btn"
+              aria-pressed={editingSlots}
+              aria-label={editingSlots ? pw.doneEditing : pw.editSlots}
+              title={editingSlots ? pw.doneEditing : pw.editSlots}
+              onClick={() => setEditingSlots((v) => !v)}
+              className={`grid h-5 w-6 place-items-center rounded-full ${editingSlots ? 'bg-amber-500/80 text-neutral-950' : 'text-neutral-300 hover:bg-neutral-700'} ${focusStyle}`}
+            >
+              <Settings2 className="h-3 w-3" aria-hidden />
+            </button>
           </div>
           {page === 'brush' ? (
             <PopupBrushPage brush={brush} onBrushChange={onBrushChange} onApplied={onClose} />
           ) : page === 'layers' ? (
             <PopupLayersPage layers={layers ?? []} activeLayerId={activeLayerId ?? null}
               onSelectLayer={onSelectLayer} onToggleLayerVisible={onToggleLayerVisible} onLayerOpacity={onLayerOpacity} />
+          ) : page === 'actions' ? (
+            <PopupActionsPage
+              isEraser={isEraser}
+              quickActions={quickActions}
+              onSelectEyedropper={onSelectEyedropper}
+              onToggleEraser={onToggleEraser}
+              onClose={onClose}
+            />
           ) : (<>
           <PopupColorWheel color={currentColor} label={studio.tabWheel} dpr={viewport.dpr} onSelect={onSelectColor} />
           <div className="flex items-center gap-1 rounded-full border border-neutral-600 bg-[#30313B] px-1">
@@ -514,28 +697,70 @@ function OpenDesktopPopupPalette({
         <div role="group" aria-label={`${studio.popupQuickBrushes} / ${studio.popupQuickTools}`}>
           {slots.map((slot, index) => {
             const isBrush = slot.kind === 'brush';
-            const id = isBrush ? slot.preset.id : slot.subTool.id;
-            const Icon = isBrush ? Brush : slot.subTool.icon;
+            const isTool = slot.kind === 'tool';
+            const isEditingTarget = editingSlots && editingIndex === slot.slotIndex;
+            const id = isBrush ? slot.preset.id : isTool ? slot.subTool.id : slot.actionId;
+            const ToolOrActionIcon = isTool ? slot.subTool.icon : !isBrush ? WHEEL_ACTION_ICONS[slot.actionId] : null;
+            const pressed = isBrush
+              ? selectedBrushId === id && !isEraser
+              : isTool
+                ? activeSubToolId === id
+                : slot.actionId === 'eraserToggle' && isEraser;
             return (
-              <button key={slot.key} type="button" aria-label={slot.label}
-                data-testid={isBrush ? 'popup-brush-slot' : 'popup-subtool-slot'}
-                data-preset-id={isBrush ? id : undefined} data-subtool-id={isBrush ? undefined : id}
-                aria-pressed={isBrush ? selectedBrushId === id && !isEraser : activeSubToolId === id}
-                className={`atelier-popup-item absolute grid h-10 w-10 -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full border border-[#50515D] hover:border-neutral-200 hover:bg-[#565867] aria-pressed:border-indigo-300 aria-pressed:bg-indigo-800 ${isBrush ? 'bg-[#353743]' : 'bg-[#282930]'} ${focusStyle}`}
-                style={{ left: slotPositions[index].x, top: slotPositions[index].y, animationDelay: `${70 + index * 16}ms` }}
-                onClick={() => chooseSlot(slot)} {...labelEvents(slot.key)}
+              <button
+                key={slot.key}
+                type="button"
+                aria-label={slot.label}
+                title={slot.label}
+                data-testid={isBrush ? 'popup-brush-slot' : isTool ? 'popup-subtool-slot' : 'popup-action-slot'}
+                data-slot-index={slot.slotIndex}
+                data-preset-id={isBrush ? id : undefined}
+                data-subtool-id={isTool ? id : undefined}
+                data-action-id={!isBrush && !isTool ? id : undefined}
+                aria-pressed={pressed}
+                className={`atelier-popup-item absolute flex h-12 w-12 -translate-x-1/2 -translate-y-1/2 flex-col items-center justify-center rounded-full border px-0.5 hover:border-neutral-200 hover:bg-[#565867] aria-pressed:border-indigo-300 aria-pressed:bg-indigo-800 ${
+                  isEditingTarget
+                    ? 'border-amber-400 bg-amber-500/25 ring-2 ring-amber-400/80'
+                    : isBrush
+                      ? 'border-[#5A5C6B] bg-[#353743]'
+                      : 'border-[#50515D] bg-[#282930]'
+                } ${focusStyle}`}
+                style={{ left: slotPositions[index].x, top: slotPositions[index].y, animationDelay: `${70 + index * 14}ms` }}
+                onClick={() => chooseSlot(slot)}
+                {...labelEvents(slot.key)}
               >
-                <span aria-hidden><Icon className="h-[18px] w-[18px]" /></span>
+                {isBrush ? (
+                  <BrushSlotVisual preset={slot.preset} size={22} />
+                ) : ToolOrActionIcon ? (
+                  <span aria-hidden><ToolOrActionIcon className="h-4 w-4" /></span>
+                ) : null}
+                <span
+                  data-testid="popup-slot-badge"
+                  aria-hidden
+                  className="mt-0.5 max-w-[42px] truncate text-[8.5px] font-semibold leading-none tracking-tight text-neutral-100/95"
+                >
+                  {slot.badge}
+                </span>
               </button>
             );
           })}
         </div>
-        {activeLabel && (
-          <span aria-hidden className="pointer-events-none absolute left-1/2 max-w-[150px] -translate-x-1/2 truncate rounded-md bg-[#121318] px-1.5 py-0.5 text-center text-[10px] font-medium leading-tight text-white" style={{ top: PALETTE_RADIUS + INNER_DISC_RADIUS - 22 }}>
-            {activeLabel}
+        {(activeLabel || editingSlots) && (
+          <span aria-hidden className="pointer-events-none absolute left-1/2 z-20 max-w-[180px] -translate-x-1/2 truncate rounded-full border border-white/15 bg-[#121318]/95 px-2.5 py-0.5 text-center text-[10px] font-medium leading-tight text-white shadow-lg" style={{ top: PALETTE_RADIUS + INNER_DISC_RADIUS - 2 }}>
+            {activeLabel || pw.slotHint}
           </span>
         )}
       </div>
+      {!closing && editingSlots && (
+        <PopupWheelSlotEditor
+          slots={rawSlots}
+          selectedIndex={editingIndex}
+          onSelectIndex={setEditingIndex}
+          brushes={brushes}
+          activeGroupId={wheelConfig?.activeGroupId ?? 'balanced'}
+          onClose={() => setEditingSlots(false)}
+        />
+      )}
     </>,
     document.body,
   );

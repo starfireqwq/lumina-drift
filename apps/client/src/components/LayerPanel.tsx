@@ -23,6 +23,12 @@ import type { AdjustmentKind, LayerColorMeta, LayerEffectsMeta, LayerRulerMeta, 
 import { RulerManager } from '../engine/RulerManager';
 import { FolderAccessPanel } from './FolderAccessPanel';
 import type { FolderAccess } from './workspace/useFolderAccess';
+import {
+  LAYER_SWIPE_ACTION_WIDTH,
+  classifyLayerSwipeMove,
+  computeSoloVisibilityPlan,
+  settleLayerSwipe,
+} from './workspace/layerSwipeDrawer';
 import { type DroppedImages, type ImageDropTarget, isImageDrag, readDroppedImages } from '../utils/imageImport';
 import { useIsCanvasBusyLocked } from '../hooks/useCanvasBusyLock';
 import {
@@ -799,6 +805,47 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
 
   // Group folding state
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(new Set());
+
+  // v1.9.0 M1: Layer row left-swipe 3-color action drawer (Duplicate / Solo / Delete)
+  const [swipedLayerId, setSwipedLayerId] = useState<string | null>(null);
+  const [swipeDrag, setSwipeDrag] = useState<{ layerId: string; offsetPx: number } | null>(null);
+  const swipePointerRef = useRef<{
+    pointerId: number;
+    layerId: string;
+    startX: number;
+    startY: number;
+    lastX: number;
+    lastTime: number;
+    velocityX: number;
+    wasOpen: boolean;
+    axis: 'idle' | 'horizontal' | 'vertical';
+    offsetPx: number;
+  } | null>(null);
+  const [soloState, setSoloState] = useState<{ activeSoloId: string | null; snapshot: Record<string, boolean> | null }>({
+    activeSoloId: null,
+    snapshot: null,
+  });
+
+  const handleSoloLayer = useCallback((targetId: string) => {
+    const plan = computeSoloVisibilityPlan(
+      layers.map((l) => ({ id: l.id, isVisible: l.isVisible, parentId: l.parentId ?? null })),
+      targetId,
+      soloState.activeSoloId,
+      soloState.snapshot,
+    );
+    setSoloState({ activeSoloId: plan.activeSoloId, snapshot: plan.snapshot });
+    for (const upd of plan.updates) {
+      const target = byId.get(upd.id);
+      if (!target) continue;
+      if (canManage(target)) {
+        if (target.isVisible !== upd.isVisible) onToggleVisibility(target);
+      } else if (onToggleLocalVisibility) {
+        const seen = localVisibility[target.id] ?? target.isVisible;
+        if (seen !== upd.isVisible) onToggleLocalVisibility(target.id);
+      }
+    }
+    setSwipedLayerId(null);
+  }, [layers, soloState, byId, canManage, onToggleVisibility, onToggleLocalVisibility, localVisibility]);
 
   // 圖層搜尋列: a name search plus filter chips. Closing the bar drops the filter (a hidden filter would hide rows)
   const [searchOpen, setSearchOpen] = useState(false);
@@ -2119,9 +2166,72 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
               ] : []),
             ].filter(Boolean);
 
+            const isSwipedOpen = swipedLayerId === layer.id;
+            const liveSwipeOffset = swipeDrag?.layerId === layer.id
+              ? swipeDrag.offsetPx
+              : isSwipedOpen
+                ? -LAYER_SWIPE_ACTION_WIDTH
+                : 0;
+            const isSoloActive = soloState.activeSoloId === layer.id;
+
             return (
               <React.Fragment key={layer.id}>
                 {isOver && dropPosition === 'above' && <div className="mx-2 h-0.5 rounded bg-indigo-400" />}
+                <div className="relative overflow-hidden" data-layer-swipe-container={layer.id} data-swipe-open={isSwipedOpen ? 'true' : 'false'}>
+                  {/* 3-color left-swipe action drawer behind the row: Duplicate (indigo), Solo (amber), Delete (rose) */}
+                  <div
+                    data-layer-swipe-actions={layer.id}
+                    aria-hidden={liveSwipeOffset >= -4}
+                    style={{ width: LAYER_SWIPE_ACTION_WIDTH }}
+                    className={`absolute inset-y-0 right-0 flex items-stretch ${liveSwipeOffset < -4 ? 'pointer-events-auto' : 'pointer-events-none opacity-0'}`}
+                  >
+                    <button
+                      type="button"
+                      data-testid={`layer-swipe-duplicate-${layer.id}`}
+                      disabled={readOnly || !(onDuplicateLayers || (onCopyLayers && onPasteLayers))}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setSwipedLayerId(null);
+                        if (onDuplicateLayers) onDuplicateLayers([layer.id]);
+                        else { onCopyLayers?.([layer.id]); onPasteLayers?.(); }
+                      }}
+                      title={t.layers.swipeDuplicate}
+                      className="flex flex-1 flex-col items-center justify-center gap-0.5 bg-indigo-600 px-1 text-[10px] font-semibold text-white hover:bg-indigo-500 disabled:opacity-40"
+                    >
+                      <CopyIcon className="h-3.5 w-3.5" aria-hidden />
+                      <span className="truncate">{t.layers.swipeDuplicate}</span>
+                    </button>
+                    <button
+                      type="button"
+                      data-testid={`layer-swipe-solo-${layer.id}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleSoloLayer(layer.id);
+                      }}
+                      title={isSoloActive ? t.layers.swipeUnsolo : t.layers.swipeSolo}
+                      className={`flex flex-1 flex-col items-center justify-center gap-0.5 px-1 text-[10px] font-semibold text-neutral-950 ${
+                        isSoloActive ? 'bg-amber-400 hover:bg-amber-300' : 'bg-amber-500 hover:bg-amber-400'
+                      }`}
+                    >
+                      <Eye className="h-3.5 w-3.5" aria-hidden />
+                      <span className="truncate">{isSoloActive ? t.layers.swipeUnsolo : t.layers.swipeSolo}</span>
+                    </button>
+                    <button
+                      type="button"
+                      data-testid={`layer-swipe-delete-${layer.id}`}
+                      disabled={!canEditRow || layers.length <= 1}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setSwipedLayerId(null);
+                        onDeleteLayer(layer.id);
+                      }}
+                      title={t.layers.swipeDelete}
+                      className="flex flex-1 flex-col items-center justify-center gap-0.5 bg-rose-600 px-1 text-[10px] font-semibold text-white hover:bg-rose-500 disabled:opacity-40"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" aria-hidden />
+                      <span className="truncate">{t.layers.swipeDelete}</span>
+                    </button>
+                  </div>
                 <div
                   role="option"
                   aria-selected={isActive}
@@ -2129,8 +2239,7 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
                   data-is-group={isGroup ? 'true' : 'false'}
                   data-filter-state={filterState}
                   title={filterState === 'path' ? t.layerSearch.pathOnly : undefined}
-                  draggable={canMove && !isBatchMode && !filterActive && editingLayerId !== layer.id}
-                  onDragStart={(e) => handleDragStart(e, layer.id)}
+                  draggable={false}
                   onDragOver={(e) => handleDragOver(e, layer.id)}
                   onDragLeave={handleDragLeave}
                   onDrop={(e) => handleDrop(e, layer.id)}
@@ -2147,6 +2256,11 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
                   onClick={(e) => {
                     if (suppressNextRowClickRef.current) {
                       suppressNextRowClickRef.current = false;
+                      return;
+                    }
+                    if (swipedLayerId && swipedLayerId !== layer.id) setSwipedLayerId(null);
+                    if (isSwipedOpen) {
+                      setSwipedLayerId(null);
                       return;
                     }
                     // Shift + click selects contiguous range from anchor to clicked layer
@@ -2192,6 +2306,25 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
                         return;
                       }
                     }
+                    const targetEl = e.target as HTMLElement | null;
+                    if (
+                      editingLayerId !== layer.id &&
+                      (e.pointerType === 'touch' || e.button === 0) &&
+                      !targetEl?.closest('button, input, textarea, select')
+                    ) {
+                      swipePointerRef.current = {
+                        pointerId: e.pointerId,
+                        layerId: layer.id,
+                        startX: e.clientX,
+                        startY: e.clientY,
+                        lastX: e.clientX,
+                        lastTime: performance.now(),
+                        velocityX: 0,
+                        wasOpen: isSwipedOpen,
+                        axis: 'idle',
+                        offsetPx: isSwipedOpen ? -LAYER_SWIPE_ACTION_WIDTH : 0,
+                      };
+                    }
                     // Touch: a long press opens the same menu (phones have no right click)
                     if (e.pointerType !== 'touch') return;
                     const { clientX, clientY } = e;
@@ -2201,19 +2334,73 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
                       setMenu({ x: clientX, y: clientY, layerId: layer.id });
                     }, 550);
                   }}
-                  onPointerUp={() => { if (longPressRef.current) clearTimeout(longPressRef.current); }}
-                  onPointerMove={(e) => { if (e.pointerType === 'touch' && longPressRef.current && Math.abs(e.movementY) > 4) clearTimeout(longPressRef.current); }}
+                  onPointerMove={(e) => {
+                    if (e.pointerType === 'touch' && longPressRef.current && (Math.abs(e.movementY) > 4 || Math.abs(e.movementX) > 4)) {
+                      clearTimeout(longPressRef.current);
+                    }
+                    const sp = swipePointerRef.current;
+                    if (!sp || sp.pointerId !== e.pointerId || sp.layerId !== layer.id) return;
+                    const dx = e.clientX - sp.startX;
+                    const dy = e.clientY - sp.startY;
+                    const now = performance.now();
+                    const dt = Math.max(1, now - sp.lastTime);
+                    sp.velocityX = (e.clientX - sp.lastX) / dt;
+                    sp.lastX = e.clientX;
+                    sp.lastTime = now;
+                    if (sp.axis === 'idle') {
+                      const res = classifyLayerSwipeMove(dx, dy, sp.wasOpen);
+                      if (res.axis === 'vertical') {
+                        sp.axis = 'vertical';
+                        return;
+                      }
+                      if (res.axis === 'horizontal') {
+                        sp.axis = 'horizontal';
+                        if (longPressRef.current) clearTimeout(longPressRef.current);
+                        try { (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId); } catch { /* ignore */ }
+                      } else {
+                        return;
+                      }
+                    }
+                    if (sp.axis === 'horizontal') {
+                      const startOffset = sp.wasOpen ? -LAYER_SWIPE_ACTION_WIDTH : 0;
+                      const clamped = Math.max(-LAYER_SWIPE_ACTION_WIDTH, Math.min(0, startOffset + dx));
+                      sp.offsetPx = clamped;
+                      setSwipeDrag({ layerId: layer.id, offsetPx: clamped });
+                    }
+                  }}
+                  onPointerUp={(e) => {
+                    if (longPressRef.current) clearTimeout(longPressRef.current);
+                    const sp = swipePointerRef.current;
+                    if (!sp || sp.pointerId !== e.pointerId) return;
+                    swipePointerRef.current = null;
+                    if (sp.axis === 'horizontal') {
+                      try { (e.currentTarget as HTMLElement).releasePointerCapture(e.pointerId); } catch { /* ignore */ }
+                      suppressNextRowClickRef.current = true;
+                      const open = settleLayerSwipe(sp.offsetPx, sp.velocityX, sp.wasOpen);
+                      setSwipedLayerId(open ? sp.layerId : null);
+                      setSwipeDrag(null);
+                    }
+                  }}
+                  onPointerCancel={() => {
+                    if (longPressRef.current) clearTimeout(longPressRef.current);
+                    swipePointerRef.current = null;
+                    setSwipeDrag(null);
+                  }}
                   onDoubleClick={(e) => { if (canEditRow) handleStartRename(layer, e); }}
                   onTouchEnd={() => {
                     const now = Date.now();
                     if (now - lastTapRef.current.time < 320 && lastTapRef.current.id === layer.id && canEditRow) handleStartRename(layer);
                     lastTapRef.current = { id: layer.id, time: now };
                   }}
-                  className={`group relative flex h-9 cursor-pointer items-stretch border-b border-neutral-800/60 ${
-                    isActive || activeMask?.parentId === layer.id ? 'bg-indigo-600/20' : 'hover:bg-neutral-800/50'
+                  className={`atelier-layer-swipe-row group relative z-10 flex h-9 cursor-pointer items-stretch border-b border-neutral-800/60 bg-neutral-900 ${
+                    isActive || activeMask?.parentId === layer.id ? 'bg-indigo-950/90' : 'hover:bg-neutral-800/90'
                   } ${isBatchSelected ? `atelier-layer-batch${isActive ? ' atelier-layer-batch--active' : ''}` : ''} ${isOver && dropPosition === 'inside' && isGroup ? 'ring-1 ring-inset ring-amber-400 bg-amber-950/30' : ''} ${draggedLayerId === layer.id ? 'opacity-50' : ''}`}
                   // Someone else's layer keeps a subtle tint from the left; mine stays clean
-                  style={!ownerHex || isOwner || layer.isPublic || !layer.ownerId ? undefined : { backgroundImage: `linear-gradient(90deg, ${ownerHex}22, ${ownerHex}08 50%, transparent)` }}
+                  style={{
+                    ...(!ownerHex || isOwner || layer.isPublic || !layer.ownerId ? undefined : { backgroundImage: `linear-gradient(90deg, ${ownerHex}22, ${ownerHex}08 50%, transparent)` }),
+                    transform: liveSwipeOffset !== 0 ? `translate3d(${Math.round(liveSwipeOffset)}px, 0, 0)` : undefined,
+                    transition: swipeDrag?.layerId === layer.id ? 'none' : undefined,
+                  }}
                 >
                   {/* Owner stripe */}
                   {ownerHex && !paletteColor && <span aria-hidden="true" className="pointer-events-none absolute inset-y-0 left-0 z-10 w-[3px]"
@@ -2429,6 +2616,11 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
                     )}
                     {canMove && !isBatchMode && !filterActive && (
                       <span title={t.layers.dragReorderTooltip} style={{ touchAction: 'none' }}
+                        draggable
+                        onDragStart={(e) => {
+                          e.stopPropagation();
+                          handleDragStart(e, layer.id);
+                        }}
                         className="cursor-grab rounded p-0.5 opacity-35 hover:bg-neutral-700 group-hover:opacity-100"
                         onClick={(e) => e.stopPropagation()}
                         onPointerDown={(e) => {
@@ -2440,6 +2632,7 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
                       </span>
                     )}
                   </div>
+                </div>
                 </div>
                 {isOver && dropPosition === 'below' && <div className="mx-2 h-0.5 rounded bg-indigo-400" />}
               </React.Fragment>

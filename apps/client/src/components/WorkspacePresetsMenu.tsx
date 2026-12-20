@@ -18,6 +18,8 @@ import {
   workspaceActions,
   type BuiltinWorkspaceId,
 } from './workspace/dockStore';
+import { WorkspaceModeCards } from './workspace/WorkspaceModeSwitcher';
+import { useWorkspaceModeState, workspaceModeActions } from './workspace/workspaceModeStore';
 
 const BUILTIN_ICONS: Record<BuiltinWorkspaceId, ReactNode> = {
   illustration: <Palette className="h-4 w-4" aria-hidden />,
@@ -42,6 +44,7 @@ export function WorkspacePresetsMenu({ onClose }: { onClose: () => void }) {
   const labels = t.workspacePresets;
   const layout = useDockLayout();
   const customs = useCustomWorkspaces();
+  const modeState = useWorkspaceModeState();
   const [name, setName] = useState('');
   const [status, setStatus] = useState<Status>(null);
   const [confirmRemoveId, setConfirmRemoveId] = useState<string | null>(null);
@@ -128,6 +131,24 @@ export function WorkspacePresetsMenu({ onClose }: { onClose: () => void }) {
         </>
       )}>
       <div className="atelier-workspace-presets space-y-4" data-testid="workspace-presets">
+        <section className="space-y-2 rounded-xl border border-neutral-800 bg-neutral-900/50 p-3">
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <h3 className="text-[11px] font-semibold uppercase tracking-wide text-neutral-300">{t.workspaceModes.title}</h3>
+              <p className="text-[11px] text-neutral-400">{t.workspaceModes.subtitle}</p>
+            </div>
+            <label className="flex shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border border-neutral-700/80 bg-neutral-950/70 px-2.5 py-1 text-[11px] text-neutral-200">
+              <input
+                type="checkbox"
+                checked={modeState.edgeToEdgeCanvas}
+                onChange={(e) => workspaceModeActions.setEdgeToEdgeCanvas(e.target.checked)}
+                className="accent-indigo-500"
+              />
+              <span>{t.workspaceModes.edgeToEdge}</span>
+            </label>
+          </div>
+          <WorkspaceModeCards />
+        </section>
         <section className="space-y-1.5">
           <h3 className="text-[11px] font-semibold uppercase tracking-wide text-neutral-400">{labels.builtinTitle}</h3>
           <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
