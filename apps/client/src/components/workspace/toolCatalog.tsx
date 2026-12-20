@@ -121,7 +121,7 @@ export const TOOL_GROUPS: ToolGroup[] = [
       { id: 'vector_edit', label: '節點編輯', icon: MousePointer2, shortcutId: 'tool_vector_edit', hint: '拖曳節點與控制桿；雙擊節點切換尖角／平滑；Delete 刪除節點' },
       { id: 'vector_reshape', label: '捏線', icon: Activity, shortcutId: 'tool_vector_reshape', hint: '在筆刷範圍內拖曳整段拉動線條' },
       { id: 'vector_width', label: '線寬修正', icon: Minus, shortcutId: 'tool_vector_width', hint: '塗過的線段加粗或變細' },
-      { id: 'vector_eraser', label: '向量橡皮擦', icon: Eraser, shortcutId: 'tool_vector_eraser', hint: '可擦至交點、局部擦除或整條刪除' },
+      { id: 'vector_eraser', label: '向量橡皮擦', icon: Eraser, shortcutId: 'tool_vector_eraser', hint: '可擦至交點、局部擦除或整條刪除；在一般圖層上會擦到交點，按住先以綠色顯示範圍' },
     ],
   },
   {
@@ -268,6 +268,7 @@ export interface SubToolParams {
   shapeCornerRadius?: number;
   shapePolygonSides?: number;
   vectorEraserMode?: VectorEraserMode;
+  vectorIntersectOtherLayers?: boolean;
   vectorWidthMode?: VectorWidthMode;
   bezierMode?: 'pen' | 'curve';
   selectionMode?: 'replace' | 'add' | 'subtract';
@@ -541,7 +542,7 @@ export const TOOL_CATEGORIES: ToolCategoryDef[] = [
       defineSubTool('vector', 'vector_edit'),
       defineSubTool('vector', 'vector_reshape', { defaultParams: { brushSize: 36 } }),
       defineSubTool('vector', 'vector_width', { defaultParams: { brushSize: 32, vectorWidthMode: 'thicken' } }),
-      defineSubTool('vector', 'vector_eraser', { defaultParams: { brushSize: 28, vectorEraserMode: 'intersect' } }),
+      defineSubTool('vector', 'vector_eraser', { defaultParams: { brushSize: 28, vectorEraserMode: 'intersect', vectorIntersectOtherLayers: false } }),
     ],
   },
   {

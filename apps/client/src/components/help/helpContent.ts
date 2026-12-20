@@ -580,7 +580,7 @@ export const HELP_TOPICS: HelpTopic[] = [
   },
   {
     id: 'vector-edit', category: 'vector', title: '修線',
-    summary: '節點編輯拖曳節點與控制桿；捏線拉動整段；線寬修正讓線加粗或變細；向量橡皮擦擦到交點。',
+    summary: '節點編輯拖曳節點與控制桿；捏線拉動整段；線寬修正讓線加粗或變細；向量橡皮擦擦到交點，在一般圖層上也能用：按住時要擦的那段會先變綠，放開才擦。',
     keys: [
       { action: 'tool_vector_edit', label: '節點編輯' },
       { action: 'tool_vector_reshape', label: '捏線' },

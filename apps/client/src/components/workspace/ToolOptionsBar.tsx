@@ -438,6 +438,8 @@ export interface ToolOptionsBarProps {
   // vector
   vectorEraserMode: VectorEraserMode;
   onVectorEraserMode: (m: VectorEraserMode) => void;
+  vectorIntersectOtherLayers: boolean;
+  onVectorIntersectOtherLayers: (on: boolean) => void;
   vectorWidthMode: VectorWidthMode;
   onVectorWidthMode: (m: VectorWidthMode) => void;
   bezierMode: BezierMode;
@@ -1053,6 +1055,15 @@ export const ToolOptionsBar: React.FC<ToolOptionsBarProps> = (p) => {
               { id: 'partial', label: tr.toolOptions.vectorPartial },
               { id: 'entire', label: tr.toolOptions.vectorEntire },
             ]} />
+          {p.vectorEraserMode === 'intersect' && (
+            <>
+              <Sep />
+              <label className="flex shrink-0 items-center gap-1.5 text-[11px] text-neutral-300" title={tr.toolOptions.vectorIntersectOtherLayersHint}>
+                <input type="checkbox" checked={p.vectorIntersectOtherLayers} onChange={(e) => p.onVectorIntersectOtherLayers(e.target.checked)} />
+                {tr.toolOptions.vectorIntersectOtherLayers}
+              </label>
+            </>
+          )}
         </>
       )}
       {t === 'vector_width' && (

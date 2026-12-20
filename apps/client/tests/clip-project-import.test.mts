@@ -1289,9 +1289,9 @@ test('CLIP vector strokes support node edits, pinching, width changes, joins, an
 
   const trimmed = eraseStrokeToIntersection(stroke, [crossing], 30, 40, 2);
   assert.equal(trimmed.length, 1);
-  // The eraser cuts at the sample immediately before the crossing.
+  // The eraser cuts exactly at the crossing (x = 80).
   const cut = trimmed[0].anchors[0];
-  assert(cut.x >= 72 && cut.x <= 80);
+  assert(Math.abs(cut.x - 80) < 0.5, `cut at ${cut.x}`);
   assert(Math.abs(cut.y - 40) < 1e-6);
   assert.equal(trimmed[0].anchors.at(-1)?.x, end.x);
   assert.equal(hitTestVectorStroke(trimmed[0], 30, 40, 2), false);
