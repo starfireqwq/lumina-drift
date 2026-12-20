@@ -53,6 +53,7 @@ import { VECTOR_CONNECT_TOLERANCE, type VectorCleanupSettings } from '../../engi
 import { useAnchoredPopover } from '../../utils/popoverPosition';
 import { useEffectiveWidth } from '../../hooks/useEffectiveWidth';
 import { noteRender } from './renderProbe';
+import { EYEDROPPER_RADIUS_MAX, updateValuePickerSettings, useValuePickerSettings } from '../valuePicker/valuePickerSettings';
 
 export type SelectionMode = 'replace' | 'add' | 'subtract';
 export type BezierMode = 'pen' | 'curve';
@@ -337,6 +338,8 @@ const SliderField: React.FC<{
 
 export interface ToolOptionsBarProps {
   currentTool: ToolType;
+  /** Layers marked as reference (light bulb) that still exist: the eyedropper's 參考圖層 source */
+  markedReferenceCount?: number;
   textVertical: boolean;
   textFontFamily: string;
   onTextVertical: (vertical: boolean) => void;
@@ -487,6 +490,7 @@ export const ToolOptionsBar: React.FC<ToolOptionsBarProps> = (p) => {
   const isClickFill = t === 'bucket' && p.bucketMode === 'click';
   const isLassoFill = t === 'bucket' && p.bucketMode === 'lasso';
   const lassoStabilizer = useLassoStabilizer();
+  const eyedropper = useValuePickerSettings();
   const usesLasso = t === 'lasso' || isLassoFill || t === 'smart_fill' || (t === 'eraser' && p.lassoErase);
   const isPaintUnfilled = t === 'paint_unfilled';
   const fillReference = isPaintUnfilled && p.bucketReference === 'none' ? 'current' : p.bucketReference;
@@ -845,6 +849,40 @@ export const ToolOptionsBar: React.FC<ToolOptionsBarProps> = (p) => {
               {tr.toolOptions.quickMaskHint}
             </span>
           )}
+        </>
+      )}
+      {t === 'eyedropper' && (
+        <>
+          <Sep />
+          <Segmented label={tr.toolOptions.eyedropperSource} value={eyedropper.sampleSource}
+            onChange={(sampleSource) => updateValuePickerSettings({ sampleSource })}
+            options={[
+              { id: 'canvas', label: tr.toolOptions.eyedropperAllLayers },
+              { id: 'reference', label: tr.toolOptions.refMarked },
+              { id: 'layer', label: tr.toolOptions.refCurrentLayer },
+            ]} />
+          {eyedropper.sampleSource === 'canvas' ? (
+            <span className="flex shrink-0 items-center gap-2" data-eyedropper-ignore>
+              <label className="flex shrink-0 items-center gap-1.5 text-[11px] text-neutral-300" title={tr.toolOptions.eyedropperIgnoreBlendHint}>
+                <input type="checkbox" data-testid="eyedropper-ignore-blend" checked={eyedropper.sampleIgnoreBlend}
+                  onChange={(e) => updateValuePickerSettings({ sampleIgnoreBlend: e.target.checked })} />
+                {tr.toolOptions.eyedropperIgnoreBlend}
+              </label>
+              <label className="flex shrink-0 items-center gap-1.5 text-[11px] text-neutral-300" title={tr.toolOptions.eyedropperIgnoreOpacityHint}>
+                <input type="checkbox" data-testid="eyedropper-ignore-opacity" checked={eyedropper.sampleIgnoreOpacity}
+                  onChange={(e) => updateValuePickerSettings({ sampleIgnoreOpacity: e.target.checked })} />
+                {tr.toolOptions.eyedropperIgnoreOpacity}
+              </label>
+            </span>
+          ) : (
+            <span className="shrink-0 text-[11px] text-neutral-500" data-eyedropper-source-hint>
+              {eyedropper.sampleSource === 'layer' ? tr.toolOptions.eyedropperLayerHint
+                : p.markedReferenceCount ? tr.toolOptions.eyedropperReferenceHint : tr.toolOptions.refNoMarkedHint}
+            </span>
+          )}
+          <Sep />
+          <SliderField label={tr.valuePicker.sampleRadius} value={eyedropper.sampleRadius} max={EYEDROPPER_RADIUS_MAX} suffix="px"
+            onChange={(sampleRadius) => updateValuePickerSettings({ sampleRadius })} />
         </>
       )}
       {(t === 'magic_wand' || t === 'lasso') && (

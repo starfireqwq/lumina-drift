@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { loadReferenceLayerIds, referenceLayersKey } from '../../../engine/color/eyedropperSample';
 import { BufferImageSource, Container, Graphics, RenderTexture, Sprite, Texture, type RenderOptions } from 'pixi.js';
 import {
   compressTileBuffer,
@@ -244,14 +245,10 @@ export function useFillTools(ctx: ToolContext) {
   };
   /** Layers marked as reference on this canvas (kept per canvas on this device). */
   const [referenceLayerIds, setReferenceLayerIds] = useState<string[]>([]);
-  const referenceKey = canvas?.id ? `atelier_reference_layers:${canvas.id}` : null;
+  const referenceKey = canvas?.id ? referenceLayersKey(canvas.id) : null;
   useEffect(() => {
-    if (!referenceKey) { setReferenceLayerIds([]); return; }
-    try {
-      const parsed = JSON.parse(localStorage.getItem(referenceKey) ?? '[]');
-      setReferenceLayerIds(Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === 'string') : []);
-    } catch { setReferenceLayerIds([]); }
-  }, [referenceKey]);
+    setReferenceLayerIds(canvas?.id ? loadReferenceLayerIds(canvas.id) : []);
+  }, [canvas?.id]);
   const toggleReferenceLayer = (id: string) => {
     const marking = !referenceLayerIds.includes(id);
     const next = marking ? [...referenceLayerIds, id] : referenceLayerIds.filter((other) => other !== id);

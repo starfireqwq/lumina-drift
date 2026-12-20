@@ -415,6 +415,14 @@ export interface Translations {
     refAllVisible: string;
     refCurrentLayer: string;
     refNoMarkedHint: string;
+    eyedropperSource: string;
+    eyedropperAllLayers: string;
+    eyedropperIgnoreBlend: string;
+    eyedropperIgnoreBlendHint: string;
+    eyedropperIgnoreOpacity: string;
+    eyedropperIgnoreOpacityHint: string;
+    eyedropperLayerHint: string;
+    eyedropperReferenceHint: string;
     gapClosing: string;
     gapStrict: string;
     gapMid: string;

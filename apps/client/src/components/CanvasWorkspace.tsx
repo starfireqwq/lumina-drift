@@ -9277,6 +9277,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   const renderToolOptions = (inPanel = false) => (
       <ToolOptionsBar
         currentTool={currentTool}
+        markedReferenceCount={fill.referenceLayerIds.filter((id) => layers.some((l) => l.id === id)).length}
         textVertical={textEdit?.meta.vertical ?? defaultTextVertical}
         textFontFamily={textEdit?.meta.fontFamily ?? defaultTextFontFamily}
         onTextVertical={changeTextDirection}

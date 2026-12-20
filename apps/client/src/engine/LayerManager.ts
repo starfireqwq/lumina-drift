@@ -17,6 +17,7 @@ import {
   TilingSprite,
   type TextureSource,
 } from 'pixi.js';
+import { eyedropperSampleLayers, type EyedropperSampleOverrides } from './color/eyedropperSample';
 import { ADVANCED_BLEND_FILTERS, createGroupBlendFilter, createScreentoneFilter, isFilterBlendMode, mapPixiBlendMode, ScreentoneFilter } from './layerManager/blendFilters';
 import {
   compressTileBuffer,
@@ -5659,6 +5660,26 @@ export class LayerManager {
 
   public readCompositeRegionsAsync(rects: readonly Rect[], includeBackground = false): Promise<Uint8Array[]> {
     return this.readStackRegions(rects, includeBackground);
+  }
+
+  /**
+   * The eyedropper's composite read, optionally with every layer drawn as Normal and/or at 100%
+   * opacity (吸色忽略混合模式／不透明度). The stage is switched for the one synchronous render of
+   * the sample and switched back before this returns, so the screen never shows it. Only for
+   * small regions (one composite chunk, drawn before the read is awaited).
+   */
+  public readCompositeSampleAsync(rect: Rect, includeBackground: boolean, overrides: EyedropperSampleOverrides): Promise<Uint8Array> {
+    const layers = this.lastSyncedLayers;
+    const sampled = layers && rect.w <= 2048 && rect.h <= 2048 ? eyedropperSampleLayers(layers, overrides) : null;
+    if (!layers || !sampled) return this.readStackRegions([rect], includeBackground).then(([px]) => px);
+    this.syncLayers(sampled);
+    let read: Promise<Uint8Array[]>;
+    try {
+      read = this.readStackRegions([rect], includeBackground);
+    } finally {
+      this.syncLayers(layers);
+    }
+    return read.then(([px]) => px);
   }
 
   private async readStackRegions(rects: readonly Rect[], includeBackground: boolean, groupId?: string): Promise<Uint8Array[]> {

@@ -6,6 +6,12 @@ import { useSyncExternalStore } from 'react';
 import { GRAY_MODELS, HARMONY_KINDS, type GrayModel, type HarmonyKind } from '../../engine/color/constantGray';
 
 export const SLIDER_SETS = ['rgb', 'hsl', 'oklch'] as const;
+/**
+ * Where the eyedropper reads: every visible layer as shown (reference layers too), only the layers
+ * marked as reference (light bulb, as the paint bucket uses them), or the active layer alone
+ */
+export const SAMPLE_SOURCES = ['canvas', 'reference', 'layer'] as const;
+export type SampleSource = (typeof SAMPLE_SOURCES)[number];
 export type SliderSet = (typeof SLIDER_SETS)[number];
 export const EYEDROPPER_RADIUS_MAX = 50;
 export const TEMP_PALETTE_MAX = 24;
@@ -20,6 +26,12 @@ export interface ValuePickerSettings {
   sampleRadius: number;
   /** Weight the centre more (Gaussian) instead of a flat average */
   sampleGaussian: boolean;
+  /** 取樣範圍: the visible canvas, the marked reference layers, or only the active layer's own pixels */
+  sampleSource: SampleSource;
+  /** Canvas picks draw every layer and folder as Normal (色彩增值 etc. do not tint the pick) */
+  sampleIgnoreBlend: boolean;
+  /** Canvas picks draw every layer and folder at 100% opacity */
+  sampleIgnoreOpacity: boolean;
   /** 臨時色板: #RRGGBB, newest first */
   tempColors: string[];
 }
@@ -31,6 +43,9 @@ export const DEFAULT_VALUE_PICKER_SETTINGS: ValuePickerSettings = {
   sliderSet: 'rgb',
   sampleRadius: 0,
   sampleGaussian: true,
+  sampleSource: 'canvas',
+  sampleIgnoreBlend: false,
+  sampleIgnoreOpacity: false,
   tempColors: [],
 };
 
@@ -51,6 +66,9 @@ export function normalizeValuePickerSettings(raw?: Partial<ValuePickerSettings> 
     sliderSet: (SLIDER_SETS as readonly string[]).includes(raw.sliderSet as string) ? raw.sliderSet as SliderSet : d.sliderSet,
     sampleRadius: radius,
     sampleGaussian: raw.sampleGaussian !== false,
+    sampleSource: (SAMPLE_SOURCES as readonly string[]).includes(raw.sampleSource as string) ? raw.sampleSource as SampleSource : d.sampleSource,
+    sampleIgnoreBlend: raw.sampleIgnoreBlend === true,
+    sampleIgnoreOpacity: raw.sampleIgnoreOpacity === true,
     tempColors: colors,
   };
 }
