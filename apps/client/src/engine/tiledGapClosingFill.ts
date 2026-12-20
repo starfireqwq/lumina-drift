@@ -1,6 +1,6 @@
 import { colorDistanceRgba, type Point2D } from '@atelier/shared';
 import type { Rect } from './LayerManager';
-import { chamferDistanceTransform, GAP_CLOSING_MAX_PX } from './gapClosingFill';
+import { chamferDistanceTransform, clampGapPx } from './gapClosingFill';
 import { buildTiledMask, FULL_TILE_BITS as FULL, TILE_SIDE, type TiledFillOptions } from './tiledBucketFill';
 
 /**
@@ -43,7 +43,7 @@ export async function tiledGapClosedFill(
   read: (rect: Rect) => Promise<Uint8Array>, current: () => boolean,
   { isRectEmpty }: TiledFillOptions = {},
 ) {
-  const g = Math.max(0, Math.min(GAP_CLOSING_MAX_PX, Math.round(gap)));
+  const g = clampGapPx(gap);
   if (g <= 0 || width <= 0 || height <= 0) return null;
   const halo = g + 1;
   const coreMin = g * 3;

@@ -3,6 +3,7 @@ import {
   computeFisheyeGuidePolylines,
   computePerspectiveGridLines,
   resolveFisheyeConfig,
+  symmetryArrayLayout,
   sampleCurveRulerPoints,
   type PerspectiveGridPlane,
 } from '@atelier/shared';
@@ -23,6 +24,7 @@ import { RulerManager, RulerState } from '../engine/RulerManager';
 import type { ViewportState } from '../engine/Viewport';
 import { Compass, Grid3x3, Layers, Minus, Plus, Trash2 } from 'lucide-react';
 import { useI18n } from '../context/I18nContext';
+import { canvasGridGeometry, gridSegmentsToPath } from '../engine/canvasGrid';
 
 interface RulerOverlayProps {
   canvasWidth: number;
@@ -130,11 +132,12 @@ export const RulerOverlay: React.FC<RulerOverlayProps> = ({
   }, [rulerMgr]);
 
   const hasGuides = state.guides.visible && state.guides.items.length > 0;
+  const hasGrid = state.canvasGrid.enabled;
   const isRulerVisible = state.mode !== 'off' && state.boundSource?.enabled !== false;
   const canEdit = state.boundSource?.editable ?? true;
   const noopSub = useCallback(() => () => {}, []);
   const snap = useSyncExternalStore(
-    (isRulerVisible || hasGuides) && subscribeViewport ? subscribeViewport : noopSub,
+    (isRulerVisible || hasGuides || hasGrid) && subscribeViewport ? subscribeViewport : noopSub,
     getViewportSnapshot ?? getDefaultVp,
     getViewportSnapshot ?? getDefaultVp,
   );
@@ -159,7 +162,7 @@ export const RulerOverlay: React.FC<RulerOverlayProps> = ({
     return sampleCurveRulerPoints(state.curve, 28);
   }, [isRulerVisible, state.mode, state.curve]);
 
-  const showSvg = isRulerVisible || hasGuides;
+  const showSvg = isRulerVisible || hasGuides || hasGrid;
   useEffect(() => {
     const el = svgRef.current;
     if (!showSvg || !el) return;
@@ -343,6 +346,7 @@ export const RulerOverlay: React.FC<RulerOverlayProps> = ({
   const activeModeLabel = () => {
     switch (state.mode) {
       case 'symmetry':
+        if (state.symmetry.mode === 'array') return t.rulers.symmetryArray;
         return state.symmetry.mode === 'bilateral'
           ? t.rulers.symmetry
           : state.symmetry.mode === '2-axis'
@@ -372,6 +376,31 @@ export const RulerOverlay: React.FC<RulerOverlayProps> = ({
         className="absolute inset-0 w-full h-full pointer-events-none z-20 select-none overflow-visible"
         data-testid="ruler-overlay-svg"
       >
+        {/* 0. 方格／六角網格: one path per weight keeps a dense grid cheap */}
+        {hasGrid && (() => {
+          const grid = state.canvasGrid;
+          // screenToCanvas takes client coordinates: the overlay's own box on the page
+          const box = svgSize.w > 0 && svgSize.h > 0 ? svgRef.current?.getBoundingClientRect() : undefined;
+          const corners = box
+            ? [screenToCanvas(box.left, box.top), screenToCanvas(box.right, box.top), screenToCanvas(box.left, box.bottom), screenToCanvas(box.right, box.bottom)]
+            : [{ x: 0, y: 0 }, { x: canvasWidth, y: canvasHeight }];
+          const xs = corners.map((c) => c.x);
+          const ys = corners.map((c) => c.y);
+          const o = canvasToScreen(0, 0);
+          const e = canvasToScreen(1, 0);
+          const zoom = Math.hypot(e.x - o.x, e.y - o.y) || viewportZoom;
+          const geo = canvasGridGeometry(grid, canvasWidth, canvasHeight, {
+            x: Math.min(...xs), y: Math.min(...ys), w: Math.max(...xs) - Math.min(...xs), h: Math.max(...ys) - Math.min(...ys), zoom,
+          });
+          const major = gridSegmentsToPath(geo.major, canvasToScreen);
+          const minor = gridSegmentsToPath(geo.minor, canvasToScreen);
+          return (
+            <g data-testid="canvas-grid" data-grid-kind={grid.kind} data-grid-lines={geo.major.length + geo.minor.length}>
+              {minor && <path d={minor} stroke={grid.color} strokeOpacity={grid.opacity * 0.45} strokeWidth={1} fill="none" />}
+              {major && <path d={major} stroke={grid.color} strokeOpacity={grid.opacity} strokeWidth={1} fill="none" />}
+            </g>
+          );
+        })()}
         {/* 1. 對稱尺 (Symmetry Ruler) Overlay */}
         {isRulerVisible && state.mode === 'symmetry' && (() => {
           const centerScreen = canvasToScreen(state.symmetry.centerX, state.symmetry.centerY);
@@ -394,17 +423,32 @@ export const RulerOverlay: React.FC<RulerOverlayProps> = ({
           };
 
           const count = state.symmetry.axesCount || 2;
-          const isRadial = state.symmetry.mode === 'radial' || count > 2;
+          const isArray = state.symmetry.mode === 'array';
+          const isRadial = !isArray && (state.symmetry.mode === 'radial' || count > 2);
           const isBilateral = !isRadial && (state.symmetry.mode === 'bilateral' || count === 2);
           const isTwoAxis = !isRadial && state.symmetry.mode === '2-axis';
 
-          if (isBilateral) {
+          const arrayCells: React.ReactNode[] = [];
+          if (isArray) {
+            // 平鋪陣列: one dashed cell per copy, the centre handle marks the first one
+            const arr = symmetryArrayLayout(state.symmetry);
+            for (let r = 0; r < arr.rows; r++) {
+              for (let c = 0; c < arr.cols; c++) {
+                const a = canvasToScreen(state.symmetry.centerX + c * arr.gapX, state.symmetry.centerY + r * arr.gapY);
+                const b = canvasToScreen(state.symmetry.centerX + (c + 1) * arr.gapX, state.symmetry.centerY + (r + 1) * arr.gapY);
+                arrayCells.push(
+                  <rect key={`${r}-${c}`} x={Math.min(a.x, b.x)} y={Math.min(a.y, b.y)} width={Math.abs(b.x - a.x)} height={Math.abs(b.y - a.y)}
+                    fill={r === 0 && c === 0 ? '#A855F7' : 'none'} fillOpacity={0.08} stroke="#C084FC" strokeOpacity={0.7} strokeWidth={1} strokeDasharray="4 4" />,
+                );
+              }
+            }
+          } else if (isBilateral) {
             const angle = ((state.symmetry.angleDeg ?? 90) * Math.PI) / 180;
             pushRay(angle, '#E879F9');
           } else if (isTwoAxis) {
             pushRay(Math.PI / 2, '#C084FC');
             pushRay(0, '#C084FC');
-          } else {
+          } else if (isRadial) {
             const step = (Math.PI * 2) / count;
             for (let i = 0; i < count; i++) {
               const angle = i * step;
@@ -422,6 +466,7 @@ export const RulerOverlay: React.FC<RulerOverlayProps> = ({
 
           return (
             <g>
+              {arrayCells}
               {lines}
               <circle
                 cx={centerScreen.x}
@@ -448,7 +493,9 @@ export const RulerOverlay: React.FC<RulerOverlayProps> = ({
                   strokeWidth="1"
                 />
                 <text x="6" y="0" fill="#F0ABFC" fontSize="10" fontWeight="bold">
-                  {state.symmetry.mode === 'bilateral'
+                  {isArray
+                    ? `${t.rulers.symmetryArray} (${symmetryArrayLayout(state.symmetry).cols}×${symmetryArrayLayout(state.symmetry).rows})`
+                    : state.symmetry.mode === 'bilateral'
                     ? `${t.rulers.symmetry} (${state.symmetry.angleDeg ?? 90}°)`
                     : state.symmetry.mode === '2-axis'
                       ? t.rulers.quadrants
@@ -1077,7 +1124,7 @@ export const RulerOverlay: React.FC<RulerOverlayProps> = ({
             </span>
           )}
 
-          {state.mode === 'symmetry' && canEdit && (
+          {state.mode === 'symmetry' && state.symmetry.mode !== 'array' && canEdit && (
             <div className="flex items-center">
               <button
                 type="button"

@@ -5,7 +5,7 @@
 
 export type RulerMode = 'off' | 'symmetry' | 'perspective' | 'parallel' | 'concentric' | 'radial_line' | 'curve';
 
-export type SymmetryMode = '2-axis' | 'radial' | 'bilateral';
+export type SymmetryMode = '2-axis' | 'radial' | 'bilateral' | 'array';
 
 export interface SymmetryConfig {
   mode: SymmetryMode;
@@ -14,6 +14,38 @@ export interface SymmetryConfig {
   centerY: number;
   angleDeg?: number; // 0 to 360, default 90 (vertical line)
   kaleidoscope?: boolean;
+  /** 平鋪陣列 ('array'): copies every arrayGapX / arrayGapY px, arrayCols × arrayRows in all, the stroke is the top-left one */
+  arrayGapX?: number;
+  arrayGapY?: number;
+  arrayCols?: number;
+  arrayRows?: number;
+}
+
+export const SYMMETRY_ARRAY_MAX_COPIES = 64;
+export const SYMMETRY_ARRAY_MAX_SIDE = 16;
+export const SYMMETRY_ARRAY_GAP_MIN = 4;
+export const SYMMETRY_ARRAY_GAP_MAX = 4096;
+export const SYMMETRY_ARRAY_DEFAULTS = { arrayGapX: 200, arrayGapY: 200, arrayCols: 3, arrayRows: 3 } as const;
+
+const finiteOr = (v: unknown, fallback: number) => (typeof v === 'number' && Number.isFinite(v) ? v : fallback);
+
+/** The array size and gaps, clamped so the copies stay under SYMMETRY_ARRAY_MAX_COPIES */
+export function symmetryArrayLayout(config: Pick<SymmetryConfig, 'arrayGapX' | 'arrayGapY' | 'arrayCols' | 'arrayRows'>) {
+  const gapX = Math.max(SYMMETRY_ARRAY_GAP_MIN, Math.min(SYMMETRY_ARRAY_GAP_MAX, finiteOr(config.arrayGapX, SYMMETRY_ARRAY_DEFAULTS.arrayGapX)));
+  const gapY = Math.max(SYMMETRY_ARRAY_GAP_MIN, Math.min(SYMMETRY_ARRAY_GAP_MAX, finiteOr(config.arrayGapY, SYMMETRY_ARRAY_DEFAULTS.arrayGapY)));
+  const cols = Math.max(1, Math.min(SYMMETRY_ARRAY_MAX_SIDE, Math.floor(finiteOr(config.arrayCols, SYMMETRY_ARRAY_DEFAULTS.arrayCols))));
+  const rows = Math.max(1, Math.min(SYMMETRY_ARRAY_MAX_SIDE, Math.floor(finiteOr(config.arrayRows, SYMMETRY_ARRAY_DEFAULTS.arrayRows)), Math.floor(SYMMETRY_ARRAY_MAX_COPIES / cols)));
+  return { gapX, gapY, cols, rows };
+}
+
+/** Offsets of every copy in an array, (0, 0) first */
+export function symmetryArrayOffsets(config: Pick<SymmetryConfig, 'arrayGapX' | 'arrayGapY' | 'arrayCols' | 'arrayRows'>): Point2D[] {
+  const { gapX, gapY, cols, rows } = symmetryArrayLayout(config);
+  const out: Point2D[] = [];
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) out.push({ x: c * gapX, y: r * gapY });
+  }
+  return out;
 }
 
 export type PerspectiveMode = '1-point' | '2-point' | '3-point' | 'isometric' | 'fisheye';
@@ -130,6 +162,7 @@ export function computeSymmetryPoints(
   config: SymmetryConfig
 ): Point2D[] {
   const { mode, axesCount, centerX, centerY, angleDeg = 90, kaleidoscope } = config;
+  if (mode === 'array') return symmetryArrayOffsets(config).map((o) => ({ x: pt.x + o.x, y: pt.y + o.y }));
   const results: Point2D[] = [pt];
 
   const count = axesCount || 2;

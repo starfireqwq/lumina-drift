@@ -35,6 +35,22 @@ const DEFAULT_DT_MS = 1000 / 120;
 const MIN_COALESCED_DT_MS = 2;
 /** A long pause counts as this much: the line catches up but does not jump across the gap */
 const MAX_DT_MS = 100;
+/**
+ * Speed-adaptive stabilizer (依速度調整): at or below SLOW the slow level applies, at or above FAST the
+ * fast level, eased in between. Pen speed in canvas px per ms, low-passed over SPEED_TAU_MS so one jumpy
+ * sample does not swing the smoothing.
+ */
+export const STABILIZER_SLOW_SPEED = 0.3;
+export const STABILIZER_FAST_SPEED = 2.5;
+const SPEED_TAU_MS = 45;
+/** Fast-stroke level offered when speed adaptive smoothing is first turned on */
+export const DEFAULT_STABILIZER_FAST_LEVEL = 1;
+
+/** Share of the way from the slow level to the fast level at a pen speed (px/ms), 0–1. */
+export function stabilizerSpeedMix(speed: number): number {
+  const t = Math.max(0, Math.min(1, (speed - STABILIZER_SLOW_SPEED) / (STABILIZER_FAST_SPEED - STABILIZER_SLOW_SPEED)));
+  return t * t * (3 - 2 * t);
+}
 
 const clampLevel = (level: number) => Math.max(0, Math.min(
   MAX_STABILIZER_LEVEL,
@@ -53,6 +69,14 @@ function positionTau(level: number, pullDist: number, settling: boolean): number
 }
 
 export class DynamicStabilizer {
+  /** The level as set (slow-speed level when speed adaptive) */
+  private baseLevel = 0;
+  /** Speed adaptive: the level at fast strokes; null = off */
+  private fastLevel: number | null = null;
+  private speed = 0;
+  private lastRawX = 0;
+  private lastRawY = 0;
+  /** The level in effect for the current sample */
   private level = 0;
   private lowerLevel = 0;
   private levelFraction = 0;
@@ -74,12 +98,32 @@ export class DynamicStabilizer {
   }
 
   public setLevel(level: number) {
-    this.level = clampLevel(level);
+    this.baseLevel = clampLevel(level);
+    this.applyLevel(this.baseLevel);
+  }
+
+  /**
+   * Speed adaptive smoothing: slow, careful strokes use the level from `setLevel`, fast strokes ease
+   * towards `fastLevel` (usually lower, so hatching stays crisp). null turns it off.
+   */
+  public setSpeedAdaptive(fastLevel: number | null | undefined) {
+    this.fastLevel = fastLevel === null || fastLevel === undefined || !Number.isFinite(Number(fastLevel))
+      ? null : Math.max(0, Math.min(MAX_STABILIZER_LEVEL, Number(fastLevel)));
+    this.applyLevel(this.baseLevel);
+  }
+
+  private get passThrough() {
+    return this.baseLevel === 0 && (this.fastLevel === null || this.fastLevel === 0);
+  }
+
+  /** Sets the working level (any value in 0–max, not rounded to steps, so speed changes ease in). */
+  private applyLevel(level: number) {
+    this.level = Math.max(0, Math.min(MAX_STABILIZER_LEVEL, level));
     this.lowerLevel = Math.floor(this.level);
     this.levelFraction = this.level - this.lowerLevel;
     this.secondStageWeight = Math.max(0, Math.min(1, this.level - 3));
     const lowerTau = STAGE_TAU_MS[this.lowerLevel];
-    const upperTau = STAGE_TAU_MS[Math.ceil(this.level)];
+    const upperTau = STAGE_TAU_MS[Math.min(MAX_STABILIZER_LEVEL, Math.ceil(this.level))];
     const baseTau = lowerTau + (upperTau - lowerTau) * this.levelFraction;
     // Scale pressure smoothing with stabilizer level so higher levels also smooth out
     // micro-tremors in line width (phase-aligned with position), while keeping levels 1–4 snappy.
@@ -98,7 +142,11 @@ export class DynamicStabilizer {
   }
 
   public reset(initialPoint?: StrokePoint) {
+    this.speed = 0;
+    this.applyLevel(this.baseLevel);
     if (initialPoint) {
+      this.lastRawX = initialPoint.x;
+      this.lastRawY = initialPoint.y;
       const p = initialPoint.pressure ?? 0.5;
       this.ax = this.bx = initialPoint.x;
       this.ay = this.by = initialPoint.y;
@@ -119,7 +167,14 @@ export class DynamicStabilizer {
     }
     const dt = this.elapsed(raw.time);
     const rawP = raw.pressure ?? 0.5;
-    if (this.level === 0) {
+    if (this.fastLevel !== null) {
+      const v = Math.hypot(raw.x - this.lastRawX, raw.y - this.lastRawY) / dt;
+      this.speed += (v - this.speed) * (1 - Math.exp(-dt / SPEED_TAU_MS));
+      this.applyLevel(this.baseLevel + (this.fastLevel - this.baseLevel) * stabilizerSpeedMix(this.speed));
+    }
+    this.lastRawX = raw.x;
+    this.lastRawY = raw.y;
+    if (this.passThrough) {
       this.ax = this.bx = raw.x;
       this.ay = this.by = raw.y;
       this.ap = this.bp = rawP;
@@ -146,7 +201,7 @@ export class DynamicStabilizer {
    * needle-wire step.
    */
   public settle(raw: StrokePoint): StrokePoint[] {
-    if (!this.isInitialized || this.level === 0) return [];
+    if (!this.isInitialized || this.passThrough) return [];
     const positions: Array<{ x: number; y: number; dist: number }> = [];
     let prevX = this.bx;
     let prevY = this.by;

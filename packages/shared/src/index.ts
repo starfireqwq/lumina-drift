@@ -22,6 +22,7 @@ export * from './color/cmyk-export';
 export * from './brush/pressure-curve';
 export * from './brush/brush-dynamics';
 export * from './brush/stabilizer';
+export * from './brush/pixelPerfect';
 export * from './brush/abr-parser';
 export * from './brush/abr-exporter';
 export * from './brush/sqlite-reader';
@@ -36,6 +37,7 @@ export * from './selection/color-range';
 export * from './filters/blend-modes';
 export * from './filters/shader-sources';
 export * from './filters/pixel-filters';
+export * from './filters/node-curve';
 export * from './filters/filter-runners';
 export * from './filters/color-filters';
 export * from './filters/lineart-filters';
@@ -48,6 +50,7 @@ export * from './adjustment/adjustment-layer';
 export * from './adjustment/adjustment-meta';
 export * from './adjustment/adjustment-scope';
 export * from './adjustment/adjustment-glsl';
+export * from './live/live-layer';
 
 // Phase 7: AI Smart Fill, Gamification Painter Level & Time Capsule
 export * from './selection/smart-fill';

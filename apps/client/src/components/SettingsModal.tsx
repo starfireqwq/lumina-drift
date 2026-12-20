@@ -91,6 +91,9 @@ import {
   updateTouchGestureSettings,
   type PalmRejectionMode,
   type TouchLongPressAction,
+  type TouchTapAction,
+  TOUCH_TAP_ACTIONS,
+  TOUCH_TAP_FINGERS,
   type TouchSingleFingerMode,
 } from '../engine/touchGestures';
 import { getPredictedStrokeEnabled, setPredictedStrokeEnabled, subscribePredictedStroke } from '../engine/predictedStroke';
@@ -1921,19 +1924,27 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   />
                 </label>
 
-                <label className="flex items-start justify-between gap-3 cursor-pointer">
+                <div className="flex flex-col gap-1.5" data-setting-group="touch-tap-actions">
                   <span className="flex flex-col gap-0.5">
-                    <span className="font-medium text-neutral-100">{t.touchGestures.fourFingerFullscreen}</span>
-                    <span className="text-[11px] text-neutral-400">{t.touchGestures.fourFingerFullscreenDesc}</span>
+                    <span className="font-medium text-neutral-100">{t.touchGestures.tapTitle}</span>
+                    <span className="text-[11px] text-neutral-400">{t.touchGestures.tapDesc}</span>
                   </span>
-                  <input
-                    type="checkbox"
-                    data-setting="touch-four-finger-fullscreen"
-                    checked={touchGestures.fourFingerTapFullscreen}
-                    onChange={(e) => updateTouchGestureSettings({ fourFingerTapFullscreen: e.target.checked })}
-                    className="mt-0.5 shrink-0"
-                  />
-                </label>
+                  {TOUCH_TAP_FINGERS.map((fingers) => (
+                    <label key={fingers} className="flex items-center justify-between gap-3">
+                      <span className="text-neutral-200">{t.touchGestures.tapFingers[fingers]}</span>
+                      <select
+                        data-setting={`touch-tap-${fingers}`}
+                        value={touchGestures.tapActions[fingers]}
+                        onChange={(e) => updateTouchGestureSettings({ tapActions: { ...touchGestures.tapActions, [fingers]: e.target.value as TouchTapAction } })}
+                        className="rounded-lg border border-neutral-700 bg-neutral-900 px-2 py-1 text-white"
+                      >
+                        {TOUCH_TAP_ACTIONS.map((action) => (
+                          <option key={action} value={action}>{t.touchGestures.tapActionNames[action]}</option>
+                        ))}
+                      </select>
+                    </label>
+                  ))}
+                </div>
 
                 <label className="flex items-start justify-between gap-3 cursor-pointer">
                   <span className="flex flex-col gap-0.5">
@@ -1974,6 +1985,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     >
                       <option value="radial">{t.touchGestures.longPressRadial}</option>
                       <option value="eyedropper">{t.touchGestures.longPressEyedropper}</option>
+                      <option value="layerPick">{t.touchGestures.longPressLayerPick}</option>
                     </select>
                   </label>
 

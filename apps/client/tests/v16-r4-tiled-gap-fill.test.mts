@@ -64,7 +64,7 @@ test('tiled gap fill matches the full-canvas gap fill pixel for pixel across til
   let compared = 0;
   for (const seed of [3, 11, 29]) {
     const px = sketch(width, height, seed);
-    for (const gap of [2, 4, 7]) {
+    for (const gap of [2, 4, 7, 24]) {
       for (const [x, y] of [[450, 350], [255, 257], [40, 660], [880, 20]]) {
         const i = (y * width + x) * 4;
         if (px[i + 3]) continue; // landed on a line

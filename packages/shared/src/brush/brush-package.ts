@@ -41,6 +41,9 @@ export interface AtelierBrushPreset {
     spacing: number;
     isEraser: boolean;
     stabilizerLevel: number;
+    stabilizerSpeedAdaptive?: boolean;
+    stabilizerFastLevel?: number;
+    pixelPerfect?: boolean;
     scatter: number;
     colorMixing?: number; // 0.0 to 1.0 (混色度)
     paintAmount?: number; // 0.0 to 1.0 (水分 / 顏料量)
@@ -52,6 +55,12 @@ export interface AtelierBrushPreset {
     textureDensity?: number;
     textureScale?: number;
     textureInvert?: boolean;
+    /** 柔和紋理: grain strength follows pen pressure */
+    textureSoft?: boolean;
+    /** Erasing with this brush inverts its grain */
+    textureEraserInvert?: boolean;
+    /** 馬克筆混合: opacity only caps the stroke's density; colour replaces cleanly */
+    markerMode?: boolean;
     textureBlendMode?: BrushTextureBlendMode;
     customTextureUrl?: string | null;
     dualBrush?: boolean;

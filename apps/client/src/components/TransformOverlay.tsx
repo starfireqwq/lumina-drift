@@ -65,6 +65,8 @@ interface TransformOverlayProps {
   onApply: () => void;
   onCancel: () => void;
   onChangeMode: (mode: DistortMode) => void;
+  /** Ctrl / ⌘ + drag on a corner: go on in 遠近歪斜 with this corner moving freely */
+  onPerspectiveCornerDrag?: (corner: 'nw' | 'ne' | 'se' | 'sw', clientX: number, clientY: number) => void;
   canvasToScreen: (cx: number, cy: number) => { x: number; y: number };
   screenToCanvas: (sx: number, sy: number) => { x: number; y: number };
   viewportZoom: number;
@@ -96,6 +98,7 @@ export const TransformOverlay: React.FC<TransformOverlayProps> = ({
   onApply,
   onCancel,
   onChangeMode,
+  onPerspectiveCornerDrag,
   canvasToScreen,
   screenToCanvas,
   viewportZoom,
@@ -160,6 +163,10 @@ export const TransformOverlay: React.FC<TransformOverlayProps> = ({
   const handlePointerDown = (handle: HandleType, e: React.PointerEvent) => {
     e.stopPropagation();
     e.preventDefault();
+    if ((e.ctrlKey || e.metaKey) && onPerspectiveCornerDrag && (handle === 'nw' || handle === 'ne' || handle === 'se' || handle === 'sw')) {
+      onPerspectiveCornerDrag(handle, e.clientX, e.clientY);
+      return;
+    }
     // A failed capture (pointer already released) must not cancel the drag itself
     try {
       e.currentTarget.setPointerCapture(e.pointerId);

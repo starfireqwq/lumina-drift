@@ -1,4 +1,4 @@
-export type TouchLongPressAction = 'radial' | 'eyedropper';
+export type TouchLongPressAction = 'radial' | 'eyedropper' | 'layerPick';
 /** 'ignore' is the pre-v1.6 stylus-only switch; it now migrates to palmRejectionMode 'stylus-only'. */
 export type TouchSingleFingerMode = 'draw' | 'pan' | 'ignore';
 /**
@@ -7,6 +7,18 @@ export type TouchSingleFingerMode = 'draw' | 'pan' | 'ignore';
  * used. stylus-only: single fingers never paint. Multi-finger gestures always keep working.
  */
 export type PalmRejectionMode = 'off' | 'smart' | 'stylus-only';
+
+/** What a quick tap with several fingers does (觸控手勢自訂) */
+export type TouchTapAction =
+  | 'none' | 'undo' | 'redo' | 'fullscreen' | 'fitView' | 'deselect'
+  | 'layerAbove' | 'layerBelow' | 'eraser' | 'eyedropper' | 'grayscale';
+export const TOUCH_TAP_ACTIONS: readonly TouchTapAction[] = [
+  'none', 'undo', 'redo', 'fullscreen', 'fitView', 'deselect', 'layerAbove', 'layerBelow', 'eraser', 'eyedropper', 'grayscale',
+];
+export type TouchTapFingers = 'two' | 'three' | 'four' | 'five';
+export const TOUCH_TAP_FINGERS: readonly TouchTapFingers[] = ['two', 'three', 'four', 'five'];
+export type TouchTapActions = Record<TouchTapFingers, TouchTapAction>;
+export const DEFAULT_TOUCH_TAP_ACTIONS: TouchTapActions = { two: 'undo', three: 'redo', four: 'fullscreen', five: 'none' };
 
 export interface TouchGestureSettings {
   quickPinchToFit: boolean;
@@ -17,6 +29,8 @@ export interface TouchGestureSettings {
   threeFingerSwipeCopyPaste: boolean;
   singleFingerMode: TouchSingleFingerMode;
   palmRejectionMode: PalmRejectionMode;
+  /** 2–5 finger taps; fourFingerTapFullscreen mirrors tapActions.four === 'fullscreen' for older code */
+  tapActions: TouchTapActions;
 }
 
 export const TOUCH_GESTURES_KEY = 'atelier_touch_gestures_v1';
@@ -34,25 +48,39 @@ export const DEFAULT_TOUCH_GESTURE_SETTINGS: TouchGestureSettings = {
   threeFingerSwipeCopyPaste: true,
   singleFingerMode: 'draw',
   palmRejectionMode: 'smart',
+  tapActions: { ...DEFAULT_TOUCH_TAP_ACTIONS },
 };
+
+const isTapAction = (v: unknown): v is TouchTapAction => TOUCH_TAP_ACTIONS.includes(v as TouchTapAction);
+
+function normalizeTapActions(raw: unknown, fourFingerFullscreen: unknown): TouchTapActions {
+  const src = (raw && typeof raw === 'object' ? raw : {}) as Partial<Record<TouchTapFingers, unknown>>;
+  const out = { ...DEFAULT_TOUCH_TAP_ACTIONS };
+  // settings from before per-finger actions: only the four-finger switch existed
+  if (!raw && fourFingerFullscreen === false) out.four = 'none';
+  for (const key of TOUCH_TAP_FINGERS) if (isTapAction(src[key])) out[key] = src[key] as TouchTapAction;
+  return out;
+}
 
 const clampDelay = (ms: unknown): number => {
   if (typeof ms !== 'number' || !Number.isFinite(ms)) return DEFAULT_TOUCH_GESTURE_SETTINGS.longPressDelayMs;
   return Math.max(MIN_LONG_PRESS_DELAY_MS, Math.min(MAX_LONG_PRESS_DELAY_MS, Math.round(ms)));
 };
 
-const isLongPressAction = (v: unknown): v is TouchLongPressAction => v === 'radial' || v === 'eyedropper';
+const isLongPressAction = (v: unknown): v is TouchLongPressAction => v === 'radial' || v === 'eyedropper' || v === 'layerPick';
 const isSingleFingerMode = (v: unknown): v is TouchSingleFingerMode => v === 'draw' || v === 'pan' || v === 'ignore';
 const isPalmRejectionMode = (v: unknown): v is PalmRejectionMode => v === 'off' || v === 'smart' || v === 'stylus-only';
 
 export function normalizeTouchGestureSettings(raw: Partial<TouchGestureSettings> | null | undefined): TouchGestureSettings {
   const s = raw ?? {};
+  const tapActions = normalizeTapActions(s.tapActions, s.fourFingerTapFullscreen);
   // Pre-v1.6 "stylus only" lived in singleFingerMode: 'ignore'. It becomes palmRejectionMode
   // 'stylus-only' (single fingers still never paint) and the finger mode returns to 'draw'.
   const legacyStylusOnly = s.singleFingerMode === 'ignore';
   return {
     quickPinchToFit: typeof s.quickPinchToFit === 'boolean' ? s.quickPinchToFit : DEFAULT_TOUCH_GESTURE_SETTINGS.quickPinchToFit,
-    fourFingerTapFullscreen: typeof s.fourFingerTapFullscreen === 'boolean' ? s.fourFingerTapFullscreen : DEFAULT_TOUCH_GESTURE_SETTINGS.fourFingerTapFullscreen,
+    fourFingerTapFullscreen: tapActions.four === 'fullscreen',
+    tapActions,
     rapidUndoRedoHold: typeof s.rapidUndoRedoHold === 'boolean' ? s.rapidUndoRedoHold : DEFAULT_TOUCH_GESTURE_SETTINGS.rapidUndoRedoHold,
     longPressAction: isLongPressAction(s.longPressAction) ? s.longPressAction : DEFAULT_TOUCH_GESTURE_SETTINGS.longPressAction,
     longPressDelayMs: clampDelay(s.longPressDelayMs),
@@ -183,7 +211,7 @@ export const getTouchGestureSettings = (): TouchGestureSettings => currentSettin
 
 export function updateTouchGestureSettings(patch: Partial<TouchGestureSettings>): TouchGestureSettings {
   const next = normalizeTouchGestureSettings({ ...currentSettings, ...patch });
-  const changed = (Object.keys(next) as Array<keyof TouchGestureSettings>).some((k) => next[k] !== currentSettings[k]);
+  const changed = (Object.keys(next) as Array<keyof TouchGestureSettings>).some((k) => JSON.stringify(next[k]) !== JSON.stringify(currentSettings[k]));
   if (!changed) return currentSettings;
   currentSettings = next;
   writeStoredSettings(next);
@@ -354,6 +382,29 @@ export function detectThreeFingerSwipeDown(
 }
 
 export type MultiFingerTapAction = 'undo' | 'redo' | 'fullscreen' | null;
+
+const FINGER_KEYS: Record<number, TouchTapFingers> = { 2: 'two', 3: 'three', 4: 'four', 5: 'five' };
+
+/** How many fingers made a clean tap (2–5), or null when it was a pinch, swipe, hold or too slow */
+export function multiFingerTapCount(params: {
+  maxPointers: number;
+  hasMoved: boolean;
+  durationMs: number;
+  cancelled: boolean;
+  rapidTriggered: boolean;
+  swipeTriggered: boolean;
+  quickPinchTriggered: boolean;
+}): TouchTapFingers | null {
+  const { maxPointers, hasMoved, durationMs, cancelled, rapidTriggered, swipeTriggered, quickPinchTriggered } = params;
+  if (cancelled || hasMoved || rapidTriggered || swipeTriggered || quickPinchTriggered) return null;
+  if (durationMs >= (maxPointers >= 4 ? 550 : 500)) return null;
+  return FINGER_KEYS[Math.min(5, maxPointers)] ?? null;
+}
+
+/** The action set for a tap of that many fingers */
+export function touchTapAction(fingers: TouchTapFingers | null, settings: Pick<TouchGestureSettings, 'tapActions'>): TouchTapAction {
+  return fingers ? settings.tapActions[fingers] : 'none';
+}
 
 export function classifyMultiFingerTap(params: {
   maxPointers: number;

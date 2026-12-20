@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import {
   Archive,
@@ -35,6 +35,7 @@ import {
   ArrowLeftRight,
   RotateCcw,
   Save,
+  CopyPlus,
   Search,
   Server,
   Settings,
@@ -42,6 +43,7 @@ import {
   ZoomIn,
   Users,
   Contrast,
+  Hash,
 } from 'lucide-react';
 import { ADJUSTMENT_KINDS, CanvasModel, CanvasUnit, clampDpi, formatCanvasDimensions, type AdjustmentKind } from '@atelier/shared';
 import { useAuth } from '../context/AuthContext';
@@ -57,6 +59,7 @@ import { VoiceChatBar } from './VoiceChatBar';
 import { OverlayPresence } from './OverlayPresence';
 import { ADJUSTMENT_KIND_ICONS } from './adjustmentLayerMenu';
 import { getSoftProofStore, useSoftProof } from '../engine/color/softProofStore';
+import { RulerManager } from '../engine/RulerManager';
 import { toggleGrayscaleView, useGrayscaleView } from '../engine/color/grayscaleView';
 const ConnectGuideModal = React.lazy(() => import('./ConnectGuideModal'));
 const ThemePicker = React.lazy(() => import('./ThemePicker').then((m) => ({ default: m.ThemePicker })));
@@ -126,6 +129,8 @@ interface TopNavbarProps {
   onOpenBatchMigrate?: () => void;
   onSaveProject?: () => void;
   onSaveProjectAs?: () => void;
+  /** Save Incremental Version: 畫作_001 → 畫作_002 */
+  onSaveIncremental?: () => void;
   onShowStorage?: () => void;
   plugins: InstalledPlugin[];
   openPluginPanels?: readonly string[];
@@ -228,6 +233,9 @@ const DropdownMenu: React.FC<{ label: React.ReactNode; title: string; items?: Me
   );
 };
 
+
+const subscribeRulers = (cb: () => void) => RulerManager.getInstance().subscribe(cb);
+const readCanvasGridOn = () => RulerManager.getInstance().state.canvasGrid.enabled;
 export const TopNavbar: React.FC<TopNavbarProps> = ({
   currentCanvas,
   wrapAroundEnabled,
@@ -259,6 +267,7 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({
   onOpenBatchMigrate,
   onSaveProject,
   onSaveProjectAs,
+  onSaveIncremental,
   onShowStorage,
   plugins,
   openPluginPanels = [],
@@ -304,6 +313,7 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({
     ...(onOpenBatchMigrate ? [{ kind: 'item' as const, label: t.navbar.batchMigrate, icon: <ArrowLeftRight />, onSelect: onOpenBatchMigrate, disabled: busyLocked, testId: 'navbar-batch-migrate' }] : []),
     ...(onSaveProject && currentCanvas ? [{ kind: 'item' as const, label: t.navbar.saveProject, icon: <Save />, hint: 'Ctrl+S', onSelect: onSaveProject, disabled: busyLocked, testId: 'navbar-save-project' }] : []),
     ...(onSaveProjectAs && currentCanvas ? [{ kind: 'item' as const, label: t.navbar.saveProjectAs, icon: <Download />, hint: 'Ctrl+Shift+S', onSelect: onSaveProjectAs, disabled: busyLocked }] : []),
+    ...(onSaveIncremental && currentCanvas ? [{ kind: 'item' as const, label: t.navbar.saveIncremental, icon: <CopyPlus />, hint: 'Ctrl+Alt+Shift+S', onSelect: onSaveIncremental, disabled: busyLocked, testId: 'navbar-save-incremental' }] : []),
     ...(onShowStorage && currentCanvas ? [{ kind: 'item' as const, label: t.navbar.projectStorage, icon: <FolderOpen />, onSelect: onShowStorage, disabled: busyLocked }] : []),
     ...(onOpenResize && currentCanvas ? [{ kind: 'item' as const, label: `${t.canvas.resizeTitle}…`, icon: <Crop />, onSelect: onOpenResize, disabled: busyLocked }] : []),
     { kind: 'sep' },
@@ -327,6 +337,7 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({
   // 檢視: soft proof and gamut warning only recolour this screen (see SoftProofController)
   const softProof = useSoftProof();
   const grayscaleView = useGrayscaleView();
+  const canvasGridOn = useSyncExternalStore(subscribeRulers, readCanvasGridOn);
   const [proofSettingsOpen, setProofSettingsOpen] = useState(false);
   const [workspaceMenuOpen, setWorkspaceMenuOpen] = useState(false);
   const customWorkspaces = useCustomWorkspaces();
@@ -337,6 +348,9 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({
     { kind: 'item', label: t.canvas.grayscaleViewButton, icon: <Contrast />, checked: grayscaleView, title: t.canvas.grayscaleView,
       hint: ShortcutManager.getInstance().getDisplayLabel(ShortcutManager.getInstance().getComboForAction('action_view_grayscale')) || undefined,
       testId: 'view-menu-grayscale', onSelect: () => toggleGrayscaleView() },
+    { kind: 'item', label: t.rulers.gridTitle, icon: <Hash />, checked: canvasGridOn,
+      hint: ShortcutManager.getInstance().getDisplayLabel(ShortcutManager.getInstance().getComboForAction('action_view_grid')) || undefined,
+      testId: 'view-menu-grid', onSelect: () => RulerManager.getInstance().toggleCanvasGrid() },
     { kind: 'item', label: t.softProof.menuProof, icon: <Printer />, checked: softProof.settings.enabled, title: proofProfileLabel,
       testId: 'view-menu-soft-proof', onSelect: () => getSoftProofStore().toggleEnabled() },
     { kind: 'item', label: t.softProof.menuGamut, icon: <TriangleAlert />, checked: softProof.settings.gamutWarning, title: proofProfileLabel,

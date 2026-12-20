@@ -6,12 +6,31 @@
  * custom pressure response curves.
  */
 
+import { evaluateCurveNodes, type CurveNode } from '../filters/node-curve';
+
+/** Nodes that follow an older two-handle curve closely, for editing it as a multi-node curve */
+export function bezierToCurveNodes(pts: [number, number, number, number]): CurveNode[] {
+  const [p1x, p1y, p2x, p2y] = pts;
+  if (Math.abs(p1x - p1y) < 1e-6 && Math.abs(p2x - p2y) < 1e-6) return [{ x: 0, y: 0 }, { x: 1, y: 1 }];
+  // Sampled along the curve, denser at the start where pen curves bend most
+  const at = (t: number, a: number, b: number) => 3 * (1 - t) * (1 - t) * t * a + 3 * (1 - t) * t * t * b + t * t * t;
+  const round = (v: number) => Math.round(Math.max(0, Math.min(1, v)) * 1000) / 1000;
+  const nodes: CurveNode[] = [];
+  for (const t of [0, 0.04, 0.12, 0.25, 0.42, 0.62, 0.82, 1]) {
+    const x = round(at(t, p1x, p2x));
+    if (!nodes.length || x - nodes[nodes.length - 1].x >= 0.01 || t === 1) nodes.push({ x, y: round(at(t, p1y, p2y)) });
+  }
+  return nodes;
+}
+
 export type PressureCurveType = 'linear' | 'soft' | 'hard' | 's-curve' | 'custom';
 
 export interface PressureCurveConfig {
   type: PressureCurveType;
-  // Cubic Bezier control points: [p1x, p1y, p2x, p2y] in [0..1]
+  // Cubic Bezier control points: [p1x, p1y, p2x, p2y] in [0..1] (older curves; `nodes` wins when set)
   bezierPoints?: [number, number, number, number];
+  /** Multi-node curve in 0..1, x ascending, first x = 0 and last x = 1; corner nodes bend sharply */
+  nodes?: CurveNode[];
   // Minimum pressure threshold to register a stroke
   deadZone?: number;
 }
@@ -53,6 +72,9 @@ export function evaluatePressureCurve(
     }
 
     case 'custom': {
+      if (typeof config === 'object' && config.nodes && config.nodes.length >= 2) {
+        return evaluateCurveNodes(config.nodes, normalizedP);
+      }
       if (typeof config === 'object' && config.bezierPoints) {
         return evaluateCubicBezierPressure(normalizedP, config.bezierPoints);
       }
@@ -68,7 +90,7 @@ export function evaluatePressureCurve(
  * Evaluates a 1D cubic Bezier curve defined by P0=(0,0), P1=(p1x,p1y), P2=(p2x,p2y), P3=(1,1)
  * Finds y for a given x using bounded bisection.
  */
-function evaluateCubicBezierPressure(x: number, pts: [number, number, number, number]): number {
+export function evaluateCubicBezierPressure(x: number, pts: [number, number, number, number]): number {
   const [p1x, p1y, p2x, p2y] = pts;
   if (x === 0 || x === 1 || (p1x === p1y && p2x === p2y)) return x;
 

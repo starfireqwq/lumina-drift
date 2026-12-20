@@ -344,13 +344,20 @@ export const HELP_TOPICS: HelpTopic[] = [
       '紙紋與雙重筆刷：可切換紙紋混合模式（鏤空／相乘／覆蓋）、反轉紙紋、上傳自訂紙紋圖，並可替雙重筆刷指定獨立副筆尖與交集／挖空／變暗模式',
       '匯入外部筆刷檔（.abr／.sut／.brush／.brushset）時，會自動還原筆尖貼圖與內嵌的尺寸、間距、動態、混色及紙紋設定',
       '筆刷、鉛筆、橡皮擦各自記住自己的設定；既有防手震演算法維持獨立運作',
+      '隨機變化：按「變化」或 Alt+X，在設定的範圍內隨機調整大小、角度、不透明度、流量與顏色，不會改到筆刷預設；Alt+Shift+X 還原',
+      '馬克筆混合：不透明度只限制一筆最多疊到多濃，同一筆來回塗不會越疊越深；疊在既有顏色上時會乾淨地換成筆刷色，開著鎖定透明度就只換色不加範圍',
     ],
-    keywords: ['筆刷設定', '硬度', '防手震', '穩定', '間距', '散佈', '動態', '筆壓', '不透明度', '流量', '傾斜', '速度', '紋理', '紙紋', '混色', '純塗抹', '稀釋', '濕邊緣', '主副色', '雙重筆刷', '筆尖', '匯入', 'abr', 'sut', 'stabilizer', 'spacing', 'texture', 'hardness', 'dynamics', 'wet mix'],
+    keys: [
+      { action: 'action_brush_vary', label: '筆刷隨機變化' },
+      { action: 'action_brush_vary_revert', label: '還原筆刷變化' },
+    ],
+    keywords: ['隨機變化', '變化', 'vary', 'randomize', '馬克筆', 'marker', '罩染', '筆刷設定', '硬度', '防手震', '穩定', '間距', '散佈', '動態', '筆壓', '不透明度', '流量', '傾斜', '速度', '紋理', '紙紋', '混色', '純塗抹', '稀釋', '濕邊緣', '主副色', '雙重筆刷', '筆尖', '匯入', 'abr', 'sut', 'stabilizer', 'spacing', 'texture', 'hardness', 'dynamics', 'wet mix'],
   },
   {
     id: 'pressure', category: 'draw', title: '繪圖板與感壓',
     summary: '支援 Wacom、Apple Pencil、Surface Pen 的感壓與傾斜。到「設定 → {settingsStylus}」試筆。',
-    keywords: ['感壓', '壓感', '筆壓', '繪圖板', '數位板', 'wacom', 'apple pencil', 'pressure', 'tilt', '傾斜'],
+    steps: ['感壓曲線可點空白處加節點、拖出框外或雙擊刪除；Ctrl＋點節點變成尖角，曲線會在那裡直接轉折（色調曲線也一樣）'],
+    keywords: ['感壓曲線', '尖角', '節點', 'curve', 'corner', '感壓', '壓感', '筆壓', '繪圖板', '數位板', 'wacom', 'apple pencil', 'pressure', 'tilt', '傾斜'],
   },
   {
     id: 'outline-brush', category: 'draw', title: '描邊筆刷',
@@ -377,9 +384,9 @@ export const HELP_TOPICS: HelpTopic[] = [
   },
   {
     id: 'rulers', category: 'draw', title: '對稱、透視與平行尺規',
-    summary: '尺規視窗可開對稱（鏡像、放射）、1–3 點透視、平行線與同心圓。拖曳畫布上的中心點或滅點調整位置。',
-    keys: [{ action: 'action_studio_ruler', label: '尺規' }],
-    keywords: ['尺規', '對稱', '鏡像', '萬花筒', '透視', '滅點', '平行線', '同心圓', 'ruler', 'symmetry', 'perspective', 'mandala'],
+    summary: '尺規視窗可開對稱（鏡像、放射、平鋪陣列）、1–3 點透視、平行線與同心圓。拖曳畫布上的中心點或滅點調整位置。同一個視窗下方的「網格」可開方格或六角網格（格子大小、細分、只顯示橫線或直線、起點偏移、顏色），網格會跟著畫布記住，也會存進 .lumina；Ctrl+\' 或「檢視」選單可快速開關。',
+    keys: [{ action: 'action_studio_ruler', label: '尺規' }, { action: 'action_view_grid', label: '顯示網格' }],
+    keywords: ['網格', '方格', '六角', 'grid', 'hex', '字帖', '尺規', '對稱', '鏡像', '萬花筒', '透視', '滅點', '平行線', '同心圓', '平鋪', '陣列', '圖案', 'array', 'tile', 'pattern', 'ruler', 'symmetry', 'perspective', 'mandala'],
   },
 
   // ---- 填色
@@ -494,6 +501,7 @@ export const HELP_TOPICS: HelpTopic[] = [
       { action: 'tool_transform', label: '自由變形' },
       { fixed: 'Shift', label: '等比' },
       { fixed: 'Alt', label: '以中心縮放' },
+      { fixed: 'Ctrl', label: '拖角點：直接透視' },
       { fixed: 'Enter', label: '套用' },
       { fixed: 'Esc', label: '取消' },
     ],
@@ -502,21 +510,21 @@ export const HELP_TOPICS: HelpTopic[] = [
   },
   {
     id: 'warp', category: 'select', title: '網格變形與歪斜',
-    summary: '變形列的模式選單可換成網格變形、遠近歪斜、平行歪斜或自由歪斜，拖曳控制點即可。',
+    summary: '變形列的模式選單可換成網格變形、遠近歪斜、平行歪斜或自由歪斜，拖曳控制點即可。自由變形時按住 Ctrl 拖角點，會直接切到遠近歪斜並讓那個角自由移動；遠近歪斜中按住 Ctrl 拖角點也一樣。',
     keys: [{ action: 'action_filter_mesh_warp', label: '網格變形' }],
     keywords: ['網格變形', '歪斜', '透視變形', '扭曲', 'mesh', 'warp', 'distort', 'perspective'],
   },
   {
     id: 'liquify', category: 'select', title: '液化',
-    summary: '推移、膨脹、縮小或旋轉像素；筆刷大小決定影響範圍。',
+    summary: '推移、膨脹、縮小或旋轉像素；筆刷大小決定影響範圍。在圖層面板多選圖層，或選取整個資料夾，就能一次液化多個圖層，線稿和上色會一起變形。',
     keys: [{ action: 'action_filter_liquify', label: '液化' }],
-    keywords: ['液化', '推移', '膨脹', '縮小', '旋轉', 'liquify', 'push', 'bloat', 'pinch'],
+    keywords: ['液化', '推移', '膨脹', '縮小', '旋轉', '多圖層', '資料夾', 'liquify', 'push', 'bloat', 'pinch'],
   },
 
   // ---- 圖層
   {
     id: 'layer-basics', category: 'layers', title: '新增與管理圖層',
-    summary: '新圖層建立在目前圖層上方並自動選取。雙擊名稱或按 F2 重新命名，拖曳排序。',
+    summary: '新圖層建立在目前圖層上方並自動選取。雙擊名稱或按 F2 重新命名，拖曳排序。畫圖時按住 Ctrl+Shift 點畫面，會切到那裡最上層有筆跡的圖層（觸控可在設定把長按改成這個動作）。在圖層上按右鍵選「依顏色拆分」，可把每種顏色分到各自的圖層。',
     keys: [
       { action: 'action_layer_new_raster', label: '新點陣圖層' },
       { action: 'action_layer_new_vector', label: '新向量圖層' },
@@ -524,7 +532,7 @@ export const HELP_TOPICS: HelpTopic[] = [
       { action: 'action_layer_duplicate', label: '製作副本' },
       { action: 'action_layer_delete', label: '刪除圖層' },
     ],
-    keywords: ['圖層', '新增圖層', '新圖層', '刪除圖層', '重新命名', '改名', '副本', 'layer', 'rename', 'duplicate'],
+    keywords: ['圖層', '新增圖層', '新圖層', '刪除圖層', '重新命名', '改名', '副本', '點選圖層', '選取圖層', '依顏色拆分', '拆色', '分色', 'split by color', 'layer', 'rename', 'duplicate', 'pick layer'],
   },
   {
     id: 'layer-menu', category: 'layers', title: '圖層右鍵選單',
@@ -595,13 +603,17 @@ export const HELP_TOPICS: HelpTopic[] = [
     id: 'text', category: 'text', title: '文字（橫排與直排）',
     summary: '點畫布直接打字，可切直排；標點、英文與數字會自動轉成直排樣式。Ctrl+Enter 或點畫布其他地方完成。',
     keys: [{ action: 'tool_text', label: '文字' }, { fixed: 'Ctrl+Enter', label: '完成' }, { fixed: 'Esc', label: '取消' }],
-    keywords: ['文字', '打字', '直排', '橫排', '字型', '字級', 'text', 'font', 'vertical', '注音'],
+    steps: [
+      '文字工具列的「T」是文字樣式：對白、旁白、標題、擬聲字一鍵套用字型、字級、行距、對齊與顏色；調好後輸入名稱按＋，就能存成自己的樣式。',
+      '「⋯ → 路徑文字」讓橫書文字沿著弧形、繞圓或波浪排列，「彎曲」設負數會反過來；選「在畫布上畫路徑」後在畫布拖一條線，文字就會沿著這條線走（置中對齊時會放在線的中間）。「沿路徑位移」與「離路徑距離」可微調位置。',
+    ],
+    keywords: ['文字', '打字', '直排', '橫排', '字型', '字級', 'text', 'font', 'vertical', '注音', '文字樣式', '樣式', '對白', '旁白', '標題', '擬聲', '路徑文字', '繞圓', 'text on path', 'style'],
   },
   {
     id: 'comic', category: 'text', title: '漫畫分格與對話氣泡',
-    summary: '分格工具拖曳切割分格；氣泡可拖曳縮放、移動尾巴。完成後按「套用」畫進圖層。',
+    summary: '分格工具可先選版型（4 格、2 橫、2 直等）。切到「切割」後在分格上拖一條線，橫、直、斜都能切開，會自動留出間距（偏橫的線用「橫向間距」，偏直的線用「直向間距」，按住 Shift 鎖定 45°）；切到「合併」後拖一條線穿過兩格之間的間隙，就能把兩格合回去。氣泡可拖曳縮放、移動尾巴。完成後按「套用」畫進圖層。',
     keys: [{ action: 'tool_comic_panel', label: '分格' }, { action: 'action_studio_comic', label: '漫畫工具' }],
-    keywords: ['漫畫', '分格', '分鏡', '對話框', '氣泡', 'comic', 'panel', 'balloon'],
+    keywords: ['漫畫', '分格', '分鏡', '切割', '合併', '間距', '對話框', '氣泡', 'comic', 'panel', 'gutter', 'cut', 'merge', 'balloon'],
   },
 
   // ---- 動畫
@@ -820,9 +832,9 @@ export const HELP_TOPICS: HelpTopic[] = [
   },
   {
     id: 'gesture-procraft-more', category: 'touch', title: '三指下滑剪貼／四指全螢幕',
-    summary: '三指同時下滑喚出剪貼選單（剪下、複製、複製全部、再製、貼上、清除圖層）；四指輕點切換純畫布全螢幕（再四指輕點或點右上按鈕恢復）。',
+    summary: '三指同時下滑喚出剪貼選單（剪下、複製、複製全部、再製、貼上、清除圖層）；四指輕點切換純畫布全螢幕（再四指輕點或點右上按鈕恢復）。二到五指輕點各自要做什麼都能在「設定 → {settingsTouch} → 多指輕點」改：復原、重做、隱藏介面、畫布符合畫面、取消選取、選上／下一個圖層、切換筆刷／橡皮擦、切到滴管、灰階檢視或不做事。',
     art: 'three-finger-tap',
-    keywords: ['三指下滑', '剪貼', '複製全部', '清除圖層', '四指', '全螢幕', '隱藏介面', 'fullscreen', 'clipboard', 'procraft'],
+    keywords: ['三指下滑', '剪貼', '複製全部', '清除圖層', '四指', '五指', '多指輕點', '自訂手勢', '全螢幕', '隱藏介面', 'fullscreen', 'clipboard', 'procraft', 'tap', 'gesture'],
   },
   {
     id: 'palm-rejection-prediction', category: 'touch', title: '防誤觸與筆觸預測',
@@ -868,7 +880,14 @@ export const HELP_TOPICS: HelpTopic[] = [
   {
     id: 'quick-keys', category: 'ui', title: '指令列與快捷鍵面板',
     summary: '選項列最右側的指令列可放常用動作（點鉛筆圖示自訂）；「視窗 → 快捷鍵面板」是給平板用的大按鈕。',
-    keywords: ['指令列', '快捷鍵面板', '自訂按鈕', '常用', 'command', 'quick'],
+    steps: ['快捷鍵面板上方是「工作流按鈕」：先調好工具、筆刷、顏色、大小與不透明度，按「存目前組合」就變成一顆按鈕，之後一按就切回這組設定（例如灰色＋鉛筆打草稿、黑色＋沾水筆描線）。', '按鉛筆圖示可改按鈕名稱、調順序、用目前狀態覆蓋或刪除；也能新增分頁，把草稿、描線、上色各放一頁。'],
+    keywords: ['指令列', '快捷鍵面板', '自訂按鈕', '常用', '工作流', '組合', '預設', 'command', 'quick', 'workflow'],
+  },
+  {
+    id: 'popup-palette', category: 'ui', title: '右鍵彈出盤',
+    summary: '在畫布上按右鍵打開圓形彈出盤：中間是色環，外圈是最近用過的顏色和常用筆刷／工具。上方三個小按鈕可切換頁面。',
+    steps: ['「筆刷快調」頁：直接拉大小、不透明度、流量與筆尖角度，下面一排圓點是工作流按鈕，點一下套用，＋可把目前組合存成新按鈕。', '「圖層」頁：點名稱切換圖層，眼睛圖示顯示／隱藏，下方滑桿調目前圖層的不透明度。', '下次打開會停在上次看的那一頁。'],
+    keywords: ['彈出盤', '右鍵', '色環', '筆刷快調', '圖層', '工作流', 'popup', 'palette'],
   },
   {
     id: 'tablet-desktop', category: 'ui', title: '手機與平板的桌面模式',
@@ -943,9 +962,10 @@ export const HELP_TOPICS: HelpTopic[] = [
     steps: [
       '在首頁選擇「單人離線作畫」即可免開伺服器直接進畫布，自動存進本機 IndexedDB',
       '檔案 → 儲存專案 (.lumina)（Ctrl+S）或另存新檔（Ctrl+Shift+S）',
+      '檔案 → 增量存檔（Ctrl+Alt+Shift+S）：畫作_001 自動另存成畫作_002，之後的儲存寫到新檔，舊版本留著當里程碑',
       '檔案 → 開啟專案 (.lumina)…（Ctrl+O），或直接把 .lumina 檔拖進視窗／在檔案總管連點兩下開啟',
     ],
-    keywords: ['lumina', '專案檔', '單人', '離線', '單機', '存檔', '開啟專案', '另存新檔', 'ctrl+s', 'ctrl+o', '縮圖', 'offline', 'project'],
+    keywords: ['lumina', '專案檔', '單人', '離線', '單機', '存檔', '開啟專案', '另存新檔', '增量存檔', '版本', 'incremental', 'ctrl+s', 'ctrl+o', '縮圖', 'offline', 'project'],
   },
 ];
 

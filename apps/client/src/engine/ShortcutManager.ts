@@ -825,6 +825,14 @@ export const DEFAULT_SHORTCUTS: ShortcutItem[] = [
     currentCombo: 'Alt+KeyG',
   },
   {
+    id: 'action_view_grid',
+    category: 'navigation',
+    name: '顯示網格 (Show Grid)',
+    description: '開關這張畫布的方格／六角網格（在尺規視窗設定）',
+    defaultCombo: 'Control+Quote',
+    currentCombo: 'Control+Quote',
+  },
+  {
     id: 'action_view_wrap_around',
     category: 'navigation',
     name: '四方連續平鋪 (Wrap-Around)',
@@ -847,6 +855,22 @@ export const DEFAULT_SHORTCUTS: ShortcutItem[] = [
     description: '每按一次 −5%；適合 TourBox 旋鈕',
     defaultCombo: 'Shift+Minus',
     currentCombo: 'Shift+Minus',
+  },
+  {
+    id: 'action_brush_vary',
+    category: 'actions',
+    name: '筆刷隨機變化 (Vary Brush)',
+    description: '在設定的範圍內隨機調整大小、角度、不透明度、流量與顏色；再按一次換一組',
+    defaultCombo: 'Alt+KeyX',
+    currentCombo: 'Alt+KeyX',
+  },
+  {
+    id: 'action_brush_vary_revert',
+    category: 'actions',
+    name: '還原筆刷變化 (Revert Brush Variation)',
+    description: '回到隨機變化前的筆刷與顏色',
+    defaultCombo: 'Alt+Shift+KeyX',
+    currentCombo: 'Alt+Shift+KeyX',
   },
   {
     id: 'action_anim_prev_frame',

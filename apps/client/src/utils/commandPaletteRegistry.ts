@@ -495,6 +495,7 @@ const CORE_ALIASES: Record<CommandPaletteCoreCommandId, readonly string[]> = {
   openProject: ['開啟專案', '打开项目', 'Open Project', 'プロジェクトを開く'],
   saveProject: ['儲存專案', '保存项目', 'Save Project', 'プロジェクトを保存'],
   saveAs: ['另存新檔', '另存为', 'Save As', '名前を付けて保存'],
+  saveIncremental: ['增量存檔', '增量保存', 'Save Incremental Version', '連番で保存', 'incremental', 'version'],
   exportArtwork: ['匯出作品', '导出作品', 'Export Artwork', '作品を書き出す'],
   batchMigrateProjects: ['批次專案遷移', '批量迁移项目', 'Batch Migrate Projects', 'プロジェクトを一括移行'],
   resizeCanvas: ['調整畫布尺寸', '调整画布尺寸', 'Resize Canvas', 'キャンバスサイズを変更'],

@@ -1,7 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type PointerEvent as ReactPointerEvent } from 'react';
 import { createPortal } from 'react-dom';
-import { ArrowLeftRight, Brush, Eraser, Pipette } from 'lucide-react';
-import type { AtelierBrushPreset } from '@atelier/shared';
+import { ArrowLeftRight, Brush, Eraser, Eye, EyeOff, Folder, Layers, Palette, Pipette, SlidersHorizontal } from 'lucide-react';
+import { computeTidiedAscendingNonMaskIds, type AtelierBrushPreset, type LayerModel } from '@atelier/shared';
 import { useI18n } from '../context/I18nContext';
 import { getBrushLibrary, subscribeBrushLibrary } from '../services/brushLibrary';
 import { brushDisplayName } from '../services/brushDisplayNames';
@@ -10,7 +10,8 @@ import { hexToRgb, hsvToRgb, rgbToHex, rgbToHsv } from '../utils/colorWheelMath'
 import { hueToScreenAngle, screenAngleToHue, useColorWheelLayout } from '../engine/color/colorWheelLayout';
 import { grayscaleFilterStyle } from '../engine/color/grayscaleView';
 import { computePopupPalettePosition, computeRadialSlotPositions, hitTestPopupRing } from '../utils/popupPaletteMath';
-import { findSubTool, findSubToolForTool, getLocalizedSubTool, type SubToolId } from './workspace/toolCatalog';
+import { MAX_BRUSH_SIZE, findSubTool, findSubToolForTool, getLocalizedSubTool, type SubToolId } from './workspace/toolCatalog';
+import { WorkflowButtons } from './workspace/WorkflowButtons';
 
 // Rings from the centre out: color wheel + quick bar (inner disc), recent colors, brushes / tools.
 const PALETTE_RADIUS = 196;
@@ -48,6 +49,41 @@ export interface DesktopPopupPaletteProps {
   onSelectEyedropper: () => void;
   onToggleEraser: () => void;
   onSwapColors: () => void;
+  /** 筆刷快調 page */
+  brush?: { size: number; opacity: number; flow: number; tipAngle: number };
+  onBrushChange?: (patch: Partial<{ size: number; opacity: number; flow: number; tipAngle: number }>) => void;
+  /** 圖層 page */
+  layers?: LayerModel[];
+  activeLayerId?: string | null;
+  onSelectLayer?: (id: string) => void;
+  onToggleLayerVisible?: (layer: LayerModel) => void;
+  onLayerOpacity?: (id: string, opacity: number) => void;
+}
+
+export type PopupPalettePage = 'color' | 'brush' | 'layers';
+// The page last shown comes back the next time the palette opens (this session)
+let lastPage: PopupPalettePage = 'color';
+
+const LOG_MAX_SIZE = Math.log(MAX_BRUSH_SIZE);
+export const sizeToSliderPos = (size: number) => Math.log(Math.max(1, Math.min(MAX_BRUSH_SIZE, size))) / LOG_MAX_SIZE;
+export const sliderPosToSize = (pos: number) => Math.max(1, Math.min(MAX_BRUSH_SIZE, Math.round(Math.exp(Math.max(0, Math.min(1, pos)) * LOG_MAX_SIZE))));
+
+/** Top-first rows with their nesting depth, masks left out (they belong to their layer) */
+export function popupLayerRows(layers: readonly LayerModel[]): Array<{ layer: LayerModel; depth: number }> {
+  const byId = new Map(layers.map((l) => [l.id, l]));
+  const depthOf = (l: LayerModel) => {
+    let depth = 0;
+    let parent = l.parentId ? byId.get(l.parentId) : undefined;
+    while (parent && depth < 16) {
+      depth += 1;
+      parent = parent.parentId ? byId.get(parent.parentId) : undefined;
+    }
+    return depth;
+  };
+  return computeTidiedAscendingNonMaskIds(layers).reverse().flatMap((id) => {
+    const layer = byId.get(id);
+    return layer ? [{ layer, depth: depthOf(layer) }] : [];
+  });
 }
 
 type OpenPaletteProps = DesktopPopupPaletteProps & { closing: boolean };
@@ -189,10 +225,95 @@ const readViewport = () => ({ width: window.innerWidth, height: window.innerHeig
 const focusStyle = 'focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white';
 const quickButtonStyle = `grid h-7 place-items-center rounded-full text-neutral-200 hover:bg-neutral-700 aria-pressed:bg-indigo-700 ${focusStyle}`;
 
+function PopupSlider({ label, title, value, min, max, step, display, testId, onChange }: {
+  label: string; title?: string; value: number; min: number; max: number; step: number; display: string; testId: string;
+  onChange: (value: number) => void;
+}) {
+  return (
+    <label className="flex w-[164px] items-center gap-1.5 text-[10px] text-neutral-300" title={title ?? label}>
+      <span className="w-12 shrink-0 truncate">{label}</span>
+      <input type="range" min={min} max={max} step={step} value={value} data-testid={testId} aria-label={label}
+        className="h-1 min-w-0 flex-1 accent-indigo-400" onChange={(e) => onChange(Number(e.target.value))} />
+      <span className="w-8 shrink-0 text-right tabular-nums text-neutral-400">{display}</span>
+    </label>
+  );
+}
+
+function PopupBrushPage({ brush, onBrushChange, onApplied }: {
+  brush?: DesktopPopupPaletteProps['brush'];
+  onBrushChange?: DesktopPopupPaletteProps['onBrushChange'];
+  onApplied: () => void;
+}) {
+  const { t } = useI18n();
+  const { studio } = t;
+  if (!brush || !onBrushChange) return null;
+  return (
+    <div className="flex flex-col items-center gap-1.5" data-testid="popup-brush-page">
+      <div className="flex flex-col gap-1 rounded-xl border border-neutral-700 bg-[#25262E] px-2 py-1.5">
+        <PopupSlider label={studio.popupBrushSize} value={sizeToSliderPos(brush.size)} min={0} max={1} step={0.001}
+          display={`${Math.round(brush.size)}`} testId="popup-brush-size" onChange={(v) => onBrushChange({ size: sliderPosToSize(v) })} />
+        <PopupSlider label={studio.popupBrushOpacity} value={Math.round(brush.opacity * 100)} min={1} max={100} step={1}
+          display={`${Math.round(brush.opacity * 100)}%`} testId="popup-brush-opacity" onChange={(v) => onBrushChange({ opacity: v / 100 })} />
+        <PopupSlider label={studio.popupBrushFlow} value={Math.round(brush.flow * 100)} min={1} max={100} step={1}
+          display={`${Math.round(brush.flow * 100)}%`} testId="popup-brush-flow" onChange={(v) => onBrushChange({ flow: v / 100 })} />
+        <PopupSlider label={studio.popupBrushAngle} title={studio.popupBrushAngleHint} value={Math.round(brush.tipAngle)} min={-90} max={90} step={1}
+          display={`${Math.round(brush.tipAngle)}°`} testId="popup-brush-angle" onChange={(v) => onBrushChange({ tipAngle: v })} />
+      </div>
+      <WorkflowButtons compact onApplied={onApplied} />
+    </div>
+  );
+}
+
+function PopupLayersPage({ layers, activeLayerId, onSelectLayer, onToggleLayerVisible, onLayerOpacity }: {
+  layers: LayerModel[];
+  activeLayerId: string | null;
+  onSelectLayer?: (id: string) => void;
+  onToggleLayerVisible?: (layer: LayerModel) => void;
+  onLayerOpacity?: (id: string, opacity: number) => void;
+}) {
+  const { t } = useI18n();
+  const { studio } = t;
+  const rows = popupLayerRows(layers);
+  const active = layers.find((l) => l.id === activeLayerId) ?? null;
+  return (
+    <div className="flex flex-col items-center gap-1.5" data-testid="popup-layers-page">
+      <div className="flex h-[118px] w-[168px] flex-col overflow-y-auto rounded-xl border border-neutral-700 bg-[#25262E] py-0.5" role="listbox" aria-label={studio.popupPageLayers}>
+        {rows.length === 0 && <span className="px-2 py-1 text-[10px] text-neutral-500">{studio.popupLayersEmpty}</span>}
+        {rows.map(({ layer, depth }) => (
+          <div key={layer.id} role="option" aria-selected={layer.id === activeLayerId} data-testid="popup-layer-row" data-layer-id={layer.id}
+            className={`flex shrink-0 items-center gap-1 px-1 text-[10px] ${layer.id === activeLayerId ? 'bg-indigo-800 text-white' : 'text-neutral-300 hover:bg-neutral-700'}`}
+            style={{ paddingLeft: 4 + depth * 8 }}>
+            <button type="button" aria-label={studio.popupLayerShow} title={studio.popupLayerShow} data-testid="popup-layer-eye"
+              className={`grid h-5 w-5 shrink-0 place-items-center rounded ${focusStyle}`} onClick={() => onToggleLayerVisible?.(layer)}>
+              {layer.isVisible ? <Eye className="h-3 w-3" aria-hidden /> : <EyeOff className="h-3 w-3 text-neutral-500" aria-hidden />}
+            </button>
+            <button type="button" className={`flex min-w-0 flex-1 items-center gap-1 py-0.5 text-left ${focusStyle}`} onClick={() => onSelectLayer?.(layer.id)}>
+              {layer.layerType === 'group' && <Folder className="h-3 w-3 shrink-0" aria-hidden />}
+              <span className={`truncate ${layer.isVisible ? '' : 'text-neutral-500'}`}>{layer.name}</span>
+            </button>
+          </div>
+        ))}
+      </div>
+      {active && onLayerOpacity && (
+        <div className="rounded-xl border border-neutral-700 bg-[#25262E] px-2 py-1">
+          <PopupSlider label={studio.popupBrushOpacity} title={studio.popupLayerOpacity} value={Math.round(active.opacity * 100)} min={0} max={100} step={1}
+            display={`${Math.round(active.opacity * 100)}%`} testId="popup-layer-opacity" onChange={(v) => onLayerOpacity(active.id, v / 100)} />
+        </div>
+      )}
+    </div>
+  );
+}
+
 function OpenDesktopPopupPalette({
   position, onClose, currentColor, secondaryColor, isEraser, activeSubToolId, selectedBrushId,
   onSelectColor, onSelectPreset, onSelectSubTool, onSelectEyedropper, onToggleEraser, onSwapColors, closing,
+  brush, onBrushChange, layers, activeLayerId, onSelectLayer, onToggleLayerVisible, onLayerOpacity,
 }: OpenPaletteProps) {
+  const [page, setPageState] = useState<PopupPalettePage>(lastPage);
+  const setPage = (next: PopupPalettePage) => {
+    lastPage = next;
+    setPageState(next);
+  };
   const { t } = useI18n();
   const { studio } = t;
   const closeHintId = useId();
@@ -339,6 +460,26 @@ function OpenDesktopPopupPalette({
         <div aria-hidden className="atelier-popup-ring pointer-events-none absolute rounded-full border border-[#41434D] bg-[#1C1D23]"
           style={{ inset: PALETTE_RADIUS - INNER_DISC_RADIUS }} />
         <div className="atelier-popup-center absolute left-1/2 top-1/2 flex -translate-x-1/2 -translate-y-1/2 flex-col items-center gap-1.5">
+          <div className="flex items-center gap-0.5 rounded-full border border-neutral-600 bg-[#30313B] px-0.5" role="tablist" aria-label={studio.popupPaletteTitle}>
+            {([
+              ['color', Palette, studio.popupPageColor],
+              ['brush', SlidersHorizontal, studio.popupPageBrush],
+              ['layers', Layers, studio.popupPageLayers],
+            ] as const).map(([id, Icon, label]) => (
+              <button key={id} type="button" role="tab" aria-selected={page === id} aria-label={label} title={label}
+                data-testid={`popup-page-${id}`}
+                className={`grid h-5 w-7 place-items-center rounded-full ${page === id ? 'bg-indigo-700 text-white' : 'text-neutral-300 hover:bg-neutral-700'} ${focusStyle}`}
+                onClick={() => setPage(id)}>
+                <Icon className="h-3 w-3" aria-hidden />
+              </button>
+            ))}
+          </div>
+          {page === 'brush' ? (
+            <PopupBrushPage brush={brush} onBrushChange={onBrushChange} onApplied={onClose} />
+          ) : page === 'layers' ? (
+            <PopupLayersPage layers={layers ?? []} activeLayerId={activeLayerId ?? null}
+              onSelectLayer={onSelectLayer} onToggleLayerVisible={onToggleLayerVisible} onLayerOpacity={onLayerOpacity} />
+          ) : (<>
           <PopupColorWheel color={currentColor} label={studio.tabWheel} dpr={viewport.dpr} onSelect={onSelectColor} />
           <div className="flex items-center gap-1 rounded-full border border-neutral-600 bg-[#30313B] px-1">
             <button type="button" className={`${quickButtonStyle} w-14`} data-testid="popup-swap-colors"
@@ -358,6 +499,7 @@ function OpenDesktopPopupPalette({
               <Eraser className="h-3.5 w-3.5" aria-hidden />
             </button>
           </div>
+          </>)}
         </div>
         <div role="group" aria-label={studio.popupRecentColors}>
           {colors.map((color, index) => (

@@ -7,7 +7,9 @@ import type { OutlineSettings } from '../../../engine/colorOutline';
 import { eraserStrokeProperties, loadBrushTool } from '../../../engine/brushToolSettings';
 import { hasDrawingContact, isPressureTouchAsStylus, isTabletEraser } from '../../../engine/tabletInput';
 import {
-  classifyMultiFingerTap,
+  multiFingerTapCount,
+  touchTapAction,
+  type TouchTapAction,
   detectThreeFingerSwipeDown,
   getTouchGestureSettings,
   palmRejector,
@@ -81,6 +83,8 @@ interface PointerDeps {
   onOpenClipboardMenu?: (pos: Point) => void;
   onQuickFitCanvas?: () => void;
   onToggleFullscreen?: () => void;
+  /** 觸控手勢自訂: the other multi-finger tap actions (undo / redo / fullscreen are handled here) */
+  onTouchTapAction?: (action: TouchTapAction) => void;
   onTouchEyedropperChange?: (state: TouchEyedropperState | null) => void;
   onTouchEyedropperCommit?: (hex: string) => void;
   emitCursor: (x: number, y: number, isDrawing: boolean, brushSize?: number) => void;
@@ -90,6 +94,8 @@ interface PointerDeps {
   /** Tool to return to after an eyedropper pick; null stays on the eyedropper (Alt is still held) */
   eyedropperReturnTool?: () => ToolType | null;
   onSelectLayer?: (layerId: string) => void;
+  /** Ctrl+Shift+click on the canvas: switch to the layer whose ink is under the pointer */
+  onPickLayer?: (clientX: number, clientY: number) => void;
   onRequestCreateMyLayer?: () => void;
   /** Text tool click: edit the text layer under the point, or start a new one there */
   onTextTool?: (local: Point) => void;
@@ -102,6 +108,12 @@ interface PointerDeps {
     onCancel: () => void;
   };
 }
+
+/** Tools where Ctrl+Shift+click picks the layer under the pointer */
+const LAYER_PICK_TOOLS: ReadonlySet<string> = new Set([
+  'brush', 'pencil', 'eraser', 'bucket', 'smart_fill', 'paint_unfilled', 'eyedropper', 'gradient',
+  'transform', 'mesh_warp', 'liquify', 'blur', 'smudge',
+]);
 
 /**
  * Pointer input on the canvas: picks the layer to work on (and checks it may be edited), routes
@@ -116,8 +128,8 @@ export function useCanvasPointer(ctx: ToolContext, tools: CanvasTools, deps: Poi
   } = ctx;
   const {
     containerRef, filterModalOpenRef, radialMenuOpenRef, desktopPopupOpenRef, clipboardMenuOpenRef, resizeModalOpenRef, updateBrushCursor, hideBrushCursor,
-    openRadialMenu, onOpenClipboardMenu, onQuickFitCanvas, onToggleFullscreen, onTouchEyedropperChange, onTouchEyedropperCommit,
-    emitCursor, setEraserHover, undo, redo, setCurrentTool, eyedropperReturnTool, onSelectLayer, onRequestCreateMyLayer, onTextTool, pluginTool, lassoOutline,
+    openRadialMenu, onOpenClipboardMenu, onQuickFitCanvas, onToggleFullscreen, onTouchTapAction, onTouchEyedropperChange, onTouchEyedropperCommit,
+    emitCursor, setEraserHover, undo, redo, setCurrentTool, eyedropperReturnTool, onSelectLayer, onPickLayer, onRequestCreateMyLayer, onTextTool, pluginTool, lassoOutline,
   } = deps;
   const isLassoErase = () => currentTool === 'eraser' && selection.lassoErase;
   const isTransformActive = transform.isTransformActive;
@@ -453,6 +465,14 @@ export function useCanvasPointer(ctx: ToolContext, tools: CanvasTools, deps: Poi
     if (e.button !== 0 && (e.buttons & 1) === 0 && e.pointerType !== 'touch' && e.pointerType !== 'pen') return;
     if (isTransformActive) return;
 
+    // Ctrl+Shift+click: pick the layer under the pointer instead of using the tool (selection and vector
+    // tools keep their own Ctrl / Shift meanings).
+    if (onPickLayer && e.pointerType !== 'touch' && (e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey
+      && LAYER_PICK_TOOLS.has(currentTool)) {
+      onPickLayer(e.clientX, e.clientY);
+      return;
+    }
+
     if (e.pointerType === 'touch' && !isPressureTouchAsStylus(e.nativeEvent)) {
       const gestures = getTouchGestureSettings();
       // Stylus-only mode: ignore single-finger touch completely (multi-finger gestures still work above)
@@ -481,7 +501,10 @@ export function useCanvasPointer(ctx: ToolContext, tools: CanvasTools, deps: Poi
           pendingTouchDownRef.current = null;
         }
         hideBrushCursor();
-        if (gestures.longPressAction === 'eyedropper') {
+        if (gestures.longPressAction === 'layerPick' && onPickLayer) {
+          try { navigator.vibrate?.(22); } catch {}
+          onPickLayer(down.clientX, down.clientY);
+        } else if (gestures.longPressAction === 'eyedropper') {
           eyedropperTouchRef.current = {
             pointerId: down.pointerId,
             previousColor: brushProps.color,
@@ -557,6 +580,12 @@ export function useCanvasPointer(ctx: ToolContext, tools: CanvasTools, deps: Poi
         void transform.startTransformMode('mesh', targetLayer);
         return;
       }
+      // Liquify warps every editable layer of the folder together
+      if (currentTool === 'liquify') {
+        const at = viewportRef.current?.screenToCanvas(e.clientX, e.clientY);
+        if (at) liquify.start(targetLayer, at);
+        return;
+      }
       // The eyedropper samples the canvas as shown, so a folder being active does not matter.
       if (currentTool === 'eyedropper') {
         const at = viewportRef.current?.screenToCanvas(e.clientX, e.clientY);
@@ -620,6 +649,13 @@ export function useCanvasPointer(ctx: ToolContext, tools: CanvasTools, deps: Poi
     // A text layer's pixels come from its text: only selections and the eyedropper act on it
     if (targetLayer.layerType === 'text' && !isReadOnlyTool) {
       warn('這是文字圖層：用「文字」工具點它就能編輯；要用筆刷畫，請在圖層面板按「點陣化」或新增圖層。', 3500);
+      return;
+    }
+    // A live layer (clone, fill, linked image) is redrawn from its recipe: only selections, the
+    // eyedropper and the transform tools act on it
+    const liveBlock = isReadOnlyTool || currentTool === 'transform' || currentTool === 'mesh_warp' ? null : ctx.livePaintBlock?.(targetLayer);
+    if (liveBlock) {
+      warn(liveBlock, 3500);
       return;
     }
     if (!eraserTail && isLassoErase()) {
@@ -1023,8 +1059,8 @@ export function useCanvasPointer(ctx: ToolContext, tools: CanvasTools, deps: Poi
         if (activePointersRef.current.size === 0) {
           const session = touchSessionRef.current;
           const duration = session ? Date.now() - session.startTime : 0;
-          const action = session && !isTransformActive
-            ? classifyMultiFingerTap({
+          const fingers = session && !isTransformActive
+            ? multiFingerTapCount({
                 maxPointers: session.maxPointers,
                 hasMoved: session.hasMoved,
                 durationMs: duration,
@@ -1032,9 +1068,9 @@ export function useCanvasPointer(ctx: ToolContext, tools: CanvasTools, deps: Poi
                 rapidTriggered: session.rapidTriggered,
                 swipeTriggered: session.swipeTriggered,
                 quickPinchTriggered: session.quickPinchTriggered,
-                fourFingerFullscreenEnabled: getTouchGestureSettings().fourFingerTapFullscreen,
               })
             : null;
+          const action = touchTapAction(fingers, getTouchGestureSettings());
           if (action === 'undo') {
             undo();
             try { navigator.vibrate?.(35); } catch {}
@@ -1045,6 +1081,11 @@ export function useCanvasPointer(ctx: ToolContext, tools: CanvasTools, deps: Poi
             warn('↪️ 三指輕點：已重做 (Redo)', 1500);
           } else if (action === 'fullscreen') {
             onToggleFullscreen?.();
+            try { navigator.vibrate?.(30); } catch {}
+          } else if (action === 'fitView') {
+            onQuickFitCanvas?.();
+          } else if (action !== 'none') {
+            onTouchTapAction?.(action);
             try { navigator.vibrate?.(30); } catch {}
           }
           isMultiTouchGestureRef.current = false;

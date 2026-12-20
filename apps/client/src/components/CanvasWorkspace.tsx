@@ -19,6 +19,11 @@ import { startPluginToolSessionInWorkerLazy } from '../plugins/lazyPluginToolSes
 import { Application, Container, type Filter, Graphics, MaskFilter, Rectangle, RenderTexture, Sprite, Texture } from 'pixi.js';
 import { computeSafeDisplayResolution, computeSafeTextureScale, detectConstrainedDevice, queryMaxTextureSize } from '../engine/gpuProfile';
 import { installBackTextureCopyFix } from '../engine/pixiBackTextureFix';
+import { useSplitLayerByColor } from './workspace/useSplitLayerByColor';
+import { isDrivenLiveLayer, useLiveLayers } from './workspace/useLiveLayers';
+import { transformBoxAffine } from '../utils/transformProjection';
+import { loadCanvasGrid } from '../engine/canvasGrid';
+import { BrushVariationSession, loadBrushVariation, normalizeBrushVariation, saveBrushVariation, type BrushVariationAmounts } from '../engine/brushVariation';
 
 function getTargetDisplayResolution(canvasWidth = 0, canvasHeight = 0): number {
   return computeSafeDisplayResolution(canvasWidth, canvasHeight, globalThis.devicePixelRatio, detectConstrainedDevice());
@@ -204,7 +209,7 @@ import {
   subscribeSimpleMode,
   subscribeSliderSideFlip,
 } from './workspace/touchCanvasPrefs';
-import { ALL_SUB_TOOLS, ALL_TOOLS, TOOL_CATEGORIES, findSubTool, getLocalizedCategoryLabel, MAX_BRUSH_SIZE, nextSizeStep } from './workspace/toolCatalog';
+import { ALL_SUB_TOOLS, ALL_TOOLS, TOOL_CATEGORIES, findSubTool, getLocalizedCategoryLabel, getLocalizedSubTool, MAX_BRUSH_SIZE, nextSizeStep } from './workspace/toolCatalog';
 import { cloneGradientConfig, defaultGradientConfig, normalizeGradientConfig } from '../engine/gradientTool';
 import type { SubToolDef, SubToolId, SubToolParams, ToolCategoryId } from './workspace/toolCatalog';
 import { subToolStore, useSubToolStore } from './workspace/subToolStore';
@@ -250,6 +255,9 @@ import { RulerOverlay } from './RulerOverlay';
 import { FilterPointOverlay } from './FilterPointOverlay';
 import { TouchRadialMenu } from './TouchRadialMenu';
 import { DesktopPopupPalette } from './DesktopPopupPalette';
+import { registerWorkflowHost, type WorkflowHost } from '../engine/workflowPresets';
+import { getBrushLibrary } from '../services/brushLibrary';
+import { brushDisplayName } from '../services/brushDisplayNames';
 import { TouchClipboardMenu } from './TouchClipboardMenu';
 import { TouchEyedropperLoupe, type TouchEyedropperState } from './TouchEyedropperLoupe';
 import {
@@ -404,6 +412,7 @@ function ConditionalViewportConsumer({
 }
 
 // Opened rarely and heavy (WebGL filter editors, brush packs, timeline, modals): loaded on first use
+const SplitLayerByColorModal = lazy(() => import('./SplitLayerByColorModal').then((m) => ({ default: m.SplitLayerByColorModal })));
 const BrushSettingsModal = lazy(() => import('./BrushSettingsModal').then((m) => ({ default: m.BrushSettingsModal })));
 const ResizeCanvasModal = lazy(() => import('./ResizeCanvasModal').then((m) => ({ default: m.ResizeCanvasModal })));
 const CanvasResizeOverlay = lazy(() => import('./CanvasResizeOverlay').then((m) => ({ default: m.CanvasResizeOverlay })));
@@ -782,6 +791,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   const webglFilterEngineRef = useRef<WebGLFilterEngine | null>(null);
   const vectorEngineRef = useRef<VectorEngine | null>(null);
   const lastReplayedCanvasIdRef = useRef<string | null>(null);
+  /** 第四批 即時圖層 (clone / transform / fill / linked image), set once its hook is created below */
+  const liveLayersRef = useRef<ReturnType<typeof useLiveLayers> | null>(null);
   const [isEngineReady, setIsEngineReady] = useState<boolean>(false);
   const [isCanvasPresented, setIsCanvasPresented] = useState(false);
   const requestRenderRef = useRef<() => void>(() => pixiAppRef.current?.render());
@@ -1369,6 +1380,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     if (!OfflineSessionStore.isOfflineCanvas(canvas?.id)) rememberOpId(localClientOpsRef.current, clientOpId);
     const baseSeq = typeof pObj?.baseSeq === 'number' ? pObj.baseSeq : getLatestSeq();
     const tiles = Array.isArray(pObj?.tiles) ? (pObj!.tiles as TileData[]) : null;
+    if (tiles?.length) liveLayersRef.current?.noteTiles(layerId, tiles);
     if (tiles?.length) {
       const latestUndo = scopedUndoRef.current.peekLatestForLayer(layerId);
       if (latestUndo?.beforeTiles?.length) {
@@ -1400,6 +1412,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     const clientOpId = `cop_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
     if (!OfflineSessionStore.isOfflineCanvas(canvas?.id)) rememberOpId(localClientOpsRef.current, clientOpId);
     const baseSeq = getLatestSeq();
+    if (tiles?.length) liveLayersRef.current?.noteTiles(layerId, tiles);
     if (tiles?.length) {
       const latestUndo = !isUndo && actionDesc !== 'REDO' ? scopedUndoRef.current.peekLatestForLayer(layerId) : undefined;
       const before = explicitBeforeTiles ?? latestUndo?.beforeTiles;
@@ -1834,6 +1847,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     transform: (_mode?: DistortMode) => {},
     stepSize: (_direction: 1 | -1) => {},
     stepOpacity: (_direction: 1 | -1) => {},
+    varyBrush: () => {},
+    revertBrushVariation: () => {},
     toggleTransparentColor: () => {},
     vectorKey: (_ev: KeyboardEvent): boolean => false,
     selectionKey: (_ev: KeyboardEvent): boolean => false,
@@ -2047,11 +2062,13 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     refreshLayerThumbnail,
     canEditPixels,
     rejectAdjustmentPixels,
+    livePaintBlock: (layer) => liveLayersRef.current?.paintBlockMessage(layer) ?? null,
+    liveTransform: (layerId, step) => liveLayersRef.current?.handleTransform(layerId, step) ?? null,
     warn,
     selectTool: (tool) => handleSelectTool(tool),
     requestRender: () => requestRenderRef.current(),
   };
-  const liquify = useLiquifyTool(toolCtx);
+  const liquify = useLiquifyTool(toolCtx, selectedLayerIdsRef);
   const shapes = useShapeTools(toolCtx);
   const { shapeSubtype, setShapeSubtype, shapeFillMode, setShapeFillMode, shapeLineWidth, setShapeLineWidth, shapeCornerRadius, setShapeCornerRadius, shapePolygonSides, setShapePolygonSides, gradientConfig, setGradientConfig } = shapes;
   const selection = useSelectionTools(toolCtx);
@@ -2123,7 +2140,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     },
   }));
   useEffect(() => registerColorDropController(colorDrop, () => colorDropDepsRef.current.fill.bucketTolerance), [colorDrop]);
-  const { bucketReference, setBucketReference, bucketTolerance, setBucketTolerance, bucketExpand, setBucketExpand, bucketMode, setBucketMode, smartFillReference, setSmartFillReference, gapClosingRadius, setGapClosingRadius, expandRadius, setExpandRadius } = fill;
+  const { bucketReference, setBucketReference, bucketTolerance, setBucketTolerance, bucketExpand, setBucketExpand, bucketGap, setBucketGap, bucketMode, setBucketMode, smartFillReference, setSmartFillReference, gapClosingRadius, setGapClosingRadius, expandRadius, setExpandRadius } = fill;
   const { lassoFillErase, setLassoFillErase } = fill;
   const vector = useVectorTools(toolCtx);
   const {
@@ -3060,6 +3077,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
 
       // 6.1 Initialize Rulers
       RulerManager.getInstance().initDimensions(canvas.width, canvas.height);
+      RulerManager.getInstance().loadCanvasGrid(canvas.id, loadCanvasGrid(canvas.id));
 
       // 6. Stroke Pipeline with Tile Dirty Detection & Zero-Latency Ping-Pong
       const pipeline = new StrokePipeline(brushRenderer, layerManager, viewport, {
@@ -3676,6 +3694,44 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     brushRendererRef.current?.setProperties(next);
   };
 
+  // 筆刷隨機變化: nudge the current brush and colour; every press starts from the same base, revert goes back
+  const brushVariationSessionRef = useRef<BrushVariationSession | null>(null);
+  const [brushVariation, setBrushVariationState] = useState<BrushVariationAmounts>(() => loadBrushVariation());
+  const [brushVariationRevertable, setBrushVariationRevertable] = useState(false);
+  const setBrushVariation = (amounts: BrushVariationAmounts) => {
+    const next = normalizeBrushVariation(amounts);
+    setBrushVariationState(next);
+    saveBrushVariation(next);
+  };
+  // Alt+X starts with Alt, which already swapped in the held eyedropper: go back to the brush first
+  const leaveAltEyedropper = () => {
+    const back = altEyedropperBackRef.current;
+    if (!back) return;
+    altEyedropperBackRef.current = null;
+    if (currentToolRef.current === 'eyedropper') handleSelectTool(back);
+  };
+  const varyBrush = () => {
+    leaveAltEyedropper();
+    if (!isBrushTool(currentToolRef.current)) return;
+    const session = (brushVariationSessionRef.current ??= new BrushVariationSession());
+    const current = brushPropsRef.current ?? brushProps;
+    const varied = session.vary(current, brushVariation, {
+      maxSize: MAX_BRUSH_SIZE,
+      keepColor: Boolean(current.isEraser) || currentToolRef.current === 'eraser',
+    });
+    handleBrushPropsChange(varied);
+    setBrushVariationRevertable(true);
+  };
+  const revertBrushVariation = () => {
+    leaveAltEyedropper();
+    const session = brushVariationSessionRef.current;
+    const base = session?.revert(brushPropsRef.current ?? brushProps);
+    setBrushVariationRevertable(false);
+    if (base) handleBrushPropsChange(base);
+  };
+  const canRevertBrushVariation = brushVariationRevertable
+    && Boolean(brushVariationSessionRef.current?.canRevert(brushProps));
+
   function applySubTool(sub: SubToolDef, preset?: BrushProperties) {
     const params = subToolStore.getSubToolParams(sub.id);
     applyingSubToolRef.current = true;
@@ -3684,6 +3740,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       // The reference choice (marked layers / visible / current) is global: switching tools keeps it.
       if (params.bucketTolerance !== undefined) setBucketTolerance(params.bucketTolerance);
       if (params.bucketExpand !== undefined) setBucketExpand(params.bucketExpand);
+      if (sub.id === 'fill_bucket') setBucketGap(params.bucketGap ?? 0);
       if (params.gapClosingRadius !== undefined) setGapClosingRadius(params.gapClosingRadius);
       if (params.expandRadius !== undefined) setExpandRadius(params.expandRadius);
       if (sub.id === 'fill_lasso') {
@@ -3826,7 +3883,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     switch (id) {
       case 'fill_bucket':
         if (bucketMode !== 'click') return;
-        params = { bucketMode, bucketTolerance, bucketExpand };
+        params = { bucketMode, bucketTolerance, bucketExpand, bucketGap };
         break;
       case 'fill_enclose':
         params = {
@@ -3860,7 +3917,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     if (Object.entries(params).some(([key, value]) => !Object.is(value, saved[key] ?? null))) {
       subToolStore.updateSubToolParams(id, params);
     }
-  }, [subToolState.activeSubToolId, appliedSubToolId, currentTool, bucketMode, bucketTolerance, bucketExpand,
+  }, [subToolState.activeSubToolId, appliedSubToolId, currentTool, bucketMode, bucketTolerance, bucketExpand, bucketGap,
     gapClosingRadius, expandRadius, brushProps.antiAlias, brushProps.eraserMode, brushProps.opacity, brushProps.minSize, brushProps.dynamics, lassoOutlineEnabled, lassoFillErase, brushProps.size]);
 
   useEffect(() => {
@@ -3966,6 +4023,39 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     });
     setSelectedBrushId(preset.id);
   };
+
+  // 工作流按鈕: the buttons read and put back tool + brush + colour through this host
+  const workflowHostRef = useRef<WorkflowHost | null>(null);
+  workflowHostRef.current = {
+    capture: () => {
+      const props = brushPropsRef.current ?? brushProps;
+      const subToolId = subToolState.activeSubToolId;
+      const brush = selectedBrushId && isBrushTool(currentToolRef.current)
+        ? getBrushLibrary().brushes.find((item) => item.id === selectedBrushId) ?? null
+        : null;
+      const sub = findSubTool(subToolId);
+      const name = brush ? brushDisplayName(brush, t) : sub ? getLocalizedSubTool(sub.id, t).label : subToolId;
+      return { name, subToolId, brushId: brush?.id ?? null, color: props.color, size: props.size, opacity: props.opacity };
+    },
+    apply: (preset) => {
+      const brush = preset.brushId ? getBrushLibrary().brushes.find((item) => item.id === preset.brushId) : undefined;
+      if (brush) handleApplyPreset(brush);
+      else {
+        if (findSubTool(preset.subToolId as SubToolId)) handleSelectSubTool(preset.subToolId as SubToolId);
+        if (preset.brushId) warn(t.quickActions.workflowMissingBrush, 2000);
+      }
+      const patch: Partial<BrushProperties> = {};
+      if (preset.color) patch.color = preset.color;
+      if (preset.opacity !== null) patch.opacity = preset.opacity;
+      if (Object.keys(patch).length) handleBrushPropsChange(patch);
+      if (preset.size !== null && isBrushTool(currentToolRef.current)) setSizeValue(preset.size);
+      if (preset.color) recordUsedColor(preset.color);
+    },
+  };
+  useEffect(() => registerWorkflowHost({
+    capture: () => workflowHostRef.current!.capture(),
+    apply: (preset) => workflowHostRef.current?.apply(preset),
+  }), []);
 
   const [savePreset, setSavePreset] = useState<{ id: string; name: string } | null>(null);
   useEffect(() => {
@@ -4242,7 +4332,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   };
 
   /** Text and vector layers are redrawn from their text or strokes, which would wipe a filter out */
-  const isRedrawnLayer = (layer: LayerModel | null | undefined) => layer?.layerType === 'text' || layer?.layerType === 'vector';
+  const isRedrawnLayer = (layer: LayerModel | null | undefined) =>
+    layer?.layerType === 'text' || layer?.layerType === 'vector' || isDrivenLiveLayer(layer);
 
   const getFilterLayers = (def?: ReturnType<typeof getFilter>) => {
     if (!canvas || !isEngineReady || transformLayerIdRef.current) return [];
@@ -5939,6 +6030,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       const cur = brushPropsRef.current?.opacity ?? 1;
       handleBrushPropsChange({ opacity: Math.max(0.01, Math.min(1, Math.round((cur + direction * 0.05) * 100) / 100)) });
     },
+    varyBrush,
+    revertBrushVariation,
     // C: flip between the drawing colour and the transparent colour
     toggleTransparentColor: () => handleBrushPropsChange({ isEraser: !brushPropsRef.current?.isEraser }),
     vectorKey: handleVectorKey,
@@ -6219,6 +6312,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       ) {
         layerManagerRef.current.applyTiles(latestBroadcastOp.layerId, payload.tiles, concurrency, predecoded);
         layerManagerRef.current.markRemoteActivity(latestBroadcastOp.layerId, payload.tiles);
+        liveLayersRef.current?.noteTiles(latestBroadcastOp.layerId, payload.tiles);
+        if (isDrivenLiveLayer(layersRef.current.find((l) => l.id === latestBroadcastOp.layerId))) liveLayersRef.current?.noteForeignEdit(latestBroadcastOp.layerId);
       } else if (
         (latestBroadcastOp.opType === 'STROKE' || latestBroadcastOp.opType === 'ERASE') &&
         payload?.samplePoints &&
@@ -7997,6 +8092,57 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     get clearActiveLayerWithUndo() { return clearActiveLayerWithUndo; },
   });
 
+  /** Ctrl+drag on a free-transform corner hands the box over to 遠近歪斜 */
+  const [perspectiveHandoff, setPerspectiveHandoff] = useState<{ affine: { a: number; b: number; c: number; d: number; e: number; f: number }; corner: number; clientX: number; clientY: number; at: number } | null>(null);
+
+  // ---------- 依顏色拆分圖層 ----------
+  const [splitColorLayerId, setSplitColorLayerId] = useState<string | null>(null);
+  const splitByColor = useSplitLayerByColor({
+    layersRef, layerManagerRef, scopedUndoRef, userRef, t, warn,
+    onCreateLayer, onUpdateLayerProps, onReorderLayer, onSelectLayer,
+    snapshotLayerTiles: async (l) => (await snapshotLayerContent(l)).tiles,
+    waitForLayerItem, commitTilePatch, updateUndoRedoState, trackAutoActionEdit,
+  });
+  const liveLayers = useLiveLayers({
+    canvasId: canvas?.id ?? null,
+    canvasWidth: canvas?.width ?? 0,
+    canvasHeight: canvas?.height ?? 0,
+    dpi: canvas?.dpi,
+    layers,
+    layersRef,
+    layerManagerRef,
+    tileSize: () => tileEngineRef.current?.tileSize ?? 256,
+    scopedUndoRef,
+    userId: () => userRef.current?.id || user?.id || 'guest',
+    t,
+    warn,
+    isEngineReady,
+    isLoaded: () => isEngineReady && !isReplayingRef.current && lastReplayedCanvasIdRef.current === canvas?.id,
+    isRoom: !isOffline || isP2PRoomActive,
+    readOnly: isGuest || isCanvasViewer,
+    canEditPixels,
+    canManageLayer,
+    isTransforming: (id) => transformLayerIdRef.current === id,
+    onCreateLayer: onCreateLayer ? (...args) => onCreateLayer(...args) : undefined,
+    onUpdateLayerProps,
+    onSelectLayer,
+    deleteLayer: (id) => deleteLayerWithUndo(id),
+    addMaskFromSelection: async (id) => {
+      await addLayerMask(id);
+      return layersRef.current.some((l) => l.layerType === 'mask' && l.parentId === id);
+    },
+    hasSelection: () => Boolean(selectionEngineRef.current?.hasSelection()),
+    commitTilePatch: (id, tiles, isUndo, desc) => commitTilePatch(id, tiles, isUndo, desc),
+    waitForLayerItem,
+    requestRender: () => requestRenderRef.current(),
+    updateUndoRedoState,
+  });
+  liveLayersRef.current = liveLayers;
+  const openSplitByColor = (layerId: string) => {
+    if (autoActionBusyRef.current || canvasBusyLock.isLocked() || isGuest || isCanvasViewer) return;
+    setSplitColorLayerId(layerId);
+  };
+
   shortcutActionsRef.current.mergeLayers = mergeLayersFromUser;
   shortcutActionsRef.current.groupLayers = groupLayers;
   shortcutActionsRef.current.copyLayers = copyLayers;
@@ -8496,6 +8642,23 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   });
 
   // Pointer & touch input: layer checks, tool routing and navigation gestures (workspace/tools/useCanvasPointer)
+  // Ctrl+Shift+click (or a long press set to it): switch to the topmost layer with ink under the pointer
+  const pickLayerUnder = async (clientX: number, clientY: number) => {
+    const lm = layerManagerRef.current;
+    const at = viewportRef.current?.screenToCanvas(clientX, clientY);
+    if (!lm || !at) return;
+    const id = await lm.pickLayerAt(at.x, at.y);
+    const layer = id ? layersRef.current.find((l) => l.id === id) : undefined;
+    if (!layer) {
+      warn(t.layers.layerPickNone, 1400);
+      return;
+    }
+    if (layer.id !== activeLayerRef.current?.id) onSelectLayer?.(layer.id);
+    warn(t.layers.layerPicked.replace('{name}', layer.name), 1400);
+  };
+
+  // a tap that switched to the eraser switches back to the tool it came from
+  const touchEraserBackRef = useRef<ToolType>('brush');
   const pointer = useCanvasPointer(toolCtx, { brush, liquify, shapes, selection, fill, vector, transform }, {
     lassoOutline: outlineBrush,
     setEraserHover,
@@ -8518,6 +8681,24 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     onQuickFitCanvas: () => {
       fitViewport(true);
     },
+    onTouchTapAction: (action) => {
+      const names = t.touchGestures.tapActionNames;
+      if (action === 'deselect') shortcutActionsRef.current.clearSelection();
+      else if (action === 'layerAbove' || action === 'layerBelow') {
+        const sorted = [...(layersRef.current || [])].sort((a, b) => b.sortOrder - a.sortOrder);
+        const idx = sorted.findIndex((l) => l.id === activeLayerRef.current?.id);
+        const next = action === 'layerAbove' ? sorted[idx - 1] : idx === -1 ? undefined : sorted[idx + 1];
+        if (next) onSelectLayer?.(next.id);
+      } else if (action === 'eraser') {
+        if (currentToolRef.current === 'eraser') handleSelectTool(touchEraserBackRef.current);
+        else {
+          if (isBrushTool(currentToolRef.current)) touchEraserBackRef.current = currentToolRef.current;
+          handleSelectTool('eraser');
+        }
+      } else if (action === 'eyedropper') handleSelectTool('eyedropper');
+      else if (action === 'grayscale') toggleGrayscaleView();
+      warn(names[action], 1200);
+    },
     onToggleFullscreen: () => {
       const next = toggleCanvasFullscreen();
       warn(next ? t.touchGestures.fullscreenEntered : t.touchGestures.fullscreenExited, 1800);
@@ -8538,6 +8719,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     // Holding Alt keeps the eyedropper until Alt is released; otherwise go back to the tool it came from
     eyedropperReturnTool: () => (altEyedropperBackRef.current ? null : toolBeforeEyedropperRef.current),
     onSelectLayer,
+    onPickLayer: (clientX, clientY) => { void pickLayerUnder(clientX, clientY); },
     onRequestCreateMyLayer: isOffline ? undefined : onRequestCreateMyLayer,
     onTextTool: (local) => handleTextTool(local),
     pluginTool: {
@@ -8887,6 +9069,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
             onChangeBucketTolerance={setBucketTolerance}
             bucketExpand={bucketExpand}
             onChangeBucketExpand={setBucketExpand}
+            bucketGap={bucketGap}
+            onChangeBucketGap={setBucketGap}
             onSmartFillMode={handleSmartFillModeChange}
             layers={layers}
             smartFillReference={smartFillReference}
@@ -8983,6 +9167,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
           onAddMask={(id) => { if (!autoActionBusyRef.current && !canvasBusyLock.isLocked()) void trackAutoActionEdit(addLayerMask(id)); }}
           onMergeLayers={mergeLayersFromUser}
           onOpenAlign={openAlign}
+          onSplitByColor={openSplitByColor}
+          liveMenuItems={liveLayers.menuItems}
           selectedLayerIds={selectedLayerIds}
           onSelectedLayerIdsChange={setSelectedLayerIds}
           onGroupLayers={(ids) => { if (!autoActionBusyRef.current && !canvasBusyLock.isLocked()) void trackAutoActionEdit(groupLayers(ids)); }}
@@ -9148,6 +9334,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         onBucketTolerance={setBucketTolerance}
         bucketExpand={bucketExpand}
         onBucketExpand={setBucketExpand}
+        bucketGap={bucketGap}
+        onBucketGap={setBucketGap}
         bucketReference={bucketReference}
         onBucketReference={handleBucketReferenceChange}
         layers={layers}
@@ -9615,6 +9803,12 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                           onApply={() => { applyTransform(); selection.refreshSelection(); }}
                           onCancel={cancelTransform}
                           onChangeMode={setDistortMode}
+                          onPerspectiveCornerDrag={(corner, clientX, clientY) => {
+                            // The box so far becomes the starting corners; rows top to bottom, then left to right
+                            const affine = transformBoxAffine(transformInitialBoxRef.current, transformBox);
+                            setPerspectiveHandoff({ affine, corner: { nw: 0, ne: 1, sw: 2, se: 3 }[corner], clientX, clientY, at: Date.now() });
+                            setDistortMode('perspective');
+                          }}
                           canvasToScreen={(cx, cy) => (viewportRef.current ? viewportRef.current.canvasToScreen(cx, cy) : { x: cx, y: cy })}
                           screenToCanvas={(sx, sy) => (viewportRef.current ? viewportRef.current.screenToCanvas(sx, sy) : { x: sx, y: sy })}
                           viewportZoom={viewportState.zoom}
@@ -9853,13 +10047,16 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                         canvasHeight={canvas.height}
                         initialBounds={meshWarpInitialBoundsRef.current}
                         viewportKey={`${viewportState.zoom}:${viewportState.panX}:${viewportState.panY}:${viewportState.rotation}:${viewportState.mirrorX}:${viewportState.mirrorY}`}
-                        onApply={(warped, bounds, warpSource) => {
-                          applyMeshWarp(warped, bounds, undefined, warpSource);
+                        onApply={(warped, bounds, warpSource, warp) => {
+                          applyMeshWarp(warped, bounds, undefined, warpSource, warp);
                           selection.refreshSelection();
                         }}
                         onCancel={cancelTransform}
                         canvasToScreen={(cx, cy) => (viewportRef.current ? viewportRef.current.canvasToScreen(cx, cy) : { x: cx, y: cy })}
                         screenToCanvas={(sx, sy) => (viewportRef.current ? viewportRef.current.screenToCanvas(sx, sy) : { x: sx, y: sy })}
+                        // A hand-over not picked up within a few seconds (the lift failed) is dropped
+                        handoff={distortMode === 'perspective' && perspectiveHandoff && Date.now() - perspectiveHandoff.at < 4000 ? perspectiveHandoff : null}
+                        onHandoffUsed={() => setPerspectiveHandoff(null)}
                       />
                     </Suspense>
                   )}
@@ -10260,6 +10457,22 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
               )}
             </WorkspaceAnimRuntimeConsumer>
           )}
+          {liveLayers.dialogs}
+          {splitColorLayerId && (() => {
+            const target = layers.find((l) => l.id === splitColorLayerId);
+            if (!target) return null;
+            return (
+              <Suspense fallback={null}>
+                <SplitLayerByColorModal
+                  key={target.id}
+                  layerName={target.name}
+                  analyze={() => splitByColor.analyze(target.id)}
+                  onSplit={(settings) => splitByColor.split(target.id, settings)}
+                  onClose={() => { splitByColor.forget(); setSplitColorLayerId(null); }}
+                />
+              </Suspense>
+            );
+          })()}
           {isBrushSettingsOpen && isBrushTool(currentTool) && (
             <Suspense fallback={null}>
               <BrushSettingsModal
@@ -10275,6 +10488,11 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                 onClose={() => setIsBrushSettingsOpen(false)}
                 savePresetName={savePreset && savePreset.id === selectedBrushId ? savePreset.name : null}
                 onSaveToPreset={handleSaveBrushToPreset}
+                variation={brushVariation}
+                onChangeVariation={setBrushVariation}
+                onVary={varyBrush}
+                onRevertVary={revertBrushVariation}
+                canRevertVary={canRevertBrushVariation}
               />
             </Suspense>
           )}
@@ -10490,6 +10708,20 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
           secondaryColor: brushProps.color,
           isEraser: false,
         })}
+        brush={{ size: sizeValue, opacity: brushProps.opacity, flow: brushProps.flow, tipAngle: brushProps.tipAngle ?? 0 }}
+        onBrushChange={({ size, ...rest }) => {
+          if (size !== undefined) setSizeValue(size);
+          if (Object.keys(rest).length) handleBrushPropsChange(rest);
+        }}
+        layers={isDesktopPopupOpen ? layers : undefined}
+        activeLayerId={activeLayer?.id ?? null}
+        onSelectLayer={(id) => { if (!autoActionBusyRef.current && !canvasBusyLock.isLocked()) onSelectLayer?.(id); }}
+        onToggleLayerVisible={(layer) => {
+          if (canvasBusyLock.isLocked()) return;
+          if (isOffline) updateLayerPropsFromPanel(layer.id, { isVisible: !layer.isVisible });
+          else onToggleVisibility?.(layer);
+        }}
+        onLayerOpacity={(id, opacity) => { if (!canvasBusyLock.isLocked()) updateLayerPropsFromPanel(id, { opacity }); }}
       />
 
       {!alignDocked && <ToolDockSlot host={toolDockHosts.align} />}

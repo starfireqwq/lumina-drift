@@ -25,6 +25,7 @@ import { PluginV3BridgeManager, type BridgeInvokeRequest } from './pluginV3Bridg
 import { LocalMcpServer } from './mcpServer';
 import { AUTOSAVE_KEEP, autoSaveStem, nextAutoSaveName, parseAutoSaveName, planAutoSavePrune, sortAutoSaveVersions } from './autosaveVersions';
 import { addAuthorizedProjectPath, getAuthorizedProjectPathKey, normalizeProjectPathKey, parseAuthorizedProjectPaths } from './projectPathAuthorization';
+import { nextIncrementalName } from './incrementalSave';
 import {
   readLuminaNative,
   writeLuminaZipNative,
@@ -998,6 +999,30 @@ ipcMain.handle('lumina:pick-save-path', (event, payload: {
 }) => {
   if (!isAuthorizedMainSender(event)) return { canceled: true };
   return pickProjectSavePath(payload.defaultName, resolveProjectSaveFormat(payload.preferredFormat), true);
+});
+
+// Save Incremental Version: the next free numbered name next to a file the user already chose
+// (畫作_001.lumina → 畫作_002.lumina). Only a sibling of an authorized project path, never an existing file.
+ipcMain.handle('lumina:incremental-save-path', async (event, existingFilePath: unknown) => {
+  if (!isAuthorizedMainSender(event) || typeof existingFilePath !== 'string' || !isAuthorizedProjectPath(existingFilePath)) {
+    return { ok: false as const };
+  }
+  const source = path.resolve(existingFilePath);
+  const dir = path.dirname(source);
+  const dirStat = await fs.promises.stat(dir).catch(() => null);
+  if (!dirStat?.isDirectory()) return { ok: false as const };
+  let name = path.basename(source);
+  for (let tries = 0; tries < 1000; tries++) {
+    name = nextIncrementalName(name);
+    const candidate = path.join(dir, name);
+    if (getAuthorizedProjectPathKey(candidate) === undefined) return { ok: false as const };
+    const taken = await fs.promises.lstat(candidate).then(() => true, () => false);
+    if (!taken) {
+      registerAuthorizedProjectPath(candidate);
+      return { ok: true as const, filePath: candidate };
+    }
+  }
+  return { ok: false as const };
 });
 
 ipcMain.handle('lumina:bind-dropped-project', async (event, filePath: unknown) => {

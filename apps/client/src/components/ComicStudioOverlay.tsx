@@ -8,6 +8,8 @@ import {
   Maximize2,
   MessageCircle,
   MessageSquare,
+  Merge,
+  MousePointer2,
   Move,
   Plus,
   RotateCcw,
@@ -40,6 +42,10 @@ import {
   resolveBalloonTailParams,
 } from '../utils/comicBubbleGeometry';
 import { clampFloatingToolbarPosition, type FloatingToolbarPosition } from '../utils/floatingToolbar';
+import {
+  cutPanel, distanceToPolygon, gutterForCut, mergePanels, PANEL_GUTTER_MAX, pointInConvex, polygonBounds, rectPolygon,
+  segmentCrossesPolygon, snapCutAngle, DEFAULT_PANEL_GUTTERS, type PanelGutters, type PanelPoint,
+} from '../engine/comicPanelCut';
 
 export type { BalloonShape, TextOrientation, ComicBalloonItem };
 
@@ -51,7 +57,32 @@ export interface ComicPanelItem {
   height: number;
   borderWidth: number;
   borderColor: string;
+  /** A cut panel: its corners in canvas px; x / y / width / height are then their box */
+  points?: PanelPoint[];
 }
+
+const panelPolygon = (p: ComicPanelItem) => p.points ?? rectPolygon(p.x, p.y, p.width, p.height);
+
+/** A cut panel follows its box when moved or resized */
+function fitPanelPoints(orig: ComicPanelItem, next: ComicPanelItem): ComicPanelItem {
+  if (!orig.points || next === orig) return next;
+  const sx = orig.width > 0 ? next.width / orig.width : 1;
+  const sy = orig.height > 0 ? next.height / orig.height : 1;
+  return { ...next, points: orig.points.map((pt) => ({ x: next.x + (pt.x - orig.x) * sx, y: next.y + (pt.y - orig.y) * sy })) };
+}
+
+const GUTTER_KEY = 'atelier_comic_gutters_v1';
+function loadGutters(): PanelGutters {
+  try {
+    const raw = JSON.parse(localStorage.getItem(GUTTER_KEY) || 'null');
+    const pick = (v: unknown, d: number) => (typeof v === 'number' && Number.isFinite(v) ? Math.max(0, Math.min(PANEL_GUTTER_MAX, v)) : d);
+    return { horizontal: pick(raw?.horizontal, DEFAULT_PANEL_GUTTERS.horizontal), vertical: pick(raw?.vertical, DEFAULT_PANEL_GUTTERS.vertical) };
+  } catch {
+    return { ...DEFAULT_PANEL_GUTTERS };
+  }
+}
+
+type PanelMode = 'select' | 'cut' | 'merge';
 
 interface ComicStudioOverlayProps {
   currentTool: ToolType;
@@ -241,6 +272,20 @@ export const ComicStudioOverlay: React.FC<ComicStudioOverlayProps> = ({
   const [panels, setPanels] = useState<ComicPanelItem[]>([]);
 
   const [activePanelId, setActivePanelId] = useState<string | null>(null);
+  // 分格切割／合併: drag a line across panels
+  const [panelMode, setPanelMode] = useState<PanelMode>('select');
+  const [gutters, setGuttersState] = useState<PanelGutters>(loadGutters);
+  const [cutLine, setCutLine] = useState<{ a: PanelPoint; b: PanelPoint; pointerId: number } | null>(null);
+  const [panelNotice, setPanelNotice] = useState<string | null>(null);
+  const setGutters = (next: PanelGutters) => {
+    setGuttersState(next);
+    try { localStorage.setItem(GUTTER_KEY, JSON.stringify(next)); } catch { /* not kept */ }
+  };
+  useEffect(() => {
+    if (!panelNotice) return;
+    const id = window.setTimeout(() => setPanelNotice(null), 2600);
+    return () => window.clearTimeout(id);
+  }, [panelNotice]);
 
   // Balloons & Text Items
   const [balloons, setBalloons] = useState<ComicBalloonItem[]>([]);
@@ -460,7 +505,7 @@ export const ComicStudioOverlay: React.FC<ComicStudioOverlayProps> = ({
         const dy = (e.clientY - startScreen.y) / viewportZoom;
 
         setPanels((prev) =>
-          prev.map((p) => {
+          prev.map((p) => (p.id !== panelId ? p : fitPanelPoints(origPanel, ((p: ComicPanelItem): ComicPanelItem => {
             if (p.id !== panelId) return p;
             if (mode === 'move') {
               return {
@@ -520,7 +565,7 @@ export const ComicStudioOverlay: React.FC<ComicStudioOverlayProps> = ({
               return { ...p, y: Math.round(origPanel.y + (origPanel.height - newH)), height: newH };
             }
             return p;
-          })
+          })(p))))
         );
         return;
       }
@@ -672,6 +717,84 @@ export const ComicStudioOverlay: React.FC<ComicStudioOverlayProps> = ({
     };
   };
 
+  /** Pointer → canvas px (the overlay shares the canvas view's screen space) */
+  const pointerToCanvas = (e: React.PointerEvent): PanelPoint | null => {
+    const box = overlayRef.current?.getBoundingClientRect();
+    if (!box) return null;
+    const { ux, uy, vx, vy, det } = getCanvasBasis(canvasToScreen);
+    if (Math.abs(det) < 1e-8) return null;
+    const o = canvasToScreen(0, 0);
+    const sx = e.clientX - box.left - o.x;
+    const sy = e.clientY - box.top - o.y;
+    return { x: (sx * vy - sy * vx) / det, y: (ux * sy - uy * sx) / det };
+  };
+
+  const startCutLine = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    const at = pointerToCanvas(e);
+    if (!at) return;
+    e.stopPropagation();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    setCutLine({ a: at, b: at, pointerId: e.pointerId });
+  };
+  const moveCutLine = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!cutLine || cutLine.pointerId !== e.pointerId) return;
+    const at = pointerToCanvas(e);
+    if (at) setCutLine({ ...cutLine, b: e.shiftKey ? snapCutAngle(cutLine.a, at) : at });
+  };
+  const endCutLine = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!cutLine || cutLine.pointerId !== e.pointerId) return;
+    const { a, b } = cutLine;
+    setCutLine(null);
+    if (Math.hypot(b.x - a.x, b.y - a.y) * viewportZoom < 6) return;
+    if (panelMode === 'cut') applyPanelCut(a, b);
+    else if (panelMode === 'merge') applyPanelMerge(a, b);
+  };
+
+  const applyPanelCut = (a: PanelPoint, b: PanelPoint) => {
+    const gutter = gutterForCut(a, b, gutters);
+    const stamp = Date.now().toString(36);
+    let cut = 0;
+    const next: ComicPanelItem[] = [];
+    for (const p of panels) {
+      const poly = panelPolygon(p);
+      const pieces = segmentCrossesPolygon(poly, a, b) ? cutPanel(poly, a, b, gutter) : null;
+      if (!pieces) { next.push(p); continue; }
+      cut++;
+      pieces.forEach((points, i) => {
+        const box = polygonBounds(points);
+        next.push({ ...p, id: `${p.id}_${stamp}${i}`, points, x: box.x, y: box.y, width: box.width, height: box.height });
+      });
+    }
+    if (!cut) { setPanelNotice(t.comic.panelCutMissed); return; }
+    setPanels(next);
+    setActivePanelId(null);
+    setActiveLayout('');
+  };
+
+  const applyPanelMerge = (a: PanelPoint, b: PanelPoint) => {
+    // the first two panels along the drag
+    const hit: ComicPanelItem[] = [];
+    const steps = Math.max(16, Math.ceil(Math.hypot(b.x - a.x, b.y - a.y) / 4));
+    for (let i = 0; i <= steps && hit.length < 2; i++) {
+      const pt = { x: a.x + ((b.x - a.x) * i) / steps, y: a.y + ((b.y - a.y) * i) / steps };
+      const p = panels.find((q) => pointInConvex(panelPolygon(q), pt));
+      if (p && !hit.includes(p)) hit.push(p);
+    }
+    if (hit.length < 2) { setPanelNotice(t.comic.panelMergeFailed); return; }
+    const [pa, pb] = hit.map(panelPolygon);
+    const gap = Math.min(...pa.map((pt) => distanceToPolygon(pb, pt)), ...pb.map((pt) => distanceToPolygon(pa, pt)));
+    const merged = mergePanels(pa, pb, Math.min(PANEL_GUTTER_MAX, Math.max(gutters.horizontal, gutters.vertical, gap) + 2));
+    if (!merged) { setPanelNotice(t.comic.panelMergeFailed); return; }
+    const box = polygonBounds(merged);
+    const isRect = merged.length === 4 && merged.every((pt) => (Math.abs(pt.x - box.x) < 1e-6 || Math.abs(pt.x - box.x - box.width) < 1e-6)
+      && (Math.abs(pt.y - box.y) < 1e-6 || Math.abs(pt.y - box.y - box.height) < 1e-6));
+    const joined: ComicPanelItem = { ...hit[0], x: box.x, y: box.y, width: box.width, height: box.height, points: isRect ? undefined : merged };
+    setPanels(panels.filter((p) => p !== hit[1]).map((p) => (p === hit[0] ? joined : p)));
+    setActivePanelId(joined.id);
+    setActiveLayout('');
+  };
+
   const startDrag = (
     mode: DragMode,
     balloon: ComicBalloonItem,
@@ -707,7 +830,15 @@ export const ComicStudioOverlay: React.FC<ComicStudioOverlayProps> = ({
       for (const p of panels) {
         ctx.strokeStyle = p.borderColor;
         ctx.lineWidth = p.borderWidth;
-        ctx.strokeRect(p.x, p.y, p.width, p.height);
+        if (p.points) {
+          ctx.lineJoin = 'miter';
+          ctx.beginPath();
+          p.points.forEach((pt, i) => (i ? ctx.lineTo(pt.x, pt.y) : ctx.moveTo(pt.x, pt.y)));
+          ctx.closePath();
+          ctx.stroke();
+        } else {
+          ctx.strokeRect(p.x, p.y, p.width, p.height);
+        }
       }
     }
 
@@ -736,6 +867,23 @@ export const ComicStudioOverlay: React.FC<ComicStudioOverlayProps> = ({
     <div ref={overlayRef} className="absolute inset-0 pointer-events-none z-30 select-none overflow-hidden">
       {/* 1. Comic Panels Overlay (what is shown is what gets baked) */}
       {isPanelActive && panels.map((p, idx) => {
+        if (p.points) {
+          const isSelectedPoly = activePanelId === p.id;
+          const pts = p.points.map((pt) => canvasToScreen(pt.x, pt.y));
+          return (
+            <svg key={p.id} data-panel-id={p.id} className="absolute inset-0 h-full w-full overflow-visible pointer-events-none">
+              <polygon
+                points={pts.map((pt) => `${pt.x},${pt.y}`).join(' ')}
+                fill="transparent"
+                stroke={isSelectedPoly ? '#6366F1' : p.borderColor}
+                strokeWidth={Math.max(1, p.borderWidth * viewportZoom)}
+                strokeLinejoin="miter"
+                style={{ pointerEvents: panelMode === 'select' ? 'all' : 'none', cursor: 'move' }}
+                onPointerDown={(e) => startPanelDrag('move', p, e)}
+              />
+            </svg>
+          );
+        }
         const screenPos = canvasToScreen(p.x, p.y);
         const screenW = p.width * viewportZoom;
         const screenH = p.height * viewportZoom;
@@ -817,6 +965,35 @@ export const ComicStudioOverlay: React.FC<ComicStudioOverlayProps> = ({
           </div>
         );
       })}
+
+      {/* 1b. 分格切割／合併: a drag anywhere draws the line */}
+      {isPanelActive && panelMode !== 'select' && (
+        <div
+          data-testid="comic-panel-cut-surface"
+          className="absolute inset-0 pointer-events-auto cursor-crosshair touch-none"
+          onPointerDown={startCutLine}
+          onPointerMove={moveCutLine}
+          onPointerUp={endCutLine}
+          onPointerCancel={() => setCutLine(null)}
+        >
+          {cutLine && (() => {
+            const a = canvasToScreen(cutLine.a.x, cutLine.a.y);
+            const b = canvasToScreen(cutLine.b.x, cutLine.b.y);
+            const color = panelMode === 'cut' ? '#F43F5E' : '#10B981';
+            return (
+              <svg className="absolute inset-0 h-full w-full overflow-visible pointer-events-none">
+                <line x1={a.x} y1={a.y} x2={b.x} y2={b.y} stroke="#000" strokeOpacity={0.5} strokeWidth={4} />
+                <line x1={a.x} y1={a.y} x2={b.x} y2={b.y} stroke={color} strokeWidth={2} strokeDasharray="8 5" />
+              </svg>
+            );
+          })()}
+        </div>
+      )}
+      {isPanelActive && panelNotice && (
+        <div role="status" className="absolute left-1/2 top-16 -translate-x-1/2 rounded-full border border-amber-500/40 bg-neutral-900/90 px-3 py-1 text-[11px] text-amber-200 shadow pointer-events-none">
+          {panelNotice}
+        </div>
+      )}
 
       {/* 2. Comic Balloons & Vector Text Overlay (WYSIWYG SVG matching bake pipeline) */}
       {!isPanelActive &&
@@ -1243,6 +1420,39 @@ export const ComicStudioOverlay: React.FC<ComicStudioOverlayProps> = ({
               <Plus className="w-3.5 h-3.5" />
               <span>{t.common.add}</span>
             </button>
+
+            <div className="h-4 w-px bg-neutral-700 mx-1 shrink-0" />
+            <div role="radiogroup" aria-label={t.comic.panelMode} className="flex items-center gap-0.5 rounded-xl bg-neutral-900/80 p-0.5 border border-neutral-700 shrink-0">
+              {([
+                ['select', t.comic.panelModeSelect, MousePointer2, t.comic.panelModeSelect],
+                ['cut', t.comic.panelModeCut, Scissors, t.comic.panelCutHint],
+                ['merge', t.comic.panelModeMerge, Merge, t.comic.panelMergeHint],
+              ] as const).map(([id, label, Icon, hint]) => (
+                <button key={id} type="button" role="radio" aria-checked={panelMode === id} title={hint}
+                  data-testid={`comic-panel-mode-${id}`}
+                  onClick={() => { setPanelMode(id); setCutLine(null); }}
+                  className={`flex items-center gap-1 rounded-lg px-2 py-0.5 transition ${panelMode === id ? 'bg-indigo-600 text-white' : 'text-neutral-300 hover:bg-neutral-800'}`}>
+                  <Icon className="w-3.5 h-3.5" /><span>{label}</span>
+                </button>
+              ))}
+            </div>
+            {panelMode === 'cut' && (
+              <div className="flex items-center gap-1.5 bg-neutral-900/80 px-2 py-0.5 rounded-xl border border-neutral-700 shrink-0" title={t.comic.panelCutHint}>
+                {([
+                  ['horizontal', t.comic.panelGutterH],
+                  ['vertical', t.comic.panelGutterV],
+                ] as const).map(([key, label]) => (
+                  <label key={key} className="flex items-center gap-1 text-[11px] text-neutral-400">
+                    <span>{label}</span>
+                    <input type="number" min={0} max={PANEL_GUTTER_MAX} step={1} value={gutters[key]}
+                      data-testid={`comic-gutter-${key}`}
+                      onChange={(e) => { const v = Number(e.target.value); if (Number.isFinite(v)) setGutters({ ...gutters, [key]: Math.max(0, Math.min(PANEL_GUTTER_MAX, v)) }); }}
+                      className="atelier-field !h-5 w-12 px-1 font-mono text-[11px] tabular-nums" />
+                    <span>px</span>
+                  </label>
+                ))}
+              </div>
+            )}
 
             {activePanelId && (
               <>

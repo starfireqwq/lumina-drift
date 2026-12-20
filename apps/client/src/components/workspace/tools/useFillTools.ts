@@ -15,6 +15,7 @@ import { applyColorOutline, type OutlineSettings } from '../../../engine/colorOu
 import { buildColorDropThresholdMap, type ColorDropThresholdMap } from '../../../engine/colorDropThresholdMap';
 import { TILE_SIDE, tiledBucketFill } from '../../../engine/tiledBucketFill';
 import { tiledGapClosedFill } from '../../../engine/tiledGapClosingFill';
+import { clampGapPx } from '../../../engine/gapClosingFill';
 import type { LayerManager, PixiLayerItem, Rect } from '../../../engine/LayerManager';
 import { LayerHierarchy } from '../../../engine/layerHierarchy';
 import {
@@ -268,6 +269,9 @@ export function useFillTools(ctx: ToolContext) {
   const markedReferenceIds = (lm: LayerManager) => referenceLayerIds.filter((id) => lm.isGroup(id) || lm.getLayerItem(id));
   const [bucketTolerance, setBucketTolerance] = useState<number>(32);
   const [bucketExpand, setBucketExpand] = useState<number>(1);
+  /** Click fill gap closing (px, 0 = off): a line drawing that is not quite closed still fills one shape. */
+  const [bucketGap, setBucketGapState] = useState<number>(0);
+  const setBucketGap = (gap: number) => setBucketGapState(clampGapPx(gap));
   /** Reference fills also take the thin slivers where lineart strokes converge or cross. */
   const [bucketFillSlivers, setBucketFillSliversState] = useState<boolean>(() => {
     try { return localStorage.getItem('atelier_bucket_fill_slivers') !== '0'; } catch { return true; }
@@ -744,7 +748,7 @@ export function useFillTools(ctx: ToolContext) {
     fromColorDrop?: boolean;
     /** ColorDrop: look at this reference instead of the bucket's ('all' = every visible layer) */
     reference?: BucketReferenceOverride;
-    /** ColorDrop: close line gaps up to 2 × gap px */
+    /** ColorDrop: close line gaps up to 2 × gap px (instead of the bucket's own gap) */
     gap?: number;
     /** ColorDrop: grow the fill this many px under the line art (instead of the bucket's expand) */
     expand?: number;
@@ -815,7 +819,7 @@ export function useFillTools(ctx: ToolContext) {
     if (!isRectEmpty?.({ x: 0, y: 0, w: W, h: H })) {
       if (tiled) {
         const readOne = async (rect: Rect) => (await read([rect]))[0];
-        // ColorDrop gap closing a tile at a time; falls back to the plain fill (thin strip, seamless tiling)
+        // Gap closing a tile at a time; falls back to the plain fill (thin strip, seamless tiling)
         const gapFill = extra.gap && extra.gap > 0 && !wrap
           ? await tiledGapClosedFill(W, H, seeds, tolerance, extra.gap, expand, readOne, current, { isRectEmpty })
           : null;
@@ -961,7 +965,8 @@ export function useFillTools(ctx: ToolContext) {
     const erase = !overrides.color && Boolean(brushProps.isEraser);
     const opacity = overrides.opacity ?? brushProps.opacity;
     const tolerance = overrides.tolerance ?? bucketTolerance;
-    const exactThreshold = !(overrides.expand ?? bucketExpand) && !(overrides.gap && overrides.gap > 0 && !wrap);
+    const gap = overrides.gap ?? bucketGap;
+    const exactThreshold = !(overrides.expand ?? bucketExpand) && !(gap > 0 && !wrap);
     if (cached && !exactThreshold) {
       cached.retained = false;
       cached = null;
@@ -1021,7 +1026,7 @@ export function useFillTools(ctx: ToolContext) {
         cached.retained = false;
         cached = null;
       }
-      region ??= await computeBucketRegion(source, tolerance, wrap, W, H, { gap: overrides.gap, expand: overrides.expand });
+      region ??= await computeBucketRegion(source, tolerance, wrap, W, H, { gap, expand: overrides.expand });
       if (!region) return null;
       if (bucketFillSlivers && reference !== 'none' && !wrap) {
         region = await absorbRegionSlivers(source, region, { x: clickX, y: clickY }, tolerance, W, H,
@@ -1656,6 +1661,7 @@ export function useFillTools(ctx: ToolContext) {
     bucketReference, setBucketReference,
     bucketTolerance, setBucketTolerance,
     bucketExpand, setBucketExpand,
+    bucketGap, setBucketGap,
     bucketMode, setBucketMode,
     lassoFillErase, setLassoFillErase,
     confirmSoloFullFill, updateConfirmSoloFullFill,

@@ -15,6 +15,7 @@ import {
   orderLayersForReparenting,
   resolveEffectiveLayerColor,
   resolveEffectivePaletteColor,
+  normalizeLiveLayerMeta,
   selectLayerRange,
   tidyLayerModels,
 } from '@atelier/shared';
@@ -64,6 +65,9 @@ import {
   Search,
   Type as TypeIcon,
   MessageSquareShare,
+  Copy as CopyIcon,
+  Move3d,
+  Link2,
 } from 'lucide-react';
 import {
   EMPTY_LAYER_FILTER,
@@ -345,6 +349,10 @@ interface LayerPanelProps {
   onMergeLayers?: (layerIds: string[]) => void;
   /** Selects the layer and opens the align window (對齊) */
   onOpenAlign?: (layerId?: string) => void;
+  /** 依顏色拆分: opens the split dialog for a raster layer */
+  onSplitByColor?: (layerId: string) => void;
+  /** 即時圖層 (clone / transform / fill / linked image) entries of the layer menu */
+  liveMenuItems?: (layer: LayerModel) => Array<{ id: string; label: string; disabledReason?: string | null; danger?: boolean; onClick: () => void }>;
   selectedLayerIds?: Set<string>;
   onSelectedLayerIdsChange?: (next: Set<string> | ((prev: Set<string>) => Set<string>)) => void;
   /** Puts these layers into a new group (inside their common group) */
@@ -672,6 +680,8 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
   onLoadLayerSelection,
   onMergeLayers,
   onOpenAlign,
+  onSplitByColor,
+  liveMenuItems,
   selectedLayerIds: controlledSelectedLayerIds,
   onSelectedLayerIdsChange,
   onGroupLayers,
@@ -2087,7 +2097,13 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
             const seenByMe = localOverride ?? layer.isVisible;
             const layerMask = maskOf.get(layer.id);
             const pctText = `${Math.round((layer.opacity ?? 1) * 100)}%`;
+            const live = layer.layerType === 'raster' ? normalizeLiveLayerMeta(layer.meta?.live) : null;
+            const liveLabel = !live ? null : live.detached ? t.liveLayers.kindDetached
+              : live.kind === 'clone' ? (live.params.array ? t.liveLayers.kindArray : t.liveLayers.kindClone)
+                : live.kind === 'transform' ? t.liveLayers.kindTransform : live.kind === 'fill' ? t.liveLayers.kindFill : t.liveLayers.kindFile;
+            const LiveIcon = !live || live.detached ? null : live.kind === 'clone' ? CopyIcon : live.kind === 'transform' ? Move3d : live.kind === 'fill' ? Sparkles : Link2;
             const extraEffects = [
+              liveLabel,
               !isAdjustment && layer.screentoneEnabled ? t.layers.screentone : null,
               ...(!isOfflineCanvas ? [
                 layer.layerType === 'vector' ? t.layers.vectorLayer : null,
@@ -2282,6 +2298,7 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
                         className={`relative flex h-8 w-8 items-center justify-center overflow-hidden rounded border bg-neutral-900/90 ${isActive ? 'border-indigo-400 ring-1 ring-indigo-400/60' : 'border-neutral-700'}`}>
                         <LayerThumbImg layerId={layer.id} aspectRatio={thumbAspectRatio} thumbnails={thumbnails} subscribeThumbnails={subscribeThumbnails} getThumbnailsSnapshot={getThumbnailsSnapshot} onRequestThumbnail={onRequestThumbnail} className="pointer-events-none h-full w-full object-contain" />
                         {layer.layerType === 'text' && <TypeIcon className="absolute bottom-0 right-0 h-3 w-3 rounded-sm bg-black/60 text-white" />}
+                        {LiveIcon && <LiveIcon data-live-badge={live?.kind} aria-label={liveLabel ?? undefined} className="absolute bottom-0 right-0 h-3 w-3 rounded-sm bg-indigo-600/80 p-[1px] text-white" />}
                       </button>
                     )}
                     {layerMask && (
@@ -2531,6 +2548,25 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
             )}
             {onOpenAlign && layer.layerType !== 'mask' && layer.layerType !== 'adjustment' && (
               <MenuItem label={t.align.menuItem} onClick={close(() => onOpenAlign(layer.id))} />
+            )}
+            {(() => {
+              const items = liveMenuItems?.(layer) ?? [];
+              if (!items.length) return null;
+              return (
+                <div data-live-layer-menu>
+                  <div className="my-1 h-px bg-neutral-700/70" />
+                  {items.map((item) => (
+                    <MenuItem key={item.id} testId={`layer-menu-live-${item.id}`} label={item.label} danger={item.danger}
+                      disabledReason={item.disabledReason ?? null} onClick={close(item.onClick)} />
+                  ))}
+                  <div className="my-1 h-px bg-neutral-700/70" />
+                </div>
+              );
+            })()}
+            {onSplitByColor && layer.layerType === 'raster' && (
+              <MenuItem testId="layer-menu-split-by-color" label={t.layers.splitByColor.menuItem}
+                disabledReason={readOnly ? (isGuest ? t.layers.guestCannotPaste : t.collab.viewerReadOnlyWarn) : null}
+                onClick={close(() => onSplitByColor(layer.id))} />
             )}
             {layer.layerType !== 'mask' && layer.layerType !== 'adjustment' && (
               layer.meta?.ruler ? (

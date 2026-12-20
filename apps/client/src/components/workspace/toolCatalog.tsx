@@ -244,6 +244,8 @@ export interface SubToolParams {
   bucketRefLayerId?: string | null;
   bucketTolerance?: number;
   bucketExpand?: number;
+  /** Click fill: close line gaps up to 2 × this many px (0 = off). */
+  bucketGap?: number;
   smartFillMode?: 'enclose' | 'paint';
   referenceLayerId?: string | null;
   gapClosingRadius?: number;
@@ -468,7 +470,7 @@ export const TOOL_CATEGORIES: ToolCategoryDef[] = [
         id: 'fill_bucket',
         label: '油漆桶',
         hint: '點擊填滿封閉區域，可於屬性切換參照圖層',
-        defaultParams: { bucketMode: 'click', bucketReference: 'all', bucketTolerance: 32, bucketExpand: 1 },
+        defaultParams: { bucketMode: 'click', bucketReference: 'all', bucketTolerance: 32, bucketExpand: 1, bucketGap: 0 },
       }),
       defineSubTool('fill', 'smart_fill', {
         id: 'fill_enclose',

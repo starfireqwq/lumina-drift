@@ -23,6 +23,9 @@ const MAX_CONTENT = 20_000;
 const MAX_RUNS = 500;
 const HEX_COLOR = /^#(?:[\da-f]{3}|[\da-f]{6}|[\da-f]{8})$/i;
 
+export const TEXT_PATH_MAX_POINTS = 512;
+const TEXT_PATH_KINDS: ReadonlySet<string> = new Set(['arc', 'circle', 'wave', 'custom']);
+
 function record(value: unknown): value is object {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
@@ -195,6 +198,23 @@ function normalizeTextExtras(raw: object, meta: LayerTextMeta): void {
       style: typeof style === 'string' && WARP_STYLES.has(style) ? style as NonNullable<LayerTextMeta['warp']>['style'] : 'none',
       amount: number(own(warp, 'amount'), 0, -100, 100),
     };
+  }
+  const path = own(raw, 'path');
+  if (path === null) meta.path = null;
+  else if (record(path)) {
+    const kind = own(path, 'kind');
+    const rawPoints = own(path, 'points');
+    const points = Array.isArray(rawPoints)
+      ? rawPoints.slice(0, TEXT_PATH_MAX_POINTS * 2).map((v) => number(v, 0, -1e6, 1e6))
+      : undefined;
+    meta.path = {
+      kind: typeof kind === 'string' && TEXT_PATH_KINDS.has(kind) ? kind as NonNullable<LayerTextMeta['path']>['kind'] : 'arc',
+      bend: number(own(path, 'bend'), 50, -100, 100),
+      offset: number(own(path, 'offset'), 0, -1e5, 1e5),
+      shift: number(own(path, 'shift'), 0, -1e4, 1e4),
+      ...(points && points.length >= 4 ? { points: points.length % 2 ? points.slice(0, -1) : points } : {}),
+    };
+    if (meta.path.kind === 'custom' && !meta.path.points) meta.path = null;
   }
 }
 
