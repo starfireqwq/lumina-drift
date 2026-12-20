@@ -3921,6 +3921,7 @@ export interface Translations {
     purgeEmptyTitle: string;
     purgeEmptyDesc: string;
     purgeEmptyConfirm: string;
+    offlineUnavailable: string;
     purgeEmptyDone: string;
     purgeEmptyNone: string;
     statusActive: string;

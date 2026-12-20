@@ -29,15 +29,22 @@ import {
   normalizeRoomCode,
   parseP2PShareParams,
 } from '../engine/p2p/p2pSignalingClient';
+import type { CanvasModel, LayerModel } from '@atelier/shared';
 import {
+  getEffectiveSignalingUrl,
   getP2PNetworkSettings,
+  OFFICIAL_SIGNALING_URL,
   setP2PNetworkSettings,
 } from '../engine/p2p/p2pSettings';
+
+type EnsuredHostCanvas = boolean | { canvas: CanvasModel; layers: LayerModel[] } | null;
 
 interface P2PRoomPanelProps {
   /** 是否已在畫布內（開房需先有畫布；若在 Gateway 可先點回調自動建本機畫布再開房） */
   hasActiveCanvas: boolean;
-  onEnsureCanvasForHost?: () => Promise<boolean>;
+  onEnsureCanvasForHost?: () => Promise<EnsuredHostCanvas>;
+  /** Gateway 建房完成後（6 碼連線成功或離線應答碼驗證成功）進入該畫布 */
+  onHostCanvasReady?: (canvasId: string) => void;
   onRoomEntered?: () => void;
   onOpenTurnSettings?: () => void;
   compact?: boolean;
@@ -46,6 +53,7 @@ interface P2PRoomPanelProps {
 export const P2PRoomPanel: React.FC<P2PRoomPanelProps> = ({
   hasActiveCanvas,
   onEnsureCanvasForHost,
+  onHostCanvasReady,
   onRoomEntered,
   onOpenTurnSettings,
   compact = false,
@@ -55,9 +63,10 @@ export const P2PRoomPanel: React.FC<P2PRoomPanelProps> = ({
   const { p2pStarSession, p2pRoom } = useSocket();
 
   const [track, setTrack] = useState<'signaling' | 'offline'>(() =>
-    getP2PNetworkSettings().signalingUrl ? 'signaling' : 'offline'
+    getEffectiveSignalingUrl() ? 'signaling' : 'offline'
   );
   const [signalingUrl, setSignalingUrl] = useState<string>(() => getP2PNetworkSettings().signalingUrl);
+  const [pendingHostCanvasId, setPendingHostCanvasId] = useState<string | null>(null);
   const [joinCode, setJoinCode] = useState<string>(() => {
     if (typeof window === 'undefined') return '';
     return parseP2PShareParams(window.location.search)?.roomCode ?? '';
@@ -111,34 +120,49 @@ export const P2PRoomPanel: React.FC<P2PRoomPanelProps> = ({
 
   const handleCreateRoom = async () => {
     setLocalError(null);
+    const customSignaling = signalingUrl.trim();
+    const effectiveSignaling = getEffectiveSignalingUrl(customSignaling);
+    if (track === 'signaling' && !effectiveSignaling) {
+      setLocalError(t.p2p.signalingMissingWarn);
+      return;
+    }
     setBusy(true);
     try {
+      let ensuredCanvas: CanvasModel | undefined;
+      let ensuredLayers: LayerModel[] | undefined;
       if (!hasActiveCanvas) {
         if (onEnsureCanvasForHost) {
-          const ok = await onEnsureCanvasForHost();
-          if (!ok) {
+          const ensured = await onEnsureCanvasForHost();
+          if (!ensured) {
             setLocalError(t.p2p.needCanvasFirst);
             return;
+          }
+          if (typeof ensured === 'object') {
+            ensuredCanvas = ensured.canvas;
+            ensuredLayers = ensured.layers;
           }
         } else {
           setLocalError(t.p2p.needCanvasFirst);
           return;
         }
       }
-      if (track === 'signaling' && !signalingUrl.trim()) {
-        setLocalError(t.p2p.signalingMissingWarn);
-        return;
-      }
-      setP2PNetworkSettings({ signalingUrl: signalingUrl.trim() });
+      setP2PNetworkSettings({ signalingUrl: customSignaling });
       await p2pStarSession.createHostRoom({
         userId,
         displayName,
         mode: track,
-        signalingUrl: signalingUrl.trim(),
+        signalingUrl: customSignaling,
+        initialCanvas: ensuredCanvas,
+        initialLayers: ensuredLayers,
       });
       if (track === 'offline') {
         const { offerCode } = await p2pStarSession.createOfflineOfferForGuest();
         setHostOfferCode(offerCode);
+        if (ensuredCanvas) {
+          setPendingHostCanvasId(ensuredCanvas.id);
+        }
+      } else if (ensuredCanvas) {
+        onHostCanvasReady?.(ensuredCanvas.id);
       }
     } catch (err: any) {
       setLocalError(err?.message || '建立 P2P 房間失敗');
@@ -154,18 +178,20 @@ export const P2PRoomPanel: React.FC<P2PRoomPanelProps> = ({
       setLocalError(t.p2p.roomCodePlaceholder);
       return;
     }
-    if (!signalingUrl.trim()) {
+    const customSignaling = signalingUrl.trim();
+    const effectiveSignaling = getEffectiveSignalingUrl(customSignaling);
+    if (!effectiveSignaling) {
       setLocalError(t.p2p.signalingMissingWarn);
       return;
     }
     setBusy(true);
     try {
-      setP2PNetworkSettings({ signalingUrl: signalingUrl.trim() });
+      setP2PNetworkSettings({ signalingUrl: customSignaling });
       await p2pStarSession.joinRoomByCode({
         roomCode: norm,
         userId,
         displayName,
-        signalingUrl: signalingUrl.trim(),
+        signalingUrl: customSignaling,
       });
       onRoomEntered?.();
     } catch (err: any) {
@@ -200,6 +226,11 @@ export const P2PRoomPanel: React.FC<P2PRoomPanelProps> = ({
       await p2pStarSession.acceptOfflineAnswer(hostAnswerInput);
       setHostAnswerInput('');
       setHostOfferCode('');
+      if (pendingHostCanvasId) {
+        const cid = pendingHostCanvasId;
+        setPendingHostCanvasId(null);
+        onHostCanvasReady?.(cid);
+      }
     } catch (err: any) {
       setLocalError(err?.message || '應答碼無效或已過期');
     } finally {
@@ -221,7 +252,6 @@ export const P2PRoomPanel: React.FC<P2PRoomPanelProps> = ({
         displayName,
       });
       setGuestAnswerCode(answerCode);
-      onRoomEntered?.();
     } catch (err: any) {
       setLocalError(err?.message || '邀請碼格式無效');
     } finally {
@@ -229,8 +259,14 @@ export const P2PRoomPanel: React.FC<P2PRoomPanelProps> = ({
     }
   };
 
+  const activeSignalingForShare = (p2pRoom.signalingUrl || signalingUrl.trim()).trim();
   const shareUrl = p2pRoom.roomCode
-    ? buildP2PShareUrl(p2pRoom.roomCode, p2pRoom.signalingUrl || signalingUrl.trim())
+    ? buildP2PShareUrl(
+        p2pRoom.roomCode,
+        activeSignalingForShare && activeSignalingForShare !== OFFICIAL_SIGNALING_URL
+          ? activeSignalingForShare
+          : undefined
+      )
     : '';
 
   return (

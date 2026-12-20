@@ -1015,8 +1015,10 @@ export const ConnectionGateway: React.FC<ConnectionGatewayProps> = ({ onResolve,
                         width: size.w,
                         height: size.h,
                       });
-                      startSoloOffline(created.canvas.id);
-                      return true;
+                      return { canvas: created.canvas, layers: created.layers };
+                    }}
+                    onHostCanvasReady={(canvasId) => {
+                      startSoloOffline(canvasId);
                     }}
                   />
                 </React.Suspense>

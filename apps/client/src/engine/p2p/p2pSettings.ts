@@ -37,11 +37,11 @@ export interface NatDiagnosisResult {
 }
 
 export const DEFAULT_PUBLIC_STUN_URLS: readonly string[] = [
+  'stun:stun.cloudflare.com:3478',
+  'stun:stun.miwifi.com:3478',
+  'stun:stun.qq.com:3478',
   'stun:stun.l.google.com:19302',
   'stun:stun1.l.google.com:19302',
-  'stun:stun2.l.google.com:19302',
-  'stun:stun3.l.google.com:19302',
-  'stun:stun.cloudflare.com:3478',
 ];
 
 function parseSignalingUrlList(raw: string | undefined | null): string[] {
@@ -82,6 +82,10 @@ export function getEffectiveSignalingUrls(override?: string): string[] {
 
 export function getEffectiveSignalingUrl(override?: string): string {
   return getEffectiveSignalingUrls(override)[0] ?? '';
+}
+
+export function hasBuiltInSignalingUrl(): boolean {
+  return DEFAULT_BUILT_IN_SIGNALING_URLS.length > 0;
 }
 
 const STORAGE_KEY = 'atelier_p2p_network_settings_v1';

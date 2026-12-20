@@ -782,7 +782,7 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({
           </button>
         )}
 
-        {user?.serverRole === 'admin' && onOpenAdmin && (
+        {!isOffline && user?.serverRole === 'admin' && onOpenAdmin && (
           <button type="button" onClick={onOpenAdmin} title={t.navbar.adminDashboard} aria-label={t.navbar.adminDashboard} className="atelier-icon-btn h-8 w-8 shrink-0 !text-amber-400">
             <Crown className="h-4 w-4" />
           </button>

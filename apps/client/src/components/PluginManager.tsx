@@ -56,7 +56,21 @@ export function PluginManager({
       if (file.size > MAX_PLUGIN_BYTES) {
         throw new Error(`Maximum package size: ${Math.round(MAX_PLUGIN_BYTES / 1024)} KiB.`);
       }
-      setPending(parsePlugin(JSON.parse(await file.text())));
+      const header = new Uint8Array(await file.slice(0, 4).arrayBuffer());
+      const isZipArchive = header.length >= 2 && header[0] === 0x50 && header[1] === 0x4b;
+      if (isZipArchive) {
+        setError(`${strings.invalid} ${strings.invalidArchiveHint}`);
+        return;
+      }
+      const rawText = await file.text();
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(rawText);
+      } catch {
+        setError(`${strings.invalid} ${strings.invalidJsonHint}`);
+        return;
+      }
+      setPending(parsePlugin(parsed));
     } catch (cause) {
       setError(`${strings.invalid} ${cause instanceof Error ? cause.message : ''}`);
     }

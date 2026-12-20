@@ -1305,7 +1305,7 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           : `cop_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
       const seq = OfflineSessionStore.commitLocalOp(canvasId, layerId, opType, payload);
       if (
-        p2pStarSessionRef.current.isActive() &&
+        isP2PCanvas(canvasId) &&
         payload &&
         typeof payload === 'object' &&
         Array.isArray((payload as any).tiles) &&
@@ -1339,6 +1339,32 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       });
       scheduleUiFlush();
       return;
+    }
+    if (
+      isP2PCanvas(canvasId) &&
+      payload &&
+      typeof payload === 'object' &&
+      Array.isArray((payload as any).tiles) &&
+      (payload as any).tiles.length > 0
+    ) {
+      const p = payload as Record<string, any>;
+      const clientOpId =
+        typeof p.clientOpId === 'string'
+          ? p.clientOpId
+          : `cop_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      p2pStarSessionRef.current.sendTilePatch({
+        canvasId,
+        layerId,
+        tiles: p.tiles,
+        isUndo: false,
+        actionDesc: opType,
+        clientOpId,
+        baseSeq: typeof p.baseSeq === 'number' ? p.baseSeq : latestSeqRef.current,
+        layerType: p.layerType,
+        ...(Array.isArray(p.samplePoints) && typeof p.size === 'number'
+          ? { samplePoints: p.samplePoints, size: p.size }
+          : {}),
+      });
     }
     if (!socketRef.current) return;
     if (isGuestRef.current) {
@@ -1407,7 +1433,7 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         isUndo,
         meta?.layerType
       );
-      if (p2pStarSessionRef.current.isActive()) {
+      if (isP2PCanvas(canvasId)) {
         p2pStarSessionRef.current.sendTilePatch({
           canvasId,
           layerId,
@@ -1434,6 +1460,22 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         scheduleUiFlush();
       }
       return;
+    }
+    if (isP2PCanvas(canvasId) && tiles.length > 0) {
+      const clientOpId =
+        typeof meta?.clientOpId === 'string'
+          ? meta.clientOpId
+          : `cop_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      p2pStarSessionRef.current.sendTilePatch({
+        canvasId,
+        layerId,
+        tiles,
+        isUndo,
+        actionDesc,
+        clientOpId,
+        baseSeq: typeof meta?.baseSeq === 'number' ? meta.baseSeq : latestSeqRef.current,
+        layerType: meta?.layerType,
+      });
     }
     if (!socketRef.current) return;
     if (isGuestRef.current) {

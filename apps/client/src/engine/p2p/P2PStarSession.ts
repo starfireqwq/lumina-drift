@@ -139,7 +139,7 @@ export interface P2PCanvasBridge {
   getCurrentCanvas: () => CanvasModel | null;
   getCurrentLayers: () => LayerModel[];
   /** 匯出指定圖層所有非空瓦片（房主初始同步用） */
-  exportLayerTiles: (layerId: string) => Promise<TileData[]>;
+  exportLayerTiles: (layerId: string, canvasId?: string) => Promise<TileData[]>;
   /** 成員端收到 WELCOME_MANIFEST 時建立／切換到對應的本機 P2P 畫布並回傳本地 canvasId */
   prepareGuestCanvas: (canvas: CanvasModel, layers: LayerModel[]) => Promise<string>;
   /** 同步完整圖層清單到 App state + OfflineSessionStore */
@@ -355,10 +355,12 @@ export class P2PStarSession {
     signalingUrl?: string;
     customTransport?: P2PSignalingTransport;
     roomCode?: string;
+    initialCanvas?: CanvasModel;
+    initialLayers?: LayerModel[];
   }): Promise<{ roomCode: string }> {
     const bridge = this.bridge;
-    const canvas = bridge?.getCurrentCanvas();
-    const layers = bridge?.getCurrentLayers() ?? [];
+    const canvas = params.initialCanvas ?? bridge?.getCurrentCanvas() ?? null;
+    const layers = params.initialLayers ?? bridge?.getCurrentLayers() ?? [];
     if (!bridge || !canvas) {
       throw new Error('請先開啟一張畫布再建立 P2P 房間');
     }
@@ -1732,7 +1734,7 @@ export class P2PStarSession {
 
       for (const layer of layers) {
         if (layer.layerType === 'group' || layer.layerType === 'adjustment') continue;
-        const tiles = await this.bridge.exportLayerTiles(layer.id).catch(() => []);
+        const tiles = await this.bridge.exportLayerTiles(layer.id, this.localCanvasId ?? undefined).catch(() => []);
         tilesByLayer.set(layer.id, tiles);
         layerTileCounts[layer.id] = tiles.length;
         totalTileCount += tiles.length;
@@ -2310,7 +2312,7 @@ export class P2PStarSession {
   ): Promise<void> {
     let revertTiles: TileData[] = [];
     try {
-      const hostTiles = this.bridge ? await this.bridge.exportLayerTiles(packet.layerId) : [];
+      const hostTiles = this.bridge ? await this.bridge.exportLayerTiles(packet.layerId, this.localCanvasId ?? undefined) : [];
       const byKey = new Map(hostTiles.map((t) => [`${t.col},${t.row}`, t]));
       revertTiles = packet.tiles.map((t) => byKey.get(`${t.col},${t.row}`) ?? {
         col: t.col,

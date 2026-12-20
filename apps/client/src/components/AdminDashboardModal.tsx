@@ -17,6 +17,7 @@ import {
   AlertCircle,
 } from 'lucide-react';
 import { ApiService } from '../services/api';
+import { OfflineSessionStore } from '../services/offlineStore';
 import { useAuth } from '../context/AuthContext';
 import { useI18n } from '../context/I18nContext';
 
@@ -60,6 +61,12 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({ isOpen
   const [isPurging, setIsPurging] = useState(false);
 
   const fetchUsers = async () => {
+    if (OfflineSessionStore.isOfflineMode()) {
+      setUsers([]);
+      setLoading(false);
+      setStatusMsg({ type: 'error', text: t.admin.offlineUnavailable });
+      return;
+    }
     setLoading(true);
     setStatusMsg(null);
     try {

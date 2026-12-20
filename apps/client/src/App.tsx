@@ -1097,12 +1097,12 @@ const AppContent: React.FC = () => {
     p2pStarSession.registerBridge({
       getCurrentCanvas: () => canvasesRef.current.find((c) => c.id === canvasIdRef.current) || null,
       getCurrentLayers: () => layersRef.current,
-      exportLayerTiles: async (layerId: string) => {
+      exportLayerTiles: async (layerId: string, targetCanvasId?: string) => {
+        const cid = targetCanvasId ?? canvasIdRef.current;
         const access = projectAccessRef.current;
-        if (access?.ready && access.canvasId === canvasIdRef.current && access.readLayerTiles) {
+        if (access?.ready && access.canvasId === cid && access.readLayerTiles) {
           return access.readLayerTiles(layerId);
         }
-        const cid = canvasIdRef.current;
         if (cid && OfflineSessionStore.isOfflineCanvas(cid)) {
           const snap = await OfflineSessionStore.getSnapshot(cid);
           return snap.bundle.layers.find((l) => l.layerId === layerId)?.tiles ?? [];
@@ -1113,7 +1113,11 @@ const AppContent: React.FC = () => {
         OfflineSessionStore.setSessionMode('offline');
         const created = await OfflineSessionStore.createP2PGuestCanvas(hostCanvas, hostLayers);
         uncloseOfflineCanvas(created.canvas.id);
-        setCanvases((prev) => [...prev.filter((c) => c.id !== created.canvas.id), created.canvas]);
+        const nextCanvases = [...canvasesRef.current.filter((c) => c.id !== created.canvas.id), created.canvas];
+        canvasesRef.current = nextCanvases;
+        canvasIdRef.current = created.canvas.id;
+        layersRef.current = created.layers;
+        setCanvases(nextCanvases);
         setLayers(created.layers);
         const firstVisible = created.layers.find((l) => l.layerType !== 'mask') ?? created.layers[0];
         if (firstVisible) setActiveLayerId(firstVisible.id);
@@ -3013,7 +3017,7 @@ const AppContent: React.FC = () => {
           onOpenSettings={(tab?: string) => { setSettingsTab(tab); setIsSettingsModalOpen(true); }}
           onOpenCommandPalette={openCommandPalette}
           onOpenHelp={(query) => { setHelpQuery(query ?? ''); setIsHelpOpen(true); }}
-          onOpenAdmin={() => setIsAdminDashboardOpen(true)}
+          onOpenAdmin={OfflineSessionStore.isOfflineMode() ? undefined : () => setIsAdminDashboardOpen(true)}
           onToggleTimer={() => setIsRoomTimerOpen((v) => !v)}
           isTimerOpen={isRoomTimerOpen}
           hasActiveTimer={Boolean(roomTimer && (roomTimer.status === 'running' || roomTimer.status === 'paused'))}
