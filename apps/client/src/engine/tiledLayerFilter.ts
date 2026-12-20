@@ -5,7 +5,7 @@ import type { Rect } from './LayerManager';
 const localFilters = new Set([
   'box', 'motionBlur', 'soften', 'sharpen', 'unsharp', 'highPass', 'gaussian', 'posterize', 'invert',
   'colorAdjust', 'levels', 'grayscale', 'monoTint', 'threshold', 'lineWidth', 'extractLines', 'lineColor',
-  'smoothJaggies', 'glow', 'outline', 'emboss', 'dropShadow', 'edgeToLineart', 'curves', 'gradient',
+  'smoothJaggies', 'glow', 'outline', 'emboss', 'dropShadow', 'edgeToLineart', 'curves', 'gradient', 'colorTransfer',
 ]);
 
 export const filterUsesLocalPixels = (id: string) => localFilters.has(id);

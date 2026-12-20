@@ -251,6 +251,39 @@ export function setShowBrushCrosshair(next: boolean) {
   crosshairListeners.forEach((listener) => listener());
 }
 
+/** The pointer shown on the canvas where the crosshair would be (some painters prefer an arrow) */
+export type CanvasCursorStyle = 'crosshair' | 'arrow' | 'dot' | 'circle';
+export const CANVAS_CURSOR_STYLES: readonly CanvasCursorStyle[] = ['crosshair', 'arrow', 'dot', 'circle'];
+export const CANVAS_CURSOR_STYLE_KEY = 'atelier_canvas_cursor_style_v1';
+const readCursorStyle = (): CanvasCursorStyle => {
+  try {
+    const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(CANVAS_CURSOR_STYLE_KEY) : null;
+    return CANVAS_CURSOR_STYLES.includes(raw as CanvasCursorStyle) ? raw as CanvasCursorStyle : 'crosshair';
+  } catch {
+    return 'crosshair';
+  }
+};
+let canvasCursorStyle: CanvasCursorStyle = readCursorStyle();
+export const getCanvasCursorStyle = () => canvasCursorStyle;
+export function setCanvasCursorStyle(next: CanvasCursorStyle) {
+  if (!CANVAS_CURSOR_STYLES.includes(next) || next === canvasCursorStyle) return;
+  canvasCursorStyle = next;
+  try { localStorage.setItem(CANVAS_CURSOR_STYLE_KEY, next); } catch { /* storage blocked: this session only */ }
+  crosshairListeners.forEach((listener) => listener());
+}
+
+const svgCursor = (svg: string, hot: number, fallback: string) =>
+  `url("data:image/svg+xml;utf8,${encodeURIComponent(svg)}") ${hot} ${hot}, ${fallback}`;
+/** CSS cursor for a style; null = keep the class (crosshair) */
+export function canvasCursorCss(style: CanvasCursorStyle): string | null {
+  switch (style) {
+    case 'arrow': return 'default';
+    case 'dot': return svgCursor('<svg xmlns="http://www.w3.org/2000/svg" width="9" height="9"><circle cx="4.5" cy="4.5" r="3" fill="#fff"/><circle cx="4.5" cy="4.5" r="1.8" fill="#000"/></svg>', 4, 'crosshair');
+    case 'circle': return svgCursor('<svg xmlns="http://www.w3.org/2000/svg" width="15" height="15"><circle cx="7.5" cy="7.5" r="5.5" fill="none" stroke="#fff" stroke-width="3"/><circle cx="7.5" cy="7.5" r="5.5" fill="none" stroke="#000" stroke-width="1.2"/></svg>', 7, 'crosshair');
+    default: return null;
+  }
+}
+
 export const subscribeShowBrushCrosshair = (listener: () => void) => {
   crosshairListeners.add(listener);
   return () => {

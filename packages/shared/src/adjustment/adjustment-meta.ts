@@ -4,6 +4,7 @@ import { normalizeLayerRulerMeta } from '../ruler/layer-ruler';
 import type { LayerMeta, LayerType } from '../types/models';
 import { DRAW_OP_TYPES } from '../types/protocol';
 import { normalizeAdjustment } from './adjustment-layer';
+import { normalizeAdjustmentKeys } from './adjustment-keys';
 
 export function sanitizeLayerMetaForType(
   layerType: LayerType | undefined,
@@ -16,8 +17,16 @@ export function sanitizeLayerMetaForType(
     const adjustment = normalizeAdjustment(meta?.adjustment);
     if (!adjustment) return { ok: false, error: '調整圖層參數無效' };
     sanitized = { ...meta, adjustment };
-  } else if (meta && Object.prototype.hasOwnProperty.call(meta, 'adjustment')) {
-    const { adjustment: _, ...rest } = meta;
+    if (Object.hasOwn(sanitized, 'adjustmentKeys') || Object.hasOwn(sanitized, 'adjustmentKeysFrame')) {
+      const { adjustmentKeys, adjustmentKeysFrame, ...rest } = sanitized;
+      const keys = normalizeAdjustmentKeys(adjustmentKeys);
+      const frame = Math.round(Number(adjustmentKeysFrame));
+      sanitized = keys.length
+        ? { ...rest, adjustmentKeys: keys, adjustmentKeysFrame: Number.isFinite(frame) && frame >= 0 ? frame : keys[0].frame }
+        : rest;
+    }
+  } else if (meta && ['adjustment', 'adjustmentKeys', 'adjustmentKeysFrame'].some((key) => Object.hasOwn(meta, key))) {
+    const { adjustment: _, adjustmentKeys: _k, adjustmentKeysFrame: _f, ...rest } = meta;
     sanitized = rest;
   }
 

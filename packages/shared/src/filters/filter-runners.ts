@@ -14,6 +14,7 @@ import { boxBlur, dropShadow, edgeToLineart, emboss, glow, mosaic, outline, radi
 import { highPass, motionBlur, pinch, polarCoords, soften, spherize, unsharpMask, wave, zigzagRipple, zoomBlur } from './blur-distort-filters';
 import { focusLines, gridPattern, perlinNoise } from './render-filters';
 import { downscale, upscale } from './resample';
+import { applyColorTransfer } from './color-transfer';
 
 /** A '#rrggbb' setting, or the fallback */
 function filterColor(values: FilterValues, key: string, fallback: string) {
@@ -314,6 +315,7 @@ export const PIXEL_FILTER_RUNNERS: Readonly<Record<string, PixelFilterRunner>> =
     },
   },
   curves: { colorOnly: true, run: (ctx, v) => applyColorCurves(ctx, (v.options ?? {}) as ColorCurvesOptions) },
+  colorTransfer: { colorOnly: true, run: (ctx, v) => applyColorTransfer(ctx, v as Record<string, unknown>) },
   gradient: {
     colorOnly: true,
     run: (ctx, v) => applyGradientMap(ctx, Array.isArray(v.stops) ? v.stops as GradientStop[] : 'sunset', filterNumber(v, 'opacity', 1)),

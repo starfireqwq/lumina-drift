@@ -164,7 +164,7 @@ export const ToolWindow: React.FC<ToolWindowProps> = ({
     if (e.button !== 0 || phone || embedded) return;
     const start = rectRef.current;
     let movingDock = false;
-    const label = dockPanel === 'align' ? t.align.title : t.filters.title;
+    const label = dockPanel === 'align' ? t.align.title : dockPanel === 'onion' ? t.animation.refWindowTitle : t.filters.title;
     startDrag(e, (dx, dy, ev) => {
       setRect(clampTo({ ...start, x: start.x + dx, y: start.y + dy }, minW, minH, false, fitViewport, view));
       if (dockPanel && !inPanelWindow && (movingDock || Math.hypot(dx, dy) >= 6)) {

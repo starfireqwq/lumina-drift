@@ -1,7 +1,8 @@
 import { useRef, useState } from 'react';
 import { Container, Graphics } from 'pixi.js';
-import { getTileBounds, type TileData, type ToolType } from '@atelier/shared';
+import { getTileBounds, perspectiveShapeOutline, quadMapper, type TileData, type ToolType } from '@atelier/shared';
 import { RulerManager } from '../../../engine/RulerManager';
+import { perspectiveQuadFor, snapEdgeToPerspective } from '../../../engine/rulerShapeSnap';
 import { calculateGradientTiles, compressTiles } from '../../../engine/commitWorkers';
 import {
   defaultGradientConfig,
@@ -184,6 +185,12 @@ export function useShapeTools(ctx: ToolContext) {
         dy = maxD * (dy < 0 ? -1 : 1);
       }
     }
+    // Perspective ruler: lines run to a vanishing point (Shift keeps the 45° steps instead)
+    if (!e.shiftKey && (effectiveShape === 'line' || effectiveShape === 'arrow')) {
+      const end = snapEdgeToPerspective(origin, { x: origin.x + dx, y: origin.y + dy });
+      dx = end.x - origin.x;
+      dy = end.y - origin.y;
+    }
     const startX = e.altKey ? origin.x - dx : origin.x;
     const startY = e.altKey ? origin.y - dy : origin.y;
     return { effectiveShape, startX, startY, endX: origin.x + dx, endY: origin.y + dy, regular: e.shiftKey };
@@ -211,8 +218,25 @@ export function useShapeTools(ctx: ToolContext) {
       const shouldFill = currentTool === 'shape' && (shapeFillMode === 'fill' || shapeFillMode === 'stroke_and_fill');
       const shouldStroke = currentTool !== 'shape' || shapeFillMode === 'stroke' || shapeFillMode === 'stroke_and_fill';
 
+      // Perspective ruler: rectangles, ellipses and polygons lie on a perspective plane
+      const flat = ends.effectiveShape === 'line' || ends.effectiveShape === 'arrow';
+      const quad = flat || e.shiftKey ? null : perspectiveQuadFor({ x: ends.startX, y: ends.startY }, { x: ends.endX, y: ends.endY });
       const draw = (dx: number, dy: number) => {
         const { effectiveShape } = ends;
+        if (quad) {
+          const moved = quad.map((p) => ({ x: p.x + dx, y: p.y + dy })) as typeof quad;
+          let pts;
+          if (effectiveShape === 'rect' || effectiveShape === 'ellipse') {
+            pts = perspectiveShapeOutline(moved, effectiveShape, 96);
+          } else {
+            const map = quadMapper(moved);
+            pts = shapePolygonPoints(effectiveShape, 0, 0, 1, 1, shapePolygonSides, ends.regular).map((p) => map(p.x, p.y));
+          }
+          g.poly(pts.flatMap((p) => [p.x, p.y]), true);
+          if (shouldFill) g.fill({ color: hexNum, alpha: brushProps.opacity });
+          if (shouldStroke) g.stroke(strokeStyle);
+          return;
+        }
         const startX = ends.startX + dx, startY = ends.startY + dy;
         const endX = ends.endX + dx, endY = ends.endY + dy;
         if (effectiveShape === 'ellipse') {

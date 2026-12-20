@@ -18,13 +18,13 @@ export const KINSOKU_NOT_AT_LINE_END: ReadonlySet<string> = new Set('「『（�
 
 type TextStyle = Required<Omit<TextStyleRun, 'start' | 'end'>>;
 type TextStylePatch = { [K in keyof TextStyle]?: TextStyle[K] | null };
-const STYLE_KEYS = ['color', 'fontSize', 'bold', 'italic'] as const;
+const STYLE_KEYS = ['color', 'fontSize', 'bold', 'italic', 'tracking'] as const;
 const MAX_CONTENT = 20_000;
 const MAX_RUNS = 500;
 const HEX_COLOR = /^#(?:[\da-f]{3}|[\da-f]{6}|[\da-f]{8})$/i;
 
 export const TEXT_PATH_MAX_POINTS = 512;
-const TEXT_PATH_KINDS: ReadonlySet<string> = new Set(['arc', 'circle', 'wave', 'custom']);
+const TEXT_PATH_KINDS: ReadonlySet<string> = new Set(['arc', 'circle', 'ellipse', 'polygon', 'wave', 'custom']);
 
 function record(value: unknown): value is object {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -76,13 +76,15 @@ function normalizeRuns(raw: unknown, length: number, defaultColor: string, defau
     if (typeof fontSize === 'number') span.fontSize = number(fontSize, defaultSize, 4, 1000);
     if (typeof bold === 'boolean') span.bold = bold;
     if (typeof italic === 'boolean') span.italic = italic;
+    const tracking = own(candidate, 'tracking');
+    if (typeof tracking === 'number' && Number.isFinite(tracking)) span.tracking = number(tracking, 0, -1000, 1000);
     if (STYLE_KEYS.some((key) => span[key] !== undefined)) spans.push(span);
   }
 
   // Later starts win per property. Equal starts keep the input order.
   spans.sort((a, b) => a.start - b.start);
   const boundaries = [...new Set(spans.flatMap(({ start, end }) => [start, end]))].sort((a, b) => a - b);
-  const active: Record<keyof TextStyle, TextStyleRun[]> = { color: [], fontSize: [], bold: [], italic: [] };
+  const active: Record<keyof TextStyle, TextStyleRun[]> = { color: [], fontSize: [], bold: [], italic: [], tracking: [] };
   const result: TextStyleRun[] = [];
   let next = 0;
   for (let i = 0; i + 1 < boundaries.length; i++) {
@@ -127,7 +129,11 @@ export function normalizeTextMeta(raw: unknown): LayerTextMeta | null {
   const letterSpacing = own(raw, 'letterSpacing');
   if (typeof letterSpacing === 'number') meta.letterSpacing = number(letterSpacing, 0, -200, 1000);
   const align = own(raw, 'align');
-  if (align === 'start' || align === 'center' || align === 'end') meta.align = align;
+  if (align === 'start' || align === 'center' || align === 'end' || align === 'justify' || align === 'distribute') meta.align = align;
+  for (const key of ['scaleX', 'scaleY'] as const) {
+    const value = own(raw, key);
+    if (typeof value === 'number' && Number.isFinite(value) && Math.abs(value - 1) > 1e-4) meta[key] = number(value, 1, 0.1, 10);
+  }
   const paintOrder = own(raw, 'paintOrder');
   if (paintOrder === 'stroke-behind' || paintOrder === 'stroke-front') meta.paintOrder = paintOrder;
   const box = own(raw, 'box');
@@ -214,13 +220,17 @@ function normalizeTextExtras(raw: object, meta: LayerTextMeta): void {
       shift: number(own(path, 'shift'), 0, -1e4, 1e4),
       ...(points && points.length >= 4 ? { points: points.length % 2 ? points.slice(0, -1) : points } : {}),
     };
+    const radius = number(own(path, 'radius'), 0, 0, 1e5);
+    if (radius > 0) meta.path.radius = radius;
+    if (own(path, 'aspect') !== undefined) meta.path.aspect = number(own(path, 'aspect'), 0.6, 0.2, 5);
+    if (own(path, 'sides') !== undefined) meta.path.sides = Math.round(number(own(path, 'sides'), 6, 3, 12));
     if (meta.path.kind === 'custom' && !meta.path.points) meta.path = null;
   }
 }
 
 export function resolveTextStyleAt(meta: LayerTextMeta, index: number): TextStyle {
-  const style: TextStyle = { color: meta.color, fontSize: meta.fontSize, bold: meta.bold ?? false, italic: meta.italic ?? false };
-  const latest = { color: -Infinity, fontSize: -Infinity, bold: -Infinity, italic: -Infinity };
+  const style: TextStyle = { color: meta.color, fontSize: meta.fontSize, bold: meta.bold ?? false, italic: meta.italic ?? false, tracking: 0 };
+  const latest = { color: -Infinity, fontSize: -Infinity, bold: -Infinity, italic: -Infinity, tracking: -Infinity };
   for (const run of meta.runs ?? []) {
     if (index < run.start || index >= run.end) continue;
     for (const key of STYLE_KEYS) {

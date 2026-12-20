@@ -61,6 +61,8 @@ export interface AtelierBrushPreset {
     textureEraserInvert?: boolean;
     /** 馬克筆混合: opacity only caps the stroke's density; colour replaces cleanly */
     markerMode?: boolean;
+    /** Custom tip paints with its own colours (colour stamp) */
+    tipKeepColor?: boolean;
     textureBlendMode?: BrushTextureBlendMode;
     customTextureUrl?: string | null;
     dualBrush?: boolean;

@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Palette, Save, SlidersHorizontal, Trash2 } from 'lucide-react';
 import {
-  buildCurveLUT, compileAdjustment, createDefaultAdjustment, GRADIENT_PRESETS, normalizeAdjustment,
+  buildCurveLUT, compileAdjustment, createDefaultAdjustment, evaluateAdjustmentKeys, GRADIENT_PRESETS, normalizeAdjustment,
   type AdjustmentCurvePoint, type GradientMapStop, type GradientPresetName, type LayerAdjustment, type LayerModel,
 } from '@atelier/shared';
 import {
@@ -26,6 +26,10 @@ interface Props {
   editedDraft: { current: LayerAdjustment | null };
   onPreview(adj: LayerAdjustment | null): void;
   onCommit(adj: LayerAdjustment): void;
+  /** Timeline frame the keys row writes to; absent = no keys row (no timeline and no keys) */
+  keyFrame?: number;
+  /** Saves the draft as a keyframe at keyFrame */
+  onAddKey?(adj: LayerAdjustment): void;
   onCancel(): void;
   getHistogram?: () => Promise<Uint32Array | null>;
   /** ≤ 65 536-pixel sample of what is under the adjustment: live L / R / G / B histograms for levels and curves */
@@ -63,11 +67,13 @@ export function listenForAdjustmentDialogKeys(panelWin: Window, readOnly: boolea
   return () => panelWin.removeEventListener('keydown', onKey, true);
 }
 
-export function AdjustmentLayerDialog({ layer, open, readOnly = false, embedded, editedDraft, onPreview, onCommit, onCancel, getHistogram, getHistogramSample }: Props) {
+export function AdjustmentLayerDialog({ layer, open, readOnly = false, embedded, editedDraft, onPreview, onCommit, onCancel, getHistogram, getHistogramSample, keyFrame, onAddKey }: Props) {
   const { t } = useI18n();
   const panelWin = usePanelWindow();
   const labels = t.studio.adjustment;
-  const [draft, setDraft] = useState(() => editedDraft.current ?? normalizeAdjustment(layer.meta?.adjustment) ?? createDefaultAdjustment('hsl'));
+  const adjustmentKeys = layer.meta?.adjustmentKeys ?? [];
+  const keyedValue = keyFrame !== undefined ? evaluateAdjustmentKeys(adjustmentKeys, keyFrame) : null;
+  const [draft, setDraft] = useState(() => editedDraft.current ?? keyedValue ?? normalizeAdjustment(layer.meta?.adjustment) ?? createDefaultAdjustment('hsl'));
   const draftRef = useRef(draft);
   const callbacks = useRef({ onPreview, onCommit, onCancel, getHistogram, getHistogramSample });
   callbacks.current = { onPreview, onCommit, onCancel, getHistogram, getHistogramSample };
@@ -246,6 +252,22 @@ export function AdjustmentLayerDialog({ layer, open, readOnly = false, embedded,
       </>}
     >
       {readOnly && <p className="mb-3 text-neutral-300">{t.layers.adjustment.readOnly}</p>}
+      {keyFrame !== undefined && (
+        <div data-testid="adjustment-keys-row" className="mb-3 flex items-center gap-2 rounded-md border border-neutral-800 bg-neutral-950/50 px-2 py-1.5 text-[11px] text-neutral-400">
+          <span aria-hidden="true" className={adjustmentKeys.length ? 'text-amber-300' : 'text-neutral-600'}>◆</span>
+          <span className="min-w-0 flex-1 leading-snug">
+            {adjustmentKeys.length
+              ? t.layers.adjustment.keyInfo.replace('{count}', String(adjustmentKeys.length)).replace('{n}', String(keyFrame + 1))
+              : t.layers.adjustment.keyNone}
+          </span>
+          {onAddKey && !adjustmentKeys.some((k) => k.frame === keyFrame) && (
+            <button type="button" data-testid="adjustment-add-key" disabled={readOnly} className="atelier-btn shrink-0 disabled:opacity-40"
+              onClick={() => onAddKey(draftRef.current)}>
+              {t.layers.adjustment.keyAdd.replace('{n}', String(keyFrame + 1))}
+            </button>
+          )}
+        </div>
+      )}
       <fieldset disabled={readOnly} className="m-0 grid min-w-0 gap-3 border-0 p-0 disabled:opacity-60">{controls}</fieldset>
     </ToolWindow>
   );

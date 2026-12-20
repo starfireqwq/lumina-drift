@@ -4,7 +4,7 @@ type TextStyle = ReturnType<typeof resolveTextStyleAt>;
 
 export function getToolbarTextStyle(meta: LayerTextMeta, start: number, end: number) {
   const first = resolveTextStyleAt(meta, Math.min(start, Math.max(0, meta.content.length - 1)));
-  const mixed = { color: false, fontSize: false, bold: false, italic: false };
+  const mixed = { color: false, fontSize: false, bold: false, italic: false, tracking: false };
   const keys = Object.keys(mixed) as (keyof TextStyle)[];
   const compare = (style: TextStyle) => {
     mixed.color ||= style.color.toLowerCase() !== first.color.toLowerCase();

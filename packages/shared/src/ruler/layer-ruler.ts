@@ -1,4 +1,5 @@
 import type { LayerMeta, LayerType } from '../types/models';
+import { normalizeCameraConfig } from './camera-perspective';
 import type {
   ConcentricConfig,
   CurveAnchorPoint,
@@ -101,7 +102,7 @@ function normalizePerspective(input: unknown): PerspectiveConfig | null {
   const config = asRecord(input);
   if (!config) return null;
   const { mode, horizonY, snapThreshold, vpLocked, lockedAxis } = config;
-  if ((mode !== '1-point' && mode !== '2-point' && mode !== '3-point' && mode !== 'isometric' && mode !== 'fisheye') ||
+  if ((mode !== '1-point' && mode !== '2-point' && mode !== '3-point' && mode !== 'isometric' && mode !== 'fisheye' && mode !== 'camera') ||
       !isFiniteNumber(horizonY) || !isOptionalNumber(snapThreshold)) return null;
   const vp1 = normalizePoint(config.vp1);
   const vp2 = normalizePoint(config.vp2);
@@ -113,6 +114,7 @@ function normalizePerspective(input: unknown): PerspectiveConfig | null {
   const fisheye = fisheyeRecord && fisheyeCenter && isFiniteNumber(fisheyeRecord.radius)
     ? { center: fisheyeCenter, radius: clamp(fisheyeRecord.radius, 40, 200000) }
     : null;
+  const camera = normalizeCameraConfig(config.camera);
   const validLockedAxis =
     lockedAxis === 'auto' || lockedAxis === 'VP1' || lockedAxis === 'VP2' || lockedAxis === 'VP3' || lockedAxis === 'Vertical' ||
     lockedAxis === 'Horizontal' || lockedAxis === 'Center'
@@ -125,6 +127,7 @@ function normalizePerspective(input: unknown): PerspectiveConfig | null {
     ...(validLockedAxis ? { lockedAxis: validLockedAxis } : {}),
     ...(grid ? { grid } : {}),
     ...(fisheye ? { fisheye } : {}),
+    ...(config.camera !== undefined && camera ? { camera } : {}),
   };
 }
 

@@ -45,8 +45,10 @@ export * from './filters/effect-filters';
 export * from './filters/blur-distort-filters';
 export * from './filters/render-filters';
 export * from './filters/resample';
+export * from './filters/color-transfer';
 
 export * from './adjustment/adjustment-layer';
+export * from './adjustment/adjustment-keys';
 export * from './adjustment/adjustment-meta';
 export * from './adjustment/adjustment-scope';
 export * from './adjustment/adjustment-glsl';
@@ -60,6 +62,8 @@ export * from './capsule/capsule-format';
 
 // Advanced Professional Drawing Tools (Rulers & Guidelines)
 export * from './ruler/ruler-math';
+export * from './ruler/camera-perspective';
+export * from './ruler/perspective-plane';
 export * from './ruler/layer-ruler';
 
 // Phase 10: Vector Lineart Layer & Reshape Engine
@@ -72,6 +76,7 @@ export * from './animation/storyboard';
 export * from './canvas/canvas-units';
 export * from './canvas/layer-color';
 export * from './canvas/layer-effects';
+export * from './layers/layer-comps';
 export * from './canvas/layer-tree';
 export * from './text/text-meta';
 export * from './collab/collab-room';

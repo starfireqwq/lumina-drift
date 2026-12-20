@@ -7,7 +7,8 @@ import type { TextPathMeta } from '@atelier/shared';
 
 export interface PathPoint { x: number; y: number }
 export interface PathPlacement { x: number; y: number; angle: number }
-export interface TextPathPolyline { points: PathPoint[]; lengths: number[]; total: number }
+/** `closed`: the path goes all the way round, so distances past either end wrap */
+export interface TextPathPolyline { points: PathPoint[]; lengths: number[]; total: number; closed?: boolean }
 
 /** Where the first line's baseline sits below the line top (textBaseline 'top' drawing) */
 export const TEXT_PATH_BASELINE = 0.85;
@@ -42,6 +43,66 @@ function arcPoints(width: number, baseline: number, sweep: number): PathPoint[] 
   return points;
 }
 
+/** The closed path kinds: the text goes all the way round them */
+export const isClosedTextPath = (kind: TextPathMeta['kind']): boolean => kind === 'circle' || kind === 'ellipse' || kind === 'polygon';
+
+export const TEXT_PATH_MIN_SIDES = 3;
+export const TEXT_PATH_MAX_SIDES = 12;
+const clampSides = (n: number | undefined) => Math.max(TEXT_PATH_MIN_SIDES, Math.min(TEXT_PATH_MAX_SIDES, Math.round(n ?? 6)));
+const clampAspect = (n: number | undefined) => Math.max(0.2, Math.min(5, n ?? 0.6));
+
+/** Perimeter of an ellipse (Ramanujan's second approximation) */
+const ellipsePerimeter = (rx: number, ry: number) => {
+  const h = ((rx - ry) / (rx + ry)) ** 2;
+  return Math.PI * (rx + ry) * (1 + (3 * h) / (10 + Math.sqrt(4 - 3 * h)));
+};
+
+/**
+ * Circle / ellipse / polygon round which the text runs. The loop starts at the middle of the top
+ * (inside: the bottom) and runs clockwise (inside: anticlockwise), so the text reads left to right
+ * there with its letters standing outward (inside: inward). Without a radius the shape is sized so
+ * its outline is the text's width plus one em (the gap where the ends meet).
+ */
+function closedPathPoints(path: TextPathMeta, width: number, baseline: number, fontSize: number): PathPoint[] {
+  const inside = path.bend < 0;
+  const fit = width + fontSize;
+  const kind = path.kind;
+  const aspect = kind === 'ellipse' ? clampAspect(path.aspect) : 1;
+  const sides = clampSides(path.sides);
+  let rx = path.radius && path.radius > 0 ? path.radius : 0;
+  if (!rx) {
+    if (kind === 'polygon') rx = fit / (2 * sides * Math.sin(Math.PI / sides));
+    else rx = fit / (ellipsePerimeter(1, aspect));
+  }
+  rx = Math.max(1, rx);
+  const ry = rx * aspect;
+  // Circle and ellipse: their top (or bottom) touches the first line's baseline over the text's middle
+  const reach = kind === 'polygon' ? rx * Math.cos(Math.PI / sides) : ry;
+  const cx = width / 2;
+  const cy = inside ? baseline - reach : baseline + reach;
+  const start = inside ? Math.PI / 2 : -Math.PI / 2;
+  const dir = inside ? -1 : 1;
+  const points: PathPoint[] = [];
+  if (kind === 'polygon') {
+    // A flat side at the top (inside: bottom); the loop starts in the middle of it
+    const step = (2 * Math.PI) / sides;
+    const corner = (k: number) => {
+      const a = start + dir * (step / 2 + k * step);
+      return { x: cx + rx * Math.cos(a), y: cy + rx * Math.sin(a) };
+    };
+    points.push({ x: cx, y: cy + reach * Math.sin(start) });
+    for (let k = 0; k < sides; k++) points.push(corner(k));
+    points.push({ ...points[0] });
+    return points;
+  }
+  const n = SAMPLES * 2;
+  for (let i = 0; i <= n; i++) {
+    const a = start + dir * (i / n) * 2 * Math.PI;
+    points.push({ x: cx + rx * Math.cos(a), y: cy + ry * Math.sin(a) });
+  }
+  return points;
+}
+
 /**
  * The path for a text block: `width` is the longest line, `fontSize` the block's size.
  * Preset curves are sized to the text so it always fits; a drawn path is used as drawn.
@@ -59,10 +120,9 @@ export function textPathPolyline(path: TextPathMeta, width: number, fontSize: nu
     }
     if (points.length >= 2) return withLengths(points);
   }
-  if (path.kind === 'circle') {
-    // Wraps all the way round, a one-em gap where the ends meet; bend's sign picks outside / inside
-    const sweep = (2 * Math.PI * w) / (w + fontSize);
-    return withLengths(arcPoints(w, baseline, bend < 0 ? -sweep : sweep));
+  if (isClosedTextPath(path.kind)) {
+    // Goes all the way round; bend's sign picks outside / inside
+    return { ...withLengths(closedPathPoints(path, w, baseline, fontSize)), closed: true };
   }
   if (path.kind === 'wave') {
     const amplitude = bend * fontSize;
@@ -84,6 +144,8 @@ export function textPathPolyline(path: TextPathMeta, width: number, fontSize: nu
 export function placeOnPath(line: TextPathPolyline, s: number): PathPlacement {
   const { points, lengths, total } = line;
   if (points.length < 2) return { x: points[0]?.x ?? 0, y: points[0]?.y ?? 0, angle: 0 };
+  // Round a closed shape: past the end comes the start again
+  if (line.closed && total > 0) s = ((s % total) + total) % total;
   let i: number;
   if (s <= 0) i = 0;
   else if (s >= total) i = points.length - 2;
@@ -131,7 +193,7 @@ export function smoothPath(points: PathPoint[], passes = 2): PathPoint[] {
 
 /** What the path mapping needs from a text layout */
 export interface PathLayoutLike { width: number; lines: ReadonlyArray<{ y: number }> }
-export interface PathMetaLike { path?: TextPathMeta | null; fontSize: number; align?: 'start' | 'center' | 'end' }
+export interface PathMetaLike { path?: TextPathMeta | null; fontSize: number; align?: 'start' | 'center' | 'end' | 'justify' | 'distribute' }
 
 /**
  * Maps a point of the flat (unpathed) text layout to where it shows on the path, and the
@@ -143,7 +205,9 @@ export function textPathMapper(meta: PathMetaLike, layout: PathLayoutLike) {
   const base0 = (layout.lines[0]?.y ?? 0) + meta.fontSize * TEXT_PATH_BASELINE + path.shift;
   // A drawn path is usually longer than the text: centre / end alignment slides the text along it
   const slack = path.kind === 'custom' ? Math.max(0, line.total - layout.width) : 0;
-  const alignShift = meta.align === 'center' ? slack / 2 : meta.align === 'end' ? slack : 0;
+  // Round a closed shape the text is centred on its start point (the top, or the bottom inside)
+  const alignShift = line.closed ? -layout.width / 2
+    : meta.align === 'center' ? slack / 2 : meta.align === 'end' ? slack : 0;
   /** Where the character whose centre is at flat x stands */
   const placeAt = (x: number) => placeOnPath(line, path.offset + alignShift + x);
   /** A flat point (lx, ly) carried by the character centred at `anchorX` */
