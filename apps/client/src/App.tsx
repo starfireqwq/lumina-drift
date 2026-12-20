@@ -2377,7 +2377,7 @@ const AppContent: React.FC = () => {
         setCanvases((prev) => {
           const kept = prev.filter((c) => c.id !== restored.id && c.id !== putAwayCanvasId && (collaborative || c.id.startsWith('local_')));
           // On a fresh profile opened directly via file association, hide the untouched placeholder blank canvas tab
-          if (!collaborative && fromAssociation && kept.length === 1) {
+          if (!collaborative && locally && kept.length === 1) {
             const candidate = kept[0];
             const tel = OfflineSessionStore.getCanvasTelemetry(candidate.id);
             const hasPath = Boolean(OfflineSessionStore.getCanvasFilePath(candidate.id) || openedProjectPathByCanvasIdRef.current.get(candidate.id));
