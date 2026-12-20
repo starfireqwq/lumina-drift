@@ -16,7 +16,9 @@ import { inflateRawSync } from '../tiles/raw-inflate';
 import type { BrushFileSource } from './brush-pack-reader';
 import type { ParsedBrushTip } from './abr-parser';
 import {
+  STROKE_TAPER_MAX_PX,
   normalizeColorDynamics,
+  type StrokeTaperConfig,
   type BrushDynamicsConfig,
   type BrushTextureBlendMode,
   type BrushTipPlayMode,
@@ -754,6 +756,30 @@ function num(obj: Record<string, unknown>, ...keys: string[]): number | undefine
   return undefined;
 }
 
+/**
+ * Procreate's taper page (Apple Pencil taper when set, else the touch taper) as Lumina's start / end
+ * taper: lengths are shares of the longest taper, Size is how thin the ends get, Opacity fades them.
+ */
+function procreateStrokeTaper(obj: Record<string, unknown>): StrokeTaperConfig | undefined {
+  const read = (prefix: 'pencilTaper' | 'taper') => ({
+    start: clamp(num(obj, `${prefix}StartLength`) ?? 0, 0, 1),
+    end: clamp(num(obj, `${prefix}EndLength`) ?? 0, 0, 1),
+    size: clamp(num(obj, `${prefix}Size`) ?? 0, 0, 1),
+    opacity: clamp(num(obj, `${prefix}Opacity`) ?? 0, 0, 1),
+  });
+  const usable = (t: ReturnType<typeof read>) => (t.start > 0.005 || t.end > 0.005) && (t.size > 0.02 || t.opacity > 0.02);
+  const pencil = read('pencilTaper');
+  const taper = usable(pencil) ? pencil : read('taper');
+  if (!usable(taper)) return undefined;
+  return {
+    enabled: true,
+    taperStartPx: Math.round(taper.start * STROKE_TAPER_MAX_PX),
+    taperEndPx: Math.round(taper.end * STROKE_TAPER_MAX_PX),
+    taperMinSizeRatio: Math.round((1 - taper.size) * 100) / 100,
+    taperOpacity: taper.opacity >= 0.25,
+  };
+}
+
 function bool(obj: Record<string, unknown>, ...keys: string[]): boolean | undefined {
   for (const key of keys) {
     const v = obj[key];
@@ -840,9 +866,7 @@ async function mapSilicaBrushToParsed(
   // Size & minSize
   const paintSize = num(rawObj, 'paintSize') ?? 0.25;
   const maxSizeFactor = num(rawObj, 'maxSize') ?? 1.0;
-  const minSizeRatio = clamp(num(rawObj, 'minSize') ?? 0.05, 0, 1);
   const size = clamp(Math.round(Math.max(0.03, paintSize) * clamp(maxSizeFactor, 0.3, 6) * 120), 4, 240);
-  const minSize = Math.round(size * minSizeRatio * 10) / 10;
 
   // Spacing & scatter
   const plotSpacing = num(rawObj, 'plotSpacing', 'spacing');
@@ -853,7 +877,6 @@ async function mapSilicaBrushToParsed(
   // Opacity & flow
   const paintOpacity = num(rawObj, 'paintOpacity', 'maxOpacity', 'opacity') ?? 1;
   const opacity = clamp(paintOpacity, 0.05, 1);
-  const minOpacity = clamp(num(rawObj, 'minOpacity') ?? 0, 0, 1);
   const load = num(rawObj, 'dynamicsLoad', 'charge', 'flow');
   const flow = load !== undefined ? clamp(load, 0.05, 1) : 1;
 
@@ -875,8 +898,14 @@ async function mapSilicaBrushToParsed(
   // Color mixing / wet edges
   const colorMixing = clamp(num(rawObj, 'wetMix', 'dynamicsMix', 'smudge') ?? 0, 0, 1);
   const paintAmount = clamp(num(rawObj, 'dynamicsLoad', 'charge') ?? 0.75, 0.05, 1);
-  const wetEdges = bool(rawObj, 'wetEdges', 'dynamicsWetEdges', 'burntEdges') ?? false;
-  const wetEdgeStrength = boundedNumber(rawObj, 0, 1, 'wetEdgesStrength', 'wetMixDilution');
+  // Procreate 5 keeps wet edges as an amount (wetEdgesAmount), older files as a switch
+  const wetEdgesAmount = boundedNumber(rawObj, 0, 1, 'wetEdgesAmount');
+  const wetEdges = wetEdgesAmount !== undefined
+    ? wetEdgesAmount > 0.01
+    : bool(rawObj, 'wetEdges', 'dynamicsWetEdges', 'burntEdges') ?? false;
+  const wetEdgeStrength = wetEdgesAmount !== undefined && wetEdges
+    ? wetEdgesAmount
+    : boundedNumber(rawObj, 0, 1, 'wetEdgesStrength', 'wetMixDilution');
   const wetEdgeWidth = boundedNumber(rawObj, 0.05, 0.5, 'wetEdgesWidth', 'burntEdges');
   const wetEdgeDarkness = boundedNumber(rawObj, 0, 1, 'wetEdgesDarkness');
   const pigmentBlendMode = colorMixing > 0
@@ -892,6 +921,14 @@ async function mapSilicaBrushToParsed(
   const jitterSize = clamp(num(rawObj, 'dynamicsJitterSize', 'sizeJitter') ?? 0, 0, 1);
   const jitterOpacity = clamp(num(rawObj, 'dynamicsJitterOpacity', 'opacityJitter') ?? 0, 0, 1);
   const tiltSize = clamp(Math.abs(num(rawObj, 'dynamicsTiltSize', 'tiltSize') ?? 0), 0, 1);
+  // Each pressure amount says how far pressure moves the value: 0.16 opacity means a light touch
+  // still paints at 84 %, not at the minimum. The amount sets the floor, so light strokes are no
+  // fainter or thinner than in Procreate.
+  const pressureFloor = (amount: number | undefined, floor: number) =>
+    amount !== undefined && Math.abs(amount) > 0.01 ? Math.max(floor, 1 - clamp(Math.abs(amount), 0, 1)) : floor;
+  const minSizeRatio = pressureFloor(pressureSizeAmt, clamp(num(rawObj, 'minSize') ?? 0.05, 0, 1));
+  const minSize = Math.round(size * minSizeRatio * 10) / 10;
+  const minOpacity = pressureFloor(pressureOpacityAmt, clamp(num(rawObj, 'minOpacity') ?? 0, 0, 1));
 
   const dynamics: BrushDynamicsConfig = {
     size: {
@@ -906,7 +943,7 @@ async function mapSilicaBrushToParsed(
     },
     flow: {
       pressure: pressureFlowAmt !== undefined ? Math.abs(pressureFlowAmt) > 0.01 : false,
-      min: 0.15,
+      min: pressureFloor(pressureFlowAmt, 0.15),
     },
     scatter: {
       pressure: false,
@@ -973,8 +1010,11 @@ async function mapSilicaBrushToParsed(
   }
 
   // Streamline / stabilization
-  const streamline = num(rawObj, 'streamline', 'dynamicsStabilization', 'stabilizationAmount');
+  // plotSmoothing is the StreamLine slider of Procreate's Stabilisation page
+  const streamline = num(rawObj, 'plotSmoothing', 'streamline', 'dynamicsStabilization', 'stabilizationAmount');
   const stabilizerLevel = streamline !== undefined ? Math.round(clamp(streamline, 0, 1) * 10) : 3;
+
+  const strokeTaper = procreateStrokeTaper(rawObj);
 
   // Tip image
   let tipDataUrl: string | null = null;
@@ -1037,6 +1077,7 @@ async function mapSilicaBrushToParsed(
     textureInvert,
     textureBlendMode: getEnumSetting(rawObj, textureBlendModes, 'textureBlendMode', 'grainBlendMode'),
     dynamics,
+    strokeTaper,
     stabilizerLevel,
     shapeInverted,
     setName,

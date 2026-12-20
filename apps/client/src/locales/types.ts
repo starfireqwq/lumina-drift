@@ -445,6 +445,7 @@ export interface Translations {
     selectionFeather: string;
     selectionFeatherTooltip: string;
     selectionClear: string;
+    selectionMove: string;
     selectionSelectAll: string;
     pasteToNewLayer: string;
     pasteToNewLayerTooltip: string;

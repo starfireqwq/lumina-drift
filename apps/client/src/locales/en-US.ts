@@ -463,6 +463,7 @@ export const enUS: Translations = {
     selectionFeather: 'Feather',
     selectionFeatherTooltip: 'Feather selection edges for soft boundary',
     selectionClear: 'Deselect',
+    selectionMove: 'Move selection',
     selectionSelectAll: 'Select All',
     pasteToNewLayer: 'Paste to New Layer',
     pasteToNewLayerTooltip: 'Automatically create a new layer for pasted graphics',

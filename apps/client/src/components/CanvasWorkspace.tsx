@@ -49,7 +49,6 @@ import {
 } from '../engine/inputPreferences';
 import {
   AtelierBrushPreset,
-  MIN_BRUSH_SPACING,
   CanvasModel,
   DEFAULT_TILE_SIZE,
   computeSmartEncloseFillMask,
@@ -192,7 +191,8 @@ import {
   usePhoneLayout, useTouchTabletLayout, type SlidersDock, type SlidersSlot,
 } from './workspace/dockStore';
 import { getPanelDisplayTitle, renderPanelIcon } from './workspace/panelIcons';
-import { ColorDropOverlay, SimpleModePill, TouchSideIsland, TouchToolIsland } from './workspace/TouchCanvasChrome';
+import { brushPropsFromPreset, brushToolForPreset } from '../utils/brushPresetSnapshot';
+import { ColorDropOverlay, SimpleModePill, TouchSelectionBar, TouchSideIsland, TouchToolIsland } from './workspace/TouchCanvasChrome';
 import { ColorDropController, registerColorDropController } from './workspace/ColorDropController';
 import { getColorDropSettings, pickColorDropReference } from './workspace/colorDropSettings';
 import {
@@ -3958,25 +3958,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   };
 
   const handleApplyPreset = (preset: AtelierBrushPreset) => {
-    const tool = preset.properties.isEraser ? 'eraser' : preset.properties.brushType === 'pencil' ? 'pencil' : 'brush';
-    const presetTips = Array.isArray(preset.tipUrls) ? preset.tipUrls : preset.properties.tipUrls;
-    const tipUrls = Array.isArray(presetTips)
-      ? presetTips.filter((url) => typeof url === 'string' && url.trim().length > 0)
-      : [];
-    handleSelectTool(tool, {
-      ...BRUSH_TOOL_DEFAULTS[tool],
-      ...preset.properties,
-      spacing: preset.properties.spacing ?? MIN_BRUSH_SPACING,
-      color: brushProps.color,
-      secondaryColor: brushProps.secondaryColor,
-      brushType: (preset.properties.brushType as BrushProperties['brushType']) || 'brush',
-      pressureCurve: (preset.properties.pressureCurve as BrushProperties['pressureCurve']) || 'linear',
-      paintAmount: preset.properties.paintAmount ?? 0.8,
-      customBrushUrl: preset.tipDataUrl || null,
-      customTextureUrl: preset.textureDataUrl ?? preset.properties.customTextureUrl ?? null,
-      dualTipUrl: preset.dualTipDataUrl ?? preset.properties.dualTipUrl ?? null,
-      tipUrls,
-      colorDynamics: preset.properties.colorDynamics ? { ...preset.properties.colorDynamics } : undefined,
+    handleSelectTool(brushToolForPreset(preset), {
+      ...brushPropsFromPreset(preset, { color: brushProps.color, secondaryColor: brushProps.secondaryColor }),
       // The size / stabilizer / anti-aliasing last used with this brush win over its stored defaults
       ...loadBrushPresetAdjustments(preset.id),
     });
@@ -9994,6 +9977,14 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
             )}
             {!canvasFullscreen && isTouchCanvasMode && (
               <>
+                {hasSelectionState && !isTransformActive && !simpleModeActive && (
+                  <TouchSelectionBar
+                    onTransform={() => startTransformMode()}
+                    onInvert={() => editSelectionFromUser('selection.invert')}
+                    onDelete={() => selection.deleteSelection()}
+                    onDeselect={() => editSelectionFromUser('selection.clear')}
+                  />
+                )}
                 <TouchSideIsland
                   side={resolveSliderSide(dockLayout.railSide === 'right' ? 'right' : 'left', sliderSideFlip)}
                   size={sizeValue}

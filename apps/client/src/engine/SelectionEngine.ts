@@ -131,6 +131,89 @@ export class SelectionEngine {
     return this.hasSelection() ? this.maskGraphic : null;
   }
 
+  /**
+   * True when (x, y) lies on the selection outline, within radius canvas px of it: somewhere in that
+   * square both a selected and an unselected pixel (or the canvas edge) is found. Large radii (a zoomed
+   * out view) are sampled on a grid so a hover check stays cheap.
+   */
+  public isNearSelectionEdge(x: number, y: number, radius: number): boolean {
+    const mask = this.activeMaskData;
+    if (!mask || !mask.activePixelCount || this.quickMaskMode) return false;
+    const r = Math.max(1, Math.min(512, radius));
+    const { bounds } = mask;
+    if (x < bounds.minX - r || x > bounds.maxX + 1 + r || y < bounds.minY - r || y > bounds.maxY + 1 + r) return false;
+    const step = Math.max(1, Math.floor(r / 12));
+    let inside = false;
+    let outside = false;
+    for (let dy = -r; dy <= r; dy += step) {
+      const py = Math.floor(y + dy);
+      for (let dx = -r; dx <= r; dx += step) {
+        const px = Math.floor(x + dx);
+        const selected = px >= 0 && py >= 0 && px < mask.width && py < mask.height && mask.data[py * mask.width + px] > 0;
+        if (selected) inside = true;
+        else outside = true;
+        if (inside && outside) return true;
+      }
+    }
+    return false;
+  }
+
+  /** While the outline is dragged: draws it shifted by (dx, dy) canvas px without touching the mask. */
+  public previewOffset(dx: number, dy: number) {
+    this.rootContainer.position.set(Math.round(dx), Math.round(dy));
+    this.onStageChange?.();
+  }
+
+  /**
+   * Moves the selection (the outline only, not the pixels) by whole canvas px. The part pushed past
+   * the canvas edge is dropped, as when a selection is drawn there.
+   */
+  public offsetSelection(dx: number, dy: number) {
+    this.rootContainer.position.set(0, 0);
+    const mask = this.activeMaskData;
+    const ox = Math.round(dx);
+    const oy = Math.round(dy);
+    if (!mask || !mask.activePixelCount || (!ox && !oy)) {
+      this.onStageChange?.();
+      return;
+    }
+    const { width, height, data, bounds } = mask;
+    const next = new Uint8Array(width * height);
+    const minX = Math.max(0, bounds.minX + ox);
+    const maxX = Math.min(width - 1, bounds.maxX + ox);
+    const minY = Math.max(0, bounds.minY + oy);
+    const maxY = Math.min(height - 1, bounds.maxY + oy);
+    let count = 0;
+    let nMinX = width, nMinY = height, nMaxX = -1, nMaxY = -1;
+    if (minX <= maxX && minY <= maxY) {
+      for (let y = minY; y <= maxY; y++) {
+        const src = (y - oy) * width;
+        const dst = y * width;
+        for (let x = minX; x <= maxX; x++) {
+          const v = data[src + x - ox];
+          if (!v) continue;
+          next[dst + x] = v;
+          count++;
+          if (x < nMinX) nMinX = x;
+          if (x > nMaxX) nMaxX = x;
+          if (y < nMinY) nMinY = y;
+          if (y > nMaxY) nMaxY = y;
+        }
+      }
+    }
+    if (!count) {
+      this.clearSelection();
+      return;
+    }
+    const nextBounds = { minX: nMinX, minY: nMinY, maxX: nMaxX, maxY: nMaxY };
+    this.activeMaskData = { width, height, data: next, bounds: nextBounds, activePixelCount: count };
+    const prev = this.activeSelection;
+    this.activeSelection = prev
+      ? { ...prev, points: prev.points.map((p) => ({ x: p.x + ox, y: p.y + oy })), bounds: nextBounds }
+      : { type: 'lasso', points: [], bounds: nextBounds };
+    this.renderActiveSelection();
+  }
+
   private thinLassoDraft = false;
 
   public startLasso(x: number, y: number, thinDraft = false) {

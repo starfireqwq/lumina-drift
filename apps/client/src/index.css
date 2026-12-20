@@ -1220,3 +1220,25 @@ html[data-surface] .atelier-timeline > div:first-child {
   background: var(--surface-header-bg);
   border-color: var(--surface-border);
 }
+
+/*
+ * Older Android System WebViews (Chrome < 108, common on low-end tablets) do not know dvh: a max-height
+ * written in dvh is dropped, so a dialog or bottom sheet grows past the screen and its body cannot
+ * scroll (the brush settings could not be reached in landscape). Fall back to vh there.
+ */
+@supports not (height: 1dvh) {
+  [class*="max-h-[calc(100dvh-"] { max-height: calc(100vh - 1rem) !important; }
+  [class*="max-h-[min(78dvh"] { max-height: min(78vh, 100%) !important; }
+  [class*="max-h-[72dvh]"] { max-height: 72vh !important; }
+  [class*="max-h-[60dvh]"] { max-height: 60vh !important; }
+  [class*="h-[calc(100dvh-0.5rem)]"] { height: calc(100vh - 0.5rem) !important; }
+  [class*="h-[min(86dvh"] { height: min(86vh, 840px) !important; }
+  [class*="max-h-[min(16rem,32dvh)]"] { max-height: min(16rem, 32vh) !important; }
+  [class*="h-[min(36rem,70dvh)]"] { height: min(36rem, 70vh) !important; }
+}
+@supports not (height: 1dvh) {
+  @media (min-width: 640px) {
+    [class*="sm:max-h-[calc(100dvh-2rem)]"] { max-height: calc(100vh - 2rem) !important; }
+    [class*="sm:h-[min(720px,calc(100dvh-2rem))]"] { height: min(720px, calc(100vh - 2rem)) !important; }
+  }
+}

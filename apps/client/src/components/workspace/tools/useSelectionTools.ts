@@ -657,6 +657,44 @@ export function useSelectionTools(ctx: ToolContext) {
 
   const cancelMarquee = () => selectionEngineRef.current?.cancelMarquee();
 
+  // Dragging the marching ants with a selection tool moves the selection outline (not the pixels).
+  const selectionMoveRef = useRef<{ start: Point; before: SelectionSnapshot | null; dx: number; dy: number } | null>(null);
+  /** Screen px around the outline that grab it (a finger needs more room than a pen or mouse) */
+  const selectionEdgeGrab = (pointerType: string, zoom: number) => (pointerType === 'touch' ? 14 : 7) / Math.max(1e-3, zoom);
+  const isOnSelectionEdge = (local: Point, zoom: number, pointerType: string) =>
+    Boolean(selectionEngineRef.current?.isNearSelectionEdge(local.x, local.y, selectionEdgeGrab(pointerType, zoom)));
+  const beginSelectionMove = (local: Point, zoom: number, pointerType: string): boolean => {
+    const engine = selectionEngineRef.current;
+    if (!engine || quickMaskActiveRef.current || engine.isMarqueeActive() || engine.isPolygonLassoActive()) return false;
+    if (!isOnSelectionEdge(local, zoom, pointerType)) return false;
+    selectionMoveRef.current = { start: local, before: engine.exportSnapshot(), dx: 0, dy: 0 };
+    return true;
+  };
+  const updateSelectionMove = (local: Point) => {
+    const move = selectionMoveRef.current;
+    if (!move) return false;
+    move.dx = Math.round(local.x - move.start.x);
+    move.dy = Math.round(local.y - move.start.y);
+    selectionEngineRef.current?.previewOffset(move.dx, move.dy);
+    return true;
+  };
+  const finishSelectionMove = () => {
+    const move = selectionMoveRef.current;
+    if (!move) return false;
+    selectionMoveRef.current = null;
+    const engine = selectionEngineRef.current;
+    if (!engine) return true;
+    engine.offsetSelection(move.dx, move.dy);
+    syncSelection();
+    pushSelectionUndo(move.before, t.toolOptions.selectionMove);
+    return true;
+  };
+  const cancelSelectionMove = () => {
+    if (!selectionMoveRef.current) return;
+    selectionMoveRef.current = null;
+    selectionEngineRef.current?.previewOffset(0, 0);
+  };
+
   const finishPolygonLasso = () => {
     withSelectionUndo(t.tools.selectPolygon, () => selectionEngineRef.current?.finishPolygonLasso(polygonModeRef.current, createOptions));
     polygonLastClickRef.current = null;
@@ -757,6 +795,7 @@ export function useSelectionTools(ctx: ToolContext) {
     addLassoPoint,
     finishLasso,
     startMarquee, updateMarquee, finishMarquee, cancelMarquee,
+    isOnSelectionEdge, beginSelectionMove, updateSelectionMove, finishSelectionMove, cancelSelectionMove,
     handlePolygonPointerDown, updatePolygonHover, undoPolygonPoint, finishPolygonLasso, cancelPolygonLasso,
     handleSelectionKey,
   };
