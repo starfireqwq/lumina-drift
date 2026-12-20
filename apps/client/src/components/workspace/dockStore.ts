@@ -40,13 +40,31 @@ export interface PanelLayout {
   float: FloatRect;
   /** Panels at the same place with this group share a tab strip; the first floating panel holds the window rect */
   group: string;
+  /** Optional side-dock column index (0 = primary, 1..2 = adjacent side-by-side columns); omitted when 0 */
+  col?: number;
 }
+
+export interface DockColumnState {
+  /** Custom pixel width for additional side columns (col >= 1); col 0 uses dockSize[side] */
+  width?: number;
+  /** When true, the column collapses into a slim vertical icon strip with click-to-open flyout drawers */
+  iconStrip?: boolean;
+}
+
+export const MAX_DOCK_COLUMNS = 3;
+export const dockColKey = (side: 'left' | 'right', col: number) => `${side}:${col}`;
+export const panelColOf = (panel: PanelLayout | undefined): number =>
+  panel && (panel.place === 'left' || panel.place === 'right') && typeof panel.col === 'number' && Number.isFinite(panel.col) && panel.col > 0
+    ? Math.min(MAX_DOCK_COLUMNS - 1, Math.floor(panel.col))
+    : 0;
 
 export interface DockLayoutState {
   version: number;
   panels: Record<PanelId, PanelLayout>;
   order: PanelId[];
   dockSize: Record<DockSide, number>;
+  /** Per-column width and icon-strip collapse state for side docks, keyed by `${side}:${col}` */
+  dockColumns: Record<string, DockColumnState>;
   /** The tab shown in each group */
   activeTab: Record<string, PanelId>;
   floatGroups: Record<string, FloatGroupState>;
@@ -95,6 +113,34 @@ const ownValue = <T,>(record: Record<string, T>, key: string): T | undefined =>
 export const getFloatGroupState = (layout: DockLayoutState, group: string): FloatGroupState =>
   ownValue(layout.floatGroups, group) ?? DEFAULT_FLOAT_GROUP_STATE;
 
+export const getDockColumnState = (layout: DockLayoutState, side: 'left' | 'right', col: number): DockColumnState =>
+  ownValue(layout.dockColumns ?? {}, dockColKey(side, col)) ?? {};
+
+export const getDockColumnWidth = (layout: DockLayoutState, side: 'left' | 'right', col: number): number => {
+  if (col <= 0) return layout.dockSize[side];
+  const w = getDockColumnState(layout, side, col).width;
+  return typeof w === 'number' && Number.isFinite(w) ? w : layout.dockSize[side];
+};
+
+export const getSideDockColumns = (layout: DockLayoutState, side: 'left' | 'right'): number[] => {
+  const cols = new Set<number>();
+  for (const id of layout.order) {
+    const p = layout.panels[id];
+    if (p && p.visible && p.place === side) cols.add(panelColOf(p));
+  }
+  return Array.from(cols).sort((a, b) => a - b);
+};
+
+export const getSideDockTotalWidth = (layout: DockLayoutState, side: 'left' | 'right', ui = 1): number => {
+  const cols = getSideDockColumns(layout, side);
+  let total = 0;
+  for (const col of cols) {
+    const colState = getDockColumnState(layout, side, col);
+    total += colState.iconStrip ? Math.round(36 * ui) : getDockColumnWidth(layout, side, col);
+  }
+  return total;
+};
+
 const defaultSlidersDock = (railSide: DockLayoutState['railSide']): SlidersDock =>
   ({ edge: railSide, slot: 'outer' });
 
@@ -131,6 +177,7 @@ const defaultLayout = (): DockLayoutState => ({
   },
   order: defaultOrder(),
   dockSize: { left: 280, right: 300, bottom: 190 },
+  dockColumns: {},
   activeTab: {},
   floatGroups: {},
   desktopMode: false,
@@ -165,6 +212,21 @@ const normalizePillPos = (value: unknown): FloatPillPos | null => {
   const { x, y } = value;
   if (typeof x !== 'number' || typeof y !== 'number' || !Number.isFinite(x) || !Number.isFinite(y)) return null;
   return roundPillPos({ x, y });
+};
+
+const normalizeDockColumns = (value: unknown): Record<string, DockColumnState> => {
+  if (!isRecord(value)) return {};
+  const entries: [string, DockColumnState][] = [];
+  for (const [key, entry] of Object.entries(value)) {
+    if (!/^(left|right):[0-2]$/.test(key) || !isRecord(entry)) continue;
+    const next: DockColumnState = {};
+    if (typeof entry.width === 'number' && Number.isFinite(entry.width)) {
+      next.width = Math.round(Math.max(160, Math.min(900, entry.width)));
+    }
+    if (entry.iconStrip === true) next.iconStrip = true;
+    if (next.width !== undefined || next.iconStrip) entries.push([key, next]);
+  }
+  return Object.fromEntries(entries);
 };
 
 const normalizeFloatGroups = (value: unknown): DockLayoutState['floatGroups'] => {
@@ -241,6 +303,7 @@ export const loadDockLayout = (storage?: Pick<Storage, 'getItem'>): DockLayoutSt
       panels: mergedPanels,
       order: [...order, ...LAYOUT_PANEL_IDS.filter((id) => !order.includes(id))],
       dockSize: { ...base.dockSize, ...parsed.dockSize },
+      dockColumns: normalizeDockColumns((parsed as { dockColumns?: unknown }).dockColumns),
       activeTab: parsed.activeTab ?? {},
       // Minimized pills came with v5: v5 → v6 keeps them
       floatGroups: parsed.version >= 5 ? normalizeFloatGroups(parsed.floatGroups) : {},
@@ -264,6 +327,86 @@ export const loadDockLayout = (storage?: Pick<Storage, 'getItem'>): DockLayoutSt
 let state: DockLayoutState = typeof window === 'undefined' ? defaultLayout() : loadDockLayout();
 const listeners = new Set<() => void>();
 
+/** Ephemeral (non-persisted) flyout drawer state for icon-strip collapsed dock columns, keyed by `${side}:${col}` */
+let activeDrawers: Record<string, PanelId | null> = {};
+const drawerListeners = new Set<() => void>();
+const notifyDrawers = () => drawerListeners.forEach((l) => l());
+const setDrawer = (key: string, panelId: PanelId | null) => {
+  if ((activeDrawers[key] ?? null) === panelId) return;
+  const sidePrefix = key.split(':')[0] + ':';
+  const next: Record<string, PanelId | null> = {};
+  for (const [k, v] of Object.entries(activeDrawers)) {
+    if (k === key) continue;
+    // Only keep one flyout drawer open per side so adjacent strips never overlap
+    if (panelId && k.startsWith(sidePrefix)) continue;
+    next[k] = v;
+  }
+  if (panelId) next[key] = panelId;
+  activeDrawers = next;
+  notifyDrawers();
+};
+export const getDockDrawers = () => activeDrawers;
+export const useDockDrawers = () => useSyncExternalStore(
+  (cb) => { drawerListeners.add(cb); return () => drawerListeners.delete(cb); },
+  getDockDrawers,
+  getDockDrawers,
+);
+
+const withPanelCol = (panel: PanelLayout, col: number): PanelLayout => {
+  const next = { ...panel };
+  if ((next.place === 'left' || next.place === 'right') && col > 0) {
+    next.col = Math.min(MAX_DOCK_COLUMNS - 1, Math.floor(col));
+  } else {
+    delete next.col;
+  }
+  return next;
+};
+
+const compactColumnsState = (
+  panelsIn: DockLayoutState['panels'],
+  dockColumnsIn: Record<string, DockColumnState>,
+  dockSizeIn: Record<DockSide, number>,
+): { panels: DockLayoutState['panels']; dockColumns: Record<string, DockColumnState>; dockSize: Record<DockSide, number> } => {
+  const panels = { ...panelsIn };
+  const dockSize = { ...dockSizeIn };
+  const dockColumns: Record<string, DockColumnState> = {};
+
+  for (const side of ['left', 'right'] as const) {
+    const visibleCols = Array.from(new Set(
+      LAYOUT_PANEL_IDS
+        .filter((id) => panels[id].place === side && (panels[id].visible || isToolDockPanel(id)))
+        .map((id) => panelColOf(panels[id])),
+    )).sort((a, b) => a - b);
+
+    const remap = new Map<number, number>();
+    visibleCols.forEach((oldCol, idx) => remap.set(oldCol, Math.min(MAX_DOCK_COLUMNS - 1, idx)));
+
+    for (const id of LAYOUT_PANEL_IDS) {
+      if (panels[id].place !== side) continue;
+      const oldCol = panelColOf(panels[id]);
+      const newCol = remap.get(oldCol) ?? 0;
+      if (newCol !== oldCol || (newCol === 0 && 'col' in panels[id])) {
+        panels[id] = withPanelCol(panels[id], newCol);
+      }
+    }
+
+    for (const [oldCol, newCol] of remap.entries()) {
+      const oldMeta = ownValue(dockColumnsIn, dockColKey(side, oldCol));
+      if (!oldMeta) continue;
+      const nextMeta: DockColumnState = {};
+      if (oldMeta.iconStrip) nextMeta.iconStrip = true;
+      if (typeof oldMeta.width === 'number' && Number.isFinite(oldMeta.width)) {
+        if (newCol === 0 && oldCol > 0) dockSize[side] = oldMeta.width;
+        else if (newCol > 0) nextMeta.width = oldMeta.width;
+      }
+      if (nextMeta.width !== undefined || nextMeta.iconStrip) {
+        dockColumns[dockColKey(side, newCol)] = nextMeta;
+      }
+    }
+  }
+  return { panels, dockColumns, dockSize };
+};
+
 const commit = (next: DockLayoutState) => {
   state = next;
   try {
@@ -274,8 +417,13 @@ const commit = (next: DockLayoutState) => {
   listeners.forEach((l) => l());
 };
 
-const patchPanel = (id: PanelId, patch: Partial<PanelLayout>) =>
-  commit({ ...state, panels: { ...state.panels, [id]: { ...state.panels[id], ...patch } } });
+const patchPanel = (id: PanelId, patch: Partial<PanelLayout>) => {
+  const updated = { ...state.panels[id], ...patch };
+  const cleaned = updated.place === 'left' || updated.place === 'right' ? updated : withPanelCol(updated, 0);
+  const panels = { ...state.panels, [id]: cleaned };
+  const compacted = compactColumnsState(panels, state.dockColumns ?? {}, state.dockSize);
+  commit({ ...state, panels: compacted.panels, dockColumns: compacted.dockColumns, dockSize: compacted.dockSize });
+};
 
 const isGroupMember = (panel: PanelLayout | undefined, place: PanelPlace, group: string) =>
   panel?.place === place && panel.group === group;
@@ -325,7 +473,10 @@ const unusedGroupKey = (group: string) => {
 };
 
 const movePanelToOwnGroup = (id: PanelId, patch: Partial<PanelLayout>, order = state.order, pillState?: FloatGroupState) => {
-  const panel = { ...state.panels[id], ...patch, group: id };
+  const merged = { ...state.panels[id], ...patch, group: id };
+  const panel = merged.place === 'left' || merged.place === 'right'
+    ? withPanelCol(merged, patch.col !== undefined ? patch.col : (patch.place && patch.place !== state.panels[id].place ? 0 : panelColOf(merged)))
+    : withPanelCol(merged, 0);
   const panels = { ...state.panels, [id]: panel };
   const floatGroups = { ...state.floatGroups };
   const remaining = order.filter((member) => member !== id && panels[member].group === id);
@@ -353,7 +504,8 @@ const movePanelToOwnGroup = (id: PanelId, patch: Partial<PanelLayout>, order = s
       : remaining.find((member) => panels[member].visible);
     if (active) activeTab[remainingGroup] = active;
   }
-  commit({ ...state, order, panels, activeTab, floatGroups: pruneFloatGroups(panels, floatGroups) });
+  const compacted = compactColumnsState(panels, state.dockColumns ?? {}, state.dockSize);
+  commit({ ...state, order, panels: compacted.panels, dockColumns: compacted.dockColumns, dockSize: compacted.dockSize, activeTab, floatGroups: pruneFloatGroups(compacted.panels, floatGroups) });
 };
 
 const offsetFloatRect = (id: PanelId, preferVisible = false): FloatRect => {
@@ -386,18 +538,24 @@ const showPanel = (id: PanelId) => {
   const panel = state.panels[id];
   if (panel.place === 'float' && getFloatGroupState(state, panel.group).minimized) expandFloatGroup(panel.group, id);
   else patchPanel(id, { visible: true, collapsed: false });
+  const updated = state.panels[id];
+  if ((updated.place === 'left' || updated.place === 'right') && getDockColumnState(state, updated.place, panelColOf(updated)).iconStrip) {
+    setDrawer(dockColKey(updated.place, panelColOf(updated)), id);
+  }
 };
 
 const mergePanelsInto = (ids: PanelId[], target: PanelId, options?: { keepTargetMinimized?: boolean; activeId?: PanelId }) => {
-  const { place: targetPlace, group } = state.panels[target];
-  const isTargetMember = (panel: PanelLayout | undefined) => isGroupMember(panel, targetPlace, group);
+  const targetPanel = state.panels[target];
+  const { place: targetPlace, group } = targetPanel;
+  const targetCol = panelColOf(targetPanel);
+  const isTargetMember = (panel: PanelLayout | undefined) => isGroupMember(panel, targetPlace, group) && panelColOf(panel) === targetCol;
   const uniqueIds = [...new Set(ids)];
   const moved = uniqueIds.filter((id) => !isTargetMember(state.panels[id]));
   const others = state.order.filter((id) => !moved.includes(id));
   const lastTab = others.reduce((at, id, index) => isTargetMember(state.panels[id]) ? index : at, -1);
   const order = [...others.slice(0, lastTab + 1), ...moved, ...others.slice(lastTab + 1)];
   const panels = { ...state.panels };
-  for (const id of moved) panels[id] = { ...panels[id], place: targetPlace, visible: true, collapsed: false, group };
+  for (const id of moved) panels[id] = withPanelCol({ ...panels[id], place: targetPlace, visible: true, collapsed: false, group }, targetCol);
 
   let floatGroups = state.floatGroups;
   if (targetPlace === 'float') {
@@ -415,18 +573,21 @@ const mergePanelsInto = (ids: PanelId[], target: PanelId, options?: { keepTarget
     : previous && isTargetMember(panels[previous])
       ? previous
       : order.find((id) => panels[id].visible && isTargetMember(panels[id]));
+  const compacted = compactColumnsState(panels, state.dockColumns ?? {}, state.dockSize);
   commit({
     ...state,
     order,
-    panels,
+    panels: compacted.panels,
+    dockColumns: compacted.dockColumns,
+    dockSize: compacted.dockSize,
     activeTab: active ? { ...activeTab, [group]: active } : activeTab,
-    floatGroups: pruneFloatGroups(panels, floatGroups),
+    floatGroups: pruneFloatGroups(compacted.panels, floatGroups),
   });
 };
 
-const insertIntoDock = (ids: PanelId[], side: DockSide, index: number, before?: PanelId | null) => {
+const insertIntoDock = (ids: PanelId[], side: DockSide, index: number, before?: PanelId | null, col = 0) => {
   const others = state.order.filter((id) => !ids.includes(id));
-  const inDock = others.filter((id) => state.panels[id].visible && state.panels[id].place === side);
+  const inDock = others.filter((id) => state.panels[id].visible && state.panels[id].place === side && (side === 'bottom' || panelColOf(state.panels[id]) === col));
   const leaders = new Map<string, PanelId>();
   for (const id of inDock) {
     const { group } = state.panels[id];
@@ -437,19 +598,21 @@ const insertIntoDock = (ids: PanelId[], side: DockSide, index: number, before?: 
   return [...others.slice(0, at), ...ids, ...others.slice(at)];
 };
 
-const moveDockGroup = (id: PanelId, destination: { side: DockSide; index: number; before?: PanelId | null } | { rect: FloatRect }) => {
+const moveDockGroup = (id: PanelId, destination: { side: DockSide; index: number; before?: PanelId | null; col?: number } | { rect: FloatRect }) => {
   const { place, group } = state.panels[id];
   const ids = state.order.filter((member) => isGroupMember(state.panels[member], place, group));
+  const destCol = 'side' in destination ? (destination.col ?? 0) : 0;
   const order = 'side' in destination
-    ? insertIntoDock(ids, destination.side, destination.index, destination.before)
+    ? insertIntoDock(ids, destination.side, destination.index, destination.before, destCol)
     : [...state.order.filter((member) => !ids.includes(member)), ...ids];
   const panels = { ...state.panels };
   for (const member of ids) {
     panels[member] = 'side' in destination
-      ? { ...panels[member], place: destination.side }
-      : { ...panels[member], place: 'float', float: destination.rect };
+      ? withPanelCol({ ...panels[member], place: destination.side }, destCol)
+      : withPanelCol({ ...panels[member], place: 'float', float: destination.rect }, 0);
   }
-  commit({ ...state, order, panels, floatGroups: pruneFloatGroups(panels, state.floatGroups) });
+  const compacted = compactColumnsState(panels, state.dockColumns ?? {}, state.dockSize);
+  commit({ ...state, order, panels: compacted.panels, dockColumns: compacted.dockColumns, dockSize: compacted.dockSize, floatGroups: pruneFloatGroups(compacted.panels, state.floatGroups) });
 };
 
 export const dockActions = {
@@ -497,17 +660,149 @@ export const dockActions = {
    * Docks panels (a dragged panel, or every tab of a dragged window) into a dock, before the panel
    * that is `index`-th among that dock's visible groups, or before a rendered panel when supplied.
    */
-  dockAt: (ids: PanelId[], side: DockSide, index: number, before?: PanelId | null) => {
-    const order = insertIntoDock(ids, side, index, before);
+  dockAt: (ids: PanelId[], side: DockSide, index: number, before?: PanelId | null, col = 0) => {
+    const targetCol = side === 'bottom' ? 0 : Math.max(0, Math.min(MAX_DOCK_COLUMNS - 1, col));
+    const order = insertIntoDock(ids, side, index, before, targetCol);
     if (ids.length === 1) {
-      movePanelToOwnGroup(ids[0], { place: side, visible: true, collapsed: false }, order);
+      movePanelToOwnGroup(ids[0], { place: side, visible: true, collapsed: false, col: targetCol }, order);
       return;
     }
     const panels = { ...state.panels };
-    for (const id of ids) panels[id] = { ...panels[id], place: side, visible: true, collapsed: false, group: id };
-    commit({ ...state, order, panels, activeTab: repairSourceActiveTabs(panels, order, ids), floatGroups: pruneFloatGroups(panels, state.floatGroups) });
+    for (const id of ids) panels[id] = withPanelCol({ ...panels[id], place: side, visible: true, collapsed: false, group: id }, targetCol);
+    const compacted = compactColumnsState(panels, state.dockColumns ?? {}, state.dockSize);
+    commit({ ...state, order, panels: compacted.panels, dockColumns: compacted.dockColumns, dockSize: compacted.dockSize, activeTab: repairSourceActiveTabs(compacted.panels, order, ids), floatGroups: pruneFloatGroups(compacted.panels, state.floatGroups) });
+  },
+  /** Places one panel or a tab group into a brand-new adjacent side dock column (shifting columns >= insertCol right) */
+  dockInNewColumn: (ids: PanelId[], side: 'left' | 'right', insertCol: number, keepGroup = false) => {
+    const uniqueIds = [...new Set(ids)];
+    if (!uniqueIds.length) return;
+    const clampedInsert = Math.max(0, Math.min(MAX_DOCK_COLUMNS - 1, insertCol));
+    const panels = { ...state.panels };
+    const nextDockColumns: Record<string, DockColumnState> = {};
+
+    // Copy other side's column metadata unchanged; shift target side's columns >= clampedInsert by +1
+    for (const [k, v] of Object.entries(state.dockColumns ?? {})) {
+      if (!k.startsWith(`${side}:`)) { nextDockColumns[k] = v; continue; }
+      const oldCol = Number(k.split(':')[1]);
+      const shifted = oldCol >= clampedInsert ? Math.min(MAX_DOCK_COLUMNS - 1, oldCol + 1) : oldCol;
+      nextDockColumns[dockColKey(side, shifted)] = v;
+    }
+    if (clampedInsert === 0) {
+      // Old col 0 moves to col 1, so carry its dockSize[side] into col 1 metadata
+      nextDockColumns[dockColKey(side, 1)] = {
+        ...nextDockColumns[dockColKey(side, 1)],
+        width: state.dockSize[side],
+      };
+    }
+
+    // Shift existing non-moving panels on this side that are at col >= clampedInsert
+    for (const id of LAYOUT_PANEL_IDS) {
+      if (uniqueIds.includes(id)) continue;
+      if (panels[id].place !== side) continue;
+      const c = panelColOf(panels[id]);
+      if (c >= clampedInsert) {
+        panels[id] = withPanelCol(panels[id], Math.min(MAX_DOCK_COLUMNS - 1, c + 1));
+      }
+    }
+
+    const sharedGroup = keepGroup && uniqueIds.length > 1 ? state.panels[uniqueIds[0]].group : null;
+    for (const id of uniqueIds) {
+      panels[id] = withPanelCol({
+        ...panels[id],
+        place: side,
+        visible: true,
+        collapsed: false,
+        group: sharedGroup ?? id,
+      }, clampedInsert);
+    }
+
+    // Ensure remaining tabs in any vacated group don't share the moved panel's group key
+    let order = state.order;
+    if (!sharedGroup && uniqueIds.length === 1) {
+      const movedId = uniqueIds[0];
+      const remaining = order.filter((member) => member !== movedId && panels[member].group === movedId);
+      if (remaining.length) {
+        const remainingGroup = unusedGroupKey(movedId);
+        for (const member of remaining) panels[member] = { ...panels[member], group: remainingGroup };
+      }
+    }
+    const compacted = compactColumnsState(panels, nextDockColumns, state.dockSize);
+    const activeTab = repairSourceActiveTabs(compacted.panels, order, uniqueIds);
+    commit({
+      ...state,
+      order,
+      panels: compacted.panels,
+      dockColumns: compacted.dockColumns,
+      dockSize: compacted.dockSize,
+      activeTab,
+      floatGroups: pruneFloatGroups(compacted.panels, state.floatGroups),
+    });
   },
   moveDockGroup,
+  /** Turns any panel (floating OR docked) directly into a Floating Pill (懸浮球) */
+  minimizePanelToPill: (id: PanelId, pillPos?: FloatPillPos) => {
+    const panel = state.panels[id];
+    if (panel.place === 'float') {
+      dockActions.minimizeFloatGroup(panel.group, pillPos);
+      return;
+    }
+    const ui = getUiScale();
+    const pos = pillPos ?? {
+      x: Math.max(16, Math.round((typeof window !== 'undefined' ? window.innerWidth : 1280) - 96 * ui)),
+      y: Math.max(72, Math.round(112 * ui)),
+    };
+    dockActions.detachToPill(id, pos, 'horizontal');
+  },
+  setDockColumnSize: (side: 'left' | 'right', col: number, size: number) => {
+    const clamped = Math.round(Math.max(160, Math.min(900, size)));
+    if (col <= 0) {
+      commit({ ...state, dockSize: { ...state.dockSize, [side]: clamped } });
+      return;
+    }
+    const key = dockColKey(side, col);
+    const prev = getDockColumnState(state, side, col);
+    commit({ ...state, dockColumns: { ...state.dockColumns, [key]: { ...prev, width: clamped } } });
+  },
+  setDockColumnIconStrip: (side: 'left' | 'right', col: number, iconStrip: boolean) => {
+    const key = dockColKey(side, col);
+    const prev = getDockColumnState(state, side, col);
+    const nextMeta: DockColumnState = { ...prev };
+    if (iconStrip) nextMeta.iconStrip = true;
+    else {
+      delete nextMeta.iconStrip;
+      setDrawer(key, null);
+    }
+    const dockColumns = { ...state.dockColumns };
+    if (nextMeta.width !== undefined || nextMeta.iconStrip) dockColumns[key] = nextMeta;
+    else delete dockColumns[key];
+    commit({ ...state, dockColumns });
+  },
+  toggleDockColumnIconStrip: (side: 'left' | 'right', col: number) => {
+    const cur = Boolean(getDockColumnState(state, side, col).iconStrip);
+    dockActions.setDockColumnIconStrip(side, col, !cur);
+  },
+  toggleDockDrawer: (side: 'left' | 'right', col: number, panelId: PanelId) => {
+    const key = dockColKey(side, col);
+    const current = activeDrawers[key] ?? null;
+    if (current === panelId) {
+      setDrawer(key, null);
+      return;
+    }
+    const panel = state.panels[panelId];
+    if (panel) {
+      const nextPanels = { ...state.panels, [panelId]: { ...panel, visible: true, collapsed: false } };
+      const leader = state.order.find((p) => nextPanels[p].visible && nextPanels[p].place === panel.place && nextPanels[p].group === panel.group);
+      if (leader) nextPanels[leader] = { ...nextPanels[leader], collapsed: false };
+      commit({ ...state, panels: nextPanels, activeTab: { ...state.activeTab, [panel.group]: panelId } });
+    }
+    setDrawer(key, panelId);
+  },
+  closeDockDrawer: (side: 'left' | 'right', col: number) => setDrawer(dockColKey(side, col), null),
+  closeAllDockDrawers: () => {
+    if (Object.keys(activeDrawers).length === 0) return;
+    activeDrawers = {};
+    notifyDrawers();
+  },
   /** Takes a panel out (of a dock or a tabbed window) into a floating window of its own at `rect` */
   floatAt: (id: PanelId, rect: FloatRect) => {
     const order = [...state.order.filter((p) => p !== id), id];
@@ -524,6 +819,9 @@ export const dockActions = {
     const leader = state.order.find((p) => panels[p].visible && panels[p].place === panel.place && panels[p].group === panel.group);
     if (leader) panels[leader] = { ...panels[leader], collapsed: false };
     commit({ ...state, panels, activeTab: { ...state.activeTab, [panel.group]: id } });
+    if ((panel.place === 'left' || panel.place === 'right') && getDockColumnState(state, panel.place, panelColOf(panel)).iconStrip) {
+      setDrawer(dockColKey(panel.place, panelColOf(panel)), id);
+    }
   },
   setDesktopMode: (desktopMode: boolean) => commit({ ...state, desktopMode }),
   setRailSide: (railSide: 'left' | 'right') => {
@@ -531,14 +829,21 @@ export const dockActions = {
     const slidersDock = edge === state.railSide && slot === 'outer' ? defaultSlidersDock(railSide) : state.slidersDock;
     commit({ ...state, railSide, slidersDock });
   },
-  /** Left and right docks trade places (the whole panel column moves to the other side) */
+  /** Left and right docks trade places (all panel columns move to the other side) */
   swapDocks: () => {
     const panels = { ...state.panels };
     for (const id of LAYOUT_PANEL_IDS) {
       const place = panels[id].place;
       if (place === 'left' || place === 'right') panels[id] = { ...panels[id], place: place === 'left' ? 'right' : 'left' };
     }
-    commit({ ...state, panels, dockSize: { ...state.dockSize, left: state.dockSize.right, right: state.dockSize.left } });
+    const nextDockColumns: Record<string, DockColumnState> = {};
+    for (const [k, v] of Object.entries(state.dockColumns ?? {})) {
+      if (k.startsWith('left:')) nextDockColumns[k.replace('left:', 'right:')] = v;
+      else if (k.startsWith('right:')) nextDockColumns[k.replace('right:', 'left:')] = v;
+    }
+    activeDrawers = {};
+    notifyDrawers();
+    commit({ ...state, panels, dockColumns: nextDockColumns, dockSize: { ...state.dockSize, left: state.dockSize.right, right: state.dockSize.left } });
   },
   setFloat: (id: PanelId, float: FloatRect) => patchPanel(id, { float }),
   setWeights: (weights: Partial<Record<PanelId, number>>) => {
@@ -559,7 +864,10 @@ export const dockActions = {
     const ui = getUiScale();
     commit({ ...state, toolRailWidth: clampNum(toolRailWidth, TOOL_RAIL_WIDTH_MIN * ui, TOOL_RAIL_WIDTH_MAX * ui) });
   },
-  reset: () => commit(scaledLayout(defaultLayout(), getUiScale())),
+  reset: () => {
+    dockActions.closeAllDockDrawers();
+    commit(scaledLayout(defaultLayout(), getUiScale()));
+  },
 };
 
 /** Dock widths and floating window sizes are pixels: they grow / shrink with 介面縮放 */
@@ -571,9 +879,13 @@ function scaledLayout(s: DockLayoutState, factor: number): DockLayoutState {
     panels[id] = { ...panels[id], float: { ...f, w: Math.round(f.w * factor), h: Math.round(f.h * factor) } };
   }
   const dockSize = { left: Math.round(s.dockSize.left * factor), right: Math.round(s.dockSize.right * factor), bottom: Math.round(s.dockSize.bottom * factor) };
+  const dockColumns = Object.fromEntries(Object.entries(s.dockColumns ?? {}).map(([k, v]) => [
+    k,
+    v.width !== undefined ? { ...v, width: Math.round(v.width * factor) } : v,
+  ]));
   const slidersWidth = Math.round((s.slidersWidth || 44) * factor);
   const toolRailWidth = Math.round((s.toolRailWidth || 78) * factor);
-  return { ...s, panels, dockSize, slidersWidth, toolRailWidth };
+  return { ...s, panels, dockSize, dockColumns, slidersWidth, toolRailWidth };
 }
 onUiRescale((factor) => commit(scaledLayout(state, factor)));
 
@@ -716,7 +1028,7 @@ function sanitizePanel(id: PanelId, raw: unknown, base: PanelLayout): PanelLayou
   let place = PANEL_PLACES.includes(raw.place as PanelPlace) ? raw.place as PanelPlace : base.place;
   if (isToolDockPanel(id) && place === 'bottom') place = base.place; // tool windows never dock at the bottom
   const group = typeof raw.group === 'string' && raw.group.trim() && raw.group.length <= 64 && !UNSAFE_KEYS.has(raw.group) ? raw.group : base.group;
-  return {
+  const basePanel: PanelLayout = {
     visible: typeof raw.visible === 'boolean' ? raw.visible : base.visible,
     place,
     collapsed: typeof raw.collapsed === 'boolean' ? raw.collapsed : base.collapsed,
@@ -729,6 +1041,9 @@ function sanitizePanel(id: PanelId, raw: unknown, base: PanelLayout): PanelLayou
     },
     group,
   };
+  return (place === 'left' || place === 'right') && typeof raw.col === 'number' && Number.isFinite(raw.col) && raw.col > 0
+    ? withPanelCol(basePanel, raw.col)
+    : basePanel;
 }
 
 /**
@@ -768,6 +1083,7 @@ export function sanitizeDockLayout(raw: unknown): DockLayoutState | null {
       right: Math.round(clampTo(finiteOr(dockSize.right, base.dockSize.right), 160, 900)),
       bottom: Math.round(clampTo(finiteOr(dockSize.bottom, base.dockSize.bottom), 100, 700)),
     },
+    dockColumns: normalizeDockColumns(raw.dockColumns),
     activeTab,
     floatGroups,
     desktopMode: state.desktopMode,

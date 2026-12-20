@@ -18,12 +18,12 @@ import { translations } from '../src/locales/all.ts';
 const read = (rel: string) => readFileSync(new URL(rel, import.meta.url), 'utf8');
 
 test('pop-out: the navigator, reference (sub view), layers and other view panels can leave the app', () => {
-  for (const id of ['navigator', 'subView', 'mirrorView', 'info', 'color', 'history', 'layers'] as const) assert.ok(canPopOutPanel(id), id);
+  for (const id of ['navigator', 'subView', 'mirrorView', 'info', 'color', 'history', 'layers', 'reference3d', 'materials'] as const) assert.ok(canPopOutPanel(id), id);
   assert.equal(canPopOutPanel('filters'), false);
   assert.equal(panelIdFromPopoutName(popoutWindowName('subView')), 'subView');
   assert.equal(panelIdFromPopoutName('atelier-panel-filters'), null, 'only pop-out panels map back');
   assert.equal(panelIdFromPopoutName('other'), null);
-  assert.equal(POPOUT_PANELS.length, 7);
+  assert.equal(POPOUT_PANELS.length, 9);
 });
 
 test('pop-out: the window opens under the pointer, keeps its last size and stays on the screen', () => {

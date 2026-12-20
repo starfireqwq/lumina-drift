@@ -2616,6 +2616,13 @@ export const jaJP: Translations = {
     dropGroupDockLeft: '離すとグループ全体を左側にドッキング',
     dropGroupDockRight: '離すとグループ全体を右側にドッキング',
     dropGroupDockBottom: '離すとグループ全体を下側にドッキング',
+    dropNewColumnLeft: '左側に新しいパレット列を追加',
+    dropNewColumnRight: '右側に新しいパレット列を追加',
+    newColumnLeft: '左の新しい列へ移動',
+    newColumnRight: '右の新しい列へ移動',
+    collapseToIconStrip: 'アイコン列に折りたたむ',
+    expandIconStrip: 'パレット列を展開',
+    collapseDrawer: 'パレットを閉じる',
     panelNames: {
       navigator: 'ナビゲーター',
       info: '情報',

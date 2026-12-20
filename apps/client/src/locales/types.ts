@@ -2557,6 +2557,13 @@ export interface Translations {
     dropGroupDockLeft: string;
     dropGroupDockRight: string;
     dropGroupDockBottom: string;
+    dropNewColumnLeft: string;
+    dropNewColumnRight: string;
+    newColumnLeft: string;
+    newColumnRight: string;
+    collapseToIconStrip: string;
+    expandIconStrip: string;
+    collapseDrawer: string;
     panelNames: {
       navigator: string;
       info: string;

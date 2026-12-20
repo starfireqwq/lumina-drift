@@ -2616,6 +2616,13 @@ export const enUS: Translations = {
     dropGroupDockLeft: 'Release to dock the group left',
     dropGroupDockRight: 'Release to dock the group right',
     dropGroupDockBottom: 'Release to dock the group at the bottom',
+    dropNewColumnLeft: 'Add side-by-side column on the left',
+    dropNewColumnRight: 'Add side-by-side column on the right',
+    newColumnLeft: 'Move to new left column',
+    newColumnRight: 'Move to new right column',
+    collapseToIconStrip: 'Collapse to icon strip',
+    expandIconStrip: 'Expand dock column',
+    collapseDrawer: 'Close panel drawer',
     panelNames: {
       navigator: 'Navigator',
       info: 'Info',

@@ -2616,6 +2616,13 @@ export const zhCN: Translations = {
     dropGroupDockLeft: '松开后将整组面板停靠在左侧',
     dropGroupDockRight: '松开后将整组面板停靠在右侧',
     dropGroupDockBottom: '松开后将整组面板停靠在底部',
+    dropNewColumnLeft: '在左侧新增并排窗口列',
+    dropNewColumnRight: '在右侧新增并排窗口列',
+    newColumnLeft: '移至左侧新窗口列',
+    newColumnRight: '移至右侧新窗口列',
+    collapseToIconStrip: '折叠为图标列',
+    expandIconStrip: '展开窗口列',
+    collapseDrawer: '收起窗口抽屉',
     panelNames: {
       navigator: '导航器',
       info: '信息',

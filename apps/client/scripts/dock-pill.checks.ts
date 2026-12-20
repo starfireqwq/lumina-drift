@@ -25,6 +25,8 @@ const dockLabels = [
   'dragPillHint', 'dropCancel', 'dropDockLeft', 'dropDockRight', 'dropDockBottom', 'dropMergeTab',
   'dropFloat', 'dropRailLeft', 'dropRailRight', 'dropMergePill', 'dropDetachPill', 'dropGroupMergeTab',
   'dropGroupMergePill', 'dropGroupDockLeft', 'dropGroupDockRight', 'dropGroupDockBottom',
+  'dropNewColumnLeft', 'dropNewColumnRight', 'newColumnLeft', 'newColumnRight',
+  'collapseToIconStrip', 'expandIconStrip', 'collapseDrawer',
 ] as const;
 
 const dockTemplates = {

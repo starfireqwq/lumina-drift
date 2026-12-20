@@ -1,8 +1,12 @@
 import React, { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { VH_UNIT } from '../../utils/viewportUnits';
 import { createPortal } from 'react-dom';
-import { ArrowLeftRight, ArrowUpDown, ChevronDown, ChevronRight, ExternalLink, GripHorizontal, GripVertical, Minimize2, MoreVertical, PanelBottom, PanelLeft, PanelRight, Square, Undo2, X } from 'lucide-react';
-import { DockSide, dockActions, type FloatGroupState, type FloatPillOrientation, type FloatPillPos, FloatRect, getDockLayout, getFloatGroupState, isToolDockPanel, PanelId, PanelPlace, type ToolDockPanelId, useDockLayout, useFloatsAllowed } from './dockStore';
+import { ArrowLeftRight, ArrowUpDown, ChevronDown, ChevronRight, ChevronsLeft, ChevronsRight, Columns2, ExternalLink, GripHorizontal, GripVertical, Minimize2, MoreVertical, PanelBottom, PanelLeft, PanelRight, Square, Undo2, X } from 'lucide-react';
+import {
+  dockColKey, DockSide, dockActions, type FloatGroupState, type FloatPillOrientation, type FloatPillPos, FloatRect,
+  getDockColumnState, getDockColumnWidth, getDockLayout, getFloatGroupState, getSideDockColumns, getSideDockTotalWidth,
+  isToolDockPanel, MAX_DOCK_COLUMNS, panelColOf, PanelId, PanelPlace, type ToolDockPanelId, useDockDrawers, useDockLayout, useFloatsAllowed,
+} from './dockStore';
 import { getPanelDisplayTitle, renderPanelIcon } from './panelIcons';
 import { getUiScale, useUiScale } from '../../theme/uiScale';
 import { useI18n } from '../../context/I18nContext';
@@ -83,7 +87,8 @@ type DragSource =
   | { kind: 'rail' };
 
 type DropTarget =
-  | { kind: 'dock'; side: DockSide; index: number; before?: PanelId | null; zone: DOMRect; line?: { x: number; y: number; w: number; h: number } }
+  | { kind: 'dock'; side: DockSide; col?: number; index: number; before?: PanelId | null; zone: DOMRect; line?: { x: number; y: number; w: number; h: number } }
+  | { kind: 'dock-col'; side: 'left' | 'right'; insertCol: number; zone: DOMRect; line: { x: number; y: number; w: number; h: number } }
   | { kind: 'tab'; group: string; leader: PanelId; zone: DOMRect }
   | { kind: 'pill-merge'; group: string; leader: PanelId; zone: DOMRect }
   | { kind: 'pill-detach'; pos: FloatPillPos; zone: DOMRect }
@@ -191,11 +196,45 @@ const findTarget = (x: number, y: number, source: DragSource, floats: boolean, e
     if (leader) return { kind: 'tab', group: winGroup, leader, zone: win.getBoundingClientRect() };
   }
 
-  // 2. An existing dock: merge over a group's header or center, or insert at an edge
+  // 2. An existing dock: split into a new side column at left/right edges, merge over header/center, or insert vertically
   const dockEl = hit?.closest<HTMLElement>('[data-dock-side]');
   const dockSide = dockEl?.getAttribute('data-dock-side') as DockSide | null;
   if (dockEl && dockSide && (!dockableTool || dockSide !== 'bottom')) {
     const vertical = dockSide !== 'bottom';
+    const dockCol = vertical ? Math.max(0, Number(dockEl.getAttribute('data-dock-col') ?? '0') || 0) : 0;
+    const zone = dockEl.getBoundingClientRect();
+
+    if (vertical && (dockSide === 'left' || dockSide === 'right')) {
+      const existingCols = getSideDockColumns(layout, dockSide);
+      const sameColVisible = layout.order.filter((id) =>
+        layout.panels[id].visible && layout.panels[id].place === dockSide && panelColOf(layout.panels[id]) === dockCol);
+      const leavesPanelBehind = sameColVisible.some((id) => !moving.includes(id));
+      const fromOtherPlaceOrCol = moving.some((id) =>
+        layout.panels[id].place !== dockSide || panelColOf(layout.panels[id]) !== dockCol);
+      const canAddCol = existingCols.length < MAX_DOCK_COLUMNS && (fromOtherPlaceOrCol || leavesPanelBehind);
+      const colEdge = Math.min(36, Math.max(12, Math.round(zone.width * 0.2)));
+      const previewW = Math.max(28, Math.min(72, Math.round(zone.width * 0.32)));
+
+      if (canAddCol && x < zone.left + colEdge) {
+        return {
+          kind: 'dock-col',
+          side: dockSide,
+          insertCol: dockCol,
+          zone: box(zone.left, zone.top, previewW, zone.height),
+          line: { x: zone.left - 2, y: zone.top + 4, w: 4, h: zone.height - 8 },
+        };
+      }
+      if (canAddCol && x > zone.right - colEdge) {
+        return {
+          kind: 'dock-col',
+          side: dockSide,
+          insertCol: dockCol + 1,
+          zone: box(zone.right - previewW, zone.top, previewW, zone.height),
+          line: { x: zone.right - 2, y: zone.top + 4, w: 4, h: zone.height - 8 },
+        };
+      }
+    }
+
     const hovered = hit?.closest<HTMLElement>('[data-dock-leader]');
     if (hovered?.dataset.dockGroup === myGroup) return null;
     const sections = Array.from(dockEl.querySelectorAll<HTMLElement>('[data-dock-leader]')).flatMap((section) => {
@@ -232,20 +271,37 @@ const findTarget = (x: number, y: number, source: DragSource, floats: boolean, e
       }
       edge = end;
     }
-    const zone = dockEl.getBoundingClientRect();
     let line: { x: number; y: number; w: number; h: number } | undefined;
     if (edge !== undefined) {
       line = vertical ? { x: zone.left + 4, y: edge - 1.5, w: zone.width - 8, h: 3 } : { x: edge - 1.5, y: zone.top + 4, w: 3, h: zone.height - 8 };
     }
-    return { kind: 'dock', side: dockSide, index, before: sections[index]?.anchor ?? null, zone, line };
+    return { kind: 'dock', side: dockSide, col: dockCol, index, before: sections[index]?.anchor ?? null, zone, line };
   }
 
-  // 3. A screen edge next to the canvas: opens a dock there
+  // 3. A screen edge next to the canvas: opens a dock (or adds a new adjacent column if that side already has a dock)
   const center = rectOf('[data-dock-center]');
   if (center && containsPoint(center, x, y)) {
     const w = Math.min(layout.dockSize.left, 300);
-    if (x < center.left + EDGE) return { kind: 'dock', side: 'left', index: 99, zone: box(center.left, center.top, w, center.height) };
-    if (x > center.right - EDGE) return { kind: 'dock', side: 'right', index: 99, zone: box(center.right - w, center.top, w, center.height) };
+    if (x < center.left + EDGE) {
+      const leftCols = getSideDockColumns(layout, 'left');
+      const leftVisible = layout.order.filter((id) => layout.panels[id].visible && layout.panels[id].place === 'left');
+      const canAddLeftCol = leftCols.length > 0 && leftCols.length < MAX_DOCK_COLUMNS && leftVisible.some((id) => !moving.includes(id));
+      if (canAddLeftCol) {
+        const pw = Math.min(w, 84);
+        return { kind: 'dock-col', side: 'left', insertCol: leftCols.length, zone: box(center.left, center.top, pw, center.height), line: { x: center.left, y: center.top + 4, w: 4, h: center.height - 8 } };
+      }
+      return { kind: 'dock', side: 'left', col: 0, index: 99, zone: box(center.left, center.top, w, center.height) };
+    }
+    if (x > center.right - EDGE) {
+      const rightCols = getSideDockColumns(layout, 'right');
+      const rightVisible = layout.order.filter((id) => layout.panels[id].visible && layout.panels[id].place === 'right');
+      const canAddRightCol = rightCols.length > 0 && rightCols.length < MAX_DOCK_COLUMNS && rightVisible.some((id) => !moving.includes(id));
+      if (canAddRightCol) {
+        const pw = Math.min(w, 84);
+        return { kind: 'dock-col', side: 'right', insertCol: 0, zone: box(center.right - pw, center.top, pw, center.height), line: { x: center.right - 4, y: center.top + 4, w: 4, h: center.height - 8 } };
+      }
+      return { kind: 'dock', side: 'right', col: 0, index: 99, zone: box(center.right - w, center.top, w, center.height) };
+    }
     if (!dockableTool && y > center.bottom - EDGE) return { kind: 'dock', side: 'bottom', index: 99, zone: box(center.left, center.bottom - layout.dockSize.bottom, center.width, layout.dockSize.bottom) };
   }
 
@@ -286,7 +342,10 @@ const applyDrop = (source: DragSource, target: DropTarget | null, at?: { screenX
   const ids = draggedPanels(source);
   if (target.kind === 'dock') {
     if (source.kind === 'group' && source.fromDock) dockActions.moveDockGroup(ids[0], target);
-    else dockActions.dockAt(ids, target.side, target.index, target.before);
+    else dockActions.dockAt(ids, target.side, target.index, target.before, target.col ?? 0);
+  } else if (target.kind === 'dock-col') {
+    const keepGroup = source.kind === 'group' || source.kind === 'pill-group';
+    dockActions.dockInNewColumn(ids, target.side, target.insertCol, keepGroup);
   } else if (target.kind === 'pill-merge' || target.kind === 'tab') {
     dockActions.mergePanelsInto(ids, target.leader, { keepTargetMinimized: target.kind === 'pill-merge', activeId: ids[0] });
   } else if (target.kind === 'pill-detach' && source.kind === 'pill-item') {
@@ -377,6 +436,7 @@ const DockDragLayer: React.FC = () => {
   let hint: string;
   switch (target?.kind) {
     case 'dock': hint = dockHints[target.side]; break;
+    case 'dock-col': hint = target.side === 'left' ? t.dock.dropNewColumnLeft : t.dock.dropNewColumnRight; break;
     case 'rail': hint = target.side === 'left' ? t.dock.dropRailLeft : t.dock.dropRailRight; break;
     case 'tab': hint = groupDrag ? t.dock.dropGroupMergeTab : t.dock.dropMergeTab; break;
     case 'pill-merge': hint = groupDrag ? t.dock.dropGroupMergePill : t.dock.dropMergePill; break;
@@ -391,7 +451,7 @@ const DockDragLayer: React.FC = () => {
         <div className={`atelier-drop-zone${floatPreview ? ' atelier-drop-zone--float' : ''}${pillPreview ? ' atelier-drop-zone--pill' : ''}`}
           style={{ left: zone.left, top: zone.top, width: zone.width, height: zone.height }} />
       )}
-      {target?.kind === 'dock' && target.line && (
+      {(target?.kind === 'dock' || target?.kind === 'dock-col') && target.line && (
         <div className="atelier-drop-line" style={{ left: target.line.x, top: target.line.y, width: target.line.w, height: target.line.h }} />
       )}
       {(!groupDrag || target) && (
@@ -434,7 +494,11 @@ const PanelMenu: React.FC<{ id: PanelId; place: PanelPlace; onClose?: () => void
       return { leader: members[0], label: members.map((m) => getPanelDisplayTitle(m, t)).join('・') };
     }) : [];
   const groupSize = layout.order.filter((p) => layout.panels[p].place === 'float' && layout.panels[p].visible && layout.panels[p].group === myGroup).length;
-  const canMinimize = place === 'float' && !isTool;
+  const canMinimize = floats && !isTool;
+  const leftCols = getSideDockColumns(layout, 'left');
+  const rightCols = getSideDockColumns(layout, 'right');
+  const canNewLeftCol = leftCols.length > 0 && leftCols.length < MAX_DOCK_COLUMNS;
+  const canNewRightCol = rightCols.length > 0 && rightCols.length < MAX_DOCK_COLUMNS;
   const ref = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -453,8 +517,8 @@ const PanelMenu: React.FC<{ id: PanelId; place: PanelPlace; onClose?: () => void
   const item = 'flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-neutral-200 hover:bg-neutral-800';
   const anchor = open ? ref.current?.getBoundingClientRect() : undefined;
   const ui = getUiScale();
-  const menuWidth = Math.min(window.innerWidth - 8, 160 * ui);
-  const menuHeight = Math.min(window.innerHeight - 8, (174 + windows.length * 30 + (canMinimize ? 30 : 0) + (floats && canPopOutPanel(id) ? 30 : 0)) * ui);
+  const menuWidth = Math.min(window.innerWidth - 8, 176 * ui);
+  const menuHeight = Math.min(window.innerHeight - 8, (174 + windows.length * 30 + (canMinimize ? 30 : 0) + (canNewLeftCol ? 30 : 0) + (canNewRightCol ? 30 : 0) + (floats && canPopOutPanel(id) ? 30 : 0)) * ui);
   return (
     <div className="relative">
       <button ref={ref} type="button" aria-label={t.dock.panelPosition} title={t.dock.dockOrFloat} aria-expanded={open}
@@ -462,7 +526,7 @@ const PanelMenu: React.FC<{ id: PanelId; place: PanelPlace; onClose?: () => void
         <MoreVertical className="h-3.5 w-3.5" />
       </button>
       {anchor && createPortal(
-        <div ref={menuRef} role="menu" className="atelier-popover fixed z-[100] w-40 overflow-y-auto p-1"
+        <div ref={menuRef} role="menu" className="atelier-popover fixed z-[100] w-44 overflow-y-auto p-1"
           style={{
             width: menuWidth,
             left: Math.max(4, Math.min(window.innerWidth - menuWidth - 4, anchor.right - menuWidth)),
@@ -476,13 +540,26 @@ const PanelMenu: React.FC<{ id: PanelId; place: PanelPlace; onClose?: () => void
               {o.icon}<span>{!isTool ? t.dock[o.label] : o.place === 'left' ? t.toolOptions.dockToolLeft : o.place === 'right' ? t.toolOptions.dockToolRight : t.toolOptions.floatTool}</span>
             </button>
           ))}
+          {canNewRightCol && (
+            <button type="button" role="menuitem" data-dock-new-col-right={id}
+              onClick={() => { dockActions.dockInNewColumn([id], 'right', 0); setOpen(false); }} className={item}>
+              <Columns2 className="h-3.5 w-3.5" /><span>{t.dock.newColumnRight}</span>
+            </button>
+          )}
+          {canNewLeftCol && (
+            <button type="button" role="menuitem" data-dock-new-col-left={id}
+              onClick={() => { dockActions.dockInNewColumn([id], 'left', leftCols.length); setOpen(false); }} className={item}>
+              <Columns2 className="h-3.5 w-3.5" /><span>{t.dock.newColumnLeft}</span>
+            </button>
+          )}
           {floats && canPopOutPanel(id) && (
             <button type="button" role="menuitem" data-panel-popout-open={id} onClick={() => { popOutPanel(id, null); setOpen(false); }} className={item}>
               <ExternalLink className="h-3.5 w-3.5" /><span>{t.layoutPlus.popOut}</span>
             </button>
           )}
           {canMinimize && (
-            <button type="button" role="menuitem" onClick={() => { dockActions.minimizeFloatGroup(myGroup); setOpen(false); }} className={item}>
+            <button type="button" role="menuitem" data-panel-minimize-pill={id}
+              onClick={() => { dockActions.minimizePanelToPill(id); setOpen(false); }} className={item}>
               <Minimize2 className="h-3.5 w-3.5" /><span>{t.dock.minimizeToPill}</span>
             </button>
           )}
@@ -678,20 +755,185 @@ const DockedPanels: React.FC<{ stacks: ReturnType<typeof groupDockPanels>; verti
   );
 };
 
-/** Left / right dock column with a draggable inner edge. */
-export const DockColumn: React.FC<{ side: 'left' | 'right'; panels: PanelDef[] }> = ({ side, panels }) => {
+/** One side dock column: either expanded with stacked panels, or collapsed to a slim vertical icon strip with click-to-switch flyout drawers. */
+const SingleDockColumn: React.FC<{
+  side: 'left' | 'right';
+  col: number;
+  colCount: number;
+  list: PanelDef[];
+}> = ({ side, col, colCount, list }) => {
+  const { t } = useI18n();
   const layout = useDockLayout();
-  usePanelPopouts();
+  const drawers = useDockDrawers();
   const floats = useFloatsAllowed();
-  // 介面縮放: limits grow with the interface (a larger interface may take more of the screen)
   const ui = useUiScale();
-  const list = visiblePanels(panels, side, layout, floats);
-  if (list.length === 0) return null;
-  const width = layout.dockSize[side];
-  const cap = Math.min(50, Math.round(34 * Math.max(1, ui)));
+  const suppressStripClickRef = useRef(false);
+
+  const colKey = dockColKey(side, col);
+  const colState = getDockColumnState(layout, side, col);
+  const isIconStrip = Boolean(colState.iconStrip);
+  const width = getDockColumnWidth(layout, side, col);
+  const stacks = groupDockPanels(list, layout);
+  const cap = Math.min(48, Math.round((colCount > 1 ? 26 : 34) * Math.max(1, ui)));
+
+  const activeDrawerId = isIconStrip ? (drawers[colKey] ?? null) : null;
+  const activeDrawerDef = activeDrawerId ? (list.find((d) => d.id === activeDrawerId) ?? null) : null;
+  const activeDrawerStack = activeDrawerDef
+    ? (stacks.find(([, tabs]) => tabs.some((tab) => tab.id === activeDrawerDef.id))?.[1] ?? [activeDrawerDef])
+    : [];
+
+  if (isIconStrip) {
+    const stripW = Math.round(36 * ui);
+    return (
+      <aside
+        aria-label={side === 'right' ? `${t.dock.dockRight} ${col + 1}` : `${t.dock.dockLeft} ${col + 1}`}
+        data-dock-side={side}
+        data-dock-col={col}
+        data-dock-icon-strip={colKey}
+        style={{ width: stripW, minWidth: stripW }}
+        className={`atelier-chrome relative flex min-h-0 shrink-0 flex-col items-center ${side === 'right' ? 'border-l' : 'border-r'}`}
+      >
+        <button
+          type="button"
+          data-dock-expand-strip={colKey}
+          title={t.dock.expandIconStrip}
+          aria-label={t.dock.expandIconStrip}
+          onClick={() => dockActions.setDockColumnIconStrip(side, col, false)}
+          className="flex h-6 w-full shrink-0 items-center justify-center border-b border-neutral-800/80 text-neutral-400 transition-colors hover:bg-neutral-800 hover:text-neutral-100"
+        >
+          {side === 'right' ? <ChevronsLeft className="h-3.5 w-3.5" /> : <ChevronsRight className="h-3.5 w-3.5" />}
+        </button>
+
+        <div className="flex min-h-0 w-full flex-1 flex-col items-center gap-0.5 overflow-y-auto py-1 no-scrollbar">
+          {stacks.map(([group, tabs], sIdx) => (
+            <React.Fragment key={group}>
+              {sIdx > 0 && <div className="my-1 h-px w-5 shrink-0 bg-neutral-700/70" />}
+              {tabs.map((def) => {
+                const isActive = activeDrawerDef?.id === def.id;
+                return (
+                  <button
+                    key={def.id}
+                    type="button"
+                    data-dock-strip-item={def.id}
+                    aria-pressed={isActive}
+                    aria-label={def.title}
+                    title={def.title}
+                    style={{ touchAction: 'none' }}
+                    onPointerDown={(ev) => {
+                      if (ev.button !== 0) return;
+                      suppressStripClickRef.current = false;
+                      beginPanelDrag(ev, { kind: 'panel', id: def.id }, def.title, floats, {
+                        onMove: () => { suppressStripClickRef.current = true; },
+                      });
+                    }}
+                    onClick={() => {
+                      if (suppressStripClickRef.current) {
+                        suppressStripClickRef.current = false;
+                        return;
+                      }
+                      dockActions.toggleDockDrawer(side, col, def.id);
+                    }}
+                    className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-md transition-colors ${
+                      isActive
+                        ? 'bg-indigo-600/30 text-indigo-300 ring-1 ring-indigo-500/60'
+                        : 'text-neutral-300 hover:bg-neutral-800 hover:text-neutral-100'
+                    }`}
+                  >
+                    {renderPanelIcon(def.id, 'h-4 w-4')}
+                  </button>
+                );
+              })}
+            </React.Fragment>
+          ))}
+        </div>
+
+        {activeDrawerDef && (
+          <section
+            data-dock-drawer={colKey}
+            data-panel={activeDrawerDef.id}
+            aria-label={activeDrawerDef.title}
+            onKeyDown={(e) => { if (e.key === 'Escape') dockActions.closeDockDrawer(side, col); }}
+            style={{ width: `min(${width}px, 42vw)`, minWidth: Math.round(220 * ui) }}
+            className={`atelier-chrome absolute top-0 bottom-0 z-30 flex min-h-0 flex-col shadow-2xl ${
+              side === 'right' ? 'right-full border-l border-r border-neutral-700/80' : 'left-full border-l border-r border-neutral-700/80'
+            }`}
+          >
+            <div
+              role="separator"
+              aria-orientation="vertical"
+              aria-label="調整抽屜寬度"
+              style={{ touchAction: 'none' }}
+              className={`group absolute inset-y-0 z-10 w-2 cursor-col-resize ${side === 'right' ? '-left-1' : '-right-1'}`}
+              onPointerDown={(e) => {
+                const start = width;
+                startDrag(e, (dx) => dockActions.setDockColumnSize(side, col, Math.max(220 * ui, Math.min(560 * ui, start + (side === 'right' ? -dx : dx)))));
+              }}
+            >
+              <div className="mx-auto h-full w-0.5 bg-indigo-500/0 transition group-hover:bg-indigo-500/60" />
+            </div>
+
+            <div className="flex h-8 shrink-0 items-center justify-between gap-1 border-b border-neutral-700/70 bg-neutral-800/70 px-1.5">
+              {activeDrawerStack.length > 1 ? (
+                <div className="flex min-w-0 flex-1 items-stretch self-stretch overflow-x-auto no-scrollbar" role="tablist" aria-label={t.dock.windowTabsAria}>
+                  {activeDrawerStack.map((tab) => (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={tab.id === activeDrawerDef.id}
+                      onClick={() => dockActions.toggleDockDrawer(side, col, tab.id)}
+                      className={`flex shrink-0 items-center gap-1 px-1.5 text-xs [&>svg]:h-3.5 [&>svg]:w-3.5 ${
+                        tab.id === activeDrawerDef.id ? 'border-b border-indigo-400 bg-indigo-600/20 text-neutral-100' : 'text-neutral-300 hover:bg-neutral-700'
+                      }`}
+                    >
+                      {tab.icon}{tab.title}
+                    </button>
+                  ))}
+                </div>
+              ) : (
+                <div className="flex min-w-0 flex-1 items-center gap-1.5 truncate text-xs font-medium text-neutral-100 [&>svg]:h-3.5 [&>svg]:w-3.5">
+                  {activeDrawerDef.icon}
+                  <span className="truncate">{activeDrawerDef.title}</span>
+                </div>
+              )}
+              <div className="flex shrink-0 items-center">
+                <button
+                  type="button"
+                  title={t.dock.expandIconStrip}
+                  aria-label={t.dock.expandIconStrip}
+                  onClick={() => dockActions.setDockColumnIconStrip(side, col, false)}
+                  className="atelier-icon-btn h-6 w-6"
+                >
+                  {side === 'right' ? <ChevronsLeft className="h-3.5 w-3.5" /> : <ChevronsRight className="h-3.5 w-3.5" />}
+                </button>
+                <PanelMenu id={activeDrawerDef.id} place={side} onClose={activeDrawerDef.onClose} />
+                <button
+                  type="button"
+                  title={t.dock.collapseDrawer}
+                  aria-label={t.dock.collapseDrawer}
+                  onClick={() => dockActions.closeDockDrawer(side, col)}
+                  className="atelier-icon-btn h-6 w-6"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </div>
+
+            <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden">{activeDrawerDef.render()}</div>
+          </section>
+        )}
+      </aside>
+    );
+  }
+
   return (
-    <aside aria-label={side === 'right' ? '右側面板' : '左側面板'} data-dock-side={side} style={{ width: `min(${width}px, ${cap}vw)`, minWidth: Math.round(220 * ui) }}
-      className={`atelier-chrome relative flex min-h-0 shrink-0 flex-col ${side === 'right' ? 'border-l' : 'border-r'}`}>
+    <aside
+      aria-label={side === 'right' ? '右側面板' : '左側面板'}
+      data-dock-side={side}
+      data-dock-col={col}
+      style={{ width: `min(${width}px, ${cap}vw)`, minWidth: Math.round(220 * ui) }}
+      className={`atelier-chrome relative flex min-h-0 shrink-0 flex-col ${side === 'right' ? 'border-l' : 'border-r'}`}
+    >
       <div
         role="separator"
         aria-orientation="vertical"
@@ -700,13 +942,56 @@ export const DockColumn: React.FC<{ side: 'left' | 'right'; panels: PanelDef[] }
         className={`group absolute inset-y-0 z-10 w-2 cursor-col-resize ${side === 'right' ? '-left-1' : '-right-1'}`}
         onPointerDown={(e) => {
           const start = width;
-          startDrag(e, (dx) => dockActions.setDockSize(side, Math.max(220 * ui, Math.min(560 * ui, start + (side === 'right' ? -dx : dx)))));
+          startDrag(e, (dx) => dockActions.setDockColumnSize(side, col, Math.max(220 * ui, Math.min(560 * ui, start + (side === 'right' ? -dx : dx)))));
         }}
       >
         <div className="mx-auto h-full w-0.5 bg-indigo-500/0 transition group-hover:bg-indigo-500/60" />
       </div>
-      <DockedPanels stacks={groupDockPanels(list, layout)} vertical place={side} />
+
+      <div className={`flex h-5 shrink-0 items-center border-b border-neutral-800/80 bg-neutral-900/60 px-1 ${side === 'right' ? 'justify-start' : 'justify-end'}`}>
+        <button
+          type="button"
+          data-dock-collapse-strip={colKey}
+          title={t.dock.collapseToIconStrip}
+          aria-label={t.dock.collapseToIconStrip}
+          onClick={() => dockActions.setDockColumnIconStrip(side, col, true)}
+          className="flex h-4 items-center gap-0.5 rounded px-1 text-[10px] text-neutral-400 transition-colors hover:bg-neutral-800 hover:text-neutral-100"
+        >
+          {side === 'right' ? <ChevronsRight className="h-3 w-3" /> : <ChevronsLeft className="h-3 w-3" />}
+        </button>
+      </div>
+
+      <DockedPanels stacks={stacks} vertical place={side} />
     </aside>
+  );
+};
+
+/** Left / right dock area: renders 1 to 3 adjacent side-by-side columns, each independently resizable and collapsible to an icon strip. */
+export const DockColumn: React.FC<{ side: 'left' | 'right'; panels: PanelDef[] }> = ({ side, panels }) => {
+  const layout = useDockLayout();
+  usePanelPopouts();
+  const floats = useFloatsAllowed();
+  const list = visiblePanels(panels, side, layout, floats);
+  if (list.length === 0) return null;
+
+  const byCol = new Map<number, PanelDef[]>();
+  for (const def of list) {
+    const c = panelColOf(layout.panels[def.id]);
+    const bucket = byCol.get(c);
+    if (bucket) bucket.push(def);
+    else byCol.set(c, [def]);
+  }
+  const cols = Array.from(byCol.entries()).sort((a, b) => a[0] - b[0]);
+
+  if (cols.length === 1) {
+    return <SingleDockColumn side={side} col={cols[0][0]} colCount={1} list={cols[0][1]} />;
+  }
+  return (
+    <div className="flex min-h-0 shrink-0 flex-row" data-dock-multi-col={side}>
+      {cols.map(([col, colList]) => (
+        <SingleDockColumn key={col} side={side} col={col} colCount={cols.length} list={colList} />
+      ))}
+    </div>
   );
 };
 
@@ -817,8 +1102,8 @@ const FloatingPillGroup: React.FC<FloatingGroupProps & { groupState: FloatGroupS
   const single = defs.length === 1;
   const leader = defs[0];
   const active = defs.find((def) => def.id === layout.activeTab[group]) ?? leader;
-  const rightDockOpen = Object.values(layout.panels).some((panel) => panel.visible && panel.place === 'right');
-  const { x, y } = pillPos ?? clampRect(layout.panels[leader.id].float, rightDockOpen ? layout.dockSize.right : 0);
+  const rightDockWidth = getSideDockTotalWidth(layout, 'right', ui);
+  const { x, y } = pillPos ?? clampRect(layout.panels[leader.id].float, rightDockWidth);
   const pos = dragPos ?? { x, y };
   const pillSize = getPillSizePx(ui);
 
@@ -926,15 +1211,16 @@ const FloatingGroup: React.FC<FloatingGroupProps> = ({ group, defs, zIndex, onFo
   const leader = defs[0];
   const p = layout.panels[leader.id];
   const active = defs.find((d) => d.id === layout.activeTab[group]) ?? leader;
-  const rightDockOpen = Object.values(layout.panels).some((x) => x.visible && x.place === 'right');
-  const [rect, setRect] = useState(() => clampRect(p.float, rightDockOpen ? layout.dockSize.right : 0));
+  const ui = useUiScale();
+  const rightDockWidth = getSideDockTotalWidth(layout, 'right', ui);
+  const [rect, setRect] = useState(() => clampRect(p.float, rightDockWidth));
   const rectRef = useRef(rect);
   rectRef.current = rect;
   const sectionRef = useRef<HTMLElement>(null);
 
   // A panel dropped as a new window brings its own rect
   useEffect(() => {
-    setRect(clampRect(p.float, rightDockOpen ? layout.dockSize.right : 0));
+    setRect(clampRect(p.float, rightDockWidth));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [p.float.x, p.float.y, p.float.w, p.float.h]);
 
