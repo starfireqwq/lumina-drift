@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import { MAX_STABILIZER_LEVEL, STABILIZER_LEVEL_STEP, ToolType, VectorEraserMode, VectorWidthMode } from '@atelier/shared';
 import {
@@ -24,6 +24,11 @@ import {
   X,
 } from 'lucide-react';
 import { BrushProperties } from '../../engine/BrushRenderer';
+import {
+  getBrushExperienceState,
+  subscribeBrushExperience,
+  toggleBrushEraseMode,
+} from '../../engine/brushExperiencePrefs';
 import { AntiAliasSelector } from '../AntiAliasSelector';
 import { FontPicker } from '../FontPicker';
 import { LiquifyMode } from '../../engine/LiquifyEngine';
@@ -63,6 +68,28 @@ import { dockActions } from './dockStore';
 import { RulerManager } from '../../engine/RulerManager';
 import { AtelierSwitch } from '../AtelierSwitch';
 import { VECTOR_CONNECT_TOLERANCE, type VectorCleanupSettings } from '../../engine/vectorEditing';
+
+const TransparentEraseToggleChip: React.FC = () => {
+  const { t } = useI18n();
+  const exp = useSyncExternalStore(subscribeBrushExperience, getBrushExperienceState, getBrushExperienceState);
+  return (
+    <button
+      type="button"
+      data-testid="tool-transparent-erase-toggle"
+      aria-pressed={exp.brushEraseMode}
+      title={t.brushM5.transparentEraseHint}
+      onClick={() => toggleBrushEraseMode()}
+      className={`flex shrink-0 items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors ${
+        exp.brushEraseMode
+          ? 'border-rose-400/80 bg-rose-600/30 text-rose-100 shadow-sm'
+          : 'border-neutral-700 bg-neutral-900/80 text-neutral-300 hover:bg-neutral-800 hover:text-white'
+      }`}
+    >
+      <Eraser className="h-3 w-3" />
+      <span>{t.brushM5.transparentErase}</span>
+    </button>
+  );
+};
 import { useAnchoredPopover } from '../../utils/popoverPosition';
 import { useEffectiveWidth } from '../../hooks/useEffectiveWidth';
 import { noteRender } from './renderProbe';
@@ -718,6 +745,9 @@ export const ToolOptionsBar: React.FC<ToolOptionsBarProps> = (p) => {
             <SlidersHorizontal className="h-3.5 w-3.5" />{tr.studio.brushSettings}
           </button>
         </>
+      )}
+      {(t === 'brush' || t === 'pencil') && (
+        <TransparentEraseToggleChip />
       )}
       {t === 'brush' && !p.compact && (
         <>

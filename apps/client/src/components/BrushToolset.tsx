@@ -1,10 +1,16 @@
 import React, { useEffect, useId, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
-import { ArrowUpDown, Clock, Download, FolderPlus, MoreHorizontal, Plus, Search, Upload, X } from 'lucide-react';
+import { ArrowUpDown, Clock, Download, FolderPlus, MoreHorizontal, Plus, Search, Shield, Star, Upload, X } from 'lucide-react';
 import { BrushPackageManager, type AtelierBrushPreset } from '@atelier/shared';
 import { computeBrushPreviewDabs, DEFAULT_BRUSH_PROPERTIES, type BrushPreviewDab } from '../engine/brushPreviewProfile';
 import type { BrushProperties } from '../engine/BrushRenderer';
 import { clearBrushPresetAdjustments } from '../engine/brushToolSettings';
+import {
+  getBrushExperienceState,
+  setLargeBrushGuard,
+  subscribeBrushExperience,
+  toggleFavoriteBrushId,
+} from '../engine/brushExperiencePrefs';
 import { useI18n } from '../context/I18nContext';
 import { brushGroup, getBrushLibrary, newBrushId, subscribeBrushLibrary, updateBrushLibrary } from '../services/brushLibrary';
 import { brushDisplayName, brushGroupLabel } from '../services/brushDisplayNames';
@@ -22,6 +28,45 @@ const thumbnailSize = { width: 144, height: 36 };
 let activeGroup: string | null = null;
 /** Pseudo-group for the recently used brushes tab (never a real group name: those come from the library). */
 const RECENT_TAB = '\u0000recent';
+
+type BrushQuickTag = 'all' | 'favorite' | 'lineart' | 'impasto' | 'watercolor' | 'texture' | 'fx' | 'custom';
+
+function matchesBrushQuickTag(
+  brush: AtelierBrushPreset,
+  tag: BrushQuickTag,
+  favoriteSet: ReadonlySet<string>,
+): boolean {
+  if (tag === 'all') return true;
+  if (tag === 'favorite') return favoriteSet.has(brush.id);
+  const props = brush.properties as Partial<BrushProperties>;
+  const mode = props.engineV3?.mode;
+  const hay = `${brush.name} ${brush.category ?? ''}`.toLowerCase();
+  if (tag === 'lineart') {
+    return props.brushType === 'pencil' || props.brushType === 'pen' || mode === 'sketch' || mode === 'hatching'
+      || /線稿|线稿|鉛筆|铅笔|鋼筆|钢笔|沾水|line|ink|pen|pencil|sketch/.test(hay);
+  }
+  if (tag === 'impasto') {
+    return mode === 'color_smudge' || mode === 'bristle' || mode === 'impasto' || (props.colorMixing ?? 0) > 0.2
+      || /厚塗|厚涂|油畫|油画|oil|impasto|bristle|smudge/.test(hay);
+  }
+  if (tag === 'watercolor') {
+    return Boolean(props.wetEdges) || props.mixMode === 'dilute'
+      || /水彩|水墨|墨|wash|water|wet/.test(hay);
+  }
+  if (tag === 'texture') {
+    return (props.textureDensity ?? 0) > 0.05 || Boolean(props.dualBrush) || Boolean(brush.tipDataUrl)
+      || /紋理|纹理|紙|炭|粉筆|粉笔|chalk|charcoal|grain|texture/.test(hay);
+  }
+  if (tag === 'fx') {
+    return mode === 'ribbon' || mode === 'particle' || mode === 'silhouette' || mode === 'clone' || mode === 'filter'
+      || Boolean(props.engineV3?.parametricTip?.enabled)
+      || /粒子|絲帶|丝带|特效|星|fx|spark|ribbon|particle|foil|燙金|烫金/.test(hay);
+  }
+  if (tag === 'custom') {
+    return !brush.id.startsWith('preset_');
+  }
+  return true;
+}
 
 function BrushStroke({ brush, isLight }: { brush: AtelierBrushPreset; isLight: boolean }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -133,6 +178,8 @@ export function BrushToolset({ currentBrushProps, selectedId, onApplyPreset }: B
   const [group, setGroup] = useState(activeGroup);
   const [searchQuery, setSearchQuery] = useState('');
   const usage = useSyncExternalStore(subscribeBrushUsage, getBrushUsage);
+  const brushExp = useSyncExternalStore(subscribeBrushExperience, getBrushExperienceState, getBrushExperienceState);
+  const [quickTag, setQuickTag] = useState<BrushQuickTag>('all');
   const [sortMode, setSortMode] = useState<BrushSortMode>(loadBrushSort);
   const [dropGroup, setDropGroup] = useState<string | null>(null);
   const [edit, setEdit] = useState<Edit | null>(null);
@@ -162,14 +209,21 @@ export function BrushToolset({ currentBrushProps, selectedId, onApplyPreset }: B
     displayGroup ? library.brushes.filter((brush) => brushGroup(brush) === displayGroup) : library.brushes,
     sortMode, usage, title);
   const changeSort = (mode: BrushSortMode) => { setSortMode(mode); saveBrushSort(mode); };
+  const favoriteSet = new Set(brushExp.favoriteBrushIds);
   const normalizedQuery = searchQuery.trim().toLowerCase();
-  const displayed = normalizedQuery
-    ? groupBrushesAll.filter((brush) => {
+  const tagged = quickTag === 'all'
+    ? groupBrushesAll
+    : groupBrushesAll.filter((brush) => matchesBrushQuickTag(brush, quickTag, favoriteSet));
+  const filtered = normalizedQuery
+    ? tagged.filter((brush) => {
         const category = brushGroup(brush);
         return [title(brush), brushDisplayName(brush, t), brush.name, brushGroupLabel(category, t), category]
           .some((term) => term.toLowerCase().includes(normalizedQuery));
       })
-    : groupBrushesAll;
+    : tagged;
+  const displayed = showingRecent
+    ? filtered
+    : [...filtered].sort((a, b) => Number(favoriteSet.has(b.id)) - Number(favoriteSet.has(a.id)));
 
   useEffect(() => {
     if (edit) editInput.current?.focus();
@@ -462,6 +516,51 @@ export function BrushToolset({ currentBrushProps, selectedId, onApplyPreset }: B
             </select>
           </label>
         )}
+        <button
+          type="button"
+          data-testid="brush-toolset-guard-toggle"
+          aria-pressed={brushExp.largeBrushGuard}
+          title={t.brushM5.largeBrushGuardHint}
+          onClick={() => setLargeBrushGuard(!brushExp.largeBrushGuard)}
+          className={`shrink-0 rounded p-1 transition-colors ${
+            brushExp.largeBrushGuard
+              ? 'bg-emerald-500/20 text-emerald-300'
+              : 'text-neutral-500 hover:bg-neutral-800 hover:text-neutral-300'
+          }`}
+        >
+          <Shield size={12} />
+        </button>
+      </div>
+      {/* M5.3 Quick tag filter pills */}
+      <div
+        data-testid="brush-tag-bar"
+        className="flex shrink-0 items-center gap-1 overflow-x-auto border-b border-neutral-800/70 bg-neutral-950/25 px-1.5 py-1"
+      >
+        {([
+          ['all', t.brushM5.tagAll],
+          ['favorite', t.brushM5.tagFavorite],
+          ['lineart', t.brushM5.tagLineart],
+          ['impasto', t.brushM5.tagImpasto],
+          ['watercolor', t.brushM5.tagWatercolor],
+          ['texture', t.brushM5.tagTexture],
+          ['fx', t.brushM5.tagFx],
+          ['custom', t.brushM5.tagCustom],
+        ] as Array<[BrushQuickTag, string]>).map(([tagId, tagLabel]) => (
+          <button
+            key={tagId}
+            type="button"
+            data-testid={`brush-tag-${tagId}`}
+            aria-pressed={quickTag === tagId}
+            onClick={() => setQuickTag(tagId)}
+            className={`shrink-0 rounded-full border px-2 py-0.5 text-[10px] whitespace-nowrap transition-colors ${
+              quickTag === tagId
+                ? 'border-indigo-400/70 bg-indigo-600/30 text-indigo-100'
+                : 'border-neutral-800 bg-neutral-900/60 text-neutral-400 hover:bg-neutral-800 hover:text-neutral-200'
+            }`}
+          >
+            {tagId === 'favorite' ? `★ ${tagLabel}` : tagLabel}
+          </button>
+        ))}
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto">
         {!displayed.length && (
@@ -485,6 +584,19 @@ export function BrushToolset({ currentBrushProps, selectedId, onApplyPreset }: B
               onClick={() => onApplyPreset(brush)}>
               <BrushStroke brush={brush} isLight={isLight} />
               <span className="truncate">{title(brush)}</span>
+            </button>
+            <button
+              type="button"
+              data-testid={`brush-favorite-${brush.id}`}
+              aria-pressed={favoriteSet.has(brush.id)}
+              aria-label={`${t.brushM5.favoriteToggle} · ${title(brush)}`}
+              title={t.brushM5.favoriteToggle}
+              onClick={() => toggleFavoriteBrushId(brush.id)}
+              className={`atelier-icon-btn h-6 w-6 shrink-0 ${
+                favoriteSet.has(brush.id) ? 'text-amber-400' : 'text-neutral-600 opacity-0 group-hover:opacity-100 focus:opacity-100'
+              }`}
+            >
+              <Star size={12} fill={favoriteSet.has(brush.id) ? 'currentColor' : 'none'} />
             </button>
             <button type="button" aria-label={`${labels.brushActions} · ${title(brush)}`} aria-haspopup="menu"
               className="atelier-icon-btn mr-1 h-6 w-6 shrink-0"

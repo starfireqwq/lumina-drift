@@ -25,6 +25,14 @@ import {
   setTouchLiveTaper,
   subscribeBrushPipelineV3Prefs,
 } from '../engine/inputPreferences';
+import {
+  getBrushExperienceState,
+  setBrushCursorShowTilt,
+  setBrushCursorStyle,
+  setLargeBrushGuard,
+  subscribeBrushExperience,
+  type BrushCursorStyle,
+} from '../engine/brushExperiencePrefs';
 import { useI18n } from '../context/I18nContext';
 import { AtelierSwitch } from './AtelierSwitch';
 
@@ -95,6 +103,8 @@ const SENSOR_TARGETS: readonly SensorTargetV3[] = [
 export const BrushEngineV3Controls: React.FC<BrushEngineV3ControlsProps> = React.memo(({ brushProps: p, onChange }) => {
   const { t } = useI18n();
   const bv3 = t.brushV3;
+  const bm5 = t.brushM5;
+  const brushExp = useSyncExternalStore(subscribeBrushExperience, getBrushExperienceState, getBrushExperienceState);
   const [deviceTab, setDeviceTab] = useState<'mouse' | 'touch'>('mouse');
   const [sensorTarget, setSensorTarget] = useState<SensorTargetV3>('size');
   const [showSensorMatrix, setShowSensorMatrix] = useState(false);
@@ -325,6 +335,79 @@ export const BrushEngineV3Controls: React.FC<BrushEngineV3ControlsProps> = React
             />
           </div>
         )}
+      </div>
+
+      {/* 1b. Dynamic Spring-Mass Trajectory & Cursor / Large-Brush Guard (M5) */}
+      <div className={section} data-testid="brush-m5-spring-section">
+        <div className="flex items-center justify-between gap-2">
+          <span className={head}>{bm5.springTitle}</span>
+          <AtelierSwitch
+            testId="brush-spring-enabled"
+            checked={v3.dynamicSpring.enabled}
+            label={bm5.springTitle}
+            onChange={(enabled) => patchV3({ dynamicSpring: { ...v3.dynamicSpring, enabled } })}
+          />
+        </div>
+        <p className="text-[10px] text-neutral-400">{bm5.springDesc}</p>
+        {v3.dynamicSpring.enabled && (
+          <div className="space-y-1.5 pt-1 border-t border-neutral-800/80">
+            <SliderRow
+              label={bm5.springMass}
+              testId="brush-spring-mass"
+              value={v3.dynamicSpring.mass}
+              min={0.05}
+              max={1}
+              step={0.01}
+              onChange={(mass) => patchV3({ dynamicSpring: { ...v3.dynamicSpring, mass } })}
+            />
+            <SliderRow
+              label={bm5.springDrag}
+              testId="brush-spring-drag"
+              value={v3.dynamicSpring.drag}
+              min={0.15}
+              max={0.98}
+              step={0.01}
+              onChange={(drag) => patchV3({ dynamicSpring: { ...v3.dynamicSpring, drag } })}
+            />
+          </div>
+        )}
+        <div className="pt-1.5 border-t border-neutral-800/80 space-y-1.5" data-testid="brush-m5-cursor-prefs">
+          <div className={head}>{bm5.cursorTitle}</div>
+          <div className="grid grid-cols-2 gap-1">
+            {([
+              ['outline', bm5.cursorOutline],
+              ['circle', bm5.cursorCircle],
+              ['crosshair', bm5.cursorCrosshair],
+              ['dot', bm5.cursorDot],
+            ] as Array<[BrushCursorStyle, string]>).map(([styleId, label]) => (
+              <Chip
+                key={styleId}
+                testId={`brush-cursor-style-${styleId}`}
+                active={brushExp.cursorStyle === styleId}
+                label={label}
+                onClick={() => setBrushCursorStyle(styleId)}
+              />
+            ))}
+          </div>
+          <div className="flex items-center justify-between gap-2 text-[10px] text-neutral-300">
+            <span>{bm5.cursorShowTilt}</span>
+            <AtelierSwitch
+              testId="brush-cursor-tilt-toggle"
+              checked={brushExp.cursorShowTilt}
+              label={bm5.cursorShowTilt}
+              onChange={setBrushCursorShowTilt}
+            />
+          </div>
+          <div className="flex items-center justify-between gap-2 text-[10px] text-neutral-300">
+            <span>{bm5.largeBrushGuard}</span>
+            <AtelierSwitch
+              testId="brush-large-guard-toggle"
+              checked={brushExp.largeBrushGuard}
+              label={bm5.largeBrushGuard}
+              onChange={setLargeBrushGuard}
+            />
+          </div>
+        </div>
       </div>
 
       {/* 2. Smooth Taper Curve & Mouse / Touch Live Ending */}

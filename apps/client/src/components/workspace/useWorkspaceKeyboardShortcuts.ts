@@ -7,6 +7,7 @@ import { canvasBusyLock } from '../../services/canvasBusyLock';
 import { ALL_SUB_TOOLS, ALL_TOOLS, TOOL_CATEGORIES, type ToolCategoryId } from './toolCatalog';
 import { getDesktopPopupPaletteEnabled, getSpringToolKeysEnabled } from '../../engine/inputPreferences';
 import { createSpringToolKey, type ToolSnapshot } from './springToolKey';
+import { getBrushExperienceState, setBrushEraseMode } from '../../engine/brushExperiencePrefs';
 import { currentTranslations } from '../../locales';
 import { isCommandPaletteShortcut } from '../../utils/commandPaletteRegistry';
 
@@ -155,6 +156,32 @@ export function createWorkspaceKeyboardHandlers(
 ): WorkspaceKeyboardHandlers {
   // Spring-loaded tool keys: hold a tool shortcut to use that tool, release to go back
   const spring = createSpringToolKey();
+  // Spring-loaded transparent brush erase hold (short tap toggles; hold >= 220ms or painting while held reverts on release)
+  let eraseHold: { code: string; pressedAt: number; prevErase: boolean; painted: boolean } | null = null;
+  const markEraseHoldPainted = () => {
+    if (eraseHold) eraseHold.painted = true;
+  };
+  const stopWatchingEraseHold = () => window.removeEventListener('pointerdown', markEraseHoldPainted, true);
+  const finishEraseHold = (forceRevert = false) => {
+    if (!eraseHold) return;
+    const held = eraseHold;
+    eraseHold = null;
+    stopWatchingEraseHold();
+    const shouldRevert = forceRevert || held.painted || (performance.now() - held.pressedAt >= 220);
+    if (!shouldRevert) return;
+    const restore = () => setBrushEraseMode(held.prevErase);
+    if (!ctx.shortcutActionsRef.current.hasActivePointer?.()) {
+      restore();
+      return;
+    }
+    const done = () => {
+      window.removeEventListener('pointerup', done, true);
+      window.removeEventListener('pointercancel', done, true);
+      setTimeout(restore, 0);
+    };
+    window.addEventListener('pointerup', done, true);
+    window.addEventListener('pointercancel', done, true);
+  };
   const markSpringUsed = () => spring.markUsed();
   const stopWatchingSpring = () => window.removeEventListener('pointerdown', markSpringUsed, true);
   const restoreSpring = (result: { back: ToolSnapshot; target: ToolSnapshot } | null) => {
@@ -511,7 +538,14 @@ export function createWorkspaceKeyboardHandlers(
     }
     if (hit('action_color_toggle_transparent')) {
       ev.preventDefault();
-      if (!ev.repeat) ctx.shortcutActionsRef.current.toggleTransparentColor();
+      if (!ev.repeat) {
+        const prevErase = getBrushExperienceState().brushEraseMode;
+        ctx.shortcutActionsRef.current.toggleTransparentColor();
+        if (getSpringToolKeysEnabled()) {
+          eraseHold = { code: ev.code, pressedAt: performance.now(), prevErase, painted: false };
+          window.addEventListener('pointerdown', markEraseHoldPainted, true);
+        }
+      }
       return;
     }
     if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_studio_color_wheel'), ev)) {
@@ -702,6 +736,9 @@ export function createWorkspaceKeyboardHandlers(
   };
 
   const handleKeyUp = (ev: KeyboardEvent) => {
+    if (eraseHold && ev.code === eraseHold.code) {
+      finishEraseHold(false);
+    }
     if (spring.isActive()) {
       const result = spring.release(ev.code, performance.now());
       if (!spring.isActive()) restoreSpring(result);
@@ -723,6 +760,7 @@ export function createWorkspaceKeyboardHandlers(
   };
 
   const handleWindowBlur = () => {
+    if (eraseHold) finishEraseHold(true);
     if (spring.isActive()) restoreSpring(spring.blur(performance.now()));
     ctx.shortcutActionsRef.current.holdEyedropper?.(false);
     ctx.animProKeysRef.current.endScrub();

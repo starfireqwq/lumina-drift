@@ -28,6 +28,7 @@ import { useWheelStep } from '../hooks/useWheelStep';
 import { useI18n } from '../context/I18nContext';
 import { AtelierSwitch } from './AtelierSwitch';
 import { BrushEngineV3Controls } from './BrushEngineV3Controls';
+import { BrushScratchpadCanvas } from './BrushScratchpadCanvas';
 import { OverlayPresence } from './OverlayPresence';
 
 interface BrushEnginePanelProps {
@@ -202,6 +203,9 @@ export const BrushEnginePanel: React.FC<BrushEnginePanelProps> = React.memo(({ b
           <div className="h-[72px]" />
         )}
       </div>
+
+      {/* M5.3 Interactive Pressure Scratchpad */}
+      <BrushScratchpadCanvas brushProps={p} height={106} compact />
 
       {/* Brush Engine v3: 4-Mode Stabilizer, C² Smooth Ending / Device Auto-Taper & 9 Advanced PaintOps */}
       <BrushEngineV3Controls brushProps={p} onChange={onChange} />

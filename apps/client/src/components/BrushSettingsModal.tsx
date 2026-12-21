@@ -6,6 +6,7 @@ import { atelierConfirm } from './atelierDialogStore';
 import { usePanelWindow } from './workspace/panelPopout';
 import { AntiAliasSelector } from './AntiAliasSelector';
 import { BrushEnginePanel } from './BrushEnginePanel';
+import { BrushScratchpadCanvas } from './BrushScratchpadCanvas';
 import { useWheelStep } from '../hooks/useWheelStep';
 import type { BrushProperties } from '../engine/BrushRenderer';
 import type { BrushToolId } from '../engine/brushToolSettings';
@@ -132,6 +133,9 @@ export const BrushSettingsModal: React.FC<BrushSettingsModalProps> = ({
         </>
       }
     >
+      <div className="mb-3">
+        <BrushScratchpadCanvas brushProps={p} height={126} />
+      </div>
       <div className={isEraser ? undefined : 'grid gap-4 sm:grid-cols-2'}>
         <div className="space-y-3">
           <section className="space-y-2">

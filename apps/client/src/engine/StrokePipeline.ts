@@ -3,7 +3,9 @@ import { CanvasViewport } from './Viewport';
 import {
   applyPostCorrection,
   applyUnifiedEndingTaper,
+  computeLargeBrushGuardSpacing,
   DEFAULT_STABILIZER_FAST_LEVEL,
+  DynamicSpringSolver,
   isStrokeTaperActive,
   normalizeStrokeEndingStyle,
   normalizeStrokeTaper,
@@ -15,6 +17,7 @@ import {
   type TileCoord,
   type TileData,
 } from '@atelier/shared';
+import { getBrushExperienceState } from './brushExperiencePrefs';
 import { LayerManager, type BrushTarget, type StrokeInk } from './LayerManager';
 import { FLOATS_PER_DAB, RawPoint, StrokeWorkerEngine, type WorkerBrushConfig } from '../workers/stroke.worker';
 import { RulerManager } from './RulerManager';
@@ -160,6 +163,7 @@ export class StrokePipeline {
   /** The stroke as drawn up to the snap, to put it back (Esc) */
   private quickShapeRawStroke: RawPoint[] = [];
   private strokeProps?: BrushProperties;
+  private springSolver: DynamicSpringSolver | null = null;
   private lastEventTime = 0;
   private activeInputDevice: StrokeInputDevice = 'pen';
   /** Every point fed to the stroke engine, so the finished stroke can be redrawn (taper / post-correction) */
@@ -299,7 +303,8 @@ export class StrokePipeline {
     if (strokeId <= this.cancelledThroughStrokeId) return;
 
     const count = Math.floor(dabsArray.length / FLOATS_PER_DAB);
-    const props = this.eraserProps ?? this.brushRenderer.getProperties();
+    const props = this.strokeProps ?? this.eraserProps ?? this.brushRenderer.getProperties();
+    const eraseOverride = props.transparentErase ? true : undefined;
     if (count > 0) this.lastDabSize = dabsArray[(count - 1) * FLOATS_PER_DAB + 2];
     else if (isStart) this.lastDabSize = 0;
 
@@ -319,7 +324,7 @@ export class StrokePipeline {
           if (this.strokeWrapAroundEnabled) {
             this.stampWrappedDabs(target, dabsArray, count, isAlphaLocked, props);
           } else {
-            this.brushRenderer.stampDabs(target, dabsArray, count, undefined, undefined, isAlphaLocked, this.eraserProps);
+            this.brushRenderer.stampDabs(target, dabsArray, count, undefined, eraseOverride, isAlphaLocked, this.eraserProps);
             this.onNeedsRender?.();
 
             // Collect points for preview streaming and final Op commit
@@ -421,6 +426,7 @@ export class StrokePipeline {
       this.lastValidPoint = null;
       this.isDrawing = false;
       this.eraserProps = undefined;
+      this.springSolver = null;
       this.clearQuickShape();
     }
   }
@@ -463,7 +469,7 @@ export class StrokePipeline {
       }
     }
     this.brushRenderer.stampDabs(target, Float32Array.from(baseDabs), instances.length,
-      undefined, undefined, isAlphaLocked, this.eraserProps, instances);
+      undefined, props.transparentErase ? true : undefined, isAlphaLocked, this.eraserProps, instances);
     this.onNeedsRender?.();
   }
 
@@ -611,7 +617,10 @@ export class StrokePipeline {
     const tablet = startTabletStroke(e);
     this.tabletStroke = tablet;
     this.eraserProps = eraserProps;
-    this.captureInkForStroke = captureInk && !eraserProps && !this.brushRenderer.getProperties().colorMixing;
+    const baseProps = eraserProps ?? this.brushRenderer.getProperties();
+    const expState = getBrushExperienceState();
+    const transparentErase = !eraserProps && !baseProps.isEraser && expState.brushEraseMode;
+    this.captureInkForStroke = captureInk && !eraserProps && !transparentErase && !baseProps.colorMixing;
     if (this.captureInkForStroke) this.strokeInk = new Map();
     this.quickShapeAllowed = getQuickShapeEnabled();
     this.quickShapeShift = e.shiftKey;
@@ -626,7 +635,9 @@ export class StrokePipeline {
 
     this.brushRenderer.resetStrokeState();
 
-    this.strokeProps = { ...(eraserProps ?? this.brushRenderer.getProperties()) };
+    this.strokeProps = transparentErase
+      ? { ...baseProps, isEraser: true, transparentErase: true }
+      : { ...baseProps };
     if (!tablet.awaitingNativeStart) this.beginStroke(tablet, tablet.initialPoint);
     tablet.onMotionAvailable = () => {
       this.motionPending = true;
@@ -683,6 +694,13 @@ export class StrokePipeline {
       twist: initial.twist,
       time,
     };
+    const springCfg = props.engineV3?.dynamicSpring;
+    if (springCfg?.enabled) {
+      this.springSolver = new DynamicSpringSolver(springCfg);
+      this.springSolver.reset(initialPoint.x, initialPoint.y, time);
+    } else {
+      this.springSolver = null;
+    }
     this.lastValidPoint = initialPoint;
     this.trackQuickShapePoint({ ...localPt, pressure });
 
@@ -713,13 +731,18 @@ export class StrokePipeline {
         : undefined);
     const viewportZoom = Math.max(0.1, this.viewport.getState().zoom);
     const stabilizerMode = props.stabilizerMode ?? (props.stabilizerSpeedAdaptive ? 'weighted' : 'light');
+    const effectiveSpacing = computeLargeBrushGuardSpacing(
+      props.size,
+      props.spacing,
+      getBrushExperienceState().largeBrushGuard,
+    );
 
     this.strokeEngineConfig = {
       size: props.size,
       minSize: props.minSize,
       hardness: props.hardness,
       flow: props.flow,
-      spacing: props.spacing,
+      spacing: effectiveSpacing,
       isEraser: props.isEraser,
       eraserMode: this.eraserProps?.eraserMode,
       opacity: props.opacity,
@@ -836,9 +859,12 @@ export class StrokePipeline {
         this.trackQuickShapePoint({ ...local, pressure });
         const capturedAt = eventTime(ev);
         time = capturedAt > time ? capturedAt : time + 0.5;
+        const springPt = this.springSolver
+          ? this.springSolver.step(snapped.point.x, snapped.point.y, time)
+          : null;
         return {
-          x: snapped.point.x,
-          y: snapped.point.y,
+          x: springPt ? springPt.x : snapped.point.x,
+          y: springPt ? springPt.y : snapped.point.y,
           pressure: this.eraserProps && !tablet.isPen && !tablet.isTouchSimulated ? 1 : pressure,
           tiltX: ev.tiltX,
           tiltY: ev.tiltY,
@@ -1094,9 +1120,25 @@ export class StrokePipeline {
         };
       }
     }
-    const raw = endPoint ? [...this.strokeRawPoints, endPoint] : this.strokeRawPoints;
+    let settledEnd = endPoint;
+    if (this.springSolver && endPoint) {
+      const settled = this.springSolver.settle(endPoint.x, endPoint.y, 5);
+      if (settled.length > 0) {
+        const tailPts: RawPoint[] = settled.map((s, idx) => ({
+          ...endPoint,
+          x: s.x,
+          y: s.y,
+          time: (endPoint.time ?? this.lastEventTime) + (idx + 1) * 6,
+        }));
+        this.recordRawPoints(tailPts);
+        this.queueFrameDabs(this.engine.addRawPoints(tailPts));
+        settledEnd = tailPts[tailPts.length - 1];
+      }
+      this.springSolver = null;
+    }
+    const raw = settledEnd ? [...this.strokeRawPoints, settledEnd] : this.strokeRawPoints;
     const plan = this.finishingPlan(raw, unifiedTaper);
-    const tail = this.engine.finishStroke(endPoint);
+    const tail = this.engine.finishStroke(settledEnd);
     this.flushFrameDabs();
     this.strokeRawPoints = [];
     if (!plan.redraw || !this.redrawFinishedStroke(raw, plan)) {

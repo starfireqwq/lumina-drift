@@ -13,6 +13,11 @@
  */
 
 import { evaluateChannelCurve } from './brush-dynamics';
+import {
+  DEFAULT_DYNAMIC_SPRING_V3,
+  normalizeDynamicSpringV3,
+  type DynamicSpringConfig,
+} from './dynamic-spring';
 
 export type PaintOpModeV3 =
   | 'standard'
@@ -208,6 +213,7 @@ export interface BrushEngineV3Config {
   impasto?: Partial<ImpastoConfigV3>;
   parametricTip?: Partial<ParametricTipConfigV3>;
   ribbonParticle?: Partial<RibbonParticleConfigV3>;
+  dynamicSpring?: Partial<DynamicSpringConfig>;
 }
 
 const clamp = (v: number, lo: number, hi: number): number =>
@@ -315,6 +321,7 @@ export interface NormalizedBrushEngineV3 {
   impasto: ImpastoConfigV3;
   parametricTip: ParametricTipConfigV3;
   ribbonParticle: RibbonParticleConfigV3;
+  dynamicSpring: DynamicSpringConfig;
 }
 
 export function normalizeBrushEngineV3(raw?: Partial<BrushEngineV3Config> | null): NormalizedBrushEngineV3 {
@@ -400,6 +407,7 @@ export function normalizeBrushEngineV3(raw?: Partial<BrushEngineV3Config> | null
       particleDrift: clamp(rp.particleDrift ?? DEFAULT_RIBBON_PARTICLE_V3.particleDrift, 0, 1),
       particleSizeJitter: clamp(rp.particleSizeJitter ?? DEFAULT_RIBBON_PARTICLE_V3.particleSizeJitter, 0, 1),
     },
+    dynamicSpring: normalizeDynamicSpringV3(r.dynamicSpring ?? DEFAULT_DYNAMIC_SPRING_V3),
   };
 }
 

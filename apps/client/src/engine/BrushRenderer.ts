@@ -76,6 +76,8 @@ export interface BrushProperties {
   antiAlias?: AntiAliasLevel; // 消除鋸齒：無 / 弱 / 中 / 強
   spacing: number; // 0.02 to 1.5
   isEraser: boolean;
+  /** Preserve current brush tip, texture & v3 geometry while erasing alpha channel */
+  transparentErase?: boolean;
   eraserMode?: EraserMode;
   stabilizerLevel: number;
   /** 4-mode stabilizer v3: light | weighted | pulled_string | streamline */
@@ -1076,12 +1078,14 @@ export class BrushRenderer {
     if (count <= 0 || dabsArray.length < count * 7) return;
 
     const props = eraserProps ?? this.currentProperties;
-    const isEraser = isEraserOverride !== undefined ? isEraserOverride : props.isEraser;
+    const dedicatedEraser = Boolean(eraserProps);
+    const transparentErase = !dedicatedEraser && Boolean(props.transparentErase || (isEraserOverride === true && !props.isEraser));
+    const isEraser = isEraserOverride !== undefined ? isEraserOverride : (props.isEraser || transparentErase);
     const baseColorHex = overrideColor || props.color;
     // Remote previews and legacy replays (overrideColor) draw plainly: the engine options are this painter's
     const engine = overrideColor === undefined;
-    const dedicatedEraser = Boolean(eraserProps);
     const localPaint = engine && !isEraser && !dedicatedEraser;
+    const preserveBrushShape = localPaint || (engine && transparentErase);
     const stroke = this.strokeState;
     const customTip = dedicatedEraser ? null : this.customTipTexture;
     const hardness = props.hardness;
@@ -1112,7 +1116,7 @@ export class BrushRenderer {
     const tipAngle = ((props.tipAngle ?? 0) * Math.PI) / 180;
     const tiltSize = engine ? props.tiltSize ?? 0 : 0;
     const textureDensity = engine ? props.textureDensity ?? 0 : 0;
-    const dual = localPaint && Boolean(props.dualBrush);
+    const dual = preserveBrushShape && Boolean(props.dualBrush);
     const shaped = textureDensity > 0 || dual || wetEdges || foilActive;
     const dualRatio = Math.max(0.1, Math.min(1, props.dualSize ?? 0.4));
     const dualSpacing = Math.max(0.05, Math.min(2, props.dualSpacing ?? 0.35));
@@ -1126,16 +1130,16 @@ export class BrushRenderer {
     const isPencil = props.brushType === 'pencil';
     const airbrush = !isEraser && !isPencil && (props.brushType === 'airbrush' || hardness <= 0.25);
     const tipPlayMode = props.tipPlayMode ?? 'single';
-    const multiTipTextures = localPaint && tipPlayMode !== 'single' ? this.multiTipTextures : [];
+    const multiTipTextures = preserveBrushShape && tipPlayMode !== 'single' ? this.multiTipTextures : [];
     const prependCustomTip = Boolean(multiTipTextures.length && customTip &&
       !multiTipTextures.some(({ url }) => url === this.customTipUrlLoaded));
     const multiTipCount = multiTipTextures.length + Number(prependCustomTip);
-    const v3Raw = localPaint && !isEraser ? props.engineV3 : undefined;
+    const v3Raw = preserveBrushShape ? props.engineV3 : undefined;
     const v3Active = isEngineV3Active(v3Raw);
     const v3 = v3Active ? normalizeBrushEngineV3(v3Raw) : null;
     const v3Mode = v3?.mode ?? 'standard';
-    const isColorSmudgeV3 = v3Mode === 'color_smudge';
-    const isCloneOrFilterV3 = v3Mode === 'clone' || v3Mode === 'filter';
+    const isColorSmudgeV3 = localPaint && v3Mode === 'color_smudge';
+    const isCloneOrFilterV3 = localPaint && (v3Mode === 'clone' || v3Mode === 'filter');
     const usesMixer = (colorMixing > 0 || isColorSmudgeV3 || isCloneOrFilterV3) && antiAlias !== 'none';
     const antialiasFineInk = engine && !isEraser && !isPencil && !airbrush && hardness >= 0.85 &&
       antiAlias !== 'none' && !customTip && multiTipCount === 0 && !shaped && roundness === 1 && colorMixing === 0 && !v3Active;
@@ -1742,7 +1746,9 @@ export class BrushRenderer {
     }
 
     if (v3GraphicsUsed) {
-      this.v3Graphics.blendMode = isAlphaLocked && !useScratch ? ('source-atop' as any) : 'normal';
+      this.v3Graphics.blendMode = isEraser
+        ? (useScratch ? 'normal' : 'erase')
+        : (isAlphaLocked && !useScratch ? ('source-atop' as any) : 'normal');
       this.stampBatch.addChild(this.v3Graphics);
     }
 

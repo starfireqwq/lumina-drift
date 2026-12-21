@@ -126,6 +126,16 @@ import { buildTiledFilterPatch, filterUsesLocalPixels, readFilterMask, scaleFilt
 import { compressTiles, decodeSnapshotTiles, decodeTiles, warmUpCommitWorkers } from '../engine/commitWorkers';
 import { commitInOrder, diffTilesAsync, tilesAsync, whenToolCommitsDone } from './workspace/tools/asyncTiles';
 import { BrushProperties, BrushRenderer } from '../engine/BrushRenderer';
+import {
+  getBrushExperienceState,
+  subscribeBrushExperience,
+  toggleBrushEraseMode,
+} from '../engine/brushExperiencePrefs';
+import {
+  BrushOutlineCursor,
+  BrushSliderCenterHud,
+  computeCursorRotationDeg,
+} from './workspace/BrushOutlineCursor';
 import { StrokePipeline } from '../engine/StrokePipeline';
 import { PredictedStrokeOverlay } from '../engine/predictedStroke';
 import type { QuickShapeCandidate } from '../engine/quickShape';
@@ -1985,11 +1995,15 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   /** Bumped by the 圖層搜尋 shortcut (LayerPanel toggles its search bar on each change) */
   const [layerSearchSignal, setLayerSearchSignal] = useState(0);
   const brushCursorRef = useRef<HTMLDivElement>(null);
-  const brushPointerRef = useRef<{ x: number; y: number; inside: boolean } | null>(null);
+  const brushPointerRef = useRef<{ x: number; y: number; inside: boolean; rotDeg: number } | null>(null);
+  const brushExperience = useSyncExternalStore(subscribeBrushExperience, getBrushExperienceState, getBrushExperienceState);
+  const brushExperienceRef = useRef(brushExperience);
+  brushExperienceRef.current = brushExperience;
   const [showBrushSize, setShowBrushSize] = useState(false);
-  // The side size slider is being dragged: the canvas centre shows the brush at its real on-screen size
+  // The side size/opacity slider is being dragged: the canvas centre shows the real on-screen ring HUD
   const [sizeDragging, setSizeDragging] = useState(false);
-  useEffect(() => setSizeDragging(false), [isPhone, mobileSheet]);
+  const [opacityDragging, setOpacityDragging] = useState(false);
+  useEffect(() => { setSizeDragging(false); setOpacityDragging(false); }, [isPhone, mobileSheet]);
   const brushSizeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Each brush tool (筆刷／鉛筆／橡皮擦) remembers its own settings on this device
@@ -2399,7 +2413,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   };
   const containerRectRef = useRef<{ left: number; top: number } | null>(null);
   const brushCursorFrameRef = useRef(0);
-  const updateBrushCursor = (x: number, y: number) => {
+  const updateBrushCursor = (x: number, y: number, pe?: PointerEvent) => {
     let rect = containerRectRef.current;
     if (!rect) {
       const r = containerRef.current?.getBoundingClientRect();
@@ -2410,8 +2424,22 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     const lx = x - rect.left;
     const ly = y - rect.top;
     const previous = brushPointerRef.current;
-    if (previous?.inside && previous.x === lx && previous.y === ly) return;
-    brushPointerRef.current = { x: lx, y: ly, inside: true };
+    const curProps = brushPropsRef.current;
+    const exp = brushExperienceRef.current;
+    const dx = previous ? lx - previous.x : 0;
+    const dy = previous ? ly - previous.y : 0;
+    const strokeAngleRad = Math.hypot(dx, dy) > 1.5 ? Math.atan2(dy, dx) : undefined;
+    const rotDeg = computeCursorRotationDeg({
+      baseAngleDeg: curProps?.tipAngle ?? 0,
+      showTilt: exp.cursorShowTilt,
+      tiltX: pe?.tiltX ?? 0,
+      tiltY: pe?.tiltY ?? 0,
+      twist: pe?.twist ?? 0,
+      strokeAngleRad,
+      angleMode: curProps?.angleMode,
+    });
+    if (previous?.inside && previous.x === lx && previous.y === ly && Math.abs(previous.rotDeg - rotDeg) < 0.25) return;
+    brushPointerRef.current = { x: lx, y: ly, inside: true, rotDeg };
     if (viewportRef.current) {
       const local = viewportRef.current.screenToCanvas(x, y);
       workspaceRuntimeStore.setCursorTelemetry({
@@ -2426,7 +2454,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       const cursor = brushCursorRef.current;
       const pointer = brushPointerRef.current;
       if (!cursor || !pointer?.inside) return;
-      cursor.style.transform = `translate3d(${pointer.x}px, ${pointer.y}px, 0) translate(-50%, -50%)`;
+      cursor.style.transform = `translate3d(${pointer.x}px, ${pointer.y}px, 0) translate(-50%, -50%) rotate(${pointer.rotDeg.toFixed(1)}deg)`;
       cursor.style.visibility = 'visible';
     });
   };
@@ -2442,7 +2470,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     if (!el || !showBrushCursor) return;
     const onRawUpdate = (ev: Event) => {
       const pe = ev as PointerEvent;
-      if (pe.clientX || pe.clientY) updateBrushCursor(pe.clientX, pe.clientY);
+      if (pe.clientX || pe.clientY) updateBrushCursor(pe.clientX, pe.clientY, pe);
     };
     el.addEventListener('pointerrawupdate', onRawUpdate, { passive: true });
     return () => {
@@ -2459,9 +2487,10 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     const last = brushPointerRef.current;
     const lx = last?.inside ? last.x : container.clientWidth / 2;
     const ly = last?.inside ? last.y : container.clientHeight / 2;
-    cursor.style.transform = `translate3d(${lx}px, ${ly}px, 0) translate(-50%, -50%)`;
+    const rot = last?.rotDeg ?? (brushProps.tipAngle ?? 0);
+    cursor.style.transform = `translate3d(${lx}px, ${ly}px, 0) translate(-50%, -50%) rotate(${rot.toFixed(1)}deg)`;
     cursor.style.visibility = last?.inside || showBrushSize ? 'visible' : 'hidden';
-  }, [showBrushCursor, showBrushSize, brushDiameter, canvas?.id]);
+  }, [showBrushCursor, showBrushSize, brushDiameter, brushProps.tipAngle, brushExperience.cursorStyle, canvas?.id]);
 
   useEffect(() => {
     setShowBrushSize(true);
@@ -6217,8 +6246,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     },
     varyBrush,
     revertBrushVariation,
-    // C: flip between the drawing colour and the transparent colour
-    toggleTransparentColor: () => handleBrushPropsChange({ isEraser: !brushPropsRef.current?.isEraser }),
+    // C: flip between the drawing colour and brush-preserving transparent erase mode
+    toggleTransparentColor: () => { toggleBrushEraseMode(); },
     vectorKey: handleVectorKey,
     selectionKey: selection.handleSelectionKey,
     // 圖層搜尋: bring the Layers panel up, then the panel opens / closes its search bar
@@ -9799,7 +9828,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
           {isTouchCanvasMode && (
             <>
               <MobileBrushSliders size={sizeValue} onSize={setSizeValue} opacity={brushProps.opacity}
-                onOpacity={(opacity) => handleBrushPropsChange({ opacity })} onSizeDrag={setSizeDragging} />
+                onOpacity={(opacity) => handleBrushPropsChange({ opacity })} onSizeDrag={setSizeDragging} onOpacityDrag={setOpacityDragging} />
               {renderToolOptions(true)}
             </>
           )}
@@ -10493,7 +10522,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     <div className="flex shrink-0" data-sliders-anchor={`${edge}:${slot}`}>
       {slidersDock.edge === edge && slidersDock.slot === slot && (
         <BrushSideSliders size={sizeValue} onSize={setSizeValue} opacity={brushProps.opacity} onOpacity={(opacity) => handleBrushPropsChange({ opacity })}
-          color={brushProps.color} onSizeDrag={setSizeDragging} width={dockLayout.slidersWidth} dock={slidersDock}
+          color={brushProps.color} onSizeDrag={setSizeDragging} onOpacityDrag={setOpacityDragging} width={dockLayout.slidersWidth} dock={slidersDock}
           orientation={edge === 'top' || edge === 'bottom' ? 'horizontal' : 'vertical'} onResizeWidth={dockActions.setSlidersWidth} />
       )}
     </div>
@@ -10803,18 +10832,30 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                 {(viewportState) => (
                   <>
                     {showBrushCursor && (
-                      <div ref={brushCursorRef} aria-hidden="true" className={`pointer-events-none absolute left-0 top-0 z-20 rounded-full border ${vectorCursorClass || 'border-white shadow-[0_0_0_1px_#111]'}`}
-                        style={{ width: Math.max(2, brushDiameter * viewportState.zoom), height: Math.max(2, brushDiameter * viewportState.zoom) }}>
-                        {showBrushSize && <span style={{ color: '#fff' }} className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 whitespace-nowrap rounded bg-black/80 px-1.5 py-0.5 text-xs">{brushDiameter} px</span>}
-                      </div>
+                      <BrushOutlineCursor
+                        cursorRef={brushCursorRef}
+                        diameterPx={Math.max(4, brushDiameter * viewportState.zoom)}
+                        brushProps={brushProps}
+                        cursorStyle={brushExperience.cursorStyle}
+                        transparentErase={brushExperience.brushEraseMode && (currentTool === 'brush' || currentTool === 'pencil')}
+                        vectorCursorClass={vectorCursorClass}
+                        showSizeBadge={showBrushSize && !sizeDragging && !opacityDragging}
+                        brushDiameterLabel={brushDiameter}
+                        eraseBadgeLabel={t.brushM5.eraseBadge}
+                      />
                     )}
 
-                    {sizeDragging && (
-                      <div aria-hidden="true" className="pointer-events-none absolute left-1/2 top-1/2 z-30 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white shadow-[0_0_0_1px_#111]"
-                        style={{ width: Math.max(2, brushDiameter * viewportState.zoom), height: Math.max(2, brushDiameter * viewportState.zoom) }}>
-                        <span style={{ color: '#fff' }} className="absolute left-1/2 top-full mt-1 -translate-x-1/2 whitespace-nowrap rounded bg-black/80 px-1.5 py-0.5 text-xs">{brushDiameter} px</span>
-                      </div>
-                    )}
+                    <BrushSliderCenterHud
+                      visible={sizeDragging || opacityDragging}
+                      mode={opacityDragging && !sizeDragging ? 'opacity' : 'size'}
+                      diameterPx={Math.max(6, brushDiameter * viewportState.zoom)}
+                      sizeValue={brushDiameter}
+                      opacityValue={brushProps.opacity}
+                      color={brushProps.color}
+                      transparentErase={brushExperience.brushEraseMode && (currentTool === 'brush' || currentTool === 'pencil')}
+                      sizeLabel={t.toolOptions.size}
+                      opacityLabel={t.toolOptions.opacity}
+                    />
                   </>
                 )}
               </ViewportConsumer>
@@ -11427,6 +11468,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                 onOpacity={(opacity) => handleBrushPropsChange({ opacity })}
                 color={brushProps.color}
                 onSizeDrag={setSizeDragging}
+                onOpacityDrag={setOpacityDragging}
                 width={dockLayout.slidersWidth}
                 dock={slidersDock}
                 orientation="vertical"

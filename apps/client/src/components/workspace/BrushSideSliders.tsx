@@ -211,6 +211,8 @@ interface BrushSideSlidersProps {
   color: string;
   /** While the size is dragged the canvas shows the real on-screen size */
   onSizeDrag: (dragging: boolean) => void;
+  /** While opacity is dragged the canvas shows the central preview ring HUD */
+  onOpacityDrag?: (dragging: boolean) => void;
   orientation: SliderOrientation;
   dock: SlidersDock;
   width?: number;
@@ -221,8 +223,8 @@ const LOG_MAX = Math.log(MAX_BRUSH_SIZE);
 const sizeToPos = (size: number) => Math.log(Math.max(1, size)) / LOG_MAX;
 const posToSize = (pos: number) => Math.max(1, Math.min(MAX_BRUSH_SIZE, Math.round(Math.exp(pos * LOG_MAX))));
 
-export function MobileBrushSliders({ size, onSize, opacity, onOpacity, onSizeDrag }: Pick<
-  BrushSideSlidersProps, 'size' | 'onSize' | 'opacity' | 'onOpacity' | 'onSizeDrag'
+export function MobileBrushSliders({ size, onSize, opacity, onOpacity, onSizeDrag, onOpacityDrag }: Pick<
+  BrushSideSlidersProps, 'size' | 'onSize' | 'opacity' | 'onOpacity' | 'onSizeDrag' | 'onOpacityDrag'
 >) {
   const { t } = useI18n();
   const percent = Math.round(opacity * 100);
@@ -259,7 +261,15 @@ export function MobileBrushSliders({ size, onSize, opacity, onOpacity, onSizeDra
         <output className="tabular-nums">{percent}%</output>
         <input type="range" aria-label={t.studio.opacity} min={1} max={100} value={percent}
           className="col-span-2 h-9 w-full min-w-0 touch-none accent-indigo-400"
-          onChange={(e) => onOpacity(e.currentTarget.valueAsNumber / 100)} />
+          onChange={(e) => onOpacity(e.currentTarget.valueAsNumber / 100)}
+          onPointerDown={(e) => {
+            e.currentTarget.setPointerCapture(e.pointerId);
+            onOpacityDrag?.(true);
+          }}
+          onPointerUp={() => onOpacityDrag?.(false)}
+          onPointerCancel={() => onOpacityDrag?.(false)}
+          onLostPointerCapture={() => onOpacityDrag?.(false)}
+          onBlur={() => onOpacityDrag?.(false)} />
         <BookmarkChips bookmark={opacityBookmarks} label={t.studio.opacity} valueText={`${percent}%`} />
       </label>
     </div>
@@ -410,7 +420,7 @@ function BrushSlidersGrip({ dock, floating = false, onFloatDragStart }: {
 export const BrushSideSliders: React.FC<BrushSideSlidersProps & {
   floating?: boolean;
   containerRef?: React.RefObject<HTMLDivElement | null>;
-}> = ({ size, onSize, opacity, onOpacity, color, onSizeDrag, orientation, dock, width, onResizeWidth, floating = false, containerRef }) => {
+}> = ({ size, onSize, opacity, onOpacity, color, onSizeDrag, onOpacityDrag, orientation, dock, width, onResizeWidth, floating = false, containerRef }) => {
   const ui = useUiScale();
   const modeState = useWorkspaceModeState();
   const hostRef = useRef<HTMLDivElement>(null);
@@ -493,6 +503,7 @@ export const BrushSideSliders: React.FC<BrushSideSlidersProps & {
       </BrushSlider>
       <div className={`bg-neutral-700 ${horizontal ? 'mx-1 my-1.5 w-px shrink-0' : 'mx-1.5 my-1 h-px'}`} />
       <BrushSlider orientation={orientation} label="筆刷不透明度" position={opacity} valueText={`${Math.round(opacity * 100)}%`} onChange={(p) => onOpacity(Math.max(0.01, Math.round(p * 100) / 100))}
+        onDragChange={onOpacityDrag}
         wide={wide} bookmark={opacityBookmarks}
         exact={{ value: Math.round(opacity * 100), min: 1, max: 100, onCommit: (n) => onOpacity(n / 100), wheelStep: () => 2 }}
         fill={`linear-gradient(to ${horizontal ? 'right' : 'top'}, transparent, ${color})`}>
