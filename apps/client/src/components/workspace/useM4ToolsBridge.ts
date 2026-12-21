@@ -1,5 +1,15 @@
 import { useCallback, useEffect, useState, type RefObject } from 'react';
-import { compressTileBuffer, tileToRgba, type LayerModel, type TileData, type UserPayload } from '@atelier/shared';
+import {
+  compressTileBuffer,
+  mergeChannelsToRgba,
+  splitRgbaIntoChannels,
+  tileToRgba,
+  type ChannelSplitMode,
+  type LayerFilterMask,
+  type LayerModel,
+  type TileData,
+  type UserPayload,
+} from '@atelier/shared';
 import type { LayerManager, PixiLayerItem } from '../../engine/LayerManager';
 import type { ScopedUndoManager } from '../../engine/ScopedUndoManager';
 import { canvasSnapshotStore, type CanvasSnapshotEntry, type SnapshotLayerPixels } from '../../engine/canvasSnapshots';
@@ -7,6 +17,9 @@ import { canvasSnapshotStore, type CanvasSnapshotEntry, type SnapshotLayerPixels
 export const EVENT_OPEN_COLORIZE_MASK = 'lumina:open-colorize-mask';
 export const EVENT_OPEN_PAINT_ADJUSTMENT = 'lumina:open-paint-adjustment';
 export const EVENT_OPEN_CANVAS_SNAPSHOTS = 'lumina:open-canvas-snapshots';
+export const EVENT_OPEN_SMART_PATCH = 'lumina:open-smart-patch';
+export const EVENT_OPEN_FILTER_MASK = 'lumina:open-filter-mask';
+export const EVENT_OPEN_CHANNEL_OPS = 'lumina:open-channel-ops';
 
 export function dispatchOpenColorizeMask(layerId?: string) {
   window.dispatchEvent(new CustomEvent(EVENT_OPEN_COLORIZE_MASK, { detail: { layerId } }));
@@ -18,6 +31,18 @@ export function dispatchOpenPaintAdjustment() {
 
 export function dispatchOpenCanvasSnapshots() {
   window.dispatchEvent(new CustomEvent(EVENT_OPEN_CANVAS_SNAPSHOTS));
+}
+
+export function dispatchOpenSmartPatch() {
+  window.dispatchEvent(new CustomEvent(EVENT_OPEN_SMART_PATCH));
+}
+
+export function dispatchOpenFilterMask(layerId?: string) {
+  window.dispatchEvent(new CustomEvent(EVENT_OPEN_FILTER_MASK, { detail: { layerId } }));
+}
+
+export function dispatchOpenChannelOps() {
+  window.dispatchEvent(new CustomEvent(EVENT_OPEN_CHANNEL_OPS));
 }
 
 /** Reassemble sparse TileData[] into a full canvas straight-RGBA Uint8Array. */
@@ -143,6 +168,7 @@ export interface UseM4ToolsBridgeDeps {
     opts?: { select?: boolean },
   ) => void | Promise<LayerModel | null>;
   onSelectLayer?: (layerId: string) => void;
+  onUpdateLayerProps?: (layerId: string, patch: Partial<LayerModel>) => void;
 }
 
 export function useM4ToolsBridge(deps: UseM4ToolsBridgeDeps) {
@@ -150,6 +176,12 @@ export function useM4ToolsBridge(deps: UseM4ToolsBridgeDeps) {
   const [colorizeLayerId, setColorizeLayerId] = useState<string | null>(null);
   const [paintAdjOpen, setPaintAdjOpen] = useState(false);
   const [snapshotsOpen, setSnapshotsOpen] = useState(false);
+  const [smartPatchOpen, setSmartPatchOpen] = useState(false);
+  const [smartPatchRgba, setSmartPatchRgba] = useState<Uint8Array | null>(null);
+  const [filterMaskOpen, setFilterMaskOpen] = useState(false);
+  const [filterMaskLayerId, setFilterMaskLayerId] = useState<string | null>(null);
+  const [filterMaskRgba, setFilterMaskRgba] = useState<Uint8Array | null>(null);
+  const [channelOpsOpen, setChannelOpsOpen] = useState(false);
   const [currentSnapshotPreview, setCurrentSnapshotPreview] = useState<string | null>(null);
 
   const readLayerRgba = useCallback(async (layerId: string): Promise<Uint8Array | null> => {
@@ -190,15 +222,42 @@ export function useM4ToolsBridge(deps: UseM4ToolsBridgeDeps) {
       setSnapshotsOpen(true);
       void refreshLivePreview();
     };
+    const onSmartPatch = () => {
+      const layer = deps.activeLayerRef.current;
+      if (!layer || layer.layerType !== 'raster') return;
+      void readLayerRgba(layer.id).then((rgba) => {
+        if (!rgba) return;
+        setSmartPatchRgba(rgba);
+        setSmartPatchOpen(true);
+      });
+    };
+    const onFilterMask = (e: Event) => {
+      const detail = (e as CustomEvent<{ layerId?: string }>).detail;
+      const targetId = detail?.layerId ?? deps.activeLayerRef.current?.id ?? null;
+      if (!targetId) return;
+      void readLayerRgba(targetId).then((rgba) => {
+        if (!rgba) return;
+        setFilterMaskLayerId(targetId);
+        setFilterMaskRgba(rgba);
+        setFilterMaskOpen(true);
+      });
+    };
+    const onChannelOps = () => setChannelOpsOpen(true);
     window.addEventListener(EVENT_OPEN_COLORIZE_MASK, onColorize);
     window.addEventListener(EVENT_OPEN_PAINT_ADJUSTMENT, onPaintAdj);
     window.addEventListener(EVENT_OPEN_CANVAS_SNAPSHOTS, onSnapshots);
+    window.addEventListener(EVENT_OPEN_SMART_PATCH, onSmartPatch);
+    window.addEventListener(EVENT_OPEN_FILTER_MASK, onFilterMask);
+    window.addEventListener(EVENT_OPEN_CHANNEL_OPS, onChannelOps);
     return () => {
       window.removeEventListener(EVENT_OPEN_COLORIZE_MASK, onColorize);
       window.removeEventListener(EVENT_OPEN_PAINT_ADJUSTMENT, onPaintAdj);
       window.removeEventListener(EVENT_OPEN_CANVAS_SNAPSHOTS, onSnapshots);
+      window.removeEventListener(EVENT_OPEN_SMART_PATCH, onSmartPatch);
+      window.removeEventListener(EVENT_OPEN_FILTER_MASK, onFilterMask);
+      window.removeEventListener(EVENT_OPEN_CHANNEL_OPS, onChannelOps);
     };
-  }, [deps, refreshLivePreview]);
+  }, [deps, readLayerRgba, refreshLivePreview]);
 
   const createColorizedLayer = useCallback(async (
     name: string,
@@ -299,6 +358,58 @@ export function useM4ToolsBridge(deps: UseM4ToolsBridgeDeps) {
     await refreshLivePreview();
   }, [deps, refreshLivePreview]);
 
+  const splitActiveLayerChannels = useCallback(async (mode: ChannelSplitMode) => {
+    const layer = deps.activeLayerRef.current;
+    if (!layer || layer.layerType !== 'raster') return;
+    const rgba = await readLayerRgba(layer.id);
+    if (!rgba) return;
+    const parts = splitRgbaIntoChannels(rgba, deps.canvasWidth, deps.canvasHeight, mode);
+    for (const part of parts) {
+      const label = `${layer.name} [${part.key.toUpperCase()}]`;
+      await createColorizedLayer(label, part.rgba, deps.canvasWidth, deps.canvasHeight, layer.id);
+    }
+  }, [createColorizedLayer, deps, readLayerRgba]);
+
+  const mergeChannelsIntoLayer = useCallback(async (
+    mode: 'rgba' | 'cmyk',
+    sources: {
+      r?: string;
+      g?: string;
+      b?: string;
+      a?: string;
+      c?: string;
+      m?: string;
+      y?: string;
+      k?: string;
+    },
+  ) => {
+    const readOpt = async (id?: string) => (id ? await readLayerRgba(id) : null);
+    const merged = mergeChannelsToRgba(
+      {
+        mode,
+        r: await readOpt(sources.r),
+        g: await readOpt(sources.g),
+        b: await readOpt(sources.b),
+        a: await readOpt(sources.a),
+        c: await readOpt(sources.c),
+        m: await readOpt(sources.m),
+        y: await readOpt(sources.y),
+        k: await readOpt(sources.k),
+      },
+      deps.canvasWidth,
+      deps.canvasHeight,
+    );
+    const anchorId = deps.activeLayerRef.current?.id ?? '';
+    await createColorizedLayer(`Merged ${mode.toUpperCase()}`, merged, deps.canvasWidth, deps.canvasHeight, anchorId);
+  }, [createColorizedLayer, deps, readLayerRgba]);
+
+  const saveLayerFilterMasks = useCallback((layerId: string, masks: LayerFilterMask[]) => {
+    const existing = deps.layersRef.current?.find((l) => l.id === layerId);
+    deps.onUpdateLayerProps?.(layerId, {
+      meta: { ...(existing?.meta ?? {}), filterMasks: masks },
+    });
+  }, [deps]);
+
   return {
     colorizeOpen,
     setColorizeOpen,
@@ -307,11 +418,23 @@ export function useM4ToolsBridge(deps: UseM4ToolsBridgeDeps) {
     setPaintAdjOpen,
     snapshotsOpen,
     setSnapshotsOpen,
+    smartPatchOpen,
+    setSmartPatchOpen,
+    smartPatchRgba,
+    filterMaskOpen,
+    setFilterMaskOpen,
+    filterMaskLayerId,
+    filterMaskRgba,
+    channelOpsOpen,
+    setChannelOpsOpen,
     currentSnapshotPreview,
     readLayerRgba,
     createColorizedLayer,
     commitActiveLayerRgba,
     captureSnapshot,
     restoreSnapshot,
+    splitActiveLayerChannels,
+    mergeChannelsIntoLayer,
+    saveLayerFilterMasks,
   };
 }

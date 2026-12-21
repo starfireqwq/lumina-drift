@@ -477,6 +477,9 @@ const SplitLayerByColorModal = lazy(() => import('./SplitLayerByColorModal').the
 const ColorizeMaskModal = lazy(() => import('./ColorizeMaskModal').then((m) => ({ default: m.ColorizeMaskModal })));
 const PaintOnAdjustmentModal = lazy(() => import('./PaintOnAdjustmentModal').then((m) => ({ default: m.PaintOnAdjustmentModal })));
 const CanvasSnapshotsModal = lazy(() => import('./CanvasSnapshotsModal').then((m) => ({ default: m.CanvasSnapshotsModal })));
+const SmartPatchModal = lazy(() => import('./SmartPatchModal').then((m) => ({ default: m.SmartPatchModal })));
+const FilterMaskModal = lazy(() => import('./FilterMaskModal').then((m) => ({ default: m.FilterMaskModal })));
+const ChannelSplitMergeModal = lazy(() => import('./ChannelSplitMergeModal').then((m) => ({ default: m.ChannelSplitMergeModal })));
 const BrushSettingsModal = lazy(() => import('./BrushSettingsModal').then((m) => ({ default: m.BrushSettingsModal })));
 const ResizeCanvasModal = lazy(() => import('./ResizeCanvasModal').then((m) => ({ default: m.ResizeCanvasModal })));
 const CanvasResizeOverlay = lazy(() => import('./CanvasResizeOverlay').then((m) => ({ default: m.CanvasResizeOverlay })));
@@ -8631,6 +8634,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     updateUndoRedoState,
     onCreateLayer,
     onSelectLayer,
+    onUpdateLayerProps,
   });
   const liveLayers = useLiveLayers({
     canvasId: canvas?.id ?? null,
@@ -11792,6 +11796,51 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                 currentPreviewDataUrl={m4Tools.currentSnapshotPreview}
                 onCaptureSnapshot={m4Tools.captureSnapshot}
                 onRestoreSnapshot={m4Tools.restoreSnapshot}
+              />
+            </Suspense>
+          )}
+          {m4Tools.smartPatchOpen && m4Tools.smartPatchRgba && activeLayer?.layerType === 'raster' && (
+            <Suspense fallback={null}>
+              <SmartPatchModal
+                sourceRgba={m4Tools.smartPatchRgba}
+                width={canvas.width}
+                height={canvas.height}
+                layerName={activeLayer.name}
+                onApply={(patched) => m4Tools.commitActiveLayerRgba(patched, t.toolsM6.smartPatchTitle)}
+                onClose={() => m4Tools.setSmartPatchOpen(false)}
+              />
+            </Suspense>
+          )}
+          {m4Tools.filterMaskOpen && m4Tools.filterMaskRgba && (() => {
+            const target = layers.find((l) => l.id === (m4Tools.filterMaskLayerId ?? activeLayer?.id));
+            if (!target) return null;
+            return (
+              <Suspense fallback={null}>
+                <FilterMaskModal
+                  key={target.id}
+                  sourceRgba={m4Tools.filterMaskRgba}
+                  width={canvas.width}
+                  height={canvas.height}
+                  layerName={target.name}
+                  initialMasks={target.meta?.filterMasks}
+                  onSaveMasks={(masks) => m4Tools.saveLayerFilterMasks(target.id, masks)}
+                  onBakeToLayer={async (baked, masks) => {
+                    m4Tools.saveLayerFilterMasks(target.id, masks);
+                    await m4Tools.commitActiveLayerRgba(baked, t.toolsM6.filterMaskTitle);
+                  }}
+                  onClose={() => m4Tools.setFilterMaskOpen(false)}
+                />
+              </Suspense>
+            );
+          })()}
+          {m4Tools.channelOpsOpen && activeLayer?.layerType === 'raster' && (
+            <Suspense fallback={null}>
+              <ChannelSplitMergeModal
+                activeLayerName={activeLayer.name}
+                rasterLayers={layers.filter((l) => l.layerType === 'raster')}
+                onSplit={m4Tools.splitActiveLayerChannels}
+                onMerge={m4Tools.mergeChannelsIntoLayer}
+                onClose={() => m4Tools.setChannelOpsOpen(false)}
               />
             </Suspense>
           )}

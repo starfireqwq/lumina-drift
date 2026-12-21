@@ -587,6 +587,8 @@ const FILTER_ALIASES: Record<FilterItemKey, readonly string[]> = {
   heightToNormal: ['高度轉法線', '高度转法线', 'Height to Normal', 'Normal Map', '法線マップ'],
   paletteQuantize: ['限色盤化', '限色盘化', 'Palette Quantize', '減色パレット'],
   oilPaint: ['油畫質感', '油画质感', 'Oil Paint', '油彩'],
+  propagateColors: ['邊緣延色', '边缘延色', 'Propagate Colors', 'エッジ色拡張'],
+  resetTransparent: ['透明雜色清零', '透明杂色清零', 'Reset Transparent', '透明ピクセル初期化'],
 };
 
 const ADJUSTMENT_ALIASES: Record<AdjustmentKind, readonly string[]> = {

@@ -6,6 +6,7 @@ const localFilters = new Set([
   'box', 'motionBlur', 'soften', 'sharpen', 'unsharp', 'highPass', 'gaussian', 'posterize', 'invert',
   'colorAdjust', 'levels', 'grayscale', 'monoTint', 'threshold', 'lineWidth', 'extractLines', 'lineColor',
   'smoothJaggies', 'glow', 'bloom', 'outline', 'emboss', 'bumpLighting', 'heightToNormal', 'oilPaint',
+  'propagateColors', 'resetTransparent',
   'dropShadow', 'edgeToLineart', 'curves', 'gradient', 'colorTransfer',
 ]);
 

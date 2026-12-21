@@ -90,7 +90,14 @@ import { ShortcutManager } from '../engine/ShortcutManager';
 import { OverlayPresence } from './OverlayPresence';
 import { useAuth } from '../context/AuthContext';
 import { useI18n } from '../context/I18nContext';
-import { dispatchOpenCanvasSnapshots, dispatchOpenColorizeMask, dispatchOpenPaintAdjustment } from './workspace/useM4ToolsBridge';
+import {
+  dispatchOpenCanvasSnapshots,
+  dispatchOpenChannelOps,
+  dispatchOpenColorizeMask,
+  dispatchOpenFilterMask,
+  dispatchOpenPaintAdjustment,
+  dispatchOpenSmartPatch,
+} from './workspace/useM4ToolsBridge';
 import type { Translations } from '../locales';
 import {
   LOCAL_ARTIST_USER_ID,
@@ -2845,6 +2852,15 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
                 <MenuItem testId="layer-menu-paint-adjustment" label={t.paintAdjustment.menuItem}
                   disabledReason={readOnly ? (isGuest ? t.layers.guestCannotPaste : t.collab.viewerReadOnlyWarn) : null}
                   onClick={close(() => dispatchOpenPaintAdjustment())} />
+                <MenuItem testId="layer-menu-smart-patch" label={t.toolsM6.smartPatchMenuItem}
+                  disabledReason={readOnly ? (isGuest ? t.layers.guestCannotPaste : t.collab.viewerReadOnlyWarn) : null}
+                  onClick={close(() => dispatchOpenSmartPatch())} />
+                <MenuItem testId="layer-menu-filter-mask" label={t.toolsM6.filterMaskMenuItem}
+                  disabledReason={readOnly ? (isGuest ? t.layers.guestCannotPaste : t.collab.viewerReadOnlyWarn) : null}
+                  onClick={close(() => dispatchOpenFilterMask(layer.id))} />
+                <MenuItem testId="layer-menu-channel-ops" label={t.toolsM6.channelOpsMenuItem}
+                  disabledReason={readOnly ? (isGuest ? t.layers.guestCannotPaste : t.collab.viewerReadOnlyWarn) : null}
+                  onClick={close(() => dispatchOpenChannelOps())} />
               </>
             )}
             <MenuItem testId="layer-menu-canvas-snapshots" label={t.canvasSnapshots.menuItem}

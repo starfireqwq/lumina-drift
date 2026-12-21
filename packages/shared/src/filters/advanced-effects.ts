@@ -536,3 +536,105 @@ export function oilPaintEffect(
   }
   return out;
 }
+
+/**
+ * Propagate Colors (M6.1):
+ * Outwardly extends opaque edge colors into transparent / low-alpha fringes over `radius` passes,
+ * eliminating anti-aliased white halos around flat fills and MIP bleeding in game textures.
+ */
+export function propagateColorsEffect(
+  pixels: Uint8Array | Uint8ClampedArray,
+  width: number,
+  height: number,
+  radius = 4,
+  preserveAlpha = false,
+  alphaThreshold = 16,
+): Uint8Array {
+  const total = width * height;
+  const out = new Uint8Array(pixels);
+  if (total === 0 || pixels.length < total * 4) return out;
+  const passes = Math.max(1, Math.min(32, Math.round(radius)));
+  const thresh = Math.max(1, Math.min(254, Math.round(alphaThreshold)));
+
+  // Working straight RGBA buffer + filled flag
+  const cur = new Uint8Array(pixels);
+  const next = new Uint8Array(pixels);
+  const filled = new Uint8Array(total);
+  const nextFilled = new Uint8Array(total);
+  for (let i = 0; i < total; i++) {
+    if (cur[i * 4 + 3] >= thresh) {
+      filled[i] = 1;
+      nextFilled[i] = 1;
+    }
+  }
+
+  for (let pass = 0; pass < passes; pass++) {
+    let changed = false;
+    next.set(cur);
+    nextFilled.set(filled);
+    for (let y = 0; y < height; y++) {
+      const row = y * width;
+      for (let x = 0; x < width; x++) {
+        const idx = row + x;
+        if (filled[idx]) continue;
+        let sr = 0, sg = 0, sb = 0, sa = 0, wSum = 0;
+        for (let dy = -1; dy <= 1; dy++) {
+          const ny = y + dy;
+          if (ny < 0 || ny >= height) continue;
+          const nRow = ny * width;
+          for (let dx = -1; dx <= 1; dx++) {
+            if (dx === 0 && dy === 0) continue;
+            const nx = x + dx;
+            if (nx < 0 || nx >= width) continue;
+            const ni = nRow + nx;
+            if (!filled[ni]) continue;
+            const wt = dx === 0 || dy === 0 ? 1.0 : 0.707;
+            const np = ni * 4;
+            sr += cur[np] * wt;
+            sg += cur[np + 1] * wt;
+            sb += cur[np + 2] * wt;
+            sa += cur[np + 3] * wt;
+            wSum += wt;
+          }
+        }
+        if (wSum > 0) {
+          const p = idx * 4;
+          next[p] = clampByte(sr / wSum);
+          next[p + 1] = clampByte(sg / wSum);
+          next[p + 2] = clampByte(sb / wSum);
+          next[p + 3] = preserveAlpha ? pixels[p + 3] : clampByte(Math.max(pixels[p + 3], sa / wSum));
+          nextFilled[idx] = 1;
+          changed = true;
+        }
+      }
+    }
+    cur.set(next);
+    filled.set(nextFilled);
+    if (!changed) break;
+  }
+
+  out.set(cur);
+  return out;
+}
+
+/**
+ * Reset Transparent Pixels (M6.1):
+ * Zeroes hidden RGB noise on fully transparent (or near-zero alpha) pixels so scaling,
+ * blurs, and texture exports never suffer dark/dirty edge bleeding.
+ */
+export function resetTransparentEffect(
+  pixels: Uint8Array | Uint8ClampedArray,
+  alphaThreshold = 0,
+): Uint8Array {
+  const out = new Uint8Array(pixels);
+  const thresh = Math.max(0, Math.min(32, Math.round(alphaThreshold)));
+  for (let i = 0; i < out.length; i += 4) {
+    if (out[i + 3] <= thresh) {
+      out[i] = 0;
+      out[i + 1] = 0;
+      out[i + 2] = 0;
+      out[i + 3] = 0;
+    }
+  }
+  return out;
+}

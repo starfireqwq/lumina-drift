@@ -113,6 +113,7 @@ import type { StoryboardDocument } from '../animation/storyboard';
 import type { CanvasUnit } from '../canvas/canvas-units';
 import type { LayerColorMeta } from '../canvas/layer-color';
 import type { LayerEffectsMeta } from '../canvas/layer-effects';
+import type { LayerFilterMask } from '../canvas/filter-mask';
 import type { LayerAdjustment } from '../adjustment/adjustment-layer';
 import type { AdjustmentKey } from '../adjustment/adjustment-keys';
 import type { LayerRulerMeta } from '../ruler/layer-ruler';
@@ -174,6 +175,8 @@ export interface LayerMeta {
   live?: LiveLayerMeta;
   /** Independent 3D scene layer metadata (M3) */
   scene3d?: LayerScene3DMeta | null;
+  /** Non-destructive per-layer filter masks (M6.3) */
+  filterMasks?: LayerFilterMask[];
 }
 export type LayerACLMode = 'owner_only' | 'shared_all' | 'custom';
 export type BlendMode =

@@ -242,6 +242,14 @@ export const BUILTIN_FILTERS: readonly FilterDef[] = [
     range('radius', 'radius', 3, 1, 8),
     range('levels', 'levels', 14, 4, 32),
   ] },
+  { id: 'propagateColors', group: 'lineart', label: 'propagateColors', source: 'builtin', draft: true, params: [
+    range('radius', 'radius', 4, 1, 24),
+    range('alphaThreshold', 'alphaThreshold', 16, 1, 240),
+    toggle('preserveAlpha', 'preserveAlpha', false),
+  ] },
+  { id: 'resetTransparent', group: 'lineart', label: 'resetTransparent', source: 'builtin', params: [
+    range('alphaThreshold', 'alphaThreshold', 0, 0, 32),
+  ] },
   { id: 'box', group: 'blur', label: 'box', source: 'builtin', params: [range('radius', 'radius', 4, 1, 32)] },
   { id: 'gaussian', group: 'blur', label: 'gaussian', source: 'builtin', draft: true, params: [range('radius', 'radius', 8, 1, 32)] },
   { id: 'motionBlur', group: 'blur', label: 'motionBlur', source: 'builtin', draft: true, params: [

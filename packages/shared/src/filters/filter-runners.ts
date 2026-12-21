@@ -17,6 +17,7 @@ import { downscale, upscale } from './resample';
 import { applyColorTransfer } from './color-transfer';
 import {
   bloomEffect, bumpLightingEffect, glitchEffect, heightToNormalEffect, oilPaintEffect, paletteQuantizeEffect,
+  propagateColorsEffect, resetTransparentEffect,
 } from './advanced-effects';
 import { LENS_PROJECTIONS, type LensProjection } from '../ruler/lens-projection';
 
@@ -388,6 +389,21 @@ export const PIXEL_FILTER_RUNNERS: Readonly<Record<string, PixelFilterRunner>> =
       pixels, width, height,
       filterNumber(v, 'radius', 3),
       filterNumber(v, 'levels', 14),
+    ),
+  },
+  propagateColors: {
+    draft: { lengths: ['radius'] },
+    run: ({ pixels, width, height }, v) => propagateColorsEffect(
+      pixels, width, height,
+      filterNumber(v, 'radius', 4),
+      Boolean(v.preserveAlpha),
+      filterNumber(v, 'alphaThreshold', 16),
+    ),
+  },
+  resetTransparent: {
+    run: ({ pixels }, v) => resetTransparentEffect(
+      pixels,
+      filterNumber(v, 'alphaThreshold', 0),
     ),
   },
   halftone: {
