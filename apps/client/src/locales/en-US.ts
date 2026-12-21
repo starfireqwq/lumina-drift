@@ -3852,6 +3852,7 @@ export const enUS: Translations = {
       bucket: 'Fill',
       eyedropper: 'Eyedropper',
       smudge: 'Smudge',
+      liquify: 'Liquify',
       shape: 'Shape',
       text: 'Text',
       hand: 'Hand',

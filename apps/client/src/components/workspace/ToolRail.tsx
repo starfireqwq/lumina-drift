@@ -26,6 +26,8 @@ export const useShortcutLabel = () => {
 interface ToolRailProps {
   currentTool: ToolType;
   onSelectTool: (tool: ToolType) => void;
+  /** Touch layouts: the brush button, pressed while a brush is already in hand */
+  onPickBrush?: (anchor: HTMLElement) => void;
   railMode?: ToolRailMode;
   onChangeRailMode?: (mode: ToolRailMode) => void;
   activeCategoryId?: ToolCategoryId;
@@ -46,6 +48,7 @@ interface ToolRailProps {
 export const ToolRail: React.FC<ToolRailProps> = ({
   currentTool,
   onSelectTool,
+  onPickBrush,
   railMode,
   onChangeRailMode,
   activeCategoryId,
@@ -165,7 +168,7 @@ export const ToolRail: React.FC<ToolRailProps> = ({
     subToolId?: SubToolId;
     multiple?: boolean;
     active: boolean;
-    onSelect: () => void;
+    onSelect: (anchor: HTMLElement) => void;
   }) => {
     const Icon = tool.icon;
     const key = label(tool.shortcutId);
@@ -177,7 +180,7 @@ export const ToolRail: React.FC<ToolRailProps> = ({
         data-category-id={options.categoryId}
         data-subtool-id={options.subToolId}
         type="button"
-        onClick={options.onSelect}
+        onClick={(e) => options.onSelect(e.currentTarget)}
         aria-pressed={!activePluginToolKey && options.active}
         aria-label={key ? `${tool.label}（${key}）` : tool.label}
         aria-keyshortcuts={key || undefined}
@@ -218,7 +221,10 @@ export const ToolRail: React.FC<ToolRailProps> = ({
       categoryId: category.id,
       multiple: category.subTools.length > 1,
       active: category.id === categoryId,
-      onSelect: () => selectCategory(category),
+      onSelect: (anchor) => {
+        if (onPickBrush && category.id === categoryId && (currentTool === 'brush' || currentTool === 'pencil')) onPickBrush(anchor);
+        else selectCategory(category);
+      },
     });
   };
 

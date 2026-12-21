@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Blend,
+  Waves,
   Box,
   ChevronDown,
   ChevronUp,
@@ -50,6 +51,8 @@ export interface QuickCapsuleHandlers {
   onOpenColor: () => void;
   onOpenLayers: () => void;
   onOpenBrushes: () => void;
+  /** The brush button, pressed while a brush is already in hand */
+  onPickBrush: (anchor: HTMLElement) => void;
   onToggle3D: () => void;
   onOpenMixPad: () => void;
   onOpenFilters: () => void;
@@ -73,6 +76,7 @@ const ACTION_ICONS: Record<QuickCapsuleActionId, React.ComponentType<{ className
   bucket: PaintBucket,
   eyedropper: Pipette,
   smudge: Blend,
+  liquify: Waves,
   shape: Shapes,
   text: Type,
   hand: Hand,
@@ -107,6 +111,7 @@ export const QuickCapsuleBar: React.FC<QuickCapsuleBarProps> = ({
   onOpenColor,
   onOpenLayers,
   onOpenBrushes,
+  onPickBrush,
   onToggle3D,
   onOpenMixPad,
   onOpenFilters,
@@ -142,7 +147,8 @@ export const QuickCapsuleBar: React.FC<QuickCapsuleBarProps> = ({
   }, [customizerOpen]);
 
   const isActionActive = (id: QuickCapsuleActionId): boolean => {
-    if (id === 'brush' || id === 'eraser' || id === 'lasso' || id === 'bucket' || id === 'eyedropper' || id === 'smudge' || id === 'shape' || id === 'text' || id === 'hand') {
+    if (id === 'brush') return currentTool === 'brush' || currentTool === 'pencil';
+    if (id === 'eraser' || id === 'lasso' || id === 'bucket' || id === 'eyedropper' || id === 'smudge' || id === 'liquify' || id === 'shape' || id === 'text' || id === 'hand') {
       return currentTool === id;
     }
     if (id === 'mirrorX') return Boolean(mirrorX);
@@ -150,7 +156,11 @@ export const QuickCapsuleBar: React.FC<QuickCapsuleBarProps> = ({
     return false;
   };
 
-  const runAction = (id: QuickCapsuleActionId) => {
+  const runAction = (id: QuickCapsuleActionId, anchor: HTMLElement) => {
+    if (id === 'brush' && isActionActive('brush')) {
+      onPickBrush(anchor);
+      return;
+    }
     switch (id) {
       case 'brush':
       case 'eraser':
@@ -158,6 +168,7 @@ export const QuickCapsuleBar: React.FC<QuickCapsuleBarProps> = ({
       case 'bucket':
       case 'eyedropper':
       case 'smudge':
+      case 'liquify':
       case 'shape':
       case 'text':
       case 'hand':
@@ -348,7 +359,7 @@ export const QuickCapsuleBar: React.FC<QuickCapsuleBarProps> = ({
                   aria-pressed={active}
                   title={wm.actions[id]}
                   aria-label={wm.actions[id]}
-                  onClick={() => runAction(id)}
+                  onClick={(e) => runAction(id, e.currentTarget)}
                   className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition disabled:opacity-35 ${
                     active
                       ? 'bg-indigo-500/30 text-indigo-100 ring-1 ring-indigo-400/80'

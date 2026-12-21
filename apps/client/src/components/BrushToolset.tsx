@@ -13,6 +13,7 @@ import {
 } from '../engine/brushExperiencePrefs';
 import { useI18n } from '../context/I18nContext';
 import { brushGroup, getBrushLibrary, newBrushId, subscribeBrushLibrary, updateBrushLibrary } from '../services/brushLibrary';
+import { BRUSH_FILE_ACCEPT, importBrushFile } from '../services/brushFileImport';
 import { brushDisplayName, brushGroupLabel } from '../services/brushDisplayNames';
 import {
   BRUSH_SORT_MODES, getBrushUsage, loadBrushSort, recentBrushes, saveBrushSort, sortBrushes, subscribeBrushUsage, type BrushSortMode,
@@ -70,7 +71,7 @@ function matchesBrushQuickTag(
   return true;
 }
 
-function BrushStroke({ brush, isLight }: { brush: AtelierBrushPreset; isLight: boolean }) {
+export function BrushStroke({ brush, isLight }: { brush: AtelierBrushPreset; isLight: boolean }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const inkColor = isLight ? '#18181b' : '#ffffff';
   const inkClear = isLight ? 'rgba(24,24,27,0)' : 'rgba(255,255,255,0)';
@@ -316,34 +317,9 @@ export function BrushToolset({ currentBrushProps, selectedId, onApplyPreset }: B
     setImporting(true);
     setError('');
     try {
-      // Read from the file in chunks where the format allows, so a large pack fits on a tablet.
-      const parsed = await BrushPackageManager.parseBrushBlob(file, file.name);
-      const valid = parsed.filter((brush) => typeof brush?.name === 'string' && brush.name.trim() && brush.properties);
-      const abrGroup = /\.abr$/i.test(file.name) ? file.name.slice(0, -4).trim() : '';
-      const bundleGroup = /\.bundle$/i.test(file.name)
-        ? (valid[0]?.category?.trim() || file.name.slice(0, -7).trim())
-        : '';
-      const procreateSetGroup = /\.brushset$/i.test(file.name)
-        ? (valid[0]?.category?.trim() || file.name.slice(0, -9).trim())
-        : '';
-      // A single brush joins the group in view instead of opening a group of its own. Under
-      // "All brushes" it joins the selected brush's group, else the custom brushes group.
-      const single = valid.length === 1;
-      const selected = single && !displayGroup ? library.brushes.find((brush) => brush.id === selectedId) : undefined;
-      const singleGroup = displayGroup ?? (selected ? brushGroup(selected) : brushGroup({ ...valid[0], category: '' }));
-      const brushes = valid.map((brush) => ({
-        ...brush,
-        id: newBrushId(),
-        category: single ? singleGroup : abrGroup || bundleGroup || procreateSetGroup || (displayGroup ?? brushGroup(brush)),
-      }));
-      if (!brushes.length) throw new Error('No brush tips');
-      if (await mutate((state) => ({
-        brushes: [...state.brushes, ...brushes],
-        groups: Array.from(new Set([...state.groups, ...brushes.map(brushGroup)])),
-      }))) {
-        selectGroup(brushGroup(brushes[0]));
-        onApplyPreset(brushes[0]);
-      }
+      const [first] = await importBrushFile(file, displayGroup, selectedId);
+      selectGroup(brushGroup(first));
+      onApplyPreset(first);
     } catch {
       setError(labels.importError);
     } finally {
@@ -626,7 +602,7 @@ export function BrushToolset({ currentBrushProps, selectedId, onApplyPreset }: B
           title={labels.saveCurrentBrush} onClick={() => beginEdit({ kind: 'save' })}><Plus size={16} /></button>
         <button type="button" className="atelier-icon-btn h-7 w-7" aria-label={labels.importBrushes}
           title={labels.importBrushes} disabled={importing} onClick={() => input.current?.click()}><Upload size={14} /></button>
-        <input ref={input} type="file" hidden accept=".abr,.sut,.sutg,.brush,.brushset,.kpp,.bundle,.gbr,.gih,.asbrush,.asbrushpack,.json,image/*" onChange={(e) => {
+        <input ref={input} type="file" hidden accept={BRUSH_FILE_ACCEPT} onChange={(e) => {
           const file = e.currentTarget.files?.[0];
           e.currentTarget.value = '';
           if (file) void importFile(file);

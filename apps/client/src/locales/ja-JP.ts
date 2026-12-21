@@ -3853,6 +3853,7 @@ export const jaJP: Translations = {
       bucket: '塗りつぶし',
       eyedropper: 'スポイト',
       smudge: '指先ぼかし',
+      liquify: 'ゆがみ',
       shape: '図形',
       text: 'テキスト',
       hand: '手のひら',

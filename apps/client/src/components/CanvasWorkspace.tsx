@@ -255,6 +255,7 @@ import { cloneGradientConfig, defaultGradientConfig, normalizeGradientConfig } f
 import type { SubToolDef, SubToolId, SubToolParams, ToolCategoryId } from './workspace/toolCatalog';
 import { subToolStore, useSubToolStore } from './workspace/subToolStore';
 import { SubToolPanel } from './workspace/SubToolPanel';
+import { BrushPicker } from './workspace/BrushPicker';
 import { RulerToolPropertiesPanel } from './workspace/RulerToolPropertiesPanel';
 import { RemoteCursorsLayer } from './workspace/RemoteCursorsLayer';
 import { OpLogPanel } from './workspace/OpLogPanel';
@@ -806,6 +807,10 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       || mobileSheet === 'mirrorView' || mobileSheet === 'history') dockActions.hide(mobileSheet);
     setMobileSheet(null);
   };
+  // 筆刷選單: opened from the brush button of the touch layouts and the minimal bars
+  const [brushPickerAnchor, setBrushPickerAnchor] = useState<HTMLElement | null>(null);
+  const closeBrushPicker = useCallback(() => setBrushPickerAnchor(null), []);
+  const toggleBrushPicker = (anchor: HTMLElement) => setBrushPickerAnchor((open) => (open ? null : anchor));
   const openBrushToolset = () => {
     if (isTouchCanvasMode) openMobileSheet('brushToolset');
     else dockActions.activate('brushToolset');
@@ -10634,6 +10639,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
               onResizeWidth={dockActions.setToolRailWidth}
               currentTool={currentTool}
               onSelectTool={handleSelectTool}
+              onPickBrush={isTouchCanvasMode ? toggleBrushPicker : undefined}
               railMode={subToolState.railMode}
               onChangeRailMode={subToolStore.setRailMode}
               activeCategoryId={subToolState.activeCategoryId}
@@ -11431,6 +11437,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                   />
                 ) : (
                   <TouchToolIsland
+                    onPickBrush={toggleBrushPicker}
                     isTablet={isTouchTablet}
                     currentTool={currentTool}
                     color={brushProps.color}
@@ -11474,6 +11481,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                   onOpenColor={() => openPanelOrDrawer('color')}
                   onOpenLayers={() => openPanelOrDrawer('layers')}
                   onOpenBrushes={() => openPanelOrDrawer('brushToolset')}
+                  onPickBrush={toggleBrushPicker}
                   onToggle3D={() => openPanelOrDrawer('reference3d')}
                   onOpenMixPad={() => openPanelOrDrawer('color')}
                   onOpenFilters={() => openFilterRef.current()}
@@ -11512,6 +11520,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                 canRedo={canRedoState}
                 sliderSide={resolveSliderSide(dockLayout.railSide === 'right' ? 'right' : 'left', sliderSideFlip)}
                 onSelectTool={handleSelectTool}
+                onPickBrush={toggleBrushPicker}
                 onSize={setSizeValue}
                 onOpacity={(opacity) => handleBrushPropsChange({ opacity })}
                 onUndo={handleScopedUndo}
@@ -11552,6 +11561,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                 onOpenColor={() => openPanelOrDrawer('color')}
                 onOpenLayers={() => openPanelOrDrawer('layers')}
                 onOpenBrushes={() => openPanelOrDrawer('brushToolset')}
+                onPickBrush={toggleBrushPicker}
                 onToggle3D={() => openPanelOrDrawer('reference3d')}
                 onOpenMixPad={() => openPanelOrDrawer('color')}
                 onOpenFilters={() => openFilterRef.current()}
@@ -12053,6 +12063,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         onClose={closeMobileSheet}
       />
 
+      <BrushPicker anchor={brushPickerAnchor} selectedId={selectedBrushId} onPick={handleApplyPreset} onClose={closeBrushPicker}
+        onOpenSettings={() => { closeBrushPicker(); setIsBrushSettingsOpen(true); }} />
       <GamepadLayer />
       <TabletExpressKeysLayer />
 

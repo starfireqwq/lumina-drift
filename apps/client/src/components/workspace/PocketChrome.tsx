@@ -17,6 +17,10 @@ import {
   Sparkles,
   Tablet,
   Undo2,
+  Move,
+  Shapes,
+  Type,
+  Waves,
   X,
 } from 'lucide-react';
 import type { ToolType } from '@atelier/shared';
@@ -36,6 +40,8 @@ export interface PocketChromeProps {
   canRedo: boolean;
   sliderSide: 'left' | 'right';
   onSelectTool: (tool: ToolType) => void;
+  /** The brush button, pressed while a brush is already in hand */
+  onPickBrush: (anchor: HTMLElement) => void;
   onSize: (size: number) => void;
   onOpacity: (opacity: number) => void;
   onUndo: () => void;
@@ -49,6 +55,10 @@ const POCKET_EXTRA_TOOLS: ReadonlyArray<{ id: ToolType; icon: React.ComponentTyp
   { id: 'bucket', icon: PaintBucket },
   { id: 'eyedropper', icon: Pipette },
   { id: 'smudge', icon: Blend },
+  { id: 'liquify', icon: Waves },
+  { id: 'transform', icon: Move },
+  { id: 'shape', icon: Shapes },
+  { id: 'text', icon: Type },
 ];
 
 export const PocketChrome: React.FC<PocketChromeProps> = ({
@@ -57,6 +67,7 @@ export const PocketChrome: React.FC<PocketChromeProps> = ({
   size,
   opacity,
   layerCount,
+  onPickBrush,
   canUndo,
   canRedo,
   sliderSide,
@@ -73,6 +84,7 @@ export const PocketChrome: React.FC<PocketChromeProps> = ({
   const [collapsed, setCollapsed] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
 
+  const inBrush = currentTool === 'brush' || currentTool === 'pencil';
   const btn = (active: boolean) =>
     `flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition ${
       active
@@ -156,7 +168,7 @@ export const PocketChrome: React.FC<PocketChromeProps> = ({
                 }`}
               >
                 <Icon className="h-4 w-4" aria-hidden />
-                <span>{wm.actions[id as keyof typeof wm.actions] ?? id}</span>
+                <span>{wm.actions[id as keyof typeof wm.actions] ?? (t.tools as Record<string, string>)[id]}</span>
               </button>
             ))}
           </div>
@@ -261,7 +273,7 @@ export const PocketChrome: React.FC<PocketChromeProps> = ({
               >
                 <span className="h-6 w-6 rounded-full border-2 border-white/85 shadow" style={{ backgroundColor: color }} />
               </button>
-              <button type="button" data-testid="pocket-brush" onClick={() => onSelectTool('brush')} aria-pressed={currentTool === 'brush'} aria-label={wm.actions.brush} className={btn(currentTool === 'brush')}>
+              <button type="button" data-testid="pocket-brush" onClick={(e) => (inBrush ? onPickBrush(e.currentTarget) : onSelectTool('brush'))} aria-pressed={inBrush} aria-haspopup="dialog" aria-label={wm.actions.brush} className={btn(inBrush)}>
                 <Paintbrush className="h-4 w-4" />
               </button>
               <button type="button" data-testid="pocket-eraser" onClick={() => onSelectTool('eraser')} aria-pressed={currentTool === 'eraser'} aria-label={wm.actions.eraser} className={btn(currentTool === 'eraser')}>

@@ -3852,6 +3852,7 @@ export const zhTW: Translations = {
       bucket: '填充',
       eyedropper: '吸色',
       smudge: '塗抹',
+      liquify: '液化',
       shape: '形狀',
       text: '文字',
       hand: '抓手',

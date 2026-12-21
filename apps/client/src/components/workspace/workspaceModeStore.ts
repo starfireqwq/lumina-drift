@@ -5,7 +5,7 @@ export type DesktopMinimalModuleKey =
   | 'topMenuBar' | 'toolOptionsBar' | 'statusBar' | 'canvasTabsBar' | 'leftToolRail' | 'sideSliders';
 export type DesktopMinimalModules = Record<DesktopMinimalModuleKey, boolean>;
 export type QuickCapsuleActionId =
-  | 'brush' | 'eraser' | 'lasso' | 'bucket' | 'eyedropper' | 'smudge' | 'shape' | 'text' | 'hand'
+  | 'brush' | 'eraser' | 'lasso' | 'bucket' | 'eyedropper' | 'smudge' | 'liquify' | 'shape' | 'text' | 'hand'
   | 'undo' | 'redo' | 'color' | 'layers' | 'brushes' | 'reference3d' | 'mixPad' | 'filters' | 'mirrorX'
   | 'fitView' | 'clearLayer' | 'edgeToEdge' | 'plugins' | 'fullscreen';
 export type QuickCapsuleDockEdge = 'top' | 'bottom' | 'left' | 'right' | 'float';
@@ -68,7 +68,7 @@ export type WorkspaceChromeVisibility = {
 
 export const WORKSPACE_MODE_STORAGE_KEY = 'atelier_workspace_mode_v1';
 export const QUICK_CAPSULE_ACTION_IDS: readonly QuickCapsuleActionId[] = [
-  'brush', 'eraser', 'lasso', 'bucket', 'eyedropper', 'smudge', 'shape', 'text', 'hand', 'undo', 'redo',
+  'brush', 'eraser', 'lasso', 'bucket', 'eyedropper', 'smudge', 'liquify', 'shape', 'text', 'hand', 'undo', 'redo',
   'color', 'layers', 'brushes', 'reference3d', 'mixPad', 'filters', 'mirrorX', 'fitView', 'clearLayer',
   'edgeToEdge', 'plugins', 'fullscreen',
 ];
@@ -93,7 +93,7 @@ const DEFAULT_CAPSULE: QuickCapsuleConfig = {
   collapsed: false,
 };
 const TABLET_CAPSULE_ITEMS: readonly QuickCapsuleActionId[] = [
-  'brush', 'eraser', 'undo', 'redo', 'color', 'layers', 'brushes',
+  'brush', 'eraser', 'liquify', 'undo', 'redo', 'color', 'layers', 'brushes',
 ];
 
 export const BUILTIN_DESKTOP_MINIMAL_PRESETS: readonly DesktopMinimalPreset[] = [

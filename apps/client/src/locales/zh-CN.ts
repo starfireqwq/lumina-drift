@@ -3852,6 +3852,7 @@ export const zhCN: Translations = {
       bucket: '填充',
       eyedropper: '吸色',
       smudge: '涂抹',
+      liquify: '液化',
       shape: '形状',
       text: '文字',
       hand: '抓手',

@@ -3670,7 +3670,7 @@ export interface Translations {
     pocketMore: string;
     pocketTools: string;
     actions: Record<
-      'brush' | 'eraser' | 'lasso' | 'bucket' | 'eyedropper' | 'smudge' | 'shape' | 'text' | 'hand' | 'undo' | 'redo' |
+      'brush' | 'eraser' | 'lasso' | 'bucket' | 'eyedropper' | 'smudge' | 'liquify' | 'shape' | 'text' | 'hand' | 'undo' | 'redo' |
       'color' | 'layers' | 'brushes' | 'reference3d' | 'mixPad' | 'filters' | 'mirrorX' | 'fitView' | 'clearLayer' |
       'edgeToEdge' | 'plugins' | 'fullscreen',
       string

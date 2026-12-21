@@ -446,6 +446,8 @@ export interface TouchToolIslandProps {
   activeCategoryId?: ToolCategoryId;
   activeSubToolId?: SubToolId;
   onSelectCategory?: (categoryId: ToolCategoryId) => void;
+  /** The brush button, pressed while a brush is already in hand */
+  onPickBrush?: (anchor: HTMLElement) => void;
   onSelectSubTool?: (subToolId: SubToolId) => void;
   color: string;
   activeSheet: MobilePanelDef['id'] | null;
@@ -475,6 +477,7 @@ export const TouchToolIsland: React.FC<TouchToolIslandProps> = ({
   activeCategoryId,
   activeSubToolId,
   onSelectCategory,
+  onPickBrush,
   onSelectSubTool,
   color,
   activeSheet,
@@ -638,7 +641,12 @@ export const TouchToolIsland: React.FC<TouchToolIslandProps> = ({
             <button key={id} type="button" data-touch-category={id}
               aria-label={label} title={label} aria-pressed={active}
               aria-expanded={hasSubTools ? active && showSubTools : undefined}
-              onClick={() => {
+              onClick={(e) => {
+                if (onPickBrush && active && id === 'paint' && (currentTool === 'brush' || currentTool === 'pencil')) {
+                  setSubToolDisclosure({ categoryId: id, expanded: false }); // the brush list takes its place
+                  onPickBrush(e.currentTarget);
+                  return;
+                }
                 if (hasSubTools) {
                   setSubToolDisclosure({ categoryId: id, expanded: !active || !showSubTools });
                   if (active) return;
