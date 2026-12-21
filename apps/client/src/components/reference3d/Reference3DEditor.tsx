@@ -1142,6 +1142,15 @@ export default function Reference3DEditor({
         {/* camera */}
         <Section title={r3.camera}>
           <label className="flex items-center gap-1.5">
+            <input
+              type="checkbox"
+              checked={scene3dStore.getUnifiedPerspective()}
+              data-testid="r3d-unified-perspective"
+              onChange={(e) => scene3dStore.setUnifiedPerspective(e.target.checked)}
+            />
+            <span>{r3.unifiedPerspective}</span>
+          </label>
+          <label className="flex items-center gap-1.5">
             <input type="checkbox" checked={scene.linkRuler} data-testid="r3d-link-ruler" onChange={(e) => scene3dStore.update((d) => { d.linkRuler = e.target.checked; })} />
             <span>{r3.linkRuler}</span>
           </label>

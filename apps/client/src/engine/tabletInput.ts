@@ -1,6 +1,7 @@
+import { GlobalPressureLowPassFilter } from '@atelier/shared';
 import type { InkSample, TabletMode, TabletPreference, WinTabSample, WinTabStatus, WinTabUpdate } from '../../electron/tabletProtocol';
 import { getMouseSimulatedPressure, getPressureTouchAsStylus, getSimulatedPressureSettings, getTouchSimulatedPressure, TouchPressureSimulator } from './inputPreferences';
-import { DEFAULT_PRESSURE_CURVE, readStylusPressureCurve } from './stylusPressure';
+import { DEFAULT_PRESSURE_CURVE, readGlobalPressureSmoothing, readStylusPressureCurve } from './stylusPressure';
 
 type DesktopTablet = {
   configure(enabled: boolean): void;
@@ -214,6 +215,7 @@ export class TabletStroke {
   private readonly pointerIsMouse: boolean;
   private pressureTouchPromoted: boolean;
   private readonly pressureSimulator?: TouchPressureSimulator;
+  private readonly pressureLowPass = new GlobalPressureLowPassFilter();
   private penCurve;
   private readonly contactMask: number;
   private readonly expectsEraser: boolean;
@@ -303,8 +305,12 @@ export class TabletStroke {
   }
 
   pressure(event: InputEvent & { nativePressure?: number }) {
+    const smoothing = readGlobalPressureSmoothing();
+    const applyLowPass = (p: number) =>
+      smoothing > 0.001 ? this.pressureLowPass.filter(p, event.timeStamp, smoothing) : p;
     if (event.nativePressure !== undefined && this.isPen) {
-      return { raw: event.nativePressure, normalized: event.nativePressure };
+      const smoothed = applyLowPass(event.nativePressure);
+      return { raw: event.nativePressure, normalized: smoothed };
     }
     if (reportsInkPressure(event)) {
       const id = deviceId(event);
@@ -328,7 +334,8 @@ export class TabletStroke {
       if (this.pointerIsTouch) return { raw, normalized: 1 };
       return { raw, normalized: raw > 0 ? raw : 0.5 };
     }
-    return { raw, normalized: Number.isFinite(raw) ? raw : 0.02 };
+    const baseP = Number.isFinite(raw) ? raw : 0.02;
+    return { raw, normalized: applyLowPass(baseP) };
   }
 
   releasePressure(event?: InputEvent & { nativePressure?: number }) {

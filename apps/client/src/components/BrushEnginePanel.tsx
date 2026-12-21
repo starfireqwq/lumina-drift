@@ -168,9 +168,16 @@ export const BrushEnginePanel: React.FC<BrushEnginePanelProps> = React.memo(({ b
     hueJitter: p.colorDynamics?.hueJitter ?? p.hueJitter ?? 0,
     saturationJitter: p.colorDynamics?.saturationJitter ?? p.satJitter ?? 0,
     lightnessJitter: p.colorDynamics?.lightnessJitter ?? p.valJitter ?? 0,
+    strokeHueJitter: p.colorDynamics?.strokeHueJitter ?? 0,
+    strokeSaturationJitter: p.colorDynamics?.strokeSaturationJitter ?? 0,
+    strokeLightnessJitter: p.colorDynamics?.strokeLightnessJitter ?? 0,
+    strokeFgBgJitter: p.colorDynamics?.strokeFgBgJitter ?? 0,
     huePressure: p.colorDynamics?.huePressure ?? 0,
     saturationPressure: p.colorDynamics?.saturationPressure ?? 0,
     lightnessPressure: p.colorDynamics?.lightnessPressure ?? 0,
+    hueTilt: p.colorDynamics?.hueTilt ?? 0,
+    saturationTilt: p.colorDynamics?.saturationTilt ?? 0,
+    lightnessTilt: p.colorDynamics?.lightnessTilt ?? 0,
     hueGradient: p.colorDynamics?.hueGradient ?? 0,
     saturationGradient: p.colorDynamics?.saturationGradient ?? 0,
     lightnessGradient: p.colorDynamics?.lightnessGradient ?? 0,
@@ -428,6 +435,7 @@ export const BrushEnginePanel: React.FC<BrushEnginePanelProps> = React.memo(({ b
           <div role="radiogroup" aria-label={t.studio.pigmentModelLabel} className="flex flex-wrap gap-1">
             {(
               [
+                ['kubelka_munk', t.studio.pigmentModelKubelkaMunk],
                 ['subtractive', t.studio.pigmentModelSubtractive],
                 ['oklab', t.studio.pigmentModelOklab],
                 ['rgb', t.studio.pigmentModelRgb],
@@ -451,7 +459,7 @@ export const BrushEnginePanel: React.FC<BrushEnginePanelProps> = React.memo(({ b
             ))}
           </div>
         </div>
-        {pigmentModel === 'subtractive' && (
+        {(pigmentModel === 'subtractive' || pigmentModel === 'kubelka_munk') && (
           <Row label={t.studio.pigmentStrength} hint="" value={p.pigmentStrength ?? 0.85} min={0} max={1} onChange={(v) => onChange({ pigmentStrength: v })} />
         )}
         <Row label={t.studio.chargeDepletion} hint="" value={p.chargeDepletion ?? 0} min={0} max={1} onChange={(v) => onChange({ chargeDepletion: v })} />
@@ -494,6 +502,7 @@ export const BrushEnginePanel: React.FC<BrushEnginePanelProps> = React.memo(({ b
               [
                 ['perDab', t.studio.colorScopePerDab],
                 ['perStroke', t.studio.colorScopePerStroke],
+                ['dual', t.studio.colorScopeDual],
               ] as readonly [ColorDynamicsScope, string][]
             ).map(([scopeId, label]) => (
               <Pill
@@ -529,13 +538,26 @@ export const BrushEnginePanel: React.FC<BrushEnginePanelProps> = React.memo(({ b
           />
           {t.studio.colorFgBgGradient}
         </label>
-        <Row label={t.studio.hueJitter} hint="" value={colorDyn.hueJitter ?? 0} min={0} max={1} onChange={(v) => patchColorDyn({ hueJitter: v })} />
-        <Row label={t.studio.satJitter} hint="" value={colorDyn.saturationJitter ?? 0} min={0} max={1} onChange={(v) => patchColorDyn({ saturationJitter: v })} />
-        <Row label={t.studio.valJitter} hint="" value={colorDyn.lightnessJitter ?? 0} min={0} max={1} onChange={(v) => patchColorDyn({ lightnessJitter: v })} />
+        <div className="space-y-1 border-t border-neutral-800/80 pt-1" data-testid="color-dynamics-stroke-track">
+          <div className="text-[10px] font-medium text-indigo-300">{t.studio.strokeTrackTitle}</div>
+          <Row label={t.studio.strokeHueJitter} hint="" value={colorDyn.strokeHueJitter ?? 0} min={0} max={1} onChange={(v) => patchColorDyn({ strokeHueJitter: v })} />
+          <Row label={t.studio.strokeSatJitter} hint="" value={colorDyn.strokeSaturationJitter ?? 0} min={0} max={1} onChange={(v) => patchColorDyn({ strokeSaturationJitter: v })} />
+          <Row label={t.studio.strokeLightJitter} hint="" value={colorDyn.strokeLightnessJitter ?? 0} min={0} max={1} onChange={(v) => patchColorDyn({ strokeLightnessJitter: v })} />
+          <Row label={t.studio.strokeFgBgJitter} hint="" value={colorDyn.strokeFgBgJitter ?? 0} min={0} max={1} onChange={(v) => patchColorDyn({ strokeFgBgJitter: v })} />
+        </div>
+        <div className="space-y-1 border-t border-neutral-800/80 pt-1" data-testid="color-dynamics-stamp-track">
+          <div className="text-[10px] font-medium text-emerald-300">{t.studio.stampTrackTitle}</div>
+          <Row label={t.studio.hueJitter} hint="" value={colorDyn.hueJitter ?? 0} min={0} max={1} onChange={(v) => patchColorDyn({ hueJitter: v })} />
+          <Row label={t.studio.satJitter} hint="" value={colorDyn.saturationJitter ?? 0} min={0} max={1} onChange={(v) => patchColorDyn({ saturationJitter: v })} />
+          <Row label={t.studio.valJitter} hint="" value={colorDyn.lightnessJitter ?? 0} min={0} max={1} onChange={(v) => patchColorDyn({ lightnessJitter: v })} />
+        </div>
         <div className="space-y-1 border-t border-neutral-800/80 pt-1">
           <Row label={t.studio.colorHuePressure} hint="" value={colorDyn.huePressure ?? 0} min={-1} max={1} step={0.05} onChange={(v) => patchColorDyn({ huePressure: v })} />
           <Row label={t.studio.colorSatPressure} hint="" value={colorDyn.saturationPressure ?? 0} min={-1} max={1} step={0.05} onChange={(v) => patchColorDyn({ saturationPressure: v })} />
           <Row label={t.studio.colorLightPressure} hint="" value={colorDyn.lightnessPressure ?? 0} min={-1} max={1} step={0.05} onChange={(v) => patchColorDyn({ lightnessPressure: v })} />
+          <Row label={t.studio.colorHueTilt} hint="" value={colorDyn.hueTilt ?? 0} min={-1} max={1} step={0.05} onChange={(v) => patchColorDyn({ hueTilt: v })} />
+          <Row label={t.studio.colorSatTilt} hint="" value={colorDyn.saturationTilt ?? 0} min={-1} max={1} step={0.05} onChange={(v) => patchColorDyn({ saturationTilt: v })} />
+          <Row label={t.studio.colorLightTilt} hint="" value={colorDyn.lightnessTilt ?? 0} min={-1} max={1} step={0.05} onChange={(v) => patchColorDyn({ lightnessTilt: v })} />
           <Row label={t.studio.colorHueGradient} hint="" value={colorDyn.hueGradient ?? 0} min={-1} max={1} step={0.05} onChange={(v) => patchColorDyn({ hueGradient: v })} />
           <Row label={t.studio.colorSatGradient} hint="" value={colorDyn.saturationGradient ?? 0} min={-1} max={1} step={0.05} onChange={(v) => patchColorDyn({ saturationGradient: v })} />
           <Row label={t.studio.colorLightGradient} hint="" value={colorDyn.lightnessGradient ?? 0} min={-1} max={1} step={0.05} onChange={(v) => patchColorDyn({ lightnessGradient: v })} />

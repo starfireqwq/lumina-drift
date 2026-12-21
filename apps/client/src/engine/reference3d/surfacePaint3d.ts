@@ -59,9 +59,11 @@ interface PaintSurfaceEntry {
   albedoCanvas: HTMLCanvasElement;
   mrCanvas: HTMLCanvasElement;
   bumpCanvas: HTMLCanvasElement;
+  normalCanvas?: HTMLCanvasElement;
   albedoCtx: CanvasRenderingContext2D;
   mrCtx: CanvasRenderingContext2D;
   bumpCtx: CanvasRenderingContext2D;
+  normalCtx?: CanvasRenderingContext2D;
   textures: SurfacePaintTextures;
   undoStack: Array<{ albedo: HTMLCanvasElement; mr: HTMLCanvasElement; bump: HTMLCanvasElement }>;
 }
@@ -318,6 +320,51 @@ export const surfacePaint3d = {
     if (!entry) return;
     surfacePaint3d.beginStroke(objId, baseColor);
     fillBaseSurface(entry, baseColor);
+    emitChange();
+  },
+  /** Bind a painted 2D tangent-space normal map RGBA buffer directly onto a 3D object's normalMap */
+  setNormalMapFromRgba(
+    objId: string,
+    baseColor: string,
+    rgba: Uint8Array | Uint8ClampedArray,
+    width: number,
+    height: number,
+    normalScale = 1.0,
+  ) {
+    const entry = ensureSurface(objId, baseColor);
+    if (!entry.normalCanvas) {
+      const c = document.createElement('canvas');
+      c.width = SURFACE_TEX_SIZE;
+      c.height = SURFACE_TEX_SIZE;
+      entry.normalCanvas = c;
+      entry.normalCtx = c.getContext('2d')!;
+    }
+    const ctx = entry.normalCtx!;
+    ctx.fillStyle = '#8080ff';
+    ctx.fillRect(0, 0, SURFACE_TEX_SIZE, SURFACE_TEX_SIZE);
+    const tmp = document.createElement('canvas');
+    tmp.width = Math.max(1, width);
+    tmp.height = Math.max(1, height);
+    const tCtx = tmp.getContext('2d');
+    if (tCtx) {
+      const img = new ImageData(new Uint8ClampedArray(rgba), tmp.width, tmp.height);
+      tCtx.putImageData(img, 0, 0);
+      ctx.drawImage(tmp, 0, 0, SURFACE_TEX_SIZE, SURFACE_TEX_SIZE);
+    }
+    if (!entry.textures.normalMap) {
+      entry.textures.normalMap = createCanvasTexture(entry.normalCanvas, false);
+    }
+    entry.textures.normalMap.needsUpdate = true;
+    entry.textures.normalScale = Math.max(0.1, Math.min(3, normalScale));
+    entry.textures.revision += 1;
+    emitChange();
+  },
+  clearNormalMap(objId: string) {
+    const entry = surfaces.get(objId);
+    if (!entry || !entry.textures.normalMap) return;
+    entry.textures.normalMap.dispose();
+    entry.textures.normalMap = null;
+    entry.textures.revision += 1;
     emitChange();
   },
 };

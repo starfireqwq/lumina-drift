@@ -20,6 +20,14 @@ import {
 import { eyedropperSampleLayers, type EyedropperSampleOverrides } from './color/eyedropperSample';
 import { ADVANCED_BLEND_FILTERS, createGroupBlendFilter, createScreentoneFilter, isFilterBlendMode, mapPixiBlendMode, ScreentoneFilter } from './layerManager/blendFilters';
 import {
+  createLiveFilterMaskStack,
+  filterMasksCacheKey,
+  hasActiveFilterMasks,
+  type LiveLayerFilterMaskFilter,
+} from './layerManager/filterMaskFilters';
+import { TangentNormal25DFilter } from './layerManager/normalLightingFilter';
+import type { NormalPreviewState } from './normalPreviewStore';
+import {
   compressTileBuffer,
   computeRecommendedGpuTileBudget,
   DEFAULT_TILE_SIZE,
@@ -137,6 +145,9 @@ type GroupView = {
   container: Container;
   opacity: AlphaFilter;
   masks: Map<string, MaskFilter>;
+  screentoneFilter?: ScreentoneFilter | null;
+  filterMaskFilters?: LiveLayerFilterMaskFilter[];
+  filterMaskKey?: string;
   effects?: LayerEffectsFilter;
   effectsKey?: string;
   blend?: { mode: string; filter: Filter };
@@ -274,6 +285,8 @@ class LayerItem implements PixiLayerItem {
   thumb: (ThumbVersion & { url: string }) | null = null;
   thumbPending: ThumbVersion | null = null;
   screentoneFilter?: ScreentoneFilter | null;
+  filterMaskFilters?: LiveLayerFilterMaskFilter[];
+  filterMaskKey?: string;
   layerColorFilter?: LayerColorFilter | null;
   layerColorKey?: string;
   layerEffectsFilter?: LayerEffectsFilter | null;
@@ -607,6 +620,25 @@ export class LayerManager {
 
   /** Live Layer Effects preview map (shown on this screen only while dragging sliders in the fx popover) */
   private layerEffectsPreviews = new Map<string, LayerEffectsMeta>();
+  private normalPreviewState: NormalPreviewState | null = null;
+  private normalPreviewActiveLayerId: string | null = null;
+  private normalPreviewFilter: TangentNormal25DFilter | null = null;
+
+  public setNormalLightingPreview(state: NormalPreviewState | null, activeLayerId: string | null): void {
+    this.normalPreviewState = state && state.enabled ? state : null;
+    this.normalPreviewActiveLayerId = activeLayerId;
+    if (this.normalPreviewState) {
+      if (!this.normalPreviewFilter) {
+        this.normalPreviewFilter = new TangentNormal25DFilter(this.normalPreviewState);
+      } else {
+        this.normalPreviewFilter.syncFromState(this.normalPreviewState);
+      }
+    } else if (this.normalPreviewFilter) {
+      this.normalPreviewFilter.destroy();
+      this.normalPreviewFilter = null;
+    }
+    if (this.lastSyncedLayers) this.syncLayers(this.lastSyncedLayers);
+  }
   private hierarchy = new LayerHierarchy([]);
   private isolatedGroups = new Map<string, GroupView>();
   private groupSampleOrder: string[] = [];
@@ -635,7 +667,13 @@ export class LayerManager {
       if (layer.layerType === 'mask' && layer.parentId && layer.isVisible) maskOf.set(layer.parentId, layer);
     }
     const effectsFor = (group: LayerModel) => this.layerEffectsPreviews.get(group.id) ?? group.meta?.effects;
-    const isolatedIds = hierarchy.isolatedGroups(new Set(maskOf.keys()), (group) => hasActiveLayerEffects(effectsFor(group)));
+    const isolatedIds = hierarchy.isolatedGroups(
+      new Set(maskOf.keys()),
+      (group) =>
+        hasActiveLayerEffects(effectsFor(group)) ||
+        Boolean(group.screentoneEnabled) ||
+        hasActiveFilterMasks(group.meta?.filterMasks),
+    );
     const layerPlacement = (model: LayerModel): { parent: Container; alpha: number; masks: LayerModel[] } => {
       let alpha = Math.max(0, Math.min(1, model.opacity));
       const own = maskOf.get(model.id);
@@ -973,15 +1011,42 @@ export class LayerManager {
         item.screentoneFilter = null;
       }
 
-      // Colour follows screentone and precedes clip/masks; Layer Effects wrap around masked/clipped pixels before onion skin & blend.
-      const hasAnyFilter = Boolean(item.screentoneFilter || item.layerColorFilter || clip.length || masks.length || item.layerEffectsFilter || item.onionFilter);
+      // Non-destructive filter masks on normal layers
+      const fmKey = filterMasksCacheKey(model.meta?.filterMasks);
+      if (fmKey) {
+        if (item.filterMaskKey !== fmKey) {
+          item.filterMaskFilters?.forEach((f) => f.destroy());
+          item.filterMaskFilters = createLiveFilterMaskStack(
+            model.meta?.filterMasks,
+            this.canvasWidth,
+            this.canvasHeight,
+            this.layersContainer,
+            () => { this.onStageChange?.(); },
+          );
+          item.filterMaskKey = fmKey;
+        }
+      } else if (item.filterMaskFilters?.length) {
+        item.filterMaskFilters.forEach((f) => f.destroy());
+        item.filterMaskFilters = undefined;
+        item.filterMaskKey = undefined;
+      }
+
+      // Colour follows screentone and precedes clip/masks; Filter Masks & Layer Effects wrap around masked/clipped pixels before onion skin & blend.
+      const fmList = item.filterMaskFilters ?? [];
+      const normalTargetId = this.normalPreviewState
+        ? (this.normalPreviewState.layerId ?? this.normalPreviewActiveLayerId)
+        : null;
+      const useNormalPreview = Boolean(this.normalPreviewFilter && normalTargetId && model.id === normalTargetId);
+      const hasAnyFilter = Boolean(item.screentoneFilter || item.layerColorFilter || fmList.length || clip.length || masks.length || item.layerEffectsFilter || useNormalPreview || item.onionFilter);
       const activeFilters: Filter[] = hasAnyFilter
         ? [
             ...(item.screentoneFilter ? [item.screentoneFilter] : []),
             ...(item.layerColorFilter ? [item.layerColorFilter] : []),
+            ...fmList,
             ...maskFiltersOf(masks, maskFilter),
             ...clip,
             ...(item.layerEffectsFilter ? [item.layerEffectsFilter] : []),
+            ...(useNormalPreview && this.normalPreviewFilter ? [this.normalPreviewFilter] : []),
             ...(item.onionFilter ? [item.onionFilter] : []),
           ]
         : [];
@@ -1030,6 +1095,47 @@ export class LayerManager {
       const filters: Filter[] = [...maskFiltersOf(masksFor(model), create), ...clipFiltersOf(model, create)];
       for (const [key, filter] of entry.masks) if (!used.has(key)) filter.destroy();
       entry.masks = used;
+      // Folder-level screentone
+      if (model.screentoneEnabled) {
+        try {
+          const density = model.screentoneLpi ?? 40;
+          const angleRad = ((model.screentoneAngle ?? 45) * Math.PI) / 180;
+          const dotScale = model.screentoneDotScale ?? 1.0;
+          if (!entry.screentoneFilter) {
+            entry.screentoneFilter = this.createScreentoneFilter(density, angleRad, dotScale);
+          } else {
+            entry.screentoneFilter.setParams(density, angleRad, dotScale, this.canvasWidth, this.canvasHeight);
+          }
+          filters.push(entry.screentoneFilter);
+        } catch (err) {
+          console.warn('Group screentone filter creation:', err);
+          entry.screentoneFilter?.destroy();
+          entry.screentoneFilter = null;
+        }
+      } else if (entry.screentoneFilter) {
+        entry.screentoneFilter.destroy();
+        entry.screentoneFilter = null;
+      }
+      // Folder-level non-destructive filter masks
+      const groupFmKey = filterMasksCacheKey(model.meta?.filterMasks);
+      if (groupFmKey) {
+        if (entry.filterMaskKey !== groupFmKey) {
+          entry.filterMaskFilters?.forEach((f) => f.destroy());
+          entry.filterMaskFilters = createLiveFilterMaskStack(
+            model.meta?.filterMasks,
+            this.canvasWidth,
+            this.canvasHeight,
+            this.layersContainer,
+            () => { this.onStageChange?.(); },
+          );
+          entry.filterMaskKey = groupFmKey;
+        }
+        if (entry.filterMaskFilters?.length) filters.push(...entry.filterMaskFilters);
+      } else if (entry.filterMaskFilters?.length) {
+        entry.filterMaskFilters.forEach((f) => f.destroy());
+        entry.filterMaskFilters = undefined;
+        entry.filterMaskKey = undefined;
+      }
       const effects = effectsFor(model);
       if (effects && hasActiveLayerEffects(effects)) {
         const key = layerEffectsKey(effects);
@@ -4838,6 +4944,11 @@ export class LayerManager {
   private destroyGroupView(entry: GroupView) {
     entry.container.filters = null;
     entry.opacity.destroy();
+    entry.screentoneFilter?.destroy();
+    entry.screentoneFilter = null;
+    entry.filterMaskFilters?.forEach((f) => f.destroy());
+    entry.filterMaskFilters = undefined;
+    entry.filterMaskKey = undefined;
     entry.effects?.destroy();
     entry.blend?.filter.destroy();
     for (const filter of entry.masks.values()) filter.destroy();
@@ -5580,8 +5691,13 @@ export class LayerManager {
     for (const id of through) {
       const item = this.layersMap.get(id);
       const model = this.hierarchy.byId.get(id)!;
-      // Effects can spill into nearby tiles, including a surviving group whose input is changing.
-      if (this.layerEffectsPreviews.has(id) || hasActiveLayerEffects(model.meta?.effects)) needsAll = true;
+      // Effects, screentone, or filter masks can spill into nearby tiles, including a surviving group whose input is changing.
+      if (
+        this.layerEffectsPreviews.has(id) ||
+        hasActiveLayerEffects(model.meta?.effects) ||
+        Boolean(model.screentoneEnabled) ||
+        hasActiveFilterMasks(model.meta?.filterMasks)
+      ) needsAll = true;
       if (!plan.removedIds.has(id) || !item?.shown) continue;
       const coords = item.hasAnimatedTransform ? null : this.occupiedTiles(id);
       if (!coords) needsAll = true;
@@ -6677,6 +6793,9 @@ export class LayerManager {
     item.display.parent?.removeChild(item.display);
     item.maskFilters?.forEach((f) => f.destroy());
     item.screentoneFilter?.destroy();
+    item.filterMaskFilters?.forEach((f) => f.destroy());
+    item.filterMaskFilters = undefined;
+    item.filterMaskKey = undefined;
     item.layerColorFilter?.destroy();
     item.layerEffectsFilter?.destroy();
     item.blendFilter?.filter.destroy();

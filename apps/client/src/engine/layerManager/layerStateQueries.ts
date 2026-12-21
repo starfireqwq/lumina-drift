@@ -20,6 +20,7 @@ interface VisibleCompositeLayer {
   adjust: { paramsKey: string } | null;
   layerColorKey?: string;
   layerEffectsKey?: string;
+  filterMaskKey?: string;
 }
 
 interface IsolatedGroup {
@@ -27,6 +28,7 @@ interface IsolatedGroup {
   opacity: { alpha: number };
   blend?: { mode: string };
   effectsKey?: string;
+  filterMaskKey?: string;
   masks: ReadonlyMap<string, unknown>;
 }
 
@@ -54,11 +56,16 @@ export function getVisibleCompositeVersion(
     if (item.adjust) acc += `:${item.adjust.paramsKey}`;
     if (item.layerColorKey) acc += `:${item.layerColorKey}`;
     if (item.layerEffectsKey) acc += `:fx=${item.layerEffectsKey}`;
+    if (item.filterMaskKey) acc += `:fm=${item.filterMaskKey}`;
   }
   for (const [gid, entry] of isolatedGroups) {
     const model = layersById.get(gid);
     acc += `|gfx:${gid}:${model?.parentId}:${model?.clipToBelow}:${entry.container.zIndex}:`;
-    acc += `${entry.container.visible}:${entry.opacity.alpha}:${entry.blend?.mode}:${entry.effectsKey}:${[...entry.masks.keys()].join(',')}`;
+    acc += `${entry.container.visible}:${entry.opacity.alpha}:${entry.blend?.mode}:${entry.effectsKey}:${entry.filterMaskKey ?? ''}:`;
+    if (model?.screentoneEnabled) {
+      acc += `tone=${model.screentoneLpi},${model.screentoneAngle},${model.screentoneDotScale}:`;
+    }
+    acc += `${[...entry.masks.keys()].join(',')}`;
   }
   return acc;
 }

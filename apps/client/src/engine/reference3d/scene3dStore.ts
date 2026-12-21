@@ -34,6 +34,47 @@ let jointPoseActive = false;
 let magneticSnapEnabled = true;
 let snapPivotEnabled = true;
 let snapGridEnabled = false;
+const UNIFIED_PERSP_KEY = 'atelier_scene3d_unified_perspective';
+let unifiedPerspective = (() => {
+  try {
+    const raw = localStorage.getItem(UNIFIED_PERSP_KEY);
+    return raw === null ? true : raw !== 'false';
+  } catch {
+    return true;
+  }
+})();
+let cameraSyncRevision = 0;
+
+function cloneCamera(cam: Scene3D['camera']): Scene3D['camera'] {
+  return JSON.parse(JSON.stringify(cam)) as Scene3D['camera'];
+}
+
+function cameraSignature(cam: Scene3D['camera']): string {
+  return JSON.stringify(cam);
+}
+
+function propagateUnifiedCamera(sourceCam: Scene3D['camera'], excludeLayerId?: string | null) {
+  if (!unifiedPerspective) return;
+  const sig = cameraSignature(sourceCam);
+  let changedAny = false;
+  if (scene && excludeLayerId !== null && cameraSignature(scene.camera) !== sig) {
+    scene = { ...scene, camera: cloneCamera(sourceCam) };
+    edited = true;
+    changedAny = true;
+  }
+  for (const [lid, layerScene] of layerScenes) {
+    if (lid === excludeLayerId) continue;
+    if (cameraSignature(layerScene.camera) !== sig) {
+      layerScenes.set(lid, { ...layerScene, camera: cloneCamera(sourceCam) });
+      layerEdited.add(lid);
+      changedAny = true;
+    }
+  }
+  if (changedAny) {
+    cameraSyncRevision += 1;
+    schedulePersist();
+  }
+}
 
 export const layerSceneStorageKey = (cid: string, lid: string) => `${cid}::layer::${lid}`;
 const currentUndoKey = () => (canvasId ? (activeLayerId ? layerSceneStorageKey(canvasId, activeLayerId) : canvasId) : '__default__');
@@ -160,11 +201,15 @@ export const scene3dStore = {
       if (u.length > UNDO_LIMIT) u.shift();
       getRedoStack(key).length = 0;
     }
+    const prevCamSig = cameraSignature(current.camera);
     const draft = cloneScene(current);
     const next = updater(draft) ?? draft;
     const normalized = normalizeScene3D(next, canvasSize.width, canvasSize.height);
     layerScenes.set(layerId, normalized);
     layerEdited.add(layerId);
+    if (cameraSignature(normalized.camera) !== prevCamSig) {
+      propagateUnifiedCamera(normalized.camera, layerId);
+    }
     schedulePersist();
     emit();
     return normalized;
@@ -241,10 +286,15 @@ export const scene3dStore = {
       return;
     }
     if (opts.checkpoint !== false) scene3dStore.checkpoint();
-    const draft = cloneScene(scene3dStore.get());
+    const cur = scene3dStore.get();
+    const prevCamSig = cameraSignature(cur.camera);
+    const draft = cloneScene(cur);
     const next = updater(draft) ?? draft;
     scene = normalizeScene3D(next, canvasSize.width, canvasSize.height);
     edited = true;
+    if (cameraSignature(scene.camera) !== prevCamSig) {
+      propagateUnifiedCamera(scene.camera, null);
+    }
     schedulePersist();
     emit();
   },
@@ -334,6 +384,21 @@ export const scene3dStore = {
     if (snapGridEnabled === enabled) return;
     snapGridEnabled = enabled;
     emit();
+  },
+  getUnifiedPerspective: () => unifiedPerspective,
+  getCameraSyncRevision: () => cameraSyncRevision,
+  setUnifiedPerspective(enabled: boolean) {
+    if (unifiedPerspective === enabled) return;
+    unifiedPerspective = enabled;
+    try { localStorage.setItem(UNIFIED_PERSP_KEY, String(enabled)); } catch { /* ignore */ }
+    if (enabled) {
+      const canonical = scene3dStore.get().camera;
+      propagateUnifiedCamera(canonical, activeLayerId);
+    }
+    emit();
+  },
+  getCanonicalCamera(): Scene3D['camera'] {
+    return cloneCamera(scene3dStore.get().camera);
   },
   /** A .lumina file brought its own scene: it replaces this canvas's scene */
   restore(id: string, raw: unknown, width: number, height: number) {

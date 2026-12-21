@@ -13,6 +13,8 @@ import {
 import type { LayerManager, PixiLayerItem } from '../../engine/LayerManager';
 import type { ScopedUndoManager } from '../../engine/ScopedUndoManager';
 import { canvasSnapshotStore, type CanvasSnapshotEntry, type SnapshotLayerPixels } from '../../engine/canvasSnapshots';
+import { EVENT_BIND_NORMAL_LAYER_TO_3D, normalPreviewStore } from '../../engine/normalPreviewStore';
+import { scene3dStore } from '../../engine/reference3d/scene3dStore';
 
 export const EVENT_OPEN_COLORIZE_MASK = 'lumina:open-colorize-mask';
 export const EVENT_OPEN_PAINT_ADJUSTMENT = 'lumina:open-paint-adjustment';
@@ -185,8 +187,47 @@ export function useM4ToolsBridge(deps: UseM4ToolsBridgeDeps) {
   const [currentSnapshotPreview, setCurrentSnapshotPreview] = useState<string | null>(null);
 
   const readLayerRgba = useCallback(async (layerId: string): Promise<Uint8Array | null> => {
-    const layer = deps.layersRef.current?.find((l) => l.id === layerId);
-    if (!layer || layer.layerType !== 'raster') return null;
+    const allLayers = deps.layersRef.current ?? [];
+    const layer = allLayers.find((l) => l.id === layerId);
+    if (!layer) return null;
+    if (layer.layerType === 'group') {
+      // Composite all visible raster descendants of this folder in ascending sortOrder
+      const groupIds = new Set<string>([layer.id]);
+      let expanded = true;
+      while (expanded) {
+        expanded = false;
+        for (const candidate of allLayers) {
+          if (candidate.parentId && groupIds.has(candidate.parentId) && !groupIds.has(candidate.id)) {
+            groupIds.add(candidate.id);
+            expanded = true;
+          }
+        }
+      }
+      const children = allLayers
+        .filter((l) => l.id !== layer.id && groupIds.has(l.id) && l.layerType === 'raster' && l.isVisible)
+        .sort((a, b) => a.sortOrder - b.sortOrder);
+      const out = new Uint8Array(deps.canvasWidth * deps.canvasHeight * 4);
+      for (const child of children) {
+        const tiles = await deps.snapshotLayerTiles(child);
+        const src = tilesToFullRgba(tiles, deps.canvasWidth, deps.canvasHeight, deps.tileSize());
+        const alphaScale = Math.max(0, Math.min(1, child.opacity ?? 1));
+        for (let i = 0; i < out.length; i += 4) {
+          const sa = (src[i + 3] / 255) * alphaScale;
+          if (sa <= 0.0001) continue;
+          const da = out[i + 3] / 255;
+          const outA = sa + da * (1 - sa);
+          if (outA <= 0.0001) continue;
+          out[i] = Math.round((src[i] * sa + out[i] * da * (1 - sa)) / outA);
+          out[i + 1] = Math.round((src[i + 1] * sa + out[i + 1] * da * (1 - sa)) / outA);
+          out[i + 2] = Math.round((src[i + 2] * sa + out[i + 2] * da * (1 - sa)) / outA);
+          out[i + 3] = Math.round(outA * 255);
+        }
+      }
+      return out;
+    }
+    if (layer.layerType !== 'raster' && layer.layerType !== 'vector' && layer.layerType !== 'text' && layer.layerType !== 'scene3d') {
+      return null;
+    }
     const tiles = await deps.snapshotLayerTiles(layer);
     return tilesToFullRgba(tiles, deps.canvasWidth, deps.canvasHeight, deps.tileSize());
   }, [deps]);
@@ -243,19 +284,54 @@ export function useM4ToolsBridge(deps: UseM4ToolsBridgeDeps) {
       });
     };
     const onChannelOps = () => setChannelOpsOpen(true);
+    const onBindNormalTo3D = (e: Event) => {
+      const detail = (e as CustomEvent<{ layerId?: string }>).detail;
+      const sourceId = detail?.layerId ?? deps.activeLayerRef.current?.id ?? null;
+      if (!sourceId) return;
+      void (async () => {
+        const rgba = await readLayerRgba(sourceId);
+        if (!rgba) return;
+        const mod = await import('../../engine/reference3d/surfacePaint3d');
+        const scene = scene3dStore.get();
+        const selId = scene3dStore.getSelectedObjectId();
+        const targetObj = scene.objects.find((o) => o.id === selId) ?? scene.objects[0];
+        if (!targetObj) return;
+        mod.surfacePaint3d.setNormalMapFromRgba(
+          targetObj.id,
+          targetObj.color || '#cbd5e1',
+          rgba,
+          deps.canvasWidth,
+          deps.canvasHeight,
+          1.0,
+        );
+        // Nudge 3D scene store revision so independent 3D layer cache rebakes with the new normalMap
+        scene3dStore.update((d) => d, { checkpoint: false });
+      })();
+    };
+    const syncNormalPreview = () => {
+      deps.layerManagerRef.current?.setNormalLightingPreview(
+        normalPreviewStore.get(),
+        deps.activeLayerRef.current?.id ?? null,
+      );
+    };
+    const unsubNormal = normalPreviewStore.subscribe(syncNormalPreview);
+    syncNormalPreview();
     window.addEventListener(EVENT_OPEN_COLORIZE_MASK, onColorize);
     window.addEventListener(EVENT_OPEN_PAINT_ADJUSTMENT, onPaintAdj);
     window.addEventListener(EVENT_OPEN_CANVAS_SNAPSHOTS, onSnapshots);
     window.addEventListener(EVENT_OPEN_SMART_PATCH, onSmartPatch);
     window.addEventListener(EVENT_OPEN_FILTER_MASK, onFilterMask);
     window.addEventListener(EVENT_OPEN_CHANNEL_OPS, onChannelOps);
+    window.addEventListener(EVENT_BIND_NORMAL_LAYER_TO_3D, onBindNormalTo3D);
     return () => {
+      unsubNormal();
       window.removeEventListener(EVENT_OPEN_COLORIZE_MASK, onColorize);
       window.removeEventListener(EVENT_OPEN_PAINT_ADJUSTMENT, onPaintAdj);
       window.removeEventListener(EVENT_OPEN_CANVAS_SNAPSHOTS, onSnapshots);
       window.removeEventListener(EVENT_OPEN_SMART_PATCH, onSmartPatch);
       window.removeEventListener(EVENT_OPEN_FILTER_MASK, onFilterMask);
       window.removeEventListener(EVENT_OPEN_CHANNEL_OPS, onChannelOps);
+      window.removeEventListener(EVENT_BIND_NORMAL_LAYER_TO_3D, onBindNormalTo3D);
     };
   }, [deps, readLayerRgba, refreshLivePreview]);
 

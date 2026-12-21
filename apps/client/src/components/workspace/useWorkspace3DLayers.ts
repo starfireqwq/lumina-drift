@@ -90,7 +90,9 @@ export function useWorkspace3DLayers({
   onOpen3DPanel,
 }: UseWorkspace3DLayersDeps) {
   const cachedRevByLayerRef = useRef<Map<string, number>>(new Map());
+  const lastCamSyncRevRef = useRef<number>(scene3dStore.getCameraSyncRevision());
   const renderTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const syncOthersTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const busyRef = useRef(false);
 
   // Sync active independent 3D layer with scene3dStore whenever activeLayer changes
@@ -154,17 +156,34 @@ export function useWorkspace3DLayers({
       const target = layersRef.current.find((l) => l.id === lid && l.layerType === 'scene3d');
       if (!target) return;
       const rev = scene3dStore.getRevision();
-      if (cachedRevByLayerRef.current.get(lid) === rev) return;
-      if (renderTimerRef.current) clearTimeout(renderTimerRef.current);
-      renderTimerRef.current = setTimeout(() => {
-        renderTimerRef.current = null;
-        const latest = layersRef.current.find((l) => l.id === lid && l.layerType === 'scene3d');
-        if (latest) void bake3DLayerToCache(latest);
-      }, 200);
+      if (cachedRevByLayerRef.current.get(lid) !== rev) {
+        if (renderTimerRef.current) clearTimeout(renderTimerRef.current);
+        renderTimerRef.current = setTimeout(() => {
+          renderTimerRef.current = null;
+          const latest = layersRef.current.find((l) => l.id === lid && l.layerType === 'scene3d');
+          if (latest) void bake3DLayerToCache(latest);
+        }, 200);
+      }
+      // Unified 3D perspective: when camera synced to sibling 3D layers, rebake them so all 3D layers share one horizon
+      const camRev = scene3dStore.getCameraSyncRevision();
+      if (camRev !== lastCamSyncRevRef.current) {
+        lastCamSyncRevRef.current = camRev;
+        if (syncOthersTimerRef.current) clearTimeout(syncOthersTimerRef.current);
+        syncOthersTimerRef.current = setTimeout(() => {
+          syncOthersTimerRef.current = null;
+          const others = layersRef.current.filter((l) => l.layerType === 'scene3d' && l.id !== lid && l.isVisible);
+          void (async () => {
+            for (const other of others) {
+              await bake3DLayerToCache(other);
+            }
+          })();
+        }, 280);
+      }
     });
     return () => {
       unsub();
       if (renderTimerRef.current) clearTimeout(renderTimerRef.current);
+      if (syncOthersTimerRef.current) clearTimeout(syncOthersTimerRef.current);
     };
   }, [layersRef, bake3DLayerToCache]);
 
@@ -177,6 +196,9 @@ export function useWorkspace3DLayers({
       const seed = opts?.seedScene ?? (() => {
         const s = createDefaultScene(canvas.width, canvas.height);
         s.overlay.visible = true;
+        if (scene3dStore.getUnifiedPerspective() && layersRef.current.some((l) => l.layerType === 'scene3d')) {
+          s.camera = scene3dStore.getCanonicalCamera();
+        }
         return s;
       })();
       const sceneKey = `scene3d_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;

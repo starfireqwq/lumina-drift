@@ -51,16 +51,18 @@ function matchesBrushQuickTag(
   }
   if (tag === 'watercolor') {
     return Boolean(props.wetEdges) || props.mixMode === 'dilute'
-      || /水彩|水墨|墨|wash|water|wet/.test(hay);
+      || Boolean(props.engineV3?.kubelkaWet?.enabled)
+      || /水彩|水墨|墨|wash|water|wet|kubelka|光譜|光谱/.test(hay);
   }
   if (tag === 'texture') {
     return (props.textureDensity ?? 0) > 0.05 || Boolean(props.dualBrush) || Boolean(brush.tipDataUrl)
       || /紋理|纹理|紙|炭|粉筆|粉笔|chalk|charcoal|grain|texture/.test(hay);
   }
   if (tag === 'fx') {
-    return mode === 'ribbon' || mode === 'particle' || mode === 'silhouette' || mode === 'clone' || mode === 'filter'
+    return mode === 'ribbon' || mode === 'particle' || mode === 'silhouette' || mode === 'clone' || mode === 'filter' || mode === 'tangent_normal'
       || Boolean(props.engineV3?.parametricTip?.enabled)
-      || /粒子|絲帶|丝带|特效|星|fx|spark|ribbon|particle|foil|燙金|烫金/.test(hay);
+      || Boolean(props.engineV3?.gradientMapTip?.enabled)
+      || /粒子|絲帶|丝带|特效|星|fx|spark|ribbon|particle|foil|燙金|烫金|法線|法线|normal|漸層|渐变|gradient/.test(hay);
   }
   if (tag === 'custom') {
     return !brush.id.startsWith('preset_');

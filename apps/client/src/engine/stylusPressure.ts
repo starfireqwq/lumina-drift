@@ -1,6 +1,8 @@
 import { bezierToCurveNodes, normalizeCurveNodes, type CurveNode, type PressureCurveConfig } from '@atelier/shared';
 
 const KEY = 'atelier_stylus_pressure_curve';
+const SMOOTHING_KEY = 'atelier_global_pressure_smoothing';
+const smoothingListeners = new Set<() => void>();
 export const DEFAULT_PRESSURE_CURVE: PressureCurveConfig = { type: 'custom', bezierPoints: [0.25, 0.25, 0.75, 0.75], deadZone: 0 };
 export const MAX_STYLUS_DEAD_ZONE = 0.2;
 
@@ -43,4 +45,26 @@ export function readStylusPressureCurve(): PressureCurveConfig | undefined {
 
 export function saveStylusPressureCurve(curve: PressureCurveConfig) {
   localStorage.setItem(KEY, JSON.stringify(constrainStylusCurve(curve)));
+}
+
+/** Global stylus pressure first-order low-pass smoothing (0..1, 0 = off / raw hardware) */
+export function readGlobalPressureSmoothing(): number {
+  try {
+    const raw = Number(localStorage.getItem(SMOOTHING_KEY));
+    if (Number.isFinite(raw)) return clamp(raw, 0, 1);
+  } catch { /* ignore */ }
+  return 0;
+}
+
+export function saveGlobalPressureSmoothing(value: number) {
+  const next = clamp(Number.isFinite(value) ? value : 0, 0, 1);
+  try {
+    localStorage.setItem(SMOOTHING_KEY, String(next));
+  } catch { /* ignore */ }
+  smoothingListeners.forEach((fn) => fn());
+}
+
+export function subscribeGlobalPressureSmoothing(fn: () => void): () => void {
+  smoothingListeners.add(fn);
+  return () => { smoothingListeners.delete(fn); };
 }

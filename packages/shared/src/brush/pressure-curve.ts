@@ -141,3 +141,49 @@ export function mapBrushDynamics(
     mappedPressure: mapped,
   };
 }
+
+/**
+ * Global Stylus Pressure First-Order Low-Pass Filter (M9.2)
+ *
+ * Smooths raw hardware stylus pressure jitter based on actual sample delta time (dtMs).
+ * `smoothing` in [0..1] (0 = bypass raw pressure, 1 = strongest low-pass smoothing).
+ */
+export function stepPressureLowPass(
+  prevSmoothed: number,
+  rawPressure: number,
+  dtMs: number,
+  smoothing: number,
+): number {
+  const s = Number.isFinite(smoothing) ? Math.max(0, Math.min(1, smoothing)) : 0;
+  const raw = Number.isFinite(rawPressure) ? Math.max(0, Math.min(1, rawPressure)) : 0.5;
+  if (s <= 0.001) return raw;
+  const prev = Number.isFinite(prevSmoothed) ? Math.max(0, Math.min(1, prevSmoothed)) : raw;
+  const dt = Number.isFinite(dtMs) ? Math.max(0.5, Math.min(120, dtMs)) : 8;
+  // Exponential time constant tau: 2ms at very light smoothing -> 90ms at 100% smoothing
+  const tauMs = 2 + Math.pow(s, 1.35) * 88;
+  const alpha = 1 - Math.exp(-dt / tauMs);
+  return Math.max(0, Math.min(1, prev + (raw - prev) * alpha));
+}
+
+export class GlobalPressureLowPassFilter {
+  private smoothed: number | null = null;
+  private lastTimeMs: number | null = null;
+
+  public reset(): void {
+    this.smoothed = null;
+    this.lastTimeMs = null;
+  }
+
+  public filter(rawPressure: number, timeStampMs: number, smoothing: number): number {
+    const raw = Number.isFinite(rawPressure) ? Math.max(0, Math.min(1, rawPressure)) : 0.5;
+    if (this.smoothed === null || this.lastTimeMs === null || smoothing <= 0.001) {
+      this.smoothed = raw;
+      this.lastTimeMs = timeStampMs;
+      return raw;
+    }
+    const dt = Math.max(0.5, timeStampMs - this.lastTimeMs);
+    this.smoothed = stepPressureLowPass(this.smoothed, raw, dt, smoothing);
+    this.lastTimeMs = timeStampMs;
+    return this.smoothed;
+  }
+}

@@ -73,16 +73,28 @@ export type BrushTextureBlendMode = 'subtract' | 'multiply' | 'overlay';
 export type DualBrushBlendMode = 'multiply' | 'subtract' | 'darken' | 'screen' | 'overlay';
 export type DualTipShape = 'same' | 'round' | 'soft' | 'speckle' | 'bristle' | 'square' | 'custom';
 export type BrushTipPlayMode = 'single' | 'sequential' | 'random' | 'randomNoRepeat';
-export type ColorDynamicsScope = 'perDab' | 'perStroke';
+export type ColorDynamicsScope = 'perDab' | 'perStroke' | 'dual';
 
 export interface BrushColorDynamicsConfig {
   scope?: ColorDynamicsScope;
+  /** Per-stamp (dab) jitter 0..1 */
   hueJitter?: number;
   saturationJitter?: number;
   lightnessJitter?: number;
+  /** Per-stroke fixed offset jitter 0..1 (evaluated once at stroke start, stays steady for whole stroke) */
+  strokeHueJitter?: number;
+  strokeSaturationJitter?: number;
+  strokeLightnessJitter?: number;
+  strokeFgBgJitter?: number;
+  /** Pressure-driven color modulation -1..1 */
   huePressure?: number;
   saturationPressure?: number;
   lightnessPressure?: number;
+  /** Tilt-driven color modulation -1..1 (M9.2) */
+  hueTilt?: number;
+  saturationTilt?: number;
+  lightnessTilt?: number;
+  /** Distance-gradient modulation -1..1 */
   hueGradient?: number;
   saturationGradient?: number;
   lightnessGradient?: number;
@@ -141,16 +153,21 @@ const clamp = (v: number, min: number, max: number): number => Math.max(min, Mat
 const finiteOr = (v: number | undefined, fallback: number): number =>
   typeof v === 'number' && Number.isFinite(v) ? v : fallback;
 
-const colorJitterKeys = ['hueJitter', 'saturationJitter', 'lightnessJitter', 'fgBgMix', 'fgBgJitter'] as const;
+const colorJitterKeys = [
+  'hueJitter', 'saturationJitter', 'lightnessJitter',
+  'strokeHueJitter', 'strokeSaturationJitter', 'strokeLightnessJitter', 'strokeFgBgJitter',
+  'fgBgMix', 'fgBgJitter',
+] as const;
 const colorModulationKeys = [
   'huePressure', 'saturationPressure', 'lightnessPressure',
+  'hueTilt', 'saturationTilt', 'lightnessTilt',
   'hueGradient', 'saturationGradient', 'lightnessGradient',
 ] as const;
 
 export function normalizeColorDynamics(cfg?: BrushColorDynamicsConfig | null): BrushColorDynamicsConfig | undefined {
   if (!cfg || typeof cfg !== 'object') return undefined;
   const out: BrushColorDynamicsConfig = {};
-  if (cfg.scope === 'perDab' || cfg.scope === 'perStroke') out.scope = cfg.scope;
+  if (cfg.scope === 'perDab' || cfg.scope === 'perStroke' || cfg.scope === 'dual') out.scope = cfg.scope;
   if (typeof cfg.fgBgGradient === 'boolean') out.fgBgGradient = cfg.fgBgGradient;
 
   for (const key of colorJitterKeys) {
@@ -174,6 +191,10 @@ export function hasActiveColorDynamics(cfg?: BrushColorDynamicsConfig | null, le
   return clamp01(cfg?.hueJitter ?? legacy?.hueJitter ?? 0) > 0
     || clamp01(cfg?.saturationJitter ?? legacy?.satJitter ?? 0) > 0
     || clamp01(cfg?.lightnessJitter ?? legacy?.valJitter ?? 0) > 0
+    || clamp01(cfg?.strokeHueJitter ?? 0) > 0
+    || clamp01(cfg?.strokeSaturationJitter ?? 0) > 0
+    || clamp01(cfg?.strokeLightnessJitter ?? 0) > 0
+    || clamp01(cfg?.strokeFgBgJitter ?? 0) > 0
     || clamp01(cfg?.fgBgMix ?? legacy?.fgBgMix ?? 0) > 0
     || clamp01(cfg?.fgBgJitter ?? 0) > 0
     || cfg?.fgBgGradient === true
@@ -252,6 +273,10 @@ export function evaluateColorDynamics(
       const r = perStroke ? input.strokeRandMix : (input.randFgBg ?? input.randMix);
       ratio = clamp01(ratio + jitter * clamp01(r));
     }
+    const strokeFgBg = clamp01(cfg?.strokeFgBgJitter ?? 0);
+    if (strokeFgBg > 0) {
+      ratio = clamp01(ratio + strokeFgBg * clamp01(input.strokeRandMix));
+    }
     if (ratio > 0) {
       rgb = input.mixColor ? input.mixColor(baseRgb, secondaryRgb, ratio) : {
         r: baseRgb.r + (secondaryRgb.r - baseRgb.r) * ratio,
@@ -262,16 +287,51 @@ export function evaluateColorDynamics(
   }
 
   const pressureOffset = (pressure - 0.5) * 2;
-  const offset = (rand: number, jitter: number, pressureMod?: number, gradientMod?: number): number =>
-    (clamp01(rand) * 2 - 1) * clamp01(jitter)
-    + pressureOffset * clamp(finiteOr(pressureMod, 0), -1, 1)
-    + progress * clamp(finiteOr(gradientMod, 0), -1, 1);
-  const hue = offset(perStroke ? input.strokeRandH : input.randH,
-    cfg?.hueJitter ?? legacy?.hueJitter ?? 0, cfg?.huePressure, cfg?.hueGradient);
-  const saturation = offset(perStroke ? input.strokeRandS : input.randS,
-    cfg?.saturationJitter ?? legacy?.satJitter ?? 0, cfg?.saturationPressure, cfg?.saturationGradient);
-  const lightness = offset(perStroke ? input.strokeRandL : input.randL,
-    cfg?.lightnessJitter ?? legacy?.valJitter ?? 0, cfg?.lightnessPressure, cfg?.lightnessGradient);
+  const tiltOffset = clamp01(input.tilt ?? 0);
+  const offset = (
+    dabRand: number,
+    strokeRand: number,
+    dabJitter: number,
+    strokeJitter: number,
+    pressureMod?: number,
+    tiltMod?: number,
+    gradientMod?: number,
+  ): number => {
+    const primaryJitter = (clamp01(perStroke ? strokeRand : dabRand) * 2 - 1) * clamp01(dabJitter);
+    const fixedStrokeJitter = (clamp01(strokeRand) * 2 - 1) * clamp01(strokeJitter);
+    return primaryJitter
+      + fixedStrokeJitter
+      + pressureOffset * clamp(finiteOr(pressureMod, 0), -1, 1)
+      + tiltOffset * clamp(finiteOr(tiltMod, 0), -1, 1)
+      + progress * clamp(finiteOr(gradientMod, 0), -1, 1);
+  };
+  const hue = offset(
+    input.randH,
+    input.strokeRandH,
+    cfg?.hueJitter ?? legacy?.hueJitter ?? 0,
+    cfg?.strokeHueJitter ?? 0,
+    cfg?.huePressure,
+    cfg?.hueTilt,
+    cfg?.hueGradient,
+  );
+  const saturation = offset(
+    input.randS,
+    input.strokeRandS,
+    cfg?.saturationJitter ?? legacy?.satJitter ?? 0,
+    cfg?.strokeSaturationJitter ?? 0,
+    cfg?.saturationPressure,
+    cfg?.saturationTilt,
+    cfg?.saturationGradient,
+  );
+  const lightness = offset(
+    input.randL,
+    input.strokeRandL,
+    cfg?.lightnessJitter ?? legacy?.valJitter ?? 0,
+    cfg?.strokeLightnessJitter ?? 0,
+    cfg?.lightnessPressure,
+    cfg?.lightnessTilt,
+    cfg?.lightnessGradient,
+  );
 
   if (hue === 0 && saturation === 0 && lightness === 0) {
     return {

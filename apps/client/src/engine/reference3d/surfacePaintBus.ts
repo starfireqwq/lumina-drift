@@ -8,6 +8,8 @@ export interface SurfacePaintTexturesLike {
   mrMap: unknown;
   bumpMap: unknown;
   bumpScale: number;
+  normalMap?: unknown | null;
+  normalScale?: number;
   revision: number;
 }
 

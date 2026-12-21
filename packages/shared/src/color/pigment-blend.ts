@@ -16,7 +16,40 @@ export interface RgbColor {
   a?: number; // 0..1
 }
 
-export type PigmentBlendModel = 'rgb' | 'oklab' | 'subtractive';
+export type PigmentBlendModel = 'rgb' | 'oklab' | 'subtractive' | 'kubelka_munk';
+
+export interface KubelkaWetPaintConfigV3 {
+  enabled: boolean;
+  /** Initial pigment load / charge 0..1 */
+  charge: number;
+  /** Water dilution 0..1 (higher increases transparency & edge pooling) */
+  dilution: number;
+  /** Wet canvas-to-brush spectral exchange rate 0..1 */
+  wetMix: number;
+  /** Paper tooth pigment deposition / granulation strength 0..1 */
+  paperDeposition: number;
+}
+
+export const DEFAULT_KUBELKA_WET_PAINT_V3: KubelkaWetPaintConfigV3 = {
+  enabled: false,
+  charge: 0.78,
+  dilution: 0.32,
+  wetMix: 0.65,
+  paperDeposition: 0.45,
+};
+
+export function normalizeKubelkaWetPaintV3(raw?: Partial<KubelkaWetPaintConfigV3> | null): KubelkaWetPaintConfigV3 {
+  const r = raw ?? {};
+  const c01 = (v: number | undefined, fb: number) =>
+    typeof v === 'number' && Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : fb;
+  return {
+    enabled: Boolean(r.enabled),
+    charge: c01(r.charge, DEFAULT_KUBELKA_WET_PAINT_V3.charge),
+    dilution: c01(r.dilution, DEFAULT_KUBELKA_WET_PAINT_V3.dilution),
+    wetMix: c01(r.wetMix, DEFAULT_KUBELKA_WET_PAINT_V3.wetMix),
+    paperDeposition: c01(r.paperDeposition, DEFAULT_KUBELKA_WET_PAINT_V3.paperDeposition),
+  };
+}
 
 export interface PigmentReservoirStepOptions {
   mixMode: 'blend' | 'smudge' | 'dilute';
@@ -253,12 +286,216 @@ export function blendPigmentColors(
   const ratio = clamp01(t);
   if (model === 'rgb') return mixRgb(c1, c2, ratio);
   if (model === 'oklab') return mixOklab(c1, c2, ratio);
+  if (model === 'kubelka_munk') {
+    const strength = clamp01(pigmentStrength);
+    if (strength >= 0.999) return mixKubelkaMunkSpectral(c1, c2, ratio);
+    const perceptual = mixOklab(c1, c2, ratio);
+    if (strength === 0) return perceptual;
+    return mixRgb(perceptual, mixKubelkaMunkSpectral(c1, c2, ratio), strength);
+  }
 
   const strength = clamp01(pigmentStrength);
   if (strength >= 0.999) return mixPigmentSubtractive(c1, c2, ratio);
   const perceptual = mixOklab(c1, c2, ratio);
   if (strength === 0) return perceptual;
   return mixRgb(perceptual, mixPigmentSubtractive(c1, c2, ratio), strength);
+}
+
+// ---------------------------------------------------------------------------
+// M9.3 Kubelka-Munk Two-Flux 6-Band Spectral Pigment Mixing & Wet Paper Coupling
+// ---------------------------------------------------------------------------
+
+/**
+ * Projects linear sRGB reflectance into 6 virtual spectral reflectance bands
+ * (Red 650nm, Orange 605nm, Yellow 575nm, Green 535nm, Cyan 490nm, Blue 450nm)
+ * so physical pigment absorption (K/S) preserves clean green when mixing yellow + blue.
+ */
+function linearRgbToSpectrum6(r: number, g: number, b: number): [number, number, number, number, number, number] {
+  const cr = Math.max(0.004, Math.min(0.996, r));
+  const cg = Math.max(0.004, Math.min(0.996, g));
+  const cb = Math.max(0.004, Math.min(0.996, b));
+  // Yellow has high R & G; Blue has high B & moderate Cyan/Green tail -> smooth 6-band reconstruction
+  const bRed = cr;
+  const bOrange = Math.max(0.004, Math.min(0.996, cr * 0.72 + cg * 0.28));
+  const bYellow = Math.max(0.004, Math.min(0.996, cr * 0.45 + cg * 0.55));
+  const bGreen = Math.max(0.004, Math.min(0.996, cg * 0.86 + Math.min(cr, cg) * 0.08 + cb * 0.14));
+  const bCyan = Math.max(0.004, Math.min(0.996, cg * 0.42 + cb * 0.58));
+  const bBlue = cb;
+  return [bRed, bOrange, bYellow, bGreen, bCyan, bBlue];
+}
+
+function spectrum6ToLinearRgb(s: readonly [number, number, number, number, number, number]): [number, number, number] {
+  const [bRed, bOrange, bYellow, bGreen, bCyan, bBlue] = s;
+  const r = Math.max(0, Math.min(1, bRed * 0.74 + bOrange * 0.22 + bYellow * 0.04));
+  const g = Math.max(0, Math.min(1, bGreen * 0.68 + bYellow * 0.16 + bCyan * 0.16));
+  const b = Math.max(0, Math.min(1, bBlue * 0.76 + bCyan * 0.24));
+  return [r, g, b];
+}
+
+const reflectanceToKS = (R: number): number => {
+  const r = Math.max(0.004, Math.min(0.996, R));
+  return ((1 - r) * (1 - r)) / (2 * r);
+};
+
+const ksToReflectance = (ks: number): number => {
+  const k = Math.max(0, ks);
+  return Math.max(0, Math.min(1, 1 + k - Math.sqrt(k * k + 2 * k)));
+};
+
+/**
+ * True Kubelka-Munk K/S Spectral Pigment Mixing (M9.3).
+ * Yellow (#ffeb00) + Blue (#0044ff) mixes into vivid natural green without turning muddy grey.
+ */
+export function mixKubelkaMunkSpectral(c1: RgbColor, c2: RgbColor, t: number): RgbColor {
+  const ratio = clamp01(t);
+  if (ratio <= 0) return { ...c1 };
+  if (ratio >= 1) return { ...c2 };
+
+  const s1 = linearRgbToSpectrum6(
+    srgbToLinear(clamp01(c1.r / 255)),
+    srgbToLinear(clamp01(c1.g / 255)),
+    srgbToLinear(clamp01(c1.b / 255)),
+  );
+  const s2 = linearRgbToSpectrum6(
+    srgbToLinear(clamp01(c2.r / 255)),
+    srgbToLinear(clamp01(c2.g / 255)),
+    srgbToLinear(clamp01(c2.b / 255)),
+  );
+
+  const mixedSpec: [number, number, number, number, number, number] = [0, 0, 0, 0, 0, 0];
+  for (let i = 0; i < 6; i++) {
+    const ks1 = reflectanceToKS(s1[i]);
+    const ks2 = reflectanceToKS(s2[i]);
+    const ksMix = (1 - ratio) * ks1 + ratio * ks2;
+    mixedSpec[i] = ksToReflectance(ksMix);
+  }
+
+  const [lr, lg, lb] = spectrum6ToLinearRgb(mixedSpec);
+  const kmR = linearToSrgb(lr) * 255;
+  const kmG = linearToSrgb(lg) * 255;
+  const kmB = linearToSrgb(lb) * 255;
+
+  // Mild OKLab lightness preservation so mid-mixes stay luminous like real artist pigments
+  const lab1 = rgbToOklab(c1.r, c1.g, c1.b);
+  const lab2 = rgbToOklab(c2.r, c2.g, c2.b);
+  const targetL = (1 - ratio) * lab1.L + ratio * lab2.L;
+  const labKm = rgbToOklab(kmR, kmG, kmB);
+  const balancedL = Math.max(labKm.L, labKm.L * 0.62 + targetL * 0.38);
+  const finalRgb = oklabToRgb(balancedL, labKm.a, labKm.b);
+
+  const a1 = c1.a ?? 1;
+  const a2 = c2.a ?? 1;
+  return {
+    r: finalRgb.r,
+    g: finalRgb.g,
+    b: finalRgb.b,
+    a: a1 + (a2 - a1) * ratio,
+  };
+}
+
+export interface KubelkaWetStepInput {
+  reservoir: RgbColor | null;
+  foreground: RgbColor;
+  sampledCanvas: RgbColor | null;
+  sampledAlpha: number;
+  pressure: number;
+  strokeDistancePx: number;
+  /** Deterministic paper height sample at dab position [0..1] (0 = valley, 1 = peak) */
+  paperHeight: number;
+  config: KubelkaWetPaintConfigV3;
+}
+
+export interface KubelkaWetStepResult {
+  nextReservoir: RgbColor;
+  dabColor: RgbColor;
+  alphaMultiplier: number;
+  edgePoolStrength: number;
+  remainingCharge: number;
+}
+
+/**
+ * Deterministic procedural paper tooth height [0..1] for wet-paint granulation & dry-brush break.
+ */
+export function samplePaperGrainHeight(x: number, y: number, scale = 1): number {
+  const s = Math.max(0.25, scale);
+  const sx = x * 0.19 / s;
+  const sy = y * 0.19 / s;
+  const wave1 = Math.sin(sx * 1.7 + Math.cos(sy * 1.3)) * 0.5 + 0.5;
+  const wave2 = Math.cos(sy * 2.9 - Math.sin(sx * 2.1)) * 0.5 + 0.5;
+  const fine = Math.sin((sx + sy) * 5.3) * 0.5 + 0.5;
+  return clamp01(wave1 * 0.48 + wave2 * 0.34 + fine * 0.18);
+}
+
+/**
+ * 4D Kubelka-Munk Wet Paint & Paper Grain Coupling Step (M9.3):
+ * Combines Charge, Dilution, WetMix, and PaperDeposition with K/S spectral mixing.
+ */
+export function stepKubelkaWetMix(input: KubelkaWetStepInput): KubelkaWetStepResult {
+  const { foreground, sampledCanvas, config } = input;
+  const charge = clamp01(config.charge);
+  const dilution = clamp01(config.dilution);
+  const wetMix = clamp01(config.wetMix);
+  const paperDep = clamp01(config.paperDeposition);
+  const pressure = clamp01(input.pressure);
+  const sampledAlpha = clamp01(input.sampledAlpha);
+  const dist = Math.max(0, Number.isFinite(input.strokeDistancePx) ? input.strokeDistancePx : 0);
+  const paperH = clamp01(input.paperHeight);
+
+  // Remaining brush pigment charge depletes smoothly along stroke distance; higher dilution stretches travel
+  const travelSpan = 160 + charge * 1650 + dilution * 900;
+  const remainingCharge = Math.max(0.05, Math.exp(-dist / travelSpan) * (0.35 + 0.65 * charge));
+
+  let nextReservoir = input.reservoir ?? { ...foreground };
+
+  // 1. Wet spectral pigment pickup from existing canvas paint via Kubelka-Munk K/S
+  if (sampledCanvas && sampledAlpha > 0.01 && wetMix > 0.001) {
+    // Wetter / lower-charge bristles pick up more canvas pigment
+    const pickupRate = Math.min(
+      0.92,
+      wetMix * sampledAlpha * (0.45 + dilution * 0.45) * (1 - remainingCharge * 0.35),
+    );
+    if (pickupRate > 0.001) {
+      nextReservoir = mixKubelkaMunkSpectral(nextReservoir, sampledCanvas, pickupRate);
+    }
+  }
+
+  // 2. Fresh pigment reload from brush belly proportional to remaining charge & pressure
+  const reloadRate = Math.min(0.65, remainingCharge * (1 - dilution * 0.55) * (0.08 + 0.24 * pressure));
+  if (reloadRate > 0.001) {
+    nextReservoir = mixKubelkaMunkSpectral(nextReservoir, foreground, reloadRate);
+  }
+
+  // 3. Paper tooth coupling:
+  //    - High dilution pools pigment into paper valleys (low paperH -> slightly richer)
+  //    - Low dilution / thick paint catches paper peaks (high paperH -> dry-brush texture)
+  const valleyDeposit = 1 - paperH;
+  const toothBias = dilution >= 0.45 ? valleyDeposit : paperH;
+  const grainFactor = 1 - paperDep * 0.55 + paperDep * 0.68 * toothBias;
+
+  // 4. Effective dab opacity & watercolor rim pooling strength
+  const dilutionAlpha = 1 - dilution * 0.62;
+  const alphaMultiplier = Math.max(0.06, Math.min(1.0, remainingCharge * dilutionAlpha * grainFactor * (0.55 + 0.45 * pressure)));
+  const edgePoolStrength = clamp01(dilution * (0.45 + paperDep * 0.55) * (1 - remainingCharge * 0.25));
+
+  // Subtle pigment granulation darkening in valleys when wet watercolor settles into paper grain
+  let dabColor = nextReservoir;
+  if (paperDep > 0.05 && dilution > 0.2) {
+    const granulate = paperDep * dilution * valleyDeposit * 0.22;
+    dabColor = {
+      r: Math.max(0, Math.round(nextReservoir.r * (1 - granulate))),
+      g: Math.max(0, Math.round(nextReservoir.g * (1 - granulate))),
+      b: Math.max(0, Math.round(nextReservoir.b * (1 - granulate))),
+      a: nextReservoir.a,
+    };
+  }
+
+  return {
+    nextReservoir,
+    dabColor,
+    alphaMultiplier,
+    edgePoolStrength,
+    remainingCharge,
+  };
 }
 
 function sameColor(c1: RgbColor, c2: RgbColor): boolean {

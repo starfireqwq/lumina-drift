@@ -517,6 +517,8 @@ export interface SurfacePaintTextures {
   mrMap: THREE.CanvasTexture;
   bumpMap: THREE.CanvasTexture;
   bumpScale: number;
+  normalMap?: THREE.CanvasTexture | null;
+  normalScale?: number;
   revision: number;
 }
 
@@ -846,12 +848,16 @@ export class Scene3DGraph {
 
   private bindPaintTextures(e: Entry, paint: SurfacePaintTextures | null, baseColor: string) {
     if (paint) {
-      const structureChanged = e.material.map !== paint.albedoMap;
+      const nextNormal = (paint.normalMap ?? null) as THREE.CanvasTexture | null;
+      const structureChanged = e.material.map !== paint.albedoMap || e.material.normalMap !== nextNormal;
       e.material.map = paint.albedoMap;
       e.material.roughnessMap = paint.mrMap;
       e.material.metalnessMap = paint.mrMap;
       e.material.bumpMap = paint.bumpMap;
       e.material.bumpScale = paint.bumpScale;
+      e.material.normalMap = nextNormal;
+      const ns = paint.normalScale ?? 1.0;
+      e.material.normalScale.set(ns, ns);
       e.material.roughness = 1.0;
       e.material.metalness = 1.0;
       e.material.flatShading = false;
@@ -866,11 +872,12 @@ export class Scene3DGraph {
         e.toonMaterial.needsUpdate = true;
         e.unlitMaterial.needsUpdate = true;
       }
-    } else if (e.material.map !== null) {
+    } else if (e.material.map !== null || e.material.normalMap !== null) {
       e.material.map = null;
       e.material.roughnessMap = null;
       e.material.metalnessMap = null;
       e.material.bumpMap = null;
+      e.material.normalMap = null;
       e.material.roughness = 0.82;
       e.material.metalness = 0.04;
       e.material.color.set(baseColor);

@@ -5,7 +5,7 @@ import {
   type StoredTileCompression,
   type TileData,
 } from '@atelier/shared';
-import { applyColorOutline, type OutlineSettings } from '../engine/colorOutline';
+import { applyColorOutline, applyErasePreserveOutline, type OutlineSettings } from '../engine/colorOutline';
 import { bucketMask, paintGradientTiles, type GradientPaint } from '../engine/rasterToolPixels';
 
 /** Commit work off the main thread: LZ4 / ltile codecs for tiles, and outline-brush rings */
@@ -22,6 +22,7 @@ type Request =
       kind: 'outline';
       color: string;
       outline: OutlineSettings;
+      erasePreserve?: boolean;
       /** px: a bw×bh window around a w×h tile that starts at (ox, oy) inside it */
       regions: Array<{ px: Uint8Array; bw: number; bh: number; ox: number; oy: number; w: number; h: number }>;
     };
@@ -105,7 +106,10 @@ self.onmessage = ({ data }: MessageEvent<Request>) => {
       return;
     }
     const rings = data.regions.map((r) => {
-      if (!applyColorOutline(r.px, r.bw, r.bh, data.color, data.outline)) return null;
+      const changed = data.erasePreserve
+        ? applyErasePreserveOutline(r.px, r.bw, r.bh, data.outline)
+        : applyColorOutline(r.px, r.bw, r.bh, data.color, data.outline);
+      if (!changed) return null;
       const out = new Uint8Array(r.w * r.h * 4);
       for (let y = 0; y < r.h; y++) {
         const src = ((y + r.oy) * r.bw + r.ox) * 4;

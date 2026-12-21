@@ -15,6 +15,7 @@ import type { BrushTarget, Rect } from './LayerManager';
 import { materialBrushStore } from './materialBrush';
 import { renderFoilPatchRgba } from './foilEnvReflection';
 import {
+  applyGradientMapToTipRgba,
   blendPigmentColors,
   computeWetEdgeParams,
   evaluateColorDynamics,
@@ -34,10 +35,13 @@ import {
   MIN_BRUSH_SPACING,
   PressureCurveConfig,
   PressureCurveType,
+  renderTangentNormalStampRgba,
   RgbColor,
   rgbToHex,
   rgbToHsl,
+  samplePaperGrainHeight,
   selectBrushTipIndex,
+  stepKubelkaWetMix,
   stepPigmentReservoir,
   type BrushColorDynamicsConfig,
   type BrushDynamicsConfig,
@@ -47,12 +51,14 @@ import {
   type BrushTipPlayMode,
   type DualBrushBlendMode,
   type DualTipShape,
+  type GradientMapTipConfigV3,
   type ParametricTipConfigV3,
   type PigmentBlendModel,
   type StabilizerConfigV3,
   type StabilizerMode,
   type StrokeEndingStyle,
   type StrokeTaperConfig,
+  type TangentNormalConfigV3,
 } from '@atelier/shared';
 import { RulerManager } from './RulerManager';
 import { computeBrushPreviewDabs, DEFAULT_BRUSH_PROPERTIES } from './brushPreviewProfile';
@@ -408,6 +414,8 @@ export class BrushRenderer {
   private previewMode = false;
   /** Brush Engine v3 procedural parametric tip cache & reusable vector overlay graphics */
   private parametricTipCache = new Map<string, Texture>();
+  private tangentNormalTipCache = new Map<string, Texture>();
+  private gradientMapTipCache = new Map<string, Texture>();
   private v3Graphics = new Graphics();
 
   constructor(renderer: Renderer) {
@@ -600,6 +608,133 @@ export class BrushRenderer {
       }),
     });
     this.parametricTipCache.set(key, tex);
+    return tex;
+  }
+
+  private getOrCreateTangentNormalTipTexture(
+    cfg: TangentNormalConfigV3,
+    tangentAngleRad: number,
+    tiltX: number,
+    tiltY: number,
+    pressure: number,
+  ): Texture {
+    const qAngle = Math.round((tangentAngleRad * 180) / Math.PI / 12) * 12;
+    const qTx = Math.round(tiltX * 8) / 8;
+    const qTy = Math.round(tiltY * 8) / 8;
+    const qP = Math.round(pressure * 4) / 4;
+    const key = `${cfg.profile}_${cfg.strength.toFixed(2)}_${cfg.tiltInfluence.toFixed(2)}_${cfg.tangentFollow.toFixed(2)}_${cfg.hardness.toFixed(2)}_${cfg.invertY ? 1 : 0}_${qAngle}_${qTx}_${qTy}_${qP}`;
+    const existing = this.tangentNormalTipCache.get(key);
+    if (existing) return existing;
+    if (this.tangentNormalTipCache.size > 48) {
+      const oldest = this.tangentNormalTipCache.keys().next().value;
+      if (oldest) {
+        this.tangentNormalTipCache.get(oldest)?.destroy(true);
+        this.tangentNormalTipCache.delete(oldest);
+      }
+    }
+    const res = 64;
+    const straight = renderTangentNormalStampRgba(res, cfg, {
+      tangentAngleRad: (qAngle * Math.PI) / 180,
+      tiltX: qTx,
+      tiltY: qTy,
+      pressure: qP,
+    });
+    const premul = new Uint8Array(res * res * 4);
+    for (let i = 0; i < straight.length; i += 4) {
+      const a = straight[i + 3];
+      const af = a / 255;
+      premul[i] = Math.round(straight[i] * af);
+      premul[i + 1] = Math.round(straight[i + 1] * af);
+      premul[i + 2] = Math.round(straight[i + 2] * af);
+      premul[i + 3] = a;
+    }
+    const tex = new Texture({
+      source: new BufferImageSource({
+        resource: premul,
+        width: res,
+        height: res,
+        format: 'rgba8unorm',
+        alphaMode: 'premultiplied-alpha',
+      }),
+    });
+    this.tangentNormalTipCache.set(key, tex);
+    return tex;
+  }
+
+  private getOrCreateGradientMapTipTexture(
+    cfg: GradientMapTipConfigV3,
+    fgRgb: RgbColor,
+    bgRgb: RgbColor,
+    hardness: number,
+    parametricCfg?: ParametricTipConfigV3 | null,
+  ): Texture {
+    const qFg = `${(fgRgb.r >> 2) << 2},${(fgRgb.g >> 2) << 2},${(fgRgb.b >> 2) << 2}`;
+    const qBg = `${(bgRgb.r >> 2) << 2},${(bgRgb.g >> 2) << 2},${(bgRgb.b >> 2) << 2}`;
+    const stopSig = cfg.mode === 'fg_bg' ? 'fgbg' : `${cfg.preset}_${cfg.stops.map((s) => `${s.pos.toFixed(2)}:${s.color}`).join(',')}`;
+    const paramSig = parametricCfg?.enabled ? `${parametricCfg.shape}_${parametricCfg.spikes}_${parametricCfg.hollow.toFixed(2)}` : `h${hardness.toFixed(2)}`;
+    const key = `${stopSig}_${cfg.reverse ? 1 : 0}_${cfg.contrast.toFixed(2)}_${cfg.useAlphaAsHeight ? 1 : 0}_${qFg}_${qBg}_${paramSig}`;
+    const existing = this.gradientMapTipCache.get(key);
+    if (existing) return existing;
+    if (this.gradientMapTipCache.size > 48) {
+      const oldest = this.gradientMapTipCache.keys().next().value;
+      if (oldest) {
+        this.gradientMapTipCache.get(oldest)?.destroy(true);
+        this.gradientMapTipCache.delete(oldest);
+      }
+    }
+    const res = 64;
+    const baseGray = new Uint8ClampedArray(res * res * 4);
+    if (parametricCfg?.enabled) {
+      const alphaMask = generateParametricTipAlpha(res, parametricCfg);
+      for (let i = 0; i < alphaMask.length; i++) {
+        const a = alphaMask[i];
+        const o = i * 4;
+        baseGray[o] = 255;
+        baseGray[o + 1] = 255;
+        baseGray[o + 2] = 255;
+        baseGray[o + 3] = a;
+      }
+    } else {
+      const half = (res - 1) * 0.5;
+      const soft = Math.max(0.08, 1 - hardness * 0.85);
+      for (let y = 0; y < res; y++) {
+        const v = (y - half) / half;
+        for (let x = 0; x < res; x++) {
+          const u = (x - half) / half;
+          const r = Math.hypot(u, v);
+          if (r >= 1) continue;
+          const edge = r <= 1 - soft ? 1 : Math.max(0, Math.min(1, (1 - r) / soft));
+          const a = Math.round(edge * edge * (3 - 2 * edge) * 255);
+          // Radial dome luminance so gradient maps cleanly from outer edge (0) to core (1)
+          const luma = Math.round(Math.max(0, Math.min(1, 1 - r * 0.92)) * 255);
+          const o = (y * res + x) * 4;
+          baseGray[o] = luma;
+          baseGray[o + 1] = luma;
+          baseGray[o + 2] = luma;
+          baseGray[o + 3] = a;
+        }
+      }
+    }
+    const mapped = applyGradientMapToTipRgba(baseGray, fgRgb, bgRgb, cfg);
+    const premul = new Uint8Array(res * res * 4);
+    for (let i = 0; i < mapped.length; i += 4) {
+      const a = mapped[i + 3];
+      const af = a / 255;
+      premul[i] = Math.round(mapped[i] * af);
+      premul[i + 1] = Math.round(mapped[i + 1] * af);
+      premul[i + 2] = Math.round(mapped[i + 2] * af);
+      premul[i + 3] = a;
+    }
+    const tex = new Texture({
+      source: new BufferImageSource({
+        resource: premul,
+        width: res,
+        height: res,
+        format: 'rgba8unorm',
+        alphaMode: 'premultiplied-alpha',
+      }),
+    });
+    this.gradientMapTipCache.set(key, tex);
     return tex;
   }
 
@@ -1139,8 +1274,9 @@ export class BrushRenderer {
     const v3 = v3Active ? normalizeBrushEngineV3(v3Raw) : null;
     const v3Mode = v3?.mode ?? 'standard';
     const isColorSmudgeV3 = localPaint && v3Mode === 'color_smudge';
+    const isKubelkaWetV3 = localPaint && Boolean(v3?.kubelkaWet.enabled);
     const isCloneOrFilterV3 = localPaint && (v3Mode === 'clone' || v3Mode === 'filter');
-    const usesMixer = (colorMixing > 0 || isColorSmudgeV3 || isCloneOrFilterV3) && antiAlias !== 'none';
+    const usesMixer = (colorMixing > 0 || isColorSmudgeV3 || isKubelkaWetV3 || isCloneOrFilterV3) && antiAlias !== 'none';
     const antialiasFineInk = engine && !isEraser && !isPencil && !airbrush && hardness >= 0.85 &&
       antiAlias !== 'none' && !customTip && multiTipCount === 0 && !shaped && roundness === 1 && colorMixing === 0 && !v3Active;
     // Match StrokeWorkerEngine.initStroke and spacingForSize for procedural tips.
@@ -1201,8 +1337,11 @@ export class BrushRenderer {
     const under = useTileMixer && !mixerTileReader && targetRT instanceof RenderTexture
       ? this.readBox(targetRT, bx, by, bw, bh) : null;
     const brushRgb = hexToRgb(baseColorHex);
-    const secondaryRgb = hasColorDynamics && ((colorDynamics?.fgBgMix ?? props.fgBgMix ?? 0) > 0 || colorDynamics?.fgBgGradient)
-      ? hexToRgb(props.secondaryColor || '#FFFFFF') : null;
+    const needsSecondary = Boolean(
+      (hasColorDynamics && ((colorDynamics?.fgBgMix ?? props.fgBgMix ?? 0) > 0 || colorDynamics?.fgBgGradient || (colorDynamics?.fgBgJitter ?? 0) > 0 || (colorDynamics?.strokeFgBgJitter ?? 0) > 0))
+      || (v3?.gradientMapTip.enabled),
+    );
+    const secondaryRgb = needsSecondary ? hexToRgb(props.secondaryColor || '#FFFFFF') : null;
     const mixColor = (a: RgbColor, b: RgbColor, t: number) =>
       blendPigmentColors(a, b, t, pigmentBlendMode, pigmentStrength);
 
@@ -1452,30 +1591,47 @@ export class BrushRenderer {
           }
         }
         const sampledRgb = sumW > 0 ? { r: sumR / sumW, g: sumG / sumW, b: sumB / sumW } : null;
-        const effMix = smudgeCfg ? Math.min(1, smudgeCfg.smudgeRate * smMatrixMod) : colorMixing;
-        const effAmount = smudgeCfg ? smudgeCfg.colorRate : paintAmount;
-        const effStretch = smudgeCfg ? smudgeCfg.smudgeLength : colorStretch;
-        const effMixMode: BrushMixMode = smudgeCfg
-          ? (smudgeCfg.mode === 'dulling' ? 'blend' : 'smudge')
-          : mixMode;
-        const result = stepPigmentReservoir(stroke.reservoirColor, targetRgb, sampledRgb, {
-          mixMode: effMixMode,
-          pigmentBlendMode,
-          pigmentStrength,
-          colorMixing: effMix,
-          paintAmount: effAmount,
-          colorStretch: effStretch,
-          pressure,
-          sampledAlpha: sumW / offsets.length,
-          strokeDistancePx: stroke.strokeDistancePx,
-          chargeDepletion,
-          hasSampledSmudge: stroke.smudgeSampled,
-        });
-        stroke.reservoirColor = result.nextReservoir;
-        stroke.smudgeSampled = result.smudgeSampled;
-        if (result.skipDab) continue;
-        dabRgb = result.dabColor;
-        alphaMultiplier = result.alphaMultiplier;
+        if (isKubelkaWetV3 && v3) {
+          const paperH = samplePaperGrainHeight(x, y, props.textureScale ?? 1);
+          const kmResult = stepKubelkaWetMix({
+            reservoir: stroke.reservoirColor,
+            foreground: targetRgb,
+            sampledCanvas: sampledRgb,
+            sampledAlpha: sumW / offsets.length,
+            pressure,
+            strokeDistancePx: stroke.strokeDistancePx,
+            paperHeight: paperH,
+            config: v3.kubelkaWet,
+          });
+          stroke.reservoirColor = kmResult.nextReservoir;
+          dabRgb = kmResult.dabColor;
+          alphaMultiplier = kmResult.alphaMultiplier;
+        } else {
+          const effMix = smudgeCfg ? Math.min(1, smudgeCfg.smudgeRate * smMatrixMod) : colorMixing;
+          const effAmount = smudgeCfg ? smudgeCfg.colorRate : paintAmount;
+          const effStretch = smudgeCfg ? smudgeCfg.smudgeLength : colorStretch;
+          const effMixMode: BrushMixMode = smudgeCfg
+            ? (smudgeCfg.mode === 'dulling' ? 'blend' : 'smudge')
+            : mixMode;
+          const result = stepPigmentReservoir(stroke.reservoirColor, targetRgb, sampledRgb, {
+            mixMode: effMixMode,
+            pigmentBlendMode,
+            pigmentStrength,
+            colorMixing: effMix,
+            paintAmount: effAmount,
+            colorStretch: effStretch,
+            pressure,
+            sampledAlpha: sumW / offsets.length,
+            strokeDistancePx: stroke.strokeDistancePx,
+            chargeDepletion,
+            hasSampledSmudge: stroke.smudgeSampled,
+          });
+          stroke.reservoirColor = result.nextReservoir;
+          stroke.smudgeSampled = result.smudgeSampled;
+          if (result.skipDab) continue;
+          dabRgb = result.dabColor;
+          alphaMultiplier = result.alphaMultiplier;
+        }
       } else if (chargeDepletion > 0) {
         const chargeLength = 200 + Math.max(0, Math.min(1, paintAmount)) * 1800;
         alphaMultiplier = Math.max(0.12, Math.exp(-stroke.strokeDistancePx * chargeDepletion / chargeLength));
@@ -1620,6 +1776,55 @@ export class BrushRenderer {
             sub.blendMode = isAlphaLocked && !useScratch ? ('source-atop' as any) : 'normal';
             this.stampBatch.addChild(sub);
           }
+          continue;
+        }
+
+        if (v3 && v3Mode === 'tangent_normal' && !isEraser) {
+          const tiltAngle = strokeAngle;
+          const tX = Math.cos(tiltAngle) * tilt;
+          const tY = Math.sin(tiltAngle) * tilt;
+          const normalTex = this.getOrCreateTangentNormalTipTexture(
+            v3.tangentNormal,
+            strokeAngle,
+            tX,
+            tY,
+            pressure,
+          );
+          const ns = this.spritePool.pop() || new Sprite(normalTex);
+          ns.texture = normalTex;
+          ns.roundPixels = false;
+          ns.anchor.set(0.5);
+          ns.position.set(pt.x, pt.y);
+          ns.width = size;
+          ns.height = size * roundness;
+          ns.rotation = 0;
+          ns.tint = 0xffffff;
+          ns.alpha = effectiveAlpha;
+          ns.blendMode = isAlphaLocked && !useScratch ? ('source-atop' as any) : 'normal';
+          this.stampBatch.addChild(ns);
+          continue;
+        }
+
+        if (v3 && v3.gradientMapTip.enabled && !isEraser && !marker) {
+          const gradTex = this.getOrCreateGradientMapTipTexture(
+            v3.gradientMapTip,
+            dabRgb,
+            secondaryRgb ?? { r: 255, g: 255, b: 255 },
+            hardness,
+            v3.parametricTip.enabled ? v3.parametricTip : null,
+          );
+          const gs = this.spritePool.pop() || new Sprite(gradTex);
+          gs.texture = gradTex;
+          gs.roundPixels = false;
+          gs.anchor.set(0.5);
+          gs.position.set(pt.x, pt.y);
+          gs.width = size;
+          gs.height = size * roundness;
+          gs.rotation = rotation;
+          gs.tint = 0xffffff;
+          gs.alpha = effectiveAlpha;
+          gs.blendMode = isAlphaLocked && !useScratch ? ('source-atop' as any) : 'normal';
+          this.stampBatch.addChild(gs);
           continue;
         }
 

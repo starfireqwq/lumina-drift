@@ -8,6 +8,8 @@ export interface OutlineSettings {
   enabled: boolean;
   width: number; // px
   color: string; // #rrggbb
+  /** When enabled, erasing an outlined shape re-closes the outline around newly exposed interior edges */
+  preserveOnErase?: boolean;
 }
 
 const parseHex = (hex: string): [number, number, number] => {
@@ -229,6 +231,68 @@ export const applyColorOutline = (
     px[i + 1] = Math.round(og * ao + px[i + 1] * (1 - ao));
     px[i + 2] = Math.round(ob * ao + px[i + 2] * (1 - ao));
     px[i + 3] = Math.round(255 * ao + px[i + 3] * (1 - ao));
+    changed = true;
+  }
+  return changed;
+};
+
+/**
+ * Re-closes the outline around newly erased edges of interior fill regions.
+ * Every opaque pixel whose un-premultiplied colour is NOT the outline colour itself is treated as
+ * interior content; a crisp outline ring of `outline.width` px is laid around exposed edges into
+ * transparent / semi-transparent erased pixels without double-outlining existing outline strokes.
+ */
+export const applyErasePreserveOutline = (
+  px: Uint8Array,
+  w: number,
+  h: number,
+  outline: OutlineSettings,
+): boolean => {
+  const [or, og, ob] = parseHex(outline.color);
+  const n = w * h;
+  const INF = 1e9;
+  const dist = new Float32Array(n);
+  const isFill = new Uint8Array(n);
+  let anyFill = false;
+
+  for (let p = 0; p < n; p++) {
+    const i = p * 4;
+    const a = px[i + 3];
+    if (a >= MIN_ALPHA) {
+      const k = 255 / a;
+      const r = px[i] * k;
+      const g = px[i + 1] * k;
+      const b = px[i + 2] * k;
+      const tol = channelTolerance(a) + 6;
+      const matchesOutline =
+        Math.abs(r - or) <= tol &&
+        Math.abs(g - og) <= tol &&
+        Math.abs(b - ob) <= tol;
+      if (!matchesOutline) {
+        isFill[p] = 1;
+        anyFill = true;
+      }
+    }
+    dist[p] = isFill[p] ? 0 : INF;
+  }
+  if (!anyFill) return false;
+  chamfer(dist, w, h);
+
+  let changed = false;
+  const reach = outline.width + 1;
+  for (let p = 0; p < n; p++) {
+    const d = dist[p];
+    if (d === 0 || d >= reach) continue;
+    const i = p * 4;
+    const a = px[i + 3] / 255;
+    const ao = Math.min(1, reach - d);
+    // Only fill where the erased gap or thin anti-aliased fringe needs the new border ring
+    if (a >= ao * 0.98) continue;
+    const add = ao - a;
+    px[i] = Math.min(255, Math.round(px[i] + or * add));
+    px[i + 1] = Math.min(255, Math.round(px[i + 1] + og * add));
+    px[i + 2] = Math.min(255, Math.round(px[i + 2] + ob * add));
+    px[i + 3] = Math.min(255, Math.round(255 * ao));
     changed = true;
   }
   return changed;

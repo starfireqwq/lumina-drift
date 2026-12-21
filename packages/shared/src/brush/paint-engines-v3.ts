@@ -18,6 +18,21 @@ import {
   normalizeDynamicSpringV3,
   type DynamicSpringConfig,
 } from './dynamic-spring';
+import {
+  DEFAULT_TANGENT_NORMAL_V3,
+  normalizeTangentNormalV3,
+  type TangentNormalConfigV3,
+} from './tangent-normal';
+import {
+  DEFAULT_GRADIENT_MAP_TIP_V3,
+  normalizeGradientMapTipV3,
+  type GradientMapTipConfigV3,
+} from './gradient-tip';
+import {
+  DEFAULT_KUBELKA_WET_PAINT_V3,
+  normalizeKubelkaWetPaintV3,
+  type KubelkaWetPaintConfigV3,
+} from '../color/pigment-blend';
 
 export type PaintOpModeV3 =
   | 'standard'
@@ -30,7 +45,8 @@ export type PaintOpModeV3 =
   | 'silhouette'
   | 'impasto'
   | 'ribbon'
-  | 'particle';
+  | 'particle'
+  | 'tangent_normal';
 
 export type SensorSourceV3 =
   | 'pressure'
@@ -214,6 +230,9 @@ export interface BrushEngineV3Config {
   parametricTip?: Partial<ParametricTipConfigV3>;
   ribbonParticle?: Partial<RibbonParticleConfigV3>;
   dynamicSpring?: Partial<DynamicSpringConfig>;
+  tangentNormal?: Partial<TangentNormalConfigV3>;
+  gradientMapTip?: Partial<GradientMapTipConfigV3>;
+  kubelkaWet?: Partial<KubelkaWetPaintConfigV3>;
 }
 
 const clamp = (v: number, lo: number, hi: number): number =>
@@ -302,6 +321,7 @@ export const VALID_PAINTOP_MODES_V3: readonly PaintOpModeV3[] = [
   'impasto',
   'ribbon',
   'particle',
+  'tangent_normal',
 ] as const;
 
 export function normalizePaintOpModeV3(raw: unknown): PaintOpModeV3 {
@@ -322,6 +342,9 @@ export interface NormalizedBrushEngineV3 {
   parametricTip: ParametricTipConfigV3;
   ribbonParticle: RibbonParticleConfigV3;
   dynamicSpring: DynamicSpringConfig;
+  tangentNormal: TangentNormalConfigV3;
+  gradientMapTip: GradientMapTipConfigV3;
+  kubelkaWet: KubelkaWetPaintConfigV3;
 }
 
 export function normalizeBrushEngineV3(raw?: Partial<BrushEngineV3Config> | null): NormalizedBrushEngineV3 {
@@ -408,6 +431,9 @@ export function normalizeBrushEngineV3(raw?: Partial<BrushEngineV3Config> | null
       particleSizeJitter: clamp(rp.particleSizeJitter ?? DEFAULT_RIBBON_PARTICLE_V3.particleSizeJitter, 0, 1),
     },
     dynamicSpring: normalizeDynamicSpringV3(r.dynamicSpring ?? DEFAULT_DYNAMIC_SPRING_V3),
+    tangentNormal: normalizeTangentNormalV3(r.tangentNormal ?? DEFAULT_TANGENT_NORMAL_V3),
+    gradientMapTip: normalizeGradientMapTipV3(r.gradientMapTip ?? DEFAULT_GRADIENT_MAP_TIP_V3),
+    kubelkaWet: normalizeKubelkaWetPaintV3(r.kubelkaWet ?? DEFAULT_KUBELKA_WET_PAINT_V3),
   };
 }
 
@@ -415,6 +441,8 @@ export function isEngineV3Active(raw?: Partial<BrushEngineV3Config> | null): boo
   if (!raw) return false;
   if (raw.mode && raw.mode !== 'standard') return true;
   if (raw.parametricTip?.enabled) return true;
+  if (raw.gradientMapTip?.enabled) return true;
+  if (raw.kubelkaWet?.enabled) return true;
   if (raw.sensorMatrix && Object.keys(raw.sensorMatrix).length > 0) return true;
   return false;
 }

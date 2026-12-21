@@ -24,6 +24,8 @@ export * from './brush/pressure-curve';
 export * from './brush/brush-dynamics';
 export * from './brush/stroke-taper-v3';
 export * from './brush/paint-engines-v3';
+export * from './brush/tangent-normal';
+export * from './brush/gradient-tip';
 export * from './brush/dynamic-spring';
 export * from './brush/stabilizer';
 export * from './brush/pixelPerfect';

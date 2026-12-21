@@ -1,10 +1,12 @@
 import React, { useState, useSyncExternalStore } from 'react';
 import {
   DEFAULT_STABILIZER_V3,
+  GRADIENT_TIP_PRESETS,
   normalizeBrushEngineV3,
   normalizeStabilizerMode,
   normalizeStrokeEndingStyle,
   type BrushEngineV3Config,
+  type GradientTipPresetId,
   type LocalFilterBrushKindV3,
   type PaintOpModeV3,
   type ParametricTipShapeV3,
@@ -14,8 +16,11 @@ import {
   type StabilizerConfigV3,
   type StabilizerMode,
   type StrokeEndingStyle,
+  type TangentNormalProfileV3,
 } from '@atelier/shared';
 import type { BrushProperties } from '../engine/BrushRenderer';
+import { dispatchBindNormalLayerTo3D, normalPreviewStore } from '../engine/normalPreviewStore';
+import { LightSphereControl } from './reference3d/LightSphereControl';
 import {
   getGlobalStrokeEndingStyle,
   getMouseLiveTaper,
@@ -104,6 +109,8 @@ export const BrushEngineV3Controls: React.FC<BrushEngineV3ControlsProps> = React
   const { t } = useI18n();
   const bv3 = t.brushV3;
   const bm5 = t.brushM5;
+  const bm9 = t.brushM9;
+  const normalPreview = useSyncExternalStore(normalPreviewStore.subscribe, normalPreviewStore.get, normalPreviewStore.get);
   const brushExp = useSyncExternalStore(subscribeBrushExperience, getBrushExperienceState, getBrushExperienceState);
   const [deviceTab, setDeviceTab] = useState<'mouse' | 'touch'>('mouse');
   const [sensorTarget, setSensorTarget] = useState<SensorTargetV3>('size');
@@ -183,6 +190,7 @@ export const BrushEngineV3Controls: React.FC<BrushEngineV3ControlsProps> = React
     { id: 'silhouette', label: bv3.opSilhouette },
     { id: 'ribbon', label: bv3.opRibbon },
     { id: 'particle', label: bv3.opParticle },
+    { id: 'tangent_normal', label: bm9.opTangentNormal },
     { id: 'clone', label: bv3.opClone },
     { id: 'filter', label: bv3.opFilter },
   ];
@@ -672,6 +680,176 @@ export const BrushEngineV3Controls: React.FC<BrushEngineV3ControlsProps> = React
                 onChange={(particleSizeJitter) => patchV3({ ribbonParticle: { ...v3.ribbonParticle, particleSizeJitter } })} />
             </div>
           )}
+
+          {v3.mode === 'tangent_normal' && (
+            <div className="space-y-2 pt-1.5 border-t border-neutral-800/80" data-testid="brush-v3-tangent-normal-section">
+              <div className="grid grid-cols-2 gap-1">
+                {([
+                  ['dome', bm9.normalProfileDome],
+                  ['ridge', bm9.normalProfileRidge],
+                  ['bevel', bm9.normalProfileBevel],
+                  ['tilt_follow', bm9.normalProfileTilt],
+                ] as readonly [TangentNormalProfileV3, string][]).map(([pid, plabel]) => (
+                  <Chip
+                    key={pid}
+                    testId={`normal-profile-${pid}`}
+                    active={v3.tangentNormal.profile === pid}
+                    label={plabel}
+                    onClick={() => patchV3({ tangentNormal: { ...v3.tangentNormal, profile: pid } })}
+                  />
+                ))}
+              </div>
+              <SliderRow label={bm9.normalStrength} value={v3.tangentNormal.strength} min={0.1} max={2.0} step={0.05} unit="x"
+                onChange={(strength) => patchV3({ tangentNormal: { ...v3.tangentNormal, strength } })} />
+              <SliderRow label={bm9.normalTiltInfluence} value={v3.tangentNormal.tiltInfluence} min={0} max={1}
+                onChange={(tiltInfluence) => patchV3({ tangentNormal: { ...v3.tangentNormal, tiltInfluence } })} />
+              <SliderRow label={bm9.normalTangentFollow} value={v3.tangentNormal.tangentFollow} min={0} max={1}
+                onChange={(tangentFollow) => patchV3({ tangentNormal: { ...v3.tangentNormal, tangentFollow } })} />
+              <SliderRow label={bm9.normalHardness} value={v3.tangentNormal.hardness} min={0.05} max={1}
+                onChange={(hardness) => patchV3({ tangentNormal: { ...v3.tangentNormal, hardness } })} />
+              <label className="flex items-center justify-between text-[10px] text-neutral-300">
+                <span>{bm9.normalInvertY}</span>
+                <input
+                  type="checkbox"
+                  data-testid="normal-invert-y"
+                  checked={v3.tangentNormal.invertY}
+                  onChange={(e) => {
+                    const invertY = e.target.checked;
+                    patchV3({ tangentNormal: { ...v3.tangentNormal, invertY } });
+                    normalPreviewStore.patch({ invertY });
+                  }}
+                />
+              </label>
+
+              {/* Live 2.5D Interactive Light Sphere Preview */}
+              <div className="rounded-lg border border-neutral-800 bg-neutral-950/60 p-2 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[10px] font-semibold text-indigo-300">{bm9.normalPreview25D}</span>
+                  <AtelierSwitch
+                    testId="normal-25d-preview-toggle"
+                    checked={normalPreview.enabled}
+                    label={bm9.normalPreview25D}
+                    onChange={(enabled) => normalPreviewStore.patch({ enabled, invertY: v3.tangentNormal.invertY })}
+                  />
+                </div>
+                <div className="flex items-center gap-2">
+                  <LightSphereControl
+                    size={84}
+                    light={normalPreview.light}
+                    onChangeDirection={(azimuth, elevation) => {
+                      normalPreviewStore.setLightDirection(azimuth, elevation);
+                      if (!normalPreview.enabled) normalPreviewStore.patch({ enabled: true });
+                    }}
+                  />
+                  <div className="min-w-0 flex-1 space-y-1.5">
+                    <div className="text-[10px] text-neutral-400">
+                      {bm9.lightDirectionHint} ({normalPreview.light.azimuth}° / {normalPreview.light.elevation}°)
+                    </div>
+                    <SliderRow
+                      label={bm9.normalSpecular}
+                      value={normalPreview.specular}
+                      min={0}
+                      max={1}
+                      onChange={(specular) => normalPreviewStore.patch({ specular })}
+                    />
+                    <button
+                      type="button"
+                      data-testid="normal-bind-3d-btn"
+                      onClick={() => dispatchBindNormalLayerTo3D()}
+                      className="w-full rounded bg-indigo-600/90 px-2 py-1 text-[10px] font-medium text-white hover:bg-indigo-500"
+                    >
+                      {bm9.bindTo3DNormalBtn}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* M9.2 Gradient-Map Dynamic Brush Tip */}
+          <div className="pt-1.5 border-t border-neutral-800/80 space-y-1.5" data-testid="brush-v3-gradient-tip-section">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[10px] font-semibold text-neutral-200">{bm9.gradientTipTitle}</span>
+              <AtelierSwitch
+                testId="brush-v3-gradient-tip-toggle"
+                checked={v3.gradientMapTip.enabled}
+                label={bm9.gradientTipTitle}
+                onChange={(enabled) => patchV3({ gradientMapTip: { ...v3.gradientMapTip, enabled } })}
+              />
+            </div>
+            {v3.gradientMapTip.enabled && (
+              <div className="space-y-1.5">
+                <div className="grid grid-cols-3 gap-1">
+                  {([
+                    ['fg_bg', bm9.gradientPresetFgBg],
+                    ['petal_rose', bm9.gradientPresetPetal],
+                    ['flame_ember', bm9.gradientPresetFlame],
+                    ['aurora_neon', bm9.gradientPresetAurora],
+                    ['feather_gold', bm9.gradientPresetFeather],
+                  ] as readonly [GradientTipPresetId, string][]).map(([gid, glabel]) => (
+                    <Chip
+                      key={gid}
+                      testId={`gradient-tip-preset-${gid}`}
+                      active={v3.gradientMapTip.preset === gid}
+                      label={glabel}
+                      onClick={() => {
+                        const mode = gid === 'fg_bg' ? 'fg_bg' : 'custom';
+                        const stops = gid !== 'fg_bg' && gid !== 'custom'
+                          ? [...GRADIENT_TIP_PRESETS[gid]]
+                          : v3.gradientMapTip.stops;
+                        patchV3({ gradientMapTip: { ...v3.gradientMapTip, mode, preset: gid, stops } });
+                      }}
+                    />
+                  ))}
+                </div>
+                <SliderRow label={bm9.gradientContrast} value={v3.gradientMapTip.contrast} min={0.3} max={3.0} step={0.05} unit="x"
+                  onChange={(contrast) => patchV3({ gradientMapTip: { ...v3.gradientMapTip, contrast } })} />
+                <label className="flex items-center justify-between text-[10px] text-neutral-300">
+                  <span>{bm9.gradientReverse}</span>
+                  <input
+                    type="checkbox"
+                    checked={v3.gradientMapTip.reverse}
+                    onChange={(e) => patchV3({ gradientMapTip: { ...v3.gradientMapTip, reverse: e.target.checked } })}
+                  />
+                </label>
+              </div>
+            )}
+          </div>
+
+          {/* M9.3 Kubelka-Munk Real Spectral Wet-Paint & Paper Grain Coupling */}
+          <div className="pt-1.5 border-t border-neutral-800/80 space-y-1.5" data-testid="brush-v3-kubelka-wet-section">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[10px] font-semibold text-neutral-200">{bm9.kubelkaWetTitle}</span>
+              <AtelierSwitch
+                testId="brush-v3-kubelka-wet-toggle"
+                checked={v3.kubelkaWet.enabled}
+                label={bm9.kubelkaWetTitle}
+                onChange={(enabled) => {
+                  patchV3({ kubelkaWet: { ...v3.kubelkaWet, enabled } });
+                  if (enabled && p.pigmentBlendMode !== 'kubelka_munk') {
+                    onChange({ pigmentBlendMode: 'kubelka_munk' });
+                  }
+                }}
+              />
+            </div>
+            {v3.kubelkaWet.enabled && (
+              <div className="space-y-1.5">
+                <p className="text-[10px] text-neutral-400">{bm9.kubelkaWetDesc}</p>
+                <SliderRow label={bm9.kubelkaCharge} value={v3.kubelkaWet.charge} min={0} max={1}
+                  testId="kubelka-charge-slider"
+                  onChange={(charge) => patchV3({ kubelkaWet: { ...v3.kubelkaWet, charge } })} />
+                <SliderRow label={bm9.kubelkaDilution} value={v3.kubelkaWet.dilution} min={0} max={1}
+                  testId="kubelka-dilution-slider"
+                  onChange={(dilution) => patchV3({ kubelkaWet: { ...v3.kubelkaWet, dilution } })} />
+                <SliderRow label={bm9.kubelkaWetMix} value={v3.kubelkaWet.wetMix} min={0} max={1}
+                  testId="kubelka-wetmix-slider"
+                  onChange={(wetMix) => patchV3({ kubelkaWet: { ...v3.kubelkaWet, wetMix } })} />
+                <SliderRow label={bm9.kubelkaPaperDeposition} value={v3.kubelkaWet.paperDeposition} min={0} max={1}
+                  testId="kubelka-paper-slider"
+                  onChange={(paperDeposition) => patchV3({ kubelkaWet: { ...v3.kubelkaWet, paperDeposition } })} />
+              </div>
+            )}
+          </div>
 
           {/* Parametric Tip Generator */}
           <div className="pt-1.5 border-t border-neutral-800/80 space-y-1.5" data-testid="brush-v3-parametric-section">

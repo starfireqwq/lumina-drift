@@ -3,7 +3,7 @@ import { averageSampleBlock, getValuePickerSettings, sampleRect } from '../../va
 import { compositeOver, loadReferenceLayerIds } from '../../../engine/color/eyedropperSample';
 import { Sprite, Texture } from 'pixi.js';
 import { DEFAULT_TILE_SIZE, type CanvasModel, type LayerModel, type ScopedUndoOp, type TileData, type ToolType } from '@atelier/shared';
-import { applyColorOutline, OutlineSettings } from '../../../engine/colorOutline';
+import { applyColorOutline, applyErasePreserveOutline, OutlineSettings } from '../../../engine/colorOutline';
 import { applyMagFilter } from '../../../engine/TileAtlas';
 import { compressTiles, outlineRings, type OutlineRegion } from '../../../engine/commitWorkers';
 import type { LayerManager, PixiLayerItem, Rect } from '../../../engine/LayerManager';
@@ -68,9 +68,9 @@ async function readOutlineRegions(lm: LayerManager, layerId: string, boxes: Rect
 export function useBrushTool(ctx: ToolContext) {
   const [outlineBrush, setOutlineBrush] = useState<OutlineSettings>(() => {
     try {
-      return { enabled: false, width: 4, color: '#1f1f2b', ...JSON.parse(localStorage.getItem(OUTLINE_KEY) || '{}') };
+      return { enabled: false, width: 4, color: '#1f1f2b', preserveOnErase: true, ...JSON.parse(localStorage.getItem(OUTLINE_KEY) || '{}') };
     } catch {
-      return { enabled: false, width: 4, color: '#1f1f2b' };
+      return { enabled: false, width: 4, color: '#1f1f2b', preserveOnErase: true };
     }
   });
   const outlineRef = useRef(outlineBrush);
@@ -195,7 +195,12 @@ export function useBrushTool(ctx: ToolContext) {
     const bw = box.x1 - box.x0;
     const bh = box.y1 - box.y0;
     const ringed = region.slice();
-    applyColorOutline(ringed, bw, bh, color, outlineRef.current);
+    const isErasePreview = ctx.currentToolRef.current === 'eraser' || Boolean(ctx.brushPropsRef.current?.isEraser);
+    if (isErasePreview && outlineRef.current.preserveOnErase) {
+      applyErasePreserveOutline(ringed, bw, bh, outlineRef.current);
+    } else {
+      applyColorOutline(ringed, bw, bh, color, outlineRef.current);
+    }
 
     // Write the ring (un-premultiplied) into every preview tile the updated area crosses
     for (let row = Math.floor(upd.y0 / PREVIEW_TILE); row * PREVIEW_TILE < upd.y1; row++) {
@@ -232,7 +237,10 @@ export function useBrushTool(ctx: ToolContext) {
   // Once per frame while drawing (was every 90 ms over the whole stroke)
   const scheduleOutlinePreview = () => {
     const tool = ctx.currentToolRef.current;
-    if (!outlineRef.current.enabled || (tool !== 'brush' && tool !== 'pencil') || ctx.brushPropsRef.current?.isEraser || outlineRafRef.current !== null) return;
+    const isErasing = tool === 'eraser' || Boolean(ctx.brushPropsRef.current?.isEraser);
+    const drawOk = !isErasing && (tool === 'brush' || tool === 'pencil');
+    const eraseOk = isErasing && Boolean(outlineRef.current.preserveOnErase);
+    if (!outlineRef.current.enabled || !(drawOk || eraseOk) || outlineRafRef.current !== null) return;
     outlineRafRef.current = requestAnimationFrame(() => {
       outlineRafRef.current = null;
       drawOutlinePreview();
@@ -488,7 +496,9 @@ export function useBrushTool(ctx: ToolContext) {
     // is part of this op (synced, undone together with the stroke)
     const outline = { ...outlineRef.current };
     const tool = currentToolRef.current;
-    if (!(outline.enabled && !strokeData.isEraser && pts.length > 0 && (tool === 'brush' || tool === 'pencil'))) {
+    const isDrawOutline = outline.enabled && !strokeData.isEraser && pts.length > 0 && (tool === 'brush' || tool === 'pencil');
+    const isEraseOutline = outline.enabled && Boolean(outline.preserveOnErase) && pts.length > 0 && (Boolean(strokeData.isEraser) || tool === 'eraser');
+    if (!(isDrawOutline || isEraseOutline)) {
       clearOutlinePreview();
       takeTiles();
       return;
@@ -520,7 +530,7 @@ export function useBrushTool(ctx: ToolContext) {
       notifyStrokeSettled();
     };
     readOutlineRegions(lm, layerId, rects, strokeData.wrapAround ? canvas : undefined)
-      .then((pxs) => outlineRings(pxs.map((px, i): OutlineRegion => ({ px, bw: rects[i].w, bh: rects[i].h, ox: rects[i].ox, oy: rects[i].oy, w: places[i].w, h: places[i].h })), currentProps.color, outline))
+      .then((pxs) => outlineRings(pxs.map((px, i): OutlineRegion => ({ px, bw: rects[i].w, bh: rects[i].h, ox: rects[i].ox, oy: rects[i].oy, w: places[i].w, h: places[i].h })), currentProps.color, outline, isEraseOutline))
       .then((rings) => {
         if (!stillHere()) return;
         rings.forEach((px, i) => {

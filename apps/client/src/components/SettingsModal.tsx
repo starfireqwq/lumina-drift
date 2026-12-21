@@ -43,7 +43,13 @@ import { ShortcutItem, ShortcutManager, ANIMATION_SHORTCUT_PRESET } from '../eng
 import { localizeShortcut } from '../utils/shortcutLabels';
 import { ThemePicker } from './ThemePicker';
 import { evaluatePressureCurve, type PressureCurveConfig } from '@atelier/shared';
-import { DEFAULT_PRESSURE_CURVE, readStylusPressureCurve, saveStylusPressureCurve } from '../engine/stylusPressure';
+import {
+  DEFAULT_PRESSURE_CURVE,
+  readGlobalPressureSmoothing,
+  readStylusPressureCurve,
+  saveGlobalPressureSmoothing,
+  saveStylusPressureCurve,
+} from '../engine/stylusPressure';
 import {
   checkForAppUpdate,
   getAutoUpdateCheckEnabled,
@@ -390,6 +396,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const testReleaseTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const [pressureReading, setPressureReading] = useState({ raw: 0, mapped: 0, pointerType: '—' });
   const [pressureCurve, setPressureCurve] = useState(() => readStylusPressureCurve() ?? DEFAULT_PRESSURE_CURVE);
+  const [globalPressureSmoothing, setGlobalPressureSmoothing] = useState(() => readGlobalPressureSmoothing());
+  const updateGlobalPressureSmoothing = useCallback((next: number) => {
+    setGlobalPressureSmoothing(next);
+    saveGlobalPressureSmoothing(next);
+  }, []);
   const updatePressureCurve = useCallback((curve: PressureCurveConfig) => {
     setPressureCurve(curve);
     saveStylusPressureCurve(curve);
@@ -1854,6 +1865,23 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
               <div data-settings-section="pressure-test" className="flex flex-col gap-3">
                 <PressureCurveEditor curve={pressureCurve} onChange={updatePressureCurve} />
+                <div className="rounded-xl border border-neutral-800 bg-neutral-900/60 p-3 space-y-1.5">
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <span className="font-semibold text-neutral-200">{t.settings.globalPressureSmoothing}</span>
+                    <span className="font-mono text-[11px] text-indigo-400">{Math.round(globalPressureSmoothing * 100)}%</span>
+                  </div>
+                  <p className="text-[11px] text-neutral-400">{t.settings.globalPressureSmoothingDesc}</p>
+                  <input
+                    type="range"
+                    min={0}
+                    max={100}
+                    step={1}
+                    data-testid="global-pressure-smoothing-slider"
+                    value={Math.round(globalPressureSmoothing * 100)}
+                    onChange={(e) => updateGlobalPressureSmoothing(Number(e.target.value) / 100)}
+                    className="w-full accent-indigo-500 h-1.5 bg-neutral-800 rounded-lg cursor-pointer"
+                  />
+                </div>
                 <div className="flex items-center justify-between">
                   <div>
                     <h4 className="text-xs font-bold text-white flex items-center gap-1.5">

@@ -1199,18 +1199,30 @@ export const ToolOptionsBar: React.FC<ToolOptionsBarProps> = (p) => {
         </>
       )}
 
-      {(t === 'brush' || t === 'pencil' || (isLassoFill && !p.lassoFillErase)) && (
+      {(t === 'brush' || t === 'pencil' || t === 'eraser' || (isLassoFill && !p.lassoFillErase)) && (
         <>
           <Sep />
           <label className="flex shrink-0 items-center gap-1.5 text-[11px] text-neutral-300"
             title={tr.toolOptions.outline}>
-            <input type="checkbox" checked={p.outline.enabled} onChange={(e) => p.onOutline({ enabled: e.target.checked })} />
+            <input type="checkbox" data-testid="outline-brush-toggle" checked={p.outline.enabled} onChange={(e) => p.onOutline({ enabled: e.target.checked })} />
             {tr.toolOptions.outline}
           </label>
           {p.outline.enabled && (
             <>
               <NumberBox label={tr.toolOptions.outlineWidth} value={p.outline.width} min={1} max={40} onCommit={(n) => p.onOutline({ width: n })} width="w-10" suffix="px" />
               <ColorPopoverButton color={p.outline.color} onChange={(color) => p.onOutline({ color })} onPick={p.onPickOutlineColor} label={tr.toolOptions.outlineColor} />
+              <label
+                className="flex shrink-0 items-center gap-1 text-[10px] text-neutral-300"
+                title={tr.toolOptions.outlinePreserveOnEraseHint}
+              >
+                <input
+                  type="checkbox"
+                  data-testid="outline-preserve-on-erase"
+                  checked={p.outline.preserveOnErase !== false}
+                  onChange={(e) => p.onOutline({ preserveOnErase: e.target.checked })}
+                />
+                <span>{tr.toolOptions.outlinePreserveOnErase}</span>
+              </label>
             </>
           )}
         </>

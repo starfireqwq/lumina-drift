@@ -115,7 +115,7 @@ import { useWheelStep } from '../hooks/useWheelStep';
 import { ADJUSTMENT_KIND_ICONS, mergeIncludesAdjustment } from './adjustmentLayerMenu';
 import { layerMergeBlockerKeys, planLayerMerge } from './workspace/layerMergePlan';
 import { LayerPaletteColorControl, LayerPaperRow, LayerTintControls, LayerTintSwatch, type ColorScope } from './LayerColorControls';
-import { LayerEffectsPopover } from './LayerEffectsPopover';
+import { LayerPropertiesPanel } from './LayerPropertiesPanel';
 import { getPaletteContrastColor } from '../utils/layerColorDisplay';
 import { parseLayerOpacityPercent, stepLayerOpacityPercent } from '../utils/layerOpacity';
 import { resolveLayerClipBases } from '../engine/layerHierarchy';
@@ -1620,18 +1620,6 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
             onChangeLocal={onChangeLocalLayerColor}
             onChangeShared={(id, props) => onUpdateLayerProps?.(id, props)}
           />
-          <LayerEffectsPopover
-            labels={t.layers.effects}
-            layer={activeMask ? null : active}
-            disabled={!canEditActive || !onUpdateLayerProps}
-            openSignal={effectsOpenSignal}
-            onPreview={onPreviewLayerEffects}
-            onCommit={(id, effects) => {
-              const target = allLayers.find((l) => l.id === id);
-              if (!target) return;
-              void onUpdateLayerProps?.(id, { meta: { ...(target.meta ?? {}), effects } });
-            }}
-          />
           <button type="button" disabled={!canEditActive} aria-pressed={Boolean(active?.clipToBelow)}
             onClick={() => active && onUpdateLayerProps?.(active.id, { clipToBelow: !active.clipToBelow })}
             title={t.layers.clippingMaskTooltip} aria-label={t.layers.clippingMask} className={iconBtn(Boolean(active?.clipToBelow))}>
@@ -1655,11 +1643,6 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
           <button type="button" disabled={readOnly || !active || !(isOfflineCanvas || activeIsOwner || isAdmin)} aria-pressed={Boolean(active?.isLocked)}
             onClick={() => active && onToggleLock(active)} title={t.layers.lockLayerTooltip} aria-label={t.layers.lockLayerTooltip} className={iconBtn(Boolean(active?.isLocked))}>
             <Lock className="h-3.5 w-3.5" />
-          </button>
-          <button type="button" disabled={!canEditActive || activeIsGroup || activeIsAdjustment} aria-pressed={!activeIsAdjustment && Boolean(active?.screentoneEnabled)}
-            onClick={() => active && !activeIsAdjustment && onUpdateLayerProps?.(active.id, { screentoneEnabled: !active.screentoneEnabled })}
-            title={t.layers.screentoneTooltip} aria-label={t.layers.screentone} className={iconBtn(!activeIsAdjustment && Boolean(active?.screentoneEnabled))}>
-            <Grip className="h-3.5 w-3.5" />
           </button>
           {!activeIsGroup && allGroups.length > 0 && canEditActive && active && (
             <div className="relative">
@@ -1859,26 +1842,18 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
           </div>
         )}
 
-        {!activeIsAdjustment && active?.screentoneEnabled && canEditActive && (
-          <div className="grid grid-cols-3 gap-2 rounded-md border border-neutral-700 bg-neutral-950/50 p-1.5 text-[10px] text-neutral-400">
-            <label className="flex flex-col gap-0.5">{t.layers.screentoneDensity} {active.screentoneLpi ?? 40}
-              <input type="range" min={15} max={100} value={active.screentoneLpi ?? 40} onChange={(e) => onUpdateLayerProps?.(active.id, { screentoneLpi: Number(e.target.value) })} />
-            </label>
-            <label className="flex flex-col gap-0.5">{t.layers.screentoneAngle} {active.screentoneAngle ?? 45}°
-              <input type="range" min={0} max={90} value={active.screentoneAngle ?? 45} onChange={(e) => onUpdateLayerProps?.(active.id, { screentoneAngle: Number(e.target.value) })} />
-            </label>
-            <label className="flex flex-col gap-0.5">{t.layers.screentoneDotScale} {(active.screentoneDotScale ?? 1).toFixed(1)}x
-              <input type="range" min={0.5} max={1.5} step={0.1} value={active.screentoneDotScale ?? 1} onChange={(e) => onUpdateLayerProps?.(active.id, { screentoneDotScale: Number(e.target.value) })} />
-            </label>
-            {onBakeScreentone && (
-              <button type="button" className="col-span-3 rounded bg-neutral-800 py-1 text-[11px] text-neutral-200 hover:bg-neutral-700"
-                onClick={async () => {
-                  if (await atelierConfirm(t.layers.bakeScreentoneConfirm.replace('{name}', active.name), { tone: 'danger', targetWindow: panelWin })) {
-                    onBakeScreentone(active.id, { density: active.screentoneLpi ?? 40, angleRad: ((active.screentoneAngle ?? 45) * Math.PI) / 180, dotScale: active.screentoneDotScale ?? 1 });
-                  }
-                }}>{t.layers.bakeScreentone}</button>
-            )}
-          </div>
+        {!activeIsAdjustment && active && (
+          <LayerPropertiesPanel
+            layer={activeMask ? null : active}
+            disabled={!canEditActive || !onUpdateLayerProps}
+            t={t}
+            panelWin={panelWin}
+            openSignal={effectsOpenSignal}
+            onUpdateLayerProps={onUpdateLayerProps}
+            onPreviewLayerEffects={onPreviewLayerEffects}
+            onBakeScreentone={onBakeScreentone}
+            onOpenFilterMaskModal={(id) => dispatchOpenFilterMask(id)}
+          />
         )}
       </div>
 
@@ -2179,6 +2154,7 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
             const extraEffects = [
               liveLabel,
               !isAdjustment && layer.screentoneEnabled ? t.layers.screentone : null,
+              !isAdjustment && Array.isArray(layer.meta?.filterMasks) && layer.meta.filterMasks.some((m) => m.enabled) ? t.layers.properties.tabFilterMask : null,
               ...(!isOfflineCanvas ? [
                 layer.layerType === 'vector' ? t.layers.vectorLayer : null,
                 layer.layerType === 'text' ? t.layers.textLayer : null,
@@ -2855,13 +2831,15 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
                 <MenuItem testId="layer-menu-smart-patch" label={t.toolsM6.smartPatchMenuItem}
                   disabledReason={readOnly ? (isGuest ? t.layers.guestCannotPaste : t.collab.viewerReadOnlyWarn) : null}
                   onClick={close(() => dispatchOpenSmartPatch())} />
-                <MenuItem testId="layer-menu-filter-mask" label={t.toolsM6.filterMaskMenuItem}
-                  disabledReason={readOnly ? (isGuest ? t.layers.guestCannotPaste : t.collab.viewerReadOnlyWarn) : null}
-                  onClick={close(() => dispatchOpenFilterMask(layer.id))} />
                 <MenuItem testId="layer-menu-channel-ops" label={t.toolsM6.channelOpsMenuItem}
                   disabledReason={readOnly ? (isGuest ? t.layers.guestCannotPaste : t.collab.viewerReadOnlyWarn) : null}
                   onClick={close(() => dispatchOpenChannelOps())} />
               </>
+            )}
+            {layer.layerType !== 'mask' && layer.layerType !== 'adjustment' && (
+              <MenuItem testId="layer-menu-filter-mask" label={t.toolsM6.filterMaskMenuItem}
+                disabledReason={readOnly ? (isGuest ? t.layers.guestCannotPaste : t.collab.viewerReadOnlyWarn) : null}
+                onClick={close(() => dispatchOpenFilterMask(layer.id))} />
             )}
             <MenuItem testId="layer-menu-canvas-snapshots" label={t.canvasSnapshots.menuItem}
               onClick={close(() => dispatchOpenCanvasSnapshots())} />

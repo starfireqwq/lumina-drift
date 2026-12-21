@@ -1,5 +1,5 @@
 import { compressTileBuffer, decompressTileBuffer, readSolidLTileColor, type StoredTileCompression, type TileData } from '@atelier/shared';
-import { applyColorOutline, type OutlineSettings } from './colorOutline';
+import { applyColorOutline, applyErasePreserveOutline, type OutlineSettings } from './colorOutline';
 import { bucketMask, paintGradientTiles, type GradientPaint } from './rasterToolPixels';
 
 /**
@@ -97,8 +97,11 @@ const compressHere = (t: { col: number; row: number; width: number; height: numb
   return { col: t.col, row: t.row, width: t.width, height: t.height, compression, data, byteLength: data.byteLength };
 };
 
-const ringHere = (r: OutlineRegion, color: string, outline: OutlineSettings): Uint8Array | null => {
-  if (!applyColorOutline(r.px, r.bw, r.bh, color, outline)) return null;
+const ringHere = (r: OutlineRegion, color: string, outline: OutlineSettings, erasePreserve = false): Uint8Array | null => {
+  const changed = erasePreserve
+    ? applyErasePreserveOutline(r.px, r.bw, r.bh, outline)
+    : applyColorOutline(r.px, r.bw, r.bh, color, outline);
+  if (!changed) return null;
   const out = new Uint8Array(r.w * r.h * 4);
   for (let y = 0; y < r.h; y++) {
     const src = ((y + r.oy) * r.bw + r.ox) * 4;
@@ -213,15 +216,20 @@ export function warmUpCommitWorkers() {
 export interface OutlineRegion { px: Uint8Array; bw: number; bh: number; ox: number; oy: number; w: number; h: number }
 
 /** The ringed w×h tile for each region, or null where the outline changed nothing */
-export async function outlineRings(regions: OutlineRegion[], color: string, outline: OutlineSettings): Promise<Array<Uint8Array | null>> {
+export async function outlineRings(
+  regions: OutlineRegion[],
+  color: string,
+  outline: OutlineSettings,
+  erasePreserve = false,
+): Promise<Array<Uint8Array | null>> {
   const pool = workers();
   if (pool.length && regions.length) {
     try {
       const parts = chunks(regions, pool.length);
-      return (await Promise.all(parts.map((part, i) => run<Array<Uint8Array | null>>(pool[i], { kind: 'outline', regions: part, color, outline }, [])))).flat();
+      return (await Promise.all(parts.map((part, i) => run<Array<Uint8Array | null>>(pool[i], { kind: 'outline', regions: part, color, outline, erasePreserve }, [])))).flat();
     } catch (err) {
       console.warn('[commitWorkers] outline on the main thread:', err);
     }
   }
-  return regions.map((r) => ringHere(r, color, outline));
+  return regions.map((r) => ringHere(r, color, outline, erasePreserve));
 }

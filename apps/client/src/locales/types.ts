@@ -406,6 +406,8 @@ export interface Translations {
     outline: string;
     outlineWidth: string;
     outlineColor: string;
+    outlinePreserveOnErase: string;
+    outlinePreserveOnEraseHint: string;
     colorRange: string;
     colorRangeTooltip: string;
     quickMask: string;
@@ -1080,6 +1082,21 @@ export interface Translations {
       blendScreen: string;
       blendOverlay: string;
     };
+    properties: {
+      title: string;
+      folderBadge: string;
+      tabBorder: string;
+      tabScreentone: string;
+      tabFilterMask: string;
+      moreEffects: string;
+      folderScopeHint: string;
+      addFilter: string;
+      noFilterMasks: string;
+      editFilterMaskBtn: string;
+      hue: string;
+      saturation: string;
+      intensity: string;
+    };
     adjustment: {
       title: string;
       add: string;
@@ -1598,9 +1615,19 @@ export interface Translations {
     multiTipRandomNoRepeat: string;
     colorScopePerDab: string;
     colorScopePerStroke: string;
+    colorScopeDual: string;
+    strokeTrackTitle: string;
+    stampTrackTitle: string;
+    strokeHueJitter: string;
+    strokeSatJitter: string;
+    strokeLightJitter: string;
+    strokeFgBgJitter: string;
     colorHuePressure: string;
     colorSatPressure: string;
     colorLightPressure: string;
+    colorHueTilt: string;
+    colorSatTilt: string;
+    colorLightTilt: string;
     colorHueGradient: string;
     colorSatGradient: string;
     colorLightGradient: string;
@@ -1610,6 +1637,7 @@ export interface Translations {
     wetEdgeWidth: string;
     wetEdgeDarkness: string;
     pigmentModelLabel: string;
+    pigmentModelKubelkaMunk: string;
     pigmentModelSubtractive: string;
     pigmentModelOklab: string;
     pigmentModelRgb: string;
@@ -3275,6 +3303,8 @@ export interface Translations {
     tabletWaiting: string;
     tabletPending: string;
     stylusPressure: string;
+    globalPressureSmoothing: string;
+    globalPressureSmoothingDesc: string;
     stylusTestArea: string;
     currentPressure: string;
     serverConfig: string;
@@ -5171,6 +5201,7 @@ export interface Translations {
     jointNone: string;
     bend: string;
     camera: string;
+    unifiedPerspective: string;
     linkRuler: string;
     setRulerCamera: string;
     linkedHint: string;
@@ -5919,5 +5950,35 @@ export interface Translations {
     tgtSpacing: string;
     tgtSmudge: string;
     tgtHue: string;
+  };
+  brushM9: {
+    opTangentNormal: string;
+    normalProfileDome: string;
+    normalProfileRidge: string;
+    normalProfileBevel: string;
+    normalProfileTilt: string;
+    normalStrength: string;
+    normalTiltInfluence: string;
+    normalTangentFollow: string;
+    normalHardness: string;
+    normalInvertY: string;
+    normalPreview25D: string;
+    lightDirectionHint: string;
+    normalSpecular: string;
+    bindTo3DNormalBtn: string;
+    gradientTipTitle: string;
+    gradientPresetFgBg: string;
+    gradientPresetPetal: string;
+    gradientPresetFlame: string;
+    gradientPresetAurora: string;
+    gradientPresetFeather: string;
+    gradientContrast: string;
+    gradientReverse: string;
+    kubelkaWetTitle: string;
+    kubelkaWetDesc: string;
+    kubelkaCharge: string;
+    kubelkaDilution: string;
+    kubelkaWetMix: string;
+    kubelkaPaperDeposition: string;
   };
 }
