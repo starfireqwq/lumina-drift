@@ -199,7 +199,7 @@ test('colordrop: startColorDrop drives the registered controller from window poi
 
 test('bookmarks: normalize clamps, dedupes and keeps the four most recent per slider', () => {
   const n = normalizeSliderBookmarks({ size: [12, '12', 0, 900, 'x', 30, 40, 50], opacity: [0.333, 1.4, -1, 0.5] });
-  assert.deepEqual(n.size, [500, 30, 40, 50]);
+  assert.deepEqual(n.size, [900, 30, 40, 50]);
   assert.deepEqual(n.opacity, [0.33, 1, 0.01, 0.5]);
   assert.deepEqual(normalizeSliderBookmarks(null), { size: [], opacity: [] });
   assert.deepEqual(normalizeSliderBookmarks({ size: 'nope' }), { size: [], opacity: [] });

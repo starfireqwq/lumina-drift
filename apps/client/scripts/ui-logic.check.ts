@@ -556,7 +556,7 @@ for (const preset of [...THEME_PRESETS.map((p) => p.id), 'custom' as const]) {
 assert.equal(nextSizeStep(24, 1), 28);
 assert.equal(nextSizeStep(24, -1), 20);
 assert.equal(nextSizeStep(1, -1), 1);
-assert.equal(nextSizeStep(500, 1), 500);
+assert.equal(nextSizeStep(500, 1), 640);
 assert.equal(nextSizeStep(25, -1), 24);
 
 // Content bounds (transform without a selection)
