@@ -3,16 +3,18 @@
  * One-click material spheres (Matte, Gold Foil, Glossy Silver, Lacquer, Brushed Metal, Emboss)
  * + 3 beginner-friendly sliders (Metallic Sheen, Smoothness, Raised Relief) + Foil Grain.
  */
-import React from 'react';
+import React, { useEffect, useRef } from 'react';
 import { Eraser, Paintbrush, Sparkles, Trash2, Undo2 } from 'lucide-react';
 import { useI18n } from '../../context/I18nContext';
 import {
   MATERIAL_BRUSH_PRESETS,
   materialBrushStore,
+  materialFoilParams,
   useSurfaceMaterial,
   type MaterialBrushPreset,
+  type SurfaceMaterialConfig,
 } from '../../engine/materialBrush';
-import { FOIL_ENV_PRESETS, type FoilEnvPresetId } from '../../engine/foilEnvReflection';
+import { FOIL_ENV_PRESETS, renderFoilPatchRgba, type FoilEnvPresetId } from '../../engine/foilEnvReflection';
 import { scene3dStore } from '../../engine/reference3d/scene3dStore';
 import { useScene3D } from './scene3dHooks';
 
@@ -29,7 +31,26 @@ interface Props {
   canUndo3DPaint?: boolean;
   onClear3DPaint?: () => void;
   onApplySuggestedColor?: (hex: string) => void;
+  /** Brush colour, for the sample strip */
+  color?: string;
   onCreateFoilCardDemo?: () => void;
+}
+
+/** What the foil looks like now, in the brush colour: a small sheet with the whole light sweep on it */
+function FoilSwatch({ mat, color }: { mat: SurfaceMaterialConfig; color: string }) {
+  const ref = useRef<HTMLCanvasElement>(null);
+  useEffect(() => {
+    const frame = requestAnimationFrame(() => {
+      const ctx = ref.current?.getContext('2d');
+      if (!ctx) return;
+      const { width, height } = ctx.canvas;
+      // The sheet stands for a canvas twice this wide, so creases show at a natural size
+      const pixels = renderFoilPatchRgba(0, 0, width, height, width, width * 0.6, materialFoilParams(mat, color));
+      ctx.putImageData(new ImageData(new Uint8ClampedArray(pixels), width, height), 0, 0);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [mat, color]);
+  return <canvas ref={ref} width={400} height={96} data-testid="mat-foil-swatch" aria-hidden className="h-12 w-full rounded-md border border-white/10" />;
 }
 
 export function MaterialBrushControls({
@@ -44,6 +65,7 @@ export function MaterialBrushControls({
   canUndo3DPaint = false,
   onClear3DPaint,
   onApplySuggestedColor,
+  color,
   onCreateFoilCardDemo,
 }: Props) {
   const { t } = useI18n();
@@ -56,6 +78,9 @@ export function MaterialBrushControls({
       case 'matte': return mb.presetMatte;
       case 'gold_foil': return mb.presetGoldFoil;
       case 'glossy_silver': return mb.presetSilver;
+      case 'holo_silver': return mb.presetHoloSilver;
+      case 'holo_white': return mb.presetHoloWhite;
+      case 'holo_black': return mb.presetHoloBlack;
       case 'lacquer': return mb.presetLacquer;
       case 'brushed_metal': return mb.presetBrushedMetal;
       case 'emboss': return mb.presetEmboss;
@@ -72,7 +97,7 @@ export function MaterialBrushControls({
         step={0.02}
         value={value}
         onChange={(e) => onChange(Number(e.target.value))}
-        className="flex-1 accent-amber-400"
+        className="min-w-0 flex-1 accent-amber-400"
       />
       <span className="w-8 text-right text-neutral-400">{Math.round(value * 100)}%</span>
     </label>
@@ -146,7 +171,7 @@ export function MaterialBrushControls({
                 step={2}
                 value={paint3DRadius}
                 onChange={(e) => onChangePaint3DRadius(Number(e.target.value))}
-                className="flex-1 accent-amber-400"
+                className="min-w-0 flex-1 accent-amber-400"
               />
               <span className="w-8 text-right text-neutral-400">{paint3DRadius}px</span>
             </label>
@@ -219,14 +244,18 @@ export function MaterialBrushControls({
         })}
       </div>
 
+      {color && mat.enabled && mat.metallic >= 0.15 && <FoilSwatch mat={mat} color={color} />}
+
       {/* Plain-language sliders */}
       <div className="space-y-1 pt-0.5">
         {sliderRow(mb.metallicLabel, mat.metallic, (v) => materialBrushStore.update({ enabled: true, presetId: 'custom', metallic: v }))}
         {sliderRow(mb.smoothnessLabel, mat.smoothness, (v) => materialBrushStore.update({ enabled: true, presetId: 'custom', smoothness: v }))}
         {sliderRow(mb.bumpLabel, mat.bump, (v) => materialBrushStore.update({ enabled: true, presetId: 'custom', bump: v }))}
         {sliderRow(mb.foilGrainLabel, mat.foilGrain, (v) => materialBrushStore.update({ enabled: true, presetId: 'custom', foilGrain: v }))}
+        {sliderRow(mb.iridescenceLabel, mat.iridescence, (v) => materialBrushStore.update({ enabled: true, presetId: 'custom', iridescence: v }))}
         {mat.enabled && mat.metallic >= 0.15 && (
           <div className="space-y-1 border-t border-neutral-800/70 pt-1.5">
+            {sliderRow(mb.bandsLabel, (mat.bands - 0.5) / 5.5, (v) => materialBrushStore.update({ bands: 0.5 + v * 5.5 }))}
             <div className="flex items-center justify-between gap-2 text-[10px]">
               <span className="shrink-0 text-neutral-400">{mb.envPresetLabel}</span>
               <select
@@ -256,7 +285,7 @@ export function MaterialBrushControls({
                   materialBrushStore.update({ lightAngle: angle });
                   scene3dStore.update((d) => { d.light.azimuth = angle; }, { checkpoint: false });
                 }}
-                className="flex-1 accent-amber-400"
+                className="min-w-0 flex-1 accent-amber-400"
               />
               <span className="w-8 text-right text-neutral-400">{Math.round(mat.lightAngle)}°</span>
             </label>
@@ -270,7 +299,7 @@ export function MaterialBrushControls({
                 step={0.02}
                 value={mat.lightTilt}
                 onChange={(e) => materialBrushStore.update({ lightTilt: Number(e.target.value) })}
-                className="flex-1 accent-amber-400"
+                className="min-w-0 flex-1 accent-amber-400"
               />
               <span className="w-8 text-right text-neutral-400">{Math.round(mat.lightTilt * 100)}%</span>
             </label>

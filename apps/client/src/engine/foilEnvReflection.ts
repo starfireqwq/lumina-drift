@@ -38,11 +38,13 @@ export interface FoilRenderParams {
   lightAngleDeg: number;
   /** Card / light tilt pitch (-1..1), sweeps the bright window band across the canvas */
   lightTilt: number;
-  /** Optional rainbow / holographic iridescence intensity (0..1) */
+  /** 彩光: rainbow (holographic) reflections, 0..1 */
   iridescence?: number;
+  /** 反光密度: how many light bands cross the canvas (1 = one wide sweep) */
+  bands?: number;
 }
 
-const NOISE_SIZE = 256;
+const NOISE_SIZE = 512;
 const NOISE_MASK = NOISE_SIZE - 1;
 const ENV_W = 256;
 const ENV_H = 128;
@@ -87,7 +89,22 @@ function tileableValueNoise(x: number, y: number, period: number, seed: number):
   return a + (b - a) * sy;
 }
 
-function getFoilNoiseField(): FoilNoiseField {
+/** Seamless gradient noise (-1..1): no grid lines showing through, unlike value noise */
+function tileableGradientNoise(x: number, y: number, period: number, seed: number): number {
+  const x0 = Math.floor(x), y0 = Math.floor(y);
+  const fx = x - x0, fy = y - y0;
+  const corner = (ix: number, iy: number, dx: number, dy: number) => {
+    const angle = hash2i(((ix % period) + period) % period, ((iy % period) + period) % period, seed) * 6.2831853;
+    return Math.cos(angle) * dx + Math.sin(angle) * dy;
+  };
+  const sx = fx * fx * fx * (fx * (fx * 6 - 15) + 10);
+  const sy = fy * fy * fy * (fy * (fy * 6 - 15) + 10);
+  const a = corner(x0, y0, fx, fy) * (1 - sx) + corner(x0 + 1, y0, fx - 1, fy) * sx;
+  const b = corner(x0, y0 + 1, fx, fy - 1) * (1 - sx) + corner(x0 + 1, y0 + 1, fx - 1, fy - 1) * sx;
+  return (a * (1 - sy) + b * sy) * 1.5;
+}
+
+export function getFoilNoiseField(): FoilNoiseField {
   if (cachedNoise) return cachedNoise;
   const len = NOISE_SIZE * NOISE_SIZE;
   const height = new Float32Array(len);
@@ -98,18 +115,17 @@ function getFoilNoiseField(): FoilNoiseField {
   for (let y = 0; y < NOISE_SIZE; y++) {
     for (let x = 0; x < NOISE_SIZE; x++) {
       const idx = y * NOISE_SIZE + x;
-      // 3-octave seamless foil crinkle: broad card warps + hammered micro-facets + fine paper tooth
-      const n1 = tileableValueNoise((x / NOISE_SIZE) * 8, (y / NOISE_SIZE) * 8, 8, 11);
-      const n2 = tileableValueNoise((x / NOISE_SIZE) * 24, (y / NOISE_SIZE) * 24, 24, 37);
-      const n3 = tileableValueNoise((x / NOISE_SIZE) * 64, (y / NOISE_SIZE) * 64, 64, 97);
-      const h = (n1 * 0.45 + n2 * 0.35 + n3 * 0.2) * 2 - 1;
-      height[idx] = h;
+      // Crinkled leaf: soft dents, sharp creases where two dents meet, and a fine leathery tooth
+      const at = (cells: number, seed: number, dx = 0, dy = 0) =>
+        tileableGradientNoise((x / NOISE_SIZE) * cells + dx, (y / NOISE_SIZE) * cells + dy, cells, seed);
+      const warpX = at(14, 5) * 0.8 + at(37, 15) * 0.35;
+      const warpY = at(14, 71) * 0.8 + at(37, 43) * 0.35;
+      const ridge = (cells: number, seed: number) => 1 - Math.min(1, Math.abs(at(cells, seed, warpX, warpY)) * 1.7);
+      const h = at(9, 11) * 0.3 + ridge(23, 37) * 0.32 + ridge(53, 97) * 0.17 + at(97, 23, warpX, warpY) * 0.07;
+      height[idx] = h * 2 - 0.5;
 
-      // Sharp glittery micro-grain with non-linear clusters so specular edges sparkle like real hot foil
-      const g1 = tileableValueNoise((x / NOISE_SIZE) * 96, (y / NOISE_SIZE) * 96, 96, 173);
-      const g2 = hash2i(x, y, 251);
-      const raw = (g1 * 0.58 + g2 * 0.42) * 2 - 1;
-      sparkle[idx] = Math.sign(raw) * Math.pow(Math.abs(raw), 0.72);
+      // Fine flecks, a few pixels wide so they stay soft
+      sparkle[idx] = at(167, 173) * 0.7 + at(83, 251) * 0.5;
     }
   }
 
@@ -122,8 +138,8 @@ function getFoilNoiseField(): FoilNoiseField {
       const idx = y * NOISE_SIZE + x;
       const dx = height[y * NOISE_SIZE + xp] - height[y * NOISE_SIZE + xm];
       const dy = height[yp * NOISE_SIZE + x] - height[ym * NOISE_SIZE + x];
-      nx[idx] = dx * 2.1;
-      ny[idx] = dy * 2.1;
+      nx[idx] = dx * 5;
+      ny[idx] = dy * 5;
     }
   }
 
@@ -182,14 +198,15 @@ export function getFoilEnvMap(preset: FoilEnvPresetId): Float32Array {
 
       if (preset === 'studio_window') {
         // Ultra-dark studio room backdrop so unlit foil reads as rich deep dark-bronze/black
-        const roomGrad = 0.032 + 0.055 * (1 - Math.abs(v - 0.45) * 1.4);
+        const roomGrad = 0.014 + 0.032 * (1 - Math.abs(v - 0.45) * 1.4);
         r = roomGrad * 1.08;
         g = roomGrad * 0.96;
         b = roomGrad * 0.82;
 
         // Primary diagonal HDR skylight / studio window band (creates crisp dark->sparkle->blazing champagne transition)
         const diag = ((u + v * 0.42) % 1 + 1) % 1;
-        const winCore = smoothstep(0.32, 0.37, diag) * (1 - smoothstep(0.51, 0.56, diag));
+        const winCore = 0.55 * smoothstep(0.27, 0.43, diag) * (1 - smoothstep(0.44, 0.6, diag))
+          + 0.45 * smoothstep(0.33, 0.39, diag) * (1 - smoothstep(0.48, 0.54, diag));
         const winVert = smoothstep(0.08, 0.16, v) * (1 - smoothstep(0.76, 0.88, v));
         // Subtle window mullion bar inside the bright band for photographic realism
         const mullion = 1 - 0.32 * Math.exp(-Math.pow((diag - 0.44) / 0.014, 2));
@@ -198,12 +215,18 @@ export function getFoilEnvMap(preset: FoilEnvPresetId): Float32Array {
         g += primary * 2.42;
         b += primary * 2.02;
 
+        // The half-lit wall beside the window: foil is dark on one side of the glare, mid-toned on the other
+        const wall = smoothstep(0.5, 0.62, diag) * (1 - smoothstep(0.7, 0.86, diag));
+        r += wall * 0.3;
+        g += wall * 0.285;
+        b += wall * 0.26;
+
         // Secondary subtle rim bounce strip on the opposite side
-        const rimBand = smoothstep(0.76, 0.80, diag) * (1 - smoothstep(0.84, 0.89, diag)) * (1 - Math.abs(v - 0.52) * 1.5);
+        const rimBand = smoothstep(0.66, 0.82, diag) * (1 - smoothstep(0.83, 0.97, diag)) * (1 - Math.abs(v - 0.52) * 1.5);
         const rim = Math.max(0, rimBand);
-        r += rim * 0.68;
+        r += rim * 0.6;
         g += rim * 0.56;
-        b += rim * 0.38;
+        b += rim * 0.49;
 
         // Tiny crisp ceiling accent pin-light
         const pinD = Math.hypot((u - 0.16) * 2.4, (v - 0.24) * 2.0);
@@ -301,206 +324,146 @@ function tonemapFoilChannel(v: number): number {
   return Math.round(clamp01((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14)) * 255);
 }
 
-/**
- * Evaluate the reflected metallic/foil RGB color at canvas coordinate (cx, cy).
- */
-export function sampleFoilReflectionRgb(
-  cx: number,
-  cy: number,
-  canvasWidth: number,
-  canvasHeight: number,
-  params: FoilRenderParams,
-): [number, number, number] {
-  const env = getFoilEnvMap(params.envPreset);
-  const field = getFoilNoiseField();
-  const [br, bg, bb] = parseHexRgb01(params.baseHex);
+export const FOIL_DEFAULT_BANDS = 1.6;
 
-  const metallic = clamp01(params.metallic);
-  const smoothness = clamp01(params.smoothness);
-  const bump = clamp01(params.bump);
-  const grain = clamp01(params.foilGrain);
-  const iridescence = clamp01(params.iridescence ?? (params.envPreset === 'moonlit_prism' ? 0.25 : 0));
-
-  const nxIdx = (Math.floor(cx) & NOISE_MASK) + (Math.floor(cy) & NOISE_MASK) * NOISE_SIZE;
-  const fnx = field.nx[nxIdx];
-  const fny = field.ny[nxIdx];
-  const sp = field.sparkle[nxIdx];
-
-  // Gentle perspective / card-curvature view gradient across the canvas so elements at different
-  // positions catch different parts of the studio room reflection (dark bronze on one side, blazing gold on the other).
-  const px = (cx / Math.max(1, canvasWidth)) * 2 - 1;
-  const py = (cy / Math.max(1, canvasHeight)) * 2 - 1;
-  const azRad = (params.lightAngleDeg * Math.PI) / 180;
-  const cosA = Math.cos(azRad);
-  const sinA = Math.sin(azRad);
-
-  // Rotate canvas position into the light's frame
-  const rx = px * cosA - py * sinA;
-  const ry = px * sinA + py * cosA;
-
-  // Perturbed reflection coordinates in environment UV space
-  const bumpAmp = 0.032 * bump;
-  const grainAmp = 0.055 * grain * (0.4 + 0.6 * smoothness);
-  const u = 0.44 + rx * 0.26 + params.lightTilt * 0.28 + fnx * bumpAmp + sp * grainAmp;
-  const v = 0.48 + ry * 0.24 - params.lightTilt * 0.14 + fny * bumpAmp - sp * grainAmp * 0.45;
-
-  // Roughness-driven multi-tap environment blur when smoothness < 1
-  const rough = 1 - smoothness;
-  let [er, eg, eb] = sampleEnvBilinear(env, u, v);
-  if (rough > 0.08) {
-    const spread = rough * 0.085;
-    const [r1, g1, b1] = sampleEnvBilinear(env, u + spread, v);
-    const [r2, g2, b2] = sampleEnvBilinear(env, u - spread, v);
-    const [r3, g3, b3] = sampleEnvBilinear(env, u, v + spread * 0.8);
-    const [r4, g4, b4] = sampleEnvBilinear(env, u, v - spread * 0.8);
-    const blurMix = clamp01(rough * 1.15);
-    const avgR = (er + r1 + r2 + r3 + r4) * 0.2;
-    const avgG = (eg + g1 + g2 + g3 + g4) * 0.2;
-    const avgB = (eb + b1 + b2 + b3 + b4) * 0.2;
-    er = er + (avgR - er) * blurMix;
-    eg = eg + (avgG - eg) * blurMix;
-    eb = eb + (avgB - eb) * blurMix;
-  }
-
-  // Sparkle micro-glint boost along the bright transition shoulder (where specular energy crosses ~0.4..1.4)
-  const envLum = er * 0.299 + eg * 0.587 + eb * 0.114;
-  const transitionEdge = Math.exp(-Math.pow((envLum - 0.65) / 0.55, 2));
-  const glint = Math.max(0, sp) * grain * transitionEdge * (1.1 + smoothness * 1.4);
-  er += glint * 1.15;
-  eg += glint * 1.02;
-  eb += glint * 0.72;
-
-  // Metallic conductor reflectance: metals tint specular reflections by albedo F0 and suppress diffuse light
-  const f0r = 0.04 + (br - 0.04) * metallic;
-  const f0g = 0.04 + (bg - 0.04) * metallic;
-  const f0b = 0.04 + (bb - 0.04) * metallic;
-
-  // Slight grazing Fresnel lift near specular peak so extreme highlights bloom to radiant ivory/champagne white
-  const overExpose = Math.max(0, envLum - 1.15) * (0.28 + smoothness * 0.35);
-  let outR = er * f0r + br * (1 - metallic) * (0.35 + envLum * 0.55) + overExpose * (0.95 + br * 0.2);
-  let outG = eg * f0g + bg * (1 - metallic) * (0.35 + envLum * 0.55) + overExpose * (0.92 + bg * 0.18);
-  let outB = eb * f0b + bb * (1 - metallic) * (0.35 + envLum * 0.55) + overExpose * (0.78 + bb * 0.16);
-
-  if (iridescence > 0.01) {
-    const phase = (u * 5.2 + v * 3.1 + sp * 0.22) * Math.PI * 2;
-    const irR = 0.5 + 0.5 * Math.cos(phase);
-    const irG = 0.5 + 0.5 * Math.cos(phase + 2.094);
-    const irB = 0.5 + 0.5 * Math.cos(phase + 4.188);
-    const irWeight = iridescence * (0.35 + Math.min(1, envLum) * 0.65);
-    outR = outR * (1 - irWeight * 0.45) + outR * irR * irWeight * 1.15;
-    outG = outG * (1 - irWeight * 0.45) + outG * irG * irWeight * 1.15;
-    outB = outB * (1 - irWeight * 0.45) + outB * irB * irWeight * 1.15;
-  }
-
-  return [tonemapFoilChannel(outR), tonemapFoilChannel(outG), tonemapFoilChannel(outB)];
+/** Everything the shading needs per stroke, worked out once. The GPU pass (foilPass.ts) takes the same numbers. */
+export interface FoilShading {
+  /** Reflected tint and diffuse colour, linear light */
+  base: [number, number, number];
+  metallic: number;
+  /** White gloss over dark foil: black leaf still mirrors the light */
+  coat: number;
+  baseLum: number;
+  iridescence: number;
+  /** Canvas pixels → light frame: x' = (x·cos − y·sin)·scale … */
+  cos: number;
+  sin: number;
+  scale: number;
+  centerX: number;
+  centerY: number;
+  tiltU: number;
+  tiltV: number;
+  /** How far creases / flecks bend the reflection */
+  crease: number;
+  dent: number;
+  fleck: number;
+  /** Reflection blur, in environment units */
+  blur: number;
 }
 
-/**
- * Fill a canvas-aligned RGBA patch (bx, by, bw, bh) with real-time hot-stamped foil reflections.
- * Designed to be composited via `source-atop` onto any 2D brush stroke scratch buffer.
- */
-export function renderFoilPatchRgba(
-  bx: number,
-  by: number,
-  bw: number,
-  bh: number,
-  canvasWidth: number,
-  canvasHeight: number,
-  params: FoilRenderParams,
-  reuse?: Uint8Array,
-): Uint8Array {
-  const needed = bw * bh * 4;
-  const out = reuse && reuse.length >= needed ? reuse.subarray(0, needed) : new Uint8Array(needed);
+const toLinear = (c: number) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+const toSrgbByte = (c: number) => Math.round(clamp01(c <= 0.0031308 ? c * 12.92 : 1.055 * c ** (1 / 2.4) - 0.055) * 255);
 
-  const env = getFoilEnvMap(params.envPreset);
-  const field = getFoilNoiseField();
-  const [br, bg, bb] = parseHexRgb01(params.baseHex);
-
+export function foilShading(canvasWidth: number, canvasHeight: number, params: FoilRenderParams): FoilShading {
+  const base = parseHexRgb01(params.baseHex).map(toLinear) as [number, number, number];
   const metallic = clamp01(params.metallic);
   const smoothness = clamp01(params.smoothness);
   const bump = clamp01(params.bump);
-  const grain = clamp01(params.foilGrain);
-  const iridescence = clamp01(params.iridescence ?? (params.envPreset === 'moonlit_prism' ? 0.25 : 0));
+  const baseLum = base[0] * 0.2126 + base[1] * 0.7152 + base[2] * 0.0722;
+  const az = (params.lightAngleDeg * Math.PI) / 180;
+  const bands = Math.max(0.5, Math.min(8, params.bands ?? FOIL_DEFAULT_BANDS));
+  return {
+    base, metallic, baseLum,
+    coat: 0.015 + 0.095 * (1 - baseLum) ** 6,
+    iridescence: Math.max(clamp01(params.iridescence ?? 0), params.envPreset === 'moonlit_prism' ? 0.25 : 0),
+    cos: Math.cos(az), sin: Math.sin(az),
+    scale: (2 * bands) / Math.max(1, canvasWidth, canvasHeight),
+    centerX: canvasWidth / 2, centerY: canvasHeight / 2,
+    tiltU: 0.44 + params.lightTilt * 0.5,
+    tiltV: 0.48 - params.lightTilt * 0.14,
+    crease: 0.075 * bump,
+    dent: 0.16 * bump,
+    fleck: 0.03 * clamp01(params.foilGrain),
+    blur: (1 - smoothness) * 0.11,
+  };
+}
 
-  const azRad = (params.lightAngleDeg * Math.PI) / 180;
-  const cosA = Math.cos(azRad);
-  const sinA = Math.sin(azRad);
-  const invW = 2 / Math.max(1, canvasWidth);
-  const invH = 2 / Math.max(1, canvasHeight);
-  const bumpAmp = 0.032 * bump;
-  const grainAmp = 0.055 * grain * (0.4 + 0.6 * smoothness);
-  const rough = 1 - smoothness;
-  const doBlur = rough > 0.08;
-  const blurSpread = rough * 0.085;
-  const blurMix = clamp01(rough * 1.15);
+/** The crinkle field between its texels: broad dents need smooth values or they turn into steps */
+function fieldBilinear(values: Float32Array, x: number, y: number): number {
+  const x0 = Math.floor(x), y0 = Math.floor(y);
+  const fx = x - x0, fy = y - y0;
+  const row0 = (y0 & NOISE_MASK) * NOISE_SIZE, row1 = ((y0 + 1) & NOISE_MASK) * NOISE_SIZE;
+  const c0 = x0 & NOISE_MASK, c1 = (x0 + 1) & NOISE_MASK;
+  const a = values[row0 + c0] + (values[row0 + c1] - values[row0 + c0]) * fx;
+  const b = values[row1 + c0] + (values[row1 + c1] - values[row1 + c0]) * fx;
+  return a + (b - a) * fy;
+}
 
-  const f0r = 0.04 + (br - 0.04) * metallic;
-  const f0g = 0.04 + (bg - 0.04) * metallic;
-  const f0b = 0.04 + (bb - 0.04) * metallic;
-  const diffScale = 1 - metallic;
-  const tiltU = 0.44 + params.lightTilt * 0.28;
-  const tiltV = 0.48 - params.lightTilt * 0.14;
-  const glintMult = grain * (1.1 + smoothness * 1.4);
-  const overMult = 0.28 + smoothness * 0.35;
+/** Keeps the up-down coordinate on the lit part of the room by folding it back at the ends */
+const foldV = (v: number) => {
+  const t = (((v - 0.2) / 0.5) % 2 + 2) % 2;
+  return 0.2 + 0.5 * (t > 1 ? 2 - t : t);
+};
 
+/** Broad dents are the same field, this many times larger */
+export const FOIL_DENT_SCALE = 5.3;
+
+/** The foil's colour at a canvas position. foilPass.ts holds the same steps for the GPU: change both. */
+export function sampleFoilReflectionRgb(
+  cx: number, cy: number, canvasWidth: number, canvasHeight: number, params: FoilRenderParams,
+): [number, number, number] {
+  return shadeFoil(cx, cy, foilShading(canvasWidth, canvasHeight, params), getFoilEnvMap(params.envPreset), getFoilNoiseField());
+}
+
+function shadeFoil(cx: number, cy: number, s: FoilShading, env: Float32Array, field: FoilNoiseField): [number, number, number] {
+  const nx = fieldBilinear(field.nx, cx, cy) * s.crease + fieldBilinear(field.nx, cx / FOIL_DENT_SCALE, cy / FOIL_DENT_SCALE) * s.dent;
+  const ny = fieldBilinear(field.ny, cx, cy) * s.crease + fieldBilinear(field.ny, cx / FOIL_DENT_SCALE, cy / FOIL_DENT_SCALE) * s.dent;
+  const fleck = fieldBilinear(field.sparkle, cx, cy) * s.fleck;
+  const px = (cx - s.centerX) * s.scale;
+  const py = (cy - s.centerY) * s.scale;
+  const rx = px * s.cos - py * s.sin;
+  const ry = px * s.sin + py * s.cos;
+  const u = s.tiltU + rx * 0.3 + nx + fleck;
+  const v = s.tiltV + ry * 0.12 + ny;
+
+  let [er, eg, eb] = sampleEnvBilinear(env, u, foldV(v));
+  if (s.blur > 0.004) {
+    for (const [du, dv] of [[1, 0], [-1, 0], [0.5, 0.7], [-0.5, -0.7]]) {
+      const [r, g, b] = sampleEnvBilinear(env, u + du * s.blur, foldV(v + dv * s.blur));
+      er += r; eg += g; eb += b;
+    }
+    er /= 5; eg /= 5; eb /= 5;
+  }
+  const lum = er * 0.2126 + eg * 0.7152 + eb * 0.0722;
+  const diffuse = (1 - s.metallic) * (0.45 + lum * 0.4);
+  // Where the light is strongest the leaf glows past its own colour
+  const glow = Math.max(0, lum - 1.2) * 0.16;
+  const depth = 0.55 + 0.45 * Math.min(1, lum);
+  const rainbow = (offset: number) => 0.5 + 0.5 * Math.cos((rx * 0.8 + ry * 0.35 + (nx + ny) * 1.6 + offset) * 6.2831853);
+  // The gloss is a white lacquer, not the room's colour
+  const gloss = lum * s.coat;
+  const channel = (e: number, base: number, offset: number) => {
+    // Shadows sink deeper into the foil's own colour, the way leaf does
+    const metal = e * (base * (base + (1 - base) * depth) * s.metallic) + gloss + base * diffuse + glow;
+    if (s.iridescence <= 0) return metal;
+    const hue = rainbow(offset);
+    // Rainbow light: strongest in the glare, a hint of it in the half-lit parts, gone in the dark
+    const film = (e * 0.9 + 0.03 + 0.24 * s.baseLum) * (0.16 + hue * 1.1) * (0.4 + 0.6 * s.baseLum) + base * diffuse * (0.55 + hue * 0.65);
+    return metal + (film - metal) * s.iridescence * 0.8;
+  };
+  return [toneFoil(channel(er, s.base[0], 0)), toneFoil(channel(eg, s.base[1], 0.667)), toneFoil(channel(eb, s.base[2], 0.333))];
+}
+
+/** Rolls highlights off gently so they keep the foil's hue, then encodes for the screen */
+function toneFoil(x: number): number {
+  return toSrgbByte((x * (1 + x / 4.5)) / (1 + x * 0.72));
+}
+
+/** Foil for a canvas-aligned block of pixels (RGBA). The brush uses the GPU pass; this one draws swatches. */
+export function renderFoilPatchRgba(
+  bx: number, by: number, bw: number, bh: number, canvasWidth: number, canvasHeight: number, params: FoilRenderParams,
+): Uint8Array {
+  const out = new Uint8Array(bw * bh * 4);
+  const shading = foilShading(canvasWidth, canvasHeight, params);
+  const env = getFoilEnvMap(params.envPreset);
+  const field = getFoilNoiseField();
   let ptr = 0;
   for (let row = 0; row < bh; row++) {
-    const cy = by + row;
-    const py = cy * invH - 1;
-    const nyRow = (cy & NOISE_MASK) * NOISE_SIZE;
-    const baseRx = -py * sinA;
-    const baseRy = py * cosA;
     for (let col = 0; col < bw; col++) {
-      const cx = bx + col;
-      const px = cx * invW - 1;
-      const nIdx = nyRow + (cx & NOISE_MASK);
-      const fnx = field.nx[nIdx];
-      const fny = field.ny[nIdx];
-      const sp = field.sparkle[nIdx];
-
-      const rx = px * cosA + baseRx;
-      const ry = px * sinA + baseRy;
-      const u = tiltU + rx * 0.26 + fnx * bumpAmp + sp * grainAmp;
-      const v = tiltV + ry * 0.24 + fny * bumpAmp - sp * grainAmp * 0.45;
-
-      let [er, eg, eb] = sampleEnvBilinear(env, u, v);
-      if (doBlur) {
-        const [r1, g1, b1] = sampleEnvBilinear(env, u + blurSpread, v);
-        const [r2, g2, b2] = sampleEnvBilinear(env, u - blurSpread, v);
-        const [r3, g3, b3] = sampleEnvBilinear(env, u, v + blurSpread * 0.8);
-        const [r4, g4, b4] = sampleEnvBilinear(env, u, v - blurSpread * 0.8);
-        er += ((er + r1 + r2 + r3 + r4) * 0.2 - er) * blurMix;
-        eg += ((eg + g1 + g2 + g3 + g4) * 0.2 - eg) * blurMix;
-        eb += ((eb + b1 + b2 + b3 + b4) * 0.2 - eb) * blurMix;
-      }
-
-      const envLum = er * 0.299 + eg * 0.587 + eb * 0.114;
-      if (glintMult > 0.001 && sp > 0) {
-        const diffLum = envLum - 0.65;
-        const transitionEdge = Math.exp(-(diffLum * diffLum) / 0.3025);
-        const glint = sp * transitionEdge * glintMult;
-        er += glint * 1.15;
-        eg += glint * 1.02;
-        eb += glint * 0.72;
-      }
-
-      const overExpose = envLum > 1.15 ? (envLum - 1.15) * overMult : 0;
-      const diffTerm = diffScale * (0.35 + envLum * 0.55);
-      let outR = er * f0r + br * diffTerm + overExpose * (0.95 + br * 0.2);
-      let outG = eg * f0g + bg * diffTerm + overExpose * (0.92 + bg * 0.18);
-      let outB = eb * f0b + bb * diffTerm + overExpose * (0.78 + bb * 0.16);
-
-      if (iridescence > 0.01) {
-        const phase = (u * 5.2 + v * 3.1 + sp * 0.22) * 6.2831853;
-        const irWeight = iridescence * (0.35 + (envLum > 1 ? 1 : envLum) * 0.65);
-        outR = outR * (1 - irWeight * 0.45) + outR * (0.5 + 0.5 * Math.cos(phase)) * irWeight * 1.15;
-        outG = outG * (1 - irWeight * 0.45) + outG * (0.5 + 0.5 * Math.cos(phase + 2.094)) * irWeight * 1.15;
-        outB = outB * (1 - irWeight * 0.45) + outB * (0.5 + 0.5 * Math.cos(phase + 4.188)) * irWeight * 1.15;
-      }
-
-      out[ptr] = tonemapFoilChannel(outR);
-      out[ptr + 1] = tonemapFoilChannel(outG);
-      out[ptr + 2] = tonemapFoilChannel(outB);
+      const [r, g, b] = shadeFoil(bx + col + 0.5, by + row + 0.5, shading, env, field);
+      out[ptr] = r;
+      out[ptr + 1] = g;
+      out[ptr + 2] = b;
       out[ptr + 3] = 255;
       ptr += 4;
     }

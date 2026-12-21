@@ -1235,7 +1235,7 @@ export default function Reference3DEditor({
 
         {/* 3D surface painting & plain-language material brush */}
         <Section title={t.materialBrush.sectionTitle}>
-          <MaterialBrushControls
+          <MaterialBrushControls color={brushColor}
             in3DPanel
             paint3DActive={paint3DActive}
             onTogglePaint3D={(active) => {

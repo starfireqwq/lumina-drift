@@ -68,8 +68,8 @@ import { getFilter } from '../src/utils/filterRegistry';
 
   // Micro-facet coordinates wrap seamlessly and are deterministic
   const f1 = sampleFoilMicroFacet(42, 77);
-  const f2 = sampleFoilMicroFacet(42 + 256, 77 + 256);
-  assert.deepEqual(f1, f2, 'Foil micro-facet field must tile seamlessly at 256px');
+  const f2 = sampleFoilMicroFacet(42 + 512, 77 + 512);
+  assert.deepEqual(f1, f2, 'Foil micro-facet field must tile seamlessly');
   assert.equal(FOIL_ENV_PRESETS.length, 4);
 }
 

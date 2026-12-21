@@ -9955,7 +9955,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                   {t.materialBrush.sectionTitle}
                 </summary>
                 <div className="p-1.5 pt-0">
-                  <MaterialBrushControls
+                  <MaterialBrushControls color={brushProps.color}
                     onApplySuggestedColor={(hex) => {
                       handleBrushPropsChange({ color: hex, isEraser: false });
                       recordUsedColor(hex);

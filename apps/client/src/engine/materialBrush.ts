@@ -7,12 +7,15 @@
  * - "金箔微粒" (foilGrain 0..1)
  */
 import { useSyncExternalStore } from 'react';
-import type { FoilEnvPresetId } from './foilEnvReflection';
+import { FOIL_DEFAULT_BANDS, type FoilEnvPresetId, type FoilRenderParams } from './foilEnvReflection';
 
 export type MaterialBrushPresetId =
   | 'matte'
   | 'gold_foil'
   | 'glossy_silver'
+  | 'holo_silver'
+  | 'holo_white'
+  | 'holo_black'
   | 'lacquer'
   | 'brushed_metal'
   | 'emboss'
@@ -32,6 +35,10 @@ export interface SurfaceMaterialConfig {
   bump: number;
   /** 0..1: fine foil sparkle / grain texture */
   foilGrain: number;
+  /** 彩光: 0 = the foil's own colour only, 1 = full rainbow reflections */
+  iridescence: number;
+  /** 反光密度: how many light bands cross the canvas */
+  bands: number;
   /** Procedural HDRI studio reflection preset used by both 2D foil brush and 3D sheen */
   envPreset: FoilEnvPresetId;
   /** 2D foil reflection light azimuth (-180..180 deg) */
@@ -46,6 +53,7 @@ export interface MaterialBrushPreset {
   smoothness: number;
   bump: number;
   foilGrain: number;
+  iridescence?: number;
   /** Suggested swatch color (optional when user applies preset) */
   suggestedColor: string;
   /** Swatch gradient for instant visual recognition in UI */
@@ -75,10 +83,40 @@ export const MATERIAL_BRUSH_PRESETS: readonly MaterialBrushPreset[] = [
     id: 'glossy_silver',
     metallic: 0.98,
     smoothness: 0.92,
-    bump: 0.18,
-    foilGrain: 0.25,
+    bump: 0.32,
+    foilGrain: 0.4,
     suggestedColor: '#e2e8f0',
     previewGradient: 'radial-gradient(circle at 30% 25%, #ffffff, #cbd5e1 40%, #64748b 78%, #1e293b)',
+  },
+  {
+    id: 'holo_silver',
+    metallic: 0.97,
+    smoothness: 0.92,
+    bump: 0.36,
+    foilGrain: 0.5,
+    iridescence: 1,
+    suggestedColor: '#dfe5ec',
+    previewGradient: 'linear-gradient(135deg, #5b3a86 0%, #a7f3ec 26%, #ffffff 42%, #f9b7ee 58%, #c9d67a 78%, #3f8f97 100%)',
+  },
+  {
+    id: 'holo_white',
+    metallic: 0.35,
+    smoothness: 0.86,
+    bump: 0.3,
+    foilGrain: 0.45,
+    iridescence: 0.9,
+    suggestedColor: '#ffffff',
+    previewGradient: 'linear-gradient(135deg, #fbe4f5 0%, #dffcff 30%, #ffffff 48%, #fdf3cf 68%, #dcd6fb 100%)',
+  },
+  {
+    id: 'holo_black',
+    metallic: 0.97,
+    smoothness: 0.92,
+    bump: 0.4,
+    foilGrain: 0.5,
+    iridescence: 1,
+    suggestedColor: '#0a0a0c',
+    previewGradient: 'linear-gradient(135deg, #0a0a0c 0%, #3b1d52 26%, #59b7a8 46%, #9a5fb4 60%, #55601f 80%, #0a0a0c 100%)',
   },
   {
     id: 'lacquer',
@@ -117,6 +155,8 @@ export const DEFAULT_SURFACE_MATERIAL: SurfaceMaterialConfig = {
   smoothness: 0.88,
   bump: 0.44,
   foilGrain: 0.78,
+  iridescence: 0,
+  bands: FOIL_DEFAULT_BANDS,
   envPreset: 'studio_window',
   lightAngle: -32,
   lightTilt: 0,
@@ -124,6 +164,15 @@ export const DEFAULT_SURFACE_MATERIAL: SurfaceMaterialConfig = {
 
 export function findMaterialPreset(id: MaterialBrushPresetId): MaterialBrushPreset | undefined {
   return MATERIAL_BRUSH_PRESETS.find((p) => p.id === id);
+}
+
+/** The foil a material paints on the canvas in a given colour */
+export function materialFoilParams(cfg: SurfaceMaterialConfig, baseHex: string): FoilRenderParams {
+  return {
+    baseHex, metallic: cfg.metallic, smoothness: cfg.smoothness, bump: cfg.bump, foilGrain: cfg.foilGrain,
+    iridescence: cfg.iridescence, bands: cfg.bands,
+    envPreset: cfg.envPreset, lightAngleDeg: cfg.lightAngle, lightTilt: cfg.lightTilt,
+  };
 }
 
 /** Convert plain-language material sliders into Three.js PBR channel bytes (0..255). */
@@ -190,6 +239,7 @@ export const materialBrushStore = {
       smoothness: preset.smoothness,
       bump: preset.bump,
       foilGrain: preset.foilGrain,
+      iridescence: preset.iridescence ?? 0,
     };
     emit();
     return preset;

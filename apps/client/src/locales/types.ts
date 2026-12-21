@@ -5528,6 +5528,11 @@ export interface Translations {
     presetMatte: string;
     presetGoldFoil: string;
     presetSilver: string;
+    presetHoloSilver: string;
+    presetHoloWhite: string;
+    presetHoloBlack: string;
+    iridescenceLabel: string;
+    bandsLabel: string;
     presetLacquer: string;
     presetBrushedMetal: string;
     presetEmboss: string;

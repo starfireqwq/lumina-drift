@@ -12,8 +12,8 @@ import {
 } from 'pixi.js';
 import 'pixi.js/advanced-blend-modes';
 import type { BrushTarget, Rect } from './LayerManager';
-import { materialBrushStore } from './materialBrush';
-import { renderFoilPatchRgba } from './foilEnvReflection';
+import { materialBrushStore, materialFoilParams } from './materialBrush';
+import { FoilPass } from './foilPass';
 import {
   applyGradientMapToTipRgba,
   blendPigmentColors,
@@ -383,7 +383,7 @@ export class BrushRenderer {
   private strokeState = createStrokeState();
   private mixerTileReader: ((col: number, row: number) => Uint8Array | null) | null = null;
   private maskUploadBytes: Uint8Array | null = null;
-  private foilUploadBytes: Uint8Array | null = null;
+  private foilPass: FoilPass | null = null;
 
   // Brush-engine scratch buffers: the batch is drawn here first when texture / dual brush / selection mask shape it
   private scratchRT: RenderTexture | null = null;
@@ -2187,53 +2187,14 @@ export class BrushRenderer {
     }
 
     if (foilActive && !isEraser) {
-      const matCfg = materialBrushStore.get();
-      const needed = bw * bh * 4;
-      if (!this.foilUploadBytes || this.foilUploadBytes.length < needed) {
-        this.foilUploadBytes = new Uint8Array(needed);
-      }
-      // If user picked the Gold Foil preset while brush color is still default near-black, use authentic gold F0
-      let foilBaseHex = props.color || '#f5c542';
-      if (matCfg.presetId === 'gold_foil') {
-        const rgb = hexToRgb(foilBaseHex);
-        const lum = (0.299 * rgb.r + 0.587 * rgb.g + 0.114 * rgb.b) / 255;
-        if (lum < 0.12) foilBaseHex = '#f5c542';
-      }
-      const foilBytes = renderFoilPatchRgba(
-        bx,
-        by,
-        bw,
-        bh,
-        this.canvasWidth,
-        this.canvasHeight,
-        {
-          baseHex: foilBaseHex,
-          metallic: matCfg.metallic,
-          smoothness: matCfg.smoothness,
-          bump: matCfg.bump,
-          foilGrain: matCfg.foilGrain,
-          envPreset: matCfg.envPreset,
-          lightAngleDeg: matCfg.lightAngle,
-          lightTilt: matCfg.lightTilt,
-        },
-        this.foilUploadBytes,
-      );
-      const foilTex = new Texture({
-        source: new BufferImageSource({
-          resource: foilBytes,
-          width: bw,
-          height: bh,
-          format: 'rgba8unorm',
-          alphaMode: 'premultiplied-alpha',
-        }),
-      });
+      this.foilPass ??= new FoilPass();
+      const mesh = this.foilPass.prepare(bx, by, bw, bh, this.canvasWidth, this.canvasHeight,
+        materialFoilParams(materialBrushStore.get(), props.color || '#f5c542'));
       const holder = new Container();
-      const foilSprite = new Sprite(foilTex);
-      foilSprite.blendMode = 'source-atop' as any;
-      holder.addChild(foilSprite);
+      holder.addChild(mesh);
       this.renderer.render({ container: holder, target: scratch, clear: false });
-      foilTex.destroy(true);
-      holder.destroy({ children: true });
+      holder.removeChildren(); // the pass keeps its mesh for the next batch
+      holder.destroy();
     }
 
     if (clipWithSelectionMask && this.activeSelectionMask) {
