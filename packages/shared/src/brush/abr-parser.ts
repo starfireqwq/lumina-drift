@@ -3,7 +3,7 @@
  * Supports ABR Version 1, 2 and Version 6+ (8BIM Sampled Brushes)
  */
 
-import { MIN_BRUSH_SPACING } from './brush-spacing';
+import { MAX_BRUSH_SIZE, MIN_BRUSH_SPACING } from './brush-spacing';
 import type { PigmentBlendModel } from '../color/pigment-blend';
 import type {
   BrushColorDynamicsConfig,
@@ -379,7 +379,7 @@ export class AbrParser {
     const roundnessPct = readNumeric(brsh['Rndn']);
     const spacingPct = readNumeric(brsh['Spcn']);
 
-    const size = diameter !== null ? Math.max(1, Math.min(500, Math.round(diameter))) : sample ? Math.min(Math.max(sample.width, 24), 128) : 32;
+    const size = diameter !== null ? Math.max(1, Math.min(MAX_BRUSH_SIZE, Math.round(diameter))) : sample ? Math.min(Math.max(sample.width, 24), 128) : 32;
     const hardness = hardnessPct !== null ? clamp01(hardnessPct / 100) : sample ? 0.85 : 0.8;
     const spacing = spacingPct !== null ? Math.max(MIN_BRUSH_SPACING, Math.min(1.5, spacingPct / 100)) : MIN_BRUSH_SPACING;
     const roundness = roundnessPct !== null ? Math.max(0.1, Math.min(1, roundnessPct / 100)) : 1;

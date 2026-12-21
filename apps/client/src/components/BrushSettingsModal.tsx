@@ -17,6 +17,7 @@ import {
   subscribeTouchSimulatedPressure,
 } from '../engine/inputPreferences';
 import { MAX_BRUSH_SIZE } from './workspace/toolCatalog';
+import { sizeToSliderPos, sliderPosToSize } from './workspace/touchCanvasPrefs';
 import { useI18n } from '../context/I18nContext';
 
 interface BrushSettingsModalProps {
@@ -54,8 +55,8 @@ const CheckRow: React.FC<{ label: string; hint: string; setting: string; checked
   </label>
 );
 
-const Field: React.FC<{ label: string; hint: string; value: number; min: number; max: number; step?: number; format: (v: number) => string; onChange: (v: number) => void }> = ({
-  label, hint, value, min, max, step = 1, format, onChange,
+const Field: React.FC<{ label: string; hint: string; value: number; min: number; max: number; step?: number; format: (v: number) => string; onChange: (v: number) => void; sizeScale?: boolean }> = ({
+  label, hint, value, min, max, step = 1, format, onChange, sizeScale = false,
 }) => {
   const fieldRef = useRef<HTMLLabelElement>(null);
   useWheelStep(fieldRef, (steps) => {
@@ -68,7 +69,12 @@ const Field: React.FC<{ label: string; hint: string; value: number; min: number;
         <span className="text-neutral-200">{label}{hint ? <span className="ml-1 text-neutral-500">{hint}</span> : null}</span>
         <span className="font-mono tabular-nums text-indigo-300">{format(value)}</span>
       </span>
-      <input type="range" min={min} max={max} step={step} value={value} onChange={(e) => onChange(Number(e.target.value))} aria-label={label} className="w-full" />
+      {sizeScale ? (
+        <input type="range" min={0} max={1} step={0.002} value={sizeToSliderPos(value)} aria-valuetext={format(value)}
+          onChange={(e) => onChange(sliderPosToSize(Number(e.target.value)))} aria-label={label} className="w-full" />
+      ) : (
+        <input type="range" min={min} max={max} step={step} value={value} onChange={(e) => onChange(Number(e.target.value))} aria-label={label} className="w-full" />
+      )}
     </label>
   );
 };
@@ -140,7 +146,7 @@ export const BrushSettingsModal: React.FC<BrushSettingsModalProps> = ({
         <div className="space-y-3">
           <section className="space-y-2">
             <h3 className="text-xs font-semibold text-white">{t.studio.sizeAndPressure}</h3>
-            <Field label={t.toolOptions.size} hint="" value={p.size} min={1} max={MAX_BRUSH_SIZE} format={(v) => `${v}px`} onChange={(v) => onChange({ size: v })} />
+            <Field label={t.toolOptions.size} hint="" value={p.size} min={1} max={MAX_BRUSH_SIZE} sizeScale format={(v) => `${v}px`} onChange={(v) => onChange({ size: v })} />
             <Field label={t.studio.minSize} hint={t.studio.minSizeHint}
               value={p.dynamics?.size?.min !== undefined ? Math.round(p.dynamics.size.min * 100) : Math.round((p.minSize / Math.max(1, p.size)) * 100)}
               min={0} max={100}

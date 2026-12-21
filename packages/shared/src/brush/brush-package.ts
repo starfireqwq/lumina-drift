@@ -7,7 +7,7 @@ import { AbrParser, type ParsedBrushTip } from './abr-parser';
 import { exportPresetsToAbr, type AbrExportOptions } from './abr-exporter';
 import { SutParser } from './sut-parser';
 import { ProcreateParser } from './procreate-parser';
-import { MIN_BRUSH_SPACING } from './brush-spacing';
+import { MAX_BRUSH_SIZE, MIN_BRUSH_SPACING } from './brush-spacing';
 import type { PigmentBlendModel } from '../color/pigment-blend';
 import type { PressureCurveConfig } from './pressure-curve';
 import { normalizeBrushDynamics, normalizeColorDynamics } from './brush-dynamics';
@@ -788,7 +788,7 @@ export class BrushPackageManager {
         paintAmount: number;
       }
     ): AtelierBrushPreset['properties'] => {
-      const size = Math.max(1, Math.min(500, Math.round(tip.size ?? defaults.size)));
+      const size = Math.max(1, Math.min(MAX_BRUSH_SIZE, Math.round(tip.size ?? defaults.size)));
       const minSize = tip.minSize !== undefined
         ? Math.max(0, Math.min(size, tip.minSize))
         : tip.dynamics?.size?.min !== undefined

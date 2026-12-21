@@ -22,6 +22,7 @@ import {
 import type { ToolType } from '@atelier/shared';
 import { useI18n } from '../../context/I18nContext';
 import { startColorDrop } from './ColorDropController';
+import { sizeToSliderPos, sliderPosToSize } from './touchCanvasPrefs';
 import { workspaceModeActions } from './workspaceModeStore';
 import type { MobilePanelDef } from './DockSystem';
 
@@ -96,10 +97,12 @@ export const PocketChrome: React.FC<PocketChromeProps> = ({
               type="range"
               aria-label={t.studio.popupBrushSize}
               data-testid="pocket-size-slider"
-              min={1}
-              max={500}
-              value={Math.round(size)}
-              onChange={(e) => onSize(Number(e.target.value))}
+              min={0}
+              max={1}
+              step={0.005}
+              value={sizeToSliderPos(size)}
+              aria-valuetext={`${Math.round(size)} px`}
+              onChange={(e) => onSize(sliderPosToSize(Number(e.target.value)))}
               className="h-24 w-4 cursor-pointer accent-indigo-400"
               style={{ writingMode: 'vertical-lr', direction: 'rtl' }}
             />

@@ -1,6 +1,6 @@
 import { resolveDefaultBrushDynamics, type BrushDynamicChannel } from './brush-dynamics';
 import type { AtelierBrushPreset } from './brush-package';
-import { MIN_BRUSH_SPACING } from './brush-spacing';
+import { MAX_BRUSH_SIZE, MIN_BRUSH_SPACING } from './brush-spacing';
 
 /** An 8-bit, row-major mask with 0 for transparent and 255 for solid ink. */
 export interface AbrGrayscaleImage {
@@ -278,7 +278,7 @@ function brushDescriptor(
   preset: AtelierBrushPreset, name: string, tip?: string, dual?: string, texture?: { id: string; name: string },
 ): Descriptor {
   const props = preset.properties;
-  const size = bounded(props.size, 32, 1, 500);
+  const size = bounded(props.size, 32, 1, MAX_BRUSH_SIZE);
   const hardness = bounded(props.hardness, 0.8, 0, 1);
   const spacing = bounded(props.spacing, MIN_BRUSH_SPACING, MIN_BRUSH_SPACING, 1.5);
   const dynamics = { ...resolveDefaultBrushDynamics(props), ...props.dynamics };

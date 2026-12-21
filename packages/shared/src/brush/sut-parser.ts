@@ -6,7 +6,7 @@
  */
 
 import type { ParsedBrushTip } from './abr-parser';
-import { MIN_BRUSH_SPACING } from './brush-spacing';
+import { MAX_BRUSH_SIZE, MIN_BRUSH_SPACING } from './brush-spacing';
 import type { PigmentBlendModel } from '../color/pigment-blend';
 import { normalizeColorDynamics } from './brush-dynamics';
 import type {
@@ -355,7 +355,7 @@ export class SutParser {
     const rawSize = this.pickNumber(row, ['BrushSize', 'Size']);
     if (rawSize !== null && rawSize > 0) {
       const px = rawSize > 500 ? rawSize / 10 : rawSize;
-      out.size = Math.max(1, Math.min(500, Math.round(px * 10) / 10));
+      out.size = Math.max(1, Math.min(MAX_BRUSH_SIZE, Math.round(px * 10) / 10));
     }
 
     // Opacity (0..100 or 0..1)

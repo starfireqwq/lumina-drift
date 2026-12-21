@@ -138,20 +138,27 @@ export class DynamicSpringSolver {
   }
 }
 
+/** How far (px) the edge of a hard brush may dip between two dabs before the outline looks scalloped */
+const HARD_EDGE_DIP_PX = 1.2;
+
 /**
  * Large-Brush Performance Guard:
  * Smoothly raises effective minimum dab spacing when brush diameter exceeds 220 px
  * so giant soft/textured brushes stay fluid on tablets and 4K canvases without stalling.
+ * A hard edge shows wide spacing as scallops, so there the spacing stops where the dip would be visible.
  */
 export function computeLargeBrushGuardSpacing(
   sizePx: number,
   baseSpacing: number,
   enabled: boolean,
+  hardness = 0,
 ): number {
   const safeBase = Number.isFinite(baseSpacing) ? Math.max(0.02, baseSpacing) : 0.15;
   if (!enabled || !Number.isFinite(sizePx) || sizePx < 220) return safeBase;
   // Smooth ramp from 0.14 @ 220px up to 0.34 @ 1200px+
   const t = Math.max(0, Math.min(1, (sizePx - 220) / 980));
-  const guardFloor = 0.14 + t * 0.20;
+  let guardFloor = 0.14 + t * 0.20;
+  // Two dabs s diameters apart leave a dip of about radius · s² / 2
+  if (hardness >= 0.8) guardFloor = Math.min(guardFloor, Math.sqrt((4 * HARD_EDGE_DIP_PX) / sizePx));
   return Math.max(safeBase, guardFloor);
 }

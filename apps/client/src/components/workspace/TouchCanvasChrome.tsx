@@ -30,15 +30,11 @@ import { OverlayPresence } from '../OverlayPresence';
 import { startColorDrop, type ColorDropController, type ColorDropState } from './ColorDropController';
 import { useColorDropSettings } from './colorDropSettings';
 import { jellyTransform, startJelly, stepJelly } from './jellyDrop';
-import { getSliderBookmarks, isSliderBookmarked, sortedBookmarks, subscribeSliderBookmarks, toggleSliderBookmark } from './touchCanvasPrefs';
+import { getSliderBookmarks, isSliderBookmarked, sizeToSliderPos as sizeToPos, sliderPosToSize as posToSize, sortedBookmarks, subscribeSliderBookmarks, toggleSliderBookmark } from './touchCanvasPrefs';
 
 const SIDE_COLLAPSED_KEY = 'atelier_touch_side_collapsed';
 const DOCK_COLLAPSED_KEY = 'atelier_touch_dock_collapsed';
 const SIDE_POS_Y_KEY = 'atelier_touch_side_y_pct';
-
-const LOG_MAX = Math.log(MAX_BRUSH_SIZE);
-const sizeToPos = (size: number) => Math.max(0, Math.min(1, Math.log(Math.max(1, size)) / LOG_MAX));
-const posToSize = (pos: number) => Math.max(1, Math.min(MAX_BRUSH_SIZE, Math.round(Math.exp(Math.max(0, Math.min(1, pos)) * LOG_MAX))));
 
 function readBool(key: string): boolean {
   try {

@@ -4,6 +4,8 @@
  * of the side sliders.
  */
 
+import { MAX_BRUSH_SIZE } from '@atelier/shared';
+
 export type SliderBookmarkKind = 'size' | 'opacity';
 export interface SliderBookmarks {
   size: number[];
@@ -13,9 +15,13 @@ export interface SliderBookmarks {
 export const SLIDER_BOOKMARKS_KEY = 'atelier_slider_bookmarks_v1';
 export const SIMPLE_MODE_KEY = 'atelier_touch_simple_mode_v1';
 export const SLIDER_SIDE_FLIP_KEY = 'atelier_slider_side_flip_v1';
+/** Size sliders run on a log scale (0–1), so 1–20 px stays easy to hit while the range reaches the maximum */
+const LOG_MAX_SIZE = Math.log(MAX_BRUSH_SIZE);
+export const sizeToSliderPos = (size: number) => Math.log(Math.max(1, Math.min(MAX_BRUSH_SIZE, size))) / LOG_MAX_SIZE;
+export const sliderPosToSize = (pos: number) =>
+  Math.max(1, Math.min(MAX_BRUSH_SIZE, Math.round(Math.exp(Math.max(0, Math.min(1, pos)) * LOG_MAX_SIZE))));
 export const MAX_SLIDER_BOOKMARKS = 4;
-/** Brush sizes go up to this (kept in sync with toolCatalog MAX_BRUSH_SIZE without importing UI code). */
-export const BOOKMARK_MAX_BRUSH_SIZE = 500;
+export const BOOKMARK_MAX_BRUSH_SIZE = MAX_BRUSH_SIZE;
 
 const EMPTY: SliderBookmarks = Object.freeze({ size: [], opacity: [] }) as SliderBookmarks;
 

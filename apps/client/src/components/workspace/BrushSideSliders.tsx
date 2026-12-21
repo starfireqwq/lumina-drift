@@ -18,6 +18,8 @@ import {
   subscribeSliderBookmarks,
   toggleSliderBookmark,
   type SliderBookmarkKind,
+  sizeToSliderPos as sizeToPos,
+  sliderPosToSize as posToSize,
 } from './touchCanvasPrefs';
 
 interface SliderBookmarkMark {
@@ -218,10 +220,6 @@ interface BrushSideSlidersProps {
   width?: number;
   onResizeWidth?: (width: number) => void;
 }
-
-const LOG_MAX = Math.log(MAX_BRUSH_SIZE);
-const sizeToPos = (size: number) => Math.log(Math.max(1, size)) / LOG_MAX;
-const posToSize = (pos: number) => Math.max(1, Math.min(MAX_BRUSH_SIZE, Math.round(Math.exp(pos * LOG_MAX))));
 
 export function MobileBrushSliders({ size, onSize, opacity, onOpacity, onSizeDrag, onOpacityDrag }: Pick<
   BrushSideSlidersProps, 'size' | 'onSize' | 'opacity' | 'onOpacity' | 'onSizeDrag' | 'onOpacityDrag'

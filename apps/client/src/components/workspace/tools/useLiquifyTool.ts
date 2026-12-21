@@ -7,6 +7,7 @@ import { getWrappedDirtyTilesForBounds } from '../../../engine/wrapAround';
 import type { Bounds, Point, ToolContext } from './toolContext';
 import { commitInOrder, diffTilesAsync } from './asyncTiles';
 import { collectGroupTransformLayers } from './groupTransform';
+import { MAX_PIXEL_TOOL_SIZE } from '../toolCatalog';
 
 export const LIQUIFY_TOOLS = ['liquify', 'blur', 'smudge'];
 
@@ -138,7 +139,7 @@ export function useLiquifyTool(ctx: ToolContext, selectedLayerIdsRef?: { readonl
       const target = { layerManager: layerManagerRef.current, layerId: activeLayer.id };
       for (const pt of symPoints) {
         mergeBounds(blurSmudgeEngineRef.current.applyBlurStep(target, pt.x, pt.y,
-          { radius: brushProps.size, strength: brushProps.flow * brushProps.opacity }, selMask));
+          { radius: Math.min(MAX_PIXEL_TOOL_SIZE, brushProps.size), strength: brushProps.flow * brushProps.opacity }, selMask));
       }
     } else if (currentTool === 'smudge' && blurSmudgeEngineRef.current) {
       const engine = blurSmudgeEngineRef.current;
@@ -149,7 +150,7 @@ export function useLiquifyTool(ctx: ToolContext, selectedLayerIdsRef?: { readonl
       symPoints.forEach((pt, i) => {
         const from = prevPoints[i] ?? pt;
         mergeBounds(engine.applySmudgeSegment(target, i, from.x, from.y, pt.x, pt.y,
-          { radius: brushProps.size, strength: brushProps.flow, smudgeMode }, selMask));
+          { radius: Math.min(MAX_PIXEL_TOOL_SIZE, brushProps.size), strength: brushProps.flow, smudgeMode }, selMask));
       });
     }
 

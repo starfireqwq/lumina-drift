@@ -1,5 +1,5 @@
 import React from 'react';
-import type { ToolType, VectorEraserMode, VectorWidthMode } from '@atelier/shared';
+import { MAX_BRUSH_SIZE, type ToolType, type VectorEraserMode, type VectorWidthMode } from '@atelier/shared';
 import type { SmudgeMode } from '../../engine/BlurSmudgeEngine';
 import type { LiquifyMode } from '../../engine/LiquifyEngine';
 import {
@@ -224,8 +224,10 @@ export const getLocalizedToolGroups = (t: Translations): ToolGroup[] => {
 export const SIZE_TOOLS: ToolType[] = ['brush', 'pencil', 'eraser', 'select_brush', 'select_eraser', 'blur', 'smudge', 'liquify', 'paint_unfilled', 'vector_pen', 'vector_bezier', 'vector_reshape', 'vector_width', 'vector_eraser'];
 
 /** Size steps used by « » and the [ ] keys, roughly 15-25% apart like CSP's size presets */
-export const SIZE_STEPS = [1, 2, 3, 4, 5, 6, 7, 8, 10, 12, 14, 16, 20, 24, 28, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 400, 500];
-export const MAX_BRUSH_SIZE = 500;
+export const SIZE_STEPS = [1, 2, 3, 4, 5, 6, 7, 8, 10, 12, 14, 16, 20, 24, 28, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 400, 500, 640, 800, 1000, 1280, 1600, 2000];
+export { MAX_BRUSH_SIZE };
+/** Liquify, blur and smudge */
+export const MAX_PIXEL_TOOL_SIZE = 500;
 
 export const nextSizeStep = (size: number, direction: 1 | -1) => {
   if (direction > 0) return SIZE_STEPS.find((s) => s > size) ?? MAX_BRUSH_SIZE;

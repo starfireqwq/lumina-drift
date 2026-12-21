@@ -10,7 +10,7 @@
  * Every installed asset ID is tracked under `lumina_installed_asset_packs_v1` so uninstalling
  * a pack cleanly removes every brush, palette, gradient, and paper texture it added.
  */
-import type { AtelierBrushPreset, GradientMapStop, PaperTextureBlendMode, PaperTextureKind } from '@atelier/shared';
+import { MAX_BRUSH_SIZE, type AtelierBrushPreset, type GradientMapStop, type PaperTextureBlendMode, type PaperTextureKind } from '@atelier/shared';
 import { getBrushLibrary, updateBrushLibrary } from '../services/brushLibrary';
 import { colorHistoryStore } from '../services/colorHistoryStore';
 import {
@@ -146,7 +146,7 @@ export function parseAssetPack(raw: unknown): CommunityAssetPackManifest {
         id: bid,
         name: bname,
         category: safeStr(b.category, 40) || name,
-        size: clampNum(b.size, 18, 1, 500),
+        size: clampNum(b.size, 18, 1, MAX_BRUSH_SIZE),
         opacity: clampNum(b.opacity, 1, 0.05, 1),
         hardness: clampNum(b.hardness, 0.85, 0, 1),
         spacing: clampNum(b.spacing, 0.12, 0.02, 2),

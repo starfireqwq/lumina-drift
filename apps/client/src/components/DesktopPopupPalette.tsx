@@ -10,6 +10,7 @@ import { hexToRgb, hsvToRgb, rgbToHex, rgbToHsv } from '../utils/colorWheelMath'
 import { hueToScreenAngle, screenAngleToHue, useColorWheelLayout } from '../engine/color/colorWheelLayout';
 import { grayscaleFilterStyle } from '../engine/color/grayscaleView';
 import { computePopupPalettePosition, computeRadialSlotPositions, computeWheelGeometry, hitTestPopupRing } from '../utils/popupPaletteMath';
+import { sizeToSliderPos, sliderPosToSize } from './workspace/touchCanvasPrefs';
 import { MAX_BRUSH_SIZE, findSubTool, findSubToolForTool, getLocalizedSubTool, type SubToolDef, type SubToolId } from './workspace/toolCatalog';
 import { WorkflowButtons } from './workspace/WorkflowButtons';
 import {
@@ -81,9 +82,7 @@ export type PopupPalettePage = 'color' | 'brush' | 'layers' | 'actions';
 // The page last shown comes back the next time the palette opens (this session)
 let lastPage: PopupPalettePage = 'color';
 
-const LOG_MAX_SIZE = Math.log(MAX_BRUSH_SIZE);
-export const sizeToSliderPos = (size: number) => Math.log(Math.max(1, Math.min(MAX_BRUSH_SIZE, size))) / LOG_MAX_SIZE;
-export const sliderPosToSize = (pos: number) => Math.max(1, Math.min(MAX_BRUSH_SIZE, Math.round(Math.exp(Math.max(0, Math.min(1, pos)) * LOG_MAX_SIZE))));
+export { sizeToSliderPos, sliderPosToSize };
 
 /** Top-first rows with their nesting depth, masks left out (they belong to their layer) */
 export function popupLayerRows(layers: readonly LayerModel[]): Array<{ layer: LayerModel; depth: number }> {

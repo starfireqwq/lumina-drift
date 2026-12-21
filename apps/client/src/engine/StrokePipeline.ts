@@ -744,6 +744,7 @@ export class StrokePipeline {
       props.size,
       props.spacing,
       getBrushExperienceState().largeBrushGuard,
+      props.hardness,
     );
 
     this.strokeEngineConfig = {

@@ -246,7 +246,7 @@ import {
   subscribeSimpleMode,
   subscribeSliderSideFlip,
 } from './workspace/touchCanvasPrefs';
-import { ALL_SUB_TOOLS, ALL_TOOLS, TOOL_CATEGORIES, findSubTool, getLocalizedCategoryLabel, getLocalizedSubTool, MAX_BRUSH_SIZE, nextSizeStep } from './workspace/toolCatalog';
+import { ALL_SUB_TOOLS, ALL_TOOLS, TOOL_CATEGORIES, findSubTool, getLocalizedCategoryLabel, getLocalizedSubTool, MAX_BRUSH_SIZE, MAX_PIXEL_TOOL_SIZE, nextSizeStep } from './workspace/toolCatalog';
 import { cloneGradientConfig, defaultGradientConfig, normalizeGradientConfig } from '../engine/gradientTool';
 import type { SubToolDef, SubToolId, SubToolParams, ToolCategoryId } from './workspace/toolCatalog';
 import { subToolStore, useSubToolStore } from './workspace/subToolStore';
@@ -2392,7 +2392,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     : currentTool === 'vector_width' ? 'border-dashed border-pink-500/80 bg-pink-500/10' : '';
   const brushDiameter = eraserHover && currentTool !== 'eraser' ? loadBrushTool('eraser').size ?? 40
     : currentTool === 'liquify' ? liquifyRadius * 2
-    : currentTool === 'blur' || currentTool === 'smudge' || vectorCursorClass ? brushProps.size * 2
+    : currentTool === 'blur' || currentTool === 'smudge' ? Math.min(MAX_PIXEL_TOOL_SIZE, brushProps.size) * 2
+    : vectorCursorClass ? brushProps.size * 2
     : brushProps.size;
   const showBrushCrosshair = useSyncExternalStore(subscribeShowBrushCrosshair, getShowBrushCrosshair, getShowBrushCrosshair);
   const showBrushCursor = !activePluginTool && (eraserHover || Boolean(vectorCursorClass) || ['brush', 'pencil', 'eraser', 'liquify', 'blur', 'smudge', 'select_brush', 'select_eraser', 'paint_unfilled'].includes(currentTool));
@@ -2408,7 +2409,9 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   // The number the options bar / [ ] keys edit: liquify keeps its own radius, the rest the brush size
   const sizeValue = currentTool === 'liquify' ? liquifyRadius : brushProps.size;
   const setSizeValue = (value: number) => {
-    const n = Math.max(1, Math.min(MAX_BRUSH_SIZE, Math.round(value)));
+    // Liquify, blur and smudge work through their pixels on the CPU: their tip stays within what that can keep up with
+    const max = ['liquify', 'blur', 'smudge'].includes(currentToolRef.current) ? MAX_PIXEL_TOOL_SIZE : MAX_BRUSH_SIZE;
+    const n = Math.max(1, Math.min(max, Math.round(value)));
     if (currentToolRef.current === 'liquify') {
       setLiquifyRadius(n);
       return;
