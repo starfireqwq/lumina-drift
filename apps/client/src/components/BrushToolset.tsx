@@ -264,6 +264,9 @@ export function BrushToolset({ currentBrushProps, selectedId, onApplyPreset }: B
       const parsed = await BrushPackageManager.parseBrushBlob(file, file.name);
       const valid = parsed.filter((brush) => typeof brush?.name === 'string' && brush.name.trim() && brush.properties);
       const abrGroup = /\.abr$/i.test(file.name) ? file.name.slice(0, -4).trim() : '';
+      const bundleGroup = /\.bundle$/i.test(file.name)
+        ? (valid[0]?.category?.trim() || file.name.slice(0, -7).trim())
+        : '';
       const procreateSetGroup = /\.brushset$/i.test(file.name)
         ? (valid[0]?.category?.trim() || file.name.slice(0, -9).trim())
         : '';
@@ -275,7 +278,7 @@ export function BrushToolset({ currentBrushProps, selectedId, onApplyPreset }: B
       const brushes = valid.map((brush) => ({
         ...brush,
         id: newBrushId(),
-        category: single ? singleGroup : abrGroup || procreateSetGroup || (displayGroup ?? brushGroup(brush)),
+        category: single ? singleGroup : abrGroup || bundleGroup || procreateSetGroup || (displayGroup ?? brushGroup(brush)),
       }));
       if (!brushes.length) throw new Error('No brush tips');
       if (await mutate((state) => ({
@@ -357,6 +360,11 @@ export function BrushToolset({ currentBrushProps, selectedId, onApplyPreset }: B
         downloadBlob(BrushPackageManager.exportPresetToJson(menu.brush), 'application/json', `${fileBaseName}.asbrush`);
       }],
       [labels.exportSingleAbr, () => void exportAbr([menu.brush], menu.brush.name)],
+      [labels.exportQrCard, () => {
+        const fileBaseName = sanitizeFileName(menu.brush.name, 'Lumina-Drift-Brush');
+        const png = BrushPackageManager.exportPresetToQrCardPng(menu.brush);
+        downloadBlob(new Uint8Array(png), 'image/png', `${fileBaseName}-qr.png`);
+      }],
       [labels.deleteBrush, () => void mutate((state) => ({ ...state, brushes: state.brushes.filter((brush) => brush.id !== menu.brush.id) }))],
     );
   } else if (menu?.kind === 'group') {
@@ -504,7 +512,7 @@ export function BrushToolset({ currentBrushProps, selectedId, onApplyPreset }: B
           title={labels.saveCurrentBrush} onClick={() => beginEdit({ kind: 'save' })}><Plus size={16} /></button>
         <button type="button" className="atelier-icon-btn h-7 w-7" aria-label={labels.importBrushes}
           title={labels.importBrushes} disabled={importing} onClick={() => input.current?.click()}><Upload size={14} /></button>
-        <input ref={input} type="file" hidden accept=".abr,.sut,.sutg,.brush,.brushset,.asbrush,.asbrushpack,.json,image/*" onChange={(e) => {
+        <input ref={input} type="file" hidden accept=".abr,.sut,.sutg,.brush,.brushset,.kpp,.bundle,.gbr,.gih,.asbrush,.asbrushpack,.json,image/*" onChange={(e) => {
           const file = e.currentTarget.files?.[0];
           e.currentTarget.value = '';
           if (file) void importFile(file);

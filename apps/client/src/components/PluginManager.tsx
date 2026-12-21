@@ -1,14 +1,21 @@
-import { useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  CheckCircle2,
   Download,
+  Globe,
   LayoutPanelLeft,
+  Plus,
   Puzzle,
+  RefreshCw,
+  Search,
   Server,
   ShieldAlert,
   ShieldCheck,
   SlidersHorizontal,
   Sparkles,
+  Store,
   Terminal,
+  Trash2,
   Upload,
   Wrench,
 } from 'lucide-react';
@@ -26,6 +33,18 @@ import {
   type PluginManifest,
 } from '../plugins/pluginApi';
 import { getPluginLabels, getPluginPermissionLabel } from '../plugins/pluginLabels';
+import {
+  addCommunityIndexSource,
+  compareSemver,
+  fetchAndVerifyMarketplacePlugin,
+  getCommunityIndexSources,
+  loadMarketplaceCatalog,
+  removeCommunityIndexSource,
+  toggleCommunityIndexSource,
+  type CommunityIndexSource,
+  type MarketplaceCategory,
+  type MarketplaceEntry,
+} from '../plugins/pluginMarketplace';
 import { installPlugin, removePlugin, setPluginEnabled, type InstalledPlugin } from '../plugins/pluginStore';
 import { checkV3RuntimePolicy } from '../plugins/pluginV3Client';
 import { AtelierModal, modalButton } from './AtelierModal';
@@ -41,13 +60,90 @@ export function PluginManager({
   onOpenV3Console?: () => void;
   onClose: () => void;
 }) {
-  const { language } = useI18n();
+  const { language, t } = useI18n();
   const strings = getPluginLabels(language);
+  const mp = t.pluginMarketplace;
   const v3Policy = checkV3RuntimePolicy(isCollaborativeRoom, true);
   const input = useRef<HTMLInputElement>(null);
+  const [tab, setTab] = useState<'installed' | 'marketplace'>('installed');
   const [pending, setPending] = useState<PluginManifest | null>(null);
+  const [pendingSha256, setPendingSha256] = useState<string | null>(null);
   const [error, setError] = useState('');
+  const [catalog, setCatalog] = useState<MarketplaceEntry[]>([]);
+  const [catalogFromCache, setCatalogFromCache] = useState(false);
+  const [catalogErrors, setCatalogErrors] = useState<string[]>([]);
+  const [catalogLoading, setCatalogLoading] = useState(false);
+  const [verifyingId, setVerifyingId] = useState<string | null>(null);
+  const [marketSearch, setMarketSearch] = useState('');
+  const [marketCategory, setMarketCategory] = useState<MarketplaceCategory>('all');
+  const [sources, setSources] = useState<CommunityIndexSource[]>(() => getCommunityIndexSources());
+  const [newSourceUrl, setNewSourceUrl] = useState('');
+  const [newSourceLabel, setNewSourceLabel] = useState('');
+  const [showSources, setShowSources] = useState(false);
   const replacing = Boolean(pending && plugins.some((plugin) => plugin.manifest.id === pending.id));
+
+  const refreshMarketplace = async (srcList: readonly CommunityIndexSource[] = sources) => {
+    setCatalogLoading(true);
+    try {
+      const res = await loadMarketplaceCatalog(srcList);
+      setCatalog(res.items);
+      setCatalogFromCache(res.fromCache);
+      setCatalogErrors(res.errors);
+    } finally {
+      setCatalogLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (tab === 'marketplace' && catalog.length === 0 && !catalogLoading) {
+      void refreshMarketplace();
+    }
+  }, [tab]);
+
+  const filteredCatalog = useMemo(() => {
+    const q = marketSearch.trim().toLowerCase();
+    return catalog.filter((item) => {
+      if (marketCategory !== 'all' && item.category !== marketCategory) return false;
+      if (!q) return true;
+      const localName = item.i18nName?.[language] ?? item.name;
+      const localDesc = item.i18nDescription?.[language] ?? item.description;
+      return (
+        localName.toLowerCase().includes(q) ||
+        localDesc.toLowerCase().includes(q) ||
+        item.author.toLowerCase().includes(q) ||
+        item.tags.some((tag) => tag.toLowerCase().includes(q))
+      );
+    });
+  }, [catalog, marketCategory, marketSearch, language]);
+
+  const handleStageMarketplaceEntry = async (entry: MarketplaceEntry) => {
+    setError('');
+    setPending(null);
+    setPendingSha256(null);
+    setVerifyingId(entry.id);
+    try {
+      const { manifest, verifiedSha256 } = await fetchAndVerifyMarketplacePlugin(entry);
+      setPending(manifest);
+      setPendingSha256(verifiedSha256);
+    } catch (cause) {
+      setError(`${mp.verifyFailed} ${cause instanceof Error ? cause.message : ''}`);
+    } finally {
+      setVerifyingId(null);
+    }
+  };
+
+  const handleAddSource = () => {
+    setError('');
+    try {
+      const next = addCommunityIndexSource(newSourceUrl, newSourceLabel);
+      setSources(next);
+      setNewSourceUrl('');
+      setNewSourceLabel('');
+      void refreshMarketplace(next);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    }
+  };
 
   const importFile = async (file: File) => {
     setError('');
@@ -283,6 +379,36 @@ export function PluginManager({
       }
     >
       <div className="space-y-3">
+        {/* Tabs: Installed vs Built-in Marketplace */}
+        <div className="flex items-center gap-1 rounded-xl border border-neutral-800 bg-neutral-950/60 p-1" role="tablist">
+          <button
+            type="button"
+            role="tab"
+            data-testid="plugin-tab-installed"
+            aria-selected={tab === 'installed'}
+            onClick={() => setTab('installed')}
+            className={`flex flex-1 items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition ${
+              tab === 'installed' ? 'bg-indigo-600 text-white shadow' : 'text-neutral-300 hover:bg-neutral-800'
+            }`}
+          >
+            <Puzzle className="h-3.5 w-3.5" />
+            <span>{mp.tabInstalled} ({plugins.length})</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            data-testid="plugin-tab-marketplace"
+            aria-selected={tab === 'marketplace'}
+            onClick={() => setTab('marketplace')}
+            className={`flex flex-1 items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition ${
+              tab === 'marketplace' ? 'bg-indigo-600 text-white shadow' : 'text-neutral-300 hover:bg-neutral-800'
+            }`}
+          >
+            <Store className="h-3.5 w-3.5" />
+            <span>{mp.tabMarketplace}</span>
+          </button>
+        </div>
+
         <input
           ref={input}
           type="file"
@@ -291,56 +417,66 @@ export function PluginManager({
           onChange={(event) => {
             const file = event.currentTarget.files?.[0];
             event.currentTarget.value = '';
+            setPendingSha256(null);
             if (file) void importFile(file);
           }}
         />
-        <div className="flex flex-wrap gap-2">
-          <button type="button" className={modalButton.primary} onClick={() => input.current?.click()}>
-            <Upload />{strings.import}
-          </button>
-          {onOpenV3Console && (
-            <button
-              type="button"
-              data-plugin-open-v3-console="true"
-              className={modalButton.secondary}
-              onClick={onOpenV3Console}
-            >
-              <Wrench />{strings.v3OpenConsole}
+        {tab === 'installed' && (
+          <div className="flex flex-wrap gap-2">
+            <button type="button" className={modalButton.primary} onClick={() => input.current?.click()}>
+              <Upload />{strings.import}
             </button>
-          )}
-          <a
-            href={`${import.meta.env.BASE_URL}plugins/lumina-v3-bridge-demo.lumina-plugin`}
-            download
-            className={modalButton.secondary}
-          >
-            <Download />{strings.sampleV3}
-          </a>
-          <a
-            href={`${import.meta.env.BASE_URL}plugins/lumina-motion-atelier.lumina-plugin`}
-            download
-            className={modalButton.secondary}
-          >
-            <Download />{strings.sampleV25}
-          </a>
-          <a
-            href={`${import.meta.env.BASE_URL}plugins/lumina-drift-studio-kit.lumina-plugin`}
-            download
-            className={modalButton.secondary}
-          >
-            <Download />{strings.sampleV2}
-          </a>
-          <a
-            href={`${import.meta.env.BASE_URL}plugins/studio-tools.lumina-plugin`}
-            download
-            className={modalButton.secondary}
-          >
-            <Download />{strings.sample}
-          </a>
-        </div>
-        {error && <p role="alert" className="break-words text-rose-300">{error}</p>}
+            {onOpenV3Console && (
+              <button
+                type="button"
+                data-plugin-open-v3-console="true"
+                className={modalButton.secondary}
+                onClick={onOpenV3Console}
+              >
+                <Wrench />{strings.v3OpenConsole}
+              </button>
+            )}
+            <a
+              href={`${import.meta.env.BASE_URL}plugins/lumina-v3-bridge-demo.lumina-plugin`}
+              download
+              className={modalButton.secondary}
+            >
+              <Download />{strings.sampleV3}
+            </a>
+            <a
+              href={`${import.meta.env.BASE_URL}plugins/lumina-motion-atelier.lumina-plugin`}
+              download
+              className={modalButton.secondary}
+            >
+              <Download />{strings.sampleV25}
+            </a>
+            <a
+              href={`${import.meta.env.BASE_URL}plugins/lumina-drift-studio-kit.lumina-plugin`}
+              download
+              className={modalButton.secondary}
+            >
+              <Download />{strings.sampleV2}
+            </a>
+            <a
+              href={`${import.meta.env.BASE_URL}plugins/studio-tools.lumina-plugin`}
+              download
+              className={modalButton.secondary}
+            >
+              <Download />{strings.sample}
+            </a>
+          </div>
+        )}
+        {error && <p role="alert" className="break-words text-xs text-rose-300">{error}</p>}
         {pending && (
-          <section className="atelier-plugin-sweep space-y-2.5 rounded-xl border border-indigo-500/60 bg-indigo-950/15 p-3">
+          <section data-testid="plugin-consent-preview" className="atelier-plugin-sweep space-y-2.5 rounded-xl border border-indigo-500/60 bg-indigo-950/15 p-3">
             {renderCardHeader(pending)}
+            {pendingSha256 && (
+              <div className="flex items-center gap-1.5 rounded-md border border-emerald-500/40 bg-emerald-950/35 px-2 py-1 text-[11px] text-emerald-200">
+                <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+                <span>{mp.shaVerified}</span>
+                <code className="ml-auto font-mono text-[10px] text-emerald-300/90">{pendingSha256.slice(0, 16)}…</code>
+              </div>
+            )}
             {resolvePluginDescription(pending, language) && (
               <p className="break-words text-xs text-neutral-300">{resolvePluginDescription(pending, language)}</p>
             )}
@@ -352,24 +488,224 @@ export function PluginManager({
             <div className="flex flex-wrap gap-2">
               <button
                 type="button"
+                data-testid="plugin-confirm-install"
                 className={modalButton.primary}
                 onClick={() =>
                   change(() => {
                     installPlugin(pending);
                     setPending(null);
+                    setPendingSha256(null);
                   })
                 }
               >
                 {replacing ? strings.replace : strings.install}
               </button>
-              <button type="button" className={modalButton.secondary} onClick={() => setPending(null)}>
+              <button type="button" className={modalButton.secondary} onClick={() => { setPending(null); setPendingSha256(null); }}>
                 {strings.cancel}
               </button>
             </div>
           </section>
         )}
-        {plugins.length === 0 && !pending && <p className="py-3 text-neutral-400">{strings.empty}</p>}
-        {plugins.map(({ manifest, enabled }) => (
+
+        {tab === 'marketplace' && (
+          <div data-testid="plugin-marketplace-view" className="space-y-2.5">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <div className="flex min-w-[160px] flex-1 items-center gap-1.5 rounded-lg border border-neutral-700/80 bg-neutral-950/70 px-2 py-1">
+                <Search className="h-3.5 w-3.5 text-neutral-400" />
+                <input
+                  type="text"
+                  data-testid="marketplace-search"
+                  value={marketSearch}
+                  onChange={(e) => setMarketSearch(e.target.value)}
+                  placeholder={mp.searchPlaceholder}
+                  className="w-full bg-transparent text-xs text-neutral-100 placeholder-neutral-500 focus:outline-none"
+                />
+              </div>
+              <button
+                type="button"
+                data-testid="marketplace-sources-toggle"
+                onClick={() => setShowSources((v) => !v)}
+                className={modalButton.secondary}
+              >
+                <Globe className="h-3.5 w-3.5" />
+                <span>{mp.communitySources} ({sources.length})</span>
+              </button>
+              <button
+                type="button"
+                data-testid="marketplace-refresh"
+                disabled={catalogLoading}
+                onClick={() => void refreshMarketplace()}
+                className={modalButton.secondary}
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${catalogLoading ? 'animate-spin' : ''}`} />
+                <span>{mp.refresh}</span>
+              </button>
+            </div>
+
+            {/* Category filter pills */}
+            <div className="flex flex-wrap items-center gap-1">
+              {(['all', 'filter', 'tool', 'workflow', 'color', 'bridge'] as MarketplaceCategory[]).map((cat) => (
+                <button
+                  key={cat}
+                  type="button"
+                  onClick={() => setMarketCategory(cat)}
+                  className={`rounded-md border px-2 py-0.5 text-[11px] transition ${
+                    marketCategory === cat
+                      ? 'border-indigo-400 bg-indigo-600/35 text-indigo-100'
+                      : 'border-neutral-800 bg-neutral-900/70 text-neutral-400 hover:text-neutral-200'
+                  }`}
+                >
+                  {mp.categories[cat]}
+                </button>
+              ))}
+              {catalogFromCache && (
+                <span className="ml-auto rounded border border-amber-500/40 bg-amber-950/40 px-1.5 py-0.5 text-[10px] text-amber-200">
+                  {mp.offlineCacheBadge}
+                </span>
+              )}
+            </div>
+
+            {/* Custom community index URL manager */}
+            {showSources && (
+              <div data-testid="marketplace-sources-panel" className="space-y-2 rounded-xl border border-neutral-800 bg-neutral-950/70 p-2.5 text-xs">
+                <p className="text-[11px] text-neutral-400">{mp.communityHint}</p>
+                <div className="flex flex-wrap gap-1.5">
+                  <input
+                    type="url"
+                    data-testid="marketplace-source-url"
+                    value={newSourceUrl}
+                    onChange={(e) => setNewSourceUrl(e.target.value)}
+                    placeholder="https://example.org/lumina-plugins.json"
+                    className="atelier-field h-7 min-w-[200px] flex-1 px-2 text-xs"
+                  />
+                  <input
+                    type="text"
+                    value={newSourceLabel}
+                    onChange={(e) => setNewSourceLabel(e.target.value)}
+                    placeholder={mp.sourceLabelPlaceholder}
+                    className="atelier-field h-7 w-32 px-2 text-xs"
+                  />
+                  <button
+                    type="button"
+                    data-testid="marketplace-source-add"
+                    disabled={!newSourceUrl.trim()}
+                    onClick={handleAddSource}
+                    className={modalButton.primary}
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    <span>{mp.addSource}</span>
+                  </button>
+                </div>
+                {sources.length > 0 && (
+                  <div className="space-y-1">
+                    {sources.map((src) => (
+                      <div key={src.url} className="flex items-center gap-2 rounded-lg border border-neutral-800 bg-neutral-900/80 px-2 py-1">
+                        <input
+                          type="checkbox"
+                          checked={src.enabled}
+                          onChange={(e) => {
+                            const next = toggleCommunityIndexSource(src.url, e.target.checked);
+                            setSources(next);
+                            void refreshMarketplace(next);
+                          }}
+                        />
+                        <div className="min-w-0 flex-1">
+                          <div className="truncate font-medium text-neutral-200">{src.label}</div>
+                          <div className="truncate font-mono text-[10px] text-neutral-500">{src.url}</div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const next = removeCommunityIndexSource(src.url);
+                            setSources(next);
+                            void refreshMarketplace(next);
+                          }}
+                          className="atelier-icon-btn h-6 w-6 text-neutral-400 hover:text-rose-400"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {catalogErrors.length > 0 && (
+              <div className="rounded-lg border border-amber-500/40 bg-amber-950/30 px-2.5 py-1.5 text-[11px] text-amber-200">
+                {catalogErrors.join(' · ')}
+              </div>
+            )}
+
+            {filteredCatalog.length === 0 ? (
+              <p className="py-4 text-center text-xs text-neutral-400">{mp.emptyCatalog}</p>
+            ) : (
+              <div className="space-y-2">
+                {filteredCatalog.map((entry) => {
+                  const installed = plugins.find((p) => p.manifest.id === entry.id);
+                  const hasUpdate = Boolean(installed && compareSemver(entry.version, installed.manifest.version) > 0);
+                  const title = entry.i18nName?.[language] ?? entry.name;
+                  const desc = entry.i18nDescription?.[language] ?? entry.description;
+                  return (
+                    <section
+                      key={`${entry.source}:${entry.id}`}
+                      data-testid={`marketplace-card-${entry.id}`}
+                      className="space-y-2 rounded-xl border border-neutral-800 bg-neutral-900/65 p-3"
+                    >
+                      <div className="flex flex-wrap items-center gap-2">
+                        <strong className="text-xs font-semibold text-neutral-100">{title}</strong>
+                        <span className="font-mono text-[10px] text-neutral-400">v{entry.version}</span>
+                        <span className="rounded border border-neutral-700 bg-neutral-800/80 px-1.5 py-0.5 font-mono text-[10px] text-neutral-300">
+                          v{entry.apiVersion}
+                        </span>
+                        <span className="rounded border border-cyan-500/30 bg-cyan-950/30 px-1.5 py-0.5 text-[10px] text-cyan-200">
+                          {entry.source === 'official' ? mp.officialBadge : mp.communityBadge}
+                        </span>
+                        <span className="ml-auto font-mono text-[10px] text-neutral-500" title={`SHA-256: ${entry.sha256}`}>
+                          SHA256:{entry.sha256.slice(0, 8)}
+                        </span>
+                      </div>
+                      {desc && <p className="text-xs text-neutral-300">{desc}</p>}
+                      <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-neutral-400">
+                        <span>{entry.author}</span>
+                        {entry.permissions.map((perm) => (
+                          <code key={perm} className="rounded border border-neutral-800 bg-neutral-950/80 px-1.5 py-0.5 text-cyan-300">
+                            {perm}
+                          </code>
+                        ))}
+                        <div className="ml-auto flex items-center gap-1.5">
+                          {installed && !hasUpdate ? (
+                            <span className="inline-flex items-center gap-1 rounded-md border border-emerald-500/40 bg-emerald-950/35 px-2 py-1 text-[11px] text-emerald-300">
+                              <CheckCircle2 className="h-3 w-3" />
+                              {mp.installedBadge}
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              data-testid={`marketplace-install-${entry.id}`}
+                              disabled={verifyingId === entry.id}
+                              onClick={() => void handleStageMarketplaceEntry(entry)}
+                              className={modalButton.primary}
+                            >
+                              {verifyingId === entry.id
+                                ? mp.verifying
+                                : hasUpdate
+                                  ? `${mp.updateBtn} (v${installed?.manifest.version} → v${entry.version})`
+                                  : mp.reviewAndInstall}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    </section>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+
+        {tab === 'installed' && plugins.length === 0 && !pending && <p className="py-3 text-neutral-400">{strings.empty}</p>}
+        {tab === 'installed' && plugins.map(({ manifest, enabled }) => (
           <section
             key={manifest.id}
             data-plugin-card={manifest.id}

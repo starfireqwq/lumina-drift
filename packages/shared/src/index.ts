@@ -31,6 +31,7 @@ export * from './brush/sqlite-reader';
 export * from './brush/sut-parser';
 export * from './brush/procreate-parser';
 export * from './brush/brush-package';
+export * from './brush/open-brush-formats';
 export * from './brush/brush-assets';
 export * from './brush/brush-pack-reader';
 export * from './brush/brush-spacing';

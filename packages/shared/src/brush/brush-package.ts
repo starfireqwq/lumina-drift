@@ -26,6 +26,16 @@ import type {
 import type { StabilizerConfigV3, StabilizerMode } from './stabilizer';
 import type { StrokeEndingStyle } from './stroke-taper-v3';
 import { normalizeBrushEngineV3, type BrushEngineV3Config } from './paint-engines-v3';
+import {
+  decodeBrushShareCode,
+  encodeBrushQrCardPng,
+  encodeBrushShareCode,
+  extractBrushFromQrPng,
+  parseBundleBrushes,
+  parseGbrBrush,
+  parseGihBrush,
+  parseKppBrush,
+} from './open-brush-formats';
 
 export interface AtelierBrushPreset {
   id: string;
@@ -574,6 +584,18 @@ export class BrushPackageManager {
     return exportPresetsToAbr(presets, options);
   }
 
+  public static exportPresetToQrCardPng(preset: AtelierBrushPreset): Uint8Array {
+    return encodeBrushQrCardPng(preset);
+  }
+
+  public static encodePresetShareCode(preset: AtelierBrushPreset): string {
+    return encodeBrushShareCode(preset);
+  }
+
+  public static decodePresetShareCode(code: string): AtelierBrushPreset | null {
+    return decodeBrushShareCode(code);
+  }
+
   /**
    * Unified parser for multiple brush file formats:
    * .abr (Photoshop), .sut (Clip Studio Paint), .asbrush, .asbrushpack, or image files
@@ -793,7 +815,63 @@ export class BrushPackageManager {
       }
     }
 
-    // 5. Image files (PNG, JPG, WEBP as custom tip texture)
+    // 4.6. .gbr / .gih / .kpp / .bundle open brush formats
+    if (
+      lowerName.endsWith('.gbr') ||
+      lowerName.endsWith('.gih') ||
+      lowerName.endsWith('.kpp') ||
+      lowerName.endsWith('.bundle')
+    ) {
+      let parsedTips: ParsedBrushTip[] = [];
+      let category = '匯入筆刷';
+      let tag = 'Imported';
+      if (lowerName.endsWith('.gbr')) {
+        parsedTips = parseGbrBrush(byteView, fileName);
+        tag = 'GBR';
+      } else if (lowerName.endsWith('.gih')) {
+        parsedTips = parseGihBrush(byteView, fileName);
+        tag = 'GIH';
+      } else if (lowerName.endsWith('.kpp')) {
+        parsedTips = parseKppBrush(byteView, fileName);
+        tag = 'KPP';
+      } else {
+        const bundle = parseBundleBrushes(byteView, fileName);
+        parsedTips = bundle.tips;
+        category = bundle.bundleName;
+        tag = 'BUNDLE';
+      }
+      if (parsedTips.length > 0) {
+        return parsedTips.map((tip, index) => ({
+          id: `imported_${tag.toLowerCase()}_${Date.now()}_${index}`,
+          name: tip.name,
+          category,
+          author: 'Imported Brush',
+          version: '1.0',
+          description: `Imported from ${fileName}`,
+          properties: mapParsedTipToProperties(tip, {
+            size: tip.size ?? 32,
+            minSize: tip.minSize ?? 2,
+            color: '#111111',
+            opacity: tip.opacity ?? 1,
+            flow: tip.flow ?? 1,
+            hardness: tip.hardness ?? 0.85,
+            stabilizerLevel: 3,
+            colorMixing: 0,
+            paintAmount: 0.75,
+          }),
+          tipDataUrl: tip.dataUrl,
+          tipUrls: tip.tipUrls,
+          tags: [tag, 'Imported'],
+          createdAt: Date.now(),
+        }));
+      }
+    }
+
+    // 5. Image files (check QR Brush Share Card PNG first, otherwise import as custom tip texture)
+    if (lowerName.endsWith('.png')) {
+      const qrBrush = extractBrushFromQrPng(byteView);
+      if (qrBrush) return [qrBrush];
+    }
     if (
       lowerName.endsWith('.png') ||
       lowerName.endsWith('.jpg') ||
@@ -850,6 +928,6 @@ export class BrushPackageManager {
       ];
     }
 
-    throw new Error(`無法識別的筆刷檔案格式: ${fileName}。支援格式: .abr, .sut, .brush, .brushset, .asbrush, .png, .jpg`);
+    throw new Error(`無法識別的筆刷檔案格式: ${fileName}。支援格式: .abr, .sut, .brush, .brushset, .kpp, .bundle, .gbr, .gih, .asbrush, .png, .jpg`);
   }
 }

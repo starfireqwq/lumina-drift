@@ -2042,6 +2042,7 @@ export interface Translations {
     applyBrush: string;
     exportSingle: string;
     exportSingleAbr: string;
+    exportQrCard: string;
     deleteBrush: string;
     presets: string;
     savePreset: string;
@@ -5549,6 +5550,34 @@ export interface Translations {
     restore: string;
     currentLabel: string;
     splitSlider: string;
+  };
+  pluginMarketplace: {
+    tabInstalled: string;
+    tabMarketplace: string;
+    searchPlaceholder: string;
+    communitySources: string;
+    communityHint: string;
+    sourceLabelPlaceholder: string;
+    addSource: string;
+    refresh: string;
+    offlineCacheBadge: string;
+    officialBadge: string;
+    communityBadge: string;
+    installedBadge: string;
+    verifying: string;
+    verifyFailed: string;
+    shaVerified: string;
+    reviewAndInstall: string;
+    updateBtn: string;
+    emptyCatalog: string;
+    categories: {
+      all: string;
+      filter: string;
+      tool: string;
+      workflow: string;
+      color: string;
+      bridge: string;
+    };
   };
   compositeExport: {
     mode: string;
