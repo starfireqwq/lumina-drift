@@ -2,6 +2,8 @@ package com.luminadrift.paint;
 
 import android.content.Context;
 import android.os.Build;
+import android.util.DisplayMetrics;
+import android.view.Display;
 import android.view.InputDevice;
 import android.view.MotionEvent;
 import android.webkit.WebView;
@@ -29,14 +31,40 @@ final class LuminaWebView extends WebView {
     private final PalmRejectionFilter filter;
     private final StylusInputNormalizer normalizer = new StylusInputNormalizer();
     private DialListener dialListener;
+    private StylusProListener stylusProListener;
+    private volatile float parallaxGlassOffsetMm = 0f;
+    private float smoothedBarrelDeg = 0f;
+    private float lastEmittedBarrelDeg = -999f;
+    private final float xdpi;
+    private final float ydpi;
     private int[] ids = new int[10];
 
     interface DialListener {
         boolean onDialEvent(String axis, float delta, String deviceName, boolean external);
     }
 
+    interface StylusProListener {
+        void onStylusMotion(MotionEvent event);
+        void onStylusSampleForInk(int actionMasked, float x, float y, long eventTimeMs);
+        void onBarrelRotation(float twistDeg, float tiltRad, float orientationRad);
+    }
+
     void setDialListener(DialListener listener) {
         this.dialListener = listener;
+    }
+
+    void setStylusProListener(StylusProListener listener) {
+        this.stylusProListener = listener;
+    }
+
+    void setParallaxGlassOffsetMm(float offsetMm) {
+        if (Float.isFinite(offsetMm)) {
+            this.parallaxGlassOffsetMm = Math.max(-4.0f, Math.min(4.0f, offsetMm));
+        }
+    }
+
+    float getParallaxGlassOffsetMm() {
+        return this.parallaxGlassOffsetMm;
     }
     private int[] tools = new int[10];
     private int[] effectiveTools = new int[10];
@@ -44,8 +72,20 @@ final class LuminaWebView extends WebView {
 
     LuminaWebView(Context context) {
         super(context);
-        float density = context.getResources().getDisplayMetrics().density;
-        filter = new PalmRejectionFilter(LARGE_CONTACT_DP * density);
+        DisplayMetrics dm = context.getResources().getDisplayMetrics();
+        filter = new PalmRejectionFilter(LARGE_CONTACT_DP * dm.density);
+        xdpi = dm.xdpi > 40f ? dm.xdpi : 264f;
+        ydpi = dm.ydpi > 40f ? dm.ydpi : 264f;
+    }
+
+    private int currentSurfaceRotation() {
+        try {
+            Display d = getDisplay();
+            if (d != null) return d.getRotation();
+        } catch (Throwable ignored) {
+            // fallback to ROTATION_0
+        }
+        return StylusParallaxKalman.ROTATION_0;
     }
 
     void setConvertPressureTouchToStylus(boolean enabled) {
@@ -284,10 +324,41 @@ final class LuminaWebView extends WebView {
 
         if (anyPromoted) filter.noteStylus(event.getEventTime());
 
+        boolean anyParallax = Math.abs(parallaxGlassOffsetMm) >= 0.01f
+            && effectiveTools[diagIdx] == StylusInputNormalizer.TOOL_STYLUS;
+        if (effectiveTools[diagIdx] == StylusInputNormalizer.TOOL_STYLUS) {
+            StylusProListener pro = this.stylusProListener;
+            if (pro != null) {
+                pro.onStylusMotion(event);
+                float sampleX = event.getX(diagIdx);
+                float sampleY = event.getY(diagIdx);
+                float tiltRad = event.getAxisValue(MotionEvent.AXIS_TILT, diagIdx);
+                float orientRad = event.getAxisValue(MotionEvent.AXIS_ORIENTATION, diagIdx);
+                if (anyParallax) {
+                    StylusParallaxKalman.Point2F off = StylusParallaxKalman.computeParallaxOffset(
+                        tiltRad, orientRad, currentSurfaceRotation(), xdpi, ydpi, parallaxGlassOffsetMm
+                    );
+                    sampleX += off.x;
+                    sampleY += off.y;
+                }
+                pro.onStylusSampleForInk(actionMasked, sampleX, sampleY, event.getEventTime());
+                // Barrel rotation: prefer AXIS_GENERIC_1 (32) when reported by active stylus, else orientation
+                float rawTwist = event.getAxisValue(MotionEvent.AXIS_GENERIC_1, diagIdx);
+                if (Math.abs(rawTwist) > 0.0001f) {
+                    float deg = StylusParallaxKalman.normalizeBarrelRotationDeg(rawTwist, Math.abs(rawTwist) <= 6.3f);
+                    smoothedBarrelDeg = StylusParallaxKalman.smoothBarrelRotationDeg(smoothedBarrelDeg, deg, 0.45f);
+                    if (Math.abs(smoothedBarrelDeg - lastEmittedBarrelDeg) >= 1.5f) {
+                        lastEmittedBarrelDeg = smoothedBarrelDeg;
+                        pro.onBarrelRotation(smoothedBarrelDeg, tiltRad, orientRad);
+                    }
+                }
+            }
+        }
+
         List<PalmRejectionFilter.Emit> plan = filter.onEvent(event.getActionMasked(), event.getActionIndex(), count,
             ids, effectiveTools, majors, event.getEventTime(), (event.getFlags() & FLAG_CANCELED) != 0);
         if (plan == PalmRejectionFilter.PASS) {
-            if (!anyPromoted && !anyPressureRewritten) return super.dispatchTouchEvent(event);
+            if (!anyPromoted && !anyPressureRewritten && !anyParallax) return super.dispatchTouchEvent(event);
             MotionEvent rebuilt = rebuildAll(
                 event, effectiveTools, deviceId, hasRange, rangeMin, rangeMax, anyPromoted, tools[diagIdx]
             );
@@ -441,6 +512,17 @@ final class LuminaWebView extends WebView {
             float normP = normalizer.normalizePressure(deviceId, rawP, hasRange, rangeMin, rangeMax);
             out[i].pressure = normP;
             out[i].setAxisValue(MotionEvent.AXIS_PRESSURE, normP);
+            if (Math.abs(parallaxGlassOffsetMm) >= 0.01f
+                && idx < effectiveTools.length
+                && effectiveTools[idx] == StylusInputNormalizer.TOOL_STYLUS) {
+                float tilt = out[i].getAxisValue(MotionEvent.AXIS_TILT);
+                float orient = out[i].getAxisValue(MotionEvent.AXIS_ORIENTATION);
+                StylusParallaxKalman.Point2F off = StylusParallaxKalman.computeParallaxOffset(
+                    tilt, orient, currentSurfaceRotation(), xdpi, ydpi, parallaxGlassOffsetMm
+                );
+                out[i].x += off.x;
+                out[i].y += off.y;
+            }
         }
         return out;
     }

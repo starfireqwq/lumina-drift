@@ -1981,6 +1981,13 @@ export class BrushRenderer {
       if (!this.foilUploadBytes || this.foilUploadBytes.length < needed) {
         this.foilUploadBytes = new Uint8Array(needed);
       }
+      // If user picked the Gold Foil preset while brush color is still default near-black, use authentic gold F0
+      let foilBaseHex = props.color || '#f5c542';
+      if (matCfg.presetId === 'gold_foil') {
+        const rgb = hexToRgb(foilBaseHex);
+        const lum = (0.299 * rgb.r + 0.587 * rgb.g + 0.114 * rgb.b) / 255;
+        if (lum < 0.12) foilBaseHex = '#f5c542';
+      }
       const foilBytes = renderFoilPatchRgba(
         bx,
         by,
@@ -1989,7 +1996,7 @@ export class BrushRenderer {
         this.canvasWidth,
         this.canvasHeight,
         {
-          baseHex: props.color || '#f5c542',
+          baseHex: foilBaseHex,
           metallic: matCfg.metallic,
           smoothness: matCfg.smoothness,
           bump: matCfg.bump,

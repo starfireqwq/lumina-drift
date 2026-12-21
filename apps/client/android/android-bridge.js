@@ -247,6 +247,21 @@
     const response = await nativeFetch(`${BRIDGE}usb-dial?action=${encodeURIComponent(action)}`, { cache: 'no-store' });
     return readJson(response);
   };
+  const setStylusProConfig = async (cfg = {}) => {
+    const params = new URLSearchParams();
+    if (typeof cfg.parallaxMm === 'number') params.set('parallaxMm', String(cfg.parallaxMm));
+    if (cfg.lowLatencyInk !== undefined) params.set('lowLatencyInk', cfg.lowLatencyInk ? '1' : '0');
+    if (typeof cfg.horizonMs === 'number') params.set('horizonMs', String(cfg.horizonMs));
+    if (typeof cfg.inkColor === 'string') params.set('inkColor', cfg.inkColor);
+    if (typeof cfg.inkWidth === 'number') params.set('inkWidth', String(cfg.inkWidth));
+    const response = await nativeFetch(`${BRIDGE}stylus-pro?${params}`, { cache: 'no-store' });
+    return readJson(response);
+  };
+  const getNativeGamepadState = async (deadzone) => {
+    const qs = typeof deadzone === 'number' ? `?deadzone=${encodeURIComponent(String(deadzone))}` : '';
+    const response = await nativeFetch(`${BRIDGE}gamepad-state${qs}`, { cache: 'no-store' });
+    return readJson(response);
+  };
   try {
     const saved = window.localStorage.getItem('atelier_pressure_touch_as_stylus');
     if (saved === '1' || saved === 'true') {
@@ -266,7 +281,7 @@
   let beforeClose;
   window.atelierMobile = {
     isAndroid: true,
-    bridgeVersion: 2,
+    bridgeVersion: 3,
     getStorageDirectory: async () => {
       const response = await nativeFetch(`${BRIDGE}storage`, { cache: 'no-store' });
       return (await readJson(response)).path;
@@ -283,6 +298,8 @@
     setExpressKeyConfig,
     getExpressKeyDiagnostics,
     controlUsbDial,
+    setStylusProConfig,
+    getNativeGamepadState,
     onBeforeClose(callback) {
       beforeClose = callback;
       return () => { if (beforeClose === callback) beforeClose = undefined; };

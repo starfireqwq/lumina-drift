@@ -35,6 +35,9 @@ public final class NativeBridgeSelfTest {
         nativeEvents();
         palmFilter();
         stylusNormalizer();
+        stylusParallaxAndKalman();
+        vendorStylusProtocol();
+        nativeGamepadBridge();
         bridgeServer();
         System.out.println("PASS " + checks);
     }
@@ -421,6 +424,91 @@ public final class NativeBridgeSelfTest {
         check(hCcwFast != null && "dial:usb_r17:-".equals(hCcwFast.id), "huion 0x11 CCW fast unified");
         UsbHidDialParser.ParsedEvent hBtn = parser.parse(new byte[] {0x11, 0x01, 0x00, 0x00, 0, 0, 0, 0, 0}, 9);
         check(hBtn != null && "usb:r17:btn1".equals(hBtn.id) && "key".equals(hBtn.kind), "huion 0x11 center button");
+    }
+
+    // ---------------------------------------------------------------- StylusParallaxKalman
+    static void stylusParallaxAndKalman() {
+        // 1. Natural-orientation parallax across 4 display rotations
+        StylusParallaxKalman.Point2F p0 = StylusParallaxKalman.computeParallaxOffset(
+            (float) (Math.PI / 4), 0f, StylusParallaxKalman.ROTATION_0, 254f, 254f, 1.0f
+        );
+        // orientation=0 points toward -Y, so offset at 45 deg with 1mm glass @ 10px/mm is (0, -10)
+        check(Math.abs(p0.x) < 0.05f && Math.abs(p0.y + 10f) < 0.2f, "parallax ROTATION_0");
+
+        StylusParallaxKalman.Point2F p90 = StylusParallaxKalman.computeParallaxOffset(
+            (float) (Math.PI / 4), 0f, StylusParallaxKalman.ROTATION_90, 254f, 254f, 1.0f
+        );
+        check(Math.abs(p90.x - 10f) < 0.2f && Math.abs(p90.y) < 0.05f, "parallax ROTATION_90");
+
+        StylusParallaxKalman.Point2F p180 = StylusParallaxKalman.computeParallaxOffset(
+            (float) (Math.PI / 4), 0f, StylusParallaxKalman.ROTATION_180, 254f, 254f, 1.0f
+        );
+        check(Math.abs(p180.x) < 0.05f && Math.abs(p180.y - 10f) < 0.2f, "parallax ROTATION_180");
+
+        StylusParallaxKalman.Point2F p270 = StylusParallaxKalman.computeParallaxOffset(
+            (float) (Math.PI / 4), 0f, StylusParallaxKalman.ROTATION_270, 254f, 254f, 1.0f
+        );
+        check(Math.abs(p270.x + 10f) < 0.2f && Math.abs(p270.y) < 0.05f, "parallax ROTATION_270");
+
+        // 2. Barrel rotation wrap-around smoothing across 355 -> 5 deg
+        float smoothed = StylusParallaxKalman.smoothBarrelRotationDeg(355f, 5f, 0.5f);
+        check(smoothed < 1f || smoothed > 359f, "barrel rotation wrap smoothing crosses 0 cleanly: " + smoothed);
+        check(Math.abs(StylusParallaxKalman.normalizeBarrelRotationDeg((float) Math.PI, true) - 180f) < 0.1f, "barrel rad->deg");
+
+        // 3. Kalman stroke predictor leads forward along straight fast stroke and clamps maxLeadPx
+        StylusParallaxKalman.KalmanPredictor kf = new StylusParallaxKalman.KalmanPredictor();
+        kf.updateAndPredict(0f, 100f, 0L, 16f);
+        kf.updateAndPredict(10f, 100f, 10L, 16f);
+        kf.updateAndPredict(20f, 100f, 20L, 16f);
+        StylusParallaxKalman.Point2F pred = kf.updateAndPredict(30f, 100f, 30L, 16f);
+        check(pred.x > 31f && pred.x <= 66f, "kalman leads ahead on fast stroke: " + pred.x);
+        check(Math.abs(pred.y - 100f) < 1f, "kalman stays on track along Y");
+    }
+
+    // ---------------------------------------------------------------- StylusVendorProtocol
+    static void vendorStylusProtocol() {
+        check("xiaomi".equals(StylusVendorProtocol.detectVendor("Xiaomi", "Redmi")), "detect xiaomi");
+        check("vivo".equals(StylusVendorProtocol.detectVendor("vivo", "iQOO")), "detect vivo");
+        check("generic".equals(StylusVendorProtocol.detectVendor("Samsung", "Galaxy")), "detect generic");
+
+        StylusVendorProtocol proto = new StylusVendorProtocol(300L);
+        StylusVendorProtocol.StylusActionEvent xmSpot = proto.handleXiaomiBinderEvent(3, 1000L);
+        check(xmSpot != null && "spotlight".equals(xmSpot.button) && xmSpot.requestHaptic, "xiaomi binder spotlight + haptic");
+
+        StylusVendorProtocol.StylusActionEvent vivoDbl = proto.handleVivoReflectionEvent(StylusVendorProtocol.VIVO_EVENT_DOUBLE_TAP);
+        check(vivoDbl != null && "vivo".equals(vivoDbl.vendor) && "double_tap".equals(vivoDbl.phase), "vivo double tap");
+
+        // Generic active stylus side button single tap -> quick second tap => double_tap
+        StylusVendorProtocol.StylusActionEvent tap1 = proto.handleButtonState("generic", StylusVendorProtocol.BUTTON_STYLUS_PRIMARY, 2000L);
+        check(tap1 != null && "down".equals(tap1.phase), "generic stylus primary down");
+        StylusVendorProtocol.StylusActionEvent rel1 = proto.handleButtonState("generic", 0, 2040L);
+        check(rel1 != null && "up".equals(rel1.phase), "generic stylus primary up");
+        StylusVendorProtocol.StylusActionEvent tap2 = proto.handleButtonState("generic", StylusVendorProtocol.BUTTON_STYLUS_PRIMARY, 2150L);
+        check(tap2 != null && "double_tap".equals(tap2.phase), "generic stylus primary double tap");
+
+        // NativeEvents scripts
+        check(NativeEvents.stylusActionScript("xiaomi", "primary", "double_tap", 308).contains("lumina-stylus-action"), "stylus action event");
+        check(NativeEvents.stylusBarrelScript(123.5, 0.4, 1.2).contains("lumina-stylus-barrel"), "stylus barrel event");
+    }
+
+    // ---------------------------------------------------------------- NativeGamepadBridge
+    static void nativeGamepadBridge() {
+        NativeGamepadBridge gp = new NativeGamepadBridge();
+        check(NativeGamepadBridge.isGamepadSource(NativeGamepadBridge.SOURCE_GAMEPAD), "gamepad source match");
+        check(NativeGamepadBridge.isGamepadSource(NativeGamepadBridge.SOURCE_JOYSTICK), "joystick source match");
+        check(!NativeGamepadBridge.isGamepadSource(StylusInputNormalizer.SOURCE_TOUCHSCREEN), "touchscreen not gamepad");
+
+        check(gp.onKeyEvent(7, "8BitDo Micro", NativeGamepadBridge.KEYCODE_BUTTON_A, true), "gamepad A down");
+        check(gp.onKeyEvent(7, "8BitDo Micro", NativeGamepadBridge.KEYCODE_BUTTON_L1, true), "gamepad LB down");
+        check(gp.onJoystickMotion(7, "8BitDo Micro", 0.05f, -0.8f, 0.6f, 0.0f, -1.0f, 0.0f, 0.0f, 0.9f), "gamepad joystick + hat + RT");
+        String json = gp.toSnapshotJson();
+        check(json.contains("\"connected\":true"), "gamepad connected json");
+        check(json.contains("\"8BitDo Micro\""), "gamepad device name json");
+        // Deadzone zeros out lx=0.05 -> 0.000
+        check(json.contains("\"axes\":[0.000,"), "gamepad deadzone applied to lx");
+        check(NativeEvents.gamepadSnapshotScript(json).contains("lumina-native-gamepad"), "gamepad event dispatch");
+        gp.disconnect();
+        check(!gp.isConnected(), "gamepad disconnected");
     }
 
     // ---------------------------------------------------------------- serve mode for the JS bridge test

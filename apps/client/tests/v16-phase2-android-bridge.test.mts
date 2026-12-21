@@ -18,7 +18,17 @@ const androidDir = path.resolve(here, '../android');
 const sourceDir = path.join(androidDir, 'src/com/luminadrift/paint');
 const testSource = path.join(androidDir, 'test/com/luminadrift/paint/NativeBridgeSelfTest.java');
 const ORIGIN = 'https://appassets.androidplatform.net';
-const JDK_SOURCES = ['NetworkPolicy.java', 'NativeEvents.java', 'PalmRejectionFilter.java', 'StylusInputNormalizer.java', 'UsbHidDialParser.java', 'LocalBridgeServer.java'];
+const JDK_SOURCES = [
+  'NetworkPolicy.java',
+  'NativeEvents.java',
+  'PalmRejectionFilter.java',
+  'StylusInputNormalizer.java',
+  'StylusParallaxKalman.java',
+  'StylusVendorProtocol.java',
+  'NativeGamepadBridge.java',
+  'UsbHidDialParser.java',
+  'LocalBridgeServer.java',
+];
 
 function findJavaTool(name: 'javac' | 'java'): string | null {
   const exe = process.platform === 'win32' ? `${name}.exe` : name;

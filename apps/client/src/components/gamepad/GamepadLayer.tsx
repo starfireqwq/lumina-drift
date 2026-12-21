@@ -8,11 +8,19 @@ import {
   type GamepadFrame,
   type RadialState,
 } from '../../engine/input/gamepadMapping';
+import {
+  getLatestNativeGamepadSnapshot,
+  subscribeNativeGamepad,
+} from '../../engine/input/androidNativeBridge';
 import { localizeShortcut } from '../../utils/shortcutLabels';
 import { runShortcutAction } from '../workspace/QuickActions';
 
-/** The first connected gamepad's buttons and axes, or null */
+/** The first connected gamepad's buttons and axes (Android native bridge preferred when active), or null */
 function readPad(): { buttons: boolean[]; axes: number[] } | null {
+  const nativePad = getLatestNativeGamepadSnapshot();
+  if (nativePad) {
+    return { buttons: [...nativePad.buttons], axes: [...nativePad.axes] };
+  }
   const pads = typeof navigator !== 'undefined' && typeof navigator.getGamepads === 'function' ? navigator.getGamepads() : [];
   for (const pad of pads) {
     if (!pad || !pad.connected) continue;
@@ -48,7 +56,8 @@ export const GamepadLayer: React.FC = () => {
   interpreter.current.setSettings(settings);
 
   useEffect(() => {
-    if (!settings.enabled || typeof navigator === 'undefined' || typeof navigator.getGamepads !== 'function') return;
+    if (!settings.enabled) return;
+    const hasWebGamepad = typeof navigator !== 'undefined' && typeof navigator.getGamepads === 'function';
     let raf = 0;
     let running = false;
     const tick = () => {
@@ -76,10 +85,14 @@ export const GamepadLayer: React.FC = () => {
       running = true;
       raf = requestAnimationFrame(tick);
     };
-    window.addEventListener('gamepadconnected', start);
+    if (hasWebGamepad) window.addEventListener('gamepadconnected', start);
+    const unsubNative = subscribeNativeGamepad((snap) => {
+      if (snap.connected) start();
+    });
     if (readPad()) start();
     return () => {
-      window.removeEventListener('gamepadconnected', start);
+      if (hasWebGamepad) window.removeEventListener('gamepadconnected', start);
+      unsubNative();
       cancelAnimationFrame(raf);
       interpreter.current.reset();
     };

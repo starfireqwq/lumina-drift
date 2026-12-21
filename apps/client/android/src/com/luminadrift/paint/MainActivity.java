@@ -52,6 +52,9 @@ public final class MainActivity extends Activity {
     /** Upper bound for one streamed save (PSD exports of very large canvases stay well below it). */
     private static final long MAX_SAVE_BYTES = 6L * 1024 * 1024 * 1024;
     private LuminaWebView web;
+    private LowLatencyInkOverlayView inkOverlay;
+    private VendorStylusBridge vendorStylus;
+    private final NativeGamepadBridge nativeGamepad = new NativeGamepadBridge();
     private ProjectFiles files;
     private LocalBridgeServer bridge;
     private ValueCallback<Uri[]> openFiles;
@@ -84,7 +87,26 @@ public final class MainActivity extends Activity {
         FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(0xFF0A0A0D);
         web = new LuminaWebView(this);
+        inkOverlay = new LowLatencyInkOverlayView(this);
+        vendorStylus = new VendorStylusBridge(this, act -> {
+            String script = NativeEvents.stylusActionScript(act.vendor, act.button, act.phase, act.keyCode);
+            runOnUiThread(() -> evaluate(script));
+        });
+        web.setStylusProListener(new LuminaWebView.StylusProListener() {
+            @Override public void onStylusMotion(MotionEvent event) {
+                if (vendorStylus != null) vendorStylus.onMotionEvent(event, web);
+            }
+            @Override public void onStylusSampleForInk(int actionMasked, float x, float y, long eventTimeMs) {
+                if (inkOverlay != null) inkOverlay.onStylusSample(actionMasked, x, y, eventTimeMs);
+            }
+            @Override public void onBarrelRotation(float twistDeg, float tiltRad, float orientationRad) {
+                String script = NativeEvents.stylusBarrelScript(twistDeg, tiltRad, orientationRad);
+                runOnUiThread(() -> evaluate(script));
+            }
+        });
         root.addView(web, new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        root.addView(inkOverlay, new FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         setContentView(root);
         if (android.os.Build.VERSION.SDK_INT >= 30) {
@@ -299,6 +321,45 @@ public final class MainActivity extends Activity {
                         return json(200, usbDialStatusJson());
                     }
                     return json(200, usbDialStatusJson());
+                }
+                case "stylus-pro": {
+                    String glass = uri.getQueryParameter("parallaxMm");
+                    if (glass != null && web != null) {
+                        try { web.setParallaxGlassOffsetMm(Float.parseFloat(glass)); } catch (NumberFormatException ignored) {}
+                    }
+                    String pred = uri.getQueryParameter("lowLatencyInk");
+                    if (pred != null && inkOverlay != null) {
+                        boolean on = "1".equals(pred) || "true".equalsIgnoreCase(pred);
+                        runOnUiThread(() -> inkOverlay.setPredictionEnabled(on));
+                    }
+                    String horizon = uri.getQueryParameter("horizonMs");
+                    if (horizon != null && inkOverlay != null) {
+                        try {
+                            float hMs = Float.parseFloat(horizon);
+                            runOnUiThread(() -> inkOverlay.setHorizonMs(hMs));
+                        } catch (NumberFormatException ignored) {}
+                    }
+                    String inkColor = uri.getQueryParameter("inkColor");
+                    String inkWidth = uri.getQueryParameter("inkWidth");
+                    if (inkColor != null && inkOverlay != null) {
+                        try {
+                            int parsedColor = (int) Long.parseLong(inkColor.replace("#", ""), 16);
+                            float wPx = inkWidth != null ? Float.parseFloat(inkWidth) : 6f;
+                            runOnUiThread(() -> inkOverlay.setInkStyle(parsedColor, wPx));
+                        } catch (NumberFormatException ignored) {}
+                    }
+                    float curParallax = web != null ? web.getParallaxGlassOffsetMm() : 0f;
+                    boolean curInk = inkOverlay != null && inkOverlay.isPredictionEnabled();
+                    String vendorJson = vendorStylus != null ? vendorStylus.toStatusJson() : "{\"vendor\":\"generic\"}";
+                    return json(200, "{\"ok\":true,\"parallaxMm\":" + String.format(java.util.Locale.ROOT, "%.2f", curParallax)
+                        + ",\"lowLatencyInk\":" + curInk + ",\"vendorBridge\":" + vendorJson + "}");
+                }
+                case "gamepad-state": {
+                    String dz = uri.getQueryParameter("deadzone");
+                    if (dz != null) {
+                        try { nativeGamepad.setDeadzone(Float.parseFloat(dz)); } catch (NumberFormatException ignored) {}
+                    }
+                    return json(200, nativeGamepad.toSnapshotJson());
                 }
                 case "close": {
                     final String error = uri.getQueryParameter("error");
@@ -819,11 +880,44 @@ public final class MainActivity extends Activity {
     }
 
     @Override public boolean dispatchGenericMotionEvent(MotionEvent event) {
+        if (event != null && NativeGamepadBridge.isGamepadSource(event.getSource())
+            && event.getAction() == MotionEvent.ACTION_MOVE) {
+            InputDevice dev = event.getDevice();
+            String devName = dev != null ? dev.getName() : "";
+            float lx = event.getAxisValue(MotionEvent.AXIS_X);
+            float ly = event.getAxisValue(MotionEvent.AXIS_Y);
+            float rx = event.getAxisValue(MotionEvent.AXIS_Z);
+            float ry = event.getAxisValue(MotionEvent.AXIS_RZ);
+            float hatX = event.getAxisValue(MotionEvent.AXIS_HAT_X);
+            float hatY = event.getAxisValue(MotionEvent.AXIS_HAT_Y);
+            float lt = Math.max(event.getAxisValue(MotionEvent.AXIS_LTRIGGER), event.getAxisValue(MotionEvent.AXIS_BRAKE));
+            float rt = Math.max(event.getAxisValue(MotionEvent.AXIS_RTRIGGER), event.getAxisValue(MotionEvent.AXIS_GAS));
+            if (nativeGamepad.onJoystickMotion(event.getDeviceId(), devName, lx, ly, rx, ry, hatX, hatY, lt, rt)) {
+                String script = NativeEvents.gamepadSnapshotScript(nativeGamepad.toSnapshotJson());
+                runOnUiThread(() -> evaluate(script));
+            }
+            return true;
+        }
         if (tryHandleHardwareDialMotion(event, false)) return true;
         return super.dispatchGenericMotionEvent(event);
     }
 
     @Override public boolean dispatchKeyEvent(KeyEvent event) {
+        if (event != null && vendorStylus != null && vendorStylus.onKeyEvent(event, web)) {
+            return true;
+        }
+        if (event != null && NativeGamepadBridge.isGamepadSource(event.getSource())) {
+            int action = event.getAction();
+            if ((action == KeyEvent.ACTION_DOWN || action == KeyEvent.ACTION_UP) && event.getRepeatCount() == 0) {
+                InputDevice dev = event.getDevice();
+                String devName = dev != null ? dev.getName() : "";
+                if (nativeGamepad.onKeyEvent(event.getDeviceId(), devName, event.getKeyCode(), action == KeyEvent.ACTION_DOWN)) {
+                    String script = NativeEvents.gamepadSnapshotScript(nativeGamepad.toSnapshotJson());
+                    runOnUiThread(() -> evaluate(script));
+                    return true;
+                }
+            }
+        }
         if (event != null && (expressKeyCapture || expressKeysEnabled)) {
             int keyCode = event.getKeyCode();
             if (!isReservedSystemKey(keyCode) && !isModifierKey(keyCode)) {

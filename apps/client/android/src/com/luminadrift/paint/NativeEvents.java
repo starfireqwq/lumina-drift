@@ -24,6 +24,9 @@ final class NativeEvents {
     static final String APP_PAUSE_EVENT = "lumina-app-pause";
     static final String APP_RESUME_EVENT = "lumina-app-resume";
     static final String HARDWARE_KEY_EVENT = "lumina-hardware-key";
+    static final String STYLUS_ACTION_EVENT = "lumina-stylus-action";
+    static final String STYLUS_BARREL_EVENT = "lumina-stylus-barrel";
+    static final String NATIVE_GAMEPAD_EVENT = "lumina-native-gamepad";
 
     /**
      * Maps onTrimMemory levels to the `lumina-memory-pressure` detail consumed by
@@ -93,6 +96,27 @@ final class NativeEvents {
             + ",\"repeat\":" + Math.max(0, repeat)
             + "}";
         return dispatch(HARDWARE_KEY_EVENT, detail);
+    }
+
+    static String stylusActionScript(String vendor, String button, String phase, int keyCode) {
+        String detail = "{\"vendor\":" + quote(vendor)
+            + ",\"button\":" + quote(button)
+            + ",\"phase\":" + quote(phase)
+            + ",\"keyCode\":" + keyCode
+            + "}";
+        return dispatch(STYLUS_ACTION_EVENT, detail);
+    }
+
+    static String stylusBarrelScript(double twistDeg, double tiltRad, double orientationRad) {
+        String detail = "{\"twistDeg\":" + String.format(Locale.ROOT, "%.2f", twistDeg)
+            + ",\"tiltRad\":" + String.format(Locale.ROOT, "%.4f", tiltRad)
+            + ",\"orientationRad\":" + String.format(Locale.ROOT, "%.4f", orientationRad)
+            + "}";
+        return dispatch(STYLUS_BARREL_EVENT, detail);
+    }
+
+    static String gamepadSnapshotScript(String snapshotJson) {
+        return dispatch(NATIVE_GAMEPAD_EVENT, snapshotJson);
     }
 
     static String dispatch(String event, String detailJson) {
