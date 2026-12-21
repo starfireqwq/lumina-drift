@@ -303,6 +303,31 @@ export const BrushEngineV3Controls: React.FC<BrushEngineV3ControlsProps> = React
           </div>
         )}
 
+        {(stabMode === 'light' || stabMode === 'weighted') && (
+          <div className="space-y-1.5 pt-1 border-t border-neutral-800/80" data-testid="brush-stab-pressure-options">
+            <div className="flex items-center justify-between gap-2 text-[10px] text-neutral-300">
+              <span>{bv3.customPressure}</span>
+              <AtelierSwitch
+                testId="brush-stab-custom-pressure"
+                checked={stabCfg.customPressure}
+                label={bv3.customPressure}
+                onChange={(customPressure) => patchStab({ customPressure })}
+              />
+            </div>
+            {stabCfg.customPressure && (
+              <SliderRow
+                label={bv3.pressureSmooth}
+                testId="brush-stab-pressure-smooth"
+                value={stabCfg.pressureSmoothing}
+                min={0}
+                max={1}
+                step={0.05}
+                onChange={(pressureSmoothing) => patchStab({ pressureSmoothing })}
+              />
+            )}
+          </div>
+        )}
+
         {stabMode === 'streamline' && (
           <div className="space-y-1.5 pt-1 border-t border-neutral-800/80" data-testid="brush-stab-streamline-options">
             <div className="flex items-center justify-between gap-2 text-[10px] text-neutral-300">

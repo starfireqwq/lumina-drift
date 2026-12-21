@@ -6119,6 +6119,7 @@ export const jaJP: Translations = {
     cornerRelease: "角の即時解放",
     cornerAngle: "角しきい値",
     pressureSmooth: "筆圧スムージング",
+    customPressure: "筆圧スムージングを個別に設定",
     tiltSmooth: "傾きスムージング",
     lassoCornerGuard: "角保護",
     lassoRope: "引き紐",

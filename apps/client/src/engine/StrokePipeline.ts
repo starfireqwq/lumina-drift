@@ -738,7 +738,7 @@ export class StrokePipeline {
             taperOpacity: endingStyle === 'soft',
           }
         : undefined);
-    const viewportZoom = Math.max(0.1, this.viewport.getState().zoom);
+    const viewportZoom = Math.max(0.01, this.viewport.getState().zoom);
     const stabilizerMode = props.stabilizerMode ?? 'weighted';
     const effectiveSpacing = computeLargeBrushGuardSpacing(
       props.size,

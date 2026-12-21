@@ -6118,6 +6118,7 @@ export const enUS: Translations = {
     cornerRelease: "Corner release",
     cornerAngle: "Corner angle",
     pressureSmooth: "Pressure smooth",
+    customPressure: "Separate pressure smoothing",
     tiltSmooth: "Tilt smooth",
     lassoCornerGuard: "Corner Guard",
     lassoRope: "Rope",

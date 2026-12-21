@@ -6118,6 +6118,7 @@ export const zhCN: Translations = {
     cornerRelease: "拐角瞬解",
     cornerAngle: "折角阈值",
     pressureSmooth: "压感平滑",
+    customPressure: "独立调整压感平滑",
     tiltSmooth: "倾斜平滑",
     lassoCornerGuard: "折角保护",
     lassoRope: "拉绳",

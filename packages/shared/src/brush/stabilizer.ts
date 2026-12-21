@@ -19,7 +19,7 @@ export interface StabilizerConfigV3 {
   mode: StabilizerMode;
   /** Pulled-string rope radius in screen px (when 0/unset, derived from stabilizer level) */
   ropeRadiusPx?: number;
-  /** Keep pulled-string radius consistent in screen pixels regardless of canvas zoom */
+  /** Measure the rope, the catch-up distance and the pen speed in screen pixels, so the feel is the same at every zoom */
   zoomCompensation?: boolean;
   /** Pulled-string Finish Line: pull the remaining rope smoothly to cursor on pointer-up */
   finishLine?: boolean;
@@ -27,8 +27,10 @@ export interface StabilizerConfigV3 {
   cornerRelease?: boolean;
   /** Corner angle threshold in degrees (default 55) */
   cornerAngleDeg?: number;
-  /** Independent pressure smoothing strength 0..1 (streamline / advanced) */
+  /** Independent pressure smoothing strength 0..1 (always used by streamline and pulled string) */
   pressureSmoothing?: number;
+  /** Light and weighted modes: use `pressureSmoothing` (0 = raw pressure) instead of deriving it from the level */
+  customPressure?: boolean;
   /** Independent tilt smoothing strength 0..1 (streamline / advanced) */
   tiltSmoothing?: number;
 }
@@ -50,6 +52,7 @@ export const DEFAULT_STABILIZER_V3: Required<StabilizerConfigV3> = {
   cornerRelease: true,
   cornerAngleDeg: 55,
   pressureSmoothing: 0.45,
+  customPressure: false,
   tiltSmoothing: 0.4,
 };
 
@@ -84,7 +87,7 @@ const MIN_COALESCED_DT_MS = 2;
 const MAX_DT_MS = 100;
 /**
  * Speed-adaptive stabilizer (依速度調整): at or below SLOW the slow level applies, at or above FAST the
- * fast level, eased in between. Pen speed in canvas px per ms, low-passed over SPEED_TAU_MS so one jumpy
+ * fast level, eased in between. Pen speed in screen px per ms, low-passed over SPEED_TAU_MS so one jumpy
  * sample does not swing the smoothing.
  */
 export const STABILIZER_SLOW_SPEED = 0.3;
@@ -127,6 +130,7 @@ export class DynamicStabilizer {
   private cornerRelease = true;
   private cornerAngleDeg = 55;
   private pressureSmoothing: number | null = null;
+  private customPressure = false;
   private tiltSmoothing: number | null = null;
   private viewportZoom = 1;
   private speed = 0;
@@ -171,7 +175,7 @@ export class DynamicStabilizer {
   }
 
   public configureV3(cfg?: Partial<StabilizerConfigV3> | null, viewportZoom?: number) {
-    if (viewportZoom !== undefined && Number.isFinite(viewportZoom) && viewportZoom > 0.05) {
+    if (viewportZoom !== undefined && Number.isFinite(viewportZoom) && viewportZoom > 0) {
       this.viewportZoom = viewportZoom;
     }
     if (!cfg) return;
@@ -188,6 +192,7 @@ export class DynamicStabilizer {
     if (cfg.pressureSmoothing !== undefined && Number.isFinite(cfg.pressureSmoothing)) {
       this.pressureSmoothing = Math.max(0, Math.min(1, cfg.pressureSmoothing));
     }
+    if (cfg.customPressure !== undefined) this.customPressure = Boolean(cfg.customPressure);
     if (cfg.tiltSmoothing !== undefined && Number.isFinite(cfg.tiltSmoothing)) {
       this.tiltSmoothing = Math.max(0, Math.min(1, cfg.tiltSmoothing));
     }
@@ -195,7 +200,7 @@ export class DynamicStabilizer {
   }
 
   public setViewportZoom(zoom: number) {
-    if (Number.isFinite(zoom) && zoom > 0.05) this.viewportZoom = zoom;
+    if (Number.isFinite(zoom) && zoom > 0) this.viewportZoom = zoom;
   }
 
   public getEffectiveRopeRadiusCanvasPx(): number {
@@ -207,6 +212,16 @@ export class DynamicStabilizer {
         : 0;
     if (screenRadius <= 0) return 0;
     return this.zoomCompensation ? screenRadius / Math.max(0.1, this.viewportZoom) : screenRadius;
+  }
+
+  /** Canvas px → the px the hand moves: 1 at 100 % zoom */
+  private get screenScale() {
+    return this.zoomCompensation ? this.viewportZoom : 1;
+  }
+
+  /** Light / weighted with their own pressure setting: 0 leaves the pen's pressure untouched */
+  private get usesCustomPressure() {
+    return this.customPressure && this.pressureSmoothing !== null && (this.mode === 'light' || this.mode === 'weighted');
   }
 
   public getRopeState(): PulledStringState {
@@ -257,7 +272,7 @@ export class DynamicStabilizer {
     const lowerTau = STAGE_TAU_MS[this.lowerLevel];
     const upperTau = STAGE_TAU_MS[Math.min(MAX_STABILIZER_LEVEL, Math.ceil(this.level))];
     const baseTau = lowerTau + (upperTau - lowerTau) * this.levelFraction;
-    if (this.pressureSmoothing !== null && (this.mode === 'streamline' || this.mode === 'pulled_string')) {
+    if (this.pressureSmoothing !== null && (this.usesCustomPressure || this.mode === 'streamline' || this.mode === 'pulled_string')) {
       this.pressureTau = 1.5 + this.pressureSmoothing * 38;
     } else {
       // Levels 1-4 stay snappy; higher levels also smooth out micro-tremors in line width.
@@ -309,15 +324,15 @@ export class DynamicStabilizer {
   private smoothPressureAndTilt(raw: StrokePoint, dt: number) {
     const rawP = raw.pressure ?? 0.5;
     const pAlpha = 1 - Math.exp(-dt / Math.max(1.5, this.pressureTau));
-    if (this.mode === 'light' || this.mode === 'weighted') {
+    if (this.usesCustomPressure && this.pressureSmoothing === 0) {
+      this.ap = this.bp = rawP;
+    } else if (this.mode === 'light' || this.mode === 'weighted') {
       // Falling pressure uses a shorter tau and sharp-unload catch-up so high stabilizer levels (8-10)
-      // don't smear flick tails into blunt stumps while leaving +/-0.14 jitter smooth.
-      let effectiveTau = this.pressureTau;
-      if (rawP < this.bp) {
-        const dropGap = this.bp - rawP;
-        const unloadCatchUp = dropGap > 0.14 ? 1 + Math.min(2.8, (dropGap - 0.14) / 0.12) : 1;
-        effectiveTau = Math.max(1.5, (this.pressureTau * 0.72) / unloadCatchUp);
-      }
+      // don't smear flick tails into blunt stumps while leaving +/-0.14 jitter smooth. A quick press gets the
+      // same catch-up, or the line would stay thin well after the pen is down.
+      const gap = Math.abs(rawP - this.bp);
+      const catchUp = gap > 0.14 ? 1 + Math.min(2.8, (gap - 0.14) / 0.12) : 1;
+      const effectiveTau = Math.max(1.5, (this.pressureTau * (rawP < this.bp ? 0.72 : 1)) / catchUp);
       const alpha = 1 - Math.exp(-dt / effectiveTau);
       this.ap += (rawP - this.ap) * alpha;
       this.bp += (this.ap - this.bp) * alpha;
@@ -349,7 +364,7 @@ export class DynamicStabilizer {
     const dx = raw.x - this.lastRawX;
     const dy = raw.y - this.lastRawY;
     const rawDist = Math.hypot(dx, dy);
-    const instSpeed = rawDist / dt;
+    const instSpeed = (rawDist * this.screenScale) / dt;
     this.speed += (instSpeed - this.speed) * (1 - Math.exp(-dt / SPEED_TAU_MS));
 
     // Only blend toward a faster level when speed-adaptive stabilization is on; otherwise the level the
@@ -521,7 +536,7 @@ export class DynamicStabilizer {
   }
 
   private stepPosition(x: number, y: number, dt: number, settling = false) {
-    const pullDist = Math.hypot(x - this.bx, y - this.by);
+    const pullDist = Math.hypot(x - this.bx, y - this.by) * this.screenScale;
     let tau = positionTau(this.lowerLevel, pullDist, settling);
     if (this.levelFraction > 0) {
       const upperTau = positionTau(this.lowerLevel + 1, pullDist, settling);

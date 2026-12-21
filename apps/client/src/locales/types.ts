@@ -5857,6 +5857,7 @@ export interface Translations {
     cornerRelease: string;
     cornerAngle: string;
     pressureSmooth: string;
+    customPressure: string;
     tiltSmooth: string;
     lassoCornerGuard: string;
     lassoRope: string;

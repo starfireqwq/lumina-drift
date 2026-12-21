@@ -6118,6 +6118,7 @@ export const zhTW: Translations = {
     cornerRelease: "拐角瞬解",
     cornerAngle: "折角門檻",
     pressureSmooth: "壓感平滑",
+    customPressure: "獨立調整壓感平滑",
     tiltSmooth: "傾斜平滑",
     lassoCornerGuard: "折角保護",
     lassoRope: "拉繩",
