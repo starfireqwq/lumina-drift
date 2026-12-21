@@ -20,6 +20,7 @@ interface VisibleCompositeLayer {
   adjust: { paramsKey: string } | null;
   layerColorKey?: string;
   layerEffectsKey?: string;
+  effectsOpacity?: { alpha: number } | null;
   filterMaskKey?: string;
 }
 
@@ -43,7 +44,7 @@ export function getVisibleCompositeVersion(
   for (const item of layers) {
     const { model, display } = item;
     if (!item.shown && model.layerType !== 'mask') continue;
-    acc += `|${model.id}:${item.version}:${model.parentId}:${model.sortOrder}:${display.zIndex}:${display.alpha}:`;
+    acc += `|${model.id}:${item.version}:${model.parentId}:${model.sortOrder}:${display.zIndex}:${display.alpha * (item.effectsOpacity?.alpha ?? 1)}:`;
     acc += `${model.blendMode}:${model.clipToBelow}:${item.shown}:${model.isVisible}:${model.meta?.maskInverted}`;
     if (item.maskFilters) acc += `:${[...item.maskFilters.keys()].join(',')}`;
     if (item.hasAnimatedTransform) {

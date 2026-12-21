@@ -113,6 +113,7 @@ import {
   getGridSlotCamera,
   viewportStateToCamera,
   type ViewportCameraState,
+  withFolderBorders,
 } from '@atelier/shared';
 import { adjustmentParamsKey, buildAdjustmentEditUndo, buildAdjustmentKeysUndo, nextAdjustmentLayerName } from './workspace/adjustmentEditing';
 import { autoActionRecorder, AutoActionStepError, type AutoActionErrorCode } from '../engine/ActionRecorder';
@@ -217,6 +218,8 @@ import { UserListPanel } from './UserListPanel';
 import { ToolRail } from './workspace/ToolRail';
 import { BrushSideSliders, MobileBrushSliders } from './workspace/BrushSideSliders';
 import { BezierMode, SelectionMode, ToolOptionsBar } from './workspace/ToolOptionsBar';
+import { LayerPropertiesDock } from './LayerPropertiesDock';
+import { LayerMetaEdits } from '../utils/layerMetaEdits';
 import { ballFromDrawer, floatFromDrawer, forgetTouchFloat, useTouchFloats } from './workspace/touchFloatStore';
 import { DockColumn, DockRow, FloatingPanels, MobilePanelSheet, type MobilePanelDef, PanelDef, ToolDockSlot } from './workspace/DockSystem';
 import { dialogPopoutWindow } from './workspace/panelPopout';
@@ -6161,10 +6164,14 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     }).catch((error) => console.warn('[layers] Could not create layer:', error));
   };
 
+  const layerMetaEditsRef = useRef<LayerMetaEdits | null>(null);
+  layerMetaEditsRef.current ??= new LayerMetaEdits();
   const updateLayerPropsFromPanel = (layerId: string, props: Partial<LayerModel>) => {
     if (autoActionBusyRef.current || canvasBusyLock.isLocked() || !onUpdateLayerProps) return;
     const layer = layersRef.current.find((entry) => entry.id === layerId);
-    const result = onUpdateLayerProps(layerId, props);
+    const edit = props.meta ? layerMetaEditsRef.current!.begin(layerId, layer?.meta, props.meta) : null;
+    const result = onUpdateLayerProps(layerId, edit ? { ...props, meta: edit.meta as LayerModel['meta'] } : props);
+    if (edit) void Promise.resolve(result).then(edit.done, edit.done);
     if (layer && canManageLayer(layer)) {
       if (props.blendMode !== undefined && props.blendMode !== layer.blendMode) {
         autoActionRecorder.record({ kind: 'layer.set_blend', params: { blendMode: props.blendMode } });
@@ -7814,7 +7821,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     const [{ planCompositeExport, soloClipRoots }, { buildCompositeScript }, { default: JSZip }, { ExportEngine }] = await Promise.all([
       import('../engine/compositeExport/plan'), import('../engine/compositeExport/script'), import('jszip'), import('../engine/ExportEngine'),
     ]);
-    const all = layersRef.current;
+    const all = withFolderBorders(layersRef.current) as LayerModel[];
     const plan = planCompositeExport(all, canvas, {
       scope: req.scope, currentShotId: loadCurrentShot(canvas.id), fullSequence: req.fullSequence,
       flattenFolders: req.flattenFolders, clipMode: req.clipMode,
@@ -9957,6 +9964,29 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       ),
     },
     {
+      id: 'layerProps',
+      title: getPanelDisplayTitle('layerProps', t),
+      icon: renderPanelIcon('layerProps'),
+      render: () => (
+        <LayerPropertiesDock
+          key={canvas.id}
+          layers={layers}
+          activeLayerId={activeLayer?.id ?? null}
+          isOffline={isOffline}
+          readOnly={isCanvasViewer}
+          userId={user?.id}
+          localLayerColors={localLayerColors}
+          onChangeLocalLayerColor={(id: string, config: LayerColorMeta | null | undefined) => setColorPreferences((prev) => ({
+            ...prev, values: { ...prev.values, localLayerColors: updateColorOverrides(prev.values.localLayerColors, [id], config) },
+          }))}
+          onUpdateLayerProps={updateLayerPropsFromPanel}
+          onPreviewLayerEffects={(layerId, effects) => layerManagerRef.current?.setLayerEffectsPreview(layerId, effects)}
+          onBakeScreentone={(layerId, params) => handleBakeScreentone(layerId, params)}
+          onEditAdjustmentLayer={(id) => openAdjustmentDialog(id, dialogPopoutWindow())}
+        />
+      ),
+    },
+    {
       id: 'layers',
       title: getPanelDisplayTitle('layers', t),
       icon: renderPanelIcon('layers'),
@@ -10010,8 +10040,6 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
             return onReorderLayer?.(layerId, newSortOrder, ids);
           }}
           onUpdateLayerProps={updateLayerPropsFromPanel}
-          onPreviewLayerEffects={(layerId, effects) => layerManagerRef.current?.setLayerEffectsPreview(layerId, effects)}
-          onBakeScreentone={(layerId, params) => handleBakeScreentone(layerId, params)}
           localVisibility={localVisibility}
           onToggleLocalVisibility={toggleLocalVisibility}
           onAddMask={(id) => { if (!autoActionBusyRef.current && !canvasBusyLock.isLocked()) void trackAutoActionEdit(addLayerMask(id)); }}
@@ -10095,9 +10123,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
             ...prev, values: { ...prev.values, localPaletteColors: updateColorOverrides(prev.values.localPaletteColors, ids, color) },
           }))}
           localLayerColors={localLayerColors}
-          onChangeLocalLayerColor={(id: string, config: LayerColorMeta | null | undefined) => setColorPreferences((prev) => ({
-            ...prev, values: { ...prev.values, localLayerColors: updateColorOverrides(prev.values.localLayerColors, [id], config) },
-          }))}
+          onOpenProperties={() => openPanelOrDrawer('layerProps')}
           onOpenAuth={onOpenAuth}
           onOpenRulerModal={() => openRulerModal(dialogPopoutWindow())}
           searchToggleSignal={layerSearchSignal}
@@ -12014,11 +12040,12 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         quickTabs={[
           { id: 'toolPicker', label: t.navbar.tools, icon: <Grid2x2 /> },
           { id: 'navigator', label: getPanelDisplayTitle('navigator', t), icon: <Compass /> },
-          { id: 'color', label: PANEL_TITLES.color, icon: <Palette /> },
+          { id: 'color', label: getPanelDisplayTitle('color', t), icon: <Palette /> },
           { id: 'subView', label: t.subView.title, icon: <ImageIcon /> },
           { id: 'autoActions', label: t.autoActions.title, icon: <ListVideo /> },
           { id: 'brushToolset', label: t.brushPreset.toolset, icon: <Paintbrush /> },
-          { id: 'layers', label: PANEL_TITLES.layers, icon: <Layers /> },
+          { id: 'layers', label: getPanelDisplayTitle('layers', t), icon: <Layers /> },
+          { id: 'layerProps', label: getPanelDisplayTitle('layerProps', t), icon: renderPanelIcon('layerProps') },
           { id: 'reference3d', label: getPanelDisplayTitle('reference3d', t), icon: renderPanelIcon('reference3d') },
           { id: 'toolProps', label: t.toolOptions.title, icon: <Sliders /> },
         ]}

@@ -6,6 +6,7 @@ import {
   getPaintUnfilledAreaBounds,
   getTileBounds,
   hasActiveLayerEffects,
+  withFolderBorders,
   hexToRgb,
   LayerModel,
   ScopedUndoOp,
@@ -111,6 +112,7 @@ function buildReferenceEmptyChecker(
   const composite = reference === 'all' || groupReference;
   let sources: readonly LayerModel[];
   if (composite) {
+    layers = withFolderBorders(layers);
     const hierarchy = new LayerHierarchy(layers);
     const candidates = reference === 'all' ? layers : [...hierarchy.descendants(refLayerId)];
     sources = candidates.filter((layer) => hierarchy.visible(layer));

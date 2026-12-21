@@ -2,6 +2,7 @@ import {
   applyLayerEffectsToRgba,
   computeLayerEffectsPadding,
   hasActiveLayerEffects,
+  withFolderBorders,
   hexToRgb01,
   normalizeAdjustment,
   normalizeHexColor,
@@ -241,9 +242,10 @@ function bakeWatercolor(pixels: CroppedLayerPixels, fx: LayerEffectsMeta | null 
 const nextTurn = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
 
 export async function exportPhotoshopPsdFromTiles({
-  layers, width, height, bgColor, readLayerCropped, options = {},
+  layers: sourceLayers, width, height, bgColor, readLayerCropped, options = {},
 }: PsdTileExportParams): Promise<{ uint8: Uint8Array; previewDataUrl: string }> {
   const { icc, onProgress, skipComposite, signal } = options;
+  const layers = withFolderBorders(sourceLayers);
   if (signal?.aborted) {
     throw typeof DOMException !== 'undefined'
       ? new DOMException('PSD export aborted.', 'AbortError')

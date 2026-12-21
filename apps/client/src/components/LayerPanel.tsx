@@ -11,6 +11,7 @@ import {
   computeTidiedAscendingNonMaskIds,
   filterTopLevelSelectedLayers,
   hasActiveLayerEffects,
+  normalizeLayerFilterMasks,
   isLayerRulerEffectiveForLayer,
   orderLayersForReparenting,
   resolveEffectiveLayerColor,
@@ -55,7 +56,7 @@ import {
   Plus,
   Scissors,
   ShieldAlert,
-  SlidersHorizontal,
+  SlidersHorizontal, SwatchBook,
   Sparkles,
   Grip,
   Spline,
@@ -114,8 +115,7 @@ import { useAnchoredPopover } from '../utils/popoverPosition';
 import { useWheelStep } from '../hooks/useWheelStep';
 import { ADJUSTMENT_KIND_ICONS, mergeIncludesAdjustment } from './adjustmentLayerMenu';
 import { layerMergeBlockerKeys, planLayerMerge } from './workspace/layerMergePlan';
-import { LayerPaletteColorControl, LayerPaperRow, LayerTintControls, LayerTintSwatch, type ColorScope } from './LayerColorControls';
-import { LayerPropertiesPanel } from './LayerPropertiesPanel';
+import { LayerPaletteColorControl, LayerPaperRow, LayerTintSwatch, type ColorScope } from './LayerColorControls';
 import { getPaletteContrastColor } from '../utils/layerColorDisplay';
 import { parseLayerOpacityPercent, stepLayerOpacityPercent } from '../utils/layerOpacity';
 import { resolveLayerClipBases } from '../engine/layerHierarchy';
@@ -421,7 +421,8 @@ interface LayerPanelProps {
   localPaletteColors: Record<string, string | null>;
   onChangeLocalPaletteColor: (ids: string[], color: string | null | undefined) => void;
   localLayerColors: Record<string, LayerColorMeta | null>;
-  onChangeLocalLayerColor: (id: string, config: LayerColorMeta | null | undefined) => void;
+  /** Opens 圖層屬性 (its own window) */
+  onOpenProperties?: () => void;
   /** Opens sign-in modal when guest clicks login CTA in layer guidance */
   onOpenAuth?: () => void;
   /** Opens the ruler controls modal from a layer ruler badge or context menu */
@@ -739,7 +740,7 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
   localPaletteColors,
   onChangeLocalPaletteColor,
   localLayerColors,
-  onChangeLocalLayerColor,
+  onOpenProperties,
   onOpenAuth,
   onOpenRulerModal,
   searchToggleSignal,
@@ -757,7 +758,6 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
   const layers = allLayers.filter((l) => l.layerType !== 'mask');
   const maskOf = new Map(allLayers.filter((l) => l.layerType === 'mask' && l.parentId).map((m) => [m.parentId as string, m]));
   const activeMask = allLayers.find((l) => l.id === activeLayerId && l.layerType === 'mask') || null;
-  const [effectsOpenSignal, setEffectsOpenSignal] = useState(0);
   const canManage = (l: LayerModel) => !busyLocked && (isOfflineCanvas ? !readOnly : (canManageProp ? canManageProp(l) : Boolean(user && l.ownerId === user.id)));
   const canAddToFolder = (folder: LayerModel) => !busyLocked && (isOfflineCanvas
     ? !readOnly && !folder.isLocked
@@ -1609,17 +1609,12 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
 
         {/* Row 2: Compact icon-only layer attribute, mask & ownership toggles */}
         <div className="flex flex-wrap items-center gap-0.5">
-          <LayerTintControls
-            key={activeLayerId}
-            labels={t.layers.colors}
-            layer={activeMask ? null : active}
-            isOffline={isOfflineCanvas}
-            canSync={canEditActive && Boolean(onUpdateLayerProps)}
-            localConfig={active ? localLayerColors[active.id] : undefined}
-            effective={tintOf(active?.id ?? '')}
-            onChangeLocal={onChangeLocalLayerColor}
-            onChangeShared={(id, props) => onUpdateLayerProps?.(id, props)}
-          />
+          <button type="button" data-testid="layer-open-properties" disabled={!active} onClick={onOpenProperties}
+            aria-pressed={Boolean(active && (hasActiveLayerEffects(active.meta?.effects) || active.screentoneEnabled || tintOf(active.id).config || normalizeLayerFilterMasks(active.meta?.filterMasks).some((m) => m.enabled)))}
+            title={t.layers.properties.title} aria-label={t.layers.properties.title}
+            className={iconBtn(Boolean(active && hasActiveLayerEffects(active.meta?.effects)))}>
+            <SwatchBook className="h-3.5 w-3.5" />
+          </button>
           <button type="button" disabled={!canEditActive} aria-pressed={Boolean(active?.clipToBelow)}
             onClick={() => active && onUpdateLayerProps?.(active.id, { clipToBelow: !active.clipToBelow })}
             title={t.layers.clippingMaskTooltip} aria-label={t.layers.clippingMask} className={iconBtn(Boolean(active?.clipToBelow))}>
@@ -1842,19 +1837,6 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
           </div>
         )}
 
-        {!activeIsAdjustment && active && (
-          <LayerPropertiesPanel
-            layer={activeMask ? null : active}
-            disabled={!canEditActive || !onUpdateLayerProps}
-            t={t}
-            panelWin={panelWin}
-            openSignal={effectsOpenSignal}
-            onUpdateLayerProps={onUpdateLayerProps}
-            onPreviewLayerEffects={onPreviewLayerEffects}
-            onBakeScreentone={onBakeScreentone}
-            onOpenFilterMaskModal={(id) => dispatchOpenFilterMask(id)}
-          />
-        )}
       </div>
 
       {/* Drawability guidance banner: one-click switch / safe claim / create layer / sign-in */}
@@ -2620,7 +2602,7 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
                         onClick={(e) => {
                           e.stopPropagation();
                           onSelectLayer(layer.id);
-                          setEffectsOpenSignal((n) => n + 1);
+                          onOpenProperties?.();
                         }}
                         className="rounded border border-indigo-400/60 bg-indigo-500/25 px-1 py-0 text-[9px] font-bold leading-4 text-indigo-200 hover:bg-indigo-500/40"
                       >

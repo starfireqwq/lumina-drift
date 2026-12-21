@@ -7,7 +7,7 @@ import type { PanelId } from './dockStore';
  * live React state (navigator preview, reference images, colour…) and needs no syncing. The dock layout
  * is untouched while a panel is out: closing the window (or dragging it back) shows it where it was.
  */
-export const POPOUT_PANELS: readonly PanelId[] = ['navigator', 'info', 'subView', 'mirrorView', 'color', 'history', 'layers', 'reference3d', 'materials'];
+export const POPOUT_PANELS: readonly PanelId[] = ['navigator', 'info', 'subView', 'mirrorView', 'color', 'history', 'layers', 'layerProps', 'reference3d', 'materials'];
 export const canPopOutPanel = (id: PanelId) => POPOUT_PANELS.includes(id);
 export const POPOUT_NAME_PREFIX = 'atelier-panel-';
 export const popoutWindowName = (id: PanelId) => `${POPOUT_NAME_PREFIX}${id}`;

@@ -6,6 +6,7 @@ import {
   encodeCmykPsd,
   encodeCmykTiff,
   hasActiveLayerEffects,
+  withFolderBorders,
   normalizeAdjustment,
   separateRgbaToCmykBuffer,
   type CmykPsdLayerInput,
@@ -29,7 +30,7 @@ import { bakePaperTextureIntoCanvas } from './paperTexture';
 import { applyExportProtection, type NoiseShieldLevel, type WatermarkRaster, type WatermarkSettings } from './exportWatermark';
 import type { CanvasPaperTexture } from '@atelier/shared';
 import { celEntriesOf, celLayerOf, entryIndexAt, isAnimationFolder, trackLength } from './AnimationEngine';
-import { applyLayerEffectsToCanvas, LayerCanvasItem, LayerTree, compositeLayers, isAdjustmentItem, maskCoverage } from './layerComposite';
+import { applyLayerEffectsToCanvas, LayerCanvasItem, LayerTree, compositeLayers, isAdjustmentItem, itemsWithFolderBorders, maskCoverage } from './layerComposite';
 import {
   encodeKraDocument, KRA_MIMETYPE, type KraAnimationRangeInput, type KraKeyframeInput,
   type KraMaskCrop, type KraNodeInput, type KraPaintPixelSource,
@@ -1560,7 +1561,7 @@ export class ExportEngine {
     canvasTitle: string = 'artwork'
   ): Promise<Blob> {
     const zip = new JSZip();
-    const tree = new LayerTree(layerItems);
+    const tree = new LayerTree(itemsWithFolderBorders(layerItems));
     const drawables = tree.drawables();
 
     for (let i = 0; i < drawables.length; i++) {
@@ -1605,7 +1606,7 @@ export class ExportEngine {
     bgColor: string | null,
     { dpi, onPreview }: { dpi: number; onPreview?: (url: string) => void },
   ): Promise<Blob> {
-    const tree = new LayerTree(layerItems);
+    const tree = new LayerTree(itemsWithFolderBorders(layerItems));
     const roots = buildOraNodes(tree.hierarchy, async (layer) => {
       const item = tree.byId.get(layer.id)!;
       if (!item.canvas.width || !item.canvas.height) return null;
@@ -1653,7 +1654,7 @@ export class ExportEngine {
     signal?: AbortSignal;
   }): Promise<{ uint8: Uint8Array; previewDataUrl?: string }> {
     signal?.throwIfAborted();
-    const hierarchy = new LayerHierarchy(layers.filter((layer) => layer.layerType !== 'mask'));
+    const hierarchy = new LayerHierarchy(withFolderBorders(layers).filter((layer) => layer.layerType !== 'mask'));
     const masks = new Map<string, LayerModel>();
     for (const layer of layers) {
       if (layer.layerType === 'mask' && layer.parentId && !masks.has(layer.parentId)) masks.set(layer.parentId, layer);
@@ -1748,8 +1749,8 @@ export class ExportEngine {
     bgColor: string | null,
     opts: { title: string; dpi: number }
   ): Promise<Blob> {
-    const tree = new LayerTree(layerItems);
-    const layers = layerItems.map(({ layer }) => layer);
+    const tree = new LayerTree(itemsWithFolderBorders(layerItems));
+    const layers = tree.items.map(({ layer }) => layer);
     const hierarchy = new LayerHierarchy(layers);
     const { docAnimation, tracks } = planKraAnimation(layers, hierarchy);
     const readSized = <T>(source: HTMLCanvasElement, read: (canvas: HTMLCanvasElement) => T, scale: boolean): T => {
@@ -1877,7 +1878,7 @@ export class ExportEngine {
         ? new DOMException('KRA export aborted.', 'AbortError')
         : Object.assign(new Error('KRA export aborted.'), { name: 'AbortError' });
     }
-    const hierarchy = new LayerHierarchy(layers.filter((layer) => layer.layerType !== 'mask'));
+    const hierarchy = new LayerHierarchy(withFolderBorders(layers).filter((layer) => layer.layerType !== 'mask'));
     const { docAnimation, tracks } = planKraAnimation(layers, hierarchy);
     const previewHierarchy = docAnimation ? new LayerHierarchy([...hierarchy.byId.values()].flatMap((layer) => {
       const preview = kraPreviewLayer(layer, hierarchy, tracks);
@@ -2054,7 +2055,7 @@ export class ExportEngine {
     const { icc } = options;
     if (icc && !canEmbedIccInRgbImage(icc.bytes)) throw new Error('icc_not_rgb');
     const compositeCanvas = this.compositeLayers(layerItems, width, height, bgColor);
-    const tree = new LayerTree(layerItems);
+    const tree = new LayerTree(itemsWithFolderBorders(layerItems));
     const isolatedGroups = psdIsolatedGroupIds(layerItems.map((i) => i.layer));
 
 

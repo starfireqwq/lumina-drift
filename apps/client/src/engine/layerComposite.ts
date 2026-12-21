@@ -11,6 +11,7 @@ import {
   applyLayerEffectsToRgba,
   compileAdjustment,
   hasActiveLayerEffects,
+  withFolderBorders,
   normalizeAdjustment,
   resolveEffectiveLayerColor,
   type Affine2D,
@@ -261,6 +262,13 @@ export class LayerTree {
   }
 }
 
+/** Items with folder borders handed down to the layers inside (the same array when no folder does that) */
+export function itemsWithFolderBorders(items: LayerCanvasItem[]): LayerCanvasItem[] {
+  const layers = items.map((item) => item.layer);
+  const resolved = withFolderBorders(layers);
+  return resolved === layers ? items : items.map((item, i) => (resolved[i] === item.layer ? item : { ...item, layer: resolved[i] }));
+}
+
 export function canvasCompositeOp(mode: BlendMode): GlobalCompositeOperation {
   switch (mode) {
     case 'multiply':
@@ -351,7 +359,7 @@ export function compositeLayers(
   target?: HTMLCanvasElement,
   region?: CompositeRegion,
 ): HTMLCanvasElement {
-  layerItems = excludeReferenceOnly3DItems(itemsInCurrentShot(layerItems));
+  layerItems = itemsWithFolderBorders(excludeReferenceOnly3DItems(itemsInCurrentShot(layerItems)));
   const merged = target ?? document.createElement('canvas');
   if (merged.width !== width) merged.width = width;
   if (merged.height !== height) merged.height = height;

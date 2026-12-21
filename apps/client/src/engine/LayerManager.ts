@@ -39,7 +39,7 @@ import {
 } from '@atelier/shared';
 import { compileAdjustment, normalizeAdjustment, type LayerAdjustment } from '@atelier/shared';
 import { DEFAULT_LAYER_SUB_COLOR, resolveEffectiveLayerColor, type LayerColorMeta } from '@atelier/shared';
-import { computeLayerEffectsPadding, hasActiveLayerEffects, layerEffectsKey, type LayerEffectsMeta } from '@atelier/shared';
+import { computeLayerEffectsPadding, hasActiveLayerEffects, layerEffectsKey, resolveFolderBorders, type LayerEffectsMeta } from '@atelier/shared';
 import { AdjustmentFilter } from './adjustmentFilter';
 import { LayerColorFilter } from './layerColorFilter';
 import { LayerEffectsFilter } from './layerEffectsFilter';
@@ -291,6 +291,8 @@ class LayerItem implements PixiLayerItem {
   layerColorKey?: string;
   layerEffectsFilter?: LayerEffectsFilter | null;
   layerEffectsKey?: string;
+  /** Layer opacity for a layer with effects: they are drawn around its full-strength pixels, then all of it fades */
+  effectsOpacity?: AlphaFilter | null;
   onionFilter?: Filter | null;
   maskFilters?: Map<string, MaskFilter>;
   /** On a layer with filters, the filter that does its blend mode (see syncLayers) */
@@ -645,6 +647,13 @@ export class LayerManager {
   private groupDependencyCache = new Map<string, ReadonlySet<string>>();
   private activeMasks = new Map<string, LayerModel>();
 
+  /** Layers whose effects are not simply their own: a folder's border handed to each layer inside */
+  private folderBorders = new Map<string, LayerEffectsMeta | null>();
+  /** What a layer is drawn with: the panel's live preview, folder borders, else its own effects */
+  private effectsOf(layer: LayerModel): LayerEffectsMeta | null | undefined {
+    return this.folderBorders.has(layer.id) ? this.folderBorders.get(layer.id) : this.layerEffectsPreviews.get(layer.id) ?? layer.meta?.effects;
+  }
+
   public setLayerEffectsPreview(layerId: string, effects: LayerEffectsMeta | null): void {
     if (effects) this.layerEffectsPreviews.set(layerId, effects);
     else this.layerEffectsPreviews.delete(layerId);
@@ -666,7 +675,8 @@ export class LayerManager {
     for (const layer of sorted) {
       if (layer.layerType === 'mask' && layer.parentId && layer.isVisible) maskOf.set(layer.parentId, layer);
     }
-    const effectsFor = (group: LayerModel) => this.layerEffectsPreviews.get(group.id) ?? group.meta?.effects;
+    this.folderBorders = resolveFolderBorders(sorted, (layer) => this.layerEffectsPreviews.get(layer.id) ?? layer.meta?.effects);
+    const effectsFor = (group: LayerModel) => this.effectsOf(group);
     const isolatedIds = hierarchy.isolatedGroups(
       new Set(maskOf.keys()),
       (group) =>
@@ -753,7 +763,7 @@ export class LayerManager {
 
       // Non-destructive Layer Effects on drawable layers
       const ownEffects = model.layerType !== 'mask' && model.layerType !== 'adjustment'
-        ? (this.layerEffectsPreviews.get(model.id) ?? model.meta?.effects ?? null)
+        ? (this.effectsOf(model) ?? null)
         : null;
       if (hasActiveLayerEffects(ownEffects) && ownEffects) {
         const fxKey = layerEffectsKey(ownEffects);
@@ -782,7 +792,14 @@ export class LayerManager {
       item.shown = effectiveVisible && model.layerType !== 'mask';
       if (item.shown) item.lastShown = now;
       item.display.visible = effectiveVisible;
-      item.display.alpha = effectiveAlpha;
+      if (item.layerEffectsFilter) {
+        item.effectsOpacity ??= new AlphaFilter({ alpha: 1 });
+        item.effectsOpacity.alpha = effectiveAlpha;
+      } else if (item.effectsOpacity) {
+        item.effectsOpacity.destroy();
+        item.effectsOpacity = null;
+      }
+      item.display.alpha = item.effectsOpacity ? 1 : effectiveAlpha;
       item.display.zIndex = order.get(model.id) ?? -1;
       item.sprite.visible = true;
       if (model.layerType === 'adjustment' && !item.adjust) this.createAdjustmentView(item);
@@ -1046,6 +1063,7 @@ export class LayerManager {
             ...maskFiltersOf(masks, maskFilter),
             ...clip,
             ...(item.layerEffectsFilter ? [item.layerEffectsFilter] : []),
+            ...(item.effectsOpacity ? [item.effectsOpacity] : []),
             ...(useNormalPreview && this.normalPreviewFilter ? [this.normalPreviewFilter] : []),
             ...(item.onionFilter ? [item.onionFilter] : []),
           ]
@@ -1291,7 +1309,7 @@ export class LayerManager {
         version: dep.version,
         visible: d.visible,
         renderable: d.renderable,
-        alpha: d.alpha,
+        alpha: d.alpha * (dep.effectsOpacity?.alpha ?? 1),
         blendMode: dep.model.blendMode,
         clipToBelow: dep.model.clipToBelow,
         sortOrder: dep.model.sortOrder,
@@ -4617,7 +4635,7 @@ export class LayerManager {
     const pixels = await Promise.all(candidates.map((item) => this.readAsync(item.model.id, [rect]).then(([p]) => p, () => null)));
     for (let i = 0; i < candidates.length; i++) {
       const alpha = pixels[i]?.[3] ?? 0;
-      if (alpha * candidates[i].display.alpha >= alphaMin) return candidates[i].model.id;
+      if (alpha * candidates[i].display.alpha * (candidates[i].effectsOpacity?.alpha ?? 1) >= alphaMin) return candidates[i].model.id;
     }
     return null;
   }
@@ -5457,7 +5475,7 @@ export class LayerManager {
   private renderCompositeChunk(target: RenderTexture, rect: Rect, includeBackground: boolean, groupId?: string, refreshGroups = true,
     draw?: (render: () => void) => void) {
     // Screen-space effects need adjoining pixels when a full-resolution read crosses chunk edges.
-    const effects = (model: LayerModel) => computeLayerEffectsPadding(this.layerEffectsPreviews.get(model.id) ?? model.meta?.effects);
+    const effects = (model: LayerModel) => computeLayerEffectsPadding(this.effectsOf(model));
     let padding = 0;
     if ((draw || this.isolatedGroups.size) && target.width === rect.w && target.height === rect.h) {
       for (const layer of this.hierarchy.byId.values()) {
@@ -5694,7 +5712,7 @@ export class LayerManager {
       // Effects, screentone, or filter masks can spill into nearby tiles, including a surviving group whose input is changing.
       if (
         this.layerEffectsPreviews.has(id) ||
-        hasActiveLayerEffects(model.meta?.effects) ||
+        hasActiveLayerEffects(this.effectsOf(model)) ||
         Boolean(model.screentoneEnabled) ||
         hasActiveFilterMasks(model.meta?.filterMasks)
       ) needsAll = true;
@@ -6798,6 +6816,8 @@ export class LayerManager {
     item.filterMaskKey = undefined;
     item.layerColorFilter?.destroy();
     item.layerEffectsFilter?.destroy();
+    item.effectsOpacity?.destroy();
+    item.effectsOpacity = null;
     item.blendFilter?.filter.destroy();
     if (item.adjust) {
       item.display.filters = null;

@@ -160,6 +160,7 @@ const getPanelTitle = (id: PanelId, t: Translations): string => {
     case 'toolProps': return t.studio.brushSettings;
     case 'brushToolset': return t.brushPreset.toolset;
     case 'layers': return t.layers.title;
+    case 'layerProps': return t.dock.panelNames.layerProps;
     case 'members': return t.navbar.onlineUsers;
     case 'oplog': return t.navbar.opLog;
     case 'quickKeys': return t.settings.tabShortcuts;

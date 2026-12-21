@@ -1,7 +1,7 @@
 import { createElement, type ReactNode } from 'react';
 import {
   AlignCenter, Blend, Box, Clapperboard, Compass, FolderKanban, Lamp, History, Image, Info, Keyboard, Layers, ListVideo, Paintbrush, Palette, PictureInPicture2,
-  SlidersHorizontal, Sparkles, Terminal, Users, type LucideIcon,
+  SlidersHorizontal, Sparkles, SwatchBook, Terminal, Users, type LucideIcon,
 } from 'lucide-react';
 import type { Translations as Translation } from '../../locales/types';
 import type { PanelId } from './dockStore';
@@ -17,6 +17,7 @@ export const PANEL_ICON_COMPONENTS: Record<PanelId, LucideIcon> = {
   brushToolset: Paintbrush,
   toolProps: SlidersHorizontal,
   layers: Layers,
+  layerProps: SwatchBook,
   members: Users,
   oplog: Terminal,
   quickKeys: Keyboard,

@@ -7,7 +7,7 @@ import { getUiScale, onUiRescale } from '../../theme/uiScale';
  * or floats as a resizable window. Shared by the top bar's 視窗 menu and the workspace.
  */
 export type ToolDockPanelId = 'filters' | 'align' | 'onion';
-export type PanelId = 'navigator' | 'info' | 'color' | 'subView' | 'mirrorView' | 'history' | 'autoActions' | 'brushToolset' | 'toolProps' | 'layers' | 'members' | 'oplog' | 'quickKeys' | 'valuePicker' | 'reference3d' | 'materials' | 'shots' | ToolDockPanelId;
+export type PanelId = 'navigator' | 'info' | 'color' | 'subView' | 'mirrorView' | 'history' | 'autoActions' | 'brushToolset' | 'toolProps' | 'layers' | 'layerProps' | 'members' | 'oplog' | 'quickKeys' | 'valuePicker' | 'reference3d' | 'materials' | 'shots' | ToolDockPanelId;
 export const isToolDockPanel = (id: PanelId): id is ToolDockPanelId => id === 'filters' || id === 'align' || id === 'onion';
 export type DockSide = 'left' | 'right' | 'bottom';
 export type PanelPlace = DockSide | 'float';
@@ -88,13 +88,13 @@ export const TOOL_RAIL_WIDTH_MAX = 220;
 
 const clampNum = (v: number, min: number, max: number) => Math.max(min, Math.min(max, Math.round(v)));
 
-export const PANEL_IDS: PanelId[] = ['navigator', 'info', 'color', 'subView', 'mirrorView', 'history', 'autoActions', 'brushToolset', 'toolProps', 'layers', 'members', 'oplog', 'quickKeys', 'valuePicker', 'reference3d', 'materials', 'shots'];
+export const PANEL_IDS: PanelId[] = ['navigator', 'info', 'color', 'subView', 'mirrorView', 'history', 'autoActions', 'brushToolset', 'toolProps', 'layerProps', 'layers', 'members', 'oplog', 'quickKeys', 'valuePicker', 'reference3d', 'materials', 'shots'];
 const LAYOUT_PANEL_IDS: PanelId[] = [...PANEL_IDS, 'filters', 'align', 'onion'];
 /**
  * v1.6 default stacking (Clip Studio style): left dock = sub tools / tool properties, then the colour
  * wheel with swatches and history; right dock = navigator + info tabs on top, layers below
  */
-const DEFAULT_ORDER: PanelId[] = ['brushToolset', 'toolProps', 'color', 'navigator', 'info', 'layers'];
+const DEFAULT_ORDER: PanelId[] = ['brushToolset', 'toolProps', 'color', 'navigator', 'info', 'layerProps', 'layers'];
 const defaultOrder = (): PanelId[] => [...DEFAULT_ORDER, ...LAYOUT_PANEL_IDS.filter((id) => !DEFAULT_ORDER.includes(id))];
 
 /**
@@ -160,6 +160,8 @@ const defaultLayout = (): DockLayoutState => ({
     brushToolset: { visible: true, place: 'left', collapsed: false, weight: 1.1, float: { x: 160, y: 140, w: 280, h: 420 }, group: 'toolProps' },
     toolProps: { visible: true, place: 'left', collapsed: false, weight: 1.1, float: { x: 160, y: 140, w: 280, h: 420 }, group: 'toolProps' },
     layers: { visible: true, place: 'right', collapsed: false, weight: 1.6, float: { x: 200, y: 160, w: 300, h: 460 }, group: 'layers' },
+    // 圖層屬性: right above the layer list, so both are in view
+    layerProps: { visible: true, place: 'right', collapsed: false, weight: 1.1, float: { x: -300, y: 160, w: 280, h: 340 }, group: 'layerProps' },
     members: { visible: false, place: 'float', collapsed: false, weight: 1, float: { x: -1, y: 96, w: 280, h: 340 }, group: 'members' },
     oplog: { visible: false, place: 'bottom', collapsed: false, weight: 1, float: { x: 240, y: 200, w: 320, h: 260 }, group: 'oplog' },
     // CSP's edge keyboard: big shortcut buttons, off until opened from 視窗
@@ -243,6 +245,21 @@ const normalizeFloatGroups = (value: unknown): DockLayoutState['floatGroups'] =>
   return Object.fromEntries(groups);
 };
 
+/** A layout from before the layer properties window: it opens next to the layer list, wherever that is */
+function placeLayerPropsByLayers(panels: Record<PanelId, PanelLayout>, order: PanelId[], ui = 1): void {
+  const { layers } = panels;
+  const f = layers.float;
+  const w = Math.round(280 * ui);
+  panels.layerProps = {
+    ...panels.layerProps, visible: layers.visible, place: layers.place, group: 'layerProps', collapsed: false,
+    ...(layers.col ? { col: layers.col } : {}),
+    float: { x: f.x < 0 ? f.x : f.x >= w + 16 ? f.x - w - 8 : f.x + f.w + 8, y: f.y, w, h: Math.round(340 * ui) },
+  };
+  const at = order.indexOf('layerProps');
+  if (at >= 0) order.splice(at, 1);
+  order.splice(Math.max(0, order.indexOf('layers')), 0, 'layerProps');
+}
+
 /** True when a stored layout still has the pre-v7 default places (navigator left; colour, tool settings, layers right) */
 export function isPreV7DefaultArrangement(panels: Partial<Record<PanelId, PanelLayout>>): boolean {
   const at = (id: PanelId, place: PanelPlace) => (panels[id]?.place ?? place) === place;
@@ -283,6 +300,7 @@ export const loadDockLayout = (storage?: Pick<Storage, 'getItem'>): DockLayoutSt
       mergedPanels.brushToolset = { ...base.panels.brushToolset, place: props.place, group: props.group, float: props.float };
       order.splice(Math.max(0, order.indexOf('toolProps')), 0, 'brushToolset');
     }
+    if (!parsed.panels.layerProps) placeLayerPropsByLayers(mergedPanels, order, scale);
     // Ensure color wheel panel preserves enough vertical space for HLS/HSV toggle + transparent swatch
     if (mergedPanels.color) {
       mergedPanels.color = {
@@ -957,6 +975,7 @@ export const PANEL_TITLES: Record<PanelId, string> = {
   autoActions: '自動動作',
   toolProps: '工具屬性',
   layers: '圖層',
+  layerProps: '圖層屬性',
   members: '成員',
   oplog: '操作日誌',
   quickKeys: '快捷鍵面板',
@@ -988,6 +1007,9 @@ export function builtinWorkspaceLayout(id: BuiltinWorkspaceId): DockLayoutState 
     case 'illustration':
       break; // the standard arrangement: tool settings and colour left; navigator / info and layers right
     case 'comic':
+      // The right side is full: layer properties share the layer list's window as a tab
+      set('layerProps', { group: 'layers' });
+      base.order = [...base.order.filter((p) => p !== 'layerProps'), 'layerProps'];
       // Storyboards: references beside the navigator, a taller layer list for many panels and balloons
       set('subView', { visible: true, place: 'right', weight: 1 });
       set('layers', { weight: 1.8 });
@@ -995,6 +1017,8 @@ export function builtinWorkspaceLayout(id: BuiltinWorkspaceId): DockLayoutState 
       base.order.splice(base.order.indexOf('info') + 1, 0, 'subView');
       break;
     case 'animation':
+      set('layerProps', { group: 'layers' });
+      base.order = [...base.order.filter((p) => p !== 'layerProps'), 'layerProps'];
       // Frame by frame: the timeline opens, history under the navigator, the layer (cel) list grows
       set('history', { visible: true, place: 'right', weight: 1 });
       set('layers', { weight: 1.6 });
@@ -1008,6 +1032,8 @@ export function builtinWorkspaceLayout(id: BuiltinWorkspaceId): DockLayoutState 
       base.order.splice(base.order.indexOf('toolProps') + 1, 0, 'shots');
       break;
     case 'collab':
+      set('layerProps', { group: 'layers' });
+      base.order = [...base.order.filter((p) => p !== 'layerProps'), 'layerProps'];
       // Drawing together: who is here on the right, the room's activity at the bottom
       set('members', { visible: true, place: 'right', weight: 0.9 });
       set('oplog', { visible: true, place: 'bottom' });
@@ -1068,6 +1094,7 @@ export function sanitizeDockLayout(raw: unknown): DockLayoutState | null {
     if (!order.includes('info') && order.includes('navigator')) order.splice(order.indexOf('navigator') + 1, 0, 'info');
   }
   order.push(...LAYOUT_PANEL_IDS.filter((id) => !order.includes(id)));
+  if (!isRecord(ownValue(rawPanels, 'layerProps'))) placeLayerPropsByLayers(panels, order);
   const dockSize = isRecord(raw.dockSize) ? raw.dockSize : {};
   const activeTab = Object.fromEntries(Object.entries(isRecord(raw.activeTab) ? raw.activeTab : {})
     .filter(([group, id]) => !UNSAFE_KEYS.has(group) && group.length <= 64 && typeof id === 'string' && LAYOUT_PANEL_IDS.includes(id as PanelId))) as Record<string, PanelId>;

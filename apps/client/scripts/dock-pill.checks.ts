@@ -14,7 +14,7 @@ import { getPanelDisplayTitle, PANEL_ICON_COMPONENTS, renderPanelIcon } from '..
 import { translations, type Language } from '../src/locales/all';
 
 const allPanelIds: readonly PanelId[] = [
-  'navigator', 'info', 'color', 'subView', 'mirrorView', 'history', 'autoActions', 'brushToolset', 'toolProps', 'layers',
+  'navigator', 'info', 'color', 'subView', 'mirrorView', 'history', 'autoActions', 'brushToolset', 'toolProps', 'layerProps', 'layers',
   'members', 'oplog', 'quickKeys', 'valuePicker', 'reference3d', 'materials', 'shots', 'filters', 'align', 'onion',
 ];
 

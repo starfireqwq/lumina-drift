@@ -1,5 +1,5 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { ChevronDown, ChevronRight, Eye, EyeOff, Folder, Grip, Plus, RotateCcw, Sliders, Sparkles, Trash2 } from 'lucide-react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { ChevronDown, ChevronRight, Eye, EyeOff, Grip, Plus, RotateCcw, Sliders, Sparkles, Trash2 } from 'lucide-react';
 import {
   createDefaultLayerEffects,
   DEFAULT_LAYER_BORDER_EFFECT,
@@ -31,12 +31,17 @@ interface LayerPropertiesPanelProps {
   disabled?: boolean;
   t: Translations;
   panelWin?: typeof window | null;
-  openSignal?: number;
-  onUpdateLayerProps?: (layerId: string, props: Partial<LayerModel>) => void;
+  onUpdateLayerProps?: (layerId: string, props: Partial<LayerModel>) => unknown;
   onPreviewLayerEffects?: (layerId: string, effects: LayerEffectsMeta | null) => void;
   onBakeScreentone?: (layerId: string, opts: { density: number; angleRad: number; dotScale: number }) => void;
   onOpenFilterMaskModal?: (layerId: string) => void;
 }
+
+type MetaPatch = Pick<NonNullable<LayerModel['meta']>, 'effects' | 'filterMasks'>;
+type PropsPatch = Partial<Pick<LayerModel, 'screentoneEnabled' | 'screentoneLpi' | 'screentoneAngle' | 'screentoneDotScale'>>;
+interface PendingEdit { layer: LayerModel; props: PropsPatch; meta: MetaPatch }
+/** A slider being dragged saves this often, and once more when it is let go */
+const SAVE_EVERY_MS = 120;
 
 const QUICK_FILTER_KINDS: readonly FilterMaskKind[] = [
   'gaussian',
@@ -110,44 +115,90 @@ function MiniSlider({
 }
 
 export const LayerPropertiesPanel: React.FC<LayerPropertiesPanelProps> = ({
-  layer,
+  layer: savedLayer,
   disabled,
   t,
   panelWin,
-  openSignal,
   onUpdateLayerProps,
   onPreviewLayerEffects,
   onBakeScreentone,
   onOpenFilterMaskModal,
 }) => {
-  const [expanded, setExpanded] = useState(false);
   const [activeTab, setActiveTab] = useState<PropertyTab>('border');
   const [showMoreFx, setShowMoreFx] = useState(false);
   const [newFilterKind, setNewFilterKind] = useState<FilterMaskKind>('gaussian');
 
+  // Edits not saved yet: shown at once, so the next edit starts from them and not from the last saved copy
+  const [unsaved, setUnsaved] = useState<{ id: string; props: PropsPatch; meta: MetaPatch } | null>(null);
+  const layer = savedLayer && unsaved?.id === savedLayer.id
+    ? { ...savedLayer, ...unsaved.props, meta: { ...(savedLayer.meta ?? {}), ...unsaved.meta } }
+    : savedLayer;
+  const savedLayerRef = useRef(savedLayer);
+  savedLayerRef.current = savedLayer;
+  const updateRef = useRef(onUpdateLayerProps);
+  updateRef.current = onUpdateLayerProps;
+  const previewRef = useRef(onPreviewLayerEffects);
+  previewRef.current = onPreviewLayerEffects;
+  const pendingRef = useRef<PendingEdit | null>(null);
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  /** The effects being dragged, not saved yet: the canvas shows them as a preview */
+  const previewingRef = useRef<{ layer: LayerModel; effects: LayerEffectsMeta } | null>(null);
+  const savesRef = useRef(0);
+
+  const flush = useCallback(() => {
+    if (timerRef.current) clearTimeout(timerRef.current);
+    timerRef.current = null;
+    const pending = pendingRef.current;
+    pendingRef.current = null;
+    if (!pending) return;
+    const current = savedLayerRef.current?.id === pending.layer.id ? savedLayerRef.current : pending.layer;
+    const save = ++savesRef.current;
+    const sent = updateRef.current?.(pending.layer.id, {
+      ...pending.props,
+      ...(Object.keys(pending.meta).length ? { meta: { ...(current.meta ?? {}), ...pending.meta } } : {}),
+    });
+    const settle = () => { if (save === savesRef.current && !pendingRef.current) setUnsaved(null); };
+    void Promise.resolve(sent).then(settle, settle);
+  }, []);
+
+  const queue = (props: PropsPatch, meta: MetaPatch, now = false) => {
+    if (!savedLayer || !onUpdateLayerProps) return;
+    const before = pendingRef.current;
+    pendingRef.current = { layer: savedLayer, props: { ...before?.props, ...props }, meta: { ...before?.meta, ...meta } };
+    setUnsaved((prev) => (prev?.id === savedLayer.id
+      ? { id: prev.id, props: { ...prev.props, ...props }, meta: { ...prev.meta, ...meta } }
+      : { id: savedLayer.id, props, meta }));
+    if (now) flush();
+    else timerRef.current ??= setTimeout(flush, SAVE_EVERY_MS);
+  };
+
+  // Another layer picked, or the panel closed, in the middle of an edit: save it to the layer it was made on
+  useEffect(() => () => {
+    const preview = previewingRef.current;
+    previewingRef.current = null;
+    if (preview) {
+      pendingRef.current = {
+        layer: preview.layer, props: { ...pendingRef.current?.props },
+        meta: { ...pendingRef.current?.meta, effects: normalizeLayerEffectsMeta(preview.effects) },
+      };
+      previewRef.current?.(preview.layer.id, null);
+    }
+    flush();
+  }, [savedLayer?.id, flush]);
+
   const draftRef = useRef<LayerEffectsMeta>(hydrateEffects(layer?.meta?.effects));
   const [draft, setDraft] = useState<LayerEffectsMeta>(() => hydrateEffects(layer?.meta?.effects));
-  const lastSignalRef = useRef<number | undefined>(openSignal);
 
   const unsupported = !layer || layer.layerType === 'mask' || layer.layerType === 'adjustment';
   const isGroup = layer?.layerType === 'group';
   const canEdit = Boolean(!disabled && !unsupported && layer && onUpdateLayerProps);
 
   useEffect(() => {
+    if (previewingRef.current) return; // a save arriving mid-drag must not pull the slider back
     const next = hydrateEffects(layer?.meta?.effects);
     draftRef.current = next;
     setDraft(next);
   }, [layer?.id, layer?.meta?.effects]);
-
-  useEffect(() => {
-    if (openSignal !== undefined && openSignal !== lastSignalRef.current) {
-      lastSignalRef.current = openSignal;
-      if (!unsupported && !disabled) {
-        setExpanded(true);
-        setActiveTab('border');
-      }
-    }
-  }, [openSignal, unsupported, disabled]);
 
   const fxActive = !unsupported && hasActiveLayerEffects(layer?.meta?.effects);
   const toneActive = !unsupported && Boolean(layer?.screentoneEnabled);
@@ -156,9 +207,9 @@ export const LayerPropertiesPanel: React.FC<LayerPropertiesPanelProps> = ({
 
   const commitEffects = (next: LayerEffectsMeta) => {
     if (!layer || !onUpdateLayerProps) return;
-    const normalized = normalizeLayerEffectsMeta(next);
+    previewingRef.current = null;
     onPreviewLayerEffects?.(layer.id, null);
-    onUpdateLayerProps(layer.id, { meta: { ...(layer.meta ?? {}), effects: normalized } });
+    queue({}, { effects: normalizeLayerEffectsMeta(next) }, true);
   };
 
   const applyDraft = (next: LayerEffectsMeta, commitNow = false) => {
@@ -166,38 +217,51 @@ export const LayerPropertiesPanel: React.FC<LayerPropertiesPanelProps> = ({
     setDraft(next);
     if (!layer) return;
     if (commitNow) commitEffects(next);
-    else onPreviewLayerEffects?.(layer.id, normalizeLayerEffectsMeta(next));
+    else {
+      previewingRef.current = { layer, effects: next };
+      onPreviewLayerEffects?.(layer.id, normalizeLayerEffectsMeta(next));
+    }
+  };
+
+  /** All effects can be off at once: turning one on again must not bring the others back */
+  const awake = (): LayerEffectsMeta => {
+    const cur = draftRef.current;
+    if (cur.enabled) return cur;
+    return {
+      enabled: false,
+      border: { ...DEFAULT_LAYER_BORDER_EFFECT, ...cur.border, enabled: false },
+      dropShadow: { ...DEFAULT_LAYER_DROP_SHADOW_EFFECT, ...cur.dropShadow, enabled: false },
+      outerGlow: { ...DEFAULT_LAYER_OUTER_GLOW_EFFECT, ...cur.outerGlow, enabled: false },
+      colorOverlay: { ...DEFAULT_LAYER_COLOR_OVERLAY_EFFECT, ...cur.colorOverlay, enabled: false },
+    };
   };
 
   const updateBorder = (patch: Partial<LayerBorderEffect>, commitNow = false) => {
-    const cur = draftRef.current;
+    const cur = awake();
     const border: LayerBorderEffect = { ...DEFAULT_LAYER_BORDER_EFFECT, ...(cur.border ?? {}), ...patch };
     applyDraft({ ...cur, enabled: border.enabled ? true : cur.enabled, border }, commitNow);
   };
 
   const updateShadow = (patch: Partial<LayerDropShadowEffect>, commitNow = false) => {
-    const cur = draftRef.current;
+    const cur = awake();
     const dropShadow: LayerDropShadowEffect = { ...DEFAULT_LAYER_DROP_SHADOW_EFFECT, ...(cur.dropShadow ?? {}), ...patch };
     applyDraft({ ...cur, enabled: dropShadow.enabled ? true : cur.enabled, dropShadow }, commitNow);
   };
 
   const updateGlow = (patch: Partial<LayerOuterGlowEffect>, commitNow = false) => {
-    const cur = draftRef.current;
+    const cur = awake();
     const outerGlow: LayerOuterGlowEffect = { ...DEFAULT_LAYER_OUTER_GLOW_EFFECT, ...(cur.outerGlow ?? {}), ...patch };
     applyDraft({ ...cur, enabled: outerGlow.enabled ? true : cur.enabled, outerGlow }, commitNow);
   };
 
   const updateOverlay = (patch: Partial<LayerColorOverlayEffect>, commitNow = false) => {
-    const cur = draftRef.current;
+    const cur = awake();
     const colorOverlay: LayerColorOverlayEffect = { ...DEFAULT_LAYER_COLOR_OVERLAY_EFFECT, ...(cur.colorOverlay ?? {}), ...patch };
     applyDraft({ ...cur, enabled: colorOverlay.enabled ? true : cur.enabled, colorOverlay }, commitNow);
   };
 
   const saveFilterMasks = (nextMasks: LayerFilterMask[]) => {
-    if (!layer || !onUpdateLayerProps) return;
-    onUpdateLayerProps(layer.id, {
-      meta: { ...(layer.meta ?? {}), filterMasks: nextMasks },
-    });
+    queue({}, { filterMasks: nextMasks });
   };
 
   const addFilterMask = (kind: FilterMaskKind) => {
@@ -231,55 +295,25 @@ export const LayerPropertiesPanel: React.FC<LayerPropertiesPanelProps> = ({
   const filterKindLabel = (kind: FilterMaskKind): string =>
     (t.filters.items as Record<string, string>)[kind] ?? kind;
 
-  const openTab = (tab: PropertyTab) => {
-    if (expanded && activeTab === tab) {
-      setExpanded(false);
-    } else {
-      setActiveTab(tab);
-      setExpanded(true);
-    }
-  };
-
   return (
     <div
       data-testid="layer-properties-panel"
-      className="rounded-md border border-neutral-700/80 bg-neutral-950/60"
+      className="flex min-h-0 flex-1 flex-col"
     >
       {/* Compact Header with quick indicators for Stroke/Fx, Screentone, Filter Mask */}
       <div className="space-y-1 px-2 py-1.5">
-        <div className="flex items-center justify-between gap-1">
-          <button
-            type="button"
-            data-testid="layer-properties-toggle"
-            disabled={unsupported}
-            onClick={() => setExpanded((v) => !v)}
-            className="flex min-w-0 items-center gap-1 text-[11px] font-medium text-neutral-200 hover:text-white disabled:opacity-40"
-          >
-            {expanded ? <ChevronDown className="h-3 w-3 shrink-0" /> : <ChevronRight className="h-3 w-3 shrink-0" />}
-            <span className="whitespace-nowrap">{propLabels.title}</span>
-          </button>
-          {isGroup && (
-            <span
-              data-testid="layer-properties-folder-badge"
-              className="inline-flex shrink-0 items-center gap-0.5 rounded bg-indigo-500/20 px-1.5 py-0.5 text-[9px] text-indigo-300"
-            >
-              <Folder className="h-2.5 w-2.5" />
-              {propLabels.folderBadge}
-            </span>
-          )}
-        </div>
         <div className="grid grid-cols-3 gap-1">
           <button
             type="button"
             disabled={unsupported}
             data-testid="layer-effects-trigger"
             aria-pressed={fxActive}
-            onClick={() => openTab('border')}
+            onClick={() => setActiveTab('border')}
             title={fxLabels.tooltip}
             className={`inline-flex items-center justify-center gap-0.5 rounded px-1 py-0.5 text-[10px] transition ${
               fxActive
                 ? 'bg-indigo-600/80 text-white'
-                : expanded && activeTab === 'border'
+                : activeTab === 'border'
                   ? 'bg-neutral-700 text-white'
                   : 'bg-neutral-800/80 text-neutral-400 hover:text-neutral-200'
             } disabled:opacity-40`}
@@ -292,12 +326,12 @@ export const LayerPropertiesPanel: React.FC<LayerPropertiesPanelProps> = ({
             disabled={unsupported}
             data-testid="layer-properties-screentone-tab"
             aria-pressed={toneActive}
-            onClick={() => openTab('screentone')}
+            onClick={() => setActiveTab('screentone')}
             title={t.layers.screentoneTooltip}
             className={`inline-flex items-center justify-center gap-0.5 rounded px-1 py-0.5 text-[10px] transition ${
               toneActive
                 ? 'bg-indigo-600/80 text-white'
-                : expanded && activeTab === 'screentone'
+                : activeTab === 'screentone'
                   ? 'bg-neutral-700 text-white'
                   : 'bg-neutral-800/80 text-neutral-400 hover:text-neutral-200'
             } disabled:opacity-40`}
@@ -310,12 +344,12 @@ export const LayerPropertiesPanel: React.FC<LayerPropertiesPanelProps> = ({
             disabled={unsupported}
             data-testid="layer-properties-filtermask-tab"
             aria-pressed={activeMaskCount > 0}
-            onClick={() => openTab('filterMask')}
+            onClick={() => setActiveTab('filterMask')}
             title={t.toolsM6.filterMaskTitle}
             className={`inline-flex items-center justify-center gap-0.5 rounded px-1 py-0.5 text-[10px] transition ${
               activeMaskCount > 0
                 ? 'bg-indigo-600/80 text-white'
-                : expanded && activeTab === 'filterMask'
+                : activeTab === 'filterMask'
                   ? 'bg-neutral-700 text-white'
                   : 'bg-neutral-800/80 text-neutral-400 hover:text-neutral-200'
             } disabled:opacity-40`}
@@ -327,8 +361,8 @@ export const LayerPropertiesPanel: React.FC<LayerPropertiesPanelProps> = ({
       </div>
 
       {/* Expandable Body */}
-      {expanded && !unsupported && layer && (
-        <div className="space-y-2 border-t border-neutral-800 px-2 py-2 text-[11px]">
+      {!unsupported && layer && (
+        <div onPointerUp={flush} onKeyUp={flush} className="min-h-0 flex-1 space-y-2 overflow-y-auto border-t border-neutral-800 px-2 py-2 text-[11px]">
           {activeTab === 'border' && (
             <div data-testid="layer-properties-border-section" className="space-y-2">
               <div className="flex items-center justify-between gap-2">
@@ -388,6 +422,20 @@ export const LayerPropertiesPanel: React.FC<LayerPropertiesPanelProps> = ({
                     onChange={(pct) => updateBorder({ opacity: pct / 100 })}
                     onRelease={() => commitEffects(draftRef.current)}
                   />
+                  {isGroup && (
+                    <div role="radiogroup" aria-label={propLabels.folderBorder} data-testid="layer-folder-border-scope" className="flex items-center gap-1 text-[10px]">
+                      {(['outline', 'each'] as const).map((scope) => (
+                        <button key={scope} type="button" role="radio" disabled={!canEdit} aria-checked={(border.scope ?? 'outline') === scope}
+                          data-testid={`layer-folder-border-${scope}`}
+                          title={scope === 'outline' ? propLabels.folderBorderOutlineHint : propLabels.folderBorderEachHint}
+                          onClick={() => updateBorder({ scope }, true)}
+                          className={`min-w-0 flex-1 truncate rounded px-1 py-0.5 transition ${(border.scope ?? 'outline') === scope
+                            ? 'bg-indigo-600 text-white' : 'bg-neutral-800 text-neutral-400 hover:text-neutral-200'}`}>
+                          {scope === 'outline' ? propLabels.folderBorderOutline : propLabels.folderBorderEach}
+                        </button>
+                      ))}
+                    </div>
+                  )}
                   <div className="flex items-center gap-1 text-[10px]">
                     {(['edge', 'watercolor'] as const).map((m) => (
                       <button
@@ -509,7 +557,7 @@ export const LayerPropertiesPanel: React.FC<LayerPropertiesPanelProps> = ({
                     disabled={!canEdit}
                     data-testid="layer-properties-screentone-enable"
                     checked={toneActive}
-                    onChange={(e) => onUpdateLayerProps?.(layer.id, { screentoneEnabled: e.target.checked })}
+                    onChange={(e) => queue({ screentoneEnabled: e.target.checked }, {}, true)}
                     className="accent-indigo-500"
                   />
                   <span>{t.layers.screentone}</span>
@@ -527,7 +575,7 @@ export const LayerPropertiesPanel: React.FC<LayerPropertiesPanelProps> = ({
                     max={100}
                     step={1}
                     testId="layer-properties-screentone-lpi"
-                    onChange={(screentoneLpi) => onUpdateLayerProps?.(layer.id, { screentoneLpi })}
+                    onChange={(screentoneLpi) => queue({ screentoneLpi }, {})}
                   />
                   <MiniSlider
                     label={t.layers.screentoneAngle}
@@ -536,7 +584,7 @@ export const LayerPropertiesPanel: React.FC<LayerPropertiesPanelProps> = ({
                     max={90}
                     step={1}
                     suffix="°"
-                    onChange={(screentoneAngle) => onUpdateLayerProps?.(layer.id, { screentoneAngle })}
+                    onChange={(screentoneAngle) => queue({ screentoneAngle }, {})}
                   />
                   <MiniSlider
                     label={t.layers.screentoneDotScale}
@@ -545,7 +593,7 @@ export const LayerPropertiesPanel: React.FC<LayerPropertiesPanelProps> = ({
                     max={1.5}
                     step={0.1}
                     suffix="x"
-                    onChange={(screentoneDotScale) => onUpdateLayerProps?.(layer.id, { screentoneDotScale })}
+                    onChange={(screentoneDotScale) => queue({ screentoneDotScale }, {})}
                   />
                   {!isGroup && onBakeScreentone && (
                     <button
@@ -601,7 +649,7 @@ export const LayerPropertiesPanel: React.FC<LayerPropertiesPanelProps> = ({
                   {propLabels.noFilterMasks}
                 </div>
               ) : (
-                <div className="max-h-40 space-y-1.5 overflow-y-auto pr-0.5">
+                <div className="space-y-1.5">
                   {filterMasks.map((mask) => (
                     <div
                       key={mask.id}

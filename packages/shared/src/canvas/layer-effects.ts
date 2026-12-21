@@ -12,7 +12,11 @@ export interface LayerBorderEffect {
   antiAlias?: boolean;
   watercolorDarkness?: number;
   watercolorBlur?: number;
+  /** On a folder: one line around everything in it (default), or a line around each layer inside */
+  scope?: LayerEffectBorderScope;
 }
+
+export type LayerEffectBorderScope = 'outline' | 'each';
 
 export interface LayerDropShadowEffect {
   enabled: boolean;
@@ -125,6 +129,7 @@ function normalizeBorderEffect(input: unknown): LayerBorderEffect | null {
     antiAlias,
     watercolorDarkness: Math.round(watercolorDarkness * 1000) / 1000,
     watercolorBlur: Math.round(watercolorBlur * 10) / 10,
+    ...(r.scope === 'each' ? { scope: 'each' as const } : {}),
   };
 }
 
@@ -222,6 +227,60 @@ export function hasActiveLayerEffects(effects: LayerEffectsMeta | null | undefin
     (effects.outerGlow?.enabled && effects.outerGlow.opacity > 0) ||
     (effects.colorOverlay?.enabled && effects.colorOverlay.opacity > 0)
   );
+}
+
+interface FolderBorderLayer {
+  id: string;
+  parentId?: string | null;
+  layerType: string;
+  clipToBelow?: boolean;
+  meta?: { effects?: LayerEffectsMeta | null } | null;
+}
+
+/**
+ * Folders whose border goes around each layer inside: the folder itself loses the border and every
+ * layer in it gets it. A layer's own border wins, and a layer clipped onto another gets none (its line
+ * would run across the layer it is clipped to). Only layers whose effects change are in the result.
+ */
+export function resolveFolderBorders<T extends FolderBorderLayer>(
+  layers: readonly T[],
+  effectsOf: (layer: T) => LayerEffectsMeta | null | undefined = (layer) => layer.meta?.effects,
+): Map<string, LayerEffectsMeta | null> {
+  const out = new Map<string, LayerEffectsMeta | null>();
+  const handed = new Map<string, LayerBorderEffect>();
+  for (const layer of layers) {
+    if (layer.layerType !== 'group') continue;
+    const effects = effectsOf(layer);
+    const border = effects?.border;
+    if (!effects?.enabled || !border?.enabled || border.scope !== 'each') continue;
+    handed.set(layer.id, border);
+    out.set(layer.id, { ...effects, border: { ...border, enabled: false } });
+  }
+  if (!handed.size) return out;
+  const byId = new Map(layers.map((layer) => [layer.id, layer]));
+  for (const layer of layers) {
+    if (layer.layerType === 'group' || layer.layerType === 'mask' || layer.layerType === 'adjustment' || layer.clipToBelow) continue;
+    const own = effectsOf(layer);
+    if (own?.enabled && own.border?.enabled) continue;
+    let parent = layer.parentId ? byId.get(layer.parentId) : undefined;
+    for (let depth = 0; parent && depth < 32; depth++) {
+      const border = handed.get(parent.id);
+      if (border) {
+        const { scope: _scope, ...line } = border;
+        out.set(layer.id, { ...(own?.enabled ? own : {}), enabled: true, border: line });
+        break;
+      }
+      parent = parent.parentId ? byId.get(parent.parentId) : undefined;
+    }
+  }
+  return out;
+}
+
+/** The layers with folder borders handed down (the same array when no folder does that) */
+export function withFolderBorders<T extends FolderBorderLayer>(layers: readonly T[]): readonly T[] {
+  const changed = resolveFolderBorders(layers);
+  if (!changed.size) return layers;
+  return layers.map((layer) => (changed.has(layer.id) ? { ...layer, meta: { ...(layer.meta ?? {}), effects: changed.get(layer.id) } } : layer));
 }
 
 export function layerEffectsKey(effects: LayerEffectsMeta | null | undefined): string {

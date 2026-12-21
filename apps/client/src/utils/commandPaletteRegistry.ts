@@ -611,6 +611,7 @@ const PANEL_ALIASES: Record<PanelId, readonly string[]> = {
   brushToolset: ['輔助工具', '辅助工具', 'Sub Tools', 'サブツール'],
   toolProps: ['工具選項', '工具选项', 'Tool Options', 'ツールプロパティ'],
   layers: ['圖層', '图层', 'Layers', 'レイヤー'],
+  layerProps: ['圖層屬性', '图层属性', 'Layer Properties', 'レイヤープロパティ', '描邊', '描边', 'border'],
   members: ['成員', '成员', 'Members', 'メンバー'],
   oplog: ['操作日誌', '操作日志', 'Operation Log', '操作ログ'],
   quickKeys: ['快捷鍵面板', '快捷键面板', 'Quick Keys', 'クイックキー'],

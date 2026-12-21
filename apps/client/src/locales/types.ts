@@ -1085,6 +1085,12 @@ export interface Translations {
     properties: {
       title: string;
       folderBadge: string;
+      pickLayer: string;
+      folderBorder: string;
+      folderBorderOutline: string;
+      folderBorderEach: string;
+      folderBorderOutlineHint: string;
+      folderBorderEachHint: string;
       tabBorder: string;
       tabScreentone: string;
       tabFilterMask: string;
@@ -2715,6 +2721,7 @@ export interface Translations {
       brushToolset: string;
       toolProps: string;
       layers: string;
+      layerProps: string;
       members: string;
       oplog: string;
       quickKeys: string;

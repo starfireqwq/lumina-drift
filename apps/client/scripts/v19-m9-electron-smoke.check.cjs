@@ -223,8 +223,7 @@ async function main() {
     await page.getByTestId('layer-prop-fmask-gaussian').waitFor({ state: 'visible', timeout: 5000 });
     await page.waitForTimeout(200);
     await page.screenshot({ path: path.join(screenshotDir, 'm9-desktop-layer-properties.png') });
-    // Collapse back & switch to raster layer ("圖層 1") for brush painting
-    await page.getByTestId('layer-properties-toggle').click();
+    // Switch to raster layer ("圖層 1") for brush painting
     await page.waitForTimeout(150);
     const rasterRow = page.getByText(/圖層 1|Layer 1/i).first();
     if (await rasterRow.isVisible({ timeout: 2000 }).catch(() => false)) {

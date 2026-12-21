@@ -11,6 +11,7 @@ import {
   runPixelFilter,
   sampleBezierSegment,
   tidyLayerModels,
+  withFolderBorders,
   tileToRgba,
   type CanvasModel,
   type CanvasUnit,
@@ -443,7 +444,9 @@ function alphaCoverage(mask: OffscreenBatchLayer | undefined, index: number): nu
   return mask.layer.meta?.maskInverted ? 1 - coverage : coverage;
 }
 
-function createBatchCompositor(doc: OffscreenBatchDocument) {
+function createBatchCompositor(source: OffscreenBatchDocument) {
+  const resolved = withFolderBorders(source.layers.map(({ layer }) => layer));
+  const doc = { ...source, layers: source.layers.map((entry, i) => (resolved[i] === entry.layer ? entry : { ...entry, layer: resolved[i] })) };
   const { width, height } = doc;
   const byId = new Map(doc.layers.map((entry) => [entry.layer.id, entry]));
   const masks = new Map(doc.layers
