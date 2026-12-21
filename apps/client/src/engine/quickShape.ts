@@ -830,6 +830,137 @@ function fitHeart(loop: readonly Point[], trace: readonly Point[], strict: boole
   return best;
 }
 
+/* ---------- Hearts and stars by hand: found by their build, not by how close they are to a template ---------- */
+
+/** Corners of a closed loop: positions the outline turns sharply at, with the signed turn (window ≈ 4 % each side) */
+function loopTurns(loop: readonly Point[]): number[] {
+  const n = loop.length;
+  const reach = 4;
+  return loop.map((p, i) => {
+    const a = subtract(p, loop[(i - reach + n) % n]);
+    const b = subtract(loop[(i + reach) % n], p);
+    return Math.atan2(cross(a, b), dot(a, b));
+  });
+}
+
+/** Indices of the strongest turns in one direction, at least `apart` samples from each other */
+function turnPeaks(turns: readonly number[], sign: number, minTurn: number, apart: number): number[] {
+  const n = turns.length;
+  const order = turns.map((_, i) => i).filter(i => turns[i] * sign >= minTurn).sort((a, b) => turns[b] * sign - turns[a] * sign);
+  const kept: number[] = [];
+  for (const i of order) {
+    if (kept.every(k => Math.min(Math.abs(k - i), n - Math.abs(k - i)) >= apart)) kept.push(i);
+  }
+  return kept.sort((a, b) => a - b);
+}
+
+/** Five tips spread evenly around: their centre, reach and direction, or null */
+function fiveTips(tips: readonly Point[]) {
+  if (tips.length !== 5) return null;
+  const center = meanPoint(tips);
+  const reaches = tips.map(p => distance(p, center));
+  const outerRadius = reaches.reduce((a, b) => a + b, 0) / 5;
+  if (outerRadius < 0.1 || Math.min(...reaches) < outerRadius * 0.68 || Math.max(...reaches) > outerRadius * 1.36) return null;
+  const angles = tips.map(p => direction(center, p)).sort((a, b) => a - b);
+  const gaps = angles.map((a, i) => (i === 4 ? angles[0] + TAU : angles[i + 1]) - a);
+  if (gaps.some(g => g < TAU / 5 * 0.62 || g > TAU / 5 * 1.4)) return null;
+  const sum = angles.reduce((s, a) => ({ x: s.x + Math.cos(5 * a), y: s.y + Math.sin(5 * a) }), { x: 0, y: 0 });
+  return { center, outerRadius, rotation: Math.atan2(sum.y, sum.x) / 5 };
+}
+
+function drawnStar(loop: readonly Point[], trace: readonly Point[]): Extract<QuickShapeCandidate, { kind: 'star' }> | null {
+  const turns = loopTurns(loop);
+  const total = turns.reduce((a, b) => a + b, 0);
+  const sign = total < 0 ? -1 : 1;
+  const tips = turnPeaks(turns, sign, 1.05 / Math.max(0.8, tol), 6);
+  const star = fiveTips(tips.map(i => loop[i]));
+  if (!star) return null;
+  const build = (innerRadius: number, corners: Point[], error: number): Extract<QuickShapeCandidate, { kind: 'star' }> => ({
+    kind: 'star', ...star, innerRadius, pointsCount: 5, corners, score: quality(error),
+  });
+  // Drawn in one go with five crossing lines: the outline goes round twice, straight from tip to tip
+  if (Math.abs(Math.abs(angularTravel([...loop, loop[0]], star.center).net) - 2 * TAU) < 0.5) {
+    const drawn = tips.map(i => loop[i]);
+    const error = polygonErrors(trace, drawn).combined;
+    if (error > 0.03 * tol) return null;
+    const innerRadius = star.outerRadius * 0.382;
+    return build(innerRadius, buildStarCorners(star.center, star.outerRadius, innerRadius, star.rotation), error);
+  }
+  // Drawn along the outline: between two tips there is one notch, clearly closer to the centre
+  const notches = tips.map((from, i) => {
+    const to = tips[(i + 1) % 5];
+    let nearest = loop[from];
+    for (let k = from; k !== to; k = (k + 1) % loop.length) {
+      if (distance(loop[k], star.center) < distance(nearest, star.center)) nearest = loop[k];
+    }
+    return nearest;
+  });
+  const depths = notches.map(p => distance(p, star.center) / star.outerRadius);
+  // A straight side between the tips would pass at cos(36°) = 0.81
+  if (Math.max(...depths) > 0.72) return null;
+  const drawn = tips.flatMap((i, k) => [loop[i], notches[k]]);
+  const error = polygonErrors(trace, drawn).combined;
+  if (error > 0.032 * tol) return null;
+  const innerRadius = star.outerRadius * clamp(depths.reduce((a, b) => a + b, 0) / 5, 0.28, 0.66);
+  return build(innerRadius, buildStarCorners(star.center, star.outerRadius, innerRadius, star.rotation), error);
+}
+
+function drawnHeart(loop: readonly Point[], trace: readonly Point[]): Extract<QuickShapeCandidate, { kind: 'heart' }> | null {
+  const turns = loopTurns(loop);
+  const sign = turns.reduce((a, b) => a + b, 0) < 0 ? -1 : 1;
+  const inward = turnPeaks(turns, -sign, 0.6 / Math.max(0.8, tol), 8);
+  if (inward.length !== 1) return null;
+  const n = loop.length;
+  const cleft = inward[0];
+  // The tip is the sharpest outward corner on the far side of the cleft
+  let tip = -1;
+  for (let k = Math.round(n * 0.32); k <= Math.round(n * 0.68); k++) {
+    const i = (cleft + k) % n;
+    if (tip < 0 || turns[i] * sign > turns[tip] * sign) tip = i;
+  }
+  if (turns[tip] * sign < 0.7 / Math.max(0.8, tol)) return null;
+  const axis = direction(loop[tip], loop[cleft]);
+  // Heart-local frame: x to the right, y down from the cleft to the tip
+  const rotation = wrapAngle(axis + Math.PI / 2);
+  const origin = loop[cleft];
+  const local = loop.map(p => rotate(subtract(p, origin), -rotation));
+  const side = (step: number) => {
+    const points: Point[] = [];
+    for (let i = cleft; i !== tip; i = (i + step + n) % n) points.push(local[i]);
+    return [...points, local[tip]];
+  };
+  const [a, b] = [side(1), side(-1)].map(points => ({
+    points,
+    out: points.reduce((best, p) => Math.abs(p.x) > Math.abs(best.x) ? p : best),
+    top: points.reduce((best, p) => p.y < best.y ? p : best),
+  }));
+  if (a.out.x * b.out.x >= 0) return null;
+  const width = Math.abs(a.out.x - b.out.x);
+  const height = local[tip].y - Math.min(a.top.y, b.top.y);
+  if (width < 0.16 || height < 0.16 || width / height > 2.2 || height / width > 2) return null;
+  // Both lobes rise above the cleft, and the two halves are roughly each other's mirror
+  if (-a.top.y < height * 0.04 || -b.top.y < height * 0.04) return null;
+  if (Math.min(Math.abs(a.out.x), Math.abs(b.out.x)) < width * 0.3) return null;
+  const even = (points: Point[]) => resample(points, cumulativeLengths(points), 24);
+  const [left, right] = [even(a.points), even(b.points)];
+  const mirror = left.reduce((sum, p, i) => sum + Math.hypot(p.x + right[i].x, p.y - right[i].y), 0) / left.length;
+  if (mirror > 0.13 * tol) return null;
+  // Straight edges with a pointed shoulder on each side are a chevron, not lobes
+  const shoulders = turnPeaks(turns, sign, 1.15, 6).filter(i => Math.min(Math.abs(i - tip), n - Math.abs(i - tip)) > 5);
+  if (shoulders.length >= 2) return null;
+  // Nearly everybody means an upright heart: a slight lean is the hand, not the shape
+  const lean = Math.abs(rotation) < 14 * Math.PI / 180 ? 0 : rotation;
+  const framed = loop.map(p => rotate(p, -lean));
+  const xs = framed.map(p => p.x);
+  const ys = framed.map(p => p.y);
+  const box = { minX: Math.min(...xs), maxX: Math.max(...xs), minY: Math.min(...ys), maxY: Math.max(...ys) };
+  const center = rotate({ x: (box.minX + box.maxX) / 2, y: (box.minY + box.maxY) / 2 }, lean);
+  const rx = (box.maxX - box.minX) / 2;
+  const ry = (box.maxY - box.minY) / 2;
+  const corners = buildHeartCorners(center, rx, ry, lean, 88);
+  return { kind: 'heart', center, rx, ry, rotation: lean, corners, score: quality(polygonErrors(trace, corners).combined) };
+}
+
 function forcedArrow(points: readonly Point[]): Extract<QuickShapeCandidate, { kind: 'arrow' }> | null {
   if (points.length < 2) return null;
   const start = points[0];
@@ -950,6 +1081,8 @@ function preferred(primary: QuickShapeCandidate | null, options?: QuickShapeReco
 
 function recognizeNormalized(t: Trace): QuickShapeCandidate | null {
   if (t.closed) {
+    const drawn = drawnHeart(t.loop, t.trace) ?? drawnStar(t.loop, t.trace);
+    if (drawn) return drawn;
     const star = fitStar(t.loop, t.trace, true);
     const heart = fitHeart(t.loop, t.trace, true);
     const polygon = recognizePolygon(t.loop, t.trace);

@@ -1913,7 +1913,9 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   }, [isPhone, workspaceModeState.mode]);
 
   // Undo / Redo availability
-  const [canUndoState, setCanUndoState] = useState<boolean>(false);
+  const [historyCanUndo, setCanUndoState] = useState<boolean>(false);
+  // A lifted 停筆變形 shape is not in the history yet, but undo takes it back like any stroke
+  const canUndoState = historyCanUndo || Boolean(quickShapeInfo?.editing);
   const [canRedoState, setCanRedoState] = useState<boolean>(false);
 
   const viewportStateRef = useRef<ViewportState>({

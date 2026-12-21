@@ -154,6 +154,8 @@ export class StrokePipeline {
   private quickShapeShift = false;
   private quickShapeAvgPressure = 0.7;
   private quickShapeDabStyle?: { size: number; pressure: number; alpha: number };
+  /** Size and alpha of every dab drawn so far: what the snapped shape has to look like */
+  private quickShapeDrawnDabs: Array<{ size: number; pressure: number; alpha: number }> = [];
   private quickShapePreviewId?: number;
   private quickShapeOriginalTiles: TileCoord[] = [];
   private quickShapeOriginalPoints: StrokePoint[] = [];
@@ -315,6 +317,12 @@ export class StrokePipeline {
     const eraseOverride = props.transparentErase ? true : undefined;
     if (count > 0) this.lastDabSize = dabsArray[(count - 1) * FLOATS_PER_DAB + 2];
     else if (isStart) this.lastDabSize = 0;
+    if (this.quickShapeAllowed && !this.quickShapeCurrent && this.quickShapeDrawnDabs.length < 8192) {
+      for (let i = 0; i < count; i++) {
+        const o = i * FLOATS_PER_DAB;
+        this.quickShapeDrawnDabs.push({ size: dabsArray[o + 2], pressure: dabsArray[o + 3], alpha: dabsArray[o + 4] });
+      }
+    }
 
     if (count > 0 && this.activeLayerId) {
       const layerItem = this.layerManager.getLayerItem(this.activeLayerId);
@@ -525,12 +533,27 @@ export class StrokePipeline {
       this.quickShapePreviewId = performance.timeOrigin + performance.now();
       this.quickShapeOriginalTiles = this.layerManager.editedSparseTiles(this.activeLayerId) ?? [];
       this.quickShapeOriginalPoints = this.currentStrokePoints;
-      // Reuse the worker's pressure/opacity/flow calculation once so adjustments use a stable tip.
-      const dab = this.engine.startSegment({ ...this.lastValidPoint!, ...this.quickShapeAnchor, pressure: this.quickShapeAvgPressure });
-      this.quickShapeDabStyle = { size: dab[2], pressure: dab[3], alpha: dab[4] };
+      this.quickShapeDabStyle = this.typicalDab(this.quickShapeAnchor);
       this.renderSnappedQuickShape(candidate);
     }, getQuickShapeDelayMs());
     this.quickShapeTimer = timer;
+  }
+
+  /**
+   * The tip a snapped shape is drawn with: the usual dab of the stroke as drawn. The first dab of a
+   * stroke is no guide, a start taper or size by speed makes it the thinnest one.
+   */
+  private typicalDab(anchor: QuickShapePoint): { size: number; pressure: number; alpha: number } {
+    const drawn = this.quickShapeDrawnDabs.filter(d => d.size > 0).sort((a, b) => a.size - b.size);
+    const usual = drawn[drawn.length >> 1];
+    const config = this.strokeEngineConfig;
+    const hasTaper = Boolean(config?.taper);
+    if (usual && !hasTaper) return usual;
+    // Tapered: the lead-in may be most of a short stroke, so ask for the same pressure without it
+    const point = { ...this.lastValidPoint!, ...anchor, pressure: this.quickShapeAvgPressure };
+    const dab = config ? this.engine.initStroke({ ...config, taper: undefined }, point) : this.engine.startSegment(point);
+    const full = { size: dab[2], pressure: dab[3], alpha: dab[4] };
+    return usual && usual.size > full.size ? usual : full;
   }
 
   private renderSnappedQuickShape(candidate: QuickShapeCandidate) {
@@ -544,7 +567,7 @@ export class StrokePipeline {
     this.quickShapeCurrent = candidate;
     this.currentStrokePoints = [];
     this.pendingPreviewDabs = [];
-    const points = sampleQuickShapePoints(candidate, size * props.spacing, pressure);
+    const points = sampleQuickShapePoints(candidate, size * Math.max(props.spacing, this.strokeEngineConfig?.spacing ?? 0), pressure);
     const closed = isClosedQuickShapeKind(candidate.kind);
     const dabs = buildQuickShapeDabs(points, size, alpha, props.angleMode === 'fixed' ? 0 : undefined);
     // The closing sample supplies the seam tangent. Stamp that position once.
@@ -605,6 +628,7 @@ export class StrokePipeline {
     this.quickShapeAnchor = undefined;
     this.quickShapePointer = undefined;
     this.quickShapeDabStyle = undefined;
+    this.quickShapeDrawnDabs = [];
     this.quickShapePreviewId = undefined;
     this.quickShapeOriginalTiles = [];
     this.quickShapeOriginalPoints = [];
@@ -631,6 +655,7 @@ export class StrokePipeline {
     this.captureInkForStroke = captureInk && !eraserProps && !transparentErase && !baseProps.colorMixing;
     if (this.captureInkForStroke) this.strokeInk = new Map();
     this.quickShapeAllowed = getQuickShapeEnabled();
+    this.quickShapeDrawnDabs = [];
     this.quickShapeShift = e.shiftKey;
     this.strokeId++;
     this.strokeWrapAroundEnabled = this.wrapAroundEnabled;

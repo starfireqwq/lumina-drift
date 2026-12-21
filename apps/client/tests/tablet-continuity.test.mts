@@ -1088,3 +1088,28 @@ test('Electron pen keeps low-latency samples and its existing prediction thresho
     if (pointerType === 'pen') assert.ok(liveLag >= 0 && liveLag < 10, `pen L${level} live lag ${liveLag}px`);
   }
 });
+
+for (const [name, extra] of [
+  ['a start taper', { strokeTaper: { enabled: true, taperStartPx: 120, taperEndPx: 60, taperMinSizeRatio: 0, taperOpacity: false } }],
+  ['no taper', {}],
+  ['size by speed', { dynamics: { size: { velocity: true, min: 0.05 } } }],
+] as const) {
+  test(`a held line keeps the width it was drawn with (${name})`, async () => {
+    const { pipeline, stampedDabs, brushProps } = createPipelineFixture(0);
+    Object.assign(brushProps, { brushType: 'pen', size: 40, minSize: 4, spacing: 0.05, ...extra });
+    const at = (i: number) => makePoint({ clientX: 100 + i * 10, clientY: 100, timeStamp: 1000 + i * 8, pressure: 0.6 });
+    pipeline.handlePointerDown({ ...at(0), type: 'pointerdown' } as PointerEvent);
+    for (let i = 1; i <= 60; i++) {
+      pipeline.handlePointerMove({ ...at(i), type: 'pointermove' } as PointerEvent);
+      pipeline.renderFrame();
+    }
+    const middle = stampedDabs.filter((d) => d.x > 300 && d.x < 600).map((d) => d.size).sort((a, b) => a - b);
+    const drawn = middle[middle.length >> 1];
+    await new Promise((r) => setTimeout(r, 900));
+    assert.ok(pipeline.getIsAdjustingQuickShape(), 'the held line snapped');
+    const snapped = stampedDabs.at(-1)!.size;
+    pipeline.handlePointerUp({ ...at(60), type: 'pointerup', buttons: 0, pressure: 0 } as PointerEvent);
+    pipeline.destroy();
+    assert.ok(snapped > drawn * 0.8 && snapped < drawn * 1.25, `drawn ${drawn.toFixed(1)} px, snapped ${snapped.toFixed(1)} px`);
+  });
+}
