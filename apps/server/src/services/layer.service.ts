@@ -280,8 +280,8 @@ export function updateLayer(layerId: string, dto: UpdateLayerDto): LayerModel {
     if (!sanitized.ok) throw new Error(sanitized.error);
     updates.meta = serializeMeta(sanitized.meta);
   }
-  // Rasterize: a text layer becomes plain pixels and drops its editable source
-  if (dto.layerType === 'raster' && existing.layerType === 'text') {
+  // Rasterize: a text or 3D scene layer becomes plain pixels and drops its editable source
+  if (dto.layerType === 'raster' && (existing.layerType === 'text' || existing.layerType === 'scene3d')) {
     updates.layerType = 'raster';
     updates.meta = null;
   }

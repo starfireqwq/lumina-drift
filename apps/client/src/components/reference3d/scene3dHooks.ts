@@ -19,6 +19,11 @@ export function useSurfacePaintActive(): boolean {
   return scene3dStore.getSurfacePaintActive();
 }
 
+export function useJointPoseActive(): boolean {
+  useSyncExternalStore(scene3dStore.subscribe, scene3dStore.getRevision, scene3dStore.getRevision);
+  return scene3dStore.getJointPoseActive();
+}
+
 export function useMagneticSnapSettings(): { magneticSnap: boolean; snapPivot: boolean; snapGrid: boolean } {
   useSyncExternalStore(scene3dStore.subscribe, scene3dStore.getRevision, scene3dStore.getRevision);
   return {

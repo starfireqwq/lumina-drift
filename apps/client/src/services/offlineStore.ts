@@ -1669,7 +1669,7 @@ class OfflineSessionStoreImpl {
     if (!target) throw new Error('找不到該圖層');
     const sanitized = dto.meta === undefined ? undefined : sanitizeLayerMetaForType(target.layerType, dto.meta);
     if (sanitized && !sanitized.ok) throw new Error(sanitized.error);
-    const rasterize = dto.layerType === 'raster' && target.layerType === 'text';
+    const rasterize = dto.layerType === 'raster' && (target.layerType === 'text' || target.layerType === 'scene3d');
     const prevIsVisible = target.isVisible;
     const prevOpacity = target.opacity;
     const prevBlendMode = target.blendMode;

@@ -37,7 +37,17 @@ import { detectProjectSaveFormat, type ProjectSaveFormat } from '../utils/projec
 import { projectFileFingerprint } from '../utils/projectOpenGuard';
 import type { VideoExportResolution } from './videoExport';
 import { historyTilesFromWebp, historyTilesToWebp } from './luminaHistoryWebp';
-import { LUMINA_SCENE3D_FILE, collectScene3DForPack, modelEntryName, parseModelEntryName, putModel, scene3dStore, type StoredModel } from './reference3d/scene3dStore';
+import {
+  LUMINA_SCENE3D_FILE,
+  collectScene3DForPack,
+  layerSceneEntryName,
+  modelEntryName,
+  parseLayerSceneEntryName,
+  parseModelEntryName,
+  putModel,
+  scene3dStore,
+  type StoredModel,
+} from './reference3d/scene3dStore';
 import {
   decodeLuminaHistory,
   encodeLuminaHistory,
@@ -122,8 +132,8 @@ export interface UnpackedLuminaProject {
   procreateImportSummary?: ProcreateImportSummary;
   svgImportSummary?: SvgImportSummary;
   xdtsImportSummary?: XdtsImportSummary;
-  /** 3D reference scene (scene3d/scene.json) and the model files it uses */
-  scene3d?: { scene: unknown; models: StoredModel[] };
+  /** 3D reference scene (scene3d/scene.json), independent 3D layer scenes (scene3d/layers/*.json) and models */
+  scene3d?: { scene?: unknown; layerScenes?: Record<string, unknown>; models: StoredModel[] };
   /** Replay history stored in the file, read only when the canvas is restored (null: none or unreadable) */
   historyProvider?: () => Promise<LuminaHistoryOp[] | null>;
 }
@@ -214,21 +224,52 @@ async function scene3dEntries(canvasId: string): Promise<LuminaHistoryEntry[]> {
   try {
     const packed = await collectScene3DForPack(canvasId);
     if (!packed) return [];
-    return [
-      { name: LUMINA_SCENE3D_FILE, data: JSON.stringify(packed.scene), compression: 'DEFLATE' },
-      ...packed.models.map((m) => ({ name: modelEntryName(m), data: m.bytes, compression: 'DEFLATE' as const })),
-    ];
+    const entries: LuminaHistoryEntry[] = [];
+    if (packed.scene) {
+      entries.push({ name: LUMINA_SCENE3D_FILE, data: JSON.stringify(packed.scene), compression: 'DEFLATE' });
+    }
+    for (const [layerId, lScene] of Object.entries(packed.layerScenes)) {
+      entries.push({ name: layerSceneEntryName(layerId), data: JSON.stringify(lScene), compression: 'DEFLATE' });
+    }
+    for (const m of packed.models) {
+      entries.push({ name: modelEntryName(m), data: m.bytes, compression: 'DEFLATE' });
+    }
+    return entries;
   } catch (error) {
     console.warn('[lumina] 3D reference scene left out of the file:', error);
     return [];
   }
 }
 
-/** Puts a file's 3D reference scene and models back for the restored canvas */
-async function restoreScene3D(canvasId: string, unpacked: UnpackedLuminaProject, width: number, height: number) {
+/** Puts a file's 3D reference scene, independent 3D layer scenes and models back for the restored canvas */
+async function restoreScene3D(
+  canvasId: string,
+  unpacked: UnpackedLuminaProject,
+  width: number,
+  height: number,
+  idMap?: Map<string, string>,
+) {
   if (!unpacked.scene3d) return;
   for (const m of unpacked.scene3d.models) await putModel(m.bytes, m.format, m.name).catch(() => undefined);
-  scene3dStore.restore(canvasId, unpacked.scene3d.scene, width, height);
+  if (unpacked.scene3d.scene) {
+    scene3dStore.restore(canvasId, unpacked.scene3d.scene, width, height);
+  }
+  if (unpacked.scene3d.layerScenes) {
+    for (const [oldLayerId, rawScene] of Object.entries(unpacked.scene3d.layerScenes)) {
+      const targetId = idMap?.get(oldLayerId) ?? oldLayerId;
+      scene3dStore.restoreLayer(canvasId, targetId, rawScene, width, height);
+    }
+  }
+  // Fallback: restore any embedded sceneData stored in scene3d layer metadata
+  for (const layer of unpacked.layers) {
+    if (layer.layerType === 'scene3d' && layer.meta?.scene3d?.sceneData) {
+      const targetId = idMap?.get(layer.id) ?? layer.id;
+      const alreadyRestored = unpacked.scene3d.layerScenes && Object.prototype.hasOwnProperty.call(unpacked.scene3d.layerScenes, layer.id);
+      if (!alreadyRestored) {
+        scene3dStore.restoreLayer(canvasId, targetId, layer.meta.scene3d.sceneData, width, height);
+      }
+    }
+  }
 }
 
 function canvasGridMeta(canvasId: string): { canvasGrid?: CanvasGridConfig } {
@@ -786,9 +827,18 @@ export class LuminaProjectEngine {
 
     let scene3d: UnpackedLuminaProject['scene3d'];
     const sceneFile = zip.file(LUMINA_SCENE3D_FILE);
-    if (sceneFile) {
+    const layerSceneFiles = Object.keys(zip.files)
+      .map((name) => ({ name, layerId: parseLayerSceneEntryName(name) }))
+      .filter((entry): entry is { name: string; layerId: string } => Boolean(entry.layerId));
+    if (sceneFile || layerSceneFiles.length > 0) {
       try {
-        const scene = JSON.parse(await budget.readString(sceneFile));
+        const scene = sceneFile ? JSON.parse(await budget.readString(sceneFile)) : undefined;
+        const layerScenes: Record<string, unknown> = {};
+        for (const item of layerSceneFiles) {
+          const entry = zip.file(item.name);
+          if (!entry) continue;
+          layerScenes[item.layerId] = JSON.parse(await budget.readString(entry));
+        }
         const models: StoredModel[] = [];
         for (const name of Object.keys(zip.files)) {
           const parsed = parseModelEntryName(name);
@@ -796,7 +846,11 @@ export class LuminaProjectEngine {
           if (!parsed || !entry) continue;
           models.push({ hash: parsed.hash, format: parsed.format, name: parsed.hash.slice(0, 12), bytes: await budget.readUint8Array(entry) });
         }
-        scene3d = { scene, models };
+        scene3d = {
+          ...(scene !== undefined ? { scene } : {}),
+          ...(Object.keys(layerScenes).length > 0 ? { layerScenes } : {}),
+          models,
+        };
       } catch (error) {
         if (error instanceof ZipSafetyError) throw error;
         console.warn('[lumina] 3D reference scene in this file could not be read:', error);
@@ -883,7 +937,7 @@ export class LuminaProjectEngine {
       }
       if (unpacked.meta.canvasGrid) saveCanvasGrid(canvas.id, unpacked.meta.canvasGrid);
       if (unpacked.meta.layerComps?.length) saveLayerComps(canvas.id, remapLayerComps(unpacked.meta.layerComps, idMap));
-      await restoreScene3D(canvas.id, unpacked, unpacked.meta.canvas.width, unpacked.meta.canvas.height);
+      await restoreScene3D(canvas.id, unpacked, unpacked.meta.canvas.width, unpacked.meta.canvas.height, idMap);
       let historyCameWithFile = false;
       const fileHadHistory = await restoreReplayHistory(canvas.id, unpacked.historyProvider, idMap).catch((error) => {
         console.warn('[lumina] Could not restore the replay history:', error);
@@ -1034,7 +1088,7 @@ export class LuminaProjectEngine {
       }
       if (unpacked.meta.canvasGrid) saveCanvasGrid(canvas.id, unpacked.meta.canvasGrid);
       if (unpacked.meta.layerComps?.length) saveLayerComps(canvas.id, remapLayerComps(unpacked.meta.layerComps, idMap));
-      await restoreScene3D(canvas.id, unpacked, unpacked.meta.canvas.width, unpacked.meta.canvas.height);
+      await restoreScene3D(canvas.id, unpacked, unpacked.meta.canvas.width, unpacked.meta.canvas.height, idMap);
 
       let historyCameWithFile = false;
       // Solo canvas: carry on the file's replay history, or start the replay from what the file holds

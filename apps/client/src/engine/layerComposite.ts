@@ -329,6 +329,20 @@ export function itemsInCurrentShot(items: LayerCanvasItem[]): LayerCanvasItem[] 
     ? { ...item, layer: { ...item.layer, isVisible: false } } : item));
 }
 
+export function isReferenceOnly3DLayer(layer: Pick<LayerModel, 'layerType' | 'meta'>): boolean {
+  return layer.layerType === 'scene3d' && layer.meta?.scene3d?.includeInExport !== true;
+}
+
+/**
+ * Independent 3D layers default to reference-only (excluded from exported images unless opted in).
+ */
+export function excludeReferenceOnly3DItems(items: LayerCanvasItem[]): LayerCanvasItem[] {
+  if (!items.some((item) => item.layer.isVisible && isReferenceOnly3DLayer(item.layer))) return items;
+  return items.map((item) => (item.layer.isVisible && isReferenceOnly3DLayer(item.layer)
+    ? { ...item, layer: { ...item.layer, isVisible: false } }
+    : item));
+}
+
 export function compositeLayers(
   layerItems: LayerCanvasItem[],
   width: number,
@@ -337,7 +351,7 @@ export function compositeLayers(
   target?: HTMLCanvasElement,
   region?: CompositeRegion,
 ): HTMLCanvasElement {
-  layerItems = itemsInCurrentShot(layerItems);
+  layerItems = excludeReferenceOnly3DItems(itemsInCurrentShot(layerItems));
   const merged = target ?? document.createElement('canvas');
   if (merged.width !== width) merged.width = width;
   if (merged.height !== height) merged.height = height;

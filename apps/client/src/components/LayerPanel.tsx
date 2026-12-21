@@ -34,6 +34,7 @@ import { useIsCanvasBusyLocked } from '../hooks/useCanvasBusyLock';
 import {
   ArrowDown,
   ArrowUp,
+  Box,
   Check,
   CheckSquare,
   ChevronDown,
@@ -332,6 +333,11 @@ interface LayerPanelProps {
   onCreateRaster?: () => void;
   onCreateVector?: () => void;
   onCreateGroup?: () => void;
+  onCreate3DLayer?: () => void;
+  onToggle3DLayerExport?: (layer: LayerModel) => void;
+  onRasterize3DLayer?: (layer: LayerModel) => void;
+  onSplit3DLayer?: (layer: LayerModel) => void;
+  onOpen3DPanel?: () => void;
   onCreateAdjustmentLayer?: (kind: AdjustmentKind) => void;
   onEditAdjustmentLayer?: (layerId: string) => void;
   onRequestCreateMyLayer?: () => void;
@@ -669,6 +675,11 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
   onCreateRaster,
   onCreateVector,
   onCreateGroup,
+  onCreate3DLayer,
+  onToggle3DLayerExport,
+  onRasterize3DLayer,
+  onSplit3DLayer,
+  onOpen3DPanel,
   onCreateAdjustmentLayer,
   onEditAdjustmentLayer,
   onRequestCreateMyLayer,
@@ -1778,6 +1789,10 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
               className="atelier-icon-btn h-6 w-6 disabled:opacity-40"><Spline className="h-3.5 w-3.5" /></button>
             <button type="button" data-testid="layer-add-group" disabled={busyLocked} onClick={handleDirectAddGroup} title={t.layers.addGroup} aria-label={t.layers.addGroup}
               className="atelier-icon-btn h-6 w-6 disabled:opacity-40"><FolderPlus className="h-3.5 w-3.5" /></button>
+            {canCreateLayer && onCreate3DLayer && (
+              <button type="button" data-testid="layer-add-3d" disabled={busyLocked} onClick={onCreate3DLayer} title={t.layers.add3DLayer} aria-label={t.layers.add3DLayer}
+                className="atelier-icon-btn h-6 w-6 text-indigo-400 disabled:opacity-40"><Box className="h-3.5 w-3.5" /></button>
+            )}
             {canCreateLayer && onCreateAdjustmentLayer && (
               <>
                 <button ref={adjustmentBtnRef} type="button" disabled={busyLocked} onClick={() => setAdjustmentMenuOpen((open) => !open)}
@@ -2489,7 +2504,26 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
                         className={`relative flex h-8 w-8 items-center justify-center overflow-hidden rounded border bg-neutral-900/90 ${isActive ? 'border-indigo-400 ring-1 ring-indigo-400/60' : 'border-neutral-700'}`}>
                         <LayerThumbImg layerId={layer.id} aspectRatio={thumbAspectRatio} thumbnails={thumbnails} subscribeThumbnails={subscribeThumbnails} getThumbnailsSnapshot={getThumbnailsSnapshot} onRequestThumbnail={onRequestThumbnail} className="pointer-events-none h-full w-full object-contain" />
                         {layer.layerType === 'text' && <TypeIcon className="absolute bottom-0 right-0 h-3 w-3 rounded-sm bg-black/60 text-white" />}
+                        {layer.layerType === 'scene3d' && <Box data-testid={`layer-3d-badge-${layer.id}`} className="absolute bottom-0 right-0 h-3.5 w-3.5 rounded-sm bg-indigo-600/90 p-[1px] text-white" />}
                         {LiveIcon && <LiveIcon data-live-badge={live?.kind} aria-label={liveLabel ?? undefined} className="absolute bottom-0 right-0 h-3 w-3 rounded-sm bg-indigo-600/80 p-[1px] text-white" />}
+                      </button>
+                    )}
+                    {layer.layerType === 'scene3d' && onToggle3DLayerExport && (
+                      <button
+                        type="button"
+                        data-testid={`layer-3d-export-toggle-${layer.id}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onToggle3DLayerExport(layer);
+                        }}
+                        title={layer.meta?.scene3d?.includeInExport ? t.layers.scene3dExportOnHint : t.layers.scene3dRefOnlyHint}
+                        className={`ml-0.5 shrink-0 rounded px-1 py-0.5 text-[9px] font-medium transition ${
+                          layer.meta?.scene3d?.includeInExport
+                            ? 'bg-emerald-500/20 text-emerald-300 ring-1 ring-emerald-400/40'
+                            : 'bg-indigo-500/15 text-indigo-300 ring-1 ring-indigo-400/30'
+                        }`}
+                      >
+                        {layer.meta?.scene3d?.includeInExport ? t.layers.scene3dExportOn : t.layers.scene3dRefOnly}
                       </button>
                     )}
                     {layerMask && (
@@ -2742,6 +2776,43 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
                     onUpdateLayerProps?.(layer.id, { layerType: 'raster' });
                   }
                 })} />
+            )}
+            {layer.layerType === 'scene3d' && (
+              <>
+                {onOpen3DPanel && (
+                  <MenuItem testId="layer-menu-3d-open" label={t.layers.scene3dOpenEditor} onClick={close(() => { onSelectLayer(layer.id); onOpen3DPanel(); })} />
+                )}
+                {onToggle3DLayerExport && (
+                  <MenuItem
+                    testId="layer-menu-3d-toggle-export"
+                    label={layer.meta?.scene3d?.includeInExport ? t.layers.scene3dSetRefOnly : t.layers.scene3dIncludeInExport}
+                    disabledReason={canManage(layer) ? null : t.layers.notYourLayer}
+                    onClick={close(() => onToggle3DLayerExport(layer))}
+                  />
+                )}
+                {onSplit3DLayer && (
+                  <MenuItem
+                    testId="layer-menu-3d-split"
+                    label={t.reference3d.split3Layers}
+                    hint={t.reference3d.split3LayersHint}
+                    disabledReason={canManage(layer) ? null : t.layers.notYourLayer}
+                    onClick={close(() => onSplit3DLayer(layer))}
+                  />
+                )}
+                {onRasterize3DLayer && (
+                  <MenuItem
+                    testId="layer-menu-3d-rasterize"
+                    label={t.layers.rasterize3DLayer}
+                    hint={t.layers.rasterize3DLayerHint}
+                    disabledReason={canManage(layer) ? null : t.layers.notYourLayer}
+                    onClick={close(async () => {
+                      if (await atelierConfirm(t.layers.rasterize3DLayerConfirm, { tone: 'danger', targetWindow: panelWin })) {
+                        onRasterize3DLayer(layer);
+                      }
+                    })}
+                  />
+                )}
+              </>
             )}
             {onOpenAlign && layer.layerType !== 'mask' && layer.layerType !== 'adjustment' && (
               <MenuItem label={t.align.menuItem} onClick={close(() => onOpenAlign(layer.id))} />

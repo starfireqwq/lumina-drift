@@ -19,11 +19,73 @@ export const MANNEQUIN_JOINTS = [
 export type MannequinJoint = typeof MANNEQUIN_JOINTS[number];
 export type MannequinPose = Partial<Record<MannequinJoint, Vec3>>;
 
+export const MANNEQUIN_PRESETS = [
+  'anime_girl_standard',
+  'anime_girl_petite',
+  'anime_girl_tall',
+  'anime_girl_curvy',
+  'anime_boy_standard',
+  'anime_boy_lean',
+  'anime_boy_athletic',
+  'anime_chibi_2head',
+  'anime_chibi_3head',
+  'block_figure',
+] as const;
+export type MannequinPresetId = typeof MANNEQUIN_PRESETS[number];
+
+export interface MannequinBodyShape {
+  /** Overall height scale multiplier (0.75..1.25) */
+  height: number;
+  /** Head proportion multiplier (0.7..1.5) */
+  headScale: number;
+  /** Shoulder breadth multiplier (0.7..1.4) */
+  shoulderWidth: number;
+  /** Bust / chest volume & depth multiplier (0.6..1.5) */
+  chestDepth: number;
+  /** Waist slimness / width multiplier (0.65..1.35) */
+  waistWidth: number;
+  /** Hip / pelvis width multiplier (0.7..1.45) */
+  hipWidth: number;
+  /** Arm & leg thickness multiplier (0.7..1.4) */
+  limbThickness: number;
+}
+
+export const DEFAULT_BODY_SHAPE: MannequinBodyShape = {
+  height: 1,
+  headScale: 1,
+  shoulderWidth: 1,
+  chestDepth: 1,
+  waistWidth: 1,
+  hipWidth: 1,
+  limbThickness: 1,
+};
+
+export const HAND_JOINTS = [
+  'thumb1', 'thumb2', 'thumb3',
+  'index1', 'index2', 'index3',
+  'middle1', 'middle2', 'middle3',
+  'ring1', 'ring2', 'ring3',
+  'pinky1', 'pinky2', 'pinky3',
+] as const;
+export type HandJoint = typeof HAND_JOINTS[number];
+
+export const CAT_JOINTS = [
+  'catSpine', 'catNeck', 'catHead',
+  'catLegFL', 'catLegFR', 'catLegBL', 'catLegBR',
+  'catTail1', 'catTail2', 'catTail3',
+] as const;
+export type CatJoint = typeof CAT_JOINTS[number];
+
+export type WallRole = 'north' | 'south' | 'east' | 'west' | 'ceiling';
+
 export const PROP_KINDS = [
   'folded_card', 'flat_card', 'mug',
   'box', 'cube', 'sphere', 'cylinder', 'cone', 'wedge', 'plane', 'capsule', 'torus',
-  'floor', 'wall', 'doorWall', 'stairs', 'pillar',
+  'floor', 'wall', 'doorWall', 'window_wall', 'ceiling', 'stairs', 'pillar', 'arch_gate', 'fence',
   'table', 'chair', 'bed', 'bookshelf', 'sofa', 'car',
+  'asaro_head', 'anime_head', 'hand_15joint', 'posable_cat',
+  'katana', 'camera_prop', 'coffee_cup', 'school_bag', 'laptop', 'smartphone', 'umbrella', 'guitar',
+  'bench', 'street_lamp', 'school_desk', 'blackboard', 'cafe_counter', 'bar_stool',
 ] as const;
 export type PropKind = typeof PROP_KINDS[number];
 
@@ -57,6 +119,16 @@ export interface Obj3D {
   bonePose?: Record<string, Vec3>;
   /** Mannequin body build: 0.6 (child) … 1.3 (large) */
   build?: number;
+  /** Mannequin body type preset (unified skeleton across all anime & block archetypes) */
+  mannequinPreset?: MannequinPresetId;
+  /** Optional parametric body proportion overrides */
+  bodyShape?: Partial<MannequinBodyShape>;
+  /** Sub-articulated prop joint rotations (15-joint hand / posable cat) */
+  subPose?: Record<string, Vec3>;
+  /** Scene group identifier for decomposable built-in / imported scenes */
+  sceneGroupId?: string;
+  /** Wall/ceiling orientation for one-click hide & automatic camera-side wall culling */
+  wallRole?: WallRole;
   /** Optional surface-paint texture id (stored in IndexedDB for 3D direct painting) */
   paintTextureId?: string;
 }
@@ -142,6 +214,10 @@ export interface Scene3D {
   linkRuler: boolean;
   light: Scene3DLight;
   overlay: { visible: boolean; opacity: number; style: OverlayStyle; lineColor: string };
+  /** Automatically hide walls/ceilings between the camera and the interior scene */
+  autoHideWalls?: boolean;
+  /** One-click toggle to hide all scene wall/ceiling nodes */
+  wallsHidden?: boolean;
   keyframes?: Scene3DKeyframe[];
 }
 
@@ -162,8 +238,24 @@ export const PROP_COLOR = '#b9c0cc';
 let idCounter = 0;
 export const newObjectId = () => `o${Date.now().toString(36)}${(idCounter++).toString(36)}${Math.random().toString(36).slice(2, 6)}`;
 
-export function createMannequin(position: Vec3 = [0, 0, -4], name = 'Mannequin'): Obj3D {
-  return { id: newObjectId(), kind: 'mannequin', name, position, rotation: [0, 0, 0], scale: [1, 1, 1], color: MANNEQUIN_COLOR, visible: true, pose: {}, build: 1 };
+export function createMannequin(
+  position: Vec3 = [0, 0, -4],
+  name = 'Mannequin',
+  mannequinPreset: MannequinPresetId = 'anime_girl_standard',
+): Obj3D {
+  return {
+    id: newObjectId(),
+    kind: 'mannequin',
+    name,
+    position,
+    rotation: [0, 0, 0],
+    scale: [1, 1, 1],
+    color: MANNEQUIN_COLOR,
+    visible: true,
+    pose: {},
+    build: 1,
+    mannequinPreset,
+  };
 }
 
 export function createProp(prop: PropKind, position: Vec3 = [1.2, 0, -4.5], name: string = prop): Obj3D {
@@ -244,6 +336,40 @@ export function normalizeObject(raw: unknown): Obj3D | null {
   if (kind === 'mannequin') {
     obj.pose = normalizePose(o.pose);
     obj.build = clamp(finite(o.build, 1), 0.6, 1.3);
+    if ((MANNEQUIN_PRESETS as readonly string[]).includes(o.mannequinPreset as string)) {
+      obj.mannequinPreset = o.mannequinPreset as MannequinPresetId;
+    } else {
+      // Legacy scenes without mannequinPreset keep classic block_figure appearance unless explicitly upgraded
+      obj.mannequinPreset = o.mannequinPreset === undefined ? 'block_figure' : 'anime_girl_standard';
+    }
+    if (o.bodyShape && typeof o.bodyShape === 'object' && !Array.isArray(o.bodyShape)) {
+      const bs = o.bodyShape as Record<string, unknown>;
+      const clean: Partial<MannequinBodyShape> = {};
+      if (typeof bs.height === 'number') clean.height = clamp(finite(bs.height, 1), 0.75, 1.25);
+      if (typeof bs.headScale === 'number') clean.headScale = clamp(finite(bs.headScale, 1), 0.7, 1.5);
+      if (typeof bs.shoulderWidth === 'number') clean.shoulderWidth = clamp(finite(bs.shoulderWidth, 1), 0.7, 1.4);
+      if (typeof bs.chestDepth === 'number') clean.chestDepth = clamp(finite(bs.chestDepth, 1), 0.6, 1.5);
+      if (typeof bs.waistWidth === 'number') clean.waistWidth = clamp(finite(bs.waistWidth, 1), 0.65, 1.35);
+      if (typeof bs.hipWidth === 'number') clean.hipWidth = clamp(finite(bs.hipWidth, 1), 0.7, 1.45);
+      if (typeof bs.limbThickness === 'number') clean.limbThickness = clamp(finite(bs.limbThickness, 1), 0.7, 1.4);
+      if (Object.keys(clean).length > 0) obj.bodyShape = clean;
+    }
+  }
+  if (o.subPose && typeof o.subPose === 'object' && !Array.isArray(o.subPose)) {
+    const sp: Record<string, Vec3> = {};
+    let count = 0;
+    for (const [k, rawRot] of Object.entries(o.subPose as Record<string, unknown>)) {
+      if (count >= 40 || !/^[\w-]{1,32}$/.test(k) || !Array.isArray(rawRot)) continue;
+      sp[k] = vec(rawRot, [0, 0, 0], -180, 180);
+      count += 1;
+    }
+    if (count > 0) obj.subPose = sp;
+  }
+  if (typeof o.sceneGroupId === 'string' && /^[\w-]{1,64}$/.test(o.sceneGroupId)) {
+    obj.sceneGroupId = o.sceneGroupId;
+  }
+  if (o.wallRole === 'north' || o.wallRole === 'south' || o.wallRole === 'east' || o.wallRole === 'west' || o.wallRole === 'ceiling') {
+    obj.wallRole = o.wallRole;
   }
   if (typeof o.paintTextureId === 'string' && /^[\w-]{1,64}$/.test(o.paintTextureId)) {
     obj.paintTextureId = o.paintTextureId;
@@ -395,6 +521,8 @@ export function normalizeScene3D(raw: unknown, canvasWidth = 2048, canvasHeight 
       style,
       lineColor: color(overlay.lineColor, '#1f2937'),
     },
+    ...(s.autoHideWalls === true ? { autoHideWalls: true } : {}),
+    ...(s.wallsHidden === true ? { wallsHidden: true } : {}),
     ...(normalizeKeyframes(s.keyframes) ? { keyframes: normalizeKeyframes(s.keyframes) } : {}),
   };
 }
@@ -439,9 +567,112 @@ export const MANNEQUIN_POSES: Record<string, MannequinPose> = {
   point: P({ upperArmR: [-85, 0, -10], forearmR: [-5, 0, 0], head: [0, -20, 0], chest: [0, -15, 0] }),
   think: P({ upperArmR: [-40, 0, -20], forearmR: [-130, 0, 0], head: [10, 0, -8], upperArmL: [-10, 0, 4], forearmL: [-70, 30, 0] }),
   lie: P({ hips: [-90, 0, 0], upperArmL: [0, 0, 12], upperArmR: [0, 0, -12] }),
+  sword_slash: P({
+    hips: [0, -25, 0], spine: [12, 18, 0], chest: [8, 22, -6], head: [-6, -24, 4],
+    upperArmR: [-95, -20, -35], forearmR: [-42, 0, -15], handR: [-18, 0, -12],
+    upperArmL: [-68, 35, 22], forearmL: [-65, 25, 0],
+    thighL: [-38, 12, 10], shinL: [34, 0, 0], thighR: [28, -10, -12], shinR: [22, 0, 0],
+  }),
+  combat_stance: P({
+    hips: [6, -22, 0], spine: [10, 12, 0], chest: [6, 15, 0], head: [-8, -18, 0],
+    upperArmL: [-58, 22, 24], forearmL: [-95, 15, 0],
+    upperArmR: [-42, -15, -28], forearmR: [-105, -10, 0],
+    thighL: [-34, 8, 12], shinL: [38, 0, 0], thighR: [22, -8, -14], shinR: [28, 0, 0],
+  }),
+  look_back: P({
+    hips: [0, 15, 0], spine: [-4, 18, 0], chest: [-4, 24, 0], neck: [0, 26, 0], head: [4, 34, -6],
+    upperArmL: [10, 0, 12], forearmL: [-22, 0, 0], upperArmR: [-18, 0, -14], forearmR: [-36, 0, 0],
+    thighL: [-10, 0, 4], thighR: [12, 0, -4], shinR: [14, 0, 0],
+  }),
+  cute_peace: P({
+    spine: [-4, 6, 4], chest: [-2, 8, 4], head: [6, -12, 12],
+    upperArmR: [-52, -12, -28], forearmR: [-118, 15, 12], handR: [0, 20, -10],
+    upperArmL: [12, 0, 26], forearmL: [-42, 0, 18],
+    thighL: [-8, 10, 6], shinL: [12, 0, 0], thighR: [6, -12, -4], shinR: [26, 0, 0],
+  }),
+  floating: P({
+    hips: [-14, 0, 4], spine: [-10, 0, 0], chest: [-12, 0, 0], head: [-14, 6, -6],
+    upperArmL: [-20, 0, 52], forearmL: [-28, 0, 12], upperArmR: [-26, 0, -48], forearmR: [-32, 0, -10],
+    thighL: [-24, 0, 8], shinL: [46, 0, 0], footL: [28, 0, 0],
+    thighR: [8, 0, -8], shinR: [32, 0, 0], footR: [30, 0, 0],
+  }),
+  lean_wall: P({
+    hips: [8, 0, -6], spine: [-8, 6, 4], chest: [-6, 8, 4], head: [4, -14, -8],
+    upperArmL: [-14, 0, 16], forearmL: [-78, 35, 0], upperArmR: [-16, 0, -18], forearmR: [-82, -35, 0],
+    thighL: [-18, 8, 6], shinL: [12, 0, 0], thighR: [-36, -12, -8], shinR: [68, 0, 0],
+  }),
 };
 export type PoseId = keyof typeof MANNEQUIN_POSES;
 export const POSE_IDS = Object.keys(MANNEQUIN_POSES) as PoseId[];
+
+export const HAND_POSES: Record<string, Record<string, Vec3>> = {
+  relaxed: {
+    thumb1: [12, -22, 18], thumb2: [14, 0, 0], thumb3: [12, 0, 0],
+    index1: [14, 0, 4], index2: [22, 0, 0], index3: [16, 0, 0],
+    middle1: [18, 0, 0], middle2: [28, 0, 0], middle3: [18, 0, 0],
+    ring1: [24, 0, -3], ring2: [34, 0, 0], ring3: [22, 0, 0],
+    pinky1: [30, 0, -6], pinky2: [38, 0, 0], pinky3: [26, 0, 0],
+  },
+  open: {
+    thumb1: [-8, -14, 34], thumb2: [0, 0, 0], thumb3: [0, 0, 0],
+    index1: [-4, 0, 12], index2: [0, 0, 0], index3: [0, 0, 0],
+    middle1: [-4, 0, 2], middle2: [0, 0, 0], middle3: [0, 0, 0],
+    ring1: [-4, 0, -8], ring2: [0, 0, 0], ring3: [0, 0, 0],
+    pinky1: [-4, 0, -18], pinky2: [0, 0, 0], pinky3: [0, 0, 0],
+  },
+  fist: {
+    thumb1: [36, -45, -10], thumb2: [45, 0, 0], thumb3: [38, 0, 0],
+    index1: [84, 0, 0], index2: [92, 0, 0], index3: [68, 0, 0],
+    middle1: [88, 0, 0], middle2: [94, 0, 0], middle3: [70, 0, 0],
+    ring1: [88, 0, 0], ring2: [94, 0, 0], ring3: [70, 0, 0],
+    pinky1: [86, 0, 0], pinky2: [90, 0, 0], pinky3: [68, 0, 0],
+  },
+  peace: {
+    thumb1: [38, -42, -8], thumb2: [42, 0, 0], thumb3: [32, 0, 0],
+    index1: [-4, 0, 14], index2: [4, 0, 0], index3: [2, 0, 0],
+    middle1: [-4, 0, -10], middle2: [4, 0, 0], middle3: [2, 0, 0],
+    ring1: [86, 0, 0], ring2: [92, 0, 0], ring3: [68, 0, 0],
+    pinky1: [86, 0, 0], pinky2: [90, 0, 0], pinky3: [66, 0, 0],
+  },
+  point: {
+    thumb1: [34, -36, -4], thumb2: [38, 0, 0], thumb3: [28, 0, 0],
+    index1: [-2, 0, 0], index2: [2, 0, 0], index3: [2, 0, 0],
+    middle1: [84, 0, 0], middle2: [92, 0, 0], middle3: [68, 0, 0],
+    ring1: [86, 0, 0], ring2: [94, 0, 0], ring3: [68, 0, 0],
+    pinky1: [84, 0, 0], pinky2: [90, 0, 0], pinky3: [66, 0, 0],
+  },
+  hold_pen: {
+    thumb1: [28, -34, 8], thumb2: [24, 0, 0], thumb3: [18, 0, 0],
+    index1: [46, 0, 4], index2: [42, 0, 0], index3: [24, 0, 0],
+    middle1: [52, 0, 0], middle2: [48, 0, 0], middle3: [30, 0, 0],
+    ring1: [70, 0, -4], ring2: [76, 0, 0], ring3: [54, 0, 0],
+    pinky1: [76, 0, -6], pinky2: [80, 0, 0], pinky3: [58, 0, 0],
+  },
+};
+
+export const CAT_POSES: Record<string, Record<string, Vec3>> = {
+  stand: {},
+  sit: {
+    catSpine: [-24, 0, 0], catNeck: [22, 0, 0], catHead: [6, 8, 0],
+    catLegBL: [-58, 0, 0], catLegBR: [-58, 0, 0],
+    catTail1: [20, 26, 0], catTail2: [12, 24, 0], catTail3: [8, 18, 0],
+  },
+  stretch: {
+    catSpine: [20, 0, 0], catNeck: [-18, 0, 0], catHead: [-12, 0, 0],
+    catLegFL: [-42, 0, 0], catLegFR: [-42, 0, 0], catLegBL: [24, 0, 0], catLegBR: [24, 0, 0],
+    catTail1: [-48, 0, 0], catTail2: [-24, 0, 0], catTail3: [12, 0, 0],
+  },
+  loaf: {
+    catSpine: [6, 0, 0], catNeck: [10, 0, 0], catHead: [6, -6, 4],
+    catLegFL: [72, 0, 0], catLegFR: [72, 0, 0], catLegBL: [-72, 0, 0], catLegBR: [-72, 0, 0],
+    catTail1: [12, 42, 0], catTail2: [6, 36, 0], catTail3: [4, 28, 0],
+  },
+  pounce: {
+    catSpine: [-14, 0, 0], catNeck: [-10, 0, 0], catHead: [8, 0, 0],
+    catLegFL: [-54, 0, 8], catLegFR: [-54, 0, -8], catLegBL: [48, 0, 0], catLegBR: [48, 0, 0],
+    catTail1: [-18, 0, 0], catTail2: [-10, 0, 0], catTail3: [-6, 0, 0],
+  },
+};
 
 const MIRROR: Partial<Record<MannequinJoint, MannequinJoint>> = {
   shoulderL: 'shoulderR', upperArmL: 'upperArmR', forearmL: 'forearmR', handL: 'handR',

@@ -246,6 +246,7 @@ import { ValuePickerPanel } from './valuePicker/ValuePickerPanel';
 import { Reference3DPanel } from './reference3d/Reference3DPanel';
 import { Reference3DOverlay } from './reference3d/Reference3DOverlay';
 import { MaterialBrushControls } from './reference3d/MaterialBrushControls';
+import { useWorkspace3DLayers } from './workspace/useWorkspace3DLayers';
 import { MaterialLibraryPanel } from './MaterialLibraryPanel';
 import { scene3dStore } from '../engine/reference3d/scene3dStore';
 import { createMannequin, createProp, newObjectId } from '../engine/reference3d/scene3d';
@@ -4495,9 +4496,9 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     setIsColorRefOpen(def?.dialog === 'colorTransfer');
   };
 
-  /** Text and vector layers are redrawn from their text or strokes, which would wipe a filter out */
+  /** Text, vector, and independent 3D layers are redrawn from their structured source */
   const isRedrawnLayer = (layer: LayerModel | null | undefined) =>
-    layer?.layerType === 'text' || layer?.layerType === 'vector' || isDrivenLiveLayer(layer);
+    layer?.layerType === 'text' || layer?.layerType === 'vector' || layer?.layerType === 'scene3d' || isDrivenLiveLayer(layer);
 
   const getFilterLayers = (def?: ReturnType<typeof getFilter>) => {
     if (!canvas || !isEngineReady || transformLayerIdRef.current) return [];
@@ -8721,6 +8722,26 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     warn,
   });
 
+  const {
+    create3DLayer,
+    toggle3DLayerExport,
+    rasterize3DLayer,
+    split3DToLayers,
+  } = useWorkspace3DLayers({
+    canvas,
+    layers,
+    activeLayer,
+    layersRef,
+    layerManagerRef,
+    t,
+    onCreateLayer,
+    onUpdateLayerProps: updateLayerPropsFromPanel,
+    waitForLayerItem,
+    stampImportedImage,
+    clearLayerPixels: (layerId) => { layerManagerRef.current?.clearLayer(layerId); },
+    onOpen3DPanel: () => openPanelOrDrawer('reference3d'),
+  });
+
   const { createPluginHostAdapter } = useWorkspacePluginBridge({
     canvas,
     layerManagerRef,
@@ -9878,6 +9899,11 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
           onCreateRaster={() => createLayerFromDock('raster')}
           onCreateVector={() => createLayerFromDock('vector')}
           onCreateGroup={() => createLayerFromDock('group')}
+          onCreate3DLayer={() => { if (!autoActionBusyRef.current && !canvasBusyLock.isLocked()) void create3DLayer(); }}
+          onToggle3DLayerExport={(layer) => { if (!canvasBusyLock.isLocked()) void toggle3DLayerExport(layer); }}
+          onRasterize3DLayer={(layer) => { if (!autoActionBusyRef.current && !canvasBusyLock.isLocked()) void rasterize3DLayer(layer); }}
+          onSplit3DLayer={(layer) => { if (!autoActionBusyRef.current && !canvasBusyLock.isLocked()) void split3DToLayers(layer); }}
+          onOpen3DPanel={() => openPanelOrDrawer('reference3d')}
           onCreateAdjustmentLayer={onCreateLayer ? (kind) => createAdjustmentLayer(kind, dialogPopoutWindow()) : undefined}
           onEditAdjustmentLayer={(id) => openAdjustmentDialog(id, dialogPopoutWindow())}
           onRequestCreateMyLayer={isOffline ? undefined : onRequestCreateMyLayer}
@@ -10037,6 +10063,15 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
           canvasWidth={canvas.width}
           canvasHeight={canvas.height}
           brushColor={brushProps.color || '#f5c542'}
+          active3DLayerName={activeLayer?.layerType === 'scene3d' ? activeLayer.name : null}
+          onCreate3DLayer={async () => {
+            if (autoActionBusyRef.current || canvasBusyLock.isLocked()) return;
+            await create3DLayer({ openPanel: false });
+          }}
+          onSplit3DLayers={async () => {
+            if (autoActionBusyRef.current || canvasBusyLock.isLocked()) return;
+            await split3DToLayers(activeLayer?.layerType === 'scene3d' ? activeLayer : null);
+          }}
           onPickBrushColor={(hex) => {
             handleBrushPropsChange({ color: hex, isEraser: false });
             recordUsedColor(hex);
@@ -11039,7 +11074,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                 currentTool={currentTool}
                 brushColor={brushProps.color || '#f5c542'}
                 animationEngine={animationEngine}
-                onOpen3DPanel={() => dockActions.show('reference3d')}
+                active3DLayerMode={activeLayer?.layerType === 'scene3d'}
+                onOpen3DPanel={() => openPanelOrDrawer('reference3d')}
                 onSwitchToBrush={() => handleSelectTool('brush')}
               />
 

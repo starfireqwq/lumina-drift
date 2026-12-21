@@ -17,6 +17,13 @@ import { getModel, scene3dStore } from './scene3dStore';
 import { AMBIENT_PRESET_PALETTES, buildCelGradientData, buildEnvironmentCanvas } from './scene3dLighting';
 import { resolveSnapTargetY, type BoxBounds3D } from './scene3dSnap';
 import { computeBoxFaceRect, computeGridTile, type UVRect } from './scene3dUvAtlas';
+import {
+  buildAnimeHeadBustGroup,
+  buildAnimeMannequin,
+  buildAsaroHeadGroup,
+  buildHand15JointGroup,
+  buildPosableCatGroup,
+} from './animeBodies';
 
 const DEG = Math.PI / 180;
 
@@ -226,6 +233,114 @@ function propParts(kind: PropKind): Part[] {
       B([1.8, 0.62, 4.2], [0, 0.6, 0]), B([1.6, 0.52, 2.1], [0, 1.17, -0.2]),
       ...[[-0.82, 1.35], [0.82, 1.35], [-0.82, -1.35], [0.82, -1.35]].map(([x, z]) => C([0.66, 0.24, 0.66], [x, 0.33, z], [0, 0, 90])),
     ];
+    case 'window_wall': return [
+      B([4.0, 0.85, 0.16], [0, 0.425, 0]), // lower wall
+      B([4.0, 0.45, 0.16], [0, 2.575, 0]), // upper lintel
+      B([0.55, 1.5, 0.16], [-1.725, 1.6, 0]), // left pillar
+      B([0.55, 1.5, 0.16], [1.725, 1.6, 0]),  // right pillar
+      B([0.08, 1.5, 0.12], [-0.45, 1.6, 0]),  // mullion L
+      B([0.08, 1.5, 0.12], [0.45, 1.6, 0]),   // mullion R
+      B([2.9, 0.06, 0.14], [0, 0.88, 0]),     // sill
+      B([2.9, 0.05, 0.08], [0, 1.72, 0]),     // transom
+    ];
+    case 'ceiling': return [B([6.4, 0.12, 6.4], [0, 0.06, 0])];
+    case 'arch_gate': return [
+      B([0.55, 2.6, 0.55], [-1.25, 1.3, 0]),
+      B([0.55, 2.6, 0.55], [1.25, 1.3, 0]),
+      B([0.7, 0.18, 0.7], [-1.25, 0.09, 0]),
+      B([0.7, 0.18, 0.7], [1.25, 0.09, 0]),
+      B([3.3, 0.42, 0.62], [0, 2.81, 0]),
+      B([0.55, 0.75, 0.55], [-0.88, 2.48, 0], [0, 0, -28]),
+      B([0.55, 0.75, 0.55], [0.88, 2.48, 0], [0, 0, 28]),
+    ];
+    case 'fence': return [
+      B([4.0, 0.05, 0.05], [0, 0.05, 0]),
+      B([4.0, 0.05, 0.05], [0, 1.15, 0]),
+      B([4.0, 0.05, 0.05], [0, 2.15, 0]),
+      ...[-1.95, -0.65, 0.65, 1.95].map((x) => C([0.06, 2.2, 0.06], [x, 1.1, 0])),
+      ...[-1.3, 0, 1.3].map((x) => B([0.03, 2.1, 0.02], [x, 1.1, 0])),
+    ];
+    case 'katana': return [
+      B([0.024, 0.78, 0.008], [0, 0.68, 0]), // blade
+      B([0.09, 0.012, 0.075], [0, 0.29, 0]), // tsuba handguard
+      C([0.026, 0.28, 0.034], [0, 0.14, 0]), // tsuka handle
+    ];
+    case 'camera_prop': return [
+      B([0.15, 0.10, 0.07], [0, 0.06, 0]),
+      B([0.065, 0.032, 0.055], [0, 0.125, -0.005]), // viewfinder prism
+      C([0.068, 0.085, 0.068], [0.01, 0.058, 0.072], [90, 0, 0]), // lens barrel
+      B([0.035, 0.09, 0.06], [-0.065, 0.055, 0.01]), // grip
+    ];
+    case 'coffee_cup': return [
+      C([0.16, 0.016, 0.16], [0, 0.008, 0]), // saucer
+      C([0.092, 0.082, 0.092], [0, 0.055, 0]), // cup
+      { g: 'torus', s: [0.045, 0.045, 0.045], c: [0.052, 0.058, 0] }, // handle
+    ];
+    case 'school_bag': return [
+      B([0.38, 0.27, 0.13], [0, 0.14, 0]),
+      B([0.36, 0.05, 0.135], [0, 0.26, 0.005]),
+      B([0.14, 0.11, 0.03], [-0.09, 0.11, 0.075]),
+      { g: 'torus', s: [0.16, 0.14, 0.04], c: [0, 0.30, 0.04] },
+      { g: 'torus', s: [0.16, 0.14, 0.04], c: [0, 0.30, -0.04] },
+    ];
+    case 'laptop': return [
+      B([0.34, 0.016, 0.24], [0, 0.008, 0]),
+      B([0.34, 0.22, 0.012], [0, 0.115, -0.118], [-16, 0, 0]),
+    ];
+    case 'smartphone': return [
+      B([0.076, 0.155, 0.010], [0, 0.08, 0]),
+      B([0.028, 0.032, 0.006], [-0.018, 0.132, -0.007]),
+    ];
+    case 'umbrella': return [
+      C([0.016, 0.88, 0.016], [0, 0.44, 0]),
+      { g: 'cone', s: [1.02, 0.28, 1.02], c: [0, 0.82, 0] },
+      { g: 'torus', s: [0.07, 0.07, 0.07], c: [0.035, 0.03, 0] },
+    ];
+    case 'guitar': return [
+      C([0.38, 0.10, 0.38], [0, 0.22, 0], [90, 0, 0]),
+      C([0.28, 0.10, 0.28], [0, 0.44, 0], [90, 0, 0]),
+      B([0.055, 0.48, 0.032], [0, 0.78, 0]),
+      B([0.085, 0.15, 0.028], [0, 1.08, -0.01], [-10, 0, 0]),
+    ];
+    case 'bench': return [
+      B([1.65, 0.06, 0.46], [0, 0.44, 0]),
+      B([1.65, 0.42, 0.05], [0, 0.68, -0.21], [-10, 0, 0]),
+      B([0.08, 0.44, 0.42], [-0.72, 0.22, 0]),
+      B([0.08, 0.44, 0.42], [0.72, 0.22, 0]),
+    ];
+    case 'street_lamp': return [
+      C([0.22, 0.35, 0.22], [0, 0.175, 0]),
+      C([0.09, 3.3, 0.09], [0, 1.95, 0]),
+      B([0.65, 0.06, 0.06], [0.32, 3.55, 0]),
+      B([0.28, 0.12, 0.18], [0.62, 3.48, 0]),
+    ];
+    case 'school_desk': return [
+      // Standard Japanese classroom desk (0.65m × 0.45m, height 0.73m) + tucked chair
+      B([0.65, 0.035, 0.45], [0, 0.72, 0]),
+      B([0.60, 0.09, 0.39], [0, 0.65, 0]), // under-desk book shelf
+      ...[[-0.28, -0.18], [0.28, -0.18], [-0.28, 0.18], [0.28, 0.18]].map(([x, z]) => C([0.028, 0.70, 0.028], [x, 0.35, z])),
+      // Student chair behind desk (+z)
+      B([0.39, 0.03, 0.38], [0, 0.43, 0.42]),
+      B([0.39, 0.34, 0.03], [0, 0.64, 0.59]),
+      ...[[-0.17, 0.26], [0.17, 0.26], [-0.17, 0.58], [0.17, 0.58]].map(([x, z]) => C([0.024, 0.42, 0.024], [x, 0.21, z])),
+    ];
+    case 'blackboard': return [
+      B([3.6, 1.25, 0.05], [0, 1.55, 0]),
+      B([3.64, 0.06, 0.12], [0, 0.91, 0.04]), // chalk tray
+      B([3.64, 0.05, 0.07], [0, 2.18, 0.01]), // top frame
+    ];
+    case 'cafe_counter': return [
+      B([2.8, 1.02, 0.65], [0, 0.51, 0]),
+      B([2.92, 0.06, 0.78], [0, 1.05, 0.03]), // counter overhang
+      B([0.48, 0.38, 0.42], [-0.75, 1.26, -0.05]), // espresso machine body
+      B([0.75, 0.42, 0.48], [0.65, 1.28, 0]), // pastry showcase
+    ];
+    case 'bar_stool': return [
+      C([0.36, 0.05, 0.36], [0, 0.74, 0]),
+      C([0.05, 0.72, 0.05], [0, 0.36, 0]),
+      C([0.34, 0.03, 0.34], [0, 0.015, 0]),
+      { g: 'torus', s: [0.32, 0.32, 0.05], c: [0, 0.24, 0], r: [90, 0, 0] },
+    ];
     default: return [B([1, 1, 1], [0, 0.5, 0])];
   }
 }
@@ -291,15 +406,27 @@ function getPropPartGeometries(kind: PropKind, parts: Part[]) {
   return cached;
 }
 
-function buildProp(kind: PropKind, material: THREE.Material): THREE.Group {
+function buildProp(kind: PropKind, material: THREE.Material): { group: THREE.Group; subJoints?: Map<string, THREE.Group> } {
   const g = new THREE.Group();
+  if (kind === 'asaro_head') {
+    return { group: buildAsaroHeadGroup(material) };
+  }
+  if (kind === 'anime_head') {
+    return { group: buildAnimeHeadBustGroup(material) };
+  }
+  if (kind === 'hand_15joint') {
+    return buildHand15JointGroup(material);
+  }
+  if (kind === 'posable_cat') {
+    return buildPosableCatGroup(material);
+  }
   if (kind === 'folded_card') {
     const m = new THREE.Mesh(foldedCardGeom, material);
     m.position.set(0, 0.15, 0);
     m.castShadow = true;
     m.receiveShadow = true;
     g.add(m);
-    return g;
+    return { group: g };
   }
   if (kind === 'flat_card') {
     const m = new THREE.Mesh(flatCardGeom, material);
@@ -307,7 +434,7 @@ function buildProp(kind: PropKind, material: THREE.Material): THREE.Group {
     m.castShadow = true;
     m.receiveShadow = true;
     g.add(m);
-    return g;
+    return { group: g };
   }
   if (kind === 'mug') {
     const body = new THREE.Mesh(mugBodyGeom, material);
@@ -322,7 +449,7 @@ function buildProp(kind: PropKind, material: THREE.Material): THREE.Group {
     handle.receiveShadow = true;
     handle.userData.uvTile = mugHandleTile;
     g.add(body, handle);
-    return g;
+    return { group: g };
   }
   const parts = propParts(kind);
   const geoms = getPropPartGeometries(kind, parts);
@@ -335,7 +462,7 @@ function buildProp(kind: PropKind, material: THREE.Material): THREE.Group {
     if (p.r) m.rotation.set(p.r[0] * DEG, p.r[1] * DEG, p.r[2] * DEG);
     g.add(m);
   }
-  return g;
+  return { group: g };
 }
 
 // ---------------------------------------------------------------- imported models
@@ -402,6 +529,8 @@ interface Entry {
   toonMaterial: THREE.MeshToonMaterial;
   unlitMaterial: THREE.MeshBasicMaterial;
   joints?: Map<MannequinJoint, THREE.Group>;
+  subJoints?: Map<string, { group: THREE.Group; rest: [number, number, number] }>;
+  subPoseKey?: string;
   bones?: Map<string, { bone: THREE.Bone; rest: [number, number, number] }>;
   bonePoseKey?: string;
   body?: THREE.Group;
@@ -411,7 +540,8 @@ interface Entry {
   standIn?: { epoch: number };
 }
 
-const signatureOf = (o: Obj3D) => `${o.kind}|${o.prop ?? ''}|${o.modelHash ?? ''}|${o.build ?? 1}`;
+const signatureOf = (o: Obj3D) =>
+  `${o.kind}|${o.prop ?? ''}|${o.modelHash ?? ''}|${o.build ?? 1}|${o.mannequinPreset ?? ''}|${o.bodyShape ? JSON.stringify(o.bodyShape) : ''}`;
 
 export class Scene3DGraph {
   readonly scene = new THREE.Scene();
@@ -643,7 +773,7 @@ export class Scene3DGraph {
       e.root.position.set(...o.position);
       e.root.rotation.set(o.rotation[0] * DEG, o.rotation[1] * DEG, o.rotation[2] * DEG, 'XYZ');
       e.root.scale.set(...o.scale);
-      e.root.visible = o.visible;
+      e.root.visible = this.computeObjectVisibility(o, scene);
       const pv = o.pivot ?? [0, 0, 0];
       e.pivotHolder.position.set(-pv[0], -pv[1], -pv[2]);
 
@@ -677,6 +807,7 @@ export class Scene3DGraph {
       e.material.envMapIntensity = Math.max(0.35, envBoost * (0.9 + light.ambient.intensity * 1.15));
 
       if (o.kind === 'mannequin') this.applyPose(e, o);
+      if (o.kind === 'prop' && e.subJoints && e.subJoints.size > 0) this.applySubPose(e, o);
       if (o.kind === 'model' && e.bones && e.bones.size > 0) this.applyModelBonePose(e, o);
     }
     for (const id of [...this.entries.keys()]) if (!seen.has(id)) this.dispose(id);
@@ -758,15 +889,60 @@ export class Scene3DGraph {
     this.sun.position.copy(this.sun.target.position).add(offset);
   }
 
+  /** Computes object visibility including one-click hide walls and automatic camera-side wall culling */
+  private computeObjectVisibility(o: Obj3D, scene: Scene3D): boolean {
+    if (!o.visible) return false;
+    if (!o.wallRole) return true;
+    if (scene.wallsHidden) return false;
+    if (!scene.autoHideWalls) return true;
+    // Camera position in world space
+    const camX = scene.camera.x;
+    const camY = scene.camera.height;
+    const camZ = scene.camera.z;
+    // Determine wall inward-facing normal by role (rotated by object's Y rotation if any)
+    if (o.wallRole === 'ceiling') {
+      return camY < o.position[1] - 0.15;
+    }
+    const inward: [number, number, number] =
+      o.wallRole === 'north' ? [0, 0, 1]
+      : o.wallRole === 'south' ? [0, 0, -1]
+      : o.wallRole === 'west' ? [1, 0, 0]
+      : [-1, 0, 0];
+    // Vector from wall anchor to camera; if dot(inward, cam - wall) < 0, camera is behind this wall -> cull it!
+    const dx = camX - o.position[0];
+    const dz = camZ - o.position[2];
+    const dot = inward[0] * dx + inward[2] * dz;
+    return dot >= -0.15;
+  }
+
+  private applySubPose(e: Entry, o: Obj3D) {
+    if (!e.subJoints) return;
+    const key = JSON.stringify(o.subPose ?? {});
+    if (e.subPoseKey === key) return;
+    e.subPoseKey = key;
+    for (const [name, { group, rest }] of e.subJoints.entries()) {
+      const delta = o.subPose?.[name];
+      if (delta) {
+        group.rotation.set(rest[0] + delta[0] * DEG, rest[1] + delta[1] * DEG, rest[2] + delta[2] * DEG, 'XYZ');
+      } else {
+        group.rotation.set(rest[0], rest[1], rest[2], 'XYZ');
+      }
+    }
+  }
+
   private build(o: Obj3D, signature: string): Entry {
+    const smoothMannequin = o.kind === 'mannequin' && (o.mannequinPreset ?? 'block_figure') !== 'block_figure';
     const smoothSurface =
+      smoothMannequin ||
       o.prop === 'folded_card' || o.prop === 'flat_card' || o.prop === 'plane' ||
       o.prop === 'mug' || o.prop === 'sphere' || o.prop === 'cylinder' ||
-      o.prop === 'cone' || o.prop === 'capsule' || o.prop === 'torus';
+      o.prop === 'cone' || o.prop === 'capsule' || o.prop === 'torus' ||
+      o.prop === 'anime_head' || o.prop === 'hand_15joint' || o.prop === 'posable_cat' ||
+      o.prop === 'coffee_cup' || o.prop === 'umbrella';
     const doubleSide = o.prop === 'folded_card' || o.prop === 'flat_card' || o.prop === 'plane';
     const material = new THREE.MeshStandardMaterial({
       color: o.color,
-      roughness: smoothSurface ? 0.72 : 0.85,
+      roughness: smoothSurface ? 0.68 : 0.85,
       metalness: 0.04,
       flatShading: !smoothSurface,
       side: doubleSide ? THREE.DoubleSide : THREE.FrontSide,
@@ -787,13 +963,22 @@ export class Scene3DGraph {
     root.add(pivotHolder);
     const entry: Entry = { root, pivotHolder, signature, material, toonMaterial, unlitMaterial };
     if (o.kind === 'mannequin') {
-      const { body, joints } = buildMannequin(material);
+      const preset = o.mannequinPreset ?? 'block_figure';
+      const { body, joints } = buildAnimeMannequin(preset, o.bodyShape, material);
       body.scale.setScalar(o.build ?? 1);
       pivotHolder.add(body);
       entry.body = body;
       entry.joints = joints;
     } else if (o.kind === 'prop') {
-      pivotHolder.add(buildProp(o.prop ?? 'box', material));
+      const built = buildProp(o.prop ?? 'box', material);
+      pivotHolder.add(built.group);
+      if (built.subJoints && built.subJoints.size > 0) {
+        const subMap = new Map<string, { group: THREE.Group; rest: [number, number, number] }>();
+        for (const [k, grp] of built.subJoints.entries()) {
+          subMap.set(k, { group: grp, rest: [grp.rotation.x, grp.rotation.y, grp.rotation.z] });
+        }
+        entry.subJoints = subMap;
+      }
     } else if (o.modelHash) {
       const standIn = buildStandIn(o, material);
       pivotHolder.add(standIn);
@@ -1474,6 +1659,51 @@ export class PictureRenderer {
       x: ((v.x + 1) * 0.5) * o.canvasWidth,
       y: ((1 - v.y) * 0.5) * o.canvasHeight,
     };
+  }
+
+  /** Project all articulated joints (mannequin 19-joint or articulated hand/cat subJoints) to main-canvas pixels, sorted near-first */
+  projectObjectJoints(
+    o: Pick<RenderPictureOptions, 'scene' | 'lens' | 'canvasWidth' | 'canvasHeight'>,
+    objId: string,
+  ): Array<{ id: string; kind: 'mannequin' | 'sub'; canvasX: number; canvasY: number; depth: number; worldPos: [number, number, number] }> {
+    this.graph.sync(o.scene);
+    this.graph.objects.updateMatrixWorld(true);
+    orientCamera(this.camera, o.lens, o.scene.camera);
+    setStraightFrustum(this.camera, o.lens, { x0: 0, y0: 0, x1: o.canvasWidth, y1: o.canvasHeight });
+    this.camera.updateMatrixWorld(true);
+    const root = this.graph.objects.children.find((c) => c.userData.objectId === objId);
+    if (!root) return [];
+    const results: Array<{ id: string; kind: 'mannequin' | 'sub'; canvasX: number; canvasY: number; depth: number; worldPos: [number, number, number] }> = [];
+    const seen = new Set<string>();
+    const tmp = new THREE.Vector3();
+    const camSpace = new THREE.Vector3();
+    const invCam = this.camera.matrixWorldInverse;
+    root.traverse((node) => {
+      const isMannequinJoint = typeof node.userData.joint === 'string' && node.type === 'Group';
+      const isSubJoint = typeof node.userData.subJoint === 'string' && node.type === 'Group';
+      if (!isMannequinJoint && !isSubJoint) return;
+      const id = (isMannequinJoint ? node.userData.joint : node.userData.subJoint) as string;
+      const key = `${isMannequinJoint ? 'm' : 's'}:${id}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      node.getWorldPosition(tmp);
+      camSpace.copy(tmp).applyMatrix4(invCam);
+      const depth = -camSpace.z;
+      if (!Number.isFinite(depth) || depth <= 0.05) return;
+      const ndc = tmp.clone().project(this.camera);
+      if (!Number.isFinite(ndc.x) || !Number.isFinite(ndc.y) || ndc.z > 1) return;
+      results.push({
+        id,
+        kind: isMannequinJoint ? 'mannequin' : 'sub',
+        canvasX: ((ndc.x + 1) * 0.5) * o.canvasWidth,
+        canvasY: ((1 - ndc.y) * 0.5) * o.canvasHeight,
+        depth,
+        worldPos: [tmp.x, tmp.y, tmp.z],
+      });
+    });
+    // Near-first sort: overlapping joint handles prioritize the joint closest to the camera
+    results.sort((a, b) => a.depth - b.depth);
+    return results;
   }
 
   /** Fast render directly into an existing persistent `<canvas>` (avoids DOM churn & WebGL resize stalls). */

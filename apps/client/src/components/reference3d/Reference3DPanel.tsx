@@ -10,6 +10,9 @@ interface Props {
   canvasWidth: number;
   canvasHeight: number;
   onRasterize: (picture: HTMLCanvasElement, name: string) => Promise<void> | void;
+  onCreate3DLayer?: () => Promise<void> | void;
+  onSplit3DLayers?: () => Promise<void> | void;
+  active3DLayerName?: string | null;
   onOpenMaterials?: () => void;
   brushColor?: string;
   onPickBrushColor?: (hex: string) => void;

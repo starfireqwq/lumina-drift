@@ -22,6 +22,7 @@ import { findNearestObjectPivot, shiftPivotKeepInPlace } from '../../engine/refe
 import { renderScenePicture, snapSceneObjectToSurface } from './pictureHost';
 import { LightSphereControl } from './LightSphereControl';
 import { MaterialBrushControls } from './MaterialBrushControls';
+import { Scene3DLibrarySection } from './Scene3DLibrarySection';
 import { materialBrushStore } from '../../engine/materialBrush';
 import { onSurfacePaintChange, surfacePaint3d, type UVPoint } from '../../engine/reference3d/surfacePaint3d';
 
@@ -32,6 +33,9 @@ type ViewMode = 'free' | 'camera';
 interface Props {
   /** 轉成圖層: receives the full-size picture */
   onRasterize: (picture: HTMLCanvasElement, name: string) => Promise<void> | void;
+  onCreate3DLayer?: () => Promise<void> | void;
+  onSplit3DLayers?: () => Promise<void> | void;
+  active3DLayerName?: string | null;
   canvasWidth: number;
   canvasHeight: number;
   onOpenMaterials?: () => void;
@@ -43,7 +47,17 @@ const round = (v: number, d = 3) => Math.round(v * 10 ** d) / 10 ** d;
 const toVec = (v: THREE.Vector3): Vec3 => [round(v.x), round(v.y), round(v.z)];
 const toDeg = (e: THREE.Euler): Vec3 => [round(e.x / DEG, 1), round(e.y / DEG, 1), round(e.z / DEG, 1)];
 
-export default function Reference3DEditor({ onRasterize, canvasWidth, canvasHeight, onOpenMaterials, brushColor = '#f5c542', onPickBrushColor }: Props) {
+export default function Reference3DEditor({
+  onRasterize,
+  onCreate3DLayer,
+  onSplit3DLayers,
+  active3DLayerName,
+  canvasWidth,
+  canvasHeight,
+  onOpenMaterials,
+  brushColor = '#f5c542',
+  onPickBrushColor,
+}: Props) {
   const { t } = useI18n();
   const r3 = t.reference3d;
   const scene = useScene3D();
@@ -673,16 +687,37 @@ export default function Reference3DEditor({ onRasterize, canvasWidth, canvasHeig
   const rulerIsCamera = Boolean(rulerCamera(ruler));
 
   const modeBtn = (active: boolean) =>
-    `inline-flex h-7 items-center gap-1 rounded px-2 text-[11px] transition ${active ? 'bg-indigo-600 text-white' : 'bg-neutral-900 text-neutral-300 hover:bg-neutral-800'}`;
+    `inline-flex h-7 items-center gap-1 rounded px-2 text-[11px] transition ${active ? 'bg-indigo-600 text-white' : 'bg-black/15 opacity-85 hover:bg-black/25 hover:opacity-100'}`;
 
   const stylesOptions = useMemo<{ id: OverlayStyle; label: string }[]>(() => [
     { id: 'shaded', label: r3.styleShaded }, { id: 'lineart', label: r3.styleLineart }, { id: 'silhouette', label: r3.styleSilhouette },
   ], [r3]);
 
   return (
-    <div ref={rootRef} className="flex h-full min-h-0 flex-col text-[11px] text-neutral-200" tabIndex={-1} onKeyDown={onKeyDown} data-testid="reference3d-editor">
+    <div ref={rootRef} className="flex h-full min-h-0 flex-col text-[11px]" tabIndex={-1} onKeyDown={onKeyDown} data-testid="reference3d-editor">
+      {/* Independent 3D layer status bar */}
+      <div className="flex items-center justify-between gap-1.5 border-b border-current/10 bg-black/10 px-2 py-1 text-[10px]">
+        <div className="flex min-w-0 items-center gap-1.5">
+          <Box className="h-3.5 w-3.5 shrink-0 text-indigo-400" />
+          <span className="truncate font-medium" data-testid="r3d-active-layer-badge">
+            {active3DLayerName ? `${r3.editing3DLayer}: ${active3DLayerName}` : r3.globalOverlayMode}
+          </span>
+        </div>
+        {onCreate3DLayer && (
+          <button
+            type="button"
+            data-testid="r3d-create-3d-layer-btn"
+            onClick={() => void onCreate3DLayer()}
+            className="inline-flex h-6 shrink-0 items-center gap-1 rounded-md bg-indigo-500/20 px-2 text-[10px] font-medium text-indigo-300 ring-1 ring-indigo-400/40 hover:bg-indigo-500/35"
+          >
+            <Layers className="h-3 w-3" />
+            {r3.new3DLayer}
+          </button>
+        )}
+      </div>
+
       {/* toolbar */}
-      <div className="flex flex-wrap items-center gap-1 border-b border-neutral-800 p-1.5">
+      <div className="flex flex-wrap items-center gap-1 border-b border-current/10 p-1.5">
         <button type="button" className={modeBtn(view === 'camera')} onClick={() => setView('camera')} title={r3.viewCameraHint} data-testid="r3d-view-camera">
           <Camera className="h-3.5 w-3.5" />{r3.viewCamera}
         </button>
@@ -693,7 +728,19 @@ export default function Reference3DEditor({ onRasterize, canvasWidth, canvasHeig
         <button type="button" className={modeBtn(!joint && gizmo === 'translate')} onClick={() => { setGizmo('translate'); setJoint(null); }} title={`${r3.move} (W)`}><Move3d className="h-3.5 w-3.5" /></button>
         <button type="button" className={modeBtn(!joint && gizmo === 'rotate')} onClick={() => { setGizmo('rotate'); setJoint(null); }} title={`${r3.rotate} (E)`}><RotateCw className="h-3.5 w-3.5" /></button>
         <button type="button" className={modeBtn(!joint && gizmo === 'scale')} onClick={() => { setGizmo('scale'); setJoint(null); }} title={`${r3.scale} (R)`}><Scaling className="h-3.5 w-3.5" /></button>
-        <button type="button" className={modeBtn(poseMode)} onClick={() => { setPoseMode((v) => !v); setPaint3DActive(false); setJoint(null); }} title={r3.poseModeHint} data-testid="r3d-pose-mode">
+        <button
+          type="button"
+          className={modeBtn(poseMode)}
+          onClick={() => {
+            const next = !poseMode;
+            setPoseMode(next);
+            scene3dStore.setJointPoseActive(next);
+            setPaint3DActive(false);
+            setJoint(null);
+          }}
+          title={r3.poseModeHint}
+          data-testid="r3d-pose-mode"
+        >
           <PersonStanding className="h-3.5 w-3.5" />{r3.poseMode}
         </button>
         <button
@@ -770,6 +817,16 @@ export default function Reference3DEditor({ onRasterize, canvasWidth, canvasHeig
 
       <div className="min-h-0 flex-1 space-y-2.5 overflow-y-auto p-2">
         {notice && <p className="rounded bg-amber-500/10 px-2 py-1 text-amber-200" data-testid="r3d-notice">{notice}</p>}
+
+        {/* M3 Dual-Track CC0 Body Archetypes, Study Heads/Hands/Cat & Architectural Scene Library */}
+        <Scene3DLibrarySection
+          scene={scene}
+          selected={selected}
+          inFront={inFront}
+          onAddObject={add}
+          onUpdateSelected={update}
+          onNotice={setNotice}
+        />
 
         {/* add */}
         <Section title={r3.add}>
@@ -1469,10 +1526,25 @@ export default function Reference3DEditor({ onRasterize, canvasWidth, canvasHeig
             </label>
           )}
           <Slider label={r3.opacity} value={scene.overlay.opacity} min={0.05} max={1} step={0.05} format={(v) => `${Math.round(v * 100)}%`} onChange={(v) => scene3dStore.update((d) => { d.overlay.opacity = v; }, { checkpoint: false })} />
-          <div className="flex gap-1">
+          <div className="flex flex-wrap gap-1">
             <button type="button" className="atelier-btn atelier-btn--primary !h-7 flex-1 !px-2 text-[11px]" disabled={busy} data-testid="r3d-rasterize" onClick={() => void rasterize()}>
               <Layers className="mr-1 h-3.5 w-3.5" />{r3.rasterize}
             </button>
+            {onSplit3DLayers && (
+              <button
+                type="button"
+                className="atelier-btn !h-7 flex-1 !px-2 text-[11px]"
+                disabled={busy}
+                data-testid="r3d-split-3layers"
+                title={r3.split3LayersHint}
+                onClick={async () => {
+                  setBusy(true);
+                  try { await onSplit3DLayers(); } finally { setBusy(false); }
+                }}
+              >
+                <Layers className="mr-1 h-3.5 w-3.5" />{r3.split3Layers}
+              </button>
+            )}
             <button type="button" className="atelier-btn !h-7 !px-2 text-[11px]" disabled={busy} title={r3.exportHint} onClick={() => void exportGlb(Boolean(selected?.kind === 'model'))}>
               <Download className="mr-1 h-3.5 w-3.5" />{r3.exportGlb}
             </button>
@@ -1501,8 +1573,8 @@ function useMissingModels(scene: { objects: Obj3D[] }): string[] {
 
 function Section({ title, children }: { title: string; children: ReactNode }) {
   return (
-    <div className="space-y-1.5 rounded-lg border border-neutral-800 bg-neutral-950/45 p-2">
-      <div className="text-[11px] font-medium text-neutral-300">{title}</div>
+    <div className="space-y-1.5 rounded-lg border border-current/15 bg-black/10 p-2">
+      <div className="text-[11px] font-medium opacity-90">{title}</div>
       {children}
     </div>
   );
@@ -1513,8 +1585,8 @@ function Slider({ label, value, min, max, step, format, onChange }: {
 }) {
   return (
     <label className="block">
-      <span className="flex items-center justify-between text-neutral-400">
-        <span>{label}</span><span className="font-mono text-neutral-500">{format(value)}</span>
+      <span className="flex items-center justify-between opacity-80">
+        <span>{label}</span><span className="font-mono opacity-75">{format(value)}</span>
       </span>
       <input type="range" className="h-1.5 w-full cursor-pointer" min={min} max={max} step={step} value={value} aria-label={label}
         onPointerDown={() => scene3dStore.checkpoint()}
@@ -1526,10 +1598,10 @@ function Slider({ label, value, min, max, step, format, onChange }: {
 function VecRow({ label, value, step, onChange }: { label: string; value: Vec3; step: number; onChange: (v: Vec3) => void }) {
   return (
     <div className="flex items-center gap-1">
-      <span className="w-12 shrink-0 text-neutral-400">{label}</span>
+      <span className="w-12 shrink-0 opacity-75">{label}</span>
       {value.map((v, i) => (
         <input key={i} type="number" step={step} value={Math.round(v * 1000) / 1000} aria-label={`${label} ${'XYZ'[i]}`}
-          className="h-6 min-w-0 flex-1 rounded border border-neutral-800 bg-neutral-900 px-1 font-mono text-[10px]"
+          className="h-6 min-w-0 flex-1 rounded border border-current/20 bg-black/15 px-1 font-mono text-[10px]"
           onChange={(e) => {
             const n = parseFloat(e.target.value);
             if (!Number.isFinite(n)) return;

@@ -57,6 +57,31 @@ export function sanitizeLayerMetaForType(
     }
   }
 
+  if (sanitized && Object.hasOwn(sanitized, 'scene3d')) {
+    const { scene3d, ...rest } = sanitized;
+    sanitized = rest;
+    if (layerType === 'scene3d' && scene3d != null && typeof scene3d === 'object' && !Array.isArray(scene3d)) {
+      const raw = scene3d as unknown as Record<string, unknown>;
+      const sceneKey = typeof raw.sceneKey === 'string' && raw.sceneKey.trim()
+        ? raw.sceneKey.trim().slice(0, 120)
+        : 'scene3d_default';
+      const style = raw.style === 'lineart' || raw.style === 'silhouette' ? raw.style : 'shaded';
+      const cacheVersion = typeof raw.cacheVersion === 'number' && Number.isFinite(raw.cacheVersion)
+        ? Math.max(0, Math.round(raw.cacheVersion))
+        : 0;
+      const nextScene3d: NonNullable<LayerMeta['scene3d']> = {
+        sceneKey,
+        includeInExport: raw.includeInExport === true,
+        style,
+        cacheVersion,
+        ...(raw.sceneData && typeof raw.sceneData === 'object' && !Array.isArray(raw.sceneData)
+          ? { sceneData: raw.sceneData as Record<string, unknown> }
+          : {}),
+      };
+      sanitized = { ...rest, scene3d: nextScene3d };
+    }
+  }
+
   if (!sanitized || (!Object.hasOwn(sanitized, 'paletteColor') && !Object.hasOwn(sanitized, 'layerColor'))) {
     return { ok: true, meta: sanitized };
   }

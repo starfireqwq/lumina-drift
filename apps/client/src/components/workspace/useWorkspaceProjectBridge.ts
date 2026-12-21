@@ -126,6 +126,10 @@ export function useWorkspaceProjectAccessBridge(options: WorkspaceProjectAccessB
       renderFlatCompositeCanvas: async (includeBg, onProgress) => {
         const lm = saveManager();
         if (lm.isContextLost()) return null;
+        // Reference-only 3D layers are visible on canvas but excluded from flat exports unless opted in
+        if (latestRef.current.layers.some((l) => l.isVisible && l.layerType === 'scene3d' && l.meta?.scene3d?.includeInExport !== true)) {
+          return null;
+        }
         const w = canvas.width;
         const h = canvas.height;
         const out = document.createElement('canvas');

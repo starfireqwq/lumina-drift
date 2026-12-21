@@ -30,10 +30,12 @@ import {
   Move,
   MoveHorizontal,
   Paintbrush,
+  PersonStanding,
   RotateCcw,
   RotateCw,
   SlidersHorizontal,
   Undo2,
+  BrickWall,
   ZoomIn,
 } from 'lucide-react';
 import type { ViewportState } from '../../engine/Viewport';
@@ -42,10 +44,11 @@ import { scene3dStore } from '../../engine/reference3d/scene3dStore';
 import { evaluateScene3DAtFrame } from '../../engine/reference3d/scene3dKeyframes';
 import { computeCameraDollyXZ, computeMagneticSnap, computePlaneMoveXZ, snapAngleDeg, type BoxBounds3D, type SnapGuide3D } from '../../engine/reference3d/scene3dSnap';
 import { useI18n } from '../../context/I18nContext';
-import { effectiveLens, useMagneticSnapSettings, useRulerState, useScene3D, useSelected3DObjectId, useSurfacePaintActive, writeLens } from './scene3dHooks';
+import { effectiveLens, useJointPoseActive, useMagneticSnapSettings, useRulerState, useScene3D, useSelected3DObjectId, useSurfacePaintActive, writeLens } from './scene3dHooks';
 import { ensurePictureRenderer, getLoadedPictureRenderer, onPictureAsyncChange, renderScenePictureToCanvas, snapSceneObjectToSurface } from './pictureHost';
 import { onSurfacePaintChange } from '../../engine/reference3d/surfacePaintBus';
 import { MATERIAL_BRUSH_PRESETS, materialBrushStore, useSurfaceMaterial, type MaterialBrushPreset } from '../../engine/materialBrush';
+import { OnCanvasJointOverlay, isArticulatedObject } from './OnCanvasJointOverlay';
 
 type SurfacePaintModule = typeof import('../../engine/reference3d/surfacePaint3d');
 let loadedPaintMod: SurfacePaintModule | null = null;
@@ -75,6 +78,8 @@ interface Props {
   /** Optional evaluated scene override (e.g. during 3D keyframe playback) */
   sceneOverride?: import('../../engine/reference3d/scene3d').Scene3D | null;
   animationEngine?: AnimationEngine;
+  /** True when the currently selected canvas layer is an independent 3D layer (renders via LayerManager cache at rest) */
+  active3DLayerMode?: boolean;
 }
 
 type OverlayManipMode =
@@ -117,6 +122,8 @@ export function Reference3DOverlay({
   onSwitchToBrush,
   sceneOverride,
   animationEngine,
+  active3DLayerMode = false,
+  getViewportSnapshot,
 }: Props) {
   const { t } = useI18n();
   const storeScene = useScene3D();
@@ -163,6 +170,12 @@ export function Reference3DOverlay({
   toCanvasRef.current = screenToCanvas;
 
   const [manipMode, setManipMode] = useState<OverlayManipMode>('obj_plane');
+  const jointPoseMode = useJointPoseActive();
+  const setJointPoseMode = useCallback((next: boolean | ((v: boolean) => boolean)) => {
+    const resolved = typeof next === 'function' ? next(scene3dStore.getJointPoseActive()) : next;
+    scene3dStore.setJointPoseActive(resolved);
+  }, []);
+  const [viewportTick, setViewportTick] = useState(0);
   const [showFloorGrid, setShowFloorGrid] = useState(true);
   const [paintRadius, setPaintRadius] = useState(26);
   const [paintEraser, setPaintEraser] = useState(false);
@@ -210,11 +223,13 @@ export function Reference3DOverlay({
     transform: `translateX(calc(-50% + ${barOffset.x}px))`,
   };
 
-  const isObjectMode = currentTool === 'object_select';
-  const visible = scene.overlay.visible && scene.objects.some((o) => o.visible);
+  const isObjectMode = currentTool === 'object_select' || active3DLayerMode;
+  const visible = (scene.overlay.visible || active3DLayerMode) && scene.objects.some((o) => o.visible);
   const isInteractivePaint = surfacePaintActive && visible;
   const isInteractive = visible && (isObjectMode || isInteractivePaint);
+  const showLiveOverlayCanvas = visible && (!active3DLayerMode || jointPoseMode || isInteractivePaint || currentTool === 'object_select');
   const lens = effectiveLens(scene, ruler);
+  const hasWalls = useMemo(() => scene.objects.some((o) => Boolean(o.wallRole)), [scene.objects]);
 
   const visibleObjects = useMemo(() => scene.objects.filter((o) => o.visible), [scene.objects]);
   const selectedObj = useMemo(
@@ -269,8 +284,8 @@ export function Reference3DOverlay({
   }, []);
 
   // Latest render parameters kept in ref so rAF coalescing never triggers extra React state renders
-  const liveRenderRef = useRef({ scene, lens, canvasWidth, canvasHeight, isObjectMode, showFloorGrid, visible });
-  liveRenderRef.current = { scene, lens, canvasWidth, canvasHeight, isObjectMode, showFloorGrid, visible };
+  const liveRenderRef = useRef({ scene, lens, canvasWidth, canvasHeight, isObjectMode, showFloorGrid, visible: showLiveOverlayCanvas });
+  liveRenderRef.current = { scene, lens, canvasWidth, canvasHeight, isObjectMode, showFloorGrid, visible: showLiveOverlayCanvas };
 
   const rafIdRef = useRef(0);
   const sharpenTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -358,16 +373,18 @@ export function Reference3DOverlay({
     if (!visible) return;
     const place = () => {
       const el = canvasRef.current;
-      if (!el) return;
-      const canvasToScreenFn = toScreenRef.current;
-      const o = canvasToScreenFn(0, 0);
-      const x = canvasToScreenFn(canvasWidth, 0);
-      const y = canvasToScreenFn(0, canvasHeight);
-      const a = (x.x - o.x) / canvasWidth;
-      const b = (x.y - o.y) / canvasWidth;
-      const c = (y.x - o.x) / canvasHeight;
-      const d = (y.y - o.y) / canvasHeight;
-      el.style.transform = `matrix(${a}, ${b}, ${c}, ${d}, ${o.x}, ${o.y})`;
+      if (el) {
+        const canvasToScreenFn = toScreenRef.current;
+        const o = canvasToScreenFn(0, 0);
+        const x = canvasToScreenFn(canvasWidth, 0);
+        const y = canvasToScreenFn(0, canvasHeight);
+        const a = (x.x - o.x) / canvasWidth;
+        const b = (x.y - o.y) / canvasWidth;
+        const c = (y.x - o.x) / canvasHeight;
+        const d = (y.y - o.y) / canvasHeight;
+        el.style.transform = `matrix(${a}, ${b}, ${c}, ${d}, ${o.x}, ${o.y})`;
+      }
+      if (jointPoseMode) setViewportTick((n) => n + 1);
     };
     place();
     const unsubscribe = subscribeViewport?.(place);
@@ -376,7 +393,7 @@ export function Reference3DOverlay({
       unsubscribe?.();
       window.removeEventListener('resize', place);
     };
-  }, [visible, subscribeViewport, canvasWidth, canvasHeight]);
+  }, [visible, subscribeViewport, canvasWidth, canvasHeight, jointPoseMode]);
 
   const toCanvasPoint = (clientX: number, clientY: number): { x: number; y: number } => {
     if (toCanvasRef.current) return toCanvasRef.current(clientX, clientY);
@@ -890,18 +907,33 @@ export function Reference3DOverlay({
           }}
         />
       )}
-      {visible && (
+      {showLiveOverlayCanvas && (
         <canvas
           ref={canvasRef}
           className="pointer-events-none absolute left-0 top-0 block origin-top-left"
-          style={{ width: canvasWidth, height: canvasHeight, opacity: scene.overlay.opacity }}
+          style={{ width: canvasWidth, height: canvasHeight, opacity: active3DLayerMode ? 0.92 : scene.overlay.opacity }}
         />
       )}
+
+      {/* Screen-adaptive direct-drag joint handles + floating Joint Fine-Tune Drawer */}
+      <OnCanvasJointOverlay
+        active={visible && isObjectMode && jointPoseMode && !isInteractivePaint}
+        scene={scene}
+        lens={lens}
+        selectedObj={selectedObj}
+        canvasWidth={canvasWidth}
+        canvasHeight={canvasHeight}
+        canvasToScreen={canvasToScreen}
+        viewportZoom={getViewportSnapshot?.().zoom ?? 1}
+        viewportTick={viewportTick}
+        onSceneMutated={(interactive) => scheduleRender(interactive)}
+        onClose={() => setJointPoseMode(false)}
+      />
 
       {/* Main-canvas floating 3D Surface Paint bar (works on ANY tool when 3D Paint is active, freely draggable!) */}
       {isInteractivePaint && (
         <div
-          className="pointer-events-auto absolute left-1/2 z-[22] flex flex-wrap items-center gap-1.5 rounded-xl border border-amber-400/50 bg-neutral-950/92 px-2.5 py-1.5 text-[11px] text-neutral-100 shadow-2xl backdrop-blur-md"
+          className="atelier-popover pointer-events-auto absolute left-1/2 z-[22] flex flex-wrap items-center gap-1.5 rounded-xl border-amber-400/50 px-2.5 py-1.5 text-[11px] shadow-2xl"
           style={barStyle}
           data-testid="reference3d-canvas-paint-bar"
           onPointerDown={(e) => e.stopPropagation()}
@@ -1003,7 +1035,7 @@ export function Reference3DOverlay({
 
       {isObjectMode && !isInteractivePaint && (
         <div
-          className="pointer-events-auto absolute left-1/2 z-[20] flex flex-wrap items-center gap-1 rounded-xl border border-neutral-700/90 bg-neutral-950/90 px-2 py-1.5 text-[11px] text-neutral-200 shadow-2xl backdrop-blur-md"
+          className="atelier-popover pointer-events-auto absolute left-1/2 z-[20] flex max-w-[calc(100%-16px)] flex-wrap items-center gap-1 rounded-xl px-2 py-1.5 text-[11px] shadow-2xl"
           style={barStyle}
           data-testid="reference3d-object-toolbar"
           onPointerDown={(e) => e.stopPropagation()}
@@ -1094,6 +1126,56 @@ export function Reference3DOverlay({
               {manipBtn('cam_zoom', t.reference3d.manipZoomCamera, <ZoomIn className="h-3.5 w-3.5" />)}
 
               <div className="h-4 w-px bg-neutral-700/80" />
+
+              {isArticulatedObject(selectedObj) && (
+                <button
+                  type="button"
+                  data-testid="overlay-3d-joint-pose-toggle"
+                  onClick={() => setJointPoseMode((v) => !v)}
+                  title={t.reference3d.directJointPoseHint}
+                  className={`flex h-7 items-center gap-1 rounded-md border px-2 text-[11px] transition ${
+                    jointPoseMode
+                      ? 'border-indigo-400 bg-indigo-500 text-white shadow-sm'
+                      : 'border-indigo-400/40 bg-indigo-500/15 hover:bg-indigo-500/25'
+                  }`}
+                >
+                  <PersonStanding className="h-3.5 w-3.5" />
+                  <span className="hidden sm:inline">{t.reference3d.directJointPose}</span>
+                </button>
+              )}
+
+              {hasWalls && (
+                <>
+                  <button
+                    type="button"
+                    data-testid="overlay-3d-auto-walls"
+                    onClick={() => scene3dStore.update((d) => { d.autoHideWalls = !d.autoHideWalls; })}
+                    title={t.reference3d.autoHideWallsHint}
+                    className={`flex h-7 items-center gap-1 rounded-md border px-1.5 text-[10px] transition ${
+                      scene.autoHideWalls
+                        ? 'border-emerald-400/60 bg-emerald-500/25 text-emerald-200'
+                        : 'border-transparent opacity-75 hover:bg-black/15 hover:opacity-100'
+                    }`}
+                  >
+                    <BrickWall className="h-3.5 w-3.5" />
+                    <span className="hidden md:inline">{t.reference3d.autoHideWalls}</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="overlay-3d-hide-walls"
+                    onClick={() => scene3dStore.update((d) => { d.wallsHidden = !d.wallsHidden; })}
+                    title={t.reference3d.hideWallsHint}
+                    className={`flex h-7 items-center gap-1 rounded-md border px-1.5 text-[10px] transition ${
+                      scene.wallsHidden
+                        ? 'border-amber-400/60 bg-amber-500/25 text-amber-200'
+                        : 'border-transparent opacity-75 hover:bg-black/15 hover:opacity-100'
+                    }`}
+                  >
+                    <EyeOff className="h-3.5 w-3.5" />
+                    <span className="hidden md:inline">{t.reference3d.hideWalls}</span>
+                  </button>
+                </>
+              )}
 
               <button
                 type="button"

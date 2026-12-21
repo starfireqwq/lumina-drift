@@ -11,8 +11,22 @@ export interface FolderAccessRequest {
 }
 // 'mask': a layer mask, attached to the layer named by its parentId (white shows, black/empty hides)
 // 'text': pixels are rendered from meta.text, so the text stays editable
-export const LAYER_TYPES = ['raster', 'folder', 'group', 'adjustment', 'vector', 'mask', 'text'] as const;
+// 'scene3d': independent 3D reference/render layer with offscreen pixel cache & reference-only default export
+export const LAYER_TYPES = ['raster', 'folder', 'group', 'adjustment', 'vector', 'mask', 'text', 'scene3d'] as const;
 export type LayerType = typeof LAYER_TYPES[number];
+
+export interface LayerScene3DMeta {
+  /** Storage key identifying this 3D layer's scene inside scene3dStore and .lumina archives */
+  sceneKey: string;
+  /** Default false: reference-only layer excluded from flat/image exports unless opted in */
+  includeInExport?: boolean;
+  /** Render style cached into this layer's offscreen pixel buffer */
+  style?: 'shaded' | 'lineart' | 'silhouette';
+  /** Monotonic revision of the offscreen render cache (for zero-idle-cost caching) */
+  cacheVersion?: number;
+  /** Optional embedded normalized Scene3D snapshot for seamless cross-device & legacy upgrade persistence */
+  sceneData?: Record<string, unknown>;
+}
 
 export interface TextStyleRun {
   start: number;
@@ -158,6 +172,8 @@ export interface LayerMeta {
   text?: LayerTextMeta;
   /** Live layer recipe (clone / transform / fill / file); see live/live-layer.ts */
   live?: LiveLayerMeta;
+  /** Independent 3D scene layer metadata (M3) */
+  scene3d?: LayerScene3DMeta | null;
 }
 export type LayerACLMode = 'owner_only' | 'shared_all' | 'custom';
 export type BlendMode =

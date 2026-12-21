@@ -6,7 +6,7 @@
 import { cloneScene, createDefaultScene, mergeSharedScene3D, normalizeScene3D, sceneModelHashes, type ModelFormat, type Scene3D } from './scene3d';
 
 const SCENE_KEY = 'atelier_3d_scenes_v1';
-const SCENE_LIMIT = 40;
+const SCENE_LIMIT = 80;
 /** Biggest single model accepted on import */
 export const MODEL_MAX_BYTES = 48 * 1024 * 1024;
 /** Models written into one .lumina file at most (larger sets stay on this device only) */
@@ -15,21 +15,38 @@ export const MODEL_PACK_MAX_BYTES = 96 * 1024 * 1024;
 type Listener = () => void;
 const listeners = new Set<Listener>();
 let canvasId: string | null = null;
+let activeLayerId: string | null = null;
 let canvasSize = { width: 2048, height: 2048 };
 let scene: Scene3D | null = null;
+const layerScenes = new Map<string, Scene3D>();
+const layerEdited = new Set<string>();
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
 let revision = 0;
 const UNDO_LIMIT = 60;
-const undoStack: string[] = [];
-const redoStack: string[] = [];
+const undoStacks = new Map<string, string[]>();
+const redoStacks = new Map<string, string[]>();
 /** The open canvas's scene was changed this session (an untouched default scene is never saved) */
 let edited = false;
 let modelEpoch = 0;
 let selectedObjectId: string | null = null;
 let surfacePaintActive = false;
+let jointPoseActive = false;
 let magneticSnapEnabled = true;
 let snapPivotEnabled = true;
 let snapGridEnabled = false;
+
+export const layerSceneStorageKey = (cid: string, lid: string) => `${cid}::layer::${lid}`;
+const currentUndoKey = () => (canvasId ? (activeLayerId ? layerSceneStorageKey(canvasId, activeLayerId) : canvasId) : '__default__');
+const getUndoStack = (key = currentUndoKey()) => {
+  let s = undoStacks.get(key);
+  if (!s) { s = []; undoStacks.set(key, s); }
+  return s;
+};
+const getRedoStack = (key = currentUndoKey()) => {
+  let s = redoStacks.get(key);
+  if (!s) { s = []; redoStacks.set(key, s); }
+  return s;
+};
 
 const emit = () => {
   revision += 1;
@@ -47,10 +64,18 @@ function readAll(): Record<string, { scene: unknown; t: number }> {
 
 function persistNow() {
   saveTimer = null;
-  if (!canvasId || !scene) return;
+  if (!canvasId) return;
   try {
     const all = readAll();
-    all[canvasId] = { scene, t: Date.now() };
+    const now = Date.now();
+    if (scene && edited) {
+      all[canvasId] = { scene, t: now };
+    }
+    for (const [lid, lScene] of layerScenes.entries()) {
+      if (layerEdited.has(lid)) {
+        all[layerSceneStorageKey(canvasId, lid)] = { scene: lScene, t: now };
+      }
+    }
     const ids = Object.keys(all);
     if (ids.length > SCENE_LIMIT) {
       ids.sort((a, b) => (all[a].t ?? 0) - (all[b].t ?? 0));
@@ -62,6 +87,11 @@ function persistNow() {
   }
 }
 
+function schedulePersist() {
+  if (saveTimer) clearTimeout(saveTimer);
+  saveTimer = setTimeout(persistNow, 400);
+}
+
 export const scene3dStore = {
   subscribe(fn: Listener) {
     listeners.add(fn);
@@ -69,15 +99,107 @@ export const scene3dStore = {
   },
   getRevision: () => revision,
   getCanvasId: () => canvasId,
+  getActiveLayerId: () => activeLayerId,
   getCanvasSize: () => canvasSize,
-  /** The open canvas's scene (a default one with a mannequin until anything is saved) */
+  /** Switch active editing target to an independent 3D layer (or null for legacy canvas overlay) */
+  setActiveLayer(layerId: string | null, seedScene?: unknown) {
+    if (activeLayerId === layerId) return;
+    activeLayerId = layerId;
+    if (layerId && !layerScenes.has(layerId)) {
+      const storageKey = canvasId ? layerSceneStorageKey(canvasId, layerId) : null;
+      const stored = storageKey ? readAll()[storageKey] : undefined;
+      if (stored) {
+        layerScenes.set(layerId, normalizeScene3D(stored.scene, canvasSize.width, canvasSize.height));
+      } else if (seedScene) {
+        layerScenes.set(layerId, normalizeScene3D(seedScene, canvasSize.width, canvasSize.height));
+        layerEdited.add(layerId);
+        schedulePersist();
+      } else {
+        const created = createDefaultScene(canvasSize.width, canvasSize.height);
+        created.overlay.visible = true;
+        layerScenes.set(layerId, created);
+      }
+    }
+    selectedObjectId = null;
+    emit();
+  },
+  /** Read a specific independent 3D layer's scene (loading from storage or seed if needed) */
+  getForLayer(layerId: string, seedScene?: unknown): Scene3D {
+    let existing = layerScenes.get(layerId);
+    if (!existing) {
+      const storageKey = canvasId ? layerSceneStorageKey(canvasId, layerId) : null;
+      const stored = storageKey ? readAll()[storageKey] : undefined;
+      if (stored) {
+        existing = normalizeScene3D(stored.scene, canvasSize.width, canvasSize.height);
+      } else if (seedScene) {
+        existing = normalizeScene3D(seedScene, canvasSize.width, canvasSize.height);
+      } else {
+        existing = createDefaultScene(canvasSize.width, canvasSize.height);
+        existing.overlay.visible = true;
+      }
+      layerScenes.set(layerId, existing);
+    }
+    return existing;
+  },
+  /** Seed or overwrite a specific 3D layer's scene (e.g. creating a new 3D layer or migrating legacy scene) */
+  setLayerScene(layerId: string, raw: unknown, opts: { persist?: boolean } = {}) {
+    const normalized = normalizeScene3D(raw, canvasSize.width, canvasSize.height);
+    layerScenes.set(layerId, normalized);
+    layerEdited.add(layerId);
+    if (opts.persist !== false) schedulePersist();
+    emit();
+    return normalized;
+  },
+  /** Update a specific 3D layer's scene directly */
+  updateLayer(layerId: string, updater: (draft: Scene3D) => Scene3D | void, opts: { checkpoint?: boolean } = {}) {
+    const key = canvasId ? layerSceneStorageKey(canvasId, layerId) : layerId;
+    const current = scene3dStore.getForLayer(layerId);
+    if (opts.checkpoint !== false) {
+      const u = getUndoStack(key);
+      u.push(JSON.stringify(current));
+      if (u.length > UNDO_LIMIT) u.shift();
+      getRedoStack(key).length = 0;
+    }
+    const draft = cloneScene(current);
+    const next = updater(draft) ?? draft;
+    const normalized = normalizeScene3D(next, canvasSize.width, canvasSize.height);
+    layerScenes.set(layerId, normalized);
+    layerEdited.add(layerId);
+    schedulePersist();
+    emit();
+    return normalized;
+  },
+  /** Remove a deleted 3D layer's stored scene */
+  deleteLayer(layerId: string) {
+    layerScenes.delete(layerId);
+    layerEdited.delete(layerId);
+    if (activeLayerId === layerId) activeLayerId = null;
+    if (canvasId) {
+      const key = layerSceneStorageKey(canvasId, layerId);
+      undoStacks.delete(key);
+      redoStacks.delete(key);
+      try {
+        const all = readAll();
+        if (all[key]) {
+          delete all[key];
+          localStorage.setItem(SCENE_KEY, JSON.stringify(all));
+        }
+      } catch { /* ignore */ }
+    }
+    emit();
+  },
+  /** The active scene (selected independent 3D layer if active, otherwise canvas default scene) */
   get(): Scene3D {
+    if (activeLayerId) return scene3dStore.getForLayer(activeLayerId);
     if (!scene) scene = createDefaultScene(canvasSize.width, canvasSize.height);
     return scene;
   },
   /** True once this canvas has a scene of its own (stored, or edited this session) */
   hasStored(id: string) {
-    return Boolean(readAll()[id]);
+    const all = readAll();
+    if (all[id]) return true;
+    const prefix = `${id}::layer::`;
+    return Object.keys(all).some((k) => k.startsWith(prefix));
   },
   open(id: string, width: number, height: number) {
     if (canvasId === id && scene) {
@@ -89,45 +211,61 @@ export const scene3dStore = {
       persistNow();
     }
     canvasId = id;
+    activeLayerId = null;
     canvasSize = { width, height };
     edited = false;
-    undoStack.length = 0;
-    redoStack.length = 0;
-    const row = readAll()[id];
+    layerScenes.clear();
+    layerEdited.clear();
+    undoStacks.clear();
+    redoStacks.clear();
+    const all = readAll();
+    const row = all[id];
     scene = row ? normalizeScene3D(row.scene, width, height) : createDefaultScene(width, height);
+    const prefix = `${id}::layer::`;
+    for (const [k, v] of Object.entries(all)) {
+      if (k.startsWith(prefix) && v?.scene) {
+        const lid = k.slice(prefix.length);
+        layerScenes.set(lid, normalizeScene3D(v.scene, width, height));
+      }
+    }
     emit();
   },
   /**
-   * Changes the scene. `checkpoint` (default) saves the scene before the change for 復原; a drag
-   * saves one checkpoint when it starts and then updates without.
+   * Changes the active scene (either the active independent 3D layer or legacy canvas scene).
+   * `checkpoint` (default) saves the scene before the change for 復原; a drag saves one checkpoint
+   * when it starts and then updates without.
    */
   update(updater: (draft: Scene3D) => Scene3D | void, opts: { checkpoint?: boolean } = {}) {
+    if (activeLayerId) {
+      scene3dStore.updateLayer(activeLayerId, updater, opts);
+      return;
+    }
     if (opts.checkpoint !== false) scene3dStore.checkpoint();
     const draft = cloneScene(scene3dStore.get());
     const next = updater(draft) ?? draft;
     scene = normalizeScene3D(next, canvasSize.width, canvasSize.height);
     edited = true;
-    if (saveTimer) clearTimeout(saveTimer);
-    saveTimer = setTimeout(persistNow, 400);
+    schedulePersist();
     emit();
   },
   checkpoint() {
-    undoStack.push(JSON.stringify(scene3dStore.get()));
-    if (undoStack.length > UNDO_LIMIT) undoStack.shift();
-    redoStack.length = 0;
+    const u = getUndoStack();
+    u.push(JSON.stringify(scene3dStore.get()));
+    if (u.length > UNDO_LIMIT) u.shift();
+    getRedoStack().length = 0;
   },
-  canUndo: () => undoStack.length > 0,
-  canRedo: () => redoStack.length > 0,
+  canUndo: () => getUndoStack().length > 0,
+  canRedo: () => getRedoStack().length > 0,
   undo() {
-    const prev = undoStack.pop();
+    const prev = getUndoStack().pop();
     if (!prev) return;
-    redoStack.push(JSON.stringify(scene3dStore.get()));
+    getRedoStack().push(JSON.stringify(scene3dStore.get()));
     scene3dStore.update(() => JSON.parse(prev), { checkpoint: false });
   },
   redo() {
-    const next = redoStack.pop();
+    const next = getRedoStack().pop();
     if (!next) return;
-    undoStack.push(JSON.stringify(scene3dStore.get()));
+    getUndoStack().push(JSON.stringify(scene3dStore.get()));
     scene3dStore.update(() => JSON.parse(next), { checkpoint: false });
   },
   /**
@@ -139,10 +277,9 @@ export const scene3dStore = {
     if (canvasId === id && scene) {
       scene = mergeSharedScene3D(scene, raw, canvasSize.width, canvasSize.height);
       edited = true;
-      undoStack.length = 0;
-      redoStack.length = 0;
-      if (saveTimer) clearTimeout(saveTimer);
-      saveTimer = setTimeout(persistNow, 400);
+      getUndoStack(id).length = 0;
+      getRedoStack(id).length = 0;
+      schedulePersist();
       emit();
       return;
     }
@@ -170,6 +307,14 @@ export const scene3dStore = {
   setSurfacePaintActive(active: boolean) {
     if (surfacePaintActive === active) return;
     surfacePaintActive = active;
+    if (active) jointPoseActive = false;
+    emit();
+  },
+  getJointPoseActive: () => jointPoseActive,
+  setJointPoseActive(active: boolean) {
+    if (jointPoseActive === active) return;
+    jointPoseActive = active;
+    if (active) surfacePaintActive = false;
     emit();
   },
   getMagneticSnap: () => magneticSnapEnabled,
@@ -197,6 +342,7 @@ export const scene3dStore = {
       canvasId = id;
       canvasSize = { width, height };
       scene = restored;
+      edited = true;
       persistNow();
       emit();
       return;
@@ -207,11 +353,44 @@ export const scene3dStore = {
       localStorage.setItem(SCENE_KEY, JSON.stringify(all));
     } catch { /* see persistNow */ }
   },
+  /** Restore a single independent 3D layer's scene (from .lumina or embedded meta.scene3d.sceneData) */
+  restoreLayer(cid: string, lid: string, raw: unknown, width: number, height: number) {
+    const restored = normalizeScene3D(raw, width, height);
+    if (canvasId === cid) {
+      layerScenes.set(lid, restored);
+      layerEdited.add(lid);
+      persistNow();
+      emit();
+      return;
+    }
+    try {
+      const all = readAll();
+      all[layerSceneStorageKey(cid, lid)] = { scene: restored, t: Date.now() };
+      localStorage.setItem(SCENE_KEY, JSON.stringify(all));
+    } catch { /* see persistNow */ }
+  },
   /** The stored scene of a canvas for saving, or null when it never had one */
   forCanvas(id: string): Scene3D | null {
     if (canvasId === id && scene && (edited || readAll()[id])) return scene;
     const row = readAll()[id];
     return row ? normalizeScene3D(row.scene) : null;
+  },
+  /** All stored independent 3D layer scenes belonging to a canvas */
+  layerScenesForCanvas(id: string): Record<string, Scene3D> {
+    const out: Record<string, Scene3D> = {};
+    const all = readAll();
+    const prefix = `${id}::layer::`;
+    for (const [k, v] of Object.entries(all)) {
+      if (k.startsWith(prefix) && v?.scene) {
+        out[k.slice(prefix.length)] = normalizeScene3D(v.scene);
+      }
+    }
+    if (canvasId === id) {
+      for (const [lid, s] of layerScenes.entries()) {
+        out[lid] = s;
+      }
+    }
+    return out;
   },
 };
 
@@ -292,16 +471,36 @@ export async function getModel(hash: string): Promise<StoredModel | null> {
 // ---------------------------------------------------------------- .lumina bridge
 
 export const LUMINA_SCENE3D_FILE = 'scene3d/scene.json';
+export const LUMINA_SCENE3D_LAYER_DIR = 'scene3d/layers/';
 export const LUMINA_MODEL_DIR = 'scene3d/models/';
 
-/** What a save writes: the scene and as many of its models as fit under the cap. */
-export async function collectScene3DForPack(id: string): Promise<{ scene: Scene3D; models: StoredModel[]; skipped: string[] } | null> {
+export const layerSceneEntryName = (layerId: string) => `${LUMINA_SCENE3D_LAYER_DIR}${layerId}.json`;
+
+export function parseLayerSceneEntryName(name: string): string | null {
+  const m = /^scene3d\/layers\/([^/]+)\.json$/.exec(name);
+  return m ? m[1] : null;
+}
+
+/** What a save writes: the canvas scene, all independent 3D layer scenes, and their models up to the cap. */
+export async function collectScene3DForPack(id: string): Promise<{
+  scene: Scene3D | null;
+  layerScenes: Record<string, Scene3D>;
+  models: StoredModel[];
+  skipped: string[];
+} | null> {
   const s = scene3dStore.forCanvas(id);
-  if (!s) return null;
+  const perLayer = scene3dStore.layerScenesForCanvas(id);
+  const layerIds = Object.keys(perLayer);
+  if (!s && layerIds.length === 0) return null;
+  const hashSet = new Set<string>();
+  if (s) for (const h of sceneModelHashes(s)) hashSet.add(h);
+  for (const lid of layerIds) {
+    for (const h of sceneModelHashes(perLayer[lid])) hashSet.add(h);
+  }
   const models: StoredModel[] = [];
   const skipped: string[] = [];
   let total = 0;
-  for (const hash of sceneModelHashes(s)) {
+  for (const hash of hashSet) {
     const m = await getModel(hash);
     if (!m) continue;
     if (total + m.bytes.byteLength > MODEL_PACK_MAX_BYTES) {
@@ -311,7 +510,7 @@ export async function collectScene3DForPack(id: string): Promise<{ scene: Scene3
     total += m.bytes.byteLength;
     models.push(m);
   }
-  return { scene: s, models, skipped };
+  return { scene: s, layerScenes: perLayer, models, skipped };
 }
 
 export const modelEntryName = (m: Pick<StoredModel, 'hash' | 'format'>) => `${LUMINA_MODEL_DIR}${m.hash}.${m.format}`;
