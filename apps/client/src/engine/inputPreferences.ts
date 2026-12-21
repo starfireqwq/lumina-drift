@@ -1,5 +1,4 @@
 import {
-  applyUnifiedEndingTaper,
   DEFAULT_MOUSE_LIVE_TAPER,
   DEFAULT_TOUCH_LIVE_TAPER,
   normalizeDeviceLiveTaper,
@@ -565,10 +564,8 @@ export class TouchPressureSimulator {
 
     if (this.leadOutLength > 0) {
       const fastFactor = clamp(this.smoothedSpeed / TouchPressureSimulator.FAST_SPEED, 0, 1);
-      // Gentle release target instead of harsh 0.52 chop; C² arc-length ending taper finishes the tip smoothly.
-      const tailTarget = Math.max(0.08, Math.min(this.minPressure, 0.24 - fastFactor * 0.10));
-      this.currentPressure = clamp(Math.min(this.currentPressure, tailTarget + (this.currentPressure - tailTarget) * 0.65),
-        Math.min(0.08, tailTarget), this.maxPressure);
+      const tailLimit = Math.max(0.05, Math.min(this.minPressure, 0.22 - fastFactor * 0.13));
+      this.currentPressure = clamp(this.currentPressure * 0.52, Math.min(0.08, tailLimit), tailLimit);
     } else {
       this.currentPressure = clamp(this.currentPressure, this.minPressure, this.maxPressure);
     }
@@ -578,19 +575,19 @@ export class TouchPressureSimulator {
 
 export function applySimulatedReleaseTaper<T extends { x: number; y: number; pressure: number }>(
   points: T[], leadOutDistance: number, endPressure: number,
-  options?: { style?: StrokeEndingStyle; brushSize?: number; device?: 'mouse' | 'touch'; startLengthPx?: number; minSizeRatio?: number },
 ): T[] {
-  if (!(leadOutDistance > 0) && !(options?.startLengthPx && options.startLengthPx > 0)) return points;
-  if (points.length < 2) return points;
-  return applyUnifiedEndingTaper(points, {
-    device: options?.device ?? 'mouse',
-    style: options?.style ?? 'natural',
-    brushSize: options?.brushSize ?? 16,
-    startLengthPx: options?.startLengthPx ?? 0,
-    endLengthPx: leadOutDistance,
-    minSizeRatio: options?.minSizeRatio ?? 0.08,
-    releasePressure: endPressure,
-  });
+  if (!(leadOutDistance > 0) || points.length < 2) return points;
+  const tapered = points.slice();
+  let distance = 0;
+  for (let i = points.length - 1; i >= 0; i--) {
+    const point = points[i];
+    if (i < points.length - 1) distance += Math.hypot(points[i + 1].x - point.x, points[i + 1].y - point.y);
+    if (distance >= leadOutDistance) break;
+    if (point.pressure <= endPressure) continue;
+    const blend = smoothstep(1 - distance / leadOutDistance);
+    tapered[i] = { ...point, pressure: endPressure + (point.pressure - endPressure) * (1 - blend) };
+  }
+  return tapered;
 }
 
 // ---------------------------------------------------------------------------

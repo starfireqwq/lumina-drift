@@ -773,7 +773,7 @@ export const ToolOptionsBar: React.FC<ToolOptionsBarProps> = (p) => {
           <select
             data-testid="tool-stabilizer-mode-select"
             aria-label={tr.brushV3.stabilizerTitle}
-            value={p.brushProps.stabilizerMode ?? (p.brushProps.stabilizerSpeedAdaptive ? 'weighted' : 'light')}
+            value={p.brushProps.stabilizerMode ?? 'weighted'}
             onChange={(e) => {
               const mode = e.target.value as 'light' | 'weighted' | 'pulled_string' | 'streamline';
               p.onBrushProps({

@@ -35,8 +35,9 @@ export interface StrokeEndingProfile {
   touchTaper?: Partial<DeviceLiveTaperConfig>;
 }
 
+// Off until the artist turns it on: a mouse or finger line drawn at constant pressure keeps its round ends.
 export const DEFAULT_MOUSE_LIVE_TAPER: DeviceLiveTaperConfig = {
-  enabled: true,
+  enabled: false,
   style: 'natural',
   startLengthPx: 16,
   endLengthPx: 38,
@@ -45,7 +46,7 @@ export const DEFAULT_MOUSE_LIVE_TAPER: DeviceLiveTaperConfig = {
 };
 
 export const DEFAULT_TOUCH_LIVE_TAPER: DeviceLiveTaperConfig = {
-  enabled: true,
+  enabled: false,
   style: 'natural',
   startLengthPx: 18,
   endLengthPx: 42,

@@ -257,13 +257,13 @@ export class DynamicStabilizer {
     const lowerTau = STAGE_TAU_MS[this.lowerLevel];
     const upperTau = STAGE_TAU_MS[Math.min(MAX_STABILIZER_LEVEL, Math.ceil(this.level))];
     const baseTau = lowerTau + (upperTau - lowerTau) * this.levelFraction;
-    // Phase-aligned pressure tau: matches position dynamics (never shrinks to a steep phase-lagged spike)
     if (this.pressureSmoothing !== null && (this.mode === 'streamline' || this.mode === 'pulled_string')) {
       this.pressureTau = 1.5 + this.pressureSmoothing * 38;
     } else {
+      // Levels 1-4 stay snappy; higher levels also smooth out micro-tremors in line width.
       this.pressureTau = this.level <= 4
-        ? Math.max(2.5, Math.min(10, baseTau * 0.72))
-        : Math.max(6, Math.min(34, baseTau * 0.78));
+        ? Math.max(1.5, Math.min(6, baseTau * 0.45))
+        : Math.max(4, Math.min(24, baseTau * 0.5));
     }
     if (this.tiltSmoothing !== null) {
       this.tiltTau = 2 + this.tiltSmoothing * 45;
@@ -309,7 +309,19 @@ export class DynamicStabilizer {
   private smoothPressureAndTilt(raw: StrokePoint, dt: number) {
     const rawP = raw.pressure ?? 0.5;
     const pAlpha = 1 - Math.exp(-dt / Math.max(1.5, this.pressureTau));
-    if (this.secondStageWeight === 0) {
+    if (this.mode === 'light' || this.mode === 'weighted') {
+      // Falling pressure uses a shorter tau and sharp-unload catch-up so high stabilizer levels (8-10)
+      // don't smear flick tails into blunt stumps while leaving +/-0.14 jitter smooth.
+      let effectiveTau = this.pressureTau;
+      if (rawP < this.bp) {
+        const dropGap = this.bp - rawP;
+        const unloadCatchUp = dropGap > 0.14 ? 1 + Math.min(2.8, (dropGap - 0.14) / 0.12) : 1;
+        effectiveTau = Math.max(1.5, (this.pressureTau * 0.72) / unloadCatchUp);
+      }
+      const alpha = 1 - Math.exp(-dt / effectiveTau);
+      this.ap += (rawP - this.ap) * alpha;
+      this.bp += (this.ap - this.bp) * alpha;
+    } else if (this.secondStageWeight === 0) {
       this.ap = this.bp += (rawP - this.bp) * pAlpha;
     } else {
       this.ap += (rawP - this.ap) * pAlpha;
@@ -340,13 +352,9 @@ export class DynamicStabilizer {
     const instSpeed = rawDist / dt;
     this.speed += (instSpeed - this.speed) * (1 - Math.exp(-dt / SPEED_TAU_MS));
 
-    // Weighted mode automatically blends toward fastLevel (or a responsive lower level if fastLevel not set)
-    if (this.mode === 'weighted') {
-      const targetFast = this.fastLevel !== null
-        ? this.fastLevel
-        : Math.max(0, this.baseLevel * 0.35);
-      this.applyLevel(this.baseLevel + (targetFast - this.baseLevel) * stabilizerSpeedMix(this.speed));
-    } else if (this.fastLevel !== null && this.mode === 'light') {
+    // Only blend toward a faster level when speed-adaptive stabilization is on; otherwise the level the
+    // artist set must hold at every speed.
+    if (this.fastLevel !== null && (this.mode === 'weighted' || this.mode === 'light')) {
       this.applyLevel(this.baseLevel + (this.fastLevel - this.baseLevel) * stabilizerSpeedMix(this.speed));
     }
 
@@ -458,7 +466,7 @@ export class DynamicStabilizer {
         }
       }
     } else {
-      const maxSettleSteps = this.level > 10 ? 220 : 110;
+      const maxSettleSteps = this.level > 10 ? 240 : 120;
       for (let i = 0; i < maxSettleSteps && Math.hypot(raw.x - this.bx, raw.y - this.by) > 0.35; i++) {
         this.stepPosition(raw.x, raw.y, DEFAULT_DT_MS, true);
         const seg = Math.hypot(this.bx - prevX, this.by - prevY);
@@ -485,11 +493,13 @@ export class DynamicStabilizer {
     return positions.map((pos, idx) => {
       const u = invTotal > 0 ? Math.min(1, pos.dist * invTotal) : (idx + 1) / Math.max(1, positions.length);
       // C² quintic smootherStep keeps first and second derivatives continuous across live -> settle transition
+      // When pressure is falling on lift, avoid a zero-slope plateau at u=1 so the tip keeps tapering cleanly.
       const ease = smootherStep(u);
+      const pressureEase = endP < startP ? u * (0.4 + 0.6 * u) : ease;
       return {
         x: pos.x,
         y: pos.y,
-        pressure: startP + (endP - startP) * ease,
+        pressure: startP + (endP - startP) * pressureEase,
         tiltX: raw.tiltX !== undefined ? startTx + (endTx - startTx) * ease : undefined,
         tiltY: raw.tiltY !== undefined ? startTy + (endTy - startTy) * ease : undefined,
         time: raw.time,

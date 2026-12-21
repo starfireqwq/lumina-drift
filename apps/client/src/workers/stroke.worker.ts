@@ -123,7 +123,15 @@ export class StrokeWorkerEngine {
   // Smoothed normalized stroke velocity (0..1) for velocity-driven dynamics (does not alter stabilizer)
   private lastRawForVel: { x: number; y: number; time: number } | null = null;
   private currentVelocity = 0;
-  // Brush Pipeline v3: unified spatial arc-length pressure slew-rate limiter (replaces legacy 4-layer taper patches)
+  // Monotonic fast-unload tail taper strength [0..0.95] so stabilizer settle substeps never rebound into a bulb
+  private tailTaper = 0;
+  private prevRawPressure = 0;
+  private lastRawPoint: { x: number; y: number; time: number } | null = null;
+  private recentRawPeak = 0;
+  private rawTailLow = 1;
+  private isSettling = false;
+  // Spatial pressure limiter for the 'soft' ending: it stretches a pressure drop over about one brush
+  // diameter, so the other endings must not use it or a flick would lift off as a blunt stump.
   private pressureLimiter = new SpatialPressureSlewLimiter();
   private lastSlewPos: { x: number; y: number } | null = null;
   private endingStyle: StrokeEndingStyle = 'natural';
@@ -131,6 +139,23 @@ export class StrokeWorkerEngine {
   /** Path length (px) from the segment start to the current position, for the start / end taper */
   private pathLength = 0;
   private taper: (StrokeTaperConfig & { totalLength?: number }) | null = null;
+
+  private isTaperCapable(): boolean {
+    if (this.endingStyle === 'soft' || this.endingStyle === 'off') return false;
+    const isSolidBrush =
+      this.config.brushType === 'pen' ||
+      (this.config.brushType !== 'pencil' &&
+        this.config.brushType !== 'airbrush' &&
+        (this.config.colorMixing ?? 0) === 0);
+    return Boolean(
+      this.config.followSamples &&
+        isSolidBrush &&
+        this.config.hardness >= 0.85 &&
+        this.config.antiAlias !== 'none' &&
+        !this.config.isEraser &&
+        this.config.dynamics?.size?.pressure !== false
+    );
+  }
 
   public getPulledStringState(): PulledStringState {
     return this.stabilizer.getRopeState();
@@ -181,7 +206,7 @@ export class StrokeWorkerEngine {
     this.stabilizer.setLowRateInput(config.lowRateInput ?? false);
     this.stabilizer.configureV3(
       {
-        mode: config.stabilizerMode ?? (config.stabilizerFastLevel !== undefined ? 'weighted' : 'light'),
+        mode: config.stabilizerMode ?? 'weighted',
         ...config.stabilizerConfig,
       },
       config.viewportZoom,
@@ -207,6 +232,12 @@ export class StrokeWorkerEngine {
     });
     this.pressureLimiter.reset(initialPoint.pressure ?? 0.5);
     this.lastSlewPos = { x: initialPoint.x, y: initialPoint.y };
+    this.tailTaper = 0;
+    this.prevRawPressure = initialPoint.pressure ?? 0.5;
+    this.lastRawPoint = { x: initialPoint.x, y: initialPoint.y, time: initialPoint.time ?? 0 };
+    this.recentRawPeak = this.prevRawPressure;
+    this.rawTailLow = this.prevRawPressure;
+    this.isSettling = false;
 
     this.prevAnchor = { ...initialPoint };
     this.lastControl = { ...initialPoint };
@@ -241,6 +272,7 @@ export class StrokeWorkerEngine {
     if (this.endingStyle === 'off') return 1;
     const total = taper.totalLength;
     const distToEnd = total === undefined ? null : Math.max(0, total - distance);
+    if (this.endingStyle === 'natural') return evaluateStrokeTaper(distance, distToEnd, taper);
     let k = 1;
     if (taper.taperStartPx > 0) {
       k = Math.min(k, evaluateEndingStyleEase(Math.max(0, distance) / taper.taperStartPx, this.endingStyle));
@@ -456,7 +488,28 @@ export class StrokeWorkerEngine {
     };
   }
 
-  private applySpatialPressure(pt: RawPoint): RawPoint {
+  private trackRawUnload(raw: RawPoint) {
+    const rp = raw.pressure ?? 0.5;
+    const rDist = this.lastRawPoint ? Math.hypot(raw.x - this.lastRawPoint.x, raw.y - this.lastRawPoint.y) : 0;
+    const rTime = raw.time ?? (this.lastRawPoint ? this.lastRawPoint.time + (rDist > 0 ? 8 : 0) : 0);
+    const rDt = this.lastRawPoint ? Math.max(0, rTime - this.lastRawPoint.time) : 8;
+    const decay = Math.exp(-rDist / 220 - rDt / 95);
+    this.recentRawPeak = rp >= this.recentRawPeak ? rp : rp + (this.recentRawPeak - rp) * decay;
+    if (rp >= this.recentRawPeak - 0.02) {
+      this.rawTailLow = rp;
+    } else if (rp < this.rawTailLow) {
+      this.rawTailLow = rp;
+    } else if (rp - this.rawTailLow > 0.06) {
+      // Deliberate re-press (> 0.06): reset tail state without triggering on <= 0.03 hardware jitter
+      this.recentRawPeak = rp;
+      this.rawTailLow = rp;
+      this.tailTaper = 0;
+    }
+    this.lastRawPoint = { x: raw.x, y: raw.y, time: rTime };
+    this.prevRawPressure = rp;
+  }
+
+  private applyLivePressure(pt: RawPoint): RawPoint {
     const prev = this.lastSlewPos;
     const ds = prev ? Math.hypot(pt.x - prev.x, pt.y - prev.y) : 0;
     let targetP = pt.pressure ?? 0.5;
@@ -466,7 +519,7 @@ export class StrokeWorkerEngine {
       const velThin = Math.min(0.45, this.currentVelocity * liveVelTaper * 0.55);
       targetP = Math.max(0.08, targetP * (1 - velThin));
     }
-    const smoothedP = this.pressureLimiter.step(ds, targetP);
+    const smoothedP = this.endingStyle === 'soft' ? this.pressureLimiter.step(ds, targetP) : targetP;
     this.lastSlewPos = { x: pt.x, y: pt.y };
     return { ...pt, pressure: smoothedP };
   }
@@ -480,8 +533,8 @@ export class StrokeWorkerEngine {
       const raw = points[i];
       this.trackPen(raw);
       const smoothed = this.stabilizer.pushRawPoint(raw);
-      const limited = this.applySpatialPressure(smoothed);
-      this.appendSmoothedPoint(limited, generatedDabsList);
+      this.trackRawUnload(raw);
+      this.appendSmoothedPoint(this.applyLivePressure(smoothed), generatedDabsList);
     }
 
     return this.pixelFiltered(generatedDabsList);
@@ -499,16 +552,39 @@ export class StrokeWorkerEngine {
     const generatedDabsList: number[] = [];
 
     if (lastPoint) {
+      this.trackRawUnload(lastPoint);
+    }
+    const lastP = lastPoint?.pressure ?? this.prevRawPressure;
+    const rawDrop = Math.max(0, this.recentRawPeak - lastP);
+    const rawDropRatio = this.recentRawPeak > 0.05 ? rawDrop / this.recentRawPeak : 0;
+    const notRepressing = lastP - this.rawTailLow <= 0.05;
+    const rawUnloading = notRepressing && (
+      (rawDrop >= 0.04 && rawDropRatio >= 0.22 && lastP <= 0.55) ||
+      (lastP < 0.18 && rawDrop >= 0.025 && rawDropRatio >= 0.18)
+    );
+    const unloading = this.isTaperCapable() && (rawUnloading || (notRepressing && this.tailTaper > 0.05));
+    const needleP = this.config.size > 0 ? Math.min(0.03, 0.45 / this.config.size) : 0.015;
+    const unloadTargetP = unloading
+      ? Math.min(lastP, Math.max(0.008, Math.min(lastP * 0.22, needleP)))
+      : lastP;
+    this.isSettling = unloading;
+    if (unloading) {
+      const rawStrength = Math.min(0.95, Math.max(0.55, rawDropRatio * 1.15));
+      this.tailTaper = Math.max(this.tailTaper, rawStrength);
+    }
+
+    if (lastPoint) {
       this.trackPen(lastPoint);
+      const settlePoint = unloading ? { ...lastPoint, pressure: unloadTargetP } : lastPoint;
       const isPulledString = this.stabilizer.getMode() === 'pulled_string';
       if (this.stabilizer.getLevel() > 0 || isPulledString) {
-        const tail = this.stabilizer.settle(lastPoint);
+        const tail = this.stabilizer.settle(settlePoint);
         for (const pt of tail) {
-          this.appendSmoothedPoint(this.applySpatialPressure(pt), generatedDabsList);
+          this.appendSmoothedPoint(this.applyLivePressure(pt), generatedDabsList);
         }
       } else {
-        const pt = this.stabilizer.pushRawPoint(lastPoint);
-        this.appendSmoothedPoint(this.applySpatialPressure(pt), generatedDabsList);
+        const pt = this.stabilizer.pushRawPoint(settlePoint);
+        this.appendSmoothedPoint(this.applyLivePressure(pt), generatedDabsList);
       }
     }
 
@@ -516,7 +592,9 @@ export class StrokeWorkerEngine {
     if (this.prevAnchor && this.lastControl) {
       const dist = Math.hypot(this.lastControl.x - this.prevAnchor.x, this.lastControl.y - this.prevAnchor.y);
       if (dist >= 0.05) {
-        const finalCtrl = this.lastControl;
+        const finalCtrl: RawPoint = unloading
+          ? { ...this.lastControl, pressure: Math.min(this.lastControl.pressure ?? 0.02, unloadTargetP) }
+          : this.lastControl;
         const midCtrl: RawPoint = {
           x: (this.prevAnchor.x + finalCtrl.x) * 0.5,
           y: (this.prevAnchor.y + finalCtrl.y) * 0.5,
@@ -530,6 +608,12 @@ export class StrokeWorkerEngine {
     this.lastControl = null;
     this.hasFirstSegment = false;
     this.lastSlewPos = null;
+    this.tailTaper = 0;
+    this.prevRawPressure = 0;
+    this.lastRawPoint = null;
+    this.recentRawPeak = 0;
+    this.rawTailLow = 1;
+    this.isSettling = false;
     this.stabilizer.reset();
     return this.pixelFiltered(generatedDabsList, true);
   }
@@ -550,6 +634,32 @@ export class StrokeWorkerEngine {
     const pr0 = p0.pressure ?? 0.02;
     const pr1 = ctrl.pressure ?? pr0;
     const pr2 = p2.pressure ?? pr1;
+    // A moving pen whose pressure is falling leaves a crisp needle tip.
+    // Track taper monotonically across short settle steps so stabilizer settling never rebounds into a bulb,
+    // while decaying gently over long flat light strokes and resetting immediately on deliberate re-press.
+    const canTaper = this.isTaperCapable();
+    const taperCeiling = 0.45;
+    if (canTaper) {
+      const dp = pr0 - pr2;
+      if (dp < -0.015) {
+        this.tailTaper = 0;
+      } else {
+        const dropRate = chord > 0.15 ? dp / Math.max(0.5, chord) : 0;
+        if (dropRate > 0.003 && pr2 < taperCeiling) {
+          const segTaper = Math.min(0.95, (dropRate - 0.003) * 110);
+          this.tailTaper = Math.max(this.tailTaper, segTaper);
+        } else if (!this.isSettling && dropRate < 0.002 && pr2 >= 0.18) {
+          this.tailTaper *= Math.exp(-chord / 22);
+          if (this.tailTaper < 0.01) this.tailTaper = 0;
+        }
+      }
+    } else {
+      this.tailTaper = 0;
+    }
+    const taperStrength = this.tailTaper;
+    const configuredMin = this.config.dynamics?.size?.min === undefined
+      ? this.config.minSize : this.config.size * this.config.dynamics.size.min;
+    const minimumSize = Math.max(configuredMin <= 0.15 ? 0.15 : 0.35, configuredMin);
     let previous = { x: p0.x, y: p0.y, pressure: pr0 };
 
     for (let step = 1; step <= subdivisions; step++) {
@@ -578,7 +688,10 @@ export class StrokeWorkerEngine {
           const matrixFlow = sensorIn ? evaluateSensorMatrixChannel(matrix, 'flow', sensorIn, 1) : 1;
           const rawSize = dab.size * matrixSize;
           const rawAlpha = Math.max(0, Math.min(1, dab.alpha * matrixOp * matrixFlow));
-          const tapered = this.taperDab(rawSize, rawAlpha, this.pathLength + travelled);
+          const taper = taperStrength * Math.max(0, 1 - pressure / taperCeiling);
+          const tapered = this.taperDab(
+            rawSize - Math.max(0, rawSize - minimumSize) * taper, rawAlpha, this.pathLength + travelled,
+          );
           const size = tapered.size;
           let x = previous.x + dx * u;
           let y = previous.y + dy * u;

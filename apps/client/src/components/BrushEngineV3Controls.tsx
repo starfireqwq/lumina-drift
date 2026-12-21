@@ -134,7 +134,7 @@ export const BrushEngineV3Controls: React.FC<BrushEngineV3ControlsProps> = React
     'natural',
   );
   const stabMode: StabilizerMode = normalizeStabilizerMode(
-    p.stabilizerMode ?? (p.stabilizerSpeedAdaptive ? 'weighted' : 'light'),
+    p.stabilizerMode ?? 'weighted',
     'weighted',
   );
   const stabCfg: Required<StabilizerConfigV3> = {
