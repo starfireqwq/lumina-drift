@@ -136,6 +136,8 @@ import {
   BrushSliderCenterHud,
   computeCursorRotationDeg,
 } from './workspace/BrushOutlineCursor';
+import { CanvasPinRefOverlay, dispatchAddCanvasPinRef } from './workspace/CanvasPinRefOverlay';
+import { SplitCanvasViewport } from './workspace/SplitCanvasViewport';
 import { StrokePipeline } from '../engine/StrokePipeline';
 import { PredictedStrokeOverlay } from '../engine/predictedStroke';
 import type { QuickShapeCandidate } from '../engine/quickShape';
@@ -2006,6 +2008,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   // The side size/opacity slider is being dragged: the canvas centre shows the real on-screen ring HUD
   const [sizeDragging, setSizeDragging] = useState(false);
   const [opacityDragging, setOpacityDragging] = useState(false);
+  const [splitViewOpen, setSplitViewOpen] = useState(false);
+  const [splitViewPct, setSplitViewPct] = useState(32);
   useEffect(() => { setSizeDragging(false); setOpacityDragging(false); }, [isPhone, mobileSheet]);
   const brushSizeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -10666,6 +10670,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                 <span className="atelier-popover flex items-center gap-1.5 px-3 py-1.5 text-xs text-neutral-100"><ImagePlus className="h-4 w-4 text-indigo-400" />放開以新增圖層</span>
               </div>
             )}
+            <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
             <div
               ref={containerRef}
               onPointerDownCapture={blockCanvasInputDuringAutoAction}
@@ -10753,6 +10758,21 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
               <div ref={canvasMountRef} data-canvas-presented={isCanvasPresented} data-grayscale-view={grayscaleView || undefined}
                 style={{ filter: grayscaleFilterStyle(grayscaleView) }}
                 className="atelier-canvas-surface pointer-events-none absolute inset-0 z-0 select-none" />
+              {canvas && (
+                <ViewportConsumer subscribe={subscribeViewport} getSnapshot={getViewportSnapshot}>
+                  {(vpState) => (
+                    <CanvasPinRefOverlay
+                      canvasId={canvas.id}
+                      viewport={{ x: vpState.panX, y: vpState.panY, zoom: vpState.zoom, rotation: vpState.rotation }}
+                      containerRef={containerRef}
+                      onPickColor={(hex) => {
+                        handleBrushPropsChange({ color: hex });
+                        recordUsedColor(hex);
+                      }}
+                    />
+                  )}
+                </ViewportConsumer>
+              )}
               {activeQuickShape && quickShapeInfo && (
                 <ViewportConsumer subscribe={subscribeViewport} getSnapshot={getViewportSnapshot}>
                   {() => (
@@ -11504,6 +11524,16 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                 onToggleFullscreen={() => setCanvasFullscreen(!canvasFullscreen)}
               />
             )}
+            </div>
+            {splitViewOpen && !isPhone && (
+              <SplitCanvasViewport
+                renderPreview={renderNavigatorPreview}
+                subscribePreview={subscribeNavigatorTick}
+                widthPercent={splitViewPct}
+                onResizePercent={setSplitViewPct}
+                onClose={() => setSplitViewOpen(false)}
+              />
+            )}
           </div>
 
           {/* Timeline sits in the layout (not over the canvas or the canvas switcher) */}
@@ -11927,6 +11957,9 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                   onToggleLaser={!isOffline || isP2PRoomActive ? () => setIsLaserActive((v) => !v) : undefined}
                   onOpenRuler={() => openRulerModal()}
                   onOpenReference={() => setIsReferenceHUDOpen(true)}
+                  onAddPinReference={() => dispatchAddCanvasPinRef()}
+                  splitViewEnabled={splitViewOpen}
+                  onToggleSplitView={!isPhone ? () => setSplitViewOpen((v) => !v) : undefined}
                   onOpenFilters={() => openFilterRef.current()}
                   onOpenAlign={() => openAlign()}
                   onOpenResize={() => setIsResizeModalOpen(true)}

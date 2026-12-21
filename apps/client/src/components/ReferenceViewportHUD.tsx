@@ -129,39 +129,40 @@ export const ReferenceViewportHUD: React.FC<ReferenceViewportHUDProps> = ({
     return () => window.removeEventListener('paste', handlePaste);
   }, [isOpen]);
 
-  // Render canvas
+  // Render canvas at native HiDPI devicePixelRatio so imported references stay razor sharp
   const render = useCallback(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const ctx = canvas.getContext('2d');
+    const dpr = Math.min(3, Math.max(1, typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1));
+    const targetW = Math.max(1, Math.round(viewSize.w * dpr));
+    const targetH = Math.max(1, Math.round(viewSize.h * dpr));
+    if (canvas.width !== targetW || canvas.height !== targetH) {
+      canvas.width = targetW;
+      canvas.height = targetH;
+    }
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
     if (!ctx) return;
 
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, viewSize.w, viewSize.h);
 
     if (!imgElement) {
-      // Empty checkerboard or placeholder
       ctx.fillStyle = '#181920';
-      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.fillRect(0, 0, viewSize.w, viewSize.h);
       return;
     }
 
     ctx.save();
-    // Center transformation
-    const cx = canvas.width / 2 + pan.x;
-    const cy = canvas.height / 2 + pan.y;
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    const cx = viewSize.w / 2 + pan.x;
+    const cy = viewSize.h / 2 + pan.y;
     ctx.translate(cx, cy);
-
-    // Rotation
     ctx.rotate((rotationDeg * Math.PI) / 180);
-
-    // Zoom & Flip
     ctx.scale(zoom * (isFlippedH ? -1 : 1), zoom);
-
-    // Draw centered image
-    const iw = imgElement.width;
-    const ih = imgElement.height;
+    const iw = imgElement.naturalWidth || imgElement.width;
+    const ih = imgElement.naturalHeight || imgElement.height;
     ctx.drawImage(imgElement, -iw / 2, -ih / 2, iw, ih);
-
     ctx.restore();
   }, [imgElement, pan, zoom, rotationDeg, isFlippedH, viewSize.w, viewSize.h]);
 
@@ -252,12 +253,14 @@ export const ReferenceViewportHUD: React.FC<ReferenceViewportHUDProps> = ({
       return;
     }
 
-    // Sample color under cursor
+    // Sample color under cursor (mapped to native HiDPI backing store)
     const canvas = canvasRef.current;
     if (!canvas) return;
     const rect = canvas.getBoundingClientRect();
-    const sx = Math.floor(e.clientX - rect.left);
-    const sy = Math.floor(e.clientY - rect.top);
+    const scaleX = canvas.width / Math.max(1, rect.width);
+    const scaleY = canvas.height / Math.max(1, rect.height);
+    const sx = Math.max(0, Math.min(canvas.width - 1, Math.floor((e.clientX - rect.left) * scaleX)));
+    const sy = Math.max(0, Math.min(canvas.height - 1, Math.floor((e.clientY - rect.top) * scaleY)));
 
     const ctx = canvas.getContext('2d');
     if (!ctx) return;

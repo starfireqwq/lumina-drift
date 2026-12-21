@@ -7,9 +7,11 @@ import {
   FlipHorizontal,
   Grid3X3,
   Image as ImageIcon,
+  ImagePlus,
   LayoutGrid,
   Maximize2,
   MousePointerClick,
+  PanelRight,
   RotateCcw,
   RotateCw,
   SlidersHorizontal,
@@ -46,6 +48,9 @@ interface ViewportToolbarProps {
   onToggleLaser?: () => void;
   onOpenRuler?: () => void;
   onOpenReference?: () => void;
+  onAddPinReference?: () => void;
+  splitViewEnabled?: boolean;
+  onToggleSplitView?: () => void;
   onOpenRadial?: () => void;
   onOpenFilters?: () => void;
   onOpenAlign?: () => void;
@@ -86,6 +91,9 @@ export const ViewportToolbar: React.FC<ViewportToolbarProps> = ({
   onToggleLaser,
   onOpenRuler,
   onOpenReference,
+  onAddPinReference,
+  splitViewEnabled,
+  onToggleSplitView,
   onOpenRadial,
   onOpenFilters,
   onOpenAlign,
@@ -168,6 +176,31 @@ export const ViewportToolbar: React.FC<ViewportToolbarProps> = ({
         <Sep />
         {onOpenRuler && <button type="button" onClick={onOpenRuler} title={t.canvas.rulers} aria-label={t.canvas.rulers} className={btn}><Compass className="h-3.5 w-3.5" />{showRulerLabel && <span>{t.tools.ruler}</span>}</button>}
         {onOpenReference && <button type="button" onClick={onOpenReference} title={t.canvas.referenceImage} aria-label={t.canvas.referenceImage} className={btn}><ImageIcon className="h-3.5 w-3.5" />{showRefLabel && <span>{t.reference.title}</span>}</button>}
+        {onAddPinReference && (
+          <button
+            type="button"
+            data-testid="viewport-pin-ref-btn"
+            onClick={onAddPinReference}
+            title={t.m7.pinRefAdd}
+            aria-label={t.m7.pinRefAdd}
+            className={btn}
+          >
+            <ImagePlus className="h-3.5 w-3.5" />
+          </button>
+        )}
+        {onToggleSplitView && (
+          <button
+            type="button"
+            data-testid="viewport-split-view-toggle"
+            aria-pressed={Boolean(splitViewEnabled)}
+            onClick={onToggleSplitView}
+            title={t.m7.splitViewToggle}
+            aria-label={t.m7.splitViewToggle}
+            className={`${btn} ${splitViewEnabled ? 'border-indigo-500/70 bg-indigo-950/70 text-indigo-200' : ''}`}
+          >
+            <PanelRight className="h-3.5 w-3.5" />
+          </button>
+        )}
         {onOpenFilters && <button type="button" onClick={onOpenFilters} title={t.canvas.filters} aria-label={t.canvas.filters} className={btn}><SlidersHorizontal className="h-3.5 w-3.5" />{showFilterLabel && <span>{t.canvas.filters}</span>}</button>}
         {onOpenAlign && <button type="button" onClick={onOpenAlign} title={t.align.openTitle} aria-label={t.align.openTitle} className={btn}><AlignMark />{showAlignLabel && <span>{t.align.title}</span>}</button>}
         {onOpenRadial && <button type="button" onClick={onOpenRadial} title={t.canvas.radialMenu} aria-label={t.canvas.radialMenu} className={btn}><Sparkles className="h-3.5 w-3.5" /></button>}

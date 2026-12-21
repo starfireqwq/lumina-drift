@@ -130,13 +130,44 @@ export async function materializeImageBlob(file: Blob & { name?: string }): Prom
 }
 
 /**
- * Downscales and encodes a dropped/selected reference image File into a compact DataURL
- * suitable for multiplayer Socket.IO synchronization (<= 1024px longest side, WebP/PNG/JPEG).
+ * Reads a reference image File losslessly at its original full resolution without re-encoding
+ * or downscaling, for local/on-canvas pin reference images.
+ */
+export async function encodeLosslessReferenceDataUrl(
+  file: File,
+): Promise<{ dataUrl: string; width: number; height: number }> {
+  const stableBlob = await materializeImageBlob(file);
+  const dataUrl = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error('Failed to read reference image'));
+    reader.readAsDataURL(stableBlob);
+  });
+  const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+    const el = new Image();
+    el.onload = () => resolve(el);
+    el.onerror = () => reject(new Error('Failed to decode reference image'));
+    el.src = dataUrl;
+  });
+  return {
+    dataUrl,
+    width: Math.max(1, img.naturalWidth || img.width || 256),
+    height: Math.max(1, img.naturalHeight || img.height || 256),
+  };
+}
+
+/**
+ * High-quality encoder for shared room reference boards: preserves original resolution up to
+ * `maxSide` (default 2560px) and avoids destructive JPEG re-compression when already compact.
  */
 export async function encodeReferenceFileToDataUrl(
   file: File,
-  maxSide = 1024
+  maxSide = 2560,
 ): Promise<{ dataUrl: string; width: number; height: number }> {
+  const lossless = await encodeLosslessReferenceDataUrl(file);
+  if (Math.max(lossless.width, lossless.height) <= maxSide && lossless.dataUrl.length <= 4_500_000) {
+    return lossless;
+  }
   const stableBlob = await materializeImageBlob(file);
   const bitmapUrl = URL.createObjectURL(stableBlob);
   try {
@@ -156,12 +187,14 @@ export async function encodeReferenceFileToDataUrl(
     canvas.height = outH;
     const ctx = canvas.getContext('2d');
     if (!ctx) throw new Error('2D context unavailable');
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
     ctx.drawImage(img, 0, 0, outW, outH);
     const inferredMime = inferImageMimeType(file);
     const mime = inferredMime === 'image/png' ? 'image/png' : 'image/jpeg';
-    let dataUrl = canvas.toDataURL(mime, mime === 'image/jpeg' ? 0.86 : undefined);
-    if (dataUrl.length > 1_600_000) {
-      dataUrl = canvas.toDataURL('image/jpeg', 0.75);
+    let dataUrl = canvas.toDataURL(mime, mime === 'image/jpeg' ? 0.94 : undefined);
+    if (dataUrl.length > 4_500_000) {
+      dataUrl = canvas.toDataURL('image/jpeg', 0.9);
     }
     return { dataUrl, width: outW, height: outH };
   } finally {

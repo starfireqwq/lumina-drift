@@ -20,6 +20,7 @@ import { getProjectSavePicker, pickProjectFile, writeProjectFile } from '../serv
 import { StoryboardStore } from '../services/storyboardStore';
 import { loadCanvasGrid, normalizeCanvasGrid, saveCanvasGrid, type CanvasGridConfig } from './canvasGrid';
 import { layerCompsMeta, saveLayerComps } from './layerCompsStore';
+import { canvasPinRefStore, type CanvasPinRefItem } from './canvasPinRefs';
 import { getProjectHistoryInFile, getProjectHistoryResolution } from '../services/projectHistorySettings';
 import { compressTiles } from './commitWorkers';
 import { compositeLayers, type LayerCanvasItem } from './layerComposite';
@@ -100,6 +101,7 @@ export interface LuminaProjectMeta {
   canvasGrid?: CanvasGridConfig;
   /** 圖層組合 of this canvas, keyed by the layer ids in this file (older versions ignore it) */
   layerComps?: LayerComp[];
+  pinRefs?: CanvasPinRefItem[];
 }
 
 /** What a save did with the canvas's replay history */
@@ -304,6 +306,7 @@ export function migrateLuminaProject(raw: any): LuminaProjectMeta {
     checksum: typeof raw.checksum === 'string' ? raw.checksum : '',
     ...(raw.canvasGrid && typeof raw.canvasGrid === 'object' ? { canvasGrid: normalizeCanvasGrid(raw.canvasGrid) } : {}),
     ...(Array.isArray(raw.layerComps) && raw.layerComps.length ? { layerComps: normalizeLayerComps(raw.layerComps) } : {}),
+    ...(Array.isArray(raw.pinRefs) && raw.pinRefs.length ? { pinRefs: raw.pinRefs } : {}),
   };
 }
 
@@ -520,6 +523,9 @@ export class LuminaProjectEngine {
       checksum,
       ...canvasGridMeta(canvas.id),
       ...layerCompsMeta(canvas.id),
+      ...(canvasPinRefStore.getSnapshot().canvasId === canvas.id && canvasPinRefStore.getSnapshot().items.length
+        ? { pinRefs: canvasPinRefStore.exportPayload() }
+        : {}),
     };
     const projectJson = JSON.stringify(meta, null, 2);
 
@@ -937,6 +943,7 @@ export class LuminaProjectEngine {
       }
       if (unpacked.meta.canvasGrid) saveCanvasGrid(canvas.id, unpacked.meta.canvasGrid);
       if (unpacked.meta.layerComps?.length) saveLayerComps(canvas.id, remapLayerComps(unpacked.meta.layerComps, idMap));
+      if (unpacked.meta.pinRefs?.length) canvasPinRefStore.importPayload(canvas.id, unpacked.meta.pinRefs);
       await restoreScene3D(canvas.id, unpacked, unpacked.meta.canvas.width, unpacked.meta.canvas.height, idMap);
       let historyCameWithFile = false;
       const fileHadHistory = await restoreReplayHistory(canvas.id, unpacked.historyProvider, idMap).catch((error) => {
@@ -1088,6 +1095,7 @@ export class LuminaProjectEngine {
       }
       if (unpacked.meta.canvasGrid) saveCanvasGrid(canvas.id, unpacked.meta.canvasGrid);
       if (unpacked.meta.layerComps?.length) saveLayerComps(canvas.id, remapLayerComps(unpacked.meta.layerComps, idMap));
+      if (unpacked.meta.pinRefs?.length) canvasPinRefStore.importPayload(canvas.id, unpacked.meta.pinRefs);
       await restoreScene3D(canvas.id, unpacked, unpacked.meta.canvas.width, unpacked.meta.canvas.height, idMap);
 
       let historyCameWithFile = false;
@@ -1319,6 +1327,9 @@ export class LuminaProjectEngine {
         checksum,
         ...canvasGridMeta(canvas.id),
         ...layerCompsMeta(canvas.id),
+      ...(canvasPinRefStore.getSnapshot().canvasId === canvas.id && canvasPinRefStore.getSnapshot().items.length
+        ? { pinRefs: canvasPinRefStore.exportPayload() }
+        : {}),
       };
       const projectJson = JSON.stringify(meta, null, 2);
 

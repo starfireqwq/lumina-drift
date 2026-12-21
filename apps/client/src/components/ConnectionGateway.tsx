@@ -4,6 +4,7 @@ import {
 } from 'lucide-react';
 import type { CanvasModel } from '@atelier/shared';
 import { ApiService } from '../services/api';
+import { GalleryStacksSection } from './GalleryStacksSection';
 import { OfflineSessionStore } from '../services/offlineStore';
 import { parseP2PShareParams } from '../engine/p2p/p2pSignalingClient';
 import { useAuth } from '../context/AuthContext';
@@ -946,28 +947,20 @@ export const ConnectionGateway: React.FC<ConnectionGatewayProps> = ({ onResolve,
 
         {gatewayMode === 'offline' ? (
           <section className="atelier-gateway-card space-y-3 rounded-2xl border border-cyan-500/30 bg-neutral-900/70 p-4">
-            {/* The gallery first: earlier canvases are one tap away, a new one is set up below */}
-            {recentCanvases.length > 0 && (
-              <div className="space-y-2 border-b border-neutral-700 pb-3">
-                <h2 className="text-xs font-semibold text-neutral-200">{t.gateway.offlineRecentCanvases}</h2>
-                <div className="grid max-h-72 grid-cols-2 gap-2 overflow-y-auto sm:grid-cols-3">
-                  {recentCanvases.map((canvas, index) => {
-                    const thumbnail = thumbnails?.[canvas.id] ?? offlineThumbnails[canvas.id];
-                    return (
-                      <button type="button" key={canvas.id} onClick={() => startSoloOffline(canvas.id)}
-                        style={{ '--i': Math.min(index, 8) } as React.CSSProperties}
-                        className="atelier-gallery-item min-w-0 rounded-lg border border-neutral-700 bg-neutral-800/60 p-2 text-left hover:border-cyan-400 focus-visible:ring-2 focus-visible:ring-cyan-400">
-                        <span className="flex h-16 items-center justify-center overflow-hidden rounded bg-neutral-900">
-                          {thumbnail ? <img className="h-full w-full object-cover object-center" src={thumbnail} alt="" /> : <Palette className="h-5 w-5 text-neutral-500" aria-hidden="true" />}
-                        </span>
-                        <span className="mt-1 block truncate text-xs font-semibold text-neutral-100" title={canvas.title}>{canvas.title}</span>
-                        <span className="block text-[11px] text-neutral-400">{canvas.width} × {canvas.height}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
+            {/* The gallery first: earlier canvases, project stacks & custom canvas presets */}
+            <GalleryStacksSection
+              canvases={recentCanvases}
+              thumbnails={{ ...offlineThumbnails, ...(thumbnails ?? {}) }}
+              onOpenCanvas={(id) => startSoloOffline(id)}
+              onApplyPresetSize={(w, h) => {
+                setPreset('custom');
+                setCustomWidth(String(w));
+                setCustomHeight(String(h));
+              }}
+              currentWidth={size.w}
+              currentHeight={size.h}
+              currentDpi={300}
+            />
             <label className="block space-y-1">
               <span className="text-xs font-semibold text-neutral-200">{t.gateway.roomName}</span>
               <input

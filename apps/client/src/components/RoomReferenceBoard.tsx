@@ -100,24 +100,37 @@ export const RoomReferenceBoard: React.FC<RoomReferenceBoardProps> = ({ onPickCo
     const origY = item.y;
     let lastEmitAt = 0;
 
+    const boardEl = (e.currentTarget as HTMLElement).closest('[data-ref-board-stage]') as HTMLElement | null;
+    const boardRect = boardEl?.getBoundingClientRect();
+    const itemW = Math.max(48, Math.round(item.width * item.scale));
+    const itemH = Math.max(48, Math.round(item.height * item.scale));
+    const clampBoardPos = (x: number, y: number) => {
+      if (!boardRect || boardRect.width <= 0 || boardRect.height <= 0) {
+        return { x: Math.max(-itemW + 48, x), y: Math.max(0, y) };
+      }
+      const keepVisible = Math.min(56, Math.max(32, Math.min(itemW, itemH) * 0.5));
+      return {
+        x: Math.round(Math.max(-itemW + keepVisible, Math.min(boardRect.width - keepVisible, x))),
+        y: Math.round(Math.max(0, Math.min(boardRect.height - keepVisible, y))),
+      };
+    };
+
     const onMove = (ev: PointerEvent) => {
-      const nextX = Math.round(origX + (ev.clientX - startClientX));
-      const nextY = Math.round(origY + (ev.clientY - startClientY));
-      setDraggingPos({ id: item.id, x: nextX, y: nextY });
+      const clamped = clampBoardPos(origX + (ev.clientX - startClientX), origY + (ev.clientY - startClientY));
+      setDraggingPos({ id: item.id, x: clamped.x, y: clamped.y });
       const now = Date.now();
       if (now - lastEmitAt >= 90) {
         lastEmitAt = now;
-        updateRoomRefItem(item.id, { x: nextX, y: nextY });
+        updateRoomRefItem(item.id, { x: clamped.x, y: clamped.y });
       }
     };
 
     const onUp = (ev: PointerEvent) => {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
-      const finalX = Math.round(origX + (ev.clientX - startClientX));
-      const finalY = Math.round(origY + (ev.clientY - startClientY));
+      const clamped = clampBoardPos(origX + (ev.clientX - startClientX), origY + (ev.clientY - startClientY));
       setDraggingPos(null);
-      updateRoomRefItem(item.id, { x: finalX, y: finalY });
+      updateRoomRefItem(item.id, { x: clamped.x, y: clamped.y });
     };
 
     window.addEventListener('pointermove', onMove);
@@ -193,6 +206,7 @@ export const RoomReferenceBoard: React.FC<RoomReferenceBoardProps> = ({ onPickCo
 
       {/* Board Surface */}
       <div
+        data-ref-board-stage="true"
         className="relative min-h-36 min-w-0 flex-1 overflow-auto rounded-md border border-neutral-800 bg-neutral-950/90"
         style={{
           backgroundImage: 'radial-gradient(circle, rgba(255,255,255,0.06) 1px, transparent 1px)',
