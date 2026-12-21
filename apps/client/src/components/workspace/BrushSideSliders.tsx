@@ -40,7 +40,9 @@ interface BrushSliderProps {
   exact: { value: number; min: number; max: number; onCommit: (n: number) => void; wheelStep?: (value: number) => number };
   onChange: (position: number) => void;
   onDragChange?: (dragging: boolean) => void;
-  fill: string;
+  fill?: string;
+  /** An opacity slider: the whole track shows this colour from clear to solid */
+  trackColor?: string;
   wide?: boolean;
   children?: React.ReactNode;
   /** Slider bookmarks (v1.6.0 Phase 2.3): notches beside the track and a pin toggle */
@@ -60,7 +62,7 @@ function useSliderBookmarks(kind: SliderBookmarkKind, value: number, toPosition:
 }
 
 /** A slider made for pens and fingers: drag anywhere on the track, arrow keys or mouse wheel step it */
-const BrushSlider: React.FC<BrushSliderProps> = ({ label, orientation, position, valueText, exact, onChange, onDragChange, fill, wide, children, bookmark }) => {
+const BrushSlider: React.FC<BrushSliderProps> = ({ label, orientation, position, valueText, exact, onChange, onDragChange, fill, trackColor, wide, children, bookmark }) => {
   const { t } = useI18n();
   const horizontal = orientation === 'horizontal';
   const wrapRef = useRef<HTMLDivElement>(null);
@@ -155,8 +157,11 @@ const BrushSlider: React.FC<BrushSliderProps> = ({ label, orientation, position,
           }
         }}
       >
-        <div className={`absolute rounded-full ${horizontal ? 'inset-y-0 left-0' : 'inset-x-0 bottom-0'}`}
-          style={{ [horizontal ? 'width' : 'height']: `${position * 100}%`, background: fill }} />
+        <div className={`absolute rounded-full ${horizontal ? 'inset-y-0 left-0' : 'inset-x-0 bottom-0'} ${trackColor ? 'atelier-opacity-track' : ''}`}
+          {...(trackColor && { 'data-opacity-track': trackColor })}
+          style={trackColor
+            ? { [horizontal ? 'width' : 'height']: '100%', ['--op-color' as string]: trackColor, ['--op-dir' as string]: horizontal ? 'right' : 'top' }
+            : { [horizontal ? 'width' : 'height']: `${position * 100}%`, background: fill }} />
         <div className={`absolute -translate-x-1/2 rounded-full border border-white bg-neutral-200 shadow ${horizontal
           ? 'top-1/2 h-[calc(100%+4px)] w-3 -translate-y-1/2'
           : 'left-1/2 h-3 w-[calc(100%+4px)] translate-y-1/2'}`}
@@ -221,8 +226,8 @@ interface BrushSideSlidersProps {
   onResizeWidth?: (width: number) => void;
 }
 
-export function MobileBrushSliders({ size, onSize, opacity, onOpacity, onSizeDrag, onOpacityDrag }: Pick<
-  BrushSideSlidersProps, 'size' | 'onSize' | 'opacity' | 'onOpacity' | 'onSizeDrag' | 'onOpacityDrag'
+export function MobileBrushSliders({ size, onSize, opacity, onOpacity, color, onSizeDrag, onOpacityDrag }: Pick<
+  BrushSideSlidersProps, 'size' | 'onSize' | 'opacity' | 'onOpacity' | 'color' | 'onSizeDrag' | 'onOpacityDrag'
 >) {
   const { t } = useI18n();
   const percent = Math.round(opacity * 100);
@@ -257,8 +262,8 @@ export function MobileBrushSliders({ size, onSize, opacity, onOpacity, onSizeDra
       <label className="grid min-w-0 grid-cols-[1fr_auto] items-center gap-x-2 rounded-lg border border-neutral-700 px-3 pt-2 text-xs">
         <span className="min-w-0 break-words">{t.studio.opacity}</span>
         <output className="tabular-nums">{percent}%</output>
-        <input type="range" aria-label={t.studio.opacity} min={1} max={100} value={percent}
-          className="col-span-2 h-9 w-full min-w-0 touch-none accent-indigo-400"
+        <input type="range" aria-label={t.studio.opacity} min={1} max={100} value={percent} data-opacity-track={color}
+          className="atelier-opacity-range col-span-2 h-9 w-full min-w-0 touch-none" style={{ ['--op-color' as string]: color }}
           onChange={(e) => onOpacity(e.currentTarget.valueAsNumber / 100)}
           onPointerDown={(e) => {
             e.currentTarget.setPointerCapture(e.pointerId);
@@ -424,6 +429,7 @@ export const BrushSideSliders: React.FC<BrushSideSlidersProps & {
   const hostRef = useRef<HTMLDivElement>(null);
   const [floatDragging, setFloatDragging] = useState(false);
   const [floatTilt, setFloatTilt] = useState(0);
+  const { t } = useI18n();
   const horizontal = !floating && orientation === 'horizontal';
   const actualThickness = width ?? Math.round(44 * ui);
   const wide = actualThickness >= 68 * ui;
@@ -491,7 +497,7 @@ export const BrushSideSliders: React.FC<BrushSideSlidersProps & {
       aria-label="筆刷大小與不透明度"
     >
       <BrushSlidersGrip dock={dock} floating={floating} onFloatDragStart={onFloatDragStart} />
-      <BrushSlider orientation={orientation} label="筆刷大小" position={sizeToPos(size)} valueText={`${size}`} onChange={(p) => onSize(posToSize(p))} onDragChange={onSizeDrag}
+      <BrushSlider orientation={orientation} label={t.studio.brushSize} position={sizeToPos(size)} valueText={`${size}`} onChange={(p) => onSize(posToSize(p))} onDragChange={onSizeDrag}
         wide={wide} bookmark={sizeBookmarks}
         exact={{ value: size, min: 1, max: MAX_BRUSH_SIZE, onCommit: onSize, wheelStep: (v) => (v >= 100 ? Math.max(5, Math.round(v * 0.08)) : v >= 20 ? 2 : 1) }}
         fill={`linear-gradient(to ${horizontal ? 'right' : 'top'}, #4f46e5, #818cf8)`}>
@@ -500,11 +506,11 @@ export const BrushSideSliders: React.FC<BrushSideSlidersProps & {
         </span>
       </BrushSlider>
       <div className={`bg-neutral-700 ${horizontal ? 'mx-1 my-1.5 w-px shrink-0' : 'mx-1.5 my-1 h-px'}`} />
-      <BrushSlider orientation={orientation} label="筆刷不透明度" position={opacity} valueText={`${Math.round(opacity * 100)}%`} onChange={(p) => onOpacity(Math.max(0.01, Math.round(p * 100) / 100))}
+      <BrushSlider orientation={orientation} label={t.studio.opacity} position={opacity} valueText={`${Math.round(opacity * 100)}%`} onChange={(p) => onOpacity(Math.max(0.01, Math.round(p * 100) / 100))}
         onDragChange={onOpacityDrag}
         wide={wide} bookmark={opacityBookmarks}
         exact={{ value: Math.round(opacity * 100), min: 1, max: 100, onCommit: (n) => onOpacity(n / 100), wheelStep: () => 2 }}
-        fill={`linear-gradient(to ${horizontal ? 'right' : 'top'}, transparent, ${color})`}>
+        trackColor={color}>
         <span className={`w-5 rounded-full border border-neutral-600 ${horizontal ? 'aspect-square shrink-0' : 'h-5'}`} aria-hidden="true"
           style={{
             width: horizontal ? Math.min(20, actualThickness - 4) : undefined,

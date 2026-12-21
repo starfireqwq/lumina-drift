@@ -9851,7 +9851,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         <div className="min-w-0 p-2">
           {isTouchCanvasMode && (
             <>
-              <MobileBrushSliders size={sizeValue} onSize={setSizeValue} opacity={brushProps.opacity}
+              <MobileBrushSliders size={sizeValue} onSize={setSizeValue} opacity={brushProps.opacity} color={brushProps.color}
                 onOpacity={(opacity) => handleBrushPropsChange({ opacity })} onSizeDrag={setSizeDragging} onOpacityDrag={setOpacityDragging} />
               {renderToolOptions(true)}
             </>
@@ -12139,7 +12139,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
           onToggleMinimal: () => workspaceModeActions.toggleMinimalMode(isPhone),
           onOpenMixPad: () => openPanelOrDrawer('color'),
         }}
-        brush={{ size: sizeValue, opacity: brushProps.opacity, flow: brushProps.flow, tipAngle: brushProps.tipAngle ?? 0 }}
+        brush={{ size: sizeValue, opacity: brushProps.opacity, flow: brushProps.flow, tipAngle: brushProps.tipAngle ?? 0, color: brushProps.color }}
         onBrushChange={({ size, ...rest }) => {
           if (size !== undefined) setSizeValue(size);
           if (Object.keys(rest).length) handleBrushPropsChange(rest);

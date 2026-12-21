@@ -118,8 +118,9 @@ export const PocketChrome: React.FC<PocketChromeProps> = ({
               max={100}
               value={Math.round(opacity * 100)}
               onChange={(e) => onOpacity(Number(e.target.value) / 100)}
-              className="h-20 w-4 cursor-pointer accent-sky-400"
-              style={{ writingMode: 'vertical-lr', direction: 'rtl' }}
+              data-opacity-track={color}
+              className="atelier-opacity-range h-20 w-5 cursor-pointer"
+              style={{ writingMode: 'vertical-lr', direction: 'rtl', ['--op-color' as string]: color, ['--op-dir' as string]: 'top' }}
             />
           </div>
         </div>

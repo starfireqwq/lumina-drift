@@ -53,6 +53,7 @@ function SliderRow({
   step = 1,
   suffix = '',
   testId,
+  trackColor,
   onChange,
   onRelease,
 }: {
@@ -63,6 +64,7 @@ function SliderRow({
   step?: number;
   suffix?: string;
   testId?: string;
+  trackColor?: string;
   onChange: (next: number) => void;
   onRelease: () => void;
 }) {
@@ -79,7 +81,9 @@ function SliderRow({
         onChange={(e) => onChange(Number(e.target.value))}
         onPointerUp={onRelease}
         onKeyUp={onRelease}
-        className="h-1.5 min-w-0 flex-1 accent-indigo-500"
+        data-opacity-track={trackColor}
+        style={trackColor ? { ['--op-color' as string]: trackColor } : undefined}
+        className={trackColor ? 'atelier-opacity-range min-w-0 flex-1' : 'h-1.5 min-w-0 flex-1 accent-indigo-500'}
       />
       <span className="w-10 shrink-0 text-right font-mono text-[10px] tabular-nums text-neutral-400">
         {Math.round(value * 10) / 10}{suffix}
@@ -355,7 +359,7 @@ export function LayerEffectsPopover({
                 />
                 <SliderRow
                   label={labels.opacity}
-                  value={Math.round(border.opacity * 100)}
+                  value={Math.round(border.opacity * 100)} trackColor={border.color}
                   min={0}
                   max={100}
                   suffix="%"
@@ -445,7 +449,7 @@ export function LayerEffectsPopover({
                 </div>
                 <SliderRow
                   label={labels.opacity}
-                  value={Math.round(shadow.opacity * 100)}
+                  value={Math.round(shadow.opacity * 100)} trackColor={shadow.color}
                   min={0}
                   max={100}
                   suffix="%"
@@ -524,7 +528,7 @@ export function LayerEffectsPopover({
                 </label>
                 <SliderRow
                   label={labels.opacity}
-                  value={Math.round(glow.opacity * 100)}
+                  value={Math.round(glow.opacity * 100)} trackColor={glow.color}
                   min={0}
                   max={100}
                   suffix="%"
@@ -596,7 +600,7 @@ export function LayerEffectsPopover({
                 </div>
                 <SliderRow
                   label={labels.opacity}
-                  value={Math.round(overlay.opacity * 100)}
+                  value={Math.round(overlay.opacity * 100)} trackColor={overlay.color}
                   min={0}
                   max={100}
                   suffix="%"

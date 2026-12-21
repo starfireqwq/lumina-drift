@@ -75,7 +75,9 @@ interface FloatingTrackProps {
   side: 'left' | 'right';
   position: number;
   valueText: string;
-  fill: string;
+  fill?: string;
+  /** An opacity slider: the whole track shows this colour from clear to solid */
+  trackColor?: string;
   previewDiameter?: number;
   previewColor?: string;
   onChange: (pos: number) => void;
@@ -91,6 +93,7 @@ const FloatingVerticalTrack: React.FC<FloatingTrackProps> = ({
   position,
   valueText,
   fill,
+  trackColor,
   previewDiameter,
   previewColor,
   onChange,
@@ -168,8 +171,9 @@ const FloatingVerticalTrack: React.FC<FloatingTrackProps> = ({
         }}
       >
         <div
-          className="absolute inset-x-0 bottom-0 rounded-full transition-[height] duration-75"
-          style={{ height: `${position * 100}%`, background: fill }}
+          className={`absolute inset-x-0 bottom-0 rounded-full ${trackColor ? 'atelier-opacity-track' : 'transition-[height] duration-75'}`}
+          style={trackColor ? { height: '100%', ['--op-color' as string]: trackColor } : { height: `${position * 100}%`, background: fill }}
+          {...(trackColor && { 'data-opacity-track': trackColor })}
         />
         <div
           className="absolute left-1/2 h-2.5 w-4 -translate-x-1/2 translate-y-1/2 rounded-full border border-white/90 bg-white shadow"
@@ -393,7 +397,7 @@ export const TouchSideIsland: React.FC<TouchSideIslandProps> = ({
         side={side}
         position={opacity}
         valueText={`${Math.round(opacity * 100)}%`}
-        fill={`linear-gradient(to top, transparent, ${color})`}
+        trackColor={color}
         onChange={(pos) => onOpacity(Math.max(0.01, Math.min(1, Math.round(pos * 100) / 100)))}
         bookmarks={opacityMarks}
         jumpLabel={t.sliderBookmarks.jump}

@@ -590,6 +590,24 @@ html[data-motion="off"] .atelier-filter-refine[data-on='true'] { opacity: .8; ba
 .atelier-filter-point-ring .sweep { opacity: 0; }
 @keyframes atelierPointIn { from { opacity: 0; scale: .7; } }
 @keyframes atelierPointSweep { 0% { stroke-dashoffset: 0; opacity: 0; } 15% { opacity: 1; } 100% { stroke-dashoffset: -100; opacity: 0; } }
+/* Opacity sliders show the colour they act on, from clear to solid over a checkerboard, so even black or
+   white can be read on any theme. --op-color: the colour, --op-dir: where solid is */
+.atelier-opacity-track, .atelier-opacity-range::-webkit-slider-runnable-track {
+  background: linear-gradient(to var(--op-dir, top), transparent, var(--op-color, #000)),
+    repeating-conic-gradient(#8b8b94 0% 25%, #d6d6dc 0% 50%) 0 0 / 8px 8px;
+}
+.atelier-opacity-range::-moz-range-track {
+  block-size: 12px; border-radius: 9999px;
+  background: linear-gradient(to var(--op-dir, right), transparent, var(--op-color, #000)),
+    repeating-conic-gradient(#8b8b94 0% 25%, #d6d6dc 0% 50%) 0 0 / 8px 8px;
+}
+.atelier-opacity-range { appearance: none; -webkit-appearance: none; background: transparent; --op-dir: right; }
+.atelier-opacity-range::-webkit-slider-runnable-track { block-size: 12px; border-radius: 9999px; box-shadow: inset 0 0 0 1px rgb(0 0 0 / .25); }
+.atelier-opacity-range::-webkit-slider-thumb {
+  -webkit-appearance: none; width: 18px; height: 18px; margin-block-start: -3px; border-radius: 9999px;
+  background: #fff; border: 1px solid rgb(0 0 0 / .35); box-shadow: 0 1px 3px rgb(0 0 0 / .4);
+}
+.atelier-opacity-range::-moz-range-thumb { width: 16px; height: 16px; border-radius: 9999px; background: #fff; border: 1px solid rgb(0 0 0 / .35); }
 /* Filter sliders that run both ways from 0: a tick in the middle, filled from there to the thumb */
 .atelier-bipolar-range { appearance: none; -webkit-appearance: none; background: transparent; }
 .atelier-bipolar-range::-webkit-slider-runnable-track {

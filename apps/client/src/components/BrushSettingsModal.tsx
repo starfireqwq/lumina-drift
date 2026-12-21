@@ -55,8 +55,8 @@ const CheckRow: React.FC<{ label: string; hint: string; setting: string; checked
   </label>
 );
 
-const Field: React.FC<{ label: string; hint: string; value: number; min: number; max: number; step?: number; format: (v: number) => string; onChange: (v: number) => void; sizeScale?: boolean }> = ({
-  label, hint, value, min, max, step = 1, format, onChange, sizeScale = false,
+const Field: React.FC<{ label: string; hint: string; value: number; min: number; max: number; step?: number; format: (v: number) => string; onChange: (v: number) => void; sizeScale?: boolean; trackColor?: string }> = ({
+  label, hint, value, min, max, step = 1, format, onChange, sizeScale = false, trackColor,
 }) => {
   const fieldRef = useRef<HTMLLabelElement>(null);
   useWheelStep(fieldRef, (steps) => {
@@ -73,7 +73,8 @@ const Field: React.FC<{ label: string; hint: string; value: number; min: number;
         <input type="range" min={0} max={1} step={0.002} value={sizeToSliderPos(value)} aria-valuetext={format(value)}
           onChange={(e) => onChange(sliderPosToSize(Number(e.target.value)))} aria-label={label} className="w-full" />
       ) : (
-        <input type="range" min={min} max={max} step={step} value={value} onChange={(e) => onChange(Number(e.target.value))} aria-label={label} className="w-full" />
+        <input type="range" min={min} max={max} step={step} value={value} onChange={(e) => onChange(Number(e.target.value))} aria-label={label}
+          data-opacity-track={trackColor} className={`w-full ${trackColor ? 'atelier-opacity-range' : ''}`} style={trackColor ? { ['--op-color' as string]: trackColor } : undefined} />
       )}
     </label>
   );
@@ -160,7 +161,7 @@ export const BrushSettingsModal: React.FC<BrushSettingsModalProps> = ({
           </section>
           <section className="space-y-2">
             <h3 className="text-xs font-semibold text-white">{t.studio.density}</h3>
-            <Field label={t.toolOptions.opacity} hint={t.studio.opacityHint} value={p.opacity} min={0.01} max={1} step={0.01} format={pct} onChange={(v) => onChange({ opacity: v })} />
+            <Field label={t.toolOptions.opacity} hint={t.studio.opacityHint} value={p.opacity} min={0.01} max={1} step={0.01} format={pct} trackColor={isEraser ? undefined : p.color} onChange={(v) => onChange({ opacity: v })} />
             {!isEraser && <>
               <Field label={t.toolOptions.flow} hint={t.studio.flowHint} value={p.flow} min={0.01} max={1} step={0.01} format={pct} onChange={(v) => onChange({ flow: v })} />
               <Field label={t.toolOptions.hardness} hint={t.studio.hardnessHint} value={p.hardness} min={0} max={1} step={0.01} format={pct} onChange={(v) => onChange({ hardness: v })} />

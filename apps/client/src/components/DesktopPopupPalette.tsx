@@ -68,7 +68,7 @@ export interface DesktopPopupPaletteProps {
   /** Touch long-press trigger prevents immediate accidental backdrop close on lift */
   triggerSource?: 'desktop' | 'touch';
   /** 筆刷快調 page */
-  brush?: { size: number; opacity: number; flow: number; tipAngle: number };
+  brush?: { size: number; opacity: number; flow: number; tipAngle: number; color?: string };
   onBrushChange?: (patch: Partial<{ size: number; opacity: number; flow: number; tipAngle: number }>) => void;
   /** 圖層 page */
   layers?: LayerModel[];
@@ -241,15 +241,16 @@ const readViewport = () => ({ width: window.innerWidth, height: window.innerHeig
 const focusStyle = 'focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white';
 const quickButtonStyle = `grid h-7 place-items-center rounded-full text-neutral-200 hover:bg-neutral-700 aria-pressed:bg-indigo-700 ${focusStyle}`;
 
-function PopupSlider({ label, title, value, min, max, step, display, testId, onChange }: {
-  label: string; title?: string; value: number; min: number; max: number; step: number; display: string; testId: string;
+function PopupSlider({ label, title, value, min, max, step, display, testId, trackColor, onChange }: {
+  label: string; title?: string; value: number; min: number; max: number; step: number; display: string; testId: string; trackColor?: string;
   onChange: (value: number) => void;
 }) {
   return (
     <label className="flex w-[164px] items-center gap-1.5 text-[10px] text-neutral-300" title={title ?? label}>
       <span className="w-12 shrink-0 truncate">{label}</span>
       <input type="range" min={min} max={max} step={step} value={value} data-testid={testId} aria-label={label}
-        className="h-1 min-w-0 flex-1 accent-indigo-400" onChange={(e) => onChange(Number(e.target.value))} />
+        data-opacity-track={trackColor} style={trackColor ? { ['--op-color' as string]: trackColor } : undefined}
+        className={trackColor ? 'atelier-opacity-range min-w-0 flex-1' : 'h-1 min-w-0 flex-1 accent-indigo-400'} onChange={(e) => onChange(Number(e.target.value))} />
       <span className="w-8 shrink-0 text-right tabular-nums text-neutral-400">{display}</span>
     </label>
   );
@@ -269,7 +270,7 @@ function PopupBrushPage({ brush, onBrushChange, onApplied }: {
         <PopupSlider label={studio.popupBrushSize} value={sizeToSliderPos(brush.size)} min={0} max={1} step={0.001}
           display={`${Math.round(brush.size)}`} testId="popup-brush-size" onChange={(v) => onBrushChange({ size: sliderPosToSize(v) })} />
         <PopupSlider label={studio.popupBrushOpacity} value={Math.round(brush.opacity * 100)} min={1} max={100} step={1}
-          display={`${Math.round(brush.opacity * 100)}%`} testId="popup-brush-opacity" onChange={(v) => onBrushChange({ opacity: v / 100 })} />
+          display={`${Math.round(brush.opacity * 100)}%`} testId="popup-brush-opacity" trackColor={brush.color} onChange={(v) => onBrushChange({ opacity: v / 100 })} />
         <PopupSlider label={studio.popupBrushFlow} value={Math.round(brush.flow * 100)} min={1} max={100} step={1}
           display={`${Math.round(brush.flow * 100)}%`} testId="popup-brush-flow" onChange={(v) => onBrushChange({ flow: v / 100 })} />
         <PopupSlider label={studio.popupBrushAngle} title={studio.popupBrushAngleHint} value={Math.round(brush.tipAngle)} min={-90} max={90} step={1}

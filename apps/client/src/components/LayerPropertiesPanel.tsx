@@ -70,6 +70,7 @@ function MiniSlider({
   step = 1,
   suffix = '',
   testId,
+  trackColor,
   onChange,
   onRelease,
 }: {
@@ -80,6 +81,7 @@ function MiniSlider({
   step?: number;
   suffix?: string;
   testId?: string;
+  trackColor?: string;
   onChange: (next: number) => void;
   onRelease?: () => void;
 }) {
@@ -96,7 +98,9 @@ function MiniSlider({
         onChange={(e) => onChange(Number(e.target.value))}
         onPointerUp={onRelease}
         onKeyUp={onRelease}
-        className="h-1.5 min-w-0 flex-1 accent-indigo-500"
+        data-opacity-track={trackColor}
+        style={trackColor ? { ['--op-color' as string]: trackColor } : undefined}
+        className={trackColor ? 'atelier-opacity-range min-w-0 flex-1' : 'h-1.5 min-w-0 flex-1 accent-indigo-500'}
       />
       <span className="w-9 shrink-0 text-right font-mono text-[10px] tabular-nums text-neutral-400">
         {Math.round(value * 10) / 10}{suffix}
@@ -376,7 +380,7 @@ export const LayerPropertiesPanel: React.FC<LayerPropertiesPanelProps> = ({
                   />
                   <MiniSlider
                     label={fxLabels.opacity}
-                    value={Math.round(border.opacity * 100)}
+                    value={Math.round(border.opacity * 100)} trackColor={border.color}
                     min={0}
                     max={100}
                     step={1}
@@ -434,7 +438,7 @@ export const LayerPropertiesPanel: React.FC<LayerPropertiesPanelProps> = ({
                             onChange={(offsetY) => updateShadow({ offsetY })} onRelease={() => commitEffects(draftRef.current)} />
                           <MiniSlider label={fxLabels.blur} value={shadow.blur} min={0} max={32} suffix="px"
                             onChange={(blur) => updateShadow({ blur })} onRelease={() => commitEffects(draftRef.current)} />
-                          <MiniSlider label={fxLabels.opacity} value={Math.round(shadow.opacity * 100)} min={0} max={100} suffix="%"
+                          <MiniSlider label={fxLabels.opacity} value={Math.round(shadow.opacity * 100)} trackColor={shadow.color} min={0} max={100} suffix="%"
                             onChange={(pct) => updateShadow({ opacity: pct / 100 })} onRelease={() => commitEffects(draftRef.current)} />
                         </>
                       )}
@@ -455,7 +459,7 @@ export const LayerPropertiesPanel: React.FC<LayerPropertiesPanelProps> = ({
                         <>
                           <MiniSlider label={fxLabels.radius} value={glow.radius} min={1} max={32} suffix="px"
                             onChange={(radius) => updateGlow({ radius })} onRelease={() => commitEffects(draftRef.current)} />
-                          <MiniSlider label={fxLabels.opacity} value={Math.round(glow.opacity * 100)} min={0} max={100} suffix="%"
+                          <MiniSlider label={fxLabels.opacity} value={Math.round(glow.opacity * 100)} trackColor={glow.color} min={0} max={100} suffix="%"
                             onChange={(pct) => updateGlow({ opacity: pct / 100 })} onRelease={() => commitEffects(draftRef.current)} />
                         </>
                       )}
@@ -474,7 +478,7 @@ export const LayerPropertiesPanel: React.FC<LayerPropertiesPanelProps> = ({
                       </div>
                       {draft.enabled && overlay.enabled && (
                         <>
-                          <MiniSlider label={fxLabels.opacity} value={Math.round(overlay.opacity * 100)} min={0} max={100} suffix="%"
+                          <MiniSlider label={fxLabels.opacity} value={Math.round(overlay.opacity * 100)} trackColor={overlay.color} min={0} max={100} suffix="%"
                             onChange={(pct) => updateOverlay({ opacity: pct / 100 })} onRelease={() => commitEffects(draftRef.current)} />
                           <select
                             disabled={!canEdit}
