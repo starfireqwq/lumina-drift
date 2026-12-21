@@ -285,10 +285,12 @@ export class QuickPinchTracker {
   private maxDist: number;
 
   static readonly WINDOW_MS = 90;
-  static readonly MAX_DURATION_MS = 420;
-  static readonly MIN_START_DIST = 60;
-  static readonly MAX_END_RATIO = 0.72;
-  static readonly SPEED_THRESHOLD = -1.75; // normalized spread per second
+  // An everyday zoom out closes a third of the spread in about 0.3 s; a snap closes half in under 0.25 s
+  static readonly MAX_DURATION_MS = 260;
+  static readonly MIN_START_DIST = 90;
+  static readonly MAX_END_RATIO = 0.55;
+  static readonly MIN_TRAVEL_PX = 64;
+  static readonly SPEED_THRESHOLD = -2.2; // normalized spread per second
 
   constructor(initialDist: number, now: number) {
     this.startDist = Math.max(1, initialDist);
@@ -322,7 +324,7 @@ export class QuickPinchTracker {
     const last = this.samples[this.samples.length - 1];
     if (!last) return false;
     const ratio = last.dist / this.startDist;
-    if (ratio > QuickPinchTracker.MAX_END_RATIO) return false;
+    if (ratio > QuickPinchTracker.MAX_END_RATIO || this.startDist - last.dist < QuickPinchTracker.MIN_TRAVEL_PX) return false;
 
     // Pick a reference sample ~40-90ms before the final sample to measure closing speed.
     let ref = this.samples[0];
@@ -335,7 +337,8 @@ export class QuickPinchTracker {
     const dtSec = Math.max(0.016, (last.time - ref.time) / 1000);
     const recentSpeed = ((last.dist - ref.dist) / this.startDist) / dtSec;
     const avgSpeed = ((last.dist - this.startDist) / this.startDist) / Math.max(0.03, totalDuration / 1000);
-    return recentSpeed <= QuickPinchTracker.SPEED_THRESHOLD || avgSpeed <= QuickPinchTracker.SPEED_THRESHOLD * 0.9;
+    // Fast all the way, and still closing as the fingers lift
+    return avgSpeed <= QuickPinchTracker.SPEED_THRESHOLD && recentSpeed <= QuickPinchTracker.SPEED_THRESHOLD * 0.5;
   }
 }
 

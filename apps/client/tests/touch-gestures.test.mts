@@ -138,6 +138,23 @@ test('QuickPinchTracker triggers fit on rapid inward pinch and rejects slow zoom
   bounce.record(120, 3140);
   assert.equal(bounce.shouldFitOnRelease(3150), false);
 
+  // Everyday brisk zoom out: a third to nearly half smaller in a moment, not a snap
+  for (const [end, ms] of [[160, 260], [130, 380], [150, 180], [125, 300]]) {
+    const zoom = new QuickPinchTracker(240, 5000);
+    for (let i = 1; i <= 8; i++) zoom.record(240 + (end - 240) * i / 8, 5000 + ms * i / 8);
+    assert.equal(zoom.shouldFitOnRelease(5000 + ms + 8), false, `240 to ${end} px in ${ms} ms only zooms`);
+  }
+  // Closed fast, then held still before lifting: the painter is looking at the result
+  const held = new QuickPinchTracker(240, 6000);
+  held.record(170, 6050);
+  held.record(100, 6110);
+  held.record(98, 6230);
+  assert.equal(held.shouldFitOnRelease(6240), false);
+  // A snap on a small phone
+  const snap = new QuickPinchTracker(180, 7000);
+  for (let i = 1; i <= 8; i++) snap.record(180 - 100 * i / 8, 7000 + 170 * i / 8);
+  assert.equal(snap.shouldFitOnRelease(7178), true);
+
   // Tiny initial finger distance rejected
   const tiny = new QuickPinchTracker(40, 4000);
   tiny.record(15, 4090);
