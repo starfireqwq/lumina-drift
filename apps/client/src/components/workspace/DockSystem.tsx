@@ -1,4 +1,4 @@
-import React, { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
+import React, { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { VH_UNIT } from '../../utils/viewportUnits';
 import { createPortal } from 'react-dom';
 import { ArrowLeftRight, ArrowUpDown, ChevronDown, ChevronRight, ChevronsLeft, ChevronsRight, Columns2, ExternalLink, GripHorizontal, GripVertical, Maximize2, Minimize2, MoreVertical, PanelBottom, PanelLeft, PanelRight, Square, Undo2, X } from 'lucide-react';
@@ -8,6 +8,7 @@ import {
   isToolDockPanel, MAX_DOCK_COLUMNS, panelColOf, PanelId, PanelPlace, type ToolDockPanelId, useDockDrawers, useDockLayout, useFloatsAllowed,
 } from './dockStore';
 import { getPanelDisplayTitle, renderPanelIcon } from './panelIcons';
+import { isAtSideEdge } from './touchFloatStore';
 import { getUiScale, useUiScale } from '../../theme/uiScale';
 import { useI18n } from '../../context/I18nContext';
 import { OverlayPresence } from '../OverlayPresence';
@@ -156,6 +157,15 @@ const isVisibleFloatMember = (layout: ReturnType<typeof getDockLayout>, id: Pane
 };
 
 /** What lies under the pointer for this drag (null: nowhere to drop, the drag is cancelled) */
+/** False in the layouts without docks (touch, 口袋, 極簡): a window dropped at the edge must not vanish into one */
+let docksShown = true;
+const DocklessContext = createContext(false);
+/** Windows float freely wherever there is no dock to hold them */
+const usePanelFloats = () => {
+  const allowed = useFloatsAllowed();
+  return useContext(DocklessContext) || allowed;
+};
+
 const findTarget = (x: number, y: number, source: DragSource, floats: boolean, exclude?: HTMLElement | null): DropTarget | null => {
   if (source.kind === 'rail') {
     const root = rectOf('[data-dock-root]');
@@ -195,6 +205,8 @@ const findTarget = (x: number, y: number, source: DragSource, floats: boolean, e
     const leader = layout.order.find((id) => isVisibleFloatMember(layout, id, winGroup));
     if (leader) return { kind: 'tab', group: winGroup, leader, zone: win.getBoundingClientRect() };
   }
+
+  if (!docksShown) return null;
 
   // 2. An existing dock: split into a new side column at left/right edges, merge over header/center, or insert vertically
   const dockEl = hit?.closest<HTMLElement>('[data-dock-side]');
@@ -483,10 +495,11 @@ const PanelMenu: React.FC<{ id: PanelId; place: PanelPlace; onClose?: () => void
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
   const layout = useDockLayout();
-  const floats = useFloatsAllowed();
+  const floats = usePanelFloats();
   const myGroup = layout.panels[id].group;
   // Other floating windows this panel can join as a tab (one entry per window, named by its tabs)
   const isTool = isToolDockPanel(id);
+  const dockless = useContext(DocklessContext);
   const windows = floats && !isTool ? Array.from(new Set(layout.order.filter((p) => !isToolDockPanel(p) && layout.panels[p].visible && layout.panels[p].place === 'float').map((p) => layout.panels[p].group)))
     .filter((g) => !(place === 'float' && g === myGroup))
     .map((g) => {
@@ -497,8 +510,8 @@ const PanelMenu: React.FC<{ id: PanelId; place: PanelPlace; onClose?: () => void
   const canMinimize = floats && !isTool;
   const leftCols = getSideDockColumns(layout, 'left');
   const rightCols = getSideDockColumns(layout, 'right');
-  const canNewLeftCol = leftCols.length > 0 && leftCols.length < MAX_DOCK_COLUMNS;
-  const canNewRightCol = rightCols.length > 0 && rightCols.length < MAX_DOCK_COLUMNS;
+  const canNewLeftCol = !dockless && leftCols.length > 0 && leftCols.length < MAX_DOCK_COLUMNS;
+  const canNewRightCol = !dockless && rightCols.length > 0 && rightCols.length < MAX_DOCK_COLUMNS;
   const ref = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -533,7 +546,7 @@ const PanelMenu: React.FC<{ id: PanelId; place: PanelPlace; onClose?: () => void
             top: Math.max(4, Math.min(anchor.bottom + 4, window.innerHeight - menuHeight - 4)),
             maxHeight: menuHeight,
           }}>
-          {PLACE_OPTIONS.filter((o) => (floats || o.place !== 'float') && (!isTool || o.place !== 'bottom')).map((o) => (
+          {!dockless && PLACE_OPTIONS.filter((o) => (floats || o.place !== 'float') && (!isTool || o.place !== 'bottom')).map((o) => (
             <button key={o.place} type="button" role="menuitemradio" aria-checked={place === o.place}
               onClick={() => { dockActions.moveTo(id, o.place); setOpen(false); }}
               className={`flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs ${place === o.place ? 'bg-indigo-600 text-white' : 'text-neutral-200 hover:bg-neutral-800'}`}>
@@ -691,7 +704,7 @@ const groupDockPanels = (panels: PanelDef[], layout: ReturnType<typeof useDockLa
 const DockedPanels: React.FC<{ stacks: ReturnType<typeof groupDockPanels>; vertical: boolean; place: DockSide }> = ({ stacks, vertical, place }) => {
   const { t } = useI18n();
   const layout = useDockLayout();
-  const floats = useFloatsAllowed();
+  const floats = usePanelFloats();
   const ref = useRef<HTMLDivElement>(null);
   return (
     <div ref={ref} className={`flex min-h-0 min-w-0 flex-1 ${vertical ? 'flex-col' : 'flex-row'}`}>
@@ -765,7 +778,7 @@ const SingleDockColumn: React.FC<{
   const { t } = useI18n();
   const layout = useDockLayout();
   const drawers = useDockDrawers();
-  const floats = useFloatsAllowed();
+  const floats = usePanelFloats();
   const ui = useUiScale();
   const suppressStripClickRef = useRef(false);
 
@@ -970,7 +983,7 @@ const SingleDockColumn: React.FC<{
 export const DockColumn: React.FC<{ side: 'left' | 'right'; panels: PanelDef[] }> = ({ side, panels }) => {
   const layout = useDockLayout();
   usePanelPopouts();
-  const floats = useFloatsAllowed();
+  const floats = usePanelFloats();
   const list = visiblePanels(panels, side, layout, floats);
   if (list.length === 0) return null;
 
@@ -999,7 +1012,7 @@ export const DockColumn: React.FC<{ side: 'left' | 'right'; panels: PanelDef[] }
 export const DockRow: React.FC<{ panels: PanelDef[] }> = ({ panels }) => {
   const layout = useDockLayout();
   usePanelPopouts();
-  const floats = useFloatsAllowed();
+  const floats = usePanelFloats();
   const ui = useUiScale();
   const list = visiblePanels(panels, 'bottom', layout, floats);
   if (list.length === 0) return null;
@@ -1091,7 +1104,7 @@ interface FloatingGroupProps {
 const FloatingPillGroup: React.FC<FloatingGroupProps & { groupState: FloatGroupState }> = ({ group, defs, zIndex, onFocus, groupState }) => {
   const { t } = useI18n();
   const layout = useDockLayout();
-  const floats = useFloatsAllowed();
+  const floats = usePanelFloats();
   const ui = useUiScale();
   const pillRef = useRef<HTMLElement>(null);
   const suppressClickRef = useRef(false);
@@ -1207,7 +1220,7 @@ const FloatingPillGroup: React.FC<FloatingGroupProps & { groupState: FloatGroupS
 const FloatingGroup: React.FC<FloatingGroupProps> = ({ group, defs, zIndex, onFocus }) => {
   const { t } = useI18n();
   const layout = useDockLayout();
-  const floats = useFloatsAllowed();
+  const floats = usePanelFloats();
   const leader = defs[0];
   const p = layout.panels[leader.id];
   const active = defs.find((d) => d.id === layout.activeTab[group]) ?? leader;
@@ -1217,6 +1230,7 @@ const FloatingGroup: React.FC<FloatingGroupProps> = ({ group, defs, zIndex, onFo
   const rectRef = useRef(rect);
   rectRef.current = rect;
   const sectionRef = useRef<HTMLElement>(null);
+  const dockless = useContext(DocklessContext);
 
   // A panel dropped as a new window brings its own rect
   useEffect(() => {
@@ -1245,7 +1259,10 @@ const FloatingGroup: React.FC<FloatingGroupProps> = ({ group, defs, zIndex, onFo
       const target = drag && ev.type !== 'pointercancel' ? findTarget(ev.clientX, ev.clientY, source, floats, el) : null;
       setDrag(null);
       if (target) applyDrop(source, target, { screenX: ev.screenX, screenY: ev.screenY });
-      else save();
+      else if (dockless && ev.type !== 'pointercancel' && isAtSideEdge(ev.clientX, window.innerWidth)) {
+        setRect(clampRect(start));
+        dockActions.minimizeFloatGroup(group, { x: ev.clientX < window.innerWidth / 2 ? 8 : window.innerWidth - 64, y: Math.max(56, ev.clientY - 20) });
+      } else save();
     });
   };
 
@@ -1307,7 +1324,7 @@ const FloatingGroup: React.FC<FloatingGroupProps> = ({ group, defs, zIndex, onFo
         )}
       </div>
       {!p.collapsed && EDGE_HANDLES.map((h) => (
-        <div key={h.edge} onPointerDown={resizeFrom(h.edge)} aria-hidden
+        <div key={h.edge} data-float-resize={h.edge} onPointerDown={resizeFrom(h.edge)} aria-hidden
           style={{ touchAction: 'none', cursor: h.cursor }} className={`absolute z-10 ${h.className}`} />
       ))}
     </section>
@@ -1336,7 +1353,7 @@ const returnPopoutAt = (id: PanelId, x: number, y: number, floats: boolean, requ
 
 const PopoutFrame: React.FC<{ def: PanelDef; win: Window }> = ({ def, win }) => {
   const { t } = useI18n();
-  const floats = useFloatsAllowed();
+  const floats = usePanelFloats();
   const dragBack = (e: React.PointerEvent) => {
     if (e.button !== 0) return;
     const el = e.currentTarget as HTMLElement;
@@ -1489,11 +1506,12 @@ const PanelPopoutHost: React.FC<{ panels: PanelDef[] }> = ({ panels }) => {
   );
 };
 
-export const FloatingPanels: React.FC<{ panels: PanelDef[]; popoutPanels?: PanelDef[] }> = ({ panels, popoutPanels = panels }) => {
+export const FloatingPanels: React.FC<{ panels: PanelDef[]; popoutPanels?: PanelDef[]; docks?: boolean }> = ({ panels, popoutPanels = panels, docks = true }) => {
   const layout = useDockLayout();
   usePanelPopouts();
   currentPanelDefs = popoutPanels;
-  const floats = useFloatsAllowed();
+  docksShown = docks;
+  const floats = useFloatsAllowed() || !docks;
   const list = visiblePanels(panels, 'float', layout, floats);
   const groups = new Map<string, PanelDef[]>();
   for (const def of list) {
@@ -1502,7 +1520,7 @@ export const FloatingPanels: React.FC<{ panels: PanelDef[]; popoutPanels?: Panel
   }
   const [front, setFront] = useState<string | null>(null);
   return (
-    <>
+    <DocklessContext.Provider value={!docks}>
       {Array.from(groups.entries()).map(([group, defs], i) => {
         const groupState = getFloatGroupState(layout, group);
         const props = { group, defs, zIndex: front === group ? 46 : 40 + i, onFocus: () => setFront(group) };
@@ -1512,12 +1530,15 @@ export const FloatingPanels: React.FC<{ panels: PanelDef[]; popoutPanels?: Panel
       })}
       <DockDragLayer />
       <PanelPopoutHost panels={floats ? popoutPanels : []} />
-    </>
+    </DocklessContext.Provider>
   );
 };
 
 /** Phone & non-desktop tablet layout: one panel at a time in a frosted slide-up or slide-out drawer. */
 export type MobilePanelDef = Omit<PanelDef, 'id'> & { id: PanelId | 'toolPicker' };
+
+/** How far the drawer's title is pulled before the panel comes loose */
+const PULL_OUT_PX = 44;
 
 export const MobilePanelSheet: React.FC<{
   def: MobilePanelDef | null;
@@ -1525,14 +1546,17 @@ export const MobilePanelSheet: React.FC<{
   quickTabs?: Array<{ id: MobilePanelDef['id']; label: string; icon: React.ReactNode }>;
   onSelectTab?: (id: MobilePanelDef['id']) => void;
   canFloat?: boolean;
-  onDetachFloat?: (id: PanelId) => void;
-  onMinimizePill?: (id: PanelId) => void;
+  /** Out of the drawer into a window of its own (`at`: where the finger let go) */
+  onDetachFloat?: (id: PanelId, at?: { x: number; y: number }) => void;
+  onMinimizePill?: (id: PanelId, at?: { x: number; y: number }) => void;
   onClose: () => void;
 }> = ({ def, placement = 'bottom', quickTabs, onSelectTab, canFloat = false, onDetachFloat, onMinimizePill, onClose }) => {
   const { t } = useI18n();
   const [dragOffset, setDragOffset] = useState(0);
   const [sheetMode, setSheetMode] = useState<'drawer' | 'split' | 'fullscreen'>('drawer');
   const dragRef = useRef<{ pointerId: number; start: number } | null>(null);
+  // Pulled out of the drawer (up, or away from the edge it sits on): follows the finger until it lets go
+  const [pull, setPull] = useState<{ x: number; y: number } | null>(null);
 
   useEffect(() => {
     if (!def) { setSheetMode('drawer'); return; }
@@ -1544,6 +1568,7 @@ export const MobilePanelSheet: React.FC<{
   const isRight = placement === 'right';
   const isSplit = sheetMode === 'split';
   const isFullscreen = sheetMode === 'fullscreen';
+  const canPull = canFloat && def.id !== 'toolPicker' && Boolean(onDetachFloat);
 
   const onGripDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (isFullscreen) return;
@@ -1557,6 +1582,7 @@ export const MobilePanelSheet: React.FC<{
     if (!drag || drag.pointerId !== e.pointerId) return;
     const delta = (isRight ? e.clientX : e.clientY) - drag.start;
     setDragOffset(Math.max(0, delta));
+    setPull(canPull && delta < -PULL_OUT_PX ? { x: e.clientX, y: e.clientY } : null);
   };
   const onGripUp = (e: React.PointerEvent<HTMLDivElement>) => {
     const drag = dragRef.current;
@@ -1565,7 +1591,13 @@ export const MobilePanelSheet: React.FC<{
     try { e.currentTarget.releasePointerCapture(e.pointerId); } catch { /* ignore */ }
     const delta = (isRight ? e.clientX : e.clientY) - drag.start;
     setDragOffset(0);
+    setPull(null);
     if (delta > 68) onClose();
+    else if (canPull && delta < -PULL_OUT_PX) {
+      const at = { x: e.clientX, y: e.clientY };
+      if (isAtSideEdge(at.x, window.innerWidth)) onMinimizePill?.(def.id as PanelId, { x: at.x < window.innerWidth / 2 ? 8 : window.innerWidth - 64, y: Math.max(56, at.y - 20) });
+      else onDetachFloat?.(def.id as PanelId, at);
+    }
   };
 
   const sheetClasses = isFullscreen
@@ -1613,7 +1645,7 @@ export const MobilePanelSheet: React.FC<{
           onPointerDown={onGripDown}
           onPointerMove={onGripMove}
           onPointerUp={onGripUp}
-          onPointerCancel={() => { dragRef.current = null; setDragOffset(0); }}
+          onPointerCancel={() => { dragRef.current = null; setDragOffset(0); setPull(null); }}
         >
           {!isRight && !isFullscreen && <div className="mx-auto mt-2 h-1 w-10 rounded-full bg-neutral-500/50" />}
           <div className="flex h-11 shrink-0 items-center gap-1 border-b border-neutral-700/70 px-3 text-sm font-semibold text-neutral-100">
@@ -1694,6 +1726,14 @@ export const MobilePanelSheet: React.FC<{
         )}
         <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden">{def.render()}</div>
       </div>
+      {pull && (
+        <div aria-hidden data-testid="drawer-pull-ghost"
+          className="atelier-popover pointer-events-none fixed z-[70] flex -translate-x-1/2 -translate-y-full items-center gap-1.5 whitespace-nowrap rounded-full px-3 py-2 text-xs font-medium text-neutral-100 shadow-xl"
+          style={{ left: Math.max(96, Math.min(window.innerWidth - 96, pull.x)), top: Math.max(48, pull.y - 18) }}>
+          <span className="text-indigo-400 [&>svg]:h-4 [&>svg]:w-4">{def.icon}</span>
+          {isAtSideEdge(pull.x, window.innerWidth) ? t.workspaceModes.drawerMinimizePill : t.workspaceModes.drawerFloat}
+        </div>
+      )}
     </div>
   );
 };

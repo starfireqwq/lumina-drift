@@ -217,6 +217,7 @@ import { UserListPanel } from './UserListPanel';
 import { ToolRail } from './workspace/ToolRail';
 import { BrushSideSliders, MobileBrushSliders } from './workspace/BrushSideSliders';
 import { BezierMode, SelectionMode, ToolOptionsBar } from './workspace/ToolOptionsBar';
+import { ballFromDrawer, floatFromDrawer, forgetTouchFloat, useTouchFloats } from './workspace/touchFloatStore';
 import { DockColumn, DockRow, FloatingPanels, MobilePanelSheet, type MobilePanelDef, PanelDef, ToolDockSlot } from './workspace/DockSystem';
 import { dialogPopoutWindow } from './workspace/panelPopout';
 import { PanelWindowPortal } from './workspace/PanelWindowPortal';
@@ -780,17 +781,21 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   });
   const railRight = !isTouchCanvasMode && dockLayout.railSide === 'right';
   const [mobileSheet, setMobileSheet] = useState<MobilePanelDef['id'] | null>(null);
+  const touchFloats = useTouchFloats();
   const openMobileSheet = (id: MobilePanelDef['id']) => {
-    if (dockLayout.panels.members.visible) dockActions.hide('members');
-    if (dockLayout.panels.oplog.visible) dockActions.hide('oplog');
-    if (id === 'subView') dockActions.show('subView');
-    else if (dockLayout.panels.subView.visible) dockActions.hide('subView');
-    if (id === 'autoActions') dockActions.show('autoActions');
-    else if (dockLayout.panels.autoActions.visible) dockActions.hide('autoActions');
-    if (id === 'mirrorView') dockActions.show('mirrorView');
-    else if (dockLayout.panels.mirrorView.visible) dockActions.hide('mirrorView');
-    if (id === 'history') dockActions.show('history');
-    else if (dockLayout.panels.history.visible) dockActions.hide('history');
+    if (id !== 'toolPicker' && touchFloats.includes(id)) {
+      // Already out as a window or ball: bring that one up instead of a second copy in the drawer
+      if (dockLayout.panels[id].visible) {
+        setMobileSheet(null);
+        dockActions.activate(id);
+        return;
+      }
+      forgetTouchFloat(id);
+    }
+    for (const other of ['members', 'oplog', 'subView', 'autoActions', 'mirrorView', 'history'] as const) {
+      if (other === id && other !== 'members' && other !== 'oplog') dockActions.show(other);
+      else if (dockLayout.panels[other].visible && !touchFloats.includes(other)) dockActions.hide(other);
+    }
     setMobileSheet(id);
   };
   const closeMobileSheet = () => {
@@ -808,36 +813,36 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   const autoActionsPanelVisible = dockLayout.panels.autoActions.visible;
   useEffect(() => {
     if (!isTouchCanvasMode) return;
-    if (membersPanelVisible) setMobileSheet('members');
+    if (membersPanelVisible && !touchFloats.includes('members')) setMobileSheet('members');
     else setMobileSheet((curr) => (curr === 'members' ? null : curr));
-  }, [isTouchCanvasMode, membersPanelVisible]);
+  }, [isTouchCanvasMode, membersPanelVisible, touchFloats]);
   useEffect(() => {
     if (!isTouchCanvasMode) return;
-    if (oplogPanelVisible) setMobileSheet('oplog');
+    if (oplogPanelVisible && !touchFloats.includes('oplog')) setMobileSheet('oplog');
     else setMobileSheet((curr) => (curr === 'oplog' ? null : curr));
-  }, [isTouchCanvasMode, oplogPanelVisible]);
+  }, [isTouchCanvasMode, oplogPanelVisible, touchFloats]);
   useEffect(() => {
     if (!isTouchCanvasMode) return;
-    if (subViewPanelVisible) setMobileSheet('subView');
+    if (subViewPanelVisible && !touchFloats.includes('subView')) setMobileSheet('subView');
     else setMobileSheet((curr) => (curr === 'subView' ? null : curr));
-  }, [isTouchCanvasMode, subViewPanelVisible]);
+  }, [isTouchCanvasMode, subViewPanelVisible, touchFloats]);
   useEffect(() => {
     if (!isTouchCanvasMode) return;
-    if (autoActionsPanelVisible) setMobileSheet('autoActions');
+    if (autoActionsPanelVisible && !touchFloats.includes('autoActions')) setMobileSheet('autoActions');
     else setMobileSheet((curr) => (curr === 'autoActions' ? null : curr));
-  }, [isTouchCanvasMode, autoActionsPanelVisible]);
+  }, [isTouchCanvasMode, autoActionsPanelVisible, touchFloats]);
   const historyPanelVisible = dockLayout.panels.history.visible;
   useEffect(() => {
     if (!isTouchCanvasMode) return;
-    if (historyPanelVisible) setMobileSheet('history');
+    if (historyPanelVisible && !touchFloats.includes('history')) setMobileSheet('history');
     else setMobileSheet((curr) => (curr === 'history' ? null : curr));
-  }, [isTouchCanvasMode, historyPanelVisible]);
+  }, [isTouchCanvasMode, historyPanelVisible, touchFloats]);
   const mirrorViewPanelVisible = dockLayout.panels.mirrorView.visible;
   useEffect(() => {
     if (!isTouchCanvasMode) return;
-    if (mirrorViewPanelVisible) setMobileSheet('mirrorView');
+    if (mirrorViewPanelVisible && !touchFloats.includes('mirrorView')) setMobileSheet('mirrorView');
     else setMobileSheet((curr) => (curr === 'mirrorView' ? null : curr));
-  }, [isTouchCanvasMode, mirrorViewPanelVisible]);
+  }, [isTouchCanvasMode, mirrorViewPanelVisible, touchFloats]);
 
   const workspaceRef = useRef<HTMLDivElement>(null);
   const hasCanvas = Boolean(canvas);
@@ -11989,19 +11994,22 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       </div>
 
       {/* Floating windows: seamlessly available in professional desktop, tablet-minimal, and desktop-minimal modes */}
-      <FloatingPanels panels={chrome.showFloatingPanels ? panelDefs : []} popoutPanels={chrome.showPopoutPanels ? panelDefs : []} />
+      <FloatingPanels docks={showDesktopDocks} popoutPanels={chrome.showPopoutPanels ? panelDefs : []}
+        panels={!chrome.showFloatingPanels ? []
+          : isTouchCanvasMode || workspaceModeState.mode === 'pocket' ? panelDefs.filter((def) => touchFloats.includes(def.id))
+            : showDesktopDocks ? panelDefs : panelDefs.filter((def) => def.id !== mobileSheet)} />
       <ColorDropOverlay controller={colorDrop} />
       <MobilePanelSheet
         def={!canvasFullscreen && (isTouchCanvasMode || workspaceModeState.mode !== 'professional') ? mobilePanel : null}
         placement={chrome.drawerPlacement}
         canFloat={chrome.showFloatingPanels}
-        onDetachFloat={(id) => {
+        onDetachFloat={(id, at) => {
           closeMobileSheet();
-          dockActions.moveTo(id, 'float');
+          floatFromDrawer(id, at);
         }}
-        onMinimizePill={(id) => {
+        onMinimizePill={(id, at) => {
           closeMobileSheet();
-          dockActions.minimizePanelToPill(id);
+          ballFromDrawer(id, at);
         }}
         quickTabs={[
           { id: 'toolPicker', label: t.navbar.tools, icon: <Grid2x2 /> },

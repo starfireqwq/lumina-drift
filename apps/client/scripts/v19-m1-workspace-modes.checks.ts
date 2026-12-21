@@ -177,7 +177,7 @@ const visPocket = resolveWorkspaceChromeVisibility({
 });
 assert.equal(visPocket.showPocketChrome, true);
 assert.equal(visPocket.showLegacyTouchChrome, false);
-assert.equal(visPocket.showFloatingPanels, false);
+assert.equal(visPocket.showFloatingPanels, true); // panels pulled out of the drawer float in every mode
 assert.equal(visPocket.drawerPlacement, 'bottom');
 
 const visDesktopMin = resolveWorkspaceChromeVisibility({

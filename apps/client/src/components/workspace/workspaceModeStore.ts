@@ -265,7 +265,7 @@ export function resolveWorkspaceChromeVisibility(params: {
         showLeftToolRail: !isTouchCanvasMode,
         showSideSliders: !isTouchCanvasMode,
         showDesktopDocks: !isTouchCanvasMode,
-        showFloatingPanels: !isTouchCanvasMode,
+        showFloatingPanels: true,
         showPopoutPanels: !isTouchCanvasMode,
         showStatusBar: !simpleModeActive,
         showLegacyTouchChrome: isTouchCanvasMode,
@@ -275,7 +275,7 @@ export function resolveWorkspaceChromeVisibility(params: {
     case 'tablet-minimal':
       return { ...hidden, showFloatingPanels: true, showPopoutPanels: !isPhone, showTabletMinimalChrome: true };
     case 'pocket':
-      return { ...hidden, showPocketChrome: true };
+      return { ...hidden, showFloatingPanels: true, showPocketChrome: true };
     case 'desktop-minimal': {
       const { modules } = desktopMinimal;
       return {

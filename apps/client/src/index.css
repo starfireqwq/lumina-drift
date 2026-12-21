@@ -244,6 +244,12 @@ html[data-motion="off"] .atelier-startup-splash {
   backdrop-filter: var(--surface-backdrop);
 }
 .atelier-window { border-radius: 10px; }
+/* Fingers need more to hold on to than a mouse: bigger title-bar buttons and corners */
+@media (pointer: coarse) {
+  .atelier-window > div:first-child > div:first-child { min-height: 38px; }
+  .atelier-window > div:first-child > div:first-child .atelier-icon-btn { min-width: 32px; min-height: 32px; }
+  .atelier-window > [data-float-resize='rb'], .atelier-window > [data-float-resize='lb'] { width: 26px; height: 26px; }
+}
 @keyframes atelierMenuIn { from { opacity: 0; transform: translateY(-4px) scale(.98); } to { opacity: 1; transform: none; } }
 html[data-motion="on"] .atelier-menu-in { animation: atelierMenuIn .14s cubic-bezier(.2, .8, .3, 1); transform-origin: top; }
 
