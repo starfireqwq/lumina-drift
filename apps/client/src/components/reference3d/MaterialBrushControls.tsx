@@ -12,6 +12,7 @@ import {
   useSurfaceMaterial,
   type MaterialBrushPreset,
 } from '../../engine/materialBrush';
+import { FOIL_ENV_PRESETS, type FoilEnvPresetId } from '../../engine/foilEnvReflection';
 import { scene3dStore } from '../../engine/reference3d/scene3dStore';
 import { useScene3D } from './scene3dHooks';
 
@@ -224,20 +225,56 @@ export function MaterialBrushControls({
         {sliderRow(mb.smoothnessLabel, mat.smoothness, (v) => materialBrushStore.update({ enabled: true, presetId: 'custom', smoothness: v }))}
         {sliderRow(mb.bumpLabel, mat.bump, (v) => materialBrushStore.update({ enabled: true, presetId: 'custom', bump: v }))}
         {sliderRow(mb.foilGrainLabel, mat.foilGrain, (v) => materialBrushStore.update({ enabled: true, presetId: 'custom', foilGrain: v }))}
-        {!in3DPanel && mat.preview2D && (
-          <label className="flex items-center gap-2 text-[10px] text-neutral-300">
-            <span className="w-20 shrink-0 text-neutral-400">{mb.lightAngleLabel}</span>
-            <input
-              type="range"
-              min={-180}
-              max={180}
-              step={2}
-              value={Math.round(scene3d.light.azimuth)}
-              onChange={(e) => scene3dStore.update((d) => { d.light.azimuth = Number(e.target.value); }, { checkpoint: false })}
-              className="flex-1 accent-amber-400"
-            />
-            <span className="w-8 text-right text-neutral-400">{Math.round(scene3d.light.azimuth)}°</span>
-          </label>
+        {mat.enabled && mat.metallic >= 0.15 && (
+          <div className="space-y-1 border-t border-neutral-800/70 pt-1.5">
+            <div className="flex items-center justify-between gap-2 text-[10px]">
+              <span className="shrink-0 text-neutral-400">{mb.envPresetLabel}</span>
+              <select
+                data-testid="mat-env-preset"
+                value={mat.envPreset}
+                onChange={(e) => materialBrushStore.update({ envPreset: e.target.value as FoilEnvPresetId })}
+                className="atelier-field h-6 min-w-0 flex-1 px-1.5 text-[10px]"
+              >
+                {FOIL_ENV_PRESETS.map((envId) => (
+                  <option key={envId} value={envId}>
+                    {mb.envPresets[envId]}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <label className="flex items-center gap-2 text-[10px] text-neutral-300">
+              <span className="w-20 shrink-0 text-neutral-400">{mb.lightAngleLabel}</span>
+              <input
+                type="range"
+                data-testid="mat-light-angle"
+                min={-180}
+                max={180}
+                step={2}
+                value={Math.round(mat.lightAngle)}
+                onChange={(e) => {
+                  const angle = Number(e.target.value);
+                  materialBrushStore.update({ lightAngle: angle });
+                  scene3dStore.update((d) => { d.light.azimuth = angle; }, { checkpoint: false });
+                }}
+                className="flex-1 accent-amber-400"
+              />
+              <span className="w-8 text-right text-neutral-400">{Math.round(mat.lightAngle)}°</span>
+            </label>
+            <label className="flex items-center gap-2 text-[10px] text-neutral-300">
+              <span className="w-20 shrink-0 text-neutral-400">{mb.lightTiltLabel}</span>
+              <input
+                type="range"
+                data-testid="mat-light-tilt"
+                min={-1}
+                max={1}
+                step={0.02}
+                value={mat.lightTilt}
+                onChange={(e) => materialBrushStore.update({ lightTilt: Number(e.target.value) })}
+                className="flex-1 accent-amber-400"
+              />
+              <span className="w-8 text-right text-neutral-400">{Math.round(mat.lightTilt * 100)}%</span>
+            </label>
+          </div>
         )}
       </div>
     </div>

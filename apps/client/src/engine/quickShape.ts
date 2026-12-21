@@ -1,15 +1,16 @@
 export type QuickShapeKind =
-  | 'line' | 'arc' | 'curve' | 'polyline'
-  | 'circle' | 'ellipse' | 'rectangle' | 'square' | 'quadrilateral' | 'triangle' | 'polygon';
+  | 'line' | 'arc' | 'curve' | 'polyline' | 'arrow'
+  | 'circle' | 'ellipse' | 'rectangle' | 'square' | 'quadrilateral' | 'triangle' | 'polygon' | 'star' | 'heart';
 
 /** Every kind, in the order the settings list and the candidate bar show them */
 export const QUICK_SHAPE_KINDS: readonly QuickShapeKind[] = [
-  'line', 'arc', 'curve', 'polyline', 'circle', 'ellipse', 'rectangle', 'square', 'quadrilateral', 'triangle', 'polygon',
+  'line', 'arc', 'curve', 'polyline', 'arrow',
+  'circle', 'ellipse', 'rectangle', 'square', 'quadrilateral', 'triangle', 'polygon', 'star', 'heart',
 ];
 
 /** Open kinds end where they start nowhere; the rest are drawn as one closed loop */
 export const isClosedQuickShapeKind = (kind: QuickShapeKind) =>
-  kind !== 'line' && kind !== 'arc' && kind !== 'curve' && kind !== 'polyline';
+  kind !== 'line' && kind !== 'arc' && kind !== 'curve' && kind !== 'polyline' && kind !== 'arrow';
 
 export interface QuickShapePoint {
   x: number;
@@ -34,6 +35,12 @@ export type QuickShapeCandidate = { score: number } & (
   | { kind: 'polyline'; points: Point[] }
   /** A smooth spline through every point (the nodes the user drags) */
   | { kind: 'curve'; points: Point[] }
+  /** Shaft with directional arrowhead wings */
+  | { kind: 'arrow'; start: Point; end: Point; headLength: number; headWidth: number; points: Point[] }
+  /** Regular 5-point star (alternating outer/inner corners) */
+  | { kind: 'star'; center: Point; outerRadius: number; innerRadius: number; pointsCount: number; rotation: number; corners: Point[] }
+  /** Parametric symmetrical heart */
+  | { kind: 'heart'; center: Point; rx: number; ry: number; rotation: number; corners: Point[] }
 );
 
 const TAU = 2 * Math.PI;
@@ -659,6 +666,237 @@ export function rectangleCorners(center: Point, width: number, height: number, r
   }) as Quad;
 }
 
+export function buildStarCorners(
+  center: Point,
+  outerRadius: number,
+  innerRadius: number,
+  rotation: number,
+  pointsCount = 5,
+): Point[] {
+  const count = Math.max(3, Math.round(pointsCount));
+  const total = count * 2;
+  const corners: Point[] = [];
+  for (let i = 0; i < total; i++) {
+    const r = i % 2 === 0 ? outerRadius : innerRadius;
+    const angle = rotation + (i * TAU) / total;
+    corners.push(polar(center, r, angle));
+  }
+  return corners;
+}
+
+export function buildHeartCorners(
+  center: Point,
+  rx: number,
+  ry: number,
+  rotation: number,
+  segments = 44,
+): Point[] {
+  const raw: Point[] = [];
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+  for (let i = 0; i < segments; i++) {
+    const t = (i / segments) * TAU;
+    const x = 16 * Math.pow(Math.sin(t), 3);
+    const y = -(13 * Math.cos(t) - 5 * Math.cos(2 * t) - 2 * Math.cos(3 * t) - Math.cos(4 * t));
+    if (x < minX) minX = x; if (x > maxX) maxX = x;
+    if (y < minY) minY = y; if (y > maxY) maxY = y;
+    raw.push({ x, y });
+  }
+  const cx = (minX + maxX) / 2;
+  const cy = (minY + maxY) / 2;
+  const halfW = Math.max(1e-6, (maxX - minX) / 2);
+  const halfH = Math.max(1e-6, (maxY - minY) / 2);
+  return raw.map((p) => {
+    const scaled = { x: ((p.x - cx) / halfW) * rx, y: ((p.y - cy) / halfH) * ry };
+    const r = rotate(scaled, rotation);
+    return { x: center.x + r.x, y: center.y + r.y };
+  });
+}
+
+export function buildArrowPoints(
+  start: Point,
+  end: Point,
+  headLength?: number,
+  headWidth?: number,
+): Point[] {
+  const shaft = distance(start, end);
+  if (shaft < 1e-6) return [start, end];
+  const ang = direction(start, end);
+  const hLen = headLength ?? clamp(shaft * 0.28, 0.06, shaft * 0.45);
+  const hWid = headWidth ?? hLen * 0.72;
+  const base = polar(end, -hLen, ang);
+  const perpX = -Math.sin(ang) * hWid;
+  const perpY = Math.cos(ang) * hWid;
+  const leftWing = { x: base.x + perpX, y: base.y + perpY };
+  const rightWing = { x: base.x - perpX, y: base.y - perpY };
+  return [start, end, leftWing, end, rightWing];
+}
+
+function fitStar(loop: readonly Point[], trace: readonly Point[], strict: boolean): Extract<QuickShapeCandidate, { kind: 'star' }> | null {
+  if (loop.length < 16) return null;
+  const center = meanPoint(loop);
+  const radii = loop.map((p) => distance(p, center));
+  let maxR = 0;
+  let minR = Infinity;
+  let maxIdx = 0;
+  for (let i = 0; i < radii.length; i++) {
+    if (radii[i] > maxR) { maxR = radii[i]; maxIdx = i; }
+    if (radii[i] < minR) minR = radii[i];
+  }
+  if (maxR < 0.08) return null;
+  const ratio = minR / maxR;
+  if (strict && (ratio > 0.72 || ratio < 0.14)) return null;
+
+  const baseAngle = direction(center, loop[maxIdx]);
+  const innerRatio = clamp(strict ? ratio : 0.42, 0.28, 0.56);
+  let bestScore = -1;
+  let best: Extract<QuickShapeCandidate, { kind: 'star' }> | null = null;
+  const stepCount = strict ? 12 : 6;
+  for (let k = 0; k < stepCount; k++) {
+    const rot = baseAngle + ((k - stepCount / 2) * (TAU / 5)) / stepCount;
+    const corners = buildStarCorners(center, maxR * 0.96, maxR * innerRatio, rot, 5);
+    const err = polygonErrors(trace, corners);
+    // Bidirectional coverage check: every star tip must be reasonably close to the drawn trace
+    let tipErr = 0;
+    for (let i = 0; i < corners.length; i += 2) {
+      let dMin = Infinity;
+      for (let j = 0; j < trace.length; j++) {
+        const d = distance(corners[i], trace[j]);
+        if (d < dMin) dMin = d;
+      }
+      tipErr += dMin;
+    }
+    const meanTipErr = tipErr / 5;
+    const combined = err.combined * 0.65 + meanTipErr * 0.65;
+    const sc = quality(combined);
+    if (sc > bestScore) {
+      bestScore = sc;
+      best = {
+        kind: 'star',
+        center,
+        outerRadius: maxR * 0.96,
+        innerRadius: maxR * innerRatio,
+        pointsCount: 5,
+        rotation: rot,
+        corners,
+        score: sc,
+      };
+    }
+  }
+  if (!best) return null;
+  if (strict && best.score < 1 - 0.145 * tol) return null;
+  return best;
+}
+
+function fitHeart(loop: readonly Point[], trace: readonly Point[], strict: boolean): Extract<QuickShapeCandidate, { kind: 'heart' }> | null {
+  if (loop.length < 16) return null;
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+  for (const p of loop) {
+    if (p.x < minX) minX = p.x; if (p.x > maxX) maxX = p.x;
+    if (p.y < minY) minY = p.y; if (p.y > maxY) maxY = p.y;
+  }
+  const rx = (maxX - minX) / 2;
+  const ry = (maxY - minY) / 2;
+  if (rx < 0.08 || ry < 0.08) return null;
+  const aspect = Math.max(rx, ry) / Math.min(rx, ry);
+  if (strict && aspect > 1.85) return null;
+  const center = { x: (minX + maxX) / 2, y: (minY + maxY) / 2 };
+
+  let best: Extract<QuickShapeCandidate, { kind: 'heart' }> | null = null;
+  const angles = strict ? [-0.35, -0.18, 0, 0.18, 0.35] : [0];
+  for (const rot of angles) {
+    const corners = buildHeartCorners(center, rx, ry, rot, 40);
+    const err = polygonErrors(trace, corners);
+    // Check top cleft & bottom tip presence in strict mode so circles/triangles don't trigger heart
+    if (strict) {
+      const topCleft = corners[0];
+      const bottomTip = corners[20];
+      let dTop = Infinity;
+      let dBot = Infinity;
+      for (const p of trace) {
+        const dt = distance(p, topCleft);
+        const db = distance(p, bottomTip);
+        if (dt < dTop) dTop = dt;
+        if (db < dBot) dBot = db;
+      }
+      if (dTop > Math.max(rx, ry) * 0.28 || dBot > Math.max(rx, ry) * 0.28) continue;
+    }
+    const sc = quality(err.combined);
+    if (!best || sc > best.score) {
+      best = { kind: 'heart', center, rx, ry, rotation: rot, corners, score: sc };
+    }
+  }
+  if (!best) return null;
+  if (strict && best.score < 1 - 0.125 * tol) return null;
+  return best;
+}
+
+function forcedArrow(points: readonly Point[]): Extract<QuickShapeCandidate, { kind: 'arrow' }> | null {
+  if (points.length < 2) return null;
+  const start = points[0];
+  const end = points[points.length - 1];
+  const shaft = distance(start, end);
+  if (shaft < 0.05) return null;
+  const headLength = clamp(shaft * 0.26, 0.06, shaft * 0.42);
+  const headWidth = headLength * 0.7;
+  const arrowPts = buildArrowPoints(start, end, headLength, headWidth);
+  const score = quality(errors(points, (p) => {
+    let best = Infinity;
+    for (let i = 0; i < arrowPts.length - 1; i++) {
+      const d = pointToSegment(p, arrowPts[i], arrowPts[i + 1]);
+      if (d < best) best = d;
+    }
+    return best;
+  }).combined);
+  return { kind: 'arrow', start, end, headLength, headWidth, points: arrowPts, score };
+}
+
+function recognizeArrow(points: readonly Point[]): Extract<QuickShapeCandidate, { kind: 'arrow' }> | null {
+  if (points.length < 6) return null;
+  const start = points[0];
+  // Find the farthest point from start (the candidate arrow tip)
+  let tipIdx = 0;
+  let maxDist = 0;
+  for (let i = 1; i < points.length; i++) {
+    const d = distance(start, points[i]);
+    if (d > maxDist) {
+      maxDist = d;
+      tipIdx = i;
+    }
+  }
+  // Tip must occur after at least 40% of the stroke, with a non-trivial head segment remaining after it
+  if (maxDist < 0.25 || tipIdx < Math.floor(points.length * 0.35) || tipIdx > points.length - 3) return null;
+  const end = points[tipIdx];
+  const shaftSlice = points.slice(0, tipIdx + 1);
+  const headSlice = points.slice(tipIdx);
+  const shaftErr = errors(shaftSlice, (p) => pointToSegment(p, start, end));
+  if (shaftErr.combined > 0.08 * tol) return null;
+
+  const shaftAngle = direction(start, end);
+  // Head segment must fold back along the shaft (angle between shaft forward and tip->wing vector > 110 deg)
+  let maxWingDist = 0;
+  let wingOk = false;
+  for (let i = 1; i < headSlice.length; i++) {
+    const d = distance(end, headSlice[i]);
+    if (d > maxWingDist) maxWingDist = d;
+    if (d > maxDist * 0.1) {
+      const wAng = Math.abs(wrapAngle(direction(end, headSlice[i]) - shaftAngle));
+      if (wAng > 1.85 && wAng < 2.98) wingOk = true;
+    }
+  }
+  if (!wingOk || maxWingDist < maxDist * 0.12 || maxWingDist > maxDist * 0.65) return null;
+
+  const headLength = clamp(maxWingDist * 0.85, maxDist * 0.14, maxDist * 0.42);
+  const headWidth = headLength * 0.72;
+  const arrowPts = buildArrowPoints(start, end, headLength, headWidth);
+  const headErr = errors(headSlice, (p) => Math.min(
+    pointToSegment(p, arrowPts[1], arrowPts[2]),
+    pointToSegment(p, arrowPts[3], arrowPts[4]),
+  ));
+  const combined = shaftErr.combined * 0.55 + headErr.combined * 0.45;
+  if (combined > 0.11 * tol) return null;
+  return { kind: 'arrow', start, end, headLength, headWidth, points: arrowPts, score: quality(combined) };
+}
+
 function forcedClosed(trace: readonly Point[], loop: readonly Point[], primary: QuickShapeCandidate | null) {
   const result: QuickShapeCandidate[] = [];
   const box = primary && (primary.kind === 'rectangle' || primary.kind === 'square')
@@ -699,6 +937,10 @@ function forcedClosed(trace: readonly Point[], loop: readonly Point[], primary: 
   }
   const many = fitManyGon(loop, trace, false);
   if (many) result.push(many);
+  const star = fitStar(loop, trace, false);
+  if (star) result.push(star);
+  const heart = fitHeart(loop, trace, false);
+  if (heart) result.push(heart);
   return result;
 }
 
@@ -708,15 +950,21 @@ function preferred(primary: QuickShapeCandidate | null, options?: QuickShapeReco
 
 function recognizeNormalized(t: Trace): QuickShapeCandidate | null {
   if (t.closed) {
+    const star = fitStar(t.loop, t.trace, true);
+    const heart = fitHeart(t.loop, t.trace, true);
     const polygon = recognizePolygon(t.loop, t.trace);
     const oval = recognizeOval(t.trace);
     const shape = polygon && (!oval || polygon.score >= oval.score + 0.025) ? polygon : oval;
+    if (star && (!shape || star.score >= shape.score + 0.015)) return star;
+    if (heart && (!shape || heart.score >= shape.score + 0.02)) return heart;
     // Five or more real corners fit far better as a polygon than as an oval
     const many = fitManyGon(t.loop, t.trace, true);
     if (many && (!shape || (shape.kind !== 'triangle' && shape.kind !== 'quadrilateral' &&
       shape.kind !== 'rectangle' && many.score >= shape.score + 0.03))) return many;
     return shape;
   }
+  const arrow = recognizeArrow(t.normalized);
+  if (arrow) return arrow;
   return recognizeOpen(t.normalized, t.pathLength) ?? fitPolyline(t.normalized, true) ?? fitCurve(t.normalized, true);
 }
 
@@ -753,7 +1001,7 @@ export function quickShapeCandidates(
     const recognised = recognizeNormalized(t);
     const alternatives = t.closed
       ? forcedClosed(t.trace, t.loop, recognised)
-      : [forcedLine(t.normalized), forcedArc(t.normalized), fitCurve(t.normalized, false), fitPolyline(t.normalized, false)]
+      : [forcedLine(t.normalized), forcedArrow(t.normalized), forcedArc(t.normalized), fitCurve(t.normalized, false), fitPolyline(t.normalized, false)]
         .filter((c): c is QuickShapeCandidate => c !== null);
     const allowed = (c: QuickShapeCandidate) => !options?.enabled || options.enabled.has(c.kind);
     let primary = preferred(recognised, options);
@@ -823,6 +1071,37 @@ export function transformQuickShape(shape: QuickShapeCandidate, m: Affine): Quic
     case 'curve':
     case 'polyline':
       return { ...shape, points: shape.points.map(map) };
+    case 'arrow': {
+      const start = map(shape.start);
+      const end = map(shape.end);
+      const headLength = shape.headLength * scale;
+      const headWidth = shape.headWidth * scale;
+      return { ...shape, start, end, headLength, headWidth, points: buildArrowPoints(start, end, headLength, headWidth) };
+    }
+    case 'star': {
+      const corners = shape.corners.map(map);
+      const center = map(shape.center);
+      return {
+        ...shape,
+        center,
+        outerRadius: shape.outerRadius * scale,
+        innerRadius: shape.innerRadius * scale,
+        rotation: shape.rotation + Math.atan2(m.b, m.a),
+        corners,
+      };
+    }
+    case 'heart': {
+      const corners = shape.corners.map(map);
+      const center = map(shape.center);
+      return {
+        ...shape,
+        center,
+        rx: shape.rx * scale,
+        ry: shape.ry * scale,
+        rotation: shape.rotation + Math.atan2(m.b, m.a),
+        corners,
+      };
+    }
     case 'polygon':
       return { ...shape, corners: shape.corners.map(map) };
     case 'triangle':
@@ -856,9 +1135,9 @@ export function transformQuickShape(shape: QuickShapeCandidate, m: Affine): Quic
 export function quickShapeOutline(shape: QuickShapeCandidate): Point[] {
   switch (shape.kind) {
     case 'line': return [shape.start, shape.end];
-    case 'polyline': return [...shape.points];
+    case 'polyline': case 'arrow': return [...shape.points];
     case 'curve': return curvePolyline(shape.points, 16);
-    case 'triangle': case 'quadrilateral': case 'polygon': case 'rectangle': case 'square':
+    case 'triangle': case 'quadrilateral': case 'polygon': case 'rectangle': case 'square': case 'star': case 'heart':
       return [...shape.corners];
     default: {
       // Arcs, circles and ellipses: sample the curve itself
@@ -875,7 +1154,7 @@ export function quickShapeSize(shape: QuickShapeCandidate): number {
     case 'circle': return 2 * shape.radius;
     case 'ellipse': return 2 * Math.max(shape.rx, shape.ry);
     default: {
-      const pts = shape.kind === 'curve' || shape.kind === 'polyline' ? shape.points : shape.corners;
+      const pts = shape.kind === 'curve' || shape.kind === 'polyline' || shape.kind === 'arrow' ? shape.points : shape.corners;
       const xs = pts.map(p => p.x); const ys = pts.map(p => p.y);
       return Math.hypot(Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys));
     }
@@ -920,7 +1199,7 @@ export function adjustQuickShapeByPointer(
       e: start.x - cos * start.x + sin * start.y, f: start.y - sin * start.x - cos * start.y,
     });
   }
-  if (initial.kind === 'line' || initial.kind === 'arc') {
+  if (initial.kind === 'line' || initial.kind === 'arc' || initial.kind === 'arrow') {
     const { start } = initial;
     const dragLength = distance(start, pointer);
     if (!Number.isFinite(dragLength) || dragLength > Number.MAX_SAFE_INTEGER) return initial;
@@ -929,6 +1208,14 @@ export function adjustQuickShapeByPointer(
     if (initial.kind === 'line') {
       const length = Math.max(MIN_DIMENSION, dragLength);
       return { ...initial, length, end: polar(start, length, angle) };
+    }
+    if (initial.kind === 'arrow') {
+      const length = Math.max(MIN_DIMENSION, dragLength);
+      const end = polar(start, length, angle);
+      const ratio = initial.headLength / Math.max(1, distance(initial.start, initial.end));
+      const headLength = clamp(length * ratio, 4, length * 0.45);
+      const headWidth = headLength * (initial.headWidth / Math.max(1, initial.headLength));
+      return { ...initial, end, headLength, headWidth, points: buildArrowPoints(start, end, headLength, headWidth) };
     }
     const chord = distance(start, initial.end);
     if (!chord || !initial.radius) return initial;
@@ -1009,7 +1296,7 @@ export function sampleQuickShapePoints(
     const path = curvePolyline(shape.points, 48);
     const lengths = cumulativeLengths(path);
     points = resample(path, lengths, steps(lengths[lengths.length - 1]));
-  } else if (shape.kind === 'polyline') {
+  } else if (shape.kind === 'polyline' || shape.kind === 'arrow') {
     points = [];
     shape.points.forEach((start, i, all) => {
       const end = all[i + 1];

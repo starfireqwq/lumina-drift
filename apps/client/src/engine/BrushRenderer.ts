@@ -12,6 +12,8 @@ import {
 } from 'pixi.js';
 import 'pixi.js/advanced-blend-modes';
 import type { BrushTarget, Rect } from './LayerManager';
+import { materialBrushStore } from './materialBrush';
+import { renderFoilPatchRgba } from './foilEnvReflection';
 import {
   blendPigmentColors,
   computeWetEdgeParams,
@@ -373,6 +375,7 @@ export class BrushRenderer {
   private strokeState = createStrokeState();
   private mixerTileReader: ((col: number, row: number) => Uint8Array | null) | null = null;
   private maskUploadBytes: Uint8Array | null = null;
+  private foilUploadBytes: Uint8Array | null = null;
 
   // Brush-engine scratch buffers: the batch is drawn here first when texture / dual brush / selection mask shape it
   private scratchRT: RenderTexture | null = null;
@@ -558,7 +561,9 @@ export class BrushRenderer {
 
   public canBatchStrokeDabs(): boolean {
     const props = this.currentProperties;
-    return !this.activeSelectionMask && !props.isEraser && !props.colorMixing && !props.textureDensity && !props.dualBrush && !props.wetEdges && !isEngineV3Active(props.engineV3);
+    const mat = materialBrushStore.get();
+    const foilActive = Boolean(mat.enabled && mat.metallic >= 0.15);
+    return !this.activeSelectionMask && !props.isEraser && !props.colorMixing && !props.textureDensity && !props.dualBrush && !props.wetEdges && !foilActive && !isEngineV3Active(props.engineV3);
   }
 
   private getOrCreateParametricTipTexture(cfg: ParametricTipConfigV3): Texture {
@@ -1100,13 +1105,15 @@ export class BrushRenderer {
     }
     const gradientLength = Math.max(50, Math.min(4000, colorDynamics?.gradientLength ?? 400));
     const wetEdges = localPaint && Boolean(props.wetEdges);
+    const matCfg = localPaint && !this.previewMode ? materialBrushStore.get() : null;
+    const foilActive = Boolean(matCfg && matCfg.enabled && matCfg.metallic >= 0.15);
     const roundness = engine ? Math.max(0.1, Math.min(1, props.roundness ?? 1)) : 1;
     const angleMode = props.angleMode ?? 'direction';
     const tipAngle = ((props.tipAngle ?? 0) * Math.PI) / 180;
     const tiltSize = engine ? props.tiltSize ?? 0 : 0;
     const textureDensity = engine ? props.textureDensity ?? 0 : 0;
     const dual = localPaint && Boolean(props.dualBrush);
-    const shaped = textureDensity > 0 || dual || wetEdges;
+    const shaped = textureDensity > 0 || dual || wetEdges || foilActive;
     const dualRatio = Math.max(0.1, Math.min(1, props.dualSize ?? 0.4));
     const dualSpacing = Math.max(0.05, Math.min(2, props.dualSpacing ?? 0.35));
     const dualSpread = Math.max(0, Math.min(2, props.dualScatter ?? 0.6));
@@ -1773,7 +1780,7 @@ export class BrushRenderer {
       if (useScratch || precise) {
         const renderRegion = ({ x, y, w, h }: Rect) =>
           this.renderShaped(targetRT, x, y, w, h, batchTextureDensity, dual, isEraser,
-            Boolean(isAlphaLocked), needsSelectionClip, precise, wetEdges, regions);
+            Boolean(isAlphaLocked), needsSelectionClip, precise, wetEdges, regions, foilActive);
         if (!scratchFits) {
           // Opposite-edge copies can make the combined bounds cover the entire canvas.
           const size = this.scratchLimit;
@@ -1912,6 +1919,7 @@ export class BrushRenderer {
     targetRT: BrushTarget, bx: number, by: number, bw: number, bh: number,
     textureDensity: number, dual: boolean, isEraser: boolean, isAlphaLocked: boolean,
     clipWithSelectionMask = false, precise = false, wetEdges = false, regions?: readonly Rect[],
+    foilActive = false,
   ) {
     const props = this.currentProperties;
     const scratch = precise
@@ -1964,6 +1972,49 @@ export class BrushRenderer {
       }
       holder.addChild(paper);
       this.renderer.render({ container: holder, target: scratch, clear: false });
+      holder.destroy({ children: true });
+    }
+
+    if (foilActive && !isEraser) {
+      const matCfg = materialBrushStore.get();
+      const needed = bw * bh * 4;
+      if (!this.foilUploadBytes || this.foilUploadBytes.length < needed) {
+        this.foilUploadBytes = new Uint8Array(needed);
+      }
+      const foilBytes = renderFoilPatchRgba(
+        bx,
+        by,
+        bw,
+        bh,
+        this.canvasWidth,
+        this.canvasHeight,
+        {
+          baseHex: props.color || '#f5c542',
+          metallic: matCfg.metallic,
+          smoothness: matCfg.smoothness,
+          bump: matCfg.bump,
+          foilGrain: matCfg.foilGrain,
+          envPreset: matCfg.envPreset,
+          lightAngleDeg: matCfg.lightAngle,
+          lightTilt: matCfg.lightTilt,
+        },
+        this.foilUploadBytes,
+      );
+      const foilTex = new Texture({
+        source: new BufferImageSource({
+          resource: foilBytes,
+          width: bw,
+          height: bh,
+          format: 'rgba8unorm',
+          alphaMode: 'premultiplied-alpha',
+        }),
+      });
+      const holder = new Container();
+      const foilSprite = new Sprite(foilTex);
+      foilSprite.blendMode = 'source-atop' as any;
+      holder.addChild(foilSprite);
+      this.renderer.render({ container: holder, target: scratch, clear: false });
+      foilTex.destroy(true);
       holder.destroy({ children: true });
     }
 

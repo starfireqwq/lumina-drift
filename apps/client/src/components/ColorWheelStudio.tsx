@@ -28,6 +28,7 @@ import {
   X,
 } from 'lucide-react';
 import { ColorMixingPad } from './ColorMixingPad';
+import { DigitalMixingStrip } from './DigitalMixingStrip';
 import { ToolWindow } from './workspace/ToolWindow';
 import { startColorDrop } from './workspace/ColorDropController';
 import { BrushProperties } from '../engine/BrushRenderer';
@@ -869,6 +870,7 @@ export const ColorWheelStudio: React.FC<ColorWheelStudioProps> = React.memo(({
         )}
 
         {showWheel && !single && <GamutMaskControls hsv={hsv} />}
+        {!single && <DigitalMixingStrip currentColor={currentColor} onPickColor={applyColor} />}
 
         {showWheel && !single && (
           <>

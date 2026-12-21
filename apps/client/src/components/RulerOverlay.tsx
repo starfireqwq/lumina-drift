@@ -54,6 +54,9 @@ const getDefaultVp = () => DEFAULT_VP;
 type DragTarget =
   | { type: 'symmetry_center' }
   | { type: 'concentric_center' }
+  | { type: 'persp_ellipse_center' }
+  | { type: 'persp_ellipse_angle' }
+  | { type: 'persp_ellipse_minor' }
   | { type: 'radial_center' }
   | { type: 'radial_inner_radius' }
   | { type: 'horizon' }
@@ -288,6 +291,28 @@ export const RulerOverlay: React.FC<RulerOverlayProps> = ({
             centerY: Math.round(canvasPt.y),
           });
           break;
+        case 'persp_ellipse_center':
+          rulerMgr.updatePerspEllipse({
+            centerX: Math.round(canvasPt.x),
+            centerY: Math.round(canvasPt.y),
+          });
+          break;
+        case 'persp_ellipse_angle': {
+          const { centerX, centerY } = rulerMgr.state.perspEllipse;
+          const deg = Math.round((Math.atan2(canvasPt.y - centerY, canvasPt.x - centerX) * 180) / Math.PI);
+          rulerMgr.updatePerspEllipse({ angleDeg: deg });
+          break;
+        }
+        case 'persp_ellipse_minor': {
+          const pe = rulerMgr.state.perspEllipse;
+          const rad = (pe.angleDeg * Math.PI) / 180;
+          const dx = canvasPt.x - pe.centerX;
+          const dy = canvasPt.y - pe.centerY;
+          const minorDist = Math.abs(-dx * Math.sin(rad) + dy * Math.cos(rad));
+          const refMajor = Math.max(40, (pe.stepRadius || 64) * 2);
+          rulerMgr.updatePerspEllipse({ minorRatio: Math.max(0.08, Math.min(1, minorDist / refMajor)) });
+          break;
+        }
         case 'radial_center':
           rulerMgr.updateRadialLine({
             centerX: Math.round(canvasPt.x),
@@ -445,6 +470,8 @@ export const RulerOverlay: React.FC<RulerOverlayProps> = ({
         return `${state.perspective.mode === '1-point' ? t.rulers.point1 : state.perspective.mode === '2-point' ? t.rulers.point2 : t.rulers.point3} ${t.rulers.perspective}`;
       case 'concentric':
         return t.rulers.concentricRuler;
+      case 'persp_ellipse':
+        return t.rulers.perspEllipseRuler;
       case 'radial_line':
         return t.rulers.radialLine;
       case 'curve':
@@ -1078,6 +1105,101 @@ export const RulerOverlay: React.FC<RulerOverlayProps> = ({
               <circle cx={center.x} cy={center.y} r={3} fill="#FFFFFF" />
               <text x={center.x + 16} y={center.y - 8} fill="#FACC15" fontSize="11" fontWeight="bold">
                 {t.rulers.concentricCenterLabel}
+              </text>
+            </g>
+          );
+        })()}
+
+        {/* 4.5 透視橢圓尺規 (Perspective Ellipse Ruler) Overlay */}
+        {isRulerVisible && state.mode === 'persp_ellipse' && (() => {
+          const pe = state.perspEllipse;
+          const center = canvasToScreen(pe.centerX, pe.centerY);
+          const step = (pe.stepRadius || 64) * viewportZoom;
+          const ratio = Math.max(0.08, Math.min(1, pe.minorRatio || 0.45));
+          const screenAngle = pe.angleDeg + (snap.rotation * 180) / Math.PI;
+          const rad = (screenAngle * Math.PI) / 180;
+          const handleR = Math.max(48, step * 2);
+          const majorHandle = { x: center.x + Math.cos(rad) * handleR, y: center.y + Math.sin(rad) * handleR };
+          const minorHandle = {
+            x: center.x - Math.sin(rad) * handleR * ratio,
+            y: center.y + Math.cos(rad) * handleR * ratio,
+          };
+          const boxR = handleR;
+          const boxMinor = boxR * ratio;
+
+          return (
+            <g data-testid="persp-ellipse-ruler-overlay">
+              <g transform={`translate(${center.x} ${center.y}) rotate(${screenAngle})`}>
+                {step > 1 && Array.from({ length: 12 }, (_, idx) => {
+                  const rx = (idx + 1) * step;
+                  const ry = rx * ratio;
+                  return (
+                    <ellipse
+                      key={idx}
+                      cx={0}
+                      cy={0}
+                      rx={rx}
+                      ry={ry}
+                      fill="none"
+                      stroke="#38BDF8"
+                      strokeOpacity={idx === 1 ? 0.85 : 0.42}
+                      strokeWidth={idx === 1 ? 1.5 : 1}
+                      strokeDasharray={idx === 1 ? undefined : '4 4'}
+                    />
+                  );
+                })}
+                {pe.showTangentBox !== false && (
+                  <>
+                    <rect
+                      x={-boxR}
+                      y={-boxMinor}
+                      width={boxR * 2}
+                      height={boxMinor * 2}
+                      fill="none"
+                      stroke="#7DD3FC"
+                      strokeOpacity={0.45}
+                      strokeWidth={1}
+                      strokeDasharray="3 3"
+                    />
+                    <line x1={-boxR * 1.15} y1={0} x2={boxR * 1.15} y2={0} stroke="#38BDF8" strokeOpacity={0.7} strokeWidth={1.1} />
+                    <line x1={0} y1={-boxMinor * 1.25} x2={0} y2={boxMinor * 1.25} stroke="#A78BFA" strokeOpacity={0.75} strokeWidth={1.1} />
+                  </>
+                )}
+              </g>
+              <circle
+                cx={center.x}
+                cy={center.y}
+                r={11}
+                fill="#0369A1"
+                fillOpacity="0.4"
+                stroke="#38BDF8"
+                strokeWidth="2"
+                className={canEdit ? 'pointer-events-auto cursor-move' : ''}
+                onPointerDown={(e) => handlePointerDown({ type: 'persp_ellipse_center' }, e)}
+              />
+              <circle cx={center.x} cy={center.y} r={3} fill="#FFFFFF" />
+              <circle
+                cx={majorHandle.x}
+                cy={majorHandle.y}
+                r={7}
+                fill="#0284C7"
+                stroke="#E0F2FE"
+                strokeWidth="1.8"
+                className={canEdit ? 'pointer-events-auto cursor-grab' : ''}
+                onPointerDown={(e) => handlePointerDown({ type: 'persp_ellipse_angle' }, e)}
+              />
+              <circle
+                cx={minorHandle.x}
+                cy={minorHandle.y}
+                r={6.5}
+                fill="#7C3AED"
+                stroke="#EDE9FE"
+                strokeWidth="1.8"
+                className={canEdit ? 'pointer-events-auto cursor-ns-resize' : ''}
+                onPointerDown={(e) => handlePointerDown({ type: 'persp_ellipse_minor' }, e)}
+              />
+              <text x={center.x + 15} y={center.y - 10} fill="#7DD3FC" fontSize="11" fontWeight="bold">
+                {t.rulers.perspEllipseRuler} ({Math.round(pe.angleDeg)}° · {Math.round(ratio * 100)}%)
               </text>
             </g>
           );

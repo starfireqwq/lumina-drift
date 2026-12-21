@@ -21,6 +21,7 @@ import { Application, Container, type Filter, Graphics, MaskFilter, Rectangle, R
 import { computeSafeDisplayResolution, computeSafeTextureScale, detectConstrainedDevice, queryMaxTextureSize } from '../engine/gpuProfile';
 import { installBackTextureCopyFix } from '../engine/pixiBackTextureFix';
 import { useSplitLayerByColor } from './workspace/useSplitLayerByColor';
+import { useM4ToolsBridge } from './workspace/useM4ToolsBridge';
 import { isDrivenLiveLayer, useLiveLayers } from './workspace/useLiveLayers';
 import { transformBoxAffine } from '../utils/transformProjection';
 import { loadCanvasGrid } from '../engine/canvasGrid';
@@ -463,6 +464,9 @@ function ConditionalViewportConsumer({
 
 // Opened rarely and heavy (WebGL filter editors, brush packs, timeline, modals): loaded on first use
 const SplitLayerByColorModal = lazy(() => import('./SplitLayerByColorModal').then((m) => ({ default: m.SplitLayerByColorModal })));
+const ColorizeMaskModal = lazy(() => import('./ColorizeMaskModal').then((m) => ({ default: m.ColorizeMaskModal })));
+const PaintOnAdjustmentModal = lazy(() => import('./PaintOnAdjustmentModal').then((m) => ({ default: m.PaintOnAdjustmentModal })));
+const CanvasSnapshotsModal = lazy(() => import('./CanvasSnapshotsModal').then((m) => ({ default: m.CanvasSnapshotsModal })));
 const BrushSettingsModal = lazy(() => import('./BrushSettingsModal').then((m) => ({ default: m.BrushSettingsModal })));
 const ResizeCanvasModal = lazy(() => import('./ResizeCanvasModal').then((m) => ({ default: m.ResizeCanvasModal })));
 const CanvasResizeOverlay = lazy(() => import('./CanvasResizeOverlay').then((m) => ({ default: m.CanvasResizeOverlay })));
@@ -8582,6 +8586,23 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     snapshotLayerTiles: async (l) => (await snapshotLayerContent(l)).tiles,
     waitForLayerItem, commitTilePatch, updateUndoRedoState, trackAutoActionEdit,
   });
+  const m4Tools = useM4ToolsBridge({
+    canvasId: canvas?.id ?? 'default',
+    canvasWidth: canvas?.width ?? 1024,
+    canvasHeight: canvas?.height ?? 1024,
+    layersRef,
+    activeLayerRef,
+    layerManagerRef,
+    scopedUndoRef,
+    userRef,
+    tileSize: () => tileEngineRef.current?.tileSize ?? 256,
+    snapshotLayerTiles: async (l) => (await snapshotLayerContent(l)).tiles,
+    waitForLayerItem,
+    commitTilePatch,
+    updateUndoRedoState,
+    onCreateLayer,
+    onSelectLayer,
+  });
   const liveLayers = useLiveLayers({
     canvasId: canvas?.id ?? null,
     canvasWidth: canvas?.width ?? 0,
@@ -11692,6 +11713,46 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
             </WorkspaceAnimRuntimeConsumer>
           )}
           {liveLayers.dialogs}
+          {m4Tools.colorizeOpen && (
+            <Suspense fallback={null}>
+              <ColorizeMaskModal
+                isOpen={m4Tools.colorizeOpen}
+                onClose={() => m4Tools.setColorizeOpen(false)}
+                layers={layers.filter((l) => l.layerType === 'raster').map((l) => ({ id: l.id, name: l.name }))}
+                activeLayerId={m4Tools.colorizeLayerId ?? activeLayer?.id ?? null}
+                currentColor={brushProps.color}
+                canvasWidth={canvas.width}
+                canvasHeight={canvas.height}
+                readLayerRgba={m4Tools.readLayerRgba}
+                onCreateColorizedLayer={m4Tools.createColorizedLayer}
+              />
+            </Suspense>
+          )}
+          {m4Tools.paintAdjOpen && activeLayer?.layerType === 'raster' && (
+            <Suspense fallback={null}>
+              <PaintOnAdjustmentModal
+                isOpen={m4Tools.paintAdjOpen}
+                onClose={() => m4Tools.setPaintAdjOpen(false)}
+                layerName={activeLayer.name}
+                canvasWidth={canvas.width}
+                canvasHeight={canvas.height}
+                readActiveLayerRgba={() => m4Tools.readLayerRgba(activeLayer.id)}
+                onCommitAdjustedRgba={m4Tools.commitActiveLayerRgba}
+              />
+            </Suspense>
+          )}
+          {m4Tools.snapshotsOpen && (
+            <Suspense fallback={null}>
+              <CanvasSnapshotsModal
+                isOpen={m4Tools.snapshotsOpen}
+                onClose={() => m4Tools.setSnapshotsOpen(false)}
+                canvasId={canvas.id}
+                currentPreviewDataUrl={m4Tools.currentSnapshotPreview}
+                onCaptureSnapshot={m4Tools.captureSnapshot}
+                onRestoreSnapshot={m4Tools.restoreSnapshot}
+              />
+            </Suspense>
+          )}
           {splitColorLayerId && (() => {
             const target = layers.find((l) => l.id === splitColorLayerId);
             if (!target) return null;

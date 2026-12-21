@@ -201,6 +201,47 @@ export const BUILTIN_FILTERS: readonly FilterDef[] = [
     toggle('keepColor', 'keepOriginalColor', false),
     toggle('whiteBg', 'whiteBg', false),
   ] },
+  { id: 'bloom', group: 'effect', label: 'bloom', source: 'builtin', draft: true, params: [
+    range('threshold', 'threshold', 170, 0, 250),
+    range('radius', 'radius', 22, 2, 64),
+    range('intensity', 'amount', 95, 0, 220),
+    range('warmth', 'bloomWarmth', 15, -100, 100),
+  ] },
+  { id: 'glitch', group: 'effect', label: 'glitch', source: 'builtin', params: [
+    range('amount', 'amount', 45, 0, 100),
+    range('slices', 'glitchSlices', 18, 2, 80),
+    range('rgbSplit', 'glitchRgbSplit', 8, 0, 32),
+    range('scanlines', 'glitchScanlines', 35, 0, 100),
+    range('seed', 'glitchSeed', 7, 1, 99),
+  ] },
+  { id: 'bumpLighting', group: 'effect', label: 'bumpLighting', source: 'builtin', params: [
+    range('azimuth', 'angle', 135, -180, 180),
+    range('elevation', 'bumpElevation', 42, 5, 89),
+    range('strength', 'amount', 65, 5, 200),
+    range('shininess', 'bumpShininess', 32, 2, 128),
+    range('ambient', 'bumpAmbient', 24, 0, 100),
+    { kind: 'color', key: 'lightColor', label: 'inkColor', initial: '#fffbeb' },
+    toggle('keepColor', 'keepOriginalColor', true),
+  ] },
+  { id: 'heightToNormal', group: 'effect', label: 'heightToNormal', source: 'builtin', params: [
+    range('strength', 'amount', 60, 5, 200),
+    toggle('invertY', 'normalInvertY', false),
+  ] },
+  { id: 'paletteQuantize', group: 'color', label: 'paletteQuantize', source: 'builtin', params: [
+    choice('palette', 'paletteMode', [
+      ['adaptive', 'paletteAdaptive'],
+      ['retroGreen', 'paletteRetroGreen'],
+      ['sunset8', 'paletteSunset'],
+      ['cyber8', 'paletteCyber'],
+      ['sepia6', 'paletteSepia'],
+    ]),
+    { ...range('colors', 'paletteColors', 12, 2, 64), when: { key: 'palette', is: ['adaptive'] } },
+    range('dither', 'paletteDither', 35, 0, 100),
+  ] },
+  { id: 'oilPaint', group: 'effect', label: 'oilPaint', source: 'builtin', draft: true, params: [
+    range('radius', 'radius', 3, 1, 8),
+    range('levels', 'levels', 14, 4, 32),
+  ] },
   { id: 'box', group: 'blur', label: 'box', source: 'builtin', params: [range('radius', 'radius', 4, 1, 32)] },
   { id: 'gaussian', group: 'blur', label: 'gaussian', source: 'builtin', draft: true, params: [range('radius', 'radius', 8, 1, 32)] },
   { id: 'motionBlur', group: 'blur', label: 'motionBlur', source: 'builtin', draft: true, params: [

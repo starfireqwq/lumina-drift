@@ -3,7 +3,8 @@
  * scale and rotate handles) and how dragging either changes the shape. Pure geometry, canvas units.
  */
 import {
-  applyAffine, arcMidpoint, arcThroughPoints, quickShapeOutline, rectangleCorners, transformQuickShape,
+  applyAffine, arcMidpoint, arcThroughPoints, buildArrowPoints, buildHeartCorners, buildStarCorners,
+  quickShapeOutline, rectangleCorners, transformQuickShape,
   type Affine, type Point, type QuickShapeCandidate,
 } from './quickShape';
 
@@ -32,7 +33,7 @@ export const isAspectLockedKind = (kind: QuickShapeCandidate['kind']) => kind ==
 
 export function quickShapeCenter(shape: QuickShapeCandidate): Point {
   if ('center' in shape) return shape.center;
-  if (shape.kind === 'line') return mul(add(shape.start, shape.end), 0.5);
+  if (shape.kind === 'line' || shape.kind === 'arrow') return mul(add(shape.start, shape.end), 0.5);
   return mean(shape.kind === 'curve' || shape.kind === 'polyline' ? shape.points : shape.corners);
 }
 
@@ -48,6 +49,7 @@ export function quickShapeNodes(shape: QuickShapeCandidate): QuickShapeNode[] {
   const nodes: QuickShapeNode[] = [];
   switch (shape.kind) {
     case 'line':
+    case 'arrow':
       nodes.push({ id: 'p0', point: shape.start, role: 'end' }, { id: 'p1', point: shape.end, role: 'end' });
       break;
     case 'arc':
@@ -66,6 +68,15 @@ export function quickShapeNodes(shape: QuickShapeCandidate): QuickShapeNode[] {
       axisPoints(shape.center, shape.radius, shape.radius, shape.rotation).forEach((point, i) => nodes.push({ id: `a${i}`, point, role: 'axis' }));
       break;
     case 'ellipse':
+      axisPoints(shape.center, shape.rx, shape.ry, shape.rotation).forEach((point, i) => nodes.push({ id: `a${i}`, point, role: 'axis' }));
+      break;
+    case 'star':
+      nodes.push(
+        { id: 'outer', point: shape.corners[0], role: 'axis' },
+        { id: 'inner', point: shape.corners[1], role: 'mid' },
+      );
+      break;
+    case 'heart':
       axisPoints(shape.center, shape.rx, shape.ry, shape.rotation).forEach((point, i) => nodes.push({ id: `a${i}`, point, role: 'axis' }));
       break;
     case 'rectangle':
@@ -105,6 +116,37 @@ export function dragQuickShapeNode(
       const start = nodeId === 'p0' ? point : shape.start;
       const end = nodeId === 'p1' ? point : shape.end;
       return { ...shape, start, end, length: len(sub(end, start)) };
+    }
+    case 'arrow': {
+      const start = nodeId === 'p0' ? point : shape.start;
+      const end = nodeId === 'p1' ? point : shape.end;
+      const shaft = Math.max(MIN, len(sub(end, start)));
+      const headLength = Math.max(4, Math.min(shaft * 0.45, shape.headLength));
+      const headWidth = Math.max(3, Math.min(shaft * 0.4, shape.headWidth));
+      return { ...shape, start, end, headLength, headWidth, points: buildArrowPoints(start, end, headLength, headWidth) };
+    }
+    case 'star': {
+      const dist = Math.max(MIN, len(sub(point, shape.center)));
+      if (nodeId === 'outer') {
+        const rotation = Math.atan2(point.y - shape.center.y, point.x - shape.center.x);
+        const outerRadius = dist;
+        const innerRadius = Math.min(outerRadius * 0.85, shape.innerRadius);
+        return { ...shape, outerRadius, innerRadius, rotation, corners: buildStarCorners(shape.center, outerRadius, innerRadius, rotation, shape.pointsCount) };
+      }
+      if (nodeId === 'inner') {
+        const innerRadius = Math.max(MIN, Math.min(shape.outerRadius * 0.88, dist));
+        return { ...shape, innerRadius, corners: buildStarCorners(shape.center, shape.outerRadius, innerRadius, shape.rotation, shape.pointsCount) };
+      }
+      return shape;
+    }
+    case 'heart': {
+      const index = Number(nodeId.slice(1));
+      if (!nodeId.startsWith('a') || !(index >= 0 && index < 4)) return shape;
+      const axis = rot(index % 2 === 0 ? { x: 1, y: 0 } : { x: 0, y: 1 }, shape.rotation);
+      const next = Math.max(MIN, Math.abs(dot(sub(point, shape.center), axis)));
+      const rx = index % 2 === 0 ? next : shape.rx;
+      const ry = index % 2 === 0 ? shape.ry : next;
+      return { ...shape, rx, ry, corners: buildHeartCorners(shape.center, rx, ry, shape.rotation) };
     }
     case 'arc': {
       const start = nodeId === 'p0' ? point : shape.start;

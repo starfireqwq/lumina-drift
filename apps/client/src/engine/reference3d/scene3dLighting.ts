@@ -4,6 +4,7 @@
  * - Procedural equirectangular environment canvases for metallic / foil reflections
  */
 import type { AmbientPresetId, ShadingStyle } from './scene3d';
+import { drawHighContrastEnvToCanvas } from '../foilEnvReflection';
 
 export function clamp01(v: number): number {
   return v < 0 ? 0 : v > 1 ? 1 : v;
@@ -146,13 +147,9 @@ export function buildEnvironmentCanvas(preset: AmbientPresetId, tintHex?: string
   };
 
   if (preset === 'metallicStudio') {
-    // High-contrast studio light strips across all azimuths so rotating foil cards sweeps bright specular reflections
-    drawSoftbox(0, 12, 512, 34, '#ffffff', 0.98);
-    drawSoftbox(24, 58, 128, 72, '#fffbeb', 1.0);
-    drawSoftbox(196, 52, 118, 80, '#ffffff', 1.0);
-    drawSoftbox(366, 60, 122, 70, '#fef08a', 0.96);
-    drawSoftbox(95, 146, 130, 32, '#fde68a', 0.72);
-    drawSoftbox(295, 142, 140, 34, '#e0f2fe', 0.68);
+    // High-contrast dark-room + HDR studio skylight reflection map so hot-stamped foil
+    // transitions dramatically from deep dark bronze to sparkling granules to blazing champagne gold
+    drawHighContrastEnvToCanvas(ctx, w, h, 'studio_window');
   } else if (preset === 'warmSun') {
     ctx.save();
     const sun = ctx.createRadialGradient(340, 74, 4, 340, 74, 54);

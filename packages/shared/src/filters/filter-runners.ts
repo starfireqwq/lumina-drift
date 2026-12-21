@@ -15,6 +15,9 @@ import { highPass, lensReproject, motionBlur, pinch, polarCoords, soften, spheri
 import { focusLines, gridPattern, perlinNoise } from './render-filters';
 import { downscale, upscale } from './resample';
 import { applyColorTransfer } from './color-transfer';
+import {
+  bloomEffect, bumpLightingEffect, glitchEffect, heightToNormalEffect, oilPaintEffect, paletteQuantizeEffect,
+} from './advanced-effects';
 import { LENS_PROJECTIONS, type LensProjection } from '../ruler/lens-projection';
 
 /** Lens projection filter targets, the default (panorama) first */
@@ -325,6 +328,66 @@ export const PIXEL_FILTER_RUNNERS: Readonly<Record<string, PixelFilterRunner>> =
     run: ({ pixels, width, height }, v) => edgeToLineart(
       pixels, width, height,
       filterNumber(v, 'sensitivity', 50), filterNumber(v, 'thickness', 1), v.keepColor === true, v.whiteBg === true,
+    ),
+  },
+  bloom: {
+    draft: { lengths: ['radius'] },
+    run: ({ pixels, width, height }, v) => bloomEffect(
+      pixels, width, height,
+      filterNumber(v, 'threshold', 170),
+      filterNumber(v, 'radius', 22),
+      filterNumber(v, 'intensity', 95),
+      filterNumber(v, 'warmth', 15),
+    ),
+  },
+  glitch: {
+    colorOnly: true,
+    run: ({ pixels, width, height }, v) => glitchEffect(
+      pixels, width, height,
+      filterNumber(v, 'amount', 45),
+      filterNumber(v, 'slices', 18),
+      filterNumber(v, 'rgbSplit', 8),
+      filterNumber(v, 'scanlines', 35),
+      filterNumber(v, 'seed', 7),
+    ),
+  },
+  bumpLighting: {
+    colorOnly: true,
+    run: ({ pixels, width, height }, v) => bumpLightingEffect(
+      pixels, width, height,
+      filterNumber(v, 'azimuth', 135),
+      filterNumber(v, 'elevation', 42),
+      filterNumber(v, 'strength', 65),
+      filterNumber(v, 'shininess', 32),
+      filterNumber(v, 'ambient', 24),
+      filterColor(v, 'lightColor', '#fffbeb'),
+      v.keepColor !== false,
+    ),
+  },
+  heightToNormal: {
+    colorOnly: true,
+    run: ({ pixels, width, height }, v) => heightToNormalEffect(
+      pixels, width, height,
+      filterNumber(v, 'strength', 60),
+      v.invertY === true,
+    ),
+  },
+  paletteQuantize: {
+    colorOnly: true,
+    run: ({ pixels, width, height }, v) => paletteQuantizeEffect(
+      pixels, width, height,
+      filterNumber(v, 'colors', 12),
+      filterChoice(v, 'palette', ['adaptive', 'retroGreen', 'sunset8', 'cyber8', 'sepia6'] as const),
+      filterNumber(v, 'dither', 35),
+    ),
+  },
+  oilPaint: {
+    colorOnly: true,
+    draft: { lengths: ['radius'] },
+    run: ({ pixels, width, height }, v) => oilPaintEffect(
+      pixels, width, height,
+      filterNumber(v, 'radius', 3),
+      filterNumber(v, 'levels', 14),
     ),
   },
   halftone: {

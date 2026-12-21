@@ -902,8 +902,8 @@ export function Reference3DOverlay({
           data-testid="material-2d-sheen-overlay"
           style={{
             mixBlendMode: 'overlay',
-            opacity: Math.max(0.12, Math.min(0.65, surfaceMat.metallic * 0.45 + surfaceMat.smoothness * 0.2)),
-            background: `linear-gradient(${Math.round(scene.light.azimuth + 125)}deg, rgba(255,255,255,0) 22%, rgba(255,248,220,0.85) 48%, rgba(255,255,255,0.12) 56%, rgba(15,23,42,0.35) 82%)`,
+            opacity: Math.max(0.18, Math.min(0.75, surfaceMat.metallic * 0.5 + surfaceMat.smoothness * 0.25)),
+            background: `linear-gradient(${Math.round(surfaceMat.lightAngle + 125)}deg, rgba(12,10,8,0.42) ${Math.round(14 + surfaceMat.lightTilt * 22)}%, rgba(255,252,232,0.92) ${Math.round(46 + surfaceMat.lightTilt * 22)}%, rgba(250,204,21,0.28) ${Math.round(58 + surfaceMat.lightTilt * 22)}%, rgba(10,12,20,0.48) ${Math.round(84 + surfaceMat.lightTilt * 22)}%)`,
           }}
         />
       )}

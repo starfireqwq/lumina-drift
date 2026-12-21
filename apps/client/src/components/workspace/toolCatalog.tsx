@@ -596,6 +596,7 @@ export const TOOL_CATEGORIES: ToolCategoryDef[] = [
       defineSubTool('ruler', 'ruler', { id: 'ruler_symmetry', label: '對稱尺規', hint: '雙側／二軸／放射／陣列對稱作畫', icon: FlipHorizontal2 }),
       defineSubTool('ruler', 'ruler', { id: 'ruler_guides', label: '輔助線／畫布網格', hint: '水平／垂直參考線與方格／六角網格', icon: Grid3x3 }),
       defineSubTool('ruler', 'ruler', { id: 'ruler_concentric', label: '圓形／同心圓尺規', hint: '同心圓與圓弧輔助吸附', icon: Circle }),
+      defineSubTool('ruler', 'ruler', { id: 'ruler_persp_ellipse', label: '透視橢圓尺規', hint: '依透視傾角與短軸壓扁比例繪製精確透視橢圓', icon: CircleDashed }),
       defineSubTool('ruler', 'ruler', { id: 'ruler_parallel', label: '平行線尺規', hint: '固定角度平行排線輔助', icon: Slash }),
       defineSubTool('ruler', 'ruler', { id: 'ruler_curve', label: '曲線尺規', hint: '貝茲曲線路徑吸附輔助', icon: Spline }),
     ],
@@ -670,6 +671,7 @@ const subToolLocaleKeys: Partial<Record<SubToolId, readonly [keyof Translations[
   ruler_symmetry: ['rulerSubSymmetry', 'rulerSubSymmetryHint'],
   ruler_guides: ['rulerSubGuides', 'rulerSubGuidesHint'],
   ruler_concentric: ['rulerSubConcentric', 'rulerSubConcentricHint'],
+  ruler_persp_ellipse: ['rulerSubPerspEllipse', 'rulerSubPerspEllipseHint'],
   ruler_parallel: ['rulerSubParallel', 'rulerSubParallelHint'],
   ruler_curve: ['rulerSubCurve', 'rulerSubCurveHint'],
 };

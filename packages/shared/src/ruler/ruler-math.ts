@@ -4,7 +4,7 @@ import { computeCameraGridSegments, normalizeCameraConfig, snapCameraPoint, type
  * Supports symmetry, perspective, parallel, concentric, radial line, and curve rulers.
  */
 
-export type RulerMode = 'off' | 'symmetry' | 'perspective' | 'parallel' | 'concentric' | 'radial_line' | 'curve';
+export type RulerMode = 'off' | 'symmetry' | 'perspective' | 'parallel' | 'concentric' | 'persp_ellipse' | 'radial_line' | 'curve';
 
 export type SymmetryMode = '2-axis' | 'radial' | 'bilateral' | 'array';
 
@@ -112,6 +112,19 @@ export interface ConcentricConfig {
   centerX: number;
   centerY: number;
   stepRadius?: number; // e.g. 50px increments
+}
+
+export interface PerspEllipseConfig {
+  centerX: number;
+  centerY: number;
+  /** Major-axis rotation angle in degrees (-180..180) */
+  angleDeg: number;
+  /** Minor-to-major axis ratio (0.08..1.0); smaller = steeper perspective foreshortening */
+  minorRatio: number;
+  /** Concentric guide ring step along the major axis in px */
+  stepRadius?: number;
+  /** Show tangent perspective bounding box & major/minor axis crosshairs */
+  showTangentBox?: boolean;
 }
 
 export interface RadialLineConfig {
@@ -541,6 +554,56 @@ export function snapConcentricPoint(
       y: center.y + targetRadius * Math.sin(angle),
     },
     radius: targetRadius,
+  };
+}
+
+/**
+ * Compute the major-axis radius of the perspective ellipse passing through `pt`.
+ */
+export function perspEllipseMajorRadius(pt: Point2D, config: PerspEllipseConfig): number {
+  const rad = ((config.angleDeg || 0) * Math.PI) / 180;
+  const cos = Math.cos(-rad);
+  const sin = Math.sin(-rad);
+  const dx = pt.x - config.centerX;
+  const dy = pt.y - config.centerY;
+  const lx = dx * cos - dy * sin;
+  const ly = dx * sin + dy * cos;
+  const ratio = Math.max(0.08, Math.min(1, config.minorRatio || 0.45));
+  return Math.hypot(lx, ly / ratio);
+}
+
+/**
+ * Snaps a moving point onto a foreshortened perspective ellipse around `config.centerX/Y`.
+ */
+export function snapPerspEllipsePoint(
+  currentPt: Point2D,
+  config: PerspEllipseConfig,
+  lockedMajorRadius?: number | null,
+): { point: Point2D; majorRadius: number; minorRadius: number } {
+  const rad = ((config.angleDeg || 0) * Math.PI) / 180;
+  const cosN = Math.cos(-rad);
+  const sinN = Math.sin(-rad);
+  const dx = currentPt.x - config.centerX;
+  const dy = currentPt.y - config.centerY;
+  const lx = dx * cosN - dy * sinN;
+  const ly = dx * sinN + dy * cosN;
+  const ratio = Math.max(0.08, Math.min(1, config.minorRatio || 0.45));
+  const scaledY = ly / ratio;
+  const currentMajor = Math.hypot(lx, scaledY) || 1;
+  const theta = Math.atan2(scaledY, lx);
+  const major = lockedMajorRadius != null && lockedMajorRadius > 0 ? lockedMajorRadius : currentMajor;
+  const minor = major * ratio;
+  const ex = major * Math.cos(theta);
+  const ey = minor * Math.sin(theta);
+  const cosP = Math.cos(rad);
+  const sinP = Math.sin(rad);
+  return {
+    point: {
+      x: config.centerX + ex * cosP - ey * sinP,
+      y: config.centerY + ex * sinP + ey * cosP,
+    },
+    majorRadius: major,
+    minorRadius: minor,
   };
 }
 

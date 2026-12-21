@@ -5,6 +5,7 @@ import type {
   CurveAnchorPoint,
   CurveRulerConfig,
   ParallelConfig,
+  PerspEllipseConfig,
   PerspectiveConfig,
   PerspectiveGridConfig,
   Point2D,
@@ -25,6 +26,7 @@ export interface LayerRulerMeta {
   perspective?: PerspectiveConfig;
   parallel?: ParallelConfig;
   concentric?: ConcentricConfig;
+  perspEllipse?: PerspEllipseConfig;
   radialLine?: RadialLineConfig;
   curve?: CurveRulerConfig;
 }
@@ -152,6 +154,21 @@ function normalizeConcentric(input: unknown): ConcentricConfig | null {
   };
 }
 
+function normalizePerspEllipse(input: unknown): PerspEllipseConfig | null {
+  const config = asRecord(input);
+  if (!config) return null;
+  const { centerX, centerY, angleDeg, minorRatio, stepRadius, showTangentBox } = config;
+  if (!isFiniteNumber(centerX) || !isFiniteNumber(centerY)) return null;
+  return {
+    centerX: clampCoordinate(centerX),
+    centerY: clampCoordinate(centerY),
+    angleDeg: isFiniteNumber(angleDeg) ? clamp(angleDeg, -180, 180) : 0,
+    minorRatio: isFiniteNumber(minorRatio) ? clamp(minorRatio, 0.08, 1) : 0.45,
+    ...(isFiniteNumber(stepRadius) ? { stepRadius: clamp(stepRadius, 10, 4000) } : {}),
+    ...(typeof showTangentBox === 'boolean' ? { showTangentBox } : {}),
+  };
+}
+
 function normalizeRadialLine(input: unknown): RadialLineConfig | null {
   const config = asRecord(input);
   if (!config) return null;
@@ -218,6 +235,10 @@ export function normalizeLayerRulerMeta(input: unknown): LayerRulerMeta | null {
     case 'concentric': {
       const concentric = normalizeConcentric(ruler.concentric);
       return concentric ? { ...common, mode, concentric } : null;
+    }
+    case 'persp_ellipse': {
+      const perspEllipse = normalizePerspEllipse(ruler.perspEllipse);
+      return perspEllipse ? { ...common, mode, perspEllipse } : null;
     }
     case 'radial_line': {
       const radialLine = normalizeRadialLine(ruler.radialLine);

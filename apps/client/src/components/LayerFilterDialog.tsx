@@ -15,6 +15,7 @@ import { FilterTargetBar, type FilterTargetOptions } from './FilterTargetBar';
 import { ToolWindow } from './workspace/ToolWindow';
 import { usePhoneLayout } from './workspace/dockStore';
 import { useI18n } from '../context/I18nContext';
+import { dispatchOpenPaintAdjustment } from './workspace/useM4ToolsBridge';
 import { ChannelHistogram } from './ChannelHistogram';
 import { AtelierSwitch } from './AtelierSwitch';
 import type { HistogramSample } from '../engine/color/histogram';
@@ -382,6 +383,17 @@ export function LayerFilterDialog({
       ) : undefined}>
       {!definition ? (<>
         {inLibrary && activeDef && <div aria-hidden className="atelier-filter-refine" data-on={refining && preview} />}
+        <div className="mb-2 flex items-center justify-between gap-2 rounded-lg border border-sky-500/30 bg-sky-500/10 px-2.5 py-1.5">
+          <span className="truncate text-[11px] text-sky-100">{t.paintAdjustment.menuItem}</span>
+          <button
+            type="button"
+            data-testid="filter-open-paint-adjustment"
+            onClick={() => { onClose(); dispatchOpenPaintAdjustment(); }}
+            className="shrink-0 rounded-md bg-sky-600 px-2 py-1 text-[10px] font-medium text-white hover:bg-sky-500"
+          >
+            {t.paintAdjustment.openBtn}
+          </button>
+        </div>
         {menu}
       </>) : (<>
         {/* A streak of light keeps running under the header while the preview is being worked out */}

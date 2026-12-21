@@ -44,6 +44,7 @@ export * from './filters/filter-runners';
 export * from './filters/color-filters';
 export * from './filters/lineart-filters';
 export * from './filters/effect-filters';
+export * from './filters/advanced-effects';
 export * from './filters/blur-distort-filters';
 export * from './filters/render-filters';
 export * from './filters/resample';

@@ -37,6 +37,10 @@ export const BUILTIN_LIBRARY_CARDS: readonly BuiltinLibraryCard[] = [
   { id: 'speedFocus', filterId: 'focusLines', values: { density: 64, lineWidth: 3, innerRadius: 32, jitter: 45, color: '#111111' } },
   { id: 'filmGrain', filterId: 'noise', values: { amount: 30, grain: 2 } },
   { id: 'crispDetail', filterId: 'unsharp', values: { radius: 2, amount: 140, threshold: 4 } },
+  { id: 'cinemaBloom', filterId: 'bloom', values: { threshold: 165, radius: 24, intensity: 110, warmth: 20 } },
+  { id: 'cyberGlitch', filterId: 'glitch', values: { amount: 52, slices: 22, rgbSplit: 10, scanlines: 40, seed: 7 } },
+  { id: 'impastoOil', filterId: 'oilPaint', values: { radius: 4, levels: 14 } },
+  { id: 'retroPalette', filterId: 'paletteQuantize', values: { palette: 'sunset8', colors: 8, dither: 45 } },
 ];
 
 const FAVORITES_KEY = 'atelier_filter_favorites_v1';

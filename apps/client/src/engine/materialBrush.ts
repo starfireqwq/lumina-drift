@@ -7,6 +7,7 @@
  * - "金箔微粒" (foilGrain 0..1)
  */
 import { useSyncExternalStore } from 'react';
+import type { FoilEnvPresetId } from './foilEnvReflection';
 
 export type MaterialBrushPresetId =
   | 'matte'
@@ -18,7 +19,7 @@ export type MaterialBrushPresetId =
   | 'custom';
 
 export interface SurfaceMaterialConfig {
-  /** Whether brush strokes write PBR material channels (metallic / smoothness / bump) */
+  /** Whether brush strokes write PBR material channels (metallic / smoothness / bump) & 2D foil reflection */
   enabled: boolean;
   /** Whether 2D canvas shows live directional-light metallic sheen preview */
   preview2D: boolean;
@@ -31,7 +32,12 @@ export interface SurfaceMaterialConfig {
   bump: number;
   /** 0..1: fine foil sparkle / grain texture */
   foilGrain: number;
-  /** Preview light angle is unified with scene3dStore.light.azimuth so 2D & 3D share one light source */
+  /** Procedural HDRI studio reflection preset used by both 2D foil brush and 3D sheen */
+  envPreset: FoilEnvPresetId;
+  /** 2D foil reflection light azimuth (-180..180 deg) */
+  lightAngle: number;
+  /** 2D foil reflection tilt pitch (-1..1), sweeps bright window band across the canvas */
+  lightTilt: number;
 }
 
 export interface MaterialBrushPreset {
@@ -58,12 +64,12 @@ export const MATERIAL_BRUSH_PRESETS: readonly MaterialBrushPreset[] = [
   },
   {
     id: 'gold_foil',
-    metallic: 0.96,
-    smoothness: 0.84,
-    bump: 0.38,
-    foilGrain: 0.65,
+    metallic: 0.97,
+    smoothness: 0.88,
+    bump: 0.44,
+    foilGrain: 0.78,
     suggestedColor: '#f5c542',
-    previewGradient: 'radial-gradient(circle at 30% 25%, #fffbeb, #facc15 35%, #a16207 72%, #422006)',
+    previewGradient: 'linear-gradient(135deg, #171209 0%, #3d2c10 26%, #facc15 48%, #fffdf0 62%, #714b12 82%, #130e07 100%)',
   },
   {
     id: 'glossy_silver',
@@ -107,10 +113,13 @@ export const DEFAULT_SURFACE_MATERIAL: SurfaceMaterialConfig = {
   enabled: false,
   preview2D: false,
   presetId: 'gold_foil',
-  metallic: 0.96,
-  smoothness: 0.84,
-  bump: 0.38,
-  foilGrain: 0.65,
+  metallic: 0.97,
+  smoothness: 0.88,
+  bump: 0.44,
+  foilGrain: 0.78,
+  envPreset: 'studio_window',
+  lightAngle: -32,
+  lightTilt: 0,
 };
 
 export function findMaterialPreset(id: MaterialBrushPresetId): MaterialBrushPreset | undefined {

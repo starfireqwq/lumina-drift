@@ -18,6 +18,8 @@ import {
   LayerRulerMeta,
   LayerRulerScope,
   ParallelConfig,
+  PerspEllipseConfig,
+  perspEllipseMajorRadius,
   PerspectiveConfig,
   PerspectiveGridConfig,
   Point2D,
@@ -27,6 +29,7 @@ import {
   snapConcentricPoint,
   snapCurveRulerPoint,
   snapParallelPoint,
+  snapPerspEllipsePoint,
   snapPerspectivePoint,
   snapRadialLinePoint,
   SymmetryConfig,
@@ -49,6 +52,7 @@ export interface RulerState {
   perspective: PerspectiveConfig & { grid: PerspectiveGridConfig };
   parallel: ParallelConfig;
   concentric: ConcentricConfig;
+  perspEllipse: PerspEllipseConfig;
   radialLine: RadialLineConfig;
   curve: CurveRulerConfig;
   guides: GuidesConfig;
@@ -74,6 +78,7 @@ const rulerConfigByMode = {
   perspective: 'perspective',
   parallel: 'parallel',
   concentric: 'concentric',
+  persp_ellipse: 'perspEllipse',
   radial_line: 'radialLine',
   curve: 'curve',
 } as const satisfies Record<ActiveRulerMode, keyof Omit<RulerSettings, 'mode'>>;
@@ -116,6 +121,14 @@ function createDefaultRulerSettings(): RulerSettings {
       centerY: 1024,
       stepRadius: 50,
     },
+    perspEllipse: {
+      centerX: 1024,
+      centerY: 1024,
+      angleDeg: 0,
+      minorRatio: 0.45,
+      stepRadius: 64,
+      showTangentBox: true,
+    },
     radialLine: { centerX: 1024, centerY: 1024, rayCount: 24, innerRadius: 0 },
     curve: createDefaultCurveRuler(2048, 2048),
   };
@@ -148,6 +161,7 @@ function resizeRulerSettings(settings: RulerSettings, width: number, height: num
       camera: { ...(perspective.camera ?? createDefaultCameraConfig(width, height)), center: { x: cx, y: cy }, frameWidth: Math.max(16, Math.round(width)) },
     }),
     concentric: { ...settings.concentric, centerX: cx, centerY: cy },
+    perspEllipse: { ...settings.perspEllipse, centerX: cx, centerY: cy },
     radialLine: { ...settings.radialLine, centerX: cx, centerY: cy },
     curve: createDefaultCurveRuler(width, height),
   };
@@ -322,6 +336,14 @@ export class RulerManager {
 
   public updateConcentric(partial: Partial<ConcentricConfig>) {
     this.updateRulerSettings({ concentric: { ...this.state.concentric, ...partial } });
+  }
+
+  public updatePerspEllipse(partial: Partial<PerspEllipseConfig>) {
+    const next: PerspEllipseConfig = { ...this.state.perspEllipse, ...partial };
+    next.angleDeg = clamp(next.angleDeg, -180, 180);
+    next.minorRatio = clamp(next.minorRatio, 0.08, 1);
+    if (next.stepRadius !== undefined) next.stepRadius = clamp(next.stepRadius, 12, 400);
+    this.updateRulerSettings({ perspEllipse: next });
   }
 
   public updateRadialLine(partial: Partial<RadialLineConfig>) {
@@ -565,6 +587,8 @@ export class RulerManager {
       const dx = pt.x - this.state.concentric.centerX;
       const dy = pt.y - this.state.concentric.centerY;
       this.lockedConcentricRadius = Math.hypot(dx, dy);
+    } else if (this.state.mode === 'persp_ellipse') {
+      this.lockedConcentricRadius = perspEllipseMajorRadius(pt, this.state.perspEllipse);
     } else {
       this.lockedConcentricRadius = null;
     }
@@ -632,6 +656,9 @@ export class RulerManager {
       case 'ruler_concentric':
         this.setMode('concentric');
         break;
+      case 'ruler_persp_ellipse':
+        this.setMode('persp_ellipse');
+        break;
       case 'ruler_parallel':
         this.setMode('parallel');
         break;
@@ -671,6 +698,19 @@ export class RulerManager {
         this.lockedConcentricRadius
       );
       return { point, snapped: true, axisLabel: `R=${Math.round(radius)}` };
+    }
+
+    if (this.state.mode === 'persp_ellipse') {
+      const { point, majorRadius } = snapPerspEllipsePoint(
+        currentPt,
+        this.state.perspEllipse,
+        this.lockedConcentricRadius,
+      );
+      return {
+        point,
+        snapped: true,
+        axisLabel: `${Math.round(this.state.perspEllipse.angleDeg)}° / ${Math.round(this.state.perspEllipse.minorRatio * 100)}% (R=${Math.round(majorRadius)})`,
+      };
     }
 
     if (this.state.mode === 'radial_line') {

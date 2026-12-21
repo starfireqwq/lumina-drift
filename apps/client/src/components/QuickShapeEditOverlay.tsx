@@ -33,6 +33,7 @@ function KindIcon({ kind }: { kind: QuickShapeKind }) {
     arc: <path d="M3 12 A7 7 0 0 1 13 12" {...common} />,
     curve: <path d="M2 12 C5 2, 9 14, 14 4" {...common} />,
     polyline: <polyline points="2,12 6,4 10,12 14,4" {...common} />,
+    arrow: <path d="M2.5 13.5 L13.5 2.5 M8 2.5 H13.5 V8" {...common} />,
     circle: <circle cx="8" cy="8" r="5.5" {...common} />,
     ellipse: <ellipse cx="8" cy="8" rx="6.5" ry="4" {...common} />,
     rectangle: <rect x="2" y="4.5" width="12" height="7" {...common} />,
@@ -40,6 +41,8 @@ function KindIcon({ kind }: { kind: QuickShapeKind }) {
     quadrilateral: <polygon points="3,4 13,3 12,13 2,11" {...common} />,
     triangle: <polygon points="8,2.5 14,13 2,13" {...common} />,
     polygon: <polygon points="8,2 14,6.5 11.5,13.5 4.5,13.5 2,6.5" {...common} />,
+    star: <polygon points="8,1.8 9.9,5.8 14.2,6.4 11,9.4 11.8,13.8 8,11.7 4.2,13.8 5,9.4 1.8,6.4 6.1,5.8" {...common} />,
+    heart: <path d="M8 13.8 C4 10.8 2 8.2 2 5.6 A3.1 3.1 0 0 1 8 4.4 A3.1 3.1 0 0 1 14 5.6 C14 8.2 12 10.8 8 13.8 Z" {...common} />,
   };
   return <svg viewBox="0 0 16 16" width={16} height={16} aria-hidden>{paths[kind]}</svg>;
 }

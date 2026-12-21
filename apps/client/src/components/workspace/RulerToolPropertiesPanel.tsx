@@ -308,6 +308,32 @@ export const RulerToolPropertiesPanel: React.FC<Props> = ({ onOpenFullRulerModal
         </div>
       )}
 
+      {state.mode === 'persp_ellipse' && (
+        <div className="space-y-1.5 rounded-lg border border-neutral-800 bg-neutral-900/60 p-2">
+          <label className="block space-y-0.5">
+            <div className="flex justify-between text-[10px] text-neutral-400">
+              <span>{t.rulers.perspEllipseAngle}</span>
+              <span className="font-mono text-neutral-200">{Math.round(state.perspEllipse.angleDeg)}°</span>
+            </div>
+            <input type="range" min={-180} max={180} value={Math.round(state.perspEllipse.angleDeg)}
+              onChange={(e) => rulerMgr.updatePerspEllipse({ angleDeg: Number(e.target.value) })} className="h-1.5 w-full accent-sky-400" />
+          </label>
+          <label className="block space-y-0.5">
+            <div className="flex justify-between text-[10px] text-neutral-400">
+              <span>{t.rulers.perspEllipseRatio}</span>
+              <span className="font-mono text-neutral-200">{Math.round(state.perspEllipse.minorRatio * 100)}%</span>
+            </div>
+            <input type="range" min={8} max={100} value={Math.round(state.perspEllipse.minorRatio * 100)}
+              onChange={(e) => rulerMgr.updatePerspEllipse({ minorRatio: Number(e.target.value) / 100 })} className="h-1.5 w-full accent-sky-400" />
+          </label>
+          <label className="flex items-center gap-1.5 text-[10px] text-neutral-300">
+            <input type="checkbox" checked={state.perspEllipse.showTangentBox !== false}
+              onChange={(e) => rulerMgr.updatePerspEllipse({ showTangentBox: e.target.checked })} />
+            <span>{t.rulers.perspEllipseTangentBox}</span>
+          </label>
+        </div>
+      )}
+
       {/* Canvas Grid quick toggle */}
       <div className="flex items-center justify-between rounded-lg border border-neutral-800 bg-neutral-900/60 px-2 py-1.5">
         <label className="flex items-center gap-1.5 text-[11px]">

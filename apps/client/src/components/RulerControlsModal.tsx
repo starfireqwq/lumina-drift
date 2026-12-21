@@ -106,6 +106,7 @@ export const RulerControlsModal: React.FC<RulerControlsModalProps> = ({
     { id: 'perspective', label: t.rulers.perspective },
     { id: 'parallel', label: t.rulers.parallel },
     { id: 'concentric', label: t.rulers.concentricRuler },
+    { id: 'persp_ellipse', label: t.rulers.perspEllipseRuler },
     { id: 'radial_line', label: t.rulers.radialLine },
     { id: 'curve', label: t.rulers.curveRuler },
   ];
@@ -938,6 +939,66 @@ export const RulerControlsModal: React.FC<RulerControlsModalProps> = ({
               onPointerUp={commitIfBound}
             />
           </Row>
+        )}
+
+        {/* Perspective Ellipse Controls */}
+        {state.mode === 'persp_ellipse' && (
+          <div className="space-y-2">
+            <Row label={t.rulers.perspEllipseAngle} value={`${Math.round(state.perspEllipse.angleDeg)}°`}>
+              <input
+                type="range"
+                min="-180"
+                max="180"
+                step="1"
+                disabled={!canEditActiveRuler}
+                value={Math.round(state.perspEllipse.angleDeg)}
+                aria-label={t.rulers.perspEllipseAngle}
+                className="h-1.5 w-full cursor-pointer"
+                onChange={(e) => rulerMgr.updatePerspEllipse({ angleDeg: parseInt(e.target.value, 10) })}
+                onPointerUp={commitIfBound}
+              />
+            </Row>
+            <Row label={t.rulers.perspEllipseRatio} value={`${Math.round(state.perspEllipse.minorRatio * 100)}%`}>
+              <input
+                type="range"
+                min="8"
+                max="100"
+                step="1"
+                disabled={!canEditActiveRuler}
+                value={Math.round(state.perspEllipse.minorRatio * 100)}
+                aria-label={t.rulers.perspEllipseRatio}
+                className="h-1.5 w-full cursor-pointer"
+                onChange={(e) => rulerMgr.updatePerspEllipse({ minorRatio: parseInt(e.target.value, 10) / 100 })}
+                onPointerUp={commitIfBound}
+              />
+            </Row>
+            <Row label={t.rulers.concentricStep} value={`${state.perspEllipse.stepRadius ?? 64} px`}>
+              <input
+                type="range"
+                min="16"
+                max="220"
+                step="4"
+                disabled={!canEditActiveRuler}
+                value={state.perspEllipse.stepRadius ?? 64}
+                aria-label={t.rulers.concentricStep}
+                className="h-1.5 w-full cursor-pointer"
+                onChange={(e) => rulerMgr.updatePerspEllipse({ stepRadius: parseInt(e.target.value, 10) })}
+                onPointerUp={commitIfBound}
+              />
+            </Row>
+            <label className="flex items-center gap-2 text-[11px] text-neutral-300">
+              <input
+                type="checkbox"
+                disabled={!canEditActiveRuler}
+                checked={state.perspEllipse.showTangentBox !== false}
+                onChange={(e) => {
+                  rulerMgr.updatePerspEllipse({ showTangentBox: e.target.checked });
+                  commitIfBound();
+                }}
+              />
+              <span>{t.rulers.perspEllipseTangentBox}</span>
+            </label>
+          </div>
         )}
 
         {/* 2.1 Radial Line (集中線) Controls */}

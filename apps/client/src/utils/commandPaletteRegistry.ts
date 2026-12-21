@@ -581,6 +581,12 @@ const FILTER_ALIASES: Record<FilterItemKey, readonly string[]> = {
   zigzagRipple: ['鋸齒波紋', '水波纹', 'Ripple', '波紋'],
   pinch: ['捏合', '挤压', 'Pinch', 'つまみ'],
   highPass: ['高反差保留', 'High Pass', 'ハイパス'],
+  bloom: ['光暈', '光晕', 'Bloom', 'ブルーム'],
+  glitch: ['數位故障', '数字故障', 'Glitch', 'グリッチ'],
+  bumpLighting: ['凹凸打光', 'Phong', 'Bump Lighting', '凹凸ライティング'],
+  heightToNormal: ['高度轉法線', '高度转法线', 'Height to Normal', 'Normal Map', '法線マップ'],
+  paletteQuantize: ['限色盤化', '限色盘化', 'Palette Quantize', '減色パレット'],
+  oilPaint: ['油畫質感', '油画质感', 'Oil Paint', '油彩'],
 };
 
 const ADJUSTMENT_ALIASES: Record<AdjustmentKind, readonly string[]> = {

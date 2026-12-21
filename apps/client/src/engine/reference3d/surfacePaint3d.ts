@@ -9,6 +9,7 @@
  */
 import * as THREE from 'three';
 import { materialToPbrBytes, type SurfaceMaterialConfig } from '../materialBrush';
+import { sampleFoilMicroFacet } from '../foilEnvReflection';
 import type { SurfacePaintTextures } from './scene3dThree';
 import { emitSurfacePaintChange, onSurfacePaintChange, registerSurfacePaintProvider } from './surfacePaintBus';
 export { onSurfacePaintChange };
@@ -216,7 +217,7 @@ function stampDab(entry: PaintSurfaceEntry, uv: UVPoint, opts: SurfacePaintDabOp
   mCtx.fill();
   mCtx.restore();
 
-  // 3. Bump height + optional foil micro-grain sparkles
+  // 3. Bump height + continuous world-space foil micro-crinkle & sparkle facets
   const bCtx = entry.bumpCtx;
   bCtx.save();
   applyClipRect(bCtx, opts.clipRect, s);
@@ -232,16 +233,34 @@ function stampDab(entry: PaintSurfaceEntry, uv: UVPoint, opts: SurfacePaintDabOp
   bCtx.fill();
 
   const grain = !opts.eraser && opts.material.enabled ? opts.material.foilGrain : 0;
-  if (grain > 0.05) {
-    const specks = Math.max(3, Math.round(r * grain * 0.85));
-    for (let i = 0; i < specks; i++) {
-      const ang = Math.random() * Math.PI * 2;
-      const dist = Math.sqrt(Math.random()) * r * 0.92;
-      const gx = cx + Math.cos(ang) * dist;
-      const gy = cy + Math.sin(ang) * dist;
-      const lum = Math.max(60, Math.min(255, Math.round(peak + (Math.random() - 0.45) * 90 * grain)));
-      bCtx.fillStyle = `rgb(${lum}, ${lum}, ${lum})`;
-      bCtx.fillRect(gx, gy, 1.8, 1.8);
+  if (grain > 0.04) {
+    // Write deterministic world-aligned crinkle & sparkle facets so adjacent strokes form one continuous foil sheet
+    const x0 = Math.max(0, Math.floor(cx - r));
+    const y0 = Math.max(0, Math.floor(cy - r));
+    const x1 = Math.min(s - 1, Math.ceil(cx + r));
+    const y1 = Math.min(s - 1, Math.ceil(cy + r));
+    const step = r > 36 ? 2 : 1;
+    const r2 = r * r;
+    for (let py = y0; py <= y1; py += step) {
+      const dy = py - cy;
+      for (let px = x0; px <= x1; px += step) {
+        const dx = px - cx;
+        if (dx * dx + dy * dy > r2) continue;
+        const facet = sampleFoilMicroFacet(px, py);
+        const lum = Math.max(24, Math.min(255, Math.round(peak + (facet.height * 46 + facet.sparkle * 78) * grain)));
+        bCtx.fillStyle = `rgb(${lum}, ${lum}, ${lum})`;
+        bCtx.fillRect(px, py, step, step);
+        // Subtle local roughness sparkle variance so bright window boundaries break into crisp glittery flecks
+        if (Math.abs(facet.sparkle) > 0.35) {
+          const roughJitter = Math.max(4, Math.min(245, Math.round(pbr.roughnessByte - facet.sparkle * 65 * grain)));
+          mCtx.save();
+          applyClipRect(mCtx, opts.clipRect, s);
+          mCtx.globalAlpha = Math.min(1, alpha * 0.75);
+          mCtx.fillStyle = `rgb(0, ${roughJitter}, ${pbr.metalnessByte})`;
+          mCtx.fillRect(px, py, step, step);
+          mCtx.restore();
+        }
+      }
     }
   }
   bCtx.restore();
