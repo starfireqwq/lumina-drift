@@ -128,6 +128,8 @@ test('circleTouchesRect skips circles that miss or swallow the view', () => {
 });
 
 test('ruler line style is clamped and keeps defaults for bad input', () => {
-  assert.deepEqual(normalizeRulerLineStyle(null), { opacity: 0.75, width: 1.25, outline: true });
-  assert.deepEqual(normalizeRulerLineStyle({ opacity: 5, width: 0, outline: false }), { opacity: 1, width: 0.5, outline: false });
+  assert.deepEqual(normalizeRulerLineStyle(null), { opacity: 0.75, width: 1.25, outline: true, color: '' });
+  assert.deepEqual(normalizeRulerLineStyle({ opacity: 5, width: 0, outline: false }), { opacity: 1, width: 0.5, outline: false, color: '' });
+  assert.equal(normalizeRulerLineStyle({ color: '#12abEF' }).color, '#12abEF');
+  assert.equal(normalizeRulerLineStyle({ color: 'red;}' }).color, '', 'an invalid color falls back to automatic');
 });

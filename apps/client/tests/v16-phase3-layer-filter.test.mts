@@ -163,7 +163,9 @@ test('helpers: toggling chip values and the folder path of a layer (cycle safe)'
 
 test('LayerPanel wires the search bar, the shortcut toggle and the drag lock', () => {
   const src = readFileSync(fileURLToPath(new URL('../src/components/LayerPanel.tsx', import.meta.url)), 'utf8');
-  assert.match(src, /draggable=\{canMove && !isBatchMode && !filterActive && editingLayerId !== layer\.id\}/);
+  // Rows are not draggable (they swipe); only the grip is, and it is hidden while a filter is on
+  assert.match(src, /\{canMove && !isBatchMode && !filterActive && \(\s*<span title=\{t\.layers\.dragReorderTooltip\}[^>]*>?\s*draggable\s+onDragStart=/);
+  assert.equal(src.match(/\bdraggable(?!=\{false\})\s/g)?.length, 1, 'the grip is the only drag source');
   assert.match(src, /e\.shiftKey \|\| isShiftDragSelectingRef\.current \|\| filterActive/);
   assert.match(src, /dropPosition && !filterActive\) \{\s*executeReorder/);
   assert.match(src, /const startTouchDrag = [^\n]+\n\s*if \(filterActive\) return;/);

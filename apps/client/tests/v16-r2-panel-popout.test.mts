@@ -71,7 +71,8 @@ test('pop-out: dock wiring, panel windows measure themselves', () => {
   assert.match(dock, /data-panel-popout-open=\{id\}/);
   assert.match(dock, /createPortal\(<PopoutFrame def=\{def\} win=\{p\.win\} \/>, p\.container, p\.id\)/);
   assert.match(dock, /onPopoutMoved/);
-  assert.match(read('../src/components/CanvasWorkspace.tsx'), /popoutPanels=\{isTouchCanvasMode \? \[\] : panelDefs\}/);
+  assert.match(read('../src/components/CanvasWorkspace.tsx'), /popoutPanels=\{chrome\.showPopoutPanels \? panelDefs : \[\]\}/);
+  assert.match(read('../src/components/workspace/workspaceModeStore.ts'), /showPopoutPanels: !isTouchCanvasMode,/);
   for (const file of ['NavigatorPanel', 'SubViewPanel', 'CanvasMirrorViewPanel']) {
     assert.match(read(`../src/components/${file}.tsx`), /ownerWindowOf\(/, file);
   }

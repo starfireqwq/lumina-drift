@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   computeNaturalParallaxOffsetPx,
   getLatestNativeGamepadSnapshot,
@@ -68,7 +69,7 @@ import {
 
 // 3. Compile and run Android JDK-only NativeBridgeSelfTest (includes StylusParallaxKalman, StylusVendorProtocol, NativeGamepadBridge)
 {
-  const androidDir = path.resolve(process.cwd(), '../../apps/client/android');
+  const androidDir = fileURLToPath(new URL('../android', import.meta.url));
   const srcDir = path.join(androidDir, 'src/com/luminadrift/paint');
   const testSrc = path.join(androidDir, 'test/com/luminadrift/paint/NativeBridgeSelfTest.java');
   const jdkFiles = [
