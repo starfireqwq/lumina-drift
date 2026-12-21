@@ -216,8 +216,13 @@ export class SpatialPressureSlewLimiter {
     const omega = 2.4 / Math.max(3, effRamp);
 
     // Sub-step large arc jumps so high-speed mouse/pen flicks integrate smoothly
-    const subSteps = Math.max(1, Math.min(24, Math.ceil(ds / Math.max(1.5, this.brushSize * 0.18))));
-    const h = ds / subSteps;
+    // The step must also stay short against the ramp: fast strokes on a zoomed-out canvas put hundreds of
+    // pixels between samples, and a step longer than the ramp makes this integration diverge to zero pressure.
+    // 16 ramps are past convergence, so longer jumps need no extra work.
+    const travel = Math.min(ds, effRamp * 16);
+    const maxStep = Math.min(Math.max(1.5, this.brushSize * 0.18), effRamp * 0.35);
+    const subSteps = Math.max(1, Math.ceil(travel / maxStep));
+    const h = travel / subSteps;
 
     for (let i = 0; i < subSteps; i++) {
       const error = target - this.value;
