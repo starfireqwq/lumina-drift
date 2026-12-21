@@ -65,6 +65,8 @@ export interface FilterDef {
   pluginName?: string;
   /** Filter id declared inside the plugin manifest (for source === 'plugin') */
   pluginFilterId?: string;
+  /** Execution engine for plugin filters ('js' worker or 'glsl' GPU fragment shader) */
+  pluginFilterEngine?: 'js' | 'glsl';
   /** Tile halo padding (0..32 px) for plugin filters */
   tilePadding?: number;
   params: readonly FilterParam[];
@@ -354,6 +356,7 @@ function mapPluginFilter(plugin: InstalledPlugin, decl: PluginFilterDeclaration)
     pluginId: plugin.manifest.id,
     pluginName: plugin.manifest.name,
     pluginFilterId: decl.id,
+    pluginFilterEngine: decl.engine ?? 'js',
     tilePadding: decl.tilePadding,
     draft: decl.draft,
     params: decl.params.map(mapPluginParam),

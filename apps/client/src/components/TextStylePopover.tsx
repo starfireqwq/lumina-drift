@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { BoxSelect, Ellipsis, Strikethrough, Underline } from 'lucide-react';
-import type { LayerTextMeta, TextBackgroundMeta, TextGradientMeta, TextPathKind, TextPathMeta, TextWarpMeta, TextWarpStyle } from '@atelier/shared';
+import { DEFAULT_TEXT_SHAPE_BOX, TEXT_SHAPE_KINDS, type LayerTextMeta, type TextBackgroundMeta, type TextGradientMeta, type TextPathKind, type TextPathMeta, type TextShapeBoxMeta, type TextShapeKind, type TextWarpMeta, type TextWarpStyle } from '@atelier/shared';
 import { DEFAULT_TEXT_PATH, TEXT_PATH_MAX_SIDES, TEXT_PATH_MIN_SIDES, isClosedTextPath } from '../engine/textPath';
 import { useI18n } from '../context/I18nContext';
 import { useAnchoredPopover } from '../utils/popoverPosition';
@@ -42,7 +42,7 @@ const DEFAULT_BACKGROUND: TextBackgroundMeta = { color: '#ffffff', opacity: 0.85
 const DEFAULT_WARP: TextWarpMeta = { style: 'arc', amount: 40 };
 const WARP_STYLES: TextWarpStyle[] = ['none', 'arc', 'wave', 'flag'];
 type TextShadow = NonNullable<LayerTextMeta['shadow']>;
-type SubPanel = 'shadow' | 'background' | 'gradient' | 'warp' | 'path';
+type SubPanel = 'shadow' | 'background' | 'gradient' | 'warp' | 'path' | 'shape';
 const PATH_KINDS: Array<TextPathKind | 'none'> = ['none', 'arc', 'circle', 'ellipse', 'polygon', 'wave', 'custom'];
 
 function SubPopover({ open, label, anchor, panel, children }: {
@@ -79,6 +79,7 @@ export function TextStylePopover({ meta, onPatch, onToggleBox, onDrawPath, track
   const gradientButton = useRef<HTMLButtonElement>(null);
   const warpButton = useRef<HTMLButtonElement>(null);
   const pathButton = useRef<HTMLButtonElement>(null);
+  const shapeButton = useRef<HTMLButtonElement>(null);
   const morePos = useAnchoredPopover(moreOpen, moreButton, null, { align: 'right', fallbackWidth: 256 });
   const paintOrder = meta.paintOrder ?? 'stroke-behind';
   const shadow = meta.shadow ?? DEFAULT_SHADOW;
@@ -92,6 +93,22 @@ export function TextStylePopover({ meta, onPatch, onToggleBox, onDrawPath, track
   const setPath = (patch: Partial<TextPathMeta>) => onPatch({ path: { ...textPath, ...patch } });
   const pathLabel = (kind: TextPathKind | 'none') => ({ none: tp.pathNone, arc: tp.pathArc, circle: tp.pathCircle, ellipse: tp.pathEllipse, polygon: tp.pathPolygon, wave: tp.pathWave, custom: tp.pathCustom })[kind];
   const closedPath = Boolean(meta.path && isClosedTextPath(meta.path.kind));
+  const shapeBox: TextShapeBoxMeta = meta.shapeBox ?? DEFAULT_TEXT_SHAPE_BOX;
+  const setShapeBox = (patch: Partial<TextShapeBoxMeta>) => {
+    const nextBox = meta.box ?? { width: Math.max(260, Math.round(meta.fontSize * 9)), height: Math.max(180, Math.round(meta.fontSize * 6.5)) };
+    onPatch({
+      box: nextBox,
+      path: null,
+      shapeBox: { ...shapeBox, ...patch },
+    });
+  };
+  const shapeLabel = (kind: TextShapeKind) => ({
+    rect: tp.shapeRect,
+    ellipse: tp.shapeEllipse,
+    speech: tp.shapeSpeech,
+    thought: tp.shapeThought,
+    spiky: tp.shapeSpiky,
+  })[kind];
   const outerWidth = meta.outerStrokeWidth ?? 0;
   const toggleSub = (panel: SubPanel) => setSub((open) => open === panel ? null : panel);
   const warpLabel = (style: TextWarpStyle) => ({ none: tp.warpNone, arc: tp.warpArc, wave: tp.warpWave, flag: tp.warpFlag })[style];
@@ -179,6 +196,7 @@ export function TextStylePopover({ meta, onPatch, onToggleBox, onDrawPath, track
                 {subButton('gradient', gradientButton, tp.gradient, Boolean(meta.gradientFill))}
                 {subButton('warp', warpButton, tp.warp, Boolean(meta.warp && meta.warp.style !== 'none'))}
                 {subButton('path', pathButton, tp.path, Boolean(meta.path))}
+                {subButton('shape', shapeButton, tp.shapeFlow, Boolean(meta.shapeBox))}
               </div>
             </div>
           </OverlayPresence>
@@ -291,6 +309,54 @@ export function TextStylePopover({ meta, onPatch, onToggleBox, onDrawPath, track
                 testId="text-editor-path-offset" onChange={(offset) => setPath({ offset })} />
               <TextNumberField label={tp.pathShift} min={-500} max={500} step={1} value={textPath.shift}
                 testId="text-editor-path-shift" onChange={(shift) => setPath({ shift })} />
+            </>}
+          </SubPopover>
+          <SubPopover open={moreOpen && sub === 'shape'} label={tp.shapeFlow} anchor={shapeButton} panel="shape">
+            <label className="flex items-center gap-2">
+              <input type="checkbox" data-testid="text-editor-shape-enabled" checked={Boolean(meta.shapeBox)}
+                onChange={(e) => {
+                  if (e.target.checked) {
+                    const nextBox = meta.box ?? { width: Math.max(280, Math.round(meta.fontSize * 9)), height: Math.max(200, Math.round(meta.fontSize * 6.5)) };
+                    onPatch({
+                      box: nextBox,
+                      path: null,
+                      align: meta.align ?? 'center',
+                      shapeBox: { ...shapeBox },
+                    });
+                  } else {
+                    onPatch({ shapeBox: null });
+                  }
+                }} />
+              {tp.shapeFlowEnabled}
+            </label>
+            {meta.shapeBox && <>
+              <div role="radiogroup" aria-label={tp.shapeFlow} className="grid grid-cols-2 gap-1">
+                {TEXT_SHAPE_KINDS.map((kind) => {
+                  const checked = shapeBox.shape === kind;
+                  return (
+                    <button key={kind} type="button" role="radio" aria-checked={checked} data-testid={`text-editor-shape-kind-${kind}`}
+                      onClick={() => setShapeBox({ shape: kind })}
+                      className={`${textToolButton} min-w-0 break-words ${checked ? 'bg-indigo-600/80 text-white' : ''}`}>{shapeLabel(kind)}</button>
+                  );
+                })}
+              </div>
+              <TextNumberField label={tp.shapePadding} min={0} max={200} step={2} value={Math.round(shapeBox.padding)}
+                testId="text-editor-shape-padding" onChange={(padding) => setShapeBox({ padding })} />
+              <label className="flex items-center gap-2 text-[11px] text-neutral-300">
+                <input type="checkbox" data-testid="text-editor-shape-outline" checked={shapeBox.showOutline !== false}
+                  onChange={(e) => setShapeBox({ showOutline: e.target.checked })} />
+                {tp.shapeShowOutline}
+              </label>
+              {shapeBox.showOutline !== false && <>
+                <div className="flex flex-wrap items-center gap-2">
+                  <ColorPopoverButton label={tp.shapeFillColor} title={tp.shapeFillColor} color={shapeBox.fillColor ?? '#ffffff'}
+                    data-testid="text-editor-shape-fill" onChange={(fillColor) => setShapeBox({ fillColor })} />
+                  <ColorPopoverButton label={tp.shapeStrokeColor} title={tp.shapeStrokeColor} color={shapeBox.strokeColor ?? '#111827'}
+                    data-testid="text-editor-shape-stroke" onChange={(strokeColor) => setShapeBox({ strokeColor })} />
+                </div>
+                <TextNumberField label={tp.shapeStrokeWidth} min={0} max={40} step={0.5} value={shapeBox.strokeWidth ?? 2.5}
+                  testId="text-editor-shape-stroke-width" onChange={(strokeWidth) => setShapeBox({ strokeWidth })} />
+              </>}
             </>}
           </SubPopover>
         </>,

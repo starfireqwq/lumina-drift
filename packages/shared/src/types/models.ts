@@ -82,6 +82,21 @@ export interface LayerTextMeta {
   warp?: TextWarpMeta | null;
   /** 路徑文字: horizontal text set along a curve (replaces warp while set) */
   path?: TextPathMeta | null;
+  /** 形狀內自動排版文字 (Text-in-Shape): flows lines inside a shape boundary with inner padding */
+  shapeBox?: TextShapeBoxMeta | null;
+}
+
+export type TextShapeKind = 'rect' | 'ellipse' | 'speech' | 'thought' | 'spiky';
+export interface TextShapeBoxMeta {
+  shape: TextShapeKind;
+  /** Inner margin between shape contour and text flow in canvas pixels */
+  padding: number;
+  /** Whether to render the vector shape backdrop and border behind the text */
+  showOutline?: boolean;
+  fillColor?: string;
+  fillOpacity?: number;
+  strokeColor?: string;
+  strokeWidth?: number;
 }
 
 export interface TextBackgroundMeta { color: string; opacity: number; padding: number; radius: number }

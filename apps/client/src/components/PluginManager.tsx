@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   CheckCircle2,
+  Cpu,
   Download,
   Globe,
   LayoutPanelLeft,
+  Package,
   Plus,
   Puzzle,
   RefreshCw,
@@ -36,6 +38,7 @@ import { getPluginLabels, getPluginPermissionLabel } from '../plugins/pluginLabe
 import {
   addCommunityIndexSource,
   compareSemver,
+  fetchAndVerifyMarketplaceAssetPack,
   fetchAndVerifyMarketplacePlugin,
   getCommunityIndexSources,
   loadMarketplaceCatalog,
@@ -45,6 +48,14 @@ import {
   type MarketplaceCategory,
   type MarketplaceEntry,
 } from '../plugins/pluginMarketplace';
+import {
+  getInstalledAssetPacks,
+  installAssetPack,
+  subscribeAssetPacks,
+  uninstallAssetPack,
+  type CommunityAssetPackManifest,
+  type InstalledAssetPackRecord,
+} from '../plugins/assetPackStore';
 import { installPlugin, removePlugin, setPluginEnabled, type InstalledPlugin } from '../plugins/pluginStore';
 import { checkV3RuntimePolicy } from '../plugins/pluginV3Client';
 import { AtelierModal, modalButton } from './AtelierModal';
@@ -68,6 +79,9 @@ export function PluginManager({
   const [tab, setTab] = useState<'installed' | 'marketplace'>('installed');
   const [pending, setPending] = useState<PluginManifest | null>(null);
   const [pendingSha256, setPendingSha256] = useState<string | null>(null);
+  const [pendingAssetPack, setPendingAssetPack] = useState<{ pack: CommunityAssetPackManifest; sha256: string } | null>(null);
+  const [installedPacks, setInstalledPacks] = useState<InstalledAssetPackRecord[]>(() => getInstalledAssetPacks());
+  const [packBusyId, setPackBusyId] = useState<string | null>(null);
   const [error, setError] = useState('');
   const [catalog, setCatalog] = useState<MarketplaceEntry[]>([]);
   const [catalogFromCache, setCatalogFromCache] = useState(false);
@@ -95,6 +109,11 @@ export function PluginManager({
   };
 
   useEffect(() => {
+    const sync = () => setInstalledPacks(getInstalledAssetPacks());
+    return subscribeAssetPacks(sync);
+  }, []);
+
+  useEffect(() => {
     if (tab === 'marketplace' && catalog.length === 0 && !catalogLoading) {
       void refreshMarketplace();
     }
@@ -120,15 +139,49 @@ export function PluginManager({
     setError('');
     setPending(null);
     setPendingSha256(null);
+    setPendingAssetPack(null);
     setVerifyingId(entry.id);
     try {
-      const { manifest, verifiedSha256 } = await fetchAndVerifyMarketplacePlugin(entry);
-      setPending(manifest);
-      setPendingSha256(verifiedSha256);
+      if (entry.entryKind === 'asset-pack' || entry.category === 'asset-pack') {
+        const { pack, verifiedSha256 } = await fetchAndVerifyMarketplaceAssetPack(entry);
+        setPendingAssetPack({ pack, sha256: verifiedSha256 });
+      } else {
+        const { manifest, verifiedSha256 } = await fetchAndVerifyMarketplacePlugin(entry);
+        setPending(manifest);
+        setPendingSha256(verifiedSha256);
+      }
     } catch (cause) {
       setError(`${mp.verifyFailed} ${cause instanceof Error ? cause.message : ''}`);
     } finally {
       setVerifyingId(null);
+    }
+  };
+
+  const handleConfirmInstallAssetPack = async () => {
+    if (!pendingAssetPack) return;
+    setError('');
+    setPackBusyId(pendingAssetPack.pack.id);
+    try {
+      await installAssetPack(pendingAssetPack.pack, pendingAssetPack.sha256);
+      setInstalledPacks(getInstalledAssetPacks());
+      setPendingAssetPack(null);
+    } catch (cause) {
+      setError(`${strings.failed} ${cause instanceof Error ? cause.message : ''}`);
+    } finally {
+      setPackBusyId(null);
+    }
+  };
+
+  const handleUninstallAssetPack = async (packId: string) => {
+    setError('');
+    setPackBusyId(packId);
+    try {
+      await uninstallAssetPack(packId);
+      setInstalledPacks(getInstalledAssetPacks());
+    } catch (cause) {
+      setError(`${strings.failed} ${cause instanceof Error ? cause.message : ''}`);
+    } finally {
+      setPackBusyId(null);
     }
   };
 
@@ -507,6 +560,72 @@ export function PluginManager({
           </section>
         )}
 
+        {pendingAssetPack && (
+          <section data-testid="asset-pack-consent-preview" className="atelier-plugin-sweep space-y-2.5 rounded-xl border border-emerald-500/60 bg-emerald-950/15 p-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <Package className="h-4 w-4 text-emerald-300" />
+              <strong className="text-xs font-semibold text-neutral-100">
+                {pendingAssetPack.pack.i18nName?.[language] ?? pendingAssetPack.pack.name}
+              </strong>
+              <span className="font-mono text-[10px] text-neutral-400">v{pendingAssetPack.pack.version}</span>
+              <span className="rounded border border-emerald-500/40 bg-emerald-950/40 px-1.5 py-0.5 text-[10px] text-emerald-200">
+                {mp.assetPackBadge}
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5 rounded-md border border-emerald-500/40 bg-emerald-950/35 px-2 py-1 text-[11px] text-emerald-200">
+              <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+              <span>{mp.shaVerified}</span>
+              <code className="ml-auto font-mono text-[10px] text-emerald-300/90">{pendingAssetPack.sha256.slice(0, 16)}…</code>
+            </div>
+            {(pendingAssetPack.pack.i18nDescription?.[language] ?? pendingAssetPack.pack.description) && (
+              <p className="break-words text-xs text-neutral-300">
+                {pendingAssetPack.pack.i18nDescription?.[language] ?? pendingAssetPack.pack.description}
+              </p>
+            )}
+            <div className="flex flex-wrap gap-1.5 text-[11px]">
+              {pendingAssetPack.pack.brushes.length > 0 && (
+                <span className="rounded-md border border-indigo-500/40 bg-indigo-950/40 px-2 py-0.5 text-indigo-200">
+                  {mp.packBrushesCount.replace('{count}', String(pendingAssetPack.pack.brushes.length))}
+                </span>
+              )}
+              {pendingAssetPack.pack.palettes.length > 0 && (
+                <span className="rounded-md border border-pink-500/40 bg-pink-950/40 px-2 py-0.5 text-pink-200">
+                  {mp.packPalettesCount.replace('{count}', String(pendingAssetPack.pack.palettes.length))}
+                </span>
+              )}
+              {pendingAssetPack.pack.gradients.length > 0 && (
+                <span className="rounded-md border border-amber-500/40 bg-amber-950/40 px-2 py-0.5 text-amber-200">
+                  {mp.packGradientsCount.replace('{count}', String(pendingAssetPack.pack.gradients.length))}
+                </span>
+              )}
+              {pendingAssetPack.pack.paperTextures.length > 0 && (
+                <span className="rounded-md border border-cyan-500/40 bg-cyan-950/40 px-2 py-0.5 text-cyan-200">
+                  {mp.packPapersCount.replace('{count}', String(pendingAssetPack.pack.paperTextures.length))}
+                </span>
+              )}
+            </div>
+            <p className="text-[11px] text-neutral-400">{mp.assetPackConsentNote}</p>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                data-testid="asset-pack-confirm-install"
+                disabled={packBusyId === pendingAssetPack.pack.id}
+                className={modalButton.primary}
+                onClick={() => void handleConfirmInstallAssetPack()}
+              >
+                {mp.installAssetPack}
+              </button>
+              <button
+                type="button"
+                className={modalButton.secondary}
+                onClick={() => setPendingAssetPack(null)}
+              >
+                {strings.cancel}
+              </button>
+            </div>
+          </section>
+        )}
+
         {tab === 'marketplace' && (
           <div data-testid="plugin-marketplace-view" className="space-y-2.5">
             <div className="flex flex-wrap items-center gap-1.5">
@@ -544,10 +663,11 @@ export function PluginManager({
 
             {/* Category filter pills */}
             <div className="flex flex-wrap items-center gap-1">
-              {(['all', 'filter', 'tool', 'workflow', 'color', 'bridge'] as MarketplaceCategory[]).map((cat) => (
+              {(['all', 'shader', 'asset-pack', 'filter', 'tool', 'workflow', 'color', 'bridge'] as MarketplaceCategory[]).map((cat) => (
                 <button
                   key={cat}
                   type="button"
+                  data-testid={`marketplace-cat-${cat}`}
                   onClick={() => setMarketCategory(cat)}
                   className={`rounded-md border px-2 py-0.5 text-[11px] transition ${
                     marketCategory === cat
@@ -642,8 +762,12 @@ export function PluginManager({
             ) : (
               <div className="space-y-2">
                 {filteredCatalog.map((entry) => {
-                  const installed = plugins.find((p) => p.manifest.id === entry.id);
-                  const hasUpdate = Boolean(installed && compareSemver(entry.version, installed.manifest.version) > 0);
+                  const isAssetPack = entry.entryKind === 'asset-pack' || entry.category === 'asset-pack';
+                  const installedPlugin = !isAssetPack ? plugins.find((p) => p.manifest.id === entry.id) : undefined;
+                  const installedPack = isAssetPack ? installedPacks.find((p) => p.manifest.id === entry.id) : undefined;
+                  const installedVersion = installedPlugin?.manifest.version ?? installedPack?.manifest.version;
+                  const isInstalled = Boolean(installedPlugin || installedPack);
+                  const hasUpdate = Boolean(installedVersion && compareSemver(entry.version, installedVersion) > 0);
                   const title = entry.i18nName?.[language] ?? entry.name;
                   const desc = entry.i18nDescription?.[language] ?? entry.description;
                   return (
@@ -655,9 +779,23 @@ export function PluginManager({
                       <div className="flex flex-wrap items-center gap-2">
                         <strong className="text-xs font-semibold text-neutral-100">{title}</strong>
                         <span className="font-mono text-[10px] text-neutral-400">v{entry.version}</span>
-                        <span className="rounded border border-neutral-700 bg-neutral-800/80 px-1.5 py-0.5 font-mono text-[10px] text-neutral-300">
-                          v{entry.apiVersion}
-                        </span>
+                        {entry.isGlslShader && (
+                          <span className="inline-flex items-center gap-1 rounded border border-fuchsia-500/40 bg-fuchsia-950/35 px-1.5 py-0.5 text-[10px] font-medium text-fuchsia-200">
+                            <Cpu className="h-3 w-3" />
+                            {mp.glslBadge}
+                          </span>
+                        )}
+                        {isAssetPack && (
+                          <span className="inline-flex items-center gap-1 rounded border border-emerald-500/40 bg-emerald-950/35 px-1.5 py-0.5 text-[10px] font-medium text-emerald-200">
+                            <Package className="h-3 w-3" />
+                            {mp.assetPackBadge}
+                          </span>
+                        )}
+                        {!isAssetPack && (
+                          <span className="rounded border border-neutral-700 bg-neutral-800/80 px-1.5 py-0.5 font-mono text-[10px] text-neutral-300">
+                            v{entry.apiVersion}
+                          </span>
+                        )}
                         <span className="rounded border border-cyan-500/30 bg-cyan-950/30 px-1.5 py-0.5 text-[10px] text-cyan-200">
                           {entry.source === 'official' ? mp.officialBadge : mp.communityBadge}
                         </span>
@@ -666,6 +804,30 @@ export function PluginManager({
                         </span>
                       </div>
                       {desc && <p className="text-xs text-neutral-300">{desc}</p>}
+                      {isAssetPack && entry.assetSummary && (
+                        <div className="flex flex-wrap gap-1.5 text-[10px]">
+                          {entry.assetSummary.brushes > 0 && (
+                            <span className="rounded border border-indigo-500/30 bg-indigo-950/30 px-1.5 py-0.5 text-indigo-200">
+                              {mp.packBrushesCount.replace('{count}', String(entry.assetSummary.brushes))}
+                            </span>
+                          )}
+                          {entry.assetSummary.palettes > 0 && (
+                            <span className="rounded border border-pink-500/30 bg-pink-950/30 px-1.5 py-0.5 text-pink-200">
+                              {mp.packPalettesCount.replace('{count}', String(entry.assetSummary.palettes))}
+                            </span>
+                          )}
+                          {entry.assetSummary.gradients > 0 && (
+                            <span className="rounded border border-amber-500/30 bg-amber-950/30 px-1.5 py-0.5 text-amber-200">
+                              {mp.packGradientsCount.replace('{count}', String(entry.assetSummary.gradients))}
+                            </span>
+                          )}
+                          {entry.assetSummary.paperTextures > 0 && (
+                            <span className="rounded border border-cyan-500/30 bg-cyan-950/30 px-1.5 py-0.5 text-cyan-200">
+                              {mp.packPapersCount.replace('{count}', String(entry.assetSummary.paperTextures))}
+                            </span>
+                          )}
+                        </div>
+                      )}
                       <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-neutral-400">
                         <span>{entry.author}</span>
                         {entry.permissions.map((perm) => (
@@ -674,7 +836,7 @@ export function PluginManager({
                           </code>
                         ))}
                         <div className="ml-auto flex items-center gap-1.5">
-                          {installed && !hasUpdate ? (
+                          {isInstalled && !hasUpdate ? (
                             <span className="inline-flex items-center gap-1 rounded-md border border-emerald-500/40 bg-emerald-950/35 px-2 py-1 text-[11px] text-emerald-300">
                               <CheckCircle2 className="h-3 w-3" />
                               {mp.installedBadge}
@@ -690,7 +852,7 @@ export function PluginManager({
                               {verifyingId === entry.id
                                 ? mp.verifying
                                 : hasUpdate
-                                  ? `${mp.updateBtn} (v${installed?.manifest.version} → v${entry.version})`
+                                  ? `${mp.updateBtn} (v${installedVersion} → v${entry.version})`
                                   : mp.reviewAndInstall}
                             </button>
                           )}
@@ -704,7 +866,70 @@ export function PluginManager({
           </div>
         )}
 
-        {tab === 'installed' && plugins.length === 0 && !pending && <p className="py-3 text-neutral-400">{strings.empty}</p>}
+        {tab === 'installed' && plugins.length === 0 && installedPacks.length === 0 && !pending && !pendingAssetPack && (
+          <p className="py-3 text-neutral-400">{strings.empty}</p>
+        )}
+        {tab === 'installed' && installedPacks.length > 0 && (
+          <div data-testid="installed-asset-packs-section" className="space-y-2">
+            <div className="flex items-center gap-1.5 text-[11px] font-semibold text-emerald-300">
+              <Package className="h-3.5 w-3.5" />
+              <span>{mp.installedAssetPacksHeading} ({installedPacks.length})</span>
+            </div>
+            {installedPacks.map((rec) => (
+              <section
+                key={rec.manifest.id}
+                data-testid={`installed-asset-pack-${rec.manifest.id}`}
+                className="space-y-2 rounded-xl border border-emerald-500/35 bg-neutral-900/70 p-3"
+              >
+                <div className="flex flex-wrap items-center gap-2">
+                  <strong className="text-xs font-semibold text-neutral-100">
+                    {rec.manifest.i18nName?.[language] ?? rec.manifest.name}
+                  </strong>
+                  <span className="font-mono text-[10px] text-neutral-400">v{rec.manifest.version}</span>
+                  <span className="rounded border border-emerald-500/40 bg-emerald-950/40 px-1.5 py-0.5 text-[10px] text-emerald-200">
+                    {mp.assetPackBadge}
+                  </span>
+                  <span className="ml-auto font-mono text-[10px] text-neutral-500">
+                    SHA256:{rec.sha256.slice(0, 8)}
+                  </span>
+                </div>
+                <div className="flex flex-wrap gap-1.5 text-[10px]">
+                  {rec.installedBrushIds.length > 0 && (
+                    <span className="rounded border border-indigo-500/30 bg-indigo-950/30 px-1.5 py-0.5 text-indigo-200">
+                      {mp.packBrushesCount.replace('{count}', String(rec.installedBrushIds.length))}
+                    </span>
+                  )}
+                  {rec.installedPaletteIds.length > 0 && (
+                    <span className="rounded border border-pink-500/30 bg-pink-950/30 px-1.5 py-0.5 text-pink-200">
+                      {mp.packPalettesCount.replace('{count}', String(rec.installedPaletteIds.length))}
+                    </span>
+                  )}
+                  {rec.installedGradientIds.length > 0 && (
+                    <span className="rounded border border-amber-500/30 bg-amber-950/30 px-1.5 py-0.5 text-amber-200">
+                      {mp.packGradientsCount.replace('{count}', String(rec.installedGradientIds.length))}
+                    </span>
+                  )}
+                  {rec.installedPaperTextureIds.length > 0 && (
+                    <span className="rounded border border-cyan-500/30 bg-cyan-950/30 px-1.5 py-0.5 text-cyan-200">
+                      {mp.packPapersCount.replace('{count}', String(rec.installedPaperTextureIds.length))}
+                    </span>
+                  )}
+                </div>
+                <div className="flex flex-wrap gap-2 pt-0.5">
+                  <button
+                    type="button"
+                    data-testid={`asset-pack-uninstall-${rec.manifest.id}`}
+                    disabled={packBusyId === rec.manifest.id}
+                    className={modalButton.danger}
+                    onClick={() => void handleUninstallAssetPack(rec.manifest.id)}
+                  >
+                    {mp.cleanUninstallPack}
+                  </button>
+                </div>
+              </section>
+            ))}
+          </div>
+        )}
         {tab === 'installed' && plugins.map(({ manifest, enabled }) => (
           <section
             key={manifest.id}

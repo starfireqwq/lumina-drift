@@ -22,6 +22,8 @@ export interface SymmetryConfig {
   arrayRows?: number;
 }
 
+export const SYMMETRY_MIN_AXES = 2;
+export const SYMMETRY_MAX_AXES = 32;
 export const SYMMETRY_ARRAY_MAX_COPIES = 64;
 export const SYMMETRY_ARRAY_MAX_SIDE = 16;
 export const SYMMETRY_ARRAY_GAP_MIN = 4;
@@ -199,18 +201,34 @@ export function computeSymmetryPoints(
       y: Math.round(ry * 100) / 100,
     });
   } else if (!isRadial && mode === '2-axis') {
-    // 2-axis: horizontal and vertical cross mirror (4 quadrants)
-    const hMirror: Point2D = { x: 2 * centerX - pt.x, y: pt.y };
-    const vMirror: Point2D = { x: pt.x, y: 2 * centerY - pt.y };
-    const qMirror: Point2D = { x: 2 * centerX - pt.x, y: 2 * centerY - pt.y };
-    results.push(hMirror, vMirror, qMirror);
+    // 2-axis: orthogonal cross mirror (4 quadrants), rotated by angleDeg (0° = H/V cross)
+    const rotRad = (((config.angleDeg ?? 0) % 360) * Math.PI) / 180;
+    const cosR = Math.cos(rotRad);
+    const sinR = Math.sin(rotRad);
+    const dx = pt.x - centerX;
+    const dy = pt.y - centerY;
+    const lx = dx * cosR + dy * sinR;
+    const ly = -dx * sinR + dy * cosR;
+    const localMirrors: [number, number][] = [
+      [-lx, ly],
+      [lx, -ly],
+      [-lx, -ly],
+    ];
+    for (const [mx, my] of localMirrors) {
+      results.push({
+        x: Math.round((centerX + mx * cosR - my * sinR) * 100) / 100,
+        y: Math.round((centerY + mx * sinR + my * cosR) * 100) / 100,
+      });
+    }
   } else {
-    // Radial symmetry around center with N lines / rays
-    const actualCount = Math.max(2, Math.min(24, Math.floor(count)));
+    // Radial / kaleidoscope symmetry around center with N lines / rays (2..32) + optional axis rotation angleDeg
+    const actualCount = Math.max(SYMMETRY_MIN_AXES, Math.min(SYMMETRY_MAX_AXES, Math.floor(count)));
+    const axisOffsetRad = (((config.angleDeg ?? 0) % 360) * Math.PI) / 180;
     const dx = pt.x - centerX;
     const dy = pt.y - centerY;
     const dist = Math.hypot(dx, dy);
     const baseAngle = Math.atan2(dy, dx);
+    const relAngle = baseAngle - axisOffsetRad;
     const stepAngle = (Math.PI * 2) / actualCount;
 
     for (let i = 1; i < actualCount; i++) {
@@ -221,7 +239,7 @@ export function computeSymmetryPoints(
       });
 
       if (kaleidoscope) {
-        const mirrorAngle = -baseAngle + i * stepAngle;
+        const mirrorAngle = axisOffsetRad - relAngle + i * stepAngle;
         results.push({
           x: Math.round((centerX + dist * Math.cos(mirrorAngle)) * 100) / 100,
           y: Math.round((centerY + dist * Math.sin(mirrorAngle)) * 100) / 100,
@@ -230,7 +248,7 @@ export function computeSymmetryPoints(
     }
 
     if (kaleidoscope) {
-      const mirrorBase = -baseAngle;
+      const mirrorBase = axisOffsetRad - relAngle;
       results.push({
         x: Math.round((centerX + dist * Math.cos(mirrorBase)) * 100) / 100,
         y: Math.round((centerY + dist * Math.sin(mirrorBase)) * 100) / 100,

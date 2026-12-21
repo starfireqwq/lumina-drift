@@ -275,10 +275,18 @@ export const RulerToolPropertiesPanel: React.FC<Props> = ({ onOpenFullRulerModal
                 <span>{t.rulers.axesCount}</span>
                 <span className="font-mono text-neutral-200">{state.symmetry.axesCount}</span>
               </div>
-              <input type="range" min={2} max={24} value={state.symmetry.axesCount}
+              <input type="range" min={2} max={32} value={state.symmetry.axesCount}
                 onChange={(e) => rulerMgr.updateSymmetry({ axesCount: Number(e.target.value) })} className="h-1.5 w-full accent-indigo-400" />
             </label>
           )}
+          <label className="block space-y-0.5">
+            <div className="flex justify-between text-[10px] text-neutral-400">
+              <span>{t.rulers.mirrorAxis}</span>
+              <span className="font-mono text-neutral-200">{Math.round(state.symmetry.angleDeg ?? (state.symmetry.mode === 'bilateral' ? 90 : 0))}°</span>
+            </div>
+            <input type="range" min={0} max={359} value={((Math.round(state.symmetry.angleDeg ?? (state.symmetry.mode === 'bilateral' ? 90 : 0)) % 360) + 360) % 360}
+              onChange={(e) => rulerMgr.updateSymmetry({ angleDeg: Number(e.target.value) })} className="h-1.5 w-full accent-indigo-400" />
+          </label>
         </div>
       )}
 

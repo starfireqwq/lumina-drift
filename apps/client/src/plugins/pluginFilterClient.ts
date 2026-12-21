@@ -1,6 +1,7 @@
 import type { FilterValues } from '@atelier/shared';
 import type { FilterResult } from '../engine/filterWorkerClient';
 import { PLUGIN_LIMITS } from './pluginApi';
+import { runPluginGlslFilter } from './pluginShaderRunner';
 import { getPlugins } from './pluginStore';
 import type { FilterDef } from '../utils/filterRegistry';
 
@@ -60,6 +61,23 @@ export class PluginFilterWorkerClient {
     }
     if (!installed.manifest.permissions.includes('filters')) {
       return Promise.reject(new Error(`Plugin "${def.pluginId}" does not hold the "filters" permission.`));
+    }
+
+    const filterDecl = installed.manifest.filters.find((f) => f.id === def.pluginFilterId);
+    if (filterDecl?.engine === 'glsl') {
+      try {
+        const result = runPluginGlslFilter({
+          decl: filterDecl,
+          pixels,
+          width,
+          height,
+          values,
+          mask: mask ?? null,
+        });
+        return Promise.resolve(result);
+      } catch (err) {
+        return Promise.reject(err instanceof Error ? err : new Error(String(err)));
+      }
     }
 
     this.clearIdle();

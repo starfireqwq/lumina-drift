@@ -491,7 +491,7 @@ export const RulerControlsModal: React.FC<RulerControlsModalProps> = ({
             {state.symmetry.mode !== 'array' && <>
             <Row label={t.rulers.symmetryLines} value={`${axes}`}>
               <Chips
-                values={[2, 3, 4, 5, 6, 8, 12, 16]}
+                values={[2, 3, 4, 6, 8, 12, 16, 24, 32]}
                 current={axes}
                 disabled={!canEditActiveRuler}
                 label={(n) => `${n}`}
@@ -503,7 +503,7 @@ export const RulerControlsModal: React.FC<RulerControlsModalProps> = ({
               <input
                 type="range"
                 min="2"
-                max="24"
+                max="32"
                 step="1"
                 disabled={!canEditActiveRuler}
                 value={axes}
@@ -516,32 +516,62 @@ export const RulerControlsModal: React.FC<RulerControlsModalProps> = ({
                 onPointerUp={commitIfBound}
               />
             </Row>
-            {state.symmetry.mode === 'bilateral' && (
-              <Row label={t.rulers.mirrorAxis} value={`${state.symmetry.angleDeg ?? 90}°`}>
-                <Chips
-                  values={[90, 0, 45, 135]}
-                  current={state.symmetry.angleDeg ?? 90}
-                  disabled={!canEditActiveRuler}
-                  label={(d) => (d === 90 ? t.rulers.mirrorLeftRight : d === 0 ? t.rulers.mirrorUpDown : `${d}°`)}
-                  onPick={(angleDeg) => {
-                    rulerMgr.updateSymmetry({ angleDeg });
-                    commitIfBound();
-                  }}
-                />
-              </Row>
-            )}
-            <label className="flex cursor-pointer items-center justify-between text-[11px] text-neutral-300">
-              {t.rulers.kaleidoscope}
-              <input
-                type="checkbox"
+            <Row label={t.rulers.mirrorAxis} value={`${Math.round(state.symmetry.angleDeg ?? (state.symmetry.mode === 'bilateral' ? 90 : 0))}°`}>
+              <Chips
+                values={[90, 0, 45, 135]}
+                current={Math.round(state.symmetry.angleDeg ?? (state.symmetry.mode === 'bilateral' ? 90 : 0))}
                 disabled={!canEditActiveRuler}
-                checked={Boolean(state.symmetry.kaleidoscope)}
-                onChange={(e) => {
-                  rulerMgr.updateSymmetry({ kaleidoscope: e.target.checked });
+                label={(d) => (d === 90 ? t.rulers.mirrorLeftRight : d === 0 ? t.rulers.mirrorUpDown : `${d}°`)}
+                onPick={(angleDeg) => {
+                  rulerMgr.updateSymmetry({ angleDeg });
                   commitIfBound();
                 }}
               />
-            </label>
+              <input
+                type="range"
+                min="0"
+                max="359"
+                step="1"
+                disabled={!canEditActiveRuler}
+                value={((Math.round(state.symmetry.angleDeg ?? (state.symmetry.mode === 'bilateral' ? 90 : 0)) % 360) + 360) % 360}
+                aria-label={t.rulers.mirrorAxis}
+                data-testid="ruler-symmetry-angle-slider"
+                className="h-1.5 w-full cursor-pointer"
+                onChange={(e) => {
+                  rulerMgr.updateSymmetry({ angleDeg: parseInt(e.target.value, 10) });
+                }}
+                onPointerUp={commitIfBound}
+              />
+            </Row>
+            <div className="flex items-center justify-between gap-2">
+              <label className="flex cursor-pointer items-center gap-2 text-[11px] text-neutral-300">
+                <input
+                  type="checkbox"
+                  disabled={!canEditActiveRuler}
+                  checked={Boolean(state.symmetry.kaleidoscope)}
+                  onChange={(e) => {
+                    rulerMgr.updateSymmetry({ kaleidoscope: e.target.checked });
+                    commitIfBound();
+                  }}
+                />
+                {t.rulers.kaleidoscope}
+              </label>
+              <button
+                type="button"
+                disabled={!canEditActiveRuler}
+                data-testid="ruler-controls-snap-center"
+                onClick={() => {
+                  rulerMgr.updateSymmetry({
+                    centerX: Math.round(canvasWidth / 2),
+                    centerY: Math.round(canvasHeight / 2),
+                  });
+                  commitIfBound();
+                }}
+                className="rounded-md border border-indigo-500/40 bg-indigo-500/15 px-2 py-1 text-[10px] font-medium text-indigo-200 hover:bg-indigo-500/25 disabled:opacity-40"
+              >
+                {t.rulers.snapToCanvasCenter}
+              </button>
+            </div>
             <Hint>{t.rulers.symmetryHint}</Hint>
             </>}
           </>

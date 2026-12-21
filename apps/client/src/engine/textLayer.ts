@@ -1,6 +1,7 @@
 import {
-  DEFAULT_LAYER_TEXT, KINSOKU_NOT_AT_LINE_END, KINSOKU_NOT_AT_LINE_START, normalizeTextMeta, resolveTextStyleAt,
-  type LayerTextMeta, type TextWarpMeta, type TextWarpStyle,
+  buildTextShapeOutlinePoints, computeShapeInnerRect, DEFAULT_LAYER_TEXT, KINSOKU_NOT_AT_LINE_END,
+  KINSOKU_NOT_AT_LINE_START, normalizeTextMeta, resolveTextStyleAt, shapeSafeChordAt,
+  type LayerTextMeta, type TextShapeBoxMeta, type TextWarpMeta, type TextWarpStyle,
 } from '@atelier/shared';
 import { textPathMapper, type PathPlacement } from './textPath';
 
@@ -303,12 +304,20 @@ function planUnits(units: Unit[], start: number, end: number, size: number, spac
   };
 }
 
-function paragraphPlans(units: Unit[], start: number, end: number, meta: LayerTextMeta, measurer: TextMeasurer): LinePlan[] {
+function paragraphPlans(
+  units: Unit[],
+  start: number,
+  end: number,
+  meta: LayerTextMeta,
+  measurer: TextMeasurer,
+  limitForLine?: (lineIdxInRun: number) => number,
+): LinePlan[] {
   const spacing = (meta.letterSpacing ?? 0) / 1000;
   if (!meta.box || !units.length) return [planUnits(units, start, end, meta.fontSize, spacing, measurer)];
-  const limit = meta.vertical ? meta.box.height : meta.box.width;
+  const defaultLimit = meta.vertical ? meta.box.height : meta.box.width;
   const lines: LinePlan[] = [];
   for (let a = 0; a < units.length;) {
+    const limit = Math.max(meta.fontSize, limitForLine ? limitForLine(lines.length) : defaultLimit);
     let fit = a;
     let offset = 0;
     let flow = 0;
@@ -402,7 +411,7 @@ function appendGlyphs(glyphs: PositionedGlyph[], plan: LinePlan, line: TextLine,
 function isLegacy(meta: LayerTextMeta): boolean {
   return meta.runs === undefined && meta.bold === undefined && meta.italic === undefined && meta.letterSpacing === undefined &&
     meta.align === undefined && meta.box === undefined && meta.paintOrder === undefined && meta.shadow === undefined && meta.kinsoku === undefined &&
-    meta.scaleX === undefined && meta.scaleY === undefined;
+    meta.scaleX === undefined && meta.scaleY === undefined && meta.shapeBox === undefined;
 }
 
 export function layoutText(meta: LayerTextMeta, baseMeasurer: TextMeasurer): TextLayout {
@@ -419,42 +428,110 @@ export function layoutText(meta: LayerTextMeta, baseMeasurer: TextMeasurer): Tex
     : { flowScale, measure: (text, font) => baseMeasurer.measure(text, font) * flowScale };
   const spread = source.align === 'justify' || source.align === 'distribute';
   const pickStyle = stylePicker(source);
-  const whole = !source.vertical && !source.box && !source.letterSpacing && !source.runs?.length && !spread;
-  const plans: LinePlan[] = [];
-  let start = 0;
-  for (const text of source.content.split('\n')) {
-    const end = start + text.length;
-    if (whole) plans.push(wholeHorizontalLine(text, start, end, pickStyle(start), !source.content, measurer));
-    else {
-      const chars = characters(text, start, pickStyle);
-      const units = source.vertical ? verticalUnits(chars, source, measurer)
-        : chars.map((char) => unitFor([char], char.text, 'upright', false, measurer));
-      plans.push(...paragraphPlans(units, start, end, source, measurer));
+  const shapeBox = source.box && source.shapeBox ? source.shapeBox : null;
+  const whole = !source.vertical && !source.box && !shapeBox && !source.letterSpacing && !source.runs?.length && !spread;
+  const paragraphs = source.content.split('\n');
+
+  const buildPlans = (limitAtGlobalLine?: (globalIndex: number) => number): LinePlan[] => {
+    const out: LinePlan[] = [];
+    let start = 0;
+    for (const text of paragraphs) {
+      const end = start + text.length;
+      if (whole) out.push(wholeHorizontalLine(text, start, end, pickStyle(start), !source.content, measurer));
+      else {
+        const chars = characters(text, start, pickStyle);
+        const units = source.vertical ? verticalUnits(chars, source, measurer)
+          : chars.map((char) => unitFor([char], char.text, 'upright', false, measurer));
+        const baseIdx = out.length;
+        out.push(
+          ...paragraphPlans(
+            units,
+            start,
+            end,
+            source,
+            measurer,
+            limitAtGlobalLine ? (localIdx) => limitAtGlobalLine(baseIdx + localIdx) : undefined,
+          ),
+        );
+      }
+      out[out.length - 1].paragraphEnd = true;
+      start = end + 1;
     }
-    plans[plans.length - 1].paragraphEnd = true;
-    start = end + 1;
+    return out;
+  };
+
+  let plans: LinePlan[];
+  let shapeCrossStart = 0;
+  let shapeChords: Array<{ start: number; span: number }> | null = null;
+  if (shapeBox && source.box) {
+    const bw = source.box.width;
+    const bh = source.box.height;
+    const baseAdvance = source.fontSize * source.lineHeight * crossScale;
+    const inner = computeShapeInnerRect(shapeBox.shape, bw, bh, shapeBox.padding);
+    const crossTotal = source.vertical ? bw : bh;
+    const innerCrossStart = source.vertical ? inner.x : inner.y;
+    const innerCrossEnd = source.vertical ? inner.x + inner.width : inner.y + inner.height;
+
+    const chordAtCross = (crossPos: number, band: number) =>
+      shapeSafeChordAt(shapeBox.shape, bw, bh, shapeBox.padding, crossPos, band, source.vertical, source.fontSize);
+
+    // Pass 1: initial estimate starting from the conservative inner start
+    const firstPass = buildPlans((lineIdx) => {
+      const pos = source.vertical
+        ? innerCrossEnd - (lineIdx + 1) * baseAdvance
+        : innerCrossStart + lineIdx * baseAdvance;
+      return chordAtCross(pos, baseAdvance).span;
+    });
+    const firstAdvances = firstPass.map((p) => p.size * source.lineHeight * crossScale);
+    const firstTotalCross = firstAdvances.reduce((sum, a) => sum + a, 0);
+    shapeCrossStart = Math.max(innerCrossStart, (crossTotal - firstTotalCross) * 0.5);
+
+    // Pass 2: centered layout using converged line cross coordinates
+    plans = buildPlans((lineIdx) => {
+      const pos = source.vertical
+        ? crossTotal - shapeCrossStart - (lineIdx + 1) * baseAdvance
+        : shapeCrossStart + lineIdx * baseAdvance;
+      return chordAtCross(pos, baseAdvance).span;
+    });
+    const finalAdvances = plans.map((p) => p.size * source.lineHeight * crossScale);
+    const finalTotalCross = finalAdvances.reduce((sum, a) => sum + a, 0);
+    shapeCrossStart = Math.max(innerCrossStart, (crossTotal - finalTotalCross) * 0.5);
+
+    let accCross = shapeCrossStart;
+    shapeChords = plans.map((plan, idx) => {
+      const adv = finalAdvances[idx];
+      const pos = source.vertical ? crossTotal - accCross - adv : accCross;
+      accCross += adv;
+      const chord = chordAtCross(pos, adv);
+      return { start: chord.start, span: chord.span };
+    });
+  } else {
+    plans = buildPlans();
   }
+
   const longest = plans.reduce((max, plan) => Math.max(max, plan.flow), source.vertical && !source.content ? source.fontSize : 1);
   const advances = plans.map((plan) => plan.size * source.lineHeight * crossScale);
   const crossSize = legacy ? advances.length * advances[0] : advances.reduce((total, advance) => total + advance, 0);
   const width = source.box?.width ?? (source.vertical ? crossSize : longest);
   const height = source.box?.height ?? (source.vertical ? longest : crossSize);
   if (spread) {
-    const target = source.vertical ? height : width;
     const spacing = (source.letterSpacing ?? 0) / 1000;
     plans.forEach((plan, i) => {
       if (source.align === 'justify' && plan.paragraphEnd) return;
+      const target = shapeChords ? shapeChords[i].span : (source.vertical ? height : width);
       const next = spreadPlan(plan, target, spacing, measurer);
       if (next) plans[i] = next;
     });
   }
   const lineAlign = (plan: LinePlan): LayerTextMeta['align'] =>
-    !spread ? source.align : source.align === 'distribute' && (plan.units?.length ?? 0) < 2 ? 'center' : 'start';
+    !spread ? (source.align ?? (shapeBox ? 'center' : 'start')) : source.align === 'distribute' && (plan.units?.length ?? 0) < 2 ? 'center' : 'start';
   const glyphs: PositionedGlyph[] = [];
-  let cross = 0;
+  let cross = shapeChords ? shapeCrossStart : 0;
   const lines = plans.map((plan, i) => {
     const advance = advances[i];
-    const flow = alignedOffset((source.vertical ? height : width) - (plan.flowBeforeHanging ?? plan.flow), lineAlign(plan));
+    const chordStart = shapeChords ? shapeChords[i].start : 0;
+    const chordSpan = shapeChords ? shapeChords[i].span : (source.vertical ? height : width);
+    const flow = chordStart + alignedOffset(chordSpan - (plan.flowBeforeHanging ?? plan.flow), lineAlign(plan));
     const line: TextLine = source.vertical
       ? { start: plan.start, end: plan.end, x: width - cross - advance, y: flow, w: advance, h: plan.flow }
       : { start: plan.start, end: plan.end, x: flow, y: cross, w: plan.flow, h: advance };
@@ -735,11 +812,24 @@ export function renderText(meta: LayerTextMeta): RenderedText {
   const { meta: source, plans } = detailsByLayout.get(layout)!;
   const outer = source.outerStrokeWidth && source.outerStrokeWidth > 0 ? source.outerStrokeWidth : 0;
   const background = source.background && source.background.opacity > 0 ? source.background : null;
-  const pad = Math.ceil(source.strokeWidth + outer + 2 + (background ? background.padding : 0));
+  const shapeBox: TextShapeBoxMeta | null = source.box && source.shapeBox ? source.shapeBox : null;
+  const shapeOutlinePts = shapeBox && shapeBox.showOutline !== false
+    ? buildTextShapeOutlinePoints(shapeBox.shape, source.box!.width, source.box!.height)
+    : null;
+  const shapeStrokePad = shapeBox && shapeBox.showOutline !== false ? Math.ceil((shapeBox.strokeWidth ?? 2.5) + 4) : 0;
+  const pad = Math.ceil(Math.max(source.strokeWidth + outer + 2 + (background ? background.padding : 0), shapeStrokePad));
   let left = 0;
   let top = 0;
   let right = layout.width;
   let bottom = layout.height;
+  if (shapeOutlinePts) {
+    for (const pt of shapeOutlinePts) {
+      left = Math.min(left, pt.x);
+      top = Math.min(top, pt.y);
+      right = Math.max(right, pt.x);
+      bottom = Math.max(bottom, pt.y);
+    }
+  }
   if (source.box) {
     for (const line of layout.lines) {
       left = Math.min(left, line.x);
@@ -769,6 +859,28 @@ export function renderText(meta: LayerTextMeta): RenderedText {
   ctx.miterLimit = 2;
   // Same starting line width as the single-stroke renderer had
   if (source.strokeWidth > 0) ctx.lineWidth = source.strokeWidth * (source.paintOrder === 'stroke-front' ? 1 : 2);
+
+  if (shapeBox && shapeOutlinePts && shapeOutlinePts.length >= 3) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(shapeOutlinePts[0].x, shapeOutlinePts[0].y);
+    for (let i = 1; i < shapeOutlinePts.length; i++) {
+      ctx.lineTo(shapeOutlinePts[i].x, shapeOutlinePts[i].y);
+    }
+    ctx.closePath();
+    const fillOpacity = shapeBox.fillOpacity ?? 0.94;
+    if (fillOpacity > 0) {
+      ctx.fillStyle = rgba(shapeBox.fillColor ?? '#ffffff', fillOpacity);
+      ctx.fill();
+    }
+    const sw = shapeBox.strokeWidth ?? 2.5;
+    if (sw > 0) {
+      ctx.lineWidth = sw;
+      ctx.strokeStyle = shapeBox.strokeColor ?? '#111827';
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
 
   if (background) {
     const p = background.padding;

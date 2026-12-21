@@ -1,6 +1,6 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { AlignCenter, AlignHorizontalSpaceAround, AlignJustify, AlignLeft, AlignRight, Bold, Check, Italic, Move, X } from 'lucide-react';
-import { applyTextStyleToRange, type LayerTextMeta } from '@atelier/shared';
+import { applyTextStyleToRange, buildTextShapeOutlinePoints, type LayerTextMeta } from '@atelier/shared';
 import type { CanvasViewport, ViewportState } from '../engine/Viewport';
 import { caretRectFromLayout, createCanvasMeasurer, indexAtPoint, layoutText, selectionRectsFromLayout, textBoxRect } from '../engine/textLayer';
 import { useI18n } from '../context/I18nContext';
@@ -314,6 +314,18 @@ export const TextCanvasEditor: React.FC<TextCanvasEditorProps> = ({ meta, isNew,
           const p = pathMapper.map(caret.x, caret.x, caret.y);
           return <span aria-hidden data-testid="text-editor-path-caret" className="atelier-text-caret pointer-events-none absolute"
             style={{ left: p.x, top: p.y, width: caret.w, height: caret.h, background: color, transform: `rotate(${p.angle}rad)`, transformOrigin: '0 0' }} />;
+        })()}
+        {meta.shapeBox && meta.box && (() => {
+          const outerPts = buildTextShapeOutlinePoints(meta.shapeBox.shape, boxW, boxH, 0);
+          const innerPts = buildTextShapeOutlinePoints(meta.shapeBox.shape, boxW, boxH, Math.min(Math.min(boxW, boxH) * 0.42, meta.shapeBox.padding));
+          return (
+            <svg aria-hidden data-testid="text-editor-shape-preview" className="pointer-events-none absolute left-0 top-0 overflow-visible" width={1} height={1}>
+              <polygon points={outerPts.map((q) => `${q.x},${q.y}`).join(' ')} fill="none"
+                stroke="rgba(99, 102, 241, 0.9)" strokeWidth={1.6 / zoom} />
+              <polygon points={innerPts.map((q) => `${q.x},${q.y}`).join(' ')} fill="none"
+                stroke="rgba(34, 211, 238, 0.85)" strokeWidth={1.2 / zoom} strokeDasharray={`${5 / zoom} ${4 / zoom}`} />
+            </svg>
+          );
         })()}
         {pathPreview && pathPreview.length > 1 && (
           <svg aria-hidden data-testid="text-editor-path-preview" className="pointer-events-none absolute left-0 top-0 overflow-visible" width={1} height={1}>

@@ -226,6 +226,24 @@ function normalizeTextExtras(raw: object, meta: LayerTextMeta): void {
     if (own(path, 'sides') !== undefined) meta.path.sides = Math.round(number(own(path, 'sides'), 6, 3, 12));
     if (meta.path.kind === 'custom' && !meta.path.points) meta.path = null;
   }
+  const shapeBox = own(raw, 'shapeBox');
+  if (shapeBox === null) meta.shapeBox = null;
+  else if (record(shapeBox)) {
+    const rawShape = own(shapeBox, 'shape');
+    const shape =
+      rawShape === 'rect' || rawShape === 'ellipse' || rawShape === 'speech' || rawShape === 'thought' || rawShape === 'spiky'
+        ? rawShape
+        : 'speech';
+    meta.shapeBox = {
+      shape,
+      padding: number(own(shapeBox, 'padding'), 20, 0, 200),
+      showOutline: typeof own(shapeBox, 'showOutline') === 'boolean' ? Boolean(own(shapeBox, 'showOutline')) : true,
+      fillColor: color(own(shapeBox, 'fillColor'), '#ffffff'),
+      fillOpacity: number(own(shapeBox, 'fillOpacity'), 0.94, 0, 1),
+      strokeColor: color(own(shapeBox, 'strokeColor'), '#111827'),
+      strokeWidth: number(own(shapeBox, 'strokeWidth'), 2.5, 0, 40),
+    };
+  }
 }
 
 export function resolveTextStyleAt(meta: LayerTextMeta, index: number): TextStyle {

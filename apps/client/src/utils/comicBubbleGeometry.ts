@@ -2109,6 +2109,79 @@ function wrapHorizontalParagraph(
   return lines;
 }
 
+/**
+ * Computes the usable flow-axis span inside a comic balloon contour at a given cross-axis band,
+ * allowing horizontal lines and vertical columns to naturally conform to oval, thought, and spiky shapes.
+ */
+function balloonChordSpanAt(
+  shape: BalloonShape,
+  width: number,
+  height: number,
+  crossPos: number,
+  bandThickness: number,
+  vertical: boolean,
+  minSpan: number,
+): number {
+  const flowTotal = vertical ? height : width;
+  const crossTotal = vertical ? width : height;
+  const pad = Math.min(width, height) * (shape === 'spiky' ? 0.14 : shape === 'thought' ? 0.12 : shape === 'oval' ? 0.1 : 0.08);
+  const flowRadius = Math.max(minSpan * 0.5, flowTotal * 0.5 - pad);
+  const crossRadius = Math.max(8, crossTotal * 0.5 - pad);
+  if (shape === 'rect') {
+    return Math.max(minSpan, flowRadius * 2);
+  }
+  const crossCenter = crossTotal * 0.5;
+  const envScale = shape === 'spiky' ? 0.74 : shape === 'thought' ? 0.86 : 0.98;
+  const samples = [
+    crossPos + bandThickness * 0.18,
+    crossPos + bandThickness * 0.5,
+    crossPos + bandThickness * 0.82,
+  ];
+  let minFrac = 1;
+  for (const s of samples) {
+    const u = (s - crossCenter) / crossRadius;
+    if (Math.abs(u) >= 0.995) {
+      minFrac = Math.min(minFrac, 0.24 * envScale);
+    } else {
+      minFrac = Math.min(minFrac, Math.sqrt(Math.max(0, 1 - u * u)) * envScale);
+    }
+  }
+  return Math.max(Math.min(flowRadius * 2, minSpan), flowRadius * 2 * minFrac);
+}
+
+function wrapHorizontalParagraphVariable(
+  paragraph: string,
+  widthForLine: (lineIdx: number) => number,
+  measure: (text: string) => number,
+): string[] {
+  if (!paragraph) return [''];
+  const chars = Array.from(paragraph);
+  const lines: string[] = [];
+  let current = '';
+
+  for (let i = 0; i < chars.length; i++) {
+    const ch = chars[i];
+    const maxWidth = widthForLine(lines.length);
+    const candidate = current + ch;
+    if (current.length > 0 && measure(candidate) > maxWidth) {
+      const lastSpace = current.lastIndexOf(' ');
+      if (lastSpace > 0 && /[A-Za-z0-9]/.test(ch)) {
+        lines.push(current.slice(0, lastSpace));
+        current = current.slice(lastSpace + 1) + ch;
+      } else {
+        lines.push(current);
+        current = ch === ' ' ? '' : ch;
+      }
+    } else {
+      current = candidate;
+    }
+  }
+  if (current.length > 0 || lines.length === 0) {
+    lines.push(current);
+  }
+  return lines;
+}
+
 export function layoutBalloonText(
   b: Pick<
     ComicBalloonItem,
@@ -2130,60 +2203,78 @@ export function layoutBalloonText(
   if (b.orientation === 'vertical') {
     const glyphAdv = fontSize * 1.05;
     const colSpacing = lineHeightPx;
-    const maxColHeight = Math.max(glyphAdv, safeBounds.height);
+    const minColHeight = Math.max(glyphAdv, fontSize * 1.6);
 
     type ColItem = { text: string; relY: number; rotationDeg: number };
-    const columns: Array<{ height: number; items: ColItem[] }> = [];
+    type ColPlan = { height: number; items: ColItem[] };
 
-    for (const para of paragraphs) {
-      const runs = buildVerticalRuns(para);
-      if (runs.length === 0) {
-        columns.push({ height: glyphAdv, items: [] });
-        continue;
-      }
-
-      let colItems: ColItem[] = [];
-      let yCursor = 0;
-
-      for (const run of runs) {
-        if (run.kind === 'sideways') {
-          const w = Math.max(glyphAdv, measure(run.text));
-          if (colItems.length > 0 && yCursor + w > maxColHeight) {
-            columns.push({ height: yCursor, items: colItems });
-            colItems = [];
-            yCursor = 0;
-          }
-          colItems.push({ text: run.text, relY: yCursor + w * 0.5, rotationDeg: 90 });
-          yCursor += w;
-        } else {
-          if (colItems.length > 0 && yCursor + glyphAdv > maxColHeight) {
-            columns.push({ height: yCursor, items: colItems });
-            colItems = [];
-            yCursor = 0;
-          }
-          colItems.push({ text: run.text, relY: yCursor + glyphAdv * 0.5, rotationDeg: 0 });
-          yCursor += glyphAdv;
+    const layoutVerticalColumns = (heightForCol: (colIdx: number) => number): ColPlan[] => {
+      const cols: ColPlan[] = [];
+      for (const para of paragraphs) {
+        const runs = buildVerticalRuns(para);
+        if (runs.length === 0) {
+          cols.push({ height: glyphAdv, items: [] });
+          continue;
         }
+        let colItems: ColItem[] = [];
+        let yCursor = 0;
+
+        for (const run of runs) {
+          const maxColHeight = Math.max(minColHeight, heightForCol(cols.length));
+          if (run.kind === 'sideways') {
+            const w = Math.max(glyphAdv, measure(run.text));
+            if (colItems.length > 0 && yCursor + w > maxColHeight) {
+              cols.push({ height: yCursor, items: colItems });
+              colItems = [];
+              yCursor = 0;
+            }
+            colItems.push({ text: run.text, relY: yCursor + w * 0.5, rotationDeg: 90 });
+            yCursor += w;
+          } else {
+            if (colItems.length > 0 && yCursor + glyphAdv > maxColHeight) {
+              cols.push({ height: yCursor, items: colItems });
+              colItems = [];
+              yCursor = 0;
+            }
+            colItems.push({ text: run.text, relY: yCursor + glyphAdv * 0.5, rotationDeg: 0 });
+            yCursor += glyphAdv;
+          }
+        }
+        cols.push({ height: yCursor, items: colItems });
       }
-      columns.push({ height: yCursor, items: colItems });
-    }
+      return cols;
+    };
+
+    // Pass 1: estimate column count from safe inner bounds
+    const firstCols = layoutVerticalColumns((colIdx) => {
+      const estX = Math.max(0, b.width - (safeBounds.x - b.x) - (colIdx + 1) * colSpacing);
+      return balloonChordSpanAt(b.shape, b.width, b.height, estX, colSpacing, true, minColHeight);
+    });
+    const estTotalW = Math.max(colSpacing, (firstCols.length - 1) * colSpacing + fontSize);
+    const estStartRight = Math.min(b.width - (safeBounds.x - b.x), (b.width + estTotalW) * 0.5);
+
+    // Pass 2: contour-fitted vertical columns centered horizontally inside the balloon
+    const columns = layoutVerticalColumns((colIdx) => {
+      const colLeftLocal = estStartRight - colIdx * colSpacing - fontSize;
+      return balloonChordSpanAt(b.shape, b.width, b.height, colLeftLocal, colSpacing, true, minColHeight);
+    });
 
     const numCols = columns.length;
     const totalW = Math.max(colSpacing, (numCols - 1) * colSpacing + fontSize);
-    const maxH = columns.reduce((m, c) => Math.max(m, c.height), glyphAdv);
-    const blockLeft = safeBounds.x + (safeBounds.width - totalW) * 0.5;
+    const blockLeft = b.x + (b.width - totalW) * 0.5;
     const rightColCenterX = blockLeft + totalW - fontSize * 0.5;
-    const blockTop = safeBounds.y + (safeBounds.height - maxH) * 0.5;
+    const centerY = b.y + b.height * 0.5;
 
     const items: BalloonTextItem[] = [];
     for (let cIdx = 0; cIdx < numCols; cIdx++) {
       const col = columns[cIdx];
       const cx = rightColCenterX - cIdx * colSpacing;
+      const colTop = centerY - col.height * 0.5;
       for (const it of col.items) {
         items.push({
           text: it.text,
           x: cx,
-          y: blockTop + it.relY,
+          y: colTop + it.relY,
           rotationDeg: it.rotationDeg,
         });
       }
@@ -2199,15 +2290,29 @@ export function layoutBalloonText(
     };
   }
 
-  // Horizontal layout
-  const lines: string[] = [];
-  for (const para of paragraphs) {
-    lines.push(...wrapHorizontalParagraph(para, safeBounds.width, measure));
-  }
+  // Horizontal contour-conforming layout (2-pass centered convergence)
+  const minLineW = Math.max(fontSize * 1.5, 24);
+  const layoutHorizontalLines = (widthForGlobalLine: (lineIdx: number) => number): string[] => {
+    const out: string[] = [];
+    for (const para of paragraphs) {
+      const base = out.length;
+      out.push(...wrapHorizontalParagraphVariable(para, (localIdx) => widthForGlobalLine(base + localIdx), measure));
+    }
+    return out;
+  };
+
+  const innerTopLocal = safeBounds.y - b.y;
+  const firstLines = layoutHorizontalLines((idx) =>
+    balloonChordSpanAt(b.shape, b.width, b.height, innerTopLocal + idx * lineHeightPx, lineHeightPx, false, minLineW),
+  );
+  const estStartYLocal = Math.max(innerTopLocal, (b.height - firstLines.length * lineHeightPx) * 0.5);
+  const lines = layoutHorizontalLines((idx) =>
+    balloonChordSpanAt(b.shape, b.width, b.height, estStartYLocal + idx * lineHeightPx, lineHeightPx, false, minLineW),
+  );
 
   const totalH = lines.length * lineHeightPx;
-  const centerX = safeBounds.x + safeBounds.width * 0.5;
-  const startY = safeBounds.y + (safeBounds.height - totalH) * 0.5 + lineHeightPx * 0.5;
+  const centerX = b.x + b.width * 0.5;
+  const startY = b.y + (b.height - totalH) * 0.5 + lineHeightPx * 0.5;
 
   const items: BalloonTextItem[] = lines.map((line, i) => ({
     text: line,

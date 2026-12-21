@@ -1,4 +1,5 @@
 import type { BlendMode } from '@atelier/shared';
+import { validatePluginGlsl } from './pluginShaderRunner';
 
 export const PLUGIN_API_VERSION_V1 = 1 as const;
 export const PLUGIN_API_VERSION_V2 = 2 as const;
@@ -211,6 +212,10 @@ export interface PluginFilterDeclaration {
   group: PluginFilterGroup;
   tilePadding: number;
   draft?: boolean;
+  /** Execution engine: 'js' (QuickJS tile worker, default) or 'glsl' (sandboxed WebGL fragment shader) */
+  engine?: 'js' | 'glsl';
+  /** Sandboxed GLSL ES 1.00 fragment shader source (required when engine === 'glsl') */
+  fragmentShader?: string;
   params: PluginFilterParam[];
 }
 
@@ -709,6 +714,17 @@ function parseFilters(value: unknown): PluginFilterDeclaration[] {
     for (const p of params) {
       if (p.when && !keySet.has(p.when.key)) throw new Error(`Filter condition references unknown key: ${p.when.key}`);
     }
+    const rawEngine = raw.engine === undefined ? (raw.fragmentShader !== undefined ? 'glsl' : 'js') : raw.engine;
+    if (rawEngine !== 'js' && rawEngine !== 'glsl') {
+      throw new Error('Filter engine must be "js" or "glsl".');
+    }
+    let fragmentShader: string | undefined;
+    if (rawEngine === 'glsl') {
+      if (typeof raw.fragmentShader !== 'string') {
+        throw new Error(`GLSL filter "${id}" requires a fragmentShader string.`);
+      }
+      fragmentShader = validatePluginGlsl(raw.fragmentShader);
+    }
     return {
       id,
       label: lbl,
@@ -716,6 +732,7 @@ function parseFilters(value: unknown): PluginFilterDeclaration[] {
       group: groupRaw as PluginFilterGroup,
       tilePadding,
       ...(raw.draft !== undefined ? { draft: raw.draft } : {}),
+      ...(rawEngine === 'glsl' ? { engine: 'glsl' as const, fragmentShader } : {}),
       params,
     };
   });
@@ -1079,10 +1096,16 @@ function parsePluginV2(item: Record<string, unknown>): PluginManifestV2 {
     throw new Error('Panel "layer" field requires the "layers:read" permission.');
   }
 
+  const pureGlslFiltersOnly =
+    filters.length > 0 &&
+    filters.every((f) => f.engine === 'glsl') &&
+    commands.length === 0 &&
+    panels.length === 0 &&
+    tools.length === 0;
+  const rawScript = typeof item.script === 'string' ? item.script : '';
   if (
-    typeof item.script !== 'string' ||
-    !item.script.trim() ||
-    new TextEncoder().encode(item.script).length > PLUGIN_LIMITS.maxPackageBytesV2
+    (!pureGlslFiltersOnly && !rawScript.trim()) ||
+    new TextEncoder().encode(rawScript).length > PLUGIN_LIMITS.maxPackageBytesV2
   ) {
     throw new Error('Invalid or oversized script.');
   }
@@ -1102,7 +1125,7 @@ function parsePluginV2(item: Record<string, unknown>): PluginManifestV2 {
     filters,
     panels,
     ...(tools.length > 0 ? { tools } : {}),
-    script: item.script,
+    script: rawScript,
   };
 }
 
@@ -1301,10 +1324,16 @@ function parsePluginV3(item: Record<string, unknown>): PluginManifestV3 {
     throw new Error('Panel "layer" field requires the "layers:read" permission.');
   }
 
+  const pureGlslFiltersOnly =
+    filters.length > 0 &&
+    filters.every((f) => f.engine === 'glsl') &&
+    commands.length === 0 &&
+    panels.length === 0 &&
+    tools.length === 0;
+  const rawScript = typeof item.script === 'string' ? item.script : '';
   if (
-    typeof item.script !== 'string' ||
-    !item.script.trim() ||
-    new TextEncoder().encode(item.script).length > PLUGIN_LIMITS.maxPackageBytesV2
+    (!pureGlslFiltersOnly && !rawScript.trim()) ||
+    new TextEncoder().encode(rawScript).length > PLUGIN_LIMITS.maxPackageBytesV2
   ) {
     throw new Error('Invalid or oversized script.');
   }
@@ -1326,7 +1355,7 @@ function parsePluginV3(item: Record<string, unknown>): PluginManifestV3 {
     ...(tools.length > 0 ? { tools } : {}),
     ...(bridgeTools.length > 0 ? { bridgeTools } : {}),
     ...(mcpClients.length > 0 ? { mcpClients } : {}),
-    script: item.script,
+    script: rawScript,
   };
 }
 

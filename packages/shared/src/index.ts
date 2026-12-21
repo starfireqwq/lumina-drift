@@ -89,6 +89,7 @@ export * from './canvas/filter-mask';
 export * from './layers/layer-comps';
 export * from './canvas/layer-tree';
 export * from './text/text-meta';
+export * from './text/text-in-shape';
 export * from './collab/collab-room';
 export * from './collab/laser-pointer';
 export * from './types/room-collab';

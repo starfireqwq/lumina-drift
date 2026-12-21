@@ -53,6 +53,8 @@ const getDefaultVp = () => DEFAULT_VP;
 
 type DragTarget =
   | { type: 'symmetry_center' }
+  | { type: 'symmetry_angle' }
+  | { type: 'symmetry_array_gap' }
   | { type: 'concentric_center' }
   | { type: 'persp_ellipse_center' }
   | { type: 'persp_ellipse_angle' }
@@ -279,12 +281,41 @@ export const RulerOverlay: React.FC<RulerOverlayProps> = ({
       const canvasPt = screenToCanvas(ev.clientX, ev.clientY);
 
       switch (dragTargetRef.current.type) {
-        case 'symmetry_center':
+        case 'symmetry_center': {
+          const halfW = Math.round(canvasWidth / 2);
+          const halfH = Math.round(canvasHeight / 2);
+          let nextX = Math.round(canvasPt.x);
+          let nextY = Math.round(canvasPt.y);
+          const snapTolerance = Math.max(8, 12 / Math.max(0.25, viewportZoom));
+          if (ev.shiftKey || Math.abs(nextX - halfW) <= snapTolerance) nextX = halfW;
+          if (ev.shiftKey || Math.abs(nextY - halfH) <= snapTolerance) nextY = halfH;
           rulerMgr.updateSymmetry({
-            centerX: Math.round(canvasPt.x),
-            centerY: Math.round(canvasPt.y),
+            centerX: nextX,
+            centerY: nextY,
           });
           break;
+        }
+        case 'symmetry_angle': {
+          const { centerX, centerY } = rulerMgr.state.symmetry;
+          let deg = (Math.atan2(canvasPt.y - centerY, canvasPt.x - centerX) * 180) / Math.PI;
+          deg = ((deg % 360) + 360) % 360;
+          if (ev.shiftKey) deg = Math.round(deg / 15) * 15 % 360;
+          else deg = Math.round(deg);
+          rulerMgr.updateSymmetry({ angleDeg: deg });
+          break;
+        }
+        case 'symmetry_array_gap': {
+          const sym = rulerMgr.state.symmetry;
+          const dx = Math.max(4, Math.min(4096, Math.round(Math.abs(canvasPt.x - sym.centerX))));
+          const dy = Math.max(4, Math.min(4096, Math.round(Math.abs(canvasPt.y - sym.centerY))));
+          if (ev.shiftKey) {
+            const linked = Math.max(dx, dy);
+            rulerMgr.updateSymmetry({ arrayGapX: linked, arrayGapY: linked });
+          } else {
+            rulerMgr.updateSymmetry({ arrayGapX: dx, arrayGapY: dy });
+          }
+          break;
+        }
         case 'concentric_center':
           rulerMgr.updateConcentric({
             centerX: Math.round(canvasPt.x),
@@ -534,16 +565,24 @@ export const RulerOverlay: React.FC<RulerOverlayProps> = ({
             pushSeg(stroke, toSeg(centerScreen.x - dx, centerScreen.y - dy, centerScreen.x + dx, centerScreen.y + dy));
           };
 
-          const count = state.symmetry.axesCount || 2;
+          const count = Math.max(2, Math.min(32, state.symmetry.axesCount || 2));
           const isArray = state.symmetry.mode === 'array';
           const isRadial = !isArray && (state.symmetry.mode === 'radial' || count > 2);
           const isBilateral = !isRadial && (state.symmetry.mode === 'bilateral' || count === 2);
           const isTwoAxis = !isRadial && state.symmetry.mode === '2-axis';
+          const rawAngleDeg = isBilateral ? (state.symmetry.angleDeg ?? 90) : (state.symmetry.angleDeg ?? 0);
+          const normalizedAngleDeg = ((Math.round(rawAngleDeg) % 360) + 360) % 360;
+          const axisRad = (normalizedAngleDeg * Math.PI) / 180;
+          const isAtCanvasCenter =
+            Math.abs(state.symmetry.centerX - Math.round(canvasWidth / 2)) <= 1 &&
+            Math.abs(state.symmetry.centerY - Math.round(canvasHeight / 2)) <= 1;
 
           const arrayCells: React.ReactNode[] = [];
+          let arrayGapHandleScreen: { x: number; y: number } | null = null;
           if (isArray) {
             // 平鋪陣列: one dashed cell per copy, the centre handle marks the first one
             const arr = symmetryArrayLayout(state.symmetry);
+            arrayGapHandleScreen = canvasToScreen(state.symmetry.centerX + arr.gapX, state.symmetry.centerY + arr.gapY);
             for (let r = 0; r < arr.rows; r++) {
               for (let c = 0; c < arr.cols; c++) {
                 const a = canvasToScreen(state.symmetry.centerX + c * arr.gapX, state.symmetry.centerY + r * arr.gapY);
@@ -555,15 +594,14 @@ export const RulerOverlay: React.FC<RulerOverlayProps> = ({
               }
             }
           } else if (isBilateral) {
-            const angle = ((state.symmetry.angleDeg ?? 90) * Math.PI) / 180;
-            pushRay(angle, '#E879F9');
+            pushRay(axisRad, '#E879F9');
           } else if (isTwoAxis) {
-            pushRay(Math.PI / 2, '#C084FC');
-            pushRay(0, '#C084FC');
+            pushRay(axisRad + Math.PI / 2, '#C084FC');
+            pushRay(axisRad, '#C084FC');
           } else if (isRadial) {
             const step = (Math.PI * 2) / count;
             for (let i = 0; i < count; i++) {
-              const angle = i * step;
+              const angle = axisRad + i * step;
               pushSeg('#A855F7', toSeg(
                 centerScreen.x,
                 centerScreen.y,
@@ -576,43 +614,220 @@ export const RulerOverlay: React.FC<RulerOverlayProps> = ({
             <GuidePath key={color} d={segmentsToPath(segs, viewRect)} color={color} lineStyle={lineStyle} widthScale={1.4} />
           ));
 
+          // Rotation handle positioned 92px along the primary symmetry axis in screen space
+          const rotHandleRadius = 92;
+          const axisScreenPt = canvasToScreen(
+            state.symmetry.centerX + Math.cos(axisRad) * 100,
+            state.symmetry.centerY + Math.sin(axisRad) * 100,
+          );
+          const dirX = axisScreenPt.x - centerScreen.x;
+          const dirY = axisScreenPt.y - centerScreen.y;
+          const dirLen = Math.hypot(dirX, dirY) || 1;
+          const rotHandle = {
+            x: centerScreen.x + (dirX / dirLen) * rotHandleRadius,
+            y: centerScreen.y + (dirY / dirLen) * rotHandleRadius,
+          };
+
+          const snapCenterAction = (e: React.PointerEvent) => {
+            e.stopPropagation();
+            e.preventDefault();
+            if (!canEdit) return;
+            rulerMgr.updateSymmetry({
+              centerX: Math.round(canvasWidth / 2),
+              centerY: Math.round(canvasHeight / 2),
+            });
+          };
+          const stepAxesAction = (delta: number) => (e: React.PointerEvent) => {
+            e.stopPropagation();
+            e.preventDefault();
+            if (!canEdit) return;
+            const next = Math.max(2, Math.min(32, count + delta));
+            rulerMgr.updateSymmetry({
+              axesCount: next,
+              mode: next === 2 && !state.symmetry.kaleidoscope ? 'bilateral' : 'radial',
+            });
+          };
+          const toggleKaleidoscopeAction = (e: React.PointerEvent) => {
+            e.stopPropagation();
+            e.preventDefault();
+            if (!canEdit) return;
+            rulerMgr.updateSymmetry({
+              kaleidoscope: !state.symmetry.kaleidoscope,
+              mode: isBilateral ? 'radial' : state.symmetry.mode,
+            });
+          };
+
+          const pillWidth = isArray ? 176 : 238;
+          const visibleW = svgSize.w > 0 ? svgSize.w : 1280;
+          const visibleH = svgSize.h > 0 ? svgSize.h : 800;
+          const rawPillX = centerScreen.x + 20;
+          const maxPillX = Math.max(8, visibleW - pillWidth - 8);
+          const pillClamped = rawPillX > maxPillX;
+          const pillX = Math.max(8, Math.min(maxPillX, pillClamped ? centerScreen.x - pillWidth / 2 : rawPillX));
+          const pillY = pillClamped
+            ? Math.max(28, centerScreen.y - 36)
+            : Math.max(20, Math.min(visibleH - 20, centerScreen.y - 14));
+
           return (
             <g>
               {arrayCells}
               {lines}
+              {/* On-canvas rotation angle handle for bilateral / 2-axis / radial / kaleidoscope */}
+              {!isArray && canEdit && (
+                <g>
+                  <line
+                    x1={centerScreen.x}
+                    y1={centerScreen.y}
+                    x2={rotHandle.x}
+                    y2={rotHandle.y}
+                    stroke="#F0ABFC"
+                    strokeOpacity="0.7"
+                    strokeWidth="1.5"
+                    strokeDasharray="4 3"
+                  />
+                  <circle
+                    cx={rotHandle.x}
+                    cy={rotHandle.y}
+                    r={11}
+                    fill="#1E1B4B"
+                    fillOpacity="0.92"
+                    stroke="#38BDF8"
+                    strokeWidth="2"
+                    data-testid="ruler-symmetry-angle-handle"
+                    className="pointer-events-auto cursor-grab"
+                    onPointerDown={(e) => handlePointerDown({ type: 'symmetry_angle' }, e)}
+                  />
+                  <circle cx={rotHandle.x} cy={rotHandle.y} r={3} fill="#38BDF8" className="pointer-events-none" />
+                </g>
+              )}
+              {/* On-canvas tile gap handle for array symmetry */}
+              {isArray && arrayGapHandleScreen && canEdit && (
+                <g>
+                  <rect
+                    x={arrayGapHandleScreen.x - 8}
+                    y={arrayGapHandleScreen.y - 8}
+                    width={16}
+                    height={16}
+                    rx={4}
+                    fill="#1E1B4B"
+                    fillOpacity="0.92"
+                    stroke="#38BDF8"
+                    strokeWidth="2"
+                    data-testid="ruler-symmetry-array-gap-handle"
+                    className="pointer-events-auto cursor-nwse-resize"
+                    onPointerDown={(e) => handlePointerDown({ type: 'symmetry_array_gap' }, e)}
+                  />
+                </g>
+              )}
+              {/* Center pivot drag handle */}
               <circle
                 cx={centerScreen.x}
                 cy={centerScreen.y}
                 r={14}
                 fill="#7C3AED"
                 fillOpacity="0.45"
-                stroke="#E879F9"
+                stroke={isAtCanvasCenter ? '#34D399' : '#E879F9'}
                 strokeWidth="2.5"
+                data-testid="ruler-symmetry-center-handle"
                 className={canEdit ? 'pointer-events-auto cursor-move' : ''}
                 onPointerDown={(e) => handlePointerDown({ type: 'symmetry_center' }, e)}
               />
-              <circle cx={centerScreen.x} cy={centerScreen.y} r={4} fill="#FFFFFF" />
-              <g transform={`translate(${centerScreen.x + 18}, ${centerScreen.y - 12})`}>
+              <circle cx={centerScreen.x} cy={centerScreen.y} r={4} fill="#FFFFFF" className="pointer-events-none" />
+              {/* Interactive HUD pill (clamped inside viewport on narrow mobile screens) */}
+              <g transform={`translate(${pillX}, ${pillY})`}>
                 <rect
                   x="0"
                   y="-12"
-                  width="126"
-                  height="18"
-                  rx="4"
+                  width={pillWidth}
+                  height="24"
+                  rx="6"
                   fill="#1E1B4B"
-                  fillOpacity="0.88"
+                  fillOpacity="0.92"
                   stroke="#A855F7"
                   strokeWidth="1"
                 />
-                <text x="6" y="0" fill="#F0ABFC" fontSize="10" fontWeight="bold">
+                <text x="8" y="4" fill="#F0ABFC" fontSize="10" fontWeight="bold" className="pointer-events-none select-none">
                   {isArray
                     ? `${t.rulers.symmetryArray} (${symmetryArrayLayout(state.symmetry).cols}×${symmetryArrayLayout(state.symmetry).rows})`
                     : state.symmetry.mode === 'bilateral'
-                    ? `${t.rulers.symmetry} (${state.symmetry.angleDeg ?? 90}°)`
+                    ? `${t.rulers.symmetry} ${normalizedAngleDeg}°`
                     : state.symmetry.mode === '2-axis'
-                      ? t.rulers.quadrants
-                      : `${t.rulers.radial} (${state.symmetry.axesCount})`}
+                      ? `${t.rulers.quadrants} ${normalizedAngleDeg}°`
+                      : `${state.symmetry.kaleidoscope ? t.rulers.kaleidoscopeShort : t.rulers.radial} ${count} · ${normalizedAngleDeg}°`}
                 </text>
+                {canEdit && !isArray && (
+                  <>
+                    <g
+                      data-testid="ruler-symmetry-axes-dec"
+                      className="pointer-events-auto cursor-pointer"
+                      onPointerDown={stepAxesAction(-1)}
+                    >
+                      <rect x="128" y="-9" width="20" height="18" rx="4" fill="#312E81" stroke="#818CF8" strokeWidth="1" />
+                      <text x="138" y="4" textAnchor="middle" fill="#E0E7FF" fontSize="12" fontWeight="bold">−</text>
+                    </g>
+                    <g
+                      data-testid="ruler-symmetry-axes-inc"
+                      className="pointer-events-auto cursor-pointer"
+                      onPointerDown={stepAxesAction(1)}
+                    >
+                      <rect x="151" y="-9" width="20" height="18" rx="4" fill="#312E81" stroke="#818CF8" strokeWidth="1" />
+                      <text x="161" y="4" textAnchor="middle" fill="#E0E7FF" fontSize="12" fontWeight="bold">+</text>
+                    </g>
+                    <g
+                      data-testid="ruler-symmetry-kaleidoscope-toggle"
+                      className="pointer-events-auto cursor-pointer"
+                      onPointerDown={toggleKaleidoscopeAction}
+                    >
+                      <rect
+                        x="174"
+                        y="-9"
+                        width="24"
+                        height="18"
+                        rx="4"
+                        fill={state.symmetry.kaleidoscope ? '#7C3AED' : '#312E81'}
+                        stroke={state.symmetry.kaleidoscope ? '#E879F9' : '#818CF8'}
+                        strokeWidth="1"
+                      />
+                      <text x="186" y="4" textAnchor="middle" fill="#FFFFFF" fontSize="10" fontWeight="bold">✦</text>
+                    </g>
+                    <g
+                      data-testid="ruler-symmetry-snap-center"
+                      className="pointer-events-auto cursor-pointer"
+                      onPointerDown={snapCenterAction}
+                    >
+                      <rect
+                        x="201"
+                        y="-9"
+                        width="32"
+                        height="18"
+                        rx="4"
+                        fill={isAtCanvasCenter ? '#065F46' : '#312E81'}
+                        stroke={isAtCanvasCenter ? '#34D399' : '#818CF8'}
+                        strokeWidth="1"
+                      />
+                      <text x="217" y="4" textAnchor="middle" fill="#FFFFFF" fontSize="9" fontWeight="bold">⌖</text>
+                    </g>
+                  </>
+                )}
+                {canEdit && isArray && (
+                  <g
+                    data-testid="ruler-symmetry-snap-center"
+                    className="pointer-events-auto cursor-pointer"
+                    onPointerDown={snapCenterAction}
+                  >
+                    <rect
+                      x="140"
+                      y="-9"
+                      width="32"
+                      height="18"
+                      rx="4"
+                      fill={isAtCanvasCenter ? '#065F46' : '#312E81'}
+                      stroke={isAtCanvasCenter ? '#34D399' : '#818CF8'}
+                      strokeWidth="1"
+                    />
+                    <text x="156" y="4" textAnchor="middle" fill="#FFFFFF" fontSize="9" fontWeight="bold">⌖</text>
+                  </g>
+                )}
               </g>
             </g>
           );
