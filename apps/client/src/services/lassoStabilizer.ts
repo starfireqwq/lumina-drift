@@ -172,9 +172,44 @@ export function resamplePath(points: readonly Pt[], spacing = SPACING): Pt[] {
   return out;
 }
 
+/** Samples in each half of a trend arm: 8 resampled points = 16 px, longer than one hand-tremor wave */
+const TREND_HALF = 8;
+
+/**
+ * Unit direction of the path leaving (`dir` 1) or arriving at (`dir` -1) every point, taken between the
+ * centroids of the near and far half of an arm. Hand tremor averages out, a real corner does not.
+ */
+function trendDirections(points: readonly Pt[], dir: 1 | -1): { x: Float64Array; y: Float64Array } {
+  const n = points.length;
+  const sx = new Float64Array(n + 1);
+  const sy = new Float64Array(n + 1);
+  for (let i = 0; i < n; i++) {
+    sx[i + 1] = sx[i] + points[i].x;
+    sy[i + 1] = sy[i] + points[i].y;
+  }
+  const x = new Float64Array(n);
+  const y = new Float64Array(n);
+  for (let i = 0; i < n; i++) {
+    const room = dir === 1 ? n - 1 - i : i;
+    const half = Math.min(TREND_HALF, Math.floor((room + 1) / 2));
+    if (half < 1) continue;
+    const near = dir === 1 ? i : i - half + 1;
+    const far = dir === 1 ? i + half : i - 2 * half + 1;
+    const dx = dir * ((sx[far + half] - sx[far]) - (sx[near + half] - sx[near]));
+    const dy = dir * ((sy[far + half] - sy[far]) - (sy[near + half] - sy[near]));
+    const len = Math.hypot(dx, dy);
+    if (len > 1e-6) {
+      x[i] = dx / len;
+      y[i] = dy / len;
+    }
+  }
+  return { x, y };
+}
+
 /**
  * Detects hard corner anchor indices via:
- * 1) Sharp geometric turn angle >= cornerAngleDeg (measured over a multi-sample chord to ignore micro-jitter)
+ * 1) Sharp geometric turn angle >= cornerAngleDeg, both locally and in the path's overall direction,
+ *    so the zigzag of a shaky hand is not mistaken for a row of corners
  * 2) Slow pause / dwell >= pauseAnchorMs between consecutive raw samples
  */
 export function detectLassoCornerAnchors(
@@ -189,6 +224,9 @@ export function detectLassoCornerAnchors(
   anchors.add(n - 1);
 
   const chordSpan = Math.max(1, Math.min(3, Math.floor(n / 6)));
+  const arriving = trendDirections(points, -1);
+  const leaving = trendDirections(points, 1);
+  const turns = new Float64Array(n);
   for (let i = 1; i < n - 1; i++) {
     // 1. Dwell pause anchor
     const prev = points[i - 1];
@@ -214,9 +252,20 @@ export function detectLassoCornerAnchors(
       const cos = Math.max(-1, Math.min(1, (v1x * v2x + v1y * v2y) / (len1 * len2)));
       const turnDeg = (Math.acos(cos) * 180) / Math.PI;
       if (turnDeg >= cornerAngleDeg) {
-        anchors.add(i);
+        const trend = Math.max(-1, Math.min(1, arriving.x[i] * leaving.x[i] + arriving.y[i] * leaving.y[i]));
+        const trendDeg = (Math.acos(trend) * 180) / Math.PI;
+        if (trendDeg >= cornerAngleDeg) turns[i] = trendDeg;
       }
     }
+  }
+  // One anchor per corner: keep the sharpest sample, or the tremor around it would be locked in too
+  for (let i = 1; i < n - 1; i++) {
+    if (!turns[i]) continue;
+    let sharpest = true;
+    for (let j = Math.max(1, i - chordSpan); j <= Math.min(n - 2, i + chordSpan); j++) {
+      if (turns[j] > turns[i] || (turns[j] === turns[i] && j < i)) { sharpest = false; break; }
+    }
+    if (sharpest) anchors.add(i);
   }
   return anchors;
 }
@@ -287,15 +336,15 @@ export function stabilizeLassoPath(
     ? detectLassoCornerAnchors(pts, cfg.cornerAngleDeg, cfg.pauseAnchorMs)
     : new Set<number>([0, n - 1]);
 
-  // Precompute unit tangents for bilateral range weighting
+  // Unit tangents for bilateral range weighting, from the overall direction so tremor still gets averaged
   const computeTangents = (arr: readonly Pt[]) => {
     const tx = new Float64Array(arr.length);
     const ty = new Float64Array(arr.length);
+    const arriving = trendDirections(arr, -1);
+    const leaving = trendDirections(arr, 1);
     for (let i = 0; i < arr.length; i++) {
-      const a = arr[Math.max(0, i - 1)];
-      const b = arr[Math.min(arr.length - 1, i + 1)];
-      const dx = b.x - a.x;
-      const dy = b.y - a.y;
+      const dx = arriving.x[i] + leaving.x[i];
+      const dy = arriving.y[i] + leaving.y[i];
       const len = Math.hypot(dx, dy) || 1;
       tx[i] = dx / len;
       ty[i] = dy / len;
