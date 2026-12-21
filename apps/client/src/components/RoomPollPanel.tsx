@@ -91,14 +91,6 @@ export const RoomPollPanel: React.FC<RoomPollPanelProps> = ({
     }
   }, [isOpen, resolvedPoll?.id, resolvedPoll?.status, canEdit]);
 
-  if (!isOpen) return null;
-
-  const canCloseActivePoll = Boolean(
-    resolvedPoll &&
-      resolvedPoll.status === 'open' &&
-      (canManage || resolvedPoll.createdBy.userId === myUserId)
-  );
-
   const myVotedOptionIds = useMemo(() => {
     if (!resolvedPoll) return new Set<string>();
     const out = new Set<string>();
@@ -109,6 +101,14 @@ export const RoomPollPanel: React.FC<RoomPollPanelProps> = ({
   }, [resolvedPoll, myUserId]);
 
   const stats = useMemo(() => (resolvedPoll ? getRoomPollStats(resolvedPoll) : null), [resolvedPoll]);
+
+  if (!isOpen) return null;
+
+  const canCloseActivePoll = Boolean(
+    resolvedPoll &&
+      resolvedPoll.status === 'open' &&
+      (canManage || resolvedPoll.createdBy.userId === myUserId)
+  );
 
   const remainingPollSec =
     resolvedPoll && resolvedPoll.status === 'open' && resolvedPoll.endsAtMs

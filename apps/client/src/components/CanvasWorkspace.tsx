@@ -9414,6 +9414,17 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     if (resizeRequest > 0) setIsResizeModalOpen(true);
   }, [resizeRequest]);
 
+  // 多鏡頭 ↔ 分鏡表: a shot per cut, linked by the cut id
+  const storyboardShotLinks = useMemo(() => {
+    const out: Record<string, string> = {};
+    for (const s of shotFolders) {
+      const cutId = s.meta?.shot?.storyboardCutId;
+      if (cutId && !out[cutId]) out[cutId] = s.id;
+    }
+    return out;
+  }, [shotFolders]);
+
+  // Every hook must run before this return: the canvas can arrive after the first render.
   if (!canvas) {
     return (
       <div className="flex-1 flex flex-col items-center justify-center bg-neutral-950 p-6 text-center select-none animate-in fade-in zoom-in-95 duration-200">
@@ -10167,15 +10178,6 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       ),
     },
   ];
-  // 多鏡頭 ↔ 分鏡表: a shot per cut, linked by the cut id
-  const storyboardShotLinks = useMemo(() => {
-    const out: Record<string, string> = {};
-    for (const s of shotFolders) {
-      const cutId = s.meta?.shot?.storyboardCutId;
-      if (cutId && !out[cutId]) out[cutId] = s.id;
-    }
-    return out;
-  }, [shotFolders]);
   const createShotsFromStoryboard = async () => {
     if (!canvas || !canEditShots || !onCreateLayer || autoActionBusyRef.current || canvasBusyLock.isLocked()) return;
     const pending = storyboardDoc.cuts.filter((c) => !storyboardShotLinks[c.id]);
