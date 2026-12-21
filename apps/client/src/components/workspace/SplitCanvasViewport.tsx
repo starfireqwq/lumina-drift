@@ -127,9 +127,9 @@ export const SplitCanvasViewport: React.FC<SplitCanvasViewportProps> = ({
       />
 
       {/* Header controls */}
-      <div className="flex shrink-0 items-center justify-between gap-1 border-b border-neutral-800 bg-neutral-900/90 px-2 py-1 text-[11px] text-neutral-200">
-        <span className="truncate font-semibold">{m7.splitViewTitle}</span>
-        <div className="flex items-center gap-0.5">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-1 border-b border-neutral-800 bg-neutral-900/90 px-2 py-1 text-[11px] text-neutral-200">
+        <span className="truncate font-semibold text-neutral-100">{m7.splitViewTitle}</span>
+        <div className="ml-auto flex shrink-0 items-center gap-0.5">
           {([
             ['normal', m7.splitNormal, Maximize2],
             ['mirror', m7.splitMirror, FlipHorizontal2],
