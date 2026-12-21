@@ -2090,6 +2090,12 @@ export const zhCN: Translations = {
   brushPreset: {
     builtinNames: {
       preset_thick_oil_impasto: '经典油画厚涂笔',
+      preset_v3_bristle_oil: '物理排毛油画笔',
+      preset_v3_impasto_relief: '立体厚涂油画刀',
+      preset_v3_sketch_web: '速写丝线草图笔',
+      preset_v3_cross_hatch: '交叉排线钢笔',
+      preset_v3_silhouette_shape: '剪影速写块面笔',
+      preset_v3_star_particle: '星尘丝带粒子笔',
       preset_m9_tangent_normal: '切线法线雕刻笔',
       preset_m9_gradient_petal: '渐变花瓣彩带笔',
       preset_m9_kubelka_watercolor: '光谱湿画水彩笔',
@@ -2109,6 +2115,9 @@ export const zhCN: Translations = {
       'ABR 筆刷匯入': 'ABR 笔刷导入',
       'SUT 筆刷匯入': 'SUT 笔刷导入',
       '自訂圖樣': '自定义图样',
+      '草圖線稿': '草图线稿',
+      '特殊效果': '特殊效果',
+      '水彩與厚塗': '水彩与厚涂',
     },
     toolset: '辅助工具集',
     groupsLabel: '笔刷分组',

@@ -2090,6 +2090,12 @@ export const enUS: Translations = {
   brushPreset: {
     builtinNames: {
       preset_thick_oil_impasto: 'Thick Impasto',
+      preset_v3_bristle_oil: 'Bristle Oil',
+      preset_v3_impasto_relief: 'Relief Palette Knife',
+      preset_v3_sketch_web: 'Sketch Web',
+      preset_v3_cross_hatch: 'Cross-Hatch Pen',
+      preset_v3_silhouette_shape: 'Silhouette Blocks',
+      preset_v3_star_particle: 'Stardust Ribbon Spray',
       preset_m9_tangent_normal: 'Tangent Normal Sculpt',
       preset_m9_gradient_petal: 'Gradient Petal Ribbon',
       preset_m9_kubelka_watercolor: 'Spectral Wet Watercolor',
@@ -2109,6 +2115,9 @@ export const enUS: Translations = {
       'ABR 筆刷匯入': 'ABR Imports',
       'SUT 筆刷匯入': 'SUT Imports',
       '自訂圖樣': 'Custom Patterns',
+      '草圖線稿': 'Sketch & Line Art',
+      '特殊效果': 'Special Effects',
+      '水彩與厚塗': 'Watercolor & Impasto',
     },
     toolset: 'Sub Tools',
     groupsLabel: 'Brush groups',

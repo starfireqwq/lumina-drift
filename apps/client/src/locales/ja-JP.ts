@@ -2090,6 +2090,12 @@ export const jaJP: Translations = {
   brushPreset: {
     builtinNames: {
       preset_thick_oil_impasto: '油彩厚塗りブラシ',
+      preset_v3_bristle_oil: '毛束油彩ブラシ',
+      preset_v3_impasto_relief: '立体厚塗りナイフ',
+      preset_v3_sketch_web: 'スケッチウェブ',
+      preset_v3_cross_hatch: 'クロスハッチングペン',
+      preset_v3_silhouette_shape: 'シルエット塗り筆',
+      preset_v3_star_particle: '星屑リボン粒子筆',
       preset_m9_tangent_normal: 'タンジェント法線彫刻筆',
       preset_m9_gradient_petal: 'グラデ花びらリボン筆',
       preset_m9_kubelka_watercolor: 'スペクトル湿潤水彩筆',
@@ -2109,6 +2115,9 @@ export const jaJP: Translations = {
       'ABR 筆刷匯入': '読み込んだ ABR ブラシ',
       'SUT 筆刷匯入': '読み込んだ SUT ブラシ',
       '自訂圖樣': 'カスタムパターン',
+      '草圖線稿': 'ラフ・線画',
+      '特殊效果': '特殊効果',
+      '水彩與厚塗': '水彩と厚塗り',
     },
     toolset: 'サブツール',
     groupsLabel: 'ブラシグループ',
