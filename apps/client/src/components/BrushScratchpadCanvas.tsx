@@ -262,9 +262,9 @@ export const BrushScratchpadCanvas: React.FC<BrushScratchpadCanvasProps> = ({
       data-testid="brush-studio-scratchpad"
       className="rounded-xl border border-neutral-700/80 bg-neutral-900/75 p-2 space-y-1.5"
     >
-      <div className="flex items-center justify-between gap-2 text-[11px]">
+      <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-[11px]">
         <div className="flex items-center gap-2 min-w-0">
-          <span className="font-semibold text-neutral-100 truncate">{bm5.scratchpadTitle}</span>
+          <span className="font-semibold text-neutral-100 whitespace-nowrap">{bm5.scratchpadTitle}</span>
           {!compact && (
             <div className="flex items-center gap-1 text-[10px] text-neutral-400">
               <span>{bm5.scratchpadPressure}</span>

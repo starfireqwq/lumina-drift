@@ -143,7 +143,7 @@ export const BrushSettingsModal: React.FC<BrushSettingsModalProps> = ({
       <div className="mb-3">
         <BrushScratchpadCanvas brushProps={p} height={126} />
       </div>
-      <div className={isEraser ? undefined : 'grid gap-4 sm:grid-cols-2'}>
+      <div className={isEraser ? undefined : 'grid gap-4 sm:grid-cols-2 [&>*]:min-w-0'}>
         <div className="space-y-3">
           <section className="space-y-2">
             <h3 className="text-xs font-semibold text-white">{t.studio.sizeAndPressure}</h3>

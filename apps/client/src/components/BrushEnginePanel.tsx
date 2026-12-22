@@ -58,7 +58,7 @@ const Row: React.FC<{
   });
   return (
     <label ref={rowRef} className="flex min-w-0 items-center gap-2 text-[11px] text-neutral-300" title={hint}>
-      <span className="w-[4.5rem] shrink-0 truncate">{label}</span>
+      <span className="w-[4.5rem] shrink-0 leading-tight [overflow-wrap:anywhere]">{label}</span>
       <input
         type="range"
         min={min}

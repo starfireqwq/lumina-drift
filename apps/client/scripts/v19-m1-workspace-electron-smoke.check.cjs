@@ -315,7 +315,8 @@ async function main() {
     await page.getByTestId('pocket-more-btn').click();
     const mobileCanvasBox = await page.locator('[data-canvas-presented="true"]').first().boundingBox();
     assert.ok(mobileCanvasBox, 'Mobile canvas box must exist');
-    await page.mouse.click(mobileCanvasBox.x + mobileCanvasBox.width * 0.5, mobileCanvasBox.y + mobileCanvasBox.height * 0.45, { button: 'right' });
+    // The windows floated above stay open in this layout too: click beside them
+    await page.mouse.click(mobileCanvasBox.x + mobileCanvasBox.width * 0.12, mobileCanvasBox.y + mobileCanvasBox.height * 0.45, { button: 'right' });
     await page.waitForSelector('[data-testid="desktop-popup-palette"]');
     await page.waitForTimeout(320);
     const wheelBox = await page.getByTestId('desktop-popup-palette').boundingBox();
