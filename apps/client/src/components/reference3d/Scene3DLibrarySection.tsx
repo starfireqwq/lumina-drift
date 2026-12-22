@@ -215,7 +215,7 @@ export const Scene3DLibrarySection: React.FC<Props> = ({
     }`;
 
   return (
-    <div className="space-y-2 rounded-lg border border-current/15 bg-black/10 p-2" data-testid="r3d-cc0-library">
+    <div className="space-y-2 rounded-lg border border-neutral-800 bg-black/10 p-2" data-testid="r3d-cc0-library">
       {/* Sub-tabs */}
       <div className="flex gap-1 rounded-lg bg-black/15 p-0.5">
         <button type="button" className={tabBtn(tab === 'bodies')} onClick={() => setTab('bodies')} data-testid="r3d-lib-tab-bodies">
@@ -249,7 +249,7 @@ export const Scene3DLibrarySection: React.FC<Props> = ({
                   className={`flex items-center justify-between gap-1 rounded-md border px-1.5 py-1 text-[10px] transition ${
                     isCurrent
                       ? 'border-indigo-400 bg-indigo-500/20 font-semibold'
-                      : 'border-current/15 bg-black/10 hover:border-indigo-400/50'
+                      : 'border-neutral-800 bg-black/10 hover:border-indigo-400/50'
                   }`}
                 >
                   <button
@@ -280,7 +280,7 @@ export const Scene3DLibrarySection: React.FC<Props> = ({
           </div>
 
           {selected?.kind === 'mannequin' && (
-            <div className="space-y-1.5 border-t border-current/10 pt-1.5">
+            <div className="space-y-1.5 border-t border-neutral-800 pt-1.5">
               <button
                 type="button"
                 data-testid="r3d-body-shape-toggle"
@@ -354,7 +354,7 @@ export const Scene3DLibrarySection: React.FC<Props> = ({
                 className={`flex min-w-0 flex-col items-center gap-0.5 rounded-md border p-1 text-[10px] transition ${
                   group === 'study'
                     ? 'border-indigo-400/40 bg-indigo-500/15 hover:bg-indigo-500/30'
-                    : 'border-current/15 bg-black/15 hover:bg-black/25'
+                    : 'border-neutral-800 bg-black/15 hover:bg-black/25'
                 }`}
               >
                 <img src={thumbnailOf(kind)} alt="" loading="lazy" draggable={false} className="h-11 w-11 object-contain" />
@@ -365,7 +365,7 @@ export const Scene3DLibrarySection: React.FC<Props> = ({
 
           {/* Sub-poses when 15-joint hand or posable cat is selected */}
           {selected?.prop === 'hand_15joint' && (
-            <div className="space-y-1 border-t border-current/10 pt-1.5" data-testid="r3d-hand-pose-presets">
+            <div className="space-y-1 border-t border-neutral-800 pt-1.5" data-testid="r3d-hand-pose-presets">
               <div className="text-[10px] font-medium opacity-80">{r3.handGesturePresets}</div>
               <div className="flex flex-wrap gap-1">
                 {Object.keys(HAND_POSES).map((pid) => (
@@ -383,7 +383,7 @@ export const Scene3DLibrarySection: React.FC<Props> = ({
             </div>
           )}
           {selected?.prop === 'posable_cat' && (
-            <div className="space-y-1 border-t border-current/10 pt-1.5" data-testid="r3d-cat-pose-presets">
+            <div className="space-y-1 border-t border-neutral-800 pt-1.5" data-testid="r3d-cat-pose-presets">
               <div className="text-[10px] font-medium opacity-80">{r3.catPosePresets}</div>
               <div className="flex flex-wrap gap-1">
                 {Object.keys(CAT_POSES).map((pid) => (
@@ -415,7 +415,7 @@ export const Scene3DLibrarySection: React.FC<Props> = ({
                   type="button"
                   data-testid={`r3d-load-scene-${id}`}
                   onClick={() => loadBuiltinScene(id, true)}
-                  className="flex flex-col items-start gap-0.5 rounded-md border border-current/15 bg-black/15 p-1.5 text-left transition hover:border-indigo-400 hover:bg-indigo-500/15"
+                  className="flex flex-col items-start gap-0.5 rounded-md border border-neutral-800 bg-black/15 p-1.5 text-left transition hover:border-indigo-400 hover:bg-indigo-500/15"
                 >
                   <span className="text-[11px] font-medium">{sceneLabel(id)}</span>
                   <span className="text-[9px] opacity-65">CC0 · {def.nodeCount} {r3.decomposableParts}</span>
@@ -424,7 +424,7 @@ export const Scene3DLibrarySection: React.FC<Props> = ({
             })}
           </div>
 
-          <div className="flex flex-wrap items-center gap-1 border-t border-current/10 pt-1.5">
+          <div className="flex flex-wrap items-center gap-1 border-t border-neutral-800 pt-1.5">
             <button
               type="button"
               data-testid="r3d-panel-auto-hide-walls"
@@ -496,7 +496,7 @@ export const Scene3DLibrarySection: React.FC<Props> = ({
               const isCached = Boolean(it.sha256 && cachedHashes[it.sha256]);
               const canDownload = Boolean(it.downloadUrl && it.sha256);
               return (
-                <div key={it.id} className="flex items-center justify-between gap-1.5 rounded-md border border-current/15 bg-black/15 px-2 py-1 text-[10px]">
+                <div key={it.id} className="flex items-center justify-between gap-1.5 rounded-md border border-neutral-800 bg-black/15 px-2 py-1 text-[10px]">
                   <div className="min-w-0 flex-1">
                     <div className="truncate font-medium">{title}</div>
                     <div className="truncate text-[9px] opacity-65">

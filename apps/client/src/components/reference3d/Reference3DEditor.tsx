@@ -3,8 +3,8 @@
  * place block props and imported models, and turn the camera that the perspective ruler shares.
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { ArrowDownToLine, Box, Camera, Copy, Download, Eye, EyeOff, Layers, Lock, Magnet, Maximize2, Minimize2, Move3d, Paintbrush, PersonStanding, Redo2, RotateCw, Scaling, Trash2, Undo2, Unlock, Upload } from 'lucide-react';
-import { CAMERA_FOV_MIN, CAMERA_PITCH_LIMIT, CAMERA_ROLL_LIMIT, CAMERA_YAW_LIMIT, LENS_PROJECTIONS, cameraFovMax, type LensProjection } from '@atelier/shared';
+import { ArrowDownToLine, Box, Camera, Copy, Download, Eye, EyeOff, Layers, Lock, Magnet, ScanSearch, Maximize2, Minimize2, Move3d, Paintbrush, PersonStanding, Redo2, Rotate3d, RotateCw, Scaling, Trash2, Undo2, Unlock, Upload } from 'lucide-react';
+import { CAMERA_FOV_MIN, CAMERA_PITCH_LIMIT, CAMERA_ROLL_LIMIT, CAMERA_YAW_LIMIT, LENS_PROJECTIONS, cameraFovMax, lensScale, type LensProjection } from '@atelier/shared';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js';
 import {
@@ -15,6 +15,7 @@ import {
   MANNEQUIN_JOINTS, MANNEQUIN_POSES, POSE_IDS, PROP_KINDS, createMannequin, createProp, isClay, loadModelPlacement, mirrorPose,
   newObjectId, saveModelPlacement, type AmbientPresetId, type MannequinJoint, type ModelFormat, type Obj3D, type OverlayStyle, type PropKind, type ShadingStyle, type Vec3,
 } from '../../engine/reference3d/scene3d';
+import { dollyBy, frameBall, orbitBy, panBy, type CameraState } from '../../engine/reference3d/touchCamera';
 import { hasOwnColours, jointAtHit } from '../../engine/reference3d/figures';
 import { MODEL_MAX_BYTES, hasModel, putModel, scene3dStore } from '../../engine/reference3d/scene3dStore';
 import { useI18n } from '../../context/I18nContext';
@@ -73,7 +74,8 @@ export default function Reference3DEditor({
       const saved = Number(localStorage.getItem('atelier_3d_viewport_pct'));
       if (Number.isFinite(saved) && saved >= 22 && saved <= 85) return saved;
     } catch { /* ignore */ }
-    return 44;
+    // Fingers need a bigger picture to aim at
+    return window.matchMedia('(pointer: coarse)').matches ? 58 : 44;
   });
   const viewportDragRef = useRef<{ pointerId: number; startY: number; startPct: number; rootH: number } | null>(null);
   const startViewportResize = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -128,6 +130,7 @@ export default function Reference3DEditor({
   const [view, setView] = useState<ViewMode>('camera');
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+  const [coarse] = useState(() => window.matchMedia('(pointer: coarse)').matches);
   const missingModels = useMissingModels(scene);
   const [frame, setFrame] = useState<{ x: number; y: number; w: number; h: number } | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -137,7 +140,7 @@ export default function Reference3DEditor({
   // Live values the three.js callbacks read without re-creating the view
   const live = useRef({ scene, lens, view, selectedId, joint, modelBone, poseMode, gizmo, canvasWidth, canvasHeight, paint3DActive, paint3DEraser, paint3DRadius, brushColor });
   live.current = { scene, lens, view, selectedId, joint, modelBone, poseMode, gizmo, canvasWidth, canvasHeight, paint3DActive, paint3DEraser, paint3DRadius, brushColor };
-  const api = useRef<{ redraw: () => void; attach: () => void; resize: () => void; focusOn: (target: Vec3, dist?: number) => void; getBoneNames: (id: string) => string[] } | null>(null);
+  const api = useRef<{ redraw: () => void; attach: () => void; resize: () => void; focusOn: (target: Vec3, dist?: number) => void; frameSelected: () => void; getBoneNames: (id: string) => string[] } | null>(null);
 
   // ---------------------------------------------------------------- the 3D view
   useEffect(() => {
@@ -184,7 +187,8 @@ export default function Reference3DEditor({
     graph.scene.add(marker);
 
     const transform = new TransformControls(freeCam, renderer.domElement);
-    transform.setSize(0.8);
+    const setGizmoSize = (touch: boolean) => transform.setSize(touch ? 1.25 : 0.8);
+    setGizmoSize(ownerWin.matchMedia('(pointer: coarse)').matches);
     const gizmoRoot = transform.getHelper();
     graph.scene.add(gizmoRoot);
     let dragCheckpoint = false;
@@ -296,6 +300,9 @@ export default function Reference3DEditor({
       orbit.mouseButtons = painting
         ? { LEFT: null as unknown as THREE.MOUSE, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.ROTATE }
         : { LEFT: THREE.MOUSE.ROTATE, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.PAN };
+      orbit.touches = painting
+        ? { ONE: null as unknown as THREE.TOUCH, TWO: THREE.TOUCH.DOLLY_ROTATE }
+        : { ONE: THREE.TOUCH.ROTATE, TWO: THREE.TOUCH.DOLLY_PAN };
       const curvedView = v === 'camera' && (l.projection ?? 'rectilinear') !== 'rectilinear';
       // Build the scene first, so the gizmo holds the object that will be drawn (not one just replaced)
       graph.sync(s);
@@ -326,13 +333,57 @@ export default function Reference3DEditor({
       orbit.update();
       redraw();
     };
-    api.current = { redraw, attach, resize, focusOn, getBoneNames: (id: string) => graph.getModelBoneNames(id) };
+    /** Middle and size of the selected object, else of everything, else a spot in front of the camera */
+    const subject = () => {
+      const { selectedId: id, scene: s, lens: l } = live.current;
+      const box = new THREE.Box3();
+      const shown = s.objects.filter((o) => o.visible);
+      for (const o of shown.some((x) => x.id === id) ? shown.filter((x) => x.id === id) : shown) {
+        const root = graph.getEntryRoot(o.id);
+        if (root) box.expandByObject(root);
+      }
+      if (box.isEmpty()) {
+        const turn = (l.yaw + 90 * s.camera.quarter) * DEG;
+        return { centre: new THREE.Vector3(s.camera.x + Math.sin(turn) * 4, 1, s.camera.z - Math.cos(turn) * 4), radius: 1 };
+      }
+      return { centre: box.getCenter(new THREE.Vector3()), radius: Math.max(0.1, box.getSize(new THREE.Vector3()).length() / 2) };
+    };
+    const cameraState = (): CameraState => {
+      const { scene: s, lens: l } = live.current;
+      return { x: s.camera.x, z: s.camera.z, height: s.camera.height, quarter: s.camera.quarter, yaw: l.yaw, pitch: l.pitch };
+    };
+    const setCameraState = (c: CameraState, commit = false) => {
+      scene3dStore.update((d) => {
+        Object.assign(d.camera, { x: round(c.x, 3), z: round(c.z, 3), height: round(c.height, 3), quarter: c.quarter });
+      }, { checkpoint: false });
+      writeLens({ yaw: round(c.yaw, 1), pitch: round(c.pitch, 1) }, { commit });
+    };
+    /** Focal length of the camera view in screen pixels */
+    const focal = () => {
+      const l = live.current.lens;
+      return lensScale('rectilinear', Math.min(l.fov, 150), l.frameWidth) * cameraRegion().s;
+    };
+    const frameSelected = () => {
+      const { centre, radius } = subject();
+      if (live.current.view === 'free') {
+        const dir = freeCam.position.clone().sub(orbit.target).normalize();
+        orbit.target.copy(centre);
+        freeCam.position.copy(centre).addScaledVector(dir, (radius / Math.sin((freeCam.fov * DEG) / 2)) * Math.max(1, 1 / freeCam.aspect));
+        orbit.update();
+        redraw();
+        return;
+      }
+      const { canvasWidth: W, canvasHeight: H } = live.current;
+      scene3dStore.checkpoint();
+      setCameraState(frameBall(cameraState(), centre, radius, focal(), (Math.min(W, H) * cameraRegion().s) / 2, CAMERA_PITCH_LIMIT), true);
+    };
+    api.current = { redraw, attach, resize, focusOn, frameSelected, getBoneNames: (id: string) => graph.getModelBoneNames(id) };
 
     // ---------------------------------------------------------------- pointer: pick, 3D surface paint, and camera controls
     const ray = new THREE.Raycaster();
     let down: { x: number; y: number; button: number; shift: boolean; lens: typeof lens; cam: { x: number; z: number; height: number; quarter: number } } | null = null;
     let moved = false;
-    let paintStroke: { objId: string; baseColor: string; prevUV: UVPoint; meshUuid: string; faceGroup: number; pointerId: number } | null = null;
+    let paintStroke: { objId: string; baseColor: string; prevUV: UVPoint; meshUuid: string; faceGroup: number; pointerId: number; since: number } | null = null;
     let blockWindowContextUntil = 0;
     const blockContextDuringDrag = (ev: MouseEvent) => {
       if (down?.button === 2 || Date.now() < blockWindowContextUntil) {
@@ -362,12 +413,170 @@ export default function Reference3DEditor({
         uvScale: hit.uvScale,
       };
     };
+    // ---------------------------------------------------------------- fingers and pens: drag the selected object, circle it, or walk with two
+    const touches = new Map<number, { x: number; y: number }>();
+    let grab: { pointerId: number; x: number; y: number; id: string; joint: MannequinJoint | null; base: Obj3D; from: THREE.Vector3; angle: number; moved: boolean } | null = null;
+    let walk: { cam: CameraState; pivot: THREE.Vector3; focal: number; x: number; y: number; gap: number; fingers: number; moved: boolean } | null = null;
+    const isTouch = (e: PointerEvent) => e.pointerType !== 'mouse' && e.button <= 0 && !e.shiftKey && !e.altKey;
+    const rayTo = (x: number, y: number) => {
+      const rect = renderer.domElement.getBoundingClientRect();
+      ray.setFromCamera(new THREE.Vector2(((x - rect.left) / rect.width) * 2 - 1, -((y - rect.top) / rect.height) * 2 + 1), live.current.view === 'free' ? freeCam : viewCam);
+      return ray;
+    };
+    const toScreen = (p: THREE.Vector3) => {
+      const rect = renderer.domElement.getBoundingClientRect();
+      const v = p.clone().project(live.current.view === 'free' ? freeCam : viewCam);
+      return { x: rect.left + ((v.x + 1) / 2) * rect.width, y: rect.top + ((1 - v.y) / 2) * rect.height };
+    };
+    const jointPlace = (id: string, j: MannequinJoint) => graph.getJoint(id, j)?.getWorldPosition(new THREE.Vector3()) ?? new THREE.Vector3();
+    const fingers = () => {
+      const p = [...touches.values()];
+      const x = p.reduce((a, b) => a + b.x, 0) / p.length, y = p.reduce((a, b) => a + b.y, 0) / p.length;
+      return { x, y, gap: p.length > 1 ? Math.max(12, Math.hypot(p[0].x - p[1].x, p[0].y - p[1].y)) : 1, fingers: p.length };
+    };
+    const startWalk = () => {
+      if (live.current.view !== 'camera') { walk = null; return; }
+      walk = { cam: cameraState(), pivot: subject().centre, focal: focal(), ...fingers(), moved: walk?.moved ?? false };
+    };
+    const dropGrab = (undo: boolean) => {
+      if (!grab) return;
+      const { id, base, moved: changed } = grab;
+      grab = null;
+      orbit.enabled = live.current.view === 'free';
+      if (undo && changed) scene3dStore.update((d) => {
+        const o = d.objects.find((x) => x.id === id);
+        if (o) Object.assign(o, { position: base.position, rotation: base.rotation, scale: base.scale, pose: base.pose });
+      }, { checkpoint: false });
+    };
+    /** Returns true when the finger is dealt with here */
+    const touchDown = (e: PointerEvent): boolean => {
+      if (transform.dragging) return true;
+      touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      const { view: v, lens: l, selectedId: id, poseMode: posing, paint3DActive: painting, scene: s } = live.current;
+      if (touches.size === 1) walk = null;
+      if (v === 'camera') renderer.domElement.setPointerCapture(e.pointerId);
+      if (touches.size > 1) {
+        dropGrab(true);
+        startWalk();
+        if (walk) walk.moved = true;
+        return true;
+      }
+      const flat = v === 'free' || (l.projection ?? 'rectilinear') === 'rectilinear';
+      const hitAt = (dx: number, dy: number) => rayTo(e.clientX + dx, e.clientY + dy).intersectObjects(graph.objects.children, true).find((h) => h.object.visible && !h.object.userData.edgeOf);
+      let hit = flat && !painting ? hitAt(0, 0) : undefined;
+      // A fingertip is wide: just beside a thin arm still counts
+      if (flat && !painting) for (let i = 0; !hit && i < 6; i++) hit = hitAt(Math.cos(i * 60 * DEG) * 12, Math.sin(i * 60 * DEG) * 12);
+      const o = s.objects.find((x) => x.id === hit?.object.userData.objectId);
+      const j = posing && o?.kind === 'mannequin' ? jointAtHit(hit) ?? null : null;
+      if (hit && o && !o.locked && (j || o.id === id)) {
+        const at = j ? toScreen(jointPlace(o.id, j)) : null;
+        grab = { pointerId: e.pointerId, x: e.clientX, y: e.clientY, id: o.id, joint: j, base: JSON.parse(JSON.stringify(o)) as Obj3D, from: hit.point.clone(), angle: at ? Math.atan2(e.clientY - at.y, e.clientX - at.x) : 0, moved: false };
+        orbit.enabled = false;
+        return true;
+      }
+      startWalk();
+      return true;
+    };
+    const dragGrabbed = (g: NonNullable<typeof grab>, x: number, y: number) => {
+      const camera = live.current.view === 'free' ? freeCam : viewCam;
+      const { base } = g;
+      if (g.joint) {
+        const pivot = graph.getJoint(g.id, g.joint);
+        if (!pivot?.parent) return;
+        const at = toScreen(jointPlace(g.id, g.joint));
+        if (Math.hypot(x - at.x, y - at.y) < 6) return;
+        const now = Math.atan2(y - at.y, x - at.x);
+        const axis = new THREE.Vector3(0, 0, -1).applyQuaternion(camera.getWorldQuaternion(new THREE.Quaternion()));
+        const parent = pivot.parent.getWorldQuaternion(new THREE.Quaternion());
+        const turned = parent.clone().invert().multiply(new THREE.Quaternion().setFromAxisAngle(axis, now - g.angle)).multiply(parent)
+          .multiply(new THREE.Quaternion().setFromEuler(new THREE.Euler(...((base.pose?.[g.joint] ?? [0, 0, 0]).map((v) => v * DEG) as Vec3), 'XYZ')));
+        const pose = toDeg(new THREE.Euler().setFromQuaternion(turned, 'XYZ'));
+        const j = g.joint;
+        scene3dStore.update((d) => {
+          const o = d.objects.find((q) => q.id === g.id);
+          if (o) o.pose = { ...(o.pose ?? {}), [j]: pose };
+        }, { checkpoint: false });
+        return;
+      }
+      const mode = live.current.gizmo;
+      scene3dStore.update((d) => {
+        const o = d.objects.find((q) => q.id === g.id);
+        if (!o) return;
+        if (mode === 'rotate') o.rotation = [base.rotation[0], round(base.rotation[1] + (x - g.x) * 0.6, 1), base.rotation[2]];
+        else if (mode === 'scale') {
+          const k = Math.exp((g.y - y) * 0.006);
+          o.scale = base.scale.map((v) => round(Math.max(0.05, Math.min(20, v * k)), 3)) as Vec3;
+        } else {
+          // The point under the finger's foot slides over the ground
+          const foot = new THREE.Vector3(g.from.x, base.position[1], g.from.z);
+          const p = toScreen(foot);
+          const on = rayTo(p.x + x - g.x, p.y + y - g.y).ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 1, 0), -base.position[1]), new THREE.Vector3());
+          if (on && on.distanceTo(camera.position) < 40) o.position = [round(base.position[0] + on.x - foot.x, 3), base.position[1], round(base.position[2] + on.z - foot.z, 3)];
+        }
+      }, { checkpoint: false });
+      const o = scene3dStore.get().objects.find((q) => q.id === g.id);
+      if (o?.kind === 'model' && o.modelHash) saveModelPlacement(o.modelHash, o);
+    };
+    const touchMove = (e: PointerEvent) => {
+      const p = touches.get(e.pointerId);
+      if (!p) return;
+      p.x = e.clientX;
+      p.y = e.clientY;
+      if (grab) {
+        if (e.pointerId !== grab.pointerId) return;
+        if (!grab.moved) {
+          if (Math.hypot(p.x - grab.x, p.y - grab.y) < 6) return;
+          grab.moved = true;
+          scene3dStore.checkpoint();
+          if (grab.joint) { setSelectedId(grab.id); setJoint(grab.joint); }
+        }
+        dragGrabbed(grab, p.x, p.y);
+        return;
+      }
+      if (!walk) return;
+      const f = fingers();
+      if (!walk.moved && Math.hypot(f.x - walk.x, f.y - walk.y) < 6) return;
+      if (!walk.moved) { walk.moved = true; scene3dStore.checkpoint(); }
+      const dx = f.x - walk.x, dy = f.y - walk.y;
+      setCameraState(f.fingers > 1
+        ? panBy(dollyBy(walk.cam, walk.pivot, f.gap / walk.gap), walk.pivot, dx, dy, walk.focal)
+        : orbitBy(walk.cam, walk.pivot, -dx * 0.4, -dy * 0.3, CAMERA_PITCH_LIMIT));
+    };
+    const touchUp = (e: PointerEvent) => {
+      if (!touches.delete(e.pointerId)) return;
+      if (grab?.pointerId === e.pointerId) {
+        const tapped = !grab.moved;
+        dropGrab(false);
+        if (tapped && e.type === 'pointerup') pick(e);
+        return;
+      }
+      if (touches.size > 0) {
+        // Fingers rarely lift together: what is left of the gesture does nothing
+        if (walk?.moved) RulerCommit();
+        walk = null;
+        touchStrayed = true;
+        return;
+      }
+      if (walk?.moved) RulerCommit();
+      else if (e.type === 'pointerup' && !touchStrayed) pick(e);
+      walk = null;
+    };
+    let touchStrayed = false;
+    let touchFrom = { x: 0, y: 0 };
     const onDown = (e: PointerEvent) => {
+      setGizmoSize(e.pointerType !== 'mouse');
       if (e.button === 2) {
         // Prevent canvas radial menu from popping up if the user drags outside the 3D panel and releases right-click
         blockWindowContextUntil = Date.now() + 60_000;
       }
-      if (live.current.paint3DActive && e.button === 0 && !e.altKey) {
+      if (paintStroke && isTouch(e) && paintStroke.pointerId !== e.pointerId) {
+        // A second finger means moving the view: the first one's dab goes away if it only just landed
+        if (e.timeStamp - paintStroke.since < 250) surfacePaint3d.undo(paintStroke.objId);
+        paintStroke = null;
+        touchDown(e);
+        return;
+      }
+      if (live.current.paint3DActive && e.button === 0 && !e.altKey && touches.size === 0) {
         const hit = hitSurface(e);
         if (hit) {
           e.preventDefault();
@@ -382,13 +591,20 @@ export default function Reference3DEditor({
             meshUuid: hit.meshUuid,
             faceGroup: hit.faceGroup,
             pointerId: e.pointerId,
+            since: e.timeStamp,
           };
+          if (isTouch(e)) touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
           setPaintTick((n) => n + 1);
           redraw();
           return;
         }
       }
       if (transform.dragging || (transform.axis && e.button === 0)) return;
+      if (isTouch(e)) {
+        if (touches.size === 0) { touchStrayed = false; touchFrom = { x: e.clientX, y: e.clientY }; }
+        touchDown(e);
+        return;
+      }
       down = {
         x: e.clientX,
         y: e.clientY,
@@ -423,6 +639,11 @@ export default function Reference3DEditor({
           paintStroke.faceGroup = hit.faceGroup;
           redraw();
         }
+        return;
+      }
+      if (touches.has(e.pointerId)) {
+        if (Math.hypot(e.clientX - touchFrom.x, e.clientY - touchFrom.y) > 6) touchStrayed = true;
+        touchMove(e);
         return;
       }
       if (!down) return;
@@ -481,9 +702,11 @@ export default function Reference3DEditor({
       }
       if (paintStroke && paintStroke.pointerId === e.pointerId) {
         paintStroke = null;
+        touches.delete(e.pointerId);
         try { renderer.domElement.releasePointerCapture(e.pointerId); } catch { /* ignore */ }
         return;
       }
+      if (touches.has(e.pointerId)) { touchUp(e); return; }
       if (!down) return;
       const wasMoved = moved;
       const wasCamera = live.current.view === 'camera';
@@ -688,7 +911,10 @@ export default function Reference3DEditor({
   const rulerIsCamera = Boolean(rulerCamera(ruler));
 
   const modeBtn = (active: boolean) =>
-    `inline-flex h-7 items-center gap-1 rounded px-2 text-[11px] transition ${active ? 'bg-indigo-600 text-white' : 'bg-black/15 opacity-85 hover:bg-black/25 hover:opacity-100'}`;
+    `inline-flex h-7 items-center gap-1 whitespace-nowrap rounded px-2 text-[11px] transition [@media(pointer:coarse)]:h-9 ${active ? 'bg-indigo-600 text-white' : 'bg-black/15 opacity-85 hover:bg-black/25 hover:opacity-100'}`;
+
+  /** In a narrow panel only the button in use shows its name */
+  const barLabel = (text: string, active: boolean) => <span className={active ? '' : '[@container_(max-width:470px)]:hidden'}>{text}</span>;
 
   const stylesOptions = useMemo<{ id: OverlayStyle; label: string }[]>(() => [
     { id: 'shaded', label: r3.styleShaded }, { id: 'lineart', label: r3.styleLineart }, { id: 'silhouette', label: r3.styleSilhouette },
@@ -697,7 +923,7 @@ export default function Reference3DEditor({
   return (
     <div ref={rootRef} className="flex h-full min-h-0 flex-col text-[11px]" tabIndex={-1} onKeyDown={onKeyDown} data-testid="reference3d-editor">
       {/* Independent 3D layer status bar */}
-      <div className="flex items-center justify-between gap-1.5 border-b border-current/10 bg-black/10 px-2 py-1 text-[10px]">
+      <div className="flex items-center justify-between gap-1.5 border-b border-neutral-800 bg-black/10 px-2 py-1 text-[10px]">
         <div className="flex min-w-0 items-center gap-1.5">
           <Box className="h-3.5 w-3.5 shrink-0 text-indigo-400" />
           <span className="truncate font-medium" data-testid="r3d-active-layer-badge">
@@ -718,12 +944,13 @@ export default function Reference3DEditor({
       </div>
 
       {/* toolbar */}
-      <div className="flex flex-wrap items-center gap-1 border-b border-current/10 p-1.5">
+      <div className="flex items-center gap-1 border-b border-neutral-800 p-1.5 [container-type:inline-size]">
+        <div className="no-scrollbar flex min-w-0 flex-1 items-center gap-1 overflow-x-auto [&>*]:shrink-0">
         <button type="button" className={modeBtn(view === 'camera')} onClick={() => setView('camera')} title={r3.viewCameraHint} data-testid="r3d-view-camera">
-          <Camera className="h-3.5 w-3.5" />{r3.viewCamera}
+          <Camera className="h-3.5 w-3.5" />{barLabel(r3.viewCamera, view === 'camera')}
         </button>
         <button type="button" className={modeBtn(view === 'free')} onClick={() => setView('free')} title={r3.viewFreeHint} data-testid="r3d-view-free">
-          <Move3d className="h-3.5 w-3.5" />{r3.viewFree}
+          <Rotate3d className="h-3.5 w-3.5" />{barLabel(r3.viewFree, view === 'free')}
         </button>
         <span className="mx-0.5 h-5 w-px bg-neutral-800" />
         <button type="button" className={modeBtn(!joint && gizmo === 'translate')} onClick={() => { setGizmo('translate'); setJoint(null); }} title={`${r3.move} (W)`}><Move3d className="h-3.5 w-3.5" /></button>
@@ -742,7 +969,7 @@ export default function Reference3DEditor({
           title={r3.poseModeHint}
           data-testid="r3d-pose-mode"
         >
-          <PersonStanding className="h-3.5 w-3.5" />{r3.poseMode}
+          <PersonStanding className="h-3.5 w-3.5" />{barLabel(r3.poseMode, poseMode)}
         </button>
         <button
           type="button"
@@ -759,11 +986,11 @@ export default function Reference3DEditor({
           title={t.materialBrush.paintOn3DHint}
           data-testid="r3d-toolbar-paint-mode"
         >
-          <Paintbrush className="h-3.5 w-3.5" />{t.materialBrush.paintOn3DShort}
+          <Paintbrush className="h-3.5 w-3.5" />{barLabel(t.materialBrush.paintOn3DShort, paint3DActive)}
         </button>
-        <span className="flex-1" />
-        <button type="button" className="atelier-icon-btn h-7 w-7" title={r3.undo} disabled={!scene3dStore.canUndo()} onClick={() => scene3dStore.undo()}><Undo2 className="h-3.5 w-3.5" /></button>
-        <button type="button" className="atelier-icon-btn h-7 w-7" title={r3.redo} disabled={!scene3dStore.canRedo()} onClick={() => scene3dStore.redo()}><Redo2 className="h-3.5 w-3.5" /></button>
+        </div>
+        <button type="button" className="atelier-icon-btn h-7 w-7 shrink-0" title={r3.undo} disabled={!scene3dStore.canUndo()} onClick={() => scene3dStore.undo()}><Undo2 className="h-3.5 w-3.5" /></button>
+        <button type="button" className="atelier-icon-btn h-7 w-7 shrink-0" title={r3.redo} disabled={!scene3dStore.canRedo()} onClick={() => scene3dStore.redo()}><Redo2 className="h-3.5 w-3.5" /></button>
       </div>
 
       {/* viewport */}
@@ -787,12 +1014,22 @@ export default function Reference3DEditor({
             try { localStorage.setItem('atelier_3d_viewport_pct', String(next)); } catch { /* ignore */ }
           }}
           title={viewportPct >= 70 ? '還原 3D 編輯視口高度' : '放大 3D 編輯視口高度'}
-          className="absolute right-1.5 top-1.5 z-10 flex h-6 w-6 items-center justify-center rounded border border-neutral-700/80 bg-neutral-950/75 text-neutral-300 backdrop-blur-sm hover:bg-neutral-800 hover:text-white"
+          className="absolute right-1.5 top-1.5 z-10 flex h-6 w-6 items-center justify-center rounded border border-neutral-700/80 bg-neutral-950/75 text-neutral-300 backdrop-blur-sm hover:bg-neutral-800 hover:text-white [@media(pointer:coarse)]:h-9 [@media(pointer:coarse)]:w-9"
         >
           {viewportPct >= 70 ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
         </button>
+        <button
+          type="button"
+          data-testid="r3d-frame-selected"
+          onClick={() => api.current?.frameSelected()}
+          title={r3.frameSelected}
+          aria-label={r3.frameSelected}
+          className="absolute right-10 top-1.5 z-10 flex h-6 w-6 items-center justify-center rounded border border-neutral-700/80 bg-neutral-950/75 text-neutral-300 backdrop-blur-sm hover:bg-neutral-800 hover:text-white [@media(pointer:coarse)]:right-12 [@media(pointer:coarse)]:h-9 [@media(pointer:coarse)]:w-9"
+        >
+          <ScanSearch className="h-3.5 w-3.5" />
+        </button>
         <div className="pointer-events-none absolute bottom-1 left-1.5 right-1.5 truncate text-[10px] text-neutral-400">
-          {paint3DActive ? t.materialBrush.paintOn3DHint : view === 'camera' ? r3.viewCameraHint : r3.viewFreeHint}
+          {paint3DActive ? t.materialBrush.paintOn3DHint : coarse ? (poseMode ? r3.touchPoseHint : r3.touchHint) : view === 'camera' ? r3.viewCameraHint : r3.viewFreeHint}
         </div>
       </div>
 
@@ -811,7 +1048,7 @@ export default function Reference3DEditor({
           try { localStorage.removeItem('atelier_3d_viewport_pct'); } catch { /* ignore */ }
         }}
         style={{ touchAction: 'none' }}
-        className="group flex h-2 shrink-0 cursor-ns-resize items-center justify-center border-y border-neutral-800 bg-neutral-900/80 hover:bg-indigo-500/30"
+        className="group flex h-2 shrink-0 cursor-ns-resize [@media(pointer:coarse)]:h-5 items-center justify-center border-y border-neutral-800 bg-neutral-900/80 hover:bg-indigo-500/30"
       >
         <span className="h-0.5 w-10 rounded-full bg-neutral-600 transition group-hover:bg-indigo-300" />
       </div>
@@ -1599,7 +1836,7 @@ function useMissingModels(scene: { objects: Obj3D[] }): string[] {
 
 function Section({ title, children }: { title: string; children: ReactNode }) {
   return (
-    <div className="space-y-1.5 rounded-lg border border-current/15 bg-black/10 p-2">
+    <div className="space-y-1.5 rounded-lg border border-neutral-800 bg-black/10 p-2">
       <div className="text-[11px] font-medium opacity-90">{title}</div>
       {children}
     </div>

@@ -5173,6 +5173,9 @@ export interface Translations {
     viewCameraHint: string;
     viewFree: string;
     viewFreeHint: string;
+    touchHint: string;
+    touchPoseHint: string;
+    frameSelected: string;
     move: string;
     rotate: string;
     scale: string;
