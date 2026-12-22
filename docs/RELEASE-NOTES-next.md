@@ -82,6 +82,13 @@
 - PSD 會把放得進去的樣式存成可編輯的樣式，其餘直接畫進像素，匯出前會列出是哪些圖層。
 - 修正集中線等即時填充圖層的控制點沒有對準畫布的問題。
 
+### 10. 多頁作品
+- **一個檔案畫整本漫畫或小誌**：「檔案」選單選「轉成多頁作品」，下方會出現頁面列，可以新增、複製、刪除和拖曳排序，每個動作都能復原。
+- **換頁**：點縮圖、按 Page Up／Page Down，手機在頁面列左右滑動。
+- **共用圖層**：底紙和參考線只要畫一次就會出現在每一頁，也可以讓某一頁不顯示。
+- **透寫前後頁與跨頁並排**：可以選由左往右或由右往左翻頁，也能把第 1 頁單獨當封面。
+- **匯出連號圖片**：選好頁碼，一次存成 PNG、JPG 或 WEBP。
+
 ## 简体中文
 
 ### 1. 界面照你的方式摆
@@ -161,6 +168,13 @@
 - **样式预设**：内置八组（金箔、果冻、霓虹、贴纸等），可以保存自己的样式、导出成文件，或复制后一次粘贴到多个图层。
 - PSD 会把放得进去的样式存成可编辑的样式，其余直接画进像素，导出前会列出是哪些图层。
 - 修复集中线等实时填充图层的控制点没有对准画布的问题。
+
+### 10. 多页作品
+- **一个文件画整本漫画或小册子**：“文件”菜单选“转成多页作品”，下方会出现页面栏，可以新增、复制、删除和拖动排序，每个动作都能撤销。
+- **换页**：点缩略图、按 Page Up／Page Down，手机在页面栏左右滑动。
+- **共用图层**：底纸和参考线只要画一次就会出现在每一页，也可以让某一页不显示。
+- **透写前后页与跨页并排**：可以选由左往右或由右往左翻页，也能把第 1 页单独当封面。
+- **导出连号图片**：选好页码，一次存成 PNG、JPG 或 WEBP。
 
 ## English
 
@@ -242,6 +256,13 @@
 - A PSD keeps the styles it has a place for editable. The rest is drawn into the pixels, and the export window lists those layers first.
 - Fixed: the handles of live fill layers such as focus lines did not line up with the canvas.
 
+### 10. Pages
+- **A whole comic or zine in one file**: choose Turn Into Pages in the File menu. The page bar below lets you add, copy, delete and drag pages into order, and every step can be undone.
+- **Turning pages**: use the pictures, Page Up and Page Down, or swipe along the page bar on a phone.
+- **Shared layers**: draw paper or guides once and they show on every page. You can leave them out of a page.
+- **Pages before and after, and facing pages**: read left to right or right to left, with page 1 as a cover if you like.
+- **Numbered images**: pick the pages and save them together as PNG, JPG or WEBP.
+
 ## 日本語
 
 ### 1. 画面を自分好みに配置
@@ -321,3 +342,10 @@
 - **スタイルプリセット**：金箔、ゼリー、ネオン、シールなど 8 種類を内蔵。自分のスタイルを保存してファイルに書き出したり、コピーして複数のレイヤーに一度に貼り付けたりできます。
 - PSD は収まるスタイルを編集できるまま保存し、残りは画素に描き込みます。書き出し前に対象のレイヤーが表示されます。
 - 集中線などのライブ塗りつぶしレイヤーで、操作点がキャンバスとずれる問題を修正しました。
+
+### 10. 複数ページの作品
+- **漫画や小冊子を 1 つのファイルで**：「ファイル」メニューの「複数ページの作品にする」を選ぶと、下にページバーが出ます。追加、複製、削除、ドラッグでの並べ替えができ、すべて元に戻せます。
+- **ページの移動**：サムネイル、Page Up／Page Down、スマホではページバーのスワイプで移動します。
+- **共通レイヤー**：用紙やガイドを一度描けば全ページに表示されます。ページごとに非表示にもできます。
+- **前後のページの透かしと見開き表示**：右から左へめくる設定や、1 ページ目を表紙にする設定もできます。
+- **連番画像の書き出し**：ページを選んで PNG、JPG、WEBP でまとめて保存します。
