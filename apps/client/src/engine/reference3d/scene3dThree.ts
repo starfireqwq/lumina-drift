@@ -1130,7 +1130,10 @@ export class Scene3DGraph {
     return {
       mesh: figure.mesh, updateSkin: figure.updateSkin, asset, texture: null, print,
       outline: hullMaterial(this.outlineMat.color), flat: hullMaterial(this.lineColor),
-      depth: new THREE.MeshBasicMaterial({ colorWrite: false }),
+      depth: new THREE.MeshBasicMaterial({
+        colorWrite: false, side: THREE.DoubleSide,
+        ...(figure.mesh.userData.hardEdges ? { polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 } : {}),
+      }),
     };
   }
 
