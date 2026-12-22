@@ -327,6 +327,13 @@ export const TextCanvasEditor: React.FC<TextCanvasEditorProps> = ({ meta, isNew,
             </svg>
           );
         })()}
+        {layout.overflows && (
+          <span role="status" data-testid="text-editor-shape-overflow"
+            className="pointer-events-none absolute whitespace-nowrap rounded bg-amber-500 px-2 py-0.5 font-sans text-xs text-neutral-950"
+            style={{ left: boxW / 2, top: boxH, transform: `translate(-50%, 0) scale(${(mirrorX ? -1 : 1) / zoom}, ${1 / zoom})`, transformOrigin: '50% 0' }}>
+            {tp.shapeOverflow}
+          </span>
+        )}
         {pathPreview && pathPreview.length > 1 && (
           <svg aria-hidden data-testid="text-editor-path-preview" className="pointer-events-none absolute left-0 top-0 overflow-visible" width={1} height={1}>
             <polyline points={pathPreview.map((q) => `${q.x},${q.y}`).join(' ')} fill="none"
@@ -384,7 +391,7 @@ export const TextCanvasEditor: React.FC<TextCanvasEditorProps> = ({ meta, isNew,
           ))}
         </div>
         <TextStylePresetsMenu meta={meta} onPatch={patch} />
-        <TextStylePopover meta={meta} onPatch={patch} onToggleBox={toggleBox} onDrawPath={() => setDrawingPath(true)}
+        <TextStylePopover meta={meta} onPatch={patch} onToggleBox={toggleBox} fitScale={layout.fitScale} overflows={layout.overflows} onDrawPath={() => setDrawingPath(true)}
           tracking={{
             value: Math.round(toolbarStyle.style.tracking ?? 0),
             enabled: selection.start !== selection.end,

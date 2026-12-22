@@ -15,67 +15,19 @@ export const DEFAULT_TEXT_SHAPE_BOX: Readonly<TextShapeBoxMeta> = Object.freeze(
 export interface ShapeChordSpan {
   /** Start offset along the flow axis (x for horizontal, y for vertical) in local box coords */
   start: number;
-  /** Usable flow-axis length inside the shape at this cross-axis slice */
+  /** Room along the flow axis that stays inside the shape for the whole band; 0 when there is none */
   span: number;
   /** Center offset along the flow axis */
   center: number;
 }
 
-export interface ShapeInnerRect {
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-}
+/** The padding actually used: it never eats more than 42% of the shorter side */
+export const shapeTextPadding = (width: number, height: number, padding: number): number =>
+  Math.max(0, Math.min(Math.min(width, height) * 0.42, padding));
 
 /**
- * Returns the usable half-span fraction in [0, 1] at normalized cross-axis coordinate `u` in [-1, 1]
- * relative to the shape's center.
- */
-export function shapeHalfSpanFraction(shape: TextShapeKind, normalizedCross: number): number {
-  const u = Math.max(-1, Math.min(1, normalizedCross));
-  if (shape === 'rect') return 1;
-  const ellipseChord = Math.sqrt(Math.max(0, 1 - u * u));
-  if (shape === 'ellipse' || shape === 'speech') {
-    return ellipseChord;
-  }
-  if (shape === 'thought') {
-    // Cloud lobes indent slightly inward relative to the outer bounding ellipse
-    return ellipseChord * 0.86;
-  }
-  // 'spiky': jagged inner valley envelope sits inside ~72% of the outer bounding ellipse
-  return ellipseChord * 0.72;
-}
-
-/**
- * Computes the conservative usable inner bounding box along the cross axis after padding and shape envelope.
- */
-export function computeShapeInnerRect(
-  shape: TextShapeKind,
-  width: number,
-  height: number,
-  padding: number,
-): ShapeInnerRect {
-  const safeW = Math.max(24, width);
-  const safeH = Math.max(24, height);
-  const pad = Math.max(0, Math.min(Math.min(safeW, safeH) * 0.42, padding));
-  const envelopeScale = shape === 'spiky' ? 0.78 : shape === 'thought' ? 0.88 : shape === 'rect' ? 1 : 0.96;
-  const innerW = Math.max(16, (safeW - pad * 2) * envelopeScale);
-  const innerH = Math.max(16, (safeH - pad * 2) * envelopeScale);
-  return {
-    x: (safeW - innerW) * 0.5,
-    y: (safeH - innerH) * 0.5,
-    width: innerW,
-    height: innerH,
-  };
-}
-
-/**
- * Computes the safe usable flow-axis span (`start`, `span`, `center`) for a text line/column
- * occupying `[crossPos, crossPos + bandThickness]` inside a shape of `(width, height)` with inner `padding`.
- *
- * Samples top, middle, and bottom of the line band and takes the narrowest chord so glyph corners
- * remain cleanly inside curved or scalloped contours.
+ * The room for a line of text lying in the band `[crossPos, crossPos + bandThickness]`, measured on the outline that
+ * is really drawn (moved in by the padding): the stretch around the middle that is inside for the whole band.
  */
 export function shapeSafeChordAt(
   shape: TextShapeKind,
@@ -85,51 +37,41 @@ export function shapeSafeChordAt(
   crossPos: number,
   bandThickness: number,
   vertical: boolean,
-  minSpan = 24,
 ): ShapeChordSpan {
-  const safeW = Math.max(24, width);
-  const safeH = Math.max(24, height);
-  const flowTotal = vertical ? safeH : safeW;
-  const crossTotal = vertical ? safeW : safeH;
-  const maxPad = Math.min(safeW, safeH) * 0.42;
-  const pad = Math.max(0, Math.min(maxPad, padding));
-
-  const flowRadius = Math.max(8, flowTotal * 0.5 - pad);
-  const crossRadius = Math.max(8, crossTotal * 0.5 - pad);
-  const crossCenter = crossTotal * 0.5;
-  const flowCenter = flowTotal * 0.5;
-
+  const flowTotal = vertical ? height : width;
+  const center = flowTotal * 0.5;
+  const pad = shapeTextPadding(width, height, padding);
+  const none = { start: center, span: 0, center };
+  const low = crossPos;
+  const high = crossPos + Math.max(0.01, bandThickness);
   if (shape === 'rect') {
-    const span = Math.max(minSpan, flowRadius * 2);
-    return {
-      start: flowCenter - span * 0.5,
-      span,
-      center: flowCenter,
-    };
+    const crossTotal = vertical ? width : height;
+    if (low < pad - 0.01 || high > crossTotal - pad + 0.01) return none;
+    return { start: pad, span: flowTotal - pad * 2, center };
   }
-
-  const band = Math.max(1, bandThickness);
-  const samples = [
-    crossPos + band * 0.15,
-    crossPos + band * 0.5,
-    crossPos + band * 0.85,
-  ];
-  let minFrac = 1;
-  for (const s of samples) {
-    const u = (s - crossCenter) / crossRadius;
-    if (Math.abs(u) >= 0.995) {
-      minFrac = Math.min(minFrac, 0.22);
-    } else {
-      minFrac = Math.min(minFrac, shapeHalfSpanFraction(shape, u));
-    }
+  // The tail of a speech balloon is not for text
+  const outline = buildTextShapeOutlinePoints(shape === 'speech' ? 'ellipse' : shape, width, height, pad);
+  const cross = (p: ShapeOutlinePoint) => (vertical ? p.x : p.y);
+  const flow = (p: ShapeOutlinePoint) => (vertical ? p.y : p.x);
+  let start = -Infinity;
+  let end = Infinity;
+  // Every shape is seen whole from its middle, so the nearest edge on each side of it is the limit
+  for (let i = 0; i < outline.length; i++) {
+    const p = outline[i];
+    const q = outline[(i + 1) % outline.length];
+    const [p0, q0] = [cross(p), cross(q)];
+    if (Math.max(p0, q0) < low || Math.min(p0, q0) > high) continue;
+    const at = (y: number) => (p0 === q0 ? flow(p) : flow(p) + (flow(q) - flow(p)) * (y - p0) / (q0 - p0));
+    const ends = p0 === q0 ? [flow(p), flow(q)]
+      : [at(Math.max(low, Math.min(p0, q0))), at(Math.min(high, Math.max(p0, q0)))];
+    if (Math.min(...ends) <= center && Math.max(...ends) >= center) return none;
+    if (ends[0] < center) start = Math.max(start, ...ends);
+    else end = Math.min(end, ...ends);
   }
-  const clampedMin = Math.min(flowRadius * 2, Math.max(16, minSpan));
-  const span = Math.max(clampedMin, Math.min(flowRadius * 2, flowRadius * 2 * minFrac));
-  return {
-    start: flowCenter - span * 0.5,
-    span,
-    center: flowCenter,
-  };
+  if (!Number.isFinite(start) || !Number.isFinite(end)) return none;
+  // Lines are centred on the middle of the shape
+  const half = Math.min(center - start, end - center);
+  return { start: center - half, span: half * 2, center };
 }
 
 export interface ShapeOutlinePoint {

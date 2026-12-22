@@ -61,8 +61,11 @@ function SubPopover({ open, label, anchor, panel, children }: {
   );
 }
 
-export function TextStylePopover({ meta, onPatch, onToggleBox, onDrawPath, tracking }: {
+export function TextStylePopover({ meta, onPatch, onToggleBox, onDrawPath, tracking, fitScale, overflows }: {
   meta: LayerTextMeta;
+  /** How much smaller the text in a frame is drawn to stay inside it */
+  fitScale?: number;
+  overflows?: boolean;
   /** 選取字距: extra space after each selected character (needs a selection) */
   tracking?: { value: number; enabled: boolean; onChange: (value: number) => void };
   onPatch: (patch: Partial<LayerTextMeta>) => void;
@@ -342,6 +345,11 @@ export function TextStylePopover({ meta, onPatch, onToggleBox, onDrawPath, track
               </div>
               <TextNumberField label={tp.shapePadding} min={0} max={200} step={2} value={Math.round(shapeBox.padding)}
                 testId="text-editor-shape-padding" onChange={(padding) => setShapeBox({ padding })} />
+              {(overflows || fitScale) && (
+                <p role="status" data-testid="text-editor-shape-fit" className="text-[11px] text-amber-300">
+                  {overflows ? tp.shapeOverflow : tp.shapeFitted.replace('{size}', String(Math.round(meta.fontSize * fitScale! * 10) / 10))}
+                </p>
+              )}
               <label className="flex items-center gap-2 text-[11px] text-neutral-300">
                 <input type="checkbox" data-testid="text-editor-shape-outline" checked={shapeBox.showOutline !== false}
                   onChange={(e) => setShapeBox({ showOutline: e.target.checked })} />

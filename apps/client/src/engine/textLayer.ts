@@ -1,6 +1,6 @@
 import {
-  buildTextShapeOutlinePoints, computeShapeInnerRect, DEFAULT_LAYER_TEXT, KINSOKU_NOT_AT_LINE_END,
-  KINSOKU_NOT_AT_LINE_START, normalizeTextMeta, resolveTextStyleAt, shapeSafeChordAt,
+  buildTextShapeOutlinePoints, DEFAULT_LAYER_TEXT, KINSOKU_NOT_AT_LINE_END,
+  KINSOKU_NOT_AT_LINE_START, normalizeTextMeta, resolveTextStyleAt, shapeSafeChordAt, shapeTextPadding,
   type LayerTextMeta, type TextShapeBoxMeta, type TextWarpMeta, type TextWarpStyle,
 } from '@atelier/shared';
 import { textPathMapper, type PathPlacement } from './textPath';
@@ -74,7 +74,16 @@ export interface PositionedGlyph {
 }
 type Rect = { x: number; y: number; w: number; h: number };
 type TextLine = Rect & { start: number; end: number };
-export interface TextLayout { width: number; height: number; glyphs: PositionedGlyph[]; lines: TextLine[] }
+export interface TextLayout {
+  width: number;
+  height: number;
+  glyphs: PositionedGlyph[];
+  lines: TextLine[];
+  /** Text in a frame was drawn this much smaller to stay inside it */
+  fitScale?: number;
+  /** Text in a frame that sticks out even at the smallest size */
+  overflows?: boolean;
+}
 export interface RenderedText { canvas: HTMLCanvasElement; x: number; y: number }
 export type VerticalRun = { kind: 'glyph'; text: string } | { kind: 'sideways'; text: string } | { kind: 'tcy'; text: string };
 
@@ -414,7 +423,34 @@ function isLegacy(meta: LayerTextMeta): boolean {
     meta.scaleX === undefined && meta.scaleY === undefined && meta.shapeBox === undefined;
 }
 
-export function layoutText(meta: LayerTextMeta, baseMeasurer: TextMeasurer): TextLayout {
+/** Text in a frame is never made smaller than this to fit */
+const SMALLEST_FITTED_TEXT = 6;
+
+/** The largest size (in steps of 4%) at which the text stays inside its frame, or null when even the smallest does not */
+function shrinkToShape(meta: LayerTextMeta, measurer: TextMeasurer): TextLayout | null {
+  const steps = Math.floor(Math.log(SMALLEST_FITTED_TEXT / meta.fontSize) / Math.log(0.96));
+  let best: TextLayout | null = null;
+  let low = 1;
+  let high = steps;
+  while (low <= high) {
+    const step = (low + high) >> 1;
+    const scale = 0.96 ** step;
+    const layout = layoutText({
+      ...meta,
+      fontSize: meta.fontSize * scale,
+      runs: meta.runs?.map((run) => (run.fontSize === undefined ? run : { ...run, fontSize: Math.max(4, run.fontSize * scale) })),
+    }, measurer, true);
+    if (layout.overflows) low = step + 1;
+    else {
+      best = { ...layout, fitScale: scale };
+      detailsByLayout.set(best, detailsByLayout.get(layout)!);
+      high = step - 1;
+    }
+  }
+  return best;
+}
+
+export function layoutText(meta: LayerTextMeta, baseMeasurer: TextMeasurer, fitting = false): TextLayout {
   const legacy = isLegacy(meta);
   const source = legacy ? { ...meta, content: meta.content || '', fontSize: Math.max(4, meta.fontSize), lineHeight: Math.max(0.5, meta.lineHeight) }
     : normalizeTextMeta(meta)!;
@@ -462,49 +498,79 @@ export function layoutText(meta: LayerTextMeta, baseMeasurer: TextMeasurer): Tex
 
   let plans: LinePlan[];
   let shapeCrossStart = 0;
+  let overflows = false;
   let shapeChords: Array<{ start: number; span: number }> | null = null;
   if (shapeBox && source.box) {
     const bw = source.box.width;
     const bh = source.box.height;
-    const baseAdvance = source.fontSize * source.lineHeight * crossScale;
-    const inner = computeShapeInnerRect(shapeBox.shape, bw, bh, shapeBox.padding);
     const crossTotal = source.vertical ? bw : bh;
-    const innerCrossStart = source.vertical ? inner.x : inner.y;
-    const innerCrossEnd = source.vertical ? inner.x + inner.width : inner.y + inner.height;
+    const flowTotal = source.vertical ? bh : bw;
+    const pad = shapeTextPadding(bw, bh, shapeBox.padding);
+    const advanceOf = (plan: { size: number }) => plan.size * source.lineHeight * crossScale;
 
-    const chordAtCross = (crossPos: number, band: number) =>
-      shapeSafeChordAt(shapeBox.shape, bw, bh, shapeBox.padding, crossPos, band, source.vertical, source.fontSize);
-
-    // Pass 1: initial estimate starting from the conservative inner start
-    const firstPass = buildPlans((lineIdx) => {
-      const pos = source.vertical
-        ? innerCrossEnd - (lineIdx + 1) * baseAdvance
-        : innerCrossStart + lineIdx * baseAdvance;
-      return chordAtCross(pos, baseAdvance).span;
+    /** Lays the block out as `sizes.length` lines and gives each line the room the outline leaves there */
+    const place = (sizes: readonly number[]) => {
+      const advances = sizes.map((size) => advanceOf({ size }));
+      const total = advances.reduce((sum, advance) => sum + advance, 0);
+      // Horizontal letters sit at the top of their line, so the last line's spacing is not part of the block
+      const last = sizes.length - 1;
+      const tail = source.vertical ? 0 : advances[last] - sizes[last] * crossScale;
+      const start = (crossTotal - (total - tail)) / 2;
+      let at = start;
+      const chords = sizes.map((size, i) => {
+        const glyph = size * crossScale;
+        const low = source.vertical ? crossTotal - at - (advances[i] + glyph) / 2 : at;
+        at += advances[i];
+        return shapeSafeChordAt(shapeBox.shape, bw, bh, shapeBox.padding, low, glyph, source.vertical);
+      });
+      return { start, chords };
+    };
+    const inside = (list: readonly LinePlan[], chords: ReadonlyArray<{ span: number }>) => list.every((plan, i) => {
+      const flow = plan.flowBeforeHanging ?? plan.flow;
+      return i < chords.length && flow <= chords[i].span + 0.01 && plan.flow - flow <= pad + 0.01;
     });
-    const firstAdvances = firstPass.map((p) => p.size * source.lineHeight * crossScale);
-    const firstTotalCross = firstAdvances.reduce((sum, a) => sum + a, 0);
-    shapeCrossStart = Math.max(innerCrossStart, (crossTotal - firstTotalCross) * 0.5);
 
-    // Pass 2: centered layout using converged line cross coordinates
-    plans = buildPlans((lineIdx) => {
-      const pos = source.vertical
-        ? crossTotal - shapeCrossStart - (lineIdx + 1) * baseAdvance
-        : shapeCrossStart + lineIdx * baseAdvance;
-      return chordAtCross(pos, baseAdvance).span;
-    });
-    const finalAdvances = plans.map((p) => p.size * source.lineHeight * crossScale);
-    const finalTotalCross = finalAdvances.reduce((sum, a) => sum + a, 0);
-    shapeCrossStart = Math.max(innerCrossStart, (crossTotal - finalTotalCross) * 0.5);
-
-    let accCross = shapeCrossStart;
-    shapeChords = plans.map((plan, idx) => {
-      const adv = finalAdvances[idx];
-      const pos = source.vertical ? crossTotal - accCross - adv : accCross;
-      accCross += adv;
-      const chord = chordAtCross(pos, adv);
-      return { start: chord.start, span: chord.span };
-    });
+    const single = buildPlans(() => Infinity);
+    const longest = single.reduce((sum, plan) => sum + Math.max(1, Math.ceil(plan.flow / flowTotal)), 0);
+    // More lines than the frame is tall (or a word wider than it) can never fit
+    const most = Math.ceil(crossTotal / (source.fontSize * source.lineHeight * crossScale));
+    let sizes = Array<number>(longest).fill(source.fontSize);
+    let placed = place(sizes);
+    plans = single;
+    let fits = false;
+    for (let count = longest; count <= most && !fits; count++) {
+      sizes = Array<number>(count).fill(source.fontSize);
+      // The second go uses the lines' own sizes, for text that mixes them
+      for (let pass = 0; pass < 2 && !fits; pass++) {
+        placed = place(sizes);
+        plans = buildPlans((lineIdx) => placed.chords[lineIdx]?.span ?? 0);
+        const own = plans.map((plan) => plan.size);
+        if (own.length > count) break;
+        const exact = place(own);
+        if (inside(plans, exact.chords)) {
+          placed = exact;
+          fits = true;
+        } else if (own.length === count && own.some((size, i) => size !== sizes[i])) {
+          sizes = own;
+        } else {
+          // Fewer lines than there is room for: keep the places they were measured at
+          fits = inside(plans, placed.chords) && own.every((size) => size <= source.fontSize);
+          break;
+        }
+      }
+    }
+    if (!fits) {
+      const smaller = fitting ? null : shrinkToShape(source, baseMeasurer);
+      if (smaller) return smaller;
+      // Too much text: wrap it like a plain box so it can still be read and edited
+      const room = { start: pad, span: Math.max(1, flowTotal - pad * 2) };
+      plans = buildPlans(() => room.span);
+      const total = plans.reduce((sum, plan) => sum + advanceOf(plan), 0);
+      placed = { start: Math.max(pad, (crossTotal - total) / 2), chords: plans.map(() => ({ ...room, center: flowTotal / 2 })) };
+      overflows = true;
+    }
+    shapeCrossStart = placed.start;
+    shapeChords = placed.chords;
   } else {
     plans = buildPlans();
   }
@@ -540,7 +606,7 @@ export function layoutText(meta: LayerTextMeta, baseMeasurer: TextMeasurer): Tex
     cross = legacy ? (i + 1) * advance : cross + advance;
     return line;
   });
-  const layout = { width, height, glyphs, lines };
+  const layout: TextLayout = { width, height, glyphs, lines, ...(overflows ? { overflows } : {}) };
   detailsByLayout.set(layout, { meta: source, plans });
   return layout;
 }
