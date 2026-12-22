@@ -472,6 +472,8 @@ function buildProp(kind: PropKind, material: THREE.Material): { group: THREE.Gro
 // ---------------------------------------------------------------- imported models
 
 const modelCache = new Map<string, Promise<THREE.Object3D | null>>();
+/** The ones that have been read, so a scene can wear them at once */
+const readModels = new Map<string, THREE.Object3D>();
 
 export async function parseModelBytes(bytes: Uint8Array, format: ModelFormat): Promise<THREE.Object3D> {
   if (format === 'obj') {
@@ -494,7 +496,10 @@ function loadModelTemplate(hash: string): Promise<THREE.Object3D | null> {
     });
     modelCache.set(hash, p);
     // A file this device does not have yet may be imported later: ask again then
-    void p.then((template) => { if (!template && modelCache.get(hash) === p) modelCache.delete(hash); });
+    void p.then((template) => {
+      if (template) readModels.set(hash, template);
+      else if (modelCache.get(hash) === p) modelCache.delete(hash);
+    });
   }
   return p;
 }
@@ -596,6 +601,8 @@ export class Scene3DGraph {
   private style: OverlayStyle = 'shaded';
   private lineColor = new THREE.Color('#1f2937');
   private onAsyncChange: () => void;
+  /** What the scene shown last is still loading (models, bodies, a surroundings picture) */
+  readonly loading = new Set<Promise<unknown>>();
   private celKey = '';
   private celTexture: THREE.DataTexture | null = null;
   private envKey = '';
@@ -604,6 +611,11 @@ export class Scene3DGraph {
   private pmrem: THREE.PMREMGenerator | null = null;
   private lastLight: Scene3DLight | null = null;
   private outlineMat = new THREE.MeshBasicMaterial({ color: 0x111827, side: THREE.BackSide });
+
+  private waitFor(job: Promise<unknown>) {
+    const settled: Promise<unknown> = job.catch(() => undefined).then(() => { this.loading.delete(settled); });
+    this.loading.add(settled);
+  }
 
   attachRenderer(renderer: THREE.WebGLRenderer) {
     this.pmrem?.dispose();
@@ -797,6 +809,7 @@ export class Scene3DGraph {
         this.applyEnvTexture(new THREE.Texture(img));
         this.onAsyncChange();
       };
+      this.waitFor(new Promise((done) => { img.addEventListener('load', done); img.addEventListener('error', done); }));
       img.src = amb.imageDataUrl;
       return;
     }
@@ -1131,7 +1144,7 @@ export class Scene3DGraph {
     const asset = file ? getAsset(file) : null;
     if (file && !asset) {
       entry.waitingFor = file;
-      void requestAsset(file).then((got) => { if (got) this.onAsyncChange(); });
+      this.waitFor(requestAsset(file).then((got) => { if (got) this.onAsyncChange(); }));
     }
     if (o.kind === 'mannequin') {
       const preset = o.mannequinPreset ?? 'block_figure';
@@ -1155,15 +1168,7 @@ export class Scene3DGraph {
         entry.subJoints = subMap;
       }
     } else if (o.modelHash) {
-      const standIn = buildStandIn(o, material);
-      pivotHolder.add(standIn);
-      entry.standIn = { epoch: scene3dStore.getModelEpoch() };
-      void loadModelTemplate(o.modelHash).then((template) => {
-        if (!template || this.entries.get(o.id) !== entry) return;
-        pivotHolder.remove(standIn);
-        standIn.geometry.dispose();
-        (standIn.userData.edges as THREE.LineSegments | undefined)?.geometry.dispose();
-        entry.standIn = undefined;
+      const wear = (template: THREE.Object3D) => {
         const copy = SkeletonUtils.clone(template);
         const bones = new Map<string, { bone: THREE.Bone; rest: [number, number, number] }>();
         let boneIdx = 0;
@@ -1188,10 +1193,25 @@ export class Scene3DGraph {
         entry.paintRevision = undefined; // saved paint now goes on the model instead of the stand-in
         pivotHolder.add(copy);
         if (o.bonePose) this.applyModelBonePose(entry, o);
-        root.traverse((child) => { child.userData.objectId = o.id; });
-        this.applyStyleTo(root, entry);
-        this.onAsyncChange();
-      });
+      };
+      const ready = readModels.get(o.modelHash);
+      if (ready) wear(ready);
+      else {
+        const standIn = buildStandIn(o, material);
+        pivotHolder.add(standIn);
+        entry.standIn = { epoch: scene3dStore.getModelEpoch() };
+        this.waitFor(loadModelTemplate(o.modelHash).then((template) => {
+          if (!template || this.entries.get(o.id) !== entry) return;
+          pivotHolder.remove(standIn);
+          standIn.geometry.dispose();
+          (standIn.userData.edges as THREE.LineSegments | undefined)?.geometry.dispose();
+          entry.standIn = undefined;
+          wear(template);
+          root.traverse((child) => { child.userData.objectId = o.id; });
+          this.applyStyleTo(root, entry);
+          this.onAsyncChange();
+        }));
+      }
     }
     root.traverse((child) => { child.userData.objectId = o.id; });
     this.objects.add(root);
@@ -1918,6 +1938,20 @@ export class PictureRenderer {
   render(o: RenderPictureOptions): HTMLCanvasElement {
     const out = document.createElement('canvas');
     return this.renderToCanvas(o, out);
+  }
+
+  /** The picture once everything in the scene has loaded, for pictures that are kept (15 s at most) */
+  async renderComplete(o: RenderPictureOptions): Promise<HTMLCanvasElement> {
+    const until = Date.now() + 15_000;
+    for (;;) {
+      const picture = this.render(o);
+      const left = until - Date.now();
+      if (!this.graph.loading.size || left <= 0) return picture;
+      picture.width = picture.height = 0;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([Promise.all(this.graph.loading), new Promise((done) => { timer = setTimeout(done, left); })]);
+      clearTimeout(timer);
+    }
   }
 
   dispose() {

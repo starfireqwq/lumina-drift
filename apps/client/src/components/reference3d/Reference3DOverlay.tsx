@@ -353,11 +353,11 @@ export function Reference3DOverlay({
     }
   }, [flushRender]);
 
-  // Trigger rAF render whenever scene/lens/visibility/grid changes
+  // Trigger rAF render whenever scene/lens/visibility/grid changes, or a fresh empty canvas appears
   useEffect(() => {
     if (!visible) return;
     scheduleRender(Boolean(dragRef.current));
-  }, [visible, scene, lens, canvasWidth, canvasHeight, isObjectMode, showFloorGrid, scheduleRender]);
+  }, [visible, showLiveOverlayCanvas, scene, lens, canvasWidth, canvasHeight, isObjectMode, showFloorGrid, scheduleRender]);
 
   // Subscribe to async model loads and 3D surface paint dabs (directly via rAF — zero React re-renders!)
   useEffect(() => {
@@ -396,7 +396,7 @@ export function Reference3DOverlay({
       unsubscribe?.();
       window.removeEventListener('resize', place);
     };
-  }, [visible, subscribeViewport, canvasWidth, canvasHeight, jointPoseMode]);
+  }, [visible, showLiveOverlayCanvas, subscribeViewport, canvasWidth, canvasHeight, jointPoseMode]);
 
   const toCanvasPoint = (clientX: number, clientY: number): { x: number; y: number } => {
     if (toCanvasRef.current) return toCanvasRef.current(clientX, clientY);

@@ -22,6 +22,7 @@ export function onPictureAsyncChange(fn: () => void) {
   return () => { asyncListeners.delete(fn); };
 }
 
+/** A picture to keep: waits for models that are still loading instead of showing their stand-ins */
 export async function renderScenePicture(opts: {
   scene: Scene3D;
   lens: CameraPerspectiveConfig;
@@ -34,7 +35,7 @@ export async function renderScenePicture(opts: {
 }): Promise<HTMLCanvasElement> {
   const mod = await loadThreeModule();
   if (!renderer) renderer = new mod.PictureRenderer(() => asyncListeners.forEach((fn) => fn()));
-  return renderer.render(opts);
+  return renderer.renderComplete(opts);
 }
 
 export async function renderScenePictureToCanvas(

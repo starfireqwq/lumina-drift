@@ -50,6 +50,8 @@
 - 僅參考的 3D 圖層在 PSD、ORA 和 .kra 檔裡會存成隱藏圖層，在動畫裡也不再出現。
 - 重新開啟 PSD 時會保留圖層的描邊、陰影、光暈與顏色疊加，並修正匯出 PSD 時陰影上下顛倒。
 - 陰影與光暈碰到畫布邊緣時，不再溢出畫布外，匯出的 ORA 也和畫布一致。
+- 新增 3D 圖層或進入 3D 作畫時，畫布會直接顯示選到的模型，不再停在灰色假人或一片空白。
+- 匯出 ORA 時，也會提醒調整圖層不會寫進檔案。
 - 描邊、陰影、光暈和水彩邊緣在畫布上與匯出的圖片完全一致。
 - 素材包安裝筆刷時會保留壓力與紙紋設定。
 - 雙指快速捏合只在真正快捏時才會縮放到符合畫面。
@@ -111,6 +113,8 @@
 - 仅参考的 3D 图层在 PSD、ORA 和 .kra 文件里会存成隐藏图层，在动画里也不再出现。
 - 重新打开 PSD 时会保留图层的描边、阴影、光晕与颜色叠加，并修正导出 PSD 时阴影上下颠倒。
 - 阴影与光晕碰到画布边缘时，不再溢出画布外，导出的 ORA 也和画布一致。
+- 新增 3D 图层或进入 3D 作画时，画布会直接显示选到的模型，不再停在灰色假人或一片空白。
+- 导出 ORA 时，也会提醒调整图层不会写进文件。
 - 描边、阴影、光晕和水彩边缘在画布上与导出的图片完全一致。
 - 素材包安装笔刷时会保留压力与纸纹设置。
 - 双指快速捏合只在真正快捏时才会缩放到适合屏幕。
@@ -172,6 +176,8 @@
 - Reference-only 3D layers are saved as hidden layers in PSD, ORA and .kra files, and no longer appear in exported animations.
 - Opening a PSD keeps layer outlines, shadows, glows and colour overlays, and shadows in exported PSD files no longer point the wrong way up.
 - Shadows and glows that reach the canvas edge no longer run on past it, and exported ORA files match the canvas there.
+- A new 3D layer, and 3D painting, show the chosen model on the canvas straight away instead of a grey stand-in or nothing.
+- Exporting ORA now also says that adjustment layers are left out.
 - Borders, shadows, glows and watercolor edges look exactly the same on the canvas and in exported pictures.
 - Brushes installed from asset packs keep their pressure and paper settings.
 - A two-finger pinch only fits the canvas to the screen when it really is a quick snap.
@@ -233,6 +239,8 @@
 - 参考のみの 3D レイヤーは PSD、ORA、.kra では非表示のレイヤーとして保存され、書き出したアニメーションにも映らなくなりました。
 - PSD を開き直したときに、レイヤーの縁取り・影・光彩・カラーオーバーレイを保つようになりました。書き出した PSD の影が上下逆になる問題も直しました。
 - キャンバスの端に届く影や光彩が外へはみ出さなくなり、書き出した ORA もキャンバスと一致します。
+- 3D レイヤーを追加したときや 3D ペイントを始めたときに、灰色の仮モデルや空白のままにならず、選んだモデルがすぐ表示されます。
+- ORA の書き出しでも、調整レイヤーが含まれないことをお知らせします。
 - フチ、影、光彩、水彩境界が、キャンバスと書き出した画像でまったく同じ見た目になりました。
 - 素材パックから入れたブラシが筆圧と紙目の設定を保ちます。
 - 2 本指のピンチは、本当に素早くつまんだときだけ画面に合わせます。
