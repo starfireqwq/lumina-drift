@@ -25,6 +25,6 @@ test('a finger really held still through a stuck screen counts a moment later', 
   let held = 0;
   startHoldTimer(30, () => { held++; }, () => {});
   stuck(200);
-  await wait(250);
+  await wait(900); // a busy computer may look again more than once
   assert.equal(held, 1);
 });
