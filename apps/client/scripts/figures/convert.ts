@@ -263,9 +263,9 @@ export async function convertFigure(bytes: ArrayBuffer, opts: { atlas: number; d
   return { out, info: { n, tris: tri.length / 3, outside, shrink, bytes: out.length } };
 }
 
-interface Raw { pos: number[]; nor: number[]; uv: number[]; ji: number[]; jw: number[]; tri: number[] }
+export interface Raw { pos: number[]; nor: number[]; uv: number[]; ji: number[]; jw: number[]; tri: number[] }
 
-async function encode(raw: Raw, canvas: HTMLCanvasElement | null, quality: number, extra: Record<string, unknown>) {
+export async function encode(raw: Raw, canvas: HTMLCanvasElement | null, quality: number, extra: Record<string, unknown>) {
   const { pos, nor, uv, ji, jw, tri } = raw;
   const n = pos.length / 3;
   if (n > 65535) throw new Error('too many vertices');

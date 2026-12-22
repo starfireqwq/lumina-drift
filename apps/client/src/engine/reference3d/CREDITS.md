@@ -18,7 +18,7 @@ Existing CC0 1.0 works, converted by `apps/client/scripts/figures/build.cjs` (fe
   - `marble_bust` marble_bust_01, `horse_statue` horse_statue_01 (Rico Cilliers) · `lion_head` lion_head (Tina) · `cat_statue` concrete_cat_statue (Rico Cilliers, Riley Queen)
 
 ## 2. Built-in Procedural Models (`apps/client/src/engine/reference3d/`)
-Original geometry made in code for Lumina Drift, CC0 1.0: the block figure, planar head, posable cat, the remaining props and the geometric primitives. Simple versions of the bodies, hand and props above also exist in code and stand in while a model file loads.
+Original geometry made in code for Lumina Drift, CC0 1.0: the block figure, planar head, the remaining props and the geometric primitives. Simple versions of the bodies, hand and props above also exist in code and stand in while a model file loads. The posable cat, car, school bag and umbrella (`cat.bin`, `car.bin`, `school_bag.bin`, `umbrella.bin`) are also made in code, by `apps/client/scripts/figures/own.cjs`.
 
 ## 3. Built-in Architectural Scenes (`apps/client/src/engine/reference3d/sceneLibrary.ts`)
 - **License**: CC0 1.0 Universal (Public Domain Dedication) — Original procedural modular layouts (1m = 1 unit scale).
