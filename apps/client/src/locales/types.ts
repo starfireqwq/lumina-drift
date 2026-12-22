@@ -6005,6 +6005,10 @@ export interface Translations {
     srcFade: string;
     srcRandom: string;
     srcAngle: string;
+    srcTwist: string;
+    srcTiltDirection: string;
+    srcTime: string;
+    srcStrokeRandom: string;
     tgtSize: string;
     tgtOpacity: string;
     tgtFlow: string;

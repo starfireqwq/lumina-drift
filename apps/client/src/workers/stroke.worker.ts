@@ -31,6 +31,9 @@ import {
   type StrokeInputDevice,
   type StrokeEndingStyle,
   type SensorMatrixV3,
+  type SensorInputV3,
+  type StrokeSensorSource,
+  STROKE_TIME_FULL_MS,
 } from '@atelier/shared';
 import { dabsPerStep, scatterDab } from '../engine/dabScatter';
 
@@ -73,6 +76,8 @@ export interface WorkerBrushConfig {
   scatterBoth?: boolean;
   /** Multi-sensor curve matrix (Brush Engine v3) */
   sensorMatrix?: SensorMatrixV3;
+  /** The stroke's one random value; the caller keeps it so a redraw at pen-up looks the same */
+  strokeRandom?: number;
   /** 像素完美: drop the L-corner pixels of a 1 px aliased line */
   pixelPerfect?: boolean;
   followSamples?: boolean;
@@ -124,6 +129,8 @@ export class StrokeWorkerEngine {
   private opacityPen = false;
   // The pen's latest tilt / twist: they change slowly, so a batch of dabs shares them
   private pen = { tilt: 0, azimuth: 0, twist: 0, has: false };
+  private strokeStartTime = 0;
+  private strokeRandom = 0;
   // Smoothed normalized stroke velocity (0..1) for velocity-driven dynamics (does not alter stabilizer)
   private lastRawForVel: { x: number; y: number; time: number } | null = null;
   private currentVelocity = 0;
@@ -167,6 +174,17 @@ export class StrokeWorkerEngine {
 
   public setViewportZoom(zoom: number): void {
     this.stabilizer.setViewportZoom(zoom);
+  }
+
+  /** What the pen and the stroke as a whole say right now, each 0–1 (sensor matrix sources) */
+  public strokeSensors(): Required<Pick<SensorInputV3, StrokeSensorSource>> {
+    const turn = this.pen.twist / (Math.PI * 2);
+    return {
+      twist: turn - Math.floor(turn),
+      tiltDirection: (this.pen.azimuth + Math.PI) / (Math.PI * 2),
+      time: Math.max(0, Math.min(1, ((this.lastRawForVel?.time ?? 0) - this.strokeStartTime) / STROKE_TIME_FULL_MS)),
+      strokeRandom: this.strokeRandom,
+    };
   }
 
   private trackPen(pt: RawPoint) {
@@ -248,6 +266,8 @@ export class StrokeWorkerEngine {
     this.hasFirstSegment = false;
     this.lastRawForVel = null;
     this.currentVelocity = 0;
+    this.strokeStartTime = initialPoint.time ?? 0;
+    this.strokeRandom = config.strokeRandom ?? Math.random();
     this.trackPen(initialPoint);
 
     // Generate the initial dab at start of stroke
@@ -501,6 +521,7 @@ export class StrokeWorkerEngine {
       fade: Math.max(0, 1 - distNorm),
       random: rand,
       angle: (angleRad + Math.PI) / (Math.PI * 2),
+      ...this.strokeSensors(),
     };
   }
 

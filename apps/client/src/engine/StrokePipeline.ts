@@ -16,6 +16,7 @@ import {
   type StrokeInputDevice,
   type TileCoord,
   type TileData,
+  usesStrokeSensors,
 } from '@atelier/shared';
 import { getBrushExperienceState } from './brushExperiencePrefs';
 import { LayerManager, type BrushTarget, type StrokeInk } from './LayerManager';
@@ -313,6 +314,7 @@ export class StrokePipeline {
   private emitDabs(dabsArray: Float32Array, strokeId: number, isStart: boolean, isFinish: boolean) {
     if (strokeId <= this.cancelledThroughStrokeId) return;
 
+    this.brushRenderer.setStrokeSensors?.(this.engine.strokeSensors());
     const count = Math.floor(dabsArray.length / FLOATS_PER_DAB);
     const props = this.strokeProps ?? this.eraserProps ?? this.brushRenderer.getProperties();
     const eraseOverride = props.transparentErase ? true : undefined;
@@ -794,6 +796,7 @@ export class StrokePipeline {
       endingStyle,
       liveVelocityTaper: !isEraserStroke && deviceLiveTaper?.enabled ? deviceLiveTaper.liveVelocityTaper : 0,
       sensorMatrix: !isEraserStroke ? props.engineV3?.sensorMatrix : undefined,
+      strokeRandom: Math.random(),
       pixelPerfect: props.pixelPerfect,
       // Pen and raw strokes reach the latest sample without a half-packet of spline lag.
       // On Android (including external pen displays under DeX), keep C¹ quadratic midpoint splines
@@ -1350,8 +1353,10 @@ export class StrokePipeline {
         }
       };
       emit(this.engine.initStroke({ ...config, taper }, points[0]));
-      for (let i = 1; i < points.length - 1; i += 256) {
-        emit(this.engine.addRawPoints(points.slice(i, Math.min(points.length - 1, i + 256))));
+      // The renderer reads the pen once per batch: short batches when its sensors shape the stroke
+      const batch = usesStrokeSensors(config.sensorMatrix) ? 8 : 256;
+      for (let i = 1; i < points.length - 1; i += batch) {
+        emit(this.engine.addRawPoints(points.slice(i, Math.min(points.length - 1, i + batch))));
       }
       emit(this.engine.finishStroke(points[points.length - 1]), true);
     } finally {

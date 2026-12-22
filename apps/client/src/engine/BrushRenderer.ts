@@ -61,6 +61,8 @@ import {
   type StrokeEndingStyle,
   type StrokeTaperConfig,
   type TangentNormalConfigV3,
+  type SensorInputV3,
+  type StrokeSensorSource,
 } from '@atelier/shared';
 import { RulerManager } from './RulerManager';
 import { computeBrushPreviewDabs, DEFAULT_BRUSH_PROPERTIES } from './brushPreviewProfile';
@@ -193,6 +195,7 @@ function createStrokeState() {
     velocity: 0,
     velocityBatchAt: 0,
     velocityBatchDistance: 0,
+    sensors: undefined as Pick<SensorInputV3, StrokeSensorSource> | undefined,
     reservoirColor: null as RgbColor | null,
     smudgeSampled: false,
     mixerTileCache: new Map<string, Uint8Array | null>(),
@@ -747,6 +750,11 @@ export class BrushRenderer {
     });
     this.gradientMapTipCache.set(key, tex);
     return tex;
+  }
+
+  /** Barrel rotation, lean direction, stroke time and stroke random for the dabs that follow */
+  public setStrokeSensors(sensors: Pick<SensorInputV3, StrokeSensorSource>) {
+    this.strokeState.sensors = sensors;
   }
 
   public resetStrokeState() {
@@ -1506,6 +1514,7 @@ export class BrushRenderer {
           fade: Math.max(0, 1 - stroke.strokeDistancePx / 500),
           random: Math.random(),
           angle: (strokeAngle + Math.PI) / (Math.PI * 2),
+          ...stroke.sensors,
         }, 0.5);
         if (Math.abs(hueShift - 0.5) > 0.005) {
           const { h, s, l } = rgbToHsl(dabRgb.r, dabRgb.g, dabRgb.b);
@@ -1597,6 +1606,7 @@ export class BrushRenderer {
               fade: Math.max(0, 1 - stroke.strokeDistancePx / 500),
               random: Math.random(),
               angle: (strokeAngle + Math.PI) / (Math.PI * 2),
+              ...stroke.sensors,
             }, 1)
           : 1;
         const sampleR = Math.max(1, size * 0.34 * (smudgeCfg ? smudgeCfg.smudgeRadius : 1));
@@ -1687,6 +1697,7 @@ export class BrushRenderer {
             fade: Math.max(0, 1 - stroke.strokeDistancePx / 500),
             random: rand,
             angle: (strokeAngle + Math.PI) / (Math.PI * 2),
+            ...stroke.sensors,
           }, 1);
         roundness = Math.max(0.05, roundness);
       }

@@ -118,3 +118,37 @@ test('picking another brush clears every optional setting of the last one', () =
     }
   }
 });
+
+const { evaluateSensorMatrixChannel, normalizeBrushEngineV3, usesStrokeSensors } = await import('@atelier/shared');
+
+const bind = (source: string) => ({ size: { combine: 'multiply', minFloor: 0, bindings: [{ source, enabled: true, strength: 1 }] } });
+
+/** Sizes along a 200 px stroke whose pen turns half way round, taking `ms` */
+function sizes(source: string, ms: number, extra: Record<string, unknown> = {}) {
+  const engine = new StrokeWorkerEngine();
+  const at = (i: number) => ({ x: i * 10, y: 0, pressure: 1, time: 1000 + (i / 20) * ms, twist: i * 9, tiltX: 40, tiltY: 0 });
+  engine.initStroke({
+    size: 100, minSize: 100, hardness: 1, flow: 1, spacing: 0.1, isEraser: false, opacity: 1, stabilizerLevel: 0,
+    followSamples: true, scatter: 0, pressureCurve: 'linear', antiAlias: 'medium', endingStyle: 'off', sensorMatrix: bind(source), ...extra,
+  } as never, at(0));
+  const out = [...engine.addRawPoints(Array.from({ length: 19 }, (_, i) => at(i + 1))), ...engine.finishStroke(at(20))];
+  return Array.from({ length: out.length / 7 }, (_, i) => out[i * 7 + 2]);
+}
+
+test('sensors: barrel rotation, lean direction, stroke time and stroke random drive a setting', () => {
+  const twist = sizes('twist', 400);
+  assert.ok(twist.at(-1)! > twist[0] + 30 && Math.abs(twist.at(-1)! - 50) < 5); // 180° = half
+  assert.ok(sizes('tiltDirection', 400).every((s) => Math.abs(s - 50) < 0.01)); // leaning along +x
+  assert.ok(Math.abs(sizes('time', 1000).at(-1)! - 50) < 5); // 1 of 2 seconds
+  assert.ok(Math.abs(sizes('time', 5000).at(-1)! - 100) < 0.01);
+  assert.ok(sizes('strokeRandom', 400, { strokeRandom: 0.3 }).every((s) => Math.abs(s - 30) < 0.01));
+});
+
+test('sensors: a brush using only the older sources is untouched, and the new ones are stored', () => {
+  assert.equal(usesStrokeSensors(bind('pressure') as never), false);
+  assert.equal(usesStrokeSensors(bind('twist') as never), true);
+  const old = { pressure: 0.4, tilt: 0, velocity: 0, distance: 0, fade: 1, random: 0, angle: 0 };
+  assert.equal(evaluateSensorMatrixChannel(bind('pressure') as never, 'size', old), 0.4);
+  const kept = normalizeBrushEngineV3({ sensorMatrix: bind('strokeRandom') } as never);
+  assert.equal(kept.sensorMatrix.size?.bindings[0].source, 'strokeRandom');
+});

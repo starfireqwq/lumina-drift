@@ -55,7 +55,11 @@ export type SensorSourceV3 =
   | 'distance'
   | 'fade'
   | 'random'
-  | 'angle';
+  | 'angle'
+  | StrokeSensorSource;
+
+/** Sources that belong to the pen or the whole stroke rather than to one stamp */
+export type StrokeSensorSource = 'twist' | 'tiltDirection' | 'time' | 'strokeRandom';
 
 export type SensorTargetV3 =
   | 'size'
@@ -463,6 +467,26 @@ export interface SensorInputV3 {
   random: number;
   /** Normalized drawing angle [0..1] mapped from [-PI..PI] */
   angle: number;
+  /** Barrel rotation, one turn = [0..1] */
+  twist?: number;
+  /** Which way the pen leans [0..1] mapped from [-PI..PI] */
+  tiltDirection?: number;
+  /** Time since the stroke began [0..1], 1 after STROKE_TIME_FULL_MS */
+  time?: number;
+  /** One random value kept for the whole stroke */
+  strokeRandom?: number;
+}
+
+/** How long a stroke takes to run the 'time' source from 0 to 1 */
+export const STROKE_TIME_FULL_MS = 2000;
+
+const STROKE_SENSOR_SOURCES: readonly SensorSourceV3[] = ['twist', 'tiltDirection', 'time', 'strokeRandom'];
+
+/** True when any enabled binding listens to the pen's barrel, lean direction, stroke time or stroke random */
+export function usesStrokeSensors(matrix: SensorMatrixV3 | undefined): boolean {
+  return Object.values(matrix ?? {}).some((channel) => channel?.bindings?.some(
+    (b) => b.enabled && b.strength > 0 && STROKE_SENSOR_SOURCES.includes(b.source),
+  ));
 }
 
 export function evaluateSensorMatrixChannel(

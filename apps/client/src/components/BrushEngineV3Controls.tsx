@@ -99,6 +99,7 @@ const Chip: React.FC<{
 
 const SENSOR_SOURCES: readonly SensorSourceV3[] = [
   'pressure', 'tilt', 'velocity', 'distance', 'fade', 'random', 'angle',
+  'twist', 'tiltDirection', 'time', 'strokeRandom',
 ] as const;
 
 const SENSOR_TARGETS: readonly SensorTargetV3[] = [
@@ -221,6 +222,10 @@ export const BrushEngineV3Controls: React.FC<BrushEngineV3ControlsProps> = React
     fade: bv3.srcFade,
     random: bv3.srcRandom,
     angle: bv3.srcAngle,
+    twist: bv3.srcTwist,
+    tiltDirection: bv3.srcTiltDirection,
+    time: bv3.srcTime,
+    strokeRandom: bv3.srcStrokeRandom,
   };
 
   const targetLabels: Record<SensorTargetV3, string> = {
