@@ -142,7 +142,7 @@ export function getHistoryHelpTopic(t: Translations): HelpTopic {
     category: 'start',
     title: h.title,
     summary: h.help.summary,
-    steps: [h.help.jump, h.help.memory, h.help.collab],
+    steps: [h.help.covers, h.help.jump, h.help.memory, h.help.collab],
     keys: [{ action: 'action_studio_history_panel', label: h.title }],
     keywords: [h.title, h.origin, h.memory.replace(/\{\w+\}/g, '').trim(), '歷史', '復原', '跳步', 'history', 'undo', 'redo', 'timeline'],
   };
