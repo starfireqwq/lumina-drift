@@ -18,6 +18,7 @@ export type MaterialBrushPresetId =
   | 'holo_black'
   | 'lacquer'
   | 'brushed_metal'
+  | 'matte_foil'
   | 'emboss'
   | 'glass'
   | 'crystal'
@@ -88,6 +89,15 @@ export const MATERIAL_BRUSH_PRESETS: readonly MaterialBrushPreset[] = [
     foilGrain: 0.78,
     suggestedColor: '#f5c542',
     previewGradient: 'linear-gradient(135deg, #171209 0%, #3d2c10 26%, #facc15 48%, #fffdf0 62%, #714b12 82%, #130e07 100%)',
+  },
+  {
+    id: 'matte_foil',
+    metallic: 0.97,
+    smoothness: 0.3,
+    bump: 0.4,
+    foilGrain: 0.6,
+    suggestedColor: '#e0ac3a',
+    previewGradient: 'linear-gradient(135deg, #6b4a12 0%, #a87a22 26%, #f0c75e 50%, #c8942c 72%, #7d5817 100%)',
   },
   {
     id: 'glossy_silver',
@@ -193,7 +203,7 @@ export function materialPresetLabel(mb: Record<PresetLabel, string>, id: Materia
   return mb[PRESET_LABELS[id]];
 }
 const PRESET_LABELS = {
-  matte: 'presetMatte', gold_foil: 'presetGoldFoil', glossy_silver: 'presetSilver', holo_silver: 'presetHoloSilver', holo_white: 'presetHoloWhite', holo_black: 'presetHoloBlack',
+  matte: 'presetMatte', gold_foil: 'presetGoldFoil', matte_foil: 'presetMatteFoil', glossy_silver: 'presetSilver', holo_silver: 'presetHoloSilver', holo_white: 'presetHoloWhite', holo_black: 'presetHoloBlack',
   lacquer: 'presetLacquer', brushed_metal: 'presetBrushedMetal', emboss: 'presetEmboss', glass: 'presetGlass', crystal: 'presetCrystal', frosted_glass: 'presetFrosted',
 } as const satisfies Record<MaterialBrushPreset['id'], string>;
 type PresetLabel = (typeof PRESET_LABELS)[MaterialBrushPreset['id']];

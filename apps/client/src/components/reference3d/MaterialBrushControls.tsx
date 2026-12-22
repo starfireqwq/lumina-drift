@@ -85,11 +85,12 @@ export function MaterialBrushControls({
   const mat = useSurfaceMaterial();
   const scene3d = useScene3D();
 
-  const sliderRow = (label: string, value: number, onChange: (v: number) => void) => (
+  const sliderRow = (label: string, value: number, onChange: (v: number) => void, testId?: string) => (
     <label className="flex items-center gap-2 text-[10px] text-neutral-300">
       <span className="w-20 shrink-0 text-neutral-400">{label}</span>
       <input
         type="range"
+        data-testid={testId}
         min={0}
         max={1}
         step={0.02}
@@ -275,7 +276,7 @@ export function MaterialBrushControls({
       {/* Plain-language sliders */}
       <div className="space-y-1 pt-0.5">
         {sliderRow(mb.metallicLabel, mat.metallic, (v) => materialBrushStore.update({ enabled: true, presetId: 'custom', metallic: v }))}
-        {sliderRow(mb.smoothnessLabel, mat.smoothness, (v) => materialBrushStore.update({ enabled: true, presetId: 'custom', smoothness: v }))}
+        {sliderRow(mb.roughnessLabel, 1 - mat.smoothness, (v) => materialBrushStore.update({ enabled: true, presetId: 'custom', smoothness: 1 - v }), 'mat-roughness')}
         {sliderRow(mb.bumpLabel, mat.bump, (v) => materialBrushStore.update({ enabled: true, presetId: 'custom', bump: v }))}
         {sliderRow(mb.foilGrainLabel, mat.foilGrain, (v) => materialBrushStore.update({ enabled: true, presetId: 'custom', foilGrain: v }))}
         {sliderRow(mb.iridescenceLabel, mat.iridescence, (v) => materialBrushStore.update({ enabled: true, presetId: 'custom', iridescence: v }))}

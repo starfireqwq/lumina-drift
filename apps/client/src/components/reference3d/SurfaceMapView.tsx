@@ -16,6 +16,8 @@ interface Props {
   /** Changes when the object is rebuilt, so its layout is read again */
   modelKey: string;
   lasso: boolean;
+  /** Set while tapping picks an area instead of painting */
+  onPick?: (at: { u: number; v: number }) => void;
   radiusPx: number;
   look: () => SurfaceLook;
   picture: HTMLCanvasElement | null;
@@ -28,7 +30,7 @@ interface Props {
 const CHANNELS: SurfaceChannel[] = ['color', 'gloss', 'metal', 'rainbow', 'relief', 'glow', 'glass'];
 const TILE = 64;
 
-export function SurfaceMapView({ objId, modelKey, lasso, radiusPx, look, picture, onPictureDone, onPainted, onClose, className }: Props) {
+export function SurfaceMapView({ objId, modelKey, lasso, onPick, radiusPx, look, picture, onPictureDone, onPainted, onClose, className }: Props) {
   const { t } = useI18n();
   const mb = t.materialBrush;
   const boxRef = useRef<HTMLDivElement>(null);
@@ -101,7 +103,7 @@ export function SurfaceMapView({ objId, modelKey, lasso, radiusPx, look, picture
         ctx.stroke();
         ctx.setLineDash([]);
       }
-      if (cursor.current && !lasso) {
+      if (cursor.current && !lasso && !onPick) {
         ctx.beginPath();
         ctx.arc(cursor.current.x, cursor.current.y, radiusPx, 0, Math.PI * 2);
         ctx.lineWidth = 1;
@@ -109,7 +111,7 @@ export function SurfaceMapView({ objId, modelKey, lasso, radiusPx, look, picture
         ctx.stroke();
       }
     });
-  }, [outlines, lasso, radiusPx]);
+  }, [outlines, lasso, onPick, radiusPx]);
 
   // Copies the channel from the paint, only the squares that changed
   const refresh = useCallback((all: boolean) => {
@@ -140,7 +142,7 @@ export function SurfaceMapView({ objId, modelKey, lasso, radiusPx, look, picture
           } else if (channel === 'color' || channel === 'glow') {
             out.data[o] = from[i]; out.data[o + 1] = from[i + 1]; out.data[o + 2] = from[i + 2]; out.data[o + 3] = from[i + 3];
           } else {
-            const v = channel === 'gloss' ? 255 - from[i + at] : from[i + at];
+            const v = from[i + at];
             out.data[o] = out.data[o + 1] = out.data[o + 2] = v;
             out.data[o + 3] = 255;
           }
@@ -151,8 +153,8 @@ export function SurfaceMapView({ objId, modelKey, lasso, radiusPx, look, picture
     draw();
   }, [objId, channel, draw]);
 
-  const live = useRef({ refresh, draw, look, lasso, radiusPx, objId, onPainted });
-  live.current = { refresh, draw, look, lasso, radiusPx, objId, onPainted };
+  const live = useRef({ refresh, draw, look, lasso, onPick, radiusPx, objId, onPainted });
+  live.current = { refresh, draw, look, lasso, onPick, radiusPx, objId, onPainted };
   useEffect(() => { refresh(true); }, [objId, channel, modelKey]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { draw(); }, [draw]);
   useEffect(() => { view.current = { zoom: 1, x: 0, y: 0 }; }, [objId]);
@@ -175,6 +177,7 @@ export function SurfaceMapView({ objId, modelKey, lasso, radiusPx, look, picture
     const fingers = new Map<number, Point>();
     let stroke: { id: number; since: number; objId: string } | null = null;
     let pan: { id: number; at: Point } | null = null;
+    let tap: { id: number; at: Point } | null = null;
     const paintAt = (e: PointerEvent) => {
       const { size, left, top } = place(), p = local(e);
       const pressure = e.pointerType === 'pen' ? 0.25 + 0.75 * e.pressure : 1;
@@ -193,6 +196,7 @@ export function SurfaceMapView({ objId, modelKey, lasso, radiusPx, look, picture
       if (e.button > 0) { pan = { id: e.pointerId, at: p }; return; }
       if (e.pointerType !== 'mouse') fingers.set(e.pointerId, p);
       if (fingers.size > 1) {
+        tap = null;
         // A second finger means moving the sheet: what the first just drew goes away
         if (stroke && shape.current.length === 0) {
           if (e.timeStamp - stroke.since < 250) surfacePaint3d.cancel();
@@ -203,6 +207,7 @@ export function SurfaceMapView({ objId, modelKey, lasso, radiusPx, look, picture
       }
       const target = live.current.objId ? findPaintTarget(live.current.objId) : null;
       if (!target) return;
+      if (live.current.onPick) { tap = { id: e.pointerId, at: p }; return; }
       stroke = { id: e.pointerId, since: e.timeStamp, objId: target.objId };
       if (live.current.lasso) { shape.current = [p]; return; }
       surfacePaint3d.begin(target, live.current.look(), live.current.radiusPx / place().size);
@@ -229,6 +234,13 @@ export function SurfaceMapView({ objId, modelKey, lasso, radiusPx, look, picture
     const up = (e: PointerEvent) => {
       fingers.delete(e.pointerId);
       if (pan?.id === e.pointerId) pan = null;
+      if (tap?.id === e.pointerId) {
+        const { size, left, top } = place(), p = local(e), u = (p.x - left) / size, v = 1 - (p.y - top) / size;
+        const still = Math.hypot(p.x - tap.at.x, p.y - tap.at.y) < 10;
+        tap = null;
+        if (still && e.type === 'pointerup' && u >= 0 && u <= 1 && v >= 0 && v <= 1) live.current.onPick?.({ u, v });
+        return;
+      }
       if (stroke?.id !== e.pointerId) return;
       const points = shape.current;
       if (points.length > 2 && e.type === 'pointerup') {

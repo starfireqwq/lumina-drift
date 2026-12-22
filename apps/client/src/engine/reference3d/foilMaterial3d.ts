@@ -4,7 +4,7 @@
  * object or the camera makes the bands run across it.
  */
 import * as THREE from 'three';
-import { ENV_H, ENV_W, FOIL_DENT_SCALE, NOISE_SIZE, getFoilEnvMap, getFoilNoiseField, type FoilEnvPresetId } from '../foilEnvReflection';
+import { ENV_H, ENV_W, FOIL_DENT_SCALE, NOISE_SIZE, getFoilEnvMap, getFoilNoiseField, FOIL_BLUR, type FoilEnvPresetId } from '../foilEnvReflection';
 
 export interface FoilLook { envPreset: FoilEnvPresetId; bands: number }
 
@@ -53,16 +53,32 @@ float foldRoom(float v) { float t = mod((v - 0.2) / 0.5, 2.0); return 0.2 + 0.5 
 // Texture parts: look = rainbow, roughness, metal; relief = height, crease strength, foil or not
 // (nothing to read while the object has no paint: undo can take it off and put it back)
 const FOIL = /* glsl */`
+// Fine grain that lies on the surface but keeps its size on the screen, near or far: two neighbouring sizes, blended
+vec2 foilGrain(vec2 at) {
+  float size = clamp(-log2(max(1e-6, length(fwidth(at))) * ${NOISE_SIZE}.0 * 0.6), 0.0, 5.0);
+  float near = exp2(floor(size));
+  vec2 a = at * near, b = at * near * 2.0;
+  const mat2 turn = mat2(0.8, 0.6, -0.6, 0.8);
+  return mix(vec2(textureLod(foilCreases, a + 0.37, 0.0).b, textureLod(foilCreases, turn * a, 0.0).b),
+    vec2(textureLod(foilCreases, b + 0.37, 0.0).b, textureLod(foilCreases, turn * b, 0.0).b), fract(size));
+}
 // seen: the reflected view in the world; surf: rainbow, roughness, metal; cel: flat steps instead of gradients
 vec3 foilColour(vec3 leaf, vec3 surf, vec2 at, vec3 tint, vec3 seen, float cel) {
-  vec3 fine = texture2D(foilCreases, at * 2.0).rgb;
-  vec2 dents = texture2D(foilCreases, at * ${(2 / FOIL_DENT_SCALE).toFixed(5)}).rg;
-  vec2 bend = leaf.g * (fine.rg * 0.075 + dents * 0.16);
+  // Rough leaf (粗糙度): its creases lose their sharp edges and a fine grain takes over
+  float frost = cel > 0.5 ? 0.0 : surf.b * smoothstep(0.12, 0.85, surf.g);
+  vec3 fine = texture2D(foilCreases, at * 2.0, frost * 3.0).rgb;
+  vec2 dents = texture2D(foilCreases, at * ${(2 / FOIL_DENT_SCALE).toFixed(5)}, frost * 3.0).rg;
+  vec2 bend = leaf.g * (fine.rg * 0.075 + dents * 0.16) * (1.0 - frost * 0.45);
   float rx = dot(seen, vec3(0.8, 0.35, -0.45)) * foilBands * 2.4;
   float ry = dot(seen, vec3(-0.3, 0.9, 0.3)) * foilBands * 2.4;
   float u = 0.44 + foilLight.x + rx * 0.3 + bend.x + fine.b * 0.024 * leaf.g;
-  float v = foldRoom(0.48 + foilLight.y + ry * 0.12 + bend.y);
-  vec3 e = textureLod(foilRoom, vec2(u, v), max(0.0, log2(1.0 + surf.g * 0.11 * ${ENV_W}.0))).rgb;
+  float v = 0.48 + foilLight.y + ry * 0.12 + bend.y;
+  // Countless tiny facets, each catching the light a little differently
+  vec2 facet = foilGrain(at) * frost;
+  u += facet.x * 0.035;
+  v = foldRoom(v + facet.y * 0.035);
+  vec3 e = textureLod(foilRoom, vec2(u, v), max(0.0, log2(1.0 + surf.g * ${FOIL_BLUR} * ${ENV_W}.0))).rgb;
+  e *= 1.0 + (facet.x + facet.y) * 0.3;
   const vec3 weigh = vec3(0.2126, 0.7152, 0.0722);
   if (cel > 0.5) {
     // Three flat tones, like the light on everything else in this style
@@ -93,7 +109,7 @@ const MAIN = /* glsl */`
   if (leaf.b > 0.004) {
     vec3 surf = vec3(texture2D(roughnessMap, vRoughnessMapUv).r, roughnessFactor, metalnessFactor);
     vec3 metal = foilColour(leaf, surf, vMapUv, diffuseColor.rgb, ${SEEN}, 0.0);
-    outgoingLight = mix(outgoingLight, metal + reflectedLight.directSpecular * 0.35 + totalEmissiveRadiance, leaf.b);
+    outgoingLight = mix(outgoingLight, metal + reflectedLight.directSpecular * (0.35 + surf.g * 0.5) + totalEmissiveRadiance, leaf.b);
   }
 }
 #endif

@@ -18,6 +18,7 @@ import type { SurfacePaintTextures } from './scene3dThree';
 import { coverStroke, coverView, seamCopies, type PaintGeometry, type SeamCopies } from './surfaceRaster';
 import { allSame, compact, expand, fitPatch, texelsOf, type Patch, type PatchTile } from './paintPatch';
 import { paintRoom } from './paintRoom';
+import { colourArea } from './colourArea';
 import { mayEditLayer3D, room3d, tellLayer3DDenied } from './room3d';
 import { emitSurfacePaintChange, findPaintTarget, onSurfacePaintChange, registerSurfacePaintProvider } from './surfacePaintBus';
 import { RELIEF_DEPTH, type PaintPixels } from './surfaceExport';
@@ -570,6 +571,20 @@ export const surfacePaint3d = {
     whole(target, (s) => {
       const put = painter(s, target, look);
       for (let i = 0; i < s.size * s.size; i++) put(i, 1);
+    });
+  },
+  /** Where the object's paint has the colour found at a place on its texture (0..255 per texel); `joined`: only what touches it */
+  sameColour(target: PaintTarget, at: { u: number; v: number }, tolerance: number, joined: boolean): Uint8Array {
+    const { size, albedo } = ensureSurface(target);
+    const place = (n: number) => Math.max(0, Math.min(size - 1, Math.floor((n - Math.floor(n)) * size)));
+    return colourArea(albedo, size, place(at.u), place(at.v), tolerance, joined);
+  },
+  /** Gives an area another material and leaves its colours alone */
+  dress(target: PaintTarget, area: Uint8Array, look: SurfaceLook) {
+    whole(target, (s) => {
+      if (area.length !== s.size * s.size) return;
+      const put = painter(s, target, { ...look, eraser: false, opacity: 1, parts: { ...(look.parts ?? ALL_PARTS), color: false } });
+      for (let i = 0; i < area.length; i++) if (area[i]) put(i, area[i] / 255);
     });
   },
   /** A picture or selection as seen by a camera: `picture` covers the view. `useColor` paints its own colours, else `look`'s */

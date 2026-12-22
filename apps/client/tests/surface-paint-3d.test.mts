@@ -175,6 +175,36 @@ test('a painted object turns to glass and keeps its colours, and undo brings bac
   setCanvasHistory(null);
 });
 
+test('a tap turns everything in one colour to foil; its roughness can be changed afterwards and undone', async () => {
+  const steps: PaintStep[] = [];
+  setCanvasHistory({ canUndo: false, canRedo: false, undo() {}, redo() {}, paint: (step) => steps.push(step), mentions: () => false });
+  const target = targetOf('wand'), plain = { ...GOLD, enabled: false };
+  // Two red marks on a blue sheet
+  surfacePaint3d.fill(target, look({ color: '#1030a0', material: plain }));
+  for (const u of [0.1, 0.9]) { surfacePaint3d.begin(target, look({ color: '#e02020', material: plain }), 0.05); surfacePaint3d.strokeToUv({ u, v: 0.5 }); surfacePaint3d.end(); }
+  const px = surfacePaint3d.pixels(target), colours = px.albedo.slice(), finish = px.look.slice();
+  const both = surfacePaint3d.sameColour(target, { u: 0.1, v: 0.5 }, 0.12, false), one = surfacePaint3d.sameColour(target, { u: 0.1, v: 0.5 }, 0.12, true);
+  const has = (area: Uint8Array, u: number) => area[Math.floor(0.5 * SIZE) * SIZE + Math.floor(u * SIZE)];
+  assert.deepEqual([has(both, 0.1), has(both, 0.5), has(both, 0.9)], [255, 0, 255]);
+  assert.deepEqual([has(one, 0.1), has(one, 0.5), has(one, 0.9)], [255, 0, 0]);
+  const before = steps.length;
+  surfacePaint3d.dress(target, both, look({ material: { ...GOLD, smoothness: 0.9 } }));
+  const smooth = surfacePaint3d.pixels(target).look.slice();
+  surfacePaint3d.dress(target, both, look({ material: { ...GOLD, smoothness: 0.2 } }));
+  const now = surfacePaint3d.pixels(target);
+  assert.deepEqual(now.albedo, colours, 'the picture keeps its colours');
+  assert.ok(at(now.look, 0.1, 0.5)[1] > at(smooth, 0.1, 0.5)[1] + 100, 'rougher');
+  assert.deepEqual([at(now.relief, 0.9, 0.5)[2], at(now.relief, 0.5, 0.5)[2]], [255, 0], 'foil on the marks only');
+  assert.equal(steps.length, before + 2);
+  await surfacePaint3d.swap(steps[before + 1]);
+  assert.deepEqual(surfacePaint3d.pixels(target).look, smooth);
+  await surfacePaint3d.swap(steps[before]);
+  assert.deepEqual(surfacePaint3d.pixels(target).look, finish);
+  await surfacePaint3d.swap(steps[before]);
+  assert.deepEqual(surfacePaint3d.pixels(target).look, smooth, 'redo');
+  setCanvasHistory(null);
+});
+
 test('paint runs a few texels past the edges of a piece, and no further', () => {
   const geometry = seam();
   const { edge, copies } = seamCopies(geometry, 256, 4);

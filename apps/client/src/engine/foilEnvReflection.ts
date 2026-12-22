@@ -325,6 +325,8 @@ function tonemapFoilChannel(v: number): number {
 }
 
 export const FOIL_DEFAULT_BANDS = 1.6;
+/** How far the roughest foil spreads a reflection, in environment units */
+export const FOIL_BLUR = 0.16;
 
 /** Everything the shading needs per stroke, worked out once. The GPU pass (foilPass.ts) takes the same numbers. */
 export interface FoilShading {
@@ -349,16 +351,29 @@ export interface FoilShading {
   fleck: number;
   /** Reflection blur, in environment units */
   blur: number;
+  /** 0..1 fine frosted grain of rough leaf */
+  frost: number;
 }
 
 const toLinear = (c: number) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
 const toSrgbByte = (c: number) => Math.round(clamp01(c <= 0.0031308 ? c * 12.92 : 1.055 * c ** (1 / 2.4) - 0.055) * 255);
 
+/** How frosted leaf of this roughness looks (foilMaterial3d.ts has the same curve) */
+function foilFrost(roughness: number): number {
+  const t = clamp01((roughness - 0.12) / 0.73);
+  return t * t * (3 - 2 * t);
+}
+
+/** Places a blurred reflection is read at, besides its middle */
+export const FOIL_TAPS = [[1, 0], [-1, 0], [0.5, 0.7], [-0.5, -0.7], [0.5, -0.7], [-0.5, 0.7], [0.45, 0], [-0.45, 0]] as const;
+
 export function foilShading(canvasWidth: number, canvasHeight: number, params: FoilRenderParams): FoilShading {
   const base = parseHexRgb01(params.baseHex).map(toLinear) as [number, number, number];
   const metallic = clamp01(params.metallic);
   const smoothness = clamp01(params.smoothness);
-  const bump = clamp01(params.bump);
+  // Rough leaf: its creases soften and a fine grain takes over
+  const frost = foilFrost(1 - smoothness) * metallic;
+  const bump = clamp01(params.bump) * (1 - 0.8 * frost);
   const baseLum = base[0] * 0.2126 + base[1] * 0.7152 + base[2] * 0.0722;
   const az = (params.lightAngleDeg * Math.PI) / 180;
   const bands = Math.max(0.5, Math.min(8, params.bands ?? FOIL_DEFAULT_BANDS));
@@ -374,7 +389,8 @@ export function foilShading(canvasWidth: number, canvasHeight: number, params: F
     crease: 0.075 * bump,
     dent: 0.16 * bump,
     fleck: 0.03 * clamp01(params.foilGrain),
-    blur: (1 - smoothness) * 0.11,
+    blur: (1 - smoothness) * FOIL_BLUR,
+    frost,
   };
 }
 
@@ -413,17 +429,22 @@ function shadeFoil(cx: number, cy: number, s: FoilShading, env: Float32Array, fi
   const py = (cy - s.centerY) * s.scale;
   const rx = px * s.cos - py * s.sin;
   const ry = px * s.sin + py * s.cos;
-  const u = s.tiltU + rx * 0.3 + nx + fleck;
-  const v = s.tiltV + ry * 0.12 + ny;
+  const grainX = s.frost ? fieldBilinear(field.sparkle, cx + 189, cy + 71) * s.frost : 0;
+  const grainY = s.frost ? fieldBilinear(field.sparkle, cx * 0.8 + cy * 0.6, cy * 0.8 - cx * 0.6) * s.frost : 0;
+  const u = s.tiltU + rx * 0.3 + nx + fleck + grainX * 0.035;
+  const v = s.tiltV + ry * 0.12 + ny + grainY * 0.035;
 
   let [er, eg, eb] = sampleEnvBilinear(env, u, foldV(v));
   if (s.blur > 0.004) {
-    for (const [du, dv] of [[1, 0], [-1, 0], [0.5, 0.7], [-0.5, -0.7]]) {
+    for (const [du, dv] of FOIL_TAPS) {
       const [r, g, b] = sampleEnvBilinear(env, u + du * s.blur, foldV(v + dv * s.blur));
       er += r; eg += g; eb += b;
     }
-    er /= 5; eg /= 5; eb /= 5;
+    const share = 1 / (FOIL_TAPS.length + 1);
+    er *= share; eg *= share; eb *= share;
   }
+  const glint = 1 + (grainX + grainY) * 0.3;
+  er *= glint; eg *= glint; eb *= glint;
   const lum = er * 0.2126 + eg * 0.7152 + eb * 0.0722;
   const diffuse = (1 - s.metallic) * (0.45 + lum * 0.4);
   // Where the light is strongest the leaf glows past its own colour

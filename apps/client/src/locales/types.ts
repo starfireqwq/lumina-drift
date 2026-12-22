@@ -5649,6 +5649,10 @@ export interface Translations {
     paintingOn3DActive: string;
     paintOn3DHint: string;
     lasso3D: string;
+    wand3D: string;
+    wandHint: string;
+    wandRange: string;
+    wandJoined: string;
     pastePicture: string;
     pasteLayer: string;
     fillObject: string;
@@ -5668,6 +5672,7 @@ export interface Translations {
     preview2DSheen: string;
     presetMatte: string;
     presetGoldFoil: string;
+    presetMatteFoil: string;
     presetSilver: string;
     presetHoloSilver: string;
     presetHoloWhite: string;
@@ -5692,7 +5697,7 @@ export interface Translations {
     presetBrushedMetal: string;
     presetEmboss: string;
     metallicLabel: string;
-    smoothnessLabel: string;
+    roughnessLabel: string;
     bumpLabel: string;
     foilGrainLabel: string;
     lightAngleLabel: string;

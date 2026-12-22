@@ -45,6 +45,24 @@ test('rainbow light shows on silver, white and black; without it they stay neutr
   assert.ok(black < silver * 0.75, `black rainbow foil stays darker (${black} vs ${silver})`);
 });
 
+test('rough foil is frosted: soft light, no hard mirror edges, but a fine grain', () => {
+  // How much light changes from one pixel to the next, against how much it changes across a wide stretch
+  const steps = (px: Uint8Array) => {
+    let fine = 0, sharp = 0, n = 0;
+    for (let y = 0; y < H; y++) for (let x = 0; x + 1 < W; x++, n++) {
+      const d = Math.abs(px[(y * W + x) * 4 + 1] - px[(y * W + x + 1) * 4 + 1]);
+      fine += d; if (d > 60) sharp++;
+    }
+    return { fine: fine / n, sharp: sharp / n };
+  };
+  const mirror = sheet({ smoothness: 0.95 }), rough = sheet({ smoothness: 0.1 });
+  const a = look(mirror), b = look(rough);
+  assert.ok(b.light - b.dark < (a.light - a.dark) * 0.85, `softer: ${b.light - b.dark} against ${a.light - a.dark}`);
+  assert.ok(steps(rough).sharp < steps(mirror).sharp * 0.3, `no hard edges: ${steps(rough).sharp} against ${steps(mirror).sharp}`);
+  assert.ok(steps(rough).fine > 1.5, `grain shows: ${steps(rough).fine}`);
+  assert.ok(b.hues.every((h) => a.hues.includes(h)), 'same gold');
+});
+
 test('neighbouring blocks continue the same sheet', () => {
   const whole = renderFoilPatchRgba(96, 40, 64, 32, W, H, base);
   const right = renderFoilPatchRgba(128, 40, 32, 32, W, H, base);

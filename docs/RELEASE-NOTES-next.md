@@ -33,6 +33,7 @@
 - 3D 模型同樣能燙金，光澤會隨視角流動。
 - **燙金黑白圖**：把畫面上 3D 模型的燙金範圍匯出成黑白圖，黑色是燙金，可交給印刷廠製版。
 - 賽璐璐光影也看得到燙金與彩光，反光分成幾塊平塗的亮面。
+- **燙金可以當成材質套用**：選「燙金箔」或「磨砂燙金」，用魔術棒點一下模型上的文字或圖案，同色的地方就變成燙金，原圖顏色不變。「粗糙度」拉低像鏡面，拉高是磨砂金屬；點完再調，那一塊會跟著變。畫布上的燙金筆刷也有同樣的磨砂反光。
 - **3D 模型可以變成玻璃**：透明、染色、水晶和毛玻璃都會折射後面的東西，並透出畫布；可以用筆刷畫，也能讓已經上色的模型保留顏色、整個換成玻璃。
 
 ### 6. 3D
@@ -128,6 +129,7 @@
 - 3D 模型同样能烫金，光泽会随视角流动。
 - **烫金黑白图**：把画面上 3D 模型的烫金范围导出成黑白图，黑色是烫金，可交给印刷厂制版。
 - 赛璐璐光影也看得到烫金与彩光，反光分成几块平涂的亮面。
+- **烫金可以当成材质套用**：选“烫金箔”或“磨砂烫金”，用魔术棒点一下模型上的文字或图案，同色的地方就变成烫金，原图颜色不变。“粗糙度”拉低像镜面，拉高是磨砂金属；点完再调，那一块会跟着变。画布上的烫金笔刷也有同样的磨砂反光。
 - **3D 模型可以变成玻璃**：透明、染色、水晶和毛玻璃都会折射后面的东西，并透出画布；可以用笔刷画，也能让已经上色的模型保留颜色、整个换成玻璃。
 
 ### 6. 3D
@@ -223,6 +225,7 @@
 - 3D models can wear foil too, and its shine moves with the view.
 - **Foil mask**: export the foil on your 3D models as a black and white picture, black for foil, ready for a stamping plate.
 - Foil and rainbow shine now show in cel shading as well, as flat patches of light.
+- **Foil as a material**: pick Gold Foil or Matte Foil and tap lettering or a shape on a model with the wand. Everything in that colour turns to foil and keeps its colour. Low Roughness is a mirror, high is frosted metal, and the part you tapped follows the slider. The foil brush on the canvas has the same frosted shine.
 - **Turn 3D models into glass**: clear, tinted, crystal or frosted. It bends what is behind it and lets the canvas show through. Paint it on, or change a finished model to glass and keep its colours.
 
 ### 6. 3D
@@ -318,6 +321,7 @@
 - 3D モデルも箔にでき、輝きは視点に合わせて動きます。
 - **箔の白黒画像**：3D モデルの箔の範囲を白黒画像で書き出せます。黒が箔で、箔押しの版作りに使えます。
 - セル調の陰影でも箔と虹色が見えます。反射は平らな面に分かれて光ります。
+- **箔を素材として使えます**：「金箔」か「マット箔」を選び、魔法の杖でモデルの文字や模様をタップすると、同じ色の所が箔になります。元の色はそのままです。「粗さ」を下げると鏡、上げるとすりガラスのような金属になり、タップした所はスライダーに合わせて変わります。キャンバスの箔ブラシにも同じ質感が付きます。
 - **3D モデルをガラスに**：透明、色ガラス、クリスタル、すりガラスを選べます。後ろの物が屈折し、キャンバスも透けて見えます。ブラシで描くほか、塗り終えたモデルの色を残したまま丸ごとガラスに変えられます。
 
 ### 6. 3D

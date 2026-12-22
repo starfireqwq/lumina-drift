@@ -3,7 +3,7 @@
  * place block props and imported models, and turn the camera that the perspective ruler shares.
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { ArrowDownToLine, Box, Camera, Copy, Download, Eraser, Eye, EyeOff, Layers, Lock, Magnet, ImagePlus, LassoSelect, LayoutGrid, ScanSearch, Maximize2, Minimize2, Move3d, Paintbrush, PersonStanding, Redo2, Rotate3d, RotateCw, Scaling, Trash2, Undo2, Unlock, Upload } from 'lucide-react';
+import { ArrowDownToLine, Box, Camera, Copy, Download, Eraser, Eye, EyeOff, Layers, Lock, Magnet, ImagePlus, LassoSelect, LayoutGrid, ScanSearch, Maximize2, Minimize2, Move3d, Paintbrush, PersonStanding, Redo2, Rotate3d, RotateCw, Scaling, Trash2, Undo2, Unlock, Upload, WandSparkles } from 'lucide-react';
 import { CAMERA_FOV_MIN, CAMERA_PITCH_LIMIT, CAMERA_ROLL_LIMIT, CAMERA_YAW_LIMIT, LENS_PROJECTIONS, cameraFovMax, lensScale, type LensProjection } from '@atelier/shared';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js';
@@ -28,7 +28,7 @@ import { PaintTextureControls } from './PaintTextureControls';
 import type { ChannelView } from '../../engine/reference3d/channelView3d';
 import { metresPerTexture, textureFiles, type PaintPixels } from '../../engine/reference3d/surfaceExport';
 import { Scene3DLibrarySection } from './Scene3DLibrarySection';
-import { materialBrushStore } from '../../engine/materialBrush';
+import { materialBrushStore, useSurfaceMaterial } from '../../engine/materialBrush';
 import { useCanvasHistory } from '../../engine/reference3d/canvasHistory';
 import { room3d } from '../../engine/reference3d/room3d';
 import { ALL_PARTS, onSurfacePaintChange, surfacePaint3d, whenCoarse, type SurfaceLook } from '../../engine/reference3d/surfacePaint3d';
@@ -58,6 +58,24 @@ interface Props {
 const round = (v: number, d = 3) => Math.round(v * 10 ** d) / 10 ** d;
 const toVec = (v: THREE.Vector3): Vec3 => [round(v.x), round(v.y), round(v.z)];
 const toDeg = (e: THREE.Euler): Vec3 => [round(e.x / DEG, 1), round(e.y / DEG, 1), round(e.z / DEG, 1)];
+
+/** The roughness of the material in hand, next to the wand so the tapped part can be tuned at once */
+function WandRoughness({ label }: { label: string }) {
+  const { smoothness } = useSurfaceMaterial();
+  return (
+    <label className="flex min-w-[9rem] flex-1 items-center gap-2">
+      <span className="shrink-0 whitespace-nowrap">{label}</span>
+      <input type="range" data-testid="r3d-wand-roughness" min={0} max={1} step={0.02} value={1 - smoothness} onChange={(e) => materialBrushStore.update({ enabled: true, presetId: 'custom', smoothness: 1 - Number(e.target.value) })} className="min-w-0 flex-1 accent-amber-400" />
+      <span className="w-8 shrink-0 text-right text-neutral-400">{Math.round((1 - smoothness) * 100)}%</span>
+    </label>
+  );
+}
+
+/** What the wand's part follows: everything about the material except where the light is */
+const materialKey = () => {
+  const { lightAngle: _angle, lightTilt: _tilt, preview2D: _preview, ...rest } = materialBrushStore.get();
+  return JSON.stringify(rest);
+};
 
 export default function Reference3DEditor({
   onRasterize,
@@ -139,6 +157,9 @@ export default function Reference3DEditor({
   const [paintTick, setPaintTick] = useState(0);
   const history = useCanvasHistory();
   const [lasso, setLasso] = useState(false);
+  const [wand, setWand] = useState(false);
+  const [wandRange, setWandRange] = useState(0.1);
+  const [wandJoined, setWandJoined] = useState(false);
   const [mapOpen, setMapOpen] = useState(false);
   const [picture, setPicture] = useState<HTMLCanvasElement | null>(null);
   const [wide, setWide] = useState(false);
@@ -150,7 +171,7 @@ export default function Reference3DEditor({
     observer.observe(rootRef.current!);
     return () => observer.disconnect();
   }, []);
-  useEffect(() => { if (!paint3DActive) { setLasso(false); setMapOpen(false); setPicture(null); } }, [paint3DActive]);
+  useEffect(() => { if (!paint3DActive) { setLasso(false); setWand(false); setMapOpen(false); setPicture(null); } }, [paint3DActive]);
   const [gizmo, setGizmo] = useState<GizmoMode>('translate');
   const [view, setView] = useState<ViewMode>('camera');
   const [busy, setBusy] = useState(false);
@@ -170,9 +191,39 @@ export default function Reference3DEditor({
   const lookRef = useRef(paintLook);
   lookRef.current = paintLook;
 
+  /** The part the wand dressed last: it follows the material sliders until something else changes the paint */
+  const dressed = useRef<{ objId: string; area: Uint8Array; revision: number } | null>(null);
+  const dressWand = (objId: string, at?: { u: number; v: number }) => {
+    const target = findPaintTarget(objId);
+    if (!target) return;
+    const area = at ? surfacePaint3d.sameColour(target, at, wandRange, wandJoined) : dressed.current?.area;
+    if (!area) return;
+    surfacePaint3d.dress(target, area, { ...paintLook(), eraser: false });
+    dressed.current = { objId, area, revision: surfacePaint3d.revision(objId) };
+    setPaintTick((n) => n + 1);
+  };
+  const dressRef = useRef(dressWand);
+  dressRef.current = dressWand;
+  useEffect(() => {
+    dressed.current = null;
+    if (!wand) return;
+    let timer = 0, was = materialKey();
+    const off = materialBrushStore.subscribe(() => {
+      if (materialKey() === was) return;
+      was = materialKey();
+      clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        const last = dressed.current;
+        if (last && surfacePaint3d.revision(last.objId) === last.revision) dressRef.current(last.objId);
+        else dressed.current = null;
+      }, 220);
+    });
+    return () => { clearTimeout(timer); off(); };
+  }, [wand]);
+
   // Live values the three.js callbacks read without re-creating the view
-  const live = useRef({ scene, lens, view, selectedId, joint, modelBone, poseMode, gizmo, canvasWidth, canvasHeight, paint3DActive, paint3DEraser, paint3DRadius, brushColor, lasso, channelView: paint3DActive ? channelView : null });
-  live.current = { scene, lens, view, selectedId, joint, modelBone, poseMode, gizmo, canvasWidth, canvasHeight, paint3DActive, paint3DEraser, paint3DRadius, brushColor, lasso, channelView: paint3DActive ? channelView : null };
+  const live = useRef({ scene, lens, view, selectedId, joint, modelBone, poseMode, gizmo, canvasWidth, canvasHeight, paint3DActive, paint3DEraser, paint3DRadius, brushColor, lasso, wand, channelView: paint3DActive ? channelView : null });
+  live.current = { scene, lens, view, selectedId, joint, modelBone, poseMode, gizmo, canvasWidth, canvasHeight, paint3DActive, paint3DEraser, paint3DRadius, brushColor, lasso, wand, channelView: paint3DActive ? channelView : null };
   const api = useRef<{ redraw: () => void; attach: () => void; resize: () => void; focusOn: (target: Vec3, dist?: number) => void; frameSelected: () => void; project: (objId: string, image: ImageData, ownColours: boolean, throughCanvas?: boolean) => void; getBoneNames: (id: string) => string[] } | null>(null);
 
   useEffect(() => { api.current?.redraw(); }, [channelView, paint3DActive]);
@@ -452,13 +503,13 @@ export default function Reference3DEditor({
     let down: { x: number; y: number; button: number; shift: boolean; lens: typeof lens; cam: { x: number; z: number; height: number; quarter: number } } | null = null;
     let moved = false;
     /** `shape`: the outline being drawn round an area, instead of a brush stroke */
-    let paintStroke: { objId: string; pointerId: number; since: number; shape?: Point[] } | null = null;
+    let paintStroke: { objId: string; pointerId: number; since: number; shape?: Point[]; tap?: { x: number; y: number; uv: { u: number; v: number } } } | null = null;
     const drawShape = () => {
       const at = renderer.domElement;
       lassoRef.current?.setAttribute('points', (paintStroke?.shape ?? []).map((p) => `${p.x * at.clientWidth},${p.y * at.clientHeight}`).join(' '));
     };
     const dropStroke = () => {
-      if (paintStroke && !paintStroke.shape) surfacePaint3d.end();
+      if (paintStroke && !paintStroke.shape && !paintStroke.tap) surfacePaint3d.end();
       paintStroke = null;
       drawShape();
     };
@@ -470,7 +521,7 @@ export default function Reference3DEditor({
     const moveRing = (e: PointerEvent | null) => {
       const ring = brushRingRef.current;
       if (!ring) return;
-      const show = e && live.current.paint3DActive && !live.current.lasso && e.pointerType !== 'touch';
+      const show = e && live.current.paint3DActive && !live.current.lasso && !live.current.wand && e.pointerType !== 'touch';
       ring.style.display = show ? 'block' : 'none';
       if (!show) return;
       const p = placeOn(e), d = live.current.paint3DRadius * 2;
@@ -650,7 +701,7 @@ export default function Reference3DEditor({
       }
       if (paintStroke && isTouch(e) && paintStroke.pointerId !== e.pointerId) {
         // A second finger means moving the view: the first one's dab goes away if it only just landed
-        if (!paintStroke.shape && e.timeStamp - paintStroke.since < 250) surfacePaint3d.cancel();
+        if (!paintStroke.shape && !paintStroke.tap && e.timeStamp - paintStroke.since < 250) surfacePaint3d.cancel();
         dropStroke();
         touchDown(e);
         return;
@@ -664,7 +715,8 @@ export default function Reference3DEditor({
           renderer.domElement.setPointerCapture(e.pointerId);
           setSelectedId(target.objId);
           paintStroke = { objId: target.objId, pointerId: e.pointerId, since: e.timeStamp };
-          if (live.current.lasso) paintStroke.shape = [placeOn(e)];
+          if (live.current.wand && hit) paintStroke.tap = { x: e.clientX, y: e.clientY, uv: hit.uv };
+          else if (live.current.lasso) paintStroke.shape = [placeOn(e)];
           else if (hit) {
             surfacePaint3d.begin(target, lookRef.current(), live.current.paint3DRadius * hit.pixel);
             surfacePaint3d.strokeTo(hit.point, hit.normal, penPressure(e));
@@ -703,6 +755,7 @@ export default function Reference3DEditor({
     const onMove = (e: PointerEvent) => {
       moveRing(e);
       if (paintStroke && paintStroke.pointerId === e.pointerId) {
+        if (paintStroke.tap) return;
         if (paintStroke.shape) {
           paintStroke.shape.push(placeOn(e));
           drawShape();
@@ -772,8 +825,9 @@ export default function Reference3DEditor({
         blockWindowContextUntil = Date.now() + 180;
       }
       if (paintStroke && paintStroke.pointerId === e.pointerId) {
-        const { objId, shape } = paintStroke;
+        const { objId, shape, tap } = paintStroke;
         dropStroke();
+        if (tap && e.type === 'pointerup' && Math.hypot(e.clientX - tap.x, e.clientY - tap.y) < 10) dressRef.current(objId, tap.uv);
         if (shape && e.type === 'pointerup') {
           const at = renderer.domElement;
           const mask = lassoPicture(shape, at.clientWidth / at.clientHeight);
@@ -1233,9 +1287,10 @@ export default function Reference3DEditor({
             <svg className="pointer-events-none absolute inset-0 h-full w-full"><polyline ref={lassoRef} fill="rgba(252,211,77,0.12)" stroke="#fcd34d" strokeWidth="1.5" strokeDasharray="5 4" /></svg>
             <div ref={brushRingRef} className="pointer-events-none absolute hidden -translate-x-1/2 -translate-y-1/2 rounded-full border border-white/90 mix-blend-difference" />
             <div className="absolute left-1.5 top-1.5 z-10 flex max-h-[calc(100%-26px)] flex-col flex-wrap content-start gap-1" data-testid="r3d-paint-tools">
-              {paintTool('brush', <Paintbrush className="h-3.5 w-3.5" />, t.materialBrush.paintOn3DShort, !paint3DEraser && !lasso, () => { setPaint3DEraser(false); setLasso(false); })}
-              {paintTool('eraser', <Eraser className="h-3.5 w-3.5" />, t.materialBrush.eraser3D, paint3DEraser, () => setPaint3DEraser((v) => !v))}
-              {paintTool('lasso', <LassoSelect className="h-3.5 w-3.5" />, t.materialBrush.lasso3D, lasso, () => setLasso((v) => !v))}
+              {paintTool('brush', <Paintbrush className="h-3.5 w-3.5" />, t.materialBrush.paintOn3DShort, !paint3DEraser && !lasso && !wand, () => { setPaint3DEraser(false); setLasso(false); setWand(false); })}
+              {paintTool('eraser', <Eraser className="h-3.5 w-3.5" />, t.materialBrush.eraser3D, paint3DEraser && !wand, () => { setPaint3DEraser((v) => wand || !v); setWand(false); })}
+              {paintTool('lasso', <LassoSelect className="h-3.5 w-3.5" />, t.materialBrush.lasso3D, lasso, () => { setLasso((v) => !v); setWand(false); })}
+              {paintTool('wand', <WandSparkles className="h-3.5 w-3.5" />, t.materialBrush.wand3D, wand, () => { setWand((v) => !v); setLasso(false); setPaint3DEraser(false); })}
               {paintTool('picture', <ImagePlus className="h-3.5 w-3.5" />, t.materialBrush.pastePicture, Boolean(picture), pickPicture)}
               {paintTool('undo', <Undo2 className="h-3.5 w-3.5" />, r3.undo, false, history.undo, !history.canUndo)}
               {paintTool('redo', <Redo2 className="h-3.5 w-3.5" />, r3.redo, false, history.redo, !history.canRedo)}
@@ -1284,7 +1339,7 @@ export default function Reference3DEditor({
           <ScanSearch className="h-3.5 w-3.5" />
         </button>
         <div className="pointer-events-none absolute bottom-1 left-1.5 right-1.5 truncate text-[10px] text-neutral-400">
-          {paint3DActive ? t.materialBrush.paintOn3DHint : coarse ? (poseMode ? r3.touchPoseHint : r3.touchHint) : view === 'camera' ? r3.viewCameraHint : r3.viewFreeHint}
+          {paint3DActive ? (wand ? '' : t.materialBrush.paintOn3DHint) : coarse ? (poseMode ? r3.touchPoseHint : r3.touchHint) : view === 'camera' ? r3.viewCameraHint : r3.viewFreeHint}
         </div>
       </div>
 
@@ -1293,6 +1348,7 @@ export default function Reference3DEditor({
           objId={selected?.id ?? null}
           modelKey={`${selected?.prop ?? ''}|${selected?.mannequinPreset ?? ''}|${selected?.modelHash ?? ''}|${modelEpoch}`}
           lasso={lasso}
+          onPick={wand && selected ? (at) => dressWand(selected.id, at) : undefined}
           radiusPx={paint3DRadius}
           look={paintLook}
           picture={picture}
@@ -1303,6 +1359,21 @@ export default function Reference3DEditor({
         />
       )}
       </div>
+
+      {paint3DActive && wand && (
+        <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-t border-neutral-800 bg-neutral-900/70 px-2 py-1.5 text-[10px] text-neutral-300" data-testid="r3d-wand-options">
+          <span className="w-full leading-snug text-neutral-400">{t.materialBrush.wandHint}</span>
+          <label className="flex min-w-[9rem] flex-1 items-center gap-2">
+            <span className="shrink-0 whitespace-nowrap">{t.materialBrush.wandRange}</span>
+            <input type="range" data-testid="r3d-wand-range" min={0} max={0.6} step={0.01} value={wandRange} onChange={(e) => setWandRange(Number(e.target.value))} className="min-w-0 flex-1 accent-amber-400" />
+          </label>
+          <WandRoughness label={t.materialBrush.roughnessLabel} />
+          <label className="flex cursor-pointer items-center gap-1 whitespace-nowrap">
+            <input type="checkbox" data-testid="r3d-wand-joined" checked={wandJoined} onChange={(e) => setWandJoined(e.target.checked)} className="accent-amber-400" />
+            {t.materialBrush.wandJoined}
+          </label>
+        </div>
+      )}
 
       {/* draggable divider to resize 3D viewport height */}
       <div

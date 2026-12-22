@@ -22,12 +22,12 @@ export function makeChannelMaterial(): THREE.MeshBasicMaterial {
     Object.assign(shader.uniforms, uniforms);
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', '#include <common>\nuniform vec3 channelFrom;\nuniform int channelMode;')
-      // 0: the picture as it is; 1: one value as grey; 2: the same turned round; 3: black or white
+      // 0: the picture as it is; 1: one value as grey; 3: black or white
       .replace('#include <map_fragment>', `#ifdef USE_MAP
   vec4 texel = texture2D(map, vMapUv);
   float value = dot(texel.rgb, channelFrom);
   if (channelMode == 0) diffuseColor *= texel;
-  else diffuseColor.rgb = vec3(channelMode == 3 ? smoothstep(0.45, 0.55, value) : pow(channelMode == 2 ? 1.0 - value : value, 2.2));
+  else diffuseColor.rgb = vec3(channelMode == 3 ? smoothstep(0.45, 0.55, value) : pow(value, 2.2));
 #endif`);
   };
   material.customProgramCacheKey = () => 'channel';
@@ -39,11 +39,11 @@ export function showChannel(material: THREE.MeshBasicMaterial, view: ChannelView
   const uniforms = material.userData.channel as { channelFrom: { value: THREE.Vector3 }; channelMode: { value: number } };
   const pick = view === 'color' || view === 'glow' ? null : PICK[view];
   const map = !paint ? (view === 'color' ? own : null) : pick ? paint[pick.map] ?? null : view === 'color' ? paint.albedoMap : paint.glowMap ?? null;
-  uniforms.channelMode.value = view === 'foil' ? 3 : view === 'gloss' ? 2 : pick ? 1 : 0;
+  uniforms.channelMode.value = view === 'foil' ? 3 : pick ? 1 : 0;
   if (pick) uniforms.channelFrom.value.set(...pick.from);
   if (view === 'color') material.color.set(paint || own ? '#ffffff' : color);
   else if (map) material.color.set('#ffffff');
-  else material.color.setRGB(...(view === 'relief' ? [0.5, 0.5, 0.5] : view === 'gloss' ? [0.13, 0.13, 0.13] : [0, 0, 0]) as [number, number, number], THREE.SRGBColorSpace);
+  else material.color.setRGB(...(view === 'relief' ? [0.5, 0.5, 0.5] : view === 'gloss' ? [0.84, 0.84, 0.84] : [0, 0, 0]) as [number, number, number], THREE.SRGBColorSpace);
   if (Boolean(material.map) !== Boolean(map) || material.map?.channel !== map?.channel || material.alphaTest !== alphaTest) material.needsUpdate = true;
   material.alphaTest = view === 'color' ? alphaTest : 0;
   material.map = map;

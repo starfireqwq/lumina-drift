@@ -1,6 +1,6 @@
 import { BufferImageSource, GlProgram, Mesh, MeshGeometry, Shader, Texture, UniformGroup } from 'pixi.js';
 import {
-  FOIL_DENT_SCALE, foilShading, getFoilEnvMap, getFoilNoiseField, type FoilEnvPresetId, type FoilRenderParams,
+  FOIL_DENT_SCALE, FOIL_TAPS, foilShading, getFoilEnvMap, getFoilNoiseField, type FoilEnvPresetId, type FoilRenderParams,
 } from './foilEnvReflection';
 
 /**
@@ -36,7 +36,7 @@ uniform vec4 uBase;    // rgb linear, metallic
 uniform vec4 uGloss;   // coat, base luminance, rainbow, blur
 uniform vec4 uFrame;   // cos, sin, scale, -
 uniform vec4 uOrigin;  // centre, tilt
-uniform vec4 uRelief;  // crease, dent, fleck, -
+uniform vec4 uRelief;  // crease, dent, fleck, frost
 
 vec3 field(vec2 p) {
   return (texture(uNoise, (p + 0.5) / ${NOISE}.0).xyz * 2.0 - 1.0) * uNoiseRange.xyz;
@@ -55,15 +55,17 @@ void main() {
   vec2 p = (vCanvas - uOrigin.xy) * uFrame.z;
   float rx = p.x * uFrame.x - p.y * uFrame.y;
   float ry = p.x * uFrame.y + p.y * uFrame.x;
-  float u = uOrigin.z + rx * 0.3 + n.x + fine.z * uRelief.z;
-  float v = uOrigin.w + ry * 0.12 + n.y;
+  vec2 grain = uRelief.w <= 0.0 ? vec2(0.0) : uRelief.w * vec2(field(vCanvas + vec2(189.0, 71.0)).z,
+    field(vec2(vCanvas.x * 0.8 + vCanvas.y * 0.6, vCanvas.y * 0.8 - vCanvas.x * 0.6)).z);
+  float u = uOrigin.z + rx * 0.3 + n.x + fine.z * uRelief.z + grain.x * 0.035;
+  float v = uOrigin.w + ry * 0.12 + n.y + grain.y * 0.035;
   vec3 e = room(u, v);
   float blur = uGloss.w;
   if (blur > 0.004) {
-    e += room(u + blur, v) + room(u - blur, v)
-      + room(u + 0.5 * blur, v + 0.7 * blur) + room(u - 0.5 * blur, v - 0.7 * blur);
-    e /= 5.0;
+    ${FOIL_TAPS.map(([x, y]) => `e += room(u + ${x.toFixed(2)} * blur, v + ${y.toFixed(2)} * blur);`).join('\n    ')}
+    e /= ${FOIL_TAPS.length + 1}.0;
   }
+  e *= 1.0 + (grain.x + grain.y) * 0.3;
   float lum = dot(e, vec3(0.2126, 0.7152, 0.0722));
   vec3 base = uBase.rgb;
   vec3 diffuse = base * (1.0 - uBase.a) * (0.45 + lum * 0.4);
@@ -151,7 +153,7 @@ export class FoilPass {
     u.uGloss.set([s.coat, s.baseLum, s.iridescence, s.blur]);
     u.uFrame.set([s.cos, s.sin, s.scale, 0]);
     u.uOrigin.set([s.centerX, s.centerY, s.tiltU, s.tiltV]);
-    u.uRelief.set([s.crease, s.dent, s.fleck, 0]);
+    u.uRelief.set([s.crease, s.dent, s.fleck, s.frost]);
     this.uniforms.update();
     const room = this.room(params.envPreset);
     this.shader.resources.uEnv = room;
