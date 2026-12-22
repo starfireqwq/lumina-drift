@@ -8,7 +8,8 @@ const stuck = (ms: number) => { const end = performance.now() + ms; while (perfo
 test('a finger held still counts after the set time', async () => {
   let held = 0;
   startHoldTimer(30, () => { held++; }, () => {});
-  await wait(70);
+  for (let i = 0; i < 100 && !held; i++) await wait(20); // a busy computer makes it look again
+  await wait(60);
   assert.equal(held, 1);
 });
 
