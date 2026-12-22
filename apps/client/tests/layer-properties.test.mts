@@ -59,4 +59,18 @@ test('a layout saved before the layer properties window gets it right by the lay
   const floating = loadDockLayout({ getItem: () => JSON.stringify(stored) }).panels.layerProps;
   assert.equal(floating.place, 'float');
   assert.ok(floating.float.x + floating.float.w < 900 && floating.float.y === 80, 'beside it, not on top');
+
+  // Another window already sits on that side: go to the free one, never on top of the user's windows
+  const others = stored.panels.color;
+  stored.panels.layers = { ...stored.panels.layers, float: { x: 540, y: 120, w: 300, h: 420 } };
+  stored.panels.color = { ...others, visible: true, place: 'float', group: 'color', float: { x: 180, y: 120, w: 280, h: 430 } };
+  assert.ok(loadDockLayout({ getItem: () => JSON.stringify(stored) }).panels.layerProps.float.x >= 840);
+
+  // No free side: a tab behind the layer list
+  stored.panels.color = { ...others, visible: true, place: 'float', group: 'color', float: { x: 0, y: 0, w: 535, h: 1200 } };
+  stored.panels.navigator = { ...stored.panels.navigator, visible: true, place: 'float', group: 'navigator', float: { x: 541, y: 545, w: 900, h: 600 } };
+  stored.panels.info = { ...stored.panels.info, visible: true, place: 'float', group: 'info', float: { x: 845, y: 0, w: 600, h: 540 } };
+  const full = loadDockLayout({ getItem: () => JSON.stringify(stored) });
+  assert.equal(full.panels.layerProps.group, full.panels.layers.group);
+  assert.ok(full.order.indexOf('layerProps') > full.order.indexOf('layers'));
 });

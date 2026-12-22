@@ -250,14 +250,27 @@ function placeLayerPropsByLayers(panels: Record<PanelId, PanelLayout>, order: Pa
   const { layers } = panels;
   const f = layers.float;
   const w = Math.round(280 * ui);
+  const h = Math.round(340 * ui);
+  const beside = { x: f.x < 0 ? f.x : f.x >= w + 16 ? f.x - w - 8 : f.x + f.w + 8, y: f.y, w, h };
+  let float: FloatRect | undefined = beside;
+  if (layers.place === 'float' && layers.visible && f.x >= 0) {
+    // Not on top of a window the user has put there: another side of the layer list, else a tab of it
+    const width = globalThis.window?.innerWidth ?? Infinity;
+    const height = globalThis.window?.innerHeight ?? Infinity;
+    const taken = Object.values(panels).filter((p) => p !== layers && p !== panels.layerProps && p.visible && p.place === 'float').map((p) => p.float);
+    const free = (r: FloatRect) => r.x >= 0 && r.y >= 0 && r.x + r.w <= width && r.y + r.h <= height
+      && taken.every((o) => r.x >= o.x + o.w || o.x >= r.x + r.w || r.y >= o.y + o.h || o.y >= r.y + r.h);
+    float = [{ x: f.x - w - 8, y: f.y, w, h }, { x: f.x + f.w + 8, y: f.y, w, h }, { x: f.x, y: f.y + f.h + 8, w, h }].find(free);
+  }
   panels.layerProps = {
-    ...panels.layerProps, visible: layers.visible, place: layers.place, group: 'layerProps', collapsed: false,
+    ...panels.layerProps, visible: layers.visible, place: layers.place, group: float ? 'layerProps' : layers.group, collapsed: false,
     ...(layers.col ? { col: layers.col } : {}),
-    float: { x: f.x < 0 ? f.x : f.x >= w + 16 ? f.x - w - 8 : f.x + f.w + 8, y: f.y, w, h: Math.round(340 * ui) },
+    float: float ?? { ...f },
   };
   const at = order.indexOf('layerProps');
   if (at >= 0) order.splice(at, 1);
-  order.splice(Math.max(0, order.indexOf('layers')), 0, 'layerProps');
+  // As a tab it comes second, so the layer list stays in front
+  order.splice(Math.max(0, order.indexOf('layers') + (float ? 0 : 1)), 0, 'layerProps');
 }
 
 /** True when a stored layout still has the pre-v7 default places (navigator left; colour, tool settings, layers right) */
