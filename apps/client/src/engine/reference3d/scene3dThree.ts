@@ -870,6 +870,7 @@ export class Scene3DGraph {
 
     const el = light.elevation * DEG;
     const az = light.azimuth * DEG;
+    this.sun.target.position.set(0, 0, 0); // fitShadows() moves both; the direction is what counts
     this.sun.position.set(Math.cos(el) * Math.sin(az) * 30, Math.sin(el) * 30, Math.cos(el) * Math.cos(az) * 30);
     this.sun.color.set(light.color);
     this.sun.intensity = light.receiveLight ? 2.4 * light.intensity : 0;

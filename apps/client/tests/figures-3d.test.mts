@@ -91,3 +91,16 @@ test('the shadow map wraps the objects, so its pixels are millimetres', () => {
   const pixel = Math.max(camera.right - camera.left, camera.top - camera.bottom) / mapSize.x;
   assert.ok(pixel < 0.004, `one shadow pixel covers ${(pixel * 1000).toFixed(1)} mm`);
 });
+
+test('the light comes from the same side every time the picture is made', () => {
+  const graph = new Scene3DGraph();
+  const scene = createDefaultScene(1200, 900);
+  scene.objects = [createMannequin([0, 0, -4], 'x', 'block_figure')];
+  const directions = [1, 2, 3].map(() => {
+    graph.sync(scene);
+    graph.fitShadows(3, -5);
+    return graph.sun.position.clone().sub(graph.sun.target.position).toArray().map((v) => Math.round(v * 1000));
+  });
+  assert.deepEqual(directions[1], directions[0]);
+  assert.deepEqual(directions[2], directions[0]);
+});
