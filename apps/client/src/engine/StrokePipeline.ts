@@ -19,6 +19,7 @@ import {
   usesStrokeSensors,
 } from '@atelier/shared';
 import { getBrushExperienceState } from './brushExperiencePrefs';
+import { dabsPerStep } from './dabScatter';
 import { LayerManager, type BrushTarget, type StrokeInk } from './LayerManager';
 import { FLOATS_PER_DAB, RawPoint, StrokeWorkerEngine, type WorkerBrushConfig } from '../workers/stroke.worker';
 import { penTwist } from './input/androidNativeBridge';
@@ -609,7 +610,10 @@ export class StrokePipeline {
   private renderSnappedQuickShape(candidate: QuickShapeCandidate) {
     if (!this.activeLayerId || !this.strokeProps || !this.quickShapeDabStyle) return;
     const props = this.strokeProps;
-    const { size, pressure, alpha } = this.quickShapeDabStyle;
+    const { size, pressure } = this.quickShapeDabStyle;
+    // A shape stamps each spot once: give it the density the brush's piled-up stamps would have had
+    const piled = props.scatter > 0 ? 1 : dabsPerStep(props.dabCount,
+      props.dynamics?.count && { ...props.dynamics.count, random: 0 }, { pressure, tilt: 0, velocity: 0, rand: 0 });
     this.layerManager.revertToPingPong(this.activeLayerId);
     if (this.strokeInk) this.layerManager.releaseStrokeInk(this.strokeInk);
     this.strokeInk = this.captureInkForStroke ? new Map() : undefined;
@@ -617,7 +621,13 @@ export class StrokePipeline {
     this.quickShapeCurrent = candidate;
     this.currentStrokePoints = [];
     this.pendingPreviewDabs = [];
-    const points = sampleQuickShapePoints(candidate, size * Math.max(props.spacing, this.strokeEngineConfig?.spacing ?? 0), pressure);
+    const wanted = this.engine.stampSpacing(size);
+    const points = sampleQuickShapePoints(candidate, wanted, pressure);
+    // The sampler has its own limits (1 px, a most number of points): wider steps need stronger stamps
+    let length = 0;
+    for (let i = 1; i < points.length; i++) length += Math.hypot(points[i].x - points[i - 1].x, points[i].y - points[i - 1].y);
+    const wider = Math.max(1, length / Math.max(1, points.length - 1) / wanted);
+    const alpha = 1 - Math.pow(1 - this.quickShapeDabStyle.alpha, piled * wider);
     const closed = isClosedQuickShapeKind(candidate.kind);
     const dabs = buildQuickShapeDabs(points, size, alpha, props.angleMode === 'fixed' ? 0 : undefined);
     // The closing sample supplies the seam tangent. Stamp that position once.

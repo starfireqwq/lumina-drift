@@ -153,6 +153,19 @@ test('sensors: a brush using only the older sources is untouched, and the new on
   assert.equal(kept.sensorMatrix.size?.bindings[0].source, 'strokeRandom');
 });
 
+test('stamp spacing is what a stroke really uses, so a snapped shape gets as much paint', () => {
+  for (const extra of [{ flow: 0.35, spacing: 0.2 }, { flow: 1, spacing: 0.2 }, { flow: 1, spacing: 0.3, hardness: 0.1 }]) {
+    const engine = new StrokeWorkerEngine();
+    const at = (x: number) => ({ x, y: 0, pressure: 1, time: x });
+    engine.initStroke({
+      size: 40, minSize: 40, hardness: 0.8, isEraser: false, opacity: 1, stabilizerLevel: 0,
+      followSamples: true, scatter: 0, pressureCurve: 'linear', antiAlias: 'medium', endingStyle: 'off', ...extra,
+    } as never, at(0));
+    const out = engine.addRawPoints([at(50), at(100)]);
+    assert.ok(Math.abs((out[7] - out[0]) - engine.stampSpacing(out[2])) < 0.01, JSON.stringify(extra));
+  }
+});
+
 test('a resting airbrush adds paint in place and then goes on with its spacing', () => {
   const run = (rest: number) => {
     const engine = new StrokeWorkerEngine();

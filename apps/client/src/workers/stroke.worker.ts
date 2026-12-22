@@ -459,6 +459,11 @@ export class StrokeWorkerEngine {
     return new Float32Array(out);
   }
 
+  /** How far apart this brush really stamps at a dab size: translucent and soft brushes go denser than their setting */
+  public stampSpacing(size: number): number {
+    return this.spacingForSize(size);
+  }
+
   private spacingForSize(size: number) {
     // Keep standard 0.8px floor for normal brush sizes, tighten smoothly below 4px so needle tapers never bead
     const minStep = size < 4 ? Math.max(0.25, size * 0.2) : 0.8;
