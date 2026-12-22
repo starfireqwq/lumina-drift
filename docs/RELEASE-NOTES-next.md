@@ -43,6 +43,12 @@
 - 雙指快速捏合只在真正快捏時才會縮放到符合畫面。
 - **圖層濾鏡所見即所得**：畫布、點陣化、合併與匯出的結果一致，縮放畫面時模糊大小也不變。點陣化在背景進行，可以取消，復原一次就回到原樣。
 - 塗抹的濾鏡範圍會跟著畫布保存，換裝置、多人房間與專案檔都看得到。
+- 釘在畫布上的參考圖會跟著專案檔保存，重開後還在原位，每份副本各自獨立。
+- 局部調整、修補、智慧上色與色版拆分改在背景進行，有進度也能取消；半透明顏料的顏色不再偏掉，拆出的圖層一次就能復原。智慧上色的結果會直接放在線稿下面。
+- 對話框裡的文字照外框形狀排，放不下會自動縮小；字太多時會提醒。
+- 作品堆疊可以改名。在搜尋或命名欄按 Enter 不會再誤開新畫布。
+- 素材包更新或移除時，如果空間不足，原本的內容會完整保留並說明原因。
+- GLSL 插件濾鏡能用在很大的畫布上，出錯時會說明是哪個插件。
 - 修正電腦版重開 .lumina 專案檔時，3D 場景與模型可能消失的問題。
 
 ## 简体中文
@@ -86,6 +92,12 @@
 - 双指快速捏合只在真正快捏时才会缩放到适合屏幕。
 - **图层滤镜所见即所得**：画布、栅格化、合并与导出的结果一致，缩放画面时模糊大小也不变。栅格化在后台进行，可以取消，撤销一次就回到原样。
 - 涂抹的滤镜范围会跟着画布保存，换设备、多人房间与项目文件都看得到。
+- 钉在画布上的参考图会跟着项目文件保存，重开后还在原位，每份副本各自独立。
+- 局部调整、修补、智能上色与通道拆分改在后台进行，有进度也能取消；半透明颜料的颜色不再偏掉，拆出的图层一次就能撤销。智能上色的结果会直接放在线稿下面。
+- 对话框里的文字照外框形状排，放不下会自动缩小；字太多时会提醒。
+- 作品堆叠可以改名。在搜索或命名栏按 Enter 不会再误开新画布。
+- 素材包更新或移除时，如果空间不足，原本的内容会完整保留并说明原因。
+- GLSL 插件滤镜能用在很大的画布上，出错时会说明是哪个插件。
 - 修复电脑版重开 .lumina 项目文件时，3D 场景与模型可能消失的问题。
 
 ## English
@@ -129,6 +141,12 @@
 - A two-finger pinch only fits the canvas to the screen when it really is a quick snap.
 - **Layer filters look the same everywhere**: the canvas, rasterizing, merging and exports now match, and a blur keeps its size as you zoom. Rasterizing runs in the background, can be cancelled, and one undo brings everything back.
 - Painted filter areas are saved with the canvas, so they show up on other devices, in shared rooms and in project files.
+- Reference pictures pinned to the canvas are saved in project files and come back where you left them, separately for each copy.
+- Local adjustments, patching, smart coloring and channel splitting run in the background, show progress and can be cancelled. See-through paint keeps its color, split layers undo in one step, and smart coloring lands right under the line art.
+- Text in a balloon follows the outline of its frame, shrinks when it doesn't fit, and tells you when there is too much of it.
+- Project stacks can be renamed. Pressing Enter in a search or name field no longer starts a new canvas.
+- If storage runs out while updating or removing an asset pack, everything stays as it was and you are told why.
+- GLSL plugin filters work on very large canvases, and an error names the plugin.
 - Fixed 3D scenes and models that could go missing when the desktop app reopened a .lumina project file.
 
 ## 日本語
@@ -172,4 +190,10 @@
 - 2 本指のピンチは、本当に素早くつまんだときだけ画面に合わせます。
 - **レイヤーフィルターが見たまま**：キャンバス、ラスタライズ、結合、書き出しの結果が一致し、拡大縮小してもぼかしの大きさは変わりません。ラスタライズは裏で進み、途中でやめることも、一度の取り消しで元に戻すこともできます。
 - 塗ったフィルター範囲はキャンバスと一緒に保存され、別の端末、共有ルーム、プロジェクトファイルでも表示されます。
+- キャンバスにピン留めした参考画像はプロジェクトファイルに保存され、開き直しても元の位置に残ります。コピーごとに独立しています。
+- 部分調整、修復、スマート彩色、チャンネル分割はバックグラウンドで動き、進み具合の確認とキャンセルができます。半透明の絵の具の色がずれなくなり、分割したレイヤーは一度で元に戻せます。スマート彩色の結果は線画のすぐ下に入ります。
+- フキダシの文字は枠の形に沿って並び、入りきらないときは自動で小さくなります。文字が多すぎるときはお知らせします。
+- 作品スタックの名前を変更できます。検索欄や名前欄で Enter を押しても、新しいキャンバスが開かなくなりました。
+- 素材パックの更新や削除中に容量が足りなくなっても、元の内容はそのまま残り、理由が表示されます。
+- GLSL プラグインのフィルターをとても大きなキャンバスでも使えます。エラー時はプラグイン名を表示します。
 - パソコン版で .lumina プロジェクトファイルを開き直すと、3D シーンやモデルが消えることがある問題を修正しました。
