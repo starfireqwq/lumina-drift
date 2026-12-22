@@ -266,6 +266,10 @@ export default function Reference3DEditor({
       frameId = 0;
       const { scene: s, lens: l, view: v } = live.current;
       graph.sync(s);
+      // A frame can come before the effect that follows the scene: never draw a gizmo on a replaced object
+      let held: THREE.Object3D | null | undefined = transform.object;
+      while (held && held !== graph.scene) held = held.parent;
+      if (transform.object && !held) attach();
       graph.setStyle('shaded');
       graph.shadowCatcher.visible = s.light.shadows;
       graph.fitShadows(s.camera.x, s.camera.z);
