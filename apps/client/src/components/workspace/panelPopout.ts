@@ -7,6 +7,8 @@ import type { PanelId } from './dockStore';
  * live React state (navigator preview, reference images, colour…) and needs no syncing. The dock layout
  * is untouched while a panel is out: closing the window (or dragging it back) shows it where it was.
  */
+/** On the main window: the painter pressed something in a panel that has its own window */
+export const POPOUT_PRESS_EVENT = 'atelier:popout-press';
 export const POPOUT_PANELS: readonly PanelId[] = ['navigator', 'info', 'subView', 'mirrorView', 'color', 'history', 'layers', 'layerProps', 'reference3d', 'materials'];
 export const canPopOutPanel = (id: PanelId) => POPOUT_PANELS.includes(id);
 export const POPOUT_NAME_PREFIX = 'atelier-panel-';
@@ -291,7 +293,8 @@ export function openPanelPopout(id: PanelId, opts: OpenPopoutOptions): boolean {
   popup.addEventListener('keydown', forwardKey);
   popup.addEventListener('keyup', forwardKey);
   const touched = () => { lastUsedWindow = popup; };
-  popup.addEventListener('pointerdown', touched, true);
+  const pressed = () => { touched(); window.dispatchEvent(new Event(POPOUT_PRESS_EVENT)); };
+  popup.addEventListener('pointerdown', pressed, true);
   popup.addEventListener('keydown', touched, true);
 
   let saveTimer = 0;
@@ -314,7 +317,7 @@ export function openPanelPopout(id: PanelId, opts: OpenPopoutOptions): boolean {
     try {
       popup.removeEventListener('keydown', forwardKey);
       popup.removeEventListener('keyup', forwardKey);
-      popup.removeEventListener('pointerdown', touched, true);
+      popup.removeEventListener('pointerdown', pressed, true);
       popup.removeEventListener('keydown', touched, true);
       popup.removeEventListener('resize', onResize);
       popup.removeEventListener('pagehide', onGone);

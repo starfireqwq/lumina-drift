@@ -34,6 +34,7 @@ import { generatePaperTexture } from '../../engine/paperTexture';
 import { OfflineSessionStore } from '../../services/offlineStore';
 import { LiveArrayDialog, LiveFillPanel } from '../LiveLayerPanels';
 import { atelierConfirm } from '../atelierDialogStore';
+import type { useLayerEditHistory } from './useLayerEditHistory';
 
 export interface LiveMenuItem {
   id: string;
@@ -69,6 +70,7 @@ interface Deps {
   ) => Promise<LayerModel | null> | void;
   onUpdateLayerProps?: (layerId: string, props: Partial<LayerModel>) => void | Promise<void>;
   onSelectLayer?: (layerId: string) => void;
+  asOneStep: ReturnType<typeof useLayerEditHistory>['asOneStep'];
   deleteLayer: (layerId: string) => Promise<boolean>;
   addMaskFromSelection: (layerId: string) => Promise<boolean>;
   hasSelection: () => boolean;
@@ -522,7 +524,7 @@ export function useLiveLayers(deps: Deps) {
       if (src) items.push({ id: 'jump', label: s.menuJumpSource, onClick: () => d.onSelectLayer?.(src) });
       if (live.kind === 'clone') {
         items.push({ id: 'array', label: live.params.array ? s.menuEditArray : s.menuCloneArray, disabledReason: blocked ?? manage, onClick: () => void openArrayDialog(layer) });
-        if (live.params.array) items.push({ id: 'split', label: s.menuSplitArray, disabledReason: blocked ?? manage, onClick: () => void splitArray(layer, live) });
+        if (live.params.array) items.push({ id: 'split', label: s.menuSplitArray, disabledReason: blocked ?? manage, onClick: () => void depsRef.current.asOneStep(splitArray)(layer, live) });
       }
       if (live.kind === 'transform') items.push({ id: 'apply', label: s.menuApplyTransform, disabledReason: blocked ?? manage, onClick: () => void applyTransform(layer, live) });
       if (live.kind === 'fill') items.push({ id: 'fill', label: s.menuEditFill, disabledReason: blocked ?? manage, onClick: () => void openFill(layer) });

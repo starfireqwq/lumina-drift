@@ -10,6 +10,7 @@ import type { Translations } from '../../locales';
 import { canvasBusyLock } from '../../services/canvasBusyLock';
 import { colorHistoryStore } from '../../services/colorHistoryStore';
 import type { CanvasWorkspace } from '../CanvasWorkspace';
+import type { useLayerEditHistory } from './useLayerEditHistory';
 
 export interface SplitByColorSettings {
   tolerance: number;
@@ -35,6 +36,7 @@ interface SplitDeps extends Pick<ComponentProps<typeof CanvasWorkspace>, 'onCrea
   waitForLayerItem: (layerId: string) => Promise<PixiLayerItem | null>;
   commitTilePatch: (layerId: string, tiles: TileData[], isUndo: boolean, actionDesc: string) => void;
   updateUndoRedoState: () => void;
+  asOneStep: ReturnType<typeof useLayerEditHistory>['asOneStep'];
   trackAutoActionEdit: <T>(work: Promise<T>) => Promise<T>;
 }
 
@@ -73,7 +75,7 @@ export function useSplitLayerByColor(deps: SplitDeps) {
 
   const forget = () => { cacheRef.current = null; };
 
-  const split = (layerId: string, settings: SplitByColorSettings): Promise<number> => deps.trackAutoActionEdit((async () => {
+  const split = (layerId: string, settings: SplitByColorSettings): Promise<number> => deps.trackAutoActionEdit(deps.asOneStep(async () => {
     const { t, onCreateLayer } = deps;
     const layer = deps.layersRef.current?.find((l) => l.id === layerId);
     const lm = deps.layerManagerRef.current;

@@ -26,6 +26,7 @@ import { LightSphereControl } from './LightSphereControl';
 import { MaterialBrushControls } from './MaterialBrushControls';
 import { Scene3DLibrarySection } from './Scene3DLibrarySection';
 import { materialBrushStore } from '../../engine/materialBrush';
+import { useCanvasHistory } from '../../engine/reference3d/canvasHistory';
 import { onSurfacePaintChange, surfacePaint3d, type SurfaceLook } from '../../engine/reference3d/surfacePaint3d';
 import { findPaintTarget } from '../../engine/reference3d/surfacePaintBus';
 import { PicturePlacer } from './PicturePlacer';
@@ -132,6 +133,7 @@ export default function Reference3DEditor({
   const [paint3DEraser, setPaint3DEraser] = useState(false);
   const [paint3DRadius, setPaint3DRadius] = useState(26);
   const [paintTick, setPaintTick] = useState(0);
+  const history = useCanvasHistory();
   const [lasso, setLasso] = useState(false);
   const [mapOpen, setMapOpen] = useState(false);
   const [picture, setPicture] = useState<HTMLCanvasElement | null>(null);
@@ -628,9 +630,8 @@ export default function Reference3DEditor({
       }
       if (paintStroke && isTouch(e) && paintStroke.pointerId !== e.pointerId) {
         // A second finger means moving the view: the first one's dab goes away if it only just landed
-        const { objId, since, shape } = paintStroke;
+        if (!paintStroke.shape && e.timeStamp - paintStroke.since < 250) surfacePaint3d.cancel();
         dropStroke();
-        if (!shape && e.timeStamp - since < 250) surfacePaint3d.undo(objId);
         touchDown(e);
         return;
       }
@@ -938,18 +939,12 @@ export default function Reference3DEditor({
     }
   };
 
-  // Keys inside the panel: delete, undo / redo (kept away from the canvas's own undo)
+  // Keys inside the panel. Undo and redo go on to the canvas, whose list the 3D steps are in
   const onKeyDown = (e: React.KeyboardEvent) => {
     const tag = (e.target as HTMLElement).tagName;
     if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
     const mod = e.ctrlKey || e.metaKey;
-    if (mod && e.key.toLowerCase() === 'z') {
-      e.preventDefault(); e.stopPropagation();
-      if (e.shiftKey) scene3dStore.redo(); else scene3dStore.undo();
-    } else if (mod && e.key.toLowerCase() === 'y') {
-      e.preventDefault(); e.stopPropagation();
-      scene3dStore.redo();
-    } else if ((e.key === 'Delete' || e.key === 'Backspace') && selectedId) {
+    if ((e.key === 'Delete' || e.key === 'Backspace') && selectedId) {
       e.preventDefault(); e.stopPropagation();
       scene3dStore.update((d) => { d.objects = d.objects.filter((o) => o.id !== selectedId); });
       setSelectedId(null);
@@ -981,8 +976,6 @@ export default function Reference3DEditor({
     { id: 'shaded', label: r3.styleShaded }, { id: 'lineart', label: r3.styleLineart }, { id: 'silhouette', label: r3.styleSilhouette },
   ], [r3]);
 
-  const canUndoPaint = Boolean(selected && surfacePaint3d.canUndo(selected.id));
-  const undoPaint = () => { if (selected && surfacePaint3d.undo(selected.id)) setPaintTick((n) => n + 1); };
   const onSelected = (run: (target: NonNullable<ReturnType<typeof findPaintTarget>>) => void) => {
     const target = selected && findPaintTarget(selected.id);
     if (!target) { setNotice(t.materialBrush.pickObjectFirst); return; }
@@ -1034,8 +1027,7 @@ export default function Reference3DEditor({
             onTogglePaint3DEraser={setPaint3DEraser}
             paint3DRadius={paint3DRadius}
             onChangePaint3DRadius={setPaint3DRadius}
-            canUndo3DPaint={canUndoPaint}
-            onUndo3DPaint={undoPaint}
+            history={history}
             onClear3DPaint={() => onSelected((target) => surfacePaint3d.clear(target))}
             onPastePicture={pickPicture}
             onPasteLayer={readActiveLayer ? pasteLayer : undefined}
@@ -1137,8 +1129,8 @@ export default function Reference3DEditor({
           <Paintbrush className="h-3.5 w-3.5" />{barLabel(t.materialBrush.paintOn3DShort, paint3DActive)}
         </button>
         </div>
-        <button type="button" className="atelier-icon-btn h-7 w-7 shrink-0" title={r3.undo} disabled={!scene3dStore.canUndo()} onClick={() => scene3dStore.undo()}><Undo2 className="h-3.5 w-3.5" /></button>
-        <button type="button" className="atelier-icon-btn h-7 w-7 shrink-0" title={r3.redo} disabled={!scene3dStore.canRedo()} onClick={() => scene3dStore.redo()}><Redo2 className="h-3.5 w-3.5" /></button>
+        <button type="button" className="atelier-icon-btn h-7 w-7 shrink-0" title={r3.undo} disabled={!history.canUndo} onClick={history.undo}><Undo2 className="h-3.5 w-3.5" /></button>
+        <button type="button" className="atelier-icon-btn h-7 w-7 shrink-0" title={r3.redo} disabled={!history.canRedo} onClick={history.redo}><Redo2 className="h-3.5 w-3.5" /></button>
       </div>
 
       {/* viewport */}
@@ -1153,7 +1145,8 @@ export default function Reference3DEditor({
               {paintTool('eraser', <Eraser className="h-3.5 w-3.5" />, t.materialBrush.eraser3D, paint3DEraser, () => setPaint3DEraser((v) => !v))}
               {paintTool('lasso', <LassoSelect className="h-3.5 w-3.5" />, t.materialBrush.lasso3D, lasso, () => setLasso((v) => !v))}
               {paintTool('picture', <ImagePlus className="h-3.5 w-3.5" />, t.materialBrush.pastePicture, Boolean(picture), pickPicture)}
-              {paintTool('undo', <Undo2 className="h-3.5 w-3.5" />, t.materialBrush.undo3DPaint, false, undoPaint, !canUndoPaint)}
+              {paintTool('undo', <Undo2 className="h-3.5 w-3.5" />, r3.undo, false, history.undo, !history.canUndo)}
+              {paintTool('redo', <Redo2 className="h-3.5 w-3.5" />, r3.redo, false, history.redo, !history.canRedo)}
               {paintTool('map', <LayoutGrid className="h-3.5 w-3.5" />, t.materialBrush.surfaceMap, mapOpen, () => setMapOpen((v) => !v))}
             </div>
           </>

@@ -88,6 +88,7 @@ export function estimateScopedUndoOpBytes(op: ScopedUndoOp): number {
   }
   if (op.layoutBefore) total += (op.layoutBefore.length + (op.layoutAfter?.length ?? 0)) * 160;
   if (op.sceneAfter !== undefined) total += (JSON.stringify(op.sceneBefore ?? null).length + JSON.stringify(op.sceneAfter).length) * 2;
+  if (op.paint3d) total += op.paint3d.bytes;
   if (op.metaBefore !== undefined) total += 128;
   if (op.metaAfter !== undefined) total += 128;
   op.estimatedBytes = total;
@@ -124,7 +125,7 @@ const viewOfTile = (tile: TileData) => viewOf(tileToRgba(tile));
 /** History panel labels: `t.history.ops[labelKey]` */
 export const UNDO_LABEL_KEYS = [
   'stroke', 'vector', 'text', 'fill', 'smartFill', 'filter', 'adjustment', 'transform', 'selection',
-  'layerCreate', 'layerDelete', 'layerProps', 'layerOrder', 'snapshot', 'scene3d', 'pixelEdit', 'plugin', 'timeline', 'edit',
+  'layerCreate', 'layerDelete', 'layerProps', 'layerOrder', 'snapshot', 'scene3d', 'pixelEdit', 'plugin', 'timeline', 'paper', 'paint3d', 'edit',
 ] as const;
 export type UndoLabelKey = typeof UNDO_LABEL_KEYS[number];
 
@@ -145,6 +146,8 @@ export function deriveUndoLabelKey(op: ScopedUndoOp): UndoLabelKey {
     case 'LAYER_PROPS': return 'layerProps';
     case 'LAYER_ORDER': return 'layerOrder';
     case 'SCENE3D': return 'scene3d';
+    case 'PAPER': return 'paper';
+    case 'PAINT3D': return 'paint3d';
     case 'TILE_PATCH': return 'pixelEdit';
     case 'PLUGIN_PIXEL_EDIT': return 'plugin';
     case 'PLUGIN_TIMELINE': return 'timeline';
@@ -270,6 +273,7 @@ export class ScopedUndoManager {
     op.beforeTiles = [];
     op.afterTiles = [];
     op.inkTiles = undefined;
+    op.paint3d = undefined;
     op.layerRemoved = undefined;
     op.selectionBefore = undefined;
     op.selectionAfter = undefined;
@@ -422,6 +426,36 @@ export class ScopedUndoManager {
     return undefined;
   }
 
+  /** The ops of the newest step, oldest first */
+  public latestStep(): { groupId: string | undefined; ops: ScopedUndoOp[] } {
+    const top = this.undoStack.at(-1);
+    if (!top?.groupId) return { groupId: undefined, ops: top ? [top] : [] };
+    let from = this.undoStack.length - 1;
+    while (from > 0 && this.undoStack[from - 1].groupId === top.groupId) from--;
+    return { groupId: top.groupId, ops: this.undoStack.slice(from) };
+  }
+
+  /** Whether a 3D scene that undo or redo can bring back holds this text (an object id, a file's hash) */
+  public scenesMention(quoted: string): boolean {
+    return [...this.undoStack, ...this.redoStack].some((op) =>
+      [op.sceneBefore, op.sceneAfter].some((s) => s && JSON.stringify((s as { objects?: unknown }).objects ?? null).includes(quoted)));
+  }
+
+  /** An op got other content while undo or redo moved it */
+  public resize(op: ScopedUndoOp): void {
+    op.estimatedBytes = undefined;
+    estimateScopedUndoOpBytes(op);
+  }
+
+  /** An op of the newest step was changed in place (a slider still being dragged) */
+  public touch(op: ScopedUndoOp): void {
+    op.estimatedBytes = undefined;
+    estimateScopedUndoOpBytes(op);
+    for (const dropped of this.redoStack) this.releaseOp(dropped);
+    this.redoStack = [];
+    this.changed();
+  }
+
   public discardRedoGroup(groupId: string): void {
     const kept: ScopedUndoOp[] = [];
     for (const op of this.redoStack) {
@@ -445,7 +479,12 @@ export class ScopedUndoManager {
     }
     if (!Number.isFinite(op.timestamp)) op.timestamp = Date.now();
     estimateScopedUndoOpBytes(op);
-    this.undoStack.push(op);
+    let noted = op.layerCreated && !op.provisional ? this.undoStack.length - 1 : -1;
+    while (noted >= 0 && !(this.undoStack[noted].provisional && this.undoStack[noted].layerId === op.layerId)) noted--;
+    if (noted >= 0) {
+      op.groupId ??= this.undoStack[noted].groupId;
+      this.undoStack[noted] = op;
+    } else this.undoStack.push(op);
     // Any new action clears the redo stack first so its bytes are freed before budget trimming
     for (const dropped of this.redoStack) this.releaseOp(dropped);
     this.redoStack = [];
@@ -498,6 +537,13 @@ export class ScopedUndoManager {
           if (layer.id === oldId) layer.id = newId;
           if (layer.parentId === oldId) layer.parentId = newId;
         }
+      }
+      // A repeated animation cel points at the cel it shows
+      for (const props of [op.propsBefore, op.propsAfter]) {
+        const patch = props?.metaPatch;
+        if (patch?.['cel.ref'] === oldId) patch['cel.ref'] = newId;
+        const cel = patch?.cel as { ref?: string } | undefined;
+        if (patch && cel?.ref === oldId) patch.cel = { ...cel, ref: newId };
       }
       if (op.vectorStroke?.layerId === oldId) op.vectorStroke = { ...op.vectorStroke, layerId: newId };
       if (op.vectorAddedStrokes) op.vectorAddedStrokes = remapStrokes(op.vectorAddedStrokes);

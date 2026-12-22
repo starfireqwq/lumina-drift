@@ -10,6 +10,7 @@ import type { TileEngine } from '../../engine/TileEngine';
 import type { Translations } from '../../locales';
 import { canvasBusyLock } from '../../services/canvasBusyLock';
 import type { CanvasWorkspace } from '../CanvasWorkspace';
+import type { useLayerEditHistory } from './useLayerEditHistory';
 import { tilesAsync, type diffTilesAsync } from './tools/asyncTiles';
 import { planMouthPlacement } from '../../utils/lipSync';
 import { planVideoFrameSamples, type VideoImportRateMode } from '../../utils/videoFrames';
@@ -33,6 +34,7 @@ interface TimelineClipOpsDeps extends Pick<ComponentProps<typeof CanvasWorkspace
   createLayerWithUndo: (...args: Parameters<NonNullable<TimelineClipOpsDeps['onCreateLayer']>>) => Promise<LayerModel | null>;
   deleteLayerWithUndo: (layerId: string) => Promise<boolean>;
   recordLayerCreation: (created: LayerModel, afterTiles?: TileData[], opts?: { groupId?: string; desc?: string }) => void;
+  asOneStep: ReturnType<typeof useLayerEditHistory>['asOneStep'];
   waitForLayerItem: (layerId: string) => Promise<PixiLayerItem | null>;
   waitForLayerModels: (ids: string[]) => Promise<void>;
   readonly stampImportedImage: (layer: LayerModel, source: HTMLCanvasElement, x: number, y: number) => ReturnType<typeof diffTilesAsync>;
@@ -44,7 +46,7 @@ export function useTimelineClipOps(deps: TimelineClipOpsDeps) {
   const {
     canvas, layersRef, layerManagerRef, tileEngineRef, animEngineRef, animFolder, animTimelineLength, t, warn,
     canAddCel, entryLayer, buildNewCelMeta, mirrorPersonalCelColor, createLayerWithUndo, deleteLayerWithUndo,
-    recordLayerCreation, waitForLayerItem, waitForLayerModels, commitTilePatch, setIsAnimationTimelineOpen,
+    recordLayerCreation, asOneStep, waitForLayerItem, waitForLayerModels, commitTilePatch, setIsAnimationTimelineOpen,
     onCreateLayer, onReorderLayer, onSelectLayer, onUpdateLayerProps,
   } = deps;
 
@@ -117,7 +119,7 @@ export function useTimelineClipOps(deps: TimelineClipOpsDeps) {
    * Lip-sync: from each frame on, the track shows that mouth drawing (a cel of the same track), as a
    * reuse put on the frame, or by retargeting a reuse that starts there. Drawn cels are never changed.
    */
-  const placeMouthShapes = async (folderId: string, items: Array<{ frame: number; celId: string }>) => {
+  const placeMouthShapes = asOneStep(async (folderId: string, items: Array<{ frame: number; celId: string }>) => {
     const folder = layersRef.current.find((l) => l.id === folderId) ?? null;
     if (!onCreateLayer || !folder || !canAddCel(folder) || canvasBusyLock.isLocked() || !items.length) return;
     const plan = planMouthPlacement(celEntriesOf(layersRef.current, folderId), items);
@@ -144,7 +146,7 @@ export function useTimelineClipOps(deps: TimelineClipOpsDeps) {
     const addedIds = new Set(added.map((a) => a.id));
     const others = celEntriesOf(layersRef.current, folderId).filter((e) => !addedIds.has(e.id));
     commitAnimationPlacement(folderId, placeEntries(others, new Map(added.map((a) => [a.id, a.frame])), added.map((a) => ({ id: a.id, hold: 1 }))));
-  };
+  });
   /** Drag and drop on the timeline: the cels move `delta` frames (into another track too); every other cel keeps its frames */
   const placeAnimationEntries = (entryIds: string[], folderId: string, delta: number) => {
     if (canvasBusyLock.isLocked()) return;
@@ -194,7 +196,7 @@ export function useTimelineClipOps(deps: TimelineClipOpsDeps) {
     warn(`已複製 ${picked.length} 格`, 1500);
   };
   /** Ctrl+V on the timeline: new copies of the copied cels, the first on `frame` (a repeat stays a repeat of the same drawing) */
-  const pasteAnimationEntries = async (folderId: string, frame: number) => {
+  const pasteAnimationEntries = asOneStep(async (folderId: string, frame: number) => {
     const clip = animClipboardRef.current;
     const folder = layersRef.current.find((l) => l.id === folderId);
     const lm = layerManagerRef.current;
@@ -252,7 +254,7 @@ export function useTimelineClipOps(deps: TimelineClipOpsDeps) {
     const others = celEntriesOf(layersRef.current, folderId).filter((e) => !madeIds.has(e.id));
     commitAnimationPlacement(folderId, placeEntries(others, new Map(made.map((m) => [m.id, m.start])), made));
     onSelectLayer?.(made[0].id);
-  };
+  });
 
   /** Move an entire animation folder clip (or the whole unsplit animation folder) horizontally on the timeline */
   const moveAnimationTrackClip = (folderId: string, clipIndex: number, delta: number) => {
@@ -346,7 +348,7 @@ export function useTimelineClipOps(deps: TimelineClipOpsDeps) {
     }
   }, [layerManagerRef]);
   /** One-click apply Storyboard cuts to Timeline (Shot Markers + Animation Folder clips + optional rough sketches) */
-  const applyStoryboardToTimeline = async (
+  const applyStoryboardToTimeline = asOneStep(async (
     doc: StoryboardDocument,
     opts: { importSketches: boolean; replaceMarkers: boolean },
   ) => {
@@ -440,12 +442,12 @@ export function useTimelineClipOps(deps: TimelineClipOpsDeps) {
     } finally {
       busy.release();
     }
-  };
+  });
   /**
    * Rotoscope: a video's frames, decoded by the browser, as the cels of a new half-transparent track
    * (one cel every `step` timeline frames, fitted inside the canvas) to trace over on another track.
    */
-  const importVideoFrames = async (
+  const importVideoFrames = asOneStep(async (
     file: File,
     opts: {
       start: number;
@@ -536,9 +538,9 @@ export function useTimelineClipOps(deps: TimelineClipOpsDeps) {
       video.load();
       URL.revokeObjectURL(url);
     }
-  };
+  });
   /** Split a track clip at `frame` (CSP-style "Split Clip") */
-  const splitAnimationTrackClip = async (folderId: string, frame: number) => {
+  const splitAnimationTrackClip = asOneStep(async (folderId: string, frame: number) => {
     const ls = layersRef.current;
     const folder = ls.find((l) => l.id === folderId);
     if (!folder) return;
@@ -569,9 +571,9 @@ export function useTimelineClipOps(deps: TimelineClipOpsDeps) {
       select: false,
     });
     if (created) mirrorPersonalCelColor([created.id], folder, targetLayer);
-  };
+  });
   /** Merge a split clip with the preceding clip on the same track */
-  const mergeAnimationTrackClips = (folderId: string, rightClipIndex: number) => {
+  const mergeAnimationTrackClips = asOneStep(async (folderId: string, rightClipIndex: number) => {
     const ls = layersRef.current;
     const entries = celEntriesOf(ls, folderId);
     const plan = planMergeTrackClips(entries, rightClipIndex);
@@ -586,7 +588,7 @@ export function useTimelineClipOps(deps: TimelineClipOpsDeps) {
       onUpdateLayerProps?.(prevLayer.id, { meta: { ...prevLayer.meta, cel: prevCel } });
     }
     if (plan.removeRightEntryId) {
-      void deleteLayerWithUndo(plan.removeRightEntryId);
+      await deleteLayerWithUndo(plan.removeRightEntryId);
       return;
     }
     const nextCel: NonNullable<LayerMeta['cel']> = { ...rightLayer.meta?.cel };
@@ -596,7 +598,7 @@ export function useTimelineClipOps(deps: TimelineClipOpsDeps) {
     if (Object.keys(nextCel).length > 0) nextMeta.cel = nextCel;
     else delete nextMeta.cel;
     onUpdateLayerProps?.(rightLayer.id, { meta: nextMeta });
-  };
+  });
   /** Update key/inbetween mark (○/●) or memo note on a single cel */
   const updateAnimationCelMeta = (entryId: string, patch: { mark?: CelMark | null; note?: string | null }) => {
     const layer = layersRef.current.find((l) => l.id === entryId);
@@ -630,7 +632,7 @@ export function useTimelineClipOps(deps: TimelineClipOpsDeps) {
    * Repeat a selected run of cels using ref entries (single grouped undo step).
    * Rejects the entire batch without creating anything if it would touch or shift another painter's cel.
    */
-  const repeatAnimationEntries = async (
+  const repeatAnimationEntries = asOneStep(async (
     folderId: string,
     entryIds: string[],
     opts: { mode: 'count' | 'toEnd'; count: number },
@@ -686,7 +688,7 @@ export function useTimelineClipOps(deps: TimelineClipOpsDeps) {
     }
     if (createdIds.length > 0) await waitForLayerModels(createdIds);
     return createdIds.length > 0;
-  };
+  });
 
   return {
     commitAnimationPlacement, placeAnimationEntries, copyAnimationEntries, pasteAnimationEntries,

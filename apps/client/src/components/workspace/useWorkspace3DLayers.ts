@@ -20,6 +20,7 @@ import { renderScenePicture } from '../reference3d/pictureHost';
 import { effectiveLens } from '../reference3d/scene3dHooks';
 import { RulerManager } from '../../engine/RulerManager';
 import type { Translations } from '../../locales';
+import type { useLayerEditHistory } from './useLayerEditHistory';
 
 interface UseWorkspace3DLayersDeps {
   canvas: CanvasModel | null;
@@ -39,6 +40,11 @@ interface UseWorkspace3DLayersDeps {
   onUpdateLayerProps?: (layerId: string, props: Partial<LayerModel>) => Promise<unknown> | void;
   waitForLayerItem: (layerId: string) => Promise<PixiLayerItem | null>;
   stampImportedImage: (targetLayer: LayerModel, source: HTMLCanvasElement, x: number, y: number) => Promise<unknown>;
+  /** The canvas's own 3D scene changed (3D layers: see replace3DPicture) */
+  onSceneChange: (change: NonNullable<ReturnType<typeof scene3dStore.takeCanvasChange>>) => void;
+  asOneStep: ReturnType<typeof useLayerEditHistory>['asOneStep'];
+  /** The layer is an ordinary one now; its scene, so that undo can bring it back */
+  onRasterized: (layerId: string, scene: Scene3D) => void;
   replace3DPicture: (layer: LayerModel, source: HTMLCanvasElement, change: ReturnType<typeof scene3dStore.takeLayerChange>) => Promise<unknown>;
   onOpen3DPanel?: () => void;
 }
@@ -87,6 +93,9 @@ export function useWorkspace3DLayers({
   waitForLayerItem,
   stampImportedImage,
   replace3DPicture,
+  onRasterized,
+  onSceneChange,
+  asOneStep,
   onOpen3DPanel,
 }: UseWorkspace3DLayersDeps) {
   const cachedRevByLayerRef = useRef<Map<string, number>>(new Map());
@@ -147,6 +156,43 @@ export function useWorkspace3DLayers({
     [canvas, waitForLayerItem, replace3DPicture, stampImportedImage],
   );
 
+  const onSceneChangeRef = useRef(onSceneChange);
+  onSceneChangeRef.current = onSceneChange;
+  const pendingRef = useRef<{ main: string | null; exceptFor: string | null; scene: ReturnType<typeof setTimeout> | null }>({ main: null, exceptFor: null, scene: null });
+  const bakeMain = useCallback(() => {
+    if (renderTimerRef.current) clearTimeout(renderTimerRef.current);
+    renderTimerRef.current = null;
+    const latest = layersRef.current.find((l) => l.id === pendingRef.current.main && l.layerType === 'scene3d');
+    if (latest) void bake3DLayerToCache(latest);
+  }, [bake3DLayerToCache, layersRef]);
+  const bakeOthers = useCallback(() => {
+    if (syncOthersTimerRef.current) clearTimeout(syncOthersTimerRef.current);
+    syncOthersTimerRef.current = null;
+    for (const other of layersRef.current) {
+      if (other.layerType === 'scene3d' && other.id !== pendingRef.current.exceptFor && other.isVisible) void bake3DLayerToCache(other);
+    }
+  }, [bake3DLayerToCache, layersRef]);
+  const recordScene = useCallback(() => {
+    if (pendingRef.current.scene) clearTimeout(pendingRef.current.scene);
+    pendingRef.current.scene = null;
+    const change = scene3dStore.takeCanvasChange();
+    if (change) onSceneChangeRef.current(change);
+  }, []);
+  /** Before undo or redo: changes of the last moment get their place in the list first */
+  const settle3DChanges = useCallback(async () => {
+    recordScene();
+    if (renderTimerRef.current) bakeMain();
+    if (syncOthersTimerRef.current) bakeOthers();
+    await queueRef.current;
+  }, [bakeMain, bakeOthers, recordScene]);
+
+  // The canvas's own scene: a change is a step once it has settled
+  useEffect(() => scene3dStore.subscribe(() => {
+    const pending = pendingRef.current;
+    if (pending.scene) clearTimeout(pending.scene);
+    pending.scene = setTimeout(recordScene, 200);
+  }), [recordScene]);
+
   // Debounced offscreen cache refresh when the active independent 3D layer mutates (0 idle redraws)
   useEffect(() => {
     const unsub = scene3dStore.subscribe(() => {
@@ -157,26 +203,16 @@ export function useWorkspace3DLayers({
       const rev = scene3dStore.getRevision();
       if (cachedRevByLayerRef.current.get(lid) !== rev) {
         if (renderTimerRef.current) clearTimeout(renderTimerRef.current);
-        renderTimerRef.current = setTimeout(() => {
-          renderTimerRef.current = null;
-          const latest = layersRef.current.find((l) => l.id === lid && l.layerType === 'scene3d');
-          if (latest) void bake3DLayerToCache(latest);
-        }, 200);
+        pendingRef.current.main = lid;
+        renderTimerRef.current = setTimeout(bakeMain, 200);
       }
       // Unified 3D perspective: when camera synced to sibling 3D layers, rebake them so all 3D layers share one horizon
       const camRev = scene3dStore.getCameraSyncRevision();
       if (camRev !== lastCamSyncRevRef.current) {
         lastCamSyncRevRef.current = camRev;
         if (syncOthersTimerRef.current) clearTimeout(syncOthersTimerRef.current);
-        syncOthersTimerRef.current = setTimeout(() => {
-          syncOthersTimerRef.current = null;
-          const others = layersRef.current.filter((l) => l.layerType === 'scene3d' && l.id !== lid && l.isVisible);
-          void (async () => {
-            for (const other of others) {
-              await bake3DLayerToCache(other);
-            }
-          })();
-        }, 280);
+        pendingRef.current.exceptFor = lid;
+        syncOthersTimerRef.current = setTimeout(bakeOthers, 280);
       }
     });
     return () => {
@@ -184,7 +220,7 @@ export function useWorkspace3DLayers({
       if (renderTimerRef.current) clearTimeout(renderTimerRef.current);
       if (syncOthersTimerRef.current) clearTimeout(syncOthersTimerRef.current);
     };
-  }, [layersRef, bake3DLayerToCache]);
+  }, [layersRef, bakeMain, bakeOthers]);
 
   /** Create a new independent 3D layer (defaults to reference-only `includeInExport: false`) */
   const create3DLayer = useCallback(
@@ -250,10 +286,12 @@ export function useWorkspace3DLayers({
     async (layer: LayerModel) => {
       if (layer.layerType !== 'scene3d' || !onUpdateLayerProps) return;
       await bake3DLayerToCache(layer);
-      await onUpdateLayerProps(layer.id, { layerType: 'raster', meta: null });
+      const scene = JSON.parse(JSON.stringify(scene3dStore.getForLayer(layer.id, layer.meta?.scene3d?.sceneData))) as Scene3D;
+      await onUpdateLayerProps(layer.id, { layerType: 'raster' });
+      onRasterized(layer.id, scene);
       scene3dStore.deleteLayer(layer.id);
     },
-    [bake3DLayerToCache, onUpdateLayerProps],
+    [bake3DLayerToCache, onUpdateLayerProps, onRasterized],
   );
 
   /**
@@ -261,7 +299,7 @@ export function useWorkspace3DLayers({
    * the currently active 3D scene.
    */
   const split3DToLayers = useCallback(
-    async (layer?: LayerModel | null) => {
+    asOneStep(async (layer?: LayerModel | null) => {
       if (!canvas || !onCreateLayer) return;
       const baseScene = layer?.layerType === 'scene3d'
         ? scene3dStore.getForLayer(layer.id, layer.meta?.scene3d?.sceneData)
@@ -337,11 +375,12 @@ export function useWorkspace3DLayers({
       linePic.width = 0;
       linePic.height = 0;
       void layerManagerRef;
-    },
+    }),
     [canvas, onCreateLayer, activeLayer?.id, t.reference3d, waitForLayerItem, stampImportedImage, layerManagerRef],
   );
 
   return {
+    settle3DChanges,
     create3DLayer,
     toggle3DLayerExport,
     rasterize3DLayer,

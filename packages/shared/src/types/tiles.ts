@@ -1,4 +1,4 @@
-import type { LayerMeta } from './models';
+import type { LayerMeta, LayerType } from './models';
 
 export type TileCompression = 'lz4' | 'webp' | 'png' | 'raw' | 'ltile';
 export type StoredTileCompression = 'lz4' | 'raw' | 'ltile';
@@ -14,9 +14,11 @@ export function isStoredTileCompression(compression?: string | null): compressio
 /** Undoable layer properties carried by ScopedUndoOp.propsBefore / propsAfter */
 export interface LayerPropsSnapshot {
   name?: string;
+  layerType?: LayerType;
   blendMode?: string;
   opacity?: number;
   isVisible?: boolean;
+  isLocked?: boolean;
   clipToBelow?: boolean;
   alphaLocked?: boolean;
   screentoneEnabled?: boolean;
@@ -24,6 +26,8 @@ export interface LayerPropsSnapshot {
   screentoneAngle?: number;
   screentoneDotScale?: number;
   meta?: LayerMeta | null;
+  /** Client only: just these keys of `meta` (undefined: the layer has none), so the rest can change meanwhile */
+  metaPatch?: Record<string, unknown>;
 }
 
 /** Where the layers are, bottom to top (masks go with their layer) */
@@ -104,6 +108,15 @@ export interface ScopedUndoOp {
   opType: string;
   /** Optional shared id linking contiguous ops (e.g. multi-layer align) into one logical undo/redo step */
   groupId?: string;
+  /** Client only: paint on a 3D object, as it is on the other side of this step */
+  paint3d?: { objId: string; tiles: Map<number, any>; foil?: unknown; blank: boolean; bytes: number };
+  /** The paper colour of the canvas (layerId is empty) */
+  paperBefore?: string;
+  paperAfter?: string;
+  /** Client only: a new layer noted by itself; the action that made it may put its own op in this place */
+  provisional?: boolean;
+  /** Client only: active layer and timeline frame when this step was undone, for its redo */
+  viewAfter?: { layerId: string | null; time: number };
   beforeTiles: TileData[];
   afterTiles: TileData[];
   /** Source-over brush pixels rendered onto transparent tiles, including unchanged ink. */

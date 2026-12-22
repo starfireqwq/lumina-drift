@@ -7,6 +7,23 @@ import { normalizeAdjustment } from './adjustment-layer';
 import { normalizeAdjustmentKeys } from './adjustment-keys';
 import { normalizeShotMeta } from '../animation/shots';
 
+/**
+ * Text and 3D layers can become ordinary pixels, and go back by undo with their source: the layer's new
+ * type and meta. Null when `to` is not such a change
+ */
+export function convertLayerType(
+  layer: { layerType: LayerType; meta?: LayerMeta | null },
+  to: LayerType | undefined,
+  meta: LayerMeta | null | undefined,
+): { layerType: LayerType; meta: LayerMeta | null } | null {
+  if (to === 'raster' && (layer.layerType === 'text' || layer.layerType === 'scene3d')) {
+    const { text: _text, scene3d: _scene3d, ...rest } = (meta === undefined ? layer.meta : meta) ?? {};
+    return { layerType: 'raster', meta: Object.keys(rest).length ? rest : null };
+  }
+  if ((to === 'text' || to === 'scene3d') && layer.layerType === 'raster' && meta?.[to]) return { layerType: to, meta };
+  return null;
+}
+
 export function sanitizeLayerMetaForType(
   layerType: LayerType | undefined,
   meta: LayerMeta | null | undefined,

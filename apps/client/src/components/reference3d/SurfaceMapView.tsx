@@ -192,9 +192,8 @@ export function SurfaceMapView({ objId, modelKey, lasso, radiusPx, look, picture
       if (fingers.size > 1) {
         // A second finger means moving the sheet: what the first just drew goes away
         if (stroke && shape.current.length === 0) {
-          const { since, objId: id } = stroke;
+          if (e.timeStamp - stroke.since < 250) surfacePaint3d.cancel();
           drop();
-          if (e.timeStamp - since < 250) surfacePaint3d.undo(id);
         } else drop();
         live.current.draw();
         return;

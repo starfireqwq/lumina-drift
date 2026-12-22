@@ -4,7 +4,7 @@
  * + 3 beginner-friendly sliders (Metallic Sheen, Smoothness, Raised Relief) + Foil Grain.
  */
 import React, { useEffect, useRef } from 'react';
-import { Eraser, ImagePlus, Layers, PaintBucket, Paintbrush, Sparkles, Trash2, Undo2 } from 'lucide-react';
+import { Eraser, ImagePlus, Layers, PaintBucket, Paintbrush, Redo2, Sparkles, Trash2, Undo2 } from 'lucide-react';
 import { useI18n } from '../../context/I18nContext';
 import {
   MATERIAL_BRUSH_PRESETS,
@@ -16,6 +16,7 @@ import {
 } from '../../engine/materialBrush';
 import { FOIL_ENV_PRESETS, renderFoilPatchRgba, type FoilEnvPresetId } from '../../engine/foilEnvReflection';
 import { scene3dStore } from '../../engine/reference3d/scene3dStore';
+import type { useCanvasHistory } from '../../engine/reference3d/canvasHistory';
 import { useScene3D } from './scene3dHooks';
 
 interface Props {
@@ -27,8 +28,7 @@ interface Props {
   onTogglePaint3DEraser?: (eraser: boolean) => void;
   paint3DRadius?: number;
   onChangePaint3DRadius?: (r: number) => void;
-  onUndo3DPaint?: () => void;
-  canUndo3DPaint?: boolean;
+  history?: ReturnType<typeof useCanvasHistory>;
   onClear3DPaint?: () => void;
   onApplySuggestedColor?: (hex: string) => void;
   /** Brush colour, for the sample strip */
@@ -64,8 +64,7 @@ export function MaterialBrushControls({
   onTogglePaint3DEraser,
   paint3DRadius = 26,
   onChangePaint3DRadius,
-  onUndo3DPaint,
-  canUndo3DPaint = false,
+  history,
   onClear3DPaint,
   onApplySuggestedColor,
   color,
@@ -145,17 +144,18 @@ export function MaterialBrushControls({
                 <Eraser className="h-3.5 w-3.5" />
               </button>
             )}
-            {onUndo3DPaint && (
+            {history && ([['undo', Undo2, history.canUndo], ['redo', Redo2, history.canRedo]] as const).map(([act, Icon, can]) => (
               <button
+                key={act}
                 type="button"
-                disabled={!canUndo3DPaint}
-                onClick={onUndo3DPaint}
-                title={mb.undo3DPaint}
+                disabled={!can}
+                onClick={history[act]}
+                title={t.reference3d[act]}
                 className="flex h-7 w-7 items-center justify-center rounded-md border border-neutral-700 bg-neutral-800 text-neutral-300 hover:text-white disabled:opacity-40"
               >
-                <Undo2 className="h-3.5 w-3.5" />
+                <Icon className="h-3.5 w-3.5" />
               </button>
-            )}
+            ))}
             {onClear3DPaint && (
               <button
                 type="button"

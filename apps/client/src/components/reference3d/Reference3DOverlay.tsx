@@ -34,6 +34,7 @@ import {
   RotateCcw,
   RotateCw,
   SlidersHorizontal,
+  Redo2,
   Undo2,
   BrickWall,
   ZoomIn,
@@ -46,6 +47,7 @@ import { computeCameraDollyXZ, computeMagneticSnap, computePlaneMoveXZ, snapAngl
 import { useI18n } from '../../context/I18nContext';
 import { effectiveLens, useJointPoseActive, useMagneticSnapSettings, useRulerState, useScene3D, useSelected3DObjectId, useSurfacePaintActive, writeLens } from './scene3dHooks';
 import { ensurePictureRenderer, getLoadedPictureRenderer, onPictureAsyncChange, renderScenePictureToCanvas, snapSceneObjectToSurface } from './pictureHost';
+import { useCanvasHistory } from '../../engine/reference3d/canvasHistory';
 import { onSurfacePaintChange } from '../../engine/reference3d/surfacePaintBus';
 import { MATERIAL_BRUSH_PRESETS, materialBrushStore, useSurfaceMaterial, type MaterialBrushPreset } from '../../engine/materialBrush';
 import { OnCanvasJointOverlay, isArticulatedObject } from './OnCanvasJointOverlay';
@@ -178,9 +180,9 @@ export function Reference3DOverlay({
   }, []);
   const [viewportTick, setViewportTick] = useState(0);
   const [showFloorGrid, setShowFloorGrid] = useState(true);
+  const history = useCanvasHistory();
   const [paintRadius, setPaintRadius] = useState(26);
   const [paintEraser, setPaintEraser] = useState(false);
-  const [, setUndoTick] = useState(0);
   const snapBusyRef = useRef(false);
 
   // Draggable position offset for the 3D floating toolbar & paint bar (plus auto-offset below Ruler HUD when active!)
@@ -496,7 +498,6 @@ export function Reference3DOverlay({
           const mat = materialBrushStore.get();
           paintMod.surfacePaint3d.begin(target, { color: brushColor, opacity: 1, eraser: paintEraser, parts: mat.parts3D, material: mat }, paintRadius * hit.pixel);
           paintMod.surfacePaint3d.strokeTo(hit.point, hit.normal, penPressure(e));
-          setUndoTick((n) => n + 1);
           dragRef.current = {
             pointerId: e.pointerId,
             kind: 'paint',
@@ -842,7 +843,6 @@ export function Reference3DOverlay({
     </button>
   );
 
-  const canUndoPaint = Boolean(selectedObj && loadedPaintMod?.surfacePaint3d.canUndo(selectedObj.id));
 
   return (
     <div
@@ -977,20 +977,18 @@ export function Reference3DOverlay({
           >
             <Eraser className="h-3.5 w-3.5" />
           </button>
-          <button
-            type="button"
-            disabled={!canUndoPaint}
-            onClick={() => {
-              if (selectedObj && loadedPaintMod?.surfacePaint3d.undo(selectedObj.id)) {
-                setUndoTick((n) => n + 1);
-                scheduleRender(false);
-              }
-            }}
-            title={t.materialBrush.undo3DPaint}
-            className="flex h-6 w-6 items-center justify-center rounded text-neutral-300 hover:bg-neutral-800 disabled:opacity-35"
-          >
-            <Undo2 className="h-3.5 w-3.5" />
-          </button>
+          {([['undo', Undo2, history.canUndo], ['redo', Redo2, history.canRedo]] as const).map(([act, Icon, can]) => (
+            <button
+              key={act}
+              type="button"
+              disabled={!can}
+              onClick={history[act]}
+              title={t.reference3d[act]}
+              className="flex h-6 w-6 items-center justify-center rounded text-neutral-300 hover:bg-neutral-800 disabled:opacity-35"
+            >
+              <Icon className="h-3.5 w-3.5" />
+            </button>
+          ))}
           <button
             type="button"
             data-testid="overlay-3d-paint-done"

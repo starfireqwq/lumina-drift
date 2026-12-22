@@ -3,8 +3,9 @@
  * like the canvas grid, and written into .lumina on save) and the imported model files (kept once
  * per file content in IndexedDB, shared by every canvas, and packed into .lumina up to a size cap).
  */
-import { cloneScene, createDefaultScene, mergeSharedScene3D, normalizeScene3D, sceneModelHashes, type ModelFormat, type Scene3D } from './scene3d';
+import { cloneScene, createDefaultScene, mergeSharedScene3D, normalizeScene3D, sceneModelHashes, type ModelFormat, type Obj3D, type Scene3D } from './scene3d';
 import { flushSurfacePaint, followSavedPaint } from './surfacePaintBus';
+import { canvasHistory } from './canvasHistory';
 import { snapshotFilesMention } from '../canvasSnapshots';
 import { attachmentHash } from '../../services/layerAttachments';
 
@@ -25,9 +26,6 @@ const layerScenes = new Map<string, Scene3D>();
 const layerEdited = new Set<string>();
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
 let revision = 0;
-const UNDO_LIMIT = 60;
-const undoStacks = new Map<string, string[]>();
-const redoStacks = new Map<string, string[]>();
 /** The open canvas's scene was changed this session (an untouched default scene is never saved) */
 let edited = false;
 let modelEpoch = 0;
@@ -61,6 +59,7 @@ function propagateUnifiedCamera(sourceCam: Scene3D['camera'], excludeLayerId?: s
   const sig = cameraSignature(sourceCam);
   let changedAny = false;
   if (scene && excludeLayerId !== null && cameraSignature(scene.camera) !== sig) {
+    recordedCanvas ??= scene;
     scene = { ...scene, camera: cloneCamera(sourceCam) };
     edited = true;
     changedAny = true;
@@ -85,27 +84,39 @@ export const layerSceneStorageKey = (cid: string, lid: string) => `${cid}::layer
 const recorded = new Map<string, Scene3D>();
 /** Counts changes; a drag is one, and so are the other 3D layers that follow its camera */
 let changeCount = 0;
+/** The same for the scene that belongs to the canvas itself */
+let recordedCanvas: Scene3D | null = null;
 /** What a scene shows. Paint has its own undo, so it is not compared */
 const sceneSignature = (s: Scene3D) => JSON.stringify(s, (key, value) => (key === 'paintTextureId' ? undefined : value));
-const currentUndoKey = () => (canvasId ? (activeLayerId ? layerSceneStorageKey(canvasId, activeLayerId) : canvasId) : '__default__');
-const getUndoStack = (key = currentUndoKey()) => {
-  let s = undoStacks.get(key);
-  if (!s) { s = []; undoStacks.set(key, s); }
-  return s;
-};
-const getRedoStack = (key = currentUndoKey()) => {
-  let s = redoStacks.get(key);
-  if (!s) { s = []; redoStacks.set(key, s); }
-  return s;
-};
-
 /** Undoing a move must not bring back an older copy of the paint, which may be gone */
 function keepPaint(to: Scene3D, now: Scene3D): Scene3D {
   for (const o of to.objects) {
-    const paint = now.objects.find((x) => x.id === o.id)?.paintTextureId;
-    if (paint) o.paintTextureId = paint;
+    const same = now.objects.find((x) => x.id === o.id);
+    if (same) o.paintTextureId = same.paintTextureId;
   }
   return to;
+}
+
+/** `now` with what differs between `from` and `to` put as in `to`: whole objects, and settings one by one */
+export function sceneWithChange(now: Scene3D, from: Scene3D, to: Scene3D): Scene3D {
+  const differs = (a: unknown, b: unknown) => JSON.stringify(a) !== JSON.stringify(b);
+  const plain = (o: Obj3D | undefined) => (o ? { ...o, paintTextureId: undefined } : null);
+  const out = cloneScene(now) as Scene3D & Record<string, unknown>;
+  for (const key of new Set([...Object.keys(from), ...Object.keys(to)])) {
+    if (key === 'objects' || key === 'overlay') continue;
+    const value = (to as unknown as Record<string, unknown>)[key];
+    if (differs((from as unknown as Record<string, unknown>)[key], value)) (out as Record<string, unknown>)[key] = structuredClone(value);
+  }
+  const had = new Map(from.objects.map((o) => [o.id, o])), wanted = new Map(to.objects.map((o) => [o.id, o]));
+  out.objects = out.objects.flatMap((o) => {
+    if (!differs(plain(had.get(o.id)), plain(wanted.get(o.id)))) return [o];
+    const back = wanted.get(o.id);
+    return back ? [structuredClone(back)] : [];
+  });
+  to.objects.forEach((o, i) => {
+    if (!had.has(o.id) && !out.objects.some((x) => x.id === o.id)) out.objects.splice(Math.min(i, out.objects.length), 0, structuredClone(o));
+  });
+  return out;
 }
 
 const emit = () => {
@@ -213,16 +224,9 @@ export const scene3dStore = {
   },
   /** Update a specific 3D layer's scene directly */
   updateLayer(layerId: string, updater: (draft: Scene3D) => Scene3D | void, opts: { checkpoint?: boolean } = {}) {
-    const key = canvasId ? layerSceneStorageKey(canvasId, layerId) : layerId;
     const current = scene3dStore.getForLayer(layerId);
     if (!recorded.has(layerId)) recorded.set(layerId, current);
-    if (opts.checkpoint !== false) {
-      changeCount += 1;
-      const u = getUndoStack(key);
-      u.push(JSON.stringify(current));
-      if (u.length > UNDO_LIMIT) u.shift();
-      getRedoStack(key).length = 0;
-    }
+    if (opts.checkpoint !== false) changeCount += 1;
     const prevCamSig = cameraSignature(current.camera);
     const draft = cloneScene(current);
     const next = updater(draft) ?? draft;
@@ -244,8 +248,6 @@ export const scene3dStore = {
     if (activeLayerId === layerId) activeLayerId = null;
     if (canvasId) {
       const key = layerSceneStorageKey(canvasId, layerId);
-      undoStacks.delete(key);
-      redoStacks.delete(key);
       try {
         const all = readAll();
         if (all[key]) {
@@ -285,8 +287,7 @@ export const scene3dStore = {
     layerScenes.clear();
     layerEdited.clear();
     recorded.clear();
-    undoStacks.clear();
-    redoStacks.clear();
+    recordedCanvas = null;
     const all = readAll();
     const row = all[id];
     scene = row ? normalizeScene3D(row.scene, width, height) : createDefaultScene(width, height);
@@ -311,6 +312,7 @@ export const scene3dStore = {
     }
     if (opts.checkpoint !== false) scene3dStore.checkpoint();
     const cur = scene3dStore.get();
+    recordedCanvas ??= cur;
     const prevCamSig = cameraSignature(cur.camera);
     const draft = cloneScene(cur);
     const next = updater(draft) ?? draft;
@@ -334,11 +336,11 @@ export const scene3dStore = {
   mentions(text: string): boolean {
     const quoted = `"${text}"`;
     const open = [scene, ...layerScenes.values()].some((s) => s && JSON.stringify(s.objects).includes(quoted));
-    if (open || [...undoStacks.values(), ...redoStacks.values()].some((stack) => stack.some((s) => s.includes(quoted)))) return true;
+    if (open || [recordedCanvas, ...recorded.values()].some((s) => s && JSON.stringify(s.objects).includes(quoted)) || canvasHistory().mentions(quoted)) return true;
     try { return (localStorage.getItem(SCENE_KEY) ?? '').includes(quoted); } catch { return false; }
   },
   /** Links an object to its saved paint, in whichever scene it is. Not an undo step: paint has its own undo */
-  setPaintFile(objId: string, hash: string): boolean {
+  setPaintFile(objId: string, hash: string | undefined): boolean {
     const link = (s: Scene3D): Scene3D | null => (s.objects.some((o) => o.id === objId)
       ? { ...s, objects: s.objects.map((o) => (o.id === objId ? { ...o, paintTextureId: hash } : o)) }
       : null);
@@ -365,40 +367,20 @@ export const scene3dStore = {
     } catch { return false; }
     return found;
   },
+  /** A drag starts here: what `update` changes from now on (without checkpoints of its own) is one step */
   checkpoint() {
     changeCount += 1;
-    const u = getUndoStack();
-    u.push(JSON.stringify(scene3dStore.get()));
-    if (u.length > UNDO_LIMIT) u.shift();
-    getRedoStack().length = 0;
-  },
-  canUndo: () => getUndoStack().length > 0,
-  canRedo: () => getRedoStack().length > 0,
-  undo() {
-    const prev = getUndoStack().pop();
-    if (!prev) return;
-    changeCount += 1;
-    getRedoStack().push(JSON.stringify(scene3dStore.get()));
-    scene3dStore.update((now) => keepPaint(JSON.parse(prev), now), { checkpoint: false });
-  },
-  redo() {
-    const next = getRedoStack().pop();
-    if (!next) return;
-    changeCount += 1;
-    getUndoStack().push(JSON.stringify(scene3dStore.get()));
-    scene3dStore.update((now) => keepPaint(JSON.parse(next), now), { checkpoint: false });
   },
   /**
    * A shared room changed the scene: its objects, camera and light replace this painter's (their own
-   * overlay settings and ruler link stay). Not an undo step, and the undo history is dropped, so an
-   * undo never takes back what someone else did.
+   * overlay settings and ruler link stay). Not an undo step: undo only takes back what this painter changed
+   * themself, see applyCanvasChange.
    */
   applyShared(id: string, raw: unknown) {
     if (canvasId === id && scene) {
       scene = mergeSharedScene3D(scene, raw, canvasSize.width, canvasSize.height);
       edited = true;
-      getUndoStack(id).length = 0;
-      getRedoStack(id).length = 0;
+      recordedCanvas = null;
       schedulePersist();
       emit();
       return;
@@ -516,6 +498,36 @@ export const scene3dStore = {
     recorded.delete(layerId);
     if (sceneSignature(before) === sceneSignature(now)) return null;
     return { before: cloneScene(before), after: cloneScene(now), id: `op_scene3d_${changeCount}` };
+  },
+  /** The same for the canvas's own scene. How it is shown over the canvas is not part of it */
+  takeCanvasChange(): { before: Scene3D; after: Scene3D; id: string } | null {
+    const before = recordedCanvas;
+    recordedCanvas = null;
+    if (!before || !scene || sceneSignature({ ...before, overlay: scene.overlay }) === sceneSignature(scene)) return null;
+    return { before: cloneScene(before), after: cloneScene(scene), id: `op_scene3d_${changeCount}` };
+  },
+  /** Undo or redo of such a change: only what it changed goes from `from` to `to`, whatever others did since stays */
+  applyCanvasChange(id: string, from: Scene3D, to: Scene3D): void {
+    if (canvasId !== id || !scene) return;
+    const now = scene;
+    scene = normalizeScene3D(keepPaint(sceneWithChange(now, from, to), now), canvasSize.width, canvasSize.height);
+    recordedCanvas = null;
+    edited = true;
+    for (const o of scene.objects) followSavedPaint(o.id, o.paintTextureId);
+    schedulePersist();
+    emit();
+  },
+  /** The 3D layer an object is in, null for the canvas's own scene */
+  layerOf(objId: string): string | null {
+    for (const [lid, s] of layerScenes) if (s.objects.some((o) => o.id === objId)) return lid;
+    return null;
+  },
+  paintFileOf(objId: string): string | undefined {
+    for (const s of [scene, ...layerScenes.values()]) {
+      const o = s?.objects.find((x) => x.id === objId);
+      if (o) return o.paintTextureId;
+    }
+    return undefined;
   },
   /** A deleted 3D layer came back under a new id: it gets the scene it had */
   copyLayerScene(cid: string, from: string, to: string, width: number, height: number) {

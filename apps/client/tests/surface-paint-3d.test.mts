@@ -3,6 +3,7 @@ import test from 'node:test';
 import * as THREE from 'three';
 import { coverStroke, coverView, islandOutlines } from '../src/engine/reference3d/surfaceRaster.ts';
 import { layOutModel, modelSeeds, worldGeometry } from '../src/engine/reference3d/surfaceTarget.ts';
+import { setCanvasHistory, type PaintStep } from '../src/engine/reference3d/canvasHistory';
 import { surfacePaint3d, SURFACE_TEX_SIZE, type PaintTarget, type SurfaceLook } from '../src/engine/reference3d/surfacePaint3d.ts';
 import { scene3dStore, parseModelEntryName } from '../src/engine/reference3d/scene3dStore.ts';
 import { createProp, sceneModelHashes, normalizeScene3D } from '../src/engine/reference3d/scene3d.ts';
@@ -76,7 +77,9 @@ test('a picture lands where the camera sees it, and not on what is hidden', () =
   assert.ok(read(0.75, 0.85), 'and visible beside it');
 });
 
-test('paint: one stroke does not build up, undo brings everything back, parts can be left alone', () => {
+test('paint: one stroke does not build up, undo brings everything back, parts can be left alone', async () => {
+  const steps: PaintStep[] = [];
+  setCanvasHistory({ canUndo: false, canRedo: false, undo() {}, redo() {}, paint: (step) => steps.push(step), mentions: () => false });
   const target = targetOf('paint-a');
   const { albedo, look: surf } = surfacePaint3d.pixels(target);
   const before = albedo.slice(), surfBefore = surf.slice();
@@ -87,16 +90,29 @@ test('paint: one stroke does not build up, undo brings everything back, parts ca
   const [r, g] = at(albedo, 0.2 + -0.2 * 0.4 + 0.2, 0.2);
   assert.ok(Math.abs(r - 192) <= 2 && Math.abs(g - 64) <= 2, `half red over grey: ${r},${g}`);
   assert.equal(at(surf, 0.32, 0.2)[2], Math.round(255 * 0.502) , 'half metal');
-  assert.equal(surfacePaint3d.undo('paint-a'), true);
+  const painted = albedo.slice();
+  assert.equal(steps.length, 1, 'one stroke is one step');
+  assert.equal(await surfacePaint3d.swap(steps[0]), true);
   assert.deepEqual(albedo, before);
   assert.deepEqual(surf, surfBefore);
-  assert.equal(surfacePaint3d.canUndo('paint-a'), false);
+  assert.equal(surfacePaint3d.getTextures('paint-a'), null, 'without any paint the object keeps its own look');
+  await surfacePaint3d.swap(steps[0]);
+  assert.deepEqual(albedo, painted, 'and redo paints it again');
+  assert.ok(surfacePaint3d.getTextures('paint-a'));
+  await surfacePaint3d.swap(steps[0]);
+  surfacePaint3d.begin(target, half, 0.05);
+  surfacePaint3d.strokeTo([0, 0, 0], [0, 0, 1]);
+  surfacePaint3d.cancel();
+  assert.deepEqual(albedo, before, 'a stroke that was called off leaves nothing');
+  assert.equal(steps.length, 1);
 
   surfacePaint3d.fill(target, look({ parts: { color: false, surface: true, relief: false } }));
   assert.deepEqual(albedo, before, 'changing the finish keeps the colours');
   assert.equal(at(surf, 0.9, 0.9)[2], 255);
   surfacePaint3d.clear(target);
   assert.equal(at(surf, 0.9, 0.9)[2], 0, 'clearing takes the metal off again');
+  assert.ok(steps[1].bytes < 3e6, `one colour all over is kept small: ${steps[1].bytes}`);
+  setCanvasHistory(null);
 });
 
 test('flat view: strokes and pictures land the right way up', () => {
@@ -161,11 +177,15 @@ test('paint stays linked to its object: saved with the project, kept through und
   scene3dStore.open('paint-canvas', 1000, 1000);
   const card = createProp('folded_card', [0, 0, -3], 'card');
   scene3dStore.update((d) => { d.objects = [card]; });
+  scene3dStore.takeCanvasChange();
   scene3dStore.update((d) => { d.objects[0].position = [1, 0, -3]; });
+  const change = scene3dStore.takeCanvasChange()!;
   const hash = 'a'.repeat(64);
   assert.equal(scene3dStore.setPaintFile(card.id, hash), true);
   assert.equal(scene3dStore.setPaintFile('nobody', hash), false);
-  scene3dStore.undo();
+  scene3dStore.update((d) => { d.overlay.opacity = 0.3; d.objects.push(createProp('car', [0, 0, -8], 'late')); });
+  scene3dStore.applyCanvasChange('paint-canvas', change.after, change.before);
+  assert.deepEqual(scene3dStore.get().objects.map((o) => o.name), ['card', 'late'], 'undo leaves what came later');
   const now = scene3dStore.get().objects[0];
   assert.deepEqual(now.position, [0, 0, -3]);
   assert.equal(now.paintTextureId, hash, 'undoing a move keeps the paint');

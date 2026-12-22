@@ -14,6 +14,7 @@ import type { FoilLook } from './foilMaterial3d';
 import type { SurfacePaintTextures } from './scene3dThree';
 import { coverStroke, coverView, type PaintGeometry } from './surfaceRaster';
 import { emitSurfacePaintChange, findPaintTarget, onSurfacePaintChange, registerSurfacePaintProvider } from './surfacePaintBus';
+import { canvasHistory, type PaintStep } from './canvasHistory';
 import { dropModel, getModel, putModel, scene3dStore } from './scene3dStore';
 export { onSurfacePaintChange };
 
@@ -77,8 +78,12 @@ interface PaintSurface {
   baseColor: [number, number, number];
   textures: SurfacePaintTextures;
   normalCanvas?: HTMLCanvasElement;
-  undo: Tiles[];
   stroke: Tiles | null;
+  /** The room its foil reflected before the stroke */
+  strokeFoil?: FoilLook;
+  /** Made, but nothing is painted on it: the object keeps its own look */
+  blank: boolean;
+  strokeBlank: boolean;
   touched: Set<Channel>;
   /** Tiles changed since the flat view last looked */
   dirty: Set<number>;
@@ -92,12 +97,8 @@ interface PaintSurface {
 
 const surfaces = new Map<string, PaintSurface>();
 const loading = new Map<string, Promise<void>>();
-const MAX_UNDO = 40;
 const MAX_SURFACES = 6;
 const PLAIN_ROUGHNESS = 224;
-
-/** Undo keeps this much per object: about ten whole-object fills on a computer */
-const undoBytes = () => surfaceSize() * surfaceSize() * 32;
 
 const rgbOf = (hex: string): [number, number, number] => {
   const n = parseInt(/^#?([0-9a-f]{6})$/i.exec(hex.trim())?.[1] ?? 'c8ccd4', 16);
@@ -185,7 +186,7 @@ function makeSurface(objId: string, size: number, baseColor: string, pixels: Par
   const surface: PaintSurface = {
     objId, size, albedo, look, relief, baseColor: base,
     textures: { albedoMap: texture(albedo, size, true), mrMap: texture(look, size, false), bumpMap: texture(relief, size, false), bumpScale: 0.02, revision: 1 },
-    undo: [], stroke: null, touched: new Set(), dirty: new Set(), changes: 0, usedAt: Date.now(), retryAt: 0,
+    stroke: null, blank: false, strokeBlank: false, touched: new Set(), dirty: new Set(), changes: 0, usedAt: Date.now(), retryAt: 0,
   };
   surfaces.set(objId, surface);
   forgetOldSurfaces(objId);
@@ -214,13 +215,16 @@ function ensureSurface(target: Pick<PaintTarget, 'objId' | 'baseColor' | 'seeds'
     return have;
   }
   const size = surfaceSize();
-  return makeSurface(target.objId, size, target.baseColor, { albedo: drawSeeds(target.seeds, size, 'albedo'), look: drawSeeds(target.seeds, size, 'look') });
+  const made = makeSurface(target.objId, size, target.baseColor, { albedo: drawSeeds(target.seeds, size, 'albedo'), look: drawSeeds(target.seeds, size, 'look') });
+  made.blank = true;
+  return made;
 }
 
 function beginChange(s: PaintSurface) {
   s.stroke = new Map();
-  s.undo.push(s.stroke);
-  if (s.undo.length > MAX_UNDO) s.undo.shift();
+  s.strokeFoil = s.textures.foil as FoilLook | undefined;
+  s.strokeBlank = s.blank;
+  s.blank = false;
 }
 
 function eachRow(size: number, tile: number, fn: (at: number, row: number) => void) {
@@ -305,19 +309,40 @@ function show(s: PaintSurface, channels: Iterable<Channel> = s.touched) {
   emitSurfacePaintChange();
 }
 
-const NO_MASK = new Uint8Array(0);
+/** A square of one colour is kept as that colour */
+function compact(square: Uint8ClampedArray): Uint8ClampedArray {
+  const texels = new Uint32Array(square.buffer, square.byteOffset, square.byteLength / 4);
+  return texels.every((v) => v === texels[0]) ? square.slice(0, 4) : square;
+}
+function expand(square: Uint8ClampedArray): Uint8ClampedArray {
+  if (square.length > 4) return square;
+  const out = new Uint8ClampedArray(TILE * TILE * 4);
+  new Uint32Array(out.buffer).fill(new Uint32Array(square.slice().buffer)[0]);
+  return out;
+}
+function putSquare(s: PaintSurface, id: number, c: Channel, square: Uint8ClampedArray) {
+  const from = expand(square);
+  eachRow(s.size, id, (at, row) => s[c].set(from.subarray(row, row + TILE * 4), at));
+  s.dirty.add(id);
+}
+const stepBytes = (tiles: PaintStep['tiles']) => {
+  let bytes = 0;
+  for (const tile of tiles.values()) for (const square of Object.values(tile)) bytes += square.byteLength + 64;
+  return bytes;
+};
+
+/** The stroke is done: it becomes a step in the canvas's undo list */
 function finish(s: PaintSurface) {
-  if (s.stroke && s.stroke.size === 0) s.undo.pop();
-  else s.changes += 1;
-  for (const tile of s.stroke?.values() ?? []) tile.mask = NO_MASK;
+  const { stroke } = s;
   s.stroke = null;
-  let bytes = 0, keep = 0;
-  for (let i = s.undo.length - 1; i >= 0; i--) {
-    for (const tile of s.undo[i].values()) bytes += Object.keys(tile.before).length * TILE * TILE * 4;
-    if (keep > 0 && bytes > undoBytes()) break;
-    keep += 1;
-  }
-  s.undo.splice(0, s.undo.length - keep);
+  if (stroke?.size) {
+    s.changes += 1;
+    const tiles: PaintStep['tiles'] = new Map();
+    for (const [id, { before }] of stroke) {
+      tiles.set(id, Object.fromEntries(Object.entries(before).map(([c, square]) => [c, compact(square)])));
+    }
+    canvasHistory().paint({ objId: s.objId, tiles, foil: s.strokeFoil, blank: s.strokeBlank, bytes: stepBytes(tiles) });
+  } else s.blank = s.strokeBlank;
   scheduleSave();
 }
 
@@ -333,12 +358,12 @@ function whole(target: PaintTarget, fill: (s: PaintSurface) => void) {
 let active: { s: PaintSurface; target: PaintTarget; put: ReturnType<typeof painter>; radius: number; last: V3 | null; lastUv: UVPoint | null } | null = null;
 
 export const surfacePaint3d = {
-  hasPaint: (objId: string) => surfaces.has(objId),
+  hasPaint: (objId: string) => surfaces.get(objId)?.blank === false,
   getTextures(objId: string, savedId?: string): SurfacePaintTextures | null {
     const s = surfaces.get(objId);
     if (!s && savedId) void loadSaved(objId, savedId);
     if (s && s.changes > 0 && !saveTimer && !s.stroke && Date.now() > s.retryAt) scheduleSave();
-    return s?.textures ?? null;
+    return s && !s.blank ? s.textures : null;
   },
   /** Texture pixels, for the flat view */
   pixels(target: PaintTarget) {
@@ -435,21 +460,40 @@ export const surfacePaint3d = {
     const twin = makeSurface(toId, s.size, '#ffffff', { albedo: s.albedo.slice(), look: s.look.slice(), relief: s.relief.slice() });
     twin.baseColor = s.baseColor;
     twin.textures.foil = s.textures.foil;
+    twin.blank = s.blank;
     twin.changes = 1;
   },
 
-  canUndo: (objId: string) => (surfaces.get(objId)?.undo.length ?? 0) > 0,
-  undo(objId: string): boolean {
-    const s = surfaces.get(objId);
-    if (active?.s === s) active = null;
-    const tiles = s?.undo.pop();
-    if (!s || !tiles) return false;
-    for (const [id, tile] of tiles) for (const c of CHANNELS) {
-      s.dirty.add(id);
-      const was = tile.before[c];
-      if (was) eachRow(s.size, id, (at, row) => s[c].set(was.subarray(row, row + TILE * 4), at));
-    }
+  /** Takes the stroke being drawn away again */
+  cancel() {
+    if (!active) return;
+    const { s } = active;
+    active = null;
+    for (const [id, { before }] of s.stroke ?? []) for (const c of CHANNELS) if (before[c]) putSquare(s, id, c, before[c]);
+    s.textures.foil = s.strokeFoil;
+    s.blank = s.strokeBlank;
     s.stroke = null;
+    show(s, CHANNELS);
+  },
+  /** Undo and redo: the object gets the paint in the step, the step what the object had */
+  async swap(step: PaintStep, savedId?: string): Promise<boolean> {
+    surfacePaint3d.end();
+    if (!surfaces.has(step.objId) && savedId) await loadSaved(step.objId, savedId);
+    const s = surfaces.get(step.objId);
+    if (!s) return false;
+    for (const [id, tile] of step.tiles) for (const c of CHANNELS) {
+      const next = tile[c];
+      if (!next) continue;
+      const was = new Uint8ClampedArray(TILE * TILE * 4);
+      eachRow(s.size, id, (at, row) => was.set(s[c].subarray(at, at + TILE * 4), row));
+      putSquare(s, id, c, next);
+      tile[c] = compact(was);
+    }
+    const foil = s.textures.foil;
+    s.textures.foil = step.foil as FoilLook | undefined;
+    step.foil = foil;
+    [s.blank, step.blank] = [step.blank, s.blank];
+    step.bytes = stepBytes(step.tiles);
     s.changes += 1;
     show(s, CHANNELS);
     scheduleSave();
@@ -457,8 +501,11 @@ export const surfacePaint3d = {
   },
   /** Back to how the object looked before any paint (can be undone) */
   clear(target: PaintTarget) {
-    if (!surfaces.has(target.objId)) return;
+    const s = surfaces.get(target.objId);
+    if (!s) return;
     surfacePaint3d.fill(target, { color: target.baseColor, opacity: 1, eraser: true, material: { enabled: false, metallic: 0, smoothness: 0, bump: 0, iridescence: 0, envPreset: 'studio_window', bands: 1 } });
+    s.blank = true;
+    show(s, CHANNELS);
   },
 
   /** Bind a painted 2D tangent-space normal map RGBA buffer directly onto a 3D object's normalMap */
@@ -471,6 +518,7 @@ export const surfacePaint3d = {
     normalScale = 1.0,
   ) {
     const s = ensureSurface(findPaintTarget(objId) ?? { objId, baseColor, seeds: [] });
+    s.blank = false;
     s.normalCanvas ??= document.createElement('canvas');
     s.normalCanvas.width = s.normalCanvas.height = SURFACE_TEX_SIZE;
     const ctx = s.normalCanvas.getContext('2d')!;
@@ -604,7 +652,7 @@ export function savePaint(): Promise<void> {
       if (s.changes === 0 || s.stroke || !scene3dStore.mentions(s.objId)) continue;
       const seen = s.changes;
       try {
-        const { hash } = await putModel(await pack(s), 'paint', 'paint');
+        const hash = s.blank ? undefined : (await putModel(await pack(s), 'paint', 'paint')).hash;
         s.changes -= seen;
         const old = s.savedId;
         s.savedId = hash;

@@ -2887,6 +2887,8 @@ export interface Translations {
       layerDelete: string;
       layerProps: string;
       layerOrder: string;
+      paper: string;
+      paint3d: string;
       scene3d: string;
       snapshot: string;
       pixelEdit: string;
@@ -2897,6 +2899,7 @@ export interface Translations {
     help: {
       summary: string;
       jump: string;
+      covers: string;
       memory: string;
       collab: string;
     };
@@ -5590,7 +5593,6 @@ export interface Translations {
     pictureFailed: string;
     pasteLayerNone: string;
     eraser3D: string;
-    undo3DPaint: string;
     clear3DPaint: string;
     brushSize3D: string;
     quickStartFoilCard: string;

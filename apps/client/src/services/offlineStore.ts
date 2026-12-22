@@ -21,6 +21,7 @@ import {
   getTileBounds,
   isPixelOrVectorOp,
   parseTileKey,
+  convertLayerType,
   sanitizeLayerMetaForType,
   tidyLayerModels,
   tileKey,
@@ -1681,9 +1682,10 @@ class OfflineSessionStoreImpl {
     const rec = this.ensureRecord(canvasId);
     const target = rec.layers.find((l) => l.id === layerId);
     if (!target) throw new Error('找不到該圖層');
-    const sanitized = dto.meta === undefined ? undefined : sanitizeLayerMetaForType(target.layerType, dto.meta);
+    const converted = convertLayerType(target, dto.layerType, dto.meta);
+    const sanitized = converted ? sanitizeLayerMetaForType(converted.layerType, converted.meta)
+      : dto.meta === undefined ? undefined : sanitizeLayerMetaForType(target.layerType, dto.meta);
     if (sanitized && !sanitized.ok) throw new Error(sanitized.error);
-    const rasterize = dto.layerType === 'raster' && (target.layerType === 'text' || target.layerType === 'scene3d');
     const prevIsVisible = target.isVisible;
     const prevOpacity = target.opacity;
     const prevBlendMode = target.blendMode;
@@ -1704,7 +1706,8 @@ class OfflineSessionStoreImpl {
       ...(dto.screentoneLpi !== undefined ? { screentoneLpi: dto.screentoneLpi } : {}),
       ...(dto.screentoneAngle !== undefined ? { screentoneAngle: dto.screentoneAngle } : {}),
       ...(dto.screentoneDotScale !== undefined ? { screentoneDotScale: dto.screentoneDotScale } : {}),
-      ...(rasterize ? { layerType: 'raster', meta: null } : sanitized ? { meta: sanitized.meta } : {}),
+      ...(converted ? { layerType: converted.layerType } : {}),
+      ...(sanitized ? { meta: sanitized.meta } : {}),
       updatedAt: now,
     });
     if (dto.parentId !== undefined || dto.sortOrder !== undefined) {

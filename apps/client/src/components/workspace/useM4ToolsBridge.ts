@@ -165,6 +165,8 @@ export interface UseM4ToolsBridgeDeps {
   ) => void | Promise<LayerModel | null>;
   onSelectLayer?: (layerId: string) => void;
   onUpdateLayerProps?: (layerId: string, patch: Partial<LayerModel>) => void;
+  /** Without an undo step: for what records its own */
+  sendLayerProps?: (layerId: string, patch: Partial<LayerModel>) => void | Promise<void>;
 }
 
 export function useM4ToolsBridge(deps: UseM4ToolsBridgeDeps) {
@@ -420,7 +422,7 @@ export function useM4ToolsBridge(deps: UseM4ToolsBridgeDeps) {
     const afterTiles = await changedTiles(baked, width, height, deps.tileSize(), beforeTiles);
     signal.throwIfAborted();
     // The masks come off first: pixels with the filter in them under a live filter would show it twice
-    await deps.onUpdateLayerProps?.(layerId, { meta: metaAfter });
+    await deps.sendLayerProps?.(layerId, { meta: metaAfter });
     const applied = new Set(active.map(({ id }) => id));
     const until = Date.now() + 3000;
     while (findLayer()?.meta?.filterMasks?.some(({ id }) => applied.has(id))) {

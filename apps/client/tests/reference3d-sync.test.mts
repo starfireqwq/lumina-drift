@@ -63,11 +63,11 @@ test('room sync: an empty room is seeded, changes go out, arriving ones are appl
   assert.equal(sent.length, 2);
   assert.deepEqual(JSON.parse(sent[1].json).objects[0].position, [2, 0, -4]);
 
-  // Someone else's change arrives: applied, overlay kept, not sent back, undo history dropped
+  // Someone else's change arrives: applied, overlay kept, not sent back, not an undo step
   scene3dStore.update((d) => { d.overlay.visible = true; });
   await wait(120);
   const before = sent.length;
-  assert.ok(scene3dStore.canUndo());
+  assert.ok(scene3dStore.takeCanvasChange());
   const remote = createDefaultScene(1200, 900);
   remote.objects = [createMannequin([5, 0, -2], 'B'), createProp('car', [0, 0, -8])];
   scene3dSync.receive('canvas-1', sharedScene3D(remote));
@@ -76,7 +76,7 @@ test('room sync: an empty room is seeded, changes go out, arriving ones are appl
   const now = scene3dStore.get();
   assert.deepEqual(now.objects.map((o) => o.name), ['B', 'car']);
   assert.equal(now.overlay.visible, true);
-  assert.equal(scene3dStore.canUndo(), false);
+  assert.equal(scene3dStore.takeCanvasChange(), null);
 
   // A painter linked to the ruler sees the room's lens on their camera ruler
   const mgr = RulerManager.getInstance();

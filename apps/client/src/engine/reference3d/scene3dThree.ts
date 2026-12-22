@@ -550,6 +550,8 @@ interface Entry {
   paintRevision?: number;
   paintFile?: string;
   paintChannel?: number;
+  /** The materials before any paint was put on them */
+  unpainted?: Array<{ side: THREE.Side; alphaTest: number; flatShading: boolean; roughness: number; metalness: number }>;
   color?: string;
   /** Built-in model: its skin follows the joints; `clay` is the look its texture was made for */
   figure?: FigureSkin & { asset: FigureAsset; clay?: boolean; texture: THREE.CanvasTexture | null; outline: THREE.MeshBasicMaterial; flat: THREE.MeshBasicMaterial; depth: THREE.MeshBasicMaterial; print: THREE.Mesh | null };
@@ -902,7 +904,9 @@ export class Scene3DGraph {
   }
 
   private bindPaintTextures(e: Entry, paint: SurfacePaintTextures | null, baseColor: string) {
+    const materials = [e.material, e.toonMaterial, e.unlitMaterial];
     if (paint) {
+      e.unpainted ??= materials.map(({ side, alphaTest }) => ({ side, alphaTest, flatShading: e.material.flatShading, roughness: e.material.roughness, metalness: e.material.metalness }));
       if (paint.foil) showFoil(e.material, paint.foil);
       const channel = e.bones ? 3 : 0;
       for (const map of [paint.albedoMap, paint.mrMap, paint.bumpMap, paint.normalMap]) if (map) map.channel = channel;
@@ -942,13 +946,17 @@ export class Scene3DGraph {
       }
     } else if (e.material.map !== (e.figure?.texture ?? null) || e.material.normalMap !== null) {
       const own = e.figure?.texture ?? null;
+      materials.forEach((m, i) => Object.assign(m, e.unpainted && { side: e.unpainted[i].side, alphaTest: e.unpainted[i].alphaTest }));
+      if (e.unpainted) {
+        const { flatShading, roughness, metalness } = e.unpainted[0];
+        Object.assign(e.material, { flatShading, roughness, metalness });
+      }
+      e.paintChannel = undefined;
       e.material.map = own;
       e.material.roughnessMap = null;
       e.material.metalnessMap = null;
       e.material.bumpMap = null;
       e.material.normalMap = null;
-      e.material.roughness = 0.82;
-      e.material.metalness = 0.04;
       e.material.color.set(baseColor);
       e.toonMaterial.map = own;
       e.unlitMaterial.map = own;

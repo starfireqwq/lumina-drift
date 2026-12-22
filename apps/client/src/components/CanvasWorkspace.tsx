@@ -224,6 +224,10 @@ import { BrushSideSliders, MobileBrushSliders } from './workspace/BrushSideSlide
 import { BezierMode, SelectionMode, ToolOptionsBar } from './workspace/ToolOptionsBar';
 import { LayerPropertiesDock } from './LayerPropertiesDock';
 import { LayerMetaEdits } from '../utils/layerMetaEdits';
+import { layerPropsChange, resolveLayerProps } from '../engine/layerEditHistory';
+import { useLayerEditHistory } from './workspace/useLayerEditHistory';
+import type { HistoryView } from '../engine/layerEditHistory';
+import { setCanvasHistory, type PaintStep } from '../engine/reference3d/canvasHistory';
 import { ballFromDrawer, floatFromDrawer, forgetTouchFloat, useTouchFloats } from './workspace/touchFloatStore';
 import { DockColumn, DockRow, FloatingPanels, MobilePanelSheet, type MobilePanelDef, PanelDef, ToolDockSlot } from './workspace/DockSystem';
 import { dialogPopoutWindow } from './workspace/panelPopout';
@@ -271,6 +275,7 @@ import { MaterialBrushControls } from './reference3d/MaterialBrushControls';
 import { useWorkspace3DLayers } from './workspace/useWorkspace3DLayers';
 import { MaterialLibraryPanel } from './MaterialLibraryPanel';
 import { scene3dStore } from '../engine/reference3d/scene3dStore';
+import type { Scene3D } from '../engine/reference3d/scene3d';
 import { createMannequin, createProp, newObjectId } from '../engine/reference3d/scene3d';
 import { evaluateScene3DAtFrame } from '../engine/reference3d/scene3dKeyframes';
 import { renderScenePicture } from './reference3d/pictureHost';
@@ -689,17 +694,17 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   onActivePluginToolChange,
   onRequestCreateMyLayer,
   onSelectLayer,
-  onCreateLayer,
-  onToggleLock,
-  onToggleVisibility,
+  onCreateLayer: sendCreateLayer,
+  onToggleLock: sendToggleLock,
+  onToggleVisibility: sendToggleVisibility,
   onDeleteLayer,
   onReleaseLayer,
   onClaimLayer,
   onTransferLayer,
   roomMembers = [],
   folderAccess,
-  onReorderLayer,
-  onUpdateLayerProps,
+  onReorderLayer: sendLayerOrder,
+  onUpdateLayerProps: sendLayerProps,
   onRegisterGetLayerCanvases,
   onRegisterBakeScreentone,
   onRegisterRecordLayerCreation,
@@ -1056,6 +1061,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       setLocalPaperColor(color);
     } else if (color !== null && onUpdateCanvasBgColor && (isOffline || isAdmin)) {
       setLocalPaperColor(null);
+      if (canvas) recordPaper(canvas.bgColor, color);
       void onUpdateCanvasBgColor(color);
     }
   };
@@ -1997,7 +2003,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     }
   }, []);
   const shortcutActionsRef = useRef({
-    createLayer: onCreateLayer,
+    createLayer: sendCreateLayer,
     deleteLayer: (_layerId: string) => {},
     selectTool: (_tool: ToolType) => {},
     holdEyedropper: (_on: boolean): boolean => false,
@@ -2074,6 +2080,18 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   }, [t, warn]);
 
   const scopedUndoRef = useRef(new ScopedUndoManager());
+  // What the painter changes about layers goes out through these and can be undone. Undo itself, and what
+  // records a step of its own, uses the `send…` ones.
+  const {
+    onCreateLayer, onUpdateLayerProps, onReorderLayer, onToggleLock, onToggleVisibility, asOneStep, currentGroup, recordLayerProps, recordPaper, viewOf: historyViewOf,
+  } = useLayerEditHistory({
+    layersRef, scopedUndoRef,
+    sendCreateLayer, sendLayerProps, sendLayerOrder, sendToggleLock, sendToggleVisibility,
+    canManageLayer: (layer) => canManageLayer(layer),
+    userId: () => userRef.current?.id || user?.id || 'guest',
+    onChange: () => updateUndoRedoState(),
+    view: () => historyView(),
+  });
   const autoActionBusyRef = useRef(false);
   const autoActionContextRef = useRef<{
     canvasId: string; lm: LayerManager; undo: ScopedUndoManager; userId: string; signal?: AbortSignal;
@@ -2375,7 +2393,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   const { alignTargets, distributeTargets } = useLayerAlign(toolCtx, {
     layersRef,
     applyVectorPayload,
-    updateLayerMeta: (layerId, meta) => { void onUpdateLayerProps?.(layerId, { meta }); },
+    updateLayerMeta: (layerId, meta) => { void sendLayerProps?.(layerId, { meta }); },
     onVectorStrokesChanged: (layerId) => {
       if (activeLayerRef.current?.id === layerId) {
         setVectorStrokesList(vectorEngineRef.current?.getStrokes(layerId) ?? []);
@@ -3755,13 +3773,24 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   };
 
   const applyLayerProps = async (layerId: string, props: LayerPropsSnapshot) => {
-    if (!onUpdateLayerProps) return false;
-    await onUpdateLayerProps(layerId, props);
+    if (!sendLayerProps) return false;
+    if (props.metaPatch) {
+      const props_ = resolveLayerProps(layersRef.current.find((layer) => layer.id === layerId), props);
+      await sendLayerProps(layerId, props_ as Partial<LayerModel>);
+      const landed = () => {
+        const live = layersRef.current.find((layer) => layer.id === layerId);
+        return Boolean(live) && !layerPropsChange(live!, props_ as Partial<LayerModel>);
+      };
+      // A room may tidy the settings it is sent, so a difference that stays is not a failure
+      for (let i = 0; i < 30 && !landed(); i++) await new Promise((resolve) => setTimeout(resolve, 50));
+      return layersRef.current.some((layer) => layer.id === layerId);
+    }
+    await sendLayerProps(layerId, props as Partial<LayerModel>);
     return waitForLayerState(() => {
       const live = layersRef.current.find((layer) => layer.id === layerId);
       return Boolean(live && Object.entries(props).every(([key, value]) => key === 'meta'
         ? (live.meta?.paletteColor ?? null) === (props.meta?.paletteColor ?? null)
-        : live[key as keyof LayerPropsSnapshot] === value));
+        : live[key as keyof LayerModel] === value));
     });
   };
 
@@ -5654,7 +5683,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     };
   };
 
-  const layoutDeps = { layersRef, canManageLayer: (l: LayerModel) => canManageLayer(l), onUpdateLayerProps, onReorderLayer, waitForLayerState };
+  const layoutDeps = { layersRef, canManageLayer: (l: LayerModel) => canManageLayer(l), onUpdateLayerProps: sendLayerProps, onReorderLayer: sendLayerOrder, waitForLayerState };
   /** A layer came back under a new id: its undo history and the snapshots follow it */
   const followNewLayerId = (oldId: string, newId: string) => {
     scopedUndoRef.current.remapLayer(oldId, newId);
@@ -5685,7 +5714,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     const wantedParent = place && place.parentId !== undefined ? place.parentId : model.parentId;
     // The folder it was in can be gone
     const parentId = model.layerType === 'mask' || layersRef.current.some((l) => l.id === wantedParent) ? wantedParent : null;
-    const created = await onCreateLayer?.(model.name, model.blendMode, model.layerType, belowId, parentId, {
+    const created = await sendCreateLayer?.(model.name, model.blendMode, model.layerType, belowId, parentId, {
       meta: model.meta ?? null,
       select: false,
       ...(place?.under ? { belowLayerId: place.under } : {}),
@@ -5699,7 +5728,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       const idx = asc.indexOf(aboveSibling.id);
       if (idx >= 0) {
         asc.splice(idx, 0, created.id);
-        await onReorderLayer?.(created.id, 0, asc);
+        await sendLayerOrder?.(created.id, 0, asc);
       }
     }
     if (item) {
@@ -5721,11 +5750,11 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       for (const k of ['opacity', 'isVisible', 'clipToBelow', 'alphaLocked', 'isLocked', 'isPublic', 'aclMode', 'screentoneEnabled', 'screentoneLpi', 'screentoneAngle', 'screentoneDotScale'] as const) {
         if (after[k] !== before[k]) Object.assign(props, { [k]: before[k] });
       }
-      if (Object.keys(props).length) await onUpdateLayerProps?.(after.id, props);
+      if (Object.keys(props).length) await sendLayerProps?.(after.id, props);
     };
     await restoreProps(model, created);
     if (mask) {
-      const m = await onCreateLayer?.(mask.model.name, mask.model.blendMode, 'mask', created.id, created.id, { meta: mask.model.meta ?? null, select: false });
+      const m = await sendCreateLayer?.(mask.model.name, mask.model.blendMode, 'mask', created.id, created.id, { meta: mask.model.meta ?? null, select: false });
       const mItem = m && (await waitForLayerItem(m.id));
       if (m && mItem) {
         if (mask.tiles.length) {
@@ -5775,12 +5804,12 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     for (const { id, meta } of repeats) {
       const to = idMap.get(meta.cel.ref);
       relinked.add(id);
-      if (to && to !== meta.cel.ref) await onUpdateLayerProps?.(id, { meta: { ...meta, cel: { ...meta.cel, ref: to } } });
+      if (to && to !== meta.cel.ref) await sendLayerProps?.(id, { meta: { ...meta, cel: { ...meta.cel, ref: to } } });
     }
     // Repeats elsewhere (a single cel deleted and brought back)
     for (const l of layersRef.current) {
       const ref = l.meta?.cel?.ref;
-      if (ref && idMap.has(ref) && !relinked.has(l.id) && canManageLayer(l)) await onUpdateLayerProps?.(l.id, { meta: { ...l.meta, cel: { ...l.meta?.cel, ref: idMap.get(ref) } } });
+      if (ref && idMap.has(ref) && !relinked.has(l.id) && canManageLayer(l)) await sendLayerProps?.(l.id, { meta: { ...l.meta, cel: { ...l.meta?.cel, ref: idMap.get(ref) } } });
     }
     return created;
   };
@@ -5834,8 +5863,17 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     undoQueueRef.current = queued.then(() => {}, (error) => console.warn('[undo] Could not apply history action:', error));
     return queued;
   };
-  const handleScopedUndo = () => { if (!autoActionBusyRef.current && !canvasBusyLock.isLocked()) void queueHistoryAction(undoNow, 'undo'); };
-  const handleScopedRedo = () => { if (!autoActionBusyRef.current && !canvasBusyLock.isLocked()) void queueHistoryAction(redoNow, 'redo'); };
+  /** A 3D change of a moment ago is still on its way into the list */
+  const settleHistory = async () => {
+    await settle3DChanges();
+    await new Promise<void>(whenToolCommitsDone);
+  };
+  const handleScopedUndo = () => {
+    if (!autoActionBusyRef.current && !canvasBusyLock.isLocked()) void queueHistoryAction(async () => { await settleHistory(); await undoNow(); }, 'undo');
+  };
+  const handleScopedRedo = () => {
+    if (!autoActionBusyRef.current && !canvasBusyLock.isLocked()) void queueHistoryAction(async () => { await settleHistory(); await redoNow(); }, 'redo');
+  };
   /** 歷史紀錄: undo / redo step by step up to the clicked row (each step checked, see runHistoryJump) */
   const handleHistoryJump = (plan: HistoryJumpPlan) => {
     if (autoActionBusyRef.current || canvasBusyLock.isLocked() || plan.direction === 'none' || plan.steps <= 0) return;
@@ -5845,6 +5883,17 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         (direction, expectedId) => (direction === 'undo' ? undoNow(undefined, expectedId) : redoNow(expectedId)));
     }, plan.direction);
   };
+  setCanvasHistory({
+    canUndo: historyCanUndo, canRedo: canRedoState, undo: handleScopedUndo, redo: handleScopedRedo,
+    paint: (paint3d) => {
+      scopedUndoRef.current.push({
+        opId: `op_paint3d_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`, userId: userRef.current?.id || user?.id || 'guest',
+        layerId: scene3dStore.layerOf(paint3d.objId) ?? '', opType: 'PAINT3D', beforeTiles: [], afterTiles: [], timestamp: Date.now(), paint3d,
+      });
+      updateUndoRedoState();
+    },
+    mentions: (quoted) => [scopedUndoRef.current, ...undoByCanvasRef.current.values()].some((undo) => undo.scenesMention(quoted)),
+  });
   const deleteLayerInHistory = async (layerId: string, merge?: RemovedLayer): Promise<boolean> => {
     const target = layersRef.current.find((l) => l.id === layerId);
     if (!target || !onDeleteLayer) return false;
@@ -5878,6 +5927,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       opId: `op_del_layer_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       userId: userRef.current?.id || user?.id || 'guest',
       layerId: target.id,
+      groupId: currentGroup(),
       opType: 'LAYER_DELETE',
       beforeTiles: [],
       afterTiles: [],
@@ -5911,10 +5961,33 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   };
   const isPropsOnlyOp = (op: ScopedUndoOp) => !op.beforeTiles.length && !op.afterTiles.length &&
     !op.layerCreated && !op.layerRemoved && op.metaBefore === undefined && op.metaAfter === undefined;
+  /** Undo and redo of a stroke on a 3D object */
+  const swap3DPaint = async (op: ScopedUndoOp) => {
+    const step = op.paint3d as PaintStep;
+    const { surfacePaint3d } = await import('../engine/reference3d/surfacePaint3d');
+    await surfacePaint3d.swap(step, scene3dStore.paintFileOf(step.objId));
+    scopedUndoRef.current.resize(op);
+    const layer = op.layerId ? layersRef.current.find((l) => l.id === op.layerId && l.layerType === 'scene3d') : undefined;
+    if (layer) await bake3DLayerToCache(layer);
+  };
+  const historyView = (): HistoryView => ({ layerId: activeLayerRef.current?.id ?? null, time: animEngineRef.current?.getTime() ?? 0 });
+  /** After a step on the layers or the timeline: the frame, and the layer when some came or went, from before it */
+  const showHistoryView = (view: HistoryView | null | undefined, ops: ScopedUndoOp[]) => {
+    if (!view || ops.some((op) => op.beforeTiles.length && !op.layerCreated)) return; // strokes show their own frame
+    const engine = animEngineRef.current;
+    if (engine && !engine.getIsPlaying() && engine.getTime() !== view.time) {
+      skipSelectShownRef.current = true;
+      engine.goTo(view.time);
+      skipSelectShownRef.current = false;
+    }
+    if (view.layerId && ops.some((op) => op.layerCreated || op.layerRemoved) && layersRef.current.some((l) => l.id === view.layerId)) onSelectLayer?.(view.layerId);
+  };
   const undoNow = async (requiredGroupId?: string, expectedStepId?: string) => {
     const effectiveUserId = userRef.current?.id || user?.id || 'guest';
     const ops = scopedUndoRef.current.undoGroup(effectiveUserId, (layerId, candidate, group) => {
       if (candidate?.layoutBefore) return !isGuest && !isCanvasViewer;
+      if (candidate?.paperBefore !== undefined) return isOffline || isAdmin;
+      if (!layerId && (candidate?.opType === 'SCENE3D' || candidate?.opType === 'PAINT3D')) return true;
       if (
         candidate?.selectionBefore !== undefined &&
         !candidate.beforeTiles.length &&
@@ -5932,6 +6005,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         (isOffline && !isP2PRoomActive && candidate?.opType === 'LAYER_DELETE') || canEditPixels(target)));
     }, requiredGroupId, expectedStepId);
 
+    if (ops[0]) ops[0].viewAfter = historyView();
     let totalConflicts = 0;
     const undoSingleOp = async (op: ScopedUndoOp) => {
       if (op.selectionBefore !== undefined) {
@@ -5940,6 +6014,12 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       }
 
       if (op.layoutBefore) return applyLayerLayout(layoutDeps, op.layoutBefore);
+      if (op.paperBefore !== undefined) return void await onUpdateCanvasBgColor?.(op.paperBefore);
+      if (op.paint3d) return swap3DPaint(op);
+      if (op.opType === 'SCENE3D' && !op.layerId) {
+        if (canvas) scene3dStore.applyCanvasChange(canvas.id, op.sceneAfter as Scene3D, op.sceneBefore as Scene3D);
+        return;
+      }
       if (op.opType === 'SCENE3D') {
         // What was changed in the scene since comes back with redo
         if (op.sceneBefore && canvas) op.sceneAfter = await scene3dStore.swapLayerScene(canvas.id, op.layerId, op.sceneBefore, canvas.width, canvas.height, op.sceneKeepsPaint) ?? op.sceneAfter;
@@ -5955,10 +6035,19 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       // A new group that layers were put into since: only the group goes, its layers stay
       if (op.layerCreated) {
         const live = layersRef.current.find((layer) => layer.id === op.layerId);
+        // Whatever the action put on it without an op of its own
+        const content = live && !op.afterTiles.length && live.layerType !== 'group' && live.layerType !== 'adjustment'
+          ? await snapshotLayerContent(live) : null;
         const deleted = await onDeleteLayer?.(op.layerId, { keepContents: true });
         if (deleted === false) scopedUndoRef.current.rollbackGroup([op], true);
         else {
           if (live) op.layerCreated.model = live;
+          if (content) {
+            op.afterTiles = content.tiles;
+            if (content.strokes?.length) op.vectorAddedStrokes = content.strokes;
+            op.provisional = false;
+            scopedUndoRef.current.resize(op);
+          }
           undoneLayerIdsRef.current.add(op.layerId);
         }
         return;
@@ -5983,8 +6072,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       ) {
         if (op.opType === 'ADJUSTMENT') {
           await adjustmentSavesRef.current.get(op.layerId)?.write;
-          await onUpdateLayerProps?.(op.layerId, { meta: op.metaBefore });
-        } else onUpdateLayerProps?.(op.layerId, { meta: op.metaBefore });
+          await sendLayerProps?.(op.layerId, { meta: op.metaBefore });
+        } else sendLayerProps?.(op.layerId, { meta: op.metaBefore });
         return;
       }
 
@@ -6010,7 +6099,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
           const lm = layerManagerRef.current;
           await mergeForUndo(op, op.beforeTiles, op.afterTiles, (undoTiles, conflicts, before, historyTiles, decoded) => {
             totalConflicts += conflicts;
-            if (op.metaBefore !== undefined) onUpdateLayerProps?.(op.layerId, { meta: op.metaBefore });
+            if (op.metaBefore !== undefined) sendLayerProps?.(op.layerId, { meta: op.metaBefore });
             // Restore reverse diff tiles locally
             lm.applyTiles(op.layerId, undoTiles, undefined, decoded);
 
@@ -6046,6 +6135,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         throw error;
       }
     }
+    showHistoryView(historyViewOf(ops[0]?.groupId), ops);
     warnUndoConflicts(totalConflicts);
     updateUndoRedoState();
   };
@@ -6055,6 +6145,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     const effectiveUserId = userRef.current?.id || user?.id || 'guest';
     const ops = scopedUndoRef.current.redoGroup(effectiveUserId, (layerId, candidate) => {
       if (candidate?.layoutAfter) return !isGuest && !isCanvasViewer;
+      if (candidate?.paperAfter !== undefined) return isOffline || isAdmin;
+      if (!layerId && (candidate?.opType === 'SCENE3D' || candidate?.opType === 'PAINT3D')) return true;
       if (undoneLayerIdsRef.current.has(layerId)) return true; // a layer undo took away
       if (
         candidate?.selectionAfter !== undefined &&
@@ -6081,10 +6173,18 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       }
 
       if (op.layoutAfter) return applyLayerLayout(layoutDeps, op.layoutAfter);
+      if (op.paperAfter !== undefined) return void await onUpdateCanvasBgColor?.(op.paperAfter);
+      if (op.paint3d) return swap3DPaint(op);
+      if (op.opType === 'SCENE3D' && !op.layerId) {
+        if (canvas) scene3dStore.applyCanvasChange(canvas.id, op.sceneBefore as Scene3D, op.sceneAfter as Scene3D);
+        return;
+      }
       if (op.opType === 'SCENE3D') {
         if (op.sceneAfter && canvas) {
           const before = await scene3dStore.swapLayerScene(canvas.id, op.layerId, op.sceneAfter, canvas.width, canvas.height, op.sceneKeepsPaint);
           if (op.sceneBefore && before) op.sceneBefore = before;
+          // Made ordinary pixels in the same step: no scene goes with it any more
+          if (ops.some((o) => o.propsAfter?.layerType === 'raster' && o.layerId === op.layerId)) scene3dStore.deleteLayer(op.layerId);
         }
         return;
       }
@@ -6135,8 +6235,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         !op.vectorAddedStrokes
       ) {
         if (op.opType === 'ADJUSTMENT') {
-          await onUpdateLayerProps?.(op.layerId, { meta: op.metaAfter });
-        } else onUpdateLayerProps?.(op.layerId, { meta: op.metaAfter });
+          await sendLayerProps?.(op.layerId, { meta: op.metaAfter });
+        } else sendLayerProps?.(op.layerId, { meta: op.metaAfter });
         return;
       }
 
@@ -6156,7 +6256,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
           const lm = layerManagerRef.current;
           await mergeForUndo(op, op.afterTiles, op.beforeTiles, (redoTiles, conflicts, before, historyTiles, decoded) => {
             totalConflicts += conflicts;
-            if (op.metaAfter !== undefined) onUpdateLayerProps?.(op.layerId, { meta: op.metaAfter });
+            if (op.metaAfter !== undefined) sendLayerProps?.(op.layerId, { meta: op.metaAfter });
             lm.applyTiles(op.layerId, redoTiles, undefined, decoded);
 
             const vectorOp = op.vectorStroke || op.vectorRemovedStrokes || op.vectorAddedStrokes;
@@ -6188,6 +6288,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         throw error;
       }
     }
+    showHistoryView(ops.find((op) => op.viewAfter)?.viewAfter, ops);
     warnUndoConflicts(totalConflicts);
     updateUndoRedoState();
   };
@@ -6264,10 +6365,11 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   const layerMetaEditsRef = useRef<LayerMetaEdits | null>(null);
   layerMetaEditsRef.current ??= new LayerMetaEdits();
   const updateLayerPropsFromPanel = (layerId: string, props: Partial<LayerModel>) => {
-    if (autoActionBusyRef.current || canvasBusyLock.isLocked() || !onUpdateLayerProps) return;
+    if (autoActionBusyRef.current || canvasBusyLock.isLocked() || !sendLayerProps) return;
     const layer = layersRef.current.find((entry) => entry.id === layerId);
+    recordLayerProps(layerId, props);
     const edit = props.meta ? layerMetaEditsRef.current!.begin(layerId, layer?.meta, props.meta) : null;
-    const result = onUpdateLayerProps(layerId, edit ? { ...props, meta: edit.meta as LayerModel['meta'] } : props);
+    const result = sendLayerProps(layerId, edit ? { ...props, meta: edit.meta as LayerModel['meta'] } : props);
     if (edit) void Promise.resolve(result).then(edit.done, edit.done);
     if (layer && canManageLayer(layer)) {
       if (props.blendMode !== undefined && props.blendMode !== layer.blendMode) {
@@ -7274,18 +7376,18 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     return String(n);
   };
   const canAddCel = (folder: LayerModel | null) => Boolean(folder && !isGuest && !isCanvasViewer && folderAccess.canAdd(folder));
-  const createAnimationFolder = async () => {
+  const createAnimationFolder = asOneStep(async () => {
     if (!onCreateLayer || canvasBusyLock.isLocked()) return;
     const fps = animationEngine?.getFps() ?? 12; // a new track plays at the same speed as the others
     const folder = await onCreateLayer(`動畫 ${animFolders.length + 1}`, 'normal', 'group', null, null, { meta: { animation: { fps } }, select: false });
     if (folder) await onCreateLayer('1', 'normal', 'raster', folder.id, folder.id);
-  };
+  });
   /**
    * A new track with the same timing as `folderId` and nothing drawn: one empty cel for each cel
    * (same holds, gaps and clip breaks), reuses pointing at the new track's own cels, blank frames
    * kept. For colour, shadow or effect passes over a finished animation. One undo step.
    */
-  const duplicateTrackAsBlank = async (folderId: string) => {
+  const duplicateTrackAsBlank = asOneStep(async (folderId: string) => {
     const source = layersRef.current.find((l) => l.id === folderId);
     if (!onCreateLayer || !source || canvasBusyLock.isLocked()) return;
     const entries = celEntriesOf(layersRef.current, folderId);
@@ -7333,7 +7435,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     }
     const firstCel = copies.values().next().value;
     if (firstCel) onSelectLayer?.(firstCel);
-  };
+  });
   // 順移 (ripple): on, a new / deleted cel moves everything after it; off (the default, as in CSP),
   // its neighbours give or take the frames so later cels keep their timing. A viewer's own setting.
   const [animRipple, setAnimRipple] = useState(() => {
@@ -7438,7 +7540,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     onSelectLayer?.(copies.get(activeLayerRef.current?.id ?? '') ?? drawable ?? root.id);
     return root;
   };
-  const addAnimationFrame = async () => {
+  const addAnimationFrame = asOneStep(async () => {
     if (!onCreateLayer || !animFolder) return;
     if (!canAddCel(animFolder)) return warn('這個動畫資料夾沒有共用，只有建立者能加格。');
     const time = animationEngine?.getTime() ?? 0;
@@ -7468,8 +7570,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     const after = here?.id ?? animEntries[animEntries.length - 1]?.id ?? folderId;
     const hold = animRipple ? null : roomWithoutRipple();
     await make(after, hold);
-  };
-  const duplicateAnimationFrame = async () => {
+  });
+  const duplicateAnimationFrame = asOneStep(async () => {
     const src = currentAnimEntry().entry;
     const srcLayer = src && layersRef.current.find((l) => l.id === src.id);
     const srcItem = srcLayer && layerManagerRef.current?.getLayerItem(srcLayer.id);
@@ -7488,7 +7590,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     if (tiles.length) lm.applyTiles(created.id, tiles);
     recordLayerCreation(created, tiles);
     commitTilePatch(created.id, tiles, false, '動畫：複製影格');
-  };
+  });
   /** Shows a cel again without copying it (an empty group pointing at it: editing the cel changes every repeat) */
   const reuseAnimationCel = async (celId: string) => {
     const target = layersRef.current.find((l) => l.id === celId);
@@ -7503,7 +7605,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
    * A blank frame: an empty group with ref '' (no textures), so this track shows nothing there, in
    * playback and in exported files alike. Placed like a new cel (at the playhead, or past the end).
    */
-  const addBlankAnimationFrame = async () => {
+  const addBlankAnimationFrame = asOneStep(async () => {
     if (!onCreateLayer || !animFolder) return;
     if (!canAddCel(animFolder)) return warn('這個動畫資料夾沒有共用，只有建立者能加格。');
     const folderId = animFolder.id;
@@ -7520,7 +7622,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     const after = currentAnimEntry().entry?.id ?? animEntries[animEntries.length - 1]?.id ?? folderId;
     const hold = animRipple ? null : roomWithoutRipple();
     await createLayerWithUndo(BLANK_CEL_NAME, 'normal', 'group', after, folderId, { meta: blankMeta(hold) });
-  };
+  });
   const entryLayer = (id: string | undefined) => (id ? layersRef.current.find((l) => l.id === id) : undefined);
   const setEntryHold = (entryId: string | undefined, hold: number) => {
     const layer = entryLayer(entryId);
@@ -7541,13 +7643,13 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   } = useTimelineClipOps({
     canvas, layersRef, layerManagerRef, tileEngineRef, animEngineRef, animFolder, animTimelineLength, t, warn,
     canAddCel, entryLayer, buildNewCelMeta, mirrorPersonalCelColor, createLayerWithUndo, deleteLayerWithUndo,
-    recordLayerCreation, waitForLayerItem, waitForLayerModels, commitTilePatch, setIsAnimationTimelineOpen,
+    recordLayerCreation, asOneStep, waitForLayerItem, waitForLayerModels, commitTilePatch, setIsAnimationTimelineOpen,
     onCreateLayer, onReorderLayer, onSelectLayer, onUpdateLayerProps,
     // Timeline handlers read these callbacks after the workspace has rendered.
     get canManageLayer() { return canManageLayer; },
     get stampImportedImage() { return stampImportedImage; },
   });
-  const deleteAnimationFrame = async () => {
+  const deleteAnimationFrame = asOneStep(async () => {
     const { index, entry } = currentAnimEntry();
     const layer = entryLayer(entry?.id);
     const folderId = animFolder?.id;
@@ -7572,8 +7674,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       if (heir) setEntryHold(heir.id, Math.min(MAX_HOLD, heir.hold + liveEntries[liveIndex].hold));
       else warn('前後的格是別人的，沒辦法接手格數：後面的格往前移。', 3000);
     }
-    void deleteLayerWithUndo(entry.id);
-  };
+    await deleteLayerWithUndo(entry.id);
+  });
   const moveAnimationFrame = (direction: -1 | 1) => {
     const { index, entry } = currentAnimEntry();
     const other = animEntries[index + direction];
@@ -8252,7 +8354,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   const commitAdjustmentDialog = (sequence: number, adjustment: LayerAdjustment, addKey = false) => {
     if (autoActionBusyRef.current || adjustmentEditorRef.current?.sequence !== sequence) return;
     const layer = liveAdjustmentEditorLayer(sequence);
-    if (!layer || !canManageLayer(layer) || !onUpdateLayerProps) return closeAdjustmentDialog();
+    if (!layer || !canManageLayer(layer) || !sendLayerProps) return closeAdjustmentDialog();
     const op = buildAdjustmentEditUndo(layer, adjustment, userRef.current?.id ?? user?.id ?? 'guest',
       t.layers.adjustment.undo, `op_adjustment_${crypto.randomUUID()}`, Date.now(),
       { frame: adjustmentEditorRef.current.frame, force: addKey });
@@ -8265,7 +8367,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     scopedUndoRef.current.push(op);
     updateUndoRedoState();
     const saves = adjustmentSavesRef.current;
-    const write = Promise.resolve().then(() => onUpdateLayerProps(layer.id, { meta: op.metaAfter })).catch(() => {
+    const write = Promise.resolve().then(() => sendLayerProps(layer.id, { meta: op.metaAfter })).catch(() => {
       if (saves.get(layer.id)?.write === write) clearAdjustmentSave(layer.id);
     });
     const timer = window.setTimeout(() => {
@@ -8335,19 +8437,19 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       desc: '關鍵影格變換',
     });
     updateUndoRedoState();
-    onUpdateLayerProps?.(layerId, { meta: metaAfter });
+    sendLayerProps?.(layerId, { meta: metaAfter });
   };
 
   /** Timeline edits of an adjustment layer's keys (move, easing, delete); `adjustment` follows the current frame */
   const updateAdjustmentKeys = (layerId: string, keys: AdjustmentKey[]) => {
     const target = layersRef.current.find((l) => l.id === layerId);
-    if (!target || target.layerType !== 'adjustment' || !canManageLayer(target) || !onUpdateLayerProps) return;
+    if (!target || target.layerType !== 'adjustment' || !canManageLayer(target) || !sendLayerProps) return;
     const op = buildAdjustmentKeysUndo(target, keys, workspaceRuntimeStore.getAnimFrame(), userRef.current?.id || user?.id || 'guest',
       t.layers.adjustment.keysUndo, `op_adjkeys_${crypto.randomUUID()}`, Date.now());
     if (!op) return;
     scopedUndoRef.current.push(op);
     updateUndoRedoState();
-    onUpdateLayerProps(layerId, { meta: op.metaAfter });
+    sendLayerProps(layerId, { meta: op.metaAfter });
   };
 
   const handleKeyframePreviewChange = (next: EvaluatedTransform | null) => {
@@ -8585,7 +8687,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     }).catch(() => warn(t.layers.mergeFailed));
   };
   /** 群組: a new group (inside the layers' common group, so groups nest) holding these layers */
-  const groupLayers = async (ids: string[], opts?: { name?: string; meta?: LayerMeta }): Promise<LayerModel | null> => {
+  const groupLayers = asOneStep(async (ids: string[], opts?: { name?: string; meta?: LayerMeta }): Promise<LayerModel | null> => {
     const current = tidyLayerModels(layersRef.current).layers;
     const ls = filterTopLevelSelectedLayers(current, ids);
     if (!ls.length || !onCreateLayer) return null;
@@ -8608,7 +8710,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     await Promise.resolve(onReorderLayer?.(group.id, 0, ascendingIds));
     onSelectLayer?.(group.id);
     return group;
-  };
+  });
 
   // ---------- 多鏡頭專案: shot strip actions ----------
   const canEditShots = !isCanvasViewer && !isGuest;
@@ -8744,7 +8846,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     layersRef, layerManagerRef, scopedUndoRef, userRef, t, warn,
     onCreateLayer, onUpdateLayerProps, onReorderLayer, onSelectLayer,
     snapshotLayerTiles: async (l) => (await snapshotLayerContent(l)).tiles,
-    waitForLayerItem, commitTilePatch, updateUndoRedoState, trackAutoActionEdit,
+    waitForLayerItem, commitTilePatch, updateUndoRedoState, trackAutoActionEdit, asOneStep,
   });
   const m4Tools = useM4ToolsBridge({
     canvasId: canvas?.id ?? 'default',
@@ -8765,6 +8867,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     onCreateLayer,
     onSelectLayer,
     onUpdateLayerProps,
+    sendLayerProps,
   });
   const snapshots = useCanvasSnapshots({
     ...layoutDeps,
@@ -8813,7 +8916,9 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     canManageLayer,
     isTransforming: (id) => transformLayerIdRef.current === id,
     onCreateLayer: onCreateLayer ? (...args) => onCreateLayer(...args) : undefined,
-    onUpdateLayerProps,
+    asOneStep,
+    // It records its own steps, and bakes in the background
+    onUpdateLayerProps: sendLayerProps,
     onSelectLayer,
     deleteLayer: (id) => deleteLayerWithUndo(id),
     addMaskFromSelection: async (id) => {
@@ -8937,7 +9042,19 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     toggle3DLayerExport,
     rasterize3DLayer,
     split3DToLayers,
+    settle3DChanges, bake3DLayerToCache,
   } = useWorkspace3DLayers({
+    asOneStep,
+    onSceneChange: (change) => {
+      const same = scopedUndoRef.current.latestStep();
+      const open = same.groupId === change.id ? same.ops.find((op) => op.opType === 'SCENE3D' && !op.layerId) : undefined;
+      if (open) { open.sceneAfter = change.after; scopedUndoRef.current.touch(open); } // the same drag, longer
+      else scopedUndoRef.current.push({
+        opId: `${change.id}_${Math.random().toString(36).slice(2, 6)}`, userId: userRef.current?.id || user?.id || 'guest', layerId: '', groupId: change.id,
+        opType: 'SCENE3D', beforeTiles: [], afterTiles: [], timestamp: Date.now(), sceneBefore: change.before, sceneAfter: change.after,
+      });
+      updateUndoRedoState();
+    },
     canvas,
     layers,
     activeLayer,
@@ -8949,6 +9066,10 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     waitForLayerItem,
     stampImportedImage,
     replace3DPicture,
+    onRasterized: (layerId, scene) => scopedUndoRef.current.push({
+      opId: `op_raster3d_${Date.now()}`, userId: userRef.current?.id || user?.id || 'guest', layerId, groupId: currentGroup(),
+      opType: 'SCENE3D', labelKey: 'layerProps', beforeTiles: [], afterTiles: [], timestamp: Date.now(), sceneBefore: scene, sceneAfter: scene, sceneKeepsPaint: true,
+    }),
     onOpen3DPanel: () => openPanelOrDrawer('reference3d'),
   });
 
@@ -9128,7 +9249,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     canvas, layersRef, displayLayersRef, activeLayerRef, layerManagerRef, tileEngineRef, scopedUndoRef,
     userRef, user, transformLayerIdRef, currentCanvasRole, isGuest, isCanvasViewer, brushProps, t,
     warn, canEditPixels, cancelTransform, waitForLayerItem, updateUndoRedoState, commitTilePatch,
-    onCreateLayer, onSelectLayer, onUpdateLayerProps,
+    onCreateLayer, onSelectLayer, onUpdateLayerProps: sendLayerProps,
   });
 
   const { alignTargetsList, alignBusy } = useWorkspaceAlignTargets({
@@ -9813,7 +9934,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     });
   };
 
-  const bake3DKeyframesToTrack = async (): Promise<boolean> => {
+  const bake3DKeyframesToTrack = asOneStep(async (): Promise<boolean> => {
     const baseScene = scene3dStore.get();
     const kfs = baseScene.keyframes;
     if (!kfs || kfs.length === 0 || !onCreateLayer || canvasBusyLock.isLocked()) return false;
@@ -9852,7 +9973,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     } finally {
       busy.release();
     }
-  };
+  });
 
   const alignDocked = !isTouchCanvasMode && (!floatsAllowed || dockLayout.panels.align.place !== 'float');
   const filterDocked = !isTouchCanvasMode && (!floatsAllowed || dockLayout.panels.filters.place !== 'float');
@@ -10351,7 +10472,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       ),
     },
   ];
-  const createShotsFromStoryboard = async () => {
+  const createShotsFromStoryboard = asOneStep(async () => {
     if (!canvas || !canEditShots || !onCreateLayer || autoActionBusyRef.current || canvasBusyLock.isLocked()) return;
     const pending = storyboardDoc.cuts.filter((c) => !storyboardShotLinks[c.id]);
     if (!pending.length) return;
@@ -10394,7 +10515,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     }
     if (firstId) switchShot(firstId);
     warn(t.shots.madeFromStoryboard.replace('{n}', String(made)), 3000);
-  };
+  });
 
   // 多鏡頭 ↔ 一般 .lumina
   const exportShotAsLumina = async (shotId: string) => {
@@ -10426,7 +10547,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     rest.splice(rest.indexOf(lastBlock[lastBlock.length - 1]) + 1, 0, ...block);
     await Promise.resolve(onReorderLayer?.(shotId, 0, [...rest].reverse().map((l) => l.id)));
   };
-  const duplicateShot = async (shotId: string) => {
+  const duplicateShot = asOneStep(async (shotId: string) => {
     const shot = layersRef.current.find((l) => l.id === shotId);
     if (!shot || !canEditShots || autoActionBusyRef.current || canvasBusyLock.isLocked()) return;
     try {
@@ -10443,7 +10564,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     } catch (err) {
       warn(err instanceof Error ? err.message : String(err), 4000);
     }
-  };
+  });
   const importLuminaAsShot = () => {
     if (!canvas || !canEditShots || canvasBusyLock.isLocked()) return;
     const input = document.createElement('input');

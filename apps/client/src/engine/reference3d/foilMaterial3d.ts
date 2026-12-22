@@ -51,7 +51,9 @@ float foldRoom(float v) { float t = mod((v - 0.2) / 0.5, 2.0); return 0.2 + 0.5 
 `;
 
 // Texture parts: look = rainbow, roughness, metal; relief = height, crease strength, foil or not
+// (nothing to read while the object has no paint: undo can take it off and put it back)
 const MAIN = /* glsl */`
+#if defined( USE_BUMPMAP ) && defined( USE_ROUGHNESSMAP ) && defined( USE_MAP )
 {
   vec3 leaf = texture2D(bumpMap, vBumpMapUv).rgb;
   if (leaf.b > 0.004) {
@@ -80,6 +82,7 @@ const MAIN = /* glsl */`
     outgoingLight = mix(outgoingLight, metal + reflectedLight.directSpecular * 0.35, leaf.b);
   }
 }
+#endif
 #include <opaque_fragment>`;
 
 /** Teaches a painted object's material to show foil */
