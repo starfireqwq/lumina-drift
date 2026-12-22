@@ -404,7 +404,7 @@ async function verifyColorDropDesktop(page, layerId) {
 
 async function verifyDesktopBookmarks(page) {
   const strip = page.locator('[role="group"][aria-label="筆刷大小與不透明度"]');
-  const sizeBox = strip.getByLabel('筆刷大小（輸入數值）');
+  const sizeBox = strip.getByLabel(/（輸入數值）$/).first();
   const pin = strip.locator('[data-bookmark-toggle="size"]');
   await pin.waitFor({ state: 'visible' });
   const pinnedValue = Number(await sizeBox.inputValue());

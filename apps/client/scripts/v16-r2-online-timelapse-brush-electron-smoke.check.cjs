@@ -353,8 +353,8 @@ async function verifyBrushVelocity(page) {
   // A 40 px brush, so widths are easy to read
   await page.locator('button[title="Brush Details"]').first().click();
   const sizeRange = page.locator('[aria-modal="true"] input[type="range"]').first();
-  await setRangeValue(sizeRange, 40);
-  assert.equal(await sizeRange.inputValue(), '40', 'brush size set');
+  await setRangeValue(sizeRange, Math.log(40) / Math.log(2000)); // the size slider is log-scaled, 1 to 2000 px
+  assert.match(await sizeRange.getAttribute('aria-valuetext'), /^40\D*$/, 'brush size set');
   await page.keyboard.press('Escape');
   await waitForModalsClosed(page);
   // Control: velocity off, fast and slow strokes come out alike

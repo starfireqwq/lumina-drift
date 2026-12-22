@@ -199,7 +199,7 @@ async function main() {
 
     // Create a Folder (Group) and verify Layer Properties applies Border, Screentone, Filter Mask to Folder
     const newFolderBtn = page.getByRole('button', { name: /新增資料夾|新增圖層群組|New Folder|New Group/i }).first();
-    if (await newFolderBtn.isVisible({ timeout: 2000 }).catch(() => false)) {
+    if (await newFolderBtn.waitFor({ timeout: 2000 }).then(() => true, () => false)) {
       await newFolderBtn.click();
       await page.waitForTimeout(250);
     }
@@ -226,7 +226,7 @@ async function main() {
     // Switch to raster layer ("圖層 1") for brush painting
     await page.waitForTimeout(150);
     const rasterRow = page.getByText(/圖層 1|Layer 1/i).first();
-    if (await rasterRow.isVisible({ timeout: 2000 }).catch(() => false)) {
+    if (await rasterRow.waitFor({ timeout: 2000 }).then(() => true, () => false)) {
       await rasterRow.click();
       await page.waitForTimeout(150);
     }
@@ -240,10 +240,10 @@ async function main() {
 
     // Ensure BrushEngineV3Controls is visible
     const v3Controls = page.getByTestId('brush-engine-v3-controls');
-    if (!(await v3Controls.isVisible({ timeout: 2500 }).catch(() => false))) {
+    if (!(await v3Controls.waitFor({ timeout: 2500 }).then(() => true, () => false))) {
       // Switch to Engine tab inside Brush Settings modal if tabbed
       const engineTab = page.getByRole('button', { name: /筆刷引擎|引擎|Engine/i }).first();
-      if (await engineTab.isVisible({ timeout: 2000 }).catch(() => false)) {
+      if (await engineTab.waitFor({ timeout: 2000 }).then(() => true, () => false)) {
         await engineTab.click();
         await page.waitForTimeout(250);
       }
@@ -322,7 +322,7 @@ async function main() {
     await page.waitForTimeout(150);
     note('M9.2 Global Stylus Pressure Low-Pass Smoothing slider verified');
     const closeSettingsBtn = page.getByRole('button', { name: /^關閉$|^Close$/i }).last();
-    if (await closeSettingsBtn.isVisible({ timeout: 2000 }).catch(() => false)) {
+    if (await closeSettingsBtn.waitFor({ timeout: 2000 }).then(() => true, () => false)) {
       await closeSettingsBtn.click();
     } else {
       await page.keyboard.press('Escape');

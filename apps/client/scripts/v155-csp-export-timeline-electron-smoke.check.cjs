@@ -248,7 +248,7 @@ async function main() {
       await timelineEl.waitFor({ state: 'visible', timeout: 8000 });
     }
     const createAnimBtn = timelineEl.locator('button.atelier-btn--primary').first();
-    if (await createAnimBtn.isVisible({ timeout: 2000 }).catch(() => false)) {
+    if (await createAnimBtn.waitFor({ timeout: 2000 }).then(() => true, () => false)) {
       await createAnimBtn.click();
     }
 

@@ -243,7 +243,7 @@ async function animState(page) {
 async function setupAnimation(page, count) {
   await openTimeline(page);
   const createBtn = page.locator('[data-anim-timeline] button.atelier-btn--primary').first();
-  if (await createBtn.isVisible({ timeout: 2000 }).catch(() => false)) await createBtn.click();
+  if (await createBtn.waitFor({ timeout: 2000 }).then(() => true, () => false)) await createBtn.click();
   await waitFor(page, async () => { const s = await animState(page); return { ok: Boolean(s.folderId), s }; }, 10_000, 'animation folder');
   for (let guard = 0; guard < count + 4; guard++) {
     const s = await animState(page);

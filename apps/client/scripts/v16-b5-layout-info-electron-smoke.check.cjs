@@ -234,7 +234,7 @@ async function verifyDefaultLayout(page) {
   const leftIds = left.flatMap((s) => (s.tabs.length ? s.tabs : [s.leader]));
   const rightIds = right.flatMap((s) => (s.tabs.length ? s.tabs : [s.leader]));
   assert.deepEqual(leftIds, ['brushToolset', 'toolProps', 'color'], `left dock ${JSON.stringify(left)}`);
-  assert.deepEqual(rightIds, ['navigator', 'info', 'layers'], `right dock ${JSON.stringify(right)}`);
+  assert.deepEqual(rightIds, ['navigator', 'info', 'layerProps', 'layers'], `right dock ${JSON.stringify(right)}`);
   const rail = await page.evaluate(() => {
     const railEl = document.querySelector('[data-tool-rail], [aria-label="Tools"], nav[aria-label*="ool"]');
     const leftDock = document.querySelector('[data-dock-side="left"]');

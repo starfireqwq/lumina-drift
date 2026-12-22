@@ -284,15 +284,15 @@ async function main() {
     // Open mobile Brush Settings panel via top-right "一般畫筆" chip or brush settings button
     let openedMobileV3 = false;
     const directMobileBrushBtn = page.locator('button[title="筆刷詳細設定"]').first();
-    if (await directMobileBrushBtn.isVisible({ timeout: 1000 }).catch(() => false)) {
+    if (await directMobileBrushBtn.waitFor({ timeout: 1000 }).then(() => true, () => false)) {
       await directMobileBrushBtn.click();
       openedMobileV3 = true;
     } else {
       const mobileBrushPill = page.getByRole('button', { name: /一般畫筆|筆刷|Brush/i }).first();
-      if (await mobileBrushPill.isVisible({ timeout: 1500 }).catch(() => false)) {
+      if (await mobileBrushPill.waitFor({ timeout: 1500 }).then(() => true, () => false)) {
         await mobileBrushPill.click();
         await page.waitForTimeout(300);
-        if (await directMobileBrushBtn.isVisible({ timeout: 2500 }).catch(() => false)) {
+        if (await directMobileBrushBtn.waitFor({ timeout: 2500 }).then(() => true, () => false)) {
           await directMobileBrushBtn.click();
           openedMobileV3 = true;
         }

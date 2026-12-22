@@ -307,7 +307,7 @@ async function verifyMenuPopOut(app, page) {
   const closed = popup.waitForEvent('close', { timeout: 8000 });
   await popup.locator('[data-popout-dock="navigator"]').click();
   await closed;
-  await waitFor(page, async () => { const r = await dockIds(page, 'right'); return { ok: r.join() === 'navigator,info,layers', r }; }, 5000, 'navigator back in its tab strip');
+  await waitFor(page, async () => { const r = await dockIds(page, 'right'); return { ok: r.join() === 'navigator,info,layerProps,layers', r }; }, 5000, 'navigator back in its tab strip');
   note('dock-back button closed the window and put the navigator back beside info');
 }
 
@@ -327,7 +327,7 @@ async function verifyDragOutAndBack(app, page) {
   const size = await popup.getByTestId('info-size').textContent();
   assert.ok(size.startsWith(`${CANVAS_W} × ${CANVAS_H} px`), `info lives on in the window (${size})`);
   const right = await dockIds(page, 'right');
-  assert.deepEqual(right, ['navigator', 'layers']);
+  assert.deepEqual(right, ['navigator', 'layerProps', 'layers']);
   note('dragging the info tab out of the app opened it as its own window', { chip, size: size.slice(0, 20) });
 
   // Drag the window's grip back onto the left dock: the panel docks there

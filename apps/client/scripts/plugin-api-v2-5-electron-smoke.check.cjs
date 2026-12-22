@@ -47,11 +47,11 @@ async function launchIsolated(userDataDir) {
 
 async function enterOfflineCanvas(page) {
   const soloTab = page.getByRole('button', { name: /單人離線作畫/ });
-  if (await soloTab.isVisible({ timeout: 3000 }).catch(() => false)) {
+  if (await soloTab.waitFor({ timeout: 3000 }).then(() => true, () => false)) {
     await soloTab.click();
   }
   const startBtn = page.getByRole('button', { name: '開始單機作畫', exact: true });
-  if (await startBtn.isVisible({ timeout: 5000 }).catch(() => false)) {
+  if (await startBtn.waitFor({ timeout: 5000 }).then(() => true, () => false)) {
     await startBtn.click();
   }
   await page.locator('[data-canvas-presented="true"]').waitFor({ timeout: 25000 });

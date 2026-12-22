@@ -315,7 +315,7 @@ async function main() {
     await page.keyboard.press('Control+Shift+KeyA');
     await page.locator('[data-anim-timeline]').waitFor({ state: 'visible', timeout: 10_000 });
     const createAnimBtn = page.locator('[data-anim-timeline] button.atelier-btn--primary').first();
-    if (await createAnimBtn.isVisible({ timeout: 1200 }).catch(() => false)) {
+    if (await createAnimBtn.waitFor({ timeout: 1200 }).then(() => true, () => false)) {
       await createAnimBtn.click();
       await page.waitForTimeout(300);
     }

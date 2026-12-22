@@ -220,11 +220,11 @@ async function main() {
 
     // Enter solo offline canvas
     const soloTab = page.getByRole('button', { name: /單人離線作畫/ });
-    if (await soloTab.isVisible({ timeout: 3000 }).catch(() => false)) {
+    if (await soloTab.waitFor({ timeout: 3000 }).then(() => true, () => false)) {
       await soloTab.click();
     }
     const startBtn = page.getByRole('button', { name: '開始單機作畫', exact: true });
-    if (await startBtn.isVisible({ timeout: 5000 }).catch(() => false)) {
+    if (await startBtn.waitFor({ timeout: 5000 }).then(() => true, () => false)) {
       await startBtn.click();
     }
     await page.locator('[data-canvas-presented="true"]').waitFor({ timeout: 25000 });
@@ -377,7 +377,7 @@ async function main() {
     let importInput = page.locator('input[type="file"][accept*=".brushset"]').first();
     if (await importInput.count() === 0) {
       const brushTab = page.locator('button[title*="筆刷庫"], button[title*="筆刷組"], button:has-text("筆刷庫"), button:has-text("筆刷組")').first();
-      if (await brushTab.isVisible({ timeout: 2000 }).catch(() => false)) {
+      if (await brushTab.waitFor({ timeout: 2000 }).then(() => true, () => false)) {
         await brushTab.click();
         await new Promise((r) => setTimeout(r, 250));
       } else {
@@ -385,7 +385,7 @@ async function main() {
         await page.locator('button[title="筆刷詳細設定"]').first().click();
         await page.getByTestId('brush-engine-panel').waitFor({ state: 'visible', timeout: 5000 });
         const importBtn = page.getByRole('button', { name: /匯入筆刷|筆刷庫/ }).first();
-        if (await importBtn.isVisible({ timeout: 2000 }).catch(() => false)) {
+        if (await importBtn.waitFor({ timeout: 2000 }).then(() => true, () => false)) {
           await importBtn.click();
           await new Promise((r) => setTimeout(r, 300));
         }

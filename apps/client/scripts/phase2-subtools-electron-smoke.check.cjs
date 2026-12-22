@@ -228,9 +228,9 @@ async function runSoloVerification() {
     await page.waitForLoadState('domcontentloaded');
 
     const soloTab = page.getByRole('button', { name: /單人離線作畫/ });
-    if (await soloTab.isVisible({ timeout: 3000 }).catch(() => false)) await soloTab.click();
+    if (await soloTab.waitFor({ timeout: 3000 }).then(() => true, () => false)) await soloTab.click();
     const startBtn = page.getByRole('button', { name: '開始單機作畫', exact: true });
-    if (await startBtn.isVisible({ timeout: 5000 }).catch(() => false)) await startBtn.click();
+    if (await startBtn.waitFor({ timeout: 5000 }).then(() => true, () => false)) await startBtn.click();
     await page.locator('[data-canvas-presented="true"]').waitFor({ timeout: 25000 });
 
     // 1. Verify compact ToolRail renders 14 main categories (including Text, Comic & Animation)

@@ -270,7 +270,7 @@ async function run() {
 
     // Open Settings Modal -> Performance tab -> toggle opt-in switch
     const settingsBtn = page.locator('button[title*="設定"], button[title*="Settings"], button[aria-label*="設定"], button[aria-label*="Settings"]').first();
-    if (await settingsBtn.isVisible({ timeout: 3000 }).catch(() => false)) {
+    if (await settingsBtn.waitFor({ timeout: 3000 }).then(() => true, () => false)) {
       await settingsBtn.click();
       const perfTab = page.locator('button', { hasText: /效能|性能|Performance|パフォーマンス/ }).first();
       await perfTab.click({ timeout: 5000 });

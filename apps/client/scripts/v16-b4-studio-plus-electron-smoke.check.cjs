@@ -221,7 +221,7 @@ async function verifyAnimation(page) {
   await page.keyboard.press('Control+Shift+KeyA');
   await page.locator('[data-anim-timeline]').waitFor({ state: 'visible', timeout: 10_000 });
   const createBtn = page.locator('[data-anim-timeline] button.atelier-btn--primary').first();
-  if (await createBtn.isVisible({ timeout: 1500 }).catch(() => false)) await createBtn.click();
+  if (await createBtn.waitFor({ timeout: 1500 }).then(() => true, () => false)) await createBtn.click();
   const addCel = page.locator('[data-anim-timeline] button[title="New Cel"]').first();
   await addCel.waitFor({ state: 'visible' });
   for (let i = 0; i < 2; i++) {
