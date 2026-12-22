@@ -1,8 +1,10 @@
 /**
- * Paint on 3D objects. Each painted object has three textures, kept as plain pixel arrays:
+ * Paint on 3D objects. Each painted object has these textures, kept as plain pixel arrays:
  * - albedo: colour (alpha stays the model's own, so cut-out hair and skirts keep their shape)
  * - look: red = rainbow, green = roughness, blue = metal
  * - relief: red = height, green = how creased the foil is, blue = foil or not (foilMaterial3d draws it)
+ * - glow: light the surface gives off itself; made when something first glows
+ * - normal: a normal map laid over the object from a canvas layer; made when one is
  *
  * A stroke is a coverage mask over the pixels as they were when it began, so going over the same place
  * again within one stroke never builds up, and undo only stores the tiles that were touched.
@@ -12,28 +14,31 @@ import { materialToPbrBytes, type SurfaceMaterialConfig } from '../materialBrush
 import { FOIL_ENV_PRESETS } from '../foilEnvReflection';
 import type { FoilLook } from './foilMaterial3d';
 import type { SurfacePaintTextures } from './scene3dThree';
-import { coverStroke, coverView, type PaintGeometry } from './surfaceRaster';
+import { coverStroke, coverView, seamCopies, type PaintGeometry, type SeamCopies } from './surfaceRaster';
 import { emitSurfacePaintChange, findPaintTarget, onSurfacePaintChange, registerSurfacePaintProvider } from './surfacePaintBus';
+import { RELIEF_DEPTH, type PaintPixels } from './surfaceExport';
 import { canvasHistory, type PaintStep } from './canvasHistory';
 import { dropModel, getModel, putModel, scene3dStore } from './scene3dStore';
 export { onSurfacePaintChange };
 
 export const SURFACE_TEX_SIZE = 1024;
+export const SURFACE_SIZES = [1024, 2048, 4096] as const;
 
 export interface UVPoint {
   u: number;
   v: number;
 }
 
-/** What gets painted: any mix of colour, surface (metal, gloss, rainbow) and relief */
-export interface SurfaceParts { color: boolean; surface: boolean; relief: boolean }
+/** What gets painted, any mix; metal also says where the foil is */
+export type SurfaceParts = Record<SurfaceChannel, boolean>;
+export const ALL_PARTS: SurfaceParts = { color: true, gloss: true, metal: true, rainbow: true, relief: true, glow: true };
 
 export interface SurfaceLook {
   color: string;
   opacity: number;
   eraser?: boolean;
   parts?: SurfaceParts;
-  material: Pick<SurfaceMaterialConfig, 'enabled' | 'metallic' | 'smoothness' | 'bump' | 'iridescence' | 'envPreset' | 'bands'>;
+  material: Pick<SurfaceMaterialConfig, 'enabled' | 'metallic' | 'smoothness' | 'bump' | 'iridescence' | 'envPreset' | 'bands'> & { glow?: number };
 }
 
 /**
@@ -58,9 +63,13 @@ export interface PaintTarget {
 }
 
 type V3 = [number, number, number];
-type Channel = 'albedo' | 'look' | 'relief';
-const CHANNELS: Channel[] = ['albedo', 'look', 'relief'];
-export type SurfaceChannel = 'color' | 'gloss' | 'metal' | 'rainbow' | 'relief';
+export type PaintChannel = 'albedo' | 'look' | 'relief' | 'glow' | 'normal';
+type Channel = PaintChannel;
+const CORE = ['albedo', 'look', 'relief'] as const;
+export const PAINT_CHANNELS: readonly Channel[] = [...CORE, 'glow', 'normal'];
+/** What the channels that not every object has hold where nothing was put */
+const NOTHING: Record<'glow' | 'normal', [number, number, number]> = { glow: [0, 0, 0], normal: [128, 128, 255] };
+export type SurfaceChannel = 'color' | 'gloss' | 'metal' | 'rainbow' | 'relief' | 'glow';
 
 const TILE = 64;
 /** A square of the texture as it was before the stroke (only the parts the stroke changes) and how far the stroke covers it */
@@ -73,11 +82,12 @@ interface PaintSurface {
   albedo: Uint8ClampedArray;
   look: Uint8ClampedArray;
   relief: Uint8ClampedArray;
+  glow?: Uint8ClampedArray;
+  normal?: Uint8ClampedArray;
   /** The object's own pictures, for the eraser: made the first time it is used, null when there are none */
   seed?: { albedo: Uint8ClampedArray | null; look: Uint8ClampedArray | null };
   baseColor: [number, number, number];
   textures: SurfacePaintTextures;
-  normalCanvas?: HTMLCanvasElement;
   stroke: Tiles | null;
   /** The room its foil reflected before the stroke */
   strokeFoil?: FoilLook;
@@ -85,6 +95,8 @@ interface PaintSurface {
   blank: boolean;
   strokeBlank: boolean;
   touched: Set<Channel>;
+  /** Per channel, when each square last changed (`clock`): every 3D view only sends the new ones to the graphics card */
+  stamps: Partial<Record<Channel, Uint32Array>>;
   /** Tiles changed since the flat view last looked */
   dirty: Set<number>;
   /** Saved copy in the model store that these pixels match */
@@ -105,10 +117,15 @@ const rgbOf = (hex: string): [number, number, number] => {
   return [n >> 16, (n >> 8) & 255, n & 255];
 };
 
-/** Phones get half the detail: a quarter of the memory, and faster uploads */
+const SIZE_KEY = 'lumina_paint3d_size';
+const onPhone = () => typeof window !== 'undefined' && Boolean(window.matchMedia?.('(pointer: coarse)').matches);
+export const maxSurfaceSize = () => (onPhone() ? 2048 : 4096);
+/** For objects painted from now on. Phones start at half the detail: a quarter of the memory, and faster uploads */
 export function surfaceSize(): number {
   if (typeof window === 'undefined' || !window.matchMedia) return SURFACE_TEX_SIZE;
-  return window.matchMedia('(pointer: coarse)').matches ? SURFACE_TEX_SIZE : SURFACE_TEX_SIZE * 2;
+  let chosen = 0;
+  try { chosen = Number(localStorage.getItem(SIZE_KEY)); } catch { /* ignore */ }
+  return (SURFACE_SIZES as readonly number[]).includes(chosen) ? Math.min(chosen, maxSurfaceSize()) : onPhone() ? 1024 : 2048;
 }
 
 function texture(data: Uint8ClampedArray, size: number, srgb: boolean): THREE.DataTexture {
@@ -118,9 +135,24 @@ function texture(data: Uint8ClampedArray, size: number, srgb: boolean): THREE.Da
   tex.generateMipmaps = true;
   tex.anisotropy = 4;
   tex.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+  tex.onUpdate = () => { if (uploader) uploads(tex).set(uploader, clock); };
   tex.needsUpdate = true;
   return tex;
 }
+
+/** The 3D view about to draw, and up to when each view has every texture */
+let uploader: object | null = null;
+let clock = 1;
+const seen = new WeakMap<THREE.Texture, WeakMap<object, number>>();
+const uploads = (tex: THREE.Texture) => {
+  let m = seen.get(tex);
+  if (!m) seen.set(tex, m = new WeakMap());
+  return m;
+};
+const textureOf = ({ textures: t }: PaintSurface, c: Channel) =>
+  (c === 'albedo' ? t.albedoMap : c === 'look' ? t.mrMap : c === 'relief' ? t.bumpMap : c === 'glow' ? t.glowMap : t.normalMap) as THREE.DataTexture | null | undefined;
+/** Past this many rows of 64 texels, sending the whole texture is quicker */
+const MAX_ROWS = 6000;
 
 function plain(size: number, r: number, g: number, b: number): Uint8ClampedArray {
   const out = new Uint8ClampedArray(size * size * 4);
@@ -185,12 +217,36 @@ function makeSurface(objId: string, size: number, baseColor: string, pixels: Par
   const relief = pixels.relief ?? plain(size, 128, 0, 0);
   const surface: PaintSurface = {
     objId, size, albedo, look, relief, baseColor: base,
-    textures: { albedoMap: texture(albedo, size, true), mrMap: texture(look, size, false), bumpMap: texture(relief, size, false), bumpScale: 0.02, revision: 1 },
-    stroke: null, blank: false, strokeBlank: false, touched: new Set(), dirty: new Set(), changes: 0, usedAt: Date.now(), retryAt: 0,
+    textures: { albedoMap: texture(albedo, size, true), mrMap: texture(look, size, false), bumpMap: texture(relief, size, false), bumpScale: RELIEF_DEPTH, revision: 1 },
+    stroke: null, blank: false, strokeBlank: false, touched: new Set(), stamps: {}, dirty: new Set(), changes: 0, usedAt: Date.now(), retryAt: 0,
   };
+  for (const c of ['glow', 'normal'] as const) if (pixels[c]) addChannel(surface, c, pixels[c]);
   surfaces.set(objId, surface);
   forgetOldSurfaces(objId);
   return surface;
+}
+
+function addChannel(s: PaintSurface, c: Channel, pixels?: Uint8ClampedArray): Uint8ClampedArray {
+  if (s[c]) return s[c];
+  const extra = c as 'glow' | 'normal';
+  const data = pixels ?? plain(s.size, ...NOTHING[extra]);
+  s[extra] = data;
+  s.textures[extra === 'glow' ? 'glowMap' : 'normalMap'] = texture(data, s.size, extra === 'glow');
+  return data;
+}
+
+/** After undo: a texture with nothing on it goes away again */
+function dropEmpty(s: PaintSurface) {
+  for (const c of ['glow', 'normal'] as const) {
+    const data = s[c];
+    if (!data) continue;
+    const px = new Uint32Array(data.buffer, data.byteOffset, data.length >> 2), [r, g, b] = NOTHING[c];
+    const empty = ((255 << 24) | (b << 16) | (g << 8) | r) >>> 0;
+    if (!allSame(px, empty)) continue;
+    textureOf(s, c)?.dispose();
+    delete s[c];
+    s.textures[c === 'glow' ? 'glowMap' : 'normalMap'] = null;
+  }
 }
 
 /** Painted objects that are saved and no longer in any open scene give their memory back */
@@ -205,7 +261,7 @@ function forgetOldSurfaces(keep: string) {
 }
 
 function disposeTextures(s: PaintSurface) {
-  for (const t of [s.textures.albedoMap, s.textures.mrMap, s.textures.bumpMap, s.textures.normalMap]) t?.dispose();
+  for (const c of PAINT_CHANNELS) textureOf(s, c)?.dispose();
 }
 
 function ensureSurface(target: Pick<PaintTarget, 'objId' | 'baseColor' | 'seeds'>): PaintSurface {
@@ -233,12 +289,16 @@ function eachRow(size: number, tile: number, fn: (at: number, row: number) => vo
   for (let r = 0; r < TILE; r++) fn(((y + r) * size + x) * 4, r * TILE * 4);
 }
 
+function squareOf(s: PaintSurface, id: number, c: Channel): Uint8ClampedArray {
+  const out = new Uint8ClampedArray(TILE * TILE * 4), from = addChannel(s, c);
+  eachRow(s.size, id, (at, row) => out.set(from.subarray(at, at + TILE * 4), row));
+  return out;
+}
+
 function newTile(s: PaintSurface, id: number, channels: Channel[]): Tile {
   const tile: Tile = { before: {}, mask: new Uint8Array(TILE * TILE) };
   for (const c of channels) {
-    const out = new Uint8ClampedArray(TILE * TILE * 4);
-    eachRow(s.size, id, (at, row) => out.set(s[c].subarray(at, at + TILE * 4), row));
-    tile.before[c] = out;
+    tile.before[c] = squareOf(s, id, c);
   }
   return tile;
 }
@@ -247,7 +307,8 @@ function newTile(s: PaintSurface, id: number, channels: Channel[]): Tile {
 function painter(s: PaintSurface, target: Pick<PaintTarget, 'seeds'>, look: SurfaceLook) {
   const stroke = s.stroke!;
   if (look.eraser) s.seed ??= { albedo: drawSeeds(target.seeds, s.size, 'albedo'), look: drawSeeds(target.seeds, s.size, 'look') };
-  const parts = look.parts ?? { color: true, surface: true, relief: true };
+  const parts = look.parts ?? ALL_PARTS;
+  const surface = parts.gloss || parts.metal || parts.rainbow;
   const { material: m } = look;
   const rgb = rgbOf(look.color);
   const pbr = look.eraser || !m.enabled ? { roughnessByte: look.eraser ? PLAIN_ROUGHNESS : 215, metalnessByte: look.eraser ? 0 : 6, bumpByte: 128 } : materialToPbrBytes(m);
@@ -255,14 +316,18 @@ function painter(s: PaintSurface, target: Pick<PaintTarget, 'seeds'>, look: Surf
   const crease = foil ? Math.round(m.bump * 255) : 0;
   const rainbow = look.eraser || !m.enabled ? 0 : Math.round(Math.max(0, Math.min(1, m.iridescence)) * 255);
   const strength = Math.max(0.02, Math.min(1, look.opacity));
-  const { size, albedo, look: surf, relief, seed, baseColor } = s;
+  const light = look.eraser || !m.enabled ? 0 : Math.max(0, Math.min(1, m.glow ?? 0));
   if (parts.color) s.touched.add('albedo');
-  if (parts.surface) s.touched.add('look');
-  if (parts.relief || parts.surface) s.touched.add('relief');
+  if (surface) s.touched.add('look');
+  if (parts.relief || parts.metal) s.touched.add('relief');
+  // Nothing glows yet and this does not either: no need for the texture
+  if (parts.glow && (light > 0 || s.glow)) { addChannel(s, 'glow'); s.touched.add('glow'); }
+  if (look.eraser && parts.relief && s.normal) s.touched.add('normal');
+  const { size, albedo, look: surf, relief, glow, normal, seed, baseColor } = s;
   const channels = [...s.touched];
   const across = size / TILE;
   let lastId = -1, tile: Tile | undefined;
-  if (foil && parts.surface) s.textures.foil = { envPreset: m.envPreset, bands: m.bands };
+  if (foil && parts.metal) s.textures.foil = { envPreset: m.envPreset, bands: m.bands };
 
   return (texel: number, coverage: number, own?: ArrayLike<number>) => {
     const x = texel % size, y = (texel - x) / size;
@@ -271,6 +336,7 @@ function painter(s: PaintSurface, target: Pick<PaintTarget, 'seeds'>, look: Surf
       tile = stroke.get(id);
       if (!tile) stroke.set(id, tile = newTile(s, id, channels));
       s.dirty.add(id);
+      fresh.add(id);
       lastId = id;
     }
     const { mask, before } = tile!, local = (y & 63) * TILE + (x & 63);
@@ -285,34 +351,51 @@ function painter(s: PaintSurface, target: Pick<PaintTarget, 'seeds'>, look: Surf
         albedo[i + c] = was[l + c] + (to - was[l + c]) * a;
       }
     }
-    if (!parts.surface && !parts.relief) return;
-    const relieved = before.relief!;
-    if (parts.surface) {
-      const was = before.look!;
-      const back = look.eraser ? seed?.look : null;
-      const rough = back ? back[i + 1] : pbr.roughnessByte;
-      const metal = back ? back[i + 2] : pbr.metalnessByte;
-      surf[i] = was[l] + (rainbow - was[l]) * a;
-      surf[i + 1] = was[l + 1] + (rough - was[l + 1]) * a;
-      surf[i + 2] = was[l + 2] + (metal - was[l + 2]) * a;
-      relief[i + 1] = relieved[l + 1] + (crease - relieved[l + 1]) * a;
-      relief[i + 2] = relieved[l + 2] + ((foil ? 255 : 0) - relieved[l + 2]) * a;
+    if (before.glow) {
+      for (let c = 0; c < 3; c++) glow![i + c] = before.glow[l + c] + ((own ? own[c] : rgb[c]) * light - before.glow[l + c]) * a;
     }
-    if (parts.relief) relief[i] = relieved[l] + (pbr.bumpByte - relieved[l]) * a;
+    if (before.look) {
+      const was = before.look, back = look.eraser ? seed?.look : null;
+      if (parts.rainbow) surf[i] = was[l] + (rainbow - was[l]) * a;
+      if (parts.gloss) surf[i + 1] = was[l + 1] + ((back ? back[i + 1] : pbr.roughnessByte) - was[l + 1]) * a;
+      if (parts.metal) surf[i + 2] = was[l + 2] + ((back ? back[i + 2] : pbr.metalnessByte) - was[l + 2]) * a;
+    }
+    if (before.relief) {
+      const was = before.relief;
+      if (parts.relief) relief[i] = was[l] + (pbr.bumpByte - was[l]) * a;
+      if (parts.metal) {
+        relief[i + 1] = was[l + 1] + (crease - was[l + 1]) * a;
+        relief[i + 2] = was[l + 2] + ((foil ? 255 : 0) - was[l + 2]) * a;
+      }
+    }
+    if (before.normal) for (let c = 0; c < 3; c++) normal![i + c] = before.normal[l + c] + (NOTHING.normal[c] - before.normal[l + c]) * a;
   };
 }
 
-function show(s: PaintSurface, channels: Iterable<Channel> = s.touched) {
-  const { textures: t } = s;
-  for (const c of channels) (c === 'albedo' ? t.albedoMap : c === 'look' ? t.mrMap : t.bumpMap).needsUpdate = true;
-  t.revision += 1;
+/** The changed squares go to the 3D views and the flat view; without `changed`, everything does */
+function show(s: PaintSurface, changed?: Iterable<number>, channels: Iterable<Channel> = s.touched) {
+  clock += 1;
+  const ids = changed ? [...changed] : null;
+  for (const c of channels) {
+    const tex = textureOf(s, c);
+    if (!tex) continue;
+    const stamps = (s.stamps[c] ??= new Uint32Array((s.size / TILE) ** 2));
+    if (ids) for (const id of ids) stamps[id] = clock;
+    else stamps.fill(clock);
+    tex.needsUpdate = true;
+  }
+  s.textures.revision += 1;
   emitSurfacePaintChange();
 }
 
 /** A square of one colour is kept as that colour */
+function allSame(texels: Uint32Array, value: number): boolean {
+  for (let i = 0; i < texels.length; i++) if (texels[i] !== value) return false;
+  return true;
+}
 function compact(square: Uint8ClampedArray): Uint8ClampedArray {
   const texels = new Uint32Array(square.buffer, square.byteOffset, square.byteLength / 4);
-  return texels.every((v) => v === texels[0]) ? square.slice(0, 4) : square;
+  return allSame(texels, texels[0]) ? square.slice(0, 4) : square;
 }
 function expand(square: Uint8ClampedArray): Uint8ClampedArray {
   if (square.length > 4) return square;
@@ -322,7 +405,8 @@ function expand(square: Uint8ClampedArray): Uint8ClampedArray {
 }
 function putSquare(s: PaintSurface, id: number, c: Channel, square: Uint8ClampedArray) {
   const from = expand(square);
-  eachRow(s.size, id, (at, row) => s[c].set(from.subarray(row, row + TILE * 4), at));
+  const to = addChannel(s, c);
+  eachRow(s.size, id, (at, row) => to.set(from.subarray(row, row + TILE * 4), at));
   s.dirty.add(id);
 }
 const stepBytes = (tiles: PaintStep['tiles']) => {
@@ -351,9 +435,38 @@ function whole(target: PaintTarget, fill: (s: PaintSurface) => void) {
   beginChange(s);
   s.touched.clear();
   fill(s);
-  show(s);
+  show(s, s.stroke!.keys());
   finish(s);
 }
+
+/** Colour also runs a little way past the edges of every piece, so no line shows where two meet */
+const seams = new Map<string, SeamCopies>();
+function seamsOf(target: PaintTarget, size: number): SeamCopies {
+  const { uv, index } = target.geometry;
+  let sum = 0;
+  for (let i = 0; i < uv.length; i += Math.max(1, (uv.length / 512) | 0)) sum = (sum * 31 + Math.round(uv[i] * 1e5)) | 0;
+  const key = `${target.objId}|${size}|${uv.length}|${index.length}|${sum}`;
+  const have = seams.get(key);
+  if (have) return have;
+  const made = seamCopies(target.geometry, size, size / 256);
+  seams.set(key, made);
+  if (seams.size > 4) seams.delete(seams.keys().next().value!);
+  return made;
+}
+function seamless(target: PaintTarget, size: number, put: ReturnType<typeof painter>): ReturnType<typeof painter> {
+  const { edge, copies } = seamsOf(target, size);
+  return (texel, coverage, own) => {
+    put(texel, coverage, own);
+    if (edge[texel >> 3] & (1 << (texel & 7))) for (const beside of copies.get(texel)!) put(beside, coverage, own);
+  };
+}
+
+/** What this stroke changed since the last time */
+function showStroke(s: PaintSurface) {
+  show(s, fresh);
+  fresh.clear();
+}
+const fresh = new Set<number>();
 
 let active: { s: PaintSurface; target: PaintTarget; put: ReturnType<typeof painter>; radius: number; last: V3 | null; lastUv: UVPoint | null } | null = null;
 
@@ -367,8 +480,8 @@ export const surfacePaint3d = {
   },
   /** Texture pixels, for the flat view */
   pixels(target: PaintTarget) {
-    const { size, albedo, look, relief } = ensureSurface(target);
-    return { size, albedo, look, relief };
+    const { size, albedo, look, relief, glow } = ensureSurface(target);
+    return { size, albedo, look, relief, glow };
   },
   /** Squares of 64 × 64 that changed since the last call */
   takeDirty(objId: string): number[] {
@@ -385,7 +498,7 @@ export const surfacePaint3d = {
     const s = ensureSurface(target);
     beginChange(s);
     s.touched.clear();
-    active = { s, target, put: painter(s, target, look), radius, last: null, lastUv: null };
+    active = { s, target, put: seamless(target, s.size, painter(s, target, look)), radius, last: null, lastUv: null };
   },
   /** Carries the stroke on to a point on the object */
   strokeTo(point: V3, normal: V3, pressure = 1) {
@@ -396,7 +509,7 @@ export const surfacePaint3d = {
     const from = last && Math.hypot(point[0] - last[0], point[1] - last[1], point[2] - last[2]) < Math.max(0.12, radius * 6) ? last : point;
     coverStroke(target.geometry, s.size, from, point, normal, radius, put);
     active.last = point;
-    show(s);
+    showStroke(s);
   },
   /** Carries the stroke on across the flat texture */
   strokeToUv(uv: UVPoint, pressure = 1) {
@@ -409,12 +522,12 @@ export const surfacePaint3d = {
       for (let x = Math.max(0, Math.floor(Math.min(ax, ax + dx) - r)); x <= x1; x++) {
         const px = x + 0.5 - ax, py = y + 0.5 - ay;
         const t = len2 ? Math.max(0, Math.min(1, (px * dx + py * dy) / len2)) : 0;
-        const c = r - Math.hypot(px - dx * t, py - dy * t) + 0.5;
+        const c = r - Math.sqrt((px - dx * t) ** 2 + (py - dy * t) ** 2) + 0.5;
         if (c > 0) put(y * size + x, Math.min(1, c));
       }
     }
     active.lastUv = uv;
-    show(s);
+    showStroke(s);
   },
   end() {
     if (!active) return;
@@ -433,7 +546,7 @@ export const surfacePaint3d = {
   /** A picture or selection as seen by a camera: `picture` covers the view. `useColor` paints its own colours, else `look`'s */
   project(target: PaintTarget, picture: ImageData, viewProj: ArrayLike<number>, look: SurfaceLook, useColor: boolean) {
     whole(target, (s) => {
-      const put = painter(s, target, look), { width: w, height: h, data } = picture;
+      const put = seamless(target, s.size, painter(s, target, look)), { width: w, height: h, data } = picture;
       const rgba = new Float32Array(4);
       coverView(target.geometry, s.size, viewProj, w / h, (texel, u, v) => {
         sample(data, w, h, u, v, rgba);
@@ -457,7 +570,7 @@ export const surfacePaint3d = {
   copy(fromId: string, toId: string) {
     const s = surfaces.get(fromId);
     if (!s) return;
-    const twin = makeSurface(toId, s.size, '#ffffff', { albedo: s.albedo.slice(), look: s.look.slice(), relief: s.relief.slice() });
+    const twin = makeSurface(toId, s.size, '#ffffff', Object.fromEntries(PAINT_CHANNELS.map((c) => [c, s[c]?.slice()])));
     twin.baseColor = s.baseColor;
     twin.textures.foil = s.textures.foil;
     twin.blank = s.blank;
@@ -469,23 +582,28 @@ export const surfacePaint3d = {
     if (!active) return;
     const { s } = active;
     active = null;
-    for (const [id, { before }] of s.stroke ?? []) for (const c of CHANNELS) if (before[c]) putSquare(s, id, c, before[c]);
+    const { stroke } = s;
+    for (const [id, { before }] of stroke ?? []) for (const c of PAINT_CHANNELS) if (before[c]) putSquare(s, id, c, before[c]);
     s.textures.foil = s.strokeFoil;
     s.blank = s.strokeBlank;
     s.stroke = null;
-    show(s, CHANNELS);
+    show(s, stroke?.keys() ?? [], PAINT_CHANNELS);
   },
   /** Undo and redo: the object gets the paint in the step, the step what the object had */
   async swap(step: PaintStep, savedId?: string): Promise<boolean> {
     surfacePaint3d.end();
     if (!surfaces.has(step.objId) && savedId) await loadSaved(step.objId, savedId);
-    const s = surfaces.get(step.objId);
+    let s = surfaces.get(step.objId);
     if (!s) return false;
-    for (const [id, tile] of step.tiles) for (const c of CHANNELS) {
+    if (step.whole) {
+      const now = await pack(s, true), { size, pixels } = await unpack(step.whole);
+      s = remake(s, size, pixels);
+      step.whole = now;
+    }
+    for (const [id, tile] of step.tiles) for (const c of PAINT_CHANNELS) {
       const next = tile[c];
       if (!next) continue;
-      const was = new Uint8ClampedArray(TILE * TILE * 4);
-      eachRow(s.size, id, (at, row) => was.set(s[c].subarray(at, at + TILE * 4), row));
+      const was = squareOf(s, id, c);
       putSquare(s, id, c, next);
       tile[c] = compact(was);
     }
@@ -493,9 +611,10 @@ export const surfacePaint3d = {
     s.textures.foil = step.foil as FoilLook | undefined;
     step.foil = foil;
     [s.blank, step.blank] = [step.blank, s.blank];
-    step.bytes = stepBytes(step.tiles);
+    step.bytes = stepBytes(step.tiles) + (step.whole?.length ?? 0);
+    dropEmpty(s);
     s.changes += 1;
-    show(s, CHANNELS);
+    show(s, step.whole ? undefined : step.tiles.keys(), PAINT_CHANNELS);
     scheduleSave();
     return true;
   },
@@ -505,46 +624,118 @@ export const surfacePaint3d = {
     if (!s) return;
     surfacePaint3d.fill(target, { color: target.baseColor, opacity: 1, eraser: true, material: { enabled: false, metallic: 0, smoothness: 0, bump: 0, iridescence: 0, envPreset: 'studio_window', bands: 1 } });
     s.blank = true;
-    show(s, CHANNELS);
+    show(s, [], PAINT_CHANNELS);
   },
 
-  /** Bind a painted 2D tangent-space normal map RGBA buffer directly onto a 3D object's normalMap */
-  setNormalMapFromRgba(
-    objId: string,
-    baseColor: string,
-    rgba: Uint8Array | Uint8ClampedArray,
-    width: number,
-    height: number,
-    normalScale = 1.0,
-  ) {
-    const s = ensureSurface(findPaintTarget(objId) ?? { objId, baseColor, seeds: [] });
-    s.blank = false;
-    s.normalCanvas ??= document.createElement('canvas');
-    s.normalCanvas.width = s.normalCanvas.height = SURFACE_TEX_SIZE;
-    const ctx = s.normalCanvas.getContext('2d')!;
-    ctx.fillStyle = '#8080ff';
-    ctx.fillRect(0, 0, SURFACE_TEX_SIZE, SURFACE_TEX_SIZE);
-    const tmp = document.createElement('canvas');
-    tmp.width = Math.max(1, width);
-    tmp.height = Math.max(1, height);
-    const tCtx = tmp.getContext('2d');
-    if (tCtx) {
-      tCtx.putImageData(new ImageData(new Uint8ClampedArray(rgba), tmp.width, tmp.height), 0, 0);
-      ctx.drawImage(tmp, 0, 0, SURFACE_TEX_SIZE, SURFACE_TEX_SIZE);
-    }
-    s.textures.normalMap ??= new THREE.CanvasTexture(s.normalCanvas);
-    s.textures.normalMap.needsUpdate = true;
-    s.textures.normalScale = Math.max(0.1, Math.min(3, normalScale));
-    show(s, []);
-  },
-  clearNormalMap(objId: string) {
+  /** The paint itself, for files; null when the object has none */
+  async read(objId: string, savedId?: string): Promise<PaintPixels | null> {
+    if (!surfaces.has(objId) && savedId) await loadSaved(objId, savedId);
     const s = surfaces.get(objId);
-    if (!s?.textures.normalMap) return;
-    s.textures.normalMap.dispose();
-    s.textures.normalMap = null;
-    show(s, []);
+    return s && !s.blank ? { size: s.size, albedo: s.albedo, look: s.look, relief: s.relief, glow: s.glow, normal: s.normal } : null;
+  },
+
+  /** Gets ready to paint on it, so that the first stroke does not wait */
+  warm(objId: string) {
+    const target = findPaintTarget(objId);
+    if (target) seamsOf(target, surfaces.get(objId)?.size ?? surfaceSize());
+  },
+
+  /** 0 while the object has no paint: then `surfaceSize()` is what it will get */
+  sizeOf: (objId: string) => (surfacePaint3d.hasPaint(objId) ? surfaces.get(objId)!.size : 0),
+  /** Texture width of this object, or of the ones painted from now on. Can be undone; false: nothing changed */
+  async resize(objId: string | null, size: number): Promise<boolean> {
+    if (!(SURFACE_SIZES as readonly number[]).includes(size) || size > maxSurfaceSize()) return false;
+    surfacePaint3d.end();
+    try { localStorage.setItem(SIZE_KEY, String(size)); } catch { /* ignore */ }
+    const s = objId ? surfaces.get(objId) : undefined;
+    if (!s || s.size === size) { emitSurfacePaintChange(); return false; }
+    if (s.blank) {
+      disposeTextures(s);
+      surfaces.delete(s.objId);
+      emitSurfacePaintChange();
+      return false;
+    }
+    const at = s.textures.revision, whole = await pack(s, true);
+    if (surfaces.get(s.objId) !== s || s.textures.revision !== at || s.stroke) return false; // painted on meanwhile
+    const pixels: Partial<Record<Channel, Uint8ClampedArray>> = {};
+    for (const c of PAINT_CHANNELS) if (s[c]) {
+      pixels[c] = rescale(s[c], s.size, size);
+      await new Promise((done) => setTimeout(done));
+    }
+    if (surfaces.get(s.objId) !== s || s.textures.revision !== at || s.stroke) return false;
+    const made = remake(s, size, pixels);
+    show(made, undefined, PAINT_CHANNELS);
+    canvasHistory().paint({ objId: s.objId, tiles: new Map(), whole, foil: made.textures.foil, blank: false, bytes: whole.length });
+    scheduleSave();
+    return true;
+  },
+
+  /** `view` is about to draw: it only gets the squares that changed since it last had these textures */
+  beforeDraw(view: object) {
+    uploader = view;
+    for (const s of surfaces.values()) for (const c of PAINT_CHANNELS) {
+      const tex = textureOf(s, c), stamps = s.stamps[c];
+      if (!tex) continue;
+      tex.clearUpdateRanges();
+      const had = uploads(tex).get(view);
+      if (!had || !stamps) continue;
+      const ids: number[] = [];
+      for (let id = 0; id < stamps.length; id++) if (stamps[id] > had) ids.push(id);
+      if (ids.length * TILE > MAX_ROWS) continue;
+      for (const id of ids) eachRow(s.size, id, (at) => tex.addUpdateRange(at, TILE * 4));
+    }
+  },
+
+  /** Lays a tangent-space normal map (straight RGBA, rows from the top) over the whole object. Can be undone */
+  setNormalMapFromRgba(objId: string, baseColor: string, rgba: Uint8Array | Uint8ClampedArray, width: number, height: number) {
+    const target = findPaintTarget(objId) ?? { objId, baseColor, seeds: [], geometry: { pos: new Float32Array(), uv: new Float32Array(), index: new Uint32Array() } };
+    whole(target, (s) => {
+      const from = document.createElement('canvas'), to = document.createElement('canvas');
+      from.width = Math.max(1, width);
+      from.height = Math.max(1, height);
+      from.getContext('2d')!.putImageData(new ImageData(new Uint8ClampedArray(rgba), from.width, from.height), 0, 0);
+      to.width = to.height = s.size;
+      const ctx = to.getContext('2d', { willReadFrequently: true })!;
+      ctx.fillStyle = `rgb(${NOTHING.normal.join()})`;
+      ctx.fillRect(0, 0, s.size, s.size);
+      // Rows go from v = 0 up
+      ctx.translate(0, s.size);
+      ctx.scale(1, -1);
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(from, 0, 0, s.size, s.size);
+      const next = ctx.getImageData(0, 0, s.size, s.size).data;
+      s.touched.add('normal');
+      for (let id = 0; id < (s.size / TILE) ** 2; id++) {
+        s.stroke!.set(id, newTile(s, id, ['normal']));
+        s.dirty.add(id);
+      }
+      addChannel(s, 'normal').set(next);
+    });
   },
 };
+
+function rescale(data: Uint8ClampedArray, from: number, to: number): Uint8ClampedArray {
+  const a = document.createElement('canvas'), b = document.createElement('canvas');
+  a.width = a.height = from;
+  b.width = b.height = to;
+  a.getContext('2d')!.putImageData(new ImageData(data as Uint8ClampedArray<ArrayBuffer>, from, from), 0, 0);
+  const ctx = b.getContext('2d', { willReadFrequently: true })!;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(a, 0, 0, to, to);
+  return ctx.getImageData(0, 0, to, to).data;
+}
+/** The same object with other pixels, for instance at another size */
+function remake(s: PaintSurface, size: number, pixels: Partial<Record<Channel, Uint8ClampedArray>>): PaintSurface {
+  const made = makeSurface(s.objId, size, '#ffffff', pixels);
+  made.baseColor = s.baseColor;
+  made.textures.foil = s.textures.foil;
+  made.textures.revision = s.textures.revision + 1;
+  made.blank = s.blank;
+  made.changes = s.changes + 1;
+  made.savedId = s.savedId;
+  disposeTextures(s);
+  return made;
+}
 
 /** Smooth sample with straight alpha; colour is weighted by alpha so edges do not darken */
 function sample(d: Uint8ClampedArray, w: number, h: number, u: number, v: number, out: Float32Array) {
@@ -562,16 +753,16 @@ function sample(d: Uint8ClampedArray, w: number, h: number, u: number, v: number
 // ---------------------------------------------------------------- keeping paint with the scene
 
 /** File: 'LDSP', u32 header length, JSON { v, size, foil, parts: [channel, bytes][] }, then the pictures */
-async function pack(s: PaintSurface): Promise<Uint8Array> {
+async function pack(s: PaintSurface, exact = false): Promise<Uint8Array> {
   const files: Array<[Channel, Uint8Array]> = [];
   const { size, textures: { foil } } = s;
-  const copies = CHANNELS.map((c) => [c, new Uint8ClampedArray(s[c])] as const);
+  const copies = PAINT_CHANNELS.flatMap((c) => (s[c] ? [[c, new Uint8ClampedArray(s[c])] as const] : []));
   for (const [c, data] of copies) {
     const canvas = document.createElement('canvas');
     canvas.width = canvas.height = size;
     canvas.getContext('2d')!.putImageData(new ImageData(data as Uint8ClampedArray<ArrayBuffer>, size, size), 0, 0);
     // Everything but colour keeps separate values in red, green and blue, which lossy formats smear together
-    const blob = await new Promise<Blob | null>((r) => canvas.toBlob(r, c === 'albedo' ? 'image/webp' : 'image/png', 0.93));
+    const blob = await new Promise<Blob | null>((r) => canvas.toBlob(r, c === 'albedo' && !exact ? 'image/webp' : 'image/png', 0.93));
     if (!blob) throw new Error('paint could not be saved');
     files.push([c, new Uint8Array(await blob.arrayBuffer())]);
   }
@@ -583,12 +774,12 @@ async function unpack(bytes: Uint8Array) {
   if (new TextDecoder().decode(bytes.subarray(0, 4)) !== 'LDSP') throw new Error('not a paint file');
   const length = new DataView(bytes.buffer, bytes.byteOffset).getUint32(4, true);
   const head = JSON.parse(new TextDecoder().decode(bytes.subarray(8, 8 + length))) as { size: number; foil?: FoilLook; parts: Array<[Channel, number]> };
-  if (![1024, 2048].includes(head.size)) throw new Error('unknown paint size');
-  const size = Math.min(head.size, surfaceSize());
+  if (!(SURFACE_SIZES as readonly number[]).includes(head.size)) throw new Error('unknown paint size');
+  const size = Math.min(head.size, maxSurfaceSize());
   const pixels: Partial<Record<Channel, Uint8ClampedArray>> = {};
   let at = 8 + length;
   for (const [c, n] of head.parts) {
-    if (!CHANNELS.includes(c)) throw new Error('unknown paint part');
+    if (!PAINT_CHANNELS.includes(c)) { at += n; continue; } // from a newer version
     const picture = await createImageBitmap(new Blob([bytes.slice(at, at + n)]), { premultiplyAlpha: 'none', colorSpaceConversion: 'none' });
     at += n;
     const canvas = document.createElement('canvas');
@@ -677,4 +868,4 @@ function followSaved(objId: string, savedId?: string) {
   emitSurfacePaintChange();
 }
 
-registerSurfacePaintProvider((objId, savedId) => surfacePaint3d.getTextures(objId, savedId), savePaint, followSaved);
+registerSurfacePaintProvider((objId, savedId) => surfacePaint3d.getTextures(objId, savedId), savePaint, followSaved, surfacePaint3d.beforeDraw);

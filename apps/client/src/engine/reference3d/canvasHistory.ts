@@ -4,11 +4,13 @@
  */
 import { useSyncExternalStore } from 'react';
 
-type Channel = 'albedo' | 'look' | 'relief';
+type Channel = 'albedo' | 'look' | 'relief' | 'glow' | 'normal';
 /** Squares of an object's paint as they are on the other side of the step; four values: the whole square is that colour */
 export interface PaintStep {
   objId: string;
   tiles: Map<number, Partial<Record<Channel, Uint8ClampedArray>>>;
+  /** All of the paint, when the texture has another size on that side */
+  whole?: Uint8Array;
   foil?: unknown;
   /** No paint at all on that side: the object looks like itself */
   blank: boolean;

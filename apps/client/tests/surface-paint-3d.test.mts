@@ -1,15 +1,17 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as THREE from 'three';
-import { coverStroke, coverView, islandOutlines } from '../src/engine/reference3d/surfaceRaster.ts';
+import { coverStroke, coverView, islandOutlines, seamCopies } from '../src/engine/reference3d/surfaceRaster.ts';
 import { layOutModel, modelSeeds, worldGeometry } from '../src/engine/reference3d/surfaceTarget.ts';
 import { setCanvasHistory, type PaintStep } from '../src/engine/reference3d/canvasHistory';
-import { surfacePaint3d, SURFACE_TEX_SIZE, type PaintTarget, type SurfaceLook } from '../src/engine/reference3d/surfacePaint3d.ts';
+import { metresPerTexture, normalPixels } from '../src/engine/reference3d/surfaceExport.ts';
+import { ALL_PARTS, surfacePaint3d, SURFACE_TEX_SIZE, type PaintTarget, type SurfaceLook } from '../src/engine/reference3d/surfacePaint3d.ts';
 import { scene3dStore, parseModelEntryName } from '../src/engine/reference3d/scene3dStore.ts';
 import { createProp, sceneModelHashes, normalizeScene3D } from '../src/engine/reference3d/scene3d.ts';
 
 const SIZE = SURFACE_TEX_SIZE;
 const GOLD = { enabled: true, metallic: 1, smoothness: 1, bump: 0.5, iridescence: 0, envPreset: 'studio_window' as const, bands: 1.6 };
+const NO_PARTS = Object.fromEntries(Object.keys(ALL_PARTS).map((k) => [k, false])) as typeof ALL_PARTS;
 const look = (more: Partial<SurfaceLook> = {}): SurfaceLook => ({ color: '#ff0000', opacity: 1, material: GOLD, ...more });
 
 /** Two 1 m squares side by side in space, far apart in the texture */
@@ -106,13 +108,77 @@ test('paint: one stroke does not build up, undo brings everything back, parts ca
   assert.deepEqual(albedo, before, 'a stroke that was called off leaves nothing');
   assert.equal(steps.length, 1);
 
-  surfacePaint3d.fill(target, look({ parts: { color: false, surface: true, relief: false } }));
+  surfacePaint3d.fill(target, look({ parts: { ...NO_PARTS, gloss: true, metal: true, rainbow: true } }));
   assert.deepEqual(albedo, before, 'changing the finish keeps the colours');
   assert.equal(at(surf, 0.9, 0.9)[2], 255);
   surfacePaint3d.clear(target);
   assert.equal(at(surf, 0.9, 0.9)[2], 0, 'clearing takes the metal off again');
   assert.ok(steps[1].bytes < 3e6, `one colour all over is kept small: ${steps[1].bytes}`);
   setCanvasHistory(null);
+});
+
+test('each part can be painted on its own', () => {
+  const values = (p: { albedo: Uint8ClampedArray; look: Uint8ClampedArray; relief: Uint8ClampedArray; glow?: Uint8ClampedArray }) => {
+    const [r] = at(p.albedo, 0.2, 0.2), [rainbow, gloss, metal] = at(p.look, 0.2, 0.2), [height, crease, foil] = at(p.relief, 0.2, 0.2);
+    return { color: r, gloss, metal: [metal, crease, foil].join(), rainbow, relief: height, glow: p.glow ? at(p.glow, 0.2, 0.2).slice(0, 3).join() : '0,0,0' };
+  };
+  const material = { ...GOLD, iridescence: 1, glow: 0.5 };
+  for (const part of Object.keys(ALL_PARTS) as Array<keyof typeof ALL_PARTS>) {
+    const target = targetOf(`part-${part}`);
+    const before = values(surfacePaint3d.pixels(target));
+    surfacePaint3d.fill(target, look({ material, parts: { ...NO_PARTS, [part]: true } }));
+    const after = values(surfacePaint3d.pixels(target));
+    for (const k of Object.keys(before) as Array<keyof typeof before>) (k === part ? assert.notDeepEqual : assert.deepEqual)(after[k], before[k], `${part} painted: ${k}`);
+  }
+  assert.equal(surfacePaint3d.pixels(targetOf('part-color')).glow, undefined, 'no texture for light that is not there');
+  surfacePaint3d.fill(targetOf('part-glow'), look({ eraser: true }));
+  assert.deepEqual(at(surfacePaint3d.pixels(targetOf('part-glow')).glow!, 0.2, 0.2).slice(0, 3), [0, 0, 0], 'the eraser puts the light out');
+});
+
+test('undo takes the light away again, texture and all', async () => {
+  const steps: PaintStep[] = [];
+  setCanvasHistory({ canUndo: false, canRedo: false, undo() {}, redo() {}, paint: (step) => steps.push(step), mentions: () => false });
+  const target = targetOf('glow-undo');
+  surfacePaint3d.fill(target, look());
+  surfacePaint3d.fill(target, look({ material: { ...GOLD, glow: 1 }, parts: { ...NO_PARTS, glow: true } }));
+  const lit = surfacePaint3d.pixels(target).glow!.slice();
+  await surfacePaint3d.swap(steps[1]);
+  assert.equal(surfacePaint3d.pixels(target).glow, undefined);
+  assert.equal(surfacePaint3d.getTextures('glow-undo')!.glowMap, null);
+  await surfacePaint3d.swap(steps[1]);
+  assert.deepEqual(surfacePaint3d.pixels(target).glow, lit);
+  setCanvasHistory(null);
+});
+
+test('paint runs a few texels past the edges of a piece, and no further', () => {
+  const geometry = seam();
+  const { edge, copies } = seamCopies(geometry, 256, 4);
+  const beside = new Set([...copies.values()].flat());
+  assert.ok(copies.size > 300 && beside.size > 1000);
+  for (const source of copies.keys()) assert.ok(edge[source >> 3] & (1 << (source & 7)));
+  const x = 0.4 * 256, row = 50;
+  assert.ok(beside.has(row * 256 + Math.ceil(x + 2.5)) && !beside.has(row * 256 + Math.ceil(x + 9)), 'just outside the first square');
+  const target = targetOf('gutter');
+  surfacePaint3d.begin(target, look(), 0.05);
+  surfacePaint3d.strokeTo([0, 0, 0], [0, 0, 1]);
+  surfacePaint3d.end();
+  const { albedo } = surfacePaint3d.pixels(target);
+  assert.deepEqual(at(albedo, 0.4 + 3.5 / SIZE, 0.2).slice(0, 3), [255, 0, 0], 'outside the edge');
+  assert.deepEqual(at(albedo, 0.6 - 3.5 / SIZE, 0.2).slice(0, 3), [255, 0, 0], 'and at the other side of the seam');
+  assert.deepEqual(at(albedo, 0.5, 0.2).slice(0, 3), [128, 128, 128]);
+});
+
+test('exported normals lean away from raised paint, by the real size of the object', async () => {
+  const geometry = seam();
+  assert.ok(Math.abs(metresPerTexture(geometry) - 2.5) < 1e-3, 'one metre is 0.4 of the texture');
+  const size = 64, relief = new Uint8ClampedArray(size * size * 4).map((_, i) => (i % 4 === 0 ? 128 : i % 4 === 3 ? 255 : 0)), flat = new Uint8ClampedArray(size * size * 4);
+  assert.equal(await normalPixels({ size, albedo: flat, look: flat, relief }, 1), null, 'smooth: no picture');
+  for (let y = 20; y < 40; y++) for (let x = 20; x < 40; x++) relief[(y * size + x) * 4] = 255;
+  const n = (await normalPixels({ size, albedo: flat, look: flat, relief }, 0.05))!;
+  const px = (x: number, y: number) => [...n.subarray((y * size + x) * 4, (y * size + x) * 4 + 3)];
+  assert.deepEqual(px(30, 30), [128, 128, 255]);
+  assert.ok(px(19, 30)[0] < 100 && px(40, 30)[0] > 156, 'left side faces left, right side right');
+  assert.ok(px(30, 19)[1] < 100 && px(30, 40)[1] > 156, 'green towards v = 1');
 });
 
 test('flat view: strokes and pictures land the right way up', () => {

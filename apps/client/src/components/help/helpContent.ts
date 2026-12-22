@@ -67,7 +67,15 @@ export function getLayerStylesHelpTopic(t: Translations): HelpTopic {
   return { id: 'layer-styles', category: 'layers', title: effects.title, summary, steps: Object.values(steps), keywords: keywords.split(' ') };
 }
 
-export function getPagesHelpTopic(t: Translations): HelpTopic {
+export function getPaint3DHelpTopic(t: Translations): HelpTopic {
+  const m = t.materialBrush;
+  return {
+    id: 'paint-3d', category: 'draw', title: m.helpTitle, summary: m.helpSummary, steps: m.helpSteps,
+    keywords: ['3d', m.foilGrainLabel, m.glowLabel, m.textureSize, m.viewFoil, ...Object.values(m.mapChannels), 'glb', 'pbr', 'texture', 'foil', 'roughness', 'emissive'],
+  };
+}
+
+function getPagesHelpTopic(t: Translations): HelpTopic {
   const { title, summary, keywords, ...steps } = t.pages.help;
   return { id: 'pages', category: 'files', title, summary, steps: Object.values(steps), keywords: keywords.split(' ') };
 }
@@ -1116,7 +1124,7 @@ export function getHelpTopics(t: Translations): HelpTopic[] {
         .replaceAll('{colorDropSettings}', t.colorDrop.settingsTitle),
     })),
     getAdjustmentHelpTopic(t), getAutoActionsHelpTopic(t), getSoftProofHelpTopic(t), getKraExportHelpTopic(t),
-    getLayerSearchHelpTopic(t), getLayerStylesHelpTopic(t), getPagesHelpTopic(t), getMirrorViewHelpTopic(t), getHistoryHelpTopic(t), getWorkspacePresetsHelpTopic(t),
+    getLayerSearchHelpTopic(t), getLayerStylesHelpTopic(t), getPagesHelpTopic(t), getPaint3DHelpTopic(t), getMirrorViewHelpTopic(t), getHistoryHelpTopic(t), getWorkspacePresetsHelpTopic(t),
     getStrokeTaperHelpTopic(t), getPaperTextureHelpTopic(t), getGamutMaskHelpTopic(t), getFilterCompareHelpTopic(t),
     getExportProtectHelpTopic(t), getRamProxyHelpTopic(t), getOutOfPegsHelpTopic(t), getFastFlipHelpTopic(t),
     getVectorCleanupHelpTopic(t),

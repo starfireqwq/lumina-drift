@@ -52,45 +52,76 @@ float foldRoom(float v) { float t = mod((v - 0.2) / 0.5, 2.0); return 0.2 + 0.5 
 
 // Texture parts: look = rainbow, roughness, metal; relief = height, crease strength, foil or not
 // (nothing to read while the object has no paint: undo can take it off and put it back)
+const FOIL = /* glsl */`
+// seen: the reflected view in the world; surf: rainbow, roughness, metal; cel: flat steps instead of gradients
+vec3 foilColour(vec3 leaf, vec3 surf, vec2 at, vec3 tint, vec3 seen, float cel) {
+  vec3 fine = texture2D(foilCreases, at * 2.0).rgb;
+  vec2 dents = texture2D(foilCreases, at * ${(2 / FOIL_DENT_SCALE).toFixed(5)}).rg;
+  vec2 bend = leaf.g * (fine.rg * 0.075 + dents * 0.16);
+  float rx = dot(seen, vec3(0.8, 0.35, -0.45)) * foilBands * 2.4;
+  float ry = dot(seen, vec3(-0.3, 0.9, 0.3)) * foilBands * 2.4;
+  float u = 0.44 + foilLight.x + rx * 0.3 + bend.x + fine.b * 0.024 * leaf.g;
+  float v = foldRoom(0.48 + foilLight.y + ry * 0.12 + bend.y);
+  vec3 e = textureLod(foilRoom, vec2(u, v), max(0.0, log2(1.0 + surf.g * 0.11 * ${ENV_W}.0))).rgb;
+  const vec3 weigh = vec3(0.2126, 0.7152, 0.0722);
+  if (cel > 0.5) {
+    // Three flat tones, like the light on everything else in this style
+    float was = dot(e, weigh), soft = fwidth(was) + 0.01;
+    e = mix(vec3(0.12), vec3(0.62), smoothstep(0.3 - soft, 0.3 + soft, was));
+    e = mix(e, vec3(1.9), smoothstep(1.0 - soft, 1.0 + soft, was));
+  }
+  float lum = dot(e, weigh);
+  float tintLum = dot(tint, weigh);
+  float coat = 0.015 + 0.095 * pow(1.0 - min(1.0, tintLum), 6.0);
+  vec3 matte = tint * (1.0 - surf.b) * (0.45 + lum * 0.4);
+  vec3 metal = e * tint * (tint + (1.0 - tint) * (0.55 + 0.45 * min(1.0, lum))) * surf.b + lum * coat + matte + max(0.0, lum - 1.2) * 0.16;
+  if (surf.r > 0.0) {
+    float turn = rx * 0.8 + ry * 0.35 + (bend.x + bend.y) * 1.6;
+    if (cel > 0.5) turn = floor(turn * 6.0) / 6.0;
+    vec3 hue = 0.5 + 0.5 * cos((turn + vec3(0.0, 0.667, 0.333)) * 6.2831853);
+    vec3 film = (e * 0.9 + 0.03 + 0.24 * tintLum) * (0.16 + hue * 1.1) * (0.4 + 0.6 * tintLum) + matte * (0.55 + hue * 0.65);
+    metal += (film - metal) * surf.r * 0.8;
+  }
+  return metal * (1.0 + metal / 4.5) / (1.0 + metal * 0.72);
+}
+`;
+const SEEN = 'inverseTransformDirection(reflect(-normalize(vViewPosition), normal), viewMatrix)';
 const MAIN = /* glsl */`
 #if defined( USE_BUMPMAP ) && defined( USE_ROUGHNESSMAP ) && defined( USE_MAP )
 {
   vec3 leaf = texture2D(bumpMap, vBumpMapUv).rgb;
   if (leaf.b > 0.004) {
-    vec3 foilSeen = inverseTransformDirection(reflect(-normalize(vViewPosition), normal), viewMatrix);
-    vec3 fine = texture2D(foilCreases, vMapUv * 2.0).rgb;
-    vec2 dents = texture2D(foilCreases, vMapUv * ${(2 / FOIL_DENT_SCALE).toFixed(5)}).rg;
-    vec2 bend = leaf.g * (fine.rg * 0.075 + dents * 0.16);
-    float rx = dot(foilSeen, vec3(0.8, 0.35, -0.45)) * foilBands * 2.4;
-    float ry = dot(foilSeen, vec3(-0.3, 0.9, 0.3)) * foilBands * 2.4;
-    float u = 0.44 + foilLight.x + rx * 0.3 + bend.x + fine.b * 0.024 * leaf.g;
-    float v = foldRoom(0.48 + foilLight.y + ry * 0.12 + bend.y);
-    vec3 e = textureLod(foilRoom, vec2(u, v), max(0.0, log2(1.0 + roughnessFactor * 0.11 * ${ENV_W}.0))).rgb;
-    float lum = dot(e, vec3(0.2126, 0.7152, 0.0722));
-    vec3 tint = diffuseColor.rgb;
-    float tintLum = dot(tint, vec3(0.2126, 0.7152, 0.0722));
-    float coat = 0.015 + 0.095 * pow(1.0 - min(1.0, tintLum), 6.0);
-    vec3 matte = tint * (1.0 - metalnessFactor) * (0.45 + lum * 0.4);
-    vec3 metal = e * tint * (tint + (1.0 - tint) * (0.55 + 0.45 * min(1.0, lum))) * metalnessFactor + lum * coat + matte + max(0.0, lum - 1.2) * 0.16;
-    float shine = texture2D(roughnessMap, vRoughnessMapUv).r;
-    if (shine > 0.0) {
-      vec3 hue = 0.5 + 0.5 * cos((rx * 0.8 + ry * 0.35 + (bend.x + bend.y) * 1.6 + vec3(0.0, 0.667, 0.333)) * 6.2831853);
-      vec3 film = (e * 0.9 + 0.03 + 0.24 * tintLum) * (0.16 + hue * 1.1) * (0.4 + 0.6 * tintLum) + matte * (0.55 + hue * 0.65);
-      metal += (film - metal) * shine * 0.8;
-    }
-    metal = metal * (1.0 + metal / 4.5) / (1.0 + metal * 0.72);
-    outgoingLight = mix(outgoingLight, metal + reflectedLight.directSpecular * 0.35, leaf.b);
+    vec3 surf = vec3(texture2D(roughnessMap, vRoughnessMapUv).r, roughnessFactor, metalnessFactor);
+    vec3 metal = foilColour(leaf, surf, vMapUv, diffuseColor.rgb, ${SEEN}, 0.0);
+    outgoingLight = mix(outgoingLight, metal + reflectedLight.directSpecular * 0.35 + totalEmissiveRadiance, leaf.b);
   }
 }
 #endif
 #include <opaque_fragment>`;
+const MAIN_CEL = /* glsl */`
+#ifdef USE_MAP
+{
+  vec3 leaf = texture2D(foilLeaf, vMapUv).rgb;
+  if (leaf.b > 0.004) outgoingLight = mix(outgoingLight, foilColour(leaf, texture2D(foilSurf, vMapUv).rgb, vMapUv, diffuseColor.rgb, ${SEEN}, 1.0) + totalEmissiveRadiance, leaf.b);
+}
+#endif
+#include <opaque_fragment>`;
+// A normal map laid on the object does not switch the painted relief off
+const BOTH = /* glsl */`#include <normal_fragment_maps>
+#if defined( USE_NORMALMAP_TANGENTSPACE ) && defined( USE_BUMPMAP )
+  normal = perturbNormalArb(-vViewPosition, normal, dHdxy_fwd(), faceDirection);
+#endif`;
 
-/** Teaches a painted object's material to show foil */
-export function showFoil(material: THREE.MeshStandardMaterial, look: FoilLook) {
+/** Teaches a painted object's material to show foil: smooth, or in the flat steps of cel shading with the paint's own textures */
+export function showFoil(material: THREE.MeshStandardMaterial | THREE.MeshToonMaterial, look: FoilLook, cel?: { leaf: THREE.Texture; surf: THREE.Texture }) {
   const known = material.userData.foil as Record<string, THREE.IUniform> | undefined;
   if (known) {
     known.foilRoom.value = roomTexture(look.envPreset);
     known.foilBands.value = look.bands / 1.6;
+    if (cel) {
+      known.foilLeaf.value = cel.leaf;
+      known.foilSurf.value = cel.surf;
+    }
     return;
   }
   const uniforms: Record<string, THREE.IUniform> = {
@@ -98,20 +129,22 @@ export function showFoil(material: THREE.MeshStandardMaterial, look: FoilLook) {
     foilRoom: { value: roomTexture(look.envPreset) },
     foilBands: { value: look.bands / 1.6 },
     foilLight: { value: new THREE.Vector2() },
+    ...(cel ? { foilLeaf: { value: cel.leaf }, foilSurf: { value: cel.surf } } : {}),
   };
   material.userData.foil = uniforms;
   material.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, uniforms);
     shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', `#include <common>\n${PARS}`)
-      .replace('#include <opaque_fragment>', MAIN);
+      .replace('#include <common>', `#include <common>\n${PARS}${cel ? 'uniform sampler2D foilLeaf;\nuniform sampler2D foilSurf;\n' : ''}${FOIL}`)
+      .replace('#include <normal_fragment_maps>', BOTH)
+      .replace('#include <opaque_fragment>', cel ? MAIN_CEL : MAIN);
   };
-  material.customProgramCacheKey = () => 'foil';
+  material.customProgramCacheKey = () => (cel ? 'foil-cel' : 'foil');
   material.needsUpdate = true;
 }
 
 /** The bands move with the scene's light */
-export function lightFoil(material: THREE.MeshStandardMaterial, azimuth: number, elevation: number) {
+export function lightFoil(material: THREE.Material, azimuth: number, elevation: number) {
   const foil = material.userData.foil as Record<string, THREE.IUniform> | undefined;
   (foil?.foilLight.value as THREE.Vector2 | undefined)?.set(azimuth / 180, (elevation - 45) / 180);
 }

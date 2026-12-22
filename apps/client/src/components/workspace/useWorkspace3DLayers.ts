@@ -103,6 +103,8 @@ export function useWorkspace3DLayers({
   const renderTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const syncOthersTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const queueRef = useRef<Promise<void>>(Promise.resolve());
+  const queued = useRef(0);
+  const waitingPaint = useRef(0);
 
   // Sync active independent 3D layer with scene3dStore whenever activeLayer changes
   useEffect(() => {
@@ -127,9 +129,9 @@ export function useWorkspace3DLayers({
 
   const bake3DLayerToCache = useCallback(
     // One at a time; a change made during a render gets its own render afterwards
-    (layer: LayerModel, createdWith?: Scene3D) => (queueRef.current = queueRef.current.then(async () => {
-      if (!canvas) return;
+    (layer: LayerModel, createdWith?: Scene3D) => (queued.current += 1, queueRef.current = queueRef.current.then(async () => {
       try {
+        if (!canvas) return;
         const item = await waitForLayerItem(layer.id);
         if (!item) return;
         const change = createdWith ? null : scene3dStore.takeLayerChange(layer.id);
@@ -151,6 +153,8 @@ export function useWorkspace3DLayers({
         cachedRevByLayerRef.current.set(layer.id, scene3dStore.getRevision());
       } catch (err) {
         console.warn('[3d-layer] offscreen cache render failed:', err);
+      } finally {
+        queued.current -= 1;
       }
     })),
     [canvas, waitForLayerItem, replace3DPicture, stampImportedImage],
@@ -185,6 +189,15 @@ export function useWorkspace3DLayers({
     if (syncOthersTimerRef.current) bakeOthers();
     await queueRef.current;
   }, [bakeMain, bakeOthers, recordScene]);
+
+  /** A finished stroke on an object goes into the undo list after the scene changes made before it, which wait for their picture */
+  const afterScene = useCallback((push: () => void) => {
+    const waiting = pendingRef.current.scene || renderTimerRef.current || syncOthersTimerRef.current || queued.current || waitingPaint.current;
+    if (!waiting) { push(); return; }
+    waitingPaint.current += 1;
+    const before = settle3DChanges();
+    queueRef.current = before.then(() => { waitingPaint.current -= 1; push(); });
+  }, [settle3DChanges]);
 
   // The canvas's own scene: a change is a step once it has settled
   useEffect(() => scene3dStore.subscribe(() => {
@@ -381,6 +394,7 @@ export function useWorkspace3DLayers({
 
   return {
     settle3DChanges,
+    afterScene,
     create3DLayer,
     toggle3DLayerExport,
     rasterize3DLayer,

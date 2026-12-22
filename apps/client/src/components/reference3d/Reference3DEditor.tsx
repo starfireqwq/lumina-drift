@@ -24,6 +24,9 @@ import { findNearestObjectPivot, shiftPivotKeepInPlace } from '../../engine/refe
 import { renderScenePicture, snapSceneObjectToSurface } from './pictureHost';
 import { LightSphereControl } from './LightSphereControl';
 import { MaterialBrushControls } from './MaterialBrushControls';
+import { PaintTextureControls } from './PaintTextureControls';
+import type { ChannelView } from '../../engine/reference3d/channelView3d';
+import { metresPerTexture, textureFiles, type PaintPixels } from '../../engine/reference3d/surfaceExport';
 import { Scene3DLibrarySection } from './Scene3DLibrarySection';
 import { materialBrushStore } from '../../engine/materialBrush';
 import { useCanvasHistory } from '../../engine/reference3d/canvasHistory';
@@ -150,6 +153,7 @@ export default function Reference3DEditor({
   const [gizmo, setGizmo] = useState<GizmoMode>('translate');
   const [view, setView] = useState<ViewMode>('camera');
   const [busy, setBusy] = useState(false);
+  const [channelView, setChannelView] = useState<ChannelView | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [coarse] = useState(() => window.matchMedia('(pointer: coarse)').matches);
   const missingModels = useMissingModels(scene);
@@ -166,9 +170,11 @@ export default function Reference3DEditor({
   lookRef.current = paintLook;
 
   // Live values the three.js callbacks read without re-creating the view
-  const live = useRef({ scene, lens, view, selectedId, joint, modelBone, poseMode, gizmo, canvasWidth, canvasHeight, paint3DActive, paint3DEraser, paint3DRadius, brushColor, lasso });
-  live.current = { scene, lens, view, selectedId, joint, modelBone, poseMode, gizmo, canvasWidth, canvasHeight, paint3DActive, paint3DEraser, paint3DRadius, brushColor, lasso };
+  const live = useRef({ scene, lens, view, selectedId, joint, modelBone, poseMode, gizmo, canvasWidth, canvasHeight, paint3DActive, paint3DEraser, paint3DRadius, brushColor, lasso, channelView: paint3DActive ? channelView : null });
+  live.current = { scene, lens, view, selectedId, joint, modelBone, poseMode, gizmo, canvasWidth, canvasHeight, paint3DActive, paint3DEraser, paint3DRadius, brushColor, lasso, channelView: paint3DActive ? channelView : null };
   const api = useRef<{ redraw: () => void; attach: () => void; resize: () => void; focusOn: (target: Vec3, dist?: number) => void; frameSelected: () => void; project: (objId: string, image: ImageData, ownColours: boolean, throughCanvas?: boolean) => void; getBoneNames: (id: string) => string[] } | null>(null);
+
+  useEffect(() => { api.current?.redraw(); }, [channelView, paint3DActive]);
 
   // ---------------------------------------------------------------- the 3D view
   useEffect(() => {
@@ -267,6 +273,7 @@ export default function Reference3DEditor({
     function draw() {
       frameId = 0;
       const { scene: s, lens: l, view: v } = live.current;
+      graph.channelView = live.current.channelView;
       graph.sync(s);
       // A frame can come before the effect that follows the scene: never draw a gizmo on a replaced object
       let held: THREE.Object3D | null | undefined = transform.object;
@@ -904,25 +911,89 @@ export default function Reference3DEditor({
     }
   };
 
-  const exportGlb = async (onlySelected: boolean) => {
+  const saveFile = async (data: BlobPart, name: string, extension: string, type: string) => {
+    const { ExportEngine } = await import('../../engine/ExportEngine');
+    await ExportEngine.saveExportBlob(new Blob([data], { type }), `${name.replace(/[\\/:*?"<>|]/g, '_') || 'model'}.${extension}`, { extension });
+  };
+  /** Paint of these objects, saved paint included */
+  const paintOf = async (objects: Obj3D[]) => {
+    const all = new Map<string, PaintPixels>();
+    for (const o of objects) {
+      const px = await surfacePaint3d.read(o.id, o.paintTextureId);
+      if (px) all.set(o.id, px);
+    }
+    return all;
+  };
+  const exporting = async (run: () => Promise<string | null | void>) => {
     setBusy(true);
     try {
-      const mod = await import('../../engine/reference3d/scene3dThree');
-      const graph = new mod.Scene3DGraph();
-      graph.sync(scene3dStore.get());
-      // Imported models load on their own; give them a moment before exporting
-      await new Promise((r) => setTimeout(r, 300));
-      const bytes = await graph.exportGlb(onlySelected && selectedId ? [selectedId] : undefined);
-      const blob = new Blob([bytes as unknown as BlobPart], { type: 'model/gltf-binary' });
-      const a = document.createElement('a');
-      a.href = URL.createObjectURL(blob);
-      a.download = `${onlySelected && selected ? selected.name : 'scene'}.glb`;
-      a.click();
-      setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+      surfacePaint3d.end();
+      setNotice((await run()) || null);
+    } catch (error) {
+      console.warn('[3d] export failed:', error);
+      setNotice(r3.exportFailed);
     } finally {
       setBusy(false);
     }
   };
+
+  const exportGlb = (onlySelected: boolean) => exporting(async () => {
+    const mod = await import('../../engine/reference3d/scene3dThree');
+    const graph = new mod.Scene3DGraph();
+    try {
+      graph.sync(scene3dStore.get());
+      // Imported models load on their own; give them a moment before exporting
+      for (let i = 0; i < 40 && graph.loading.size; i++) await Promise.race([Promise.all(graph.loading), new Promise((r) => setTimeout(r, 250))]);
+      const paint = await paintOf(scene3dStore.get().objects);
+      const bytes = await graph.exportGlb(onlySelected && selectedId ? [selectedId] : undefined, (id) => paint.get(id) ?? null);
+      await saveFile(bytes as unknown as BlobPart, onlySelected && selected ? selected.name : 'scene', 'glb', 'model/gltf-binary');
+    } finally {
+      graph.disposeResources();
+    }
+  });
+
+  /** Every texture as a picture: of the selected object, or of all painted ones in folders */
+  const exportTextures = () => exporting(async () => {
+    const objects = scene3dStore.get().objects.filter((o) => !selectedId || o.id === selectedId);
+    const paint = await paintOf(objects);
+    if (!paint.size) return r3.nothingPainted;
+    const { default: JSZip } = await import('jszip');
+    const zip = new JSZip();
+    const names = new Set<string>();
+    for (const o of objects) {
+      const px = paint.get(o.id);
+      if (!px) continue;
+      const base = o.name.replace(/[\\/:*?"<>|]/g, '_') || 'model';
+      let name = base;
+      for (let n = 2; names.has(name); n++) name = `${base}_${n}`;
+      names.add(name);
+      const target = findPaintTarget(o.id);
+      for (const [file, bytes] of await textureFiles(name, px, target ? metresPerTexture(target.geometry) : 1)) zip.file(paint.size > 1 ? `${name}/${file}` : file, bytes);
+    }
+    await saveFile(await zip.generateAsync({ type: 'arraybuffer', compression: 'STORE' }), `${paint.size > 1 ? 'scene' : [...names][0]}_textures`, 'zip', 'application/zip');
+  });
+
+  /** The foil as it is on the canvas, black on white, for making a stamping plate */
+  const exportFoilMask = () => exporting(async () => {
+    const picture = await renderScenePicture({ scene: scene3dStore.get(), lens, canvasWidth, canvasHeight, outWidth: canvasWidth, outHeight: canvasHeight, style: 'shaded', channelView: 'foil' });
+    const ctx = picture.getContext('2d')!;
+    let any = false;
+    for (let y = 0; y < picture.height; y += 512) {
+      const strip = ctx.getImageData(0, y, picture.width, Math.min(512, picture.height - y)), { data } = strip;
+      for (let i = 0; i < data.length; i += 4) {
+        const foil = data[i] * data[i + 3] >= 128 * 255;
+        any ||= foil;
+        data[i] = data[i + 1] = data[i + 2] = foil ? 0 : 255;
+        data[i + 3] = 255;
+      }
+      ctx.putImageData(strip, 0, y);
+      await new Promise((r) => setTimeout(r));
+    }
+    if (!any) return r3.noFoil;
+    const blob = await new Promise<Blob | null>((done) => picture.toBlob(done, 'image/png'));
+    if (!blob) throw new Error('picture could not be written');
+    await saveFile(blob, 'foil_mask', 'png', 'image/png');
+  });
 
   const rasterize = async () => {
     setBusy(true);
@@ -1028,6 +1099,7 @@ export default function Reference3DEditor({
             paint3DRadius={paint3DRadius}
             onChangePaint3DRadius={setPaint3DRadius}
             history={history}
+            textureControls={<PaintTextureControls objId={selected?.id ?? null} view={channelView} onView={setChannelView} />}
             onClear3DPaint={() => onSelected((target) => surfacePaint3d.clear(target))}
             onPastePicture={pickPicture}
             onPasteLayer={readActiveLayer ? pasteLayer : undefined}
@@ -1957,6 +2029,11 @@ export default function Reference3DEditor({
             <button type="button" className="atelier-btn !h-7 !px-2 text-[11px]" disabled={busy} title={r3.exportHint} onClick={() => void exportGlb(Boolean(selected?.kind === 'model'))}>
               <Download className="mr-1 h-3.5 w-3.5" />{r3.exportGlb}
             </button>
+            {([[exportTextures, r3.exportTextures, r3.exportTexturesHint, 'r3d-export-textures'], [exportFoilMask, r3.exportFoil, r3.exportFoilHint, 'r3d-export-foil']] as const).map(([run, label, hint, id]) => (
+              <button key={id} type="button" className="atelier-btn !h-7 flex-auto !px-2 text-[11px]" disabled={busy} title={hint} data-testid={id} onClick={() => void run()}>
+                <Download className="mr-1 h-3.5 w-3.5" />{label}
+              </button>
+            ))}
           </div>
         </Section>
       </div>

@@ -3,6 +3,7 @@
  * One-click material spheres (Matte, Gold Foil, Glossy Silver, Lacquer, Brushed Metal, Emboss)
  * + 3 beginner-friendly sliders (Metallic Sheen, Smoothness, Raised Relief) + Foil Grain.
  */
+import type { ReactNode } from 'react';
 import React, { useEffect, useRef } from 'react';
 import { Eraser, ImagePlus, Layers, PaintBucket, Paintbrush, Redo2, Sparkles, Trash2, Undo2 } from 'lucide-react';
 import { useI18n } from '../../context/I18nContext';
@@ -37,6 +38,7 @@ interface Props {
   onPastePicture?: () => void;
   onPasteLayer?: () => void;
   onFill3D?: () => void;
+  textureControls?: ReactNode;
 }
 
 /** What the foil looks like now, in the brush colour: a small sheet with the whole light sweep on it */
@@ -72,6 +74,7 @@ export function MaterialBrushControls({
   onPastePicture,
   onPasteLayer,
   onFill3D,
+  textureControls,
 }: Props) {
   const { t } = useI18n();
   const mb = t.materialBrush;
@@ -184,18 +187,18 @@ export function MaterialBrushControls({
           )}
           {paint3DActive && (
             <>
-              <div className="flex items-center gap-1 text-[10px]">
-                <span className="w-20 shrink-0 text-neutral-400">{mb.partsLabel}</span>
-                {(['color', 'surface', 'relief'] as const).map((part) => (
+              <div className="grid grid-cols-[auto_repeat(3,minmax(0,1fr))] items-center gap-1 text-[10px]">
+                <span className="row-span-2 mr-1 max-w-20 text-neutral-400">{mb.partsLabel}</span>
+                {(['color', 'gloss', 'metal', 'rainbow', 'relief', 'glow'] as const).map((part) => (
                   <button
                     key={part}
                     type="button"
                     aria-pressed={mat.parts3D[part]}
                     data-testid={`r3d-part-${part}`}
                     onClick={() => materialBrushStore.update({ parts3D: { ...mat.parts3D, [part]: !mat.parts3D[part] } })}
-                    className={`h-6 min-w-0 flex-1 truncate rounded border px-1 ${mat.parts3D[part] ? 'border-amber-400/70 bg-amber-500/20 text-amber-100' : 'border-neutral-700 bg-neutral-800 text-neutral-400'}`}
+                    className={`h-6 min-w-0 truncate rounded border px-1 [@media(pointer:coarse)]:h-9 ${mat.parts3D[part] ? 'border-amber-400/70 bg-amber-500/20 text-amber-100' : 'border-neutral-700 bg-neutral-800 text-neutral-400'}`}
                   >
-                    {mb.parts[part]}
+                    {mb.mapChannels[part]}
                   </button>
                 ))}
               </div>
@@ -206,6 +209,7 @@ export function MaterialBrushControls({
                   </button>
                 ))}
               </div>
+              {textureControls}
             </>
           )}
           <p className="text-[10px] leading-snug text-neutral-400">{mb.paintOn3DHint}</p>
@@ -285,6 +289,7 @@ export function MaterialBrushControls({
         {sliderRow(mb.bumpLabel, mat.bump, (v) => materialBrushStore.update({ enabled: true, presetId: 'custom', bump: v }))}
         {sliderRow(mb.foilGrainLabel, mat.foilGrain, (v) => materialBrushStore.update({ enabled: true, presetId: 'custom', foilGrain: v }))}
         {sliderRow(mb.iridescenceLabel, mat.iridescence, (v) => materialBrushStore.update({ enabled: true, presetId: 'custom', iridescence: v }))}
+        {in3DPanel && sliderRow(mb.glowLabel, mat.glow, (v) => materialBrushStore.update({ enabled: true, presetId: 'custom', glow: v }))}
         {mat.enabled && mat.metallic >= 0.15 && (
           <div className="space-y-1 border-t border-neutral-800/70 pt-1.5">
             {sliderRow(mb.bandsLabel, (mat.bands - 0.5) / 5.5, (v) => materialBrushStore.update({ bands: 0.5 + v * 5.5 }))}

@@ -19,26 +19,31 @@ type V3 = readonly [number, number, number];
 function eachTexel(
   x0: number, y0: number, x1: number, y1: number, x2: number, y2: number, size: number, grow: number,
   at: (x: number, y: number, w0: number, w1: number, w2: number) => void,
+  /** Only texels in here: x from, x to, y from, y to */
+  within?: [number, number, number, number],
 ) {
   const area = (x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0);
   if (Math.abs(area) < 1e-9) return;
-  const minX = Math.max(0, Math.floor(Math.min(x0, x1, x2) - grow)), maxX = Math.min(size - 1, Math.ceil(Math.max(x0, x1, x2) + grow));
-  const minY = Math.max(0, Math.floor(Math.min(y0, y1, y2) - grow)), maxY = Math.min(size - 1, Math.ceil(Math.max(y0, y1, y2) + grow));
+  const minX = Math.max(0, within ? Math.floor(within[0]) : 0, Math.floor(Math.min(x0, x1, x2) - grow));
+  const maxX = Math.min(size - 1, within ? Math.ceil(within[1]) : size, Math.ceil(Math.max(x0, x1, x2) + grow));
+  const minY = Math.max(0, within ? Math.floor(within[2]) : 0, Math.floor(Math.min(y0, y1, y2) - grow));
+  const maxY = Math.min(size - 1, within ? Math.ceil(within[3]) : size, Math.ceil(Math.max(y0, y1, y2) + grow));
   // How far outside each edge still counts, as a weight
   const g0 = (-grow * Math.hypot(x2 - x1, y2 - y1)) / Math.abs(area);
   const g1 = (-grow * Math.hypot(x0 - x2, y0 - y2)) / Math.abs(area);
   const g2 = (-grow * Math.hypot(x1 - x0, y1 - y0)) / Math.abs(area);
+  // The weights change evenly along a row: jump straight to where all three are inside
+  const s0 = (y1 - y2) / area, s1 = (y2 - y0) / area, s2 = -s0 - s1;
   for (let y = minY; y <= maxY; y++) {
     const py = y + 0.5;
-    for (let x = minX; x <= maxX; x++) {
-      const px = x + 0.5;
-      const w0 = ((x1 - px) * (y2 - py) - (x2 - px) * (y1 - py)) / area;
-      if (w0 < g0) continue;
-      const w1 = ((x2 - px) * (y0 - py) - (x0 - px) * (y2 - py)) / area;
-      if (w1 < g1) continue;
-      const w2 = 1 - w0 - w1;
-      if (w2 < g2) continue;
-      at(x, y, w0, w1, w2);
+    const a0 = (x1 * (y2 - py) - x2 * (y1 - py)) / area, a1 = (x2 * (y0 - py) - x0 * (y2 - py)) / area, a2 = 1 - a0 - a1;
+    let from = minX, to = maxX;
+    if (s0 > 0) from = Math.max(from, Math.floor((g0 - a0) / s0 - 0.5)); else if (s0 < 0) to = Math.min(to, Math.ceil((g0 - a0) / s0 - 0.5)); else if (a0 < g0) continue;
+    if (s1 > 0) from = Math.max(from, Math.floor((g1 - a1) / s1 - 0.5)); else if (s1 < 0) to = Math.min(to, Math.ceil((g1 - a1) / s1 - 0.5)); else if (a1 < g1) continue;
+    if (s2 > 0) from = Math.max(from, Math.floor((g2 - a2) / s2 - 0.5)); else if (s2 < 0) to = Math.min(to, Math.ceil((g2 - a2) / s2 - 0.5)); else if (a2 < g2) continue;
+    for (let x = from; x <= to; x++) {
+      const px = x + 0.5, w0 = a0 + s0 * px, w1 = a1 + s1 * px, w2 = 1 - w0 - w1;
+      if (w0 >= g0 && w1 >= g1 && w2 >= g2) at(x, y, w0, w1, w2);
     }
   }
 }
@@ -68,14 +73,26 @@ export function coverStroke(
     const ux0 = uv[p] * size, uy0 = uv[p + 1] * size, ux1 = uv[q] * size, uy1 = uv[q + 1] * size, ux2 = uv[r] * size, uy2 = uv[r + 1] * size;
     // The edge fades over about one texel
     const texel = Math.sqrt(nl / Math.max(1e-9, Math.abs((ux1 - ux0) * (uy2 - uy0) - (ux2 - ux0) * (uy1 - uy0))));
+    const far2 = (radius + texel * 0.5) ** 2;
+    // Where the brush can reach on this triangle's part of the texture; large triangles are mostly out of reach
+    const n2 = nl * nl;
+    const ea = (fy * nz - fz * ny) / n2, eb = (fz * nx - fx * nz) / n2, ec = (fx * ny - fy * nx) / n2;
+    const fa = (ny * ez - nz * ey) / n2, fb = (nz * ex - nx * ez) / n2, fc = (nx * ey - ny * ex) / n2;
+    const reach = (o: number, d1: number, d2: number): [number, number] => {
+      const gx = ea * d1 + fa * d2, gy = eb * d1 + fb * d2, gz = ec * d1 + fc * d2, far = radius * Math.hypot(gx, gy, gz) + SEAM + 1;
+      const from = o + gx * (a[0] - pos[i]) + gy * (a[1] - pos[i + 1]) + gz * (a[2] - pos[i + 2]), to = from + gx * dx + gy * dy + gz * dz;
+      return [Math.min(from, to) - far, Math.max(from, to) + far];
+    };
     eachTexel(ux0, uy0, ux1, uy1, ux2, uy2, size, SEAM, (x, y, w0, w1, w2) => {
       const wx = pos[i] * w0 + pos[j] * w1 + pos[k] * w2 - a[0];
       const wy = pos[i + 1] * w0 + pos[j + 1] * w1 + pos[k + 1] * w2 - a[1];
       const wz = pos[i + 2] * w0 + pos[j + 2] * w1 + pos[k + 2] * w2 - a[2];
       const s = len2 > 0 ? Math.max(0, Math.min(1, (wx * dx + wy * dy + wz * dz) / len2)) : 0;
-      const c = (radius - Math.hypot(wx - dx * s, wy - dy * s, wz - dz * s)) / texel + 0.5;
+      const px = wx - dx * s, py = wy - dy * s, pz = wz - dz * s, d2 = px * px + py * py + pz * pz;
+      if (d2 > far2) return;
+      const c = (radius - Math.sqrt(d2)) / texel + 0.5; // Math.hypot is many times slower
       if (c > 0) put(y * size + x, c < 1 ? c : 1);
-    });
+    }, [...reach(ux0, ux1 - ux0, ux2 - ux0), ...reach(uy0, uy1 - uy0, uy2 - uy0)]);
   }
 }
 
@@ -145,6 +162,56 @@ export function coverView(
       if (same && w <= far * 1.002 + 0.004) put(y * size + x, u, v);
     });
   }
+}
+
+export interface SeamCopies {
+  /** One bit per texel: it has texels beside it to take along */
+  edge: Uint8Array;
+  copies: Map<number, number[]>;
+}
+
+/** The unused texels up to `width` texels around every piece of the texture, listed under the nearest texel of that piece */
+export function seamCopies(geo: Pick<PaintGeometry, 'uv' | 'index'>, size: number, width: number): SeamCopies {
+  const { uv, index } = geo;
+  const used = new Uint8Array(size * size);
+  for (let t = 0; t < index.length; t += 3) {
+    const a = index[t] * 2, b = index[t + 1] * 2, c = index[t + 2] * 2;
+    eachTexel(uv[a] * size, uv[a + 1] * size, uv[b] * size, uv[b + 1] * size, uv[c] * size, uv[c + 1] * size, size, SEAM, (x, y) => { used[y * size + x] = 1; });
+  }
+  const edge = new Uint8Array((size * size) >> 3), copies = new Map<number, number[]>();
+  // Rings outwards from the pieces: [texel, the texel it copies]
+  let ring: number[] = [];
+  const grow = (from: number, source: number, out: number[]) => {
+    const x = from % size;
+    const take = (n: number) => {
+      if (used[n]) return;
+      used[n] = 1;
+      out.push(n, source);
+      const list = copies.get(source);
+      if (list) list.push(n);
+      else {
+        copies.set(source, [n]);
+        edge[source >> 3] |= 1 << (source & 7);
+      }
+    };
+    if (x > 0) take(from - 1);
+    if (x < size - 1) take(from + 1);
+    if (from >= size) take(from - size);
+    if (from < size * size - size) take(from + size);
+  };
+  const first: number[] = [];
+  for (let i = 0; i < used.length; i++) {
+    if (!used[i]) continue;
+    const x = i % size;
+    if ((x > 0 && !used[i - 1]) || (x < size - 1 && !used[i + 1]) || (i >= size && !used[i - size]) || (i < used.length - size && !used[i + size])) first.push(i);
+  }
+  for (const i of first) grow(i, i, ring);
+  for (let k = 1; k < width; k++) {
+    const next: number[] = [];
+    for (let i = 0; i < ring.length; i += 2) grow(ring[i], ring[i + 1], next);
+    ring = next;
+  }
+  return { edge, copies };
 }
 
 /** Outlines of the texture's islands: uv pairs of every edge that only one triangle uses */

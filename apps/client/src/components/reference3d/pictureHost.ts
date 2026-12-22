@@ -3,6 +3,7 @@
  */
 import type { CameraPerspectiveConfig } from '@atelier/shared';
 import type { OverlayStyle, Scene3D } from '../../engine/reference3d/scene3d';
+import type { ChannelView } from '../../engine/reference3d/channelView3d';
 
 type ThreeModule = typeof import('../../engine/reference3d/scene3dThree');
 type Renderer = InstanceType<ThreeModule['PictureRenderer']>;
@@ -32,6 +33,7 @@ export async function renderScenePicture(opts: {
   outHeight: number;
   style: OverlayStyle;
   showFloorGrid?: boolean;
+  channelView?: ChannelView | null;
 }): Promise<HTMLCanvasElement> {
   const mod = await loadThreeModule();
   if (!renderer) renderer = new mod.PictureRenderer(() => asyncListeners.forEach((fn) => fn()));

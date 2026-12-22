@@ -250,7 +250,6 @@ export function useM4ToolsBridge(deps: UseM4ToolsBridgeDeps) {
           premultipliedToStraight(rgba),
           deps.canvasWidth,
           deps.canvasHeight,
-          1.0,
         );
         // Nudge 3D scene store revision so independent 3D layer cache rebakes with the new normalMap
         scene3dStore.update((d) => d, { checkpoint: false });

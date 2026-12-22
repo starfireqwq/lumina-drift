@@ -42,7 +42,9 @@ export interface SurfaceMaterialConfig {
   /** Procedural HDRI studio reflection preset used by both 2D foil brush and 3D sheen */
   envPreset: FoilEnvPresetId;
   /** What painting on 3D objects changes */
-  parts3D: { color: boolean; surface: boolean; relief: boolean };
+  parts3D: Record<'color' | 'gloss' | 'metal' | 'rainbow' | 'relief' | 'glow', boolean>;
+  /** 0..1: light the surface gives off itself, in the brush colour (3D objects) */
+  glow: number;
   /** 2D foil reflection light azimuth (-180..180 deg) */
   lightAngle: number;
   /** 2D foil reflection tilt pitch (-1..1), sweeps bright window band across the canvas */
@@ -160,7 +162,8 @@ export const DEFAULT_SURFACE_MATERIAL: SurfaceMaterialConfig = {
   iridescence: 0,
   bands: FOIL_DEFAULT_BANDS,
   envPreset: 'studio_window',
-  parts3D: { color: true, surface: true, relief: true },
+  parts3D: { color: true, gloss: true, metal: true, rainbow: true, relief: true, glow: true },
+  glow: 0,
   lightAngle: -32,
   lightTilt: 0,
 };
@@ -206,6 +209,7 @@ function loadInitial(): SurfaceMaterialConfig {
       return {
         ...DEFAULT_SURFACE_MATERIAL,
         ...raw,
+        parts3D: { ...DEFAULT_SURFACE_MATERIAL.parts3D, ...raw.parts3D },
       };
     }
   } catch { /* ignore */ }
@@ -243,6 +247,7 @@ export const materialBrushStore = {
       bump: preset.bump,
       foilGrain: preset.foilGrain,
       iridescence: preset.iridescence ?? 0,
+      glow: 0,
     };
     emit();
     return preset;

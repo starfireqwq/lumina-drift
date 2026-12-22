@@ -483,6 +483,14 @@ export async function parseModelBytes(bytes: Uint8Array, format: ModelFormat): P
   }
   const data = format === 'gltf' ? new TextDecoder().decode(bytes) : bytes.slice().buffer;
   const gltf = await new GLTFLoader().parseAsync(data as ArrayBuffer | string, '');
+  // Our own export of one object: where it stood goes to the scene, not into the model as well
+  const placed: THREE.Object3D[] = [];
+  gltf.scene.traverse((child) => { if (child.userData?.luminaPlacement?.onNode) placed.push(child); });
+  if (placed.length === 1) {
+    placed[0].position.set(0, 0, 0);
+    placed[0].rotation.set(0, 0, 0);
+    placed[0].scale.set(1, 1, 1);
+  }
   layOutModel(gltf.scene);
   return gltf.scene;
 }
@@ -522,7 +530,9 @@ function buildStandIn(o: Obj3D, material: THREE.Material): THREE.Mesh {
 
 // ---------------------------------------------------------------- scene graph
 
-import { getSurfacePaintTextures, registerPaintTargets } from './surfacePaintBus';
+import { getSurfacePaintTextures, paintBeforeDraw, registerPaintTargets } from './surfacePaintBus';
+import { makeChannelMaterial, showChannel, type ChannelView } from './channelView3d';
+import { metresPerTexture, normalPixels, RELIEF_DEPTH, type PaintPixels } from './surfaceExport';
 
 export interface SurfacePaintTextures {
   albedoMap: THREE.Texture;
@@ -533,7 +543,7 @@ export interface SurfacePaintTextures {
   bumpScale: number;
   foil?: FoilLook;
   normalMap?: THREE.Texture | null;
-  normalScale?: number;
+  glowMap?: THREE.Texture | null;
   revision: number;
 }
 
@@ -545,6 +555,9 @@ interface Entry {
   material: THREE.MeshStandardMaterial;
   toonMaterial: THREE.MeshToonMaterial;
   unlitMaterial: THREE.MeshBasicMaterial;
+  /** Made when one part of the paint is looked at on its own */
+  channelMaterial?: THREE.MeshBasicMaterial;
+  paint?: SurfacePaintTextures | null;
   joints?: Map<MannequinJoint, THREE.Group>;
   subJoints?: Map<string, { group: THREE.Group; rest: [number, number, number] }>;
   subPoseKey?: string;
@@ -610,6 +623,8 @@ export class Scene3DGraph {
   private envRenderTarget: THREE.WebGLRenderTarget | null = null;
   private pmrem: THREE.PMREMGenerator | null = null;
   private lastLight: Scene3DLight | null = null;
+  /** Shows only this part of the paint (null = everything, as usual) */
+  channelView: ChannelView | null = null;
   private outlineMat = new THREE.MeshBasicMaterial({ color: 0x111827, side: THREE.BackSide });
 
   private waitFor(job: Promise<unknown>) {
@@ -847,6 +862,7 @@ export class Scene3DGraph {
       e.color = o.color;
       e.paintFile = o.paintTextureId;
       const paint = (getSurfacePaintTextures(o.id, o.paintTextureId) as SurfacePaintTextures | null) ?? null;
+      e.paint = paint;
       const paintChanged = (paint?.revision ?? -1) !== (e.paintRevision ?? -1);
       if (paintChanged) {
         const hadPaint = (e.paintRevision ?? -1) > 0;
@@ -875,6 +891,7 @@ export class Scene3DGraph {
         ? AMBIENT_PRESET_PALETTES[light.ambient.preset].envIntensity
         : 1.35;
       lightFoil(e.material, light.azimuth, light.elevation);
+      lightFoil(e.toonMaterial, light.azimuth, light.elevation);
       e.material.envMapIntensity = Math.max(0.35, envBoost * (0.9 + light.ambient.intensity * 1.15));
 
       if (o.kind === 'mannequin') this.applyPose(e, o);
@@ -914,17 +931,23 @@ export class Scene3DGraph {
     this.lineColor.set(scene.overlay.lineColor);
     this.outlineMat.color.set(scene.overlay.lineColor);
     for (const e of this.entries.values()) this.applyStyleTo(e.root, e);
+    paintBeforeDraw(this);
   }
 
   private bindPaintTextures(e: Entry, paint: SurfacePaintTextures | null, baseColor: string) {
     const materials = [e.material, e.toonMaterial, e.unlitMaterial];
     if (paint) {
       e.unpainted ??= materials.map(({ side, alphaTest }) => ({ side, alphaTest, flatShading: e.material.flatShading, roughness: e.material.roughness, metalness: e.material.metalness }));
-      if (paint.foil) showFoil(e.material, paint.foil);
+      const foil = paint.foil ?? (paint.normalMap ? { envPreset: 'studio_window' as const, bands: 1.6 } : null);
+      if (foil) {
+        showFoil(e.material, foil);
+        showFoil(e.toonMaterial, foil, { leaf: paint.bumpMap, surf: paint.mrMap });
+      }
       const channel = e.bones ? 3 : 0;
-      for (const map of [paint.albedoMap, paint.mrMap, paint.bumpMap, paint.normalMap]) if (map) map.channel = channel;
+      for (const map of [paint.albedoMap, paint.mrMap, paint.bumpMap, paint.normalMap, paint.glowMap]) if (map) map.channel = channel;
       const nextNormal = paint.normalMap ?? null;
-      const structureChanged = e.material.map !== paint.albedoMap || e.material.normalMap !== nextNormal || e.paintChannel !== channel;
+      const nextGlow = paint.glowMap ?? null;
+      const structureChanged = e.material.map !== paint.albedoMap || e.material.normalMap !== nextNormal || e.material.emissiveMap !== nextGlow || e.paintChannel !== channel;
       if (e.bones && e.paintChannel !== channel) {
         // Hair and leaves cut out of flat sheets stay cut out
         let cutOut = 0;
@@ -941,8 +964,12 @@ export class Scene3DGraph {
       e.material.bumpMap = paint.bumpMap;
       e.material.bumpScale = paint.bumpScale;
       e.material.normalMap = nextNormal;
-      const ns = paint.normalScale ?? 1.0;
-      e.material.normalScale.set(ns, ns);
+      for (const m of [e.material, e.toonMaterial]) {
+        // Figures: a little of their colour on the shaded side, see dressFigure
+        const soft = !nextGlow && m === e.material && e.figure?.texture && !e.figure.clay;
+        m.emissiveMap = soft ? paint.albedoMap : nextGlow;
+        m.emissive.set(nextGlow ? '#ffffff' : soft ? '#3c3c3c' : '#000000');
+      }
       e.material.roughness = 1.0;
       e.material.metalness = 1.0;
       e.material.flatShading = false;
@@ -970,6 +997,11 @@ export class Scene3DGraph {
       e.material.metalnessMap = null;
       e.material.bumpMap = null;
       e.material.normalMap = null;
+      for (const m of [e.material, e.toonMaterial]) {
+        const soft = m === e.material && own && !e.figure?.clay;
+        m.emissiveMap = soft ? own : null;
+        m.emissive.set(soft ? '#3c3c3c' : '#000000');
+      }
       e.material.color.set(baseColor);
       e.toonMaterial.map = own;
       e.unlitMaterial.map = own;
@@ -1298,6 +1330,7 @@ export class Scene3DGraph {
     e.material.dispose();
     e.toonMaterial.dispose();
     e.unlitMaterial.dispose();
+    e.channelMaterial?.dispose();
     if (e.figure) {
       e.figure.mesh.geometry.dispose();
       e.figure.texture?.dispose();
@@ -1375,7 +1408,10 @@ export class Scene3DGraph {
       }
 
       const hasPaint = Boolean(entry && entry.paintRevision !== undefined && entry.paintRevision > 0);
-      if (this.style === 'lineart') {
+      if (entry && this.channelView) {
+        if (outline) outline.visible = false;
+        mesh.material = this.channelMaterialOf(entry);
+      } else if (this.style === 'lineart') {
         mesh.material = figure?.depth ?? this.depthOnly;
         (figure?.print?.material as THREE.MeshBasicMaterial | undefined)?.color.copy(this.lineColor);
       } else if (this.style === 'silhouette') {
@@ -1407,38 +1443,86 @@ export class Scene3DGraph {
     if (this.style !== 'shaded') this.shadowCatcher.visible = false;
   }
 
-  /** Exports the given objects (or all) as binary glTF; each object's place is kept in its extras */
-  async exportGlb(ids?: string[]): Promise<Uint8Array> {
+  private channelMaterialOf(e: Entry): THREE.MeshBasicMaterial {
+    const m = (e.channelMaterial ??= makeChannelMaterial());
+    showChannel(m, this.channelView!, e.paint ?? null, e.color ?? '#c8ccd4', e.figure?.texture ?? null, e.material.alphaTest);
+    return m;
+  }
+
+  /** The paint as an ordinary material: relief becomes a normal map, the only kind every program reads */
+  private async exportMaterial(e: Entry, px: PaintPixels): Promise<THREE.MeshStandardMaterial> {
+    const as = (data: Uint8ClampedArray, srgb = false) => {
+      const tex = new THREE.DataTexture(data as unknown as Uint8Array<ArrayBuffer>, px.size, px.size, THREE.RGBAFormat);
+      tex.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+      tex.magFilter = THREE.LinearFilter;
+      tex.minFilter = THREE.LinearMipmapLinearFilter;
+      return tex;
+    };
+    const normal = await normalPixels(px, metresPerTexture(worldGeometry(e.pivotHolder)));
+    // Our rows start at v = 0, the file's at the top: its green points the other way
+    if (normal) for (let i = 1; i < normal.length; i += 4) normal[i] = 255 - normal[i];
+    const surf = new Uint8ClampedArray(px.look.length);
+    for (let i = 0; i < surf.length; i += 4) { surf[i] = 255; surf[i + 1] = px.look[i + 1]; surf[i + 2] = px.look[i + 2]; surf[i + 3] = 255; }
+    const both = as(surf);
+    return new THREE.MeshStandardMaterial({
+      map: as(px.albedo, true), roughnessMap: both, metalnessMap: both, roughness: 1, metalness: 1, side: THREE.DoubleSide, alphaTest: e.material.alphaTest,
+      ...(normal ? { normalMap: as(normal) } : {}), ...(px.glow ? { emissive: 0xffffff, emissiveMap: as(px.glow, true) } : {}),
+    });
+  }
+
+  /** Exports the given objects (or all) as binary glTF; each object's place is kept in its extras. `paintOf`: their paint */
+  async exportGlb(ids?: string[], paintOf: (id: string) => PaintPixels | null = () => null): Promise<Uint8Array> {
     const group = new THREE.Group();
+    const made: THREE.MeshStandardMaterial[] = [];
     for (const [id, e] of this.entries) {
       if (ids && !ids.includes(id)) continue;
+      const px = paintOf(id);
+      const painted = px && await this.exportMaterial(e, px);
+      if (painted) made.push(painted);
+      // Copying turns user data into text, whole materials and pictures included: put aside meanwhile
+      const parts: THREE.Object3D[] = [];
+      e.root.traverse((part) => { parts.push(part); });
+      const notes = parts.map((part) => part.userData);
+      for (const part of parts) part.userData = {};
       const copy = e.root.clone(true);
-      copy.traverse((child) => {
-        const mesh = child as THREE.Mesh;
-        if (mesh.userData.edgeOf || mesh.userData.outlineOf) child.removeFromParent();
-        else if (mesh.isMesh && (e.paintRevision ?? -1) > 0) mesh.material = e.material;
-        else if (mesh.isMesh && mesh.userData.ownMaterial) mesh.material = mesh.userData.ownMaterial;
+      parts.forEach((part, i) => { part.userData = notes[i]; });
+      const copies: THREE.Object3D[] = [];
+      copy.traverse((part) => { copies.push(part); });
+      copies.forEach((child, i) => {
+        const mesh = child as THREE.Mesh, note = notes[i];
+        if (note.edgeOf || note.outlineOf || parts[i] === e.figure?.print) child.removeFromParent();
+        else if (mesh.isMesh && painted) {
+          mesh.material = painted;
+          // The painter's own texture layout becomes the model's only one
+          const layout = mesh.geometry.getAttribute('uv3');
+          if (layout) {
+            mesh.geometry = mesh.geometry.clone().setAttribute('uv', layout);
+            for (const name of ['uv1', 'uv2', 'uv3']) mesh.geometry.deleteAttribute(name);
+          }
+        }
+        else if (mesh.isMesh && note.ownMaterial) mesh.material = note.ownMaterial;
       });
-      copy.userData = { luminaPlacement: { position: copy.position.toArray(), rotation: [copy.rotation.x / DEG, copy.rotation.y / DEG, copy.rotation.z / DEG], scale: copy.scale.toArray() } };
+      copy.userData = { luminaPlacement: { onNode: true, position: copy.position.toArray(), rotation: [copy.rotation.x / DEG, copy.rotation.y / DEG, copy.rotation.z / DEG], scale: copy.scale.toArray() } };
       group.add(copy);
     }
-    // The painter's own texture layout only goes along when it is in use
     group.traverse((child) => {
       const mesh = child as THREE.Mesh;
-      if (!mesh.isMesh || !mesh.geometry.getAttribute('uv3') || (mesh.material as THREE.MeshStandardMaterial).map?.channel === 3) return;
-      mesh.geometry = mesh.geometry.clone().deleteAttribute('uv3');
+      if (mesh.isMesh && mesh.geometry.getAttribute('uv3')) mesh.geometry = mesh.geometry.clone().deleteAttribute('uv3');
     });
     const result = await new GLTFExporter().parseAsync(group, { binary: true });
+    for (const m of made) {
+      for (const map of [m.map, m.roughnessMap, m.normalMap, m.emissiveMap]) map?.dispose();
+      m.dispose();
+    }
     return new Uint8Array(result as ArrayBuffer);
   }
 }
 
 /** Placement a model file carries from an earlier export (root node extras), if any */
 export function placementFromModel(root: THREE.Object3D): { position: [number, number, number]; rotation: [number, number, number]; scale: [number, number, number] } | null {
-  let found: unknown = null;
-  root.traverse((child) => {
-    if (!found && child.userData?.luminaPlacement) found = child.userData.luminaPlacement;
-  });
+  const all: Array<{ onNode?: boolean }> = [];
+  root.traverse((child) => { if (child.userData?.luminaPlacement) all.push(child.userData.luminaPlacement); });
+  const found = all.length > 1 && all[0].onNode ? null : all[0]; // several objects keep their places inside the file
   const p = found as { position?: unknown; rotation?: unknown; scale?: unknown } | null;
   const ok = (v: unknown): v is [number, number, number] => Array.isArray(v) && v.length === 3 && v.every((n) => typeof n === 'number' && Number.isFinite(n));
   if (!p || !ok(p.position) || !ok(p.rotation) || !ok(p.scale)) return null;
@@ -1635,6 +1719,8 @@ export interface RenderPictureOptions {
   outWidth: number;
   outHeight: number;
   style: OverlayStyle;
+  /** One part of the paint only, or where the foil is in black and white */
+  channelView?: ChannelView | null;
   /** Optional perspective floor reference grid shown only in interactive object select mode */
   showFloorGrid?: boolean;
   /** True during active pointer drag/paint: uses faster interactive cubemap/shadow budget, sharpens on release */
@@ -1894,8 +1980,10 @@ export class PictureRenderer {
     ctx.clearRect(0, 0, outW, outH);
     const sx = o.canvasWidth / outW;
     const sy = o.canvasHeight / outH;
+    this.graph.channelView = o.channelView ?? null;
     this.graph.sync(o.scene);
     this.graph.setStyle(o.style);
+    if (o.channelView) this.graph.shadowCatcher.visible = false;
     this.graph.floorGrid.visible = Boolean(o.showFloorGrid);
     this.graph.fitShadows(o.scene.camera.x, o.scene.camera.z);
     orientCamera(this.camera, o.lens, o.scene.camera);

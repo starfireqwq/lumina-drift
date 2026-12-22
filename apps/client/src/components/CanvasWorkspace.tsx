@@ -5959,11 +5959,12 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   setCanvasHistory({
     canUndo: historyCanUndo, canRedo: canRedoState, undo: handleScopedUndo, redo: handleScopedRedo,
     paint: (paint3d) => {
-      scopedUndoRef.current.push({
+      const undo = scopedUndoRef.current;
+      const op = {
         opId: `op_paint3d_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`, userId: userRef.current?.id || user?.id || 'guest',
-        layerId: scene3dStore.layerOf(paint3d.objId) ?? '', opType: 'PAINT3D', beforeTiles: [], afterTiles: [], timestamp: Date.now(), paint3d,
-      });
-      updateUndoRedoState();
+        layerId: scene3dStore.layerOf(paint3d.objId) ?? '', opType: 'PAINT3D' as const, beforeTiles: [], afterTiles: [], timestamp: Date.now(), paint3d,
+      };
+      afterScene(() => { undo.push(op); updateUndoRedoState(); });
     },
     mentions: (quoted) => [scopedUndoRef.current, ...undoByCanvasRef.current.values()].some((undo) => undo.scenesMention(quoted)),
   });
@@ -9200,7 +9201,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     toggle3DLayerExport,
     rasterize3DLayer,
     split3DToLayers,
-    settle3DChanges, bake3DLayerToCache,
+    settle3DChanges, afterScene, bake3DLayerToCache,
   } = useWorkspace3DLayers({
     asOneStep,
     onSceneChange: (change) => {

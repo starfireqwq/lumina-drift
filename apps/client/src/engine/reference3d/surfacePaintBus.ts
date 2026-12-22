@@ -12,7 +12,7 @@ export interface SurfacePaintTexturesLike {
   /** Some of it is foil: the room it reflects */
   foil?: unknown;
   normalMap?: unknown | null;
-  normalScale?: number;
+  glowMap?: unknown | null;
   revision: number;
 }
 
@@ -21,16 +21,19 @@ type SurfacePaintProvider = (objId: string, savedId?: string) => SurfacePaintTex
 let provider: SurfacePaintProvider | null = null;
 let providerLoad: Promise<unknown> | null = null;
 let saver: (() => Promise<void>) | null = null;
+let drawer: ((view: object) => void) | null = null;
 let follower: ((objId: string, savedId?: string) => void) | null = null;
 const listeners = new Set<() => void>();
 const finders = new Set<(objId: string) => PaintTarget | null>();
 
 export function registerSurfacePaintProvider(
   fn: SurfacePaintProvider | null, save: (() => Promise<void>) | null = null, follow: ((objId: string, savedId?: string) => void) | null = null,
+  beforeDraw: ((view: object) => void) | null = null,
 ) {
   provider = fn;
   saver = save;
   follower = follow;
+  drawer = beforeDraw;
 }
 
 /** The scene was replaced by another version: this object shows the paint named there from now on */
@@ -41,6 +44,9 @@ export function getSurfacePaintTextures(objId: string, savedId?: string): Surfac
   if (!provider && savedId) providerLoad ??= import('./surfacePaint3d').then(emitSurfacePaintChange, () => { providerLoad = null; });
   return provider ? provider(objId, savedId) : null;
 }
+
+/** A 3D view is about to draw: it gets the paint that changed since its last picture */
+export const paintBeforeDraw = (view: object) => drawer?.(view);
 
 /** Stores paint that is not in the scene yet; saving a project waits for this */
 export const flushSurfacePaint = () => saver?.() ?? Promise.resolve();

@@ -5343,6 +5343,13 @@ export interface Translations {
     rasterize: string;
     rasterizeFailed: string;
     layerName: string;
+    exportTextures: string;
+    exportTexturesHint: string;
+    exportFoil: string;
+    exportFoilHint: string;
+    nothingPainted: string;
+    noFoil: string;
+    exportFailed: string;
     exportGlb: string;
     exportHint: string;
     props: {
@@ -5643,8 +5650,7 @@ export interface Translations {
     fillObject: string;
     surfaceMap: string;
     partsLabel: string;
-    parts: { color: string; surface: string; relief: string };
-    mapChannels: { color: string; gloss: string; metal: string; rainbow: string; relief: string };
+    mapChannels: { color: string; gloss: string; metal: string; rainbow: string; relief: string; glow: string };
     pickObjectFirst: string;
     placeHint: string;
     placePicture: string;
@@ -5663,6 +5669,15 @@ export interface Translations {
     presetHoloWhite: string;
     presetHoloBlack: string;
     iridescenceLabel: string;
+    helpTitle: string;
+    helpSummary: string;
+    helpSteps: string[];
+    glowLabel: string;
+    textureSize: string;
+    textureSizeHint: string;
+    viewPart: string;
+    viewAll: string;
+    viewFoil: string;
     bandsLabel: string;
     presetLacquer: string;
     presetBrushedMetal: string;

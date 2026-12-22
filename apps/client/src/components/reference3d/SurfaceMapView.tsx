@@ -25,7 +25,7 @@ interface Props {
   className: string;
 }
 
-const CHANNELS: SurfaceChannel[] = ['color', 'gloss', 'metal', 'rainbow', 'relief'];
+const CHANNELS: SurfaceChannel[] = ['color', 'gloss', 'metal', 'rainbow', 'relief', 'glow'];
 const TILE = 64;
 
 export function SurfaceMapView({ objId, modelKey, lasso, radiusPx, look, picture, onPictureDone, onPainted, onClose, className }: Props) {
@@ -115,7 +115,7 @@ export function SurfaceMapView({ objId, modelKey, lasso, radiusPx, look, picture
   const refresh = useCallback((all: boolean) => {
     const target = objId ? findPaintTarget(objId) : null;
     if (!target) { sheet.current = null; setReady(false); draw(); return; }
-    const { size, albedo, look: surf, relief } = surfacePaint3d.pixels(target);
+    const { size, albedo, look: surf, relief, glow } = surfacePaint3d.pixels(target);
     const dirty = surfacePaint3d.takeDirty(target.objId);
     if (!sheet.current || sheet.current.width !== size) {
       sheet.current = document.createElement('canvas');
@@ -126,7 +126,7 @@ export function SurfaceMapView({ objId, modelKey, lasso, radiusPx, look, picture
     const across = size / TILE;
     const ctx = sheet.current.getContext('2d')!;
     const out = new ImageData(TILE, TILE);
-    const from = channel === 'color' ? albedo : channel === 'relief' ? relief : surf;
+    const from = channel === 'color' ? albedo : channel === 'relief' ? relief : channel === 'glow' ? glow : surf;
     const at = channel === 'gloss' ? 1 : channel === 'metal' ? 2 : 0;
     const tiles = all ? Array.from({ length: across * across }, (_, i) => i) : dirty;
     for (const id of tiles) {
@@ -134,7 +134,10 @@ export function SurfaceMapView({ objId, modelKey, lasso, radiusPx, look, picture
       for (let y = 0; y < TILE; y++) {
         let i = ((y0 + TILE - 1 - y) * size + x0) * 4, o = y * TILE * 4;
         for (let x = 0; x < TILE; x++, i += 4, o += 4) {
-          if (channel === 'color') {
+          if (!from) {
+            out.data[o] = out.data[o + 1] = out.data[o + 2] = 0;
+            out.data[o + 3] = 255;
+          } else if (channel === 'color' || channel === 'glow') {
             out.data[o] = from[i]; out.data[o + 1] = from[i + 1]; out.data[o + 2] = from[i + 2]; out.data[o + 3] = from[i + 3];
           } else {
             const v = channel === 'gloss' ? 255 - from[i + at] : from[i + at];
