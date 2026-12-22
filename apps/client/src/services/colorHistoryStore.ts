@@ -70,13 +70,7 @@ function loadState(storage: StorageLike | undefined): ColorHistoryState {
       });
     }
   }
-  if (pinnedSets.length === 0) {
-    pinnedSets.push({
-      id: 'default-favorites',
-      name: 'Favorites',
-      colors: DEFAULT_RECENT_COLORS.map((hex) => ({ hex })),
-    });
-  }
+  if (pinnedSets.length === 0) pinnedSets.push(defaultSet());
 
   return {
     history: Array.isArray(saved.history)
@@ -86,6 +80,12 @@ function loadState(storage: StorageLike | undefined): ColorHistoryState {
     activeSetId: pinnedSets.find((set) => set.id === saved.activeSetId)?.id ?? pinnedSets[0].id,
   };
 }
+
+const defaultSet = (): PinnedColorSet => ({
+  id: 'default-favorites',
+  name: 'Favorites',
+  colors: DEFAULT_RECENT_COLORS.map((hex) => ({ hex })),
+});
 
 export function createColorHistoryStore(storage: StorageLike | undefined = getDefaultStorage()) {
   let state = loadState(storage);
@@ -177,6 +177,32 @@ export function createColorHistoryStore(storage: StorageLike | undefined = getDe
       if (colors.length === set.colors.length) return false;
       updateSetColors(set, colors);
       return true;
+    },
+    /**
+     * Takes some palettes out and puts others in with one write. Throws, changing nothing, when it cannot be saved.
+     * The palette in use stays, unless it is one of those taken out.
+     */
+    replacePinnedSets(
+      removeIds: readonly string[], add: ReadonlyArray<{ name: string; colors: ReadonlyArray<PaletteSwatch | string> }>,
+    ): PinnedColorSet[] {
+      if (!removeIds.length && !add.length) return [];
+      const kept = state.pinnedSets.filter((set) => !removeIds.includes(set.id));
+      const created = add.map(({ name, colors }) => {
+        let id = `palette-${nextSetNumber++}`;
+        while (state.pinnedSets.some((set) => set.id === id)) id = `palette-${nextSetNumber++}`;
+        return { id, name: name.trim() || 'Imported Palette', colors: cleanSwatches(colors) };
+      });
+      const pinnedSets = [...kept, ...created];
+      if (!pinnedSets.length) pinnedSets.push(defaultSet());
+      const inUse = kept.some((set) => set.id === state.activeSetId) && (removeIds.length > 0 || !created.length);
+      const next = { ...state, pinnedSets, activeSetId: inUse ? state.activeSetId : (created[0] ?? pinnedSets[0]).id };
+      storage?.setItem(COLOR_HISTORY_STORAGE_KEY, JSON.stringify(next));
+      commit(next);
+      return created;
+    },
+    /** Puts back the palettes of an earlier state (the colours used since then stay) */
+    restorePinnedSets(earlier: ColorHistoryState): void {
+      commit({ ...state, pinnedSets: earlier.pinnedSets, activeSetId: earlier.activeSetId });
     },
     importPaletteSet(name: string, colors: ReadonlyArray<PaletteSwatch | string>): PinnedColorSet {
       const setName = name.trim() || 'Imported Palette';

@@ -33,7 +33,7 @@ function sanitizeStops(raw: unknown): GradientMapStop[] | null {
 }
 
 export function loadCustomGradientPresets(): CustomGradientPreset[] {
-  if (typeof window === 'undefined') return [];
+  if (typeof localStorage === 'undefined') return [];
   try {
     const raw = localStorage.getItem(CUSTOM_GRADIENT_PRESETS_STORAGE_KEY);
     if (!raw) return [];
@@ -80,6 +80,29 @@ export function saveCustomGradientPreset(name: string, stops: GradientMapStop[])
     // ignore quota error
   }
   return next;
+}
+
+/**
+ * Takes some gradients out and puts others in with one write. Returns the new ones, or null (changing nothing)
+ * when they would not all fit. Throws when the write fails.
+ */
+export function replaceCustomGradientPresets(
+  removeIds: readonly string[], add: ReadonlyArray<{ name: string; stops: GradientMapStop[] }>,
+): CustomGradientPreset[] | null {
+  if (!removeIds.length && !add.length) return [];
+  const stamp = Date.now();
+  const created = add.flatMap(({ name, stops }, index): CustomGradientPreset[] => {
+    const cleanName = name.trim().slice(0, 40);
+    const cleanStops = sanitizeStops(stops);
+    if (!cleanName || !cleanStops) return [];
+    return [{
+      id: `cgp_${stamp.toString(36)}_${index}${Math.random().toString(36).slice(2, 6)}`, name: cleanName, stops: cleanStops, createdAt: stamp,
+    }];
+  });
+  const next = [...created, ...loadCustomGradientPresets().filter((preset) => !removeIds.includes(preset.id))];
+  if (created.length && next.length > MAX_CUSTOM_GRADIENT_PRESETS) return null;
+  localStorage.setItem(CUSTOM_GRADIENT_PRESETS_STORAGE_KEY, JSON.stringify(next));
+  return created;
 }
 
 export function deleteCustomGradientPreset(id: string): CustomGradientPreset[] {

@@ -11,15 +11,13 @@
  * a pack cleanly removes every brush, palette, gradient, and paper texture it added.
  */
 import { MAX_BRUSH_SIZE, type AtelierBrushPreset, type GradientMapStop, type PaperTextureBlendMode, type PaperTextureKind } from '@atelier/shared';
-import { getBrushLibrary, updateBrushLibrary } from '../services/brushLibrary';
+import { updateBrushLibrary } from '../services/brushLibrary';
 import { colorHistoryStore } from '../services/colorHistoryStore';
 import {
   CUSTOM_GRADIENT_PRESETS_STORAGE_KEY,
-  deleteCustomGradientPreset,
-  loadCustomGradientPresets,
-  saveCustomGradientPreset,
+  replaceCustomGradientPresets,
 } from '../utils/gradientPresetStore';
-import { PAPER_TEXTURE_KIND_LIST, PAPER_TEXTURE_SIZE, paperTextureRgba, savePaperTexture } from '../engine/paperTexture';
+import { PAPER_TEXTURE_KIND_LIST, PAPER_TEXTURE_SIZE, paperTextureRgba } from '../engine/paperTexture';
 
 export const ASSET_PACK_STORAGE_KEY = 'lumina_installed_asset_packs_v1';
 export const PACK_PAPER_TEXTURES_STORAGE_KEY = 'lumina_pack_paper_textures_v1';
@@ -360,157 +358,116 @@ export function toAtelierBrushPreset(pack: CommunityAssetPackManifest, spec: Ass
   };
 }
 
+export type AssetPackFailure = 'tooManyPacks' | 'gradientsFull' | 'storage';
+
+/** Why a pack could not be changed; everything is as it was before */
+export class AssetPackError extends Error {
+  readonly code: AssetPackFailure;
+  constructor(code: AssetPackFailure, cause?: unknown) {
+    super(cause instanceof Error ? cause.message : code, { cause });
+    this.name = 'AssetPackError';
+    this.code = code;
+  }
+}
+
 /**
- * Installs a verified Community Asset Pack atomically across brushes, palettes, gradients,
- * and paper textures, replacing any earlier version of the same pack cleanly.
+ * Swaps everything `old` put in for what `next` brings (either may be missing). Each library changes in one
+ * write; when one of them fails the ones already changed go back, so a pack is never left half installed.
  */
-export async function installAssetPack(
-  manifest: CommunityAssetPackManifest,
-  sha256: string,
-  options?: { activeCanvasId?: string | null },
-): Promise<InstalledAssetPackRecord> {
-  const existing = getInstalledAssetPacks();
-  if (existing.some((r) => r.manifest.id === manifest.id)) {
-    await uninstallAssetPack(manifest.id);
-  }
-  const currentAfterClean = getInstalledAssetPacks();
-  if (currentAfterClean.length >= MAX_INSTALLED_ASSET_PACKS) {
-    throw new Error(`Maximum installed asset packs reached (${MAX_INSTALLED_ASSET_PACKS}).`);
-  }
+async function swapAssetPack(
+  packId: string, old: InstalledAssetPackRecord | undefined, next: CommunityAssetPackManifest | null, sha256: string,
+): Promise<InstalledAssetPackRecord | null> {
+  const oldBrushIds = new Set(old?.installedBrushIds);
+  const brushes = next?.brushes.map((spec) => toAtelierBrushPreset(next, spec)) ?? [];
+  const brushGroups = next?.brushes.map((spec) => spec.category || next.name) ?? [];
+  const papers: StoredPackPaperTexture[] = next?.paperTextures.map((spec) => ({ ...spec, packId, storageId: `pack_${packId}__${spec.id}` })) ?? [];
+  const oldPaperIds = new Set(old?.installedPaperTextureIds);
 
-  // 1. Brushes -> Brush Library
-  const installedBrushIds: string[] = [];
-  if (manifest.brushes.length > 0) {
-    const newBrushes = manifest.brushes.map((b) => toAtelierBrushPreset(manifest, b));
-    for (const b of newBrushes) installedBrushIds.push(b.id);
-    try {
-      await updateBrushLibrary((lib) => {
-        const filtered = lib.brushes.filter((b) => !installedBrushIds.includes(b.id));
-        const groups = new Set(lib.groups);
-        for (const b of newBrushes) {
-          if (b.category) groups.add(b.category);
-        }
-        return { brushes: [...filtered, ...newBrushes], groups: [...groups] };
-      });
-    } catch {
-      // IndexedDB unavailable in pure Node tests; record IDs still tracked
-    }
-  }
-
-  // 2. Palettes -> ColorHistoryStore
-  const installedPaletteIds: string[] = [];
-  for (const pal of manifest.palettes) {
-    const created = colorHistoryStore.importPaletteSet(pal.name, pal.colors);
-    installedPaletteIds.push(created.id);
-  }
-
-  // 3. Gradients -> CustomGradientPresetStore
-  const installedGradientIds: string[] = [];
-  for (const grad of manifest.gradients) {
-    const beforeIds = new Set(loadCustomGradientPresets().map((g) => g.id));
-    const after = saveCustomGradientPreset(grad.name, grad.stops);
-    const created = after.find((g) => !beforeIds.has(g.id));
-    if (created) installedGradientIds.push(created.id);
-    else if (typeof localStorage !== 'undefined') {
-      // Fallback if running in headless environment where window is undefined
-      const fallbackId = `pack_grad_${manifest.id}_${grad.id}`;
-      const existingRaw = localStorage.getItem(CUSTOM_GRADIENT_PRESETS_STORAGE_KEY);
-      const list = existingRaw ? (JSON.parse(existingRaw) as unknown[]) : [];
-      list.unshift({ id: fallbackId, name: grad.name, stops: grad.stops, createdAt: Date.now() });
-      localStorage.setItem(CUSTOM_GRADIENT_PRESETS_STORAGE_KEY, JSON.stringify(list));
-      installedGradientIds.push(fallbackId);
-    }
-  }
-
-  // 4. Seamless Paper Textures -> Pack Paper Texture Registry (+ optional immediate apply)
-  const installedPaperTextureIds: string[] = [];
-  if (manifest.paperTextures.length > 0) {
-    const currentTextures = getPackPaperTextures().filter((t) => t.packId !== manifest.id);
-    const added: StoredPackPaperTexture[] = manifest.paperTextures.map((tex) => {
-      const storageId = `pack_${manifest.id}__${tex.id}`;
-      installedPaperTextureIds.push(storageId);
-      return { ...tex, packId: manifest.id, storageId };
-    });
-    writePackPaperTextures([...currentTextures, ...added]);
-    if (options?.activeCanvasId && added.length > 0) {
-      const first = added[0];
-      savePaperTexture(options.activeCanvasId, {
-        kind: first.kind,
-        strength: first.strength,
-        scale: first.scale,
-        blendMode: first.blendMode,
-      });
-    }
-  }
-
-  const record: InstalledAssetPackRecord = {
-    manifest,
-    sha256,
-    installedAt: Date.now(),
-    installedBrushIds,
-    installedPaletteIds,
-    installedGradientIds,
-    installedPaperTextureIds,
+  const undo: Array<() => void | Promise<unknown>> = [];
+  const restoreItem = (key: string) => {
+    const before = localStorage.getItem(key);
+    undo.push(() => { if (before === null) localStorage.removeItem(key); else localStorage.setItem(key, before); });
   };
-  writeInstalledAssetPacks([record, ...getInstalledAssetPacks().filter((r) => r.manifest.id !== manifest.id)]);
-  return record;
-}
-
-/**
- * Cleanly uninstalls a Community Asset Pack and removes every brush, palette, gradient,
- * and paper texture installed by that pack.
- */
-export async function uninstallAssetPack(packId: string): Promise<boolean> {
-  const existing = getInstalledAssetPacks();
-  const target = existing.find((r) => r.manifest.id === packId);
-  if (!target) return false;
-
-  // 1. Remove installed brushes
-  if (target.installedBrushIds.length > 0) {
-    const removeSet = new Set(target.installedBrushIds);
-    try {
-      const libSnapshot = getBrushLibrary();
-      if (libSnapshot.brushes.some((b) => removeSet.has(b.id))) {
-        await updateBrushLibrary((lib) => ({
-          ...lib,
-          brushes: lib.brushes.filter((b) => !removeSet.has(b.id)),
-        }));
-      }
-    } catch {
-      // Ignore in headless environments without IndexedDB
+  try {
+    // The brush library is the only big and slow one: nothing else is touched until it has been written
+    if ((brushes.length || oldBrushIds.size) && typeof indexedDB !== 'undefined') {
+      const ids = new Set([...oldBrushIds, ...brushes.map((brush) => brush.id)]);
+      const oldGroups = new Set(old?.manifest.brushes.map((spec) => spec.category || old.manifest.name));
+      let replaced: AtelierBrushPreset[] = [];
+      let groupsBefore: string[] = [];
+      await updateBrushLibrary((library) => {
+        replaced = library.brushes.filter((brush) => ids.has(brush.id));
+        groupsBefore = library.groups;
+        const kept = [...library.brushes.filter((brush) => !ids.has(brush.id)), ...brushes];
+        const groups = library.groups.filter((group) => !oldGroups.has(group) || kept.some((brush) => brush.category === group));
+        return { brushes: kept, groups: [...new Set([...groups, ...brushGroups])] };
+      });
+      undo.push(() => updateBrushLibrary((library) => ({
+        brushes: [...library.brushes.filter((brush) => !ids.has(brush.id)), ...replaced],
+        groups: groupsBefore,
+      })));
     }
-  }
 
-  // 2. Remove installed palettes
-  for (const palId of target.installedPaletteIds) {
-    colorHistoryStore.deletePinnedSet(palId);
-  }
+    const palettesBefore = colorHistoryStore.getState();
+    const palettes = colorHistoryStore.replacePinnedSets(old?.installedPaletteIds ?? [], next?.palettes ?? []);
+    undo.push(() => colorHistoryStore.restorePinnedSets(palettesBefore));
 
-  // 3. Remove installed gradients
-  for (const gradId of target.installedGradientIds) {
-    deleteCustomGradientPreset(gradId);
-    if (typeof window === 'undefined' && typeof localStorage !== 'undefined') {
+    restoreItem(CUSTOM_GRADIENT_PRESETS_STORAGE_KEY);
+    const gradients = replaceCustomGradientPresets(old?.installedGradientIds ?? [], next?.gradients ?? []);
+    if (!gradients) throw new AssetPackError('gradientsFull');
+
+    if (papers.length || oldPaperIds.size) {
+      restoreItem(PACK_PAPER_TEXTURES_STORAGE_KEY);
+      writePackPaperTextures([...getPackPaperTextures().filter((paper) => paper.packId !== packId && !oldPaperIds.has(paper.storageId)), ...papers]);
+    }
+
+    const record: InstalledAssetPackRecord | null = next && {
+      manifest: next,
+      sha256,
+      installedAt: Date.now(),
+      installedBrushIds: brushes.map((brush) => brush.id),
+      installedPaletteIds: palettes.map((palette) => palette.id),
+      installedGradientIds: gradients.map((gradient) => gradient.id),
+      installedPaperTextureIds: papers.map((paper) => paper.storageId),
+    };
+    const others = getInstalledAssetPacks().filter((entry) => entry.manifest.id !== packId);
+    writeInstalledAssetPacks(record ? [record, ...others] : others);
+    return record;
+  } catch (cause) {
+    for (const step of undo.reverse()) {
       try {
-        const raw = localStorage.getItem(CUSTOM_GRADIENT_PRESETS_STORAGE_KEY);
-        if (raw) {
-          const parsed = JSON.parse(raw) as Array<{ id?: string }>;
-          localStorage.setItem(
-            CUSTOM_GRADIENT_PRESETS_STORAGE_KEY,
-            JSON.stringify(parsed.filter((item) => item?.id !== gradId)),
-          );
-        }
-      } catch {
-        // ignore
+        await step();
+      } catch (error) {
+        console.error('[assetPackStore] Could not put a library back:', error);
       }
     }
+    notify();
+    throw cause instanceof AssetPackError ? cause : new AssetPackError('storage', cause);
   }
-
-  // 4. Remove installed paper textures
-  if (target.installedPaperTextureIds.length > 0) {
-    const removeSet = new Set(target.installedPaperTextureIds);
-    writePackPaperTextures(getPackPaperTextures().filter((t) => !removeSet.has(t.storageId)));
-  }
-
-  writeInstalledAssetPacks(existing.filter((r) => r.manifest.id !== packId));
-  return true;
 }
+
+// One change at a time, so two quick presses never work from the same old state
+let packWork: Promise<unknown> = Promise.resolve();
+function inTurn<T>(work: () => Promise<T>): Promise<T> {
+  const result = packWork.then(work);
+  packWork = result.catch(() => {});
+  return result;
+}
+
+/** Installs a verified pack, or replaces the version that is there. A failure leaves the old version in place. */
+export const installAssetPack = (manifest: CommunityAssetPackManifest, sha256: string): Promise<InstalledAssetPackRecord> =>
+  inTurn(async () => {
+    const installed = getInstalledAssetPacks();
+    const old = installed.find((entry) => entry.manifest.id === manifest.id);
+    if (!old && installed.length >= MAX_INSTALLED_ASSET_PACKS) throw new AssetPackError('tooManyPacks');
+    return (await swapAssetPack(manifest.id, old, manifest, sha256))!;
+  });
+
+/** Takes out every brush, palette, gradient and paper texture the pack put in */
+export const uninstallAssetPack = (packId: string): Promise<boolean> =>
+  inTurn(async () => {
+    const old = getInstalledAssetPacks().find((entry) => entry.manifest.id === packId);
+    if (!old) return false;
+    await swapAssetPack(packId, old, null, '');
+    return true;
+  });

@@ -49,8 +49,10 @@ import {
   type MarketplaceEntry,
 } from '../plugins/pluginMarketplace';
 import {
+  AssetPackError,
   getInstalledAssetPacks,
   installAssetPack,
+  MAX_INSTALLED_ASSET_PACKS,
   subscribeAssetPacks,
   uninstallAssetPack,
   type CommunityAssetPackManifest,
@@ -166,10 +168,18 @@ export function PluginManager({
       setInstalledPacks(getInstalledAssetPacks());
       setPendingAssetPack(null);
     } catch (cause) {
-      setError(`${strings.failed} ${cause instanceof Error ? cause.message : ''}`);
+      setError(packFailure(cause));
     } finally {
       setPackBusyId(null);
     }
+  };
+
+  const packFailure = (cause: unknown) => {
+    const code = cause instanceof AssetPackError ? cause.code : 'storage';
+    const reason = code === 'gradientsFull' ? mp.packGradientsFull
+      : code === 'tooManyPacks' ? mp.packTooMany.replace('{count}', String(MAX_INSTALLED_ASSET_PACKS))
+      : mp.packStorage.replace('{detail}', cause instanceof Error ? cause.message : String(cause));
+    return mp.packFailed.replace('{reason}', reason);
   };
 
   const handleUninstallAssetPack = async (packId: string) => {
@@ -179,7 +189,7 @@ export function PluginManager({
       await uninstallAssetPack(packId);
       setInstalledPacks(getInstalledAssetPacks());
     } catch (cause) {
-      setError(`${strings.failed} ${cause instanceof Error ? cause.message : ''}`);
+      setError(packFailure(cause));
     } finally {
       setPackBusyId(null);
     }
