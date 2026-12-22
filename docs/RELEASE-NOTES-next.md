@@ -24,6 +24,8 @@
 - 收尖更細更穩，線條中段不再忽粗忽細；自動收尾改成需要時才開。
 - 防手震在各種縮放下手感一致，壓力平滑可單獨調整。
 - 筆刷最大放寬到 2000 px。
+- **筆尖變化更多**：圓扁、數量、前後左右散佈與翻轉都能調，也能交給筆壓、傾斜、筆桿旋轉或時間控制。
+- **紙紋與噴槍**：紙紋可隨筆壓變深淺、跟著筆畫拖曳；噴槍停住不動也能持續噴。
 - 停筆變形會保留原本粗細、可以復原，並認得愛心和星星。
 
 ### 5. 燙金與彩光
@@ -61,6 +63,8 @@
 - 收尖更细更稳，线条中段不再忽粗忽细；自动收尾改成需要时才开。
 - 防抖在各种缩放下手感一致，压力平滑可单独调整。
 - 笔刷最大放宽到 2000 px。
+- **笔尖变化更多**：圆扁、数量、前后左右散布与翻转都能调，也能交给笔压、倾斜、笔杆旋转或时间控制。
+- **纸纹与喷枪**：纸纹可随笔压变深浅、跟着笔画拖曳；喷枪停住不动也能持续喷。
 - 停笔变形会保留原本粗细、可以撤销，并认得爱心和星星。
 
 ### 5. 烫金与彩光
@@ -98,6 +102,8 @@
 - Finer, steadier tapers, with no more thick and thin patches mid-stroke. Automatic endings are now opt-in.
 - The stabilizer feels the same at every zoom, and pressure smoothing has its own setting.
 - Brushes go up to 2000 px.
+- **More tip variation**: roundness, count, scatter in every direction and flips, driven by pressure, tilt, barrel rotation or time if you like.
+- **Grain and airbrush**: grain can deepen with pressure or drag along with the stroke, and an airbrush can keep spraying while you hold still.
 - Hold-to-shape keeps the width you drew, can be undone, and recognises hearts and stars.
 
 ### 5. Foil and rainbow shine
@@ -135,6 +141,8 @@
 - 入り抜きがより細く安定し、線の途中で太さが乱れなくなりました。自動の抜きは必要なときだけ有効にできます。
 - 手ぶれ補正の感触がどの表示倍率でも同じになり、筆圧のなめらかさを個別に調整できます。
 - ブラシサイズの上限が 2000 px になりました。
+- **ペン先の変化が豊かに**：丸さ、数、前後左右への散布、反転を調整でき、筆圧・傾き・軸の回転・時間でも制御できます。
+- **質感とエアブラシ**：質感を筆圧で濃淡させたり線に追従させたりでき、エアブラシは止めている間も噴き続けられます。
 - 図形補正は描いた太さを保ち、取り消しができ、ハートと星も認識します。
 
 ### 5. 箔と虹色の輝き
