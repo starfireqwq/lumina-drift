@@ -6,6 +6,7 @@
 import { cloneScene, createDefaultScene, mergeSharedScene3D, normalizeScene3D, sceneModelHashes, type ModelFormat, type Obj3D, type Scene3D } from './scene3d';
 import { flushSurfacePaint, followSavedPaint } from './surfacePaintBus';
 import { canvasHistory } from './canvasHistory';
+import { mayEditLayer3D, tellLayer3DDenied } from './room3d';
 import { snapshotFilesMention } from '../canvasSnapshots';
 import { attachmentHash } from '../../services/layerAttachments';
 
@@ -65,11 +66,12 @@ function propagateUnifiedCamera(sourceCam: Scene3D['camera'], excludeLayerId?: s
     changedAny = true;
   }
   for (const [lid, layerScene] of layerScenes) {
-    if (lid === excludeLayerId) continue;
+    if (lid === excludeLayerId || !mayEditLayer3D(lid)) continue;
     if (cameraSignature(layerScene.camera) !== sig) {
       if (!recorded.has(lid)) recorded.set(lid, layerScene);
       layerScenes.set(lid, { ...layerScene, camera: cloneCamera(sourceCam) });
       layerEdited.add(lid);
+      changedHere(lid);
       changedAny = true;
     }
   }
@@ -119,6 +121,9 @@ export function sceneWithChange(now: Scene3D, from: Scene3D, to: Scene3D): Scene
   return out;
 }
 
+/** Per 3D layer, grows with changes made here: its picture is drawn again for those. Others send theirs */
+const ownRevisions = new Map<string, number>();
+const changedHere = (lid: string) => { ownRevisions.set(lid, (ownRevisions.get(lid) ?? 0) + 1); };
 const emit = () => {
   revision += 1;
   listeners.forEach((fn) => fn());
@@ -169,6 +174,7 @@ export const scene3dStore = {
     return () => { listeners.delete(fn); };
   },
   getRevision: () => revision,
+  getOwnRevision: (layerId: string) => ownRevisions.get(layerId) ?? 0,
   getCanvasId: () => canvasId,
   getActiveLayerId: () => activeLayerId,
   getCanvasSize: () => canvasSize,
@@ -218,6 +224,7 @@ export const scene3dStore = {
     layerScenes.set(layerId, normalized);
     recorded.delete(layerId);
     layerEdited.add(layerId);
+    changedHere(layerId);
     if (opts.persist !== false) schedulePersist();
     emit();
     return normalized;
@@ -225,14 +232,23 @@ export const scene3dStore = {
   /** Update a specific 3D layer's scene directly */
   updateLayer(layerId: string, updater: (draft: Scene3D) => Scene3D | void, opts: { checkpoint?: boolean } = {}) {
     const current = scene3dStore.getForLayer(layerId);
-    if (!recorded.has(layerId)) recorded.set(layerId, current);
-    if (opts.checkpoint !== false) changeCount += 1;
     const prevCamSig = cameraSignature(current.camera);
     const draft = cloneScene(current);
     const next = updater(draft) ?? draft;
     const normalized = normalizeScene3D(next, canvasSize.width, canvasSize.height);
+    // Someone else's layer, or a locked one: one can look around in it, nothing else
+    if (!mayEditLayer3D(layerId)) {
+      const rest = ({ camera: _camera, ...s }: Scene3D) => JSON.stringify(s);
+      if (rest(normalized) !== rest(current)) { tellLayer3DDenied(); return current; }
+      layerScenes.set(layerId, normalized);
+      emit();
+      return normalized;
+    }
+    if (!recorded.has(layerId)) recorded.set(layerId, current);
+    if (opts.checkpoint !== false) changeCount += 1;
     layerScenes.set(layerId, normalized);
     layerEdited.add(layerId);
+    changedHere(layerId);
     if (cameraSignature(normalized.camera) !== prevCamSig) {
       propagateUnifiedCamera(normalized.camera, layerId);
     }
@@ -340,7 +356,7 @@ export const scene3dStore = {
     try { return (localStorage.getItem(SCENE_KEY) ?? '').includes(quoted); } catch { return false; }
   },
   /** Links an object to its saved paint, in whichever scene it is. Not an undo step: paint has its own undo */
-  setPaintFile(objId: string, hash: string | undefined): boolean {
+  setPaintFile(objId: string, hash: string | undefined, quiet = false): boolean {
     const link = (s: Scene3D): Scene3D | null => (s.objects.some((o) => o.id === objId)
       ? { ...s, objects: s.objects.map((o) => (o.id === objId ? { ...o, paintTextureId: hash } : o)) }
       : null);
@@ -349,7 +365,7 @@ export const scene3dStore = {
     if (own) { scene = own; edited = found = true; }
     for (const [lid, s] of layerScenes) {
       const next = link(s);
-      if (next) { layerScenes.set(lid, next); layerEdited.add(lid); found = true; }
+      if (next) { layerScenes.set(lid, next); layerEdited.add(lid); found = true; if (!quiet) changedHere(lid); }
     }
     if (found) {
       schedulePersist();
@@ -378,7 +394,7 @@ export const scene3dStore = {
    */
   applyShared(id: string, raw: unknown) {
     if (canvasId === id && scene) {
-      scene = mergeSharedScene3D(scene, raw, canvasSize.width, canvasSize.height);
+      scene = keepPaint(mergeSharedScene3D(scene, raw, canvasSize.width, canvasSize.height), scene);
       edited = true;
       recordedCanvas = null;
       schedulePersist();
@@ -389,10 +405,31 @@ export const scene3dStore = {
     try {
       const all = readAll();
       const local = all[id] ? normalizeScene3D(all[id].scene) : createDefaultScene(2048, 2048);
-      all[id] = { scene: mergeSharedScene3D(local, raw), t: Date.now() };
+      all[id] = { scene: keepPaint(mergeSharedScene3D(local, raw), local), t: Date.now() };
       localStorage.setItem(SCENE_KEY, JSON.stringify(all));
     } catch { /* see persistNow */ }
   },
+  /** The same for a 3D layer: someone else in the room changed it */
+  applySharedLayer(cid: string, lid: string, raw: unknown) {
+    const open = canvasId === cid;
+    const had = open ? layerScenes.get(lid) : scene3dStore.layerScenesForCanvas(cid)[lid];
+    const shared = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+    const next = normalizeScene3D({ ...shared, linkRuler: had?.linkRuler ?? false }, canvasSize.width, canvasSize.height);
+    if (had) keepPaint(next, had);
+    if (!open) {
+      scene3dStore.restoreLayer(cid, lid, next, canvasSize.width, canvasSize.height);
+      return;
+    }
+    layerScenes.set(lid, next);
+    layerEdited.add(lid);
+    recorded.delete(lid);
+    schedulePersist();
+    emit();
+  },
+  /** The canvas's own scene, whichever 3D layer is selected */
+  canvasScene: () => scene,
+  /** Scenes of the open canvas's 3D layers; a changed scene is another object */
+  openLayers: (): ReadonlyMap<string, Scene3D> => layerScenes,
   /** Grows each time a model file is stored, so stand-in boxes are swapped for the model */
   getModelEpoch: () => modelEpoch,
   getSelectedObjectId(): string | null {

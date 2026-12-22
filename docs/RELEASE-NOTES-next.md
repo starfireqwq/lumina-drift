@@ -37,6 +37,7 @@
 ### 6. 3D
 - 全新的人物、手部與道具模型，影子邊緣更平滑，手機上可以用手指操控。
 - **幫 3D 模型上色**：直接畫在模型上、畫在展開的貼圖上，或從畫布畫過去；也能貼圖片、圈選範圍換材質。
+- **一起幫 3D 模型上色**：在多人房間和直連房間裡，模型上的顏色、燙金和 3D 場景會即時傳給其他人，同時畫同一個模型也不會互相蓋掉，晚進房的人也看得到。自行匯入的模型檔不會傳送；多人房間裡，3D 圖層由接管的人畫，其他人只能看；直連房間裡，沒人認領的圖層可以一起畫。
 - **分開塗每一種質感**：顏色、光滑、金屬、彩光、凹凸和新的「發光」可以各自開關，也能單獨檢視。
 - **貼圖大小可選 1024、2048、4096**（手機到 2048），換大小可以復原，燙金的皺褶不會變。
 - **匯出貼圖包與模型**：把顏色、粗糙度、金屬、高度、法線等存成 ZIP，或匯出附貼圖的 .glb。
@@ -130,6 +131,7 @@
 ### 6. 3D
 - 全新的人物、手部与道具模型，影子边缘更平滑，手机上可以用手指操控。
 - **给 3D 模型上色**：直接画在模型上、画在展开的贴图上，或从画布画过去；也能贴图片、圈选范围换材质。
+- **一起给 3D 模型上色**：在多人房间和直连房间里，模型上的颜色、烫金和 3D 场景会实时传给其他人，同时画同一个模型也不会互相盖掉，晚进房的人也看得到。自行导入的模型文件不会传送；多人房间里，3D 图层由接管的人画，其他人只能看；直连房间里，没人认领的图层可以一起画。
 - **分开涂每一种质感**：颜色、光滑、金属、彩光、凹凸和新的“发光”可以各自开关，也能单独查看。
 - **贴图大小可选 1024、2048、4096**（手机到 2048），换大小可以撤销，烫金的褶皱不会变。
 - **导出贴图包与模型**：把颜色、粗糙度、金属、高度、法线等存成 ZIP，或导出附贴图的 .glb。
@@ -223,6 +225,7 @@
 ### 6. 3D
 - New character, hand and prop models, smoother shadow edges, and finger control on phones.
 - **Paint 3D models**: directly on the model, on its flat map, or from the canvas. Paste pictures, or circle an area and change its material.
+- **Paint 3D models together**: in shared and direct rooms, colour, foil and 3D scenes reach everyone right away. Two people can paint one model at once without covering each other, and latecomers see it all. Model files you import are not sent. In shared rooms, only the person who has claimed a 3D layer paints on it; in direct rooms, everyone can paint on unclaimed layers.
 - **Paint each quality on its own**: colour, gloss, metal, rainbow, relief and the new glow can be switched on and off, and looked at one at a time.
 - **Textures of 1024, 2048 or 4096** (up to 2048 on phones). Changing the size can be undone and keeps the foil creases as they are.
 - **Export textures and models**: a ZIP with colour, roughness, metal, height, normal and more, or a .glb with its textures.
@@ -316,6 +319,7 @@
 ### 6. 3D
 - 人物、手、小物のモデルを一新し、影の縁もなめらかになりました。スマホでは指で操作できます。
 - **3D モデルに着色**：モデルの上、展開図の上、キャンバスのどこからでも描けます。画像を貼ったり、囲んだ範囲の素材を変えたりもできます。
+- **3D モデルをみんなで着色**：共同ルームと直接接続ルームで、モデルの色や箔、3D シーンがすぐ全員に届きます。同じモデルを同時に塗っても消し合わず、後から入った人にも見えます。読み込んだモデルファイルは送られません。共同ルームでは担当者だけが 3D レイヤーに塗れます。直接接続ルームでは、担当者のいないレイヤーを一緒に塗れます。
 - **質感を別々に塗る**：色、光沢、金属、虹色、凹凸と新しい「発光」を個別にオン・オフでき、一つだけ表示することもできます。
 - **テクスチャは 1024、2048、4096 から選択**（スマホは 2048 まで）。変更は元に戻せて、箔のしわも変わりません。
 - **テクスチャとモデルの書き出し**：色、粗さ、金属、高さ、法線などの ZIP、またはテクスチャ付きの .glb を保存できます。

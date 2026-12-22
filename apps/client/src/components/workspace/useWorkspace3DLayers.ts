@@ -134,6 +134,7 @@ export function useWorkspace3DLayers({
         if (!canvas) return;
         const item = await waitForLayerItem(layer.id);
         if (!item) return;
+        const drawn = scene3dStore.getOwnRevision(layer.id);
         const change = createdWith ? null : scene3dStore.takeLayerChange(layer.id);
         const scene = createdWith ?? scene3dStore.getForLayer(layer.id, layer.meta?.scene3d?.sceneData);
         const lens = effectiveLens(scene, RulerManager.getInstance().state);
@@ -150,7 +151,7 @@ export function useWorkspace3DLayers({
         else await replace3DPicture(layer, picture, change);
         picture.width = 0;
         picture.height = 0;
-        cachedRevByLayerRef.current.set(layer.id, scene3dStore.getRevision());
+        cachedRevByLayerRef.current.set(layer.id, drawn);
       } catch (err) {
         console.warn('[3d-layer] offscreen cache render failed:', err);
       } finally {
@@ -213,8 +214,7 @@ export function useWorkspace3DLayers({
       if (!lid) return;
       const target = layersRef.current.find((l) => l.id === lid && l.layerType === 'scene3d');
       if (!target) return;
-      const rev = scene3dStore.getRevision();
-      if (cachedRevByLayerRef.current.get(lid) !== rev) {
+      if ((cachedRevByLayerRef.current.get(lid) ?? 0) !== scene3dStore.getOwnRevision(lid)) {
         if (renderTimerRef.current) clearTimeout(renderTimerRef.current);
         pendingRef.current.main = lid;
         renderTimerRef.current = setTimeout(bakeMain, 200);

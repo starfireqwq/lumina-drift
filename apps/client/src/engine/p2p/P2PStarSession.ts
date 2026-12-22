@@ -38,6 +38,9 @@ import {
   type RoomTimerAction,
   type RoomTimerState,
   type TileData,
+  normalizeRoom3DMessage,
+  type Room3DAnswer,
+  type Room3DMessage,
 } from '@atelier/shared';
 import { canvasBusyLock, type CanvasBusyHandle } from '../../services/canvasBusyLock';
 import {
@@ -1244,6 +1247,20 @@ export class P2PStarSession {
       return;
     }
     if (packet.type === 'PONG') return;
+    if (packet.type === 'ROOM_3D_ASK') {
+      // Not awaited: it may wait for the host's own stroke to end
+      void this.answer3D(link, packet.id, packet.msg);
+      return;
+    }
+    if (packet.type === 'ROOM_3D_ANSWER') {
+      this.asked3D.get(packet.id)?.(packet.answer);
+      return;
+    }
+    if (packet.type === 'ROOM_3D') {
+      const msg = this.snapshot.role === 'guest' ? normalizeRoom3DMessage(packet.msg) : null;
+      if (msg) for (const cb of this.room3DListeners) cb(msg);
+      return;
+    }
     if (packet.type === 'ATTACHMENT_REQ') return this.answerAttachmentRequest(link, packet.hash);
     if (packet.type === 'ATTACHMENT_DATA') return this.receiveAttachment(packet.hash, packet.data);
 
@@ -2420,6 +2437,46 @@ export class P2PStarSession {
     for (const cb of this.roomStateListeners) {
       try { cb(state); } catch (err) { console.warn('[P2PStarSession] room state listener error:', err); }
     }
+  }
+
+  // ==================== 3D 圖層與 3D 上色 ====================
+
+  private asked3D = new Map<number, (answer: Room3DAnswer | null) => void>();
+  private next3D = 1;
+  private room3DListeners = new Set<(msg: Room3DMessage) => void>();
+  /** Host: answers for the room (scene3dSync) */
+  public answerFor3D: ((msg: Room3DMessage, peerId: string) => Promise<Room3DAnswer>) | null = null;
+
+  public onRoom3D(cb: (msg: Room3DMessage) => void): () => void {
+    this.room3DListeners.add(cb);
+    return () => this.room3DListeners.delete(cb);
+  }
+
+  /** Member: asks the host. Null: no answer came */
+  public ask3D(msg: Room3DMessage): Promise<Room3DAnswer | null> {
+    if (!this.snapshot.active || this.snapshot.role !== 'guest') return Promise.resolve(null);
+    const id = this.next3D++;
+    return new Promise((resolve) => {
+      const done = (answer: Room3DAnswer | null) => { clearTimeout(timer); this.asked3D.delete(id); resolve(answer); };
+      const timer = setTimeout(() => done(null), 30_000);
+      this.asked3D.set(id, done);
+      this.sendFromGuestToHost({ type: 'ROOM_3D_ASK', id, msg }, false);
+    });
+  }
+
+  public tell3D(msg: Room3DMessage, except?: string | null): void {
+    if (this.snapshot.active && this.snapshot.role === 'host') this.broadcastFromHost({ type: 'ROOM_3D', msg }, except ?? undefined);
+  }
+
+  private async answer3D(link: PeerLink, id: number, raw: unknown): Promise<void> {
+    if (this.snapshot.role !== 'host') return;
+    const msg = normalizeRoom3DMessage(raw);
+    const layerId = msg?.t === 'layer' || msg?.t === 'paint' ? msg.layerId : null;
+    const paint = layerId && this.authority ? canP2PPaintLayer(this.authority.getLayers(), layerId, link.userId) : null;
+    const answer: Room3DAnswer = msg && this.answerFor3D && (!paint || paint.ok || paint.reason === 'missing')
+      ? await this.answerFor3D(msg, link.peerId).catch(() => ({ ok: false as const, why: 'later' as const }))
+      : { ok: false, why: 'denied' };
+    await this.sendPacketToLink(link, { type: 'ROOM_3D_ANSWER', id, answer }).catch(() => {});
   }
 
   // ==================== 圖層附件 ====================

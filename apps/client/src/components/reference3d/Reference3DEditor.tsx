@@ -30,7 +30,8 @@ import { metresPerTexture, textureFiles, type PaintPixels } from '../../engine/r
 import { Scene3DLibrarySection } from './Scene3DLibrarySection';
 import { materialBrushStore } from '../../engine/materialBrush';
 import { useCanvasHistory } from '../../engine/reference3d/canvasHistory';
-import { onSurfacePaintChange, surfacePaint3d, type SurfaceLook } from '../../engine/reference3d/surfacePaint3d';
+import { room3d } from '../../engine/reference3d/room3d';
+import { onSurfacePaintChange, surfacePaint3d, whenCoarse, type SurfaceLook } from '../../engine/reference3d/surfacePaint3d';
 import { findPaintTarget } from '../../engine/reference3d/surfacePaintBus';
 import { PicturePlacer } from './PicturePlacer';
 import { SurfaceMapView } from './SurfaceMapView';
@@ -924,6 +925,12 @@ export default function Reference3DEditor({
     }
     return all;
   };
+  useEffect(() => {
+    whenCoarse(() => setNotice(r3.tooFine));
+    room3d.onRefused = (why) => setNotice(why === 'full' ? r3.roomFull : r3.roomTooSmall);
+    return () => { whenCoarse(null); room3d.onRefused = null; };
+  }, [r3]);
+
   const exporting = async (run: () => Promise<string | null | void>) => {
     setBusy(true);
     try {

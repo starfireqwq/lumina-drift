@@ -8,9 +8,13 @@ type Channel = 'albedo' | 'look' | 'relief' | 'glow' | 'normal';
 /** Squares of an object's paint as they are on the other side of the step; four values: the whole square is that colour */
 export interface PaintStep {
   objId: string;
+  /** Texture width the squares belong to; with `whole`, the width on that side */
+  size: number;
   tiles: Map<number, Partial<Record<Channel, Uint8ClampedArray>>>;
   /** All of the paint, when the texture has another size on that side */
   whole?: Uint8Array;
+  /** Someone else painted on it since: `whole` is out of date and only its size counts */
+  stale?: boolean;
   foil?: unknown;
   /** No paint at all on that side: the object looks like itself */
   blank: boolean;

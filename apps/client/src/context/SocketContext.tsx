@@ -61,6 +61,8 @@ import {
   TilePatchPacket,
   TileStreamBackpressureController,
   ViewportCameraState,
+  normalizeRoom3DMessage,
+  type Room3DAnswer,
 } from '@atelier/shared';
 import { detectConstrainedDevice } from '../engine/gpuProfile';
 import { useAuth } from './AuthContext';
@@ -419,6 +421,11 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       setChatMessages((prev) => (prev.some((m) => m.id === msg.id) ? prev : [...prev.slice(-99), msg]));
     });
     const unsubState = session.onRoomSharedState((state) => applyP2PRoomStateRef.current(state));
+    session.answerFor3D = (msg, from) => scene3dSync.answer3D(msg, from);
+    const unsub3D = session.onRoom3D((msg) => {
+      const { canvasId } = session.getSnapshot();
+      if (canvasId) scene3dSync.receive3D(canvasId, msg);
+    });
     // Each member keeps the room under its own local canvas id: point the trail at ours
     const unsubLaser = session.onLaserPointer((packet) => {
       const local = { ...packet, canvasId: session.getSnapshot().canvasId ?? packet.canvasId };
@@ -431,6 +438,7 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       unsubPoll();
       unsubChat();
       unsubState();
+      unsub3D();
       unsubLaser();
     };
   }, []);
@@ -858,6 +866,11 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     socket.on('scene3d_state', (data: { canvasId?: string; scene?: unknown }) => {
       if (!data || data.canvasId !== activeCanvasIdRef.current) return;
       scene3dSync.receive(data.canvasId, data.scene ?? null);
+    });
+
+    socket.on('room_3d', (data: { canvasId?: string; msg?: unknown }) => {
+      const msg = data?.canvasId === activeCanvasIdRef.current ? normalizeRoom3DMessage(data?.msg) : null;
+      if (msg) scene3dSync.receive3D(data.canvasId!, msg);
     });
 
     socket.on('grid_state_updated', (data: { canvasId: string; grid: CanvasGridConfig }) => {
@@ -1802,17 +1815,34 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     const session = p2pStarSessionRef.current;
     if (p2pRoom.active && p2pRoom.canvasId) {
       const id = p2pRoom.canvasId;
-      scene3dSync.setRoom(id, (_canvasId, scene) => session.sendRoomSharedState({ kind: 'scene3d', scene }));
+      scene3dSync.setRoom(id, (_canvasId, scene) => session.sendRoomSharedState({ kind: 'scene3d', scene }), {
+        role: p2pRoom.role === 'host' ? 'host' : 'member',
+        ask: (msg) => session.ask3D(msg),
+        tell: (msg, except) => session.tell3D(msg, except),
+      });
       // The host's scene seeds the room; members get the host's on joining
       if (p2pRoom.role === 'host') scene3dSync.receive(id, session.getRoomSharedState().scene3d ?? null);
       return;
     }
     if (isConnected && activeCanvasId && !OfflineSessionStore.isOfflineMode() && !OfflineSessionStore.isOfflineCanvas(activeCanvasId)) {
       // The server answers join_canvas with the room's scene (scene3d_state)
-      scene3dSync.setRoom(activeCanvasId, (canvasId, scene) => socketRef.current?.emit('scene3d_update', { canvasId, scene }));
+      scene3dSync.setRoom(activeCanvasId, (canvasId, scene) => socketRef.current?.emit('scene3d_update', { canvasId, scene }), {
+        role: 'server',
+        ask: (msg) => new Promise((resolve) => {
+          const socket = socketRef.current;
+          if (!socket?.connected) { resolve(null); return; }
+          socket.timeout(20_000).emit('room_3d', { canvasId: activeCanvasId, msg }, (error: Error | null, answer?: Room3DAnswer) => {
+            if (!error && answer?.ok && answer.paint) answer.paint.data = new Uint8Array(answer.paint.data);
+            resolve(error ? null : answer ?? null);
+          });
+        }),
+        tell: () => undefined,
+      });
       return;
     }
-    scene3dSync.setRoom(null, null);
+    // A lost connection: what is painted meanwhile goes to the room when it is back
+    if (activeCanvasId && !OfflineSessionStore.isOfflineMode() && !OfflineSessionStore.isOfflineCanvas(activeCanvasId)) scene3dSync.setRoom(null, null);
+    else scene3dSync.leave();
   }, [p2pRoom.active, p2pRoom.role, p2pRoom.canvasId, isConnected, activeCanvasId]);
   // The host's room state seeds what late joiners receive with the canvas
   useEffect(() => {

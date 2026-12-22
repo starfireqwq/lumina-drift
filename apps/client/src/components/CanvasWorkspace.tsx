@@ -280,6 +280,7 @@ import { MaterialBrushControls } from './reference3d/MaterialBrushControls';
 import { useWorkspace3DLayers } from './workspace/useWorkspace3DLayers';
 import { MaterialLibraryPanel } from './MaterialLibraryPanel';
 import { scene3dStore } from '../engine/reference3d/scene3dStore';
+import { setLayer3DGate } from '../engine/reference3d/room3d';
 import type { Scene3D } from '../engine/reference3d/scene3d';
 import { createMannequin, createProp, newObjectId } from '../engine/reference3d/scene3d';
 import { evaluateScene3DAtFrame } from '../engine/reference3d/scene3dKeyframes';
@@ -2255,6 +2256,15 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       owner.ownerId === user?.id || (!owner.isPublic && owner.ownerId && owner.aclMode === 'shared_all')
     );
   };
+
+  // 3D layers follow the same rules as pixels; a layer that was just made is not in the list yet
+  useEffect(() => {
+    setLayer3DGate((layerId) => {
+      const layer = layersRef.current.find((l) => l.id === layerId);
+      return !layer || layerManagerRef.current?.isContextLost() || canEditPixels(layer);
+    }, () => warn(t.reference3d.notYours, 3500));
+  });
+  useEffect(() => () => setLayer3DGate(() => true, () => {}), []);
 
   // Canvas tools (components/workspace/tools) share the engines and the commit plumbing through this
   const toolCtx: ToolContext = {

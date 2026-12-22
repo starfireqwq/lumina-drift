@@ -15,6 +15,9 @@ import { FOIL_ENV_PRESETS } from '../foilEnvReflection';
 import type { FoilLook } from './foilMaterial3d';
 import type { SurfacePaintTextures } from './scene3dThree';
 import { coverStroke, coverView, seamCopies, type PaintGeometry, type SeamCopies } from './surfaceRaster';
+import { allSame, compact, expand, fitPatch, texelsOf, type Patch, type PatchTile } from './paintPatch';
+import { paintRoom } from './paintRoom';
+import { mayEditLayer3D, room3d, tellLayer3DDenied } from './room3d';
 import { emitSurfacePaintChange, findPaintTarget, onSurfacePaintChange, registerSurfacePaintProvider } from './surfacePaintBus';
 import { RELIEF_DEPTH, type PaintPixels } from './surfaceExport';
 import { canvasHistory, type PaintStep } from './canvasHistory';
@@ -105,7 +108,32 @@ interface PaintSurface {
   usedAt: number;
   /** After a failed save, when to try again */
   retryAt: number;
+  /** Changed here since it was saved, not only by others in the room */
+  mine: boolean;
+  /** The room has it finer than this device can hold: it can only be looked at */
+  coarse: boolean;
 }
+
+/** Steps that undo or redo may still bring back: what others paint meanwhile is taken into them */
+const steps = new Map<string, Array<WeakRef<PaintStep>>>();
+function record(step: PaintStep) {
+  const known = (steps.get(step.objId) ?? []).filter((ref) => ref.deref());
+  known.push(new WeakRef(step));
+  steps.set(step.objId, known);
+  canvasHistory().paint(step);
+}
+
+let onCoarse: (() => void) | null = null;
+/** Called when someone tries to paint on an object that is too fine for this device */
+export const whenCoarse = (fn: (() => void) | null) => { onCoarse = fn; };
+const refused = (s: PaintSurface | undefined) => {
+  if (s && !mayEditLayer3D(scene3dStore.layerOf(s.objId))) {
+    tellLayer3DDenied();
+    return true;
+  }
+  if (s?.coarse) onCoarse?.();
+  return s?.coarse === true;
+};
 
 const surfaces = new Map<string, PaintSurface>();
 const loading = new Map<string, Promise<void>>();
@@ -119,7 +147,9 @@ const rgbOf = (hex: string): [number, number, number] => {
 
 const SIZE_KEY = 'lumina_paint3d_size';
 const onPhone = () => typeof window !== 'undefined' && Boolean(window.matchMedia?.('(pointer: coarse)').matches);
-export const maxSurfaceSize = () => (onPhone() ? 2048 : 4096);
+/** What this device can hold */
+const deviceSize = () => (onPhone() ? 2048 : 4096);
+export const maxSurfaceSize = () => Math.min(deviceSize(), room3d.link ? room3d.maxSize : 4096);
 /** For objects painted from now on. Phones start at half the detail: a quarter of the memory, and faster uploads */
 export function surfaceSize(): number {
   if (typeof window === 'undefined' || !window.matchMedia) return SURFACE_TEX_SIZE;
@@ -218,7 +248,7 @@ function makeSurface(objId: string, size: number, baseColor: string, pixels: Par
   const surface: PaintSurface = {
     objId, size, albedo, look, relief, baseColor: base,
     textures: { albedoMap: texture(albedo, size, true), mrMap: texture(look, size, false), bumpMap: texture(relief, size, false), bumpScale: RELIEF_DEPTH, revision: 1 },
-    stroke: null, blank: false, strokeBlank: false, touched: new Set(), stamps: {}, dirty: new Set(), changes: 0, usedAt: Date.now(), retryAt: 0,
+    stroke: null, blank: false, strokeBlank: false, touched: new Set(), stamps: {}, dirty: new Set(), changes: 0, usedAt: Date.now(), retryAt: 0, mine: false, coarse: false,
   };
   for (const c of ['glow', 'normal'] as const) if (pixels[c]) addChannel(surface, c, pixels[c]);
   surfaces.set(objId, surface);
@@ -388,21 +418,6 @@ function show(s: PaintSurface, changed?: Iterable<number>, channels: Iterable<Ch
   emitSurfacePaintChange();
 }
 
-/** A square of one colour is kept as that colour */
-function allSame(texels: Uint32Array, value: number): boolean {
-  for (let i = 0; i < texels.length; i++) if (texels[i] !== value) return false;
-  return true;
-}
-function compact(square: Uint8ClampedArray): Uint8ClampedArray {
-  const texels = new Uint32Array(square.buffer, square.byteOffset, square.byteLength / 4);
-  return allSame(texels, texels[0]) ? square.slice(0, 4) : square;
-}
-function expand(square: Uint8ClampedArray): Uint8ClampedArray {
-  if (square.length > 4) return square;
-  const out = new Uint8ClampedArray(TILE * TILE * 4);
-  new Uint32Array(out.buffer).fill(new Uint32Array(square.slice().buffer)[0]);
-  return out;
-}
 function putSquare(s: PaintSurface, id: number, c: Channel, square: Uint8ClampedArray) {
   const from = expand(square);
   const to = addChannel(s, c);
@@ -425,13 +440,16 @@ function finish(s: PaintSurface) {
     for (const [id, { before }] of stroke) {
       tiles.set(id, Object.fromEntries(Object.entries(before).map(([c, square]) => [c, compact(square)])));
     }
-    canvasHistory().paint({ objId: s.objId, tiles, foil: s.strokeFoil, blank: s.strokeBlank, bytes: stepBytes(tiles) });
+    s.mine = true;
+    record({ objId: s.objId, size: s.size, tiles, foil: s.strokeFoil, blank: s.strokeBlank, bytes: stepBytes(tiles) });
+    paintRoom.changed(s.objId, tiles);
   } else s.blank = s.strokeBlank;
   scheduleSave();
 }
 
 function whole(target: PaintTarget, fill: (s: PaintSurface) => void) {
   const s = ensureSurface(target);
+  if (refused(s)) return;
   beginChange(s);
   s.touched.clear();
   fill(s);
@@ -475,6 +493,7 @@ export const surfacePaint3d = {
   getTextures(objId: string, savedId?: string): SurfacePaintTextures | null {
     const s = surfaces.get(objId);
     if (!s && savedId) void loadSaved(objId, savedId);
+    paintRoom.wants(objId);
     if (s && s.changes > 0 && !saveTimer && !s.stroke && Date.now() > s.retryAt) scheduleSave();
     return s && !s.blank ? s.textures : null;
   },
@@ -496,6 +515,7 @@ export const surfacePaint3d = {
   begin(target: PaintTarget, look: SurfaceLook, radius: number) {
     surfacePaint3d.end();
     const s = ensureSurface(target);
+    if (refused(s)) return;
     beginChange(s);
     s.touched.clear();
     active = { s, target, put: seamless(target, s.size, painter(s, target, look)), radius, last: null, lastUv: null };
@@ -574,7 +594,10 @@ export const surfacePaint3d = {
     twin.baseColor = s.baseColor;
     twin.textures.foil = s.textures.foil;
     twin.blank = s.blank;
+    twin.coarse = s.coarse;
     twin.changes = 1;
+    twin.mine = true;
+    if (!s.blank) paintRoom.changed(toId, null);
   },
 
   /** Takes the stroke being drawn away again */
@@ -596,10 +619,14 @@ export const surfacePaint3d = {
     let s = surfaces.get(step.objId);
     if (!s) return false;
     if (step.whole) {
-      const now = await pack(s, true), { size, pixels } = await unpack(step.whole);
+      // Someone else painted on it since: their paint stays, only the size goes back
+      const now = await pack(s, true), { size } = step.stale ? step : await unpack(step.whole);
+      const pixels = step.stale ? rescaled(s, size) : (await unpack(step.whole)).pixels;
+      step.size = s.size;
+      step.stale = false;
       s = remake(s, size, pixels);
       step.whole = now;
-    }
+    } else if (step.size !== s.size) fitStep(step, s);
     for (const [id, tile] of step.tiles) for (const c of PAINT_CHANNELS) {
       const next = tile[c];
       if (!next) continue;
@@ -614,6 +641,8 @@ export const surfacePaint3d = {
     step.bytes = stepBytes(step.tiles) + (step.whole?.length ?? 0);
     dropEmpty(s);
     s.changes += 1;
+    s.mine = true;
+    paintRoom.changed(s.objId, step.whole ? null : step.tiles);
     show(s, step.whole ? undefined : step.tiles.keys(), PAINT_CHANNELS);
     scheduleSave();
     return true;
@@ -623,7 +652,9 @@ export const surfacePaint3d = {
     const s = surfaces.get(target.objId);
     if (!s) return;
     surfacePaint3d.fill(target, { color: target.baseColor, opacity: 1, eraser: true, material: { enabled: false, metallic: 0, smoothness: 0, bump: 0, iridescence: 0, envPreset: 'studio_window', bands: 1 } });
+    if (s.coarse) return;
     s.blank = true;
+    paintRoom.changed(s.objId, new Map());
     show(s, [], PAINT_CHANNELS);
   },
 
@@ -648,6 +679,7 @@ export const surfacePaint3d = {
     surfacePaint3d.end();
     try { localStorage.setItem(SIZE_KEY, String(size)); } catch { /* ignore */ }
     const s = objId ? surfaces.get(objId) : undefined;
+    if (refused(s)) return false;
     if (!s || s.size === size) { emitSurfacePaintChange(); return false; }
     if (s.blank) {
       disposeTextures(s);
@@ -665,7 +697,9 @@ export const surfacePaint3d = {
     if (surfaces.get(s.objId) !== s || s.textures.revision !== at || s.stroke) return false;
     const made = remake(s, size, pixels);
     show(made, undefined, PAINT_CHANNELS);
-    canvasHistory().paint({ objId: s.objId, tiles: new Map(), whole, foil: made.textures.foil, blank: false, bytes: whole.length });
+    made.mine = true;
+    record({ objId: s.objId, size: s.size, tiles: new Map(), whole, foil: made.textures.foil, blank: false, bytes: whole.length });
+    paintRoom.changed(s.objId, null);
     scheduleSave();
     return true;
   },
@@ -684,6 +718,96 @@ export const surfacePaint3d = {
       if (ids.length * TILE > MAX_ROWS) continue;
       for (const id of ids) eachRow(s.size, id, (at) => tex.addUpdateRange(at, TILE * 4));
     }
+  },
+
+  /** A stroke is being drawn on it */
+  busy: (objId: string) => Boolean(surfaces.get(objId)?.stroke),
+  /** Reads the saved paint if there is none in memory; false: it has none */
+  async load(objId: string, savedId?: string): Promise<boolean> {
+    if (!surfaces.has(objId) && savedId) await loadSaved(objId, savedId);
+    return surfaces.has(objId);
+  },
+  /** What the room needs to know besides the squares; null while there is no paint in memory */
+  about(objId: string) {
+    const s = surfaces.get(objId);
+    return s ? { size: s.size, blank: s.blank, foil: s.textures.foil as FoilLook | undefined, coarse: s.coarse, parts: PAINT_CHANNELS.filter((c) => s[c]) } : null;
+  },
+  square(objId: string, id: number, c: Channel): Uint8ClampedArray | null {
+    const s = surfaces.get(objId);
+    return s?.[c] ? squareOf(s, id, c) : null;
+  },
+  /** What someone else painted. `keep`: texels that were painted here later and stay. `own`: painted here, moved to another texture size */
+  receive(objId: string, head: { size: number; blank: boolean; foil?: unknown }, sent: Patch, keep: (id: number) => Uint8Array | null | undefined, own = false): boolean {
+    const s = surfaces.get(objId);
+    if (!s || s.stroke) return false;
+    const patch = fitPatch(sent, head.size, s.size), parts = new Set<Channel>();
+    for (const [id, tile] of patch) for (const c of PAINT_CHANNELS) {
+      const square = tile.parts[c];
+      if (!square) continue;
+      parts.add(c);
+      const kept = keep(id);
+      if (!tile.mask && !kept) { putSquare(s, id, c, square); continue; }
+      const now = squareOf(s, id, c), from = texelsOf(expand(square)), to = texelsOf(now);
+      for (let i = 0; i < to.length; i++) if ((!tile.mask || tile.mask[i]) && !kept?.[i]) to[i] = from[i];
+      putSquare(s, id, c, now);
+    }
+    if (!own) rebase(objId, head, sent);
+    s.textures.foil = lookOf(head.foil) ?? (head.blank ? undefined : s.textures.foil);
+    s.blank = head.blank;
+    dropEmpty(s);
+    s.changes += 1;
+    show(s, patch.keys(), parts);
+    scheduleSave();
+    return true;
+  },
+  /** All of the room's paint for an object. Squares that are not in `sent` have the colour in `fill` */
+  receiveWhole(objId: string, head: { size: number; blank: boolean; foil?: unknown; fill: Partial<Record<Channel, number[]>> }, sent: Patch, keep: (id: number) => Uint8Array | null | undefined): boolean {
+    const had = surfaces.get(objId), size = Math.min(head.size, deviceSize()), coarse = size < head.size;
+    if (had?.stroke) return false;
+    const parts = new Set<Channel>(Object.keys(head.fill) as Channel[]);
+    for (const { parts: p } of sent.values()) for (const c of Object.keys(p) as Channel[]) parts.add(c);
+    const plainOf = (c: Channel) => new Uint8ClampedArray(head.fill[c] ?? [...(NOTHING[c as 'glow'] ?? [0, 0, 0]), 255]);
+    if (had && had.size === head.size) {
+      // Only what differs counts as changed, so undo here keeps what is the same
+      const patch: Patch = new Map();
+      for (let id = 0; id < (had.size / TILE) ** 2; id++) {
+        const tile: PatchTile = { mask: new Uint8Array(TILE * TILE), parts: {} };
+        for (const c of PAINT_CHANNELS) {
+          if (!had[c] && !parts.has(c)) continue;
+          const next = texelsOf(expand(sent.get(id)?.parts[c] ?? plainOf(c))), now = texelsOf(squareOf(had, id, c));
+          let differs = false;
+          for (let i = 0; i < now.length; i++) if (now[i] !== next[i]) { tile.mask![i] = 1; differs = true; }
+          if (differs) tile.parts[c] = new Uint8ClampedArray(next.buffer, next.byteOffset, next.byteLength);
+        }
+        const [one] = Object.values(tile.parts);
+        if (!one) continue;
+        // A texel that differs in one part is taken over in all of them
+        for (const c of PAINT_CHANNELS) if (!tile.parts[c] && (had[c] || parts.has(c))) tile.parts[c] = expand(sent.get(id)?.parts[c] ?? plainOf(c));
+        patch.set(id, tile);
+      }
+      return surfacePaint3d.receive(objId, head, patch, keep);
+    }
+    const pixels: Partial<Record<Channel, Uint8ClampedArray>> = {};
+    for (const c of parts) if (PAINT_CHANNELS.includes(c)) {
+      pixels[c] = new Uint8ClampedArray(size * size * 4);
+      texelsOf(pixels[c]).fill(texelsOf(plainOf(c))[0]);
+    }
+    const s = had ? remake(had, size, pixels) : makeSurface(objId, size, scene3dStore.colorOf(objId) ?? '#c8ccd4', pixels);
+    for (const [id, tile] of fitPatch(sent, head.size, size)) for (const c of PAINT_CHANNELS) {
+      const square = tile.parts[c];
+      if (!square) continue;
+      const now = squareOf(s, id, c), from = texelsOf(expand(square)), to = texelsOf(now);
+      for (let i = 0; i < to.length; i++) if (!tile.mask || tile.mask[i]) to[i] = from[i];
+      putSquare(s, id, c, now);
+    }
+    for (const ref of steps.get(objId) ?? []) { const step = ref.deref(); if (step?.whole) step.stale = true; }
+    s.coarse = coarse;
+    s.textures.foil = lookOf(head.foil);
+    s.blank = head.blank;
+    s.changes += 1;
+    show(s, undefined, PAINT_CHANNELS);
+    scheduleSave();
+    return true;
   },
 
   /** Lays a tangent-space normal map (straight RGBA, rows from the top) over the whole object. Can be undone */
@@ -714,6 +838,55 @@ export const surfacePaint3d = {
   },
 };
 
+const lookOf = (foil: unknown): FoilLook | undefined => {
+  const f = foil as FoilLook | undefined;
+  return f && FOIL_ENV_PRESETS.includes(f.envPreset) ? { envPreset: f.envPreset, bands: Math.max(0.5, Math.min(8, Number(f.bands) || 1.6)) } : undefined;
+};
+
+/** Others painted on an object: steps made before keep that paint when they are taken back or done again */
+function rebase(objId: string, head: { size: number; blank: boolean; foil?: unknown }, sent: Patch) {
+  const fitted = new Map<number, Patch>();
+  for (const ref of steps.get(objId) ?? []) {
+    const step = ref.deref();
+    if (!step) continue;
+    if (!head.blank) {
+      step.blank = false;
+      step.foil = lookOf(head.foil) ?? step.foil;
+    }
+    if (step.whole) { if (sent.size) step.stale = true; continue; }
+    if (!fitted.has(step.size)) fitted.set(step.size, fitPatch(sent, head.size, step.size));
+    for (const [id, tile] of fitted.get(step.size)!) {
+      const mine = step.tiles.get(id);
+      if (!mine) continue;
+      for (const c of PAINT_CHANNELS) {
+        const theirs = tile.parts[c], was = mine[c];
+        if (!theirs || !was) continue;
+        const next = expand(was).slice(), from = texelsOf(expand(theirs)), to = texelsOf(next);
+        for (let i = 0; i < to.length; i++) if (!tile.mask || tile.mask[i]) to[i] = from[i];
+        mine[c] = compact(next);
+      }
+    }
+  }
+}
+
+/** Someone else gave the object another texture size since this step was made */
+function fitStep(step: PaintStep, s: PaintSurface) {
+  const patch: Patch = new Map([...step.tiles].map(([id, parts]) => [id, { mask: null, parts }]));
+  step.tiles = new Map([...fitPatch(patch, step.size, s.size)].map(([id, { mask, parts }]) => {
+    const tile: Partial<Record<Channel, Uint8ClampedArray>> = {};
+    for (const c of PAINT_CHANNELS) if (parts[c]) {
+      const next = squareOf(s, id, c), from = texelsOf(parts[c]), to = texelsOf(next);
+      for (let i = 0; i < to.length; i++) if (!mask || mask[i]) to[i] = from[i];
+      tile[c] = compact(next);
+    }
+    return [id, tile];
+  }));
+  step.size = s.size;
+}
+
+const rescaled = (s: PaintSurface, size: number) =>
+  Object.fromEntries(PAINT_CHANNELS.flatMap((c) => (s[c] ? [[c, rescale(s[c], s.size, size)]] : []))) as Partial<Record<Channel, Uint8ClampedArray>>;
+
 function rescale(data: Uint8ClampedArray, from: number, to: number): Uint8ClampedArray {
   const a = document.createElement('canvas'), b = document.createElement('canvas');
   a.width = a.height = from;
@@ -733,6 +906,7 @@ function remake(s: PaintSurface, size: number, pixels: Partial<Record<Channel, U
   made.blank = s.blank;
   made.changes = s.changes + 1;
   made.savedId = s.savedId;
+  made.mine = s.mine;
   disposeTextures(s);
   return made;
 }
@@ -775,7 +949,7 @@ async function unpack(bytes: Uint8Array) {
   const length = new DataView(bytes.buffer, bytes.byteOffset).getUint32(4, true);
   const head = JSON.parse(new TextDecoder().decode(bytes.subarray(8, 8 + length))) as { size: number; foil?: FoilLook; parts: Array<[Channel, number]> };
   if (!(SURFACE_SIZES as readonly number[]).includes(head.size)) throw new Error('unknown paint size');
-  const size = Math.min(head.size, maxSurfaceSize());
+  const size = Math.min(head.size, deviceSize());
   const pixels: Partial<Record<Channel, Uint8ClampedArray>> = {};
   let at = 8 + length;
   for (const [c, n] of head.parts) {
@@ -788,7 +962,7 @@ async function unpack(bytes: Uint8Array) {
     ctx.drawImage(picture, 0, 0, size, size);
     pixels[c] = ctx.getImageData(0, 0, size, size).data;
   }
-  const foil = head.foil && FOIL_ENV_PRESETS.includes(head.foil.envPreset) ? { envPreset: head.foil.envPreset, bands: Math.max(0.5, Math.min(8, Number(head.foil.bands) || 1.6)) } : undefined;
+  const foil = lookOf(head.foil);
   return { size, foil, pixels };
 }
 
@@ -847,7 +1021,8 @@ export function savePaint(): Promise<void> {
         s.changes -= seen;
         const old = s.savedId;
         s.savedId = hash;
-        scene3dStore.setPaintFile(s.objId, hash);
+        scene3dStore.setPaintFile(s.objId, hash, !s.mine);
+        s.mine = false;
         if (old && old !== hash) replaced.add(old);
       } catch (error) {
         s.retryAt = Date.now() + 30_000;
@@ -865,6 +1040,7 @@ function followSaved(objId: string, savedId?: string) {
   if (!s || s.savedId === savedId) return;
   disposeTextures(s);
   surfaces.delete(objId);
+  paintRoom.changed(objId, null);
   emitSurfacePaintChange();
 }
 

@@ -2,6 +2,7 @@
  * Zero-dependency event & provider bus between 3D surface painting and the lazy Three.js renderer.
  * Keeping this module Three-free ensures Three.js remains strictly code-split until 3D is opened.
  */
+import { room3d } from './room3d';
 import type { PaintTarget } from './surfacePaint3d';
 
 export interface SurfacePaintTexturesLike {
@@ -41,7 +42,7 @@ export const followSavedPaint = (objId: string, savedId?: string) => follower?.(
 
 /** `savedId`: paint kept with the scene. The painter is loaded the first time some turns up */
 export function getSurfacePaintTextures(objId: string, savedId?: string): SurfacePaintTexturesLike | null {
-  if (!provider && savedId) providerLoad ??= import('./surfacePaint3d').then(emitSurfacePaintChange, () => { providerLoad = null; });
+  if (!provider && (savedId || room3d.paints.has(objId))) providerLoad ??= import('./surfacePaint3d').then(emitSurfacePaintChange, () => { providerLoad = null; });
   return provider ? provider(objId, savedId) : null;
 }
 

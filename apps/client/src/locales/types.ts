@@ -5349,6 +5349,10 @@ export interface Translations {
     exportFoilHint: string;
     nothingPainted: string;
     noFoil: string;
+    notYours: string;
+    tooFine: string;
+    roomFull: string;
+    roomTooSmall: string;
     exportFailed: string;
     exportGlb: string;
     exportHint: string;

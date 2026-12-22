@@ -21,6 +21,8 @@ import type {
   RoomTimerAction,
   RoomTimerState,
   TileData,
+  Room3DAnswer,
+  Room3DMessage,
 } from '@atelier/shared';
 import { convertLayerType } from '@atelier/shared';
 import type { P2PLayerAclAction, P2PLayerDenyReason } from './p2pLayerAcl';
@@ -166,6 +168,10 @@ export type P2PRoomStatePacket =
   | { type: 'ROOM_SCENE3D_STATE'; scene: unknown }
   | { type: 'LASER_POINTER'; packet: LaserPointerPacket }
   /** Asking for, and sending, a layer attachment (binary data a layer refers to by its SHA-256) */
+  /** 3D layers and paint on 3D objects (room-3d.ts): a member asks, the host answers and tells the others */
+  | { type: 'ROOM_3D_ASK'; id: number; msg: Room3DMessage }
+  | { type: 'ROOM_3D_ANSWER'; id: number; answer: Room3DAnswer }
+  | { type: 'ROOM_3D'; msg: Room3DMessage }
   | { type: 'ATTACHMENT_REQ'; hash: string }
   | { type: 'ATTACHMENT_DATA'; hash: string; data: Uint8Array }
   | {
