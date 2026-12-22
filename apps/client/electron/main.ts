@@ -1942,6 +1942,8 @@ function flushWebStorage(window?: BrowserWindow | null) {
 }
 
 app.on('before-quit', () => flushWebStorage(mainWindow));
+// The browser may hold small settings back for minutes; 3D scenes are among them and a crash would lose them
+setInterval(() => flushWebStorage(mainWindow), 10_000).unref();
 app.on('before-quit', () => {
   for (const dir of lockedShotFolders) void releaseShotFolderLock(dir);
 });
