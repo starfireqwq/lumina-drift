@@ -1,3 +1,4 @@
+import { replaceLayer } from './utils/replaceLayer';
 import React, { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { canvasPinRefStore } from './engine/canvasPinRefs';
 import { removeCanvasFromStack } from './services/projectStacksStore';
@@ -1588,7 +1589,7 @@ const AppContent: React.FC = () => {
       const updated = await ApiService.updateLayer(activeCanvasId, layer.id, {
         isLocked: !layer.isLocked,
       });
-      setLayers((prev) => prev.map((l) => (l.id === layer.id ? updated : l)));
+      setLayers((prev) => replaceLayer(prev, updated));
     } catch (err: any) {
       void atelierAlert(err.message || '無權限修改該圖層鎖定狀態', { tone: 'danger' });
     }
@@ -1606,7 +1607,7 @@ const AppContent: React.FC = () => {
       const updated = await ApiService.updateLayer(activeCanvasId, layer.id, {
         isVisible: !layer.isVisible,
       });
-      setLayers((prev) => prev.map((l) => (l.id === layer.id ? updated : l)));
+      setLayers((prev) => replaceLayer(prev, updated));
     } catch (err: any) {
       void atelierAlert(err.message || '無權限修改該圖層可見度', { tone: 'danger' });
     }
@@ -1763,7 +1764,9 @@ const AppContent: React.FC = () => {
     try {
       const updated = await ApiService.updateLayer(activeCanvasId, layerId, props);
       setLayers((prev) => {
-        const next = prev.map((l) => (l.id === layerId ? updated : l));
+        const next = props.sortOrder !== undefined
+          ? prev.map((l) => (l.id === layerId ? updated : l))
+          : replaceLayer(prev, updated);
         return props.parentId !== undefined || props.sortOrder !== undefined
           ? tidyLayerModels(next).layers
           : next;
