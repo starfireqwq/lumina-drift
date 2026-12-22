@@ -303,5 +303,13 @@ export function initDatabase() {
       ref_board_json TEXT,
       updated_at     INTEGER NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS layer_attachments (
+      canvas_id  TEXT NOT NULL REFERENCES canvases(id) ON DELETE CASCADE,
+      hash       TEXT NOT NULL,
+      data       BLOB NOT NULL,
+      created_by TEXT,
+      created_at INTEGER NOT NULL,
+      PRIMARY KEY (canvas_id, hash)
+    );
   `);
 }

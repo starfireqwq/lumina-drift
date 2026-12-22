@@ -11,6 +11,7 @@ import { seedDatabase } from './db/seed';
 import { authRoutes } from './routes/auth.routes';
 import { canvasRoutes } from './routes/canvas.routes';
 import { layerRoutes } from './routes/layer.routes';
+import { attachmentRoutes } from './routes/attachment.routes';
 import { adminRoutes } from './routes/admin.routes';
 import { RealtimeRoomManager } from './realtime/room-manager';
 import { cleanupExpiredGuests, findUserById, toUserPayload } from './services/auth.service';
@@ -211,6 +212,7 @@ export async function buildApp(options: { corsOrigin?: string } = {}): Promise<F
   await app.register(authRoutes, { prefix: '/api/auth' });
   await app.register(canvasRoutes, { prefix: '/api/canvases' });
   await app.register(layerRoutes, { prefix: '/api/canvases' });
+  await app.register(attachmentRoutes, { prefix: '/api/canvases' });
   await app.register(adminRoutes, { prefix: '/api/admin' });
 
   // Initialize Socket.io Realtime Room Manager attached to Fastify server

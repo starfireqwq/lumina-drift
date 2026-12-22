@@ -115,6 +115,7 @@ export const layerRoutes: FastifyPluginAsync = async (fastify) => {
       const canvas = getCanvasById(id);
       if (!canvas) return reply.code(404).send({ error: '畫布不存在' });
 
+      if (!(await canReadCanvas(fastify, request, reply, canvas))) return reply;
       const membership = getCanvasMembership(id, user.id);
       if (!canUserCreateLayer(user, membership)) {
         return reply.code(403).send({ error: '你沒有在此畫布建立新圖層的權限' });

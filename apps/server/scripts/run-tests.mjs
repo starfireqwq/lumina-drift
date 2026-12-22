@@ -25,6 +25,7 @@ const tests = [
   'share-preview.check',
   'tablet-packets.check',
   'auth-error-codes.check',
+  'layer-attachments.check',
 ];
 
 for (const test of tests) {
