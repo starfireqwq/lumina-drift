@@ -12,7 +12,7 @@ import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader.js';
 import { GLTFExporter } from 'three/examples/jsm/exporters/GLTFExporter.js';
 import * as SkeletonUtils from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { clampLensFov, lensScale, type CameraPerspectiveConfig, type LensProjection } from '@atelier/shared';
-import { MANNEQUIN_JOINTS, type AmbientPresetId, type MannequinJoint, type Obj3D, type OverlayStyle, type PropKind, type Scene3D, type Scene3DLight } from './scene3d';
+import { MANNEQUIN_JOINTS, isClay, type AmbientPresetId, type MannequinJoint, type Obj3D, type OverlayStyle, type PropKind, type Scene3D, type Scene3DLight } from './scene3d';
 import { getModel, scene3dStore } from './scene3dStore';
 import { AMBIENT_PRESET_PALETTES, buildCelGradientData, buildEnvironmentCanvas } from './scene3dLighting';
 import { resolveSnapTargetY, type BoxBounds3D } from './scene3dSnap';
@@ -24,6 +24,7 @@ import {
   buildHand15JointGroup,
   buildPosableCatGroup,
 } from './animeBodies';
+import { buildFigureBody, buildPropModel, getAsset, modelFileOf, requestAsset, type FigureAsset, type FigureSkin } from './figures';
 
 const DEG = Math.PI / 180;
 
@@ -538,12 +539,36 @@ interface Entry {
   body?: THREE.Group;
   poseKey?: string;
   paintRevision?: number;
+  /** Built-in model: its skin follows the joints; `clay` is the look its texture was made for */
+  figure?: FigureSkin & { asset: FigureAsset; clay?: boolean; texture: THREE.CanvasTexture | null; outline: THREE.MeshBasicMaterial; flat: THREE.MeshBasicMaterial; depth: THREE.MeshBasicMaterial; print: THREE.Mesh | null };
+  /** Model file still loading: the simple shape stands in */
+  waitingFor?: string;
   /** Imported model whose file is not on this device: a stand-in box, rebuilt when a file arrives */
   standIn?: { epoch: number };
 }
 
 const signatureOf = (o: Obj3D) =>
   `${o.kind}|${o.prop ?? ''}|${o.modelHash ?? ''}|${o.build ?? 1}|${o.mannequinPreset ?? ''}|${o.bodyShape ? JSON.stringify(o.bodyShape) : ''}`;
+
+/** Outline for smooth figures: the back faces, pushed out along the surface */
+function hullMaterial(color: THREE.Color) {
+  const m = new THREE.MeshBasicMaterial({ color, side: THREE.BackSide });
+  const width = { value: 0 };
+  m.userData.width = width;
+  m.onBeforeCompile = (shader) => {
+    shader.uniforms.hullWidth = width;
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nuniform float hullWidth;')
+      .replace('#include <begin_vertex>', 'vec3 transformed = position + normal * hullWidth;');
+    // Its colour is the line colour; the texture only cuts the shape out
+    shader.fragmentShader = shader.fragmentShader.replace('#include <map_fragment>', '#ifdef USE_MAP\ndiffuseColor.a *= texture2D( map, vMapUv ).a;\n#endif');
+  };
+  return m;
+}
+
+/** Widest area (metres from the camera's spot, each way) one shadow map covers */
+const SHADOW_REACH = 12;
+const SHADOW_DEPTH = 80;
 
 export class Scene3DGraph {
   readonly scene = new THREE.Scene();
@@ -588,13 +613,10 @@ export class Scene3DGraph {
     this.onAsyncChange = onAsyncChange;
     this.scene.add(this.objects, this.hemi, this.ambient, this.sun, this.sun.target);
     this.sun.castShadow = true;
-    const isMobileGpu = typeof window !== 'undefined' && (window.matchMedia?.('(pointer: coarse)').matches || Math.min(window.innerWidth, window.innerHeight) < 768);
-    const shadowSize = isMobileGpu ? 1024 : 2048;
-    this.sun.shadow.mapSize.set(shadowSize, shadowSize);
-    const sc = this.sun.shadow.camera;
-    sc.left = -12; sc.right = 12; sc.top = 12; sc.bottom = -12; sc.near = 0.5; sc.far = 80;
-    this.sun.shadow.bias = -0.0006;
-    this.sun.shadow.normalBias = 0.02;
+    this.sun.shadow.mapSize.set(2048, 2048); // fitShadows() keeps it on the objects, so phones get the same edge
+    this.sun.shadow.camera.near = 0.5;
+    this.sun.shadow.camera.far = SHADOW_DEPTH;
+    this.sun.shadow.radius = 1.6;
     this.shadowCatcher = new THREE.Mesh(new THREE.PlaneGeometry(400, 400), new THREE.ShadowMaterial({ opacity: 0.32 }));
     this.shadowCatcher.rotation.x = -Math.PI / 2;
     this.shadowCatcher.receiveShadow = true;
@@ -767,7 +789,8 @@ export class Scene3DGraph {
       seen.add(o.id);
       let e = this.entries.get(o.id);
       const signature = signatureOf(o);
-      if (!e || e.signature !== signature || (e.standIn && e.standIn.epoch !== scene3dStore.getModelEpoch())) {
+      if (!e || e.signature !== signature || (e.standIn && e.standIn.epoch !== scene3dStore.getModelEpoch())
+        || (e.waitingFor && getAsset(e.waitingFor))) {
         if (e) this.dispose(o.id);
         e = this.build(o, signature);
         this.entries.set(o.id, e);
@@ -779,6 +802,7 @@ export class Scene3DGraph {
       const pv = o.pivot ?? [0, 0, 0];
       e.pivotHolder.position.set(-pv[0], -pv[1], -pv[2]);
 
+      if (e.figure) this.dressFigure(e, isClay(o));
       const paint = (getSurfacePaintTextures(o.id) as SurfacePaintTextures | null) ?? null;
       const paintChanged = (paint?.revision ?? -1) !== (e.paintRevision ?? -1);
       if (paintChanged) {
@@ -791,9 +815,10 @@ export class Scene3DGraph {
         }
       }
       if (!paint) {
-        e.material.color.set(o.color);
-        e.toonMaterial.color.set(o.color);
-        e.unlitMaterial.color.set(o.color);
+        const tint = e.figure?.texture && !isClay(o) ? '#ffffff' : o.color;
+        e.material.color.set(tint);
+        e.toonMaterial.color.set(tint);
+        e.unlitMaterial.color.set(tint);
       } else {
         e.material.color.set('#ffffff');
         e.toonMaterial.color.set('#ffffff');
@@ -872,8 +897,9 @@ export class Scene3DGraph {
         e.toonMaterial.needsUpdate = true;
         e.unlitMaterial.needsUpdate = true;
       }
-    } else if (e.material.map !== null || e.material.normalMap !== null) {
-      e.material.map = null;
+    } else if (e.material.map !== (e.figure?.texture ?? null) || e.material.normalMap !== null) {
+      const own = e.figure?.texture ?? null;
+      e.material.map = own;
       e.material.roughnessMap = null;
       e.material.metalnessMap = null;
       e.material.bumpMap = null;
@@ -881,19 +907,96 @@ export class Scene3DGraph {
       e.material.roughness = 0.82;
       e.material.metalness = 0.04;
       e.material.color.set(baseColor);
-      e.toonMaterial.map = null;
-      e.unlitMaterial.map = null;
+      e.toonMaterial.map = own;
+      e.unlitMaterial.map = own;
       e.material.needsUpdate = true;
       e.toonMaterial.needsUpdate = true;
       e.unlitMaterial.needsUpdate = true;
     }
   }
 
-  /** Keeps the shadow box around the camera so shadows stay sharp wherever it stands */
-  centreShadowsOn(x: number, z: number) {
-    const offset = this.sun.position.clone().sub(this.sun.target.position);
-    this.sun.target.position.set(x, 0, z - 4);
-    this.sun.position.copy(this.sun.target.position).add(offset);
+  /**
+   * Wraps the shadow map around the visible objects as the light sees them, so its pixels are spent on
+   * them and not on empty floor (a lone figure used to get a few dozen, which showed as blocks). Big
+   * scenes keep a `SHADOW_REACH` window in front of the camera at (x, z). Call after `sync`.
+   */
+  fitShadows(x: number, z: number) {
+    const sun = this.sun;
+    const cam = sun.shadow.camera;
+    const offset = sun.position.clone().sub(sun.target.position);
+    sun.target.position.set(x, 0, z - 4);
+    sun.position.copy(sun.target.position).add(offset);
+    const view = new THREE.Matrix4().lookAt(sun.position, sun.target.position, sun.up).setPosition(sun.position).invert();
+    this.objects.updateMatrixWorld(true);
+    const area = new THREE.Box3();
+    const sphere = new THREE.Sphere();
+    const reach = new THREE.Vector3();
+    this.objects.traverseVisible((node) => {
+      const mesh = node as THREE.Mesh;
+      if (!mesh.isMesh || !mesh.geometry || mesh.userData.edgeOf || mesh.userData.outlineOf || mesh.userData.helper) return;
+      if (!mesh.geometry.boundingSphere) mesh.geometry.computeBoundingSphere();
+      sphere.copy(mesh.geometry.boundingSphere!).applyMatrix4(mesh.matrixWorld).applyMatrix4(view);
+      if (!Number.isFinite(sphere.radius) || sphere.radius <= 0) return;
+      // Bones can carry a posed mesh outside its resting bounds
+      reach.setScalar(sphere.radius * ((mesh as THREE.SkinnedMesh).isSkinnedMesh ? 1.35 : 1));
+      area.expandByPoint(sphere.center.clone().add(reach));
+      area.expandByPoint(sphere.center.sub(reach));
+    });
+    const side = (min: number, max: number): [number, number] => {
+      if (!(max > min)) return [-1, 1];
+      const pad = (max - min) * 0.02 + 0.02;
+      const lo = Math.max(-SHADOW_REACH, min - pad), hi = Math.min(SHADOW_REACH, max + pad);
+      return hi - lo > 0.05 ? [lo, hi] : [-SHADOW_REACH, SHADOW_REACH];
+    };
+    [cam.left, cam.right] = side(area.min.x, area.max.x);
+    [cam.bottom, cam.top] = side(area.min.y, area.max.y);
+    cam.updateProjectionMatrix();
+    // Offsets follow the pixel size: large enough to stop a surface shadowing itself, small enough to keep contact
+    const pixel = Math.max(cam.right - cam.left, cam.top - cam.bottom) / sun.shadow.mapSize.x;
+    sun.shadow.bias = -(0.0015 + pixel) / (SHADOW_DEPTH - cam.near);
+    sun.shadow.normalBias = 0.002 + pixel * 1.5;
+  }
+
+  private wearModel(figure: FigureSkin, asset: FigureAsset): NonNullable<Entry['figure']> {
+    let print: THREE.Mesh | null = null;
+    if (asset.lines) {
+      const map = new THREE.CanvasTexture(asset.lines);
+      map.anisotropy = 4;
+      print = new THREE.Mesh(figure.mesh.geometry, new THREE.MeshBasicMaterial({ map, transparent: true, depthWrite: false, side: THREE.DoubleSide }));
+      print.userData.edgeOf = true;
+      print.raycast = () => {};
+      print.renderOrder = 2;
+      print.visible = false;
+      figure.mesh.add(print);
+    }
+    return {
+      mesh: figure.mesh, updateSkin: figure.updateSkin, asset, texture: null, print,
+      outline: hullMaterial(this.outlineMat.color), flat: hullMaterial(this.lineColor),
+      depth: new THREE.MeshBasicMaterial({ colorWrite: false }),
+    };
+  }
+
+  /** Gives a figure its own colours, or the pale clay look */
+  private dressFigure(e: Entry, clay: boolean) {
+    const f = e.figure!;
+    if (f.clay === clay) return;
+    f.clay = clay;
+    const picture = clay ? f.asset.clay : f.asset.texture;
+    if (!picture) return;
+    const old = f.texture;
+    f.texture = new THREE.CanvasTexture(picture);
+    f.texture.colorSpace = THREE.SRGBColorSpace;
+    f.texture.anisotropy = 4;
+    for (const m of [e.material, e.toonMaterial, e.unlitMaterial, f.outline, f.flat, f.depth]) {
+      if (m.map === old || !m.map) m.map = f.texture;
+      m.alphaTest = 0.45; // clothes and hair are cut out of their texture
+      m.side = m === f.outline ? THREE.BackSide : THREE.DoubleSide;
+      m.needsUpdate = true;
+    }
+    // A little of its own colour on the shaded side, so faces stay readable
+    e.material.emissive.set(clay ? '#000000' : '#3c3c3c');
+    e.material.emissiveMap = clay ? null : f.texture;
+    old?.dispose();
   }
 
   /** Computes object visibility including one-click hide walls and automatic camera-side wall culling */
@@ -935,6 +1038,10 @@ export class Scene3DGraph {
         group.rotation.set(rest[0], rest[1], rest[2], 'XYZ');
       }
     }
+    if (e.figure) {
+      e.root.updateMatrixWorld(true);
+      e.figure.updateSkin();
+    }
   }
 
   private build(o: Obj3D, signature: string): Entry {
@@ -969,15 +1076,25 @@ export class Scene3DGraph {
     pivotHolder.userData.objectId = o.id;
     root.add(pivotHolder);
     const entry: Entry = { root, pivotHolder, signature, material, toonMaterial, unlitMaterial };
+    const file = modelFileOf(o);
+    const asset = file ? getAsset(file) : null;
+    if (file && !asset) {
+      entry.waitingFor = file;
+      void requestAsset(file).then((got) => { if (got) this.onAsyncChange(); });
+    }
     if (o.kind === 'mannequin') {
       const preset = o.mannequinPreset ?? 'block_figure';
-      const { body, joints } = buildAnimeMannequin(preset, o.bodyShape, material);
+      const figure = asset && buildFigureBody(preset, asset, o.bodyShape, material);
+      const { body, joints } = figure ?? buildAnimeMannequin(preset, o.bodyShape, material);
+      if (figure) entry.figure = this.wearModel(figure, asset!);
       body.scale.setScalar(o.build ?? 1);
       pivotHolder.add(body);
       entry.body = body;
       entry.joints = joints;
     } else if (o.kind === 'prop') {
-      const built = buildProp(o.prop ?? 'box', material);
+      const model = asset && buildPropModel(asset, material);
+      if (model) entry.figure = this.wearModel(model, asset!);
+      const built: { group: THREE.Group; subJoints?: Map<string, THREE.Group> } = model ?? buildProp(o.prop ?? 'box', material);
       pivotHolder.add(built.group);
       if (built.subJoints && built.subJoints.size > 0) {
         const subMap = new Map<string, { group: THREE.Group; rest: [number, number, number] }>();
@@ -1045,6 +1162,7 @@ export class Scene3DGraph {
     e.root.rotation.set(0, 0, 0);
     e.root.scale.set(1, 1, 1);
     e.root.updateMatrixWorld(true);
+    e.figure?.updateSkin();
     const parentInverse = new THREE.Matrix4();
     if (e.root.parent) parentInverse.copy(e.root.parent.matrixWorld).invert();
     const box = new THREE.Box3();
@@ -1108,6 +1226,16 @@ export class Scene3DGraph {
     e.material.dispose();
     e.toonMaterial.dispose();
     e.unlitMaterial.dispose();
+    if (e.figure) {
+      e.figure.mesh.geometry.dispose();
+      e.figure.texture?.dispose();
+      e.figure.outline.dispose();
+      e.figure.flat.dispose();
+      e.figure.depth.dispose();
+      const print = e.figure.print?.material as THREE.MeshBasicMaterial | undefined;
+      print?.map?.dispose();
+      print?.dispose();
+    }
     e.root.traverse((child) => {
       const edges = child.userData.edges as THREE.LineSegments | undefined;
       edges?.geometry.dispose();
@@ -1144,7 +1272,7 @@ export class Scene3DGraph {
     for (const mesh of meshes) {
       if (!mesh.userData.ownMaterial) mesh.userData.ownMaterial = mesh.material;
       let edges = mesh.userData.edges as THREE.LineSegments | undefined;
-      if (this.style === 'lineart' && !edges) {
+      if (this.style === 'lineart' && !edges && (!mesh.userData.figure || mesh.userData.hardEdges)) {
         edges = new THREE.LineSegments(new THREE.EdgesGeometry(mesh.geometry, 25), this.lineMaterial);
         edges.userData.edgeOf = true;
         edges.raycast = () => {};
@@ -1154,23 +1282,33 @@ export class Scene3DGraph {
       if (edges) edges.visible = this.style === 'lineart';
 
       let outline = mesh.userData.outline as THREE.Mesh | undefined;
-      if (showOutline && !outline) {
-        outline = new THREE.Mesh(mesh.geometry, this.outlineMat);
+      // A rounded figure has few hard edges, so its line art is an outline
+      const figure = mesh.userData.figure ? entry?.figure : undefined;
+      if (figure?.print) figure.print.visible = this.style === 'lineart';
+      const outlined = showOutline || Boolean(figure && this.style === 'lineart');
+      if (outlined && !outline) {
+        outline = new THREE.Mesh(mesh.geometry, figure?.outline ?? this.outlineMat);
         outline.userData.outlineOf = true;
         outline.raycast = () => {};
         mesh.add(outline);
         mesh.userData.outline = outline;
       }
       if (outline) {
-        outline.visible = showOutline;
-        outline.scale.setScalar(outlineScale);
+        outline.visible = outlined;
+        outline.renderOrder = this.style === 'lineart' ? 1 : 0; // after every depth-only body
+        if (figure) {
+          figure.outline.color.copy(this.lineColor);
+          figure.outline.userData.width.value = this.style === 'lineart' ? 0.0021 : (light?.outlineWidth ?? 0) * 0.0006;
+        } else outline.scale.setScalar(outlineScale);
       }
 
       const hasPaint = Boolean(entry && entry.paintRevision !== undefined && entry.paintRevision > 0);
       if (this.style === 'lineart') {
-        mesh.material = this.depthOnly;
+        mesh.material = figure?.depth ?? this.depthOnly;
+        (figure?.print?.material as THREE.MeshBasicMaterial | undefined)?.color.copy(this.lineColor);
       } else if (this.style === 'silhouette') {
-        mesh.material = this.flat;
+        figure?.flat.color.copy(this.lineColor);
+        mesh.material = figure?.flat ?? this.flat;
       } else if (entry && (!mesh.userData.keepMaterial || hasPaint)) {
         mesh.material = useUnlit ? entry.unlitMaterial : useCel ? entry.toonMaterial : entry.material;
       } else if (mesh.userData.keepMaterial && useCel) {
@@ -1522,9 +1660,9 @@ export class PictureRenderer {
     this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true, premultipliedAlpha: false });
     this.renderer.setClearColor(0x000000, 0);
     this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
-    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMapping = THREE.NeutralToneMapping;
     this.renderer.toneMappingExposure = 1.2;
     this.maxTile = Math.min(2048, this.renderer.capabilities.maxTextureSize);
     this.graph = new Scene3DGraph(onAsyncChange);
@@ -1726,7 +1864,7 @@ export class PictureRenderer {
     this.graph.sync(o.scene);
     this.graph.setStyle(o.style);
     this.graph.floorGrid.visible = Boolean(o.showFloorGrid);
-    this.graph.centreShadowsOn(o.scene.camera.x, o.scene.camera.z);
+    this.graph.fitShadows(o.scene.camera.x, o.scene.camera.z);
     orientCamera(this.camera, o.lens, o.scene.camera);
     const curved = (o.lens.projection ?? 'rectilinear') !== 'rectilinear';
     if (curved) {

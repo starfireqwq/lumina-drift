@@ -9,7 +9,6 @@ import React, { useEffect, useState } from 'react';
 import {
   BrickWall,
   Building2,
-  Cat,
   CheckCircle2,
   CloudDownload,
   EyeOff,
@@ -18,7 +17,6 @@ import {
   PersonStanding,
   RefreshCw,
   Sliders,
-  Sparkles,
   Trash2,
 } from 'lucide-react';
 import {
@@ -38,6 +36,7 @@ import {
 } from '../../engine/reference3d/scene3d';
 import { scene3dStore, hasModel } from '../../engine/reference3d/scene3dStore';
 import { BODY_ARCHETYPES, resolveBodyShape } from '../../engine/reference3d/animeBodies';
+import { FIGURES, thumbnailOf } from '../../engine/reference3d/figures';
 import { BUILTIN_SCENES, BUILTIN_SCENE_IDS, buildBuiltinSceneObjects, type BuiltinSceneId } from '../../engine/reference3d/sceneLibrary';
 import {
   DEFAULT_CC0_CATALOG,
@@ -63,6 +62,10 @@ const ANATOMY_AND_MANGA_PROPS: ReadonlyArray<{ kind: PropKind; group: 'study' | 
   { kind: 'anime_head', group: 'study' },
   { kind: 'hand_15joint', group: 'study' },
   { kind: 'posable_cat', group: 'study' },
+  { kind: 'marble_bust', group: 'study' },
+  { kind: 'lion_head', group: 'study' },
+  { kind: 'cat_statue', group: 'study' },
+  { kind: 'horse_statue', group: 'study' },
   { kind: 'katana', group: 'manga' },
   { kind: 'camera_prop', group: 'manga' },
   { kind: 'coffee_cup', group: 'manga' },
@@ -238,7 +241,7 @@ export const Scene3DLibrarySection: React.FC<Props> = ({
         <div className="space-y-2">
           <div className="grid grid-cols-2 gap-1" data-testid="r3d-body-archetype-grid">
             {MANNEQUIN_PRESETS.map((id) => {
-              const spec = BODY_ARCHETYPES[id];
+              const height = FIGURES[id]?.height ?? BODY_ARCHETYPES[id].targetHeight;
               const isCurrent = selected?.kind === 'mannequin' && (selected.mannequinPreset ?? 'block_figure') === id;
               return (
                 <div
@@ -253,11 +256,14 @@ export const Scene3DLibrarySection: React.FC<Props> = ({
                     type="button"
                     data-testid={`r3d-body-preset-${id}`}
                     onClick={() => spawnOrSwitchArchetype(id)}
-                    className="min-w-0 flex-1 text-left"
-                    title={`${presetLabel(id)} (${spec.headRatio}H / ${spec.targetHeight.toFixed(2)}m)`}
+                    className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+                    title={presetLabel(id)}
                   >
-                    <div className="truncate">{presetLabel(id)}</div>
-                    <div className="text-[9px] opacity-60">{spec.headRatio}H · {spec.targetHeight.toFixed(2)}m</div>
+                    <img src={thumbnailOf(id)} alt="" loading="lazy" draggable={false} className="h-14 w-9 shrink-0 object-contain" />
+                    <span className="min-w-0">
+                      <span className="line-clamp-2 leading-tight">{presetLabel(id)}</span>
+                      <span className="block text-[9px] opacity-60">{height.toFixed(2)} m</span>
+                    </span>
                   </button>
                   <button
                     type="button"
@@ -337,21 +343,22 @@ export const Scene3DLibrarySection: React.FC<Props> = ({
       {/* Tab 2: Heads, 15-joint Hand, Posable Cat & High-Frequency Manga Props */}
       {tab === 'study' && (
         <div className="space-y-2">
-          <div className="flex flex-wrap gap-1" data-testid="r3d-study-props-grid">
+          <div className="grid grid-cols-[repeat(auto-fill,minmax(64px,1fr))] gap-1" data-testid="r3d-study-props-grid">
             {ANATOMY_AND_MANGA_PROPS.map(({ kind, group }) => (
               <button
                 key={kind}
                 type="button"
                 data-testid={`r3d-spawn-prop-${kind}`}
                 onClick={() => onAddObject(createProp(kind, inFront(kind.includes('head') || kind === 'hand_15joint' ? 2.2 : 3.8), propLabel(kind)))}
-                className={`inline-flex h-6 items-center gap-1 rounded-md border px-2 text-[10px] transition ${
+                title={propLabel(kind)}
+                className={`flex min-w-0 flex-col items-center gap-0.5 rounded-md border p-1 text-[10px] transition ${
                   group === 'study'
                     ? 'border-indigo-400/40 bg-indigo-500/15 hover:bg-indigo-500/30'
                     : 'border-current/15 bg-black/15 hover:bg-black/25'
                 }`}
               >
-                {kind === 'hand_15joint' ? <Hand className="h-3 w-3" /> : kind === 'posable_cat' ? <Cat className="h-3 w-3" /> : <Sparkles className="h-2.5 w-2.5 opacity-70" />}
-                <span>{propLabel(kind)}</span>
+                <img src={thumbnailOf(kind)} alt="" loading="lazy" draggable={false} className="h-11 w-11 object-contain" />
+                <span className="line-clamp-2 w-full text-center leading-tight">{propLabel(kind)}</span>
               </button>
             ))}
           </div>

@@ -83,7 +83,7 @@ export const PROP_KINDS = [
   'box', 'cube', 'sphere', 'cylinder', 'cone', 'wedge', 'plane', 'capsule', 'torus',
   'floor', 'wall', 'doorWall', 'window_wall', 'ceiling', 'stairs', 'pillar', 'arch_gate', 'fence',
   'table', 'chair', 'bed', 'bookshelf', 'sofa', 'car',
-  'asaro_head', 'anime_head', 'hand_15joint', 'posable_cat',
+  'asaro_head', 'anime_head', 'hand_15joint', 'posable_cat', 'marble_bust', 'lion_head', 'cat_statue', 'horse_statue',
   'katana', 'camera_prop', 'coffee_cup', 'school_bag', 'laptop', 'smartphone', 'umbrella', 'guitar',
   'bench', 'street_lamp', 'school_desk', 'blackboard', 'cafe_counter', 'bar_stool',
 ] as const;
@@ -121,6 +121,8 @@ export interface Obj3D {
   build?: number;
   /** Mannequin body type preset (unified skeleton across all anime & block archetypes) */
   mannequinPreset?: MannequinPresetId;
+  /** Built-in models: their own colours, or pale clay in `color`. People start coloured, props start as clay */
+  look?: 'color' | 'clay';
   /** Optional parametric body proportion overrides */
   bodyShape?: Partial<MannequinBodyShape>;
   /** Sub-articulated prop joint rotations (15-joint hand / posable cat) */
@@ -259,8 +261,11 @@ export function createMannequin(
 }
 
 export function createProp(prop: PropKind, position: Vec3 = [1.2, 0, -4.5], name: string = prop): Obj3D {
-  return { id: newObjectId(), kind: 'prop', prop, name, position, rotation: [0, 0, 0], scale: [1, 1, 1], color: PROP_COLOR, visible: true };
+  return { id: newObjectId(), kind: 'prop', prop, name, position, rotation: [0, 0, 0], scale: [1, 1, 1], color: PROP_COLOR, look: 'color', visible: true };
 }
+
+/** Whether a built-in model is drawn as clay */
+export const isClay = (o: Pick<Obj3D, 'kind' | 'look'>) => (o.look ?? (o.kind === 'mannequin' ? 'color' : 'clay')) === 'clay';
 
 export const DEFAULT_SCENE3D_AMBIENT: Scene3DAmbient = {
   mode: 'color',
@@ -323,6 +328,7 @@ export function normalizeObject(raw: unknown): Obj3D | null {
     visible: o.visible !== false,
   };
   if (kind === 'prop') obj.prop = prop;
+  if (kind !== 'model' && (o.look === 'color' || o.look === 'clay')) obj.look = o.look;
   if (kind === 'model') {
     obj.modelHash = o.modelHash as string;
     obj.modelFormat = format;
@@ -605,20 +611,21 @@ export const MANNEQUIN_POSES: Record<string, MannequinPose> = {
 export type PoseId = keyof typeof MANNEQUIN_POSES;
 export const POSE_IDS = Object.keys(MANNEQUIN_POSES) as PoseId[];
 
+// Fingers point up with the palm to the viewer: x bends them, z spreads them (minus = towards the thumb)
 export const HAND_POSES: Record<string, Record<string, Vec3>> = {
   relaxed: {
     thumb1: [12, -22, 18], thumb2: [14, 0, 0], thumb3: [12, 0, 0],
-    index1: [14, 0, 4], index2: [22, 0, 0], index3: [16, 0, 0],
+    index1: [14, 0, -4], index2: [22, 0, 0], index3: [16, 0, 0],
     middle1: [18, 0, 0], middle2: [28, 0, 0], middle3: [18, 0, 0],
-    ring1: [24, 0, -3], ring2: [34, 0, 0], ring3: [22, 0, 0],
-    pinky1: [30, 0, -6], pinky2: [38, 0, 0], pinky3: [26, 0, 0],
+    ring1: [24, 0, 3], ring2: [34, 0, 0], ring3: [22, 0, 0],
+    pinky1: [30, 0, 6], pinky2: [38, 0, 0], pinky3: [26, 0, 0],
   },
   open: {
-    thumb1: [-8, -14, 34], thumb2: [0, 0, 0], thumb3: [0, 0, 0],
-    index1: [-4, 0, 12], index2: [0, 0, 0], index3: [0, 0, 0],
-    middle1: [-4, 0, 2], middle2: [0, 0, 0], middle3: [0, 0, 0],
-    ring1: [-4, 0, -8], ring2: [0, 0, 0], ring3: [0, 0, 0],
-    pinky1: [-4, 0, -18], pinky2: [0, 0, 0], pinky3: [0, 0, 0],
+    thumb1: [-14, 0, 0], thumb2: [0, 0, 0], thumb3: [0, 0, 0],
+    index1: [-4, 0, -12], index2: [0, 0, 0], index3: [0, 0, 0],
+    middle1: [-4, 0, -2], middle2: [0, 0, 0], middle3: [0, 0, 0],
+    ring1: [-4, 0, 8], ring2: [0, 0, 0], ring3: [0, 0, 0],
+    pinky1: [-4, 0, 18], pinky2: [0, 0, 0], pinky3: [0, 0, 0],
   },
   fist: {
     thumb1: [36, -45, -10], thumb2: [45, 0, 0], thumb3: [38, 0, 0],
@@ -629,8 +636,8 @@ export const HAND_POSES: Record<string, Record<string, Vec3>> = {
   },
   peace: {
     thumb1: [38, -42, -8], thumb2: [42, 0, 0], thumb3: [32, 0, 0],
-    index1: [-4, 0, 14], index2: [4, 0, 0], index3: [2, 0, 0],
-    middle1: [-4, 0, -10], middle2: [4, 0, 0], middle3: [2, 0, 0],
+    index1: [-4, 0, -14], index2: [4, 0, 0], index3: [2, 0, 0],
+    middle1: [-4, 0, 10], middle2: [4, 0, 0], middle3: [2, 0, 0],
     ring1: [86, 0, 0], ring2: [92, 0, 0], ring3: [68, 0, 0],
     pinky1: [86, 0, 0], pinky2: [90, 0, 0], pinky3: [66, 0, 0],
   },
@@ -643,10 +650,10 @@ export const HAND_POSES: Record<string, Record<string, Vec3>> = {
   },
   hold_pen: {
     thumb1: [28, -34, 8], thumb2: [24, 0, 0], thumb3: [18, 0, 0],
-    index1: [46, 0, 4], index2: [42, 0, 0], index3: [24, 0, 0],
+    index1: [46, 0, -4], index2: [42, 0, 0], index3: [24, 0, 0],
     middle1: [52, 0, 0], middle2: [48, 0, 0], middle3: [30, 0, 0],
-    ring1: [70, 0, -4], ring2: [76, 0, 0], ring3: [54, 0, 0],
-    pinky1: [76, 0, -6], pinky2: [80, 0, 0], pinky3: [58, 0, 0],
+    ring1: [70, 0, 4], ring2: [76, 0, 0], ring3: [54, 0, 0],
+    pinky1: [76, 0, 6], pinky2: [80, 0, 0], pinky3: [58, 0, 0],
   },
 };
 

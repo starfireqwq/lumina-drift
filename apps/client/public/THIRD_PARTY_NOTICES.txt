@@ -21,6 +21,13 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
+3D models (public domain, CC0 1.0 Universal)
+Anime characters: VRoid Studio beta sample models (pixiv)
+Female and male bodies, hand: Universal Base Characters by Quaternius
+Props and statues: Poly Haven (Tal Swicegood, Rajil Jose Macatangay, Joseph Burgan, Arrangemonk,
+Kirill Sannikov, Josh Dean, Ethan Place, Ulan Cabanilla, James Ray Cock, Aron Lyczek,
+Rico Cilliers, Riley Queen, Tina)
+
 Plugin runtime
 quickjs-emscripten:
 The MIT License

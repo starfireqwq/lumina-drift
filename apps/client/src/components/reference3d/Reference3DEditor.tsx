@@ -12,9 +12,10 @@ import {
   type SurfaceHitInfo,
 } from '../../engine/reference3d/scene3dThree';
 import {
-  MANNEQUIN_JOINTS, MANNEQUIN_POSES, POSE_IDS, PROP_KINDS, createMannequin, createProp, loadModelPlacement, mirrorPose,
+  MANNEQUIN_JOINTS, MANNEQUIN_POSES, POSE_IDS, PROP_KINDS, createMannequin, createProp, isClay, loadModelPlacement, mirrorPose,
   newObjectId, saveModelPlacement, type AmbientPresetId, type MannequinJoint, type ModelFormat, type Obj3D, type OverlayStyle, type PropKind, type ShadingStyle, type Vec3,
 } from '../../engine/reference3d/scene3d';
+import { hasOwnColours, jointAtHit } from '../../engine/reference3d/figures';
 import { MODEL_MAX_BYTES, hasModel, putModel, scene3dStore } from '../../engine/reference3d/scene3dStore';
 import { useI18n } from '../../context/I18nContext';
 import { effectiveLens, followsRuler, pushLensToRuler, rulerCamera, useMagneticSnapSettings, useRulerState, useScene3D, useSelected3DObjectId, useSurfacePaintActive, writeLens } from './scene3dHooks';
@@ -146,9 +147,9 @@ export default function Reference3DEditor({
     const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false });
     renderer.setPixelRatio(Math.min(2, ownerWin.devicePixelRatio || 1));
     renderer.shadowMap.enabled = true;
-    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.shadowMap.type = THREE.PCFShadowMap;
     renderer.outputColorSpace = THREE.SRGBColorSpace;
-    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMapping = THREE.NeutralToneMapping;
     renderer.toneMappingExposure = 1.2;
     renderer.setClearColor(0x22262e, 1);
     renderer.domElement.style.display = 'block';
@@ -237,7 +238,7 @@ export default function Reference3DEditor({
       graph.sync(s);
       graph.setStyle('shaded');
       graph.shadowCatcher.visible = s.light.shadows;
-      graph.centreShadowsOn(s.camera.x, s.camera.z);
+      graph.fitShadows(s.camera.x, s.camera.z);
       orientCamera(viewCam, l, s.camera);
       orientCamera(markerCam, l, s.camera);
       setStraightFrustum(markerCam, { ...l, fov: Math.min(l.fov, 150) }, { x0: 0, y0: 0, x1: live.current.canvasWidth, y1: live.current.canvasHeight }, 0.05, 1.2);
@@ -471,7 +472,7 @@ export default function Reference3DEditor({
       const hit = ray.intersectObjects(graph.objects.children, true).find((h) => h.object.visible && !h.object.userData.edgeOf);
       const id = (hit?.object.userData.objectId as string | undefined) ?? null;
       setSelectedId(id);
-      const j = id && live.current.poseMode ? (hit?.object.userData.joint as MannequinJoint | undefined) ?? null : null;
+      const j = id && live.current.poseMode ? jointAtHit(hit) ?? null : null;
       setJoint(j);
     };
     const onUp = (e: PointerEvent) => {
@@ -885,7 +886,7 @@ export default function Reference3DEditor({
                   aria-label={r3.name}
                   onChange={(e) => update((o) => { o.name = e.target.value || o.name; }, false)}
                 />
-                <input type="color" className="h-6 w-7" value={selected.color} aria-label={r3.color} onChange={(e) => update((o) => { o.color = e.target.value; }, false)} />
+                <input type="color" className="h-6 w-7" value={selected.color} aria-label={r3.color} onChange={(e) => update((o) => { o.color = e.target.value; if (hasOwnColours(o)) o.look = 'clay'; }, false)} />
                 <button
                   type="button"
                   className="atelier-icon-btn h-6 w-6"
@@ -912,6 +913,22 @@ export default function Reference3DEditor({
                   <Trash2 className="h-3.5 w-3.5" />
                 </button>
               </div>
+              {hasOwnColours(selected) && (
+                <div className="flex gap-0.5 rounded-lg bg-black/15 p-0.5" role="group" aria-label={r3.color}>
+                  {(['color', 'clay'] as const).map((look) => (
+                    <button
+                      key={look}
+                      type="button"
+                      data-testid={`r3d-look-${look}`}
+                      aria-pressed={isClay(selected) === (look === 'clay')}
+                      onClick={() => update((o) => { o.look = look; })}
+                      className={`h-6 flex-1 rounded-md px-1 text-[10px] font-medium transition ${isClay(selected) === (look === 'clay') ? 'bg-indigo-500 text-white shadow-sm' : 'opacity-75 hover:bg-black/15 hover:opacity-100'}`}
+                    >
+                      {look === 'color' ? r3.lookColour : r3.lookClay}
+                    </button>
+                  ))}
+                </div>
+              )}
               {selected.kind === 'model' && selected.modelHash && missingModels.includes(selected.modelHash) && (
                 <p className="rounded bg-sky-500/10 px-2 py-1 text-sky-200" data-testid="r3d-missing-model">{r3.modelMissing}</p>
               )}

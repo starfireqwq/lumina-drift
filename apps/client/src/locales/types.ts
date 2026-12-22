@@ -5264,6 +5264,10 @@ export interface Translations {
       anime_head: string;
       hand_15joint: string;
       posable_cat: string;
+      marble_bust: string;
+      lion_head: string;
+      cat_statue: string;
+      horse_statue: string;
       katana: string;
       camera_prop: string;
       coffee_cup: string;
@@ -5439,6 +5443,8 @@ export interface Translations {
     cc0CatalogLoadFailed: string;
     cc0IndexOnlyHint: string;
     cc0DownloadVerified: string;
+    lookColour: string;
+    lookClay: string;
     bodyPresets: {
       anime_girl_standard: string;
       anime_girl_petite: string;
