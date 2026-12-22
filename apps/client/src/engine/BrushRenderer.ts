@@ -2123,7 +2123,11 @@ export class BrushRenderer {
       if (i < 500) this.wetSpritePool[i] = sprite;
       sprite.texture = main.texture;
       sprite.anchor.set(0.5);
-      sprite.position.set(main.x + (0.5 - main.anchor.x) * main.width, main.y + (0.5 - main.anchor.y) * main.height);
+      sprite.position.set(
+        main.x + (0.5 - main.anchor.x) * main.width * Math.sign(main.scale.x),
+        main.y + (0.5 - main.anchor.y) * main.height * Math.sign(main.scale.y),
+      );
+      sprite.scale.copyFrom(main.scale); // setting width below keeps a mirrored tip mirrored
       sprite.rotation = main.rotation;
       sprite.width = main.width * edge.innerScale;
       sprite.height = main.height * edge.innerScale;
