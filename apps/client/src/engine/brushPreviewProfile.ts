@@ -7,6 +7,7 @@ import {
   normalizeStrokeTaper,
 } from '@atelier/shared';
 import type { BrushProperties } from './BrushRenderer';
+import { dabsPerStep, scatterDab } from './dabScatter';
 
 export const DEFAULT_BRUSH_PROPERTIES: Readonly<BrushProperties> = {
   size: 24,
@@ -118,7 +119,16 @@ export function computeBrushPreviewDabs(
       alpha = props.flow * flowMult * props.opacity * opMult;
     }
     if (previewTaper?.taperOpacity) alpha *= taperFactor;
-    dabs.push({ x, y, size: Math.max(minDabSize, size), alpha, angle, pressure, tilt });
+    const stamp = { x, y, size: Math.max(minDabSize, size), alpha, angle, pressure, tilt };
+    if ((props.dabCount ?? 1) > 1 || props.scatterBoth) {
+      // Fixed pseudo-random offsets, so the sample stroke does not flicker while a slider moves
+      const scatter = props.scatter * (dyn?.scatter ? evaluateDynamicChannel(dyn.scatter, dynInput, 1) : 1);
+      const rand = (salt: number) => { const v = Math.sin((i + 1) * 12.9898 + salt * 78.233) * 43758.5453; return v - Math.floor(v); };
+      const count = dabsPerStep(props.dabCount, dyn?.count, { ...dynInput, rand: rand(99) });
+      for (let n = 0; n < count; n++) {
+        dabs.push(scatterDab(stamp, angle, scatter, Boolean(props.scatterBoth), () => rand(n * 3), () => rand(n * 3 + 1), () => rand(n * 3 + 2)));
+      }
+    } else dabs.push(stamp);
     prev = { x, y };
   }
   return dabs;

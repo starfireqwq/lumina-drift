@@ -552,7 +552,7 @@ export class StrokePipeline {
     if (usual && !hasTaper) return usual;
     // Tapered: the lead-in may be most of a short stroke, so ask for the same pressure without it
     const point = { ...this.lastValidPoint!, ...anchor, pressure: this.quickShapeAvgPressure };
-    const dab = config ? this.engine.initStroke({ ...config, taper: undefined }, point) : this.engine.startSegment(point);
+    const dab = config ? this.engine.initStroke({ ...config, taper: undefined, dabCount: 1, scatterBoth: false }, point) : this.engine.startSegment(point);
     const full = { size: dab[2], pressure: dab[3], alpha: dab[4] };
     return usual && usual.size > full.size ? usual : full;
   }
@@ -801,6 +801,8 @@ export class StrokePipeline {
       followSamples: (!isAndroidInputHost() && tablet.isPen) || props.stabilizerLevel === 0,
       lowRateInput: !tablet.isPen,
       scatter: props.scatter,
+      dabCount: props.dabCount,
+      scatterBoth: props.scatterBoth,
       pressureCurve: tablet.curve ?? props.pressureCurve,
       colorMixing: props.colorMixing,
       paintAmount: props.paintAmount,
@@ -1310,7 +1312,7 @@ export class StrokePipeline {
     }
     if (points.length < 2) return false;
     const measure = new StrokeWorkerEngine();
-    measure.initStroke({ ...config, taper: undefined, scatter: 0 }, points[0]);
+    measure.initStroke({ ...config, taper: undefined, scatter: 0, dabCount: 1, scatterBoth: false }, points[0]);
     measure.addRawPoints(points.slice(1, -1));
     measure.finishStroke(points[points.length - 1]);
     const totalLength = measure.getPathLength();

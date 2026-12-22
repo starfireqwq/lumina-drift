@@ -1,6 +1,6 @@
 import { resolveDefaultBrushDynamics, type BrushDynamicChannel } from './brush-dynamics';
 import type { AtelierBrushPreset } from './brush-package';
-import { MAX_BRUSH_SIZE, MIN_BRUSH_SPACING } from './brush-spacing';
+import { MAX_BRUSH_SIZE, MAX_DAB_COUNT, MIN_BRUSH_SPACING } from './brush-spacing';
 
 /** An 8-bit, row-major mask with 0 for transparent and 255 for solid ink. */
 export interface AbrGrayscaleImage {
@@ -304,7 +304,10 @@ function brushDescriptor(
       bounded(props.roundness, 1, 0.1, 1), spacing, hardness),
     Spcn: percent(spacing),
     useBrushSize: true,
-    useTipDynamics: active(sizeControl) || angleControl !== 0 || active(dynamics.angle) || active(dynamics.roundness) || minimum > 0,
+    useTipDynamics: active(sizeControl) || angleControl !== 0 || active(dynamics.angle) || active(dynamics.roundness) || minimum > 0
+      || !!props.flipX || !!props.flipY,
+    flipX: !!props.flipX,
+    flipY: !!props.flipY,
     minimumDiameter: percent(minimum),
     szVr: variation(sizeControl),
     angleDynamics: variation(dynamics.angle, angleControl),
@@ -316,11 +319,11 @@ function brushDescriptor(
       || fraction(dynamics.opacity?.min) > 0 || fraction(dynamics.flow?.min) > 0,
     opVr: variation(dynamics.opacity),
     prVr: variation(dynamics.flow),
-    useScatter: scatter > 0,
+    useScatter: scatter > 0 || (props.dabCount ?? 1) > 1,
     Sctr: percent(scatter),
-    'Cnt ': 1,
-    bothAxes: true,
-    countDynamics: variation(),
+    'Cnt ': bounded(props.dabCount, 1, 1, MAX_DAB_COUNT),
+    bothAxes: !!props.scatterBoth,
+    countDynamics: variation(dynamics.count),
     scatterDynamics: variation({ ...dynamics.scatter, random: props.dynamics?.scatter?.random ?? scatter }),
     useTexture: fraction(props.textureDensity) > 0,
     textureDepth: percent(fraction(props.textureDensity)),

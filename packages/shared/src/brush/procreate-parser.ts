@@ -868,14 +868,12 @@ async function mapSilicaBrushToParsed(
   const maxSizeFactor = num(rawObj, 'maxSize') ?? 1.0;
   const size = clamp(Math.round(Math.max(0.03, paintSize) * clamp(maxSizeFactor, 0.3, 6) * 120), 4, 240);
 
-  // Spacing, scatter & shapeCount (clustered multi-stamp density)
+  // Spacing, scatter & shapeCount (stamps per step)
   const plotSpacing = num(rawObj, 'plotSpacing', 'spacing');
   const rawShapeCount = num(rawObj, 'shapeCount');
   const shapeCount = rawShapeCount !== undefined ? clamp(Math.round(rawShapeCount), 1, 16) : 1;
   const baseSpacing = plotSpacing !== undefined ? clamp(plotSpacing, MIN_BRUSH_SPACING, 1.5) : 0.1;
-  const spacing = shapeCount > 1
-    ? clamp(baseSpacing / Math.sqrt(shapeCount), MIN_BRUSH_SPACING, 1.5)
-    : baseSpacing;
+  const spacing = baseSpacing;
   const plotJitter = num(rawObj, 'plotJitter', 'scatter', 'shapeScatter') ?? 0;
   const shapeCountJitter = clamp(num(rawObj, 'shapeCountJitter') ?? 0, 0, 1);
   const scatter = clamp(
@@ -996,6 +994,7 @@ async function mapSilicaBrushToParsed(
       pressure: false,
       random: scatter,
     },
+    ...(shapeCount > 1 && shapeCountJitter > 0 ? { count: { random: shapeCountJitter } } : {}),
   };
 
   const jitter = (...keys: string[]): number | undefined => {
@@ -1093,6 +1092,7 @@ async function mapSilicaBrushToParsed(
     angle,
     angleMode,
     scatter,
+    dabCount: shapeCount > 1 ? shapeCount : undefined,
     colorMixing,
     paintAmount,
     colorStretch,

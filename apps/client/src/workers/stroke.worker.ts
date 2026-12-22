@@ -32,6 +32,7 @@ import {
   type StrokeEndingStyle,
   type SensorMatrixV3,
 } from '@atelier/shared';
+import { dabsPerStep, scatterDab } from '../engine/dabScatter';
 
 export interface RawPoint {
   x: number;
@@ -67,6 +68,9 @@ export interface WorkerBrushConfig {
   endingStyle?: StrokeEndingStyle;
   /** Live velocity thinning for mouse / touch flicks (0..1) */
   liveVelocityTaper?: number;
+  /** Stamps per step (1–16) and scatter along the stroke as well as across it */
+  dabCount?: number;
+  scatterBoth?: boolean;
   /** Multi-sensor curve matrix (Brush Engine v3) */
   sensorMatrix?: SensorMatrixV3;
   /** 像素完美: drop the L-corner pixels of a 1 px aliased line */
@@ -409,6 +413,18 @@ export class StrokeWorkerEngine {
     dabs[6] = this.pen.tilt;
 
     this.distanceToNextDab = this.spacingForSize(size);
+    if ((this.config.dabCount ?? 1) > 1) {
+      const input = { pressure: mappedPressure, tilt: this.pen.tilt, velocity: 0, rand: Math.random() };
+      const scatter = this.config.scatter * (this.config.dynamics?.scatter
+        ? evaluateDynamicChannel(this.config.dynamics.scatter, input, 1) : 1);
+      const base = { x: pt.x, y: pt.y, size, angle: dabs[5] };
+      const out: number[] = [];
+      for (let n = dabsPerStep(this.config.dabCount, this.config.dynamics?.count, input); n > 0; n--) {
+        const d = scatterDab(base, dabs[5], scatter, Boolean(this.config.scatterBoth));
+        out.push(d.x, d.y, size, mappedPressure, alpha, d.angle, this.pen.tilt);
+      }
+      return new Float32Array(out);
+    }
     return dabs;
   }
 
@@ -693,8 +709,8 @@ export class StrokeWorkerEngine {
             rawSize - Math.max(0, rawSize - minimumSize) * taper, rawAlpha, this.pathLength + travelled,
           );
           const size = tapered.size;
-          let x = previous.x + dx * u;
-          let y = previous.y + dy * u;
+          const x = previous.x + dx * u;
+          const y = previous.y + dy * u;
           let rotation = this.penAngle(angle);
           const dynInput = {
             pressure,
@@ -714,15 +730,10 @@ export class StrokeWorkerEngine {
             : 1;
           const matrixScatter = sensorIn ? evaluateSensorMatrixChannel(matrix, 'scatter', sensorIn, 1) : 1;
           const effScatter = this.config.scatter * scatterMult * matrixScatter;
-          if (effScatter > 0) {
-            const normal = angle + Math.PI / 2;
-            const jitter = (Math.random() - 0.5) * 4 * effScatter * size;
-            x += Math.cos(normal) * jitter;
-            y += Math.sin(normal) * jitter;
-            rotation += (Math.random() - 0.5) * Math.PI * effScatter;
+          for (let n = dabsPerStep(this.config.dabCount, this.config.dynamics?.count, dynInput); n > 0; n--) {
+            const d = scatterDab({ x, y, size, angle: rotation }, angle, effScatter, Boolean(this.config.scatterBoth));
+            outputDabs.push(d.x, d.y, size, pressure, tapered.alpha, d.angle, this.pen.tilt);
           }
-
-          outputDabs.push(x, y, size, pressure, tapered.alpha, rotation, this.pen.tilt);
           const matrixSpacing = sensorIn ? evaluateSensorMatrixChannel(matrix, 'spacing', sensorIn, 1) : 1;
           this.distanceToNextDab = this.spacingForSize(size) * Math.max(0.25, matrixSpacing);
         }

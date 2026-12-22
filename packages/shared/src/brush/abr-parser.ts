@@ -3,7 +3,7 @@
  * Supports ABR Version 1, 2 and Version 6+ (8BIM Sampled Brushes)
  */
 
-import { MAX_BRUSH_SIZE, MIN_BRUSH_SPACING } from './brush-spacing';
+import { MAX_BRUSH_SIZE, MAX_DAB_COUNT, MIN_BRUSH_SPACING } from './brush-spacing';
 import type { PigmentBlendModel } from '../color/pigment-blend';
 import type {
   BrushColorDynamicsConfig,
@@ -57,6 +57,13 @@ export interface ParsedBrushTip {
   fgBgMix?: number;
   colorDynamics?: BrushColorDynamicsConfig;
   tiltSize?: number;
+  /** Stamps per step, 1–16 */
+  dabCount?: number;
+  /** Scatter along the stroke as well as across it */
+  scatterBoth?: boolean;
+  /** Mirror each stamp of the tip at random */
+  flipX?: boolean;
+  flipY?: boolean;
   wetEdges?: boolean;
   wetEdgeStrength?: number;
   wetEdgeWidth?: number;
@@ -463,7 +470,19 @@ export class AbrParser {
 
     // Scattering
     let scatter = 0;
+    let dabCount: number | undefined;
+    let scatterBoth: boolean | undefined;
     if (preset['useScatter'] === true) {
+      const count = readNumeric(preset['Cnt ']) ?? 1;
+      if (count > 1) {
+        dabCount = Math.min(MAX_DAB_COUNT, Math.round(count));
+        const countDyn = asDescObj(preset['countDynamics']);
+        const ctrl = countDyn ? parseAbrDynamicControl(countDyn) : null;
+        if (ctrl && (ctrl.pressure || ctrl.tilt || ctrl.jitter > 0)) {
+          dynamics.count = { pressure: ctrl.pressure, tilt: ctrl.tilt, random: ctrl.jitter };
+        }
+      }
+      if (preset['bothAxes'] === true) scatterBoth = true;
       const sctr = readNumeric(preset['Sctr']) ?? 0;
       scatter = clamp01(sctr / 100);
       const scatterDyn = asDescObj(preset['scatterDynamics']);
@@ -574,6 +593,10 @@ export class AbrParser {
       roundness,
       angleMode,
       scatter,
+      dabCount,
+      scatterBoth,
+      flipX: (useTipDyn && preset['flipX'] === true) || undefined,
+      flipY: (useTipDyn && preset['flipY'] === true) || undefined,
       textureDensity,
       textureScale,
       textureInvert,

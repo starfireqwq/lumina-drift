@@ -133,6 +133,7 @@ export const BrushEnginePanel: React.FC<BrushEnginePanelProps> = React.memo(({ b
     scatter: { ...defaults.scatter, ...p.dynamics?.scatter },
     colorMix: { ...defaults.colorMix, ...p.dynamics?.colorMix },
     ...(p.dynamics?.roundness ? { roundness: p.dynamics.roundness } : {}),
+    ...(p.dynamics?.count ? { count: p.dynamics.count } : {}),
     ...(p.dynamics?.velocityResponse ? { velocityResponse: p.dynamics.velocityResponse } : {}),
   };
   const velocity = { ...DEFAULT_VELOCITY_RESPONSE, ...dyn.velocityResponse };

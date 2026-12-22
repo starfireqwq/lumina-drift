@@ -27,3 +27,55 @@ test('tip roundness survives a brush file, and a brush without it stays without 
   assert.deepEqual(varied.dynamics?.roundness, { pressure: true, tilt: false, random: 0.4, min: 0.5 });
   assert.equal((await throughFile({ roundness: 0.8 })).dynamics?.roundness, undefined);
 });
+
+const { StrokeWorkerEngine } = await import('../src/workers/stroke.worker.ts');
+const { dabsPerStep } = await import('../src/engine/dabScatter.ts');
+
+/** A straight 200 px stroke to the right along y = 0 */
+function stamps(extra: Record<string, unknown>) {
+  const engine = new StrokeWorkerEngine();
+  const at = (x: number) => ({ x, y: 0, pressure: 1, time: x });
+  const config = {
+    size: 10, minSize: 10, hardness: 1, flow: 1, spacing: 0.5, isEraser: false, opacity: 1, stabilizerLevel: 0,
+    followSamples: true, scatter: 0, pressureCurve: 'linear', antiAlias: 'medium', endingStyle: 'off', ...extra,
+  };
+  const out = [
+    ...engine.initStroke(config as never, at(0)),
+    ...engine.addRawPoints(Array.from({ length: 19 }, (_, i) => at((i + 1) * 10))),
+    ...engine.finishStroke(at(200)),
+  ];
+  return Array.from({ length: out.length / 7 }, (_, i) => ({ x: out[i * 7], y: out[i * 7 + 1] }));
+}
+
+test('stamp count multiplies the stamps of every step, the first one included', () => {
+  const one = stamps({});
+  const three = stamps({ dabCount: 3 });
+  assert.equal(three.length, one.length * 3);
+  assert.deepEqual(three.filter((_, i) => i % 3 === 0), one); // no scatter: same places, only denser
+});
+
+test('count follows its channel but always leaves one stamp', () => {
+  const input = { pressure: 0, tilt: 0, velocity: 0, rand: 1 };
+  assert.equal(dabsPerStep(8, { pressure: true }, input), 1);
+  assert.equal(dabsPerStep(8, { pressure: true }, { ...input, pressure: 1 }), 8);
+  assert.equal(dabsPerStep(undefined, { random: 1 }, input), 1);
+  assert.equal(dabsPerStep(99, undefined, input), 16);
+});
+
+test('scatter goes across the stroke only, and along it too when asked', () => {
+  const plain = stamps({}).map((d) => d.x);
+  const across = stamps({ scatter: 0.5 });
+  assert.deepEqual(across.map((d) => Math.round(d.x * 1000)), plain.map((x) => Math.round(x * 1000)));
+  assert.ok(across.some((d) => Math.abs(d.y) > 1));
+  const both = stamps({ scatter: 0.5, scatterBoth: true });
+  assert.ok(both.some((d, i) => Math.abs(d.x - plain[i]) > 1));
+  assert.ok(both.some((d) => Math.abs(d.y) > 1));
+});
+
+test('count, both-way scatter and flips survive a brush file; plain brushes stay plain', async () => {
+  const full = await throughFile({ scatter: 0.4, dabCount: 6, scatterBoth: true, flipX: true, flipY: true, dynamics: { count: { pressure: true, random: 0.3 } } });
+  assert.deepEqual([full.dabCount, full.scatterBoth, full.flipX, full.flipY], [6, true, true, true]);
+  assert.deepEqual(full.dynamics?.count, { pressure: true, tilt: false, random: 0.3 });
+  const plain = await throughFile({ scatter: 0.4 });
+  assert.deepEqual([plain.dabCount, plain.scatterBoth, plain.flipX, plain.flipY], [undefined, undefined, undefined, undefined]);
+});

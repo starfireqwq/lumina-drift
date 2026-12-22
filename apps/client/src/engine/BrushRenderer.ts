@@ -141,6 +141,10 @@ export interface BrushProperties {
   angleMode?: 'direction' | 'pen' | 'fixed'; // tip angle: follow the stroke, the pen (twist / tilt direction), or fixed
   tipAngle?: number; // degrees, added to the mode's angle
   roundness?: number; // 圓度 0.1–1 (1 = round): a flat tip shows the angle
+  dabCount?: number; // 噴點數量 1–16: stamps landing at each step
+  scatterBoth?: boolean; // 沿筆畫散佈: scatter along the stroke as well as across it
+  flipX?: boolean; // 隨機翻轉筆尖: each stamp is mirrored left-right / top-bottom half of the time
+  flipY?: boolean;
   tiltSize?: number; // 0–1: tilting the pen widens the tip (pencil side)
   colorStretch?: number; // 延展 0–1: picked-up colour keeps smearing further along the stroke
   mixMode?: BrushMixMode; // 混色模式：blend / smudge / dilute
@@ -1291,6 +1295,7 @@ export class BrushRenderer {
     // Recycle previous batch sprites into pool
     for (const child of this.stampBatch.children) {
       if (child instanceof Sprite && this.spritePool.length < 500) {
+        child.scale.set(1); // setting width keeps a mirrored sprite mirrored
         this.spritePool.push(child);
       }
     }
@@ -1647,6 +1652,8 @@ export class BrushRenderer {
         angleMode === 'fixed' ? tipAngle
           : angleMode === 'pen' ? strokeAngle + tipAngle // the worker put the pen's angle in this slot
             : strokeAngle + tipAngle;
+      const mirrorX = engine && props.flipX && Math.random() < 0.5 ? -1 : 1;
+      const mirrorY = engine && props.flipY && Math.random() < 0.5 ? -1 : 1;
       let roundness = tipRoundness;
       if (varyRoundness) {
         const rand = Math.random();
@@ -1787,6 +1794,7 @@ export class BrushRenderer {
             sub.position.set(sd.x, sd.y);
             sub.width = sd.size * dabEntry.scaleRatio;
             sub.height = sd.size * (v3Mode === 'ribbon' ? Math.max(0.35, roundness) : roundness) * dabEntry.scaleRatio;
+            sub.scale.set(sub.scale.x * mirrorX, sub.scale.y * mirrorY);
             sub.rotation = sd.angle;
             sub.tint = tintHex;
             sub.alpha = sd.alpha;
@@ -1837,6 +1845,7 @@ export class BrushRenderer {
           gs.position.set(pt.x, pt.y);
           gs.width = size;
           gs.height = size * roundness;
+          gs.scale.set(gs.scale.x * mirrorX, gs.scale.y * mirrorY);
           gs.rotation = rotation;
           gs.tint = 0xffffff;
           gs.alpha = effectiveAlpha;
@@ -1858,6 +1867,7 @@ export class BrushRenderer {
             sh.position.set(pt.x - lx, pt.y - ly);
             sh.width = size * dabEntry.scaleRatio * (1 + v3.impasto.ridge * 0.08);
             sh.height = size * roundness * dabEntry.scaleRatio * (1 + v3.impasto.ridge * 0.08);
+            sh.scale.set(sh.scale.x * mirrorX, sh.scale.y * mirrorY);
             sh.rotation = rotation;
             sh.tint = rgbToHex(
               Math.max(0, Math.round(dabRgb.r * 0.42)),
@@ -1875,6 +1885,7 @@ export class BrushRenderer {
           body.position.set(pt.x, pt.y);
           body.width = size * dabEntry.scaleRatio;
           body.height = size * roundness * dabEntry.scaleRatio;
+          body.scale.set(body.scale.x * mirrorX, body.scale.y * mirrorY);
           body.rotation = rotation;
           body.tint = tintHex;
           body.alpha = effectiveAlpha;
@@ -1888,6 +1899,7 @@ export class BrushRenderer {
             hi.position.set(pt.x + lx * 0.72, pt.y + ly * 0.72);
             hi.width = size * dabEntry.scaleRatio * (0.62 - v3.impasto.ridge * 0.14);
             hi.height = size * roundness * dabEntry.scaleRatio * (0.62 - v3.impasto.ridge * 0.14);
+            hi.scale.set(hi.scale.x * mirrorX, hi.scale.y * mirrorY);
             hi.rotation = rotation;
             hi.tint = rgbToHex(
               Math.min(255, Math.round(dabRgb.r + (255 - dabRgb.r) * 0.78)),
@@ -1907,7 +1919,7 @@ export class BrushRenderer {
         if (isPixelEdge) {
           const pxW = Math.max(1, Math.round(size));
           const pxH = Math.max(1, Math.round(pxW * roundness));
-          sprite.anchor.set(0, 0);
+          sprite.anchor.set(mirrorX < 0 ? 1 : 0, mirrorY < 0 ? 1 : 0);
           sprite.position.set(Math.round(pt.x - pxW * 0.5), Math.round(pt.y - pxH * 0.5));
           sprite.width = pxW * dabEntry.scaleRatio;
           sprite.height = pxH * dabEntry.scaleRatio;
@@ -1921,6 +1933,8 @@ export class BrushRenderer {
           const grainY = wrappedPoints ? y : pt.y;
           sprite.rotation = isPencil ? rotation + (Math.sin(grainX * 12.9898 + grainY * 78.233) * Math.PI) : rotation;
         }
+
+        if (mirrorX < 0 || mirrorY < 0) sprite.scale.set(sprite.scale.x * mirrorX, sprite.scale.y * mirrorY);
 
         if (isEraser) {
           // Selection clipping uses coverage in a scratch texture before erasing the layer.
@@ -2038,6 +2052,7 @@ export class BrushRenderer {
     // Recycle previous batch sprites into pool
     for (const child of this.stampBatch.children) {
       if (child instanceof Sprite && this.spritePool.length < 500) {
+        child.scale.set(1); // setting width keeps a mirrored sprite mirrored
         this.spritePool.push(child);
       }
     }
@@ -2057,8 +2072,8 @@ export class BrushRenderer {
   }
 
   private appendDualStamps(main: Sprite, texture: Texture, ratio: number, spread: number, seed: number) {
-    const centerX = main.x + (0.5 - main.anchor.x) * main.width;
-    const centerY = main.y + (0.5 - main.anchor.y) * main.height;
+    const centerX = main.x + (0.5 - main.anchor.x) * main.width * Math.sign(main.scale.x);
+    const centerY = main.y + (0.5 - main.anchor.y) * main.height * Math.sign(main.scale.y);
     const size = Math.max(1, main.width * ratio);
     const count = 2 + Math.round(spread * 2);
     for (let i = 0; i < count; i++) {

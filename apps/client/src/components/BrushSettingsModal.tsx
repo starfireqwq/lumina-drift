@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { DEFAULT_STABILIZER_FAST_LEVEL, MAX_STABILIZER_LEVEL, STABILIZER_LEVEL_STEP, MIN_BRUSH_SPACING } from '@atelier/shared';
+import { DEFAULT_STABILIZER_FAST_LEVEL, MAX_STABILIZER_LEVEL, STABILIZER_LEVEL_STEP, MAX_DAB_COUNT, MIN_BRUSH_SPACING } from '@atelier/shared';
 import { Dices, Paintbrush, RotateCcw, Undo2, Upload } from 'lucide-react';
 import { AtelierModal, modalButton } from './AtelierModal';
 import { atelierConfirm } from './atelierDialogStore';
@@ -176,6 +176,17 @@ export const BrushSettingsModal: React.FC<BrushSettingsModalProps> = ({
             {!isEraser && <>
               <Field label={t.studio.spacing} hint={t.studio.spacingHint} value={p.spacing} min={MIN_BRUSH_SPACING} max={1.5} step={0.01} format={pct} onChange={(v) => onChange({ spacing: v })} />
               <Field label={t.studio.scatter} hint={t.studio.scatterHint} value={p.scatter} min={0} max={1} step={0.01} format={pct} onChange={(v) => onChange({ scatter: v })} />
+              <CheckRow label={t.studio.scatterBoth} hint={t.studio.scatterBothHint} setting="scatter-both"
+                checked={Boolean(p.scatterBoth)} onChange={(on) => onChange({ scatterBoth: on })} />
+              <Field label={t.studio.dabCount} hint={t.studio.dabCountHint} value={p.dabCount ?? 1} min={1} max={MAX_DAB_COUNT} step={1} format={String} onChange={(v) => onChange({ dabCount: v })} />
+              {(p.dabCount ?? 1) > 1 && (
+                <Field label={t.studio.dabCountJitter} hint={t.studio.dabCountHint} value={p.dynamics?.count?.random ?? 0} min={0} max={1} step={0.01} format={pct}
+                  onChange={(v) => onChange({ dynamics: { ...p.dynamics, count: { ...p.dynamics?.count, random: v } } })} />
+              )}
+              <CheckRow label={t.studio.flipTipX} hint={t.studio.flipTipHint} setting="flip-x"
+                checked={Boolean(p.flipX)} onChange={(on) => onChange({ flipX: on })} />
+              <CheckRow label={t.studio.flipTipY} hint={t.studio.flipTipHint} setting="flip-y"
+                checked={Boolean(p.flipY)} onChange={(on) => onChange({ flipY: on })} />
             </>}
             <Field label={t.toolOptions.stabilizer} hint={t.studio.stabilizerHint} value={p.stabilizerLevel}
               min={0} max={MAX_STABILIZER_LEVEL} step={STABILIZER_LEVEL_STEP} format={String}

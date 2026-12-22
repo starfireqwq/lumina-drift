@@ -29,6 +29,7 @@ import {
   type TransformKeyframe,
   type UserModel,
   type UserPayload,
+  MAX_DAB_COUNT,
 } from '@atelier/shared';
 import {
   MAX_HOLD,
@@ -169,6 +170,10 @@ export interface PluginBrushState {
   hardness?: number;
   spacing?: number;
   scatter?: number;
+  dabCount?: number;
+  scatterBoth?: boolean;
+  flipX?: boolean;
+  flipY?: boolean;
   roundness?: number;
   tipAngle?: number;
   angleMode?: 'direction' | 'pen' | 'fixed';
@@ -2167,6 +2172,7 @@ export function parsePluginBrushPatch(obj: Record<string, unknown>): PluginBrush
   parseBounded('hardness', 0, 1);
   parseBounded('spacing', 0.02, 1.5);
   parseBounded('scatter', 0, 3);
+  parseBounded('dabCount', 1, MAX_DAB_COUNT);
   parseBounded('roundness', 0.1, 1);
   parseBounded('tipAngle', -360, 360);
   parseBounded('tiltSize', 0, 1);
@@ -2188,7 +2194,7 @@ export function parsePluginBrushPatch(obj: Record<string, unknown>): PluginBrush
   parseBounded('dualSpacing', 0.05, 2);
   parseBounded('dualScatter', 0, 2);
 
-  const parseBool = <K extends 'wetEdges' | 'textureInvert' | 'dualBrush'>(key: K) => {
+  const parseBool = <K extends 'wetEdges' | 'textureInvert' | 'dualBrush' | 'scatterBoth' | 'flipX' | 'flipY'>(key: K) => {
     if (obj[key] === undefined) return;
     if (typeof obj[key] !== 'boolean') {
       throw new Error(`Brush ${key} must be boolean.`);
@@ -2198,6 +2204,9 @@ export function parsePluginBrushPatch(obj: Record<string, unknown>): PluginBrush
   parseBool('wetEdges');
   parseBool('textureInvert');
   parseBool('dualBrush');
+  parseBool('scatterBoth');
+  parseBool('flipX');
+  parseBool('flipY');
 
   if (obj.mixMode !== undefined) {
     if (typeof obj.mixMode !== 'string' || !VALID_MIX_MODES.has(obj.mixMode as BrushMixMode)) {

@@ -441,8 +441,10 @@ test('Procreate extended dynamics: tilt opacity, speed, glazed flow, burnt edges
   assert.ok((b.flow ?? 1) <= 0.651);
   assert.equal(b.wetEdges, true);
   assert.ok(Math.abs((b.wetEdgeDarkness ?? 0) - 0.42) < 0.001);
-  // shapeCount=4 halves effective spacing (0.24 / sqrt(4) = 0.12) and adds subtle cluster scatter
-  assert.ok(Math.abs((b.spacing ?? 0) - 0.12) < 0.005);
+  // Four stamps at each step, up to a quarter of them left out, at the file's own spacing
+  assert.ok(Math.abs((b.spacing ?? 0) - 0.24) < 0.005);
+  assert.equal(b.dabCount, 4);
+  assert.equal(b.dynamics?.count?.random, 0.25);
   assert.ok((b.scatter ?? 0) >= 0.12);
 
   const [preset] = await BrushPackageManager.parseBrushFile(zipBytes, 'Glazed.brush');

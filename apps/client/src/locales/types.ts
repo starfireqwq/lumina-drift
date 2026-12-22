@@ -1525,6 +1525,14 @@ export interface Translations {
     strokeSection: string;
     spacingHint: string;
     scatterHint: string;
+    scatterBoth: string;
+    scatterBothHint: string;
+    dabCount: string;
+    dabCountHint: string;
+    dabCountJitter: string;
+    flipTipX: string;
+    flipTipY: string;
+    flipTipHint: string;
     stabilizerHint: string;
     stabilizerOff: string;
     stabilizerLow: string;

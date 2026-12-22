@@ -100,6 +100,13 @@ export interface AtelierBrushPreset {
     tipAngle?: number;
     roundness?: number;
     tiltSize?: number;
+    /** Stamps per step, 1–16 */
+    dabCount?: number;
+    /** Scatter along the stroke as well as across it */
+    scatterBoth?: boolean;
+    /** Mirror each stamp of the tip at random */
+    flipX?: boolean;
+    flipY?: boolean;
     wetEdges?: boolean;
     wetEdgeStrength?: number;
     wetEdgeWidth?: number;
@@ -805,6 +812,10 @@ export class BrushPackageManager {
         isEraser: false,
         stabilizerLevel: defaults.stabilizerLevel,
         scatter: tip.scatter ?? 0,
+        dabCount: tip.dabCount,
+        scatterBoth: tip.scatterBoth,
+        flipX: tip.flipX,
+        flipY: tip.flipY,
         colorMixing: tip.colorMixing ?? defaults.colorMixing,
         paintAmount: tip.paintAmount ?? defaults.paintAmount,
         colorStretch: tip.colorStretch ?? 0,
