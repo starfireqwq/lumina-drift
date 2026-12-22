@@ -13,12 +13,21 @@ export type ChannelSplitMode = 'rgb' | 'rgba' | 'cmyk' | 'lumaAlpha';
 
 export type ChannelKey = 'r' | 'g' | 'b' | 'a' | 'c' | 'm' | 'y' | 'k' | 'luma';
 
+/** The channels each way of splitting gives, in order */
+export const CHANNEL_KEYS: Record<ChannelSplitMode, readonly ChannelKey[]> = {
+  rgb: ['r', 'g', 'b'],
+  rgba: ['r', 'g', 'b', 'a'],
+  cmyk: ['c', 'm', 'y', 'k'],
+  lumaAlpha: ['luma', 'a'],
+};
+
 export interface SplitChannelResult {
   key: ChannelKey;
   /** Straight RGBA buffer representing this channel as an opaque grayscale image */
   rgba: Uint8Array;
 }
 
+/** `rgba` is straight colour (layer tiles are premultiplied: convert them first) */
 export function splitRgbaIntoChannels(
   rgba: Uint8Array,
   width: number,
@@ -28,14 +37,7 @@ export function splitRgbaIntoChannels(
   const total = width * height;
   if (total === 0 || rgba.length < total * 4) return [];
 
-  const keys: ChannelKey[] =
-    mode === 'rgb'
-      ? ['r', 'g', 'b']
-      : mode === 'rgba'
-        ? ['r', 'g', 'b', 'a']
-        : mode === 'cmyk'
-          ? ['c', 'm', 'y', 'k']
-          : ['luma', 'a'];
+  const keys = CHANNEL_KEYS[mode];
 
   const results: SplitChannelResult[] = keys.map((key) => ({
     key,
@@ -48,6 +50,12 @@ export function splitRgbaIntoChannels(
     const g = rgba[p + 1];
     const b = rgba[p + 2];
     const a = rgba[p + 3];
+    if (!a) {
+      // Nothing here: clear in every channel, black only in the alpha one
+      const alpha = results.find(({ key }) => key === 'a');
+      if (alpha) alpha.rgba[p + 3] = 255;
+      continue;
+    }
 
     if (mode === 'rgb' || mode === 'rgba') {
       const vals = mode === 'rgb' ? [r, g, b] : [r, g, b, a];
@@ -117,6 +125,7 @@ export interface ChannelMergeInput {
   k?: Uint8Array | null;
 }
 
+/** Every buffer is straight RGBA, the result too */
 export function mergeChannelsToRgba(
   input: ChannelMergeInput,
   width: number,

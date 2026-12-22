@@ -178,6 +178,7 @@ import { useTimelineClipOps } from './workspace/useTimelineClipOps';
 import { noteRender } from './workspace/renderProbe';
 import { createWorkspaceKeyboardHandlers } from './workspace/useWorkspaceKeyboardShortcuts';
 import {
+  readLayerItems,
   useWorkspaceClipboardImagePaste,
   useWorkspaceImageImportBridge,
   useWorkspaceProjectAccessBridge,
@@ -8678,6 +8679,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     userRef,
     tileSize: () => tileEngineRef.current?.tileSize ?? 256,
     snapshotLayerTiles: async (l) => (await snapshotLayerContent(l)).tiles,
+    readLayerItems: () => readLayerItems({ canvas: canvas ?? { width: 1024, height: 1024 }, layers: layersRef.current, displayLayersFor, animEngineRef, layerManagerRef, vectorEngineRef }),
+    editBlockedReason: (l) => (canEditPixels(l) ? null : t.toolsM6.layerLocked),
     waitForLayerItem,
     commitTilePatch,
     updateUndoRedoState,
@@ -11875,7 +11878,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                 canvasWidth={canvas.width}
                 canvasHeight={canvas.height}
                 readLayerRgba={m4Tools.readLayerRgba}
-                onCreateColorizedLayer={m4Tools.createColorizedLayer}
+                onColorize={m4Tools.colorizeLayer}
               />
             </Suspense>
           )}
@@ -11888,7 +11891,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                 canvasWidth={canvas.width}
                 canvasHeight={canvas.height}
                 readActiveLayerRgba={() => m4Tools.readLayerRgba(activeLayer.id)}
-                onCommitAdjustedRgba={m4Tools.commitActiveLayerRgba}
+                onApplyAdjustment={(job, label, options) => m4Tools.applyPixelJob(activeLayer.id, label, { type: 'adjust', ...job }, options)}
               />
             </Suspense>
           )}
@@ -11911,7 +11914,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                 width={canvas.width}
                 height={canvas.height}
                 layerName={activeLayer.name}
-                onApply={(patched) => m4Tools.commitActiveLayerRgba(patched, t.toolsM6.smartPatchTitle)}
+                onApply={(job, options) => m4Tools.applyPixelJob(activeLayer.id, t.toolsM6.smartPatchTitle, { type: 'patch', ...job }, options)}
                 onClose={() => m4Tools.setSmartPatchOpen(false)}
               />
             </Suspense>

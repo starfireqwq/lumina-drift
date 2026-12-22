@@ -5846,6 +5846,8 @@ export interface Translations {
     bakeNeedsRaster: string;
     bakeLocked: string;
     bakeFailed: string;
+    taskFailed: string;
+    layerLocked: string;
     maskLoading: string;
     maskSaveFailed: string;
     layerSaveFailed: string;

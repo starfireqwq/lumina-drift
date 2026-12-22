@@ -6109,6 +6109,8 @@ export const zhTW: Translations = {
     bakeNeedsRaster: "只有點陣圖層可以點陣化；資料夾、文字、向量與 3D 圖層請用「僅保存遮罩設定」",
     bakeLocked: "這個圖層已鎖定或沒有編輯權限，只能查看",
     bakeFailed: "點陣化沒有完成，圖層沒有變動：{reason}",
+    taskFailed: "沒有完成，圖層沒有變動：{reason}",
+    layerLocked: "這個圖層已鎖定或沒有編輯權限",
     maskLoading: "這個遮罩的塗抹內容還在下載，下載好才能繼續塗",
     maskSaveFailed: "遮罩沒有存成功，請再試一次：{reason}",
     layerSaveFailed: "圖層設定沒有存成功：{reason}",

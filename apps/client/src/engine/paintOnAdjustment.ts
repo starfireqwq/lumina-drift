@@ -82,42 +82,45 @@ function hslToRgb(h: number, s: number, l: number): [number, number, number] {
   return [clampByte(hue2rgb(hn + 1 / 3) * 255), clampByte(hue2rgb(hn) * 255), clampByte(hue2rgb(hn - 1 / 3) * 255)];
 }
 
-function boxBlurRgba(src: Uint8Array | Uint8ClampedArray, w: number, h: number, radius: number): Uint8Array {
-  const r = Math.max(1, Math.min(12, Math.round(radius)));
-  const tmp = new Uint8Array(src.length);
-  const dst = new Uint8Array(src.length);
+/** Average of the pixels within `radius`, along rows or columns; edges repeat */
+function boxBlurAxis(src: Float32Array, lines: number, length: number, lineStep: number, step: number, r: number): Float32Array {
+  const dst = new Float32Array(src.length);
   const span = r * 2 + 1;
-
-  for (let y = 0; y < h; y++) {
-    const row = y * w * 4;
-    for (let x = 0; x < w; x++) {
-      let sr = 0, sg = 0, sb = 0, sa = 0;
-      for (let k = -r; k <= r; k++) {
-        const sx = Math.max(0, Math.min(w - 1, x + k));
-        const i = row + sx * 4;
-        sr += src[i]; sg += src[i + 1]; sb += src[i + 2]; sa += src[i + 3];
+  for (let line = 0; line < lines; line++) {
+    for (let ch = 0; ch < 4; ch++) {
+      const base = line * lineStep + ch;
+      const at = (k: number) => src[base + Math.max(0, Math.min(length - 1, k)) * step];
+      let sum = 0;
+      for (let k = -r; k <= r; k++) sum += at(k);
+      for (let k = 0; k < length; k++) {
+        dst[base + k * step] = sum / span;
+        sum += at(k + r + 1) - at(k - r);
       }
-      const o = row + x * 4;
-      tmp[o] = Math.round(sr / span);
-      tmp[o + 1] = Math.round(sg / span);
-      tmp[o + 2] = Math.round(sb / span);
-      tmp[o + 3] = Math.round(sa / span);
     }
   }
-  for (let y = 0; y < h; y++) {
-    for (let x = 0; x < w; x++) {
-      let sr = 0, sg = 0, sb = 0, sa = 0;
-      for (let k = -r; k <= r; k++) {
-        const sy = Math.max(0, Math.min(h - 1, y + k));
-        const i = (sy * w + x) * 4;
-        sr += tmp[i]; sg += tmp[i + 1]; sb += tmp[i + 2]; sa += tmp[i + 3];
-      }
-      const o = (y * w + x) * 4;
-      dst[o] = Math.round(sr / span);
-      dst[o + 1] = Math.round(sg / span);
-      dst[o + 2] = Math.round(sb / span);
-      dst[o + 3] = Math.round(sa / span);
-    }
+  return dst;
+}
+
+/**
+ * Blurs straight RGBA. Works on premultiplied colour, so see-through pixels add none of theirs.
+ * A radius between whole pixels (a scaled-down preview) lies between the two blurs around it.
+ */
+function boxBlurRgba(src: Uint8Array | Uint8ClampedArray, w: number, h: number, radius: number): Uint8Array {
+  const r = Math.max(0, Math.min(12, radius));
+  const pm = new Float32Array(src.length);
+  for (let i = 0; i < src.length; i += 4) {
+    const a = src[i + 3], k = a / 255;
+    pm[i] = src[i] * k; pm[i + 1] = src[i + 1] * k; pm[i + 2] = src[i + 2] * k; pm[i + 3] = a;
+  }
+  const blurred = (whole: number) => (whole ? boxBlurAxis(boxBlurAxis(pm, h, w, w * 4, 4, whole), w, h, 4, w * 4, whole) : pm);
+  const low = blurred(Math.floor(r)), part = r - Math.floor(r);
+  const high = part ? blurred(Math.ceil(r)) : low;
+  const dst = new Uint8Array(src.length);
+  for (let i = 0; i < dst.length; i += 4) {
+    const a = low[i + 3] + (high[i + 3] - low[i + 3]) * part;
+    if (a < 0.5) continue;
+    for (let ch = 0; ch < 3; ch++) dst[i + ch] = clampByte(((low[i + ch] + (high[i + ch] - low[i + ch]) * part) * 255) / a);
+    dst[i + 3] = Math.round(a);
   }
   return dst;
 }
@@ -129,16 +132,19 @@ export function computeAdjustedRgba(
   height: number,
   mode: PaintAdjustmentMode,
   params: PaintAdjustmentParams,
+  /** Size of these pixels next to the real layer (a preview is smaller) */
+  scale = 1,
 ): Uint8Array {
   const len = sourceRgba.length;
   if (mode === 'blur') {
-    return boxBlurRgba(sourceRgba, width, height, params.blurRadius);
+    return boxBlurRgba(sourceRgba, width, height, Math.max(1, Math.round(params.blurRadius)) * scale);
   }
   if (mode === 'sharpen') {
-    const blurred = boxBlurRgba(sourceRgba, width, height, 1);
+    const blurred = boxBlurRgba(sourceRgba, width, height, scale);
     const out = new Uint8Array(len);
     const k = (Math.max(0, Math.min(100, params.sharpen)) / 100) * 1.85;
     for (let i = 0; i < len; i += 4) {
+      if (!sourceRgba[i + 3]) continue;
       out[i] = clampByte(sourceRgba[i] + (sourceRgba[i] - blurred[i]) * k);
       out[i + 1] = clampByte(sourceRgba[i + 1] + (sourceRgba[i + 1] - blurred[i + 1]) * k);
       out[i + 2] = clampByte(sourceRgba[i + 2] + (sourceRgba[i + 2] - blurred[i + 2]) * k);
@@ -153,6 +159,7 @@ export function computeAdjustedRgba(
     const cVal = Math.max(-99, Math.min(100, params.contrast));
     const cFactor = (259 * (cVal * 2.55 + 255)) / (255 * (259 - cVal * 2.55));
     for (let i = 0; i < len; i += 4) {
+      if (!sourceRgba[i + 3]) continue;
       out[i] = clampByte((sourceRgba[i] - 128) * cFactor + 128 + bOff);
       out[i + 1] = clampByte((sourceRgba[i + 1] - 128) * cFactor + 128 + bOff);
       out[i + 2] = clampByte((sourceRgba[i + 2] - 128) * cFactor + 128 + bOff);
@@ -180,6 +187,7 @@ export function computeAdjustedRgba(
   const temp = (params.temperature / 100) * 44;
   const tint = (params.tint / 100) * 34;
   for (let i = 0; i < len; i += 4) {
+    if (!sourceRgba[i + 3]) continue; // clear pixels have no colour to change
     out[i] = clampByte(sourceRgba[i] + temp + tint * 0.5);
     out[i + 1] = clampByte(sourceRgba[i + 1] - tint * 0.7);
     out[i + 2] = clampByte(sourceRgba[i + 2] - temp + tint * 0.5);
@@ -228,7 +236,7 @@ export function stampAdjustmentMaskDab(
   }
 }
 
-/** Composite `sourceRgba` and `adjustedRgba` through `mask` (0..255 per pixel). */
+/** Composite straight `sourceRgba` and `adjustedRgba` through `mask` (0..255 per pixel). */
 export function compositePaintOnAdjustment(
   sourceRgba: Uint8Array | Uint8ClampedArray,
   adjustedRgba: Uint8Array | Uint8ClampedArray,
@@ -250,12 +258,14 @@ export function compositePaintOnAdjustment(
       dst[i + 2] = adjustedRgba[i + 2];
       dst[i + 3] = adjustedRgba[i + 3];
     } else {
+      // Mixed by how much of each colour is there, or a clear pixel would darken the mix
       const t = m / 255;
-      const inv = 1 - t;
-      dst[i] = Math.round(sourceRgba[i] * inv + adjustedRgba[i] * t);
-      dst[i + 1] = Math.round(sourceRgba[i + 1] * inv + adjustedRgba[i + 1] * t);
-      dst[i + 2] = Math.round(sourceRgba[i + 2] * inv + adjustedRgba[i + 2] * t);
-      dst[i + 3] = Math.round(sourceRgba[i + 3] * inv + adjustedRgba[i + 3] * t);
+      const from = sourceRgba[i + 3] * (1 - t);
+      const to = adjustedRgba[i + 3] * t;
+      const alpha = from + to;
+      const share = alpha > 0 ? to / alpha : 0;
+      for (let ch = 0; ch < 3; ch++) dst[i + ch] = Math.round(sourceRgba[i + ch] + (adjustedRgba[i + ch] - sourceRgba[i + ch]) * share);
+      dst[i + 3] = Math.round(alpha);
     }
   }
   return dst;

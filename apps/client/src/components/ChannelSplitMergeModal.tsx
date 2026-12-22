@@ -10,11 +10,14 @@ import { Layers } from 'lucide-react';
 import type { ChannelSplitMode, LayerModel } from '@atelier/shared';
 import { AtelierModal, modalButton } from './AtelierModal';
 import { useI18n } from '../context/I18nContext';
+import type { PixelTaskOptions } from '../engine/pixelJobs';
+import { usePixelTask } from '../hooks/usePixelTask';
+import { PixelTaskNote, pixelTaskLabel } from './PixelTaskNote';
 
 interface ChannelSplitMergeModalProps {
   activeLayerName: string;
   rasterLayers: readonly LayerModel[];
-  onSplit: (mode: ChannelSplitMode) => Promise<void>;
+  onSplit: (mode: ChannelSplitMode, options: PixelTaskOptions) => Promise<void>;
   onMerge: (
     mode: 'rgba' | 'cmyk',
     sources: {
@@ -27,6 +30,7 @@ interface ChannelSplitMergeModalProps {
       y?: string;
       k?: string;
     },
+    options: PixelTaskOptions,
   ) => Promise<void>;
   onClose: () => void;
 }
@@ -53,26 +57,19 @@ export const ChannelSplitMergeModal: React.FC<ChannelSplitMergeModalProps> = ({
   const [chM, setChM] = useState(rasterLayers[1]?.id ?? firstId);
   const [chY, setChY] = useState(rasterLayers[2]?.id ?? firstId);
   const [chK, setChK] = useState(rasterLayers[3]?.id ?? '');
-  const [busy, setBusy] = useState(false);
+  const task = usePixelTask();
 
   const handleConfirm = async () => {
-    if (busy) return;
-    setBusy(true);
-    try {
-      if (tab === 'split') {
-        await onSplit(splitMode);
-      } else {
-        await onMerge(
+    const done = await task.run((options) => (tab === 'split'
+      ? onSplit(splitMode, options)
+      : onMerge(
           mergeMode,
           mergeMode === 'rgba'
             ? { r: chR, g: chG, b: chB, a: chA || undefined }
             : { c: chC, m: chM, y: chY, k: chK || undefined },
-        );
-      }
-      onClose();
-    } finally {
-      setBusy(false);
-    }
+          options,
+        )));
+    if (done) onClose();
   };
 
   const renderSelect = (label: string, testId: string, value: string, onChange: (v: string) => void, allowEmpty = false) => (
@@ -103,22 +100,23 @@ export const ChannelSplitMergeModal: React.FC<ChannelSplitMergeModalProps> = ({
       onClose={onClose}
       footer={
         <>
-          <button type="button" onClick={onClose} className={modalButton.secondary}>
+          <button type="button" onClick={() => (task.busy ? task.cancel() : onClose())} className={modalButton.secondary}>
             {t.common.cancel}
           </button>
           <button
             type="button"
             data-testid="channel-ops-confirm-btn"
-            disabled={busy || (tab === 'merge' && rasterLayers.length === 0)}
+            disabled={task.busy || (tab === 'merge' && rasterLayers.length === 0)}
             onClick={() => void handleConfirm()}
             className={modalButton.primary}
           >
-            {busy ? m6.processing : (tab === 'split' ? m6.splitNow : m6.mergeNow)}
+            {pixelTaskLabel(task, m6.processing) ?? (tab === 'split' ? m6.splitNow : m6.mergeNow)}
           </button>
         </>
       }
     >
       <div data-testid="channel-ops-modal" className="space-y-3">
+        <PixelTaskNote task={task} />
         <div className="grid grid-cols-2 gap-1 rounded-lg bg-neutral-900 p-1">
           <button
             type="button"

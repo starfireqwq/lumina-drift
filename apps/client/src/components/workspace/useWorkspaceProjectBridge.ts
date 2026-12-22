@@ -29,6 +29,69 @@ export interface WorkspaceProjectAccessBridgeOptions {
   whenToolCommitsDone: (resolve: () => void) => void;
 }
 
+type LayerItemSource = Pick<WorkspaceProjectAccessBridgeOptions, 'layers' | 'displayLayersFor' | 'animEngineRef' | 'layerManagerRef' | 'vectorEngineRef'>
+  & { canvas: { width: number; height: number } };
+
+/** The layers as the canvas shows them now (the current animation frame), leaving out this viewer's own hiding */
+function shownLayers({ layers, displayLayersFor, animEngineRef }: Omit<LayerItemSource, 'canvas'>): LayerModel[] {
+  const shown = new Map(
+    displayLayersFor(layers, {
+      personal: false,
+      time: animEngineRef.current?.getTime() ?? 0,
+    }).map((layer) => [layer.id, layer.isVisible]),
+  );
+  return layers.map((layer) =>
+    layer.layerType === 'mask'
+      ? layer
+      : { ...layer, isVisible: shown.get(layer.id) ?? layer.isVisible },
+  );
+}
+
+/** Every layer with its pixels and mask, ready for compositeLayers */
+export function readLayerItems(source: LayerItemSource): LayerCanvasItem[] {
+  const { canvas, layers, layerManagerRef, vectorEngineRef } = source;
+  const results: LayerCanvasItem[] = [];
+  const extract = (layerId: string) => {
+    try {
+      return layerManagerRef.current?.layerToCanvas(layerId) ?? undefined;
+    } catch {
+      return undefined;
+    }
+  };
+  for (const layer of shownLayers(source)) {
+    if (layer.layerType === 'mask') continue;
+    const maskLayer = layers.find((m) => m.layerType === 'mask' && m.parentId === layer.id);
+    const maskCanvas = maskLayer ? extract(maskLayer.id) : undefined;
+    const mask =
+      maskLayer && maskCanvas
+        ? {
+            id: maskLayer.id,
+            canvas: maskCanvas,
+            enabled: maskLayer.isVisible,
+            inverted: Boolean(maskLayer.meta?.maskInverted),
+          }
+        : undefined;
+    const isAdjustment = layer.layerType === 'adjustment';
+    let extractedCanvas: HTMLCanvasElement | null = isAdjustment ? null : (extract(layer.id) ?? null);
+    if (!extractedCanvas) {
+      extractedCanvas = document.createElement('canvas');
+      if (isAdjustment) {
+        extractedCanvas.width = 1;
+        extractedCanvas.height = 1;
+      } else if (layer.layerType !== 'group') {
+        extractedCanvas.width = canvas.width;
+        extractedCanvas.height = canvas.height;
+      }
+    }
+    const vectorStrokes =
+      layer.layerType === 'vector'
+        ? vectorEngineRef.current?.getStrokes(layer.id)
+        : undefined;
+    results.push({ layer, canvas: extractedCanvas, mask, vectorStrokes });
+  }
+  return results;
+}
+
 /**
  * Registers the active canvas's project/export read & flush bridge with App.tsx so
  * saving `.lumina`, single export, and Phase 4 batch export read exact pixels without
@@ -55,68 +118,13 @@ export function useWorkspaceProjectAccessBridge(options: WorkspaceProjectAccessB
       }
       return manager;
     };
-    const readExportLayers = () => {
-      const { displayLayersFor, animEngineRef } = latestRef.current;
-      const shown = new Map(
-        displayLayersFor(layers, {
-          personal: false,
-          time: animEngineRef.current?.getTime() ?? 0,
-        }).map((layer) => [layer.id, layer.isVisible]),
-      );
-      return layers.map((layer) =>
-        layer.layerType === 'mask'
-          ? layer
-          : { ...layer, isVisible: shown.get(layer.id) ?? layer.isVisible },
-      );
-    };
-    const getLayerCanvases = async (): Promise<LayerCanvasItem[]> => {
-      const results: LayerCanvasItem[] = [];
-      const extract = (layerId: string) => {
-        try {
-          return latestRef.current.layerManagerRef.current?.layerToCanvas(layerId) ?? undefined;
-        } catch {
-          return undefined;
-        }
-      };
-      for (const layer of readExportLayers()) {
-        if (layer.layerType === 'mask') continue;
-        const maskLayer = layers.find((m) => m.layerType === 'mask' && m.parentId === layer.id);
-        const maskCanvas = maskLayer ? extract(maskLayer.id) : undefined;
-        const mask =
-          maskLayer && maskCanvas
-            ? {
-                id: maskLayer.id,
-                canvas: maskCanvas,
-                enabled: maskLayer.isVisible,
-                inverted: Boolean(maskLayer.meta?.maskInverted),
-              }
-            : undefined;
-        const isAdjustment = layer.layerType === 'adjustment';
-        let extractedCanvas: HTMLCanvasElement | null = isAdjustment ? null : (extract(layer.id) ?? null);
-        if (!extractedCanvas) {
-          extractedCanvas = document.createElement('canvas');
-          if (isAdjustment) {
-            extractedCanvas.width = 1;
-            extractedCanvas.height = 1;
-          } else if (layer.layerType !== 'group') {
-            extractedCanvas.width = canvas.width;
-            extractedCanvas.height = canvas.height;
-          }
-        }
-        const vectorStrokes =
-          layer.layerType === 'vector'
-            ? latestRef.current.vectorEngineRef.current?.getStrokes(layer.id)
-            : undefined;
-        results.push({ layer, canvas: extractedCanvas, mask, vectorStrokes });
-      }
-      return results;
-    };
+    const scope = () => ({ ...latestRef.current, canvas, layers });
 
     onRegisterGetLayerCanvases({
       canvasId: canvas.id,
       ready: isCanvasPresented && isEngineReady,
-      readLayers: getLayerCanvases,
-      readExportLayers,
+      readLayers: async () => readLayerItems(scope()),
+      readExportLayers: () => shownLayers(scope()),
       readLayerTiles: (id) => saveManager().exportLayerTilesAsync(id),
       getLayerVersions: () => saveManager().getLayerVersions(),
       readLayerCroppedPixels: (id) => saveManager().readLayerCroppedPixelsAsync(id),

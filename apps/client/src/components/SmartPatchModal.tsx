@@ -8,16 +8,21 @@
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Eraser, Paintbrush, RotateCcw, Sparkles } from 'lucide-react';
-import { smartPatchInpaint } from '@atelier/shared';
+import type { SmartPatchOptions } from '@atelier/shared';
+import { runPixelJobInWorker, type AreaMask, type PixelTaskOptions } from '../engine/pixelJobs';
+import { usePixelTask } from '../hooks/usePixelTask';
+import { premultipliedToStraight, shrinkPremultiplied } from '../utils/premultiply';
+import { PixelTaskNote, pixelTaskLabel } from './PixelTaskNote';
 import { AtelierModal, modalButton } from './AtelierModal';
 import { useI18n } from '../context/I18nContext';
 
 interface SmartPatchModalProps {
+  /** The layer's pixels, premultiplied */
   sourceRgba: Uint8Array;
   width: number;
   height: number;
   layerName: string;
-  onApply: (patchedRgba: Uint8Array) => Promise<void> | void;
+  onApply: (job: { mask: AreaMask; options: SmartPatchOptions }, options: PixelTaskOptions) => Promise<void>;
   onClose: () => void;
 }
 
@@ -48,29 +53,16 @@ export const SmartPatchModal: React.FC<SmartPatchModalProps> = ({
   const [searchRadius, setSearchRadius] = useState(28);
   const [featherRadius, setFeatherRadius] = useState(2);
   const [showBefore, setShowBefore] = useState(false);
-  const [running, setRunning] = useState(false);
-  const [applying, setApplying] = useState(false);
+  const previewTask = usePixelTask();
+  const applyTask = usePixelTask();
+  const busy = previewTask.busy || applyTask.busy;
   const [patchedPreview, setPatchedPreview] = useState<Uint8Array | null>(null);
   const [hasMask, setHasMask] = useState(false);
 
   // Downsampled preview source pixels
   const previewSourceRef = useRef<Uint8Array | null>(null);
   useEffect(() => {
-    const srcC = document.createElement('canvas');
-    srcC.width = width;
-    srcC.height = height;
-    const sctx = srcC.getContext('2d');
-    if (sctx) {
-      sctx.putImageData(new ImageData(new Uint8ClampedArray(sourceRgba), width, height), 0, 0);
-    }
-    const pvC = document.createElement('canvas');
-    pvC.width = pvW;
-    pvC.height = pvH;
-    const pctx = pvC.getContext('2d');
-    if (pctx) {
-      pctx.drawImage(srcC, 0, 0, pvW, pvH);
-      previewSourceRef.current = new Uint8Array(pctx.getImageData(0, 0, pvW, pvH).data);
-    }
+    previewSourceRef.current = shrinkPremultiplied(sourceRgba, width, height, pvW, pvH);
     const mC = document.createElement('canvas');
     mC.width = pvW;
     mC.height = pvH;
@@ -83,7 +75,7 @@ export const SmartPatchModal: React.FC<SmartPatchModalProps> = ({
     const base = showBefore ? previewSourceRef.current : (patchedPreview ?? previewSourceRef.current);
     if (!view || !ctx || !base) return;
     ctx.clearRect(0, 0, pvW, pvH);
-    ctx.putImageData(new ImageData(new Uint8ClampedArray(base), pvW, pvH), 0, 0);
+    ctx.putImageData(new ImageData(new Uint8ClampedArray(premultipliedToStraight(base)), pvW, pvH), 0, 0);
     if (!patchedPreview && maskCanvasRef.current) {
       ctx.save();
       ctx.globalAlpha = 0.55;
@@ -123,40 +115,23 @@ export const SmartPatchModal: React.FC<SmartPatchModalProps> = ({
     redraw();
   };
 
-  const getMaskAlphaBytes = (targetW: number, targetH: number): Uint8Array => {
-    const mc = maskCanvasRef.current;
-    const out = new Uint8Array(targetW * targetH);
-    if (!mc) return out;
-    const tmp = document.createElement('canvas');
-    tmp.width = targetW;
-    tmp.height = targetH;
-    const tctx = tmp.getContext('2d');
-    if (!tctx) return out;
-    tctx.drawImage(mc, 0, 0, targetW, targetH);
-    const data = tctx.getImageData(0, 0, targetW, targetH).data;
-    for (let i = 0; i < targetW * targetH; i++) {
-      out[i] = data[i * 4 + 3] > 32 ? 255 : 0;
-    }
-    return out;
+  const paintedMask = (): AreaMask => {
+    const data = new Uint8Array(pvW * pvH);
+    const pixels = maskCanvasRef.current?.getContext('2d')?.getImageData(0, 0, pvW, pvH).data;
+    if (pixels) for (let i = 0; i < data.length; i++) data[i] = pixels[i * 4 + 3];
+    return { data, width: pvW, height: pvH };
   };
 
-  const handleRunPreview = () => {
+  const handleRunPreview = () => previewTask.run(async (options) => {
     const base = previewSourceRef.current;
-    if (!base || running) return;
-    setRunning(true);
-    try {
-      const maskBytes = getMaskAlphaBytes(pvW, pvH);
-      const result = smartPatchInpaint(base, maskBytes, pvW, pvH, {
-        patchRadius,
-        searchRadius,
-        featherRadius,
-      });
-      setPatchedPreview(result);
-      setShowBefore(false);
-    } finally {
-      setRunning(false);
-    }
-  };
+    if (!base) return;
+    // Texture and search sizes are in layer pixels: the preview works at its own size
+    const fit = (size: number) => size * scale;
+    const [result] = await runPixelJobInWorker({ type: 'patch', pixels: base, width: pvW, height: pvH, mask: paintedMask(),
+      options: { patchRadius: fit(patchRadius), searchRadius: fit(searchRadius), featherRadius: fit(featherRadius) } }, options);
+    setPatchedPreview(result);
+    setShowBefore(false);
+  });
 
   const handleClearMask = () => {
     const mc = maskCanvasRef.current;
@@ -168,20 +143,8 @@ export const SmartPatchModal: React.FC<SmartPatchModalProps> = ({
   };
 
   const handleApply = async () => {
-    if (applying) return;
-    setApplying(true);
-    try {
-      const fullMask = getMaskAlphaBytes(width, height);
-      const fullResult = smartPatchInpaint(sourceRgba, fullMask, width, height, {
-        patchRadius,
-        searchRadius,
-        featherRadius,
-      });
-      await onApply(fullResult);
-      onClose();
-    } finally {
-      setApplying(false);
-    }
+    const done = await applyTask.run((options) => onApply({ mask: paintedMask(), options: { patchRadius, searchRadius, featherRadius } }, options));
+    if (done) onClose();
   };
 
   const toLocal = (e: React.PointerEvent<HTMLCanvasElement>) => {
@@ -205,30 +168,31 @@ export const SmartPatchModal: React.FC<SmartPatchModalProps> = ({
             <RotateCcw className="h-3.5 w-3.5" />
             {m6.clearMask}
           </button>
-          <button type="button" onClick={onClose} className={modalButton.secondary}>
+          <button type="button" data-testid="smart-patch-cancel-btn" onClick={() => (busy ? (previewTask.cancel(), applyTask.cancel()) : onClose())} className={modalButton.secondary}>
             {t.common.cancel}
           </button>
           <button
             type="button"
             data-testid="smart-patch-preview-btn"
-            disabled={!hasMask || running}
-            onClick={handleRunPreview}
+            disabled={!hasMask || busy}
+            onClick={() => void handleRunPreview()}
             className={modalButton.secondary}
           >
-            {running ? m6.processing : m6.previewHeal}
+            {pixelTaskLabel(previewTask, m6.processing) ?? m6.previewHeal}
           </button>
           <button
             type="button"
             data-testid="smart-patch-apply-btn"
-            disabled={!hasMask || applying}
+            disabled={!hasMask || busy}
             onClick={() => void handleApply()}
             className={modalButton.primary}
           >
-            {applying ? m6.processing : t.common.apply}
+            {pixelTaskLabel(applyTask, m6.processing) ?? t.common.apply}
           </button>
         </>
       }
     >
+      <PixelTaskNote task={applyTask.problem ? applyTask : previewTask} />
       <div data-testid="smart-patch-modal" className="grid gap-4 md:grid-cols-[1fr_220px]">
         <div className="space-y-2">
           <div className="flex items-center justify-between text-xs text-neutral-300">

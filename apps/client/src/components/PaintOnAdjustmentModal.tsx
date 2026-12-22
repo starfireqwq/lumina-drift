@@ -9,6 +9,10 @@ import {
   type PaintAdjustmentMode,
   type PaintAdjustmentParams,
 } from '../engine/paintOnAdjustment';
+import type { AreaMask, PixelTaskOptions } from '../engine/pixelJobs';
+import { usePixelTask } from '../hooks/usePixelTask';
+import { premultipliedToStraight, shrinkPremultiplied } from '../utils/premultiply';
+import { PixelTaskNote, pixelTaskLabel } from './PixelTaskNote';
 
 export interface PaintOnAdjustmentModalProps {
   isOpen: boolean;
@@ -17,7 +21,7 @@ export interface PaintOnAdjustmentModalProps {
   canvasWidth: number;
   canvasHeight: number;
   readActiveLayerRgba: () => Promise<Uint8Array | null>;
-  onCommitAdjustedRgba: (rgba: Uint8Array, label: string) => Promise<void>;
+  onApplyAdjustment: (job: { mask: AreaMask; mode: PaintAdjustmentMode; params: PaintAdjustmentParams }, label: string, options: PixelTaskOptions) => Promise<void>;
 }
 
 const PREVIEW_MAX_SIDE = 512;
@@ -29,7 +33,7 @@ export const PaintOnAdjustmentModal: React.FC<PaintOnAdjustmentModalProps> = ({
   canvasWidth,
   canvasHeight,
   readActiveLayerRgba,
-  onCommitAdjustedRgba,
+  onApplyAdjustment,
 }) => {
   const { t } = useI18n();
   const pa = t.paintAdjustment;
@@ -41,10 +45,9 @@ export const PaintOnAdjustmentModal: React.FC<PaintOnAdjustmentModalProps> = ({
   const [hardness, setHardness] = useState(30);
   const [eraseMode, setEraseMode] = useState(false);
   const [showMaskOverlay, setShowMaskOverlay] = useState(false);
-  const [committing, setCommitting] = useState(false);
+  const task = usePixelTask();
 
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const fullSrcRef = useRef<Uint8Array | null>(null);
   const previewSrcRef = useRef<Uint8Array | null>(null);
   const previewAdjRef = useRef<Uint8Array | null>(null);
   const previewMaskRef = useRef<Uint8Array | null>(null);
@@ -89,24 +92,11 @@ export const PaintOnAdjustmentModal: React.FC<PaintOnAdjustmentModalProps> = ({
     (async () => {
       const full = await readActiveLayerRgba();
       if (cancelled || !full) return;
-      fullSrcRef.current = full;
       const { w, h } = dims;
-      const scaled = new Uint8Array(w * h * 4);
-      for (let y = 0; y < h; y++) {
-        const sy = Math.min(canvasHeight - 1, Math.floor((y * canvasHeight) / h));
-        for (let x = 0; x < w; x++) {
-          const sx = Math.min(canvasWidth - 1, Math.floor((x * canvasWidth) / w));
-          const si = (sy * canvasWidth + sx) * 4;
-          const di = (y * w + x) * 4;
-          scaled[di] = full[si];
-          scaled[di + 1] = full[si + 1];
-          scaled[di + 2] = full[si + 2];
-          scaled[di + 3] = full[si + 3];
-        }
-      }
+      const scaled = premultipliedToStraight(shrinkPremultiplied(full, canvasWidth, canvasHeight, w, h));
       previewSrcRef.current = scaled;
       previewMaskRef.current = new Uint8Array(w * h);
-      previewAdjRef.current = computeAdjustedRgba(scaled, w, h, mode, params);
+      previewAdjRef.current = computeAdjustedRgba(scaled, w, h, mode, params, dims.scale);
       redraw();
     })();
     return () => {
@@ -117,7 +107,7 @@ export const PaintOnAdjustmentModal: React.FC<PaintOnAdjustmentModalProps> = ({
   useEffect(() => {
     const src = previewSrcRef.current;
     if (!isOpen || !src) return;
-    previewAdjRef.current = computeAdjustedRgba(src, dims.w, dims.h, mode, params);
+    previewAdjRef.current = computeAdjustedRgba(src, dims.w, dims.h, mode, params, dims.scale);
     redraw();
   }, [mode, params, showMaskOverlay, isOpen]);
 
@@ -174,39 +164,11 @@ export const PaintOnAdjustmentModal: React.FC<PaintOnAdjustmentModalProps> = ({
   };
 
   const handleApply = async () => {
-    const fullSrc = fullSrcRef.current;
-    const prevMask = previewMaskRef.current;
-    if (!fullSrc || !prevMask) return;
-    setCommitting(true);
-    try {
-      // Upscale painted mask smoothly to full layer resolution
-      const fullMask = new Uint8Array(canvasWidth * canvasHeight);
-      for (let y = 0; y < canvasHeight; y++) {
-        const fy = (y / Math.max(1, canvasHeight - 1)) * (dims.h - 1);
-        const y0 = Math.floor(fy);
-        const y1 = Math.min(dims.h - 1, y0 + 1);
-        const ty = fy - y0;
-        for (let x = 0; x < canvasWidth; x++) {
-          const fx = (x / Math.max(1, canvasWidth - 1)) * (dims.w - 1);
-          const x0 = Math.floor(fx);
-          const x1 = Math.min(dims.w - 1, x0 + 1);
-          const tx = fx - x0;
-          const m00 = prevMask[y0 * dims.w + x0];
-          const m10 = prevMask[y0 * dims.w + x1];
-          const m01 = prevMask[y1 * dims.w + x0];
-          const m11 = prevMask[y1 * dims.w + x1];
-          const a = m00 + (m10 - m00) * tx;
-          const b = m01 + (m11 - m01) * tx;
-          fullMask[y * canvasWidth + x] = Math.round(a + (b - a) * ty);
-        }
-      }
-      const fullAdj = computeAdjustedRgba(fullSrc, canvasWidth, canvasHeight, mode, params);
-      const result = compositePaintOnAdjustment(fullSrc, fullAdj, fullMask);
-      await onCommitAdjustedRgba(result, `${pa.title} (${pa.modes[mode]})`);
-      onClose();
-    } finally {
-      setCommitting(false);
-    }
+    const mask = previewMaskRef.current;
+    if (!mask) return;
+    const done = await task.run((options) => onApplyAdjustment(
+      { mask: { data: mask, width: dims.w, height: dims.h }, mode, params }, `${pa.title} (${pa.modes[mode]})`, options));
+    if (done) onClose();
   };
 
   if (!isOpen) return null;
@@ -342,14 +304,15 @@ export const PaintOnAdjustmentModal: React.FC<PaintOnAdjustmentModalProps> = ({
               </button>
             </div>
 
+            <PixelTaskNote task={task} className="mt-auto" />
             <button
               type="button"
               data-testid="paint-adj-apply-btn"
-              disabled={committing}
+              disabled={task.busy}
               onClick={handleApply}
-              className="mt-auto flex h-9 items-center justify-center rounded-lg bg-indigo-600 text-xs font-semibold text-white hover:bg-indigo-500 disabled:opacity-40"
+              className="flex h-9 items-center justify-center rounded-lg bg-indigo-600 text-xs font-semibold text-white hover:bg-indigo-500 disabled:opacity-40"
             >
-              {committing ? t.common.loading : pa.apply}
+              {pixelTaskLabel(task, t.toolsM6.processing) ?? pa.apply}
             </button>
           </div>
         </div>

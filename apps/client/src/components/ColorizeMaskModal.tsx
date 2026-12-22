@@ -2,11 +2,14 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Eraser, Paintbrush, Sparkles, Trash2, Undo2, Wand2, X } from 'lucide-react';
 import { useI18n } from '../context/I18nContext';
 import {
-  computeColorizeMask,
   DEFAULT_COLORIZE_MASK_OPTIONS,
-  rasterizeColorizeHints,
+  type ColorizeMaskOptions,
   type ColorizeStrokeHint,
 } from '../engine/colorizeMask';
+import { runPixelJobInWorker, type PixelTaskOptions } from '../engine/pixelJobs';
+import { usePixelTask } from '../hooks/usePixelTask';
+import { premultipliedToStraight } from '../utils/premultiply';
+import { PixelTaskNote, pixelTaskLabel } from './PixelTaskNote';
 
 export interface ColorizeLayerOption {
   id: string;
@@ -22,7 +25,8 @@ export interface ColorizeMaskModalProps {
   canvasWidth: number;
   canvasHeight: number;
   readLayerRgba: (layerId: string) => Promise<Uint8Array | null>;
-  onCreateColorizedLayer: (name: string, rgba: Uint8Array, width: number, height: number, belowLayerId: string) => Promise<void>;
+  /** Makes the coloured layer right under the line art */
+  onColorize: (lineartId: string, name: string, job: { strokes: ColorizeStrokeHint[]; options: Partial<ColorizeMaskOptions> }, options: PixelTaskOptions) => Promise<void>;
 }
 
 const PREVIEW_MAX_SIDE = 512;
@@ -36,7 +40,7 @@ export const ColorizeMaskModal: React.FC<ColorizeMaskModalProps> = ({
   canvasWidth,
   canvasHeight,
   readLayerRgba,
-  onCreateColorizedLayer,
+  onColorize,
 }) => {
   const { t } = useI18n();
   const cm = t.colorizeMask;
@@ -49,13 +53,13 @@ export const ColorizeMaskModal: React.FC<ColorizeMaskModalProps> = ({
   const [edgeExpandPx, setEdgeExpandPx] = useState(DEFAULT_COLORIZE_MASK_OPTIONS.edgeExpandPx);
   const [lineThreshold, setLineThreshold] = useState(DEFAULT_COLORIZE_MASK_OPTIONS.lineThreshold);
   const [strokes, setStrokes] = useState<ColorizeStrokeHint[]>([]);
-  const [computing, setComputing] = useState(false);
-  const [applying, setApplying] = useState(false);
+  const previewTask = usePixelTask();
+  const applyTask = usePixelTask();
+  const busy = previewTask.busy || applyTask.busy;
   const [previewReady, setPreviewReady] = useState(false);
 
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const drawingRef = useRef<ColorizeStrokeHint | null>(null);
-  const lineartFullRef = useRef<Uint8Array | null>(null);
   const lineartPreviewRef = useRef<Uint8Array | null>(null);
   const filledPreviewRef = useRef<Uint8Array | null>(null);
 
@@ -85,7 +89,6 @@ export const ColorizeMaskModal: React.FC<ColorizeMaskModalProps> = ({
     (async () => {
       const full = await readLayerRgba(sourceLayerId);
       if (cancelled || !full) return;
-      lineartFullRef.current = full;
       const pw = previewDims.w;
       const ph = previewDims.h;
       const scaled = new Uint8Array(pw * ph * 4);
@@ -101,7 +104,7 @@ export const ColorizeMaskModal: React.FC<ColorizeMaskModalProps> = ({
           scaled[di + 3] = full[si + 3];
         }
       }
-      lineartPreviewRef.current = scaled;
+      lineartPreviewRef.current = scaled; // premultiplied, like the layer
       filledPreviewRef.current = null;
       setPreviewReady(false);
       renderCanvas(strokes, null);
@@ -132,7 +135,7 @@ export const ColorizeMaskModal: React.FC<ColorizeMaskModalProps> = ({
       const off = document.createElement('canvas');
       off.width = w;
       off.height = h;
-      off.getContext('2d')!.putImageData(new ImageData(new Uint8ClampedArray(filled), w, h), 0, 0);
+      off.getContext('2d')!.putImageData(new ImageData(new Uint8ClampedArray(premultipliedToStraight(filled)), w, h), 0, 0);
       ctx.drawImage(off, 0, 0);
     }
 
@@ -141,7 +144,7 @@ export const ColorizeMaskModal: React.FC<ColorizeMaskModalProps> = ({
       const off = document.createElement('canvas');
       off.width = w;
       off.height = h;
-      off.getContext('2d')!.putImageData(new ImageData(new Uint8ClampedArray(lineart), w, h), 0, 0);
+      off.getContext('2d')!.putImageData(new ImageData(new Uint8ClampedArray(premultipliedToStraight(lineart)), w, h), 0, 0);
       ctx.drawImage(off, 0, 0);
     }
 
@@ -209,50 +212,28 @@ export const ColorizeMaskModal: React.FC<ColorizeMaskModalProps> = ({
     setStrokes((prev) => [...prev, active]);
   };
 
-  const handleComputePreview = () => {
+  const handleComputePreview = () => previewTask.run(async (options) => {
     const lineart = lineartPreviewRef.current;
     if (!lineart || strokes.length === 0) return;
-    setComputing(true);
-    window.setTimeout(() => {
-      try {
-        const hints = rasterizeColorizeHints(previewDims.w, previewDims.h, strokes);
-        const filled = computeColorizeMask(lineart, hints, previewDims.w, previewDims.h, {
-          gapClosingPx,
-          edgeExpandPx,
-          lineThreshold,
-        });
-        filledPreviewRef.current = filled;
-        setPreviewReady(true);
-        renderCanvas(strokes, filled);
-      } finally {
-        setComputing(false);
-      }
-    }, 10);
-  };
+    const [filled] = await runPixelJobInWorker({ type: 'colorize', pixels: lineart, width: previewDims.w, height: previewDims.h, strokes,
+      options: { gapClosingPx, edgeExpandPx, lineThreshold } }, options);
+    filledPreviewRef.current = filled;
+    setPreviewReady(true);
+    renderCanvas(strokes, filled);
+  });
 
   const handleConvertToLayer = async () => {
-    const fullLineart = lineartFullRef.current;
-    if (!fullLineart || strokes.length === 0 || !sourceLayerId) return;
-    setApplying(true);
-    try {
-      const invScale = 1 / Math.max(1e-4, previewDims.scale);
-      const scaledStrokes: ColorizeStrokeHint[] = strokes.map((s) => ({
-        color: s.color,
-        radius: Math.max(2, s.radius * invScale),
-        points: s.points.map((p) => ({ x: p.x * invScale, y: p.y * invScale })),
-      }));
-      const hintsFull = rasterizeColorizeHints(canvasWidth, canvasHeight, scaledStrokes);
-      const filledFull = computeColorizeMask(fullLineart, hintsFull, canvasWidth, canvasHeight, {
-        gapClosingPx,
-        edgeExpandPx,
-        lineThreshold,
-      });
-      const srcName = layers.find((l) => l.id === sourceLayerId)?.name ?? '';
-      await onCreateColorizedLayer(`${cm.layerPrefix} ${srcName}`.trim(), filledFull, canvasWidth, canvasHeight, sourceLayerId);
-      onClose();
-    } finally {
-      setApplying(false);
-    }
+    if (strokes.length === 0 || !sourceLayerId) return;
+    const invScale = 1 / Math.max(1e-4, previewDims.scale);
+    const scaledStrokes: ColorizeStrokeHint[] = strokes.map((s) => ({
+      color: s.color,
+      radius: Math.max(2, s.radius * invScale),
+      points: s.points.map((p) => ({ x: p.x * invScale, y: p.y * invScale })),
+    }));
+    const srcName = layers.find((l) => l.id === sourceLayerId)?.name ?? '';
+    const done = await applyTask.run((options) => onColorize(sourceLayerId, `${cm.layerPrefix} ${srcName}`.trim(),
+      { strokes: scaledStrokes, options: { gapClosingPx, edgeExpandPx, lineThreshold } }, options));
+    if (done) onClose();
   };
 
   if (!isOpen) return null;
@@ -403,25 +384,26 @@ export const ColorizeMaskModal: React.FC<ColorizeMaskModalProps> = ({
               </button>
             </div>
 
+            <PixelTaskNote task={applyTask.busy || applyTask.problem ? applyTask : previewTask} className="mt-auto" />
             <button
               type="button"
               data-testid="colorize-preview-btn"
-              disabled={strokes.length === 0 || computing}
-              onClick={handleComputePreview}
-              className="mt-auto flex h-9 items-center justify-center gap-1.5 rounded-lg border border-amber-500/50 bg-amber-500/20 text-xs font-medium text-amber-100 hover:bg-amber-500/30 disabled:opacity-40"
+              disabled={strokes.length === 0 || busy}
+              onClick={() => void handleComputePreview()}
+              className="flex h-9 items-center justify-center gap-1.5 rounded-lg border border-amber-500/50 bg-amber-500/20 text-xs font-medium text-amber-100 hover:bg-amber-500/30 disabled:opacity-40"
             >
               <Sparkles className="h-3.5 w-3.5" />
-              <span>{computing ? cm.computing : cm.previewFill}</span>
+              <span>{pixelTaskLabel(previewTask, cm.computing) ?? cm.previewFill}</span>
             </button>
 
             <button
               type="button"
               data-testid="colorize-apply-btn"
-              disabled={strokes.length === 0 || applying}
+              disabled={strokes.length === 0 || busy}
               onClick={handleConvertToLayer}
               className="flex h-9 items-center justify-center gap-1.5 rounded-lg bg-indigo-600 text-xs font-semibold text-white hover:bg-indigo-500 disabled:opacity-40"
             >
-              <span>{applying ? cm.computing : previewReady ? cm.convertToLayer : cm.computeAndConvert}</span>
+              <span>{pixelTaskLabel(applyTask, cm.computing) ?? (previewReady ? cm.convertToLayer : cm.computeAndConvert)}</span>
             </button>
           </div>
         </div>

@@ -6109,6 +6109,8 @@ export const zhCN: Translations = {
     bakeNeedsRaster: "只有点阵图层可以栅格化；文件夹、文字、矢量与 3D 图层请用“仅保存遮罩设置”",
     bakeLocked: "这个图层已锁定或没有编辑权限，只能查看",
     bakeFailed: "栅格化没有完成，图层没有变动：{reason}",
+    taskFailed: "没有完成，图层没有变动：{reason}",
+    layerLocked: "这个图层已锁定或没有编辑权限",
     maskLoading: "这个遮罩的涂抹内容还在下载，下载好才能继续涂",
     maskSaveFailed: "遮罩没有保存成功，请再试一次：{reason}",
     layerSaveFailed: "图层设置没有保存成功：{reason}",

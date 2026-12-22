@@ -1,9 +1,8 @@
 import { useCallback, useEffect, useState, type RefObject } from 'react';
 import {
+  CHANNEL_KEYS,
   compressTileBuffer,
   isActiveFilterMask,
-  mergeChannelsToRgba,
-  splitRgbaIntoChannels,
   tileToRgba,
   type ChannelSplitMode,
   type LayerFilterMask,
@@ -13,6 +12,10 @@ import {
 } from '@atelier/shared';
 import type { LayerManager, PixiLayerItem } from '../../engine/LayerManager';
 import { readyFilterMaskImages, renderFilterMasksInWorker } from '../../engine/filterMaskBake';
+import { folderContent, readyFilterMaskItems } from '../../engine/filterMaskBake';
+import { compositeLayers, type LayerCanvasItem } from '../../engine/layerComposite';
+import { runPixelJobInWorker, type PixelJob, type PixelTaskOptions } from '../../engine/pixelJobs';
+import { premultipliedToStraight, straightToPremultiplied } from '../../utils/premultiply';
 import type { ScopedUndoManager } from '../../engine/ScopedUndoManager';
 import { canvasSnapshotStore, tilesToRestore, type CanvasSnapshotEntry, type SnapshotLayer } from '../../engine/canvasSnapshots';
 import { EVENT_BIND_NORMAL_LAYER_TO_3D, normalPreviewStore } from '../../engine/normalPreviewStore';
@@ -110,15 +113,18 @@ export function fullRgbaToTiles(
   return tiles;
 }
 
-/** The same, giving the screen a turn between tiles; empty tiles are kept only where `before` had one */
+const sameBytes = (a: Uint8Array, b: Uint8Array) => a.length === b.length && a.every((v, i) => v === b[i]);
+
+/** Only the tiles that differ from `before` (blank where paint went away), giving the screen a turn between them */
 async function changedTiles(rgba: Uint8Array, canvasWidth: number, canvasHeight: number, tileSize: number, before: readonly TileData[]) {
-  const had = new Set(before.map(({ col, row }) => `${col},${row}`));
+  const had = new Map(before.map((tile) => [`${tile.col},${tile.row}`, tile]));
   const tiles: TileData[] = [];
   let turn = performance.now();
   for (let row = 0; row * tileSize < canvasHeight; row++) {
     for (let col = 0; col * tileSize < canvasWidth; col++) {
-      const tile = cutTile(rgba, canvasWidth, canvasHeight, tileSize, col, row, had.has(`${col},${row}`));
-      if (tile) tiles.push(tile);
+      const live = had.get(`${col},${row}`);
+      const tile = cutTile(rgba, canvasWidth, canvasHeight, tileSize, col, row, Boolean(live));
+      if (tile && !(live && sameBytes(tileToRgba(live), tileToRgba(tile)))) tiles.push(tile);
       if (performance.now() - turn > 12) {
         await new Promise((resolve) => setTimeout(resolve, 0));
         turn = performance.now();
@@ -162,6 +168,9 @@ function previewPainter(canvasWidth: number, canvasHeight: number, tileSize: num
   };
 }
 
+/** Omit that keeps a union apart */
+type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
+
 export interface UseM4ToolsBridgeDeps {
   canvasId: string;
   canvasWidth: number;
@@ -173,6 +182,10 @@ export interface UseM4ToolsBridgeDeps {
   userRef: RefObject<UserPayload | null>;
   tileSize: () => number;
   snapshotLayerTiles: (layer: LayerModel) => Promise<TileData[]>;
+  /** Every layer as it shows now, ready for compositeLayers */
+  readLayerItems: () => LayerCanvasItem[];
+  /** Null when this painter may change the layer's pixels, else why not */
+  editBlockedReason: (layer: LayerModel) => string | null;
   waitForLayerItem: (layerId: string) => Promise<PixiLayerItem | null>;
   commitTilePatch: (layerId: string, tiles: TileData[], isUndo: boolean, actionDesc: string) => void;
   updateUndoRedoState: () => void;
@@ -182,7 +195,7 @@ export interface UseM4ToolsBridgeDeps {
     layerType?: LayerModel['layerType'],
     afterLayerId?: string | null,
     parentId?: string | null,
-    opts?: { select?: boolean },
+    opts?: { select?: boolean; belowLayerId?: string; autoClip?: boolean },
   ) => void | Promise<LayerModel | null>;
   onSelectLayer?: (layerId: string) => void;
   onUpdateLayerProps?: (layerId: string, patch: Partial<LayerModel>) => void;
@@ -201,44 +214,22 @@ export function useM4ToolsBridge(deps: UseM4ToolsBridgeDeps) {
   const [channelOpsOpen, setChannelOpsOpen] = useState(false);
   const [currentSnapshotPreview, setCurrentSnapshotPreview] = useState<string | null>(null);
 
+  /** A layer's (or folder's) pixels, premultiplied like its tiles */
   const readLayerRgba = useCallback(async (layerId: string): Promise<Uint8Array | null> => {
     const allLayers = deps.layersRef.current ?? [];
     const layer = allLayers.find((l) => l.id === layerId);
     if (!layer) return null;
     if (layer.layerType === 'group') {
-      // Composite all visible raster descendants of this folder in ascending sortOrder
-      const groupIds = new Set<string>([layer.id]);
-      let expanded = true;
-      while (expanded) {
-        expanded = false;
-        for (const candidate of allLayers) {
-          if (candidate.parentId && groupIds.has(candidate.parentId) && !groupIds.has(candidate.id)) {
-            groupIds.add(candidate.id);
-            expanded = true;
-          }
-        }
-      }
-      const children = allLayers
-        .filter((l) => l.id !== layer.id && groupIds.has(l.id) && l.layerType === 'raster' && l.isVisible)
-        .sort((a, b) => a.sortOrder - b.sortOrder);
-      const out = new Uint8Array(deps.canvasWidth * deps.canvasHeight * 4);
-      for (const child of children) {
-        const tiles = await deps.snapshotLayerTiles(child);
-        const src = tilesToFullRgba(tiles, deps.canvasWidth, deps.canvasHeight, deps.tileSize());
-        const alphaScale = Math.max(0, Math.min(1, child.opacity ?? 1));
-        for (let i = 0; i < out.length; i += 4) {
-          const sa = (src[i + 3] / 255) * alphaScale;
-          if (sa <= 0.0001) continue;
-          const da = out[i + 3] / 255;
-          const outA = sa + da * (1 - sa);
-          if (outA <= 0.0001) continue;
-          out[i] = Math.round((src[i] * sa + out[i] * da * (1 - sa)) / outA);
-          out[i + 1] = Math.round((src[i + 1] * sa + out[i + 1] * da * (1 - sa)) / outA);
-          out[i + 2] = Math.round((src[i + 2] * sa + out[i + 2] * da * (1 - sa)) / outA);
-          out[i + 3] = Math.round(outA * 255);
-        }
-      }
-      return out;
+      // Put together the way the canvas does it, without the folder's own filters, blending and mask
+      const { canvasWidth, canvasHeight } = deps;
+      const items = await readyFilterMaskItems(deps.readLayerItems(), canvasWidth, canvasHeight);
+      const byId = new Map(items.map((item) => [item.layer.id, item]));
+      const content = folderContent(layer, items.map((item) => item.layer)).flatMap((model) => {
+        const item = byId.get(model.id);
+        return item ? [model.id === layerId ? { ...item, layer: { ...model, meta: null }, mask: undefined } : { ...item, layer: model }] : [];
+      });
+      const merged = compositeLayers(content, canvasWidth, canvasHeight, null);
+      return straightToPremultiplied(merged.getContext('2d')!.getImageData(0, 0, canvasWidth, canvasHeight).data);
     }
     if (layer.layerType !== 'raster' && layer.layerType !== 'vector' && layer.layerType !== 'text' && layer.layerType !== 'scene3d') {
       return null;
@@ -310,7 +301,7 @@ export function useM4ToolsBridge(deps: UseM4ToolsBridgeDeps) {
         mod.surfacePaint3d.setNormalMapFromRgba(
           targetObj.id,
           targetObj.color || '#cbd5e1',
-          rgba,
+          premultipliedToStraight(rgba),
           deps.canvasWidth,
           deps.canvasHeight,
           1.0,
@@ -346,66 +337,80 @@ export function useM4ToolsBridge(deps: UseM4ToolsBridgeDeps) {
     };
   }, [deps, readLayerRgba, refreshLivePreview]);
 
-  const createColorizedLayer = useCallback(async (
-    name: string,
-    rgba: Uint8Array,
-    width: number,
-    height: number,
-    belowLayerId: string,
+  /** Runs a job on a layer's own pixels and writes back what changed: one undo step, nothing when it is cancelled */
+  const applyPixelJob = useCallback(async (
+    layerId: string, label: string, job: DistributiveOmit<PixelJob, 'width' | 'height' | 'pixels'>, options: PixelTaskOptions,
   ) => {
-    const lm = deps.layerManagerRef.current;
-    if (!lm || !deps.onCreateLayer) return;
-    const sourceLayer = deps.layersRef.current?.find((l) => l.id === belowLayerId);
-    const created = await Promise.resolve(deps.onCreateLayer(
-      name,
-      'normal',
-      'raster',
-      null,
-      sourceLayer?.parentId ?? null,
-      { select: true },
-    ));
-    if (!created) return;
-    const item = await deps.waitForLayerItem(created.id);
-    const tiles = fullRgbaToTiles(rgba, width, height, deps.tileSize(), false);
-    if (item && tiles.length > 0) {
-      lm.applyTiles(created.id, tiles);
-      deps.commitTilePatch(created.id, tiles, false, name);
+    const { canvasWidth: width, canvasHeight: height } = deps;
+    const findLayer = () => {
+      const layer = deps.layersRef.current?.find((l) => l.id === layerId);
+      if (!layer || layer.layerType !== 'raster') throw new Error('not_raster');
+      const blocked = deps.editBlockedReason(layer);
+      if (blocked) throw new Error(blocked);
+      return layer;
+    };
+    const before = await deps.snapshotLayerTiles(findLayer());
+    const pixels = tilesToFullRgba(before, width, height, deps.tileSize());
+    const [result] = await runPixelJobInWorker({ ...job, pixels, width, height } as PixelJob, options);
+    const afterTiles = await changedTiles(result, width, height, deps.tileSize(), before);
+    options.signal.throwIfAborted();
+    if (!afterTiles.length) return;
+    findLayer();
+    const touched = new Set(afterTiles.map(({ col, row }) => `${col},${row}`));
+    deps.layerManagerRef.current?.applyTiles(layerId, afterTiles);
+    deps.scopedUndoRef.current?.push({
+      opId: `op_pixel_job_${crypto.randomUUID()}`,
+      userId: deps.userRef.current?.id || 'guest',
+      layerId,
+      opType: 'STROKE',
+      beforeTiles: tilesToRestore(before.filter(({ col, row }) => touched.has(`${col},${row}`)), afterTiles),
+      afterTiles,
+      timestamp: Date.now(),
+      desc: label,
+    });
+    deps.commitTilePatch(layerId, afterTiles, false, label);
+    deps.updateUndoRedoState();
+  }, [deps]);
+
+  /** Adds a raster layer holding `pixels` (premultiplied) next to another one, in the same folder and clipping chain */
+  const addLayerWithPixels = useCallback(async (
+    name: string, pixels: Uint8Array, place: { below: string } | { above: string }, desc: string, groupId?: string,
+  ): Promise<LayerModel | null> => {
+    const { canvasWidth: width, canvasHeight: height } = deps;
+    const anchorId = 'below' in place ? place.below : place.above;
+    const anchor = deps.layersRef.current?.find((l) => l.id === anchorId);
+    const tiles = await changedTiles(pixels, width, height, deps.tileSize(), []);
+    const created = await deps.onCreateLayer?.(name, 'normal', 'raster', 'above' in place ? anchorId || null : null, anchor?.parentId ?? null,
+      { select: true, autoClip: true, ...('below' in place ? { belowLayerId: anchorId } : {}) });
+    if (!created) return null;
+    if (await deps.waitForLayerItem(created.id) && tiles.length > 0) {
+      deps.layerManagerRef.current?.applyTiles(created.id, tiles);
+      deps.commitTilePatch(created.id, tiles, false, desc);
     }
     deps.scopedUndoRef.current?.push({
-      opId: `op_colorize_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      opId: `op_new_pixels_${crypto.randomUUID()}`,
       userId: deps.userRef.current?.id || 'guest',
       layerId: created.id,
       opType: 'STROKE',
       beforeTiles: [],
       afterTiles: tiles,
       timestamp: Date.now(),
-      desc: name,
+      desc,
       layerCreated: { model: created },
+      ...(groupId ? { groupId } : {}),
     });
     deps.updateUndoRedoState();
-    deps.onSelectLayer?.(created.id);
+    return created;
   }, [deps]);
 
-  const commitActiveLayerRgba = useCallback(async (rgba: Uint8Array, label: string) => {
-    const lm = deps.layerManagerRef.current;
-    const layer = deps.activeLayerRef.current;
-    if (!lm || !layer || layer.layerType !== 'raster') return;
-    const beforeTiles = await deps.snapshotLayerTiles(layer);
-    const afterTiles = fullRgbaToTiles(rgba, deps.canvasWidth, deps.canvasHeight, deps.tileSize(), true);
-    lm.applyTiles(layer.id, afterTiles);
-    deps.scopedUndoRef.current?.push({
-      opId: `op_paint_adj_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-      userId: deps.userRef.current?.id || 'guest',
-      layerId: layer.id,
-      opType: 'STROKE',
-      beforeTiles,
-      afterTiles,
-      timestamp: Date.now(),
-      desc: label,
-    });
-    deps.commitTilePatch(layer.id, afterTiles, false, label);
-    deps.updateUndoRedoState();
-  }, [deps]);
+  const colorizeLayer = useCallback(async (
+    lineartId: string, name: string, job: Pick<Extract<PixelJob, { type: 'colorize' }>, 'strokes' | 'options'>, options: PixelTaskOptions,
+  ) => {
+    const pixels = await readLayerRgba(lineartId);
+    if (!pixels) throw new Error('not_raster');
+    const [filled] = await runPixelJobInWorker({ type: 'colorize', pixels, width: deps.canvasWidth, height: deps.canvasHeight, ...job }, options);
+    await addLayerWithPixels(name, filled, { below: lineartId }, name);
+  }, [addLayerWithPixels, deps, readLayerRgba]);
 
   const captureSnapshot = useCallback(async (name: string) => {
     const { items, url } = await refreshLivePreview(true);
@@ -453,17 +458,20 @@ export function useM4ToolsBridge(deps: UseM4ToolsBridgeDeps) {
     await refreshLivePreview();
   }, [deps, refreshLivePreview]);
 
-  const splitActiveLayerChannels = useCallback(async (mode: ChannelSplitMode) => {
+  const splitActiveLayerChannels = useCallback(async (mode: ChannelSplitMode, options: PixelTaskOptions) => {
     const layer = deps.activeLayerRef.current;
-    if (!layer || layer.layerType !== 'raster') return;
-    const rgba = await readLayerRgba(layer.id);
-    if (!rgba) return;
-    const parts = splitRgbaIntoChannels(rgba, deps.canvasWidth, deps.canvasHeight, mode);
-    for (const part of parts) {
-      const label = `${layer.name} [${part.key.toUpperCase()}]`;
-      await createColorizedLayer(label, part.rgba, deps.canvasWidth, deps.canvasHeight, layer.id);
+    const pixels = layer?.layerType === 'raster' ? await readLayerRgba(layer.id) : null;
+    if (!layer || !pixels) throw new Error('not_raster');
+    const parts = await runPixelJobInWorker({ type: 'split', pixels, mode, width: deps.canvasWidth, height: deps.canvasHeight }, options);
+    const groupId = `op_split_channels_${crypto.randomUUID()}`;
+    const desc = `${layer.name} → ${CHANNEL_KEYS[mode].map((key) => key.toUpperCase()).join(' ')}`;
+    let above = layer.id;
+    for (const [i, part] of parts.entries()) {
+      const created = await addLayerWithPixels(`${layer.name} [${CHANNEL_KEYS[mode][i].toUpperCase()}]`, part, { above }, desc, groupId);
+      if (!created) throw new Error('layer_not_created');
+      above = created.id;
     }
-  }, [createColorizedLayer, deps, readLayerRgba]);
+  }, [addLayerWithPixels, deps, readLayerRgba]);
 
   const mergeChannelsIntoLayer = useCallback(async (
     mode: 'rgba' | 'cmyk',
@@ -477,26 +485,15 @@ export function useM4ToolsBridge(deps: UseM4ToolsBridgeDeps) {
       y?: string;
       k?: string;
     },
+    options: PixelTaskOptions,
   ) => {
     const readOpt = async (id?: string) => (id ? await readLayerRgba(id) : null);
-    const merged = mergeChannelsToRgba(
-      {
-        mode,
-        r: await readOpt(sources.r),
-        g: await readOpt(sources.g),
-        b: await readOpt(sources.b),
-        a: await readOpt(sources.a),
-        c: await readOpt(sources.c),
-        m: await readOpt(sources.m),
-        y: await readOpt(sources.y),
-        k: await readOpt(sources.k),
-      },
-      deps.canvasWidth,
-      deps.canvasHeight,
-    );
-    const anchorId = deps.activeLayerRef.current?.id ?? '';
-    await createColorizedLayer(`Merged ${mode.toUpperCase()}`, merged, deps.canvasWidth, deps.canvasHeight, anchorId);
-  }, [createColorizedLayer, deps, readLayerRgba]);
+    const read: Record<string, Uint8Array | null> = {};
+    for (const [key, id] of Object.entries(sources)) read[key] = await readOpt(id);
+    const [merged] = await runPixelJobInWorker({ type: 'merge', mode, sources: read, width: deps.canvasWidth, height: deps.canvasHeight }, options);
+    const name = `Merged ${mode.toUpperCase()}`;
+    await addLayerWithPixels(name, merged, { above: deps.activeLayerRef.current?.id ?? '' }, name);
+  }, [addLayerWithPixels, deps, readLayerRgba]);
 
   const saveLayerFilterMasks = useCallback((layerId: string, masks: LayerFilterMask[]) => {
     const existing = deps.layersRef.current?.find((l) => l.id === layerId);
@@ -570,8 +567,8 @@ export function useM4ToolsBridge(deps: UseM4ToolsBridgeDeps) {
     setChannelOpsOpen,
     currentSnapshotPreview,
     readLayerRgba,
-    createColorizedLayer,
-    commitActiveLayerRgba,
+    colorizeLayer,
+    applyPixelJob,
     captureSnapshot,
     restoreSnapshot,
     splitActiveLayerChannels,

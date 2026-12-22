@@ -14,6 +14,8 @@ export interface SmartPatchOptions {
   searchRadius?: number;
   /** Soft edge blend radius at the mask perimeter in px (0..6, default 2) */
   featherRadius?: number;
+  /** Share done, 0..1 */
+  onProgress?: (done: number) => void;
 }
 
 const clampInt = (v: number, lo: number, hi: number): number =>
@@ -21,7 +23,7 @@ const clampInt = (v: number, lo: number, hi: number): number =>
 
 /**
  * Inpaints masked pixels (mask[i] > 127) using surrounding unmasked texture.
- * Returns a new Uint8Array of straight RGBA pixels with identical dimensions.
+ * Takes premultiplied RGBA (as layer tiles hold it) and returns a new buffer of the same kind and size.
  */
 export function smartPatchInpaint(
   rgba: Uint8Array,
@@ -146,7 +148,9 @@ export function smartPatchInpaint(
   const maxIterations = Math.min(4000, Math.ceil(unknownLeft / Math.max(1, patchRadius)) + 64);
   const patchStep = patchRadius >= 5 ? 2 : 1;
 
+  const toFill = unknownLeft;
   for (let iter = 0; iter < maxIterations && unknownLeft > 0; iter++) {
+    if (iter % 16 === 0) options.onProgress?.(1 - unknownLeft / toFill);
     // Pick highest-priority frontier pixel (most known neighbors + strongest boundary contrast)
     let bestIdx = -1;
     let bestScore = -1;

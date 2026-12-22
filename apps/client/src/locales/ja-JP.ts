@@ -6110,6 +6110,8 @@ export const jaJP: Translations = {
     bakeNeedsRaster: "ラスタライズできるのはラスターレイヤーだけです。フォルダー、テキスト、ベクター、3D レイヤーは「マスク設定のみ保存」を使ってください",
     bakeLocked: "このレイヤーはロック中か編集権限がないため、表示のみです",
     bakeFailed: "ラスタライズは完了せず、レイヤーは変わっていません：{reason}",
+    taskFailed: "完了せず、レイヤーは変わっていません：{reason}",
+    layerLocked: "このレイヤーはロック中か、編集権限がありません",
     maskLoading: "このマスクの塗りはまだダウンロード中です。届いたら塗れます",
     maskSaveFailed: "マスクを保存できませんでした。もう一度お試しください：{reason}",
     layerSaveFailed: "レイヤー設定を保存できませんでした：{reason}",

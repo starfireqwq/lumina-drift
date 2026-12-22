@@ -181,7 +181,7 @@ export function planFolderFilterMasks(layers: readonly LayerModel[]): { layers: 
 }
 
 /** Everything inside a folder (layers and masks) with the folder itself plain, ready to be merged */
-function folderContent(folder: LayerModel, layers: readonly LayerModel[]): LayerModel[] {
+export function folderContent(folder: LayerModel, layers: readonly LayerModel[]): LayerModel[] {
   const ids = new Set([folder.id]);
   for (let size = 0; size !== ids.size;) {
     size = ids.size;

@@ -6109,6 +6109,8 @@ export const enUS: Translations = {
     bakeNeedsRaster: "Only raster layers can be baked. For folders, text, vector and 3D layers, use \"Save Mask Stack Only\".",
     bakeLocked: "This layer is locked or you cannot edit it, so it is view only",
     bakeFailed: "Baking did not finish and the layer is unchanged: {reason}",
+    taskFailed: "Not finished, and the layer is unchanged: {reason}",
+    layerLocked: "this layer is locked or you cannot edit it",
     maskLoading: "The painted part of this mask is still downloading. You can paint once it arrives.",
     maskSaveFailed: "The mask was not saved. Please try again: {reason}",
     layerSaveFailed: "The layer settings were not saved: {reason}",
