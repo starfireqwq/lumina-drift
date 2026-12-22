@@ -14,6 +14,9 @@ import {
   canEditRoomCollab,
   canManageRoomCollab,
   canUserPerformLayerAction,
+  normalizeRoom3DMessage,
+  type Room3DAnswer,
+  ROOM_SCENE3D_MAX_CHARS,
   CanvasGridConfig,
   CanvasModel,
   CanvasRole,
@@ -65,6 +68,7 @@ import {
   CHAT_ATTACHMENT_MAX_BYTES,
   CHAT_TEXT_MAX,
 } from '@atelier/shared';
+import { answerRoom3D, readRoomScene3D, saveRoomScene3D } from '../services/room-3d.service';
 import { getCanvasById, getCanvasMembership, incrementCanvasSeq } from '../services/canvas.service';
 import {
   claimLayer,
@@ -148,11 +152,6 @@ const MAX_GUEST_BINARY_PACKET_BYTES = 256 * 1024;
 /** Anonymous guests may share smaller layer pictures than signed-in painters */
 const MAX_GUEST_CHAT_ATTACHMENT_BYTES = 256 * 1024;
 
-/** Shared 3D scenes kept in memory at most (oldest dropped; members still have their own copy) */
-const MAX_ROOM_SCENES3D = 500;
-/** Biggest shared 3D scene accepted (JSON characters), same as the client's limit */
-const SCENE3D_MAX_CHARS = 256 * 1024;
-
 function normalizeScene3DUpdate(data: unknown): { canvasId: string; scene: Record<string, unknown> } | null {
   if (!data || typeof data !== 'object') return null;
   const { canvasId, scene } = data as { canvasId?: unknown; scene?: unknown };
@@ -161,7 +160,7 @@ function normalizeScene3DUpdate(data: unknown): { canvasId: string; scene: Recor
   const objects = (scene as { objects?: unknown }).objects;
   if (!Array.isArray(objects) || objects.length > 200) return null;
   try {
-    if (JSON.stringify(scene).length > SCENE3D_MAX_CHARS) return null;
+    if (JSON.stringify(scene).length > ROOM_SCENE3D_MAX_CHARS) return null;
   } catch {
     return null;
   }
@@ -177,12 +176,12 @@ export class RealtimeRoomManager {
     chatAttachment: SlidingWindowRateLimiter;
     laser: TokenBucketRateLimiter;
     scene3d: TokenBucketRateLimiter;
+    room3d: TokenBucketRateLimiter;
     nextBinaryWarningAt: number;
   }>();
   // canvasId -> Map<socketId, RoomMemberInfo>
   private roomMembers = new Map<string, Map<string, RoomMemberInfo>>();
   // canvasId -> the room's shared 3D reference scene (objects, camera, light; never model files)
-  private roomScenes3d = new Map<string, unknown>();
   // canvasId -> Map<stickerId, CanvasSticker>
   private canvasStickers = new Map<string, Map<string, CanvasSticker>>();
   // canvasId -> Set<socketId> of users currently in WebRTC Voice Room
@@ -290,6 +289,7 @@ export class RealtimeRoomManager {
         chatAttachment: new SlidingWindowRateLimiter({ windowMs: 60_000, max: 6, maxKeys: 1 }),
         laser: new TokenBucketRateLimiter({ capacity: 40, refillPerSecond: 30 }),
         scene3d: new TokenBucketRateLimiter({ capacity: 30, refillPerSecond: 15 }),
+        room3d: new TokenBucketRateLimiter({ capacity: 160, refillPerSecond: 40 }),
         nextBinaryWarningAt: 0,
       });
       const user = socket.data.user as UserPayload;
@@ -652,13 +652,28 @@ export class RealtimeRoomManager {
         if (!packet || !socket.rooms.has(`canvas_${packet.canvasId}`)) return;
         if (this.isCanvasReadOnly(socket, packet.canvasId)) return;
         if (!this.socketLimits.get(socket.id)?.scene3d.consume()) return;
-        this.roomScenes3d.delete(packet.canvasId);
-        this.roomScenes3d.set(packet.canvasId, packet.scene);
-        if (this.roomScenes3d.size > MAX_ROOM_SCENES3D) {
-          const oldest = this.roomScenes3d.keys().next().value;
-          if (oldest !== undefined) this.roomScenes3d.delete(oldest);
-        }
+        saveRoomScene3D(packet.canvasId, packet.scene);
         socket.to(`canvas_${packet.canvasId}`).emit('scene3d_state', { canvasId: packet.canvasId, scene: packet.scene });
+      });
+
+      // 3D layers and paint on 3D objects (room-3d.ts): the answer tells the painter what became of it
+      socket.on('room_3d', (data: { canvasId: string; msg: unknown }, ack?: (answer: Room3DAnswer) => void) => {
+        if (typeof ack !== 'function') return;
+        const msg = data && typeof data === 'object' && typeof data.canvasId === 'string' && socket.rooms.has(`canvas_${data.canvasId}`)
+          ? normalizeRoom3DMessage(data.msg) : null;
+        if (!msg) return ack({ ok: false, why: 'denied' });
+        const cost = msg.t === 'paint' ? 1 + msg.data.length / 65_536 : msg.t === 'get' ? 4 : 1;
+        if (!this.socketLimits.get(socket.id)?.room3d.consume(cost)) return ack({ ok: false, why: 'later' });
+        try {
+          const changes = msg.t === 'layer' || msg.t === 'paint';
+          if (changes && !this.mayEdit3D(socket, data.canvasId, msg.layerId)) return ack({ ok: false, why: 'denied' });
+          const answer = answerRoom3D(data.canvasId, msg);
+          if (changes && answer.ok) socket.to(`canvas_${data.canvasId}`).emit('room_3d', { canvasId: data.canvasId, msg });
+          ack(answer);
+        } catch (err) {
+          console.error('[Room 3D] message failed:', err);
+          ack({ ok: false, why: 'denied' });
+        }
       });
 
       // M2 laser pointer: a fading trail other painters see; never stored, never part of undo
@@ -784,7 +799,7 @@ export class RealtimeRoomManager {
     }
 
     // The room's 3D reference scene (null: none yet, the joiner's own scene seeds it)
-    socket.emit('scene3d_state', { canvasId, scene: this.roomScenes3d.get(canvasId) ?? null });
+    socket.emit('scene3d_state', { canvasId, scene: readRoomScene3D(canvasId) });
 
     // Sync active stickers for this canvas
     const stickersMap = this.canvasStickers.get(canvasId);
@@ -1038,6 +1053,17 @@ export class RealtimeRoomManager {
 
   private isCanvasReadOnly(socket: Socket, canvasId: string): boolean {
     return isSocketCanvasReadOnly(socket, canvasId);
+  }
+
+  /** The canvas's own 3D scene is open to every painter, a 3D layer to those who may draw on it */
+  private mayEdit3D(socket: Socket, canvasId: string, layerId: string | null): boolean {
+    if (this.isCanvasReadOnly(socket, canvasId)) return false;
+    if (layerId === null) return true;
+    const layer = getLayerById(layerId);
+    if (!layer || layer.canvasId !== canvasId || layer.layerType !== 'scene3d') return false;
+    const user = socket.data.user as UserPayload;
+    return canUserPerformLayerAction({ user, canvasMember: getCanvasMembership(canvasId, user.id), layer,
+      layerPermission: getLayerPermissionForUser(layer.id, user.id) }, 'draw').allowed;
   }
 
   private handleReleaseLayer(socket: Socket, data: { canvasId: string; layerId: string }) {
@@ -1716,7 +1742,6 @@ export class RealtimeRoomManager {
     this.io.in(`canvas_${canvasId}`).socketsLeave(`canvas_${canvasId}`);
     this.roomMembers.delete(canvasId);
     this.canvasStickers.delete(canvasId);
-    this.roomScenes3d.delete(canvasId);
     this.voiceRooms.delete(canvasId);
     this.roomFollowTargets.delete(canvasId);
     this.roomLatestCameras.delete(canvasId);

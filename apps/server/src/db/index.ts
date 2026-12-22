@@ -311,5 +311,22 @@ export function initDatabase() {
       created_at INTEGER NOT NULL,
       PRIMARY KEY (canvas_id, hash)
     );
+    -- The room's 3D: kind 'scene' (the canvas's own), 'layer' (a 3D layer's scene), 'paint' (what is known of an object's paint)
+    CREATE TABLE IF NOT EXISTS canvas_3d (
+      canvas_id  TEXT NOT NULL REFERENCES canvases(id) ON DELETE CASCADE,
+      kind       TEXT NOT NULL,
+      id         TEXT NOT NULL,
+      data       TEXT NOT NULL,
+      updated_at INTEGER NOT NULL,
+      PRIMARY KEY (canvas_id, kind, id)
+    );
+    -- The paint itself, in squares (room-3d.ts in @atelier/shared)
+    CREATE TABLE IF NOT EXISTS canvas_3d_squares (
+      canvas_id  TEXT NOT NULL REFERENCES canvases(id) ON DELETE CASCADE,
+      object_id  TEXT NOT NULL,
+      square     INTEGER NOT NULL,
+      data       BLOB NOT NULL,
+      PRIMARY KEY (canvas_id, object_id, square)
+    );
   `);
 }

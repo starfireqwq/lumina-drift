@@ -20,6 +20,7 @@ const tests = [
   'test-v16-phase3-timer-poll',
   'test-v16-b3-chat-attachment-laser',
   'test-scene3d-sync',
+  'test-room-3d',
   'canvas-groups.check',
   'capsule-restore.check',
   'share-preview.check',

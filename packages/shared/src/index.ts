@@ -94,6 +94,7 @@ export * from './canvas/paper-tile';
 export * from './canvas/filter-mask';
 export * from './canvas/filter-mask-render';
 export * from './canvas/layer-attachments';
+export * from './canvas/room-3d';
 export * from './canvas/sha256';
 export * from './layers/layer-comps';
 export * from './canvas/layer-tree';
