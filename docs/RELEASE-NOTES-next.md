@@ -74,6 +74,14 @@
 - **專案選區**：每張畫布可以存 64 個選區，能命名、排序，載入時可選新選區、加選、減選或交集，也會跟著 .lumina 檔案。之前存的選區會自動搬過來。
 - **快速遮色片支援筆壓**：輕畫細、重畫粗，髮絲邊緣更好修；細線邊緣也更平滑。
 
+### 9. 圖層樣式
+- **五種新樣式**：內陰影、內發光、斜面與浮雕、漸層疊加、圖樣疊加，連同原本的外框、陰影、發光與顏色，都在「圖層屬性」的「樣式」分頁，圖層與資料夾都能用。
+- **共用光源**：轉一次光源，畫布上跟著它的陰影和立體效果會一起轉。
+- **漸層直接在畫布上拖**：可加 16 個顏色，有直線、圓形與橢圓；圖樣有內建花紋、紙紋，也能匯入自己的圖片。
+- **樣式預設**：內建八組（金箔、果凍、霓虹、貼紙等），可以存自己的樣式、匯出成檔案，或複製後一次貼到多個圖層。
+- PSD 會把放得進去的樣式存成可編輯的樣式，其餘直接畫進像素，匯出前會列出是哪些圖層。
+- 修正集中線等即時填充圖層的控制點沒有對準畫布的問題。
+
 ## 简体中文
 
 ### 1. 界面照你的方式摆
@@ -145,6 +153,14 @@
 - **交集**：所有选取工具都多了“交集”，只留下重叠的部分，按住 Shift + Alt 也可以；光标旁会显示现在是加选、减选还是交集。
 - **项目选区**：每张画布可以保存 64 个选区，能命名、排序，载入时可选新选区、加选、减选或交集，也会跟着 .lumina 文件。之前保存的选区会自动搬过来。
 - **快速蒙版支持笔压**：轻画细、重画粗，发丝边缘更好修；细线边缘也更平滑。
+
+### 9. 图层样式
+- **五种新样式**：内阴影、内发光、斜面与浮雕、渐变叠加、图案叠加，连同原本的外框、阴影、发光与颜色，都在“图层属性”的“样式”分页，图层与文件夹都能用。
+- **共用光源**：转一次光源，画布上跟随它的阴影和立体效果会一起转。
+- **渐变直接在画布上拖**：可加 16 个颜色，有直线、圆形与椭圆；图案有内置花纹、纸纹，也能导入自己的图片。
+- **样式预设**：内置八组（金箔、果冻、霓虹、贴纸等），可以保存自己的样式、导出成文件，或复制后一次粘贴到多个图层。
+- PSD 会把放得进去的样式存成可编辑的样式，其余直接画进像素，导出前会列出是哪些图层。
+- 修复集中线等实时填充图层的控制点没有对准画布的问题。
 
 ## English
 
@@ -218,6 +234,14 @@
 - **Project selections**: save up to 64 selections per canvas, name and reorder them, and load them as new, add, subtract or intersect. They travel in the .lumina file, and selections you saved before move over by themselves.
 - **Pen pressure in Quick Mask**: press lightly for a thin line and harder for a thick one, which makes edges like hair easier to refine. Thin lines are smoother too.
 
+### 9. Layer styles
+- **Five new effects**: inner shadow, inner glow, bevel and emboss, gradient overlay and pattern overlay join border, shadow, glow and color in the Style tab of Layer Properties, for layers and folders alike.
+- **Shared light**: turn the light once and every shadow and bevel that follows it turns too.
+- **Aim gradients on the canvas**: up to 16 colors, straight, round or oval. Patterns come as built-in shapes, paper textures or your own picture.
+- **Style presets**: eight to start from (gold foil, jelly, neon, sticker and more). Save your own, export them as a file, or copy a style and paste it onto many layers at once.
+- A PSD keeps the styles it has a place for editable. The rest is drawn into the pixels, and the export window lists those layers first.
+- Fixed: the handles of live fill layers such as focus lines did not line up with the canvas.
+
 ## 日本語
 
 ### 1. 画面を自分好みに配置
@@ -289,3 +313,11 @@
 - **共通部分**：すべての選択ツールで、重なった部分だけを残せます。Shift + Alt を押しながらでも使え、追加・除外・共通のどれかがカーソルに表示されます。
 - **プロジェクトの選択範囲**：キャンバスごとに 64 個まで保存でき、名前や順番を変えられます。新規・追加・除外・共通を選んで読み込め、.lumina ファイルにも入ります。以前に保存した選択範囲は自動で移ります。
 - **クイックマスクが筆圧に対応**：軽く描くと細く、強く描くと太くなり、髪の毛のような境界も整えやすくなりました。細い線の縁も滑らかです。
+
+### 9. レイヤースタイル
+- **5 つの新しい効果**：シャドウ（内側）、光彩（内側）、ベベルとエンボス、グラデーション、パターンが加わり、境界・影・光彩・色と一緒に「レイヤープロパティ」の「スタイル」タブで、レイヤーにもフォルダにも使えます。
+- **共通の光源**：光源を一度回すと、それに合わせた影と立体の効果がまとめて回ります。
+- **グラデーションはキャンバス上で調整**：最大 16 色、直線・円・楕円。パターンは内蔵の模様、紙の質感、自分の画像から選べます。
+- **スタイルプリセット**：金箔、ゼリー、ネオン、シールなど 8 種類を内蔵。自分のスタイルを保存してファイルに書き出したり、コピーして複数のレイヤーに一度に貼り付けたりできます。
+- PSD は収まるスタイルを編集できるまま保存し、残りは画素に描き込みます。書き出し前に対象のレイヤーが表示されます。
+- 集中線などのライブ塗りつぶしレイヤーで、操作点がキャンバスとずれる問題を修正しました。
