@@ -20,6 +20,7 @@ import {
 import { getBrushExperienceState } from './brushExperiencePrefs';
 import { LayerManager, type BrushTarget, type StrokeInk } from './LayerManager';
 import { FLOATS_PER_DAB, RawPoint, StrokeWorkerEngine, type WorkerBrushConfig } from '../workers/stroke.worker';
+import { penTwist } from './input/androidNativeBridge';
 import { RulerManager } from './RulerManager';
 import { isAndroidInputHost, startTabletStroke, type TabletMotion, type TabletPoint, type TabletStroke } from './tabletInput';
 import {
@@ -724,7 +725,7 @@ export class StrokePipeline {
       pressure,
       tiltX: initial.tiltX,
       tiltY: initial.tiltY,
-      twist: initial.twist,
+      twist: penTwist(initial),
       time,
     };
     const springCfg = props.engineV3?.dynamicSpring;
@@ -903,7 +904,7 @@ export class StrokePipeline {
           pressure: this.eraserProps && !tablet.isPen && !tablet.isTouchSimulated ? 1 : pressure,
           tiltX: ev.tiltX,
           tiltY: ev.tiltY,
-          twist: ev.twist,
+          twist: penTwist(ev),
           time,
         };
       });
@@ -1161,7 +1162,7 @@ export class StrokePipeline {
           pressure: endPressure,
           tiltX: e.tiltX,
           tiltY: e.tiltY,
-          twist: e.twist,
+          twist: penTwist(e),
           time: Math.max(this.lastEventTime + 1, eventTime(e)),
         };
       }
@@ -1172,7 +1173,7 @@ export class StrokePipeline {
         pressure: releasePressure ?? tablet.pressure(e).normalized,
         tiltX: e.tiltX,
         tiltY: e.tiltY,
-        twist: e.twist,
+        twist: penTwist(e),
         time: Math.max(this.lastEventTime + 1, eventTime(e)),
       };
     }

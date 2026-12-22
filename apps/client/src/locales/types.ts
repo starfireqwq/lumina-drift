@@ -5132,6 +5132,7 @@ export interface Translations {
     usbDialConnected: string;
     searchActionPlaceholder: string;
     noMatchingActions: string;
+    penButtons: Record<'primary' | 'secondary' | 'tertiary' | 'tail' | 'spotlight' | 'doubleTap', string>;
   };
   layerComps: {
     title: string;

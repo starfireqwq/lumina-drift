@@ -279,6 +279,7 @@ import {
   type MaterialItem,
 } from '../services/materialLibrary';
 import { GamepadLayer } from './gamepad/GamepadLayer';
+import { penTwist } from '../engine/input/androidNativeBridge';
 import { TabletExpressKeysLayer } from './tablet/TabletExpressKeysLayer';
 import { playWorkspaceEntrance } from './workspace/workspaceEntrance';
 import type { ToolContext } from './workspace/tools/toolContext';
@@ -2459,7 +2460,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       showTilt: exp.cursorShowTilt,
       tiltX: pe?.tiltX ?? 0,
       tiltY: pe?.tiltY ?? 0,
-      twist: pe?.twist ?? 0,
+      twist: pe ? penTwist(pe) : 0,
       strokeAngleRad,
       angleMode: curProps?.angleMode,
     });

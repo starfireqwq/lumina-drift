@@ -5378,7 +5378,7 @@ export const zhTW: Translations = {
   },
   expressKeys: {
     title: "外接電繪板側面按鍵與滾輪",
-    desc: "點擊偵測後按下電繪螢幕／數位板的側面按鍵或撥動滾輪，即可將該硬體訊號自由綁定為任意快捷鍵動作（支援 Android／DeX 與桌面端）。",
+    desc: "點擊偵測後按下電繪螢幕／數位板的側面按鍵或撥動滾輪，即可將該硬體訊號自由綁定為任意快捷鍵動作（支援 Android／DeX 與桌面端），手寫筆的按鍵也可以。",
     enabled: "啟用外接電繪板快捷鍵",
     captureButton: "偵測側面按鍵／滾輪",
     capturing: "請現在按下側面按鍵或撥動滾輪…",
@@ -5395,6 +5395,7 @@ export const zhTW: Translations = {
     usbDialConnected: "已連接 USB 滾輪（{device}）",
     searchActionPlaceholder: "搜尋快捷鍵動作（如：筆刷、縮放、復原）…",
     noMatchingActions: "找不到符合的快捷鍵動作",
+    penButtons: { primary: '筆的主按鍵', secondary: '筆的第二按鍵', tertiary: '筆的第三按鍵', tail: '筆尾按鍵', spotlight: '筆的聚光鍵', doubleTap: '連按兩下' },
   },
   layerComps: {
     title: "圖層組合",

@@ -5378,7 +5378,7 @@ export const zhCN: Translations = {
   },
   expressKeys: {
     title: "外接数位板侧面按键与滚轮",
-    desc: "点击检测后按下数位屏／数位板的侧面按键或拨动滚轮，即可将该硬件信号自由绑定为任意快捷键动作（支持 Android／DeX 与桌面端）。",
+    desc: "点击检测后按下数位屏／数位板的侧面按键或拨动滚轮，即可将该硬件信号自由绑定为任意快捷键动作（支持 Android／DeX 与桌面端），手写笔的按键也可以。",
     enabled: "启用外接数位板快捷键",
     captureButton: "检测侧面按键／滚轮",
     capturing: "请现在按下侧面按键或拨动滚轮…",
@@ -5395,6 +5395,7 @@ export const zhCN: Translations = {
     usbDialConnected: "已连接 USB 滚轮（{device}）",
     searchActionPlaceholder: "搜索快捷键动作（如：笔刷、缩放、撤销）…",
     noMatchingActions: "找不到匹配的快捷键动作",
+    penButtons: { primary: '笔的主按键', secondary: '笔的第二按键', tertiary: '笔的第三按键', tail: '笔尾按键', spotlight: '笔的聚光键', doubleTap: '连按两下' },
   },
   layerComps: {
     title: "图层组合",

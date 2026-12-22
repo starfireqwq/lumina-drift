@@ -5378,7 +5378,7 @@ export const enUS: Translations = {
   },
   expressKeys: {
     title: "External Tablet Express Keys & Dials",
-    desc: "Click detect and press a side express key or turn a dial on your pen display/tablet to bind it to any shortcut action (works on Android/DeX and desktop).",
+    desc: "Click detect and press a side express key or turn a dial on your pen display/tablet to bind it to any shortcut action (works on Android/DeX and desktop). The pen’s own buttons work too.",
     enabled: "Enable external tablet express keys",
     captureButton: "Detect express key / dial",
     capturing: "Press a side key or turn a dial now…",
@@ -5395,6 +5395,7 @@ export const enUS: Translations = {
     usbDialConnected: "USB dial connected ({device})",
     searchActionPlaceholder: "Search actions (e.g. brush, zoom, undo)…",
     noMatchingActions: "No matching actions",
+    penButtons: { primary: 'Pen main button', secondary: 'Pen second button', tertiary: 'Pen third button', tail: 'Pen tail button', spotlight: 'Pen spotlight button', doubleTap: 'double tap' },
   },
   layerComps: {
     title: "Layer comps",

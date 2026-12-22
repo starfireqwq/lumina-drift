@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react';
+import type { NativeStylusActionEvent } from './androidNativeBridge';
 
 export interface ExpressKeyBinding {
   id: string;
@@ -176,6 +177,34 @@ export function signalFromKeyboardEvent(ev: Pick<KeyboardEvent, 'key' | 'code' |
     label,
     repeat: ev.repeat ? 1 : 0,
   };
+}
+
+const PEN_BUTTONS = ['primary', 'secondary', 'tertiary', 'tail', 'spotlight'] as const;
+export type PenButtonLabels = Record<(typeof PEN_BUTTONS)[number] | 'doubleTap', string>;
+
+/** What the pen's buttons do until the person picks something else */
+const PEN_DEFAULTS: Record<string, string> = {
+  'pen:primary:double': 'tool_eraser',
+  'pen:secondary': 'action_undo',
+  'pen:tail': 'tool_eraser',
+};
+
+/** A press of a button on the pen itself, as the same kind of signal a tablet's side key sends */
+export function signalFromStylusAction(ev: Pick<NativeStylusActionEvent, 'button' | 'phase' | 'keyCode'>, labels: PenButtonLabels): HardwareKeySignal | null {
+  if (ev.phase === 'up' || !PEN_BUTTONS.includes(ev.button)) return null;
+  const twice = ev.phase === 'double_tap';
+  return {
+    id: `pen:${ev.button}${twice ? ':double' : ''}`,
+    kind: 'key',
+    label: twice ? `${labels[ev.button]} · ${labels.doubleTap}` : labels[ev.button],
+    keyCode: ev.keyCode,
+  };
+}
+
+/** Lists a pen button in the settings the first time it is pressed, with its usual action */
+export function rememberPenButton(sig: HardwareKeySignal) {
+  if (!sig.id.startsWith('pen:') || cached.bindings.some((b) => b.id === sig.id)) return;
+  upsertExpressKeyBinding({ id: sig.id, label: sig.label, kind: sig.kind, actionId: PEN_DEFAULTS[sig.id] ?? '' });
 }
 
 export function signalFromWheelEvent(ev: Pick<WheelEvent, 'deltaX' | 'deltaY'>): HardwareKeySignal | null {

@@ -5379,7 +5379,7 @@ export const jaJP: Translations = {
   },
   expressKeys: {
     title: "外付け液タブ・ペンタブ側面キー／ダイヤル",
-    desc: "検出を押してから液タブ／ペンタブの側面ボタンやダイヤルを操作すると、任意のショートカット動作に割り当てられます（Android／DeX・デスクトップ対応）。",
+    desc: "検出を押してから液タブ／ペンタブの側面ボタンやダイヤルを操作すると、任意のショートカット動作に割り当てられます（Android／DeX・デスクトップ対応）。ペン本体のボタンも使えます。",
     enabled: "外付けタブレットのショートカットを有効化",
     captureButton: "側面キー／ダイヤルを検出",
     capturing: "側面キーを押すかダイヤルを回してください…",
@@ -5396,6 +5396,7 @@ export const jaJP: Translations = {
     usbDialConnected: "USB ダイヤル接続済み（{device}）",
     searchActionPlaceholder: "動作を検索（例：ブラシ、ズーム、取り消し）…",
     noMatchingActions: "一致する動作がありません",
+    penButtons: { primary: 'ペンのメインボタン', secondary: 'ペンの2番目のボタン', tertiary: 'ペンの3番目のボタン', tail: 'ペンの後端ボタン', spotlight: 'ペンのスポットライトボタン', doubleTap: '2回押し' },
   },
   layerComps: {
     title: "レイヤーカンプ",

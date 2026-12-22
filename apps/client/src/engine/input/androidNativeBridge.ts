@@ -91,6 +91,11 @@ export function getLatestStylusBarrelDeg(): number {
   return latestBarrelDeg;
 }
 
+/** The pen's barrel rotation: what the browser reports, else what the Android app last sent */
+export function penTwist(ev: { twist?: number; pointerType?: string }): number {
+  return ev.twist || (ev.pointerType === 'pen' ? latestBarrelDeg : 0);
+}
+
 export function subscribeNativeStylusAction(handler: (ev: NativeStylusActionEvent) => void): () => void {
   if (typeof window === 'undefined') return () => {};
   const wrapped = (event: Event) => {

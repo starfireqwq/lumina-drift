@@ -1,8 +1,12 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useI18n } from '../../context/I18nContext';
+import { subscribeNativeStylusAction, subscribeNativeStylusBarrel } from '../../engine/input/androidNativeBridge';
 import { ShortcutManager } from '../../engine/ShortcutManager';
 import {
   findExpressKeyBinding,
+  getExpressKeySettings,
+  rememberPenButton,
+  signalFromStylusAction,
   HARDWARE_KEY_EVENT,
   isExpressKeyCaptureActive,
   signalFromKeyboardEvent,
@@ -69,9 +73,21 @@ export const TabletExpressKeysLayer: React.FC = () => {
       showFeedback(binding.label, binding.actionId);
     };
 
+    // The pen's own buttons join the tablet's side keys, also while the settings wait for a key
+    const forgetPen = subscribeNativeStylusAction((ev) => {
+      const sig = signalFromStylusAction(ev, t.expressKeys.penButtons);
+      if (!sig) return;
+      rememberPenButton(sig);
+      settingsRef.current = getExpressKeySettings();
+      window.dispatchEvent(new CustomEvent(HARDWARE_KEY_EVENT, { detail: sig }));
+    });
+    const forgetBarrel = subscribeNativeStylusBarrel(() => {}); // keeps the angle penTwist() reads
+
     window.addEventListener(HARDWARE_KEY_EVENT, onHardwareKey);
     window.addEventListener('keydown', onKeyDown, true);
     return () => {
+      forgetPen();
+      forgetBarrel();
       window.removeEventListener(HARDWARE_KEY_EVENT, onHardwareKey);
       window.removeEventListener('keydown', onKeyDown, true);
       if (toastTimer.current) clearTimeout(toastTimer.current);
