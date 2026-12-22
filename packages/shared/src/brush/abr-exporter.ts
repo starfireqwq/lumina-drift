@@ -304,12 +304,13 @@ function brushDescriptor(
       bounded(props.roundness, 1, 0.1, 1), spacing, hardness),
     Spcn: percent(spacing),
     useBrushSize: true,
-    useTipDynamics: active(sizeControl) || angleControl !== 0 || active(dynamics.angle) || minimum > 0,
+    useTipDynamics: active(sizeControl) || angleControl !== 0 || active(dynamics.angle) || active(dynamics.roundness) || minimum > 0,
     minimumDiameter: percent(minimum),
     szVr: variation(sizeControl),
     angleDynamics: variation(dynamics.angle, angleControl),
-    roundnessDynamics: variation(),
-    minimumRoundness: percent(1),
+    roundnessDynamics: active(dynamics.roundness) ? variation({ ...dynamics.roundness, min: 0 }) : variation(),
+    minimumRoundness: percent(active(dynamics.roundness)
+      ? fraction(dynamics.roundness?.min) * bounded(props.roundness, 1, 0.1, 1) : 1),
     tiltScale: percent(tiltSize),
     usePaintDynamics: active(dynamics.opacity) || active(dynamics.flow)
       || fraction(dynamics.opacity?.min) > 0 || fraction(dynamics.flow?.min) > 0,

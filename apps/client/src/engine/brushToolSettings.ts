@@ -97,6 +97,7 @@ export const eraserStrokeProperties = (props: BrushProperties): BrushProperties 
   fgBgMix: 0,
   colorDynamics: undefined,
   roundness: 1,
+  dynamics: props.dynamics && { ...props.dynamics, roundness: undefined },
   tiltSize: 0,
   wetEdges: false,
   wetEdgeStrength: 0,

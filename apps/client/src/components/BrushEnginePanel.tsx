@@ -99,6 +99,9 @@ const Pill: React.FC<{
   </button>
 );
 
+/** Where a freshly enabled roundness control starts: clearly flat, but not a hairline */
+const FLATTEST_TIP = 0.25;
+
 const readImageAsDataUrl = (file: File): Promise<string> =>
   new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -129,6 +132,7 @@ export const BrushEnginePanel: React.FC<BrushEnginePanelProps> = React.memo(({ b
     angle: { ...defaults.angle, ...p.dynamics?.angle },
     scatter: { ...defaults.scatter, ...p.dynamics?.scatter },
     colorMix: { ...defaults.colorMix, ...p.dynamics?.colorMix },
+    ...(p.dynamics?.roundness ? { roundness: p.dynamics.roundness } : {}),
     ...(p.dynamics?.velocityResponse ? { velocityResponse: p.dynamics.velocityResponse } : {}),
   };
   const velocity = { ...DEFAULT_VELOCITY_RESPONSE, ...dyn.velocityResponse };
@@ -367,6 +371,30 @@ export const BrushEnginePanel: React.FC<BrushEnginePanelProps> = React.memo(({ b
             step={0.01}
             onChange={(v) => patchChannel('size', { random: v })}
           />
+        </div>
+
+        {/* Tip roundness: flat strokes that open up with pressure, tilt or at random */}
+        <div className="space-y-1 rounded-md border border-neutral-800/80 bg-neutral-950/40 p-1.5" data-testid="dyn-roundness">
+          <div className="flex flex-wrap items-center justify-between gap-1">
+            <span className="text-[11px] text-neutral-200">{t.studio.dynRoundness}</span>
+            <div className="flex flex-wrap gap-1">
+              {(['pressure', 'tilt', 'velocity'] as const).map((source) => (
+                <Pill
+                  key={source}
+                  testId={`dyn-roundness-${source}`}
+                  active={Boolean(dyn.roundness?.[source])}
+                  label={source === 'pressure' ? t.studio.dynPressure : source === 'tilt' ? t.studio.dynTilt : t.studio.dynVelocity}
+                  onClick={() => patchChannel('roundness', { min: FLATTEST_TIP, ...dyn.roundness, [source]: !dyn.roundness?.[source] })}
+                />
+              ))}
+            </div>
+          </div>
+          {hasDynamicControl(dyn.roundness) && (
+            <Row label={t.studio.dynMin} hint="" value={dyn.roundness?.min ?? 0} min={0.05} max={1} step={0.01}
+              onChange={(v) => patchChannel('roundness', { min: v })} />
+          )}
+          <Row label={t.studio.dynRandom} hint="" value={dyn.roundness?.random ?? 0} min={0} max={1} step={0.01}
+            onChange={(v) => patchChannel('roundness', { min: FLATTEST_TIP, ...dyn.roundness, random: v })} />
         </div>
 
         {/* Angle Jitter & Scatter Pressure */}

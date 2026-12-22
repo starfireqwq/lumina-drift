@@ -50,6 +50,8 @@ export interface BrushDynamicsConfig {
   angle?: BrushDynamicChannel;
   /** Scatter amplitude modulation */
   scatter?: BrushDynamicChannel;
+  /** How flat the tip gets: multiplies the brush's roundness (min = the flattest it goes) */
+  roundness?: BrushDynamicChannel;
   /** Foreground-to-secondary color mix dynamics (pressure / tilt / velocity / random) */
   colorMix?: BrushDynamicChannel;
   /** How stroke speed is read for every velocity controller above */
@@ -400,7 +402,7 @@ export function nextStrokeVelocity(previous: number, speedPxPerMs: number, respo
 /** True when any channel listens to stroke speed */
 export function usesVelocityDynamics(cfg?: BrushDynamicsConfig | null): boolean {
   if (!cfg) return false;
-  return [cfg.size, cfg.opacity, cfg.flow, cfg.angle, cfg.scatter, cfg.colorMix].some((ch) => Boolean(ch?.velocity));
+  return [cfg.size, cfg.opacity, cfg.flow, cfg.angle, cfg.scatter, cfg.roundness, cfg.colorMix].some((ch) => Boolean(ch?.velocity));
 }
 
 /**
@@ -414,6 +416,7 @@ export function normalizeBrushDynamics(cfg?: BrushDynamicsConfig | null): BrushD
   const flow = normalizeDynamicChannel(cfg.flow);
   const angle = normalizeDynamicChannel(cfg.angle);
   const scatter = normalizeDynamicChannel(cfg.scatter);
+  const roundness = normalizeDynamicChannel(cfg.roundness);
   const colorMix = normalizeDynamicChannel(cfg.colorMix);
   const velocityResponse = normalizeVelocityResponse(cfg.velocityResponse);
   if (velocityResponse) out.velocityResponse = velocityResponse;
@@ -422,6 +425,7 @@ export function normalizeBrushDynamics(cfg?: BrushDynamicsConfig | null): BrushD
   if (flow) out.flow = flow;
   if (angle) out.angle = angle;
   if (scatter) out.scatter = scatter;
+  if (roundness) out.roundness = roundness;
   if (colorMix) out.colorMix = colorMix;
   return Object.keys(out).length > 0 ? out : undefined;
 }

@@ -102,7 +102,7 @@ const SENSOR_SOURCES: readonly SensorSourceV3[] = [
 ] as const;
 
 const SENSOR_TARGETS: readonly SensorTargetV3[] = [
-  'size', 'opacity', 'flow', 'rotation', 'scatter', 'spacing', 'smudge', 'hue',
+  'size', 'opacity', 'flow', 'rotation', 'scatter', 'spacing', 'smudge', 'hue', 'roundness',
 ] as const;
 
 export const BrushEngineV3Controls: React.FC<BrushEngineV3ControlsProps> = React.memo(({ brushProps: p, onChange }) => {
@@ -229,6 +229,7 @@ export const BrushEngineV3Controls: React.FC<BrushEngineV3ControlsProps> = React
     flow: bv3.tgtFlow,
     rotation: bv3.tgtRotation,
     scatter: bv3.tgtScatter,
+    roundness: bv3.tgtRoundness,
     spacing: bv3.tgtSpacing,
     smudge: bv3.tgtSmudge,
     hue: bv3.tgtHue,

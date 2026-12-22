@@ -19,6 +19,8 @@ import {
   blendPigmentColors,
   computeWetEdgeParams,
   evaluateColorDynamics,
+  evaluateDynamicChannel,
+  hasActiveDynamicSource,
   evaluateSensorMatrixChannel,
   generateBristleStrands,
   generateHatchSegments,
@@ -1233,7 +1235,7 @@ export class BrushRenderer {
     const chargeDepletion = localPaint ? Math.max(0, Math.min(1, props.chargeDepletion ?? 0)) : 0;
     const colorDynamics = props.colorDynamics;
     const hasColorDynamics = localPaint && hasActiveColorDynamics(colorDynamics, props);
-    if (hasColorDynamics) {
+    if (hasColorDynamics || props.dynamics?.roundness?.velocity || props.engineV3?.sensorMatrix?.roundness) {
       const now = performance.now();
       if (stroke.velocityBatchAt > 0 && now > stroke.velocityBatchAt) {
         const travelled = stroke.strokeDistancePx - stroke.velocityBatchDistance;
@@ -1246,7 +1248,8 @@ export class BrushRenderer {
     const wetEdges = localPaint && Boolean(props.wetEdges);
     const matCfg = localPaint && !this.previewMode ? materialBrushStore.get() : null;
     const foilActive = Boolean(matCfg && matCfg.enabled && matCfg.metallic >= 0.15);
-    const roundness = engine ? Math.max(0.1, Math.min(1, props.roundness ?? 1)) : 1;
+    const tipRoundness = engine ? Math.max(0.1, Math.min(1, props.roundness ?? 1)) : 1;
+    const roundnessChannel = engine && hasActiveDynamicSource(props.dynamics?.roundness) ? props.dynamics?.roundness : undefined;
     const angleMode = props.angleMode ?? 'direction';
     const tipAngle = ((props.tipAngle ?? 0) * Math.PI) / 180;
     const tiltSize = engine ? props.tiltSize ?? 0 : 0;
@@ -1277,8 +1280,9 @@ export class BrushRenderer {
     const isKubelkaWetV3 = localPaint && Boolean(v3?.kubelkaWet.enabled);
     const isCloneOrFilterV3 = localPaint && (v3Mode === 'clone' || v3Mode === 'filter');
     const usesMixer = (colorMixing > 0 || isColorSmudgeV3 || isKubelkaWetV3 || isCloneOrFilterV3) && antiAlias !== 'none';
+    const varyRoundness = Boolean(roundnessChannel || v3?.sensorMatrix?.roundness);
     const antialiasFineInk = engine && !isEraser && !isPencil && !airbrush && hardness >= 0.85 &&
-      antiAlias !== 'none' && !customTip && multiTipCount === 0 && !shaped && roundness === 1 && colorMixing === 0 && !v3Active;
+      antiAlias !== 'none' && !customTip && multiTipCount === 0 && !shaped && tipRoundness === 1 && !varyRoundness && colorMixing === 0 && !v3Active;
     // Match StrokeWorkerEngine.initStroke and spacingForSize for procedural tips.
     const opacityPen = !this.previewMode && !isEraser && props.brushType === 'pen' && hardness >= 0.85 &&
       props.flow >= 0.99 && antiAlias !== 'none' && props.dynamics?.opacity?.pressure === true;
@@ -1643,6 +1647,19 @@ export class BrushRenderer {
         angleMode === 'fixed' ? tipAngle
           : angleMode === 'pen' ? strokeAngle + tipAngle // the worker put the pen's angle in this slot
             : strokeAngle + tipAngle;
+      let roundness = tipRoundness;
+      if (varyRoundness) {
+        const rand = Math.random();
+        roundness *= evaluateDynamicChannel(roundnessChannel, { pressure, tilt, velocity: stroke.velocity, rand }, 1)
+          * evaluateSensorMatrixChannel(v3?.sensorMatrix, 'roundness', {
+            pressure, tilt, velocity: stroke.velocity,
+            distance: Math.min(1, stroke.strokeDistancePx / 500),
+            fade: Math.max(0, 1 - stroke.strokeDistancePx / 500),
+            random: rand,
+            angle: (strokeAngle + Math.PI) / (Math.PI * 2),
+          }, 1);
+        roundness = Math.max(0.05, roundness);
+      }
       const nominalSize = size;
       if (tiltSize > 0 && tilt > 0) size *= 1 + tiltSize * tilt * 1.5;
       if (antialiasFineInk && size < 1.6) {

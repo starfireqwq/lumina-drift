@@ -1569,6 +1569,7 @@ export interface Translations {
     dynFlow: string;
     dynAngleJitter: string;
     dynScatterPressure: string;
+    dynRoundness: string;
     fgBgMix: string;
     mixModeBlend: string;
     mixModeSmudge: string;
@@ -5997,6 +5998,7 @@ export interface Translations {
     tgtFlow: string;
     tgtRotation: string;
     tgtScatter: string;
+    tgtRoundness: string;
     tgtSpacing: string;
     tgtSmudge: string;
     tgtHue: string;

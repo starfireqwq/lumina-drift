@@ -41,6 +41,7 @@ const tuned: Props = {
     flow: { pressure: true, tilt: false, velocity: false, random: 0.2, min: 0.1 },
     angle: { random: 0.5 },
     scatter: { pressure: true, random: 0.3 },
+    roundness: { pressure: true, tilt: true, random: 0.4, min: 0.3 },
     colorMix: { velocity: true, random: 0.1 },
     velocityResponse: { fullSpeed: 3, smoothing: 0.5 },
   },

@@ -418,6 +418,21 @@ export class AbrParser {
       }
     }
 
+    const roundnessDyn = asDescObj(preset['roundnessDynamics']);
+    if (useTipDyn && roundnessDyn) {
+      const ctrl = parseAbrDynamicControl(roundnessDyn);
+      if (ctrl.pressure || ctrl.tilt || ctrl.jitter > 0) {
+        // The file gives the flattest tip itself; ours is a share of the tip's own roundness
+        const flattest = clamp01((readNumeric(preset['minimumRoundness']) ?? 25) / 100);
+        dynamics.roundness = {
+          pressure: ctrl.pressure,
+          tilt: ctrl.tilt,
+          random: ctrl.jitter,
+          min: clamp01(flattest / roundness),
+        };
+      }
+    }
+
     // Transfer / Paint Dynamics (Opacity & Flow)
     const usePaintDyn = preset['usePaintDynamics'] === true;
     const opVr = asDescObj(preset['opVr']);

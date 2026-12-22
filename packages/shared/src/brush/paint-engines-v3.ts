@@ -65,7 +65,8 @@ export type SensorTargetV3 =
   | 'scatter'
   | 'spacing'
   | 'smudge'
-  | 'hue';
+  | 'hue'
+  | 'roundness';
 
 export type SensorCombineModeV3 = 'multiply' | 'add' | 'min' | 'max';
 
