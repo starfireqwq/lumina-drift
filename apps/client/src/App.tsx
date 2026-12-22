@@ -3,12 +3,13 @@ import { canvasPinRefStore } from './engine/canvasPinRefs';
 import { savedSelections } from './engine/savedSelections';
 import { canvasSnapshotStore } from './engine/canvasSnapshots';
 import { dispatchOpenCanvasSnapshots } from './components/workspace/useM4ToolsBridge';
+import { dispatchStartPages } from './services/pageView';
 import { replaceLayer } from './utils/replaceLayer';
 import { confirm3DExport, export3DKind } from './utils/export3DNotice';
 import { removeCanvasFromStack } from './services/projectStacksStore';
 import { toggleGrayscaleView, useGrayscaleView } from './engine/color/grayscaleView';
 import { getColorWheelLayout, saveColorWheelLayout, useColorWheelLayout } from './engine/color/colorWheelLayout';
-import { BlendMode, CanvasMemberModel, CanvasModel, CanvasUnit, CreateCanvasDto, LayerMeta, LayerModel, LayerType, RoomCollabActorRole, clampDpi, getCanvasRoleCapabilities, resolveCurrentShot, shotFoldersOf, shotOfLayer, tidyLayerModels, type AdjustmentKind } from '@atelier/shared';
+import { BlendMode, CanvasMemberModel, CanvasModel, CanvasUnit, CreateCanvasDto, LayerMeta, LayerModel, LayerType, RoomCollabActorRole, clampDpi, getCanvasRoleCapabilities, resolveCurrentShot, shotFoldersOf, shotOfLayer, soloFoldersOf, tidyLayerModels, type AdjustmentKind } from '@atelier/shared';
 import { ApiService } from './services/api';
 import { OfflineSessionStore } from './services/offlineStore';
 import { sessionJournal } from './services/sessionJournal';
@@ -350,6 +351,7 @@ const AppContent: React.FC = () => {
   });
   const layers = layerState.canvasId === activeCanvasId ? layerState.items : EMPTY_LAYERS;
   const currentCanvasHasShots = useMemo(() => shotFoldersOf(layers).length > 0, [layers]);
+  const hasSoloFolders = useMemo(() => soloFoldersOf(layers).length > 0, [layers]);
   const layersRef = useRef<LayerModel[]>(layers);
   layersRef.current = layers;
   const closedOfflineTabsRef = useRef<Set<string>>(loadClosedOfflineCanvasIds());
@@ -1401,8 +1403,9 @@ const AppContent: React.FC = () => {
     aboveLayerId?: string | null,
     parentId?: string | null,
     // meta: animation folder / text source; select: false keeps the active layer (masks, frames made in passing)
+    // asPlaced: undo and redo put a layer back exactly where it was
     // autoClip: a layer the painter adds inside a clipping chain joins it (向下剪裁), like other painting apps
-    extra?: { meta?: LayerMeta | null; select?: boolean; belowLayerId?: string; autoClip?: boolean }
+    extra?: { meta?: LayerMeta | null; select?: boolean; belowLayerId?: string; autoClip?: boolean; asPlaced?: boolean }
   ): Promise<LayerModel | null> => {
     if (!activeCanvasId) return null;
     try {
@@ -1422,7 +1425,7 @@ const AppContent: React.FC = () => {
       }
       // 多鏡頭: a layer made outside every shot (no layer picked, or one in another shot) lands at the top
       // of this viewer's current shot; layers made next to a shared layer stay shared, and new shots stay on top
-      if (!targetParent && layerType !== 'mask' && !extra?.meta?.shot && !extra?.belowLayerId && shotFoldersOf(layers).length) {
+      if (!targetParent && layerType !== 'mask' && !extra?.meta?.shot && !extra?.meta?.page && !extra?.belowLayerId && !extra?.asPlaced && soloFoldersOf(layers).length) {
         const current = resolveCurrentShot(layers, loadCurrentShot(activeCanvasId));
         const anchor = targetAbove ? layers.find((l) => l.id === targetAbove) : null;
         const anchorShot = anchor ? shotOfLayer(layers, anchor.id) : null;
@@ -2799,6 +2802,7 @@ const AppContent: React.FC = () => {
     add('exportArtwork', 'file', () => setIsExportModalOpen(true), canvasReady);
     add('batchMigrateProjects', 'file', () => setBatchMigrateOpen(true));
     add('canvasSnapshots', 'canvas', dispatchOpenCanvasSnapshots, canvasReady);
+    if (!hasSoloFolders) add('startPages', 'canvas', dispatchStartPages, editableCanvas);
     add('resizeCanvas', 'canvas', () => setResizeRequest((n) => n + 1), {
       ...editableCanvas, disabled: !canvasPaletteState?.canResizeCanvas,
     });
@@ -3146,6 +3150,7 @@ const AppContent: React.FC = () => {
           onSaveProject={() => void handleSaveLuminaProject(false)}
           onSaveProjectAs={() => void handleSaveLuminaProject(true)}
           onSaveIncremental={() => void handleSaveIncremental()}
+          onStartPages={hasSoloFolders ? undefined : dispatchStartPages}
           onPackShotProject={(window as any).atelierDesktop?.writeShotFolder && currentCanvasHasShots ? () => void handleSaveLuminaProject(true, { packedCopy: true }) : undefined}
           onShowStorage={() => void readStorageInfo()}
           onOpenAuth={() => setIsAuthModalOpen(true)}

@@ -1951,6 +1951,12 @@ export class LayerManager {
     return Boolean(this.layersMap.get(layerId)?.rt);
   }
 
+  /** Its pixels are still compressed (or on disk): showing it now means decoding it on the spot */
+  public isColdLayer(layerId: string): boolean {
+    const item = this.layersMap.get(layerId);
+    return Boolean(item && !item.rt && !item.gpu && item.cpu?.size);
+  }
+
   public isBlankResident(layerId: string): boolean {
     const item = this.layersMap.get(layerId);
     return Boolean(item?.rt && item.rtBlank);
@@ -4624,7 +4630,7 @@ export class LayerManager {
     };
   }
 
-  private getOnionFilter(tint: number, shade: boolean): Filter {
+  public getOnionFilter(tint: number, shade: boolean | 'ink'): Filter {
     return this.animCel.getOnionFilter(tint, shade);
   }
 
@@ -5258,7 +5264,7 @@ export class LayerManager {
     });
   }
 
-  public renderPlaybackProxy(width: number, height: number): RenderTexture | null {
+  public renderPlaybackProxy(width: number, height: number, paperVisible = this.paperVisible): RenderTexture | null {
     if (this.destroyed || this.isContextLost()) return null;
     return this.animCel.renderPlaybackProxy({
       width,
@@ -5266,7 +5272,7 @@ export class LayerManager {
       maxTextureSize: this.maxTextureSize,
       canvasWidth: this.canvasWidth,
       canvasHeight: this.canvasHeight,
-      paperVisible: this.paperVisible,
+      paperVisible,
       updateAdjustmentScopes: (force) => {
         this.updateAdjustmentScopes(force);
       },

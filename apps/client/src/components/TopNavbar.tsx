@@ -47,6 +47,7 @@ import {
   Users,
   Contrast,
   Hash,
+  BookOpen,
 } from 'lucide-react';
 import { dispatchOpenCanvasSnapshots } from './workspace/useM4ToolsBridge';
 import { ADJUSTMENT_KINDS, CanvasModel, CanvasUnit, clampDpi, formatCanvasDimensions, type AdjustmentKind } from '@atelier/shared';
@@ -137,6 +138,8 @@ interface TopNavbarProps {
   /** Save Incremental Version: 畫作_001 → 畫作_002 */
   onSaveIncremental?: () => void;
   onPackShotProject?: () => void;
+  /** Absent once the canvas has pages or shots */
+  onStartPages?: () => void;
   onShowStorage?: () => void;
   plugins: InstalledPlugin[];
   openPluginPanels?: readonly string[];
@@ -278,6 +281,7 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({
   onSaveProjectAs,
   onSaveIncremental,
   onPackShotProject,
+  onStartPages,
   onShowStorage,
   plugins,
   openPluginPanels = [],
@@ -329,6 +333,7 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({
     ...(onShowStorage && currentCanvas ? [{ kind: 'item' as const, label: t.navbar.projectStorage, icon: <FolderOpen />, onSelect: onShowStorage, disabled: busyLocked }] : []),
     ...(onOpenResize && currentCanvas ? [{ kind: 'item' as const, label: `${t.canvas.resizeTitle}…`, icon: <Crop />, onSelect: onOpenResize, disabled: busyLocked }] : []),
     ...(currentCanvas ? [{ kind: 'item' as const, label: t.canvasSnapshots.menuItem, icon: <Camera />, onSelect: dispatchOpenCanvasSnapshots, disabled: busyLocked, testId: 'navbar-canvas-snapshots' }] : []),
+    ...(onStartPages && currentCanvas && !isGuest ? [{ kind: 'item' as const, label: t.pages.menu, icon: <BookOpen />, onSelect: onStartPages, disabled: busyLocked, testId: 'navbar-start-pages' }] : []),
     { kind: 'sep' },
     ...(onImportImages && currentCanvas && !isGuest ? [{ kind: 'item' as const, label: `${t.reference.openImage}…`, icon: <ImagePlus />, onSelect: () => importInputRef.current?.click(), disabled: busyLocked }] : []),
     ...(onOpenExport ? [{ kind: 'item' as const, label: `${t.navbar.export} (PNG/PSD/ORA/KRA)…`, icon: <Download />, onSelect: onOpenExport, disabled: busyLocked }] : []),

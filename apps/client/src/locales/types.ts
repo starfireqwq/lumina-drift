@@ -11,6 +11,7 @@ export type CommandPaletteCoreCommandId =
   | 'exportArtwork'
   | 'batchMigrateProjects'
   | 'canvasSnapshots'
+  | 'startPages'
   | 'resizeCanvas'
   | 'undo'
   | 'redo'
@@ -5830,6 +5831,59 @@ export interface Translations {
     noteEmpty: string;
     noteAudio: string;
     saved: string;
+  };
+  pages: {
+    menu: string;
+    page: string;
+    strip: string;
+    prev: string;
+    next: string;
+    add: string;
+    duplicate: string;
+    remove: string;
+    removed: string;
+    earlier: string;
+    later: string;
+    more: string;
+    spread: string;
+    trace: string;
+    editPage: string;
+    addShared: string;
+    sharedName: string;
+    sharedAdded: string;
+    showShared: string;
+    layerName: string;
+    rtl: string;
+    cover: string;
+    started: string;
+    notWithShots: string;
+    shotsNotHere: string;
+    leave: string;
+    leaveTitle: string;
+    leaveAsk: string;
+    exportImages: string;
+    exportTitle: string;
+    exportRange: string;
+    exportRangeHint: string;
+    exportAll: string;
+    exportCurrent: string;
+    exportFormat: string;
+    exportTransparent: string;
+    exportRun: string;
+    exportFailed: string;
+    help: {
+      title: string;
+      summary: string;
+      start: string;
+      turn: string;
+      order: string;
+      shared: string;
+      trace: string;
+      spread: string;
+      export: string;
+      limits: string;
+      keywords: string;
+    };
   };
   shots: {
     title: string;

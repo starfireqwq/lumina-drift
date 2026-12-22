@@ -107,6 +107,7 @@ import {
   resolveCurrentShot,
   shotFoldersOf,
   shotOfLayer,
+  soloFoldersOf,
   type ShotMeta,
   type LayerAdjustment,
   type LayerPropsSnapshot,
@@ -356,6 +357,7 @@ import { PaperTextureControls } from './PaperTextureControls';
 import { savedSelections } from '../engine/savedSelections';
 import { LayerCompsPopover } from './workspace/LayerCompsPopover';
 import { ShotStripPanel } from './workspace/ShotStripPanel';
+import { usePages } from './workspace/usePages';
 import type { ShotThumbSource } from './workspace/useShotThumbnails';
 import { loadCurrentShot, saveCurrentShot, subscribeCurrentShot } from '../services/shotStore';
 import { AdjustmentKeysSyncPrompt } from './workspace/AdjustmentKeysSyncPrompt';
@@ -659,7 +661,7 @@ interface CanvasWorkspaceProps {
     layerType?: LayerType,
     aboveLayerId?: string | null,
     parentId?: string | null,
-    extra?: { meta?: LayerMeta | null; select?: boolean; belowLayerId?: string; autoClip?: boolean }
+    extra?: { meta?: LayerMeta | null; select?: boolean; belowLayerId?: string; autoClip?: boolean; asPlaced?: boolean }
   ) => Promise<LayerModel | null> | void;
   onToggleLock?: (layer: LayerModel) => void;
   onToggleVisibility?: (layer: LayerModel) => void;
@@ -1324,7 +1326,9 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   // 多鏡頭專案: the shot this viewer is on; the layer panel, timeline and picture only see it
   const shotPref = useSyncExternalStore(subscribeCurrentShot, () => loadCurrentShot(canvas?.id));
   const shotFolders = useMemo(() => shotFoldersOf(layers), [layers]);
-  const currentShotId = shotFolders.length ? resolveCurrentShot(layers, shotPref) : null;
+  // 多頁作品 shows its pages the same way: one at a time
+  const soloFolders = useMemo(() => soloFoldersOf(layers), [layers]);
+  const currentShotId = soloFolders.length ? resolveCurrentShot(layers, shotPref) : null;
   const currentShotIdRef = useRef(currentShotId);
   currentShotIdRef.current = currentShotId;
   const shotLayers = useMemo(() => (currentShotId ? layersInShot(layers, currentShotId) : layers), [layers, currentShotId]);
@@ -2704,7 +2708,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         let layersDone = 0;
 
         const multiShotLayers = layersRef.current;
-        const multiShotFolders = shotFoldersOf(multiShotLayers);
+        const multiShotFolders = soloFoldersOf(multiShotLayers);
         const activeShotForLoad = multiShotFolders.length > 1
           ? (currentShotIdRef.current ?? resolveCurrentShot(multiShotLayers, null))
           : null;
@@ -5784,6 +5788,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     const created = await sendCreateLayer?.(model.name, model.blendMode, model.layerType, belowId, parentId, {
       meta: model.meta ?? null,
       select: false,
+      asPlaced: true,
       ...(place?.under ? { belowLayerId: place.under } : {}),
     });
     if (!created || !te) return null;
@@ -8854,14 +8859,16 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   // ---------- 多鏡頭專案: shot strip actions ----------
   const canEditShots = !isCanvasViewer && !isGuest;
   const shotName = (n: number) => t.shots.defaultName.replace('{n}', String(n));
+  const duplicateShotRef = useRef<(id: string) => Promise<void>>(async () => {});
   const switchShot = (shotId: string) => {
     if (!canvas) return;
     saveCurrentShot(canvas.id, shotId);
     onSelectLayer?.(topLayerOfShot(shotId));
-    animEngineRef.current?.goTo(0);
+    if (shotFolders.some((s) => s.id === shotId)) animEngineRef.current?.goTo(0);
   };
   const convertToShots = async () => {
     if (!canvas || !canEditShots || autoActionBusyRef.current || canvasBusyLock.isLocked()) return;
+    if (soloFolders.length) { warn(t.pages.shotsNotHere, 4000); return; }
     const top = layersRef.current.filter((l) => !l.parentId && l.layerType !== 'mask' && !shotFoldersOf([l]).length).map((l) => l.id);
     const shot = top.length
       ? await trackAutoActionEdit(groupLayers(top, { name: shotName(1), meta: { shot: {} } }))
@@ -8889,7 +8896,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   const reorderShot = async (shotId: string, toIndex: number) => {
     if (!canEditShots || canvasBusyLock.isLocked()) return;
     const all = tidyLayerModels(layersRef.current).layers.filter((l) => l.layerType !== 'mask');
-    const shots = shotFoldersOf(all);
+    const shots = soloFoldersOf(all);
     const fromIndex = shots.findIndex((s) => s.id === shotId);
     const clampedTo = Math.max(0, Math.min(shots.length - 1, toIndex));
     if (fromIndex < 0 || clampedTo === fromIndex) return;
@@ -8937,7 +8944,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       return true;
     });
   };
-  const shotThumbSource = useMemo<ShotThumbSource | null>(() => (canvas && shotFolders.length ? {
+  const shotThumbSource = useMemo<ShotThumbSource | null>(() => (canvas && soloFolders.length ? {
     getLayers: () => layersRef.current,
     getLayerThumb: (id) => layerManagerRef.current?.getLayerThumbnail(id, 64) ?? null,
     subscribe: (cb) => {
@@ -8947,7 +8954,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     width: canvas.width,
     height: canvas.height,
     bgColor: canvas.bgColor || '#FFFFFF',
-  } : null), [canvas, shotFolders.length, layers]);
+  } : null), [canvas, soloFolders.length, layers]);
   const shotFrames = useMemo(() => {
     const out = new Map<string, number>();
     for (const folder of layers) {
@@ -9090,10 +9097,22 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     const target = adjacentDrawingFrame(animEntries, engine.getTime(), direction, keysOnly);
     if (target !== null) engine.goTo(target);
   };
+  const pages = usePages({
+    canvas, layers, layersRef, activeLayerRef, currentId: currentShotId, canEdit: canEditShots && Boolean(onCreateLayer), selfId: user?.id ?? null,
+    isEngineReady, layerManagerRef, viewportRef, containerRef, animEngineRef, requestRenderRef,
+    isBusy: () => autoActionBusyRef.current,
+    toolHoldsPixels: isTransformActive || Boolean(adjustmentEditor?.open) || filterMenuOpen,
+    wrapAround: wrapAroundEnabled, paper: paperVisible ? effectivePaperColor : null, thumbSource: shotThumbSource,
+    displayLayersFor, displayLayersRef, localVisibilityRef, asOneStep,
+    createLayer: (...args) => trackAutoActionEdit(createLayerWithUndo(...args)),
+    groupLayers: (ids, opts) => trackAutoActionEdit(groupLayers(ids, { name: opts.name, meta: opts.meta ?? undefined })),
+    deleteLayer: (id) => trackAutoActionEdit(deleteLayerWithUndo(id)),
+    updateLayer: updateLayerPropsFromPanel, reorder: reorderShot, duplicate: (id) => duplicateShotRef.current(id),
+    selectLayer: (id) => onSelectLayer?.(id), go: switchShot, fitView: () => fitViewport(), warn,
+  });
   shortcutActionsRef.current.stepShot = (dir) => {
-    const at = shotFolders.findIndex((s) => s.id === currentShotId);
-    const next = shotFolders[at + dir];
-    if (next) switchShot(next.id);
+    const next = soloFolders[soloFolders.findIndex((s) => s.id === currentShotId) + dir];
+    if (next) pages.go(next.id);
   };
   shortcutActionsRef.current.animToggleKeyMark = () => {
     const engine = animEngineRef.current;
@@ -10683,7 +10702,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   /** Puts a shot (with everything in it) right after `afterId` in the strip, or at the end */
   const moveShotToEnd = async (shotId: string, afterId?: string) => {
     const all = tidyLayerModels(layersRef.current).layers.filter((l) => l.layerType !== 'mask');
-    const shots = shotFoldersOf(all);
+    const shots = soloFoldersOf(all);
     const last = (afterId && shots.find((s) => s.id === afterId)) || shots[shots.length - 1];
     if (!last || last.id === shotId) return;
     const descending = [...all].sort((a, b) => b.sortOrder - a.sortOrder);
@@ -10701,8 +10720,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       if (!clip?.items.length) return;
       const top = clip.items[0];
       const { storyboardCutId: _link, folderKey: _folder, ...shotMeta } = shot.meta?.shot ?? {};
-      top.model = { ...top.model, name: t.shots.copyName.replace('{name}', shot.name).slice(0, 80), meta: { ...(top.model.meta ?? {}), shot: shotMeta } };
-      const first = shotFoldersOf(layersRef.current)[0];
+      top.model = { ...top.model, name: t.shots.copyName.replace('{name}', shot.name).slice(0, 80), meta: { ...(top.model.meta ?? {}), ...(shot.meta?.shot ? { shot: shotMeta } : {}) } };
+      const first = soloFoldersOf(layersRef.current)[0];
       const created = await trackAutoActionEdit(pasteCopiedLayers(clip, undefined, { above: first?.id ?? null, parentId: null, keepNames: true }));
       if (!created) return;
       await moveShotToEnd(created, shotId);
@@ -10711,6 +10730,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       warn(err instanceof Error ? err.message : String(err), 4000);
     }
   });
+  duplicateShotRef.current = duplicateShot;
   const importLuminaAsShot = () => {
     if (!canvas || !canEditShots || canvasBusyLock.isLocked()) return;
     const input = document.createElement('input');
@@ -11296,6 +11316,9 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                   </>
                 )}
               </WorkspaceAnimPlayingConsumer>
+              <ViewportConsumer subscribe={subscribeViewport} getSnapshot={getViewportSnapshot}>
+                {() => pages.facingButton((x, y) => viewportRef.current?.canvasToScreen(x, y) ?? { x, y })}
+              </ViewportConsumer>
               <ViewportConsumer subscribe={subscribeViewportZoom} getSnapshot={getViewportZoomSnapshot}>
                 {(viewportState) => (
                   <>
@@ -12006,6 +12029,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
             )}
           </div>
 
+          {!canvasFullscreen && pages.bar}
+          {pages.dialog}
           {/* Timeline sits in the layout (not over the canvas or the canvas switcher) */}
           {!canvasFullscreen && !simpleModeActive && animationEngine && (
             <Suspense fallback={null}>

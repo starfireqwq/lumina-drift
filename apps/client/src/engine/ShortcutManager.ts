@@ -1015,16 +1015,16 @@ export const DEFAULT_SHORTCUTS: ShortcutItem[] = [
     category: 'studio',
     name: '鏡頭：上一個鏡頭 (Previous Shot)',
     description: '切到鏡頭列中的前一個鏡頭',
-    defaultCombo: '',
-    currentCombo: '',
+    defaultCombo: 'PageUp',
+    currentCombo: 'PageUp',
   },
   {
     id: 'action_shot_next',
     category: 'studio',
     name: '鏡頭：下一個鏡頭 (Next Shot)',
     description: '切到鏡頭列中的下一個鏡頭',
-    defaultCombo: '',
-    currentCombo: '',
+    defaultCombo: 'PageDown',
+    currentCombo: 'PageDown',
   },
   {
     id: 'action_anim_flip',
@@ -1373,6 +1373,11 @@ export class ShortcutManager {
         // An existing custom binding takes precedence when the Wrap-Around action is first added.
         if (!wrapConfigured && (this.shortcuts.some((s) => s !== wrap && s.currentCombo === wrap.currentCombo) ||
           [...this.savedPluginCombos.values()].includes(wrap.currentCombo))) wrap.currentCombo = '';
+        // Turning pages got its keys later too: a key already given to something else stays there
+        for (const s of this.shortcuts) {
+          if ((s.id === 'action_shot_prev' || s.id === 'action_shot_next') && (this.shortcuts.some((o) => o !== s && o.currentCombo === s.currentCombo) ||
+            [...this.savedPluginCombos.values()].includes(s.currentCombo))) s.currentCombo = '';
+        }
       }
     } catch (err) {
       console.warn('Failed to load shortcuts from localStorage:', err);

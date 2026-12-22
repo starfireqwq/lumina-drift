@@ -16,6 +16,8 @@ export interface ViewportState {
 export class CanvasViewport {
   public rootContainer: Container;
   public canvasContainer: Container;
+  /** A page as large as the canvas lies on this side of it: fitting the view shows both */
+  public facing: 'left' | 'right' | null = null;
 
   private canvasWidth: number;
   private canvasHeight: number;
@@ -120,16 +122,22 @@ export class CanvasViewport {
    */
   private fitZoom(viewWidth: number, viewHeight: number) {
     const padding = Math.min(60, viewWidth / 8, viewHeight / 8);
-    const scaleX = Math.max(1, viewWidth - padding * 2) / this.canvasWidth;
+    const scaleX = Math.max(1, viewWidth - padding * 2) / (this.canvasWidth * (this.facing ? 2 : 1));
     const scaleY = Math.max(1, viewHeight - padding * 2) / this.canvasHeight;
     return Math.min(scaleX, scaleY, 1.5 / this.displayScale);
+  }
+
+  /** Where the canvas centre goes when the view is centred */
+  private centeredPanX(viewWidth: number, zoom: number) {
+    const shift = this.facing === 'left' ? 1 : this.facing === 'right' ? -1 : 0;
+    return viewWidth / 2 + (shift * this.canvasWidth * zoom) / 2;
   }
 
   /** True while the view is still exactly "fit to a viewWidth × viewHeight view" (untouched by the user). */
   public isFitTo(viewWidth: number, viewHeight: number) {
     const s = this.state;
     return Math.abs(s.zoom - this.fitZoom(viewWidth, viewHeight)) < 1e-4
-      && Math.abs(s.panX - viewWidth / 2) < 0.5 && Math.abs(s.panY - viewHeight / 2) < 0.5
+      && Math.abs(s.panX - this.centeredPanX(viewWidth, s.zoom)) < 0.5 && Math.abs(s.panY - viewHeight / 2) < 0.5
       && s.rotation === 0 && !s.mirrorX && !s.mirrorY;
   }
 
@@ -137,7 +145,7 @@ export class CanvasViewport {
     const zoom = fit ? this.fitZoom(viewWidth, viewHeight) : this.getActualSizeZoom();
 
     this.state.zoom = zoom;
-    this.state.panX = viewWidth / 2;
+    this.state.panX = this.centeredPanX(viewWidth, zoom);
     this.state.panY = viewHeight / 2;
     this.state.rotation = 0;
     this.state.mirrorX = false;

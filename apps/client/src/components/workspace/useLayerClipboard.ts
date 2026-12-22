@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type ComponentProps, type RefObject } from 'react';
+import { soloFoldersOf } from '@atelier/shared';
 import type { LayerModel, LayerPropsSnapshot, TileData, UserPayload, VectorStroke } from '@atelier/shared';
 import { autoActionRecorder, AutoActionStepError } from '../../engine/ActionRecorder';
 import { celOfLayer, isAnimationFolder } from '../../engine/AnimationEngine';
@@ -187,7 +188,13 @@ export function useLayerClipboard(deps: LayerClipboardDeps) {
     const paste = async (c: CopiedLayer, above: string | null, parentId: string | null): Promise<string | null> => {
       const m = c.model;
       const name = at?.keepNames || m.layerType === 'group' || m.layerType === 'mask' ? m.name : `${m.name} 複製`;
-      const created = await onCreateLayer(name, m.blendMode, m.layerType, above, parentId, { meta: m.meta ?? null, select: false });
+      // A page pasted into a work without pages is an ordinary folder there
+      let meta = m.meta ?? null;
+      if (meta?.page && !parentId && !soloFoldersOf(layersRef.current).length) {
+        const { page: _page, ...rest } = meta;
+        meta = rest;
+      }
+      const created = await onCreateLayer(name, m.blendMode, m.layerType, above, parentId, { meta, select: false });
       if (!created) {
         if (duplicateAnchor) throw new AutoActionStepError('not_editable');
         return null;

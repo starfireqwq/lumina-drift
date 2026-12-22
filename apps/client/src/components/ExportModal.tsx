@@ -81,6 +81,7 @@ import {
 } from '../engine/batchExport';
 import { confirm3DExport, export3DKind } from '../utils/export3DNotice';
 import { ApiService } from '../services/api';
+import { itemsInCurrentShot, layersInCurrentShot } from '../engine/layerComposite';
 import { ExportPresetsBar } from './ExportPresetsBar';
 import { BatchExportPanel } from './BatchExportPanel';
 
@@ -644,7 +645,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
           let vectorStrokes: Record<string, VectorStroke[] | undefined>;
           if (activeFastAccess) {
             await activeFastAccess.flushEdits();
-            exportLayers = activeFastAccess.readExportLayers();
+            exportLayers = layersInCurrentShot(activeFastAccess.readExportLayers());
             vectorStrokes = Object.fromEntries(exportLayers
               .filter((layer) => layer.layerType === 'vector')
               .map((layer) => [layer.id, activeFastAccess.readVectorStrokes(layer.id)]));
@@ -669,7 +670,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
           if (activeFastAccess) {
             await activeFastAccess.flushEdits();
             const { uint8 } = await ExportEngine.exportPhotoshopPsdFromTiles({
-              layers: activeFastAccess.readExportLayers(),
+              layers: layersInCurrentShot(activeFastAccess.readExportLayers()),
               width: canvas.width,
               height: canvas.height,
               bgColor: canvas.bgColor || '#FFFFFF',
@@ -679,7 +680,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
             blob = new Blob([uint8 as BlobPart], { type: 'image/vnd.adobe.photoshop' });
           } else {
             blob = await ExportEngine.exportPhotoshopPsd(
-              await readCanvasItems(), canvas.width, canvas.height, canvas.bgColor, { icc },
+              itemsInCurrentShot(await readCanvasItems()), canvas.width, canvas.height, canvas.bgColor, { icc },
             );
           }
           filename = `${safeTitle}.psd`;
@@ -704,7 +705,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
 
         case 'cmyk_psd': {
           const res = await ExportEngine.exportCmykPsd(
-            await readCanvasItems(),
+            itemsInCurrentShot(await readCanvasItems()),
             canvas.width,
             canvas.height,
             canvas.bgColor || '#FFFFFF',
@@ -727,13 +728,13 @@ export const ExportModal: React.FC<ExportModalProps> = ({
             await activeFastAccess.flushEdits();
             const { uint8 } = await ExportEngine.exportOpenRasterFromTiles({
               width, height, bgColor, dpi,
-              layers: activeFastAccess.readExportLayers(),
+              layers: layersInCurrentShot(activeFastAccess.readExportLayers()),
               readLayerCropped: activeFastAccess.readLayerCroppedPixels,
               renderPreviewDataUrl: activeFastAccess.renderPreviewDataUrl,
             });
             blob = new Blob([uint8 as BlobPart], { type: ORA_MIMETYPE });
           } else {
-            blob = await ExportEngine.exportOpenRaster(await readCanvasItems(), width, height, bgColor, { dpi });
+            blob = await ExportEngine.exportOpenRaster(itemsInCurrentShot(await readCanvasItems()), width, height, bgColor, { dpi });
           }
           filename = `${safeTitle}.ora`;
           break;
@@ -746,12 +747,12 @@ export const ExportModal: React.FC<ExportModalProps> = ({
             await activeFastAccess.flushEdits();
             blob = await ExportEngine.exportKritaFromTiles({
               ...opts, width, height, bgColor,
-              layers: activeFastAccess.readExportLayers(),
+              layers: layersInCurrentShot(activeFastAccess.readExportLayers()),
               readLayerCropped: activeFastAccess.readLayerCroppedPixels,
               renderPreviewDataUrl: activeFastAccess.renderPreviewDataUrl,
             });
           } else {
-            blob = await ExportEngine.exportKrita(await readCanvasItems(), width, height, bgColor, opts);
+            blob = await ExportEngine.exportKrita(itemsInCurrentShot(await readCanvasItems()), width, height, bgColor, opts);
           }
           filename = `${safeTitle}.kra`;
           break;

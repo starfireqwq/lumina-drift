@@ -35,11 +35,12 @@ export class AnimationCelController {
   /**
    * Returns a cached onion-skin shader filter for the given tint colour and shaded/flat mode.
    */
-  public getOnionFilter(tint: number, shade: boolean): Filter {
-    const key = tint + (shade ? 0x1000000 : 0);
+  public getOnionFilter(tint: number, shade: boolean | 'ink'): Filter {
+    const mode = shade === 'ink' ? 2 : shade ? 1 : 0;
+    const key = tint + mode * 0x1000000;
     let filter = this.onionFilters.get(key);
     if (!filter) {
-      filter = this.createOnionFilter(tint, shade);
+      filter = this.createOnionFilter(tint, mode);
       this.onionFilters.set(key, filter);
     }
     return filter;
@@ -52,8 +53,9 @@ export class AnimationCelController {
   /**
    * uMode 0: the drawing in one flat colour.
    * uMode 1: keeps the drawing's lights and darks tinted so shading still reads.
+   * uMode 2: a whole page on a light table: the darker, the stronger; white areas stay clear.
    */
-  private createOnionFilter(tint: number, shade: boolean): Filter {
+  private createOnionFilter(tint: number, mode: 0 | 1 | 2): Filter {
     return Filter.from({
       gl: {
         vertex: defaultFilterVert,
@@ -68,7 +70,8 @@ export class AnimationCelController {
             vec4 src = texture(uTexture, vTextureCoord);
             float a = src.a;
             vec3 col = uTint;
-            if (uMode > 0.5 && a > 0.0) {
+            if (uMode > 1.5) a = max(0.0, a - dot(src.rgb, vec3(0.299, 0.587, 0.114)));
+            else if (uMode > 0.5 && a > 0.0) {
               float lum = dot(src.rgb / a, vec3(0.299, 0.587, 0.114));
               col = lum < 0.5 ? mix(uTint * 0.3, uTint, lum * 2.0) : mix(uTint, vec3(1.0), (lum - 0.5) * 1.5);
             }
@@ -82,7 +85,7 @@ export class AnimationCelController {
             value: [((tint >> 16) & 255) / 255, ((tint >> 8) & 255) / 255, (tint & 255) / 255],
             type: 'vec3<f32>',
           },
-          uMode: { value: shade ? 1 : 0, type: 'f32' },
+          uMode: { value: mode, type: 'f32' },
         },
       },
     });

@@ -1,6 +1,6 @@
 import { loadCurrentShot } from '../services/shotStore';
 import {
-  isShotFolder,
+  hideOtherShots,
   resolveCurrentShot,
   IDENTITY_AFFINE,
   multiplyAffine,
@@ -336,15 +336,17 @@ export function canvasCompositeOp(mode: BlendMode): GlobalCompositeOperation {
  * Draws onto `target` when given (it is resized to fit), else onto a new canvas.
  */
 /**
- * 多鏡頭: a picture of a multi-shot canvas is its current shot (plus the layers outside every
+ * 多鏡頭／多頁: a picture of such a canvas is its current shot or page (plus the layers outside every
  * shot); the other shots' folders are left out whatever their eye says.
  */
+export function layersInCurrentShot(layers: LayerModel[]): LayerModel[] {
+  return hideOtherShots(layers, resolveCurrentShot(layers, loadCurrentShot(layers[0]?.canvasId)));
+}
+
 export function itemsInCurrentShot(items: LayerCanvasItem[]): LayerCanvasItem[] {
-  if (!items.some((item) => isShotFolder(item.layer))) return items;
   const layers = items.map((item) => item.layer);
-  const current = resolveCurrentShot(layers, loadCurrentShot(layers[0]?.canvasId));
-  return items.map((item) => (item.layer.id !== current && item.layer.isVisible && isShotFolder(item.layer)
-    ? { ...item, layer: { ...item.layer, isVisible: false } } : item));
+  const shown = layersInCurrentShot(layers);
+  return shown === layers ? items : items.map((item, i) => (shown[i] === item.layer ? item : { ...item, layer: shown[i] }));
 }
 
 export function isReferenceOnly3DLayer(layer: Pick<LayerModel, 'layerType' | 'meta'>): boolean {
