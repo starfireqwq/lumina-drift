@@ -29,6 +29,8 @@ let saveTimer: ReturnType<typeof setTimeout> | null = null;
 let revision = 0;
 /** The open canvas's scene was changed this session (an untouched default scene is never saved) */
 let edited = false;
+/** It came from storage. Neither stored nor edited: nobody uses it, and it stays that way when the ruler's camera turns */
+let stored = false;
 let modelEpoch = 0;
 let selectedObjectId: string | null = null;
 let surfacePaintActive = false;
@@ -60,10 +62,13 @@ function propagateUnifiedCamera(sourceCam: Scene3D['camera'], excludeLayerId?: s
   const sig = cameraSignature(sourceCam);
   let changedAny = false;
   if (scene && excludeLayerId !== null && cameraSignature(scene.camera) !== sig) {
-    recordedCanvas ??= scene;
+    // One nobody uses comes along without becoming one in use
+    if (edited || stored) {
+      recordedCanvas ??= scene;
+      edited = true;
+      changedAny = true;
+    }
     scene = { ...scene, camera: cloneCamera(sourceCam) };
-    edited = true;
-    changedAny = true;
   }
   for (const [lid, layerScene] of layerScenes) {
     if (lid === excludeLayerId || !mayEditLayer3D(lid)) continue;
@@ -76,6 +81,45 @@ function propagateUnifiedCamera(sourceCam: Scene3D['camera'], excludeLayerId?: s
     }
   }
   if (changedAny) {
+    cameraSyncRevision += 1;
+    schedulePersist();
+  }
+}
+
+type LensTest = (layerId: string | null, scene: Scene3D) => boolean;
+/** Whether a scene looks through the perspective ruler's camera now (see rulerLink.ts) */
+let followsRuler: LensTest = () => false;
+type Lens = Scene3D['camera']['lens'];
+const lensKey = (lens: Lens) => JSON.stringify(lens);
+
+/** The other scenes that share the canvas's camera get `lens` too, as part of the same undo step */
+function shareLens(lens: Lens, from?: string | null, all = false) {
+  const key = lensKey(lens);
+  const goes = (lid: string | null, s: Scene3D) => lid !== from && (all || followsRuler(lid, s)) && lensKey(s.camera.lens) !== key;
+  const withLens = (s: Scene3D): Scene3D => ({ ...s, camera: { ...s.camera, lens: structuredClone(lens) } });
+  let layersChanged = false;
+  if (scene && goes(null, scene)) {
+    if (edited || stored) {
+      recordedCanvas ??= scene;
+      edited = true;
+      schedulePersist();
+    }
+    scene = withLens(scene);
+  }
+  for (const [lid, s] of layerScenes) {
+    if (!goes(lid, s)) continue;
+    if (!mayEditLayer3D(lid)) {
+      // Someone else's layer: one can look around in it, nothing else
+      if (lid === activeLayerId) layerScenes.set(lid, withLens(s));
+      continue;
+    }
+    if (!recorded.has(lid)) recorded.set(lid, s);
+    layerScenes.set(lid, withLens(s));
+    layerEdited.add(lid);
+    changedHere(lid);
+    layersChanged = true;
+  }
+  if (layersChanged) {
     cameraSyncRevision += 1;
     schedulePersist();
   }
@@ -251,6 +295,7 @@ export const scene3dStore = {
     changedHere(layerId);
     if (cameraSignature(normalized.camera) !== prevCamSig) {
       propagateUnifiedCamera(normalized.camera, layerId);
+      if (lensKey(current.camera.lens) !== lensKey(normalized.camera.lens) && followsRuler(layerId, normalized)) shareLens(normalized.camera.lens, layerId);
     }
     schedulePersist();
     emit();
@@ -306,6 +351,7 @@ export const scene3dStore = {
     recordedCanvas = null;
     const all = readAll();
     const row = all[id];
+    stored = Boolean(row);
     scene = row ? normalizeScene3D(row.scene, width, height) : createDefaultScene(width, height);
     const prefix = `${id}::layer::`;
     for (const [k, v] of Object.entries(all)) {
@@ -336,7 +382,60 @@ export const scene3dStore = {
     edited = true;
     if (cameraSignature(scene.camera) !== prevCamSig) {
       propagateUnifiedCamera(scene.camera, null);
+      if (lensKey(cur.camera.lens) !== lensKey(scene.camera.lens) && followsRuler(null, scene)) shareLens(scene.camera.lens, null);
     }
+    schedulePersist();
+    emit();
+  },
+  setRulerTest(test: LensTest) {
+    followsRuler = test;
+  },
+  /** The lens of the canvas's camera: of the scene in use that passes `test`, null when nothing 3D goes with it */
+  sharedLens(test: LensTest): Lens | null {
+    const active = activeLayerId ? layerScenes.get(activeLayerId) : undefined;
+    if (active && test(activeLayerId, active)) return active.camera.lens;
+    const canvasScene = scene && (edited || stored) && test(null, scene) ? scene : null;
+    if (canvasScene?.objects.length) return canvasScene.camera.lens;
+    for (const [lid, s] of layerScenes) if (test(lid, s)) return s.camera.lens;
+    return canvasScene?.camera.lens ?? null;
+  },
+  /** The perspective ruler's camera was turned: every scene that follows it turns along */
+  turnLens(lens: Lens) {
+    let inUse = Boolean(scene && (edited || stored) && followsRuler(null, scene));
+    for (const [lid, s] of layerScenes) inUse ||= followsRuler(lid, s);
+    if (!inUse && !(scene && followsRuler(null, scene))) return;
+    // With one perspective for all 3D layers, one that follows takes the others along
+    shareLens(lens, undefined, inUse && unifiedPerspective);
+    emit();
+  },
+  /** A scene nobody uses yet starts with the ruler's camera */
+  startWithLens(lens: Lens) {
+    if (!scene || edited || stored || lensKey(scene.camera.lens) === lensKey(lens)) return;
+    scene = { ...scene, camera: { ...scene.camera, lens: structuredClone(lens) } };
+  },
+  /** Nobody has used the canvas's own scene, and no 3D layer is active */
+  unused: () => !activeLayerId && !edited && !stored,
+  /** Sets up the canvas's own scene for when it is first used, without using it */
+  prepare(updater: (draft: Scene3D) => void) {
+    const draft = cloneScene(scene3dStore.get());
+    updater(draft);
+    scene = normalizeScene3D(draft, canvasSize.width, canvasSize.height);
+    emit();
+  },
+  /** Undo steps made from now on, until the next checkpoint, belong together under this id */
+  stepId: () => `op_scene3d_${changeCount}`,
+  /** The canvas grew or was cut: what the cameras see moves with the pixels. Belongs to the step of the canvas size */
+  moveWithCanvas(dx: number, dy: number) {
+    if (!dx && !dy) return;
+    const moved = (s: Scene3D): Scene3D => {
+      const { lens } = s.camera;
+      return { ...s, camera: { ...s.camera, lens: { ...lens, center: { x: lens.center.x + dx, y: lens.center.y + dy } } } };
+    };
+    if (scene) scene = moved(scene);
+    if (recordedCanvas) recordedCanvas = moved(recordedCanvas);
+    if (stored) edited = true;
+    for (const [lid, s] of layerScenes) { layerScenes.set(lid, moved(s)); layerEdited.add(lid); }
+    for (const [lid, s] of recorded) recorded.set(lid, moved(s));
     schedulePersist();
     emit();
   },
@@ -395,7 +494,7 @@ export const scene3dStore = {
   applyShared(id: string, raw: unknown) {
     if (canvasId === id && scene) {
       scene = keepPaint(mergeSharedScene3D(scene, raw, canvasSize.width, canvasSize.height), scene);
-      edited = true;
+      edited = stored = true;
       recordedCanvas = null;
       schedulePersist();
       emit();

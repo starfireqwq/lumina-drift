@@ -89,6 +89,7 @@ export function estimateScopedUndoOpBytes(op: ScopedUndoOp): number {
   if (op.layoutBefore) total += (op.layoutBefore.length + (op.layoutAfter?.length ?? 0)) * 160;
   if (op.sceneAfter !== undefined) total += (JSON.stringify(op.sceneBefore ?? null).length + JSON.stringify(op.sceneAfter).length) * 2;
   if (op.paint3d) total += op.paint3d.bytes;
+  if (op.ruler) total += (JSON.stringify(op.ruler.before).length + JSON.stringify(op.ruler.after).length) * 2;
   if (op.savedSelections) {
     // The two lists share all but what changed
     const { before, after } = op.savedSelections;
@@ -132,7 +133,7 @@ const viewOfTile = (tile: TileData) => viewOf(tileToRgba(tile));
 /** History panel labels: `t.history.ops[labelKey]` */
 export const UNDO_LABEL_KEYS = [
   'stroke', 'vector', 'text', 'fill', 'smartFill', 'filter', 'adjustment', 'transform', 'selection',
-  'layerCreate', 'layerDelete', 'layerProps', 'layerOrder', 'snapshot', 'scene3d', 'pixelEdit', 'plugin', 'timeline', 'paper', 'paint3d', 'canvasSize', 'edit',
+  'layerCreate', 'layerDelete', 'layerProps', 'layerOrder', 'snapshot', 'scene3d', 'pixelEdit', 'plugin', 'timeline', 'paper', 'paint3d', 'canvasSize', 'ruler', 'edit',
 ] as const;
 export type UndoLabelKey = typeof UNDO_LABEL_KEYS[number];
 
@@ -155,6 +156,7 @@ export function deriveUndoLabelKey(op: ScopedUndoOp): UndoLabelKey {
     case 'LAYER_ORDER': return 'layerOrder';
     case 'SCENE3D': return 'scene3d';
     case 'PAPER': return 'paper';
+    case 'RULER': return 'ruler';
     case 'PAINT3D': return 'paint3d';
     case 'CANVAS_SIZE': return 'canvasSize';
     case 'TILE_PATCH': return 'pixelEdit';

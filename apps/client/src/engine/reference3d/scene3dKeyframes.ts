@@ -79,6 +79,8 @@ export function captureScene3DKeyframe(
       yaw: scene.camera.lens.yaw,
       pitch: scene.camera.lens.pitch,
       fov: scene.camera.lens.fov,
+      roll: scene.camera.lens.roll,
+      projection: scene.camera.lens.projection ?? 'rectilinear',
     },
     light: {
       azimuth: scene.light.azimuth,
@@ -128,6 +130,8 @@ function applySnapshot(scene: Scene3D, kf: Scene3DKeyframe): Scene3D {
     if (typeof kf.camera.yaw === 'number') out.camera.lens.yaw = kf.camera.yaw;
     if (typeof kf.camera.pitch === 'number') out.camera.lens.pitch = kf.camera.pitch;
     if (typeof kf.camera.fov === 'number') out.camera.lens.fov = kf.camera.fov;
+    if (typeof kf.camera.roll === 'number') out.camera.lens.roll = kf.camera.roll;
+    if (kf.camera.projection) out.camera.lens.projection = kf.camera.projection;
   }
   if (kf.light) {
     out.light.azimuth = kf.light.azimuth;
@@ -203,10 +207,22 @@ export function evaluateScene3DAtFrame(scene: Scene3D, frame: number): Scene3D {
     out.camera.x = lerp(prev.camera.x, next.camera.x, t);
     out.camera.z = lerp(prev.camera.z, next.camera.z, t);
     out.camera.height = lerp(prev.camera.height, next.camera.height, t);
-    out.camera.quarter = t < 0.5 ? prev.camera.quarter : next.camera.quarter;
-    if (typeof prev.camera.yaw === 'number' && typeof next.camera.yaw === 'number') {
-      out.camera.lens.yaw = lerp(prev.camera.yaw, next.camera.yaw, t);
+    const own = scene.camera.lens;
+    const yawA = prev.camera.yaw ?? own.yaw;
+    const yawB = next.camera.yaw ?? own.yaw;
+    if (prev.camera.quarter === next.camera.quarter) {
+      out.camera.quarter = prev.camera.quarter;
+      out.camera.lens.yaw = lerp(yawA, yawB, t);
+    } else {
+      // Quarter turns and the turn within one are a single direction: go the short way round
+      const heading = lerpAngleDeg(yawA + prev.camera.quarter * 90, yawB + next.camera.quarter * 90, t);
+      const quarter = Math.round(heading / 90);
+      out.camera.quarter = ((quarter % 4) + 4) % 4;
+      out.camera.lens.yaw = heading - quarter * 90;
     }
+    out.camera.lens.roll = lerpAngleDeg(prev.camera.roll ?? own.roll, next.camera.roll ?? own.roll, t);
+    // A lens type has no in-between: it changes at the keyframe
+    out.camera.lens.projection = prev.camera.projection ?? own.projection;
     if (typeof prev.camera.pitch === 'number' && typeof next.camera.pitch === 'number') {
       out.camera.lens.pitch = lerp(prev.camera.pitch, next.camera.pitch, t);
     }

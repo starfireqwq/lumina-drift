@@ -45,7 +45,8 @@ import { scene3dStore } from '../../engine/reference3d/scene3dStore';
 import { evaluateScene3DAtFrame } from '../../engine/reference3d/scene3dKeyframes';
 import { computeCameraDollyXZ, computeMagneticSnap, computePlaneMoveXZ, snapAngleDeg, type BoxBounds3D, type SnapGuide3D } from '../../engine/reference3d/scene3dSnap';
 import { useI18n } from '../../context/I18nContext';
-import { effectiveLens, useJointPoseActive, useMagneticSnapSettings, useRulerState, useScene3D, useSelected3DObjectId, useSurfacePaintActive, writeLens } from './scene3dHooks';
+import { previewSharedLens } from '../../engine/reference3d/rulerLink';
+import { useJointPoseActive, useMagneticSnapSettings, useRulerState, useScene3D, useSelected3DObjectId, useSurfacePaintActive, writeLens } from './scene3dHooks';
 import { ensurePictureRenderer, getLoadedPictureRenderer, onPictureAsyncChange, renderScenePictureToCanvas, snapSceneObjectToSurface } from './pictureHost';
 import { useCanvasHistory } from '../../engine/reference3d/canvasHistory';
 import { onSurfacePaintChange } from '../../engine/reference3d/surfacePaintBus';
@@ -160,6 +161,10 @@ export function Reference3DOverlay({
   }, [sceneOverride, has3DKeyframes, isPlayingAnim, editedSinceFrame, storeScene, animFrame]);
 
   const scene = evaluatedScene;
+  // The ruler goes along with a keyframed camera
+  const playedLens = !sceneOverride && evaluatedScene !== storeScene ? evaluatedScene.camera.lens : null;
+  useEffect(() => { previewSharedLens(playedLens); }, [playedLens]);
+  useEffect(() => () => previewSharedLens(null), []);
   const surfaceMat = useSurfaceMaterial();
   const selectedId = useSelected3DObjectId();
   const snapCfg = useMagneticSnapSettings();
@@ -231,7 +236,7 @@ export function Reference3DOverlay({
   const isInteractivePaint = surfacePaintActive && visible;
   const isInteractive = visible && (isObjectMode || isInteractivePaint);
   const showLiveOverlayCanvas = visible && (!active3DLayerMode || jointPoseMode || isInteractivePaint || currentTool === 'object_select');
-  const lens = effectiveLens(scene, ruler);
+  const { lens } = scene.camera;
   const hasWalls = useMemo(() => scene.objects.some((o) => Boolean(o.wallRole)), [scene.objects]);
 
   const visibleObjects = useMemo(() => scene.objects.filter((o) => o.visible), [scene.objects]);

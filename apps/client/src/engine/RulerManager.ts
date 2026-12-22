@@ -34,6 +34,8 @@ import {
   snapRadialLinePoint,
   SymmetryConfig,
 } from '@atelier/shared';
+import { saveCanvasRuler, type CanvasRuler } from './canvasRuler';
+import { lensPresetOf } from './lensPresets';
 import { DEFAULT_CANVAS_GRID, normalizeCanvasGrid, saveCanvasGrid, type CanvasGridConfig } from './canvasGrid';
 
 export interface BoundLayerRulerSource {
@@ -63,15 +65,32 @@ export interface RulerState {
 
 export type RulerChangeListener = (state: RulerState) => void;
 
-type RulerSettings = Omit<RulerState, 'guides' | 'canvasGrid' | 'boundSource' | 'snapEnabled'>;
+/** The canvas's own ruler, every mode with its settings */
+export type RulerSettings = Omit<RulerState, 'guides' | 'canvasGrid' | 'boundSource' | 'snapEnabled'>;
 type PerspectiveGridUpdate = Partial<Omit<PerspectiveGridConfig, 'planes'>> & {
   planes?: Partial<PerspectiveGridConfig['planes']>;
 };
 type LayerContextOptions = {
   canEditLayer?: (layer: Layer) => boolean;
-  onCommitLayerRuler?: (layerId: string, ruler: LayerRulerMeta | null) => void;
+  /** `quiet`: only the camera shared with the 3D scene turned, which has its own undo step */
+  onCommitLayerRuler?: (layerId: string, ruler: LayerRulerMeta | null, quiet?: boolean) => void;
   includeHiddenOwner?: boolean;
 };
+
+/** The 3D scenes that look through the same camera as a camera ruler (see reference3d/rulerLink.ts) */
+export interface RulerCameraLink {
+  /** What a ruler of this layer (null: the canvas's own) has to show; null when no 3D scene goes with it */
+  lensFor(owner: string | null): CameraPerspectiveConfig | null;
+  /** The painter begins to change a ruler: 3D scenes that follow it change in one undo step, whose id this returns */
+  started(): string;
+  /** The painter turned the ruler's camera */
+  turned(camera: CameraPerspectiveConfig): void;
+  /** The ruler became a camera, or shows another one */
+  shown(): void;
+}
+
+/** A pause this long ends a change of the ruler, once no finger, pen or button is down */
+const SETTLE_MS = 350;
 
 const rulerConfigByMode = {
   symmetry: 'symmetry',
@@ -148,14 +167,18 @@ function resizeRulerSettings(settings: RulerSettings, width: number, height: num
   const cx = Math.round(width / 2);
   const cy = Math.round(height / 2);
   const { perspective } = settings;
+  const placed = {
+    horizonY: cy,
+    vp1: { x: perspective.mode === '1-point' ? cx : Math.round(width * 0.1), y: cy },
+    vp2: { x: Math.round(width * 0.9), y: cy },
+    vp3: { x: cx, y: Math.round(height * 1.5) },
+  };
   return {
     symmetry: { ...settings.symmetry, centerX: cx, centerY: cy },
     perspective: withCameraLegacy({
       ...perspective,
-      horizonY: cy,
-      vp1: { x: perspective.mode === '1-point' ? cx : Math.round(width * 0.1), y: cy },
-      vp2: { x: Math.round(width * 0.9), y: cy },
-      vp3: { x: cx, y: Math.round(height * 1.5) },
+      ...placed,
+      ...(perspective.manual ? { manual: placed } : {}),
       grid: { ...perspective.grid, gridOrigin: { x: cx, y: Math.round(height * 0.78) } },
       fisheye: { center: { x: cx, y: cy }, radius: Math.round(Math.min(width, height) * 0.48) },
       camera: { ...(perspective.camera ?? createDefaultCameraConfig(width, height)), center: { x: cx, y: cy }, frameWidth: Math.max(16, Math.round(width)) },
@@ -173,6 +196,27 @@ function withCameraLegacy<T extends PerspectiveConfig>(perspective: T): T {
   const camera = normalizeCameraConfig(perspective.camera) ?? createDefaultCameraConfig(2048, 2048);
   return { ...perspective, camera, ...deriveCameraLegacyPoints(camera) };
 }
+
+const pointsOf = ({ horizonY, vp1, vp2, vp3 }: PerspectiveConfig) => ({ horizonY, vp1, vp2, vp3 });
+
+/** Another perspective mode: points placed by hand step aside for the camera's, and come back after it */
+function switchPerspectiveMode<T extends PerspectiveConfig>(previous: PerspectiveConfig, next: T): T {
+  if ((previous.mode === 'camera') === (next.mode === 'camera')) return next;
+  if (next.mode === 'camera') return { ...next, manual: pointsOf(previous) };
+  const { manual, ...rest } = next;
+  return { ...rest, ...manual } as T;
+}
+
+/** Nothing but the camera differs between two rulers of a layer */
+export const onlyCameraTurned = (a: LayerRulerMeta | null | undefined, b: LayerRulerMeta | null | undefined) => {
+  if (!a?.perspective || !b?.perspective) return false;
+  const plain = (r: LayerRulerMeta) => ({ ...r, perspective: { ...r.perspective, camera: null, horizonY: 0, vp1: null, vp2: null, vp3: null } });
+  return equalRulerValues(plain(a), plain(b));
+};
+
+/** The ruler shows a camera's perspective right now */
+export const isCameraRuler = (state: Pick<RulerState, 'mode' | 'perspective' | 'boundSource'>) =>
+  state.mode === 'perspective' && state.perspective.mode === 'camera' && state.boundSource?.enabled !== false;
 
 function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value));
@@ -210,8 +254,25 @@ export class RulerManager {
   private radialLineAnchor: Point2D | null = null;
   private perspectiveAxis: string | undefined;
   private canvasGridOwner: string | null = null;
+  private canvasId: string | null = null;
+  private link: RulerCameraLink | null = null;
+  /** Changes not yet written to the layer or the undo list; `before` is the canvas's own ruler as it was */
+  private pending: { owner: string | null; before: RulerSettings; stepId?: string } | null = null;
+  private settleTimer: ReturnType<typeof setTimeout> | null = null;
+  private pointersDown = new Set<number>();
+  /** One finished change of the canvas's own ruler, for the undo list */
+  public onStep: ((before: RulerSettings, after: RulerSettings, stepId?: string) => void) | null = null;
+  /** Something tried to move the camera or a vanishing point while they are locked */
+  public onLocked: (() => void) | null = null;
 
-  private constructor() {}
+  private constructor() {
+    if (typeof window === 'undefined' || !window.addEventListener) return;
+    const released = (e: PointerEvent) => { if (this.pointersDown.delete(e.pointerId) && this.pending) this.settleSoon(40); };
+    window.addEventListener('pointerdown', (e) => { this.pointersDown.add(e.pointerId); }, true);
+    window.addEventListener('pointerup', released, true);
+    window.addEventListener('pointercancel', released, true);
+    window.addEventListener('pointermove', (e) => { if (!e.buttons && this.pointersDown.size) released(e); }, true);
+  }
 
   public static getInstance(): RulerManager {
     if (!RulerManager.instance) {
@@ -225,6 +286,87 @@ export class RulerManager {
     return () => this.listeners.delete(fn);
   }
 
+  public setCameraLink(link: RulerCameraLink) {
+    this.link = link;
+  }
+
+  /** Shows the camera of the 3D scene. Not a change by the painter, so nothing is written or undone */
+  public showCamera(camera: CameraPerspectiveConfig) {
+    if (this.state.perspective.mode !== 'camera' || equalRulerValues(this.state.perspective.camera, camera)) return;
+    const perspective = withCameraLegacy({ ...this.state.perspective, camera: structuredClone(camera) });
+    if (!this.state.boundSource) this.detachedState = { ...this.detachedState, perspective };
+    this.state = { ...this.state, perspective };
+    this.notify();
+  }
+
+  private settleSoon(ms = SETTLE_MS) {
+    if (this.settleTimer) clearTimeout(this.settleTimer);
+    this.settleTimer = setTimeout(() => {
+      this.settleTimer = null;
+      if (this.pointersDown.size === 0) this.settle();
+    }, ms);
+  }
+
+  /** Writes the changes made since the last time: into the layer's ruler, or as the canvas's own with one undo step */
+  public settle(record = true) {
+    const { pending } = this;
+    if (this.settleTimer) clearTimeout(this.settleTimer);
+    this.settleTimer = null;
+    this.pending = null;
+    if (!pending) return;
+    if (pending.owner) {
+      if (this.state.boundSource?.ownerLayerId === pending.owner) this.commitBoundLayerRuler();
+      return;
+    }
+    if (equalRulerValues(pending.before, this.detachedState)) return;
+    this.saveOwn();
+    // A turn of the camera shared with the 3D scene is a step of that scene
+    const shared = isCameraRuler({ ...this.detachedState, boundSource: null }) && this.link?.lensFor(null);
+    const plain = ({ perspective, ...rest }: RulerSettings) => ({
+      ...rest, perspective: shared && perspective.mode === 'camera' ? { ...perspective, camera: null, ...pointsOf(this.detachedState.perspective) } : perspective,
+    });
+    if (record && !equalRulerValues(plain(pending.before), plain(this.detachedState))) this.onStep?.(pending.before, this.detachedState, pending.stepId);
+  }
+
+  private saveOwn() {
+    if (!this.canvasId) return;
+    const { mode } = this.detachedState;
+    saveCanvasRuler(this.canvasId, mode === 'off' ? { mode } : { mode, [rulerConfigByMode[mode]]: this.detachedState[rulerConfigByMode[mode]] });
+  }
+
+  /** Puts the canvas's own ruler back as it was: undo, redo */
+  public restoreOwn(settings: RulerSettings) {
+    this.settle();
+    this.takeOwn(settings);
+    this.saveOwn();
+  }
+
+  private takeOwn(settings: RulerSettings) {
+    this.detachedState = this.withSharedCamera(settings, null);
+    if (!this.state.boundSource) this.state = { ...this.state, ...structuredClone(this.detachedState) };
+    this.notify();
+    if (!this.state.boundSource && isCameraRuler(this.state)) this.link?.shown();
+  }
+
+  /** The ruler of the canvas just opened (null: that canvas has none of its own, the present one stays) */
+  public loadCanvasRuler(canvasId: string, saved: CanvasRuler | null) {
+    this.canvasId = canvasId;
+    if (!saved) return;
+    const { mode } = saved;
+    if (mode === 'off') { this.takeOwn({ ...this.detachedState, mode }); return; }
+    const key = rulerConfigByMode[mode];
+    const config = key === 'perspective' && saved.perspective
+      ? { ...saved.perspective, grid: mergePerspectiveGrid(defaultPerspectiveGrid, saved.perspective.grid) }
+      : saved[key];
+    if (config) this.takeOwn({ ...this.detachedState, mode, [key]: structuredClone(config) });
+  }
+
+  private withSharedCamera(settings: RulerSettings, owner: string | null): RulerSettings {
+    if (settings.mode !== 'perspective' || settings.perspective.mode !== 'camera') return settings;
+    const camera = this.link?.lensFor(owner);
+    return camera ? { ...settings, perspective: withCameraLegacy({ ...settings.perspective, camera: structuredClone(camera) }) } : settings;
+  }
+
   private notify() {
     for (const listener of this.listeners) {
       listener(this.state);
@@ -232,12 +374,18 @@ export class RulerManager {
   }
 
   public syncLayerContext(activeLayerId: string | null, layers: readonly Layer[], opts?: LayerContextOptions) {
-    this.layerContext = opts ?? {};
     const resolved = resolveActiveLayerRuler(activeLayerId, layers, { includeHiddenOwner: opts?.includeHiddenOwner });
+    const owner = resolved?.ownerLayerId ?? null;
+    // What is being changed goes to its own layer first; the same layer's older ruler must not take its place
+    if (this.pending && this.pending.owner !== owner) this.settle();
+    this.layerContext = opts ?? {};
+    if (this.pending?.owner) return;
     if (!resolved) {
       if (!this.state.boundSource) return;
+      this.detachedState = this.withSharedCamera(this.detachedState, null);
       this.state = { ...this.state, ...structuredClone(this.detachedState), boundSource: null };
       this.notify();
+      if (isCameraRuler(this.state)) this.link?.shown();
       return;
     }
 
@@ -250,7 +398,8 @@ export class RulerManager {
       editable: opts?.canEditLayer ? Boolean(opts.canEditLayer(ownerLayer)) : true,
     };
     const key = rulerConfigByMode[ruler.mode];
-    const perspective = ruler.perspective ?? this.detachedState.perspective;
+    const { perspective } = this.withSharedCamera(
+      { ...this.detachedState, mode: ruler.enabled ? ruler.mode : 'off', ...(ruler.perspective ? { perspective: ruler.perspective as RulerSettings['perspective'] } : {}) }, ownerLayerId);
     const config: Partial<RulerSettings> = key === 'perspective'
       ? { perspective: { ...perspective, grid: mergePerspectiveGrid(defaultPerspectiveGrid, perspective.grid) } }
       : { [key]: ruler[key] ?? this.detachedState[key] };
@@ -266,13 +415,29 @@ export class RulerManager {
     return this.state.boundSource?.editable ?? true;
   }
 
-  private updateRulerSettings(partial: Partial<RulerSettings>) {
+  /** A change by the painter. `turned`: of the camera itself */
+  private updateRulerSettings(partial: Partial<RulerSettings>, turned = false) {
     if (!this.canEditRuler()) return;
-    const next = { ...this.state, ...structuredClone(partial) };
+    const owner = this.state.boundSource?.ownerLayerId ?? null;
+    let next = { ...this.state, ...structuredClone(partial) };
+    const becomesCamera = isCameraRuler(next) && !isCameraRuler(this.state);
+    if (becomesCamera && !turned) next = { ...next, ...this.withSharedCamera(next, owner) };
     if (equalRulerValues(this.state, next)) return;
-    if (!next.boundSource) this.detachedState = { ...this.detachedState, ...structuredClone(partial) };
+    if (this.pending && this.pending.owner !== owner) this.settle();
+    if (!this.pending) {
+      this.pending = { owner, before: this.detachedState, stepId: this.link?.started() };
+    }
+    if (!next.boundSource) {
+      const { guides: _g, canvasGrid: _c, boundSource: _b, snapEnabled: _s, ...own } = next;
+      this.detachedState = structuredClone(own);
+    }
     this.state = next;
     this.notify();
+    if (isCameraRuler(next) && next.perspective.camera) {
+      if (turned) this.link?.turned(next.perspective.camera);
+      else if (becomesCamera) this.link?.shown();
+    }
+    this.settleSoon();
   }
 
   public setMode(mode: RulerMode) {
@@ -302,17 +467,17 @@ export class RulerManager {
       lockedAxis: partial.lockedAxis ?? previous.lockedAxis ?? 'auto',
       grid: mergePerspectiveGrid(previous.grid, partial.grid),
     };
-    this.updateRulerSettings({ perspective: withCameraLegacy(perspective) });
+    this.updateRulerSettings({ perspective: withCameraLegacy(switchPerspectiveMode(previous, perspective)) }, Boolean(partial.camera));
   }
 
   /** Change the wide-angle camera (field of view, yaw, pitch, roll, centre, projection). */
   public updateCamera(partial: Partial<CameraPerspectiveConfig>) {
     const previous = this.state.perspective;
-    if (previous.vpLocked) return;
+    if (previous.vpLocked) { this.onLocked?.(); return; }
     const base = previous.camera ?? createDefaultCameraConfig(previous.horizonY * 2 || 2048, previous.horizonY * 2 || 2048);
     const camera = normalizeCameraConfig({ ...base, ...partial, center: { ...base.center, ...partial.center } }, base);
     if (!camera) return;
-    this.updateRulerSettings({ perspective: withCameraLegacy({ ...previous, camera }) });
+    this.updateRulerSettings({ perspective: withCameraLegacy({ ...previous, camera }) }, true);
   }
 
   /** Move / resize the fisheye circle of vision (ignored while vanishing points are locked). */
@@ -412,9 +577,14 @@ export class RulerManager {
   }
 
   public initDimensions(width: number, height: number, opts?: { forceBound?: boolean }) {
+    if (opts?.forceBound) {
+      this.updateRulerSettings(resizeRulerSettings(this.state, width, height), isCameraRuler(this.state));
+      return;
+    }
+    this.settle(false);
     this.detachedState = { ...this.detachedState, ...resizeRulerSettings(this.detachedState, width, height) };
     const settings = this.state.boundSource
-      ? (opts?.forceBound && this.canEditRuler() ? resizeRulerSettings(this.state, width, height) : {})
+      ? {}
       : structuredClone(this.detachedState);
     const previousGuides = this.state.guides;
     const guides = previousGuides.items.length === 0 ? previousGuides : {
@@ -450,11 +620,12 @@ export class RulerManager {
     const { boundSource } = this.state;
     const { onCommitLayerRuler } = this.layerContext;
     if (!boundSource?.editable || !onCommitLayerRuler) return false;
+    if (this.pending?.owner === boundSource.ownerLayerId) this.pending = null;
 
     const scope = override?.scope ?? boundSource.scope;
     const enabled = override?.enabled ?? boundSource.enabled;
     const ruler = this.exportCurrentAsLayerRuler(scope, enabled);
-    onCommitLayerRuler(boundSource.ownerLayerId, ruler);
+    onCommitLayerRuler(boundSource.ownerLayerId, ruler, isCameraRuler(this.state) && this.link?.lensFor(boundSource.ownerLayerId) != null);
     if (ruler && this.state.boundSource === boundSource && (scope !== boundSource.scope || enabled !== boundSource.enabled)) {
       this.state = { ...this.state, boundSource: { ...boundSource, scope, enabled } };
       this.notify();
@@ -463,6 +634,8 @@ export class RulerManager {
   }
 
   public resetState(width = 2048, height = 2048) {
+    this.settle(false);
+    this.canvasId = null;
     this.detachedState = createDefaultRulerSettings();
     if (width !== 2048 || height !== 2048) {
       this.detachedState = { ...this.detachedState, ...resizeRulerSettings(this.detachedState, width, height) };
@@ -614,6 +787,41 @@ export class RulerManager {
     this.setSnapEnabled(!this.state.snapEnabled);
   }
 
+  /** The canvas grew or was cut: its own ruler moves with the pixels */
+  public moveOwn(dx: number, dy: number) {
+    if (!dx && !dy) return;
+    this.settle();
+    const s = this.detachedState;
+    const p = <T extends Point2D>(at: T): T => ({ ...at, x: at.x + dx, y: at.y + dy });
+    const centred = <T extends { centerX: number; centerY: number }>(c: T): T => ({ ...c, centerX: c.centerX + dx, centerY: c.centerY + dy });
+    const points = (c: Pick<PerspectiveConfig, 'horizonY' | 'vp1' | 'vp2' | 'vp3'>) => ({ horizonY: c.horizonY + dy, vp1: p(c.vp1), vp2: p(c.vp2), vp3: p(c.vp3) });
+    const { perspective: persp } = s;
+    this.takeOwn({
+      ...s,
+      symmetry: centred(s.symmetry), concentric: centred(s.concentric), perspEllipse: centred(s.perspEllipse), radialLine: centred(s.radialLine),
+      curve: { ...s.curve, anchors: s.curve.anchors.map((a) => ({ ...p(a), ...(a.handleIn ? { handleIn: p(a.handleIn) } : {}), ...(a.handleOut ? { handleOut: p(a.handleOut) } : {}) })) },
+      perspective: {
+        ...persp, ...points(persp),
+        ...(persp.manual ? { manual: points(persp.manual) } : {}),
+        ...(persp.camera ? { camera: { ...persp.camera, center: p(persp.camera.center) } } : {}),
+        ...(persp.fisheye ? { fisheye: { ...persp.fisheye, center: p(persp.fisheye.center) } } : {}),
+        grid: { ...persp.grid, ...(persp.grid.gridOrigin ? { gridOrigin: p(persp.grid.gridOrigin) } : {}) },
+      },
+    });
+    if (this.detachedState.mode !== 'off') this.saveOwn();
+  }
+
+  /** The ruler becomes a camera with a ready-made lens, its grid shown. False while the vanishing points are locked */
+  public useLensPreset(id: string): boolean {
+    const preset = lensPresetOf(id);
+    if (!preset) return false;
+    if (this.state.perspective.vpLocked) { this.onLocked?.(); return false; }
+    this.setMode('perspective');
+    this.updatePerspective({ mode: 'camera', grid: { ...this.state.perspective.grid, enabled: true } });
+    this.updateCamera(preset.lens);
+    return true;
+  }
+
   /** Activate a ruler preset directly from the left-toolbar Ruler category sub-tools */
   public activateRulerSubTool(subToolId: string) {
     switch (subToolId) {
@@ -639,19 +847,13 @@ export class RulerManager {
         this.updatePerspective({ mode: '3-point', grid: { ...this.state.perspective.grid, enabled: true } });
         break;
       case 'ruler_wide':
-        this.setMode('perspective');
-        this.updatePerspective({ mode: 'camera', grid: { ...this.state.perspective.grid, enabled: true } });
-        this.updateCamera({ projection: 'panini', fov: 128 });
+        this.useLensPreset('wide');
         break;
       case 'ruler_fisheye':
-        this.setMode('perspective');
-        this.updatePerspective({ mode: 'camera', grid: { ...this.state.perspective.grid, enabled: true } });
-        this.updateCamera({ projection: 'equisolid', fov: 180 });
+        this.useLensPreset('fisheye');
         break;
       case 'ruler_planet':
-        this.setMode('perspective');
-        this.updatePerspective({ mode: 'camera', grid: { ...this.state.perspective.grid, enabled: true } });
-        this.updateCamera({ projection: 'stereographic', fov: 265, pitch: -68, roll: 0 });
+        this.useLensPreset('planet');
         break;
       case 'ruler_concentric':
         this.setMode('concentric');

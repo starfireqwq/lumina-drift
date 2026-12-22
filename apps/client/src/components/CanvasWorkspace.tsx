@@ -27,6 +27,7 @@ import { canvasSnapshotStore } from '../engine/canvasSnapshots';
 import { isDrivenLiveLayer, useLiveLayers } from './workspace/useLiveLayers';
 import { transformBoxAffine } from '../utils/transformProjection';
 import { loadCanvasGrid } from '../engine/canvasGrid';
+import { loadCanvasRuler } from '../engine/canvasRuler';
 import { BrushVariationSession, loadBrushVariation, normalizeBrushVariation, saveBrushVariation, type BrushVariationAmounts } from '../engine/brushVariation';
 
 function getTargetDisplayResolution(canvasWidth = 0, canvasHeight = 0): number {
@@ -285,7 +286,8 @@ import type { Scene3D } from '../engine/reference3d/scene3d';
 import { createMannequin, createProp, newObjectId } from '../engine/reference3d/scene3d';
 import { evaluateScene3DAtFrame } from '../engine/reference3d/scene3dKeyframes';
 import { renderScenePicture } from './reference3d/pictureHost';
-import { effectiveLens } from './reference3d/scene3dHooks';
+import { applyLensPreset } from './reference3d/scene3dHooks';
+import { VpLockedToast } from './VpLockedNote';
 import { materialBrushStore } from '../engine/materialBrush';
 import {
   MATERIAL_DRAG_MIME,
@@ -328,7 +330,7 @@ import {
   subscribeVectorCleanup,
 } from '../engine/vectorEditing';
 import type { TransformBox } from './TransformOverlay';
-import { RulerManager } from '../engine/RulerManager';
+import { onlyCameraTurned, RulerManager } from '../engine/RulerManager';
 import { RulerOverlay } from './RulerOverlay';
 import { FilterPointOverlay } from './FilterPointOverlay';
 import { DesktopPopupPalette } from './DesktopPopupPalette';
@@ -3383,6 +3385,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       RulerManager.getInstance().loadCanvasGrid(canvas.id, loadCanvasGrid(canvas.id));
       // 3D 參考: this canvas's own scene (stored per canvas and in .lumina)
       scene3dStore.open(canvas.id, canvas.width, canvas.height);
+      RulerManager.getInstance().loadCanvasRuler(canvas.id, loadCanvasRuler(canvas.id));
 
       // 6.1 Pulled-string stabilizer delay ring overlay (above layers, local view only)
       const pulledStringGraphic = new Graphics();
@@ -4149,16 +4152,9 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         }
       }
       if (sub.categoryId === 'ruler') {
-        RulerManager.getInstance().activateRulerSubTool(sub.id);
-        if (sub.id === 'ruler_wide' || sub.id === 'ruler_fisheye' || sub.id === 'ruler_planet') {
-          scene3dStore.update((d) => {
-            d.linkRuler = true;
-            if (sub.id === 'ruler_planet') {
-              d.camera.height = 3.6;
-              d.camera.z = 0.6;
-            }
-          }, { checkpoint: false });
-        }
+        const lens = sub.id.slice('ruler_'.length);
+        if (lens === 'wide' || lens === 'fisheye' || lens === 'planet') applyLensPreset(lens, true);
+        else RulerManager.getInstance().activateRulerSubTool(sub.id);
       }
       if (sub.categoryId === 'vector') {
         if (params.vectorEraserMode !== undefined) setVectorEraserMode(params.vectorEraserMode);
@@ -5948,6 +5944,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   /** A 3D change of a moment ago is still on its way into the list */
   const settleHistory = async () => {
     await resizingRef.current;
+    RulerManager.getInstance().settle();
     await settle3DChanges();
     await new Promise<void>(whenToolCommitsDone);
   };
@@ -6065,6 +6062,9 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     ownResizeRef.current = { width: to.width, height: to.height, at: Date.now() };
     const { cut, cutId } = await ApiService.resizeCanvas(now.id, to.width, to.height, to.offsetX, to.offsetY, to.dpi, to.unit, to);
     ownResizeRef.current.at = Date.now();
+    // What the rulers and the 3D cameras point at moves with the pixels
+    RulerManager.getInstance().moveOwn(to.offsetX, to.offsetY);
+    scene3dStore.moveWithCanvas(to.offsetX, to.offsetY);
     // The new size reaches the engine through the canvas prop (see the engine init effect)
     onCanvasResized?.(to.width, to.height, to.dpi, to.unit);
     if (sameSize && moves) {
@@ -6111,7 +6111,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       if (candidate?.layoutBefore) return !isGuest && !isCanvasViewer;
       if (candidate?.savedSelections) return true;
       if (candidate?.paperBefore !== undefined || candidate?.canvasSize) return isOffline || isAdmin;
-      if (!layerId && (candidate?.opType === 'SCENE3D' || candidate?.opType === 'PAINT3D')) return true;
+      if (!layerId && (candidate?.opType === 'SCENE3D' || candidate?.opType === 'PAINT3D' || candidate?.opType === 'RULER')) return true;
       if (
         candidate?.selectionBefore !== undefined &&
         !candidate.beforeTiles.length &&
@@ -6132,6 +6132,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     if (ops[0]) ops[0].viewAfter = historyView();
     let totalConflicts = 0;
     const undoSingleOp = async (op: ScopedUndoOp) => {
+      if (op.ruler) return RulerManager.getInstance().restoreOwn(op.ruler.before);
       if (op.selectionBefore !== undefined) {
         selectionEngineRef.current?.restoreSnapshot(op.selectionBefore);
         selection.refreshSelection();
@@ -6273,7 +6274,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       if (candidate?.layoutAfter) return !isGuest && !isCanvasViewer;
       if (candidate?.savedSelections) return true;
       if (candidate?.paperAfter !== undefined || candidate?.canvasSize) return isOffline || isAdmin;
-      if (!layerId && (candidate?.opType === 'SCENE3D' || candidate?.opType === 'PAINT3D')) return true;
+      if (!layerId && (candidate?.opType === 'SCENE3D' || candidate?.opType === 'PAINT3D' || candidate?.opType === 'RULER')) return true;
       if (undoneLayerIdsRef.current.has(layerId)) return true; // a layer undo took away
       if (
         candidate?.selectionAfter !== undefined &&
@@ -6294,6 +6295,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     let totalConflicts = 0;
     const isMergeStep = ops.some(({ layerCreated }) => (layerCreated as MergeLayerCreation | undefined)?.mergeSelection);
     const redoSingleOp = async (op: ScopedUndoOp) => {
+      if (op.ruler) return RulerManager.getInstance().restoreOwn(op.ruler.after);
       if (op.selectionAfter !== undefined) {
         selectionEngineRef.current?.restoreSnapshot(op.selectionAfter);
         selection.refreshSelection();
@@ -6493,10 +6495,10 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
 
   const layerMetaEditsRef = useRef<LayerMetaEdits | null>(null);
   layerMetaEditsRef.current ??= new LayerMetaEdits();
-  const updateLayerPropsFromPanel = (layerId: string, props: Partial<LayerModel>) => {
+  const updateLayerPropsFromPanel = (layerId: string, props: Partial<LayerModel>, record = true) => {
     if (autoActionBusyRef.current || canvasBusyLock.isLocked() || !sendLayerProps) return;
     const layer = layersRef.current.find((entry) => entry.id === layerId);
-    recordLayerProps(layerId, props);
+    if (record) recordLayerProps(layerId, props);
     const edit = props.meta ? layerMetaEditsRef.current!.begin(layerId, layer?.meta, props.meta) : null;
     const result = sendLayerProps(layerId, edit ? { ...props, meta: edit.meta as LayerModel['meta'] } : props);
     if (edit) void Promise.resolve(result).then(edit.done, edit.done);
@@ -6528,13 +6530,14 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     return result && trackAutoActionEdit(result);
   };
 
-  const updateLayerRulerRef = useRef<(layerId: string, ruler: LayerRulerMeta | null) => void>(() => {});
+  const updateLayerRulerRef = useRef<(layerId: string, ruler: LayerRulerMeta | null, quiet?: boolean) => void>(() => {});
   const canEditLayerRulerRef = useRef<(layer: LayerModel) => boolean>(() => false);
   canEditLayerRulerRef.current = (layer) => !isCanvasViewer && canManageLayer(layer);
-  updateLayerRulerRef.current = (layerId, ruler) => {
+  updateLayerRulerRef.current = (layerId, ruler, quiet = false) => {
     const target = layersRef.current.find((entry) => entry.id === layerId);
     if (!target || !canEditLayerRulerRef.current(target)) return;
-    void updateLayerPropsFromPanel(layerId, { meta: { ...(target.meta ?? {}), ruler } });
+    // The turn of a camera shared with the 3D scene is undone with the scene
+    void updateLayerPropsFromPanel(layerId, { meta: { ...(target.meta ?? {}), ruler } }, !(quiet && onlyCameraTurned(target.meta?.ruler, ruler)));
   };
 
   const updateLayerRulerFromUi = (layerId: string, ruler: LayerRulerMeta | null) => {
@@ -6544,9 +6547,21 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   useEffect(() => {
     RulerManager.getInstance().syncLayerContext(activeLayer?.id ?? null, layers, {
       canEditLayer: (layer) => canEditLayerRulerRef.current(layer),
-      onCommitLayerRuler: (layerId, ruler) => updateLayerRulerRef.current(layerId, ruler),
+      onCommitLayerRuler: (layerId, ruler, quiet) => updateLayerRulerRef.current(layerId, ruler, quiet),
     });
   }, [activeLayer?.id, layers, isCanvasViewer, isAdmin, user?.id]);
+
+  useEffect(() => {
+    const mgr = RulerManager.getInstance();
+    mgr.onStep = (before, after, stepId) => {
+      scopedUndoRef.current.push({
+        opId: `op_ruler_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`, userId: userRef.current?.id || user?.id || 'guest', layerId: '', groupId: stepId,
+        opType: 'RULER', beforeTiles: [], afterTiles: [], timestamp: Date.now(), ruler: { before, after },
+      });
+      updateUndoRedoState();
+    };
+    return () => { mgr.onStep = null; };
+  }, [user?.id]);
 
   const recordLayerCreationRef = useRef(recordLayerCreation);
   recordLayerCreationRef.current = recordLayerCreation;
@@ -10115,7 +10130,6 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     const endF = Math.max(startF, Math.min(startF + 240, Math.round(sorted[sorted.length - 1].frame)));
     const total = endF - startF + 1;
     const fps = animationEngine?.getFps() ?? 12;
-    const rulerState = RulerManager.getInstance().state;
     const busy = canvasBusyLock.acquire({ reason: 'image-import', messageKey: 'imageImport', progress: 2, detail: `0/${total}`, timeoutMs: 120_000 });
     try {
       const folder = await onCreateLayer(`${t.reference3d.layerName} 3D`, 'normal', 'group', null, null, { meta: { animation: { fps } }, select: false });
@@ -10124,7 +10138,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       for (let f = startF; f <= endF; f++) {
         busy.update({ progress: Math.round(((f - startF + 0.5) / total) * 95) + 2, detail: `${f - startF + 1}/${total}` });
         const evalScene = evaluateScene3DAtFrame(baseScene, f);
-        const lens = effectiveLens(evalScene, rulerState);
+        const { lens } = evalScene.camera;
         const picture = await renderScenePicture({
           scene: evalScene,
           lens,
@@ -11026,6 +11040,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       data-spring-motion={workspaceModeState.springMotion ? 'on' : 'off'}
       className={`atelier-workspace relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden select-none ${chrome.edgeToEdgeCanvas ? 'atelier-workspace--edge-to-edge' : ''}`}
     >
+      <VpLockedToast />
       {permissionWarning && (
         <div role="status" className="pointer-events-none fixed left-1/2 top-24 z-[80] flex -translate-x-1/2 items-center gap-2 rounded-xl border border-amber-500/70 bg-amber-950/95 px-4 py-2 text-xs text-amber-100 shadow-2xl">
           <AlertCircle className="h-4 w-4 shrink-0 text-amber-400" />

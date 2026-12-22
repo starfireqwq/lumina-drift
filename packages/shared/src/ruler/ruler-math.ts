@@ -92,6 +92,8 @@ export interface PerspectiveConfig {
   fisheye?: FisheyeConfig;
   /** Wide-angle camera perspective. Used when mode === 'camera'; vp1/vp2/vp3/horizonY mirror it. */
   camera?: CameraPerspectiveConfig;
+  /** The vanishing points placed by hand, kept while the camera's own stand in vp1/vp2/vp3/horizonY */
+  manual?: Pick<PerspectiveConfig, 'horizonY' | 'vp1' | 'vp2' | 'vp3'>;
 }
 
 /**

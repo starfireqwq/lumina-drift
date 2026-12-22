@@ -20,6 +20,7 @@ import { OfflineSessionStore } from '../services/offlineStore';
 import { getProjectSavePicker, pickProjectFile, writeProjectFile } from '../services/projectFileHandles';
 import { StoryboardStore } from '../services/storyboardStore';
 import { loadCanvasGrid, normalizeCanvasGrid, saveCanvasGrid, type CanvasGridConfig } from './canvasGrid';
+import { loadCanvasRuler, normalizeCanvasRuler, saveCanvasRuler, type CanvasRuler } from './canvasRuler';
 import { layerCompsMeta, saveLayerComps } from './layerCompsStore';
 import { savedSelections, type SavedSelectionFile } from './savedSelections';
 import { canvasPinRefStore, type CanvasPinRefItem } from './canvasPinRefs';
@@ -117,6 +118,8 @@ export interface LuminaProjectMeta {
   checksum: string;
   /** 方格／六角網格 of this canvas (older versions ignore it) */
   canvasGrid?: CanvasGridConfig;
+  /** The canvas's own ruler (older versions ignore it) */
+  canvasRuler?: CanvasRuler;
   /** 圖層組合 of this canvas, keyed by the layer ids in this file (older versions ignore it) */
   layerComps?: LayerComp[];
   pinRefs?: CanvasPinRefItem[];
@@ -406,9 +409,10 @@ async function restoreScene3D(
   }
 }
 
-function canvasGridMeta(canvasId: string): { canvasGrid?: CanvasGridConfig } {
+function canvasGridMeta(canvasId: string): Pick<LuminaProjectMeta, 'canvasGrid' | 'canvasRuler'> {
   const grid = loadCanvasGrid(canvasId);
-  return grid ? { canvasGrid: grid } : {};
+  const ruler = loadCanvasRuler(canvasId);
+  return { ...(grid ? { canvasGrid: grid } : {}), ...(ruler ? { canvasRuler: ruler } : {}) };
 }
 
 export function migrateLuminaProject(raw: any): LuminaProjectMeta {
@@ -437,6 +441,7 @@ export function migrateLuminaProject(raw: any): LuminaProjectMeta {
     layerCount: typeof raw.layerCount === 'number' ? raw.layerCount : 0,
     checksum: typeof raw.checksum === 'string' ? raw.checksum : '',
     ...(raw.canvasGrid && typeof raw.canvasGrid === 'object' ? { canvasGrid: normalizeCanvasGrid(raw.canvasGrid) } : {}),
+    ...(normalizeCanvasRuler(raw.canvasRuler) ? { canvasRuler: normalizeCanvasRuler(raw.canvasRuler)! } : {}),
     ...(Array.isArray(raw.layerComps) && raw.layerComps.length ? { layerComps: normalizeLayerComps(raw.layerComps) } : {}),
     ...(Array.isArray(raw.pinRefs) && raw.pinRefs.length ? { pinRefs: raw.pinRefs } : {}),
     ...(Array.isArray(raw.savedSelections) && raw.savedSelections.length ? { savedSelections: raw.savedSelections } : {}),
@@ -1075,6 +1080,7 @@ export class LuminaProjectEngine {
         await StoryboardStore.save(canvas.id, unpacked.storyboard).catch(() => undefined);
       }
       if (unpacked.meta.canvasGrid) saveCanvasGrid(canvas.id, unpacked.meta.canvasGrid);
+      if (unpacked.meta.canvasRuler) saveCanvasRuler(canvas.id, unpacked.meta.canvasRuler);
       if (unpacked.meta.layerComps?.length) saveLayerComps(canvas.id, remapLayerComps(unpacked.meta.layerComps, idMap));
       if (unpacked.meta.pinRefs?.length) await canvasPinRefStore.importPayload(canvas.id, unpacked.meta.pinRefs);
       if (unpacked.meta.savedSelections?.length) await savedSelections.importPayload(canvas.id, unpacked.meta.savedSelections);
@@ -1229,6 +1235,7 @@ export class LuminaProjectEngine {
         await StoryboardStore.save(canvas.id, unpacked.storyboard).catch(() => undefined);
       }
       if (unpacked.meta.canvasGrid) saveCanvasGrid(canvas.id, unpacked.meta.canvasGrid);
+      if (unpacked.meta.canvasRuler) saveCanvasRuler(canvas.id, unpacked.meta.canvasRuler);
       if (unpacked.meta.layerComps?.length) saveLayerComps(canvas.id, remapLayerComps(unpacked.meta.layerComps, idMap));
       if (unpacked.meta.pinRefs?.length) await canvasPinRefStore.importPayload(canvas.id, unpacked.meta.pinRefs);
       if (unpacked.meta.savedSelections?.length) await savedSelections.importPayload(canvas.id, unpacked.meta.savedSelections);

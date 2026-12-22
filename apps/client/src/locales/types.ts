@@ -2648,6 +2648,8 @@ export interface Translations {
     point3: string;
     isometric: string;
     vpLockLabel: string;
+    vpLockedNote: string;
+    vpUnlock: string;
     lockedAxisLabel: string;
     axisAuto: string;
     axisVertical: string;
@@ -2948,6 +2950,7 @@ export interface Translations {
       paint3d: string;
       canvasSize: string;
       scene3d: string;
+      ruler: string;
       snapshot: string;
       pixelEdit: string;
       plugin: string;

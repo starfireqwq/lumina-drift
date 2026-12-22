@@ -97,6 +97,7 @@ import { shouldAutoClipInsertedLayer } from './engine/layerHierarchy';
 import { useFolderAccess } from './components/workspace/useFolderAccess';
 import { getSoftProofStore } from './engine/color/softProofStore';
 import { loadCanvasGrid } from './engine/canvasGrid';
+import { loadCanvasRuler } from './engine/canvasRuler';
 import { parseP2PShareParams } from './engine/p2p/p2pSignalingClient';
 import { P2P_AUTOSAVE_INTERVAL_MS, endedP2PCanvas, isAutoSavedCanvas } from './utils/p2pAutoSave';
 // Loaded when first needed: the workspace (Pixi), exports (ag-psd / jszip), time-lapse, settings…
@@ -2132,7 +2133,7 @@ const AppContent: React.FC = () => {
         const versions = access.getLayerVersions?.() ?? {};
         const common = JSON.stringify([
           currentCanvas.title, currentCanvas.width, currentCanvas.height, currentCanvas.bgColor, LUMINA_APP_VERSION,
-          layerCompsMeta(canvasId), loadCanvasGrid(canvasId), await StoryboardStore.load(canvasId).catch(() => null),
+          layerCompsMeta(canvasId), loadCanvasGrid(canvasId), loadCanvasRuler(canvasId), await StoryboardStore.load(canvasId).catch(() => null),
         ]);
         const { parts } = await LuminaProjectEngine.shotPackParts(currentCanvas);
         const res = await saveShotFolder({

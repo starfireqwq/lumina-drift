@@ -12,8 +12,7 @@
  * The transport (socket or P2P session) is plugged in by SocketContext; this module only decides
  * when to send and how to apply what arrives.
  */
-import { normalizeCameraConfig, ROOM_SCENE3D_MAX_CHARS, type CameraPerspectiveConfig, type Room3DAnswer, type Room3DMessage } from '@atelier/shared';
-import { RulerManager } from '../RulerManager';
+import { ROOM_SCENE3D_MAX_CHARS, type Room3DAnswer, type Room3DMessage } from '@atelier/shared';
 import { mayEditLayer3D, tellLayer3DDenied, loadPaintRoom, room3d, type Room3DLink } from './room3d';
 import { SHARED_SCENE3D_MAX_CHARS, sharedScene3D, type Scene3D, type SharedScene3D } from './scene3d';
 import { scene3dStore } from './scene3dStore';
@@ -37,13 +36,6 @@ let started = false;
 /** The room's answer when it came before the room was set here (it may beat React's effect) */
 let early: { canvasId: string; raw: unknown; at: number } | null = null;
 
-/** The ruler's camera when the scene follows it (then the ruler is the 3D camera's lens) */
-function linkedRulerLens(scene: Scene3D | null): CameraPerspectiveConfig | null {
-  const state = RulerManager.getInstance().state;
-  if (!scene?.linkRuler || state.perspective.mode !== 'camera') return null;
-  return normalizeCameraConfig(state.perspective.camera);
-}
-
 /** Each painter saves the paint under a name of their own */
 const withoutPaintFiles = <T extends { objects: Scene3D['objects'] }>(scene: T): T =>
   ({ ...scene, objects: scene.objects.map(({ paintTextureId: _own, ...o }) => o) });
@@ -53,7 +45,7 @@ function current(): { id: string; shared: SharedScene3D; json: string } | null {
   if (!id || id !== roomCanvasId) return null;
   const scene = scene3dStore.canvasScene();
   if (!scene) return null;
-  const shared = withoutPaintFiles(sharedScene3D(scene, linkedRulerLens(scene) ?? scene.camera.lens));
+  const shared = withoutPaintFiles(sharedScene3D(scene));
   return { id, shared, json: JSON.stringify(shared) };
 }
 
@@ -70,8 +62,7 @@ function sendLayers() {
     if (known === scene || !mayEditLayer3D(layerId)) continue;
     layersInRoom.set(layerId, scene);
     const { linkRuler: _own, ...rest } = scene;
-    const lens = linkedRulerLens(scene) ?? scene.camera.lens;
-    const shared = withoutPaintFiles({ ...rest, camera: { ...scene.camera, lens } }) as unknown as Record<string, unknown>;
+    const shared = withoutPaintFiles(rest) as unknown as Record<string, unknown>;
     const json = JSON.stringify(shared);
     if (json === layerJson.get(layerId) || json.length > ROOM_SCENE3D_MAX_CHARS) continue;
     layerJson.set(layerId, json);
@@ -163,7 +154,6 @@ function start() {
   if (started) return;
   started = true;
   scene3dStore.subscribe(onLocalChange);
-  RulerManager.getInstance().subscribe(() => onLocalChange());
 }
 
 export const scene3dSync = {
@@ -255,14 +245,10 @@ export const scene3dSync = {
     applying = true;
     try {
       scene3dStore.applyShared(canvasId, raw);
-      if (scene3dStore.getCanvasId() === canvasId && linkedRulerLens(scene3dStore.canvasScene())) {
-        const lens = normalizeCameraConfig((raw as { camera?: { lens?: unknown } }).camera?.lens);
-        if (lens) RulerManager.getInstance().updateCamera(lens);
-      }
     } finally {
       applying = false;
     }
-    // What this painter now shows (a locked ruler may keep its own lens): not sent back
+    // What this painter now shows: not sent back
     lastJson = current()?.json ?? JSON.stringify(raw);
   },
 };

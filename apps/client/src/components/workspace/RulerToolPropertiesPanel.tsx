@@ -18,7 +18,9 @@ import {
   updateRulerLineStyle,
 } from '../../utils/rulerLineStyle';
 import { useI18n } from '../../context/I18nContext';
-import { useScene3D } from '../reference3d/scene3dHooks';
+import { LENS_PRESET_IDS, LENS_PRESET_LABELS } from '../../engine/lensPresets';
+import { applyLensPreset, useScene3D } from '../reference3d/scene3dHooks';
+import { VpLockedNote } from '../VpLockedNote';
 
 interface Props {
   onOpenFullRulerModal: () => void;
@@ -45,19 +47,7 @@ export const RulerToolPropertiesPanel: React.FC<Props> = ({ onOpenFullRulerModal
   const cam = persp.camera;
   const projection = (cam?.projection ?? 'rectilinear') as LensProjection;
 
-  const setCameraPreset = (proj: LensProjection, fov: number, pitch?: number, height?: number) => {
-    rulerMgr.setMode('perspective');
-    rulerMgr.updatePerspective({ mode: 'camera', grid: { ...grid, enabled: true } });
-    rulerMgr.updateCamera({
-      projection: proj,
-      fov,
-      ...(pitch !== undefined ? { pitch, roll: 0 } : {}),
-    });
-    scene3dStore.update((d) => {
-      d.linkRuler = true;
-      if (height !== undefined) d.camera.height = height;
-    }, { checkpoint: false });
-  };
+  const locked = Boolean(persp.vpLocked);
 
   return (
     <div className="space-y-2.5 text-[11px] text-neutral-200" data-testid="ruler-tool-properties">
@@ -191,6 +181,8 @@ export const RulerToolPropertiesPanel: React.FC<Props> = ({ onOpenFullRulerModal
             )}
           </div>
 
+          {locked && <VpLockedNote />}
+          <fieldset disabled={locked} className="min-w-0 space-y-1.5 disabled:opacity-50">
           <select
             className="h-6 w-full rounded border border-neutral-700 bg-neutral-900 px-1.5 text-[11px]"
             value={projection}
@@ -211,10 +203,19 @@ export const RulerToolPropertiesPanel: React.FC<Props> = ({ onOpenFullRulerModal
           </select>
 
           <div className="grid grid-cols-2 gap-1">
-            <button type="button" onClick={() => setCameraPreset('rectilinear', 50, 0, 1.5)} className="rounded border border-neutral-700 bg-neutral-900 px-1.5 py-1 text-[10px] hover:bg-neutral-800">{t.reference3d.lensPresetNormal}</button>
-            <button type="button" onClick={() => setCameraPreset('panini', 128)} className="rounded border border-neutral-700 bg-neutral-900 px-1.5 py-1 text-[10px] hover:bg-neutral-800">{t.reference3d.lensPresetWide}</button>
-            <button type="button" onClick={() => setCameraPreset('equisolid', 180)} className="rounded border border-neutral-700 bg-neutral-900 px-1.5 py-1 text-[10px] hover:bg-neutral-800">{t.reference3d.lensPresetFisheye}</button>
-            <button type="button" onClick={() => setCameraPreset('stereographic', 265, -68, 3.6)} className="rounded border border-indigo-400/50 bg-indigo-500/20 px-1.5 py-1 text-[10px] text-indigo-100 hover:bg-indigo-500/30">{t.reference3d.lensPresetPlanet}</button>
+            {LENS_PRESET_IDS.map((id) => (
+              <button
+                key={id}
+                type="button"
+                data-testid={`ruler-preset-${id}`}
+                onClick={() => applyLensPreset(id, true)}
+                className={`rounded border px-1.5 py-1 text-[10px] ${id === 'planet'
+                  ? 'border-indigo-400/50 bg-indigo-500/20 text-indigo-100 hover:bg-indigo-500/30'
+                  : 'border-neutral-700 bg-neutral-900 hover:bg-neutral-800'}`}
+              >
+                {t.reference3d[LENS_PRESET_LABELS[id]]}
+              </button>
+            ))}
           </div>
 
           <label className="block space-y-0.5">
@@ -249,6 +250,7 @@ export const RulerToolPropertiesPanel: React.FC<Props> = ({ onOpenFullRulerModal
             <input type="range" min={-CAMERA_ROLL_LIMIT} max={CAMERA_ROLL_LIMIT} value={Math.round(cam.roll)}
               onChange={(e) => rulerMgr.updateCamera({ roll: Number(e.target.value) })} className="h-1.5 w-full accent-indigo-400" />
           </label>
+          </fieldset>
         </div>
       )}
 

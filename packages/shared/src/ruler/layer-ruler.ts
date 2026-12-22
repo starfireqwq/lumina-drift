@@ -13,7 +13,7 @@ import type {
   RulerMode,
   SymmetryConfig,
 } from './ruler-math';
-import { symmetryArrayLayout } from './ruler-math';
+import { SYMMETRY_MAX_AXES, symmetryArrayLayout } from './ruler-math';
 
 export type LayerRulerScope = 'all_layers' | 'same_folder' | 'target_layer';
 export type ActiveRulerMode = Exclude<RulerMode, 'off'>;
@@ -73,7 +73,7 @@ function normalizeSymmetry(input: unknown): SymmetryConfig | null {
   const array = hasArray ? symmetryArrayLayout({ arrayGapX, arrayGapY, arrayCols, arrayRows }) : null;
   return {
     mode,
-    axesCount: Math.floor(clamp(axesCount, 2, 24)),
+    axesCount: Math.floor(clamp(axesCount, 2, SYMMETRY_MAX_AXES)),
     centerX: clampCoordinate(centerX),
     centerY: clampCoordinate(centerY),
     ...(angleDeg === undefined ? {} : { angleDeg: normalizeAngle(angleDeg) }),
@@ -117,6 +117,11 @@ function normalizePerspective(input: unknown): PerspectiveConfig | null {
     ? { center: fisheyeCenter, radius: clamp(fisheyeRecord.radius, 40, 200000) }
     : null;
   const camera = normalizeCameraConfig(config.camera);
+  const byHand = asRecord(config.manual);
+  const [m1, m2, m3] = [byHand?.vp1, byHand?.vp2, byHand?.vp3].map(normalizePoint);
+  const manual = byHand && m1 && m2 && m3 && isFiniteNumber(byHand.horizonY)
+    ? { horizonY: clampCoordinate(byHand.horizonY), vp1: m1, vp2: m2, vp3: m3 }
+    : null;
   const validLockedAxis =
     lockedAxis === 'auto' || lockedAxis === 'VP1' || lockedAxis === 'VP2' || lockedAxis === 'VP3' || lockedAxis === 'Vertical' ||
     lockedAxis === 'Horizontal' || lockedAxis === 'Center'
@@ -130,6 +135,7 @@ function normalizePerspective(input: unknown): PerspectiveConfig | null {
     ...(grid ? { grid } : {}),
     ...(fisheye ? { fisheye } : {}),
     ...(config.camera !== undefined && camera ? { camera } : {}),
+    ...(manual ? { manual } : {}),
   };
 }
 

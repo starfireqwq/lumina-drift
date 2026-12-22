@@ -5,7 +5,7 @@
  *
  * Units are metres. World: x right, y up, the camera looks along -z when its heading is 0.
  */
-import { clampLensFov, createDefaultCameraConfig, isLensProjection, normalizeCameraConfig, type CameraPerspectiveConfig } from '@atelier/shared';
+import { CAMERA_FOV_MIN, CAMERA_ROLL_LIMIT, cameraFovMax, clampLensFov, createDefaultCameraConfig, isLensProjection, normalizeCameraConfig, type CameraPerspectiveConfig, type LensProjection } from '@atelier/shared';
 
 export type Vec3 = [number, number, number];
 
@@ -195,6 +195,8 @@ export interface Scene3DKeyframe {
     yaw?: number;
     pitch?: number;
     fov?: number;
+    roll?: number;
+    projection?: LensProjection;
   };
   light?: {
     azimuth: number;
@@ -472,7 +474,9 @@ function normalizeKeyframes(raw: unknown): Scene3DKeyframe[] | undefined {
         quarter: ((Math.round(finite(c.quarter, 0)) % 4) + 4) % 4,
         ...(typeof c.yaw === 'number' && Number.isFinite(c.yaw) ? { yaw: clamp(c.yaw, -89, 89) } : {}),
         ...(typeof c.pitch === 'number' && Number.isFinite(c.pitch) ? { pitch: clamp(c.pitch, -80, 80) } : {}),
-        ...(typeof c.fov === 'number' && Number.isFinite(c.fov) ? { fov: clamp(c.fov, 10, 150) } : {}),
+        ...(typeof c.fov === 'number' && Number.isFinite(c.fov) ? { fov: clamp(c.fov, CAMERA_FOV_MIN, cameraFovMax('stereographic')) } : {}),
+        ...(typeof c.roll === 'number' && Number.isFinite(c.roll) ? { roll: clamp(c.roll, -CAMERA_ROLL_LIMIT, CAMERA_ROLL_LIMIT) } : {}),
+        ...(isLensProjection(c.projection) ? { projection: c.projection } : {}),
       };
     }
     if (k.light && typeof k.light === 'object') {

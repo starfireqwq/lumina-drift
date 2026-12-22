@@ -1,6 +1,8 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
-import { normalizeCameraConfig, type CameraPerspectiveConfig } from '@atelier/shared';
+import type { CameraPerspectiveConfig } from '@atelier/shared';
 import { RulerManager, type RulerState } from '../../engine/RulerManager';
+import { LENS_PRESETS, type LensPresetId } from '../../engine/lensPresets';
+import { sharesCamera } from '../../engine/reference3d/rulerLink';
 import { scene3dStore } from '../../engine/reference3d/scene3dStore';
 import type { Scene3D } from '../../engine/reference3d/scene3d';
 
@@ -40,32 +42,38 @@ export function useRulerState(): RulerState {
   return state;
 }
 
-/** The perspective ruler's camera, when the ruler is set to the camera perspective */
-export function rulerCamera(state: RulerState): CameraPerspectiveConfig | null {
-  return state.perspective.mode === 'camera' ? normalizeCameraConfig(state.perspective.camera) : null;
-}
+/** Whether the active scene and the perspective ruler share one camera right now */
+export const followsRuler = (scene: Scene3D, state: RulerState) => sharesCamera(state, scene3dStore.getActiveLayerId(), scene);
 
-/** Whether the 3D view is following the ruler's camera right now */
-export const followsRuler = (scene: Scene3D, state: RulerState) => scene.linkRuler && Boolean(rulerCamera(state));
+/** The shared camera may not turn: the ruler's vanishing points are locked */
+export const lensLocked = (scene: Scene3D, state: RulerState) => Boolean(state.perspective.vpLocked) && followsRuler(scene, state);
 
-/** The lens the 3D view looks through: the ruler's camera when linked, otherwise the scene's own */
-export function effectiveLens(scene: Scene3D, state: RulerState): CameraPerspectiveConfig {
-  return (scene.linkRuler ? rulerCamera(state) : null) ?? scene.camera.lens;
-}
-
-/** Changes the lens: the ruler's camera when linked (so both stay in step), otherwise the scene's */
-export function writeLens(partial: Partial<CameraPerspectiveConfig>, opts: { commit?: boolean } = {}) {
-  const scene = scene3dStore.get();
+/** Changes the active scene's lens; a ruler that shares it follows. False while it is locked */
+export function writeLens(partial: Partial<CameraPerspectiveConfig>): boolean {
   const mgr = RulerManager.getInstance();
-  if (followsRuler(scene, mgr.state)) {
-    mgr.updateCamera(partial);
-    if (opts.commit) mgr.commitBoundLayerRuler();
-    return;
-  }
+  if (lensLocked(scene3dStore.get(), mgr.state)) { mgr.onLocked?.(); return false; }
   // Sliders and drags save their own undo step when they start
   scene3dStore.update((d) => {
     d.camera.lens = { ...d.camera.lens, ...partial, center: { ...d.camera.lens.center, ...partial.center } };
   }, { checkpoint: false });
+  return true;
+}
+
+/** A ready-made lens for the active scene, with the place the camera stands. `ruler`: the perspective ruler becomes this camera too */
+export function applyLensPreset(id: LensPresetId, ruler = false): boolean {
+  const { lens, height, z } = LENS_PRESETS[id];
+  const mgr = RulerManager.getInstance();
+  const change = (d: Scene3D) => {
+    if (ruler) d.linkRuler = true;
+    Object.assign(d.camera, { height, z, lens: { ...d.camera.lens, ...lens } });
+  };
+  if (ruler ? !mgr.useLensPreset(id) : lensLocked(scene3dStore.get(), mgr.state)) {
+    if (!ruler) mgr.onLocked?.();
+    return false;
+  }
+  if (ruler && scene3dStore.unused()) scene3dStore.prepare(change);
+  else scene3dStore.update(change, { checkpoint: !ruler });
+  return true;
 }
 
 /** Turns the perspective ruler into this scene's camera (camera perspective mode) */
@@ -74,6 +82,5 @@ export function pushLensToRuler() {
   const mgr = RulerManager.getInstance();
   mgr.setMode('perspective');
   mgr.updatePerspective({ mode: 'camera', camera: { ...scene.camera.lens, center: { ...scene.camera.lens.center } }, vpLocked: false });
-  mgr.commitBoundLayerRuler();
   if (!scene.linkRuler) scene3dStore.update((d) => { d.linkRuler = true; });
 }

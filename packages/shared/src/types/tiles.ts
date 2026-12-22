@@ -111,6 +111,8 @@ export interface ScopedUndoOp {
   groupId?: string;
   /** Client only: paint on a 3D object, as it is on the other side of this step */
   paint3d?: { objId: string; tiles: Map<number, any>; foil?: unknown; blank: boolean; bytes: number };
+  /** Client only: the canvas's own ruler before and after (layerId is empty) */
+  ruler?: { before: any; after: any };
   /** The paper colour of the canvas (layerId is empty) */
   paperBefore?: string;
   paperAfter?: string;

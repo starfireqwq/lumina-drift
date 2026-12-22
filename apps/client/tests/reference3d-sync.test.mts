@@ -15,6 +15,7 @@ const { scene3dStore } = await import('../src/engine/reference3d/scene3dStore.ts
 const { scene3dSync } = await import('../src/engine/reference3d/scene3dSync.ts');
 const { createMannequin, createProp, mergeSharedScene3D, sharedScene3D, createDefaultScene, normalizeScene3D } = await import('../src/engine/reference3d/scene3d.ts');
 const { RulerManager } = await import('../src/engine/RulerManager.ts');
+await import('../src/engine/reference3d/rulerLink.ts');
 
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 

@@ -17,8 +17,7 @@ import type { LayerManager, PixiLayerItem } from '../../engine/LayerManager';
 import { createDefaultScene, type Scene3D } from '../../engine/reference3d/scene3d';
 import { scene3dStore } from '../../engine/reference3d/scene3dStore';
 import { renderScenePicture } from '../reference3d/pictureHost';
-import { effectiveLens } from '../reference3d/scene3dHooks';
-import { RulerManager } from '../../engine/RulerManager';
+import { rulerLens } from '../../engine/reference3d/rulerLink';
 import type { Translations } from '../../locales';
 import type { useLayerEditHistory } from './useLayerEditHistory';
 
@@ -137,7 +136,7 @@ export function useWorkspace3DLayers({
         const drawn = scene3dStore.getOwnRevision(layer.id);
         const change = createdWith ? null : scene3dStore.takeLayerChange(layer.id);
         const scene = createdWith ?? scene3dStore.getForLayer(layer.id, layer.meta?.scene3d?.sceneData);
-        const lens = effectiveLens(scene, RulerManager.getInstance().state);
+        const { lens } = scene.camera;
         const picture = await renderScenePicture({
           scene,
           lens,
@@ -174,7 +173,8 @@ export function useWorkspace3DLayers({
     if (syncOthersTimerRef.current) clearTimeout(syncOthersTimerRef.current);
     syncOthersTimerRef.current = null;
     for (const other of layersRef.current) {
-      if (other.layerType === 'scene3d' && other.id !== pendingRef.current.exceptFor && other.isVisible) void bake3DLayerToCache(other);
+      if (other.layerType === 'scene3d' && other.id !== pendingRef.current.exceptFor
+        && (other.isVisible || (cachedRevByLayerRef.current.get(other.id) ?? 0) !== scene3dStore.getOwnRevision(other.id))) void bake3DLayerToCache(other);
     }
   }, [bake3DLayerToCache, layersRef]);
   const recordScene = useCallback(() => {
@@ -211,10 +211,8 @@ export function useWorkspace3DLayers({
   useEffect(() => {
     const unsub = scene3dStore.subscribe(() => {
       const lid = scene3dStore.getActiveLayerId();
-      if (!lid) return;
-      const target = layersRef.current.find((l) => l.id === lid && l.layerType === 'scene3d');
-      if (!target) return;
-      if ((cachedRevByLayerRef.current.get(lid) ?? 0) !== scene3dStore.getOwnRevision(lid)) {
+      if (lid && !layersRef.current.some((l) => l.id === lid && l.layerType === 'scene3d')) return;
+      if (lid && (cachedRevByLayerRef.current.get(lid) ?? 0) !== scene3dStore.getOwnRevision(lid)) {
         if (renderTimerRef.current) clearTimeout(renderTimerRef.current);
         pendingRef.current.main = lid;
         renderTimerRef.current = setTimeout(bakeMain, 200);
@@ -247,6 +245,8 @@ export function useWorkspace3DLayers({
         if (scene3dStore.getUnifiedPerspective() && layersRef.current.some((l) => l.layerType === 'scene3d')) {
           s.camera = scene3dStore.getCanonicalCamera();
         }
+        const lens = rulerLens();
+        if (lens) s.camera.lens = lens;
         return s;
       })();
       const sceneKey = `scene3d_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
@@ -317,7 +317,7 @@ export function useWorkspace3DLayers({
       const baseScene = layer?.layerType === 'scene3d'
         ? scene3dStore.getForLayer(layer.id, layer.meta?.scene3d?.sceneData)
         : scene3dStore.get();
-      const lens = effectiveLens(baseScene, RulerManager.getInstance().state);
+      const { lens } = baseScene.camera;
       const anchorId = layer?.id ?? activeLayer?.id ?? null;
       const prefix = layer?.name || t.reference3d.layerName;
 

@@ -19,7 +19,10 @@ import { dollyBy, frameBall, orbitBy, panBy, type CameraState } from '../../engi
 import { hasOwnColours, jointAtHit } from '../../engine/reference3d/figures';
 import { MODEL_MAX_BYTES, hasModel, putModel, scene3dStore } from '../../engine/reference3d/scene3dStore';
 import { useI18n } from '../../context/I18nContext';
-import { effectiveLens, followsRuler, pushLensToRuler, rulerCamera, useMagneticSnapSettings, useRulerState, useScene3D, useSelected3DObjectId, useSurfacePaintActive, writeLens } from './scene3dHooks';
+import { LENS_PRESET_IDS, LENS_PRESET_LABELS } from '../../engine/lensPresets';
+import { isCameraRuler } from '../../engine/RulerManager';
+import { VpLockedNote } from '../VpLockedNote';
+import { applyLensPreset, followsRuler, lensLocked, pushLensToRuler, useMagneticSnapSettings, useRulerState, useScene3D, useSelected3DObjectId, useSurfacePaintActive, writeLens } from './scene3dHooks';
 import { findNearestObjectPivot, shiftPivotKeepInPlace } from '../../engine/reference3d/scene3dSnap';
 import { renderScenePicture, snapSceneObjectToSurface } from './pictureHost';
 import { LightSphereControl } from './LightSphereControl';
@@ -94,8 +97,9 @@ export default function Reference3DEditor({
   const scene = useScene3D();
   const sharedSelectedId = useSelected3DObjectId();
   const ruler = useRulerState();
-  const lens = effectiveLens(scene, ruler);
+  const { lens } = scene.camera;
   const linked = followsRuler(scene, ruler);
+  const locked = lensLocked(scene, ruler);
   const hostRef = useRef<HTMLDivElement>(null);
   const rootRef = useRef<HTMLDivElement>(null);
   const [viewportPct, setViewportPct] = useState<number>(() => {
@@ -455,11 +459,11 @@ export default function Reference3DEditor({
       const { scene: s, lens: l } = live.current;
       return { x: s.camera.x, z: s.camera.z, height: s.camera.height, quarter: s.camera.quarter, yaw: l.yaw, pitch: l.pitch };
     };
-    const setCameraState = (c: CameraState, commit = false) => {
+    const setCameraState = (c: CameraState) => {
       scene3dStore.update((d) => {
         Object.assign(d.camera, { x: round(c.x, 3), z: round(c.z, 3), height: round(c.height, 3), quarter: c.quarter });
       }, { checkpoint: false });
-      writeLens({ yaw: round(c.yaw, 1), pitch: round(c.pitch, 1) }, { commit });
+      writeLens({ yaw: round(c.yaw, 1), pitch: round(c.pitch, 1) });
     };
     /** Focal length of the camera view in screen pixels */
     const focal = () => {
@@ -478,7 +482,7 @@ export default function Reference3DEditor({
       }
       const { canvasWidth: W, canvasHeight: H } = live.current;
       scene3dStore.checkpoint();
-      setCameraState(frameBall(cameraState(), centre, radius, focal(), (Math.min(W, H) * cameraRegion().s) / 2, CAMERA_PITCH_LIMIT), true);
+      setCameraState(frameBall(cameraState(), centre, radius, focal(), (Math.min(W, H) * cameraRegion().s) / 2, CAMERA_PITCH_LIMIT));
     };
     /** Lays a picture on the object as seen in this view, or (`throughCanvas`) as the canvas camera sees it */
     const project = (objId: string, image: ImageData, ownColours: boolean, throughCanvas = false) => {
@@ -682,13 +686,11 @@ export default function Reference3DEditor({
       }
       if (touches.size > 0) {
         // Fingers rarely lift together: what is left of the gesture does nothing
-        if (walk?.moved) RulerCommit();
         walk = null;
         touchStrayed = true;
         return;
       }
-      if (walk?.moved) RulerCommit();
-      else if (e.type === 'pointerup' && !touchStrayed) pick(e);
+      if (!walk?.moved && e.type === 'pointerup' && !touchStrayed) pick(e);
       walk = null;
     };
     let touchStrayed = false;
@@ -806,7 +808,7 @@ export default function Reference3DEditor({
       const pitch = Math.max(-CAMERA_PITCH_LIMIT, Math.min(CAMERA_PITCH_LIMIT, down.lens.pitch - dy * 0.25));
       quarter = ((quarter % 4) + 4) % 4;
       if (quarter !== live.current.scene.camera.quarter) scene3dStore.update((d) => { d.camera.quarter = quarter; }, { checkpoint: false });
-      writeLens({ yaw: round(yaw, 1), pitch: round(pitch, 1) }, { commit: false });
+      writeLens({ yaw: round(yaw, 1), pitch: round(pitch, 1) });
     };
     const pick = (e: PointerEvent) => {
       const rect = renderer.domElement.getBoundingClientRect();
@@ -841,19 +843,16 @@ export default function Reference3DEditor({
       if (touches.has(e.pointerId)) { touchUp(e); return; }
       if (!down) return;
       const wasMoved = moved;
-      const wasCamera = live.current.view === 'camera';
       down = null;
-      if (wasCamera && wasMoved) RulerCommit();
       if (!wasMoved && e.button === 0) pick(e);
     };
-    const RulerCommit = () => writeLens({}, { commit: true });
     const onWheel = (e: WheelEvent) => {
       if (live.current.view !== 'camera') return;
       e.preventDefault();
       const l = live.current.lens;
       const projection = (l.projection ?? 'rectilinear') as LensProjection;
       const fov = Math.max(CAMERA_FOV_MIN, Math.min(cameraFovMax(projection), l.fov * (e.deltaY > 0 ? 1.05 : 1 / 1.05)));
-      writeLens({ fov: round(fov, 1) }, { commit: true });
+      writeLens({ fov: round(fov, 1) });
     };
     const onContext = (e: Event) => {
       e.preventDefault();
@@ -1108,7 +1107,7 @@ export default function Reference3DEditor({
   const jointLabel = (j: MannequinJoint) => r3.joints[j];
   const jointRot: Vec3 = (selected?.kind === 'mannequin' && joint ? selected.pose?.[joint] : null) ?? [0, 0, 0];
   const projection = (lens.projection ?? 'rectilinear') as LensProjection;
-  const rulerIsCamera = Boolean(rulerCamera(ruler));
+  const rulerIsCamera = isCameraRuler(ruler);
 
   const modeBtn = (active: boolean) =>
     `inline-flex h-7 items-center gap-1 whitespace-nowrap rounded px-2 text-[11px] transition [@media(pointer:coarse)]:h-9 ${active ? 'bg-indigo-600 text-white' : 'bg-black/15 opacity-85 hover:bg-black/25 hover:opacity-100'}`;
@@ -1764,6 +1763,8 @@ export default function Reference3DEditor({
             <button type="button" className="atelier-btn !h-6 w-full !px-2 text-[11px]" data-testid="r3d-push-ruler" onClick={() => pushLensToRuler()}>{r3.setRulerCamera}</button>
           )}
           <p className="text-[10px] text-neutral-500">{linked ? r3.linkedHint : r3.unlinkedHint}</p>
+          {locked && <VpLockedNote />}
+          <fieldset disabled={locked} className="min-w-0 space-y-1.5 disabled:opacity-50">
           <select
             className="h-6 w-full rounded border border-neutral-800 bg-neutral-900 px-1.5"
             value={projection}
@@ -1786,55 +1787,31 @@ export default function Reference3DEditor({
               const nextFov = minWide && lens.fov < 100
                 ? Math.min(cameraFovMax(nextProj), minWide)
                 : Math.min(cameraFovMax(nextProj), lens.fov);
-              writeLens({ projection: nextProj, fov: nextFov }, { commit: true });
+              writeLens({ projection: nextProj, fov: nextFov });
             }}
           >
             {LENS_PROJECTIONS.map((p) => <option key={p} value={p}>{t.lens[p]}</option>)}
           </select>
           <div className="grid grid-cols-2 gap-1 pt-0.5" data-testid="r3d-lens-presets">
-            <button
-              type="button"
-              onClick={() => {
-                writeLens({ projection: 'rectilinear', fov: 50, pitch: 0, roll: 0 }, { commit: true });
-                scene3dStore.update((d) => { d.camera.height = 1.5; }, { checkpoint: false });
-              }}
-              className="rounded border border-neutral-700/80 bg-neutral-900/80 px-1.5 py-1 text-[10px] text-neutral-200 hover:bg-neutral-800"
-            >
-              {r3.lensPresetNormal}
-            </button>
-            <button
-              type="button"
-              onClick={() => writeLens({ projection: 'panini', fov: 128 }, { commit: true })}
-              className="rounded border border-neutral-700/80 bg-neutral-900/80 px-1.5 py-1 text-[10px] text-neutral-200 hover:bg-neutral-800"
-            >
-              {r3.lensPresetWide}
-            </button>
-            <button
-              type="button"
-              onClick={() => writeLens({ projection: 'equisolid', fov: 180 }, { commit: true })}
-              className="rounded border border-neutral-700/80 bg-neutral-900/80 px-1.5 py-1 text-[10px] text-neutral-200 hover:bg-neutral-800"
-            >
-              {r3.lensPresetFisheye}
-            </button>
-            <button
-              type="button"
-              data-testid="r3d-preset-planet"
-              onClick={() => {
-                writeLens({ projection: 'stereographic', fov: 265, pitch: -68, roll: 0 }, { commit: true });
-                scene3dStore.update((d) => {
-                  d.camera.height = 3.6;
-                  d.camera.z = 0.6;
-                }, { checkpoint: false });
-              }}
-              className="rounded border border-indigo-500/50 bg-indigo-500/15 px-1.5 py-1 text-[10px] font-medium text-indigo-200 hover:bg-indigo-500/25"
-            >
-              {r3.lensPresetPlanet}
-            </button>
+            {LENS_PRESET_IDS.map((id) => (
+              <button
+                key={id}
+                type="button"
+                data-testid={`r3d-preset-${id}`}
+                onClick={() => applyLensPreset(id)}
+                className={`rounded border px-1.5 py-1 text-[10px] disabled:cursor-not-allowed ${id === 'planet'
+                  ? 'border-indigo-500/50 bg-indigo-500/15 font-medium text-indigo-200 hover:bg-indigo-500/25'
+                  : 'border-neutral-700/80 bg-neutral-900/80 text-neutral-200 hover:bg-neutral-800'}`}
+              >
+                {r3[LENS_PRESET_LABELS[id]]}
+              </button>
+            ))}
           </div>
-          <Slider label={t.rulers.cameraFov} value={lens.fov} min={CAMERA_FOV_MIN} max={cameraFovMax(projection)} step={1} format={(v) => `${Math.round(v)}°`} onChange={(v) => writeLens({ fov: v }, { commit: true })} />
-          <Slider label={t.rulers.cameraYaw} value={lens.yaw} min={-CAMERA_YAW_LIMIT} max={CAMERA_YAW_LIMIT} step={1} format={(v) => `${Math.round(v)}°`} onChange={(v) => writeLens({ yaw: v }, { commit: true })} />
-          <Slider label={t.rulers.cameraPitch} value={lens.pitch} min={-CAMERA_PITCH_LIMIT} max={CAMERA_PITCH_LIMIT} step={1} format={(v) => `${Math.round(v)}°`} onChange={(v) => writeLens({ pitch: v }, { commit: true })} />
-          <Slider label={t.rulers.cameraRoll} value={lens.roll} min={-CAMERA_ROLL_LIMIT} max={CAMERA_ROLL_LIMIT} step={1} format={(v) => `${Math.round(v)}°`} onChange={(v) => writeLens({ roll: v }, { commit: true })} />
+          <Slider label={t.rulers.cameraFov} value={lens.fov} min={CAMERA_FOV_MIN} max={cameraFovMax(projection)} step={1} format={(v) => `${Math.round(v)}°`} onChange={(v) => writeLens({ fov: v })} />
+          <Slider label={t.rulers.cameraYaw} value={lens.yaw} min={-CAMERA_YAW_LIMIT} max={CAMERA_YAW_LIMIT} step={1} format={(v) => `${Math.round(v)}°`} onChange={(v) => writeLens({ yaw: v })} />
+          <Slider label={t.rulers.cameraPitch} value={lens.pitch} min={-CAMERA_PITCH_LIMIT} max={CAMERA_PITCH_LIMIT} step={1} format={(v) => `${Math.round(v)}°`} onChange={(v) => writeLens({ pitch: v })} />
+          <Slider label={t.rulers.cameraRoll} value={lens.roll} min={-CAMERA_ROLL_LIMIT} max={CAMERA_ROLL_LIMIT} step={1} format={(v) => `${Math.round(v)}°`} onChange={(v) => writeLens({ roll: v })} />
+          </fieldset>
           <Slider label={r3.eyeHeight} value={scene.camera.height} min={-10} max={30} step={0.05} format={(v) => `${v.toFixed(2)} m`} onChange={(v) => scene3dStore.update((d) => { d.camera.height = v; }, { checkpoint: false })} />
           <button type="button" className="atelier-btn !h-6 w-full !px-2 text-[11px]" onClick={() => scene3dStore.update((d) => { d.camera.x = 0; d.camera.z = 0; d.camera.quarter = 0; d.camera.height = 1.5; })}>{r3.resetCamera}</button>
         </Section>
