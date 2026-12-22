@@ -519,7 +519,7 @@ export const canvasRoutes: FastifyPluginAsync = async (fastify) => {
   );
 
   // PATCH /api/canvases/:id/resize - Resize canvas dimensions (with optional content offset anchor and DPI)
-  fastify.patch<{ Params: { id: string }; Body: { width: number; height: number; offsetX?: number; offsetY?: number; dpi?: number } }>(
+  fastify.patch<{ Params: { id: string }; Body: { width: number; height: number; offsetX?: number; offsetY?: number; dpi?: number; restore?: { cutId: string; ids?: Record<string, string> } } }>(
     '/:id/resize',
     {
       preHandler: [fastify.authenticate],
@@ -539,7 +539,7 @@ export const canvasRoutes: FastifyPluginAsync = async (fastify) => {
           return reply.code(403).send({ error: '僅擁有者或管理員可調整畫布尺寸' });
         }
 
-        const { width, height, offsetX = 0, offsetY = 0, dpi } = request.body || {};
+        const { width, height, offsetX = 0, offsetY = 0, dpi, restore } = request.body || {};
         if (!width || !height) {
           return reply.code(400).send({ error: '必須提供寬度與高度' });
         }
@@ -548,12 +548,13 @@ export const canvasRoutes: FastifyPluginAsync = async (fastify) => {
         }
 
         try {
-          const { canvas: updated, contentShifted, textShifted } = resizeCanvasWithShift(id, width, height, offsetX, offsetY, dpi);
+          const { canvas: updated, contentShifted, textShifted, cutId } = resizeCanvasWithShift(id, width, height, offsetX, offsetY, dpi,
+            typeof restore?.cutId === 'string' ? restore : undefined);
           if (textShifted) {
             fastify.roomManager.broadcastLayers(id);
           }
           fastify.roomManager.broadcastCanvasResized(id, updated.width, updated.height, contentShifted);
-          return reply.send({ canvas: toPublic(updated), shifted: contentShifted });
+          return reply.send({ canvas: toPublic(updated), shifted: contentShifted, ...(cutId ? { cutId } : {}) });
         } catch (err: any) {
           return reply.code(400).send({ error: err.message });
         }

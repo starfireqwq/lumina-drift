@@ -24,6 +24,7 @@ import {
   UserPayload,
   VectorStroke,
   clampDpi,
+  CanvasCut,
 } from '@atelier/shared';
 import { OfflineSessionStore } from './offlineStore';
 import { isLoopbackServer, parseServerLink, resolveServerTargetOrigin } from '../utils/serverLinks';
@@ -489,18 +490,20 @@ export class ApiService {
     offsetX: number = 0,
     offsetY: number = 0,
     dpi?: number,
-    unit?: CanvasUnit
-  ): Promise<CanvasModel> {
+    unit?: CanvasUnit,
+    /** Undo: what the resize before cut off comes back */
+    restore?: { cut?: CanvasCut | null; cutId?: string; ids?: Record<string, string> },
+  ): Promise<{ canvas: CanvasModel; cut?: CanvasCut | null; cutId?: string }> {
     if (OfflineSessionStore.isOfflineCanvas(canvasId)) {
-      return OfflineSessionStore.resizeCanvas(canvasId, width, height, offsetX, offsetY, dpi, unit);
+      return OfflineSessionStore.resizeCanvas(canvasId, width, height, offsetX, offsetY, dpi, unit, restore?.cut);
     }
     // The server registers PATCH; POST answered "API endpoint not found"
-    const res = await this.request<{ canvas: CanvasModel }>(`/canvases/${canvasId}/resize`, {
+    const res = await this.request<{ canvas: CanvasModel; cutId?: string }>(`/canvases/${canvasId}/resize`, {
       method: 'PATCH',
-      body: JSON.stringify({ width, height, offsetX, offsetY, dpi, unit }),
+      body: JSON.stringify({ width, height, offsetX, offsetY, dpi, unit, ...(restore?.cutId ? { restore: { cutId: restore.cutId, ids: restore.ids } } : {}) }),
     });
     if (dpi || unit) saveUnitMeta(canvasId, { ...(unit ? { unit } : {}), ...(dpi ? { dpi } : {}) });
-    return applyUnitMeta(res.canvas);
+    return { canvas: applyUnitMeta(res.canvas), cutId: res.cutId };
   }
 
   static async getCanvasMembers(canvasId: string): Promise<CanvasMembersResponse> {

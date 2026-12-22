@@ -40,6 +40,7 @@
 - **當掉也接得回來**：重開後會說明畫作還原到什麼時間，可以直接接著畫或另存一份。斷線時沒送出的筆畫，回到房間後能補上。
 - **畫布快照可以還原**：刪掉的圖層、順序、資料夾、混合模式和 3D 場景都會回到拍下的時候，按一次復原就能回到還原前。快照可以命名，重開程式後還在，也會存進 .lumina 專案檔。
 - **所有會改到作品的動作都能復原與重做**：新增、複製、合併、刪除圖層，建立資料夾、調整順序與屬性，時間軸的加格、搬移、鏡頭與音軌，紙張顏色，還有 3D 的鏡頭、模型和模型上的彩繪，都用 Ctrl+Z 退回、Ctrl+Shift+Z 重做。拖曳一次只算一步，動畫復原後會回到原本那一格。
+- 調整畫布大小也能復原，被裁掉的部分會回來，房間裡其他人的圖層也一樣。
 - 文字和 3D 圖層點陣化後，也能復原成可編輯的樣子。
 - 3D 影子不會再因為重新算圖而改變方向。
 - 改過 3D 圖層後按復原，會退回上一個場景，不再讓整個圖層消失；刪除 3D 圖層後復原，場景也會一起回來。
@@ -98,6 +99,7 @@
 - **崩溃也接得回来**：重开后会说明画作还原到什么时间，可以直接接着画或另存一份。断线时没送出的笔画，回到房间后能补上。
 - **画布快照可以还原**：删掉的图层、顺序、文件夹、混合模式和 3D 场景都会回到拍下的时候，按一次撤销就能回到还原前。快照可以命名，重开程序后还在，也会存进 .lumina 项目文件。
 - **所有会改到作品的动作都能撤销与重做**：新建、复制、合并、删除图层，建立文件夹、调整顺序与属性，时间轴的加格、移动、镜头与音轨，纸张颜色，还有 3D 的镜头、模型和模型上的彩绘，都用 Ctrl+Z 退回、Ctrl+Shift+Z 重做。拖动一次只算一步，动画撤销后会回到原来那一格。
+- 调整画布大小也能撤销，被裁掉的部分会回来，房间里其他人的图层也一样。
 - 文字和 3D 图层栅格化后，也能撤销成可编辑的样子。
 - 3D 影子不会再因为重新渲染而改变方向。
 - 改过 3D 图层后按撤销，会退回上一个场景，不再让整个图层消失；删除 3D 图层后撤销，场景也会一起回来。
@@ -156,6 +158,7 @@
 - **Pick up after a crash**: the next start tells you when your artwork was last saved, and lets you keep drawing or save a copy. Strokes that could not be sent while offline can be sent when you return to the room.
 - **Canvas snapshots can be restored**: deleted layers, layer order, folders, blend modes and 3D scenes return to how they were, and one undo takes you back. Snapshots can be named, stay after a restart and are saved in the .lumina project file.
 - **Everything that changes your artwork can be undone and redone**: adding, copying, merging and deleting layers, making folders, changing order and settings, timeline frames, moves, camera and audio tracks, paper colour, and 3D cameras, models and paint on models. Ctrl+Z goes back and Ctrl+Shift+Z goes forward. One drag is one step, and undo on the timeline returns to the frame you were on.
+- Changing the canvas size can be undone too: what was cut off comes back, on other people's layers in a room as well.
 - Text and 3D layers turned into pixels become editable again with undo.
 - 3D shadows no longer change direction when the picture is made again.
 - Undo after changing a 3D layer now returns to the previous scene instead of removing the whole layer. Undoing the deletion of a 3D layer brings its scene back too.
@@ -214,6 +217,7 @@
 - **異常終了しても続きから**：次の起動時にどの時点まで復元したかを表示し、そのまま続けるかコピーを保存できます。切断中に送れなかった描画は、ルームに戻ったときに送信できます。
 - **キャンバスのスナップショットを復元できます**：削除したレイヤー、順番、フォルダー、合成モード、3D シーンが撮った時の状態に戻り、取り消し 1 回で復元前に戻れます。名前を付けられ、再起動後も残り、.lumina プロジェクトファイルにも保存されます。
 - **作品を変える操作はすべて取り消しとやり直しができます**：レイヤーの追加、複製、結合、削除、フォルダー作成、順番や設定の変更、タイムラインのコマ追加や移動、カメラと音声トラック、用紙の色、3D のカメラ、モデル、モデルへのペイントまで、Ctrl+Z で戻し、Ctrl+Shift+Z でやり直せます。1 回のドラッグは 1 手で、アニメーションでは元のコマに戻ります。
+- キャンバスサイズの変更も元に戻せます。切り取られた部分は、ルームのほかの人のレイヤーも含めて戻ります。
 - ラスタライズしたテキストと 3D レイヤーも、取り消しで編集できる状態に戻せます。
 - 3D の影の向きが、描画し直しても変わらなくなりました。
 - 3D レイヤーを変更した後の取り消しで、レイヤーごと消えずに 1 つ前のシーンへ戻るようになりました。削除した 3D レイヤーを取り消しで戻すと、シーンも戻ります。

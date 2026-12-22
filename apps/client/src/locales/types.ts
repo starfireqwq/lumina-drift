@@ -2889,6 +2889,7 @@ export interface Translations {
       layerOrder: string;
       paper: string;
       paint3d: string;
+      canvasSize: string;
       scene3d: string;
       snapshot: string;
       pixelEdit: string;

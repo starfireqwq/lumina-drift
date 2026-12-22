@@ -22,6 +22,9 @@ import {
   isPixelOrVectorOp,
   parseTileKey,
   convertLayerType,
+  restoreCanvasCut,
+  takeCanvasCut,
+  type CanvasCut,
   sanitizeLayerMetaForType,
   tidyLayerModels,
   tileKey,
@@ -1536,13 +1539,18 @@ class OfflineSessionStoreImpl {
     offsetX: number = 0,
     offsetY: number = 0,
     dpi?: number,
-    unit?: CanvasUnit
-  ): Promise<CanvasModel> {
+    unit?: CanvasUnit,
+    restore?: CanvasCut | null,
+  ): Promise<{ canvas: CanvasModel; cut: CanvasCut | null }> {
     await this.ensureInitialized();
     const rec = this.ensureRecord(canvasId);
     await this.ensureCanvasTilesLoaded(canvasId);
+    let cut: CanvasCut | null = null;
     const sameDimensions = width === rec.canvas.width && height === rec.canvas.height && offsetX === 0 && offsetY === 0;
     if (!sameDimensions) {
+      cut = takeCanvasCut(rec.layers.filter((layer) => layer.layerType !== 'adjustment').map((layer) => ({
+        layerId: layer.id, name: layer.name, tiles: Object.values(rec.tilesByLayer[layer.id] || {}), vectorStrokes: rec.vectorsByLayer[layer.id] || [],
+      })), rec.canvas, { width, height, offsetX, offsetY });
       for (const layer of rec.layers) {
         if (layer.layerType === 'adjustment') continue;
         const tileMap = rec.tilesByLayer[layer.id] || {};
@@ -1589,9 +1597,18 @@ class OfflineSessionStoreImpl {
       updatedAt: Date.now(),
     };
     rec.updatedAt = Date.now();
+    for (const part of restore?.layers ?? []) {
+      const layer = rec.layers.find((l) => l.id === part.layerId);
+      if (!layer) continue;
+      const back = restoreCanvasCut({
+        layerId: layer.id, name: layer.name, tiles: Object.values(rec.tilesByLayer[layer.id] || {}), vectorStrokes: rec.vectorsByLayer[layer.id] || [],
+      }, part, restore!.kept, width, height);
+      rec.tilesByLayer[layer.id] = Object.fromEntries(back.tiles.map((t) => [tileKey(t.col, t.row), detachOfflineTile(t)]));
+      rec.vectorsByLayer[layer.id] = back.vectorStrokes || [];
+    }
     this.dirtyFullRewrite.add(canvasId);
     await this.persistRecordNow(canvasId);
-    return { ...rec.canvas };
+    return { canvas: { ...rec.canvas }, cut };
   }
 
   public async listLayers(canvasId: string): Promise<LayerModel[]> {

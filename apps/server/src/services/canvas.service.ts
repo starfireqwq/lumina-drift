@@ -20,6 +20,9 @@ import {
   normalizeHexColor,
   ServerRole,
   UpdateCanvasDto,
+  restoreCanvasCut,
+  takeCanvasCut,
+  type CanvasCut,
 } from '@atelier/shared';
 import { hashPassword, verifyPassword } from './auth.service';
 import { foldLayerTiles, loadLatestBundle } from './checkpoint-fold';
@@ -494,6 +497,24 @@ export interface ResizeCanvasResult {
   canvas: CanvasModel;
   contentShifted: boolean;
   textShifted: boolean;
+  /** What did not fit any more is kept under this id for a while, for undo */
+  cutId?: string;
+}
+
+const CUT_BUDGET = 128 * 1024 * 1024;
+const cuts = new Map<string, { canvasId: string; cut: CanvasCut }>();
+function keepCut(canvasId: string, cut: CanvasCut | null): string | undefined {
+  if (!cut) return undefined;
+  const id = crypto.randomUUID();
+  cuts.set(id, { canvasId, cut });
+  let bytes = 0;
+  for (const entry of cuts.values()) bytes += entry.cut.bytes;
+  for (const [old, entry] of cuts) {
+    if (bytes <= CUT_BUDGET || old === id) break;
+    cuts.delete(old);
+    bytes -= entry.cut.bytes;
+  }
+  return id;
 }
 
 export function resizeCanvasWithShift(
@@ -502,7 +523,8 @@ export function resizeCanvasWithShift(
   height: number,
   offsetX: number = 0,
   offsetY: number = 0,
-  dpi?: number
+  dpi?: number,
+  restore?: { cutId: string; ids?: Record<string, string> }
 ): ResizeCanvasResult {
   assertCanvasSize(width, height);
   const ox = Math.trunc(offsetX);
@@ -516,7 +538,9 @@ export function resizeCanvasWithShift(
   const nextDpi = dpi !== undefined && Number.isFinite(dpi) ? clampDpi(dpi) : prev.dpi;
 
   const now = Date.now();
-  const needsContentShift = ox !== 0 || oy !== 0 || width < prev.width || height < prev.height;
+  const restoring = restore && cuts.get(restore.cutId)?.canvasId === canvasId ? cuts.get(restore.cutId)!.cut : undefined;
+  let cutId: string | undefined;
+  const needsContentShift = Boolean(restoring) || ox !== 0 || oy !== 0 || width < prev.width || height < prev.height;
   const textShifted = needsContentShift ? shiftTextLayersMeta(canvasId, ox, oy) : false;
   let contentShifted = textShifted;
 
@@ -537,9 +561,21 @@ export function resizeCanvasWithShift(
 
     const folded = foldLayerTiles(foldSrc, prev.latestSeq);
     if (folded !== null) {
-      const hasContent = folded.some((l) => (l.tiles?.length ?? 0) > 0 || (l.vectorStrokes?.length ?? 0) > 0);
+      const hasContent = Boolean(restoring) || folded.some((l) => (l.tiles?.length ?? 0) > 0 || (l.vectorStrokes?.length ?? 0) > 0);
       if (hasContent) {
-        const shiftedLayers = folded.map((l) => shiftLayerSnapshot(l, ox, oy, width, height, DEFAULT_TILE_SIZE));
+        let shiftedLayers = folded.map((l) => shiftLayerSnapshot(l, ox, oy, width, height, DEFAULT_TILE_SIZE));
+        if (restoring) {
+          const live = new Set(canvasLayers.map((l) => l.id));
+          for (const part of restoring.layers) {
+            // A layer that was deleted and brought back since has another id
+            const id = live.has(part.layerId) ? part.layerId : restore?.ids?.[part.layerId];
+            const layer = id ? canvasLayers.find((l) => l.id === id) : undefined;
+            if (!layer) continue;
+            const now = shiftedLayers.find((l) => l.layerId === layer.id) ?? { layerId: layer.id, name: layer.name, tiles: [] };
+            shiftedLayers = [...shiftedLayers.filter((l) => l !== now && l.layerId !== layer.id), restoreCanvasCut(now, part, restoring.kept, width, height)];
+          }
+        }
+        cutId = keepCut(canvasId, takeCanvasCut(folded, prev, { width, height, offsetX: ox, offsetY: oy }));
         const newSeq = sqlite.transaction(() => {
           db.update(canvases).set({ width, height, dpi: nextDpi, updatedAt: now }).where(eq(canvases.id, canvasId)).run();
           return incrementCanvasSeq(canvasId);
@@ -598,7 +634,8 @@ export function resizeCanvasWithShift(
 
   const updated = getCanvasById(canvasId);
   if (!updated) throw new Error('畫布不存在');
-  return { canvas: updated, contentShifted, textShifted };
+  if (restore && restoring) cuts.delete(restore.cutId);
+  return { canvas: updated, contentShifted, textShifted, ...(cutId ? { cutId } : {}) };
 }
 
 export function resizeCanvas(canvasId: string, width: number, height: number): CanvasModel {

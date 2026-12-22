@@ -2964,6 +2964,7 @@ export const zhCN: Translations = {
       layerOrder: '图层顺序',
       paper: '纸张颜色',
       paint3d: '3D 上色',
+      canvasSize: '画布大小',
       scene3d: '3D 场景',
       snapshot: '还原快照',
       pixelEdit: '像素编辑',

@@ -2964,6 +2964,7 @@ export const enUS: Translations = {
       layerOrder: 'Layer order',
       paper: 'Paper colour',
       paint3d: '3D paint',
+      canvasSize: 'Canvas size',
       scene3d: '3D scene',
       snapshot: 'Snapshot restore',
       pixelEdit: 'Pixel edit',

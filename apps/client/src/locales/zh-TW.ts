@@ -2964,6 +2964,7 @@ export const zhTW: Translations = {
       layerOrder: '圖層順序',
       paper: '紙張顏色',
       paint3d: '3D 上色',
+      canvasSize: '畫布大小',
       scene3d: '3D 場景',
       snapshot: '還原快照',
       pixelEdit: '像素編輯',

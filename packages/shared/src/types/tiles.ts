@@ -1,4 +1,5 @@
 import type { LayerMeta, LayerType } from './models';
+import type { CanvasCut } from '../tiles/canvas-cut';
 
 export type TileCompression = 'lz4' | 'webp' | 'png' | 'raw' | 'ltile';
 export type StoredTileCompression = 'lz4' | 'raw' | 'ltile';
@@ -113,6 +114,8 @@ export interface ScopedUndoOp {
   /** The paper colour of the canvas (layerId is empty) */
   paperBefore?: string;
   paperAfter?: string;
+  /** Client only: the canvas size on the other side of this step, with what a smaller one cut off (`cutId`: kept by the server) */
+  canvasSize?: { width: number; height: number; offsetX: number; offsetY: number; dpi?: number; unit?: any; cut?: CanvasCut | null; cutId?: string; ids?: Record<string, string> };
   /** Client only: a new layer noted by itself; the action that made it may put its own op in this place */
   provisional?: boolean;
   /** Client only: active layer and timeline frame when this step was undone, for its redo */

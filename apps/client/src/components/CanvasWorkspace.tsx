@@ -536,6 +536,7 @@ const ColorRangeDialog = lazy(() => import('./ColorRangeDialog').then((m) => ({ 
 const SubViewPanel = lazy(() => import('./SubViewPanel').then((m) => ({ default: m.SubViewPanel })));
 const AutoActionsPanel = lazy(() => import('./AutoActionsPanel').then((m) => ({ default: m.AutoActionsPanel })));
 
+type CanvasSizeStep = NonNullable<ScopedUndoOp['canvasSize']>;
 type WebglRecoveryState = 'idle' | 'lost' | 'restoring' | 'failed';
 type WebglRecoveryBackup = LayerContextRecoverySnapshot & {
   canvasId: string;
@@ -1755,6 +1756,20 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   const resizeModalOpenRef = useRef<boolean>(false);
   resizeModalOpenRef.current = isResizeModalOpen;
   const lastSameSizeReloadAtRef = useRef<number>(0);
+  const canvasNowRef = useRef(canvas);
+  canvasNowRef.current = canvas;
+  /** The engine is being made again at a new size */
+  const resizingRef = useRef<Promise<void>>(Promise.resolve());
+  const ownResizeRef = useRef({ width: 0, height: 0, at: 0 });
+  useEffect(() => {
+    // Another painter moved or cropped the picture: the older steps no longer lie where they were made
+    if (!canvasResizedEvent?.shifted) return;
+    const own = ownResizeRef.current;
+    if (own.width === canvasResizedEvent.width && own.height === canvasResizedEvent.height && Date.now() - own.at < 15_000) return;
+    undoByCanvasRef.current.get(canvasResizedEvent.canvasId)?.clear();
+    updateUndoRedoState();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [canvasResizedEvent]);
   const [resizeAnchor, setResizeAnchor] = useState<AnchorKey | null>('c');
   const [resizeLockAspect, setResizeLockAspect] = useState<boolean>(false);
   const [resizeModifiers, setResizeModifiers] = useState<{ shift: boolean; alt: boolean }>({ shift: false, alt: false });
@@ -5865,6 +5880,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   };
   /** A 3D change of a moment ago is still on its way into the list */
   const settleHistory = async () => {
+    await resizingRef.current;
     await settle3DChanges();
     await new Promise<void>(whenToolCommitsDone);
   };
@@ -5970,6 +5986,41 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     const layer = op.layerId ? layersRef.current.find((l) => l.id === op.layerId && l.layerType === 'scene3d') : undefined;
     if (layer) await bake3DLayerToCache(layer);
   };
+  /** Gives the canvas a size; resolves to the step back, before the engine is ready at the new size (see resizingRef) */
+  const changeCanvasSize = async (to: CanvasSizeStep): Promise<CanvasSizeStep | null> => {
+    const now = canvasNowRef.current;
+    if (!now) return null;
+    const sameSize = to.width === now.width && to.height === now.height;
+    const moves = to.offsetX !== 0 || to.offsetY !== 0;
+    if (isOffline && (!sameSize || moves)) await OfflineSessionStore.flushPendingWrites();
+    const old = layerManagerRef.current;
+    ownResizeRef.current = { width: to.width, height: to.height, at: Date.now() };
+    const { cut, cutId } = await ApiService.resizeCanvas(now.id, to.width, to.height, to.offsetX, to.offsetY, to.dpi, to.unit, to);
+    ownResizeRef.current.at = Date.now();
+    // The new size reaches the engine through the canvas prop (see the engine init effect)
+    onCanvasResized?.(to.width, to.height, to.dpi, to.unit);
+    if (sameSize && moves) {
+      lastSameSizeReloadAtRef.current = Date.now();
+      setEngineAttempt((attempt) => attempt + 1);
+    }
+    resizingRef.current = (async () => {
+      for (let i = 0; i < 1200 && (!sameSize || moves) && canvasNowRef.current?.id === now.id; i++) {
+        const lm = layerManagerRef.current;
+        if (lm && lm !== old && !isReplayingRef.current && (lastReplayedCanvasIdRef.current === now.id || !layersRef.current.length)) return;
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+    })();
+    return {
+      width: now.width, height: now.height, offsetX: -to.offsetX || 0, offsetY: -to.offsetY || 0, cut, cutId,
+      ...(to.dpi !== undefined ? { dpi: clampDpi(now.dpi ?? 300) } : {}), ...(to.unit !== undefined ? { unit: now.unit ?? 'px' } : {}),
+    };
+  };
+  const swapCanvasSize = async (op: ScopedUndoOp) => {
+    const back = await changeCanvasSize(op.canvasSize!);
+    if (back) op.canvasSize = back;
+    scopedUndoRef.current.resize(op);
+    await resizingRef.current;
+  };
   const historyView = (): HistoryView => ({ layerId: activeLayerRef.current?.id ?? null, time: animEngineRef.current?.getTime() ?? 0 });
   /** After a step on the layers or the timeline: the frame, and the layer when some came or went, from before it */
   const showHistoryView = (view: HistoryView | null | undefined, ops: ScopedUndoOp[]) => {
@@ -5986,7 +6037,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     const effectiveUserId = userRef.current?.id || user?.id || 'guest';
     const ops = scopedUndoRef.current.undoGroup(effectiveUserId, (layerId, candidate, group) => {
       if (candidate?.layoutBefore) return !isGuest && !isCanvasViewer;
-      if (candidate?.paperBefore !== undefined) return isOffline || isAdmin;
+      if (candidate?.paperBefore !== undefined || candidate?.canvasSize) return isOffline || isAdmin;
       if (!layerId && (candidate?.opType === 'SCENE3D' || candidate?.opType === 'PAINT3D')) return true;
       if (
         candidate?.selectionBefore !== undefined &&
@@ -6016,13 +6067,14 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       if (op.layoutBefore) return applyLayerLayout(layoutDeps, op.layoutBefore);
       if (op.paperBefore !== undefined) return void await onUpdateCanvasBgColor?.(op.paperBefore);
       if (op.paint3d) return swap3DPaint(op);
+      if (op.canvasSize) return swapCanvasSize(op);
       if (op.opType === 'SCENE3D' && !op.layerId) {
         if (canvas) scene3dStore.applyCanvasChange(canvas.id, op.sceneAfter as Scene3D, op.sceneBefore as Scene3D);
         return;
       }
       if (op.opType === 'SCENE3D') {
         // What was changed in the scene since comes back with redo
-        if (op.sceneBefore && canvas) op.sceneAfter = await scene3dStore.swapLayerScene(canvas.id, op.layerId, op.sceneBefore, canvas.width, canvas.height, op.sceneKeepsPaint) ?? op.sceneAfter;
+        if (op.sceneBefore && canvas) op.sceneAfter = await scene3dStore.swapLayerScene(canvas.id, op.layerId, op.sceneBefore, canvasNowRef.current!.width, canvasNowRef.current!.height, op.sceneKeepsPaint) ?? op.sceneAfter;
         return;
       }
 
@@ -6145,7 +6197,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     const effectiveUserId = userRef.current?.id || user?.id || 'guest';
     const ops = scopedUndoRef.current.redoGroup(effectiveUserId, (layerId, candidate) => {
       if (candidate?.layoutAfter) return !isGuest && !isCanvasViewer;
-      if (candidate?.paperAfter !== undefined) return isOffline || isAdmin;
+      if (candidate?.paperAfter !== undefined || candidate?.canvasSize) return isOffline || isAdmin;
       if (!layerId && (candidate?.opType === 'SCENE3D' || candidate?.opType === 'PAINT3D')) return true;
       if (undoneLayerIdsRef.current.has(layerId)) return true; // a layer undo took away
       if (
@@ -6175,13 +6227,14 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       if (op.layoutAfter) return applyLayerLayout(layoutDeps, op.layoutAfter);
       if (op.paperAfter !== undefined) return void await onUpdateCanvasBgColor?.(op.paperAfter);
       if (op.paint3d) return swap3DPaint(op);
+      if (op.canvasSize) return swapCanvasSize(op);
       if (op.opType === 'SCENE3D' && !op.layerId) {
         if (canvas) scene3dStore.applyCanvasChange(canvas.id, op.sceneBefore as Scene3D, op.sceneAfter as Scene3D);
         return;
       }
       if (op.opType === 'SCENE3D') {
         if (op.sceneAfter && canvas) {
-          const before = await scene3dStore.swapLayerScene(canvas.id, op.layerId, op.sceneAfter, canvas.width, canvas.height, op.sceneKeepsPaint);
+          const before = await scene3dStore.swapLayerScene(canvas.id, op.layerId, op.sceneAfter, canvasNowRef.current!.width, canvasNowRef.current!.height, op.sceneKeepsPaint);
           if (op.sceneBefore && before) op.sceneBefore = before;
           // Made ordinary pixels in the same step: no scene goes with it any more
           if (ops.some((o) => o.propsAfter?.layerType === 'raster' && o.layerId === op.layerId)) scene3dStore.deleteLayer(op.layerId);
@@ -9651,12 +9704,15 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   ) => {
     if (!canvas) return;
     const sameSize = width === canvas.width && height === canvas.height;
-    await ApiService.resizeCanvas(canvas.id, width, height, offsetX, offsetY, dpi, unit);
-    // The new size reaches the engine through the canvas prop (see the engine init effect)
-    onCanvasResized?.(width, height, dpi, unit);
-    if (sameSize && (offsetX !== 0 || offsetY !== 0)) {
-      lastSameSizeReloadAtRef.current = Date.now();
-      setEngineAttempt((attempt) => attempt + 1);
+    await projectAccessLocalRef.current?.flushEdits(); // waits for running undo steps too
+    await settleHistory();
+    const back = await changeCanvasSize({ width, height, offsetX, offsetY, dpi, unit });
+    if (back && (!sameSize || offsetX || offsetY || (back.dpi !== undefined && back.dpi !== dpi) || (back.unit !== undefined && back.unit !== unit))) {
+      scopedUndoRef.current.push({
+        opId: `op_size_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`, userId: userRef.current?.id || user?.id || 'guest',
+        layerId: '', opType: 'CANVAS_SIZE', beforeTiles: [], afterTiles: [], timestamp: Date.now(), canvasSize: back,
+      });
+      updateUndoRedoState();
     }
     if (autoActionRecorder.isCapturing() && (!sameSize || offsetX !== 0 || offsetY !== 0)) {
       const anchor = inferAnchorFromBox({ x: -offsetX, y: -offsetY, width, height }, canvas.width, canvas.height);

@@ -89,6 +89,7 @@ export function estimateScopedUndoOpBytes(op: ScopedUndoOp): number {
   if (op.layoutBefore) total += (op.layoutBefore.length + (op.layoutAfter?.length ?? 0)) * 160;
   if (op.sceneAfter !== undefined) total += (JSON.stringify(op.sceneBefore ?? null).length + JSON.stringify(op.sceneAfter).length) * 2;
   if (op.paint3d) total += op.paint3d.bytes;
+  if (op.canvasSize?.cut) total += op.canvasSize.cut.bytes;
   if (op.metaBefore !== undefined) total += 128;
   if (op.metaAfter !== undefined) total += 128;
   op.estimatedBytes = total;
@@ -125,7 +126,7 @@ const viewOfTile = (tile: TileData) => viewOf(tileToRgba(tile));
 /** History panel labels: `t.history.ops[labelKey]` */
 export const UNDO_LABEL_KEYS = [
   'stroke', 'vector', 'text', 'fill', 'smartFill', 'filter', 'adjustment', 'transform', 'selection',
-  'layerCreate', 'layerDelete', 'layerProps', 'layerOrder', 'snapshot', 'scene3d', 'pixelEdit', 'plugin', 'timeline', 'paper', 'paint3d', 'edit',
+  'layerCreate', 'layerDelete', 'layerProps', 'layerOrder', 'snapshot', 'scene3d', 'pixelEdit', 'plugin', 'timeline', 'paper', 'paint3d', 'canvasSize', 'edit',
 ] as const;
 export type UndoLabelKey = typeof UNDO_LABEL_KEYS[number];
 
@@ -148,6 +149,7 @@ export function deriveUndoLabelKey(op: ScopedUndoOp): UndoLabelKey {
     case 'SCENE3D': return 'scene3d';
     case 'PAPER': return 'paper';
     case 'PAINT3D': return 'paint3d';
+    case 'CANVAS_SIZE': return 'canvasSize';
     case 'TILE_PATCH': return 'pixelEdit';
     case 'PLUGIN_PIXEL_EDIT': return 'plugin';
     case 'PLUGIN_TIMELINE': return 'timeline';
@@ -274,6 +276,7 @@ export class ScopedUndoManager {
     op.afterTiles = [];
     op.inkTiles = undefined;
     op.paint3d = undefined;
+    op.canvasSize = undefined;
     op.layerRemoved = undefined;
     op.selectionBefore = undefined;
     op.selectionAfter = undefined;
@@ -532,6 +535,12 @@ export class ScopedUndoManager {
     const remapStrokes = (list?: any[]) => list?.map((s) => (s?.layerId === oldId ? { ...s, layerId: newId } : s));
     for (const op of [...this.undoStack, ...this.redoStack]) {
       if (op.layerId === oldId) op.layerId = newId;
+      if (op.canvasSize?.cut) for (const part of op.canvasSize.cut.layers) if (part.layerId === oldId) part.layerId = newId;
+      if (op.canvasSize?.cutId) {
+        const ids = op.canvasSize.ids ??= {};
+        for (const [first, now] of Object.entries(ids)) if (now === oldId) ids[first] = newId;
+        ids[oldId] = newId;
+      }
       for (const layout of [op.layoutBefore, op.layoutAfter]) {
         for (const layer of layout ?? []) {
           if (layer.id === oldId) layer.id = newId;

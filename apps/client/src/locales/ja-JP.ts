@@ -2964,6 +2964,7 @@ export const jaJP: Translations = {
       layerOrder: 'レイヤーの順番',
       paper: '用紙の色',
       paint3d: '3D ペイント',
+      canvasSize: 'キャンバスサイズ',
       scene3d: '3Dシーン',
       snapshot: 'スナップショット復元',
       pixelEdit: 'ピクセル編集',
