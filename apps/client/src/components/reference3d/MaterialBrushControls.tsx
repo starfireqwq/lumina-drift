@@ -9,6 +9,7 @@ import { Eraser, ImagePlus, Layers, PaintBucket, Paintbrush, Redo2, Sparkles, Tr
 import { useI18n } from '../../context/I18nContext';
 import {
   MATERIAL_BRUSH_PRESETS,
+  materialPresetLabel,
   materialBrushStore,
   materialFoilParams,
   useSurfaceMaterial,
@@ -38,6 +39,8 @@ interface Props {
   onPastePicture?: () => void;
   onPasteLayer?: () => void;
   onFill3D?: () => void;
+  /** The whole object gets the material and keeps its colours */
+  onMaterial3D?: () => void;
   textureControls?: ReactNode;
 }
 
@@ -74,26 +77,13 @@ export function MaterialBrushControls({
   onPastePicture,
   onPasteLayer,
   onFill3D,
+  onMaterial3D,
   textureControls,
 }: Props) {
   const { t } = useI18n();
   const mb = t.materialBrush;
   const mat = useSurfaceMaterial();
   const scene3d = useScene3D();
-
-  const presetLabel = (id: MaterialBrushPreset['id']) => {
-    switch (id) {
-      case 'matte': return mb.presetMatte;
-      case 'gold_foil': return mb.presetGoldFoil;
-      case 'glossy_silver': return mb.presetSilver;
-      case 'holo_silver': return mb.presetHoloSilver;
-      case 'holo_white': return mb.presetHoloWhite;
-      case 'holo_black': return mb.presetHoloBlack;
-      case 'lacquer': return mb.presetLacquer;
-      case 'brushed_metal': return mb.presetBrushedMetal;
-      case 'emboss': return mb.presetEmboss;
-    }
-  };
 
   const sliderRow = (label: string, value: number, onChange: (v: number) => void) => (
     <label className="flex items-center gap-2 text-[10px] text-neutral-300">
@@ -187,9 +177,9 @@ export function MaterialBrushControls({
           )}
           {paint3DActive && (
             <>
-              <div className="grid grid-cols-[auto_repeat(3,minmax(0,1fr))] items-center gap-1 text-[10px]">
+              <div className="grid grid-cols-[auto_repeat(4,minmax(0,1fr))] items-center gap-1 text-[10px]">
                 <span className="row-span-2 mr-1 max-w-20 text-neutral-400">{mb.partsLabel}</span>
-                {(['color', 'gloss', 'metal', 'rainbow', 'relief', 'glow'] as const).map((part) => (
+                {(['color', 'gloss', 'metal', 'rainbow', 'relief', 'glow', 'glass'] as const).map((part) => (
                   <button
                     key={part}
                     type="button"
@@ -203,7 +193,7 @@ export function MaterialBrushControls({
                 ))}
               </div>
               <div className="flex flex-wrap gap-1">
-                {([[onPastePicture, mb.pastePicture, 'r3d-paste-picture', ImagePlus], [onPasteLayer, mb.pasteLayer, 'r3d-paste-layer', Layers], [onFill3D, mb.fillObject, 'r3d-fill-object', PaintBucket]] as const).map(([run, label, id, Icon]) => run && (
+                {([[onPastePicture, mb.pastePicture, 'r3d-paste-picture', ImagePlus], [onPasteLayer, mb.pasteLayer, 'r3d-paste-layer', Layers], [onFill3D, mb.fillObject, 'r3d-fill-object', PaintBucket], [onMaterial3D, mb.materialOnly, 'r3d-material-object', Sparkles]] as const).map(([run, label, id, Icon]) => run && (
                   <button key={id} type="button" data-testid={id} onClick={run} className="flex h-7 flex-auto items-center justify-center gap-1 rounded-md border border-neutral-700 bg-neutral-800 px-2 text-[10px] text-neutral-200 hover:bg-neutral-700">
                     <Icon className="h-3.5 w-3.5" />{label}
                   </button>
@@ -253,7 +243,7 @@ export function MaterialBrushControls({
 
       {/* Visual one-click material spheres */}
       <div className="grid grid-cols-3 gap-1.5">
-        {MATERIAL_BRUSH_PRESETS.map((preset) => {
+        {MATERIAL_BRUSH_PRESETS.filter((p) => in3DPanel || !p.glass).map((preset) => {
           const active = mat.enabled && mat.presetId === preset.id;
           return (
             <button
@@ -274,7 +264,7 @@ export function MaterialBrushControls({
                 className="h-6 w-6 rounded-full border border-white/20 shadow-inner"
                 style={{ background: preset.previewGradient }}
               />
-              <span className="truncate text-[10px]">{presetLabel(preset.id)}</span>
+              <span className="truncate text-[10px]">{materialPresetLabel(mb, preset.id)}</span>
             </button>
           );
         })}
@@ -290,6 +280,7 @@ export function MaterialBrushControls({
         {sliderRow(mb.foilGrainLabel, mat.foilGrain, (v) => materialBrushStore.update({ enabled: true, presetId: 'custom', foilGrain: v }))}
         {sliderRow(mb.iridescenceLabel, mat.iridescence, (v) => materialBrushStore.update({ enabled: true, presetId: 'custom', iridescence: v }))}
         {in3DPanel && sliderRow(mb.glowLabel, mat.glow, (v) => materialBrushStore.update({ enabled: true, presetId: 'custom', glow: v }))}
+        {in3DPanel && sliderRow(mb.glassLabel, mat.glass, (v) => materialBrushStore.update({ enabled: true, presetId: 'custom', glass: v }))}
         {mat.enabled && mat.metallic >= 0.15 && (
           <div className="space-y-1 border-t border-neutral-800/70 pt-1.5">
             {sliderRow(mb.bandsLabel, (mat.bands - 0.5) / 5.5, (v) => materialBrushStore.update({ bands: 0.5 + v * 5.5 }))}

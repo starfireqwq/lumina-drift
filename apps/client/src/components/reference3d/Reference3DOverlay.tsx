@@ -49,7 +49,7 @@ import { effectiveLens, useJointPoseActive, useMagneticSnapSettings, useRulerSta
 import { ensurePictureRenderer, getLoadedPictureRenderer, onPictureAsyncChange, renderScenePictureToCanvas, snapSceneObjectToSurface } from './pictureHost';
 import { useCanvasHistory } from '../../engine/reference3d/canvasHistory';
 import { onSurfacePaintChange } from '../../engine/reference3d/surfacePaintBus';
-import { MATERIAL_BRUSH_PRESETS, materialBrushStore, useSurfaceMaterial, type MaterialBrushPreset } from '../../engine/materialBrush';
+import { MATERIAL_BRUSH_PRESETS, materialBrushStore, materialPresetLabel, useSurfaceMaterial, type MaterialBrushPreset } from '../../engine/materialBrush';
 import { OnCanvasJointOverlay, isArticulatedObject } from './OnCanvasJointOverlay';
 
 const penPressure = (e: { pointerType: string; pressure: number }) => (e.pointerType === 'pen' ? 0.25 + 0.75 * e.pressure : 1);
@@ -929,15 +929,10 @@ export function Reference3DOverlay({
             {t.materialBrush.paintingOn3DActive}
           </span>
           <div className="h-4 w-px bg-neutral-700/80" />
-          <div className="flex items-center gap-1">
+          <div className="flex max-w-72 flex-wrap items-center gap-1">
             {MATERIAL_BRUSH_PRESETS.map((p: MaterialBrushPreset) => {
               const active = surfaceMat.presetId === p.id && !paintEraser;
-              const label = p.id === 'matte' ? t.materialBrush.presetMatte
-                : p.id === 'gold_foil' ? t.materialBrush.presetGoldFoil
-                  : p.id === 'glossy_silver' ? t.materialBrush.presetSilver
-                    : p.id === 'lacquer' ? t.materialBrush.presetLacquer
-                      : p.id === 'brushed_metal' ? t.materialBrush.presetBrushedMetal
-                        : t.materialBrush.presetEmboss;
+              const label = materialPresetLabel(t.materialBrush, p.id);
               return (
                 <button
                   key={p.id}

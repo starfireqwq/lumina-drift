@@ -152,6 +152,29 @@ test('a stroke goes to the room; others paint beside it and undo leaves theirs a
   scene3dSync.leave();
 });
 
+test('undoing the only glass or light on an object takes it away for the room too', async () => {
+  const steps: PaintStep[] = [];
+  setCanvasHistory({ canUndo: false, canRedo: false, undo() {}, redo() {}, paint: (step) => steps.push(step), mentions: () => false });
+  const room = makeRoom();
+  await enter('c-glass', room);
+  paint('g1', '#ff0000', 0.1, 0.1);
+  await until('the first stroke arrives', () => room.heads.has('g1'));
+  const inRoom = async (part: 'glass' | 'glow') => {
+    const got = room.take({ t: 'get', objId: 'g1' }) as { paint: { head: Paint3DHead; data: Uint8Array } }, seen = (await readPatch(got.paint.data, 1024))!;
+    return [...seen.values()].some((v) => v.parts[part]?.some((x, i) => i % 4 !== 3 && x > 0));
+  };
+  surfacePaint3d.begin(targetOf('g1'), { ...look('#00ff00'), material: { ...look('#00ff00').material, enabled: true, glass: 1, glow: 1 } }, 0.01);
+  surfacePaint3d.strokeToUv({ u: 0.3, v: 0.1 });
+  surfacePaint3d.end();
+  for (let i = 0; i < 200 && !(await inRoom('glass')); i++) await wait(10);
+  assert.ok(await inRoom('glass') && await inRoom('glow'), 'glass and light reach the room');
+  await surfacePaint3d.swap(steps[1]);
+  assert.equal(surfacePaint3d.pixels(targetOf('g1')).glass, undefined, 'gone here');
+  for (let i = 0; i < 200 && await inRoom('glass'); i++) await wait(10);
+  assert.ok(!(await inRoom('glass')) && !(await inRoom('glow')), 'and gone in the room');
+  scene3dSync.leave();
+});
+
 test('two strokes in one square at the same time: both stay, here and in the room', async () => {
   const room = makeRoom();
   await enter('c2', room);

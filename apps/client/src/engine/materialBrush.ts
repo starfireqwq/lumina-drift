@@ -19,6 +19,9 @@ export type MaterialBrushPresetId =
   | 'lacquer'
   | 'brushed_metal'
   | 'emboss'
+  | 'glass'
+  | 'crystal'
+  | 'frosted_glass'
   | 'custom';
 
 export interface SurfaceMaterialConfig {
@@ -42,9 +45,11 @@ export interface SurfaceMaterialConfig {
   /** Procedural HDRI studio reflection preset used by both 2D foil brush and 3D sheen */
   envPreset: FoilEnvPresetId;
   /** What painting on 3D objects changes */
-  parts3D: Record<'color' | 'gloss' | 'metal' | 'rainbow' | 'relief' | 'glow', boolean>;
+  parts3D: Record<'color' | 'gloss' | 'metal' | 'rainbow' | 'relief' | 'glow' | 'glass', boolean>;
   /** 0..1: light the surface gives off itself, in the brush colour (3D objects) */
   glow: number;
+  /** 0..1: how much light goes through (3D objects) */
+  glass: number;
   /** 2D foil reflection light azimuth (-180..180 deg) */
   lightAngle: number;
   /** 2D foil reflection tilt pitch (-1..1), sweeps bright window band across the canvas */
@@ -58,6 +63,7 @@ export interface MaterialBrushPreset {
   bump: number;
   foilGrain: number;
   iridescence?: number;
+  glass?: number;
   /** Suggested swatch color (optional when user applies preset) */
   suggestedColor: string;
   /** Swatch gradient for instant visual recognition in UI */
@@ -149,7 +155,48 @@ export const MATERIAL_BRUSH_PRESETS: readonly MaterialBrushPreset[] = [
     suggestedColor: '#f8fafc',
     previewGradient: 'radial-gradient(circle at 35% 28%, #ffffff, #e2e8f0 50%, #94a3b8 85%, #475569)',
   },
+  {
+    id: 'glass',
+    metallic: 0,
+    smoothness: 0.98,
+    bump: 0,
+    foilGrain: 0,
+    glass: 1,
+    suggestedColor: '#ffffff',
+    previewGradient: 'radial-gradient(circle at 32% 26%, #ffffff 0 9%, transparent 14%), radial-gradient(circle at 62% 74%, #ffffffb0, transparent 32%), radial-gradient(circle, #dbeafe26 45%, #93c5fd80 78%, #e0f2fe)',
+  },
+  {
+    id: 'crystal',
+    metallic: 0,
+    smoothness: 1,
+    bump: 0,
+    foilGrain: 0,
+    iridescence: 0.6,
+    glass: 1,
+    suggestedColor: '#ffffff',
+    previewGradient: 'radial-gradient(circle at 32% 26%, #ffffff 0 9%, transparent 14%), conic-gradient(from 40deg, #fecaca90, #fef08a90, #bbf7d090, #a5f3fc90, #c7d2fe90, #f5d0fe90, #fecaca90)',
+  },
+  {
+    id: 'frosted_glass',
+    metallic: 0,
+    smoothness: 0.62,
+    bump: 0,
+    foilGrain: 0,
+    glass: 1,
+    suggestedColor: '#ffffff',
+    previewGradient: 'radial-gradient(circle at 36% 30%, #f8fafc, #cbd5e1c0 60%, #94a3b890)',
+  },
 ] as const;
+
+/** A preset's name in the current language */
+export function materialPresetLabel(mb: Record<PresetLabel, string>, id: MaterialBrushPreset['id']): string {
+  return mb[PRESET_LABELS[id]];
+}
+const PRESET_LABELS = {
+  matte: 'presetMatte', gold_foil: 'presetGoldFoil', glossy_silver: 'presetSilver', holo_silver: 'presetHoloSilver', holo_white: 'presetHoloWhite', holo_black: 'presetHoloBlack',
+  lacquer: 'presetLacquer', brushed_metal: 'presetBrushedMetal', emboss: 'presetEmboss', glass: 'presetGlass', crystal: 'presetCrystal', frosted_glass: 'presetFrosted',
+} as const satisfies Record<MaterialBrushPreset['id'], string>;
+type PresetLabel = (typeof PRESET_LABELS)[MaterialBrushPreset['id']];
 
 export const DEFAULT_SURFACE_MATERIAL: SurfaceMaterialConfig = {
   enabled: false,
@@ -162,8 +209,9 @@ export const DEFAULT_SURFACE_MATERIAL: SurfaceMaterialConfig = {
   iridescence: 0,
   bands: FOIL_DEFAULT_BANDS,
   envPreset: 'studio_window',
-  parts3D: { color: true, gloss: true, metal: true, rainbow: true, relief: true, glow: true },
+  parts3D: { color: true, gloss: true, metal: true, rainbow: true, relief: true, glow: true, glass: true },
   glow: 0,
+  glass: 0,
   lightAngle: -32,
   lightTilt: 0,
 };
@@ -248,6 +296,7 @@ export const materialBrushStore = {
       foilGrain: preset.foilGrain,
       iridescence: preset.iridescence ?? 0,
       glow: 0,
+      glass: preset.glass ?? 0,
     };
     emit();
     return preset;

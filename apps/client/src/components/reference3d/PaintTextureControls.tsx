@@ -4,7 +4,7 @@ import { useI18n } from '../../context/I18nContext';
 import type { ChannelView } from '../../engine/reference3d/channelView3d';
 import { SURFACE_SIZES, maxSurfaceSize, onSurfacePaintChange, surfacePaint3d, surfaceSize } from '../../engine/reference3d/surfacePaint3d';
 
-const VIEWS: ChannelView[] = ['color', 'gloss', 'metal', 'rainbow', 'relief', 'glow', 'foil'];
+const VIEWS: ChannelView[] = ['color', 'gloss', 'metal', 'rainbow', 'relief', 'glow', 'glass', 'foil'];
 const field = 'atelier-field h-6 min-w-0 flex-1 px-1.5 text-[10px] [@media(pointer:coarse)]:h-9';
 
 export function PaintTextureControls({ objId, view, onView }: { objId: string | null; view: ChannelView | null; onView: (view: ChannelView | null) => void }) {

@@ -25,7 +25,7 @@ interface Props {
   className: string;
 }
 
-const CHANNELS: SurfaceChannel[] = ['color', 'gloss', 'metal', 'rainbow', 'relief', 'glow'];
+const CHANNELS: SurfaceChannel[] = ['color', 'gloss', 'metal', 'rainbow', 'relief', 'glow', 'glass'];
 const TILE = 64;
 
 export function SurfaceMapView({ objId, modelKey, lasso, radiusPx, look, picture, onPictureDone, onPainted, onClose, className }: Props) {
@@ -115,7 +115,7 @@ export function SurfaceMapView({ objId, modelKey, lasso, radiusPx, look, picture
   const refresh = useCallback((all: boolean) => {
     const target = objId ? findPaintTarget(objId) : null;
     if (!target) { sheet.current = null; setReady(false); draw(); return; }
-    const { size, albedo, look: surf, relief, glow } = surfacePaint3d.pixels(target);
+    const { size, albedo, look: surf, relief, glow, glass } = surfacePaint3d.pixels(target);
     const dirty = surfacePaint3d.takeDirty(target.objId);
     if (!sheet.current || sheet.current.width !== size) {
       sheet.current = document.createElement('canvas');
@@ -126,7 +126,7 @@ export function SurfaceMapView({ objId, modelKey, lasso, radiusPx, look, picture
     const across = size / TILE;
     const ctx = sheet.current.getContext('2d')!;
     const out = new ImageData(TILE, TILE);
-    const from = channel === 'color' ? albedo : channel === 'relief' ? relief : channel === 'glow' ? glow : surf;
+    const from = channel === 'color' ? albedo : channel === 'relief' ? relief : channel === 'glow' ? glow : channel === 'glass' ? glass : surf;
     const at = channel === 'gloss' ? 1 : channel === 'metal' ? 2 : 0;
     const tiles = all ? Array.from({ length: across * across }, (_, i) => i) : dirty;
     for (const id of tiles) {

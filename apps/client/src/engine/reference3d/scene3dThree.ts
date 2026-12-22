@@ -20,6 +20,7 @@ import { computeBoxFaceRect, computeGridTile, type UVRect } from './scene3dUvAtl
 import { hitNormal, layOutModel, modelSeeds, paintUv, worldGeometry, worldPerPixel } from './surfaceTarget';
 import type { PaintTarget } from './surfacePaint3d';
 import { lightFoil, showFoil, type FoilLook } from './foilMaterial3d';
+import { GLASS_VEIL, GlassPass, glassShadow, mixGlassShadow, showGlass, type GlassShadow, type GlassUniforms } from './glassMaterial3d';
 import {
   buildAnimeHeadBustGroup,
   buildAnimeMannequin,
@@ -64,12 +65,12 @@ const JOINTS: Record<MannequinJoint, JointSpec> = {
   ...limbs(-1, 'R'),
 } as Record<MannequinJoint, JointSpec>;
 
-const unitCylinder = new THREE.CylinderGeometry(0.5, 0.5, 1, 24);
-const unitSphere = new THREE.SphereGeometry(0.5, 32, 16);
-const unitCone = new THREE.ConeGeometry(0.5, 1, 24);
+const unitCylinder = new THREE.CylinderGeometry(0.5, 0.5, 1, 48);
+const unitSphere = new THREE.SphereGeometry(0.5, 48, 32);
+const unitCone = new THREE.ConeGeometry(0.5, 1, 48);
 const unitPlane = new THREE.PlaneGeometry(1, 1, 1, 1);
-const unitCapsule = new THREE.CapsuleGeometry(0.32, 0.56, 8, 18);
-const unitTorus = new THREE.TorusGeometry(0.38, 0.14, 16, 32);
+const unitCapsule = new THREE.CapsuleGeometry(0.32, 0.56, 12, 36);
+const unitTorus = new THREE.TorusGeometry(0.38, 0.14, 20, 56);
 
 function buildWedgeGeometry(): THREE.BufferGeometry {
   // Right-triangular ramp prism spanning x∈[-0.5,0.5], y∈[-0.5,0.5], z∈[-0.5,0.5]
@@ -385,8 +386,8 @@ const foldedCardGeom = buildFoldedCardGeometry();
 const flatCardGeom = new THREE.PlaneGeometry(1.4, 1.8, 1, 1);
 const mugBodyTile: UVRect = [0.01, 0.01, 0.78, 0.99];
 const mugHandleTile: UVRect = [0.80, 0.01, 0.99, 0.99];
-const mugBodyGeom = cloneGeometryWithUVTile(new THREE.CylinderGeometry(0.36, 0.33, 0.88, 36, 1, false), mugBodyTile);
-const mugHandleGeom = cloneGeometryWithUVTile(new THREE.TorusGeometry(0.22, 0.045, 14, 24, Math.PI), mugHandleTile);
+const mugBodyGeom = cloneGeometryWithUVTile(new THREE.CylinderGeometry(0.36, 0.33, 0.88, 56, 1, false), mugBodyTile);
+const mugHandleGeom = cloneGeometryWithUVTile(new THREE.TorusGeometry(0.22, 0.045, 16, 32, Math.PI), mugHandleTile);
 
 function getPropPartGeometries(kind: PropKind, parts: Part[]) {
   let cached = propPartGeomsCache.get(kind);
@@ -544,6 +545,8 @@ export interface SurfacePaintTextures {
   foil?: FoilLook;
   normalMap?: THREE.Texture | null;
   glowMap?: THREE.Texture | null;
+  /** Red = how much light goes through */
+  glassMap?: THREE.Texture | null;
   revision: number;
 }
 
@@ -558,6 +561,8 @@ interface Entry {
   /** Made when one part of the paint is looked at on its own */
   channelMaterial?: THREE.MeshBasicMaterial;
   paint?: SurfacePaintTextures | null;
+  /** While part of it is glass */
+  glass?: { uniforms: GlassUniforms; shadow: GlassShadow };
   joints?: Map<MannequinJoint, THREE.Group>;
   subJoints?: Map<string, { group: THREE.Group; rest: [number, number, number] }>;
   subPoseKey?: string;
@@ -641,6 +646,8 @@ export class Scene3DGraph {
 
   disposeResources() {
     this.forgetPaintTargets();
+    this.glassPass?.dispose();
+    this.glassPass = null;
     this.envRenderTarget?.dispose();
     this.envRenderTarget = null;
     this.envTexture?.dispose();
@@ -666,13 +673,17 @@ export class Scene3DGraph {
 
   constructor(onAsyncChange: () => void = () => {}) {
     this.onAsyncChange = onAsyncChange;
-    this.scene.add(this.objects, this.hemi, this.ambient, this.sun, this.sun.target);
+    this.scene.add(this.objects, this.hemi, this.ambient, this.sun, this.sun.target, this.veil, this.veil.target);
+    this.veil.castShadow = true;
+    this.veil.visible = false;
+    this.veil.shadow.mapSize.set(1024, 1024);
+    this.veil.shadow.radius = 1.6;
     this.sun.castShadow = true;
     this.sun.shadow.mapSize.set(2048, 2048); // fitShadows() keeps it on the objects, so phones get the same edge
     this.sun.shadow.camera.near = 0.5;
     this.sun.shadow.camera.far = SHADOW_DEPTH;
     this.sun.shadow.radius = 1.6;
-    this.shadowCatcher = new THREE.Mesh(new THREE.PlaneGeometry(400, 400), new THREE.ShadowMaterial({ opacity: 0.32 }));
+    this.shadowCatcher = new THREE.Mesh(new THREE.PlaneGeometry(400, 400), mixGlassShadow(new THREE.ShadowMaterial({ opacity: 0.32 })));
     this.shadowCatcher.rotation.x = -Math.PI / 2;
     this.shadowCatcher.receiveShadow = true;
     this.shadowCatcher.userData.helper = true;
@@ -905,7 +916,8 @@ export class Scene3DGraph {
     this.sun.target.position.set(0, 0, 0); // fitShadows() moves both; the direction is what counts
     this.sun.position.set(Math.cos(el) * Math.sin(az) * 30, Math.sin(el) * 30, Math.cos(el) * Math.cos(az) * 30);
     this.sun.color.set(light.color);
-    this.sun.intensity = light.receiveLight ? 2.4 * light.intensity : 0;
+    this.sunPower = light.receiveLight ? 2.4 * light.intensity : 0;
+    this.sun.intensity = this.sunPower;
     this.sun.castShadow = light.shadows && light.receiveLight;
     this.shadowCatcher.visible = light.shadows && this.style === 'shaded';
 
@@ -934,6 +946,32 @@ export class Scene3DGraph {
     paintBeforeDraw(this);
   }
 
+  private glassPass: GlassPass | null = null;
+  /**
+   * Glass objects need to see what is behind them first. Call after `sync` and `setStyle`, before drawing.
+   * `backdrop`: the colour already on screen, when the picture is not transparent.
+   */
+  prepareGlass(renderer: THREE.WebGLRenderer, eye: THREE.Vector3, o: { size: number; phone?: boolean; final?: boolean; backdrop?: THREE.Color | null }) {
+    if (this.style !== 'shaded' || this.channelView || this.lastLight?.receiveLight === false) return;
+    const objects = [...this.entries.values()].flatMap((e) => (e.glass && e.root.visible ? [{ root: e.root, uniforms: e.glass.uniforms }] : []));
+    if (!objects.length) return;
+    const sun = this.sun.position.clone().sub(this.sun.target.position);
+    this.glassPass ??= new GlassPass();
+    this.glassPass.prepare(renderer, this.scene, eye, objects, { ...o, steps: o.final ? 110 : o.phone ? 32 : 60, turn: Math.atan2(sun.x, sun.z) / (2 * Math.PI) });
+  }
+
+  private bindGlass(e: Entry, paint: SurfacePaintTextures | null) {
+    const map = paint?.glassMap ?? null;
+    const uniforms = showGlass({ smooth: e.material, cel: e.toonMaterial }, map, paint, e.glass?.uniforms);
+    if (!uniforms) {
+      e.glass?.shadow.dispose();
+      e.glass = undefined;
+      return;
+    }
+    e.glass ??= { uniforms, shadow: glassShadow(this.sun.shadow.camera) };
+    e.glass.shadow.glass.value = map;
+  }
+
   private bindPaintTextures(e: Entry, paint: SurfacePaintTextures | null, baseColor: string) {
     const materials = [e.material, e.toonMaterial, e.unlitMaterial];
     if (paint) {
@@ -944,7 +982,8 @@ export class Scene3DGraph {
         showFoil(e.toonMaterial, foil, { leaf: paint.bumpMap, surf: paint.mrMap });
       }
       const channel = e.bones ? 3 : 0;
-      for (const map of [paint.albedoMap, paint.mrMap, paint.bumpMap, paint.normalMap, paint.glowMap]) if (map) map.channel = channel;
+      for (const map of [paint.albedoMap, paint.mrMap, paint.bumpMap, paint.normalMap, paint.glowMap, paint.glassMap]) if (map) map.channel = channel;
+      this.bindGlass(e, paint);
       const nextNormal = paint.normalMap ?? null;
       const nextGlow = paint.glowMap ?? null;
       const structureChanged = e.material.map !== paint.albedoMap || e.material.normalMap !== nextNormal || e.material.emissiveMap !== nextGlow || e.paintChannel !== channel;
@@ -960,7 +999,7 @@ export class Scene3DGraph {
       e.paintChannel = channel;
       e.material.map = paint.albedoMap;
       e.material.roughnessMap = paint.mrMap;
-      e.material.metalnessMap = paint.mrMap;
+      e.material.metalnessMap = e.glass ? null : paint.mrMap; // glass reads both from one: there are 16 textures at most
       e.material.bumpMap = paint.bumpMap;
       e.material.bumpScale = paint.bumpScale;
       e.material.normalMap = nextNormal;
@@ -985,6 +1024,7 @@ export class Scene3DGraph {
         e.unlitMaterial.needsUpdate = true;
       }
     } else if (e.material.map !== (e.figure?.texture ?? null) || e.material.normalMap !== null) {
+      this.bindGlass(e, null);
       const own = e.figure?.texture ?? null;
       materials.forEach((m, i) => Object.assign(m, e.unpainted && { side: e.unpainted[i].side, alphaTest: e.unpainted[i].alphaTest }));
       if (e.unpainted) {
@@ -1051,6 +1091,28 @@ export class Scene3DGraph {
     const pixel = Math.max(cam.right - cam.left, cam.top - cam.bottom) / sun.shadow.mapSize.x;
     sun.shadow.bias = -(0.0015 + pixel) / (SHADOW_DEPTH - cam.near);
     sun.shadow.normalBias = 0.002 + pixel * 1.5;
+    this.fitVeil();
+  }
+
+  /**
+   * Glass throws a dark rim and a pale middle. One shadow cannot be both, so with glass in the scene a part of
+   * the sun's light comes from a second sun at the same place: glass blocks all of that one, and only its rim blocks the first.
+   */
+  private veil = new THREE.DirectionalLight();
+  private sunPower = 0;
+  private fitVeil() {
+    const { sun, veil } = this;
+    veil.visible = sun.castShadow && this.style === 'shaded' && !this.channelView && [...this.entries.values()].some((e) => e.glass && e.root.visible);
+    sun.intensity = this.sunPower * (veil.visible ? 1 - GLASS_VEIL : 1);
+    if (!veil.visible) return;
+    veil.intensity = this.sunPower * GLASS_VEIL;
+    veil.color.copy(sun.color);
+    veil.position.copy(sun.position);
+    veil.target.position.copy(sun.target.position);
+    const { left, right, top, bottom, near, far } = sun.shadow.camera;
+    Object.assign(veil.shadow.camera, { left, right, top, bottom, near, far }).updateProjectionMatrix();
+    veil.shadow.bias = sun.shadow.bias * 2;
+    veil.shadow.normalBias = sun.shadow.normalBias * 2;
   }
 
   private wearModel(figure: FigureSkin, asset: FigureAsset): NonNullable<Entry['figure']> {
@@ -1439,6 +1501,8 @@ export class Scene3DGraph {
         mesh.material = mesh.userData.ownMaterial;
       }
       mesh.castShadow = this.style === 'shaded' && (light?.shadows !== false);
+      mesh.customDepthMaterial = entry?.glass?.shadow;
+      mesh.onBeforeShadow = entry?.glass?.shadow.onBeforeShadow ?? THREE.Object3D.prototype.onBeforeShadow;
     }
     if (this.style !== 'shaded') this.shadowCatcher.visible = false;
   }
@@ -1464,7 +1528,11 @@ export class Scene3DGraph {
     const surf = new Uint8ClampedArray(px.look.length);
     for (let i = 0; i < surf.length; i += 4) { surf[i] = 255; surf[i + 1] = px.look[i + 1]; surf[i + 2] = px.look[i + 2]; surf[i + 3] = 255; }
     const both = as(surf);
-    return new THREE.MeshStandardMaterial({
+    const glass = px.glass?.some((v, i) => i % 4 === 0 && v > 0) ? as(px.glass) : null;
+    const thick = glass && new THREE.Box3().setFromObject(e.root).getSize(new THREE.Vector3());
+    const Material = glass ? THREE.MeshPhysicalMaterial : THREE.MeshStandardMaterial;
+    return new Material({
+      ...(glass ? { transmission: 1, transmissionMap: glass, ior: 1.5, thickness: Math.min(thick!.x, thick!.y, thick!.z) } : {}),
       map: as(px.albedo, true), roughnessMap: both, metalnessMap: both, roughness: 1, metalness: 1, side: THREE.DoubleSide, alphaTest: e.material.alphaTest,
       ...(normal ? { normalMap: as(normal) } : {}), ...(px.glow ? { emissive: 0xffffff, emissiveMap: as(px.glow, true) } : {}),
     });
@@ -1511,7 +1579,7 @@ export class Scene3DGraph {
     });
     const result = await new GLTFExporter().parseAsync(group, { binary: true });
     for (const m of made) {
-      for (const map of [m.map, m.roughnessMap, m.normalMap, m.emissiveMap]) map?.dispose();
+      for (const map of [m.map, m.roughnessMap, m.normalMap, m.emissiveMap, (m as THREE.MeshPhysicalMaterial).transmissionMap]) map?.dispose();
       m.dispose();
     }
     return new Uint8Array(result as ArrayBuffer);
@@ -1999,6 +2067,7 @@ export class PictureRenderer {
         this.curvedSize = size;
       }
     }
+    this.graph.prepareGlass(this.renderer, this.camera.position, { size: o.mobilePerf ? (o.interactive ? 512 : 1024) : o.interactive ? 1024 : 2048, phone: o.mobilePerf, final: !o.interactive });
     const tile = this.maxTile;
     for (let ty = 0; ty < outH; ty += tile) {
       for (let tx = 0; tx < outW; tx += tile) {

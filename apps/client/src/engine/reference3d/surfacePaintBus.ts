@@ -14,6 +14,7 @@ export interface SurfacePaintTexturesLike {
   foil?: unknown;
   normalMap?: unknown | null;
   glowMap?: unknown | null;
+  glassMap?: unknown | null;
   revision: number;
 }
 

@@ -5654,7 +5654,7 @@ export interface Translations {
     fillObject: string;
     surfaceMap: string;
     partsLabel: string;
-    mapChannels: { color: string; gloss: string; metal: string; rainbow: string; relief: string; glow: string };
+    mapChannels: { color: string; gloss: string; metal: string; rainbow: string; relief: string; glow: string; glass: string };
     pickObjectFirst: string;
     placeHint: string;
     placePicture: string;
@@ -5672,6 +5672,11 @@ export interface Translations {
     presetHoloSilver: string;
     presetHoloWhite: string;
     presetHoloBlack: string;
+    presetGlass: string;
+    presetCrystal: string;
+    presetFrosted: string;
+    glassLabel: string;
+    materialOnly: string;
     iridescenceLabel: string;
     helpTitle: string;
     helpSummary: string;

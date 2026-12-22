@@ -118,11 +118,11 @@ test('paint: one stroke does not build up, undo brings everything back, parts ca
 });
 
 test('each part can be painted on its own', () => {
-  const values = (p: { albedo: Uint8ClampedArray; look: Uint8ClampedArray; relief: Uint8ClampedArray; glow?: Uint8ClampedArray }) => {
+  const values = (p: { albedo: Uint8ClampedArray; look: Uint8ClampedArray; relief: Uint8ClampedArray; glow?: Uint8ClampedArray; glass?: Uint8ClampedArray }) => {
     const [r] = at(p.albedo, 0.2, 0.2), [rainbow, gloss, metal] = at(p.look, 0.2, 0.2), [height, crease, foil] = at(p.relief, 0.2, 0.2);
-    return { color: r, gloss, metal: [metal, crease, foil].join(), rainbow, relief: height, glow: p.glow ? at(p.glow, 0.2, 0.2).slice(0, 3).join() : '0,0,0' };
+    return { color: r, gloss, metal: [metal, crease, foil].join(), rainbow, relief: height, glow: p.glow ? at(p.glow, 0.2, 0.2).slice(0, 3).join() : '0,0,0', glass: p.glass ? at(p.glass, 0.2, 0.2)[0] : 0 };
   };
-  const material = { ...GOLD, iridescence: 1, glow: 0.5 };
+  const material = { ...GOLD, iridescence: 1, glow: 0.5, glass: 1 };
   for (const part of Object.keys(ALL_PARTS) as Array<keyof typeof ALL_PARTS>) {
     const target = targetOf(`part-${part}`);
     const before = values(surfacePaint3d.pixels(target));
@@ -147,6 +147,31 @@ test('undo takes the light away again, texture and all', async () => {
   assert.equal(surfacePaint3d.getTextures('glow-undo')!.glowMap, null);
   await surfacePaint3d.swap(steps[1]);
   assert.deepEqual(surfacePaint3d.pixels(target).glow, lit);
+  setCanvasHistory(null);
+});
+
+test('a painted object turns to glass and keeps its colours, and undo brings back what it was', async () => {
+  const steps: PaintStep[] = [];
+  setCanvasHistory({ canUndo: false, canRedo: false, undo() {}, redo() {}, paint: (step) => steps.push(step), mentions: () => false });
+  const target = targetOf('glass-undo');
+  surfacePaint3d.fill(target, look());
+  const painted = surfacePaint3d.pixels(target).albedo.slice(), finish = surfacePaint3d.pixels(target).look.slice();
+  const glass = { enabled: true, metallic: 0, smoothness: 0.98, bump: 0, iridescence: 0, envPreset: 'studio_window' as const, bands: 1.6, glass: 1 };
+  surfacePaint3d.fill(target, look({ material: glass, parts: { ...ALL_PARTS, color: false } }));
+  const now = surfacePaint3d.pixels(target);
+  assert.deepEqual(now.albedo, painted, 'colours stay');
+  assert.equal(at(now.glass!, 0.2, 0.2)[0], 255);
+  assert.deepEqual(at(now.look, 0.2, 0.2).slice(0, 3)[2], 0, 'no metal left under the glass');
+  assert.ok(surfacePaint3d.getTextures('glass-undo')!.glassMap);
+  await surfacePaint3d.swap(steps[1]);
+  assert.equal(surfacePaint3d.pixels(target).glass, undefined);
+  assert.equal(surfacePaint3d.getTextures('glass-undo')!.glassMap, null);
+  assert.deepEqual(surfacePaint3d.pixels(target).look, finish);
+  await surfacePaint3d.swap(steps[1]);
+  assert.equal(at(surfacePaint3d.pixels(target).glass!, 0.2, 0.2)[0], 255, 'and redo makes it glass again');
+  // An opaque material on top closes it
+  surfacePaint3d.fill(target, look());
+  assert.equal(at(surfacePaint3d.pixels(target).glass!, 0.2, 0.2)[0], 0);
   setCanvasHistory(null);
 });
 

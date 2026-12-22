@@ -5,11 +5,12 @@ import type { SurfacePaintTextures } from './scene3dThree';
 
 export type ChannelView = SurfaceChannel | 'foil';
 
-const PICK: Record<Exclude<ChannelView, 'color' | 'glow'>, { map: 'mrMap' | 'bumpMap'; from: [number, number, number] }> = {
+const PICK: Record<Exclude<ChannelView, 'color' | 'glow'>, { map: 'mrMap' | 'bumpMap' | 'glassMap'; from: [number, number, number] }> = {
   gloss: { map: 'mrMap', from: [0, 1, 0] },
   metal: { map: 'mrMap', from: [0, 0, 1] },
   rainbow: { map: 'mrMap', from: [1, 0, 0] },
   relief: { map: 'bumpMap', from: [1, 0, 0] },
+  glass: { map: 'glassMap', from: [1, 0, 0] },
   foil: { map: 'bumpMap', from: [0, 0, 1] },
 };
 
@@ -37,7 +38,7 @@ export function makeChannelMaterial(): THREE.MeshBasicMaterial {
 export function showChannel(material: THREE.MeshBasicMaterial, view: ChannelView, paint: SurfacePaintTextures | null, color: string, own: THREE.Texture | null, alphaTest: number) {
   const uniforms = material.userData.channel as { channelFrom: { value: THREE.Vector3 }; channelMode: { value: number } };
   const pick = view === 'color' || view === 'glow' ? null : PICK[view];
-  const map = !paint ? (view === 'color' ? own : null) : pick ? paint[pick.map] : view === 'color' ? paint.albedoMap : paint.glowMap ?? null;
+  const map = !paint ? (view === 'color' ? own : null) : pick ? paint[pick.map] ?? null : view === 'color' ? paint.albedoMap : paint.glowMap ?? null;
   uniforms.channelMode.value = view === 'foil' ? 3 : view === 'gloss' ? 2 : pick ? 1 : 0;
   if (pick) uniforms.channelFrom.value.set(...pick.from);
   if (view === 'color') material.color.set(paint || own ? '#ffffff' : color);

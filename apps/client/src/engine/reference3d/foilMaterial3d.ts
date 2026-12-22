@@ -112,6 +112,20 @@ const BOTH = /* glsl */`#include <normal_fragment_maps>
   normal = perturbNormalArb(-vViewPosition, normal, dHdxy_fwd(), faceDirection);
 #endif`;
 
+type Patch = (shader: THREE.WebGLProgramParametersWithUniforms) => void;
+/** Adds a part to a material's shader; several parts live side by side, each under its own `key` */
+export function extendMaterial(material: THREE.Material, key: string, patch: Patch) {
+  const parts = ((material.userData.parts as Map<string, Patch> | undefined) ?? (material.userData.parts = new Map<string, Patch>())) as Map<string, Patch>;
+  parts.set(key, patch);
+  // Foil first: glass is laid over what it made
+  material.onBeforeCompile = (shader) => { for (const k of [...parts.keys()].sort()) parts.get(k)!(shader); };
+  material.customProgramCacheKey = () => [...parts.keys()].sort().join('+');
+  material.needsUpdate = true;
+}
+export function releaseMaterial(material: THREE.Material, key: string) {
+  if ((material.userData.parts as Map<string, Patch> | undefined)?.delete(key)) material.needsUpdate = true;
+}
+
 /** Teaches a painted object's material to show foil: smooth, or in the flat steps of cel shading with the paint's own textures */
 export function showFoil(material: THREE.MeshStandardMaterial | THREE.MeshToonMaterial, look: FoilLook, cel?: { leaf: THREE.Texture; surf: THREE.Texture }) {
   const known = material.userData.foil as Record<string, THREE.IUniform> | undefined;
@@ -132,15 +146,13 @@ export function showFoil(material: THREE.MeshStandardMaterial | THREE.MeshToonMa
     ...(cel ? { foilLeaf: { value: cel.leaf }, foilSurf: { value: cel.surf } } : {}),
   };
   material.userData.foil = uniforms;
-  material.onBeforeCompile = (shader) => {
+  extendMaterial(material, cel ? 'foil-cel' : 'foil', (shader) => {
     Object.assign(shader.uniforms, uniforms);
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', `#include <common>\n${PARS}${cel ? 'uniform sampler2D foilLeaf;\nuniform sampler2D foilSurf;\n' : ''}${FOIL}`)
       .replace('#include <normal_fragment_maps>', BOTH)
       .replace('#include <opaque_fragment>', cel ? MAIN_CEL : MAIN);
-  };
-  material.customProgramCacheKey = () => (cel ? 'foil-cel' : 'foil');
-  material.needsUpdate = true;
+  });
 }
 
 /** The bands move with the scene's light */

@@ -31,7 +31,7 @@ import { Scene3DLibrarySection } from './Scene3DLibrarySection';
 import { materialBrushStore } from '../../engine/materialBrush';
 import { useCanvasHistory } from '../../engine/reference3d/canvasHistory';
 import { room3d } from '../../engine/reference3d/room3d';
-import { onSurfacePaintChange, surfacePaint3d, whenCoarse, type SurfaceLook } from '../../engine/reference3d/surfacePaint3d';
+import { ALL_PARTS, onSurfacePaintChange, surfacePaint3d, whenCoarse, type SurfaceLook } from '../../engine/reference3d/surfacePaint3d';
 import { findPaintTarget } from '../../engine/reference3d/surfacePaintBus';
 import { PicturePlacer } from './PicturePlacer';
 import { SurfaceMapView } from './SurfaceMapView';
@@ -271,6 +271,16 @@ export default function Reference3DEditor({
       return { s, offX, offY, region: { x0: -offX / s, y0: -offY / s, x1: (size.w - offX) / s, y1: (size.h - offY) / s } };
     };
 
+    const backdrop = new THREE.Color();
+    // The handles are part of the scene: glass does not bend them
+    const prepareGlass = (eye: THREE.Vector3) => {
+      const tools = [gizmoRoot, marker].filter((x) => x.visible);
+      for (const x of tools) x.visible = false;
+      const phone = window.matchMedia?.('(pointer: coarse)').matches;
+      graph.prepareGlass(renderer, eye, { size: phone ? 512 : 1024, phone, backdrop: renderer.getClearColor(backdrop) });
+      for (const x of tools) x.visible = true;
+    };
+
     function draw() {
       frameId = 0;
       const { scene: s, lens: l, view: v } = live.current;
@@ -291,12 +301,14 @@ export default function Reference3DEditor({
       if (v === 'free') {
         marker.visible = !live.current.paint3DActive;
         grid.visible = true;
+        prepareGlass(freeCam.position);
         renderer.render(graph.scene, freeCam);
         return;
       }
       marker.visible = false;
       grid.visible = true;
       const { region } = cameraRegion();
+      prepareGlass(viewCam.position);
       if (isCurved) {
         gizmoRoot.visible = false;
         const want = cubeSizeFor(l, size.w * renderer.getPixelRatio(), Math.min(2048, renderer.capabilities.maxCubemapSize));
@@ -1111,6 +1123,7 @@ export default function Reference3DEditor({
             onPastePicture={pickPicture}
             onPasteLayer={readActiveLayer ? pasteLayer : undefined}
             onFill3D={() => onSelected((target) => surfacePaint3d.fill(target, paintLook()))}
+            onMaterial3D={() => onSelected((target) => surfacePaint3d.fill(target, { ...paintLook(), eraser: false, parts: { ...ALL_PARTS, ...materialBrushStore.get().parts3D, color: false } }))}
             onApplySuggestedColor={onPickBrushColor}
             onCreateFoilCardDemo={() => {
               const card = createProp('folded_card', [0, 0.52, -2.2], r3.props.folded_card);

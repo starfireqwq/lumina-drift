@@ -4,6 +4,7 @@
  * - look: red = rainbow, green = roughness, blue = metal
  * - relief: red = height, green = how creased the foil is, blue = foil or not (foilMaterial3d draws it)
  * - glow: light the surface gives off itself; made when something first glows
+ * - glass: how much light goes through (red); made when something first becomes glass
  * - normal: a normal map laid over the object from a canvas layer; made when one is
  *
  * A stroke is a coverage mask over the pixels as they were when it began, so going over the same place
@@ -34,14 +35,14 @@ export interface UVPoint {
 
 /** What gets painted, any mix; metal also says where the foil is */
 export type SurfaceParts = Record<SurfaceChannel, boolean>;
-export const ALL_PARTS: SurfaceParts = { color: true, gloss: true, metal: true, rainbow: true, relief: true, glow: true };
+export const ALL_PARTS: SurfaceParts = { color: true, gloss: true, metal: true, rainbow: true, relief: true, glow: true, glass: true };
 
 export interface SurfaceLook {
   color: string;
   opacity: number;
   eraser?: boolean;
   parts?: SurfaceParts;
-  material: Pick<SurfaceMaterialConfig, 'enabled' | 'metallic' | 'smoothness' | 'bump' | 'iridescence' | 'envPreset' | 'bands'> & { glow?: number };
+  material: Pick<SurfaceMaterialConfig, 'enabled' | 'metallic' | 'smoothness' | 'bump' | 'iridescence' | 'envPreset' | 'bands'> & { glow?: number; glass?: number };
 }
 
 /**
@@ -66,13 +67,17 @@ export interface PaintTarget {
 }
 
 type V3 = [number, number, number];
-export type PaintChannel = 'albedo' | 'look' | 'relief' | 'glow' | 'normal';
+export type PaintChannel = 'albedo' | 'look' | 'relief' | 'glow' | 'normal' | 'glass';
 type Channel = PaintChannel;
 const CORE = ['albedo', 'look', 'relief'] as const;
-export const PAINT_CHANNELS: readonly Channel[] = [...CORE, 'glow', 'normal'];
+/** Not every object has these */
+const EXTRAS = ['glow', 'normal', 'glass'] as const;
+type Extra = (typeof EXTRAS)[number];
+const MAP_OF = { glow: 'glowMap', normal: 'normalMap', glass: 'glassMap' } as const;
+export const PAINT_CHANNELS: readonly Channel[] = [...CORE, ...EXTRAS];
 /** What the channels that not every object has hold where nothing was put */
-const NOTHING: Record<'glow' | 'normal', [number, number, number]> = { glow: [0, 0, 0], normal: [128, 128, 255] };
-export type SurfaceChannel = 'color' | 'gloss' | 'metal' | 'rainbow' | 'relief' | 'glow';
+const NOTHING: Record<Extra, [number, number, number]> = { glow: [0, 0, 0], normal: [128, 128, 255], glass: [0, 0, 0] };
+export type SurfaceChannel = 'color' | 'gloss' | 'metal' | 'rainbow' | 'relief' | 'glow' | 'glass';
 
 const TILE = 64;
 /** A square of the texture as it was before the stroke (only the parts the stroke changes) and how far the stroke covers it */
@@ -87,6 +92,7 @@ interface PaintSurface {
   relief: Uint8ClampedArray;
   glow?: Uint8ClampedArray;
   normal?: Uint8ClampedArray;
+  glass?: Uint8ClampedArray;
   /** The object's own pictures, for the eraser: made the first time it is used, null when there are none */
   seed?: { albedo: Uint8ClampedArray | null; look: Uint8ClampedArray | null };
   baseColor: [number, number, number];
@@ -180,7 +186,7 @@ const uploads = (tex: THREE.Texture) => {
   return m;
 };
 const textureOf = ({ textures: t }: PaintSurface, c: Channel) =>
-  (c === 'albedo' ? t.albedoMap : c === 'look' ? t.mrMap : c === 'relief' ? t.bumpMap : c === 'glow' ? t.glowMap : t.normalMap) as THREE.DataTexture | null | undefined;
+  (c === 'albedo' ? t.albedoMap : c === 'look' ? t.mrMap : c === 'relief' ? t.bumpMap : t[MAP_OF[c]]) as THREE.DataTexture | null | undefined;
 /** Past this many rows of 64 texels, sending the whole texture is quicker */
 const MAX_ROWS = 6000;
 
@@ -250,7 +256,7 @@ function makeSurface(objId: string, size: number, baseColor: string, pixels: Par
     textures: { albedoMap: texture(albedo, size, true), mrMap: texture(look, size, false), bumpMap: texture(relief, size, false), bumpScale: RELIEF_DEPTH, revision: 1 },
     stroke: null, blank: false, strokeBlank: false, touched: new Set(), stamps: {}, dirty: new Set(), changes: 0, usedAt: Date.now(), retryAt: 0, mine: false, coarse: false,
   };
-  for (const c of ['glow', 'normal'] as const) if (pixels[c]) addChannel(surface, c, pixels[c]);
+  for (const c of EXTRAS) if (pixels[c]) addChannel(surface, c, pixels[c]);
   surfaces.set(objId, surface);
   forgetOldSurfaces(objId);
   return surface;
@@ -258,16 +264,16 @@ function makeSurface(objId: string, size: number, baseColor: string, pixels: Par
 
 function addChannel(s: PaintSurface, c: Channel, pixels?: Uint8ClampedArray): Uint8ClampedArray {
   if (s[c]) return s[c];
-  const extra = c as 'glow' | 'normal';
+  const extra = c as Extra;
   const data = pixels ?? plain(s.size, ...NOTHING[extra]);
   s[extra] = data;
-  s.textures[extra === 'glow' ? 'glowMap' : 'normalMap'] = texture(data, s.size, extra === 'glow');
+  s.textures[MAP_OF[extra]] = texture(data, s.size, extra === 'glow');
   return data;
 }
 
 /** After undo: a texture with nothing on it goes away again */
 function dropEmpty(s: PaintSurface) {
-  for (const c of ['glow', 'normal'] as const) {
+  for (const c of EXTRAS) {
     const data = s[c];
     if (!data) continue;
     const px = new Uint32Array(data.buffer, data.byteOffset, data.length >> 2), [r, g, b] = NOTHING[c];
@@ -275,7 +281,7 @@ function dropEmpty(s: PaintSurface) {
     if (!allSame(px, empty)) continue;
     textureOf(s, c)?.dispose();
     delete s[c];
-    s.textures[c === 'glow' ? 'glowMap' : 'normalMap'] = null;
+    s.textures[MAP_OF[c]] = null;
   }
 }
 
@@ -347,13 +353,15 @@ function painter(s: PaintSurface, target: Pick<PaintTarget, 'seeds'>, look: Surf
   const rainbow = look.eraser || !m.enabled ? 0 : Math.round(Math.max(0, Math.min(1, m.iridescence)) * 255);
   const strength = Math.max(0.02, Math.min(1, look.opacity));
   const light = look.eraser || !m.enabled ? 0 : Math.max(0, Math.min(1, m.glow ?? 0));
+  const clear = look.eraser || !m.enabled ? 0 : Math.round(Math.max(0, Math.min(1, m.glass ?? 0)) * 255);
   if (parts.color) s.touched.add('albedo');
   if (surface) s.touched.add('look');
   if (parts.relief || parts.metal) s.touched.add('relief');
   // Nothing glows yet and this does not either: no need for the texture
   if (parts.glow && (light > 0 || s.glow)) { addChannel(s, 'glow'); s.touched.add('glow'); }
+  if (parts.glass && (clear > 0 || s.glass)) { addChannel(s, 'glass'); s.touched.add('glass'); }
   if (look.eraser && parts.relief && s.normal) s.touched.add('normal');
-  const { size, albedo, look: surf, relief, glow, normal, seed, baseColor } = s;
+  const { size, albedo, look: surf, relief, glow, normal, glass, seed, baseColor } = s;
   const channels = [...s.touched];
   const across = size / TILE;
   let lastId = -1, tile: Tile | undefined;
@@ -384,6 +392,7 @@ function painter(s: PaintSurface, target: Pick<PaintTarget, 'seeds'>, look: Surf
     if (before.glow) {
       for (let c = 0; c < 3; c++) glow![i + c] = before.glow[l + c] + ((own ? own[c] : rgb[c]) * light - before.glow[l + c]) * a;
     }
+    if (before.glass) glass![i] = before.glass[l] + (clear - before.glass[l]) * a;
     if (before.look) {
       const was = before.look, back = look.eraser ? seed?.look : null;
       if (parts.rainbow) surf[i] = was[l] + (rainbow - was[l]) * a;
@@ -499,8 +508,8 @@ export const surfacePaint3d = {
   },
   /** Texture pixels, for the flat view */
   pixels(target: PaintTarget) {
-    const { size, albedo, look, relief, glow } = ensureSurface(target);
-    return { size, albedo, look, relief, glow };
+    const { size, albedo, look, relief, glow, glass } = ensureSurface(target);
+    return { size, albedo, look, relief, glow, glass };
   },
   /** Squares of 64 × 64 that changed since the last call */
   takeDirty(objId: string): number[] {
@@ -662,7 +671,7 @@ export const surfacePaint3d = {
   async read(objId: string, savedId?: string): Promise<PaintPixels | null> {
     if (!surfaces.has(objId) && savedId) await loadSaved(objId, savedId);
     const s = surfaces.get(objId);
-    return s && !s.blank ? { size: s.size, albedo: s.albedo, look: s.look, relief: s.relief, glow: s.glow, normal: s.normal } : null;
+    return s && !s.blank ? { size: s.size, albedo: s.albedo, look: s.look, relief: s.relief, glow: s.glow, normal: s.normal, glass: s.glass } : null;
   },
 
   /** Gets ready to paint on it, so that the first stroke does not wait */
@@ -734,7 +743,10 @@ export const surfacePaint3d = {
   },
   square(objId: string, id: number, c: Channel): Uint8ClampedArray | null {
     const s = surfaces.get(objId);
-    return s?.[c] ? squareOf(s, id, c) : null;
+    // A part that undo emptied is a plain square: the others have to hear about that too
+    if (!s || s[c]) return s ? squareOf(s, id, c) : null;
+    const plain = new Uint8ClampedArray(TILE * TILE * 4), [r, g, b] = NOTHING[c as Extra];
+    return new Uint8ClampedArray(new Uint32Array(plain.buffer).fill(((255 << 24) | (b << 16) | (g << 8) | r) >>> 0).buffer);
   },
   /** What someone else painted. `keep`: texels that were painted here later and stay. `own`: painted here, moved to another texture size */
   receive(objId: string, head: { size: number; blank: boolean; foil?: unknown }, sent: Patch, keep: (id: number) => Uint8Array | null | undefined, own = false): boolean {
@@ -766,7 +778,7 @@ export const surfacePaint3d = {
     if (had?.stroke) return false;
     const parts = new Set<Channel>(Object.keys(head.fill) as Channel[]);
     for (const { parts: p } of sent.values()) for (const c of Object.keys(p) as Channel[]) parts.add(c);
-    const plainOf = (c: Channel) => new Uint8ClampedArray(head.fill[c] ?? [...(NOTHING[c as 'glow'] ?? [0, 0, 0]), 255]);
+    const plainOf = (c: Channel) => new Uint8ClampedArray(head.fill[c] ?? [...(NOTHING[c as Extra] ?? [0, 0, 0]), 255]);
     if (had && had.size === head.size) {
       // Only what differs counts as changed, so undo here keeps what is the same
       const patch: Patch = new Map();

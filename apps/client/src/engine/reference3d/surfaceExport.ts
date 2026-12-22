@@ -10,6 +10,7 @@ export interface PaintPixels {
   relief: Uint8ClampedArray;
   glow?: Uint8ClampedArray;
   normal?: Uint8ClampedArray;
+  glass?: Uint8ClampedArray;
 }
 
 /** How deep full relief goes, in metres (the bump scale the 3D views use) */
@@ -95,7 +96,7 @@ const colour = (data: Uint8ClampedArray) => (out: Uint8ClampedArray, o: number, 
 
 /** Every texture as its own picture. Names follow what game and render programs look for */
 export async function textureFiles(name: string, px: PaintPixels, metres: number): Promise<Array<[string, Uint8Array]>> {
-  const { size, albedo, look, relief, glow } = px;
+  const { size, albedo, look, relief, glow, glass } = px;
   const has = (data: Uint8ClampedArray, at: number, plain: number) => { for (let i = at; i < data.length; i += 4) if (data[i] !== plain) return true; return false; };
   const files: Array<[string, Uint8Array]> = [];
   const put = async (part: string, from: Parameters<typeof png>[1]) => { files.push([`${name}_${part}.png`, await png(size, from)]); };
@@ -106,6 +107,7 @@ export async function textureFiles(name: string, px: PaintPixels, metres: number
   const normal = await normalPixels(px, metres);
   if (normal) await put('Normal', colour(normal));
   if (glow && [0, 1, 2].some((c) => has(glow, c, 0))) await put('Emissive', colour(glow));
+  if (glass && has(glass, 0, 0)) await put('Transmission', grey((i) => glass[i]));
   if (has(look, 0, 0)) await put('Iridescence', grey((i) => look[i]));
   if (has(relief, 2, 0)) await put('FoilMask', grey((i) => (relief[i + 2] >= 128 ? 255 : 0)));
   return files;

@@ -33,6 +33,7 @@
 - 3D 模型同樣能燙金，光澤會隨視角流動。
 - **燙金黑白圖**：把畫面上 3D 模型的燙金範圍匯出成黑白圖，黑色是燙金，可交給印刷廠製版。
 - 賽璐璐光影也看得到燙金與彩光，反光分成幾塊平塗的亮面。
+- **3D 模型可以變成玻璃**：透明、染色、水晶和毛玻璃都會折射後面的東西，並透出畫布；可以用筆刷畫，也能讓已經上色的模型保留顏色、整個換成玻璃。
 
 ### 6. 3D
 - 全新的人物、手部與道具模型，影子邊緣更平滑，手機上可以用手指操控。
@@ -127,6 +128,7 @@
 - 3D 模型同样能烫金，光泽会随视角流动。
 - **烫金黑白图**：把画面上 3D 模型的烫金范围导出成黑白图，黑色是烫金，可交给印刷厂制版。
 - 赛璐璐光影也看得到烫金与彩光，反光分成几块平涂的亮面。
+- **3D 模型可以变成玻璃**：透明、染色、水晶和毛玻璃都会折射后面的东西，并透出画布；可以用笔刷画，也能让已经上色的模型保留颜色、整个换成玻璃。
 
 ### 6. 3D
 - 全新的人物、手部与道具模型，影子边缘更平滑，手机上可以用手指操控。
@@ -221,6 +223,7 @@
 - 3D models can wear foil too, and its shine moves with the view.
 - **Foil mask**: export the foil on your 3D models as a black and white picture, black for foil, ready for a stamping plate.
 - Foil and rainbow shine now show in cel shading as well, as flat patches of light.
+- **Turn 3D models into glass**: clear, tinted, crystal or frosted. It bends what is behind it and lets the canvas show through. Paint it on, or change a finished model to glass and keep its colours.
 
 ### 6. 3D
 - New character, hand and prop models, smoother shadow edges, and finger control on phones.
@@ -315,6 +318,7 @@
 - 3D モデルも箔にでき、輝きは視点に合わせて動きます。
 - **箔の白黒画像**：3D モデルの箔の範囲を白黒画像で書き出せます。黒が箔で、箔押しの版作りに使えます。
 - セル調の陰影でも箔と虹色が見えます。反射は平らな面に分かれて光ります。
+- **3D モデルをガラスに**：透明、色ガラス、クリスタル、すりガラスを選べます。後ろの物が屈折し、キャンバスも透けて見えます。ブラシで描くほか、塗り終えたモデルの色を残したまま丸ごとガラスに変えられます。
 
 ### 6. 3D
 - 人物、手、小物のモデルを一新し、影の縁もなめらかになりました。スマホでは指で操作できます。

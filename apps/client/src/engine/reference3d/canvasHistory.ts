@@ -4,7 +4,7 @@
  */
 import { useSyncExternalStore } from 'react';
 
-type Channel = 'albedo' | 'look' | 'relief' | 'glow' | 'normal';
+type Channel = 'albedo' | 'look' | 'relief' | 'glow' | 'normal' | 'glass';
 /** Squares of an object's paint as they are on the other side of the step; four values: the whole square is that colour */
 export interface PaintStep {
   objId: string;
