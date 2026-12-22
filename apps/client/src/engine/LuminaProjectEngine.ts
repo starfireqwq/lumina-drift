@@ -63,6 +63,11 @@ import {
   type LuminaHistoryOp,
 } from './luminaHistory';
 
+async function pinRefsMeta(canvasId: string): Promise<{ pinRefs?: CanvasPinRefItem[] }> {
+  const pinRefs = await canvasPinRefStore.exportPayload(canvasId);
+  return pinRefs.length ? { pinRefs } : {};
+}
+
 export { detectProjectSaveFormat, type ProjectSaveFormat };
 
 export const LUMINA_MIMETYPE = 'application/x-lumina-drift-project';
@@ -582,9 +587,7 @@ export class LuminaProjectEngine {
       checksum,
       ...canvasGridMeta(canvas.id),
       ...layerCompsMeta(canvas.id),
-      ...(canvasPinRefStore.getSnapshot().canvasId === canvas.id && canvasPinRefStore.getSnapshot().items.length
-        ? { pinRefs: canvasPinRefStore.exportPayload() }
-        : {}),
+      ...(await pinRefsMeta(canvas.id)),
     };
     const projectJson = JSON.stringify(meta, null, 2);
 
@@ -978,7 +981,7 @@ export class LuminaProjectEngine {
       }
       if (unpacked.meta.canvasGrid) saveCanvasGrid(canvas.id, unpacked.meta.canvasGrid);
       if (unpacked.meta.layerComps?.length) saveLayerComps(canvas.id, remapLayerComps(unpacked.meta.layerComps, idMap));
-      if (unpacked.meta.pinRefs?.length) canvasPinRefStore.importPayload(canvas.id, unpacked.meta.pinRefs);
+      if (unpacked.meta.pinRefs?.length) await canvasPinRefStore.importPayload(canvas.id, unpacked.meta.pinRefs);
       await restoreScene3D(canvas.id, unpacked, unpacked.meta.canvas.width, unpacked.meta.canvas.height, idMap);
       let historyCameWithFile = false;
       const fileHadHistory = await restoreReplayHistory(canvas.id, unpacked.historyProvider, idMap).catch((error) => {
@@ -1130,7 +1133,7 @@ export class LuminaProjectEngine {
       }
       if (unpacked.meta.canvasGrid) saveCanvasGrid(canvas.id, unpacked.meta.canvasGrid);
       if (unpacked.meta.layerComps?.length) saveLayerComps(canvas.id, remapLayerComps(unpacked.meta.layerComps, idMap));
-      if (unpacked.meta.pinRefs?.length) canvasPinRefStore.importPayload(canvas.id, unpacked.meta.pinRefs);
+      if (unpacked.meta.pinRefs?.length) await canvasPinRefStore.importPayload(canvas.id, unpacked.meta.pinRefs);
       await restoreScene3D(canvas.id, unpacked, unpacked.meta.canvas.width, unpacked.meta.canvas.height, idMap);
 
       let historyCameWithFile = false;
@@ -1362,9 +1365,7 @@ export class LuminaProjectEngine {
         checksum,
         ...canvasGridMeta(canvas.id),
         ...layerCompsMeta(canvas.id),
-      ...(canvasPinRefStore.getSnapshot().canvasId === canvas.id && canvasPinRefStore.getSnapshot().items.length
-        ? { pinRefs: canvasPinRefStore.exportPayload() }
-        : {}),
+      ...(await pinRefsMeta(canvas.id)),
       };
       const projectJson = JSON.stringify(meta, null, 2);
 

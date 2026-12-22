@@ -10,7 +10,7 @@
  * - Strict viewport safety clamping (`clampPinRefToViewport`) so a dragged card can NEVER be lost
  *   outside the visible window edge.
  * - One-click `recallAllToViewport` brings any off-screen cards neatly back into view.
- * - Project `.lumina` serialization helpers (`exportPinRefsPayload` / `importPinRefsPayload`).
+ * - Project `.lumina` serialization helpers (`exportPayload` / `importPayload`).
  */
 
 export interface PinRefCrop {
@@ -154,11 +154,13 @@ export function computeRecalledPinRefPositions(
   });
 }
 
+const newPinRefId = () => `pinref_${crypto.randomUUID()}`;
+
 export function normalizePinRefItem(raw: Partial<CanvasPinRefItem>, fallbackCanvasId: string): CanvasPinRefItem | null {
   if (!raw || typeof raw.dataUrl !== 'string' || !raw.dataUrl.startsWith('data:image/')) return null;
   const crop = raw.crop ?? DEFAULT_PIN_REF_CROP;
   return {
-    id: typeof raw.id === 'string' && raw.id ? raw.id : `pinref_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+    id: typeof raw.id === 'string' && raw.id ? raw.id : newPinRefId(),
     canvasId: typeof raw.canvasId === 'string' && raw.canvasId ? raw.canvasId : fallbackCanvasId,
     title: typeof raw.title === 'string' && raw.title.trim() ? raw.title.trim().slice(0, 80) : 'Reference',
     dataUrl: raw.dataUrl,
@@ -184,84 +186,116 @@ export function normalizePinRefItem(raw: Partial<CanvasPinRefItem>, fallbackCanv
 }
 
 // --- IndexedDB Lossless Persistence Store ---
+// Pictures and placement are kept apart: moving a card must not rewrite a picture of many megabytes
 
 const DB_NAME = 'lumina_canvas_pin_refs_v1';
 const STORE_NAME = 'pin_refs';
+const IMAGE_STORE = 'pin_ref_images';
+/** Moves are saved once the card has rested this long */
+const SAVE_DELAY_MS = 250;
 
 let dbPromise: Promise<IDBDatabase | null> | null = null;
 function openPinRefDb(): Promise<IDBDatabase | null> {
   if (typeof indexedDB === 'undefined') return Promise.resolve(null);
-  if (!dbPromise) {
-    dbPromise = new Promise((resolve) => {
-      try {
-        const req = indexedDB.open(DB_NAME, 1);
-        req.onupgradeneeded = () => {
-          const db = req.result;
-          if (!db.objectStoreNames.contains(STORE_NAME)) {
-            db.createObjectStore(STORE_NAME, { keyPath: 'id' });
+  dbPromise ??= new Promise((resolve) => {
+    try {
+      const req = indexedDB.open(DB_NAME, 2);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        const items = db.objectStoreNames.contains(STORE_NAME)
+          ? req.transaction!.objectStore(STORE_NAME)
+          : db.createObjectStore(STORE_NAME, { keyPath: 'id' });
+        if (!items.indexNames.contains('canvasId')) items.createIndex('canvasId', 'canvasId');
+        if (db.objectStoreNames.contains(IMAGE_STORE)) return;
+        const images = db.createObjectStore(IMAGE_STORE, { keyPath: 'id' });
+        // Version 1 kept the picture inside the card
+        const cards = items.openCursor();
+        cards.onsuccess = () => {
+          const cursor = cards.result;
+          if (!cursor) return;
+          const { dataUrl, ...card } = cursor.value as CanvasPinRefItem;
+          if (dataUrl) {
+            images.put({ id: card.id, dataUrl });
+            cursor.update(card);
           }
+          cursor.continue();
         };
-        req.onsuccess = () => resolve(req.result);
-        req.onerror = () => resolve(null);
-      } catch {
-        resolve(null);
-      }
-    });
-  }
+      };
+      req.onsuccess = () => {
+        // Lets a newer version of the app in another window upgrade
+        req.result.onversionchange = () => { req.result.close(); dbPromise = null; };
+        resolve(req.result);
+      };
+      req.onerror = () => { dbPromise = null; resolve(null); };
+    } catch {
+      dbPromise = null;
+      resolve(null);
+    }
+  });
   return dbPromise;
 }
 
-async function idbPutItem(item: CanvasPinRefItem): Promise<void> {
+/** Runs one transaction over both stores; false when it could not be saved */
+async function writePinRefs(run: (cards: IDBObjectStore, images: IDBObjectStore) => void): Promise<boolean> {
   const db = await openPinRefDb();
-  if (!db) return;
-  await new Promise<void>((resolve) => {
+  if (!db) return false;
+  return new Promise((resolve) => {
+    const failed = (error: unknown) => {
+      console.warn('[pin-refs] Could not save the pinned pictures:', error);
+      resolve(false);
+    };
     try {
-      const tx = db.transaction(STORE_NAME, 'readwrite');
-      tx.objectStore(STORE_NAME).put(item);
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => resolve();
-    } catch {
-      resolve();
+      const tx = db.transaction([STORE_NAME, IMAGE_STORE], 'readwrite');
+      tx.oncomplete = () => resolve(true);
+      tx.onerror = tx.onabort = () => failed(tx.error);
+      run(tx.objectStore(STORE_NAME), tx.objectStore(IMAGE_STORE));
+    } catch (error) {
+      failed(error);
     }
   });
 }
 
-async function idbDeleteItem(id: string): Promise<void> {
-  const db = await openPinRefDb();
-  if (!db) return;
-  await new Promise<void>((resolve) => {
-    try {
-      const tx = db.transaction(STORE_NAME, 'readwrite');
-      tx.objectStore(STORE_NAME).delete(id);
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => resolve();
-    } catch {
-      resolve();
-    }
-  });
-}
+const putCards = (items: readonly CanvasPinRefItem[]) => writePinRefs((cards) => {
+  for (const { dataUrl: _picture, ...card } of items) cards.put(card);
+});
+
+const putWithPictures = (items: readonly CanvasPinRefItem[]) => writePinRefs((cards, images) => {
+  for (const { dataUrl, ...card } of items) {
+    cards.put(card);
+    images.put({ id: card.id, dataUrl });
+  }
+});
 
 async function idbLoadCanvasItems(canvasId: string): Promise<CanvasPinRefItem[]> {
   const db = await openPinRefDb();
   if (!db) return [];
   return new Promise((resolve) => {
     try {
-      const tx = db.transaction(STORE_NAME, 'readonly');
-      const req = tx.objectStore(STORE_NAME).getAll();
-      req.onsuccess = () => {
-        const all = Array.isArray(req.result) ? req.result : [];
-        const matched = all
-          .filter((entry) => entry && entry.canvasId === canvasId)
-          .map((entry) => normalizePinRefItem(entry, canvasId))
-          .filter((x): x is CanvasPinRefItem => Boolean(x))
-          .sort((a, b) => a.zIndex - b.zIndex);
-        resolve(matched);
+      const tx = db.transaction([STORE_NAME, IMAGE_STORE], 'readonly');
+      const found: CanvasPinRefItem[] = [];
+      const cards = tx.objectStore(STORE_NAME).index('canvasId').getAll(canvasId);
+      cards.onsuccess = () => {
+        for (const card of cards.result as Partial<CanvasPinRefItem>[]) {
+          const image = tx.objectStore(IMAGE_STORE).get(card.id!);
+          image.onsuccess = () => {
+            const item = normalizePinRefItem({ ...card, dataUrl: image.result?.dataUrl }, canvasId);
+            if (item) found.push(item);
+          };
+        }
       };
-      req.onerror = () => resolve([]);
+      tx.oncomplete = () => resolve(found.sort((a, b) => a.zIndex - b.zIndex));
+      tx.onerror = tx.onabort = () => resolve([]);
     } catch {
       resolve([]);
     }
   });
+}
+
+/** Copies for another canvas: with the old ids, two projects would write over each other's pictures */
+function pinRefsForCanvas(list: unknown, canvasId: string): CanvasPinRefItem[] {
+  if (!Array.isArray(list)) return [];
+  return list.flatMap((raw: Partial<CanvasPinRefItem>) =>
+    normalizePinRefItem({ ...raw, id: undefined, canvasId }, canvasId) ?? []);
 }
 
 export interface CanvasPinRefsSnapshot {
@@ -279,6 +313,9 @@ class CanvasPinRefStore {
     selectedId: null,
   };
   private listeners = new Set<() => void>();
+  private unsaved = new Set<string>();
+  private wanted = '';
+  private saveTimer: ReturnType<typeof setTimeout> | undefined;
 
   public getSnapshot = (): CanvasPinRefsSnapshot => this.snapshot;
 
@@ -296,7 +333,11 @@ class CanvasPinRefStore {
 
   public async loadForCanvas(canvasId: string): Promise<CanvasPinRefItem[]> {
     if (!canvasId) return [];
+    await this.flush();
+    this.wanted = canvasId;
     const items = await idbLoadCanvasItems(canvasId);
+    if (this.wanted !== canvasId) return items; // another canvas was opened meanwhile
+    if (!items.length && this.snapshot.canvasId === canvasId) return this.snapshot.items; // could not be saved here
     this.emit({
       canvasId,
       items,
@@ -325,7 +366,7 @@ class CanvasPinRefStore {
       it.id === id ? { ...it, zIndex: maxZ + 1 } : it,
     );
     const raised = items.find((it) => it.id === id);
-    if (raised) void idbPutItem(raised);
+    if (raised) this.saveSoon(id);
     this.emit({ ...this.snapshot, items, selectedId: id });
   }
 
@@ -344,7 +385,7 @@ class CanvasPinRefStore {
     const maxZ = this.snapshot.items.reduce((m, it) => Math.max(m, it.zIndex), 0);
     const initialW = input.width ?? Math.min(480, Math.max(180, input.naturalWidth));
     const item: CanvasPinRefItem = {
-      id: `pinref_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      id: newPinRefId(),
       canvasId,
       title: input.title || 'Reference',
       dataUrl: input.dataUrl,
@@ -362,8 +403,8 @@ class CanvasPinRefStore {
       zIndex: maxZ + 1,
       createdAt: Date.now(),
     };
-    const items = [...this.snapshot.items, item];
-    void idbPutItem(item);
+    const items = [...(this.snapshot.canvasId === canvasId ? this.snapshot.items : []), item];
+    void putWithPictures([item]);
     this.emit({ canvasId, items, visible: true, selectedId: item.id });
     return item;
   }
@@ -380,13 +421,14 @@ class CanvasPinRefStore {
       return updated;
     });
     if (!updated) return;
-    void idbPutItem(updated);
+    this.saveSoon(id);
     this.emit({ ...this.snapshot, items });
   }
 
   public removeItem(id: string) {
     const items = this.snapshot.items.filter((it) => it.id !== id);
-    void idbDeleteItem(id);
+    this.unsaved.delete(id);
+    void writePinRefs((cards, images) => { cards.delete(id); images.delete(id); });
     this.emit({
       ...this.snapshot,
       items,
@@ -401,25 +443,49 @@ class CanvasPinRefStore {
       const pos = byId.get(it.id);
       if (!pos) return it;
       const moved = { ...it, x: pos.x, y: pos.y };
-      void idbPutItem(moved);
+      this.saveSoon(it.id);
       return moved;
     });
     this.emit({ ...this.snapshot, items, visible: true });
   }
 
-  public exportPayload(): CanvasPinRefItem[] {
-    return this.snapshot.items.map((it) => ({ ...it, crop: { ...it.crop } }));
+  private saveSoon(id: string) {
+    this.unsaved.add(id);
+    clearTimeout(this.saveTimer);
+    this.saveTimer = setTimeout(() => void this.flush(), SAVE_DELAY_MS);
   }
 
-  public importPayload(canvasId: string, rawList: unknown): CanvasPinRefItem[] {
-    const list = Array.isArray(rawList)
-      ? rawList
-          .map((r) => normalizePinRefItem(r as Partial<CanvasPinRefItem>, canvasId))
-          .filter((x): x is CanvasPinRefItem => Boolean(x))
-      : [];
-    for (const item of list) void idbPutItem(item);
-    this.emit({ canvasId, items: list, visible: true, selectedId: null });
+  /** Saves moved or changed cards now (a drag ended, the canvas is closing) */
+  public async flush(): Promise<void> {
+    clearTimeout(this.saveTimer);
+    const items = this.snapshot.items.filter(({ id }) => this.unsaved.has(id));
+    this.unsaved.clear();
+    if (items.length) await putCards(items);
+  }
+
+  /** What a project file keeps; also right for a canvas that is not the one on screen */
+  public async exportPayload(canvasId: string): Promise<CanvasPinRefItem[]> {
+    const items = this.snapshot.canvasId === canvasId ? this.snapshot.items : await idbLoadCanvasItems(canvasId);
+    return items.map((it) => ({ ...it, crop: { ...it.crop } }));
+  }
+
+  /** Puts a project file's pinned pictures on the canvas it was opened as; resolves once they are saved */
+  public async importPayload(canvasId: string, rawList: unknown): Promise<CanvasPinRefItem[]> {
+    const list = pinRefsForCanvas(rawList, canvasId);
+    if (!list.length) return list;
+    const saved = await putWithPictures(list);
+    // Without storage they still show until the app closes
+    if (!saved || this.snapshot.canvasId === canvasId) this.emit({ canvasId, items: list, visible: true, selectedId: null });
     return list;
+  }
+
+  public async copyCanvas(fromId: string, toId: string): Promise<void> {
+    await this.importPayload(toId, await this.exportPayload(fromId));
+  }
+
+  public async deleteCanvas(canvasId: string): Promise<void> {
+    const ids = (await idbLoadCanvasItems(canvasId)).map(({ id }) => id);
+    if (ids.length) await writePinRefs((cards, images) => { for (const id of ids) { cards.delete(id); images.delete(id); } });
   }
 
   public clearInMemory() {
@@ -428,3 +494,4 @@ class CanvasPinRefStore {
 }
 
 export const canvasPinRefStore = new CanvasPinRefStore();
+if (typeof window !== 'undefined') window.addEventListener?.('pagehide', () => void canvasPinRefStore.flush());

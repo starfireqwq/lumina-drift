@@ -173,6 +173,7 @@ export const CanvasPinRefOverlay: React.FC<CanvasPinRefOverlayProps> = ({
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onUp);
+      void canvasPinRefStore.flush();
     };
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
@@ -194,6 +195,7 @@ export const CanvasPinRefOverlay: React.FC<CanvasPinRefOverlayProps> = ({
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onUp);
+      void canvasPinRefStore.flush();
     };
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);

@@ -1,4 +1,6 @@
 import React, { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { canvasPinRefStore } from './engine/canvasPinRefs';
+import { removeCanvasFromStack } from './services/projectStacksStore';
 import { toggleGrayscaleView, useGrayscaleView } from './engine/color/grayscaleView';
 import { getColorWheelLayout, saveColorWheelLayout, useColorWheelLayout } from './engine/color/colorWheelLayout';
 import { BlendMode, CanvasMemberModel, CanvasModel, CanvasUnit, CreateCanvasDto, LayerMeta, LayerModel, LayerType, RoomCollabActorRole, clampDpi, getCanvasRoleCapabilities, resolveCurrentShot, shotFoldersOf, shotOfLayer, tidyLayerModels, type AdjustmentKind } from '@atelier/shared';
@@ -1320,6 +1322,8 @@ const AppContent: React.FC = () => {
       const nextId = activeCanvasId === canvasId ? resolveNextCanvasAfterClose(canvases, canvasId) : null;
       await ApiService.deleteCanvas(canvasId);
       openedProjectPathByCanvasIdRef.current.delete(canvasId);
+      void canvasPinRefStore.deleteCanvas(canvasId);
+      removeCanvasFromStack(canvasId);
       uncloseOfflineCanvas(canvasId);
       const remaining = canvases.filter((c) => c.id !== canvasId);
       setCanvases(remaining);
@@ -2927,6 +2931,7 @@ const AppContent: React.FC = () => {
         }}
         onDuplicate={async (c) => {
           const copy = await OfflineSessionStore.duplicateCanvas(c.id, `${c.title}${t.crashRecovery.copySuffix}`);
+          await canvasPinRefStore.copyCanvas(c.id, copy.id);
           if (c.thumbnail) handleCanvasThumbnail(copy.id, c.thumbnail);
           if (OfflineSessionStore.isOfflineMode()) setCanvases((prev) => [...prev, copy]);
         }}

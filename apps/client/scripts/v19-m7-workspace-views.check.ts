@@ -87,11 +87,11 @@ import {
   assert.equal(isPinRefVisibleInViewport(afterRecall, vp, 1000, 700), true);
 
   // Export & import lossless payload round-trip
-  const exported = canvasPinRefStore.exportPayload();
+  const exported = await canvasPinRefStore.exportPayload('c_m7');
   assert.equal(exported.length, 1);
   assert.equal(exported[0].dataUrl, fakeHiResDataUrl);
   canvasPinRefStore.clearInMemory();
-  const imported = canvasPinRefStore.importPayload('c_m7_restored', exported);
+  const imported = await canvasPinRefStore.importPayload('c_m7_restored', exported);
   assert.equal(imported.length, 1);
   assert.equal(imported[0].naturalWidth, 3840);
   canvasPinRefStore.clearInMemory();
