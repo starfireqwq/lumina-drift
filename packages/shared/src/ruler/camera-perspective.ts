@@ -329,6 +329,7 @@ export function snapCameraPoint(
   }
 
   const dA = unprojectCanvasPoint(cam, anchor);
+  if (cam.projection === 'stereographic') return snapStereographic(current, anchor, cam, dA, vps.filter((vp) => usable(vp.label)));
   const dC = unprojectCanvasPoint(cam, current);
   let best: { label: string; n: Vec3; dev: number } | null = null;
   for (const vp of vps) {
@@ -344,6 +345,91 @@ export function snapCameraPoint(
   const point = onPlane ? projectCameraDirection(cam, onPlane) : null;
   if (!point) return { point: current, snapped: false };
   return { point, snapped: true, axisLabel: best.label };
+}
+
+/**
+ * This lens keeps angles, and its guides are true circles. So the guide the stroke sets out along is the one
+ * meant, and the nearest point on its circle the one snapped to.
+ */
+function snapStereographic(current: Point2D, anchor: Point2D, cam: CameraPerspectiveConfig, dA: Vec3, vps: CameraVanishingPoint[]): CameraSnapResult {
+  // A direction 90° off the centre lands this far from it
+  const r = 2 * projectionScale(cam);
+  const vx = current.x - anchor.x;
+  const vy = current.y - anchor.y;
+  let best: { label: string; point: Point2D; along: number } | null = null;
+  for (const label of ['VP2', 'VP3', 'VP1']) {
+    const vp = vps.find((v) => v.label === label);
+    const n = vp && norm(cross(dA, vp.axis));
+    if (!n) continue;
+    let point: Point2D;
+    let along: number;
+    if (Math.abs(n[2]) < 1e-9) {
+      const l = Math.hypot(n[0], n[1]);
+      const dir = { x: -n[1] / l, y: n[0] / l };
+      const s = (current.x - cam.center.x) * dir.x + (current.y - cam.center.y) * dir.y;
+      point = { x: cam.center.x + s * dir.x, y: cam.center.y + s * dir.y };
+      along = Math.abs(vx * dir.x + vy * dir.y);
+    } else {
+      const c = { x: cam.center.x + (r * n[0]) / n[2], y: cam.center.y + (r * n[1]) / n[2] };
+      const radius = r / Math.abs(n[2]);
+      const [ax, ay] = [anchor.x - c.x, anchor.y - c.y];
+      const [px, py] = [current.x - c.x, current.y - c.y];
+      const l = Math.hypot(px, py);
+      point = l < 1e-9 ? { x: c.x + radius, y: c.y } : { x: c.x + (px / l) * radius, y: c.y + (py / l) * radius };
+      along = Math.abs(vy * ax - vx * ay) / (Math.hypot(ax, ay) || 1);
+    }
+    if (!best || along > best.along) best = { label, point, along };
+  }
+  return best ? { point: best.point, snapped: true, axisLabel: best.label } : { point: current, snapped: false };
+}
+
+/** Why hand-placed vanishing points can not be seen by any one camera */
+export type CameraFromPointsError = 'no_points' | 'order' | 'impossible' | 'too_wide';
+
+/**
+ * The camera that sees the vanishing points where they were put by hand, the horizon level.
+ * One point says nothing about the field of view (`fov` is kept), two leave the centre open (the canvas's
+ * middle, if it can be); three settle everything, or belong to no real lens.
+ */
+export function cameraFromVanishingPoints(
+  points: { mode: string; horizonY: number; vp1: Point2D; vp2: Point2D; vp3: Point2D },
+  width: number,
+  height: number,
+  fov = 50,
+): { camera: CameraPerspectiveConfig } | { error: CameraFromPointsError } {
+  const { mode, horizonY, vp1, vp2, vp3 } = points;
+  const base = { ...createDefaultCameraConfig(width, height), yaw: 0, pitch: 0, roll: 0, projection: 'rectilinear' as const };
+  if (mode === '1-point') return { camera: { ...base, center: { x: vp1.x, y: horizonY }, fov: clampLensFov('rectilinear', fov) } };
+  if (mode !== '2-point' && mode !== '3-point') return { error: 'no_points' };
+  if (!(Math.abs(vp2.x - vp1.x) > 1)) return { error: 'order' };
+  const [left, right] = [Math.min(vp1.x, vp2.x), Math.max(vp1.x, vp2.x)];
+  const focal = (deg: number) => base.frameWidth / 2 / Math.tan((deg / 2) * DEG);
+  const [shortest, longest] = [focal(cameraFovMax('rectilinear')), focal(CAMERA_FOV_MIN)];
+  let center: Point2D;
+  let f: number;
+  if (mode === '2-point') {
+    // The nearer to the middle between the points, the longer the lens: as near as the lenses there are ask for
+    const half = (right - left) / 2;
+    const mid = left + half;
+    const x = Math.max(left, Math.min(right, width / 2));
+    f = Math.min(half, Math.max(shortest, Math.min(longest, Math.sqrt(Math.max(0, half * half - (x - mid) ** 2)))));
+    center = { x: mid + (x < mid ? -1 : 1) * Math.sqrt(half * half - f * f), y: horizonY };
+  } else {
+    // The centre is where the heights of the triangle meet
+    const across = (vp1.x - vp3.x) * (vp2.x - vp3.x);
+    const drop = vp3.y - horizonY;
+    if (!(across < 0) || Math.abs(drop) < 1e-6) return { error: 'impossible' };
+    const q = across / drop;
+    const f2 = -(across + q * q);
+    if (!(f2 > 0)) return { error: 'impossible' };
+    f = Math.sqrt(f2);
+    center = { x: vp3.x, y: horizonY - q };
+  }
+  if (f < shortest * (1 - 1e-9) || f > longest * (1 + 1e-9)) return { error: 'too_wide' };
+  const pitch = Math.atan((horizonY - center.y) / f) / DEG;
+  if (Math.abs(pitch) > CAMERA_PITCH_LIMIT) return { error: 'too_wide' };
+  const yaw = Math.atan((-(vp1.x - center.x) * Math.cos(pitch * DEG)) / f) / DEG;
+  return { camera: { ...base, center, fov: clampLensFov('rectilinear', (2 * Math.atan(base.frameWidth / 2 / f)) / DEG), pitch, yaw } };
 }
 
 // ---------------------------------------------------------------- on-canvas handle math

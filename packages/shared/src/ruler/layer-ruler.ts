@@ -43,6 +43,10 @@ function isOptionalNumber(value: unknown): value is number | undefined {
   return value === undefined || isFiniteNumber(value);
 }
 
+/** Least and most, everywhere the perspective grid is set or read: pixels, and 0 to 1 */
+export const PERSPECTIVE_GRID_SPACING = [20, 300] as const;
+export const PERSPECTIVE_GRID_OPACITY = [0.1, 1] as const;
+
 function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value));
 }
@@ -94,28 +98,46 @@ function normalizeGrid(input: unknown): PerspectiveGridConfig | null {
   return {
     enabled,
     planes: { xy: planes.xy, xz: planes.xz, yz: planes.yz },
-    spacing: clamp(spacing, 20, 300),
+    spacing: clamp(spacing, ...PERSPECTIVE_GRID_SPACING),
     ...(origin ? { gridOrigin: origin } : {}),
-    ...(opacity === undefined ? {} : { opacity: clamp(opacity, 0.1, 0.9) }),
+    ...(opacity === undefined ? {} : { opacity: clamp(opacity, ...PERSPECTIVE_GRID_OPACITY) }),
+  };
+}
+
+/**
+ * Up to 1.8 a perspective could be a 'fisheye': a circle of vision, 180° across. That is a camera looking
+ * straight ahead through a stereographic lens, so it is read as one and draws the same lines.
+ */
+function cameraFromOldFisheye(config: Record<string, unknown>): Record<string, unknown> {
+  const { fisheye, ...rest } = config;
+  const circle = asRecord(fisheye);
+  const [vp1, vp2] = [normalizePoint(config.vp1), normalizePoint(config.vp2)];
+  const stored = circle && normalizePoint(circle.center);
+  const center = stored ?? { x: ((vp1?.x ?? 0) + (vp2?.x ?? 0)) / 2, y: config.horizonY };
+  const radius = Math.max(40, stored && isFiniteNumber(circle!.radius) ? circle!.radius : Math.abs((vp2?.x ?? 0) - (vp1?.x ?? 0)) / 2);
+  const axis = { VP1: 'VP2', VP2: 'VP2', Horizontal: 'VP2', Vertical: 'VP3', VP3: 'VP1', Center: 'VP1' }[String(config.lockedAxis)];
+  const grid = asRecord(config.grid);
+  return {
+    ...rest, mode: 'camera', lockedAxis: axis ?? 'auto',
+    camera: { center, frameWidth: radius * 2, fov: 180, yaw: 0, pitch: 0, roll: 0, projection: 'stereographic' },
+    manual: { horizonY: config.horizonY, vp1: config.vp1, vp2: config.vp2, vp3: config.vp3 },
+    // It never showed the grid
+    ...(grid ? { grid: { ...grid, enabled: false } } : {}),
   };
 }
 
 function normalizePerspective(input: unknown): PerspectiveConfig | null {
   const config = asRecord(input);
   if (!config) return null;
+  if (config.mode === 'fisheye') return normalizePerspective(cameraFromOldFisheye(config));
   const { mode, horizonY, snapThreshold, vpLocked, lockedAxis } = config;
-  if ((mode !== '1-point' && mode !== '2-point' && mode !== '3-point' && mode !== 'isometric' && mode !== 'fisheye' && mode !== 'camera') ||
+  if ((mode !== '1-point' && mode !== '2-point' && mode !== '3-point' && mode !== 'isometric' && mode !== 'camera') ||
       !isFiniteNumber(horizonY) || !isOptionalNumber(snapThreshold)) return null;
   const vp1 = normalizePoint(config.vp1);
   const vp2 = normalizePoint(config.vp2);
   const vp3 = normalizePoint(config.vp3);
   const grid = normalizeGrid(config.grid);
   if (!vp1 || !vp2 || !vp3 || (config.grid !== undefined && !grid)) return null;
-  const fisheyeRecord = asRecord(config.fisheye);
-  const fisheyeCenter = fisheyeRecord ? normalizePoint(fisheyeRecord.center) : null;
-  const fisheye = fisheyeRecord && fisheyeCenter && isFiniteNumber(fisheyeRecord.radius)
-    ? { center: fisheyeCenter, radius: clamp(fisheyeRecord.radius, 40, 200000) }
-    : null;
   const camera = normalizeCameraConfig(config.camera);
   const byHand = asRecord(config.manual);
   const [m1, m2, m3] = [byHand?.vp1, byHand?.vp2, byHand?.vp3].map(normalizePoint);
@@ -133,7 +155,6 @@ function normalizePerspective(input: unknown): PerspectiveConfig | null {
     ...(typeof vpLocked === 'boolean' ? { vpLocked } : {}),
     ...(validLockedAxis ? { lockedAxis: validLockedAxis } : {}),
     ...(grid ? { grid } : {}),
-    ...(fisheye ? { fisheye } : {}),
     ...(config.camera !== undefined && camera ? { camera } : {}),
     ...(manual ? { manual } : {}),
   };
@@ -303,6 +324,10 @@ export function isLayerRulerEffectiveForLayer(
   return false;
 }
 
+/** A canvas kept on this device, or someone with an older version, can still hold the old fisheye */
+const withoutOldFisheye = (ruler: LayerRulerMeta): LayerRulerMeta =>
+  ((ruler.perspective?.mode as string | undefined) === 'fisheye' ? normalizeLayerRulerMeta(ruler) ?? ruler : ruler);
+
 export function resolveActiveLayerRuler<T extends LayerRulerNode>(
   activeLayerId: string | null,
   layers: readonly T[],
@@ -314,7 +339,7 @@ export function resolveActiveLayerRuler<T extends LayerRulerNode>(
   const effective = (ownerLayer: T) => {
     const ruler = ownerLayer.meta?.ruler;
     return ruler && isLayerRulerEffectiveForLayer(ownerLayer, activeLayerId, layersById, opts)
-      ? { ownerLayerId: ownerLayer.id, ownerLayer, ruler }
+      ? { ownerLayerId: ownerLayer.id, ownerLayer, ruler: withoutOldFisheye(ruler) }
       : null;
   };
 

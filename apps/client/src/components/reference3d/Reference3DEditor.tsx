@@ -4,7 +4,7 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ArrowDownToLine, Box, Camera, Copy, Download, Eraser, Eye, EyeOff, Layers, Lock, Magnet, ImagePlus, LassoSelect, LayoutGrid, ScanSearch, Maximize2, Minimize2, Move3d, Paintbrush, PersonStanding, Redo2, Rotate3d, RotateCw, Scaling, Trash2, Undo2, Unlock, Upload, WandSparkles } from 'lucide-react';
-import { CAMERA_FOV_MIN, CAMERA_PITCH_LIMIT, CAMERA_ROLL_LIMIT, CAMERA_YAW_LIMIT, LENS_PROJECTIONS, cameraFovMax, lensScale, type LensProjection } from '@atelier/shared';
+import { CAMERA_FOV_MIN, CAMERA_PITCH_LIMIT, cameraFovMax, lensScale, type LensProjection } from '@atelier/shared';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js';
 import {
@@ -19,10 +19,9 @@ import { dollyBy, frameBall, orbitBy, panBy, type CameraState } from '../../engi
 import { hasOwnColours, jointAtHit } from '../../engine/reference3d/figures';
 import { MODEL_MAX_BYTES, hasModel, putModel, scene3dStore } from '../../engine/reference3d/scene3dStore';
 import { useI18n } from '../../context/I18nContext';
-import { LENS_PRESET_IDS, LENS_PRESET_LABELS } from '../../engine/lensPresets';
+import { CameraShareChoice, LensControls } from '../LensControls';
 import { isCameraRuler } from '../../engine/RulerManager';
-import { VpLockedNote } from '../VpLockedNote';
-import { applyLensPreset, followsRuler, lensLocked, pushLensToRuler, useMagneticSnapSettings, useRulerState, useScene3D, useSelected3DObjectId, useSurfacePaintActive, writeLens } from './scene3dHooks';
+import { applyLensPreset, lensLocked, pushLensToRuler, useMagneticSnapSettings, useRulerState, useScene3D, useSelected3DObjectId, useSurfacePaintActive, writeLens } from './scene3dHooks';
 import { findNearestObjectPivot, shiftPivotKeepInPlace } from '../../engine/reference3d/scene3dSnap';
 import { renderScenePicture, snapSceneObjectToSurface } from './pictureHost';
 import { LightSphereControl } from './LightSphereControl';
@@ -98,7 +97,6 @@ export default function Reference3DEditor({
   const sharedSelectedId = useSelected3DObjectId();
   const ruler = useRulerState();
   const { lens } = scene.camera;
-  const linked = followsRuler(scene, ruler);
   const locked = lensLocked(scene, ruler);
   const hostRef = useRef<HTMLDivElement>(null);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -1106,7 +1104,6 @@ export default function Reference3DEditor({
   const poseLabel = (id: string) => (r3.poses as Record<string, string>)[id] ?? id;
   const jointLabel = (j: MannequinJoint) => r3.joints[j];
   const jointRot: Vec3 = (selected?.kind === 'mannequin' && joint ? selected.pose?.[joint] : null) ?? [0, 0, 0];
-  const projection = (lens.projection ?? 'rectilinear') as LensProjection;
   const rulerIsCamera = isCameraRuler(ruler);
 
   const modeBtn = (active: boolean) =>
@@ -1745,73 +1742,13 @@ export default function Reference3DEditor({
         </Section>
 
         {/* camera */}
-        <Section title={r3.camera}>
-          <label className="flex items-center gap-1.5">
-            <input
-              type="checkbox"
-              checked={scene3dStore.getUnifiedPerspective()}
-              data-testid="r3d-unified-perspective"
-              onChange={(e) => scene3dStore.setUnifiedPerspective(e.target.checked)}
-            />
-            <span>{r3.unifiedPerspective}</span>
-          </label>
-          <label className="flex items-center gap-1.5">
-            <input type="checkbox" checked={scene.linkRuler} data-testid="r3d-link-ruler" onChange={(e) => scene3dStore.update((d) => { d.linkRuler = e.target.checked; })} />
-            <span>{r3.linkRuler}</span>
-          </label>
+        <Section title={t.rulers.camera}>
+          <CameraShareChoice />
           {scene.linkRuler && !rulerIsCamera && (
             <button type="button" className="atelier-btn !h-6 w-full !px-2 text-[11px]" data-testid="r3d-push-ruler" onClick={() => pushLensToRuler()}>{r3.setRulerCamera}</button>
           )}
-          <p className="text-[10px] text-neutral-500">{linked ? r3.linkedHint : r3.unlinkedHint}</p>
-          {locked && <VpLockedNote />}
-          <fieldset disabled={locked} className="min-w-0 space-y-1.5 disabled:opacity-50">
-          <select
-            className="h-6 w-full rounded border border-neutral-800 bg-neutral-900 px-1.5"
-            value={projection}
-            aria-label={t.rulers.cameraProjection}
-            data-testid="r3d-projection"
-            onChange={(e) => {
-              const nextProj = e.target.value as LensProjection;
-              const sweetSpot: Partial<Record<LensProjection, number>> = {
-                panini: 120,
-                fisheye: 155,
-                equisolid: 170,
-                stereographic: 215,
-                orthographic: 150,
-                cylindrical: 125,
-                cylindricalVertical: 125,
-                equirectangular: 160,
-                mercator: 145,
-              };
-              const minWide = sweetSpot[nextProj];
-              const nextFov = minWide && lens.fov < 100
-                ? Math.min(cameraFovMax(nextProj), minWide)
-                : Math.min(cameraFovMax(nextProj), lens.fov);
-              writeLens({ projection: nextProj, fov: nextFov });
-            }}
-          >
-            {LENS_PROJECTIONS.map((p) => <option key={p} value={p}>{t.lens[p]}</option>)}
-          </select>
-          <div className="grid grid-cols-2 gap-1 pt-0.5" data-testid="r3d-lens-presets">
-            {LENS_PRESET_IDS.map((id) => (
-              <button
-                key={id}
-                type="button"
-                data-testid={`r3d-preset-${id}`}
-                onClick={() => applyLensPreset(id)}
-                className={`rounded border px-1.5 py-1 text-[10px] disabled:cursor-not-allowed ${id === 'planet'
-                  ? 'border-indigo-500/50 bg-indigo-500/15 font-medium text-indigo-200 hover:bg-indigo-500/25'
-                  : 'border-neutral-700/80 bg-neutral-900/80 text-neutral-200 hover:bg-neutral-800'}`}
-              >
-                {r3[LENS_PRESET_LABELS[id]]}
-              </button>
-            ))}
-          </div>
-          <Slider label={t.rulers.cameraFov} value={lens.fov} min={CAMERA_FOV_MIN} max={cameraFovMax(projection)} step={1} format={(v) => `${Math.round(v)}°`} onChange={(v) => writeLens({ fov: v })} />
-          <Slider label={t.rulers.cameraYaw} value={lens.yaw} min={-CAMERA_YAW_LIMIT} max={CAMERA_YAW_LIMIT} step={1} format={(v) => `${Math.round(v)}°`} onChange={(v) => writeLens({ yaw: v })} />
-          <Slider label={t.rulers.cameraPitch} value={lens.pitch} min={-CAMERA_PITCH_LIMIT} max={CAMERA_PITCH_LIMIT} step={1} format={(v) => `${Math.round(v)}°`} onChange={(v) => writeLens({ pitch: v })} />
-          <Slider label={t.rulers.cameraRoll} value={lens.roll} min={-CAMERA_ROLL_LIMIT} max={CAMERA_ROLL_LIMIT} step={1} format={(v) => `${Math.round(v)}°`} onChange={(v) => writeLens({ roll: v })} />
-          </fieldset>
+          <LensControls id="r3d" camera={lens} canvasWidth={canvasWidth} canvasHeight={canvasHeight} locked={locked}
+            onStart={() => scene3dStore.checkpoint()} onChange={writeLens} onPreset={(id) => applyLensPreset(id)} />
           <Slider label={r3.eyeHeight} value={scene.camera.height} min={-10} max={30} step={0.05} format={(v) => `${v.toFixed(2)} m`} onChange={(v) => scene3dStore.update((d) => { d.camera.height = v; }, { checkpoint: false })} />
           <button type="button" className="atelier-btn !h-6 w-full !px-2 text-[11px]" onClick={() => scene3dStore.update((d) => { d.camera.x = 0; d.camera.z = 0; d.camera.quarter = 0; d.camera.height = 1.5; })}>{r3.resetCamera}</button>
         </Section>

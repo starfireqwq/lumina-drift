@@ -1,14 +1,6 @@
 import React, { useEffect, useState, useSyncExternalStore } from 'react';
-import {
-  CAMERA_FOV_MIN,
-  CAMERA_PITCH_LIMIT,
-  CAMERA_ROLL_LIMIT,
-  CAMERA_YAW_LIMIT,
-  LENS_PROJECTIONS,
-  cameraFovMax,
-  type LensProjection,
-} from '@atelier/shared';
-import { Box, Grid3x3, Lock, Magnet, Palette, SlidersHorizontal, Trash2, Unlock } from 'lucide-react';
+import { PERSPECTIVE_GRID_OPACITY, PERSPECTIVE_GRID_SPACING } from '@atelier/shared';
+import { Camera, Grid3x3, Lock, Magnet, Palette, SlidersHorizontal, Trash2, Unlock } from 'lucide-react';
 import { RulerManager, type RulerState } from '../../engine/RulerManager';
 import { scene3dStore } from '../../engine/reference3d/scene3dStore';
 import {
@@ -18,22 +10,23 @@ import {
   updateRulerLineStyle,
 } from '../../utils/rulerLineStyle';
 import { useI18n } from '../../context/I18nContext';
-import { LENS_PRESET_IDS, LENS_PRESET_LABELS } from '../../engine/lensPresets';
 import { applyLensPreset, useScene3D } from '../reference3d/scene3dHooks';
-import { VpLockedNote } from '../VpLockedNote';
+import { CameraShareChoice, LensControls, PointsToCamera } from '../LensControls';
 
 interface Props {
+  canvasWidth: number;
+  canvasHeight: number;
   onOpenFullRulerModal: () => void;
   onOpen3DPanel?: () => void;
 }
 
 const QUICK_LINE_COLORS = ['', '#38bdf8', '#f472b6', '#34d399', '#facc15', '#a78bfa', '#f97316'] as const;
 
-export const RulerToolPropertiesPanel: React.FC<Props> = ({ onOpenFullRulerModal, onOpen3DPanel }) => {
+export const RulerToolPropertiesPanel: React.FC<Props> = ({ canvasWidth, canvasHeight, onOpenFullRulerModal, onOpen3DPanel }) => {
   const { t } = useI18n();
   const rulerMgr = RulerManager.getInstance();
   const [state, setState] = useState<RulerState>(() => rulerMgr.state);
-  const scene3d = useScene3D();
+  useScene3D();
   const lineStyle = useSyncExternalStore(
     subscribeRulerLineStyle,
     getRulerLineStyle,
@@ -45,7 +38,6 @@ export const RulerToolPropertiesPanel: React.FC<Props> = ({ onOpenFullRulerModal
   const persp = state.perspective;
   const grid = persp.grid;
   const cam = persp.camera;
-  const projection = (cam?.projection ?? 'rectilinear') as LensProjection;
 
   const locked = Boolean(persp.vpLocked);
 
@@ -131,9 +123,9 @@ export const RulerToolPropertiesPanel: React.FC<Props> = ({ onOpenFullRulerModal
             <input
               type="range"
               data-testid="ruler-prop-grid-spacing"
-              min={20}
-              max={240}
-              step={4}
+              min={PERSPECTIVE_GRID_SPACING[0]}
+              max={PERSPECTIVE_GRID_SPACING[1]}
+              step={5}
               value={Math.round(grid.spacing || 80)}
               onChange={(e) => rulerMgr.updatePerspectiveGrid({ enabled: true, spacing: Number(e.target.value) })}
               className="h-1.5 w-full accent-indigo-400"
@@ -147,8 +139,8 @@ export const RulerToolPropertiesPanel: React.FC<Props> = ({ onOpenFullRulerModal
             </div>
             <input
               type="range"
-              min={10}
-              max={100}
+              min={PERSPECTIVE_GRID_OPACITY[0] * 100}
+              max={PERSPECTIVE_GRID_OPACITY[1] * 100}
               value={Math.round((grid.opacity ?? 0.35) * 100)}
               onChange={(e) => rulerMgr.updatePerspectiveGrid({ opacity: Number(e.target.value) / 100 })}
               className="h-1.5 w-full accent-indigo-400"
@@ -160,16 +152,8 @@ export const RulerToolPropertiesPanel: React.FC<Props> = ({ onOpenFullRulerModal
       {/* Camera Perspective & 3D Camera Sync */}
       {state.mode === 'perspective' && persp.mode === 'camera' && cam && (
         <div className="space-y-1.5 rounded-lg border border-indigo-500/30 bg-indigo-950/20 p-2">
-          <div className="flex items-center justify-between">
-            <label className="flex items-center gap-1.5 text-[11px] font-medium text-indigo-200">
-              <input
-                type="checkbox"
-                checked={scene3d.linkRuler}
-                onChange={(e) => scene3dStore.update((d) => { d.linkRuler = e.target.checked; })}
-              />
-              <Box className="h-3.5 w-3.5" />
-              <span>{t.reference3d.linkRuler}</span>
-            </label>
+          <div className="flex items-center justify-between font-medium text-indigo-200">
+            <span className="flex items-center gap-1.5"><Camera className="h-3.5 w-3.5" />{t.rulers.camera}</span>
             {onOpen3DPanel && (
               <button
                 type="button"
@@ -180,79 +164,12 @@ export const RulerToolPropertiesPanel: React.FC<Props> = ({ onOpenFullRulerModal
               </button>
             )}
           </div>
-
-          {locked && <VpLockedNote />}
-          <fieldset disabled={locked} className="min-w-0 space-y-1.5 disabled:opacity-50">
-          <select
-            className="h-6 w-full rounded border border-neutral-700 bg-neutral-900 px-1.5 text-[11px]"
-            value={projection}
-            onChange={(e) => {
-              const p = e.target.value as LensProjection;
-              const sweet: Partial<Record<LensProjection, number>> = {
-                panini: 125, fisheye: 155, equisolid: 175, stereographic: 225, orthographic: 150,
-                cylindrical: 125, cylindricalVertical: 125, equirectangular: 165, mercator: 145,
-              };
-              const minWide = sweet[p];
-              const nextFov = minWide && cam.fov < 100 ? Math.min(cameraFovMax(p), minWide) : Math.min(cameraFovMax(p), cam.fov);
-              rulerMgr.updateCamera({ projection: p, fov: nextFov });
-            }}
-          >
-            {LENS_PROJECTIONS.map((p) => (
-              <option key={p} value={p}>{t.lens[p]}</option>
-            ))}
-          </select>
-
-          <div className="grid grid-cols-2 gap-1">
-            {LENS_PRESET_IDS.map((id) => (
-              <button
-                key={id}
-                type="button"
-                data-testid={`ruler-preset-${id}`}
-                onClick={() => applyLensPreset(id, true)}
-                className={`rounded border px-1.5 py-1 text-[10px] ${id === 'planet'
-                  ? 'border-indigo-400/50 bg-indigo-500/20 text-indigo-100 hover:bg-indigo-500/30'
-                  : 'border-neutral-700 bg-neutral-900 hover:bg-neutral-800'}`}
-              >
-                {t.reference3d[LENS_PRESET_LABELS[id]]}
-              </button>
-            ))}
-          </div>
-
-          <label className="block space-y-0.5">
-            <div className="flex justify-between text-[10px] text-neutral-400">
-              <span>{t.rulers.cameraFov}</span>
-              <span className="font-mono text-neutral-200">{Math.round(cam.fov)}°</span>
-            </div>
-            <input type="range" min={CAMERA_FOV_MIN} max={cameraFovMax(projection)} value={Math.round(cam.fov)}
-              onChange={(e) => rulerMgr.updateCamera({ fov: Number(e.target.value) })} className="h-1.5 w-full accent-indigo-400" />
-          </label>
-          <label className="block space-y-0.5">
-            <div className="flex justify-between text-[10px] text-neutral-400">
-              <span>{t.rulers.cameraYaw}</span>
-              <span className="font-mono text-neutral-200">{Math.round(cam.yaw)}°</span>
-            </div>
-            <input type="range" min={-CAMERA_YAW_LIMIT} max={CAMERA_YAW_LIMIT} value={Math.round(cam.yaw)}
-              onChange={(e) => rulerMgr.updateCamera({ yaw: Number(e.target.value) })} className="h-1.5 w-full accent-indigo-400" />
-          </label>
-          <label className="block space-y-0.5">
-            <div className="flex justify-between text-[10px] text-neutral-400">
-              <span>{t.rulers.cameraPitch}</span>
-              <span className="font-mono text-neutral-200">{Math.round(cam.pitch)}°</span>
-            </div>
-            <input type="range" min={-CAMERA_PITCH_LIMIT} max={CAMERA_PITCH_LIMIT} value={Math.round(cam.pitch)}
-              onChange={(e) => rulerMgr.updateCamera({ pitch: Number(e.target.value) })} className="h-1.5 w-full accent-indigo-400" />
-          </label>
-          <label className="block space-y-0.5">
-            <div className="flex justify-between text-[10px] text-neutral-400">
-              <span>{t.rulers.cameraRoll}</span>
-              <span className="font-mono text-neutral-200">{Math.round(cam.roll)}°</span>
-            </div>
-            <input type="range" min={-CAMERA_ROLL_LIMIT} max={CAMERA_ROLL_LIMIT} value={Math.round(cam.roll)}
-              onChange={(e) => rulerMgr.updateCamera({ roll: Number(e.target.value) })} className="h-1.5 w-full accent-indigo-400" />
-          </label>
-          </fieldset>
+          {!scene3dStore.unused() && <CameraShareChoice />}
+          <LensControls id="ruler" camera={cam} canvasWidth={canvasWidth} canvasHeight={canvasHeight} locked={locked}
+            onChange={(partial) => rulerMgr.updateCamera(partial)} onPreset={(id) => applyLensPreset(id, true)} />
         </div>
       )}
+      {state.mode === 'perspective' && <PointsToCamera state={state} canvasWidth={canvasWidth} canvasHeight={canvasHeight} />}
 
       {/* Symmetry / Parallel / Concentric / Guides specific quick sliders */}
       {state.mode === 'symmetry' && (

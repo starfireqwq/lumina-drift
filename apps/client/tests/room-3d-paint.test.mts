@@ -241,8 +241,7 @@ test('strokes made without a connection go to the room afterwards, over what oth
 test('3D layers: a change goes out as that layer, never as the canvas\'s own scene', async () => {
   const room = makeRoom(), scenes: unknown[] = [];
   scene3dStore.open('c5', 800, 600);
-  scene3dStore.setUnifiedPerspective(false);
-  scene3dStore.setLayerScene('L1', { ...scene3dStore.get(), objects: [] });
+  scene3dStore.setLayerScene('L1', { ...scene3dStore.get(), objects: [], linkRuler: false });
   scene3dStore.setActiveLayer('L1');
   scene3dSync.setRoom('c5', (_id, scene) => scenes.push(scene), { role: 'server', ask: room.ask, tell: () => undefined });
   scene3dSync.receive('c5', null);

@@ -27,7 +27,11 @@ function show() {
   else if (!mgr.state.boundSource && mgr.state.perspective.camera) scene3dStore.startWithLens(mgr.state.perspective.camera);
 }
 
-scene3dStore.setRulerTest((layerId, scene) => sharesCamera(mgr.state, layerId, scene));
+/** The lens a new 3D layer starts with: the ruler's, when the canvas has a camera ruler */
+export const rulerLens = (): CameraPerspectiveConfig | null =>
+  (isCameraRuler(mgr.state) && !mgr.state.boundSource && mgr.state.perspective.camera ? structuredClone(mgr.state.perspective.camera) : null);
+
+scene3dStore.setRulerTest((layerId, scene) => sharesCamera(mgr.state, layerId, scene), rulerLens);
 mgr.setCameraLink({
   lensFor: (owner) => preview ?? scene3dStore.sharedLens(goesWith(owner)),
   started() {
@@ -49,7 +53,3 @@ export function previewSharedLens(lens: CameraPerspectiveConfig | null) {
   preview = lens;
   show();
 }
-
-/** The lens a new 3D layer starts with: the ruler's, when the canvas has a camera ruler */
-export const rulerLens = (): CameraPerspectiveConfig | null =>
-  (isCameraRuler(mgr.state) && !mgr.state.boundSource && mgr.state.perspective.camera ? structuredClone(mgr.state.perspective.camera) : null);

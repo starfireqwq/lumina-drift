@@ -668,6 +668,7 @@ export interface Translations {
     angle: string;
     flipH: string;
     flipV: string;
+    perspectivePlaneCurved: string;
   };
   selectionPlus: {
     button: string;
@@ -2653,11 +2654,6 @@ export interface Translations {
     lockedAxisLabel: string;
     axisAuto: string;
     axisVertical: string;
-    fisheye: string;
-    fisheyeAxisHorizontal: string;
-    fisheyeAxisCenter: string;
-    fisheyeRadius: string;
-    fisheyeFitCanvas: string;
     camera: string;
     cameraLens: string;
     cameraFov: string;
@@ -2665,9 +2661,6 @@ export interface Translations {
     cameraPitch: string;
     cameraRoll: string;
     cameraProjection: string;
-    cameraProjRectilinear: string;
-    cameraProjPanini: string;
-    cameraProjFisheye: string;
     cameraCenterCanvas: string;
     cameraWideWarn: string;
     shapeSnapLabel: string;
@@ -2678,7 +2671,6 @@ export interface Translations {
     shapeSnapRight: string;
     shapeSnapHint: string;
     cameraHint: string;
-    fisheyeHint: string;
     lineStyleTitle: string;
     lineStyleOutline: string;
     snapToRulerHint: string;
@@ -2743,6 +2735,14 @@ export interface Translations {
     decreaseAxes: string;
     angleMinus15: string;
     anglePlus15: string;
+    cameraMore: string;
+    toCamera: string;
+    toCameraHint: string;
+    toCameraClose: string;
+    toCameraImpossible: string;
+    toCameraTooWide: string;
+    straightOnly: string;
+    shapeSnapCurved: string;
   };
 
   dock: {
@@ -5323,12 +5323,7 @@ export interface Translations {
     joint: string;
     jointNone: string;
     bend: string;
-    camera: string;
-    unifiedPerspective: string;
-    linkRuler: string;
     setRulerCamera: string;
-    linkedHint: string;
-    unlinkedHint: string;
     eyeHeight: string;
     resetCamera: string;
     light: string;
@@ -5627,6 +5622,10 @@ export interface Translations {
       fantasy_arch_stairs: string;
       rooftop_fence: string;
     };
+    cameraShared: string;
+    cameraOwn: string;
+    cameraSharedHint: string;
+    cameraOwnHint: string;
   };
   materials: {
     title: string;

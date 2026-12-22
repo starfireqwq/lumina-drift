@@ -11,9 +11,7 @@ import {
   projectCameraDirection,
   resolveCameraVanishingPoints,
   worldToCamera,
-  computeFisheyeGuidePolylines,
   computePerspectiveGridLines,
-  resolveFisheyeConfig,
   symmetryArrayLayout,
   sampleCurveRulerPoints,
   type PerspectiveGridPlane,
@@ -202,15 +200,6 @@ export const RulerOverlay: React.FC<RulerOverlayProps> = ({
     return computePerspectiveGridLines(state.perspective, canvasWidth, canvasHeight);
   }, [isRulerVisible, state.mode, state.perspective, canvasWidth, canvasHeight]);
 
-  const fisheyeConfig = useMemo(
-    () => (state.perspective.mode === 'fisheye' ? resolveFisheyeConfig(state.perspective) : null),
-    [state.perspective],
-  );
-  const fisheyePolylines = useMemo(
-    () => (isRulerVisible && state.mode === 'perspective' && fisheyeConfig ? computeFisheyeGuidePolylines(fisheyeConfig) : []),
-    [isRulerVisible, state.mode, fisheyeConfig],
-  );
-
   const cameraConfig = useMemo(
     () => (state.perspective.mode === 'camera' ? normalizeCameraConfig(state.perspective.camera) : null),
     [state.perspective],
@@ -267,7 +256,7 @@ export const RulerOverlay: React.FC<RulerOverlayProps> = ({
       state.mode === 'perspective' &&
       state.perspective.vpLocked &&
       (target.type === 'vp1' || target.type === 'vp2' || target.type === 'vp3' || target.type === 'horizon' ||
-        target.type === 'fisheye_center' || target.type === 'fisheye_radius' || target.type.startsWith('camera_'))
+        target.type.startsWith('camera_'))
     ) {
       return;
     }
@@ -374,17 +363,6 @@ export const RulerOverlay: React.FC<RulerOverlayProps> = ({
             vp3: { x: Math.round(canvasPt.x), y: Math.round(canvasPt.y) },
           });
           break;
-        case 'fisheye_center': {
-          const fe = resolveFisheyeConfig(rulerMgr.state.perspective);
-          rulerMgr.updateFisheye({ center: { x: Math.round(canvasPt.x), y: Math.round(canvasPt.y) }, radius: fe.radius });
-          break;
-        }
-        case 'fisheye_radius': {
-          const fe = resolveFisheyeConfig(rulerMgr.state.perspective);
-          const radius = Math.round(Math.hypot(canvasPt.x - fe.center.x, canvasPt.y - fe.center.y));
-          rulerMgr.updateFisheye({ center: fe.center, radius });
-          break;
-        }
         case 'camera_center':
           rulerMgr.updateCamera({ center: { x: Math.round(canvasPt.x), y: Math.round(canvasPt.y) } });
           break;
@@ -496,7 +474,6 @@ export const RulerOverlay: React.FC<RulerOverlayProps> = ({
         return t.rulers.parallel;
       case 'perspective':
         if (state.perspective.mode === 'isometric') return t.rulers.isometric;
-        if (state.perspective.mode === 'fisheye') return t.rulers.fisheye;
         if (state.perspective.mode === 'camera') return t.rulers.camera;
         return `${state.perspective.mode === '1-point' ? t.rulers.point1 : state.perspective.mode === '2-point' ? t.rulers.point2 : t.rulers.point3} ${t.rulers.perspective}`;
       case 'concentric':
@@ -851,7 +828,6 @@ export const RulerOverlay: React.FC<RulerOverlayProps> = ({
           const sGridOrigin = canvasToScreen(gridOrigin.x, gridOrigin.y);
           const gridOpacity = grid?.opacity ?? 0.35;
 
-          const isFisheye = mode === 'fisheye';
           const rayLength = Math.hypot(viewRect.maxX - viewRect.minX, viewRect.maxY - viewRect.minY) + 64;
           const raysPath = (vpScreen: { x: number; y: number }) => {
             const segs: Segment[] = [];
@@ -995,68 +971,6 @@ export const RulerOverlay: React.FC<RulerOverlayProps> = ({
                 <circle cx={sCenter.x} cy={sCenter.y} r={4} fill="#FFFFFF" />
                 <text x={sCenter.x + 16} y={sCenter.y + 22} fill="#FDE68A" fontSize="11" fontWeight="bold">
                   {`${vpLocked ? '🔒 ' : ''}FOV ${Math.round(cameraConfig.fov)}°${Math.round(cameraConfig.roll) !== 0 ? ` · ${Math.round(cameraConfig.roll)}°` : ''}`}
-                </text>
-              </g>
-            );
-          }
-
-          if (isFisheye && fisheyeConfig) {
-            const { center, radius } = fisheyeConfig;
-            const sCenter = canvasToScreen(center.x, center.y);
-            const vps = [
-              { key: 'L', x: center.x - radius, y: center.y },
-              { key: 'R', x: center.x + radius, y: center.y },
-              { key: 'T', x: center.x, y: center.y - radius },
-              { key: 'B', x: center.x, y: center.y + radius },
-            ].map((vp) => ({ ...vp, s: canvasToScreen(vp.x, vp.y) }));
-            const toScreen = (family: 'Horizontal' | 'Vertical' | 'Center') =>
-              polylinesToPath(
-                fisheyePolylines.filter((pl) => pl.family === family).map((pl) => pl.points.map((pt) => canvasToScreen(pt.x, pt.y))),
-                viewRect,
-              );
-            const rimPoints = Array.from({ length: 97 }, (_, i) => {
-              const ang = (i / 96) * Math.PI * 2;
-              return canvasToScreen(center.x + Math.cos(ang) * radius, center.y + Math.sin(ang) * radius);
-            });
-            const sRadiusHandle = vps[1].s;
-            return (
-              <g data-testid="fisheye-ruler-overlay">
-                <GuidePath d={toScreen('Center')} color="#FBBF24" lineStyle={lineStyle} emphasis={0.5} testId="fisheye-rays" />
-                <GuidePath d={toScreen('Vertical')} color="#FB7185" lineStyle={lineStyle} emphasis={0.75} testId="fisheye-vertical" />
-                <GuidePath d={toScreen('Horizontal')} color="#38BDF8" lineStyle={lineStyle} emphasis={0.75} testId="fisheye-horizontal" />
-                <GuidePath d={polylinesToPath([rimPoints], viewRect)} color="#06B6D4" lineStyle={lineStyle} widthScale={1.6} testId="fisheye-rim" />
-                {vps.map((vp) => (
-                  <circle key={vp.key} cx={vp.s.x} cy={vp.s.y} r={4} fill="#FFFFFF" stroke="#0E7490" strokeWidth="1.5" />
-                ))}
-                <circle
-                  data-testid="fisheye-radius-handle"
-                  cx={sRadiusHandle.x}
-                  cy={sRadiusHandle.y}
-                  r={10}
-                  fill="#0E7490"
-                  fillOpacity={vpLocked ? '0.2' : '0.45'}
-                  stroke="#22D3EE"
-                  strokeWidth="2"
-                  strokeDasharray={vpLocked ? '3 3' : undefined}
-                  className={canDragVp ? 'pointer-events-auto cursor-ew-resize' : ''}
-                  onPointerDown={canDragVp ? (e) => handlePointerDown({ type: 'fisheye_radius' }, e) : undefined}
-                />
-                <circle
-                  data-testid="fisheye-center-handle"
-                  cx={sCenter.x}
-                  cy={sCenter.y}
-                  r={12}
-                  fill="#B45309"
-                  fillOpacity={vpLocked ? '0.2' : '0.45'}
-                  stroke="#FBBF24"
-                  strokeWidth="2"
-                  strokeDasharray={vpLocked ? '3 3' : undefined}
-                  className={canDragVp ? 'pointer-events-auto cursor-move' : ''}
-                  onPointerDown={canDragVp ? (e) => handlePointerDown({ type: 'fisheye_center' }, e) : undefined}
-                />
-                <circle cx={sCenter.x} cy={sCenter.y} r={4} fill="#FFFFFF" />
-                <text x={sCenter.x + 16} y={sCenter.y - 10} fill="#FDE68A" fontSize="11" fontWeight="bold">
-                  {vpLocked ? `🔒 ${t.rulers.fisheye}` : t.rulers.fisheye}
                 </text>
               </g>
             );
@@ -1786,7 +1700,7 @@ export const RulerOverlay: React.FC<RulerOverlayProps> = ({
             </button>
           )}
 
-          {state.mode === 'perspective' && state.perspective.mode !== 'fisheye' && canEdit && (
+          {state.mode === 'perspective' && canEdit && (
             <button
               type="button"
               aria-pressed={Boolean(state.perspective.grid?.enabled)}

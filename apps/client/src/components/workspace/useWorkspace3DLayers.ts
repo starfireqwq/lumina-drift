@@ -37,6 +37,8 @@ interface UseWorkspace3DLayersDeps {
     opts?: { meta?: LayerMeta | null; select?: boolean; belowLayerId?: string },
   ) => void | Promise<LayerModel | null | void>;
   onUpdateLayerProps?: (layerId: string, props: Partial<LayerModel>) => Promise<unknown> | void;
+  /** Made by this person, not by someone else in the room */
+  isMine: (layer: LayerModel) => boolean;
   waitForLayerItem: (layerId: string) => Promise<PixiLayerItem | null>;
   stampImportedImage: (targetLayer: LayerModel, source: HTMLCanvasElement, x: number, y: number) => Promise<unknown>;
   /** The canvas's own 3D scene changed (3D layers: see replace3DPicture) */
@@ -89,6 +91,7 @@ export function useWorkspace3DLayers({
   t,
   onCreateLayer,
   onUpdateLayerProps,
+  isMine,
   waitForLayerItem,
   stampImportedImage,
   replace3DPicture,
@@ -105,11 +108,19 @@ export function useWorkspace3DLayers({
   const queued = useRef(0);
   const waitingPaint = useRef(0);
 
+  const isMineRef = useRef(isMine);
+  isMineRef.current = isMine;
+  /** The scene a layer brings along. Someone else's keeps its own camera here: turning my ruler must not turn it */
+  const broughtScene = useCallback((layer: LayerModel) => {
+    const scene = layer.meta?.scene3d?.sceneData;
+    return scene && !isMineRef.current(layer) ? { ...scene, linkRuler: false } : scene;
+  }, []);
+
   // Sync active independent 3D layer with scene3dStore whenever activeLayer changes
   useEffect(() => {
     if (!canvas) return;
     if (activeLayer?.layerType === 'scene3d') {
-      scene3dStore.setActiveLayer(activeLayer.id, activeLayer.meta?.scene3d?.sceneData);
+      scene3dStore.setActiveLayer(activeLayer.id, broughtScene(activeLayer));
     } else if (scene3dStore.getActiveLayerId() !== null) {
       scene3dStore.setActiveLayer(null);
     }
@@ -121,7 +132,7 @@ export function useWorkspace3DLayers({
     for (const l of layers) {
       if (l.layerType === 'scene3d' && l.meta?.scene3d?.sceneData) {
         // Ensures store has layer scene loaded in memory for packing & quick switching
-        scene3dStore.getForLayer(l.id, l.meta.scene3d.sceneData);
+        scene3dStore.getForLayer(l.id, broughtScene(l));
       }
     }
   }, [canvas?.id, layers]);
@@ -135,7 +146,7 @@ export function useWorkspace3DLayers({
         if (!item) return;
         const drawn = scene3dStore.getOwnRevision(layer.id);
         const change = createdWith ? null : scene3dStore.takeLayerChange(layer.id);
-        const scene = createdWith ?? scene3dStore.getForLayer(layer.id, layer.meta?.scene3d?.sceneData);
+        const scene = createdWith ?? scene3dStore.getForLayer(layer.id, broughtScene(layer));
         const { lens } = scene.camera;
         const picture = await renderScenePicture({
           scene,
@@ -242,9 +253,7 @@ export function useWorkspace3DLayers({
       const seed = opts?.seedScene ?? (() => {
         const s = createDefaultScene(canvas.width, canvas.height);
         s.overlay.visible = true;
-        if (scene3dStore.getUnifiedPerspective() && layersRef.current.some((l) => l.layerType === 'scene3d')) {
-          s.camera = scene3dStore.getCanonicalCamera();
-        }
+        if (layersRef.current.some((l) => l.layerType === 'scene3d')) s.camera = scene3dStore.sharedCamera() ?? s.camera;
         const lens = rulerLens();
         if (lens) s.camera.lens = lens;
         return s;
@@ -299,7 +308,7 @@ export function useWorkspace3DLayers({
     async (layer: LayerModel) => {
       if (layer.layerType !== 'scene3d' || !onUpdateLayerProps) return;
       await bake3DLayerToCache(layer);
-      const scene = JSON.parse(JSON.stringify(scene3dStore.getForLayer(layer.id, layer.meta?.scene3d?.sceneData))) as Scene3D;
+      const scene = JSON.parse(JSON.stringify(scene3dStore.getForLayer(layer.id, broughtScene(layer)))) as Scene3D;
       await onUpdateLayerProps(layer.id, { layerType: 'raster' });
       onRasterized(layer.id, scene);
       scene3dStore.deleteLayer(layer.id);
@@ -315,7 +324,7 @@ export function useWorkspace3DLayers({
     asOneStep(async (layer?: LayerModel | null) => {
       if (!canvas || !onCreateLayer) return;
       const baseScene = layer?.layerType === 'scene3d'
-        ? scene3dStore.getForLayer(layer.id, layer.meta?.scene3d?.sceneData)
+        ? scene3dStore.getForLayer(layer.id, broughtScene(layer))
         : scene3dStore.get();
       const { lens } = baseScene.camera;
       const anchorId = layer?.id ?? activeLayer?.id ?? null;

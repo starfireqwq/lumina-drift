@@ -691,7 +691,7 @@ function RangeControl({ param, id, label, value, busy, onChange, className, styl
   );
 }
 
-/** 鏡頭投影: takes the camera perspective ruler's lens, so a straight drawing bends to match its grid */
+/** Lens projection: takes the camera perspective ruler's lens, so a straight drawing bends to match its grid */
 function LensFromRulerButton({ busy, onPick }: { busy: boolean; onPick: (values: FilterValues) => void }) {
   const { t } = useI18n();
   const rulerMgr = RulerManager.getInstance();

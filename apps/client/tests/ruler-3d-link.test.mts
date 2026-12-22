@@ -17,7 +17,7 @@ await import('../src/engine/reference3d/rulerLink.ts');
 const { previewSharedLens, rulerLens } = await import('../src/engine/reference3d/rulerLink.ts');
 const { onlyCameraTurned, RulerManager } = await import('../src/engine/RulerManager.ts');
 const { loadCanvasRuler, normalizeCanvasRuler } = await import('../src/engine/canvasRuler.ts');
-const { LENS_PRESETS } = await import('../src/engine/lensPresets.ts');
+const { fovForProjection, LENS_PRESETS, lensPresetIn } = await import('../src/engine/lensPresets.ts');
 const { createDefaultScene, createProp, normalizeScene3D } = await import('../src/engine/reference3d/scene3d.ts');
 const { captureScene3DKeyframe, evaluateScene3DAtFrame } = await import('../src/engine/reference3d/scene3dKeyframes.ts');
 
@@ -301,4 +301,115 @@ test('growing the canvas moves ruler and 3D camera with the pixels', () => {
   assert.deepEqual(lensOf('L1').center, { x: x + 100, y: y + 40 });
   assert.deepEqual(mgr.state.perspective.camera?.center, { x: x + 100, y: y + 40 });
   assert.equal(scene3dStore.takeLayerChange('L1'), null, 'part of the step of the canvas size');
+});
+
+const cameraOf = (id: string) => scene3dStore.openLayers().get(id)!.camera;
+const sceneOf = (id: string) => scene3dStore.openLayers().get(id)!;
+
+test('3D layers that share the camera also stand in the same place, ruler or not; one of its own stays', () => {
+  add('L1'); add('L2'); add('own', false);
+  const own = structuredClone(cameraOf('own'));
+  scene3dStore.setActiveLayer('L1');
+  scene3dStore.update((d) => { d.camera.height = 4; d.camera.x = 2; d.camera.lens.yaw = 12; });
+  assert.deepEqual(cameraOf('L2'), cameraOf('L1'));
+  assert.equal(cameraOf('L2').height, 4);
+  assert.deepEqual(cameraOf('own'), own);
+  scene3dStore.setActiveLayer('own');
+  scene3dStore.update((d) => { d.camera.height = 9; d.camera.lens.yaw = -30; });
+  assert.equal(cameraOf('L1').height, 4, 'and it moves nobody else');
+  assert.equal(cameraOf('L1').lens.yaw, 12);
+});
+
+test('choosing: sharing takes the shared camera over, one of its own keeps what is seen', () => {
+  add('L1'); add('L2', false);
+  scene3dStore.updateLayer('L1', (d) => { d.camera.height = 3; d.camera.lens.pitch = 20; });
+  scene3dStore.takeLayerChange('L1'); scene3dStore.takeLayerChange('L2');
+  scene3dStore.setActiveLayer('L2');
+  scene3dStore.setCameraShared(true);
+  assert.deepEqual(cameraOf('L2'), cameraOf('L1'));
+  assert.equal(scene3dStore.takeLayerChange('L1'), null, 'the one shared with does not change');
+  const step = scene3dStore.takeLayerChange('L2')! as Any;
+  assert.equal(step.before.linkRuler, false);
+  assert.equal(step.after.linkRuler, true, 'one undo step');
+  scene3dStore.setCameraShared(false);
+  assert.equal(cameraOf('L2').height, 3);
+  scene3dStore.update((d) => { d.camera.height = 7; });
+  assert.equal(cameraOf('L1').height, 3);
+});
+
+test("sharing with a camera ruler and no other 3D takes the ruler's lens", () => {
+  cameraRuler();
+  mgr.updateCamera({ yaw: 40 });
+  mgr.settle();
+  add('L1', false);
+  assert.notEqual(lensOf('L1').yaw, 40);
+  scene3dStore.setCameraShared(true);
+  assert.equal(lensOf('L1').yaw, 40);
+  assert.equal(mgr.state.perspective.camera!.yaw, 40);
+});
+
+test('turning the ruler leaves everyone standing where they are', () => {
+  add('L1'); add('L2');
+  scene3dStore.updateLayer('L1', (d) => { d.camera.height = 6; });
+  cameraRuler();
+  mgr.updateCamera({ yaw: -22 });
+  assert.equal(lensOf('L1').yaw, -22);
+  assert.equal(lensOf('L2').yaw, -22);
+  assert.equal(cameraOf('L2').height, 6);
+});
+
+test('a canvas used with separate cameras before keeps them apart', () => {
+  const far = layerScene(); far.camera.height = 8;
+  const row = (scene: Any) => ({ scene, t: 1 });
+  const all = { old: row(layerScene()), 'old::layer::A': row(layerScene()), 'old::layer::B': row(far) };
+  memory.set('atelier_3d_scenes_v1', JSON.stringify(all));
+  memory.set('atelier_scene3d_unified_perspective', 'false');
+  scene3dStore.open('old', 1000, 800);
+  assert.equal(sceneOf('A').linkRuler, true, 'stands with the canvas: shares');
+  assert.equal(sceneOf('B').linkRuler, false);
+  memory.delete('atelier_scene3d_unified_perspective');
+  scene3dStore.open('other', 1000, 800);
+  scene3dStore.open('old', 1000, 800);
+  assert.equal(sceneOf('B').linkRuler, true, 'without the old setting they always shared');
+});
+
+test('hand-placed points become the camera, 3D goes along, and undo gives the points back', () => {
+  add('L1');
+  mgr.setMode('perspective');
+  mgr.updatePerspective({ mode: '2-point', vp1: { x: -300, y: 420 }, vp2: { x: 1500, y: 420 }, horizonY: 420 });
+  mgr.settle();
+  steps.length = 0;
+  assert.equal(mgr.turnIntoCamera(1000, 800), null);
+  mgr.settle();
+  const { perspective } = mgr.state;
+  assert.equal(perspective.mode, 'camera');
+  assert.ok(Math.abs(perspective.vp1.x + 300) < 0.5 && Math.abs(perspective.vp2.x - 1500) < 0.5 && Math.abs(perspective.horizonY - 420) < 0.5);
+  assert.deepEqual(lensOf('L1'), perspective.camera);
+  assert.equal(steps.length, 1);
+  assert.equal(steps[0].before.perspective.mode, '2-point');
+  mgr.updatePerspective({ mode: '2-point' });
+  assert.deepEqual(mgr.state.perspective.vp1, { x: -300, y: 420 }, 'the points are still there');
+});
+
+test('points no camera could see, or locked ones, leave the ruler as it is', () => {
+  mgr.setMode('perspective');
+  mgr.updatePerspective({ mode: '3-point', vp1: { x: 400, y: 400 }, vp2: { x: 600, y: 400 }, vp3: { x: 500, y: 420 }, horizonY: 400 });
+  const before = structuredClone(mgr.state.perspective);
+  assert.equal(mgr.turnIntoCamera(1000, 800), 'impossible');
+  assert.deepEqual(mgr.state.perspective, before);
+  mgr.updatePerspective({ vpLocked: true });
+  assert.equal(mgr.turnIntoCamera(1000, 800), 'locked');
+  assert.equal(locked, 1);
+});
+
+test('changing the projection opens a narrow view up, and keeps a wide one within what it can show', () => {
+  assert.equal(fovForProjection('panini', 50), 125);
+  assert.equal(fovForProjection('rectilinear', 50), 50);
+  assert.equal(fovForProjection('stereographic', 180), 180);
+  assert.ok(fovForProjection('rectilinear', 265) < 180);
+  for (const id of ['normal', 'wide', 'fisheye', 'planet'] as const) {
+    const cam = { ...scene3dStore.get().camera.lens, ...LENS_PRESETS[id].lens, yaw: 33 };
+    assert.equal(lensPresetIn(cam), id);
+    assert.equal(lensPresetIn({ ...cam, fov: cam.fov - 5 }), null);
+  }
 });

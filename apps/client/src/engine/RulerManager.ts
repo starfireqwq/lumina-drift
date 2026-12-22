@@ -1,4 +1,8 @@
 import {
+  cameraFromVanishingPoints,
+  PERSPECTIVE_GRID_OPACITY,
+  PERSPECTIVE_GRID_SPACING,
+  type CameraFromPointsError,
   ActiveRulerMode,
   CanvasGuide,
   CanvasGuideAxis,
@@ -11,7 +15,6 @@ import {
   createDefaultCurveRuler,
   CurveAnchorPoint,
   CurveRulerConfig,
-  FisheyeConfig,
   evaluateCurveSegment,
   GuidesConfig,
   LayerModel as Layer,
@@ -180,7 +183,6 @@ function resizeRulerSettings(settings: RulerSettings, width: number, height: num
       ...placed,
       ...(perspective.manual ? { manual: placed } : {}),
       grid: { ...perspective.grid, gridOrigin: { x: cx, y: Math.round(height * 0.78) } },
-      fisheye: { center: { x: cx, y: cy }, radius: Math.round(Math.min(width, height) * 0.48) },
       camera: { ...(perspective.camera ?? createDefaultCameraConfig(width, height)), center: { x: cx, y: cy }, frameWidth: Math.max(16, Math.round(width)) },
     }),
     concentric: { ...settings.concentric, centerX: cx, centerY: cy },
@@ -227,8 +229,8 @@ function mergePerspectiveGrid(previous: PerspectiveGridConfig, partial: Perspect
     ...previous,
     ...partial,
     planes: { ...previous.planes, ...partial.planes },
-    spacing: clamp(partial.spacing ?? previous.spacing, 20, 300),
-    opacity: clamp(partial.opacity ?? previous.opacity ?? 0.35, 0.1, 0.9),
+    spacing: clamp(partial.spacing ?? previous.spacing, ...PERSPECTIVE_GRID_SPACING),
+    opacity: clamp(partial.opacity ?? previous.opacity ?? 0.35, ...PERSPECTIVE_GRID_OPACITY),
   };
 }
 
@@ -478,15 +480,6 @@ export class RulerManager {
     const camera = normalizeCameraConfig({ ...base, ...partial, center: { ...base.center, ...partial.center } }, base);
     if (!camera) return;
     this.updateRulerSettings({ perspective: withCameraLegacy({ ...previous, camera }) }, true);
-  }
-
-  /** Move / resize the fisheye circle of vision (ignored while vanishing points are locked). */
-  public updateFisheye(fisheye: FisheyeConfig) {
-    const previous = this.state.perspective;
-    if (previous.vpLocked) return;
-    const radius = Math.max(40, Math.round(fisheye.radius));
-    if (!Number.isFinite(radius) || !Number.isFinite(fisheye.center.x) || !Number.isFinite(fisheye.center.y)) return;
-    this.updateRulerSettings({ perspective: { ...previous, fisheye: { center: { ...fisheye.center }, radius } } });
   }
 
   public updatePerspectiveGrid(partial: PerspectiveGridUpdate) {
@@ -804,7 +797,6 @@ export class RulerManager {
         ...persp, ...points(persp),
         ...(persp.manual ? { manual: points(persp.manual) } : {}),
         ...(persp.camera ? { camera: { ...persp.camera, center: p(persp.camera.center) } } : {}),
-        ...(persp.fisheye ? { fisheye: { ...persp.fisheye, center: p(persp.fisheye.center) } } : {}),
         grid: { ...persp.grid, ...(persp.grid.gridOrigin ? { gridOrigin: p(persp.grid.gridOrigin) } : {}) },
       },
     });
@@ -820,6 +812,17 @@ export class RulerManager {
     this.updatePerspective({ mode: 'camera', grid: { ...this.state.perspective.grid, enabled: true } });
     this.updateCamera(preset.lens);
     return true;
+  }
+
+  /** Hand-placed vanishing points become the camera that sees them. Says why not, the ruler left as it is */
+  public turnIntoCamera(width: number, height: number): CameraFromPointsError | 'locked' | null {
+    const { perspective } = this.state;
+    if (perspective.vpLocked) { this.onLocked?.(); return 'locked'; }
+    const before = perspective.camera;
+    const made = cameraFromVanishingPoints(perspective, width, height, before?.projection === 'rectilinear' ? before.fov : undefined);
+    if ('error' in made) return made.error;
+    this.updatePerspective({ mode: 'camera', camera: made.camera, lockedAxis: 'auto' });
+    return null;
   }
 
   /** Activate a ruler preset directly from the left-toolbar Ruler category sub-tools */

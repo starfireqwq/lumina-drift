@@ -232,15 +232,15 @@ const GradientPopoverButton: React.FC<{
 
 export const Segmented = <T extends string>({ value, options, onChange, label }: {
   value: T;
-  options: Array<{ id: T; label: string; title?: string }>;
+  options: Array<{ id: T; label: string; title?: string; disabled?: boolean }>;
   onChange: (v: T) => void;
   label: string;
 }) => (
   <div role="radiogroup" aria-label={label} className="flex shrink-0 rounded-lg border border-neutral-700 bg-neutral-950/60 p-0.5">
     {options.map((o) => (
-      <button key={o.id} type="button" role="radio" aria-checked={value === o.id} title={o.title}
+      <button key={o.id} type="button" role="radio" aria-checked={value === o.id} title={o.title} disabled={o.disabled}
         onClick={() => onChange(o.id)}
-        className={`whitespace-nowrap rounded-md px-2 py-1 text-[11px] font-medium transition ${value === o.id ? 'bg-indigo-600 text-white shadow' : 'text-neutral-300 hover:bg-neutral-800 hover:text-white'}`}>
+        className={`whitespace-nowrap rounded-md px-2 py-1 text-[11px] font-medium transition disabled:cursor-not-allowed disabled:opacity-40 ${value === o.id ? 'bg-indigo-600 text-white shadow' : 'text-neutral-300 hover:bg-neutral-800 hover:text-white'}`}>
         {o.label}
       </button>
     ))}

@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { perspectivePlaneAxes, perspectivePlaneDepth, perspectivePlaneFitCenter, perspectivePlaneQuad, type PerspectivePlane } from '@atelier/shared';
-import { RulerManager } from '../engine/RulerManager';
+import { isCurvedProjection, perspectivePlaneAxes, perspectivePlaneDepth, perspectivePlaneFitCenter, perspectivePlaneQuad, type PerspectivePlane } from '@atelier/shared';
+import { isCameraRuler, RulerManager } from '../engine/RulerManager';
 import { Frame, RefreshCw } from 'lucide-react';
 import { BarSelect, CanvasActionBar } from './workspace/CanvasActionBar';
 import { Segmented } from './workspace/ToolOptionsBar';
@@ -80,6 +80,7 @@ export const MeshWarpOverlay: React.FC<MeshWarpOverlayProps> = ({
     useCallback((fn: () => void) => rulerMgr.subscribe(fn), [rulerMgr]),
     () => rulerMgr.state,
   );
+  const curvedRuler = isCameraRuler(rulerState) && isCurvedProjection(rulerState.perspective.camera?.projection);
   const planeRuler = rulerState.mode === 'perspective' && perspectivePlaneAxes(rulerState.perspective) ? rulerState.perspective : null;
   const [plane, setPlane] = useState<PerspectivePlane | null>(null);
   const planeRef = useRef<{ sizeU: number; sizeV: number; depth: number | null } | null>(null);
@@ -809,7 +810,7 @@ export const MeshWarpOverlay: React.FC<MeshWarpOverlayProps> = ({
             />
           </span>
         ) : (
-          <span className="text-[11px] text-neutral-500" data-testid="mesh-warp-plane-off">{t.transformPlus.perspectivePlaneNeedsRuler}</span>
+          <span className="text-[11px] text-neutral-500" data-testid="mesh-warp-plane-off">{curvedRuler ? t.transformPlus.perspectivePlaneCurved : t.transformPlus.perspectivePlaneNeedsRuler}</span>
         ))}
         <button type="button" data-testid="mesh-warp-frame-only" aria-pressed={frameOnly} onClick={() => setFrameOnly(v => !v)}
           title={t.transformPlus.rotateFrameOnlyTitle} className={`atelier-btn ${frameOnly ? 'atelier-btn--primary' : 'atelier-btn--ghost'}`}>

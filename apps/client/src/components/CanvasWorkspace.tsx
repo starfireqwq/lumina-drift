@@ -9247,6 +9247,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     t,
     onCreateLayer,
     onUpdateLayerProps: updateLayerPropsFromPanel,
+    isMine: (l) => (p2pLayerAcl ? l.ownerId === p2pLayerAcl.myUserId : isOffline || l.ownerId === user?.id),
     waitForLayerItem,
     stampImportedImage,
     replace3DPicture,
@@ -10312,6 +10313,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
           )}
           {currentTool === 'ruler' ? (
             <RulerToolPropertiesPanel
+              canvasWidth={canvas?.width ?? 2048}
+              canvasHeight={canvas?.height ?? 2048}
               onOpenFullRulerModal={() => setIsRulerModalOpen(true)}
               onOpen3DPanel={() => dockActions.show('reference3d')}
             />
