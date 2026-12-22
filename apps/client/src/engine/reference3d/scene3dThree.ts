@@ -12,11 +12,14 @@ import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader.js';
 import { GLTFExporter } from 'three/examples/jsm/exporters/GLTFExporter.js';
 import * as SkeletonUtils from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { clampLensFov, lensScale, type CameraPerspectiveConfig, type LensProjection } from '@atelier/shared';
-import { MANNEQUIN_JOINTS, isClay, type AmbientPresetId, type MannequinJoint, type Obj3D, type OverlayStyle, type PropKind, type Scene3D, type Scene3DLight } from './scene3d';
+import { MANNEQUIN_JOINTS, isClay, type AmbientPresetId, type MannequinJoint, type ModelFormat, type Obj3D, type OverlayStyle, type PropKind, type Scene3D, type Scene3DLight } from './scene3d';
 import { getModel, scene3dStore } from './scene3dStore';
 import { AMBIENT_PRESET_PALETTES, buildCelGradientData, buildEnvironmentCanvas } from './scene3dLighting';
 import { resolveSnapTargetY, type BoxBounds3D } from './scene3dSnap';
 import { computeBoxFaceRect, computeGridTile, type UVRect } from './scene3dUvAtlas';
+import { hitNormal, layOutModel, modelSeeds, paintUv, worldGeometry, worldPerPixel } from './surfaceTarget';
+import type { PaintTarget } from './surfacePaint3d';
+import { lightFoil, showFoil, type FoilLook } from './foilMaterial3d';
 import {
   buildAnimeHeadBustGroup,
   buildAnimeMannequin,
@@ -470,19 +473,22 @@ function buildProp(kind: PropKind, material: THREE.Material): { group: THREE.Gro
 
 const modelCache = new Map<string, Promise<THREE.Object3D | null>>();
 
-export async function parseModelBytes(bytes: Uint8Array, format: 'glb' | 'gltf' | 'obj'): Promise<THREE.Object3D> {
+export async function parseModelBytes(bytes: Uint8Array, format: ModelFormat): Promise<THREE.Object3D> {
   if (format === 'obj') {
-    return new OBJLoader().parse(new TextDecoder().decode(bytes));
+    const obj = new OBJLoader().parse(new TextDecoder().decode(bytes));
+    layOutModel(obj);
+    return obj;
   }
   const data = format === 'gltf' ? new TextDecoder().decode(bytes) : bytes.slice().buffer;
   const gltf = await new GLTFLoader().parseAsync(data as ArrayBuffer | string, '');
+  layOutModel(gltf.scene);
   return gltf.scene;
 }
 
 function loadModelTemplate(hash: string): Promise<THREE.Object3D | null> {
   let p = modelCache.get(hash);
   if (!p) {
-    p = getModel(hash).then(async (m) => (m ? parseModelBytes(m.bytes, m.format) : null)).catch((error) => {
+    p = getModel(hash).then(async (m) => (m ? parseModelBytes(m.bytes, m.format as ModelFormat) : null)).catch((error) => {
       console.warn('[3d] model could not be read:', error);
       return null;
     });
@@ -511,14 +517,17 @@ function buildStandIn(o: Obj3D, material: THREE.Material): THREE.Mesh {
 
 // ---------------------------------------------------------------- scene graph
 
-import { getSurfacePaintTextures } from './surfacePaintBus';
+import { getSurfacePaintTextures, registerPaintTargets } from './surfacePaintBus';
 
 export interface SurfacePaintTextures {
-  albedoMap: THREE.CanvasTexture;
-  mrMap: THREE.CanvasTexture;
-  bumpMap: THREE.CanvasTexture;
+  albedoMap: THREE.Texture;
+  /** Red = rainbow, green = roughness, blue = metal */
+  mrMap: THREE.Texture;
+  /** Red = height, green = creases, blue = foil or not */
+  bumpMap: THREE.Texture;
   bumpScale: number;
-  normalMap?: THREE.CanvasTexture | null;
+  foil?: FoilLook;
+  normalMap?: THREE.Texture | null;
   normalScale?: number;
   revision: number;
 }
@@ -539,6 +548,9 @@ interface Entry {
   body?: THREE.Group;
   poseKey?: string;
   paintRevision?: number;
+  paintFile?: string;
+  paintChannel?: number;
+  color?: string;
   /** Built-in model: its skin follows the joints; `clay` is the look its texture was made for */
   figure?: FigureSkin & { asset: FigureAsset; clay?: boolean; texture: THREE.CanvasTexture | null; outline: THREE.MeshBasicMaterial; flat: THREE.MeshBasicMaterial; depth: THREE.MeshBasicMaterial; print: THREE.Mesh | null };
   /** Model file still loading: the simple shape stands in */
@@ -599,6 +611,7 @@ export class Scene3DGraph {
   }
 
   disposeResources() {
+    this.forgetPaintTargets();
     this.envRenderTarget?.dispose();
     this.envRenderTarget = null;
     this.envTexture?.dispose();
@@ -607,6 +620,19 @@ export class Scene3DGraph {
     this.pmrem = null;
     this.celTexture?.dispose();
     this.celTexture = null;
+  }
+
+  private forgetPaintTargets = registerPaintTargets((id) => this.paintTarget(id));
+
+  /** What the painter needs to know about an object: its triangles as they stand, and what it wore before */
+  paintTarget(id: string): PaintTarget | null {
+    const e = this.entries.get(id);
+    if (!e || e.standIn || e.waitingFor) return null;
+    const own = e.figure?.texture;
+    const seeds = own
+      ? [{ image: own.image as CanvasImageSource, color: '#ffffff', rect: [0, 0, 1, 1] as [number, number, number, number] }]
+      : e.bones ? modelSeeds(e.root) : [];
+    return { objId: id, savedId: e.paintFile, baseColor: e.color ?? '#c8ccd4', seeds, geometry: worldGeometry(e.pivotHolder) };
   }
 
   constructor(onAsyncChange: () => void = () => {}) {
@@ -803,7 +829,9 @@ export class Scene3DGraph {
       e.pivotHolder.position.set(-pv[0], -pv[1], -pv[2]);
 
       if (e.figure) this.dressFigure(e, isClay(o));
-      const paint = (getSurfacePaintTextures(o.id) as SurfacePaintTextures | null) ?? null;
+      e.color = o.color;
+      e.paintFile = o.paintTextureId;
+      const paint = (getSurfacePaintTextures(o.id, o.paintTextureId) as SurfacePaintTextures | null) ?? null;
       const paintChanged = (paint?.revision ?? -1) !== (e.paintRevision ?? -1);
       if (paintChanged) {
         const hadPaint = (e.paintRevision ?? -1) > 0;
@@ -831,6 +859,7 @@ export class Scene3DGraph {
       const envBoost = light.ambient.mode === 'preset'
         ? AMBIENT_PRESET_PALETTES[light.ambient.preset].envIntensity
         : 1.35;
+      lightFoil(e.material, light.azimuth, light.elevation);
       e.material.envMapIntensity = Math.max(0.35, envBoost * (0.9 + light.ambient.intensity * 1.15));
 
       if (o.kind === 'mannequin') this.applyPose(e, o);
@@ -873,8 +902,21 @@ export class Scene3DGraph {
 
   private bindPaintTextures(e: Entry, paint: SurfacePaintTextures | null, baseColor: string) {
     if (paint) {
-      const nextNormal = (paint.normalMap ?? null) as THREE.CanvasTexture | null;
-      const structureChanged = e.material.map !== paint.albedoMap || e.material.normalMap !== nextNormal;
+      if (paint.foil) showFoil(e.material, paint.foil);
+      const channel = e.bones ? 3 : 0;
+      for (const map of [paint.albedoMap, paint.mrMap, paint.bumpMap, paint.normalMap]) if (map) map.channel = channel;
+      const nextNormal = paint.normalMap ?? null;
+      const structureChanged = e.material.map !== paint.albedoMap || e.material.normalMap !== nextNormal || e.paintChannel !== channel;
+      if (e.bones && e.paintChannel !== channel) {
+        // Hair and leaves cut out of flat sheets stay cut out
+        let cutOut = 0;
+        e.root.traverse((n) => {
+          const own = [(n as THREE.Mesh).userData.ownMaterial ?? (n as THREE.Mesh).material].flat()[0] as THREE.Material | undefined;
+          if (own && (own.alphaTest > 0 || (own.transparent && (own as THREE.MeshStandardMaterial).map))) cutOut = own.alphaTest || 0.5;
+        });
+        for (const m of [e.material, e.toonMaterial, e.unlitMaterial]) m.alphaTest = cutOut;
+      }
+      e.paintChannel = channel;
       e.material.map = paint.albedoMap;
       e.material.roughnessMap = paint.mrMap;
       e.material.metalnessMap = paint.mrMap;
@@ -1134,6 +1176,7 @@ export class Scene3DGraph {
         });
         entry.bones = bones;
         entry.bonePoseKey = undefined;
+        entry.paintRevision = undefined; // saved paint now goes on the model instead of the stand-in
         pivotHolder.add(copy);
         if (o.bonePose) this.applyModelBonePose(entry, o);
         root.traverse((child) => { child.userData.objectId = o.id; });
@@ -1344,11 +1387,18 @@ export class Scene3DGraph {
       copy.traverse((child) => {
         const mesh = child as THREE.Mesh;
         if (mesh.userData.edgeOf || mesh.userData.outlineOf) child.removeFromParent();
+        else if (mesh.isMesh && (e.paintRevision ?? -1) > 0) mesh.material = e.material;
         else if (mesh.isMesh && mesh.userData.ownMaterial) mesh.material = mesh.userData.ownMaterial;
       });
       copy.userData = { luminaPlacement: { position: copy.position.toArray(), rotation: [copy.rotation.x / DEG, copy.rotation.y / DEG, copy.rotation.z / DEG], scale: copy.scale.toArray() } };
       group.add(copy);
     }
+    // The painter's own texture layout only goes along when it is in use
+    group.traverse((child) => {
+      const mesh = child as THREE.Mesh;
+      if (!mesh.isMesh || !mesh.geometry.getAttribute('uv3') || (mesh.material as THREE.MeshStandardMaterial).map?.channel === 3) return;
+      mesh.geometry = mesh.geometry.clone().deleteAttribute('uv3');
+    });
     const result = await new GLTFExporter().parseAsync(group, { binary: true });
     return new Uint8Array(result as ArrayBuffer);
   }
@@ -1566,78 +1616,35 @@ export interface RenderPictureOptions {
 
 export interface SurfaceHitInfo {
   objId: string;
-  baseColor: string;
+  /** World position, the way the surface faces there, and the world size of one screen pixel */
+  point: [number, number, number];
+  normal: [number, number, number];
+  pixel: number;
+  /** Place on the object's texture, v = 1 at the top */
   uv: { u: number; v: number };
-  meshUuid: string;
-  faceGroup: number;
-  clipRect?: UVRect;
-  /** Ratio to scale brush pixel radius so stroke width stays physically consistent across UV atlas tiles */
-  uvScale: number;
-  /** Optional embedded albedo image from an imported model's UV material so painting layers on top of it */
-  seedImage?: CanvasImageSource | null;
 }
 
-const _vA = new THREE.Vector3();
-const _vB = new THREE.Vector3();
-const _vC = new THREE.Vector3();
-const _uvA = new THREE.Vector2();
-const _uvB = new THREE.Vector2();
-const _uvC = new THREE.Vector2();
+const _bary = new THREE.Vector3(), _local = new THREE.Vector3(), _a = new THREE.Vector3(), _b = new THREE.Vector3(), _c = new THREE.Vector3();
 
-/** Extract UV hit coordinates, seam-clipping rectangle, and consistent physical brush UV scale from a Three.js Raycaster hit. */
-export function describeSurfaceHit(hit: THREE.Intersection, scene: Scene3D): SurfaceHitInfo | null {
-  if (!hit.uv) return null;
-  const objId = hit.object.userData.objectId as string | undefined;
-  if (!objId) return null;
-  const obj = scene.objects.find((x) => x.id === objId);
-  if (!obj) return null;
-
+/** The nearest surface among a ray's hits, as the painter needs it */
+export function describeSurfaceHit(hits: THREE.Intersection[], camera: THREE.Camera, heightPx: number): SurfaceHitInfo | null {
+  const hit = hits.find((h) => h.object.visible && !h.object.userData.edgeOf && !h.object.userData.outlineOf && h.face && h.object.userData.objectId);
+  if (!hit?.face) return null;
   const mesh = hit.object as THREE.Mesh;
-  const faceGroup = hit.face ? Math.floor((hit.faceIndex ?? 0) / 2) : 0;
-  let clipRect: UVRect | undefined;
-  const boxTile = mesh.userData.uvBoxTile as UVRect | undefined;
-  const partTile = mesh.userData.uvTile as UVRect | undefined;
-  if (boxTile) {
-    clipRect = computeBoxFaceRect(boxTile, Math.min(5, faceGroup));
-  } else if (partTile) {
-    clipRect = partTile;
-  }
-
-  // Compute local UV-density (UV units per world meter) so brush thickness looks uniform on small atlas faces vs full-card UVs
-  let uvScale = 1;
-  if (hit.face && mesh.geometry) {
-    const pos = mesh.geometry.getAttribute('position');
-    const uvAttr = mesh.geometry.getAttribute('uv');
-    if (pos && uvAttr) {
-      _vA.fromBufferAttribute(pos, hit.face.a).applyMatrix4(mesh.matrixWorld);
-      _vB.fromBufferAttribute(pos, hit.face.b).applyMatrix4(mesh.matrixWorld);
-      _vC.fromBufferAttribute(pos, hit.face.c).applyMatrix4(mesh.matrixWorld);
-      _uvA.set(uvAttr.getX(hit.face.a), uvAttr.getY(hit.face.a));
-      _uvB.set(uvAttr.getX(hit.face.b), uvAttr.getY(hit.face.b));
-      _uvC.set(uvAttr.getX(hit.face.c), uvAttr.getY(hit.face.c));
-      const worldArea = _vB.clone().sub(_vA).cross(_vC.clone().sub(_vA)).length() * 0.5;
-      const uvArea = Math.abs((_uvB.x - _uvA.x) * (_uvC.y - _uvA.y) - (_uvC.x - _uvA.x) * (_uvB.y - _uvA.y)) * 0.5;
-      if (worldArea > 1e-6 && uvArea > 1e-8) {
-        // Baseline reference: Folded Card has ~0.58 UV units per world meter
-        const uvPerMeter = Math.sqrt(uvArea / worldArea);
-        uvScale = Math.max(0.12, Math.min(2.2, uvPerMeter / 0.58));
-      }
-    }
-  }
-
-  const ownMat = Array.isArray(mesh.userData.ownMaterial) ? mesh.userData.ownMaterial[0] : mesh.userData.ownMaterial;
-  const ownMap = (ownMat as THREE.MeshStandardMaterial | undefined)?.map;
-  const seedImage = (ownMap?.image as CanvasImageSource | undefined) ?? null;
-
+  const uv = paintUv(mesh);
+  if (!uv) return null;
+  const { a, b, c } = hit.face;
+  mesh.worldToLocal(_local.copy(hit.point));
+  THREE.Triangle.getBarycoord(_local, mesh.getVertexPosition(a, _a), mesh.getVertexPosition(b, _b), mesh.getVertexPosition(c, _c), _bary);
   return {
-    objId,
-    baseColor: obj.color,
-    uv: { u: hit.uv.x, v: hit.uv.y },
-    meshUuid: mesh.uuid,
-    faceGroup: boxTile ? Math.min(5, faceGroup) : 0,
-    clipRect,
-    uvScale,
-    seedImage,
+    objId: mesh.userData.objectId as string,
+    point: [hit.point.x, hit.point.y, hit.point.z],
+    normal: hitNormal(hit),
+    pixel: worldPerPixel(camera, hit.point, heightPx),
+    uv: {
+      u: uv.getX(a) * _bary.x + uv.getX(b) * _bary.y + uv.getX(c) * _bary.z,
+      v: uv.getY(a) * _bary.x + uv.getY(b) * _bary.y + uv.getY(c) * _bary.z,
+    },
   };
 }
 
@@ -1687,10 +1694,7 @@ export class PictureRenderer {
     canvasY: number,
   ): SurfaceHitInfo | null {
     this.setupRay(o, canvasX, canvasY);
-    const hit = this.raycaster
-      .intersectObjects(this.graph.objects.children, true)
-      .find((h) => h.object.visible && !h.object.userData.edgeOf && !h.object.userData.outlineOf && h.uv);
-    return hit ? describeSurfaceHit(hit, o.scene) : null;
+    return describeSurfaceHit(this.raycaster.intersectObjects(this.graph.objects.children, true), this.camera, o.canvasHeight);
   }
 
   /** Intersect main-canvas pointer ray with a 3D plane (for 1:1 zoom-locked model dragging). */

@@ -10187,6 +10187,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
             recordUsedColor(hex);
           }}
           onOpenMaterials={() => dockActions.show('materials')}
+          readActiveLayer={() => (activeLayerRef.current ? layerManagerRef.current?.layerToCanvas(activeLayerRef.current.id) ?? null : null)}
           onRasterize={async (picture, name) => {
             if (autoActionBusyRef.current || canvasBusyLock.isLocked()) return;
             const created = await onCreateLayer?.(name, 'normal', 'raster', activeLayerRef.current?.id ?? null);

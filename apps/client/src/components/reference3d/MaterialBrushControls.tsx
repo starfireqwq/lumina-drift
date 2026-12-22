@@ -4,7 +4,7 @@
  * + 3 beginner-friendly sliders (Metallic Sheen, Smoothness, Raised Relief) + Foil Grain.
  */
 import React, { useEffect, useRef } from 'react';
-import { Eraser, Paintbrush, Sparkles, Trash2, Undo2 } from 'lucide-react';
+import { Eraser, ImagePlus, Layers, PaintBucket, Paintbrush, Sparkles, Trash2, Undo2 } from 'lucide-react';
 import { useI18n } from '../../context/I18nContext';
 import {
   MATERIAL_BRUSH_PRESETS,
@@ -34,6 +34,9 @@ interface Props {
   /** Brush colour, for the sample strip */
   color?: string;
   onCreateFoilCardDemo?: () => void;
+  onPastePicture?: () => void;
+  onPasteLayer?: () => void;
+  onFill3D?: () => void;
 }
 
 /** What the foil looks like now, in the brush colour: a small sheet with the whole light sweep on it */
@@ -67,6 +70,9 @@ export function MaterialBrushControls({
   onApplySuggestedColor,
   color,
   onCreateFoilCardDemo,
+  onPastePicture,
+  onPasteLayer,
+  onFill3D,
 }: Props) {
   const { t } = useI18n();
   const mb = t.materialBrush;
@@ -175,6 +181,32 @@ export function MaterialBrushControls({
               />
               <span className="w-8 text-right text-neutral-400">{paint3DRadius}px</span>
             </label>
+          )}
+          {paint3DActive && (
+            <>
+              <div className="flex items-center gap-1 text-[10px]">
+                <span className="w-20 shrink-0 text-neutral-400">{mb.partsLabel}</span>
+                {(['color', 'surface', 'relief'] as const).map((part) => (
+                  <button
+                    key={part}
+                    type="button"
+                    aria-pressed={mat.parts3D[part]}
+                    data-testid={`r3d-part-${part}`}
+                    onClick={() => materialBrushStore.update({ parts3D: { ...mat.parts3D, [part]: !mat.parts3D[part] } })}
+                    className={`h-6 min-w-0 flex-1 truncate rounded border px-1 ${mat.parts3D[part] ? 'border-amber-400/70 bg-amber-500/20 text-amber-100' : 'border-neutral-700 bg-neutral-800 text-neutral-400'}`}
+                  >
+                    {mb.parts[part]}
+                  </button>
+                ))}
+              </div>
+              <div className="flex flex-wrap gap-1">
+                {([[onPastePicture, mb.pastePicture, 'r3d-paste-picture', ImagePlus], [onPasteLayer, mb.pasteLayer, 'r3d-paste-layer', Layers], [onFill3D, mb.fillObject, 'r3d-fill-object', PaintBucket]] as const).map(([run, label, id, Icon]) => run && (
+                  <button key={id} type="button" data-testid={id} onClick={run} className="flex h-7 flex-auto items-center justify-center gap-1 rounded-md border border-neutral-700 bg-neutral-800 px-2 text-[10px] text-neutral-200 hover:bg-neutral-700">
+                    <Icon className="h-3.5 w-3.5" />{label}
+                  </button>
+                ))}
+              </div>
+            </>
           )}
           <p className="text-[10px] leading-snug text-neutral-400">{mb.paintOn3DHint}</p>
           {onCreateFoilCardDemo && (

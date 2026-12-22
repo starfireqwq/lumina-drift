@@ -189,7 +189,7 @@ export const Scene3DLibrarySection: React.FC<Props> = ({
         kind: 'model',
         name: language.startsWith('zh') && item.nameZh ? item.nameZh : language === 'ja-JP' && item.nameJa ? item.nameJa : item.name,
         modelHash: stored.hash,
-        modelFormat: stored.format,
+        modelFormat: item.format,
         position: inFront(4.2),
         rotation: [0, 0, 0],
         scale: [s, s, s],

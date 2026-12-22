@@ -41,6 +41,8 @@ export interface SurfaceMaterialConfig {
   bands: number;
   /** Procedural HDRI studio reflection preset used by both 2D foil brush and 3D sheen */
   envPreset: FoilEnvPresetId;
+  /** What painting on 3D objects changes */
+  parts3D: { color: boolean; surface: boolean; relief: boolean };
   /** 2D foil reflection light azimuth (-180..180 deg) */
   lightAngle: number;
   /** 2D foil reflection tilt pitch (-1..1), sweeps bright window band across the canvas */
@@ -158,6 +160,7 @@ export const DEFAULT_SURFACE_MATERIAL: SurfaceMaterialConfig = {
   iridescence: 0,
   bands: FOIL_DEFAULT_BANDS,
   envPreset: 'studio_window',
+  parts3D: { color: true, surface: true, relief: true },
   lightAngle: -32,
   lightTilt: 0,
 };

@@ -4,6 +4,7 @@
  * per file content in IndexedDB, shared by every canvas, and packed into .lumina up to a size cap).
  */
 import { cloneScene, createDefaultScene, mergeSharedScene3D, normalizeScene3D, sceneModelHashes, type ModelFormat, type Scene3D } from './scene3d';
+import { flushSurfacePaint } from './surfacePaintBus';
 
 const SCENE_KEY = 'atelier_3d_scenes_v1';
 const SCENE_LIMIT = 80;
@@ -88,6 +89,15 @@ const getRedoStack = (key = currentUndoKey()) => {
   if (!s) { s = []; redoStacks.set(key, s); }
   return s;
 };
+
+/** Undoing a move must not bring back an older copy of the paint, which may be gone */
+function keepPaint(to: Scene3D, now: Scene3D): Scene3D {
+  for (const o of to.objects) {
+    const paint = now.objects.find((x) => x.id === o.id)?.paintTextureId;
+    if (paint) o.paintTextureId = paint;
+  }
+  return to;
+}
 
 const emit = () => {
   revision += 1;
@@ -298,6 +308,49 @@ export const scene3dStore = {
     schedulePersist();
     emit();
   },
+  /** Colour of an object in the open scenes, null when it is in none */
+  colorOf(objId: string): string | null {
+    for (const s of [scene, ...layerScenes.values()]) {
+      const o = s?.objects.find((x) => x.id === objId);
+      if (o) return o.color;
+    }
+    return null;
+  },
+  /** Whether text (an object id, a file's hash) is in any scene, open or stored, or can come back with undo */
+  mentions(text: string): boolean {
+    const quoted = `"${text}"`;
+    const open = [scene, ...layerScenes.values()].some((s) => s && JSON.stringify(s.objects).includes(quoted));
+    if (open || [...undoStacks.values(), ...redoStacks.values()].some((stack) => stack.some((s) => s.includes(quoted)))) return true;
+    try { return (localStorage.getItem(SCENE_KEY) ?? '').includes(quoted); } catch { return false; }
+  },
+  /** Links an object to its saved paint, in whichever scene it is. Not an undo step: paint has its own undo */
+  setPaintFile(objId: string, hash: string): boolean {
+    const link = (s: Scene3D): Scene3D | null => (s.objects.some((o) => o.id === objId)
+      ? { ...s, objects: s.objects.map((o) => (o.id === objId ? { ...o, paintTextureId: hash } : o)) }
+      : null);
+    let found = false;
+    const own = scene && link(scene);
+    if (own) { scene = own; edited = found = true; }
+    for (const [lid, s] of layerScenes) {
+      const next = link(s);
+      if (next) { layerScenes.set(lid, next); layerEdited.add(lid); found = true; }
+    }
+    if (found) {
+      schedulePersist();
+      emit();
+      return true;
+    }
+    // The canvas was closed in the meantime
+    try {
+      const all = readAll();
+      for (const entry of Object.values(all)) {
+        const next = Array.isArray((entry.scene as Scene3D | null)?.objects) ? link(entry.scene as Scene3D) : null;
+        if (next) { entry.scene = next; found = true; }
+      }
+      if (found) localStorage.setItem(SCENE_KEY, JSON.stringify(all));
+    } catch { return false; }
+    return found;
+  },
   checkpoint() {
     const u = getUndoStack();
     u.push(JSON.stringify(scene3dStore.get()));
@@ -310,13 +363,13 @@ export const scene3dStore = {
     const prev = getUndoStack().pop();
     if (!prev) return;
     getRedoStack().push(JSON.stringify(scene3dStore.get()));
-    scene3dStore.update(() => JSON.parse(prev), { checkpoint: false });
+    scene3dStore.update((now) => keepPaint(JSON.parse(prev), now), { checkpoint: false });
   },
   redo() {
     const next = getRedoStack().pop();
     if (!next) return;
     getUndoStack().push(JSON.stringify(scene3dStore.get()));
-    scene3dStore.update(() => JSON.parse(next), { checkpoint: false });
+    scene3dStore.update((now) => keepPaint(JSON.parse(next), now), { checkpoint: false });
   },
   /**
    * A shared room changed the scene: its objects, camera and light replace this painter's (their own
@@ -461,7 +514,9 @@ export const scene3dStore = {
 
 // ---------------------------------------------------------------- model files (IndexedDB)
 
-export interface StoredModel { hash: string; format: ModelFormat; name: string; bytes: Uint8Array }
+/** 'paint' is the paint on one object, see surfacePaint3d */
+export type StoredFormat = ModelFormat | 'paint';
+export interface StoredModel { hash: string; format: StoredFormat; name: string; bytes: Uint8Array }
 
 const DB_NAME = 'atelier-3d-models';
 const STORE = 'models';
@@ -491,7 +546,7 @@ export async function hashBytes(bytes: Uint8Array): Promise<string> {
   return Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
-export async function putModel(bytes: Uint8Array, format: ModelFormat, name: string): Promise<StoredModel> {
+export async function putModel(bytes: Uint8Array, format: StoredFormat, name: string): Promise<StoredModel> {
   const hash = await hashBytes(bytes);
   const row: StoredModel = { hash, format, name: name.slice(0, 120), bytes };
   memoryModels.set(hash, row);
@@ -509,6 +564,17 @@ export async function putModel(bytes: Uint8Array, format: ModelFormat, name: str
   modelEpoch += 1;
   emit();
   return row;
+}
+
+/** Deletes a file nothing refers to any more; false when something still does */
+export async function dropModel(hash: string): Promise<boolean> {
+  if (scene3dStore.mentions(hash)) return false;
+  memoryModels.delete(hash);
+  try {
+    const db = await openDb();
+    db.transaction(STORE, 'readwrite').objectStore(STORE).delete(hash);
+  } catch { /* it only takes up room */ }
+  return true;
 }
 
 /** Whether this device has the model file (the scene may come from someone else's room) */
@@ -553,6 +619,7 @@ export async function collectScene3DForPack(id: string): Promise<{
   models: StoredModel[];
   skipped: string[];
 } | null> {
+  await flushSurfacePaint().catch(() => undefined);
   const s = scene3dStore.forCanvas(id);
   const perLayer = scene3dStore.layerScenesForCanvas(id);
   const layerIds = Object.keys(perLayer);
@@ -581,7 +648,7 @@ export async function collectScene3DForPack(id: string): Promise<{
 export const modelEntryName = (m: Pick<StoredModel, 'hash' | 'format'>) => `${LUMINA_MODEL_DIR}${m.hash}.${m.format}`;
 
 /** Reads a model entry name back to hash + format (null for anything else). */
-export function parseModelEntryName(name: string): { hash: string; format: ModelFormat } | null {
-  const m = /^scene3d\/models\/([0-9a-f]{64})\.(glb|gltf|obj)$/.exec(name);
-  return m ? { hash: m[1], format: m[2] as ModelFormat } : null;
+export function parseModelEntryName(name: string): { hash: string; format: StoredFormat } | null {
+  const m = /^scene3d\/models\/([0-9a-f]{64})\.(glb|gltf|obj|paint)$/.exec(name);
+  return m ? { hash: m[1], format: m[2] as StoredFormat } : null;
 }

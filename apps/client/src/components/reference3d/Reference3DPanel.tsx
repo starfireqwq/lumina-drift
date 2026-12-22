@@ -16,6 +16,8 @@ interface Props {
   onOpenMaterials?: () => void;
   brushColor?: string;
   onPickBrushColor?: (hex: string) => void;
+  /** The layer being painted, as a picture the size of the canvas */
+  readActiveLayer?: () => HTMLCanvasElement | null;
 }
 
 export function Reference3DPanel(props: Props) {

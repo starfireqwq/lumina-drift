@@ -50,6 +50,7 @@ import { onSurfacePaintChange } from '../../engine/reference3d/surfacePaintBus';
 import { MATERIAL_BRUSH_PRESETS, materialBrushStore, useSurfaceMaterial, type MaterialBrushPreset } from '../../engine/materialBrush';
 import { OnCanvasJointOverlay, isArticulatedObject } from './OnCanvasJointOverlay';
 
+const penPressure = (e: { pointerType: string; pressure: number }) => (e.pointerType === 'pen' ? 0.25 + 0.75 * e.pressure : 1);
 type SurfacePaintModule = typeof import('../../engine/reference3d/surfacePaint3d');
 let loadedPaintMod: SurfacePaintModule | null = null;
 let paintModPromise: Promise<SurfacePaintModule> | null = null;
@@ -268,7 +269,7 @@ export function Reference3DOverlay({
     camBasis: { right: [number, number, number]; up: [number, number, number]; dist: number } | null;
     snapOffset?: { minOffset: [number, number, number]; maxOffset: [number, number, number] } | null;
     snapOthers?: BoxBounds3D[];
-    paintStroke?: { objId: string; baseColor: string; prevUV: { u: number; v: number }; meshUuid: string; faceGroup: number };
+    paintStroke?: { objId: string };
   } | null>(null);
 
   const blockContextUntilRef = useRef(0);
@@ -490,17 +491,11 @@ export function Reference3DOverlay({
         if (hit) {
           e.currentTarget.setPointerCapture(e.pointerId);
           scene3dStore.setSelectedObjectId(hit.objId);
+          const target = renderer.graph.paintTarget(hit.objId);
+          if (!target) return;
           const mat = materialBrushStore.get();
-          paintMod.surfacePaint3d.beginStroke(hit.objId, hit.baseColor, hit.seedImage);
-          paintMod.surfacePaint3d.paintDab(hit.objId, hit.baseColor, hit.uv, {
-            color: brushColor,
-            radiusPx: paintRadius,
-            opacity: 0.95,
-            eraser: paintEraser,
-            material: mat,
-            clipRect: hit.clipRect,
-            uvScale: hit.uvScale,
-          });
+          paintMod.surfacePaint3d.begin(target, { color: brushColor, opacity: 1, eraser: paintEraser, parts: mat.parts3D, material: mat }, paintRadius * hit.pixel);
+          paintMod.surfacePaint3d.strokeTo(hit.point, hit.normal, penPressure(e));
           setUndoTick((n) => n + 1);
           dragRef.current = {
             pointerId: e.pointerId,
@@ -523,13 +518,7 @@ export function Reference3DOverlay({
             startPitch: lens.pitch,
             startFov: lens.fov,
             camBasis: null,
-            paintStroke: {
-              objId: hit.objId,
-              baseColor: hit.baseColor,
-              prevUV: hit.uv,
-              meshUuid: hit.meshUuid,
-              faceGroup: hit.faceGroup,
-            },
+            paintStroke: { objId: hit.objId },
           };
           scheduleRender(true);
           return;
@@ -627,27 +616,7 @@ export function Reference3DOverlay({
       const paintMod = loadedPaintMod;
       if (renderer && paintMod) {
         const hit = renderer.pickSurfaceAt({ scene, lens, canvasWidth, canvasHeight }, cPt.x, cPt.y);
-        if (hit && hit.objId === d.paintStroke.objId) {
-          const mat = materialBrushStore.get();
-          const opts = {
-            color: brushColor,
-            radiusPx: paintRadius,
-            opacity: 0.95,
-            eraser: paintEraser,
-            material: mat,
-            clipRect: hit.clipRect,
-            uvScale: hit.uvScale,
-          };
-          const sameFace = hit.meshUuid === d.paintStroke.meshUuid && hit.faceGroup === d.paintStroke.faceGroup;
-          if (sameFace) {
-            paintMod.surfacePaint3d.paintSegment(d.paintStroke.objId, d.paintStroke.baseColor, d.paintStroke.prevUV, hit.uv, opts);
-          } else {
-            paintMod.surfacePaint3d.paintDab(d.paintStroke.objId, d.paintStroke.baseColor, hit.uv, opts);
-          }
-          d.paintStroke.prevUV = hit.uv;
-          d.paintStroke.meshUuid = hit.meshUuid;
-          d.paintStroke.faceGroup = hit.faceGroup;
-        }
+        if (hit?.objId === d.paintStroke.objId) paintMod.surfacePaint3d.strokeTo(hit.point, hit.normal, penPressure(e));
       }
       return;
     }
@@ -843,6 +812,7 @@ export function Reference3DOverlay({
     if (d.kind === 'orbit_right') {
       blockContextUntilRef.current = Date.now() + 180;
     }
+    if (d.paintStroke) loadedPaintMod?.surfacePaint3d.end(); // only finished strokes are saved
     dragRef.current = null;
     try { e.currentTarget.releasePointerCapture(e.pointerId); } catch { /* ignore */ }
     // Sharpen back to full quality right after drag/stroke completes

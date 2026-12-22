@@ -131,7 +131,7 @@ export interface Obj3D {
   sceneGroupId?: string;
   /** Wall/ceiling orientation for one-click hide & automatic camera-side wall culling */
   wallRole?: WallRole;
-  /** Optional surface-paint texture id (stored in IndexedDB for 3D direct painting) */
+  /** Paint on the object: SHA-256 of its file in the model store */
   paintTextureId?: string;
 }
 
@@ -535,7 +535,7 @@ export function normalizeScene3D(raw: unknown, canvasWidth = 2048, canvasHeight 
 
 /** Model hashes the scene uses (each stored once, however many copies are placed). */
 export function sceneModelHashes(scene: Scene3D): string[] {
-  return [...new Set(scene.objects.filter((o) => o.kind === 'model' && o.modelHash).map((o) => o.modelHash as string))];
+  return [...new Set(scene.objects.flatMap((o) => [o.kind === 'model' ? o.modelHash : undefined, o.paintTextureId]).filter((h): h is string => Boolean(h)))];
 }
 
 // ---------------------------------------------------------------- poses

@@ -3,7 +3,7 @@
  * place block props and imported models, and turn the camera that the perspective ruler shares.
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { ArrowDownToLine, Box, Camera, Copy, Download, Eye, EyeOff, Layers, Lock, Magnet, ScanSearch, Maximize2, Minimize2, Move3d, Paintbrush, PersonStanding, Redo2, Rotate3d, RotateCw, Scaling, Trash2, Undo2, Unlock, Upload } from 'lucide-react';
+import { ArrowDownToLine, Box, Camera, Copy, Download, Eraser, Eye, EyeOff, Layers, Lock, Magnet, ImagePlus, LassoSelect, LayoutGrid, ScanSearch, Maximize2, Minimize2, Move3d, Paintbrush, PersonStanding, Redo2, Rotate3d, RotateCw, Scaling, Trash2, Undo2, Unlock, Upload } from 'lucide-react';
 import { CAMERA_FOV_MIN, CAMERA_PITCH_LIMIT, CAMERA_ROLL_LIMIT, CAMERA_YAW_LIMIT, LENS_PROJECTIONS, cameraFovMax, lensScale, type LensProjection } from '@atelier/shared';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js';
@@ -26,7 +26,11 @@ import { LightSphereControl } from './LightSphereControl';
 import { MaterialBrushControls } from './MaterialBrushControls';
 import { Scene3DLibrarySection } from './Scene3DLibrarySection';
 import { materialBrushStore } from '../../engine/materialBrush';
-import { onSurfacePaintChange, surfacePaint3d, type UVPoint } from '../../engine/reference3d/surfacePaint3d';
+import { onSurfacePaintChange, surfacePaint3d, type SurfaceLook } from '../../engine/reference3d/surfacePaint3d';
+import { findPaintTarget } from '../../engine/reference3d/surfacePaintBus';
+import { PicturePlacer } from './PicturePlacer';
+import { SurfaceMapView } from './SurfaceMapView';
+import { lassoPicture, readPicture, type Point } from './surfaceTools';
 
 const DEG = Math.PI / 180;
 type GizmoMode = 'translate' | 'rotate' | 'scale';
@@ -43,6 +47,7 @@ interface Props {
   onOpenMaterials?: () => void;
   brushColor?: string;
   onPickBrushColor?: (hex: string) => void;
+  readActiveLayer?: () => HTMLCanvasElement | null;
 }
 
 const round = (v: number, d = 3) => Math.round(v * 10 ** d) / 10 ** d;
@@ -59,6 +64,7 @@ export default function Reference3DEditor({
   onOpenMaterials,
   brushColor = '#f5c542',
   onPickBrushColor,
+  readActiveLayer,
 }: Props) {
   const { t } = useI18n();
   const r3 = t.reference3d;
@@ -126,6 +132,19 @@ export default function Reference3DEditor({
   const [paint3DEraser, setPaint3DEraser] = useState(false);
   const [paint3DRadius, setPaint3DRadius] = useState(26);
   const [paintTick, setPaintTick] = useState(0);
+  const [lasso, setLasso] = useState(false);
+  const [mapOpen, setMapOpen] = useState(false);
+  const [picture, setPicture] = useState<HTMLCanvasElement | null>(null);
+  const [wide, setWide] = useState(false);
+  const pictureFileRef = useRef<HTMLInputElement>(null);
+  const lassoRef = useRef<SVGPolylineElement>(null);
+  const brushRingRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const observer = new ResizeObserver(([entry]) => setWide(entry.contentRect.width >= 520));
+    observer.observe(rootRef.current!);
+    return () => observer.disconnect();
+  }, []);
+  useEffect(() => { if (!paint3DActive) { setLasso(false); setMapOpen(false); setPicture(null); } }, [paint3DActive]);
   const [gizmo, setGizmo] = useState<GizmoMode>('translate');
   const [view, setView] = useState<ViewMode>('camera');
   const [busy, setBusy] = useState(false);
@@ -137,10 +156,17 @@ export default function Reference3DEditor({
   const envFileRef = useRef<HTMLInputElement>(null);
   const selected = scene.objects.find((o) => o.id === selectedId) ?? null;
 
+  const paintLook = (): SurfaceLook => {
+    const material = materialBrushStore.get();
+    return { color: brushColor, opacity: 1, eraser: paint3DEraser, parts: material.parts3D, material };
+  };
+  const lookRef = useRef(paintLook);
+  lookRef.current = paintLook;
+
   // Live values the three.js callbacks read without re-creating the view
-  const live = useRef({ scene, lens, view, selectedId, joint, modelBone, poseMode, gizmo, canvasWidth, canvasHeight, paint3DActive, paint3DEraser, paint3DRadius, brushColor });
-  live.current = { scene, lens, view, selectedId, joint, modelBone, poseMode, gizmo, canvasWidth, canvasHeight, paint3DActive, paint3DEraser, paint3DRadius, brushColor };
-  const api = useRef<{ redraw: () => void; attach: () => void; resize: () => void; focusOn: (target: Vec3, dist?: number) => void; frameSelected: () => void; getBoneNames: (id: string) => string[] } | null>(null);
+  const live = useRef({ scene, lens, view, selectedId, joint, modelBone, poseMode, gizmo, canvasWidth, canvasHeight, paint3DActive, paint3DEraser, paint3DRadius, brushColor, lasso });
+  live.current = { scene, lens, view, selectedId, joint, modelBone, poseMode, gizmo, canvasWidth, canvasHeight, paint3DActive, paint3DEraser, paint3DRadius, brushColor, lasso };
+  const api = useRef<{ redraw: () => void; attach: () => void; resize: () => void; focusOn: (target: Vec3, dist?: number) => void; frameSelected: () => void; project: (objId: string, image: ImageData, ownColours: boolean, throughCanvas?: boolean) => void; getBoneNames: (id: string) => string[] } | null>(null);
 
   // ---------------------------------------------------------------- the 3D view
   useEffect(() => {
@@ -377,13 +403,53 @@ export default function Reference3DEditor({
       scene3dStore.checkpoint();
       setCameraState(frameBall(cameraState(), centre, radius, focal(), (Math.min(W, H) * cameraRegion().s) / 2, CAMERA_PITCH_LIMIT), true);
     };
-    api.current = { redraw, attach, resize, focusOn, frameSelected, getBoneNames: (id: string) => graph.getModelBoneNames(id) };
+    /** Lays a picture on the object as seen in this view, or (`throughCanvas`) as the canvas camera sees it */
+    const project = (objId: string, image: ImageData, ownColours: boolean, throughCanvas = false) => {
+      const target = graph.paintTarget(objId);
+      if (!target) return;
+      let cam: THREE.PerspectiveCamera = live.current.view === 'free' ? freeCam : viewCam;
+      if (throughCanvas) {
+        const { lens: l, scene: s, canvasWidth: w, canvasHeight: h } = live.current;
+        cam = new THREE.PerspectiveCamera();
+        orientCamera(cam, l, s.camera);
+        setStraightFrustum(cam, l, { x0: 0, y0: 0, x1: w, y1: h });
+      }
+      cam.updateMatrixWorld(true);
+      const viewProj = new THREE.Matrix4().multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse);
+      surfacePaint3d.project(target, image, viewProj.elements, lookRef.current(), ownColours);
+      setPaintTick((n) => n + 1);
+    };
+    api.current = { redraw, attach, resize, focusOn, frameSelected, project, getBoneNames: (id: string) => graph.getModelBoneNames(id) };
 
     // ---------------------------------------------------------------- pointer: pick, 3D surface paint, and camera controls
     const ray = new THREE.Raycaster();
     let down: { x: number; y: number; button: number; shift: boolean; lens: typeof lens; cam: { x: number; z: number; height: number; quarter: number } } | null = null;
     let moved = false;
-    let paintStroke: { objId: string; baseColor: string; prevUV: UVPoint; meshUuid: string; faceGroup: number; pointerId: number; since: number } | null = null;
+    /** `shape`: the outline being drawn round an area, instead of a brush stroke */
+    let paintStroke: { objId: string; pointerId: number; since: number; shape?: Point[] } | null = null;
+    const drawShape = () => {
+      const at = renderer.domElement;
+      lassoRef.current?.setAttribute('points', (paintStroke?.shape ?? []).map((p) => `${p.x * at.clientWidth},${p.y * at.clientHeight}`).join(' '));
+    };
+    const dropStroke = () => {
+      if (paintStroke && !paintStroke.shape) surfacePaint3d.end();
+      paintStroke = null;
+      drawShape();
+    };
+    const penPressure = (e: PointerEvent) => (e.pointerType === 'pen' ? 0.25 + 0.75 * e.pressure : 1);
+    const placeOn = (e: PointerEvent): Point => {
+      const r = renderer.domElement.getBoundingClientRect();
+      return { x: (e.clientX - r.left) / r.width, y: (e.clientY - r.top) / r.height };
+    };
+    const moveRing = (e: PointerEvent | null) => {
+      const ring = brushRingRef.current;
+      if (!ring) return;
+      const show = e && live.current.paint3DActive && !live.current.lasso && e.pointerType !== 'touch';
+      ring.style.display = show ? 'block' : 'none';
+      if (!show) return;
+      const p = placeOn(e), d = live.current.paint3DRadius * 2;
+      Object.assign(ring.style, { width: `${d}px`, height: `${d}px`, left: `${p.x * 100}%`, top: `${p.y * 100}%` });
+    };
     let blockWindowContextUntil = 0;
     const blockContextDuringDrag = (ev: MouseEvent) => {
       if (down?.button === 2 || Date.now() < blockWindowContextUntil) {
@@ -398,20 +464,7 @@ export default function Reference3DEditor({
       const { view: v, lens: l } = live.current;
       if (v === 'camera' && (l.projection ?? 'rectilinear') !== 'rectilinear') return null;
       ray.setFromCamera(ndc, v === 'free' ? freeCam : viewCam);
-      const hit = ray.intersectObjects(graph.objects.children, true).find((h) => h.object.visible && !h.object.userData.edgeOf && !h.object.userData.outlineOf && h.uv);
-      return hit ? describeSurfaceHit(hit, live.current.scene) : null;
-    };
-    const buildPaintOpts = (hit: SurfaceHitInfo) => {
-      const mat = materialBrushStore.get();
-      return {
-        color: live.current.brushColor,
-        radiusPx: live.current.paint3DRadius,
-        opacity: 0.95,
-        eraser: live.current.paint3DEraser,
-        material: mat,
-        clipRect: hit.clipRect,
-        uvScale: hit.uvScale,
-      };
+      return describeSurfaceHit(ray.intersectObjects(graph.objects.children, true), v === 'free' ? freeCam : viewCam, rect.height);
     };
     // ---------------------------------------------------------------- fingers and pens: drag the selected object, circle it, or walk with two
     const touches = new Map<number, { x: number; y: number }>();
@@ -571,28 +624,26 @@ export default function Reference3DEditor({
       }
       if (paintStroke && isTouch(e) && paintStroke.pointerId !== e.pointerId) {
         // A second finger means moving the view: the first one's dab goes away if it only just landed
-        if (e.timeStamp - paintStroke.since < 250) surfacePaint3d.undo(paintStroke.objId);
-        paintStroke = null;
+        const { objId, since, shape } = paintStroke;
+        dropStroke();
+        if (!shape && e.timeStamp - since < 250) surfacePaint3d.undo(objId);
         touchDown(e);
         return;
       }
       if (live.current.paint3DActive && e.button === 0 && !e.altKey && touches.size === 0) {
         const hit = hitSurface(e);
-        if (hit) {
+        const objId = hit?.objId ?? (live.current.lasso ? live.current.selectedId : null);
+        const target = objId ? graph.paintTarget(objId) : null;
+        if (target) {
           e.preventDefault();
           renderer.domElement.setPointerCapture(e.pointerId);
-          setSelectedId(hit.objId);
-          surfacePaint3d.beginStroke(hit.objId, hit.baseColor, hit.seedImage);
-          surfacePaint3d.paintDab(hit.objId, hit.baseColor, hit.uv, buildPaintOpts(hit));
-          paintStroke = {
-            objId: hit.objId,
-            baseColor: hit.baseColor,
-            prevUV: hit.uv,
-            meshUuid: hit.meshUuid,
-            faceGroup: hit.faceGroup,
-            pointerId: e.pointerId,
-            since: e.timeStamp,
-          };
+          setSelectedId(target.objId);
+          paintStroke = { objId: target.objId, pointerId: e.pointerId, since: e.timeStamp };
+          if (live.current.lasso) paintStroke.shape = [placeOn(e)];
+          else if (hit) {
+            surfacePaint3d.begin(target, lookRef.current(), live.current.paint3DRadius * hit.pixel);
+            surfacePaint3d.strokeTo(hit.point, hit.normal, penPressure(e));
+          }
           if (isTouch(e)) touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
           setPaintTick((n) => n + 1);
           redraw();
@@ -625,20 +676,15 @@ export default function Reference3DEditor({
       }
     };
     const onMove = (e: PointerEvent) => {
+      moveRing(e);
       if (paintStroke && paintStroke.pointerId === e.pointerId) {
-        const hit = hitSurface(e);
-        if (hit && hit.objId === paintStroke.objId) {
-          const sameFace = hit.meshUuid === paintStroke.meshUuid && hit.faceGroup === paintStroke.faceGroup;
-          if (sameFace) {
-            surfacePaint3d.paintSegment(paintStroke.objId, paintStroke.baseColor, paintStroke.prevUV, hit.uv, buildPaintOpts(hit));
-          } else {
-            surfacePaint3d.paintDab(paintStroke.objId, paintStroke.baseColor, hit.uv, buildPaintOpts(hit));
-          }
-          paintStroke.prevUV = hit.uv;
-          paintStroke.meshUuid = hit.meshUuid;
-          paintStroke.faceGroup = hit.faceGroup;
-          redraw();
+        if (paintStroke.shape) {
+          paintStroke.shape.push(placeOn(e));
+          drawShape();
+          return;
         }
+        const hit = hitSurface(e);
+        if (hit?.objId === paintStroke.objId) surfacePaint3d.strokeTo(hit.point, hit.normal, penPressure(e));
         return;
       }
       if (touches.has(e.pointerId)) {
@@ -701,7 +747,14 @@ export default function Reference3DEditor({
         blockWindowContextUntil = Date.now() + 180;
       }
       if (paintStroke && paintStroke.pointerId === e.pointerId) {
-        paintStroke = null;
+        const { objId, shape } = paintStroke;
+        dropStroke();
+        if (shape && e.type === 'pointerup') {
+          const at = renderer.domElement;
+          const mask = lassoPicture(shape, at.clientWidth / at.clientHeight);
+          if (mask) api.current?.project(objId, mask, false);
+        }
+        setPaintTick((n) => n + 1);
         touches.delete(e.pointerId);
         try { renderer.domElement.releasePointerCapture(e.pointerId); } catch { /* ignore */ }
         return;
@@ -731,6 +784,8 @@ export default function Reference3DEditor({
     renderer.domElement.addEventListener('pointermove', onMove);
     renderer.domElement.addEventListener('pointerup', onUp);
     renderer.domElement.addEventListener('pointercancel', onUp);
+    const onLeave = () => moveRing(null);
+    renderer.domElement.addEventListener('pointerleave', onLeave);
     renderer.domElement.addEventListener('wheel', onWheel, { passive: false });
     renderer.domElement.addEventListener('contextmenu', onContext);
 
@@ -741,6 +796,8 @@ export default function Reference3DEditor({
 
     return () => {
       unsubPaint();
+      dropStroke();
+      renderer.domElement.removeEventListener('pointerleave', onLeave);
       ownerWin.removeEventListener('contextmenu', blockContextDuringDrag, true);
       cancelAnimationFrame(frameId);
       observer.disconnect();
@@ -920,6 +977,93 @@ export default function Reference3DEditor({
     { id: 'shaded', label: r3.styleShaded }, { id: 'lineart', label: r3.styleLineart }, { id: 'silhouette', label: r3.styleSilhouette },
   ], [r3]);
 
+  const canUndoPaint = Boolean(selected && surfacePaint3d.canUndo(selected.id));
+  const undoPaint = () => { if (selected && surfacePaint3d.undo(selected.id)) setPaintTick((n) => n + 1); };
+  const onSelected = (run: (target: NonNullable<ReturnType<typeof findPaintTarget>>) => void) => {
+    const target = selected && findPaintTarget(selected.id);
+    if (!target) { setNotice(t.materialBrush.pickObjectFirst); return; }
+    setNotice(null);
+    run(target);
+    setPaintTick((n) => n + 1);
+  };
+  const pickPicture = () => onSelected(() => pictureFileRef.current?.click());
+  const pasteLayer = () => onSelected((target) => {
+    const layer = readActiveLayer?.();
+    if (!layer) { setNotice(t.materialBrush.pasteLayerNone); return; }
+    const k = Math.min(1, 2048 / Math.max(layer.width, layer.height));
+    const small = document.createElement('canvas');
+    small.width = Math.round(layer.width * k);
+    small.height = Math.round(layer.height * k);
+    const ctx = small.getContext('2d', { willReadFrequently: true })!;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(layer, 0, 0, small.width, small.height);
+    api.current?.project(target.objId, ctx.getImageData(0, 0, small.width, small.height), true, true);
+  });
+  const paintTool = (id: string, icon: ReactNode, label: string, on: boolean, run: () => void, disabled = false) => (
+    <button
+      key={id}
+      type="button"
+      data-testid={`r3d-tool-${id}`}
+      title={label}
+      aria-label={label}
+      aria-pressed={on}
+      disabled={disabled}
+      onClick={run}
+      className={`flex h-6 w-6 items-center justify-center rounded border backdrop-blur-sm disabled:opacity-35 [@media(pointer:coarse)]:h-9 [@media(pointer:coarse)]:w-9 ${on ? 'border-amber-400/70 bg-amber-500/35 text-amber-100' : 'border-neutral-700/80 bg-neutral-950/75 text-neutral-300 hover:bg-neutral-800 hover:text-white'}`}
+    >
+      {icon}
+    </button>
+  );
+  const materialSection = (
+        <Section title={t.materialBrush.sectionTitle}>
+          <MaterialBrushControls color={brushColor}
+            in3DPanel
+            paint3DActive={paint3DActive}
+            onTogglePaint3D={(active) => {
+              setPaint3DActive(active);
+              if (active) {
+                setPoseMode(false);
+                setJoint(null);
+              }
+            }}
+            paint3DEraser={paint3DEraser}
+            onTogglePaint3DEraser={setPaint3DEraser}
+            paint3DRadius={paint3DRadius}
+            onChangePaint3DRadius={setPaint3DRadius}
+            canUndo3DPaint={canUndoPaint}
+            onUndo3DPaint={undoPaint}
+            onClear3DPaint={() => onSelected((target) => surfacePaint3d.clear(target))}
+            onPastePicture={pickPicture}
+            onPasteLayer={readActiveLayer ? pasteLayer : undefined}
+            onFill3D={() => onSelected((target) => surfacePaint3d.fill(target, paintLook()))}
+            onApplySuggestedColor={onPickBrushColor}
+            onCreateFoilCardDemo={() => {
+              const card = createProp('folded_card', [0, 0.52, -2.2], r3.props.folded_card);
+              card.color = '#f1ede4';
+              scene3dStore.update((d) => {
+                d.objects = [card];
+                d.light.shading = 'smooth';
+                d.light.azimuth = 38;
+                d.light.elevation = 42;
+                d.light.ambient.mode = 'preset';
+                d.light.ambient.preset = 'metallicStudio';
+                d.light.ambient.intensity = 1.15;
+                d.light.intensity = 1.45;
+                d.overlay.visible = true;
+                d.overlay.opacity = 1;
+              });
+              setSelectedId(card.id);
+              setView('free');
+              setPoseMode(false);
+              setPaint3DActive(true);
+              const preset = materialBrushStore.applyPreset('gold_foil', true);
+              if (preset) onPickBrushColor?.(preset.suggestedColor);
+              window.setTimeout(() => api.current?.focusOn([0, 1.32, -2.2], 2.25), 60);
+            }}
+          />
+        </Section>
+  );
+
   return (
     <div ref={rootRef} className="flex h-full min-h-0 flex-col text-[11px]" tabIndex={-1} onKeyDown={onKeyDown} data-testid="reference3d-editor">
       {/* Independent 3D layer status bar */}
@@ -994,11 +1138,33 @@ export default function Reference3DEditor({
       </div>
 
       {/* viewport */}
-      <div
-        className="relative min-h-[150px] shrink-0 overflow-hidden bg-neutral-950"
-        style={{ height: `${viewportPct}%` }}
-        ref={hostRef}
-      >
+      <div className="relative flex min-h-[150px] shrink-0" style={{ height: `${viewportPct}%` }}>
+      <div className="relative min-w-0 flex-1 overflow-hidden bg-neutral-950" ref={hostRef}>
+        {paint3DActive && (
+          <>
+            <svg className="pointer-events-none absolute inset-0 h-full w-full"><polyline ref={lassoRef} fill="rgba(252,211,77,0.12)" stroke="#fcd34d" strokeWidth="1.5" strokeDasharray="5 4" /></svg>
+            <div ref={brushRingRef} className="pointer-events-none absolute hidden -translate-x-1/2 -translate-y-1/2 rounded-full border border-white/90 mix-blend-difference" />
+            <div className="absolute left-1.5 top-1.5 z-10 flex max-h-[calc(100%-26px)] flex-col flex-wrap content-start gap-1" data-testid="r3d-paint-tools">
+              {paintTool('brush', <Paintbrush className="h-3.5 w-3.5" />, t.materialBrush.paintOn3DShort, !paint3DEraser && !lasso, () => { setPaint3DEraser(false); setLasso(false); })}
+              {paintTool('eraser', <Eraser className="h-3.5 w-3.5" />, t.materialBrush.eraser3D, paint3DEraser, () => setPaint3DEraser((v) => !v))}
+              {paintTool('lasso', <LassoSelect className="h-3.5 w-3.5" />, t.materialBrush.lasso3D, lasso, () => setLasso((v) => !v))}
+              {paintTool('picture', <ImagePlus className="h-3.5 w-3.5" />, t.materialBrush.pastePicture, Boolean(picture), pickPicture)}
+              {paintTool('undo', <Undo2 className="h-3.5 w-3.5" />, t.materialBrush.undo3DPaint, false, undoPaint, !canUndoPaint)}
+              {paintTool('map', <LayoutGrid className="h-3.5 w-3.5" />, t.materialBrush.surfaceMap, mapOpen, () => setMapOpen((v) => !v))}
+            </div>
+          </>
+        )}
+        {picture && !mapOpen && selected && (
+          <PicturePlacer
+            picture={picture}
+            onCancel={() => setPicture(null)}
+            onPlace={(paint) => {
+              const at = hostRef.current!;
+              api.current?.project(selected.id, paint({ x: 0, y: 0, w: at.clientWidth, h: at.clientHeight }, 2048), true);
+              setPicture(null);
+            }}
+          />
+        )}
         {view === 'camera' && frame && (
           <div
             className="pointer-events-none absolute border border-indigo-400/70"
@@ -1013,7 +1179,7 @@ export default function Reference3DEditor({
             setViewportPct(next);
             try { localStorage.setItem('atelier_3d_viewport_pct', String(next)); } catch { /* ignore */ }
           }}
-          title={viewportPct >= 70 ? '還原 3D 編輯視口高度' : '放大 3D 編輯視口高度'}
+          title={viewportPct >= 70 ? r3.shrinkView : r3.enlargeView}
           className="absolute right-1.5 top-1.5 z-10 flex h-6 w-6 items-center justify-center rounded border border-neutral-700/80 bg-neutral-950/75 text-neutral-300 backdrop-blur-sm hover:bg-neutral-800 hover:text-white [@media(pointer:coarse)]:h-9 [@media(pointer:coarse)]:w-9"
         >
           {viewportPct >= 70 ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
@@ -1033,12 +1199,28 @@ export default function Reference3DEditor({
         </div>
       </div>
 
+      {paint3DActive && mapOpen && (
+        <SurfaceMapView
+          objId={selected?.id ?? null}
+          modelKey={`${selected?.prop ?? ''}|${selected?.mannequinPreset ?? ''}|${selected?.modelHash ?? ''}|${modelEpoch}`}
+          lasso={lasso}
+          radiusPx={paint3DRadius}
+          look={paintLook}
+          picture={picture}
+          onPictureDone={() => setPicture(null)}
+          onPainted={() => setPaintTick((n) => n + 1)}
+          onClose={() => setMapOpen(false)}
+          className={wide ? 'relative w-1/2 shrink-0 border-l border-neutral-800' : 'absolute inset-0 z-20'}
+        />
+      )}
+      </div>
+
       {/* draggable divider to resize 3D viewport height */}
       <div
         role="separator"
         aria-orientation="horizontal"
         data-testid="r3d-viewport-resize-handle"
-        title="上下拖曳調整 3D 編輯視窗高度（雙擊重設）"
+        title={r3.resizeView}
         onPointerDown={startViewportResize}
         onPointerMove={moveViewportResize}
         onPointerUp={endViewportResize}
@@ -1054,6 +1236,12 @@ export default function Reference3DEditor({
       </div>
 
       <div className="min-h-0 flex-1 space-y-2.5 overflow-y-auto p-2">
+        <input ref={pictureFileRef} type="file" accept="image/*" className="hidden" data-testid="r3d-picture-file" onChange={(e) => {
+          const file = e.target.files?.[0];
+          e.target.value = '';
+          if (file) readPicture(file).then(setPicture, () => setNotice(t.materialBrush.pictureFailed));
+        }} />
+        {paint3DActive && materialSection}
         {notice && <p className="rounded bg-amber-500/10 px-2 py-1 text-amber-200" data-testid="r3d-notice">{notice}</p>}
 
         {/* M3 Dual-Track CC0 Body Archetypes, Study Heads/Hands/Cat & Architectural Scene Library */}
@@ -1142,7 +1330,11 @@ export default function Reference3DEditor({
                   <ArrowDownToLine className="h-3.5 w-3.5" />
                 </button>
                 <button type="button" className="atelier-icon-btn h-6 w-6" title={r3.duplicate}
-                  onClick={() => add({ ...JSON.parse(JSON.stringify(selected)), id: newObjectId(), position: [selected.position[0] + 0.6, selected.position[1], selected.position[2]] })}>
+                  onClick={() => {
+                    const id = newObjectId();
+                    surfacePaint3d.copy(selected.id, id);
+                    add({ ...JSON.parse(JSON.stringify(selected)), id, position: [selected.position[0] + 0.6, selected.position[1], selected.position[2]] });
+                  }}>
                   <Copy className="h-3.5 w-3.5" />
                 </button>
                 <button type="button" className="atelier-icon-btn h-6 w-6" title={r3.remove} data-testid="r3d-remove"
@@ -1488,50 +1680,7 @@ export default function Reference3DEditor({
         </Section>
 
         {/* 3D surface painting & plain-language material brush */}
-        <Section title={t.materialBrush.sectionTitle}>
-          <MaterialBrushControls color={brushColor}
-            in3DPanel
-            paint3DActive={paint3DActive}
-            onTogglePaint3D={(active) => {
-              setPaint3DActive(active);
-              if (active) {
-                setPoseMode(false);
-                setJoint(null);
-              }
-            }}
-            paint3DEraser={paint3DEraser}
-            onTogglePaint3DEraser={setPaint3DEraser}
-            paint3DRadius={paint3DRadius}
-            onChangePaint3DRadius={setPaint3DRadius}
-            canUndo3DPaint={Boolean(selected && surfacePaint3d.canUndo(selected.id))}
-            onUndo3DPaint={() => { if (selected) { surfacePaint3d.undo(selected.id); setPaintTick((n) => n + 1); } }}
-            onClear3DPaint={() => { if (selected) { surfacePaint3d.clear(selected.id, selected.color); setPaintTick((n) => n + 1); } }}
-            onApplySuggestedColor={onPickBrushColor}
-            onCreateFoilCardDemo={() => {
-              const card = createProp('folded_card', [0, 0.52, -2.2], r3.props.folded_card);
-              card.color = '#f1ede4';
-              scene3dStore.update((d) => {
-                d.objects = [card];
-                d.light.shading = 'smooth';
-                d.light.azimuth = 38;
-                d.light.elevation = 42;
-                d.light.ambient.mode = 'preset';
-                d.light.ambient.preset = 'metallicStudio';
-                d.light.ambient.intensity = 1.15;
-                d.light.intensity = 1.45;
-                d.overlay.visible = true;
-                d.overlay.opacity = 1;
-              });
-              setSelectedId(card.id);
-              setView('free');
-              setPoseMode(false);
-              setPaint3DActive(true);
-              const preset = materialBrushStore.applyPreset('gold_foil', true);
-              if (preset) onPickBrushColor?.(preset.suggestedColor);
-              window.setTimeout(() => api.current?.focusOn([0, 1.32, -2.2], 2.25), 60);
-            }}
-          />
-        </Section>
+        {!paint3DActive && materialSection}
 
         {/* light */}
         <Section title={r3.light}>

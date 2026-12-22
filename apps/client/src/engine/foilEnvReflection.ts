@@ -44,10 +44,10 @@ export interface FoilRenderParams {
   bands?: number;
 }
 
-const NOISE_SIZE = 512;
+export const NOISE_SIZE = 512;
 const NOISE_MASK = NOISE_SIZE - 1;
-const ENV_W = 256;
-const ENV_H = 128;
+export const ENV_W = 256;
+export const ENV_H = 128;
 
 interface FoilNoiseField {
   /** Seamless multi-octave crinkle height in [-1, 1] */
