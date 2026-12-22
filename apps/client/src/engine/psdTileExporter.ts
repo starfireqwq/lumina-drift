@@ -16,7 +16,8 @@ import { croppedWithFilterMasks } from './filterMaskBake';
 import { canEmbedIccInRgbImage, type IccEmbedChoice } from './color/iccEmbed';
 import { LayerHierarchy } from './layerHierarchy';
 import { projectIoWorkerClient } from './projectIoWorkerClient';
-import { mapPsdEffects } from './psdLayerEffects';
+import { documentLightAngle } from './layerStyles';
+import { mapPsdEffects, psdBakedEffects } from './psdLayerEffects';
 import { luminaToPsdAdjustment, psdIsolatedGroupIds } from './psdAdjustmentMapping';
 import { compositeCroppedLayers, psdPreviewDataUrl } from './psdTileComposite';
 
@@ -166,11 +167,9 @@ function psdMask(layer: LayerModel, pixels: CroppedLayerPixels | undefined): Lay
   return { ...imageFields({ ...pixels, data }), defaultColor, disabled: !layer.isVisible };
 }
 
-function bakeWatercolor(pixels: CroppedLayerPixels, fx: LayerEffectsMeta | null | undefined, width: number, height: number) {
-  if (!fx?.enabled || !fx.border?.enabled || fx.border.mode !== 'watercolor' || !fx.border.width || !fx.border.opacity) {
-    return pixels;
-  }
-  const effects: LayerEffectsMeta = { enabled: true, border: fx.border };
+function bakeForPsd(pixels: CroppedLayerPixels, fx: LayerEffectsMeta | null | undefined, width: number, height: number) {
+  const effects = psdBakedEffects(fx);
+  if (!effects) return pixels;
   const pad = computeLayerEffectsPadding(effects);
   const left = Math.max(0, pixels.left - pad);
   const top = Math.max(0, pixels.top - pad);
@@ -182,7 +181,7 @@ function bakeWatercolor(pixels: CroppedLayerPixels, fx: LayerEffectsMeta | null 
     const offset = y * pixels.width * 4;
     data.set(pixels.data.subarray(offset, offset + pixels.width * 4), ((y + pixels.top - top) * w + pixels.left - left) * 4);
   }
-  return { left, top, right, bottom, width: w, height: h, data: applyLayerEffectsToRgba(data, w, h, effects) };
+  return { left, top, right, bottom, width: w, height: h, data: applyLayerEffectsToRgba(data, w, h, effects, { x: left, y: top, canvasWidth: width, canvasHeight: height }) };
 }
 
 const nextTurn = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
@@ -197,9 +196,10 @@ export async function exportPhotoshopPsdFromTiles({
       : Object.assign(new Error('PSD export aborted.'), { name: 'AbortError' });
   }
   if (icc && !canEmbedIccInRgbImage(icc.bytes)) throw new Error('icc_not_rgb');
-  const source = await croppedWithFilterMasks({ layers: sourceLayers, readLayerCropped: readSource }, width, height, signal);
+  const source = await croppedWithFilterMasks({ layers: sourceLayers, readLayerCropped: readSource }, width, height, signal, psdBakedEffects);
   const { readLayerCropped } = source;
   const layers = withFolderBorders(source.layers);
+  const light = documentLightAngle(layers);
   const masks = new Map<string, LayerModel>();
   for (const layer of layers) {
     if (layer.layerType === 'mask' && layer.parentId && !masks.has(layer.parentId)) masks.set(layer.parentId, layer);
@@ -233,7 +233,7 @@ export async function exportPhotoshopPsdFromTiles({
       };
       const layerColor = mapHexToPsdLayerColor(model.meta?.paletteColor);
       if (layerColor) layer.layerColor = layerColor;
-      const effects = mapPsdEffects(model.meta?.effects);
+      const effects = mapPsdEffects(model.meta?.effects, light);
       if (effects) layer.effects = effects;
       const mask = masks.get(model.id);
       if (mask) {
@@ -256,7 +256,7 @@ export async function exportPhotoshopPsdFromTiles({
           const crop = await readLayerCropped(model.id);
           if (crop) {
             if (!skipComposite && hierarchy.visible(model)) pixels.set(model.id, crop);
-            Object.assign(layer, imageFields(bakeWatercolor(crop, model.meta?.effects, width, height)));
+            Object.assign(layer, imageFields(bakeForPsd(crop, model.meta?.effects, width, height)));
           }
           await reportLayer();
         }
@@ -266,7 +266,7 @@ export async function exportPhotoshopPsdFromTiles({
     return children;
   };
   const children = await childrenOf(null);
-  const psdDoc: Psd = { width, height, children, ...(icc ? { imageResources: { iccProfile: icc.bytes } } : {}) };
+  const psdDoc: Psd = { width, height, children, imageResources: { globalAngle: light, ...(icc ? { iccProfile: icc.bytes } : {}) } };
   let previewDataUrl = '';
   if (!skipComposite) {
     report('composite', 0, 1);

@@ -664,8 +664,15 @@ export class LayerManager {
   }
 
   public setLayerEffectsPreview(layerId: string, effects: LayerEffectsMeta | null): void {
-    if (effects) this.layerEffectsPreviews.set(layerId, effects);
-    else this.layerEffectsPreviews.delete(layerId);
+    this.setLayerEffectsPreviews([[layerId, effects]]);
+  }
+
+  /** Effects shown while a setting is dragged, not saved yet; null: back to the layer's own */
+  public setLayerEffectsPreviews(previews: Iterable<readonly [string, LayerEffectsMeta | null]>): void {
+    for (const [layerId, effects] of previews) {
+      if (effects) this.layerEffectsPreviews.set(layerId, effects);
+      else this.layerEffectsPreviews.delete(layerId);
+    }
     if (this.lastSyncedLayers) this.syncLayers(this.lastSyncedLayers);
   }
 

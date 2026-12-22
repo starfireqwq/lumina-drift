@@ -3,7 +3,7 @@ import { createRequire } from 'node:module';
 import test from 'node:test';
 import type { LayerEffectsInfo } from 'ag-psd';
 import { applyLayerEffectsToRgba, layerEffectBlurRadius, normalizeLayerEffectsMeta, type LayerEffectsMeta } from '@atelier/shared';
-import { mapPsdEffects, readPsdEffects } from '../src/engine/psdLayerEffects';
+import { mapPsdEffects, psdBakedEffects, readPsdEffects } from '../src/engine/psdLayerEffects';
 
 const { writePsd, readPsd } = createRequire(import.meta.url)('ag-psd') as typeof import('ag-psd');
 const pixels = { width: 4, height: 4, data: new Uint8ClampedArray(64).fill(255) };
@@ -33,6 +33,47 @@ test('line, shadow, glow and overlay come back from a PSD as they were', () => {
   }
 });
 
+const near = (a: any, b: any, path = ''): void => {
+  if (typeof b === 'number') assert.ok(Math.abs(a - b) <= 0.11, `${path}: ${a} for ${b}`);
+  else if (b && typeof b === 'object') for (const key of Object.keys(b)) near(a?.[key], b[key], `${path}.${key}`);
+  else if (typeof b === 'string') assert.equal(String(a).toLowerCase(), b.toLowerCase(), path);
+  else assert.equal(a, b, path);
+};
+
+test('inner shadow, inner glow, bevel and a straight gradient come back from a PSD as they were', () => {
+  const stops = [{ offset: 0, color: '#ff0000', opacity: 1 }, { offset: 0.3, color: '#ffff00', opacity: 0.5 }, { offset: 1, color: '#0040ff', opacity: 1 }];
+  const lines = [[[0.5, 0], [0.5, 1]], [[0.5, 0.9], [0.5, 0.2]], [[0.1, 0.4], [0.8, 0.4]], [[1, 0.5], [0, 0.5]]];
+  for (const [i, [a, b]] of lines.entries()) {
+    const fx = normalizeLayerEffectsMeta({
+      enabled: true,
+      innerShadow: { enabled: true, color: '#200040', opacity: 0.8, blendMode: 'multiply', angle: 120, useLight: true, distance: 9, blur: 12, choke: 4 },
+      innerGlow: { enabled: true, color: '#ffee88', opacity: 0.9, blendMode: 'screen', radius: 16, choke: 2, source: i % 2 ? 'center' : 'edge' },
+      bevel: {
+        enabled: true, style: (['inner', 'outer', 'emboss'] as const)[i % 3], direction: i % 2 ? 'down' : 'up', depth: 1.5, size: 14, soften: 4, angle: 120, useLight: true,
+        highlightColor: '#ffffff', highlightOpacity: 0.8, highlightBlend: 'screen', shadowColor: '#000000', shadowOpacity: 0.7, shadowBlend: 'overlay',
+      },
+      gradientOverlay: { enabled: true, opacity: 0.9, blendMode: 'multiply', shape: 'linear', edgeMode: 'clamp', stops, start: { x: a[0], y: a[1] }, end: { x: b[0], y: b[1] } },
+    }) as LayerEffectsMeta;
+    assert.equal(psdBakedEffects(fx), null);
+    const file = throughFile(mapPsdEffects(fx, 120));
+    assert.equal(file!.bevel!.useGlobalLight, true);
+    const { effects, partial } = readPsdEffects(file, { globalAngle: 120 });
+    assert.equal(partial, false);
+    near(effects, fx);
+  }
+});
+
+test('patterns, slanted gradients and what lies under a watercolour rim go into the pixels', () => {
+  const gradient = { enabled: true, shape: 'linear', start: { x: 0.5, y: 0 }, end: { x: 0.5, y: 1 } };
+  const baked = (effects: object) => Object.keys(psdBakedEffects(normalizeLayerEffectsMeta({ enabled: true, ...effects })) ?? {}).slice(1).sort().join();
+  assert.equal(baked({ gradientOverlay: gradient }), '');
+  assert.equal(baked({ gradientOverlay: { ...gradient, end: { x: 0.7, y: 1 } } }), 'gradientOverlay');
+  assert.equal(baked({ gradientOverlay: { ...gradient, shape: 'radial' } }), 'gradientOverlay');
+  assert.equal(baked({ patternOverlay: { enabled: true }, gradientOverlay: gradient }), 'patternOverlay');
+  assert.equal(baked({ border: { enabled: true, mode: 'watercolor', width: 4 }, gradientOverlay: gradient, dropShadow: { enabled: true } }), 'border,gradientOverlay');
+  assert.equal(baked({ patternOverlay: { enabled: false } }), '');
+});
+
 test('a shadow falls away from the light', () => {
   const { effects } = readPsdEffects({ dropShadow: [{ enabled: true, color: { r: 0, g: 0, b: 0 }, angle: 120, distance: { value: 100, units: 'Pixels' }, size: { value: 0, units: 'Pixels' } }] });
   assert.deepEqual([effects!.dropShadow!.offsetX, effects!.dropShadow!.offsetY], [50, 87]);
@@ -41,9 +82,9 @@ test('a shadow falls away from the light', () => {
 });
 
 test('effects without a counterpart are reported, switched-off ones are not', () => {
-  const inner = { innerShadow: [{ enabled: true, color: { r: 0, g: 0, b: 0 } }] };
+  const inner = { satin: { enabled: true, color: { r: 0, g: 0, b: 0 } } };
   assert.deepEqual(readPsdEffects(inner), { effects: null, partial: true });
-  assert.deepEqual(readPsdEffects({ innerShadow: [{ enabled: false }] }), { effects: null, partial: false });
+  assert.deepEqual(readPsdEffects({ satin: { enabled: false } }), { effects: null, partial: false });
   assert.deepEqual(readPsdEffects({ ...inner, disabled: true }), { effects: null, partial: false });
   const off = readPsdEffects({ disabled: true, solidFill: [{ enabled: true, color: { fr: 1, fg: 0, fb: 0 }, opacity: 1 }] });
   assert.equal(off.effects!.enabled, false);

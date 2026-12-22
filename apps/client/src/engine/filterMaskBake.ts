@@ -8,12 +8,14 @@
  * the compositor applies those once the folder's content is merged.
  */
 import {
-  attachmentHashesOf, filterMasksReach, isActiveFilterMask, renderFilterMasks, scaleFilterMasks,
+  attachmentHashesOf, filterMasksReach, hasActiveLayerEffects, isActiveFilterMask, renderFilterMasks, scaleFilterMasks, scaleLayerEffects,
+  withFolderBorders, type LayerEffectsMeta,
   type FilterMaskImage, type FilterMaskRegion, type LayerFilterMask, type LayerModel,
 } from '@atelier/shared';
 import { premultipliedToStraight, straightToPremultiplied } from '../utils/premultiply';
 import { layerAttachments } from '../services/layerAttachments';
 import { loadFilterMaskImage } from './filterMaskImages';
+import { readyLayerPatterns } from './layerPatternImages';
 import { resolveLayerClipBases } from './layerHierarchy';
 import type { LayerCanvasItem } from './layerComposite';
 import type { CroppedLayerPixels } from './LayerManager';
@@ -61,8 +63,12 @@ export function withoutFilterMasks<T extends LayerModel>(layer: T): T {
 
 /** The layer as it goes on a picture drawn `scale` times as big */
 export function withScaledFilterMasks<T extends LayerModel>(layer: T, scale: number): T {
-  if (scale === 1 || !activeMasks(layer).length) return layer;
-  return { ...layer, meta: { ...layer.meta, filterMasks: scaleFilterMasks(activeMasks(layer), scale) } };
+  const masks = activeMasks(layer), effects = layer.meta?.effects;
+  if (scale === 1 || (!masks.length && !hasActiveLayerEffects(effects))) return layer;
+  return {
+    ...layer,
+    meta: { ...layer.meta, ...(masks.length ? { filterMasks: scaleFilterMasks(masks, scale) } : {}), ...(effects ? { effects: scaleLayerEffects(effects, scale) } : {}) },
+  };
 }
 
 /** Painted masks already read, so the synchronous compositor can use them */
@@ -81,14 +87,16 @@ function rememberImage(key: string, image: FilterMaskImage) {
   }
 }
 
-/** Reads the painted masks these layers use; call it before merging or exporting them */
+/** Reads the painted masks and pattern images these layers use; call it before merging or exporting them */
 export async function readyFilterMaskImages(layers: readonly LayerModel[], ms = IMAGE_WAIT_MS): Promise<void> {
+  const patterns = readyLayerPatterns(layers, ms);
   await Promise.all(layers.flatMap(activeMasks).map(async (mask) => {
     const key = imageKey(mask);
     if (!key || images.has(key)) return;
     const image = await loadFilterMaskImage(mask, ms);
     if (image) rememberImage(key, image);
   }));
+  await patterns;
 }
 
 function imagesFor(masks: readonly LayerFilterMask[]): Map<string, FilterMaskImage> {
@@ -159,11 +167,18 @@ type CroppedSource = { layers: LayerModel[]; readLayerCropped: (layerId: string)
 
 const isAnimationFolder = (layer: LayerModel) => layer.layerType === 'group' && Boolean(layer.meta?.animation);
 
+/** Tells which of a folder's effects a file has no place for (null: none, or it holds them all) */
+export type FolderEffectsLost = (effects: LayerEffectsMeta) => LayerEffectsMeta | null;
+const anyFolderEffect: FolderEffectsLost = (effects) => (hasActiveLayerEffects(effects) ? effects : null);
+
 /**
  * Folder filters have no place in layered files. Folders of drawings hand theirs down to the
- * drawings (one shows at a time); the other folders returned here become a single layer.
+ * drawings (one shows at a time); the other folders returned here become a single layer. So do
+ * folders with effects the file cannot hold, except around an animation, which would stop moving.
  */
-export function planFolderFilterMasks(layers: readonly LayerModel[]): { layers: LayerModel[]; merged: LayerModel[] } {
+export function planFolderFilterMasks(
+  layers: readonly LayerModel[], lost: FolderEffectsLost = anyFolderEffect,
+): { layers: LayerModel[]; merged: LayerModel[] } {
   const byId = new Map(layers.map((layer) => [layer.id, layer]));
   const handDown = (layer: LayerModel): LayerModel => {
     const parent = byId.get(layer.parentId ?? '');
@@ -171,8 +186,17 @@ export function planFolderFilterMasks(layers: readonly LayerModel[]): { layers: 
     const masks = activeMasks(handDown(parent));
     return masks.length ? { ...layer, meta: { ...layer.meta, filterMasks: [...activeMasks(layer), ...masks] } } : layer;
   };
-  const out = layers.map(handDown).map((layer) => (isAnimationFolder(layer) ? withoutFilterMasks(layer) : layer));
+  // Lines around each layer of a folder go to those layers first
+  const out = [...withFolderBorders(layers.map(handDown))].map((layer) => (isAnimationFolder(layer) ? withoutFilterMasks(layer) : layer));
+  const moving = new Set<string>();
+  for (const layer of layers) {
+    if (!isAnimationFolder(layer)) continue;
+    for (let at: LayerModel | undefined = layer; at && !moving.has(at.id); at = byId.get(at.parentId ?? '')) moving.add(at.id);
+  }
   const filtered = new Set(foldersWithFilterMasks(out).map(({ id }) => id));
+  for (const layer of out) {
+    if (layer.layerType === 'group' && !moving.has(layer.id) && layer.meta?.effects && lost(layer.meta.effects)) filtered.add(layer.id);
+  }
   const inside = (layer: LayerModel): boolean => {
     const parent = byId.get(layer.parentId ?? '');
     return Boolean(parent && (filtered.has(parent.id) || inside(parent)));
@@ -225,12 +249,12 @@ async function trimmed({ width, height, data }: { width: number; height: number;
 
 /** Layers for a layered file: filter masks worked into the pixels, folders that carry some merged into one layer */
 export async function croppedWithFilterMasks<T extends CroppedSource>(
-  given: T, width: number, height: number, signal?: AbortSignal,
+  given: T, width: number, height: number, signal?: AbortSignal, lost?: FolderEffectsLost,
 ): Promise<T> {
   await readyFilterMaskImages(given.layers);
   // Reference-only 3D layers are kept, hidden, so the file looks like its merged picture
   const { hideReferenceOnly3D } = await import('./layerComposite');
-  const { layers, merged } = planFolderFilterMasks(hideReferenceOnly3D(given.layers));
+  const { layers, merged } = planFolderFilterMasks(hideReferenceOnly3D(given.layers), lost);
   const source = cutLayersReader(await croppedWithOwnMasks({ ...given, layers }, width, height, signal), layers);
   if (!merged.length || typeof document === 'undefined') return source;
   const [{ compositeCroppedLayers }, { LayerHierarchy }] = await Promise.all([import('./psdTileComposite'), import('./layerHierarchy')]);
@@ -389,11 +413,11 @@ export async function readyFilterMaskItems(items: LayerCanvasItem[], width: numb
 }
 
 /** The item version of croppedWithFilterMasks, for layered files written from canvases */
-export async function layeredFileItems(items: LayerCanvasItem[], width: number, height: number): Promise<LayerCanvasItem[]> {
+export async function layeredFileItems(items: LayerCanvasItem[], width: number, height: number, lost?: FolderEffectsLost): Promise<LayerCanvasItem[]> {
   const { excludeReferenceOnly3DItems, maskedLayerCanvas } = await import('./layerComposite');
   items = excludeReferenceOnly3DItems(items);
   const byId = new Map(items.map((item) => [item.layer.id, item]));
-  const plan = planFolderFilterMasks(items.map(({ layer }) => layer));
+  const plan = planFolderFilterMasks(items.map(({ layer }) => layer), lost);
   const ready = await readyFilterMaskItems(plan.layers.map((layer) => {
     const item = byId.get(layer.id)!;
     return item.layer === layer ? item : { ...item, layer };

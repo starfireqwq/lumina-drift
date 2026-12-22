@@ -44,7 +44,8 @@ import type { CroppedLayerPixels } from './LayerManager';
 import { luminaToPsdAdjustment, psdIsolatedGroupIds } from './psdAdjustmentMapping';
 import { compositeCroppedLayers } from './psdTileComposite';
 import { exportPhotoshopPsdFromTiles, mapHexToPsdLayerColor, mapToPsdBlendMode } from './psdTileExporter';
-import { mapPsdEffects } from './psdLayerEffects';
+import { documentLightAngle } from './layerStyles';
+import { mapPsdEffects, psdBakedEffects } from './psdLayerEffects';
 import {
   binarizeLineArt,
   cropAndScaleCanvas,
@@ -245,7 +246,7 @@ function bakeCroppedLayerEffects(
     const offset = ((y + crop.top - top) * w + crop.left - left) * 4;
     data.set(crop.data.subarray(start, start + crop.width * 4), offset);
   }
-  return { left, top, right, bottom, width: w, height: h, data: applyLayerEffectsToRgba(data, w, h, effects) };
+  return { left, top, right, bottom, width: w, height: h, data: applyLayerEffectsToRgba(data, w, h, effects, { x: left, y: top, canvasWidth: width, canvasHeight: height }) };
 }
 
 interface KraTrackPlan {
@@ -2012,7 +2013,8 @@ export class ExportEngine {
   ): Promise<Blob> {
     const { icc } = options;
     if (icc && !canEmbedIccInRgbImage(icc.bytes)) throw new Error('icc_not_rgb');
-    layerItems = await layeredFileItems(layerItems, width, height);
+    layerItems = await layeredFileItems(layerItems, width, height, psdBakedEffects);
+    const light = documentLightAngle(layerItems.map(({ layer }) => layer));
     const compositeCanvas = this.compositeLayers(layerItems, width, height, bgColor);
     const tree = new LayerTree(itemsWithFolderBorders(layerItems));
     const isolatedGroups = psdIsolatedGroupIds(layerItems.map((i) => i.layer));
@@ -2021,7 +2023,7 @@ export class ExportEngine {
     const toPsd = (item: LayerCanvasItem): PsdLayer | null => {
       const isGroup = tree.isGroup(item);
       const blend = mapToPsdBlendMode(item.layer.blendMode);
-      const psdEffects = mapPsdEffects(item.layer.meta?.effects);
+      const psdEffects = mapPsdEffects(item.layer.meta?.effects, light);
       const layerColor = mapHexToPsdLayerColor(item.layer.meta?.paletteColor);
       const layer: PsdLayer = {
         name: item.layer.name,
@@ -2042,11 +2044,8 @@ export class ExportEngine {
         const adjustment = normalizeAdjustment(item.layer.meta?.adjustment);
         return adjustment ? { ...layer, adjustment: luminaToPsdAdjustment(adjustment).adjustment } : null;
       }
-      const fx = item.layer.meta?.effects;
-      // Photoshop has no native watercolor border effect, so bake watercolor border into layer pixels while keeping other PSD effects live
-      const layerCanvas = fx?.enabled && fx.border?.enabled && fx.border.mode === 'watercolor'
-        ? applyLayerEffectsToCanvas(item.canvas, { enabled: true, border: fx.border })
-        : item.canvas;
+      // What a PSD cannot hold is worked into the pixels; the other effects stay editable
+      const layerCanvas = applyLayerEffectsToCanvas(item.canvas, psdBakedEffects(item.layer.meta?.effects));
       return { ...layer, canvas: layerCanvas, top: 0, left: 0, bottom: height, right: width };
     };
     const childrenOf = (parentId: string | null): PsdLayer[] =>
@@ -2057,7 +2056,7 @@ export class ExportEngine {
       height,
       canvas: compositeCanvas,
       children: childrenOf(null),
-      ...(icc ? { imageResources: { iccProfile: icc.bytes } } : {}),
+      imageResources: { globalAngle: light, ...(icc ? { iccProfile: icc.bytes } : {}) },
     };
 
     try {

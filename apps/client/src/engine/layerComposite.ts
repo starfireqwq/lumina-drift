@@ -121,6 +121,7 @@ function adjustmentBaseCanvas(tree: LayerTree, item: LayerCanvasItem, width: num
 export function applyLayerEffectsToCanvas(
   source: HTMLCanvasElement,
   effects: LayerEffectsMeta | null | undefined,
+  region?: CompositeRegion,
 ): HTMLCanvasElement {
   const { width, height } = source;
   if (!hasActiveLayerEffects(effects) || !effects || width <= 0 || height <= 0) return source;
@@ -131,7 +132,9 @@ export function applyLayerEffectsToCanvas(
   if (!ctx) return source;
   ctx.drawImage(source, 0, 0);
   const img = ctx.getImageData(0, 0, width, height);
-  const styled = applyLayerEffectsToRgba(img.data, width, height, effects);
+  const styled = applyLayerEffectsToRgba(img.data, width, height, effects, {
+    x: region?.x ?? 0, y: region?.y ?? 0, canvasWidth: region?.documentWidth ?? width, canvasHeight: region?.documentHeight ?? height,
+  });
   img.data.set(styled);
   ctx.putImageData(img, 0, 0);
   return out;
@@ -259,7 +262,7 @@ export class LayerTree {
       result = out;
     }
     if (!opts?.skipEffects && hasActiveLayerEffects(item.layer.meta?.effects)) {
-      result = applyLayerEffectsToCanvas(result, item.layer.meta!.effects);
+      result = applyLayerEffectsToCanvas(result, item.layer.meta!.effects, this.region);
     }
     return result;
   }
@@ -457,8 +460,8 @@ function applyClip(
   ctx.restore();
 }
 
-function applyEffects(source: HTMLCanvasElement, item: LayerCanvasItem): HTMLCanvasElement {
-  const styled = applyLayerEffectsToCanvas(source, item.layer.meta?.effects);
+function applyEffects(source: HTMLCanvasElement, item: LayerCanvasItem, region?: CompositeRegion): HTMLCanvasElement {
+  const styled = applyLayerEffectsToCanvas(source, item.layer.meta?.effects, region);
   if (styled !== source) source.width = source.height = 0;
   return styled;
 }
@@ -476,7 +479,7 @@ function isolatedGroupCanvas(
   if (group.mask?.enabled) masks.unshift(group.mask);
   applyMasks(ctx, tree, masks);
   applyClip(ctx, tree, group, samples, boundary);
-  return applyEffects(body, group);
+  return applyEffects(body, group, tree.region);
 }
 
 /** Render pass-through folders in the current scope and isolate styled folders as one source. */
@@ -529,7 +532,7 @@ function drawLayerList(
           drawTransformed(localCtx, tree, item, colored);
           applyMasks(localCtx, tree, outerMasks);
           applyClip(localCtx, tree, item, samples, boundary);
-          const styled = applyEffects(local, item);
+          const styled = applyEffects(local, item, tree.region);
           ctx.drawImage(styled, 0, 0);
           styled.width = styled.height = 0;
         } else {

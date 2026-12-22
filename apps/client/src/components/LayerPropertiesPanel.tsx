@@ -1,31 +1,22 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { ChevronDown, ChevronRight, Eye, EyeOff, Grip, Plus, RotateCcw, Sliders, Sparkles, Trash2 } from 'lucide-react';
+import { Eye, EyeOff, Grip, Plus, Sliders, Sparkles, Trash2 } from 'lucide-react';
 import {
-  createDefaultLayerEffects,
-  DEFAULT_LAYER_BORDER_EFFECT,
-  DEFAULT_LAYER_COLOR_OVERLAY_EFFECT,
-  DEFAULT_LAYER_DROP_SHADOW_EFFECT,
-  DEFAULT_LAYER_OUTER_GLOW_EFFECT,
   defaultFilterMaskParams,
   FILTER_MASK_PARAMS,
   filterMaskParam,
   hasActiveLayerEffects,
-  normalizeHexColor,
   normalizeLayerEffectsMeta,
   normalizeLayerFilterMasks,
   type FilterMaskKind,
-  type LayerBorderEffect,
-  type LayerColorOverlayEffect,
-  type LayerDropShadowEffect,
-  type LayerEffectOverlayBlendMode,
   type LayerEffectsMeta,
   type LayerFilterMask,
   type LayerModel,
-  type LayerOuterGlowEffect,
 } from '@atelier/shared';
 import type { Translations } from '../locales';
 import { atelierConfirm } from './atelierDialogStore';
 import { FILTER_MASK_KINDS, filterMaskParamLabel } from './filterMaskControls';
+import { LayerStylesSection, MiniSlider } from './LayerStylesSection';
+import { fullLayerEffects, savedLayerEffects, withLightAngle, type FullLayerEffects } from '../engine/layerStyles';
 
 type PropertyTab = 'border' | 'screentone' | 'filterMask';
 
@@ -38,6 +29,12 @@ interface LayerPropertiesPanelProps {
   onPreviewLayerEffects?: (layerId: string, effects: LayerEffectsMeta | null) => void;
   onBakeScreentone?: (layerId: string, opts: { density: number; angleRad: number; dotScale: number }) => void;
   onOpenFilterMaskModal?: (layerId: string) => void;
+  /** The light the effects of the canvas share, and turning it for every layer that follows it */
+  light: number;
+  onTurnLight?: (angle: number, commit: boolean) => void;
+  /** How many layers a style goes to when it is pasted, and putting it on them (null: no style) */
+  styleTargetCount: number;
+  onApplyLayerStyle?: (effects: LayerEffectsMeta | null) => void;
 }
 
 type MetaPatch = Pick<NonNullable<LayerModel['meta']>, 'effects' | 'filterMasks'>;
@@ -45,66 +42,6 @@ type PropsPatch = Partial<Pick<LayerModel, 'screentoneEnabled' | 'screentoneLpi'
 interface PendingEdit { layer: LayerModel; props: PropsPatch; meta: MetaPatch }
 /** A slider being dragged saves this often, and once more when it is let go */
 const SAVE_EVERY_MS = 120;
-
-function hydrateEffects(raw: LayerEffectsMeta | null | undefined): LayerEffectsMeta {
-  const norm = normalizeLayerEffectsMeta(raw);
-  const def = createDefaultLayerEffects();
-  if (!norm) return { ...def, enabled: false };
-  return {
-    enabled: norm.enabled,
-    border: { ...DEFAULT_LAYER_BORDER_EFFECT, ...(norm.border ?? {}) },
-    dropShadow: { ...DEFAULT_LAYER_DROP_SHADOW_EFFECT, ...(norm.dropShadow ?? {}) },
-    outerGlow: { ...DEFAULT_LAYER_OUTER_GLOW_EFFECT, ...(norm.outerGlow ?? {}) },
-    colorOverlay: { ...DEFAULT_LAYER_COLOR_OVERLAY_EFFECT, ...(norm.colorOverlay ?? {}) },
-  };
-}
-
-function MiniSlider({
-  label,
-  value,
-  min,
-  max,
-  step = 1,
-  suffix = '',
-  testId,
-  trackColor,
-  onChange,
-  onRelease,
-}: {
-  label: string;
-  value: number;
-  min: number;
-  max: number;
-  step?: number;
-  suffix?: string;
-  testId?: string;
-  trackColor?: string;
-  onChange: (next: number) => void;
-  onRelease?: () => void;
-}) {
-  return (
-    <label className="flex items-center gap-1.5 text-[10px] text-neutral-300">
-      <span className="w-14 shrink-0 truncate">{label}</span>
-      <input
-        type="range"
-        min={min}
-        max={max}
-        step={step}
-        value={value}
-        data-testid={testId}
-        onChange={(e) => onChange(Number(e.target.value))}
-        onPointerUp={onRelease}
-        onKeyUp={onRelease}
-        data-opacity-track={trackColor}
-        style={trackColor ? { ['--op-color' as string]: trackColor } : undefined}
-        className={trackColor ? 'atelier-opacity-range min-w-0 flex-1' : 'h-1.5 min-w-0 flex-1 accent-indigo-500'}
-      />
-      <span className="w-9 shrink-0 text-right font-mono text-[10px] tabular-nums text-neutral-400">
-        {Math.round(value * 10) / 10}{suffix}
-      </span>
-    </label>
-  );
-}
 
 export const LayerPropertiesPanel: React.FC<LayerPropertiesPanelProps> = ({
   layer: savedLayer,
@@ -115,9 +52,12 @@ export const LayerPropertiesPanel: React.FC<LayerPropertiesPanelProps> = ({
   onPreviewLayerEffects,
   onBakeScreentone,
   onOpenFilterMaskModal,
+  light,
+  onTurnLight,
+  styleTargetCount,
+  onApplyLayerStyle,
 }) => {
   const [activeTab, setActiveTab] = useState<PropertyTab>('border');
-  const [showMoreFx, setShowMoreFx] = useState(false);
   const [newFilterKind, setNewFilterKind] = useState<FilterMaskKind>('gaussian');
 
   // Edits not saved yet: shown at once, so the next edit starts from them and not from the last saved copy
@@ -135,6 +75,10 @@ export const LayerPropertiesPanel: React.FC<LayerPropertiesPanelProps> = ({
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   /** The effects being dragged, not saved yet: the canvas shows them as a preview */
   const previewingRef = useRef<{ layer: LayerModel; effects: LayerEffectsMeta } | null>(null);
+  /** The shared light while it is turned */
+  const turningRef = useRef<number | null>(null);
+  const turnLightRef = useRef(onTurnLight);
+  turnLightRef.current = onTurnLight;
   const savesRef = useRef(0);
 
   const flush = useCallback(() => {
@@ -171,23 +115,26 @@ export const LayerPropertiesPanel: React.FC<LayerPropertiesPanelProps> = ({
     if (preview) {
       pendingRef.current = {
         layer: preview.layer, props: { ...pendingRef.current?.props },
-        meta: { ...pendingRef.current?.meta, effects: normalizeLayerEffectsMeta(preview.effects) },
+        meta: { ...pendingRef.current?.meta, effects: savedLayerEffects(preview.effects) },
       };
       previewRef.current?.(preview.layer.id, null);
     }
     flush();
+    const angle = turningRef.current;
+    turningRef.current = null;
+    if (angle !== null) turnLightRef.current?.(angle, true);
   }, [savedLayer?.id, flush]);
 
-  const draftRef = useRef<LayerEffectsMeta>(hydrateEffects(layer?.meta?.effects));
-  const [draft, setDraft] = useState<LayerEffectsMeta>(() => hydrateEffects(layer?.meta?.effects));
+  const [draft, setDraft] = useState<FullLayerEffects>(() => fullLayerEffects(layer?.meta?.effects));
+  const draftRef = useRef(draft);
 
   const unsupported = !layer || layer.layerType === 'mask' || layer.layerType === 'adjustment';
   const isGroup = layer?.layerType === 'group';
   const canEdit = Boolean(!disabled && !unsupported && layer && onUpdateLayerProps);
 
   useEffect(() => {
-    if (previewingRef.current) return; // a save arriving mid-drag must not pull the slider back
-    const next = hydrateEffects(layer?.meta?.effects);
+    if (previewingRef.current || turningRef.current !== null) return; // a save arriving mid-drag must not pull the slider back
+    const next = fullLayerEffects(layer?.meta?.effects);
     draftRef.current = next;
     setDraft(next);
   }, [layer?.id, layer?.meta?.effects]);
@@ -201,10 +148,10 @@ export const LayerPropertiesPanel: React.FC<LayerPropertiesPanelProps> = ({
     if (!layer || !onUpdateLayerProps) return;
     previewingRef.current = null;
     onPreviewLayerEffects?.(layer.id, null);
-    queue({}, { effects: normalizeLayerEffectsMeta(next) }, true);
+    queue({}, { effects: savedLayerEffects(next) }, true);
   };
 
-  const applyDraft = (next: LayerEffectsMeta, commitNow = false) => {
+  const applyDraft = (next: FullLayerEffects, commitNow = false) => {
     draftRef.current = next;
     setDraft(next);
     if (!layer) return;
@@ -215,41 +162,14 @@ export const LayerPropertiesPanel: React.FC<LayerPropertiesPanelProps> = ({
     }
   };
 
-  /** All effects can be off at once: turning one on again must not bring the others back */
-  const awake = (): LayerEffectsMeta => {
-    const cur = draftRef.current;
-    if (cur.enabled) return cur;
-    return {
-      enabled: false,
-      border: { ...DEFAULT_LAYER_BORDER_EFFECT, ...cur.border, enabled: false },
-      dropShadow: { ...DEFAULT_LAYER_DROP_SHADOW_EFFECT, ...cur.dropShadow, enabled: false },
-      outerGlow: { ...DEFAULT_LAYER_OUTER_GLOW_EFFECT, ...cur.outerGlow, enabled: false },
-      colorOverlay: { ...DEFAULT_LAYER_COLOR_OVERLAY_EFFECT, ...cur.colorOverlay, enabled: false },
-    };
-  };
-
-  const updateBorder = (patch: Partial<LayerBorderEffect>, commitNow = false) => {
-    const cur = awake();
-    const border: LayerBorderEffect = { ...DEFAULT_LAYER_BORDER_EFFECT, ...(cur.border ?? {}), ...patch };
-    applyDraft({ ...cur, enabled: border.enabled ? true : cur.enabled, border }, commitNow);
-  };
-
-  const updateShadow = (patch: Partial<LayerDropShadowEffect>, commitNow = false) => {
-    const cur = awake();
-    const dropShadow: LayerDropShadowEffect = { ...DEFAULT_LAYER_DROP_SHADOW_EFFECT, ...(cur.dropShadow ?? {}), ...patch };
-    applyDraft({ ...cur, enabled: dropShadow.enabled ? true : cur.enabled, dropShadow }, commitNow);
-  };
-
-  const updateGlow = (patch: Partial<LayerOuterGlowEffect>, commitNow = false) => {
-    const cur = awake();
-    const outerGlow: LayerOuterGlowEffect = { ...DEFAULT_LAYER_OUTER_GLOW_EFFECT, ...(cur.outerGlow ?? {}), ...patch };
-    applyDraft({ ...cur, enabled: outerGlow.enabled ? true : cur.enabled, outerGlow }, commitNow);
-  };
-
-  const updateOverlay = (patch: Partial<LayerColorOverlayEffect>, commitNow = false) => {
-    const cur = awake();
-    const colorOverlay: LayerColorOverlayEffect = { ...DEFAULT_LAYER_COLOR_OVERLAY_EFFECT, ...(cur.colorOverlay ?? {}), ...patch };
-    applyDraft({ ...cur, enabled: colorOverlay.enabled ? true : cur.enabled, colorOverlay }, commitNow);
+  const turnLight = (angle: number, commit: boolean) => {
+    const next = withLightAngle(draftRef.current, angle);
+    if (next) {
+      draftRef.current = next;
+      setDraft(next);
+    }
+    turningRef.current = commit ? null : angle;
+    onTurnLight?.(angle, commit);
   };
 
   const saveFilterMasks = (nextMasks: LayerFilterMask[]) => {
@@ -276,10 +196,6 @@ export const LayerPropertiesPanel: React.FC<LayerPropertiesPanelProps> = ({
     saveFilterMasks(filterMasks.filter((m) => m.id !== maskId));
   };
 
-  const border = draft.border ?? DEFAULT_LAYER_BORDER_EFFECT;
-  const shadow = draft.dropShadow ?? DEFAULT_LAYER_DROP_SHADOW_EFFECT;
-  const glow = draft.outerGlow ?? DEFAULT_LAYER_OUTER_GLOW_EFFECT;
-  const overlay = draft.colorOverlay ?? DEFAULT_LAYER_COLOR_OVERLAY_EFFECT;
   const fxLabels = t.layers.effects;
   const propLabels = t.layers.properties;
 
@@ -355,188 +271,12 @@ export const LayerPropertiesPanel: React.FC<LayerPropertiesPanelProps> = ({
       {!unsupported && layer && (
         <div onPointerUp={flush} onKeyUp={flush} className="min-h-0 flex-1 space-y-2 overflow-y-auto border-t border-neutral-800 px-2 py-2 text-[11px]">
           {activeTab === 'border' && (
-            <div data-testid="layer-properties-border-section" className="space-y-2">
-              <div className="flex items-center justify-between gap-2">
-                <label className="flex items-center gap-1.5 font-medium text-neutral-200">
-                  <input
-                    type="checkbox"
-                    disabled={!canEdit}
-                    data-testid="layer-effect-border-enable"
-                    checked={Boolean(draft.enabled && border.enabled)}
-                    onChange={(e) => updateBorder({ enabled: e.target.checked }, true)}
-                    className="accent-indigo-500"
-                  />
-                  <span>{fxLabels.border}</span>
-                </label>
-                <div className="flex items-center gap-1.5">
-                  <input
-                    type="color"
-                    disabled={!canEdit}
-                    aria-label={fxLabels.color}
-                    value={normalizeHexColor(border.color) ?? '#ffffff'}
-                    onChange={(e) => updateBorder({ color: e.target.value, enabled: true }, false)}
-                    onBlur={() => commitEffects(draftRef.current)}
-                    className="h-5 w-7 cursor-pointer rounded border border-neutral-600 bg-transparent"
-                  />
-                  <button
-                    type="button"
-                    disabled={!canEdit}
-                    title={fxLabels.reset}
-                    onClick={() => applyDraft({ ...createDefaultLayerEffects(), enabled: false }, true)}
-                    className="rounded p-1 text-neutral-400 hover:bg-neutral-800 hover:text-neutral-200 disabled:opacity-40"
-                  >
-                    <RotateCcw className="h-3 w-3" />
-                  </button>
-                </div>
-              </div>
-
-              {draft.enabled && border.enabled && (
-                <div className="space-y-1.5 pl-1">
-                  <MiniSlider
-                    label={fxLabels.width}
-                    value={border.width}
-                    min={1}
-                    max={40}
-                    step={1}
-                    suffix="px"
-                    testId="layer-effect-border-width"
-                    onChange={(width) => updateBorder({ width })}
-                    onRelease={() => commitEffects(draftRef.current)}
-                  />
-                  <MiniSlider
-                    label={fxLabels.opacity}
-                    value={Math.round(border.opacity * 100)} trackColor={border.color}
-                    min={0}
-                    max={100}
-                    step={1}
-                    suffix="%"
-                    onChange={(pct) => updateBorder({ opacity: pct / 100 })}
-                    onRelease={() => commitEffects(draftRef.current)}
-                  />
-                  {isGroup && (
-                    <div role="radiogroup" aria-label={propLabels.folderBorder} data-testid="layer-folder-border-scope" className="flex items-center gap-1 text-[10px]">
-                      {(['outline', 'each'] as const).map((scope) => (
-                        <button key={scope} type="button" role="radio" disabled={!canEdit} aria-checked={(border.scope ?? 'outline') === scope}
-                          data-testid={`layer-folder-border-${scope}`}
-                          title={scope === 'outline' ? propLabels.folderBorderOutlineHint : propLabels.folderBorderEachHint}
-                          onClick={() => updateBorder({ scope }, true)}
-                          className={`min-w-0 flex-1 truncate rounded px-1 py-0.5 transition ${(border.scope ?? 'outline') === scope
-                            ? 'bg-indigo-600 text-white' : 'bg-neutral-800 text-neutral-400 hover:text-neutral-200'}`}>
-                          {scope === 'outline' ? propLabels.folderBorderOutline : propLabels.folderBorderEach}
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                  <div className="flex items-center gap-1 text-[10px]">
-                    {(['edge', 'watercolor'] as const).map((m) => (
-                      <button
-                        key={m}
-                        type="button"
-                        disabled={!canEdit}
-                        onClick={() => updateBorder({ mode: m }, true)}
-                        className={`flex-1 rounded py-0.5 transition ${
-                          border.mode === m ? 'bg-indigo-600 text-white' : 'bg-neutral-800 text-neutral-400 hover:text-neutral-200'
-                        }`}
-                      >
-                        {m === 'edge' ? fxLabels.borderEdge : fxLabels.borderWatercolor}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              {/* Collapsible Extra Layer Fx (Drop Shadow / Outer Glow / Color Overlay) */}
-              <div className="border-t border-neutral-800/80 pt-1.5">
-                <button
-                  type="button"
-                  onClick={() => setShowMoreFx((v) => !v)}
-                  className="flex w-full items-center justify-between text-[10px] text-neutral-400 hover:text-neutral-200"
-                >
-                  <span>{propLabels.moreEffects}</span>
-                  {showMoreFx ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
-                </button>
-                {showMoreFx && (
-                  <div className="mt-1.5 space-y-2">
-                    {/* Drop Shadow */}
-                    <div className="space-y-1 rounded bg-neutral-900/70 p-1.5">
-                      <div className="flex items-center justify-between">
-                        <label className="flex items-center gap-1.5 text-[10px] text-neutral-200">
-                          <input type="checkbox" disabled={!canEdit} checked={Boolean(draft.enabled && shadow.enabled)}
-                            onChange={(e) => updateShadow({ enabled: e.target.checked }, true)} className="accent-indigo-500" />
-                          <span>{fxLabels.dropShadow}</span>
-                        </label>
-                        <input type="color" disabled={!canEdit} value={normalizeHexColor(shadow.color) ?? '#000000'}
-                          onChange={(e) => updateShadow({ color: e.target.value, enabled: true }, false)}
-                          onBlur={() => commitEffects(draftRef.current)} className="h-4 w-6 rounded border border-neutral-600 bg-transparent" />
-                      </div>
-                      {draft.enabled && shadow.enabled && (
-                        <>
-                          <MiniSlider label={fxLabels.offsetX} value={shadow.offsetX} min={-48} max={48} suffix="px"
-                            onChange={(offsetX) => updateShadow({ offsetX })} onRelease={() => commitEffects(draftRef.current)} />
-                          <MiniSlider label={fxLabels.offsetY} value={shadow.offsetY} min={-48} max={48} suffix="px"
-                            onChange={(offsetY) => updateShadow({ offsetY })} onRelease={() => commitEffects(draftRef.current)} />
-                          <MiniSlider label={fxLabels.blur} value={shadow.blur} min={0} max={32} suffix="px"
-                            onChange={(blur) => updateShadow({ blur })} onRelease={() => commitEffects(draftRef.current)} />
-                          <MiniSlider label={fxLabels.opacity} value={Math.round(shadow.opacity * 100)} trackColor={shadow.color} min={0} max={100} suffix="%"
-                            onChange={(pct) => updateShadow({ opacity: pct / 100 })} onRelease={() => commitEffects(draftRef.current)} />
-                        </>
-                      )}
-                    </div>
-                    {/* Outer Glow */}
-                    <div className="space-y-1 rounded bg-neutral-900/70 p-1.5">
-                      <div className="flex items-center justify-between">
-                        <label className="flex items-center gap-1.5 text-[10px] text-neutral-200">
-                          <input type="checkbox" disabled={!canEdit} checked={Boolean(draft.enabled && glow.enabled)}
-                            onChange={(e) => updateGlow({ enabled: e.target.checked }, true)} className="accent-indigo-500" />
-                          <span>{fxLabels.outerGlow}</span>
-                        </label>
-                        <input type="color" disabled={!canEdit} value={normalizeHexColor(glow.color) ?? '#7dd3fc'}
-                          onChange={(e) => updateGlow({ color: e.target.value, enabled: true }, false)}
-                          onBlur={() => commitEffects(draftRef.current)} className="h-4 w-6 rounded border border-neutral-600 bg-transparent" />
-                      </div>
-                      {draft.enabled && glow.enabled && (
-                        <>
-                          <MiniSlider label={fxLabels.radius} value={glow.radius} min={1} max={32} suffix="px"
-                            onChange={(radius) => updateGlow({ radius })} onRelease={() => commitEffects(draftRef.current)} />
-                          <MiniSlider label={fxLabels.opacity} value={Math.round(glow.opacity * 100)} trackColor={glow.color} min={0} max={100} suffix="%"
-                            onChange={(pct) => updateGlow({ opacity: pct / 100 })} onRelease={() => commitEffects(draftRef.current)} />
-                        </>
-                      )}
-                    </div>
-                    {/* Color Overlay */}
-                    <div className="space-y-1 rounded bg-neutral-900/70 p-1.5">
-                      <div className="flex items-center justify-between">
-                        <label className="flex items-center gap-1.5 text-[10px] text-neutral-200">
-                          <input type="checkbox" disabled={!canEdit} checked={Boolean(draft.enabled && overlay.enabled)}
-                            onChange={(e) => updateOverlay({ enabled: e.target.checked }, true)} className="accent-indigo-500" />
-                          <span>{fxLabels.colorOverlay}</span>
-                        </label>
-                        <input type="color" disabled={!canEdit} value={normalizeHexColor(overlay.color) ?? '#6366f1'}
-                          onChange={(e) => updateOverlay({ color: e.target.value, enabled: true }, false)}
-                          onBlur={() => commitEffects(draftRef.current)} className="h-4 w-6 rounded border border-neutral-600 bg-transparent" />
-                      </div>
-                      {draft.enabled && overlay.enabled && (
-                        <>
-                          <MiniSlider label={fxLabels.opacity} value={Math.round(overlay.opacity * 100)} trackColor={overlay.color} min={0} max={100} suffix="%"
-                            onChange={(pct) => updateOverlay({ opacity: pct / 100 })} onRelease={() => commitEffects(draftRef.current)} />
-                          <select
-                            disabled={!canEdit}
-                            value={overlay.blendMode}
-                            onChange={(e) => updateOverlay({ blendMode: e.target.value as LayerEffectOverlayBlendMode }, true)}
-                            className="w-full rounded border border-neutral-700 bg-neutral-950 px-1.5 py-0.5 text-[10px] text-neutral-200"
-                          >
-                            <option value="normal">{fxLabels.blendNormal}</option>
-                            <option value="multiply">{fxLabels.blendMultiply}</option>
-                            <option value="screen">{fxLabels.blendScreen}</option>
-                            <option value="overlay">{fxLabels.blendOverlay}</option>
-                          </select>
-                        </>
-                      )}
-                    </div>
-                  </div>
-                )}
-              </div>
-            </div>
+            <LayerStylesSection draft={draft} canEdit={canEdit} isGroup={Boolean(isGroup)} t={t} light={light} targetCount={styleTargetCount}
+              onChange={applyDraft}
+              onCommit={() => { if (previewingRef.current) commitEffects(draftRef.current); }}
+              onLight={turnLight}
+              onReset={() => applyDraft(fullLayerEffects(null), true)}
+              onApplyStyle={(effects) => { flush(); onApplyLayerStyle?.(effects); }} />
           )}
 
           {activeTab === 'screentone' && (

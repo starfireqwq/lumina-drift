@@ -22,6 +22,7 @@ import {
 } from '@atelier/shared';
 import type { AdjustmentKind, LayerColorMeta, LayerEffectsMeta, LayerRulerMeta, PaletteColorDisplayMode } from '@atelier/shared';
 import { RulerManager } from '../engine/RulerManager';
+import { copiedLayerStyle } from '../engine/layerStyles';
 import { FolderAccessPanel } from './FolderAccessPanel';
 import type { FolderAccess } from './workspace/useFolderAccess';
 import {
@@ -380,6 +381,8 @@ interface LayerPanelProps {
   /** 複製圖層 / 貼上圖層 (the copy works across canvases in this tab) */
   onCopyLayers?: (layerIds: string[]) => void;
   onPasteLayers?: () => void;
+  /** Puts the copied style on these layers */
+  onPasteLayerStyle?: (layerIds: string[], effects: LayerEffectsMeta) => void;
   onDuplicateLayers?: (layerIds: string[]) => void;
   /** Image files dropped on the list: each becomes a new layer at that spot */
   onImportImages?: (dropped: DroppedImages, target: ImageDropTarget) => void;
@@ -715,6 +718,7 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
   onGroupLayers,
   onCopyLayers,
   onPasteLayers,
+  onPasteLayerStyle,
   onDuplicateLayers,
   onImportImages,
   keepLayerClipboard,
@@ -2693,6 +2697,12 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
               if (onDuplicateLayers) onDuplicateLayers(ids);
               else { onCopyLayers?.(ids); onPasteLayers?.(); }
             })} />}
+            {hasActiveLayerEffects(layer.meta?.effects) && <MenuItem testId="layer-menu-copy-style" label={t.layers.effects.copyStyle} onClick={close(() => copiedLayerStyle.set(layer.meta?.effects ?? null))} />}
+            {onPasteLayerStyle && copiedLayerStyle.get() && layer.layerType !== 'mask' && layer.layerType !== 'adjustment' && (
+              <MenuItem testId="layer-menu-paste-style" disabledReason={groupBlocked}
+                label={ids.length > 1 ? t.layers.effects.pasteStyleMany.replace('{count}', String(ids.length)) : t.layers.effects.pasteStyle}
+                onClick={close(() => { const style = copiedLayerStyle.get(); if (style) onPasteLayerStyle(ids, style); })} />
+            )}
             {onToggleKeepLayerClipboard && <MenuItem label={`${keepLayerClipboard ? '✓ ' : ''}${t.layers.keepClipboard}`} hint="~5MB" onClick={close(onToggleKeepLayerClipboard)} />}
             {/* Only in a Socket.IO room or a live P2P room: a solo offline canvas has no chat to send to */}
             {isMultiplayerOrP2P && onSendLayersToChat && layer.layerType !== 'adjustment' && (

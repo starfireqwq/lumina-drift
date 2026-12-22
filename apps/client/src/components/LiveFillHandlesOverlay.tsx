@@ -74,7 +74,7 @@ export const LiveFillHandlesOverlay: React.FC<LiveFillHandlesOverlayProps> = ({
     return (
       <svg
         data-testid="live-fill-handles"
-        className="pointer-events-none fixed inset-0 z-30 h-full w-full overflow-visible"
+        className="pointer-events-none absolute inset-0 z-30 h-full w-full overflow-visible"
       >
         <ellipse
           cx={cScreen.x}
@@ -152,7 +152,7 @@ export const LiveFillHandlesOverlay: React.FC<LiveFillHandlesOverlayProps> = ({
     return (
       <svg
         data-testid="live-fill-handles"
-        className="pointer-events-none fixed inset-0 z-30 h-full w-full overflow-visible"
+        className="pointer-events-none absolute inset-0 z-30 h-full w-full overflow-visible"
       >
         {clearR > 1 && (
           <circle cx={cScreen.x} cy={cScreen.y} r={screenClearR} fill="none" stroke="#38bdf8" strokeWidth={1.2} strokeDasharray="4 4" />
@@ -233,7 +233,7 @@ export const LiveFillHandlesOverlay: React.FC<LiveFillHandlesOverlayProps> = ({
   return (
     <svg
       data-testid="live-fill-handles"
-      className="pointer-events-none fixed inset-0 z-30 h-full w-full overflow-visible"
+      className="pointer-events-none absolute inset-0 z-30 h-full w-full overflow-visible"
     >
       <line x1={p0.x} y1={p0.y} x2={p1.x} y2={p1.y} stroke="#f59e0b" strokeWidth={1.8} strokeDasharray="5 4" />
       <circle

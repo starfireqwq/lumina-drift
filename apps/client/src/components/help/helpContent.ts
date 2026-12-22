@@ -61,6 +61,12 @@ export function getLayerSearchHelpTopic(t: Translations): HelpTopic {
   };
 }
 
+export function getLayerStylesHelpTopic(t: Translations): HelpTopic {
+  const { effects } = t.layers;
+  const { summary, keywords, ...steps } = effects.help;
+  return { id: 'layer-styles', category: 'layers', title: effects.title, summary, steps: Object.values(steps), keywords: keywords.split(' ') };
+}
+
 export function getMirrorViewHelpTopic(t: Translations): HelpTopic {
   const m = t.mirrorView;
   return {
@@ -1105,7 +1111,7 @@ export function getHelpTopics(t: Translations): HelpTopic[] {
         .replaceAll('{colorDropSettings}', t.colorDrop.settingsTitle),
     })),
     getAdjustmentHelpTopic(t), getAutoActionsHelpTopic(t), getSoftProofHelpTopic(t), getKraExportHelpTopic(t),
-    getLayerSearchHelpTopic(t), getMirrorViewHelpTopic(t), getHistoryHelpTopic(t), getWorkspacePresetsHelpTopic(t),
+    getLayerSearchHelpTopic(t), getLayerStylesHelpTopic(t), getMirrorViewHelpTopic(t), getHistoryHelpTopic(t), getWorkspacePresetsHelpTopic(t),
     getStrokeTaperHelpTopic(t), getPaperTextureHelpTopic(t), getGamutMaskHelpTopic(t), getFilterCompareHelpTopic(t),
     getExportProtectHelpTopic(t), getRamProxyHelpTopic(t), getOutOfPegsHelpTopic(t), getFastFlipHelpTopic(t),
     getVectorCleanupHelpTopic(t),

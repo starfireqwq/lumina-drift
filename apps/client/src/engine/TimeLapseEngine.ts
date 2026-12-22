@@ -709,7 +709,7 @@ export class TimeLapseEngine {
     const useFinal = this.forceFinalVisibility || (this.ops.length > 0 && this.currentOpIndex >= this.ops.length);
     // Filter masks come with the finished picture: working them out on every replayed frame would stall it
     const activeLayers = baseScaled.map((base) => {
-      const layer = useFinal ? withScaledFilterMasks(base, this.workScale) : withoutFilterMasks(base);
+      const layer = useFinal ? withScaledFilterMasks(base, this.workScale) : withScaledFilterMasks(withoutFilterMasks(base), this.workScale);
       const target = useFinal ? this.finalLayerState.get(layer.id) : this.replayLayerState.get(layer.id);
       if (!target) return layer;
       const isVisible = !useFinal && this.legacyRevealedIds.has(layer.id) ? true : target.isVisible;

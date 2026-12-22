@@ -117,6 +117,8 @@ import {
   type ViewportCameraState,
   withFolderBorders,
   hasActiveLayerEffects,
+  normalizeLayerEffectsMeta,
+  type LayerEffectsMeta,
 } from '@atelier/shared';
 import { adjustmentParamsKey, buildAdjustmentEditUndo, buildAdjustmentKeysUndo, nextAdjustmentLayerName } from './workspace/adjustmentEditing';
 import { autoActionRecorder, AutoActionStepError, type AutoActionErrorCode } from '../engine/ActionRecorder';
@@ -224,6 +226,7 @@ import { ToolRail } from './workspace/ToolRail';
 import { BrushSideSliders, MobileBrushSliders } from './workspace/BrushSideSliders';
 import { BezierMode, SelectionMode, ToolOptionsBar } from './workspace/ToolOptionsBar';
 import { LayerPropertiesDock } from './LayerPropertiesDock';
+import { layerGradientEdit, sharedLightAngle, withLightAngle, type GradientEdit } from '../engine/layerStyles';
 import { LayerMetaEdits } from '../utils/layerMetaEdits';
 import { layerPropsChange, resolveLayerProps } from '../engine/layerEditHistory';
 import { useLayerEditHistory } from './workspace/useLayerEditHistory';
@@ -496,6 +499,12 @@ function ConditionalViewportConsumer({
   return <>{children(vp)}</>;
 }
 
+/** The ends of the gradient of the layer whose settings are open */
+function LayerGradientHandles({ children }: { children: (edit: GradientEdit) => React.ReactNode }) {
+  const edit = useSyncExternalStore(layerGradientEdit.subscribe, layerGradientEdit.get);
+  return edit ? <>{children(edit)}</> : null;
+}
+
 // Opened rarely and heavy (WebGL filter editors, brush packs, timeline, modals): loaded on first use
 const SplitLayerByColorModal = lazy(() => import('./SplitLayerByColorModal').then((m) => ({ default: m.SplitLayerByColorModal })));
 const ColorizeMaskModal = lazy(() => import('./ColorizeMaskModal').then((m) => ({ default: m.ColorizeMaskModal })));
@@ -514,6 +523,7 @@ const KeyframeTransformOverlay = lazy(() => import('./KeyframeTransformOverlay')
 const QuickShapeEditOverlay = lazy(() => import('./QuickShapeEditOverlay').then((m) => ({ default: m.QuickShapeEditOverlay })));
 const KeyframeMotionPathOverlay = lazy(() => import('./KeyframeMotionPathOverlay').then((m) => ({ default: m.KeyframeMotionPathOverlay })));
 const MeshWarpOverlay = lazy(() => import('./MeshWarpOverlay').then((m) => ({ default: m.MeshWarpOverlay })));
+const LayerGradientHandlesOverlay = lazy(() => import('./LayerGradientHandlesOverlay').then((m) => ({ default: m.LayerGradientHandlesOverlay })));
 const LiveFillHandlesOverlay = lazy(() => import('./LiveFillHandlesOverlay').then((m) => ({ default: m.LiveFillHandlesOverlay })));
 const PuppetWarpOverlay = lazy(() => import('./PuppetWarpOverlay').then((m) => ({ default: m.PuppetWarpOverlay })));
 const TextCanvasEditor = lazy(() => import('./TextCanvasEditor').then((m) => ({ default: m.TextCanvasEditor })));
@@ -8698,6 +8708,32 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     canMergeLayer,
     (layer) => Boolean(layerManagerRef.current?.getLayerItem(layer.id) && (layer.layerType !== 'vector' || vectorEngineRef.current)));
 
+  /** Puts a whole style on several layers; the shared light of the canvas stays as it is */
+  const applyLayerStyle = asOneStep(async (ids: readonly string[], effects: LayerEffectsMeta | null) => {
+    const live = layersRef.current;
+    const targets = live.filter((l) => ids.includes(l.id) && l.layerType !== 'mask' && l.layerType !== 'adjustment' && canManageLayer(l));
+    if (!targets.length) {
+      warn(t.layers.effects.styleNoTarget);
+      return;
+    }
+    const light = sharedLightAngle(live);
+    const styled = effects && normalizeLayerEffectsMeta((light !== null && withLightAngle(effects, light)) || effects);
+    await Promise.all(targets.map((l) => updateLayerPropsFromPanel(l.id, { meta: { ...(l.meta ?? {}), effects: styled } })));
+  });
+
+  /** Turns the light every effect that follows it is drawn with */
+  const saveLayerLight = asOneStep(async (lit: ReadonlyArray<readonly [LayerModel, LayerEffectsMeta]>) => {
+    await Promise.all(lit.map(([l, effects]) => updateLayerPropsFromPanel(l.id, { meta: { ...(l.meta ?? {}), effects } })));
+  });
+  const turnLayerLight = (angle: number, commit: boolean) => {
+    const lit = layersRef.current.flatMap((l) => {
+      const next = l.meta?.effects && canManageLayer(l) ? withLightAngle(l.meta.effects, angle) : null;
+      return next ? [[l, next] as const] : [];
+    });
+    layerManagerRef.current?.setLayerEffectsPreviews(lit.map(([l, effects]) => [l.id, commit ? null : effects] as const));
+    if (commit) void saveLayerLight(lit.filter(([l, effects]) => JSON.stringify(l.meta?.effects) !== JSON.stringify(effects)));
+  };
+
   const mergeLayersFromUser = (ids: string[]) => {
     if (autoActionBusyRef.current || canvasBusyLock.isLocked()) return;
     void queueHistoryAction(async () => {
@@ -10345,6 +10381,9 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
           onPreviewLayerEffects={(layerId, effects) => layerManagerRef.current?.setLayerEffectsPreview(layerId, effects)}
           onBakeScreentone={(layerId, params) => handleBakeScreentone(layerId, params)}
           onEditAdjustmentLayer={(id) => openAdjustmentDialog(id, dialogPopoutWindow())}
+          selectedLayerIds={selectedLayerIds}
+          onTurnLight={turnLayerLight}
+          onApplyLayerStyle={(ids, effects) => void applyLayerStyle(ids, effects)}
         />
       ),
     },
@@ -10413,6 +10452,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
           onSelectedLayerIdsChange={setSelectedLayerIds}
           onGroupLayers={(ids) => { if (!autoActionBusyRef.current && !canvasBusyLock.isLocked()) void trackAutoActionEdit(groupLayers(ids)); }}
           onCopyLayers={copyLayers}
+          onPasteLayerStyle={(ids, effects) => void applyLayerStyle(ids, effects)}
           onPasteLayers={() => { if (!canvasBusyLock.isLocked()) void pasteLayers(); }}
           onDuplicateLayers={duplicateLayersFromUser}
           onImportImages={(dropped, target) => { if (!autoActionBusyRef.current && !canvasBusyLock.isLocked()) void trackAutoActionEdit(importImages(dropped, { target })); }}
@@ -11626,6 +11666,25 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                     </Suspense>
                   )}
                 </ConditionalViewportConsumer>
+              )}
+              {canvas && (
+                <LayerGradientHandles>
+                  {(edit) => (
+                    <ConditionalViewportConsumer active subscribe={subscribeViewport} getSnapshot={getViewportSnapshot}>
+                      {() => (
+                        <Suspense fallback={null}>
+                          <LayerGradientHandlesOverlay
+                            edit={edit}
+                            canvasWidth={canvas.width}
+                            canvasHeight={canvas.height}
+                            canvasToScreen={(x, y) => (viewportRef.current ? viewportRef.current.canvasToScreen(x, y) : { x, y })}
+                            screenToCanvas={(x, y) => (viewportRef.current ? viewportRef.current.screenToCanvas(x, y) : { x, y })}
+                          />
+                        </Suspense>
+                      )}
+                    </ConditionalViewportConsumer>
+                  )}
+                </LayerGradientHandles>
               )}
               {liveLayers.fillEdit && canvas && (
                 <ConditionalViewportConsumer

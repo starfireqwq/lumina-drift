@@ -41,7 +41,7 @@ import {
   type ExportImageOptionsState,
 } from './ExportImageSettingsPanel';
 import { usePaperTexture } from '../engine/paperTexture';
-import { isPaperTextureVisible } from '@atelier/shared';
+import { hasActiveLayerEffects, isPaperTextureVisible } from '@atelier/shared';
 import { AtelierSwitch } from './AtelierSwitch';
 import { OverlayPresence } from './OverlayPresence';
 import { ExportProtectionPanel } from './ExportProtectionPanel';
@@ -50,7 +50,8 @@ import {
 } from '../engine/exportWatermark';
 import { LuminaProjectEngine } from '../engine/LuminaProjectEngine';
 import { LayerHierarchy } from '../engine/layerHierarchy';
-import { needsFilterMaskBake, planFolderFilterMasks, readyFilterMaskItems } from '../engine/filterMaskBake';
+import { psdBakedEffects } from '../engine/psdLayerEffects';
+import { folderContent, needsFilterMaskBake, planFolderFilterMasks, readyFilterMaskItems } from '../engine/filterMaskBake';
 import type { SvgExportMode, SvgExportScope } from '../engine/svgVectorCodec';
 import { getSoftProofStore, useSoftProof } from '../engine/color/softProofStore';
 import { useI18n } from '../context/I18nContext';
@@ -355,14 +356,18 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   if (!isOpen || !canvas) return null;
 
   // Filters other programs cannot keep editable are worked into the exported copy; say which layers that is
-  const filterPlan = ['psd', 'ora', 'kra'].includes(selectedFormat) ? planFolderFilterMasks(layers) : null;
+  const filterPlan = ['psd', 'ora', 'kra'].includes(selectedFormat) ? planFolderFilterMasks(layers, selectedFormat === 'psd' ? psdBakedEffects : undefined) : null;
   const namesOf = (list: readonly LayerModel[]) => {
     const names = list.slice(0, 5).map(({ name }) => name).join(', ');
     return list.length > 5 ? `${names} … (${list.length})` : names;
   };
   const filteredLayers = filterPlan?.layers.filter(needsFilterMaskBake) ?? [];
+  const inMerged = new Set(filterPlan?.merged.flatMap((folder) => folderContent(folder, layers).map(({ id }) => id)));
+  const styledLayers = (filterPlan?.layers ?? []).filter((layer) => layer.layerType !== 'group' && !inMerged.has(layer.id)
+    && (selectedFormat === 'psd' ? psdBakedEffects(layer.meta?.effects) !== null : hasActiveLayerEffects(layer.meta?.effects)));
   const fileNotes = [
     ...(filteredLayers.length ? [t.toolsM6.fileFiltersBaked.replace('{names}', () => namesOf(filteredLayers))] : []),
+    ...(styledLayers.length ? [t.toolsM6.fileStylesBaked.replace('{names}', () => namesOf(styledLayers))] : []),
     ...(filterPlan?.merged.length ? [t.toolsM6.fileFoldersMerged.replace('{names}', () => namesOf(filterPlan.merged))] : []),
   ];
 
