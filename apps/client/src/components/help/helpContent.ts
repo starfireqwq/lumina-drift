@@ -963,8 +963,8 @@ export const HELP_TOPICS: HelpTopic[] = [
   },
   {
     id: 'autosave', category: 'files', title: '自動儲存',
-    summary: '每一筆都即時存到伺服器，不用手動存檔；重新整理後畫面會完整載回。',
-    keywords: ['儲存', '存檔', '保存', '自動儲存', 'save', '遺失'],
+    summary: '每一筆都會自動存下來：單機存在這台裝置，伺服器房間存在伺服器。程式當掉或突然斷電後，重開會說明畫作還原到什麼時間，也能另存一份；斷線時沒送出的筆畫，回到房間後可以補上。',
+    keywords: ['儲存', '存檔', '保存', '自動儲存', 'save', '遺失', '當機', '當掉', '閃退', '還原', '斷線', 'crash', 'recover'],
   },
   {
     id: 'capsule', category: 'files', title: '時光膠囊與縮時重播',

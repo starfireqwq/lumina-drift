@@ -37,6 +37,7 @@
 - **幫 3D 模型上色**：直接畫在模型上、畫在展開的貼圖上，或從畫布畫過去；也能貼圖片、圈選範圍換材質。
 
 ### 7. 更穩定
+- **當掉也接得回來**：重開後會說明畫作還原到什麼時間，可以直接接著畫或另存一份。斷線時沒送出的筆畫，回到房間後能補上。
 - 畫布快照改為壓縮保存，大畫布不再占用大量記憶體。
 - 素材包安裝筆刷時會保留壓力與紙紋設定。
 - 雙指快速捏合只在真正快捏時才會縮放到符合畫面。
@@ -76,6 +77,7 @@
 - **给 3D 模型上色**：直接画在模型上、画在展开的贴图上，或从画布画过去；也能贴图片、圈选范围换材质。
 
 ### 7. 更稳定
+- **崩溃也接得回来**：重开后会说明画作还原到什么时间，可以直接接着画或另存一份。断线时没送出的笔画，回到房间后能补上。
 - 画布快照改为压缩保存，大画布不再占用大量内存。
 - 素材包安装笔刷时会保留压力与纸纹设置。
 - 双指快速捏合只在真正快捏时才会缩放到适合屏幕。
@@ -115,6 +117,7 @@
 - **Paint 3D models**: directly on the model, on its flat map, or from the canvas. Paste pictures, or circle an area and change its material.
 
 ### 7. More dependable
+- **Pick up after a crash**: the next start tells you when your artwork was last saved, and lets you keep drawing or save a copy. Strokes that could not be sent while offline can be sent when you return to the room.
 - Canvas snapshots are stored compressed, so large canvases no longer use so much memory.
 - Brushes installed from asset packs keep their pressure and paper settings.
 - A two-finger pinch only fits the canvas to the screen when it really is a quick snap.
@@ -154,6 +157,7 @@
 - **3D モデルに着色**：モデルの上、展開図の上、キャンバスのどこからでも描けます。画像を貼ったり、囲んだ範囲の素材を変えたりもできます。
 
 ### 7. 安定性
+- **異常終了しても続きから**：次の起動時にどの時点まで復元したかを表示し、そのまま続けるかコピーを保存できます。切断中に送れなかった描画は、ルームに戻ったときに送信できます。
 - キャンバスのスナップショットを圧縮して保存し、大きなキャンバスでもメモリを使いすぎなくなりました。
 - 素材パックから入れたブラシが筆圧と紙目の設定を保ちます。
 - 2 本指のピンチは、本当に素早くつまんだときだけ画面に合わせます。

@@ -4,6 +4,8 @@ import { getColorWheelLayout, saveColorWheelLayout, useColorWheelLayout } from '
 import { BlendMode, CanvasMemberModel, CanvasModel, CanvasUnit, CreateCanvasDto, LayerMeta, LayerModel, LayerType, RoomCollabActorRole, clampDpi, getCanvasRoleCapabilities, resolveCurrentShot, shotFoldersOf, shotOfLayer, tidyLayerModels, type AdjustmentKind } from '@atelier/shared';
 import { ApiService } from './services/api';
 import { OfflineSessionStore } from './services/offlineStore';
+import { sessionJournal } from './services/sessionJournal';
+import type { RecoveredCanvas } from './components/CrashRecoveryModal';
 import { restoreImportedFonts } from './services/fontLibrary';
 import { detectProjectSaveFormat, isSupportedProjectFileName } from './utils/projectFileFormat';
 import { loadCurrentShot } from './services/shotStore';
@@ -112,6 +114,7 @@ const ConnectionGateway = lazy(() => import('./components/ConnectionGateway').th
 const AuthModal = lazy(() => import('./components/AuthModal').then((m) => ({ default: m.AuthModal })));
 const CreateCanvasModal = lazy(() => import('./components/CreateCanvasModal').then((m) => ({ default: m.CreateCanvasModal })));
 const DeleteCanvasConfirmModal = lazy(() => import('./components/DeleteCanvasConfirmModal').then((m) => ({ default: m.DeleteCanvasConfirmModal })));
+const CrashRecoveryModal = lazy(() => import('./components/CrashRecoveryModal').then((m) => ({ default: m.CrashRecoveryModal })));
 const UnsavedCloseModal = lazy(() => import('./components/UnsavedCloseModal').then((m) => ({ default: m.UnsavedCloseModal })));
 const LiveChatDrawer = lazy(() => import('./components/LiveChatDrawer').then((m) => ({ default: m.LiveChatDrawer })));
 const RoomFloatingTimer = lazy(() => import('./components/RoomFloatingTimer').then((m) => ({ default: m.RoomFloatingTimer })));
@@ -2180,7 +2183,39 @@ const AppContent: React.FC = () => {
   const flushAndPrepareClose = useCallback(async () => {
     await OfflineSessionStore.flushPendingWrites();
     await flushCanvasWrites();
+    sessionJournal.markClean();
   }, [flushCanvasWrites]);
+
+  // Crash recovery: note what is being worked on, and say what came back after a start that follows a crash
+  const [crashRecovery, setCrashRecovery] = useState<{ canvases: RecoveredCanvas[]; forget: () => void } | null>(null);
+  useEffect(() => OfflineSessionStore.subscribeEdits((id) => sessionJournal.noteEdit(id)), []);
+  useEffect(() => {
+    let alive = true;
+    void (async () => {
+      const { canvasIds, forget } = await sessionJournal.findCrashed();
+      const found: RecoveredCanvas[] = [];
+      for (const id of canvasIds) {
+        const saved = await OfflineSessionStore.getSavedInfo(id);
+        if (saved) found.push({ id, ...saved, thumbnail: await OfflineSessionStore.getThumbnail(id) });
+      }
+      if (!alive) return;
+      if (found.length === 0) {
+        forget();
+        return;
+      }
+      found.sort((a, b) => b.updatedAt - a.updatedAt);
+      for (const c of found) {
+        // The project file is older than what was just restored, so closing has to ask again
+        if (OfflineSessionStore.getCanvasFilePath(c.id)) markCanvasDirty(c.id);
+      }
+      setCrashRecovery({ canvases: found, forget });
+    })().catch((err) => console.warn('[Recovery] Could not check the last session:', err));
+    return () => { alive = false; };
+  }, [markCanvasDirty]);
+  const closeCrashRecovery = () => {
+    crashRecovery?.forget();
+    setCrashRecovery(null);
+  };
 
   const showGatewayRef = useRef(showGateway);
   showGatewayRef.current = showGateway;
@@ -2215,6 +2250,11 @@ const AppContent: React.FC = () => {
     const desktop = (window as any).atelierDesktop ?? (window as any).atelierMobile;
     const unsubscribe = desktop?.onBeforeClose?.(() => closeSaveRef.current());
     const flush = () => void OfflineSessionStore.flushPendingWrites().catch(console.error);
+    // A phone may end a paused app at any time, and a closing tab gets no other notice: neither is a crash
+    const leave = () => {
+      flush();
+      sessionJournal.markClean();
+    };
     const onVisibility = () => {
       if (document.hidden) flush();
     };
@@ -2236,15 +2276,15 @@ const AppContent: React.FC = () => {
       }
     };
     document.addEventListener('visibilitychange', onVisibility);
-    window.addEventListener('pagehide', flush);
+    window.addEventListener('pagehide', leave);
     // Android MainActivity#onPause: flush offline writes before the process can be frozen.
-    window.addEventListener('lumina-app-pause', flush);
+    window.addEventListener('lumina-app-pause', leave);
     window.addEventListener('beforeunload', onBeforeUnload);
     return () => {
       unsubscribe?.();
       document.removeEventListener('visibilitychange', onVisibility);
-      window.removeEventListener('pagehide', flush);
-      window.removeEventListener('lumina-app-pause', flush);
+      window.removeEventListener('pagehide', leave);
+      window.removeEventListener('lumina-app-pause', leave);
       window.removeEventListener('beforeunload', onBeforeUnload);
     };
   }, []);
@@ -2867,6 +2907,24 @@ const AppContent: React.FC = () => {
     </Suspense>
   );
 
+  const crashRecoveryModal = crashRecovery && (
+    <Suspense fallback={null}>
+      <CrashRecoveryModal
+        canvases={crashRecovery.canvases}
+        onClose={closeCrashRecovery}
+        onOpen={(id) => {
+          closeCrashRecovery();
+          if (showGateway || activeCanvasId !== id) void handleGatewayResolve('offline', undefined, { canvasId: id, offline: true });
+        }}
+        onDuplicate={async (c) => {
+          const copy = await OfflineSessionStore.duplicateCanvas(c.id, `${c.title}${t.crashRecovery.copySuffix}`);
+          if (c.thumbnail) handleCanvasThumbnail(copy.id, c.thumbnail);
+          if (OfflineSessionStore.isOfflineMode()) setCanvases((prev) => [...prev, copy]);
+        }}
+      />
+    </Suspense>
+  );
+
   // If gateway is active, render ConnectionGateway first.
   if (showGateway) {
     return (
@@ -2918,6 +2976,7 @@ const AppContent: React.FC = () => {
             />
           </Suspense>
         )}
+        {crashRecoveryModal}
         {unsavedCloseModal}
       </>
     );
@@ -3240,6 +3299,7 @@ const AppContent: React.FC = () => {
         </AtelierModal>
       )}
 
+      {crashRecoveryModal}
       {unsavedCloseModal}
 
       {Boolean(canvasToDelete) && (

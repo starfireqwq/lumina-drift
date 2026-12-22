@@ -588,6 +588,34 @@ function createWindow() {
     }
   );
 
+  // A crashed page leaves an empty window. Every stroke is already stored, so load it again; give up
+  // when it keeps crashing, or a project that breaks the page would loop forever.
+  const crashes: number[] = [];
+  window.webContents.on('render-process-gone', (_event, details) => {
+    if (details.reason === 'clean-exit' || readyToClose || window.isDestroyed()) return;
+    console.error('[Window] Page process gone:', details.reason, details.exitCode);
+    preparingClose = false;
+    const now = Date.now();
+    while (crashes.length && now - crashes[0] > 60_000) crashes.shift();
+    crashes.push(now);
+    if (crashes.length <= 2) {
+      window.webContents.reload();
+      return;
+    }
+    void dialog.showMessageBox(window, {
+      type: 'warning',
+      message: '畫面連續當掉',
+      detail: '畫作都已存在這台裝置。可以再試一次，或先關閉程式。',
+      buttons: ['再試一次', '關閉程式'],
+      defaultId: 0,
+      cancelId: 1,
+    }).then(({ response }) => {
+      if (window.isDestroyed()) return;
+      if (response === 0) window.webContents.reload();
+      else window.destroy();
+    });
+  });
+
   window.on('closed', () => {
     mainWindow = null;
   });
