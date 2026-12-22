@@ -279,6 +279,8 @@ import {
   type MaterialItem,
 } from '../services/materialLibrary';
 import { GamepadLayer } from './gamepad/GamepadLayer';
+import { WorkspaceBackdrop } from '../engine/workspaceBackdrop';
+import { workspacePicture } from '../theme/workspacePicture';
 import { penTwist } from '../engine/input/androidNativeBridge';
 import { TabletExpressKeysLayer } from './tablet/TabletExpressKeysLayer';
 import { playWorkspaceEntrance } from './workspace/workspaceEntrance';
@@ -2873,6 +2875,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     let syncDisplayResolution: ((nextWidth?: number, nextHeight?: number) => void) | null = null;
     let unbindDprWatcher: (() => void) | null = null;
     let themeObserver: MutationObserver | null = null;
+    let stopWatchingPicture: (() => void) | null = null;
     let softProof: SoftProofController | null = null;
     let renderRaf = 0;
     let handleKeyDown: ((ev: KeyboardEvent) => void) | null = null;
@@ -3012,12 +3015,15 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       let syncViewportPending: (() => void) | null = null;
       let prepareLayerView: (() => void) | null = null;
       let lastNavigatorVersion = '';
+      const backdrop = new WorkspaceBackdrop();
+      app.stage.addChild(backdrop.sprite);
       const scheduleRender = () => {
         if (renderBlocked() || renderRaf) return;
         renderRaf = requestAnimationFrame(() => {
           renderRaf = 0;
           if (renderBlocked()) return;
           syncViewportPending?.();
+          backdrop.update(app.screen.width, app.screen.height);
           pipelineForRender?.renderFrame();
           prepareLayerView?.();
           // RAM Proxy: a cached frame's picture stands in for the layers on this draw only
@@ -3070,8 +3076,9 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
           currentBgColor = nextBg;
           app.renderer.background.color = nextBg;
           scheduleRender();
-        }
+        } else if (workspacePicture.get()) scheduleRender();
       };
+      stopWatchingPicture = workspacePicture.subscribe(scheduleRender);
       themeObserver = new MutationObserver(syncWorkspaceBackground);
       themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['style'] });
 
@@ -3593,6 +3600,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       if (renderRaf) cancelAnimationFrame(renderRaf);
       renderRaf = 0;
       if (themeObserver) themeObserver.disconnect();
+      stopWatchingPicture?.();
       requestRenderRef.current = () => pixiAppRef.current?.render();
       setPlaybackResolutionRef.current = () => {};
       syncDisplayResolution = null;

@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { Check } from 'lucide-react';
 import { useI18n, type Translations } from '../context/I18nContext';
 import {
@@ -18,7 +18,10 @@ import {
   ThemeBase,
   ThemeId,
 } from '../theme/themes';
+import { DEFAULT_PLACEMENT, openPicture, pictureEditor, workspacePicture } from '../theme/workspacePicture';
 import { loadThemeAnim, runThemeTransition, saveThemeAnim, ThemeAnim, THEME_ANIMS } from '../theme/themeTransition';
+
+const pictureButton = 'rounded-md border border-neutral-700 px-2 py-1 text-[11px] text-neutral-200 transition hover:bg-neutral-800';
 
 const swatchFor = (id: ThemeId, custom: CustomThemeSettings) => {
   const { base, vars } = resolveTheme(id, custom);
@@ -226,6 +229,19 @@ export const ThemePicker: React.FC<{ compact?: boolean }> = ({ compact }) => {
     runThemeTransition(apply, centerOf(e), anim);
   };
 
+  const picture = useSyncExternalStore(workspacePicture.subscribe, workspacePicture.get, workspacePicture.get);
+  const pictureInput = useRef<HTMLInputElement>(null);
+  const [pictureFailed, setPictureFailed] = useState(false);
+  const importPicture = async (file: File) => {
+    try {
+      const source = await openPicture(file);
+      setPictureFailed(false);
+      pictureEditor.open({ source, placement: DEFAULT_PLACEMENT, isNew: true });
+    } catch {
+      setPictureFailed(true);
+    }
+  };
+
   const activeColors = swatchFor(themeId, draft);
   const { vars } = resolveTheme('custom', draft);
   const textContrast = contrastRatio(toHex(vars['--n-200']), toHex(vars['--n-900']));
@@ -297,6 +313,25 @@ export const ThemePicker: React.FC<{ compact?: boolean }> = ({ compact }) => {
               ))}
             </div>
           </div>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-neutral-300">{t.settings.themePicture}</span>
+            <span className="flex flex-wrap gap-1.5">
+              <button type="button" className={pictureButton} data-testid="theme-picture-import" onClick={() => pictureInput.current?.click()}>
+                {picture ? t.settings.themePictureChange : t.settings.themePictureImport}
+              </button>
+              {picture && (
+                <>
+                  <button type="button" className={pictureButton} data-testid="theme-picture-edit"
+                    onClick={() => pictureEditor.open({ source: picture.source, placement: picture.placement, isNew: false })}>{t.settings.themePictureEdit}</button>
+                  <button type="button" className={pictureButton} data-testid="theme-picture-remove"
+                    onClick={() => { void workspacePicture.remove().catch(() => {}); }}>{t.common.delete}</button>
+                </>
+              )}
+            </span>
+            <input ref={pictureInput} type="file" accept="image/*" className="hidden" data-testid="theme-picture-file"
+              onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) void importPicture(f); }} />
+          </div>
+          {pictureFailed && <p className="text-[11px] text-amber-300">{t.settings.themePictureFailed}</p>}
           {!readable && <p className="text-[11px] text-amber-300">{t.settings.themeLowContrastWarn}</p>}
         </div>
       )}

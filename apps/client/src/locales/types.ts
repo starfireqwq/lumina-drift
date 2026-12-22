@@ -3543,6 +3543,17 @@ export interface Translations {
     themeAccentLabel: string;
     themeAccentPresetsAria: string;
     themeLowContrastWarn: string;
+    themePicture: string;
+    themePictureImport: string;
+    themePictureChange: string;
+    themePictureEdit: string;
+    themePictureDrag: string;
+    themePictureZoom: string;
+    themePictureBlur: string;
+    themePictureFade: string;
+    themePictureColours: string;
+    themePictureKeepColours: string;
+    themePictureFailed: string;
     themeTransitionLabel: string;
     themeAnimRipple: string;
     themeAnimJelly: string;

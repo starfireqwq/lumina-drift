@@ -1,6 +1,7 @@
 import React from 'react';
 import ReactDOM from 'react-dom/client';
 import { App } from './App';
+import { ThemePictureEditorHost } from './components/ThemePictureEditor';
 import { AuthProvider } from './context/AuthContext';
 import { SocketProvider } from './context/SocketContext';
 import { I18nProvider } from './context/I18nContext';
@@ -61,6 +62,7 @@ async function bootstrap() {
           <AuthProvider>
             <SocketProvider>
               <App />
+              <ThemePictureEditorHost />
             </SocketProvider>
           </AuthProvider>
         </I18nProvider>

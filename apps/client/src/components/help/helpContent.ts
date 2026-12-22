@@ -887,7 +887,8 @@ export const HELP_TOPICS: HelpTopic[] = [
   {
     id: 'theme', category: 'ui', title: '主題與配色',
     summary: '右上角調色盤圖示選主題，也能自訂明暗、色調與強調色；切換動畫可選擴散、果凍、淡入或關閉。',
-    keywords: ['主題', '配色', '深色', '淺色', '顏色', '介面顏色', '強調色', 'theme', 'dark', 'light', 'color'],
+    steps: ['選「自訂」後可以匯入圖片當畫布後方的背景：拖曳調整位置，再調縮放、模糊與淡化，也能直接用圖片裡的顏色當介面配色。', '圖片只存在這台裝置，不會出現在作品或匯出的檔案裡。'],
+    keywords: ['主題', '背景圖片', '桌布', '配色', '深色', '淺色', '顏色', '介面顏色', '強調色', 'theme', 'dark', 'light', 'color'],
   },
   {
     id: 'ui-scale', category: 'ui', title: '介面縮放（放大字與按鈕）',
