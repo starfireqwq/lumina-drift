@@ -1,4 +1,5 @@
 import { DEFAULT_TILE_SIZE, getTileBounds, LayerModel, TileData } from '@atelier/shared';
+import { firstOpAfterResize, replayResizeOf, type ReplayPlace } from './replayResize';
 
 export interface ReplayParticipantInfo {
   userId: string;
@@ -20,6 +21,7 @@ export interface OpCursorTarget {
 export interface SeekStepTile {
   layerId: string;
   tile: TileData;
+  place?: ReplayPlace;
 }
 
 export interface SeekReplayPlan {
@@ -287,6 +289,11 @@ export function reconcileTimeLapseOpsWithSnapshot(
   } | null | undefined,
   rawOpsForGapDetection?: ReadonlyArray<{ seq?: number }>
 ): any[] {
+  // A recorded canvas size change ends what this has to guess: older ops know their own canvas size
+  const known = firstOpAfterResize(ops);
+  if (known > 0) {
+    return [...ops.slice(0, known), ...reconcileTimeLapseOpsWithSnapshot(ops.slice(known), snapshotBundle, rawOpsForGapDetection)];
+  }
   const snapSeq = Number(snapshotBundle?.seq) || 0;
   if (!Array.isArray(ops) || ops.length === 0 || !snapshotBundle || !Array.isArray(snapshotBundle.layers) || snapSeq <= 0) {
     return ops;
@@ -444,6 +451,10 @@ export function computeSeekReplayPlan(ops: any[], targetIndex: number): SeekRepl
     if (opType === 'LAYER_CLEAR') {
       lastClearByLayer.set(op.layerId, i);
       lastTilelessByLayer.set(op.layerId, -1);
+    } else if (replayResizeOf(op)) {
+      // The layer starts over with this op's own tiles
+      lastClearByLayer.set(op.layerId, i - 1);
+      lastTilelessByLayer.set(op.layerId, -1);
     } else if (!hasTiles) {
       const hasLegacyDraw =
         ((opType === 'STROKE' || opType === 'ERASE') && Array.isArray(op.payload?.samplePoints) && op.payload.samplePoints.length > 0) ||
@@ -488,7 +499,7 @@ export function computeSeekReplayPlan(ops: any[], targetIndex: number): SeekRepl
       const key = `${op.layerId}\0${tile.col}_${tile.row}`;
       if (seenTiles.has(key)) continue;
       seenTiles.add(key);
-      reversedLatest.push({ layerId: op.layerId, tile });
+      reversedLatest.push({ layerId: op.layerId, tile, place: op.place });
     }
   }
 

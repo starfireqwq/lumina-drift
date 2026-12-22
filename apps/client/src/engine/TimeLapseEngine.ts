@@ -10,6 +10,7 @@ import {
 import { bakePaperTextureIntoCanvas, loadPaperTexture } from './paperTexture';
 import { animationDisplay } from './AnimationEngine';
 import { scaledTileRect } from './luminaHistory';
+import { replayPlaces, replayResizeOf, settleReplayWithSnapshot, type ReplayPlace } from './replayResize';
 import { historyTilesFromWebp } from './luminaHistoryWebp';
 import { compositeLayers, type LayerCanvasItem } from './layerComposite';
 import { readyFilterMaskImages, withoutFilterMasks, withScaledFilterMasks } from './filterMaskBake';
@@ -344,7 +345,11 @@ export class TimeLapseEngine {
         Array.isArray(op?.payload?.tiles) && op.payload.tiles.some((t: any) => t?.compression === 'webp'));
       const decodedOps = hasWebpTiles ? await historyTilesFromWebp(filtered.ops) : filtered.ops;
       if (controller.signal.aborted) return 0;
-      this.ops = reconcileTimeLapseOpsWithSnapshot(decodedOps, snapRes?.bundle, rawOps);
+      const drawnLayerIds = new Set([...this.knownLayerIds].filter((id) => !filtered.maskLayerIds.has(id)));
+      const settled = settleReplayWithSnapshot(
+        reconcileTimeLapseOpsWithSnapshot(decodedOps, snapRes?.bundle, rawOps), snapLayers, drawnLayerIds, this.width, this.height);
+      const places = replayPlaces(settled, this.width, this.height);
+      this.ops = settled.map((op, i) => (places[i].epoch > 0 ? { ...op, place: places[i] } : op));
       this.maskLayerIds = filtered.maskLayerIds;
       this.initReplayMetaTimeline();
       this.loadedOps = this.ops.length;
@@ -762,7 +767,14 @@ export class TimeLapseEngine {
 
   private updateCursorForOp(op: any, opIndex: number, now: number, instant = false) {
     if (!op?.userId) return;
-    const target = extractOpCursorTarget(op, this.width, this.height);
+    const place = op.place as ReplayPlace | undefined;
+    const target = extractOpCursorTarget(op, place?.width ?? this.width, place?.height ?? this.height);
+    if (target && place) {
+      for (const p of [target, ...target.points]) {
+        p.x += place.dx;
+        p.y += place.dy;
+      }
+    }
     const info = this.resolveParticipant(op.userId, op);
     const existing = this.activeCursors.get(op.userId);
 
@@ -1053,7 +1065,7 @@ export class TimeLapseEngine {
     for (const entry of plan.latestTiles) {
       const targetLayer = this.ensureLayerCanvas(entry.layerId);
       if (targetLayer) {
-        this.applyTileToContext(targetLayer.ctx, entry.tile);
+        this.applyTileToContext(targetLayer.ctx, entry.tile, entry.place);
         this.nonEmptyLayers.add(entry.layerId);
         this.noteLayerDrawnInReplay(entry.layerId);
       }
@@ -1153,8 +1165,11 @@ export class TimeLapseEngine {
     sctx.putImageData(imgData, 0, 0);
     const dx0 = Math.floor(fullX * this.workScale);
     const dy0 = Math.floor(fullY * this.workScale);
-    const dx1 = Math.min(this.workWidth, Math.ceil((fullX + fullW) * this.workScale));
-    const dy1 = Math.min(this.workHeight, Math.ceil((fullY + fullH) * this.workScale));
+    // A tile from before a crop may reach past the canvas: it is cut there, not squeezed in
+    const right = Math.ceil((fullX + fullW) * this.workScale);
+    const bottom = Math.ceil((fullY + fullH) * this.workScale);
+    const dx1 = fullX + fullW > this.width ? right : Math.min(this.workWidth, right);
+    const dy1 = fullY + fullH > this.height ? bottom : Math.min(this.workHeight, bottom);
     const dw = Math.max(1, dx1 - dx0);
     const dh = Math.max(1, dy1 - dy0);
     ctx.clearRect(dx0, dy0, dw, dh);
@@ -1166,9 +1181,9 @@ export class TimeLapseEngine {
   }
 
   /** A tile a .lumina file stored scaled down (replay history): decode at its stored size, draw at working size */
-  private applyScaledTileToContext(ctx: CanvasRenderingContext2D, t: any) {
+  private applyScaledTileToContext(ctx: CanvasRenderingContext2D, t: any, place?: ReplayPlace) {
     const scale = Number(t.scale);
-    const full = scaledTileRect(t.col, t.row, this.width, this.height, 1);
+    const full = scaledTileRect(t.col, t.row, place?.width ?? this.width, place?.height ?? this.height, 1);
     const sw = Math.floor(Number(t.width));
     const sh = Math.floor(Number(t.height));
     if (full.w <= 0 || full.h <= 0 || !(sw > 0) || !(sh > 0) || sw > DEFAULT_TILE_SIZE || sh > DEFAULT_TILE_SIZE || !(scale > 0)) return;
@@ -1183,19 +1198,19 @@ export class TimeLapseEngine {
       if (rawBytes.length < expectedLen) return;
       const imgData = this.getPooledImageData(sw, sh);
       unpremultiplyRgba(rawBytes.subarray(0, expectedLen), imgData.data);
-      this.blitTileImageData(ctx, imgData, sw, sh, full.x, full.y, full.w, full.h);
+      this.blitTileImageData(ctx, imgData, sw, sh, full.x + (place?.dx ?? 0), full.y + (place?.dy ?? 0), full.w, full.h);
     } catch {
       // Skip corrupt tile
     }
   }
 
-  private applyTileToContext(ctx: CanvasRenderingContext2D, t: any) {
+  private applyTileToContext(ctx: CanvasRenderingContext2D, t: any, place?: ReplayPlace) {
     if (!t || !t.data) return;
     if (Number(t.scale) > 0 && Number(t.scale) < 1) {
-      this.applyScaledTileToContext(ctx, t);
+      this.applyScaledTileToContext(ctx, t, place);
       return;
     }
-    const dim = resolveTileDimensions(t, this.width, this.height);
+    const dim = resolveTileDimensions(t, place?.width ?? this.width, place?.height ?? this.height);
     if (!dim) return;
 
     try {
@@ -1211,7 +1226,7 @@ export class TimeLapseEngine {
 
       const imgData = this.getPooledImageData(dim.width, dim.height);
       unpremultiplyRgba(rawBytes.subarray(0, expectedLen), imgData.data);
-      this.blitTileImageData(ctx, imgData, dim.width, dim.height, dim.x, dim.y, dim.width, dim.height);
+      this.blitTileImageData(ctx, imgData, dim.width, dim.height, dim.x + (place?.dx ?? 0), dim.y + (place?.dy ?? 0), dim.width, dim.height);
     } catch {
       // Skip corrupt tile
     }
@@ -1233,14 +1248,14 @@ export class TimeLapseEngine {
     }
 
     const endIdx = Math.min(this.ops.length, this.currentOpIndex + count);
-    const pendingTiles = new Map<string, { layerId: string; tile: any }>();
+    const pendingTiles = new Map<string, { layerId: string; tile: any; place?: ReplayPlace }>();
 
     const flushPendingTiles = () => {
       if (pendingTiles.size === 0) return;
-      for (const { layerId, tile } of pendingTiles.values()) {
+      for (const { layerId, tile, place } of pendingTiles.values()) {
         const targetLayer = this.ensureLayerCanvas(layerId);
         if (targetLayer) {
-          this.applyTileToContext(targetLayer.ctx, tile);
+          this.applyTileToContext(targetLayer.ctx, tile, place);
           this.nonEmptyLayers.add(layerId);
           this.noteLayerDrawnInReplay(layerId);
         }
@@ -1256,10 +1271,10 @@ export class TimeLapseEngine {
       }
       const opType = (op.opType || '').toUpperCase();
       const tiles = op.payload?.tiles;
-      if (opType !== 'LAYER_CLEAR' && Array.isArray(tiles) && tiles.length > 0) {
+      if (opType !== 'LAYER_CLEAR' && !op.payload?.resize && Array.isArray(tiles) && tiles.length > 0) {
         for (const t of tiles) {
           if (t && Number.isInteger(t.col) && Number.isInteger(t.row)) {
-            pendingTiles.set(`${op.layerId}\0${t.col}_${t.row}`, { layerId: op.layerId, tile: t });
+            pendingTiles.set(`${op.layerId}\0${t.col}_${t.row}`, { layerId: op.layerId, tile: t, place: op.place });
           }
         }
       } else {
@@ -1319,11 +1334,16 @@ export class TimeLapseEngine {
       return;
     }
 
+    if (replayResizeOf(op)) {
+      ctx.clearRect(0, 0, this.workWidth, this.workHeight);
+      this.nonEmptyLayers.delete(op.layerId);
+    }
+
     // 1. Authoritative pixel-perfect tile restoration whenever tiles are present
     // (Covers modern STROKE, ERASE, TILE_PATCH, SMART_FILL, FILL, FILTER, LIQUIFY, VECTOR_EDIT, UNDO/REDO)
     if (Array.isArray(payload?.tiles) && payload.tiles.length > 0) {
       for (const t of payload.tiles) {
-        this.applyTileToContext(ctx, t);
+        this.applyTileToContext(ctx, t, op.place);
       }
       this.nonEmptyLayers.add(op.layerId);
       this.noteLayerDrawnInReplay(op.layerId);
@@ -1340,6 +1360,7 @@ export class TimeLapseEngine {
 
       ctx.save();
       if (this.workScale !== 1) ctx.scale(this.workScale, this.workScale);
+      if (op.place) ctx.translate(op.place.dx, op.place.dy);
       if (isEraser) {
         ctx.globalCompositeOperation = 'destination-out';
         ctx.strokeStyle = 'rgba(0,0,0,1)';
@@ -1390,6 +1411,7 @@ export class TimeLapseEngine {
     if (addedVectors && addedVectors.length > 0) {
       ctx.save();
       if (this.workScale !== 1) ctx.scale(this.workScale, this.workScale);
+      if (op.place) ctx.translate(op.place.dx, op.place.dy);
       for (const s of addedVectors) {
         try {
           renderVectorStrokeToCanvas(ctx, s);

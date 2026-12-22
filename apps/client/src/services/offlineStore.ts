@@ -115,6 +115,7 @@ function slimOfflineOpPayload(payload: any): any {
   if (typeof payload.isUndo === 'boolean') slim.isUndo = payload.isUndo;
   if (payload.layerType === 'mask') slim.layerType = 'mask';
   if (payload.bounds && typeof payload.bounds === 'object') slim.bounds = payload.bounds;
+  if (payload.resize && typeof payload.resize === 'object') slim.resize = payload.resize;
   if (Array.isArray(payload.tiles) && payload.tiles.length > 0) {
     slim.tiles = payload.tiles
       .filter((t: any) => t && Number.isInteger(t.col) && Number.isInteger(t.row))
@@ -1547,6 +1548,7 @@ class OfflineSessionStoreImpl {
     await this.ensureCanvasTilesLoaded(canvasId);
     let cut: CanvasCut | null = null;
     const sameDimensions = width === rec.canvas.width && height === rec.canvas.height && offsetX === 0 && offsetY === 0;
+    const before = { width: rec.canvas.width, height: rec.canvas.height, drawnLayers: new Set(rec.layers.filter((layer) => Object.keys(rec.tilesByLayer[layer.id] || {}).length > 0).map((layer) => layer.id)) };
     if (!sameDimensions) {
       cut = takeCanvasCut(rec.layers.filter((layer) => layer.layerType !== 'adjustment').map((layer) => ({
         layerId: layer.id, name: layer.name, tiles: Object.values(rec.tilesByLayer[layer.id] || {}), vectorStrokes: rec.vectorsByLayer[layer.id] || [],
@@ -1606,6 +1608,7 @@ class OfflineSessionStoreImpl {
       rec.tilesByLayer[layer.id] = Object.fromEntries(back.tiles.map((t) => [tileKey(t.col, t.row), detachOfflineTile(t)]));
       rec.vectorsByLayer[layer.id] = back.vectorStrokes || [];
     }
+    if (!sameDimensions) this.recordResizeOps(rec, before, offsetX, offsetY);
     this.dirtyFullRewrite.add(canvasId);
     await this.persistRecordNow(canvasId);
     return { canvas: { ...rec.canvas }, cut };
@@ -1950,6 +1953,26 @@ class OfflineSessionStoreImpl {
       cached.push(row);
     } else if (typeof indexedDB === 'undefined') {
       this.opsByCanvas.set(canvasId, [row]);
+    }
+  }
+
+  /**
+   * The replay's older tiles were cut for the old canvas size (see engine/replayResize.ts): writes every
+   * layer as it is after the change, so later strokes line up with what was there before.
+   */
+  private recordResizeOps(rec: OfflineCanvasRecord, before: { width: number; height: number; drawnLayers: ReadonlySet<string> }, dx: number, dy: number) {
+    // Nothing recorded yet: the first edit writes the picture as it is then
+    if (rec.needsBaseSnapshot) return;
+    const { id: canvasId, width, height } = rec.canvas;
+    const now = Date.now();
+    const resize = { id: rec.seq + 1, dx: Math.trunc(dx), dy: Math.trunc(dy), fromW: before.width, fromH: before.height };
+    for (const layer of rec.layers) {
+      if (layer.layerType === 'mask' || layer.layerType === 'group' || layer.layerType === 'adjustment') continue;
+      const tiles = Object.values(rec.tilesByLayer[layer.id] || {});
+      if (!tiles.length && !before.drawnLayers.has(layer.id)) continue;
+      rec.seq += 1;
+      rec.canvas.latestSeq = rec.seq;
+      this.recordOfflineOp(canvasId, rec.seq, layer.id, 'TILE_PATCH', { tiles, resize }, now);
     }
   }
 

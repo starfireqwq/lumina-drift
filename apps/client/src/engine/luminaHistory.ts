@@ -20,6 +20,7 @@
  */
 
 import { compressTileBuffer, decompressTileBuffer } from '@atelier/shared';
+import { replayPlaces, replayResizeOf } from './replayResize';
 import { computeVideoExportDimensionsForResolution, type VideoExportResolution } from './videoExport';
 
 export const LUMINA_HISTORY_VERSION = 1;
@@ -124,12 +125,13 @@ export async function scaleHistoryOps(
 ): Promise<LuminaHistoryOp[]> {
   if (scale >= 1) return [...ops];
   const out: LuminaHistoryOp[] = [];
+  const places = replayPlaces(ops, canvasWidth, canvasHeight);
   let lastYield = Date.now();
   for (let i = 0; i < ops.length; i++) {
     const op = ops[i];
     const tiles = tilesOf(op);
     out.push(tiles
-      ? { ...op, payload: { ...op.payload, tiles: tiles.map((t) => scaleHistoryTile(t, scale, canvasWidth, canvasHeight)) } }
+      ? { ...op, payload: { ...op.payload, tiles: tiles.map((t) => scaleHistoryTile(t, scale, places[i].width, places[i].height)) } }
       : op);
     if (Date.now() - lastYield > 30) {
       onProgress?.(i + 1, ops.length);
@@ -188,8 +190,15 @@ export function historyTileBytes(ops: readonly LuminaHistoryOp[]): number {
 export function mergeHistoryOps(ops: readonly LuminaHistoryOp[], step: number): LuminaHistoryOp[] {
   if (step <= 1) return [...ops];
   const out: LuminaHistoryOp[] = [];
-  for (let start = 0; start < ops.length; start += step) {
-    const run = ops.slice(start, start + step);
+  for (let start = 0, end = 0; start < ops.length; start = end) {
+    // Tiles from before and after a canvas size change don't share positions: a run never crosses one
+    end = start + 1;
+    if (!replayResizeOf(ops[start])) while (end < ops.length && end < start + step && !replayResizeOf(ops[end])) end++;
+    const run = ops.slice(start, end);
+    if (run.length === 1) {
+      out.push(run[0]);
+      continue;
+    }
     const byLayer = new Map<string, { last: LuminaHistoryOp; tiles: Map<string, LuminaHistoryTile>; mask: boolean }>();
     const passThrough: LuminaHistoryOp[] = [];
     for (const op of run) {
