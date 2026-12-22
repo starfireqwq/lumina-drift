@@ -88,6 +88,8 @@ export * from './animation/shots';
 export * from './canvas/canvas-units';
 export * from './canvas/layer-color';
 export * from './canvas/layer-effects';
+export * from './canvas/layer-effect-fills';
+export * from './canvas/paper-tile';
 export * from './canvas/filter-mask';
 export * from './canvas/filter-mask-render';
 export * from './canvas/layer-attachments';

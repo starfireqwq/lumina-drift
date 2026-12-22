@@ -6,7 +6,8 @@ import { config } from '../config';
 import { sqlite } from '../db';
 import { getCanvasById } from './canvas.service';
 import { getLayersByCanvasId } from './layer.service';
-import { hasPreviewPixels, renderSharePreview, type SharePreviewSource } from './share-preview-render';
+import { readAttachment } from './attachment.service';
+import { hasPreviewPixels, loadPreviewPatterns, renderSharePreview, type SharePreviewSource } from './share-preview-render';
 import { foldOpsIntoLayerTiles } from './snapshot.service';
 
 const ROOM_ID = /^[\w-]{1,128}$/;
@@ -49,6 +50,7 @@ export function createSharePreviews(brandPath: string) {
   const render = async (source: SharePreviewSource) => {
     if (!useWorker) {
       const layers = foldOpsIntoLayerTiles(source.canvas.id, source.canvas.latestSeq);
+      loadPreviewPatterns(source.layers, (hash) => readAttachment(source.canvas.id, hash));
       return layers && hasPreviewPixels(layers) ? renderSharePreview(source, layers, readFileSync(brandPath)) : null;
     }
     if (!worker) {

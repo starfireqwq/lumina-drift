@@ -1,7 +1,7 @@
 import { PNG } from 'pngjs';
 import {
   applyAdjustmentStep, applyLayerEffectsToRgba, blendComponent, compileAdjustment, DEFAULT_TILE_SIZE, decompressTileBuffer,
-  hasActiveLayerEffects, withFolderBorders, normalizeAdjustment, resolveAdjustmentScope,
+  hasActiveLayerEffects, hasLayerPatternImage, provideLayerPatternImage, scaleLayerEffects, unpackPatternImage, withFolderBorders, normalizeAdjustment, resolveAdjustmentScope,
   evaluateTransformKeyframes, IDENTITY_AFFINE, multiplyAffine, transformToAffineMatrix,
   type Affine2D, type CanvasModel, type LayerEffectsMeta, type LayerModel, type LayerTileSnapshot, type TileData,
 } from '@atelier/shared';
@@ -16,6 +16,16 @@ export interface SharePreviewSource {
   canvas: CanvasModel;
   layers: LayerModel[];
   brandPath: string;
+}
+
+/** Reads the pattern images the layers use, so that the preview shows them */
+export function loadPreviewPatterns(layers: readonly LayerModel[], read: (hash: string) => Uint8Array | null): void {
+  for (const layer of layers) {
+    const ref = layer.meta?.effects?.patternOverlay?.image;
+    if (!ref || hasLayerPatternImage(ref.hash)) continue;
+    const bytes = read(ref.hash), tile = bytes && unpackPatternImage(ref, bytes);
+    if (tile) provideLayerPatternImage(ref.hash, tile);
+  }
 }
 
 export const hasPreviewPixels = (layers: LayerTileSnapshot[]) =>
@@ -223,21 +233,9 @@ export function renderSharePreview(source: SharePreviewSource, snapshots: LayerT
     if (!layer.clipToBelow) clipBase = paint;
     if (!paint) continue;
     if (hasActiveLayerEffects(layer.meta?.effects)) {
-      const fx = layer.meta!.effects as LayerEffectsMeta;
-      const scaled: LayerEffectsMeta = {
-        enabled: fx.enabled,
-        border: fx.border ? { ...fx.border, width: Math.max(1, fx.border.width * scale), watercolorBlur: (fx.border.watercolorBlur ?? 3) * scale } : null,
-        dropShadow: fx.dropShadow ? {
-          ...fx.dropShadow,
-          offsetX: Math.round(fx.dropShadow.offsetX * scale),
-          offsetY: Math.round(fx.dropShadow.offsetY * scale),
-          blur: fx.dropShadow.blur * scale,
-          spread: (fx.dropShadow.spread ?? 0) * scale,
-        } : null,
-        outerGlow: fx.outerGlow ? { ...fx.outerGlow, radius: fx.outerGlow.radius * scale, spread: (fx.outerGlow.spread ?? 0) * scale } : null,
-        colorOverlay: fx.colorOverlay ? { ...fx.colorOverlay } : null,
-      };
-      paint = applyLayerEffectsToRgba(paint, width, height, scaled);
+      paint = applyLayerEffectsToRgba(paint, width, height, scaleLayerEffects(layer.meta!.effects as LayerEffectsMeta, scale), {
+        x: -offsetX * scale, y: -offsetY * scale, canvasWidth: canvas.width * scale, canvasHeight: canvas.height * scale,
+      });
     }
     const angle = ((layer.screentoneAngle ?? 45) * Math.PI) / 180;
     const cos = Math.cos(angle);

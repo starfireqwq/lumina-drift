@@ -15,8 +15,8 @@ export const isAttachmentHash = (value: unknown): value is string => typeof valu
 /** The attachments a layer refers to */
 export function layerAttachmentHashes(layer: Pick<LayerModel, 'meta'>): string[] {
   const masks = layer.meta?.filterMasks;
-  if (!Array.isArray(masks)) return [];
-  return masks.map((mask) => mask?.image?.hash).filter(isAttachmentHash);
+  return [...(Array.isArray(masks) ? masks.map((mask) => mask?.image?.hash) : []), layer.meta?.effects?.patternOverlay?.image?.hash]
+    .filter(isAttachmentHash);
 }
 
 /** Every attachment a set of layers refers to, once each */
