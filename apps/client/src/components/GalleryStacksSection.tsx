@@ -15,6 +15,7 @@ import {
   FolderPlus,
   Layers,
   Palette,
+  Pencil,
   Plus,
   Search,
   Trash2,
@@ -29,6 +30,7 @@ import {
   getGalleryStacksState,
   removeCanvasFromStack,
   removeCustomCanvasPreset,
+  renameProjectStack,
   setGallerySortMode,
   subscribeGalleryStacks,
   type GallerySortMode,
@@ -67,6 +69,8 @@ export const GalleryStacksSection: React.FC<GalleryStacksSectionProps> = ({
   const [stackNameDraft, setStackNameDraft] = useState('');
   const [showNewStackInput, setShowNewStackInput] = useState(false);
   const [presetNameDraft, setPresetNameDraft] = useState('');
+  /** The open stack's new name while it is being typed */
+  const [renameDraft, setRenameDraft] = useState<string | null>(null);
 
   const canvasMap = useMemo(() => new Map(canvases.map((c) => [c.id, c])), [canvases]);
 
@@ -134,10 +138,19 @@ export const GalleryStacksSection: React.FC<GalleryStacksSectionProps> = ({
     addCanvasToStack(stackId, draggedId);
   };
 
+  const finishRename = (stackId: string) => {
+    if (renameDraft !== null) renameProjectStack(stackId, renameDraft);
+    setRenameDraft(null);
+  };
+
   const openStack = activeStacks.find((s) => s.id === openStackId) ?? null;
 
   return (
-    <div data-testid="gallery-stacks-section" className="space-y-2.5 border-b border-neutral-700 pb-3">
+    <div data-testid="gallery-stacks-section" className="space-y-2.5 border-b border-neutral-700 pb-3"
+      onKeyDown={(event) => {
+        // The gallery sits in the start form: Enter in one of its fields must not start a new canvas
+        if (event.key === 'Enter' && event.target instanceof HTMLInputElement) event.preventDefault();
+      }}>
       {/* Gallery Header + Search / Sort / Select */}
       <div className="flex flex-wrap items-center justify-between gap-1.5">
         <h2 className="text-xs font-semibold text-neutral-100">{t.gateway.offlineRecentCanvases}</h2>
@@ -213,6 +226,7 @@ export const GalleryStacksSection: React.FC<GalleryStacksSectionProps> = ({
                 data-testid="gallery-stack-name-input"
                 value={stackNameDraft}
                 onChange={(e) => setStackNameDraft(e.target.value)}
+                onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) handleCreateStackFromSelection(); }}
                 placeholder={m7.galleryStackNamePlaceholder}
                 className="w-28 rounded border border-cyan-500/60 bg-neutral-900 px-1.5 py-0.5 text-[11px] text-white"
               />
@@ -233,14 +247,50 @@ export const GalleryStacksSection: React.FC<GalleryStacksSectionProps> = ({
       {openStack ? (
         <div data-testid="gallery-open-stack" className="space-y-2 rounded-xl border border-indigo-500/40 bg-indigo-950/20 p-2">
           <div className="flex items-center justify-between gap-2 text-xs">
-            <span className="flex items-center gap-1 font-semibold text-indigo-200">
-              <Layers className="h-3.5 w-3.5" />
-              {openStack.name} ({openStack.resolved.length})
-            </span>
-            <div className="flex items-center gap-1">
+            {renameDraft === null ? (
               <button
                 type="button"
-                onClick={() => { deleteProjectStack(openStack.id); setOpenStackId(null); }}
+                data-testid="gallery-stack-rename-btn"
+                title={m7.galleryRenameStack}
+                aria-label={`${m7.galleryRenameStack}: ${openStack.name}`}
+                onClick={() => setRenameDraft(openStack.name)}
+                className="flex min-w-0 items-center gap-1 rounded px-1 py-1 font-semibold text-indigo-200 hover:bg-indigo-500/20"
+              >
+                <Layers className="h-3.5 w-3.5 shrink-0" />
+                <span className="truncate">{openStack.name}</span>
+                <span className="shrink-0">({openStack.resolved.length})</span>
+                <Pencil className="h-3 w-3 shrink-0 text-indigo-300/80" />
+              </button>
+            ) : (
+              <div className="flex min-w-0 flex-1 items-center gap-1">
+                <input
+                  type="text"
+                  autoFocus
+                  maxLength={60}
+                  data-testid="gallery-stack-rename-input"
+                  aria-label={m7.galleryRenameStack}
+                  value={renameDraft}
+                  onFocus={(event) => event.target.select()}
+                  onChange={(event) => setRenameDraft(event.target.value)}
+                  onKeyDown={(event) => {
+                    // Enter also picks a word in an input method; that one is not for us
+                    if (event.nativeEvent.isComposing || (event.key !== 'Escape' && event.key !== 'Enter')) return;
+                    event.preventDefault();
+                    event.stopPropagation();
+                    if (event.key === 'Escape') setRenameDraft(null);
+                    else if (renameDraft.trim()) finishRename(openStack.id);
+                  }}
+                  className="min-w-0 flex-1 rounded border border-indigo-500/60 bg-neutral-900 px-1.5 py-0.5 text-[11px] text-white"
+                />
+                <button type="button" disabled={!renameDraft.trim()} onClick={() => finishRename(openStack.id)} className="shrink-0 rounded bg-indigo-600 px-2 py-0.5 text-white disabled:opacity-40">
+                  {t.common.confirm}
+                </button>
+              </div>
+            )}
+            <div className="flex shrink-0 items-center gap-1">
+              <button
+                type="button"
+                onClick={() => { deleteProjectStack(openStack.id); setOpenStackId(null); setRenameDraft(null); }}
                 className="rounded border border-neutral-700 px-1.5 py-0.5 text-[10px] text-neutral-300 hover:border-rose-400 hover:text-rose-200"
               >
                 {m7.galleryUngroupStack}
@@ -248,7 +298,7 @@ export const GalleryStacksSection: React.FC<GalleryStacksSectionProps> = ({
               <button
                 type="button"
                 data-testid="gallery-stack-back-btn"
-                onClick={() => setOpenStackId(null)}
+                onClick={() => { setOpenStackId(null); setRenameDraft(null); }}
                 className="rounded bg-neutral-800 px-2 py-0.5 text-[10px] text-neutral-200 hover:bg-neutral-700"
               >
                 {m7.galleryBackToAll}

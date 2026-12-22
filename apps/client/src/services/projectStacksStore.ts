@@ -7,6 +7,8 @@
  * - User-created custom canvas size presets (width, height, dpi, name)
  */
 
+import { RESIZE_MAX, RESIZE_MIN } from '../utils/canvasResize';
+
 export type GallerySortMode = 'recent' | 'name' | 'size';
 
 export interface ProjectStack {
@@ -154,8 +156,8 @@ export function addCustomCanvasPreset(preset: Omit<CustomCanvasPreset, 'id'>): C
   const item: CustomCanvasPreset = {
     id: `cpreset_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
     name: preset.name.trim() || `${preset.width}×${preset.height}`,
-    width: Math.max(64, Math.min(8192, Math.round(preset.width))),
-    height: Math.max(64, Math.min(8192, Math.round(preset.height))),
+    width: Math.max(RESIZE_MIN, Math.min(RESIZE_MAX, Math.round(preset.width))),
+    height: Math.max(RESIZE_MIN, Math.min(RESIZE_MAX, Math.round(preset.height))),
     dpi: Math.max(72, Math.min(600, Math.round(preset.dpi || 300))),
   };
   state = { ...state, customPresets: [item, ...state.customPresets].slice(0, 24) };
