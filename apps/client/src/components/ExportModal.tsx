@@ -1506,8 +1506,8 @@ export const ExportModal: React.FC<ExportModalProps> = ({
         {fileNotes.map((note) => (
           <p key={note} data-testid="export-filter-note" className="rounded-md border border-neutral-700 bg-neutral-900/60 px-2.5 py-1.5 text-[11px] text-neutral-300">{note}</p>
         ))}
-        {selectedFormat === 'kra' && hasAdjustmentLayers(layers) && (
-          <p className="rounded-md border border-amber-700/70 bg-amber-950/40 px-2.5 py-1.5 text-[11px] text-amber-200">{t.export.kraAdjustmentNote}</p>
+        {(selectedFormat === 'kra' || selectedFormat === 'ora') && hasAdjustmentLayers(layers) && (
+          <p className="rounded-md border border-amber-700/70 bg-amber-950/40 px-2.5 py-1.5 text-[11px] text-amber-200">{t.export.adjustmentsLeftOut.replace('{file}', `.${selectedFormat}`)}</p>
         )}
         {ICC_EMBED_FORMATS.has(selectedFormat) && (
           <label className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-neutral-300">

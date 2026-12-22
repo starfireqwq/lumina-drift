@@ -3199,7 +3199,7 @@ export const enUS: Translations = {
       keep: 'The 3D layers on your canvas stay as they are. To keep editable 3D, also save a .lumina project.',
       proceed: 'Continue',
     },
-    kraAdjustmentNote: 'Adjustment layers are not written to .kra; their effect stays in the merged preview only.',
+    adjustmentsLeftOut: 'Adjustment layers are not written to {file}; their effect stays in the merged preview only.',
     iccEmbed: 'Embed ICC',
     iccNone: 'None',
     iccSrgb: 'sRGB IEC61966-2.1',

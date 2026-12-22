@@ -3200,7 +3200,7 @@ export const jaJP: Translations = {
       keep: 'キャンバスの 3D レイヤーは変わりません。編集できる 3D を残すには、.lumina プロジェクトも保存してください。',
       proceed: '続ける',
     },
-    kraAdjustmentNote: '調整レイヤーは .kra に書き出されず、効果は統合プレビューにのみ残ります。',
+    adjustmentsLeftOut: '調整レイヤーは {file} に書き出されず、効果は統合プレビューにのみ残ります。',
     iccEmbed: 'ICC を埋め込む',
     iccNone: '埋め込まない',
     iccSrgb: 'sRGB IEC61966-2.1',

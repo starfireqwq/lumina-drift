@@ -3199,7 +3199,7 @@ export const zhTW: Translations = {
       keep: '畫布上的 3D 圖層不會改變。想保留可以調整的 3D，請另外儲存 .lumina 專案。',
       proceed: '繼續',
     },
-    kraAdjustmentNote: '調整圖層不會寫入 .kra，效果只保留在合併預覽。',
+    adjustmentsLeftOut: '調整圖層不會寫入 {file}，效果只保留在合併預覽。',
     iccEmbed: '嵌入 ICC',
     iccNone: '不嵌入',
     iccSrgb: 'sRGB IEC61966-2.1',

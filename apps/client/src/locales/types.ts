@@ -3165,7 +3165,7 @@ export interface Translations {
       keep: string;
       proceed: string;
     };
-    kraAdjustmentNote: string;
+    adjustmentsLeftOut: string;
     iccEmbed: string;
     iccNone: string;
     iccSrgb: string;
