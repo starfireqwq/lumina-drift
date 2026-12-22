@@ -103,7 +103,7 @@
 - `api.selection`：
   - `getInfo()` → `{ hasSelection, bounds }`
   - `readMask({ x, y, width, height })` → `{ x, y, width, height, data: Uint8Array }`
-  - `writeMask({ x, y, width, height, data, mode? })`（`mode`: `'replace' | 'add' | 'subtract'`）
+  - `writeMask({ x, y, width, height, data, mode? })`（`mode`: `'replace' | 'add' | 'subtract' | 'intersect'`；`intersect` 只比對這個矩形內的像素，矩形外不變）
   - `selectRect(rect, mode?)`、`selectEllipse(rect, mode?)`、`selectPolygon(points, mode?)`（3..4096 點）
   - `expand(radius)`、`contract(radius)`、`feather(radius)`（1..128 px）
   - `invert()`、`clear()`

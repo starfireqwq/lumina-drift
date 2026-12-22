@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
-import { hexToRgb, perspectiveShapeOutline, rasterizeLassoMask, type LayerModel, type SelectionSnapshot, type ToolType } from '@atelier/shared';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { evaluatePressureCurve, hexToRgb, perspectiveShapeOutline, rasterizeLassoMask, type LayerModel, type SelectionSnapshot, type ToolType } from '@atelier/shared';
 import { useI18n } from '../../../context/I18nContext';
 import { ClipboardStore } from '../../../services/clipboardStore';
 import type { SelectionMode } from '../ToolOptionsBar';
@@ -11,7 +11,9 @@ import { TILE_SIDE, tiledBucketFill } from '../../../engine/tiledBucketFill';
 import type { Rect } from '../../../engine/LayerManager';
 import { perspectiveQuadFor, snapEdgeToPerspective } from '../../../engine/rulerShapeSnap';
 import { buildTipFromPixels } from '../../../engine/tipFromPixels';
-import { deleteSelectionSlot, loadSelectionSlots, saveSelectionSlot, type SelectionSlot } from '../../../utils/selectionSlots';
+import { maskBrushRadius } from '../../../engine/selectionMaskOps';
+import { startTabletStroke, type TabletPoint, type TabletStroke } from '../../../engine/tabletInput';
+import { savedSelections, type SavedSelectionChange } from '../../../engine/savedSelections';
 
 type ModifierKeys = { shiftKey: boolean; ctrlKey: boolean; metaKey: boolean; altKey?: boolean };
 
@@ -52,12 +54,13 @@ export function useSelectionTools(ctx: ToolContext) {
     if (e.ctrlKey || e.metaKey) return 'subtract';
     if (options?.isMarquee) {
       if (selectionEngineRef.current?.hasSelection()) {
+        if (e.shiftKey && e.altKey) return 'intersect';
         if (e.altKey) return 'subtract';
         if (e.shiftKey) return 'add';
       }
       return selectionMode;
     }
-    if (e.shiftKey) return 'add';
+    if (e.shiftKey) return e.altKey ? 'intersect' : 'add';
     return e.altKey ? 'subtract' : selectionMode;
   };
   const createOptions = { antialias: selectionAntialias, featherRadius: selectionFeather };
@@ -92,30 +95,52 @@ export function useSelectionTools(ctx: ToolContext) {
 
   const isQuickMaskActive = () => quickMaskActiveRef.current;
 
-  const startQuickMaskStroke = (local: Point, isEraser: boolean) => {
+  /** The brush's own size setting decides how much pressure thins the line; a mouse paints the full size */
+  const quickMaskTabletRef = useRef<TabletStroke | null>(null);
+  const quickMaskRadius = (event: TabletPoint) => {
+    const tablet = quickMaskTabletRef.current;
+    return maskBrushRadius(ctx.brushProps, tablet?.sensesPressure ? evaluatePressureCurve(tablet.pressure(event).normalized, tablet.curve) : null);
+  };
+  const endQuickMaskTablet = () => {
+    quickMaskTabletRef.current?.finish();
+    quickMaskTabletRef.current = null;
+  };
+
+  const startQuickMaskStroke = (local: Point, isEraser: boolean, event: PointerEvent) => {
     const engine = selectionEngineRef.current;
     if (!engine || !quickMaskActiveRef.current) return false;
+    endQuickMaskTablet();
+    quickMaskTabletRef.current = startTabletStroke(event, false);
     engine.startQuickMaskBrush(
       local.x,
       local.y,
-      Math.max(1, ctx.brushProps.size / 2),
+      quickMaskRadius(event),
       !isEraser,
       ctx.brushProps.hardness ?? 0.85,
       ctx.brushProps.opacity ?? 1,
+      ctx.brushProps.antiAlias !== 'none',
     );
     return true;
   };
 
-  const moveQuickMaskStroke = (local: Point) => {
+  const moveQuickMaskStroke = (local: Point, event: PointerEvent) => {
     const engine = selectionEngineRef.current;
     if (!engine?.isQuickMaskBrushing()) return false;
-    engine.addQuickMaskBrushPoint(local.x, local.y);
+    const tablet = quickMaskTabletRef.current;
+    if (tablet && (tablet.pointerId !== event.pointerId || !tablet.isContact(event))) return true;
+    // Everything the pen sent since the last frame, not only its newest point
+    const between = event.getCoalescedEvents?.() ?? [];
+    for (const each of between.length ? between : [event]) {
+      const at = each === event ? local : ctx.viewportRef.current?.screenToCanvas(each.clientX, each.clientY);
+      if (at) engine.addQuickMaskBrushPoint(at.x, at.y, quickMaskRadius(each));
+    }
     return true;
   };
 
   const finishQuickMaskStroke = () => {
     const engine = selectionEngineRef.current;
     if (!engine?.isQuickMaskBrushing()) return false;
+    endQuickMaskTablet();
     const before = engine.finishQuickMaskBrush();
     syncSelection();
     pushSelectionUndo(before, '快速遮色片塗抹');
@@ -487,29 +512,43 @@ export function useSelectionTools(ctx: ToolContext) {
     });
   };
 
-  // 選區暫存槽: named selections kept per canvas on this device
-  const [selectionSlots, setSelectionSlots] = useState<SelectionSlot[]>([]);
+  // 專案選區: named selections of this canvas
   const canvasId = canvas?.id ?? null;
-  useEffect(() => { setSelectionSlots(loadSelectionSlots(canvasId)); }, [canvasId]);
-  const saveSelectionToSlot = (name: string) => {
-    const result = saveSelectionSlot(canvasId, name, selectionEngineRef.current?.exportSnapshot() ?? null);
-    if (result === 'saved') {
-      setSelectionSlots(loadSelectionSlots(canvasId));
-      ctx.warn(t.selectionPlus.slotSaved, 1600);
-    } else {
-      ctx.warn(result === 'empty' ? t.selectionPlus.noSelection : result === 'too_large' ? t.selectionPlus.slotTooLarge : t.selectionPlus.slotStorageFull);
-    }
-    return result;
+  const selectionSlots = useSyncExternalStore(savedSelections.subscribe, () => savedSelections.list(canvasId));
+  useEffect(() => { if (canvasId) void savedSelections.load(canvasId); }, [canvasId]);
+  const pushSavedSelectionsUndo = (change: SavedSelectionChange, desc: string) => {
+    ctx.scopedUndoRef.current.push({
+      opId: `op_savedsel_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      userId: ctx.userRef.current?.id || ctx.user?.id || 'guest',
+      layerId: '', opType: 'SAVED_SELECTIONS', beforeTiles: [], afterTiles: [], savedSelections: change, timestamp: Date.now(), desc,
+    });
+    ctx.updateUndoRedoState();
   };
-  const loadSelectionFromSlot = (id: string) => {
+  const saveSelectionToSlot = async (name: string): Promise<boolean> => {
+    if (!canvasId) return false;
+    const result = await savedSelections.add(canvasId, name, selectionEngineRef.current?.exportSnapshot() ?? null);
+    const tr = t.selectionPlus;
+    if (typeof result !== 'string') pushSavedSelectionsUndo(result, tr.slotSaved);
+    ctx.warn(typeof result !== 'string' ? tr.slotSaved
+      : { empty: tr.noSelection, too_large: tr.slotTooLarge, full: tr.slotFull, storage: tr.slotStorageFull }[result], typeof result === 'string' ? undefined : 1600);
+    return typeof result !== 'string';
+  };
+  const loadSelectionFromSlot = (id: string, mode: SelectionMode = 'replace') => {
     const slot = selectionSlots.find((s) => s.id === id);
     if (!slot) return;
-    withSelectionUndo(t.selectionPlus.loadSlot, () => selectionEngineRef.current?.restoreSnapshot(slot.snapshot));
+    withSelectionUndo(t.selectionPlus.loadSlot, () => selectionEngineRef.current?.restoreSnapshot(slot.snapshot, mode));
   };
-  const removeSelectionSlot = (id: string) => {
-    deleteSelectionSlot(canvasId, id);
-    setSelectionSlots(loadSelectionSlots(canvasId));
+  const changeSelectionSlots = async (change: Promise<SavedSelectionChange | null>, desc: string) => {
+    try {
+      const done = await change;
+      if (done) pushSavedSelectionsUndo(done, desc);
+    } catch {
+      ctx.warn(t.selectionPlus.slotStorageFull);
+    }
   };
+  const removeSelectionSlot = (id: string) => { if (canvasId) void changeSelectionSlots(savedSelections.remove(canvasId, id), t.selectionPlus.deleteSlot); };
+  const renameSelectionSlot = (id: string, name: string) => { if (canvasId) void changeSelectionSlots(savedSelections.rename(canvasId, id, name), t.selectionPlus.renameSlot); };
+  const moveSelectionSlot = (id: string, by: -1 | 1) => { if (canvasId) void changeSelectionSlots(savedSelections.move(canvasId, id, by), t.selectionPlus.slots); };
 
   /** The active layer's pixels (premultiplied), or null with a notice */
   const activePixels = async (layer: LayerModel | null = ctx.activeLayerRef.current): Promise<Uint8Array | null> => {
@@ -817,7 +856,7 @@ export function useSelectionTools(ctx: ToolContext) {
     wandTolerance, setWandTolerance,
     wandContiguous, setWandContiguous,
     hasSelectionState, setHasSelectionState,
-    selectionMode, setSelectionMode,
+    selectionMode, setSelectionMode, selectionModeFor,
     selectionAntialias, setSelectionAntialias,
     selectionFeather, setSelectionFeather,
     polygonPointCount,
@@ -838,7 +877,7 @@ export function useSelectionTools(ctx: ToolContext) {
     selectionSlots,
     saveSelectionToSlot,
     loadSelectionFromSlot,
-    removeSelectionSlot,
+    removeSelectionSlot, renameSelectionSlot, moveSelectionSlot,
     selectColorRange,
     applyColorRangeMask,
     quickMaskActive,

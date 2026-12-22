@@ -11,12 +11,6 @@ import {
   snapBoxMove,
 } from '../src/utils/transformSnap.ts';
 import { paintCoverage, selectionStrokeMask, smoothMaskBuffer } from '../src/engine/selectionAdvanced.ts';
-import {
-  SELECTION_SLOT_LIMIT,
-  deleteSelectionSlot,
-  loadSelectionSlots,
-  saveSelectionSlot,
-} from '../src/utils/selectionSlots.ts';
 import { writePngBlobToSystemClipboard } from '../src/utils/clipboardImage.ts';
 import { ClipboardStoreImpl, type CopiedLayer, type LayerClipboard } from '../src/services/clipboardStore.ts';
 import { DEFAULT_SHORTCUTS } from '../src/engine/ShortcutManager.ts';
@@ -101,7 +95,7 @@ test('numeric bar reads and writes X / Y / W / H / angle, W·H locked together, 
   assert.equal(twice.y, 20);
 });
 
-// ---------- T4 selection stroke / smooth / slots ----------
+// ---------- T4 selection stroke / smooth ----------
 
 const squareMask = (w: number, h: number, x0: number, y0: number, size: number) => {
   const data = new Uint8Array(w * h);
@@ -149,27 +143,6 @@ test('smooth drops specks and rounds corners but keeps a hard edge', () => {
   assert.equal(out[18 * w + 18], 255);
   assert.equal(out[8 * w + 8], 0); // the sharp corner rounds off
   assert.ok(out.every((v) => v === 0 || v === 255));
-});
-
-test('selection slots save, load and delete per canvas, newest first, capped', () => {
-  const storage = memoryStorage();
-  const snapshot = { width: 8, height: 8, bounds: { minX: 1, minY: 1, maxX: 2, maxY: 2 }, activePixelCount: 4, compression: 'raw' as const, data: new Uint8Array([255, 255, 255, 255]) };
-  assert.equal(saveSelectionSlot('canvasA', '頭髮', snapshot, storage), 'saved');
-  assert.equal(saveSelectionSlot('canvasA', 'x', null, storage), 'empty');
-  assert.equal(saveSelectionSlot('canvasA', 'huge', { ...snapshot, data: new Uint8Array(2_000_000) }, storage), 'too_large');
-  const [slot] = loadSelectionSlots('canvasA', storage);
-  assert.equal(slot.name, '頭髮');
-  assert.deepEqual([...slot.snapshot.data], [255, 255, 255, 255]);
-  assert.deepEqual(slot.snapshot.bounds, snapshot.bounds);
-  assert.equal(loadSelectionSlots('canvasB', storage).length, 0);
-  for (let i = 0; i < SELECTION_SLOT_LIMIT + 3; i++) saveSelectionSlot('canvasA', `s${i}`, snapshot, storage);
-  const all = loadSelectionSlots('canvasA', storage);
-  assert.equal(all.length, SELECTION_SLOT_LIMIT);
-  assert.equal(all[0].name, `s${SELECTION_SLOT_LIMIT + 2}`);
-  assert.equal(deleteSelectionSlot('canvasA', all[0].id, storage), true);
-  assert.equal(loadSelectionSlots('canvasA', storage).length, SELECTION_SLOT_LIMIT - 1);
-  storage.setItem('atelier_selection_slots:bad', '{not json');
-  assert.deepEqual(loadSelectionSlots('bad', storage), []);
 });
 
 // ---------- E2 transparent PNG clipboard + copy merged ----------

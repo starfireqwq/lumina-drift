@@ -350,6 +350,7 @@ import { confirm3DExport } from '../utils/export3DNotice';
 import { needsFilterMaskBake } from '../engine/filterMaskBake';
 import { LayerPanel } from './LayerPanel';
 import { PaperTextureControls } from './PaperTextureControls';
+import { savedSelections } from '../engine/savedSelections';
 import { LayerCompsPopover } from './workspace/LayerCompsPopover';
 import { ShotStripPanel } from './workspace/ShotStripPanel';
 import type { ShotThumbSource } from './workspace/useShotThumbnails';
@@ -2486,6 +2487,29 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   const canvasCursorStyle = useSyncExternalStore(subscribeShowBrushCrosshair, getCanvasCursorStyle, getCanvasCursorStyle);
   // 游標樣式: arrow, dot or circle instead of the crosshair (a plugin tool's own cursor still wins)
   const canvasCursorOverride = defaultCanvasCursorClass === 'cursor-crosshair' ? canvasCursorCss(canvasCursorStyle) : null;
+  // Selecting tools: a +, − or × beside the crosshair says what the next selection does to the current one.
+  // Set on the element itself, so holding a key does not redraw the workspace.
+  const selectionModeForRef = useRef(selection.selectionModeFor);
+  selectionModeForRef.current = selection.selectionModeFor;
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el || !['lasso', 'magic_wand', 'select_rect', 'select_ellipse', 'select_polygon'].includes(currentTool)) return;
+    const marquee = currentTool === 'select_rect' || currentTool === 'select_ellipse';
+    const show = (e: { shiftKey: boolean; ctrlKey: boolean; metaKey: boolean; altKey: boolean }) => {
+      el.dataset.selectOp = selectionModeForRef.current(e, { isMarquee: marquee });
+    };
+    const none = () => show({ shiftKey: false, ctrlKey: false, metaKey: false, altKey: false });
+    none();
+    window.addEventListener('keydown', show);
+    window.addEventListener('keyup', show);
+    window.addEventListener('blur', none);
+    return () => {
+      window.removeEventListener('keydown', show);
+      window.removeEventListener('keyup', show);
+      window.removeEventListener('blur', none);
+      delete el.dataset.selectOp;
+    };
+  }, [currentTool, selection.selectionMode]);
 
   // The number the options bar / [ ] keys edit: liquify keeps its own radius, the rest the brush size
   const sizeValue = currentTool === 'liquify' ? liquifyRadius : brushProps.size;
@@ -6059,6 +6083,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     const effectiveUserId = userRef.current?.id || user?.id || 'guest';
     const ops = scopedUndoRef.current.undoGroup(effectiveUserId, (layerId, candidate, group) => {
       if (candidate?.layoutBefore) return !isGuest && !isCanvasViewer;
+      if (candidate?.savedSelections) return true;
       if (candidate?.paperBefore !== undefined || candidate?.canvasSize) return isOffline || isAdmin;
       if (!layerId && (candidate?.opType === 'SCENE3D' || candidate?.opType === 'PAINT3D')) return true;
       if (
@@ -6087,6 +6112,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       }
 
       if (op.layoutBefore) return applyLayerLayout(layoutDeps, op.layoutBefore);
+      if (op.savedSelections) return void (canvas && await savedSelections.replace(canvas.id, op.savedSelections.before));
       if (op.paperBefore !== undefined) return void await onUpdateCanvasBgColor?.(op.paperBefore);
       if (op.paint3d) return swap3DPaint(op);
       if (op.canvasSize) return swapCanvasSize(op);
@@ -6219,6 +6245,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     const effectiveUserId = userRef.current?.id || user?.id || 'guest';
     const ops = scopedUndoRef.current.redoGroup(effectiveUserId, (layerId, candidate) => {
       if (candidate?.layoutAfter) return !isGuest && !isCanvasViewer;
+      if (candidate?.savedSelections) return true;
       if (candidate?.paperAfter !== undefined || candidate?.canvasSize) return isOffline || isAdmin;
       if (!layerId && (candidate?.opType === 'SCENE3D' || candidate?.opType === 'PAINT3D')) return true;
       if (undoneLayerIdsRef.current.has(layerId)) return true; // a layer undo took away
@@ -6247,6 +6274,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       }
 
       if (op.layoutAfter) return applyLayerLayout(layoutDeps, op.layoutAfter);
+      if (op.savedSelections) return void (canvas && await savedSelections.replace(canvas.id, op.savedSelections.after));
       if (op.paperAfter !== undefined) return void await onUpdateCanvasBgColor?.(op.paperAfter);
       if (op.paint3d) return swap3DPaint(op);
       if (op.canvasSize) return swapCanvasSize(op);
@@ -10765,9 +10793,10 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         onSelectionMask={() => { if (activeLayer) void addLayerMask(activeLayer.layerType === 'mask' && activeLayer.parentId ? activeLayer.parentId : activeLayer.id); }}
         onFeatherActiveSelection={selection.featherSelection}
         selectionAdvanced={(
-          <SelectionAdvancedPopover brushColor={brushProps.color} slots={selection.selectionSlots}
+          <SelectionAdvancedPopover hasSelection={hasSelectionState} brushColor={brushProps.color} slots={selection.selectionSlots}
             onStroke={selection.strokeSelection} onSmooth={selection.smoothSelection}
             onSaveSlot={selection.saveSelectionToSlot} onLoadSlot={selection.loadSelectionFromSlot} onDeleteSlot={selection.removeSelectionSlot}
+            onRenameSlot={selection.renameSelectionSlot} onMoveSlot={selection.moveSelectionSlot}
             onMakeBrushTip={() => void handleTipFromSelection()}
             onMakeColorStamp={() => void handleTipFromSelection(true)} />
         )}

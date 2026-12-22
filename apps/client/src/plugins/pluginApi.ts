@@ -486,7 +486,7 @@ export interface PluginRect {
   height: number;
 }
 
-export type PluginCombineMode = 'replace' | 'add' | 'subtract';
+export type PluginCombineMode = 'replace' | 'add' | 'subtract' | 'intersect';
 
 export interface PluginSelectionInfo {
   hasSelection: boolean;

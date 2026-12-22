@@ -115,6 +115,8 @@ export interface ScopedUndoOp {
   paperBefore?: string;
   paperAfter?: string;
   /** Client only: the canvas size on the other side of this step, with what a smaller one cut off (`cutId`: kept by the server) */
+  /** The project's saved selections before and after (client: SavedSelection[]) */
+  savedSelections?: { before: any[]; after: any[] };
   canvasSize?: { width: number; height: number; offsetX: number; offsetY: number; dpi?: number; unit?: any; cut?: CanvasCut | null; cutId?: string; ids?: Record<string, string> };
   /** Client only: a new layer noted by itself; the action that made it may put its own op in this place */
   provisional?: boolean;

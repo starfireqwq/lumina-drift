@@ -89,6 +89,12 @@ export function estimateScopedUndoOpBytes(op: ScopedUndoOp): number {
   if (op.layoutBefore) total += (op.layoutBefore.length + (op.layoutAfter?.length ?? 0)) * 160;
   if (op.sceneAfter !== undefined) total += (JSON.stringify(op.sceneBefore ?? null).length + JSON.stringify(op.sceneAfter).length) * 2;
   if (op.paint3d) total += op.paint3d.bytes;
+  if (op.savedSelections) {
+    // The two lists share all but what changed
+    const { before, after } = op.savedSelections;
+    for (const s of before) if (!after.includes(s)) total += s.snapshot.data.byteLength;
+    for (const s of after) if (!before.includes(s)) total += s.snapshot.data.byteLength;
+  }
   if (op.canvasSize?.cut) total += op.canvasSize.cut.bytes;
   if (op.metaBefore !== undefined) total += 128;
   if (op.metaAfter !== undefined) total += 128;
@@ -143,6 +149,7 @@ export function deriveUndoLabelKey(op: ScopedUndoOp): UndoLabelKey {
     case 'ADJUSTMENT': return 'adjustment';
     case 'TRANSFORM': return 'transform';
     case 'SELECTION':
+    case 'SAVED_SELECTIONS':
     case 'PLUGIN_SELECTION': return 'selection';
     case 'LAYER_PROPS': return 'layerProps';
     case 'LAYER_ORDER': return 'layerOrder';
@@ -277,6 +284,7 @@ export class ScopedUndoManager {
     op.inkTiles = undefined;
     op.paint3d = undefined;
     op.canvasSize = undefined;
+    op.savedSelections = undefined;
     op.layerRemoved = undefined;
     op.selectionBefore = undefined;
     op.selectionAfter = undefined;

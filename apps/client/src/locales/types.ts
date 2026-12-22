@@ -475,6 +475,8 @@ export interface Translations {
     selectionSubtract: string;
     selectionAddHint: string;
     selectionSubtractHint: string;
+    selectionIntersect: string;
+    selectionIntersectHint: string;
     selectionActions: string;
     selectionTransform: string;
     selectionCopy: string;
@@ -696,6 +698,12 @@ export interface Translations {
     slotSaved: string;
     slotTooLarge: string;
     slotStorageFull: string;
+    slotsHint: string;
+    slotFull: string;
+    renameSlot: string;
+    moveSlotUp: string;
+    moveSlotDown: string;
+    loadAs: string;
     noSelection: string;
     notEditable: string;
   };

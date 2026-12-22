@@ -95,7 +95,7 @@ import { useEffectiveWidth } from '../../hooks/useEffectiveWidth';
 import { noteRender } from './renderProbe';
 import { EYEDROPPER_RADIUS_MAX, updateValuePickerSettings, useValuePickerSettings } from '../valuePicker/valuePickerSettings';
 
-export type SelectionMode = 'replace' | 'add' | 'subtract';
+export type SelectionMode = 'replace' | 'add' | 'subtract' | 'intersect';
 export type BezierMode = 'pen' | 'curve';
 
 /* ---------- small controls ---------- */
@@ -969,6 +969,7 @@ export const ToolOptionsBar: React.FC<ToolOptionsBarProps> = (p) => {
               { id: 'replace', label: tr.toolOptions.selectionNew },
               { id: 'add', label: tr.toolOptions.selectionAdd, title: tr.toolOptions.selectionAddHint },
               { id: 'subtract', label: tr.toolOptions.selectionSubtract, title: tr.toolOptions.selectionSubtractHint },
+              { id: 'intersect', label: tr.toolOptions.selectionIntersect, title: tr.toolOptions.selectionIntersectHint },
             ]} />
           <label className="flex shrink-0 items-center gap-1.5 text-[11px] text-neutral-300">
             <input type="checkbox" checked={p.selectionAntialias} onChange={(e) => p.onSelectionAntialias(e.target.checked)} />
@@ -1440,12 +1441,15 @@ export const ToolOptionsBar: React.FC<ToolOptionsBarProps> = (p) => {
           <button type="button" onClick={() => p.onSelectionGrow(3)} title={`${tr.toolOptions.selectionGrow} 3 px`} aria-label={`${tr.toolOptions.selectionGrow} 3 px`} className="atelier-icon-btn h-7 w-7"><Plus className="h-3.5 w-3.5" /></button>
           <button type="button" onClick={() => p.onSelectionGrow(-3)} title={`${tr.toolOptions.selectionShrink} 3 px`} aria-label={`${tr.toolOptions.selectionShrink} 3 px`} className="atelier-icon-btn h-7 w-7"><Minus className="h-3.5 w-3.5" /></button>
           <button type="button" onClick={() => p.onFeatherActiveSelection(4)} title={tr.toolOptions.selectionFeatherTooltip} className={selBtn}>{tr.toolOptions.selectionFeather}</button>
-          {p.selectionAdvanced}
           <button type="button" onClick={p.onClearSelection} title={`${tr.toolOptions.selectionClear} (${shortcut('action_clear_selection')})`} className={selBtn}><X className="h-3.5 w-3.5" />{tr.toolOptions.selectionClear}</button>
         </div>
       )}
+      {/* One place with and without a selection, so its menu stays open when loading one changes that */}
+      {!p.isTransformActive && (p.hasSelection || isSelectTool) && (
+        <span className={`${p.hasSelection ? '' : 'ml-auto'} flex shrink-0 items-center`}>{p.selectionAdvanced}</span>
+      )}
       {!p.isTransformActive && (isSelectTool || p.canPaste) && (
-        <label className={`${p.hasSelection ? '' : 'ml-auto'} flex shrink-0 items-center gap-1 text-[11px] text-neutral-300`} title={tr.toolOptions.pasteToNewLayerTooltip}>
+        <label className={`${p.hasSelection || isSelectTool ? '' : 'ml-auto'} flex shrink-0 items-center gap-1 text-[11px] text-neutral-300`} title={tr.toolOptions.pasteToNewLayerTooltip}>
           <input type="checkbox" checked={p.pasteToNewLayer} onChange={(e) => p.onPasteToNewLayer(e.target.checked)} />
           {tr.toolOptions.pasteToNewLayer}
         </label>

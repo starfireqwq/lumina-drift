@@ -289,7 +289,7 @@ export interface SubToolParams {
   vectorIntersectOtherLayers?: boolean;
   vectorWidthMode?: VectorWidthMode;
   bezierMode?: 'pen' | 'curve';
-  selectionMode?: 'replace' | 'add' | 'subtract';
+  selectionMode?: 'replace' | 'add' | 'subtract' | 'intersect';
   selectionAntialias?: boolean;
   selectionFeather?: number;
   wandTolerance?: number;

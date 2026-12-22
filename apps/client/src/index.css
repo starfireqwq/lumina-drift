@@ -1312,3 +1312,8 @@ html[data-surface] .atelier-timeline > div:first-child {
     [class*="sm:h-[min(720px,calc(100dvh-2rem))]"] { height: min(720px, calc(100vh - 2rem)) !important; }
   }
 }
+
+/* Selecting tools: what the next selection does to the current one */
+.atelier-canvas-viewport[data-select-op="add"] { cursor: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20width%3D%2229%22%20height%3D%2229%22%20fill%3D%22none%22%3E%3Cpath%20d%3D%22M11%202v18M2%2011h18M20%2023h6M23%2020v6%22%20stroke%3D%22%23fff%22%20stroke-width%3D%223%22/%3E%3Cpath%20d%3D%22M11%202v18M2%2011h18M20%2023h6M23%2020v6%22%20stroke%3D%22%23000%22%20stroke-width%3D%221.2%22/%3E%3C/svg%3E") 11 11, crosshair; }
+.atelier-canvas-viewport[data-select-op="subtract"] { cursor: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20width%3D%2229%22%20height%3D%2229%22%20fill%3D%22none%22%3E%3Cpath%20d%3D%22M11%202v18M2%2011h18M20%2023h6%22%20stroke%3D%22%23fff%22%20stroke-width%3D%223%22/%3E%3Cpath%20d%3D%22M11%202v18M2%2011h18M20%2023h6%22%20stroke%3D%22%23000%22%20stroke-width%3D%221.2%22/%3E%3C/svg%3E") 11 11, crosshair; }
+.atelier-canvas-viewport[data-select-op="intersect"] { cursor: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20width%3D%2229%22%20height%3D%2229%22%20fill%3D%22none%22%3E%3Cpath%20d%3D%22M11%202v18M2%2011h18M20.5%2020.5l5%205M25.5%2020.5l-5%205%22%20stroke%3D%22%23fff%22%20stroke-width%3D%223%22/%3E%3Cpath%20d%3D%22M11%202v18M2%2011h18M20.5%2020.5l5%205M25.5%2020.5l-5%205%22%20stroke%3D%22%23000%22%20stroke-width%3D%221.2%22/%3E%3C/svg%3E") 11 11, crosshair; }

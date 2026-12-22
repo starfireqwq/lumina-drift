@@ -69,6 +69,11 @@
 - 手機卡頓時，畫到一半的線不會再誤變成直線，也不會誤開長按選單。
 - 停筆變形還在調整時切到其他 App，形狀會自動確認並存好。
 
+### 8. 選取
+- **交集**：所有選取工具都多了「交集」，只留下重疊的部分，按住 Shift + Alt 也可以；游標旁會顯示現在是加選、減選還是交集。
+- **專案選區**：每張畫布可以存 64 個選區，能命名、排序，載入時可選新選區、加選、減選或交集，也會跟著 .lumina 檔案。之前存的選區會自動搬過來。
+- **快速遮色片支援筆壓**：輕畫細、重畫粗，髮絲邊緣更好修；細線邊緣也更平滑。
+
 ## 简体中文
 
 ### 1. 界面照你的方式摆
@@ -135,6 +140,11 @@
 - 修复合并选取的图层时，偶尔被误判为无法合并。
 - 手机卡顿时，画到一半的线不会再误变成直线，也不会误开长按菜单。
 - 停笔变形还在调整时切到其他 App，形状会自动确认并保存。
+
+### 8. 选取
+- **交集**：所有选取工具都多了“交集”，只留下重叠的部分，按住 Shift + Alt 也可以；光标旁会显示现在是加选、减选还是交集。
+- **项目选区**：每张画布可以保存 64 个选区，能命名、排序，载入时可选新选区、加选、减选或交集，也会跟着 .lumina 文件。之前保存的选区会自动搬过来。
+- **快速蒙版支持笔压**：轻画细、重画粗，发丝边缘更好修；细线边缘也更平滑。
 
 ## English
 
@@ -203,6 +213,11 @@
 - When a phone stutters, a line you are still drawing no longer snaps to a shape or opens the long-press menu by mistake.
 - Switching to another app while adjusting a snapped shape now confirms and saves it.
 
+### 8. Selections
+- **Intersect**: every selection tool can now keep only the overlap, also by holding Shift + Alt. The cursor shows whether you are adding, subtracting or intersecting.
+- **Project selections**: save up to 64 selections per canvas, name and reorder them, and load them as new, add, subtract or intersect. They travel in the .lumina file, and selections you saved before move over by themselves.
+- **Pen pressure in Quick Mask**: press lightly for a thin line and harder for a thick one, which makes edges like hair easier to refine. Thin lines are smoother too.
+
 ## 日本語
 
 ### 1. 画面を自分好みに配置
@@ -269,3 +284,8 @@
 - 選んだレイヤーの結合が、誤って「結合できない」と判定されることがある問題を修正しました。
 - スマホの動作が一時的に重くなっても、描いている途中の線が図形に変わったり、長押しメニューが開いたりしなくなりました。
 - 図形補正の調整中に別のアプリへ切り替えると、形が自動で確定され保存されます。
+
+### 8. 選択範囲
+- **共通部分**：すべての選択ツールで、重なった部分だけを残せます。Shift + Alt を押しながらでも使え、追加・除外・共通のどれかがカーソルに表示されます。
+- **プロジェクトの選択範囲**：キャンバスごとに 64 個まで保存でき、名前や順番を変えられます。新規・追加・除外・共通を選んで読み込め、.lumina ファイルにも入ります。以前に保存した選択範囲は自動で移ります。
+- **クイックマスクが筆圧に対応**：軽く描くと細く、強く描くと太くなり、髪の毛のような境界も整えやすくなりました。細い線の縁も滑らかです。

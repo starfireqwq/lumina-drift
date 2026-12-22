@@ -21,6 +21,7 @@ import { getProjectSavePicker, pickProjectFile, writeProjectFile } from '../serv
 import { StoryboardStore } from '../services/storyboardStore';
 import { loadCanvasGrid, normalizeCanvasGrid, saveCanvasGrid, type CanvasGridConfig } from './canvasGrid';
 import { layerCompsMeta, saveLayerComps } from './layerCompsStore';
+import { savedSelections, type SavedSelectionFile } from './savedSelections';
 import { canvasPinRefStore, type CanvasPinRefItem } from './canvasPinRefs';
 import { getProjectHistoryInFile, getProjectHistoryResolution } from '../services/projectHistorySettings';
 import { compressTiles } from './commitWorkers';
@@ -72,6 +73,11 @@ async function pinRefsMeta(canvasId: string): Promise<{ pinRefs?: CanvasPinRefIt
   return pinRefs.length ? { pinRefs } : {};
 }
 
+async function savedSelectionsMeta(canvasId: string): Promise<{ savedSelections?: SavedSelectionFile[] }> {
+  const items = await savedSelections.exportPayload(canvasId);
+  return items.length ? { savedSelections: items } : {};
+}
+
 export { detectProjectSaveFormat, type ProjectSaveFormat };
 
 export const LUMINA_MIMETYPE = 'application/x-lumina-drift-project';
@@ -114,6 +120,8 @@ export interface LuminaProjectMeta {
   /** 圖層組合 of this canvas, keyed by the layer ids in this file (older versions ignore it) */
   layerComps?: LayerComp[];
   pinRefs?: CanvasPinRefItem[];
+  /** 專案選區 of this canvas (older versions ignore it) */
+  savedSelections?: SavedSelectionFile[];
 }
 
 /** What a save did with the canvas's replay history */
@@ -431,6 +439,7 @@ export function migrateLuminaProject(raw: any): LuminaProjectMeta {
     ...(raw.canvasGrid && typeof raw.canvasGrid === 'object' ? { canvasGrid: normalizeCanvasGrid(raw.canvasGrid) } : {}),
     ...(Array.isArray(raw.layerComps) && raw.layerComps.length ? { layerComps: normalizeLayerComps(raw.layerComps) } : {}),
     ...(Array.isArray(raw.pinRefs) && raw.pinRefs.length ? { pinRefs: raw.pinRefs } : {}),
+    ...(Array.isArray(raw.savedSelections) && raw.savedSelections.length ? { savedSelections: raw.savedSelections } : {}),
   };
 }
 
@@ -666,6 +675,7 @@ export class LuminaProjectEngine {
       ...canvasGridMeta(canvas.id),
       ...layerCompsMeta(canvas.id),
       ...(await pinRefsMeta(canvas.id)),
+      ...(await savedSelectionsMeta(canvas.id)),
     };
     const projectJson = JSON.stringify(meta, null, 2);
 
@@ -1067,6 +1077,7 @@ export class LuminaProjectEngine {
       if (unpacked.meta.canvasGrid) saveCanvasGrid(canvas.id, unpacked.meta.canvasGrid);
       if (unpacked.meta.layerComps?.length) saveLayerComps(canvas.id, remapLayerComps(unpacked.meta.layerComps, idMap));
       if (unpacked.meta.pinRefs?.length) await canvasPinRefStore.importPayload(canvas.id, unpacked.meta.pinRefs);
+      if (unpacked.meta.savedSelections?.length) await savedSelections.importPayload(canvas.id, unpacked.meta.savedSelections);
       await restoreScene3D(canvas.id, unpacked, unpacked.meta.canvas.width, unpacked.meta.canvas.height, idMap);
       await restoreSnapshots(canvas.id, unpacked, idMap);
       let historyCameWithFile = false;
@@ -1220,6 +1231,7 @@ export class LuminaProjectEngine {
       if (unpacked.meta.canvasGrid) saveCanvasGrid(canvas.id, unpacked.meta.canvasGrid);
       if (unpacked.meta.layerComps?.length) saveLayerComps(canvas.id, remapLayerComps(unpacked.meta.layerComps, idMap));
       if (unpacked.meta.pinRefs?.length) await canvasPinRefStore.importPayload(canvas.id, unpacked.meta.pinRefs);
+      if (unpacked.meta.savedSelections?.length) await savedSelections.importPayload(canvas.id, unpacked.meta.savedSelections);
       await restoreScene3D(canvas.id, unpacked, unpacked.meta.canvas.width, unpacked.meta.canvas.height, idMap);
       await restoreSnapshots(canvas.id, unpacked, idMap);
 
@@ -1471,6 +1483,7 @@ export class LuminaProjectEngine {
         ...canvasGridMeta(canvas.id),
         ...layerCompsMeta(canvas.id),
       ...(await pinRefsMeta(canvas.id)),
+      ...(await savedSelectionsMeta(canvas.id)),
       };
       const projectJson = JSON.stringify(meta, null, 2);
 

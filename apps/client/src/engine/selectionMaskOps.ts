@@ -1,6 +1,6 @@
-import type { SelectionMaskData } from '@atelier/shared';
+import { decompressTileBuffer, evaluateDynamicChannel, type BrushDynamicChannel, type SelectionMaskData, type SelectionSnapshot } from '@atelier/shared';
 
-export type SelectionCombineOpMode = 'replace' | 'add' | 'subtract';
+export type SelectionCombineOpMode = 'replace' | 'add' | 'subtract' | 'intersect';
 
 export function computeMarqueeRect(
   start: { x: number; y: number },
@@ -53,6 +53,11 @@ export function computeMaskBoundsAndCount(
   };
 }
 
+/**
+ * Merges a new mask into the current one: 'add' keeps the larger coverage per pixel, 'subtract' removes the
+ * new mask's coverage, 'intersect' keeps the smaller one (so soft edges stay soft and a shape cut with
+ * itself does not change). With nothing selected everything is open to paint, so 'intersect' is the new mask.
+ */
 export function combineSelectionMasks(
   prev: SelectionMaskData | null,
   next: SelectionMaskData,
@@ -72,9 +77,17 @@ export function combineSelectionMasks(
     }
     return next;
   }
-  const data = new Uint8Array(prev.data);
+  // Outside the shared area nothing stays selected
+  const data = mode === 'intersect' ? new Uint8Array(w * h) : new Uint8Array(prev.data);
   const scan =
-    mode === 'add'
+    mode === 'intersect'
+      ? {
+          minX: Math.max(prev.bounds.minX, next.bounds.minX),
+          minY: Math.max(prev.bounds.minY, next.bounds.minY),
+          maxX: Math.min(prev.bounds.maxX, next.bounds.maxX),
+          maxY: Math.min(prev.bounds.maxY, next.bounds.maxY),
+        }
+      : mode === 'add'
       ? {
           minX: Math.min(prev.bounds.minX, next.bounds.minX),
           minY: Math.min(prev.bounds.minY, next.bounds.minY),
@@ -94,6 +107,8 @@ export function combineSelectionMasks(
       const v =
         mode === 'add'
           ? Math.max(data[i], next.data[i])
+          : mode === 'intersect'
+          ? Math.min(prev.data[i], next.data[i])
           : Math.round(data[i] * (1 - next.data[i] / 255));
       data[i] = v;
       if (v > 0) {
@@ -112,6 +127,35 @@ export function combineSelectionMasks(
     activePixelCount: count,
     bounds: count > 0 ? { minX, minY, maxX, maxY } : { minX: 0, minY: 0, maxX: 0, maxY: 0 },
   };
+}
+
+/** A saved selection as a whole-canvas mask; what lies outside a canvas that is smaller now is cut off */
+export function expandSelectionSnapshot(snap: SelectionSnapshot, width: number, height: number): SelectionMaskData {
+  const full = new Uint8Array(width * height);
+  const { minX, minY, maxX, maxY } = snap.bounds;
+  const bw = Math.max(1, maxX - minX + 1);
+  const bh = Math.max(1, maxY - minY + 1);
+  const raw = snap.compression === 'lz4' ? decompressTileBuffer(snap.data, 'lz4', bw * bh) : snap.data;
+  const copyW = Math.min(bw, width - minX);
+  const copyH = Math.min(bh, height - minY);
+  if (copyW > 0) {
+    for (let y = 0; y < copyH; y++) full.set(raw.subarray(y * bw, y * bw + copyW), (minY + y) * width + minX);
+  }
+  return copyW === bw && copyH === bh
+    ? { width, height, data: full, bounds: { ...snap.bounds }, activePixelCount: snap.activePixelCount }
+    : computeMaskBoundsAndCount(full, width, height);
+}
+
+/** Radius the quick mask paints with at this pressure (0–1), as thin as the brush itself would get; null: no pressure */
+export function maskBrushRadius(brush: { size: number; minSize?: number; dynamics?: { size?: BrushDynamicChannel } }, pressure: number | null): number {
+  const full = brush.size / 2;
+  if (pressure === null) return Math.max(0.5, full);
+  const least = Math.min(brush.size, brush.minSize ?? brush.size) / Math.max(1, brush.size);
+  const size = brush.dynamics?.size;
+  const share = size
+    ? evaluateDynamicChannel({ pressure: size.pressure, pressureCurve: size.pressureCurve, min: size.min ?? least }, { pressure, tilt: 1, velocity: 0, rand: 0 }, 1)
+    : least + (1 - least) * pressure;
+  return Math.max(0.5, full * share);
 }
 
 export function rasterizeRectMask(
@@ -305,6 +349,7 @@ export function readMaskSubRect(
  * - 'replace': overwrites only the target rect (allowing tiled writes across large canvases).
  * - 'add': takes max(existing, patch) within rect.
  * - 'subtract': attenuates existing coverage by (1 - patch / 255) within rect.
+ * - 'intersect': takes min(existing, patch) within rect; outside it nothing changes.
  */
 export function applyMaskRectPatch(
   prev: SelectionMaskData | null,
@@ -332,6 +377,8 @@ export function applyMaskRectPatch(
         full[dstIdx] = val;
       } else if (mode === 'add') {
         if (val > full[dstIdx]) full[dstIdx] = val;
+      } else if (mode === 'intersect') {
+        if (val < full[dstIdx]) full[dstIdx] = val;
       } else {
         full[dstIdx] = Math.round(full[dstIdx] * (1 - val / 255));
       }

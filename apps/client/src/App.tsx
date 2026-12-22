@@ -1,5 +1,6 @@
 import React, { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { canvasPinRefStore } from './engine/canvasPinRefs';
+import { savedSelections } from './engine/savedSelections';
 import { canvasSnapshotStore } from './engine/canvasSnapshots';
 import { dispatchOpenCanvasSnapshots } from './components/workspace/useM4ToolsBridge';
 import { replaceLayer } from './utils/replaceLayer';
@@ -1330,6 +1331,7 @@ const AppContent: React.FC = () => {
       await ApiService.deleteCanvas(canvasId);
       openedProjectPathByCanvasIdRef.current.delete(canvasId);
       void canvasPinRefStore.deleteCanvas(canvasId);
+      savedSelections.deleteCanvas(canvasId).catch((error) => console.warn('[Selections] Not deleted with the canvas:', error));
       canvasSnapshotStore.deleteCanvas(canvasId).catch((error) => console.warn('[Snapshots] Not deleted with the canvas:', error));
       removeCanvasFromStack(canvasId);
       uncloseOfflineCanvas(canvasId);
@@ -2965,6 +2967,7 @@ const AppContent: React.FC = () => {
         onDuplicate={async (c) => {
           const { canvas: copy, idMap } = await OfflineSessionStore.duplicateCanvas(c.id, `${c.title}${t.crashRecovery.copySuffix}`);
           await canvasPinRefStore.copyCanvas(c.id, copy.id);
+          await savedSelections.copyCanvas(c.id, copy.id).catch((error) => console.warn('[Selections] Not copied:', error));
           await canvasSnapshotStore.copyCanvas(c.id, copy.id, idMap).catch((error) => console.warn('[Snapshots] Not copied:', error));
           if (c.thumbnail) handleCanvasThumbnail(copy.id, c.thumbnail);
           if (OfflineSessionStore.isOfflineMode()) setCanvases((prev) => [...prev, copy]);

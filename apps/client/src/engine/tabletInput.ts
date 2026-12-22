@@ -300,6 +300,11 @@ export class TabletStroke {
     return this.trackMotion && !this.nativeSource && this.pendingNative.length > 0;
   }
 
+  /** False for a plain mouse, whose pressure is one fixed number */
+  get sensesPressure() {
+    return this.isPen || Boolean(this.pressureSimulator);
+  }
+
   get curve() {
     return this.isPen ? this.penCurve : undefined;
   }

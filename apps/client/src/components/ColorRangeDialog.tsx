@@ -454,7 +454,7 @@ export const ColorRangeDialog: React.FC<ColorRangeDialogProps> = ({
 
             <div className="flex items-center gap-1">
               <span className="text-[11px] text-neutral-400">{labels.combineMode}:</span>
-              {(['replace', 'add', 'subtract'] as const).map((m) => (
+              {(['replace', 'add', 'subtract', 'intersect'] as const).map((m) => (
                 <button
                   key={m}
                   type="button"
@@ -466,7 +466,7 @@ export const ColorRangeDialog: React.FC<ColorRangeDialogProps> = ({
                       : 'border-neutral-700 text-neutral-300 hover:bg-neutral-800'
                   }`}
                 >
-                  {m === 'replace' ? t.toolOptions.selectionNew : m === 'add' ? t.toolOptions.selectionAdd : t.toolOptions.selectionSubtract}
+                  {m === 'replace' ? t.toolOptions.selectionNew : m === 'add' ? t.toolOptions.selectionAdd : m === 'subtract' ? t.toolOptions.selectionSubtract : t.toolOptions.selectionIntersect}
                 </button>
               ))}
             </div>

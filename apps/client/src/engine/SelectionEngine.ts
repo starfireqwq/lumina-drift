@@ -28,9 +28,12 @@ import {
   rasterizeEllipseMask,
   rasterizeRectMask,
   readMaskSubRect,
+  combineSelectionMasks,
+  expandSelectionSnapshot,
+  type SelectionCombineOpMode,
 } from './selectionMaskOps';
 
-export type SelectionCombineMode = 'replace' | 'add' | 'subtract';
+export type SelectionCombineMode = SelectionCombineOpMode;
 export type SelectionCreateOptions = { antialias?: boolean; featherRadius?: number };
 
 export interface SelectionArea {
@@ -53,8 +56,8 @@ export class SelectionEngine {
   private quickMaskMode = false;
   private quickMaskBuf: Uint8Array | null = null;
   private quickMaskBefore: SelectionSnapshot | null = null;
-  private quickMaskLast: { x: number; y: number } | null = null;
-  private quickMaskRadius = 10;
+  private quickMaskLast: { x: number; y: number; r: number } | null = null;
+  private quickMaskAntiAlias = true;
   private quickMaskAdds = true;
   private quickMaskHardness = 0.85;
   private quickMaskOpacity = 1;
@@ -296,10 +299,8 @@ export class SelectionEngine {
     const mask = this.combine(applySelectionPostProcess(next, options?.featherRadius ?? 0), mode);
     if (mask.activePixelCount === 0) {
       this.currentPoints = [];
-      if (mode === 'replace' || !this.activeMaskData?.activePixelCount) {
-        this.clearSelection();
-        return null;
-      }
+      this.clearSelection();
+      return null;
     }
     this.activeMaskData = mask;
 
@@ -314,44 +315,9 @@ export class SelectionEngine {
     return this.activeSelection;
   }
 
-  /**
-   * Merges a new mask into the active one: 'add' keeps the larger coverage per pixel,
-   * 'subtract' removes the new mask's coverage. Bounds and the pixel count are recomputed.
-   */
+  /** Merges a new mask into the active one */
   private combine(next: SelectionMaskData, mode: SelectionCombineMode): SelectionMaskData {
-    const prev = this.activeMaskData;
-    if (mode === 'replace' || !prev || prev.activePixelCount === 0) {
-      if (mode === 'subtract') return { ...next, data: new Uint8Array(next.data.length), activePixelCount: 0, bounds: { minX: 0, minY: 0, maxX: 0, maxY: 0 } };
-      return next;
-    }
-    const w = this.canvasWidth;
-    const data = new Uint8Array(prev.data);
-    const scan = mode === 'add'
-      ? { minX: Math.min(prev.bounds.minX, next.bounds.minX), minY: Math.min(prev.bounds.minY, next.bounds.minY), maxX: Math.max(prev.bounds.maxX, next.bounds.maxX), maxY: Math.max(prev.bounds.maxY, next.bounds.maxY) }
-      : prev.bounds;
-    let count = 0;
-    let minX = w, minY = this.canvasHeight, maxX = -1, maxY = -1;
-    for (let y = Math.max(0, scan.minY); y <= Math.min(this.canvasHeight - 1, scan.maxY); y++) {
-      for (let x = Math.max(0, scan.minX); x <= Math.min(w - 1, scan.maxX); x++) {
-        const i = y * w + x;
-        const v = mode === 'add' ? Math.max(data[i], next.data[i]) : Math.round(data[i] * (1 - next.data[i] / 255));
-        data[i] = v;
-        if (v > 0) {
-          count++;
-          if (x < minX) minX = x;
-          if (x > maxX) maxX = x;
-          if (y < minY) minY = y;
-          if (y > maxY) maxY = y;
-        }
-      }
-    }
-    return {
-      width: w,
-      height: this.canvasHeight,
-      data,
-      activePixelCount: count,
-      bounds: count > 0 ? { minX, minY, maxX, maxY } : { minX: 0, minY: 0, maxX: 0, maxY: 0 },
-    };
+    return combineSelectionMasks(this.activeMaskData, next, mode);
   }
 
   /**
@@ -434,38 +400,16 @@ export class SelectionEngine {
     };
   }
 
-  /** Restores a selection state saved by exportSnapshot (null clears the selection) */
-  public restoreSnapshot(snap: SelectionSnapshot | null | undefined) {
-    if (!snap || snap.activePixelCount <= 0) {
+  /** Restores a selection saved by exportSnapshot (null clears the selection), or combines it with the current one */
+  public restoreSnapshot(snap: SelectionSnapshot | null | undefined, mode: SelectionCombineMode = 'replace') {
+    const saved = snap && snap.activePixelCount > 0 ? expandSelectionSnapshot(snap, this.canvasWidth, this.canvasHeight) : null;
+    const mask = saved && this.combine(saved, mode);
+    if (!mask?.activePixelCount) {
       this.clearSelection();
       return;
     }
-    const w = this.canvasWidth;
-    const h = this.canvasHeight;
-    const full = new Uint8Array(w * h);
-    const { minX, minY, maxX, maxY } = snap.bounds;
-    const bw = Math.max(1, maxX - minX + 1);
-    const bh = Math.max(1, maxY - minY + 1);
-    const raw = snap.compression === 'lz4' ? decompressTileBuffer(snap.data, 'lz4', bw * bh) : snap.data;
-    const copyW = Math.min(bw, Math.max(0, w - minX));
-    const copyH = Math.min(bh, Math.max(0, h - minY));
-    for (let y = 0; y < copyH; y++) {
-      full.set(raw.subarray(y * bw, y * bw + copyW), (minY + y) * w + minX);
-    }
-    const clampedBounds = {
-      minX: Math.max(0, minX),
-      minY: Math.max(0, minY),
-      maxX: Math.min(w - 1, maxX),
-      maxY: Math.min(h - 1, maxY),
-    };
-    this.activeMaskData = {
-      width: w,
-      height: h,
-      data: full,
-      bounds: clampedBounds,
-      activePixelCount: snap.activePixelCount,
-    };
-    this.activeSelection = { type: 'lasso', points: [], bounds: clampedBounds };
+    this.activeMaskData = mask;
+    this.activeSelection = { type: 'lasso', points: [], bounds: mask.bounds };
     this.renderActiveSelection();
   }
 
@@ -613,7 +557,7 @@ export class SelectionEngine {
     this.renderActiveSelection();
   }
 
-  /** Replaces / adds to / subtracts from the selection a whole-canvas coverage map (0–255 per pixel) */
+  /** Replaces / adds to / subtracts from / intersects the selection with a whole-canvas coverage map (0–255 per pixel) */
   public applyMask(data: Uint8Array, mode: SelectionCombineMode = 'replace') {
     const w = this.canvasWidth;
     const h = this.canvasHeight;
@@ -648,7 +592,7 @@ export class SelectionEngine {
     return readMaskSubRect(this.activeMaskData, x, y, width, height);
   }
 
-  /** Writes a sub-rectangle mask patch onto the active selection (replace / add / subtract) */
+  /** Writes a sub-rectangle mask patch onto the active selection (replace / add / subtract / intersect) */
   public writeMaskRect(
     x: number,
     y: number,
@@ -1048,6 +992,7 @@ export class SelectionEngine {
     adds: boolean,
     hardness = 0.85,
     opacity = 1,
+    antiAlias = true,
   ): void {
     this.quickMaskBefore = this.exportSnapshot();
     const total = this.canvasWidth * this.canvasHeight;
@@ -1059,7 +1004,7 @@ export class SelectionEngine {
     this.qmMaxX = existing ? existing.bounds.maxX : -1;
     this.qmMaxY = existing ? existing.bounds.maxY : -1;
 
-    this.quickMaskRadius = Math.max(1, radius);
+    this.quickMaskAntiAlias = antiAlias;
     this.quickMaskAdds = adds;
     this.quickMaskHardness = Math.max(0, Math.min(1, hardness));
     this.quickMaskOpacity = Math.max(0.05, Math.min(1, opacity));
@@ -1076,25 +1021,21 @@ export class SelectionEngine {
         this.selectionOverlaySprite.scale.set(this.qmStride);
       }
     }
-    this.addQuickMaskBrushPoint(x, y);
+    this.addQuickMaskBrushPoint(x, y, radius);
   }
 
-  public addQuickMaskBrushPoint(x: number, y: number): void {
+  /** `radius` may change from point to point (pen pressure); it runs evenly between two of them */
+  public addQuickMaskBrushPoint(x: number, y: number, radius: number): void {
     const buf = this.quickMaskBuf;
     if (!buf) return;
     const w = this.canvasWidth;
     const h = this.canvasHeight;
-    const r = this.quickMaskRadius;
-    const r2 = r * r;
-    const innerR = r * this.quickMaskHardness;
-    const innerR2 = innerR * innerR;
-    const span = Math.max(0.5, r - innerR);
-    const invSpan = 1 / span;
+    const r1 = Math.max(0.5, radius);
     const op = this.quickMaskOpacity;
     const adds = this.quickMaskAdds;
-    const from = this.quickMaskLast ?? { x, y };
+    const from = this.quickMaskLast ?? { x, y, r: r1 };
     const dist = Math.hypot(x - from.x, y - from.y);
-    const steps = Math.max(1, Math.ceil(dist / Math.max(1, r * 0.3)));
+    const steps = Math.max(1, Math.ceil(dist / Math.max(0.5, Math.min(from.r, r1) * 0.3)));
 
     let dirtyX0 = w;
     let dirtyY0 = h;
@@ -1104,6 +1045,13 @@ export class SelectionEngine {
     for (let s = 1; s <= steps; s++) {
       const cx = from.x + ((x - from.x) * s) / steps;
       const cy = from.y + ((y - from.y) * s) / steps;
+      const size = from.r + ((r1 - from.r) * s) / steps;
+      // The edge fades over at least a pixel, so hair-thin and hard-edged lines stay smooth too
+      const innerR = this.quickMaskAntiAlias ? Math.max(0, Math.min(size * this.quickMaskHardness, size - 0.5)) : size;
+      const r = this.quickMaskAntiAlias ? Math.max(size, innerR + 1) : size;
+      const r2 = r * r;
+      const innerR2 = innerR * innerR;
+      const invSpan = 1 / Math.max(0.5, r - innerR);
       const y0 = Math.max(0, Math.floor(cy - r));
       const y1 = Math.min(h - 1, Math.ceil(cy + r));
       const x0 = Math.max(0, Math.floor(cx - r));
@@ -1113,11 +1061,11 @@ export class SelectionEngine {
       if (x1 > dirtyX1) dirtyX1 = x1;
       if (y1 > dirtyY1) dirtyY1 = y1;
       for (let py = y0; py <= y1; py++) {
-        const dy = py - cy;
+        const dy = py + 0.5 - cy;
         const dy2 = dy * dy;
         const row = py * w;
         for (let px = x0; px <= x1; px++) {
-          const dx = px - cx;
+          const dx = px + 0.5 - cx;
           const d2 = dx * dx + dy2;
           if (d2 > r2) continue;
           let strength: number;
@@ -1153,7 +1101,7 @@ export class SelectionEngine {
         }
       }
     }
-    this.quickMaskLast = { x, y };
+    this.quickMaskLast = { x, y, r: r1 };
 
     if (this.qmActiveCount > 0 && this.qmMaxX >= this.qmMinX && this.qmMaxY >= this.qmMinY) {
       const bounds = { minX: this.qmMinX, minY: this.qmMinY, maxX: this.qmMaxX, maxY: this.qmMaxY };
@@ -1243,8 +1191,9 @@ export class SelectionEngine {
     this.selectionGraphic.clear();
     this.marchingAntsGraphic.clear();
     this.maskGraphic.clear();
+    // The quick mask's own texture is kept: the next stroke paints on it again
     if (this.selectionOverlaySprite.texture !== Texture.EMPTY) {
-      this.selectionOverlaySprite.texture.destroy(true);
+      if (this.selectionOverlaySprite.texture !== this.qmTexture) this.selectionOverlaySprite.texture.destroy(true);
       this.selectionOverlaySprite.texture = Texture.EMPTY;
     }
     this.selectionOverlaySprite.visible = false;

@@ -567,7 +567,7 @@ export function useCanvasPointer(ctx: ToolContext, tools: CanvasTools, deps: Poi
       const at = viewportRef.current?.screenToCanvas(e.clientX, e.clientY);
       if (at) {
         const isEraser = eraserTail || currentTool === 'eraser' || currentTool === 'select_eraser';
-        selection.startQuickMaskStroke(at, isEraser);
+        selection.startQuickMaskStroke(at, isEraser, e);
       }
       return;
     }
@@ -1009,7 +1009,7 @@ export function useCanvasPointer(ctx: ToolContext, tools: CanvasTools, deps: Poi
       if (vector.moveDrag(e.nativeEvent, local)) return;
 
       // Tiles the stroke crosses (undo restores all of them); no GPU read here
-      if (selection.moveQuickMaskStroke(local)) return;
+      if (selection.moveQuickMaskStroke(local, e.nativeEvent)) return;
       if (selection.moveSelectBrush(local)) return;
       if (currentTool !== 'lasso' && currentTool !== 'magic_wand') brush.trackTiles(e, local);
 

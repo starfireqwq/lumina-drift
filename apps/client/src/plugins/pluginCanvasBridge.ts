@@ -178,10 +178,10 @@ export interface PluginSelectionBridge {
   captureSnapshot(): SelectionSnapshot | null;
   restoreSnapshot(snapshot: SelectionSnapshot | null): void;
   readMaskRect(rect: PluginRect): Uint8Array | null;
-  writeMaskRect(rect: PluginRect, data: Uint8Array, mode: 'replace' | 'add' | 'subtract'): void;
-  selectRect(rect: PluginRect, mode: 'replace' | 'add' | 'subtract'): void;
-  selectEllipse(rect: PluginRect, mode: 'replace' | 'add' | 'subtract'): void;
-  selectPolygon(points: Array<{ x: number; y: number }>, mode: 'replace' | 'add' | 'subtract'): void;
+  writeMaskRect(rect: PluginRect, data: Uint8Array, mode: 'replace' | 'add' | 'subtract' | 'intersect'): void;
+  selectRect(rect: PluginRect, mode: 'replace' | 'add' | 'subtract' | 'intersect'): void;
+  selectEllipse(rect: PluginRect, mode: 'replace' | 'add' | 'subtract' | 'intersect'): void;
+  selectPolygon(points: Array<{ x: number; y: number }>, mode: 'replace' | 'add' | 'subtract' | 'intersect'): void;
   clear(): void;
   invert(): void;
   expand(radius: number): void;
@@ -1977,10 +1977,10 @@ export class PluginCanvasTransaction {
   }
 }
 
-function parseCombineMode(mode: unknown): 'replace' | 'add' | 'subtract' {
+function parseCombineMode(mode: unknown): 'replace' | 'add' | 'subtract' | 'intersect' {
   if (mode === undefined || mode === 'replace') return 'replace';
-  if (mode === 'add' || mode === 'subtract') return mode;
-  throw new Error('Selection mode must be "replace", "add", or "subtract".');
+  if (mode === 'add' || mode === 'subtract' || mode === 'intersect') return mode;
+  throw new Error('Selection mode must be "replace", "add", "subtract", or "intersect".');
 }
 
 function parseSelectionRadius(radius: unknown): number {
