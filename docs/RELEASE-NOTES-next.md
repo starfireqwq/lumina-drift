@@ -42,6 +42,9 @@
 - 改過 3D 圖層後按復原，會退回上一個場景，不再讓整個圖層消失；刪除 3D 圖層後復原，場景也會一起回來。
 - 刪除圖層後再改其他圖層的設定，圖層不會自己換位置。
 - 電腦版異常關閉時，剛改的 3D 場景也能保留。
+- 匯出成 PSD、PNG 等 .lumina 以外的格式前，會先提醒 3D 圖層會變成一般圖片，並列出設為僅參考、不會出現在成品裡的 3D 圖層。
+- 僅參考的 3D 圖層在 PSD、ORA 和 .kra 檔裡會存成隱藏圖層，在動畫裡也不再出現。
+- 描邊、陰影、光暈和水彩邊緣在畫布上與匯出的圖片完全一致。
 - 素材包安裝筆刷時會保留壓力與紙紋設定。
 - 雙指快速捏合只在真正快捏時才會縮放到符合畫面。
 - **圖層濾鏡所見即所得**：畫布、點陣化、合併與匯出的結果一致，縮放畫面時模糊大小也不變。點陣化在背景進行，可以取消，復原一次就回到原樣。
@@ -94,6 +97,9 @@
 - 改过 3D 图层后按撤销，会退回上一个场景，不再让整个图层消失；删除 3D 图层后撤销，场景也会一起回来。
 - 删除图层后再改其他图层的设置，图层不会自己换位置。
 - 电脑版异常关闭时，刚改的 3D 场景也能保留。
+- 导出成 PSD、PNG 等 .lumina 以外的格式前，会先提醒 3D 图层会变成普通图片，并列出设为仅参考、不会出现在成品里的 3D 图层。
+- 仅参考的 3D 图层在 PSD、ORA 和 .kra 文件里会存成隐藏图层，在动画里也不再出现。
+- 描边、阴影、光晕和水彩边缘在画布上与导出的图片完全一致。
 - 素材包安装笔刷时会保留压力与纸纹设置。
 - 双指快速捏合只在真正快捏时才会缩放到适合屏幕。
 - **图层滤镜所见即所得**：画布、栅格化、合并与导出的结果一致，缩放画面时模糊大小也不变。栅格化在后台进行，可以取消，撤销一次就回到原样。
@@ -146,6 +152,9 @@
 - Undo after changing a 3D layer now returns to the previous scene instead of removing the whole layer. Undoing the deletion of a 3D layer brings its scene back too.
 - Changing a layer's settings after deleting another layer no longer moves it in the list.
 - On desktop, recent changes to 3D scenes survive a crash.
+- Before exporting to PSD, PNG or anything other than .lumina, a notice says that 3D layers become plain pictures and lists the reference-only ones that will be left out.
+- Reference-only 3D layers are saved as hidden layers in PSD, ORA and .kra files, and no longer appear in exported animations.
+- Borders, shadows, glows and watercolor edges look exactly the same on the canvas and in exported pictures.
 - Brushes installed from asset packs keep their pressure and paper settings.
 - A two-finger pinch only fits the canvas to the screen when it really is a quick snap.
 - **Layer filters look the same everywhere**: the canvas, rasterizing, merging and exports now match, and a blur keeps its size as you zoom. Rasterizing runs in the background, can be cancelled, and one undo brings everything back.
@@ -198,6 +207,9 @@
 - 3D レイヤーを変更した後の取り消しで、レイヤーごと消えずに 1 つ前のシーンへ戻るようになりました。削除した 3D レイヤーを取り消しで戻すと、シーンも戻ります。
 - レイヤーを削除した後に別のレイヤーの設定を変えても、位置が動かなくなりました。
 - パソコン版が異常終了しても、直前の 3D シーンの変更が残ります。
+- PSD や PNG など .lumina 以外の形式へ書き出す前に、3D レイヤーが普通の画像になることと、参考のみで書き出されない 3D レイヤーをお知らせします。
+- 参考のみの 3D レイヤーは PSD、ORA、.kra では非表示のレイヤーとして保存され、書き出したアニメーションにも映らなくなりました。
+- フチ、影、光彩、水彩境界が、キャンバスと書き出した画像でまったく同じ見た目になりました。
 - 素材パックから入れたブラシが筆圧と紙目の設定を保ちます。
 - 2 本指のピンチは、本当に素早くつまんだときだけ画面に合わせます。
 - **レイヤーフィルターが見たまま**：キャンバス、ラスタライズ、結合、書き出しの結果が一致し、拡大縮小してもぼかしの大きさは変わりません。ラスタライズは裏で進み、途中でやめることも、一度の取り消しで元に戻すこともできます。

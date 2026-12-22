@@ -31,7 +31,7 @@ import { applyExportProtection, type NoiseShieldLevel, type WatermarkRaster, typ
 import type { CanvasPaperTexture } from '@atelier/shared';
 import { celEntriesOf, celLayerOf, entryIndexAt, isAnimationFolder, trackLength } from './AnimationEngine';
 import { bakeCroppedMask, croppedWithFilterMasks, layeredFileItems, readyFilterMaskItems } from './filterMaskBake';
-import { applyLayerEffectsToCanvas, LayerCanvasItem, LayerTree, compositeLayers, isAdjustmentItem, itemsWithFolderBorders, maskCoverage } from './layerComposite';
+import { applyLayerEffectsToCanvas, excludeReferenceOnly3DItems, isReferenceOnly3DLayer, LayerCanvasItem, LayerTree, compositeLayers, isAdjustmentItem, itemsWithFolderBorders, maskCoverage } from './layerComposite';
 import {
   encodeKraDocument, KRA_MIMETYPE, type KraAnimationRangeInput, type KraKeyframeInput,
   type KraMaskCrop, type KraNodeInput, type KraPaintPixelSource,
@@ -1544,7 +1544,7 @@ export class ExportEngine {
     bgColor: string = '#FFFFFF',
     canvasTitle: string = 'artwork'
   ): Promise<Blob> {
-    layerItems = await readyFilterMaskItems(layerItems, width, height);
+    layerItems = await readyFilterMaskItems(excludeReferenceOnly3DItems(layerItems), width, height);
     const zip = new JSZip();
     const tree = new LayerTree(itemsWithFolderBorders(layerItems));
     const drawables = tree.drawables();
@@ -1640,6 +1640,8 @@ export class ExportEngine {
     signal?: AbortSignal;
   }): Promise<{ uint8: Uint8Array; previewDataUrl?: string }> {
     signal?.throwIfAborted();
+    // The live picture shows reference-only 3D layers, the file does not
+    if (layers.some(isReferenceOnly3DLayer)) renderPreviewDataUrl = undefined;
     ({ layers, readLayerCropped } = await croppedWithFilterMasks({ layers, readLayerCropped }, width, height, signal));
     const hierarchy = new LayerHierarchy(withFolderBorders(layers).filter((layer) => layer.layerType !== 'mask'));
     const masks = new Map<string, LayerModel>();
@@ -1866,6 +1868,7 @@ export class ExportEngine {
         ? new DOMException('KRA export aborted.', 'AbortError')
         : Object.assign(new Error('KRA export aborted.'), { name: 'AbortError' });
     }
+    if (layers.some(isReferenceOnly3DLayer)) renderPreviewDataUrl = undefined;
     ({ layers, readLayerCropped } = await croppedWithFilterMasks({ layers, readLayerCropped }, width, height, signal));
     const hierarchy = new LayerHierarchy(withFolderBorders(layers).filter((layer) => layer.layerType !== 'mask'));
     const { docAnimation, tracks } = planKraAnimation(layers, hierarchy);
@@ -2201,7 +2204,7 @@ export class ExportEngine {
       includeLayers?: boolean;
     } = {}
   ): Promise<{ blob: Blob; stats: CmykTacStats }> {
-    layerItems = await readyFilterMaskItems(layerItems, width, height);
+    layerItems = await readyFilterMaskItems(excludeReferenceOnly3DItems(layerItems), width, height);
     const compositeCanvas = this.compositeLayers(layerItems, width, height, bgColor || '#FFFFFF');
     const compCtx = compositeCanvas.getContext('2d', { willReadFrequently: true })!;
     const compData = compCtx.getImageData(0, 0, width, height);

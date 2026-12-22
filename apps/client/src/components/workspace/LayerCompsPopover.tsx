@@ -19,7 +19,8 @@ interface Props {
   /** Writes the patches; resolves when they were sent */
   onApply: (patches: LayerCompPatch[]) => Promise<void>;
   /** Exports one picture per comp; absent when exporting isn't possible here */
-  onExportAll?: (comps: LayerComp[]) => Promise<void>;
+  /** False when the painter called it off */
+  onExportAll?: (comps: LayerComp[]) => Promise<boolean>;
   disabled?: boolean;
 }
 
@@ -103,7 +104,7 @@ export const LayerCompsPopover: React.FC<Props> = ({ canvasId, layers, canChange
     if (!onExportAll || !comps.length) return;
     setBusy(true);
     setNotice(tr.exporting.replace('{n}', String(comps.length)));
-    try { await onExportAll(comps); setNotice(tr.exported.replace('{n}', String(comps.length))); } catch (error) { setNotice(String((error as Error)?.message || error)); } finally { setBusy(false); }
+    try { if (await onExportAll(comps)) setNotice(tr.exported.replace('{n}', String(comps.length))); } catch (error) { setNotice(String((error as Error)?.message || error)); } finally { setBusy(false); }
   };
 
   const iconBtn = 'atelier-icon-btn h-6 w-6 shrink-0';

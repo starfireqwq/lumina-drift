@@ -3,6 +3,7 @@ import { canvasPinRefStore } from './engine/canvasPinRefs';
 import { canvasSnapshotStore } from './engine/canvasSnapshots';
 import { dispatchOpenCanvasSnapshots } from './components/workspace/useM4ToolsBridge';
 import { replaceLayer } from './utils/replaceLayer';
+import { confirm3DExport, export3DKind } from './utils/export3DNotice';
 import { removeCanvasFromStack } from './services/projectStacksStore';
 import { toggleGrayscaleView, useGrayscaleView } from './engine/color/grayscaleView';
 import { getColorWheelLayout, saveColorWheelLayout, useColorWheelLayout } from './engine/color/colorWheelLayout';
@@ -489,6 +490,9 @@ const AppContent: React.FC = () => {
     projectAccessRef.current = access;
   }, []);
   const savingProjectRef = useRef<Promise<boolean> | null>(null);
+  /** Canvas and format whose painter already knows its 3D layers become pictures there */
+  const told3DRef = useRef(new Set<string>());
+  const asking3DRef = useRef<Promise<boolean> | null>(null);
   const autoSavingRef = useRef(false);
   const autoSaveSettings = useSyncExternalStore(
     subscribeAutoSaveSettings,
@@ -1925,6 +1929,24 @@ const AppContent: React.FC = () => {
     }
     const existingPath = OfflineSessionStore.getCanvasFilePath(currentCanvas.id);
     const initialFormat = detectProjectSaveFormat(existingPath);
+    // PSD and ORA cannot hold 3D layers: say so the first time this canvas is saved as one
+    const confirm3D = async (format: string): Promise<boolean> => {
+      const kind = export3DKind(format), key = `${currentCanvas.id}:${format}`;
+      if (!kind || told3DRef.current.has(key)) return true;
+      if (!await confirm3DExport(layers, kind, t)) return false;
+      told3DRef.current.add(key);
+      return true;
+    };
+    const target = extra?.targetFilePath ?? (saveAs ? null : existingPath);
+    const targetKey = target ? `${currentCanvas.id}:${detectProjectSaveFormat(target)}` : null;
+    if (target && targetKey && !told3DRef.current.has(targetKey) && export3DKind(detectProjectSaveFormat(target))
+      && layers.some((l) => l.layerType === 'scene3d')) {
+      asking3DRef.current ??= confirm3D(detectProjectSaveFormat(target)).finally(() => { asking3DRef.current = null; });
+      return asking3DRef.current.then((go) => {
+        if (go) told3DRef.current.add(targetKey);
+        return go ? saveRef.current(saveAs, extra) : false;
+      });
+    }
     const saveFormatLabels = { lumina: '專案', luminaproj: '動畫專案', psd: 'PSD', ora: 'ORA' };
     const initialFormatLabel = saveFormatLabels[initialFormat];
     const savingLabel = `⏳ 正在${saveAs ? '另存' : '儲存'}${initialFormatLabel}「${currentCanvas.title}」`;
@@ -1950,6 +1972,7 @@ const AppContent: React.FC = () => {
           saveAs,
           ...extra,
           fastAccess: access,
+          confirmFormat: confirm3D,
           prepare: async () => {
             await access.flushEdits();
             if (projectAccessRef.current?.canvasId !== access.canvasId) throw new Error(t.navbar.projectLoading);

@@ -3150,6 +3150,16 @@ export interface Translations {
     svgModeCenterline: string;
     svgModeOutline: string;
     svgNoVectorWarning: string;
+    scene3d: {
+      title: string;
+      titleLeftOut: string;
+      flattened: string;
+      hidden: string;
+      leftOut: string;
+      noRoom: string;
+      keep: string;
+      proceed: string;
+    };
     kraAdjustmentNote: string;
     iccEmbed: string;
     iccNone: string;

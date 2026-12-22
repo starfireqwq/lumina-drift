@@ -523,6 +523,8 @@ interface SaveProjectOptions {
   /** File name offered in the save dialog / download instead of the canvas title (save incremental) */
   defaultName?: string;
   prepare?: () => Promise<void>;
+  /** Asked once the file's format is known, before anything is written; false stops the save */
+  confirmFormat?: (format: ProjectSaveFormat) => Promise<boolean>;
   signal?: AbortSignal;
   /** 打包: write a packed .luminaproj copy and keep saving to the current file or folder */
   packedCopy?: boolean;
@@ -1348,6 +1350,8 @@ export class LuminaProjectEngine {
       format = detectProjectSaveFormat(targetPath);
       if (options?.packedCopy && format !== 'luminaproj') return { saved: false };
     }
+
+    if (options?.confirmFormat && !(await options.confirmFormat(format))) return { saved: false };
 
     const picker = desktop?.saveLuminaFile || options?.packedCopy ? undefined : getProjectSavePicker();
     let handle: Awaited<ReturnType<typeof pickProjectFile>> | undefined;

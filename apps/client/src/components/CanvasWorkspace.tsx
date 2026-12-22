@@ -339,7 +339,8 @@ import type { DistortMode } from '../utils/distortModes';
 import { LiquifyEngine } from '../engine/LiquifyEngine';
 import { BlurSmudgeEngine } from '../engine/BlurSmudgeEngine';
 import { ApiService } from '../services/api';
-import type { LayerCanvasItem } from '../engine/layerComposite';
+import { hideReferenceOnly3D, type LayerCanvasItem } from '../engine/layerComposite';
+import { confirm3DExport } from '../utils/export3DNotice';
 import { needsFilterMaskBake } from '../engine/filterMaskBake';
 import { LayerPanel } from './LayerPanel';
 import { PaperTextureControls } from './PaperTextureControls';
@@ -7825,7 +7826,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       segments,
       render: (time) => {
         // Personal eyes and onion skin never go into a file
-        lm.syncLayers(displayLayersFor(layersRef.current, { personal: false, time, only }));
+        lm.syncLayers(displayLayersFor(hideReferenceOnly3D(layersRef.current), { personal: false, time, only }));
         const fullCanvas = lm.renderCompositeCanvas({ transparent: Boolean(transparent) });
         if (!camMeta || !activeCam) return fullCanvas;
         const evCam = evaluateCameraFrame(
@@ -7892,7 +7893,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       segments,
       render: (time) => {
         const part = parts.find((p) => time >= p.offset && time < p.offset + p.length) ?? parts[parts.length - 1];
-        lm.syncLayers(displayLayersFor(layersRef.current, { personal: false, time: time - part.offset, only: null, shot: part.id }));
+        lm.syncLayers(displayLayersFor(hideReferenceOnly3D(layersRef.current), { personal: false, time: time - part.offset, only: null, shot: part.id }));
         return lm.renderCompositeCanvas({ transparent: Boolean(transparent) });
       },
       done: () => {
@@ -7917,7 +7918,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     const [{ planCompositeExport, soloClipRoots }, { buildCompositeScript }, { default: JSZip }, { ExportEngine }] = await Promise.all([
       import('../engine/compositeExport/plan'), import('../engine/compositeExport/script'), import('jszip'), import('../engine/ExportEngine'),
     ]);
-    const all = withFolderBorders(layersRef.current) as LayerModel[];
+    const all = withFolderBorders(hideReferenceOnly3D(layersRef.current)) as LayerModel[];
     const plan = planCompositeExport(all, canvas, {
       scope: req.scope, currentShotId: loadCurrentShot(canvas.id), fullSequence: req.fullSequence,
       flattenFolders: req.flattenFolders, clipMode: req.clipMode,
@@ -10235,12 +10236,13 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
               onExportAll={async (comps) => {
                 const access = projectAccessLocalRef.current;
                 if (!access) throw new Error('Layers are not ready');
+                if (!await confirm3DExport(layersRef.current, 'flat', t)) return false;
                 const blob = await exportLayerCompsZip({
                   comps, readLayers: () => access.readLayers(), width: canvas.width, height: canvas.height,
                   bgColor: canvas.bgColor || '#FFFFFF', stem: canvas.title || 'lumina',
                 });
                 const { ExportEngine } = await import('../engine/ExportEngine');
-                await ExportEngine.saveExportBlob(blob, `${sanitizeFileNameSegment(canvas.title || 'lumina') || 'lumina'}_comps.zip`, { extension: 'zip', filterName: 'ZIP', title: t.layerComps.exportAll });
+                return (await ExportEngine.saveExportBlob(blob, `${sanitizeFileNameSegment(canvas.title || 'lumina') || 'lumina'}_comps.zip`, { extension: 'zip', filterName: 'ZIP', title: t.layerComps.exportAll })).saved;
               }}
             />
           )}
@@ -11805,6 +11807,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                 exportShots={exportShots}
                 onExportComposite={exportComposite}
                 planCelExport={planCelExport}
+                confirmExport={() => confirm3DExport(layersRef.current, 'flat', t)}
                 cameraLayer={cameraLayer}
                 cameraWindowOpen={cameraWindowOpen}
                 onToggleCameraWindow={() => setCameraWindowOpen((v) => !v)}

@@ -111,6 +111,8 @@ export interface AnimationExportModalProps {
   /** 多鏡頭: the shots in strip order (export the current shot, the whole film, or each shot) */
   exportShots?: AnimationExportShot[];
   planCelExport?: (opts: { folderIds: string[] }) => AnimationCelExportPlan | null;
+  /** Tells the painter what happens to 3D layers; false: do not export */
+  confirmExport?: () => Promise<boolean>;
   /** 合成腳本: pack the layers for a compositing app (the workspace renders and saves the ZIP) */
   onExportComposite?: (req: CompositeExportRequest) => Promise<void>;
   /** Phase 6.1: Audio layers & local asset summaries for MP4/WebM audio mixing */
@@ -134,6 +136,7 @@ export const AnimationExportModal: React.FC<AnimationExportModalProps> = ({
   planExport,
   exportShots,
   planCelExport,
+  confirmExport,
   onExportComposite,
   audioLayers = [],
   audioAssetSummaries = {},
@@ -321,6 +324,7 @@ export const AnimationExportModal: React.FC<AnimationExportModalProps> = ({
 
   const handleRunExport = async () => {
     if (!canExportNow) return;
+    if (confirmExport && !await confirmExport()) return;
     setStatusNotice(null);
     const controller = new AbortController();
     abortRef.current = controller;

@@ -351,6 +351,9 @@ export function isReferenceOnly3DLayer(layer: Pick<LayerModel, 'layerType' | 'me
 /**
  * Independent 3D layers default to reference-only (excluded from exported images unless opted in).
  */
+export const hideReferenceOnly3D = <T extends LayerModel>(layers: readonly T[]): T[] =>
+  layers.map((layer) => (layer.isVisible && isReferenceOnly3DLayer(layer) ? { ...layer, isVisible: false } : layer));
+
 export function excludeReferenceOnly3DItems(items: LayerCanvasItem[]): LayerCanvasItem[] {
   if (!items.some((item) => item.layer.isVisible && isReferenceOnly3DLayer(item.layer))) return items;
   return items.map((item) => (item.layer.isVisible && isReferenceOnly3DLayer(item.layer)

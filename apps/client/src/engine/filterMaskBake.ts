@@ -228,7 +228,9 @@ export async function croppedWithFilterMasks<T extends CroppedSource>(
   given: T, width: number, height: number, signal?: AbortSignal,
 ): Promise<T> {
   await readyFilterMaskImages(given.layers);
-  const { layers, merged } = planFolderFilterMasks(given.layers);
+  // Reference-only 3D layers are kept, hidden, so the file looks like its merged picture
+  const { hideReferenceOnly3D } = await import('./layerComposite');
+  const { layers, merged } = planFolderFilterMasks(hideReferenceOnly3D(given.layers));
   const source = cutLayersReader(await croppedWithOwnMasks({ ...given, layers }, width, height, signal), layers);
   if (!merged.length || typeof document === 'undefined') return source;
   const [{ compositeCroppedLayers }, { LayerHierarchy }] = await Promise.all([import('./psdTileComposite'), import('./layerHierarchy')]);
@@ -388,6 +390,8 @@ export async function readyFilterMaskItems(items: LayerCanvasItem[], width: numb
 
 /** The item version of croppedWithFilterMasks, for layered files written from canvases */
 export async function layeredFileItems(items: LayerCanvasItem[], width: number, height: number): Promise<LayerCanvasItem[]> {
+  const { excludeReferenceOnly3DItems, maskedLayerCanvas } = await import('./layerComposite');
+  items = excludeReferenceOnly3DItems(items);
   const byId = new Map(items.map((item) => [item.layer.id, item]));
   const plan = planFolderFilterMasks(items.map(({ layer }) => layer));
   const ready = await readyFilterMaskItems(plan.layers.map((layer) => {
@@ -396,7 +400,6 @@ export async function layeredFileItems(items: LayerCanvasItem[], width: number, 
   }), width, height);
   const cut = cutToBase(plan.layers);
   if (cut.size) {
-    const { maskedLayerCanvas } = await import('./layerComposite');
     for (const [i, item] of ready.entries()) {
       const base = cut.get(item.layer.id);
       const filtered = base && ready.find(({ layer }) => layer.id === base.id);

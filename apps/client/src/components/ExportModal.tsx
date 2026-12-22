@@ -78,6 +78,8 @@ import {
   type BatchExportSourceMode,
   type BatchExportTargetInput,
 } from '../engine/batchExport';
+import { confirm3DExport, export3DKind } from '../utils/export3DNotice';
+import { ApiService } from '../services/api';
 import { ExportPresetsBar } from './ExportPresetsBar';
 import { BatchExportPanel } from './BatchExportPanel';
 
@@ -528,6 +530,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   };
 
   const handleExport = async () => {
+    if (!await confirm3DExport(layers, export3DKind(selectedFormat), t)) return;
     const activeFastAccess = fastAccess && fastAccess.ready && fastAccess.canvasId === canvas.id ? fastAccess : null;
     const exportBusy = canvasBusyLock.acquire({
       reason: 'export-critical',
@@ -993,6 +996,12 @@ export const ExportModal: React.FC<ExportModalProps> = ({
 
   const handleBatchExport = async () => {
     if (batchSelectedTargets.length === 0) return;
+    const others = [...new Set(batchSelectedTargets.map(({ canvasId }) => canvasId))].filter((id) => id !== canvas.id);
+    const batchLayers = [
+      ...(batchSelectedTargets.some(({ canvasId }) => canvasId === canvas.id) ? layers : []),
+      ...(await Promise.all(others.map((id) => ApiService.getLayers(id).catch(() => [])))).flat(),
+    ];
+    if (!await confirm3DExport(batchLayers, export3DKind(resolveBatchFormat(selectedFormat)), t)) return;
     const abortCtrl = new AbortController();
     const exportBusy = canvasBusyLock.acquire({
       reason: 'export-critical',

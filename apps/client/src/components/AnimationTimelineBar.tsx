@@ -220,6 +220,7 @@ interface AnimationTimelineBarProps {
   /** 多鏡頭: the shots, for exporting the whole film or each shot */
   exportShots?: AnimationExportShot[];
   planCelExport?: (opts: { folderIds: string[] }) => AnimationCelExportPlan | null;
+  confirmExport?: () => Promise<boolean>;
   /** 合成腳本 export (layers + a script that builds the comps) */
   onExportComposite?: (req: CompositeExportRequest) => Promise<void>;
   activeLayer?: LayerModel | null;
@@ -305,7 +306,7 @@ const AnimThumbImg: React.FC<{
 export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.memo(({
   engine, isOpen, onClose, tracks, activeFolderId, thumbnails = EMPTY_THUMBS, subscribeThumbnails, getThumbnailsSnapshot, ownerNames, can,
   onCreateFolder, onAddFrame, onDuplicateFrame, onReuseCel, onAddBlank, onKeyframePanelChange, onDeleteFrame, onMoveFrame, onSetHold, onUpdateCelMeta, onUpdateLabels, onRepeatEntries, onRenameInOrder, onJumpKeyframe, onToggleShared, onFpsChange,
-  onSelectCell, onDuplicateTrackBlank, onPlaceMouthShapes, onImportVideoFrames, onBake3DKeyframes, planExport, exportShots, planCelExport, onExportComposite, onPlaceEntries, onMoveTrackClip, onBatchMoveTrackClips, onTrimTrackClip, onSplitTrackClip, onMergeTrackClips, celPaletteColors, onCopyEntries, onPasteEntries, onSetEntryHold, onSetEntriesHold, ripple, onToggleRipple,
+  onSelectCell, onDuplicateTrackBlank, onPlaceMouthShapes, onImportVideoFrames, onBake3DKeyframes, planExport, exportShots, planCelExport, confirmExport, onExportComposite, onPlaceEntries, onMoveTrackClip, onBatchMoveTrackClips, onTrimTrackClip, onSplitTrackClip, onMergeTrackClips, celPaletteColors, onCopyEntries, onPasteEntries, onSetEntryHold, onSetEntriesHold, ripple, onToggleRipple,
   timelineLength, lengthIsSet, onSetLength, lightTable, onUpdateLightTable,
   pegEdit = false, onPegEditChange, pegSide = 'prev', onPegSideChange,
   activeLayer, canvasWidth = 1920, canvasHeight = 1080, onUpdateLayerKeyframes, onUpdateAdjustmentKeys,
@@ -3454,6 +3455,7 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
         planExport={planExport}
         exportShots={exportShots}
         planCelExport={planCelExport}
+        confirmExport={confirmExport}
         onExportComposite={onExportComposite}
         audioLayers={audioLayers}
         audioAssetSummaries={audioAssetSummaries}
