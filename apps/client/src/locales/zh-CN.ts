@@ -6314,4 +6314,17 @@ export const zhCN: Translations = {
     kubelkaWetMix: "湿画混合率",
     kubelkaPaperDeposition: "纸纹沉积强度",
   },
+  crashRecovery: {
+    title: '上次没有正常结束',
+    subtitle: '画作已经还原，可以直接接着画。',
+    restoredUpTo: '还原到 {time}',
+    open: '继续作画',
+    saveCopy: '另存一份',
+    copied: '已另存',
+    copySuffix: '（还原副本）',
+    unsentTitle: '有笔画还没送出',
+    unsentMessage: '上次关闭前，有 {n} 笔修改没有送到这个房间。要现在补上吗？同一位置后来的修改会被盖掉。',
+    unsentSend: '补上',
+    unsentDiscard: '舍弃',
+  },
 };

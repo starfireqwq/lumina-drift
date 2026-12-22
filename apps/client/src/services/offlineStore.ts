@@ -49,6 +49,7 @@ const IDB_TILE_STORE = 'offline_tiles';
 const IDB_OPS_STORE = 'offline_ops';
 const DRAW_TIME_MAX_GAP_MS = 180_000;
 const QUOTA_CHECK_INTERVAL_MS = 30_000;
+const FULL_REWRITE_DELAY_MS = 1_000;
 const MIN_FREE_STORAGE_BYTES = 50 * 1024 * 1024;
 
 export type StorageQuotaInfo = { usage: number; quota: number; ratio: number; persisted: boolean; lowSpace: boolean };
@@ -179,7 +180,7 @@ export function detachTileBytes(data: unknown): Uint8Array {
   return u8;
 }
 
-function detachOfflineTile(tile: TileData): TileData {
+export function detachOfflineTile(tile: TileData): TileData {
   const data = detachTileBytes(tile.data);
   return { ...tile, data, byteLength: data.byteLength };
 }
@@ -361,6 +362,8 @@ class OfflineSessionStoreImpl {
   private dbPromise: Promise<IDBDatabase | null> | null = null;
   private initPromise: Promise<void> | null = null;
   private saveTimers = new Map<string, number>();
+  private saveDueAt = new Map<string, number>();
+  private editListeners = new Set<(canvasId: string) => void>();
   private writesInProgress = new Map<string, Promise<void>>();
   private modeListeners = new Set<(mode: 'offline' | 'collaborative') => void>();
   private filePaths = new Map<string, string>();
@@ -733,16 +736,23 @@ class OfflineSessionStoreImpl {
       this.pendingBulkPersist.add(canvasId);
       return;
     }
-    if (this.saveTimers.has(canvasId)) return;
+    // A whole-canvas write waits a little longer, but an edit never waits for the settle time after opening a project
+    const dueAt = Date.now() + (this.dirtyFullRewrite.has(canvasId) ? Math.max(delayMs, FULL_REWRITE_DELAY_MS) : delayMs);
+    if (this.saveTimers.has(canvasId)) {
+      if ((this.saveDueAt.get(canvasId) ?? 0) <= dueAt) return;
+      clearTimeout(this.saveTimers.get(canvasId));
+    }
+    this.saveDueAt.set(canvasId, dueAt);
     const timer = window.setTimeout(() => {
       this.saveTimers.delete(canvasId);
+      this.saveDueAt.delete(canvasId);
       // Never stall an active project open / canvas hydrate / save with a massive IndexedDB write
       if (canvasBusyLock.isLocked() && this.dirtyFullRewrite.has(canvasId)) {
         this.schedulePersist(canvasId, 1500);
         return;
       }
       void this.persistRecordNow(canvasId).catch((error) => console.error('Offline canvas autosave failed:', error));
-    }, delayMs);
+    }, dueAt - Date.now());
     this.saveTimers.set(canvasId, timer);
   }
 
@@ -756,6 +766,7 @@ class OfflineSessionStoreImpl {
   public persistRecordNow(canvasId: string): Promise<void> {
     clearTimeout(this.saveTimers.get(canvasId));
     this.saveTimers.delete(canvasId);
+    this.saveDueAt.delete(canvasId);
     const prior = this.writesInProgress.get(canvasId);
     const write = (prior ?? Promise.resolve()).catch(() => {}).then(async () => {
       try {
@@ -1858,6 +1869,37 @@ class OfflineSessionStoreImpl {
     };
   }
 
+  /** Fires on every stroke or pixel edit of an offline canvas (crash recovery notes which ones were being worked on) */
+  public subscribeEdits(cb: (canvasId: string) => void): () => void {
+    this.editListeners.add(cb);
+    return () => { this.editListeners.delete(cb); };
+  }
+
+  /** When and as what a canvas was last stored, or null when this device does not have it */
+  public async getSavedInfo(canvasId: string): Promise<{ title: string; updatedAt: number } | null> {
+    await this.ensureInitialized();
+    const rec = this.records.get(canvasId);
+    return rec ? { title: rec.canvas.title, updatedAt: rec.updatedAt } : null;
+  }
+
+  /** Full copy under a new id, not linked to the project file of the original */
+  public async duplicateCanvas(canvasId: string, title: string): Promise<CanvasModel> {
+    await this.ensureInitialized();
+    await this.ensureCanvasTilesLoaded(canvasId);
+    const rec = this.records.get(canvasId);
+    if (!rec) throw new Error('Offline canvas not found.');
+    const { canvas } = await this.bulkRestoreProject({
+      canvas: { ...rec.canvas, title },
+      layers: rec.layers,
+      tilesByOldLayerId: new Map(Object.entries(rec.tilesByLayer).map(([id, tiles]) => [id, Object.values(tiles)])),
+      vectorsByOldLayerId: rec.vectorsByLayer,
+    });
+    const copy = this.records.get(canvas.id);
+    if (copy && rec.thumbnail) copy.thumbnail = rec.thumbnail;
+    await this.persistRecordNow(canvas.id);
+    return canvas;
+  }
+
   private recordOfflineOp(
     canvasId: string,
     seq: number,
@@ -1876,6 +1918,7 @@ class OfflineSessionStoreImpl {
       payload: slimOfflineOpPayload(payload),
       createdAt,
     };
+    this.editListeners.forEach((cb) => cb(canvasId));
     const pending = this.pendingOpsByCanvas.get(canvasId) ?? [];
     pending.push(row);
     this.pendingOpsByCanvas.set(canvasId, pending);

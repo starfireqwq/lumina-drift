@@ -64,9 +64,12 @@ import {
 } from '@atelier/shared';
 import { detectConstrainedDevice } from '../engine/gpuProfile';
 import { useAuth } from './AuthContext';
-import { atelierAlert } from '../components/atelierDialogStore';
+import { atelierAlert, atelierConfirm } from '../components/atelierDialogStore';
 import { ApiService } from '../services/api';
 import { LOCAL_ARTIST_ID, OfflineSessionStore } from '../services/offlineStore';
+import { sessionJournal } from '../services/sessionJournal';
+import { UnsyncedOutbox, indexedDbOutboxStorage, type OutboxRow, type OutboxScope } from '../services/unsyncedOutbox';
+import { currentTranslations } from '../locales';
 import { VoiceChatManager, VoiceChatState } from '../engine/VoiceChatManager';
 import { P2PTileManager, P2PStats } from '../engine/P2PTileManager';
 import { P2PStarSession, type P2PRoomSnapshot, type P2PSharedRoomState } from '../engine/p2p/P2PStarSession';
@@ -295,6 +298,22 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const opQueueRef = useRef<OpBroadcastPacket[]>([]);
   const latestSeqRef = useRef<number>(0);
   const pendingCanvasWrites = useRef(new Map<string, { socket: Socket; opId: string }>());
+  const outboxRef = useRef<UnsyncedOutbox>(null!);
+  outboxRef.current ??= new UnsyncedOutbox(indexedDbOutboxStorage(), sessionJournal.id);
+  /** Edits a crashed session left behind, sent again: their echo must be drawn here like someone else's edit */
+  const resentOpsRef = useRef(new Set<string>());
+  const outboxScope = (canvasId: string): OutboxScope => ({
+    origin: ApiService.getServerOrigin(),
+    userId: userRef.current?.id ?? '',
+    canvasId,
+  });
+  const sendCanvasWrite = (socket: Socket, event: OutboxRow['event'], canvasId: string, opId: string | undefined, packet: unknown) => {
+    if (opId) {
+      pendingCanvasWrites.current.set(canvasId, { socket, opId });
+      outboxRef.current.track(outboxScope(canvasId), event, opId, packet);
+    }
+    socket.emit(event, packet);
+  };
   const joinedCanvasIdRef = useRef<string | null>(null);
   const [members, setMembers] = useState<RoomMemberInfo[]>([]);
   const [offlineMembers, setOfflineMembers] = useState<OfflineMemberInfo[]>([]);
@@ -1006,10 +1025,13 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       if (pending?.socket === socket && op.socketId === socket.id && pending.opId === (op.payload as any)?.clientOpId) {
         pendingCanvasWrites.current.delete(op.canvasId);
       }
+      const echoedId = op.userId === userRef.current?.id ? (op.payload as any)?.clientOpId : undefined;
+      if (typeof echoedId === 'string') outboxRef.current.ack(op.canvasId, echoedId);
+      const resent = typeof echoedId === 'string' && resentOpsRef.current.delete(echoedId);
       if (op.canvasId === activeCanvasIdRef.current) {
         latestSeqRef.current = Math.max(latestSeqRef.current, op.seq);
         // Skip our own echo by socket, not by user: the same account on a second device must sync
-        if (op.socketId !== socket.id) {
+        if (op.socketId !== socket.id || resent) {
           opQueueRef.current.push(op);
           opListenersRef.current.forEach((l) => l());
         } else {
@@ -1067,6 +1089,7 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     socket.on('canvas_deleted', setCanvasDeletedEvent);
 
     socket.on('op_rejected', (rej: OpRejectedPacket) => {
+      outboxRef.current.reject(rej.canvasId);
       addLog('ERROR', `操作遭拒絕: ${rej.reason}`, '#EF4444');
     });
 
@@ -1402,8 +1425,7 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
     if (userRef.current?.id) ApiService.setLastDrawnLayerId(canvasId, userRef.current.id, layerId);
     const opId = (enrichedPayload as { clientOpId?: string } | null)?.clientOpId;
-    if (opId) pendingCanvasWrites.current.set(canvasId, { socket: socketRef.current, opId });
-    socketRef.current.emit('op_commit', {
+    sendCanvasWrite(socketRef.current, 'op_commit', canvasId, opId, {
       canvasId,
       layerId,
       opType,
@@ -1516,7 +1538,8 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       });
       const backpressure = new TileStreamBackpressureController({ constrained: constrainedDevice });
       void backpressure.streamChunks(chunks, async (chunk) => {
-        if (!socket.connected) return;
+        // While disconnected socket.io queues the chunk like any other edit; a socket we left for good drops it
+        if (socketRef.current !== socket) return;
         const chunkOpId = chunk.index === 0 ? clientOpId : `${clientOpId}_c${chunk.index}`;
         const chunkPacket: TilePatchPacket & {
           baseSeq?: number;
@@ -1537,8 +1560,7 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           streamBatchIndex: chunk.index,
           streamBatchTotal: chunk.total,
         };
-        pendingCanvasWrites.current.set(canvasId, { socket, opId: chunkOpId });
-        socket.emit('tile_patch', chunkPacket);
+        sendCanvasWrite(socket, 'tile_patch', canvasId, chunkOpId, chunkPacket);
         if (chunk.index + 1 < chunk.total) {
           await socket.timeout(2500).emitWithAck('time_sync', null).catch(() => {});
         }
@@ -1559,8 +1581,7 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       targetOpSeq: meta?.targetOpSeq,
       historyTiles: meta?.historyTiles,
     };
-    pendingCanvasWrites.current.set(canvasId, { socket: socketRef.current, opId: clientOpId });
-    socketRef.current.emit('tile_patch', packet);
+    sendCanvasWrite(socketRef.current, 'tile_patch', canvasId, clientOpId, packet);
   };
 
   const flushCanvasWrites = async () => {
@@ -1579,6 +1600,42 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       if (pendingCanvasWrites.current.get(canvasId) === write) pendingCanvasWrites.current.delete(canvasId);
     }
   };
+
+  // A crashed session may have left edits the server never received: offer them once the room is joined
+  const offeredRoomsRef = useRef(new Set<string>());
+  useEffect(() => {
+    const canvasId = activeCanvasId;
+    if (!isConnected || !canvasId || !user?.id || isGuest || OfflineSessionStore.isOfflineCanvas(canvasId)) return;
+    const scope = outboxScope(canvasId);
+    const key = JSON.stringify(scope);
+    const timer = window.setTimeout(async () => {
+      if (offeredRoomsRef.current.has(key)) return;
+      const rows = await outboxRef.current.leftovers(scope, await sessionJournal.liveSessions()).catch(() => []);
+      const socket = socketRef.current;
+      if (!rows.length || !socket?.connected || activeCanvasIdRef.current !== canvasId || offeredRoomsRef.current.has(key)) return;
+      offeredRoomsRef.current.add(key);
+      const tr = currentTranslations().crashRecovery;
+      const send = await atelierConfirm(tr.unsentMessage.replace('{n}', String(rows.length)), {
+        title: tr.unsentTitle,
+        confirmLabel: tr.unsentSend,
+        cancelLabel: tr.unsentDiscard,
+      });
+      if (send) {
+        if (socketRef.current !== socket || !socket.connected || activeCanvasIdRef.current !== canvasId) {
+          offeredRoomsRef.current.delete(key); // The room went away while asking: keep them for the next visit
+          return;
+        }
+        for (const row of rows) {
+          resentOpsRef.current.add(row.opId);
+          sendCanvasWrite(socket, row.event, canvasId, row.opId, row.packet);
+        }
+      }
+      // Sent rows are tracked again under this session, so the old ones can go either way
+      if (send) await outboxRef.current.flush(true);
+      await outboxRef.current.discard(rows);
+    }, 1500);
+    return () => window.clearTimeout(timer);
+  }, [isConnected, activeCanvasId, user?.id, isGuest]);
 
   const releaseLayer = (layerId: string) => {
     if (!socketRef.current || !activeCanvasId) return;

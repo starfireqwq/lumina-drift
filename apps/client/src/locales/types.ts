@@ -6051,4 +6051,17 @@ export interface Translations {
     kubelkaWetMix: string;
     kubelkaPaperDeposition: string;
   };
+  crashRecovery: {
+    title: string;
+    subtitle: string;
+    restoredUpTo: string;
+    open: string;
+    saveCopy: string;
+    copied: string;
+    copySuffix: string;
+    unsentTitle: string;
+    unsentMessage: string;
+    unsentSend: string;
+    unsentDiscard: string;
+  };
 }

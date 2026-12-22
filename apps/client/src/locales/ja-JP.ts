@@ -6315,4 +6315,17 @@ export const jaJP: Translations = {
     kubelkaWetMix: "湿潤混色率",
     kubelkaPaperDeposition: "紙目沈着強度",
   },
+  crashRecovery: {
+    title: '前回は正常に終了しませんでした',
+    subtitle: '作品は復元済みです。そのまま続きを描けます。',
+    restoredUpTo: '{time} まで復元',
+    open: '続きを描く',
+    saveCopy: 'コピーを保存',
+    copied: '保存済み',
+    copySuffix: '（復元コピー）',
+    unsentTitle: '未送信の描画があります',
+    unsentMessage: '前回の {n} 件の変更がこのルームに届いていません。今すぐ送信しますか？同じ場所へのその後の変更は上書きされます。',
+    unsentSend: '送信',
+    unsentDiscard: '破棄',
+  },
 };

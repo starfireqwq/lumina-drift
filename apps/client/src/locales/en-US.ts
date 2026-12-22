@@ -6314,4 +6314,17 @@ export const enUS: Translations = {
     kubelkaWetMix: "Wet Mix Rate",
     kubelkaPaperDeposition: "Paper Deposition",
   },
+  crashRecovery: {
+    title: 'The app did not close normally',
+    subtitle: 'Your artwork is restored. You can keep drawing.',
+    restoredUpTo: 'Restored up to {time}',
+    open: 'Keep drawing',
+    saveCopy: 'Save a copy',
+    copied: 'Copy saved',
+    copySuffix: ' (recovered copy)',
+    unsentTitle: 'Some edits were not sent',
+    unsentMessage: '{n} edits from last time never reached this room. Send them now? Later changes in the same spot will be overwritten.',
+    unsentSend: 'Send',
+    unsentDiscard: 'Discard',
+  },
 };
