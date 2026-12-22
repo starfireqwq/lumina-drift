@@ -39,7 +39,7 @@ interface UseWorkspace3DLayersDeps {
   onUpdateLayerProps?: (layerId: string, props: Partial<LayerModel>) => Promise<unknown> | void;
   waitForLayerItem: (layerId: string) => Promise<PixiLayerItem | null>;
   stampImportedImage: (targetLayer: LayerModel, source: HTMLCanvasElement, x: number, y: number) => Promise<unknown>;
-  clearLayerPixels?: (layerId: string) => Promise<void> | void;
+  replace3DPicture: (layer: LayerModel, source: HTMLCanvasElement, change: ReturnType<typeof scene3dStore.takeLayerChange>) => Promise<unknown>;
   onOpen3DPanel?: () => void;
 }
 
@@ -86,14 +86,14 @@ export function useWorkspace3DLayers({
   onUpdateLayerProps,
   waitForLayerItem,
   stampImportedImage,
-  clearLayerPixels,
+  replace3DPicture,
   onOpen3DPanel,
 }: UseWorkspace3DLayersDeps) {
   const cachedRevByLayerRef = useRef<Map<string, number>>(new Map());
   const lastCamSyncRevRef = useRef<number>(scene3dStore.getCameraSyncRevision());
   const renderTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const syncOthersTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const busyRef = useRef(false);
+  const queueRef = useRef<Promise<void>>(Promise.resolve());
 
   // Sync active independent 3D layer with scene3dStore whenever activeLayer changes
   useEffect(() => {
@@ -117,13 +117,14 @@ export function useWorkspace3DLayers({
   }, [canvas?.id, layers]);
 
   const bake3DLayerToCache = useCallback(
-    async (layer: LayerModel, sceneOverride?: Scene3D) => {
-      if (!canvas || busyRef.current) return;
-      const item = await waitForLayerItem(layer.id);
-      if (!item) return;
-      busyRef.current = true;
+    // One at a time; a change made during a render gets its own render afterwards
+    (layer: LayerModel, createdWith?: Scene3D) => (queueRef.current = queueRef.current.then(async () => {
+      if (!canvas) return;
       try {
-        const scene = sceneOverride ?? scene3dStore.getForLayer(layer.id, layer.meta?.scene3d?.sceneData);
+        const item = await waitForLayerItem(layer.id);
+        if (!item) return;
+        const change = createdWith ? null : scene3dStore.takeLayerChange(layer.id);
+        const scene = createdWith ?? scene3dStore.getForLayer(layer.id, layer.meta?.scene3d?.sceneData);
         const lens = effectiveLens(scene, RulerManager.getInstance().state);
         const picture = await renderScenePicture({
           scene,
@@ -134,18 +135,16 @@ export function useWorkspace3DLayers({
           outHeight: canvas.height,
           style: scene.overlay.style,
         });
-        await clearLayerPixels?.(layer.id);
-        await stampImportedImage(layer, picture, 0, 0);
+        if (createdWith) await stampImportedImage(layer, picture, 0, 0);
+        else await replace3DPicture(layer, picture, change);
         picture.width = 0;
         picture.height = 0;
         cachedRevByLayerRef.current.set(layer.id, scene3dStore.getRevision());
       } catch (err) {
         console.warn('[3d-layer] offscreen cache render failed:', err);
-      } finally {
-        busyRef.current = false;
       }
-    },
-    [canvas, waitForLayerItem, clearLayerPixels, stampImportedImage],
+    })),
+    [canvas, waitForLayerItem, replace3DPicture, stampImportedImage],
   );
 
   // Debounced offscreen cache refresh when the active independent 3D layer mutates (0 idle redraws)

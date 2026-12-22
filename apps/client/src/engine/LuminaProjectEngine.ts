@@ -26,6 +26,9 @@ import { getProjectHistoryInFile, getProjectHistoryResolution } from '../service
 import { compressTiles } from './commitWorkers';
 import { compositeLayers, type LayerCanvasItem } from './layerComposite';
 import { readyFilterMaskItems } from './filterMaskBake';
+import {
+  canvasSnapshotStore, decodeSnapshotIndex, parseSnapshotPackFile, SNAPSHOT_INDEX_FILE, snapshotSceneFiles, type CanvasSnapshotEntry,
+} from './canvasSnapshots';
 import { layerAttachments } from '../services/layerAttachments';
 import { projectIoWorkerClient } from './projectIoWorkerClient';
 import { decodeLayerTilesBinary } from './luminaTilePack';
@@ -44,6 +47,7 @@ import { historyTilesFromWebp, historyTilesToWebp } from './luminaHistoryWebp';
 import {
   LUMINA_SCENE3D_FILE,
   collectScene3DForPack,
+  getModel,
   layerSceneEntryName,
   modelEntryName,
   parseLayerSceneEntryName,
@@ -144,6 +148,8 @@ export interface UnpackedLuminaProject {
   xdtsImportSummary?: XdtsImportSummary;
   /** 3D reference scene (scene3d/scene.json), independent 3D layer scenes (scene3d/layers/*.json) and models */
   scene3d?: { scene?: unknown; layerScenes?: Record<string, unknown>; models: StoredModel[] };
+  /** 畫布快照: the layer ids are those in this file, the paint is still packed */
+  snapshots?: { entries: CanvasSnapshotEntry[]; packs: Map<string, Uint8Array> };
   /** Replay history stored in the file, read only when the canvas is restored (null: none or unreadable) */
   historyProvider?: () => Promise<LuminaHistoryOp[] | null>;
 }
@@ -230,9 +236,9 @@ export async function drawableToTiles(img: CanvasImageSource, width: number, hei
  */
 /** The canvas's grid goes into project.json once it has been set up */
 /** The 3D reference scene and its model files, written as extra archive entries (older versions ignore them) */
-async function scene3dEntries(canvasId: string): Promise<LuminaHistoryEntry[]> {
+async function scene3dEntries(canvasId: string, layers: readonly LayerModel[]): Promise<LuminaHistoryEntry[]> {
   try {
-    const packed = await collectScene3DForPack(canvasId);
+    const packed = await collectScene3DForPack(canvasId, new Set(layers.map((l) => l.id)));
     if (!packed) return [];
     const entries: LuminaHistoryEntry[] = [];
     if (packed.scene) {
@@ -264,8 +270,68 @@ async function attachmentEntries(layers: readonly LayerModel[]): Promise<LuminaH
   return entries;
 }
 
+/** Snapshots never take more of a project file than this; the oldest stay on this device only */
+const SNAPSHOT_MAX_BYTES = 160 * 1024 * 1024;
+
+/** The canvas's snapshots with the attachments and 3D files only they need; `have` is in the file already */
+async function snapshotEntries(canvasId: string, have: readonly LuminaHistoryEntry[] = []): Promise<{ entries: LuminaHistoryEntry[]; leftOut: number }> {
+  try {
+    const { files, entries: snapshots, leftOut } = await canvasSnapshotStore.exportFiles(canvasId, SNAPSHOT_MAX_BYTES);
+    const entries = await attachmentEntries(snapshots.flatMap((s) => s.layers.map((l) => l.model)));
+    for (const hash of snapshotSceneFiles(snapshots)) {
+      const model = await getModel(hash);
+      if (model) entries.push({ name: modelEntryName(model), data: model.bytes, compression: 'DEFLATE' });
+    }
+    for (const [name, data] of files) entries.push({ name, data, compression: typeof data === 'string' ? 'DEFLATE' : 'STORE' });
+    const names = new Set(have.map((e) => e.name));
+    return { entries: entries.filter((e) => !names.has(e.name)), leftOut };
+  } catch (error) {
+    console.warn('[lumina] Snapshots left out of the file:', error);
+    return { entries: [], leftOut: canvasSnapshotStore.list(canvasId).length };
+  }
+}
+
+/** Everything a canvas keeps beside its layers: 3D scenes, attachments and snapshots, each file once */
+async function linkedEntries(canvasId: string, layers: readonly LayerModel[], withSnapshots = true): Promise<{
+  entries: LuminaHistoryEntry[]; bytes: number; snapshotsLeftOut: number;
+}> {
+  const own = [...(await scene3dEntries(canvasId, layers)), ...(await attachmentEntries(layers))];
+  const snapshots = withSnapshots ? await snapshotEntries(canvasId, own) : { entries: [], leftOut: 0 };
+  const entries = [...own, ...snapshots.entries];
+  return {
+    entries, snapshotsLeftOut: snapshots.leftOut,
+    bytes: entries.reduce((sum, e) => sum + (typeof e.data === 'string' ? e.data.length : e.data.byteLength), 0),
+  };
+}
+
+/** The snapshots in a file, their paint still packed */
+export async function readSnapshots(
+  names: readonly string[], read: (name: string) => Uint8Array | Promise<Uint8Array>,
+): Promise<UnpackedLuminaProject['snapshots']> {
+  if (!names.includes(SNAPSHOT_INDEX_FILE)) return undefined;
+  try {
+    const packs = new Map<string, Uint8Array>();
+    for (const name of names) {
+      const id = parseSnapshotPackFile(name);
+      if (id) packs.set(id, await read(name));
+    }
+    const entries = decodeSnapshotIndex(new TextDecoder().decode(await read(SNAPSHOT_INDEX_FILE)), (id) => packs.has(id));
+    return entries.length ? { entries, packs } : undefined;
+  } catch (error) {
+    if (error instanceof ZipSafetyError) throw error;
+    console.warn('[lumina] Snapshots in this file could not be read; opening without them:', error);
+    return undefined;
+  }
+}
+
+async function restoreSnapshots(canvasId: string, { snapshots }: UnpackedLuminaProject, idMap: ReadonlyMap<string, string>) {
+  if (!snapshots) return;
+  await canvasSnapshotStore.importFiles(canvasId, snapshots.entries, snapshots.packs, idMap)
+    .catch((error) => console.warn('[lumina] Could not keep the snapshots of this file:', error));
+}
+
 /** Reads those entries back: attachments go straight into this device's store, 3D scenes and models are returned */
-async function readLinkedFiles(
+export async function readLinkedFiles(
   names: readonly string[], read: (name: string) => Uint8Array | Promise<Uint8Array>, layers: readonly LayerModel[],
 ): Promise<UnpackedLuminaProject['scene3d']> {
   const used = new Set(attachmentHashesOf(layers));
@@ -288,7 +354,8 @@ async function readLinkedFiles(
       if (model) models.push({ ...model, name: model.hash.slice(0, 12), bytes: await read(name) });
     }
     const ownScenes = Object.keys(layerScenes).length > 0;
-    if (scene === undefined && !ownScenes) return undefined;
+    // Models may be there for the snapshots alone
+    if (scene === undefined && !ownScenes && !models.length) return undefined;
     return { ...(scene !== undefined ? { scene } : {}), ...(ownScenes ? { layerScenes } : {}), models };
   } catch (error) {
     if (error instanceof ZipSafetyError) throw error;
@@ -296,6 +363,9 @@ async function readLinkedFiles(
     return undefined;
   }
 }
+
+const withSnapshotLayers = (layers: readonly LayerModel[], snapshots: UnpackedLuminaProject['snapshots']) =>
+  [...layers, ...(snapshots?.entries.flatMap((s) => s.layers.map((l) => l.model)) ?? [])];
 
 /** Puts a file's 3D reference scene, independent 3D layer scenes and models back for the restored canvas */
 async function restoreScene3D(
@@ -518,7 +588,12 @@ export class LuminaProjectEngine {
     fastAccess?: TilePackAccess,
     signal?: AbortSignal,
     storyboardOverride?: StoryboardDocument | null,
-    packOptions?: { includeHistory?: boolean; historyResolution?: VideoExportResolution },
+    packOptions?: {
+      includeHistory?: boolean;
+      historyResolution?: VideoExportResolution;
+      /** false: this is one part of the canvas, its snapshots go elsewhere or nowhere */
+      snapshots?: boolean;
+    },
   ): Promise<{
     blob: Blob;
     uint8: Uint8Array;
@@ -526,6 +601,7 @@ export class LuminaProjectEngine {
     previewDataUrl: string;
     meta: LuminaProjectMeta;
     history?: LuminaHistoryReport;
+    snapshotsLeftOut?: number;
   }> {
     const assertNotAborted = () => {
       if (signal?.aborted) {
@@ -594,6 +670,8 @@ export class LuminaProjectEngine {
     // Replay history of a solo canvas, so the drawing process travels with the file. Built once the
     // layers are known: the whole file has to stay inside a phone's 512 MB archive budget.
     let history: LuminaHistoryReport | undefined;
+    const linked = await linkedEntries(canvas.id, layers, packOptions?.snapshots);
+    const snapshotNote = linked.snapshotsLeftOut ? { snapshotsLeftOut: linked.snapshotsLeftOut } : {};
     const buildHistoryEntries = async (layerBytes: number): Promise<LuminaHistoryEntry[]> => {
       if (!packOptions?.includeHistory || !OfflineSessionStore.isOfflineCanvas(canvas.id)) return [];
       const ops = await OfflineSessionStore.getHistoryOpsForExport(canvas.id);
@@ -611,7 +689,7 @@ export class LuminaProjectEngine {
       assertNotAborted();
       const compact = await historyTilesToWebp(scaled);
       assertNotAborted();
-      const budget = HISTORY_MAX_BYTES - HISTORY_FILE_OVERHEAD_BYTES - layerBytes
+      const budget = HISTORY_MAX_BYTES - HISTORY_FILE_OVERHEAD_BYTES - layerBytes - linked.bytes
         - hierarchyJson.length - animationJson.length - projectJson.length;
       const encoded = budget > 0 ? encodeLuminaHistory(compact, budget) : null;
       history = encoded
@@ -673,7 +751,7 @@ export class LuminaProjectEngine {
           vectorsJson,
           animationJson,
           projectJson,
-          extraEntries: [...historyEntries, ...(await scene3dEntries(canvas.id)), ...(await attachmentEntries(layers))],
+          extraEntries: [...historyEntries, ...linked.entries],
         },
         {
           signal,
@@ -683,7 +761,7 @@ export class LuminaProjectEngine {
         },
       );
       const blob = new Blob([uint8 as unknown as BlobPart], { type: LUMINA_MIMETYPE });
-      return { blob, uint8, filename: projectFilename(canvas), previewDataUrl, meta, ...(history ? { history } : {}) };
+      return { blob, uint8, filename: projectFilename(canvas), previewDataUrl, meta, ...(history ? { history } : {}), ...snapshotNote };
     }
 
     const zip = new JSZip();
@@ -725,7 +803,7 @@ export class LuminaProjectEngine {
         else layerBytes += Number((data as { uncompressedSize?: number } | undefined)?.uncompressedSize) || 0;
       });
       for (const entry of await buildHistoryEntries(layerBytes)) zip.file(entry.name, entry.data, { compression: entry.compression });
-      for (const entry of [...(await scene3dEntries(canvas.id)), ...(await attachmentEntries(layers))]) {
+      for (const entry of linked.entries) {
         zip.file(entry.name, entry.data, { compression: entry.compression });
       }
     }
@@ -738,7 +816,7 @@ export class LuminaProjectEngine {
       onProgress?.({ stage: 'zip', done: percent, total: 100, percent });
     });
     const blob = new Blob([uint8 as unknown as BlobPart], { type: LUMINA_MIMETYPE });
-    return { blob, uint8, filename: projectFilename(canvas), previewDataUrl, meta, ...(history ? { history } : {}) };
+    return { blob, uint8, filename: projectFilename(canvas), previewDataUrl, meta, ...(history ? { history } : {}), ...snapshotNote };
   }
 
   /**
@@ -800,13 +878,15 @@ export class LuminaProjectEngine {
       : undefined;
 
     const linked = parsed.linkedFiles ?? {};
-    const scene3d = await readLinkedFiles(Object.keys(linked), (name) => linked[name], layers);
+    const snapshots = await readSnapshots(Object.keys(linked), (name) => linked[name]);
+    const scene3d = await readLinkedFiles(Object.keys(linked), (name) => linked[name], withSnapshotLayers(layers, snapshots));
 
     return {
       meta,
       layers,
       layerPngDataUrls,
       ...(scene3d ? { scene3d } : {}),
+      ...(snapshots ? { snapshots } : {}),
       ...(Object.keys(layerTileProviders).length ? { layerTileProviders } : {}),
       vectorStrokes,
       previewDataUrl,
@@ -899,7 +979,9 @@ export class LuminaProjectEngine {
       if (normalized) storyboard = normalized;
     }
 
-    const scene3d = await readLinkedFiles(Object.keys(zip.files), (name) => budget.readUint8Array(zip.file(name)!), layers);
+    const readEntry = (name: string) => budget.readUint8Array(zip.file(name)!);
+    const snapshots = await readSnapshots(Object.keys(zip.files), readEntry);
+    const scene3d = await readLinkedFiles(Object.keys(zip.files), readEntry, withSnapshotLayers(layers, snapshots));
 
     // Read last, when the canvas is restored: the layers come first in the archive's size budget
     const historyIndex = zip.file(LUMINA_HISTORY_INDEX);
@@ -931,6 +1013,7 @@ export class LuminaProjectEngine {
       filePath,
       ...(storyboard ? { storyboard } : {}),
       ...(scene3d ? { scene3d } : {}),
+      ...(snapshots ? { snapshots } : {}),
     };
   }
 
@@ -983,6 +1066,7 @@ export class LuminaProjectEngine {
       if (unpacked.meta.layerComps?.length) saveLayerComps(canvas.id, remapLayerComps(unpacked.meta.layerComps, idMap));
       if (unpacked.meta.pinRefs?.length) await canvasPinRefStore.importPayload(canvas.id, unpacked.meta.pinRefs);
       await restoreScene3D(canvas.id, unpacked, unpacked.meta.canvas.width, unpacked.meta.canvas.height, idMap);
+      await restoreSnapshots(canvas.id, unpacked, idMap);
       let historyCameWithFile = false;
       const fileHadHistory = await restoreReplayHistory(canvas.id, unpacked.historyProvider, idMap).catch((error) => {
         console.warn('[lumina] Could not restore the replay history:', error);
@@ -1135,6 +1219,7 @@ export class LuminaProjectEngine {
       if (unpacked.meta.layerComps?.length) saveLayerComps(canvas.id, remapLayerComps(unpacked.meta.layerComps, idMap));
       if (unpacked.meta.pinRefs?.length) await canvasPinRefStore.importPayload(canvas.id, unpacked.meta.pinRefs);
       await restoreScene3D(canvas.id, unpacked, unpacked.meta.canvas.width, unpacked.meta.canvas.height, idMap);
+      await restoreSnapshots(canvas.id, unpacked, idMap);
 
       let historyCameWithFile = false;
       // Solo canvas: carry on the file's replay history, or start the replay from what the file holds
@@ -1163,6 +1248,19 @@ export class LuminaProjectEngine {
     }
   }
 
+  /** What packing a canvas with shots needs: how to pack one shot, and what is kept once for the whole canvas */
+  public static async shotPackParts(canvas: CanvasModel, signal?: AbortSignal) {
+    const { entries, leftOut } = await snapshotEntries(canvas.id);
+    return {
+      parts: {
+        packOne: (c: CanvasModel, ls: LayerModel[], read: () => Promise<LayerCanvasItem[]>) =>
+          this.packProject(c, ls, read, undefined, undefined, signal, undefined, { snapshots: false }),
+        snapshotFiles: entries.map(({ name, data }) => ({ path: name, data: typeof data === 'string' ? new TextEncoder().encode(data) : data })),
+      },
+      snapshotsLeftOut: leftOut,
+    };
+  }
+
   /**
    * Saves the active canvas to its associated project format or a newly selected destination.
    */
@@ -1178,6 +1276,8 @@ export class LuminaProjectEngine {
     previewDataUrl?: string;
     format?: ProjectSaveFormat;
     history?: LuminaHistoryReport;
+    /** Snapshots that were too big for the file */
+    snapshotsLeftOut?: number;
     /** A packed copy: the canvas keeps its own file */
     copy?: boolean;
   }> {
@@ -1229,15 +1329,16 @@ export class LuminaProjectEngine {
       }
       await options?.prepare?.();
       const { saveShotFolder } = await import('./shotProjectFile');
+      const { parts, snapshotsLeftOut } = await this.shotPackParts(canvas, options?.signal);
       const res = await saveShotFolder({
         canvas, layers, getLayerCanvases, onProgress, appVersion: LUMINA_APP_VERSION, createdAt: canvas.createdAt,
-        packOne: (c, ls, read) => this.packProject(c, ls, read, undefined, undefined, options?.signal),
+        ...parts,
         projectPath: targetPath,
         desktop,
       });
       if (!res.saved) return { saved: false };
       if (res.filePath) OfflineSessionStore.setCanvasFilePath(canvas.id, res.filePath);
-      return { saved: true, filename: nameFor(format), filePath: res.filePath, previewDataUrl: res.previewDataUrl, format };
+      return { saved: true, filename: nameFor(format), filePath: res.filePath, previewDataUrl: res.previewDataUrl, format, snapshotsLeftOut };
     }
 
     if (desktop?.saveLuminaFile && desktop.pickProjectSavePath && !targetPath && !options?.onlyExisting) {
@@ -1263,7 +1364,7 @@ export class LuminaProjectEngine {
 
     await options?.prepare?.();
     const filename = nameFor(format);
-    let packed: { blob?: Blob; uint8: Uint8Array; previewDataUrl?: string; history?: LuminaHistoryReport };
+    let packed: { blob?: Blob; uint8: Uint8Array; previewDataUrl?: string; history?: LuminaHistoryReport; snapshotsLeftOut?: number };
     if (format === 'psd') {
       onProgress?.({ stage: 'prepare', done: 0, total: 1, percent: 0 });
       const { ExportEngine } = await import('./ExportEngine');
@@ -1439,6 +1540,8 @@ export class LuminaProjectEngine {
       const vectorsJson = JSON.stringify(vectorStrokes, null, 2);
       let history: LuminaHistoryReport | undefined;
       let extraEntries: LuminaHistoryEntry[] = [];
+      const linked = await linkedEntries(canvas.id, layers);
+      assertNotAborted();
       if (includeHistory && OfflineSessionStore.isOfflineCanvas(canvas.id)) {
         const ops = await OfflineSessionStore.getHistoryOpsForExport(canvas.id);
         assertNotAborted();
@@ -1456,7 +1559,7 @@ export class LuminaProjectEngine {
           assertNotAborted();
           let layerBytes = vectorsJson.length + (previewPngBytes?.byteLength ?? 0);
           for (const { tiles } of changedLayers) for (const t of tiles) layerBytes += (typeof t.data === 'string' ? t.data.length : t.data?.byteLength ?? 0) + 32;
-          const budget = HISTORY_MAX_BYTES - HISTORY_FILE_OVERHEAD_BYTES - layerBytes - hierarchyJson.length - animationJson.length - projectJson.length;
+          const budget = HISTORY_MAX_BYTES - HISTORY_FILE_OVERHEAD_BYTES - layerBytes - linked.bytes - hierarchyJson.length - animationJson.length - projectJson.length;
           const encoded = budget > 0 ? encodeLuminaHistory(compact, budget) : null;
           history = encoded
             ? { written: true, thinned: encoded.thinned, opCount: encoded.opCount, tileBytes: encoded.tileBytes, resolution }
@@ -1465,7 +1568,7 @@ export class LuminaProjectEngine {
         }
       }
 
-      extraEntries = [...extraEntries, ...(await scene3dEntries(canvas.id)), ...(await attachmentEntries(layers))];
+      extraEntries = [...extraEntries, ...linked.entries];
 
       const toNativeTiles = (items: Array<{ layerId: string; tiles: TileData[] }>) =>
         items.map(({ layerId, tiles }) => ({
@@ -1540,20 +1643,21 @@ export class LuminaProjectEngine {
         }
         OfflineSessionStore.setCanvasFileHasHistory(canvas.id, Boolean(history?.written));
       }
-      return { saved: true, filename, filePath: res.filePath, previewDataUrl, format, history };
+      return { saved: true, filename, filePath: res.filePath, previewDataUrl, format, history, ...(linked.snapshotsLeftOut ? { snapshotsLeftOut: linked.snapshotsLeftOut } : {}) };
     } else if (format === 'luminaproj') {
       const { packShotProject } = await import('./shotProjectFile');
-      packed = await packShotProject({
+      const { parts, snapshotsLeftOut } = await this.shotPackParts(canvas, options?.signal);
+      packed = { snapshotsLeftOut, ...await packShotProject({
         canvas, layers, getLayerCanvases, onProgress, appVersion: LUMINA_APP_VERSION, createdAt: canvas.createdAt,
-        packOne: (c, ls, read) => this.packProject(c, ls, read, undefined, undefined, options?.signal),
-      });
+        ...parts,
+      }) };
     } else {
       packed = await this.packProject(canvas, layers, getLayerCanvases, onProgress, fastAccess, options?.signal, undefined, {
         includeHistory,
         historyResolution: getProjectHistoryResolution(),
       });
     }
-    const { previewDataUrl, history } = packed;
+    const { previewDataUrl, history, snapshotsLeftOut } = packed;
     const recordFileHistory = () => {
       if (format === 'lumina') OfflineSessionStore.setCanvasFileHasHistory(canvas.id, Boolean(history?.written));
     };
@@ -1579,7 +1683,7 @@ export class LuminaProjectEngine {
         OfflineSessionStore.setCanvasFileFingerprint(canvas.id, await projectFileFingerprint(packed.uint8));
         recordFileHistory();
       }
-      return { saved: true, filename, filePath: res.filePath, previewDataUrl, format, history };
+      return { saved: true, filename, filePath: res.filePath, previewDataUrl, format, history, snapshotsLeftOut };
     }
 
     const mime = { lumina: LUMINA_MIMETYPE, luminaproj: 'application/x-lumina-drift-shot-project', psd: 'image/vnd.adobe.photoshop', ora: ORA_MIMETYPE }[format];
@@ -1589,7 +1693,7 @@ export class LuminaProjectEngine {
       OfflineSessionStore.setCanvasFilePath(canvas.id, handle.name);
       OfflineSessionStore.setCanvasFileFingerprint(canvas.id, await projectFileFingerprint(packed.uint8));
       recordFileHistory();
-      return { saved: true, filename: handle.name, filePath: handle.name, previewDataUrl, format, history };
+      return { saved: true, filename: handle.name, filePath: handle.name, previewDataUrl, format, history, snapshotsLeftOut };
     }
 
     // Web browser download fallback
@@ -1602,6 +1706,6 @@ export class LuminaProjectEngine {
     document.body.removeChild(a);
     setTimeout(() => URL.revokeObjectURL(url), 5000);
 
-    return { saved: true, filename, previewDataUrl, format, history };
+    return { saved: true, filename, previewDataUrl, format, history, snapshotsLeftOut };
   }
 }

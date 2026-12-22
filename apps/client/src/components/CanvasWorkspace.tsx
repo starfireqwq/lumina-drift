@@ -22,6 +22,8 @@ import { computeSafeDisplayResolution, computeSafeTextureScale, detectConstraine
 import { installBackTextureCopyFix } from '../engine/pixiBackTextureFix';
 import { useSplitLayerByColor } from './workspace/useSplitLayerByColor';
 import { useM4ToolsBridge } from './workspace/useM4ToolsBridge';
+import { applyLayerLayout, useCanvasSnapshots } from './workspace/useCanvasSnapshots';
+import { canvasSnapshotStore } from '../engine/canvasSnapshots';
 import { isDrivenLiveLayer, useLiveLayers } from './workspace/useLiveLayers';
 import { transformBoxAffine } from '../utils/transformProjection';
 import { loadCanvasGrid } from '../engine/canvasGrid';
@@ -5651,6 +5653,12 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     };
   };
 
+  const layoutDeps = { layersRef, canManageLayer: (l: LayerModel) => canManageLayer(l), onUpdateLayerProps, onReorderLayer, waitForLayerState };
+  /** A layer came back under a new id: its undo history and the snapshots follow it */
+  const followNewLayerId = (oldId: string, newId: string) => {
+    scopedUndoRef.current.remapLayer(oldId, newId);
+    if (canvas) canvasSnapshotStore.remapLayer(canvas.id, oldId, newId);
+  };
   // Layers that undo took away (a new text layer) can be redone although they no longer exist
   const undoneLayerIdsRef = useRef(new Set<string>());
   /**
@@ -5673,13 +5681,16 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       aboveId === undefined && !place?.under && model.layerType !== 'mask' && !belowId
         ? [...layersRef.current].filter((l) => l.sortOrder > model.sortOrder && l.layerType !== 'mask').sort((a, b) => a.sortOrder - b.sortOrder)[0]
         : undefined;
-    const parentId = place && place.parentId !== undefined ? place.parentId : model.parentId;
+    const wantedParent = place && place.parentId !== undefined ? place.parentId : model.parentId;
+    // The folder it was in can be gone
+    const parentId = model.layerType === 'mask' || layersRef.current.some((l) => l.id === wantedParent) ? wantedParent : null;
     const created = await onCreateLayer?.(model.name, model.blendMode, model.layerType, belowId, parentId, {
       meta: model.meta ?? null,
       select: false,
       ...(place?.under ? { belowLayerId: place.under } : {}),
     });
     if (!created || !te) return null;
+    if (model.layerType === 'scene3d' && canvas) scene3dStore.copyLayerScene(canvas.id, model.id, created.id, canvas.width, canvas.height);
     const item = model.layerType === 'adjustment' || model.layerType === 'group' ? null : await waitForLayerItem(created.id);
     if (model.layerType === 'group') await waitForLayerState(() => layersRef.current.some(({ id }) => id === created.id));
     if (aboveSibling && layersRef.current.some((l) => l.id === aboveSibling.id)) {
@@ -5724,10 +5735,10 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         }
         lm?.syncPingPong(m.id);
         await restoreProps(mask.model, m);
-        scopedUndoRef.current.remapLayer(mask.model.id, m.id);
+        followNewLayerId(mask.model.id, m.id);
       }
     }
-    scopedUndoRef.current.remapLayer(model.id, created.id);
+    followNewLayerId(model.id, created.id);
     return created;
   };
   /**
@@ -5902,6 +5913,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   const undoNow = async (requiredGroupId?: string, expectedStepId?: string) => {
     const effectiveUserId = userRef.current?.id || user?.id || 'guest';
     const ops = scopedUndoRef.current.undoGroup(effectiveUserId, (layerId, candidate, group) => {
+      if (candidate?.layoutBefore) return !isGuest && !isCanvasViewer;
       if (
         candidate?.selectionBefore !== undefined &&
         !candidate.beforeTiles.length &&
@@ -5924,6 +5936,13 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       if (op.selectionBefore !== undefined) {
         selectionEngineRef.current?.restoreSnapshot(op.selectionBefore);
         selection.refreshSelection();
+      }
+
+      if (op.layoutBefore) return applyLayerLayout(layoutDeps, op.layoutBefore);
+      if (op.opType === 'SCENE3D') {
+        // What was changed in the scene since comes back with redo
+        if (op.sceneBefore && canvas) op.sceneAfter = await scene3dStore.swapLayerScene(canvas.id, op.layerId, op.sceneBefore, canvas.width, canvas.height, op.sceneKeepsPaint) ?? op.sceneAfter;
+        return;
       }
 
       if (op.propsBefore !== undefined && isPropsOnlyOp(op)) {
@@ -6034,6 +6053,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   const redoNow = async (expectedStepId?: string) => {
     const effectiveUserId = userRef.current?.id || user?.id || 'guest';
     const ops = scopedUndoRef.current.redoGroup(effectiveUserId, (layerId, candidate) => {
+      if (candidate?.layoutAfter) return !isGuest && !isCanvasViewer;
       if (undoneLayerIdsRef.current.has(layerId)) return true; // a layer undo took away
       if (
         candidate?.selectionAfter !== undefined &&
@@ -6057,6 +6077,15 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       if (op.selectionAfter !== undefined) {
         selectionEngineRef.current?.restoreSnapshot(op.selectionAfter);
         selection.refreshSelection();
+      }
+
+      if (op.layoutAfter) return applyLayerLayout(layoutDeps, op.layoutAfter);
+      if (op.opType === 'SCENE3D') {
+        if (op.sceneAfter && canvas) {
+          const before = await scene3dStore.swapLayerScene(canvas.id, op.layerId, op.sceneAfter, canvas.width, canvas.height, op.sceneKeepsPaint);
+          if (op.sceneBefore && before) op.sceneBefore = before;
+        }
+        return;
       }
 
       if (op.propsAfter !== undefined && isPropsOnlyOp(op)) {
@@ -8736,6 +8765,32 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     onSelectLayer,
     onUpdateLayerProps,
   });
+  const snapshots = useCanvasSnapshots({
+    ...layoutDeps,
+    canvasId: canvas?.id ?? 'default',
+    canvasWidth: canvas?.width ?? 1024,
+    canvasHeight: canvas?.height ?? 1024,
+    layerManagerRef,
+    scopedUndoRef,
+    userId: () => userRef.current?.id || user?.id || 'guest',
+    snapshotLayerContent,
+    blockedReason: (layer) => {
+      const owner = (layer.layerType === 'mask' && layersRef.current.find((l) => l.id === layer.parentId)) || layer;
+      if (layer.isLocked || owner.isLocked) return 'locked';
+      return canMergeLayer(owner) ? null : 'permission';
+    },
+    flushEdits: async () => { await projectAccessLocalRef.current?.flushEdits(); },
+    queueHistoryAction,
+    undoGroup: (groupId) => undoNow(groupId),
+    recreateLayer,
+    deleteLayerInHistory,
+    applyLayerProps,
+    commitTilePatch,
+    applyVectorPayload,
+    commitOp,
+    updateUndoRedoState,
+    onCanvasDirty,
+  });
   const liveLayers = useLiveLayers({
     canvasId: canvas?.id ?? null,
     canvasWidth: canvas?.width ?? 0,
@@ -8846,7 +8901,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   };
 
   const importingRef = useRef(false);
-  const { stampImportedImage, importImages } = useWorkspaceImageImportBridge<ImageDropTarget>({
+  const { stampImportedImage, replace3DPicture, importImages } = useWorkspaceImageImportBridge<ImageDropTarget>({
     canvas,
     isGuest,
     isCanvasViewer,
@@ -8892,7 +8947,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     onUpdateLayerProps: updateLayerPropsFromPanel,
     waitForLayerItem,
     stampImportedImage,
-    clearLayerPixels: (layerId) => { layerManagerRef.current?.clearLayer(layerId); },
+    replace3DPicture,
     onOpen3DPanel: () => openPanelOrDrawer('reference3d'),
   });
 
@@ -11943,15 +11998,19 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
               />
             </Suspense>
           )}
-          {m4Tools.snapshotsOpen && (
+          {snapshots.open && canvas && (
             <Suspense fallback={null}>
               <CanvasSnapshotsModal
-                isOpen={m4Tools.snapshotsOpen}
-                onClose={() => m4Tools.setSnapshotsOpen(false)}
+                onClose={() => snapshots.setOpen(false)}
                 canvasId={canvas.id}
-                currentPreviewDataUrl={m4Tools.currentSnapshotPreview}
-                onCaptureSnapshot={m4Tools.captureSnapshot}
-                onRestoreSnapshot={m4Tools.restoreSnapshot}
+                canvasWidth={canvas.width}
+                canvasHeight={canvas.height}
+                isRoom={!isOffline || isP2PRoomActive}
+                readOnly={isGuest || isCanvasViewer}
+                currentPreview={snapshots.currentPreview}
+                onCapture={snapshots.capture}
+                onPrepareRestore={snapshots.prepare}
+                onRestore={snapshots.restore}
               />
             </Suspense>
           )}

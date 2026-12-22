@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom';
 import {
   Archive,
+  Camera,
   BarChart3,
   Check,
   ChevronDown,
@@ -47,6 +48,7 @@ import {
   Contrast,
   Hash,
 } from 'lucide-react';
+import { dispatchOpenCanvasSnapshots } from './workspace/useM4ToolsBridge';
 import { ADJUSTMENT_KINDS, CanvasModel, CanvasUnit, clampDpi, formatCanvasDimensions, type AdjustmentKind } from '@atelier/shared';
 import { useAuth } from '../context/AuthContext';
 import { useSocket, useSocketTelemetry } from '../context/SocketContext';
@@ -326,6 +328,7 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({
     ...(onPackShotProject && currentCanvas ? [{ kind: 'item' as const, label: t.shots.pack, icon: <Archive />, onSelect: onPackShotProject, disabled: busyLocked, testId: 'navbar-pack-shot-project' }] : []),
     ...(onShowStorage && currentCanvas ? [{ kind: 'item' as const, label: t.navbar.projectStorage, icon: <FolderOpen />, onSelect: onShowStorage, disabled: busyLocked }] : []),
     ...(onOpenResize && currentCanvas ? [{ kind: 'item' as const, label: `${t.canvas.resizeTitle}…`, icon: <Crop />, onSelect: onOpenResize, disabled: busyLocked }] : []),
+    ...(currentCanvas ? [{ kind: 'item' as const, label: t.canvasSnapshots.menuItem, icon: <Camera />, onSelect: dispatchOpenCanvasSnapshots, disabled: busyLocked, testId: 'navbar-canvas-snapshots' }] : []),
     { kind: 'sep' },
     ...(onImportImages && currentCanvas && !isGuest ? [{ kind: 'item' as const, label: `${t.reference.openImage}…`, icon: <ImagePlus />, onSelect: () => importInputRef.current?.click(), disabled: busyLocked }] : []),
     ...(onOpenExport ? [{ kind: 'item' as const, label: `${t.navbar.export} (PNG/PSD/ORA/KRA)…`, icon: <Download />, onSelect: onOpenExport, disabled: busyLocked }] : []),

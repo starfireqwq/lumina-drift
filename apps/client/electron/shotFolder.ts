@@ -7,14 +7,14 @@ import { computeCrc32 } from './luminaZipNative';
 
 /**
  * 動畫專案資料夾: the desktop app keeps a multi-shot project as a plain folder with the same layout
- * as a packed `.luminaproj` (project.json + shots/<id>/ + shared/ + preview.png). Saving rewrites only
+ * as a packed `.luminaproj` (project.json + shots/<id>/ + shared/ + snapshots/ + preview.png). Saving rewrites only
  * the shot folders whose content changed (each one via a temporary folder that then replaces it), and a
  * lock file keeps a second Lumina window from writing the same folder.
  */
 export const SHOT_FOLDER_JSON = 'project.json';
 export const SHOT_FOLDER_LOCK = '.lumina-lock';
 export const SHOT_FOLDER_DIGESTS = '.lumina-digests.json';
-const GROUP_DIR_RE = /^(shots\/[A-Za-z0-9_-]{1,80}|shared)\/$/;
+const GROUP_DIR_RE = /^(shots\/[A-Za-z0-9_-]{1,80}|shared|snapshots)\/$/;
 const LOCK_STALE_MS = 24 * 60 * 60 * 1000;
 
 export function isShotFolderProjectPath(filePath: string | null | undefined): boolean {
@@ -193,6 +193,10 @@ export async function writeShotFolder(dir: string, req: ShotFolderWrite): Promis
     }
   }
   if (!keep.has('shared')) await fs.promises.rm(path.join(dir, 'shared'), { recursive: true, force: true }).catch(() => {});
+  // Only the folder this app made
+  if (!keep.has('snapshots') && await fs.promises.stat(path.join(dir, 'snapshots', 'snapshots', 'index.json')).then(() => true, () => false)) {
+    await fs.promises.rm(path.join(dir, 'snapshots'), { recursive: true, force: true }).catch(() => {});
+  }
 }
 
 /**
@@ -219,7 +223,7 @@ export async function listShotFolderFiles(dir: string): Promise<string[]> {
       const childRel = rel ? `${rel}/${entry.name}` : entry.name;
       if (entry.isDirectory()) {
         if (/\.(tmp|old)-[A-Za-z0-9-]+$/.test(entry.name)) continue;
-        if (!rel && entry.name !== 'shots' && entry.name !== 'shared') continue;
+        if (!rel && entry.name !== 'shots' && entry.name !== 'shared' && entry.name !== 'snapshots') continue;
         await walk(childRel);
       } else if (entry.isFile()) {
         if (!rel && entry.name !== SHOT_FOLDER_JSON && entry.name !== 'preview.png') continue;

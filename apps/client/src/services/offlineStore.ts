@@ -1886,12 +1886,12 @@ class OfflineSessionStoreImpl {
   }
 
   /** Full copy under a new id, not linked to the project file of the original */
-  public async duplicateCanvas(canvasId: string, title: string): Promise<CanvasModel> {
+  public async duplicateCanvas(canvasId: string, title: string): Promise<{ canvas: CanvasModel; idMap: Map<string, string> }> {
     await this.ensureInitialized();
     await this.ensureCanvasTilesLoaded(canvasId);
     const rec = this.records.get(canvasId);
     if (!rec) throw new Error('Offline canvas not found.');
-    const { canvas } = await this.bulkRestoreProject({
+    const { canvas, idMap } = await this.bulkRestoreProject({
       canvas: { ...rec.canvas, title },
       layers: rec.layers,
       tilesByOldLayerId: new Map(Object.entries(rec.tilesByLayer).map(([id, tiles]) => [id, Object.values(tiles)])),
@@ -1900,7 +1900,7 @@ class OfflineSessionStoreImpl {
     const copy = this.records.get(canvas.id);
     if (copy && rec.thumbnail) copy.thumbnail = rec.thumbnail;
     await this.persistRecordNow(canvas.id);
-    return canvas;
+    return { canvas, idMap };
   }
 
   private recordOfflineOp(

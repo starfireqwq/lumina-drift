@@ -218,7 +218,7 @@ export interface CroppedLayerPixels {
 }
 
 interface CanvasThumbnailOptions {
-  mimeType?: 'image/jpeg' | 'image/png';
+  mimeType?: 'image/jpeg' | 'image/png' | 'image/webp';
   quality?: number;
 }
 

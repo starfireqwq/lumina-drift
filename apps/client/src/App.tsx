@@ -1,6 +1,8 @@
-import { replaceLayer } from './utils/replaceLayer';
 import React, { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { canvasPinRefStore } from './engine/canvasPinRefs';
+import { canvasSnapshotStore } from './engine/canvasSnapshots';
+import { dispatchOpenCanvasSnapshots } from './components/workspace/useM4ToolsBridge';
+import { replaceLayer } from './utils/replaceLayer';
 import { removeCanvasFromStack } from './services/projectStacksStore';
 import { toggleGrayscaleView, useGrayscaleView } from './engine/color/grayscaleView';
 import { getColorWheelLayout, saveColorWheelLayout, useColorWheelLayout } from './engine/color/colorWheelLayout';
@@ -1324,6 +1326,7 @@ const AppContent: React.FC = () => {
       await ApiService.deleteCanvas(canvasId);
       openedProjectPathByCanvasIdRef.current.delete(canvasId);
       void canvasPinRefStore.deleteCanvas(canvasId);
+      canvasSnapshotStore.deleteCanvas(canvasId).catch((error) => console.warn('[Snapshots] Not deleted with the canvas:', error));
       removeCanvasFromStack(canvasId);
       uncloseOfflineCanvas(canvasId);
       const remaining = canvases.filter((c) => c.id !== canvasId);
@@ -2010,7 +2013,8 @@ const AppContent: React.FC = () => {
           : res.history?.thinned
           ? t.navbar.projectHistoryThinned
           : '';
-        showProjectToast(`✅ 已儲存${savedLabel}：${res.filePath || res.filename || currentCanvas.title}${historyNote}`);
+        const snapshotNote = res.snapshotsLeftOut ? t.navbar.projectSnapshotsLeftOut.replace('{count}', String(res.snapshotsLeftOut)) : '';
+        showProjectToast(`✅ 已儲存${savedLabel}：${res.filePath || res.filename || currentCanvas.title}${historyNote}${snapshotNote}`);
         return true;
       }
       showProjectToast(null);
@@ -2102,9 +2106,10 @@ const AppContent: React.FC = () => {
           currentCanvas.title, currentCanvas.width, currentCanvas.height, currentCanvas.bgColor, LUMINA_APP_VERSION,
           layerCompsMeta(canvasId), loadCanvasGrid(canvasId), await StoryboardStore.load(canvasId).catch(() => null),
         ]);
+        const { parts } = await LuminaProjectEngine.shotPackParts(currentCanvas);
         const res = await saveShotFolder({
           canvas: currentCanvas, layers: exportLayers, getLayerCanvases: access.readLayers,
-          packOne: (c, ls, read) => LuminaProjectEngine.packProject(c, ls, read, undefined, undefined),
+          ...parts,
           appVersion: LUMINA_APP_VERSION, createdAt: currentCanvas.createdAt,
           projectPath: 'project.json',
           desktop: {
@@ -2767,6 +2772,7 @@ const AppContent: React.FC = () => {
     add('saveIncremental', 'file', () => { void saveIncrementalRef.current(); }, { ...canvasReady, shortcut: 'Ctrl+Alt+Shift+S' });
     add('exportArtwork', 'file', () => setIsExportModalOpen(true), canvasReady);
     add('batchMigrateProjects', 'file', () => setBatchMigrateOpen(true));
+    add('canvasSnapshots', 'canvas', dispatchOpenCanvasSnapshots, canvasReady);
     add('resizeCanvas', 'canvas', () => setResizeRequest((n) => n + 1), {
       ...editableCanvas, disabled: !canvasPaletteState?.canResizeCanvas,
     });
@@ -2933,8 +2939,9 @@ const AppContent: React.FC = () => {
           if (showGateway || activeCanvasId !== id) void handleGatewayResolve('offline', undefined, { canvasId: id, offline: true });
         }}
         onDuplicate={async (c) => {
-          const copy = await OfflineSessionStore.duplicateCanvas(c.id, `${c.title}${t.crashRecovery.copySuffix}`);
+          const { canvas: copy, idMap } = await OfflineSessionStore.duplicateCanvas(c.id, `${c.title}${t.crashRecovery.copySuffix}`);
           await canvasPinRefStore.copyCanvas(c.id, copy.id);
+          await canvasSnapshotStore.copyCanvas(c.id, copy.id, idMap).catch((error) => console.warn('[Snapshots] Not copied:', error));
           if (c.thumbnail) handleCanvasThumbnail(copy.id, c.thumbnail);
           if (OfflineSessionStore.isOfflineMode()) setCanvases((prev) => [...prev, copy]);
         }}

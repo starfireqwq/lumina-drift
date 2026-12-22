@@ -86,6 +86,8 @@ export function estimateScopedUndoOpBytes(op: ScopedUndoOp): number {
   if (op.foreign) {
     for (const mask of op.foreign.values()) total += (mask?.byteLength ?? 0) + 48;
   }
+  if (op.layoutBefore) total += (op.layoutBefore.length + (op.layoutAfter?.length ?? 0)) * 160;
+  if (op.sceneAfter !== undefined) total += (JSON.stringify(op.sceneBefore ?? null).length + JSON.stringify(op.sceneAfter).length) * 2;
   if (op.metaBefore !== undefined) total += 128;
   if (op.metaAfter !== undefined) total += 128;
   op.estimatedBytes = total;
@@ -122,7 +124,7 @@ const viewOfTile = (tile: TileData) => viewOf(tileToRgba(tile));
 /** History panel labels: `t.history.ops[labelKey]` */
 export const UNDO_LABEL_KEYS = [
   'stroke', 'vector', 'text', 'fill', 'smartFill', 'filter', 'adjustment', 'transform', 'selection',
-  'layerCreate', 'layerDelete', 'layerProps', 'pixelEdit', 'plugin', 'timeline', 'edit',
+  'layerCreate', 'layerDelete', 'layerProps', 'layerOrder', 'snapshot', 'scene3d', 'pixelEdit', 'plugin', 'timeline', 'edit',
 ] as const;
 export type UndoLabelKey = typeof UNDO_LABEL_KEYS[number];
 
@@ -141,6 +143,8 @@ export function deriveUndoLabelKey(op: ScopedUndoOp): UndoLabelKey {
     case 'SELECTION':
     case 'PLUGIN_SELECTION': return 'selection';
     case 'LAYER_PROPS': return 'layerProps';
+    case 'LAYER_ORDER': return 'layerOrder';
+    case 'SCENE3D': return 'scene3d';
     case 'TILE_PATCH': return 'pixelEdit';
     case 'PLUGIN_PIXEL_EDIT': return 'plugin';
     case 'PLUGIN_TIMELINE': return 'timeline';
@@ -489,6 +493,12 @@ export class ScopedUndoManager {
     const remapStrokes = (list?: any[]) => list?.map((s) => (s?.layerId === oldId ? { ...s, layerId: newId } : s));
     for (const op of [...this.undoStack, ...this.redoStack]) {
       if (op.layerId === oldId) op.layerId = newId;
+      for (const layout of [op.layoutBefore, op.layoutAfter]) {
+        for (const layer of layout ?? []) {
+          if (layer.id === oldId) layer.id = newId;
+          if (layer.parentId === oldId) layer.parentId = newId;
+        }
+      }
       if (op.vectorStroke?.layerId === oldId) op.vectorStroke = { ...op.vectorStroke, layerId: newId };
       if (op.vectorAddedStrokes) op.vectorAddedStrokes = remapStrokes(op.vectorAddedStrokes);
       if (op.vectorRemovedStrokes) op.vectorRemovedStrokes = remapStrokes(op.vectorRemovedStrokes);

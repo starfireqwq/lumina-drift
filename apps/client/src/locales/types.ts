@@ -10,6 +10,7 @@ export type CommandPaletteCoreCommandId =
   | 'saveIncremental'
   | 'exportArtwork'
   | 'batchMigrateProjects'
+  | 'canvasSnapshots'
   | 'resizeCanvas'
   | 'undo'
   | 'redo'
@@ -184,6 +185,7 @@ export interface Translations {
     projectChangedElsewhereReloaded: string;
     projectChangedElsewhereKeptOld: string;
     projectHistoryThinned: string;
+    projectSnapshotsLeftOut: string;
     projectHistoryOmitted: string;
     psdAdjustmentSkipped: string;
     psdAdjustmentPartial: string;
@@ -2884,6 +2886,9 @@ export interface Translations {
       layerCreate: string;
       layerDelete: string;
       layerProps: string;
+      layerOrder: string;
+      scene3d: string;
+      snapshot: string;
       pixelEdit: string;
       plugin: string;
       timeline: string;
@@ -5658,15 +5663,37 @@ export interface Translations {
     title: string;
     menuItem: string;
     capture: string;
+    capturing: string;
     defaultPrefix: string;
     empty: string;
-    emptyHint: string;
     layersUnit: string;
+    rename: string;
     delete: string;
-    compareLabel: string;
+    deleteConfirm: string;
     restore: string;
+    comparing: string;
+    restoring: string;
+    restored: string;
     currentLabel: string;
     splitSlider: string;
+    onlyYou: string;
+    full: string;
+    storageFailed: string;
+    failed: string;
+    sameAsNow: string;
+    reviewIntro: string;
+    nothingAllowed: string;
+    changeAdded: string;
+    changeRemoved: string;
+    changeContent: string;
+    changeSettings: string;
+    changeSeparator: string;
+    changeOrder: string;
+    skippedTitle: string;
+    skippedLocked: string;
+    skippedPermission: string;
+    resized: string;
+    oneUndo: string;
   };
   pluginMarketplace: {
     tabInstalled: string;

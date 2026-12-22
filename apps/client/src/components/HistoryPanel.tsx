@@ -5,8 +5,8 @@
  */
 import { useEffect, useMemo, useRef, useSyncExternalStore, type ReactNode } from 'react';
 import {
-  Film, Flag, Grid3X3, History, Move, PaintBucket, Pencil, Plus, Puzzle, Settings2, SlidersHorizontal,
-  Sparkles, Spline, SquareDashed, Trash2, Type, WandSparkles, Paintbrush,
+  Box, Camera, Film, Flag, Grid3X3, History, Move, PaintBucket, Pencil, Plus, Puzzle, Settings2, SlidersHorizontal,
+  Layers, Sparkles, Spline, SquareDashed, Trash2, Type, WandSparkles, Paintbrush,
 } from 'lucide-react';
 import { useI18n } from '../context/I18nContext';
 import type { ScopedUndoManager, UndoLabelKey } from '../engine/ScopedUndoManager';
@@ -43,6 +43,9 @@ const OP_ICONS: Record<UndoLabelKey, ReactNode> = {
   layerCreate: <Plus className="h-3 w-3" aria-hidden />,
   layerDelete: <Trash2 className="h-3 w-3" aria-hidden />,
   layerProps: <Settings2 className="h-3 w-3" aria-hidden />,
+  layerOrder: <Layers className="h-3 w-3" aria-hidden />,
+  scene3d: <Box className="h-3 w-3" aria-hidden />,
+  snapshot: <Camera className="h-3 w-3" aria-hidden />,
   pixelEdit: <Grid3X3 className="h-3 w-3" aria-hidden />,
   plugin: <Puzzle className="h-3 w-3" aria-hidden />,
   timeline: <Film className="h-3 w-3" aria-hidden />,

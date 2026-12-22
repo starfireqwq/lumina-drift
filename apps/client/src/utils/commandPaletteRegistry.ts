@@ -498,6 +498,7 @@ const CORE_ALIASES: Record<CommandPaletteCoreCommandId, readonly string[]> = {
   saveIncremental: ['增量存檔', '增量保存', 'Save Incremental Version', '連番で保存', 'incremental', 'version'],
   exportArtwork: ['匯出作品', '导出作品', 'Export Artwork', '作品を書き出す'],
   batchMigrateProjects: ['批次專案遷移', '批量迁移项目', 'Batch Migrate Projects', 'プロジェクトを一括移行'],
+  canvasSnapshots: ['畫布快照', '画布快照', 'Canvas Snapshots', 'キャンバスのスナップショット'],
   resizeCanvas: ['調整畫布尺寸', '调整画布尺寸', 'Resize Canvas', 'キャンバスサイズを変更'],
   undo: ['復原', '撤销', 'Undo', '元に戻す'],
   redo: ['重做', 'Redo', 'やり直す'],

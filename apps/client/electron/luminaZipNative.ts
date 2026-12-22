@@ -447,7 +447,7 @@ export async function readLuminaNative(filePath: string): Promise<NativeParsedLu
       historyIndexJson = readBounded(entry).toString('utf8');
     } else if (name.startsWith('history/')) {
       historyChunks[name] = tightCopy(readBounded(entry));
-    } else if (/^(scene3d|attachments)\/./.test(name) && !name.endsWith('/')) {
+    } else if (/^(scene3d|attachments|snapshots)\/./.test(name) && !name.endsWith('/')) {
       linkedFiles[name] = tightCopy(readBounded(entry));
     }
   }

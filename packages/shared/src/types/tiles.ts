@@ -19,8 +19,15 @@ export interface LayerPropsSnapshot {
   isVisible?: boolean;
   clipToBelow?: boolean;
   alphaLocked?: boolean;
+  screentoneEnabled?: boolean;
+  screentoneLpi?: number;
+  screentoneAngle?: number;
+  screentoneDotScale?: number;
   meta?: LayerMeta | null;
 }
+
+/** Where the layers are, bottom to top (masks go with their layer) */
+export type LayerLayout = Array<{ id: string; parentId: string | null }>;
 
 export interface TileCoord {
   col: number;
@@ -116,6 +123,14 @@ export interface ScopedUndoOp {
   /** Layer properties (blend mode, opacity, …) before / after the op: undo / redo puts them back */
   propsBefore?: LayerPropsSnapshot;
   propsAfter?: LayerPropsSnapshot;
+  /** The order and folders of all layers before / after the op */
+  layoutBefore?: LayerLayout;
+  layoutAfter?: LayerLayout;
+  /** The scene of a 3D layer before / after the op (null: it had none) */
+  sceneBefore?: unknown;
+  sceneAfter?: unknown;
+  /** The op only changed the scene, so undoing it leaves the paint on its models as it is */
+  sceneKeepsPaint?: boolean;
   /** The op made this layer (a new text layer): undo deletes it, redo makes it again */
   layerCreated?: { model: any };
   /** The op removed this layer (merged down or deleted): undo brings it back with its pixels, mask and vectors, redo removes it again */

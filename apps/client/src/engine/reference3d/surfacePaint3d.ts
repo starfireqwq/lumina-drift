@@ -621,4 +621,12 @@ export function savePaint(): Promise<void> {
   return saving;
 }
 
-registerSurfacePaintProvider((objId, savedId) => surfacePaint3d.getTextures(objId, savedId), savePaint);
+function followSaved(objId: string, savedId?: string) {
+  const s = surfaces.get(objId);
+  if (!s || s.savedId === savedId) return;
+  disposeTextures(s);
+  surfaces.delete(objId);
+  emitSurfacePaintChange();
+}
+
+registerSurfacePaintProvider((objId, savedId) => surfacePaint3d.getTextures(objId, savedId), savePaint, followSaved);

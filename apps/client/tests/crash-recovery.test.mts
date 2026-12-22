@@ -167,7 +167,7 @@ test('a recovered canvas can be copied under a new id with its pixels', async (t
   OfflineSessionStore.commitLocalTilePatch(canvas.id, layers[0].id, [
     { col: 0, row: 0, x: 0, y: 0, width: 64, height: 64, compression: 'none', data, byteLength: data.byteLength } as any,
   ]);
-  const copy = await OfflineSessionStore.duplicateCanvas(canvas.id, 'Work copy');
+  const { canvas: copy } = await OfflineSessionStore.duplicateCanvas(canvas.id, 'Work copy');
   t.after(async () => {
     await OfflineSessionStore.deleteCanvas(canvas.id);
     await OfflineSessionStore.deleteCanvas(copy.id);

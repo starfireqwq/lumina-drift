@@ -21,13 +21,20 @@ type SurfacePaintProvider = (objId: string, savedId?: string) => SurfacePaintTex
 let provider: SurfacePaintProvider | null = null;
 let providerLoad: Promise<unknown> | null = null;
 let saver: (() => Promise<void>) | null = null;
+let follower: ((objId: string, savedId?: string) => void) | null = null;
 const listeners = new Set<() => void>();
 const finders = new Set<(objId: string) => PaintTarget | null>();
 
-export function registerSurfacePaintProvider(fn: SurfacePaintProvider | null, save: (() => Promise<void>) | null = null) {
+export function registerSurfacePaintProvider(
+  fn: SurfacePaintProvider | null, save: (() => Promise<void>) | null = null, follow: ((objId: string, savedId?: string) => void) | null = null,
+) {
   provider = fn;
   saver = save;
+  follower = follow;
 }
+
+/** The scene was replaced by another version: this object shows the paint named there from now on */
+export const followSavedPaint = (objId: string, savedId?: string) => follower?.(objId, savedId);
 
 /** `savedId`: paint kept with the scene. The painter is loaded the first time some turns up */
 export function getSurfacePaintTextures(objId: string, savedId?: string): SurfacePaintTexturesLike | null {

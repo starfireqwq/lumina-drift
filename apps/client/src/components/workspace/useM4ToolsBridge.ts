@@ -17,7 +17,7 @@ import { compositeLayers, type LayerCanvasItem } from '../../engine/layerComposi
 import { runPixelJobInWorker, type PixelJob, type PixelTaskOptions } from '../../engine/pixelJobs';
 import { premultipliedToStraight, straightToPremultiplied } from '../../utils/premultiply';
 import type { ScopedUndoManager } from '../../engine/ScopedUndoManager';
-import { canvasSnapshotStore, tilesToRestore, type CanvasSnapshotEntry, type SnapshotLayer } from '../../engine/canvasSnapshots';
+import { tilesToRestore } from '../../engine/canvasSnapshots';
 import { EVENT_BIND_NORMAL_LAYER_TO_3D, normalPreviewStore } from '../../engine/normalPreviewStore';
 import { scene3dStore } from '../../engine/reference3d/scene3dStore';
 
@@ -134,40 +134,6 @@ async function changedTiles(rgba: Uint8Array, canvasWidth: number, canvasHeight:
   return tiles;
 }
 
-/** Paints small previews layer by layer, one tile at a time, so no full-size copy of the canvas is needed */
-function previewPainter(canvasWidth: number, canvasHeight: number, tileSize: number, maxSide = 480) {
-  const scale = Math.min(1, maxSide / Math.max(1, canvasWidth, canvasHeight));
-  const canvas = document.createElement('canvas');
-  canvas.width = Math.max(16, Math.round(canvasWidth * scale));
-  canvas.height = Math.max(16, Math.round(canvasHeight * scale));
-  const ctx = canvas.getContext('2d');
-  if (ctx) {
-    ctx.fillStyle = '#ffffff';
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
-  }
-  const cell = document.createElement('canvas');
-  const cellCtx = cell.getContext('2d');
-  return {
-    layer(layer: LayerModel, tiles: readonly TileData[]) {
-      if (!ctx || !cellCtx) return;
-      ctx.globalAlpha = Math.max(0, Math.min(1, layer.opacity ?? 1));
-      ctx.globalCompositeOperation = 'source-over';
-      // Blend modes the browser does not know leave this at normal
-      ctx.globalCompositeOperation = (layer.blendMode ?? 'source-over') as GlobalCompositeOperation;
-      for (const tile of tiles) {
-        cell.width = tile.width;
-        cell.height = tile.height;
-        cellCtx.putImageData(new ImageData(new Uint8ClampedArray(tileToRgba(tile)), tile.width, tile.height), 0, 0);
-        // Whole preview pixels, or the tiles' edges show as lines
-        const x = Math.round(tile.col * tileSize * scale), y = Math.round(tile.row * tileSize * scale);
-        const right = Math.round((tile.col * tileSize + tile.width) * scale), bottom = Math.round((tile.row * tileSize + tile.height) * scale);
-        ctx.drawImage(cell, x, y, Math.max(1, right - x), Math.max(1, bottom - y));
-      }
-    },
-    url: () => canvas.toDataURL('image/png'),
-  };
-}
-
 /** Omit that keeps a union apart */
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
 
@@ -205,14 +171,12 @@ export function useM4ToolsBridge(deps: UseM4ToolsBridgeDeps) {
   const [colorizeOpen, setColorizeOpen] = useState(false);
   const [colorizeLayerId, setColorizeLayerId] = useState<string | null>(null);
   const [paintAdjOpen, setPaintAdjOpen] = useState(false);
-  const [snapshotsOpen, setSnapshotsOpen] = useState(false);
   const [smartPatchOpen, setSmartPatchOpen] = useState(false);
   const [smartPatchRgba, setSmartPatchRgba] = useState<Uint8Array | null>(null);
   const [filterMaskOpen, setFilterMaskOpen] = useState(false);
   const [filterMaskLayerId, setFilterMaskLayerId] = useState<string | null>(null);
   const [filterMaskRgba, setFilterMaskRgba] = useState<Uint8Array | null>(null);
   const [channelOpsOpen, setChannelOpsOpen] = useState(false);
-  const [currentSnapshotPreview, setCurrentSnapshotPreview] = useState<string | null>(null);
 
   /** A layer's (or folder's) pixels, premultiplied like its tiles */
   const readLayerRgba = useCallback(async (layerId: string): Promise<Uint8Array | null> => {
@@ -238,22 +202,6 @@ export function useM4ToolsBridge(deps: UseM4ToolsBridgeDeps) {
     return tilesToFullRgba(tiles, deps.canvasWidth, deps.canvasHeight, deps.tileSize());
   }, [deps]);
 
-  const refreshLivePreview = useCallback(async (keep = false) => {
-    const layers = [...(deps.layersRef.current ?? [])]
-      .filter((l) => l.layerType === 'raster' && l.isVisible)
-      .sort((a, b) => a.sortOrder - b.sortOrder);
-    const items: SnapshotLayer[] = [];
-    const preview = previewPainter(deps.canvasWidth, deps.canvasHeight, deps.tileSize());
-    for (const l of layers) {
-      const tiles = await deps.snapshotLayerTiles(l);
-      preview.layer(l, tiles);
-      if (keep) items.push({ layerId: l.id, layerName: l.name, tiles });
-    }
-    const url = preview.url();
-    setCurrentSnapshotPreview(url);
-    return { items, url };
-  }, [deps]);
-
   useEffect(() => {
     const onColorize = (e: Event) => {
       const detail = (e as CustomEvent<{ layerId?: string }>).detail;
@@ -261,10 +209,6 @@ export function useM4ToolsBridge(deps: UseM4ToolsBridgeDeps) {
       setColorizeOpen(true);
     };
     const onPaintAdj = () => setPaintAdjOpen(true);
-    const onSnapshots = () => {
-      setSnapshotsOpen(true);
-      void refreshLivePreview();
-    };
     const onSmartPatch = () => {
       const layer = deps.activeLayerRef.current;
       if (!layer || layer.layerType !== 'raster') return;
@@ -320,7 +264,6 @@ export function useM4ToolsBridge(deps: UseM4ToolsBridgeDeps) {
     syncNormalPreview();
     window.addEventListener(EVENT_OPEN_COLORIZE_MASK, onColorize);
     window.addEventListener(EVENT_OPEN_PAINT_ADJUSTMENT, onPaintAdj);
-    window.addEventListener(EVENT_OPEN_CANVAS_SNAPSHOTS, onSnapshots);
     window.addEventListener(EVENT_OPEN_SMART_PATCH, onSmartPatch);
     window.addEventListener(EVENT_OPEN_FILTER_MASK, onFilterMask);
     window.addEventListener(EVENT_OPEN_CHANNEL_OPS, onChannelOps);
@@ -329,13 +272,12 @@ export function useM4ToolsBridge(deps: UseM4ToolsBridgeDeps) {
       unsubNormal();
       window.removeEventListener(EVENT_OPEN_COLORIZE_MASK, onColorize);
       window.removeEventListener(EVENT_OPEN_PAINT_ADJUSTMENT, onPaintAdj);
-      window.removeEventListener(EVENT_OPEN_CANVAS_SNAPSHOTS, onSnapshots);
       window.removeEventListener(EVENT_OPEN_SMART_PATCH, onSmartPatch);
       window.removeEventListener(EVENT_OPEN_FILTER_MASK, onFilterMask);
       window.removeEventListener(EVENT_OPEN_CHANNEL_OPS, onChannelOps);
       window.removeEventListener(EVENT_BIND_NORMAL_LAYER_TO_3D, onBindNormalTo3D);
     };
-  }, [deps, readLayerRgba, refreshLivePreview]);
+  }, [deps, readLayerRgba]);
 
   /** Runs a job on a layer's own pixels and writes back what changed: one undo step, nothing when it is cancelled */
   const applyPixelJob = useCallback(async (
@@ -411,52 +353,6 @@ export function useM4ToolsBridge(deps: UseM4ToolsBridgeDeps) {
     const [filled] = await runPixelJobInWorker({ type: 'colorize', pixels, width: deps.canvasWidth, height: deps.canvasHeight, ...job }, options);
     await addLayerWithPixels(name, filled, { below: lineartId }, name);
   }, [addLayerWithPixels, deps, readLayerRgba]);
-
-  const captureSnapshot = useCallback(async (name: string) => {
-    const { items, url } = await refreshLivePreview(true);
-    canvasSnapshotStore.capture({
-      canvasId: deps.canvasId,
-      name,
-      width: deps.canvasWidth,
-      height: deps.canvasHeight,
-      tileSize: deps.tileSize(),
-      previewDataUrl: url,
-      layers: items,
-    });
-  }, [deps, refreshLivePreview]);
-
-  const restoreSnapshot = useCallback(async (entry: CanvasSnapshotEntry) => {
-    const lm = deps.layerManagerRef.current;
-    if (!lm) return;
-    const userId = deps.userRef.current?.id || 'guest';
-    for (const snapLayer of entry.layers) {
-      const liveLayer = deps.layersRef.current?.find((l) => l.id === snapLayer.layerId && l.layerType === 'raster');
-      if (!liveLayer) continue;
-      const nowTiles = await deps.snapshotLayerTiles(liveLayer);
-      const size = deps.tileSize();
-      // A canvas resized since then has other tiles
-      const kept = entry.width === deps.canvasWidth && entry.height === deps.canvasHeight && entry.tileSize === size
-        ? snapLayer.tiles
-        : fullRgbaToTiles(tilesToFullRgba(snapLayer.tiles, deps.canvasWidth, deps.canvasHeight, entry.tileSize), deps.canvasWidth, deps.canvasHeight, size);
-      const afterTiles = tilesToRestore(kept, nowTiles);
-      if (afterTiles.length === 0) continue;
-      const beforeTiles = tilesToRestore(nowTiles, kept); // the same tiles as they are now, blanks included, for undo
-      lm.applyTiles(liveLayer.id, afterTiles);
-      deps.scopedUndoRef.current?.push({
-        opId: `op_snap_restore_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-        userId,
-        layerId: liveLayer.id,
-        opType: 'STROKE',
-        beforeTiles,
-        afterTiles,
-        timestamp: Date.now(),
-        desc: entry.name,
-      });
-      deps.commitTilePatch(liveLayer.id, afterTiles, false, entry.name);
-    }
-    deps.updateUndoRedoState();
-    await refreshLivePreview();
-  }, [deps, refreshLivePreview]);
 
   const splitActiveLayerChannels = useCallback(async (mode: ChannelSplitMode, options: PixelTaskOptions) => {
     const layer = deps.activeLayerRef.current;
@@ -554,8 +450,6 @@ export function useM4ToolsBridge(deps: UseM4ToolsBridgeDeps) {
     colorizeLayerId,
     paintAdjOpen,
     setPaintAdjOpen,
-    snapshotsOpen,
-    setSnapshotsOpen,
     smartPatchOpen,
     setSmartPatchOpen,
     smartPatchRgba,
@@ -565,12 +459,9 @@ export function useM4ToolsBridge(deps: UseM4ToolsBridgeDeps) {
     filterMaskRgba,
     channelOpsOpen,
     setChannelOpsOpen,
-    currentSnapshotPreview,
     readLayerRgba,
     colorizeLayer,
     applyPixelJob,
-    captureSnapshot,
-    restoreSnapshot,
     splitActiveLayerChannels,
     mergeChannelsIntoLayer,
     saveLayerFilterMasks,

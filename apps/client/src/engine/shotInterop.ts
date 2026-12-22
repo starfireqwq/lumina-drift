@@ -21,7 +21,7 @@ export async function packShotAsLumina(opts: {
   const byId = new Map(sub.map((l) => [l.id, l]));
   const items = (await opts.readLayers()).filter((item) => byId.has(item.layer.id)).map((item) => ({ ...item, layer: byId.get(item.layer.id)! }));
   const { LuminaProjectEngine } = await import('./LuminaProjectEngine');
-  const packed = await LuminaProjectEngine.packProject(canvas, sub, async () => items);
+  const packed = await LuminaProjectEngine.packProject(canvas, sub, async () => items, undefined, undefined, undefined, undefined, { snapshots: false });
   return packed.blob;
 }
 

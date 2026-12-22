@@ -3,6 +3,7 @@ import {
   layersInShot, shotFoldersOf, shotOfLayer,
   type CanvasModel, type LayerModel, type ShotMeta, type VectorStroke,
 } from '@atelier/shared';
+import { layerCompsMeta } from './layerCompsStore';
 import type { LayerCanvasItem } from './layerComposite';
 import type { ZipReadBudget } from './zipSafeGuard';
 import type { LuminaProjectMeta, OnProjectProgress, UnpackedLuminaProject } from './LuminaProjectEngine';
@@ -10,7 +11,8 @@ import type { LuminaProjectMeta, OnProjectProgress, UnpackedLuminaProject } from
 /**
  * 多鏡頭專案 `.luminaproj` (Lumina 動畫專案): a ZIP whose project.json lists the shots, and
  * `shots/<id>/` holds each shot in the same layout as a `.lumina` file (its folder's content at the
- * top level). Layers outside every shot go to `shared/` the same way. The same layout is used as a
+ * top level). Layers outside every shot go to `shared/` the same way, and the canvas's snapshots with
+ * the files only they need to `snapshots/`. The same layout is used as a
  * plain folder by the desktop app.
  */
 export const SHOT_PROJECT_FORMAT = 'lumina-drift-shot-project';
@@ -169,6 +171,8 @@ export async function packShotProjectGroups(opts: {
   layers: LayerModel[];
   getLayerCanvases: () => Promise<LayerCanvasItem[]>;
   packOne: PackOne;
+  /** The canvas's snapshots, kept once for all shots */
+  snapshotFiles?: ShotProjectGroup['files'];
   appVersion: string;
   createdAt?: number;
   onProgress?: OnProjectProgress;
@@ -222,6 +226,18 @@ export async function packShotProjectGroups(opts: {
     }
     opts.onProgress?.({ stage: 'zip', done: g + 1, total: plan.length, percent: Math.round(((g + 1) / plan.length) * 100) });
   }
+  if (opts.snapshotFiles?.length) {
+    const files = opts.snapshotFiles;
+    groups.push({ id: null, dir: SNAPSHOT_DIR, files, digest: await digestShotGroup(files) });
+  }
+  // Snapshots and layer comps name layers by id, so a shot can't be left with the ids of an earlier session
+  if (opts.snapshotFiles?.length || layerCompsMeta(canvas.id).layerComps?.length) {
+    for (const group of groups) {
+      if (group.dir === SNAPSHOT_DIR) continue;
+      const ids = (group.id === null ? sharedLayers : shotSubLayers(layers, group.id)).map((l) => l.id).sort().join(' ');
+      group.digest += `:${await sha256(ids)}`;
+    }
+  }
   const now = Date.now();
   const json: ShotProjectJson = {
     format: SHOT_PROJECT_FORMAT,
@@ -235,6 +251,8 @@ export async function packShotProjectGroups(opts: {
   };
   return { groups, previewDataUrl, json };
 }
+
+const SNAPSHOT_DIR = 'snapshots/';
 
 export function previewPngBytes(previewDataUrl: string): Uint8Array | undefined {
   if (!previewDataUrl.startsWith('data:image/png')) return undefined;
@@ -308,11 +326,20 @@ export async function unpackShotProject(
   const layerTileProviders: NonNullable<UnpackedLuminaProject['layerTileProviders']> = {};
   const vectorStrokes: Record<string, VectorStroke[]> = {};
   let storyboard: UnpackedLuminaProject['storyboard'];
+  let scene3d: UnpackedLuminaProject['scene3d'];
   let firstMeta: LuminaProjectMeta | null = null;
   let order = 0;
   const take = (part: UnpackedLuminaProject, parentId: string | null) => {
     firstMeta ??= part.meta;
     storyboard ??= part.storyboard;
+    if (part.scene3d) {
+      const { scene, layerScenes, models } = part.scene3d;
+      scene3d = {
+        ...(scene3d?.scene ?? scene ? { scene: scene3d?.scene ?? scene } : {}),
+        layerScenes: { ...scene3d?.layerScenes, ...layerScenes },
+        models: [...new Map([...(scene3d?.models ?? []), ...models].map((m) => [m.hash, m])).values()],
+      };
+    }
     const sorted = [...part.layers].sort((a, b) => a.sortOrder - b.sortOrder);
     for (const l of sorted) {
       order += 10;
@@ -346,6 +373,13 @@ export async function unpackShotProject(
     } as LayerModel);
   }
 
+  const { readLinkedFiles, readSnapshots } = await import('./LuminaProjectEngine');
+  const extraNames = Object.keys(zip.files).filter((name) => name.startsWith(SNAPSHOT_DIR) && !zip.files[name].dir).map((name) => name.slice(SNAPSHOT_DIR.length));
+  const readExtra = (name: string) => budget.readUint8Array(zip.file(SNAPSHOT_DIR + name)!);
+  const snapshots = await readSnapshots(extraNames, readExtra);
+  const forSnapshots = snapshots && await readLinkedFiles(extraNames, readExtra, snapshots.entries.flatMap((s) => s.layers.map((l) => l.model)));
+  if (forSnapshots) scene3d = { ...scene3d, models: [...(scene3d?.models ?? []), ...forSnapshots.models] };
+
   const previewEntry = zip.file('preview.png');
   const previewDataUrl = previewEntry ? `data:image/png;base64,${await previewEntry.async('base64')}` : null;
   const base = firstMeta as LuminaProjectMeta | null;
@@ -365,5 +399,7 @@ export async function unpackShotProject(
     previewDataUrl,
     filePath,
     storyboard,
+    ...(scene3d ? { scene3d } : {}),
+    ...(snapshots ? { snapshots } : {}),
   };
 }

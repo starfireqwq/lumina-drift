@@ -1,11 +1,12 @@
 import { useEffect, useRef, type MutableRefObject } from 'react';
-import type { BlendMode, CanvasModel, LayerModel, LayerType, TileData } from '@atelier/shared';
+import type { BlendMode, CanvasModel, LayerModel, LayerType, ScopedUndoOp, TileData } from '@atelier/shared';
 import type { LayerCanvasItem } from '../../engine/ExportEngine';
 import type { LayerManager } from '../../engine/LayerManager';
 import type { TileEngine } from '../../engine/TileEngine';
 import type { VectorEngine } from '../../engine/VectorEngine';
 import type { AnimationEngine } from '../../engine/AnimationEngine';
 import type { StrokePipeline } from '../../engine/StrokePipeline';
+import type { scene3dStore } from '../../engine/reference3d/scene3dStore';
 import { canvasBusyLock } from '../../services/canvasBusyLock';
 import { imageEntries, ImageImportError, loadImageEntry, type DroppedImages } from '../../utils/imageImport';
 import type { CanvasProjectAccess } from '../CanvasWorkspace';
@@ -321,17 +322,7 @@ export interface WorkspaceImageImportBridgeOptions<TTarget> {
     diff: Promise<{ beforeTiles: TileData[]; afterTiles: TileData[] }>,
     onDone: (res: { beforeTiles: TileData[]; afterTiles: TileData[] }) => void,
   ) => void;
-  pushUndoEntry: (entry: {
-    opId: string;
-    userId: string;
-    layerId: string;
-    opType: 'STROKE';
-    beforeTiles: TileData[];
-    afterTiles: TileData[];
-    timestamp: number;
-    desc: string;
-    layerCreated: { model: LayerModel };
-  }) => void;
+  pushUndoEntry: (entry: ScopedUndoOp) => void;
   updateUndoRedoState: () => void;
   commitTilePatch: (
     layerId: string,
@@ -343,6 +334,13 @@ export interface WorkspaceImageImportBridgeOptions<TTarget> {
   ) => void;
   startTransformMode: (mode: 'transform', layer: LayerModel) => Promise<unknown> | void;
   warn: (msg: string, ms?: number) => void;
+}
+
+function sameTileData(a: TileData['data'], b: TileData['data'] | undefined): boolean {
+  if (typeof a === 'string' || typeof b === 'string' || !b) return a === b;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
 }
 
 /**
@@ -377,6 +375,37 @@ export function useWorkspaceImageImportBridge<TTarget>(
       });
       cur.updateUndoRedoState();
       cur.commitTilePatch(layer.id, afterTiles, false, '匯入圖片', true, beforeTiles);
+    });
+    return diff;
+  };
+
+  /**
+   * A 3D layer's new render takes the place of its old one. With a change of its scene that is one undo step
+   * (scene and picture); without one (undo put the scene back) the picture only catches up.
+   */
+  const replace3DPicture = (layer: LayerModel, source: HTMLCanvasElement, change: ReturnType<typeof scene3dStore.takeLayerChange>) => {
+    const cur = latestRef.current;
+    const te = cur.tileEngineRef.current!;
+    const lm = cur.layerManagerRef.current!;
+    const coords = te.getDirtyTilesForBounds(0, 0, source.width, source.height);
+    const diff = cur.diffTilesAsync(lm, layer.id, coords, () => {
+      lm.clearLayer(layer.id);
+      lm.stampCanvasOnLayer(layer.id, source, 0, 0);
+    });
+    lm.syncPingPong(layer.id);
+    const userId = cur.userId;
+    cur.commitInOrder(diff, (tiles) => {
+      const changed = tiles.afterTiles.map((tile, i) => !sameTileData(tile.data, tiles.beforeTiles[i]?.data));
+      const beforeTiles = tiles.beforeTiles.filter((_, i) => changed[i]);
+      const afterTiles = tiles.afterTiles.filter((_, i) => changed[i]);
+      if (change) {
+        const step = { userId, layerId: layer.id, groupId: change.id, labelKey: 'scene3d', timestamp: Date.now() } as const;
+        const id = `${change.id}_${Math.random().toString(36).slice(2, 6)}`;
+        cur.pushUndoEntry({ ...step, opId: id, opType: 'SCENE3D', beforeTiles: [], afterTiles: [], sceneBefore: change.before, sceneAfter: change.after, sceneKeepsPaint: true });
+        if (afterTiles.length) cur.pushUndoEntry({ ...step, opId: `${id}_p`, opType: 'STROKE', beforeTiles, afterTiles });
+        cur.updateUndoRedoState();
+      }
+      if (afterTiles.length) cur.commitTilePatch(layer.id, afterTiles, false, '3D', true, beforeTiles);
     });
     return diff;
   };
@@ -502,6 +531,7 @@ export function useWorkspaceImageImportBridge<TTarget>(
 
   return {
     stampImportedImage,
+    replace3DPicture,
     importImages,
     importImagesRef,
   };
