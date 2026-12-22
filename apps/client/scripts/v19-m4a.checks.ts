@@ -247,21 +247,23 @@ import { getFilter } from '../src/utils/filterRegistry';
   const cid = 'test-canvas-m4a';
   canvasSnapshotStore.clear(cid);
   const srcBuf = new Uint8Array([10, 20, 30, 255]);
+  const oneTile = { col: 0, row: 0, width: 1, height: 1, compression: 'raw' as const, data: srcBuf };
   const snap = canvasSnapshotStore.capture({
     canvasId: cid,
     name: 'v1',
     width: 1,
     height: 1,
+    tileSize: 256,
     previewDataUrl: 'data:image/png;base64,',
-    layers: [{ layerId: 'l1', layerName: 'Base', width: 1, height: 1, rgba: srcBuf }],
+    layers: [{ layerId: 'l1', layerName: 'Base', tiles: [oneTile] }],
   });
   srcBuf[0] = 250; // Mutate original buffer after capture
-  assert.equal(canvasSnapshotStore.list(cid)[0].layers[0].rgba[0], 10, 'Snapshot must keep isolated pixel copy');
+  assert.equal(canvasSnapshotStore.list(cid)[0].layers[0].tiles[0].data[0], 10, 'Snapshot must keep isolated pixel copy');
   assert.equal(canvasSnapshotStore.rename(cid, snap.id, 'Before Shading'), true);
   assert.equal(canvasSnapshotStore.list(cid)[0].name, 'Before Shading');
   for (let i = 0; i < MAX_CANVAS_SNAPSHOTS + 5; i++) {
     canvasSnapshotStore.capture({
-      canvasId: cid, name: `s${i}`, width: 1, height: 1, previewDataUrl: '', layers: [],
+      canvasId: cid, name: `s${i}`, width: 1, height: 1, tileSize: 256, previewDataUrl: '', layers: [],
     });
   }
   assert.equal(canvasSnapshotStore.list(cid).length, MAX_CANVAS_SNAPSHOTS);

@@ -12,7 +12,7 @@ import {
 } from '@atelier/shared';
 import type { LayerManager, PixiLayerItem } from '../../engine/LayerManager';
 import type { ScopedUndoManager } from '../../engine/ScopedUndoManager';
-import { canvasSnapshotStore, type CanvasSnapshotEntry, type SnapshotLayerPixels } from '../../engine/canvasSnapshots';
+import { canvasSnapshotStore, tilesToRestore, type CanvasSnapshotEntry, type SnapshotLayer } from '../../engine/canvasSnapshots';
 import { EVENT_BIND_NORMAL_LAYER_TO_3D, normalPreviewStore } from '../../engine/normalPreviewStore';
 import { scene3dStore } from '../../engine/reference3d/scene3dStore';
 
@@ -116,35 +116,38 @@ export function fullRgbaToTiles(
   return tiles;
 }
 
-function renderCompositePreview(
-  layers: readonly SnapshotLayerPixels[],
-  canvasWidth: number,
-  canvasHeight: number,
-  maxSide = 480,
-): string {
+/** Paints small previews layer by layer, one tile at a time, so no full-size copy of the canvas is needed */
+function previewPainter(canvasWidth: number, canvasHeight: number, tileSize: number, maxSide = 480) {
   const scale = Math.min(1, maxSide / Math.max(1, canvasWidth, canvasHeight));
-  const w = Math.max(16, Math.round(canvasWidth * scale));
-  const h = Math.max(16, Math.round(canvasHeight * scale));
   const canvas = document.createElement('canvas');
-  canvas.width = w;
-  canvas.height = h;
+  canvas.width = Math.max(16, Math.round(canvasWidth * scale));
+  canvas.height = Math.max(16, Math.round(canvasHeight * scale));
   const ctx = canvas.getContext('2d');
-  if (!ctx) return '';
-  ctx.fillStyle = '#ffffff';
-  ctx.fillRect(0, 0, w, h);
-
-  const tmp = document.createElement('canvas');
-  tmp.width = canvasWidth;
-  tmp.height = canvasHeight;
-  const tctx = tmp.getContext('2d');
-  if (tctx) {
-    for (const l of layers) {
-      if (l.rgba.length !== canvasWidth * canvasHeight * 4) continue;
-      tctx.putImageData(new ImageData(new Uint8ClampedArray(l.rgba), canvasWidth, canvasHeight), 0, 0);
-      ctx.drawImage(tmp, 0, 0, w, h);
-    }
+  if (ctx) {
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
   }
-  return canvas.toDataURL('image/png');
+  const cell = document.createElement('canvas');
+  const cellCtx = cell.getContext('2d');
+  return {
+    layer(layer: LayerModel, tiles: readonly TileData[]) {
+      if (!ctx || !cellCtx) return;
+      ctx.globalAlpha = Math.max(0, Math.min(1, layer.opacity ?? 1));
+      ctx.globalCompositeOperation = 'source-over';
+      // Blend modes the browser does not know leave this at normal
+      ctx.globalCompositeOperation = (layer.blendMode ?? 'source-over') as GlobalCompositeOperation;
+      for (const tile of tiles) {
+        cell.width = tile.width;
+        cell.height = tile.height;
+        cellCtx.putImageData(new ImageData(new Uint8ClampedArray(tileToRgba(tile)), tile.width, tile.height), 0, 0);
+        // Whole preview pixels, or the tiles' edges show as lines
+        const x = Math.round(tile.col * tileSize * scale), y = Math.round(tile.row * tileSize * scale);
+        const right = Math.round((tile.col * tileSize + tile.width) * scale), bottom = Math.round((tile.row * tileSize + tile.height) * scale);
+        ctx.drawImage(cell, x, y, Math.max(1, right - x), Math.max(1, bottom - y));
+      }
+    },
+    url: () => canvas.toDataURL('image/png'),
+  };
 }
 
 export interface UseM4ToolsBridgeDeps {
@@ -232,22 +235,18 @@ export function useM4ToolsBridge(deps: UseM4ToolsBridgeDeps) {
     return tilesToFullRgba(tiles, deps.canvasWidth, deps.canvasHeight, deps.tileSize());
   }, [deps]);
 
-  const refreshLivePreview = useCallback(async () => {
+  const refreshLivePreview = useCallback(async (keep = false) => {
     const layers = [...(deps.layersRef.current ?? [])]
       .filter((l) => l.layerType === 'raster' && l.isVisible)
       .sort((a, b) => a.sortOrder - b.sortOrder);
-    const items: SnapshotLayerPixels[] = [];
+    const items: SnapshotLayer[] = [];
+    const preview = previewPainter(deps.canvasWidth, deps.canvasHeight, deps.tileSize());
     for (const l of layers) {
       const tiles = await deps.snapshotLayerTiles(l);
-      items.push({
-        layerId: l.id,
-        layerName: l.name,
-        width: deps.canvasWidth,
-        height: deps.canvasHeight,
-        rgba: tilesToFullRgba(tiles, deps.canvasWidth, deps.canvasHeight, deps.tileSize()),
-      });
+      preview.layer(l, tiles);
+      if (keep) items.push({ layerId: l.id, layerName: l.name, tiles });
     }
-    const url = renderCompositePreview(items, deps.canvasWidth, deps.canvasHeight);
+    const url = preview.url();
     setCurrentSnapshotPreview(url);
     return { items, url };
   }, [deps]);
@@ -397,16 +396,17 @@ export function useM4ToolsBridge(deps: UseM4ToolsBridgeDeps) {
   }, [deps]);
 
   const captureSnapshot = useCallback(async (name: string) => {
-    const { items, url } = await refreshLivePreview();
+    const { items, url } = await refreshLivePreview(true);
     canvasSnapshotStore.capture({
       canvasId: deps.canvasId,
       name,
       width: deps.canvasWidth,
       height: deps.canvasHeight,
+      tileSize: deps.tileSize(),
       previewDataUrl: url,
       layers: items,
     });
-  }, [deps.canvasId, deps.canvasWidth, deps.canvasHeight, refreshLivePreview]);
+  }, [deps, refreshLivePreview]);
 
   const restoreSnapshot = useCallback(async (entry: CanvasSnapshotEntry) => {
     const lm = deps.layerManagerRef.current;
@@ -415,8 +415,15 @@ export function useM4ToolsBridge(deps: UseM4ToolsBridgeDeps) {
     for (const snapLayer of entry.layers) {
       const liveLayer = deps.layersRef.current?.find((l) => l.id === snapLayer.layerId && l.layerType === 'raster');
       if (!liveLayer) continue;
-      const beforeTiles = await deps.snapshotLayerTiles(liveLayer);
-      const afterTiles = fullRgbaToTiles(snapLayer.rgba, deps.canvasWidth, deps.canvasHeight, deps.tileSize(), true);
+      const nowTiles = await deps.snapshotLayerTiles(liveLayer);
+      const size = deps.tileSize();
+      // A canvas resized since then has other tiles
+      const kept = entry.width === deps.canvasWidth && entry.height === deps.canvasHeight && entry.tileSize === size
+        ? snapLayer.tiles
+        : fullRgbaToTiles(tilesToFullRgba(snapLayer.tiles, deps.canvasWidth, deps.canvasHeight, entry.tileSize), deps.canvasWidth, deps.canvasHeight, size);
+      const afterTiles = tilesToRestore(kept, nowTiles);
+      if (afterTiles.length === 0) continue;
+      const beforeTiles = tilesToRestore(nowTiles, kept); // the same tiles as they are now, blanks included, for undo
       lm.applyTiles(liveLayer.id, afterTiles);
       deps.scopedUndoRef.current?.push({
         opId: `op_snap_restore_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
