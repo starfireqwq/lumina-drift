@@ -218,6 +218,8 @@ vec4 over(vec3 color, float alpha, vec4 below) {
 
 void main(void) {
   vec4 src = texture(uTexture, vTextureCoord);
+  // Edges repeat the last pixel, which must not run on past the canvas
+  if (offCanvas()) { finalColor = src; return; }
   vec3 shape = exact(uShapes, vTextureCoord).rgb;
   vec4 acc = vec4(0.0);
 

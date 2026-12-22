@@ -390,59 +390,44 @@ function computeSquaredDistanceField(alpha: Float32Array, width: number, height:
   return grid;
 }
 
-function boxBlur1dChannel(src: Float32Array, dst: Float32Array, width: number, height: number, radius: number): void {
-  const r = Math.max(1, Math.round(radius));
-  const win = r * 2 + 1;
-  const inv = 1 / win;
-  const tmp = new Float32Array(width * height);
-
-  // Horizontal pass
-  for (let y = 0; y < height; y++) {
-    const row = y * width;
+/**
+ * Three box blurs in a row along one line of `size` values. The line goes on past both ends with
+ * its last value, far enough for all three, which is what the canvas shader does at the canvas edge.
+ */
+function blurLine(line: Float32Array, spare: Float32Array, size: number, r: number): Float32Array {
+  const margin = 3 * r, total = size + 2 * margin, inv = 1 / (2 * r + 1);
+  line.fill(line[margin], 0, margin);
+  line.fill(line[margin + size - 1], margin + size, total);
+  let from = line, to = spare;
+  for (let pass = 1; pass <= 3; pass++) {
+    const start = pass * r, end = total - start;
     let sum = 0;
-    for (let k = -r; k <= r; k++) {
-      const cx = Math.max(0, Math.min(width - 1, k));
-      sum += src[row + cx];
+    for (let i = start - r; i <= start + r; i++) sum += from[i];
+    to[start] = sum * inv;
+    for (let i = start + 1; i < end; i++) {
+      sum += from[i + r] - from[i - r - 1];
+      to[i] = sum * inv;
     }
-    tmp[row] = sum * inv;
-    for (let x = 1; x < width; x++) {
-      const removeX = Math.max(0, x - r - 1);
-      const addX = Math.min(width - 1, x + r);
-      sum += src[row + addX] - src[row + removeX];
-      tmp[row + x] = sum * inv;
-    }
+    [from, to] = [to, from];
   }
-  // Vertical pass
-  for (let x = 0; x < width; x++) {
-    let sum = 0;
-    for (let k = -r; k <= r; k++) {
-      const cy = Math.max(0, Math.min(height - 1, k));
-      sum += tmp[cy * width + x];
-    }
-    dst[x] = sum * inv;
-    for (let y = 1; y < height; y++) {
-      const removeY = Math.max(0, y - r - 1);
-      const addY = Math.min(height - 1, y + r);
-      sum += tmp[addY * width + x] - tmp[removeY * width + x];
-      dst[y * width + x] = sum * inv;
-    }
-  }
+  return from;
 }
 
 function blurAlphaFloat(src: Float32Array, width: number, height: number, radius: number): Float32Array {
-  const r = Math.round(radius);
+  const r = layerEffectBlurRadius(radius);
   if (r <= 0 || width <= 0 || height <= 0) return new Float32Array(src);
-  // 3-pass box blur approximates a smooth Gaussian of standard deviation ~ radius/2
-  const passR = layerEffectBlurRadius(r);
-  let cur = new Float32Array(src);
-  let nxt = new Float32Array(src.length);
-  for (let p = 0; p < 3; p++) {
-    boxBlur1dChannel(cur, nxt, width, height, passR);
-    const swap = cur;
-    cur = nxt;
-    nxt = swap;
+  const out = new Float32Array(src.length), margin = 3 * r;
+  const line = new Float32Array(Math.max(width, height) + 2 * margin), spare = new Float32Array(line.length);
+  for (let y = 0; y < height; y++) {
+    line.set(src.subarray(y * width, (y + 1) * width), margin);
+    out.set(blurLine(line, spare, width, r).subarray(margin, margin + width), y * width);
   }
-  return cur;
+  for (let x = 0; x < width; x++) {
+    for (let y = 0, i = x; y < height; y++, i += width) line[margin + y] = out[i];
+    const done = blurLine(line, spare, height, r);
+    for (let y = 0, i = x; y < height; y++, i += width) out[i] = done[margin + y];
+  }
+  return out;
 }
 
 function blendOverlayChannel(base: number, ov: number, mode: LayerEffectOverlayBlendMode): number {
@@ -508,14 +493,28 @@ export function applyLayerEffectsToRgba(
     return baseDistSq;
   };
 
-  const dilateWithSpread = (alphaBuf: Float32Array, spread: number, reuseBaseDist = false): Float32Array => {
-    if (spread <= 0) return alphaBuf;
-    const distSq = reuseBaseDist ? getBaseDistSq() : computeSquaredDistanceField(alphaBuf, width, height);
+  /** The layer's coverage grown by `spread` and moved; growing reads what lies past the canvas edge too */
+  const spreadAndMoved = (spread: number, ox: number, oy: number): Float32Array => {
+    if (spread <= 0 && !ox && !oy) return srcAlpha;
+    const moves = Boolean(ox || oy), pad = spread > 0 && moves ? Math.ceil(spread) + 1 : 0;
+    const w = width + 2 * pad, h = height + 2 * pad;
+    let distSq: Float32Array | null = null;
+    if (spread > 0 && !pad) distSq = getBaseDistSq();
+    else if (pad) {
+      const wide = new Float32Array(w * h);
+      for (let y = 0; y < height; y++) wide.set(srcAlpha.subarray(y * width, (y + 1) * width), (y + pad) * w + pad);
+      distSq = computeSquaredDistanceField(wide, w, h);
+    }
     const out = new Float32Array(count);
-    for (let i = 0; i < count; i++) {
-      const d = Math.sqrt(distSq[i]);
-      const cov = Math.max(0, Math.min(1, spread + 0.5 - d));
-      out[i] = Math.max(alphaBuf[i], cov);
+    for (let y = 0; y < height; y++) {
+      const sy = y - oy;
+      if (sy < -pad || sy >= height + pad) continue;
+      for (let x = Math.max(0, ox - pad), end = Math.min(width, width + pad + ox); x < end; x++) {
+        const sx = x - ox;
+        const own = sx >= 0 && sx < width && sy >= 0 && sy < height ? srcAlpha[sy * width + sx] : 0;
+        const grown = distSq ? spread + 0.5 - Math.sqrt(distSq[(sy + pad) * w + sx + pad]) : 0;
+        out[y * width + x] = Math.max(own, Math.min(1, grown));
+      }
     }
     return out;
   };
@@ -523,21 +522,7 @@ export function applyLayerEffectsToRgba(
   // 1. Drop Shadow
   const shadow = effects.dropShadow;
   if (shadow?.enabled && shadow.opacity > 0) {
-    const ox = Math.round(shadow.offsetX);
-    const oy = Math.round(shadow.offsetY);
-    const shifted = new Float32Array(count);
-    for (let y = 0; y < height; y++) {
-      const sy = y - oy;
-      if (sy < 0 || sy >= height) continue;
-      const dstRow = y * width;
-      const srcRow = sy * width;
-      for (let x = 0; x < width; x++) {
-        const sx = x - ox;
-        if (sx < 0 || sx >= width) continue;
-        shifted[dstRow + x] = srcAlpha[srcRow + sx];
-      }
-    }
-    const spreaded = dilateWithSpread(shifted, shadow.spread ?? 0, false);
+    const spreaded = spreadAndMoved(shadow.spread ?? 0, Math.round(shadow.offsetX), Math.round(shadow.offsetY));
     const blurred = shadow.blur > 0 ? blurAlphaFloat(spreaded, width, height, shadow.blur) : spreaded;
     compositeSolid(blurred, shadow.color, shadow.opacity);
   }
@@ -545,7 +530,7 @@ export function applyLayerEffectsToRgba(
   // 2. Outer Glow
   const glow = effects.outerGlow;
   if (glow?.enabled && glow.opacity > 0) {
-    const spreaded = dilateWithSpread(srcAlpha, glow.spread ?? 0, true);
+    const spreaded = spreadAndMoved(glow.spread ?? 0, 0, 0);
     const blurred = glow.radius > 0 ? blurAlphaFloat(spreaded, width, height, glow.radius) : spreaded;
     compositeSolid(blurred, glow.color, glow.opacity);
   }
