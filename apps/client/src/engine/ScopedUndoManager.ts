@@ -535,6 +535,8 @@ export class ScopedUndoManager {
     const remapStrokes = (list?: any[]) => list?.map((s) => (s?.layerId === oldId ? { ...s, layerId: newId } : s));
     for (const op of [...this.undoStack, ...this.redoStack]) {
       if (op.layerId === oldId) op.layerId = newId;
+      if (op.viewAfter?.layerId === oldId) op.viewAfter.layerId = newId;
+      if (op.viewAfter?.shotId === oldId) op.viewAfter.shotId = newId;
       if (op.canvasSize?.cut) for (const part of op.canvasSize.cut.layers) if (part.layerId === oldId) part.layerId = newId;
       if (op.canvasSize?.cutId) {
         const ids = op.canvasSize.ids ??= {};

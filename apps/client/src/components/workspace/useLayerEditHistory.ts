@@ -89,7 +89,8 @@ export function useLayerEditHistory(deps: Deps) {
     const recordLayerProps = (id: string, props: Partial<LayerModel>) => { if (mine(id)) history.recordProps(id, props); };
     const recordPaper = (before: string, after: string) => history.recordPaper(before, after);
     const viewOf = (groupId?: string) => history.viewOf(groupId);
-    return { onCreateLayer, onUpdateLayerProps, onReorderLayer, onToggleLock, onToggleVisibility, viewOf, asOneStep, currentGroup, recordLayerProps, recordPaper };
+    const remapViews = (oldId: string, newId: string) => history.remapLayer(oldId, newId);
+    return { onCreateLayer, onUpdateLayerProps, onReorderLayer, onToggleLock, onToggleVisibility, viewOf, remapViews, asOneStep, currentGroup, recordLayerProps, recordPaper };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [history, can.create, can.props, can.order, can.lock, can.visibility]);
 }

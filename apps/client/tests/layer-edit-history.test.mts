@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { HostAuthoritySequencer } from '../src/engine/p2p/p2pStarProtocol';
 import { convertLayerType, type LayerModel } from '@atelier/shared';
 import { ScopedUndoManager } from '../src/engine/ScopedUndoManager';
 import { LayerEditHistory, layerPropsChange, reorderedLayout, resolveLayerProps } from '../src/engine/layerEditHistory';
@@ -131,4 +132,18 @@ test('a step knows the layer and frame that were on screen before it', () => {
   time = 0; // the action moved the playhead
   history.recordProps('a', { opacity: 0.5 });
   assert.deepEqual(history.viewOf(undo.latestStep().groupId), { layerId: 'a', time: 4 });
+});
+
+test('a direct room turns text into pixels and back', () => {
+  const canvas = { id: 'c', width: 100, height: 100 } as any;
+  const text = { id: 't', canvasId: 'c', name: 'T', layerType: 'text', ownerId: 'me', meta: { text: { content: 'Hi' }, tag: 1 } } as any;
+  const room = new HostAuthoritySequencer({ canvas, layers: [text], hostPeerId: 'p', hostUserId: 'me', hostDisplayName: 'Me' });
+  const after = (patch: any) => room.applyUpdateLayer('me', 'Me', { layerId: 't', patch })!.layers.find((l) => l.id === 't')!;
+  const flat = after({ layerType: 'raster' });
+  assert.equal(flat.layerType, 'raster');
+  assert.equal(flat.meta?.text, undefined);
+  const back = after({ layerType: 'text', meta: text.meta });
+  assert.equal(back.layerType, 'text');
+  assert.deepEqual(back.meta?.text, { content: 'Hi' });
+  assert.equal(after({ layerType: 'group' }).layerType, 'text');
 });

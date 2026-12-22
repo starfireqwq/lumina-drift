@@ -90,7 +90,7 @@ export interface LayerEditHistoryDeps {
   now?: () => number;
 }
 
-export interface HistoryView { layerId: string | null; time: number }
+export interface HistoryView { layerId: string | null; time: number; shotId?: string | null }
 
 /** Keys and wheels have no "let go": presses this close together on the same setting are one step */
 const REPEAT_MS = 700;
@@ -124,6 +124,14 @@ export class LayerEditHistory {
   }
 
   /** What the painter was looking at when they pressed for this step */
+  /** A layer came back under a new id */
+  remapLayer(oldId: string, newId: string): void {
+    for (const view of [this.view, ...this.views.values()]) {
+      if (view?.layerId === oldId) view.layerId = newId;
+      if (view?.shotId === oldId) view.shotId = newId;
+    }
+  }
+
   viewOf(groupId: string | undefined): HistoryView | null {
     return (groupId && this.views.get(groupId)) || null;
   }

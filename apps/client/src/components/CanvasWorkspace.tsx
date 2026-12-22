@@ -2098,7 +2098,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   // What the painter changes about layers goes out through these and can be undone. Undo itself, and what
   // records a step of its own, uses the `send…` ones.
   const {
-    onCreateLayer, onUpdateLayerProps, onReorderLayer, onToggleLock, onToggleVisibility, asOneStep, currentGroup, recordLayerProps, recordPaper, viewOf: historyViewOf,
+    onCreateLayer, onUpdateLayerProps, onReorderLayer, onToggleLock, onToggleVisibility, asOneStep, currentGroup, recordLayerProps, recordPaper, viewOf: historyViewOf, remapViews,
   } = useLayerEditHistory({
     layersRef, scopedUndoRef,
     sendCreateLayer, sendLayerProps, sendLayerOrder, sendToggleLock, sendToggleVisibility,
@@ -5669,6 +5669,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   };
   /** Undo on an animation frame shows that frame, so the change is not invisible */
   const showFrameOf = (layerId: string) => {
+    const shotId = shotOfLayer(layersRef.current, layerId);
+    if (canvas && shotId && shotId !== currentShotIdRef.current) saveCurrentShot(canvas.id, shotId);
     const engine = animEngineRef.current;
     const cel = engine ? celOfLayer(layersRef.current, layerId) : null;
     if (!engine || !cel) return;
@@ -5702,6 +5704,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   /** A layer came back under a new id: its undo history and the snapshots follow it */
   const followNewLayerId = (oldId: string, newId: string) => {
     scopedUndoRef.current.remapLayer(oldId, newId);
+    remapViews(oldId, newId);
     if (canvas) canvasSnapshotStore.remapLayer(canvas.id, oldId, newId);
   };
   // Layers that undo took away (a new text layer) can be redone although they no longer exist
@@ -6021,10 +6024,14 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     scopedUndoRef.current.resize(op);
     await resizingRef.current;
   };
-  const historyView = (): HistoryView => ({ layerId: activeLayerRef.current?.id ?? null, time: animEngineRef.current?.getTime() ?? 0 });
+  const historyView = (): HistoryView => ({ layerId: activeLayerRef.current?.id ?? null, time: animEngineRef.current?.getTime() ?? 0, shotId: currentShotIdRef.current });
   /** After a step on the layers or the timeline: the frame, and the layer when some came or went, from before it */
   const showHistoryView = (view: HistoryView | null | undefined, ops: ScopedUndoOp[]) => {
     if (!view || ops.some((op) => op.beforeTiles.length && !op.layerCreated)) return; // strokes show their own frame
+    if (canvas && view.shotId && view.shotId !== currentShotIdRef.current && layersRef.current.some((l) => l.id === view.shotId)) {
+      saveCurrentShot(canvas.id, view.shotId);
+      onSelectLayer?.(topLayerOfShot(view.shotId));
+    }
     const engine = animEngineRef.current;
     if (engine && !engine.getIsPlaying() && engine.getTime() !== view.time) {
       skipSelectShownRef.current = true;

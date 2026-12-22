@@ -22,6 +22,7 @@ import type {
   RoomTimerState,
   TileData,
 } from '@atelier/shared';
+import { convertLayerType } from '@atelier/shared';
 import type { P2PLayerAclAction, P2PLayerDenyReason } from './p2pLayerAcl';
 
 export const P2P_STAR_PROTOCOL_VERSION = 1;
@@ -62,6 +63,7 @@ export interface P2PUpdateLayerRequest {
       | 'parentId'
       | 'sortOrder'
       | 'meta'
+      | 'layerType'
     >
   >;
 }
@@ -569,9 +571,12 @@ export class HostAuthoritySequencer {
     const idx = this.layers.findIndex((l) => l.id === req.layerId);
     if (idx === -1) return null;
     this.seq += 1;
+    const { layerType, ...patch } = req.patch;
+    const converted = convertLayerType(this.layers[idx], layerType, patch.meta);
     this.layers[idx] = {
       ...this.layers[idx],
-      ...req.patch,
+      ...patch,
+      ...converted,
       id: this.layers[idx].id,
       canvasId: this.canvas.id,
     };

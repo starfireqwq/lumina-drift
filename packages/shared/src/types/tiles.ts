@@ -119,7 +119,7 @@ export interface ScopedUndoOp {
   /** Client only: a new layer noted by itself; the action that made it may put its own op in this place */
   provisional?: boolean;
   /** Client only: active layer and timeline frame when this step was undone, for its redo */
-  viewAfter?: { layerId: string | null; time: number };
+  viewAfter?: { layerId: string | null; time: number; shotId?: string | null };
   beforeTiles: TileData[];
   afterTiles: TileData[];
   /** Source-over brush pixels rendered onto transparent tiles, including unchanged ink. */
