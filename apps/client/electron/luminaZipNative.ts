@@ -74,6 +74,8 @@ export interface NativeParsedLumina {
   layerPngBlobs: Record<string, Uint8Array>;
   historyIndexJson: string | null;
   historyChunks: Record<string, Uint8Array>;
+  /** 3D scenes, models and layer attachments, by their name in the file */
+  linkedFiles: Record<string, Uint8Array>;
   fingerprint: string;
   byteLength: number;
 }
@@ -431,6 +433,7 @@ export async function readLuminaNative(filePath: string): Promise<NativeParsedLu
   const layerTileBlobs: Record<string, Uint8Array> = Object.create(null);
   const layerPngBlobs: Record<string, Uint8Array> = Object.create(null);
   const historyChunks: Record<string, Uint8Array> = Object.create(null);
+  const linkedFiles: Record<string, Uint8Array> = Object.create(null);
   let historyIndexJson: string | null = null;
 
   for (const [name, entry] of entries) {
@@ -444,6 +447,8 @@ export async function readLuminaNative(filePath: string): Promise<NativeParsedLu
       historyIndexJson = readBounded(entry).toString('utf8');
     } else if (name.startsWith('history/')) {
       historyChunks[name] = tightCopy(readBounded(entry));
+    } else if (/^(scene3d|attachments)\/./.test(name) && !name.endsWith('/')) {
+      linkedFiles[name] = tightCopy(readBounded(entry));
     }
   }
 
@@ -458,6 +463,7 @@ export async function readLuminaNative(filePath: string): Promise<NativeParsedLu
     layerPngBlobs,
     historyIndexJson,
     historyChunks,
+    linkedFiles,
     fingerprint,
     byteLength: buf.byteLength,
   };

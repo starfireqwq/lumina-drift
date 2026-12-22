@@ -1,5 +1,6 @@
 import JSZip from 'jszip';
 import {
+  attachmentHashesOf,
   CanvasModel,
   DEFAULT_TILE_SIZE,
   LayerModel,
@@ -24,6 +25,8 @@ import { canvasPinRefStore, type CanvasPinRefItem } from './canvasPinRefs';
 import { getProjectHistoryInFile, getProjectHistoryResolution } from '../services/projectHistorySettings';
 import { compressTiles } from './commitWorkers';
 import { compositeLayers, type LayerCanvasItem } from './layerComposite';
+import { readyFilterMaskItems } from './filterMaskBake';
+import { layerAttachments } from '../services/layerAttachments';
 import { projectIoWorkerClient } from './projectIoWorkerClient';
 import { decodeLayerTilesBinary } from './luminaTilePack';
 import { loadSafeZipArchive, ZipSafetyError } from './zipSafeGuard';
@@ -243,6 +246,52 @@ async function scene3dEntries(canvasId: string): Promise<LuminaHistoryEntry[]> {
   }
 }
 
+const ATTACHMENT_ENTRY = /^attachments\/([0-9a-f]{64})\.bin$/;
+
+/** The attachments the layers refer to, one entry each */
+async function attachmentEntries(layers: readonly LayerModel[]): Promise<LuminaHistoryEntry[]> {
+  const entries: LuminaHistoryEntry[] = [];
+  for (const hash of attachmentHashesOf(layers)) {
+    const data = await layerAttachments.waitFor(hash, 8000);
+    if (data) entries.push({ name: `attachments/${hash}.bin`, data, compression: 'STORE' });
+    else console.warn('[lumina] Layer attachment left out of the file, it never arrived:', hash);
+  }
+  return entries;
+}
+
+/** Reads those entries back: attachments go straight into this device's store, 3D scenes and models are returned */
+async function readLinkedFiles(
+  names: readonly string[], read: (name: string) => Uint8Array | Promise<Uint8Array>, layers: readonly LayerModel[],
+): Promise<UnpackedLuminaProject['scene3d']> {
+  const used = new Set(attachmentHashesOf(layers));
+  for (const name of names) {
+    const hash = ATTACHMENT_ENTRY.exec(name)?.[1];
+    if (!hash || !used.has(hash)) continue;
+    if (!(await layerAttachments.accept(hash, await read(name)))) {
+      console.warn('[lumina] Damaged layer attachment in this file:', hash);
+    }
+  }
+  try {
+    const json = async (name: string) => JSON.parse(new TextDecoder().decode(await read(name)));
+    const scene = names.includes(LUMINA_SCENE3D_FILE) ? await json(LUMINA_SCENE3D_FILE) : undefined;
+    const layerScenes: Record<string, unknown> = {};
+    const models: StoredModel[] = [];
+    for (const name of names) {
+      const layerId = parseLayerSceneEntryName(name);
+      if (layerId) layerScenes[layerId] = await json(name);
+      const model = parseModelEntryName(name);
+      if (model) models.push({ ...model, name: model.hash.slice(0, 12), bytes: await read(name) });
+    }
+    const ownScenes = Object.keys(layerScenes).length > 0;
+    if (scene === undefined && !ownScenes) return undefined;
+    return { ...(scene !== undefined ? { scene } : {}), ...(ownScenes ? { layerScenes } : {}), models };
+  } catch (error) {
+    if (error instanceof ZipSafetyError) throw error;
+    console.warn('[lumina] 3D reference scene in this file could not be read:', error);
+    return undefined;
+  }
+}
+
 /** Puts a file's 3D reference scene, independent 3D layer scenes and models back for the restored canvas */
 async function restoreScene3D(
   canvasId: string,
@@ -310,10 +359,18 @@ export function migrateLuminaProject(raw: any): LuminaProjectMeta {
   };
 }
 
+/** The layer's settings that can be read; one this version does not understand must not cost the whole layer */
+function readableMeta(layer: LayerModel): ReturnType<typeof sanitizeLayerMetaForType> {
+  const whole = sanitizeLayerMetaForType(layer.layerType, layer.meta);
+  if (whole.ok || !layer.meta || typeof layer.meta !== 'object' || layer.layerType === 'adjustment') return whole;
+  const kept = Object.entries(layer.meta).filter(([key, value]) => sanitizeLayerMetaForType(layer.layerType, { [key]: value }).ok);
+  return sanitizeLayerMetaForType(layer.layerType, Object.fromEntries(kept));
+}
+
 export function normalizeLuminaLayers(layers: LayerModel[]): LayerModel[] {
   const dropped = new Set<string>();
   const normalized = layers.flatMap((layer) => {
-    const result = sanitizeLayerMetaForType(layer.layerType, layer.meta);
+    const result = readableMeta(layer);
     if (!result.ok) {
       dropped.add(layer.id);
       return [];
@@ -351,6 +408,8 @@ export interface NativeParsedLuminaInput {
   layerPngBlobs: Record<string, Uint8Array>;
   historyIndexJson: string | null;
   historyChunks: Record<string, Uint8Array>;
+  /** 3D scenes, models and layer attachments, by their name in the file */
+  linkedFiles?: Record<string, Uint8Array>;
   fingerprint: string;
   byteLength: number;
 }
@@ -611,7 +670,7 @@ export class LuminaProjectEngine {
           vectorsJson,
           animationJson,
           projectJson,
-          extraEntries: [...historyEntries, ...(await scene3dEntries(canvas.id))],
+          extraEntries: [...historyEntries, ...(await scene3dEntries(canvas.id)), ...(await attachmentEntries(layers))],
         },
         {
           signal,
@@ -637,7 +696,7 @@ export class LuminaProjectEngine {
       const thumb = document.createElement('canvas');
       thumb.width = Math.max(1, Math.round(canvas.width * scale));
       thumb.height = Math.max(1, Math.round(canvas.height * scale));
-      const full = compositeLayers(layerCanvases, canvas.width, canvas.height, canvas.bgColor || '#FFFFFF');
+      const full = compositeLayers(await readyFilterMaskItems(layerCanvases, canvas.width, canvas.height), canvas.width, canvas.height, canvas.bgColor || '#FFFFFF');
       try {
         thumb.getContext('2d')!.drawImage(full, 0, 0, thumb.width, thumb.height);
         const preview = await canvasToBlob(thumb, 'image/png');
@@ -663,7 +722,9 @@ export class LuminaProjectEngine {
         else layerBytes += Number((data as { uncompressedSize?: number } | undefined)?.uncompressedSize) || 0;
       });
       for (const entry of await buildHistoryEntries(layerBytes)) zip.file(entry.name, entry.data, { compression: entry.compression });
-      for (const entry of await scene3dEntries(canvas.id)) zip.file(entry.name, entry.data, { compression: entry.compression });
+      for (const entry of [...(await scene3dEntries(canvas.id)), ...(await attachmentEntries(layers))]) {
+        zip.file(entry.name, entry.data, { compression: entry.compression });
+      }
     }
 
     const uint8 = await zip.generateAsync({
@@ -681,10 +742,10 @@ export class LuminaProjectEngine {
    * Unpacks a `.lumina` archive that was already parsed natively in Electron's main process
    * (zero JSZip overhead, zero main-thread SHA-256, zero per-layer worker round-trips).
    */
-  public static unpackParsedLumina(
+  public static async unpackParsedLumina(
     parsed: NativeParsedLuminaInput,
     filePath?: string,
-  ): UnpackedLuminaProject {
+  ): Promise<UnpackedLuminaProject> {
     const rawMeta = JSON.parse(parsed.projectJson);
     const meta = migrateLuminaProject(rawMeta);
     const layers = normalizeLuminaLayers(JSON.parse(parsed.hierarchyJson));
@@ -735,10 +796,14 @@ export class LuminaProjectEngine {
         )
       : undefined;
 
+    const linked = parsed.linkedFiles ?? {};
+    const scene3d = await readLinkedFiles(Object.keys(linked), (name) => linked[name], layers);
+
     return {
       meta,
       layers,
       layerPngDataUrls,
+      ...(scene3d ? { scene3d } : {}),
       ...(Object.keys(layerTileProviders).length ? { layerTileProviders } : {}),
       vectorStrokes,
       previewDataUrl,
@@ -831,37 +896,7 @@ export class LuminaProjectEngine {
       if (normalized) storyboard = normalized;
     }
 
-    let scene3d: UnpackedLuminaProject['scene3d'];
-    const sceneFile = zip.file(LUMINA_SCENE3D_FILE);
-    const layerSceneFiles = Object.keys(zip.files)
-      .map((name) => ({ name, layerId: parseLayerSceneEntryName(name) }))
-      .filter((entry): entry is { name: string; layerId: string } => Boolean(entry.layerId));
-    if (sceneFile || layerSceneFiles.length > 0) {
-      try {
-        const scene = sceneFile ? JSON.parse(await budget.readString(sceneFile)) : undefined;
-        const layerScenes: Record<string, unknown> = {};
-        for (const item of layerSceneFiles) {
-          const entry = zip.file(item.name);
-          if (!entry) continue;
-          layerScenes[item.layerId] = JSON.parse(await budget.readString(entry));
-        }
-        const models: StoredModel[] = [];
-        for (const name of Object.keys(zip.files)) {
-          const parsed = parseModelEntryName(name);
-          const entry = parsed ? zip.file(name) : null;
-          if (!parsed || !entry) continue;
-          models.push({ hash: parsed.hash, format: parsed.format, name: parsed.hash.slice(0, 12), bytes: await budget.readUint8Array(entry) });
-        }
-        scene3d = {
-          ...(scene !== undefined ? { scene } : {}),
-          ...(Object.keys(layerScenes).length > 0 ? { layerScenes } : {}),
-          models,
-        };
-      } catch (error) {
-        if (error instanceof ZipSafetyError) throw error;
-        console.warn('[lumina] 3D reference scene in this file could not be read:', error);
-      }
-    }
+    const scene3d = await readLinkedFiles(Object.keys(zip.files), (name) => budget.readUint8Array(zip.file(name)!), layers);
 
     // Read last, when the canvas is restored: the layers come first in the archive's size budget
     const historyIndex = zip.file(LUMINA_HISTORY_INDEX);
@@ -1429,7 +1464,7 @@ export class LuminaProjectEngine {
         }
       }
 
-      extraEntries = [...extraEntries, ...(await scene3dEntries(canvas.id))];
+      extraEntries = [...extraEntries, ...(await scene3dEntries(canvas.id)), ...(await attachmentEntries(layers))];
 
       const toNativeTiles = (items: Array<{ layerId: string; tiles: TileData[] }>) =>
         items.map(({ layerId, tiles }) => ({

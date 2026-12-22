@@ -5,6 +5,7 @@ import { BlendMode, CanvasMemberModel, CanvasModel, CanvasUnit, CreateCanvasDto,
 import { ApiService } from './services/api';
 import { OfflineSessionStore } from './services/offlineStore';
 import { sessionJournal } from './services/sessionJournal';
+import { useLayerAttachmentSync } from './hooks/useLayerAttachmentSync';
 import type { RecoveredCanvas } from './components/CrashRecoveryModal';
 import { restoreImportedFonts } from './services/fontLibrary';
 import { detectProjectSaveFormat, isSupportedProjectFileName } from './utils/projectFileFormat';
@@ -831,6 +832,13 @@ const AppContent: React.FC = () => {
   }, [canvases, activeCanvasId, showGateway]);
 
   const currentCanvas = canvases.find((c) => c.id === activeCanvasId) || null;
+  useLayerAttachmentSync({
+    canvasId: activeCanvasId,
+    layers,
+    source: p2pRoom.active ? 'p2p' : activeCanvasId && !OfflineSessionStore.isOfflineCanvas(activeCanvasId) ? 'server' : 'device',
+    askPainter: (hash) => p2pStarSession.requestAttachment(hash),
+    onServerFull: () => showProjectToast(t.toolsM6.attachmentsFull),
+  });
   const roomCollabActorRole = useMemo<RoomCollabActorRole | null>(() => {
     if (!currentCanvas) return null;
     const myMember = members.find((m) => m.userId === user?.id);
@@ -1759,6 +1767,7 @@ const AppContent: React.FC = () => {
       markCanvasDirty(activeCanvasId);
     } catch (err: any) {
       console.error('Update layer props error:', err);
+      showProjectToast(t.toolsM6.layerSaveFailed.replace('{reason}', err?.message || String(err)));
     }
   };
 
@@ -2373,7 +2382,7 @@ const AppContent: React.FC = () => {
         let unpacked: import('./engine/LuminaProjectEngine').UnpackedLuminaProject;
         if (parsedLumina) {
           format = 'lumina';
-          unpacked = LuminaProjectEngine.unpackParsedLumina(parsedLumina, filePath);
+          unpacked = await LuminaProjectEngine.unpackParsedLumina(parsedLumina, filePath);
         } else {
           if (!data) throw new Error('無法讀取專案檔內容');
           const { unpackSupportedProject } = await import('./engine/ExternalProjectImporter');

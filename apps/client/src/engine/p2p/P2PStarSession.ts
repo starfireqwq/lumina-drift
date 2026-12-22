@@ -10,7 +10,9 @@
  * 6. 房主切背景 15 秒 ICE Restart 自動重連，與房主徹底離線時成員端保留本機畫布＋一鍵另存 .lumina 防白畫保檔
  */
 
+import { layerAttachments } from '../../services/layerAttachments';
 import {
+  isAttachmentHash,
   applyRoomPollVote,
   applyRoomTimerAction,
   closeRoomPoll,
@@ -263,6 +265,9 @@ export class P2PStarSession {
   private chatListeners = new Set<(message: ChatMessage) => void>();
   private laserListeners = new Set<(packet: LaserPointerPacket) => void>();
   private rejectListeners = new Set<(packet: P2PRejectedPacket) => void>();
+  /** Attachments asked for here, and (host) which members wait for one nobody has sent yet */
+  private wantedAttachments = new Set<string>();
+  private attachmentWaiters = new Map<string, Set<string>>();
   private roomStateListeners = new Set<(state: P2PSharedRoomState) => void>();
   private roomShared: { swatches?: RoomSwatch[]; grid?: CanvasGridConfig; board?: RoomReferenceBoardState; scene3d?: unknown } = {};
   private chatAttachmentLog = new Map<string, number[]>();
@@ -693,6 +698,8 @@ export class P2PStarSession {
       this.cleanupPeerLink(link);
     }
     this.peers.clear();
+    this.wantedAttachments.clear();
+    this.attachmentWaiters.clear();
 
     this.unsubTransportMsg?.();
     this.unsubTransportMsg = null;
@@ -1237,6 +1244,8 @@ export class P2PStarSession {
       return;
     }
     if (packet.type === 'PONG') return;
+    if (packet.type === 'ATTACHMENT_REQ') return this.answerAttachmentRequest(link, packet.hash);
+    if (packet.type === 'ATTACHMENT_DATA') return this.receiveAttachment(packet.hash, packet.data);
 
     // ---- 房主側處理 ----
     if (this.snapshot.role === 'host' && this.authority) {
@@ -2410,6 +2419,45 @@ export class P2PStarSession {
   private dispatchRoomState(state: P2PSharedRoomState): void {
     for (const cb of this.roomStateListeners) {
       try { cb(state); } catch (err) { console.warn('[P2PStarSession] room state listener error:', err); }
+    }
+  }
+
+  // ==================== 圖層附件 ====================
+
+  /** Asks the room for an attachment; it lands in the attachment store. Ask again if it does not come */
+  public requestAttachment(hash: string): void {
+    if (!this.snapshot.active || !isAttachmentHash(hash)) return;
+    this.wantedAttachments.add(hash);
+    const packet: P2PStarPacket = { type: 'ATTACHMENT_REQ', hash };
+    if (this.snapshot.role === 'host') this.broadcastFromHost(packet);
+    else this.sendFromGuestToHost(packet, false);
+  }
+
+  private async answerAttachmentRequest(link: PeerLink, hash: string): Promise<void> {
+    if (!isAttachmentHash(hash)) return;
+    const data = await layerAttachments.get(hash);
+    if (data) {
+      void this.sendPacketToLink(link, { type: 'ATTACHMENT_DATA', hash, data }).catch(() => {});
+      return;
+    }
+    if (this.snapshot.role !== 'host') return;
+    // The host passes the question on, and the answer back
+    const waiting = this.attachmentWaiters.get(hash) ?? new Set<string>();
+    if (!this.attachmentWaiters.has(hash) && this.attachmentWaiters.size >= 256) return;
+    waiting.add(link.peerId);
+    this.attachmentWaiters.set(hash, waiting);
+    this.broadcastFromHost({ type: 'ATTACHMENT_REQ', hash }, link.peerId);
+  }
+
+  private async receiveAttachment(hash: string, data: Uint8Array): Promise<void> {
+    const waiting = this.attachmentWaiters.get(hash);
+    if (!waiting && !this.wantedAttachments.has(hash)) return;
+    if (!(data instanceof Uint8Array) || !(await layerAttachments.accept(hash, data))) return;
+    this.wantedAttachments.delete(hash);
+    this.attachmentWaiters.delete(hash);
+    for (const peerId of waiting ?? []) {
+      const link = this.peers.get(peerId);
+      if (link) void this.sendPacketToLink(link, { type: 'ATTACHMENT_DATA', hash, data }).catch(() => {});
     }
   }
 

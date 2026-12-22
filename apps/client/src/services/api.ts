@@ -298,6 +298,21 @@ export class ApiService {
     }
   }
 
+  // Layer attachments (binary data a layer refers to by its SHA-256)
+  static async listLayerAttachments(canvasId: string): Promise<string[]> {
+    return (await this.request<{ hashes: string[] }>(`/canvases/${canvasId}/attachments`)).hashes;
+  }
+
+  static async getLayerAttachment(canvasId: string, hash: string): Promise<Uint8Array> {
+    return new Uint8Array(await (await this.rawRequest(`/canvases/${canvasId}/attachments/${hash}`)).arrayBuffer());
+  }
+
+  static async putLayerAttachment(canvasId: string, hash: string, bytes: Uint8Array): Promise<void> {
+    await this.rawRequest(`/canvases/${canvasId}/attachments/${hash}`, {
+      method: 'PUT', body: bytes as BodyInit, headers: { 'Content-Type': 'application/octet-stream' },
+    });
+  }
+
   // Auth
   static async login(dto: LoginDto): Promise<AuthResponse> {
     const base = this.getServerUrl();

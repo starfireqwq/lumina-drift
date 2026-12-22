@@ -163,6 +163,9 @@ export type P2PRoomStatePacket =
   /** The shared 3D reference scene (objects, camera, light; never model files) */
   | { type: 'ROOM_SCENE3D_STATE'; scene: unknown }
   | { type: 'LASER_POINTER'; packet: LaserPointerPacket }
+  /** Asking for, and sending, a layer attachment (binary data a layer refers to by its SHA-256) */
+  | { type: 'ATTACHMENT_REQ'; hash: string }
+  | { type: 'ATTACHMENT_DATA'; hash: string; data: Uint8Array }
   | {
       type: 'OP_LAYER_ACL_REQ';
       senderPeerId: string;

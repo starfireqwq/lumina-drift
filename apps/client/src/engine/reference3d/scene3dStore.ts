@@ -5,6 +5,7 @@
  */
 import { cloneScene, createDefaultScene, mergeSharedScene3D, normalizeScene3D, sceneModelHashes, type ModelFormat, type Scene3D } from './scene3d';
 import { flushSurfacePaint } from './surfacePaintBus';
+import { attachmentHash } from '../../services/layerAttachments';
 
 const SCENE_KEY = 'atelier_3d_scenes_v1';
 const SCENE_LIMIT = 80;
@@ -541,10 +542,8 @@ function openDb(): Promise<IDBDatabase> {
   return dbPromise;
 }
 
-export async function hashBytes(bytes: Uint8Array): Promise<string> {
-  const digest = await crypto.subtle.digest('SHA-256', bytes as unknown as ArrayBuffer);
-  return Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, '0')).join('');
-}
+/** Also works on pages opened over plain http, where the browser's own hashing is missing */
+export const hashBytes = attachmentHash;
 
 export async function putModel(bytes: Uint8Array, format: StoredFormat, name: string): Promise<StoredModel> {
   const hash = await hashBytes(bytes);
