@@ -41,6 +41,9 @@
 - 畫布快照改為壓縮保存，大畫布不再占用大量記憶體。
 - 素材包安裝筆刷時會保留壓力與紙紋設定。
 - 雙指快速捏合只在真正快捏時才會縮放到符合畫面。
+- **圖層濾鏡所見即所得**：畫布、點陣化、合併與匯出的結果一致，縮放畫面時模糊大小也不變。點陣化在背景進行，可以取消，復原一次就回到原樣。
+- 塗抹的濾鏡範圍會跟著畫布保存，換裝置、多人房間與專案檔都看得到。
+- 修正電腦版重開 .lumina 專案檔時，3D 場景與模型可能消失的問題。
 
 ## 简体中文
 
@@ -81,6 +84,9 @@
 - 画布快照改为压缩保存，大画布不再占用大量内存。
 - 素材包安装笔刷时会保留压力与纸纹设置。
 - 双指快速捏合只在真正快捏时才会缩放到适合屏幕。
+- **图层滤镜所见即所得**：画布、栅格化、合并与导出的结果一致，缩放画面时模糊大小也不变。栅格化在后台进行，可以取消，撤销一次就回到原样。
+- 涂抹的滤镜范围会跟着画布保存，换设备、多人房间与项目文件都看得到。
+- 修复电脑版重开 .lumina 项目文件时，3D 场景与模型可能消失的问题。
 
 ## English
 
@@ -121,6 +127,9 @@
 - Canvas snapshots are stored compressed, so large canvases no longer use so much memory.
 - Brushes installed from asset packs keep their pressure and paper settings.
 - A two-finger pinch only fits the canvas to the screen when it really is a quick snap.
+- **Layer filters look the same everywhere**: the canvas, rasterizing, merging and exports now match, and a blur keeps its size as you zoom. Rasterizing runs in the background, can be cancelled, and one undo brings everything back.
+- Painted filter areas are saved with the canvas, so they show up on other devices, in shared rooms and in project files.
+- Fixed 3D scenes and models that could go missing when the desktop app reopened a .lumina project file.
 
 ## 日本語
 
@@ -161,3 +170,6 @@
 - キャンバスのスナップショットを圧縮して保存し、大きなキャンバスでもメモリを使いすぎなくなりました。
 - 素材パックから入れたブラシが筆圧と紙目の設定を保ちます。
 - 2 本指のピンチは、本当に素早くつまんだときだけ画面に合わせます。
+- **レイヤーフィルターが見たまま**：キャンバス、ラスタライズ、結合、書き出しの結果が一致し、拡大縮小してもぼかしの大きさは変わりません。ラスタライズは裏で進み、途中でやめることも、一度の取り消しで元に戻すこともできます。
+- 塗ったフィルター範囲はキャンバスと一緒に保存され、別の端末、共有ルーム、プロジェクトファイルでも表示されます。
+- パソコン版で .lumina プロジェクトファイルを開き直すと、3D シーンやモデルが消えることがある問題を修正しました。
