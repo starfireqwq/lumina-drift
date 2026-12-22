@@ -26,6 +26,7 @@ import {
   tileKey,
 } from '@atelier/shared';
 import { compositeLayers, type LayerCanvasItem } from '../engine/layerComposite';
+import { readyFilterMaskImages, withScaledFilterMasks } from '../engine/filterMaskBake';
 import { currentTranslations } from '../locales';
 import { isLoopbackServer } from '../utils/serverLinks';
 import { canvasBusyLock } from './canvasBusyLock';
@@ -1089,7 +1090,9 @@ class OfflineSessionStoreImpl {
     }
 
     const masks = new Map(items.filter((item) => item.layer.layerType === 'mask').map((item) => [item.layer.parentId, item]));
-    const drawable = items.filter((item) => item.layer.layerType !== 'mask');
+    const drawable = items.filter((item) => item.layer.layerType !== 'mask')
+      .map((item) => ({ ...item, layer: withScaledFilterMasks(item.layer, scale) }));
+    await readyFilterMaskImages(drawable.map(({ layer }) => layer), 0);
     for (const item of drawable) {
       const mask = masks.get(item.layer.id);
       if (mask) item.mask = { canvas: mask.canvas, enabled: true, inverted: mask.layer.meta?.maskInverted };

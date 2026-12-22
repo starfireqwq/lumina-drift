@@ -5,6 +5,7 @@
  */
 import {
   evaluateCameraFrame, computeCameraCanvasToOutputMatrix, evaluateTransformKeyframes, findCameraLayer, hasActiveLayerEffects,
+  isActiveFilterMask,
   multiplyAffine, normalizeCameraMeta, shotFoldersOf, transformToAffineMatrix, IDENTITY_AFFINE,
   type Affine2D, type LayerModel,
 } from '@atelier/shared';
@@ -364,7 +365,8 @@ export function planCompositeExport(
     return out;
   };
   const hasMask = (l: Layer) => (children.get(l.id) ?? []).some((c) => c.layerType === 'mask' && c.isVisible !== false);
-  const hasEffects = (l: Layer) => hasActiveLayerEffects((l.meta as { effects?: Parameters<typeof hasActiveLayerEffects>[0] } | undefined)?.effects);
+  const hasEffects = (l: Layer) => hasActiveLayerEffects((l.meta as { effects?: Parameters<typeof hasActiveLayerEffects>[0] } | undefined)?.effects)
+    || Boolean((l.meta as LayerModel['meta'])?.filterMasks?.some(isActiveFilterMask));
   const moves = (l: Layer) => Boolean(l.meta?.keyframes?.length || isAnimationFolder(l as never)
     || (l.meta as { adjustmentKeys?: unknown[] } | undefined)?.adjustmentKeys?.length);
   /** Anything in these layers (or inside them) that changes from frame to frame */

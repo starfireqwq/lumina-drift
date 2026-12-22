@@ -16,6 +16,7 @@ import {
   type LayerEffectOverlayBlendMode,
   type LayerEffectsMeta,
 } from '@atelier/shared';
+import { followZoomPadding } from './layerManager/filterMaskFilters';
 
 const OVERLAY_BLEND_ID: Record<LayerEffectOverlayBlendMode, number> = {
   normal: 0,
@@ -252,6 +253,7 @@ export class LayerEffectsFilter extends Filter {
     this.fxUniforms = fxUniforms;
     this.refContainer = refContainer ?? null;
     this.setEffects(effects);
+    followZoomPadding(this, () => this.basePadding, () => this.refContainer);
   }
 
   public setReferenceContainer(container: Container | null): void {
@@ -263,7 +265,6 @@ export class LayerEffectsFilter extends Filter {
     if (key === this.currentKey) return;
     this.currentKey = key;
     this.basePadding = computeLayerEffectsPadding(effects);
-    this.padding = this.basePadding;
 
     const u = this.fxUniforms.uniforms;
     const active = hasActiveLayerEffects(effects);
@@ -312,11 +313,6 @@ export class LayerEffectsFilter extends Filter {
     (u.uOverlayColor as Float32Array).set(hexToRgb01(o?.color ?? '#6366F1'));
 
     this.fxUniforms.update();
-  }
-
-  public updateZoomPadding(zoom: number): void {
-    const scale = Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
-    this.padding = Math.min(256, Math.ceil(this.basePadding * Math.max(1, scale)));
   }
 
   public override apply(filterManager: FilterSystem, input: Texture, output: RenderSurface, clearMode: boolean): void {

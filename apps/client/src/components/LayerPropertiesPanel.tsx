@@ -7,6 +7,8 @@ import {
   DEFAULT_LAYER_DROP_SHADOW_EFFECT,
   DEFAULT_LAYER_OUTER_GLOW_EFFECT,
   defaultFilterMaskParams,
+  FILTER_MASK_PARAMS,
+  filterMaskParam,
   hasActiveLayerEffects,
   normalizeHexColor,
   normalizeLayerEffectsMeta,
@@ -23,6 +25,7 @@ import {
 } from '@atelier/shared';
 import type { Translations } from '../locales';
 import { atelierConfirm } from './atelierDialogStore';
+import { FILTER_MASK_KINDS, filterMaskParamLabel } from './filterMaskControls';
 
 type PropertyTab = 'border' | 'screentone' | 'filterMask';
 
@@ -42,17 +45,6 @@ type PropsPatch = Partial<Pick<LayerModel, 'screentoneEnabled' | 'screentoneLpi'
 interface PendingEdit { layer: LayerModel; props: PropsPatch; meta: MetaPatch }
 /** A slider being dragged saves this often, and once more when it is let go */
 const SAVE_EVERY_MS = 120;
-
-const QUICK_FILTER_KINDS: readonly FilterMaskKind[] = [
-  'gaussian',
-  'colorAdjust',
-  'levels',
-  'bloom',
-  'glow',
-  'chromatic',
-  'grayscale',
-  'invert',
-];
 
 function hydrateEffects(raw: LayerEffectsMeta | null | undefined): LayerEffectsMeta {
   const norm = normalizeLayerEffectsMeta(raw);
@@ -272,7 +264,6 @@ export const LayerPropertiesPanel: React.FC<LayerPropertiesPanelProps> = ({
       opacity: 1,
       inverted: false,
       params: defaultFilterMaskParams(kind),
-      maskDataUrl: null,
     };
     saveFilterMasks([...filterMasks, next]);
   };
@@ -628,7 +619,7 @@ export const LayerPropertiesPanel: React.FC<LayerPropertiesPanelProps> = ({
                   onChange={(e) => setNewFilterKind(e.target.value as FilterMaskKind)}
                   className="min-w-0 flex-1 rounded border border-neutral-700 bg-neutral-900 px-1.5 py-1 text-[10px] text-neutral-200"
                 >
-                  {QUICK_FILTER_KINDS.map((k) => (
+                  {FILTER_MASK_KINDS.map((k) => (
                     <option key={k} value={k}>{filterKindLabel(k)}</option>
                   ))}
                 </select>
@@ -685,56 +676,18 @@ export const LayerPropertiesPanel: React.FC<LayerPropertiesPanelProps> = ({
                             suffix="%"
                             onChange={(pct) => patchFilterMask(mask.id, { opacity: pct / 100 })}
                           />
-                          {mask.kind === 'gaussian' && (
+                          {FILTER_MASK_PARAMS[mask.kind].map(({ key, min, max, step }) => (
                             <MiniSlider
-                              label={t.filters.params.radius}
-                              value={Number(mask.params.radius ?? 6)}
-                              min={1}
-                              max={24}
-                              suffix="px"
-                              onChange={(radius) => patchFilterMask(mask.id, { params: { ...mask.params, radius } })}
+                              key={key}
+                              label={filterMaskParamLabel(t, key)}
+                              value={filterMaskParam(mask, key)}
+                              min={min}
+                              max={max}
+                              step={step}
+                              testId={`layer-prop-fmask-${mask.kind}-${key}`}
+                              onChange={(value) => patchFilterMask(mask.id, { params: { ...mask.params, [key]: value } })}
                             />
-                          )}
-                          {mask.kind === 'colorAdjust' && (
-                            <>
-                              <MiniSlider
-                                label={propLabels.hue}
-                                value={Number(mask.params.hue ?? 0)}
-                                min={-180}
-                                max={180}
-                                suffix="°"
-                                onChange={(hue) => patchFilterMask(mask.id, { params: { ...mask.params, hue } })}
-                              />
-                              <MiniSlider
-                                label={propLabels.saturation}
-                                value={Number(mask.params.saturation ?? 0)}
-                                min={-100}
-                                max={100}
-                                suffix="%"
-                                onChange={(saturation) => patchFilterMask(mask.id, { params: { ...mask.params, saturation } })}
-                              />
-                            </>
-                          )}
-                          {(mask.kind === 'bloom' || mask.kind === 'glow') && (
-                            <MiniSlider
-                              label={propLabels.intensity}
-                              value={Number(mask.params.intensity ?? 70)}
-                              min={0}
-                              max={200}
-                              suffix="%"
-                              onChange={(intensity) => patchFilterMask(mask.id, { params: { ...mask.params, intensity } })}
-                            />
-                          )}
-                          {mask.kind === 'chromatic' && (
-                            <MiniSlider
-                              label={fxLabels.offsetX}
-                              value={Number(mask.params.shiftX ?? 5)}
-                              min={-20}
-                              max={20}
-                              suffix="px"
-                              onChange={(shiftX) => patchFilterMask(mask.id, { params: { ...mask.params, shiftX } })}
-                            />
-                          )}
+                          ))}
                         </>
                       )}
                     </div>

@@ -12,6 +12,7 @@ import {
 } from '@atelier/shared';
 import { writePsd, type BlendMode as PsdBlendMode, type Layer, type LayerColor, type LayerEffectsInfo, type Psd } from 'ag-psd';
 import type { CroppedLayerPixels } from './LayerManager';
+import { croppedWithFilterMasks } from './filterMaskBake';
 import { canEmbedIccInRgbImage, type IccEmbedChoice } from './color/iccEmbed';
 import { LayerHierarchy } from './layerHierarchy';
 import { projectIoWorkerClient } from './projectIoWorkerClient';
@@ -242,16 +243,18 @@ function bakeWatercolor(pixels: CroppedLayerPixels, fx: LayerEffectsMeta | null 
 const nextTurn = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
 
 export async function exportPhotoshopPsdFromTiles({
-  layers: sourceLayers, width, height, bgColor, readLayerCropped, options = {},
+  layers: sourceLayers, width, height, bgColor, readLayerCropped: readSource, options = {},
 }: PsdTileExportParams): Promise<{ uint8: Uint8Array; previewDataUrl: string }> {
   const { icc, onProgress, skipComposite, signal } = options;
-  const layers = withFolderBorders(sourceLayers);
   if (signal?.aborted) {
     throw typeof DOMException !== 'undefined'
       ? new DOMException('PSD export aborted.', 'AbortError')
       : Object.assign(new Error('PSD export aborted.'), { name: 'AbortError' });
   }
   if (icc && !canEmbedIccInRgbImage(icc.bytes)) throw new Error('icc_not_rgb');
+  const source = await croppedWithFilterMasks({ layers: sourceLayers, readLayerCropped: readSource }, width, height, signal);
+  const { readLayerCropped } = source;
+  const layers = withFolderBorders(source.layers);
   const masks = new Map<string, LayerModel>();
   for (const layer of layers) {
     if (layer.layerType === 'mask' && layer.parentId && !masks.has(layer.parentId)) masks.set(layer.parentId, layer);

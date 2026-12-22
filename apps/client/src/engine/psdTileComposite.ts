@@ -1,5 +1,5 @@
 import {
-  computeLayerEffectsPadding, hexToRgb01, invertAffine, type Affine2D, type LayerModel,
+  computeLayerEffectsPadding, filterMasksReach, hexToRgb01, invertAffine, type Affine2D, type LayerModel,
 } from '@atelier/shared';
 import type { CroppedLayerPixels } from './LayerManager';
 import { crc32, zlibDeflate } from './color/iccEmbed';
@@ -70,7 +70,7 @@ export async function compositeCroppedLayers(
   const metadata = new LayerTree(layerModels.map((layer) => ({ layer, canvas: empty })));
   const transforms = new Map(metadata.items.map((item) => [item.layer.id,
     invertAffine(metadata.transformMatrix(item, width, height))]));
-  const padFor = (model: LayerModel) => computeLayerEffectsPadding(model.meta?.effects);
+  const padFor = (model: LayerModel) => computeLayerEffectsPadding(model.meta?.effects) + filterMasksReach(model.meta?.filterMasks);
   const padding = Math.max(0, ...layerModels.map((layer) =>
     padFor(layer) + [...hierarchy.ancestors(layer)].reduce((sum, parent) => sum + padFor(parent), 0)));
   const step = 1024;
@@ -91,6 +91,9 @@ export async function compositeCroppedLayers(
             const bounds = inverse ? sourceBounds(region, inverse) : region;
             const source = cropCanvas(inverse ? pixels.get(layer.id) : undefined, bounds, empty);
             const item: LayerCanvasItem = { layer, get canvas() { return source.canvas; }, pixelOrigin: source.origin };
+            const before = inverse && pixels.get(layer.id)?.clipPixels;
+            const shape = before ? cropCanvas(before, bounds, empty) : null;
+            if (shape) item.clipSource = { layer, get canvas() { return shape.canvas; }, pixelOrigin: shape.origin };
             const mask = masks.get(layer.id);
             if (mask?.isVisible) {
               const scopeMask = layer.layerType === 'group' || layer.layerType === 'adjustment';
@@ -100,8 +103,9 @@ export async function compositeCroppedLayers(
               if (scopeMask) releaseMasks.push(maskSource.release);
               else item.releasePixels = maskSource.release;
             }
+            if (item.clipSource) item.clipSource.mask = item.mask;
             const releaseMask = item.releasePixels;
-            item.releasePixels = () => { source.release(); releaseMask?.(); };
+            item.releasePixels = () => { source.release(); shape?.release(); releaseMask?.(); };
             items.push(item);
           }
           compositeLayers(items, region.right - region.left, region.bottom - region.top, bgColor, target,

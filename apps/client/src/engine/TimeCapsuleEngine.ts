@@ -22,6 +22,7 @@ import {
 import { ApiService } from '../services/api';
 import { compressTiles } from './commitWorkers';
 import { compositeLayers, type LayerCanvasItem } from './layerComposite';
+import { readyFilterMaskItems } from './filterMaskBake';
 
 export interface ColdBackupEntry {
   id: string;
@@ -132,7 +133,7 @@ export class TimeCapsuleEngine {
     thumbCanvas.height = Math.round((400 / canvas.width) * canvas.height);
     const thumbCtx = thumbCanvas.getContext('2d');
     // As the editor shows it: groups, masks, clipping, the animation frame on screen
-    thumbCtx?.drawImage(compositeLayers(layerCanvases, canvas.width, canvas.height, canvas.bgColor || '#FFFFFF'), 0, 0, thumbCanvas.width, thumbCanvas.height);
+    thumbCtx?.drawImage(compositeLayers(await readyFilterMaskItems(layerCanvases, canvas.width, canvas.height), canvas.width, canvas.height, canvas.bgColor || '#FFFFFF'), 0, 0, thumbCanvas.width, thumbCanvas.height);
     const thumbnailUrl = thumbCanvas.toDataURL('image/jpeg', 0.85);
 
     // 3. Fetch entire canvas operational history log (all ops for time-lapse & stroke reconstruction)

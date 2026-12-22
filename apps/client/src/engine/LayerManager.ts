@@ -39,7 +39,7 @@ import {
 } from '@atelier/shared';
 import { compileAdjustment, normalizeAdjustment, type LayerAdjustment } from '@atelier/shared';
 import { DEFAULT_LAYER_SUB_COLOR, resolveEffectiveLayerColor, type LayerColorMeta } from '@atelier/shared';
-import { computeLayerEffectsPadding, hasActiveLayerEffects, layerEffectsKey, resolveFolderBorders, type LayerEffectsMeta } from '@atelier/shared';
+import { computeLayerEffectsPadding, filterMasksReach, hasActiveLayerEffects, layerEffectsKey, resolveFolderBorders, type LayerEffectsMeta } from '@atelier/shared';
 import { AdjustmentFilter } from './adjustmentFilter';
 import { LayerColorFilter } from './layerColorFilter';
 import { LayerEffectsFilter } from './layerEffectsFilter';
@@ -213,6 +213,8 @@ export interface CroppedLayerPixels {
   width: number;
   height: number;
   data: Uint8ClampedArray;
+  /** The pixels before the layer's filter masks, which layers clipped to it are cut to */
+  clipPixels?: CroppedLayerPixels;
 }
 
 interface CanvasThumbnailOptions {
@@ -1037,7 +1039,7 @@ export class LayerManager {
             model.meta?.filterMasks,
             this.canvasWidth,
             this.canvasHeight,
-            this.layersContainer,
+            item.display,
             () => { this.onStageChange?.(); },
           );
           item.filterMaskKey = fmKey;
@@ -1048,7 +1050,7 @@ export class LayerManager {
         item.filterMaskKey = undefined;
       }
 
-      // Colour follows screentone and precedes clip/masks; Filter Masks & Layer Effects wrap around masked/clipped pixels before onion skin & blend.
+      // Filter masks act on the layer's own pixels (what baking them writes), then screentone, colour, masks and clip, layer effects, onion skin and blend.
       const fmList = item.filterMaskFilters ?? [];
       const normalTargetId = this.normalPreviewState
         ? (this.normalPreviewState.layerId ?? this.normalPreviewActiveLayerId)
@@ -1057,9 +1059,9 @@ export class LayerManager {
       const hasAnyFilter = Boolean(item.screentoneFilter || item.layerColorFilter || fmList.length || clip.length || masks.length || item.layerEffectsFilter || useNormalPreview || item.onionFilter);
       const activeFilters: Filter[] = hasAnyFilter
         ? [
+            ...fmList,
             ...(item.screentoneFilter ? [item.screentoneFilter] : []),
             ...(item.layerColorFilter ? [item.layerColorFilter] : []),
-            ...fmList,
             ...maskFiltersOf(masks, maskFilter),
             ...clip,
             ...(item.layerEffectsFilter ? [item.layerEffectsFilter] : []),
@@ -1148,7 +1150,8 @@ export class LayerManager {
           );
           entry.filterMaskKey = groupFmKey;
         }
-        if (entry.filterMaskFilters?.length) filters.push(...entry.filterMaskFilters);
+        // On the folder's merged content, before its own mask and clipping (as on a layer)
+        if (entry.filterMaskFilters?.length) filters.unshift(...entry.filterMaskFilters);
       } else if (entry.filterMaskFilters?.length) {
         entry.filterMaskFilters.forEach((f) => f.destroy());
         entry.filterMaskFilters = undefined;
@@ -5475,7 +5478,7 @@ export class LayerManager {
   private renderCompositeChunk(target: RenderTexture, rect: Rect, includeBackground: boolean, groupId?: string, refreshGroups = true,
     draw?: (render: () => void) => void) {
     // Screen-space effects need adjoining pixels when a full-resolution read crosses chunk edges.
-    const effects = (model: LayerModel) => computeLayerEffectsPadding(this.effectsOf(model));
+    const effects = (model: LayerModel) => computeLayerEffectsPadding(this.effectsOf(model)) + filterMasksReach(model.meta?.filterMasks);
     let padding = 0;
     if ((draw || this.isolatedGroups.size) && target.width === rect.w && target.height === rect.h) {
       for (const layer of this.hierarchy.byId.values()) {

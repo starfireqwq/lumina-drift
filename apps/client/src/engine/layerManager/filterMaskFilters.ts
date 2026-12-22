@@ -1,5 +1,9 @@
-import { Container, Filter, GlProgram, Matrix, Sprite, Texture, UniformGroup, type FilterSystem, type RenderSurface } from 'pixi.js';
-import type { FilterMaskKind, LayerFilterMask } from '@atelier/shared';
+import { Container, Filter, GlProgram, Matrix, Sprite, Texture, TexturePool, UniformGroup, type FilterSystem, type RenderSurface } from 'pixi.js';
+import {
+  filterMaskBlurRadius, filterMaskParam, filterMaskReach, filterMaskShift, isActiveFilterMask,
+  type FilterMaskKind, type LayerFilterMask,
+} from '@atelier/shared';
+import { loadFilterMaskImage } from '../filterMaskImages';
 import { resolveCanvasWorldTransform } from './blendFilters';
 
 const ZERO_ANCHOR = { x: 0, y: 0 };
@@ -13,46 +17,108 @@ interface GlobalUniformRendererLike {
   };
 }
 
+/**
+ * Follows renderFilterMasks in @atelier/shared step by step: whole canvas pixels, a rounded pass in
+ * each direction for blurs, premultiplied colour. The uniforms turn canvas pixels into texture
+ * coordinates, so the look keeps its size on the picture at every zoom and rotation.
+ */
 const filterMaskVert = `
 in vec2 aPosition;
 out vec2 vTextureCoord;
-out vec2 vCanvasUv;
+out vec2 vCanvas;
 
 uniform vec4 uInputSize;
 uniform vec4 uOutputFrame;
 uniform vec4 uOutputTexture;
 uniform mat3 uCanvasMatrix;
-uniform vec2 uCanvasResolution;
 
-vec4 filterVertexPosition(void) {
+void main(void) {
   vec2 position = aPosition * uOutputFrame.zw + uOutputFrame.xy;
   position.x = position.x * (2.0 / uOutputTexture.x) - 1.0;
   position.y = position.y * (2.0 * uOutputTexture.z / uOutputTexture.y) - uOutputTexture.z;
-  return vec4(position, 0.0, 1.0);
-}
-
-vec2 filterTextureCoord(void) {
-  return aPosition * (uOutputFrame.zw * uInputSize.zw);
-}
-
-void main(void) {
-  gl_Position = filterVertexPosition();
-  vTextureCoord = filterTextureCoord();
-  vec2 canvasPos = (uCanvasMatrix * vec3(vTextureCoord, 1.0)).xy;
-  vCanvasUv = canvasPos / max(uCanvasResolution, vec2(1.0));
+  gl_Position = vec4(position, 0.0, 1.0);
+  vTextureCoord = aPosition * (uOutputFrame.zw * uInputSize.zw);
+  vCanvas = (uCanvasMatrix * vec3(vTextureCoord, 1.0)).xy;
 }
 `;
 
-const filterMaskFrag = `
+const sampling = `#version 300 es
 precision highp float;
+precision highp int;
 
 in vec2 vTextureCoord;
-in vec2 vCanvasUv;
+in vec2 vCanvas;
 out vec4 finalColor;
 
 uniform sampler2D uTexture;
+uniform vec4 uInputClamp;
+uniform mat3 uTextureMatrix;
+uniform vec2 uCanvasResolution;
+uniform float uStride;
+
+bool offCanvas() {
+  return any(lessThan(vCanvas, vec2(0.0))) || any(greaterThan(vCanvas, uCanvasResolution));
+}
+
+/** The layer d canvas pixels from here, stopping at the canvas edge */
+vec4 near(vec2 d) {
+  vec2 at = clamp(vCanvas + d, vec2(0.5), max(uCanvasResolution - 0.5, vec2(0.5)));
+  // Keep the exact position when nothing was clamped, so the untouched pixel is read as it is
+  vec2 uv = d == vec2(0.0) ? vTextureCoord : (uTextureMatrix * vec3(at, 1.0)).xy;
+  return texture(uTexture, clamp(uv, uInputClamp.xy, uInputClamp.zw));
+}
+`;
+
+/** One direction of applyGaussianBlur (zoomed out, it steps over canvas pixels the screen cannot show) */
+const blurFrag = `${sampling}
+uniform vec2 uDirection;
+uniform float uRadius;
+
+void main(void) {
+  if (offCanvas()) { finalColor = texture(uTexture, vTextureCoord); return; }
+  float sigma = max(0.5, uRadius / 2.5);
+  vec4 sum = near(vec2(0.0));
+  float total = 1.0;
+  for (int i = 1; i <= 32; i++) {
+    float k = float(i) * uStride;
+    if (k > uRadius) break;
+    float w = exp(-(k * k) / (2.0 * sigma * sigma));
+    sum += (near(uDirection * k) + near(-uDirection * k)) * w;
+    total += 2.0 * w;
+  }
+  finalColor = sum / total;
+}
+`;
+
+/** One pass of colour spreading (spreadPass) */
+const spreadFrag = `${sampling}
+uniform float uThreshold;
+
+void main(void) {
+  vec4 src = texture(uTexture, vTextureCoord);
+  if (offCanvas() || src.a * 255.0 > uThreshold - 0.5) { finalColor = src; return; }
+  vec4 sum = vec4(0.0);
+  float total = 0.0;
+  for (int y = -1; y <= 1; y++) {
+    for (int x = -1; x <= 1; x++) {
+      if (x == 0 && y == 0) continue;
+      vec2 d = vec2(float(x), float(y)) * uStride;
+      vec2 at = vCanvas + d;
+      if (any(lessThan(at, vec2(0.0))) || any(greaterThan(at, uCanvasResolution))) continue;
+      vec4 px = near(d);
+      if (px.a * 255.0 < uThreshold - 0.5) continue;
+      float w = x != 0 && y != 0 ? 0.707 : 1.0;
+      sum += px * w;
+      total += w;
+    }
+  }
+  finalColor = total > 0.0 ? sum / total : src;
+}
+`;
+
+const filterMaskFrag = `${sampling}
+uniform sampler2D uPassTexture;
 uniform sampler2D uMaskTexture;
-uniform vec4 uInputSize;
 uniform float uKind;
 uniform float uOpacity;
 uniform float uInverted;
@@ -97,118 +163,94 @@ vec3 hsl2rgb(vec3 hsl) {
   );
 }
 
-vec4 sampleBlur(vec2 uv, float radiusPx) {
-  vec2 texel = uInputSize.zw;
-  float r = clamp(radiusPx, 0.5, 24.0);
-  vec4 acc = texture(uTexture, uv) * 0.22;
-  float wSum = 0.22;
-  for (int i = 1; i <= 4; i++) {
-    float fi = float(i) * 0.25 * r;
-    float w = exp(-0.18 * float(i * i));
-    acc += texture(uTexture, uv + vec2(fi * texel.x, 0.0)) * w * 0.5;
-    acc += texture(uTexture, uv - vec2(fi * texel.x, 0.0)) * w * 0.5;
-    acc += texture(uTexture, uv + vec2(0.0, fi * texel.y)) * w * 0.5;
-    acc += texture(uTexture, uv - vec2(0.0, fi * texel.y)) * w * 0.5;
-    float diag = fi * 0.7071;
-    acc += texture(uTexture, uv + vec2(diag * texel.x, diag * texel.y)) * w * 0.35;
-    acc += texture(uTexture, uv + vec2(-diag * texel.x, diag * texel.y)) * w * 0.35;
-    acc += texture(uTexture, uv + vec2(diag * texel.x, -diag * texel.y)) * w * 0.35;
-    acc += texture(uTexture, uv + vec2(-diag * texel.x, -diag * texel.y)) * w * 0.35;
-    wSum += w * 3.4;
+vec3 straightBytes(vec4 c) {
+  float a = floor(c.a * 255.0 + 0.5);
+  return a < 0.5 ? vec3(0.0) : min(vec3(255.0), floor(floor(c.rgb * 255.0 + 0.5) * 255.0 / a + 0.501));
+}
+
+/** The mean colour of the most common brightness nearby (oilPaintEffect) */
+vec4 oilPaint(vec4 src, float radius, float levels) {
+  if (src.a < 0.002) return vec4(0.0);
+  int bins = int(clamp(floor(levels + 0.5), 4.0, 32.0));
+  int r = int(clamp(floor(radius + 0.5), 1.0, 8.0) / uStride);
+  int count[32];
+  vec3 sums[32];
+  for (int i = 0; i < 32; i++) { count[i] = 0; sums[i] = vec3(0.0); }
+  int best = 0;
+  int bestCount = 0;
+  for (int y = -r; y <= r; y++) {
+    for (int x = -r; x <= r; x++) {
+      vec2 d = vec2(float(x), float(y)) * uStride;
+      vec2 at = vCanvas + d;
+      if (any(lessThan(at, vec2(0.0))) || any(greaterThan(at, uCanvasResolution))) continue;
+      vec4 px = near(d);
+      if (px.a * 255.0 < 7.5) continue;
+      vec3 c = straightBytes(px);
+      int bin = min(bins - 1, int(floor(dot(c, vec3(0.299, 0.587, 0.114)) * float(bins - 1) / 255.0 + 0.501)));
+      count[bin]++;
+      sums[bin] += c;
+      if (count[bin] > bestCount) { bestCount = count[bin]; best = bin; }
+    }
   }
-  return acc / max(wSum, 0.0001);
+  if (bestCount == 0) return src;
+  return vec4(floor(sums[best] / float(bestCount) + 0.5) / 255.0 * src.a, src.a);
 }
 
 void main(void) {
   vec4 src = texture(uTexture, vTextureCoord);
-  float maskVal = 1.0;
-  if (uHasMask > 0.5) {
-    vec2 muv = clamp(vCanvasUv, 0.0, 1.0);
-    vec4 ms = texture(uMaskTexture, muv);
-    maskVal = dot(ms.rgb, vec3(0.299, 0.587, 0.114));
-  }
+  finalColor = src;
+  if (offCanvas()) return;
+  float maskVal = uHasMask > 0.5 ? texture(uMaskTexture, vCanvas / uCanvasResolution).r : 1.0;
   if (uInverted > 0.5) maskVal = 1.0 - maskVal;
   float mixAmount = clamp(uOpacity * maskVal, 0.0, 1.0);
-  if (mixAmount <= 0.0001) {
-    finalColor = src;
-    return;
-  }
+  if (mixAmount <= 0.0001) return;
 
   vec3 straight = src.a > 0.0001 ? clamp(src.rgb / src.a, 0.0, 1.0) : vec3(0.0);
+  vec4 pass = texture(uPassTexture, vTextureCoord);
   vec4 filtered = src;
   int kind = int(uKind + 0.5);
 
   if (kind == 0) {
-    // gaussian blur (premultiplied-safe)
-    filtered = sampleBlur(vTextureCoord, uParamA.x);
+    filtered = pass;
   } else if (kind == 1) {
     // colorAdjust: uParamA = (hueDeg, satPct, lightPct, brightPct), uParamB.x = contrastPct
     vec3 hsl = rgb2hsl(straight);
     hsl.x = fract(hsl.x + uParamA.x / 360.0);
     hsl.y = clamp(hsl.y * (1.0 + uParamA.y / 100.0), 0.0, 1.0);
     hsl.z = clamp(hsl.z + uParamA.z / 100.0, 0.0, 1.0);
-    vec3 rgb = hsl2rgb(hsl);
-    rgb = clamp(rgb + uParamA.w / 100.0, 0.0, 1.0);
-    float cFactor = 1.0 + uParamB.x / 100.0;
-    rgb = clamp((rgb - 0.5) * cFactor + 0.5, 0.0, 1.0);
+    vec3 rgb = clamp(hsl2rgb(hsl) + uParamA.w / 100.0, 0.0, 1.0);
+    rgb = clamp((rgb - 0.5) * (1.0 + uParamB.x / 100.0) + 0.5, 0.0, 1.0);
     filtered = vec4(rgb * src.a, src.a);
   } else if (kind == 2) {
     // levels: uParamA = (inBlack, inWhite, gamma, outBlack), uParamB.x = outWhite
     float inSpan = max(0.004, (uParamA.y - uParamA.x) / 255.0);
-    vec3 norm = clamp((straight - uParamA.x / 255.0) / inSpan, 0.0, 1.0);
-    float invGamma = 1.0 / max(0.1, uParamA.z);
-    norm = pow(norm, vec3(invGamma));
+    vec3 norm = pow(clamp((straight - uParamA.x / 255.0) / inSpan, 0.0, 1.0), vec3(1.0 / max(0.1, uParamA.z)));
     vec3 mapped = mix(vec3(uParamA.w / 255.0), vec3(uParamB.x / 255.0), norm);
     filtered = vec4(clamp(mapped, 0.0, 1.0) * src.a, src.a);
   } else if (kind == 3 || kind == 4) {
     // bloom / glow: uParamA = (threshold, radius, intensity, warmth)
-    vec4 blur = sampleBlur(vTextureCoord, max(1.0, uParamA.y));
-    vec3 blurStraight = blur.a > 0.0001 ? blur.rgb / blur.a : vec3(0.0);
+    vec3 blurStraight = pass.a > 0.0001 ? pass.rgb / pass.a : vec3(0.0);
     float luma = dot(blurStraight, vec3(0.2126, 0.7152, 0.0722));
-    float thresh = clamp(uParamA.x / 255.0, 0.0, 0.99);
-    float glowAmt = smoothstep(thresh * 0.85, 1.0, luma) * (uParamA.z / 100.0);
-    vec3 warmTint = kind == 3
-      ? vec3(1.0 + uParamA.w * 0.003, 1.0 + uParamA.w * 0.001, max(0.6, 1.0 - uParamA.w * 0.003))
-      : vec3(1.0);
-    vec3 addRgb = blur.rgb * glowAmt * warmTint;
-    float outA = clamp(max(src.a, blur.a * glowAmt * 0.65), 0.0, 1.0);
-    filtered = vec4(clamp(src.rgb + addRgb, 0.0, outA), outA);
+    float low = clamp(uParamA.x / 255.0, 0.0, 0.99) * 0.85;
+    float add = smoothstep(low, 1.0, luma) * (uParamA.z / 100.0);
+    float warmth = kind == 3 ? uParamA.w : 0.0;
+    vec3 tint = vec3(1.0 + warmth * 0.003, 1.0 + warmth * 0.001, max(0.6, 1.0 - warmth * 0.003));
+    float outA = clamp(max(src.a, pass.a * add * 0.65), 0.0, 1.0);
+    filtered = vec4(clamp(src.rgb + pass.rgb * add * tint, 0.0, outA), outA);
   } else if (kind == 5) {
-    // chromatic aberration: uParamA = (shiftX, shiftY, angleDeg, 0)
-    float rad = radians(uParamA.z);
-    vec2 baseShift = vec2(uParamA.x, uParamA.y);
-    vec2 rotShift = vec2(
-      baseShift.x * cos(rad) - baseShift.y * sin(rad),
-      baseShift.x * sin(rad) + baseShift.y * cos(rad)
-    ) * uInputSize.zw;
-    vec4 sR = texture(uTexture, vTextureCoord + rotShift);
-    vec4 sB = texture(uTexture, vTextureCoord - rotShift);
-    float outA = max(src.a, max(sR.a, sB.a));
-    filtered = vec4(sR.r, src.g, sB.b, outA);
+    // chromatic aberration: uParamA.xy = whole canvas pixels
+    vec4 sR = near(uParamA.xy);
+    vec4 sB = near(-uParamA.xy);
+    filtered = vec4(sR.r, src.g, sB.b, max(src.a, max(sR.a, sB.a)));
   } else if (kind == 6) {
-    // oilPaint: posterize + subtle smooth
-    vec4 smoothPx = sampleBlur(vTextureCoord, max(1.0, uParamA.x));
-    vec3 smStraight = smoothPx.a > 0.0001 ? smoothPx.rgb / smoothPx.a : vec3(0.0);
-    float lv = max(2.0, uParamA.y);
-    vec3 quant = floor(smStraight * lv + 0.5) / lv;
-    filtered = vec4(clamp(quant, 0.0, 1.0) * smoothPx.a, smoothPx.a);
+    filtered = oilPaint(src, uParamA.x, uParamA.y);
   } else if (kind == 7) {
-    // grayscale
-    float g = dot(straight, vec3(0.299, 0.587, 0.114));
-    filtered = vec4(vec3(g) * src.a, src.a);
+    filtered = vec4(vec3(dot(straight, vec3(0.299, 0.587, 0.114))) * src.a, src.a);
   } else if (kind == 8) {
-    // invert
     filtered = vec4((1.0 - straight) * src.a, src.a);
   } else if (kind == 9) {
-    // propagateColors: expand nearby opaque RGB into edge alpha
-    vec4 blur = sampleBlur(vTextureCoord, max(1.0, uParamA.x));
-    if (src.a < 0.05 && blur.a > 0.01) {
-      vec3 expRgb = blur.rgb / blur.a;
-      float outA = uParamA.y > 0.5 ? src.a : clamp(blur.a, 0.0, 1.0);
-      filtered = vec4(expRgb * outA, outA);
-    } else {
-      filtered = src;
-    }
+    // propagateColors: uParamA.y = keep the layer's own alpha
+    filtered = uParamA.y > 0.5 && pass.a > 0.0001 ? vec4(pass.rgb * (src.a / pass.a), src.a) : pass;
   }
 
   finalColor = mix(src, filtered, mixAmount);
@@ -228,69 +270,74 @@ const KIND_INDEX: Record<FilterMaskKind, number> = {
   propagateColors: 9,
 };
 
+/** The settings each kind reads from uParamA then uParamB */
+const KIND_PARAMS: Partial<Record<FilterMaskKind, readonly string[]>> = {
+  colorAdjust: ['hue', 'saturation', 'lightness', 'brightness', 'contrast'],
+  levels: ['inBlack', 'inWhite', 'gamma', 'outBlack', 'outWhite'],
+  bloom: ['threshold', 'radius', 'intensity', 'warmth'],
+  glow: ['threshold', 'radius', 'intensity'],
+  oilPaint: ['radius', 'levels'],
+};
+
 function packMaskParams(mask: LayerFilterMask): [Float32Array, Float32Array] {
-  const p = mask.params ?? {};
-  const num = (k: string, fb: number) => {
-    const v = p[k];
-    return typeof v === 'number' && Number.isFinite(v) ? v : fb;
-  };
-  switch (mask.kind) {
-    case 'gaussian':
-      return [new Float32Array([num('radius', 6), 0, 0, 0]), new Float32Array([0, 0, 0, 0])];
-    case 'colorAdjust':
-      return [
-        new Float32Array([num('hue', 0), num('saturation', 0), num('lightness', 0), num('brightness', 0)]),
-        new Float32Array([num('contrast', 0), 0, 0, 0]),
-      ];
-    case 'levels':
-      return [
-        new Float32Array([num('inBlack', 0), num('inWhite', 255), num('gamma', 1), num('outBlack', 0)]),
-        new Float32Array([num('outWhite', 255), 0, 0, 0]),
-      ];
-    case 'bloom':
-      return [
-        new Float32Array([num('threshold', 170), num('radius', 10), num('intensity', 75), num('warmth', 15)]),
-        new Float32Array([0, 0, 0, 0]),
-      ];
-    case 'glow':
-      return [
-        new Float32Array([num('threshold', 180), num('radius', 10), num('intensity', 65), 0]),
-        new Float32Array([0, 0, 0, 0]),
-      ];
-    case 'chromatic':
-      return [
-        new Float32Array([num('shiftX', 5), num('shiftY', 0), num('angle', 0), 0]),
-        new Float32Array([0, 0, 0, 0]),
-      ];
-    case 'oilPaint':
-      return [
-        new Float32Array([num('radius', 3), num('levels', 14), 0, 0]),
-        new Float32Array([0, 0, 0, 0]),
-      ];
-    case 'propagateColors':
-      return [
-        new Float32Array([num('radius', 4), p.preserveAlpha ? 1 : 0, num('alphaThreshold', 12), 0]),
-        new Float32Array([0, 0, 0, 0]),
-      ];
-    case 'grayscale':
-    case 'invert':
-    default:
-      return [new Float32Array([0, 0, 0, 0]), new Float32Array([0, 0, 0, 0])];
-  }
+  const values = new Float32Array(8);
+  if (mask.kind === 'chromatic') values.set(filterMaskShift(mask));
+  else if (mask.kind === 'propagateColors') values[1] = mask.params?.preserveAlpha ? 1 : 0;
+  else values.set((KIND_PARAMS[mask.kind] ?? []).map((key) => filterMaskParam(mask, key)));
+  return [values.slice(0, 4), values.slice(4)];
 }
 
-export function hasActiveFilterMasks(masks?: readonly LayerFilterMask[] | null): boolean {
-  if (!masks || masks.length === 0) return false;
-  return masks.some((m) => m && m.enabled && (m.opacity ?? 1) > 0.001);
-}
+export const hasActiveFilterMasks = (masks?: readonly LayerFilterMask[] | null): boolean =>
+  Boolean(masks?.some(isActiveFilterMask));
 
 export function filterMasksCacheKey(masks?: readonly LayerFilterMask[] | null): string {
-  if (!masks || masks.length === 0) return '';
-  const active = masks.filter((m) => m && m.enabled && (m.opacity ?? 1) > 0.001);
-  if (active.length === 0) return '';
-  return active
-    .map((m) => `${m.id}:${m.kind}:${m.opacity}:${m.inverted ? 1 : 0}:${JSON.stringify(m.params)}:${m.maskDataUrl?.length ?? 0}:${m.maskDataUrl?.slice(-12) ?? ''}`)
+  return (masks ?? [])
+    .filter(isActiveFilterMask)
+    .map((m) => `${m.id}:${m.kind}:${m.opacity}:${m.inverted ? 1 : 0}:${JSON.stringify(m.params)}:${m.image?.hash ?? ''}:${m.maskDataUrl?.length ?? 0}:${m.maskDataUrl?.slice(-12) ?? ''}`)
     .join('|');
+}
+
+/** Padding is measured on screen; past this the edge of the view is a little off instead of slow */
+const MAX_PADDING = 512;
+
+/** How many screen pixels one canvas pixel takes inside `container` */
+export function containerScale(container: Container | null): number {
+  const m = container?.worldTransform;
+  const scale = m ? Math.max(Math.hypot(m.a, m.b), Math.hypot(m.c, m.d)) : 1;
+  return Number.isFinite(scale) && scale > 0 ? scale : 1;
+}
+
+/** Keeps a filter's padding in step with the zoom: `reach` canvas pixels, whatever they take on screen */
+export function followZoomPadding(filter: Filter, reach: () => number, container: () => Container | null): void {
+  Object.defineProperty(filter, 'padding', {
+    configurable: true,
+    get: () => Math.min(MAX_PADDING, Math.ceil(reach() * Math.max(1, containerScale(container())))),
+    set: () => undefined,
+  });
+}
+
+type CanvasUniforms = {
+  uCanvasMatrix: { value: Matrix; type: 'mat3x3<f32>' };
+  uTextureMatrix: { value: Matrix; type: 'mat3x3<f32>' };
+  uCanvasResolution: { value: Float32Array; type: 'vec2<f32>' };
+  uStride: { value: number; type: 'f32' };
+};
+
+const canvasUniforms = (width: number, height: number): CanvasUniforms => ({
+  uCanvasMatrix: { value: new Matrix(), type: 'mat3x3<f32>' },
+  uTextureMatrix: { value: new Matrix(), type: 'mat3x3<f32>' },
+  uCanvasResolution: { value: new Float32Array([width, height]), type: 'vec2<f32>' },
+  uStride: { value: 1, type: 'f32' },
+});
+
+/** An extra pass that runs before the mask's own shader */
+class MaskPassFilter extends Filter {
+  readonly group: UniformGroup;
+
+  constructor(name: string, fragment: string, group: UniformGroup) {
+    super({ glProgram: GlProgram.from({ vertex: filterMaskVert, fragment, name }), resolution: 'inherit', resources: { passUniforms: group } });
+    this.group = group;
+  }
 }
 
 export class LiveLayerFilterMaskFilter extends Filter {
@@ -298,6 +345,7 @@ export class LiveLayerFilterMaskFilter extends Filter {
   private refContainer: Container | null;
   private readonly combinedWorld = new Matrix();
   private readonly refProxy: Sprite;
+  private readonly passes: MaskPassFilter[];
   private ownedMaskTexture: Texture | null = null;
   private disposed = false;
 
@@ -310,8 +358,7 @@ export class LiveLayerFilterMaskFilter extends Filter {
   ) {
     const [paramA, paramB] = packMaskParams(mask);
     const fmUniforms = new UniformGroup({
-      uCanvasMatrix: { value: new Matrix(), type: 'mat3x3<f32>' },
-      uCanvasResolution: { value: new Float32Array([canvasWidth, canvasHeight]), type: 'vec2<f32>' },
+      ...canvasUniforms(canvasWidth, canvasHeight),
       uKind: { value: KIND_INDEX[mask.kind] ?? 0, type: 'f32' },
       uOpacity: { value: Math.max(0, Math.min(1, mask.opacity ?? 1)), type: 'f32' },
       uInverted: { value: mask.inverted ? 1 : 0, type: 'f32' },
@@ -319,27 +366,41 @@ export class LiveLayerFilterMaskFilter extends Filter {
       uParamA: { value: paramA, type: 'vec4<f32>' },
       uParamB: { value: paramB, type: 'vec4<f32>' },
     });
-    const blurPad =
-      mask.kind === 'gaussian' || mask.kind === 'bloom' || mask.kind === 'glow'
-        ? Math.min(24, Math.ceil(Number(mask.params?.radius ?? 8)))
-        : mask.kind === 'chromatic'
-          ? Math.min(20, Math.ceil(Math.hypot(Number(mask.params?.shiftX ?? 5), Number(mask.params?.shiftY ?? 0))))
-          : 0;
     super({
       glProgram: GlProgram.from({
         vertex: filterMaskVert,
         fragment: filterMaskFrag,
         name: 'lumina-live-filter-mask',
       }),
-      padding: blurPad,
       resolution: 'inherit',
       resources: {
         fmUniforms,
+        uPassTexture: Texture.EMPTY.source,
         uMaskTexture: Texture.WHITE.source,
       },
     });
     this.fmUniforms = fmUniforms;
     this.refContainer = refContainer;
+    const reach = filterMaskReach(mask);
+    followZoomPadding(this, () => reach, () => this.refContainer);
+
+    const radius = filterMaskBlurRadius(mask);
+    if (radius) {
+      this.passes = [[1, 0], [0, 1]].map((direction) => new MaskPassFilter('lumina-filter-mask-blur', blurFrag, new UniformGroup({
+        ...canvasUniforms(canvasWidth, canvasHeight),
+        uDirection: { value: new Float32Array(direction), type: 'vec2<f32>' },
+        uRadius: { value: radius, type: 'f32' },
+      })));
+    } else if (mask.kind === 'propagateColors') {
+      const pass = new MaskPassFilter('lumina-filter-mask-spread', spreadFrag, new UniformGroup({
+        ...canvasUniforms(canvasWidth, canvasHeight),
+        uThreshold: { value: Math.max(1, Math.min(254, Math.round(filterMaskParam(mask, 'alphaThreshold')))), type: 'f32' },
+      }));
+      this.passes = new Array<MaskPassFilter>(reach).fill(pass);
+    } else {
+      this.passes = [];
+    }
+
     const self = this;
     this.refProxy = {
       get worldTransform() {
@@ -355,40 +416,70 @@ export class LiveLayerFilterMaskFilter extends Filter {
       anchor: ZERO_ANCHOR,
     } as unknown as Sprite;
 
-    if (mask.maskDataUrl && typeof Image !== 'undefined') {
-      const img = new Image();
-      img.onload = () => {
-        if (this.disposed) return;
-        const tex = Texture.from(img);
-        this.ownedMaskTexture = tex;
-        this.resources.uMaskTexture = tex.source;
-        this.fmUniforms.uniforms.uHasMask = 1;
-        this.fmUniforms.update();
-        onMaskTextureReady?.();
-      };
-      img.src = mask.maskDataUrl;
-    }
+    void loadFilterMaskImage(mask).then((image) => {
+      if (this.disposed || !image) return;
+      // One grey byte per pixel, spread to RGBA: single-channel uploads need an unpack alignment Pixi does not set
+      const rgba = new Uint8Array(image.width * image.height * 4);
+      for (let i = 0; i < image.width * image.height; i++) rgba.fill(image.data[i], i * 4, i * 4 + 4);
+      const texture = Texture.from({ resource: rgba, width: image.width, height: image.height, alphaMode: 'premultiplied-alpha', scaleMode: 'linear', addressMode: 'clamp-to-edge' }, true);
+      this.ownedMaskTexture = texture;
+      this.resources.uMaskTexture = texture.source;
+      this.fmUniforms.uniforms.uHasMask = 1;
+      this.fmUniforms.update();
+      onMaskTextureReady?.();
+    });
   }
 
-  public override apply(filterManager: FilterSystem, input: Texture, output: RenderSurface, clearMode: boolean): void {
-    const u = this.fmUniforms.uniforms;
-    const canvasMatrix = u.uCanvasMatrix as Matrix;
+  private placeOnCanvas(filterManager: FilterSystem, input: Texture): void {
+    const u = this.fmUniforms.uniforms as { uCanvasMatrix: Matrix; uTextureMatrix: Matrix; uStride: number };
     if (this.refContainer) {
       const globalMat = (filterManager.renderer as GlobalUniformRendererLike | undefined)
         ?.globalUniforms?.globalUniformData?.worldTransformMatrix;
       resolveCanvasWorldTransform(this.refContainer, globalMat, this.combinedWorld);
-      filterManager.calculateSpriteMatrix(canvasMatrix, this.refProxy);
+      filterManager.calculateSpriteMatrix(u.uCanvasMatrix, this.refProxy);
     } else {
-      canvasMatrix.set(input.source.width, 0, 0, input.source.height, 0, 0);
+      u.uCanvasMatrix.set(input.source.width, 0, 0, input.source.height, 0, 0);
     }
+    u.uTextureMatrix.copyFrom(u.uCanvasMatrix).invert();
+    // Canvas pixels per texture pixel: above 1 when zoomed out
+    const m = u.uCanvasMatrix;
+    const perPixel = Math.hypot(m.a, m.b) / Math.max(1, input.source.pixelWidth);
+    u.uStride = Math.max(1, Math.floor(perPixel + 0.001));
     this.fmUniforms.update();
+    for (const { group } of new Set(this.passes)) {
+      const pass = group.uniforms as typeof u;
+      pass.uCanvasMatrix.copyFrom(u.uCanvasMatrix);
+      pass.uTextureMatrix.copyFrom(u.uTextureMatrix);
+      pass.uStride = u.uStride;
+      group.update();
+    }
+  }
+
+  public override apply(filterManager: FilterSystem, input: Texture, output: RenderSurface, clearMode: boolean): void {
+    this.placeOnCanvas(filterManager, input);
+    const stride = this.fmUniforms.uniforms.uStride as number;
+    // Spreading takes one pass per canvas pixel; zoomed out, each pass covers `stride` of them
+    const passes = this.passes[0]?.group.uniforms.uDirection ? this.passes : this.passes.slice(0, Math.ceil(this.passes.length / stride));
+    let current: Texture | null = null;
+    for (const pass of passes) {
+      const next = TexturePool.getSameSizeTexture(input);
+      filterManager.applyFilter(pass, current ?? input, next, true);
+      if (current) TexturePool.returnTexture(current);
+      current = next;
+    }
+    if (current) this.resources.uPassTexture = current.source;
     filterManager.applyFilter(this, input, output, clearMode);
+    if (current) {
+      this.resources.uPassTexture = Texture.EMPTY.source;
+      TexturePool.returnTexture(current);
+    }
   }
 
   public override destroy(): void {
     this.disposed = true;
     this.ownedMaskTexture?.destroy(true);
     this.ownedMaskTexture = null;
+    for (const pass of new Set(this.passes)) pass.destroy();
     super.destroy();
   }
 }
@@ -400,11 +491,7 @@ export function createLiveFilterMaskStack(
   refContainer: Container | null = null,
   onMaskTextureReady?: () => void,
 ): LiveLayerFilterMaskFilter[] {
-  if (!masks || masks.length === 0) return [];
-  const out: LiveLayerFilterMaskFilter[] = [];
-  for (const mask of masks) {
-    if (!mask || !mask.enabled || (mask.opacity ?? 1) <= 0.001) continue;
-    out.push(new LiveLayerFilterMaskFilter(mask, canvasWidth, canvasHeight, refContainer, onMaskTextureReady));
-  }
-  return out;
+  return (masks ?? [])
+    .filter(isActiveFilterMask)
+    .map((mask) => new LiveLayerFilterMaskFilter(mask, canvasWidth, canvasHeight, refContainer, onMaskTextureReady));
 }

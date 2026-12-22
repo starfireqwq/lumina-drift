@@ -32,6 +32,7 @@ import {
 import type { ExportFormat } from './ExportEngine';
 import type { UnpackedLuminaProject } from './LuminaProjectEngine';
 import { LayerHierarchy } from './layerHierarchy';
+import { filterStraightPixels, readyFilterMaskImages } from './filterMaskBake';
 import {
   cropRgbaToMinimalBounds,
   decodePngToRgba,
@@ -479,7 +480,8 @@ function createBatchCompositor(source: OffscreenBatchDocument) {
           compiled: compileAdjustment(adjustment), blendMode: layer.blendMode });
         continue;
       }
-      const pixels = layer.layerType === 'group' ? composite(hierarchy.childrenOf(layer.id)) : entry.rgba;
+      const own = layer.layerType === 'group' ? composite(hierarchy.childrenOf(layer.id)) : entry.rgba;
+      const pixels = filterStraightPixels(own, layer, width, height);
       const effects = layer.meta?.effects;
       const source = effects?.enabled ? applyLayerEffectsToRgba(new Uint8ClampedArray(pixels), width, height, effects) : pixels;
       const ownAlpha = clipBaseIds.has(layer.id) ? new Uint8Array(width * height) : null;
@@ -695,6 +697,7 @@ function mergeDown(doc: OffscreenBatchDocument, entry: OffscreenBatchLayer): voi
     && !(layer.layerType === 'mask' && (layer.parentId === entry.layer.id || layer.parentId === below.id)));
   const meta = { ...below.meta };
   delete meta.effects;
+  delete meta.filterMasks;
   destination.layer = {
     ...below, meta, opacity: 1, blendMode: 'normal', isVisible: below.isVisible || entry.layer.isVisible, updatedAt: Date.now(),
   };
@@ -1159,7 +1162,9 @@ async function decodeBatchDocument(
     case 'lumina': {
       const { LuminaProjectEngine } = await import('./LuminaProjectEngine');
       abortIfRequested(signal);
-      return fromUnpackedProject(await LuminaProjectEngine.unpackProject(bytes, undefined, signal), signal);
+      const project = await LuminaProjectEngine.unpackProject(bytes, undefined, signal);
+      await readyFilterMaskImages(project.layers, 0);
+      return fromUnpackedProject(project, signal);
     }
     case 'psd':
     case 'kra':
@@ -1264,7 +1269,7 @@ async function encodeBatchOra(doc: OffscreenBatchDocument, signal?: AbortSignal)
       }
       const readCropped = async () => {
         abortIfRequested(signal);
-        const { rgba } = byId.get(layer.id)!;
+        const rgba = filterStraightPixels(byId.get(layer.id)!.rgba, layer, width, height);
         const applicableMasks = [layer, ...hierarchy.ancestors(layer)]
           .map(({ id }) => masks.get(id)).filter((mask) => mask?.layer.isVisible);
         const base = hierarchy.clipBase(layer);

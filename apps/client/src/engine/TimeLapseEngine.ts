@@ -12,6 +12,7 @@ import { animationDisplay } from './AnimationEngine';
 import { scaledTileRect } from './luminaHistory';
 import { historyTilesFromWebp } from './luminaHistoryWebp';
 import { compositeLayers, type LayerCanvasItem } from './layerComposite';
+import { readyFilterMaskImages, withoutFilterMasks, withScaledFilterMasks } from './filterMaskBake';
 import { ApiService } from '../services/api';
 import { getUserColor } from '../utils/userColors';
 import {
@@ -287,6 +288,7 @@ export class TimeLapseEngine {
     }
     this.maskSnapshotTiles.clear();
     this.scaledLayersCache = null;
+    void readyFilterMaskImages(layers);
     this.rebuildClipAnchorSet();
     this.releaseLayerCanvases();
     this.imageDataPool.clear();
@@ -705,7 +707,9 @@ export class TimeLapseEngine {
   private compositePreview(now = performance.now()) {
     const baseScaled = this.getScaledLayersForWorkScale();
     const useFinal = this.forceFinalVisibility || (this.ops.length > 0 && this.currentOpIndex >= this.ops.length);
-    const activeLayers = baseScaled.map((layer) => {
+    // Filter masks come with the finished picture: working them out on every replayed frame would stall it
+    const activeLayers = baseScaled.map((base) => {
+      const layer = useFinal ? withScaledFilterMasks(base, this.workScale) : withoutFilterMasks(base);
       const target = useFinal ? this.finalLayerState.get(layer.id) : this.replayLayerState.get(layer.id);
       if (!target) return layer;
       const isVisible = !useFinal && this.legacyRevealedIds.has(layer.id) ? true : target.isVisible;

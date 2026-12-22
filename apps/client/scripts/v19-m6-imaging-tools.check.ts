@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {
-  applyLayerFilterMasksToRgba,
+  renderFilterMasks,
   defaultFilterMaskParams,
   mergeChannelsToRgba,
   normalizeLayerFilterMasks,
@@ -127,12 +127,12 @@ import {
       localMask[y * w + x] = x < 4 ? 255 : 0;
     }
   }
-  const res = applyLayerFilterMasksToRgba(src, w, h, masks, new Map([['m1', localMask]]));
+  const res = renderFilterMasks(src.slice(), w, h, masks, { images: new Map([['m1', { width: w, height: h, data: localMask }]]) });
   assert.equal(res[0], 235, 'left pixel should be inverted (255 - 20 = 235)');
   assert.equal(res[5 * 4], 20, 'right pixel should remain protected original');
 
   const invMasks = [{ ...masks[0], inverted: true }];
-  const invRes = applyLayerFilterMasksToRgba(src, w, h, invMasks, new Map([['m1', localMask]]));
+  const invRes = renderFilterMasks(src.slice(), w, h, invMasks, { images: new Map([['m1', { width: w, height: h, data: localMask }]]) });
   assert.equal(invRes[0], 20, 'inverted mask protects left pixel');
   assert.equal(invRes[5 * 4], 235, 'inverted mask applies to right pixel');
 }

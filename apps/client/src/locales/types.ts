@@ -5840,6 +5840,18 @@ export interface Translations {
     maskFillAll: string;
     saveNonDestructive: string;
     applyAndBake: string;
+    paramLightness: string;
+    paramOutBlack: string;
+    paramOutWhite: string;
+    bakeNeedsRaster: string;
+    bakeLocked: string;
+    bakeFailed: string;
+    maskLoading: string;
+    maskSaveFailed: string;
+    layerSaveFailed: string;
+    fileFiltersBaked: string;
+    fileFoldersMerged: string;
+    attachmentsFull: string;
     channelOpsTitle: string;
     channelOpsSubtitle: string;
     channelOpsMenuItem: string;

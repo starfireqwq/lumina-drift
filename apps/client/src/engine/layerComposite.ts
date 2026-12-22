@@ -22,6 +22,7 @@ import {
   type VectorStroke,
 } from '@atelier/shared';
 import { LayerHierarchy } from './layerHierarchy';
+import { applyFolderFilterMasks, itemsWithFilterMasks } from './filterMaskBake';
 
 /**
  * Layer pictures on 2D canvases, merged the way LayerManager draws them (groups, layer and group
@@ -34,6 +35,8 @@ export interface LayerCanvasItem {
   canvas: HTMLCanvasElement;
   pixelOrigin?: { x: number; y: number };
   releasePixels?: () => void;
+  /** The layer before its filter masks: what layers clipped to it are cut to, as on the canvas */
+  clipSource?: LayerCanvasItem;
   vectorStrokes?: VectorStroke[];
   /** The layer's (or group's) mask (straight RGBA; coverage = red × alpha), whether it is on, and inverted (white hides) */
   mask?: MaskSource & { id?: string; enabled: boolean };
@@ -262,6 +265,10 @@ export class LayerTree {
   }
 }
 
+/** Items as the editor shows them: folder borders handed down, filter masks worked into the pixels */
+export const itemsAsShown = (items: LayerCanvasItem[], width: number, height: number): LayerCanvasItem[] =>
+  itemsWithFilterMasks(itemsWithFolderBorders(items), width, height);
+
 /** Items with folder borders handed down to the layers inside (the same array when no folder does that) */
 export function itemsWithFolderBorders(items: LayerCanvasItem[]): LayerCanvasItem[] {
   const layers = items.map((item) => item.layer);
@@ -359,7 +366,7 @@ export function compositeLayers(
   target?: HTMLCanvasElement,
   region?: CompositeRegion,
 ): HTMLCanvasElement {
-  layerItems = itemsWithFolderBorders(excludeReferenceOnly3DItems(itemsInCurrentShot(layerItems)));
+  layerItems = itemsAsShown(excludeReferenceOnly3DItems(itemsInCurrentShot(layerItems)), region?.documentWidth ?? width, region?.documentHeight ?? height);
   const merged = target ?? document.createElement('canvas');
   if (merged.width !== width) merged.width = width;
   if (merged.height !== height) merged.height = height;
@@ -419,9 +426,10 @@ function clipBaseCanvas(tree: LayerTree, base: LayerCanvasItem, width: number, h
     body.width = body.height = 0;
   } else {
     try {
-      const source = maskedLayerCanvas(base);
-      drawTransformed(ctx, tree, base, source);
-      if (source !== base.canvas) source.width = source.height = 0;
+      const shape = base.clipSource ?? base;
+      const source = maskedLayerCanvas(shape);
+      drawTransformed(ctx, tree, shape, source);
+      if (source !== shape.canvas) source.width = source.height = 0;
     } finally {
       base.releasePixels?.();
     }
@@ -456,9 +464,11 @@ function isolatedGroupCanvas(
   tree: LayerTree, group: LayerCanvasItem, width: number, height: number, boundary: string | undefined,
   samples: Map<string, HTMLCanvasElement>, members?: ReadonlySet<string>,
 ): HTMLCanvasElement {
-  const body = scratchCanvas(width, height);
+  const content = scratchCanvas(width, height);
+  drawLayerList(content.getContext('2d')!, tree, group.layer.id, width, height, group.layer.id, members);
+  const body = applyFolderFilterMasks(content, group.layer, tree.region);
+  if (body !== content) content.width = content.height = 0;
   const ctx = body.getContext('2d')!;
-  drawLayerList(ctx, tree, group.layer.id, width, height, group.layer.id, members);
   const masks = tree.groupMasks(group, boundary);
   if (group.mask?.enabled) masks.unshift(group.mask);
   applyMasks(ctx, tree, masks);

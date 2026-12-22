@@ -97,61 +97,9 @@ const ALLOWED_LAYER_UPDATE_KEYS = new Set([
   'clipToBelow',
 ]);
 
-/**
- * Converts premultiplied RGBA bytes (LayerManager format) to straight RGBA bytes (Plugin API v2 format).
- */
-export function premultipliedToStraight(src: Uint8Array): Uint8Array {
-  const out = new Uint8Array(src.length);
-  for (let i = 0; i < src.length; i += 4) {
-    const a = src[i + 3];
-    if (a === 0) {
-      out[i] = 0;
-      out[i + 1] = 0;
-      out[i + 2] = 0;
-      out[i + 3] = 0;
-    } else if (a === 255) {
-      out[i] = src[i];
-      out[i + 1] = src[i + 1];
-      out[i + 2] = src[i + 2];
-      out[i + 3] = 255;
-    } else {
-      const inv = 255 / a;
-      out[i] = Math.min(255, Math.round(src[i] * inv));
-      out[i + 1] = Math.min(255, Math.round(src[i + 1] * inv));
-      out[i + 2] = Math.min(255, Math.round(src[i + 2] * inv));
-      out[i + 3] = a;
-    }
-  }
-  return out;
-}
+import { premultipliedToStraight, straightToPremultiplied } from '../utils/premultiply';
 
-/**
- * Converts straight RGBA bytes (Plugin API v2 format) to premultiplied RGBA bytes (LayerManager format).
- */
-export function straightToPremultiplied(src: Uint8Array): Uint8Array {
-  const out = new Uint8Array(src.length);
-  for (let i = 0; i < src.length; i += 4) {
-    const a = src[i + 3];
-    if (a === 0) {
-      out[i] = 0;
-      out[i + 1] = 0;
-      out[i + 2] = 0;
-      out[i + 3] = 0;
-    } else if (a === 255) {
-      out[i] = src[i];
-      out[i + 1] = src[i + 1];
-      out[i + 2] = src[i + 2];
-      out[i + 3] = 255;
-    } else {
-      const k = a / 255;
-      out[i] = Math.round(src[i] * k);
-      out[i + 1] = Math.round(src[i + 1] * k);
-      out[i + 2] = Math.round(src[i + 2] * k);
-      out[i + 3] = a;
-    }
-  }
-  return out;
-}
+export { premultipliedToStraight, straightToPremultiplied };
 
 export interface PluginAclContext {
   user: UserPayload | UserModel | null;

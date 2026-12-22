@@ -6,6 +6,7 @@ import {
   type LayerModel,
 } from '@atelier/shared';
 import { compositeLayers, type LayerCanvasItem } from '../engine/layerComposite';
+import { readyFilterMaskItems } from '../engine/filterMaskBake';
 
 /**
  * 傳送至聊天室: renders the chosen layers (a raster / vector / text layer, a folder with what is
@@ -90,7 +91,8 @@ export async function captureLayersForChat(params: {
 }): Promise<LayerChatCaptureResult> {
   const { layers, layerIds, width, height } = params;
   const maxBytes = params.maxBytes ?? CHAT_ATTACHMENT_MAX_BYTES;
-  const composite = compositeLayers(chatCaptureItems(params.items, layers, layerIds), width, height, null);
+  const items = await readyFilterMaskItems(chatCaptureItems(params.items, layers, layerIds), width, height);
+  const composite = compositeLayers(items, width, height, null);
   // Find the painted area on a small copy, then crop the full-size picture
   const probe = fitWithin(width, height, 1024);
   const small = document.createElement('canvas');

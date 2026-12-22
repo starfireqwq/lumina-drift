@@ -1,5 +1,5 @@
 import type { LayerModel } from '@atelier/shared';
-import { hasActiveLayerEffects, type AdjustmentScope } from '@atelier/shared';
+import { hasActiveLayerEffects, isActiveFilterMask, type AdjustmentScope } from '@atelier/shared';
 
 type ClipLayer = Pick<LayerModel, 'id' | 'parentId' | 'sortOrder' | 'layerType' | 'clipToBelow'>;
 
@@ -76,7 +76,8 @@ export class LayerHierarchy {
       layer.layerType !== 'group' && layer.layerType !== 'adjustment' && this.visible(layer));
   }
 
-  isolatedGroups(masked: ReadonlySet<string>, hasEffects = (group: LayerModel) => hasActiveLayerEffects(group.meta?.effects)): Set<string> {
+  isolatedGroups(masked: ReadonlySet<string>, hasEffects = (group: LayerModel) =>
+    hasActiveLayerEffects(group.meta?.effects) || Boolean(group.meta?.filterMasks?.some(isActiveFilterMask))): Set<string> {
     const isolated = new Set<string>();
     for (const layer of this.descendants(null)) {
       if (layer.layerType !== 'group') continue;

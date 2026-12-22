@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState, type RefObject } from 'react';
 import {
   compressTileBuffer,
+  isActiveFilterMask,
   mergeChannelsToRgba,
   splitRgbaIntoChannels,
   tileToRgba,
@@ -11,6 +12,7 @@ import {
   type UserPayload,
 } from '@atelier/shared';
 import type { LayerManager, PixiLayerItem } from '../../engine/LayerManager';
+import { readyFilterMaskImages, renderFilterMasksInWorker } from '../../engine/filterMaskBake';
 import type { ScopedUndoManager } from '../../engine/ScopedUndoManager';
 import { canvasSnapshotStore, tilesToRestore, type CanvasSnapshotEntry, type SnapshotLayer } from '../../engine/canvasSnapshots';
 import { EVENT_BIND_NORMAL_LAYER_TO_3D, normalPreviewStore } from '../../engine/normalPreviewStore';
@@ -53,7 +55,7 @@ export function tilesToFullRgba(
   canvasWidth: number,
   canvasHeight: number,
   tileSize = 256,
-): Uint8Array {
+): Uint8Array<ArrayBuffer> {
   const out = new Uint8Array(canvasWidth * canvasHeight * 4);
   for (const tile of tiles) {
     const px = tileToRgba(tile);
@@ -71,7 +73,26 @@ export function tilesToFullRgba(
   return out;
 }
 
-/** Slice a full canvas straight-RGBA Uint8Array into non-empty LZ4-compressed TileData[]. */
+/** One tile of a full-canvas copy; null when it is empty and `keepEmpty` is off */
+function cutTile(rgba: Uint8Array, canvasWidth: number, canvasHeight: number, tileSize: number, col: number, row: number, keepEmpty: boolean): TileData | null {
+  const ox = col * tileSize;
+  const oy = row * tileSize;
+  const tw = Math.min(tileSize, canvasWidth - ox);
+  const th = Math.min(tileSize, canvasHeight - oy);
+  const buf = new Uint8Array(tw * th * 4);
+  let hasPixel = false;
+  for (let r = 0; r < th; r++) {
+    const srcOff = ((oy + r) * canvasWidth + ox) * 4;
+    const slice = rgba.subarray(srcOff, srcOff + tw * 4);
+    buf.set(slice, r * tw * 4);
+    for (let i = 3; !hasPixel && i < slice.length; i += 4) hasPixel = slice[i] > 0;
+  }
+  if (!hasPixel && !keepEmpty) return null;
+  const { compression, data } = compressTileBuffer(buf, 'lz4');
+  return { col, row, width: tw, height: th, compression, data, byteLength: data.byteLength };
+}
+
+/** Slice a full canvas RGBA Uint8Array (premultiplied, like the layer) into LZ4-compressed TileData[]. */
 export function fullRgbaToTiles(
   rgba: Uint8Array,
   canvasWidth: number,
@@ -80,37 +101,28 @@ export function fullRgbaToTiles(
   includeEmpty = false,
 ): TileData[] {
   const tiles: TileData[] = [];
-  const cols = Math.ceil(canvasWidth / tileSize);
-  const rows = Math.ceil(canvasHeight / tileSize);
-  for (let row = 0; row < rows; row++) {
-    for (let col = 0; col < cols; col++) {
-      const ox = col * tileSize;
-      const oy = row * tileSize;
-      const tw = Math.min(tileSize, canvasWidth - ox);
-      const th = Math.min(tileSize, canvasHeight - oy);
-      const buf = new Uint8Array(tw * th * 4);
-      let hasPixel = false;
-      for (let r = 0; r < th; r++) {
-        const srcOff = ((oy + r) * canvasWidth + ox) * 4;
-        const slice = rgba.subarray(srcOff, srcOff + tw * 4);
-        buf.set(slice, r * tw * 4);
-        if (!hasPixel) {
-          for (let i = 3; i < slice.length; i += 4) {
-            if (slice[i] > 0) { hasPixel = true; break; }
-          }
-        }
+  for (let row = 0; row * tileSize < canvasHeight; row++) {
+    for (let col = 0; col * tileSize < canvasWidth; col++) {
+      const tile = cutTile(rgba, canvasWidth, canvasHeight, tileSize, col, row, includeEmpty);
+      if (tile) tiles.push(tile);
+    }
+  }
+  return tiles;
+}
+
+/** The same, giving the screen a turn between tiles; empty tiles are kept only where `before` had one */
+async function changedTiles(rgba: Uint8Array, canvasWidth: number, canvasHeight: number, tileSize: number, before: readonly TileData[]) {
+  const had = new Set(before.map(({ col, row }) => `${col},${row}`));
+  const tiles: TileData[] = [];
+  let turn = performance.now();
+  for (let row = 0; row * tileSize < canvasHeight; row++) {
+    for (let col = 0; col * tileSize < canvasWidth; col++) {
+      const tile = cutTile(rgba, canvasWidth, canvasHeight, tileSize, col, row, had.has(`${col},${row}`));
+      if (tile) tiles.push(tile);
+      if (performance.now() - turn > 12) {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        turn = performance.now();
       }
-      if (!hasPixel && !includeEmpty) continue;
-      const encoded = compressTileBuffer(buf, 'lz4');
-      tiles.push({
-        col,
-        row,
-        width: tw,
-        height: th,
-        compression: encoded.compression,
-        data: encoded.data,
-        byteLength: encoded.data.byteLength,
-      });
     }
   }
   return tiles;
@@ -493,6 +505,52 @@ export function useM4ToolsBridge(deps: UseM4ToolsBridgeDeps) {
     });
   }, [deps]);
 
+  /**
+   * Writes the active masks into the layer's pixels and takes them off the layer: one undo step
+   * that brings both back. Nothing changes when it is cancelled or fails.
+   */
+  const bakeFilterMasks = useCallback(async (
+    layerId: string, masks: LayerFilterMask[], label: string,
+    { signal, onProgress }: { signal: AbortSignal; onProgress: (done: number) => void },
+  ) => {
+    const { canvasWidth: width, canvasHeight: height } = deps;
+    const findLayer = () => deps.layersRef.current?.find((l) => l.id === layerId);
+    const layer = findLayer();
+    if (!deps.layerManagerRef.current || !layer || layer.layerType !== 'raster') throw new Error('not_raster');
+    const active = masks.filter(isActiveFilterMask);
+    const metaBefore = layer.meta ?? null;
+    const metaAfter = { ...layer.meta, filterMasks: masks.filter((mask) => !active.includes(mask)) };
+    const beforeTiles = await deps.snapshotLayerTiles(layer);
+    await readyFilterMaskImages([{ ...layer, meta: { filterMasks: active } }]);
+    const pixels = tilesToFullRgba(beforeTiles, width, height, deps.tileSize());
+    const baked = await renderFilterMasksInWorker(pixels, width, height, active, { signal, onProgress });
+    const afterTiles = await changedTiles(baked, width, height, deps.tileSize(), beforeTiles);
+    signal.throwIfAborted();
+    // The masks come off first: pixels with the filter in them under a live filter would show it twice
+    await deps.onUpdateLayerProps?.(layerId, { meta: metaAfter });
+    const applied = new Set(active.map(({ id }) => id));
+    const until = Date.now() + 3000;
+    while (findLayer()?.meta?.filterMasks?.some(({ id }) => applied.has(id))) {
+      if (Date.now() > until) throw new Error('layer_not_saved');
+      await new Promise((resolve) => setTimeout(resolve, 30));
+    }
+    deps.layerManagerRef.current?.applyTiles(layerId, afterTiles);
+    deps.scopedUndoRef.current?.push({
+      opId: `op_bake_filter_${crypto.randomUUID()}`,
+      userId: deps.userRef.current?.id || 'guest',
+      layerId,
+      opType: 'STROKE',
+      beforeTiles,
+      afterTiles,
+      metaBefore,
+      metaAfter,
+      timestamp: Date.now(),
+      desc: label,
+    });
+    deps.commitTilePatch(layerId, afterTiles, false, label);
+    deps.updateUndoRedoState();
+  }, [deps]);
+
   return {
     colorizeOpen,
     setColorizeOpen,
@@ -519,5 +577,6 @@ export function useM4ToolsBridge(deps: UseM4ToolsBridgeDeps) {
     splitActiveLayerChannels,
     mergeChannelsIntoLayer,
     saveLayerFilterMasks,
+    bakeFilterMasks,
   };
 }

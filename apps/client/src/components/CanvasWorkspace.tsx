@@ -114,6 +114,7 @@ import {
   viewportStateToCamera,
   type ViewportCameraState,
   withFolderBorders,
+  hasActiveLayerEffects,
 } from '@atelier/shared';
 import { adjustmentParamsKey, buildAdjustmentEditUndo, buildAdjustmentKeysUndo, nextAdjustmentLayerName } from './workspace/adjustmentEditing';
 import { autoActionRecorder, AutoActionStepError, type AutoActionErrorCode } from '../engine/ActionRecorder';
@@ -336,6 +337,7 @@ import { LiquifyEngine } from '../engine/LiquifyEngine';
 import { BlurSmudgeEngine } from '../engine/BlurSmudgeEngine';
 import { ApiService } from '../services/api';
 import type { LayerCanvasItem } from '../engine/layerComposite';
+import { needsFilterMaskBake } from '../engine/filterMaskBake';
 import { LayerPanel } from './LayerPanel';
 import { PaperTextureControls } from './PaperTextureControls';
 import { LayerCompsPopover } from './workspace/LayerCompsPopover';
@@ -8416,7 +8418,17 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     if (autoActionBusyRef.current || canvasBusyLock.isLocked()) return;
     void queueHistoryAction(async () => {
       if (autoActionBusyRef.current || canvasBusyLock.isLocked()) return;
-      const plan = mergePlanFor(ids);
+      let plan = mergePlanFor(ids);
+      if (plan.kind === 'down') {
+        // Drawing the layer straight into the one below would lose its filters, effects and tone, or put
+        // it under the lower layer's filters: merge both as they look instead
+        const top = plan.target;
+        const below = getMergeBelow(top);
+        if (below && top.isVisible && below.isVisible && below.layerType !== 'group' &&
+          (needsFilterMaskBake(top) || needsFilterMaskBake(below) || hasActiveLayerEffects(top.meta?.effects) || top.screentoneEnabled)) {
+          plan = mergePlanFor([top.id, below.id]);
+        }
+      }
       if (plan.kind === 'blocked') {
         if (plan.reason !== 'empty') warn(t.layers[layerMergeBlockerKeys[plan.reason]]);
         return;
@@ -11917,10 +11929,9 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                   layerName={target.name}
                   initialMasks={target.meta?.filterMasks}
                   onSaveMasks={(masks) => m4Tools.saveLayerFilterMasks(target.id, masks)}
-                  onBakeToLayer={async (baked, masks) => {
-                    m4Tools.saveLayerFilterMasks(target.id, masks);
-                    await m4Tools.commitActiveLayerRgba(baked, t.toolsM6.filterMaskTitle);
-                  }}
+                  bakeBlockedReason={target.layerType !== 'raster' ? t.toolsM6.bakeNeedsRaster
+                    : canEditPixels(target) && canManageLayer(target) ? null : t.toolsM6.bakeLocked}
+                  onBake={(masks, options) => m4Tools.bakeFilterMasks(target.id, masks, t.toolsM6.filterMaskTitle, options)}
                   onClose={() => m4Tools.setFilterMaskOpen(false)}
                 />
               </Suspense>

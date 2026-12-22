@@ -3,20 +3,28 @@
  *
  * Attach multiple toggleable filter masks to a layer, edit their filter parameters,
  * paint a grayscale strength mask (white = apply, black = protect), toggle mask invert,
- * save non-destructively onto `layer.filterMasks`, or bake directly into the layer pixels.
+ * save non-destructively onto the layer, or bake into its pixels. Everything here is premultiplied
+ * like the layer itself, and drawn with the same code as the canvas and the exports.
  */
 
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Eye, EyeOff, Layers, Plus, Trash2, Wand2 } from 'lucide-react';
 import {
-  applyLayerFilterMasksToRgba,
   defaultFilterMaskParams,
+  FILTER_MASK_PARAMS,
+  filterMaskParam,
   normalizeLayerFilterMasks,
+  renderFilterMasks,
+  scaleFilterMasks,
+  type FilterMaskImage,
   type FilterMaskKind,
   type LayerFilterMask,
 } from '@atelier/shared';
 import { AtelierModal, modalButton } from './AtelierModal';
 import { useI18n } from '../context/I18nContext';
+import { hasMaskImage, loadFilterMaskImage, storeFilterMaskImage } from '../engine/filterMaskImages';
+import { premultipliedToStraight, shrinkPremultiplied } from '../utils/premultiply';
+import { FILTER_MASK_KINDS, filterMaskKindLabel, filterMaskParamLabel } from './filterMaskControls';
 
 interface FilterMaskModalProps {
   sourceRgba: Uint8Array;
@@ -25,20 +33,21 @@ interface FilterMaskModalProps {
   layerName: string;
   initialMasks?: readonly LayerFilterMask[];
   onSaveMasks: (masks: LayerFilterMask[]) => void;
-  onBakeToLayer: (bakedRgba: Uint8Array, masks: LayerFilterMask[]) => Promise<void> | void;
+  /** Why this layer cannot be baked (shown, and the button is off) */
+  bakeBlockedReason?: string | null;
+  onBake: (masks: LayerFilterMask[], options: { signal: AbortSignal; onProgress: (done: number) => void }) => Promise<void>;
   onClose: () => void;
 }
 
-const MASK_KINDS: readonly FilterMaskKind[] = [
-  'gaussian',
-  'colorAdjust',
-  'bloom',
-  'chromatic',
-  'oilPaint',
-  'grayscale',
-  'invert',
-  'propagateColors',
-] as const;
+/** Longest side of the picture in this window, and of a freshly painted mask */
+const PREVIEW_SIDE = 480;
+const MASK_SIDE = 1024;
+
+const newMask = (kind: FilterMaskKind): LayerFilterMask => ({
+  id: `fmask_${crypto.randomUUID()}`, kind, enabled: true, opacity: 1, inverted: false, params: defaultFilterMaskParams(kind),
+});
+
+const reasonOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 export const FilterMaskModal: React.FC<FilterMaskModalProps> = ({
   sourceRgba,
@@ -47,182 +56,124 @@ export const FilterMaskModal: React.FC<FilterMaskModalProps> = ({
   layerName,
   initialMasks,
   onSaveMasks,
-  onBakeToLayer,
+  bakeBlockedReason,
+  onBake,
   onClose,
 }) => {
   const { t } = useI18n();
   const m6 = t.toolsM6;
 
-  const scale = Math.min(1, 480 / Math.max(1, width, height));
-  const pvW = Math.max(32, Math.round(width * scale));
-  const pvH = Math.max(32, Math.round(height * scale));
+  const longSide = Math.max(1, width, height);
+  const scale = Math.min(1, PREVIEW_SIDE / longSide);
+  const pvW = Math.max(1, Math.round(width * scale));
+  const pvH = Math.max(1, Math.round(height * scale));
 
   const [masks, setMasks] = useState<LayerFilterMask[]>(() => {
     const existing = normalizeLayerFilterMasks(initialMasks);
-    return existing.length > 0
-      ? existing
-      : [{
-          id: `fmask_${Date.now()}`,
-          kind: 'gaussian',
-          enabled: true,
-          opacity: 1,
-          inverted: false,
-          params: defaultFilterMaskParams('gaussian'),
-          maskDataUrl: null,
-        }];
+    return existing.length > 0 ? existing : [newMask('gaussian')];
   });
   const [selectedId, setSelectedId] = useState<string>(() => masks[0]?.id ?? '');
   const [paintWhite, setPaintWhite] = useState(false); // default black brush hides filter locally
   const [brushSize, setBrushSize] = useState(32);
-  const [baking, setBaking] = useState(false);
+  /** Share done while baking (0..1) */
+  const [baking, setBaking] = useState<number | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  const bakeRef = useRef<AbortController | null>(null);
+  const busy = saving || baking !== null;
 
   const previewRef = useRef<HTMLCanvasElement>(null);
-  const pvSourceRef = useRef<Uint8Array | null>(null);
-  const maskBufsRef = useRef<Map<string, Uint8Array>>(new Map());
+  const paintedRef = useRef<Map<string, FilterMaskImage>>(new Map());
+  /** Masks painted in this window, which have to be stored again */
+  const changedRef = useRef<Set<string>>(new Set());
   const drawingRef = useRef(false);
   const lastPtRef = useRef<{ x: number; y: number } | null>(null);
   const [revision, setRevision] = useState(0);
 
   const selected = masks.find((m) => m.id === selectedId) ?? masks[0] ?? null;
 
-  // Build preview source once
-  useEffect(() => {
-    const srcC = document.createElement('canvas');
-    srcC.width = width;
-    srcC.height = height;
-    const sctx = srcC.getContext('2d');
-    if (sctx) {
-      sctx.putImageData(new ImageData(new Uint8ClampedArray(sourceRgba), width, height), 0, 0);
-    }
-    const pvC = document.createElement('canvas');
-    pvC.width = pvW;
-    pvC.height = pvH;
-    const pctx = pvC.getContext('2d');
-    if (pctx) {
-      pctx.drawImage(srcC, 0, 0, pvW, pvH);
-      pvSourceRef.current = new Uint8Array(pctx.getImageData(0, 0, pvW, pvH).data);
-    }
-    // Decode persisted maskDataUrls into pvW x pvH byte arrays
-    for (const m of masks) {
-      if (m.maskDataUrl && !maskBufsRef.current.has(m.id)) {
-        const img = new Image();
-        img.onload = () => {
-          const c = document.createElement('canvas');
-          c.width = pvW;
-          c.height = pvH;
-          const cx = c.getContext('2d');
-          if (!cx) return;
-          cx.drawImage(img, 0, 0, pvW, pvH);
-          const d = cx.getImageData(0, 0, pvW, pvH).data;
-          const buf = new Uint8Array(pvW * pvH);
-          for (let i = 0; i < buf.length; i++) buf[i] = d[i * 4];
-          maskBufsRef.current.set(m.id, buf);
-          setRevision((r) => r + 1);
-        };
-        img.src = m.maskDataUrl;
-      }
-    }
-  }, [sourceRgba, width, height, pvW, pvH]);
+  const source = useMemo(() => shrinkPremultiplied(sourceRgba, width, height, pvW, pvH), [sourceRgba, width, height, pvW, pvH]);
 
-  const ensureMaskBuf = (id: string): Uint8Array => {
-    let buf = maskBufsRef.current.get(id);
-    if (!buf || buf.length !== pvW * pvH) {
-      buf = new Uint8Array(pvW * pvH);
-      buf.fill(255);
-      maskBufsRef.current.set(id, buf);
+  // Bring in what was painted before
+  useEffect(() => {
+    let closed = false;
+    for (const mask of masks) {
+      if (!hasMaskImage(mask)) continue;
+      void loadFilterMaskImage(mask).then((image) => {
+        if (closed || !image || paintedRef.current.has(mask.id)) return;
+        paintedRef.current.set(mask.id, { ...image, data: image.data.slice() });
+        setRevision((r) => r + 1);
+      });
     }
-    return buf;
+    return () => {
+      closed = true;
+      bakeRef.current?.abort();
+    };
+    // Only the masks the window opened with can have stored paint
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  /** The selected mask's paint is stored elsewhere and has not arrived */
+  const waitingForPaint = Boolean(selected && hasMaskImage(selected) && !paintedRef.current.has(selected.id));
+
+  const paintOf = (id: string): FilterMaskImage => {
+    let image = paintedRef.current.get(id);
+    if (!image) {
+      const size = Math.min(1, MASK_SIDE / longSide);
+      const w = Math.max(1, Math.round(width * size)), h = Math.max(1, Math.round(height * size));
+      image = { width: w, height: h, data: new Uint8Array(w * h).fill(255) };
+      paintedRef.current.set(id, image);
+    }
+    changedRef.current.add(id);
+    return image;
   };
 
-  const renderPreview = useCallback(() => {
-    const canvas = previewRef.current;
-    const ctx = canvas?.getContext('2d');
-    const src = pvSourceRef.current;
-    if (!canvas || !ctx || !src) return;
-    const composed = applyLayerFilterMasksToRgba(src, pvW, pvH, masks, maskBufsRef.current);
-    ctx.putImageData(new ImageData(new Uint8ClampedArray(composed), pvW, pvH), 0, 0);
-  }, [masks, pvW, pvH, revision]);
-
+  // One preview per frame, however many brush moves came in
   useEffect(() => {
-    renderPreview();
-  }, [renderPreview]);
+    const frame = requestAnimationFrame(() => {
+      const ctx = previewRef.current?.getContext('2d');
+      if (!ctx) return;
+      const shown = renderFilterMasks(source.slice(), pvW, pvH, scaleFilterMasks(masks, scale), { images: paintedRef.current });
+      ctx.putImageData(new ImageData(new Uint8ClampedArray(premultipliedToStraight(shown).buffer), pvW, pvH), 0, 0);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [masks, source, pvW, pvH, scale, revision]);
 
+  /** `x`, `y` run from 0 to 1 across the canvas */
   const paintMaskDab = (x: number, y: number) => {
-    if (!selected) return;
-    const buf = ensureMaskBuf(selected.id);
-    const rad = Math.max(2, (brushSize * scale) / 2);
-    const r2 = rad * rad;
-    const x0 = Math.max(0, Math.floor(x - rad));
-    const x1 = Math.min(pvW - 1, Math.ceil(x + rad));
-    const y0 = Math.max(0, Math.floor(y - rad));
-    const y1 = Math.min(pvH - 1, Math.ceil(y + rad));
-    const targetVal = paintWhite ? 255 : 0;
-    for (let py = y0; py <= y1; py++) {
-      const dy = py - y;
-      for (let px = x0; px <= x1; px++) {
-        const dx = px - x;
-        const d2 = dx * dx + dy * dy;
-        if (d2 > r2) continue;
-        const falloff = 1 - Math.sqrt(d2) / rad;
-        const alpha = Math.min(1, falloff * 1.4);
-        const idx = py * pvW + px;
-        buf[idx] = Math.round(buf[idx] * (1 - alpha) + targetVal * alpha);
+    if (!selected || waitingForPaint || busy) return;
+    const { width: w, height: h, data } = paintOf(selected.id);
+    const rad = Math.max(1.5, brushSize * (w / width) / 2);
+    const cx = x * w, cy = y * h, target = paintWhite ? 255 : 0;
+    for (let py = Math.max(0, Math.floor(cy - rad)); py <= Math.min(h - 1, Math.ceil(cy + rad)); py++) {
+      for (let px = Math.max(0, Math.floor(cx - rad)); px <= Math.min(w - 1, Math.ceil(cx + rad)); px++) {
+        const distance = Math.hypot(px - cx, py - cy);
+        if (distance > rad) continue;
+        const alpha = Math.min(1, (1 - distance / rad) * 1.4);
+        const at = py * w + px;
+        data[at] = Math.round(data[at] * (1 - alpha) + target * alpha);
       }
     }
     setRevision((r) => r + 1);
   };
 
-  const encodeMasksForSave = (): LayerFilterMask[] =>
-    masks.map((m) => {
-      const buf = maskBufsRef.current.get(m.id);
-      if (!buf) return m;
-      const c = document.createElement('canvas');
-      c.width = pvW;
-      c.height = pvH;
-      const cx = c.getContext('2d');
-      if (!cx) return m;
-      const img = cx.createImageData(pvW, pvH);
-      for (let i = 0; i < buf.length; i++) {
-        const v = buf[i];
-        img.data[i * 4] = v;
-        img.data[i * 4 + 1] = v;
-        img.data[i * 4 + 2] = v;
-        img.data[i * 4 + 3] = 255;
-      }
-      cx.putImageData(img, 0, 0);
-      return { ...m, maskDataUrl: c.toDataURL('image/png') };
-    });
-
-  const buildFullResMaskMap = (): Map<string, Uint8Array> => {
-    const out = new Map<string, Uint8Array>();
-    for (const [id, pvBuf] of maskBufsRef.current.entries()) {
-      const c = document.createElement('canvas');
-      c.width = pvW;
-      c.height = pvH;
-      const cx = c.getContext('2d');
-      if (!cx) continue;
-      const img = cx.createImageData(pvW, pvH);
-      for (let i = 0; i < pvBuf.length; i++) {
-        const v = pvBuf[i];
-        img.data[i * 4] = v;
-        img.data[i * 4 + 1] = v;
-        img.data[i * 4 + 2] = v;
-        img.data[i * 4 + 3] = 255;
-      }
-      cx.putImageData(img, 0, 0);
-      const fc = document.createElement('canvas');
-      fc.width = width;
-      fc.height = height;
-      const fcx = fc.getContext('2d');
-      if (!fcx) continue;
-      fcx.drawImage(c, 0, 0, width, height);
-      const fd = fcx.getImageData(0, 0, width, height).data;
-      const fullBuf = new Uint8Array(width * height);
-      for (let i = 0; i < fullBuf.length; i++) fullBuf[i] = fd[i * 4];
-      out.set(id, fullBuf);
-    }
-    return out;
+  /** Dabs close enough together to make a line, from the last point to this one */
+  const paintMaskLine = (to: { x: number; y: number }) => {
+    const from = lastPtRef.current ?? to;
+    const length = Math.hypot((to.x - from.x) * width, (to.y - from.y) * height);
+    const steps = Math.max(1, Math.ceil(length / Math.max(1, brushSize / 5)));
+    for (let i = 1; i <= steps; i++) paintMaskDab(from.x + (to.x - from.x) * i / steps, from.y + (to.y - from.y) * i / steps);
+    lastPtRef.current = to;
   };
+
+  /** The masks as the layer keeps them: paint goes to the attachment store, the layer holds its name */
+  const storedMasks = (): Promise<LayerFilterMask[]> =>
+    Promise.all(masks.map(async (mask) => {
+      const { maskDataUrl: legacy, ...rest } = mask;
+      const image = paintedRef.current.get(mask.id);
+      if (image && (legacy || changedRef.current.has(mask.id))) return { ...rest, image: await storeFilterMaskImage(image) };
+      return mask;
+    }));
 
   const patchSelected = (patch: Partial<LayerFilterMask>) => {
     if (!selected) return;
@@ -235,21 +186,14 @@ export const FilterMaskModal: React.FC<FilterMaskModalProps> = ({
   };
 
   const addMask = (kind: FilterMaskKind) => {
-    const next: LayerFilterMask = {
-      id: `fmask_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-      kind,
-      enabled: true,
-      opacity: 1,
-      inverted: false,
-      params: defaultFilterMaskParams(kind),
-      maskDataUrl: null,
-    };
+    const next = newMask(kind);
     setMasks((prev) => [...prev, next]);
     setSelectedId(next.id);
   };
 
   const removeMask = (id: string) => {
-    maskBufsRef.current.delete(id);
+    paintedRef.current.delete(id);
+    changedRef.current.delete(id);
     setMasks((prev) => {
       const next = prev.filter((m) => m.id !== id);
       if (selectedId === id) setSelectedId(next[0]?.id ?? '');
@@ -257,35 +201,45 @@ export const FilterMaskModal: React.FC<FilterMaskModalProps> = ({
     });
   };
 
-  const handleSave = () => {
-    onSaveMasks(encodeMasksForSave());
-    onClose();
+  const handleSave = async () => {
+    if (busy) return;
+    setSaving(true);
+    setProblem(null);
+    try {
+      onSaveMasks(await storedMasks());
+      onClose();
+    } catch (error) {
+      setProblem(m6.maskSaveFailed.replace('{reason}', reasonOf(error)));
+    } finally {
+      setSaving(false);
+    }
   };
 
   const handleBake = async () => {
-    if (baking) return;
-    setBaking(true);
+    if (busy || bakeBlockedReason) return;
+    const controller = bakeRef.current = new AbortController();
+    setBaking(0);
+    setProblem(null);
     try {
-      const saved = encodeMasksForSave();
-      const fullMap = buildFullResMaskMap();
-      const baked = applyLayerFilterMasksToRgba(sourceRgba, width, height, saved, fullMap);
-      await onBakeToLayer(baked, saved);
+      await onBake(await storedMasks(), { signal: controller.signal, onProgress: setBaking });
       onClose();
+    } catch (error) {
+      if (!controller.signal.aborted) setProblem(m6.bakeFailed.replace('{reason}', reasonOf(error)));
     } finally {
-      setBaking(false);
+      bakeRef.current = null;
+      setBaking(null);
     }
   };
 
   const toLocal = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
     return {
-      x: ((e.clientX - rect.left) / Math.max(1, rect.width)) * pvW,
-      y: ((e.clientY - rect.top) / Math.max(1, rect.height)) * pvH,
+      x: (e.clientX - rect.left) / Math.max(1, rect.width),
+      y: (e.clientY - rect.top) / Math.max(1, rect.height),
     };
   };
 
-  const filterKindLabel = (kind: FilterMaskKind): string =>
-    (t.filters.items as Record<string, string>)[kind] ?? kind;
+  const filterKindLabel = (kind: FilterMaskKind): string => filterMaskKindLabel(t, kind);
 
   return (
     <AtelierModal
@@ -296,13 +250,14 @@ export const FilterMaskModal: React.FC<FilterMaskModalProps> = ({
       onClose={onClose}
       footer={
         <>
-          <button type="button" onClick={onClose} className={modalButton.secondary}>
+          <button type="button" data-testid="filter-mask-cancel-btn" onClick={() => (bakeRef.current ? bakeRef.current.abort() : onClose())} className={modalButton.secondary}>
             {t.common.cancel}
           </button>
           <button
             type="button"
             data-testid="filter-mask-save-btn"
-            onClick={handleSave}
+            disabled={busy}
+            onClick={() => void handleSave()}
             className={modalButton.secondary}
           >
             {m6.saveNonDestructive}
@@ -310,11 +265,12 @@ export const FilterMaskModal: React.FC<FilterMaskModalProps> = ({
           <button
             type="button"
             data-testid="filter-mask-bake-btn"
-            disabled={baking}
+            disabled={busy || Boolean(bakeBlockedReason)}
+            title={bakeBlockedReason ?? undefined}
             onClick={() => void handleBake()}
             className={modalButton.primary}
           >
-            {baking ? m6.processing : m6.applyAndBake}
+            {baking === null ? m6.applyAndBake : `${m6.processing} ${Math.round(baking * 100)}%`}
           </button>
         </>
       }
@@ -347,7 +303,8 @@ export const FilterMaskModal: React.FC<FilterMaskModalProps> = ({
                 type="button"
                 onClick={() => {
                   if (!selected) return;
-                  ensureMaskBuf(selected.id).fill(255);
+                  if (waitingForPaint || busy) return;
+                  paintOf(selected.id).data.fill(255);
                   setRevision((r) => r + 1);
                 }}
                 className="rounded-md border border-neutral-700 bg-neutral-900 px-2 py-0.5 text-[11px] text-neutral-300 hover:text-white"
@@ -357,7 +314,7 @@ export const FilterMaskModal: React.FC<FilterMaskModalProps> = ({
             </div>
             <label className="flex items-center gap-1.5 text-[11px] text-neutral-300">
               <span>{m6.maskBrushSize}</span>
-              <input type="range" min={8} max={120} value={brushSize} onChange={(e) => setBrushSize(Number(e.target.value))} className="w-20 accent-indigo-500" />
+              <input type="range" min={8} max={Math.max(120, Math.round(longSide / 4))} value={brushSize} onChange={(e) => setBrushSize(Number(e.target.value))} className="w-20 accent-indigo-500" />
             </label>
           </div>
           <div className="flex items-center justify-center overflow-hidden rounded-xl border border-neutral-800 bg-[repeating-conic-gradient(#27272a_0%_25%,#18181b_0%_50%)] bg-[length:14px_14px] p-2">
@@ -369,21 +326,24 @@ export const FilterMaskModal: React.FC<FilterMaskModalProps> = ({
               onPointerDown={(e) => {
                 e.currentTarget.setPointerCapture(e.pointerId);
                 drawingRef.current = true;
-                const pt = toLocal(e);
-                lastPtRef.current = pt;
-                paintMaskDab(pt.x, pt.y);
+                lastPtRef.current = null;
+                paintMaskLine(toLocal(e));
               }}
               onPointerMove={(e) => {
                 if (!drawingRef.current) return;
-                const pt = toLocal(e);
-                paintMaskDab(pt.x, pt.y);
-                lastPtRef.current = pt;
+                paintMaskLine(toLocal(e));
               }}
               onPointerUp={() => { drawingRef.current = false; lastPtRef.current = null; }}
               onPointerCancel={() => { drawingRef.current = false; lastPtRef.current = null; }}
               className="max-h-[360px] max-w-full cursor-crosshair touch-none rounded shadow-lg"
             />
           </div>
+          {(problem || bakeBlockedReason || waitingForPaint) && (
+            <p data-testid="filter-mask-note" role={problem ? 'alert' : undefined}
+              className={`text-[11px] leading-relaxed ${problem ? 'text-rose-300' : 'text-neutral-400'}`}>
+              {problem ?? (waitingForPaint ? m6.maskLoading : bakeBlockedReason)}
+            </p>
+          )}
         </div>
 
         <div className="space-y-3 rounded-xl border border-neutral-800 bg-neutral-900/60 p-3 text-xs">
@@ -450,7 +410,7 @@ export const FilterMaskModal: React.FC<FilterMaskModalProps> = ({
                   }}
                   className="w-full rounded-md border border-neutral-700 bg-neutral-950 px-2 py-1 text-xs text-neutral-100"
                 >
-                  {MASK_KINDS.map((k) => (
+                  {FILTER_MASK_KINDS.map((k) => (
                     <option key={k} value={k}>
                       {filterKindLabel(k)}
                     </option>
@@ -473,54 +433,37 @@ export const FilterMaskModal: React.FC<FilterMaskModalProps> = ({
                 />
               </label>
 
-              {typeof selected.params.radius === 'number' && (
-                <label className="block space-y-1">
-                  <div className="flex justify-between text-[11px] text-neutral-300">
-                    <span>{t.filters.params.radius}</span>
-                    <span className="font-mono text-neutral-400">{selected.params.radius}</span>
-                  </div>
+              {FILTER_MASK_PARAMS[selected.kind].map(({ key, min, max, step = 1 }) => {
+                const value = filterMaskParam(selected, key);
+                return (
+                  <label key={key} className="block space-y-1">
+                    <div className="flex justify-between gap-2 text-[11px] text-neutral-300">
+                      <span>{filterMaskParamLabel(t, key)}</span>
+                      <span className="font-mono text-neutral-400">{value}</span>
+                    </div>
+                    <input
+                      type="range"
+                      data-testid={`filter-mask-param-${key}`}
+                      min={min}
+                      max={max}
+                      step={step}
+                      value={value}
+                      onChange={(e) => patchSelectedParam(key, Number(e.target.value))}
+                      className="w-full accent-indigo-500"
+                    />
+                  </label>
+                );
+              })}
+
+              {selected.kind === 'propagateColors' && (
+                <label className="flex items-center justify-between text-[11px] text-neutral-300 cursor-pointer">
+                  <span>{t.filters.params.preserveAlpha}</span>
                   <input
-                    type="range"
-                    min={1}
-                    max={selected.kind === 'oilPaint' ? 8 : 24}
-                    value={selected.params.radius}
-                    onChange={(e) => patchSelectedParam('radius', Number(e.target.value))}
-                    className="w-full accent-indigo-500"
+                    type="checkbox"
+                    checked={Boolean(selected.params.preserveAlpha)}
+                    onChange={(e) => patchSelectedParam('preserveAlpha', e.target.checked)}
                   />
                 </label>
-              )}
-
-              {selected.kind === 'colorAdjust' && (
-                <>
-                  <label className="block space-y-1">
-                    <div className="flex justify-between text-[11px] text-neutral-300">
-                      <span>{t.filters.params.saturation}</span>
-                      <span className="font-mono text-neutral-400">{Number(selected.params.saturation ?? 0)}</span>
-                    </div>
-                    <input
-                      type="range"
-                      min={-100}
-                      max={100}
-                      value={Number(selected.params.saturation ?? 0)}
-                      onChange={(e) => patchSelectedParam('saturation', Number(e.target.value))}
-                      className="w-full accent-indigo-500"
-                    />
-                  </label>
-                  <label className="block space-y-1">
-                    <div className="flex justify-between text-[11px] text-neutral-300">
-                      <span>{t.filters.params.contrast}</span>
-                      <span className="font-mono text-neutral-400">{Number(selected.params.contrast ?? 0)}</span>
-                    </div>
-                    <input
-                      type="range"
-                      min={-100}
-                      max={100}
-                      value={Number(selected.params.contrast ?? 0)}
-                      onChange={(e) => patchSelectedParam('contrast', Number(e.target.value))}
-                      className="w-full accent-indigo-500"
-                    />
-                  </label>
-                </>
               )}
 
               <label className="flex items-center justify-between text-[11px] text-neutral-300 cursor-pointer">

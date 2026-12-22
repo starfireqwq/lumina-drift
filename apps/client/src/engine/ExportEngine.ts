@@ -30,6 +30,7 @@ import { bakePaperTextureIntoCanvas } from './paperTexture';
 import { applyExportProtection, type NoiseShieldLevel, type WatermarkRaster, type WatermarkSettings } from './exportWatermark';
 import type { CanvasPaperTexture } from '@atelier/shared';
 import { celEntriesOf, celLayerOf, entryIndexAt, isAnimationFolder, trackLength } from './AnimationEngine';
+import { bakeCroppedMask, croppedWithFilterMasks, layeredFileItems, readyFilterMaskItems } from './filterMaskBake';
 import { applyLayerEffectsToCanvas, LayerCanvasItem, LayerTree, compositeLayers, isAdjustmentItem, itemsWithFolderBorders, maskCoverage } from './layerComposite';
 import {
   encodeKraDocument, KRA_MIMETYPE, type KraAnimationRangeInput, type KraKeyframeInput,
@@ -312,24 +313,6 @@ function isolatedLayerSubtree(root: LayerModel, hierarchy: LayerHierarchy): Laye
   return [{ ...root, parentId: null, isVisible: true, clipToBelow: false }, ...hierarchy.descendants(root.id)];
 }
 
-function bakeCroppedMask(
-  crop: CroppedLayerPixels, mask: CroppedLayerPixels | null, inverted: boolean, alphaOnly = false,
-): CroppedLayerPixels {
-  const data = crop.data.slice();
-  for (let y = crop.top; y < crop.bottom; y++) {
-    for (let x = crop.left; x < crop.right; x++) {
-      let coverage = 0;
-      if (mask && x >= mask.left && x < mask.right && y >= mask.top && y < mask.bottom) {
-        const i = ((y - mask.top) * mask.width + x - mask.left) * 4;
-        coverage = alphaOnly ? mask.data[i + 3] : mask.data[i] * mask.data[i + 3] / 255;
-      }
-      const alpha = ((y - crop.top) * crop.width + x - crop.left) * 4 + 3;
-      data[alpha] *= (inverted ? 255 - coverage : coverage) / 255;
-    }
-  }
-  return { ...crop, data };
-}
-
 type KraImage = { width: number; height: number; data: Uint8ClampedArray };
 
 async function encodeKraPng({ width, height, data }: KraImage): Promise<Uint8Array> {
@@ -564,7 +547,7 @@ export class ExportEngine {
     return compositeLayers(layerItems, width, height, bgColor);
   }
 
-  private static prepareFlatCanvas(
+  private static async prepareFlatCanvas(
     layerItems: LayerCanvasItem[],
     width: number,
     height: number,
@@ -572,8 +555,9 @@ export class ExportEngine {
     finish?: ExportImageFinish | null,
     transform?: ExportImageTransform | null,
     preComposited?: HTMLCanvasElement | null,
-  ): HTMLCanvasElement {
-    const mergedCanvas = preComposited ?? this.compositeLayers(layerItems, width, height, bgColor);
+  ): Promise<HTMLCanvasElement> {
+    const mergedCanvas = preComposited
+      ?? this.compositeLayers(await readyFilterMaskItems(layerItems, width, height), width, height, bgColor);
     this.applyImageFinish(mergedCanvas, finish);
     if (
       transform &&
@@ -609,7 +593,7 @@ export class ExportEngine {
   ): Promise<Blob> {
     const { icc, transform } = options;
     if (icc && !canEmbedIccInRgbImage(icc.bytes)) throw new Error('icc_not_rgb');
-    const mergedCanvas = this.prepareFlatCanvas(layerItems, width, height, bgColor, options.finish, transform, options.flatCanvas);
+    const mergedCanvas = await this.prepareFlatCanvas(layerItems, width, height, bgColor, options.finish, transform, options.flatCanvas);
     const blob = await this.canvasToBlob(mergedCanvas, 'image/png');
     mergedCanvas.width = 0;
     mergedCanvas.height = 0;
@@ -635,7 +619,7 @@ export class ExportEngine {
   ): Promise<Blob> {
     const { icc, transform } = options;
     if (icc && !canEmbedIccInRgbImage(icc.bytes)) throw new Error('icc_not_rgb');
-    const mergedCanvas = this.prepareFlatCanvas(layerItems, width, height, bgColor || '#FFFFFF', options.finish, transform, options.flatCanvas);
+    const mergedCanvas = await this.prepareFlatCanvas(layerItems, width, height, bgColor || '#FFFFFF', options.finish, transform, options.flatCanvas);
     const blob = await new Promise<Blob>((resolve, reject) => {
       mergedCanvas.toBlob(
         (b) => {
@@ -668,7 +652,7 @@ export class ExportEngine {
     quality: number = 0.92,
     options: { finish?: ExportImageFinish | null; transform?: ExportImageTransform | null; flatCanvas?: HTMLCanvasElement | null } = {},
   ): Promise<Blob> {
-    const mergedCanvas = this.prepareFlatCanvas(layerItems, width, height, bgColor, options.finish, options.transform, options.flatCanvas);
+    const mergedCanvas = await this.prepareFlatCanvas(layerItems, width, height, bgColor, options.finish, options.transform, options.flatCanvas);
     const blob = await new Promise<Blob>((resolve, reject) => {
       mergedCanvas.toBlob(
         (b) => {
@@ -694,7 +678,7 @@ export class ExportEngine {
     bgColor: string = '#FFFFFF',
     options: { finish?: ExportImageFinish | null; transform?: ExportImageTransform | null; flatCanvas?: HTMLCanvasElement | null } = {},
   ): Promise<Blob> {
-    const mergedCanvas = this.prepareFlatCanvas(layerItems, width, height, bgColor || '#FFFFFF', options.finish, options.transform, options.flatCanvas);
+    const mergedCanvas = await this.prepareFlatCanvas(layerItems, width, height, bgColor || '#FFFFFF', options.finish, options.transform, options.flatCanvas);
     const ctx = mergedCanvas.getContext('2d');
     if (!ctx) throw new Error('BMP canvas context failed');
     const imgData = ctx.getImageData(0, 0, mergedCanvas.width, mergedCanvas.height);
@@ -719,7 +703,7 @@ export class ExportEngine {
   ): Promise<Blob> {
     const bpp = options.bitsPerPixel ?? (bgColor === null ? 32 : 24);
     const effectiveBg = bpp === 24 ? bgColor || '#FFFFFF' : bgColor;
-    const mergedCanvas = this.prepareFlatCanvas(layerItems, width, height, effectiveBg, options.finish, options.transform, options.flatCanvas);
+    const mergedCanvas = await this.prepareFlatCanvas(layerItems, width, height, effectiveBg, options.finish, options.transform, options.flatCanvas);
     const ctx = mergedCanvas.getContext('2d');
     if (!ctx) throw new Error('TGA canvas context failed');
     const imgData = ctx.getImageData(0, 0, mergedCanvas.width, mergedCanvas.height);
@@ -1560,6 +1544,7 @@ export class ExportEngine {
     bgColor: string = '#FFFFFF',
     canvasTitle: string = 'artwork'
   ): Promise<Blob> {
+    layerItems = await readyFilterMaskItems(layerItems, width, height);
     const zip = new JSZip();
     const tree = new LayerTree(itemsWithFolderBorders(layerItems));
     const drawables = tree.drawables();
@@ -1606,6 +1591,7 @@ export class ExportEngine {
     bgColor: string | null,
     { dpi, onPreview }: { dpi: number; onPreview?: (url: string) => void },
   ): Promise<Blob> {
+    layerItems = await layeredFileItems(layerItems, width, height);
     const tree = new LayerTree(itemsWithFolderBorders(layerItems));
     const roots = buildOraNodes(tree.hierarchy, async (layer) => {
       const item = tree.byId.get(layer.id)!;
@@ -1654,6 +1640,7 @@ export class ExportEngine {
     signal?: AbortSignal;
   }): Promise<{ uint8: Uint8Array; previewDataUrl?: string }> {
     signal?.throwIfAborted();
+    ({ layers, readLayerCropped } = await croppedWithFilterMasks({ layers, readLayerCropped }, width, height, signal));
     const hierarchy = new LayerHierarchy(withFolderBorders(layers).filter((layer) => layer.layerType !== 'mask'));
     const masks = new Map<string, LayerModel>();
     for (const layer of layers) {
@@ -1708,7 +1695,7 @@ export class ExportEngine {
             coverage = { left: 0, top: 0, right: width, bottom: height, ...image };
           } else {
             const baseCrop = await readSource(base.id);
-            coverage = baseCrop && await applyMask(baseCrop, masks.get(base.id));
+            coverage = baseCrop && await applyMask(baseCrop.clipPixels ?? baseCrop, masks.get(base.id));
           }
           if (!coverage) return null;
           crop = bakeCroppedMask(crop, coverage, false, true);
@@ -1749,6 +1736,7 @@ export class ExportEngine {
     bgColor: string | null,
     opts: { title: string; dpi: number }
   ): Promise<Blob> {
+    layerItems = await layeredFileItems(layerItems, width, height);
     const tree = new LayerTree(itemsWithFolderBorders(layerItems));
     const layers = tree.items.map(({ layer }) => layer);
     const hierarchy = new LayerHierarchy(layers);
@@ -1878,6 +1866,7 @@ export class ExportEngine {
         ? new DOMException('KRA export aborted.', 'AbortError')
         : Object.assign(new Error('KRA export aborted.'), { name: 'AbortError' });
     }
+    ({ layers, readLayerCropped } = await croppedWithFilterMasks({ layers, readLayerCropped }, width, height, signal));
     const hierarchy = new LayerHierarchy(withFolderBorders(layers).filter((layer) => layer.layerType !== 'mask'));
     const { docAnimation, tracks } = planKraAnimation(layers, hierarchy);
     const previewHierarchy = docAnimation ? new LayerHierarchy([...hierarchy.byId.values()].flatMap((layer) => {
@@ -2054,6 +2043,7 @@ export class ExportEngine {
   ): Promise<Blob> {
     const { icc } = options;
     if (icc && !canEmbedIccInRgbImage(icc.bytes)) throw new Error('icc_not_rgb');
+    layerItems = await layeredFileItems(layerItems, width, height);
     const compositeCanvas = this.compositeLayers(layerItems, width, height, bgColor);
     const tree = new LayerTree(itemsWithFolderBorders(layerItems));
     const isolatedGroups = psdIsolatedGroupIds(layerItems.map((i) => i.layer));
@@ -2172,6 +2162,7 @@ export class ExportEngine {
       iccProfile?: Uint8Array | null;
     } = {}
   ): Promise<{ blob: Blob; stats: CmykTacStats }> {
+    layerItems = await readyFilterMaskItems(layerItems, width, height);
     const compositeCanvas = this.compositeLayers(layerItems, width, height, bgColor || '#FFFFFF');
     const ctx = compositeCanvas.getContext('2d', { willReadFrequently: true })!;
     const imgData = ctx.getImageData(0, 0, width, height);
@@ -2210,6 +2201,7 @@ export class ExportEngine {
       includeLayers?: boolean;
     } = {}
   ): Promise<{ blob: Blob; stats: CmykTacStats }> {
+    layerItems = await readyFilterMaskItems(layerItems, width, height);
     const compositeCanvas = this.compositeLayers(layerItems, width, height, bgColor || '#FFFFFF');
     const compCtx = compositeCanvas.getContext('2d', { willReadFrequently: true })!;
     const compData = compCtx.getImageData(0, 0, width, height);

@@ -1,6 +1,7 @@
 import JSZip from 'jszip';
 import { layerCompPatches, type LayerComp, type LayerModel } from '@atelier/shared';
 import { compositeLayers, type LayerCanvasItem } from './layerComposite';
+import { readyFilterMaskItems } from './filterMaskBake';
 import { sanitizeFileNameSegment } from './animationExport';
 
 /** Layers as a comp would show them (only visibility, opacity, blend mode and effects on/off change) */
@@ -41,7 +42,8 @@ export async function exportLayerCompsZip(opts: {
   for (let i = 0; i < opts.comps.length; i += 1) {
     const items = await opts.readLayers();
     const shown = layersForComp(opts.comps[i], items.map((item) => item.layer));
-    const merged = compositeLayers(items.map((item, k) => ({ ...item, layer: shown[k] })), opts.width, opts.height, opts.bgColor);
+    const ready = await readyFilterMaskItems(items.map((item, k) => ({ ...item, layer: shown[k] })), opts.width, opts.height);
+    const merged = compositeLayers(ready, opts.width, opts.height, opts.bgColor);
     try {
       const blob = await new Promise<Blob | null>((resolve) => merged.toBlob(resolve, 'image/png'));
       if (!blob) throw new Error('PNG encode failed');

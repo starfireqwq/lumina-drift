@@ -50,6 +50,7 @@ import {
 } from '../engine/exportWatermark';
 import { LuminaProjectEngine } from '../engine/LuminaProjectEngine';
 import { LayerHierarchy } from '../engine/layerHierarchy';
+import { needsFilterMaskBake, planFolderFilterMasks, readyFilterMaskItems } from '../engine/filterMaskBake';
 import type { SvgExportMode, SvgExportScope } from '../engine/svgVectorCodec';
 import { getSoftProofStore, useSoftProof } from '../engine/color/softProofStore';
 import { useI18n } from '../context/I18nContext';
@@ -185,8 +186,10 @@ export const ExportModal: React.FC<ExportModalProps> = ({
     setRenderPreviewLoading(true);
     (async () => {
       try {
-        const items = await getLayerCanvasesRef.current();
-        if (cancelled || !items?.length) return;
+        const read = await getLayerCanvasesRef.current();
+        if (cancelled || !read?.length) return;
+        const items = await readyFilterMaskItems(read, canvas.width, canvas.height);
+        if (cancelled) return;
         const transparentBg =
           (selectedFormat === 'merged_png' ||
             selectedFormat === 'transparent_png' ||
@@ -251,6 +254,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
     let cancelled = false;
     setCmykPreviewLoading(true);
     void getLayerCanvasesRef.current()
+      .then((items) => items && readyFilterMaskItems(items, canvas.width, canvas.height))
       .then((items) => {
         if (cancelled || !items || items.length === 0) {
           if (!cancelled) setCmykPreviewLoading(false);
@@ -347,6 +351,18 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   }, [isOpen, canvas?.id, batchSourceMode, openCanvases, topGroups]);
 
   if (!isOpen || !canvas) return null;
+
+  // Filters other programs cannot keep editable are worked into the exported copy; say which layers that is
+  const filterPlan = ['psd', 'ora', 'kra'].includes(selectedFormat) ? planFolderFilterMasks(layers) : null;
+  const namesOf = (list: readonly LayerModel[]) => {
+    const names = list.slice(0, 5).map(({ name }) => name).join(', ');
+    return list.length > 5 ? `${names} … (${list.length})` : names;
+  };
+  const filteredLayers = filterPlan?.layers.filter(needsFilterMaskBake) ?? [];
+  const fileNotes = [
+    ...(filteredLayers.length ? [t.toolsM6.fileFiltersBaked.replace('{names}', () => namesOf(filteredLayers))] : []),
+    ...(filterPlan?.merged.length ? [t.toolsM6.fileFoldersMerged.replace('{names}', () => namesOf(filterPlan.merged))] : []),
+  ];
 
   const showSvgScope = selectedFormat === 'svg' && exportMode === 'single';
   const svgLayers = showSvgScope && fastAccess?.ready && fastAccess.canvasId === canvas.id
@@ -1478,6 +1494,9 @@ export const ExportModal: React.FC<ExportModalProps> = ({
             </div>
           </div>
         )}
+        {fileNotes.map((note) => (
+          <p key={note} data-testid="export-filter-note" className="rounded-md border border-neutral-700 bg-neutral-900/60 px-2.5 py-1.5 text-[11px] text-neutral-300">{note}</p>
+        ))}
         {selectedFormat === 'kra' && hasAdjustmentLayers(layers) && (
           <p className="rounded-md border border-amber-700/70 bg-amber-950/40 px-2.5 py-1.5 text-[11px] text-amber-200">{t.export.kraAdjustmentNote}</p>
         )}

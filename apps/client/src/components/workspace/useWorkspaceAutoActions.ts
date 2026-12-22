@@ -9,6 +9,7 @@ import {
 } from '../../engine/ActionRecorder';
 import { compressTiles } from '../../engine/commitWorkers';
 import { compositeLayers } from '../../engine/layerComposite';
+import { readyFilterMaskItems } from '../../engine/filterMaskBake';
 import { LayerHierarchy } from '../../engine/layerHierarchy';
 import type { LayerManager, PixiLayerItem } from '../../engine/LayerManager';
 import type { ScopedUndoManager } from '../../engine/ScopedUndoManager';
@@ -345,11 +346,11 @@ export function useWorkspaceAutoActions(deps: WorkspaceAutoActionsDeps) {
     const revision = lm.getVisibleCompositeVersion();
     const isCurrent = () => layerManagerRef.current === lm && lm.getVisibleCompositeVersion() === revision;
     const ids = new Set(source.map(({ id }) => id));
-    const items = (await access.readLayers()).flatMap((item) => {
+    const items = await readyFilterMaskItems((await access.readLayers()).flatMap((item) => {
       if (!ids.has(item.layer.id)) return [];
       const model = item.layer;
       return [{ ...item, layer: model.parentId === parentId ? { ...model, parentId: null } : model }];
-    });
+    }), canvas.width, canvas.height);
     if (!isCurrent()) return false;
     const baked = compositeLayers(items, canvas.width, canvas.height, null);
     const ctx = baked.getContext('2d', { willReadFrequently: true });
