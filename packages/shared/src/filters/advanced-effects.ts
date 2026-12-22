@@ -478,7 +478,8 @@ export function oilPaintEffect(
   const binScale = (bins - 1) / 255;
 
   for (let p = 0, i = 0; p < binIdx.length; p++, i += 4) {
-    binIdx[p] = Math.min(bins - 1, Math.round(luma(pixels[i], pixels[i + 1], pixels[i + 2]) * binScale));
+    // Not on the exact half: the filter mask shader does this in single precision and must pick the same bin
+    binIdx[p] = Math.min(bins - 1, Math.floor(luma(pixels[i], pixels[i + 1], pixels[i + 2]) * binScale + 0.501));
   }
 
   const count = new Int32Array(bins);

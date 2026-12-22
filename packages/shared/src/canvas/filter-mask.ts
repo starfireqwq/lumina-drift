@@ -1,11 +1,12 @@
 /**
- * Non-Destructive Per-Layer Filter Mask Model & Pixel Compositor (M6.3)
+ * Non-Destructive Per-Layer Filter Mask Model (M6.3)
  *
  * Allows attaching one or more toggleable, re-editable filter masks directly to
  * any raster/group/vector/3D layer, with a grayscale paintable strength mask.
+ * What they look like is worked out in filter-mask-render.ts.
  */
 
-import { PIXEL_FILTER_RUNNERS, type FilterValues } from '../filters/filter-runners';
+import type { FilterValues } from '../filters/filter-runners';
 
 export type FilterMaskKind =
   | 'gaussian'
@@ -41,8 +42,74 @@ export interface LayerFilterMask {
   /** Invert the grayscale paint mask (black applies, white protects) */
   inverted: boolean;
   params: FilterValues;
-  /** Optional PNG data URL storing the paintable grayscale strength mask (white = 100% apply) */
+  /** The painted strength mask (white = 100% apply), kept as a layer attachment: only its hash is here */
+  image?: FilterMaskImageRef | null;
+  /** The painted mask as a PNG data URL, from files saved before attachments (read, never written) */
   maskDataUrl?: string | null;
+}
+
+/** Points at a layer attachment holding one byte per pixel */
+export interface FilterMaskImageRef {
+  hash: string;
+  width: number;
+  height: number;
+}
+
+/** The longest side a painted mask is stored at */
+export const FILTER_MASK_MAX_SIDE = 2048;
+
+export interface FilterMaskParamSpec {
+  key: string;
+  min: number;
+  max: number;
+  step?: number;
+}
+
+/** The settings of each kind that have a slider, in the order they are shown */
+export const FILTER_MASK_PARAMS: Record<FilterMaskKind, readonly FilterMaskParamSpec[]> = {
+  gaussian: [{ key: 'radius', min: 1, max: 32 }],
+  colorAdjust: [
+    { key: 'hue', min: -180, max: 180 },
+    { key: 'saturation', min: -100, max: 100 },
+    { key: 'lightness', min: -100, max: 100 },
+    { key: 'brightness', min: -100, max: 100 },
+    { key: 'contrast', min: -100, max: 100 },
+  ],
+  levels: [
+    { key: 'inBlack', min: 0, max: 254 },
+    { key: 'inWhite', min: 1, max: 255 },
+    { key: 'gamma', min: 0.1, max: 5, step: 0.05 },
+    { key: 'outBlack', min: 0, max: 255 },
+    { key: 'outWhite', min: 0, max: 255 },
+  ],
+  bloom: [
+    { key: 'threshold', min: 0, max: 250 },
+    { key: 'radius', min: 1, max: 32 },
+    { key: 'intensity', min: 0, max: 200 },
+    { key: 'warmth', min: -100, max: 100 },
+  ],
+  glow: [
+    { key: 'threshold', min: 0, max: 250 },
+    { key: 'radius', min: 1, max: 32 },
+    { key: 'intensity', min: 0, max: 200 },
+  ],
+  chromatic: [
+    { key: 'shiftX', min: -40, max: 40 },
+    { key: 'shiftY', min: -40, max: 40 },
+    { key: 'angle', min: -180, max: 180 },
+  ],
+  oilPaint: [{ key: 'radius', min: 1, max: 8 }, { key: 'levels', min: 4, max: 32 }],
+  grayscale: [],
+  invert: [],
+  propagateColors: [{ key: 'radius', min: 1, max: 32 }, { key: 'alphaThreshold', min: 1, max: 254 }],
+};
+
+/** A numeric setting of a mask, or its kind's default when missing */
+export function filterMaskParam(mask: Pick<LayerFilterMask, 'kind' | 'params'>, key: string): number {
+  const value = mask.params?.[key];
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  const fallback = defaultFilterMaskParams(mask.kind)[key];
+  return typeof fallback === 'number' ? fallback : 0;
 }
 
 export function defaultFilterMaskParams(kind: FilterMaskKind): FilterValues {
@@ -70,6 +137,14 @@ export function defaultFilterMaskParams(kind: FilterMaskKind): FilterValues {
   }
 }
 
+function normalizeImageRef(raw: unknown): FilterMaskImageRef | null {
+  const ref = raw as Partial<FilterMaskImageRef> | null | undefined;
+  if (!ref || typeof ref.hash !== 'string' || !/^[0-9a-f]{64}$/.test(ref.hash)) return null;
+  const side = (v: unknown) => (Number.isInteger(v) && Number(v) >= 1 && Number(v) <= FILTER_MASK_MAX_SIDE ? Number(v) : 0);
+  const width = side(ref.width), height = side(ref.height);
+  return width && height ? { hash: ref.hash, width, height } : null;
+}
+
 export function normalizeLayerFilterMasks(raw: unknown): LayerFilterMask[] {
   if (!Array.isArray(raw)) return [];
   const out: LayerFilterMask[] = [];
@@ -87,65 +162,9 @@ export function normalizeLayerFilterMasks(raw: unknown): LayerFilterMask[] {
       opacity: Number.isFinite(obj.opacity) ? Math.max(0, Math.min(1, Number(obj.opacity))) : 1,
       inverted: Boolean(obj.inverted),
       params: obj.params && typeof obj.params === 'object' ? { ...defaultFilterMaskParams(kind), ...obj.params } : defaultFilterMaskParams(kind),
-      maskDataUrl: typeof obj.maskDataUrl === 'string' ? obj.maskDataUrl : null,
+      image: normalizeImageRef(obj.image),
+      ...(typeof obj.maskDataUrl === 'string' ? { maskDataUrl: obj.maskDataUrl } : {}),
     });
   }
   return out;
-}
-
-/**
- * Applies an ordered stack of non-destructive filter masks onto a straight RGBA pixel buffer.
- * `maskBuffers` optionally maps mask.id -> single-byte-per-pixel Uint8Array (0..255).
- * When a mask has no entry in `maskBuffers`, it applies uniformly across the whole layer (255).
- */
-export function applyLayerFilterMasksToRgba(
-  sourceRgba: Uint8Array,
-  width: number,
-  height: number,
-  masks: readonly LayerFilterMask[],
-  maskBuffers?: ReadonlyMap<string, Uint8Array>,
-): Uint8Array {
-  let current = new Uint8Array(sourceRgba);
-  const total = width * height;
-  if (total === 0 || !masks.length) return current;
-
-  for (const mask of masks) {
-    if (!mask.enabled || mask.opacity <= 0.001) continue;
-    const runner = PIXEL_FILTER_RUNNERS[mask.kind];
-    if (!runner) continue;
-    const filtered = runner.run({ pixels: new Uint8Array(current), width, height }, mask.params);
-    if (!filtered || filtered.length !== current.length) continue;
-
-    const localMask = maskBuffers?.get(mask.id);
-    const hasLocal = Boolean(localMask && localMask.length >= total);
-    const next = new Uint8Array(current.length);
-    const op = mask.opacity;
-    const inv = mask.inverted;
-
-    for (let i = 0; i < total; i++) {
-      const mRaw = hasLocal ? localMask![i] / 255 : 1;
-      const mVal = inv ? 1 - mRaw : mRaw;
-      const weight = Math.max(0, Math.min(1, mVal * op));
-      const p = i * 4;
-      if (weight <= 0.0005) {
-        next[p] = current[p];
-        next[p + 1] = current[p + 1];
-        next[p + 2] = current[p + 2];
-        next[p + 3] = current[p + 3];
-      } else if (weight >= 0.9995) {
-        next[p] = filtered[p];
-        next[p + 1] = filtered[p + 1];
-        next[p + 2] = filtered[p + 2];
-        next[p + 3] = filtered[p + 3];
-      } else {
-        const keep = 1 - weight;
-        next[p] = Math.round(current[p] * keep + filtered[p] * weight);
-        next[p + 1] = Math.round(current[p + 1] * keep + filtered[p + 1] * weight);
-        next[p + 2] = Math.round(current[p + 2] * keep + filtered[p + 2] * weight);
-        next[p + 3] = Math.round(current[p + 3] * keep + filtered[p + 3] * weight);
-      }
-    }
-    current = next;
-  }
-  return current;
 }
