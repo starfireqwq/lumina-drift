@@ -218,6 +218,7 @@ export const zhCN: Translations = {
     projectHistoryOmitted: '（绘图回放记录太大，这次没有写进文件；这台设备上的记录仍保留）',
     psdAdjustmentSkipped: '这些 PSD 调整图层的类型流光还不支持，已跳过：',
     psdAdjustmentPartial: '这些 PSD 调整图层只转换了部分参数（例如单独色域的色相/饱和度）：',
+    psdEffectsPartial: '这些图层的效果只保留了一部分（例如内阴影、渐变、斜面还不支持）：',
     saveProjectAs: '另存流光工程 (.lumina)…',
     saveIncremental: '增量保存（下一个序号）',
     openProject: '打开工程 (.lumina / .luminaproj / .psd / .kra / .clip / .svg / .ora)…',

@@ -2505,10 +2505,11 @@ const AppContent: React.FC = () => {
         );
         // PSD adjustment layers that could not be kept as they were: say which, once
         const notes = unpacked.adjustmentNotes;
-        if (notes && (notes.skipped.length || notes.partial.length)) {
+        if (notes && (notes.skipped.length || notes.partial.length || notes.effects?.length)) {
           const lines = [
             ...(notes.skipped.length ? [t.navbar.psdAdjustmentSkipped, ...notes.skipped.map((n) => `・${n}`)] : []),
             ...(notes.partial.length ? [t.navbar.psdAdjustmentPartial, ...notes.partial.map((n) => `・${n}`)] : []),
+            ...(notes.effects?.length ? [t.navbar.psdEffectsPartial, ...notes.effects.map((n) => `・${n}`)] : []),
           ];
           void atelierAlert(lines.join('\n'));
         }

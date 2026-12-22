@@ -189,6 +189,7 @@ export interface Translations {
     projectHistoryOmitted: string;
     psdAdjustmentSkipped: string;
     psdAdjustmentPartial: string;
+    psdEffectsPartial: string;
     saveProjectAs: string;
     saveIncremental: string;
     openProject: string;

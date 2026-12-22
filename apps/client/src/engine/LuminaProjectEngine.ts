@@ -140,7 +140,7 @@ export interface UnpackedLuminaProject {
   /** Optional Storyboard metadata stored in animation.json (backward compatible with legacy .lumina) */
   storyboard?: StoryboardDocument;
   /** PSD import: adjustment layers left out (unsupported type) / converted only in part, as "name（type）" */
-  adjustmentNotes?: { skipped: string[]; partial: string[] };
+  adjustmentNotes?: { skipped: string[]; partial: string[]; effects?: string[] };
   /** .clip import summary: 3D-to-raster layers, cache-rasterized fallback layers, and skipped items */
   clipImportSummary?: ClipImportSummary;
   procreateImportSummary?: ProcreateImportSummary;

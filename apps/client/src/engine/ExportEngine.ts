@@ -42,7 +42,8 @@ import { LayerHierarchy } from './layerHierarchy';
 import type { CroppedLayerPixels } from './LayerManager';
 import { luminaToPsdAdjustment, psdIsolatedGroupIds } from './psdAdjustmentMapping';
 import { compositeCroppedLayers } from './psdTileComposite';
-import { exportPhotoshopPsdFromTiles, mapHexToPsdLayerColor, mapPsdEffects, mapToPsdBlendMode } from './psdTileExporter';
+import { exportPhotoshopPsdFromTiles, mapHexToPsdLayerColor, mapToPsdBlendMode } from './psdTileExporter';
+import { mapPsdEffects } from './psdLayerEffects';
 import {
   binarizeLineArt,
   cropAndScaleCanvas,

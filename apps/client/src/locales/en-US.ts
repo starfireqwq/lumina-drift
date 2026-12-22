@@ -218,6 +218,7 @@ export const enUS: Translations = {
     projectHistoryOmitted: ' (the drawing replay is too large and was not written to the file this time; it is still kept on this device)',
     psdAdjustmentSkipped: 'These PSD adjustment layers use types Lumina Drift does not support yet and were skipped:',
     psdAdjustmentPartial: 'These PSD adjustment layers were only partly converted (e.g. per-colour hue/saturation ranges):',
+    psdEffectsPartial: 'Only some of the effects on these layers were kept (inner shadows, gradients and bevels, for example, are not supported yet):',
     saveProjectAs: 'Save Lumina Project As (.lumina)…',
     saveIncremental: 'Save Incremental Version',
     openProject: 'Open Project (.lumina / .luminaproj / .psd / .kra / .clip / .svg / .ora)…',

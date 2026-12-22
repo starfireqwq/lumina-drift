@@ -218,6 +218,7 @@ export const jaJP: Translations = {
     projectHistoryOmitted: '（描画リプレイが大きすぎるため、今回はファイルに書き込みませんでした。この端末の記録は残っています）',
     psdAdjustmentSkipped: '次の PSD 調整レイヤーは未対応の種類のため読み込みませんでした：',
     psdAdjustmentPartial: '次の PSD 調整レイヤーは一部の設定のみ変換しました（色域ごとの色相・彩度など）：',
+    psdEffectsPartial: '次のレイヤーの効果は一部だけ残しました（内側の影・グラデーション・ベベルなどは未対応です）：',
     saveProjectAs: '別名でLuminaプロジェクトを保存 (.lumina)…',
     saveIncremental: '連番で保存（次の番号）',
     openProject: 'プロジェクトを開く (.lumina / .luminaproj / .psd / .kra / .clip / .svg / .ora)…',

@@ -218,6 +218,7 @@ export const zhTW: Translations = {
     projectHistoryOmitted: '（繪圖重播紀錄太大，這次沒有寫進檔案；這台裝置上的紀錄仍保留）',
     psdAdjustmentSkipped: '這些 PSD 調整圖層的類型流光還不支援，已略過：',
     psdAdjustmentPartial: '這些 PSD 調整圖層只轉換了部分參數（例如個別色域的色相／飽和度）：',
+    psdEffectsPartial: '這些圖層的效果只保留了一部分（例如內陰影、漸層、斜角還不支援）：',
     saveProjectAs: '另存流光專案 (.lumina)…',
     saveIncremental: '增量存檔（下一個序號）',
     openProject: '開啟專案 (.lumina / .luminaproj / .psd / .kra / .clip / .svg / .ora)…',

@@ -10,12 +10,13 @@ import {
   type LayerEffectsMeta,
   type LayerModel,
 } from '@atelier/shared';
-import { writePsd, type BlendMode as PsdBlendMode, type Layer, type LayerColor, type LayerEffectsInfo, type Psd } from 'ag-psd';
+import { writePsd, type BlendMode as PsdBlendMode, type Layer, type LayerColor, type Psd } from 'ag-psd';
 import type { CroppedLayerPixels } from './LayerManager';
 import { croppedWithFilterMasks } from './filterMaskBake';
 import { canEmbedIccInRgbImage, type IccEmbedChoice } from './color/iccEmbed';
 import { LayerHierarchy } from './layerHierarchy';
 import { projectIoWorkerClient } from './projectIoWorkerClient';
+import { mapPsdEffects } from './psdLayerEffects';
 import { luminaToPsdAdjustment, psdIsolatedGroupIds } from './psdAdjustmentMapping';
 import { compositeCroppedLayers, psdPreviewDataUrl } from './psdTileComposite';
 
@@ -77,7 +78,7 @@ export function mapToPsdBlendMode(mode: BlendMode): PsdBlendMode {
   }
 }
 
-const toPsdColor = (hex: string) => {
+export const toPsdColor = (hex: string) => {
   const [r, g, b] = hexToRgb01(hex);
   return { r: Math.round(r * 255), g: Math.round(g * 255), b: Math.round(b * 255) };
 };
@@ -133,62 +134,6 @@ export function mapHexToPsdLayerColor(hex: string | null | undefined): Exclude<L
   }
   return closest;
 }
-
-export const mapPsdEffects = (fx: LayerEffectsMeta | null | undefined): LayerEffectsInfo | undefined => {
-  if (!hasActiveLayerEffects(fx) || !fx) return undefined;
-  const out: LayerEffectsInfo = { scale: 1 };
-  if (fx.border?.enabled && fx.border.mode === 'edge' && fx.border.width > 0 && fx.border.opacity > 0) {
-    out.stroke = [{
-      enabled: true,
-      present: true,
-      position: 'outside',
-      fillType: 'color',
-      blendMode: 'normal',
-      size: { value: fx.border.width, units: 'Pixels' },
-      opacity: fx.border.opacity,
-      color: toPsdColor(fx.border.color),
-    }];
-  }
-  if (fx.dropShadow?.enabled && fx.dropShadow.opacity > 0) {
-    const dist = Math.hypot(fx.dropShadow.offsetX, fx.dropShadow.offsetY);
-    const angle = dist > 0 ? Math.round((Math.atan2(-fx.dropShadow.offsetY, -fx.dropShadow.offsetX) * 180) / Math.PI) : 120;
-    out.dropShadow = [{
-      enabled: true,
-      present: true,
-      blendMode: 'multiply',
-      color: toPsdColor(fx.dropShadow.color),
-      opacity: fx.dropShadow.opacity,
-      distance: { value: Math.round(dist), units: 'Pixels' },
-      angle,
-      size: { value: Math.max(0, fx.dropShadow.blur), units: 'Pixels' },
-      choke: { value: Math.max(0, fx.dropShadow.spread ?? 0), units: 'Pixels' },
-      useGlobalLight: false,
-      antialiased: true,
-    }];
-  }
-  if (fx.outerGlow?.enabled && fx.outerGlow.opacity > 0) {
-    out.outerGlow = {
-      enabled: true,
-      present: true,
-      blendMode: 'screen',
-      color: toPsdColor(fx.outerGlow.color),
-      opacity: fx.outerGlow.opacity,
-      size: { value: Math.max(0, fx.outerGlow.radius), units: 'Pixels' },
-      choke: { value: Math.max(0, fx.outerGlow.spread ?? 0), units: 'Pixels' },
-      antialiased: true,
-    };
-  }
-  if (fx.colorOverlay?.enabled && fx.colorOverlay.opacity > 0) {
-    out.solidFill = [{
-      enabled: true,
-      present: true,
-      blendMode: mapToPsdBlendMode(fx.colorOverlay.blendMode ?? 'normal'),
-      color: toPsdColor(fx.colorOverlay.color),
-      opacity: fx.colorOverlay.opacity,
-    }];
-  }
-  return (out.stroke || out.dropShadow || out.outerGlow || out.solidFill) ? out : undefined;
-};
 
 export interface PsdTileExportParams {
   layers: LayerModel[];

@@ -48,6 +48,8 @@
 - 電腦版異常關閉時，剛改的 3D 場景也能保留。
 - 匯出成 PSD、PNG 等 .lumina 以外的格式前，會先提醒 3D 圖層會變成一般圖片，並列出設為僅參考、不會出現在成品裡的 3D 圖層。
 - 僅參考的 3D 圖層在 PSD、ORA 和 .kra 檔裡會存成隱藏圖層，在動畫裡也不再出現。
+- 重新開啟 PSD 時會保留圖層的描邊、陰影、光暈與顏色疊加，並修正匯出 PSD 時陰影上下顛倒。
+- 陰影與光暈碰到畫布邊緣時，不再溢出畫布外，匯出的 ORA 也和畫布一致。
 - 描邊、陰影、光暈和水彩邊緣在畫布上與匯出的圖片完全一致。
 - 素材包安裝筆刷時會保留壓力與紙紋設定。
 - 雙指快速捏合只在真正快捏時才會縮放到符合畫面。
@@ -107,6 +109,8 @@
 - 电脑版异常关闭时，刚改的 3D 场景也能保留。
 - 导出成 PSD、PNG 等 .lumina 以外的格式前，会先提醒 3D 图层会变成普通图片，并列出设为仅参考、不会出现在成品里的 3D 图层。
 - 仅参考的 3D 图层在 PSD、ORA 和 .kra 文件里会存成隐藏图层，在动画里也不再出现。
+- 重新打开 PSD 时会保留图层的描边、阴影、光晕与颜色叠加，并修正导出 PSD 时阴影上下颠倒。
+- 阴影与光晕碰到画布边缘时，不再溢出画布外，导出的 ORA 也和画布一致。
 - 描边、阴影、光晕和水彩边缘在画布上与导出的图片完全一致。
 - 素材包安装笔刷时会保留压力与纸纹设置。
 - 双指快速捏合只在真正快捏时才会缩放到适合屏幕。
@@ -166,6 +170,8 @@
 - On desktop, recent changes to 3D scenes survive a crash.
 - Before exporting to PSD, PNG or anything other than .lumina, a notice says that 3D layers become plain pictures and lists the reference-only ones that will be left out.
 - Reference-only 3D layers are saved as hidden layers in PSD, ORA and .kra files, and no longer appear in exported animations.
+- Opening a PSD keeps layer outlines, shadows, glows and colour overlays, and shadows in exported PSD files no longer point the wrong way up.
+- Shadows and glows that reach the canvas edge no longer run on past it, and exported ORA files match the canvas there.
 - Borders, shadows, glows and watercolor edges look exactly the same on the canvas and in exported pictures.
 - Brushes installed from asset packs keep their pressure and paper settings.
 - A two-finger pinch only fits the canvas to the screen when it really is a quick snap.
@@ -225,6 +231,8 @@
 - パソコン版が異常終了しても、直前の 3D シーンの変更が残ります。
 - PSD や PNG など .lumina 以外の形式へ書き出す前に、3D レイヤーが普通の画像になることと、参考のみで書き出されない 3D レイヤーをお知らせします。
 - 参考のみの 3D レイヤーは PSD、ORA、.kra では非表示のレイヤーとして保存され、書き出したアニメーションにも映らなくなりました。
+- PSD を開き直したときに、レイヤーの縁取り・影・光彩・カラーオーバーレイを保つようになりました。書き出した PSD の影が上下逆になる問題も直しました。
+- キャンバスの端に届く影や光彩が外へはみ出さなくなり、書き出した ORA もキャンバスと一致します。
 - フチ、影、光彩、水彩境界が、キャンバスと書き出した画像でまったく同じ見た目になりました。
 - 素材パックから入れたブラシが筆圧と紙目の設定を保ちます。
 - 2 本指のピンチは、本当に素早くつまんだときだけ画面に合わせます。

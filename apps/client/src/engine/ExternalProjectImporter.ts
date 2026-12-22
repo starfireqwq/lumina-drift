@@ -9,6 +9,7 @@ import agPsd, {
 import { psdToLuminaAdjustment } from './psdAdjustmentMapping';
 import { renderPsdPreviewDataUrl } from './psdTileDecoder';
 import { mapPsdLayerColorToHex } from './psdTileExporter';
+import { readPsdEffects } from './psdLayerEffects';
 import { projectIoWorkerClient } from './projectIoWorkerClient';
 import {
   clampDpi, tidyLayerModels,
@@ -158,6 +159,8 @@ export async function unpackPsdProject(
   /** Photoshop adjustment layers that were left out / only partly converted ("name（type）") */
   const importNotes: string[] = [];
   const partialNotes: string[] = [];
+  const effectNotes: string[] = [];
+  const globalAngle = psd.imageResources?.globalAngle;
 
   const addTileProvider = (
     id: string,
@@ -229,6 +232,9 @@ export async function unpackPsdProject(
       const opacity = typeof node.opacity === 'number' ? node.opacity : 1;
       const blendMode = mapPsdBlendMode(node.blendMode);
       const paletteColor = mapPsdLayerColorToHex(node.layerColor ?? (node as { color?: string }).color);
+      const { effects, partial: effectsPartial } = readPsdEffects(node.effects, { scale, globalAngle });
+      if (effectsPartial) effectNotes.push(node.name || id);
+      const meta = { ...(paletteColor ? { paletteColor } : {}), ...(effects ? { effects } : {}) };
 
       if (isGroup) {
         // Emit children before the group (Lumina ascending order: group sits right above its children)
@@ -242,7 +248,7 @@ export async function unpackPsdProject(
             parentId,
             name: node.name || `圖層組 ${seq}`,
             layerType: 'group',
-            ...(paletteColor ? { meta: { paletteColor } } : {}),
+            meta,
             blendMode,
             opacity,
             isVisible: !node.hidden,
@@ -292,7 +298,7 @@ export async function unpackPsdProject(
             parentId,
             name: node.name || `圖層 ${seq}`,
             layerType: 'raster',
-            ...(paletteColor ? { meta: { paletteColor } } : {}),
+            meta,
             blendMode,
             opacity,
             isVisible: !node.hidden,
@@ -404,7 +410,8 @@ export async function unpackPsdProject(
     layerTileProviders,
     vectorStrokes: {},
     previewDataUrl,
-    ...(importNotes.length || partialNotes.length ? { adjustmentNotes: { skipped: importNotes, partial: partialNotes } } : {}),
+    ...(importNotes.length || partialNotes.length || effectNotes.length
+      ? { adjustmentNotes: { skipped: importNotes, partial: partialNotes, effects: effectNotes } } : {}),
     // Never bind .psd path as .lumina autosave target
     filePath: filePath && /\.psd$/i.test(filePath) ? filePath : undefined,
   };
