@@ -1,10 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
 import type { FolderAccessRequest, LayerModel } from '@atelier/shared';
+import { mayUseP2PFolder } from '../../engine/p2p/p2pLayerAcl';
 import { ApiService } from '../../services/api';
 import { OfflineSessionStore } from '../../services/offlineStore';
 
-export function useFolderAccess(canvasId: string | null, userId: string | undefined, enabled: boolean) {
-  const scope = enabled && canvasId && userId && !OfflineSessionStore.isOfflineCanvas(canvasId)
+/** `roomUserId`: who this painter is in the direct room this canvas is in; not the id of their account */
+export function useFolderAccess(canvasId: string | null, userId: string | undefined, enabled: boolean, roomUserId: string | null = null) {
+  const solo = Boolean(canvasId && OfflineSessionStore.isOfflineCanvas(canvasId));
+  const scope = enabled && canvasId && userId && !solo
     ? `${ApiService.getServerOrigin()}|${canvasId}|${userId}` : null;
   const [result, setResult] = useState<{ scope: string; requests: FolderAccessRequest[] }>();
   const scopeRef = useRef(scope);
@@ -34,10 +37,10 @@ export function useFolderAccess(canvasId: string | null, userId: string | undefi
   }, [scope, canvasId]);
 
   const requests = scope && result?.scope === scope ? result.requests : [];
-  const canAdd = (folder: LayerModel) => Boolean(userId && !folder.isLocked && (
+  const canAdd = (folder: LayerModel) => (roomUserId ? mayUseP2PFolder(folder, roomUserId) : solo ? !folder.isLocked : Boolean(userId && !folder.isLocked && (
     folder.ownerId === userId || requests.some((request) => request.folderId === folder.id &&
       request.requesterId === userId && request.ownerId === folder.ownerId && request.status === 'approved')
-  ));
+  )));
 
   const update = async (folderId: string, decision?: { requesterId: string; approved: boolean }) => {
     if (!scope || !canvasId || updating.current) return;

@@ -1,4 +1,5 @@
 import type { LayerModel } from '@atelier/shared';
+import { LOCAL_ARTIST_USER_ID } from '../../utils/roomJoinGuard';
 import type { P2PUpdateLayerRequest } from './p2pStarProtocol';
 
 /**
@@ -21,6 +22,13 @@ export function aclSubject(layers: LayerModel[], layer: LayerModel): LayerModel 
 export function ownedByOther(layer: LayerModel, userId: string): boolean {
   return !layer.isPublic && Boolean(layer.ownerId) && layer.ownerId !== userId;
 }
+
+/** Did `userId` make this layer? The host also made what was on the canvas before the room opened */
+export const madeInRoomBy = (layer: Pick<LayerModel, 'ownerId'>, userId: string, isHost: boolean): boolean =>
+  layer.ownerId === userId || (isHost && (!layer.ownerId || layer.ownerId === LOCAL_ARTIST_USER_ID));
+
+/** May `userId` put layers into this folder? In a direct room what nobody claimed is everyone's */
+export const mayUseP2PFolder = (folder: LayerModel, userId: string): boolean => !folder.isLocked && !ownedByOther(folder, userId);
 
 /** May `userId` paint tiles on this layer? */
 export function canP2PPaintLayer(layers: LayerModel[], layerId: string, userId: string): P2PLayerCheck {

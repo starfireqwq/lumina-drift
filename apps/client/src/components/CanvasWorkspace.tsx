@@ -182,6 +182,7 @@ import { useCanvasImageDropTarget } from './workspace/useCanvasImageDropTarget';
 import { useWorkspaceTextLayers } from './workspace/useWorkspaceTextLayers';
 import { useWorkspaceAlign, useWorkspaceAlignTargets } from './workspace/useWorkspaceAlign';
 import { useTimelineClipOps } from './workspace/useTimelineClipOps';
+import { aclSubject, madeInRoomBy, ownedByOther } from '../engine/p2p/p2pLayerAcl';
 import { noteRender } from './workspace/renderProbe';
 import { createWorkspaceKeyboardHandlers } from './workspace/useWorkspaceKeyboardShortcuts';
 import {
@@ -1882,8 +1883,11 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   // Every animation folder is a track (top of the layer list first). The edited one holds the
   // active layer, else it is the last one edited, else the first.
   const lastAnimFolderRef = useRef<string | null>(null);
+  // In a direct room this painter goes by another id than their account
+  const madeByMe = (l: LayerModel) => (isP2PRoomActive
+    ? madeInRoomBy(l, p2pStarSession.getLocalUserId(), p2pRoom.role === 'host') : isOffline || l.ownerId === user?.id);
   const animFolders = shotLayers.filter((layer) =>
-    isAnimationFolder(layer) && (folderAccess.canAdd(layer) || layer.ownerId === user?.id || layer.meta?.animation?.shared === true)
+    isAnimationFolder(layer) && (folderAccess.canAdd(layer) || madeByMe(layer) || layer.meta?.animation?.shared === true)
   ).sort((a, b) => b.sortOrder - a.sortOrder);
   const activeAnimFolderId = activeLayer?.meta?.animation ? activeLayer.id : (activeLayer && celOfLayer(layers, activeLayer.id)?.folderId) ?? null;
   const animFolder = animFolders.find((f) => f.id === (activeAnimFolderId ?? lastAnimFolderRef.current)) ?? animFolders[0] ?? null;
@@ -8372,7 +8376,9 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   };
 
   // ---------- Layer structure: merge down, group ----------
-  const canManageLayer = (l: LayerModel) => isOffline || (!isGuest && !isCanvasViewer && l.ownerId === user?.id);
+  const canManageLayer = (l: LayerModel) => (isP2PRoomActive
+    ? p2pRoom.role === 'host' || !ownedByOther(aclSubject(layersRef.current, l), p2pStarSession.getLocalUserId())
+    : isOffline || (!isGuest && !isCanvasViewer && l.ownerId === user?.id));
   const canManageLayerRef = useRef(canManageLayer);
   canManageLayerRef.current = canManageLayer;
   // Merging never takes in someone else's layer: in a P2P room the layer must also be claimed by this artist
@@ -9247,7 +9253,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     t,
     onCreateLayer,
     onUpdateLayerProps: updateLayerPropsFromPanel,
-    isMine: (l) => (p2pLayerAcl ? l.ownerId === p2pLayerAcl.myUserId : isOffline || l.ownerId === user?.id),
+    isMine: madeByMe,
     waitForLayerItem,
     stampImportedImage,
     replace3DPicture,

@@ -288,7 +288,8 @@ const AppContent: React.FC = () => {
     roomTimer,
     roomPoll,
   } = useSocket();
-  const folderAccess = useFolderAccess(activeCanvasId, user?.id, !isGuest && !authLoading);
+  const folderAccess = useFolderAccess(activeCanvasId, user?.id, !isGuest && !authLoading,
+    p2pRoom.active && p2pRoom.canvasId === activeCanvasId ? p2pStarSession.getLocalUserId() : null);
 
   // Connection & Host Mode Gateway Portal
   const [showGateway, setShowGateway] = useState<boolean>(() => {
