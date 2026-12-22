@@ -627,9 +627,16 @@ export class LayerManager {
   private normalPreviewState: NormalPreviewState | null = null;
   private normalPreviewActiveLayerId: string | null = null;
   private normalPreviewFilter: TangentNormal25DFilter | null = null;
+  private normalPreviewKey = '';
 
   public setNormalLightingPreview(state: NormalPreviewState | null, activeLayerId: string | null): void {
-    this.normalPreviewState = state && state.enabled ? state : null;
+    const next = state && state.enabled ? state : null;
+    // Called on every redraw of the interface: without a change the layers must stay as they are, or
+    // caches are thrown away and a merge under way believes the picture has changed
+    const key = next ? JSON.stringify([activeLayerId, next]) : '';
+    if (key === this.normalPreviewKey) return;
+    this.normalPreviewKey = key;
+    this.normalPreviewState = next;
     this.normalPreviewActiveLayerId = activeLayerId;
     if (this.normalPreviewState) {
       if (!this.normalPreviewFilter) {
@@ -5729,65 +5736,97 @@ export class LayerManager {
     const budget = (this.deviceProfile.isConstrained ? 96 : 384) * 1048576;
     this.refreshGroupSamples();
     this.updateAdjustmentScopes(true);
-    const target = RenderTexture.create({ width: TS, height: TS, resolution: 1 });
+    // Large blocks: drawing and reading back tile by tile takes a minute on a large canvas
+    const across = Math.max(1, Math.floor(Math.min(this.deviceProfile.isConstrained ? 1024 : 2048, this.maxTextureSize) / TS));
+    const blocks = new Map<string, TileCoord[]>();
+    for (const coord of needsAll ? allCoords : occupied.values()) {
+      const key = keyOf(Math.floor(coord.col / across), Math.floor(coord.row / across));
+      const block = blocks.get(key);
+      if (block) block.push(coord);
+      else blocks.set(key, [coord]);
+    }
+    const targets: RenderTexture[] = [];
     this.pendingReadCount++;
     try {
-      for (const { col, row } of needsAll ? allCoords : occupied.values()) {
+      let busySince = performance.now();
+      for (const coords of blocks.values()) {
         if (!current()) return null;
-        const rect = this.clipCompositeRect({ x: col * TS, y: row * TS, w: TS, h: TS });
+        const left = Math.min(...coords.map(({ col }) => col)), top = Math.min(...coords.map(({ row }) => row));
+        const rect = this.clipCompositeRect({ x: left * TS, y: top * TS,
+          w: (Math.max(...coords.map(({ col }) => col)) + 1 - left) * TS, h: (Math.max(...coords.map(({ row }) => row)) + 1 - top) * TS });
         if (!rect.w || !rect.h) continue;
-        if (target.width !== rect.w || target.height !== rect.h) target.resize(rect.w, rect.h);
-        const readCut = async (draw: (render: () => void) => void, includePaper = false) => {
+        const strips: Rect[] = [];
+        for (let y = 0; y < rect.h; y += TS) strips.push({ x: 0, y, w: rect.w, h: Math.min(TS, rect.h - y) });
+        // Each cut has its own texture, so all of a block's reads can be under way together
+        const readCut = async (slot: number, draw: (render: () => void) => void, includePaper = false): Promise<Uint8Array[]> => {
+          const target = targets[slot] ??= RenderTexture.create({ width: rect.w, height: rect.h, resolution: 1 });
+          if (target.width !== rect.w || target.height !== rect.h) target.resize(rect.w, rect.h);
           this.renderCompositeChunk(target, rect, includePaper, undefined, true, draw);
-          const local = { x: 0, y: 0, w: rect.w, h: rect.h };
-          return this.reader ? (await this.reader(target, [local]))[0] : this.read(target, 0, 0, rect.w, rect.h);
+          return this.reader ? this.reader(target, strips) : strips.map((strip) => this.read(target, strip.x, strip.y, strip.w, strip.h));
         };
-        let pixels: Uint8Array | null;
-        if (preserveTargetGroupBlend) {
+        const [desired, backdrop, preferred, onPaper, paperBackdrop] = await Promise.all(preserveTargetGroupBlend
           // Single group with its own blend mode: flatten its children (keeping masks/effects/opacity)
           // and apply the group's blend mode onto the newly created raster layer.
-          const groupOwn = await readCut(ownCut);
-          if (!current() || groupOwn.length !== rect.w * rect.h * 4) return null;
-          pixels = opacity >= 0.999 ? groupOwn : solveLayerMergePixels(groupOwn, new Uint8Array(groupOwn.length), opacity) ?? groupOwn;
-        } else {
-          const desired = await readCut(originalCut);
-          if (!current() || desired.length !== rect.w * rect.h * 4) return null;
-          const backdrop = hasBackdrop ? await readCut(backdropCut) : new Uint8Array(desired.length);
-          if (!current()) return null;
-          const preferred = selectedCut && hasBackdrop ? await readCut(selectedCut) : undefined;
-          if (!current()) return null;
-          pixels = solveLayerMergePixels(desired, backdrop, opacity, preferred);
-          if (usePaper) {
-            // A non-normal blend can see the paper. Keep the transparent raster where it also
-            // reproduces the displayed color, and bake the paper-dependent contribution elsewhere.
-            const onPaper = await readCut(originalCut, true);
-            if (!current() || onPaper.length !== desired.length) return null;
-            const paperBackdrop = await readCut(backdropCut, true);
+          ? [readCut(0, ownCut)]
+          : [
+            readCut(0, originalCut),
+            hasBackdrop ? readCut(1, backdropCut) : undefined,
+            selectedCut && hasBackdrop ? readCut(2, selectedCut) : undefined,
+            usePaper ? readCut(3, originalCut, true) : undefined,
+            usePaper ? readCut(4, backdropCut, true) : undefined,
+          ]);
+        if (!current()) return null;
+        if ([desired, backdrop, preferred, onPaper, paperBackdrop].some((read) =>
+          read && (read.length !== strips.length || read.some((data, index) => data.length !== rect.w * strips[index].h * 4)))) return null;
+        let own = preferred;
+        for (const { col, row } of coords) {
+          const w = Math.min(TS, this.canvasWidth - col * TS), h = Math.min(TS, this.canvasHeight - row * TS);
+          if (w <= 0 || h <= 0) continue;
+          const tileOf = (read: Uint8Array[]): Uint8Array => {
+            const strip = read[row - top], start = (col - left) * TS * 4;
+            const out = new Uint8Array(w * h * 4);
+            for (let y = 0; y < h; y++) out.set(strip.subarray(y * rect.w * 4 + start, y * rect.w * 4 + start + w * 4), y * w * 4);
+            return out;
+          };
+          let pixels: Uint8Array | null;
+          const wanted = tileOf(desired!);
+          if (preserveTargetGroupBlend) {
+            pixels = opacity >= 0.999 ? wanted : solveLayerMergePixels(wanted, new Uint8Array(wanted.length), opacity) ?? wanted;
+          } else {
+            pixels = solveLayerMergePixels(wanted, backdrop ? tileOf(backdrop) : new Uint8Array(wanted.length), opacity, preferred && tileOf(preferred));
+            if (onPaper && paperBackdrop) {
+              // A non-normal blend can see the paper. Keep the transparent raster where it also
+              // reproduces the displayed color, and bake the paper-dependent contribution elsewhere.
+              const effective = pixels && opacity !== 1 ? pixels.map((value) => Math.round(value * opacity)) : pixels;
+              pixels = solveLayerMergePixels(tileOf(onPaper), tileOf(paperBackdrop), opacity, effective ?? undefined);
+            }
+            if (!pixels) {
+              // When non-normal blend modes or 8-bit rounding cannot be algebraically inverted against
+              // the backdrop as a single normal-blend raster, fall back to flattening the selected
+              // layers/groups directly together instead of blocking the user from merging.
+              own ??= await readCut(2, ownCut);
+              if (!current() || own.length !== strips.length || own.some((data, index) => data.length !== rect.w * strips[index].h * 4)) return null;
+              pixels = tileOf(own);
+            }
+          }
+          if (!isEmpty(pixels)) {
+            const packed = compressTileBuffer(pixels, 'lz4');
+            bytes += packed.data.byteLength;
+            if (bytes > budget) return null;
+            tiles.push({ col, row, width: w, height: h, ...packed, byteLength: packed.data.byteLength });
+          }
+          // Leave time for the screen
+          if (performance.now() - busySince > 12) {
+            await new Promise<void>((resolve) => setTimeout(resolve, 0));
             if (!current()) return null;
-            const effective = pixels && opacity !== 1 ? pixels.map((value) => Math.round(value * opacity)) : pixels;
-            pixels = solveLayerMergePixels(onPaper, paperBackdrop, opacity, effective ?? undefined);
+            busySince = performance.now();
           }
-          if (!pixels) {
-            // When non-normal blend modes or 8-bit rounding cannot be algebraically inverted against
-            // the backdrop as a single normal-blend raster, fall back to flattening the selected
-            // layers/groups directly together instead of blocking the user from merging.
-            const ownPixels = preferred ?? await readCut(ownCut);
-            if (!current() || ownPixels.length !== desired.length) return null;
-            pixels = ownPixels;
-          }
-        }
-        if (!pixels) return null;
-        if (!isEmpty(pixels)) {
-          const packed = compressTileBuffer(pixels, 'lz4');
-          bytes += packed.data.byteLength;
-          if (bytes > budget) return null;
-          tiles.push({ col, row, width: rect.w, height: rect.h, ...packed, byteLength: packed.data.byteLength });
         }
       }
       return tiles;
     } finally {
       this.pendingReadCount = Math.max(0, this.pendingReadCount - 1);
-      if (!this.isContextLost()) target.destroy(true);
+      if (!this.isContextLost()) for (const target of targets) target?.destroy(true);
     }
   }
 
