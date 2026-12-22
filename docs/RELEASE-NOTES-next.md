@@ -1,0 +1,151 @@
+# Lumina Drift 下次更新介紹（草稿）
+
+> 版本號與下載表在發佈時補上。[繁體中文](#繁體中文) · [简体中文](#简体中文) · [English](#english) · [日本語](#日本語)
+
+## 繁體中文
+
+### 1. 介面照你的方式擺
+- **任何面板都能懸浮**：手機、口袋、平板與專業模式都可以把面板拉出來變成視窗，收起來就是懸浮球，子視圖和導覽器也一樣。
+- **圖層屬性有自己的視窗**：預設開在圖層旁邊。描邊、網點、濾鏡同時開啟時會依序疊加；資料夾描邊可選整組外框或每層各描一次。
+- **筆刷鈕直接彈出筆刷清單**：手機作畫時點一下就能換筆刷，液化也放進預設的快捷工具。
+- **透明度滑桿顯示目前顏色**，口袋模式與平板極簡也能直接打開偏好設定。
+
+### 2. 自訂主題與背景圖片
+- 從明暗、色調和強調色調出自己的主題，搭配六種介面質感。
+- **匯入圖片當背景**：拖曳調整位置，再調縮放、模糊與淡化，也能用圖片裡的顏色當介面配色。圖片只留在自己的裝置，不會進到作品裡。
+
+### 3. 用順手的方式操作
+- **自訂快捷鍵**：在偏好設定重新綁定按鍵，快捷鍵面板也能放自己的工作流按鈕。
+- **遊戲手把當快捷鍵**：按鍵可對應動作，按住換層鍵再多一組；搖桿可開四方向選單，或轉圈調整筆刷大小。
+- **右鍵輪盤**：電腦按右鍵、手機長按就打開，外圈 6 到 12 格都能自訂，並預覽筆刷筆跡。
+- **手寫筆按鍵**：Android 手寫筆的側鍵、雙按與筆尾可以指定動作，支援的筆還能用筆桿旋轉控制筆刷。
+
+### 4. 筆刷
+- 收尖更細更穩，線條中段不再忽粗忽細；自動收尾改成需要時才開。
+- 防手震在各種縮放下手感一致，壓力平滑可單獨調整。
+- 筆刷最大放寬到 2000 px。
+- 停筆變形會保留原本粗細、可以復原，並認得愛心和星星。
+
+### 5. 燙金與彩光
+- 任何顏色都能做成有皺褶反光的燙金，銀、白、黑也能帶彩虹光澤。
+- 3D 模型同樣能燙金，光澤會隨視角流動。
+
+### 6. 3D
+- 全新的人物、手部與道具模型，影子邊緣更平滑，手機上可以用手指操控。
+- **幫 3D 模型上色**：直接畫在模型上、畫在展開的貼圖上，或從畫布畫過去；也能貼圖片、圈選範圍換材質。
+
+### 7. 更穩定
+- 畫布快照改為壓縮保存，大畫布不再占用大量記憶體。
+- 素材包安裝筆刷時會保留壓力與紙紋設定。
+- 雙指快速捏合只在真正快捏時才會縮放到符合畫面。
+
+## 简体中文
+
+### 1. 界面照你的方式摆
+- **任何面板都能悬浮**：手机、口袋、平板与专业模式都可以把面板拉出来变成窗口，收起来就是悬浮球，子视图和导航器也一样。
+- **图层属性有自己的窗口**：默认开在图层旁边。描边、网点、滤镜同时开启时会依次叠加；文件夹描边可选整组外框或每层各描一次。
+- **笔刷按钮直接弹出笔刷列表**：手机作画时点一下就能换笔刷，液化也放进默认的快捷工具。
+- **不透明度滑块显示当前颜色**，口袋模式与平板极简也能直接打开偏好设置。
+
+### 2. 自定义主题与背景图片
+- 从明暗、色调和强调色调出自己的主题，搭配六种界面质感。
+- **导入图片当背景**：拖动调整位置，再调缩放、模糊与淡化，也能用图片里的颜色当界面配色。图片只留在自己的设备，不会进到作品里。
+
+### 3. 用顺手的方式操作
+- **自定义快捷键**：在偏好设置重新绑定按键，快捷键面板也能放自己的工作流按钮。
+- **游戏手柄当快捷键**：按键可对应动作，按住换层键再多一组；摇杆可打开四方向菜单，或转圈调整笔刷大小。
+- **右键轮盘**：电脑按右键、手机长按就打开，外圈 6 到 12 格都能自定义，并预览笔刷笔迹。
+- **手写笔按键**：Android 手写笔的侧键、双击与笔尾可以指定动作，支持的笔还能用笔杆旋转控制笔刷。
+
+### 4. 笔刷
+- 收尖更细更稳，线条中段不再忽粗忽细；自动收尾改成需要时才开。
+- 防抖在各种缩放下手感一致，压力平滑可单独调整。
+- 笔刷最大放宽到 2000 px。
+- 停笔变形会保留原本粗细、可以撤销，并认得爱心和星星。
+
+### 5. 烫金与彩光
+- 任何颜色都能做成有褶皱反光的烫金，银、白、黑也能带彩虹光泽。
+- 3D 模型同样能烫金，光泽会随视角流动。
+
+### 6. 3D
+- 全新的人物、手部与道具模型，影子边缘更平滑，手机上可以用手指操控。
+- **给 3D 模型上色**：直接画在模型上、画在展开的贴图上，或从画布画过去；也能贴图片、圈选范围换材质。
+
+### 7. 更稳定
+- 画布快照改为压缩保存，大画布不再占用大量内存。
+- 素材包安装笔刷时会保留压力与纸纹设置。
+- 双指快速捏合只在真正快捏时才会缩放到适合屏幕。
+
+## English
+
+### 1. Arrange the interface your way
+- **Float any panel**: in the phone, pocket, tablet and professional layouts, pull a panel out into its own window or shrink it to a floating ball. The sub view and navigator do this too.
+- **Layer properties in their own window**, next to the layers by default. Borders, tones and filters now add up in order, and a folder border can follow the whole group or each layer.
+- **The brush button opens a brush list**, so changing brushes on a phone takes one tap. Liquify is now among the default quick tools.
+- **Opacity sliders show the current colour**, and preferences can be opened from the pocket and tablet minimal layouts.
+
+### 2. Your own theme and background picture
+- Mix a theme from brightness, tint and accent, with six interface finishes.
+- **Import a picture as the background**: drag it into place, adjust zoom, blur and fade, or take the interface colours from it. It stays on your device and never becomes part of the artwork.
+
+### 3. Work with the controls you like
+- **Custom shortcuts**: rebind keys in preferences, and add your own workflow buttons to the shortcut panel.
+- **Gamepad as shortcuts**: map buttons to actions, hold one button for a second set, and use the sticks for a four-way menu or to change brush size by circling.
+- **Right-click wheel**: right-click on a computer or long-press on a phone. All 6 to 12 outer slots can be changed and show brush previews.
+- **Pen buttons**: assign actions to the side buttons, double press and tail of an Android pen. Pens that report barrel rotation can turn the brush.
+
+### 4. Brushes
+- Finer, steadier tapers, with no more thick and thin patches mid-stroke. Automatic endings are now opt-in.
+- The stabilizer feels the same at every zoom, and pressure smoothing has its own setting.
+- Brushes go up to 2000 px.
+- Hold-to-shape keeps the width you drew, can be undone, and recognises hearts and stars.
+
+### 5. Foil and rainbow shine
+- Turn any colour into crinkled foil. Silver, white and black can carry a rainbow shine.
+- 3D models can wear foil too, and its shine moves with the view.
+
+### 6. 3D
+- New character, hand and prop models, smoother shadow edges, and finger control on phones.
+- **Paint 3D models**: directly on the model, on its flat map, or from the canvas. Paste pictures, or circle an area and change its material.
+
+### 7. More dependable
+- Canvas snapshots are stored compressed, so large canvases no longer use so much memory.
+- Brushes installed from asset packs keep their pressure and paper settings.
+- A two-finger pinch only fits the canvas to the screen when it really is a quick snap.
+
+## 日本語
+
+### 1. 画面を自分好みに配置
+- **どのパネルもフローティング可能**：スマホ、ポケット、タブレット、プロの各モードでパネルを引き出してウィンドウにでき、たたむとフローティングボールになります。サブビューとナビゲーターも同じです。
+- **レイヤープロパティが独立したウィンドウに**：初期位置はレイヤーの隣です。境界線、トーン、フィルターは順番に重なり、フォルダーの境界線はグループ全体かレイヤーごとかを選べます。
+- **ブラシボタンからブラシ一覧を表示**：スマホでもワンタップで持ち替えられます。ゆがみも標準のクイックツールに入りました。
+- **不透明度スライダーに現在の色を表示**。ポケットとタブレットミニマルからも環境設定を開けます。
+
+### 2. カスタムテーマと背景画像
+- 明暗、色合い、アクセント色から自分のテーマを作り、6 種類の質感と組み合わせられます。
+- **画像を背景に**：ドラッグで位置を決め、拡大、ぼかし、淡さを調整できます。画像の色を画面の配色に使うこともできます。画像は端末内だけに保存され、作品には入りません。
+
+### 3. 使いやすい操作方法で
+- **ショートカットのカスタマイズ**：環境設定でキーを割り当て直せます。ショートカットパネルには自分のワークフローボタンも置けます。
+- **ゲームパッドをショートカットに**：ボタンに操作を割り当て、切り替えボタンを押している間は別の組を使えます。スティックは 4 方向メニューや、回してブラシサイズを変える操作に使えます。
+- **右クリックホイール**：パソコンは右クリック、スマホは長押しで開きます。外周の 6〜12 枠を自由に設定でき、ブラシの描き味も表示されます。
+- **ペンのボタン**：Android のペンのサイドボタン、2 回押し、ペン尻に操作を割り当てられます。対応するペンでは軸の回転でブラシを操作できます。
+
+### 4. ブラシ
+- 入り抜きがより細く安定し、線の途中で太さが乱れなくなりました。自動の抜きは必要なときだけ有効にできます。
+- 手ぶれ補正の感触がどの表示倍率でも同じになり、筆圧のなめらかさを個別に調整できます。
+- ブラシサイズの上限が 2000 px になりました。
+- 図形補正は描いた太さを保ち、取り消しができ、ハートと星も認識します。
+
+### 5. 箔と虹色の輝き
+- どの色でも、しわのある箔にできます。銀、白、黒には虹色の輝きも加えられます。
+- 3D モデルも箔にでき、輝きは視点に合わせて動きます。
+
+### 6. 3D
+- 人物、手、小物のモデルを一新し、影の縁もなめらかになりました。スマホでは指で操作できます。
+- **3D モデルに着色**：モデルの上、展開図の上、キャンバスのどこからでも描けます。画像を貼ったり、囲んだ範囲の素材を変えたりもできます。
+
+### 7. 安定性
+- キャンバスのスナップショットを圧縮して保存し、大きなキャンバスでもメモリを使いすぎなくなりました。
+- 素材パックから入れたブラシが筆圧と紙目の設定を保ちます。
+- 2 本指のピンチは、本当に素早くつまんだときだけ画面に合わせます。
