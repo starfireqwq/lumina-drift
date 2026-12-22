@@ -134,6 +134,7 @@ import type { LayerAdjustment } from '../adjustment/adjustment-layer';
 import type { AdjustmentKey } from '../adjustment/adjustment-keys';
 import type { LayerRulerMeta } from '../ruler/layer-ruler';
 import type { LiveLayerMeta } from '../live/live-layer';
+import type { CelSpacing } from '../animation/spacing';
 
 export type CelMark = 'key' | 'inbetween';
 
@@ -169,6 +170,8 @@ export interface LayerMeta {
     note?: string;
     gapBefore?: number;
     clipBreak?: boolean;
+    /** On a key drawing: how the in-betweens up to the next key are spaced (animation/spacing.ts) */
+    spacing?: CelSpacing;
   };
   /** Non-destructive keyframe transform track (supports interpolation & joint pivot) */
   keyframes?: TransformKeyframe[];

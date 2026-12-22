@@ -4932,6 +4932,31 @@ export const jaJP: Translations = {
     },
   },
 
+  spacingChart: {
+    title: "ツメ指示",
+    tooltip: "2枚の原画のあいだに入れる中割りの枚数と、どちらに寄せるかを決めます",
+    drawing: "中割り",
+    even: "均等",
+    slowOut: "先ツメ",
+    slowIn: "後ツメ",
+    slowBoth: "両ツメ",
+    count: "枚数",
+    fewer: "1枚減らす",
+    more: "1枚増やす",
+    hold: "1枚のコマ数",
+    sameLength: "長さを維持",
+    showPath: "キャンバスに位置を表示",
+    apply: "適用",
+    result: "{add}枚追加、{keep}枚はそのまま、全{total}コマ。",
+    longer: "後ろは{n}コマ遅くなります。",
+    shorter: "後ろは{n}コマ早くなります。",
+    tooFew: "すでに{n}枚描いてあるため、これより減らせません。",
+    pickKeys: "タイムラインで原画を2枚選ぶか、再生ヘッドを2枚の原画のあいだに置いてください。",
+    notYours: "最初の原画はほかの人のものです。この部分はその人だけが変更できます。",
+    notShared: "このアニメーションフォルダーは共有されていないため、作成者だけが追加できます。",
+    othersCel: "あいだにほかの人の絵があり、そのコマ数が変わってしまいます。枚数かコマ数を変えてください。",
+  },
+
   animPro: {
     ramProxyHelp: {
       title: 'RAMプレビュー（再生キャッシュ）',

@@ -183,6 +183,9 @@ import { useWorkspaceTextLayers } from './workspace/useWorkspaceTextLayers';
 import { useWorkspaceAlign, useWorkspaceAlignTargets } from './workspace/useWorkspaceAlign';
 import { useTimelineClipOps } from './workspace/useTimelineClipOps';
 import { aclSubject, madeInRoomBy, ownedByOther } from '../engine/p2p/p2pLayerAcl';
+import { useCelSpacing } from './workspace/useCelSpacing';
+import { spacingChart, useSpacingChart } from './workspace/spacingChartStore';
+import { SpacingPathOverlay } from './SpacingPathOverlay';
 import { noteRender } from './workspace/renderProbe';
 import { createWorkspaceKeyboardHandlers } from './workspace/useWorkspaceKeyboardShortcuts';
 import {
@@ -527,6 +530,7 @@ const ReferenceViewportHUD = lazy(() => import('./ReferenceViewportHUD').then((m
 const TransformOverlay = lazy(() => import('./TransformOverlay').then((m) => ({ default: m.TransformOverlay })));
 const KeyframeTransformOverlay = lazy(() => import('./KeyframeTransformOverlay').then((m) => ({ default: m.KeyframeTransformOverlay })));
 const QuickShapeEditOverlay = lazy(() => import('./QuickShapeEditOverlay').then((m) => ({ default: m.QuickShapeEditOverlay })));
+const SpacingChartWindow = lazy(() => import('./SpacingChartWindow').then((m) => ({ default: m.SpacingChartWindow })));
 const KeyframeMotionPathOverlay = lazy(() => import('./KeyframeMotionPathOverlay').then((m) => ({ default: m.KeyframeMotionPathOverlay })));
 const MeshWarpOverlay = lazy(() => import('./MeshWarpOverlay').then((m) => ({ default: m.MeshWarpOverlay })));
 const LayerGradientHandlesOverlay = lazy(() => import('./LayerGradientHandlesOverlay').then((m) => ({ default: m.LayerGradientHandlesOverlay })));
@@ -1190,6 +1194,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   const [audioWindowOpen, setAudioWindowOpen] = useState(false);
   const [storyboardOpen, setStoryboardOpen] = useState(false);
   const [xsheetOpen, setXsheetOpen] = useState(false);
+  const spacingOpen = useSpacingChart().open !== null;
   const [storyboardDoc, setStoryboardDoc] = useState<StoryboardDocument>(() =>
     createEmptyStoryboard(24, canvas?.title || ''),
   );
@@ -7797,6 +7802,13 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     get canManageLayer() { return canManageLayer; },
     get stampImportedImage() { return stampImportedImage; },
   });
+  const celSpacing = useCelSpacing({
+    canvas, layersRef, layerManagerRef, t, warn, canAddCel, buildNewCelMeta, mirrorPersonalCelColor, createCelLike,
+    createLayerWithUndo, deleteLayerWithUndo, asOneStep, waitForLayerModels, onUpdateLayerProps, onSelectLayer,
+    isMine: madeByMe,
+    tileSize: () => tileEngineRef.current?.tileSize ?? 256,
+    get canManageLayer() { return canManageLayer; },
+  });
   const deleteAnimationFrame = asOneStep(async () => {
     const { index, entry } = currentAnimEntry();
     const layer = entryLayer(entry?.id);
@@ -11507,6 +11519,20 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                       </Suspense>
                     )}
 
+                    {isAnimationTimelineOpen && (spacingOpen || animEntries.some((e) => e.spacing)) && (
+                      <WorkspaceAnimRuntimeConsumer>
+                        {({ animFrame, animPlaying }) => !animPlaying && (
+                          <SpacingPathOverlay
+                            folderId={animFolder?.id ?? null}
+                            entries={animEntries}
+                            currentId={animEntries[entryIndexAt(animEntries, animFrame)]?.id ?? null}
+                            canvasToScreen={(cx, cy) => (viewportRef.current ? viewportRef.current.canvasToScreen(cx, cy) : { x: cx, y: cy })}
+                            screenToCanvas={(sx, sy) => (viewportRef.current ? viewportRef.current.screenToCanvas(sx, sy) : { x: sx, y: sy })}
+                          />
+                        )}
+                      </WorkspaceAnimRuntimeConsumer>
+                    )}
+
                     {(activeMotionPath || keyframeHandlesActive || (isAnimationTimelineOpen && (lightTable.enabled || pegEdit || (cameraLayer?.isVisible && cameraLayer.meta?.camera)))) && (
                       <WorkspaceAnimRuntimeConsumer>
                         {({ animFrame, animPlaying }) => (
@@ -12080,6 +12106,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                   setAudioWindowOpen(false);
                   setXsheetOpen(false);
                   setLightCanvasDragMode(false);
+                  spacingChart.close();
                   setIsAnimationTimelineOpen(false);
                 }}
                 tracks={animTracks}
@@ -12145,6 +12172,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                 onUpdateCelMeta={updateAnimationCelMeta}
                 onUpdateLabels={setAnimationLabels}
                 onRepeatEntries={repeatAnimationEntries}
+                onOpenSpacing={(folderId, ids, currentId) => void celSpacing.open(folderId, ids, currentId)}
                 onRenameInOrder={renameAnimationCelsInOrder}
                 onJumpKeyframe={jumpAdjacentKeyframe}
                 onToggleShared={toggleAnimationShared}
@@ -12210,6 +12238,11 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                 hasAudioTracks={audioLayers.length > 0}
                 onNotify={(msg) => warn(msg, 2400)}
               />
+            </Suspense>
+          )}
+          {isAnimationTimelineOpen && spacingOpen && (
+            <Suspense fallback={null}>
+              <SpacingChartWindow tracks={animTracks} ops={celSpacing} />
             </Suspense>
           )}
           {isAnimationTimelineOpen && (cameraWindowOpen || lightWindowOpen || audioWindowOpen || xsheetOpen || playbackWindowOpen) && (

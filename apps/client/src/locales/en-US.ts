@@ -4931,6 +4931,31 @@ export const enUS: Translations = {
     },
   },
 
+  spacingChart: {
+    title: "Spacing Chart",
+    tooltip: "Set how many in-betweens go between two keys, and how close each is to either",
+    drawing: "In-between",
+    even: "Even",
+    slowOut: "Slow out",
+    slowIn: "Slow in",
+    slowBoth: "Slow both",
+    count: "Drawings",
+    fewer: "One fewer",
+    more: "One more",
+    hold: "Frames each",
+    sameLength: "Same length",
+    showPath: "Show positions on canvas",
+    apply: "Apply",
+    result: "Adds {add}, keeps {keep}, {total} frames in all.",
+    longer: "What follows moves {n} frames later.",
+    shorter: "What follows moves {n} frames earlier.",
+    tooFew: "{n} drawings are already done here, so there cannot be fewer.",
+    pickKeys: "Select two key drawings on the timeline, or put the playhead between two of them.",
+    notYours: "The first key belongs to another artist, and only they can change this part.",
+    notShared: "This animation folder is not shared, so only its owner can add drawings.",
+    othersCel: "Another artist's drawing lies between and its length would change. Pick another number of drawings or frames.",
+  },
+
   animPro: {
     ramProxyHelp: {
       title: 'RAM preview (playback cache)',

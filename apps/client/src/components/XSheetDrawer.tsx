@@ -287,6 +287,9 @@ export const XSheetDrawer: React.FC<XSheetDrawerProps> = ({
                                   ●
                                 </button>
                               )}
+                              {cell.stop !== undefined && (
+                                <span data-testid="xsheet-stop" className="font-mono text-[9px] font-normal text-neutral-400">{Math.round(cell.stop * 100)}%</span>
+                              )}
                             </span>
                           ) : cell.kind === 'blank' ? (
                             <span className="text-neutral-500">×</span>

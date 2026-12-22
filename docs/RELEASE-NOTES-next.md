@@ -107,6 +107,12 @@
 - **透寫前後頁與跨頁並排**：可以選由左往右或由右往左翻頁，也能把第 1 頁單獨當封面。
 - **匯出連號圖片**：選好頁碼，一次存成 PNG、JPG 或 WEBP。
 
+### 11. 動畫
+- **間距表**：選兩張原畫，決定中間要幾張、各靠近哪一張。有等距、慢出、慢進、慢出慢進，也能自己拖刻度，按「套用」就加好空白的中割。
+- 重新套用時，畫過的格、寫了備註的格和別人的格都會留著，只補上或拿掉空的格。
+- 畫布上的藍線標出每張中割該到的位置，兩端和中間都能拖成弧線；律表也會寫出百分比。
+- 修正直連房間裡，自己建立的動畫資料夾沒有出現在時間軸上的問題。
+
 ## 简体中文
 
 ### 1. 界面照你的方式摆
@@ -211,6 +217,12 @@
 - **共用图层**：底纸和参考线只要画一次就会出现在每一页，也可以让某一页不显示。
 - **透写前后页与跨页并排**：可以选由左往右或由右往左翻页，也能把第 1 页单独当封面。
 - **导出连号图片**：选好页码，一次存成 PNG、JPG 或 WEBP。
+
+### 11. 动画
+- **间距表**：选两张原画，决定中间要几张、各靠近哪一张。有等距、慢出、慢进、慢出慢进，也能自己拖刻度，按“应用”就加好空白的中割。
+- 重新应用时，画过的格、写了备注的格和别人的格都会留着，只补上或拿掉空的格。
+- 画布上的蓝线标出每张中割该到的位置，两端和中间都能拖成弧线；律表也会写出百分比。
+- 修正直连房间里，自己建立的动画文件夹没有出现在时间轴上的问题。
 
 ## English
 
@@ -317,6 +329,12 @@
 - **Pages before and after, and facing pages**: read left to right or right to left, with page 1 as a cover if you like.
 - **Numbered images**: pick the pages and save them together as PNG, JPG or WEBP.
 
+### 11. Animation
+- **Spacing chart**: pick two key drawings, then set how many in-betweens go between them and how close each is to either key. Choose even, slow out, slow in or both, or drag the marks yourself. Apply adds the empty in-betweens.
+- Applying again keeps every cel that has a drawing or a note, and every cel someone else made. Only empty ones are added or removed.
+- A blue line on the canvas shows where each in-between belongs, and you can bend it into an arc. The X-sheet shows the percentages.
+- Fixed: in a direct room, an animation folder you made did not appear on your timeline.
+
 ## 日本語
 
 ### 1. 画面を自分好みに配置
@@ -421,3 +439,9 @@
 - **共通レイヤー**：用紙やガイドを一度描けば全ページに表示されます。ページごとに非表示にもできます。
 - **前後のページの透かしと見開き表示**：右から左へめくる設定や、1 ページ目を表紙にする設定もできます。
 - **連番画像の書き出し**：ページを選んで PNG、JPG、WEBP でまとめて保存します。
+
+### 11. アニメーション
+- **ツメ指示**：原画を2枚選び、あいだに入れる枚数と、それぞれをどちらに寄せるかを決めます。均等・先ツメ・後ツメ・両ツメのほか、目盛りを自分で動かせます。「適用」で空の中割りが入ります。
+- もう一度適用しても、描いた絵、メモのある絵、ほかの人の絵は残ります。増減するのは空の絵だけです。
+- キャンバスの青い線が中割りの位置を示します。両端と中央を動かして弧にもできます。タイムシートにも割合が表示されます。
+- 直接接続のルームで、自分が作ったアニメーションフォルダーがタイムラインに出ない問題を修正しました。

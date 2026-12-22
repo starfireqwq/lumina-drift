@@ -4658,6 +4658,31 @@ export interface Translations {
     };
   };
 
+  spacingChart: {
+    title: string;
+    tooltip: string;
+    drawing: string;
+    even: string;
+    slowOut: string;
+    slowIn: string;
+    slowBoth: string;
+    count: string;
+    fewer: string;
+    more: string;
+    hold: string;
+    sameLength: string;
+    showPath: string;
+    apply: string;
+    result: string;
+    longer: string;
+    shorter: string;
+    tooFew: string;
+    pickKeys: string;
+    notYours: string;
+    notShared: string;
+    othersCel: string;
+  };
+
   animPro: {
     ramProxyHelp: {
       title: string;

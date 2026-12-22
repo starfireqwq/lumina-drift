@@ -4,11 +4,13 @@ import {
   evaluateAdjustmentKeys,
   Affine2D,
   CelMark,
+  CelSpacing,
   IDENTITY_AFFINE,
   TimelineLabel,
   TransformKeyframe,
   evaluateTransformKeyframes,
   multiplyAffine,
+  normalizeCelSpacing,
   transformToAffineMatrix,
 } from '@atelier/shared';
 import { loadRamProxyEnabled, saveRamProxyEnabled } from './AnimationFrameCache';
@@ -39,6 +41,8 @@ export interface CelEntry {
   mark?: CelMark;
   /** Optional short memo for this cel */
   note?: string;
+  /** On a key: the spacing chart of the in-betweens after it */
+  spacing?: CelSpacing;
   ownerId: string | null;
   isGroup: boolean;
 }
@@ -99,6 +103,8 @@ export interface XSheetCell {
   label: string;
   mark?: CelMark;
   note?: string;
+  /** An in-between's place between its keys (0 to 1), from the spacing chart */
+  stop?: number;
   isRef: boolean;
   hold: number;
 }
@@ -194,7 +200,7 @@ type AnimLayer = {
   meta?: {
     paletteColor?: string | null;
     animation?: { fps?: number; shared?: boolean; length?: number; labels?: TimelineLabel[] } | unknown;
-    cel?: { hold?: number; ref?: string; mark?: CelMark; note?: string; gapBefore?: number; clipBreak?: boolean };
+    cel?: { hold?: number; ref?: string; mark?: CelMark; note?: string; gapBefore?: number; clipBreak?: boolean; spacing?: CelSpacing };
     keyframes?: TransformKeyframe[];
     adjustment?: LayerAdjustment;
     adjustmentKeys?: AdjustmentKey[];
@@ -515,6 +521,7 @@ export function celEntriesOf(layers: AnimLayer[], folderId: string): CelEntry[] 
     const blank = cel?.ref === '' ? { blank: true } : null;
     const mark: CelMark | undefined = cel?.mark === 'key' || cel?.mark === 'inbetween' ? cel.mark : undefined;
     const note = typeof cel?.note === 'string' && cel.note.trim() ? cel.note.trim().slice(0, 120) : undefined;
+    const spacing = cel?.spacing ? normalizeCelSpacing(cel.spacing) : null;
     return {
       id: l.id,
       label: l.name ?? '',
@@ -525,10 +532,41 @@ export function celEntriesOf(layers: AnimLayer[], folderId: string): CelEntry[] 
       ...blank,
       ...(mark ? { mark } : null),
       ...(note ? { note } : null),
+      ...(spacing ? { spacing } : null),
       ownerId: l.ownerId ?? null,
       isGroup: l.layerType === 'group',
     };
   });
+}
+
+/**
+ * Two keys and what lies between. From one entry: the last key up to it and the next one (● in-betweens and
+ * blank frames are passed over); with `toId`, exactly those two. Null when there is no such pair.
+ */
+export function spacingSegment(entries: ReadonlyArray<CelEntry>, fromId: string, toId?: string): { first: CelEntry; second: CelEntry; between: CelEntry[] } | null {
+  const isKey = (e: CelEntry) => e.mark !== 'inbetween' && !e.blank;
+  let a = entries.findIndex((e) => e.id === fromId);
+  if (a < 0) return null;
+  let b = toId === undefined ? -1 : entries.findIndex((e) => e.id === toId);
+  if (toId === undefined) {
+    while (a >= 0 && !isKey(entries[a])) a--;
+    b = a < 0 ? -1 : entries.findIndex((e, i) => i > a && isKey(e));
+  } else if (b < a) [a, b] = [b, a];
+  if (a < 0 || b <= a || entries[a].blank || entries[b].blank) return null;
+  return { first: entries[a], second: entries[b], between: entries.slice(a + 1, b) };
+}
+
+/** The chart that covers this entry (a key with a chart, or an in-between after it) and its place on it */
+export function spacingOfEntry(entries: ReadonlyArray<CelEntry>, id: string | null): { firstId: string; spacing: CelSpacing; stop: number | null } | null {
+  const i = entries.findIndex((e) => e.id === id);
+  let k = i;
+  while (k >= 0 && !entries[k].spacing) {
+    if (entries[k].mark !== 'inbetween') return null;
+    k--;
+  }
+  if (k < 0) return null;
+  const spacing = entries[k].spacing!;
+  return i - k > spacing.stops.length ? null : { firstId: entries[k].id, spacing, stop: i === k ? null : spacing.stops[i - k - 1] };
 }
 
 /** The layer an entry puts on screen: itself, the cel it reuses, or nothing */
@@ -994,6 +1032,7 @@ export function buildXSheetRows(
       cursor += entry.gapBefore ?? 0;
       const start = cursor;
       const end = Math.min(safeTotal, start + entry.hold);
+      const stop = entry.mark === 'inbetween' ? spacingOfEntry(track.entries, entry.id)?.stop : null;
       for (let f = start; f < end; f++) {
         const isFirst = f === start;
         const kind: XSheetCell['kind'] = entry.blank
@@ -1010,6 +1049,7 @@ export function buildXSheetRows(
           label: isFirst ? (entry.blank ? BLANK_CEL_NAME : entry.label) : '│',
           mark: isFirst ? entry.mark : undefined,
           note: isFirst ? entry.note : undefined,
+          ...(isFirst && stop != null ? { stop } : null),
           isRef: entry.ref !== undefined && !entry.blank,
           hold: entry.hold,
         });

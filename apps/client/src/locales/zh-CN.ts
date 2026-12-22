@@ -4931,6 +4931,31 @@ export const zhCN: Translations = {
     },
   },
 
+  spacingChart: {
+    title: "间距表",
+    tooltip: "决定两张原画之间要几张中割、各靠近哪一张",
+    drawing: "中割",
+    even: "等距",
+    slowOut: "慢出",
+    slowIn: "慢进",
+    slowBoth: "慢出慢进",
+    count: "张数",
+    fewer: "少一张",
+    more: "多一张",
+    hold: "每张几格",
+    sameLength: "长度不变",
+    showPath: "画布上显示位置",
+    apply: "应用",
+    result: "加 {add} 张，沿用 {keep} 张，共 {total} 格。",
+    longer: "后面往后移 {n} 格。",
+    shorter: "后面往前移 {n} 格。",
+    tooFew: "中间已经有 {n} 张画好的，张数不能更少。",
+    pickKeys: "在时间轴选两张原画，或把播放头移到两张原画之间。",
+    notYours: "第一张原画是其他画师的，只有他能改这一段。",
+    notShared: "这个动画文件夹没有共用，只有建立者能加格。",
+    othersCel: "中间有其他画师的格，这样会改到他的停留格数。请换张数或格数。",
+  },
+
   animPro: {
     ramProxyHelp: {
       title: '播放预缓存（RAM 预览）',

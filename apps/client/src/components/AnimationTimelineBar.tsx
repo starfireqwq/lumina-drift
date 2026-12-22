@@ -34,7 +34,7 @@ import {
   type TransformKeyframe,
 } from '@atelier/shared';
 import {
-  Box, Camera, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Clapperboard, ClipboardPaste, Copy, Download, Eye, EyeOff, Film, Folder, FolderPlus, Headphones, Lamp, Smile, Link2, ListOrdered, Loader2, MessageSquare, Minus, Music, Pause, Play, Plus,
+  AlignVerticalSpaceAround, Box, Camera, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Clapperboard, ClipboardPaste, Copy, Download, Eye, EyeOff, Film, Folder, FolderPlus, Headphones, Lamp, Smile, Link2, ListOrdered, Loader2, MessageSquare, Minus, Music, Pause, Play, Plus,
   Repeat, Repeat2, Scissors, SkipBack, SkipForward, SlidersHorizontal, TableProperties, Tag, Trash2, Users, Volume2, VolumeX, X,
   ExternalLink,
 } from 'lucide-react';
@@ -208,6 +208,8 @@ interface AnimationTimelineBarProps {
   onUpdateLabels: (labels: TimelineLabel[]) => void;
   /** Repeat selected cels using ref entries (returns true if created) */
   onRepeatEntries: (folderId: string, entryIds: string[], opts: { mode: 'count' | 'toEnd'; count: number }) => Promise<boolean>;
+  /** Opens the spacing chart: for the two selected keys, or those around the cel on screen */
+  onOpenSpacing?: (folderId: string, entryIds: string[], currentId: string | null) => void;
   /** Rename cels in timeline appearance order (1, 2, 3...) */
   onRenameInOrder: (folderId: string) => void;
   /** Jump to previous (-1) or next (+1) transform keyframe */
@@ -305,7 +307,7 @@ const AnimThumbImg: React.FC<{
 
 export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.memo(({
   engine, isOpen, onClose, tracks, activeFolderId, thumbnails = EMPTY_THUMBS, subscribeThumbnails, getThumbnailsSnapshot, ownerNames, can,
-  onCreateFolder, onAddFrame, onDuplicateFrame, onReuseCel, onAddBlank, onKeyframePanelChange, onDeleteFrame, onMoveFrame, onSetHold, onUpdateCelMeta, onUpdateLabels, onRepeatEntries, onRenameInOrder, onJumpKeyframe, onToggleShared, onFpsChange,
+  onCreateFolder, onAddFrame, onDuplicateFrame, onReuseCel, onAddBlank, onKeyframePanelChange, onDeleteFrame, onMoveFrame, onSetHold, onUpdateCelMeta, onUpdateLabels, onRepeatEntries, onOpenSpacing, onRenameInOrder, onJumpKeyframe, onToggleShared, onFpsChange,
   onSelectCell, onDuplicateTrackBlank, onPlaceMouthShapes, onImportVideoFrames, onBake3DKeyframes, planExport, exportShots, planCelExport, confirmExport, onExportComposite, onPlaceEntries, onMoveTrackClip, onBatchMoveTrackClips, onTrimTrackClip, onSplitTrackClip, onMergeTrackClips, celPaletteColors, onCopyEntries, onPasteEntries, onSetEntryHold, onSetEntriesHold, ripple, onToggleRipple,
   timelineLength, lengthIsSet, onSetLength, lightTable, onUpdateLightTable,
   pegEdit = false, onPegEditChange, pegSide = 'prev', onPegSideChange,
@@ -1975,6 +1977,22 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
                 >
                   <Repeat2 className="h-3.5 w-3.5" />{t.animation.repeatCels}
                 </button>
+                {onOpenSpacing && (
+                  <button
+                    type="button"
+                    data-testid="timeline-spacing"
+                    disabled={!can.addCel || (!selection && !current)}
+                    title={t.spacingChart.tooltip}
+                    onClick={() => {
+                      const folderId = selection?.folderId ?? activeFolderId;
+                      if (!folderId) return;
+                      onOpenSpacing(folderId, selection ? [...selection.ids] : [], current?.id ?? null);
+                    }}
+                    className={iconBtn}
+                  >
+                    <AlignVerticalSpaceAround className="h-3.5 w-3.5" />{t.spacingChart.title}
+                  </button>
+                )}
                 <button
                   type="button"
                   data-testid="timeline-renumber-cels-btn"
@@ -3249,6 +3267,23 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
                 >
                   <Repeat2 className="h-3.5 w-3.5" />{t.animation.repeatCels}
                 </button>
+                {onOpenSpacing && (
+                  <button
+                    type="button"
+                    data-testid="timeline-spacing-phone"
+                    disabled={!can.addCel || (!selection && !current)}
+                    title={t.spacingChart.tooltip}
+                    onClick={() => {
+                      const folderId = selection?.folderId ?? activeFolderId;
+                      if (!folderId) return;
+                      setPhoneDrawerOpen(false);
+                      onOpenSpacing(folderId, selection ? [...selection.ids] : [], current?.id ?? null);
+                    }}
+                    className={chip(false)}
+                  >
+                    <AlignVerticalSpaceAround className="h-3.5 w-3.5" />{t.spacingChart.title}
+                  </button>
+                )}
                 <button type="button" onClick={() => { if (activeFolderId) onRenameInOrder(activeFolderId); setPhoneDrawerOpen(false); }} disabled={!activeFolderId || realCels.length === 0} className={chip(false)}>
                   <ListOrdered className="h-3.5 w-3.5" />{t.animation.renameInOrder}
                 </button>
