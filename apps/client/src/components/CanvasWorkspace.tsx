@@ -610,6 +610,7 @@ interface CanvasWorkspaceProps {
   onUpdateCanvasBgColor?: (bgColor: string) => void | Promise<void>;
   /** Small composite preview of the canvas, for the canvas switcher */
   onCanvasThumbnail?: (canvasId: string, dataUrl: string) => void;
+  onOpenSettings?: () => void;
   /** Called whenever a local edit modifies pixels/vectors on this canvas */
   onCanvasDirty?: (canvasId: string) => void;
   /** Bumped by the parent to request "open the canvas resize dialog" (menu item) */
@@ -663,6 +664,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   onCanvasResized,
   onUpdateCanvasBgColor,
   onCanvasThumbnail,
+  onOpenSettings,
   onCanvasDirty,
   resizeRequest = 0,
   importImagesRequest = null,
@@ -11471,6 +11473,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                 <QuickCapsuleBar
                   variant="tablet"
                   isPhone={isPhone}
+                  onOpenSettings={onOpenSettings}
                   containerRef={containerRef}
                   currentTool={currentTool}
                   color={brushProps.color}
@@ -11529,6 +11532,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                 onRedo={handleScopedRedo}
                 onOpenSheet={openMobileSheet}
                 onOpenMixPad={() => openMobileSheet('color')}
+                onOpenSettings={onOpenSettings}
               />
             )}
             {chrome.showSideSliders && workspaceModeState.floatingSliders.enabled && (
@@ -11551,6 +11555,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
               <QuickCapsuleBar
                 variant="desktop"
                 isPhone={isPhone}
+                onOpenSettings={onOpenSettings}
                 containerRef={containerRef}
                 currentTool={currentTool}
                 color={brushProps.color}

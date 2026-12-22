@@ -66,6 +66,7 @@ export interface QuickCapsuleHandlers {
 export interface QuickCapsuleBarProps extends QuickCapsuleHandlers {
   variant: 'tablet' | 'desktop';
   isPhone?: boolean;
+  onOpenSettings?: () => void;
   containerRef?: React.RefObject<HTMLDivElement | null>;
 }
 
@@ -98,6 +99,7 @@ const ACTION_ICONS: Record<QuickCapsuleActionId, React.ComponentType<{ className
 
 export const QuickCapsuleBar: React.FC<QuickCapsuleBarProps> = ({
   variant,
+  onOpenSettings,
   isPhone = false,
   containerRef,
   currentTool,
@@ -419,6 +421,7 @@ export const QuickCapsuleBar: React.FC<QuickCapsuleBarProps> = ({
         <DesktopMinimalCustomizer
           target={isDesktop ? 'desktop' : 'tablet'}
           isPhone={isPhone}
+          onOpenSettings={onOpenSettings}
           onClose={() => setCustomizerOpen(false)}
         />
       )}

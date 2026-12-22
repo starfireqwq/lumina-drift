@@ -3098,6 +3098,7 @@ const AppContent: React.FC = () => {
               layers={layers}
               layersLoaded={settledLayerListId === currentCanvas?.id}
               onCanvasResized={handleCanvasResized}
+              onOpenSettings={() => { setSettingsTab(undefined); setIsSettingsModalOpen(true); }}
               onCanvasThumbnail={handleCanvasThumbnail}
               onCanvasDirty={markCanvasDirty}
               resizeRequest={resizeRequest}

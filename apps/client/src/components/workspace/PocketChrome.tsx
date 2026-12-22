@@ -18,6 +18,7 @@ import {
   Tablet,
   Undo2,
   Move,
+  Settings,
   Shapes,
   Type,
   Waves,
@@ -48,6 +49,8 @@ export interface PocketChromeProps {
   onRedo: () => void;
   onOpenSheet: (id: MobilePanelDef['id']) => void;
   onOpenMixPad: () => void;
+  /** This layout hides the top bar, which is where settings are otherwise opened */
+  onOpenSettings?: () => void;
 }
 
 const POCKET_EXTRA_TOOLS: ReadonlyArray<{ id: ToolType; icon: React.ComponentType<{ className?: string }> }> = [
@@ -78,6 +81,7 @@ export const PocketChrome: React.FC<PocketChromeProps> = ({
   onRedo,
   onOpenSheet,
   onOpenMixPad,
+  onOpenSettings,
 }) => {
   const { t } = useI18n();
   const wm = t.workspaceModes;
@@ -148,9 +152,18 @@ export const PocketChrome: React.FC<PocketChromeProps> = ({
         >
           <div className="flex items-center justify-between">
             <span className="text-[11px] font-semibold text-neutral-300">{wm.pocketTools}</span>
-            <button type="button" onClick={() => setMoreOpen(false)} aria-label={t.common.close} className="rounded-lg p-1 text-neutral-400 hover:bg-white/10">
-              <X className="h-3.5 w-3.5" />
-            </button>
+            <span className="flex items-center gap-1">
+              {onOpenSettings && (
+                <button type="button" data-testid="pocket-open-settings" onClick={() => { onOpenSettings(); setMoreOpen(false); }}
+                  className="flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] text-neutral-200 hover:bg-white/10">
+                  <Settings className="h-3.5 w-3.5" aria-hidden />
+                  {t.navbar.settings}
+                </button>
+              )}
+              <button type="button" onClick={() => setMoreOpen(false)} aria-label={t.common.close} className="rounded-lg p-1 text-neutral-400 hover:bg-white/10">
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </span>
           </div>
           <div className="grid grid-cols-4 gap-1.5">
             {POCKET_EXTRA_TOOLS.map(({ id, icon: Icon }) => (

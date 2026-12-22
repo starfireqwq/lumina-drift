@@ -11,6 +11,7 @@ import {
   RotateCcw,
   Save,
   Search,
+  Settings,
   SlidersHorizontal,
   Smartphone,
   Sparkles,
@@ -95,10 +96,11 @@ export const WorkspaceModeCards: React.FC<WorkspaceModeSwitcherProps> = ({ isPho
 export interface DesktopMinimalCustomizerProps {
   target: 'desktop' | 'tablet';
   isPhone?: boolean;
+  onOpenSettings?: () => void;
   onClose: () => void;
 }
 
-export const DesktopMinimalCustomizer: React.FC<DesktopMinimalCustomizerProps> = ({ target, isPhone = false, onClose }) => {
+export const DesktopMinimalCustomizer: React.FC<DesktopMinimalCustomizerProps> = ({ target, isPhone = false, onOpenSettings, onClose }) => {
   const { t } = useI18n();
   const wm = t.workspaceModes;
   const state = useWorkspaceModeState();
@@ -137,6 +139,17 @@ export const DesktopMinimalCustomizer: React.FC<DesktopMinimalCustomizerProps> =
           <Sparkles className="h-4 w-4 text-indigo-300" aria-hidden />
           <span className="text-xs font-semibold">{wm.desktopCustomTitle}</span>
         </div>
+        {onOpenSettings && (
+          <button
+            type="button"
+            data-testid="customizer-open-settings"
+            onClick={() => { onOpenSettings(); onClose(); }}
+            className="ml-auto mr-1 flex h-7 items-center gap-1 rounded-lg px-2 text-[11px] text-neutral-200 hover:bg-white/10"
+          >
+            <Settings className="h-3.5 w-3.5" aria-hidden />
+            {t.navbar.settings}
+          </button>
+        )}
         <button
           type="button"
           onClick={onClose}
