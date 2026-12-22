@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { isAtSideEdge, touchFloatRect } from '../src/components/workspace/touchFloatStore';
+import { hasRoomForOwnPlaces, isAtSideEdge, touchFloatRect } from '../src/components/workspace/touchFloatStore';
 import { getWorkspaceModeState, resolveWorkspaceChromeVisibility } from '../src/components/workspace/workspaceModeStore';
 
 test('every touch layout can show panels pulled out of the drawer', () => {
@@ -25,6 +25,13 @@ test('a pulled-out window stays on the screen and leaves room for the canvas', (
       assert.ok(r.w * r.h < view.width * view.height * 0.45);
     }
   }
+  // Opened by the button, one after another: every title bar stays free
+  for (const view of [{ width: 360, height: 640 }, { width: 390, height: 844 }]) {
+    const tops = [0, 1, 2].map((others) => touchFloatRect(null, view, others).y);
+    assert.ok(tops[1] - tops[0] >= 40 && tops[2] - tops[1] >= 40, JSON.stringify(tops));
+  }
+  assert.equal(hasRoomForOwnPlaces({ width: 1280, height: 800 }), true);
+  assert.equal(hasRoomForOwnPlaces({ width: 390, height: 844 }), false);
   assert.equal(isAtSideEdge(10, 390), true);
   assert.equal(isAtSideEdge(200, 390), false);
 });
