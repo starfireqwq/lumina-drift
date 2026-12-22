@@ -585,7 +585,7 @@ interface Entry {
 }
 
 const signatureOf = (o: Obj3D) =>
-  `${o.kind}|${o.prop ?? ''}|${o.modelHash ?? ''}|${o.build ?? 1}|${o.mannequinPreset ?? ''}|${o.bodyShape ? JSON.stringify(o.bodyShape) : ''}`;
+  `${o.kind}|${o.prop ?? ''}${o.modelled ? '+' : ''}|${o.modelHash ?? ''}|${o.build ?? 1}|${o.mannequinPreset ?? ''}|${o.bodyShape ? JSON.stringify(o.bodyShape) : ''}`;
 
 /** Outline for smooth figures: the back faces, pushed out along the surface */
 function hullMaterial(color: THREE.Color) {
@@ -1202,13 +1202,15 @@ export class Scene3DGraph {
     if (e.figure) {
       e.root.updateMatrixWorld(true);
       e.figure.updateSkin();
+      // An animal sits and lies on the ground, whatever the pose
+      if (o.prop === 'posable_cat') e.figure.mesh.parent!.position.y = -e.figure.mesh.geometry.boundingBox!.min.y;
     }
   }
 
   private build(o: Obj3D, signature: string): Entry {
     const smoothMannequin = o.kind === 'mannequin' && (o.mannequinPreset ?? 'block_figure') !== 'block_figure';
     const smoothSurface =
-      smoothMannequin ||
+      smoothMannequin || o.modelled ||
       o.prop === 'folded_card' || o.prop === 'flat_card' || o.prop === 'plane' ||
       o.prop === 'mug' || o.prop === 'sphere' || o.prop === 'cylinder' ||
       o.prop === 'cone' || o.prop === 'capsule' || o.prop === 'torus' ||
@@ -1446,6 +1448,7 @@ export class Scene3DGraph {
         edges = new THREE.LineSegments(new THREE.EdgesGeometry(mesh.geometry, 25), this.lineMaterial);
         edges.userData.edgeOf = true;
         edges.raycast = () => {};
+        edges.renderOrder = 1; // after every depth-only body, or the far side shows through
         mesh.add(edges);
         mesh.userData.edges = edges;
       }

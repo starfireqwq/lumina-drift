@@ -73,6 +73,9 @@ export const CAT_JOINTS = [
   'catSpine', 'catNeck', 'catHead',
   'catLegFL', 'catLegFR', 'catLegBL', 'catLegBR',
   'catTail1', 'catTail2', 'catTail3',
+  // Only the modelled cat bends here; the block cat has stiff legs
+  'catShinFL', 'catShinFR', 'catShinBL', 'catShinBR',
+  'catPawFL', 'catPawFR', 'catPawBL', 'catPawBR',
 ] as const;
 export type CatJoint = typeof CAT_JOINTS[number];
 
@@ -88,6 +91,8 @@ export const PROP_KINDS = [
   'bench', 'street_lamp', 'school_desk', 'blackboard', 'cafe_counter', 'bar_stool',
 ] as const;
 export type PropKind = typeof PROP_KINDS[number];
+/** Simple shapes that got a real model in 1.9. Scenes saved before keep the shape (and the paint laid out for it) */
+export const REMODELLED: readonly PropKind[] = ['posable_cat', 'car', 'school_bag', 'umbrella'];
 
 export type Obj3DKind = 'mannequin' | 'prop' | 'model';
 
@@ -97,6 +102,8 @@ export interface Obj3D {
   name: string;
   /** Built-in block prop */
   prop?: PropKind;
+  /** One of `REMODELLED`, added since it has its model */
+  modelled?: boolean;
   /** Imported model: SHA-256 of the file's bytes (the bytes live in the model store) */
   modelHash?: string;
   /** Imported model: file extension, glb / gltf / obj */
@@ -261,7 +268,7 @@ export function createMannequin(
 }
 
 export function createProp(prop: PropKind, position: Vec3 = [1.2, 0, -4.5], name: string = prop): Obj3D {
-  return { id: newObjectId(), kind: 'prop', prop, name, position, rotation: [0, 0, 0], scale: [1, 1, 1], color: PROP_COLOR, look: 'color', visible: true };
+  return { id: newObjectId(), kind: 'prop', prop, ...(REMODELLED.includes(prop) ? { modelled: true } : {}), name, position, rotation: [0, 0, 0], scale: [1, 1, 1], color: PROP_COLOR, look: 'color', visible: true };
 }
 
 /** Whether a built-in model is drawn as clay */
@@ -328,6 +335,7 @@ export function normalizeObject(raw: unknown): Obj3D | null {
     visible: o.visible !== false,
   };
   if (kind === 'prop') obj.prop = prop;
+  if (kind === 'prop' && o.modelled === true && REMODELLED.includes(prop)) obj.modelled = true;
   if (kind !== 'model' && (o.look === 'color' || o.look === 'clay')) obj.look = o.look;
   if (kind === 'model') {
     obj.modelHash = o.modelHash as string;
@@ -680,6 +688,39 @@ export const CAT_POSES: Record<string, Record<string, Vec3>> = {
     catTail1: [-18, 0, 0], catTail2: [-10, 0, 0], catTail3: [-6, 0, 0],
   },
 };
+
+const bothLegs = (end: 'F' | 'B', leg: number, shin: number, paw: number, apart = 0): Record<string, Vec3> =>
+  Object.fromEntries(['L', 'R'].flatMap((s) => [[`catLeg${end}${s}`, [leg, 0, s === 'L' ? apart : -apart]], [`catShin${end}${s}`, [shin, 0, 0]], [`catPaw${end}${s}`, [paw, 0, 0]]]));
+
+/** The same poses for the modelled cat, whose legs bend at the elbow, knee and ankle */
+const CAT_MODEL_POSES: Record<string, Record<string, Vec3>> = {
+  stand: {},
+  sit: {
+    catSpine: [-58, 0, 0], catNeck: [26, 0, 0], catHead: [28, 10, 0],
+    ...bothLegs('F', 54, 4, 0), ...bothLegs('B', -84, 98, -72, 13),
+    catTail1: [-8, 30, 0], catTail2: [-46, 52, 0], catTail3: [-52, 52, 0],
+  },
+  stretch: {
+    catSpine: [34, 0, 0], catNeck: [-34, 0, 0], catHead: [-16, 0, 0],
+    ...bothLegs('F', -98, -12, 24), ...bothLegs('B', 10, -14, 6),
+    catTail1: [34, 0, 0], catTail2: [12, 0, 0], catTail3: [-12, 0, 0],
+  },
+  loaf: {
+    catSpine: [3, 0, 0], catNeck: [4, 0, 0], catHead: [6, -6, 2],
+    ...bothLegs('F', 52, -132, 68), ...bothLegs('B', -84, 98, -72, 13),
+    catTail1: [-10, 44, 0], catTail2: [-46, 54, 0], catTail3: [-52, 50, 0],
+  },
+  pounce: {
+    catSpine: [-12, 0, 0], catNeck: [2, 0, 0], catHead: [10, 0, 0],
+    catLegFL: [-62, 0, 6], catShinFL: [-22, 0, 0], catPawFL: [26, 0, 0],
+    catLegFR: [-44, 0, -6], catShinFR: [-34, 0, 0], catPawFR: [30, 0, 0],
+    ...bothLegs('B', 52, -18, 34),
+    catTail1: [14, 0, 0], catTail2: [-6, 0, 0], catTail3: [-20, 0, 0],
+  },
+};
+
+/** The poses that suit a cat: the modelled one or the old block one */
+export const catPoses = (o: Pick<Obj3D, 'modelled'>) => (o.modelled ? CAT_MODEL_POSES : CAT_POSES);
 
 const MIRROR: Partial<Record<MannequinJoint, MannequinJoint>> = {
   shoulderL: 'shoulderR', upperArmL: 'upperArmR', forearmL: 'forearmR', handL: 'handR',

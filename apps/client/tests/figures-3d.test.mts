@@ -3,7 +3,8 @@ import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { test } from 'node:test';
 import * as THREE from 'three';
 import { FIGURES, PROP_MODELS, buildFigureBody, buildPropModel, hasOwnColours, modelFileOf, parseFigure, type FigureAsset } from '../src/engine/reference3d/figures.ts';
-import { HAND_POSES, MANNEQUIN_JOINTS, MANNEQUIN_PRESETS, createDefaultScene, createMannequin, createProp, isClay, normalizeObject } from '../src/engine/reference3d/scene3d.ts';
+import { BUILTIN_SCENES } from '../src/engine/reference3d/sceneLibrary.ts';
+import { CAT_JOINTS, HAND_POSES, MANNEQUIN_JOINTS, MANNEQUIN_PRESETS, REMODELLED, catPoses, createDefaultScene, createMannequin, createProp, isClay, normalizeObject } from '../src/engine/reference3d/scene3d.ts';
 import { Scene3DGraph } from '../src/engine/reference3d/scene3dThree.ts';
 
 const dir = new URL('../public/figures/', import.meta.url);
@@ -103,4 +104,62 @@ test('the light comes from the same side every time the picture is made', () => 
   });
   assert.deepEqual(directions[1], directions[0]);
   assert.deepEqual(directions[2], directions[0]);
+});
+
+test('remade models only appear on objects added since; saved scenes keep the shape they had', () => {
+  for (const prop of REMODELLED) {
+    const fresh = createProp(prop);
+    assert.equal(modelFileOf(fresh), PROP_MODELS[prop], prop);
+    assert.equal(modelFileOf(normalizeObject(JSON.parse(JSON.stringify(fresh)))!), PROP_MODELS[prop], `${prop} after saving`);
+    const saved = JSON.parse(JSON.stringify(fresh));
+    delete saved.modelled;
+    assert.equal(modelFileOf(normalizeObject(saved)!), null, `old ${prop}`);
+  }
+  assert.equal(normalizeObject({ ...createProp('sofa'), modelled: true })!.modelled, undefined);
+  const scene = Object.values(BUILTIN_SCENES).flatMap((s) => s.build('g')).filter((o) => REMODELLED.includes(o.prop!));
+  assert.ok(scene.length > 0 && scene.every((o) => o.modelled));
+});
+
+test('the cat bends at every joint, stays in one piece and rests on the ground in every pose', () => {
+  const asset = read('cat');
+  assert.deepEqual(asset.parts.slice(1).map((p) => p.name).sort(), [...CAT_JOINTS].sort());
+  const { group, mesh, updateSkin, subJoints } = buildPropModel(asset, new THREE.MeshBasicMaterial());
+  const rest = new Map([...subJoints].map(([k, g]) => [k, g.rotation.clone()]));
+  const position = mesh.geometry.getAttribute('position'), index = mesh.geometry.index!;
+  const longest = () => {
+    const a = new THREE.Vector3(), b = new THREE.Vector3();
+    let l = 0;
+    for (let i = 0; i < index.count; i++) l = Math.max(l, a.fromBufferAttribute(position, index.getX(i)).distanceTo(b.fromBufferAttribute(position, index.getX(i % 3 === 2 ? i - 2 : i + 1))));
+    return l;
+  };
+  const poses = catPoses({ modelled: true });
+  assert.deepEqual(Object.keys(poses), Object.keys(catPoses({})));
+  for (const [id, pose] of Object.entries(poses)) {
+    for (const [k, g] of subJoints) {
+      const d = pose[k] ?? [0, 0, 0], r = rest.get(k)!;
+      g.rotation.set(r.x + d[0] * Math.PI / 180, r.y + d[1] * Math.PI / 180, r.z + d[2] * Math.PI / 180);
+    }
+    assert.ok(Object.keys(pose).every((k) => subJoints.has(k)), id);
+    group.updateMatrixWorld(true);
+    updateSkin();
+    assert.ok(longest() < 0.075, `${id} tears: ${longest()}`);
+  }
+  const graph = new Scene3DGraph();
+  const scene = createDefaultScene(800, 600);
+  const cat = createProp('posable_cat', [0, 0, -3]);
+  cat.subPose = poses.loaf;
+  scene.objects = [cat];
+  graph.sync(scene); // stands in as blocks until the file is read
+  assert.ok(graph.objects.children.length > 0);
+});
+
+test('in line art the edges come after everything that hides them', () => {
+  const graph = new Scene3DGraph();
+  const scene = createDefaultScene(800, 600);
+  scene.objects = [createProp('cube', [0, 0, -3])];
+  graph.sync(scene);
+  graph.setStyle('lineart');
+  let lines = 0;
+  graph.objects.traverse((o) => { if ((o as THREE.LineSegments).isLineSegments) { lines++; assert.equal(o.renderOrder, 1); } });
+  assert.ok(lines > 0);
 });

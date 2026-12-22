@@ -6,7 +6,7 @@
  */
 import * as THREE from 'three';
 import { resolveBodyShape } from './animeBodies';
-import { MANNEQUIN_JOINTS, type MannequinBodyShape, type MannequinJoint, type MannequinPresetId, type PropKind } from './scene3d';
+import { MANNEQUIN_JOINTS, REMODELLED, type MannequinBodyShape, type MannequinJoint, type MannequinPresetId, type PropKind } from './scene3d';
 
 interface FigureSpec {
   file: string;
@@ -39,6 +39,8 @@ export const PROP_MODELS: Partial<Record<PropKind, string>> = {
   anime_head: 'head', hand_15joint: 'hand', katana: 'katana', camera_prop: 'camera', guitar: 'guitar', laptop: 'laptop',
   bench: 'bench', street_lamp: 'street_lamp', school_desk: 'school_desk', bar_stool: 'bar_stool', chair: 'chair', table: 'table',
   bed: 'bed', bookshelf: 'bookshelf', sofa: 'sofa', marble_bust: 'marble_bust', lion_head: 'lion_head', cat_statue: 'cat_statue', horse_statue: 'horse_statue',
+  // Made here (`scripts/figures/own`)
+  posable_cat: 'cat', car: 'car', school_bag: 'school_bag', umbrella: 'umbrella',
 };
 
 /** A joint of a prop: where it is and which way it points when at rest */
@@ -61,6 +63,8 @@ export interface FigureAsset {
   clay: HTMLCanvasElement | null;
   /** What is drawn on the model (eyes, seams, trimmings) as lines, for the line-art style */
   lines: HTMLCanvasElement | null;
+  /** Rounded all over: its line art is an outline and the drawn lines, not the edges between its triangles */
+  soft?: boolean;
 }
 
 /** Joint order inside the files */
@@ -102,6 +106,7 @@ export function parseFigure(buffer: ArrayBuffer) {
     /** How much of the picture the clay look hides; props have no line picture (their edges are drawn) */
     fade: (head.fade ?? 0.72) as number,
     printed: head.printed !== false,
+    soft: head.soft === true,
     joints: (head.joints as number[][]).map((j) => new THREE.Vector3(j[0], j[1], j[2])),
     positions, normals, uvs, skinIndex, skinWeight, triangles,
     image: new Uint8Array(buffer, at, head.image as number),
@@ -191,13 +196,14 @@ async function load(file: string): Promise<FigureAsset | null> {
 }
 
 /** The model file behind an object, if it has one */
-export function modelFileOf(o: { kind: string; prop?: PropKind; mannequinPreset?: MannequinPresetId }): string | null {
+export function modelFileOf(o: { kind: string; prop?: PropKind; modelled?: boolean; mannequinPreset?: MannequinPresetId }): string | null {
   if (o.kind === 'mannequin') return FIGURES[o.mannequinPreset ?? 'block_figure']?.file ?? null;
-  return (o.kind === 'prop' && o.prop && PROP_MODELS[o.prop]) || null;
+  if (o.kind !== 'prop' || !o.prop || (REMODELLED.includes(o.prop) && !o.modelled)) return null;
+  return PROP_MODELS[o.prop] ?? null;
 }
 
 /** Whether an object has colours of its own to switch back to */
-export function hasOwnColours(o: { kind: string; prop?: PropKind; mannequinPreset?: MannequinPresetId }): boolean {
+export function hasOwnColours(o: { kind: string; prop?: PropKind; modelled?: boolean; mannequinPreset?: MannequinPresetId }): boolean {
   return modelFileOf(o) !== null && o.prop !== 'hand_15joint' && !(o.kind === 'mannequin' && FIGURES[o.mannequinPreset ?? 'block_figure']?.clay);
 }
 
@@ -340,7 +346,7 @@ export function buildPropModel(asset: FigureAsset, material: THREE.Material): Fi
     }
   }
   const skin = makeSkin(asset, asset.positions, pivots, unbind, group, material);
-  if (pivots.length === 0) skin.mesh.userData.hardEdges = true;
+  if (pivots.length === 0 && !asset.soft) skin.mesh.userData.hardEdges = true;
   return { group, subJoints, ...skin };
 }
 

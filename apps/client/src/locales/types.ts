@@ -5589,6 +5589,26 @@ export interface Translations {
       point: string;
       hold_pen: string;
     };
+    catJoints: {
+      catSpine: string;
+      catNeck: string;
+      catHead: string;
+      catLegFL: string;
+      catLegFR: string;
+      catLegBL: string;
+      catLegBR: string;
+      catShinFL: string;
+      catShinFR: string;
+      catShinBL: string;
+      catShinBR: string;
+      catPawFL: string;
+      catPawFR: string;
+      catPawBL: string;
+      catPawBR: string;
+      catTail1: string;
+      catTail2: string;
+      catTail3: string;
+    };
     catPoses: {
       stand: string;
       sit: string;

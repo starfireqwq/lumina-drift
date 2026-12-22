@@ -20,7 +20,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import {
-  CAT_POSES,
+  catPoses,
   DEFAULT_BODY_SHAPE,
   HAND_POSES,
   MANNEQUIN_PRESETS,
@@ -66,6 +66,7 @@ const ANATOMY_AND_MANGA_PROPS: ReadonlyArray<{ kind: PropKind; group: 'study' | 
   { kind: 'lion_head', group: 'study' },
   { kind: 'cat_statue', group: 'study' },
   { kind: 'horse_statue', group: 'study' },
+  { kind: 'car', group: 'manga' },
   { kind: 'katana', group: 'manga' },
   { kind: 'camera_prop', group: 'manga' },
   { kind: 'coffee_cup', group: 'manga' },
@@ -386,12 +387,12 @@ export const Scene3DLibrarySection: React.FC<Props> = ({
             <div className="space-y-1 border-t border-neutral-800 pt-1.5" data-testid="r3d-cat-pose-presets">
               <div className="text-[10px] font-medium opacity-80">{r3.catPosePresets}</div>
               <div className="flex flex-wrap gap-1">
-                {Object.keys(CAT_POSES).map((pid) => (
+                {Object.keys(catPoses(selected)).map((pid) => (
                   <button
                     key={pid}
                     type="button"
                     data-testid={`r3d-cat-pose-${pid}`}
-                    onClick={() => onUpdateSelected((o) => { o.subPose = JSON.parse(JSON.stringify(CAT_POSES[pid])); })}
+                    onClick={() => onUpdateSelected((o) => { o.subPose = JSON.parse(JSON.stringify(catPoses(o)[pid])); })}
                     className="h-6 rounded bg-black/20 px-2 text-[10px] hover:bg-indigo-500/30"
                   >
                     {(r3.catPoses as Record<string, string> | undefined)?.[pid] ?? pid}

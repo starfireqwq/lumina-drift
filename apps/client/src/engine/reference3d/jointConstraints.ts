@@ -52,8 +52,11 @@ export function getSubJointLimits(jointId: string): JointLimits {
   if (jointId.startsWith('catTail')) {
     return { x: [-75, 75], y: [-75, 75], z: [-45, 45] };
   }
+  if (/^cat(Shin|Paw)/.test(jointId)) {
+    return { x: [-140, 130], y: [-15, 15], z: [-20, 20] };
+  }
   if (jointId.startsWith('catLeg')) {
-    return { x: [-85, 85], y: [-25, 25], z: [-30, 30] };
+    return { x: [-100, 85], y: [-25, 25], z: [-30, 30] };
   }
   return { x: [-60, 60], y: [-70, 70], z: [-45, 45] };
 }

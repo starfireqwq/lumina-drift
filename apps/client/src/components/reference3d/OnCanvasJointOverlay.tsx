@@ -12,7 +12,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Lock, PersonStanding, RotateCcw, SplitSquareHorizontal, ShieldCheck, X } from 'lucide-react';
 import type { CameraPerspectiveConfig } from '@atelier/shared';
 import {
-  CAT_POSES,
+  catPoses,
   HAND_POSES,
   MANNEQUIN_POSES,
   POSE_IDS,
@@ -168,8 +168,8 @@ export const OnCanvasJointOverlay: React.FC<Props> = ({
 
   const jointDisplayLabel = useCallback((id: string): string => {
     const map = r3.joints as Record<string, string>;
-    return map[id] ?? id;
-  }, [r3.joints]);
+    return map[id] ?? (r3.catJoints as Record<string, string>)[id] ?? id;
+  }, [r3.joints, r3.catJoints]);
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0 || !selectedObj) return;
@@ -257,7 +257,7 @@ export const OnCanvasJointOverlay: React.FC<Props> = ({
         if (target) target.subPose = JSON.parse(JSON.stringify(p));
       });
     } else if (isCat) {
-      const p = CAT_POSES[poseId];
+      const p = catPoses(selectedObj)[poseId];
       if (!p) return;
       scene3dStore.update((d) => {
         const target = d.objects.find((o) => o.id === selectedObj.id);
@@ -267,7 +267,7 @@ export const OnCanvasJointOverlay: React.FC<Props> = ({
     onSceneMutated(false);
   };
 
-  const presetList = isMannequin ? POSE_IDS : isHand ? Object.keys(HAND_POSES) : Object.keys(CAT_POSES);
+  const presetList = isMannequin ? POSE_IDS : isHand ? Object.keys(HAND_POSES) : Object.keys(catPoses(selectedObj));
 
   return (
     <div
