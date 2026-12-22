@@ -19,7 +19,7 @@ import {
   loadCustomGradientPresets,
   saveCustomGradientPreset,
 } from '../utils/gradientPresetStore';
-import { PAPER_TEXTURE_KIND_LIST, savePaperTexture } from '../engine/paperTexture';
+import { PAPER_TEXTURE_KIND_LIST, PAPER_TEXTURE_SIZE, paperTextureRgba, savePaperTexture } from '../engine/paperTexture';
 
 export const ASSET_PACK_STORAGE_KEY = 'lumina_installed_asset_packs_v1';
 export const PACK_PAPER_TEXTURES_STORAGE_KEY = 'lumina_pack_paper_textures_v1';
@@ -153,7 +153,7 @@ export function parseAssetPack(raw: unknown): CommunityAssetPackManifest {
         flow: clampNum(b.flow, 1, 0.05, 1),
         smoothing: clampNum(b.smoothing, 0.35, 0, 1),
         pressureSize: typeof b.pressureSize === 'boolean' ? b.pressureSize : true,
-        pressureOpacity: typeof b.pressureOpacity === 'boolean' ? b.pressureOpacity : false,
+        pressureOpacity: typeof b.pressureOpacity === 'boolean' ? b.pressureOpacity : undefined,
         textureId: typeof b.textureId === 'string' ? b.textureId.slice(0, 40) : undefined,
         textureStrength: typeof b.textureStrength === 'number' ? clampNum(b.textureStrength, 0.4, 0, 1) : undefined,
       });
@@ -310,9 +310,30 @@ function writePackPaperTextures(items: StoredPackPaperTexture[]): void {
   }
 }
 
-function toAtelierBrushPreset(pack: CommunityAssetPackManifest, spec: AssetPackBrushSpec): AtelierBrushPreset {
+/** A paper as a picture the brush can use as its grain; null outside a browser */
+function paperPicture(kind: PaperTextureKind): string | null {
+  if (typeof document === 'undefined') return null;
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = PAPER_TEXTURE_SIZE;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+  ctx.putImageData(new ImageData(new Uint8ClampedArray(paperTextureRgba(kind)), PAPER_TEXTURE_SIZE, PAPER_TEXTURE_SIZE), 0, 0);
+  return canvas.toDataURL('image/png');
+}
+
+/** `textureId` names one of the pack's own papers or a built-in kind; a strength alone uses the usual grain */
+function brushGrain(pack: CommunityAssetPackManifest, spec: AssetPackBrushSpec) {
+  const paper = pack.paperTextures.find((p) => p.id === spec.textureId);
+  const kind = paper?.kind ?? PAPER_TEXTURE_KIND_LIST.find((k) => k === spec.textureId);
+  const density = spec.textureStrength ?? (kind ? paper?.strength ?? 0.4 : 0);
+  if (density <= 0) return null;
+  return { density, scale: paper?.scale ?? 1, picture: kind ? paperPicture(kind) : null };
+}
+
+export function toAtelierBrushPreset(pack: CommunityAssetPackManifest, spec: AssetPackBrushSpec): AtelierBrushPreset {
   const fullId = `pack_${pack.id}__${spec.id}`;
   const minSize = spec.pressureSize === false ? spec.size : Math.max(1, Math.round(spec.size * 0.15));
+  const grain = brushGrain(pack, spec);
   return {
     id: fullId,
     name: spec.name,
@@ -332,7 +353,10 @@ function toAtelierBrushPreset(pack: CommunityAssetPackManifest, spec: AssetPackB
       isEraser: false,
       stabilizerLevel: Math.round((spec.smoothing ?? 0.35) * 10),
       scatter: 0,
+      ...(spec.pressureOpacity === undefined ? {} : { dynamics: { opacity: { pressure: spec.pressureOpacity, min: 0 } } }),
+      ...(grain ? { textureDensity: grain.density, textureScale: grain.scale } : {}),
     },
+    ...(grain?.picture ? { textureDataUrl: grain.picture } : {}),
   };
 }
 
