@@ -6,6 +6,7 @@ import { DRAW_OP_TYPES } from '../types/protocol';
 import { normalizeAdjustment } from './adjustment-layer';
 import { normalizeAdjustmentKeys } from './adjustment-keys';
 import { normalizeShotMeta } from '../animation/shots';
+import { normalizePageMeta } from '../canvas/pages';
 
 /**
  * Text and 3D layers can become ordinary pixels, and go back by undo with their source: the layer's new
@@ -62,6 +63,12 @@ export function sanitizeLayerMetaForType(
     const { shot, ...rest } = sanitized;
     const normalized = layerType === 'group' ? normalizeShotMeta(shot) : null;
     sanitized = normalized ? { ...rest, shot: normalized } : rest;
+  }
+
+  if (sanitized && Object.hasOwn(sanitized, 'page')) {
+    const { page, ...rest } = sanitized;
+    const normalized = layerType === 'group' ? normalizePageMeta(page) : null;
+    sanitized = normalized ? { ...rest, page: normalized } : rest;
   }
 
   if (sanitized && Object.hasOwn(sanitized, 'effects')) {

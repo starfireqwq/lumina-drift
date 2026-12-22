@@ -1,7 +1,7 @@
 import { PNG } from 'pngjs';
 import {
   applyAdjustmentStep, applyLayerEffectsToRgba, blendComponent, compileAdjustment, DEFAULT_TILE_SIZE, decompressTileBuffer,
-  hasActiveLayerEffects, hasLayerPatternImage, provideLayerPatternImage, scaleLayerEffects, unpackPatternImage, withFolderBorders, normalizeAdjustment, resolveAdjustmentScope,
+  hasActiveLayerEffects, hasLayerPatternImage, provideLayerPatternImage, scaleLayerEffects, unpackPatternImage, withFolderBorders, normalizeAdjustment, resolveAdjustmentScope, hideOtherShots, resolveCurrentShot,
   evaluateTransformKeyframes, IDENTITY_AFFINE, multiplyAffine, transformToAffineMatrix,
   type Affine2D, type CanvasModel, type LayerEffectsMeta, type LayerModel, type LayerTileSnapshot, type TileData,
 } from '@atelier/shared';
@@ -117,7 +117,8 @@ function sampleLayer(tiles: TileData[], width: number, height: number, scale: nu
 
 export function renderSharePreview(source: SharePreviewSource, snapshots: LayerTileSnapshot[], brand: Buffer): Buffer | null {
   const { canvas } = source;
-  const layers = withFolderBorders(source.layers) as LayerModel[];
+  // A canvas with shots or pages shows its first one
+  const layers = withFolderBorders(hideOtherShots(source.layers, resolveCurrentShot(source.layers, null))) as LayerModel[];
   // Center-fill (cover) the entire 1200x630 OG preview card with the artwork.
   const scale = Math.max(WIDTH / canvas.width, HEIGHT / canvas.height);
   const width = WIDTH;

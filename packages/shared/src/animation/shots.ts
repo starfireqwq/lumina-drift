@@ -1,3 +1,5 @@
+import { isPageFolder, type PageMeta } from '../canvas/pages';
+
 /**
  * 多鏡頭專案: every shot is a top-level group (鏡頭資料夾) whose meta carries `shot`. Only the
  * current shot is listed, composited and played; layers outside every shot stay shared by all.
@@ -27,7 +29,7 @@ type ShotLayerLike = {
   sortOrder: number;
   isVisible: boolean;
   name?: string;
-  meta?: { shot?: ShotMeta | null } | null;
+  meta?: { shot?: ShotMeta | null; page?: PageMeta | null } | null;
 };
 
 export function normalizeShotMeta(raw: unknown): ShotMeta | null {
@@ -52,28 +54,41 @@ export function shotFoldersOf<T extends ShotLayerLike>(layers: readonly T[]): T[
   return layers.filter(isShotFolder).sort((a, b) => b.sortOrder - a.sortOrder);
 }
 
-/** The shot to show: the wanted one when it still exists, else the first; null = not a multi-shot canvas */
+/** A folder shown one at a time: a shot of an animation, or a page of a book */
+export function isSoloFolder(layer: ShotLayerLike): boolean {
+  return isShotFolder(layer) || isPageFolder(layer);
+}
+
+/** The shots or pages of a canvas, in order */
+export function soloFoldersOf<T extends ShotLayerLike>(layers: readonly T[]): T[] {
+  return layers.filter(isSoloFolder).sort((a, b) => b.sortOrder - a.sortOrder);
+}
+
+/** The shot (or page) to show: the wanted one when it still exists, else the first; null = the canvas has none */
 export function resolveCurrentShot(layers: readonly ShotLayerLike[], wanted: string | null | undefined): string | null {
-  const shots = shotFoldersOf(layers);
+  const shots = soloFoldersOf(layers);
   if (!shots.length) return null;
   return shots.some((s) => s.id === wanted) ? wanted! : shots[0].id;
 }
 
-/** Which shot folder a layer lives in (null = outside every shot) */
+/** Which shot (or page) folder a layer lives in (null = outside every shot) */
 export function shotOfLayer(layers: readonly ShotLayerLike[], layerId: string): string | null {
   const byId = new Map(layers.map((l) => [l.id, l]));
   let cur = byId.get(layerId);
   for (let depth = 0; cur && depth < 64; depth += 1) {
-    if (isShotFolder(cur)) return cur.id;
+    if (isSoloFolder(cur)) return cur.id;
     cur = cur.parentId ? byId.get(cur.parentId) : undefined;
   }
   return null;
 }
 
-/** The current shot's layers plus everything outside every shot (what the panel and timeline see) */
+/**
+ * The current shot's (or page's) layers plus everything outside every shot (what the panel and
+ * timeline see); a page can leave those shared layers out.
+ */
 export function layersInShot<T extends ShotLayerLike>(layers: readonly T[], shotId: string | null): T[] {
   if (!shotId) return [...layers];
-  const shots = new Set(shotFoldersOf(layers).map((s) => s.id));
+  const shots = new Set(soloFoldersOf(layers).map((s) => s.id));
   if (!shots.size) return [...layers];
   const byId = new Map(layers.map((l) => [l.id, l]));
   const memo = new Map<string, string | null>();
@@ -89,18 +104,20 @@ export function layersInShot<T extends ShotLayerLike>(layers: readonly T[], shot
     memo.set(l.id, res);
     return res;
   };
+  const withShared = !byId.get(shotId)?.meta?.page?.hideShared;
   return layers.filter((l) => {
     const owner = rootShot(l);
-    return owner === null || owner === shotId;
+    return owner === null ? withShared : owner === shotId;
   });
 }
 
-/** Display list: every other shot's folder is hidden (its contents go with it) */
+/** Display list: every other shot's (or page's) folder is hidden, its contents go with it */
 export function hideOtherShots<T extends ShotLayerLike>(layers: T[], shotId: string | null): T[] {
   if (!shotId) return layers;
   let changed = false;
+  const hideShared = Boolean(layers.find((l) => l.id === shotId)?.meta?.page?.hideShared);
   const out = layers.map((l) => {
-    if (l.id !== shotId && l.isVisible && isShotFolder(l)) {
+    if (l.id !== shotId && l.isVisible && !l.parentId && (hideShared || isSoloFolder(l))) {
       changed = true;
       return { ...l, isVisible: false };
     }

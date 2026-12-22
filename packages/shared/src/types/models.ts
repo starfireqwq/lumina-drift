@@ -123,6 +123,7 @@ export interface TextPathMeta {
 import type { TransformKeyframe } from '../animation/keyframes';
 import type { CameraFrameMeta } from '../animation/camera';
 import type { ShotMeta } from '../animation/shots';
+import type { PageMeta } from '../canvas/pages';
 import type { AudioTrackMeta } from '../animation/audio';
 import type { StoryboardDocument } from '../animation/storyboard';
 import type { CanvasUnit } from '../canvas/canvas-units';
@@ -175,6 +176,8 @@ export interface LayerMeta {
   camera?: CameraFrameMeta;
   /** On a top-level group: this folder is a shot of a multi-shot project (animation/shots.ts) */
   shot?: ShotMeta;
+  /** On a top-level group: this folder is a page of a multi-page work (canvas/pages.ts) */
+  page?: PageMeta;
   /** On a group: timeline audio track metadata (binary audio stays local in IndexedDB) */
   audio?: AudioTrackMeta;
   /** On a mask layer: white hides and black shows */
