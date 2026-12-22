@@ -128,6 +128,7 @@ import { LayerManager, type CroppedLayerPixels, type LayerContextRecoverySnapsho
 import { shouldPixelate } from '../engine/viewMagnification';
 import { buildTiledFilterPatch, filterUsesLocalPixels, readFilterMask, scaleFilterJob } from '../engine/tiledLayerFilter';
 import { compressTiles, decodeSnapshotTiles, decodeTiles, warmUpCommitWorkers } from '../engine/commitWorkers';
+import { warmUpShaders } from '../engine/shaderWarmUp';
 import { commitInOrder, diffTilesAsync, tilesAsync, whenToolCommitsDone } from './workspace/tools/asyncTiles';
 import { BrushProperties, BrushRenderer } from '../engine/BrushRenderer';
 import {
@@ -3271,6 +3272,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         () => tileEngine.flushReads()
       );
       warmUpCommitWorkers();
+      setTimeout(() => { if (!destroyed) void warmUpShaders(app.renderer, () => destroyed); }, 1500);
 
       // 5. Brush Renderer
       const brushRenderer = new BrushRenderer(app.renderer);

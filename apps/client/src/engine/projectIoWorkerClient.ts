@@ -2,6 +2,7 @@ import type { TileData } from '@atelier/shared';
 import type { Layer, PixelData, Psd } from 'ag-psd';
 import type { ClipDecodeTileOptions, ClipOffscreenAttribute } from './clipTileDecoder';
 import type { KraAnimationRangeInput, KraNodeInput } from './kraEncoder';
+import type { RasterImage } from './rasterPng';
 import { OraSafetyError, type OraDecodePngTileOptions, type OraDocumentInput, type OraNodeInput } from './oraCodecCore';
 import {
   collectIoTransferables,
@@ -408,6 +409,11 @@ class ProjectIoWorkerClient {
     return this.run<'ora-decode-layer-png'>(
       { kind: 'ora-decode-layer-png', pngBytes: owned, options }, collectIoTransferables([owned.buffer]), { signal },
     );
+  }
+
+  /** The worker takes over the picture's memory instead of copying it: `image.data` is empty afterwards */
+  public encodePng(image: RasterImage, signal?: AbortSignal): Promise<Uint8Array> {
+    return this.run<'png-encode'>({ ...image, kind: 'png-encode' }, collectIoTransferables([image.data.buffer]), { signal });
   }
 
   public async encodeOraDocument(doc: OraDocumentInput, signal?: AbortSignal): Promise<Uint8Array> {

@@ -340,6 +340,14 @@ export class CanvasPassFilter extends Filter {
   }
 }
 
+const liveFilterProgram = () => GlProgram.from({ vertex: canvasFilterVert, fragment: filterMaskFrag, name: 'lumina-live-filter-mask' });
+/** For building them ahead of their first use */
+export const filterMaskPrograms = () => [
+  liveFilterProgram(),
+  GlProgram.from({ vertex: canvasFilterVert, fragment: blurFrag, name: 'lumina-filter-mask-blur' }),
+  GlProgram.from({ vertex: canvasFilterVert, fragment: spreadFrag, name: 'lumina-filter-mask-spread' }),
+];
+
 /** Fills in canvasUniforms: where the canvas's pixels are in a filter's input */
 export class CanvasPlacement {
   private readonly combinedWorld = new Matrix();
@@ -411,11 +419,7 @@ export class LiveLayerFilterMaskFilter extends Filter {
       uParamB: { value: paramB, type: 'vec4<f32>' },
     });
     super({
-      glProgram: GlProgram.from({
-        vertex: canvasFilterVert,
-        fragment: filterMaskFrag,
-        name: 'lumina-live-filter-mask',
-      }),
+      glProgram: liveFilterProgram(),
       resolution: 'inherit',
       resources: {
         fmUniforms,

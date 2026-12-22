@@ -259,6 +259,14 @@ void main(void) {
 
 const EMPTY = Texture.EMPTY.source;
 
+const effectsProgram = () => GlProgram.from({ vertex: canvasFilterVert, fragment, name: 'lumina-layer-effects-filter', preferredFragmentPrecision: 'highp' });
+/** For building them ahead of their first use */
+export const layerEffectsPrograms = () => [
+  effectsProgram(),
+  ...([['column', columnFrag], ['distance', distanceFrag], ['across', shapesFrag], ['down', downFrag], ['bleed', bleedFrag]] as const)
+    .map(([name, source]) => GlProgram.from({ vertex: canvasFilterVert, fragment: source, name: `lumina-effects-${name}` })),
+];
+
 export class LayerEffectsFilter extends Filter {
   private readonly fxUniforms: UniformGroup;
   private readonly placement = new CanvasPlacement(() => this.refContainer);
@@ -291,12 +299,7 @@ export class LayerEffectsFilter extends Filter {
       uGlowColor: { value: new Float32Array(3), type: 'vec3<f32>' },
     });
     super({
-      glProgram: GlProgram.from({
-        vertex: canvasFilterVert,
-        fragment,
-        name: 'lumina-layer-effects-filter',
-        preferredFragmentPrecision: 'highp',
-      }),
+      glProgram: effectsProgram(),
       resolution: 'inherit',
       padding: computeLayerEffectsPadding(effects),
       resources: { fxUniforms, uDistance: EMPTY, uShapes: EMPTY, uBleed: EMPTY },

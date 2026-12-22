@@ -14,6 +14,7 @@ import {
 } from './kraDecoder';
 import { encodeKraDocument, type KraAnimationRangeInput, type KraNodeInput } from './kraEncoder';
 import { decodeLayerTilesBinary, encodeLayerTilesBinary, encodeLayerTilesBinaryV2Async } from './luminaTilePack';
+import { encodeRasterPng, type RasterImage } from './rasterPng';
 import { decodeOraPngToTiles, encodeOraDocument, type OraDecodePngTileOptions, type OraDocumentInput, type OraSafetyErrorCode } from './oraCodecCore';
 import { psdPreviewDataUrl } from './psdTileComposite';
 import { extractPsdLayerTiles, extractPsdMaskTiles } from './psdTileDecoder';
@@ -126,7 +127,12 @@ export interface ProjectIoOraEncodeDocumentPayload extends OraDocumentInput {
   kind: 'ora-encode-document';
 }
 
+export interface ProjectIoPngEncodePayload extends RasterImage {
+  kind: 'png-encode';
+}
+
 export type ProjectIoPayload =
+  | ProjectIoPngEncodePayload
   | ProjectIoLuminaEncodeTilesPayload
   | ProjectIoLuminaDecodeTilesPayload
   | ProjectIoLuminaPackZipPayload
@@ -144,6 +150,7 @@ export type ProjectIoRequest =
   | { cancel: number };
 
 export type ProjectIoResultMap = {
+  'png-encode': Uint8Array;
   'lumina-encode-tiles': Uint8Array;
   'lumina-decode-tiles': TileData[];
   'lumina-pack-zip': Uint8Array;
@@ -451,6 +458,11 @@ export async function executeProjectIoTask(
       });
       checkCancelled();
       return { result: tiles, transfer: collectTilesTransferables(tiles) };
+    }
+    case 'png-encode': {
+      const bytes = await encodeRasterPng(payload);
+      checkCancelled();
+      return { result: bytes, transfer: collectIoTransferables([bytes.buffer]) };
     }
     case 'ora-decode-layer-png': {
       const tiles = await decodeOraPngToTiles(payload.pngBytes, payload.options);

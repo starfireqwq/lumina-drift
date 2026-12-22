@@ -18,7 +18,8 @@ import {
 import JSZip from 'jszip';
 import { writePsd, Psd, Layer as PsdLayer } from 'ag-psd';
 
-import { canEmbedIccInRgbImage, crc32, embedIccInJpeg, embedIccInPng, type IccEmbedChoice } from './color/iccEmbed';
+import { encodeRasterPng, type RasterImage } from './rasterPng';
+import { canEmbedIccInRgbImage, embedIccInJpeg, embedIccInPng, type IccEmbedChoice } from './color/iccEmbed';
 import {
   embedDpiInBmp,
   embedDpiInJpeg,
@@ -314,47 +315,11 @@ function isolatedLayerSubtree(root: LayerModel, hierarchy: LayerHierarchy): Laye
   return [{ ...root, parentId: null, isVisible: true, clipToBelow: false }, ...hierarchy.descendants(root.id)];
 }
 
-type KraImage = { width: number; height: number; data: Uint8ClampedArray };
+/** Without a worker (tests) it is written here. The worker takes over `image.data`: do not use it afterwards */
+const encodeMergedPng = (image: RasterImage, signal?: AbortSignal) =>
+  typeof Worker !== 'undefined' ? projectIoWorkerClient.encodePng(image, signal) : encodeRasterPng(image);
 
-async function encodeKraPng({ width, height, data }: KraImage): Promise<Uint8Array> {
-  const stride = width * 4;
-  let row = 0;
-  const rows = new ReadableStream<Uint8Array<ArrayBuffer>>({
-    pull(controller) {
-      const count = Math.min(64, height - row);
-      const bytes = new Uint8Array((stride + 1) * count);
-      for (let i = 0; i < count; i++, row++) {
-        bytes.set(data.subarray(row * stride, (row + 1) * stride), i * (stride + 1) + 1);
-      }
-      controller.enqueue(bytes);
-      if (row === height) controller.close();
-    },
-  });
-  const idat = new Uint8Array(await new Response(rows.pipeThrough(new CompressionStream('deflate'))).arrayBuffer());
-  const header = new Uint8Array(13);
-  const dimensions = new DataView(header.buffer);
-  dimensions.setUint32(0, width);
-  dimensions.setUint32(4, height);
-  header[8] = 8;
-  header[9] = 6;
-  const png = new Uint8Array(8 + 3 * 12 + header.length + idat.length);
-  png.set([137, 80, 78, 71, 13, 10, 26, 10]);
-  const view = new DataView(png.buffer);
-  let offset = 8;
-  const chunk = (type: string, bytes: Uint8Array) => {
-    view.setUint32(offset, bytes.length);
-    png.set(new TextEncoder().encode(type), offset + 4);
-    png.set(bytes, offset + 8);
-    view.setUint32(offset + 8 + bytes.length, crc32(png, offset + 4, offset + 8 + bytes.length));
-    offset += 12 + bytes.length;
-  };
-  chunk('IHDR', header);
-  chunk('IDAT', idat);
-  chunk('IEND', new Uint8Array());
-  return png;
-}
-
-function downsampleKraPreview(image: KraImage): KraImage {
+function downsampleKraPreview(image: RasterImage): RasterImage {
   const scale = Math.min(1, 256 / Math.max(image.width, image.height));
   if (scale === 1) return image;
   const width = Math.max(1, Math.round(image.width * scale));
@@ -1721,8 +1686,8 @@ export class ExportEngine {
       // The merged raster supplies a thumbnail when the live renderer cannot provide one.
     }
     signal?.throwIfAborted();
-    thumbnailPng ??= await encodeKraPng(downsampleKraPreview(merged));
-    const mergedPng = await encodeKraPng(merged);
+    thumbnailPng ??= await encodeRasterPng(downsampleKraPreview(merged));
+    const mergedPng = await encodeMergedPng(merged, signal);
     signal?.throwIfAborted();
     const doc = { width, height, bgColor, dpi, roots, mergedPng, thumbnailPng };
     const uint8 = typeof Worker !== 'undefined'
@@ -2020,8 +1985,8 @@ export class ExportEngine {
     } catch {
       // The merged raster can supply a preview if the live renderer is unavailable.
     }
-    const resolvedPreviewPng = previewPng ?? await encodeKraPng(downsampleKraPreview(merged));
-    const mergedPng = await encodeKraPng(merged);
+    const resolvedPreviewPng = previewPng ?? await encodeRasterPng(downsampleKraPreview(merged));
+    const mergedPng = await encodeMergedPng(merged, signal);
 
     const bytes = typeof Worker !== 'undefined'
       ? await projectIoWorkerClient.encodeKraDocument(

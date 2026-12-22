@@ -83,21 +83,23 @@ void main(void)
     float k = clamp(front.a, 0.0, 1.0);
     finalColor = back;
     if (k <= 0.0 || back.a <= 0.0) return;
-    if (uScoped < 0.5) {
-        vec3 bs = clamp(back.rgb / back.a, 0.0, 1.0);
-        vec3 outS = mix(bs, lumAdjFull(bs), k);
-        finalColor = vec4(clamp(outS, 0.0, 1.0) * back.a, back.a);
-        return;
-    }
     float inside = step(uScopeClamp.x, vScopeCoord.x) * step(uScopeClamp.y, vScopeCoord.y)
         * step(vScopeCoord.x, uScopeClamp.z) * step(vScopeCoord.y, uScopeClamp.w);
-    vec4 c = texture(uScopeTexture, vScopeCoord) * inside;
+    bool scoped = uScoped > 0.5;
+    vec4 c = scoped ? texture(uScopeTexture, vScopeCoord) * inside : back;
     if (c.a <= 0.0) return;
     vec3 cs = clamp(c.rgb / c.a, 0.0, 1.0);
-    vec3 delta = (lumAdjFull(cs) - cs) * k * c.a;
-    finalColor = vec4(clamp(back.rgb + delta, vec3(0.0), vec3(back.a)), back.a);
+    // The adjustment is worked out in one place: a second copy doubles the time it takes to build
+    vec3 adjusted = lumAdjFull(cs);
+    finalColor = scoped
+        ? vec4(clamp(back.rgb + (adjusted - cs) * k * c.a, vec3(0.0), vec3(back.a)), back.a)
+        : vec4(clamp(mix(cs, adjusted, k), 0.0, 1.0) * back.a, back.a);
 }
 `;
+
+const adjustmentProgram = () => GlProgram.from({ vertex, fragment, name: 'lumina-adjustment-filter' });
+/** For building it ahead of its first use */
+export const adjustmentPrograms = () => [adjustmentProgram()];
 
 /** 256 × 1 RGBA8 lookup table texture, read with NEAREST at texel centres */
 function lutTexture(): Texture {
@@ -136,7 +138,7 @@ export class AdjustmentFilter extends Filter {
       uScoped: { value: 0, type: 'f32' },
     });
     super({
-      glProgram: GlProgram.from({ vertex, fragment, name: 'lumina-adjustment-filter' }),
+      glProgram: adjustmentProgram(),
       blendRequired: true,
       // Everything below an adjustment layer is redrawn through it: keep the screen's sharpness
       resolution: 'inherit',
