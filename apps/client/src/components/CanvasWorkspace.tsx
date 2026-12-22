@@ -961,6 +961,19 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     setEngineAttempt((attempt) => attempt + 1);
   }, []);
 
+  // Leaving the app: a snapped shape still being adjusted is not part of the artwork yet, and a phone may
+  // close the app in the background without a word. Runs before the writes are flushed (see App).
+  useEffect(() => {
+    const keep = () => { strokePipelineRef.current?.commitQuickShapeEdit(); };
+    const hidden = () => { if (document.hidden) keep(); };
+    document.addEventListener('visibilitychange', hidden, true);
+    window.addEventListener('lumina-app-pause', keep, true);
+    return () => {
+      document.removeEventListener('visibilitychange', hidden, true);
+      window.removeEventListener('lumina-app-pause', keep, true);
+    };
+  }, []);
+
   useEffect(() => {
     if (webglRecoveryState !== 'failed') return;
 

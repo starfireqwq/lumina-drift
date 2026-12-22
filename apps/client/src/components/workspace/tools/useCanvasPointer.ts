@@ -1,3 +1,4 @@
+import { startHoldTimer } from '../../../engine/holdTimer';
 import { useEffect, useRef } from 'react';
 import type React from 'react';
 import type { LayerModel, ToolType } from '@atelier/shared';
@@ -501,7 +502,7 @@ export function useCanvasPointer(ctx: ToolContext, tools: CanvasTools, deps: Poi
         pendingTouchDownRef.current = down;
       }
       clearTimeout(radialLongPressTimerRef.current);
-      radialLongPressTimerRef.current = setTimeout(() => {
+      startHoldTimer(gestures.longPressDelayMs, () => {
         if (gestures.singleFingerMode === 'pan') {
           if (pendingSingleFingerPanRef.current?.pointerId !== down.pointerId) return;
           pendingSingleFingerPanRef.current = null;
@@ -528,7 +529,7 @@ export function useCanvasPointer(ctx: ToolContext, tools: CanvasTools, deps: Poi
           radialTouchRef.current = down.pointerId;
           openRadialMenu({ x: down.clientX, y: down.clientY });
         }
-      }, gestures.longPressDelayMs);
+      }, (timer) => { radialLongPressTimerRef.current = timer; });
       return;
     }
 

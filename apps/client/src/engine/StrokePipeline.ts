@@ -1,3 +1,4 @@
+import { startHoldTimer } from './holdTimer';
 import { BrushProperties, BrushRenderer } from './BrushRenderer';
 import { CanvasViewport } from './Viewport';
 import {
@@ -556,8 +557,9 @@ export class StrokePipeline {
     if (hold && Math.hypot(point.x - hold.x, point.y - hold.y) <= tolerance) return;
     this.quickShapeHoldPoint = point;
     clearTimeout(this.quickShapeTimer);
-    const timer = setTimeout(() => {
-      if (!this.isDrawing || this.pendingRelease || this.quickShapeTimer !== timer) return;
+    startHoldTimer(getQuickShapeDelayMs(), () => {
+      const timer = this.quickShapeTimer;
+      if (!this.isDrawing || this.pendingRelease || timer === undefined) return;
       // Coalesced or native samples can be waiting for the next frame when the hold expires.
       this.renderFrame();
       if (!this.isDrawing || this.quickShapeTimer !== timer) return;
@@ -586,8 +588,7 @@ export class StrokePipeline {
       this.quickShapeOriginalPoints = this.currentStrokePoints;
       this.quickShapeDabStyle = this.typicalDab(this.quickShapeAnchor);
       this.renderSnappedQuickShape(candidate);
-    }, getQuickShapeDelayMs());
-    this.quickShapeTimer = timer;
+    }, (timer) => { this.quickShapeTimer = timer; });
   }
 
   /**
@@ -1115,7 +1116,7 @@ export class StrokePipeline {
     if (this.quickShapeCurrent) {
       if (this.strokeProps?.snapToRuler !== false) RulerManager.getInstance().onStrokeEnd();
       this.emitQuickShapePreview(true);
-      if (getQuickShapeOptions().editAfterLift) {
+      if (getQuickShapeOptions().editAfterLift && !(typeof document !== 'undefined' && document.hidden)) {
         // Keep the shape live: the frame, nodes and candidate bar edit it until it is committed
         this.quickShapeEditing = true;
         this.notifyQuickShape();
