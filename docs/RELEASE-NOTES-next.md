@@ -38,7 +38,10 @@
 
 ### 7. 更穩定
 - **當掉也接得回來**：重開後會說明畫作還原到什麼時間，可以直接接著畫或另存一份。斷線時沒送出的筆畫，回到房間後能補上。
-- 畫布快照改為壓縮保存，大畫布不再占用大量記憶體。
+- **畫布快照可以還原**：刪掉的圖層、順序、資料夾、混合模式和 3D 場景都會回到拍下的時候，按一次復原就能回到還原前。快照可以命名，重開程式後還在，也會存進 .lumina 專案檔。
+- 改過 3D 圖層後按復原，會退回上一個場景，不再讓整個圖層消失；刪除 3D 圖層後復原，場景也會一起回來。
+- 刪除圖層後再改其他圖層的設定，圖層不會自己換位置。
+- 電腦版異常關閉時，剛改的 3D 場景也能保留。
 - 素材包安裝筆刷時會保留壓力與紙紋設定。
 - 雙指快速捏合只在真正快捏時才會縮放到符合畫面。
 - **圖層濾鏡所見即所得**：畫布、點陣化、合併與匯出的結果一致，縮放畫面時模糊大小也不變。點陣化在背景進行，可以取消，復原一次就回到原樣。
@@ -87,7 +90,10 @@
 
 ### 7. 更稳定
 - **崩溃也接得回来**：重开后会说明画作还原到什么时间，可以直接接着画或另存一份。断线时没送出的笔画，回到房间后能补上。
-- 画布快照改为压缩保存，大画布不再占用大量内存。
+- **画布快照可以还原**：删掉的图层、顺序、文件夹、混合模式和 3D 场景都会回到拍下的时候，按一次撤销就能回到还原前。快照可以命名，重开程序后还在，也会存进 .lumina 项目文件。
+- 改过 3D 图层后按撤销，会退回上一个场景，不再让整个图层消失；删除 3D 图层后撤销，场景也会一起回来。
+- 删除图层后再改其他图层的设置，图层不会自己换位置。
+- 电脑版异常关闭时，刚改的 3D 场景也能保留。
 - 素材包安装笔刷时会保留压力与纸纹设置。
 - 双指快速捏合只在真正快捏时才会缩放到适合屏幕。
 - **图层滤镜所见即所得**：画布、栅格化、合并与导出的结果一致，缩放画面时模糊大小也不变。栅格化在后台进行，可以取消，撤销一次就回到原样。
@@ -136,7 +142,10 @@
 
 ### 7. More dependable
 - **Pick up after a crash**: the next start tells you when your artwork was last saved, and lets you keep drawing or save a copy. Strokes that could not be sent while offline can be sent when you return to the room.
-- Canvas snapshots are stored compressed, so large canvases no longer use so much memory.
+- **Canvas snapshots can be restored**: deleted layers, layer order, folders, blend modes and 3D scenes return to how they were, and one undo takes you back. Snapshots can be named, stay after a restart and are saved in the .lumina project file.
+- Undo after changing a 3D layer now returns to the previous scene instead of removing the whole layer. Undoing the deletion of a 3D layer brings its scene back too.
+- Changing a layer's settings after deleting another layer no longer moves it in the list.
+- On desktop, recent changes to 3D scenes survive a crash.
 - Brushes installed from asset packs keep their pressure and paper settings.
 - A two-finger pinch only fits the canvas to the screen when it really is a quick snap.
 - **Layer filters look the same everywhere**: the canvas, rasterizing, merging and exports now match, and a blur keeps its size as you zoom. Rasterizing runs in the background, can be cancelled, and one undo brings everything back.
@@ -185,7 +194,10 @@
 
 ### 7. 安定性
 - **異常終了しても続きから**：次の起動時にどの時点まで復元したかを表示し、そのまま続けるかコピーを保存できます。切断中に送れなかった描画は、ルームに戻ったときに送信できます。
-- キャンバスのスナップショットを圧縮して保存し、大きなキャンバスでもメモリを使いすぎなくなりました。
+- **キャンバスのスナップショットを復元できます**：削除したレイヤー、順番、フォルダー、合成モード、3D シーンが撮った時の状態に戻り、取り消し 1 回で復元前に戻れます。名前を付けられ、再起動後も残り、.lumina プロジェクトファイルにも保存されます。
+- 3D レイヤーを変更した後の取り消しで、レイヤーごと消えずに 1 つ前のシーンへ戻るようになりました。削除した 3D レイヤーを取り消しで戻すと、シーンも戻ります。
+- レイヤーを削除した後に別のレイヤーの設定を変えても、位置が動かなくなりました。
+- パソコン版が異常終了しても、直前の 3D シーンの変更が残ります。
 - 素材パックから入れたブラシが筆圧と紙目の設定を保ちます。
 - 2 本指のピンチは、本当に素早くつまんだときだけ画面に合わせます。
 - **レイヤーフィルターが見たまま**：キャンバス、ラスタライズ、結合、書き出しの結果が一致し、拡大縮小してもぼかしの大きさは変わりません。ラスタライズは裏で進み、途中でやめることも、一度の取り消しで元に戻すこともできます。
