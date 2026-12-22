@@ -1525,6 +1525,8 @@ export interface Translations {
     strokeSection: string;
     spacingHint: string;
     scatterHint: string;
+    airbrushBuildUp: string;
+    airbrushBuildUpHint: string;
     scatterBoth: string;
     scatterBothHint: string;
     dabCount: string;

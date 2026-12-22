@@ -1551,6 +1551,8 @@ export const enUS: Translations = {
     strokeSection: 'Stroke',
     spacingHint: 'Gap between dabs (% of brush size)',
     scatterHint: 'Lateral scatter dispersion',
+    airbrushBuildUp: 'Spray while held',
+    airbrushBuildUpHint: 'How fast paint builds up while the pen rests; this brush then no longer snaps to shapes when held',
     scatterBoth: 'Scatter along stroke too',
     scatterBothHint: 'Stamps spread forward and back, not only to the sides',
     dabCount: 'Stamp count',

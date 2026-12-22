@@ -417,12 +417,12 @@ export class StrokeWorkerEngine {
     return { size, alpha };
   }
 
-  private generateInitialDab(pt: RawPoint): Float32Array {
+  private generateInitialDab(pt: RawPoint, travelled = 0, scattered = false): Float32Array {
     const dabs = new Float32Array(FLOATS_PER_DAB);
     const rawP = Math.max(0, Math.min(1.0, pt.pressure ?? 0.02));
     const mappedPressure = evaluatePressureCurve(rawP, this.config.pressureCurve ?? 'linear');
     const base = this.computeDabSizeAndAlpha(mappedPressure);
-    const { size, alpha } = this.taperDab(base.size, base.alpha, 0);
+    const { size, alpha } = this.taperDab(base.size, base.alpha, travelled);
 
     dabs[0] = pt.x;
     dabs[1] = pt.y;
@@ -433,7 +433,7 @@ export class StrokeWorkerEngine {
     dabs[6] = this.pen.tilt;
 
     this.distanceToNextDab = this.spacingForSize(size);
-    if ((this.config.dabCount ?? 1) > 1) {
+    if (scattered || (this.config.dabCount ?? 1) > 1) {
       const input = { pressure: mappedPressure, tilt: this.pen.tilt, velocity: 0, rand: Math.random() };
       const scatter = this.config.scatter * (this.config.dynamics?.scatter
         ? evaluateDynamicChannel(this.config.dynamics.scatter, input, 1) : 1);
@@ -446,6 +446,17 @@ export class StrokeWorkerEngine {
       return new Float32Array(out);
     }
     return dabs;
+  }
+
+  /** 停住持續噴: `steps` more helpings of paint where the stroke is now, without moving it on */
+  public dwell(steps: number): Float32Array {
+    const toNext = this.distanceToNextDab;
+    const out: number[] = [];
+    const at = this.lastControl;
+    if (!at) return new Float32Array();
+    for (let i = 0; i < steps; i++) out.push(...this.generateInitialDab(at, this.pathLength, true));
+    this.distanceToNextDab = toNext;
+    return new Float32Array(out);
   }
 
   private spacingForSize(size: number) {

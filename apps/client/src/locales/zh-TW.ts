@@ -1551,6 +1551,8 @@ export const zhTW: Translations = {
     strokeSection: '筆劃',
     spacingHint: '點與點的距離',
     scatterHint: '點往兩側亂撒的量',
+    airbrushBuildUp: '停住持續噴',
+    airbrushBuildUpHint: '筆停住不動時顏料繼續累積的速度；開啟後這枝筆不會觸發停筆變形',
     scatterBoth: '沿筆畫也散佈',
     scatterBothHint: '噴點除了往兩側，也會往前後散開',
     dabCount: '噴點數量',

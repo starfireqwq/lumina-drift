@@ -113,7 +113,7 @@ test('grain that follows pressure survives a brush file', async () => {
 
 test('picking another brush clears every optional setting of the last one', () => {
   for (const tool of ['brush', 'pencil', 'eraser'] as const) {
-    for (const key of ['dabCount', 'scatterBoth', 'flipX', 'flipY', 'textureDepthMin', 'textureDepthResponse', 'textureMovement', 'dynamics']) {
+    for (const key of ['airbrushBuildUp', 'dabCount', 'scatterBoth', 'flipX', 'flipY', 'textureDepthMin', 'textureDepthResponse', 'textureMovement', 'dynamics']) {
       assert.ok(key in BRUSH_TOOL_DEFAULTS[tool], `${tool}: ${key}`);
     }
   }
@@ -151,4 +151,23 @@ test('sensors: a brush using only the older sources is untouched, and the new on
   assert.equal(evaluateSensorMatrixChannel(bind('pressure') as never, 'size', old), 0.4);
   const kept = normalizeBrushEngineV3({ sensorMatrix: bind('strokeRandom') } as never);
   assert.equal(kept.sensorMatrix.size?.bindings[0].source, 'strokeRandom');
+});
+
+test('a resting airbrush adds paint in place and then goes on with its spacing', () => {
+  const run = (rest: number) => {
+    const engine = new StrokeWorkerEngine();
+    const at = (x: number) => ({ x, y: 0, pressure: 0.6, time: x });
+    engine.initStroke({
+      size: 40, minSize: 0, hardness: 0.1, flow: 0.3, spacing: 0.2, isEraser: false, opacity: 1, stabilizerLevel: 0, brushType: 'airbrush',
+      followSamples: true, scatter: 0, pressureCurve: 'linear', antiAlias: 'medium', endingStyle: 'off',
+    } as never, at(0));
+    engine.addRawPoints([at(50), at(100)]);
+    const held = engine.dwell(rest);
+    return { held, after: engine.addRawPoints([at(150), at(200)]) };
+  };
+  const { held, after } = run(5);
+  assert.equal(held.length, 5 * 7);
+  for (let i = 0; i < held.length; i += 7) assert.deepEqual([held[i], held[i + 1]], [100, 0]);
+  assert.ok(held[2] > 0 && held[4] > 0 && held[4] < 0.5);
+  assert.deepEqual(after, run(0).after);
 });

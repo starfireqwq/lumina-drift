@@ -146,6 +146,7 @@ export interface BrushProperties {
   angleMode?: 'direction' | 'pen' | 'fixed'; // tip angle: follow the stroke, the pen (twist / tilt direction), or fixed
   tipAngle?: number; // degrees, added to the mode's angle
   roundness?: number; // 圓度 0.1–1 (1 = round): a flat tip shows the angle
+  airbrushBuildUp?: number; // 停住持續噴 0–1 (airbrush only): how fast paint builds up while the pen rests
   dabCount?: number; // 噴點數量 1–16: stamps landing at each step
   scatterBoth?: boolean; // 沿筆畫散佈: scatter along the stroke as well as across it
   flipX?: boolean; // 隨機翻轉筆尖: each stamp is mirrored left-right / top-bottom half of the time

@@ -1551,6 +1551,8 @@ export const jaJP: Translations = {
     strokeSection: 'ストローク',
     spacingHint: '散布間隔',
     scatterHint: '散布偏り',
+    airbrushBuildUp: '止めても噴き続ける',
+    airbrushBuildUpHint: 'ペンを止めている間に色がたまる速さ。オンの間は長押しの図形補正が働きません',
     scatterBoth: '線の方向にも散布',
     scatterBothHint: '左右だけでなく前後にも散らばります',
     dabCount: 'スタンプ数',

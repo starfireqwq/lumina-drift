@@ -46,6 +46,11 @@ import {
 } from './predictedStroke';
 
 /** When the pen was there (same clock as performance.now); some synthetic events report 0 */
+/** The airbrush counts as resting once it stayed within this many screen pixels for this long */
+const SPRAY_REST_PX = 1.5;
+const SPRAY_REST_MS = 60;
+const SPRAY_DABS_PER_SECOND = 120;
+
 const eventTime = (e: { timeStamp?: number }) => (e.timeStamp && e.timeStamp > 0 ? e.timeStamp : performance.now());
 const maxFrameDabFloats = 500 * FLOATS_PER_DAB;
 
@@ -183,6 +188,11 @@ export class StrokePipeline {
   private strokeEngineConfig?: WorkerBrushConfig;
   /** The stroke was split by a contact gap: its segments are not redrawn as one path */
   private strokeHadGap = false;
+  private sprayTimer: ReturnType<typeof setInterval> | undefined;
+  /** Where the airbrush came to rest and since when */
+  private sprayRest = { x: 0, y: 0, since: 0 };
+  /** Paint was added while resting: a redraw from the recorded path would lose it */
+  private sprayed = false;
   /** While redrawing a finished stroke: its dabs are not streamed to the room again */
   private redrawingStroke = false;
   private redrawOriginal?: { tiles: TileCoord[]; points: StrokePoint[] };
@@ -279,6 +289,43 @@ export class StrokePipeline {
     }
     this.flushFrameDabs();
     if (this.quickShapeCurrent) this.emitQuickShapePreview();
+  }
+
+  /** 停住持續噴: while the airbrush rests, paint keeps coming at a steady rate */
+  private startSpray(amount: number) {
+    clearInterval(this.sprayTimer);
+    this.sprayTimer = undefined;
+    this.sprayed = false;
+    if (amount <= 0) return;
+    this.sprayRest = { x: NaN, y: NaN, since: performance.now() };
+    let last = performance.now();
+    let owed = 0;
+    this.sprayTimer = setInterval(() => {
+      const now = performance.now();
+      const elapsed = Math.min(100, now - last);
+      last = now;
+      if (!this.isDrawing || !this.activeLayerId) {
+        clearInterval(this.sprayTimer);
+        this.sprayTimer = undefined;
+        return;
+      }
+      if (!this.lastValidPoint || now - this.sprayRest.since < SPRAY_REST_MS) {
+        owed = 0;
+        return;
+      }
+      owed += (elapsed / 1000) * amount * SPRAY_DABS_PER_SECOND;
+      const steps = Math.floor(owed);
+      if (steps === 0) return;
+      owed -= steps;
+      this.sprayed = true;
+      this.queueFrameDabs(this.engine.dwell(steps));
+    }, 16);
+  }
+
+  private noteSprayMovement(point: { x: number; y: number }) {
+    if (!this.sprayTimer) return;
+    const moved = Math.hypot(point.x - this.sprayRest.x, point.y - this.sprayRest.y) * this.viewport.getState().zoom;
+    if (!(moved <= SPRAY_REST_PX)) this.sprayRest = { x: point.x, y: point.y, since: performance.now() };
   }
 
   private queueFrameDabs(dabs: Float32Array) {
@@ -657,7 +704,11 @@ export class StrokePipeline {
     const transparentErase = !eraserProps && !baseProps.isEraser && expState.brushEraseMode;
     this.captureInkForStroke = captureInk && !eraserProps && !transparentErase && !baseProps.colorMixing;
     if (this.captureInkForStroke) this.strokeInk = new Map();
-    this.quickShapeAllowed = getQuickShapeEnabled();
+    const spray = !eraserProps && !baseProps.isEraser && !transparentErase && baseProps.brushType === 'airbrush'
+      ? Math.max(0, Math.min(1, baseProps.airbrushBuildUp ?? 0)) : 0;
+    this.startSpray(spray);
+    // Holding still sprays, so it cannot also ask for a neat shape
+    this.quickShapeAllowed = getQuickShapeEnabled() && spray === 0;
     this.quickShapeDrawnDabs = [];
     this.quickShapeShift = e.shiftKey;
     this.strokeId++;
@@ -933,6 +984,7 @@ export class StrokePipeline {
         this.lastValidPoint = incoming[incoming.length - 1];
         this.recordRawPoints(incoming);
         this.queueFrameDabs(this.engine.addRawPoints(incoming));
+        this.noteSprayMovement(this.lastValidPoint);
         this.emitPulledStringState(true);
       }
     });
@@ -1284,7 +1336,7 @@ export class StrokePipeline {
     const tail = this.engine.finishStroke(settledEnd);
     this.flushFrameDabs();
     this.strokeRawPoints = [];
-    if (!plan.redraw || !this.redrawFinishedStroke(raw, plan)) {
+    if (this.sprayed || !plan.redraw || !this.redrawFinishedStroke(raw, plan)) {
       this.emitDabs(tail, this.strokeId, false, true);
     }
   }

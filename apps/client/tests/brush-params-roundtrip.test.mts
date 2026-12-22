@@ -32,7 +32,7 @@ const tuned: Props = {
   tipUrls: [TIP, GRAIN], tipPlayMode: 'random' as Props['tipPlayMode'],
   colorDynamics: { scope: 'perStroke', hueJitter: 0.2, fgBgJitter: 0.3 },
   hueJitter: 0.1, satJitter: 0.2, valJitter: 0.3, fgBgMix: 0.4,
-  textureSoft: true, textureDepthMin: 0.3, textureDepthResponse: 2, textureMovement: 0.6, dabCount: 5, scatterBoth: true, flipX: true, flipY: true,
+  airbrushBuildUp: 0.7, textureSoft: true, textureDepthMin: 0.3, textureDepthResponse: 2, textureMovement: 0.6, dabCount: 5, scatterBoth: true, flipX: true, flipY: true,
   angleMode: 'fixed', tipAngle: 30, roundness: 0.5, tiltSize: 0.4, colorStretch: 0.6, mixMode: 'smudge',
   wetEdges: true, wetEdgeStrength: 0.7, wetEdgeWidth: 0.4, wetEdgeDarkness: 0.6,
   pigmentBlendMode: 'oklab' as Props['pigmentBlendMode'], pigmentStrength: 0.5, chargeDepletion: 0.3,

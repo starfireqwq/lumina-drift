@@ -105,6 +105,8 @@ export interface AtelierBrushPreset {
     tipAngle?: number;
     roundness?: number;
     tiltSize?: number;
+    /** Airbrush only: how fast paint builds up while the pen rests (0–1) */
+    airbrushBuildUp?: number;
     /** Stamps per step, 1–16 */
     dabCount?: number;
     /** Scatter along the stroke as well as across it */

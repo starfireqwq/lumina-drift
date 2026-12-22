@@ -176,6 +176,9 @@ export const BrushSettingsModal: React.FC<BrushSettingsModalProps> = ({
             {!isEraser && <>
               <Field label={t.studio.spacing} hint={t.studio.spacingHint} value={p.spacing} min={MIN_BRUSH_SPACING} max={1.5} step={0.01} format={pct} onChange={(v) => onChange({ spacing: v })} />
               <Field label={t.studio.scatter} hint={t.studio.scatterHint} value={p.scatter} min={0} max={1} step={0.01} format={pct} onChange={(v) => onChange({ scatter: v })} />
+              {p.brushType === 'airbrush' && (
+                <Field label={t.studio.airbrushBuildUp} hint={t.studio.airbrushBuildUpHint} value={p.airbrushBuildUp ?? 0} min={0} max={1} step={0.01} format={pct} onChange={(v) => onChange({ airbrushBuildUp: v })} />
+              )}
               <CheckRow label={t.studio.scatterBoth} hint={t.studio.scatterBothHint} setting="scatter-both"
                 checked={Boolean(p.scatterBoth)} onChange={(on) => onChange({ scatterBoth: on })} />
               <Field label={t.studio.dabCount} hint={t.studio.dabCountHint} value={p.dabCount ?? 1} min={1} max={MAX_DAB_COUNT} step={1} format={String} onChange={(v) => onChange({ dabCount: v })} />

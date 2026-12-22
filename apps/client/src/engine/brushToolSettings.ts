@@ -14,6 +14,7 @@ const COMMON: Partial<BrushProperties> = {
   antiAlias: 'medium',
   spacing: MIN_BRUSH_SPACING,
   scatter: 0,
+  airbrushBuildUp: undefined,
   // Named even though unset: picking a brush merges over the last one, so a missing key would keep its value
   dabCount: undefined,
   scatterBoth: undefined,

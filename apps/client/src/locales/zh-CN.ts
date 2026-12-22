@@ -1551,6 +1551,8 @@ export const zhCN: Translations = {
     strokeSection: '笔划',
     spacingHint: '点与点的距离',
     scatterHint: '点往两侧散落的量',
+    airbrushBuildUp: '停住持续喷',
+    airbrushBuildUpHint: '笔停住不动时颜料继续累积的速度；开启后这支笔不会触发停笔变形',
     scatterBoth: '沿笔画也散布',
     scatterBothHint: '喷点除了往两侧，也会往前后散开',
     dabCount: '喷点数量',
