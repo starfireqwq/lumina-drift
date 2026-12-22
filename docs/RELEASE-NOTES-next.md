@@ -46,9 +46,12 @@
 - **貼圖大小可選 1024、2048、4096**（手機到 2048），換大小可以復原，燙金的皺褶不會變。
 - **匯出貼圖包與模型**：把顏色、粗糙度、金屬、高度、法線等存成 ZIP，或匯出附貼圖的 .glb。
 - 大筆刷在模型上畫得更順，兩塊貼圖相接的地方不會露出線。
-- **透視尺和 3D 共用同一台攝影機**：從尺或 3D 任一邊轉動，另一邊和 3D 圖層都會一起更新，Ctrl+Z 退回一步。關掉的尺不再影響 3D，切換圖層時相機也不會跳。
-- **尺規可以復原，也會跟著檔案保存**：手放的消失點切到相機再切回來，位置不變；消失點鎖定時會說明原因，並可直接解鎖。
-- **3D 相機關鍵影格**也記錄畫面傾斜與鏡頭類型。
+- **透視尺和 3D 共用同一台攝影機**：從尺或 3D 任一邊轉動，另一邊和 3D 圖層都會一起更新，Ctrl+Z 退回一步。關掉的尺不再影響 3D，切換圖層時攝影機也不會跳。
+- **尺規可以復原，也會跟著檔案保存**：手放的消失點切到攝影機再切回來，位置不變；消失點鎖定時會說明原因，並可直接解鎖。
+- **手放的透視一鍵轉成攝影機**：消失點位置不變，3D 物件馬上用同一個角度。沒有攝影機看得到的擺法會告訴你該移哪一點。
+- **標準、廣角、魚眼、小星球**在尺規、尺規視窗和 3D 面板是同一組按鈕，數值一樣。舊檔的魚眼尺照常開啟，線和吸附位置不變。
+- **3D 圖層可以有自己的攝影機**，也可以整張畫布共用一台；房間裡別人轉尺，不會轉到你的 3D 圖層。
+- **3D 攝影機的關鍵影格**也記錄畫面傾斜與投影方式。
 
 ### 7. 更穩定
 - **當掉也接得回來**：重開後會說明畫作還原到什麼時間，可以直接接著畫或另存一份。斷線時沒送出的筆畫，回到房間後能補上。
@@ -148,9 +151,12 @@
 - **贴图大小可选 1024、2048、4096**（手机到 2048），换大小可以撤销，烫金的褶皱不会变。
 - **导出贴图包与模型**：把颜色、粗糙度、金属、高度、法线等存成 ZIP，或导出附贴图的 .glb。
 - 大笔刷在模型上画得更顺，两块贴图相接的地方不会露出线。
-- **透视尺和 3D 共用同一台摄像机**：从尺或 3D 任一边转动，另一边和 3D 图层都会一起更新，Ctrl+Z 退回一步。关掉的尺不再影响 3D，切换图层时相机也不会跳。
-- **尺规可以撤销，也会跟着文件保存**：手放的消失点切到相机再切回来，位置不变；消失点锁定时会说明原因，并可直接解锁。
-- **3D 相机关键帧**也记录画面倾斜与镜头类型。
+- **透视尺和 3D 共用同一台摄影机**：从尺或 3D 任一边转动，另一边和 3D 图层都会一起更新，Ctrl+Z 退回一步。关掉的尺不再影响 3D，切换图层时摄影机也不会跳。
+- **尺规可以撤销，也会跟着文件保存**：手放的消失点切到摄影机再切回来，位置不变；消失点锁定时会说明原因，并可直接解锁。
+- **手放的透视一键转成摄影机**：消失点位置不变，3D 物件马上用同一个角度。没有摄影机看得到的摆法会告诉你该移哪一点。
+- **标准、广角、鱼眼、小星球**在尺规、尺规窗口和 3D 面板是同一组按钮，数值一样。旧文件的鱼眼尺照常打开，线和吸附位置不变。
+- **3D 图层可以有自己的摄影机**，也可以整张画布共用一台；房间里别人转尺，不会转到你的 3D 图层。
+- **3D 摄影机的关键帧**也记录画面倾斜与投影方式。
 
 ### 7. 更稳定
 - **崩溃也接得回来**：重开后会说明画作还原到什么时间，可以直接接着画或另存一份。断线时没送出的笔画，回到房间后能补上。
@@ -252,6 +258,9 @@
 - Large brushes run more smoothly on models, and no line shows where two parts of the texture meet.
 - **The perspective ruler and 3D share one camera**: turn it from either side and the other side and your 3D layers follow, one Ctrl+Z back. A ruler that is off no longer moves 3D, and switching layers does not make the camera jump.
 - **Rulers can be undone and are saved with the file**: vanishing points you placed by hand are still there after a visit to camera mode, and locked points say so and offer to unlock.
+- **Turn hand-placed perspective into a camera** with one press: the vanishing points stay put and 3D objects are seen from the same angle. If no camera could see them that way, it says which point to move.
+- **Normal, wide angle, fisheye and little planet** are the same buttons with the same values in the ruler options, the ruler window and the 3D panel. Fisheye rulers in older files open as before, with the same lines and snapping.
+- **A 3D layer can have its own camera** or share one with the whole canvas. In a room, someone else turning their ruler does not turn your 3D layers.
 - **3D camera keyframes** also keep the roll and the lens type.
 
 ### 7. More dependable
@@ -354,6 +363,9 @@
 - 大きなブラシでもモデル上でなめらかに描け、テクスチャの継ぎ目に線が出ません。
 - **パース定規と 3D が同じカメラを共有**：どちらから回しても、もう一方と 3D レイヤーが一緒に更新され、Ctrl+Z 一回で戻せます。オフの定規が 3D に影響することも、レイヤーの切り替えでカメラが飛ぶこともなくなりました。
 - **定規の変更も元に戻せて、ファイルに保存されます**：手で置いた消失点はカメラモードに切り替えて戻しても同じ位置です。ロック中は理由を表示し、その場で解除できます。
+- **手で置いたパースをワンタップでカメラに変換**：消失点の位置はそのまま、3D も同じ角度になります。写せる配置でないときは、どの点を動かせばよいか表示します。
+- **標準・広角・魚眼・リトルプラネット**は、定規の設定・定規ウィンドウ・3D パネルで同じボタン、同じ数値です。古いファイルの魚眼定規もそのまま開き、線と吸着位置は変わりません。
+- **3D レイヤーごとに専用のカメラ**を持たせることも、キャンバス全体で共有することもできます。ルームでほかの人が定規を回しても、自分の 3D レイヤーは回りません。
 - **3D カメラのキーフレーム**は画面の傾きとレンズの種類も記録します。
 
 ### 7. 安定性
