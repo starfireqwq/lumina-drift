@@ -770,7 +770,7 @@ export class LayerManager {
       if (hasActiveLayerEffects(ownEffects) && ownEffects) {
         const fxKey = layerEffectsKey(ownEffects);
         if (!item.layerEffectsFilter) {
-          item.layerEffectsFilter = new LayerEffectsFilter(ownEffects, this.layersContainer);
+          item.layerEffectsFilter = new LayerEffectsFilter(ownEffects, this.canvasWidth, this.canvasHeight, this.layersContainer);
         } else if (item.layerEffectsKey !== fxKey) {
           item.layerEffectsFilter.setEffects(ownEffects);
         }
@@ -1160,7 +1160,7 @@ export class LayerManager {
       const effects = effectsFor(model);
       if (effects && hasActiveLayerEffects(effects)) {
         const key = layerEffectsKey(effects);
-        if (!entry.effects) entry.effects = new LayerEffectsFilter(effects, this.layersContainer);
+        if (!entry.effects) entry.effects = new LayerEffectsFilter(effects, this.canvasWidth, this.canvasHeight, this.layersContainer);
         else if (entry.effectsKey !== key) entry.effects.setEffects(effects);
         entry.effectsKey = key;
         filters.push(entry.effects);

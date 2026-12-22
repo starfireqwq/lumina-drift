@@ -22,7 +22,7 @@ interface GlobalUniformRendererLike {
  * each direction for blurs, premultiplied colour. The uniforms turn canvas pixels into texture
  * coordinates, so the look keeps its size on the picture at every zoom and rotation.
  */
-const filterMaskVert = `
+export const canvasFilterVert = `
 in vec2 aPosition;
 out vec2 vTextureCoord;
 out vec2 vCanvas;
@@ -42,7 +42,7 @@ void main(void) {
 }
 `;
 
-const sampling = `#version 300 es
+export const canvasSampling = `#version 300 es
 precision highp float;
 precision highp int;
 
@@ -70,7 +70,7 @@ vec4 near(vec2 d) {
 `;
 
 /** One direction of applyGaussianBlur (zoomed out, it steps over canvas pixels the screen cannot show) */
-const blurFrag = `${sampling}
+const blurFrag = `${canvasSampling}
 uniform vec2 uDirection;
 uniform float uRadius;
 
@@ -91,7 +91,7 @@ void main(void) {
 `;
 
 /** One pass of colour spreading (spreadPass) */
-const spreadFrag = `${sampling}
+const spreadFrag = `${canvasSampling}
 uniform float uThreshold;
 
 void main(void) {
@@ -116,7 +116,7 @@ void main(void) {
 }
 `;
 
-const filterMaskFrag = `${sampling}
+const filterMaskFrag = `${canvasSampling}
 uniform sampler2D uPassTexture;
 uniform sampler2D uMaskTexture;
 uniform float uKind;
@@ -323,29 +323,73 @@ type CanvasUniforms = {
   uStride: { value: number; type: 'f32' };
 };
 
-const canvasUniforms = (width: number, height: number): CanvasUniforms => ({
+export const canvasUniforms = (width: number, height: number): CanvasUniforms => ({
   uCanvasMatrix: { value: new Matrix(), type: 'mat3x3<f32>' },
   uTextureMatrix: { value: new Matrix(), type: 'mat3x3<f32>' },
   uCanvasResolution: { value: new Float32Array([width, height]), type: 'vec2<f32>' },
   uStride: { value: 1, type: 'f32' },
 });
 
-/** An extra pass that runs before the mask's own shader */
-class MaskPassFilter extends Filter {
+/** An extra pass that runs before a filter's own shader */
+export class CanvasPassFilter extends Filter {
   readonly group: UniformGroup;
 
-  constructor(name: string, fragment: string, group: UniformGroup) {
-    super({ glProgram: GlProgram.from({ vertex: filterMaskVert, fragment, name }), resolution: 'inherit', resources: { passUniforms: group } });
+  constructor(name: string, fragment: string, group: UniformGroup, textures: Record<string, Texture['source']> = {}) {
+    super({ glProgram: GlProgram.from({ vertex: canvasFilterVert, fragment, name }), resolution: 'inherit', resources: { passUniforms: group, ...textures } });
     this.group = group;
+  }
+}
+
+/** Fills in canvasUniforms: where the canvas's pixels are in a filter's input */
+export class CanvasPlacement {
+  private readonly combinedWorld = new Matrix();
+  private readonly refProxy: Sprite;
+
+  constructor(private readonly container: () => Container | null) {
+    const { combinedWorld } = this;
+    this.refProxy = {
+      get worldTransform() { return combinedWorld; },
+      get renderGroup() { return container()?.renderGroup ?? null; },
+      get parentRenderGroup() { return container()?.parentRenderGroup ?? null; },
+      texture: UNIT_SPRITE_TEXTURE,
+      anchor: ZERO_ANCHOR,
+    } as unknown as Sprite;
+  }
+
+  /** Returns the stride: canvas pixels per texture pixel, 1 or more */
+  public place(filterManager: FilterSystem, input: Texture, main: UniformGroup, others: Iterable<UniformGroup>): number {
+    const u = main.uniforms as { uCanvasMatrix: Matrix; uTextureMatrix: Matrix; uStride: number };
+    const container = this.container();
+    if (container) {
+      const globalMat = (filterManager.renderer as GlobalUniformRendererLike | undefined)
+        ?.globalUniforms?.globalUniformData?.worldTransformMatrix;
+      resolveCanvasWorldTransform(container, globalMat, this.combinedWorld);
+      filterManager.calculateSpriteMatrix(u.uCanvasMatrix, this.refProxy);
+    } else {
+      u.uCanvasMatrix.set(input.source.width, 0, 0, input.source.height, 0, 0);
+    }
+    u.uTextureMatrix.copyFrom(u.uCanvasMatrix).invert();
+    // Above 1 when zoomed out
+    const m = u.uCanvasMatrix;
+    const perPixel = Math.hypot(m.a, m.b) / Math.max(1, input.source.pixelWidth);
+    u.uStride = Math.max(1, Math.floor(perPixel + 0.001));
+    main.update();
+    for (const group of others) {
+      const pass = group.uniforms as typeof u;
+      pass.uCanvasMatrix.copyFrom(u.uCanvasMatrix);
+      pass.uTextureMatrix.copyFrom(u.uTextureMatrix);
+      pass.uStride = u.uStride;
+      group.update();
+    }
+    return u.uStride;
   }
 }
 
 export class LiveLayerFilterMaskFilter extends Filter {
   private readonly fmUniforms: UniformGroup;
   private refContainer: Container | null;
-  private readonly combinedWorld = new Matrix();
-  private readonly refProxy: Sprite;
-  private readonly passes: MaskPassFilter[];
+  private readonly placement = new CanvasPlacement(() => this.refContainer);
+  private readonly passes: CanvasPassFilter[];
   private ownedMaskTexture: Texture | null = null;
   private disposed = false;
 
@@ -368,7 +412,7 @@ export class LiveLayerFilterMaskFilter extends Filter {
     });
     super({
       glProgram: GlProgram.from({
-        vertex: filterMaskVert,
+        vertex: canvasFilterVert,
         fragment: filterMaskFrag,
         name: 'lumina-live-filter-mask',
       }),
@@ -386,35 +430,20 @@ export class LiveLayerFilterMaskFilter extends Filter {
 
     const radius = filterMaskBlurRadius(mask);
     if (radius) {
-      this.passes = [[1, 0], [0, 1]].map((direction) => new MaskPassFilter('lumina-filter-mask-blur', blurFrag, new UniformGroup({
+      this.passes = [[1, 0], [0, 1]].map((direction) => new CanvasPassFilter('lumina-filter-mask-blur', blurFrag, new UniformGroup({
         ...canvasUniforms(canvasWidth, canvasHeight),
         uDirection: { value: new Float32Array(direction), type: 'vec2<f32>' },
         uRadius: { value: radius, type: 'f32' },
       })));
     } else if (mask.kind === 'propagateColors') {
-      const pass = new MaskPassFilter('lumina-filter-mask-spread', spreadFrag, new UniformGroup({
+      const pass = new CanvasPassFilter('lumina-filter-mask-spread', spreadFrag, new UniformGroup({
         ...canvasUniforms(canvasWidth, canvasHeight),
         uThreshold: { value: Math.max(1, Math.min(254, Math.round(filterMaskParam(mask, 'alphaThreshold')))), type: 'f32' },
       }));
-      this.passes = new Array<MaskPassFilter>(reach).fill(pass);
+      this.passes = new Array<CanvasPassFilter>(reach).fill(pass);
     } else {
       this.passes = [];
     }
-
-    const self = this;
-    this.refProxy = {
-      get worldTransform() {
-        return self.combinedWorld;
-      },
-      get renderGroup() {
-        return self.refContainer?.renderGroup ?? null;
-      },
-      get parentRenderGroup() {
-        return self.refContainer?.parentRenderGroup ?? null;
-      },
-      texture: UNIT_SPRITE_TEXTURE,
-      anchor: ZERO_ANCHOR,
-    } as unknown as Sprite;
 
     void loadFilterMaskImage(mask).then((image) => {
       if (this.disposed || !image) return;
@@ -430,34 +459,8 @@ export class LiveLayerFilterMaskFilter extends Filter {
     });
   }
 
-  private placeOnCanvas(filterManager: FilterSystem, input: Texture): void {
-    const u = this.fmUniforms.uniforms as { uCanvasMatrix: Matrix; uTextureMatrix: Matrix; uStride: number };
-    if (this.refContainer) {
-      const globalMat = (filterManager.renderer as GlobalUniformRendererLike | undefined)
-        ?.globalUniforms?.globalUniformData?.worldTransformMatrix;
-      resolveCanvasWorldTransform(this.refContainer, globalMat, this.combinedWorld);
-      filterManager.calculateSpriteMatrix(u.uCanvasMatrix, this.refProxy);
-    } else {
-      u.uCanvasMatrix.set(input.source.width, 0, 0, input.source.height, 0, 0);
-    }
-    u.uTextureMatrix.copyFrom(u.uCanvasMatrix).invert();
-    // Canvas pixels per texture pixel: above 1 when zoomed out
-    const m = u.uCanvasMatrix;
-    const perPixel = Math.hypot(m.a, m.b) / Math.max(1, input.source.pixelWidth);
-    u.uStride = Math.max(1, Math.floor(perPixel + 0.001));
-    this.fmUniforms.update();
-    for (const { group } of new Set(this.passes)) {
-      const pass = group.uniforms as typeof u;
-      pass.uCanvasMatrix.copyFrom(u.uCanvasMatrix);
-      pass.uTextureMatrix.copyFrom(u.uTextureMatrix);
-      pass.uStride = u.uStride;
-      group.update();
-    }
-  }
-
   public override apply(filterManager: FilterSystem, input: Texture, output: RenderSurface, clearMode: boolean): void {
-    this.placeOnCanvas(filterManager, input);
-    const stride = this.fmUniforms.uniforms.uStride as number;
+    const stride = this.placement.place(filterManager, input, this.fmUniforms, new Set(this.passes.map(({ group }) => group)));
     // Spreading takes one pass per canvas pixel; zoomed out, each pass covers `stride` of them
     const passes = this.passes[0]?.group.uniforms.uDirection ? this.passes : this.passes.slice(0, Math.ceil(this.passes.length / stride));
     let current: Texture | null = null;

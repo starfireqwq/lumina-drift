@@ -300,24 +300,31 @@ export function layerEffectsKey(effects: LayerEffectsMeta | null | undefined): s
   return [b, s, g, o].filter(Boolean).join('|');
 }
 
+/** Three box blurs of this radius make up a layer effect's blur, so it reaches three times as far (0: no blur) */
+export const layerEffectBlurRadius = (blur: number): number => {
+  const r = Math.round(blur);
+  return r > 0 ? Math.max(1, Math.round(r * 0.55)) : 0;
+};
+
+/** How far a layer's effects can paint outside its own pixels */
 export function computeLayerEffectsPadding(effects: LayerEffectsMeta | null | undefined): number {
   if (!hasActiveLayerEffects(effects) || !effects) return 0;
   let pad = 0;
   if (effects.border?.enabled) {
     const bw = effects.border.mode === 'watercolor'
-      ? Math.ceil(effects.border.width + (effects.border.watercolorBlur ?? 3))
+      ? 3 * layerEffectBlurRadius(effects.border.watercolorBlur ?? 3) + 1
       : Math.ceil(effects.border.width + 2);
     pad = Math.max(pad, bw);
   }
   if (effects.dropShadow?.enabled) {
-    const sw = Math.ceil(Math.max(Math.abs(effects.dropShadow.offsetX), Math.abs(effects.dropShadow.offsetY)) + effects.dropShadow.blur * 1.5 + (effects.dropShadow.spread ?? 0) + 2);
+    const sw = Math.ceil(Math.max(Math.abs(effects.dropShadow.offsetX), Math.abs(effects.dropShadow.offsetY)) + 3 * layerEffectBlurRadius(effects.dropShadow.blur) + (effects.dropShadow.spread ?? 0) + 2);
     pad = Math.max(pad, sw);
   }
   if (effects.outerGlow?.enabled) {
-    const gw = Math.ceil(effects.outerGlow.radius * 1.5 + (effects.outerGlow.spread ?? 0) + 2);
+    const gw = Math.ceil(3 * layerEffectBlurRadius(effects.outerGlow.radius) + (effects.outerGlow.spread ?? 0) + 2);
     pad = Math.max(pad, gw);
   }
-  return Math.min(192, pad);
+  return pad;
 }
 
 /* ---------- Fast O(W*H) CPU Layer Effects Renderer (Export & Reference) ---------- */
@@ -426,7 +433,7 @@ function blurAlphaFloat(src: Float32Array, width: number, height: number, radius
   const r = Math.round(radius);
   if (r <= 0 || width <= 0 || height <= 0) return new Float32Array(src);
   // 3-pass box blur approximates a smooth Gaussian of standard deviation ~ radius/2
-  const passR = Math.max(1, Math.round(r * 0.55));
+  const passR = layerEffectBlurRadius(r);
   let cur = new Float32Array(src);
   let nxt = new Float32Array(src.length);
   for (let p = 0; p < 3; p++) {
