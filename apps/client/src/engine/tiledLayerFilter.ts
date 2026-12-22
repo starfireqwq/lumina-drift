@@ -12,11 +12,15 @@ const localFilters = new Set([
 
 export const filterUsesLocalPixels = (id: string) => localFilters.has(id);
 
-export function scaleFilterJob(job: FilterJob, width: number, height: number, sx: number, sy: number): FilterJob {
+/** `pixelKeys`: values in pixels beyond the ones the built-in filters use */
+export function scaleFilterJob(
+  job: FilterJob, width: number, height: number, sx: number, sy: number, pixelKeys: readonly string[] = [],
+): FilterJob {
   const values = { ...job.values };
   const lengths = new Set([
     ...PIXEL_FILTER_RUNNERS[job.id]?.draft?.lengths ?? [],
     'radius', 'cell', 'distance', 'spread', 'thickness', 'offsetX', 'offsetY', 'innerRadius', 'lineWidth', 'wavelength', 'amplitude',
+    ...pixelKeys,
   ]);
   for (const key of lengths) {
     if (typeof values[key] === 'number') values[key] *= key === 'offsetY' ? sy : sx;
@@ -56,6 +60,8 @@ interface FilterPatchOptions {
   read: (rect: Rect) => Promise<Uint8Array>;
   compute: (pixels: Uint8Array, rect: Rect) => Promise<Uint8Array | null>;
   bounds?: { minX: number; minY: number; maxX: number; maxY: number };
+  /** How far the filter reads around each pixel (the built-in filters have their own) */
+  pad?: number;
 }
 
 /** Stage compressed changes before editing the layer so cancellation never commits a partial filter. */
@@ -65,7 +71,7 @@ export async function buildTiledFilterPatch(options: FilterPatchOptions) {
   const afterTiles: TileData[] = [];
   const side = 256;
   const block = side * 2;
-  const pad = filterUsesLocalPixels(filter.id) ? 128 : 0;
+  const pad = options.pad ?? (filterUsesLocalPixels(filter.id) ? 128 : 0);
   const firstX = Math.floor((bounds?.minX ?? 0) / block) * block;
   const firstY = Math.floor((bounds?.minY ?? 0) / block) * block;
   let bytes = 0;

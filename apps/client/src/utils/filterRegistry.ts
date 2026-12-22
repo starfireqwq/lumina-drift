@@ -67,8 +67,10 @@ export interface FilterDef {
   pluginFilterId?: string;
   /** Execution engine for plugin filters ('js' worker or 'glsl' GPU fragment shader) */
   pluginFilterEngine?: 'js' | 'glsl';
-  /** Tile halo padding (0..32 px) for plugin filters */
+  /** How far a plugin filter reads around each pixel (canvas pixels) */
   tilePadding?: number;
+  /** Plugin shader that has to see the whole picture at once */
+  wholeImage?: boolean;
   params: readonly FilterParam[];
   /** Opens a window of its own instead of the parameter window */
   dialog?: 'curves' | 'gradient' | 'colorTransfer';
@@ -358,6 +360,7 @@ function mapPluginFilter(plugin: InstalledPlugin, decl: PluginFilterDeclaration)
     pluginFilterId: decl.id,
     pluginFilterEngine: decl.engine ?? 'js',
     tilePadding: decl.tilePadding,
+    wholeImage: decl.wholeImage,
     draft: decl.draft,
     params: decl.params.map(mapPluginParam),
   };

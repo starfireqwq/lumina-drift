@@ -742,6 +742,8 @@ export interface Translations {
     shapeThought: string;
     shapeSpiky: string;
     shapePadding: string;
+    shapeOverflow: string;
+    shapeFitted: string;
     shapeShowOutline: string;
     shapeFillColor: string;
     shapeStrokeColor: string;
@@ -1748,6 +1750,8 @@ export interface Translations {
     needEditableLayer: string;
     layerChanged: string;
     failed: string;
+    pluginFailed: string;
+    pluginTooLarge: string;
     /** Text and vector layers are redrawn from their text or strokes, so a filter would not last */
     needRaster: string;
     lineartNotOnMask: string;
@@ -5693,6 +5697,10 @@ export interface Translations {
     installAssetPack: string;
     installedAssetPacksHeading: string;
     cleanUninstallPack: string;
+    packFailed: string;
+    packGradientsFull: string;
+    packTooMany: string;
+    packStorage: string;
     categories: {
       all: string;
       filter: string;
@@ -5903,6 +5911,7 @@ export interface Translations {
     galleryStackDefault: string;
     galleryStackNamePlaceholder: string;
     galleryUngroupStack: string;
+    galleryRenameStack: string;
     galleryBackToAll: string;
     galleryRemoveFromStack: string;
     galleryStackBadge: string;

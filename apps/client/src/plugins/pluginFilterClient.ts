@@ -1,7 +1,7 @@
 import type { FilterValues } from '@atelier/shared';
 import type { FilterResult } from '../engine/filterWorkerClient';
-import { PLUGIN_LIMITS } from './pluginApi';
-import { runPluginGlslFilter } from './pluginShaderRunner';
+import { PLUGIN_LIMITS, type PluginFilterDeclaration } from './pluginApi';
+import { FilterTooLargeError, PluginShaderSession, type FilterRegion } from './pluginShaderRunner';
 import { getPlugins } from './pluginStore';
 import type { FilterDef } from '../utils/filterRegistry';
 
@@ -25,10 +25,30 @@ const RESTART_AFTER_MS = 250;
 /** Resident plugin filter worker is released automatically after 60 seconds idle */
 export const PLUGIN_FILTER_IDLE_MS = 60_000;
 
+/** A shader kept ready between previews and tiles is let go after this long */
+const SHADER_IDLE_MS = 5_000;
+
+/** Says which plugin's filter stopped, and why */
+export class PluginFilterError extends Error {
+  readonly pluginName: string;
+  readonly tooLarge: boolean;
+  readonly reason: string;
+  constructor(pluginName: string, cause: unknown) {
+    const reason = cause instanceof Error ? cause.message : String(cause);
+    super(`${pluginName}: ${reason}`, { cause });
+    this.name = 'PluginFilterError';
+    this.pluginName = pluginName;
+    this.reason = reason;
+    this.tooLarge = cause instanceof FilterTooLargeError;
+  }
+}
+
 export interface PluginFilterRunOptions {
   draft?: number;
   previewOnly?: boolean;
   isTouch?: boolean;
+  /** Where the pixels sit on the canvas, when they are a part or a smaller copy of it */
+  region?: FilterRegion;
 }
 
 /**
@@ -40,6 +60,10 @@ export class PluginFilterWorkerClient {
   private seq = 0;
   private readonly pending = new Map<number, PendingJob>();
   private idleTimer: ReturnType<typeof setTimeout> | null = null;
+  private shader: PluginShaderSession | null = null;
+  private shaderTimer: ReturnType<typeof setTimeout> | null = null;
+  private shaderRuns = 0;
+  private shaderEpoch = 0;
   /** Number of worker instances started so far (useful for diagnostics/tests) */
   started = 0;
 
@@ -65,19 +89,8 @@ export class PluginFilterWorkerClient {
 
     const filterDecl = installed.manifest.filters.find((f) => f.id === def.pluginFilterId);
     if (filterDecl?.engine === 'glsl') {
-      try {
-        const result = runPluginGlslFilter({
-          decl: filterDecl,
-          pixels,
-          width,
-          height,
-          values,
-          mask: mask ?? null,
-        });
-        return Promise.resolve(result);
-      } catch (err) {
-        return Promise.reject(err instanceof Error ? err : new Error(String(err)));
-      }
+      return this.runShader(filterDecl, { pixels, width, height, values, mask, region: options?.region })
+        .catch((error) => { throw new PluginFilterError(def.pluginName ?? installed.manifest.name, error); });
     }
 
     this.clearIdle();
@@ -87,7 +100,11 @@ export class PluginFilterWorkerClient {
     const memoryLimitBytes = isTouch ? PLUGIN_LIMITS.memoryLimitMobileBytes : PLUGIN_LIMITS.memoryLimitDesktopBytes;
 
     return new Promise<FilterResult | null>((resolve, reject) => {
-      this.pending.set(request, { resolve, reject, postedAt: performance.now() });
+      this.pending.set(request, {
+        resolve,
+        reject: (error) => reject(new PluginFilterError(def.pluginName ?? installed.manifest.name, error)),
+        postedAt: performance.now(),
+      });
       worker.postMessage(
         {
           request,
@@ -99,6 +116,7 @@ export class PluginFilterWorkerClient {
           values,
           mask: mask ?? null,
           tilePadding: def.tilePadding ?? 0,
+          region: options?.region,
           draft: options?.draft,
           previewOnly: options?.previewOnly ?? false,
           memoryLimitBytes,
@@ -109,8 +127,33 @@ export class PluginFilterWorkerClient {
     });
   }
 
+  private async runShader(
+    decl: PluginFilterDeclaration, options: Parameters<PluginShaderSession['run']>[0],
+  ): Promise<FilterResult | null> {
+    const epoch = this.shaderEpoch;
+    if (this.shaderTimer) clearTimeout(this.shaderTimer);
+    if (this.shader && (this.shader.decl !== decl || this.shader.lost)) this.releaseShader();
+    const session = this.shader ??= new PluginShaderSession(decl);
+    this.shaderRuns++;
+    try {
+      const output = await session.run({ ...options, isCancelled: () => epoch !== this.shaderEpoch || session !== this.shader });
+      return output && { output };
+    } finally {
+      this.shaderRuns--;
+      if (!this.shaderRuns) this.shaderTimer = setTimeout(() => this.releaseShader(), SHADER_IDLE_MS);
+    }
+  }
+
+  private releaseShader() {
+    if (this.shaderTimer) clearTimeout(this.shaderTimer);
+    this.shaderTimer = null;
+    this.shader?.dispose();
+    this.shader = null;
+  }
+
   /** Drops every unfinished job; terminates and restarts the worker if a heavy tile job is still running */
   cancel() {
+    this.shaderEpoch++;
     if (!this.pending.size) return;
     let oldest = Infinity;
     for (const job of this.pending.values()) {
@@ -127,6 +170,8 @@ export class PluginFilterWorkerClient {
   }
 
   dispose() {
+    this.shaderEpoch++;
+    this.releaseShader();
     this.clearIdle();
     for (const job of this.pending.values()) job.resolve(null);
     this.pending.clear();

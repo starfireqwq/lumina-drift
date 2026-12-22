@@ -1,5 +1,6 @@
 import type { FilterValues } from '@atelier/shared';
 import { runPluginFilterTiled } from '../plugins/pluginFilterCore';
+import type { FilterRegion } from '../plugins/pluginShaderRunner';
 
 /**
  * Dedicated resident QuickJS worker for Plugin API v2 tile-based filters.
@@ -16,6 +17,7 @@ type PluginFilterJob = {
   values: FilterValues;
   mask?: Uint8Array | null;
   tilePadding: number;
+  region?: FilterRegion;
   draft?: number;
   previewOnly: boolean;
   memoryLimitBytes: number;
@@ -53,6 +55,7 @@ async function drainQueue() {
           params: job.values,
           mask: job.mask,
           tilePadding: job.tilePadding,
+          region: job.region,
           draft: job.draft,
           previewOnly: job.previewOnly,
           memoryLimitBytes: job.memoryLimitBytes,

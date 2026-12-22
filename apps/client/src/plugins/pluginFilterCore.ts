@@ -6,6 +6,7 @@ import {
 } from 'quickjs-emscripten-core';
 import type { FilterValues } from '@atelier/shared';
 import { PLUGIN_LIMITS } from './pluginApi';
+import type { FilterRegion } from './pluginShaderRunner';
 
 export const PLUGIN_FILTER_TILE_SIZE = 256;
 
@@ -30,6 +31,8 @@ export interface RunPluginFilterOptions {
   mask?: Uint8Array | null;
   /** Tile halo padding in pixels (clamped to 0..32) */
   tilePadding?: number;
+  /** Where these pixels sit on the canvas, when they are only a part of it (not used with `draft`) */
+  region?: FilterRegion;
   /** Downscale factor (>= 2) for quick draft preview on large layers */
   draft?: number;
   /** True during interactive preview (3000ms budget), false when applying (15000ms budget) */
@@ -286,6 +289,7 @@ async function runTiledFilterPass(
   memoryLimitBytes: number,
   maxStackSizeBytes: number,
   isCancelled?: () => boolean,
+  region?: FilterRegion,
 ): Promise<RunPluginFilterResult> {
   if (width <= 0 || height <= 0 || pixels.byteLength !== width * height * 4) {
     throw new Error('Invalid pixel buffer dimensions for plugin filter.');
@@ -397,16 +401,16 @@ globalThis.__luminaRunTile = function(filterId, metaJson, rgbaAb, selAb, paramsJ
             const coreW = Math.min(PLUGIN_FILTER_TILE_SIZE, width - x0);
             const tile = extractPaddedStraightTile(pixels, mask, width, height, x0, y0, coreW, coreH, padding);
             const metaJson = JSON.stringify({
-              x: x0,
-              y: y0,
+              x: x0 + (region?.x ?? 0),
+              y: y0 + (region?.y ?? 0),
               width: tile.extW,
               height: tile.extH,
               padLeft: tile.padLeft,
               padTop: tile.padTop,
               padRight: tile.padRight,
               padBottom: tile.padBottom,
-              canvasWidth: width,
-              canvasHeight: height,
+              canvasWidth: region?.canvasWidth ?? width,
+              canvasHeight: region?.canvasHeight ?? height,
             });
             const metaH = vm.newString(metaJson);
             const rgbaH = vm.newArrayBuffer(tile.rgba.buffer);
@@ -545,5 +549,6 @@ export async function runPluginFilterTiled(options: RunPluginFilterOptions): Pro
     memoryLimitBytes,
     maxStackSizeBytes,
     isCancelled,
+    options.region,
   );
 }

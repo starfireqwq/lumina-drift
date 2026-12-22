@@ -129,6 +129,10 @@
 - 實作同步函式 `onFilter(filterId, tile, params)`：
   - `tile`：`{ x, y, width, height, padLeft, padTop, padRight, padBottom, canvasWidth, canvasHeight, rgba, selection? }`
   - `rgba` 為包含四邊 `tilePadding`（0..32 px，邊界以 clamp 補齊）的 straight RGBA `Uint8Array`。可直接修改 `tile.rgba` 或回傳等長 `Uint8Array`，宿主只寫回核心區並自動套用選區遮罩、草稿降採樣預覽（`draft: true`）、套用到新圖層與個人收藏。
+- GLSL 濾鏡（`engine: 'glsl'` + `fragmentShader`）實作 `vec4 luminaFilter(vec2 uv, vec4 color)` 或 `void main()`：
+  - 顏色一律是 straight alpha（`color`、`texture2D(u_image, …)` 與輸出皆同），`uv`、`gl_FragCoord` 與 `u_resolution` 都以整張畫布計算。
+  - 大畫布會切成重疊的小塊分批處理。會讀取鄰近像素的著色器請用 `tilePadding` 宣告最遠讀取距離（0..512 畫布像素），範圍參數可調時以最大值計算。
+  - 讀取 `u_image` 卻沒有宣告距離（或設 `wholeImage: true`）的著色器會一次處理整張圖；畫布超過裝置上限時，使用者需要先選取較小的範圍。
 
 ### 3. 選單指令與防劫持快捷鍵（`manifest.commands`）
 

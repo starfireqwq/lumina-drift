@@ -64,6 +64,8 @@ export function scaleFilterValuesForThumbnail(
   thumbWidth: number,
   thumbHeight: number,
 ): FilterValues {
+  // A plugin shader is told how big the real canvas is, so its values stay as they are
+  if (def.pluginFilterEngine === 'glsl') return values;
   const ratio = Math.min(1, Math.max(thumbWidth / Math.max(1, origWidth), thumbHeight / Math.max(1, origHeight)));
   const scaled: FilterValues = { ...values };
   // Never scale percentage `amount` (only pixel-unit `lineWidth.amount` is pixel-based)
@@ -79,8 +81,8 @@ export function scaleFilterValuesForThumbnail(
       continue;
     }
     if (param.kind !== 'range') continue;
-    if (!THUMB_PIXEL_KEYS.has(param.key)) continue;
-    if (param.key === 'amount' && !isPixelAmount) continue;
+    if (def.source === 'plugin' ? param.unit !== 'px' : !THUMB_PIXEL_KEYS.has(param.key)) continue;
+    if (param.key === 'amount' && !isPixelAmount && def.source !== 'plugin') continue;
     const raw = typeof values[param.key] === 'number' ? (values[param.key] as number) : param.initial;
     const next = raw * ratio;
     // Keep visible effect on tiny thumbnails without collapsing non-zero radii to 0

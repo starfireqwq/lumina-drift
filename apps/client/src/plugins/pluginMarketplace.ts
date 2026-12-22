@@ -310,7 +310,7 @@ const BUNDLED_MANIFESTS: ReadonlyArray<{
             'ja-JP': '光学色収差パルス (GLSL)',
           },
           group: 'effect',
-          tilePadding: 0,
+          tilePadding: 48,
           engine: 'glsl',
           params: [
             {

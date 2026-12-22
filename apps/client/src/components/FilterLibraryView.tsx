@@ -140,7 +140,12 @@ export function FilterLibraryView({
         if (def.source === 'plugin') {
           try {
             const client = pluginThumbClientRef.current ??= new PluginFilterWorkerClient();
-            const res = await client.run(def, new Uint8Array(source.pixels), source.width, source.height, scaled, null, { previewOnly: true });
+            const res = await client.run(def, new Uint8Array(source.pixels), source.width, source.height, scaled, null, {
+              previewOnly: true,
+              region: def.pluginFilterEngine === 'glsl' ? {
+                x: 0, y: 0, w: source.origWidth, h: source.origHeight, canvasWidth: source.origWidth, canvasHeight: source.origHeight,
+              } : undefined,
+            });
             if (cancelled || !res?.output) continue;
             const url = pixelsToThumbUrl(res.output, source.width, source.height);
             cacheRef.current.map[entry.key] = url;

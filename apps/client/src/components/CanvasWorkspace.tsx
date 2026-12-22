@@ -120,9 +120,9 @@ import { adjustmentParamsKey, buildAdjustmentEditUndo, buildAdjustmentKeysUndo, 
 import { autoActionRecorder, AutoActionStepError, type AutoActionErrorCode } from '../engine/ActionRecorder';
 import { useAuth } from '../context/AuthContext';
 import { useSocket } from '../context/SocketContext';
-import { useI18n } from '../context/I18nContext';
+import { useI18n, type Translations } from '../context/I18nContext';
 import { CanvasViewport, ViewportState } from '../engine/Viewport';
-import { LayerManager, type CroppedLayerPixels, type LayerContextRecoverySnapshot, type TileConcurrencyContext } from '../engine/LayerManager';
+import { LayerManager, type CroppedLayerPixels, type LayerContextRecoverySnapshot, type Rect, type TileConcurrencyContext } from '../engine/LayerManager';
 import { shouldPixelate } from '../engine/viewMagnification';
 import { buildTiledFilterPatch, filterUsesLocalPixels, readFilterMask, scaleFilterJob } from '../engine/tiledLayerFilter';
 import { compressTiles, decodeSnapshotTiles, decodeTiles, warmUpCommitWorkers } from '../engine/commitWorkers';
@@ -436,7 +436,8 @@ import { collectFilterTargetLayers } from '../utils/filterTargets';
 import { collectGroupTransformLayers } from './workspace/tools/groupTransform';
 import { filterPoint } from '../utils/filterPoint';
 import { FilterWorkerClient } from '../engine/filterWorkerClient';
-import { PluginFilterWorkerClient } from '../plugins/pluginFilterClient';
+import { PluginFilterError, PluginFilterWorkerClient } from '../plugins/pluginFilterClient';
+import { FilterTooLargeError, windowAround, type FilterRegion } from '../plugins/pluginShaderRunner';
 import { assessFilterCompositeMemory, filterNewLayerPlacement, filterNonEmptyTileCoords } from '../utils/filterMemoryGuard';
 import type { FilterTargetOptions } from './FilterTargetBar';
 import { AtelierModal, modalButton } from './AtelierModal';
@@ -555,6 +556,13 @@ type FilterPreviewResult = {
   output: Uint8Array;
 };
 /** Touch screens (phones, tablets) are slower: their draft previews start on smaller layers */
+/** A plugin's filter says which plugin stopped and why; the built-in ones have one message */
+function filterFailure(error: unknown, t: Translations) {
+  if (!(error instanceof PluginFilterError)) return t.filters.failed;
+  return (error.tooLarge ? t.filters.pluginTooLarge : t.filters.pluginFailed)
+    .replace('{name}', error.pluginName).replace('{reason}', error.reason);
+}
+
 const coarsePointer = () => typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches;
 /**
  * Tools that draw, erase, fill, warp or pick on the active layer where the pointer is. With one of
@@ -4738,14 +4746,14 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
 
   const computeLayerFilter = async (
     filter: FilterJob, source: Uint8Array, width: number, height: number, mask: Uint8Array | null | undefined,
-    options: { draft: number; previewOnly: boolean; histogram: boolean },
+    options: { draft: number; previewOnly: boolean; histogram: boolean; region?: FilterRegion },
   ) => {
     const def = getFilter(filter.id);
     const values = { ...filter.values, currentColor: brushPropsRef.current?.color ?? brushProps.color };
     if (def?.source === 'plugin') {
       const client = pluginFilterWorkerRef.current ??= new PluginFilterWorkerClient();
       const result = await client.run(def, new Uint8Array(source), width, height, values, mask, {
-        draft: options.draft, previewOnly: options.previewOnly, isTouch: coarsePointer(),
+        draft: options.draft, previewOnly: options.previewOnly, isTouch: coarsePointer(), region: options.region,
       });
       return result ? { output: result.output, histogram: undefined } : null;
     }
@@ -4761,7 +4769,9 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     const { width, height } = canvas;
     const bounds = selectionEngineRef.current?.getSelection()?.bounds;
     const options = { draft: 0, previewOnly: false, histogram: false };
-    const local = filterUsesLocalPixels(filter.id);
+    const def = getFilter(filter.id);
+    const plugin = def?.source === 'plugin';
+    const local = plugin || filterUsesLocalPixels(filter.id);
     const sample = local ? null : await lm.readFilterThumbnailPixels(layerId, includeBg, lm.deviceProfile.isConstrained ? 1536 : 2048);
     if (!current() || (!local && !sample)) return null;
     const overview = sample && await computeLayerFilter(
@@ -4769,12 +4779,41 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       sample.pixels, sample.width, sample.height, null, options,
     );
     if (!current() || (sample && !overview)) return null;
+    // A shader that has to see everything at once gets one area around the selection, in full detail
+    let whole: { rect: Rect; output: Uint8Array } | null = null;
+    if (plugin && def.wholeImage) {
+      const rect = windowAround(
+        bounds ?? { minX: 0, minY: 0, maxX: width - 1, maxY: height - 1 }, width, height, lm.deviceProfile.isConstrained ? 2048 : 4096,
+      );
+      if (!rect) throw new PluginFilterError(def.pluginName ?? filter.id, new FilterTooLargeError());
+      const [source] = layerId ? await lm.readAsync(layerId, [rect]) : await lm.readCompositeRegionsAsync([rect], includeBg);
+      if (!current()) return null;
+      const result = await computeLayerFilter(filter, source, rect.w, rect.h, null, {
+        ...options, region: { ...rect, canvasWidth: width, canvasHeight: height },
+      });
+      if (!current() || !result) return null;
+      whole = { rect, output: result.output };
+    }
     return buildTiledFilterPatch({
       filter, width, height, newLayer: layerId === null, current, bounds,
+      pad: plugin ? (whole ? 0 : def.tilePadding ?? 0) : undefined,
       budget: (lm.deviceProfile.isConstrained ? 96 : 384) * 1048576,
       read: async (rect) => (layerId ? await lm.readAsync(layerId, [rect]) : await lm.readCompositeRegionsAsync([rect], includeBg))[0],
       compute: async (source, rect) => {
         const localMask = readFilterMask(mask, width, rect);
+        if (whole) {
+          const output = new Uint8Array(source);
+          for (let y = Math.max(rect.y, whole.rect.y); y < Math.min(rect.y + rect.h, whole.rect.y + whole.rect.h); y++) {
+            for (let x = Math.max(rect.x, whole.rect.x); x < Math.min(rect.x + rect.w, whole.rect.x + whole.rect.w); x++) {
+              const from = ((y - whole.rect.y) * whole.rect.w + x - whole.rect.x) * 4;
+              const to = ((y - rect.y) * rect.w + x - rect.x) * 4;
+              const coverage = alphaLocked ? 1 : (localMask?.[to / 4] ?? 255) / 255;
+              for (let c = 0; c < 4; c++) output[to + c] = Math.round(source[to + c] * (1 - coverage) + whole.output[from + c] * coverage);
+            }
+          }
+          if (alphaLocked) preserveFilteredAlpha(source, output, localMask);
+          return output;
+        }
         if (sample && overview) {
           const output = new Uint8Array(source.length);
           for (let y = 0; y < rect.h; y++) {
@@ -4790,7 +4829,9 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
           if (alphaLocked) preserveFilteredAlpha(source, output, localMask);
           return output;
         }
-        const result = await computeLayerFilter(filter, source, rect.w, rect.h, alphaLocked ? undefined : localMask, options);
+        const result = await computeLayerFilter(filter, source, rect.w, rect.h, alphaLocked ? undefined : localMask, {
+          ...options, region: { ...rect, canvasWidth: width, canvasHeight: height },
+        });
         if (!result) return null;
         if (alphaLocked) preserveFilteredAlpha(source, result.output, localMask);
         return result.output;
@@ -5113,8 +5154,15 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
           const sx = sample.width / width;
           const sy = sample.height / height;
           const localMask = readFilterMask(mask, width, { x: 0, y: 0, w: sample.width, h: sample.height }, sx, sy);
-          const result = await computeLayerFilter(scaleFilterJob(filter, width, height, sx, sy), sample.pixels, sample.width, sample.height,
-            item?.model.alphaLocked ? undefined : localMask, { draft: 0, previewOnly: true, histogram: Boolean(def.histogram) && !filterHistogramRef.current });
+          // A plugin shader is told the real canvas size and keeps its values; other filters get theirs scaled
+          const shader = def.pluginFilterEngine === 'glsl';
+          const pixelKeys = def.source === 'plugin' ? def.params.filter((p) => p.kind === 'range' && p.unit === 'px').map((p) => p.key) : [];
+          const result = await computeLayerFilter(
+            shader ? filter : scaleFilterJob(filter, width, height, sx, sy, pixelKeys), sample.pixels, sample.width, sample.height,
+            item?.model.alphaLocked ? undefined : localMask, {
+              draft: 0, previewOnly: true, histogram: Boolean(def.histogram) && !filterHistogramRef.current,
+              region: shader ? { x: 0, y: 0, w: width, h: height, canvasWidth: width, canvasHeight: height } : undefined,
+            });
           if (!result || !current()) return false;
           if (result.histogram) {
             filterHistogramRef.current = result.histogram;
@@ -5275,7 +5323,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       if (request !== filterRequestRef.current) return false;
       clearFilterPreview();
       console.error('[CanvasWorkspace] Layer filter failed:', error);
-      setPermissionWarning(t.filters.failed);
+      setPermissionWarning(filterFailure(error, t));
       return false;
     } finally {
       if (request === filterRequestRef.current) {

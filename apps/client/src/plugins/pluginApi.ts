@@ -1,5 +1,5 @@
 import type { BlendMode } from '@atelier/shared';
-import { validatePluginGlsl } from './pluginShaderRunner';
+import { readsImage, validatePluginGlsl } from './pluginShaderRunner';
 
 export const PLUGIN_API_VERSION_V1 = 1 as const;
 export const PLUGIN_API_VERSION_V2 = 2 as const;
@@ -20,6 +20,7 @@ export const PLUGIN_LIMITS = {
   maxFiltersPerPlugin: 12,
   maxFilterParamsPerFilter: 16,
   maxFilterTilePadding: 32,
+  maxShaderTilePadding: 512,
   maxPanelsPerPlugin: 4,
   maxPanelFieldsPerPanel: 24,
   maxPanelActionsPerPanel: 8,
@@ -210,7 +211,10 @@ export interface PluginFilterDeclaration {
   label: string;
   i18nLabel?: PluginLocaleMap;
   group: PluginFilterGroup;
+  /** How far from its own pixel the filter reads, in canvas pixels */
   tilePadding: number;
+  /** A shader that reads the picture without saying how far: it needs all of it at once */
+  wholeImage?: boolean;
   draft?: boolean;
   /** Execution engine: 'js' (QuickJS tile worker, default) or 'glsl' (sandboxed WebGL fragment shader) */
   engine?: 'js' | 'glsl';
@@ -701,8 +705,6 @@ function parseFilters(value: unknown): PluginFilterDeclaration[] {
     if (typeof groupRaw !== 'string' || !PLUGIN_FILTER_GROUPS.includes(groupRaw as PluginFilterGroup)) {
       throw new Error('Invalid filter group.');
     }
-    const tilePadding = raw.tilePadding === undefined ? 0 : number(raw.tilePadding, 0, PLUGIN_LIMITS.maxFilterTilePadding);
-    if (!Number.isInteger(tilePadding)) throw new Error('tilePadding must be an integer.');
     if (raw.draft !== undefined && typeof raw.draft !== 'boolean') throw new Error('Filter draft flag must be boolean.');
     const rawParams = raw.params === undefined ? [] : raw.params;
     if (!Array.isArray(rawParams) || rawParams.length > PLUGIN_LIMITS.maxFilterParamsPerFilter) {
@@ -725,12 +727,18 @@ function parseFilters(value: unknown): PluginFilterDeclaration[] {
       }
       fragmentShader = validatePluginGlsl(raw.fragmentShader);
     }
+    const tilePadding = raw.tilePadding === undefined ? 0
+      : number(raw.tilePadding, 0, fragmentShader === undefined ? PLUGIN_LIMITS.maxFilterTilePadding : PLUGIN_LIMITS.maxShaderTilePadding);
+    if (!Number.isInteger(tilePadding)) throw new Error('tilePadding must be an integer.');
+    const wholeImage = fragmentShader !== undefined &&
+      (raw.wholeImage === true || (!tilePadding && readsImage(fragmentShader)));
     return {
       id,
       label: lbl,
       ...(i18nLabel ? { i18nLabel } : {}),
       group: groupRaw as PluginFilterGroup,
       tilePadding,
+      ...(wholeImage ? { wholeImage } : {}),
       ...(raw.draft !== undefined ? { draft: raw.draft } : {}),
       ...(rawEngine === 'glsl' ? { engine: 'glsl' as const, fragmentShader } : {}),
       params,
