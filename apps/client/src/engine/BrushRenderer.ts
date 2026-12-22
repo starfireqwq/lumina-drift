@@ -67,7 +67,7 @@ import { computeBrushPreviewDabs, DEFAULT_BRUSH_PROPERTIES } from './brushPrevie
 import { wrapCoord } from './wrapAround';
 import { detectConstrainedDevice, queryMaxTextureSize } from './gpuProfile';
 import { compensatedEdgeCoverage, quantizeAntiAliasProfile, type AntiAliasLevel } from './antiAliasProfile';
-import { softTextureStrength } from './softTexture';
+import { grainRuns, softTextureStrength } from './softTexture';
 import { MARKER_COLOR_BLEND, markerColorBlendFactors } from './markerBlend';
 
 export type { AntiAliasLevel } from './antiAliasProfile';
@@ -113,6 +113,9 @@ export interface BrushProperties {
   textureScale?: number; // 紙紋大小 0.5–4
   textureInvert?: boolean; // 反轉紙紋明暗
   textureSoft?: boolean; // 柔和紋理: grain strength follows pressure (light = almost smooth, firm = full grain)
+  textureDepthMin?: number; // 紙紋最淺 0–1: with 柔和紋理, how much grain is left at the lightest touch
+  textureDepthResponse?: number; // 紙紋壓感曲線 0.25–4 (1 = as before): above 1 saves the grain for firm strokes
+  textureMovement?: number; // 紙紋跟著筆畫 0–1: 0 = lies still like paper, 1 = dragged along with the tip
   textureEraserInvert?: boolean; // 橡皮擦自動反轉紙紋: erasing with this brush uses the inverted grain
   /**
    * 馬克筆混合: opacity and flow only cap how opaque the stroke gets (overlapping dabs never build
@@ -387,6 +390,8 @@ export class BrushRenderer {
 
   // Wet paint state & lazy sparse tile CPU cache for non-blocking color mixing
   private strokeState = createStrokeState();
+  /** Moving grain: the short run of a batch being stamped now, and how far its grain has moved */
+  private grainRun: { first: boolean; x: number; y: number } | null = null;
   private mixerTileReader: ((col: number, row: number) => Uint8Array | null) | null = null;
   private maskUploadBytes: Uint8Array | null = null;
   private foilPass: FoilPass | null = null;
@@ -1219,6 +1224,22 @@ export class BrushRenderer {
     if (count <= 0 || dabsArray.length < count * 7) return;
 
     const props = eraserProps ?? this.currentProperties;
+    const grainMovement = overrideColor === undefined && (props.textureDensity ?? 0) > 0
+      ? Math.max(0, Math.min(1, props.textureMovement ?? 0)) : 0;
+    if (grainMovement > 0 && !this.grainRun) {
+      let from = 0;
+      try {
+        for (const to of grainRuns(dabsArray, count, props.size)) {
+          this.grainRun = { first: from === 0, x: dabsArray[from * 7] * grainMovement, y: dabsArray[from * 7 + 1] * grainMovement };
+          this.stampDabs(targetRT, dabsArray.subarray(from * 7, to * 7), to - from, overrideColor, isEraserOverride,
+            isAlphaLocked, eraserProps, wrappedPoints?.slice(from, to));
+          from = to;
+        }
+      } finally {
+        this.grainRun = null;
+      }
+      return;
+    }
     const dedicatedEraser = Boolean(eraserProps);
     const transparentErase = !dedicatedEraser && Boolean(props.transparentErase || (isEraserOverride === true && !props.isEraser));
     const isEraser = isEraserOverride !== undefined ? isEraserOverride : (props.isEraser || transparentErase);
@@ -1239,7 +1260,9 @@ export class BrushRenderer {
     const chargeDepletion = localPaint ? Math.max(0, Math.min(1, props.chargeDepletion ?? 0)) : 0;
     const colorDynamics = props.colorDynamics;
     const hasColorDynamics = localPaint && hasActiveColorDynamics(colorDynamics, props);
-    if (hasColorDynamics || props.dynamics?.roundness?.velocity || props.engineV3?.sensorMatrix?.roundness) {
+    // Later runs of one batch arrive in the same instant: they say nothing about speed
+    if (this.grainRun?.first !== false
+      && (hasColorDynamics || props.dynamics?.roundness?.velocity || props.engineV3?.sensorMatrix?.roundness)) {
       const now = performance.now();
       if (stroke.velocityBatchAt > 0 && now > stroke.velocityBatchAt) {
         const travelled = stroke.strokeDistancePx - stroke.velocityBatchDistance;
@@ -1387,7 +1410,7 @@ export class BrushRenderer {
     for (let i = 0; i < count; i++) pressureSum += dabsArray[i * 7 + 3];
     // 柔和紋理: this batch's grain follows its pen pressure (a batch is one short run of the stroke)
     const batchTextureDensity = textureDensity > 0 && props.textureSoft && count > 0
-      ? textureDensity * softTextureStrength(pressureSum / count) : textureDensity;
+      ? textureDensity * softTextureStrength(pressureSum / count, props.textureDepthMin, props.textureDepthResponse) : textureDensity;
     for (let i = 0; i < count; i++) {
       const offset = i * 7;
       const x = dabsArray[offset];
@@ -2207,7 +2230,8 @@ export class BrushRenderer {
       const paper = new TilingSprite({ texture: paperTex, width: bw, height: bh });
       const scale = Math.max(0.25, props.textureScale ?? 1);
       paper.tileScale.set(scale);
-      paper.tilePosition.set(-bx, -by); // fixed to the canvas, like paper, not to the stroke
+      // Fixed to the canvas, like paper, unless the brush drags its grain along
+      paper.tilePosition.set((this.grainRun?.x ?? 0) - bx, (this.grainRun?.y ?? 0) - by);
       paper.alpha = Math.min(1, textureDensity);
       const texMode = props.textureBlendMode ?? 'subtract';
       if (texMode === 'multiply') {

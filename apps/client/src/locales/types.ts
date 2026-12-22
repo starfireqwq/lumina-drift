@@ -1593,6 +1593,10 @@ export interface Translations {
     markerMode: string;
     markerModeHint: string;
     textureSoftHint: string;
+    textureDepthMin: string;
+    textureDepthResponse: string;
+    textureMovement: string;
+    textureMovementHint: string;
     textureEraserInvert: string;
     textureEraserInvertHint: string;
     brushVariation: string;

@@ -330,8 +330,8 @@ function brushDescriptor(
     textureScale: percent(bounded(props.textureScale, 1, 0.5, 4)),
     InvT: !!props.textureInvert,
     textureBlendMode: blend(blendModes[props.textureBlendMode ?? 'subtract']),
-    minimumDepth: percent(0),
-    textureDepthDynamics: variation(),
+    minimumDepth: percent(props.textureSoft ? fraction(props.textureDepthMin) * fraction(props.textureDensity) : 0),
+    textureDepthDynamics: variation(props.textureSoft ? { pressure: true } : undefined),
     useColorDynamics: hue > 0 || saturation > 0 || brightness > 0 || active(colorMix),
     H: percent(hue),
     'H   ': percent(hue), // Photoshop's FourCC spelling.

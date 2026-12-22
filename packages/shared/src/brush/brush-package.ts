@@ -74,6 +74,11 @@ export interface AtelierBrushPreset {
     textureInvert?: boolean;
     /** 柔和紋理: grain strength follows pen pressure */
     textureSoft?: boolean;
+    /** Grain left at the lightest touch (0–1), and how late it comes in (0.25–4, 1 = even) */
+    textureDepthMin?: number;
+    textureDepthResponse?: number;
+    /** 0 = grain lies still like paper, 1 = dragged along with the tip */
+    textureMovement?: number;
     /** Erasing with this brush inverts its grain */
     textureEraserInvert?: boolean;
     /** 馬克筆混合: opacity only caps the stroke's density; colour replaces cleanly */
@@ -825,6 +830,8 @@ export class BrushPackageManager {
         textureDensity: tip.textureDensity ?? 0,
         textureScale: tip.textureScale ?? 1,
         textureInvert: tip.textureInvert,
+        textureSoft: tip.textureSoft,
+        textureDepthMin: tip.textureDepthMin,
         textureBlendMode: tip.textureBlendMode,
         customTextureUrl: tip.textureDataUrl ?? null,
         dualBrush: tip.dualBrush ?? false,

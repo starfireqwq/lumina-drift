@@ -26,6 +26,7 @@ import { Plus, Upload, X } from 'lucide-react';
 import type { BrushProperties } from '../engine/BrushRenderer';
 import { useWheelStep } from '../hooks/useWheelStep';
 import { useI18n } from '../context/I18nContext';
+import { GRAIN_RESPONSE_RANGE } from '../engine/softTexture';
 import { AtelierSwitch } from './AtelierSwitch';
 import { BrushEngineV3Controls } from './BrushEngineV3Controls';
 import { BrushScratchpadCanvas } from './BrushScratchpadCanvas';
@@ -677,6 +678,14 @@ export const BrushEnginePanel: React.FC<BrushEnginePanelProps> = React.memo(({ b
         </div>
         <Row label={t.studio.textureDensity} hint={t.studio.textureDensityHint} value={p.textureDensity ?? 0} min={0} max={1} onChange={(v) => onChange({ textureDensity: v })} />
         <Row label={t.studio.textureScale} hint="" value={p.textureScale ?? 1} min={0.5} max={4} step={0.1} unit="x" onChange={(v) => onChange({ textureScale: v })} />
+        <Row label={t.studio.textureMovement} hint={t.studio.textureMovementHint} value={p.textureMovement ?? 0} min={0} max={1} onChange={(v) => onChange({ textureMovement: v })} />
+        {p.textureSoft && (
+          <div className="space-y-1 border-l border-neutral-800 pl-2" data-testid="brush-grain-depth">
+            <Row label={t.studio.textureDepthMin} hint={t.studio.textureSoftHint} value={p.textureDepthMin ?? 0} min={0} max={1} onChange={(v) => onChange({ textureDepthMin: v })} />
+            <Row label={t.studio.textureDepthResponse} hint={t.studio.textureSoftHint} value={p.textureDepthResponse ?? 1}
+              min={GRAIN_RESPONSE_RANGE[0]} max={GRAIN_RESPONSE_RANGE[1]} step={0.05} unit="" digits={2} onChange={(v) => onChange({ textureDepthResponse: v })} />
+          </div>
+        )}
       </div>
 
       {/* Dual Brush */}

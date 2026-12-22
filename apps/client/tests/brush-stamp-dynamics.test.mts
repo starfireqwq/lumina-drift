@@ -79,3 +79,42 @@ test('count, both-way scatter and flips survive a brush file; plain brushes stay
   const plain = await throughFile({ scatter: 0.4 });
   assert.deepEqual([plain.dabCount, plain.scatterBoth, plain.flipX, plain.flipY], [undefined, undefined, undefined, undefined]);
 });
+
+const { grainRuns, softTextureStrength } = await import('../src/engine/softTexture.ts');
+const { BRUSH_TOOL_DEFAULTS } = await import('../src/engine/brushToolSettings.ts');
+
+test('grain depth: the defaults are the old curve, the floor and response bend it', () => {
+  for (const p of [0, 0.1, 0.3, 0.5, 0.7, 0.9, 1]) {
+    const t = Math.max(0, Math.min(1, (p - 0.12) / 0.76));
+    assert.equal(softTextureStrength(p), t * t * (3 - 2 * t));
+  }
+  assert.equal(softTextureStrength(0, 0.4), 0.4);
+  assert.equal(softTextureStrength(1, 0.4), 1);
+  assert.ok(softTextureStrength(0.5, 0, 2) < softTextureStrength(0.5));
+  assert.ok(softTextureStrength(0.5, 0, 0.5) > softTextureStrength(0.5));
+});
+
+test('moving grain: runs depend on distance, not on how the stroke was cut into frames', () => {
+  const line = (n: number) => Float32Array.from({ length: n * 7 }, (_, i) => (i % 7 === 0 ? i / 7 : 0));
+  assert.deepEqual(grainRuns(line(20), 20, 10), [6, 12, 18, 20]);
+  assert.deepEqual(grainRuns(line(1), 1, 10), [1]);
+  const many = grainRuns(line(5000), 5000, 10);
+  assert.ok(many.length <= 33);
+  assert.equal(many.at(-1), 5000);
+});
+
+test('grain that follows pressure survives a brush file', async () => {
+  const soft = await throughFile({ textureDensity: 0.5, textureSoft: true, textureDepthMin: 0.4 });
+  assert.equal(soft.textureSoft, true);
+  assert.ok(Math.abs(soft.textureDepthMin! - 0.4) < 1e-6);
+  const plain = await throughFile({ textureDensity: 0.5 });
+  assert.deepEqual([plain.textureSoft, plain.textureDepthMin], [undefined, undefined]);
+});
+
+test('picking another brush clears every optional setting of the last one', () => {
+  for (const tool of ['brush', 'pencil', 'eraser'] as const) {
+    for (const key of ['dabCount', 'scatterBoth', 'flipX', 'flipY', 'textureDepthMin', 'textureDepthResponse', 'textureMovement', 'dynamics']) {
+      assert.ok(key in BRUSH_TOOL_DEFAULTS[tool], `${tool}: ${key}`);
+    }
+  }
+});

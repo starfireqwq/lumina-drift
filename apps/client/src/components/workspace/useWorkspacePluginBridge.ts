@@ -206,6 +206,7 @@ export function useWorkspacePluginBridge(deps: WorkspacePluginBridgeDeps) {
         ...(b.colorDynamics !== undefined ? { colorDynamics: { ...b.colorDynamics } } : {}),
         ...(b.textureDensity !== undefined ? { textureDensity: b.textureDensity } : {}),
         ...(b.textureScale !== undefined ? { textureScale: b.textureScale } : {}),
+        ...(b.textureMovement !== undefined ? { textureMovement: b.textureMovement } : {}),
         ...(b.textureInvert !== undefined ? { textureInvert: b.textureInvert } : {}),
         ...(b.textureBlendMode !== undefined ? { textureBlendMode: b.textureBlendMode } : {}),
         ...(b.dualBrush !== undefined ? { dualBrush: b.dualBrush } : {}),

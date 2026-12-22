@@ -59,6 +59,9 @@ export interface ParsedBrushTip {
   tiltSize?: number;
   /** Stamps per step, 1–16 */
   dabCount?: number;
+  /** Grain depth follows pressure, and how much of it is left at the lightest touch (0–1) */
+  textureSoft?: boolean;
+  textureDepthMin?: number;
   /** Scatter along the stroke as well as across it */
   scatterBoth?: boolean;
   /** Mirror each stamp of the tip at random */
@@ -500,6 +503,8 @@ export class AbrParser {
     let textureDensity = 0;
     let textureScale = 1;
     let textureInvert = false;
+    let textureSoft: boolean | undefined;
+    let textureDepthMin: number | undefined;
     let textureBlendMode: BrushTextureBlendMode = 'subtract';
     let textureDataUrl: string | null = null;
     if (preset['useTexture'] === true) {
@@ -508,6 +513,11 @@ export class AbrParser {
       textureDensity = clamp01(depth / 100);
       textureScale = Math.max(0.5, Math.min(4, scale / 100));
       textureInvert = preset['InvT'] === true;
+      const depthDyn = asDescObj(preset['textureDepthDynamics']);
+      if (depthDyn && parseAbrDynamicControl(depthDyn).pressure) {
+        textureSoft = true;
+        textureDepthMin = depth > 0 ? clamp01((readNumeric(preset['minimumDepth']) ?? 0) / depth) : 0;
+      }
       const modeEnum = typeof preset['textureBlendMode'] === 'string' ? preset['textureBlendMode'] : '';
       if (/mltp/i.test(modeEnum)) textureBlendMode = 'multiply';
       else if (/ovrl|hrdl|sftl/i.test(modeEnum)) textureBlendMode = 'overlay';
@@ -600,6 +610,8 @@ export class AbrParser {
       textureDensity,
       textureScale,
       textureInvert,
+      textureSoft,
+      textureDepthMin,
       textureBlendMode,
       textureDataUrl,
       dualBrush,

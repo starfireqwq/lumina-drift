@@ -197,6 +197,7 @@ export interface PluginBrushState {
   colorDynamics?: BrushColorDynamicsConfig;
   textureDensity?: number;
   textureScale?: number;
+  textureMovement?: number;
   textureInvert?: boolean;
   textureBlendMode?: BrushTextureBlendMode;
   dualBrush?: boolean;
@@ -2190,6 +2191,7 @@ export function parsePluginBrushPatch(obj: Record<string, unknown>): PluginBrush
   parseBounded('valJitter', 0, 1);
   parseBounded('textureDensity', 0, 1);
   parseBounded('textureScale', 0.5, 4);
+  parseBounded('textureMovement', 0, 1);
   parseBounded('dualSize', 0.1, 1);
   parseBounded('dualSpacing', 0.05, 2);
   parseBounded('dualScatter', 0, 2);
