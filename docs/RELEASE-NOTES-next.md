@@ -31,10 +31,16 @@
 ### 5. 燙金與彩光
 - 任何顏色都能做成有皺褶反光的燙金，銀、白、黑也能帶彩虹光澤。
 - 3D 模型同樣能燙金，光澤會隨視角流動。
+- **燙金黑白圖**：把畫面上 3D 模型的燙金範圍匯出成黑白圖，黑色是燙金，可交給印刷廠製版。
+- 賽璐璐光影也看得到燙金與彩光，反光分成幾塊平塗的亮面。
 
 ### 6. 3D
 - 全新的人物、手部與道具模型，影子邊緣更平滑，手機上可以用手指操控。
 - **幫 3D 模型上色**：直接畫在模型上、畫在展開的貼圖上，或從畫布畫過去；也能貼圖片、圈選範圍換材質。
+- **分開塗每一種質感**：顏色、光滑、金屬、彩光、凹凸和新的「發光」可以各自開關，也能單獨檢視。
+- **貼圖大小可選 1024、2048、4096**（手機到 2048），換大小可以復原，燙金的皺褶不會變。
+- **匯出貼圖包與模型**：把顏色、粗糙度、金屬、高度、法線等存成 ZIP，或匯出附貼圖的 .glb。
+- 大筆刷在模型上畫得更順，兩塊貼圖相接的地方不會露出線。
 
 ### 7. 更穩定
 - **當掉也接得回來**：重開後會說明畫作還原到什麼時間，可以直接接著畫或另存一份。斷線時沒送出的筆畫，回到房間後能補上。
@@ -118,10 +124,16 @@
 ### 5. 烫金与彩光
 - 任何颜色都能做成有褶皱反光的烫金，银、白、黑也能带彩虹光泽。
 - 3D 模型同样能烫金，光泽会随视角流动。
+- **烫金黑白图**：把画面上 3D 模型的烫金范围导出成黑白图，黑色是烫金，可交给印刷厂制版。
+- 赛璐璐光影也看得到烫金与彩光，反光分成几块平涂的亮面。
 
 ### 6. 3D
 - 全新的人物、手部与道具模型，影子边缘更平滑，手机上可以用手指操控。
 - **给 3D 模型上色**：直接画在模型上、画在展开的贴图上，或从画布画过去；也能贴图片、圈选范围换材质。
+- **分开涂每一种质感**：颜色、光滑、金属、彩光、凹凸和新的“发光”可以各自开关，也能单独查看。
+- **贴图大小可选 1024、2048、4096**（手机到 2048），换大小可以撤销，烫金的褶皱不会变。
+- **导出贴图包与模型**：把颜色、粗糙度、金属、高度、法线等存成 ZIP，或导出附贴图的 .glb。
+- 大笔刷在模型上画得更顺，两块贴图相接的地方不会露出线。
 
 ### 7. 更稳定
 - **崩溃也接得回来**：重开后会说明画作还原到什么时间，可以直接接着画或另存一份。断线时没送出的笔画，回到房间后能补上。
@@ -205,10 +217,16 @@
 ### 5. Foil and rainbow shine
 - Turn any colour into crinkled foil. Silver, white and black can carry a rainbow shine.
 - 3D models can wear foil too, and its shine moves with the view.
+- **Foil mask**: export the foil on your 3D models as a black and white picture, black for foil, ready for a stamping plate.
+- Foil and rainbow shine now show in cel shading as well, as flat patches of light.
 
 ### 6. 3D
 - New character, hand and prop models, smoother shadow edges, and finger control on phones.
 - **Paint 3D models**: directly on the model, on its flat map, or from the canvas. Paste pictures, or circle an area and change its material.
+- **Paint each quality on its own**: colour, gloss, metal, rainbow, relief and the new glow can be switched on and off, and looked at one at a time.
+- **Textures of 1024, 2048 or 4096** (up to 2048 on phones). Changing the size can be undone and keeps the foil creases as they are.
+- **Export textures and models**: a ZIP with colour, roughness, metal, height, normal and more, or a .glb with its textures.
+- Large brushes run more smoothly on models, and no line shows where two parts of the texture meet.
 
 ### 7. More dependable
 - **Pick up after a crash**: the next start tells you when your artwork was last saved, and lets you keep drawing or save a copy. Strokes that could not be sent while offline can be sent when you return to the room.
@@ -292,10 +310,16 @@
 ### 5. 箔と虹色の輝き
 - どの色でも、しわのある箔にできます。銀、白、黒には虹色の輝きも加えられます。
 - 3D モデルも箔にでき、輝きは視点に合わせて動きます。
+- **箔の白黒画像**：3D モデルの箔の範囲を白黒画像で書き出せます。黒が箔で、箔押しの版作りに使えます。
+- セル調の陰影でも箔と虹色が見えます。反射は平らな面に分かれて光ります。
 
 ### 6. 3D
 - 人物、手、小物のモデルを一新し、影の縁もなめらかになりました。スマホでは指で操作できます。
 - **3D モデルに着色**：モデルの上、展開図の上、キャンバスのどこからでも描けます。画像を貼ったり、囲んだ範囲の素材を変えたりもできます。
+- **質感を別々に塗る**：色、光沢、金属、虹色、凹凸と新しい「発光」を個別にオン・オフでき、一つだけ表示することもできます。
+- **テクスチャは 1024、2048、4096 から選択**（スマホは 2048 まで）。変更は元に戻せて、箔のしわも変わりません。
+- **テクスチャとモデルの書き出し**：色、粗さ、金属、高さ、法線などの ZIP、またはテクスチャ付きの .glb を保存できます。
+- 大きなブラシでもモデル上でなめらかに描け、テクスチャの継ぎ目に線が出ません。
 
 ### 7. 安定性
 - **異常終了しても続きから**：次の起動時にどの時点まで復元したかを表示し、そのまま続けるかコピーを保存できます。切断中に送れなかった描画は、ルームに戻ったときに送信できます。
