@@ -102,6 +102,7 @@ import {
   packCpuTile,
   putPremultipliedPixels,
   SCRATCH,
+  createSolidTileFill,
   type CpuTile,
 } from './layerManager/tilePixelCodec';
 export type { LayerContextRecoverySnapshot } from './LayerContextRecovery';
@@ -2028,17 +2029,7 @@ export class LayerManager {
       return decodeSnapshotTiles(slice.map(({ cpu }) => cpu));
     };
 
-    let lastSolidColor = -1;
-    let lastSolidLen = -1;
-    const expandSolidScratch = (len: number, color: number): Uint8Array => {
-      const view = len === SCRATCH.length ? SCRATCH : SCRATCH.subarray(0, len);
-      if (lastSolidColor !== color || lastSolidLen < len) {
-        new Uint32Array(SCRATCH.buffer, 0, len >>> 2).fill(color);
-        lastSolidColor = color;
-        lastSolidLen = len;
-      }
-      return view;
-    };
+    const solidPixels = createSolidTileFill();
 
     try {
       const slices: HydrateTile[][] = [];
@@ -2066,7 +2057,7 @@ export class LayerManager {
               budgetExhausted = true;
               break;
             }
-            const raw = typeof entry === 'number' ? expandSolidScratch(cpu.w * cpu.h * 4, entry) : entry;
+            const raw = typeof entry === 'number' ? solidPixels(cpu.w * cpu.h * 4, entry) : entry;
             this.uploadColdTile(item, key, col, row, cpu, raw);
             if (item.model.layerType === 'mask') {
               item.version++;
