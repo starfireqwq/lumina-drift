@@ -35,6 +35,9 @@ import {
   MAX_HOLD,
   MAX_TIMELINE_FRAMES,
   celEntriesOf,
+  celHeldByHand,
+  shownEntries,
+  trackLength,
   normalizeTimelineLabels,
   removeTimelineLabel,
   removeTransformKeyframe,
@@ -528,15 +531,23 @@ export class PluginCanvasTransaction {
     return folders[0];
   }
 
+  private timelineLength(): number {
+    const layers = this.getSortedLayers();
+    const folders = this.getAnimationFolders();
+    const longest = folders.reduce((max, f) => Math.max(max, trackLength(celEntriesOf(layers, f.id))), 0);
+    return this.adapter.timeline?.getLength() ?? folders[0]?.meta?.animation?.length ?? Math.max(24, longest);
+  }
+
   private buildTimelineTracks(): PluginTimelineTrackInfo[] {
+    const length = this.timelineLength();
     const layers = this.getSortedLayers();
     const folders = this.getAnimationFolders();
     return folders.map((folder) => {
-      const entries = celEntriesOf(layers, folder.id);
+      const entries = shownEntries(celEntriesOf(layers, folder.id), length);
       let cursor = 0;
       const mapped = entries.map((entry) => {
-        const startFrame = cursor;
-        cursor += entry.hold;
+        const startFrame = cursor + (entry.gapBefore ?? 0);
+        cursor = startFrame + entry.hold;
         const entryLayer = layers.find((l) => l.id === entry.id);
         const canManage = entryLayer
           ? canPluginManageLayerAction(entryLayer, 'modify_props', this.adapter.acl).allowed
@@ -1201,13 +1212,9 @@ export class PluginCanvasTransaction {
           const tl = this.adapter.timeline;
           const tracks = this.buildTimelineTracks();
           const primaryFolder = this.getAnimationFolders()[0];
-          const longestTrack = tracks.reduce(
-            (max, track) => Math.max(max, track.entries.reduce((sum, e) => sum + e.hold, 0)),
-            0,
-          );
           const state: PluginTimelineState = {
             fps: tl ? tl.getFps() : (primaryFolder?.meta?.animation?.fps ?? 12),
-            length: tl ? tl.getLength() : (primaryFolder?.meta?.animation?.length ?? Math.max(24, longestTrack)),
+            length: this.timelineLength(),
             currentFrame: tl ? tl.getCurrentFrame() : 0,
             isPlaying: tl ? tl.getIsPlaying() : false,
             loop: tl ? tl.getLoop() : true,
@@ -1392,7 +1399,13 @@ export class PluginCanvasTransaction {
             if (!Number.isInteger(hold) || hold < 1 || hold > MAX_HOLD) {
               throw new Error(`Cel hold must be an integer between 1 and ${MAX_HOLD}.`);
             }
-            if (hold > 1) cel.hold = hold;
+            const held = celHeldByHand(this.getSortedLayers(), layer, hold, {
+              setLength: Number(parent.meta.animation.length) || 0,
+              folderIds: this.getAnimationFolders().map((f) => f.id),
+            });
+            delete cel.end;
+            if (held.end !== undefined) cel.end = held.end;
+            if (hold > 1 || held.end !== undefined) cel.hold = hold;
             else delete cel.hold;
             touched = true;
           }

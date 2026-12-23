@@ -89,6 +89,8 @@
 - GLSL 插件濾鏡能用在很大的畫布上，出錯時會說明是哪個插件。
 - 修正電腦版重開 .lumina 專案檔時，3D 場景與模型可能消失的問題。
 - 修正開啟有大片純色的作品時，同色區塊偶爾會重複出現別處的小塊圖案。
+- 修正匯入 `.clip` 動畫：膠片會照原檔的順序和長度，收合的膠片不再被拆成一格一張，沒排進時間軸的膠片會留在隱藏資料夾。
+- 圖層很多的大檔案開得稍微快一點。
 - **大畫布更順**：8600×6000 畫布新增調整圖層不再停頓，匯出 ORA 與 .kra 時畫面也不會卡住，合併選取的圖層快了好幾倍。
 - 修正合併選取的圖層時，偶爾被誤判為無法合併。
 - 手機卡頓時，畫到一半的線不會再誤變成直線，也不會誤開長按選單。
@@ -123,6 +125,8 @@
 ### 11. 動畫
 - **時間軸更順手**：滾輪左右捲動，Ctrl＋滾輪調整每格疏密，Shift＋滾輪上下換軌，Alt＋滾輪逐格翻，按住中鍵可以拖著走。
 - **手機與平板**：單指拖動時間軸，兩指開合調整疏密。要搬動格子時先按住一下再拖，滑動時不會再誤動畫好的格。
+- **最後一張自動顯示到結尾**：每一軌的最後一張會一直顯示到時間軸結尾，不用再手動拉長。想提早結束就拖它的右緣，想讓畫面消失就放一格空白。
+- 舊檔案和匯入的檔案維持原本的長度，要用時在最後一張的右鍵選單（手機長按）勾選「顯示到時間軸結尾」。
 - 在尺規上拖曳就能逐格看動作；播放範圍兩端、時間軸結尾和面板高度都能直接拖，也能一鍵縮放到看見整段。
 - **間距表**：選兩張原畫，決定中間要幾張、各靠近哪一張。有等距、慢出、慢進、慢出慢進，也能自己拖刻度，按「套用」就加好空白的中割。
 - 重新套用時，畫過的格、寫了備註的格和別人的格都會留著，只補上或拿掉空的格。
@@ -135,6 +139,8 @@
 - 畫好的是一般的格，向量圖層會得到可以編輯的向量線；自己改過的格重畫時會保留。轉身、互相遮住、手指開合仍要自己畫。
 - 修正重做「一次新增好幾個資料夾或圖層」的步驟後，圖層可能跑出資料夾或順序不對的問題。
 - 修正直連房間裡，自己建立的動畫資料夾沒有出現在時間軸上的問題。
+- 在時間軸誤按「3D 關鍵幀」不會再讓 3D 人偶出現在畫布上；3D 顯示時，時間軸上就有「隱藏 3D」，顯示與隱藏也都能復原。
+- 修正片段往右移之後，格子沒有跟著畫在正確位置，以及在這種軌道上加格會放錯格的問題。
 - 修正開著洋蔥皮時，油漆桶和「可見圖層」會把前後格的線也算進去的問題。
 - 分鏡表擷取畫布、畫布快照和作品縮圖不再把洋蔥皮的影子拍進去。
 - 修正一步改到約 50 格以上時，復原會中途停下的問題。
@@ -239,6 +245,8 @@
 - GLSL 插件滤镜能用在很大的画布上，出错时会说明是哪个插件。
 - 修复电脑版重开 .lumina 项目文件时，3D 场景与模型可能消失的问题。
 - 修正打开有大片纯色的作品时，同色区块偶尔会重复出现别处的小块图案。
+- 修正导入 `.clip` 动画：赛璐珞会按原文件的顺序和长度，折叠的赛璐珞不再被拆成一帧一张，没排进时间轴的赛璐珞会留在隐藏文件夹。
+- 图层很多的大文件打开得稍微快一点。
 - **大画布更流畅**：8600×6000 画布新增调整图层不再停顿，导出 ORA 与 .kra 时画面也不会卡住，合并选取的图层快了好几倍。
 - 修复合并选取的图层时，偶尔被误判为无法合并。
 - 手机卡顿时，画到一半的线不会再误变成直线，也不会误开长按菜单。
@@ -273,6 +281,8 @@
 ### 11. 动画
 - **时间轴更顺手**：滚轮左右滚动，Ctrl＋滚轮调整每帧疏密，Shift＋滚轮上下换轨，Alt＋滚轮逐帧翻，按住中键可以拖着走。
 - **手机与平板**：单指拖动时间轴，双指开合调整疏密。要搬动格子时先按住一下再拖，滑动时不会再误动画好的格。
+- **最后一张自动显示到结尾**：每一轨的最后一张会一直显示到时间轴结尾，不用再手动拉长。想提前结束就拖它的右边缘，想让画面消失就放一格空白。
+- 旧文件和导入的文件保持原来的长度，要用时在最后一张的右键菜单（手机长按）勾选“显示到时间轴结尾”。
 - 在标尺上拖动就能逐帧看动作；播放范围两端、时间轴结尾和面板高度都能直接拖，也能一键缩放到看见整段。
 - **间距表**：选两张原画，决定中间要几张、各靠近哪一张。有等距、慢出、慢进、慢出慢进，也能自己拖刻度，按“应用”就加好空白的中割。
 - 重新应用时，画过的格、写了备注的格和别人的格都会留着，只补上或拿掉空的格。
@@ -285,6 +295,8 @@
 - 画好的是一般的格，矢量图层会得到可以编辑的矢量线；自己改过的格重画时会保留。转身、互相遮住、手指开合仍要自己画。
 - 修正重做“一次新建好几个文件夹或图层”的步骤后，图层可能跑出文件夹或顺序不对的问题。
 - 修正直连房间里，自己建立的动画文件夹没有出现在时间轴上的问题。
+- 在时间轴误按“3D 关键帧”不会再让 3D 人偶出现在画布上；3D 显示时，时间轴上就有“隐藏 3D”，显示与隐藏也都能撤销。
+- 修正片段往右移之后，格子没有跟着画在正确位置，以及在这种轨道上加格会放错格的问题。
 - 修正开着洋葱皮时，油漆桶和“可见图层”会把前后格的线也算进去的问题。
 - 分镜表截取画布、画布快照和作品缩略图不再把洋葱皮的影子拍进去。
 - 修正一步改到约 50 格以上时，撤销会中途停下的问题。
@@ -389,6 +401,8 @@
 - GLSL plugin filters work on very large canvases, and an error names the plugin.
 - Fixed 3D scenes and models that could go missing when the desktop app reopened a .lumina project file.
 - Fixed opening artwork with large areas of one colour sometimes repeating a small piece of another area across them.
+- Fixed importing `.clip` animation: cels keep the order and length they have in the file, collapsed cels are no longer split into one frame per layer, and cels that are not on the timeline are kept in a hidden folder.
+- Large files with many layers open slightly faster.
 - **Smoother large canvases**: on an 8600×6000 canvas, adding an adjustment layer no longer pauses, ORA and .kra exports no longer hold up the screen, and merging chosen layers is several times faster.
 - Fixed merging chosen layers sometimes being refused by mistake.
 - When a phone stutters, a line you are still drawing no longer snaps to a shape or opens the long-press menu by mistake.
@@ -423,6 +437,8 @@
 ### 11. Animation
 - **An easier timeline**: the wheel scrolls along time, Ctrl + wheel changes how wide each frame is, Shift + wheel moves between tracks, Alt + wheel goes frame by frame, and the middle button drags the timeline.
 - **On phones and tablets**, drag the timeline with one finger and pinch to change the frame width. Hold a frame for a moment to move it, so a swipe no longer shifts your drawings.
+- **The last drawing stays to the end**: on every new track the last drawing is shown until the end of the timeline, with no stretching. Drag its right edge to end it sooner, or add a blank frame to make it disappear.
+- Older and imported files keep the length they had. To use it there, right-click the last cel (long-press on a phone) and tick Show to End of Timeline.
 - Drag the ruler to scrub through the motion. The ends of the playback range, the end of the timeline and the height of the panel can all be dragged, and one button fits the whole animation in view.
 - **Spacing chart**: pick two key drawings, then set how many in-betweens go between them and how close each is to either key. Choose even, slow out, slow in or both, or drag the marks yourself. Apply adds the empty in-betweens.
 - Applying again keeps every cel that has a drawing or a note, and every cel someone else made. Only empty ones are added or removed.
@@ -435,6 +451,8 @@
 - The results are ordinary frames, and vector layers get editable strokes. Frames you changed by hand are kept when you draw again. Turning around, parts passing in front of each other, and opening fingers still need to be drawn by hand.
 - Fixed layers ending up outside their folder or in the wrong order after redoing a step that had made several folders or layers.
 - Fixed: in a direct room, an animation folder you made did not appear on your timeline.
+- Pressing 3D Keyframe on the timeline by mistake no longer puts a 3D figure on the canvas. While 3D is shown, the timeline has a Hide 3D button, and showing or hiding it can be undone.
+- Fixed cels drawn in the wrong place on the timeline after a clip was moved to the right, and cels added to such a track landing on the wrong frame.
 - Fixed the paint bucket and "visible layers" also counting the lines of nearby frames while onion skin is on.
 - Storyboard captures, canvas snapshots and artwork thumbnails no longer include the tinted onion skin frames.
 - Fixed undo stopping partway when one step changed more than about 50 frames.
@@ -539,6 +557,8 @@ You can install it over 1.8.6. Your artwork and settings are kept.
 - GLSL プラグインのフィルターをとても大きなキャンバスでも使えます。エラー時はプラグイン名を表示します。
 - パソコン版で .lumina プロジェクトファイルを開き直すと、3D シーンやモデルが消えることがある問題を修正しました。
 - 広い単色の範囲がある作品を開くと、別の場所の絵の一部が同じ色の範囲に繰り返し出ることがある問題を修正しました。
+- `.clip` アニメーションの読み込みを修正しました。セルは元のファイルと同じ順番と長さになり、閉じたセルが 1 枚ずつのコマに分かれることはなくなりました。タイムラインにないセルは非表示フォルダーに残ります。
+- レイヤーの多い大きなファイルが少し速く開くようになりました。
 - **大きなキャンバスがより快適に**：8600×6000 で色調補正レイヤーを追加しても止まらず、ORA や .kra の書き出し中も画面が固まりません。選んだレイヤーの結合は数倍速くなりました。
 - 選んだレイヤーの結合が、誤って「結合できない」と判定されることがある問題を修正しました。
 - スマホの動作が一時的に重くなっても、描いている途中の線が図形に変わったり、長押しメニューが開いたりしなくなりました。
@@ -573,6 +593,8 @@ You can install it over 1.8.6. Your artwork and settings are kept.
 ### 11. アニメーション
 - **タイムラインが使いやすくなりました**：ホイールで左右に移動、Ctrl + ホイールでコマ幅を変更、Shift + ホイールでトラックを上下に移動、Alt + ホイールで 1 コマずつ、中ボタンのドラッグでも動かせます。
 - **スマホとタブレット**では、1 本指で移動、ピンチでコマ幅を変更できます。コマは少し長押ししてから動かすので、スワイプで絵がずれることはありません。
+- **最後の絵が終わりまで表示されます**：新しいトラックでは、最後の絵がタイムラインの終わりまで続き、伸ばす必要がありません。早めに終えるには右端をドラッグし、消したいときは空セルを置きます。
+- 以前のファイルと読み込んだファイルは元の長さのままです。使うには、最後のセルの右クリックメニュー（スマホは長押し）で「タイムラインの終わりまで表示」をオンにします。
 - 目盛りをドラッグすると動きを確認できます。再生範囲の両端、タイムラインの終わり、パネルの高さもドラッグで変えられ、ボタン 1 つで全体を表示できます。
 - **ツメ指示**：原画を2枚選び、あいだに入れる枚数と、それぞれをどちらに寄せるかを決めます。均等・先ツメ・後ツメ・両ツメのほか、目盛りを自分で動かせます。「適用」で空の中割りが入ります。
 - もう一度適用しても、描いた絵、メモのある絵、ほかの人の絵は残ります。増減するのは空の絵だけです。
@@ -585,6 +607,8 @@ You can install it over 1.8.6. Your artwork and settings are kept.
 - できあがるのは普通のコマで、ベクターレイヤーには編集できる線が入ります。手で直したコマは、描き直しても残ります。振り向き、重なり、指の開閉は手描きが必要です。
 - 複数のフォルダーやレイヤーを一度に作った操作をやり直すと、レイヤーがフォルダーの外に出たり順番が変わったりする問題を修正しました。
 - 直接接続のルームで、自分が作ったアニメーションフォルダーがタイムラインに出ない問題を修正しました。
+- タイムラインで「3D キーフレーム」を誤って押しても、3D の人形がキャンバスに出なくなりました。3D の表示中はタイムラインに「3D を隠す」が出て、表示と非表示も取り消せます。
+- クリップを右に動かしたあと、タイムライン上のセルの位置がずれる問題と、そのトラックに追加したコマが違う位置に入る問題を修正しました。
 - オニオンスキンの表示中に、塗りつぶしや「表示中のレイヤー」が前後のコマの線まで含めてしまう問題を修正しました。
 - 絵コンテへの取り込み、スナップショット、作品のサムネイルに、オニオンスキンの色付きの絵が写り込まなくなりました。
 - 1回の操作で約50コマ以上を変更したとき、取り消しが途中で止まる問題を修正しました。

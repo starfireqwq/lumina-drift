@@ -325,13 +325,16 @@ export function extractCelPlacementsFromCmt(
     const frames = nodeArray(curve, 'Frame');
     const values = nodeArray(curve, 'Value');
     const tags = nodeArray(curve, 'Tag');
+    // Saved files name the cel at every key; a shorter list is a table the values point into
+    const tagPerKey = tags.length === frames.length;
     const keys = new Map<number, string | null>();
     for (const [index, frame] of frames.entries()) {
       if (typeof frame !== 'number' || !Number.isFinite(frame)) continue;
       const keyFrame = toFrame(frame);
       if (!Number.isFinite(keyFrame) || keyFrame >= segmentEnd) continue;
       const value = values[index];
-      const tag = typeof value === 'number' && Number.isFinite(value) ? tags[Math.round(value)] : undefined;
+      const tag = tagPerKey ? tags[index]
+        : typeof value === 'number' && Number.isFinite(value) ? tags[Math.round(value)] : undefined;
       keys.set(keyFrame, typeof tag === 'string' && tag.trim() !== '' ? tag : null);
     }
 

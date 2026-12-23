@@ -140,7 +140,12 @@ export function sceneWithChange(now: Scene3D, from: Scene3D, to: Scene3D): Scene
   const plain = (o: Obj3D | undefined) => (o ? { ...o, paintTextureId: undefined } : null);
   const out = cloneScene(now) as Scene3D & Record<string, unknown>;
   for (const key of new Set([...Object.keys(from), ...Object.keys(to)])) {
-    if (key === 'objects' || key === 'overlay') continue;
+    if (key === 'objects') continue;
+    if (key === 'overlay') {
+      // Showing or hiding it on the canvas is a step; its style and strength are a view setting
+      if (from.overlay.visible !== to.overlay.visible) out.overlay.visible = to.overlay.visible;
+      continue;
+    }
     const value = (to as unknown as Record<string, unknown>)[key];
     if (differs((from as unknown as Record<string, unknown>)[key], value)) (out as Record<string, unknown>)[key] = structuredClone(value);
   }
@@ -627,11 +632,11 @@ export const scene3dStore = {
     if (sceneSignature(before) === sceneSignature(now)) return null;
     return { before: cloneScene(before), after: cloneScene(now), id: `op_scene3d_${changeCount}` };
   },
-  /** The same for the canvas's own scene. How it is shown over the canvas is not part of it */
+  /** The same for the canvas's own scene. Whether it shows over the canvas is part of it, in what style is not */
   takeCanvasChange(): { before: Scene3D; after: Scene3D; id: string } | null {
     const before = recordedCanvas;
     recordedCanvas = null;
-    if (!before || !scene || sceneSignature({ ...before, overlay: scene.overlay }) === sceneSignature(scene)) return null;
+    if (!before || !scene || sceneSignature({ ...before, overlay: { ...scene.overlay, visible: before.overlay.visible } }) === sceneSignature(scene)) return null;
     return { before: cloneScene(before), after: cloneScene(scene), id: `op_scene3d_${changeCount}` };
   },
   /** Undo or redo of such a change: only what it changed goes from `from` to `to`, whatever others did since stays */

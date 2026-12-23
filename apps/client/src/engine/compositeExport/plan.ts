@@ -200,7 +200,7 @@ export function trackDrawings(layers: readonly Layer[], folderId: string, frames
   let i = 0;
   let cursor = 0;
   for (let f = 0; f < frames; f += 1) {
-    while (i < entries.length && f >= cursor + (entries[i].gapBefore ?? 0) + entries[i].hold) {
+    while (i < entries.length && !(entries[i].open && i === entries.length - 1) && f >= cursor + (entries[i].gapBefore ?? 0) + entries[i].hold) {
       cursor += (entries[i].gapBefore ?? 0) + entries[i].hold;
       i += 1;
     }

@@ -641,7 +641,7 @@ export const HELP_TOPICS: Array<HelpTopic | LocalizedTopic> = [
   // ---- 動畫
   {
     id: 'anim-basics', category: 'anim', title: '逐格動畫',
-    summary: '時間軸上每個動畫資料夾是一軌、裡面每個圖層是一格（在圖層面板列在資料夾下方，越新的格越上面）。格子可以拖到任何一格，中間空著的格會延續前一張畫面；拖 cel 右緣改停留格數。',
+    summary: '時間軸上每個動畫資料夾是一軌、裡面每個圖層是一格（在圖層面板列在資料夾下方，越新的格越上面）。格子可以拖到任何一格，每一張會顯示到下一張為止，最後一張顯示到時間軸結尾；拖格子右緣改停留格數。用片段橫條往右移時空出來的格則是刻意留白，不顯示畫面。',
     steps: [
       '點一格選取，Shift＋點選一段，Ctrl＋點加入或取消',
       '選好按 Ctrl+C，點要貼的那一格再按 Ctrl+V',
@@ -692,6 +692,7 @@ export const HELP_TOPICS: Array<HelpTopic | LocalizedTopic> = [
     keywords: ['中間張', '間距表', '間距', '中割', '慢進', '慢出', 'spacing', 'ツメ', '補間', '插入', '貼齊', '順移', '秒', '秒加格', '時間碼', '長度', '結尾', '資料夾膠片', '動畫膠片', '背景', 'inbetween', 'timecode', 'length'],
   },
   { localized: 'anim-timeline-view', category: 'anim' },
+  { localized: 'anim-hold', category: 'anim', keys: ['action_anim_add_cel', 'action_anim_add_blank'] },
   { localized: 'anim-spacing', category: 'anim' },
   { localized: 'anim-multi-edit', category: 'anim' },
   { localized: 'anim-inbetween', category: 'anim' },

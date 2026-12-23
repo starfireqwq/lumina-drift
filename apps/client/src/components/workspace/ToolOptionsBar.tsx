@@ -921,7 +921,7 @@ export const ToolOptionsBar: React.FC<ToolOptionsBarProps> = (p) => {
               if (!nextVis && scene3dStore.getSurfacePaintActive()) {
                 scene3dStore.setSurfacePaintActive(false);
               }
-              scene3dStore.update((d) => { d.overlay.visible = nextVis; }, { checkpoint: false });
+              scene3dStore.update((d) => { d.overlay.visible = nextVis; });
             }}
             title={scene3d.overlay.visible ? `${tr.reference3d.hide} 3D` : tr.reference3d.showOnCanvas}
             className={`flex shrink-0 items-center gap-1 rounded-md border px-2 py-1 text-[11px] transition ${

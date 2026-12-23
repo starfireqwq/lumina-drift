@@ -35,7 +35,7 @@ import {
   type TransformKeyframe,
 } from '@atelier/shared';
 import {
-  AlignVerticalSpaceAround, PaintBucket, Box, Camera, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Clapperboard, ClipboardPaste, Copy, Download, Eye, EyeOff, Film, Folder, FolderPlus, Headphones, Lamp, Smile, Link2, ListOrdered, Loader2, MessageSquare, Minus, Music, Pause, Play, Plus,
+  AlignVerticalSpaceAround, ArrowRightToLine, PaintBucket, Box, Camera, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Clapperboard, ClipboardPaste, Copy, Download, Eye, EyeOff, Film, Folder, FolderPlus, Headphones, Lamp, Smile, Link2, ListOrdered, Loader2, MessageSquare, Minus, Music, Pause, Play, Plus,
   Repeat, Repeat2, Scissors, SkipBack, SkipForward, SlidersHorizontal, TableProperties, Tag, Trash2, Users, Volume2, VolumeX, X,
   ExternalLink,
   MoveHorizontal,
@@ -133,6 +133,8 @@ interface AnimationTimelineBarProps {
     editableEntryIds: Set<string>;
     /** Tracks this viewer may put cels into (own folders and shared ones) */
     addableFolderIds: Set<string>;
+    /** Folders whose last cel may be set to stay on to the end */
+    staysOnFolderIds: Set<string>;
   };
   /**
    * Drag and drop: the entries (one, or a multi-selection) go to that track, each `delta` frames
@@ -174,6 +176,8 @@ interface AnimationTimelineBarProps {
   onPegSideChange?: (side: 'prev' | 'next') => void;
   /** Drag of an entry's right edge */
   onSetEntryHold: (entryId: string, hold: number) => void;
+  /** The last cel of a track stays on to the end of the timeline (or ends after its own hold) */
+  onSetLastCelStaysOn?: (folderId: string, on: boolean) => void;
   /** Shoot on Ns: the cels (every cel of the track when null) each stay `hold` frames */
   onSetEntriesHold?: (folderId: string, entryIds: string[] | null, hold: number) => void;
   onCreateFolder: () => void;
@@ -314,7 +318,7 @@ const AnimThumbImg: React.FC<{
 export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.memo(({
   engine, isOpen, onClose, tracks, activeFolderId, thumbnails = EMPTY_THUMBS, subscribeThumbnails, getThumbnailsSnapshot, ownerNames, can,
   onCreateFolder, onAddFrame, onDuplicateFrame, onReuseCel, onAddBlank, onKeyframePanelChange, onDeleteFrame, onMoveFrame, onSetHold, onUpdateCelMeta, onUpdateLabels, onRepeatEntries, onOpenSpacing, onOpenCelColor, onRenameInOrder, onJumpKeyframe, onToggleShared, onFpsChange,
-  onSelectCell, onDuplicateTrackBlank, onPlaceMouthShapes, onImportVideoFrames, onBake3DKeyframes, planExport, exportShots, planCelExport, confirmExport, onExportComposite, onPlaceEntries, onMoveTrackClip, onBatchMoveTrackClips, onTrimTrackClip, onSplitTrackClip, onMergeTrackClips, celPaletteColors, onCopyEntries, onPasteEntries, onSetEntryHold, onSetEntriesHold, ripple, onToggleRipple,
+  onSelectCell, onDuplicateTrackBlank, onPlaceMouthShapes, onImportVideoFrames, onBake3DKeyframes, planExport, exportShots, planCelExport, confirmExport, onExportComposite, onPlaceEntries, onMoveTrackClip, onBatchMoveTrackClips, onTrimTrackClip, onSplitTrackClip, onMergeTrackClips, celPaletteColors, onCopyEntries, onPasteEntries, onSetEntryHold, onSetLastCelStaysOn, onSetEntriesHold, ripple, onToggleRipple,
   timelineLength, lengthIsSet, onSetLength, lightTable, onUpdateLightTable,
   pegEdit = false, onPegEditChange, pegSide = 'prev', onPegSideChange,
   activeLayer, canvasWidth = 1920, canvasHeight = 1080, onUpdateLayerKeyframes, onUpdateAdjustmentKeys,
@@ -363,6 +367,19 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
   const [isCollapsed, setIsCollapsed] = useState(false);
   type Panel = null | 'onion' | 'range' | 'reuse' | 'keyframes' | 'light' | 'lipsync' | 'video' | 'scene3d';
   const scene3d = useScene3D();
+  // A selected 3D layer shows by its own eye in the layers panel; this is about the scene over the canvas
+  const on3DLayer = Boolean(scene3dStore.getActiveLayerId());
+  const has3DKeys = (scene3d.keyframes?.length ?? 0) > 0;
+  const is3DShown = scene3d.overlay.visible && !on3DLayer;
+  /** Keyframes are for a 3D scene somebody uses: a stray press on a canvas without one does nothing */
+  const in3DUse = on3DLayer || scene3d.overlay.visible || has3DKeys || !scene3dStore.unused();
+  /** The phone's one row makes room for it only then */
+  const phone3D = isPhone && !on3DLayer && (is3DShown || has3DKeys);
+  const toggle3DShown = () => {
+    const on = !is3DShown;
+    if (!on) scene3dStore.setSurfacePaintActive(false);
+    scene3dStore.update((d) => { d.overlay.visible = on; });
+  };
   const [scene3dEasing, setScene3dEasing] = useState<Scene3DKeyframe['easing']>('easeInOut');
   const [baking3D, setBaking3D] = useState(false);
   const [videoDraft, setVideoDraft] = useState<null | {
@@ -1066,6 +1083,17 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
   const lightScope: LightTableScope | null = lightKind === 'track' ? (activeFolderId ? { kind: 'track', id: activeFolderId } : null) : currentCel ? { kind: 'cel', id: currentCel } : null;
   const lightNow = lightIdsFor(lightTable, activeFolderId, currentCel);
   const lightExternalNow = externalRefsFor(lightTable, activeFolderId, currentCel, { visibleOnly: true });
+  /** Shows or hides the 3D over the canvas, right where its keyframes are */
+  const show3DButton = (place: 'panel' | 'top' | 'phone') => {
+    const label = is3DShown ? t.animation.scene3dHide : t.animation.scene3dShow;
+    return (
+      <button type="button" data-testid={`timeline-3d-show-${place}`} onClick={toggle3DShown} aria-pressed={is3DShown} aria-label={label} title={label}
+        className={`${chip(is3DShown)} ${place === 'phone' ? 'h-8 !gap-0.5 !px-1' : ''}`}>
+        {is3DShown ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+        {place === 'phone' ? '3D' : label}
+      </button>
+    );
+  };
   const hasTimelineContent = tracks.length > 0 || Boolean(cameraLayer) || audioLayers.length > 0 || (scene3d.keyframes?.length ?? 0) > 0;
   const lightCount = lightNow.size + lightExternalNow.length;
   const commitLength = () => {
@@ -1229,12 +1257,13 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
               onPointerUp={flipPointer.end}
               onPointerCancel={flipPointer.end}
               onLostPointerCapture={flipPointer.end}
-              className={`${chip(flipping)} h-8 px-2 touch-none`}
+              className={`${chip(flipping)} h-8 touch-none ${phone3D ? '!px-1' : 'px-2'}`}
             >
               {t.animation.flipbook}
             </button>
+            {phone3D && show3DButton('phone')}
             <button type="button" data-phone-more onClick={() => setPhoneDrawerOpen(true)} title={t.animation.moreOptions} aria-label={t.animation.moreOptions}
-              className={`${iconBtn} ml-auto h-8 px-2 border border-neutral-700/70 rounded-lg text-[11px]`}>
+              className={`${iconBtn} ml-auto h-8 ${phone3D ? 'px-1.5' : 'px-2'} border border-neutral-700/70 rounded-lg text-[11px]`}>
               <SlidersHorizontal className="h-3.5 w-3.5" />
             </button>
           </>
@@ -1405,6 +1434,7 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
                 <span className="font-mono text-[10px]">{scene3d.keyframes!.length}</span>
               )}
             </button>
+            {(is3DShown || (has3DKeys && !on3DLayer)) && panel !== 'scene3d' && show3DButton('top')}
             <button type="button" data-testid="timeline-export-btn" onClick={() => setShowExportModal(true)} title={t.animation.exportModalTitle}
               className="ml-auto flex h-7 shrink-0 whitespace-nowrap items-center gap-1 rounded-lg border border-emerald-500/40 bg-emerald-600/20 px-2 text-[11px] font-bold text-emerald-300 hover:bg-emerald-600/30">
               <Download className="h-3 w-3" /><span className="hidden sm:inline">{t.common.export}</span>
@@ -1642,7 +1672,6 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
                 scene3dStore.update((d) => {
                   const snap = captureScene3DKeyframe(d, time, easing);
                   d.keyframes = upsertScene3DKeyframe(d.keyframes, snap);
-                  d.overlay.visible = true;
                 });
               };
               return (
@@ -1650,9 +1679,12 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
                   <span className="flex shrink-0 items-center gap-1 text-indigo-300 font-semibold">
                     <Box className="h-3.5 w-3.5" />{t.animation.scene3dKeyframes}:
                   </span>
+                  {!on3DLayer && show3DButton('panel')}
+                  {!in3DUse && <span className="shrink-0 text-neutral-400" data-testid="timeline-3d-unused">{t.animation.scene3dUnused}</span>}
                   <button type="button" onClick={() => jump3D(-1)} disabled={!kfs.length} title={t.animation.prevKeyframe} className={iconBtn}>◀◆</button>
                   <button type="button" onClick={() => jump3D(1)} disabled={!kfs.length} title={t.animation.nextKeyframe} className={iconBtn}>◆▶</button>
-                  <button type="button" data-testid="timeline-3d-kf-add" onClick={() => commit3DKf()} className={chip(Boolean(exact))}>
+                  <button type="button" data-testid="timeline-3d-kf-add" disabled={!in3DUse} title={in3DUse ? undefined : t.animation.scene3dUnused}
+                    onClick={() => commit3DKf()} className={`${chip(Boolean(exact))} disabled:opacity-40`}>
                     ◆ {exact ? t.animation.scene3dKfUpdate : t.animation.scene3dKfAdd}
                   </button>
                   <button
@@ -2622,8 +2654,8 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
                         let accFrame = 0;
                         for (let idx = 0; idx < entryCount; idx++) {
                           const ent = track.entries[idx];
-                          starts[idx] = accFrame;
-                          accFrame += ent.hold;
+                          starts[idx] = accFrame + (ent.gapBefore ?? 0);
+                          accFrame = starts[idx] + ent.hold;
                           labelById.set(ent.id, ent.label);
                         }
                         return track.entries.map((e, i) => {
@@ -2632,6 +2664,8 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
                         const hold = isDragged && drag.mode === 'hold' ? drag.hold : e.hold;
                         if (!isDragged && (start + hold - 1 < visFrameStart || start > visFrameEnd)) return null;
                         const shownId = celLayerOf(e);
+                        // Shown on to the end: the picture sits at its start, where the drawing is
+                        const longTail = Boolean(e.open) && hold > (e.ownHold ?? hold);
                         const isCurrent = isActive && i === currentIdx;
                         const onion = isActive ? onionMarks.get(e.id) : undefined;
                         const editable = can.editableEntryIds.has(e.id);
@@ -2710,7 +2744,13 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
                               <span aria-hidden className="atelier-blank-mark mx-0.5 flex min-h-0 flex-1 items-center justify-center overflow-hidden rounded-sm text-lg font-light leading-none">×</span>
                             ) : (
                               <span className="mx-0.5 flex min-h-0 flex-1 items-center justify-center overflow-hidden rounded-sm bg-white/90">
-                                {shownId && <AnimThumbImg layerId={shownId} thumbnails={thumbnails} subscribeThumbnails={subscribeThumbnails} getThumbnailsSnapshot={getThumbnailsSnapshot} className="pointer-events-none h-full w-full object-contain" />}
+                                {shownId && <AnimThumbImg layerId={shownId} thumbnails={thumbnails} subscribeThumbnails={subscribeThumbnails} getThumbnailsSnapshot={getThumbnailsSnapshot} className={`pointer-events-none h-full w-full object-contain ${longTail ? 'object-left' : ''}`} />}
+                              </span>
+                            )}
+                            {e.open && hold * CELL >= 36 && (
+                              <span aria-hidden data-stays-on title={t.animation.celStaysOnHint}
+                                className={`absolute bottom-1.5 z-10 rounded bg-neutral-950/70 p-px text-sky-300 ${isPhone ? 'right-4' : 'right-2.5'}`}>
+                                <ArrowRightToLine className="h-2.5 w-2.5" />
                               </span>
                             )}
                             <span className="h-1 shrink-0" style={{ backgroundColor: onion === 'prev' ? onionSkin.prevColor : onion === 'next' ? onionSkin.nextColor : (celPaletteColor || getUserColor(e.ownerId).hex), opacity: onion || celPaletteColor ? 1 : 0.7 }} />
@@ -3037,7 +3077,7 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
           const mergeTargetIdx = celMenu.clipIndex > 0 ? celMenu.clipIndex : celMenu.clipIndex === 0 && menuClips.length > 1 ? 1 : -1;
           const canMergeHere = Boolean(menuEditable && onMergeTrackClips && mergeTargetIdx > 0);
           const left = typeof window !== 'undefined' ? Math.min(window.innerWidth - 196, Math.max(8, celMenu.x)) : celMenu.x;
-          const top = typeof window !== 'undefined' ? Math.min(window.innerHeight - 280, Math.max(8, celMenu.y)) : celMenu.y;
+          const top = typeof window !== 'undefined' ? Math.min(window.innerHeight - 312, Math.max(8, celMenu.y)) : celMenu.y;
           const itemCls = 'flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-neutral-200 hover:bg-neutral-800 disabled:opacity-40 disabled:hover:bg-transparent';
           return (
             <div
@@ -3064,6 +3104,19 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
                 <Link2 className="h-3.5 w-3.5 shrink-0 text-sky-300" />
                 <span className="flex-1 truncate">{t.animation.mergeClips}</span>
               </button>
+              {onSetLastCelStaysOn && menuTrack.entries[menuTrack.entries.length - 1].id === menuEntry.id && (
+                <button type="button" role="menuitemcheckbox" aria-checked={Boolean(menuEntry.open)} className={itemCls}
+                  disabled={!menuEditable || !can.staysOnFolderIds.has(menuTrack.folderId)}
+                  data-testid="cel-menu-stays-on" title={t.animation.celStaysOnHint}
+                  onClick={() => {
+                    onSetLastCelStaysOn(menuTrack.folderId, !menuEntry.open);
+                    setCelMenu(null);
+                  }}>
+                  <ArrowRightToLine className="h-3.5 w-3.5 shrink-0 text-sky-300" />
+                  <span className="flex-1 truncate">{t.animation.celStaysOn}</span>
+                  {menuEntry.open && <span className="text-[10px] text-sky-300">✓</span>}
+                </button>
+              )}
               <div className="my-1 h-px bg-neutral-800" />
               <button type="button" role="menuitem" disabled={!menuEditable} className={itemCls}
                 onClick={() => {

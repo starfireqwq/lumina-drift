@@ -2548,7 +2548,7 @@ const AppContent: React.FC = () => {
         }
         const clipSummary = unpacked.clipImportSummary;
         if (clipSummary && (clipSummary.converted3d.length || clipSummary.rasterizedFallback.length
-          || clipSummary.skipped.length || clipSummary.importedCameraTracks?.length || (clipSummary.timelines?.length ?? 0) > 1)) {
+          || clipSummary.skipped.length || clipSummary.importedCameraTracks?.length || clipSummary.unusedCels?.length || (clipSummary.timelines?.length ?? 0) > 1)) {
           const { formatClipImportSummaryLines } = await import('./engine/clipProjectImporter');
           const lines = formatClipImportSummaryLines(clipSummary, t.navbar);
           if (lines.length) void atelierAlert(lines.join('\n'), { title: t.navbar.clipImportSummaryTitle });

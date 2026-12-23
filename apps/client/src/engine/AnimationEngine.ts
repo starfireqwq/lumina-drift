@@ -1,6 +1,7 @@
 import {
   AdjustmentKey,
   LayerAdjustment,
+  LayerMeta,
   evaluateAdjustmentKeys,
   Affine2D,
   CelMark,
@@ -29,6 +30,10 @@ export interface CelEntry {
   label: string;
   /** Timeline frames it stays on screen (1 = one frame) */
   hold: number;
+  /** The last cel of a `holdLast` track: past its hold it stays on screen to the end of the timeline */
+  open?: boolean;
+  /** Entries as shown on a timeline (shownEntries): the hold kept in the file, where `hold` runs to the end */
+  ownHold?: number;
   /** Empty frames before this cel starts (shifts this clip/folder on the timeline) */
   gapBefore?: number;
   /** Explicit CSP-style clip split boundary before this cel */
@@ -200,7 +205,7 @@ type AnimLayer = {
   meta?: {
     paletteColor?: string | null;
     animation?: { fps?: number; shared?: boolean; length?: number; labels?: TimelineLabel[] } | unknown;
-    cel?: { hold?: number; ref?: string; mark?: CelMark; note?: string; gapBefore?: number; clipBreak?: boolean; spacing?: CelSpacing };
+    cel?: { hold?: number; ref?: string; mark?: CelMark; note?: string; gapBefore?: number; clipBreak?: boolean; end?: number; spacing?: CelSpacing };
     keyframes?: TransformKeyframe[];
     adjustment?: LayerAdjustment;
     adjustmentKeys?: AdjustmentKey[];
@@ -286,10 +291,10 @@ export function planRepeatCels(
   const template = picked.map(({ entry }) => {
     const targetId = celLayerOf(entry);
     if (!targetId) {
-      return { ref: '', hold: entry.hold, blank: true, name: BLANK_CEL_NAME };
+      return { ref: '', hold: entry.ownHold ?? entry.hold, blank: true, name: BLANK_CEL_NAME };
     }
     const targetLabel = byId.get(targetId)?.label || entry.label || '1';
-    return { ref: targetId, hold: entry.hold, name: `↻ ${targetLabel}` };
+    return { ref: targetId, hold: entry.ownHold ?? entry.hold, name: `↻ ${targetLabel}` };
   });
   const baseFrames = template.reduce((sum, item) => sum + item.hold, 0);
   const maxItems = Math.max(1, opts.maxItems ?? MAX_REPEAT_CREATED_ITEMS);
@@ -313,7 +318,7 @@ export function planRepeatCels(
     }
   } else {
     const lastIdx = picked[picked.length - 1].index;
-    const afterStart = entryStart(allEntries as CelEntry[], lastIdx) + picked[picked.length - 1].entry.hold;
+    const afterStart = entryStart(allEntries as CelEntry[], lastIdx) + (picked[picked.length - 1].entry.ownHold ?? picked[picked.length - 1].entry.hold);
     const targetEnd = Math.max(afterStart, Math.min(MAX_TIMELINE_FRAMES, Math.round(opts.targetEndFrame ?? afterStart)));
     let remaining = targetEnd - afterStart;
     let cursor = 0;
@@ -502,11 +507,16 @@ export function findAdjacentKeyframe(
 
 export const isAnimationFolder = (l: AnimLayer) => l.layerType === 'group' && Boolean(l.meta?.animation);
 
+/** The folder is a track whose last cel stays on to the end of the timeline */
+const holdsLast = (layers: ReadonlyArray<AnimLayer>, folderId: string) =>
+  Boolean((layers.find((l) => l.id === folderId)?.meta?.animation as LayerMeta['animation'])?.holdLast);
+
 /** A track's entries, bottom layer first */
 export function celEntriesOf(layers: AnimLayer[], folderId: string): CelEntry[] {
   const children = layers.filter((l) => l.parentId === folderId && l.layerType !== 'mask').sort((a, b) => a.sortOrder - b.sortOrder);
   const byId = new Map(children.map((c) => [c.id, c]));
-  return children.map((l) => {
+  const holdLast = children.length > 0 && holdsLast(layers, folderId);
+  return children.map((l, index) => {
     const cel = l.meta?.cel;
     const hold = Math.max(1, Math.min(MAX_HOLD, Math.round(Number(cel?.hold) || 1)));
     const rawGap = Math.round(Number(cel?.gapBefore) || 0);
@@ -526,6 +536,7 @@ export function celEntriesOf(layers: AnimLayer[], folderId: string): CelEntry[] 
       id: l.id,
       label: l.name ?? '',
       hold,
+      ...(holdLast && index === children.length - 1 && cel?.end !== hold ? { open: true } : null),
       ...(gapBefore > 0 ? { gapBefore } : null),
       ...(clipBreak ? { clipBreak: true } : null),
       ref,
@@ -572,8 +583,42 @@ export function spacingOfEntry(entries: ReadonlyArray<CelEntry>, id: string | nu
 /** The layer an entry puts on screen: itself, the cel it reuses, or nothing */
 export const celLayerOf = (e: CelEntry | undefined): string | null => (!e ? null : e.ref === undefined ? e.id : e.ref || null);
 
+/** Frames a track takes by the holds kept in the file. What a last cel shown to the end (`open`) adds is not counted, so it never makes a timeline longer */
 export const trackLength = (entries: ReadonlyArray<Pick<CelEntry, 'hold' | 'gapBefore'>>) =>
   entries.reduce((n, e) => n + (e.gapBefore ?? 0) + e.hold, 0);
+
+/**
+ * A track as a timeline of `length` frames shows it: a last cel that stays on to the end is as long as that takes.
+ * For drawing and for files that need every hold spelled out; edits start from celEntriesOf.
+ */
+export function shownEntries(entries: CelEntry[], length: number): CelEntry[] {
+  const last = entries[entries.length - 1];
+  if (!last?.open) return entries;
+  const hold = Math.max(1, Math.min(MAX_HOLD, Math.round(length) - entryStart(entries, entries.length - 1)));
+  return [...entries.slice(0, -1), { ...last, hold, ownHold: last.ownHold ?? last.hold }];
+}
+
+/**
+ * The `meta.cel` of an entry whose hold the painter sets by hand. On the last cel of a `holdLast` track an end
+ * before the timeline's own is remembered (`end`); dragged to the end again, it stays on to the end as before.
+ * `timeline`: its length when the painter fixed one (0 = automatic), and the folders on it.
+ */
+export function celHeldByHand(
+  layers: AnimLayer[], entry: AnimLayer, hold: number,
+  timeline: { setLength: number; folderIds: ReadonlyArray<string> },
+): NonNullable<LayerMeta['cel']> {
+  const { end: _end, ...rest } = entry.meta?.cel ?? {};
+  const cel = { ...rest, hold };
+  const folderId = entry.parentId ?? '';
+  const entries = celEntriesOf(layers, folderId);
+  const last = entries.length - 1;
+  if (entries[last]?.id !== entry.id || !holdsLast(layers, folderId)) return cel;
+  const end = entryStart(entries, last) + hold;
+  const length = timeline.setLength > 0
+    ? timeline.setLength
+    : Math.max(end, ...timeline.folderIds.filter((id) => id !== folderId).map((id) => trackLength(celEntriesOf(layers, id))));
+  return end < length ? { ...cel, end: hold } : cel;
+}
 
 /** In / out points from the frame on screen (playback panel): setting one never leaves the range inside out */
 export function markPlaybackRange(range: { start: number; end: number } | null, frame: number, side: 'in' | 'out', length: number) {
@@ -617,15 +662,15 @@ export function entryStart(entries: ReadonlyArray<Pick<CelEntry, 'hold' | 'gapBe
   return t;
 }
 
-/** The entry on screen at frame t, -1 inside a clip gap or past the end of the track */
-export function entryIndexAt(entries: ReadonlyArray<Pick<CelEntry, 'hold' | 'gapBefore'>>, t: number): number {
+/** The entry on screen at frame t (an `open` last one from its start on), -1 inside a clip gap or past the end of the track */
+export function entryIndexAt(entries: ReadonlyArray<Pick<CelEntry, 'hold' | 'gapBefore' | 'open'>>, t: number): number {
   if (t < 0) return -1;
   let cursor = 0;
   for (let i = 0; i < entries.length; i++) {
     const start = cursor + (entries[i].gapBefore ?? 0);
     const end = start + entries[i].hold;
     if (t < start) return -1;
-    if (t < end) return i;
+    if (t < end || (entries[i].open && i === entries.length - 1)) return i;
     cursor = end;
   }
   return -1;
@@ -1028,7 +1073,7 @@ export function buildXSheetRows(
   const trackFrameMaps = tracks.map((track) => {
     const map = new Map<number, XSheetCell>();
     let cursor = 0;
-    for (const entry of track.entries) {
+    for (const entry of shownEntries(track.entries, safeTotal)) {
       cursor += entry.gapBefore ?? 0;
       const start = cursor;
       const end = Math.min(safeTotal, start + entry.hold);
@@ -1142,33 +1187,50 @@ export function celOfLayer(layers: AnimLayer[], layerId: string): { folderId: st
  * elsewhere) on frames; every other entry keeps its frame. Returns the track in order with the
  * holds that give those frames (the last entry keeps its own). An entry put on a taken frame takes
  * it and pushes the rest along by one; a track always starts on its first frame.
+ *
+ * Empty frames left on purpose (`gapBefore`, from moving a clip) stay empty, less what is put on them:
+ * entries that have such a gap come back with the one they need now. `start` on an entry is the frame it
+ * is on, for a list with entries taken out.
  */
 export function placeEntries(
-  entries: ReadonlyArray<{ id: string; hold: number }>,
+  entries: ReadonlyArray<{ id: string; hold: number; gapBefore?: number; start?: number }>,
   starts: ReadonlyMap<string, number>,
-  added: ReadonlyArray<{ id: string; hold: number }> = []
-): Array<{ id: string; start: number; hold: number }> {
-  const items: Array<{ id: string; start: number; hold: number; placed: boolean; order: number }> = [];
+  added: ReadonlyArray<{ id: string; hold: number; gapBefore?: number }> = []
+): Array<{ id: string; start: number; hold: number; gapBefore?: number }> {
+  /** gapFrom: first of the empty frames before it (undefined = no gap) */
+  const items: Array<{ id: string; start: number; hold: number; placed: boolean; order: number; gapFrom?: number; hadGap: boolean }> = [];
   let t = 0;
   entries.forEach((e, i) => {
     const s = starts.get(e.id);
-    items.push({ id: e.id, start: Math.max(0, Math.round(s ?? t)), hold: e.hold, placed: s !== undefined, order: i });
-    t += e.hold;
+    const gap = e.gapBefore ?? 0;
+    const now = e.start ?? t + gap;
+    items.push({
+      id: e.id, start: Math.max(0, Math.round(s ?? now)), hold: e.hold, placed: s !== undefined, order: i,
+      hadGap: gap > 0, ...(gap > 0 ? { gapFrom: now - gap } : null),
+    });
+    t = now + e.hold;
   });
   added.forEach((e, i) => {
-    items.push({ id: e.id, start: Math.max(0, Math.round(starts.get(e.id) ?? t)), hold: e.hold, placed: true, order: entries.length + i });
+    items.push({
+      id: e.id, start: Math.max(0, Math.round(starts.get(e.id) ?? t)), hold: e.hold, placed: true, order: entries.length + i,
+      hadGap: Boolean(e.gapBefore),
+    });
   });
   items.sort((a, b) => a.start - b.start || Number(b.placed) - Number(a.placed) || a.order - b.order);
-  const out: Array<{ id: string; start: number; hold: number }> = [];
-  let at = 0;
+  const out: Array<{ id: string; start: number; hold: number; gapBefore?: number }> = [];
+  let at = items[0]?.gapFrom !== undefined ? items[0].start : 0;
+  let gap = at;
   items.forEach((it, i) => {
     const next = items[i + 1];
     // Starts strictly increase (a taken frame pushes the rest along)
     if (next) next.start = Math.max(next.start, it.start + 1);
     // Up to the next cel's frame (the first cel also covers any lead-in before where it was put)
-    const hold = Math.max(1, Math.min(MAX_HOLD, next ? next.start - at : it.hold));
-    out.push({ id: it.id, start: at, hold });
-    at += hold;
+    const room = next ? next.start - at : it.hold;
+    const upTo = next?.gapFrom === undefined ? room : Math.min(room, Math.max(it.placed ? it.hold : 1, next.gapFrom - at));
+    const hold = Math.max(1, Math.min(MAX_HOLD, upTo));
+    out.push({ id: it.id, start: at, hold, ...(it.hadGap ? { gapBefore: gap } : null) });
+    gap = room - upTo;
+    at += hold + gap;
   });
   return out;
 }
@@ -1186,14 +1248,16 @@ export function timeOfCel(entries: CelEntry[], celId: string): number {
  * one-frame cel under the playhead) or the playhead is past the track.
  */
 export function celInsertAt(
-  entries: ReadonlyArray<Pick<CelEntry, 'hold' | 'gapBefore'>>,
+  entries: ReadonlyArray<Pick<CelEntry, 'hold' | 'gapBefore' | 'open'>>,
   time: number
 ): { index: number; keep: number; hold: number; start: number } | null {
   if (time < 0) return null;
   let cursor = 0;
   for (let i = 0; i < entries.length; i++) {
     const start = cursor + (entries[i].gapBefore ?? 0);
-    const end = start + entries[i].hold;
+    // A last cel that stays on to the end always has a frame to give
+    const open = Boolean(entries[i].open) && i === entries.length - 1;
+    const end = open ? Math.max(start + entries[i].hold, time + 1, start + 2) : start + entries[i].hold;
     if (time < start) return null;
     if (time < end) {
       const at = time > start ? time : start + 1;

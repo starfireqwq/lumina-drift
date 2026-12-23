@@ -286,6 +286,7 @@ interface CmtSegment {
   motionStart: number;
   frames: readonly number[];
   values: readonly number[];
+  tags?: readonly string[];
 }
 
 function celMixer(version: '0100' | '0110', segments: readonly CmtSegment[]): Buffer {
@@ -300,7 +301,7 @@ function celMixer(version: '0100' | '0110', segments: readonly CmtSegment[]): Bu
   }
   return makeCmt(version, {
     name: 'General',
-    children: segments.map(({ start, end, motionStart, frames, values }) => ({
+    children: segments.map(({ start, end, motionStart, frames, values, tags = ['A', 'B', ''] }) => ({
       name: 'ActionNodeClip',
       children: [
         timing('TimeClip', start, end),
@@ -312,7 +313,7 @@ function celMixer(version: '0100' | '0110', segments: readonly CmtSegment[]): Bu
           children: [
             { name: 'Frame', type: valueArray, value: frames },
             { name: 'Value', type: valueArray, value: values },
-            { name: 'Tag', type: 'String[]', value: ['A', 'B', ''] },
+            { name: 'Tag', type: 'String[]', value: tags },
           ],
         }] },
       ],
@@ -728,10 +729,10 @@ test('CLIP formats and round-trips every structured summary item in the active l
     { code: 'layer_vector_unparsed_no_cache', layerName: 'Ink' },
   ];
   const expectedAudio = [
-    '外部音訊軌道（1 條）需要重新連結 (bgm.wav · 第 0–12 影格)',
-    '外部音频轨道（1 条）需要重新链接 (bgm.wav · 第 0–12 帧)',
-    'External audio tracks to relink (1) (bgm.wav · frames 0–12)',
-    '再リンクが必要な外部オーディオトラック（1 件） (bgm.wav · フレーム 0–12)',
+    '外部音訊或影片（1 條）需要重新連結 (bgm.wav · 第 0–12 影格)',
+    '外部音频或视频（1 条）需要重新链接 (bgm.wav · 第 0–12 帧)',
+    'External audio or video to relink (1) (bgm.wav · frames 0–12)',
+    '再リンクが必要な外部の音声・動画（1 件） (bgm.wav · フレーム 0–12)',
   ];
   for (const [index, locale] of [zhTW, zhCN, enUS, jaJP].entries()) {
     const labels = locale.navbar;
@@ -1047,6 +1048,39 @@ test('CLIP rebuilds animation folder metadata and ordered cel holds, blanks, ref
     ['A', { hold: 2, ref: a.id }],
     ['B', { hold: 1, ref: b.id }],
   ]);
+});
+
+test('CLIP cels named key by key keep their order; collapsed cels stay whole and spare cels are kept', async () => {
+  const uuid = '50000000000000000000000000000001';
+  // Values are the numbers the cels had before others were removed: only the names say which cel shows
+  const mixer = celMixer('0100', [{ start: 2, end: 60, motionStart: 0, frames: [0, 2, 4, 6], values: [1, 7, 1, 4], tags: ['2', '8', '2a', '12'] }]);
+  const project = await unpackClipProject(makeClip({
+    Canvas: [TIMELINE_TEST_CANVAS],
+    TimeLine: [{ MainId: 1, FrameRate: 12, StartFrame: 0, EndFrame: 12, FirstTrack: 1 }],
+    Track: [{ MainId: 1, ItemId: 1, TrackKind: 2000, LayerUuidWithTrack: uuid, TrackActionMixer: externalId('cels') }],
+    Layer: [
+      { MainId: 1, LayerFolder: 1, LayerFirstChildIndex: 2 },
+      { MainId: 2, LayerName: 'Hair', LayerUuid: uuid, LayerFolder: 17, AnimationFolder: 1, LayerFirstChildIndex: 3 },
+      { MainId: 3, LayerName: '2', LayerNextIndex: 4, LayerFolder: 17, LayerFirstChildIndex: 8 },
+      { MainId: 4, LayerName: '2a', LayerNextIndex: 5, LayerFolder: 1 },
+      { MainId: 5, LayerName: '8', LayerNextIndex: 6, LayerFolder: 1 },
+      { MainId: 6, LayerName: '12', LayerNextIndex: 7, LayerFolder: 1 },
+      { MainId: 7, LayerName: 'spare', LayerFolder: 17, LayerFirstChildIndex: 10 },
+      { MainId: 8, LayerName: 'line', LayerNextIndex: 9 }, { MainId: 9, LayerName: 'fill' },
+      { MainId: 10, LayerName: 'spare line' },
+    ],
+  }, { cels: mixer }));
+  const folder = layerNamed(project, 'Hair');
+  assert.deepEqual(folder.meta?.animation, { fps: 12, length: 12 });
+  assert.deepEqual(project.layers.filter(layer => layer.parentId === folder.id).map(layer => [layer.name, layer.meta]), [
+    ['2', { cel: { hold: 2, gapBefore: 2 } }], ['8', { cel: { hold: 2 } }], ['2a', { cel: { hold: 2 } }], ['12', { cel: { hold: 4 } }],
+  ]);
+  assert.deepEqual([layerNamed(project, 'line').meta, layerNamed(project, 'fill').meta], [undefined, undefined]);
+  const spare = layerNamed(project, 'spare');
+  const kept = project.layers.find(layer => layer.id === spare.parentId);
+  assert.ok(kept && kept.id !== folder.id && !kept.isVisible && !kept.meta);
+  assert.equal(layerNamed(project, 'spare line').parentId, spare.id);
+  assert.deepEqual(project.clipImportSummary?.unusedCels, ['Hair：spare']);
 });
 
 interface VectorFixturePoint {

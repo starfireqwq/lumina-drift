@@ -57,3 +57,25 @@ test('a 3D layer that comes back after its deletion has the scene it had', () =>
   scene3dStore.copyLayerScene('f', 'a', 'b', 400, 300);
   assert.equal(ids('b'), ids('a'));
 });
+
+test('showing or hiding the scene over the canvas is an undo step, its style is not', () => {
+  scene3dStore.open('g', 400, 300);
+  scene3dStore.update((d) => { d.overlay.opacity = 0.4; });
+  assert.equal(scene3dStore.takeCanvasChange(), null);
+  scene3dStore.update((d) => { d.overlay.visible = true; });
+  const step = scene3dStore.takeCanvasChange()!;
+  scene3dStore.update((d) => { d.overlay.opacity = 0.7; });
+  scene3dStore.takeCanvasChange();
+  scene3dStore.applyCanvasChange('g', step.after, step.before);
+  assert.deepEqual([scene3dStore.get().overlay.visible, scene3dStore.get().overlay.opacity], [false, 0.7]);
+  assert.equal(scene3dStore.takeCanvasChange(), null);
+  scene3dStore.applyCanvasChange('g', step.before, step.after);
+  assert.equal(scene3dStore.get().overlay.visible, true);
+  // Another change leaves the visibility there is now
+  scene3dStore.update((d) => { d.light.azimuth += 10; });
+  const light = scene3dStore.takeCanvasChange()!;
+  scene3dStore.update((d) => { d.overlay.visible = false; });
+  scene3dStore.takeCanvasChange();
+  scene3dStore.applyCanvasChange('g', light.after, light.before);
+  assert.equal(scene3dStore.get().overlay.visible, false);
+});
