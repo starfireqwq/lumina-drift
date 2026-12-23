@@ -5991,6 +5991,8 @@ export const jaJP: Translations = {
     brushSize3D: "ブラシサイズ",
     quickStartFoilCard: "金箔カード簡単セット（二つ折りカード＋金属スタジオ）",
     enableMaterialBrush: "質感レンダリングブラシを有効化",
+    foilOnChip: "金属反射",
+    foilOnHint: "金属の質感で描いています。タップでオフにします。",
     preview2DSheen: "2D 光沢プレビュー",
     presetMatte: "マット",
     presetGoldFoil: "金箔",

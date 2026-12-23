@@ -5990,6 +5990,8 @@ export const zhTW: Translations = {
     brushSize3D: "筆刷粗細",
     quickStartFoilCard: "一鍵建立燙金賀卡示範（對折賀卡＋金屬棚）",
     enableMaterialBrush: "啟用材質渲染筆刷",
+    foilOnChip: "金屬反光",
+    foilOnHint: "正在用金屬材質畫，點一下關掉。",
     preview2DSheen: "2D 光澤預覽",
     presetMatte: "普通霧面",
     presetGoldFoil: "燙金箔",

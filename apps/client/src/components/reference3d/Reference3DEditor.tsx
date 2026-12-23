@@ -75,7 +75,7 @@ function WandRoughness({ label }: { label: string }) {
 
 /** What the wand's part follows: everything about the material except where the light is */
 const materialKey = () => {
-  const { lightAngle: _angle, lightTilt: _tilt, preview2D: _preview, ...rest } = materialBrushStore.get();
+  const { lightAngle: _angle, lightTilt: _tilt, preview2D: _preview, brush2D: _brush2D, ...rest } = materialBrushStore.get();
   return JSON.stringify(rest);
 };
 

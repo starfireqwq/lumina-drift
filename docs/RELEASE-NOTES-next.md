@@ -86,6 +86,7 @@
 - 手機卡頓時，畫到一半的線不會再誤變成直線，也不會誤開長按選單。
 - 停筆變形還在調整時切到其他 App，形狀會自動確認並存好。
 - 修正畫到一半裁切或改變畫布大小後，縮時影片的線條缺一段、位置跑掉。舊作品重新匯出，最後的畫面也會和畫布一致。
+- 修正一般筆刷畫出金色、或在某些區域變淡：3D 作畫會把金屬反光一起套到所有筆刷，而且一直留著，手機上也找不到開關。更新後會自動恢復，不用重裝；之後要在畫布上用金屬材質時，工具選項會出現「金屬反光」標籤，點一下就能關。
 
 ### 8. 選取
 - **交集**：所有選取工具都多了「交集」，只留下重疊的部分，按住 Shift + Alt 也可以；游標旁會顯示現在是加選、減選還是交集。
@@ -204,6 +205,7 @@
 - 手机卡顿时，画到一半的线不会再误变成直线，也不会误开长按菜单。
 - 停笔变形还在调整时切到其他 App，形状会自动确认并保存。
 - 修正画到一半裁切或改变画布大小后，延时回放视频的线条缺一段、位置跑掉。旧作品重新导出，最后的画面也会和画布一致。
+- 修正一般笔刷画出金色、或在某些区域变淡：3D 作画会把金属反光一起套到所有笔刷，而且一直留着，手机上也找不到开关。更新后会自动恢复，不用重装；之后要在画布上用金属材质时，工具选项会出现“金属反光”标签，点一下就能关。
 
 ### 8. 选取
 - **交集**：所有选取工具都多了“交集”，只留下重叠的部分，按住 Shift + Alt 也可以；光标旁会显示现在是加选、减选还是交集。
@@ -322,6 +324,7 @@
 - When a phone stutters, a line you are still drawing no longer snaps to a shape or opens the long-press menu by mistake.
 - Switching to another app while adjusting a snapped shape now confirms and saves it.
 - Time-lapse videos no longer lose or misplace parts of lines after the canvas is cropped or resized partway through. Export an older piece again and it ends on the same picture as the canvas.
+- Fixed ordinary brushes painting gold, or turning pale in parts of the canvas: painting in 3D also gave every brush a metal shine that stayed on, with no switch for it on phones. It clears by itself after updating, no reinstall needed. When you do paint with metal on the canvas, a "Metal" tag in the tool options shows it is on, and one tap turns it off.
 
 ### 8. Selections
 - **Intersect**: every selection tool can now keep only the overlap, also by holding Shift + Alt. The cursor shows whether you are adding, subtracting or intersecting.
@@ -440,6 +443,7 @@
 - スマホの動作が一時的に重くなっても、描いている途中の線が図形に変わったり、長押しメニューが開いたりしなくなりました。
 - 図形補正の調整中に別のアプリへ切り替えると、形が自動で確定され保存されます。
 - 描いている途中でキャンバスを切り抜いたりサイズを変えたりすると、タイムラプス動画の線が欠けたりずれたりする問題を修正しました。以前の作品も書き出し直せば、最後の画面がキャンバスと一致します。
+- 普通のブラシが金色になったり、場所によって薄くなったりする問題を修正しました。3D 描画の金属反射がすべてのブラシにかかったまま残り、スマホではオフにする場所もありませんでした。更新すると自動で元に戻り、再インストールは不要です。キャンバスで金属の質感を使っている間は、ツールオプションに「金属反射」と表示され、タップでオフにできます。
 
 ### 8. 選択範囲
 - **共通部分**：すべての選択ツールで、重なった部分だけを残せます。Shift + Alt を押しながらでも使え、追加・除外・共通のどれかがカーソルに表示されます。

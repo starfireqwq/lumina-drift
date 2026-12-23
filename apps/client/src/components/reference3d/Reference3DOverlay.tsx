@@ -825,7 +825,7 @@ export function Reference3DOverlay({
     scheduleRender(false);
   };
 
-  const show2DSheen = surfaceMat.enabled && surfaceMat.preview2D;
+  const show2DSheen = surfaceMat.brush2D && surfaceMat.preview2D;
   if (!visible && !isObjectMode && !show2DSheen) return null;
 
   const manipBtn = (id: OverlayManipMode, title: string, icon: React.ReactNode) => (

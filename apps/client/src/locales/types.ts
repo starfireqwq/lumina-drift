@@ -5717,6 +5717,8 @@ export interface Translations {
     brushSize3D: string;
     quickStartFoilCard: string;
     enableMaterialBrush: string;
+    foilOnChip: string;
+    foilOnHint: string;
     preview2DSheen: string;
     presetMatte: string;
     presetGoldFoil: string;

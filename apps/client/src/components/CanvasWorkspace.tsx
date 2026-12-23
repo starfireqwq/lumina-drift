@@ -10142,7 +10142,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     }
     if (p.kind === 'brush') {
       if (p.materialPreset) {
-        const preset = materialBrushStore.applyPreset(p.materialPreset, true);
+        const preset = materialBrushStore.applyPreset(p.materialPreset, true, 'canvas');
         if (p.suggestedColor ?? preset?.suggestedColor) {
           handleBrushPropsChange({ color: p.suggestedColor ?? preset!.suggestedColor, isEraser: false });
         }
@@ -10552,12 +10552,14 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
             onChangeVectorWidthMode={setVectorWidthMode}
           />
           )}
-          {!isPhone && isBrushTool(currentTool) && (
+          {isBrushTool(currentTool) && (
             <>
-              <button type="button" onClick={() => setIsBrushSettingsOpen(true)}
-                className="mt-2 w-full rounded-lg border border-indigo-500/50 bg-indigo-600/20 px-2 py-1.5 text-xs font-semibold text-indigo-100 hover:bg-indigo-600/30">
-                {t.studio.brushDetailSettings}
-              </button>
+              {!isPhone && (
+                <button type="button" onClick={() => setIsBrushSettingsOpen(true)}
+                  className="mt-2 w-full rounded-lg border border-indigo-500/50 bg-indigo-600/20 px-2 py-1.5 text-xs font-semibold text-indigo-100 hover:bg-indigo-600/30">
+                  {t.studio.brushDetailSettings}
+                </button>
+              )}
               <details className="mt-2 rounded-lg border border-neutral-800/80 bg-neutral-950/40">
                 <summary className="cursor-pointer select-none px-2 py-1.5 text-[11px] font-medium text-amber-200/90 hover:text-amber-100">
                   {t.materialBrush.sectionTitle}

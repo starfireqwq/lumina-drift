@@ -778,11 +778,13 @@ export async function executeMcpCanvasTool(options: {
     }
 
     case 'material_brush.set_preset': {
+      const patch: Record<string, unknown> = {};
+      // Plugins have one switch for both the 2D brush and 3D painting
       if (typeof args.presetId === 'string' && MATERIAL_BRUSH_PRESETS.some((p) => p.id === args.presetId)) {
         materialBrushStore.applyPreset(args.presetId as Exclude<MaterialBrushPresetId, 'custom'>, args.enabled !== false);
+        if (args.enabled !== false) patch.brush2D = true;
       }
-      const patch: Record<string, unknown> = {};
-      if (typeof args.enabled === 'boolean') patch.enabled = args.enabled;
+      if (typeof args.enabled === 'boolean') patch.enabled = patch.brush2D = args.enabled;
       if (typeof args.preview2D === 'boolean') patch.preview2D = args.preview2D;
       if (typeof args.metallic === 'number' && Number.isFinite(args.metallic)) patch.metallic = Math.max(0, Math.min(1, args.metallic));
       if (typeof args.smoothness === 'number' && Number.isFinite(args.smoothness)) patch.smoothness = Math.max(0, Math.min(1, args.smoothness));
