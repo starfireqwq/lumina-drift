@@ -9,13 +9,16 @@ import {
   hitTestVectorStroke,
   pinchVectorStroke,
   renderVectorStrokeToCanvas,
+  sampleBezierSegment,
+  simplifyVectorStroke,
   TileCoord,
   TileData,
   VectorBoundingBox,
+  vectorSimplifyTolerance,
   VectorStroke,
 } from '@atelier/shared';
 import { TileEngine } from './TileEngine';
-import { overlappingStrokes } from './vectorEditing';
+import { changedParts, overlappingStrokes, withBounds, type VectorPointDensity } from './vectorEditing';
 import type { LayerManager } from './LayerManager';
 
 type VectorTarget = RenderTexture | { manager: LayerManager; layerId: string };
@@ -28,6 +31,24 @@ export interface VectorEditResult {
   dirtyTiles: TileData[];
   bounds: VectorBoundingBox;
 }
+
+/** One line being dragged: the layer shows every step, nothing is sent until `finish` */
+export interface VectorLiveEdit {
+  readonly layerId: string;
+  update(next: VectorStroke): void;
+  finish(): VectorEditResult;
+  cancel(): void;
+}
+
+/** One layer tile, unpacked (premultiplied RGBA) */
+interface LayerTile extends TileCoord { width: number; height: number; raw: Uint8Array }
+
+const tileKey = (c: TileCoord) => `${c.col}_${c.row}`;
+
+const packTile = ({ col, row, width, height, raw }: LayerTile): TileData => {
+  const packed = compressTileBuffer(raw);
+  return { col, row, width, height, ...packed, byteLength: packed.data.byteLength };
+};
 
 const EMPTY_EDIT: VectorEditResult = {
   removed: [],
@@ -53,44 +74,55 @@ export const healUnderMask = (
   h: number,
 ): Float32Array => {
   const out = new Float32Array(px.length);
-  const known = new Uint8Array(w * h);
   let pending: number[] = [];
-  for (let p = 0; p < w * h; p++) {
-    if (mask[p * 4 + 3] > 0) pending.push(p);
-    else if (redraw[p * 4 + 3] === 0) {
-      known[p] = 1;
-      for (let c = 0; c < 4; c++) out[p * 4 + c] = px[p * 4 + c];
-    }
-  }
+  const covered = new Uint32Array(mask.buffer, mask.byteOffset, w * h); // whole pixels at once: most of a tile is not covered
+  for (let p = 0; p < covered.length; p++) if (covered[p] !== 0) pending.push(p);
+  if (pending.length === 0) return out;
+  const filled = new Uint8Array(w * h);
   for (let pass = 0; pass < 96 && pending.length > 0; pass++) {
     const next: number[] = [];
-    const done: Array<[number, number, number, number, number]> = [];
+    const done: number[] = [];
+    const sums: number[] = [];
     for (const p of pending) {
       const px0 = p % w;
       const py0 = (p - px0) / w;
       let r = 0, g = 0, b = 0, a = 0, n = 0;
-      for (let dy = -1; dy <= 1; dy++) {
-        const yy = py0 + dy;
-        if (yy < 0 || yy >= h) continue;
-        for (let dx = -1; dx <= 1; dx++) {
-          const xx = px0 + dx;
-          if ((dx === 0 && dy === 0) || xx < 0 || xx >= w) continue;
+      for (let yy = Math.max(0, py0 - 1); yy <= Math.min(h - 1, py0 + 1); yy++) {
+        for (let xx = Math.max(0, px0 - 1); xx <= Math.min(w - 1, px0 + 1); xx++) {
           const q = yy * w + xx;
-          if (!known[q]) continue;
-          r += out[q * 4]; g += out[q * 4 + 1]; b += out[q * 4 + 2]; a += out[q * 4 + 3]; n++;
+          const from = filled[q] ? out : mask[q * 4 + 3] === 0 && redraw[q * 4 + 3] === 0 ? px : null;
+          if (!from) continue;
+          r += from[q * 4]; g += from[q * 4 + 1]; b += from[q * 4 + 2]; a += from[q * 4 + 3]; n++;
         }
       }
-      if (n > 0) done.push([p, r / n, g / n, b / n, a / n]);
-      else next.push(p);
+      if (n > 0) {
+        done.push(p);
+        sums.push(r / n, g / n, b / n, a / n);
+      } else next.push(p);
     }
     if (done.length === 0) break;
-    for (const [p, r, g, b, a] of done) {
-      out[p * 4] = r; out[p * 4 + 1] = g; out[p * 4 + 2] = b; out[p * 4 + 3] = a;
-      known[p] = 1;
+    for (let i = 0; i < done.length; i++) {
+      for (let c = 0; c < 4; c++) out[done[i] * 4 + c] = sums[i * 4 + c];
+      filled[done[i]] = 1;
     }
     pending = next;
   }
   return out; // unreachable pixels stay transparent
+};
+
+/** The list without `removedIds` and with `added`; a line that only changed keeps its place in the stack */
+const swapStrokes = (list: readonly VectorStroke[], removedIds: readonly string[], added: readonly VectorStroke[]): VectorStroke[] => {
+  const later = new Map(added.map((s) => [s.id, s]));
+  const gone = new Set(removedIds);
+  const out: VectorStroke[] = [];
+  for (const s of list) {
+    const next = later.get(s.id);
+    if (next) {
+      out.push(next);
+      later.delete(s.id);
+    } else if (!gone.has(s.id)) out.push(s);
+  }
+  return [...out, ...later.values()];
 };
 
 export class VectorEngine {
@@ -171,8 +203,7 @@ export class VectorEngine {
 
   /** Applies a synced / replayed list change (removals first, then additions). Pixels come from the op's tiles. */
   public applyDelta(layerId: string, removedIds: string[] | undefined, added: VectorStroke[] | undefined) {
-    for (const id of removedIds || []) this.removeStroke(layerId, id);
-    for (const s of added || []) this.addStroke(layerId, s);
+    this.layerStrokes.set(layerId, swapStrokes(this.getStrokes(layerId), removedIds ?? [], added ?? []));
   }
 
   /**
@@ -187,6 +218,7 @@ export class VectorEngine {
       color: string;
       baseWidth: number;
       opacity: number;
+      points?: VectorPointDensity;
     }
   ): { stroke: VectorStroke; beforeTiles: TileData[]; dirtyTiles: TileData[]; bounds: VectorBoundingBox } | null {
     if (points.length === 0) return null;
@@ -194,7 +226,7 @@ export class VectorEngine {
     const anchors = fitPointsToBezier(points, props.baseWidth);
     if (anchors.length === 0) return null;
 
-    const stroke: VectorStroke = {
+    const fitted: VectorStroke = {
       id: `vec_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
       layerId,
       color: props.color,
@@ -204,6 +236,11 @@ export class VectorEngine {
       bounds: computeStrokeBounds(anchors, props.baseWidth),
       createdAt: Date.now(),
     };
+    const density = props.points ?? 'normal';
+    const stroke = density === 'many' ? fitted : withBounds(simplifyVectorStroke(fitted, {
+      tolerance: vectorSimplifyTolerance(props.baseWidth, density === 'few' ? 'high' : 'medium'),
+      widthTolerance: Math.max(0.5, props.baseWidth * 0.08),
+    }));
     return this.addPreparedStroke(targetRT, layerId, stroke);
   }
 
@@ -322,8 +359,219 @@ export class VectorEngine {
     const list = this.getStrokes(layerId);
     const removed = list.filter((s) => removedIds.includes(s.id));
     if (removed.length === 0 && added.length === 0) return EMPTY_EDIT;
-    const kept = list.filter((s) => !removedIds.includes(s.id));
-    return this.applyEdit(targetRT, layerId, [...kept, ...added], removed, added);
+    return this.applyEdit(targetRT, layerId, swapStrokes(list, removedIds, added), removed, added);
+  }
+
+  /**
+   * Starts dragging one line. Each step is worked out from the pixels before the drag, so paint
+   * under the line is as it was wherever the line only passed by.
+   */
+  public startLiveEdit(manager: LayerManager, layerId: string, original: VectorStroke): VectorLiveEdit {
+    // Looked up every time: the layer's texture can be replaced while the line is held
+    const target = () => this.targetForLayer(manager, layerId);
+    const list = this.getStrokes(layerId);
+    const base = new Map<string, LayerTile>();
+    const load = (coords: readonly TileCoord[]) => {
+      for (const tile of this.readTiles(target(), coords.filter((c) => !base.has(tileKey(c))))) base.set(tileKey(tile), tile);
+    };
+    const shown = new Map<string, LayerTile>();
+    let current = original;
+    const update = (next: VectorStroke) => {
+      current = next;
+      this.layerStrokes.set(layerId, list.map((s) => (s.id === original.id ? next : s)));
+      const area = this.editArea([original], [next]);
+      const drawn = area ? this.redrawTiles(area, this.getStrokes(layerId), (coords) => { load(coords); return base; }) : [];
+      const now = new Set(drawn.map(tileKey));
+      const out = [...drawn];
+      for (const key of [...shown.keys()]) {
+        if (now.has(key)) continue;
+        out.push(base.get(key)!); // the line has left this tile
+        shown.delete(key);
+      }
+      for (const tile of drawn) shown.set(tileKey(tile), tile);
+      this.writeTiles(target(), out);
+    };
+    return {
+      layerId,
+      update,
+      finish: () => (current === original ? EMPTY_EDIT : {
+        removed: [original], added: [current],
+        beforeTiles: [...shown.keys()].map((key) => packTile(base.get(key)!)),
+        dirtyTiles: [...shown.values()].map(packTile),
+        bounds: current.bounds,
+      }),
+      cancel: () => {
+        if (manager.getLayerItem(layerId)) this.writeTiles(target(), [...shown.keys()].map((key) => base.get(key)!));
+        shown.clear();
+        this.layerStrokes.set(layerId, this.getStrokes(layerId).map((s) => (s.id === original.id ? original : s)));
+      },
+    };
+  }
+
+  /** The pixels an edit can change, and the lines (a little wider) that mark them */
+  private editArea(removed: readonly VectorStroke[], added: readonly VectorStroke[]) {
+    const later = new Map(added.map((s) => [s.id, s]));
+    const paired = new Set<string>();
+    const footprint: VectorStroke[] = [];
+    for (const s of removed) {
+      const next = later.get(s.id);
+      if (!next) { footprint.push(s); continue; }
+      paired.add(s.id);
+      footprint.push(...(changedParts(s, next) ?? []));
+    }
+    for (const s of added) if (!paired.has(s.id)) footprint.push(s);
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    for (const s of footprint) {
+      minX = Math.min(minX, s.bounds.minX);
+      minY = Math.min(minY, s.bounds.minY);
+      maxX = Math.max(maxX, s.bounds.maxX);
+      maxY = Math.max(maxY, s.bounds.maxY);
+    }
+    const x = Math.max(0, Math.floor(minX - FOOTPRINT_PAD));
+    const y = Math.max(0, Math.floor(minY - FOOTPRINT_PAD));
+    const w = Math.min(this.canvasWidth, Math.ceil(maxX + FOOTPRINT_PAD)) - x;
+    const h = Math.min(this.canvasHeight, Math.ceil(maxY + FOOTPRINT_PAD)) - y;
+    if (!(w > 0 && h > 0)) return null;
+    // Where the edited lines were / will be (opaque, slightly wider for the AA fringe)
+    const mask = footprint.map((s) => ({
+      ...s, color: '#ffffff', opacity: 1,
+      anchors: s.anchors.map((a) => ({ ...a, width: a.width + FOOTPRINT_PAD * 2 })),
+    }));
+    return { x, y, w, h, mask, coords: this.tilesUnder(mask) };
+  }
+
+  /** The tiles these lines cross: a long diagonal leaves most of its bounding box alone */
+  private tilesUnder(strokes: readonly VectorStroke[]): TileCoord[] {
+    const { tileSize } = this.tileEngine;
+    const cols = Math.ceil(this.canvasWidth / tileSize);
+    const rows = Math.ceil(this.canvasHeight / tileSize);
+    const out = new Map<string, TileCoord>();
+    const add = (x: number, y: number, r: number) => {
+      for (let row = Math.max(0, Math.floor((y - r) / tileSize)); row <= Math.min(rows - 1, Math.floor((y + r) / tileSize)); row++) {
+        for (let col = Math.max(0, Math.floor((x - r) / tileSize)); col <= Math.min(cols - 1, Math.floor((x + r) / tileSize)); col++) out.set(`${col}_${row}`, { col, row });
+      }
+    };
+    for (const { anchors } of strokes) {
+      if (anchors.length === 1) add(anchors[0].x, anchors[0].y, anchors[0].width / 2 + 2);
+      for (let i = 0; i < anchors.length - 1; i++) {
+        const a = anchors[i];
+        const b = anchors[i + 1];
+        const c1 = { x: a.cp2x ?? a.x, y: a.cp2y ?? a.y };
+        const c2 = { x: b.cp1x ?? b.x, y: b.cp1y ?? b.y };
+        const length = Math.hypot(c1.x - a.x, c1.y - a.y) + Math.hypot(c2.x - c1.x, c2.y - c1.y) + Math.hypot(b.x - c2.x, b.y - c2.y);
+        const line = sampleBezierSegment(a, c1, c2, b, Math.max(2, Math.ceil(length / 24)));
+        const r = Math.max(1, a.width, b.width) / 2 + 2;
+        for (let k = 0; k < line.length; k++) {
+          const p = line[k];
+          const gap = k + 1 < line.length ? Math.hypot(line[k + 1].x - p.x, line[k + 1].y - p.y) : 0;
+          const before = k > 0 ? Math.hypot(line[k - 1].x - p.x, line[k - 1].y - p.y) : 0;
+          add(p.x, p.y, r + Math.max(gap, before) / 2);
+        }
+      }
+    }
+    return [...out.values()];
+  }
+
+  private readTiles(target: VectorTarget, coords: readonly TileCoord[]): LayerTile[] {
+    if (coords.length === 0) return [];
+    const { tileSize } = this.tileEngine;
+    const size = ({ col, row }: TileCoord) => ({
+      width: Math.min(tileSize, this.canvasWidth - col * tileSize), height: Math.min(tileSize, this.canvasHeight - row * tileSize),
+    });
+    if (!(target instanceof RenderTexture)) {
+      return coords.map((c) => {
+        const { width, height } = size(c);
+        return { ...c, width, height, raw: target.manager.readTileSync(target.layerId, c.col, c.row, 'after') ?? new Uint8Array(width * height * 4) };
+      });
+    }
+    // One read from the graphics card for each row of tiles
+    const rows = new Map<number, TileCoord[]>();
+    for (const c of coords) rows.set(c.row, [...(rows.get(c.row) ?? []), c]);
+    return [...rows].flatMap(([row, cells]) => {
+      const left = Math.min(...cells.map((c) => c.col)) * tileSize;
+      const last = size({ col: Math.max(...cells.map((c) => c.col)), row });
+      const width = Math.max(...cells.map((c) => c.col)) * tileSize + last.width - left;
+      const strip = this.tileEngine.readRegion(target, left, row * tileSize, width, last.height);
+      return cells.map((c) => {
+        const tile = size(c);
+        const raw = new Uint8Array(tile.width * tile.height * 4);
+        for (let y = 0; y < tile.height; y++) {
+          const at = (y * width + c.col * tileSize - left) * 4;
+          raw.set(strip.subarray(at, at + tile.width * 4), y * tile.width * 4);
+        }
+        return { ...c, ...tile, raw };
+      });
+    });
+  }
+
+  private writeTiles(target: VectorTarget, tiles: readonly LayerTile[]) {
+    if (tiles.length === 0) return;
+    const { tileSize } = this.tileEngine;
+    if (!(target instanceof RenderTexture)) target.manager.applyTiles(target.layerId, tiles.map(packTile));
+    else for (const t of tiles) this.tileEngine.writeRegion(target, t.col * tileSize, t.row * tileSize, t.width, t.height, t.raw);
+  }
+
+  /**
+   * The edited tiles, worked out from the layer's tiles as `load` gives them (asked for the edited
+   * tiles and their neighbours, which the healing at a tile's edge looks at).
+   */
+  private redrawTiles(area: { coords: TileCoord[]; mask: VectorStroke[] }, list: readonly VectorStroke[], load: (coords: TileCoord[]) => ReadonlyMap<string, LayerTile>): LayerTile[] {
+    const { tileSize } = this.tileEngine;
+    // Healing walks in from both sides of the line, so it never looks further than its width
+    const pad = Math.min(96, Math.ceil(Math.max(0, ...area.mask.flatMap((s) => s.anchors.map((a) => a.width)))) + 4);
+    const patches = area.coords.map((c) => {
+      const left = Math.max(0, c.col * tileSize - pad);
+      const top = Math.max(0, c.row * tileSize - pad);
+      const right = Math.min(this.canvasWidth, (c.col + 1) * tileSize + pad);
+      const bottom = Math.min(this.canvasHeight, (c.row + 1) * tileSize + pad);
+      return { ...c, left, top, width: right - left, height: bottom - top, near: this.tileEngine.getDirtyTilesForBounds(left, top, right - 1, bottom - 1) };
+    });
+    const tiles = load([...new Map(patches.flatMap((p) => p.near).map((c) => [tileKey(c), c])).values()]);
+    return patches.map(({ col, row, left, top, width, height, near }) => {
+      const pixels = new Uint8Array(width * height * 4);
+      for (const c of near) {
+        const t = tiles.get(tileKey(c));
+        if (!t) continue;
+        const tx = c.col * tileSize;
+        const ty = c.row * tileSize;
+        const x0 = Math.max(left, tx);
+        const bytes = (Math.min(left + width, tx + t.width) - x0) * 4;
+        if (bytes <= 0) continue;
+        for (let y = Math.max(top, ty); y < Math.min(top + height, ty + t.height); y++) {
+          const at = ((y - ty) * t.width + x0 - tx) * 4;
+          pixels.set(t.raw.subarray(at, at + bytes), ((y - top) * width + x0 - left) * 4);
+        }
+      }
+      this.redrawUnderMask(pixels, left, top, width, height, area.mask, list);
+      const own = tiles.get(`${col}_${row}`)!;
+      const raw = new Uint8Array(own.raw.length);
+      for (let y = 0; y < own.height; y++) {
+        const at = ((row * tileSize - top + y) * width + col * tileSize - left) * 4;
+        raw.set(pixels.subarray(at, at + own.width * 4), y * own.width * 4);
+      }
+      return { ...own, raw };
+    });
+  }
+
+  /** Clears the masked pixels, fills them from around and draws the layer's lines there again */
+  private redrawUnderMask(pixels: Uint8Array, left: number, top: number, width: number, height: number, maskStrokes: readonly VectorStroke[], list: readonly VectorStroke[]) {
+    const here = (s: VectorStroke) => s.bounds.maxX + FOOTPRINT_PAD >= left && s.bounds.minX - FOOTPRINT_PAD <= left + width
+      && s.bounds.maxY + FOOTPRINT_PAD >= top && s.bounds.minY - FOOTPRINT_PAD <= top + height;
+    const mask = this.paint(0, width, height, left, top, maskStrokes.filter(here));
+    const redraw = this.paint(1, width, height, left, top, list.filter(here));
+    const healed = healUnderMask(pixels, mask, redraw, width, height);
+    const covered = new Uint32Array(mask.buffer, mask.byteOffset, width * height);
+    for (let p = 0; p < covered.length; p++) {
+      if (covered[p] === 0) continue;
+      const i = p * 4;
+      const m = mask[i + 3] / 255;
+      const sa = (redraw[i + 3] / 255) * m;
+      for (let c = 0; c < 4; c++) {
+        const base = healed[i + c] * m + pixels[i + c] * (1 - m);
+        const over = c === 3 ? 255 : redraw[i + c];
+        pixels[i + c] = Math.round(over * sa + base * (1 - sa));
+      }
+    }
   }
 
   private mapStrokes(
@@ -364,82 +612,36 @@ export class VectorEngine {
     removed: VectorStroke[],
     added: VectorStroke[]
   ): VectorEditResult {
-    const footprint = [...removed, ...added];
-    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-    for (const s of footprint) {
-      minX = Math.min(minX, s.bounds.minX);
-      minY = Math.min(minY, s.bounds.minY);
-      maxX = Math.max(maxX, s.bounds.maxX);
-      maxY = Math.max(maxY, s.bounds.maxY);
-    }
-    const x = Math.max(0, Math.floor(minX - FOOTPRINT_PAD));
-    const y = Math.max(0, Math.floor(minY - FOOTPRINT_PAD));
-    const w = Math.min(this.canvasWidth, Math.ceil(maxX + FOOTPRINT_PAD)) - x;
-    const h = Math.min(this.canvasHeight, Math.ceil(maxY + FOOTPRINT_PAD)) - y;
     this.layerStrokes.set(layerId, nextList);
-    if (!(w > 0 && h > 0)) return { ...EMPTY_EDIT, removed, added };
-
-    const coords = this.tileEngine.getDirtyTilesForBounds(x, y, x + w, y + h);
-    // 1. Where the edited lines were / will be (opaque, slightly wider for the AA fringe)
-    const maskStrokes = footprint.map((s) => ({
-      ...s,
-      color: '#ffffff',
-      opacity: 1,
-      anchors: s.anchors.map((a) => ({ ...a, width: a.width + FOOTPRINT_PAD * 2 })),
-    }));
-    const edit = (left: number, top: number, width: number, height: number) => {
-      const mask = this.paint(width, height, left, top, maskStrokes);
-      const redraw = this.paint(width, height, left, top, nextList.filter((s) =>
-        s.bounds.maxX >= left && s.bounds.minX <= left + width && s.bounds.maxY >= top && s.bounds.minY <= top + height));
-      const pixels = this.readRegion(targetRT, left, top, width, height);
-      const healed = healUnderMask(pixels, mask, redraw, width, height);
-      for (let i = 0; i < pixels.length; i += 4) {
-        const m = mask[i + 3] / 255;
-        if (m === 0) continue;
-        const sa = (redraw[i + 3] / 255) * m;
-        for (let c = 0; c < 4; c++) {
-          const base = healed[i + c] * m + pixels[i + c] * (1 - m);
-          const top = c === 3 ? 255 : redraw[i + c];
-          pixels[i + c] = Math.round(top * sa + base * (1 - sa));
-        }
-      }
-      return pixels;
-    };
-    const beforeTiles = this.extractTiles(targetRT, coords);
-    const bounds = { minX: x, minY: y, maxX: x + w, maxY: y + h };
-    if (targetRT instanceof RenderTexture) {
-      this.tileEngine.writeRegion(targetRT, x, y, w, h, edit(x, y, w, h));
-      return { removed, added, beforeTiles, dirtyTiles: this.extractTiles(targetRT, coords), bounds };
-    }
-    const dirtyTiles = beforeTiles.map((tile) => {
-      const tx = tile.col * this.tileEngine.tileSize;
-      const ty = tile.row * this.tileEngine.tileSize;
-      const pad = 96; // healUnderMask grows at most 96 pixels from the mask edge
-      const left = Math.max(0, tx - pad);
-      const top = Math.max(0, ty - pad);
-      const width = Math.min(this.canvasWidth, tx + tile.width + pad) - left;
-      const height = Math.min(this.canvasHeight, ty + tile.height + pad) - top;
-      const pixels = edit(left, top, width, height);
-      const raw = new Uint8Array(tile.width * tile.height * 4);
-      for (let row = 0; row < tile.height; row++) {
-        const from = ((ty - top + row) * width + tx - left) * 4;
-        raw.set(pixels.subarray(from, from + tile.width * 4), row * tile.width * 4);
-      }
-      const packed = compressTileBuffer(raw);
-      return { ...tile, ...packed, byteLength: packed.data.byteLength };
+    const area = this.editArea(removed, added);
+    if (!area) return { ...EMPTY_EDIT, removed, added };
+    const loaded = new Map<string, LayerTile>();
+    const dirty = this.redrawTiles(area, nextList, (coords) => {
+      for (const tile of this.readTiles(targetRT, coords)) loaded.set(tileKey(tile), tile);
+      return loaded;
     });
-    targetRT.manager.applyTiles(targetRT.layerId, dirtyTiles);
-    return { removed, added, beforeTiles, dirtyTiles, bounds };
+    this.writeTiles(targetRT, dirty);
+    return {
+      removed, added,
+      beforeTiles: dirty.map((t) => packTile(loaded.get(tileKey(t))!)),
+      dirtyTiles: dirty.map(packTile),
+      bounds: { minX: area.x, minY: area.y, maxX: area.x + area.w, maxY: area.y + area.h },
+    };
   }
 
-  /** Rasterizes strokes into a w×h patch at (x, y); returns straight-alpha RGBA. */
-  private paint(w: number, h: number, x: number, y: number, strokes: VectorStroke[]): Uint8ClampedArray {
-    const c = document.createElement('canvas');
-    c.width = w;
-    c.height = h;
-    const ctx = c.getContext('2d', { willReadFrequently: true })!;
+  /** Kept between calls: a drag paints dozens of tiles per frame */
+  private readonly scratch: CanvasRenderingContext2D[] = [];
+
+  private paint(slot: number, w: number, h: number, x: number, y: number, strokes: VectorStroke[]): Uint8ClampedArray {
+    const ctx = this.scratch[slot] ??= document.createElement('canvas').getContext('2d', { willReadFrequently: true })!;
+    if (ctx.canvas.width !== w || ctx.canvas.height !== h) {
+      ctx.canvas.width = w;
+      ctx.canvas.height = h;
+    } else ctx.clearRect(0, 0, w, h);
+    ctx.save();
     ctx.translate(-x, -y);
     for (const s of strokes) renderVectorStrokeToCanvas(ctx, s);
+    ctx.restore();
     return ctx.getImageData(0, 0, w, h).data;
   }
 

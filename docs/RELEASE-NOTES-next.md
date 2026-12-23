@@ -27,6 +27,7 @@
 - **筆尖變化更多**：圓扁、數量、前後左右散佈與翻轉都能調，也能交給筆壓、傾斜、筆桿旋轉或時間控制。
 - **紙紋與噴槍**：紙紋可隨筆壓變深淺、跟著筆畫拖曳；噴槍停住不動也能持續噴。
 - 停筆變形會保留原本粗細、可以復原，並認得愛心和星星。
+- **向量線更好改**：筆壓粗細可以關掉，新畫的線點數大幅減少，也能用滑桿加減點。拖點、拖把手或直接拖線條，線都會即時跟著動。
 
 ### 5. 燙金與彩光
 - 任何顏色都能做成有皺褶反光的燙金，銀、白、黑也能帶彩虹光澤。
@@ -148,6 +149,7 @@
 - **笔尖变化更多**：圆扁、数量、前后左右散布与翻转都能调，也能交给笔压、倾斜、笔杆旋转或时间控制。
 - **纸纹与喷枪**：纸纹可随笔压变深浅、跟着笔画拖曳；喷枪停住不动也能持续喷。
 - 停笔变形会保留原本粗细、可以撤销，并认得爱心和星星。
+- **矢量线更好改**：笔压粗细可以关掉，新画的线点数大幅减少，也能用滑杆加减点。拖点、拖手柄或直接拖线条，线都会即时跟着动。
 
 ### 5. 烫金与彩光
 - 任何颜色都能做成有褶皱反光的烫金，银、白、黑也能带彩虹光泽。
@@ -269,6 +271,7 @@
 - **More tip variation**: roundness, count, scatter in every direction and flips, driven by pressure, tilt, barrel rotation or time if you like.
 - **Grain and airbrush**: grain can deepen with pressure or drag along with the stroke, and an airbrush can keep spraying while you hold still.
 - Hold-to-shape keeps the width you drew, can be undone, and recognises hearts and stars.
+- **Vector lines are easier to adjust**: pressure width can be turned off, new lines have far fewer points, and a slider adds or removes them. The line follows at once as you drag a point, a handle or the line itself.
 
 ### 5. Foil and rainbow shine
 - **Foil layers**: tick Foil in the Style tab of Layer Properties and everything on the layer turns to foil: gold, matte gold, silver, brushed, or silver, white and black with a rainbow shine. Colour, roughness, raised or pressed edges and the light can be changed at any time. Turn it off and your own colours are back.
@@ -393,6 +396,7 @@
 - **ペン先の変化が豊かに**：丸さ、数、前後左右への散布、反転を調整でき、筆圧・傾き・軸の回転・時間でも制御できます。
 - **質感とエアブラシ**：質感を筆圧で濃淡させたり線に追従させたりでき、エアブラシは止めている間も噴き続けられます。
 - 図形補正は描いた太さを保ち、取り消しができ、ハートと星も認識します。
+- **ベクター線の調整がしやすく**：筆圧による太さをオフにでき、新しい線の点が大幅に減り、スライダーで点を増減できます。点・ハンドル・線そのもののどれをドラッグしても、線がすぐに追従します。
 
 ### 5. 箔と虹色の輝き
 - どの色でも、しわのある箔にできます。銀、白、黒には虹色の輝きも加えられます。

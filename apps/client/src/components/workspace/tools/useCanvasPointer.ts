@@ -770,7 +770,7 @@ export function useCanvasPointer(ctx: ToolContext, tools: CanvasTools, deps: Poi
       return;
     }
     if (currentTool === 'vector_edit') {
-      if (local) vector.vectorEditPointerDown(local, targetLayer, e.shiftKey || e.ctrlKey || e.metaKey);
+      if (local) vector.vectorEditPointerDown(local, targetLayer, e.shiftKey || e.ctrlKey || e.metaKey, e.pointerType);
       return;
     }
     if (vector.isVectorDragTool(currentTool, targetLayer)) {

@@ -4780,6 +4780,19 @@ export interface Translations {
       touch: string;
     };
     vector: {
+      pressure: string;
+      pressureTooltip: string;
+      points: string;
+      pointsTooltip: string;
+      pointsFew: string;
+      pointsNormal: string;
+      pointsMany: string;
+      addPoint: string;
+      addPointTooltip: string;
+      splitHandles: string;
+      splitHandlesTooltip: string;
+      evenWidth: string;
+      evenWidthTooltip: string;
       simplify: string;
       simplifyTooltip: string;
       strength: string;
@@ -4798,6 +4811,8 @@ export interface Translations {
       noLines: string;
     };
     vectorHelp: {
+      line: string;
+      edit: string;
       title: string;
       summary: string;
       simplify: string;
