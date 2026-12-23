@@ -172,11 +172,20 @@ contextBridge.exposeInMainWorld('atelierDesktop', {
       if (beforeClose === callback) beforeClose = undefined;
     };
   },
+  findClipVideo: (payload: { clipPath: string; recorded: string }) =>
+    ipcRenderer.invoke('lumina:find-clip-video', payload) as Promise<{ ok: boolean; filePath?: string }>,
+  readClipVideo: (payload: { clipPath: string; recorded: string }) =>
+    ipcRenderer.invoke('lumina:read-clip-video', payload) as Promise<{
+      ok: boolean;
+      fileName?: string;
+      mimeType?: string;
+      data?: Uint8Array;
+    }>,
   openLuminaFile: () => ipcRenderer.invoke('lumina:open-file'),
   getPathForFile: async (file: File) => {
     // Only paths resolved by Electron from a user-provided File can reach this IPC.
     const filePath = webUtils.getPathForFile(file);
-    if (/\.(lumina|psd|ora)$/i.test(filePath)) await ipcRenderer.invoke('lumina:bind-dropped-project', filePath);
+    if (/\.(lumina|psd|ora|clip)$/i.test(filePath)) await ipcRenderer.invoke('lumina:bind-dropped-project', filePath);
     return filePath;
   },
   exportFolder: {

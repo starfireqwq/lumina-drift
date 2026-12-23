@@ -25,6 +25,7 @@ import { PluginV3BridgeManager, type BridgeInvokeRequest } from './pluginV3Bridg
 import { LocalMcpServer } from './mcpServer';
 import { AUTOSAVE_KEEP, autoSaveProjectStem, autoSaveStem, nextAutoSaveName, parseAutoSaveName, planAutoSavePrune, sortAutoSaveVersions } from './autosaveVersions';
 import { addAuthorizedProjectPath, getAuthorizedProjectPathKey, normalizeProjectPathKey, parseAuthorizedProjectPaths } from './projectPathAuthorization';
+import { clipVideoCandidates, clipVideoMime, MAX_CLIP_VIDEO_BYTES } from './clipLinkedVideo';
 import { nextIncrementalName } from './incrementalSave';
 import {
   checkShotFolderTarget,
@@ -1205,7 +1206,37 @@ ipcMain.handle('lumina:read-linked-image', async (event, payload: { projectFileP
   };
 });
 
+// .clip files opened since the app started: only their own linked videos may be looked up
+const openedClipPaths = new Set<string>();
+const isClipPath = (filePath: unknown): filePath is string =>
+  typeof filePath === 'string' && !filePath.includes('\0') && path.isAbsolute(filePath) && /\.clip$/i.test(filePath);
+
+async function findClipVideo(payload: { clipPath?: unknown; recorded?: unknown } | undefined): Promise<string | null> {
+  if (!isClipPath(payload?.clipPath) || !openedClipPaths.has(path.resolve(payload.clipPath)) || typeof payload.recorded !== 'string') return null;
+  for (const candidate of clipVideoCandidates(payload.clipPath, payload.recorded)) {
+    const stat = await fs.promises.stat(candidate).catch(() => null);
+    if (stat?.isFile() && stat.size <= MAX_CLIP_VIDEO_BYTES) return candidate;
+  }
+  return null;
+}
+
+ipcMain.handle('lumina:find-clip-video', async (event, payload: { clipPath?: unknown; recorded?: unknown }) => {
+  const filePath = isAuthorizedMainSender(event) ? await findClipVideo(payload) : null;
+  return filePath ? { ok: true, filePath } : { ok: false };
+});
+
+ipcMain.handle('lumina:read-clip-video', async (event, payload: { clipPath?: unknown; recorded?: unknown }) => {
+  const filePath = isAuthorizedMainSender(event) ? await findClipVideo(payload) : null;
+  if (!filePath) return { ok: false };
+  const buf = await fs.promises.readFile(filePath);
+  return {
+    ok: true, fileName: path.basename(filePath), mimeType: clipVideoMime(filePath),
+    data: new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength),
+  };
+});
+
 ipcMain.handle('lumina:bind-dropped-project', async (event, filePath: unknown) => {
+  if (isAuthorizedMainSender(event) && isClipPath(filePath)) return void openedClipPaths.add(path.resolve(filePath));
   if (!isAuthorizedMainSender(event) || typeof filePath !== 'string' || getAuthorizedProjectPathKey(filePath) === undefined) return;
 
   const file = await fs.promises.stat(path.resolve(filePath)).catch(() => null);
@@ -1378,6 +1409,7 @@ ipcMain.handle(
     }
     const filePath = result.filePaths[0];
     registerAuthorizedProjectPath(filePath);
+    if (isClipPath(filePath)) openedClipPaths.add(path.resolve(filePath));
     if (/\.lumina$/i.test(filePath)) {
       const parsedLumina = await readLuminaNative(filePath).catch(() => null);
       if (parsedLumina) {

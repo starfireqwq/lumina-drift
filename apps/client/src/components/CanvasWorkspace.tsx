@@ -183,6 +183,7 @@ import { useCanvasImageDropTarget } from './workspace/useCanvasImageDropTarget';
 import { useWorkspaceTextLayers } from './workspace/useWorkspaceTextLayers';
 import { useWorkspaceAlign, useWorkspaceAlignTargets } from './workspace/useWorkspaceAlign';
 import { useTimelineClipOps } from './workspace/useTimelineClipOps';
+import { useClipLinkedVideos, type PendingClipVideos } from './workspace/useClipLinkedVideos';
 import { aclSubject, madeInRoomBy, ownedByOther } from '../engine/p2p/p2pLayerAcl';
 import { useCelScope } from './workspace/useCelScope';
 import { celScopeStore } from './workspace/celScopeStore';
@@ -669,6 +670,9 @@ interface CanvasWorkspaceProps {
   layersLoaded: boolean;
   onCanvasResized?: (width: number, height: number, dpi?: number, unit?: CanvasUnit) => void;
   onUpdateCanvasBgColor?: (bgColor: string) => void | Promise<void>;
+  /** External videos of a .clip that was just opened */
+  clipVideos?: PendingClipVideos | null;
+  onClipVideosDone?: () => void;
   /** Small composite preview of the canvas, for the canvas switcher */
   onCanvasThumbnail?: (canvasId: string, dataUrl: string) => void;
   onOpenSettings?: () => void;
@@ -724,6 +728,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   layersLoaded,
   onCanvasResized,
   onUpdateCanvasBgColor,
+  clipVideos,
+  onClipVideosDone,
   onCanvasThumbnail,
   onOpenSettings,
   onCanvasDirty,
@@ -7968,6 +7974,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     get canManageLayer() { return canManageLayer; },
     get stampImportedImage() { return stampImportedImage; },
   });
+  useClipLinkedVideos({ pending: clipVideos, onDone: onClipVideosDone, canvas, ready: isCanvasPresented, layersRef, t, importVideoFrames });
   const celSpacing = useCelSpacing({
     canvas, layersRef, layerManagerRef, t, warn, canAddCel, buildNewCelMeta, mirrorPersonalCelColor, createCelLike,
     createLayerWithUndo, deleteLayerWithUndo, asOneStep, waitForLayerModels, onUpdateLayerProps, onSelectLayer,

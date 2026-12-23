@@ -1,3 +1,6 @@
+import path from 'node:path';
+import { readClipExternalPath, readClipPlacedCorners } from '../src/engine/clipProjectImporter';
+import { clipVideoCandidates } from '../electron/clipLinkedVideo';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { deflateSync } from 'node:zlib';
@@ -875,7 +878,9 @@ test('CLIP preserves external audio timing and a relinkable group with sanitized
   const layer = layerNamed(project, 'Music');
   assert.equal(layer.layerType, 'group');
   assert.deepEqual(layer.meta?.animation, { fps: 12, length: 20 });
-  assert.deepEqual(layer.meta?.audio, {
+  // An id of its own, or the track could not be linked to a file again
+  assert.match(layer.meta!.audio!.localAssetId, /^aud_clip_/);
+  assert.deepEqual({ ...layer.meta!.audio, localAssetId: '' }, {
     localAssetId: '', fileName: 'bgm.wav', startFrame: 2, endFrame: 11, durationSec: 10 / 12,
     volume: 1, muted: true,
   });
@@ -1399,4 +1404,21 @@ test('CLIP falls back to the best render cache for unsupported, corrupt, and pro
     assert.equal(project.layerTileProviders?.[blank.id], undefined);
     assert.deepEqual(project.clipImportSummary?.skipped, [{ code: 'layer_vector_unparsed_no_cache', layerName: uncached.name }]);
   }
+});
+
+test('CLIP external video: the hidden path, the four corners and where the file may be', () => {
+  const text = '.:01_背影.mp4';
+  const hidden = Buffer.from(text, 'utf16le').swap16().map((b) => b ^ 0xaa);
+  assert.equal(readClipExternalPath(new Uint8Array(hidden)), text);
+  const info = Buffer.alloc(184);
+  info.writeInt32BE(120, 0);
+  [[10, 20], [110, 20], [10, 70], [110, 70]].flat().forEach((n, i) => info.writeDoubleBE(n, 120 + i * 8));
+  assert.deepEqual(readClipPlacedCorners(new Uint8Array(info)), [[10, 20], [110, 20], [10, 70]]);
+  assert.equal(readClipPlacedCorners(new Uint8Array(184)), undefined);
+  const at = (recorded: string) => clipVideoCandidates('E:\\a\\cut.clip', recorded, path.win32);
+  assert.deepEqual(at(text), ['E:\\a\\01_背影.mp4']);
+  assert.deepEqual(at('D:\\v\\ref.mp4'), ['D:\\v\\ref.mp4', 'E:\\a\\ref.mp4']);
+  // A network path is not opened, only the same name next to the .clip; other kinds of files never are
+  assert.deepEqual(at('\\\\host\\share\\ref.mp4'), ['E:\\a\\ref.mp4']);
+  assert.deepEqual([at('C:\\secret.txt'), at('.:C:\\x.mp4'), at('')], [[], ['E:\\a\\x.mp4'], []]);
 });

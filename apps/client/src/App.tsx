@@ -454,6 +454,7 @@ const AppContent: React.FC = () => {
     selection?: ReturnType<CanvasCommandPaletteBridge['getBatchLayerTargets']>;
   }>({ open: false });
   const [isCapsuleModalOpen, setIsCapsuleModalOpen] = useState(false);
+  const [clipVideos, setClipVideos] = useState<import('./components/workspace/useClipLinkedVideos').PendingClipVideos | null>(null);
   const [isServerModalOpen, setIsServerModalOpen] = useState(false);
   const [isSettingsModalOpen, setIsSettingsModalOpen] = useState(false);
   const [isAutoSaveRestoreOpen, setIsAutoSaveRestoreOpen] = useState(false);
@@ -2547,10 +2548,11 @@ const AppContent: React.FC = () => {
           void atelierAlert(lines.join('\n'));
         }
         const clipSummary = unpacked.clipImportSummary;
+        if (clipSummary?.linkedVideos?.length) setClipVideos({ canvasId: restored.id, filePath: filePath ?? undefined, videos: clipSummary.linkedVideos });
         if (clipSummary && (clipSummary.converted3d.length || clipSummary.rasterizedFallback.length
           || clipSummary.skipped.length || clipSummary.importedCameraTracks?.length || clipSummary.unusedCels?.length || (clipSummary.timelines?.length ?? 0) > 1)) {
-          const { formatClipImportSummaryLines } = await import('./engine/clipProjectImporter');
-          const lines = formatClipImportSummaryLines(clipSummary, t.navbar);
+          const { clipSummaryWithoutVideos, formatClipImportSummaryLines } = await import('./engine/clipProjectImporter');
+          const lines = formatClipImportSummaryLines(clipSummaryWithoutVideos(clipSummary), t.navbar);
           if (lines.length) void atelierAlert(lines.join('\n'), { title: t.navbar.clipImportSummaryTitle });
         }
         const svgSummary = unpacked.svgImportSummary;
@@ -3233,6 +3235,8 @@ const AppContent: React.FC = () => {
         ) : (
           <Suspense fallback={<div className="flex flex-1 items-center justify-center text-sm text-neutral-400">載入畫布中…</div>}>
             <CanvasWorkspace
+              clipVideos={clipVideos}
+              onClipVideosDone={() => setClipVideos(null)}
               folderAccess={folderAccess}
               canvas={currentCanvas}
               onUpdateCanvasBgColor={currentCanvas ? (bgColor) => handleUpdateCanvasBgColor(currentCanvas.id, bgColor) : undefined}

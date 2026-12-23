@@ -15,6 +15,18 @@ import { tilesAsync, type diffTilesAsync } from './tools/asyncTiles';
 import { planMouthPlacement } from '../../utils/lipSync';
 import { planVideoFrameSamples, type VideoImportRateMode } from '../../utils/videoFrames';
 
+/** Where an imported video goes instead of a new half-transparent track fitted inside the canvas */
+export interface VideoPlacement {
+  /** Top left, top right and bottom left corner on the canvas */
+  corners?: Array<[number, number]>;
+  startFrame: number;
+  opacity: number;
+  visible: boolean;
+  /** The layer it goes next to */
+  afterId: string | null;
+  parentId: string | null;
+}
+
 interface TimelineClipOpsDeps extends Pick<ComponentProps<typeof CanvasWorkspace>,
   'canvas' | 'onCreateLayer' | 'onReorderLayer' | 'onSelectLayer' | 'onUpdateLayerProps'
 > {
@@ -480,6 +492,7 @@ export function useTimelineClipOps(deps: TimelineClipOpsDeps) {
       mode?: VideoImportRateMode;
       importFps?: number;
       keepRealtimeHold?: boolean;
+      place?: VideoPlacement;
     },
   ): Promise<boolean> => {
     if (!canvas || !onCreateLayer || canvasBusyLock.isLocked()) return false;
@@ -517,17 +530,32 @@ export function useTimelineClipOps(deps: TimelineClipOpsDeps) {
         return false;
       }
       const scale = Math.min(canvas.width / video.videoWidth, canvas.height / video.videoHeight);
-      const drawW = Math.max(1, Math.round(video.videoWidth * scale));
-      const drawH = Math.max(1, Math.round(video.videoHeight * scale));
-      const x = Math.round((canvas.width - drawW) / 2);
-      const y = Math.round((canvas.height - drawH) / 2);
+      const { place } = opts;
+      let drawW = Math.max(1, Math.round(video.videoWidth * scale));
+      let drawH = Math.max(1, Math.round(video.videoHeight * scale));
+      let x = Math.round((canvas.width - drawW) / 2);
+      let y = Math.round((canvas.height - drawH) / 2);
+      const corners = place?.corners;
+      if (corners) {
+        // The part of the placed (possibly turned) picture that is on the canvas
+        const [tl, tr, bl] = corners;
+        const all = [tl, tr, bl, [tr[0] + bl[0] - tl[0], tr[1] + bl[1] - tl[1]]];
+        const [xs, ys] = [all.map((p) => p[0]), all.map((p) => p[1])];
+        x = Math.max(0, Math.floor(Math.min(...xs)));
+        y = Math.max(0, Math.floor(Math.min(...ys)));
+        drawW = Math.min(canvas.width, Math.ceil(Math.max(...xs))) - x;
+        drawH = Math.min(canvas.height, Math.ceil(Math.max(...ys))) - y;
+        if (drawW < 1 || drawH < 1) return false;
+      }
       const groupId = `video_frames_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
       const desc = t.animation.videoFrames;
       const name = file.name.replace(/\.[^.]+$/, '').slice(0, 60) || t.animation.videoFrames;
-      const folder = await onCreateLayer(name, 'normal', 'group', null, null, { meta: { animation: { fps, holdLast: true } }, select: false });
+      const folder = await onCreateLayer(name, 'normal', 'group', place?.afterId ?? null, place?.parentId ?? null, {
+        meta: { animation: place ? { fps, length: animTimelineLength } : { fps, holdLast: true } }, select: false,
+      });
       if (!folder) return false;
       recordLayerCreation(folder, [], { groupId, desc });
-      void onUpdateLayerProps?.(folder.id, { opacity: 0.5 });
+      void onUpdateLayerProps?.(folder.id, place ? { opacity: place.opacity, isVisible: place.visible } : { opacity: 0.5 });
       let prevId = folder.id;
       const stamped: Promise<unknown>[] = [];
       for (let i = 0; i < times.length; i++) {
@@ -542,14 +570,20 @@ export function useTimelineClipOps(deps: TimelineClipOpsDeps) {
         off.height = drawH;
         const ctx = off.getContext('2d');
         if (!ctx) break;
-        ctx.drawImage(video, 0, 0, drawW, drawH);
+        ctx.imageSmoothingQuality = 'high';
+        if (corners) {
+          const [tl, tr, bl] = corners, w = video.videoWidth, h = video.videoHeight;
+          ctx.setTransform((tr[0] - tl[0]) / w, (tr[1] - tl[1]) / w, (bl[0] - tl[0]) / h, (bl[1] - tl[1]) / h, tl[0] - x, tl[1] - y);
+          ctx.drawImage(video, 0, 0);
+        } else ctx.drawImage(video, 0, 0, drawW, drawH);
         const created = await onCreateLayer(String(i + 1), 'normal', 'raster', prevId, folder.id, {
-          meta: celHold > 1 ? { cel: { hold: celHold } } : null, select: false,
+          meta: celHold > 1 || (!i && place?.startFrame) ? { cel: { hold: celHold, ...(!i && place?.startFrame ? { gapBefore: place.startFrame } : {}) } } : null,
+          select: false,
         });
         if (!created) break;
-        recordLayerCreation(created, [], { groupId, desc });
         prevId = created.id;
         await waitForLayerItem(created.id);
+        // Its undo step also makes the layer again
         stamped.push(deps.stampImportedImage(created, off, x, y));
       }
       await Promise.allSettled(stamped);

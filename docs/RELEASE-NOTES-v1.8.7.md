@@ -90,7 +90,9 @@
 - 修正電腦版重開 .lumina 專案檔時，3D 場景與模型可能消失的問題。
 - 修正開啟有大片純色的作品時，同色區塊偶爾會重複出現別處的小塊圖案。
 - 修正匯入 `.clip` 動畫：膠片會照原檔的順序和長度，收合的膠片不再被拆成一格一張，沒排進時間軸的膠片會留在隱藏資料夾。
-- 圖層很多的大檔案開得稍微快一點。
+- **大檔案開得快很多**：圖層多的作品開啟約快 3 倍，影片轉格約快 5 倍。
+- `.clip` 連結的外部影片會自動尋找，按一下就能轉成動畫格，放回原本的位置、大小和影格；找不到時可以自己選檔。
+- 跨格自動上色可以一起讀取多個線稿圖層，淡線、色線、標記色塊和白底掃描圖都能用，也可以一次採用全部建議。
 - **大畫布更順**：8600×6000 畫布新增調整圖層不再停頓，匯出 ORA 與 .kra 時畫面也不會卡住，合併選取的圖層快了好幾倍。
 - 修正合併選取的圖層時，偶爾被誤判為無法合併。
 - 手機卡頓時，畫到一半的線不會再誤變成直線，也不會誤開長按選單。
@@ -246,7 +248,9 @@
 - 修复电脑版重开 .lumina 项目文件时，3D 场景与模型可能消失的问题。
 - 修正打开有大片纯色的作品时，同色区块偶尔会重复出现别处的小块图案。
 - 修正导入 `.clip` 动画：赛璐珞会按原文件的顺序和长度，折叠的赛璐珞不再被拆成一帧一张，没排进时间轴的赛璐珞会留在隐藏文件夹。
-- 图层很多的大文件打开得稍微快一点。
+- **大文件打开快很多**：图层多的作品打开约快 3 倍，视频转帧约快 5 倍。
+- `.clip` 链接的外部视频会自动查找，点一下就能转成动画格，放回原来的位置、大小和帧；找不到时可以自己选文件。
+- 跨格自动上色可以一起读取多个线稿图层，淡线、色线、标记色块和白底扫描图都能用，也可以一次采用全部建议。
 - **大画布更流畅**：8600×6000 画布新增调整图层不再停顿，导出 ORA 与 .kra 时画面也不会卡住，合并选取的图层快了好几倍。
 - 修复合并选取的图层时，偶尔被误判为无法合并。
 - 手机卡顿时，画到一半的线不会再误变成直线，也不会误开长按菜单。
@@ -402,7 +406,9 @@
 - Fixed 3D scenes and models that could go missing when the desktop app reopened a .lumina project file.
 - Fixed opening artwork with large areas of one colour sometimes repeating a small piece of another area across them.
 - Fixed importing `.clip` animation: cels keep the order and length they have in the file, collapsed cels are no longer split into one frame per layer, and cels that are not on the timeline are kept in a hidden folder.
-- Large files with many layers open slightly faster.
+- **Large files open much faster**: artwork with many layers opens about three times as fast, and turning a video into cels is about five times as fast.
+- A video linked in a `.clip` file is found for you. One click turns it into cels at its original place, size and frames; if it is missing, you can choose the file yourself.
+- Automatic colouring across cels now reads several line-art layers together, and works with faint lines, coloured lines, marker patches and scans on white paper. You can also accept every suggestion at once.
 - **Smoother large canvases**: on an 8600×6000 canvas, adding an adjustment layer no longer pauses, ORA and .kra exports no longer hold up the screen, and merging chosen layers is several times faster.
 - Fixed merging chosen layers sometimes being refused by mistake.
 - When a phone stutters, a line you are still drawing no longer snaps to a shape or opens the long-press menu by mistake.
@@ -558,7 +564,9 @@ You can install it over 1.8.6. Your artwork and settings are kept.
 - パソコン版で .lumina プロジェクトファイルを開き直すと、3D シーンやモデルが消えることがある問題を修正しました。
 - 広い単色の範囲がある作品を開くと、別の場所の絵の一部が同じ色の範囲に繰り返し出ることがある問題を修正しました。
 - `.clip` アニメーションの読み込みを修正しました。セルは元のファイルと同じ順番と長さになり、閉じたセルが 1 枚ずつのコマに分かれることはなくなりました。タイムラインにないセルは非表示フォルダーに残ります。
-- レイヤーの多い大きなファイルが少し速く開くようになりました。
+- **大きなファイルがずっと速く開きます**：レイヤーの多い作品は約 3 倍、動画のコマ変換は約 5 倍速くなりました。
+- `.clip` にリンクされた外部動画を自動で探します。ワンクリックでコマに変換し、元の位置・サイズ・フレームに配置します。見つからないときは自分でファイルを選べます。
+- コマ間の自動彩色が複数の線画レイヤーをまとめて読み取れるようになり、薄い線、色トレス線、目印の塗り、白い紙のスキャンにも対応しました。提案をまとめて採用することもできます。
 - **大きなキャンバスがより快適に**：8600×6000 で色調補正レイヤーを追加しても止まらず、ORA や .kra の書き出し中も画面が固まりません。選んだレイヤーの結合は数倍速くなりました。
 - 選んだレイヤーの結合が、誤って「結合できない」と判定されることがある問題を修正しました。
 - スマホの動作が一時的に重くなっても、描いている途中の線が図形に変わったり、長押しメニューが開いたりしなくなりました。

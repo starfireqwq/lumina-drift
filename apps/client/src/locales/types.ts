@@ -199,6 +199,13 @@ export interface Translations {
     batchMigrate: string;
     importCollaborativeProject: string;
     clipImportSummaryTitle: string;
+    clipVideoTitle: string;
+    clipVideoFound: string;
+    clipVideoMissing: string;
+    clipVideoChoose: string;
+    clipVideoConvert: string;
+    clipVideoPick: string;
+    clipVideoSkip: string;
     procreateImportSummaryTitle: string;
     procreateSummaryMissingArchive: string;
     procreateSummaryInvalidArchive: string;

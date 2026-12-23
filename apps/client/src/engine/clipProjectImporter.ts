@@ -27,7 +27,25 @@ export type ClipImportSummaryItem =
   | { code: 'layer_3d_unreadable_cache'; layerName: string }
   | { code: 'layer_vector_unparsed_no_cache'; layerName: string };
 
+/** A video the .clip only links to: where it is and where it shows */
+export interface ClipLinkedVideo {
+  trackName: string;
+  fileName: string;
+  /** As recorded: `.:name` is relative to the .clip */
+  path: string;
+  /** The audio track made for it: marks the place in the layer list */
+  assetId: string;
+  /** Top left, top right and bottom left corner on the canvas; missing = fitted inside it */
+  corners?: Array<[number, number]>;
+  startFrame: number;
+  endFrame: number;
+  fps: number;
+  opacity: number;
+  visible: boolean;
+}
+
 export interface ClipImportSummary {
+  linkedVideos?: ClipLinkedVideo[];
   /** 3D layer names converted to raster via LayerRenderMipmap */
   converted3d: string[];
   /** Non-3D special layers (e.g. vector/text/frame/gradient/tone) rasterized from render cache */
@@ -105,6 +123,32 @@ export function formatClipImportSummaryLines(
     if (remaining > 0) lines.push(`… (+${remaining})`);
   }
   return lines;
+}
+
+/** The summary without the linked videos, which are asked about one by one */
+export function clipSummaryWithoutVideos(summary: ClipImportSummary): ClipImportSummary {
+  const videos = summary.linkedVideos ?? [];
+  const names = new Set(videos.map((v) => v.trackName));
+  return videos.length ? { ...summary, skipped: summary.skipped.flatMap<ClipImportSummaryItem>((item) => item.code !== 'track_audio_external' ? [item]
+    : item.count > videos.length ? [{ ...item, count: item.count - videos.length, names: item.names?.filter((n) => !names.has(n)) }] : []) } : summary;
+}
+
+/** External paths are UTF-16BE with every byte flipped by 0xAA */
+export function readClipExternalPath(value: unknown): string {
+  if (typeof value === 'string') return value.trim();
+  if (!(value instanceof Uint8Array) || value.length < 2) return '';
+  return new TextDecoder('utf-16be').decode(value.map((b) => b ^ 0xaa)).replace(/\0+$/, '').trim();
+}
+
+/** Corners of a placed picture on the canvas: four points at byte 120, in the order TL, TR, BL, BR */
+export function readClipPlacedCorners(value: unknown): Array<[number, number]> | undefined {
+  if (!(value instanceof Uint8Array) || value.length < 184) return undefined;
+  const view = new DataView(value.buffer, value.byteOffset, value.byteLength);
+  if (view.getInt32(0) !== 120) return undefined;
+  const at = (i: number): [number, number] => [view.getFloat64(120 + i * 16), view.getFloat64(128 + i * 16)];
+  const [tl, tr, bl] = [at(0), at(1), at(2)];
+  const area = Math.abs((tr[0] - tl[0]) * (bl[1] - tl[1]) - (tr[1] - tl[1]) * (bl[0] - tl[0]));
+  return [tl, tr, bl].flat().every((n) => Math.abs(n) < 1e6) && area > 1 ? [tl, tr, bl] : undefined;
 }
 
 const CLIP_SUMMARY_NOTE_PREFIX = '__clip_item__:';
@@ -295,6 +339,7 @@ export async function unpackClipProject(
     summary.skipped = summary.skipped.map(item => item.code === 'track_audio_external'
       ? { ...item, names: [...new Set(timeline.audioTracks.map(track => track.fileName ?? track.name))] } : item);
   }
+  const canvasItemByUuid = new Map([...indexByMainId('CanvasItem').values()].map(row => [normalizeClipUuidHex(row.ItemUuid), row]));
   const mipmapByMainId = indexByMainId('Mipmap');
   const mipmapInfoByMainId = indexByMainId('MipmapInfo');
   const offscreenByMainId = indexByMainId('Offscreen');
@@ -411,10 +456,25 @@ export async function unpackClipProject(
 
   function applyAudioTrack(meta: LayerMeta, audio: ClipAudioTrackInfo): void {
     meta.audio = normalizeAudioTrackMeta({
-      localAssetId: '', fileName: audio.fileName || audio.name, durationSec: audio.durationSec,
+      // Without an id of its own the track could never be linked to a file again
+      localAssetId: `aud_clip_${crypto.randomUUID()}`, fileName: audio.fileName || audio.name, durationSec: audio.durationSec,
       startFrame: audio.startFrame, endFrame: audio.endFrame, volume: audio.volume, muted: audio.muted,
     });
     importedAudio.add(audio);
+  }
+
+  function linkedVideoOf(row: SqliteRow, audio: ClipAudioTrackInfo, assetId: string): ClipLinkedVideo | undefined {
+    const uuid = normalizeClipUuidHex(row.LinkLayerItemUUID);
+    const item = uuid ? canvasItemByUuid.get(uuid) : undefined;
+    const path = item?.ItemType === 'Movie' ? readClipExternalPath(item.ItemExternalFilePath) : '';
+    if (!path) return undefined;
+    return {
+      path, assetId, trackName: audio.name, fileName: path.replace(/^\.:/, '').split(/[\\/]/).pop() || audio.name,
+      corners: readClipPlacedCorners(row.ResizableImageInfo)?.map(([x, y]) => [x * scale, y * scale]),
+      startFrame: audio.startFrame, endFrame: audio.endFrame, fps: timeline.fps,
+      opacity: Math.max(0, Math.min(1, (Number(row.LayerOpacity ?? 256) || 0) / 256)),
+      visible: (Number(row.LayerVisibility ?? 1) & 1) !== 0,
+    };
   }
 
   function decodeCache(cache: ClipOffscreenCache, options: Partial<ClipDecodeTileOptions>) {
@@ -537,6 +597,8 @@ export async function unpackClipProject(
     if (audio) {
       layer.name = audio.name;
       applyAudioTrack(meta, audio);
+      const video = linkedVideoOf(row, audio, meta.audio!.localAssetId);
+      if (video) (summary.linkedVideos ??= []).push(video);
     }
     const lock = Number(row.LayerLock ?? 0);
     layer.blendMode = mapClipCompositeToBlendMode(row.LayerComposite);
