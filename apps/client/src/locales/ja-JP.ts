@@ -181,6 +181,7 @@ export const jaJP: Translations = {
     help: 'ヘルプ',
     newCanvas: '新規キャンバス',
     resizeCanvas: 'キャンバスサイズを変更',
+    resizeNotYours: 'キャンバスサイズを変更できるのは、ルームのオーナーか管理者だけです。',
     clearCanvas: 'キャンバスをクリア',
     timeLapse: 'タイムラプス再生',
     timeCapsule: 'タイムカプセル (履歴アーカイブ)',

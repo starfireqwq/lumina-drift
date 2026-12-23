@@ -181,6 +181,7 @@ export const enUS: Translations = {
     help: 'Help',
     newCanvas: 'New Canvas',
     resizeCanvas: 'Change Canvas Size',
+    resizeNotYours: 'Only the room owner or an admin can change the canvas size.',
     clearCanvas: 'Clear Canvas',
     timeLapse: 'Time-Lapse Replay',
     timeCapsule: 'Time Capsule (Versions)',

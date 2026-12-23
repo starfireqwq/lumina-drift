@@ -139,6 +139,12 @@ export interface P2PRoomSnapshot {
   bytesReceived: number;
 }
 
+export interface StoredP2PCanvas {
+  canvas: CanvasModel;
+  layers: LayerModel[];
+  tilesByLayer: Map<string, TileData[]>;
+}
+
 export interface P2PCanvasBridge {
   /** 讀取目前畫布與圖層（房主開房或新成員加入時調用） */
   getCurrentCanvas: () => CanvasModel | null;
@@ -146,7 +152,9 @@ export interface P2PCanvasBridge {
   /** 匯出指定圖層所有非空瓦片（房主初始同步用） */
   exportLayerTiles: (layerId: string, canvasId?: string) => Promise<TileData[]>;
   /** 成員端收到 WELCOME_MANIFEST 時建立／切換到對應的本機 P2P 畫布並回傳本地 canvasId */
-  prepareGuestCanvas: (canvas: CanvasModel, layers: LayerModel[]) => Promise<string>;
+  prepareGuestCanvas: (canvas: CanvasModel, layers: LayerModel[], replacesCanvasId?: string) => Promise<string>;
+  /** The whole stored canvas, right after its size changed (the engine may still hold the old one) */
+  exportStoredCanvas: (canvasId: string) => Promise<StoredP2PCanvas | null>;
   /** 同步完整圖層清單到 App state + OfflineSessionStore */
   applyRemoteLayersSync: (
     canvasId: string,
@@ -179,6 +187,8 @@ interface PeerLink {
   remoteDescriptionSet: boolean;
   syncing: boolean;
   queuedDuringSync: P2PStarPacket[];
+  /** The canvas changed size while this painter was still receiving it: send it once more */
+  sendAgain?: boolean;
   reconnectTimer: ReturnType<typeof setInterval> | null;
   reconnectDeadline: number | null;
   inboundQueue: Promise<void>;
@@ -256,6 +266,8 @@ export class P2PStarSession {
   private unsubTransportClose: (() => void) | null = null;
 
   private authority: HostAuthoritySequencer | null = null;
+  /** Goes up when the host changes the canvas size, so strokes drawn on the old size are recognised */
+  private canvasEpoch = 0;
   private peers = new Map<string, PeerLink>();
   private nextMessageId = 1;
   private voicePeers = new Map<string, P2PVoicePresence>();
@@ -775,6 +787,8 @@ export class P2PStarSession {
     }
 
     if (this.snapshot.role === 'guest') {
+      // Finished on a copy that a resized canvas has replaced
+      if (this.localCanvasId && params.canvasId !== this.localCanvasId) return;
       const packet: Extract<P2PStarPacket, { type: 'OP_TILE_PATCH' }> = {
         type: 'OP_TILE_PATCH',
         seq: 0,
@@ -792,6 +806,7 @@ export class P2PStarSession {
         layerType: params.layerType,
         samplePoints: params.samplePoints,
         size: params.size,
+        epoch: this.canvasEpoch,
       };
       this.sendFromGuestToHost(packet);
     }
@@ -1289,6 +1304,8 @@ export class P2PStarSession {
           return;
         }
         case 'OP_TILE_PATCH': {
+          // Drawn before the canvas changed size: it belongs elsewhere now, and this painter is getting the canvas again
+          if (packet.epoch !== undefined && packet.epoch !== this.canvasEpoch) return;
           // M0: a locked layer, or one another member claimed, takes no strokes from this member
           const senderId = link.userId || packet.senderUserId;
           const paint = canP2PPaintLayer(this.authority.getLayers(), packet.layerId, senderId);
@@ -1599,8 +1616,9 @@ export class P2PStarSession {
           this.guestSyncTotalTiles = packet.totalTileCount;
 
           if (this.bridge) {
-            this.localCanvasId = await this.bridge.prepareGuestCanvas(packet.canvas, packet.layers);
+            this.localCanvasId = await this.bridge.prepareGuestCanvas(packet.canvas, packet.layers, packet.resized ? this.localCanvasId ?? undefined : undefined);
           }
+          this.canvasEpoch = packet.epoch ?? 0;
           this.emitSnapshot({
             status: 'syncing',
             hostPeerId: packet.hostPeerId,
@@ -1739,17 +1757,19 @@ export class P2PStarSession {
   /**
    * 房主為新加入的成員串流初始畫布清單與所有圖層瓦片（64 KB 分片＋LZ4＋背壓）
    */
-  private async streamInitialCanvasToGuest(link: PeerLink): Promise<void> {
+  private async streamInitialCanvasToGuest(link: PeerLink, stored?: StoredP2PCanvas): Promise<void> {
     if (!this.bridge || !this.authority) return;
 
+    if (!link.syncing) link.queuedDuringSync = [];
     link.syncing = true;
-    link.queuedDuringSync = [];
 
     try {
       // 更新權威圖層清單至最新
-      const latestLayers = this.bridge.getCurrentLayers();
-      if (latestLayers.length > 0) {
-        this.authority.setLayersSnapshot(latestLayers);
+      const canvasNow = this.bridge.getCurrentCanvas();
+      if (!stored && canvasNow && canvasNow.id === this.localCanvasId) { // the host may be looking at another canvas
+        this.authority.setCanvas(canvasNow);
+        const latestLayers = this.bridge.getCurrentLayers();
+        if (latestLayers.length > 0) this.authority.setLayersSnapshot(latestLayers);
       }
       const canvas = this.authority.getCanvas();
       const layers = this.authority.getLayers();
@@ -1760,7 +1780,8 @@ export class P2PStarSession {
 
       for (const layer of layers) {
         if (layer.layerType === 'group' || layer.layerType === 'adjustment') continue;
-        const tiles = await this.bridge.exportLayerTiles(layer.id, this.localCanvasId ?? undefined).catch(() => []);
+        const tiles = stored ? stored.tilesByLayer.get(layer.id) ?? []
+          : await this.bridge.exportLayerTiles(layer.id, this.localCanvasId ?? undefined).catch(() => []);
         tilesByLayer.set(layer.id, tiles);
         layerTileCounts[layer.id] = tiles.length;
         totalTileCount += tiles.length;
@@ -1778,6 +1799,8 @@ export class P2PStarSession {
         members: this.authority.getMembers(),
         totalTileCount,
         layerTileCounts,
+        epoch: this.canvasEpoch,
+        ...(stored ? { resized: true } : null),
       });
 
       // 2. 分批串流各圖層瓦片（每批交給 64 KB 分片器 + LZ4 + 背壓發送）
@@ -1815,6 +1838,9 @@ export class P2PStarSession {
         syncedTiles: sentSoFar,
       });
 
+      // A new copy belongs to everyone: tell the painter who holds which layer
+      await this.sendPacketToLink(link, this.authority.layersSnapshotPacket());
+
       // 5. Phase 3.1：同步進行中的計時器與投票給新加入成員
       const activeTimer = resolveRoomTimerState(this.roomTimer);
       if (activeTimer) {
@@ -1835,6 +1861,39 @@ export class P2PStarSession {
       link.syncing = false;
       link.queuedDuringSync = [];
     }
+    if (link.sendAgain) {
+      link.sendAgain = false;
+      const again = this.localCanvasId ? await this.bridge.exportStoredCanvas(this.localCanvasId) : null;
+      if (again && link.dc?.readyState === 'open') await this.streamInitialCanvasToGuest(link, again);
+    }
+  }
+
+  /** Host: the canvas is about to change size. What painters still send for the old size is left out from here on */
+  public holdForResize(): void {
+    if (this.snapshot.role !== 'host' || !this.authority) return;
+    this.canvasEpoch += 1;
+  }
+
+  /** Host: gives every painter the canvas again after its size changed */
+  public async resendCanvas(): Promise<void> {
+    if (this.snapshot.role !== 'host' || !this.authority || !this.bridge || !this.localCanvasId) return;
+    const links: PeerLink[] = [];
+    for (const link of this.peers.values()) {
+      if (link.syncing) { link.sendAgain = true; continue; }
+      if (link.dc?.readyState !== 'open') continue;
+      link.syncing = true; // strokes from now on wait until the new canvas is there
+      link.queuedDuringSync = [];
+      links.push(link);
+    }
+    const stored = await this.bridge.exportStoredCanvas(this.localCanvasId).catch((err) => {
+      console.warn('[P2PStar] Could not read the resized canvas:', err);
+      return null;
+    });
+    if (stored) {
+      this.authority.setCanvas(stored.canvas);
+      this.authority.setLayersSnapshot(stored.layers);
+    }
+    await Promise.all(links.map((link) => this.streamInitialCanvasToGuest(link, stored ?? undefined).catch((err) => console.warn('[P2PStar] Resize not sent:', err))));
   }
 
   // ==================== ICE Restart 自動重連與防白畫保檔（Phase 2.5.4） ====================

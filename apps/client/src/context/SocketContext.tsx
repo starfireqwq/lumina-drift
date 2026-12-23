@@ -181,7 +181,8 @@ interface SocketContextType {
   reorderLayersList: (layerIds: string[]) => void;
   layersSyncEvent: { canvasId: string; layers: LayerModel[] } | null;
   /** Someone in the room resized the canvas: the workspace rebuilds at this size */
-  canvasResizedEvent: { canvasId: string; width: number; height: number; shifted?: boolean } | null;
+  /** offsetX, offsetY: how far the picture moved */
+  canvasResizedEvent: { canvasId: string; width: number; height: number; shifted?: boolean; offsetX?: number; offsetY?: number } | null;
   canvasCreatedEvent: { canvas: CanvasModel; byUser: string } | null;
   canvasUpdatedEvent: { canvasId: string; title: string; bgColor: string; accessMode: string; hasPassword?: boolean; updatedAt: number; byUser: string } | null;
   canvasDeletedEvent: { canvasId: string } | null;
@@ -1092,7 +1093,7 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       }
     });
 
-    socket.on('canvas_resized', (data: { canvasId: string; width: number; height: number; shifted?: boolean }) => {
+    socket.on('canvas_resized', (data: NonNullable<SocketContextType['canvasResizedEvent']>) => {
       setCanvasResizedEvent(data);
       addLog('LAYER', `[畫布] 尺寸已調整為 ${data.width}×${data.height}`, '#10B981');
     });

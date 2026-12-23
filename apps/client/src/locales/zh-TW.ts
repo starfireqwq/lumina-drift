@@ -181,6 +181,7 @@ export const zhTW: Translations = {
     help: '說明',
     newCanvas: '新建畫布',
     resizeCanvas: '調整畫布尺寸',
+    resizeNotYours: '只有房主或管理員能調整畫布尺寸。',
     clearCanvas: '清空畫布',
     timeLapse: '縮時錄影重播',
     timeCapsule: '時光膠囊 (歷史存檔)',

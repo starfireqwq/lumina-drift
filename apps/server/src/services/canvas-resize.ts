@@ -12,7 +12,9 @@ import {
   encodePacket,
   getTileBounds,
   parseTileKey,
+  resizedLayerMeta,
   tileKey,
+  type CanvasResizeMove,
 } from '@atelier/shared';
 import { db } from '../db';
 import { canvasOps, canvasSnapshots, layers } from '../db/schema';
@@ -205,22 +207,19 @@ export function shiftLayerSnapshot(
   };
 }
 
-/** Shifts stored coordinates of editable text layers so double-clicking stays aligned after resize. */
-export function shiftTextLayersMeta(canvasId: string, offsetX: number, offsetY: number): boolean {
-  if (offsetX === 0 && offsetY === 0) return false;
+/** Text, rulers, camera frames, spacing arcs and colour areas stay where they were on the picture. True: a layer changed */
+export function moveLayersMeta(canvasId: string, move: CanvasResizeMove): boolean {
   const rows = db.select().from(layers).where(eq(layers.canvasId, canvasId)).all();
   const now = Date.now();
   let changed = false;
 
   for (const row of rows) {
-    if (row.layerType !== 'text' || !row.meta) continue;
+    if (!row.meta) continue;
     try {
-      const parsed = JSON.parse(row.meta) as { text?: { x: number; y: number } };
-      if (!parsed?.text) continue;
-      parsed.text.x = Math.round(parsed.text.x + offsetX);
-      parsed.text.y = Math.round(parsed.text.y + offsetY);
+      const moved = resizedLayerMeta(JSON.parse(row.meta), move);
+      if (!moved) continue;
       db.update(layers)
-        .set({ meta: JSON.stringify(parsed), updatedAt: now })
+        .set({ meta: JSON.stringify(moved), updatedAt: now })
         .where(eq(layers.id, row.id))
         .run();
       changed = true;

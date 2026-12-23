@@ -827,6 +827,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     currentCanvasRole === 'owner' ||
     currentCanvasRole === 'admin' ||
     Boolean(canvas && user?.id && canvas.ownerId === user.id);
+  /** A painter in someone else's room works at the size the host chose */
+  const canResizeCanvas = isP2PRoomActive ? p2pRoom.role === 'host' : isOffline || isAdmin;
   // A phone keeps this layout when turned sideways; 桌面模式 switches it to the desktop layout.
   const isPhone = usePhoneLayout();
   const isTouchTablet = useTouchTabletLayout();
@@ -1819,6 +1821,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   }, [canvas?.id]);
 
   const [isResizeModalOpen, setIsResizeModalOpen] = useState<boolean>(false);
+  const openResize = () => (canResizeCanvas ? setIsResizeModalOpen(true) : warn(t.navbar.resizeNotYours, 3000));
   const resizeModalOpenRef = useRef<boolean>(false);
   resizeModalOpenRef.current = isResizeModalOpen;
   const lastSameSizeReloadAtRef = useRef<number>(0);
@@ -1829,9 +1832,12 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   const ownResizeRef = useRef({ width: 0, height: 0, at: 0 });
   useEffect(() => {
     // Another painter moved or cropped the picture: the older steps no longer lie where they were made
-    if (!canvasResizedEvent?.shifted) return;
+    if (!canvasResizedEvent) return;
     const own = ownResizeRef.current;
     if (own.width === canvasResizedEvent.width && own.height === canvasResizedEvent.height && Date.now() - own.at < 15_000) return;
+    // This painter's own ruler lies on the picture too
+    if (canvasResizedEvent.canvasId === canvasNowRef.current?.id) RulerManager.getInstance().moveOwn(canvasResizedEvent.offsetX ?? 0, canvasResizedEvent.offsetY ?? 0);
+    if (!canvasResizedEvent.shifted) return;
     undoByCanvasRef.current.get(canvasResizedEvent.canvasId)?.clear();
     updateUndoRedoState();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -3611,6 +3617,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         dockActions,
         isTypingTarget,
         setIsResizeModalOpen,
+        openResize,
         setIsDesktopPopupOpen,
         setIsRulerModalOpen,
         setIsAnimationTimelineOpen,
@@ -6146,7 +6153,12 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     if (isOffline && (!sameSize || moves)) await OfflineSessionStore.flushPendingWrites();
     const old = layerManagerRef.current;
     ownResizeRef.current = { width: to.width, height: to.height, at: Date.now() };
-    const { cut, cutId } = await ApiService.resizeCanvas(now.id, to.width, to.height, to.offsetX, to.offsetY, to.dpi, to.unit, to);
+    const inP2PRoom = p2pRoom.active && p2pRoom.canvasId === now.id;
+    if (inP2PRoom) p2pStarSession.holdForResize();
+    const { cut, cutId } = await ApiService.resizeCanvas(now.id, to.width, to.height, to.offsetX, to.offsetY, to.dpi, to.unit, to).catch((error) => {
+      if (inP2PRoom) void p2pStarSession.resendCanvas(); // painters were held back
+      throw error;
+    });
     ownResizeRef.current.at = Date.now();
     // What the rulers and the 3D cameras point at moves with the pixels
     RulerManager.getInstance().moveOwn(to.offsetX, to.offsetY);
@@ -6845,9 +6857,10 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   // Remote Broadcast Ops & Incremental Tile Diff Patching.
   // Ops come from another socket (our own echo is dropped in SocketContext), which may well be
   // this same account on a second device.
-  const wasCheckpointReplayed = (op: OpBroadcastPacket) => op.seq > 0 && op.seq <= Math.max(
-    replayedSeqRef.current, op.layerId ? recoveredSeqByLayerRef.current.get(op.layerId) ?? 0 : 0,
-  );
+  const wasCheckpointReplayed = (op: OpBroadcastPacket) => {
+    const seq = op.storedSeq ?? op.seq;
+    return seq > 0 && seq <= Math.max(replayedSeqRef.current, op.layerId ? recoveredSeqByLayerRef.current.get(op.layerId) ?? 0 : 0);
+  };
 
   const applyRemoteOp = (latestBroadcastOp: OpBroadcastPacket, predecoded?: WeakMap<TileData, Uint8Array | null>) => {
     if (latestBroadcastOp.canvasId !== canvas?.id || !layerManagerRef.current || !brushRendererRef.current ||
@@ -10031,6 +10044,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     unit?: CanvasUnit
   ) => {
     if (!canvas) return;
+    if (!canResizeCanvas) return warn(t.navbar.resizeNotYours, 3000);
     const sameSize = width === canvas.width && height === canvas.height;
     await projectAccessLocalRef.current?.flushEdits(); // waits for running undo steps too
     await settleHistory();
@@ -10068,7 +10082,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   };
 
   useEffect(() => {
-    if (resizeRequest > 0) setIsResizeModalOpen(true);
+    if (resizeRequest > 0) openResize();
   }, [resizeRequest]);
 
   // 多鏡頭 ↔ 分鏡表: a shot per cut, linked by the cut id
@@ -12737,7 +12751,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                   onToggleSplitView={!isPhone ? () => setSplitViewOpen((v) => !v) : undefined}
                   onOpenFilters={() => openFilterRef.current()}
                   onOpenAlign={() => openAlign()}
-                  onOpenResize={() => setIsResizeModalOpen(true)}
+                  onOpenResize={openResize}
                   onOpenRadial={() => {
                     if (transformLayerIdRef.current || filterModalOpenRef.current) return;
                     openDesktopPopupAt(getViewCenter() ?? { x: window.innerWidth / 2, y: window.innerHeight / 2 }, 'touch');

@@ -89,6 +89,8 @@
 - 手機卡頓時，畫到一半的線不會再誤變成直線，也不會誤開長按選單。
 - 停筆變形還在調整時切到其他 App，形狀會自動確認並存好。
 - 修正畫到一半裁切或改變畫布大小後，縮時影片的線條缺一段、位置跑掉。舊作品重新匯出，最後的畫面也會和畫布一致。
+- 改變畫布大小時，消失點、圖層尺規、文字、攝影機框和中割弧線會跟著畫面一起移動。
+- 修正直連房間裡房主改變畫布大小後，其他人還停在舊尺寸的問題；房主的畫布重新載入後，也看得到別人之後畫的筆畫。
 - 修正一般筆刷畫出金色、或在某些區域變淡：3D 作畫會把金屬反光一起套到所有筆刷，而且一直留著，手機上也找不到開關。更新後會自動恢復，不用重裝；金屬反光也改成圖層的設定，不會再跟著筆刷跑。
 
 ### 8. 選取
@@ -213,6 +215,8 @@
 - 手机卡顿时，画到一半的线不会再误变成直线，也不会误开长按菜单。
 - 停笔变形还在调整时切到其他 App，形状会自动确认并保存。
 - 修正画到一半裁切或改变画布大小后，延时回放视频的线条缺一段、位置跑掉。旧作品重新导出，最后的画面也会和画布一致。
+- 改变画布大小时，消失点、图层尺规、文字、摄影机框和中割弧线会跟着画面一起移动。
+- 修正直连房间里房主改变画布大小后，其他人还停在旧尺寸的问题；房主的画布重新加载后，也看得到别人之后画的笔画。
 - 修正一般笔刷画出金色、或在某些区域变淡：3D 作画会把金属反光一起套到所有笔刷，而且一直留着，手机上也找不到开关。更新后会自动恢复，不用重装；金属反光也改成图层的设置，不会再跟着笔刷跑。
 
 ### 8. 选取
@@ -337,6 +341,8 @@
 - When a phone stutters, a line you are still drawing no longer snaps to a shape or opens the long-press menu by mistake.
 - Switching to another app while adjusting a snapped shape now confirms and saves it.
 - Time-lapse videos no longer lose or misplace parts of lines after the canvas is cropped or resized partway through. Export an older piece again and it ends on the same picture as the canvas.
+- When the canvas size changes, vanishing points, layer rulers, text, camera frames and in-between arcs move with the picture.
+- Fixed: in a direct room, everyone else stayed at the old size after the host resized the canvas, and the host could miss strokes others drew after the canvas was reloaded.
 - Fixed ordinary brushes painting gold, or turning pale in parts of the canvas: painting in 3D also gave every brush a metal shine that stayed on, with no switch for it on phones. It clears by itself after updating, no reinstall needed. Metal shine is now a setting of the layer, so it no longer follows the brush.
 
 ### 8. Selections
@@ -461,6 +467,8 @@
 - スマホの動作が一時的に重くなっても、描いている途中の線が図形に変わったり、長押しメニューが開いたりしなくなりました。
 - 図形補正の調整中に別のアプリへ切り替えると、形が自動で確定され保存されます。
 - 描いている途中でキャンバスを切り抜いたりサイズを変えたりすると、タイムラプス動画の線が欠けたりずれたりする問題を修正しました。以前の作品も書き出し直せば、最後の画面がキャンバスと一致します。
+- キャンバスサイズを変えると、消失点、レイヤー定規、テキスト、カメラ枠、中割りの軌道も絵と一緒に動きます。
+- 直接接続のルームでホストがキャンバスサイズを変えても、ほかの人が元のサイズのままだった問題と、読み込み直したあとにほかの人の線がホストに見えないことがある問題を修正しました。
 - 普通のブラシが金色になったり、場所によって薄くなったりする問題を修正しました。3D 描画の金属反射がすべてのブラシにかかったまま残り、スマホではオフにする場所もありませんでした。更新すると自動で元に戻り、再インストールは不要です。金属の輝きはレイヤーの設定になり、ブラシに付いてくることはなくなりました。
 
 ### 8. 選択範囲

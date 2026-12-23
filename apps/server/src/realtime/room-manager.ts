@@ -1732,8 +1732,8 @@ export class RealtimeRoomManager {
   }
 
   /** Tells everyone in the room (the resizer's other tabs too) to rebuild the canvas at its new size */
-  public broadcastCanvasResized(canvasId: string, width: number, height: number, shifted: boolean = false) {
-    broadcastCanvasResizedEvent(this.io, canvasId, width, height, shifted);
+  public broadcastCanvasResized(canvasId: string, width: number, height: number, shifted: boolean = false, offset?: { x: number; y: number }) {
+    broadcastCanvasResizedEvent(this.io, canvasId, width, height, shifted, offset);
   }
 
   /** Drops all realtime state of a deleted canvas */
