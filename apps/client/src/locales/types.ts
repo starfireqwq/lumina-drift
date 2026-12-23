@@ -1,3 +1,4 @@
+import type { HelpCategoryNames, HelpTexts, HelpWindowText } from './help/types';
 import type { AuthErrorCode } from '@atelier/shared';
 import type { PanelId } from '../components/workspace/dockStore';
 import type { CommandPaletteCategory } from '../utils/commandPaletteRegistry';
@@ -5102,6 +5103,9 @@ export interface Translations {
     trimBadge: string;
   };
 
+  helpCategories: HelpCategoryNames;
+  helpWindow: HelpWindowText;
+  helpTopics: HelpTexts;
   helpWorkflow: {
     categoryLabel: string;
     cutWorkflow: {

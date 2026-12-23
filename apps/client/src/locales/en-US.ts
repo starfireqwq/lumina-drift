@@ -1,4 +1,5 @@
 import type { Translations } from './types';
+import { enUSHelp, enUSHelpCategories, enUSHelpWindow } from './help/en-US';
 
 export const enUS: Translations = {
   brand: 'Lumina Drift',
@@ -5376,6 +5377,9 @@ export const enUS: Translations = {
     trimBadge: 'Trim',
   },
 
+  helpCategories: enUSHelpCategories,
+  helpWindow: enUSHelpWindow,
+  helpTopics: enUSHelp,
   helpWorkflow: {
     categoryLabel: 'Workflow & Pro Tips',
     cutWorkflow: {

@@ -1,4 +1,5 @@
 import type { Translations } from './types';
+import { jaJPHelp, jaJPHelpCategories, jaJPHelpWindow } from './help/ja-JP';
 
 export const jaJP: Translations = {
   brand: 'Lumina Drift',
@@ -5377,6 +5378,9 @@ export const jaJP: Translations = {
     trimBadge: 'トリム',
   },
 
+  helpCategories: jaJPHelpCategories,
+  helpWindow: jaJPHelpWindow,
+  helpTopics: jaJPHelp,
   helpWorkflow: {
     categoryLabel: '実践ワークフローとコツ',
     cutWorkflow: {

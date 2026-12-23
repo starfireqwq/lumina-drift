@@ -1150,7 +1150,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       const colour = (hex: string | undefined, fallback: number) => parseInt((hex ?? '').replace('#', ''), 16) || fallback;
       const before = colour(onion?.prevColor, 0xef4444), after = colour(onion?.nextColor, 0x22c55e);
       return {
-        opacity: 0.5, ids: new Set(ghosts.keys()),
+        // Stacked together they cover about half of the cel being edited, however many there are
+        opacity: Math.max(0.14, 1 - 0.45 ** (1 / ghosts.size)), ids: new Set(ghosts.keys()),
         items: new Map<string, LightTableDisplayItem>([...ghosts].map(([id, side]) => [id, { opacity: 1, tint: side === 'before' ? before : after }])),
       };
     }

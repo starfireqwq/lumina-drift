@@ -1,4 +1,5 @@
 import type { Translations } from './types';
+import { zhTWHelp, zhTWHelpCategories, zhTWHelpWindow } from './help/zh-TW';
 
 export const zhTW: Translations = {
   brand: 'Lumina Drift',
@@ -5376,6 +5377,9 @@ export const zhTW: Translations = {
     trimBadge: '修剪',
   },
 
+  helpCategories: zhTWHelpCategories,
+  helpWindow: zhTWHelpWindow,
+  helpTopics: zhTWHelp,
   helpWorkflow: {
     categoryLabel: '實戰工作流與技巧',
     cutWorkflow: {

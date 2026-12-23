@@ -5,6 +5,7 @@
  */
 import { ADJUSTMENT_KINDS } from '@atelier/shared';
 import type { Translations } from '../../locales';
+import type { LocalizedHelpId } from '../../locales/help/types';
 
 export type HelpCategoryId =
   | 'start' | 'draw' | 'fill' | 'select' | 'layers' | 'vector' | 'text' | 'anim' | 'workflow' | 'collab' | 'touch' | 'ui' | 'files' | 'keys';
@@ -235,7 +236,7 @@ export const HELP_CATEGORIES: Array<{ id: HelpCategoryId; label: string }> = [
 
 export function getHelpCategories(t: Translations): Array<{ id: HelpCategoryId; label: string }> {
   return HELP_CATEGORIES.map((c) =>
-    c.id === 'workflow' ? { ...c, label: t.helpWorkflow.categoryLabel } : c,
+    ({ ...c, label: c.id === 'workflow' ? t.helpWorkflow.categoryLabel : t.helpCategories[c.id] }),
   );
 }
 
@@ -296,7 +297,24 @@ export function getWorkflowHelpTopics(t: Translations): HelpTopic[] {
   ];
 }
 
-export const HELP_TOPICS: HelpTopic[] = [
+/** A topic whose words come from the locale files (locales/help) */
+interface LocalizedTopic {
+  localized: LocalizedHelpId;
+  category: HelpCategoryId;
+  keys?: Array<keyof Translations['shortcutActions']>;
+  art?: HelpArtId;
+}
+
+const localizedTopic = ({ localized: id, category, keys, art }: LocalizedTopic, t: Translations): HelpTopic => {
+  const { keywords, ...text } = t.helpTopics[id];
+  return {
+    id, category, ...text, art,
+    keys: keys?.map((action) => ({ action, label: t.shortcutActions[action].name })),
+    keywords: keywords.split(' '),
+  };
+};
+
+export const HELP_TOPICS: Array<HelpTopic | LocalizedTopic> = [
   {
     id: 'remember-account', category: 'collab', title: '記住帳號與切換伺服器',
     summary: '登入時預設勾選「記住帳號」。下次開啟同一台伺服器的登入表單會帶入帳號，密碼請自行輸入。',
@@ -311,27 +329,8 @@ export const HELP_TOPICS: HelpTopic[] = [
     keys: [{ action: 'tool_brush', label: '筆刷' }, { action: 'action_brush_larger', label: '筆刷變大' }, { action: 'action_brush_smaller', label: '筆刷變小' }],
     keywords: ['開始', '入門', '新手', '畫畫', '筆刷', '大小', '不透明度', 'brush', 'size', 'opacity'],
   },
-  {
-    id: 'undo', category: 'start', title: '復原與重做',
-    summary: '只會復原你自己的動作；別人在你之後畫的內容會保留。',
-    keys: [{ action: 'action_undo', label: '復原' }, { action: 'action_redo', label: '重做' }],
-    steps: ['觸控：雙指點一下＝復原、三指點一下＝重做'],
-    art: 'two-finger-tap',
-    keywords: ['復原', '撤銷', '上一步', '還原', '重做', 'undo', 'redo', 'ctrl+z', 'ctrl+y', '雙指', '三指'],
-  },
-  {
-    id: 'canvas-snapshots', category: 'start', title: '畫布快照',
-    summary: '把整張畫布現在的樣子拍下來，之後可以對比，也能還原回去。',
-    steps: [
-      '從「檔案」選單打開「畫布快照…」，按「拍下快照」。拖動分割線可以對比快照和目前的畫面。',
-      '按「還原」會先列出要改變的圖層；確認後，刪掉的圖層、順序、資料夾、混合模式和 3D 場景都會回到拍下的時候。',
-      '還原後按一次復原就能回到還原前。',
-      '已鎖定或沒有權限的圖層會維持現狀，並說明原因。',
-      '用紙顏色不在快照裡。畫布改過尺寸時，內容會對齊左上角。',
-      '快照會一起存進 .lumina 專案檔。在多人房間拍的快照只存在這台裝置，只有你看得到。',
-    ],
-    keywords: ['快照', '版本', '還原', '對比', '備份', 'snapshot', 'restore', 'compare'],
-  },
+  { localized: 'undo', category: 'start', keys: ['action_undo', 'action_redo'], art: 'two-finger-tap' },
+  { localized: 'canvas-snapshots', category: 'start' },
   {
     id: 'navigate', category: 'start', title: '移動、縮放與旋轉畫面',
     summary: '按住空白鍵拖曳就能平移；滾輪縮放，Shift+[ ] 旋轉。',
@@ -377,10 +376,6 @@ export const HELP_TOPICS: HelpTopic[] = [
       '匯入外部筆刷檔（.abr／.sut／.brush／.brushset）時，會自動還原筆尖貼圖與內嵌的尺寸、間距、動態、混色及紙紋設定',
       '筆刷、鉛筆、橡皮擦各自記住自己的設定；既有防手震演算法維持獨立運作',
       '筆刷選單：手機、平板與極簡版面拿著筆刷時再點一次筆刷按鈕，就會在按鈕旁跳出組別與筆刷清單；右上角可開筆刷設定或匯入筆刷檔，點其他地方關閉',
-      '筆尖動態：圓扁、數量、散佈、翻轉與紙紋深淺都能交給筆壓、傾斜、傾斜方向、筆桿旋轉、速度、時間或每筆隨機控制；散佈可選只往兩側，或前後左右都散開',
-      '紙紋跟著筆畫：0% 像真的紙固定不動，100% 跟著筆尖拖曳，像乾刷；輕壓紙紋決定輕輕畫時露出多少紋理',
-      '噴槍停住持續噴：開啟後筆停著不動顏色也會繼續累積；這支筆長按就不會觸發停筆變形',
-      '壓感平滑：只平滑筆壓、不影響線條位置，設為 0 就直接使用筆的原始壓力；防手震在任何縮放比例下手感相同',
       '隨機變化：按「變化」或 Alt+X，在設定的範圍內隨機調整大小、角度、不透明度、流量與顏色，不會改到筆刷預設；Alt+Shift+X 還原',
       '馬克筆混合：不透明度只限制一筆最多疊到多濃，同一筆來回塗不會越疊越深；疊在既有顏色上時會乾淨地換成筆刷色，開著鎖定透明度就只換色不加範圍',
     ],
@@ -402,18 +397,9 @@ export const HELP_TOPICS: HelpTopic[] = [
     steps: ['描邊色可用色輪或滴管指定', '套索填色也能套用同一組描邊設定'],
     keywords: ['描邊', '外框', '邊框', 'outline', 'stroke', '貼紙風'],
   },
-  {
-    id: 'foil-brush', category: 'draw', title: '燙金與彩光圖層',
-    summary: '在「圖層屬性 → 樣式」勾選「燙金」，圖層上畫的東西就變成連成一整張的金屬箔，用哪支筆刷畫都可以。',
-    steps: [
-      '點一種箔面開始，再改顏色、粗糙度、打凸或打凹；「彩光銀／彩光白／彩光黑」會反射虹彩',
-      '「光源方向」「掃光傾角」移動亮帶，畫完之後隨時能改；「更多設定」有皺褶、紋理大小與反光密度',
-      '「傾斜預覽」把整張畫像卡片一樣轉動，喜歡的角度按「套用這個角度」',
-      '有選取範圍時，選取列「進階」裡的「做成燙金圖層」會直接填滿成新圖層',
-      '取消勾選就回到原本的顏色。舊版用筆刷畫好的燙金會保持原樣；3D 物件的燙金在 3D 面板裡',
-    ],
-    keywords: ['燙金', '燙銀', '彩光', '虹彩', '雷射', '金屬', '箔', '反光', '材質', 'foil', 'gold', 'holographic', 'rainbow', 'metallic'],
-  },
+  { localized: 'brush-tip', category: 'draw' },
+  { localized: 'foil-brush', category: 'draw' },
+  { localized: 'camera-3d', category: 'draw' },
   {
     id: 'eraser', category: 'draw', title: '橡皮擦工具集與感壓控制',
     summary: '橡皮擦擁有獨立的輔助工具集（硬邊、軟邊、感壓大小、定寬無感壓、感壓透明），並全面支援四段消除鋸齒與套索擦除。',
@@ -520,18 +506,8 @@ export const HELP_TOPICS: HelpTopic[] = [
   },
 
   // ---- 選取與變形
-  {
-    id: 'selection', category: 'select', title: '選取範圍',
-    summary: '套索、魔術棒、選取筆都能建立選區；按住 Shift 加選、Ctrl 減選。',
-    keys: [
-      { action: 'tool_lasso', label: '套索' },
-      { action: 'tool_magic_wand', label: '魔術棒' },
-      { action: 'action_selection_invert', label: '反選／全選' },
-      { action: 'action_clear_selection', label: '取消選取' },
-    ],
-    steps: ['選區列可擴大、縮小、羽化或變成蒙版'],
-    keywords: ['選取', '選區', '套索', '魔術棒', '加選', '減選', '反選', '全選', '羽化', 'selection', 'lasso', 'magic wand', 'feather'],
-  },
+  { localized: 'selection', category: 'select', keys: ['tool_lasso', 'tool_magic_wand', 'action_selection_invert', 'action_clear_selection'] },
+  { localized: 'quick-mask', category: 'select', keys: ['action_toggle_quick_mask'] },
   {
     id: 'clipboard', category: 'select', title: '複製、剪下與貼上',
     summary: '貼上會出現在原位，可直接拖動縮放，Enter 確定。勾選「貼到新圖層」會另開一層。',
@@ -617,18 +593,7 @@ export const HELP_TOPICS: HelpTopic[] = [
     ],
     keywords: ['對齊', '均分', '分布', '等間隔', '置中', '靠左', '靠右', '靠上', '靠下', '居中', '對齊畫布', '對齊選取範圍', '對齊對象', '輔助線', '垂直輔助線', '水平輔助線', '向量筆畫', '路徑線', '字形範圍', '文字框', '多圖層', '群組', 'align', 'distribute', 'guide', 'spacing', 'center', '整列', '对齐'],
   },
-  {
-    id: 'layer-props', category: 'layers', title: '混合模式與圖層屬性（描邊、網點、濾鏡）',
-    summary: '圖層面板上方可改混合模式、不透明度、剪裁與鎖定；描邊、陰影、網點、即時濾鏡與顯示顏色在旁邊的「圖層屬性」視窗。',
-    steps: [
-      '圖層屬性預設停靠在圖層上方，可拖走、浮動或縮成懸浮球；圖層面板的圖層屬性按鈕與圖層列的 fx 標記都能打開它',
-      '描邊、網點與濾鏡可以同時開啟；整個圖層的不透明度最後才套用，描邊與陰影會跟著一起變淡',
-      '選取資料夾時描邊有兩種：「整體外框」只描最外圈，「各圖層分別」讓裡面每個圖層各描一圈；圖層自己的描邊優先，剪裁圖層不另外描',
-      '濾鏡可以用塗抹決定套用範圍，之後仍能修改；「點陣化」會把濾鏡直接算進像素，復原一次就回到原樣',
-      '匯出 PSD、ORA、KRA 時濾鏡會算進檔案裡的像素，套了濾鏡的資料夾會合併成一張圖層，畫布上的圖層不變',
-    ],
-    keywords: ['圖層屬性', '濾鏡', '點陣化', '描邊', '外框', '陰影', '資料夾描邊', 'border', 'stroke', 'fx', '混合模式', '色彩增值', '濾色', '覆蓋', '不透明度', '網點', 'blend', 'multiply', 'screen', 'overlay', 'screentone'],
-  },
+  { localized: 'layer-props', category: 'layers' },
   {
     id: 'local-eye', category: 'layers', title: '只在自己畫面隱藏',
     summary: '每列左側下方的小眼睛只影響你的畫面，不會影響其他畫師。',
@@ -721,57 +686,15 @@ export const HELP_TOPICS: HelpTopic[] = [
       '在 A 和 B 之間加中間張：把播放頭移到想要的那一格再按「加格」，A 會停到前一格，新膠片一直延續到 B',
       '播放頭停在某張膠片的第一格時，新膠片放在下一格',
       '目前的膠片是資料夾時，「加格」會複製整個資料夾結構（子資料夾和空白圖層），接著畫在同一個位置的圖層；動畫資料夾外面的圖層（例如背景）不會被複製，一直顯示',
-      '間距表：選兩張原畫（或把播放頭放在它們之間）按「間距表」，挑等距、慢出、慢進，也可以拖刻度，再按「套用」就會加好空白的中割',
-      '重新套用時，已經畫過、寫了備註或別人的格都會留著，只補上或拿掉空的格；畫布上的藍線標出每張中割該到的位置，兩端和中間的方塊可以拖',
       '時間顯示為「秒＋格」：0+1 是第 1 格，以 24 FPS 為例，1+1 是第 25 格；點時間顯示可以切換成格數',
       '「範圍」面板可以直接輸入時間軸長度（例如 2+12 或 60），按「自動」就回到最長那一軌的結尾；尺規上的藍線是時間軸結尾',
     ],
     keywords: ['中間張', '間距表', '間距', '中割', '慢進', '慢出', 'spacing', 'ツメ', '補間', '插入', '貼齊', '順移', '秒', '秒加格', '時間碼', '長度', '結尾', '資料夾膠片', '動畫膠片', '背景', 'inbetween', 'timecode', 'length'],
   },
-  {
-    id: 'anim-multi-edit', category: 'anim', title: '多格一起修改',
-    summary: '在時間軸選兩格以上，接下來的變形、濾鏡、填色和清除選區會套用到每一格，而且只算一步復原。',
-    steps: [
-      '在時間軸按住 Shift 或 Ctrl 點選多格（觸控先開「多選」），畫布上方會出現「N 格一起改」；關掉開關就只改目前這一格',
-      '變形時，其他格會淡淡顯示變形後的位置；濾鏡的預覽只顯示目前這一格；畫筆仍然只畫目前這一格',
-      '開「漸變」可以把第一格和最後一格設成不同，中間按出現的時間自動分配；自由變形和有數值的濾鏡都能用',
-      '油漆桶會在每一格點同一個位置；某一格的線沒有封閉、顏色會流滿整張時，那一格會略過並告訴你',
-      '重複使用的格只會改一次；想分開改，打開「說明」按「分開處理」，就會複製成各自的畫',
-      '鎖定的格、別人的格和空白格會略過並列出來；中途按取消，所有格都會還原',
-      '格是資料夾時，會改每一格裡同名（或同一個位置）的圖層',
-    ],
-    keywords: ['多格', '多選', '一起修改', '批次', '漸變', '分開處理', '變形', '濾鏡', '清線', '換色', '填色', '重複使用', 'multiple', 'frames', 'batch', '複数コマ', '多格修改'],
-  },
-  {
-    id: 'anim-inbetween', category: 'anim', title: '自動畫中割',
-    summary: '照兩張原畫的線條，把中間幾張畫出來；畫好的就是一般的格，可以直接接著修。',
-    steps: [
-      '在時間軸選兩張原畫，按「間距表」排好張數和快慢，再按「自動畫中割」',
-      '畫布上藍線是前一張、橘線是後一張、黑線是預覽；拉滑桿看每一張，或按播放看動起來的樣子',
-      '紅框是對不上的地方，按「看是哪裡」一個個看。哪裡認錯了，就先點藍線上的位置，再點橘線上同一個地方，也可以拖動編號調整',
-      '按「畫出中割」就會畫到每一格，只算一步復原，中途取消會全部還原。間距表畫的弧線路徑也會照著走',
-      '自己畫過或改過的格會保留；要蓋掉就打開「也重畫這些格」',
-      '一格有好幾個圖層時，在「線稿圖層」選哪一層是線稿，其他圖層不會動。兩張原畫都用向量圖層時，畫出來的也是可以編輯的向量線',
-      '線條對上的比例太低時不會畫。補幾組對應點，或在中間多加一張原畫',
-      '適合移動、傾斜、放大縮小和小幅度的動作。轉身、互相遮住、手指開合要自己畫；左右腳這種長得一樣的部位可能認反，要補對應點。只在你的裝置上計算',
-    ],
-    keywords: ['中割', '自動中割', '補間', '中間張', '原畫', '對應點', '線稿', '間距表', '重畫', 'inbetween', 'tween', 'key', '中割り', '原画', '自动中割'],
-  },
-  {
-    id: 'anim-cel-color', category: 'anim', title: '跨格自動上色',
-    summary: '先替一格上色，程式會比對前後格的線稿，把顏色帶到其他格；沒把握的區塊用斜線標出來，由你決定。',
-    steps: [
-      '在時間軸按「跨格自動上色」，把常用的顏色加進「角色色盤」，選一個顏色再點畫布上的區塊；以前手動塗好的顏色也會認得',
-      '按「開始上色」，後面的格都會上色；先在時間軸選幾格，就能改成只帶到「選取的格」，也可以往前帶',
-      '按「下一個待確認」會跳到斜線區塊：按「採用建議」、「不上色」，或選別的顏色再點一下，回答後會自動跳到下一塊',
-      '改正之後按「重新配對後面的格」，後面會依新的答案再比對一次；你確認過的區塊不會被改掉',
-      '在色盤選一個顏色，按滴管圖示換成目前顏色，整段動畫裡用到它的地方會一起換，只算一步復原',
-      '顏色放在線稿下方的獨立圖層；單張的格會先變成資料夾，裡面是「線稿」和「上色」。一格有好幾個圖層時，在「線稿圖層」選哪一層是線稿',
-      '線沒接好時調高「補合縫隙」；開口太大的區塊會被標出來，補好線再重新配對',
-      '轉身、被擋住又出現、突然變大的部位比較容易需要確認；拍攝得越密（中間張越多）越準。只在你的裝置上計算',
-    ],
-    keywords: ['上色', '自動上色', '填色', '色盤', '換色', '角色', '待確認', '斜線', '線稿', '賽璐珞', '油漆桶', 'color', 'palette', 'fill', 'paint', '彩色', '自动上色'],
-  },
+  { localized: 'anim-spacing', category: 'anim' },
+  { localized: 'anim-multi-edit', category: 'anim' },
+  { localized: 'anim-inbetween', category: 'anim' },
+  { localized: 'anim-cel-color', category: 'anim' },
   {
     id: 'anim-lighttable', category: 'anim', title: '透光台',
     summary: '洋蔥皮會自動顯示前後幾張；透光台則是自己挑要看的參考膠片，例如畫中間張時只看兩張原畫。只在你的畫面，不會存進檔案。',
@@ -949,7 +872,7 @@ export const HELP_TOPICS: HelpTopic[] = [
     id: 'colordrop-bookmarks-simple', category: 'touch', title: 'ColorDrop、滑桿記憶刻度與純粹模式',
     summary: 'ColorDrop：按住色球（觸控工具列、純粹模式膠囊或色彩面板的前景／背景色）拖到畫布放開，就填滿手指下的區域：預設會自動找參考圖層（圖層面板標記的參考圖層優先，其次是名稱像「線稿／Line Art／Ink」的可見圖層），都沒有就依全部可見圖層判斷；線稿沒有完全封閉也不會塗出去，「補縫」為 N px 時可跨過約 2N px 寬的缺口，落點貼著線條時也會自動找到形狀內部，「延伸到線下」會把顏色多塗幾格到線稿底下，線邊不留白縫。拖動時色球像果凍一樣依速度與方向壓扁回彈；放開後落點先出現漣漪（代表正在計算範圍），接著顏色從落點往外擴散，只填到要填的範圍內（整張畫布都要填時才會擴散到全畫布）。這些都能在「設定 → {settingsDrawing} → {colorDropSettings}」調整或關閉，參考方式也可改成「全部圖層」或「跟油漆桶相同」；獨立視窗裡的色環同樣能把顏色拖到主畫布。拖到定點後不放手超過 0.35 秒，會出現即時填色預覽與頂部的容差條（0%–100%），左右滑動調整，放開才真正填色；整個動作只算一步復原，也會同步給房間成員，拖回畫布外放開則取消。滑桿記憶刻度：點筆刷大小或不透明度的數值（桌面版點滑桿上方的圖釘）即可釘選，每個滑桿最多 4 個，第 5 個會取代最舊的；滑桿旁的琥珀色刻度點一下就跳到該值，只存在這台裝置。純粹模式：觸控工具列的對焦圖示或「設定 → {settingsTouch}」開啟，只保留側邊滑桿與底部小膠囊（色球、筆刷、橡皮擦、返回），畫布可視面積超過九成；「左右手翻轉」把側邊滑桿移到另一側。',
     art: 'long-press',
-    keywords: ['colordrop', '拖色', '填色', '容差', '閾值', '缺口', '封閉', '參考圖層', '線稿', '果凍', '擴散', 'gap closing', 'jelly', 'reference layer', 'lineart', '記憶刻度', '釘選', '書籤', '滑桿', '純粹模式', '專注', '左右手', '慣用手', 'bookmark', 'pin', 'simple mode', 'left handed', 'threshold', 'procreate'],
+    keywords: ['colordrop', '拖色', '填色', '容差', '閾值', '缺口', '封閉', '參考圖層', '線稿', '果凍', '擴散', 'gap closing', 'jelly', 'reference layer', 'lineart', '記憶刻度', '釘選', '書籤', '滑桿', '純粹模式', '專注', '左右手', '慣用手', 'bookmark', 'pin', 'simple mode', 'left handed', 'threshold'],
   },
 
   // ---- 介面
@@ -970,12 +893,7 @@ export const HELP_TOPICS: HelpTopic[] = [
     summary: '「視窗」選單可讓左右面板互換，或把工具列放右側；也可以直接拖工具列頂端的握把到另一側。',
     keywords: ['左手', '左右', '互換', '工具列', '右側', '左側', 'left handed', 'mirror'],
   },
-  {
-    id: 'theme', category: 'ui', title: '主題與配色',
-    summary: '右上角調色盤圖示選主題，也能自訂明暗、色調與強調色；切換動畫可選擴散、果凍、淡入或關閉。',
-    steps: ['選「自訂」後可以匯入圖片當畫布後方的背景：拖曳調整位置，再調縮放、模糊與淡化，也能直接用圖片裡的顏色當介面配色。', '圖片只存在這台裝置，不會出現在作品或匯出的檔案裡。'],
-    keywords: ['主題', '背景圖片', '桌布', '配色', '深色', '淺色', '顏色', '介面顏色', '強調色', 'theme', 'dark', 'light', 'color'],
-  },
+  { localized: 'theme', category: 'ui' },
   {
     id: 'ui-scale', category: 'ui', title: '介面縮放（放大字與按鈕）',
     summary: '右上角「設定」→ 外觀 → 介面縮放：50%–200%，可拖滑桿、輸入數字或按 −／＋（每次 5%）。只放大介面，畫布不受影響，取代瀏覽器的 Ctrl + / −。面板寬度會一起縮放。',
@@ -987,12 +905,9 @@ export const HELP_TOPICS: HelpTopic[] = [
     steps: ['快捷鍵面板上方是「工作流按鈕」：先調好工具、筆刷、顏色、大小與不透明度，按「存目前組合」就變成一顆按鈕，之後一按就切回這組設定（例如灰色＋鉛筆打草稿、黑色＋沾水筆描線）。', '按鉛筆圖示可改按鈕名稱、調順序、用目前狀態覆蓋或刪除；也能新增分頁，把草稿、描線、上色各放一頁。'],
     keywords: ['指令列', '快捷鍵面板', '自訂按鈕', '常用', '工作流', '組合', '預設', 'command', 'quick', 'workflow'],
   },
-  {
-    id: 'popup-palette', category: 'ui', title: '右鍵彈出盤',
-    summary: '在畫布上按右鍵打開圓形彈出盤：中間是色環，外圈是最近用過的顏色和常用筆刷／工具。上方三個小按鈕可切換頁面。',
-    steps: ['「筆刷快調」頁：直接拉大小、不透明度、流量與筆尖角度，下面一排圓點是工作流按鈕，點一下套用，＋可把目前組合存成新按鈕。', '「圖層」頁：點名稱切換圖層，眼睛圖示顯示／隱藏，下方滑桿調目前圖層的不透明度。', '下次打開會停在上次看的那一頁。'],
-    keywords: ['彈出盤', '右鍵', '色環', '筆刷快調', '圖層', '工作流', 'popup', 'palette'],
-  },
+  { localized: 'popup-palette', category: 'ui' },
+  { localized: 'gamepad', category: 'ui' },
+  { localized: 'pen-buttons', category: 'ui' },
   {
     id: 'tablet-desktop', category: 'ui', title: '手機與平板的桌面模式',
     summary: '手機打橫仍是手機版介面；「視窗 → 桌面模式」打開後改用電腦版介面，關掉就回到手機版。觸控平板打開後可使用浮動視窗。',
@@ -1039,27 +954,15 @@ export const HELP_TOPICS: HelpTopic[] = [
     keys: [{ action: 'action_undo', label: '復原匯入' }, { action: 'action_redo', label: '重做匯入' }],
     keywords: ['匯入', '導入', '插入圖片', '置入', '拖曳', '拖放', '拖入', '讀取檔案', '開啟圖片', '照片', '圖片圖層', 'import', 'drag', 'drop', 'place', 'png', 'jpg', 'jpeg', 'webp'],
   },
-  {
-    id: 'export', category: 'files', title: '匯出 PNG / PSD',
-    summary: '檔案 → 匯出：PNG、PSD（保留圖層、資料夾、蒙版與剪裁）、ORA、ZIP。',
-    keywords: ['匯出', '下載', '存檔', 'png', 'psd', 'export', 'save'],
-  },
-  {
-    id: 'autosave', category: 'files', title: '自動儲存',
-    summary: '每一筆都會自動存下來：單機存在這台裝置，伺服器房間存在伺服器。程式當掉或突然斷電後，重開會說明畫作還原到什麼時間，也能另存一份；斷線時沒送出的筆畫，回到房間後可以補上。',
-    keywords: ['儲存', '存檔', '保存', '自動儲存', 'save', '遺失', '當機', '當掉', '閃退', '還原', '斷線', 'crash', 'recover'],
-  },
+  { localized: 'export', category: 'files' },
+  { localized: 'autosave', category: 'files' },
   {
     id: 'capsule', category: 'files', title: '時光膠囊與縮時重播',
     summary: '時光膠囊保存某個時間點的版本，可還原成新畫布；縮時重播把作畫過程播成影片。',
     keys: [{ action: 'action_studio_history', label: '時光膠囊' }],
     keywords: ['時光膠囊', '版本', '歷史', '備份', '還原', '縮時', '重播', 'timelapse', 'history', 'backup'],
   },
-  {
-    id: 'resize', category: 'files', title: '調整畫布尺寸',
-    summary: '檔案 → 調整畫布尺寸，房間裡每個人的畫布都會一起更新。',
-    keywords: ['畫布尺寸', '解析度', '裁切', '擴大畫布', 'resize', 'canvas size'],
-  },
+  { localized: 'resize', category: 'files' },
   {
     id: 'lumina-project', category: 'files', title: '流光專案檔 (.lumina) 與單人離線作畫',
     summary: '首頁可切換「單人離線作畫」與「多人連線繪茶」。按 Ctrl+S 儲存或 Ctrl+O 開啟 .lumina 開放式專案檔（保留全部圖層、蒙版、向量與動畫，並在 Windows 檔案總管顯示畫布縮圖）。',
@@ -1162,7 +1065,7 @@ export const queryTerms = (q: string) =>
 
 export function getHelpTopics(t: Translations): HelpTopic[] {
   return [
-    ...HELP_TOPICS.map((topic) => ({
+    ...HELP_TOPICS.map((topic) => 'localized' in topic ? localizedTopic(topic, t) : ({
       ...topic,
       ...(topic.id === 'text' && { steps: t.textEditor.helpSteps }),
       summary: topic.summary
@@ -1201,6 +1104,3 @@ export const scoreTopic = (topic: HelpTopic, terms: string[], keyText: string) =
   }
   return score;
 };
-
-/** Search words the empty state suggests */
-export const SUGGESTIONS = ['復原', '圖層', '變形', '透視', '動畫', '停靠', '蒙版', '直排'];

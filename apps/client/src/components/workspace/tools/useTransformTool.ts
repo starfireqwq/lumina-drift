@@ -857,7 +857,7 @@ export function useTransformTool(
     const own = cels.targets.find((target) => target.layerId === layerId)?.celId
       ?? cels.targets.find((target) => transformTargetIdsRef.current.includes(target.layerId))?.celId;
     const at = order.indexOf(own ?? '');
-    const limit = layerManagerRef.current?.deviceProfile.isConstrained ? 5 : 12;
+    const limit = layerManagerRef.current?.deviceProfile.isConstrained ? 4 : 6;
     celScopeStore.setGhosts(new Map(spread(order.filter((id) => id !== own), limit)
       .map((id) => [id, order.indexOf(id) < at ? 'before' as const : 'after' as const])));
   };

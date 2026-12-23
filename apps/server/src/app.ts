@@ -145,7 +145,7 @@ export async function buildApp(options: { corsOrigin?: string } = {}): Promise<F
     return {
       status: 'ok',
       service: 'atelier-sync-server',
-      version: '1.8.6',
+      version: '1.8.7',
       connectedClients: app.roomManager ? app.roomManager.getConnectedClientsCount() : 0,
       timestamp: Date.now(),
     };
