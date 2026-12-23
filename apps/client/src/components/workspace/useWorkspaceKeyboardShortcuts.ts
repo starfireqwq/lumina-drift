@@ -10,6 +10,7 @@ import { createSpringToolKey, type ToolSnapshot } from './springToolKey';
 import { getBrushExperienceState, setBrushEraseMode } from '../../engine/brushExperiencePrefs';
 import { currentTranslations } from '../../locales';
 import { isCommandPaletteShortcut } from '../../utils/commandPaletteRegistry';
+import { requestTimelineZoom } from '../../utils/timelineView';
 
 export interface WorkspaceKeyboardShortcutActions {
   undo: () => void;
@@ -717,6 +718,15 @@ export function createWorkspaceKeyboardHandlers(
     } else if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_anim_toggle_pegs'), ev)) {
       ev.preventDefault();
       if (!ev.repeat) ctx.animProKeysRef.current.togglePegs();
+    } else if (hit('action_anim_zoom_in')) {
+      ev.preventDefault();
+      requestTimelineZoom('in');
+    } else if (hit('action_anim_zoom_out')) {
+      ev.preventDefault();
+      requestTimelineZoom('out');
+    } else if (hit('action_anim_zoom_fit')) {
+      ev.preventDefault();
+      requestTimelineZoom('fit');
     } else if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_reset_view'), ev)) {
       ctx.fitViewport(false);
     } else if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_zoom_in'), ev)) {

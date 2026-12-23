@@ -118,6 +118,9 @@
 - **匯出連號圖片**：選好頁碼，一次存成 PNG、JPG 或 WEBP。
 
 ### 11. 動畫
+- **時間軸更順手**：滾輪左右捲動，Ctrl＋滾輪調整每格疏密，Shift＋滾輪上下換軌，Alt＋滾輪逐格翻，按住中鍵可以拖著走。
+- **手機與平板**：單指拖動時間軸，兩指開合調整疏密。要搬動格子時先按住一下再拖，滑動時不會再誤動畫好的格。
+- 在尺規上拖曳就能逐格看動作；播放範圍兩端、時間軸結尾和面板高度都能直接拖，也能一鍵縮放到看見整段。
 - **間距表**：選兩張原畫，決定中間要幾張、各靠近哪一張。有等距、慢出、慢進、慢出慢進，也能自己拖刻度，按「套用」就加好空白的中割。
 - 重新套用時，畫過的格、寫了備註的格和別人的格都會留著，只補上或拿掉空的格。
 - 畫布上的藍線標出每張中割該到的位置，兩端和中間都能拖成弧線；律表也會寫出百分比。
@@ -262,6 +265,9 @@
 - **导出连号图片**：选好页码，一次存成 PNG、JPG 或 WEBP。
 
 ### 11. 动画
+- **时间轴更顺手**：滚轮左右滚动，Ctrl＋滚轮调整每帧疏密，Shift＋滚轮上下换轨，Alt＋滚轮逐帧翻，按住中键可以拖着走。
+- **手机与平板**：单指拖动时间轴，双指开合调整疏密。要搬动格子时先按住一下再拖，滑动时不会再误动画好的格。
+- 在标尺上拖动就能逐帧看动作；播放范围两端、时间轴结尾和面板高度都能直接拖，也能一键缩放到看见整段。
 - **间距表**：选两张原画，决定中间要几张、各靠近哪一张。有等距、慢出、慢进、慢出慢进，也能自己拖刻度，按“应用”就加好空白的中割。
 - 重新应用时，画过的格、写了备注的格和别人的格都会留着，只补上或拿掉空的格。
 - 画布上的蓝线标出每张中割该到的位置，两端和中间都能拖成弧线；律表也会写出百分比。
@@ -406,6 +412,9 @@
 - **Numbered images**: pick the pages and save them together as PNG, JPG or WEBP.
 
 ### 11. Animation
+- **An easier timeline**: the wheel scrolls along time, Ctrl + wheel changes how wide each frame is, Shift + wheel moves between tracks, Alt + wheel goes frame by frame, and the middle button drags the timeline.
+- **On phones and tablets**, drag the timeline with one finger and pinch to change the frame width. Hold a frame for a moment to move it, so a swipe no longer shifts your drawings.
+- Drag the ruler to scrub through the motion. The ends of the playback range, the end of the timeline and the height of the panel can all be dragged, and one button fits the whole animation in view.
 - **Spacing chart**: pick two key drawings, then set how many in-betweens go between them and how close each is to either key. Choose even, slow out, slow in or both, or drag the marks yourself. Apply adds the empty in-betweens.
 - Applying again keeps every cel that has a drawing or a note, and every cel someone else made. Only empty ones are added or removed.
 - A blue line on the canvas shows where each in-between belongs, and you can bend it into an arc. The X-sheet shows the percentages.
@@ -550,6 +559,9 @@ You can install it over 1.8.6. Your artwork and settings are kept.
 - **連番画像の書き出し**：ページを選んで PNG、JPG、WEBP でまとめて保存します。
 
 ### 11. アニメーション
+- **タイムラインが使いやすくなりました**：ホイールで左右に移動、Ctrl + ホイールでコマ幅を変更、Shift + ホイールでトラックを上下に移動、Alt + ホイールで 1 コマずつ、中ボタンのドラッグでも動かせます。
+- **スマホとタブレット**では、1 本指で移動、ピンチでコマ幅を変更できます。コマは少し長押ししてから動かすので、スワイプで絵がずれることはありません。
+- 目盛りをドラッグすると動きを確認できます。再生範囲の両端、タイムラインの終わり、パネルの高さもドラッグで変えられ、ボタン 1 つで全体を表示できます。
 - **ツメ指示**：原画を2枚選び、あいだに入れる枚数と、それぞれをどちらに寄せるかを決めます。均等・先ツメ・後ツメ・両ツメのほか、目盛りを自分で動かせます。「適用」で空の中割りが入ります。
 - もう一度適用しても、描いた絵、メモのある絵、ほかの人の絵は残ります。増減するのは空の絵だけです。
 - キャンバスの青い線が中割りの位置を示します。両端と中央を動かして弧にもできます。タイムシートにも割合が表示されます。

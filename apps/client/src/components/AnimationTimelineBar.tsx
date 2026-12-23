@@ -38,6 +38,7 @@ import {
   AlignVerticalSpaceAround, PaintBucket, Box, Camera, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Clapperboard, ClipboardPaste, Copy, Download, Eye, EyeOff, Film, Folder, FolderPlus, Headphones, Lamp, Smile, Link2, ListOrdered, Loader2, MessageSquare, Minus, Music, Pause, Play, Plus,
   Repeat, Repeat2, Scissors, SkipBack, SkipForward, SlidersHorizontal, TableProperties, Tag, Trash2, Users, Volume2, VolumeX, X,
   ExternalLink,
+  MoveHorizontal,
 } from 'lucide-react';
 import { AtelierModal, modalButton } from './AtelierModal';
 import { AtelierSwitch } from './AtelierSwitch';
@@ -58,7 +59,9 @@ import { useScene3D } from './reference3d/scene3dHooks';
 import { captureScene3DKeyframe, removeScene3DKeyframe, upsertScene3DKeyframe } from '../engine/reference3d/scene3dKeyframes';
 import type { Scene3DKeyframe } from '../engine/reference3d/scene3d';
 import { LIP_SHAPES, lipSyncCues, resolveLipSyncMap, type LipShape, type LipSyncMap } from '../utils/lipSync';
-import { BASE_CELL, CELL_KEY, TIMELINE_CELL_MAX, TIMELINE_CELL_MIN, clampCell, readCellWidth, timelineRulerStep } from '../utils/timelineZoom';
+import { TIMELINE_CELL_MAX, TIMELINE_CELL_MIN, timelineRulerStep } from '../utils/timelineZoom';
+import { moveRangeEdge, rangeBetween } from '../utils/timelineView';
+import { useTimelineView } from './workspace/useTimelineView';
 
 /** What to put in a GIF / video / sequence: one folder (solo), every animation folder (team), or the whole picture */
 export type AnimationExportScope = 'folder' | 'folders' | 'all';
@@ -490,8 +493,6 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
   } | null>(null);
   const kfSuppressClickRef = useRef(false);
   const [gridViewport, setGridViewport] = useState({ left: 0, width: 960 });
-  const [cellWidth, setCellWidth] = useState(readCellWidth);
-  const CELL = cellWidth;
   const [showExportModal, setShowExportModal] = useState(false);
   const [celMenu, setCelMenu] = useState<{ entryId: string; folderId: string; frame: number; clipIndex: number; x: number; y: number } | null>(null);
   const [noteModal, setNoteModal] = useState<{ entryId: string; label: string; text: string } | null>(null);
@@ -499,6 +500,27 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
   const [repeatModal, setRepeatModal] = useState<{ folderId: string; entryIds: string[]; mode: 'count' | 'toEnd'; count: number; busy: boolean } | null>(null);
   const gridRef = useRef<HTMLDivElement>(null);
   const fps = engine.getFps();
+  /** Ends a keyframe or audio drag without applying it */
+  const abortHandleDragRef = useRef<(() => void) | null>(null);
+  const audioTouchRef = useRef(false);
+  /** The ruler press became a drag: the long-press menu of a held finger is not wanted */
+  const rulerDraggedRef = useRef(false);
+  /** End of the timeline while its line on the ruler is dragged */
+  const [lengthDrag, setLengthDrag] = useState<number | null>(null);
+  const syncGridViewport = (el: HTMLDivElement, cell: number) => {
+    const bucketLeft = Math.floor(el.scrollLeft / (cell * 4)) * (cell * 4);
+    const w = el.clientWidth || 960;
+    setGridViewport((prev) => (prev.left === bucketLeft && prev.width === w ? prev : { left: bucketLeft, width: w }));
+  };
+  const { cellWidth, zoomBy, zoomToFit, startTimeDrag, pickUpAfterHold, height: timelineHeight, resizing, heightHandle } = useTimelineView({
+    engine, isOpen, isPhone, rootRef, gridRef, labelWidth: trackLabelWidth, time, length: Math.max(1, timelineLength),
+    abortDrag: () => {
+      setDrag(null);
+      abortHandleDragRef.current?.();
+    },
+    onViewChange: syncGridViewport,
+  });
+  const CELL = cellWidth;
 
   useEffect(() => {
     if (!isOpen) return;
@@ -537,60 +559,12 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
   useEffect(() => {
     const el = gridRef.current;
     if (!el || !isOpen || typeof ResizeObserver === 'undefined') return;
-    const update = () => {
-      const bucketLeft = Math.floor(el.scrollLeft / (CELL * 4)) * (CELL * 4);
-      const w = el.clientWidth || 960;
-      setGridViewport((prev) => (prev.left === bucketLeft && prev.width === w ? prev : { left: bucketLeft, width: w }));
-    };
+    const update = () => syncGridViewport(el, CELL);
     update();
     const ro = new ResizeObserver(update);
     ro.observe(el);
     return () => ro.disconnect();
   }, [isOpen, cellWidth]);
-
-  /** Zoom the frame width about a frame that stays under the same screen x (the pointer, or the playhead) */
-  const zoomCells = (next: number, anchorClientX?: number) => {
-    const el = gridRef.current;
-    const width = clampCell(next);
-    if (width === cellWidth) return;
-    try { localStorage.setItem(CELL_KEY, String(width)); } catch { /* private mode */ }
-    if (el) {
-      const left = el.getBoundingClientRect().left;
-      const offset = anchorClientX !== undefined ? anchorClientX - left : trackLabelWidth + time * cellWidth - el.scrollLeft;
-      const frame = (el.scrollLeft + offset - trackLabelWidth) / cellWidth;
-      setCellWidth(width);
-      requestAnimationFrame(() => { el.scrollLeft = Math.max(0, trackLabelWidth + frame * width - offset); });
-    } else {
-      setCellWidth(width);
-    }
-  };
-  const zoomCellsRef = useRef(zoomCells);
-  zoomCellsRef.current = zoomCells;
-  const cellWidthRef = useRef(cellWidth);
-  cellWidthRef.current = cellWidth;
-  // Ctrl / ⌘ + wheel over the tracks zooms the timeline (a native listener: React's wheel is passive)
-  useEffect(() => {
-    // On the timeline's root: the tracks grid only mounts once there is an animation folder
-    const el = rootRef.current;
-    if (!el || !isOpen) return;
-    const onWheel = (e: WheelEvent) => {
-      if (!(e.ctrlKey || e.metaKey) || !(e.target instanceof Node) || !gridRef.current?.contains(e.target)) return;
-      e.preventDefault();
-      const factor = Math.exp(-Math.max(-60, Math.min(60, e.deltaY)) * 0.006);
-      zoomCellsRef.current(cellWidthRef.current * factor, e.clientX);
-    };
-    el.addEventListener('wheel', onWheel, { passive: false });
-    return () => el.removeEventListener('wheel', onWheel);
-  }, [isOpen]);
-
-  // Keep the playhead in view (playback, keyboard stepping)
-  useEffect(() => {
-    if (!isOpen) return;
-    const el = gridRef.current;
-    if (!el) return;
-    const x = trackLabelWidth + time * CELL;
-    if (x < el.scrollLeft + trackLabelWidth || x + CELL > el.scrollLeft + el.clientWidth) el.scrollLeft = Math.max(0, x - trackLabelWidth - CELL * 2);
-  }, [time, isOpen, trackLabelWidth, cellWidth]);
 
   // While dragging: follow the pointer over the tracks; drop moves the cel or sets its hold
   const activeLabels = tracks.find((tr) => tr.folderId === activeFolderId)?.labels ?? [];
@@ -620,6 +594,7 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
       setKfDrag({ layerId, kind, fromFrame, targetFrame: latestTarget, started: true });
     };
     const cleanup = () => {
+      abortHandleDragRef.current = null;
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onCancel);
@@ -642,6 +617,7 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
     window.addEventListener('pointercancel', onCancel);
+    abortHandleDragRef.current = onCancel;
   };
   const dragging = Boolean(drag);
   useEffect(() => {
@@ -655,7 +631,9 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
     const onMove = (e: PointerEvent) => {
       const d = dragRef.current;
       if (!d) return;
-      if (!d.started && Math.hypot(e.clientX - d.startX, e.clientY - d.startY) < 5) return;
+      // Picked up by a resting finger counts as started: a trembling one moves nothing yet either
+      if ((!d.started || (d.delta === 0 && d.hold === d.origHold)) && Math.hypot(e.clientX - d.startX, e.clientY - d.startY) < 5) return;
+      setCelMenu(null); // a long rest also opened the menu
       const { t, row } = at(e);
       if (d.mode === 'clip') {
         const el = gridRef.current!;
@@ -708,6 +686,8 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
       const d = dragRef.current;
       setDrag(null);
       if (!d?.started) return;
+      // Picked up by a resting finger and put back where it was: that was a slow tap
+      if (d.delta === 0 && d.hold === d.origHold && d.folderId === d.fromFolderId) return;
       // The click that follows the drop is not a frame pick. Released over another element there
       // is no click at all, so the flag must not wait for one (it used to eat the next real click)
       suppressClickRef.current = true;
@@ -768,13 +748,24 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
     if (kept.length !== selection.ids.size) setSelection(kept.length ? { folderId: selection.folderId, ids: new Set(kept) } : null);
   }, [tracks, selection]);
 
+  /**
+   * Starts dragging a cel, a clip or one of their edges. With a finger that works at once only on
+   * what is already selected: elsewhere a swipe has to move along the timeline, so the finger rests first.
+   */
+  const beginHandleDrag = (e: React.PointerEvent, selected: boolean, next: NonNullable<typeof drag>) => {
+    if (e.pointerType === 'touch' && !selected) {
+      pickUpAfterHold(e, () => setDrag({ ...next, started: true }));
+      return;
+    }
+    e.stopPropagation();
+    setDrag(next);
+  };
   const startDrag = (e: React.PointerEvent, track: AnimationTrack, index: number) => {
     if (busyLocked) return;
     const entry = track.entries[index];
     const handle = (e.target as HTMLElement).closest('[data-drag-handle], [data-hold-handle]');
     // Touch drags only from the handles, so swiping elsewhere still scrolls the timeline
     if (!can.editableEntryIds.has(entry.id) || e.button > 0 || (e.pointerType === 'touch' && !handle)) return;
-    e.stopPropagation();
     const mode = handle?.hasAttribute('data-hold-handle') ? 'hold' : 'move';
     // Dragging one of the selected cels takes all of them along, in track order
     const group = mode === 'move' && selection?.folderId === track.folderId && selection.ids.has(entry.id) && selection.ids.size > 1
@@ -782,7 +773,8 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
       : [entry.id];
     const grid = gridRef.current;
     const downFrame = grid ? Math.floor((e.clientX - grid.getBoundingClientRect().left + grid.scrollLeft - trackLabelWidth) / CELL) : entryStart(track.entries, index);
-    setDrag({
+    const isSelected = selection?.folderId === track.folderId && selection.ids.has(entry.id);
+    beginHandleDrag(e, isSelected, {
       entryId: entry.id, ids: group, fromFolderId: track.folderId, folderId: track.folderId, delta: 0, downFrame,
       mode, startX: e.clientX, startY: e.clientY, started: false,
       hold: entry.hold, origHold: entry.hold, origStart: entryStart(track.entries, index),
@@ -790,11 +782,19 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
     });
   };
 
+  const isClipPicked = (track: AnimationTrack, clip: AnimationClip) =>
+    selectedClips?.folderId === track.folderId && selectedClips.indices.has(clip.clipIndex);
+  /** Finger on a clip's edge: that press goes on to the clip's bar, which leaves it alone */
+  const trimPressRef = useRef<number | null>(null);
   const startClipDrag = (e: React.PointerEvent, track: AnimationTrack, clip: AnimationClip) => {
     if (busyLocked || e.button > 0) return;
+    if (trimPressRef.current === e.pointerId) {
+      trimPressRef.current = null;
+      return;
+    }
     if (!can.editableEntryIds.has(clip.firstEntryId)) return;
-    e.stopPropagation();
     if (e.ctrlKey || e.metaKey) {
+      e.stopPropagation();
       setSelectedClips((prev) => {
         const next = new Set(prev && prev.folderId === track.folderId ? prev.indices : []);
         if (next.has(clip.clipIndex)) next.delete(clip.clipIndex);
@@ -813,7 +813,7 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
       selectedClips && selectedClips.folderId === track.folderId && selectedClips.indices.has(clip.clipIndex) && selectedClips.indices.size > 1
         ? [...selectedClips.indices].sort((a, b) => a - b)
         : undefined;
-    setDrag({
+    beginHandleDrag(e, isClipPicked(track, clip), {
       entryId: clip.firstEntryId,
       ids: clip.entryIds,
       fromFolderId: track.folderId,
@@ -838,14 +838,15 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
     if (busyLocked || e.button > 0) return;
     const targetEntryId = edge === 'start' ? clip.firstEntryId : clip.entryIds[clip.entryIds.length - 1];
     if (!targetEntryId || !can.editableEntryIds.has(targetEntryId)) return;
-    e.stopPropagation();
+    // The clip's own bar is underneath: only the edge is dragged
+    if (e.pointerType === 'touch') trimPressRef.current = e.pointerId;
     const grid = gridRef.current;
     const downFrame = grid
       ? Math.round((e.clientX - grid.getBoundingClientRect().left + grid.scrollLeft - trackLabelWidth) / CELL)
       : edge === 'start'
         ? clip.startFrame
         : clip.endFrame;
-    setDrag({
+    beginHandleDrag(e, isClipPicked(track, clip), {
       entryId: targetEntryId,
       ids: clip.entryIds,
       fromFolderId: track.folderId,
@@ -961,13 +962,52 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
         : drag.mode === 'trim' && drag.trimEdge === 'end'
           ? Math.max(0, drag.clipEndFrame + drag.delta)
           : 0
-    : 0;
+    : lengthDrag ?? 0;
   // Zoomed out, empty frames fill the visible width so the ruler shows how much time fits
   const fillFrames = Math.ceil(Math.max(0, gridViewport.width - trackLabelWidth) / CELL);
   const shownLength = Math.min(MAX_TIMELINE_FRAMES, Math.max(length + TIMELINE_SLACK, dragEnd + TIMELINE_SLACK, fillFrames));
   const timeAt = (e: React.MouseEvent<HTMLElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
     return Math.max(0, Math.min(shownLength - 1, Math.floor((e.clientX - rect.left) / CELL)));
+  };
+
+  /** Ruler: press or drag moves the playhead, with Shift it marks the playback range */
+  const startRulerDrag = (e: React.PointerEvent<HTMLElement>) => {
+    if (e.button !== 0) return;
+    rulerDraggedRef.current = false;
+    const first = timeAt(e);
+    if (e.shiftKey) {
+      const from = Math.min(first, length - 1);
+      startTimeDrag(e, { onMove: (f) => engine.setRange(rangeBetween(from, Math.max(0, Math.min(length - 1, Math.floor(f))))) });
+      return;
+    }
+    engine.goTo(first);
+    startTimeDrag(e, {
+      onMove: (f) => {
+        rulerDraggedRef.current = true;
+        if (engine.getIsPlaying()) engine.pause();
+        const frame = Math.max(0, Math.min(shownLength - 1, Math.floor(f)));
+        if (frame !== engine.getTime()) engine.goTo(frame);
+      },
+    });
+  };
+  const startRangeEdgeDrag = (e: React.PointerEvent<HTMLElement>, edge: 'start' | 'end') => {
+    const from = range ?? { start: 0, end: length - 1 };
+    startTimeDrag(e, { onMove: (f) => engine.setRange(moveRangeEdge(from, edge, edge === 'start' ? Math.round(f) : Math.round(f) - 1, length)) });
+  };
+  /** The length is set once, on release: one undo step */
+  const startLengthDrag = (e: React.PointerEvent<HTMLElement>) => {
+    let next = length;
+    startTimeDrag(e, {
+      onMove: (f) => {
+        next = Math.max(1, Math.min(MAX_TIMELINE_FRAMES, Math.round(f)));
+        setLengthDrag(next);
+      },
+      onEnd: (committed) => {
+        setLengthDrag(null);
+        if (committed && next !== length) onSetLength(next);
+      },
+    });
   };
 
   if (!isOpen && !retained) return null;
@@ -1086,9 +1126,9 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
       data-busy-locked={busyLocked ? 'true' : undefined}
       aria-busy={busyLocked || undefined}
       inert={busyLocked || undefined}
-      style={{ touchAction: 'none' }}
-      className={`atelier-timeline relative z-10 flex shrink-0 flex-col overflow-hidden border-t border-neutral-800 bg-neutral-950/95 outline-none transition-all duration-200 ${
-        isCollapsed ? 'h-10' : isPhone ? 'h-40 max-h-[44vh]' : 'h-52 sm:h-56'
+      style={{ touchAction: 'none', '--tl-height': timelineHeight ? `${timelineHeight}px` : undefined } as React.CSSProperties}
+      className={`atelier-timeline relative z-10 flex shrink-0 flex-col overflow-hidden border-t border-neutral-800 bg-neutral-950/95 outline-none ${resizing ? '' : 'transition-all duration-200'} ${
+        isCollapsed ? 'h-10' : timelineHeight ? 'h-[var(--tl-height)] max-h-[70vh]' : isPhone ? 'h-40 max-h-[44vh]' : 'h-52 sm:h-56'
       } ${isOpen && !busyLocked ? '' : 'pointer-events-none'} ${busyLocked ? 'opacity-60' : ''}`}>
       {/* Transport */}
       <div style={{ touchAction: 'pan-x' }} role="toolbar" aria-label={t.animation.timeline}
@@ -2168,13 +2208,8 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
             const rulerStep = timelineRulerStep(CELL, fps);
             for (let f = visFrameStart; f <= visFrameEnd; f++) visFrames.push(f);
             return (
-          <div ref={gridRef} className="relative min-h-0 flex-1 select-none overflow-auto" style={{ touchAction: 'pan-x pan-y' }}
-            onScroll={(e) => {
-              const el = e.currentTarget;
-              const bucketLeft = Math.floor(el.scrollLeft / (CELL * 4)) * (CELL * 4);
-              const w = el.clientWidth || gridViewport.width;
-              setGridViewport((prev) => (prev.left === bucketLeft && prev.width === w ? prev : { left: bucketLeft, width: w }));
-            }}
+          <div ref={gridRef} className="relative min-h-0 flex-1 select-none overflow-auto" style={{ touchAction: 'none' }} data-testid="timeline-grid"
+            onScroll={(e) => syncGridViewport(e.currentTarget, CELL)}
             onPointerDown={() => rootRef.current?.focus({ preventScroll: true })}>
             <div className="relative" style={{ width: trackLabelWidth + shownLength * CELL, minWidth: '100%' }}>
               {/* Ruler */}
@@ -2182,15 +2217,21 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
                 <div style={{ width: trackLabelWidth }} className="sticky left-0 z-10 flex shrink-0 items-center gap-0.5 border-r border-neutral-800 bg-neutral-900 px-1 text-[10px] leading-5 text-neutral-500"
                   title={t.animation.timelineZoomTitle}>
                   <span className="min-w-0 flex-1 truncate">{t.animation.framesHeader}</span>
-                  <button type="button" data-testid="timeline-zoom-out" aria-label={t.animation.timelineZoomOut} title={t.animation.timelineZoomOut}
-                    disabled={cellWidth <= TIMELINE_CELL_MIN} onClick={() => zoomCells(cellWidth / 1.5)}
-                    className="flex h-4 w-4 items-center justify-center rounded text-neutral-400 hover:bg-white/10 hover:text-white disabled:opacity-30"><Minus className="h-3 w-3" /></button>
-                  <button type="button" data-testid="timeline-zoom-in" aria-label={t.animation.timelineZoomIn} title={t.animation.timelineZoomIn}
-                    disabled={cellWidth >= TIMELINE_CELL_MAX} onClick={() => zoomCells(cellWidth * 1.5)}
-                    className="flex h-4 w-4 items-center justify-center rounded text-neutral-400 hover:bg-white/10 hover:text-white disabled:opacity-30"><Plus className="h-3 w-3" /></button>
+                  {!isPhone && <button type="button" data-testid="timeline-zoom-out" aria-label={t.animation.timelineZoomOut} title={t.animation.timelineZoomOut}
+                    disabled={cellWidth <= TIMELINE_CELL_MIN} onClick={() => zoomBy(1 / 1.5)}
+                    className="flex h-4 w-4 items-center justify-center rounded text-neutral-400 hover:bg-white/10 hover:text-white disabled:opacity-30"><Minus className="h-3 w-3" /></button>}
+                  {!isPhone && <button type="button" data-testid="timeline-zoom-in" aria-label={t.animation.timelineZoomIn} title={t.animation.timelineZoomIn}
+                    disabled={cellWidth >= TIMELINE_CELL_MAX} onClick={() => zoomBy(1.5)}
+                    className="flex h-4 w-4 items-center justify-center rounded text-neutral-400 hover:bg-white/10 hover:text-white disabled:opacity-30"><Plus className="h-3 w-3" /></button>}
+                  <button type="button" data-testid="timeline-zoom-fit" aria-label={t.animation.timelineZoomFit} title={t.animation.timelineZoomFit}
+                    onClick={zoomToFit}
+                    className={`flex h-4 items-center justify-center rounded text-neutral-400 hover:bg-white/10 hover:text-white ${isPhone ? 'w-8' : 'w-4'}`}><MoveHorizontal className="h-3 w-3" /></button>
                 </div>
                 <div role="slider" aria-label={t.animation.timeAria} aria-valuemin={1} aria-valuemax={shownLength} aria-valuenow={time + 1} tabIndex={0}
-                  onClick={(e) => engine.goTo(timeAt(e))}
+                  title={t.animation.rulerDragHint}
+                  data-testid="timeline-ruler"
+                  onPointerDown={startRulerDrag}
+                  onClick={(e) => { if (e.detail === 0) engine.goTo(timeAt(e)); }}
                   onDoubleClick={(e) => {
                     if (!can.editFolder) return;
                     const f = timeAt(e);
@@ -2198,7 +2239,8 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
                     setLabelModal({ frame: f, text: existing?.text ?? '', existing: Boolean(existing) });
                   }}
                   onContextMenu={(e) => {
-                    if (!can.editFolder) return;
+                    if (rulerDraggedRef.current) e.preventDefault();
+                    if (!can.editFolder || rulerDraggedRef.current) return;
                     e.preventDefault();
                     const f = timeAt(e);
                     const existing = activeLabels.find((l) => l.frame === f);
@@ -2241,7 +2283,25 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
                     );
                   })}
                   {/* End of the timeline */}
-                  <div aria-hidden className="pointer-events-none absolute inset-y-0 w-0.5 bg-sky-500" style={{ left: length * CELL - 1 }} />
+                  <div aria-hidden className="pointer-events-none absolute inset-y-0 w-0.5 bg-sky-500" style={{ left: (lengthDrag ?? length) * CELL - 1 }} />
+                  {can.editFolder && (
+                    <span aria-hidden data-testid="timeline-length-handle" title={t.animation.lengthDragHint} onPointerDown={startLengthDrag}
+                      className="absolute inset-y-0 z-[3] w-2 cursor-ew-resize rounded-r-sm bg-sky-500/70 hover:bg-sky-400 [@media(pointer:coarse)]:w-4"
+                      style={{ left: (lengthDrag ?? length) * CELL }} />
+                  )}
+                  {lengthDrag !== null && (
+                    <span className="pointer-events-none absolute top-0.5 z-[4] whitespace-nowrap rounded bg-sky-500 px-1 font-mono text-[9px] font-bold leading-4 text-black"
+                      style={{ left: lengthDrag * CELL + 18 }}>{tc(lengthDrag - 1)}</span>
+                  )}
+                  {/* Both ends of the playback range; with the range row open there is something to drag even before one is set */}
+                  {(range || panel === 'range') && (['start', 'end'] as const).map((edge) => {
+                    const shown = range ?? { start: 0, end: length - 1 };
+                    return (
+                      <span key={edge} aria-hidden data-testid={`timeline-range-${edge}`} title={t.animation.rangeDragHint} onPointerDown={(e) => startRangeEdgeDrag(e, edge)}
+                        className={`absolute inset-y-0 z-[2] cursor-ew-resize bg-amber-400/80 hover:bg-amber-300 w-2 [@media(pointer:coarse)]:w-3.5 ${edge === 'start' ? 'rounded-l-sm' : '-translate-x-full rounded-r-sm'}`}
+                        style={{ left: (edge === 'start' ? shown.start : shown.end + 1) * CELL }} />
+                    );
+                  })}
                 </div>
               </div>
               {/* Timeline Labels Lane */}
@@ -2828,13 +2888,17 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
                     : -1;
 
                 const startClipDrag = (e: React.PointerEvent<HTMLDivElement>) => {
-                  if (!onUpdateAudioTrack || e.button !== 0) return;
+                  // A finger moves along the timeline here (a clip often fills the row); its tap opens the audio window
+                  audioTouchRef.current = e.pointerType === 'touch';
+                  if (!onUpdateAudioTrack || e.button !== 0 || audioTouchRef.current) return;
                   e.stopPropagation();
                   const startX = e.clientX;
                   const origStart = clipRange.startFrame;
                   const origEnd = meta.endFrame;
                   let dragged = false;
+                  const pointerId = e.pointerId;
                   const onMove = (ev: PointerEvent) => {
+                    if (ev.pointerId !== pointerId) return;
                     const deltaFrames = Math.round((ev.clientX - startX) / CELL);
                     if (deltaFrames === 0) return;
                     dragged = true;
@@ -2905,7 +2969,7 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
                         onPointerDown={startClipDrag}
                         onClick={(e) => {
                           e.stopPropagation();
-                          if (!onUpdateAudioTrack) onToggleAudioWindow?.();
+                          if (!onUpdateAudioTrack || audioTouchRef.current) onToggleAudioWindow?.();
                         }}
                         data-testid={`timeline-audio-clip-${audLayer.id}`}
                         title={`${meta.fileName} · F${clipRange.startFrame + 1}–F${clipRange.endFrame + 1} · ${Math.round(meta.volume * 100)}%`}
@@ -2949,6 +3013,15 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
             );
           })()}
         </>
+      )}
+
+      {/* Kept last: the header look goes to the first row */}
+      {!isCollapsed && (
+        <div role="separator" aria-orientation="horizontal" tabIndex={0} data-testid="timeline-height-handle"
+          aria-label={t.animation.timelineHeightHint} title={t.animation.timelineHeightHint} {...heightHandle}
+          className="group absolute inset-x-0 top-0 z-40 flex h-1.5 cursor-ns-resize touch-none justify-center outline-none [@media(pointer:coarse)]:h-2.5">
+          <span aria-hidden className={`mt-px h-[3px] rounded-full transition-colors group-hover:bg-rose-400 group-focus-visible:bg-rose-400 ${resizing ? 'w-16 bg-rose-400' : isPhone ? 'w-10 bg-white/35' : 'w-10 bg-white/20'}`} />
+        </div>
       )}
 
       <OverlayPresence open={Boolean(celMenu)}>

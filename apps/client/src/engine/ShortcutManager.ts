@@ -1050,6 +1050,30 @@ export const DEFAULT_SHORTCUTS: ShortcutItem[] = [
     defaultCombo: 'Shift+KeyO',
     currentCombo: 'Shift+KeyO',
   },
+  {
+    id: 'action_anim_zoom_in',
+    category: 'studio',
+    name: '動畫：時間軸放大 (Timeline Zoom In)',
+    description: '時間軸每一格變寬',
+    defaultCombo: '',
+    currentCombo: '',
+  },
+  {
+    id: 'action_anim_zoom_out',
+    category: 'studio',
+    name: '動畫：時間軸縮小 (Timeline Zoom Out)',
+    description: '時間軸每一格變窄',
+    defaultCombo: '',
+    currentCombo: '',
+  },
+  {
+    id: 'action_anim_zoom_fit',
+    category: 'studio',
+    name: '動畫：時間軸顯示全部 (Timeline Fit)',
+    description: '縮放到剛好看到整段動畫，有播放範圍時看那一段',
+    defaultCombo: '',
+    currentCombo: '',
+  },
 
   // 7. Voice Chat (WebRTC 即時語音)
   {

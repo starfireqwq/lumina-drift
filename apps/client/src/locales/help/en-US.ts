@@ -95,6 +95,20 @@ export const enUSHelp: HelpTexts = {
     ],
     keywords: 'layer properties tab style filter rasterize border stroke outline shadow folder foil fx blend mode multiply screen overlay opacity screentone',
   },
+  'anim-timeline-view': {
+    title: 'Moving around the timeline',
+    summary: 'Use the wheel, the mouse or your fingers to scroll the timeline, change how wide each frame is, and scrub through the motion. It only changes your own view.',
+    steps: [
+      'Wheel: scrolls along time. Shift + wheel moves up and down the tracks, and so does the wheel over the track names. Ctrl + wheel changes the frame width around the pointer. Alt + wheel goes one frame at a time',
+      'Hold the middle mouse button to drag the timeline along. When the tool rows do not fit, the wheel moves them sideways too',
+      'Press and drag on the ruler to scrub frame by frame. Near the edge it keeps scrolling. Shift + drag marks the playback range',
+      'Phones and tablets: drag the timeline with one finger, pinch to change the frame width, and drag the ruler to scrub. To move a frame or pull its edge, hold it for a moment first. A selected frame can be dragged right away',
+      'The yellow ends of the playback range and the blue line at the end of the timeline can be dragged. Ctrl+Z takes back a length change',
+      'Drag the top edge of the timeline to change its height, or double-click it to reset. The ↔ button beside the ruler fits the whole animation in view',
+      'Zoom in, zoom out and fit can have their own shortcuts in Preferences',
+    ],
+    keywords: 'timeline scroll wheel zoom density frame width pinch drag pan middle button ruler scrub playback range length height phone tablet',
+  },
   'anim-spacing': {
     title: 'Spacing chart',
     summary: 'Pick two key drawings, set how many drawings go between them and how close each is to either key, and add the empty in-betweens in one go.',

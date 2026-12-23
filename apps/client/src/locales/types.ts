@@ -2365,6 +2365,11 @@ export interface Translations {
     timelineZoomIn: string;
     timelineZoomOut: string;
     timelineZoomTitle: string;
+    timelineZoomFit: string;
+    rulerDragHint: string;
+    rangeDragHint: string;
+    lengthDragHint: string;
+    timelineHeightHint: string;
     shootOn: string;
     shootOnTrackTitle: string;
     shootOnSelectedTitle: string;
