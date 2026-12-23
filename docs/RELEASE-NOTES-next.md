@@ -6,7 +6,7 @@
 
 ### 1. 介面照你的方式擺
 - **任何面板都能懸浮**：手機、口袋、平板與專業模式都可以把面板拉出來變成視窗，收起來就是懸浮球，子視圖和導覽器也一樣。
-- **圖層屬性有自己的視窗**：預設開在圖層旁邊。描邊、網點、濾鏡同時開啟時會依序疊加；資料夾描邊可選整組外框或每層各描一次。
+- **圖層屬性有自己的面板**：預設是圖層面板旁邊的分頁，也可以拖出來單獨放。描邊、網點、濾鏡同時開啟時會依序疊加；資料夾描邊可選整組外框或每層各描一次。
 - **筆刷鈕直接彈出筆刷清單**：手機作畫時點一下就能換筆刷，液化也放進預設的快捷工具。
 - **透明度滑桿顯示目前顏色**，口袋模式與平板極簡也能直接打開偏好設定。
 
@@ -30,11 +30,14 @@
 - **向量線更好改**：筆壓粗細可以關掉，新畫的線點數大幅減少，也能用滑桿加減點。拖點、拖把手或直接拖線條，線都會即時跟著動。
 
 ### 5. 燙金與彩光
-- 任何顏色都能做成有皺褶反光的燙金，銀、白、黑也能帶彩虹光澤。
+- **燙金圖層**：在圖層屬性的「樣式」勾選「燙金」，整個圖層就變成燙金：亮面金、霧面金、銀、拉絲，還有帶彩虹光澤的銀、白、黑。顏色、粗糙度、打凸或打凹、光源方向隨時能改，關掉就回到原本的顏色。
+- **傾斜預覽**：像拿著卡片一樣拖曳轉動，反光會跟著流動，看到喜歡的角度可以直接套用。
+- **從選取範圍做**：選取後在「進階」選單按「做成燙金圖層」。
+- 畫布筆刷原本的燙金開關收掉了：在燙金圖層上，任何筆刷畫出來都是燙金。以前畫好的燙金不會變。
 - 3D 模型同樣能燙金，光澤會隨視角流動。
 - **燙金黑白圖**：把畫面上 3D 模型的燙金範圍匯出成黑白圖，黑色是燙金，可交給印刷廠製版。
 - 賽璐璐光影也看得到燙金與彩光，反光分成幾塊平塗的亮面。
-- **燙金可以當成材質套用**：選「燙金箔」或「磨砂燙金」，用魔術棒點一下模型上的文字或圖案，同色的地方就變成燙金，原圖顏色不變。「粗糙度」拉低像鏡面，拉高是磨砂金屬；點完再調，那一塊會跟著變。畫布上的燙金筆刷也有同樣的磨砂反光。
+- **燙金可以當成材質套用**：選「燙金箔」或「磨砂燙金」，用魔術棒點一下模型上的文字或圖案，同色的地方就變成燙金，原圖顏色不變。「粗糙度」拉低像鏡面，拉高是磨砂金屬；點完再調，那一塊會跟著變。
 - **3D 模型可以變成玻璃**：透明、染色、水晶和毛玻璃都會折射後面的東西，並透出畫布；可以用筆刷畫，也能讓已經上色的模型保留顏色、整個換成玻璃。
 
 ### 6. 3D
@@ -87,7 +90,9 @@
 - 手機卡頓時，畫到一半的線不會再誤變成直線，也不會誤開長按選單。
 - 停筆變形還在調整時切到其他 App，形狀會自動確認並存好。
 - 修正畫到一半裁切或改變畫布大小後，縮時影片的線條缺一段、位置跑掉。舊作品重新匯出，最後的畫面也會和畫布一致。
-- 修正一般筆刷畫出金色、或在某些區域變淡：3D 作畫會把金屬反光一起套到所有筆刷，而且一直留著，手機上也找不到開關。更新後會自動恢復，不用重裝；之後要在畫布上用金屬材質時，工具選項會出現「金屬反光」標籤，點一下就能關。
+- 改變畫布大小時，消失點、圖層尺規、文字、攝影機框和中割弧線會跟著畫面一起移動。
+- 修正直連房間裡房主改變畫布大小後，其他人還停在舊尺寸的問題；房主的畫布重新載入後，也看得到別人之後畫的筆畫。
+- 修正一般筆刷畫出金色、或在某些區域變淡：3D 作畫會把金屬反光一起套到所有筆刷，而且一直留著，手機上也找不到開關。更新後會自動恢復，不用重裝；金屬反光也改成圖層的設定，不會再跟著筆刷跑。
 
 ### 8. 選取
 - **交集**：所有選取工具都多了「交集」，只留下重疊的部分，按住 Shift + Alt 也可以；游標旁會顯示現在是加選、減選還是交集。
@@ -128,7 +133,7 @@
 
 ### 1. 界面照你的方式摆
 - **任何面板都能悬浮**：手机、口袋、平板与专业模式都可以把面板拉出来变成窗口，收起来就是悬浮球，子视图和导航器也一样。
-- **图层属性有自己的窗口**：默认开在图层旁边。描边、网点、滤镜同时开启时会依次叠加；文件夹描边可选整组外框或每层各描一次。
+- **图层属性有自己的面板**：默认是图层面板旁边的标签页，也可以拖出来单独放。描边、网点、滤镜同时开启时会依次叠加；文件夹描边可选整组外框或每层各描一次。
 - **笔刷按钮直接弹出笔刷列表**：手机作画时点一下就能换笔刷，液化也放进默认的快捷工具。
 - **不透明度滑块显示当前颜色**，口袋模式与平板极简也能直接打开偏好设置。
 
@@ -152,11 +157,14 @@
 - **矢量线更好改**：笔压粗细可以关掉，新画的线点数大幅减少，也能用滑杆加减点。拖点、拖手柄或直接拖线条，线都会即时跟着动。
 
 ### 5. 烫金与彩光
-- 任何颜色都能做成有褶皱反光的烫金，银、白、黑也能带彩虹光泽。
+- **烫金图层**：在图层属性的“样式”勾选“烫金”，整个图层就变成烫金：亮面金、雾面金、银、拉丝，还有带彩虹光泽的银、白、黑。颜色、粗糙度、打凸或打凹、光源方向随时能改，关掉就回到原本的颜色。
+- **倾斜预览**：像拿着卡片一样拖动转动，反光会跟着流动，看到喜欢的角度可以直接套用。
+- **从选区做**：选取后在“进阶”菜单按“做成烫金图层”。
+- 画布笔刷原本的烫金开关收掉了：在烫金图层上，任何笔刷画出来都是烫金。以前画好的烫金不会变。
 - 3D 模型同样能烫金，光泽会随视角流动。
 - **烫金黑白图**：把画面上 3D 模型的烫金范围导出成黑白图，黑色是烫金，可交给印刷厂制版。
 - 赛璐璐光影也看得到烫金与彩光，反光分成几块平涂的亮面。
-- **烫金可以当成材质套用**：选“烫金箔”或“磨砂烫金”，用魔术棒点一下模型上的文字或图案，同色的地方就变成烫金，原图颜色不变。“粗糙度”拉低像镜面，拉高是磨砂金属；点完再调，那一块会跟着变。画布上的烫金笔刷也有同样的磨砂反光。
+- **烫金可以当成材质套用**：选“烫金箔”或“磨砂烫金”，用魔术棒点一下模型上的文字或图案，同色的地方就变成烫金，原图颜色不变。“粗糙度”拉低像镜面，拉高是磨砂金属；点完再调，那一块会跟着变。
 - **3D 模型可以变成玻璃**：透明、染色、水晶和毛玻璃都会折射后面的东西，并透出画布；可以用笔刷画，也能让已经上色的模型保留颜色、整个换成玻璃。
 
 ### 6. 3D
@@ -209,7 +217,9 @@
 - 手机卡顿时，画到一半的线不会再误变成直线，也不会误开长按菜单。
 - 停笔变形还在调整时切到其他 App，形状会自动确认并保存。
 - 修正画到一半裁切或改变画布大小后，延时回放视频的线条缺一段、位置跑掉。旧作品重新导出，最后的画面也会和画布一致。
-- 修正一般笔刷画出金色、或在某些区域变淡：3D 作画会把金属反光一起套到所有笔刷，而且一直留着，手机上也找不到开关。更新后会自动恢复，不用重装；之后要在画布上用金属材质时，工具选项会出现“金属反光”标签，点一下就能关。
+- 改变画布大小时，消失点、图层尺规、文字、摄影机框和中割弧线会跟着画面一起移动。
+- 修正直连房间里房主改变画布大小后，其他人还停在旧尺寸的问题；房主的画布重新加载后，也看得到别人之后画的笔画。
+- 修正一般笔刷画出金色、或在某些区域变淡：3D 作画会把金属反光一起套到所有笔刷，而且一直留着，手机上也找不到开关。更新后会自动恢复，不用重装；金属反光也改成图层的设置，不会再跟着笔刷跑。
 
 ### 8. 选取
 - **交集**：所有选取工具都多了“交集”，只留下重叠的部分，按住 Shift + Alt 也可以；光标旁会显示现在是加选、减选还是交集。
@@ -250,7 +260,7 @@
 
 ### 1. Arrange the interface your way
 - **Float any panel**: in the phone, pocket, tablet and professional layouts, pull a panel out into its own window or shrink it to a floating ball. The sub view and navigator do this too.
-- **Layer properties in their own window**, next to the layers by default. Borders, tones and filters now add up in order, and a folder border can follow the whole group or each layer.
+- **Layer properties in their own panel**: a tab beside the layers by default, and you can drag it out. Borders, tones and filters now add up in order, and a folder border can follow the whole group or each layer.
 - **The brush button opens a brush list**, so changing brushes on a phone takes one tap. Liquify is now among the default quick tools.
 - **Opacity sliders show the current colour**, and preferences can be opened from the pocket and tablet minimal layouts.
 
@@ -276,7 +286,7 @@
 ### 5. Foil and rainbow shine
 - **Foil layers**: tick Foil in the Style tab of Layer Properties and everything on the layer turns to foil: gold, matte gold, silver, brushed, or silver, white and black with a rainbow shine. Colour, roughness, raised or pressed edges and the light can be changed at any time. Turn it off and your own colours are back.
 - **Tilt preview**: hold the picture like a card, turn it and watch the light run over the foil, then keep the angle you like.
-- **From a selection**: Make Foil Layer in the selection's advanced menu fills the selection with foil on a new layer.
+- **From a selection**: "Make a foil layer" in the selection's advanced menu fills the selection with foil on a new layer.
 - The foil switch of the canvas brush is gone: any brush paints foil on a foil layer. Foil painted earlier stays as it is.
 - 3D models can wear foil too, and its shine moves with the view.
 - **Foil mask**: export the foil on your 3D models as a black and white picture, black for foil, ready for a stamping plate.
@@ -334,7 +344,9 @@
 - When a phone stutters, a line you are still drawing no longer snaps to a shape or opens the long-press menu by mistake.
 - Switching to another app while adjusting a snapped shape now confirms and saves it.
 - Time-lapse videos no longer lose or misplace parts of lines after the canvas is cropped or resized partway through. Export an older piece again and it ends on the same picture as the canvas.
-- Fixed ordinary brushes painting gold, or turning pale in parts of the canvas: painting in 3D also gave every brush a metal shine that stayed on, with no switch for it on phones. It clears by itself after updating, no reinstall needed. When you do paint with metal on the canvas, a "Metal" tag in the tool options shows it is on, and one tap turns it off.
+- When the canvas size changes, vanishing points, layer rulers, text, camera frames and in-between arcs move with the picture.
+- Fixed: in a direct room, everyone else stayed at the old size after the host resized the canvas, and the host could miss strokes others drew after the canvas was reloaded.
+- Fixed ordinary brushes painting gold, or turning pale in parts of the canvas: painting in 3D also gave every brush a metal shine that stayed on, with no switch for it on phones. It clears by itself after updating, no reinstall needed. Metal shine is now a setting of the layer, so it no longer follows the brush.
 
 ### 8. Selections
 - **Intersect**: every selection tool can now keep only the overlap, also by holding Shift + Alt. The cursor shows whether you are adding, subtracting or intersecting.
@@ -375,7 +387,7 @@
 
 ### 1. 画面を自分好みに配置
 - **どのパネルもフローティング可能**：スマホ、ポケット、タブレット、プロの各モードでパネルを引き出してウィンドウにでき、たたむとフローティングボールになります。サブビューとナビゲーターも同じです。
-- **レイヤープロパティが独立したウィンドウに**：初期位置はレイヤーの隣です。境界線、トーン、フィルターは順番に重なり、フォルダーの境界線はグループ全体かレイヤーごとかを選べます。
+- **レイヤープロパティが独立したパネルに**：初期状態ではレイヤーパネルの隣のタブで、ドラッグして切り離せます。境界線、トーン、フィルターは順番に重なり、フォルダーの境界線はグループ全体かレイヤーごとかを選べます。
 - **ブラシボタンからブラシ一覧を表示**：スマホでもワンタップで持ち替えられます。ゆがみも標準のクイックツールに入りました。
 - **不透明度スライダーに現在の色を表示**。ポケットとタブレットミニマルからも環境設定を開けます。
 
@@ -399,11 +411,14 @@
 - **ベクター線の調整がしやすく**：筆圧による太さをオフにでき、新しい線の点が大幅に減り、スライダーで点を増減できます。点・ハンドル・線そのもののどれをドラッグしても、線がすぐに追従します。
 
 ### 5. 箔と虹色の輝き
-- どの色でも、しわのある箔にできます。銀、白、黒には虹色の輝きも加えられます。
+- **箔押しレイヤー**：レイヤープロパティの「スタイル」で「箔押し」にチェックを入れると、レイヤー全体が箔になります。金、マットゴールド、銀、ヘアラインのほか、虹色に輝く銀、白、黒があります。色、粗さ、浮き出しや型押し、光の向きはいつでも変えられ、オフにすれば元の色に戻ります。
+- **傾けて見る**：カードを手に持つようにドラッグすると、反射が箔の上を流れます。気に入った角度はそのまま使えます。
+- **選択範囲から**：選択範囲の詳細メニューで「箔押しレイヤーにする」を押します。
+- キャンバス用ブラシの箔スイッチはなくなりました。箔押しレイヤーでは、どのブラシで描いても箔になります。以前に描いた箔はそのままです。
 - 3D モデルも箔にでき、輝きは視点に合わせて動きます。
 - **箔の白黒画像**：3D モデルの箔の範囲を白黒画像で書き出せます。黒が箔で、箔押しの版作りに使えます。
 - セル調の陰影でも箔と虹色が見えます。反射は平らな面に分かれて光ります。
-- **箔を素材として使えます**：「金箔」か「マット箔」を選び、魔法の杖でモデルの文字や模様をタップすると、同じ色の所が箔になります。元の色はそのままです。「粗さ」を下げると鏡、上げるとすりガラスのような金属になり、タップした所はスライダーに合わせて変わります。キャンバスの箔ブラシにも同じ質感が付きます。
+- **箔を素材として使えます**：「金箔」か「マット箔」を選び、魔法の杖でモデルの文字や模様をタップすると、同じ色の所が箔になります。元の色はそのままです。「粗さ」を下げると鏡、上げるとすりガラスのような金属になり、タップした所はスライダーに合わせて変わります。
 - **3D モデルをガラスに**：透明、色ガラス、クリスタル、すりガラスを選べます。後ろの物が屈折し、キャンバスも透けて見えます。ブラシで描くほか、塗り終えたモデルの色を残したまま丸ごとガラスに変えられます。
 
 ### 6. 3D
@@ -456,7 +471,9 @@
 - スマホの動作が一時的に重くなっても、描いている途中の線が図形に変わったり、長押しメニューが開いたりしなくなりました。
 - 図形補正の調整中に別のアプリへ切り替えると、形が自動で確定され保存されます。
 - 描いている途中でキャンバスを切り抜いたりサイズを変えたりすると、タイムラプス動画の線が欠けたりずれたりする問題を修正しました。以前の作品も書き出し直せば、最後の画面がキャンバスと一致します。
-- 普通のブラシが金色になったり、場所によって薄くなったりする問題を修正しました。3D 描画の金属反射がすべてのブラシにかかったまま残り、スマホではオフにする場所もありませんでした。更新すると自動で元に戻り、再インストールは不要です。キャンバスで金属の質感を使っている間は、ツールオプションに「金属反射」と表示され、タップでオフにできます。
+- キャンバスサイズを変えると、消失点、レイヤー定規、テキスト、カメラ枠、中割りの軌道も絵と一緒に動きます。
+- 直接接続のルームでホストがキャンバスサイズを変えても、ほかの人が元のサイズのままだった問題と、読み込み直したあとにほかの人の線がホストに見えないことがある問題を修正しました。
+- 普通のブラシが金色になったり、場所によって薄くなったりする問題を修正しました。3D 描画の金属反射がすべてのブラシにかかったまま残り、スマホではオフにする場所もありませんでした。更新すると自動で元に戻り、再インストールは不要です。金属の輝きはレイヤーの設定になり、ブラシに付いてくることはなくなりました。
 
 ### 8. 選択範囲
 - **共通部分**：すべての選択ツールで、重なった部分だけを残せます。Shift + Alt を押しながらでも使え、追加・除外・共通のどれかがカーソルに表示されます。

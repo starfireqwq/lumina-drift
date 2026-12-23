@@ -32,7 +32,7 @@ import {
   listSnapshotRowsDesc,
   shiftLayerSnapshot,
   shiftLegacyOpsSince,
-  shiftTextLayersMeta,
+  moveLayersMeta,
 } from './canvas-resize';
 
 const selectCanvases = () => db.select({ canvas: canvases, group: canvasGroups }).from(canvases)
@@ -496,7 +496,8 @@ function assertCanvasSize(width: number, height: number) {
 export interface ResizeCanvasResult {
   canvas: CanvasModel;
   contentShifted: boolean;
-  textShifted: boolean;
+  /** The layer list changed: text, rulers, camera frames, … moved with the picture */
+  metaMoved: boolean;
   /** What did not fit any more is kept under this id for a while, for undo */
   cutId?: string;
 }
@@ -541,8 +542,8 @@ export function resizeCanvasWithShift(
   const restoring = restore && cuts.get(restore.cutId)?.canvasId === canvasId ? cuts.get(restore.cutId)!.cut : undefined;
   let cutId: string | undefined;
   const needsContentShift = Boolean(restoring) || ox !== 0 || oy !== 0 || width < prev.width || height < prev.height;
-  const textShifted = needsContentShift ? shiftTextLayersMeta(canvasId, ox, oy) : false;
-  let contentShifted = textShifted;
+  const metaMoved = moveLayersMeta(canvasId, { dx: ox, dy: oy, from: prev, to: { width, height } });
+  let contentShifted = needsContentShift && metaMoved;
 
   if (needsContentShift && prev.latestSeq > 0) {
     const snapshots = listSnapshotRowsDesc(canvasId);
@@ -635,7 +636,7 @@ export function resizeCanvasWithShift(
   const updated = getCanvasById(canvasId);
   if (!updated) throw new Error('畫布不存在');
   if (restore && restoring) cuts.delete(restore.cutId);
-  return { canvas: updated, contentShifted, textShifted, ...(cutId ? { cutId } : {}) };
+  return { canvas: updated, contentShifted, metaMoved, ...(cutId ? { cutId } : {}) };
 }
 
 export function resizeCanvas(canvasId: string, width: number, height: number): CanvasModel {

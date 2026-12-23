@@ -548,12 +548,12 @@ export const canvasRoutes: FastifyPluginAsync = async (fastify) => {
         }
 
         try {
-          const { canvas: updated, contentShifted, textShifted, cutId } = resizeCanvasWithShift(id, width, height, offsetX, offsetY, dpi,
+          const { canvas: updated, contentShifted, metaMoved, cutId } = resizeCanvasWithShift(id, width, height, offsetX, offsetY, dpi,
             typeof restore?.cutId === 'string' ? restore : undefined);
-          if (textShifted) {
+          if (metaMoved) {
             fastify.roomManager.broadcastLayers(id);
           }
-          fastify.roomManager.broadcastCanvasResized(id, updated.width, updated.height, contentShifted);
+          fastify.roomManager.broadcastCanvasResized(id, updated.width, updated.height, contentShifted, { x: offsetX, y: offsetY });
           return reply.send({ canvas: toPublic(updated), shifted: contentShifted, ...(cutId ? { cutId } : {}) });
         } catch (err: any) {
           return reply.code(400).send({ error: err.message });

@@ -77,6 +77,20 @@ export function getJwtRemainingMs(token: string): number | null {
   }
 }
 
+/**
+ * Solo mode answers at once. A command that makes many layers one after the other then never lets the screen
+ * finish an update, and React gives up after 50 in a row. In a room the network makes that pause.
+ */
+async function shownInBetween<T>(work: T | Promise<T>): Promise<T> {
+  const result = await work;
+  await new Promise<void>((resolve) => {
+    const { port1, port2 } = new MessageChannel();
+    port1.onmessage = () => { port1.close(); resolve(); };
+    port2.postMessage(null);
+  });
+  return result;
+}
+
 export class ApiService {
   private static serverUrl: string | undefined;
   private static roomPasswords = new Map<string, string>();
@@ -582,7 +596,7 @@ export class ApiService {
 
   static async createLayer(canvasId: string, dto: CreateLayerDto): Promise<LayerModel> {
     if (OfflineSessionStore.isOfflineCanvas(canvasId)) {
-      return OfflineSessionStore.createLayer(canvasId, dto);
+      return shownInBetween(OfflineSessionStore.createLayer(canvasId, dto));
     }
     const res = await this.request<{ layer: LayerModel }>(`/canvases/${canvasId}/layers`, {
       method: 'POST',
@@ -593,7 +607,7 @@ export class ApiService {
 
   static async updateLayer(canvasId: string, layerId: string, dto: UpdateLayerDto): Promise<LayerModel> {
     if (OfflineSessionStore.isOfflineCanvas(canvasId)) {
-      return OfflineSessionStore.updateLayer(canvasId, layerId, dto);
+      return shownInBetween(OfflineSessionStore.updateLayer(canvasId, layerId, dto));
     }
     const res = await this.request<{ layer: LayerModel }>(`/canvases/${canvasId}/layers/${layerId}`, {
       method: 'PATCH',
@@ -633,7 +647,7 @@ export class ApiService {
   /** withContents: a group goes with everything inside it (what the server would not delete moves up out of it) */
   static async deleteLayer(canvasId: string, layerId: string, withContents = false): Promise<{ deletedIds?: string[]; liftedIds?: string[] }> {
     if (OfflineSessionStore.isOfflineCanvas(canvasId)) {
-      return OfflineSessionStore.deleteLayer(canvasId, layerId, withContents);
+      return shownInBetween(OfflineSessionStore.deleteLayer(canvasId, layerId, withContents));
     }
     return this.request<{ deletedIds?: string[]; liftedIds?: string[] }>(`/canvases/${canvasId}/layers/${layerId}${withContents ? '?contents=1' : ''}`, {
       method: 'DELETE',
@@ -642,7 +656,7 @@ export class ApiService {
 
   static async reorderLayers(canvasId: string, layerIds: string[]): Promise<LayerModel[]> {
     if (OfflineSessionStore.isOfflineCanvas(canvasId)) {
-      return OfflineSessionStore.reorderLayers(canvasId, layerIds);
+      return shownInBetween(OfflineSessionStore.reorderLayers(canvasId, layerIds));
     }
     const res = await this.request<{ layers: LayerModel[] }>(`/canvases/${canvasId}/layers/reorder`, {
       method: 'POST',

@@ -119,6 +119,7 @@ export interface WorkspaceKeyboardContext {
   };
   isTypingTarget: (target: EventTarget | null) => boolean;
   setIsResizeModalOpen: Dispatch<SetStateAction<boolean>>;
+  openResize: () => void;
   setIsDesktopPopupOpen: Dispatch<SetStateAction<boolean>>;
   setIsRulerModalOpen: Dispatch<SetStateAction<boolean>>;
   setIsAnimationTimelineOpen: Dispatch<SetStateAction<boolean>>;
@@ -611,7 +612,7 @@ export function createWorkspaceKeyboardHandlers(
       ctx.shortcutActionsRef.current.selectSubTool('liquify');
     } else if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('tool_resize'), ev)) {
       ev.preventDefault();
-      ctx.setIsResizeModalOpen(true);
+      ctx.openResize();
     } else if (shortcutMgr.matchesEvent(shortcutMgr.getComboForAction('action_brush_larger'), ev)) {
       ev.preventDefault();
       ctx.shortcutActionsRef.current.stepSize(1);

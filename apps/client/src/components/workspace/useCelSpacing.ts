@@ -1,4 +1,4 @@
-import type { RefObject } from 'react';
+import { useRef, type RefObject } from 'react';
 import {
   normalizeCelSpacing, planSpacing, spacingStops, type CelSpacing, type LayerMeta, type LayerModel, type SpacingSegmentCel,
 } from '@atelier/shared';
@@ -63,6 +63,19 @@ export function useCelSpacing(deps: CelSpacingDeps): CelSpacingOps {
     return readContent(lm, id, deps.canvas.width, deps.canvas.height, deps.tileSize());
   };
 
+  // Reading a whole cel back is slow, and the window asks again after every change: once for each state of a layer
+  const drawn = useRef(new WeakMap<object, { version: number; has: Promise<boolean> }>());
+  const hasDrawing = (id: string): Promise<boolean> => {
+    const item = deps.layerManagerRef.current?.getLayerItem(id);
+    if (!item) return contentOf(id).then(Boolean);
+    const known = drawn.current.get(item);
+    if (known?.version === item.version) return known.has;
+    const has = contentOf(id).then(Boolean);
+    drawn.current.set(item, { version: item.version, has });
+    has.catch(() => drawn.current.delete(item));
+    return has;
+  };
+
   /** Anything that must not be lost: a drawing (hidden ones too), a note, a reuse, or someone else's cel */
   const isKept = async (entry: CelEntry, entries: CelEntry[]): Promise<boolean> => {
     const layer = layerOf(entry.id);
@@ -74,7 +87,7 @@ export function useCelSpacing(deps: CelSpacingDeps): CelSpacingOps {
       if (l.layerType === 'group' || l.layerType === 'mask') continue;
       if (l.layerType !== 'raster' && l.layerType !== 'vector') return true;
       const tiles = deps.layerManagerRef.current?.occupiedTiles(l.id);
-      if (!tiles || (tiles.length && await contentOf(l.id))) return true;
+      if (!tiles || (tiles.length && await hasDrawing(l.id))) return true;
     }
     return false;
   };

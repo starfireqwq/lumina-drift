@@ -211,6 +211,10 @@ export type P2PStarPacket =
       members: P2PMemberInfo[];
       totalTileCount: number;
       layerTileCounts: Record<string, number>;
+      /** Counts the host's canvas size changes; a painter's strokes carry it back */
+      epoch?: number;
+      /** The host changed the canvas size: this takes the place of the copy the painter has */
+      resized?: boolean;
     }
   | {
       type: 'SYNC_LAYER_TILES';
@@ -243,6 +247,8 @@ export type P2PStarPacket =
       layerType?: LayerType;
       samplePoints?: Array<{ x: number; y: number; pressure?: number }>;
       size?: number;
+      /** Which canvas size a painter drew this on (see WELCOME_MANIFEST) */
+      epoch?: number;
     }
   | {
       type: 'OP_LAYER_ADD_REQ';
@@ -371,6 +377,15 @@ export class HostAuthoritySequencer {
 
   public getMembers(): P2PMemberInfo[] {
     return Array.from(this.members.values()).map((m) => ({ ...m }));
+  }
+
+  public setCanvas(canvas: CanvasModel): void {
+    this.canvas = { ...canvas, id: this.canvas.id };
+  }
+
+  /** The whole list as it is now, for one painter who has just received the canvas */
+  public layersSnapshotPacket(): Extract<P2PStarPacket, { type: 'LAYERS_SYNC' }> {
+    return { type: 'LAYERS_SYNC', seq: this.seq, canvasId: this.canvas.id, layers: this.getLayers(), action: 'snapshot', byUserId: '', byName: '' };
   }
 
   public setLayersSnapshot(layers: LayerModel[]): void {

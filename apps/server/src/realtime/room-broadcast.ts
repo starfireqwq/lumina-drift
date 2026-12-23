@@ -161,10 +161,11 @@ export function broadcastCanvasResizedEvent(
   width: number,
   height: number,
   shifted = false,
+  offset: { x: number; y: number } = { x: 0, y: 0 },
 ): void {
   io.to(`canvas_${canvasId}`).emit(
     'canvas_resized',
-    shifted ? { canvasId, width, height, shifted: true } : { canvasId, width, height },
+    { canvasId, width, height, ...(shifted ? { shifted: true } : {}), ...(offset.x || offset.y ? { offsetX: offset.x, offsetY: offset.y } : {}) },
   );
 }
 

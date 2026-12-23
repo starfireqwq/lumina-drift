@@ -152,6 +152,7 @@ export interface Translations {
     help: string;
     newCanvas: string;
     resizeCanvas: string;
+    resizeNotYours: string;
     clearCanvas: string;
     timeLapse: string;
     timeCapsule: string;

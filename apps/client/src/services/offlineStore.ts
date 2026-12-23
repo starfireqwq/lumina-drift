@@ -28,6 +28,7 @@ import {
   sanitizeLayerMetaForType,
   tidyLayerModels,
   tileKey,
+  resizedLayerMeta,
 } from '@atelier/shared';
 import { compositeLayers, type LayerCanvasItem } from '../engine/layerComposite';
 import { readyFilterMaskImages, withScaledFilterMasks } from '../engine/filterMaskBake';
@@ -1578,17 +1579,9 @@ class OfflineSessionStoreImpl {
         rec.tilesByLayer[layer.id] = nextMap;
         rec.vectorsByLayer[layer.id] = shifted.vectorStrokes || [];
       }
-      if (layer.layerType === 'text' && layer.meta?.text && (offsetX !== 0 || offsetY !== 0)) {
-        layer.meta = {
-          ...layer.meta,
-          text: {
-            ...layer.meta.text,
-            x: Math.round(layer.meta.text.x + offsetX),
-            y: Math.round(layer.meta.text.y + offsetY),
-          },
-        };
-      }
     }
+      const move = { dx: offsetX, dy: offsetY, from: { width: rec.canvas.width, height: rec.canvas.height }, to: { width, height } };
+      for (const layer of rec.layers) layer.meta = resizedLayerMeta(layer.meta, move) ?? layer.meta;
     }
     rec.canvas = {
       ...rec.canvas,

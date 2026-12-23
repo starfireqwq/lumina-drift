@@ -195,6 +195,8 @@ export interface OpBroadcastPacket {
   type: 'OP_BROADCAST';
   canvasId: string;
   seq: number;
+  // Direct rooms count apart from the copy on this device: the number this got there
+  storedSeq?: number;
   userId: string;
   // Sender's socket: clients skip their own echo by socket, never by user,
   // so the same account on a second device still receives the op

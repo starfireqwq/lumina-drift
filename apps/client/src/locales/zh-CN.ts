@@ -181,6 +181,7 @@ export const zhCN: Translations = {
     help: '帮助',
     newCanvas: '新建画布',
     resizeCanvas: '更改画布尺寸',
+    resizeNotYours: '只有房主或管理员能调整画布尺寸。',
     clearCanvas: '清空画布',
     timeLapse: '延时录像重播',
     timeCapsule: '时光胶囊 (历史版本)',

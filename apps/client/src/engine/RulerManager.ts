@@ -36,6 +36,7 @@ import {
   snapPerspectivePoint,
   snapRadialLinePoint,
   SymmetryConfig,
+  movedRulers,
 } from '@atelier/shared';
 import { saveCanvasRuler, type CanvasRuler } from './canvasRuler';
 import { lensPresetOf } from './lensPresets';
@@ -784,22 +785,7 @@ export class RulerManager {
   public moveOwn(dx: number, dy: number) {
     if (!dx && !dy) return;
     this.settle();
-    const s = this.detachedState;
-    const p = <T extends Point2D>(at: T): T => ({ ...at, x: at.x + dx, y: at.y + dy });
-    const centred = <T extends { centerX: number; centerY: number }>(c: T): T => ({ ...c, centerX: c.centerX + dx, centerY: c.centerY + dy });
-    const points = (c: Pick<PerspectiveConfig, 'horizonY' | 'vp1' | 'vp2' | 'vp3'>) => ({ horizonY: c.horizonY + dy, vp1: p(c.vp1), vp2: p(c.vp2), vp3: p(c.vp3) });
-    const { perspective: persp } = s;
-    this.takeOwn({
-      ...s,
-      symmetry: centred(s.symmetry), concentric: centred(s.concentric), perspEllipse: centred(s.perspEllipse), radialLine: centred(s.radialLine),
-      curve: { ...s.curve, anchors: s.curve.anchors.map((a) => ({ ...p(a), ...(a.handleIn ? { handleIn: p(a.handleIn) } : {}), ...(a.handleOut ? { handleOut: p(a.handleOut) } : {}) })) },
-      perspective: {
-        ...persp, ...points(persp),
-        ...(persp.manual ? { manual: points(persp.manual) } : {}),
-        ...(persp.camera ? { camera: { ...persp.camera, center: p(persp.camera.center) } } : {}),
-        grid: { ...persp.grid, ...(persp.grid.gridOrigin ? { gridOrigin: p(persp.grid.gridOrigin) } : {}) },
-      },
-    });
+    this.takeOwn(movedRulers(this.detachedState, dx, dy));
     if (this.detachedState.mode !== 'off') this.saveOwn();
   }
 

@@ -1153,20 +1153,30 @@ const AppContent: React.FC = () => {
         }
         return [];
       },
-      prepareGuestCanvas: async (hostCanvas, hostLayers) => {
+      exportStoredCanvas: async (canvasId) => {
+        if (!OfflineSessionStore.isOfflineCanvas(canvasId)) return null;
+        const { bundle } = await OfflineSessionStore.getSnapshot(canvasId);
+        const { canvas } = await OfflineSessionStore.getCanvas(canvasId);
+        const { layers: stored } = await ApiService.listLayersWithHint(canvasId);
+        return { canvas, layers: stored, tilesByLayer: new Map(bundle.layers.map((l) => [l.layerId, l.tiles])) };
+      },
+      prepareGuestCanvas: async (hostCanvas, hostLayers, replacesCanvasId) => {
         OfflineSessionStore.setSessionMode('offline');
         const created = await OfflineSessionStore.createP2PGuestCanvas(hostCanvas, hostLayers);
         uncloseOfflineCanvas(created.canvas.id);
-        const nextCanvases = [...canvasesRef.current.filter((c) => c.id !== created.canvas.id), created.canvas];
+        const nextCanvases = [...canvasesRef.current.filter((c) => c.id !== created.canvas.id && c.id !== replacesCanvasId), created.canvas];
         canvasesRef.current = nextCanvases;
         canvasIdRef.current = created.canvas.id;
         layersRef.current = created.layers;
         setCanvases(nextCanvases);
         setLayers(created.layers);
         const firstVisible = created.layers.find((l) => l.layerType !== 'mask') ?? created.layers[0];
-        if (firstVisible) setActiveLayerId(firstVisible.id);
+        const keepsLayer = replacesCanvasId && created.layers.some((l) => l.id === activeLayerIdRef.current);
+        if (firstVisible && !keepsLayer) setActiveLayerId(firstVisible.id);
         setShowGateway(false);
         joinCanvas(created.canvas.id);
+        // The copy at the old size; the workspace may still be putting its last stroke away
+        if (replacesCanvasId) setTimeout(() => { ApiService.deleteCanvas(replacesCanvasId).catch((err) => console.warn('[P2P] Old copy not removed:', err)); }, 5000);
         return created.canvas.id;
       },
       applyRemoteLayersSync: (localCid, remoteLayers, meta) => {
@@ -1186,8 +1196,9 @@ const AppContent: React.FC = () => {
         }
       },
       applyRemoteTilePatch: (packet, localCid) => {
+        let storedSeq: number | undefined;
         if (OfflineSessionStore.isOfflineCanvas(localCid)) {
-          OfflineSessionStore.commitLocalTilePatch(
+          storedSeq = OfflineSessionStore.commitLocalTilePatch(
             localCid,
             packet.layerId,
             packet.tiles,
@@ -1201,6 +1212,7 @@ const AppContent: React.FC = () => {
             type: 'OP_BROADCAST',
             canvasId: localCid,
             seq: packet.seq,
+            storedSeq,
             userId: packet.senderUserId,
             displayName: packet.senderName,
             layerId: packet.layerId,
@@ -1807,6 +1819,9 @@ const AppContent: React.FC = () => {
           : c
       )
     );
+    // Text, rulers, camera frames, … moved with the picture. In a room the server sends the list
+    if (OfflineSessionStore.isOfflineCanvas(activeCanvasId)) void fetchLayers(activeCanvasId);
+    if (p2pRoomActiveRef.current && p2pCanvasIdRef.current === activeCanvasId) void p2pStarSession.resendCanvas();
     markCanvasDirty(activeCanvasId);
   };
 
