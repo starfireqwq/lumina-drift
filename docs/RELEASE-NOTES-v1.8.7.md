@@ -128,6 +128,7 @@
 - 修正重做「一次新增好幾個資料夾或圖層」的步驟後，圖層可能跑出資料夾或順序不對的問題。
 - 修正直連房間裡，自己建立的動畫資料夾沒有出現在時間軸上的問題。
 - 修正開著洋蔥皮時，油漆桶和「可見圖層」會把前後格的線也算進去的問題。
+- 分鏡表擷取畫布、畫布快照和作品縮圖不再把洋蔥皮的影子拍進去。
 - 修正一步改到約 50 格以上時，復原會中途停下的問題。
 
 ### 下載
@@ -269,6 +270,7 @@
 - 修正重做“一次新建好几个文件夹或图层”的步骤后，图层可能跑出文件夹或顺序不对的问题。
 - 修正直连房间里，自己建立的动画文件夹没有出现在时间轴上的问题。
 - 修正开着洋葱皮时，油漆桶和“可见图层”会把前后格的线也算进去的问题。
+- 分镜表截取画布、画布快照和作品缩略图不再把洋葱皮的影子拍进去。
 - 修正一步改到约 50 格以上时，撤销会中途停下的问题。
 
 ### 下载
@@ -410,6 +412,7 @@
 - Fixed layers ending up outside their folder or in the wrong order after redoing a step that had made several folders or layers.
 - Fixed: in a direct room, an animation folder you made did not appear on your timeline.
 - Fixed the paint bucket and "visible layers" also counting the lines of nearby frames while onion skin is on.
+- Storyboard captures, canvas snapshots and artwork thumbnails no longer include the tinted onion skin frames.
 - Fixed undo stopping partway when one step changed more than about 50 frames.
 
 ### Downloads
@@ -551,6 +554,7 @@ You can install it over 1.8.6. Your artwork and settings are kept.
 - 複数のフォルダーやレイヤーを一度に作った操作をやり直すと、レイヤーがフォルダーの外に出たり順番が変わったりする問題を修正しました。
 - 直接接続のルームで、自分が作ったアニメーションフォルダーがタイムラインに出ない問題を修正しました。
 - オニオンスキンの表示中に、塗りつぶしや「表示中のレイヤー」が前後のコマの線まで含めてしまう問題を修正しました。
+- 絵コンテへの取り込み、スナップショット、作品のサムネイルに、オニオンスキンの色付きの絵が写り込まなくなりました。
 - 1回の操作で約50コマ以上を変更したとき、取り消しが途中で止まる問題を修正しました。
 
 ### ダウンロード

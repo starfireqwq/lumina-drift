@@ -5901,14 +5901,8 @@ export class LayerManager {
         for (const part of chunks) {
           if (this.destroyed || this.isContextLost()) return rects.map(() => new Uint8Array(0));
           if (target.width !== part.w || target.height !== part.h) target.resize(part.w, part.h);
-          // The neighbouring frames shown as onion skin are not part of the picture
-          const guides = withGuides ? [] : [...this.layersMap.values()].filter((item) => item.guideOnly && item.display.renderable);
-          for (const item of guides) item.display.renderable = false;
-          try {
-            this.renderCompositeChunk(target, part, includeBackground, groupId);
-          } finally {
-            for (const item of guides) item.display.renderable = true;
-          }
+          const draw = () => this.renderCompositeChunk(target, part, includeBackground, groupId);
+          if (withGuides) draw(); else this.withoutGuides(draw);
           const local = { x: 0, y: 0, w: part.w, h: part.h };
           const pixels = this.reader ? (await this.reader(target, [local]))[0] : this.read(target, 0, 0, part.w, part.h);
           if (this.isContextLost()) return rects.map(() => new Uint8Array(0));
@@ -6315,10 +6309,10 @@ export class LayerManager {
       const previewVisible = this.previewContainer.visible;
       try {
         this.previewContainer.visible = false;
-        this.withAllTilesVisible(() => {
+        this.withoutGuides(() => this.withAllTilesVisible(() => {
           this.refreshGroupSamples({ x: 0, y: 0, w, h }, scale, true);
           this.renderer.render({ container: this.rootContainer, target: small!, clear: true, clearColor: [0, 0, 0, 0], transform: new Matrix().scale(scale, scale) });
-        });
+        }));
       } finally {
         this.previewContainer.visible = previewVisible;
       }
@@ -6338,6 +6332,13 @@ export class LayerManager {
       if (small && !small.destroyed && !this.isContextLost()) small.destroy(true);
       if (canvas) canvas.width = canvas.height = 0;
     }
+  }
+
+  /** The neighbouring frames shown as onion skin or on the light table are not part of the picture */
+  private withoutGuides<T>(draw: () => T): T {
+    const guides = [...this.layersMap.values()].filter((item) => item.guideOnly && item.display.renderable);
+    for (const item of guides) item.display.renderable = false;
+    try { return draw(); } finally { for (const item of guides) item.display.renderable = true; }
   }
 
   private getColdPreviewTiles(item: LayerItem): Map<string, CpuTile> {
@@ -6438,7 +6439,8 @@ export class LayerManager {
         }
         if (!pending.length && readyToRender) {
           if (!forNavigator || this.canReadNavigator()) {
-            return this.renderNavigatorFrame(tw, th, scale, true, previews, paper, forNavigator);
+            const frame = () => this.renderNavigatorFrame(tw, th, scale, true, previews, paper, forNavigator);
+            return forNavigator ? frame() : this.withoutGuides(frame);
           }
           await nextFrame();
           continue;
@@ -6759,10 +6761,10 @@ export class LayerManager {
       const small = RenderTexture.create({ width: tw, height: th, resolution: 1 });
       // Live remote-stroke previews are not part of the picture
       this.previewContainer.visible = false;
-      this.withAllTilesVisible(() => {
+      this.withoutGuides(() => this.withAllTilesVisible(() => {
         this.refreshGroupSamples({ x: 0, y: 0, w, h }, scale, true);
         this.renderer.render({ container: this.rootContainer, target: small, clear: true, clearColor: [0, 0, 0, 0], transform: new Matrix().scale(scale, scale) });
-      });
+      }));
       const out = this.renderer.extract.canvas({ target: small }) as HTMLCanvasElement;
       const url = out.toDataURL(options.mimeType ?? 'image/jpeg', options.quality ?? 0.82);
       small.destroy(true);
