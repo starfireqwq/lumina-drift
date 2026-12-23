@@ -46,8 +46,8 @@ const SMALL_SIDE = 320;
 /** Weight of "none of them" next to the candidates */
 const NEW = 0.03;
 
-/** Line density per pixel. A scanned page (opaque and mostly white) counts its darkness, a line layer its opacity. */
-export function inkOf(px: Uint8Array | Uint8ClampedArray, n: number): (i: number) => number {
+/** A scanned page: opaque and mostly white */
+export function isPage(px: Uint8Array | Uint8ClampedArray, n: number): boolean {
   let opaque = 0, light = 0, seen = 0;
   const step = Math.max(1, Math.floor(n / 20000));
   for (let p = 0; p < n; p += step) {
@@ -58,7 +58,12 @@ export function inkOf(px: Uint8Array | Uint8ClampedArray, n: number): (i: number
       if (Math.min(px[i], px[i + 1], px[i + 2]) > 200) light++;
     }
   }
-  return opaque > seen * 0.5 && light > opaque * 0.5
+  return opaque > seen * 0.5 && light > opaque * 0.5;
+}
+
+/** Line density per pixel. A scanned page counts its darkness, a line layer its opacity. */
+export function inkOf(px: Uint8Array | Uint8ClampedArray, n: number): (i: number) => number {
+  return isPage(px, n)
     ? (i) => (px[i + 3] * (255 - Math.min(px[i], px[i + 1], px[i + 2]))) / 255
     : (i) => px[i + 3];
 }
@@ -78,6 +83,49 @@ export function strengthOf(px: Uint8Array | Uint8ClampedArray, w: number, h: num
 /** The density `segmentLines` should take as line: a quarter for ink, less for a drawing that is faint all over */
 export const lineFrom = (px: Uint8Array | Uint8ClampedArray, w: number, h: number) => strengthOf(px, w, h).from * (2 / 3);
 
+/**
+ * Flat patches of a light colour, as key animation marks shadows and highlights with: areas to colour, not
+ * lines, however dense they are. Numbered from 1; null when there are none.
+ */
+function markedPatches(px: Uint8Array | Uint8ClampedArray, width: number, height: number): Int32Array | null {
+  const n = width * height, reach = Math.max(5, Math.round(Math.max(width, height) / 300));
+  const dist = new Uint16Array(n);
+  let light = 0;
+  for (let p = 0; p < n; p++) {
+    const i = p * 4;
+    const low = Math.min(px[i], px[i + 1], px[i + 2]);
+    // Opaque, light, and not the paper itself
+    if (px[i + 3] < 230 || low > 244 || px[i] * 0.3 + px[i + 1] * 0.59 + px[i + 2] * 0.11 < 118) continue;
+    dist[p] = 0xffff;
+    light++;
+  }
+  if (light < reach * reach * 4) return null;
+  chamferDistanceTransform(dist, width, height);
+  const out = new Int32Array(n), queue = new Int32Array(light);
+  let count = 0;
+  for (let s = 0; s < n; s++) {
+    if (out[s] || dist[s] < reach * 3) continue;
+    const j = s * 4, id = ++count;
+    let head = 0, tail = 0;
+    queue[tail++] = s;
+    out[s] = id;
+    const take = (p: number) => {
+      const i = p * 4;
+      if (out[p] || !dist[p] || Math.abs(px[i] - px[j]) > 34 || Math.abs(px[i + 1] - px[j + 1]) > 34 || Math.abs(px[i + 2] - px[j + 2]) > 34) return;
+      out[p] = id;
+      queue[tail++] = p;
+    };
+    while (head < tail) {
+      const p = queue[head++], x = p % width;
+      if (x > 0) take(p - 1);
+      if (x + 1 < width) take(p + 1);
+      if (p >= width) take(p - width);
+      if (p + width < n) take(p + width);
+    }
+  }
+  return count ? out : null;
+}
+
 /** Areas smaller than this are specks between lines: they take the colour next to them */
 export const speckArea = (width: number, height: number) => Math.max(8, Math.round((width * height) / 90000));
 
@@ -93,7 +141,18 @@ export function segmentLines(
   const ink = inkOf(px, n);
   const threshold = Math.max(1, Math.min(255, options.threshold));
   const dist = new Uint16Array(n);
-  for (let p = 0; p < n; p++) dist[p] = ink(p * 4) >= threshold ? 0 : 0xffff;
+  const patch = markedPatches(px, width, height);
+  for (let p = 0; p < n; p++) dist[p] = ink(p * 4) >= threshold && !patch?.[p] ? 0 : 0xffff;
+  // Where a patch ends without a line around it, its edge is the line
+  if (patch) {
+    const edge: number[] = [];
+    for (let p = 0; p < n; p++) {
+      if (!patch[p]) continue;
+      const x = p % width, other = (q: number) => patch[q] !== patch[p] && dist[q] > 0;
+      if ((x > 0 && other(p - 1)) || (x + 1 < width && other(p + 1)) || (p >= width && other(p - width)) || (p + width < n && other(p + width))) edge.push(p);
+    }
+    for (const p of edge) dist[p] = 0;
+  }
   const wall = new Uint8Array(n);
   for (let p = 0; p < n; p++) if (!dist[p]) wall[p] = 1;
   chamferDistanceTransform(dist, width, height);

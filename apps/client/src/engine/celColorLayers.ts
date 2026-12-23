@@ -1,6 +1,6 @@
 import { unpackPaintAreas, type LayerModel, type PaintArea } from '@atelier/shared';
 import { celEntriesOf, celLayerOf } from './AnimationEngine';
-import { strengthOf } from './regionColor';
+import { inkOf, isPage, strengthOf } from './regionColor';
 import { entryFrames, type CelTarget } from './celScope';
 
 /** The layers of one cel that 跨格自動上色 reads and writes */
@@ -38,7 +38,9 @@ export function celColorLayers(layers: readonly LayerModel[], celId: string, lin
   return { cel, line, paint, under: below?.layerType === 'raster' && below.parentId === line.parentId ? below : null, drawings };
 }
 
-export type DrawingKind = 'empty' | 'line' | 'colours';
+/** `page`: line art scanned with its white paper */
+export type DrawingKind = 'empty' | 'line' | 'page' | 'colours';
+const isLines = (kind: DrawingKind) => kind === 'line' || kind === 'page';
 
 /**
  * Hair, face and dress on layers of their own are one line art: every visible drawing of the cel that is
@@ -54,12 +56,12 @@ export function joinedLineArt(layers: readonly LayerModel[], found: CelColorLaye
     }
     return true;
   };
-  const lines = found.drawings.filter((l) => shown(l) && kindOf(l) === 'line');
+  const lines = found.drawings.filter((l) => shown(l) && isLines(kindOf(l)));
   if (!lines.length) return { ...found, lines };
   const line = lines[0];
   const below = found.drawings[found.drawings.indexOf(line) - 1];
   const under = !found.paint && below?.layerType === 'raster' && below.parentId === line.parentId ? below : null;
-  return { ...found, line, lines, under, paint: found.paint ?? (under && kindOf(under) !== 'line' ? under : null) };
+  return { ...found, line, lines, under, paint: found.paint ?? (under && !isLines(kindOf(under)) ? under : null) };
 }
 
 /** Several line layers as one picture: the densest pixel of them all, faint layers as strong as the others */
@@ -68,10 +70,10 @@ export function joinPixels(pictures: readonly Uint8Array[], width: number, heigh
   const from = pictures.map((px) => strengthOf(px, width, height).from), most = Math.max(...from);
   const out = new Uint8Array(pictures[0].length);
   pictures.forEach((px, k) => {
-    const gain = most / from[k];
+    const gain = most / from[k], page = isPage(px, width * height), density = inkOf(px, width * height);
     for (let i = 3; i < out.length; i += 4) {
-      const ink = Math.min(255, Math.round(px[i] * gain));
-      if (ink > out[i]) { out[i - 3] = px[i - 3]; out[i - 2] = px[i - 2]; out[i - 1] = px[i - 1]; out[i] = ink; }
+      const ink = Math.min(255, Math.round(density(i - 3) * gain));
+      if (ink > out[i]) { out[i - 3] = page ? 0 : px[i - 3]; out[i - 2] = page ? 0 : px[i - 2]; out[i - 1] = page ? 0 : px[i - 1]; out[i] = ink; }
     }
   });
   return out;
@@ -94,6 +96,14 @@ export function canHoldColours(px: Uint8Array, width: number, height: number): b
 
 export function drawingKind(px: Uint8Array, width: number, height: number): DrawingKind {
   if (!canHoldColours(px, width, height)) return 'line';
+  const n = width * height;
+  if (isPage(px, n)) {
+    const ink = inkOf(px, n);
+    let dark = 0;
+    for (let p = 0; p < n; p++) if (ink(p * 4) >= 52) dark++;
+    // Blank white paper is something to paint on
+    if (dark > n / 2000) return 'page';
+  }
   for (let i = 3; i < px.length; i += 4) if (px[i]) return 'colours';
   return 'empty';
 }

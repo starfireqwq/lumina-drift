@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { normalizePaintPalette, packPaintAreas, unpackPaintAreas, type LayerModel, type PaintSwatch } from '@atelier/shared';
 import { canHoldColours, celColorCels, celColorLayers, drawingKind, joinedLineArt, joinPixels, type DrawingKind } from '../src/engine/celColorLayers';
-import { guessColors, REFERENCE_STEPS, segmentLines, smallArea, SURE_ENOUGH, type ColoredFrame } from '../src/engine/regionColor';
+import { lineFrom, guessColors, REFERENCE_STEPS, segmentLines, smallArea, SURE_ENOUGH, type ColoredFrame } from '../src/engine/regionColor';
 import { recolorPixels, runRegionColorJob, type RegionColorJob } from '../src/engine/regionColorJob';
 import { hairShot, turnShot, walkShot, type Shot } from './region-shots';
 
@@ -202,6 +202,38 @@ test('faint pencil lines hold the colour like ink does', () => {
   const a = new Uint8Array(W * H * 4), b = new Uint8Array(W * H * 4);
   for (let i = 0; i < W * H; i++) if (twoBoxes[i * 4 + 3]) (i % W < 50 ? a : b).set([0, 0, 0, i % W < 50 ? 255 : 30], i * 4);
   assert.deepEqual(job({ ...answer, line: joinPixels([a, b], W, H) }).areas, job(answer).areas);
+});
+
+test('a scan with white paper is line art, blank paper is not', () => {
+  const scan = twoBoxes.slice();
+  for (let i = 0; i < W * H; i++) if (!scan[i * 4 + 3]) scan.set([255, 255, 255, 255], i * 4);
+  assert.deepEqual([drawingKind(scan, W, H), drawingKind(new Uint8Array(W * H * 4).fill(255), W, H)], ['page', 'colours']);
+  const answer = { set: [{ x: 50, y: 50, color: 1 }] };
+  assert.deepEqual(job({ ...answer, line: joinPixels([scan, new Uint8Array(W * H * 4)], W, H) }).areas, job(answer).areas);
+});
+
+test('coloured lines close shadows; flat marker patches are areas, not lines', () => {
+  // A black box, a blue line down its middle, the right half filled with a light marker colour; as a layer and as a scan
+  for (const paper of [false, true]) for (const marked of [false, true]) {
+    const px = new Uint8Array(200 * 200 * 4);
+    const put = (x: number, y: number, c: number[]) => px.set([...c, 255], (y * 200 + x) * 4);
+    for (let y = 0; y < 200; y++) for (let x = 0; x < 200; x++) {
+      const inside = x >= 20 && x < 180 && y >= 20 && y < 180, rim = inside && (x < 23 || x >= 177 || y < 23 || y >= 177);
+      if (rim) put(x, y, [0, 0, 0]);
+      else if (inside && x >= 99 && x < 102) put(x, y, [40, 60, 255]);
+      else if (marked && inside && x >= 102) put(x, y, [127, 255, 255]);
+      else if (paper) put(x, y, [255, 255, 255]);
+    }
+    const r = segmentLines(px, 200, 200, { gap: 3, threshold: lineFrom(px, 200, 200) });
+    assert.equal(r.map.regions.length, 3, `${paper} ${marked}`);
+    assert.notEqual(r.labels[100 * 200 + 60], r.labels[100 * 200 + 140]);
+    assert.ok(r.labels[100 * 200 + 140]);
+  }
+  // Without a line around it the patch still ends where its colour does
+  const px = new Uint8Array(200 * 200 * 4);
+  for (let y = 60; y < 140; y++) for (let x = 60; x < 140; x++) px.set([255, 200, 160, 255], (y * 200 + x) * 4);
+  const r = segmentLines(px, 200, 200, { gap: 3, threshold: 64 });
+  assert.equal(r.map.regions.length, 2);
 });
 
 test('which layer is the line art and which holds the colours', () => {

@@ -107,7 +107,8 @@ export function useCelColor(deps: Deps): CelColorOps {
       if (joined.lines.length) return joined;
     }
     const one = { ...found, lines: [found.line] };
-    return found.under && await read(found.under) !== 'line' ? { ...one, paint: found.under } : one;
+    await read(found.line);
+    return found.under && !['line', 'page'].includes(await read(found.under)) ? { ...one, paint: found.under } : one;
   };
   /** The areas of the last few line arts: finding them is most of the work of one answer */
   const cuts = useRef(new Map<string, NonNullable<RegionColorJob['cut']>>());
@@ -170,6 +171,9 @@ export function useCelColor(deps: Deps): CelColorOps {
       found = alone && { ...alone, lines: [alone.line] };
       if (!found) throw new Error('the cel did not become a folder');
     }
+    // White paper would hide the colours under it
+    const scans = found.lines.filter((l) => l.blendMode === 'normal' && kinds.current.get(versionOf(l)) === 'page');
+    for (const l of scans) await onUpdateLayerProps?.(l.id, { blendMode: 'multiply' });
     const paint = await createLayerWithUndo(t.celColor.colorLayer, 'normal', 'raster', undefined, found.line.parentId ?? celId,
       { meta: { celPaint: { areas: [] } }, select: false, belowLayerId: found.line.id });
     if (!paint) return 'notYours';
